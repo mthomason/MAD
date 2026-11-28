@@ -27,12 +27,12 @@ The translation suffix keeps its case: `translations/README_pt-BR.md`, not
 
 ## The canonical public set
 
-Six languages × 41 documents. A new public page must be added to every language at the
+Six languages × 42 documents. A new public page must be added to every language at the
 same time. A page that is missing from a language is not an error the switcher reports:
 the per-page counterpart lookup falls back to that language's landing page, so the reader
 silently lands somewhere else. Add the page rather than accept the fallback.
 
-### Website pages (30, under `docs/`)
+### Website pages (31, under `docs/`)
 
 | English source | Served URL |
 | --- | --- |
@@ -51,6 +51,7 @@ silently lands somewhere else. Add the page rather than accept the fallback.
 | `docs/macos.md` | `/macos.html` |
 | `docs/windows.md` | `/windows.html` |
 | `docs/vision.md` | `/vision.html` |
+| `docs/privacy.md` | `/privacy.html` |
 | `docs/tutorials/driver-authoring.md` | `/tutorials/driver-authoring.html` |
 | `docs/developers/index.md` | `/developers/` |
 | `docs/developers/cli.md` | `/developers/cli.html` |
@@ -167,7 +168,9 @@ The switcher, the `hreflang` set, the translation notice, and the footer all liv
   a link back to the English counterpart. Present on translated pages only; English pages
   have none.
 * **Footer.** "This site is open source. <Improve this page>", translated, linking to
-  `https://github.com/mthomason/MAD/edit/master/docs/{{ page.path }}`.
+  `https://github.com/mthomason/MAD/edit/master/docs/{{ page.path }}`. The footer also
+  links the localized website privacy page and provides the localized Cookie settings
+  control.
 
 ## Exclusions
 
