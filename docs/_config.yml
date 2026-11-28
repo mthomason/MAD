@@ -6,7 +6,7 @@
 # _layouts/default.html.
 
 title: MAD
-tagline: Mobile Analytics Document — Open Relational Reporting Format, Engine, and Native macOS & iOS Designer
+tagline: Mobile Analytics Document — Open Relational Reporting Format, Engine, and Native macOS, Windows & iOS Designer
 description: >-
   An open format and embeddable engine for relational reporting — where every
   report is a portable query graph, a materialized SQLite table, and a
@@ -57,28 +57,30 @@ defaults:
     values:
       layout: default
       image: /assets/og-card.png
+      lang: en-US
+      locale: en_US
   - scope:
-      path: "zh"
+      path: "zh/"
     values:
       lang: zh-CN
       locale: zh_CN
   - scope:
-      path: "ja"
+      path: "ja/"
     values:
       lang: ja-JP
       locale: ja_JP
   - scope:
-      path: "pt-br"
+      path: "pt-br/"
     values:
       lang: pt-BR
       locale: pt_BR
   - scope:
-      path: "de"
+      path: "de/"
     values:
       lang: de-DE
       locale: de_DE
   - scope:
-      path: "es"
+      path: "es/"
     values:
       lang: es-419
       locale: es_419

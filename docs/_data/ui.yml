@@ -1,0 +1,157 @@
+# Localized interface strings for the documentation layout.
+en-US:
+  skip: Skip to content
+  menu: Menu
+  close: Close
+  format: Format
+  apps: Apps
+  composition: Composition
+  vision: Vision
+  developers: Developers
+  tutorials: Tutorials
+  documentation: Documentation
+  on_this_page: On this page
+  language: Language
+  privacy: Privacy
+  cookie_settings: Cookie settings
+  improve_page: Improve this page
+  open_source: This site is open source.
+  home: MAD documentation home
+  sidebar_nav: Documentation navigation
+  footer_nav: Footer
+  main_nav: Documentation sections
+  consent_label: Analytics cookies
+  consent_text: This site uses Google Analytics to understand how the documentation is used. You can accept or decline analytics cookies.
+  consent_accept: Accept
+  consent_decline: Decline
+
+zh-CN:
+  skip: 跳到内容
+  menu: 菜单
+  close: 关闭
+  format: 格式
+  apps: 应用
+  composition: 组合报表
+  vision: 愿景
+  developers: 开发者
+  tutorials: 教程
+  documentation: 文档
+  on_this_page: 本页内容
+  language: 语言
+  privacy: 隐私
+  cookie_settings: Cookie 设置
+  improve_page: 改进此页
+  open_source: 本站点为开源项目。
+  home: MAD 文档首页
+  sidebar_nav: 文档导航
+  footer_nav: 页脚
+  main_nav: 文档章节
+  consent_label: 分析 Cookie
+  consent_text: 本站使用 Google Analytics 了解文档的使用情况。您可以接受或拒绝分析 Cookie。
+  consent_accept: 接受
+  consent_decline: 拒绝
+
+ja-JP:
+  skip: コンテンツへスキップ
+  menu: メニュー
+  close: 閉じる
+  format: フォーマット
+  apps: アプリ
+  composition: コンポジション
+  vision: ビジョン
+  developers: 開発者
+  tutorials: チュートリアル
+  documentation: ドキュメント
+  on_this_page: このページ
+  language: 言語
+  privacy: プライバシー
+  cookie_settings: Cookie 設定
+  improve_page: このページを改善する
+  open_source: このサイトはオープンソースです。
+  home: MAD ドキュメントのホーム
+  sidebar_nav: ドキュメントナビゲーション
+  footer_nav: フッター
+  main_nav: ドキュメントセクション
+  consent_label: 分析 Cookie
+  consent_text: このサイトはドキュメントの利用状況を把握するために Google Analytics を使用しています。分析 Cookie を許可または拒否できます。
+  consent_accept: 許可
+  consent_decline: 拒否
+
+pt-BR:
+  skip: Pular para o conteúdo
+  menu: Menu
+  close: Fechar
+  format: Formato
+  apps: Aplicativos
+  composition: Composição
+  vision: Visão
+  developers: Desenvolvedores
+  tutorials: Tutoriais
+  documentation: Documentação
+  on_this_page: Nesta página
+  language: Idioma
+  privacy: Privacidade
+  cookie_settings: Configurações de cookies
+  improve_page: Melhore esta página
+  open_source: Este site é open source.
+  home: Início da documentação do MAD
+  sidebar_nav: Navegação da documentação
+  footer_nav: Rodapé
+  main_nav: Seções da documentação
+  consent_label: Cookies de análise
+  consent_text: Este site usa o Google Analytics para entender como a documentação é usada. Aceite ou recuse os cookies de análise.
+  consent_accept: Aceitar
+  consent_decline: Recusar
+
+de-DE:
+  skip: Zum Inhalt springen
+  menu: Menü
+  close: Schließen
+  format: Format
+  apps: Anwendungen
+  composition: Komposition
+  vision: Vision
+  developers: Entwickler
+  tutorials: Tutorials
+  documentation: Dokumentation
+  on_this_page: Auf dieser Seite
+  language: Sprache
+  privacy: Datenschutz
+  cookie_settings: Cookie-Einstellungen
+  improve_page: Diese Seite verbessern
+  open_source: Diese Website ist Open Source.
+  home: Startseite der MAD-Dokumentation
+  sidebar_nav: Dokumentationsnavigation
+  footer_nav: Fußzeile
+  main_nav: Dokumentationsabschnitte
+  consent_label: Analyse-Cookies
+  consent_text: Diese Website verwendet Google Analytics, um die Nutzung der Dokumentation zu verstehen. Sie können Analyse-Cookies zustimmen oder ablehnen.
+  consent_accept: Zustimmen
+  consent_decline: Ablehnen
+
+es-419:
+  skip: Saltar al contenido
+  menu: Menú
+  close: Cerrar
+  format: Formato
+  apps: Aplicaciones
+  composition: Composición
+  vision: Visión
+  developers: Desarrolladores
+  tutorials: Tutoriales
+  documentation: Documentación
+  on_this_page: En esta página
+  language: Idioma
+  privacy: Privacidad
+  cookie_settings: Configuración de cookies
+  improve_page: Mejora esta página
+  open_source: Este sitio es de código abierto.
+  home: Inicio de la documentación de MAD
+  sidebar_nav: Navegación de la documentación
+  footer_nav: Pie de página
+  main_nav: Secciones de la documentación
+
+  consent_label: Cookies de análisis
+  consent_text: Este sitio usa Google Analytics para entender cómo se utiliza la documentación. Puede aceptar o rechazar las cookies de análisis.
+  consent_accept: Aceptar
+  consent_decline: Rechazar
