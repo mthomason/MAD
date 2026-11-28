@@ -30,6 +30,7 @@ BANNED = (
 
 EXCLUDED_DIRS = {
 	".git",
+	".venv",
 	"_site",
 	".jekyll-cache",
 	"project",
