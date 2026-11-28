@@ -236,9 +236,9 @@ Run from the repository root unless a step says otherwise.
 
 2. **Check internal links and images.** Zero broken internal `href`/`src` across the
    built site. Localized pages point at language-suffixed screenshots
-   (`macos-native-mad-query-de.png`, `...-pt-BR.png`, `...-zh-CN.png`); the English
-   pages and `README.md` keep the unsuffixed copies. A new language supplies its two
-   screenshots in the same pass as its pages.
+   (`macos-native-mad-query-de.webp`, `...-pt-BR.webp`, `...-zh-CN.webp`); the English
+   pages and `README.md` keep the unsuffixed `.webp` copies. A new language supplies its
+   two WebP screenshots in the same pass as its pages.
 
    ```sh
    python3 - <<'PY'
@@ -284,7 +284,7 @@ Run from the repository root unless a step says otherwise.
    done
    ```
 
-   Expected: no output for any language. Each language serves its 30 pages (the English
+   Expected: no output for any language. Each language serves its 31 pages (the English
    set includes `/assets/london.html`, the sample report, and `/404.html`, which are
    excluded here).
 
@@ -346,27 +346,29 @@ Spanish (`es-419`, directory `docs/es/`, suffix `_es`, label `Español`) was the
 added, on 2026-11-03, and followed these steps. The same steps apply to any language;
 substitute its tag, directory, suffix, and label.
 
-1. **Create `docs/<lang>/`** and translate the 30 website pages, mirroring the English
+1. **Create `docs/<lang>/`** and translate the 31 website pages, mirroring the English
    relative paths, including the `developers/` tree. Each page gets its BCP-47 tag as
    `lang:` in its front matter — for Spanish, `lang: es-419` on every page.
 2. **Add a `_config.yml` default** so pages without an explicit `lang` still resolve:
 
    ```yaml
      - scope:
-         path: "es"
+         path: "es/"
        values:
          lang: es-419
          locale: es_419
    ```
 
-   The `*/project`, `*/archive`, and `*/superpowers` exclusions already cover the new
-   directory.
-3. **Add the layout branch** in `docs/_layouts/default.html`: an `is_es` flag, a
-   `base_url` strip for `/es`, an `es` candidate and match with a `/es/` fallback, the
-   `hreflang="es-419"` link (plus the neutral `hreflang="es"` alternate pointing at the
-   same URL, when the variant is regional), the translation notice, the footer string,
-   and the five section-navigation labels (`Format`, `Apps`, `Composition`, `Developers`,
-   `Vision`).
+   The trailing slash is required: Jekyll matches these scopes by prefix, so a bare
+   `"de"` also matches `developers/`. The `*/project`, `*/archive`, and `*/superpowers`
+   exclusions already cover the new directory.
+3. **Add the layout branch** in `docs/_layouts/default.html`: an `is_es` flag, the
+   `section_root` and `current_language` values, a `base_url` strip for `/es`, an `es`
+   candidate and match with a `/es/` fallback, the `hreflang="es-419"` link (plus the
+   neutral `hreflang="es"` alternate pointing at the same URL, when the variant is
+   regional), and the translation notice. Add the language's interface strings to
+   `docs/_data/ui.yml`; the layout reads the skip link, menu, section labels, on-page
+   TOC, privacy, Cookie settings, footer, and consent text from there.
 4. **Add the switcher entry in every existing branch.** The layout has one `<nav>` block
    per language (English, Chinese, Japanese, Portuguese, German, Spanish); each must list
    the new label in the fixed order, and the new block must list the other languages.

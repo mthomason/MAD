@@ -18,6 +18,10 @@ This site publishes the open `.mad` specification, the application guides, and t
 
 Google Analytics 4 (measurement ID `G-JZX1KC1NKC`) records page views and events such as following links. The data includes the pages you visit, the referring page or site, an approximate location derived from your IP address, and general device and browser information (for example, screen size, language, and operating system). It does not include your name, email address, account, or the contents of any report or database you work with. This site has no accounts and does not ask you to submit report data.
 
+## Hosting
+
+This site is served by GitHub Pages. GitHub may process request data such as your IP address, browser information, and the requested page to deliver the site and protect the service. GitHub describes that processing in its Privacy Statement at <https://docs.github.com/site-policy/privacy-policies/github-privacy-statement>.
+
 ## Cookies and local storage
 
 Google Analytics sets the `_ga` cookie and a `_ga_<measurement-id>` cookie to distinguish readers and sessions. The site stores your analytics choice in the `mad-analytics-consent` key in your browser's local storage. These values are used only for the measurement described here; this site runs no advertising or personalization.
@@ -28,11 +32,11 @@ In the EEA, the UK, and Switzerland, analytics storage is denied until you accep
 
 ## How long data is kept
 
-Google Analytics retains event data according to the retention setting for the MAD property; Google's default retention for event data is 14 months. The `mad-analytics-consent` local-storage value stays in your browser until you change it with Cookie settings or clear your browser data.
+Google Analytics retains event data according to the retention setting for the MAD property; Google's standard retention options are 2 and 14 months. The `mad-analytics-consent` local-storage value stays in your browser until you change it with Cookie settings or clear your browser data.
 
 ## Sharing and advertising
 
-Google acts as our analytics processor. We do not sell data, run advertising, or enable Google signals or ad personalization; the tag is configured with `allow_google_signals: false` and `allow_ad_personalization_signals: false`, and ad storage is denied. Google may process the data on its systems as described in Google's privacy policy at <https://policies.google.com/privacy>.
+Google acts as our analytics processor. We do not sell data, run advertising, or enable Google signals or ad personalization; the tag is configured with `allow_google_signals: false` and `allow_ad_personalization_signals: false`, and ad storage is denied. Google may process the data on its systems as described in Google's privacy policy at <https://policies.google.com/privacy>. Google and GitHub may process data in the United States and other countries; each describes its safeguards in its own privacy policy.
 
 ## Opting out
 
