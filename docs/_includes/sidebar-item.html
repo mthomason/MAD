@@ -1,0 +1,2 @@
+{%- assign label = include.item.title | default: include.item.name | default: include.item.url -%}
+<li><a href="{{ include.item.url | relative_url }}"{% if include.item.url == include.current %} class="is-active" aria-current="page"{% endif %}>{{ label | escape }}</a></li>

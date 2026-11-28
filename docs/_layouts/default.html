@@ -1,5 +1,6 @@
 <!DOCTYPE html>
 {% assign page_lang = page.lang | default: site.lang | default: "en-US" -%}
+{%- assign ui = site.data.ui[page_lang] -%}
 {%- assign is_zh = false -%}
 {%- assign is_ja = false -%}
 {%- assign is_pt = false -%}
@@ -11,18 +12,29 @@
 {%- if page_lang contains "de" -%}{%- assign is_de = true -%}{%- endif -%}
 {%- if page_lang contains "es" -%}{%- assign is_es = true -%}{%- endif -%}
 {%- if is_zh -%}
-  {%- assign base_url = page.url | remove_first: "/zh" -%}
+  {%- assign section_root = "/zh" -%}
+  {%- assign current_language = "简体中文" -%}
 {%- elsif is_ja -%}
-  {%- assign base_url = page.url | remove_first: "/ja" -%}
+  {%- assign section_root = "/ja" -%}
+  {%- assign current_language = "日本語" -%}
 {%- elsif is_pt -%}
-  {%- assign base_url = page.url | remove_first: "/pt-br" -%}
+  {%- assign section_root = "/pt-br" -%}
+  {%- assign current_language = "Português (Brasil)" -%}
 {%- elsif is_de -%}
-  {%- assign base_url = page.url | remove_first: "/de" -%}
+  {%- assign section_root = "/de" -%}
+  {%- assign current_language = "Deutsch" -%}
 {%- elsif is_es -%}
-  {%- assign base_url = page.url | remove_first: "/es" -%}
+  {%- assign section_root = "/es" -%}
+  {%- assign current_language = "Español" -%}
 {%- else -%}
-  {%- assign base_url = page.url -%}
+  {%- assign section_root = "" -%}
+  {%- assign current_language = "English" -%}
 {%- endif -%}
+{%- assign is_en = false -%}
+{%- unless is_zh or is_ja or is_pt or is_de or is_es -%}{%- assign is_en = true -%}{%- endunless -%}
+{%- assign home_url = section_root | append: "/" -%}
+{%- assign base_url = page.url -%}
+{%- if section_root != "" -%}{%- assign base_url = page.url | remove_first: section_root -%}{%- endif -%}
 {%- if base_url == "" -%}{%- assign base_url = "/" -%}{%- endif -%}
 {%- assign english_candidate = base_url -%}
 {%- assign chinese_candidate = "/zh" | append: base_url -%}
@@ -42,6 +54,40 @@
 {%- if portuguese_match -%}{%- assign portuguese_url = portuguese_candidate -%}{%- else -%}{%- assign portuguese_url = "/pt-br/" -%}{%- endif -%}
 {%- if german_match -%}{%- assign german_url = german_candidate -%}{%- else -%}{%- assign german_url = "/de/" -%}{%- endif -%}
 {%- if spanish_match -%}{%- assign spanish_url = spanish_candidate -%}{%- else -%}{%- assign spanish_url = "/es/" -%}{%- endif -%}
+{%- assign format_suffixes = "/README.html,/01-document.html,/02-container.html,/03-store.html,/04-reading-writing.html,/05-companion-files.html,/06-hazards.html,/07-normative.html,/08-open-questions.html,/09-verification.html" | split: "," -%}
+{%- assign apps_macos_url = section_root | append: "/macos.html" -%}
+{%- assign apps_windows_url = section_root | append: "/windows.html" -%}
+{%- assign composition_url = section_root | append: "/composition.html" -%}
+{%- assign vision_url = section_root | append: "/vision.html" -%}
+{%- assign privacy_url = section_root | append: "/privacy.html" -%}
+{%- assign nav_pages = site.pages | where: "lang", page_lang -%}
+{%- assign format_pages = "" | split: "" -%}
+{%- for suffix in format_suffixes -%}
+  {%- assign target = section_root | append: suffix -%}
+  {%- assign one = nav_pages | where: "url", target -%}
+  {%- assign format_pages = format_pages | concat: one -%}
+{%- endfor -%}
+{%- assign apps_pages = "" | split: "" -%}
+{%- assign one = nav_pages | where: "url", apps_macos_url -%}{%- assign apps_pages = apps_pages | concat: one -%}
+{%- assign one = nav_pages | where: "url", apps_windows_url -%}{%- assign apps_pages = apps_pages | concat: one -%}
+{%- assign composition_pages = nav_pages | where: "url", composition_url -%}
+{%- assign vision_pages = nav_pages | where: "url", vision_url -%}
+{%- assign developer_pages = nav_pages | where_exp: "p", "p.url contains '/developers/'" | sort: "url" -%}
+{%- assign tutorial_pages = nav_pages | where_exp: "p", "p.url contains '/tutorials/'" | sort: "url" -%}
+{%- assign privacy_page = nav_pages | where: "url", privacy_url | first -%}
+{%- assign is_format = false -%}
+{%- for suffix in format_suffixes -%}
+  {%- assign target = section_root | append: suffix -%}
+  {%- if page.url == target -%}{%- assign is_format = true -%}{%- endif -%}
+{%- endfor -%}
+{%- assign is_apps = false -%}
+{%- if page.url == apps_macos_url or page.url == apps_windows_url -%}{%- assign is_apps = true -%}{%- endif -%}
+{%- assign is_developers = false -%}
+{%- if page.url contains "/developers/" -%}{%- assign is_developers = true -%}{%- endif -%}
+{%- assign is_home = false -%}
+{%- if page.url == home_url -%}{%- assign is_home = true -%}{%- endif -%}
+{%- assign has_content_h1 = false -%}
+{%- if content contains "<h1" -%}{%- assign has_content_h1 = true -%}{%- endif -%}
 <html lang="{{ page_lang }}">
   <head>
     <meta charset="UTF-8">
@@ -69,102 +115,161 @@
     <link rel="stylesheet" href="{{ "/assets/css/site.css?v=" | append: site.github.build_revision | relative_url }}">
     {% include head-custom.html %}
   </head>
-  <body>
-    <div class="container-lg px-3 my-5 markdown-body">
-      <nav class="language-switch" aria-label="Language" style="display: flex; gap: 0.5rem; justify-content: flex-end; font-size: 0.875rem; margin-bottom: 1rem;">
-        {% if is_zh %}
-        <a href="{{ english_url | relative_url }}" lang="en" hreflang="en">English</a>
-        <span aria-current="page" lang="zh-CN">简体中文</span>
-        <a href="{{ japanese_url | relative_url }}" lang="ja-JP" hreflang="ja-JP">日本語</a>
-        <a href="{{ portuguese_url | relative_url }}" lang="pt-BR" hreflang="pt-BR">Português (Brasil)</a>
-        <a href="{{ german_url | relative_url }}" lang="de-DE" hreflang="de-DE">Deutsch</a>
-        <a href="{{ spanish_url | relative_url }}" lang="es-419" hreflang="es-419">Español</a>
-        {% elsif is_ja %}
-        <a href="{{ english_url | relative_url }}" lang="en" hreflang="en">English</a>
-        <a href="{{ chinese_url | relative_url }}" lang="zh-CN" hreflang="zh-CN">简体中文</a>
-        <span aria-current="page" lang="ja-JP">日本語</span>
-        <a href="{{ portuguese_url | relative_url }}" lang="pt-BR" hreflang="pt-BR">Português (Brasil)</a>
-        <a href="{{ german_url | relative_url }}" lang="de-DE" hreflang="de-DE">Deutsch</a>
-        <a href="{{ spanish_url | relative_url }}" lang="es-419" hreflang="es-419">Español</a>
-        {% elsif is_pt %}
-        <a href="{{ english_url | relative_url }}" lang="en" hreflang="en">English</a>
-        <a href="{{ chinese_url | relative_url }}" lang="zh-CN" hreflang="zh-CN">简体中文</a>
-        <a href="{{ japanese_url | relative_url }}" lang="ja-JP" hreflang="ja-JP">日本語</a>
-        <span aria-current="page" lang="pt-BR">Português (Brasil)</span>
-        <a href="{{ german_url | relative_url }}" lang="de-DE" hreflang="de-DE">Deutsch</a>
-        <a href="{{ spanish_url | relative_url }}" lang="es-419" hreflang="es-419">Español</a>
-        {% elsif is_de %}
-        <a href="{{ english_url | relative_url }}" lang="en" hreflang="en">English</a>
-        <a href="{{ chinese_url | relative_url }}" lang="zh-CN" hreflang="zh-CN">简体中文</a>
-        <a href="{{ japanese_url | relative_url }}" lang="ja-JP" hreflang="ja-JP">日本語</a>
-        <a href="{{ portuguese_url | relative_url }}" lang="pt-BR" hreflang="pt-BR">Português (Brasil)</a>
-        <span aria-current="page" lang="de-DE">Deutsch</span>
-        <a href="{{ spanish_url | relative_url }}" lang="es-419" hreflang="es-419">Español</a>
-        {% elsif is_es %}
-        <a href="{{ english_url | relative_url }}" lang="en" hreflang="en">English</a>
-        <a href="{{ chinese_url | relative_url }}" lang="zh-CN" hreflang="zh-CN">简体中文</a>
-        <a href="{{ japanese_url | relative_url }}" lang="ja-JP" hreflang="ja-JP">日本語</a>
-        <a href="{{ portuguese_url | relative_url }}" lang="pt-BR" hreflang="pt-BR">Português (Brasil)</a>
-        <a href="{{ german_url | relative_url }}" lang="de-DE" hreflang="de-DE">Deutsch</a>
-        <span aria-current="page" lang="es-419">Español</span>
-        {% else %}
-        <span aria-current="page" lang="en">English</span>
-        <a href="{{ chinese_url | relative_url }}" lang="zh-CN" hreflang="zh-CN">简体中文</a>
-        <a href="{{ japanese_url | relative_url }}" lang="ja-JP" hreflang="ja-JP">日本語</a>
-        <a href="{{ portuguese_url | relative_url }}" lang="pt-BR" hreflang="pt-BR">Português (Brasil)</a>
-        <a href="{{ german_url | relative_url }}" lang="de-DE" hreflang="de-DE">Deutsch</a>
-        <a href="{{ spanish_url | relative_url }}" lang="es-419" hreflang="es-419">Español</a>
+  <body class="docs-page{% if is_home %} is-home{% endif %}">
+    <a class="skip-link" href="#main-content">{{ ui.skip }}</a>
+
+    <header class="site-header">
+      <div class="header-inner">
+        <a class="site-brand" href="{{ home_url | relative_url }}" aria-label="{{ ui.home | escape }}">
+          <img src="{{ "/assets/mad-designer-macos-icon-128.png" | relative_url }}" alt="" width="32" height="32">
+          <span class="brand-name">{{ site.title }}</span>
+        </a>
+
+        <nav class="section-nav" aria-label="{{ ui.main_nav | escape }}">
+          <a href="{{ section_root | append: "/README.html" | relative_url }}"{% if is_format %} class="is-active" aria-current="true"{% endif %}>{{ ui.format }}</a>
+          <a href="{{ apps_macos_url | relative_url }}"{% if is_apps %} class="is-active" aria-current="true"{% endif %}>{{ ui.apps }}</a>
+          <a href="{{ composition_url | relative_url }}"{% if page.url == composition_url %} class="is-active" aria-current="true"{% endif %}>{{ ui.composition }}</a>
+          <a href="{{ section_root | append: "/developers/" | relative_url }}"{% if is_developers %} class="is-active" aria-current="true"{% endif %}>{{ ui.developers }}</a>
+          <a href="{{ vision_url | relative_url }}"{% if page.url == vision_url %} class="is-active" aria-current="true"{% endif %}>{{ ui.vision }}</a>
+        </nav>
+
+        <div class="header-actions">
+          <button class="menu-toggle" type="button" aria-expanded="false" aria-controls="docs-sidebar" data-menu="{{ ui.menu | escape }}" data-close="{{ ui.close | escape }}">
+            <span class="menu-icon" aria-hidden="true"><span></span><span></span><span></span></span>
+            <span class="menu-text">{{ ui.menu }}</span>
+          </button>
+
+          <nav class="lang-nav" aria-label="{{ ui.language | escape }}">
+            <details class="lang-menu">
+              <summary>
+                <span class="lang-current">{{ current_language }}</span>
+                <span class="chevron" aria-hidden="true">&#9662;</span>
+              </summary>
+              <div class="lang-links">
+                {% if is_en %}<span aria-current="page" lang="en" hreflang="en">English</span>{% else %}<a href="{{ english_url | relative_url }}" lang="en" hreflang="en">English</a>{% endif %}
+                {% if is_zh %}<span aria-current="page" lang="zh-CN" hreflang="zh-CN">简体中文</span>{% else %}<a href="{{ chinese_url | relative_url }}" lang="zh-CN" hreflang="zh-CN">简体中文</a>{% endif %}
+                {% if is_ja %}<span aria-current="page" lang="ja-JP" hreflang="ja-JP">日本語</span>{% else %}<a href="{{ japanese_url | relative_url }}" lang="ja-JP" hreflang="ja-JP">日本語</a>{% endif %}
+                {% if is_pt %}<span aria-current="page" lang="pt-BR" hreflang="pt-BR">Português (Brasil)</span>{% else %}<a href="{{ portuguese_url | relative_url }}" lang="pt-BR" hreflang="pt-BR">Português (Brasil)</a>{% endif %}
+                {% if is_de %}<span aria-current="page" lang="de-DE" hreflang="de-DE">Deutsch</span>{% else %}<a href="{{ german_url | relative_url }}" lang="de-DE" hreflang="de-DE">Deutsch</a>{% endif %}
+                {% if is_es %}<span aria-current="page" lang="es-419" hreflang="es-419">Español</span>{% else %}<a href="{{ spanish_url | relative_url }}" lang="es-419" hreflang="es-419">Español</a>{% endif %}
+              </div>
+            </details>
+          </nav>
+        </div>
+      </div>
+    </header>
+
+    <div class="docs-layout">
+      <aside class="docs-sidebar" id="docs-sidebar" aria-label="{{ ui.sidebar_nav | escape }}">
+        <p class="sidebar-title">{{ ui.documentation }}</p>
+
+        {% if format_pages.size > 0 %}
+        <section class="sidebar-group">
+          <p class="sidebar-heading">{{ ui.format }}</p>
+          <ul class="sidebar-list">
+            {% for item in format_pages %}{% include sidebar-item.html item=item current=page.url %}{% endfor %}
+          </ul>
+        </section>
         {% endif %}
-      </nav>
 
-      {%- if is_zh -%}{%- assign section_root = "/zh" -%}{%- assign nav_format = "格式" -%}{%- assign nav_apps = "应用" -%}{%- assign nav_composition = "组合报表" -%}{%- assign nav_developers = "开发者" -%}{%- assign nav_vision = "愿景" -%}
-      {%- elsif is_ja -%}{%- assign section_root = "/ja" -%}{%- assign nav_format = "フォーマット" -%}{%- assign nav_apps = "アプリ" -%}{%- assign nav_composition = "コンポジション" -%}{%- assign nav_developers = "開発者" -%}{%- assign nav_vision = "ビジョン" -%}
-      {%- elsif is_pt -%}{%- assign section_root = "/pt-br" -%}{%- assign nav_format = "Formato" -%}{%- assign nav_apps = "Aplicativos" -%}{%- assign nav_composition = "Composição" -%}{%- assign nav_developers = "Desenvolvedores" -%}{%- assign nav_vision = "Visão" -%}
-      {%- elsif is_de -%}{%- assign section_root = "/de" -%}{%- assign nav_format = "Format" -%}{%- assign nav_apps = "Anwendungen" -%}{%- assign nav_composition = "Komposition" -%}{%- assign nav_developers = "Entwickler" -%}{%- assign nav_vision = "Vision" -%}
-      {%- elsif is_es -%}{%- assign section_root = "/es" -%}{%- assign nav_format = "Formato" -%}{%- assign nav_apps = "Aplicaciones" -%}{%- assign nav_composition = "Composición" -%}{%- assign nav_developers = "Desarrolladores" -%}{%- assign nav_vision = "Visión" -%}
-      {%- else -%}{%- assign section_root = "" -%}{%- assign nav_format = "Format" -%}{%- assign nav_apps = "Apps" -%}{%- assign nav_composition = "Composition" -%}{%- assign nav_developers = "Developers" -%}{%- assign nav_vision = "Vision" -%}{%- endif -%}
-      <nav class="section-nav" aria-label="Documentation sections" style="display: flex; gap: 0.75rem; flex-wrap: wrap; font-size: 0.875rem; margin-bottom: 1rem;">
-        <a href="{{ section_root | append: "/README.html" | relative_url }}">{{ nav_format }}</a>
-        <span aria-hidden="true">·</span>
-        <a href="{{ section_root | append: "/macos.html" | relative_url }}">{{ nav_apps }}</a>
-        <span aria-hidden="true">·</span>
-        <a href="{{ section_root | append: "/composition.html" | relative_url }}">{{ nav_composition }}</a>
-        <span aria-hidden="true">·</span>
-        <a href="{{ section_root | append: "/developers/" | relative_url }}">{{ nav_developers }}</a>
-        <span aria-hidden="true">·</span>
-        <a href="{{ section_root | append: "/vision.html" | relative_url }}">{{ nav_vision }}</a>
-      </nav>
+        {% if apps_pages.size > 0 %}
+        <section class="sidebar-group">
+          <p class="sidebar-heading">{{ ui.apps }}</p>
+          <ul class="sidebar-list">
+            {% for item in apps_pages %}{% include sidebar-item.html item=item current=page.url %}{% endfor %}
+          </ul>
+        </section>
+        {% endif %}
 
-      {% if site.title and site.title != page.title %}
-      <h1><a href="{% if is_zh %}{{ "/zh/" | relative_url }}{% elsif is_ja %}{{ "/ja/" | relative_url }}{% elsif is_pt %}{{ "/pt-br/" | relative_url }}{% elsif is_de %}{{ "/de/" | relative_url }}{% elsif is_es %}{{ "/es/" | relative_url }}{% else %}{{ "/" | absolute_url }}{% endif %}"><img src="{{ "/assets/mad-designer-macos-icon-128.png" | relative_url }}" alt="MAD Designer icon" width="36" height="36" style="vertical-align: middle; margin-right: 8px;" />{{ site.title }}</a></h1>
-      {% endif %}
+        {% if composition_pages.size > 0 %}
+        <section class="sidebar-group">
+          <p class="sidebar-heading">{{ ui.composition }}</p>
+          <ul class="sidebar-list">
+            {% for item in composition_pages %}{% include sidebar-item.html item=item current=page.url %}{% endfor %}
+          </ul>
+        </section>
+        {% endif %}
 
-      {{ content }}
+        {% if developer_pages.size > 0 %}
+        <section class="sidebar-group">
+          <p class="sidebar-heading">{{ ui.developers }}</p>
+          <ul class="sidebar-list">
+            {% for item in developer_pages %}{% include sidebar-item.html item=item current=page.url %}{% endfor %}
+          </ul>
+        </section>
+        {% endif %}
 
-      {% if is_zh %}
-      <p class="translation-note"><small>本页为英文原文的简体中文翻译；如有出入，以<a href="{{ english_url | relative_url }}" hreflang="en">英文原文</a>为准。</small></p>
-      {% elsif is_ja %}
-      <p class="translation-note"><small>このページは英語原文の日本語翻訳です。内容に相違がある場合は、<a href="{{ english_url | relative_url }}" hreflang="en">英語原文</a>が優先されます。</small></p>
-      {% elsif is_pt %}
-      <p class="translation-note"><small>Esta página é uma tradução para o português do Brasil do original em inglês; em caso de divergência, prevalece a <a href="{{ english_url | relative_url }}" hreflang="en">versão original em inglês</a>.</small></p>
-      {% elsif is_de %}
-      <p class="translation-note"><small>Diese Seite ist eine deutsche Übersetzung des englischen Originals; bei Abweichungen ist der <a href="{{ english_url | relative_url }}" hreflang="en">englische Originaltext</a> maßgeblich.</small></p>
-      {% elsif is_es %}
-      <p class="translation-note"><small>Esta página es una traducción al español del original en inglés; en caso de discrepancia, prevalece la <a href="{{ english_url | relative_url }}" hreflang="en">versión original en inglés</a>.</small></p>
-      {% endif %}
+        {% if tutorial_pages.size > 0 %}
+        <section class="sidebar-group">
+          <p class="sidebar-heading">{{ ui.tutorials }}</p>
+          <ul class="sidebar-list">
+            {% for item in tutorial_pages %}{% include sidebar-item.html item=item current=page.url %}{% endfor %}
+          </ul>
+        </section>
+        {% endif %}
 
-      <div class="footer border-top border-gray-light mt-5 pt-3 text-right text-gray">
-        {% if is_zh %}本站点为开源项目。<a href="https://github.com/mthomason/MAD/edit/master/docs/{{ page.path }}">改进此页</a>。{% elsif is_ja %}このサイトはオープンソースです。<a href="https://github.com/mthomason/MAD/edit/master/docs/{{ page.path }}">このページを改善する</a>。{% elsif is_pt %}Este site é open source. <a href="https://github.com/mthomason/MAD/edit/master/docs/{{ page.path }}">Melhore esta página</a>.{% elsif is_de %}Diese Website ist Open Source. <a href="https://github.com/mthomason/MAD/edit/master/docs/{{ page.path }}">Diese Seite verbessern</a>.{% elsif is_es %}Este sitio es de código abierto. <a href="https://github.com/mthomason/MAD/edit/master/docs/{{ page.path }}">Mejora esta página</a>.{% else %}This site is open source. <a href="https://github.com/mthomason/MAD/edit/master/docs/{{ page.path }}">Improve this page</a>.{% endif %}
-      </div>
+        {% if vision_pages.size > 0 %}
+        <section class="sidebar-group">
+          <p class="sidebar-heading">{{ ui.vision }}</p>
+          <ul class="sidebar-list">
+            {% for item in vision_pages %}{% include sidebar-item.html item=item current=page.url %}{% endfor %}
+          </ul>
+        </section>
+        {% endif %}
+
+        {% if privacy_page %}
+        <p class="sidebar-privacy"><a href="{{ privacy_url | relative_url }}"{% if page.url == privacy_url %} aria-current="page" class="is-active"{% endif %}>{{ ui.privacy }}</a></p>
+        {% endif %}
+      </aside>
+
+      <main id="main-content" class="docs-main" tabindex="-1">
+        {% unless has_content_h1 %}
+        <h1 class="page-brand"><a href="{{ home_url | relative_url }}"><img src="{{ "/assets/mad-designer-macos-icon-128.png" | relative_url }}" alt="" width="36" height="36"><span>{{ site.title }}</span></a></h1>
+        {% endunless %}
+
+        <article class="docs-content markdown-body{% if is_home %} landing{% endif %}">
+          {{ content }}
+        </article>
+
+        {% if is_zh %}
+        <p class="translation-note"><small>本页为英文原文的简体中文翻译；如有出入，以<a href="{{ english_url | relative_url }}" hreflang="en">英文原文</a>为准。</small></p>
+        {% elsif is_ja %}
+        <p class="translation-note"><small>このページは英語原文の日本語翻訳です。内容に相違がある場合は、<a href="{{ english_url | relative_url }}" hreflang="en">英語原文</a>が優先されます。</small></p>
+        {% elsif is_pt %}
+        <p class="translation-note"><small>Esta página é uma tradução para o português do Brasil do original em inglês; em caso de divergência, prevalece a <a href="{{ english_url | relative_url }}" hreflang="en">versão original em inglês</a>.</small></p>
+        {% elsif is_de %}
+        <p class="translation-note"><small>Diese Seite ist eine deutsche Übersetzung des englischen Originals; bei Abweichungen ist der <a href="{{ english_url | relative_url }}" hreflang="en">englische Originaltext</a> maßgeblich.</small></p>
+        {% elsif is_es %}
+        <p class="translation-note"><small>Esta página es una traducción al español del original en inglés; en caso de discrepancia, prevalece la <a href="{{ english_url | relative_url }}" hreflang="en">versión original en inglés</a>.</small></p>
+        {% endif %}
+      </main>
+
+      <aside class="docs-toc" id="docs-toc" aria-label="{{ ui.on_this_page | escape }}">
+        <p class="toc-title">{{ ui.on_this_page }}</p>
+        <ul class="toc-list" id="toc-list"></ul>
+      </aside>
     </div>
-    <div id="analytics-consent" class="analytics-consent" role="region" aria-label="{% if is_zh %}分析 Cookie{% elsif is_ja %}分析 Cookie{% elsif is_pt %}Cookies de análise{% elsif is_de %}Analyse-Cookies{% elsif is_es %}Cookies de análisis{% else %}Analytics cookies{% endif %}" hidden>
-      <p>{% if is_zh %}本站使用 Google Analytics 了解文档的使用情况。您可以接受或拒绝分析 Cookie。{% elsif is_ja %}このサイトはドキュメントの利用状況を把握するために Google Analytics を使用しています。分析 Cookie を許可または拒否できます。{% elsif is_pt %}Este site usa o Google Analytics para entender como a documentação é usada. Aceite ou recuse os cookies de análise.{% elsif is_de %}Diese Website verwendet Google Analytics, um die Nutzung der Dokumentation zu verstehen. Sie können Analyse-Cookies zustimmen oder ablehnen.{% elsif is_es %}Este sitio usa Google Analytics para entender cómo se utiliza la documentación. Puede aceptar o rechazar las cookies de análisis.{% else %}This site uses Google Analytics to understand how the documentation is used. You can accept or decline analytics cookies.{% endif %}</p>
+
+    <footer class="site-footer">
+      <div class="footer-inner">
+        <p class="footer-copy">{{ ui.open_source }} <a href="https://github.com/mthomason/MAD/edit/master/docs/{{ page.path }}">{{ ui.improve_page }}</a></p>
+        <nav class="footer-nav" aria-label="{{ ui.footer_nav | escape }}">
+          {% if privacy_page %}<a href="{{ privacy_url | relative_url }}"{% if page.url == privacy_url %} aria-current="page"{% endif %}>{{ ui.privacy }}</a>{% endif %}
+          <button type="button" class="footer-link-button" data-cookie-settings>{{ ui.cookie_settings }}</button>
+        </nav>
+      </div>
+    </footer>
+
+    <div id="analytics-consent" class="analytics-consent" role="region" aria-label="{{ ui.consent_label | escape }}" hidden>
+      <p>{{ ui.consent_text }}</p>
       <div class="analytics-consent-actions">
-        <button type="button" data-consent="granted">{% if is_zh %}接受{% elsif is_ja %}許可{% elsif is_pt %}Aceitar{% elsif is_de %}Zustimmen{% elsif is_es %}Aceptar{% else %}Accept{% endif %}</button>
-        <button type="button" data-consent="denied">{% if is_zh %}拒绝{% elsif is_ja %}拒否{% elsif is_pt %}Recusar{% elsif is_de %}Ablehnen{% elsif is_es %}Rechazar{% else %}Decline{% endif %}</button>
+        <button type="button" data-consent="granted">{{ ui.consent_accept }}</button>
+        <button type="button" data-consent="denied">{{ ui.consent_decline }}</button>
       </div>
     </div>
+
     <script src="https://cdnjs.cloudflare.com/ajax/libs/anchor-js/4.1.0/anchor.min.js" integrity="sha256-lZaRhKri35AyJSypXXs4o6OPFTbTmUoltBbDCbdzegg=" crossorigin="anonymous"></script>
     <script>anchors.add();</script>
+    <script src="{{ "/assets/js/site.js" | relative_url }}" defer></script>
   </body>
 </html>
