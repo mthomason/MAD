@@ -70,9 +70,9 @@ La composición se distribuye en MAD Designer para **macOS** y **Windows** 0.8. 
 
 **[MAD Designer para macOS](../docs/es/macos.md)** — la aplicación de escritorio nativa de `AppKit` (`Mac/`), que muestra el lienzo visual de relaciones de **MAD Query** y el espacio de trabajo de diseño por bandas de **MAD Designer**:
 
-![Espacio de trabajo MAD Query en la aplicación nativa de macOS](../docs/assets/macos-native-mad-query-es.png)
+![Espacio de trabajo MAD Query en la aplicación nativa de macOS](../docs/assets/macos-native-mad-query-es.webp)
 
-![Espacio de trabajo MAD Designer en la aplicación nativa de macOS](../docs/assets/macos-native-mad-designer-es.png)
+![Espacio de trabajo MAD Designer en la aplicación nativa de macOS](../docs/assets/macos-native-mad-designer-es.webp)
 
 **MAD Designer para iOS**, desde la elección de una fuente de datos hasta la lectura del informe terminado en MAD Viewer (28 segundos; [vídeo](https://docs.everydayapps.com/assets/app-preview.mp4)):
 

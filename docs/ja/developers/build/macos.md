@@ -177,10 +177,10 @@ lang: ja-JP
 - `Mac/build/MAD-Designer-macOS.zip`
 - `Mac/build/MAD-Designer-macOS.dmg`
 
-ネイティブmacOSアプリケーションの公開ユーザーおよび開発者ドキュメントは[`docs/macos.md`](../../macos.md)（スクリーンショットは`docs/assets/macos-native-mad-query.png`と`docs/assets/macos-native-mad-designer.png`）と[`Mac/README.md`](https://github.com/mthomason/MAD/blob/master/Mac/README.md)に公開されています。
+ネイティブmacOSアプリケーションの公開ユーザーおよび開発者ドキュメントは[`docs/macos.md`](../../macos.md)（スクリーンショットは`docs/assets/macos-native-mad-query.webp`と`docs/assets/macos-native-mad-designer.webp`）と[`Mac/README.md`](https://github.com/mthomason/MAD/blob/master/Mac/README.md)に公開されています。
 
 ### 継続的インテグレーション（完了）
 
-`.github/workflows/macos.yml`はすべてのプルリクエストと`master`へのプッシュで実行されます。Compressor静的ライブラリをビルド（およびキャッシュ）し、ランナーから発見されたiPhoneシミュレータで`MADBarcodes`と`MAD`スイートを実行し、iOS `MAD Designer`スキームをビルドし、`./Mac/build.sh --smoke-test`を実行します。Aboutウィンドウはエンジンバージョン（`MADMeta.plist`、`v9.0 (r4433)`）とmacOSアプリケーションバージョン（`CFBundleShortVersionString`、`v0.7`）を別個の値として報告し、Windows AboutウィンドウのPhase 6f後の提示に一致します。
+`.github/workflows/macos.yml`はすべてのプルリクエストと`master`へのプッシュで実行されます。Compressor静的ライブラリをビルド（およびキャッシュ）し、ランナーから発見されたiPhoneシミュレータで`MADBarcodes`と`MAD`スイートを実行し、iOS `MAD Designer`スキームをビルドし、`./Mac/build.sh --smoke-test`を実行します。Aboutウィンドウはエンジンバージョン（`MADMeta.plist`、`v9.1 (r5164)`）とmacOSアプリケーションバージョン（`CFBundleShortVersionString`、`v0.8`）を別個の値として報告し、Windows AboutウィンドウのPhase 6f後の提示に一致します。
 
 `macos-latest`はarm64ランナーで、`Mac/build.sh`は`platform=macOS,arch=arm64`向けにフレームワークをビルドします。最初の実行は3プラットフォーム向けのすべての固定サードパーティソースをダウンロードしてコンパイルします（およそ15〜40分）。後の実行はActionsキャッシュから`Compressor/library`を復元し、ensureステップはノーオペレーションです。freetdsレシピは`config.guess`/`config.sub`をSavannahから一度だけリトライなしで取得するため、ワークフローは最初に`Compressor/media`をシードします（ワークフローのコメント参照）。ビルド失敗ではない残差: libarchiveのconfigureステップがCompressorのbzip2インストールではなくSDKの`libbz2.tbd`を見つけました。`BZIP2_LIBRARY`は現代のCMakeの`FindBZIP2`が読むヒントではないからです。SDKライブラリは存在し、アプリはbzip2 xcframeworkを処理します。

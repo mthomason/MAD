@@ -3,7 +3,7 @@ layout: default
 title: 适用于 macOS 的 MAD Designer
 description: >-
   适用于 SQLite、MySQL、MariaDB、PostgreSQL 和 SQL Server 的原生 macOS（AppKit）关系型报表设计器与查看器——可视化查询画布、带缩略图的带区报表设计器，以及 PDF/HTML/CSV/JSON 导出。
-image: /assets/macos-native-mad-designer-zh-CN.png
+image: /assets/og-card.png
 lang: zh-CN
 ---
 

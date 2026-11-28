@@ -1,7 +1,7 @@
 {
 	"name": "MAD — Mobile Analytics Document",
 	"short_name": "MAD",
-	"description": "An open format and embeddable engine for relational reporting — MAD Designer & MAD Viewer for macOS and iOS, the headless mad CLI, and the .mad specification.",
+	"description": "An open format and embeddable engine for relational reporting — MAD Designer & MAD Viewer for macOS, Windows, and iOS, the headless mad CLI for Linux and Windows, and the .mad specification.",
 	"icons": [
 		{
 			"src": "/assets/favicon-96x96.png",

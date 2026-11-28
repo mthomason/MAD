@@ -70,9 +70,9 @@ MAD 在**格式和引擎层面**解决报表问题：
 
 **[适用于 macOS 的 MAD Designer](../docs/zh/macos.md)**——原生 `AppKit` 桌面应用（`Mac/`），展示 **MAD Query** 可视化关系画布和 **MAD Designer** 带区布局工作区：
 
-![原生 macOS 应用中的 MAD Query 工作区](../docs/assets/macos-native-mad-query-zh-CN.png)
+![原生 macOS 应用中的 MAD Query 工作区](../docs/assets/macos-native-mad-query-zh-CN.webp)
 
-![原生 macOS 应用中的 MAD Designer 工作区](../docs/assets/macos-native-mad-designer-zh-CN.png)
+![原生 macOS 应用中的 MAD Designer 工作区](../docs/assets/macos-native-mad-designer-zh-CN.webp)
 
 **适用于 iOS 的 MAD Designer**，从选择数据源到在 MAD Viewer 中阅读完成的报表（28 秒；[视频](https://docs.everydayapps.com/assets/app-preview.mp4)）：
 
