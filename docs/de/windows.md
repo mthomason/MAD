@@ -3,7 +3,7 @@ layout: default
 title: MAD Designer für Windows
 description: >-
   Nativer relationaler Berichtsdesigner und -betrachter für Windows (WPF) für SQLite, MySQL, MariaDB, PostgreSQL und SQL Server — visuelle Abfrageleinwand, bandbasierter Berichtsdesigner, seitengenauer Betrachter und Export nach HTML/CSV/JSON, auf derselben headless Engine wie Linux und macOS.
-image: /assets/mad-designer-icon-512.png
+image: /assets/og-card.png
 lang: de-DE
 ---
 

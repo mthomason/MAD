@@ -3,7 +3,7 @@ layout: default
 title: MAD Designer for Windows
 description: >-
   SQLite、MySQL、MariaDB、PostgreSQL、SQL Server に対応する Windows（WPF）ネイティブのリレーショナルレポートデザイナー兼ビューア — ビジュアルクエリキャンバス、バンド型レポートデザイナー、ページ単位で正確なビューア、HTML/CSV/JSON へのエクスポートを、Linux と macOS と同じ headless エンジン上で提供します。
-image: /assets/mad-designer-icon-512.png
+image: /assets/og-card.png
 lang: ja-JP
 ---
 

@@ -3,7 +3,7 @@ layout: default
 title: 适用于 Windows 的 MAD Designer
 description: >-
   适用于 Windows（WPF）的原生关系型报表设计与查看器，支持 SQLite、MySQL、MariaDB、PostgreSQL 和 SQL Server——可视化查询画布、分带报表设计器、精确分页查看器，以及 HTML/CSV/JSON 导出，运行在与 Linux 和 macOS 相同的 headless 引擎之上。
-image: /assets/mad-designer-icon-512.png
+image: /assets/og-card.png
 lang: zh-CN
 ---
 

@@ -3,7 +3,7 @@ layout: default
 title: MAD Designer for Windows
 description: >-
   Native Windows (WPF) relational report designer and viewer for SQLite, MySQL, MariaDB, PostgreSQL, and SQL Server — visual query canvas, banded report designer, page-accurate viewer, and HTML/CSV/JSON export, over the same headless engine as Linux and macOS.
-image: /assets/mad-designer-icon-512.png
+image: /assets/og-card.png
 ---
 
 # <a href="https://raw.githubusercontent.com/mthomason/MAD/master/StaticResources/Images/icons/document/Designer%20Icon@3x.png"><img src="assets/mad-designer-icon-512.png" alt="MAD Designer for Windows icon" width="48" height="48" style="vertical-align: middle; margin-right: 10px;" /></a>MAD Designer for Windows

@@ -1,14 +1,14 @@
 ---
-title: MAD — Mobile Analytics Document
+title: Dokumentation
 description: >-
-  Ein offenes Format und eine einbettbare Engine für relationales Reporting — MAD Designer und MAD Viewer für natives macOS (AppKit) und iOS, die headless mad-CLI für Linux und Windows und die offene .mad-Spezifikation.
-image: /assets/mad-icons-banner.png
+  Ein offenes Format und eine einbettbare Engine für relationales Reporting — MAD Designer und MAD Viewer für natives macOS (AppKit), Windows und iOS, die headless mad-CLI für Linux und Windows und die offene .mad-Spezifikation.
+image: /assets/og-card.png
 lang: de-DE
 ---
 
 <p><a href="https://raw.githubusercontent.com/mthomason/MAD/master/StaticResources/Images/icons/document/Designer%20Icon@3x.png"><img src="../assets/mad-designer-macos-icon-256.png" alt="MAD Designer-Symbol" width="64" height="64" align="left" style="margin-right: 16px; margin-bottom: 8px;" /></a><strong>Ein offenes Format und eine einbettbare Engine für relationales Reporting — hier ist jeder Bericht ein portabler Abfragegraph, eine materialisierte SQLite-Tabelle und ein parametrisches Layout.</strong></p>
 
-MAD ist eine eingebettete Plattform für relationales Reporting für Ad-hoc-Abfragen, Berichte und Design: die Apps **MAD Designer** und **MAD Viewer** für iOS und natives macOS (`AppKit`), die headless Engine, die sie unter Linux und Windows ausführt, und das offene `.mad`-Dokumentformat. Eine `.mad`-Datei enthält die gesamte Definition eines Berichts — den Schema-Snapshot der Datenbank, den Abfragegraphen (Tabellen, Joins, Prädikate, Gruppierungen) und das bandbasierte Layout seiner Elemente — in weniger als 100 KB, sauber getrennt von der materialisierten SQLite-Tabelle (`.maddb` + `.mdcache`), die sie beim Aktualisieren erzeugt. Ein **Kompositionsbericht** kann mehrere Berichte — jeden mit eigener Abfrage, eigenem Layout und eigenen Daten — in einem Dokument kombinieren und dabei MySQL, PostgreSQL, SQL Server und SQLite ohne einen Föderationsserver verknüpfen.
+MAD ist eine eingebettete Plattform für relationales Reporting für Ad-hoc-Abfragen, Berichte und Design: die Apps **MAD Designer** und **MAD Viewer** für iOS, natives macOS (`AppKit`) und Windows, die headless Engine, die sie unter Linux und Windows ausführt, und das offene `.mad`-Dokumentformat. Eine `.mad`-Datei enthält die gesamte Definition eines Berichts — den Schema-Snapshot der Datenbank, den Abfragegraphen (Tabellen, Joins, Prädikate, Gruppierungen) und das bandbasierte Layout seiner Elemente — in weniger als 100 KB, sauber getrennt von der materialisierten SQLite-Tabelle (`.maddb` + `.mdcache`), die sie beim Aktualisieren erzeugt. Ein **Kompositionsbericht** kann mehrere Berichte — jeden mit eigener Abfrage, eigenem Layout und eigenen Daten — in einem Dokument kombinieren und dabei MySQL, PostgreSQL, SQL Server und SQLite ohne einen Föderationsserver verknüpfen.
 
 Der Code liegt auf
 [github.com/mthomason/MAD](https://github.com/mthomason/MAD), unter MIT-Lizenz;
@@ -30,9 +30,9 @@ die Namen und das App-Artwork sind von dieser Lizenz nicht abgedeckt (siehe
 
 **[MAD Designer für macOS](macos.html)** — native `AppKit`-Desktopanwendung (`NSDocument`, visuelle Abfrageleinwand für Tabellen und Joins, interaktive Minimap der Bereiche und bandbasierter Berichtsdesigner sowie seitenweise Anzeige von PDF/HTML/CSV/JSON-Berichten):
 
-![Arbeitsbereich MAD Query in der nativen macOS-Anwendung](../assets/macos-native-mad-query-de.png)
+![Arbeitsbereich MAD Query in der nativen macOS-Anwendung](../assets/macos-native-mad-query-de.webp)
 
-![Arbeitsbereich MAD Designer in der nativen macOS-Anwendung](../assets/macos-native-mad-designer-de.png)
+![Arbeitsbereich MAD Designer in der nativen macOS-Anwendung](../assets/macos-native-mad-designer-de.webp)
 
 **MAD Designer für iOS**, von der Auswahl einer Datenquelle bis zum fertigen
 Bericht in MAD Viewer:

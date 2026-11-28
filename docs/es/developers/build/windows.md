@@ -684,7 +684,7 @@ zoom, navegación de páginas y la línea de estado/papel abajo, dando al inform
 el área máxima.
 
 **About.** La ventana ahora informa dos identidades distintas: el motor
-(`v9.0 (r4433)`) y la aplicación de Windows (`v0.7`). La decisión asentada es
+(`v9.1 (r5164)`) y la aplicación de Windows (`v0.8`). La decisión asentada es
 que la aplicación de Windows está por debajo de 1.0 mientras el motor es maduro.
 
 **Accesibilidad y localización.** Las superficies de navegación y comandos tienen

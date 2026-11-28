@@ -70,9 +70,9 @@ Komposition wird in MAD Designer für **macOS** und **Windows** 0.8 ausgeliefert
 
 **[MAD Designer für macOS](../docs/de/macos.md)** — die native `AppKit`-Desktopanwendung (`Mac/`), mit der visuellen Beziehungsleinwand **MAD Query** und dem bandbasierten Layout-Arbeitsbereich **MAD Designer**:
 
-![Arbeitsbereich MAD Query in der nativen macOS-Anwendung](../docs/assets/macos-native-mad-query-de.png)
+![Arbeitsbereich MAD Query in der nativen macOS-Anwendung](../docs/assets/macos-native-mad-query-de.webp)
 
-![Arbeitsbereich MAD Designer in der nativen macOS-Anwendung](../docs/assets/macos-native-mad-designer-de.png)
+![Arbeitsbereich MAD Designer in der nativen macOS-Anwendung](../docs/assets/macos-native-mad-designer-de.webp)
 
 **MAD Designer für iOS**, von der Auswahl einer Datenquelle bis zum fertigen Bericht in MAD Viewer (28 Sekunden; [Video](https://docs.everydayapps.com/assets/app-preview.mp4)):
 

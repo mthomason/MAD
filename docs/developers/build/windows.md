@@ -717,7 +717,7 @@ zoom, page navigation and the status/paper line at the bottom, giving the report
 the maximum area.
 
 **About.** The window now reports two distinct identities: the engine
-(`v9.0 (r4433)`) and the Windows application (`v0.7`). The settled decision is
+(`v9.1 (r5164)`) and the Windows application (`v0.8`). The settled decision is
 that the Windows application is pre-1.0 while the engine is mature.
 
 **Accessibility and localization.** The navigation and command surfaces have

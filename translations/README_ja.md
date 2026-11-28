@@ -70,9 +70,9 @@ MADはレポーティングの課題を**フォーマットとエンジンのレ
 
 **[MAD Designer for macOS](../docs/ja/macos.md)**——ネイティブ`AppKit`デスクトップアプリケーション（`Mac/`）で、**MAD Query**のビジュアルリレーションシップキャンバスと**MAD Designer**のバンド型レイアウトワークスペースを表示しています：
 
-![ネイティブmacOSアプリケーションのMAD Queryワークスペース](../docs/assets/macos-native-mad-query.png)
+![ネイティブmacOSアプリケーションのMAD Queryワークスペース](../docs/assets/macos-native-mad-query.webp)
 
-![ネイティブmacOSアプリケーションのMAD Designerワークスペース](../docs/assets/macos-native-mad-designer.png)
+![ネイティブmacOSアプリケーションのMAD Designerワークスペース](../docs/assets/macos-native-mad-designer.webp)
 
 **MAD Designer for iOS**——データソースの選択からMAD Viewerで完成したレポートを閲覧するまで（28秒、[動画](https://docs.everydayapps.com/assets/app-preview.mp4)）：
 

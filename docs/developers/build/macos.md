@@ -290,7 +290,7 @@ Produces:
 - `Mac/build/MAD-Designer-macOS.zip`
 - `Mac/build/MAD-Designer-macOS.dmg`
 
-Public user and developer documentation for the native macOS application is published in [`docs/macos.md`](../../macos.md) (with screenshots at `docs/assets/macos-native-mad-query.png` and `docs/assets/macos-native-mad-designer.png`) and [`Mac/README.md`](https://github.com/mthomason/MAD/blob/master/Mac/README.md).
+Public user and developer documentation for the native macOS application is published in [`docs/macos.md`](../../macos.md) (with screenshots at `docs/assets/macos-native-mad-query.webp` and `docs/assets/macos-native-mad-designer.webp`) and [`Mac/README.md`](https://github.com/mthomason/MAD/blob/master/Mac/README.md).
 
 ### Continuous integration (Completed)
 
@@ -299,8 +299,8 @@ It builds (and caches) the Compressor static libraries, then runs the
 `MADBarcodes` and `MAD` suites on an iPhone simulator discovered from the
 runner, builds the iOS `MAD Designer` scheme, and runs
 `./Mac/build.sh --smoke-test`. The About window reports the engine version
-(`MADMeta.plist`, `v9.0 (r4433)`) and the macOS application version
-(`CFBundleShortVersionString`, `v0.7`) as distinct values, matching the
+(`MADMeta.plist`, `v9.1 (r5164)`) and the macOS application version
+(`CFBundleShortVersionString`, `v0.8`) as distinct values, matching the
 Windows About window's post-Phase-6f presentation.
 
 `macos-latest` is an arm64 runner, and `Mac/build.sh` builds the frameworks for

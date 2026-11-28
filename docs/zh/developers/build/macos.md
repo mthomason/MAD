@@ -281,7 +281,7 @@ Silicon Mac 以及运行 Monterey 或更新版本的 Intel Mac）。**否决 Mac
 - `Mac/build/MAD-Designer-macOS.zip`
 - `Mac/build/MAD-Designer-macOS.dmg`
 
-原生 macOS 应用的公开用户与开发者文档发布在 [`docs/macos.md`](../../macos.md)（截图位于 `docs/assets/macos-native-mad-query.png` 和 `docs/assets/macos-native-mad-designer.png`）以及 [`Mac/README.md`](https://github.com/mthomason/MAD/blob/master/Mac/README.md)。
+原生 macOS 应用的公开用户与开发者文档发布在 [`docs/macos.md`](../../macos.md)（截图位于 `docs/assets/macos-native-mad-query.webp` 和 `docs/assets/macos-native-mad-designer.webp`）以及 [`Mac/README.md`](https://github.com/mthomason/MAD/blob/master/Mac/README.md)。
 
 ### 持续集成（已完成）
 
@@ -289,8 +289,8 @@ Silicon Mac 以及运行 Monterey 或更新版本的 Intel Mac）。**否决 Mac
 它构建（并缓存）Compressor 静态库，然后在从
 运行器发现的 iPhone 模拟器上运行 `MADBarcodes` 和 `MAD` 套件，构建 iOS `MAD Designer` scheme，并运行
 `./Mac/build.sh --smoke-test`。“关于”窗口把引擎版本
-（`MADMeta.plist`，`v9.0 (r4433)`）和 macOS 应用版本
-（`CFBundleShortVersionString`，`v0.7`）作为不同的值分别报告，与
+（`MADMeta.plist`，`v9.1 (r5164)`）和 macOS 应用版本
+（`CFBundleShortVersionString`，`v0.8`）作为不同的值分别报告，与
 Windows“关于”窗口在 Phase-6f 之后的呈现一致。
 
 `macos-latest` 是 arm64 运行器，`Mac/build.sh` 为

@@ -77,9 +77,9 @@ Composition ships in MAD Designer for **macOS** and **Windows** 0.8. The iOS app
 
 **[MAD Designer for macOS](docs/macos.md)** — the native `AppKit` desktop application (`Mac/`), showing the **MAD Query** visual relationship canvas and the **MAD Designer** banded layout workspace:
 
-![MAD Query workspace in the native macOS application](docs/assets/macos-native-mad-query.png)
+![MAD Query workspace in the native macOS application](docs/assets/macos-native-mad-query.webp)
 
-![MAD Designer workspace in the native macOS application](docs/assets/macos-native-mad-designer.png)
+![MAD Designer workspace in the native macOS application](docs/assets/macos-native-mad-designer.webp)
 
 **MAD Designer for iOS**, from choosing a data source to reading the finished report in MAD Viewer (28 seconds; [video](https://docs.everydayapps.com/assets/app-preview.mp4)):
 

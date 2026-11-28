@@ -1,14 +1,14 @@
 ---
-title: MAD — モバイル分析ドキュメント (Mobile Analytics Document)
+title: ドキュメント
 description: >-
-  リレーショナルレポーティングのためのオープンフォーマットおよび組み込み可能なエンジン——ネイティブmacOS（AppKit）およびiOS向けのMAD Designer & MAD Viewer、LinuxおよびWindows向けのヘッドレスmad CLI、およびオープンな.mad仕様。
-image: /assets/mad-icons-banner.png
+  リレーショナルレポーティングのためのオープンフォーマットおよび組み込み可能なエンジン——ネイティブmacOS（AppKit）、Windows、およびiOS向けのMAD Designer & MAD Viewer、LinuxおよびWindows向けのヘッドレスmad CLI、およびオープンな.mad仕様。
+image: /assets/og-card.png
 lang: ja-JP
 ---
 
 <p><a href="https://raw.githubusercontent.com/mthomason/MAD/master/StaticResources/Images/icons/document/Designer%20Icon@3x.png"><img src="../assets/mad-designer-macos-icon-256.png" alt="MAD Designer アイコン" width="64" height="64" align="left" style="margin-right: 16px; margin-bottom: 8px;" /></a><strong>リレーショナルレポーティングのためのオープンフォーマットおよび組み込み可能なエンジン——すべてのレポートは、ポータブルなクエリグラフ、マテリアライズドSQLiteテーブル、そしてパラメトリックレイアウトとして表現されます。</strong></p>
 
-MADは、アドホッククエリ、レポーティング、およびレポート設計のための組み込み型リレーショナルレポーティングプラットフォームです。iOSおよびネイティブmacOS（`AppKit`）向けの**MAD Designer**および**MAD Viewer**アプリケーション、LinuxおよびWindows上でそれらをヘッドレス実行するエンジン、そしてオープンな`.mad`ドキュメントフォーマットで構成されています。`.mad`ファイルは、データベースのスキーマスナップショット、クエリグラフ（テーブル、結合、述語、グループ化）、および各要素のバンド型レイアウトというレポート定義全体を100 KB未満で保持し、更新（リフレッシュ）時に生成されるマテリアライズドSQLiteテーブル（`.maddb` + `.mdcache`）から明確に分離されています。**コンポジションレポート**は、複数のレポート——それぞれが自身のクエリ、レイアウト、データを保持——を1つのドキュメントに統合し、フェデレーションサーバーなしでMySQL、PostgreSQL、SQL Server、SQLiteを結合できます。
+MADは、アドホッククエリ、レポーティング、およびレポート設計のための組み込み型リレーショナルレポーティングプラットフォームです。iOS、ネイティブmacOS（`AppKit`）およびWindows向けの**MAD Designer**および**MAD Viewer**アプリケーション、LinuxおよびWindows上でそれらをヘッドレス実行するエンジン、そしてオープンな`.mad`ドキュメントフォーマットで構成されています。`.mad`ファイルは、データベースのスキーマスナップショット、クエリグラフ（テーブル、結合、述語、グループ化）、および各要素のバンド型レイアウトというレポート定義全体を100 KB未満で保持し、更新（リフレッシュ）時に生成されるマテリアライズドSQLiteテーブル（`.maddb` + `.mdcache`）から明確に分離されています。**コンポジションレポート**は、複数のレポート——それぞれが自身のクエリ、レイアウト、データを保持——を1つのドキュメントに統合し、フェデレーションサーバーなしでMySQL、PostgreSQL、SQL Server、SQLiteを結合できます。
 
 ソースコードは[github.com/mthomason/MAD](https://github.com/mthomason/MAD)にてMITライセンスで公開されています。なお、名称およびアプリケーションのアートワークは同ライセンスの対象外です（[NOTICE](https://github.com/mthomason/MAD/blob/master/NOTICE)を参照）。
 
@@ -27,9 +27,9 @@ MADは、アドホッククエリ、レポーティング、およびレポー�
 
 **[MAD Designer for macOS](macos.html)**——ネイティブ`AppKit`デスクトップアプリケーション（`NSDocument`、視覚的なテーブル／結合クエリキャンバス、インタラクティブなセクションミニマップおよびバンド型レポートデザイナー、ページ分割されたPDF/HTML/CSV/JSONレポートビューアを搭載）：
 
-![ネイティブmacOSアプリケーションのMAD Queryワークスペース](../assets/macos-native-mad-query-ja.png)
+![ネイティブmacOSアプリケーションのMAD Queryワークスペース](../assets/macos-native-mad-query-ja.webp)
 
-![ネイティブmacOSアプリケーションのMAD Designerワークスペース](../assets/macos-native-mad-designer-ja.png)
+![ネイティブmacOSアプリケーションのMAD Designerワークスペース](../assets/macos-native-mad-designer-ja.webp)
 
 **MAD Designer for iOS**——データソースの選択からMAD Viewerで完成したレポートを閲覧するまで：
 

@@ -1,13 +1,13 @@
 ---
-title: MAD — Mobile Analytics Document
+title: Documentation
 description: >-
-  An open format and embeddable engine for relational reporting — MAD Designer & MAD Viewer for native macOS (AppKit) and iOS, the headless mad CLI for Linux and Windows, and the open .mad specification.
-image: /assets/mad-icons-banner.png
+  An open format and embeddable engine for relational reporting — MAD Designer & MAD Viewer for native macOS (AppKit), Windows, and iOS, the headless mad CLI for Linux and Windows, and the open .mad specification.
+image: /assets/og-card.png
 ---
 
 <p><a href="https://raw.githubusercontent.com/mthomason/MAD/master/StaticResources/Images/icons/document/Designer%20Icon@3x.png"><img src="assets/mad-designer-macos-icon-256.png" alt="MAD Designer icon" width="64" height="64" align="left" style="margin-right: 16px; margin-bottom: 8px;" /></a><strong>An open format and embeddable engine for relational reporting — where every report is a portable query graph, a materialized SQLite table, and a parametric layout.</strong></p>
 
-MAD is an embedded relational reporting platform for ad hoc query, reporting, and design: the **MAD Designer** and **MAD Viewer** apps for iOS and native macOS (`AppKit`), the headless engine that runs them on Linux and Windows, and the open `.mad` document format. A `.mad` file holds a report's whole definition — the database schema snapshot, the query graph (tables, joins, predicates, groupings), and the banded layout of its elements — in under 100 KB, cleanly separated from the materialized SQLite table (`.maddb` + `.mdcache`) it produces on refresh. A **Composition Report** can combine several reports — each keeping its own query, layout, and data — into one document, joining MySQL, PostgreSQL, SQL Server, and SQLite without a federation server.
+MAD is an embedded relational reporting platform for ad hoc query, reporting, and design: the **MAD Designer** and **MAD Viewer** apps for iOS, native macOS (`AppKit`), and Windows, the headless engine that runs them on Linux and Windows, and the open `.mad` document format. A `.mad` file holds a report's whole definition — the database schema snapshot, the query graph (tables, joins, predicates, groupings), and the banded layout of its elements — in under 100 KB, cleanly separated from the materialized SQLite table (`.maddb` + `.mdcache`) it produces on refresh. A **Composition Report** can combine several reports — each keeping its own query, layout, and data — into one document, joining MySQL, PostgreSQL, SQL Server, and SQLite without a federation server.
 
 The code is at
 [github.com/mthomason/MAD](https://github.com/mthomason/MAD), MIT-licensed;
@@ -29,9 +29,9 @@ the names and app artwork are not covered by that licence (see
 
 **[MAD Designer for macOS](macos.html)** — native `AppKit` desktop application (`NSDocument`, visual table/join query canvas, interactive section minimap and banded report designer, and paginated PDF/HTML/CSV/JSON report viewer):
 
-![MAD Query workspace in the native macOS application](assets/macos-native-mad-query.png)
+![MAD Query workspace in the native macOS application](assets/macos-native-mad-query.webp)
 
-![MAD Designer workspace in the native macOS application](assets/macos-native-mad-designer.png)
+![MAD Designer workspace in the native macOS application](assets/macos-native-mad-designer.webp)
 
 **MAD Designer for iOS**, from choosing a data source to reading the finished report in
 MAD Viewer:

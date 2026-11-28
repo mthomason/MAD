@@ -56,7 +56,7 @@ defaults:
       path: ""
     values:
       layout: default
-      image: /assets/macos-native-mad-designer.png
+      image: /assets/og-card.png
   - scope:
       path: "zh"
     values:

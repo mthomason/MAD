@@ -3,7 +3,7 @@ layout: default
 title: MAD Designer für macOS
 description: >-
   Nativer relationaler Berichtsdesigner und -betrachter für macOS (AppKit) für SQLite, MySQL, MariaDB, PostgreSQL und SQL Server — visuelle Abfrageleinwand, bandbasierter Berichtsdesigner mit Minimap und Export nach PDF/HTML/CSV/JSON.
-image: /assets/macos-native-mad-designer-de.png
+image: /assets/og-card.png
 lang: de-DE
 ---
 

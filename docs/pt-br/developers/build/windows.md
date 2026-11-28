@@ -681,7 +681,7 @@ zoom, navegação de páginas e a linha de status/papel na parte inferior, dando
 a área máxima.
 
 **Sobre.** A janela agora relata duas identidades distintas: a engine
-(`v9.0 (r4433)`) e o aplicativo Windows (`v0.7`). A decisão estabelecida é
+(`v9.1 (r5164)`) e o aplicativo Windows (`v0.8`). A decisão estabelecida é
 que o aplicativo Windows é pré-1.0 enquanto a engine é madura.
 
 **Acessibilidade e localização.** As superfícies de navegação e comando têm

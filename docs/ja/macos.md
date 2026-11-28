@@ -3,7 +3,7 @@ layout: default
 title: MAD Designer for macOS
 description: >-
   SQLite、MySQL、MariaDB、PostgreSQL、およびSQL Serverに対応するネイティブmacOS（AppKit）リレーショナルレポートデザイナー＆ビューア——ビジュアルクエリキャンバス、ミニマップ付きバンド型レポートデザイナー、PDF/HTML/CSV/JSONエクスポート。
-image: /assets/macos-native-mad-designer-ja.png
+image: /assets/og-card.png
 lang: ja-JP
 ---
 

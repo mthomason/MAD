@@ -299,7 +299,7 @@ Produz:
 - `Mac/build/MAD-Designer-macOS.zip`
 - `Mac/build/MAD-Designer-macOS.dmg`
 
-A documentação pública de usuário e desenvolvedor do aplicativo nativo para macOS é publicada em [`docs/macos.md`](../../macos.md) (com capturas de tela em `docs/assets/macos-native-mad-query.png` e `docs/assets/macos-native-mad-designer.png`) e em [`Mac/README.md`](https://github.com/mthomason/MAD/blob/master/Mac/README.md).
+A documentação pública de usuário e desenvolvedor do aplicativo nativo para macOS é publicada em [`docs/macos.md`](../../macos.md) (com capturas de tela em `docs/assets/macos-native-mad-query.webp` e `docs/assets/macos-native-mad-designer.webp`) e em [`Mac/README.md`](https://github.com/mthomason/MAD/blob/master/Mac/README.md).
 
 ### Integração contínua (Concluída)
 
@@ -308,8 +308,8 @@ Ele compila (e armazena em cache) as bibliotecas estáticas do Compressor, depoi
 suítes `MADBarcodes` e `MAD` em um simulador de iPhone descoberto no
 runner, compila o esquema iOS `MAD Designer` e executa
 `./Mac/build.sh --smoke-test`. A janela Sobre relata a versão da engine
-(`MADMeta.plist`, `v9.0 (r4433)`) e a versão do aplicativo macOS
-(`CFBundleShortVersionString`, `v0.7`) como valores distintos, correspondendo à
+(`MADMeta.plist`, `v9.1 (r5164)`) e a versão do aplicativo macOS
+(`CFBundleShortVersionString`, `v0.8`) como valores distintos, correspondendo à
 apresentação pós-Fase-6f da janela Sobre do Windows.
 
 `macos-latest` é um runner arm64, e `Mac/build.sh` compila os frameworks para

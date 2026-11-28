@@ -1,14 +1,14 @@
 ---
-title: MAD — Documento Analítico Móvel (Mobile Analytics Document)
+title: Documentação
 description: >-
-  Um formato aberto e uma engine embarcável para relatórios relacionais — MAD Designer e MAD Viewer para macOS nativo (AppKit) e iOS, a CLI headless mad para Linux e Windows, e a especificação aberta .mad.
-image: /assets/mad-icons-banner.png
+  Um formato aberto e uma engine embarcável para relatórios relacionais — MAD Designer e MAD Viewer para macOS nativo (AppKit), Windows e iOS, a CLI headless mad para Linux e Windows, e a especificação aberta .mad.
+image: /assets/og-card.png
 lang: pt-BR
 ---
 
 <p><a href="https://raw.githubusercontent.com/mthomason/MAD/master/StaticResources/Images/icons/document/Designer%20Icon@3x.png"><img src="../assets/mad-designer-macos-icon-256.png" alt="Ícone do MAD Designer" width="64" height="64" align="left" style="margin-right: 16px; margin-bottom: 8px;" /></a><strong>Um formato aberto e uma engine embarcável para relatórios relacionais — onde cada relatório é um grafo de consulta portável, uma tabela SQLite materializada e um layout paramétrico.</strong></p>
 
-O MAD é uma plataforma embarcada de relatórios relacionais para consultas ad hoc, geração de relatórios e design: os aplicativos **MAD Designer** e **MAD Viewer** para iOS e macOS nativo (`AppKit`), a engine headless que os executa em Linux e Windows, e o formato aberto de documento `.mad`. Um arquivo `.mad` armazena toda a definição de um relatório — o snapshot do esquema do banco de dados, o grafo de consulta (tabelas, joins, predicados, agrupamentos) e o layout em bandas de seus elementos — em menos de 100 KB, claramente separado da tabela SQLite materializada (`.maddb` + `.mdcache`) que ele produz ao atualizar os dados. Um **Relatório de Composição** pode combinar vários relatórios — cada um mantendo sua própria consulta, layout e dados — em um único documento, unindo MySQL, PostgreSQL, SQL Server e SQLite sem um servidor de federação.
+O MAD é uma plataforma embarcada de relatórios relacionais para consultas ad hoc, geração de relatórios e design: os aplicativos **MAD Designer** e **MAD Viewer** para iOS, macOS nativo (`AppKit`) e Windows, a engine headless que os executa em Linux e Windows, e o formato aberto de documento `.mad`. Um arquivo `.mad` armazena toda a definição de um relatório — o snapshot do esquema do banco de dados, o grafo de consulta (tabelas, joins, predicados, agrupamentos) e o layout em bandas de seus elementos — em menos de 100 KB, claramente separado da tabela SQLite materializada (`.maddb` + `.mdcache`) que ele produz ao atualizar os dados. Um **Relatório de Composição** pode combinar vários relatórios — cada um mantendo sua própria consulta, layout e dados — em um único documento, unindo MySQL, PostgreSQL, SQL Server e SQLite sem um servidor de federação.
 
 O código está em
 [github.com/mthomason/MAD](https://github.com/mthomason/MAD), sob licença MIT;
@@ -30,9 +30,9 @@ os nomes e a arte visual dos aplicativos não são cobertos por essa licença (c
 
 **[MAD Designer para macOS](macos.html)** — aplicativo desktop nativo em `AppKit` (`NSDocument`, canvas visual de tabelas/joins para consultas, minimapa interativo de seções e designer de relatórios em bandas, além de visualizador paginado de relatórios em PDF/HTML/CSV/JSON):
 
-![Workspace MAD Query no aplicativo nativo para macOS](../assets/macos-native-mad-query-pt-BR.png)
+![Workspace MAD Query no aplicativo nativo para macOS](../assets/macos-native-mad-query-pt-BR.webp)
 
-![Workspace MAD Designer no aplicativo nativo para macOS](../assets/macos-native-mad-designer-pt-BR.png)
+![Workspace MAD Designer no aplicativo nativo para macOS](../assets/macos-native-mad-designer-pt-BR.webp)
 
 **MAD Designer para iOS**, da escolha de uma fonte de dados até a leitura do relatório finalizado no
 MAD Viewer:
