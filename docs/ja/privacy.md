@@ -19,6 +19,10 @@ lang: ja-JP
 
 Google Analytics 4（測定 ID `G-JZX1KC1NKC`）は、ページビューやリンクのクリックなどのイベントを記録します。データには、閲覧したページ、参照元のページまたはサイト、IP アドレスから推定されるおおよその位置、および一般的なデバイスとブラウザの情報（画面サイズ、言語、オペレーティングシステムなど）が含まれます。氏名、メールアドレス、アカウント、または作業中のレポートやデータベースの内容は含まれません。本サイトにはアカウントがなく、レポートデータの提出を求めることもありません。
 
+## ホスティング
+
+本サイトは GitHub Pages によって提供されています。GitHub は、本サイトの配信とサービスの保護のために、IP アドレス、ブラウザ情報、要求されたページなどのリクエストデータを処理する場合があります。GitHub はこの処理について、<https://docs.github.com/site-policy/privacy-policies/github-privacy-statement> のプライバシーステートメントで説明しています。
+
 ## Cookie とローカルストレージ
 
 Google Analytics は、読者とセッションを区別するために `_ga` Cookie と `_ga_<measurement-id>` Cookie を設定します。本サイトは、お客様の分析に関する選択をブラウザのローカルストレージの `mad-analytics-consent` キーに保存します。これらの値は、ここで説明する測定にのみ使用されます。本サイトは広告やパーソナライズを行いません。
@@ -29,11 +33,11 @@ Google Analytics は、読者とセッションを区別するために `_ga` Co
 
 ## データの保存期間
 
-Google Analytics は、MAD プロパティの保持設定に従ってイベントデータを保持します。Google のイベントデータのデフォルト保持期間は 14 か月です。`mad-analytics-consent` のローカルストレージ値は、Cookie 設定で変更するかブラウザデータを消去するまで、ブラウザに残ります。
+Google Analytics は、MAD プロパティの保持設定に従ってイベントデータを保持します。Google の標準の保持期間オプションは 2 か月と 14 か月です。`mad-analytics-consent` のローカルストレージ値は、Cookie 設定で変更するかブラウザデータを消去するまで、ブラウザに残ります。
 
 ## 共有と広告
 
-Google は当社の分析処理者です。当社はデータを販売せず、広告を配信せず、Google シグナルや広告のパーソナライズを有効にしません。タグは `allow_google_signals: false` と `allow_ad_personalization_signals: false` で構成され、広告ストレージは拒否されます。Google は、Google のプライバシーポリシー（<https://policies.google.com/privacy>）に従って、そのシステム上でデータを処理する場合があります。
+Google は当社の分析処理者です。当社はデータを販売せず、広告を配信せず、Google シグナルや広告のパーソナライズを有効にしません。タグは `allow_google_signals: false` と `allow_ad_personalization_signals: false` で構成され、広告ストレージは拒否されます。Google は、Google のプライバシーポリシー（<https://policies.google.com/privacy>）に従って、そのシステム上でデータを処理する場合があります。Google と GitHub は、米国およびその他の国でデータを処理する場合があります。各社はそれぞれのプライバシーポリシーで保護措置を説明しています。
 
 ## オプトアウト
 

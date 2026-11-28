@@ -19,6 +19,10 @@ lang: zh-CN
 
 Google Analytics 4（衡量 ID `G-JZX1KC1NKC`）记录页面浏览以及点击链接等事件。数据包括您访问的页面、来源页面或网站、根据您的 IP 地址得出的近似位置，以及一般设备和浏览器信息（例如屏幕尺寸、语言和操作系统）。它不包括您的姓名、电子邮件地址、账户，也不包括您处理的任何报表或数据库的内容。本网站没有账户，也不会要求您提交报表数据。
 
+## 托管
+
+本网站由 GitHub Pages 提供。GitHub 可能处理请求数据（例如您的 IP 地址、浏览器信息以及所请求的页面），以提供本网站并保护其服务。GitHub 在其隐私声明中说明了该处理：<https://docs.github.com/site-policy/privacy-policies/github-privacy-statement>。
+
 ## Cookie 与本地存储
 
 Google Analytics 会设置 `_ga` Cookie 和 `_ga_<measurement-id>` Cookie，以区分读者和会话。本网站将您的分析选择存储在浏览器本地存储的 `mad-analytics-consent` 键中。这些值仅用于此处描述的测量；本网站不投放广告，也不进行个性化。
@@ -29,11 +33,11 @@ Google Analytics 会设置 `_ga` Cookie 和 `_ga_<measurement-id>` Cookie，以�
 
 ## 数据保留期限
 
-Google Analytics 会根据 MAD 属性的保留设置保留事件数据；Google 对事件数据的默认保留期限为 14 个月。`mad-analytics-consent` 本地存储值会一直保留在您的浏览器中，直到您通过 Cookie 设置更改它或清除浏览器数据。
+Google Analytics 会根据 MAD 属性的保留设置保留事件数据；Google 的标准保留期限选项为 2 个月和 14 个月。`mad-analytics-consent` 本地存储值会一直保留在您的浏览器中，直到您通过 Cookie 设置更改它或清除浏览器数据。
 
 ## 共享与广告
 
-Google 作为我们的分析处理者。我们不出售数据、不投放广告，也不启用 Google 信号或广告个性化；该代码配置为 `allow_google_signals: false` 和 `allow_ad_personalization_signals: false`，并且广告存储被拒绝。Google 可能按照其隐私政策（<https://policies.google.com/privacy>）在其系统中处理数据。
+Google 作为我们的分析处理者。我们不出售数据、不投放广告，也不启用 Google 信号或广告个性化；该代码配置为 `allow_google_signals: false` 和 `allow_ad_personalization_signals: false`，并且广告存储被拒绝。Google 可能按照其隐私政策（<https://policies.google.com/privacy>）在其系统中处理数据。Google 和 GitHub 可能在美国及其他国家/地区处理数据；各方均在其隐私政策中说明其保护措施。
 
 ## 选择退出
 
