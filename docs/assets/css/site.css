@@ -665,12 +665,17 @@ body.no-toc .docs-layout {
 	display: block;
 }
 
-.shot-card img {
+/* The card owns the single border: override the content-image rules
+   (.docs-content.markdown-body img and .docs-content.landing img) that would add
+   each thumbnail its own border, radius, and shadow. */
+.docs-content.markdown-body .shot-card img,
+.docs-content.landing .shot-card img {
 	display: block;
 	width: 100%;
 	height: auto;
 	border: 0;
 	border-radius: 0;
+	box-shadow: none;
 }
 
 .shot-card figcaption {
