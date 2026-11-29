@@ -103,7 +103,7 @@ __attribute__((unused)) static inline CGFloat cornerRadiusForHorizontalSizeClass
 
 		// Page one, so a single-page document has a cover and not a blank canvas; the
 		// renderer's page loop is zero-based.
-		[printPageRenderer drawPageAtIndex:0 inRect:rect withTransparentBackground:YES];
+		[printPageRenderer drawPageAtIndex:0 inRect:rect withTransparentBackground:NO];
 		
 		CGContextRestoreGState(context);
 		
@@ -126,7 +126,9 @@ __attribute__((unused)) static inline CGFloat cornerRadiusForHorizontalSizeClass
 + (instancetype)newImageMadeSquare:(UIImage *)source NS_RETURNS_NOT_RETAINED {
 	CGSize size = CGSizeMake(MAX(source.size.width, source.size.height),
 							 MAX(source.size.width, source.size.height));
-	UIGraphicsBeginImageContext(size);
+	// Transparent padding: the opaque white page keeps its portrait paper
+	// silhouette against the cell background.
+	UIGraphicsBeginImageContextWithOptions(size, NO, 1.0000f);
 	CGRect rect = CGRectMake(CGPointZero.x + ((size.width - source.size.width) / 2.0000f),
 							 CGPointZero.x + ((size.height - source.size.height) / 2.0000f),
 							 source.size.width, source.size.height);

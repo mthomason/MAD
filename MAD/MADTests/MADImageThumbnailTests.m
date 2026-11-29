@@ -170,6 +170,50 @@
 	return bytes[2] > 200 && bytes[0] < 50;
 }
 
+// The page's background is white, so a thumbnail must carry it opaquely: a
+// transparent background lets a dark-mode cell show dark text on a dark cell.
+- (BOOL)image:(UIImage *)image isOpaqueWhiteAtPixel:(CGPoint)pixel {
+	CGImageRef cgImage = image.CGImage;
+	if (!cgImage) return NO;
+	if (pixel.x < 0.0 || pixel.y < 0.0 ||
+		pixel.x >= CGImageGetWidth(cgImage) || pixel.y >= CGImageGetHeight(cgImage)) return NO;
+	CGImageRef onePixel = CGImageCreateWithImageInRect(cgImage, CGRectMake(pixel.x, pixel.y, 1.0, 1.0));
+	if (!onePixel) return NO;
+	unsigned char bytes[4] = { 0, 0, 0, 0 };
+	CGColorSpaceRef space = CGColorSpaceCreateDeviceRGB();
+	CGContextRef ctx = CGBitmapContextCreate(bytes, 1, 1, 8, 4, space, kCGImageAlphaPremultipliedLast);
+	CGColorSpaceRelease(space);
+	if (!ctx) {
+		CGImageRelease(onePixel);
+		return NO;
+	}
+	CGContextDrawImage(ctx, CGRectMake(0.0, 0.0, 1.0, 1.0), onePixel);
+	CGContextRelease(ctx);
+	CGImageRelease(onePixel);
+	return bytes[0] > 200 && bytes[1] > 200 && bytes[2] > 200 && bytes[3] > 200;
+}
+
+- (BOOL)image:(UIImage *)image isTransparentAtPixel:(CGPoint)pixel {
+	CGImageRef cgImage = image.CGImage;
+	if (!cgImage) return NO;
+	if (pixel.x < 0.0 || pixel.y < 0.0 ||
+		pixel.x >= CGImageGetWidth(cgImage) || pixel.y >= CGImageGetHeight(cgImage)) return NO;
+	CGImageRef onePixel = CGImageCreateWithImageInRect(cgImage, CGRectMake(pixel.x, pixel.y, 1.0, 1.0));
+	if (!onePixel) return NO;
+	unsigned char bytes[4] = { 0, 0, 0, 0 };
+	CGColorSpaceRef space = CGColorSpaceCreateDeviceRGB();
+	CGContextRef ctx = CGBitmapContextCreate(bytes, 1, 1, 8, 4, space, kCGImageAlphaPremultipliedLast);
+	CGColorSpaceRelease(space);
+	if (!ctx) {
+		CGImageRelease(onePixel);
+		return NO;
+	}
+	CGContextDrawImage(ctx, CGRectMake(0.0, 0.0, 1.0, 1.0), onePixel);
+	CGContextRelease(ctx);
+	CGImageRelease(onePixel);
+	return bytes[3] < 10;
+}
+
 #pragma mark - newImageThumbnailWithRenderer:
 
 - (void)testRendererThumbnailIsASquareLetterPageAndDrawsPageOne {
@@ -223,6 +267,45 @@
 
 	XCTAssertNotNil(thumbnail);
 	XCTAssertTrue(CGSizeEqualToSize(thumbnail.size, CGSizeMake(792.0, 792.0)));
+}
+
+- (void)testPageThumbnailIsOpaqueWhiteWhenTheRendererDrawsNoContent {
+	MADPrintPageRenderer *renderer = [[MADPrintPageRenderer alloc] initWithDataSource:[[MADThumbnailTestSource alloc] init]];
+	CGRect rect = CGRectMake(0.0, 0.0, 100.0, 50.0);
+
+	MADImageThumbnail *thumbnail;
+	thumbnail = [MADImageThumbnail newImageThumbnailWithRect:rect
+														size:1024.0
+												  zoomEffect:NO
+												squareEffect:NO
+												  cornerSize:0.0
+													   scale:1.0
+										andPrintPageRenderer:renderer];
+
+	XCTAssertNotNil(thumbnail);
+	CGImageRef cgImage = thumbnail.CGImage;
+	XCTAssertTrue([self image:thumbnail
+		  isOpaqueWhiteAtPixel:CGPointMake(CGImageGetWidth(cgImage) / 2.0,
+										   CGImageGetHeight(cgImage) / 2.0)],
+				  @"the page's white background must be drawn, not left transparent");
+}
+
+// The page is white and opaque; the square's letterbox bars must stay
+// transparent, so the thumbnail keeps the portrait paper silhouette instead of
+// becoming a white square.
+- (void)testSquaredThumbnailKeepsThePaperSilhouette {
+	MADPrintPageRenderer *renderer = [[MADPrintPageRenderer alloc] initWithDataSource:[[MADThumbnailTestSource alloc] init]];
+
+	MADImageThumbnail *thumbnail = [MADImageThumbnail newImageThumbnailWithRenderer:renderer];
+
+	XCTAssertNotNil(thumbnail);
+	CGImageRef cgImage = thumbnail.CGImage;
+	XCTAssertTrue([self image:thumbnail isTransparentAtPixel:CGPointMake(1.0, 1.0)],
+				  @"the square's padding must stay transparent");
+	XCTAssertTrue([self image:thumbnail
+		  isOpaqueWhiteAtPixel:CGPointMake(CGImageGetWidth(cgImage) / 2.0,
+										   CGImageGetHeight(cgImage) / 2.0)],
+				  @"the page itself must be opaque white");
 }
 
 #pragma mark - newImageThumbnailWithRect:...:
