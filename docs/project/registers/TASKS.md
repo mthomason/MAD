@@ -1435,8 +1435,9 @@ follow-up.
 
 ## 21. CI trust (2026-11-29)
 
-The 2026-11-29 audit of the hosted gates, recorded here with its evidence. The platform
-gates are advisory; the work below makes them trustworthy before they are made required.
+The 2026-11-29 audit of the hosted gates, recorded here with its evidence. The macOS and
+Windows gates were advisory; the work below makes them trustworthy before they are made
+required.
 
 ### 21.1 `latest` publishes before Linux verification finishes
 
@@ -1491,4 +1492,7 @@ OS-wide restore key); `docs checks` builds the Jekyll site so a Liquid or templa
 fails the PR rather than the post-merge Pages build; the `linux.yml` concurrency group
 landed with 21.1. Runner images stay on `macos-latest`/`windows-latest`; the
 Xcode-keyed cache makes an image change rebuild rather than silently reuse, and the
-Windows asset is pinned by tag and hash.
+Windows asset is pinned by tag and hash. The cadence is event-driven: each job log
+names its image (`Image: ...`), so a `-latest` move is identified from the log when a
+gate changes behaviour, and the gate is re-run with the new toolchain rather than
+pinned to an image GitHub will retire.
