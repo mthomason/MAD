@@ -1309,7 +1309,8 @@ bundle's header search path.
 
 ### `MADDocumentTests` can time out opening a document on the macOS runner (recurred)
 
-- **Status:** Open (recurred 2026-11-29, after the 2026-11-28 fix)
+- **Status:** Open (recurred 2026-11-29, after the 2026-11-28 fix; 60-second wait
+  since 2026-11-29, awaiting a hosted streak)
 - **Where:** `MAD/MADTests/MADDocumentTests.m:545`
   (`-testOpenAndCloseMoveThroughTheUIDocumentStateMachine`).
 - **Behavior:** the asynchronous wait for the "open" expectation expires on the hosted
@@ -1329,11 +1330,43 @@ bundle's header search path.
   latency one: the document opens in well under a second locally. The entry stays open
   until the longer wait survives a streak of hosted runs; a recurrence at 60 seconds
   would mean the completion handler never fires, not merely that the runner is slow.
+  **Streak as of 2026-11-29:** two hosted runs of the 60-second build are green -- the
+  fix's PR run `46272691946` and master run `46274287896` (791 tests each) -- and no
+  run has failed at 60 seconds. That is not yet the ten-run streak this entry asks
+  for, so it stays open.
 - **Fix/decision:** if it recurs, keep the xcresult and determine whether UIDocument's
   file-coordination callback is lost under load; the next step is a non-coordinated
   read of a copy of the fixture, not a further timeout increase.
 - **Test:** the `MAD` scheme's `MADDocumentTests`; the macOS verification workflow's
   "Run the MAD suite" step.
+
+### A composed-refresh smoke step can fail with the previous step's error (recurred)
+
+- **Status:** Open (diagnosed 2026-11-29; fix awaiting a hosted streak)
+- **Where:** `Mac/Tests/MADMacSmokeTest.m:102` (`MADSmokeRefreshComposed`), reached from
+  the authored-composition block at `:3075` (the source-filtered step, exit 212).
+- **Behavior:** macOS verification run `46269662064` (2026-11-29, PR
+  `ci/serialize-windows-tests`) failed at "Source-filtered composed refresh did not
+  produce 3 rows: (null)". The binary was signed at 14:03:44.5 and exited at
+  14:04:05.4, so no 30-second wait in the helper could have expired; the failure was
+  immediate and the error was nil. That combination is only reachable through the
+  helper's ordering: it took its verdict *before* draining the refresh queue and
+  running the operation's main-queue completion, so a late failure from the preceding
+  4-row step was still nil when that step passed and was published during the next
+  step, which then saw an error, failed at once, and printed the error after the next
+  refresh's success completion had cleared it. The archived entry below (the 2026-11-28
+  drain fix) addressed the queue overlap; it did not address when the verdict is taken.
+- **Why it matters:** it is the remaining flake in the macOS gate, and it can make the
+  step that is actually correct look wrong while the step that failed looks green.
+- **Now:** `MADSmokeRefreshComposed` registers for
+  `MADMacDocumentDidRefreshNotification` before it starts the refresh, waits for that
+  completion (30 s), drains the queue, and only then compares the row count and
+  `lastRefreshError`, printing the rows, the error, and a drain failure as separate
+  diagnostics. Ten consecutive serial local runs pass; the hosted streak is pending.
+- **Fix/decision:** if it recurs, the diagnostic line names whether the wait, the
+  drain, or the verdict failed, and the error text is the refresh's own. Do not
+  lengthen the timeout.
+- **Test:** `./Mac/build.sh --smoke-test`, the authored-composition block.
 
 *Archived (fixed; full text, test and any commit hash in [`BUGS_FIXED.md`](BUGS_FIXED.md)):*
 

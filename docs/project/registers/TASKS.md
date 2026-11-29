@@ -1304,13 +1304,23 @@ register entries are linked, not restated.
 
 Two intermittent failures make a green `master` look red: the macOS advisory gate's
 `MAD/MADTests/MADDocumentTests.m:545`
-(`-testOpenAndCloseMoveThroughTheUIDocumentStateMachine`) times out its 20-second open
+(`-testOpenAndCloseMoveThroughTheUIDocumentStateMachine`) times out its open
 expectation while the fixture's `writer` and its `RptqStoreContext` are still alive, and the
-macOS smoke suite's `MADSmokeRefreshComposed` (`Mac/Tests/MADMacSmokeTest.m:77`) waits on a
+macOS smoke suite's `MADSmokeRefreshComposed` (`Mac/Tests/MADMacSmokeTest.m:102`) waits on a
 row count rather than refresh completion, so it can overlap a composed refresh with the next
 one. Close and release the fixture's writer and context before the second document opens the
 same URL; make the smoke helper wait for the refresh to finish. Then loop the test and the
 authored-composition block rather than trusting one rerun.
+
+**2026-11-29:** the document test's open and close waits are 60 s and it asserts the fixture
+exists before opening; two hosted runs of that build are green, and it stays open until ten.
+Run `46269662064` recurred in the smoke block at once and with a nil error, which localised
+the remaining fault to the helper's ordering rather than the timeout: it judged the result
+before draining the refresh queue and running the refresh completion, so one step's late
+error was reported by the next. The helper now waits for
+`MADMacDocumentDidRefreshNotification` and judges after the drain; see `BUGS.md`, "A
+composed-refresh smoke step can fail with the previous step's error". Ten serial local runs
+pass; the hosted streak is pending.
 
 **Files:** `MAD/MADTests/MADDocumentTests.m`, `Mac/Tests/MADMacSmokeTest.m`; the Viewer's
 in-flight refresh state (`Mac/Source/MADMacViewerViewController.m`) only if the button is to
@@ -1322,6 +1332,8 @@ test-side waits change; production refresh behaviour does not.
 
 **Register:** [`BUGS.md` — `MADDocumentTests` can time out opening a document on the macOS
 runner](BUGS.md#maddocumenttests-can-time-out-opening-a-document-on-the-macos-runner) ·
+[`BUGS.md` — a composed-refresh smoke step can fail with the previous step's
+error](BUGS.md#a-composed-refresh-smoke-step-can-fail-with-the-previous-steps-error-recurred) ·
 [`BUGS.md` — the macOS smoke suite can overlap a composed refresh with the next
 one](BUGS.md#the-macos-smoke-suite-can-overlap-a-composed-refresh-with-the-next-one).
 
@@ -1420,3 +1432,63 @@ program](BUGS.md#nullability-and-error-reporting-are-not-uniform-across-the-prog
 Added to `README.md` and the five translations in this pass (2026-11-28): one **Repository
 layout** section grouping the top-level entries. Done — kept here for the record, not a
 follow-up.
+
+## 21. CI trust (2026-11-29)
+
+The 2026-11-29 audit of the hosted gates, recorded here with its evidence. The platform
+gates are advisory; the work below makes them trustworthy before they are made required.
+
+### 21.1 `latest` publishes before Linux verification finishes
+
+Measured: master run `46274287848` (Linux) ended at 14:51:38 while publish run
+`46274287799` for the same commit `67937d71` ended at 14:45:17. Every recent publish
+correlated with a commit whose Linux run eventually passed, but publication has no
+dependency on it, so a failing Linux gate still moves `ghcr.io/mthomason/mad:latest`,
+and two quick pushes can publish out of order. **Approved and implemented 2026-11-29:**
+`publish-image.yml` is now a reusable workflow called by a `publish-image` job in
+`linux.yml` that `needs: linux` and runs only for master pushes; it keeps manual
+dispatch, has a serialized `publish-image` concurrency group, and skips when the commit
+is no longer the master tip. `linux.yml` gained `concurrency: linux-${{ github.ref }}`
+with `cancel-in-progress: true`.
+
+**Files:** `.github/workflows/publish-image.yml`, `.github/workflows/linux.yml`.
+
+### 21.2 Required checks
+
+`Protect master` (`25908611`) required only **Linux verification** and **DCO**, and
+contained deletion, non-fast-forward, and required-status-check rules but no explicit
+pull-request rule. **Approved and applied 2026-11-29:** the ruleset now has a
+`pull_request` rule (zero required approvals; merge, squash, and rebase allowed) and
+requires **docs checks** alongside Linux and DCO. `macOS verification` and
+`Windows verification` stay advisory until each has ~10 consecutive green PR/master
+runs: Windows has four green runs since the serialization fix (`4fb912695`), and macOS
+has two green runs of the 60-second document-test build plus the open smoke entry
+above. Making a flaky gate required is the failure mode this record exists to prevent;
+when the streak is met, add the two exact job-name contexts to the same ruleset.
+
+**Files:** `.github/workflows/macos.yml`, `.github/workflows/windows.yml`,
+`AGENTS.md`, `.claude/skills/mad-verify/SKILL.md`.
+
+### 21.3 App and framework test coverage on Apple
+
+`MADDesignerUnitTests` (111 tests) is green locally and now runs in macOS
+verification; `MADDesignerUITests` is intentionally empty and stays out;
+`MADExplorer` (the one UIKit-only framework) is now in the workflow. The other
+framework suites are documented as covered by the Linux gate and the app build in
+`docs/developers/build/macos.md`.
+
+### 21.4 Windows engine pin
+
+`windows.yml` now verifies the SHA-256 of `mad-windows-x64.zip` before extracting it,
+and the refresh procedure (rebuild on the workstation, attach the asset, update the tag
+and hash) is written down as "The Windows engine asset" in
+[`DEVELOPER.md`](../build/DEVELOPER.md).
+
+### 21.5 Smaller hardening
+
+The Compressor cache key now includes the runner's Xcode version (and no longer has an
+OS-wide restore key); `docs checks` builds the Jekyll site so a Liquid or template error
+fails the PR rather than the post-merge Pages build; the `linux.yml` concurrency group
+landed with 21.1. Runner images stay on `macos-latest`/`windows-latest`; the
+Xcode-keyed cache makes an image change rebuild rather than silently reuse, and the
+Windows asset is pinned by tag and hash.
