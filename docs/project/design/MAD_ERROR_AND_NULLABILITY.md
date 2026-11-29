@@ -1,39 +1,91 @@
 # MAD Error and Nullability Convention
 
-**Status: decision record, agreed in principle 2026-11-28.** Adoption is phased and no code
-change is part of this record. The order and the known violations below are queued as
-[`TASKS.md` §20](../registers/TASKS.md#20-the-2026-11-28-backlog-review), item 6.
+**Status: policy, adopted 2026-11-29.** This record is the normative convention for
+nullability and error reporting. Adoption is phased and no code change is part of the
+policy itself; the order and the known violations are queued as
+[`TASKS.md` §20.6](../registers/TASKS.md#206-nullability-and-error-adoption-at-the-driver-boundary).
 
 ---
 
 ## 1. The three outcomes
 
-Every public method has one of three outcomes. The declaration should say which, and the
-implementation should produce it.
+Every public method states one of three outcomes in its declaration, and produces it.
 
-| Outcome | When it applies | What the method does |
+| Outcome | When | What the method does |
 |---|---|---|
-| **Programmer error** | A nil where the declaration says nonnull, an invalid index, a mis-wired queue. The caller broke the contract. | Raise `NSInvalidArgumentException`, or `NSParameterAssert` at the public entry point. Do not return an error object for it. |
-| **Recoverable runtime failure** | Network, file, SQL, credentials — anything the caller can reasonably report and retry. | Return `nil` or `NO` and fill an `NSError **`. |
+| **Programmer error** | A nil for a `nonnull` parameter, an invalid index, a mis-wired queue. The caller broke the contract. | Raise a documented `NSException` (normally `NSInvalidArgumentException`) at the public entry point. Do not return an error object. |
+| **Recoverable failure** | Network, file, SQL, credentials, malformed boundary input. The caller can report and retry. | Return `nil` or `NO` and fill the `NSError **` when one was supplied. |
 | **Expected absence** | A lookup that legitimately finds nothing. Nothing went wrong. | Return `nil` without an error. |
 
-The distinction between the second and third rows is the caller's question: "did this fail?"
-A failed lookup is not an error, and recording one trains callers to ignore the error
-parameter.
+The distinction between the last two is the caller's question, "did this fail?" Recording an
+error for a lookup that found nothing trains callers to ignore the error parameter.
 
-### 1.1 Never `@throw` the `NSError` object
+### 1.1 The `error:` parameter
 
-`NSError` is not an `NSException`. `@throw` on an `NSError` instance raises an object the
-codebase's `@catch (NSException *)` cannot catch, so the throw passes every handler and
-lands as an untyped object at the top of the stack. A recoverable failure returns `NO` with
-the error in the out-parameter; a programmer error raises an `NSException` subclass. There
-is no third shape.
+- `error:NULL` must work. A method must not read or write through a NULL pointer.
+- The out-parameter is write-only on failure. Never read `*error` as an input; never leave a
+  stale value from the caller.
+- The return value, not the error pointer, decides success.
+- Keep the Cocoa shape (`-…error:`) so Swift imports the method as `throws`.
 
-### 1.2 Honest nullability
+### 1.2 Nullability
 
-Annotate the parameter and the return to match what the implementation does. A signature
-that says a value may be nil and then crashes on nil is worse than an unannotated one: it
-tells the caller a lie in the one place they looked for the contract.
+- Wrap public headers in `NS_ASSUME_NONNULL_BEGIN` / `NS_ASSUME_NONNULL_END`; annotate the
+  exceptions `nullable`.
+- A region is a default, not a promise: every unannotated pointer inside it is nonnull.
+  Add a region when the header is touched, not in a sweep; a header that is bare today
+  assumes nothing and may stay that way until its framework is adopted.
+- Document what nil means where it changes the caller's behaviour ("use the default
+  connection", "no matching field").
+- A signature that says `nullable` and crashes on nil is a defect; so is one that says
+  `nonnull` and accepts nil.
+- Never annotate to silence a warning. Fix the value path or make the contract honest.
+
+### 1.3 Check at the boundary, trust inside
+
+- The public entry point enforces the contract: a check that raises, or an assertion for an
+  internal invariant.
+- Internal code trusts its callers. Do not open every function with nil guards; an internal
+  helper may be permissive where the public entry point is strict.
+- `NSAssert`/`NSParameterAssert` is compiled out under `NS_BLOCK_ASSERTIONS`, so it documents
+  a programmer error in development but is not a release-time precondition. A public
+  precondition that must hold in release raises a documented exception.
+
+### 1.4 Boundary input is recoverable
+
+A value read from a document, a database, a driver, or a user is validated where MAD reads
+it. A malformed or missing value is a recoverable error, not an exception. The error names
+the affected object (the query, field, or document) through a documented `userInfo` key, so
+an embedder can report the bad document and open the next one.
+
+### 1.5 Never `@throw` the `NSError` object
+
+`NSError` is not an `NSException`. `@throw` on an `NSError` raises an object that
+`@catch (NSException *)` cannot catch: it passes every handler and lands untyped at the top
+of the stack. This is absolute, not "new APIs only"; the existing sites are recorded bugs.
+
+### 1.6 Errors: stable domain and named codes
+
+- One domain per public failure surface, normally one per framework:
+  `extern NSString * const MAD<Area>ErrorDomain;`.
+- New domain strings are reverse-DNS: `com.everydayapps.mad.<area>`. Existing strings stay
+  until their owning code is touched; changing a domain breaks callers.
+- Codes are `NS_ENUM(NSInteger, MAD<Area>ErrorCode)` with named cases, starting at 1.
+- When wrapping adds MAD context, preserve the underlying error (`NSUnderlyingErrorKey` or a
+  documented key).
+- Document any `userInfo` key callers may depend on.
+- No single project-wide domain or numeric range; domain by what callers handle together.
+
+### 1.7 Resolving a nullability warning
+
+Every warning resolves to one of these; none is resolved by annotation alone:
+
+| Question | Resolution |
+|---|---|
+| Can the value legitimately be nil? | Annotate `nullable` and document the meaning. |
+| Is nil impossible by construction? | Keep `nonnull`; fix the value path. |
+| Is nil a failure? | Return `nil`/`NO` and fill the error. |
+| Is nil a programmer error? | Enforce at the public entry: raise, or assert for an internal invariant. |
 
 ## 2. Correcting the framing
 
@@ -85,6 +137,37 @@ sweep.
 * [`MADQueryFull` treats its `error` out-parameter as an input and drops the sort error](../registers/BUGS.md#madqueryfull-treats-its-error-out-parameter-as-an-input-and-drops-the-sort-error).
   It reads `*error` before writing it, crashes when the caller passes `NULL`, and never
   reads the topological sort's own error.
+
+### 5.1 The unwrapped annotated headers
+
+Eighteen headers carry `nullable`/`_Nullable` annotations without an
+`NS_ASSUME_NONNULL` region. Wrap each when its framework is adopted; the annotations
+already present stay.
+
+- `MADFoundation/Source/MADExclusivityController.h`
+- `MADFoundation/Source/MADOperationQueue.h`
+- `MADFoundation/Source/MADOperationObserver.h`
+- `MADFoundation/Source/MADDataTable.h`
+- `MADFoundation/Source/MADOperationConditionResult.h`
+- `MAD/Source/MADQueryFull.h`
+- `MAD/Source/MADReportSectionRowsRepresentation.h`
+- `MAD/Source/MADElementStylizedText.h`
+- `MAD/Source/MADQueryPredicate.h`
+- `MAD/Source/MADQuerySelectExpressionActiveFields.h`
+- `MAD/Source/MADOperationRefresh.h`
+- `MAD/Source/MADReportPageRepresentation.h`
+- `MAD/Source/MADPrintPageElement.h`
+- `MAD/Source/MADQueryActiveQueryFields.h`
+- `MAD/Source/MADDocumentRenderProtocol.h`
+- `MAD/Source/MADReportSectionRepresentation.h`
+- `MAD/Source/rptq/RptqDocument+Extras.h`
+- `MAD/Source/rptq/RptqQuery+Extras.h`
+
+Measured 2026-11-29 across the twelve headless frameworks: 513 headers, 86 with an
+`NS_ASSUME_NONNULL` region (all balanced, none nested), the 18 above annotated without a
+region, and 409 bare. All framework projects set `CLANG_ANALYZER_NONNULL` and
+`CLANG_WARN_NULLABLE_TO_NONNULL_CONVERSION`; none sets
+`CLANG_WARN_NULLABILITY_COMPLETENESS`.
 
 ## 6. The immediate mechanical fixes
 
