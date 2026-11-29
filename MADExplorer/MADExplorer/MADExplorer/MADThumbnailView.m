@@ -16,8 +16,8 @@
 static NSString * const MADImageBlank = @"UIImageDocumentBlank";
 
 @interface MADThumbnailView ()
-@property (nonatomic, copy) NSString *thumbnailAbsolutePath;
-@property (nonatomic, copy) NSDate *lastChangeDate;
+@property (nonatomic, copy, nullable) NSString *thumbnailAbsolutePath;
+@property (nonatomic, copy, nullable) NSDate *lastChangeDate;
 @end
 
 @implementation MADThumbnailView {
@@ -57,18 +57,16 @@ static NSString * const MADImageBlank = @"UIImageDocumentBlank";
 	});
 }
 
-- (void)setImageSyncFromPath:(NSString *)path { }
+- (void)setImageSyncFromPath:(NSString *__unused)path { }
 
-- (void)setThumbnailPath:(NSString *)path {
+- (void)setThumbnailPath:(NSString * _Nonnull)path {
 
 	// The thumbnail URL is stable for a document, but the file behind it is
 	// rewritten by the viewer's page view.  Comparing the path alone skipped
 	// that rewrite and left the cell showing its old (often blank) image; the
 	// modification date is what tells the two writes apart.
-	NSDictionary <NSFileAttributeKey, id> *attributes = nil;
-	if (path != nil) {
-		attributes = [[NSFileManager defaultManager] attributesOfItemAtPath:path error:NULL];
-	}
+	NSDictionary <NSFileAttributeKey, id> *attributes =
+		[[NSFileManager defaultManager] attributesOfItemAtPath:path error:NULL];
 	NSDate *modificationDate = attributes[NSFileModificationDate];
 	BOOL samePath = (_thumbnailAbsolutePath != nil && [_thumbnailAbsolutePath isEqualToString:path]);
 	BOOL sameDate = (modificationDate != nil && [self.lastChangeDate isEqual:modificationDate]);
@@ -91,7 +89,7 @@ static NSString * const MADImageBlank = @"UIImageDocumentBlank";
 	});
 }
 
-- (void)setThumbnailURL:(NSURL *)URL {
+- (void)setThumbnailURL:(NSURL * _Nullable)URL {
 	NSString *path = URL.path;
 	if (!path) [self setThumbnailToDefault];
 	else [self setThumbnailPath:path];
