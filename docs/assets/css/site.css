@@ -591,34 +591,35 @@ body.no-toc .docs-layout {
 	opacity: 1;
 }
 
-/* Landing page */
-.docs-content.landing > p:first-of-type {
-	margin: 0 0 1.5rem;
-	padding: 26px 30px;
+/* Landing page hero */
+.home-hero {
+	margin: 0 0 1.75rem;
+	padding: 36px 40px;
 	border-radius: 14px;
-	background: var(--brand-button);
+	background: linear-gradient(135deg, #0A7FA8 0%, #06799F 100%);
 	color: #FFFFFF;
-	font-size: 1.12rem;
-	line-height: 1.55;
-	box-shadow: var(--shadow);
+	box-shadow: 0 12px 30px rgba(6, 121, 159, 0.18);
 }
 
-.docs-content.landing > p:first-of-type strong {
-	font-weight: 650;
-}
-
-.docs-content.landing > p:first-of-type a {
-	color: #FFFFFF;
-}
-
-.docs-content.landing > p:first-of-type img {
-	float: none;
-	margin-right: 16px;
-	padding: 6px;
+.docs-content.markdown-body .home-hero h1 {
+	margin: 0 0 0.65rem;
+	padding: 0;
 	border: 0;
-	border-radius: 12px;
-	background: #FFFFFF;
-	vertical-align: middle;
+	color: #FFFFFF;
+	font-size: clamp(1.85rem, 2.8vw, 2.5rem);
+	font-weight: 650;
+	line-height: 1.18;
+	letter-spacing: -0.015em;
+	text-wrap: balance;
+}
+
+.docs-content.markdown-body .home-hero p {
+	max-width: 62ch;
+	margin: 0;
+	color: #FFFFFF;
+	font-size: 1.08rem;
+	line-height: 1.55;
+	text-wrap: pretty;
 }
 
 .docs-content.landing blockquote {
@@ -839,8 +840,15 @@ table:focus-visible {
 		max-width: 96px;
 	}
 
-	.docs-content.landing > p:first-of-type {
-		padding: 20px;
+	.home-hero {
+		padding: 26px 22px;
+	}
+
+	.docs-content.markdown-body .home-hero h1 {
+		font-size: 1.6rem;
+	}
+
+	.docs-content.markdown-body .home-hero p {
 		font-size: 1rem;
 	}
 
