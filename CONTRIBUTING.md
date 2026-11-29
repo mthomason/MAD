@@ -2,145 +2,149 @@
 
 # Contributing to MAD
 
-Thanks for being here. MAD (Mobile Analytics Document) is the project — the
-MAD Designer and MAD Viewer apps, the frameworks, and the headless engine —
-and the seams for new work are the point: a new database driver, a new
-document element, a new export format. The driver-authoring tutorial
-([`docs/tutorials/driver-authoring.md`](docs/tutorials/driver-authoring.md))
-walks through the first one; it is the intended first contribution.
+Thanks for being here. MAD (Mobile Analytics Document) is an open format and
+embeddable engine for relational reporting: the `.mad` document, the engine that
+refreshes and renders it, the MAD Designer and MAD Viewer apps, and the `mad` CLI.
+The apps run on macOS, Windows, and iOS (iOS is between releases and returns in early
+2027); the headless engine and CLI run on Linux and Windows, and the macOS CLI is a
+developer build through the iOS Simulator, not a native binary. Fourteen frameworks
+make up the repository — twelve build for macOS as well as iOS, and twelve compile
+headlessly on Linux and Windows.
 
-## Prerequisites
+It is one maintainer and an open development process; contributions of every size are
+welcome, review is exact, and the best first change is small. This page is the on-ramp,
+and [`AGENTS.md`](AGENTS.md) is the map for AI agents.
 
-* **macOS with Xcode** — the iOS side is a workspace of fourteen frameworks
-  plus the app, built for iOS 15 and later. The frameworks are Objective-C.
-* **Docker** — the headless engine's Linux build: one image that source-builds
-  the Objective-C toolchain (libobjc2, libdispatch, GNUstep) and the C
-  libraries, compiles the eleven headless frameworks, and runs their suites.
-* No database server is needed to contribute: the live MySQL, SQL Server, and
-  PostgreSQL suites skip when no server is reachable, and
-  [`docs/project/build/DEVELOPER.md`](docs/project/build/DEVELOPER.md) documents the
-  Docker containers that supply them.
+## Before your first change
 
-## Getting started
+Build and test before you change anything, so you know what green looks like. The
+shared DerivedData path is not optional: the frameworks reference each other through
+`BUILT_PRODUCTS_DIR`.
 
-1. Fork the repository and clone your fork.
-2. Build and test before you change anything, so you know the baseline:
+| Need | Use it for | Notes |
+| --- | --- | --- |
+| macOS with Xcode | the macOS and iOS apps, and the Apple frameworks | iOS 15+ and native macOS 12.0+; Objective-C |
+| Docker | the headless Linux build | the first run source-builds the libobjc2/GNUstep toolchain |
+| Optional: MySQL, SQL Server, PostgreSQL | the live driver suites | the suites skip when no server is reachable; [`DEVELOPER.md`](docs/project/build/DEVELOPER.md) has containers |
 
-   ```sh
-   # iOS: any framework's suite, against the iOS Simulator
-   xcodebuild test -workspace Reports.xcworkspace -scheme MADFoundation \
-       -destination 'platform=iOS Simulator,id=<device-udid>' \
-       -derivedDataPath ~/Library/Developer/Xcode/DerivedData/Reports-shared
-   ```
+```sh
+# iOS — any framework's suite; pick a simulator by id from the list
+xcrun simctl list devices available
+xcodebuild test -workspace Reports.xcworkspace -scheme MADFoundation \
+    -destination 'platform=iOS Simulator,id=<device-udid>' \
+    -derivedDataPath ~/Library/Developer/Xcode/DerivedData/Reports-shared
 
-   ```sh
-   # Linux: the whole headless engine — 130 suites, 1,313 tests
-   ./Linux/build.sh
-   ```
+# macOS — the app and its end-to-end smoke suite
+./Mac/build.sh --smoke-test
 
-   [`docs/project/build/DEVELOPER.md`](docs/project/build/DEVELOPER.md) has the full
-   command matrix, the shared DerivedData path the
-   frameworks expect, and the test-database setup.
-3. Pick something. A new driver, an element, or an issue labelled
-   "good first issue". Small is good: the review culture here is exact.
+# Linux — the headless engine: 130 suites, 1,313 tests
+./Linux/build.sh
+```
+
+[`docs/project/build/DEVELOPER.md`](docs/project/build/DEVELOPER.md) has the full command
+matrix, the library build, and the test-database setup.
+
+## Choose a first task
+
+Everything here starts from a green baseline and a bounded change. These lanes are
+sized for a first pull request:
+
+* **A docs correction.** A wrong command, a stale fact, a broken link, or a clearer
+  example. A correction does not add a public page: the documentation is six languages
+  and 41 public documents — 31 site pages, 10 root and folder documents (4 at the
+  repository root) — and a new page must be translated into all five other languages
+  at once.
+* **A test that pins a known bug.** An open issue that names a defect is a witness
+  waiting to be written: make the failure reproducible, then fix it.
+* **A small exporter.** A new output format through `MADReportExporterRegistry`; the
+  registry takes a subclass, not a fork.
+* **A scoped existing-driver fix.** A correction or small improvement in the MySQL,
+  SQL Server, PostgreSQL, or SQLite driver.
+
+A brand-new database driver is an advanced contribution, not the intended first one:
+each driver is a framework of its own, with its own C client library, live test server,
+and headless source inventory. The
+[driver-authoring tutorial](docs/tutorials/driver-authoring.md) walks it through when
+you are ready.
+
+Look for the [`good first issue`](https://github.com/mthomason/MAD/labels/good%20first%20issue)
+label, and ask in [Discussions](https://github.com/mthomason/MAD/discussions) if the
+scope is unclear. To claim an issue, comment on it saying you are taking it; that
+comment is the claim, and there is no separate assignment step.
 
 ## The test-first rule
 
-**Write the failing test first.** This is the project's culture, not a
-suggestion: the test pins the behaviour before the code exists, and the fix is
-the change that turns it green. For format or data work, snapshot the
-pre-change fixture rather than generating the expected value with new code —
-the fixture is the witness that the behaviour was real.
+**Write the failing test first.** This is the project's culture, not a suggestion: the
+test pins the behaviour before the code exists, and the fix is the change that turns it
+green. For format or data work, snapshot the pre-change fixture rather than generating
+the expected value with new code — the fixture is the witness that the behaviour was
+real.
 
 The loop, in order:
 
 1. Add a failing test that states the behaviour you intend.
 2. Run it; watch it fail for the right reason.
 3. Implement, then make it green.
-4. Run the whole suite — iOS *and* `./Linux/build.sh` if you touched anything
-   the Linux build compiles (see `Linux/cmake/*Sources.cmake`). Every commit
-   must leave every suite green.
+4. Run the whole suite for what you touched — the affected framework's iOS and macOS
+   targets, the macOS smoke suite for app changes, and `./Linux/build.sh` when the
+   headless build compiles the file (`Linux/cmake/*Sources.cmake`,
+   `Windows/Engine/cmake/*Sources.cmake`). Every commit must leave every suite green.
 
-The Linux suites record known platform divergences as `NEED` lines rather than
-silently skipping them — a new `NEED` must carry a reason, and a divergence
-that isn't either fixed or recorded is a failing change.
+The Linux suites record known platform divergences as `NEED` lines rather than silently
+skipping them — a new `NEED` must carry a reason, and a divergence that is neither fixed
+nor recorded is a failing change.
 
-## Versions and build identity
-
-`Versions.yml` at the repository root is the one checked-in statement of intended
-versions: the next release, the published release, each app's semantic version, the
-iOS line, and the published engine's version and revision. Build numbers are not
-stored there — they are the git commit count at build time, so a merge advances the
-number automatically and nothing is edited per commit or push. Only
-`ios_build_floor` is manual, and only at an App Store submission.
-
-* `python3 -I scripts/dev/versions.py check` must pass before a release pull
-  request. It holds `docs/_data/versions.yml`, `MADMeta.plist`, the container and
-  store constants, the Windows package defaults, and the public download links to
-  the manifest.
-* `python3 -I scripts/dev/versions.py docs` rewrites the documentation site's
-  published values after a version change.
-* Build products carry a generated `MADBuildInfo.plist`/`.json` with the app
-  version, build, engine identity, the full source commit, and a dirty flag.
-  `scripts/dev/build-info.sh` writes it; the Mac, iOS, Windows, and CLI builds place
-  it. Never commit one, and never write build numbers back into a tracked plist —
-  the About windows report `unknown` when the file is absent, which is the correct
-  answer for an unidentified build.
-
-Release numbers: `0.8.0` is the composition release and `0.8.1` the stabilization
-candidate. The published `v0.8.0` tag, its assets, and the links that advertise it
-stay as they are until the next release is cut.
-
-## Style
+## Style and DCO
 
 * Tabs, not spaces. Comments where they earn their place, not everywhere.
+* New files carry the one-line header, `Copyright © 2012-2026 Michael Thomason.
+  SPDX-License-Identifier: MIT` (`//` for source, `#` for scripts).
 * Deliberately-unused code is marked with the clang `unused` attribute at the
   declaration — an unmarked unused warning means the code is dead.
-* New files carry the one-line header, `Copyright © 2012-2026 Michael
-  Thomason. SPDX-License-Identifier: MIT` (`//` for source, `#` for scripts).
-* [`docs/project/registers/BUGS.md`](docs/project/registers/BUGS.md) records open defects with
-  the tests that pin them; when you fix one, the entry moves to
-  [`docs/project/registers/BUGS_FIXED.md`](docs/project/registers/BUGS_FIXED.md) — a fix that
-  isn't recorded didn't happen.
 
-## Developer Certificate of Origin
-
-This project requires a DCO sign-off instead of a CLA. Every commit must end
-with:
+Contributions are under the MIT licence (see [`LICENSE`](LICENSE)) and require a DCO
+sign-off instead of a CLA. Every commit must end with:
 
     Signed-off-by: Name <email>
 
-(`git commit -s` adds it.) By adding the line you certify, under
-[developercertificate.org](https://developercertificate.org), that you wrote
-the change or have the right to contribute it under the project's licence
-(MIT, see `LICENSE`). The DCO check runs on the pull requests once the
-repository is published on GitHub.
+`git commit -s` adds it. By adding the line you certify, under
+[developercertificate.org](https://developercertificate.org), that you wrote the change
+or have the right to contribute it. The DCO check runs on every pull request.
 
 ## Pull requests
 
-* One concern per PR. Keep the commits reviewable; the project's history is a
-  record, not a scratchpad.
-* Fill in the PR template — the test-first checklist is there for the
-  reviewer, and "not applicable" answers are fine where they're true.
-* A PR that touches the Linux build must show `./Linux/build.sh` green in its
-  own branch.
+* One concern per PR. Keep the commits reviewable; the project's history is a record,
+  not a scratchpad.
+* Fill in the [PR template](.github/pull_request_template.md) — the test-first checklist
+  is there for the reviewer, and "not applicable" answers are fine where they are true.
+* Show the test evidence: name the failing test, say what it demonstrated, and report
+  the whole suite green. A PR that touches the headless build must show
+  `./Linux/build.sh` green on its own branch.
+* Review is exact, and the maintainer reviews every PR. Small, focused diffs land
+  fastest; expect questions about the failing test and the scope.
 
-## Issues
+## If you are an agent
 
-Bug report and driver-proposal templates are under
-[`.github/ISSUE_TEMPLATE/`](.github/ISSUE_TEMPLATE/). Security issues go to
-the private path in [`SECURITY.md`](SECURITY.md), never to a public issue.
+Start with [`AGENTS.md`](AGENTS.md). Before claiming a change is complete, use the
+[`mad-verify`](.claude/skills/mad-verify/SKILL.md) skill to route it to the cheapest
+verification that can actually fail; when adding, moving, or deleting a source file in
+one of the twelve headless frameworks, use
+[`mad-headless-port`](.claude/skills/mad-headless-port/SKILL.md).
+
+The approval gate applies: design or architecture changes, the public API, the document
+or store formats, new or removed features and dependencies, and rewrites, renames, and
+deletions are described to the maintainer and approved in chat before a branch is
+pushed. The repository is public; a pushed branch is visible to everyone.
 
 ## Help
 
-Ask in an issue (or the discussions board once it opens). The maintainer
-answers every issue; the project is a solo effort growing into a community,
-so a clear question that shows what you tried gets the fastest answer.
+[Discussions](https://github.com/mthomason/MAD/discussions) is the place for questions,
+ideas, and "is this in scope?" before you invest time. Bugs and driver proposals belong
+in issues, with the templates under
+[`.github/ISSUE_TEMPLATE/`](.github/ISSUE_TEMPLATE/). Security reports go through the
+private path in [`SECURITY.md`](SECURITY.md), never a public issue.
 
-## Support
-
-MAD's code is MIT-licensed and free, and contributions are the best kind of
-support. If the project saves your team time and you want to give more, the
-maintainer accepts [GitHub Sponsors](https://github.com/sponsors/mthomason) and API
-credits for the agent-driven development — every bit of it goes back into the
-work (see the [README](README.md), "Support").
+**Maintainer note.** The release identity ([`Versions.yml`](Versions.yml); currently app
+0.8.0 / engine 9.1 (r5164)), the bug and fixed registers under `docs/project/registers/`,
+and the `good first issue` list are maintained by the maintainer; contributors file
+issues and send pull requests.
