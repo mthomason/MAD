@@ -4,23 +4,24 @@
 
 ## Supported versions
 
-Only the latest release receives security fixes. The project has not made a
-public release yet; once it has, anything older than the latest release is
-unsupported and users are expected to upgrade.
+Only the latest release receives security fixes. The latest release is
+**0.8.0**; anything older is unsupported, and users are expected to upgrade.
 
 | Version | Supported |
 |---|---|
-| latest release | :white_check_mark: |
+| 0.8.0 (latest release) | :white_check_mark: |
 | everything earlier | :x: |
 
 ## What is in scope
 
 * The engine and its frameworks: the `.mad` reader and writer, the query
-  compiler, the renderers, the drivers (MySQL, SQL Server, SQLite), and the
-  `mad` CLI.
-* The app itself, for the parts reachable from a document or a connection:
-  document parsing, credential storage, and anything that takes a server
-  answer or a file as input.
+  compiler and composition, the renderers, the four database drivers (MySQL,
+  SQL Server, PostgreSQL, and SQLite), and the `mad` CLI.
+* The apps, MAD Designer and MAD Viewer, on macOS, Windows, and iOS, for the
+  parts reachable from a document or a connection: document parsing, credential
+  storage, composition, and anything that takes a server answer or a file as
+  input.
+* The headless engine and CLI on Linux and Windows.
 
 Please remember the trust model: a `.mad` document contains a query, and
 opening one is choosing to run a report — the format is a definition, not
@@ -28,12 +29,10 @@ sandboxed code, and no code inside a document is ever executed.
 
 ## Reporting a vulnerability
 
-**Do not open a public issue.** Report privately:
-
-* Once the repository is published: use GitHub's **Report a vulnerability**
-  flow (**Security → Advisories**), which keeps the report confidential and
-  lets us publish an advisory with you credited when the fix lands.
-* Until then, contact the maintainer directly.
+**Do not open a public issue.** Report privately through GitHub's **Report a
+vulnerability** flow (**Security → Advisories → Report a vulnerability**). It
+keeps the report confidential and lets us publish an advisory with you credited
+when the fix lands.
 
 Include, if you can: the affected component and version, a minimal reproducer
 or the document/query that triggers it, and the impact you expect. You will
@@ -52,12 +51,17 @@ names reporters who want to be named.
 These are design decisions, not reportable bugs — they are documented in the
 spec and the bug register, and changing them is a product decision:
 
-* The `.mad` container has no magic bytes yet (`docs/06-hazards.md`, hazard
-  H1); detection is by extension in the shipping format, with magic bytes in
-  the normative `v1`.
+* The shipping container begins with the 8-byte `MADFILE\0` magic and is
+  identified by content, not by its extension. The "no magic bytes" hazard
+  (H1 in [`docs/06-hazards.md`](docs/06-hazards.md)) describes v0, the
+  headerless documents written before the magic; a reader still falls back to
+  them. The format-status note in [`docs/README.md`](docs/README.md) records
+  the v0 history and the normative v1 target, and the full spec rewrite remains
+  a separate task.
 * The render cache is keyed by filename and page size, not content
-  (`docs/05-companion-files.md` §5.3), so editing a document under the same
-  name can serve stale pages until the cache files are removed.
+  ([`docs/05-companion-files.md`](docs/05-companion-files.md) §5.3), so editing
+  a document under the same name can serve stale pages until the cache files
+  are removed.
 * The test suites' database credentials in
   [`docs/project/build/DEVELOPER.md`](docs/project/build/DEVELOPER.md) are throwaway
   local-docker credentials, not production secrets.
