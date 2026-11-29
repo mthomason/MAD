@@ -53,6 +53,16 @@
 	return NO;
 }
 
+- (BOOL)waitForImageToChangeFromSize:(CGSize)size inView:(MADThumbnailView *)view {
+	NSDate *deadline = [NSDate dateWithTimeIntervalSinceNow:2.0];
+	while ([deadline timeIntervalSinceNow] > 0.0) {
+		if (!CGSizeEqualToSize(view.image.size, size)) return YES;
+		[[NSRunLoop currentRunLoop] runMode:NSDefaultRunLoopMode
+								 beforeDate:[NSDate dateWithTimeIntervalSinceNow:0.01]];
+	}
+	return NO;
+}
+
 // The page view rewrites the thumbnail at the same URL after every refresh.
 // The view used to compare only the path, so it kept the old image (usually
 // the blank placeholder it loaded before the first write).
@@ -77,6 +87,27 @@
 	view.thumbnailURL = url;
 	XCTAssertTrue([self waitForImageOfSize:CGSizeMake(4.0, 4.0) inView:view],
 				  @"re-setting the same path after the file changed must reload it");
+}
+
+// Nil means the blank placeholder.  It must also clear the cached path and
+// date, or setting the same URL again early-returns and leaves the placeholder.
+- (void)testDefaultThenSamePathReloadsTheImage {
+	NSString *path = [self.directory stringByAppendingPathComponent:@"Thumbnail.png"];
+	NSURL *url = [NSURL fileURLWithPath:path];
+
+	XCTAssertTrue([[self pngDataOfSize:CGSizeMake(2.0, 2.0)] writeToURL:url atomically:YES]);
+	MADThumbnailView *view = [[MADThumbnailView alloc] initWithFrame:CGRectMake(0.0, 0.0, 8.0, 8.0)];
+	view.thumbnailURL = url;
+	XCTAssertTrue([self waitForImageOfSize:CGSizeMake(2.0, 2.0) inView:view],
+				  @"the first thumbnail should load");
+
+	view.thumbnailURL = nil;
+	XCTAssertTrue([self waitForImageToChangeFromSize:CGSizeMake(2.0, 2.0) inView:view],
+				  @"nil should replace the thumbnail with the placeholder");
+
+	view.thumbnailURL = url;
+	XCTAssertTrue([self waitForImageOfSize:CGSizeMake(2.0, 2.0) inView:view],
+				  @"re-setting the same path after nil must reload it");
 }
 
 - (void)testRemoveDocumentWithUrlRemovesRequestedURLNotActiveURL {

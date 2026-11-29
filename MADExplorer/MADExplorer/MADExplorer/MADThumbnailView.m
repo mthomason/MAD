@@ -21,15 +21,7 @@ static NSString * const MADImageBlank = @"UIImageDocumentBlank";
 @end
 
 @implementation MADThumbnailView {
-	dispatch_source_t _source;
-}
-
-+ (dispatch_queue_t)queue_file_monitor {
-	static dispatch_queue_t _queue_file_monitor = nil;
-	if (!_queue_file_monitor) {
-		_queue_file_monitor = dispatch_queue_create("com.everydayapps.mad.queue.monitor.thumbnail", dispatch_queue_attr_make_with_qos_class(DISPATCH_QUEUE_SERIAL, QOS_CLASS_BACKGROUND, -1));
-	}
-	return _queue_file_monitor;
+	NSUInteger _thumbnailLoadGeneration;
 }
 
 - (instancetype)initWithCoder:(NSCoder *)aDecoder {
@@ -40,24 +32,21 @@ static NSString * const MADImageBlank = @"UIImageDocumentBlank";
 }
 
 - (void)setThumbnailToDefault {
+	self.thumbnailAbsolutePath = nil;
+	self.lastChangeDate = nil;
+	NSUInteger generation = ++_thumbnailLoadGeneration;
 	MADThumbnailView * __weak weakself = self;
 	dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
-		MADThumbnailView *sself = weakself;
-		if (sself) {
-			UIImage *result = [UIImage imageNamed:MADImageBlank];
-			MADThumbnailView * __weak wself = sself;
-			dispatch_async(dispatch_get_main_queue(), ^{
-				MADThumbnailView *sself1 = wself;
-				if (sself1) {
-					sself1.image = result;
-					[sself1 setNeedsDisplay];
-				}
-			});
-		}
+		UIImage *result = [UIImage imageNamed:MADImageBlank];
+		dispatch_async(dispatch_get_main_queue(), ^{
+			MADThumbnailView *sself = weakself;
+			if (sself && sself->_thumbnailLoadGeneration == generation) {
+				sself.image = result;
+				[sself setNeedsDisplay];
+			}
+		});
 	});
 }
-
-- (void)setImageSyncFromPath:(NSString *__unused)path { }
 
 - (void)setThumbnailPath:(NSString * _Nonnull)path {
 
@@ -75,6 +64,8 @@ static NSString * const MADImageBlank = @"UIImageDocumentBlank";
 	_thumbnailAbsolutePath = [path copy];
 	self.lastChangeDate = modificationDate;
 	NSString *thumbnailPath = [path copy];
+	NSUInteger generation = ++_thumbnailLoadGeneration;
+	MADThumbnailView * __weak weakself = self;
 
 	dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
 
@@ -83,8 +74,10 @@ static NSString * const MADImageBlank = @"UIImageDocumentBlank";
 			thumbnail = [UIImage imageNamed:MADImageBlank];
 		}
 		dispatch_async(dispatch_get_main_queue(), ^{
-			self.image = thumbnail;
-			[self setNeedsDisplay];
+			MADThumbnailView *sself = weakself;
+			if (!sself || sself->_thumbnailLoadGeneration != generation) return;
+			sself.image = thumbnail;
+			[sself setNeedsDisplay];
 		});
 	});
 }
@@ -96,27 +89,10 @@ static NSString * const MADImageBlank = @"UIImageDocumentBlank";
 }
 
 - (void)prepareForReuse {
+	++_thumbnailLoadGeneration;
 	self.image = nil;
 	self.thumbnailAbsolutePath = nil;
-	/*
-	_lastChangeDate = nil;
-	MADThumbnailView * __weak weakself = self;
-	dispatch_block_t read_iamge = ^{
-		@autoreleasepool {
-			MADThumbnailView *sself = weakself;
-			if (sself) {
-				UIImage *result = [UIImage imageNamed:MADImageBlank];
-				MADThumbnailView * __weak wself = sself;
-				dispatch_sync(dispatch_get_main_queue(), ^{
-					MADThumbnailView *sself1 = wself;
-					if (sself1) {
-						sself1.image = result;
-					}
-				});
-			}
-		}
-	};
-	dispatch_async(dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_BACKGROUND, 0), read_iamge);*/
+	self.lastChangeDate = nil;
 }
 
 @end
