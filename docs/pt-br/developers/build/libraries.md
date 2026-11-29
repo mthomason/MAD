@@ -182,8 +182,7 @@ são cabeçalhos públicos de framework cujas referências de arquivo apontam pa
 de includes canônicos, porque cabeçalhos públicos do MAD importam `<MADBarcodes/zint.h>`,
 o `MADSqlite3` exporta `sqlite3.h`, e o `MADPostgres` exporta `libpq-fe.h`.
 
-A lista legada `LIBRARY_SEARCH_PATHS` do alvo MAD Viewer e o Scrimpter (fora
-do workspace) são deliberadamente intocados: a falha de link do visualizador é uma decisão de produto
+A lista legada `LIBRARY_SEARCH_PATHS` do alvo MAD Viewer é deliberadamente intocada: a falha de link do visualizador é uma decisão de produto
 (veja `BUGS.md`), não uma ligação de compilação.
 
 ---

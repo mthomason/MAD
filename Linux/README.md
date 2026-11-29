@@ -7,7 +7,7 @@ source-builds clang + libobjc2 + GNUstep Base and compiled a MADFoundation
 subset); Phase C is the §4 shim list, and this directory is where it lands.
 The build now compiles **all twelve headless frameworks** — every framework in
 docs/developers/build/linux.md §3's table plus `MADPostgres`, except the UI-only ones (`MADExplorer`,
-`Scrimpter`, the app) — and runs their suites inside the
+the app) — and runs their suites inside the
 container: 130 suites, 1,313 tests (plus the 19-check toolchain probe; 131 ctest
 entries), 7 recorded needs. The test
 coverage master merged on 2026-10-10 (~100 Xcode test files) is ported in
@@ -112,8 +112,8 @@ build does not use them, but they stay in the image.
 
 Each framework's source list is a `cmake/<Name>Sources.cmake` beside the
 build, with the exclusions named and their reasons — the same shape as
-`MADFoundationSources.cmake`. `MADExplorer`, `MADBarcodes`, and
-`Scrimpter` are not in the Linux build at all (docs/developers/build/linux.md §3).
+`MADFoundationSources.cmake`. `MADExplorer` and `MADBarcodes` are not in the
+Linux build at all (docs/developers/build/linux.md §3).
 
 The Linux build supplies what GNUstep lacks without touching the framework
 sources:

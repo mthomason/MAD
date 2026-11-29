@@ -8,7 +8,7 @@ MADFoundation-Teilmenge kompiliert hat); Phase C ist die Shim-Liste aus §4, und
 in diesem Verzeichnis wird sie umgesetzt. Der Build kompiliert inzwischen **alle
 zwölf headless Frameworks** — jedes Framework aus der Tabelle in
 docs/developers/build/linux.md §3 plus `MADPostgres`, außer den reinen UI-Frameworks
-(`MADExplorer`, `MADBarcodes`, `Scrimpter`, die App) — und führt
+(`MADExplorer`, `MADBarcodes`, die App) — und führt
 ihre Suites im Container aus: 130 Suiten, 1.313 Tests, 7 festgehaltene
 Needs. Die Testabdeckung, die am 2026-10-10 in master zusammengeführt wurde
 (~100 Xcode-Testdateien), ist vollständig portiert, Suite für Suite. Nichts davon
@@ -108,8 +108,8 @@ brauchte); der mariadb-Build verwendet sie nicht, aber sie bleiben im Image.
 
 Die Quelldateiliste jedes Frameworks ist ein `cmake/<Name>Sources.cmake` neben
 dem Build, mit den genannten Ausschlüssen und ihren Gründen — dieselbe Form wie
-`MADFoundationSources.cmake`. `MADExplorer`, `MADBarcodes` und
-`Scrimpter` sind überhaupt nicht im Linux-Build (docs/developers/build/linux.md §3).
+`MADFoundationSources.cmake`. `MADExplorer` und `MADBarcodes`
+sind überhaupt nicht im Linux-Build (docs/developers/build/linux.md §3).
 
 Der Linux-Build liefert, was GNUstep fehlt, ohne die Framework-Quellen zu
 berühren:

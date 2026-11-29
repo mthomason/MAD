@@ -263,7 +263,6 @@ La ruta de datos ya está casi libre de UIKit. Esto está medido, no estimado:
 | `MADSqlite3` | 0 / 65 | sí |
 | `MADMySQL` | 0 / 42 | sí |
 | `MADTds` / `MADTdsClient` | 0 / 3, 0 / 9 | sí |
-| `Scrimpter` | 0 / 48 | no |
 | `MADFoundation` | 4 / 66 | sí |
 | `MADAPI` | 3 / 34 | en parte |
 | `MAD` | 28 / 464 | en parte |

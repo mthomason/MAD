@@ -86,8 +86,7 @@ lang: zh-CN
     - 在 `MADReportExporterPDF.m` 中，在 `TARGET_OS_OSX` 上使用 `CGPDFContextCreateWithURL` / `CGPDFConsumerCreateWithCFData` 和 `NSGraphicsContext`（`+graphicsContextWithCGContext:flipped:YES`）渲染分页 PDF，使 `MADPrintPageRenderer` 和 `MADPrintPageElement` 在 macOS 上原生绘制。
     - 用 `#if TARGET_OS_IPHONE` 保护 22 个仅限 iOS 的 `UIDocument`（`MADocument`）、`UIView` 和 `UICollectionViewLayout` 文件。
 
-`MADExplorer` 仍然仅限 iOS（macOS 使用 `NSDocumentController`、Finder 和带主 **新建文档** 按钮的 `NSOpenPanel`）。根据
-`AGENTS.md`，`Scrimpter` 仍未使用。
+`MADExplorer` 仍然仅限 iOS（macOS 使用 `NSDocumentController`、Finder 和带主 **新建文档** 按钮的 `NSOpenPanel`）。
 
 ---
 

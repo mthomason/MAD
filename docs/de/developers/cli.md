@@ -181,7 +181,6 @@ Der Datenpfad ist bereits nahezu frei von UIKit. Das ist gemessen, nicht geschä
 | `MADSqlite3` | 0 / 65 | ja |
 | `MADMySQL` | 0 / 42 | ja |
 | `MADTds` / `MADTdsClient` | 0 / 3, 0 / 9 | ja |
-| `Scrimpter` | 0 / 48 | nein |
 | `MADFoundation` | 4 / 66 | ja |
 | `MADAPI` | 3 / 34 | teilweise |
 | `MAD` | 28 / 464 | teilweise |

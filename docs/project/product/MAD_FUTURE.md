@@ -393,13 +393,13 @@ That division of labor is the entire trick:
   → precise errors return to the model → it repairs. The CLI's exit-code discipline
   (`MAD_CLI.md` §3) is exactly the error vocabulary this loop needs, and the 885-test
   suite is the harness that pins the validation.
-- **Scrimpter gets its second life.** An unused scripting language is dead weight
-  today; in an AI world a report DSL is the *textual form* of a document — the thing
-  a model emits and a human reviews and diffs. LLMs are at their best emitting
-  constrained languages, and "reports as code" is precisely what makes AI edits
-  reviewable. This is the strongest candidate for resurrecting `Scrimpter`, and it is
-  worth saying explicitly: the compiler that was built for human formula authors is
-  the one an AI author needs too.
+- **The scripting language gets its second life.** An unused scripting language is
+  dead weight today; in an AI world a report DSL is the *textual form* of a document —
+  the thing a model emits and a human reviews and diffs. LLMs are at their best
+  emitting constrained languages, and "reports as code" is precisely what makes AI
+  edits reviewable. This is the strongest case for the standalone scripting project,
+  and it is worth saying explicitly: the compiler that was built for human formula
+  authors is the one an AI author needs too.
 
 The product shape: a chat pane beside the designer — "make me a sales pipeline report
 by owner and stage" → the canvas fills with the graph and layout, fully editable
@@ -482,7 +482,7 @@ demonstrated end to end.
 | 6 | Platform layer: identity, orgs, roles, ACLs, vault, licensing, audit — attached around the CLI, never inside the engine. | §5.2 |
 | 7 | Snapshots as first-class: a named, versioned snapshot artifact (`.mad` + `.maddb` + `.mdcache`), answering the packed-document question with a distinct object rather than a format variant; then addressable snapshots inside query graphs — the composition loop from §1. | `MAD_FORMAT.md` §8.3 |
 | 8 | The web clone: catalog, then the three tabs in dependency order, against the same document tree — feature parity with the iOS app as the stated target. | §4.3 |
-| 9 | The AI layer: JSON Schema derived from `MADStoreSchema`, schema-snapshot grounding, the reject-and-repair loop, chat beside the canvas, and the Scrimpter revival as the textual form. | §7 |
+| 9 | The AI layer: JSON Schema derived from `MADStoreSchema`, schema-snapshot grounding, the reject-and-repair loop, chat beside the canvas, and the scripting-language revival as the textual form. | §7 |
 
 Known risks, each already visible in the existing documents: the `{0, 0}` 6 MB of
 stale render cache and the filename-keyed invalidation (`MAD_FORMAT.md` §5.3) become

@@ -262,7 +262,6 @@ O caminho de dados já está quase livre de UIKit. Isso é medido, não estimado
 | `MADSqlite3` | 0 / 65 | sim |
 | `MADMySQL` | 0 / 42 | sim |
 | `MADTds` / `MADTdsClient` | 0 / 3, 0 / 9 | sim |
-| `Scrimpter` | 0 / 48 | não |
 | `MADFoundation` | 4 / 66 | sim |
 | `MADAPI` | 3 / 34 | parcialmente |
 | `MAD` | 28 / 464 | parcialmente |

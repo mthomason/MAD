@@ -174,7 +174,7 @@ include 目录，因为公开的 MAD 头文件导入了 `<MADBarcodes/zint.h>`�
 `MADSqlite3` 导出 `sqlite3.h`，
 `MADPostgres` 导出 `libpq-fe.h`。
 
-MAD Viewer 目标的遗留 `LIBRARY_SEARCH_PATHS` 列表和 Scrimpter（在工作区之外）
+MAD Viewer 目标的遗留 `LIBRARY_SEARCH_PATHS` 列表
 被刻意保持原样：查看器的链接失败是产品
 决策（参见 `BUGS.md`），而非构建接线问题。
 

@@ -105,7 +105,6 @@ lang: zh-CN
 | `MADTds` / `MADTdsClient` | 是 | 0 个 Apple 导入 |
 | `MADExplorer` | 否 | 文件浏览器 UI（32 个文件中 19 个导入 UIKit） |
 | `MADBarcodes` | 是 | 编码 + PNG 核心可移植（zint + libpng）；只有 `MADBarcodeView` 和 `MADBarcodeCache` 留在 Apple 侧 |
-| `Scrimpter` | 否 | 0 个 Apple 导入，但未使用 |
 | `MADDesigner`（应用） | 否 | 302 个 UIKit 文件；UI 留在 Apple 平台 |
 
 依赖方向：一切位于 `MADFoundation` 之上；驱动在 `MAD` 中子类化

@@ -57,7 +57,6 @@ Und falls je ein Neuschreiben geschieht, ist die richtige Sprache Swift unter Li
 | `MADTds` / `MADTdsClient` | ja | 0 Apple-Importe |
 | `MADExplorer` | nein | Datei-Explorer-UI (19 von 32 Dateien importieren UIKit) |
 | `MADBarcodes` | ja | der Kodier-+-PNG-Kern ist portabel (zint + libpng); nur `MADBarcodeView` und `MADBarcodeCache` bleiben Apple-seitig |
-| `Scrimpter` | nein | 0 Apple-Importe, aber ungenutzt |
 | `MADDesigner` (App) | nein | 302 UIKit-Dateien; die UI bleibt auf Apple-Plattformen |
 
 Abhängigkeitsrichtung: alles sitzt auf `MADFoundation`; die Treiber unterklassen `MADDatabase` in `MAD`, während die `Constructor`-Dateien von `MAD` die Treiber importieren — der bekannte Zyklus (`ROADMAP.md` §3.4). Die Treiberregistratur (`ROADMAP.md` §5.1) zählt für Linux doppelt: sie bricht diesen Zyklus und ist das, was einen Linux-Build Treiber als Plugins linken lässt statt als hart importierten Haufen.

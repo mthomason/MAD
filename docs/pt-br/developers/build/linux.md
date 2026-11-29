@@ -107,7 +107,6 @@ neutro em linguagem: qualquer um dos lados que escreva o armazenamento, o outro 
 | `MADTds` / `MADTdsClient` | sim | 0 importações Apple |
 | `MADExplorer` | não | interface do explorador de arquivos (19 de 32 arquivos importam UIKit) |
 | `MADBarcodes` | sim | o núcleo de codificação + PNG é portátil (zint + libpng); apenas `MADBarcodeView` e `MADBarcodeCache` ficam do lado Apple |
-| `Scrimpter` | não | 0 importações Apple, mas sem uso |
 | `MADDesigner` (aplicativo) | não | 302 arquivos UIKit; a interface permanece nas plataformas Apple |
 
 Direção das dependências: tudo se apoia em `MADFoundation`; os drivers herdam de

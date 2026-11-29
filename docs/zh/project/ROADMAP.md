@@ -116,7 +116,7 @@ _MAD Designer_ 下一阶段工作的计划，以及推进它的顺序。
 
 在源头修复，这一族中的另一处 `NSNull` 情形（`MADQueryCacheSelectGroupKeys`）已经在那里修好了：保护现在覆盖 `NSNull`，四个比较被删除，常量也一并删除。
 
-**保持原样，并记录在案。** SQL `NULL` 关键字的各处保留——它们是关键字，不是代表值的字符串。Scrimpter 的 `Null` 是其自身类型的语言级渲染，不在本工作区内。而 `MADQueryValueFromFieldController` 的选择器标签 `"NULL"` 确实是一个会到达 SQL 的字符串，但它是选择处理器复制进值字段的显示文本，而正确的答案——`IS NULL`——需要操作符枚举、SQL 构建器和 UI 三者一起改。记录在 `BUGS.md` 中为**仍未解决**；这是一个产品决策。
+**保持原样，并记录在案。** SQL `NULL` 关键字的各处保留——它们是关键字，不是代表值的字符串。而 `MADQueryValueFromFieldController` 的选择器标签 `"NULL"` 确实是一个会到达 SQL 的字符串，但它是选择处理器复制进值字段的显示文本，而正确的答案——`IS NULL`——需要操作符枚举、SQL 构建器和 UI 三者一起改。记录在 `BUGS.md` 中为**仍未解决**；这是一个产品决策。
 
 `MAD` 套件：176 个测试，0 失败。
 

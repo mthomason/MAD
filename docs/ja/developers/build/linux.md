@@ -57,7 +57,6 @@ lang: ja-JP
 | `MADTds` / `MADTdsClient` | はい | Appleインポート0 |
 | `MADExplorer` | いいえ | ファイルエクスプローラUI（32ファイル中19がUIKitをインポート） |
 | `MADBarcodes` | はい | エンコード+PNGコアはポータブル（zint + libpng）。`MADBarcodeView`と`MADBarcodeCache`だけがApple側に残る |
-| `Scrimpter` | いいえ | Appleインポート0だが未使用 |
 | `MADDesigner`（アプリ） | いいえ | 302のUIKitファイル。UIはAppleプラットフォームに残る |
 
 依存の向き: すべてが`MADFoundation`の上にあり、ドライバは`MAD`の`MADDatabase`をサブクラス化し、`MAD`の`Constructor`ファイルはドライバをインポートします——既知の循環です（`ROADMAP.md` §3.4）。ドライバレジストリ（`ROADMAP.md` §5.1）はLinuxにとって二重に重要です。その循環を断ち切り、Linuxビルドがドライバをハードインポートの山ではなくプラグインとしてリンクできるようにするものです。

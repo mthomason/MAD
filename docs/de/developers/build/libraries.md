@@ -117,7 +117,7 @@ Die Phase ist ein No-op in Millisekunden, wenn das Manifest frisch ist, und baut
 
 Header-Fakten, die man sich merken sollte: xcframeworks statischer Bibliotheken legen ihre Header **nicht** zuverlässig offen, also nennt jeder Konsument das kanonische Include-Verzeichnis ausdrücklich (Header werden zur Vollständigkeit des Archivs auch ins xcframework gebündelt). `zint.h`, `sqlite3.h` und `libpq-fe.h` (mit ihren Begleitheadern) sind öffentliche Framework-Header, deren Dateiverweise in die kanonischen Include-Verzeichnisse zeigen, weil öffentliche MAD-Header `<MADBarcodes/zint.h>` importieren, `MADSqlite3` `sqlite3.h` exportiert und `MADPostgres` `libpq-fe.h` exportiert.
 
-Die alte `LIBRARY_SEARCH_PATHS`-Liste des MAD Viewer-Targets und Scrimpter (außerhalb des Workspace) bleiben bewusst unberührt: der Linkfehler des Viewers ist eine Produktentscheidung (siehe `BUGS.md`), keine Build-Verdrahtung.
+Die alte `LIBRARY_SEARCH_PATHS`-Liste des MAD Viewer-Targets bleibt bewusst unberührt: der Linkfehler des Viewers ist eine Produktentscheidung (siehe `BUGS.md`), keine Build-Verdrahtung.
 
 ---
 
