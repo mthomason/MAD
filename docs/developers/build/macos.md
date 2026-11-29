@@ -307,9 +307,26 @@ Windows About window's post-Phase-6f presentation.
 `platform=macOS,arch=arm64`. The first run downloads and compiles every pinned
 third-party source for three platforms (roughly 15–40 minutes); later runs
 restore `Compressor/library` from the Actions cache and the ensure step no-ops.
+The cache key includes the runner's Xcode version, so an image change rebuilds
+the libraries with the new toolchain instead of reusing the old one's output.
 The freetds recipe fetches `config.guess`/`config.sub` from Savannah once with
 no retry, so the workflow seeds `Compressor/media` first (see the workflow's
 comments). A residual, not a build failure: libarchive's configure step found
 the SDK's `libbz2.tbd` rather than the Compressor bzip2 install, because
 `BZIP2_LIBRARY` is not the hint modern CMake's `FindBZIP2` reads; the SDK
 library is present and the app processes the bzip2 xcframework.
+
+The workflow also runs the `MADExplorer` suite — the one framework whose tests
+cannot be ported to Linux — and the app's own `MADDesignerUnitTests` (111 tests,
+about 12 s locally, run with `-only-testing`). The `MADDesignerUITests` target is
+deliberately not run: its only test is empty because the XCUITest runner sees an
+empty accessibility tree in this environment (`docs/project/registers/BUGS.md`,
+"Test infrastructure"), so it would pass without asserting anything; the macOS
+smoke suite is the end-to-end UI gate. The other framework suites
+(`MADFoundation`, `MADCocoaExtensions`, `MADDataStructures`, `MADFileManager`,
+`MADAPI`, `MADSqlite3`, `MADMySQL`, `MADPostgres`, `MADTdsClient`) are not
+duplicated here. The iOS app build compiles all of them, the Linux gate runs
+their ported suites, and the driver suites' live tests would skip on a runner
+without a database server; running the seven locally takes about 30 s of test
+time, so the decision is about keeping one authoritative gate per layer rather
+than about the runner minutes.

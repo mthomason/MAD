@@ -297,9 +297,23 @@ Windows“关于”窗口在 Phase-6f 之后的呈现一致。
 `platform=macOS,arch=arm64` 构建框架。首次运行会下载并编译每个锁定的
 第三方来源（针对三个平台，约 15–40 分钟）；之后的运行
 从 Actions 缓存恢复 `Compressor/library`，ensure 步骤则空操作。
+缓存键包含运行器的 Xcode 版本，因此镜像变更时会用新的工具链重新构建这些库，
+而不是复用旧工具链的产物。
 freetds 配方从 Savannah 获取 `config.guess`/`config.sub` 一次且
 不重试，因此工作流会先播种 `Compressor/media`（参见该工作流的
 注释）。一处残余，而非构建失败：libarchive 的 configure 步骤找到的是
 SDK 的 `libbz2.tbd`，而非 Compressor 的 bzip2 安装，因为
 `BZIP2_LIBRARY` 不是现代 CMake 的 `FindBZIP2` 所读取的提示；SDK
 库存在，应用处理 bzip2 xcframework。
+
+工作流还运行 `MADExplorer` 套件——它是唯一无法移植到 Linux 的框架——以及应用自身的
+`MADDesignerUnitTests`（111 个测试，本地约 12 秒，使用 `-only-testing` 运行）。
+`MADDesignerUITests` 目标有意不运行：它唯一的测试是空的，因为在此环境中
+XCUITest 运行器看到的是空的无障碍树（`docs/project/registers/BUGS.md` 的
+“Test infrastructure”一节），所以它即使通过也没有断言任何东西；macOS 冒烟套件
+才是端到端的 UI 关口。其他框架套件（`MADFoundation`、`MADCocoaExtensions`、
+`MADDataStructures`、`MADFileManager`、`MADAPI`、`MADSqlite3`、`MADMySQL`、
+`MADPostgres`、`MADTdsClient`）不在此重复运行。iOS 应用构建会编译它们全部，
+Linux 关口运行它们移植后的套件，而驱动套件的实时测试在没有数据库服务器的
+运行器上会被跳过；在本地运行这七个套件约占 30 秒测试时间，因此这个决定
+是为了让每一层只有一个权威关口，而不是为了运行器分钟数。
