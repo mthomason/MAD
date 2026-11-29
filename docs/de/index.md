@@ -41,7 +41,7 @@ Die veröffentlichte Version ist App {{ site.data.versions.release_tag | remove_
 
 MAD Designer für macOS: der Abfragedesigner und der Berichtsdesigner. Klicken Sie auf ein Vorschaubild, um das Bild in voller Größe zu sehen.
 
-<div class="shot-grid">
+<div class="shot-grid shot-grid--two">
 <figure class="shot-card">
 <a href="../assets/macos-native-mad-query-de.webp"><img src="../assets/macos-native-mad-query-de.webp" width="250" height="150" alt="Der MAD Query-Abfragedesigner in der nativen macOS-Anwendung"></a>
 <figcaption>macOS — Abfragedesigner</figcaption>

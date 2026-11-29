@@ -36,8 +36,8 @@ MAD Designer for macOS：クエリデザイナとレポートデザイナ。サ�
 
 <table>
 <tr>
-<td><a href="../docs/assets/macos-native-mad-query-ja.webp"><img src="../docs/assets/macos-native-mad-query-ja.webp" width="250" height="150" alt="ネイティブmacOSアプリケーションのMAD Queryクエリデザイナ"></a></td>
-<td><a href="../docs/assets/macos-native-mad-designer-ja.webp"><img src="../docs/assets/macos-native-mad-designer-ja.webp" width="250" height="150" alt="ネイティブmacOSアプリケーションのMAD Designerレポートデザイナ"></a></td>
+<td><a href="../docs/assets/macos-native-mad-query-ja.webp"><img src="../docs/assets/macos-native-mad-query-ja.webp" width="250" alt="ネイティブmacOSアプリケーションのMAD Queryクエリデザイナ"></a></td>
+<td><a href="../docs/assets/macos-native-mad-designer-ja.webp"><img src="../docs/assets/macos-native-mad-designer-ja.webp" width="250" alt="ネイティブmacOSアプリケーションのMAD Designerレポートデザイナ"></a></td>
 </tr>
 </table>
 

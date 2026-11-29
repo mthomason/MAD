@@ -36,8 +36,8 @@ MAD Designer para macOS: el diseñador de consultas y el diseñador de informes.
 
 <table>
 <tr>
-<td><a href="../docs/assets/macos-native-mad-query-es.webp"><img src="../docs/assets/macos-native-mad-query-es.webp" width="250" height="150" alt="El diseñador de consultas MAD Query en la app nativa de macOS"></a></td>
-<td><a href="../docs/assets/macos-native-mad-designer-es.webp"><img src="../docs/assets/macos-native-mad-designer-es.webp" width="250" height="150" alt="El diseñador de informes MAD Designer en la app nativa de macOS"></a></td>
+<td><a href="../docs/assets/macos-native-mad-query-es.webp"><img src="../docs/assets/macos-native-mad-query-es.webp" width="250" alt="El diseñador de consultas MAD Query en la app nativa de macOS"></a></td>
+<td><a href="../docs/assets/macos-native-mad-designer-es.webp"><img src="../docs/assets/macos-native-mad-designer-es.webp" width="250" alt="El diseñador de informes MAD Designer en la app nativa de macOS"></a></td>
 </tr>
 </table>
 
