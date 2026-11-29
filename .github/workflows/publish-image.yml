@@ -2,25 +2,42 @@
 #
 # Builds the runtime stage of Linux/Dockerfile (the CLI deliverable,
 # docs/developers/cli.md §5.5) and pushes it to ghcr.io/mthomason/mad as
-# :latest and :<short-sha>.  Runs on pushes to master and by hand from the
-# Actions tab; deliberately not on pull requests -- a PR must not publish.
+# :latest and :<short-sha>.  It is called by linux.yml as a job that needs
+# "Linux verification", so a commit whose Linux gate fails cannot move :latest,
+# and it can be dispatched by hand from the Actions tab.  It is deliberately
+# not triggered by pull requests or by the push itself -- a PR must not publish,
+# and publication must not race verification (measured 2026-11-29: the separate
+# publish run finished ~6 minutes before the Linux run for the same commit).
 # ubuntu-latest is native amd64, the platform the published tag targets (the
 # Mac's local build of mad-cli:latest is arm64).
 #
 # The toolchain layers are shared with the linux.yml verification job through
 # the one gha cache scope, so a publish after a verification run only rebuilds
 # the runtime layer.
-#
-# The file activates the moment the repository is published on GitHub; it is
-# inert until then.  If the default branch is renamed at publication, update
-# the `master` trigger below.
 
 name: Publish image
 
 on:
-  push:
-    branches: [master]
+  workflow_call:
+    inputs:
+      require_tip:
+        description: "Skip unless the commit is still the tip of master"
+        type: boolean
+        default: true
   workflow_dispatch:
+    inputs:
+      require_tip:
+        description: "Skip unless the commit is still the tip of master"
+        type: boolean
+        default: false
+
+concurrency:
+  # One publication at a time.  A queued run that is no longer the master tip
+  # skips, so :latest cannot move backwards when two pushes land close together.
+  # Do not cancel in progress: an interrupted docker push should finish rather
+  # than be replaced by a racing one.
+  group: publish-image
+  cancel-in-progress: false
 
 jobs:
   publish:
@@ -38,18 +55,38 @@ jobs:
           # checkout counts 1, so fetch the history.
           fetch-depth: 0
 
+      # A newer push may have landed while the Linux run was verifying.  Its own
+      # run will publish when it passes; this one must not move :latest back.
+      - name: Check whether this commit is still the master tip
+        id: tip
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ "${{ inputs.require_tip }}" != "true" ]; then
+            echo "require_tip is false; publishing $GITHUB_SHA."
+            exit 0
+          fi
+          tip="$(git ls-remote origin refs/heads/master | cut -f1)"
+          if [ "$tip" != "$GITHUB_SHA" ]; then
+            echo "::notice::Skipping publication: $GITHUB_SHA is not the master tip ($tip)."
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+          fi
+
       # The Docker context excludes .git, so the image cannot derive its own
       # identity.  Pass the commit and count in; BuildInfo writes them beside
       # mad and the Linux verification asserts the result.
       - name: Compute the build identity
         id: build_identity
+        if: steps.tip.outputs.skip != 'true'
         run: |
           echo "commit=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
           echo "count=$(git rev-list --count HEAD)" >> "$GITHUB_OUTPUT"
 
       - uses: docker/setup-buildx-action@v4
+        if: steps.tip.outputs.skip != 'true'
 
       - uses: docker/login-action@v4
+        if: steps.tip.outputs.skip != 'true'
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
@@ -57,9 +94,11 @@ jobs:
 
       - name: Compute short SHA tag
         id: vars
+        if: steps.tip.outputs.skip != 'true'
         run: echo "short_sha=${GITHUB_SHA::8}" >> "$GITHUB_OUTPUT"
 
       - name: Build the runtime stage and push it to GHCR
+        if: steps.tip.outputs.skip != 'true'
         uses: docker/build-push-action@v7
         with:
           context: .

@@ -1,7 +1,9 @@
 # Linux verification — the headless engine's gate.
 #
 # Runs on pushes to master and on pull requests against it, plus manual
-# dispatch.  The build image is ~6.6 GB and the toolchain stage takes
+# dispatch.  On a master push it also publishes the runtime image after the
+# verification job passes (the publish-image job at the end); a pull request
+# never publishes.  The build image is ~6.6 GB and the toolchain stage takes
 # 15-25 minutes cold, so the Dockerfile stages are built with buildx and the
 # GitHub Actions layer cache (one shared scope) before ./Linux/build.sh
 # takes over; later runs only rebuild the source layer.
@@ -30,6 +32,14 @@ on:
 
 permissions:
   contents: read
+
+concurrency:
+  # A newer push supersedes an in-flight verification, so rapid pushes do not
+  # queue several 12-minute runs.  The publish job below is part of this run:
+  # cancelling it also cancels that publication, and publish-image.yml's tip
+  # check covers a run that reaches publication after master has moved.
+  group: linux-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
   linux:
@@ -122,3 +132,15 @@ jobs:
 
       - name: Check the wrapper's export
         run: test -s mad-output/report.html
+
+  # :latest moves only for a commit whose verification passed.  The job is
+  # skipped on pull requests; on a master push it runs after the linux job and
+  # calls the publication workflow, which skips again if master has moved.
+  publish-image:
+    name: Publish image
+    needs: linux
+    if: github.event_name == 'push' && github.ref == 'refs/heads/master'
+    uses: ./.github/workflows/publish-image.yml
+    permissions:
+      contents: read
+      packages: write
