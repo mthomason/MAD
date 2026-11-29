@@ -43,7 +43,7 @@ MAD Designer for macOS：クエリデザイナとレポートデザイナ。サ�
 
 **MAD Designer for iOS**——データソースの選択からMAD Viewerで完成したレポートを閲覧するまで（28秒）：
 
-<a href="https://docs.everydayapps.com/assets/app-preview.mp4"><img src="../docs/assets/app-preview-poster.png" width="640" alt="MAD Designer for iOS アプリプレビュー動画"></a>
+<a href="https://docs.everydayapps.com/assets/app-preview.mp4"><img src="../docs/assets/app-preview-poster.png" width="180" alt="MAD Designer for iOS アプリプレビュー動画"></a>
 
 **Linux上でヘッドレス動作する同一エンジン**——レポーティングサーバーなしで、`mad` CLIから`inspect`、`schema`、`query`、`refresh`、`export`を実行：
 

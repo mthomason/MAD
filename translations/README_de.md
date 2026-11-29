@@ -43,7 +43,7 @@ MAD Designer für macOS: der Abfragedesigner und der Berichtsdesigner. Klicken S
 
 **MAD Designer für iOS** — von der Auswahl einer Datenquelle bis zum fertigen Bericht in MAD Viewer (28 Sekunden):
 
-<a href="https://docs.everydayapps.com/assets/app-preview.mp4"><img src="../docs/assets/app-preview-poster.png" width="640" alt="App-Vorschauvideo von MAD Designer für iOS"></a>
+<a href="https://docs.everydayapps.com/assets/app-preview.mp4"><img src="../docs/assets/app-preview-poster.png" width="180" alt="App-Vorschauvideo von MAD Designer für iOS"></a>
 
 **Dieselbe Engine headless unter Linux** — `inspect`, `schema`, `query`, `refresh` und `export` über die `mad`-CLI, ohne Reporting-Server:
 

@@ -43,7 +43,7 @@ MAD Designer para macOS: o designer de consultas e o designer de relatórios. Cl
 
 **MAD Designer para iOS** — da escolha de uma fonte de dados até a leitura do relatório finalizado no MAD Viewer (28 segundos):
 
-<a href="https://docs.everydayapps.com/assets/app-preview.mp4"><img src="../docs/assets/app-preview-poster.png" width="640" alt="Vídeo de prévia do aplicativo MAD Designer para iOS"></a>
+<a href="https://docs.everydayapps.com/assets/app-preview.mp4"><img src="../docs/assets/app-preview-poster.png" width="180" alt="Vídeo de prévia do aplicativo MAD Designer para iOS"></a>
 
 **A mesma engine rodando em modo headless no Linux** — `inspect`, `schema`, `query`, `refresh` e `export` através da CLI `mad`, sem servidor de relatórios:
 
