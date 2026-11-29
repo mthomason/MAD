@@ -6,7 +6,10 @@ image: /assets/og-card.png
 lang: ja-JP
 ---
 
-<p><a href="https://raw.githubusercontent.com/mthomason/MAD/master/StaticResources/Images/icons/document/Designer%20Icon@3x.png"><img src="../assets/mad-designer-macos-icon-256.png" alt="MAD Designer アイコン" width="64" height="64" align="left" style="margin-right: 16px; margin-bottom: 8px;" /></a><strong>リレーショナルレポーティングのためのオープンフォーマットおよび組み込み可能なエンジン——すべてのレポートは、ポータブルなクエリグラフ、マテリアライズドSQLiteテーブル、そしてパラメトリックレイアウトとして表現されます。</strong></p>
+<div class="home-hero">
+<h1>リレーショナルレポーティングのためのオープンフォーマットおよび組み込み可能なエンジン</h1>
+<p>すべてのレポートは、ポータブルなクエリグラフ、マテリアライズドSQLiteテーブル、そしてパラメトリックレイアウトとして表現されます。</p>
+</div>
 
 MADは、アドホッククエリ、レポーティング、およびレポート設計のための組み込み型リレーショナルレポーティングプラットフォームです。iOS、ネイティブmacOS（`AppKit`）およびWindows向けの**MAD Designer**および**MAD Viewer**アプリケーション、LinuxおよびWindows上でそれらをヘッドレス実行するエンジン、そしてオープンな`.mad`ドキュメントフォーマットで構成されています。`.mad`ファイルは、データベースのスキーマスナップショット、クエリグラフ（テーブル、結合、述語、グループ化）、および各要素のバンド型レイアウトというレポート定義全体を100 KB未満で保持し、更新（リフレッシュ）時に生成されるマテリアライズドSQLiteテーブル（`.maddb` + `.mdcache`）から明確に分離されています。**コンポジションレポート**は、複数のレポート——それぞれが自身のクエリ、レイアウト、データを保持——を1つのドキュメントに統合し、フェデレーションサーバーなしでMySQL、PostgreSQL、SQL Server、SQLiteを結合できます。
 

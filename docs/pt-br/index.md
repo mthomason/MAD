@@ -6,7 +6,10 @@ image: /assets/og-card.png
 lang: pt-BR
 ---
 
-<p><a href="https://raw.githubusercontent.com/mthomason/MAD/master/StaticResources/Images/icons/document/Designer%20Icon@3x.png"><img src="../assets/mad-designer-macos-icon-256.png" alt="Ícone do MAD Designer" width="64" height="64" align="left" style="margin-right: 16px; margin-bottom: 8px;" /></a><strong>Um formato aberto e uma engine embarcável para relatórios relacionais — onde cada relatório é um grafo de consulta portável, uma tabela SQLite materializada e um layout paramétrico.</strong></p>
+<div class="home-hero">
+<h1>Um formato aberto e uma engine embarcável para relatórios relacionais</h1>
+<p>Cada relatório é um grafo de consulta portável, uma tabela SQLite materializada e um layout paramétrico.</p>
+</div>
 
 O MAD é uma plataforma embarcada de relatórios relacionais para consultas ad hoc, geração de relatórios e design: os aplicativos **MAD Designer** e **MAD Viewer** para iOS, macOS nativo (`AppKit`) e Windows, a engine headless que os executa em Linux e Windows, e o formato aberto de documento `.mad`. Um arquivo `.mad` armazena toda a definição de um relatório — o snapshot do esquema do banco de dados, o grafo de consulta (tabelas, joins, predicados, agrupamentos) e o layout em bandas de seus elementos — em menos de 100 KB, claramente separado da tabela SQLite materializada (`.maddb` + `.mdcache`) que ele produz ao atualizar os dados. Um **Relatório de Composição** pode combinar vários relatórios — cada um mantendo sua própria consulta, layout e dados — em um único documento, unindo MySQL, PostgreSQL, SQL Server e SQLite sem um servidor de federação.
 
