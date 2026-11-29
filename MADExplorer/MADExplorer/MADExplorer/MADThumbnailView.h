@@ -11,11 +11,16 @@
 
 #import <UIKit/UIImageView.h>
 
+NS_ASSUME_NONNULL_BEGIN
+
 @interface MADThumbnailView : UIImageView
 
-@property (nonatomic, copy) NSURL *thumbnailURL;
+/// The thumbnail to display.  `nil` shows the blank placeholder image.
+@property (nonatomic, copy, nullable) NSURL *thumbnailURL;
 - (void)prepareForReuse;
 
 @end
+
+NS_ASSUME_NONNULL_END
 
 #endif
