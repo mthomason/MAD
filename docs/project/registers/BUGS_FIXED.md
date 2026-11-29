@@ -3067,6 +3067,28 @@ reference to "BUGS.md, the X entry" still lands.
 
 ## MAD Designer (app)
 
+### A fast drag left a static label clipped out of its section
+- **Status:** Fixed 2026-11-29 (code commit `ac3a172f7`).
+- **What:** Dragging a static label within its section and releasing quickly made the
+  label disappear: the cell and the section stayed (the section height did not change),
+  but the element view kept the frame it had in the designer's coordinate space.  For the
+  London report's "Sales Report" label in a section at `(8, 141)`, the view ended at
+  `(16, 282)` -- the section origin applied twice -- and the cell's clipping hid it.
+  Re-entering the Designer rebuilt the view and restored it.
+- **Why it appeared with the inverse-unlink fix:** `90d11b5de` (2026-11-28) stopped the old
+  section from keeping a duplicate membership when the drag started.  The duplicate was
+  never a correct owner; it was the reason the post-drop save happened to refresh the
+  dragged view's frame.  With the membership gone, the frame stayed in the designer's
+  space.
+- **Now:** `-addElementView:` places the view at the cell's origin and size before adding
+  it, so a dragged view cannot carry the designer offset into the cell.  The unit test
+  pins the frame; the simulator reproduced the broken `(16, 282)` frame and confirmed two
+  consecutive fast drags after the fix.
+- **Where:** `MADDesigner/Source/MADCellElement.m -addElementView:`,
+  `MADDesigner/Source/MADDesignerViewController.m -beginPanPiece:` /
+  `-endPanPieceWithGesture:`.
+- **Test:** `MADDesignerUnitTests testAddElementViewResetsTheFrameIntoTheCell`.
+
 ### The compiled model cannot be migrated by Core Data's inference (clashing renaming identifiers)
 - **Status:** Fixed 2026-10-22 — merged as `c48a39fb7`; the fix is on the portable
   store side entirely.

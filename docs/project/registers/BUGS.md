@@ -1141,6 +1141,7 @@ in the test files rather than imported, because `MADDesigner/Source` is not on t
 bundle's header search path.
 
 - The compiled model cannot be migrated by Core Data's inference (clashing renaming identifiers)
+- A fast drag left a static label clipped out of its section (the dragged view kept the designer's frame)
 
 ### The value picker offers `NULL` as a value, and it is not SQL NULL
 - **Status:** Still open
