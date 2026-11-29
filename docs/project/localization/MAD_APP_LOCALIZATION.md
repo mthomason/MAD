@@ -61,7 +61,7 @@ The recommended strategy is:
 
 `NSLocalizedString` is used widely, but the second argument is often just the
 string repeated. Of the 559 active calls in the iOS/shared modules (10 of them
-in the un-embedded `MADFeedback`), 448 take a literal key (309 unique), 91 take
+in a framework retired on 2026-11-29), 448 take a literal key (309 unique), 91 take
 a constant or macro (65 symbols), and 20 take a runtime value. The Mac app adds
 3 literal calls. Only the literal calls are extractable by the standard tools.
 
@@ -79,11 +79,11 @@ a constant or macro (65 symbols), and 20 take a runtime value. The Mac app adds
 | `MADSqlite3/Source` | 2 | 14 | 14 | 0 | 0 |
 | `MADBarcodes` | 1 | 9 | 9 | 0 | 0 |
 | `MADFileManager` | 0 | 0 | 0 | 0 | 0 |
-| `MADFeedback` (not embedded) | 3 | 10 | 6 | 0 | 4 |
+| Retired framework (removed 2026-11-29) | 3 | 10 | 6 | 0 | 4 |
 | **iOS/shared total** | **106** | **559** | **448** | **91** | **20** |
 | `Mac/Source` | 1 | 3 | 3 | 0 | 0 |
 
-`MADFeedback` is not embedded in either app, so it is out of scope. `MADTds` is
+The retired framework is not embedded in either app, so it is out of scope. `MADTds` is
 a thin wrapper with one alert title and a constructed error message
 (`MADTdsDb.m:28-34`). `MADFileManager` has no `NSLocalizedString` calls at all.
 Its two localization-shaped strings are not user-facing: `Cloud storage is not
@@ -103,7 +103,7 @@ Two kinds of call site need work before translation:
   `MADConnectionSQLGenericViewController.m:161-162` (a local variable),
   `MADDesignerLayout.m:85,95,105,115` (`bold ? @"Bold" : @"Disable Bold"`),
   `MADExplorerController+DocumentActions.m:600` (a local message), and the four
-  `MADFeedback` defaults.
+  defaults in the retired framework.
 * **Constant keys (91 calls, 65 symbols).** `MADText*` constants in
   `MADLabelStatus.m`, `MADQueryViewControllerTableLayout.m`,
   `MADDesignerSectionLayoutController.m`, `MADOperationPromptPassword.m`, and
@@ -600,7 +600,7 @@ fail the check, because a definition can live outside the scanned roots.
 
 Current run (2026-11-04, after the Mac wrapping, the barcode-name
 consolidation, and the localization pass; 1536 files scanned). `MADDataStructures` is included;
-`MADFeedback` is excluded because it is neither embedded nor maintained.
+The retired framework is excluded because it is neither embedded nor maintained.
 `Compressor`, `ThirdParty`, build trees, `Archive`/`Archived`,
 `ReceiptModuleAsn1c`, and test bundles are excluded:
 
@@ -619,7 +619,7 @@ The 36 baseline entries are all `nonliteral-key`; the `raw-ui-literal` category
 is empty. Warnings are reported but never fail an otherwise clean check. Entries
 carry an occurrence count, so adding a second copy of an already-baselined
 string in the same file fails the run. The first Phase 1 run, before these
-changes and with `MADFeedback` in scope, was 1505 files / 564 calls / 246
+changes and with the retired framework in scope, was 1505 files / 564 calls / 246
 entries. The 85 warning sites grew with the Mac code, where more sentences are
 assembled next to a label.
 

@@ -54,7 +54,7 @@ Once this is complete, the user can go to the MAD Viewer screen and use the refr
 
 ## Project Structure
 
-* This is a large and complex project that currently includes a main project and fourteen (14x) frameworks.  Twelve of the fourteen are multiplatform (they build for macOS as well as iOS), and the same twelve compile headlessly on Linux and Windows; `MADExplorer` is UIKit-only and `MADFeedback` is unmaintained.
+* This is a large and complex project that currently includes a main project and thirteen (13x) frameworks.  Twelve of the thirteen are multiplatform (they build for macOS as well as iOS), and the same twelve compile headlessly on Linux and Windows; `MADExplorer` is UIKit-only.
 	* `MADFoundation`: A base framework that defines classes used by all other frameworks.  This framework does not include any other frameworks, except references to `Foundation.framework` and `UIKit.framework`.  It includes important classes that can be abstracted away, such as `MADOperation` and `MADKeyChain`.
 	* `MADAPI`: This framework only has a reference to `MADFoundation` and `MADCocoaExtensions`.
 	* `MAD`: This framework defines `MADDatabase`, which is subclassed by custom database types (e.g. MySQL, SQL Server, or PostgreSQL).  It also defines other core types.
@@ -68,11 +68,10 @@ Once this is complete, the user can go to the MAD Viewer screen and use the refr
 	* `MADSqlite3`: A wrapper around Sqlite3.
 	* `MADTds`: A base wrapper around the freetds project.
 	* `MADBarcodes`: This is used for the barcode element.  The framework is maintained, links zint 2.16.0 via the Compressor recipe, and backs the barcode element on every platform: the Apple drawing path is UIKit/AppKit, and `MADBarcode`'s encode + PNG core is UIKit-free, so the headless engine renders the same symbols.
-	* `MADFeedback`: This is a framework to allow user feedback.  `MADFeedback` is currently unused and unmaintained.
 
 The core iOS app is in `MADDesigner`.  Its source is in `MADDesigner/Source`, and its targets -- the iOS app itself, the native macOS app (`MAD Designer Mac`), the stand-alone viewer, and the unit and UI test bundles -- are in `MADDesigner/Targets`.
 
-The native macOS (`AppKit`) application lives in `Mac` (`Mac/Source`, `Mac/Resources`, `Mac/Tests`, `Mac/build.sh`).  It links twelve of the fourteen frameworks compiled natively for `macosx` (`MACOSX_DEPLOYMENT_TARGET = 12.0`), provides a native `NSDocument` workflow across the `MAD Query`, `MAD Designer`, and `MAD Viewer` workspaces, and packages `MAD Designer.app`, `.zip`, and `.dmg` artifacts via `./Mac/build.sh --smoke-test --package`.  See `docs/macos.md`, `Mac/README.md`, and `docs/developers/build/macos.md`.
+The native macOS (`AppKit`) application lives in `Mac` (`Mac/Source`, `Mac/Resources`, `Mac/Tests`, `Mac/build.sh`).  It links twelve of the thirteen frameworks compiled natively for `macosx` (`MACOSX_DEPLOYMENT_TARGET = 12.0`), provides a native `NSDocument` workflow across the `MAD Query`, `MAD Designer`, and `MAD Viewer` workspaces, and packages `MAD Designer.app`, `.zip`, and `.dmg` artifacts via `./Mac/build.sh --smoke-test --package`.  See `docs/macos.md`, `Mac/README.md`, and `docs/developers/build/macos.md`.
 
 The native Windows application and engine live in `Windows/`: `Windows/Engine` compiles the same twelve headless frameworks with Clang against GNUstep Base and produces `mad.exe`, `Windows/App` is the WPF MAD Designer, and `Windows/Client` is the .NET acceptance client.  See `Windows/README.md` and `docs/developers/build/windows.md`.
 
@@ -92,7 +91,7 @@ The codebase also includes `Linux`, the headless engine's build (`docs/developer
 * **Mark deliberately-unused code as unused with a clang attribute, at the declaration.**  Do
   not silence the warning away from it, and do not leave the declaration bare.
 	* A file-static function nothing calls yet: `__attribute__((unused))`, as
-	  `MADFeedback/MADFeedback/MADFeedbackUncaughtExceptionHandler.m:91` does.
+	  `MAD/Source/MADArchiveManager.m:47` does.
 	* An unused local: `__unused`, as `MADSqlite3/Source/MADDataTableFast.m:606` does.
 	* A non-functional initializer on a class that must not be built that way: `NS_UNAVAILABLE`
 	  in the header, as `MADFoundation/Source/MADCredential.h:20` does.
@@ -171,7 +170,7 @@ not reachable, so the suite still passes on a machine without a server. The cred
 they expect are in `docs/project/build/DEVELOPER.md`, and each can be overridden with a `MAD_MYSQL_TEST_*`,
 `MAD_TDS_TEST_*`, or `MAD_PG_TEST_*` environment variable.
 
-`MADFeedback`, `MADTds`, `Scrimpter`, and `Compressor` expose no shared test
+`MADTds`, `Scrimpter`, and `Compressor` expose no shared test
 scheme, so the command above does not reach them.
 
 A change to a file the Linux build compiles (see `Linux/cmake/<Name>Sources.cmake`)

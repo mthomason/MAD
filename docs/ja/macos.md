@@ -122,7 +122,7 @@ macOS上で作成または編集されたすべての`.mad`ファイルは、iPa
 
 ## アーキテクチャ：マルチプラットフォームフレームワーク上のネイティブ`AppKit`
 
-iOSのUIをMac Catalystでラップするのではなく、MADは14個のフレームワークのうち12個を`macosx`向けにネイティブコンパイルし（`SUPPORTED_PLATFORMS = "iphoneos iphonesimulator macosx"`、`MACOSX_DEPLOYMENT_TARGET = 12.0`）、その上に専用設計の`AppKit`ドキュメントアーキテクチャ（`Mac/Source/`）を構築しています：
+iOSのUIをMac Catalystでラップするのではなく、MADは13個のフレームワークのうち12個を`macosx`向けにネイティブコンパイルし（`SUPPORTED_PLATFORMS = "iphoneos iphonesimulator macosx"`、`MACOSX_DEPLOYMENT_TARGET = 12.0`）、その上に専用設計の`AppKit`ドキュメントアーキテクチャ（`Mac/Source/`）を構築しています：
 
 | レイヤー | コンポーネント | macOSでの役割 |
 |---|---|---|

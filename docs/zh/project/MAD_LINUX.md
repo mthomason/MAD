@@ -95,7 +95,6 @@ Python 或 C 程序会链接的同一批 C 库——而且两者都能在 Linux 
 | `MADTds` / `MADTdsClient` | 是 | 0 个 Apple 导入 |
 | `MADExplorer` | 否 | 文件浏览器 UI（32 个文件中有 19 个导入 UIKit） |
 | `MADBarcodes` | 否 | 仅 Apple：UIKit 渲染路径加 zint，镜像不携带它；该元素类型在无头下仅保留模型 |
-| `MADFeedback` | 否 | 未使用且未维护 |
 | `Scrimpter` | 否 | 0 个 Apple 导入，但未使用 |
 | `MADDesigner`（应用） | 否 | 302 个 UIKit 文件；UI 留在 Apple 平台 |
 

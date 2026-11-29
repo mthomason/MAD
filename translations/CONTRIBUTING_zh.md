@@ -2,7 +2,7 @@
 
 # 为 MAD 做贡献
 
-感谢你的到来。MAD（Mobile Analytics Document，移动分析文档）是一个面向关系型报表的开放格式与可嵌入引擎：`.mad` 文档、负责刷新和渲染它的引擎、MAD Designer 和 MAD Viewer 应用，以及 `mad` CLI。应用运行于 macOS、Windows 和 iOS（iOS 正处于发布间隔期，将在 2027 年初回归）；无头引擎和 CLI 运行于 Linux 和 Windows，macOS CLI 是一个通过 iOS 模拟器运行的开发者构建，而不是原生二进制。仓库由十四个框架组成——其中十二个既为 iOS 也为 macOS 构建，十二个在 Linux 和 Windows 上无头编译。
+感谢你的到来。MAD（Mobile Analytics Document，移动分析文档）是一个面向关系型报表的开放格式与可嵌入引擎：`.mad` 文档、负责刷新和渲染它的引擎、MAD Designer 和 MAD Viewer 应用，以及 `mad` CLI。应用运行于 macOS、Windows 和 iOS（iOS 正处于发布间隔期，将在 2027 年初回归）；无头引擎和 CLI 运行于 Linux 和 Windows，macOS CLI 是一个通过 iOS 模拟器运行的开发者构建，而不是原生二进制。仓库由十三个框架组成——其中十二个既为 iOS 也为 macOS 构建，十二个在 Linux 和 Windows 上无头编译。
 
 这由一位维护者和一个开放的开发流程支撑；任何规模的贡献都欢迎，评审是精确的，而最好的第一个改动是小改动。本页是入门指南，[`AGENTS.md`](../AGENTS.md) 是面向 AI 智能体的地图。
 

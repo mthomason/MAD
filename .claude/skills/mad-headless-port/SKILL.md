@@ -22,7 +22,7 @@ The usual causes are five:
 `MADAPI`, `MADSqlite3`, `MADTds`, `MADTdsClient`, `MADMySQL`, `MADPostgres`,
 `MADBarcodes`, `MAD`.
 
-Not headless: `MADExplorer` (UIKit), `MADFeedback` (unmaintained). The app
+Not headless: `MADExplorer` (UIKit). The app
 targets — `MADDesigner` (iOS), `Mac` (AppKit), `Windows/App` (WPF over the
 `mad serve` process) — are separate and are not in these inventories.
 

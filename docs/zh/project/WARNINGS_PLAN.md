@@ -193,7 +193,7 @@ xcodebuild analyze -workspace Reports.xcworkspace -scheme "MAD Designer" \
 
 ### F. 顺带完成的清理
 
-- 删除残留的空操作：`MADFoundation` 为空的 `WARNING_CFLAGS`、`MADFeedback` 的 `-Wno-error=unused-command-line-argument`（死代码——任何地方都没有 `-Werror`）、显式的旧 `GCC_TREAT_*_AS_ERRORS = NO` 键。
+- 删除残留的空操作：`MADFoundation` 为空的 `WARNING_CFLAGS`、显式的旧 `GCC_TREAT_*_AS_ERRORS = NO` 键。
 - **重新审视 `MADSqlite3` 的五个目标级抑制**（`-Wno-sign-conversion`、`-Wno-shorten-64-to-32`、`-Wno-implicit-int`、`-Wno-pointer-sign`、`-Wno-comma`）。它们一揽子覆盖该框架全部 27 个第一方源码。建议：移除并修复后果。
 - 保留 `MAD` 对厂商内置 `miniz.c` 的按文件抑制（对第三方代码的正确做法），并在原处记录。
 - 厂商内置头文件（`png.h`、`sybdb.h`、`client_plugin.h`）占 33 个引号包含警告中的 4 个；在第一方 29 个修复后再决定。

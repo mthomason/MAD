@@ -57,7 +57,6 @@ lang: ja-JP
 | `MADTds` / `MADTdsClient` | はい | Appleインポート0 |
 | `MADExplorer` | いいえ | ファイルエクスプローラUI（32ファイル中19がUIKitをインポート） |
 | `MADBarcodes` | はい | エンコード+PNGコアはポータブル（zint + libpng）。`MADBarcodeView`と`MADBarcodeCache`だけがApple側に残る |
-| `MADFeedback` | いいえ | 未使用でメンテナンスされていない |
 | `Scrimpter` | いいえ | Appleインポート0だが未使用 |
 | `MADDesigner`（アプリ） | いいえ | 302のUIKitファイル。UIはAppleプラットフォームに残る |
 

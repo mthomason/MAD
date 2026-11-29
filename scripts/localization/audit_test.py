@@ -159,10 +159,10 @@ field.placeholderString = @"Type here";
 		texts = sorted(f["text"] for f in self.by_category(report, "raw-ui-literal"))
 		self.assertEqual(texts, ["text = Menu"])
 
-	def test_data_structures_scanned_and_feedback_not(self):
+	def test_data_structures_scanned_and_unscanned_tree_not(self):
 		self.write("MADDataStructures/Source/Graph.m",
 			'NSString *s = NSLocalizedString(TextCycleEncountered, nil);\n')
-		self.write("MADFeedback/MADFeedback/Feedback.m",
+		self.write("ThirdParty/Example/Feedback.m",
 			'[button setTitle:@"Feedback" forState:0];\n')
 		report = self.results()
 		texts = [f["text"] for f in self.by_category(report, "nonliteral-key")]

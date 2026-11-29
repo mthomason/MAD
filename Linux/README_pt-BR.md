@@ -7,7 +7,7 @@ compila a partir do código-fonte clang + libobjc2 + GNUstep Base e compilou um 
 do MADFoundation); a Fase C corresponde à lista de shims da §4, e este diretório é onde ela vive.
 O build agora compila **todos os doze frameworks headless** — cada framework da tabela
 da §3 de `docs/developers/build/linux.md` mais `MADPostgres`, exceto os exclusivos de interface gráfica (`MADExplorer`, `MADBarcodes`,
-`MADFeedback`, `Scrimpter` e o aplicativo) — e executa suas suítes de teste dentro do
+`Scrimpter` e o aplicativo) — e executa suas suítes de teste dentro do
 contêiner: 130 suítes, 1.313 testes e 7 `NEED`s registrados. A cobertura
 de testes mesclada na `master` em 2026-10-10 (~100 arquivos de teste do Xcode) foi portada na
 íntegra, suíte por suíte. Nada daqui é embarcado no aplicativo iOS/macOS; a CLI — marco da
@@ -99,7 +99,7 @@ não as utiliza, mas elas permanecem na imagem.
 
 A lista de fontes de cada framework fica em um arquivo `cmake/<Name>Sources.cmake` ao lado do
 build, com as exclusões nomeadas e justificadas — no mesmo formato de
-`MADFoundationSources.cmake`. `MADExplorer`, `MADBarcodes`, `MADFeedback` e
+`MADFoundationSources.cmake`. `MADExplorer`, `MADBarcodes` e
 `Scrimpter` não entram no build Linux (`docs/developers/build/linux.md` §3).
 
 O build Linux fornece o que falta no GNUstep sem poluir o código-fonte dos
