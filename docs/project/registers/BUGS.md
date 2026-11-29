@@ -1307,10 +1307,37 @@ bundle's header search path.
 
 ## Mac (AppKit application)
 
+### `MADDocumentTests` can time out opening a document on the macOS runner (recurred)
+
+- **Status:** Open (recurred 2026-11-29, after the 2026-11-28 fix)
+- **Where:** `MAD/MADTests/MADDocumentTests.m:545`
+  (`-testOpenAndCloseMoveThroughTheUIDocumentStateMachine`).
+- **Behavior:** the asynchronous wait for the "open" expectation expires on the hosted
+  macOS runner, and the MAD suite fails with exit 65. The 2026-11-28 fix (commit
+  `21909f839`; full text in [`BUGS_FIXED.md`](BUGS_FIXED.md)) closed and released the
+  fixture writer before the reader opened the same URL, and passed twenty consecutive
+  local runs. It did not eliminate the failure: the post-merge master run `46270899829`
+  on 2026-11-29 failed the same test after 37.4 s (791 tests, one failure) with the
+  same 20-second timeout, and the rerun passed. The runner was visibly loaded during
+  the failure -- `testMainQueryUsesTheUpdatedDatabaseDialect` took 5.65 s against its
+  usual 0.46 s, and the suite took 159.5 s. The stat/copyfile lines in the log are the
+  normal first-save backup noise.
+- **Why it matters:** it is an advisory macOS gate only (the required checks are Linux
+  and DCO), but it makes a green master look red.
+- **Now:** the open and close waits are 60 seconds (2026-11-29), and the test asserts
+  the fixture file exists before opening it. The wait is a liveness check, not a
+  latency one: the document opens in well under a second locally. The entry stays open
+  until the longer wait survives a streak of hosted runs; a recurrence at 60 seconds
+  would mean the completion handler never fires, not merely that the runner is slow.
+- **Fix/decision:** if it recurs, keep the xcresult and determine whether UIDocument's
+  file-coordination callback is lost under load; the next step is a non-coordinated
+  read of a copy of the fixture, not a further timeout increase.
+- **Test:** the `MAD` scheme's `MADDocumentTests`; the macOS verification workflow's
+  "Run the MAD suite" step.
+
 *Archived (fixed; full text, test and any commit hash in [`BUGS_FIXED.md`](BUGS_FIXED.md)):*
 
 - The macOS smoke suite can overlap a composed refresh with the next one
-- `MADDocumentTests` can time out opening a document on the macOS runner
 
 ## CLI
 

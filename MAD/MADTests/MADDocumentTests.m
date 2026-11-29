@@ -575,14 +575,21 @@
 	context = nil;
 	writer = nil;
 
-	// Open it the way the app does.
+	XCTAssertTrue([[NSFileManager defaultManager] fileExistsAtPath:documentURL.path],
+				  @"the fixture document was not written");
+
+	// Open it the way the app does.  The wait is a liveness check, not a latency
+	// one: locally the open finishes in well under a second, but the hosted runner
+	// can take longer than 20 seconds to hand it through UIDocument's file
+	// coordinator while loaded (observed on 2026-11-29, the test reporting after
+	// 37 s and passing on the rerun).
 	MADocument *document = [[MADocument alloc] initWithFileURL:documentURL];
 	XCTestExpectation *opened = [self expectationWithDescription:@"open"];
 	[document openWithCompletionHandler:^(BOOL success) {
 		XCTAssertTrue(success, @"opening the saved document failed");
 		[opened fulfill];
 	}];
-	[self waitForExpectations:@[ opened ] timeout:20];
+	[self waitForExpectations:@[ opened ] timeout:60];
 	XCTAssertEqual(document.documentState, UIDocumentStateNormal,
 				   @"an open document reports UIDocumentStateNormal");
 	XCTAssertNotNil(document.storeContext, @"an open document has a live store context");
@@ -593,7 +600,7 @@
 		XCTAssertTrue(success, @"closing the open document failed");
 		[closed fulfill];
 	}];
-	[self waitForExpectations:@[ closed ] timeout:20];
+	[self waitForExpectations:@[ closed ] timeout:60];
 	XCTAssertEqual(document.documentState, UIDocumentStateClosed,
 				   @"a closed document reports UIDocumentStateClosed");
 	XCTAssertFalse([[NSFileCoordinator filePresenters] containsObject:document],
