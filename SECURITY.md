@@ -51,13 +51,13 @@ names reporters who want to be named.
 These are design decisions, not reportable bugs — they are documented in the
 spec and the bug register, and changing them is a product decision:
 
-* The shipping container begins with the 8-byte `MADFILE\0` magic and is
-  identified by content, not by its extension. The "no magic bytes" hazard
-  (H1 in [`docs/06-hazards.md`](docs/06-hazards.md)) describes v0, the
-  headerless documents written before the magic; a reader still falls back to
-  them. The format-status note in [`docs/README.md`](docs/README.md) records
-  the v0 history and the normative v1 target, and the full spec rewrite remains
-  a separate task.
+* The shipping container carries the 8-byte `MADFILE\0` magic, so a reader can
+  validate it by content, but documents written before the magic (v0) are
+  headerless and the reader falls back to them. The "no magic bytes" hazard
+  (H1 in [`docs/06-hazards.md`](docs/06-hazards.md)) describes that v0 history;
+  the format-status note in [`docs/README.md`](docs/README.md) records the
+  history and the normative v1 target, and the full spec rewrite remains a
+  separate task.
 * The render cache is keyed by filename and page size, not content
   ([`docs/05-companion-files.md`](docs/05-companion-files.md) §5.3), so editing
   a document under the same name can serve stale pages until the cache files
