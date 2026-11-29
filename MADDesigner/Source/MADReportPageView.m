@@ -348,17 +348,12 @@ static const CGFloat PageCounterBuffer = 10.0;
 }
 
 - (NSString *)accessibilityLabel {
-	NSUInteger pageNumberValue;
-	NSNumber *pageNumberWrapper;
-	NSString *pageNumberString, *formatString, *pageNumberStringCaps;
-	
-	pageNumberValue = [self.delegatePage pageNumber];
-	pageNumberWrapper = [[NSNumber alloc] initWithUnsignedInteger:pageNumberValue];
-	
-	pageNumberString = [NSNumberFormatter localizedStringFromNumber: pageNumberWrapper
-															numberStyle: NSNumberFormatterSpellOutStyle];
-	formatString = NSLocalizedString(@"Page %@", @"Accessibility label for a report page; %@ is the page number, spelled out.");
-	pageNumberStringCaps = pageNumberString.capitalizedString;
+	NSUInteger pageNumberValue = [self.delegatePage pageNumber];
+	NSNumber *pageNumberWrapper = [[NSNumber alloc] initWithUnsignedInteger:pageNumberValue];
+	NSString *pageNumberString = [NSNumberFormatter localizedStringFromNumber: pageNumberWrapper
+																  numberStyle: NSNumberFormatterSpellOutStyle];
+	NSString *formatString = NSLocalizedString(@"Page %@", @"Accessibility label for a report page; %@ is the page number, spelled out.");
+	NSString *pageNumberStringCaps = pageNumberString.capitalizedString;
 	return [[NSString alloc] initWithFormat:formatString, pageNumberStringCaps];
 }
 
