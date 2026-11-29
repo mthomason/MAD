@@ -100,6 +100,30 @@ The codebase also includes `Linux`, the headless engine's build (`docs/developer
   `YES`.  The point of the attribute is that what the compiler still reports is genuinely
   dead code rather than something parked on purpose -- an unmarked warning means delete it.
 
+* **Nullability and error reporting.**  Every public method states one of three outcomes: a
+  programmer error (nil for a `nonnull` parameter, a bad index) raises a documented
+  `NSException` at the public entry point; a recoverable failure (network, file, SQL,
+  credentials, malformed input) returns `nil`/`NO` and fills `NSError **` when one was
+  supplied -- `error:NULL` must work, and the return value decides success; an expected
+  absence returns `nil` with no error.  Never `@throw` an `NSError`.
+	* Wrap a public header in `NS_ASSUME_NONNULL_BEGIN` / `NS_ASSUME_NONNULL_END` when you
+	  touch it, annotate the exceptions `nullable`, and document what nil means.  A region
+	  makes every unannotated pointer nonnull; never annotate to silence a warning.
+	* Check at the public boundary; internal code trusts its callers.  Do not open every
+	  function with a nil guard.  `NSAssert` is for internal invariants only -- it is compiled
+	  out under `NS_BLOCK_ASSERTIONS`.
+	* Values read from a document, database, driver, or user are recoverable failures, not
+	  exceptions; name the affected object through a documented `userInfo` key.
+	* One error domain per public surface, `MAD<Area>ErrorDomain`
+	  (`com.everydayapps.mad.<area>`), with named `NS_ENUM` codes starting at 1; preserve the
+	  underlying error when wrapping.
+	* Resolve a warning, never silence it: nil legitimate -> `nullable` and document; nil
+	  impossible -> keep `nonnull` and fix the value path; nil is failure -> return `nil`/`NO`
+	  and fill the error; nil is a programmer error -> enforce at the public entry.
+
+  The full policy, the adoption order, and the known violations are in
+  [`docs/project/design/MAD_ERROR_AND_NULLABILITY.md`](docs/project/design/MAD_ERROR_AND_NULLABILITY.md).
+
 ## Committing: the PR flow, and the approval gate
 
 Every commit reaches `master` through a pull request. The "Protect master"
