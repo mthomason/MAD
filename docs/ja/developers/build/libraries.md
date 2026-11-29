@@ -121,7 +121,7 @@ set -euo pipefail
 
 覚えておく価値のあるヘッダーの事実: 静的ライブラリxcframeworkはヘッダーを確実に公開**しません**。そのためすべての消費者が正規のincludeディレクトリを明示的に名指しします（ヘッダーはアーカイブの完全性のためにxcframeworkにもバンドルされます）。`zint.h`、`sqlite3.h`、`libpq-fe.h`（そのコンパニオンヘッダー付き）はPublicフレームワークヘッダーで、そのファイル参照は正規のincludeディレクトリを指します。public MADヘッダーが`<MADBarcodes/zint.h>`をインポートし、`MADSqlite3`が`sqlite3.h`をエクスポートし、`MADPostgres`が`libpq-fe.h`をエクスポートするからです。
 
-MAD Viewerターゲットのレガシー`LIBRARY_SEARCH_PATHS`リストとScrimpter（ワークスペース外）は意図的に触れられません。ビューアのリンク失敗は製品決定（`BUGS.md`参照）であり、ビルド配線ではありません。
+MAD Viewerターゲットのレガシー`LIBRARY_SEARCH_PATHS`リストは意図的に触れられません。ビューアのリンク失敗は製品決定（`BUGS.md`参照）であり、ビルド配線ではありません。
 
 ---
 

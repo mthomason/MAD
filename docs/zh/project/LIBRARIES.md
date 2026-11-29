@@ -111,7 +111,7 @@ set -euo pipefail
 
 值得记住的头文件事实：静态库 xcframework **不会**可靠地暴露其头文件，因此每个使用方都显式指定规范 include 目录（头文件也会被打包进 xcframework 以求归档完整）。`zint.h`、`sqlite3.h` 和 `libpq-fe.h`（及其伴随头文件）是 Public 框架头文件，其文件引用指向规范 include 目录，因为 MAD 的公开头文件导入了 `<MADBarcodes/zint.h>`，`MADSqlite3` 导出 `sqlite3.h`，而 `MADPostgres` 导出 `libpq-fe.h`。
 
-MAD Viewer target 遗留的 `LIBRARY_SEARCH_PATHS` 列表和 Scrimpter（在工作区之外）被有意保持原样：查看器的链接失败是产品决定（见 `BUGS.md`），而不是构建接线问题。
+MAD Viewer target 遗留的 `LIBRARY_SEARCH_PATHS` 列表被有意保持原样：查看器的链接失败是产品决定（见 `BUGS.md`），而不是构建接线问题。
 
 ---
 

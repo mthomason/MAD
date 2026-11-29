@@ -106,7 +106,6 @@ contract: whichever side writes the store, the other reads it.
 | `MADTds` / `MADTdsClient` | yes | 0 Apple imports |
 | `MADExplorer` | no | file-explorer UI (19 of 32 files import UIKit) |
 | `MADBarcodes` | yes | the encode + PNG core is portable (zint + libpng); only `MADBarcodeView` and `MADBarcodeCache` stay Apple-side |
-| `Scrimpter` | no | 0 Apple imports, but unused |
 | `MADDesigner` (app) | no | 302 UIKit files; the UI stays on Apple platforms |
 
 Dependency direction: everything sits on `MADFoundation`; the drivers subclass

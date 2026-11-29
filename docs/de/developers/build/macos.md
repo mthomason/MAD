@@ -92,7 +92,7 @@ Zwölf Frameworks bilden den Multiplattform-Stack (`iphoneos`, `iphonesimulator`
     - In `MADReportExporterPDF.m` paginierte PDFs unter `TARGET_OS_OSX` mit `CGPDFContextCreateWithURL` / `CGPDFConsumerCreateWithCFData` und `NSGraphicsContext` (`+graphicsContextWithCGContext:flipped:YES`) rendern, sodass `MADPrintPageRenderer` und `MADPrintPageElement` nativ unter macOS zeichnen.
     - Die 22 iOS-only-Dateien für `UIDocument` (`MADocument`), `UIView` und `UICollectionViewLayout` mit `#if TARGET_OS_IPHONE` schützen.
 
-`MADExplorer` bleibt iOS-only (macOS verwendet `NSDocumentController`, Finder und `NSOpenPanel` mit einem primären **New Document**-Button). `Scrimpter` bleibt ungenutzt gemäß `AGENTS.md`.
+`MADExplorer` bleibt iOS-only (macOS verwendet `NSDocumentController`, Finder und `NSOpenPanel` mit einem primären **New Document**-Button).
 
 ---
 

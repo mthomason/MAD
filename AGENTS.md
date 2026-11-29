@@ -77,8 +77,6 @@ The native Windows application and engine live in `Windows/`: `Windows/Engine` c
 
 The `mad` command-line tool's source is in `CLI/Source`; `CLI/build.sh` builds it, including the macOS developer build that runs through the iOS Simulator.  See `docs/developers/cli.md`.
 
-The code base also includes a custom scripting language in a file called `Scrimpter`, which was going to be used for adding formula elements to the project, but it is currently not used.
-
 The codebase also includes static library build scrips in a file called `Compressor`.  This is used to build the static libraries used by the project.  This is a very important part of the project.
 
 The codebase also includes `Linux`, the headless engine's build (`docs/developers/build/linux.md` §9): a Docker image that builds libobjc2, GNUstep and the C libraries from pinned sources, compiles all twelve headless frameworks against them, and runs their ported suites — 130 suites, 1,313 tests (`./Linux/build.sh`, measured 2026-11-20), plus the CLI.  It proves the environment for the headless engine; nothing there ships in the app.  See `Linux/README.md`.
@@ -173,7 +171,7 @@ not reachable, so the suite still passes on a machine without a server. The cred
 they expect are in `docs/project/build/DEVELOPER.md`, and each can be overridden with a `MAD_MYSQL_TEST_*`,
 `MAD_TDS_TEST_*`, or `MAD_PG_TEST_*` environment variable.
 
-`MADTds`, `Scrimpter`, and `Compressor` expose no shared test
+`MADTds` and `Compressor` expose no shared test
 scheme, so the command above does not reach them.
 
 A change to a file the Linux build compiles (see `Linux/cmake/<Name>Sources.cmake`)

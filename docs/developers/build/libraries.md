@@ -181,9 +181,9 @@ are Public framework headers whose file references point into the canonical
 include dirs, because public MAD headers import `<MADBarcodes/zint.h>`,
 `MADSqlite3` exports `sqlite3.h`, and `MADPostgres` exports `libpq-fe.h`.
 
-The MAD Viewer target's legacy `LIBRARY_SEARCH_PATHS` list and Scrimpter (outside
-the workspace) are deliberately untouched: the viewer's link failure is a product
-decision (see `BUGS.md`), not build wiring.
+The MAD Viewer target's legacy `LIBRARY_SEARCH_PATHS` list is deliberately
+untouched: the viewer's link failure is a product decision (see `BUGS.md`), not
+build wiring.
 
 ---
 

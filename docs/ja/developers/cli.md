@@ -187,7 +187,6 @@ wrote /tmp/copy.mad (16261 bytes, reproducible)
 | `MADSqlite3` | 0 / 65 | はい |
 | `MADMySQL` | 0 / 42 | はい |
 | `MADTds` / `MADTdsClient` | 0 / 3, 0 / 9 | はい |
-| `Scrimpter` | 0 / 48 | いいえ |
 | `MADFoundation` | 4 / 66 | はい |
 | `MADAPI` | 3 / 34 | 一部 |
 | `MAD` | 28 / 464 | 一部 |

@@ -183,7 +183,7 @@ xcodebuild analyze -workspace Reports.xcworkspace -scheme "MAD Designer" \
 ### D. 决策（2026-10-04 达成一致）
 
 - **D1——机制：按项目。** 这些值直接写入每个项目的构建设置（项目级别，因此项目中的每个目标都会继承）。不使用 xcconfig。
-- **D2——范围：每个工作区目标**，包括两个应用目标和测试包。`Scrimpter` 和 `ReceiptModuleAsn1c` 保持不动且开放——它们在工作区之外，不计入基线。
+- **D2——范围：每个工作区目标**，包括两个应用目标和测试包。`ReceiptModuleAsn1c` 保持不动且开放——它在工作区之外，不计入基线。
 - **D3——附加项：采用。** 激进的可用性检查、未使用参数和本地化分析器全部纳入。已验证安全：`MADTds` 已使用 `-Wunguarded-availability` 编译，基线中产生的可用性诊断**为零**，因此该标志今天没有成本，且能保护新代码。
 - **D4——MADSqlite3：移除全部五个抑制。** 该合并源码*并未*在 `MADSqlite3` 目标中编译——链接进来的是 Compressor 构建的 `sqlite3.xcframework`——所以那些标志一揽子压制了框架自己的 27 个 Objective-C 源文件。引擎在其自己的构建中保留 `Compressor/lib/recipes/sqlite3.sh` 给它的任何标志。
 

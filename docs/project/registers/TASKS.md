@@ -19,6 +19,11 @@ Three files track work, and they are deliberately different things:
 
 Status key: **Open** · **In progress** · **Blocked** · **Done**.
 
+> **Repository note (2026-11-29):** `Scrimpter` moved to
+> <https://github.com/mthomason/Scrimpter>. Its design record is
+> `docs/history/MAD_SCRIPTING.md` in that repository. Nothing in this repo builds
+> or tests it any more.
+
 ---
 
 ## 1. Keychain and credential flow — highest priority
@@ -735,8 +740,8 @@ in `MADDatabaseSqlite3Tests`).
 the umbrella (MADFoundation), the cloud coordinator (MADFileManager), the ten
 UI files (MADCocoaExtensions), three view controllers (MADAPI), one
 (MADTdsClient), one (MADMySQL), and MAD's 31 — each named with its reason in
-the framework's `cmake/<Name>Sources.cmake`. `MADExplorer`, `MADBarcodes`,
-`Scrimpter` is not built at all (§3's table).
+the framework's `cmake/<Name>Sources.cmake`. `MADExplorer` and `MADBarcodes`
+are not built at all (§3's table).
 
 **Follow-ups carried forward:**
 * ~~the driver registry (`ROADMAP.md` §5.1)~~ — done 2026-10-16 (`61991e85f`):

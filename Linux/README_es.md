@@ -7,7 +7,7 @@ compila desde fuentes clang + libobjc2 + GNUstep Base y compiló un subconjunto 
 MADFoundation); la Fase C es la lista de shims de la §4, y este directorio es donde aterriza.
 La compilación ahora compila **los doce frameworks sin interfaz gráfica**: todos los de la tabla de
 la §3 de docs/developers/build/linux.md más `MADPostgres`, excepto los que son solo de interfaz (`MADExplorer`, `MADBarcodes`,
-`Scrimpter`, la aplicación), y ejecuta sus suites dentro del
+la aplicación), y ejecuta sus suites dentro del
 contenedor: 126 ejecutables de prueba, 1 303 pruebas, 7 necesidades registradas. La cobertura de pruebas que
 master integró el 2026-10-10 (~100 archivos de prueba de Xcode) está portada en
 su totalidad, suite por suite. Nada de esto se distribuye en la aplicación; la CLI —el punto de control de la Fase D—
@@ -101,8 +101,8 @@ mariadb no las usa, pero siguen en la imagen.
 
 La lista de fuentes de cada framework es un `cmake/<Name>Sources.cmake` junto a la
 compilación, con las exclusiones nombradas y sus motivos: la misma forma que
-`MADFoundationSources.cmake`. `MADExplorer`, `MADBarcodes` y
-`Scrimpter` no están en la compilación de Linux en absoluto (docs/developers/build/linux.md §3).
+`MADFoundationSources.cmake`. `MADExplorer` y `MADBarcodes`
+no están en la compilación de Linux en absoluto (docs/developers/build/linux.md §3).
 
 La compilación de Linux suple lo que le falta a GNUstep sin tocar las fuentes de los frameworks:
 

@@ -179,8 +179,7 @@ Fixed at the source, where the other `NSNull` case in this family
 comparisons are gone, and so is the constant.
 
 **Left alone, and recorded.** The SQL `NULL` keyword sites stay — they are the keyword, not
-a string standing in for a value. Scrimpter's `Null` is a language-level rendering of its own
-type and is out of the workspace. And `MADQueryValueFromFieldController`'s picker label
+a string standing in for a value. And `MADQueryValueFromFieldController`'s picker label
 `"NULL"` is a string that does reach SQL, but it is display text the selection handler copies
 into a value field, and the correct answer — `IS NULL` — needs the operator enum, the SQL
 builder and the UI together. Recorded in `BUGS.md` as **still open**; it is a product decision.

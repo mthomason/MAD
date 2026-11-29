@@ -3,7 +3,7 @@
 # Linux — ヘッドレスエンジンのビルド
 
 `docs/developers/build/linux.md` §9：フェーズBではツールチェーン（clang + libobjc2 + GNUstep Baseをソースからビルドし、MADFoundationのサブセットをコンパイルするDockerfile）を実証しました。フェーズCは§4のシム（shim）一覧であり、このディレクトリがその実装場所です。
-現在、このビルドは**12個すべてのヘッドレスフレームワーク**——`docs/developers/build/linux.md` §3の表にあるすべてのフレームワークに`MADPostgres`を加え、UI専用のもの（`MADExplorer`、`MADBarcodes`、`Scrimpter`、およびアプリ本体）を除いたもの——をコンパイルし、コンテナ内でそれらのテストスイートを実行します（130スイート、1,313件のテスト、記録された`NEED` 7件）。2026-10-10にmasterへマージされたテストカバレッジ（約100個のXcodeテストファイル）がスイート単位ですべて移植されています。ここにあるものはアプリ本体には同梱されません。フェーズDのチェックポイントであるCLIもここでビルド・実行され（後述の「CLIの実行 — フェーズD」を参照）、フェーズFのランタイムイメージが成果物としてそれを実行します（後述の「ランタイムイメージ — CLI成果物（フェーズF）」を参照）。
+現在、このビルドは**12個すべてのヘッドレスフレームワーク**——`docs/developers/build/linux.md` §3の表にあるすべてのフレームワークに`MADPostgres`を加え、UI専用のもの（`MADExplorer`、`MADBarcodes`、およびアプリ本体）を除いたもの——をコンパイルし、コンテナ内でそれらのテストスイートを実行します（130スイート、1,313件のテスト、記録された`NEED` 7件）。2026-10-10にmasterへマージされたテストカバレッジ（約100個のXcodeテストファイル）がスイート単位ですべて移植されています。ここにあるものはアプリ本体には同梱されません。フェーズDのチェックポイントであるCLIもここでビルド・実行され（後述の「CLIの実行 — フェーズD」を参照）、フェーズFのランタイムイメージが成果物としてそれを実行します（後述の「ランタイムイメージ — CLI成果物（フェーズF）」を参照）。
 
 ## 実行方法
 
@@ -68,7 +68,7 @@ Docker DesktopのCLIはデフォルトでは`PATH`に含まれない場合があ
 | MADPostgres | 5 / 6 | 接続ビューコントローラ |
 | MAD | 150 / 181 | UI関連ファイル群（§5.2）、`MADocument`およびそれを生成・クローズするオペレーション群、キーチェーンオペレーション、`MADBarcodes`依存の要素ファイル群。すべて`cmake/MADSources.cmake`に明記 |
 
-各フレームワークのソースリストは`MADFoundationSources.cmake`と同じ形式で`cmake/<Name>Sources.cmake`に記述され、除外ファイル名とその理由が明記されています。`MADExplorer`、`MADBarcodes`、および`Scrimpter`はLinuxビルドには一切含まれません（`docs/developers/build/linux.md` §3）。
+各フレームワークのソースリストは`MADFoundationSources.cmake`と同じ形式で`cmake/<Name>Sources.cmake`に記述され、除外ファイル名とその理由が明記されています。`MADExplorer`および`MADBarcodes`はLinuxビルドには一切含まれません（`docs/developers/build/linux.md` §3）。
 
 Linuxビルドは、フレームワークのソースコードを汚すことなくGNUstepに不足している機能を補います：
 
