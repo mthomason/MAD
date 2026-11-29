@@ -207,15 +207,15 @@ Choose a task the way `CONTRIBUTING.md` does, cheapest first:
 * **A small exporter** -- a new output format through `MADReportExporterRegistry`; the registry takes a subclass, not a fork.
 * **A scoped existing-driver fix** -- a correction or small improvement in the MySQL, SQL Server, PostgreSQL, or SQLite driver.
 
-A brand-new database driver or a new document element type is an advanced task: a driver is a framework of its own with a live server and a headless source inventory, and an element carries a layout contract and a renderer on every platform.  Start at `docs/developers/index.md` for the driver-authoring tutorial and the rest.
+A brand-new database driver or a new document element type is an advanced task: a driver is a framework of its own with a live server and a headless source inventory, and an element carries a layout contract and a renderer on every platform.  The driver path is walked through in `docs/tutorials/driver-authoring.md`.
 
 The approval gate applies to all of it (see *Committing* below): design or architecture changes, the public API, the document or store formats, new or removed features and dependencies, rewrites, renames, and deletions are described to the user and approved **in chat before the branch is pushed**.
 
 ## Related Documents
 
-The records an agent needs first; everything else is linked from the developer hub, `docs/developers/index.md`:
+The records an agent needs first; the remaining public material is linked from the developer hub, `docs/developers/index.md`, and the internal design records stay under `docs/project/` and `docs/archive/`:
 
-* `docs/developers/index.md` -- the developer hub: embed the engine, drive the CLI, add a driver, add an export format, add an element, build and verify, understand the format, and contribute.
+* `docs/developers/index.md` -- the developer hub: the current entry points for the engine and CLI, the architecture records, and the Linux/Windows/macOS build and portability guides.
 * `docs/project/registers/BUGS.md` -- the open defects and recorded quirks, grouped by framework, with `file:line` references and the tests that pin each one; fixed entries are archived in `docs/project/registers/BUGS_FIXED.md`.
 * `docs/project/registers/TASKS.md` -- the engineering task queue: what is being worked, in order, with the context needed to start cold.
 * `docs/project/registers/ROADMAP.md` -- the plan: which register, queue and design document gets picked up next, and in what order.
