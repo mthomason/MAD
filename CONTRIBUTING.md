@@ -17,9 +17,9 @@ and [`AGENTS.md`](AGENTS.md) is the map for AI agents.
 
 ## Before your first change
 
-Build and test before you change anything, so you know what green looks like. The
-shared DerivedData path is not optional: the frameworks reference each other through
-`BUILT_PRODUCTS_DIR`.
+Fork the repository, clone your fork, and build and test before you change anything so
+you know what green looks like. The shared DerivedData path is not optional: the
+frameworks reference each other through `BUILT_PRODUCTS_DIR`.
 
 | Need | Use it for | Notes |
 | --- | --- | --- |
@@ -113,9 +113,11 @@ or have the right to contribute it. The DCO check runs on every pull request.
 
 ## Pull requests
 
+Work on a branch off `master` and open the pull request against `master`.
+
 * One concern per PR. Keep the commits reviewable; the project's history is a record,
   not a scratchpad.
-* Fill in the [PR template](.github/pull_request_template.md) — the test-first checklist
+* Fill in the [PR template](.github/PULL_REQUEST_TEMPLATE.md) — the test-first checklist
   is there for the reviewer, and "not applicable" answers are fine where they are true.
 * Show the test evidence: name the failing test, say what it demonstrated, and report
   the whole suite green. A PR that touches the headless build must show
