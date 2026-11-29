@@ -736,7 +736,7 @@ the umbrella (MADFoundation), the cloud coordinator (MADFileManager), the ten
 UI files (MADCocoaExtensions), three view controllers (MADAPI), one
 (MADTdsClient), one (MADMySQL), and MAD's 31 — each named with its reason in
 the framework's `cmake/<Name>Sources.cmake`. `MADExplorer`, `MADBarcodes`,
-`MADFeedback` and `Scrimpter` are not built at all (§3's table).
+`Scrimpter` is not built at all (§3's table).
 
 **Follow-ups carried forward:**
 * ~~the driver registry (`ROADMAP.md` §5.1)~~ — done 2026-10-16 (`61991e85f`):

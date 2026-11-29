@@ -503,7 +503,7 @@ is the binding constraint of the entire project.
   a gate, and it costs a few hours of YAML. The iOS suite stays the simulator job it is.
 - Content-hash the render-cache key before any server rendering (Stage 0).
 - Modernize the app's dead weight on the existing latitude: `MTPaper` (~70 files) is a
-  known mess, `MADFeedback` is unused, `Scrimpter` is parked. Behaviour-safe cleanup is
+  known mess, `Scrimpter` is parked. Behaviour-safe cleanup is
   welcome per the project's own rules — but none of it before items 1–3 above.
 
 **Scheduled (2026-11-26):** composition as a node-as-report graph — every node keeps its own

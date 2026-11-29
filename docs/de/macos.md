@@ -252,7 +252,7 @@ Komposition.
 ## Architektur: natives `AppKit` auf multiplattformfähigen Frameworks
 
 Statt die iOS-Oberfläche in Mac Catalyst zu verpacken, kompiliert MAD zwölf seiner
-vierzehn Frameworks nativ für `macosx` (`SUPPORTED_PLATFORMS = "iphoneos
+dreizehn Frameworks nativ für `macosx` (`SUPPORTED_PLATFORMS = "iphoneos
 iphonesimulator macosx"`, `MACOSX_DEPLOYMENT_TARGET = 12.0`) und legt eine eigens
 dafür gebaute `AppKit`-Dokumentarchitektur (`Mac/Source/`) darüber:
 

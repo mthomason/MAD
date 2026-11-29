@@ -137,7 +137,7 @@ conexão de banco de dados ou importa um relatório existente para a composiçã
 
 ## Arquitetura: `AppKit` Nativo sobre Frameworks Multiplataforma
 
-Em vez de encapsular a interface do iOS com Mac Catalyst, o MAD compila doze de seus quatorze frameworks nativamente para `macosx` (`SUPPORTED_PLATFORMS = "iphoneos iphonesimulator macosx"`, `MACOSX_DEPLOYMENT_TARGET = 12.0`) e constrói uma arquitetura de documentos `AppKit` dedicada (`Mac/Source/`) sobre eles:
+Em vez de encapsular a interface do iOS com Mac Catalyst, o MAD compila doze de seus treze frameworks nativamente para `macosx` (`SUPPORTED_PLATFORMS = "iphoneos iphonesimulator macosx"`, `MACOSX_DEPLOYMENT_TARGET = 12.0`) e constrói uma arquitetura de documentos `AppKit` dedicada (`Mac/Source/`) sobre eles:
 
 | Camada | Componentes | Papel no macOS |
 |---|---|---|

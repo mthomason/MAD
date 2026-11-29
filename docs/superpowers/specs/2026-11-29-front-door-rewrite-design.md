@@ -109,7 +109,7 @@ detail out of the contributor path.
 ### AGENTS.md
 
 Update the synopsis for macOS/Windows/iOS, the Linux/Windows CLI, composition, and the
-current release. Fix counts to 14 frameworks / 12 multiplatform / 12 headless, six
+current release. Fix counts to 13 frameworks / 12 multiplatform / 12 headless, six
 languages, and 41 public documents after the note removal. Add the two skills, a
 public-vs-internal section, and a "where to start as an agent" section. Move the long
 related-document index to the developer hub.

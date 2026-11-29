@@ -53,7 +53,7 @@
 
 ## 基于它构建
 
-引擎是一个嵌入接口：一个链接了 `MAD`、某个数据库驱动和 `MADSqlite3` 的应用，无需服务器参与即可获得关系型报表能力。`mad` CLI 就是穿上命令行的该引擎——`inspect`、`schema`、`query`、`refresh`、`export`、`write`，以及 `serve` JSON 协议。驱动和导出格式会自注册（`MADDatabaseDriverRegistry`、`MADReportExporterRegistry`），因此添加数据源或输出格式是写一个子类，而不是分叉；组合文档通过 `MADOperationRefreshComposed` 刷新，这与各应用使用的路径相同。十四个框架中有十二个不依赖 UIKit 并可无头构建，Linux 测试套件运行 130 个套件和 1,313 个测试。
+引擎是一个嵌入接口：一个链接了 `MAD`、某个数据库驱动和 `MADSqlite3` 的应用，无需服务器参与即可获得关系型报表能力。`mad` CLI 就是穿上命令行的该引擎——`inspect`、`schema`、`query`、`refresh`、`export`、`write`，以及 `serve` JSON 协议。驱动和导出格式会自注册（`MADDatabaseDriverRegistry`、`MADReportExporterRegistry`），因此添加数据源或输出格式是写一个子类，而不是分叉；组合文档通过 `MADOperationRefreshComposed` 刷新，这与各应用使用的路径相同。十三个框架中有十二个不依赖 UIKit 并可无头构建，Linux 测试套件运行 130 个套件和 1,313 个测试。
 
 从[开发者中心](../docs/zh/developers/)开始，然后阅读 [CLI 指南](../docs/zh/developers/cli.md)、[驱动编写教程](../docs/zh/tutorials/driver-authoring.md)和[数据对象设计](../docs/zh/developers/data-object.md)。
 

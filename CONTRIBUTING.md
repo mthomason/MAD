@@ -7,7 +7,7 @@ embeddable engine for relational reporting: the `.mad` document, the engine that
 refreshes and renders it, the MAD Designer and MAD Viewer apps, and the `mad` CLI.
 The apps run on macOS, Windows, and iOS (iOS is between releases and returns in early
 2027); the headless engine and CLI run on Linux and Windows, and the macOS CLI is a
-developer build through the iOS Simulator, not a native binary. Fourteen frameworks
+developer build through the iOS Simulator, not a native binary. Thirteen frameworks
 make up the repository — twelve build for macOS as well as iOS, and twelve compile
 headlessly on Linux and Windows.
 

@@ -67,7 +67,7 @@ MAD Designer for macOS：クエリデザイナとレポートデザイナ。サ�
 
 ## エンジンで構築する
 
-エンジンは組み込み用のサーフェスです：`MAD`フレームワーク、データベースドライバ（`MADMySQL`、`MADPostgres`、`MADTdsClient`、または組み込みのSQLiteドライバ）、およびローカル行キャッシュ用の`MADSqlite3`をリンクしたアプリケーションは、サーバーを介さずにリレーショナルレポーティングを利用できます。`mad` CLIはそのエンジンにコマンドラインを被せたものです——`inspect`、`schema`、`query`、`refresh`、`export`、`write`、および`serve` JSONプロトコル。ドライバとエクスポートフォーマットは自己登録方式（`MADDatabaseDriverRegistry`、`MADReportExporterRegistry`）であるため、データソースや出力フォーマットの追加はフォークではなくサブクラス化です。コンポジションドキュメントは`MADOperationRefreshComposed`を通じて更新され、これはアプリが使うのと同じ経路です。14個のフレームワークのうち12個はUIKitに依存せずヘッドレスでビルドでき、Linuxスイートは130スイート、1,313テストを実行します。
+エンジンは組み込み用のサーフェスです：`MAD`フレームワーク、データベースドライバ（`MADMySQL`、`MADPostgres`、`MADTdsClient`、または組み込みのSQLiteドライバ）、およびローカル行キャッシュ用の`MADSqlite3`をリンクしたアプリケーションは、サーバーを介さずにリレーショナルレポーティングを利用できます。`mad` CLIはそのエンジンにコマンドラインを被せたものです——`inspect`、`schema`、`query`、`refresh`、`export`、`write`、および`serve` JSONプロトコル。ドライバとエクスポートフォーマットは自己登録方式（`MADDatabaseDriverRegistry`、`MADReportExporterRegistry`）であるため、データソースや出力フォーマットの追加はフォークではなくサブクラス化です。コンポジションドキュメントは`MADOperationRefreshComposed`を通じて更新され、これはアプリが使うのと同じ経路です。13個のフレームワークのうち12個はUIKitに依存せずヘッドレスでビルドでき、Linuxスイートは130スイート、1,313テストを実行します。
 
 [開発者ハブ](developers/)から始め、埋め込みサーフェスと[ビルドと検証](developers/)コマンドを確認し、次に[CLIガイド](developers/cli.html)、[ドライバ作成チュートリアル](tutorials/driver-authoring.html)、[データオブジェクト設計](developers/data-object.html)をお読みください。リポジトリの[README](https://github.com/mthomason/MAD/blob/master/translations/README_ja.md)には1分クイックスタートがあり、[`mad-action`](https://github.com/mthomason/mad-action)はGitHub Actionsでコミット済みの`.mad`を実行します。
 
@@ -89,8 +89,8 @@ AIエージェントは[AGENTS.md](https://github.com/mthomason/MAD/blob/master/
 ## なぜMADなのか
 
 * **契約による相互運用性。** 1つの`.mad`ファイルがスキーマ契約、クエリAST、プレゼンテーションレイアウトを、検査可能でdiff可能な1つのアーティファクトにパッケージ化し、Apple、Windows、Linux間でバイト単位で同一のSQLとエクスポートを生成します。
-* **寄せ集めではなく、一からの自社実装。** SQL生成、SQLパーサー、データテーブルエンジン、ストア、レイアウトモデル、レンダラーは、14個のフレームワークにわたるファーストパーティのObjective-Cです。サードパーティ製コードは通信層のワイヤライブラリ（MariaDB Connector/C、FreeTDS、`libpq`、SQLite）と、アーカイブ用の`libarchive`/`bzip2`およびバーコード用の`zint`のみに限定されています。
-* **モバイルファーストで、組み込み可能かつポータブル。** 更新時には結果セットを一度だけSQLite行キャッシュ（`MADDataTableFast`）に読み込み、そこからグループ化と集計を計算するため、スマートフォンでもページ分割レンダリングが高速です。14個のフレームワークのうち12個はUIKitに依存せず、Docker上のLinuxで1,313テストに合格しています。
+* **寄せ集めではなく、一からの自社実装。** SQL生成、SQLパーサー、データテーブルエンジン、ストア、レイアウトモデル、レンダラーは、13個のフレームワークにわたるファーストパーティのObjective-Cです。サードパーティ製コードは通信層のワイヤライブラリ（MariaDB Connector/C、FreeTDS、`libpq`、SQLite）と、アーカイブ用の`libarchive`/`bzip2`およびバーコード用の`zint`のみに限定されています。
+* **モバイルファーストで、組み込み可能かつポータブル。** 更新時には結果セットを一度だけSQLite行キャッシュ（`MADDataTableFast`）に読み込み、そこからグループ化と集計を計算するため、スマートフォンでもページ分割レンダリングが高速です。13個のフレームワークのうち12個はUIKitに依存せず、Docker上のLinuxで1,313テストに合格しています。
 
 ## `.mad`フォーマット
 

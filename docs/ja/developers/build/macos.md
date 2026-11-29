@@ -93,7 +93,7 @@ lang: ja-JP
     - `MADReportExporterPDF.m`では、`TARGET_OS_OSX`で`CGPDFContextCreateWithURL` / `CGPDFConsumerCreateWithCFData`と`NSGraphicsContext`（`+graphicsContextWithCGContext:flipped:YES`）を使ってページ分割PDFをレンダリングし、`MADPrintPageRenderer`と`MADPrintPageElement`がmacOSでネイティブに描画するようにする。
     - 22のiOS専用`UIDocument`（`MADocument`）、`UIView`、`UICollectionViewLayout`ファイルを`#if TARGET_OS_IPHONE`でガードする。
 
-`MADExplorer`はiOS専用のままです（macOSは`NSDocumentController`、Finder、`NSOpenPanel`とプライマリの**New Document**ボタンを使います）。`MADFeedback`と`Scrimpter`は`AGENTS.md`により未使用のままです。
+`MADExplorer`はiOS専用のままです（macOSは`NSDocumentController`、Finder、`NSOpenPanel`とプライマリの**New Document**ボタンを使います）。`Scrimpter`は`AGENTS.md`により未使用のままです。
 
 ---
 

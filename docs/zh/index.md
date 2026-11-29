@@ -68,7 +68,7 @@ MAD 是一个用于即席查询、报表与设计的嵌入式关系型报表平�
 
 ## 基于它构建
 
-引擎是一个嵌入接口：一个链接了 `MAD` 框架、某个数据库驱动（`MADMySQL`、`MADPostgres`、`MADTdsClient` 或内置的 SQLite 驱动）以及用于本地行缓存的 `MADSqlite3` 的应用，无需服务器参与即可获得关系型报表能力。`mad` CLI 就是穿上命令行的该引擎——`inspect`、`schema`、`query`、`refresh`、`export`、`write`，以及 `serve` JSON 协议。驱动和导出格式会自注册（`MADDatabaseDriverRegistry`、`MADReportExporterRegistry`），因此添加数据源或输出格式是写一个子类，而不是分叉；组合文档通过 `MADOperationRefreshComposed` 刷新，这与各应用使用的路径相同。十四个框架中有十二个不依赖 UIKit 并可无头构建，Linux 测试套件运行 130 个套件和 1,313 个测试。
+引擎是一个嵌入接口：一个链接了 `MAD` 框架、某个数据库驱动（`MADMySQL`、`MADPostgres`、`MADTdsClient` 或内置的 SQLite 驱动）以及用于本地行缓存的 `MADSqlite3` 的应用，无需服务器参与即可获得关系型报表能力。`mad` CLI 就是穿上命令行的该引擎——`inspect`、`schema`、`query`、`refresh`、`export`、`write`，以及 `serve` JSON 协议。驱动和导出格式会自注册（`MADDatabaseDriverRegistry`、`MADReportExporterRegistry`），因此添加数据源或输出格式是写一个子类，而不是分叉；组合文档通过 `MADOperationRefreshComposed` 刷新，这与各应用使用的路径相同。十三个框架中有十二个不依赖 UIKit 并可无头构建，Linux 测试套件运行 130 个套件和 1,313 个测试。
 
 从[开发者中心](developers/)开始，了解嵌入接口和[构建与验证](developers/)命令，然后阅读 [CLI 指南](developers/cli.html)、[驱动编写教程](tutorials/driver-authoring.html)和[数据对象设计](developers/data-object.html)。仓库 [README](https://github.com/mthomason/MAD/blob/master/translations/README_zh.md) 载有一分钟快速开始，而 [`mad-action`](https://github.com/mthomason/mad-action) 在 GitHub Actions 中运行签入的 `.mad`。
 
@@ -90,8 +90,8 @@ AI 智能体应从 [AGENTS.md](https://github.com/mthomason/MAD/blob/master/AGEN
 ## 为什么选择 MAD
 
 * **通过契约实现互操作。** 一个 `.mad` 文件把架构契约、查询 AST 和呈现布局打包成一个可检查、可 diff 的产物，在 Apple、Windows 和 Linux 上生成逐字节一致的 SQL 和导出结果。
-* **自研，而非拼装。** SQL 生成、SQL 解析器、数据表引擎、存储、布局模型和渲染器都是十四个框架中自研的 Objective-C 代码。第三方代码严格限于通信链路——MariaDB Connector/C、FreeTDS、`libpq`、SQLite——以及用于条形码的 `libarchive`/`bzip2` 和 `zint`。
-* **移动优先、可嵌入且可移植。** 一次刷新会把结果集一次性读入 SQLite 行缓存（`MADDataTableFast`），并在其中计算分组和聚合，因此分页渲染在手机上依然很快；十四个框架中有十二个不依赖 UIKit，并在 Docker 中的 Linux 上通过 1,313 个测试。
+* **自研，而非拼装。** SQL 生成、SQL 解析器、数据表引擎、存储、布局模型和渲染器都是十三个框架中自研的 Objective-C 代码。第三方代码严格限于通信链路——MariaDB Connector/C、FreeTDS、`libpq`、SQLite——以及用于条形码的 `libarchive`/`bzip2` 和 `zint`。
+* **移动优先、可嵌入且可移植。** 一次刷新会把结果集一次性读入 SQLite 行缓存（`MADDataTableFast`），并在其中计算分组和聚合，因此分页渲染在手机上依然很快；十三个框架中有十二个不依赖 UIKit，并在 Docker 中的 Linux 上通过 1,313 个测试。
 
 ## `.mad` 格式
 

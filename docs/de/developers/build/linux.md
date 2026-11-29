@@ -57,7 +57,6 @@ Und falls je ein Neuschreiben geschieht, ist die richtige Sprache Swift unter Li
 | `MADTds` / `MADTdsClient` | ja | 0 Apple-Importe |
 | `MADExplorer` | nein | Datei-Explorer-UI (19 von 32 Dateien importieren UIKit) |
 | `MADBarcodes` | ja | der Kodier-+-PNG-Kern ist portabel (zint + libpng); nur `MADBarcodeView` und `MADBarcodeCache` bleiben Apple-seitig |
-| `MADFeedback` | nein | ungenutzt und ungepflegt |
 | `Scrimpter` | nein | 0 Apple-Importe, aber ungenutzt |
 | `MADDesigner` (App) | nein | 302 UIKit-Dateien; die UI bleibt auf Apple-Plattformen |
 

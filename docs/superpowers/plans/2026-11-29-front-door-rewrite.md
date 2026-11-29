@@ -16,7 +16,7 @@
 - Do not add a new public documentation page. The embedding example goes into `docs/developers/index.md`.
 - Preserve every public URL and the existing language switcher/hreflang behavior.
 - The localization set after this work is 41 public documents: 31 website pages plus 10 root/folder documents; root documents are 4. An author note is not part of the public set.
-- The facts to use: 14 frameworks total, 12 multiplatform, 12 headless; 130 Linux suites, 1,313 tests; six languages (English plus five); apps on macOS, Windows, and iOS; headless engine/CLI supported on Linux and Windows; macOS CLI is the iOS Simulator developer build, not a native binary; current release 0.8.0, engine 9.1 (r5164); iOS is between releases and returns in early 2027.
+- The facts to use: 13 frameworks total, 12 multiplatform, 12 headless; 130 Linux suites, 1,313 tests; six languages (English plus five); apps on macOS, Windows, and iOS; headless engine/CLI supported on Linux and Windows; macOS CLI is the iOS Simulator developer build, not a native binary; current release 0.8.0, engine 9.1 (r5164); iOS is between releases and returns in early 2027.
 - Do not edit `docs/project/registers/TODO.md`. Do not start work from `BUGS.md`/`TASKS.md`; only maintain their records.
 - Every commit is signed off with `git commit -s`. Work on a feature branch; no direct push to `master`; PR with the required Linux and DCO checks.
 - Screenshots: thumbnails in README/landing, full images only behind links. No full-width screenshot in README or the landing page.
@@ -47,7 +47,6 @@
   `MADCocoaExtensions/MADCocoaExtensions.xcodeproj/project.pbxproj`,
   `MADDataStructures/MADDataStructures.xcodeproj/project.pbxproj`,
   `MADExplorer/MADExplorer.xcodeproj/project.pbxproj`,
-  `MADFeedback/MADFeedback.xcodeproj/project.pbxproj`,
   `MADFileManager/MADFileManager.xcodeproj/project.pbxproj`,
   `MADFoundation/MADFoundation.xcodeproj/project.pbxproj`,
   `MADMySQL/MADMySQL.xcodeproj/project.pbxproj`,
@@ -119,7 +118,7 @@ for p in \
   MAD/MAD.xcodeproj MADAPI/MADAPI.xcodeproj MADBarcodes/MADBarcodes.xcodeproj \
   MADCocoaExtensions/MADCocoaExtensions.xcodeproj \
   MADDataStructures/MADDataStructures.xcodeproj MADExplorer/MADExplorer.xcodeproj \
-  MADFeedback/MADFeedback.xcodeproj MADFileManager/MADFileManager.xcodeproj \
+  MADFileManager/MADFileManager.xcodeproj \
   MADFoundation/MADFoundation.xcodeproj MADMySQL/MADMySQL.xcodeproj \
   MADPostgres/MADPostgres.xcodeproj MADSqlite3/MADSqlite3.xcodeproj \
   MADTds/MADTds.xcodeproj MADTdsClient/MADTdsClient.xcodeproj; do
@@ -347,7 +346,7 @@ git commit -s -m "docs: turn CONTRIBUTING into a contributor on-ramp"
 
 - [ ] **Step 1: Update the synopsis and operating sections**
 
-- Synopsis: 14 frameworks, 12 multiplatform, 12 headless; apps macOS/Windows/iOS; CLI Linux/Windows; composition macOS/Windows; current 0.8.0; `.mad` store; MIT.
+- Synopsis: 13 frameworks, 12 multiplatform, 12 headless; apps macOS/Windows/iOS; CLI Linux/Windows; composition macOS/Windows; current 0.8.0; `.mad` store; MIT.
 - Fix the counts: six languages, 41 public documents (31 site pages), 10 root/folder documents, 4 root documents.
 - Remove "live once the repository is public"; the docs site is live.
 - Add a **Skills** section naming `.claude/skills/mad-verify/SKILL.md` and `.claude/skills/mad-headless-port/SKILL.md`.

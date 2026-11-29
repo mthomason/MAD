@@ -176,10 +176,9 @@ top-level entries so a visitor can orient:
 
 * **Applications** — `MADDesigner/` (iOS app and targets), `Mac/` (AppKit),
   `Windows/` (WPF).
-* **Frameworks** — the fourteen `MAD*` directories (`MADFoundation`, `MADAPI`, `MAD`,
+* **Frameworks** — the thirteen `MAD*` directories (`MADFoundation`, `MADAPI`, `MAD`,
   `MADCocoaExtensions`, `MADDataStructures`, `MADFileManager`, `MADExplorer`,
-  `MADMySQL`, `MADTdsClient`, `MADPostgres`, `MADSqlite3`, `MADTds`, `MADBarcodes`,
-  `MADFeedback`).
+  `MADMySQL`, `MADTdsClient`, `MADPostgres`, `MADSqlite3`, `MADTds`, `MADBarcodes`).
 * **Headless engine** — `Linux/`, `CLI/`, `Windows/Engine/`.
 * **Build and vendored libraries** — `Compressor/`, `ThirdParty/`.
 * **Samples, assets, and data** — `Samples/`, `StaticResources/`, `TestDatabase/`,

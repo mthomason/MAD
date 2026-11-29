@@ -122,7 +122,7 @@ lang: zh-CN
 
 ## 架构：基于多平台框架的原生 `AppKit`
 
-MAD 没有用 Mac Catalyst 包装 iOS UI，而是将十四个框架中的十二个原生编译为 `macosx`（`SUPPORTED_PLATFORMS = "iphoneos iphonesimulator macosx"`，`MACOSX_DEPLOYMENT_TARGET = 12.0`），并在其上放置专门构建的 `AppKit` 文档架构（`Mac/Source/`）：
+MAD 没有用 Mac Catalyst 包装 iOS UI，而是将十三个框架中的十二个原生编译为 `macosx`（`SUPPORTED_PLATFORMS = "iphoneos iphonesimulator macosx"`，`MACOSX_DEPLOYMENT_TARGET = 12.0`），并在其上放置专门构建的 `AppKit` 文档架构（`Mac/Source/`）：
 
 | 层 | 组件 | 在 macOS 上的角色 |
 |---|---|---|

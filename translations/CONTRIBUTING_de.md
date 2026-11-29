@@ -2,7 +2,7 @@
 
 # Zu MAD beitragen
 
-Danke, dass Sie hier sind. MAD (Mobile Analytics Document) ist ein offenes Format und eine einbettbare Engine für relationales Reporting: das `.mad`-Dokument, die Engine, die es aktualisiert und rendert, die Apps MAD Designer und MAD Viewer und die `mad`-CLI. Die Apps laufen unter macOS, Windows und iOS (iOS ist zwischen Releases und kehrt Anfang 2027 zurück); die headless Engine und die CLI laufen unter Linux und Windows, und die macOS-CLI ist ein Entwickler-Build über den iOS-Simulator, kein natives Binary. Vierzehn Frameworks bilden das Repository — zwölf bauen für macOS wie für iOS, und zwölf kompilieren headless unter Linux und Windows.
+Danke, dass Sie hier sind. MAD (Mobile Analytics Document) ist ein offenes Format und eine einbettbare Engine für relationales Reporting: das `.mad`-Dokument, die Engine, die es aktualisiert und rendert, die Apps MAD Designer und MAD Viewer und die `mad`-CLI. Die Apps laufen unter macOS, Windows und iOS (iOS ist zwischen Releases und kehrt Anfang 2027 zurück); die headless Engine und die CLI laufen unter Linux und Windows, und die macOS-CLI ist ein Entwickler-Build über den iOS-Simulator, kein natives Binary. Dreizehn Frameworks bilden das Repository — zwölf bauen für macOS wie für iOS, und zwölf kompilieren headless unter Linux und Windows.
 
 Es ist ein Maintainer und ein offener Entwicklungsprozess; Beiträge jeder Größe sind willkommen, das Review ist exakt, und die beste erste Änderung ist klein. Diese Seite ist der Einstieg, und [`AGENTS.md`](../AGENTS.md) ist die Karte für KI-Agenten.
 

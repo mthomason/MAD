@@ -127,7 +127,7 @@ mais Linux para os doze frameworks headless):
     - Proteja os 22 arquivos `UIDocument` (`MADocument`), `UIView` e
       `UICollectionViewLayout` exclusivos do iOS com `#if TARGET_OS_IPHONE`.
 
-`MADExplorer` permanece exclusivo do iOS (o macOS usa `NSDocumentController`, o Finder e `NSOpenPanel` com um botão **New Document** primário). `MADFeedback` e `Scrimpter` permanecem sem uso conforme
+`MADExplorer` permanece exclusivo do iOS (o macOS usa `NSDocumentController`, o Finder e `NSOpenPanel` com um botão **New Document** primário). `Scrimpter` permanece sem uso conforme
 `AGENTS.md`.
 
 ---

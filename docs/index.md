@@ -88,7 +88,7 @@ any browser.
 
 ## Build with it
 
-The engine is an embedding surface: an application that links the `MAD` framework, a database driver (`MADMySQL`, `MADPostgres`, `MADTdsClient`, or the built-in SQLite driver), and `MADSqlite3` for the local row cache has relational reporting with no server in the loop. The `mad` CLI is that engine wearing a command line — `inspect`, `schema`, `query`, `refresh`, `export`, `write`, and the `serve` JSON protocol. Drivers and export formats self-register (`MADDatabaseDriverRegistry`, `MADReportExporterRegistry`), so adding a data source or an output format is a subclass, not a fork; a composed document refreshes through `MADOperationRefreshComposed`, the same path the apps use. Twelve of the fourteen frameworks are UIKit-free and build headlessly, and the Linux suite runs 130 suites and 1,313 tests.
+The engine is an embedding surface: an application that links the `MAD` framework, a database driver (`MADMySQL`, `MADPostgres`, `MADTdsClient`, or the built-in SQLite driver), and `MADSqlite3` for the local row cache has relational reporting with no server in the loop. The `mad` CLI is that engine wearing a command line — `inspect`, `schema`, `query`, `refresh`, `export`, `write`, and the `serve` JSON protocol. Drivers and export formats self-register (`MADDatabaseDriverRegistry`, `MADReportExporterRegistry`), so adding a data source or an output format is a subclass, not a fork; a composed document refreshes through `MADOperationRefreshComposed`, the same path the apps use. Twelve of the thirteen frameworks are UIKit-free and build headlessly, and the Linux suite runs 130 suites and 1,313 tests.
 
 Start at the [developer hub](developers/) for the embedding surface and the [build-and-verify](developers/#build-and-verify) commands, then read the [CLI guide](developers/cli.html), the [driver-authoring tutorial](tutorials/driver-authoring.html), and the [data-object design](developers/data-object.html). The repository [README](https://github.com/mthomason/MAD#try-it-in-a-minute) carries the one-minute quick start, and [`mad-action`](https://github.com/mthomason/mad-action) runs a checked-in `.mad` in GitHub Actions.
 
@@ -110,8 +110,8 @@ An AI agent should start with [AGENTS.md](https://github.com/mthomason/MAD/blob/
 ## Why MAD
 
 * **Interoperable by contract.** A `.mad` file packages the schema contract, the query AST, and the presentation layout into one inspectable, diffable artifact that produces byte-identical SQL and exports across Apple, Windows, and Linux.
-* **Written, not assembled.** The SQL generation, the SQL parser, the data-table engine, the store, the layout model, and the renderer are first-party Objective-C across fourteen frameworks. Third-party code is limited to the wire — MariaDB Connector/C, FreeTDS, `libpq`, SQLite — plus `libarchive`/`bzip2` and `zint` for barcodes.
-* **Mobile-first, embeddable, and portable.** A refresh reads the result set once into a SQLite row cache (`MADDataTableFast`) and computes groupings and aggregates from there, so paginated rendering stays fast on a phone; twelve of the fourteen frameworks are UIKit-free and pass 1,313 tests on Linux in Docker.
+* **Written, not assembled.** The SQL generation, the SQL parser, the data-table engine, the store, the layout model, and the renderer are first-party Objective-C across thirteen frameworks. Third-party code is limited to the wire — MariaDB Connector/C, FreeTDS, `libpq`, SQLite — plus `libarchive`/`bzip2` and `zint` for barcodes.
+* **Mobile-first, embeddable, and portable.** A refresh reads the result set once into a SQLite row cache (`MADDataTableFast`) and computes groupings and aggregates from there, so paginated rendering stays fast on a phone; twelve of the thirteen frameworks are UIKit-free and pass 1,313 tests on Linux in Docker.
 
 ## The `.mad` format
 

@@ -141,7 +141,7 @@ of about an hour.
 
 The 12 headless frameworks are listed in `mad-headless-port`. A change to a
 file in one of their inventories has a second gate: Linux verification.
-`MADExplorer`, `MADFeedback`, the iOS app, and the Mac app are Apple-only.
+`MADExplorer`, the iOS app, and the Mac app are Apple-only.
 
 ## PR readiness
 

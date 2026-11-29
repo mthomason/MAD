@@ -59,7 +59,7 @@ Read [the composition guide](docs/composition.md) for the model, the workflow, a
 
 ## Build with it
 
-The engine is an embedding surface: an application that links `MAD`, a database driver, and `MADSqlite3` has relational reporting with no server in the loop. The `mad` CLI is that engine wearing a command line — `inspect`, `schema`, `query`, `refresh`, `export`, `write`, and the `serve` JSON protocol. Drivers and export formats self-register (`MADDatabaseDriverRegistry`, `MADReportExporterRegistry`), so adding a data source or an output format is a subclass, not a fork; a composed document refreshes through `MADOperationRefreshComposed`, the same path the apps use. Twelve of the fourteen frameworks are UIKit-free and build headlessly, and the Linux suite runs 130 suites and 1,313 tests.
+The engine is an embedding surface: an application that links `MAD`, a database driver, and `MADSqlite3` has relational reporting with no server in the loop. The `mad` CLI is that engine wearing a command line — `inspect`, `schema`, `query`, `refresh`, `export`, `write`, and the `serve` JSON protocol. Drivers and export formats self-register (`MADDatabaseDriverRegistry`, `MADReportExporterRegistry`), so adding a data source or an output format is a subclass, not a fork; a composed document refreshes through `MADOperationRefreshComposed`, the same path the apps use. Twelve of the thirteen frameworks are UIKit-free and build headlessly, and the Linux suite runs 130 suites and 1,313 tests.
 
 Start at the [developer hub](docs/developers/), then read the [CLI guide](docs/developers/cli.md), the [driver-authoring tutorial](docs/tutorials/driver-authoring.md), and the [data-object design](docs/developers/data-object.md).
 

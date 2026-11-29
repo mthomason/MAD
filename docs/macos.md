@@ -136,7 +136,7 @@ connection or imports an existing report into the open composition.
 
 ## Architecture: Native `AppKit` over Multiplatform Frameworks
 
-Rather than wrapping the iOS UI in Mac Catalyst, MAD compiles twelve of its fourteen frameworks natively for `macosx` (`SUPPORTED_PLATFORMS = "iphoneos iphonesimulator macosx"`, `MACOSX_DEPLOYMENT_TARGET = 12.0`) and puts a purpose-built `AppKit` document architecture (`Mac/Source/`) on top:
+Rather than wrapping the iOS UI in Mac Catalyst, MAD compiles twelve of its thirteen frameworks natively for `macosx` (`SUPPORTED_PLATFORMS = "iphoneos iphonesimulator macosx"`, `MACOSX_DEPLOYMENT_TARGET = 12.0`) and puts a purpose-built `AppKit` document architecture (`Mac/Source/`) on top:
 
 | Layer | Components | Role on macOS |
 |---|---|---|

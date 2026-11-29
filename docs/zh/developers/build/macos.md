@@ -123,7 +123,7 @@ Silicon Mac 以及运行 Monterey 或更新版本的 Intel Mac）。**否决 Mac
     - 用 `#if TARGET_OS_IPHONE` 保护 22 个仅 iOS 的 `UIDocument`（`MADocument`）、`UIView` 和
       `UICollectionViewLayout` 文件。
 
-`MADExplorer` 仍仅限 iOS（macOS 使用 `NSDocumentController`、Finder 和 `NSOpenPanel`，并带一个主 **New Document** 按钮）。`MADFeedback` 和 `Scrimpter` 按
+`MADExplorer` 仍仅限 iOS（macOS 使用 `NSDocumentController`、Finder 和 `NSOpenPanel`，并带一个主 **New Document** 按钮）。`Scrimpter` 按
 `AGENTS.md` 保持未使用。
 
 ---

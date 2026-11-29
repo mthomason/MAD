@@ -53,7 +53,7 @@ MAD Designer for macOS：クエリデザイナとレポートデザイナ。サ�
 
 ## エンジンで構築する
 
-エンジンは組み込み用のサーフェスです：`MAD`、データベースドライバ、`MADSqlite3`をリンクしたアプリケーションは、サーバーを介さずにリレーショナルレポーティングを利用できます。`mad` CLIはそのエンジンにコマンドラインを被せたものです——`inspect`、`schema`、`query`、`refresh`、`export`、`write`、および`serve` JSONプロトコル。ドライバとエクスポートフォーマットは自己登録方式（`MADDatabaseDriverRegistry`、`MADReportExporterRegistry`）であるため、データソースや出力フォーマットの追加はフォークではなくサブクラス化です。コンポジションドキュメントは`MADOperationRefreshComposed`を通じて更新され、これはアプリが使うのと同じ経路です。14個のフレームワークのうち12個はUIKitに依存せずヘッドレスでビルドでき、Linuxスイートは130スイート、1,313テストを実行します。
+エンジンは組み込み用のサーフェスです：`MAD`、データベースドライバ、`MADSqlite3`をリンクしたアプリケーションは、サーバーを介さずにリレーショナルレポーティングを利用できます。`mad` CLIはそのエンジンにコマンドラインを被せたものです——`inspect`、`schema`、`query`、`refresh`、`export`、`write`、および`serve` JSONプロトコル。ドライバとエクスポートフォーマットは自己登録方式（`MADDatabaseDriverRegistry`、`MADReportExporterRegistry`）であるため、データソースや出力フォーマットの追加はフォークではなくサブクラス化です。コンポジションドキュメントは`MADOperationRefreshComposed`を通じて更新され、これはアプリが使うのと同じ経路です。13個のフレームワークのうち12個はUIKitに依存せずヘッドレスでビルドでき、Linuxスイートは130スイート、1,313テストを実行します。
 
 [開発者ハブ](../docs/ja/developers/)から始め、次に[CLIガイド](../docs/ja/developers/cli.md)、[ドライバ作成チュートリアル](../docs/ja/tutorials/driver-authoring.md)、[データオブジェクト設計](../docs/ja/developers/data-object.md)をお読みください。
 
