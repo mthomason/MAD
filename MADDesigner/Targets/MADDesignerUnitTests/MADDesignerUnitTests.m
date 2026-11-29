@@ -228,6 +228,13 @@ static BOOL MADSwizzledIsMADViewer(id self, SEL _cmd) {
 - (void)tableViewControllerChooseFieldDidFinish:(id)controller withFieldID:(int64_t)fieldID;
 @end
 
+@interface MADCellElement : UICollectionViewCell
+- (void)addElementView:(UIView *)elementView;
+@end
+
+@interface MADDesignerElementView : UIView
+@end
+
 @interface MADDesignerUnitTests : XCTestCase
 @end
 
@@ -518,6 +525,23 @@ static BOOL MADSwizzledIsMADViewer(id self, SEL _cmd) {
 	XCTAssertTrue([names containsObject:@"PlaylistTrack"], @"the PlaylistTrack table is missing: %@", names);
 
 	[[NSFileManager defaultManager] removeItemAtURL:directory error:NULL];
+}
+
+#pragma mark - App source: MADCellElement
+
+// A dragged element view keeps the designer's coordinate-space frame.  Adding it
+// to a cell must place it at the cell's origin, or the cell clips it and the
+// element vanishes until the Designer view is rebuilt.
+- (void)testAddElementViewResetsTheFrameIntoTheCell {
+	MADCellElement *cell = [[MADCellElement alloc] initWithFrame:CGRectMake(0.0, 0.0, 170.0, 29.0)];
+	MADDesignerElementView *elementView = [[MADDesignerElementView alloc] initWithFrame:CGRectMake(8.0, 141.0, 170.0, 29.0)];
+
+	[cell addElementView:elementView];
+
+	XCTAssertEqualWithAccuracy(elementView.frame.origin.x, 0.0, 0.001);
+	XCTAssertEqualWithAccuracy(elementView.frame.origin.y, 0.0, 0.001);
+	XCTAssertEqualWithAccuracy(elementView.frame.size.width, cell.bounds.size.width, 0.001);
+	XCTAssertEqualWithAccuracy(elementView.frame.size.height, cell.bounds.size.height, 0.001);
 }
 
 #pragma mark - App source: MADDesignerViewController regressions

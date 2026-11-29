@@ -159,6 +159,9 @@
 }
 
 - (void)addElementView:(MADDesignerElementView *)elementView {
+	// A dragged element view still carries the designer's coordinate-space frame;
+	// the cell's content starts at its own origin, so place it there.
+	elementView.frame = CGRectMake(0.0, 0.0, self.bounds.size.width, self.bounds.size.height);
 	[self.contentView addSubview:elementView];
 	[self.contentView bringSubviewToFront:elementView];
 	self.elementView = elementView;
