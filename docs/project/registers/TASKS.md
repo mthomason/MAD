@@ -1420,13 +1420,20 @@ headers, in its §4 order: `MADDatabase` and the three drivers at the wire bound
 violations when the owning code is next touched; do not sweep implementation files or
 private methods.
 
+The policy is stated in
+[`MAD_ERROR_AND_NULLABILITY.md`](../design/MAD_ERROR_AND_NULLABILITY.md) §1. Before the
+rest, wrap the eighteen headers that carry annotations without an `NS_ASSUME_NONNULL`
+region (the list is in the record's §5.1); each is a one-line fix.
+
 **Files:** the public headers of `MADAPI` (`MADDatabase`), `MAD` (`MADQueryFull`,
 `MADElementStylizedText`), `MADFoundation` (`MADDataTable`), `MADMySQL`, `MADTdsClient`,
 `MADPostgres`, and `MADFileManager`.
 
 **Acceptance:** every public entry point in the adopted layer declares one of the three
-outcomes and matches it; the fourteen analyzer sites are resolved or made honest; each
-changed contract has a test; the Apple suites and `./Linux/build.sh` stay green.
+outcomes and matches it; the fourteen analyzer sites and the ~110
+`-Wnullable-to-nonnull-conversion`/analyzer warnings each resolve to one of the four rows
+in the record's §1.7; the eighteen unwrapped headers are wrapped; each changed contract
+has a test; the Apple suites and `./Linux/build.sh` stay green.
 
 **Register:** the four violation entries linked from the record's §5, under
 [`BUGS.md` — nullability and error reporting are not uniform across the
