@@ -11,6 +11,8 @@ permissions:
 
 jobs:
   docs:
+    # The check name is the job name, and the "Protect master" ruleset requires
+    # the context "docs checks" -- keep the two in step.
     name: docs checks
     runs-on: ubuntu-24.04
     steps:
@@ -39,3 +41,25 @@ jobs:
 
       - name: Check the version manifest
         run: python3 -I scripts/dev/versions.py check
+
+      # The site is built by GitHub Pages after a merge, so a Liquid or template
+      # error only surfaced there.  Build it here too.  The gem install is ~30 s
+      # and the build ~3 s; the plugin set is the one docs/_config.yml declares.
+      # This is not Pages' pinned Jekyll, so it proves the templates parse and
+      # render, not Pages-specific behaviour; the post-merge build remains the
+      # publishing gate.
+      - name: Install the site toolchain
+        run: |
+          set -euo pipefail
+          gem install --no-document --install-dir "${RUNNER_TEMP}/gems" \
+            jekyll jekyll-theme-primer \
+            jekyll-seo-tag jekyll-sitemap jekyll-relative-links \
+            jekyll-optional-front-matter jekyll-readme-index \
+            jekyll-default-layout jekyll-titles-from-headings
+          echo "${RUNNER_TEMP}/gems/bin" >> "$GITHUB_PATH"
+
+      - name: Build the documentation site
+        env:
+          GEM_HOME: ${{ runner.temp }}/gems
+          GEM_PATH: ${{ runner.temp }}/gems
+        run: jekyll build --source docs --destination "${RUNNER_TEMP}/site" --quiet
