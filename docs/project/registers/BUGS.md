@@ -77,6 +77,34 @@ Status key:
   `MADDocumentTests testFileAttributesUseTheCachedThumbnailWhenThePropertyIsNil`
   (commit `8254c7264`).
 
+### PDF exports and thumbnails have no paper margin
+- **Status:** Recorded limitation -- not a defect; there is no user-facing margin setting.
+- **What:** The geometry the PDF exporters and thumbnails draw into is the paper bounds
+  with at most a one-point trim.  `+[MADReportPageBuilder pageTrimBoxForDocument:]` insets
+  by 1 pt (`MADReportPageBuilder.m:116-117`), and both PDF paths draw
+  `-drawPageAtIndex:inRect:trimBox` (`MADReportExporterPDF.m:264,279`;
+  `MADReportExporterPDFCairo.m:831`).  The share-sheet export's `PdfTrimBox` is also 1 pt:
+  `PdfBorder()` uses `halfinch()`, which is `72.0 / 72.0`
+  (`MADActivityItemProviderPdf.m:42-45`).  The thumbnail factory passes the full paper
+  rect (`MADImageThumbnail.m:37-45`).  A page's content therefore reaches the paper edge,
+  and a thumbnail has no margin inside the page rectangle.
+- **Where margins do exist:** `MADPageOptions.margins` (`MADPageOptions.h:24`) is used by
+  pagination (`PrintableHeightForPage`, `MADReportFormatter.m:71`, and
+  `machineState.cumulativePageHeight += self.page.margins.top`, `:681`); the formatter
+  fills it from a printable rect (`-setMarginUsingPrintableRect:`, `:464`), and UIKit
+  printing supplies the printer's own `printableRect` (`MADocument.m:849`).  A
+  quarter-inch default exists behind `MADReportFormatterOptionsMargin`
+  (`MADReportFormatter.m:142`).  The page builder receives a rect and lays sections out
+  from its origin; it does not inset by the formatter's margins.
+- **Why record it:** the behaviour is correct for the current design -- the page is the
+  paper -- but a user cannot set a margin, and the PDF and thumbnail paths do not use the
+  quarter-inch option.  `halfinch()` returning 1 pt is a separate naming question, not a
+  regression: the one-point trim is deliberate in the page builder and the exporter.
+- **Follow-up:** choose the margin's source (a document setting, or a default), pass the
+  inset rect to the renderer, the exporters and the thumbnail factory, and keep pagination
+  and drawing in agreement.  The quarter-inch option is a ready default.
+- **Test:** none; `MADImageThumbnailTests` pins the current full-paper/1-pt geometry.
+
 ### The renderer's page representation keeps only the last page it built
 - **Status:** Quirk (inert -- nothing reads it)
 - **Where:** `MAD/Source/MADPrintPageRenderer.m:300-301`
