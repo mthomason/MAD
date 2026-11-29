@@ -2,10 +2,13 @@
 
 ## Project Synopsis
 
-**MAD (Mobile Analytics Document)** is a mobile analytic document designer: the `MAD Designer` app, where a report is built, the `MAD Viewer` app, where it is read, and the portable report-definition format plus the engine that renders it.  It provides ad hoc query, reporting, and design.  It is business intelligence (BI) software.
+**MAD (Mobile Analytics Document)** is an open format and embeddable engine for relational reporting: the portable `.mad` document, the Objective-C engine that refreshes and renders it, the `mad` command-line tool, and the `MAD Designer` and `MAD Viewer` apps.  Every report is a portable query graph, a materialized SQLite table, and a parametric layout; a composition report joins several reports from different databases into one document.  It provides ad hoc query, reporting, and design.  It is business intelligence (BI) software.
 
-* It is built for iOS (`UIKit`, minimum iOS 15) and native macOS (`AppKit`, minimum macOS 12.0) using Objective-C
-* It is built for iPhone, iPad, and native Mac (`Mac/` and the `MAD Designer Mac` target)
+* **Apps:** native macOS (`AppKit`, macOS 12.0+), Windows (WPF, Windows 10 1903+), and iOS (`UIKit`, iOS 15+), in Objective-C and C.  iOS is between releases and returns in early 2027.
+* **Headless engine and `mad` CLI:** Linux and Windows.  The macOS CLI is a developer build through the iOS Simulator (`CLI/build.sh`), not a native binary.
+* **Composition reports:** authored in MAD Designer for macOS and Windows; the iOS app does not author compositions yet.
+* **Current release:** app 0.8.0 / engine 9.1 (r5164).  `Versions.yml` is the one checked-in statement of intended versions; `scripts/dev/versions.py check` keeps other surfaces in agreement.
+* **Format:** a `.mad` document is a portable, versioned SQLite store of our own inside a bzip2 tar container, cleanly separated from the materialized result table.  MIT-licensed software; the names and product artwork are excluded (see `NOTICE`).
 
 ## Project Overview
 
@@ -51,7 +54,7 @@ Once this is complete, the user can go to the MAD Viewer screen and use the refr
 
 ## Project Structure
 
-* This is a large and complex project that currently includes a main project and fourteen (14x) frameworks
+* This is a large and complex project that currently includes a main project and fourteen (14x) frameworks.  Twelve of the fourteen are multiplatform (they build for macOS as well as iOS), and the same twelve compile headlessly on Linux and Windows; `MADExplorer` is UIKit-only and `MADFeedback` is unmaintained.
 	* `MADFoundation`: A base framework that defines classes used by all other frameworks.  This framework does not include any other frameworks, except references to `Foundation.framework` and `UIKit.framework`.  It includes important classes that can be abstracted away, such as `MADOperation` and `MADKeyChain`.
 	* `MADAPI`: This framework only has a reference to `MADFoundation` and `MADCocoaExtensions`.
 	* `MAD`: This framework defines `MADDatabase`, which is subclassed by custom database types (e.g. MySQL, SQL Server, or PostgreSQL).  It also defines other core types.
@@ -70,6 +73,10 @@ Once this is complete, the user can go to the MAD Viewer screen and use the refr
 The core iOS app is in `MADDesigner`.  Its source is in `MADDesigner/Source`, and its targets -- the iOS app itself, the native macOS app (`MAD Designer Mac`), the stand-alone viewer, and the unit and UI test bundles -- are in `MADDesigner/Targets`.
 
 The native macOS (`AppKit`) application lives in `Mac` (`Mac/Source`, `Mac/Resources`, `Mac/Tests`, `Mac/build.sh`).  It links twelve of the fourteen frameworks compiled natively for `macosx` (`MACOSX_DEPLOYMENT_TARGET = 12.0`), provides a native `NSDocument` workflow across the `MAD Query`, `MAD Designer`, and `MAD Viewer` workspaces, and packages `MAD Designer.app`, `.zip`, and `.dmg` artifacts via `./Mac/build.sh --smoke-test --package`.  See `docs/macos.md`, `Mac/README.md`, and `docs/developers/build/macos.md`.
+
+The native Windows application and engine live in `Windows/`: `Windows/Engine` compiles the same twelve headless frameworks with Clang against GNUstep Base and produces `mad.exe`, `Windows/App` is the WPF MAD Designer, and `Windows/Client` is the .NET acceptance client.  See `Windows/README.md` and `docs/developers/build/windows.md`.
+
+The `mad` command-line tool's source is in `CLI/Source`; `CLI/build.sh` builds it, including the macOS developer build that runs through the iOS Simulator.  See `docs/developers/cli.md`.
 
 The code base also includes a custom scripting language in a file called `Scrimpter`, which was going to be used for adding formula elements to the project, but it is currently not used.
 
@@ -172,93 +179,56 @@ has a second gate: `./Linux/build.sh` from the repo root must stay green. The iO
 schemes remain the arbiter of Apple behaviour; the Linux suite is the arbiter of
 the headless side.
 
+## Skills
+
+Two repository skills are checked in under `.claude/skills/`:
+
+* `.claude/skills/mad-verify/SKILL.md` (`mad-verify`) -- routes a change to the cheapest verification that can pass or fail because of it: the Tier 0 static checks, a single-framework Apple suite, the headless compile proof, and the PR-only Linux/DCO gates.  Use it before claiming a change is complete.
+* `.claude/skills/mad-headless-port/SKILL.md` (`mad-headless-port`) -- ports a new or moved Objective-C/C file into the headless engine: both source inventories, platform guards, compat shims, case-exact imports, whole-archive linkage, and test registration.  Use it when adding, moving, or deleting a source file in one of the twelve headless frameworks.
+
+## Public vs internal
+
+The documentation site is live at <https://docs.everydayapps.com>; GitHub Pages serves `docs/` via Jekyll (`_config.yml`, `docs/CNAME`, `docs/robots.txt`).  Jekyll publishes `docs/` except three internal trees:
+
+* `docs/project/` -- the working records and design documents
+* `docs/archive/` -- archived designs
+* `docs/superpowers/` -- plans and specifications
+
+Those trees are internal: `check_site_facts.py` asserts the built site contains none of them, and a public page must not link to them.  The documentation is six languages and 41 public documents -- 31 site pages, 10 root and folder documents, and 4 at the repository root.  Every public document has five translations: a rewrite of `README.md`, `CONTRIBUTING.md`, `SECURITY.md`, `CODE_OF_CONDUCT.md`, `docs/index.md`, or `docs/developers/index.md` must update the five translations in the same change, and a new public page must be translated into all five other languages at once.  The contract is `docs/project/localization/LOCALIZATION.md`.
+
+Never edit `docs/project/registers/TODO.md`: it is the user's own wishlist (see *Tracking Files Are Maintained, Not Acted On* below).
+
+## Where to start as an agent
+
+Choose a task the way `CONTRIBUTING.md` does, cheapest first:
+
+* **A docs correction** -- a wrong command, a stale fact, or a broken link.  Tier 0 static checks only; see `mad-verify`.
+* **A test that pins a known bug** -- make the failure reproducible first, then fix it.
+* **A small exporter** -- a new output format through `MADReportExporterRegistry`; the registry takes a subclass, not a fork.
+* **A scoped existing-driver fix** -- a correction or small improvement in the MySQL, SQL Server, PostgreSQL, or SQLite driver.
+
+A brand-new database driver or a new document element type is an advanced task: a driver is a framework of its own with a live server and a headless source inventory, and an element carries a layout contract and a renderer on every platform.  Start at `docs/developers/index.md` for the driver-authoring tutorial and the rest.
+
+The approval gate applies to all of it (see *Committing* below): design or architecture changes, the public API, the document or store formats, new or removed features and dependencies, rewrites, renames, and deletions are described to the user and approved **in chat before the branch is pushed**.
+
 ## Related Documents
 
-* `docs/project/registers/BUGS.md` -- the open defects and recorded quirks, grouped by framework, with
-  `file:line` references and the tests that pin each one; fixed entries are archived in
-  `docs/project/registers/BUGS_FIXED.md`.
-* `docs/project/registers/TASKS.md` -- the engineering task queue: what is being worked, in order, with the
-  context needed to start cold.
-* `docs/project/registers/ROADMAP.md` -- the plan: which register, queue and design document gets picked up next,
-  and in what order.
-* `docs/developers/architecture/data-table.md` -- the `MADDataTable` class cluster across
-  `MADFoundation`, `MAD`, `MADSqlite3`, `MADMySQL`, and `MADTdsClient`.
-* `docs/developers/architecture/model-layer.md` -- the `MADModel*` read-model over the `Rptq` entities: what each
-  class is, how it is populated and kept current, who reads it, and the refactoring
-  candidates.
-* `docs/project/MAD_FORMAT.md` -- what a `.mad` document is, and what it should be.
-* `docs/project/product/MAD_FUTURE.md` -- the vision: the `.mad` as a data object, the hidden file types as
-  products, the web clone, AI, and the money.
-* `docs/developers/data-object.md` -- the design of the data object itself: a report's definition,
-  schema and result set as one contract, how each piece is represented in the code today,
-  what formalizing it takes in phases, and the multi-source/subreport composition
-  documented but deliberately not built.
-* `docs/vision.md` -- the public statement of the direction: a report is a table; reports as
-  composable data sources, one document spanning several databases, documented but
-  deliberately not built (the design behind it is `docs/developers/data-object.md`).
-* `docs/index.md` -- the developer site's landing page; GitHub Pages serves `docs/` via Jekyll
-  (`_config.yml`, `docs/CNAME`, `docs/robots.txt`), live once the repository is public.
-* `docs/project/design/MAD_SCRIPTING.md` -- the Scrimpter revival analysis: the state and correctness audit of
-  the language, the formula-element integration map, the engine alternatives, and the
-  licensing surface. The engine decision is deferred by the user; when the formula-element
-  work starts, the implementing agent must ask the user to choose the engine (§8).
-* `docs/project/design/MAD_QUERY_COMPOSITION.md` -- the same-document composition implementation plan:
-  the target behaviour, the audit, the recorded decisions, and the landed checkpoints (the
-  production `MADComposer`, store revision 3, container 1.1 and the capability record), plus the
-  work still open before Checkpoint E.
-* `docs/archive/MAD_BARCODES.md` -- the barcode element's modernization and re-integration
-  design: complete and archived 2026-10-22 (docs/project/registers/TASKS.md §15); kept for reference.
-* `docs/macos.md` -- the user and developer guide for the native macOS (`AppKit`) application, served on the documentation site (`macos.html`).
-* `docs/developers/build/macos.md` -- the multiplatform framework portability audit (`iphoneos`, `iphonesimulator`, `macosx`) and native macOS architecture record.
-* `Mac/README.md` -- the native macOS build, layout, and smoke-test guide (`./Mac/build.sh`).
-* `docs/developers/build/linux.md` -- the technical assessment of compiling the headless engine on
-  Linux: the dependency audit, GNUstep coverage, and the compile-and-call plan.
-* `docs/developers/build/windows.md` -- the native Windows engine build: the pinned
-  toolchain recipe (Clang 20.1.8, the STL gate override, the seven GNUstep
-  revisions) and why, the framework port and its shims, and the `Windows/Engine/build.ps1`
-  entry point.
-* `docs/developers/build/pdf.md` -- the headless PDF writer: the Cairo + FreeType
-  stack and its licences, the font-mapping policy and its residual, the deterministic
-  mode, and the acceptance test against the json-report oracle.
-* `docs/developers/sql-entry.md` -- the design for pasting a SQL statement into the query designer: the
-  supported subset, the parser/resolver/compiler in `MAD`, the validation probe, the apply
-  semantics, the persisted source text (`RptqQuery.sqlSourceText` + the store's first
-  versioning step), the phases, and the tests that pin it. Phases A-D implemented and
-  merged 2026-10-22 (`c48a39fb7`); Phase E deferred.
-* `Linux/README.md` -- the Linux build: the image, the twelve frameworks and their
-  suites, the GNUstep divergences the tests found, and the licences.
-* `docs/developers/satellites.md` -- the satellite repositories (the
-  `mthomason/mad-action` GitHub Action) and the rule that keeps them current: MAD is
-  the source of truth under `satellites/<name>/`, and a publish workflow carries the
-  source to the target on master while the image carries every engine change.
-* `docs/developers/cli.md` -- the `mad` command-line tool: what it does, and the phasing to build it.
-* `docs/developers/build/libraries.md` -- the vendored libraries on disk, how Xcode reaches them, and the build plan.
-* `docs/project/THIRD_PARTY_LICENSES.md` -- every third-party component in the app and the published
-  container image, how it is linked, its licence, and what shipping it obliges us to do. Read
-  before adding or removing a library.
-* `docs/project/LICENSE_COMPLIANCE_PLAN.md` -- the remediation plan for those findings, including the
-  MySQL-to-MariaDB replacement and the LGPL relink obligation.
-* `docs/project/design/MAD_STORE_MIGRATION.md` -- the plan to move the `.mad` store off Core Data to a portable
-  SQLite schema of our own.
-* `docs/project/build/DEVELOPER.md` -- test database credentials and common build commands.
-* `docs/project/localization/LOCALIZATION.md` -- the documentation localization contract: the five
-  languages, the 25 public documents that must exist in each, the naming and front-matter
-  rules, the language switcher, the excluded internal record trees, and the validation
-  checklist for adding the next language.
-* `docs/project/localization/MAD_APP_LOCALIZATION.md` -- the plan to localize the iOS and macOS
-  applications: the measured string inventory, the String Catalog strategy, the
-  storyboard and framework-bundle findings, the licence-text policy, the phases, and the
-  open decisions.
-* `docs/project/registers/TODO.md` -- the product wishlist: features and ideas.
-* `README.md` -- build notes and the export-compliance statement.
-* `docs/project/product/APPSTORE.md` -- the App Store promotional text and description currently in use.
+The records an agent needs first; everything else is linked from the developer hub, `docs/developers/index.md`:
 
-Documents live under `docs/`: the `.mad` format spec (`docs/README.md` and the
-numbered chapters), the tutorials (`docs/tutorials/`), the working records and
-design documents (`docs/project/`), and archived designs (`docs/archive/`).
-Only the files GitHub and the agent tooling need stay at the repository root
-(`README.md`, `LICENSE`, `NOTICE`, `CONTRIBUTING.md`, `SECURITY.md`,
-`CODE_OF_CONDUCT.md`, `AGENTS.md`).
+* `docs/developers/index.md` -- the developer hub: embed the engine, drive the CLI, add a driver, add an export format, add an element, build and verify, understand the format, and contribute.
+* `docs/project/registers/BUGS.md` -- the open defects and recorded quirks, grouped by framework, with `file:line` references and the tests that pin each one; fixed entries are archived in `docs/project/registers/BUGS_FIXED.md`.
+* `docs/project/registers/TASKS.md` -- the engineering task queue: what is being worked, in order, with the context needed to start cold.
+* `docs/project/registers/ROADMAP.md` -- the plan: which register, queue and design document gets picked up next, and in what order.
+* `docs/project/MAD_FORMAT.md` -- what a `.mad` document is, and what it should be.
+* `docs/developers/data-object.md` -- the data object itself: a report's definition, schema and result set as one contract, and how composition realizes it.
+* `docs/developers/build/linux.md` -- compiling the headless engine on Linux: the dependency audit, GNUstep coverage, and the compile-and-call plan.
+* `docs/developers/build/windows.md` -- the native Windows engine build: the pinned toolchain recipe (Clang 20.1.8, the STL gate override, the seven GNUstep revisions), the framework port and its shims, and the `Windows/Engine/build.ps1` entry point.
+* `docs/project/build/DEVELOPER.md` -- test database credentials and common build commands.
+* `docs/project/localization/LOCALIZATION.md` -- the documentation localization contract: the six languages, the 41 public documents that must exist in each, the naming and front-matter rules, the language switcher, the excluded internal record trees, and the validation checklist for adding the next language.
+
+Before adding or removing a third-party library, read `docs/project/THIRD_PARTY_LICENSES.md`; `docs/project/LICENSE_COMPLIANCE_PLAN.md` records the remediation plan.
+
+Documents live under `docs/`: the `.mad` format spec (`docs/README.md` and the numbered chapters), the tutorials (`docs/tutorials/`), the working records and design documents (`docs/project/`), and archived designs (`docs/archive/`).  Only the files GitHub and the agent tooling need stay at the repository root (`README.md`, `LICENSE`, `NOTICE`, `CONTRIBUTING.md`, `SECURITY.md`, `CODE_OF_CONDUCT.md`, `AGENTS.md`).
 
 ## Tracking Files Are Maintained, Not Acted On
 
