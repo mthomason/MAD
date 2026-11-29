@@ -36,8 +36,8 @@ MAD Designer für macOS: der Abfragedesigner und der Berichtsdesigner. Klicken S
 
 <table>
 <tr>
-<td><a href="../docs/assets/macos-native-mad-query-de.webp"><img src="../docs/assets/macos-native-mad-query-de.webp" width="250" height="150" alt="Der MAD Query-Abfragedesigner in der nativen macOS-Anwendung"></a></td>
-<td><a href="../docs/assets/macos-native-mad-designer-de.webp"><img src="../docs/assets/macos-native-mad-designer-de.webp" width="250" height="150" alt="Der MAD Designer-Berichtsdesigner in der nativen macOS-Anwendung"></a></td>
+<td><a href="../docs/assets/macos-native-mad-query-de.webp"><img src="../docs/assets/macos-native-mad-query-de.webp" width="250" alt="Der MAD Query-Abfragedesigner in der nativen macOS-Anwendung"></a></td>
+<td><a href="../docs/assets/macos-native-mad-designer-de.webp"><img src="../docs/assets/macos-native-mad-designer-de.webp" width="250" alt="Der MAD Designer-Berichtsdesigner in der nativen macOS-Anwendung"></a></td>
 </tr>
 </table>
 

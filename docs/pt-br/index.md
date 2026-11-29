@@ -41,7 +41,7 @@ A versão publicada é app {{ site.data.versions.release_tag | remove_first: "v"
 
 MAD Designer para macOS: o designer de consultas e o designer de relatórios. Clique em uma miniatura para ver a imagem em tamanho real.
 
-<div class="shot-grid">
+<div class="shot-grid shot-grid--two">
 <figure class="shot-card">
 <a href="../assets/macos-native-mad-query-pt-BR.webp"><img src="../assets/macos-native-mad-query-pt-BR.webp" width="250" height="150" alt="Designer de consultas MAD Query no aplicativo nativo para macOS"></a>
 <figcaption>macOS — Designer de consultas</figcaption>

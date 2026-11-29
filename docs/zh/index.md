@@ -39,7 +39,7 @@ MAD 是一个用于即席查询、报表与设计的嵌入式关系型报表平�
 
 适用于 macOS 的 MAD Designer：查询设计器和报表设计器。点击缩略图可查看完整尺寸的图片。
 
-<div class="shot-grid">
+<div class="shot-grid shot-grid--two">
 <figure class="shot-card">
 <a href="../assets/macos-native-mad-query-zh-CN.webp"><img src="../assets/macos-native-mad-query-zh-CN.webp" width="250" height="150" alt="原生 macOS 应用中的 MAD Query 查询设计器"></a>
 <figcaption>macOS — 查询设计器</figcaption>

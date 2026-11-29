@@ -38,7 +38,7 @@ MADは、アドホッククエリ、レポーティング、レポート設計�
 
 MAD Designer for macOS：クエリデザイナとレポートデザイナ。サムネイルをクリックするとフルサイズの画像が表示されます。
 
-<div class="shot-grid">
+<div class="shot-grid shot-grid--two">
 <figure class="shot-card">
 <a href="../assets/macos-native-mad-query-ja.webp"><img src="../assets/macos-native-mad-query-ja.webp" width="250" height="150" alt="ネイティブmacOSアプリケーションのMAD Queryクエリデザイナ"></a>
 <figcaption>macOS — クエリデザイナ</figcaption>

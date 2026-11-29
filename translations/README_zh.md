@@ -1,4 +1,4 @@
-**English** | **简体中文** | [日本語](README_ja.md) | [Português (Brasil)](README_pt-BR.md) | [Deutsch](README_de.md) | [Español](README_es.md)
+[English](../README.md) | **简体中文** | [日本語](README_ja.md) | [Português (Brasil)](README_pt-BR.md) | [Deutsch](README_de.md) | [Español](README_es.md)
 
 # <a href="../StaticResources/Images/icons/document/Designer%20Icon@3x.png"><img src="../docs/assets/mad-designer-macos-icon-256.png" alt="MAD Designer 图标" width="44" height="44" align="absmiddle" /></a> MAD（Mobile Analytics Document，移动分析文档）
 
@@ -36,8 +36,8 @@
 
 <table>
 <tr>
-<td><a href="../docs/assets/macos-native-mad-query-zh-CN.webp"><img src="../docs/assets/macos-native-mad-query-zh-CN.webp" width="250" height="150" alt="原生 macOS 应用中的 MAD Query 查询设计器"></a></td>
-<td><a href="../docs/assets/macos-native-mad-designer-zh-CN.webp"><img src="../docs/assets/macos-native-mad-designer-zh-CN.webp" width="250" height="150" alt="原生 macOS 应用中的 MAD Designer 报表设计器"></a></td>
+<td><a href="../docs/assets/macos-native-mad-query-zh-CN.webp"><img src="../docs/assets/macos-native-mad-query-zh-CN.webp" width="250" alt="原生 macOS 应用中的 MAD Query 查询设计器"></a></td>
+<td><a href="../docs/assets/macos-native-mad-designer-zh-CN.webp"><img src="../docs/assets/macos-native-mad-designer-zh-CN.webp" width="250" alt="原生 macOS 应用中的 MAD Designer 报表设计器"></a></td>
 </tr>
 </table>
 

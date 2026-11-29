@@ -36,8 +36,8 @@ MAD Designer para macOS: o designer de consultas e o designer de relatórios. Cl
 
 <table>
 <tr>
-<td><a href="../docs/assets/macos-native-mad-query-pt-BR.webp"><img src="../docs/assets/macos-native-mad-query-pt-BR.webp" width="250" height="150" alt="Designer de consultas MAD Query no aplicativo nativo para macOS"></a></td>
-<td><a href="../docs/assets/macos-native-mad-designer-pt-BR.webp"><img src="../docs/assets/macos-native-mad-designer-pt-BR.webp" width="250" height="150" alt="Designer de relatórios MAD Designer no aplicativo nativo para macOS"></a></td>
+<td><a href="../docs/assets/macos-native-mad-query-pt-BR.webp"><img src="../docs/assets/macos-native-mad-query-pt-BR.webp" width="250" alt="Designer de consultas MAD Query no aplicativo nativo para macOS"></a></td>
+<td><a href="../docs/assets/macos-native-mad-designer-pt-BR.webp"><img src="../docs/assets/macos-native-mad-designer-pt-BR.webp" width="250" alt="Designer de relatórios MAD Designer no aplicativo nativo para macOS"></a></td>
 </tr>
 </table>
 
