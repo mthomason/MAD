@@ -9,10 +9,13 @@
 # v0.8.0 release.  This workflow downloads that asset and runs both .NET
 # suites against it.
 #
-# The tag is pinned on purpose: a run is reproducible against one engine build.
-# Refresh the asset and this pin when a release carries a new engine.  The
-# capability gate below fails the job when the pinned asset predates the
-# protocol the app calls, so a stale engine cannot turn this check green.
+# The tag and the SHA-256 are pinned on purpose: a run is reproducible against
+# one engine build, and a replaced or stale asset fails the download step
+# rather than being silently used.  Both move together when a release carries
+# a new engine; the procedure is "The Windows engine asset" in
+# docs/project/build/DEVELOPER.md.  The capability gate below fails the job
+# when the pinned asset predates the protocol the app calls, so a stale engine
+# cannot turn this check green.
 #
 # The bundle is extracted to Windows/Engine/build, the path MadPathResolver and
 # MadPathResolverTests expect, and the DLLs sit beside mad.exe, so no GNUstep
@@ -20,8 +23,9 @@
 # its C:\GNUstep default.  WPF tests need a Windows runner and their own STA
 # threads (handled in the test code), so this job must stay on windows-latest.
 #
-# This check is not yet in the "Protect master" ruleset; the required checks
-# remain "Linux verification" and "DCO".
+# This check is not yet in the "Protect master" ruleset: it becomes required
+# after a consecutive green streak (TASKS.md §21.2).  The required checks today
+# are "Linux verification", "DCO", and "docs checks".
 
 name: Windows verification
 
@@ -48,6 +52,12 @@ jobs:
     runs-on: windows-latest
     timeout-minutes: 45
 
+    env:
+      # The engine asset pin.  Both values move together when a release carries a
+      # new engine; see docs/project/build/DEVELOPER.md, "The Windows engine asset".
+      MAD_ENGINE_TAG: v0.8.0
+      MAD_ENGINE_SHA256: 07aee54851c475c436741a90c993c91446159a0b6bee6f1d56ea9f7f7a8ea29a
+
     steps:
       - uses: actions/checkout@v7
 
@@ -64,8 +74,21 @@ jobs:
           $ErrorActionPreference = 'Stop'
           $destination = Join-Path $env:GITHUB_WORKSPACE 'Windows/Engine/build'
           New-Item -ItemType Directory -Force -Path $destination | Out-Null
-          gh release download v0.8.0 --repo $env:GITHUB_REPOSITORY `
+          gh release download $env:MAD_ENGINE_TAG --repo $env:GITHUB_REPOSITORY `
             --pattern mad-windows-x64.zip --output engine.zip --clobber
+          if ($LASTEXITCODE -ne 0) {
+            throw "gh release download $($env:MAD_ENGINE_TAG) failed with exit code $LASTEXITCODE"
+          }
+          $expected = $env:MAD_ENGINE_SHA256.ToUpperInvariant()
+          $actual = (Get-FileHash -Algorithm SHA256 -Path engine.zip).Hash
+          if ($actual -ne $expected) {
+            Remove-Item engine.zip
+            throw ("mad-windows-x64.zip from $($env:MAD_ENGINE_TAG) has SHA-256 $actual, " +
+              "expected $expected. The pinned engine asset changed. Update MAD_ENGINE_SHA256 " +
+              "(and MAD_ENGINE_TAG) in .github/workflows/windows.yml, following " +
+              "docs/project/build/DEVELOPER.md, 'The Windows engine asset'.")
+          }
+          Write-Host "Engine asset verified: SHA-256 $actual."
           Expand-Archive -Path engine.zip -DestinationPath $destination -Force
           Remove-Item engine.zip
 
