@@ -11,28 +11,45 @@ lang: ja-JP
 <p>すべてのレポートは、ポータブルなクエリグラフ、マテリアライズドSQLiteテーブル、そしてパラメトリックレイアウトとして表現されます。</p>
 </div>
 
-MADは、アドホッククエリ、レポーティング、およびレポート設計のための組み込み型リレーショナルレポーティングプラットフォームです。iOS、ネイティブmacOS（`AppKit`）およびWindows向けの**MAD Designer**および**MAD Viewer**アプリケーション、LinuxおよびWindows上でそれらをヘッドレス実行するエンジン、そしてオープンな`.mad`ドキュメントフォーマットで構成されています。`.mad`ファイルは、データベースのスキーマスナップショット、クエリグラフ（テーブル、結合、述語、グループ化）、および各要素のバンド型レイアウトというレポート定義全体を100 KB未満で保持し、更新（リフレッシュ）時に生成されるマテリアライズドSQLiteテーブル（`.maddb` + `.mdcache`）から明確に分離されています。**コンポジションレポート**は、複数のレポート——それぞれが自身のクエリ、レイアウト、データを保持——を1つのドキュメントに統合し、フェデレーションサーバーなしでMySQL、PostgreSQL、SQL Server、SQLiteを結合できます。
+MADは、アドホッククエリ、レポーティング、レポート設計のための組み込み型リレーショナルレポーティングプラットフォームです。macOS（ネイティブ`AppKit`）、Windows、iOS向けの**MAD Designer**および**MAD Viewer**アプリ、LinuxおよびWindows向けのヘッドレスエンジンと`mad` CLI、そしてオープンな`.mad`ドキュメントフォーマットで構成されています。`.mad`ファイルは、データベースのスキーマスナップショット、クエリグラフ（テーブル、結合、述語、グループ化）、および各要素のバンド型レイアウトというレポート定義全体を100 KB未満で保持し、更新時に生成されるマテリアライズドSQLiteテーブル（`.maddb` + `.mdcache`）から明確に分離しています。**コンポジションレポート**は、複数のレポート——それぞれが自身のクエリ、レイアウト、データを保持——を1つのドキュメントに統合し、フェデレーションサーバーなしでMySQL、PostgreSQL、SQL Server、SQLiteを結合できます。
 
 ソースコードは[github.com/mthomason/MAD](https://github.com/mthomason/MAD)にてMITライセンスで公開されています。なお、名称およびアプリケーションのアートワークは同ライセンスの対象外です（[NOTICE](https://github.com/mthomason/MAD/blob/master/NOTICE)を参照）。
 
-> **macOSでMAD Designerを試す（macOS 12.0以降、Apple Silicon）：**
-> * **Homebrew：** `brew install --cask mthomason/tap/mad-designer`
-> * **直接ダウンロード：** [**MAD-Designer-macOS.dmg**]({{ site.data.versions.release_base_url }}/MAD-Designer-macOS.dmg) | [**MAD-Designer-macOS.zip**]({{ site.data.versions.release_base_url }}/MAD-Designer-macOS.zip) *（直接ダウンロードして`/Applications`へ配置した場合は、初回起動前に一度`xattr -cr "/Applications/MAD Designer.app"`を実行してください）*
-> * **バージョン：** アプリ {{ site.data.versions.macos_app_version}} / エンジン {{ site.data.versions.engine_version}} ({{ site.data.versions.engine_revision}})
+**プラットフォーム。** アプリはmacOS、Windows、iOSで動作します（iOSはリリース間の期間にあり、2027年初頭に復帰します）。ヘッドレスエンジンと`mad` CLIはLinuxとWindowsでサポートされています。macOS CLIはiOSシミュレータ経由で実行する開発者向けビルド（`CLI/build.sh`と`xcrun simctl spawn booted`）であり、ネイティブmacOSバイナリではありません。
 
-> **Windows で MAD Designer を試す（Windows 10 1903 以降、Windows 11、64 ビット）：**
-> * **直接ダウンロード：** [**MAD-Designer-Windows-0.8.0.zip**]({{ site.data.versions.release_base_url}}/MAD-Designer-Windows-0.8.0.zip) *（未署名：Windows SmartScreen が警告します。「詳細情報」→「実行」を選択してください。詳しくは [Windows ガイド](windows.html) を参照）*
-> * **バージョン：** アプリ {{ site.data.versions.windows_app_version}} / エンジン {{ site.data.versions.engine_version}} ({{ site.data.versions.engine_revision}}) · **.NET のインストール不要**（自己完結型）
+## 1分で試す
 
-**言語：** アプリの UI は英語、簡体字中国語、日本語、ブラジルポルトガル語、ドイツ語、ラテンアメリカスペイン語で利用できます。翻訳は機械支援によるもので、誤りを含む場合があります。問題は <https://github.com/mthomason/MAD/issues> で報告してください。
+* **macOS**（12.0以降、Apple Silicon）——`brew install --cask mthomason/tap/mad-designer`、または[DMG]({{ site.data.versions.release_base_url }}/MAD-Designer-macOS.dmg) / [ZIP]({{ site.data.versions.release_base_url }}/MAD-Designer-macOS.zip)をダウンロード。直接ダウンロードする場合は、`/Applications`にコピーした後、一度`xattr -cr "/Applications/MAD Designer.app"`を実行してください。[macOSガイド](macos.html)を参照。
+* **Windows**（10 1903以降、11、64ビット）——[ZIP]({{ site.data.versions.release_base_url }}/MAD-Designer-Windows-{{ site.data.versions.release_tag | remove_first: "v" }}.zip)をダウンロード。未署名のためSmartScreenが警告します：「詳細情報」→「実行」を選択してください。自己完結型で、.NETのインストールは不要です。[Windowsガイド](windows.html)を参照。
+* **Linux CLI**（amd64、Docker）——[mad-linux-amd64.tar.gz]({{ site.data.versions.release_base_url }}/mad-linux-amd64.tar.gz)をダウンロードし、イメージをロードして実行します：
+
+  ```sh
+  docker load -i mad-linux-amd64.tar.gz
+  docker run --rm -v "$PWD:/docs:ro" mad-cli:{{ site.data.versions.release_tag | remove_first: "v" }} mad inspect /docs/Samples/Reports/Chinook-Standard.mad
+  ```
+
+* **サンプルレポート**——[`Samples/Reports/Chinook-Standard.mad`](https://github.com/mthomason/MAD/tree/master/Samples/Reports)をMAD Designerで開き、**Refresh**を押します。SQLiteのサンプルにはデータベースサーバーも認証情報も不要です。
+
+公開されているリリースはアプリ{{ site.data.versions.release_tag | remove_first: "v" }} / エンジン{{ site.data.versions.engine_version }} ({{ site.data.versions.engine_revision }})です。
+
+**言語：** アプリのUIは英語、簡体字中国語、日本語、ブラジルポルトガル語、ドイツ語、ラテンアメリカスペイン語で利用できます。翻訳は機械支援によるもので、誤りを含む場合があります。問題は <https://github.com/mthomason/MAD/issues> で報告してください。
 
 ## 実際の動作を見る
 
-**[MAD Designer for macOS](macos.html)**——ネイティブ`AppKit`デスクトップアプリケーション（`NSDocument`、視覚的なテーブル／結合クエリキャンバス、インタラクティブなセクションミニマップおよびバンド型レポートデザイナー、ページ分割されたPDF/HTML/CSV/JSONレポートビューアを搭載）：
+MAD Designer for macOS：クエリデザイナとレポートデザイナ。サムネイルをクリックするとフルサイズの画像が表示されます。
 
-![ネイティブmacOSアプリケーションのMAD Queryワークスペース](../assets/macos-native-mad-query-ja.webp)
+<div class="shot-grid">
+<figure class="shot-card">
+<a href="../assets/macos-native-mad-query-ja.webp"><img src="../assets/macos-native-mad-query-ja.webp" width="250" height="150" alt="ネイティブmacOSアプリケーションのMAD Queryクエリデザイナ"></a>
+<figcaption>macOS — クエリデザイナ</figcaption>
+</figure>
+<figure class="shot-card">
+<a href="../assets/macos-native-mad-designer-ja.webp"><img src="../assets/macos-native-mad-designer-ja.webp" width="250" height="150" alt="ネイティブmacOSアプリケーションのMAD Designerレポートデザイナ"></a>
+<figcaption>macOS — レポートデザイナ</figcaption>
+</figure>
+</div>
 
-![ネイティブmacOSアプリケーションのMAD Designerワークスペース](../assets/macos-native-mad-designer-ja.webp)
+[コンポジションガイド](composition.html)でモデル、ワークフロー、現在の制限をお読みください。
 
 **MAD Designer for iOS**——データソースの選択からMAD Viewerで完成したレポートを閲覧するまで：
 
@@ -44,18 +61,38 @@ MADは、アドホッククエリ、レポーティング、およびレポー�
 
 **Linux上でヘッドレス動作する同一エンジン**：データベースサーバーも認証情報も不要で、`mad` CLIから`inspect`、`schema`、`query`、`refresh`、`export`を実行：
 
-![.madドキュメントの検査、クエリ確認、更新、エクスポートを行うmad CLI](../assets/mad-cli-demo.gif)
+<img src="../assets/mad-cli-demo.gif" width="640" alt=".madドキュメントの検査、クエリ確認、更新、エクスポートを行うmad CLI">
 
 録画内で生成された[エクスポート済みレポート](../assets/london.html)はプレーンなHTMLであり、任意のブラウザで開くことができます。
 
+## エンジンで構築する
+
+エンジンは組み込み用のサーフェスです：`MAD`フレームワーク、データベースドライバ（`MADMySQL`、`MADPostgres`、`MADTdsClient`、または組み込みのSQLiteドライバ）、およびローカル行キャッシュ用の`MADSqlite3`をリンクしたアプリケーションは、サーバーを介さずにリレーショナルレポーティングを利用できます。`mad` CLIはそのエンジンにコマンドラインを被せたものです——`inspect`、`schema`、`query`、`refresh`、`export`、`write`、および`serve` JSONプロトコル。ドライバとエクスポートフォーマットは自己登録方式（`MADDatabaseDriverRegistry`、`MADReportExporterRegistry`）であるため、データソースや出力フォーマットの追加はフォークではなくサブクラス化です。コンポジションドキュメントは`MADOperationRefreshComposed`を通じて更新され、これはアプリが使うのと同じ経路です。14個のフレームワークのうち12個はUIKitに依存せずヘッドレスでビルドでき、Linuxスイートは130スイート、1,313テストを実行します。
+
+[開発者ハブ](developers/)から始め、埋め込みサーフェスと[ビルドと検証](developers/)コマンドを確認し、次に[CLIガイド](developers/cli.html)、[ドライバ作成チュートリアル](tutorials/driver-authoring.html)、[データオブジェクト設計](developers/data-object.html)をお読みください。リポジトリの[README](https://github.com/mthomason/MAD/blob/master/translations/README_ja.md)には1分クイックスタートがあり、[`mad-action`](https://github.com/mthomason/mad-action)はGitHub Actionsでコミット済みの`.mad`を実行します。
+
+## コントリビュート
+
+MADは1人のメンテナとオープンな開発プロセスによるプロジェクトです。あらゆる規模の貢献を歓迎します。最初に取り組みやすい分野：
+
+* **ドキュメント**——訂正、より明確な例、または翻訳の修正。
+* **テスト**——実際のバグを固定するテスト。修正の前に失敗を理解してください。
+* **エクスポーター**——`MADReportExporterRegistry`を通じた新しい出力フォーマット。
+* **ドライバの修正**——既存のMySQL、SQL Server、PostgreSQL、またはSQLiteドライバへの改善。まったく新しいドライバはより大きな作業です。[チュートリアル](tutorials/driver-authoring.html)が手順を説明します。
+
+[`good first issue`](https://github.com/mthomason/MAD/issues?q=is%3Aissue+is%3Aopen+label%3A%22good+first+issue%22)ラベルを探し、[Discussions](https://github.com/mthomason/MAD/discussions)で質問し、最初のプルリクエストの前に[CONTRIBUTING.md](https://github.com/mthomason/MAD/blob/master/CONTRIBUTING.md)をお読みください。
+
+## エージェント向け
+
+AIエージェントは[AGENTS.md](https://github.com/mthomason/MAD/blob/master/AGENTS.md)と2つのリポジトリスキルから始めるべきです：[`mad-verify`](https://github.com/mthomason/MAD/blob/master/.claude/skills/mad-verify/SKILL.md)は変更を、それが原因で合否が決まる最も安価な検証へ振り分け、[`mad-headless-port`](https://github.com/mthomason/MAD/blob/master/.claude/skills/mad-headless-port/SKILL.md)はソースファイルをヘッドレスエンジンへ移植します。最初のタスクは上記の人間向け分野と同じです：ドキュメントの修正、バグを固定するテスト、または小さなエクスポーター。
+
 ## なぜMADなのか
 
-* **契約による相互運用性。** 組織内に場当たり的なSQLスクリプトや個別のダッシュボード用グルーコードを散在させる代わりに、`.mad`ファイルはスキーマ契約、クエリAST、およびプレゼンテーションレイアウトを、検査可能かつdiff可能な単一のアーティファクトにパッケージ化します。これにより、AppleプラットフォームとLinuxの間でバイト単位で同一のSQLおよびエクスポート結果が得られます。
-* **寄せ集めではなく、一からの自社実装。** SQLジェネレータ、SQLパーサー、データテーブルエンジン、ストア、レイアウトモデル、およびレンダラーは、14個のフレームワークにわたるファーストパーティのObjective-C実装です。サードパーティ製コードは通信層のワイヤライブラリ（MariaDB Connector/C、FreeTDS、`libpq`、SQLite）と、アーカイブ用の`libarchive`/`bzip2`およびバーコード用の`zint`のみに限定されており、プロプライエタリなレポーティングSDKの再販ではありません。
-* **モバイルファーストかつ省メモリ設計。** 更新時には結果セットを一度だけSQLiteの行キャッシュ（`MADDataTableFast`）に読み込み、そこから2パスのグループ化と集計を計算するため、スマートフォンの限られたメモリ内でも高速なページ分割レンダリングが可能です。
-* **組み込み可能で高いポータビリティ。** 14個のフレームワークのうち12個はUIKitに依存せずヘッドレスでビルドでき、Docker上のLinuxで1,313件のテストに合格しています。`.mad`コンテナはポータブルなSQLiteストアを格納したbzip2圧縮tarアーカイブであり、開くためにApple製フレームワークを必要としません。
+* **契約による相互運用性。** 1つの`.mad`ファイルがスキーマ契約、クエリAST、プレゼンテーションレイアウトを、検査可能でdiff可能な1つのアーティファクトにパッケージ化し、Apple、Windows、Linux間でバイト単位で同一のSQLとエクスポートを生成します。
+* **寄せ集めではなく、一からの自社実装。** SQL生成、SQLパーサー、データテーブルエンジン、ストア、レイアウトモデル、レンダラーは、14個のフレームワークにわたるファーストパーティのObjective-Cです。サードパーティ製コードは通信層のワイヤライブラリ（MariaDB Connector/C、FreeTDS、`libpq`、SQLite）と、アーカイブ用の`libarchive`/`bzip2`およびバーコード用の`zint`のみに限定されています。
+* **モバイルファーストで、組み込み可能かつポータブル。** 更新時には結果セットを一度だけSQLite行キャッシュ（`MADDataTableFast`）に読み込み、そこからグループ化と集計を計算するため、スマートフォンでもページ分割レンダリングが高速です。14個のフレームワークのうち12個はUIKitに依存せず、Docker上のLinuxで1,313テストに合格しています。
 
-## `.mad`フォーマット仕様
+## `.mad`フォーマット
 
 まず[仕様の概要](README.html)をお読みください。または章を選んでください：
 
@@ -69,22 +106,9 @@ MADは、アドホッククエリ、レポーティング、およびレポー�
 [未解決の論点](08-open-questions.html) ·
 [検証](09-verification.html)
 
-## エンジンの活用
+## 方向性
 
-* [MAD Designer for macOS](macos.html)——ネイティブ`AppKit`デスクトップアプリ：視覚的なクエリキャンバス、ミニマップとインスペクタを備えたバンド型レポートデザイナー、ページ分割ビューア、およびソースからのビルド・パッケージ化手順。
-* [コンポジションレポート](../composition.html)——複数のデータベースのレポートを1つのポータブルな`.mad`ドキュメントに統合します。各ソースはレイアウトとデータを保持し、結果がそれらを結合します。
-* [ビルドとテスト](https://github.com/mthomason/MAD#build-and-test)——iOSテストスイート、ネイティブmacOSテストスイート、およびLinuxビルドの正確なコマンド。
-* [`mad` CLI](https://github.com/mthomason/MAD#try-it)——Dockerから1行のコマンドで`.mad`を検査、更新、エクスポート。
-* [mad-action](https://github.com/mthomason/mad-action)——リポジトリにコミットされた`.mad`をGitHub Actionsで実行し、エクスポート結果をアップロード（`mthomason/mad-action@v1`）。
-* [ドライバ作成チュートリアル](tutorials/driver-authoring.html)——最初のコントリビューションとして推奨されるガイド：`MADDatabase`をサブクラス化し、ドライバを登録して行データを返す方法。
-
-## 開発者
-
-エンジンを組み込み、`mad` コマンドラインから実行し、データオブジェクトとアーキテクチャの記録を読む：[開発者向けドキュメント](developers/)。
-
-## 今後の方向性
-
-[ビジョン](vision.html)——レポートからコンポーザブルなデータオブジェクト、ローカルでマテリアライズされるマルチソースクエリ、組み込みかつヘッドレスなエンジン、紙のパラダイムを超えたプレゼンテーション、そして AI が作成する編集可能なドキュメントへ。
+[ビジョン](vision.html)——レポートからコンポーザブルなデータオブジェクト、ローカルでマテリアライズされるマルチソースクエリ、組み込みかつヘッドレスなエンジン、紙のパラダイムを超えたプレゼンテーション、そしてAIが作成する編集可能なドキュメントへ。
 
 ---
 

@@ -2,45 +2,201 @@
 layout: default
 lang: de-DE
 title: Entwickler
-description: "Binden Sie die MAD-Engine ein, verwenden Sie die mad-CLI, lesen Sie den Datenobjekt-Vertrag und bauen Sie die headless Engine."
+description: "Binden Sie die MAD-Engine ein, verwenden Sie die mad-CLI, fügen Sie einen Treiber oder ein Exportformat hinzu, bauen Sie die headless Engine und verstehen Sie das .mad-Format."
 ---
 
 # Entwickler
 
-MAD ist eine eingebettete Engine für relationales Reporting: ein portables `.mad`-Dokument, eine eigenentwickelte Objective-C-Engine und ein Kommandozeilenwerkzeug `mad`, das dieselbe Engine headless unter Linux und Windows ausführt. Diese Seiten richten sich an alle, die die Engine einbetten, sie aus einem Skript steuern, eine Datenquelle hinzufügen oder sie aus dem Quellcode bauen möchten.
+MAD ist eine eingebettete Engine für relationales Reporting: ein portables `.mad`-Dokument, eine eigenentwickelte Objective-C-Engine und ein Kommandozeilenwerkzeug `mad`, das dieselbe Engine headless unter Linux und Windows ausführt. Diese Seiten sind danach geordnet, was Sie tun möchten.
 
-## Hier beginnen
+**Beitragen?** Lesen Sie
+[`CONTRIBUTING.md`](https://github.com/mthomason/MAD/blob/master/CONTRIBUTING.md)
+für die Voraussetzungen, die grüne Basislinie und die ersten Aufgabenbereiche. **Ein KI-Agent?**
+Beginnen Sie mit
+[`AGENTS.md`](https://github.com/mthomason/MAD/blob/master/AGENTS.md) und den beiden
+Repository-Skills, [`mad-verify`](https://github.com/mthomason/MAD/blob/master/.claude/skills/mad-verify/SKILL.md)
+und [`mad-headless-port`](https://github.com/mthomason/MAD/blob/master/.claude/skills/mad-headless-port/SKILL.md).
 
-* [Die `.mad`-Formatspezifikation](../README.html) — was ein Dokument ist, der Container, der Speicher und das normative Ziel `v1`.
-* [MAD Designer für macOS](../macos.html) — die native `AppKit`-Anwendung.
-* [MAD Designer für Windows](../windows.html) — die native WPF-Anwendung.
-* [Kompositionsberichte](../composition.html) — kombinieren Sie Berichte in einem Dokument;
-  jede Quelle behält ihre eigene Abfrage, ihr Layout und ihre Daten.
-* [Vision](../vision.html) — Berichte als kombinierbare Datenquellen.
+## Die Engine einbetten
 
-## Engine und CLI
+Eine Anwendung, die das Framework `MAD`, einen Datenbanktreiber (`MADMySQL`,
+`MADPostgres`, `MADTdsClient` oder den SQLite-Treiber in `MADSqlite3`) und
+`MADSqlite3` für den lokalen Zeilen-Cache linkt, hat relationales Reporting ohne
+Server im Spiel. Öffnen Sie ein Dokument, aktualisieren Sie es über die gemeinsame
+Operationskette und exportieren Sie es über die Format-Registry:
 
-* [Das Kommandozeilenwerkzeug `mad`](cli.html) — ein Dokument ohne UI öffnen, inspizieren, abfragen, aktualisieren und exportieren.
-* [Das Datenobjekt](data-object.html) — Definition, Schema und Ergebnismenge eines Berichts als ein Vertrag, und wie die Komposition ihn verwirklicht.
-* [Berichte mit mehreren Quellen](multi-source.html) — Berichte als Tabellen und Treiber für alles, was eine Tabelle zurückgibt; die Komposition im selben Dokument ist gebaut.
-* [SQL in den Abfragedesigner einfügen](sql-entry.html) — die unterstützte Teilmenge, der Parser und der Apply-Pfad.
+```objc
+#import <MAD/MADHeadlessDocument.h>
+#import <MAD/MADDocumentDataProtocol.h>
+#import <MAD/MADOperationRefreshInitalizeMainDataTable.h>
+#import <MAD/MADOperationRefreshInitialize.h>
+#import <MAD/MADOperationRefresh.h>
+#import <MAD/MADReportExporterRegistry.h>
+#import <MAD/MADReportExporting.h>
+#import <MADFoundation/MADOperationQueue.h>
 
-## Architektur
+NSError *error = nil;
+id <MADDocumentDataProtocol> document =
+	[MADHeadlessDocument documentWithContentsOfURL: url error: &error];
+if (document == nil) { /* report error */ }
 
-* [Die MADDataTable-Architektur](architecture/data-table.html) — der Datenbanktabellen-Klassencluster über die Frameworks hinweg.
-* [Die MADModel-Schicht](architecture/model-layer.html) — das Dokument-Read-Modell über den `Rptq`-Entitäten.
-* [MADArrayCaching](architecture/array-caching.html) — das plattengestützte Array des Render-Caches.
+MADOperationQueue *queue = [[MADOperationQueue alloc] init];
+queue.maxConcurrentOperationCount = 1;
 
-## Bauen und testen
+MADOperationRefreshInitializeMainDataTable *initializeTable =
+	[[MADOperationRefreshInitializeMainDataTable alloc] initWithDocument: document];
+MADOperationRefreshInitialize *initialize =
+	[[MADOperationRefreshInitialize alloc] initWithDocument: document];
+MADOperationRefresh *refresh = [[MADOperationRefresh alloc] initWithDocument: document];
 
-* [Die Engine unter Linux bauen](build/linux.html) — der Docker-Build und die zwölf headless Frameworks.
-* [Die Engine unter Windows bauen](build/windows.html) — die festgeschriebene Clang- und GNUstep-Toolchain.
-* [Portabilität und die native macOS-Anwendung](build/macos.html) — das Framework-Audit und die AppKit-Architektur.
-* [Der Compressor-Build der statischen Bibliotheken](build/libraries.html) — die C-Bibliotheken von Drittanbietern und wie Xcode sie erreicht.
-* [Der headless PDF-Writer](build/pdf.html) — Cairo, FreeType und deterministischer Export.
+[initialize addDependency: initializeTable];
+[refresh addDependency: initializeTable];
+[refresh addDependency: initialize];
 
-## Satelliten und Quellcode
+[queue addOperation: initializeTable];
+[queue addOperation: initialize];
+[queue addOperation: refresh];
 
-* [Satelliten-Repositories](satellites.html) — wie `mad-action` und das Container-Image aus diesem Repository veröffentlicht werden.
-* [Quellcode](https://github.com/mthomason/MAD) — das Repository, die Issues und der
-  [Leitfaden für Beiträge](https://github.com/mthomason/MAD/blob/master/CONTRIBUTING.md).
+// The operations are asynchronous; turn the run loop until they finish, as the CLI does.
+while (queue.operationCount > 0) {
+	@autoreleasepool {
+		[[NSRunLoop currentRunLoop] runMode: NSDefaultRunLoopMode
+								 beforeDate: [NSDate dateWithTimeIntervalSinceNow: 0.05]];
+	}
+}
+if (refresh.errors.count > 0) { /* report refresh.errors.firstObject */ }
+
+Class <MADReportExporting> exporterClass =
+	[MADReportExporterRegistry exporterClassForFormat: @"html"];
+id <MADReportExporting> exporter = [[(Class)exporterClass alloc] init];
+[exporter exportDocument: document
+				   toURL: outURL
+				 options: MADReportExportOptionsNone
+				   error: &error];
+```
+
+Das ist der eigene Pfad der CLI:
+[`CLI/Source/MADCLIDocument.m`](https://github.com/mthomason/MAD/blob/master/CLI/Source/MADCLIDocument.m)
+baut genau diese Kette, und
+[`CLI/Source/MADCLIExport.m`](https://github.com/mthomason/MAD/blob/master/CLI/Source/MADCLIExport.m)
+schlägt den Exporter nach Namen nach, statt eine Klasse zu benennen. Ein Dokument,
+dessen Quelle Zugangsdaten braucht, fügt eine Operation hinzu, die
+`MADOperationHoldsCredentialsProtocol` adoptiert, als Abhängigkeit der Aktualisierungsoperation,
+so wie es das `MADCLICredentialsOperation` der CLI tut. Ein zusammengesetztes Dokument nimmt
+`MADOperationRefreshComposed`; `+[MADOperationRefresh documentUsesComposedRefresh:]`
+ist der Test.
+
+## Die CLI steuern
+
+[Das Kommandozeilenwerkzeug `mad`](cli.html) ist dieselbe Engine mit Verben: `inspect`,
+`schema`, `query`, `refresh`, `export`, `write` und das JSON-Protokoll `serve`.
+Die CLI läuft unter Linux und Windows; das veröffentlichte Container-Image ist
+`linux/amd64`. Unter macOS ist sie ein Entwickler-Build, der über den
+iOS-Simulator läuft (`CLI/build.sh` und `xcrun simctl spawn booted`); sie ist kein natives
+macOS-Binary.
+
+## Einen Treiber hinzufügen
+
+Ein Datenbanktreiber sind zwei Klassen: eine `MADDatabase`-Unterklasse, die das
+Schema und die Zeilen zurückgibt, und eine `MADDatabaseConnection`-Unterklasse, die
+`MADDatabaseDriver` entspricht und sich in `+load` bei `MADDatabaseDriverRegistry` registriert, sodass
+die Engine ihn nach Typ ohne Fork baut. Das
+[Tutorial zum Schreiben von Treibern](../tutorials/driver-authoring.html) führt den ersten
+Treiber von Anfang bis Ende durch. Die Live-Suiten (`MADMySQLLiveTests`,
+`MADTdsClientLiveTests`, `MADPostgresLiveTests`) werden übersprungen, wenn kein Server
+erreichbar ist, sodass die Framework-Suiten ohne einen grün bleiben.
+
+## Ein Exportformat hinzufügen
+
+Ein Exportformat adoptiert `MADReportExporting` und registriert sich in
+`+load` bei `MADReportExporterRegistry`; die CLI fragt es über den `--format`-Namen
+an, und sonst ändert sich nichts. Das Protokoll liefert den Formatnamen,
+die Beschreibung, die Dateiendung, die Anforderung an den Ausgabepfad und ein `+isAvailable`-Gate
+für Maschinerie, die ein Build nicht haben muss. [Die CLI-Anleitung](cli.html) hält die
+Exportnaht (`MADReportExporterRegistry`) fest.
+
+## Ein Element hinzufügen
+
+Ein Dokumentelement ist eine `RptqDocumentElement`-Unterklasse, die im portablen
+Speicher abgelegt und über `RptqDocumentElementFactory` erzeugt wird; die Render-Hälfte zeichnet es
+als `MADPrintPageElement`, und der Designer braucht eine Ansicht dafür. Ein Element
+hinzuzufügen berührt das Dokumentmodell, den Designer und den Renderer, daher ist es eine fortgeschrittene
+Aufgabe statt eines ersten Beitrags. Lesen Sie
+[den Entwurf für das Datenobjekt](data-object.html) für den Platz des Layouts im
+Vertrag und [die MADDataTable-Architektur](architecture/data-table.html) dafür,
+wie die Zeilen dorthin gelangen.
+
+## Bauen und verifizieren
+
+Die Apple-Suiten laufen gegen einen gemeinsamen abgeleiteten Datenpfad (die Frameworks
+verweisen über `BUILT_PRODUCTS_DIR` aufeinander); wählen Sie einen Simulator nach
+Geräte-ID:
+
+```sh
+xcrun simctl list devices available
+xcodebuild test -workspace Reports.xcworkspace -scheme MADFoundation \
+	-destination 'platform=iOS Simulator,id=<device-udid>' \
+	-derivedDataPath ~/Library/Developer/Xcode/DerivedData/Reports-shared
+```
+
+Die headless Engine hat eigene Builds:
+
+* [Die Engine unter Linux bauen](build/linux.html) — `./Linux/build.sh`, das Docker-Image,
+  die zwölf headless Frameworks und ihre Suiten (130 Suiten, 1.313 Tests).
+* [Die Engine unter Windows bauen](build/windows.html) — die festgeschriebene Clang- und
+  GNUstep-Toolchain und `Windows/Engine/build.ps1`.
+* [Portabilität und die native macOS-Anwendung](build/macos.html) — das Framework-Audit und
+  die `AppKit`-Architektur; `./Mac/build.sh --smoke-test`
+  baut und smoke-testet die App.
+* [Der Compressor-Build der statischen Bibliotheken](build/libraries.html) — die C-Bibliotheken
+  von Drittanbietern und wie Xcode sie erreicht.
+* [Der headless PDF-Writer](build/pdf.html) — Cairo, FreeType und deterministischer
+  Export.
+* Die Anwendungen: [MAD Designer für macOS](../macos.html) und
+  [MAD Designer für Windows](../windows.html). Die READMEs des Repositories enthalten die
+  Build- und Layout-Details für [Linux](https://github.com/mthomason/MAD/blob/master/Linux/README.md),
+  [macOS](https://github.com/mthomason/MAD/blob/master/Mac/README.md) und
+  [Windows](https://github.com/mthomason/MAD/blob/master/Windows/README.md).
+
+## Das Format verstehen
+
+* [Die `.mad`-Formatspezifikation](../README.html) — was ein Dokument ist, der
+  Container, der Speicher, die Gefahren und das normative Ziel `v1`.
+* [Das Datenobjekt](data-object.html) — Definition, Schema und
+  Ergebnismenge eines Berichts als ein Vertrag, und wie die Komposition ihn verwirklicht.
+* [Berichte mit mehreren Quellen](multi-source.html) — Berichte als Tabellen, Treiber für
+  alles, was eine Tabelle zurückgibt, und die Komposition im selben Dokument.
+* [SQL in den Abfragedesigner einfügen](sql-entry.html) — die unterstützte Teilmenge,
+  der Parser und der Apply-Pfad.
+* [Die MADDataTable-Architektur](architecture/data-table.html) — der
+  Datenbanktabellen-Klassencluster über die Frameworks hinweg.
+* [Die MADModel-Schicht](architecture/model-layer.html) — das Dokument-Read-Modell
+  über den `Rptq`-Entitäten.
+* [MADArrayCaching](architecture/array-caching.html) — das plattengestützte Array
+  des Render-Caches.
+* [Kompositionsberichte](../composition.html) und [die Vision](../vision.html) —
+  Berichte als kombinierbare Datenquellen, lokal materialisiert.
+
+## Mitwirken
+
+MAD ist ein Maintainer und ein offener Entwicklungsprozess. Die guten ersten Bereiche sind
+eine Dokumentationskorrektur, ein Test, der einen echten Fehler festnagelt, ein kleiner Exporter oder eine begrenzte
+Korrektur an einem vorhandenen Treiber; ein neuer Treiber oder ein neues Element ist fortgeschritten. Lesen Sie
+[`CONTRIBUTING.md`](https://github.com/mthomason/MAD/blob/master/CONTRIBUTING.md)
+für die Voraussetzungen, die Test-first-Regel, den DCO-Sign-off und das Linux-Gate,
+wenn eine headless Quelle sich ändert, suchen Sie das Label
+[`good first issue`](https://github.com/mthomason/MAD/issues?q=is%3Aissue+is%3Aopen+label%3A%22good+first+issue%22)
+und fragen Sie in den [Diskussionen](https://github.com/mthomason/MAD/discussions).
+[Satelliten-Repositories](satellites.html) hält fest, wie `mad-action` und das
+Container-Image aus diesem Repository veröffentlicht werden.
+
+## Für Agenten
+
+Ein KI-Agent sollte mit
+[`AGENTS.md`](https://github.com/mthomason/MAD/blob/master/AGENTS.md), der Repository-Karte und dem Genehmigungsgate, beginnen. Seine beiden Skills sind
+[`mad-verify`](https://github.com/mthomason/MAD/blob/master/.claude/skills/mad-verify/SKILL.md),
+der eine Änderung zur günstigsten Verifikation leitet, die wegen ihr bestehen oder scheitern kann, und
+[`mad-headless-port`](https://github.com/mthomason/MAD/blob/master/.claude/skills/mad-headless-port/SKILL.md),
+der eine Quelldatei in die headless Engine portiert. Die ersten Aufgaben sind dieselben
+wie die menschlichen Bereiche: eine Dokumentationskorrektur, ein Test, der einen Fehler festnagelt, oder ein kleiner
+Exporter.
