@@ -105,11 +105,14 @@ The codebase also includes `Linux`, the headless engine's build (`docs/developer
 ## Committing: the PR flow, and the approval gate
 
 Every commit reaches `master` through a pull request. The "Protect master"
-ruleset blocks direct pushes to `master` (measured 2026-10-26), and the
-required checks are **Linux verification** and **DCO** — the job names in
-`.github/workflows/linux.yml` and `dco.yml` must keep those exact names,
-because a ruleset matches a check's context to its job name, not its
-workflow name.
+ruleset (`25908611`, updated 2026-11-29) requires a pull request and blocks
+deletion, force-pushes, and direct pushes; its required checks are **Linux
+verification**, **DCO**, and **docs checks**. A ruleset matches a check's
+context to its **job name**, not its workflow name, so the job names in
+`.github/workflows/linux.yml`, `dco.yml`, and `docs.yml` must keep those exact
+names. **macOS verification** and **Windows verification** run on every change
+but are advisory until each has a consecutive green PR/master streak; see
+`docs/project/registers/TASKS.md` §21.2. Never make a flaky gate required.
 
 When the user asks to commit, push, or merge work, agents **must** follow this
 exact end-to-end sequence without needing the user to spell out each step:

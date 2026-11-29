@@ -145,11 +145,13 @@ file in one of their inventories has a second gate: Linux verification.
 
 ## PR readiness
 
-- Required checks are **Linux verification** and **DCO** (`AGENTS.md`).
+- Required checks are **Linux verification**, **DCO**, and **docs checks**
+  (`AGENTS.md`); the ruleset also requires a pull request.
 - Every commit needs `Signed-off-by:` — commit with `git commit -s`.
-- `macOS verification` and `Windows verification` are advisory today.
-- The `docs checks` workflow also runs on PRs that touch docs; it is not in the
-  required ruleset, but it is the gate for those edits.
+- `macOS verification` and `Windows verification` run on every change but are
+  advisory until each has a consecutive green streak (TASKS.md §21.2).
+- `docs checks` builds the Jekyll site as well, so a Liquid or template error
+  fails the PR instead of only the post-merge Pages build.
 - The PR-template checklist is at `.github/PULL_REQUEST_TEMPLATE.md`:
   failing test first, fixture snapshots, whole suite green, `NEED` reasons,
   SPDX header on new files, unused code marked with the clang attribute, and a
