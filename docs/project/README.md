@@ -30,6 +30,7 @@ gitignored local-only scratch; they are not in version control.
 
 ## Design and history
 
+* [MAD_SCRIPTING.md](design/MAD_SCRIPTING.md) — the Scrimpter revival analysis.
 * [MAD_STORE_MIGRATION.md](design/MAD_STORE_MIGRATION.md) — the portable-store
   migration plan.
 * [MAD_STORE_PHASE_C.md](design/MAD_STORE_PHASE_C.md) — the Phase C mechanism.

@@ -20,9 +20,9 @@ Three files track work, and they are deliberately different things:
 Status key: **Open** · **In progress** · **Blocked** · **Done**.
 
 > **Repository note (2026-11-29):** `Scrimpter` moved to
-> <https://github.com/mthomason/Scrimpter>. Its design record is
-> `docs/history/MAD_SCRIPTING.md` in that repository. Nothing in this repo builds
-> or tests it any more.
+> <https://github.com/mthomason/Scrimpter>. Its design record stays in this
+> repository at `docs/project/design/MAD_SCRIPTING.md`. Nothing in this repo
+> builds or tests it any more.
 
 ---
 
