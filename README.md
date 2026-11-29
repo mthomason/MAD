@@ -49,7 +49,7 @@ Composition Reports on macOS (top row) and Windows (bottom row): the query desig
 
 **MAD Designer for iOS** — from choosing a data source to reading the finished report in MAD Viewer (28 seconds):
 
-<a href="https://docs.everydayapps.com/assets/app-preview.mp4"><img src="docs/assets/app-preview-poster.png" width="640" alt="MAD Designer for iOS app preview video"></a>
+<a href="https://docs.everydayapps.com/assets/app-preview.mp4"><img src="docs/assets/app-preview-poster.png" width="180" alt="MAD Designer for iOS app preview video"></a>
 
 **The same engine headless on Linux** — `inspect`, `schema`, `query`, `refresh`, and `export` through the `mad` CLI, with no reporting server:
 

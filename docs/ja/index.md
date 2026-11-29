@@ -53,7 +53,7 @@ MAD Designer for macOS：クエリデザイナとレポートデザイナ。サ�
 
 **MAD Designer for iOS**——データソースの選択からMAD Viewerで完成したレポートを閲覧するまで：
 
-<video controls playsinline preload="metadata" width="360"
+<video controls playsinline preload="metadata" width="220"
   poster="../assets/app-preview-poster.png">
   <source src="../assets/app-preview.mp4" type="video/mp4">
   お使いのブラウザはvideo要素をサポートしていません。<a href="../assets/app-preview.mp4">アプリプレビュー動画</a>は通常のMP4ファイルとしてご覧いただけます。

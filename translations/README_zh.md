@@ -43,7 +43,7 @@
 
 **适用于 iOS 的 MAD Designer**——从选择数据源到在 MAD Viewer 中阅读完成的报表（28 秒）：
 
-<a href="https://docs.everydayapps.com/assets/app-preview.mp4"><img src="../docs/assets/app-preview-poster.png" width="640" alt="MAD Designer for iOS 应用预览视频"></a>
+<a href="https://docs.everydayapps.com/assets/app-preview.mp4"><img src="../docs/assets/app-preview-poster.png" width="180" alt="MAD Designer for iOS 应用预览视频"></a>
 
 **同一引擎在 Linux 上以无头方式运行**——通过 `mad` CLI 执行 `inspect`、`schema`、`query`、`refresh` 和 `export`，无需报表服务器：
 

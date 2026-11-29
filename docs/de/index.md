@@ -56,7 +56,7 @@ Lesen Sie [die Kompositionsanleitung](composition.html) für das Modell, den Arb
 
 **MAD Designer für iOS**, von der Auswahl einer Datenquelle bis zum fertigen Bericht in MAD Viewer:
 
-<video controls playsinline preload="metadata" width="360"
+<video controls playsinline preload="metadata" width="220"
   poster="../assets/app-preview-poster.png">
   <source src="../assets/app-preview.mp4" type="video/mp4">
   Ihr Browser unterstützt das video-Element nicht; die

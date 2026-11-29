@@ -71,7 +71,7 @@ Read [the composition guide](composition.html) for the model, the workflow, and 
 
 **MAD Designer for iOS**, from choosing a data source to reading the finished report in MAD Viewer:
 
-<video controls playsinline preload="metadata" width="360"
+<video controls playsinline preload="metadata" width="220"
   poster="assets/app-preview-poster.png">
   <source src="assets/app-preview.mp4" type="video/mp4">
   Your browser does not support the video element; the

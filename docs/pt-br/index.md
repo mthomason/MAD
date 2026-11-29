@@ -57,7 +57,7 @@ Leia [o guia de composição](composition.html) para o modelo, o fluxo de trabal
 **MAD Designer para iOS**, da escolha de uma fonte de dados até a leitura do relatório finalizado no
 MAD Viewer:
 
-<video controls playsinline preload="metadata" width="360"
+<video controls playsinline preload="metadata" width="220"
   poster="../assets/app-preview-poster.png">
   <source src="../assets/app-preview.mp4" type="video/mp4">
   Seu navegador não suporta o elemento de vídeo; a

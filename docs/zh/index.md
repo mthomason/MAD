@@ -54,7 +54,7 @@ MAD 是一个用于即席查询、报表与设计的嵌入式关系型报表平�
 
 **适用于 iOS 的 MAD Designer**，从选择数据源到在 MAD Viewer 中阅读完成的报表：
 
-<video controls playsinline preload="metadata" width="360"
+<video controls playsinline preload="metadata" width="220"
   poster="../assets/app-preview-poster.png">
   <source src="../assets/app-preview.mp4" type="video/mp4">
   你的浏览器不支持 video 元素；<a href="../assets/app-preview.mp4">应用预览</a>是一个普通 MP4 文件。

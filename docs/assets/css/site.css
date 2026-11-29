@@ -642,6 +642,7 @@ body.no-toc .docs-layout {
 .docs-content.landing video {
 	display: block;
 	margin: 1rem 0;
+	max-width: 220px;
 }
 
 /* Composition screenshot gallery */
