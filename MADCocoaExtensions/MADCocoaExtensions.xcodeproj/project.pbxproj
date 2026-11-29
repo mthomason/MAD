@@ -154,7 +154,6 @@
 		4C6F35121E40D3AA00F4744F /* MADMargin.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = MADMargin.h; sourceTree = "<group>"; };
 		4C6F35141E40D6D400F4744F /* MADPadding.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; path = MADPadding.h; sourceTree = "<group>"; };
 		4C6F35161E40D8D200F4744F /* MADTextStyle.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; path = MADTextStyle.h; sourceTree = "<group>"; };
-		4CBF04382E8517CE00812022 /* AGENTS.md */ = {isa = PBXFileReference; lastKnownFileType = net.daringfireball.markdown; path = AGENTS.md; sourceTree = "<group>"; };
 
 /* End PBXFileReference section */
 
@@ -185,7 +184,6 @@
 				4CA7C31B2EA4543400475743 /* Source */,
 				4CA7C31A2EA4542A00475743 /* Resources */,
 				4C5205601BA7E1DC000E6A59 /* MADCocoaExtensions.h */,
-				4CBF04382E8517CE00812022 /* AGENTS.md */,
 				4C52056B1BA7E1DC000E6A59 /* MADCocoaExtensionsTests */,
 				4C7AEBA821CC0CDB00849874 /* Frameworks */,
 				4C52055E1BA7E1DC000E6A59 /* Products */,

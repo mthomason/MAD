@@ -119,7 +119,6 @@
 		4CBC23DD1C9559C40006C0A6 /* MADBfsProperties.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; path = MADBfsProperties.h; sourceTree = "<group>"; };
 		4CBC23DE1C9559C40006C0A6 /* MADAlgorithmElementProperties.m */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.objc; path = MADAlgorithmElementProperties.m; sourceTree = "<group>"; };
 		4CBC23DF1C9559C40006C0A6 /* MADAlgorithmElementProperties.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; path = MADAlgorithmElementProperties.h; sourceTree = "<group>"; };
-		4CBF04392E8517F300812022 /* AGENTS.md */ = {isa = PBXFileReference; lastKnownFileType = net.daringfireball.markdown; path = AGENTS.md; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -145,7 +144,6 @@
 			isa = PBXGroup;
 			children = (
 				4C2C7B441BA929EF00C9CC5E /* MADDataStructures.h */,
-				4CBF04392E8517F300812022 /* AGENTS.md */,
 				4CA7C31D2EA4550500475743 /* Source */,
 				4CA7C31C2EA454F700475743 /* Resources */,
 				4C2C7B4F1BA929EF00C9CC5E /* MADDataStructuresTests */,

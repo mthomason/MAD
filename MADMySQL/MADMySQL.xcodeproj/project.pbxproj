@@ -153,7 +153,6 @@
 		4CA1000C20000000000000B1 /* MADMySQLConnectionViewControllerTests.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = MADMySQLConnectionViewControllerTests.m; sourceTree = "<group>"; };
 		4CA7C3242EA491DE00475743 /* Media.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Media.xcassets; sourceTree = "<group>"; };
 		4CA7C3262EA491EF00475743 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
-		4CBF043F2E8518E800812022 /* AGENTS.md */ = {isa = PBXFileReference; lastKnownFileType = net.daringfireball.markdown; path = AGENTS.md; sourceTree = "<group>"; };
 		4CDA7B0500000000000000B1 /* mariadb.xcframework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.xcframework; name = mariadb.xcframework; path = ../Compressor/library/mariadb.xcframework; sourceTree = "<group>"; };
 		4CDA7B0600000000000000B1 /* openssl.xcframework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.xcframework; name = openssl.xcframework; path = ../Compressor/library/openssl.xcframework; sourceTree = "<group>"; };
 		4CDA7B0600000000000000B4 /* zlib.xcframework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.xcframework; name = zlib.xcframework; path = ../Compressor/library/zlib.xcframework; sourceTree = "<group>"; };
@@ -213,7 +212,6 @@
 			isa = PBXGroup;
 			children = (
 				4C7014971BACDC6800301713 /* MADMySQL.h */,
-				4CBF043F2E8518E800812022 /* AGENTS.md */,
 				4CA7C31E2EA48C9F00475743 /* Source */,
 				4CA7C31F2EA48CD600475743 /* Resources */,
 				4C7014A21BACDC6800301713 /* MADMySQLTests */,

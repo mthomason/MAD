@@ -34,9 +34,7 @@
 		4C4EC72D2DC99AE5001DBEBE /* libiconv.2.tbd */ = {isa = PBXFileReference; lastKnownFileType = "sourcecode.text-based-dylib-definition"; name = libiconv.2.tbd; path = Platforms/MacOSX.platform/Developer/SDKs/MacOSX15.4.sdk/usr/lib/libiconv.2.tbd; sourceTree = DEVELOPER_DIR; };
 		4C6894EE2CF0F88E00BD38DF /* MADTdsDb.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = MADTdsDb.m; sourceTree = "<group>"; };
 		4C6894F12CF0F8D400BD38DF /* MADTdsDb.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; path = MADTdsDb.h; sourceTree = "<group>"; };
-		4C6895162CF1F95000BD38DF /* README.md */ = {isa = PBXFileReference; lastKnownFileType = net.daringfireball.markdown; path = README.md; sourceTree = "<group>"; };
 		4CDA7B0600000000000000B1 /* openssl.xcframework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.xcframework; name = openssl.xcframework; path = ../Compressor/library/openssl.xcframework; sourceTree = "<group>"; };
-		4CBF04412E85194500812022 /* AGENTS.md */ = {isa = PBXFileReference; lastKnownFileType = net.daringfireball.markdown; path = AGENTS.md; sourceTree = "<group>"; };
 		4CCABCD92CF0B75A008EC875 /* MADTds.framework */ = {isa = PBXFileReference; explicitFileType = wrapper.framework; includeInIndex = 0; path = MADTds.framework; sourceTree = BUILT_PRODUCTS_DIR; };
 		4CCABCDC2CF0B75A008EC875 /* MADTds.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = MADTds.h; sourceTree = "<group>"; };
 		4CCABCDD2CF0B75A008EC875 /* MADTds.docc */ = {isa = PBXFileReference; lastKnownFileType = folder.documentationcatalog; path = MADTds.docc; sourceTree = "<group>"; };
@@ -84,8 +82,6 @@
 		4CCABCCF2CF0B75A008EC875 = {
 			isa = PBXGroup;
 			children = (
-				4CBF04412E85194500812022 /* AGENTS.md */,
-				4C6895162CF1F95000BD38DF /* README.md */,
 				4CCABCDB2CF0B75A008EC875 /* MADTds */,
 				4CCABCDA2CF0B75A008EC875 /* Products */,
 				4C68950F2CF0FCFC00BD38DF /* Frameworks */,

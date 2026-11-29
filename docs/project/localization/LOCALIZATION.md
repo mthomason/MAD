@@ -27,7 +27,7 @@ The translation suffix keeps its case: `translations/README_pt-BR.md`, not
 
 ## The canonical public set
 
-Six languages × 42 documents. A new public page must be added to every language at the
+Six languages × 41 documents. A new public page must be added to every language at the
 same time. A page that is missing from a language is not an error the switcher reports:
 the per-page counterpart lookup falls back to that language's landing page, so the reader
 silently lands somewhere else. Add the page rather than accept the fallback.
@@ -75,9 +75,9 @@ serves `/es/01-document.html`.
 `docs/assets/london.html` is an exported sample report, not a documentation page, and is
 not translated.
 
-### Root documents (5, under `translations/`)
+### Root documents (4, under `translations/`)
 
-The translated copies of the five repository-root documents live in `translations/` at
+The translated copies of the four repository-root documents live in `translations/` at
 the repository root. The English originals stay at the root, so the root holds only
 English documents plus that one directory.
 
@@ -87,7 +87,6 @@ English documents plus that one directory.
 | `CONTRIBUTING.md` | `translations/CONTRIBUTING_<suffix>.md` |
 | `CODE_OF_CONDUCT.md` | `translations/CODE_OF_CONDUCT_<suffix>.md` |
 | `SECURITY.md` | `translations/SECURITY_<suffix>.md` |
-| `Note from Author on Agentic Programming and LLMs.md` | `translations/Note from Author on Agentic Programming and LLMs_<suffix>.md` |
 
 ### Folder documents (6)
 
@@ -100,7 +99,7 @@ English documents plus that one directory.
 | `MADTds/README.md` | `MADTds/README_<suffix>.md` |
 | `satellites/mad-action/README.md` | `satellites/mad-action/README_<suffix>.md` |
 
-All eleven documents sit outside the Jekyll source, so they are plain Markdown on GitHub.
+All ten documents sit outside the Jekyll source, so they are plain Markdown on GitHub.
 Each one opens with the same language banner, with the current language in bold and the
 other five in links, in the order `English`, `简体中文`, `日本語`, `Português (Brasil)`,
 `Deutsch`, `Español`.
@@ -124,8 +123,7 @@ only links out of that directory — the English originals and the rest of the r
 carry a `../` prefix (`../README.md`, `../docs/…`).
 
 A new language adds one more entry to that banner in every existing file — six files per
-document for the ten banner-bearing documents, 60 banner edits. (The author note is the
-eleventh document and has no banner.)
+document for the ten banner-bearing documents, 60 banner edits.
 
 ## Naming and front matter
 
@@ -372,11 +370,11 @@ substitute its tag, directory, suffix, and label.
 4. **Add the switcher entry in every existing branch.** The layout has one `<nav>` block
    per language (English, Chinese, Japanese, Portuguese, German, Spanish); each must list
    the new label in the fixed order, and the new block must list the other languages.
-5. **Add the translated files.** Eleven new files: five under `translations/`
-   (`README_es.md`, `CONTRIBUTING_es.md`, `CODE_OF_CONDUCT_es.md`, `SECURITY_es.md`,
-   and the author note) and the six folder READMEs beside their English originals —
-   then add the label to the banner of all 66 existing files (11 documents ×
-   6 languages; the author note has no banner). Translate the titles and descriptions of
+5. **Add the translated files.** Ten new files: four under `translations/`
+   (`README_es.md`, `CONTRIBUTING_es.md`, `CODE_OF_CONDUCT_es.md`, `SECURITY_es.md`)
+   and the six folder READMEs beside their English originals —
+   then add the label to the banner of all 60 existing files (10 documents ×
+   6 languages). Translate the titles and descriptions of
    the website pages as well.
 6. **Update this manifest**: the languages table, the status column, the switcher order,
    the `hreflang` set, and this section.

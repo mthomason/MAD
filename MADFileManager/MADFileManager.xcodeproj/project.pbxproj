@@ -107,12 +107,10 @@
 		4C670B0800000000000000B1 /* MADLocalFileCoordinatorTests.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = MADLocalFileCoordinatorTests.m; sourceTree = "<group>"; };
 		4C670B0900000000000000B1 /* MADFilesControllerTests.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = MADFilesControllerTests.m; sourceTree = "<group>"; };
 		4C670B0A00000000000000B1 /* MADCloudFileCoordinatorTests.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = MADCloudFileCoordinatorTests.m; sourceTree = "<group>"; };
-		4CBF043D2E85188300812022 /* AGENTS.md */ = {isa = PBXFileReference; lastKnownFileType = net.daringfireball.markdown; path = AGENTS.md; sourceTree = "<group>"; };
 		4CCB735C1D1ADE6000D7AE84 /* MADMetaDataCloud.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; path = MADMetaDataCloud.h; sourceTree = "<group>"; };
 		4CCB735D1D1ADE6000D7AE84 /* MADMetaDataCloud.m */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.objc; path = MADMetaDataCloud.m; sourceTree = "<group>"; };
 		4CCB73601D1ADE6A00D7AE84 /* MADMetaDataLocal.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; path = MADMetaDataLocal.h; sourceTree = "<group>"; };
 		4CCB73611D1ADE6A00D7AE84 /* MADMetaDataLocal.m */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.objc; path = MADMetaDataLocal.m; sourceTree = "<group>"; };
-		4CE1CA451CF87323001BD2D5 /* README.md */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = net.daringfireball.markdown; path = README.md; sourceTree = "<group>"; };
 		4CE1CA4D1CFB70BA001BD2D5 /* MADAppStorageOption.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; path = MADAppStorageOption.h; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
@@ -153,8 +151,6 @@
 				4C6701121BA20683001C9D5A /* MADFileManager.h */,
 				4CA7C3172EA4500A00475743 /* Resources */,
 				4CA7C3162EA44FB100475743 /* Source */,
-				4CBF043D2E85188300812022 /* AGENTS.md */,
-				4CE1CA451CF87323001BD2D5 /* README.md */,
 				4C67011D1BA20684001C9D5A /* MADFileManagerTests */,
 				4C2915C424AC6D2000EC794B /* Frameworks */,
 				4C6701101BA20683001C9D5A /* Products */,

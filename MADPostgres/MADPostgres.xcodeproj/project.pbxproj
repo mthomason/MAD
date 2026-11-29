@@ -73,7 +73,6 @@
 		4CA2002A2000000000000001 /* PrivacyInfo.xcprivacy */ = {isa = PBXFileReference; lastKnownFileType = text.xml; path = PrivacyInfo.xcprivacy; sourceTree = "<group>"; };
 		4CA2002C2000000000000001 /* Media.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Media.xcassets; sourceTree = "<group>"; };
 		4CA2002F2000000000000001 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
-		4CA200302000000000000001 /* AGENTS.md */ = {isa = PBXFileReference; lastKnownFileType = net.daringfireball.markdown; path = AGENTS.md; sourceTree = "<group>"; };
 		4CA200322000000000000001 /* MADPostgres.framework */ = {isa = PBXFileReference; explicitFileType = wrapper.framework; includeInIndex = 0; path = MADPostgres.framework; sourceTree = BUILT_PRODUCTS_DIR; };
 		4CA200362000000000000001 /* MADPostgresTests.m */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.objc; path = MADPostgresTests.m; sourceTree = "<group>"; };
 		4CA200382000000000000001 /* MADPostgresConnectionViewControllerTests.m */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.objc; path = MADPostgresConnectionViewControllerTests.m; sourceTree = "<group>"; };
@@ -114,7 +113,6 @@
 			isa = PBXGroup;
 			children = (
 				4CA200022000000000000001 /* MADPostgres.h */,
-				4CA200302000000000000001 /* AGENTS.md */,
 				4CA200812000000000000001 /* Source */,
 				4CA200822000000000000001 /* Resources */,
 				4CA200832000000000000001 /* MADPostgresTests */,
