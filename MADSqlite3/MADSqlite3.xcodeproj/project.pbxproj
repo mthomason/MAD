@@ -166,7 +166,6 @@
 		4CA7C30B2EA439A700475743 /* MADArrayCaching.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = MADArrayCaching.m; sourceTree = "<group>"; };
 		4CB5D9151F57A02000CC2E8E /* MADQueryCacheSelectRowId.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; path = MADQueryCacheSelectRowId.h; sourceTree = "<group>"; };
 		4CB5D9161F57A02000CC2E8E /* MADQueryCacheSelectRowId.m */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.objc; path = MADQueryCacheSelectRowId.m; sourceTree = "<group>"; };
-		4CBF04402E85191A00812022 /* AGENTS.md */ = {isa = PBXFileReference; lastKnownFileType = net.daringfireball.markdown; path = AGENTS.md; sourceTree = "<group>"; };
 		4CDA7B0100000000000000B1 /* MADDatabaseSqlite3Tests.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = MADDatabaseSqlite3Tests.m; sourceTree = "<group>"; };
 		4CDA7B0600000000000000B1 /* MADDatabaseSqlite3ResultValueTests.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = MADDatabaseSqlite3ResultValueTests.m; sourceTree = "<group>"; };
 		4CDA7B0700000000000000B1 /* MADDataTableFastSelectTests.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = MADDataTableFastSelectTests.m; sourceTree = "<group>"; };
@@ -206,7 +205,6 @@
 				4CA7C3002EA4368E00475743 /* Source */,
 				4CA7C30E2EA43EF100475743 /* Resources */,
 				4C11F1461BA9008D00EC2C58 /* MADSqlite3.h */,
-				4CBF04402E85191A00812022 /* AGENTS.md */,
 				4C11F1511BA9008D00EC2C58 /* MADSqlite3Tests */,
 				4C2D77ED1F56CF3F005415F7 /* Frameworks */,
 				4C11F1441BA9008D00EC2C58 /* Products */,

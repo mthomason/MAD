@@ -86,12 +86,6 @@
       location = "container:"
       name = "Linux">
       <FileRef
-         location = "group:Linux/README.md">
-      </FileRef>
-      <FileRef
-         location = "group:Linux/AGENTS.md">
-      </FileRef>
-      <FileRef
          location = "group:Linux/Dockerfile">
       </FileRef>
       <FileRef
@@ -122,38 +116,4 @@
          location = "group:Linux/lib">
       </FileRef>
    </Group>
-   <Group
-      location = "container:"
-      name = "Documents">
-      <FileRef
-         location = "group:README.md">
-      </FileRef>
-      <FileRef
-         location = "group:LICENSE">
-      </FileRef>
-      <FileRef
-         location = "group:NOTICE">
-      </FileRef>
-      <FileRef
-         location = "group:CONTRIBUTING.md">
-      </FileRef>
-      <FileRef
-         location = "group:SECURITY.md">
-      </FileRef>
-      <FileRef
-         location = "group:CODE_OF_CONDUCT.md">
-      </FileRef>
-      <FileRef
-         location = "group:AGENTS.md">
-      </FileRef>
-      <FileRef
-         location = "group:CLAUDE.md">
-      </FileRef>
-      <FileRef
-         location = "group:docs">
-      </FileRef>
-   </Group>
-   <FileRef
-      location = "group:Note from Author on Agentic Programming and LLMs.md">
-   </FileRef>
 </Workspace>

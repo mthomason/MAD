@@ -1062,7 +1062,6 @@
 		4CB98DFC1F4637510043B583 /* MADOperationDeleteFile.m */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.objc; path = MADOperationDeleteFile.m; sourceTree = "<group>"; };
 		4CBBA9481CFE94FB0033F63B /* MADActivityItemProviderDelegate.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; path = MADActivityItemProviderDelegate.h; sourceTree = "<group>"; };
 		4CBBA9511CFEB9DE0033F63B /* MADPredicateOperator.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; path = MADPredicateOperator.h; sourceTree = "<group>"; };
-		4CBF04342E85164B00812022 /* AGENTS.md */ = {isa = PBXFileReference; explicitFileType = net.daringfireball.markdown; path = AGENTS.md; sourceTree = "<group>"; };
 		4CC1C6FC1CFDED57006F1546 /* MADAppLaunchContext.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; path = MADAppLaunchContext.h; sourceTree = "<group>"; };
 		4CC1C6FD1CFDED57006F1546 /* MADAppLaunchContext.m */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.objc; path = MADAppLaunchContext.m; sourceTree = "<group>"; };
 		4CC281EF1BADE80500775B72 /* MADActivityProtocol.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; path = MADActivityProtocol.h; sourceTree = "<group>"; };
@@ -1886,7 +1885,6 @@
 			isa = PBXGroup;
 			children = (
 				4CF781471BADE5EA0050A67D /* MAD.h */,
-				4CBF04342E85164B00812022 /* AGENTS.md */,
 				4CA7C30F2EA445F900475743 /* Source */,
 				4CA7C3132EA44C8E00475743 /* Resources */,
 				4CF781521BADE5EA0050A67D /* MADTests */,

@@ -884,7 +884,6 @@
 
 /* Begin PBXFileReference section */
 		4C3F00292EA0000100000029 /* Licenses */ = {isa = PBXFileReference; lastKnownFileType = folder; name = Licenses; path = ../ThirdParty/Licenses; sourceTree = SOURCE_ROOT; };
-		A7F684831529DE32DF20727B /* MAD_STRATEGY.md */ = {isa = PBXFileReference; lastKnownFileType = net.daringfireball.markdown; name = MAD_STRATEGY.md; path = ../docs/project/product/MAD_STRATEGY.md; sourceTree = SOURCE_ROOT; };
 		4CDEAD0000000000000000A1 /* MADStoreConverter.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; path = MADStoreConverter.h; sourceTree = "<group>"; };
 		4CDEAD0000000000000000A2 /* MADStoreConverter.m */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.objc; path = MADStoreConverter.m; sourceTree = "<group>"; };
 		4CDEAD0000000000000000A3 /* MADStoreLegacyConverter.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; path = MADStoreLegacyConverter.h; sourceTree = "<group>"; };
@@ -1455,7 +1454,6 @@
 		4CBBA9561CFED6870033F63B /* MADQueryBuilderAddGroupDelegate.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = MADQueryBuilderAddGroupDelegate.h; sourceTree = "<group>"; };
 		4CBC501C1E1B508800B067AD /* MADMeta.plist */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = text.plist.xml; name = MADMeta.plist; path = Assets/MADMeta.plist; sourceTree = "<group>"; };
 		4CBE1CC718C5A6E6009675CE /* buildcounter.sh */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = text.script.sh; path = buildcounter.sh; sourceTree = "<group>"; };
-		4CBF04352E85171C00812022 /* AGENTS.md */ = {isa = PBXFileReference; lastKnownFileType = net.daringfireball.markdown; name = AGENTS.md; path = ../Compressor/AGENTS.md; sourceTree = SOURCE_ROOT; };
 		4CC3D6331BCB62BC00BDA5D3 /* Info.plist */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
 		4CC3D6391BCB6D9400BDA5D3 /* MADIcon22x29.png */ = {isa = PBXFileReference; lastKnownFileType = image.png; path = MADIcon22x29.png; sourceTree = "<group>"; };
 		4CC3D63A1BCB6D9400BDA5D3 /* MADIcon320.png */ = {isa = PBXFileReference; lastKnownFileType = image.png; path = MADIcon320.png; sourceTree = "<group>"; };
@@ -2524,7 +2522,6 @@
 			children = (
 				4C9A00002EA0000000000001 /* Mac */,
 				4C3F00292EA0000100000029 /* Licenses */,
-				A7F684831529DE32DF20727B /* MAD_STRATEGY.md */,
 				4C63B02E306AB71200FE4ECE /* MAD DesignerDebug.entitlements */,
 				4C296A7B2EA4CEF6007DB66E /* Resources */,
 				4C296A782EA4A160007DB66E /* Source */,
@@ -2550,7 +2547,6 @@
 		4C3A969A189F7CB6007AF476 /* Scripts */ = {
 			isa = PBXGroup;
 			children = (
-				4CBF04352E85171C00812022 /* AGENTS.md */,
 				4CBE1CC718C5A6E6009675CE /* buildcounter.sh */,
 			);
 			name = Scripts;
