@@ -1312,6 +1312,44 @@ bundle's header search path.
 - The macOS smoke suite can overlap a composed refresh with the next one
 - `MADDocumentTests` can time out opening a document on the macOS runner
 
+## CLI
+
+### `mad refresh` and `mad export` cannot carry per-source credentials for a composition
+- **Status:** Open (confirmed by inspection; no test yet)
+- **Where:** `CLI/Source/MADCLIRefresh.m:19-29,55` and
+  `CLI/Source/MADCLIExport.m:45-59` parse one `--credentials user:pass` and call
+  `-refreshWithCredentials:error:`; that overload forwards to the source-map overload
+  with `nil` (`CLI/Source/MADCLIDocument.m:119-121`). The engine and `mad serve` do
+  support per-source credentials: `MAD/Source/MADOperationRefresh.h:61-71`,
+  `MAD/Source/MADOperationRefresh.m:597-601`, and
+  `CLI/Source/MADCLIServe.m:293-319,863-870`. The command-line verbs have no option
+  that reaches the map.
+- **Behavior:** A composed document whose sources need different credentials cannot
+  be refreshed or exported by `mad refresh` or `mad export`. The one `--credentials`
+  is the fallback for every source, so a source with a different login fails and the
+  composition cannot refresh. SQLite sources and sources that share one credential
+  work. `mad serve` is not affected: its `refresh` request accepts a
+  `sourceCredentials` object keyed by query id.
+- **Why it matters:** `README.md:183` says `mad` resolves each source's credential
+  from the keychain with `--credentials` as the fallback, and
+  `docs/developers/cli.md` section 5.4 and the global-options table say the same. The
+  CLI does not read the keychain at all: `MADCLIDocument` only carries
+  `--credentials`, `MADCLIExport.m:26-27` records the access-group limitation, and
+  Linux excludes `MADKeyChain` (`Linux/cmake/MADSources.cmake:40-42`). The
+  `--no-keychain` flag is parsed (`CLI/Source/MADCLI.m:131-132`) but never read. The
+  only automated coverage of a two-source composition uses SQLite sources
+  (`CLI/serve-protocol.py:415-499`); `Linux/verify-cli.sh` covers single-source live
+  drivers, not a live multi-source composition.
+- **Now:** The documented `mad refresh`/`mad export` path is suitable for one live
+  source, or a composition whose sources share credentials; it is not a general
+  multi-database path. The `serve` protocol is the working per-source path today.
+- **Fix/decision:** Expose per-source credentials on `refresh` and `export` (a
+  repeatable `--source-credentials <query-id>:user:pass`, a credentials file, or a
+  documented `serve` workflow), or document the limitation and remove the keychain
+  claim. Add a test with two live sources on different credentials; skip when the
+  servers are unavailable.
+- **Test:** none yet; the missing coverage is part of the defect.
+
 ## Linux build
 
 ### GNUstep's `-enumeratorAtURL:…` yields URLs with the containing directory stripped
