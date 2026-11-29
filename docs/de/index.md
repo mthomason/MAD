@@ -11,120 +11,109 @@ lang: de-DE
 <p>Jeder Bericht ist ein portabler Abfragegraph, eine materialisierte SQLite-Tabelle und ein parametrisches Layout.</p>
 </div>
 
-MAD ist eine eingebettete Plattform für relationales Reporting für Ad-hoc-Abfragen, Berichte und Design: die Apps **MAD Designer** und **MAD Viewer** für iOS, natives macOS (`AppKit`) und Windows, die headless Engine, die sie unter Linux und Windows ausführt, und das offene `.mad`-Dokumentformat. Eine `.mad`-Datei enthält die gesamte Definition eines Berichts — den Schema-Snapshot der Datenbank, den Abfragegraphen (Tabellen, Joins, Prädikate, Gruppierungen) und das bandbasierte Layout seiner Elemente — in weniger als 100 KB, sauber getrennt von der materialisierten SQLite-Tabelle (`.maddb` + `.mdcache`), die sie beim Aktualisieren erzeugt. Ein **Kompositionsbericht** kann mehrere Berichte — jeden mit eigener Abfrage, eigenem Layout und eigenen Daten — in einem Dokument kombinieren und dabei MySQL, PostgreSQL, SQL Server und SQLite ohne einen Föderationsserver verknüpfen.
+MAD ist eine eingebettete Plattform für relationales Reporting für Ad-hoc-Abfragen, Berichte und Design: die Apps **MAD Designer** und **MAD Viewer** für natives macOS (`AppKit`), Windows und iOS, die headless Engine und die `mad`-CLI für Linux und Windows sowie das offene Dokumentformat `.mad`. Eine `.mad`-Datei enthält die gesamte Definition eines Berichts — den Schema-Snapshot der Datenbank, den Abfragegraphen (Tabellen, Joins, Prädikate, Gruppierungen) und das bandbasierte Layout seiner Elemente — in unter 100 KB, sauber getrennt von der materialisierten SQLite-Tabelle (`.maddb` + `.mdcache`), die sie beim Aktualisieren erzeugt. Ein **Kompositionsbericht** kombiniert mehrere Berichte — jeder mit eigener Abfrage, eigenem Layout und eigenen Daten — in einem Dokument und verknüpft MySQL, PostgreSQL, SQL Server und SQLite ohne Föderationsserver.
 
-Der Code liegt auf
-[github.com/mthomason/MAD](https://github.com/mthomason/MAD), unter MIT-Lizenz;
-die Namen und das App-Artwork sind von dieser Lizenz nicht abgedeckt (siehe
+Der Code ist unter
+[github.com/mthomason/MAD](https://github.com/mthomason/MAD) MIT-lizenziert;
+die Namen und das App-Artwork sind nicht von dieser Lizenz abgedeckt (siehe
 [NOTICE](https://github.com/mthomason/MAD/blob/master/NOTICE)).
 
-> **MAD Designer auf macOS ausprobieren (macOS 12.0+, Apple Silicon):**
-> * **Homebrew:** `brew install --cask mthomason/tap/mad-designer`
-> * **Direkter Download:** [**MAD-Designer-macOS.dmg**]({{ site.data.versions.release_base_url }}/MAD-Designer-macOS.dmg) | [**MAD-Designer-macOS.zip**]({{ site.data.versions.release_base_url }}/MAD-Designer-macOS.zip) *(bei direkten Downloads nach dem Kopieren nach `/Applications` einmal `xattr -cr "/Applications/MAD Designer.app"` ausführen)*
-> * **Version:** App {{ site.data.versions.macos_app_version}} / Engine {{ site.data.versions.engine_version}} ({{ site.data.versions.engine_revision}})
+**Plattformen.** Die Apps laufen unter macOS, Windows und iOS (iOS ist zwischen Releases und kehrt Anfang 2027 zurück). Die headless Engine und die `mad`-CLI werden unter Linux und Windows unterstützt. Die macOS-CLI ist ein Entwickler-Build, der über den iOS-Simulator läuft (`CLI/build.sh` und `xcrun simctl spawn booted`); sie ist kein natives macOS-Binary.
 
-> **MAD Designer unter Windows testen (Windows 10 1903+, Windows 11, 64 Bit):**
-> * **Direkter Download:** [**MAD-Designer-Windows-0.8.0.zip**]({{ site.data.versions.release_base_url}}/MAD-Designer-Windows-0.8.0.zip) *(unsigniert: Windows SmartScreen fragt — wählen Sie Weitere Informationen → Trotzdem ausführen; siehe [Windows-Anleitung](windows.html))*
-> * **Version:** App {{ site.data.versions.windows_app_version}} / Engine {{ site.data.versions.engine_version}} ({{ site.data.versions.engine_revision}}) · **Keine .NET-Installation nötig** (eigenständig)
+## In einer Minute ausprobieren
 
-**Sprachen.** Die Benutzeroberfläche ist in Englisch, vereinfachtem Chinesisch, Japanisch, brasilianischem Portugiesisch, Deutsch und lateinamerikanischem Spanisch verfügbar. Die Übersetzungen sind maschinell unterstützt und können Fehler enthalten; melden Sie sie unter <https://github.com/mthomason/MAD/issues>.
+* **macOS** (12.0+, Apple Silicon) — `brew install --cask mthomason/tap/mad-designer`, oder laden Sie die [DMG]({{ site.data.versions.release_base_url }}/MAD-Designer-macOS.dmg) / das [ZIP]({{ site.data.versions.release_base_url }}/MAD-Designer-macOS.zip) herunter. Bei einem direkten Download führen Sie nach dem Kopieren nach `/Applications` einmal `xattr -cr "/Applications/MAD Designer.app"` aus. Siehe [die macOS-Anleitung](macos.html).
+* **Windows** (10 1903+, 11, 64 Bit) — Laden Sie das [ZIP]({{ site.data.versions.release_base_url }}/MAD-Designer-Windows-{{ site.data.versions.release_tag | remove_first: "v" }}.zip) herunter. Es ist unsigniert, daher fragt SmartScreen nach: Wählen Sie Weitere Informationen → Trotzdem ausführen. Eigenständig; keine .NET-Installation. Siehe [die Windows-Anleitung](windows.html).
+* **Linux-CLI** (amd64, Docker) — laden Sie [mad-linux-amd64.tar.gz]({{ site.data.versions.release_base_url }}/mad-linux-amd64.tar.gz) herunter, dann laden und starten Sie das Image:
+
+  ```sh
+  docker load -i mad-linux-amd64.tar.gz
+  docker run --rm -v "$PWD:/docs:ro" mad-cli:{{ site.data.versions.release_tag | remove_first: "v" }} mad inspect /docs/Samples/Reports/Chinook-Standard.mad
+  ```
+
+* **Beispielberichte** — öffnen Sie [`Samples/Reports/Chinook-Standard.mad`](https://github.com/mthomason/MAD/tree/master/Samples/Reports) in MAD Designer und drücken Sie **Refresh**. Das SQLite-Beispiel braucht weder einen Datenbankserver noch Zugangsdaten.
+
+Die veröffentlichte Version ist App {{ site.data.versions.release_tag | remove_first: "v" }} / Engine {{ site.data.versions.engine_version }} ({{ site.data.versions.engine_revision }}).
+
+**Sprachen.** Die App-Oberfläche ist in Englisch, vereinfachtem Chinesisch, Japanisch, brasilianischem Portugiesisch, Deutsch und lateinamerikanischem Spanisch verfügbar. Die Übersetzungen sind maschinell unterstützt und können Fehler enthalten; melden Sie sie unter <https://github.com/mthomason/MAD/issues>.
 
 ## In Aktion
 
-**[MAD Designer für macOS](macos.html)** — native `AppKit`-Desktopanwendung (`NSDocument`, visuelle Abfrageleinwand für Tabellen und Joins, interaktive Minimap der Bereiche und bandbasierter Berichtsdesigner sowie seitenweise Anzeige von PDF/HTML/CSV/JSON-Berichten):
+MAD Designer für macOS: der Abfragedesigner und der Berichtsdesigner. Klicken Sie auf ein Vorschaubild, um das Bild in voller Größe zu sehen.
 
-![Arbeitsbereich MAD Query in der nativen macOS-Anwendung](../assets/macos-native-mad-query-de.webp)
+<div class="shot-grid">
+<figure class="shot-card">
+<a href="../assets/macos-native-mad-query-de.webp"><img src="../assets/macos-native-mad-query-de.webp" width="250" height="150" alt="Der MAD Query-Abfragedesigner in der nativen macOS-Anwendung"></a>
+<figcaption>macOS — Abfragedesigner</figcaption>
+</figure>
+<figure class="shot-card">
+<a href="../assets/macos-native-mad-designer-de.webp"><img src="../assets/macos-native-mad-designer-de.webp" width="250" height="150" alt="Der MAD Designer-Berichtsdesigner in der nativen macOS-Anwendung"></a>
+<figcaption>macOS — Berichtsdesigner</figcaption>
+</figure>
+</div>
 
-![Arbeitsbereich MAD Designer in der nativen macOS-Anwendung](../assets/macos-native-mad-designer-de.webp)
+Lesen Sie [die Kompositionsanleitung](composition.html) für das Modell, den Arbeitsablauf und die aktuellen Grenzen.
 
-**MAD Designer für iOS**, von der Auswahl einer Datenquelle bis zum fertigen
-Bericht in MAD Viewer:
+**MAD Designer für iOS**, von der Auswahl einer Datenquelle bis zum fertigen Bericht in MAD Viewer:
 
 <video controls playsinline preload="metadata" width="360"
   poster="../assets/app-preview-poster.png">
   <source src="../assets/app-preview.mp4" type="video/mp4">
-  Ihr Browser unterstützt das Video-Element nicht; die
+  Ihr Browser unterstützt das video-Element nicht; die
   <a href="../assets/app-preview.mp4">App-Vorschau</a> ist eine einfache MP4-Datei.
 </video>
 
-**Dieselbe Engine headless unter Linux**: `inspect`, `schema`, `query`, `refresh`
-und `export` über die `mad`-CLI, ohne Datenbankserver und ohne Zugangsdaten:
+**Dieselbe Engine headless unter Linux**: `inspect`, `schema`, `query`, `refresh` und `export` über die `mad`-CLI, ohne Datenbankserver und ohne Zugangsdaten:
 
-![Die mad-CLI beim Inspizieren, Abfragen, Aktualisieren und Exportieren eines .mad-Dokuments](../assets/mad-cli-demo.gif)
+<img src="../assets/mad-cli-demo.gif" width="640" alt="Die mad-CLI beim Inspizieren, Abfragen, Aktualisieren und Exportieren eines .mad-Dokuments">
 
-Der [exportierte Bericht](../assets/london.html) der Aufzeichnung ist reines HTML
-und lässt sich in jedem Browser öffnen.
+Der [exportierte Bericht](../assets/london.html) der Aufzeichnung ist reines HTML und lässt sich in jedem Browser öffnen.
+
+## Damit bauen
+
+Die Engine ist eine Einbettungsoberfläche: Eine Anwendung, die das Framework `MAD`, einen Datenbanktreiber (`MADMySQL`, `MADPostgres`, `MADTdsClient` oder den eingebauten SQLite-Treiber) und `MADSqlite3` für den lokalen Zeilen-Cache linkt, hat relationales Reporting ohne Server im Spiel. Die `mad`-CLI ist diese Engine in Kommandozeilengewand — `inspect`, `schema`, `query`, `refresh`, `export`, `write` und das JSON-Protokoll `serve`. Treiber und Exportformate registrieren sich selbst (`MADDatabaseDriverRegistry`, `MADReportExporterRegistry`), sodass das Hinzufügen einer Datenquelle oder eines Ausgabeformats eine Unterklasse ist, kein Fork; ein zusammengesetztes Dokument wird über `MADOperationRefreshComposed` aktualisiert, denselben Pfad, den die Apps verwenden. Zwölf der vierzehn Frameworks sind frei von UIKit und lassen sich headless bauen, und die Linux-Suite führt 130 Suiten und 1.313 Tests aus.
+
+Beginnen Sie beim [Entwickler-Hub](developers/) für die Einbettungsoberfläche und die Befehle zum [Bauen und Verifizieren](developers/), und lesen Sie dann die [CLI-Anleitung](developers/cli.html), das [Tutorial zum Schreiben von Treibern](tutorials/driver-authoring.html) und den [Entwurf für das Datenobjekt](developers/data-object.html). Die [README](https://github.com/mthomason/MAD/blob/master/translations/README_de.md) des Repositories enthält den Ein-Minuten-Schnellstart, und [`mad-action`](https://github.com/mthomason/mad-action) führt eine eingecheckte `.mad` in GitHub Actions aus.
+
+## Mitmachen
+
+MAD ist ein Maintainer und ein offener Entwicklungsprozess; Beiträge jeder Größe sind willkommen. Gute erste Bereiche:
+
+* **Dokumentation** — eine Korrektur, ein klareres Beispiel oder eine Übersetzungskorrektur.
+* **Tests** — ein Test, der einen echten Fehler festnagelt, mit dem vor der Korrektur verstandenen Fehlschlag.
+* **Ein Exporter** — ein neues Ausgabeformat über `MADReportExporterRegistry`.
+* **Eine Treiberkorrektur** — eine Verbesserung am vorhandenen MySQL-, SQL Server-, PostgreSQL- oder SQLite-Treiber. Ein ganz neuer Treiber ist eine größere Aufgabe; das [Tutorial](tutorials/driver-authoring.html) führt durch.
+
+Suchen Sie nach dem Label [`good first issue`](https://github.com/mthomason/MAD/issues?q=is%3Aissue+is%3Aopen+label%3A%22good+first+issue%22), fragen Sie in den [Diskussionen](https://github.com/mthomason/MAD/discussions) und lesen Sie [CONTRIBUTING.md](https://github.com/mthomason/MAD/blob/master/CONTRIBUTING.md) vor Ihrem ersten Pull Request.
+
+## Für Agenten
+
+Ein KI-Agent sollte mit [AGENTS.md](https://github.com/mthomason/MAD/blob/master/AGENTS.md) und den beiden Repository-Skills beginnen: [`mad-verify`](https://github.com/mthomason/MAD/blob/master/.claude/skills/mad-verify/SKILL.md) leitet eine Änderung zur günstigsten Verifikation, die wegen ihr bestehen oder scheitern kann, und [`mad-headless-port`](https://github.com/mthomason/MAD/blob/master/.claude/skills/mad-headless-port/SKILL.md) portiert eine Quelldatei in die headless Engine. Die ersten Aufgaben sind dieselben wie die menschlichen Bereiche: eine Dokumentationskorrektur, ein Test, der einen Fehler festnagelt, oder ein kleiner Exporter.
 
 ## Warum MAD
 
-* **Interoperabel durch Kontrakt.** Statt einmalige SQL-Skripte und
-  maßgeschneiderten Dashboard-Klebstoff über eine Organisation zu verteilen,
-  bündelt eine `.mad`-Datei den Schema-Kontrakt, den Abfrage-AST und das
-  Präsentationslayout in einem einzigen einsehbaren, diffbaren Artefakt, das
-  byte-identisches SQL und byte-identische Exporte auf Apple- und
-  Linux-Plattformen erzeugt.
-* **Geschrieben, nicht zusammengesetzt.** Die SQL-Erzeugung, der SQL-Parser, die
-  Datenbanktabellen-Engine, der Speicher, das Layoutmodell und der Renderer sind
-  eigenentwickeltes Objective-C über vierzehn Frameworks. Drittanbieter-Code
-  beschränkt sich auf die Verbindungsebene — MariaDB Connector/C, FreeTDS,
-  `libpq`, SQLite — plus `libarchive`/`bzip2` und `zint` für Barcodes. Kein
-  proprietäres Reporting-SDK wird weiterverkauft.
-* **Mobile-first, speicherbudgetiert.** Ein Refresh liest die Ergebnismenge
-  einmal in einen SQLite-Zeilen-Cache (`MADDataTableFast`) und berechnet von dort
-  zweistufige Gruppierungen und Aggregate, sodass das seitenweise Rendern im
-  Speicher eines Telefons schnell bleibt.
-* **Einbettbar und portabel.** Zwölf der vierzehn Frameworks sind frei von UIKit
-  und lassen sich headless bauen; sie bestehen 1.313 Tests unter Linux in Docker.
-  Der `.mad`-Container ist ein bzip2-tar-Archiv mit einem portablen
-  SQLite-Speicher; zum Öffnen ist kein Apple-Framework erforderlich.
+* **Interoperabel durch Vertrag.** Eine `.mad`-Datei bündelt den Schema-Vertrag, den Abfrage-AST und das Präsentationslayout in einem einzigen einsehbaren, diffbaren Artefakt, das byte-identisches SQL und byte-identische Exporte auf Apple-, Windows- und Linux-Plattformen erzeugt.
+* **Geschrieben, nicht zusammengesetzt.** Die SQL-Generierung, der SQL-Parser, die Datenbanktabellen-Engine, der Speicher, das Layoutmodell und der Renderer sind eigenentwickeltes Objective-C über vierzehn Frameworks. Drittanbieter-Code beschränkt sich auf die Verbindungsebene — MariaDB Connector/C, FreeTDS, `libpq`, SQLite — plus `libarchive`/`bzip2` und `zint` für Barcodes.
+* **Mobile-first, einbettbar und portabel.** Eine Aktualisierung liest die Ergebnismenge einmal in einen SQLite-Zeilen-Cache (`MADDataTableFast`) und berechnet Gruppierungen und Aggregate von dort, sodass gerendertes Paging auf einem Telefon schnell bleibt; zwölf der vierzehn Frameworks sind frei von UIKit und bestehen 1.313 Tests unter Linux in Docker.
 
 ## Das `.mad`-Format
 
-Lesen Sie zuerst die [Einführung in die Spezifikation](README.html) oder springen Sie direkt zu einem Kapitel:
+Lesen Sie zuerst die [Einführung in die Spezifikation](README.html), oder springen Sie zu einem Kapitel:
 
 [Was ein Dokument ist](01-document.html) ·
 [Der Container](02-container.html) ·
 [Der Speicher](03-store.html) ·
 [Lesen und Schreiben](04-reading-writing.html) ·
 [Begleitdateien](05-companion-files.html) ·
-[Fallstricke](06-hazards.html) ·
+[Gefahren](06-hazards.html) ·
 [Normativ `v1`](07-normative.html) ·
 [Offene Fragen](08-open-questions.html) ·
 [Verifikation](09-verification.html)
 
-## Die Engine verwenden
-
-* [MAD Designer für macOS](macos.html) — die native `AppKit`-Desktop-App:
-  visuelle Abfrageleinwand, bandbasierter Berichtsdesigner mit Minimap und
-  Inspector, seitenweise Anzeige und wie man sie aus dem Quellcode baut oder
-  paketiert.
-* [Kompositionsberichte](composition.html) — kombinieren Sie Berichte aus
-  mehreren Datenbanken in einem portablen `.mad`-Dokument; jede Quelle behält
-  ihr Layout und ihre Daten, und das Ergebnis verknüpft sie.
-* [Bauen und testen](https://github.com/mthomason/MAD#build-and-test) —
-  die genauen Befehle für die iOS-Suites, die nativen macOS-Suites und den
-  Linux-Build.
-* [Die `mad`-CLI](https://github.com/mthomason/MAD#try-it) — eine `.mad`-Datei
-  mit einer Zeile aus Docker inspizieren, aktualisieren und exportieren.
-* [mad-action](https://github.com/mthomason/mad-action) — eine eingecheckte
-  `.mad`-Datei in GitHub Actions ausführen und ihren Export hochladen;
-  `mthomason/mad-action@v1`.
-* [Tutorial zum Schreiben eines Treibers](tutorials/driver-authoring.html) — der
-  vorgesehene erste Beitrag: `MADDatabase` ableiten, den Treiber registrieren,
-  Zeilen zurückgeben.
-
-## Entwickler
-
-Binden Sie die Engine ein, steuern Sie sie über das `mad`-Kommandozeilenwerkzeug und lesen Sie den Datenobjekt-Vertrag und die Architekturunterlagen: [Entwicklerdokumentation](developers/).
-
 ## Die Richtung
 
-[Vision](vision.html) — von Berichten zu kombinierbaren Datenobjekten, lokal
-materialisierten Abfragen mit mehreren Quellen, einer eingebetteten und headless
-Engine, Darstellung jenseits des Papierparadigmas und KI-verfassten, editierbaren
-Dokumenten.
+[Vision](vision.html) — von Berichten zu kombinierbaren Datenobjekten, lokal materialisierten Abfragen mit mehreren Quellen, einer eingebetteten und headless Engine, Präsentation jenseits des Papierparadigmas und KI-verfassten, editierbaren Dokumenten.
 
 ---
 
-Die App **MAD Designer** — der Berichtsdesigner, der auf dieser Engine aufbaut —
-hat ihre eigene Website unter [mad.everydayapps.com](https://mad.everydayapps.com/).
+Die App **MAD Designer** — der auf dieser Engine gebaute Berichtsdesigner — hat ihre eigene Website unter [mad.everydayapps.com](https://mad.everydayapps.com/).
