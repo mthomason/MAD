@@ -31,7 +31,8 @@ also not linked from `AGENTS.md`, so an agent doing ordinary code work never see
 
 The annotation state measured 2026-11-29 across the twelve headless frameworks: 513 headers,
 of which 86 have an `NS_ASSUME_NONNULL` region (all balanced, none nested), 18 carry
-`nullable`/`_Nullable` annotations without a region, and 409 are bare, so their pointers are
+nullability annotations (`nullable`/`_Nullable` or `nonnull`/`_Nonnull`) without a region,
+and 409 are bare, so their pointers are
 "unspecified" and the compiler assumes nothing. All framework projects set
 `CLANG_ANALYZER_NONNULL` and `CLANG_WARN_NULLABLE_TO_NONNULL_CONVERSION`; none sets
 `CLANG_WARN_NULLABILITY_COMPLETENESS`.

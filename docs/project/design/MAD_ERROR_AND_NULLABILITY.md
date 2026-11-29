@@ -140,9 +140,9 @@ sweep.
 
 ### 5.1 The unwrapped annotated headers
 
-Eighteen headers carry `nullable`/`_Nullable` annotations without an
-`NS_ASSUME_NONNULL` region. Wrap each when its framework is adopted; the annotations
-already present stay.
+Eighteen headers carry nullability annotations (`nullable`/`_Nullable` or
+`nonnull`/`_Nonnull`) without an `NS_ASSUME_NONNULL` region. Wrap each when its framework
+is adopted; the annotations already present stay.
 
 - `MADFoundation/Source/MADExclusivityController.h`
 - `MADFoundation/Source/MADOperationQueue.h`
