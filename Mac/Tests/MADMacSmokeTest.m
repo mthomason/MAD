@@ -97,18 +97,46 @@ static BOOL MADSmokeDrainRefreshQueue(MADMacDocument *doc, NSTimeInterval timeou
 }
 
 // Refreshes a composed document through the Viewer's own action, waits for the
-// expected row count (or a refresh error), then waits for the refresh operation itself
-// to finish before returning.
+// expected rows, and then waits for the refresh itself to finish: the row count and
+// lastRefreshError are the *result* of the operation, so the verdict is taken after
+// its completion has run, never while it is still in flight.
+//
+// Waiting on the row count alone was the 2026-11-29 recurrence (macOS verification
+// run 46269662064, exit 212).  The count can reach its target while the operation is
+// still running; the operation's main-queue completion -- the block that publishes
+// lastRefreshError and posts MADMacDocumentDidRefreshNotification -- can still be
+// pending.  A late failure from one step was then attributed to the next step, which
+// reported "expected 3 rows" with a nil error.  The notification is posted inside that
+// completion just before the Viewer's handler, so waiting for it and then draining the
+// queue means the error belongs to the step that owns it.
 static BOOL MADSmokeRefreshComposed(MADMacDocument *doc, MADMacViewerViewController *viewer, NSUInteger expectedRows) {
+	__block BOOL completed = NO;
+	id observer = [[NSNotificationCenter defaultCenter] addObserverForName:MADMacDocumentDidRefreshNotification
+																   object:doc
+																	queue:nil
+															   usingBlock:^(NSNotification * __unused note) {
+		completed = YES;
+	}];
 	[viewer refreshReportAction:nil];
 	NSDate *deadline = [NSDate dateWithTimeIntervalSinceNow:30.0];
-	while ([doc.headlessDocument.dataTable numberOfRows] != expectedRows &&
-		   viewer.lastRefreshError == nil && deadline.timeIntervalSinceNow > 0) {
+	while (!completed && deadline.timeIntervalSinceNow > 0) {
 		[[NSRunLoop currentRunLoop] runMode:NSDefaultRunLoopMode beforeDate:[NSDate dateWithTimeIntervalSinceNow:0.02]];
 	}
-	BOOL matched = [doc.headlessDocument.dataTable numberOfRows] == expectedRows && viewer.lastRefreshError == nil;
-	if (!MADSmokeDrainRefreshQueue(doc, 30.0)) {
+	[[NSNotificationCenter defaultCenter] removeObserver:observer];
+	if (!completed) {
+		fprintf(stderr, "MADSmokeRefreshComposed: the refresh did not complete within 30 s\n");
 		return NO;
+	}
+	if (!MADSmokeDrainRefreshQueue(doc, 30.0)) {
+		fprintf(stderr, "MADSmokeRefreshComposed: the refresh queue did not drain\n");
+		return NO;
+	}
+	NSUInteger rows = [doc.headlessDocument.dataTable numberOfRows];
+	BOOL matched = rows == expectedRows && viewer.lastRefreshError == nil;
+	if (!matched) {
+		fprintf(stderr, "MADSmokeRefreshComposed: expected %lu rows, saw %lu; error: %s\n",
+				(unsigned long)expectedRows, (unsigned long)rows,
+				viewer.lastRefreshError.description.UTF8String ?: "none");
 	}
 	return matched;
 }
