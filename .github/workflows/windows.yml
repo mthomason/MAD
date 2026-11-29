@@ -110,8 +110,14 @@ jobs:
         env:
           MAD_EXE: ${{ github.workspace }}\Windows\Engine\build\mad.exe
         run: |
-          dotnet test Windows/App/Mad.Designer.Windows.slnx --nologo -v minimal `
-            --logger trx --results-directory TestResults
+          # The two test projects drive the same London fixture and SQLite caches.
+          # Running the solution lets VSTest start them concurrently, which
+          # intermittently produces "database is locked" or a null Viewer preview.
+          # Keep the projects sequential.
+          dotnet test Windows/Client/Mad.Client.Tests/Mad.Client.Tests.csproj --nologo -v minimal `
+            --logger trx --results-directory TestResults/Client
+          dotnet test Windows/App/Mad.Designer.Windows.Tests/Mad.Designer.Windows.Tests.csproj --nologo -v minimal `
+            --logger trx --results-directory TestResults/App
 
       - name: Upload test results
         if: failure()
