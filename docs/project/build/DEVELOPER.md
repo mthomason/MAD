@@ -62,6 +62,43 @@ xcodebuild test -workspace Reports.xcworkspace -scheme MADFoundation \
 (The `OS=` qualifier is needed when several simulator runtimes are installed and
 the newest one has no device of that name.)
 
+## The Windows engine asset
+
+`.github/workflows/windows.yml` does not build the engine. The engine needs the
+elevated Windows workstation (Visual Studio, MSYS2, Clang, GNUstep from source —
+see `docs/developers/build/windows.md`), so the workflow downloads the
+`mad-windows-x64.zip` asset attached to a release and runs the .NET suites
+against it. Two values in the workflow pin that asset:
+
+```yaml
+MAD_ENGINE_TAG: v0.8.0
+MAD_ENGINE_SHA256: 07aee54851c475c436741a90c993c91446159a0b6bee6f1d56ea9f7f7a8ea29a
+```
+
+The checksum is verified before extraction, so a replaced, truncated, or
+different asset fails the download step with the actual and expected hashes
+rather than being used. The capability gate after it (`mad.exe version --json`
+must advertise `query-composition`) catches a stale engine whose protocol is
+too old; the checksum catches everything else.
+
+Refresh the pin when a release carries a new engine. This is the checklist:
+
+1. On the elevated workstation, from the release commit at `C:\dev\MAD`:
+   `pwsh -File .\Windows\Engine\build.ps1`, then
+   `pwsh -File .\Windows\package.ps1`. The second produces
+   `mad-windows-x64.zip` and its `.sha256` beside the app's release zip.
+2. Attach both files to the new release tag (`gh release upload <tag>
+   mad-windows-x64.zip mad-windows-x64.zip.sha256`).
+3. Record the hash: `(Get-FileHash -Algorithm SHA256 .\mad-windows-x64.zip).Hash`.
+   It must equal the contents of the `.sha256` sidecar.
+4. Update `MAD_ENGINE_TAG` and `MAD_ENGINE_SHA256` in
+   `.github/workflows/windows.yml` in one commit.
+5. Open the PR. Windows verification downloads the asset, verifies the hash,
+   and the capability gate proves the engine answers this branch's protocol.
+
+Do not copy the hashes from the preview of a replaced asset or reuse the
+previous release's values: the step's error names this section when they drift.
+
 ## Test Databases (Docker)
 
 The live suites and the CLI fixtures use three containers, each created and
