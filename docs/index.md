@@ -10,34 +10,66 @@ image: /assets/og-card.png
 <p>Every report is a portable query graph, a materialized SQLite table, and a parametric layout.</p>
 </div>
 
-MAD is an embedded relational reporting platform for ad hoc query, reporting, and design: the **MAD Designer** and **MAD Viewer** apps for iOS, native macOS (`AppKit`), and Windows, the headless engine that runs them on Linux and Windows, and the open `.mad` document format. A `.mad` file holds a report's whole definition — the database schema snapshot, the query graph (tables, joins, predicates, groupings), and the banded layout of its elements — in under 100 KB, cleanly separated from the materialized SQLite table (`.maddb` + `.mdcache`) it produces on refresh. A **Composition Report** can combine several reports — each keeping its own query, layout, and data — into one document, joining MySQL, PostgreSQL, SQL Server, and SQLite without a federation server.
+MAD is an embedded relational reporting platform for ad hoc query, reporting, and design: the **MAD Designer** and **MAD Viewer** apps for macOS (native `AppKit`), Windows, and iOS, the headless engine and `mad` CLI for Linux and Windows, and the open `.mad` document format. A `.mad` file holds a report's whole definition — the database schema snapshot, the query graph (tables, joins, predicates, groupings), and the banded layout of its elements — in under 100 KB, cleanly separated from the materialized SQLite table (`.maddb` + `.mdcache`) it produces on refresh. A **Composition Report** combines several reports — each keeping its own query, layout, and data — into one document, joining MySQL, PostgreSQL, SQL Server, and SQLite without a federation server.
 
 The code is at
 [github.com/mthomason/MAD](https://github.com/mthomason/MAD), MIT-licensed;
 the names and app artwork are not covered by that licence (see
 [NOTICE](https://github.com/mthomason/MAD/blob/master/NOTICE)).
 
-> **Try MAD Designer on macOS (macOS 12.0+, Apple Silicon):**
-> * **Homebrew:** `brew install --cask mthomason/tap/mad-designer`
-> * **Direct Download:** [**MAD-Designer-macOS.dmg**]({{ site.data.versions.release_base_url }}/MAD-Designer-macOS.dmg) | [**MAD-Designer-macOS.zip**]({{ site.data.versions.release_base_url }}/MAD-Designer-macOS.zip) *(for direct downloads, run `xattr -cr "/Applications/MAD Designer.app"` once after copying to `/Applications`)*
-> * **Version:** app {{ site.data.versions.macos_app_version }} / engine {{ site.data.versions.engine_version }} ({{ site.data.versions.engine_revision }})
+**Platforms.** The apps run on macOS, Windows, and iOS (iOS is between releases and returns in early 2027). The headless engine and `mad` CLI are supported on Linux and Windows. The macOS CLI is a developer build that runs through the iOS Simulator (`CLI/build.sh` and `xcrun simctl spawn booted`); it is not a native macOS binary.
 
-> **Try MAD Designer on Windows (Windows 10 1903+, Windows 11, 64-bit):**
-> * **Direct Download:** [**MAD-Designer-Windows-0.8.0.zip**]({{ site.data.versions.release_base_url }}/MAD-Designer-Windows-0.8.0.zip) *(unsigned: Windows SmartScreen will ask — choose More info → Run anyway; see [the Windows guide](windows.html))*
-> * **Version:** app {{ site.data.versions.windows_app_version }} / engine {{ site.data.versions.engine_version }} ({{ site.data.versions.engine_revision }}) · **No .NET install needed** (self-contained)
+## Try it in a minute
+
+* **macOS** (12.0+, Apple Silicon) — `brew install --cask mthomason/tap/mad-designer`, or download the [DMG]({{ site.data.versions.release_base_url }}/MAD-Designer-macOS.dmg) / [ZIP]({{ site.data.versions.release_base_url }}/MAD-Designer-macOS.zip). For a direct download, run `xattr -cr "/Applications/MAD Designer.app"` once after copying to `/Applications`. See [the macOS guide](macos.html).
+* **Windows** (10 1903+, 11, 64-bit) — download the [ZIP]({{ site.data.versions.release_base_url }}/MAD-Designer-Windows-{{ site.data.versions.release_tag | remove_first: "v" }}.zip). It is unsigned, so SmartScreen will ask: choose More info → Run anyway. Self-contained; no .NET install. See [the Windows guide](windows.html).
+* **Linux CLI** (amd64, Docker) — download [mad-linux-amd64.tar.gz]({{ site.data.versions.release_base_url }}/mad-linux-amd64.tar.gz), then load and run the image:
+
+  ```sh
+  docker load -i mad-linux-amd64.tar.gz
+  docker run --rm -v "$PWD:/docs:ro" mad-cli:{{ site.data.versions.release_tag | remove_first: "v" }} mad inspect /docs/Samples/Reports/Chinook-Standard.mad
+  ```
+
+* **Sample reports** — open [`Samples/Reports/Chinook-Standard.mad`](https://github.com/mthomason/MAD/tree/master/Samples/Reports) in MAD Designer and press **Refresh**. The SQLite sample needs no database server and no credentials.
+
+The published release is app {{ site.data.versions.release_tag | remove_first: "v" }} / engine {{ site.data.versions.engine_version }} ({{ site.data.versions.engine_revision }}).
 
 **Languages.** The application UI is available in English, Simplified Chinese, Japanese, Brazilian Portuguese, German, and Latin American Spanish. Translations are machine-assisted and may contain errors; report them at <https://github.com/mthomason/MAD/issues>.
 
 ## See it
 
-**[MAD Designer for macOS](macos.html)** — native `AppKit` desktop application (`NSDocument`, visual table/join query canvas, interactive section minimap and banded report designer, and paginated PDF/HTML/CSV/JSON report viewer):
+Composition Reports on macOS (top row) and Windows (bottom row): the query designer, the report designer, and the viewer, each over the cross-database sample. Click a thumbnail for the full-size image.
 
-![MAD Query workspace in the native macOS application](assets/macos-native-mad-query.webp)
+<div class="shot-grid">
+<figure class="shot-card">
+<a href="assets/composition/macos-query.webp"><img src="assets/composition/thumbs/macos-query.jpg" width="250" height="150" alt="The macOS query designer joining MySQL, PostgreSQL, and SQL Server sources"></a>
+<figcaption>macOS — Query designer</figcaption>
+</figure>
+<figure class="shot-card">
+<a href="assets/composition/macos-designer.webp"><img src="assets/composition/thumbs/macos-designer.jpg" width="250" height="150" alt="The macOS report designer laying out a composition report"></a>
+<figcaption>macOS — Report designer</figcaption>
+</figure>
+<figure class="shot-card">
+<a href="assets/composition/macos-viewer.webp"><img src="assets/composition/thumbs/macos-viewer.jpg" width="250" height="150" alt="The macOS viewer rendering a cross-database composition report"></a>
+<figcaption>macOS — Viewer</figcaption>
+</figure>
+<figure class="shot-card">
+<a href="assets/composition/windows-query.webp"><img src="assets/composition/thumbs/windows-query.jpg" width="250" height="150" alt="The Windows query designer joining MySQL, PostgreSQL, and SQL Server sources"></a>
+<figcaption>Windows — Query designer</figcaption>
+</figure>
+<figure class="shot-card">
+<a href="assets/composition/windows-designer.webp"><img src="assets/composition/thumbs/windows-designer.jpg" width="250" height="150" alt="The Windows report designer laying out a composition report"></a>
+<figcaption>Windows — Report designer</figcaption>
+</figure>
+<figure class="shot-card">
+<a href="assets/composition/windows-viewer.webp"><img src="assets/composition/thumbs/windows-viewer.jpg" width="250" height="150" alt="The Windows viewer rendering a cross-database composition report"></a>
+<figcaption>Windows — Viewer</figcaption>
+</figure>
+</div>
 
-![MAD Designer workspace in the native macOS application](assets/macos-native-mad-designer.webp)
+Read [the composition guide](composition.html) for the model, the workflow, and the current limits.
 
-**MAD Designer for iOS**, from choosing a data source to reading the finished report in
-MAD Viewer:
+**MAD Designer for iOS**, from choosing a data source to reading the finished report in MAD Viewer:
 
 <video controls playsinline preload="metadata" width="360"
   poster="assets/app-preview-poster.png">
@@ -49,32 +81,37 @@ MAD Viewer:
 **The same engine headless on Linux**: `inspect`, `schema`, `query`, `refresh`, and
 `export` through the `mad` CLI, with no database server and no credentials:
 
-![The mad CLI inspecting, querying, refreshing and exporting a .mad document](assets/mad-cli-demo.gif)
+<img src="assets/mad-cli-demo.gif" width="640" alt="The mad CLI inspecting, querying, refreshing, and exporting a .mad document">
 
 The recording's [exported report](assets/london.html) is plain HTML, opened in
 any browser.
 
+## Build with it
+
+The engine is an embedding surface: an application that links the `MAD` framework, a database driver (`MADMySQL`, `MADPostgres`, `MADTdsClient`, or the built-in SQLite driver), and `MADSqlite3` for the local row cache has relational reporting with no server in the loop. The `mad` CLI is that engine wearing a command line — `inspect`, `schema`, `query`, `refresh`, `export`, `write`, and the `serve` JSON protocol. Drivers and export formats self-register (`MADDatabaseDriverRegistry`, `MADReportExporterRegistry`), so adding a data source or an output format is a subclass, not a fork; a composed document refreshes through `MADOperationRefreshComposed`, the same path the apps use. Twelve of the fourteen frameworks are UIKit-free and build headlessly, and the Linux suite runs 130 suites and 1,313 tests.
+
+Start at the [developer hub](developers/) for the embedding surface and the [build-and-verify](developers/#build-and-verify) commands, then read the [CLI guide](developers/cli.html), the [driver-authoring tutorial](tutorials/driver-authoring.html), and the [data-object design](developers/data-object.html). The repository [README](https://github.com/mthomason/MAD#try-it-in-a-minute) carries the one-minute quick start, and [`mad-action`](https://github.com/mthomason/mad-action) runs a checked-in `.mad` in GitHub Actions.
+
+## Contribute
+
+MAD is one maintainer and an open development process; contributions of every size are welcome. Good first lanes:
+
+* **Docs** — a correction, a clearer example, or a translation fix.
+* **Tests** — a test that pins a real bug, with the failure understood before the fix.
+* **An exporter** — a new output format through `MADReportExporterRegistry`.
+* **A driver fix** — an improvement to the existing MySQL, SQL Server, PostgreSQL, or SQLite driver. A brand-new driver is a larger task; the [tutorial](tutorials/driver-authoring.html) walks it through.
+
+Look for the [`good first issue`](https://github.com/mthomason/MAD/issues?q=is%3Aissue+is%3Aopen+label%3A%22good+first+issue%22) label, ask in [Discussions](https://github.com/mthomason/MAD/discussions), and read [CONTRIBUTING.md](https://github.com/mthomason/MAD/blob/master/CONTRIBUTING.md) before your first pull request.
+
+## For agents
+
+An AI agent should start with [AGENTS.md](https://github.com/mthomason/MAD/blob/master/AGENTS.md) and the two repository skills: [`mad-verify`](https://github.com/mthomason/MAD/blob/master/.claude/skills/mad-verify/SKILL.md) routes a change to the cheapest verification that can pass or fail because of it, and [`mad-headless-port`](https://github.com/mthomason/MAD/blob/master/.claude/skills/mad-headless-port/SKILL.md) ports a source file into the headless engine. The good first tasks are the human lanes above: a docs correction, a test that pins a bug, or a small exporter.
+
 ## Why MAD
 
-* **Interoperable by contract.** Instead of scattering one-off SQL scripts and
-  bespoke dashboard glue across an organization, a `.mad` file packages the
-  schema contract, the query AST, and the presentation layout into one
-  inspectable, diffable artifact that produces byte-identical SQL and exports
-  across Apple and Linux.
-* **Written, not assembled.** The SQL generation, the SQL parser, the
-  data-table engine, the store, the layout model, and the renderer are
-  first-party Objective-C across fourteen frameworks. Third-party code is
-  limited to the wire — MariaDB Connector/C, FreeTDS, `libpq`, SQLite — plus
-  `libarchive`/`bzip2` and `zint` for barcodes. No reporting SDK is being
-  resold.
-* **Mobile-first, memory-budgeted.** A refresh reads the result set once
-  into a SQLite row cache (`MADDataTableFast`) and computes two-pass groupings
-  and aggregates from there, so paginated rendering stays fast within a
-  phone's memory.
-* **Embeddable and portable.** Twelve of the fourteen frameworks are
-  UIKit-free and build headlessly, passing 1,313 tests on Linux in Docker.
-  The `.mad` container is a bzip2 tar archive holding a portable SQLite store;
-  no Apple framework is required to open it.
+* **Interoperable by contract.** A `.mad` file packages the schema contract, the query AST, and the presentation layout into one inspectable, diffable artifact that produces byte-identical SQL and exports across Apple, Windows, and Linux.
+* **Written, not assembled.** The SQL generation, the SQL parser, the data-table engine, the store, the layout model, and the renderer are first-party Objective-C across fourteen frameworks. Third-party code is limited to the wire — MariaDB Connector/C, FreeTDS, `libpq`, SQLite — plus `libarchive`/`bzip2` and `zint` for barcodes.
+* **Mobile-first, embeddable, and portable.** A refresh reads the result set once into a SQLite row cache (`MADDataTableFast`) and computes groupings and aggregates from there, so paginated rendering stays fast on a phone; twelve of the fourteen frameworks are UIKit-free and pass 1,313 tests on Linux in Docker.
 
 ## The `.mad` format
 
@@ -89,29 +126,6 @@ Read the [introduction to the specification](README.html) first, or jump to a ch
 [Normative `v1`](07-normative.html) ·
 [Open questions](08-open-questions.html) ·
 [Verification](09-verification.html)
-
-## Using the engine
-
-* [MAD Designer for macOS](macos.html) — the native `AppKit` desktop app:
-  visual query canvas, banded report designer with minimap and inspector,
-  paginated viewer, and how to build or package it from source.
-* [Composition Reports](composition.html) — combine reports from several
-  databases into one portable `.mad` document; each source keeps its layout
-  and data, and the Result joins them.
-* [Build and test](https://github.com/mthomason/MAD#build-and-test) —
-  the exact commands for the iOS suites, the native macOS suites, and the Linux build.
-* [The `mad` CLI](https://github.com/mthomason/MAD#try-it) — inspect,
-  refresh, and export a `.mad` from Docker in one line.
-* [mad-action](https://github.com/mthomason/mad-action) — run a checked-in
-  `.mad` in GitHub Actions and upload its export; `mthomason/mad-action@v1`.
-* [Driver-authoring tutorial](tutorials/driver-authoring.html) — the
-  intended first contribution: subclass `MADDatabase`, register the
-  driver, return rows.
-
-## Developers
-
-Embed the engine, drive it from the `mad` CLI, and read the data-object and
-architecture records: [developer documentation](developers/).
 
 ## The direction
 
