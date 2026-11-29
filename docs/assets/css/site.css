@@ -644,6 +644,54 @@ body.no-toc .docs-layout {
 	margin: 1rem 0;
 }
 
+/* Composition screenshot gallery */
+.shot-grid {
+	display: grid;
+	grid-template-columns: repeat(3, minmax(0, 1fr));
+	gap: 14px;
+	margin: 1.25rem 0;
+}
+
+.shot-card {
+	margin: 0;
+	padding: 0;
+	border: 1px solid var(--border);
+	border-radius: 10px;
+	background: var(--surface-alt);
+	overflow: hidden;
+}
+
+.shot-card a {
+	display: block;
+}
+
+.shot-card img {
+	display: block;
+	width: 100%;
+	height: auto;
+	border: 0;
+	border-radius: 0;
+}
+
+.shot-card figcaption {
+	padding: 0.55rem 0.7rem;
+	color: var(--muted);
+	font-size: 0.82rem;
+	line-height: 1.35;
+}
+
+@media (max-width: 700px) {
+	.shot-grid {
+		grid-template-columns: repeat(2, minmax(0, 1fr));
+	}
+}
+
+@media (max-width: 460px) {
+	.shot-grid {
+		grid-template-columns: 1fr;
+	}
+}
+
 /* Translation note */
 .translation-note {
 	margin-top: 2rem;
