@@ -1330,9 +1330,9 @@ bundle's header search path.
   composition cannot refresh. SQLite sources and sources that share one credential
   work. `mad serve` is not affected: its `refresh` request accepts a
   `sourceCredentials` object keyed by query id.
-- **Why it matters:** `README.md:183` says `mad` resolves each source's credential
-  from the keychain with `--credentials` as the fallback, and
-  `docs/developers/cli.md` section 5.4 and the global-options table say the same. The
+- **Why it matters:** `docs/developers/cli.md` section 5.4 and the global-options
+  table say `mad` resolves each source's credential from the keychain with
+  `--credentials` as the fallback. The
   CLI does not read the keychain at all: `MADCLIDocument` only carries
   `--credentials`, `MADCLIExport.m:26-27` records the access-group limitation, and
   Linux excludes `MADKeyChain` (`Linux/cmake/MADSources.cmake:40-42`). The
