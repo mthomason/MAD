@@ -308,9 +308,27 @@ presentación posterior a la Fase 6f de la ventana About de Windows.
 `platform=macOS,arch=arm64`. La primera ejecución descarga y compila cada fuente
 de terceros fijada para tres plataformas (aproximadamente 15–40 minutos); las ejecuciones posteriores
 restauran `Compressor/library` desde la caché de Actions y el paso ensure es nulo.
+La clave de caché incluye la versión de Xcode del runner, así que un cambio de imagen
+recompila las bibliotecas con la nueva cadena de herramientas en lugar de reutilizar
+la salida de la anterior.
 La receta de freetds obtiene `config.guess`/`config.sub` de Savannah una vez con
 sin reintentos, así que el flujo de trabajo siembra `Compressor/media` primero (véanse los comentarios
 del flujo de trabajo). Un residual, no un fallo de compilación: el paso configure de libarchive encontró
 el `libbz2.tbd` del SDK en lugar de la instalación de bzip2 de Compressor, porque
 `BZIP2_LIBRARY` no es la pista que lee el `FindBZIP2` de CMake moderno; la biblioteca del SDK
 está presente y la aplicación procesa el xcframework bzip2.
+
+El flujo de trabajo también ejecuta la suite `MADExplorer` — el único framework cuyas
+pruebas no pueden portarse a Linux — y las propias `MADDesignerUnitTests` de la
+aplicación (111 pruebas, unos 12 s en local, ejecutadas con `-only-testing`). El objetivo
+`MADDesignerUITests` no se ejecuta a propósito: su única prueba está vacía porque el
+runner de XCUITest ve un árbol de accesibilidad vacío en este entorno
+(`docs/project/registers/BUGS.md`, «Test infrastructure»), así que pasaría sin afirmar
+nada; la suite de humo de macOS es la puerta de UI de extremo a extremo. Las demás
+suites de frameworks (`MADFoundation`, `MADCocoaExtensions`, `MADDataStructures`,
+`MADFileManager`, `MADAPI`, `MADSqlite3`, `MADMySQL`, `MADPostgres`, `MADTdsClient`) no
+se duplican aquí. La compilación de la app iOS compila todas, la puerta de Linux ejecuta
+sus suites portadas, y las pruebas en vivo de las suites de drivers se saltarían en un
+runner sin servidor de base de datos; ejecutar las siete en local cuesta unos 30 s de
+tiempo de prueba, así que la decisión busca una puerta autorizada por capa, no ahorrar
+minutos del runner.

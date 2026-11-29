@@ -316,9 +316,27 @@ apresentação pós-Fase-6f da janela Sobre do Windows.
 `platform=macOS,arch=arm64`. A primeira execução baixa e compila todo código-fonte
 de terceiros fixado para três plataformas (cerca de 15–40 minutos); execuções posteriores
 restauram `Compressor/library` do cache do Actions e o passo de garantia não faz nada.
+A chave do cache inclui a versão do Xcode do runner, então uma mudança de imagem
+recompila as bibliotecas com a nova cadeia de ferramentas em vez de reutilizar a
+saída da anterior.
 A receita do freetds busca `config.guess`/`config.sub` do Savannah uma vez sem
 nova tentativa, então o workflow semeia `Compressor/media` primeiro (veja os comentários
 do workflow). Um resíduo, não uma falha de compilação: o passo configure do libarchive encontrou
 o `libbz2.tbd` do SDK em vez da instalação do bzip2 do Compressor, porque
 `BZIP2_LIBRARY` não é a dica que o `FindBZIP2` do CMake moderno lê; a biblioteca do SDK
 está presente e o aplicativo processa o xcframework do bzip2.
+
+O workflow também executa a suíte `MADExplorer` — o único framework cujos testes não
+podem ser portados para Linux — e as próprias `MADDesignerUnitTests` do aplicativo
+(111 testes, cerca de 12 s localmente, executados com `-only-testing`). O alvo
+`MADDesignerUITests` não é executado de propósito: seu único teste está vazio porque o
+runner do XCUITest vê uma árvore de acessibilidade vazia neste ambiente
+(`docs/project/registers/BUGS.md`, "Test infrastructure"), então ele passaria sem
+afirmar nada; a suíte de fumaça do macOS é o portão de UI de ponta a ponta. As outras
+suítes de frameworks (`MADFoundation`, `MADCocoaExtensions`, `MADDataStructures`,
+`MADFileManager`, `MADAPI`, `MADSqlite3`, `MADMySQL`, `MADPostgres`, `MADTdsClient`)
+não são duplicadas aqui. A compilação do app iOS compila todas, o portão do Linux
+executa suas suítes portadas, e os testes ao vivo das suítes de drivers seriam
+ignorados em um runner sem servidor de banco de dados; executar as sete localmente
+custa cerca de 30 s de tempo de teste, então a decisão é por um portão autorizado por
+camada, não por minutos do runner.

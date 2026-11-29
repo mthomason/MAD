@@ -2,9 +2,11 @@
 #
 # The barcode, image and PDF closures all touched source that compiles on
 # Apple, but only the Linux gate ran while they landed.  This workflow runs
-# the same four checks as docs/archive/MAD_BARCODES.md section 3 on every PR:
-# the MADBarcodes suite, the MAD suite, the iOS app build, and the macOS app's
-# end-to-end smoke suite.
+# the same checks as docs/archive/MAD_BARCODES.md section 3 on every PR:
+# the MADBarcodes and MAD suites, the MADExplorer suite (UIKit-only, so Linux
+# cannot cover it), the iOS app build, the app's own unit tests
+# (MADDesignerUnitTests; the UI-test target is intentionally empty), and the
+# macOS app's end-to-end smoke suite.
 #
 # The frameworks link Compressor's xcframeworks, which are never committed, so
 # the first run downloads and builds the pinned third-party sources for all
@@ -21,8 +23,9 @@
 # stable across Xcode images (`OS:latest` can resolve to a runtime that lacks
 # the named device).  Any available iPhone runs these suites.
 #
-# This check is not yet in the "Protect master" ruleset; the required checks
-# remain "Linux verification" and "DCO".
+# This check is not yet in the "Protect master" ruleset: it becomes required
+# after a consecutive green streak (TASKS.md §21.2).  The required checks today
+# are "Linux verification", "DCO", and "docs checks".
 
 name: macOS verification
 
@@ -52,9 +55,14 @@ jobs:
           fetch-depth: 0
 
       - name: Show the toolchain
+        id: toolchain
         run: |
           set -euo pipefail
           xcodebuild -version
+          # The Compressor cache is keyed by this: a runner-image change can ship a
+          # different Xcode/SDK, and restoring libraries built by another toolchain
+          # is not the ABI the suites are meant to exercise.
+          echo "xcode=$(xcodebuild -version | awk 'NR == 1 { print $2 }')" >> "$GITHUB_OUTPUT"
           xcrun simctl list runtimes
           df -h /
 
@@ -66,9 +74,11 @@ jobs:
         uses: actions/cache/restore@v6
         with:
           path: Compressor/library
-          key: compressor-${{ runner.os }}-${{ hashFiles('Compressor/matrix.conf', 'Compressor/lib/**') }}
+          key: compressor-${{ runner.os }}-${{ steps.toolchain.outputs.xcode }}-${{ hashFiles('Compressor/matrix.conf', 'Compressor/lib/**') }}
+          # Deliberately no OS-wide restore key: an Xcode/SDK change must rebuild the
+          # libraries rather than reuse a different toolchain's output.
           restore-keys: |
-            compressor-${{ runner.os }}-
+            compressor-${{ runner.os }}-${{ steps.toolchain.outputs.xcode }}-
 
       # The freetds recipe fetches config.guess/config.sub from Savannah once
       # and dies on the first error; Savannah answered 502 on two CI runs.
@@ -102,7 +112,7 @@ jobs:
         uses: actions/cache/save@v6
         with:
           path: Compressor/library
-          key: compressor-${{ runner.os }}-${{ hashFiles('Compressor/matrix.conf', 'Compressor/lib/**') }}
+          key: compressor-${{ runner.os }}-${{ steps.toolchain.outputs.xcode }}-${{ hashFiles('Compressor/matrix.conf', 'Compressor/lib/**') }}
 
       - name: Drop the recipe scratch trees and sources
         run: rm -rf Compressor/build Compressor/media
@@ -133,12 +143,31 @@ jobs:
             -destination "platform=iOS Simulator,id=${MAD_SIMULATOR_UDID}" \
             -derivedDataPath "${MAD_DERIVED_DATA}"
 
+      - name: Run the MADExplorer suite
+        run: |
+          set -euo pipefail
+          # MADExplorer is UIKit-only, so Linux cannot port its suite; this is the
+          # only gate that covers it.
+          xcodebuild test -workspace Reports.xcworkspace -scheme MADExplorer \
+            -destination "platform=iOS Simulator,id=${MAD_SIMULATOR_UDID}" \
+            -derivedDataPath "${MAD_DERIVED_DATA}"
+
       - name: Build the iOS app
         run: |
           set -euo pipefail
           xcodebuild build -workspace Reports.xcworkspace -scheme 'MAD Designer' \
             -destination "platform=iOS Simulator,id=${MAD_SIMULATOR_UDID}" \
             -derivedDataPath "${MAD_DERIVED_DATA}"
+
+      - name: Run the app's unit tests
+        run: |
+          set -euo pipefail
+          # -only-testing keeps the intentionally empty UI-test target out; see
+          # docs/developers/build/macos.md for why it asserts nothing.
+          xcodebuild test -workspace Reports.xcworkspace -scheme 'MAD Designer' \
+            -destination "platform=iOS Simulator,id=${MAD_SIMULATOR_UDID}" \
+            -derivedDataPath "${MAD_DERIVED_DATA}" \
+            -only-testing:MADDesignerUnitTests
 
       - name: Build and smoke-test the macOS app
         run: ./Mac/build.sh --smoke-test
