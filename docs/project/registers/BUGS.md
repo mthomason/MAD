@@ -1520,7 +1520,10 @@ setting that names a platform no target can build for.
 ## Conventions (not product bugs)
 
 ### Nullability and error reporting are not uniform across the program
-- **Status:** Observation -- recorded, not a defect.
+- **Status:** Policy decided 2026-11-29 -- the convention is
+  [`MAD_ERROR_AND_NULLABILITY.md`](../design/MAD_ERROR_AND_NULLABILITY.md); the tree
+  remains non-uniform, and adoption is
+  [`TASKS.md` §20.6](TASKS.md#206-nullability-and-error-adoption-at-the-driver-boundary).
 - **What:** Three related conventions are applied ad hoc:
   - **Parameter nullability:** some parameters are annotated `nonnull`; many are
     not, so a signature alone does not say whether nil is tolerated.
@@ -1538,3 +1541,6 @@ setting that names a platform no target can build for.
 - **Mitigation (2026-10-18):** `MADDataTable -cacheWithUrl:error:` and
   `-loadFromCacheWithUrl:error:` now carry `///` comments naming their nil-URL throw.
   The rest of the program still has no convention.
+- **Policy (2026-11-29):** the three outcomes, the `error:` parameter rules, boundary
+  validation, and the domain/code rule are the target state.  The entry stays open until
+  §20.6 completes.
