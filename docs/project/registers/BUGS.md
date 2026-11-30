@@ -30,6 +30,14 @@ Status key:
 - `NSStringFromMADQueryType`: "TypeCache" missing for `MADQueryTypeCacheIndexDropParameters`
 - `NSStringFromMADQueryType`: `MADQueryTypeSampleDataTableRange` unmapped
 
+## MADDataStructures
+
+*Archived (fixed; full text and tests in [`BUGS_FIXED.md`](BUGS_FIXED.md)):*
+
+- The linked list and queue leaked their node chains on deallocation
+- `MTEdge`'s convenience initializer dropped its object
+- `MTGraph -removeVertex:` left edges that name the removed vertex
+
 ## MAD (framework)
 
 *Archived (fixed; full text, test and any commit hash in [`BUGS_FIXED.md`](BUGS_FIXED.md)):*
