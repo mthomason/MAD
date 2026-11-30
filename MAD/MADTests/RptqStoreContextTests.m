@@ -30,6 +30,7 @@
 #import <MAD/RptqDocumentElementLabelDataField.h>
 #import <MAD/RptqDocumentElementAggregate.h>
 #import <MAD/RptqDocumentElementBarcode.h>
+#import <MAD/RptqDocumentElement+Extras.h>
 #import <MAD/RptqDatabase.h>
 #import <MAD/MADStore.h>
 #import "MADStoreConverter.h"
@@ -1530,6 +1531,23 @@
 
 	XCTAssertEqualObjects(a.inSectionRow, row);
 	XCTAssertNil(b.inSectionRow);
+}
+
+/// A definition with no recognized type cannot produce an element; it must
+/// answer nil and leave the detail section untouched rather than insert an
+/// unset local.
+- (void)testAddDocumentObjectWithAnUnknownTypeReturnsNilAndInsertsNothing {
+	RptqStoreContext *context = [self openContextAtPath:@"unknown-element.sqlite"];
+	XCTAssertTrue([context loadAllWithError:NULL]);
+	RptqDocument *document = [RptqDocument newDocumentForManagedObjectContext:context];
+	RptqDocumentSectionRows *row = document.hasDetailSection.hasRows.firstObject;
+	NSUInteger countBefore = row.hasObjects.count;
+
+	RptqDocumentElement *element = [document addDocumentObject:@{ MTDocumentObjectDefinationType: @(9999) }
+										  managedObjectContext:context];
+
+	XCTAssertNil(element);
+	XCTAssertEqual(row.hasObjects.count, countBefore);
 }
 
 @end
