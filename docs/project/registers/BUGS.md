@@ -45,6 +45,7 @@ Status key:
 - `+[MADDatabaseConnection newDatabaseConnection:documentURL:]` recursed until the stack ended for every non-SQLite driver
 - `MADStore` opened and migrated a newer store revision, and the container reader ignored the header's version words
 - The Apple print page walk's node substitution is inside a block comment
+- `MADAlignment`'s coder read decoded bytes without checking the pointer or length
 
 ### The document thumbnail uses the deprecated QuickLook file-attribute keys
 - **Status:** Open -- kept deliberately, behind a scoped pragma.

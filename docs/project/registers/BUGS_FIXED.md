@@ -181,6 +181,25 @@ reference to "BUGS.md, the X entry" still lands.
 
 ## MAD (framework)
 
+### `MADAlignment`'s coder read decoded bytes without checking the pointer or length
+- **Status:** Fixed 2026-11-30 (code commit `601a4b682`).
+- **What:** `-initWithCoder:` decoded the `@"a"` blob with
+  `-decodeBytesForKey:returnedLength:` and `memcpy`'d `sizeof(MADAlignment_t)` from the
+  result without checking that the pointer was non-NULL or that the returned length was
+  large enough.  A missing key, an older or short archive, or corrupt data could crash on
+  the NULL pointer or over-read the buffer.  The struct was also written unversioned, so a
+  layout change would decode garbage, and the class conformed to `NSCoding` rather than
+  `NSSecureCoding`.
+- **Now:** the encoder writes a version plus the two alignment values under separate keys
+  (and keeps the legacy `@"a"` bytes for older readers); the decoder checks for the
+  versioned keys first, falls back to the legacy bytes only when the pointer is non-NULL
+  and long enough, and decodes invalid values as `Unknown`.  The class is
+  `NSSecureCoding`.
+- **Test:** `MADCoreLogicTests testAlignmentSecureCodingRoundTrip`,
+  `testAlignmentSecureCodingPreservesUnknown`, and
+  `testAlignmentDecodesLegacyBytesAndRejectsMalformedData`.
+- **Where:** `MAD/Source/MADAlignment.h`, `MAD/Source/MADAlignment.m`.
+
 ### The Apple print page walk's node substitution was inside a block comment
 - **Status:** Fixed 2026-11-30 (dead code removed; code commit `ca65e9af3`).
 - **Where:** `MAD/Source/MADPrintPageRenderer.m`, the three block comments that held
