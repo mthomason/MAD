@@ -1547,3 +1547,33 @@ Linux/Windows shim still compiling.
 **Files:** `MADFoundation/Source/madlog.h`, `MADFoundation/Source/madlog.m`, the
 `os_log_*` call sites across the frameworks and apps, and the design record under
 `docs/project/design/`.
+
+## 23. The print page renderer's accessibility walk
+
+**Status:** Open — queued 2026-11-30. Not started until the user asks for it.
+
+`MADPrintPageRenderer` has no live accessibility walk.  A node-scoped version of
+`-accessibilityDrawingObjectsOnPageAtIndex:inPageRect:` was written but lived only
+inside block comments, together with a `-updateAccessibilityItems` stub and
+`+displayDrawingObject:forItem:inSectionRect:` (the last built text attributes from a
+`UIFontDescriptor`).  The commented code was removed on 2026-11-30 and the requirement
+is recorded here.  It would not have built as written: the walk read
+`self.backgroundColorForDocumentSection:...];` with the opening `[` missing, and sent
+`+[MADDatabaseConnection newDatabaseConnectionForUserCredentals:]`, which is declared
+nowhere (the real factory is `+[... newDatabaseConnection:]`, and
+`RptqDatabaseCredentals` adopts `MADConnectionsPropertiesProtocol`).
+
+**What to build:** a live walk that reports each page's elements in reading order,
+with text, type, and frame, scoped to the selected node when the walk is node-scoped
+(the substitution added in `089f8c12a`).  Decide whether the iOS print/accessibility
+path needs it; the Mac Viewer prints the rendered PDF, not this renderer.
+
+**Acceptance:** the walk compiles and is called from the print/accessibility path; a
+test (or the iOS accessibility inspector) shows the page's elements in reading order;
+the node-scoped walk uses the node's own bands; the Apple suites and
+`./Linux/build.sh` stay green.
+
+**Files:** `MAD/Source/MADPrintPageRenderer.m`, `MAD/Source/MADReportPageBuilder.m`,
+`MAD/Source/MADReportTextRepresentation.m`.
+
+**Register:** [`BUGS_FIXED.md`](BUGS_FIXED.md) — the archived block-comment entry.

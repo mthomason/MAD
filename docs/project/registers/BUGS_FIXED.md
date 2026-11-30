@@ -181,6 +181,30 @@ reference to "BUGS.md, the X entry" still lands.
 
 ## MAD (framework)
 
+### The Apple print page walk's node substitution was inside a block comment
+- **Status:** Fixed 2026-11-30 (dead code removed; code commit `ca65e9af3`).
+- **Where:** `MAD/Source/MADPrintPageRenderer.m`, the three block comments that held
+  `-updateAccessibilityItems`, `-accessibilityDrawingObjectsOnPageAtIndex:inPageRect:`,
+  and `+displayDrawingObject:forItem:inSectionRect:` (originally `:373` through `:492`).
+- **Behavior:** `-accessibilityDrawingObjectsOnPageAtIndex:inPageRect:` and the rest of the
+  accessibility walk were inside a block comment, so the per-node band resolution added in
+  `089f8c12a` was not in any binary. The `./Mac/build.sh --smoke-test` gate passed because
+  the region was inert, not because it worked. Uncommented, it would not build: `:432` read
+  `self.backgroundColorForDocumentSection:...];` with an opening `[` missing, and `:413`
+  sent `+[MADDatabaseConnection newDatabaseConnectionForUserCredentals:]`, which is
+  declared nowhere (the real factory is `+[... newDatabaseConnection:]`, and
+  `RptqDatabaseCredentals` adopts `MADConnectionsPropertiesProtocol`).
+- **Why it mattered:** A reader could believe the Apple print/accessibility path follows the
+  selected node when it did not exist. The Mac Viewer prints the rendered PDF, not this
+  renderer, so the app was unaffected.
+- **Test:** none; the macOS smoke suite covers the PDF/Viewer print path, not
+  `MADPrintPageRenderer`.
+- **Now (2026-11-30):** the commented code was removed.  The accessibility walk is no
+  longer a latent, misleading dead path; the requirement is queued as
+  [`TASKS.md` §23](TASKS.md#23-the-print-page-renderers-accessibility-walk), with the
+  original node-scoped behavior, the build defects, and the `UIFontDescriptor` text path
+  recorded there.
+
 ### Decimal values rendered as integers because the formatter ignored the source field's scale
 - **Status:** Fixed 2026-11-27.
 - **Where:** `MAD/Source/rptq/RptqDocumentElement+Extras.m`
