@@ -475,9 +475,8 @@ static inline NSUInteger queryGroupIndexForSelectedIndexOfTypeFooter(NSUInteger 
 			NSOrderedSet *hasFields = [[NSOrderedSet alloc] initWithArray:schemaFields];
 			rptqTable.hasFields = hasFields;
 			
-			BOOL success = NO;
 			NSError *saveError = nil;
-			if (!(success = [rptqTable.storeContext save:&saveError])) {
+			if (![rptqTable.storeContext save:&saveError]) {
 				os_log_error(OS_LOG_DEFAULT, "Error saving managed object: %@", saveError);
 			}
 
@@ -512,7 +511,7 @@ static inline NSUInteger queryGroupIndexForSelectedIndexOfTypeFooter(NSUInteger 
 	NSNumber *objectTypeObj = defination[MTDocumentObjectDefinationType];
 	MADPrintPageElementType objectType = (MADPrintPageElementType)objectTypeObj.unsignedIntegerValue;
 	
-	RptqDocumentElement *reportObject;
+	RptqDocumentElement *reportObject = nil;
 	// Initialize elementSize with the default for non-image elements
 	CGSize elementSize = CGSizeMake(75.0f, 22.0f);
 	
@@ -638,6 +637,10 @@ static inline NSUInteger queryGroupIndexForSelectedIndexOfTypeFooter(NSUInteger 
 		}
 		default:
 			break;
+	}
+	if (reportObject == nil) {
+		os_log_error(OS_LOG_DEFAULT, "No document element was created for type %d.", (int)objectType);
+		return nil;
 	}
 	[reportObject setOriginPoint:CGPointZero];
 	// Apply the calculated 'elementSize' for images, or the default size for other elements
@@ -897,8 +900,9 @@ static NSError *MADCompositionError(NSInteger code, NSString *message) {
 	int64_t maxIndex = -1;
 	for (RptqQueryTable *table in root.hasQueryTables) {
 		for (RptqQueryField *field in table.hasQueryFields) {
-			if (field.outputKey.length > 0) {
-				[existingKeys addObject:field.outputKey];
+			NSString *outputKey = field.outputKey;
+			if (outputKey != nil && outputKey.length > 0) {
+				[existingKeys addObject:outputKey];
 				if (field.outputIndex > maxIndex) maxIndex = field.outputIndex;
 			}
 		}

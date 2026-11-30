@@ -279,6 +279,7 @@ didFinishPickingMediaWithInfo:(NSDictionary *)info {
 	__weak MADDesignerViewController *weakSelf = self;
 	__block CGRect newElementFrame = CGRectZero;
 	__block NSIndexPath *newElementPath = nil;
+	__block BOOL insertedElement = NO;
 	[collectionView performBatchUpdates:^{
 		
 		__strong MADDesignerViewController *strongSelf = weakSelf;
@@ -290,6 +291,11 @@ didFinishPickingMediaWithInfo:(NSDictionary *)info {
 		
 		RptqDocumentElement *element = [bgRptqDocument addDocumentObject: documentObjectDefination
 													managedObjectContext: managedObjectContext];
+		if (element == nil) {
+			os_log_error(GetDesignerLog(), "%s: no element was created for this definition; nothing inserted.", __PRETTY_FUNCTION__);
+			return;
+		}
+		insertedElement = YES;
 
 		NSIndexPath *path = [NSIndexPath indexPathForItem: (NSInteger)layoutManager.items.count
 												inSection: 0];
@@ -321,6 +327,7 @@ didFinishPickingMediaWithInfo:(NSDictionary *)info {
 	} completion:^(BOOL __unused finished) {
 		__strong MADDesignerViewController *strongself = weakSelf;
 		if (!strongself) return;
+		if (!insertedElement) return;
 		MADocument *doc = strongself.document;
 		[strongself.view.scroller.container setNeedsUpdateConstraints];
 		[doc updateChangeCount: UIDocumentChangeDone];
