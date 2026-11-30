@@ -211,68 +211,47 @@
 - (MTAggregateFunctionType)functionType { return self.item.functionType; }
 - (BOOL)calculateInMemory { return self.functionType == MTAggregateFunctionTypeFirst || self.functionType == MTAggregateFunctionTypeLast; }
 
-/*
- 
- - (NSString *)fieldKey {
- NSString *fieldName = self.item.aggregateField.databaseSchemaField.name;
- NSString *queryAlias = [self.item.aggregateField.inQueryTable queryAlias];
- return [self.datasource.database queryKey: fieldName
- table: queryAlias];
- }
- 
- */
-
 - (NSString *)fieldKey {
-	os_log_t logger = GetMadLog(); // Or your specific log handle for this subsystem
+	os_log_t logger = GetMadLog();
 	
 	RptqDocumentElementAggregate *aggItem = self.item;
 	if (!aggItem) {
 		os_log_error(logger, "MADDocumentObjectDataReferenceAggregate (self: %p): fieldKey - self.item (RptqDocumentElementAggregate) is NIL. PageIndex: %lu, DetailRowId: %lu", self, (unsigned long)self.pageIndex, (unsigned long)self.detailRowId);
-		return nil; // Or an appropriate default to avoid crashing, though nil is fine for string.
-		// ! nil returned from a method that is expected to return a non-null value
+		return nil;
 	}
 	
 	RptqQueryField *aggregateField = aggItem.aggregateField;
 	if (!aggregateField) {
 		os_log_error(logger, "MADDocumentObjectDataReferenceAggregate (self: %p, item: %p, itemID: %lld): fieldKey - self.item.aggregateField is NIL. PageIndex: %lu, DetailRowId: %lu, FunctionType: %@", self, aggItem, aggItem.identifier, (unsigned long)self.pageIndex, (unsigned long)self.detailRowId, NSStringFromMADAggregateFunctionType(self.functionType));
 		return nil;
-		// ! nil returned from a method that is expected to return a non-null value
 	}
 	
 	RptqDatabaseSchemaField *dbSchemaField = aggregateField.databaseSchemaField;
 	if (!dbSchemaField) {
 		os_log_error(logger, "MADDocumentObjectDataReferenceAggregate (self: %p, item: %p, itemID: %lld): fieldKey - self.item.aggregateField.databaseSchemaField is NIL. PageIndex: %lu, DetailRowId: %lu, FunctionType: %@", self, aggItem, aggItem.identifier, (unsigned long)self.pageIndex, (unsigned long)self.detailRowId, NSStringFromMADAggregateFunctionType(self.functionType));
 		return nil;
-		// ! nil returned from a method that is expected to return a non-null value
 	}
 	
 	NSString *fieldName = dbSchemaField.name;
 	if (!fieldName || fieldName.length == 0) {
 		os_log_error(logger, "MADDocumentObjectDataReferenceAggregate (self: %p, item: %p, itemID: %lld): fieldKey - self.item.aggregateField.databaseSchemaField.name is NIL or empty. PageIndex: %lu, DetailRowId: %lu, FunctionType: %@", self, aggItem, aggItem.identifier, (unsigned long)self.pageIndex, (unsigned long)self.detailRowId, NSStringFromMADAggregateFunctionType(self.functionType));
-		// Potentially return nil or an error placeholder if this is invalid
 	}
 	
 	RptqQueryTable *queryTable = aggregateField.inQueryTable;
 	if (!queryTable) {
 		os_log_error(logger, "MADDocumentObjectDataReferenceAggregate (self: %p, item: %p, itemID: %lld): fieldKey - self.item.aggregateField.inQueryTable is NIL. PageIndex: %lu, DetailRowId: %lu, FunctionType: %@, FieldName: %@", self, aggItem, aggItem.identifier, (unsigned long)self.pageIndex, (unsigned long)self.detailRowId, NSStringFromMADAggregateFunctionType(self.functionType), fieldName);
-		// ! nil returned from a method that is expected to return a non-null value
 		return nil;
 	}
 	
 	NSString *queryAlias = [queryTable queryAlias];
-	if (!queryAlias || queryAlias.length == 0) {
-		// Potentially return nil or an error placeholder
-	}
 	NSObject <MADPrintPageRendererDataSourceProtocol> *datasource = self.datasource;
 	if (!datasource) {
 		os_log_debug(logger, "MADDocumentObjectDataReferenceAggregate (self: %p, item: %p, itemID: %lld): fieldKey - self.datasource is NIL. PageIndex: %lu, DetailRowId: %lu, FunctionType: %@, FieldName: %@", self, aggItem, aggItem.identifier, (unsigned long)self.pageIndex, (unsigned long)self.detailRowId, NSStringFromMADAggregateFunctionType(self.functionType), fieldName);
-		// ! nil returned from a method that is expected to return a non-null value
 		return nil;
 	}
 	
 	if (!datasource.database) {
 		os_log_debug(logger, "MADDocumentObjectDataReferenceAggregate (self: %p, item: %p, itemID: %lld): fieldKey - self.datasource.database is NIL. PageIndex: %lu, DetailRowId: %lu, FunctionType: %@, FieldName: %@", self, aggItem, aggItem.identifier, (unsigned long)self.pageIndex, (unsigned long)self.detailRowId, NSStringFromMADAggregateFunctionType(self.functionType), fieldName);
-		// ! nil returned from a method that is expected to return a non-null value
 		return nil;
 	}
 	
