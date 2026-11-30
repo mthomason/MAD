@@ -143,6 +143,42 @@ reference to "BUGS.md, the X entry" still lands.
   and assert its name and reason (previously they caught `id` and asserted the thrown
   object was the name constant).
 
+## MADDataStructures
+
+### The linked list and queue leaked their node chains on deallocation
+- **Status:** Fixed 2026-11-30 (code commit `db484e277`).
+- **What:** `MTLinkedListNode` links `next` and `prev` strongly.  A list (or
+  `MTQueue`, which builds the same nodes) with two or more entries therefore held a
+  retain cycle between adjacent nodes.  `-dealloc` released only the head/tail, so the
+  cycle kept the chain and every payload alive after the container was gone.
+- **Now:** both `MTLinkedList` and `MTQueue` unlink the chain in `-dealloc` (walk
+  `next`, nil both links); the payloads are released with the nodes.
+- **Test:** `MTLinkedListTests testDeallocatingTheListReleasesItsNodesAndData`,
+  `testDeallocatingAfterInsertReleasesItsNodesAndData`,
+  `testDeallocatingAfterReverseReleasesItsNodesAndData`;
+  `MTQueueTests testDeallocatingTheQueueReleasesItsNodesAndData`.
+- **Where:** `MADDataStructures/Source/MTLinkedList.m`, `MTQueue.m`.
+
+### `MTEdge`'s convenience initializer dropped its object
+- **Status:** Fixed 2026-11-30 (code commit `db484e277`).
+- **What:** `-initWithUniqueID:origin:destination:andObject:` accepted an object and
+  passed `nil` to the designated initializer, so `edge.object` was always nil.
+- **Now:** it passes the object through.
+- **Test:** `MTGraphTests testEdgeInitializerKeepsItsObject`.
+- **Where:** `MADDataStructures/Source/MTEdge.m:44`.
+
+### `MTGraph -removeVertex:` left edges that name the removed vertex
+- **Status:** Fixed 2026-11-30 (code commit `db484e277`).
+- **What:** an edge lives in its origin's `incidentEdges` and names both endpoints
+  (weakly).  `-removeVertex:` removed only the vertex from the graph's array, so an
+  edge whose destination was the removed vertex stayed in its origin's list with a nil
+  destination; a half-edge remained in `allEdges` and in the algorithms.
+- **Now:** `-removeVertex:` removes every edge that names the vertex from every
+  remaining vertex before removing it.
+- **Test:** `MTGraphTests testRemovingAVertexRemovesItsIncidentEdges`,
+  `testDeallocatingTheGraphReleasesItsVerticesAndEdges`.
+- **Where:** `MADDataStructures/Source/MTGraph.m -removeVertex:`.
+
 ## MAD (framework)
 
 ### Decimal values rendered as integers because the formatter ignored the source field's scale
