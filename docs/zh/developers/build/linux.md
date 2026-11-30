@@ -280,7 +280,7 @@ sid 中发布，硬依赖 `gnustep-base-runtime (>= 1.31.1)`——GNUstep Founda
 | mysqlclient | 8.4.10 | **GPL-2.0 + FOSS exception** | 原生——**但 GPL 对专有二进制是发布阻塞项**；MariaDB Connector/C（LGPL-2.1）是 `LICENSE_COMPLIANCE_PLAN.md` 中已命名的替代品 |
 | zint | 2.16.0 | BSD-3 | 原生；MADBarcodes 的 PNG 核心所链接的条形码后端（连同上面的 libpng） |
 
-加上树内 C（`miniz`、`madmath`、`madpng`、`madtar`、`madlib`——全部可移植，
+加上树内 C（`miniz`、`madmath`、`madtar`、`madlib`——全部可移植，
 全部宽松许可）。只有 Compressor 的*打包*层是 Apple 特有的
 （`xcrun`、`-isysroot`、`lipo`、`xcodebuild -create-xcframework`）；Linux 驱动
 丢掉全部这些，原生运行同样的上游构建，并以普通

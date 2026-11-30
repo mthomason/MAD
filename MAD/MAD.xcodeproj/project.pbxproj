@@ -352,8 +352,6 @@
 		4C8278C01DB76E19005313F5 /* MADNotificationProtocol.h in Headers */ = {isa = PBXBuildFile; fileRef = 4C8278BE1DB76E19005313F5 /* MADNotificationProtocol.h */; settings = {ATTRIBUTES = (Public, ); }; };
 		4C82C9801CF0B08A00F244F6 /* MADPathUtilities.h in Headers */ = {isa = PBXBuildFile; fileRef = 4C82C97E1CF0B08A00F244F6 /* MADPathUtilities.h */; };
 		4C82C9811CF0B08A00F244F6 /* MADPathUtilities.m in Sources */ = {isa = PBXBuildFile; fileRef = 4C82C97F1CF0B08A00F244F6 /* MADPathUtilities.m */; };
-		4C82C98A1CF21A3E00F244F6 /* madpng.c in Sources */ = {isa = PBXBuildFile; fileRef = 4C82C9881CF21A3E00F244F6 /* madpng.c */; };
-		4C82C98B1CF21A3E00F244F6 /* madpng.h in Headers */ = {isa = PBXBuildFile; fileRef = 4C82C9891CF21A3E00F244F6 /* madpng.h */; };
 		4C85A1281E3F322600545E94 /* RptqDocumentElementGroupKey+Extras.h in Headers */ = {isa = PBXBuildFile; fileRef = 4C85A1261E3F322600545E94 /* RptqDocumentElementGroupKey+Extras.h */; settings = {ATTRIBUTES = (Public, ); }; };
 		4C85A1291E3F322600545E94 /* RptqDocumentElementGroupKey+Extras.m in Sources */ = {isa = PBXBuildFile; fileRef = 4C85A1271E3F322600545E94 /* RptqDocumentElementGroupKey+Extras.m */; };
 		4C875F891E349FA40086C506 /* MADModel.h in Headers */ = {isa = PBXBuildFile; fileRef = 4C875F871E349FA40086C506 /* MADModel.h */; settings = {ATTRIBUTES = (Public, ); }; };
@@ -967,8 +965,6 @@
 		4C8278BE1DB76E19005313F5 /* MADNotificationProtocol.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; path = MADNotificationProtocol.h; sourceTree = "<group>"; };
 		4C82C97E1CF0B08A00F244F6 /* MADPathUtilities.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; path = MADPathUtilities.h; sourceTree = "<group>"; };
 		4C82C97F1CF0B08A00F244F6 /* MADPathUtilities.m */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.objc; path = MADPathUtilities.m; sourceTree = "<group>"; };
-		4C82C9881CF21A3E00F244F6 /* madpng.c */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.c; path = madpng.c; sourceTree = "<group>"; };
-		4C82C9891CF21A3E00F244F6 /* madpng.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; path = madpng.h; sourceTree = "<group>"; };
 		4C85A1261E3F322600545E94 /* RptqDocumentElementGroupKey+Extras.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; path = "RptqDocumentElementGroupKey+Extras.h"; sourceTree = "<group>"; };
 		4C85A1271E3F322600545E94 /* RptqDocumentElementGroupKey+Extras.m */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.objc; path = "RptqDocumentElementGroupKey+Extras.m"; sourceTree = "<group>"; };
 		4C875F871E349FA40086C506 /* MADModel.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; path = MADModel.h; sourceTree = "<group>"; };
@@ -1402,8 +1398,6 @@
 				4CEFDD141CF61EE80092C148 /* madmath.c */,
 				4C9A35AF1CEDF57C0048B71E /* madtar.h */,
 				4C9A35AE1CEDF57C0048B71E /* madtar.m */,
-				4C82C9891CF21A3E00F244F6 /* madpng.h */,
-				4C82C9881CF21A3E00F244F6 /* madpng.c */,
 
 				4CC982841F4BBF2800E0496A /* MADocumentDesignerProtocol.h */,
 				4C401E441BAE4D8C00BAE5FC /* MADocument.h */,
@@ -2268,7 +2262,6 @@
 				4CB98DD41F455A750043B583 /* MADKeyChainKeyValueProtocol.h in Headers */,
 				4C5939BF1E3EF7E400582271 /* RptqDocumentElementGroupKey.h in Headers */,
 				4C47544F1CF3673700BC9E02 /* MADAggregateFunctionGroupByType.h in Headers */,
-				4C82C98B1CF21A3E00F244F6 /* madpng.h in Headers */,
 				4CB98DC11F43F0A00043B583 /* MADOperationBackgroundTaskEnd.h in Headers */,
 				4C401DD11BAE3BD600BAE5FC /* MADQueryCacheSelectGroupKeys.h in Headers */,
 				4C4F125B1D0A0DA80002294E /* MADQueryActiveQueryFields.h in Headers */,
@@ -2455,7 +2448,6 @@
 				4C35E26E1EC9E7480090D1BF /* RptqRect+Extras.m in Sources */,
 				4C401DEA1BAE3BD800BAE5FC /* MADQueryDefinitionSort.m in Sources */,
 				4C401E4B1BAE4D8C00BAE5FC /* MADocumentState.m in Sources */,
-				4C82C98A1CF21A3E00F244F6 /* madpng.c in Sources */,
 				4CC282481BADE81B00775B72 /* MADActivityItemProviderPdf.m in Sources */,
 				4C1CFF041D050E21009DBA4F /* MADPrintPageElement.m in Sources */,
 				4CC2846D1BADE99400775B72 /* RptqDatabase+Extras.m in Sources */,
