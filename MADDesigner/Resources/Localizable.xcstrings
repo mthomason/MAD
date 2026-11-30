@@ -32686,6 +32686,42 @@
         }
       }
     },
+    "The literal has no value.": {
+      "comment": "SQL statement validation message for a pasted statement.",
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Das Literal hat keinen Wert."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "El literal no tiene valor."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "リテラルには値がありません。"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "O literal não tem valor."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "字面量没有值。"
+          }
+        }
+      }
+    },
     "The model has no free sort: every ORDER BY column must be a GROUP BY column.": {
       "comment": "SQL statement validation message for a pasted statement.",
       "extractionState": "manual",
