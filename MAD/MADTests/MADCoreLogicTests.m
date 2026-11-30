@@ -36,6 +36,30 @@
 #import "MADQueryLinkType.h"
 #import "MADocumentSectionType.h"
 
+// A coder with no versioned keys, so -initWithCoder: takes the legacy path.
+@interface MADAlignmentTestCoder : NSCoder
+@property (nonatomic) MADAlignment_t alignment;
+@property (nonatomic) BOOL hasLegacyBytes;
+@property (nonatomic) BOOL shortLegacyBytes;
+@end
+
+@implementation MADAlignmentTestCoder
+- (BOOL)containsValueForKey:(NSString *)key { return NO; }
+- (const uint8_t *)decodeBytesForKey:(NSString *)key returnedLength:(NSUInteger *)length {
+	if (!self.hasLegacyBytes) {
+		*length = 0;
+		return NULL;
+	}
+	if (self.shortLegacyBytes) {
+		*length = 2;
+		static const uint8_t bytes[2] = { 0, 0 };
+		return bytes;
+	}
+	*length = sizeof(MADAlignment_t);
+	return (const uint8_t *)&_alignment;
+}
+@end
+
 @interface MADCoreLogicTests : XCTestCase
 @end
 
@@ -151,6 +175,64 @@
 	alignment.vertical = MADVerticalAlignmentBottom;
 	XCTAssertEqual(alignment.horizontal, MADHorizontalAlignmentRight);
 	XCTAssertEqual(alignment.vertical, MADVerticalAlignmentBottom);
+}
+
+- (void)testAlignmentSecureCodingRoundTrip {
+	MADAlignment *original = [[MADAlignment alloc] initWithHorizontal:MADHorizontalAlignmentCenter
+															 vertical:MADVerticalAlignmentBottom];
+	NSError *error = nil;
+	NSData *data = [NSKeyedArchiver archivedDataWithRootObject:original
+									 requiringSecureCoding:YES
+													 error:&error];
+	XCTAssertNil(error);
+	XCTAssertNotNil(data);
+
+	MADAlignment *decoded = [NSKeyedUnarchiver unarchivedObjectOfClass:[MADAlignment class]
+															  fromData:data
+																 error:&error];
+	XCTAssertNil(error);
+	XCTAssertNotNil(decoded);
+	XCTAssertEqual(decoded.horizontal, MADHorizontalAlignmentCenter);
+	XCTAssertEqual(decoded.vertical, MADVerticalAlignmentBottom);
+}
+
+- (void)testAlignmentSecureCodingPreservesUnknown {
+	MADAlignment *original = [[MADAlignment alloc] initWithHorizontal:MADHorizontalAlignmentUnknown
+															 vertical:MADVerticalAlignmentUnknown];
+	NSError *error = nil;
+	NSData *data = [NSKeyedArchiver archivedDataWithRootObject:original
+									 requiringSecureCoding:YES
+													 error:&error];
+	XCTAssertNil(error);
+	XCTAssertNotNil(data);
+
+	MADAlignment *decoded = [NSKeyedUnarchiver unarchivedObjectOfClass:[MADAlignment class]
+															  fromData:data
+																 error:&error];
+	XCTAssertNil(error);
+	XCTAssertNotNil(decoded);
+	XCTAssertEqual(decoded.horizontal, MADHorizontalAlignmentUnknown);
+	XCTAssertEqual(decoded.vertical, MADVerticalAlignmentUnknown);
+}
+
+- (void)testAlignmentDecodesLegacyBytesAndRejectsMalformedData {
+	MADAlignmentTestCoder *coder = [[MADAlignmentTestCoder alloc] init];
+	coder.alignment = MADAlignmentMake(MADHorizontalAlignmentCenter, MADVerticalAlignmentBottom);
+	coder.hasLegacyBytes = YES;
+
+	MADAlignment *legacy = [[MADAlignment alloc] initWithCoder:coder];
+	XCTAssertEqual(legacy.horizontal, MADHorizontalAlignmentCenter);
+	XCTAssertEqual(legacy.vertical, MADVerticalAlignmentBottom);
+
+	coder.shortLegacyBytes = YES;
+	MADAlignment *shortData = [[MADAlignment alloc] initWithCoder:coder];
+	XCTAssertEqual(shortData.horizontal, MADHorizontalAlignmentUnknown);
+	XCTAssertEqual(shortData.vertical, MADVerticalAlignmentUnknown);
+
+	coder.hasLegacyBytes = NO;
+	MADAlignment *missing = [[MADAlignment alloc] initWithCoder:coder];
+	XCTAssertEqual(missing.horizontal, MADHorizontalAlignmentUnknown);
+	XCTAssertEqual(missing.vertical, MADVerticalAlignmentUnknown);
 }
 
 #pragma mark - MADSectionRepresentation / MADocumentSectionType
