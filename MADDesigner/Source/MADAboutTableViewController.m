@@ -92,7 +92,6 @@ static NSString * const MADIdentifierAboutViewController = @"MADIdentifierAboutV
 	appendComponent(@"asn1c runtime", @"© 2004, 2006 Lev Walkin. Redistribution and modification permitted subject to the BSD License.");
 	appendComponent(@"pngquant rwpng", @"© 1998–2000 Greg Roelofs, © 2009–2014 Kornel Lesiński. Provided under the BSD 2-Clause License.");
 	appendComponent(@"NSData+Base64", @"© 2009–2011 Matt Gallagher. Provided under a permissive license with copyright notice retained.");
-	appendComponent(@"miniz", @"Rich Geldreich. Released into the public domain (Unlicense).");
 	appendComponent(@"Font Awesome", @"© Dave Gandy. The font is provided under the SIL Open Font License 1.1.");
 	appendComponent(@"Carbon Block", @"© 1999 Ray Larabie. Freeware, used under the terms accompanying the font.");
 

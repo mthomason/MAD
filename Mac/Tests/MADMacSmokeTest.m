@@ -2269,7 +2269,6 @@ int main(int argc, const char * argv[]) {
 			@"asn1c runtime",
 			@"pngquant rwpng",
 			@"NSData+Base64",
-			@"miniz",
 			@"Font Awesome",
 			@"Carbon Block",
 			@"License Texts",

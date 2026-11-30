@@ -274,7 +274,7 @@ sid 中发布并硬依赖 `gnustep-base-runtime (>= 1.31.1)`——GNUstep Founda
 | mysqlclient | 8.4.10 | **GPL-2.0 + FOSS exception** | 原生——**但 GPL 对专有二进制是发布阻碍**；MariaDB Connector/C（LGPL-2.1）是 `LICENSE_COMPLIANCE_PLAN.md` 中已点名的替代品 |
 | zint | 2.16.0 | BSD-3 | 原生（未使用的条码后端） |
 
-再加上树内 C（`miniz`、`madmath`、`madtar`、`madlib`——都是
+再加上树内 C（`madmath`、`madtar`、`madlib`——都是
 可移植的，都是宽松许可证）。只有 Compressor 的*打包*层是 Apple 特有的
 （`xcrun`、`-isysroot`、`lipo`、`xcodebuild -create-xcframework`）；一个 Linux 驱动
 丢掉所有这些，原生运行同样的上游构建，最后用普通

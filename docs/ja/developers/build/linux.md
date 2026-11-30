@@ -170,7 +170,7 @@ SystemConfiguration: 出現ゼロ。CommonCrypto: フレームワークにゼロ
 | mysqlclient | 8.4.10 | **GPL-2.0 + FOSS例外** | ネイティブ——**しかしGPLはプロプライエタリバイナリの出荷ブロッカー**。MariaDB Connector/C（LGPL-2.1）が`LICENSE_COMPLIANCE_PLAN.md`ですでに名指しされた代替 |
 | zint | 2.16.0 | BSD-3 | ネイティブ。MADBarcodesのPNGコアがリンクするバーコードバックエンド（上記libpngと） |
 
-加えてツリー内C（`miniz`、`madmath`、`madtar`、`madlib`——すべてポータブル、すべて寛容なライセンス）。Apple固有なのはCompressorの*パッケージング*レイヤーだけです（`xcrun`、`-isysroot`、`lipo`、`xcodebuild -create-xcframework`）。Linuxドライバはそれをすべて落とし、同じ上流ビルドをネイティブに実行し、プレーンな`ar` + includeインストールで終えます。iOS固有の複雑さ（mysqlclientの2段階ホストツールビルド、freetdsのプラットフォームごとの生成ヘッダー）はネイティブビルドで*消えます*。監査からの1つのフラグ: Karl Kraft MySQLコネクタは無ライセンスです——MariaDB移行で置き換え、出荷しないでください。
+加えてツリー内C（`madmath`、`madtar`、`madlib`——すべてポータブル、すべて寛容なライセンス）。Apple固有なのはCompressorの*パッケージング*レイヤーだけです（`xcrun`、`-isysroot`、`lipo`、`xcodebuild -create-xcframework`）。Linuxドライバはそれをすべて落とし、同じ上流ビルドをネイティブに実行し、プレーンな`ar` + includeインストールで終えます。iOS固有の複雑さ（mysqlclientの2段階ホストツールビルド、freetdsのプラットフォームごとの生成ヘッダー）はネイティブビルドで*消えます*。監査からの1つのフラグ: Karl Kraft MySQLコネクタは無ライセンスです——MariaDB移行で置き換え、出荷しないでください。
 
 ---
 

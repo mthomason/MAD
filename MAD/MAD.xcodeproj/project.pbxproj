@@ -560,8 +560,6 @@
 		4CD85D181E445A80005DA2AF /* MADModelQuery.m in Sources */ = {isa = PBXBuildFile; fileRef = 4CD85D171E445A80005DA2AF /* MADModelQuery.m */; };
 		4CD87BA91E3E4ADD00F562B4 /* RptqDataHelper.h in Headers */ = {isa = PBXBuildFile; fileRef = 4CD87BA71E3E4ADD00F562B4 /* RptqDataHelper.h */; };
 		4CD87BAA1E3E4ADD00F562B4 /* RptqDataHelper.m in Sources */ = {isa = PBXBuildFile; fileRef = 4CD87BA81E3E4ADD00F562B4 /* RptqDataHelper.m */; };
-		4CD90DC41CE6C47A00B56B90 /* miniz.c in Sources */ = {isa = PBXBuildFile; fileRef = 4CD90DC21CE6C47A00B56B90 /* miniz.c */; settings = {COMPILER_FLAGS = "-Xanalyzer -analyzer-disable-all-checks -w"; }; };
-		4CD90DC51CE6C47A00B56B90 /* miniz.h in Headers */ = {isa = PBXBuildFile; fileRef = 4CD90DC31CE6C47A00B56B90 /* miniz.h */; settings = {ATTRIBUTES = (Public, ); }; };
 		4CD9605E2DDA8F6800986433 /* MADDocumentObjectDataReferenceBarcode.m in Sources */ = {isa = PBXBuildFile; fileRef = 4CD9605D2DDA8F6800986433 /* MADDocumentObjectDataReferenceBarcode.m */; };
 		4CD9605F2DDA8F6800986433 /* MADDocumentObjectDataReferenceBarcode.h in Headers */ = {isa = PBXBuildFile; fileRef = 4CD9605C2DDA8F6800986433 /* MADDocumentObjectDataReferenceBarcode.h */; };
 		4CDFC98D1EDB9133008E1AD6 /* MADSectionLayout.h in Headers */ = {isa = PBXBuildFile; fileRef = 4CDFC98B1EDB9133008E1AD6 /* MADSectionLayout.h */; settings = {ATTRIBUTES = (Public, ); }; };
@@ -1173,8 +1171,6 @@
 		4CD85D171E445A80005DA2AF /* MADModelQuery.m */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.objc; path = MADModelQuery.m; sourceTree = "<group>"; };
 		4CD87BA71E3E4ADD00F562B4 /* RptqDataHelper.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; path = RptqDataHelper.h; sourceTree = "<group>"; };
 		4CD87BA81E3E4ADD00F562B4 /* RptqDataHelper.m */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.objc; path = RptqDataHelper.m; sourceTree = "<group>"; };
-		4CD90DC21CE6C47A00B56B90 /* miniz.c */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.c; path = miniz.c; sourceTree = "<group>"; };
-		4CD90DC31CE6C47A00B56B90 /* miniz.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; path = miniz.h; sourceTree = "<group>"; };
 		4CD9605C2DDA8F6800986433 /* MADDocumentObjectDataReferenceBarcode.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = MADDocumentObjectDataReferenceBarcode.h; sourceTree = "<group>"; };
 		4CD9605D2DDA8F6800986433 /* MADDocumentObjectDataReferenceBarcode.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = MADDocumentObjectDataReferenceBarcode.m; sourceTree = "<group>"; };
 		4CDFC98B1EDB9133008E1AD6 /* MADSectionLayout.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; path = MADSectionLayout.h; sourceTree = "<group>"; };
@@ -1392,8 +1388,6 @@
 				4CEFDD0A1CF5AE170092C148 /* MADQueryCacheConnectionParameters.h */,
 				4CEFDCF81CF5AA390092C148 /* MADQueryCacheAggregateFunctionParamaters.h */,
 				4CEFDCFC1CF5ABE40092C148 /* MADQueryCacheFullParameters.h */,
-				4CD90DC31CE6C47A00B56B90 /* miniz.h */,
-				4CD90DC21CE6C47A00B56B90 /* miniz.c */,
 				4CEFDD151CF61EE80092C148 /* madmath.h */,
 				4CEFDD141CF61EE80092C148 /* madmath.c */,
 				4C9A35AF1CEDF57C0048B71E /* madtar.h */,
@@ -2268,7 +2262,6 @@
 				4CC2846B1BADE98F00775B72 /* rptq.h in Headers */,
 				4CD85D0A1E444D97005DA2AF /* MADModelDatabase.h in Headers */,
 				4C5939931E3EF7E400582271 /* RptqDocumentElementChart.h in Headers */,
-				4CD90DC51CE6C47A00B56B90 /* miniz.h in Headers */,
 				4CF46DD91CF32D5700D93406 /* MADSQLJoinType.h in Headers */,
 				4C35E2751EC9E9600090D1BF /* RptqPoint+Extras.h in Headers */,
 				4CD79FB71EC862840093B2CE /* RptqNumericFormat.h in Headers */,
@@ -2474,7 +2467,6 @@
 				4C994F4B1BE33F300058627A /* MADReportSectionRowsRepresentation.m in Sources */,
 				4CD79FAC1EC862840093B2CE /* RptqBorder.m in Sources */,
 				4CC284791BADE9A900775B72 /* RptqDocumentElementBarcode+Extras.m in Sources */,
-				4CD90DC41CE6C47A00B56B90 /* miniz.c in Sources */,
 				4C401DE21BAE3BD700BAE5FC /* MADQueryDefinitionField.m in Sources */,
 				4CD79FC81EC862840093B2CE /* RptqTextStyle.m in Sources */,
 				4C5939C01E3EF7E400582271 /* RptqDocumentElementGroupKey.m in Sources */,

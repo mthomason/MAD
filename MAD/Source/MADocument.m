@@ -73,7 +73,6 @@
 #import "MADDatabase+Constructor.h"
 #import "MADDatabaseConnection+Constructor.h"
 #import "MADQuery+Extras.h"
-#import "miniz.h"
 #import <MADFoundation/madlog.h>
 
 #import <MADFoundation/MADDataTableType.h>

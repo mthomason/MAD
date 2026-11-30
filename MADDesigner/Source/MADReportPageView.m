@@ -16,7 +16,6 @@
 #import "MADTextPosition.h"
 #import <MADFoundation/madlog.h>
 
-#import <MAD/miniz.h>
 #import <MAD/MADNotificationFileUpdate.h>
 #import <MAD/MADImageThumbnail.h>
 #import <MAD/MADPrintPageRenderer.h>

@@ -288,7 +288,7 @@ Every vendored library is portable C with an upstream autoconf/cmake build:
 | mysqlclient | 8.4.10 | **GPL-2.0 + FOSS exception** | native — **but GPL is a shipping blocker for a proprietary binary**; MariaDB Connector/C (LGPL-2.1) is the already-named replacement in `LICENSE_COMPLIANCE_PLAN.md` |
 | zint | 2.16.0 | BSD-3 | native; the barcode backend MADBarcodes' PNG core links (with libpng above) |
 
-Plus the in-tree C (`miniz`, `madmath`, `madtar`, `madlib` — all portable,
+Plus the in-tree C (`madmath`, `madtar`, `madlib` — all portable,
 all permissively licensed). Only Compressor's *packaging* layer is Apple-specific
 (`xcrun`, `-isysroot`, `lipo`, `xcodebuild -create-xcframework`); a Linux driver
 drops all of it, runs the same upstream builds natively, and finishes with plain
