@@ -1508,3 +1508,42 @@ Windows asset is pinned by tag and hash. The cadence is event-driven: each job l
 names its image (`Image: ...`), so a `-latest` move is identified from the log when a
 gate changes behaviour, and the gate is re-run with the new toolchain rather than
 pinned to an image GitHub will retire.
+
+## 22. A project logging standard
+
+**Status:** Open — queued 2026-11-30. Not started until the user asks for it.
+
+There is no documented logging standard.  The de facto pattern is `os_log_*` through the
+subsystem loggers `GetMadLog()` and `GetDesignerLog()`
+(`MADFoundation/Source/madlog.h`, shimmed on Linux and Windows), but framework code also
+uses `OS_LOG_DEFAULT`, messages carry raw object addresses (`%p`) and page/row detail ad
+hoc, and nothing states which events are `error`, `info`, or `debug`, what may appear in a
+public log, or when a failure should be an `NSError` instead of a log line.
+`MADDocumentObjectDataReferenceAggregate -fieldKey` is a recent example: six `return nil`
+paths each log at a different level, and the code still reads like a review note.
+
+**Decide, then write it down:**
+
+* **Logger ownership.** One `os_log_t` per framework or subsystem, with a stable
+  accessor; no `OS_LOG_DEFAULT` in framework code.  The CLI and tests may keep their own.
+* **Levels.** `error` for an operation that failed and is reported; `info` for lifecycle;
+  `debug` for state that helps a repro.  Recoverable absence is not an error.
+* **Message contract.** A stable prefix naming the class and method; identifiers
+  (element/query/page/row) instead of pointers; no credentials, connection strings, or
+  user data; `%{public}` only for values that are safe to persist.
+* **Error versus log.** A recoverable failure returns `NSError` and is logged once at the
+  boundary that reports it.  Do not log-and-swallow, and do not use a log for a programmer
+  error — that is the assertion/exception outcome in
+  [`MAD_ERROR_AND_NULLABILITY.md`](../design/MAD_ERROR_AND_NULLABILITY.md).
+* **Migration.** Sweep the `os_log_*` sites for `OS_LOG_DEFAULT` and per-file loggers,
+  then make the rule checkable (a `scripts/dev` check for `OS_LOG_DEFAULT` in framework
+  sources, or the existing warning/analyzer pass).
+
+**Acceptance:** a written standard (a design record, or a public developer page if it is
+meant for embedders), every framework and app source using its subsystem logger, no
+`OS_LOG_DEFAULT` outside the CLI and tests, the privacy audit recorded, and the
+Linux/Windows shim still compiling.
+
+**Files:** `MADFoundation/Source/madlog.h`, `MADFoundation/Source/madlog.m`, the
+`os_log_*` call sites across the frameworks and apps, and the design record under
+`docs/project/design/`.
