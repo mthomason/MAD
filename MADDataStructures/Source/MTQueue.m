@@ -34,6 +34,19 @@
 	return self;
 }
 
+// The nodes link next/prev strongly, so adjacent nodes retain each other.
+// Unlink the chain here; otherwise the queue keeps itself (and its objects)
+// alive after it is gone.
+- (void)dealloc {
+	MTLinkedListNode *node = _head;
+	while (node != nil) {
+		MTLinkedListNode *next = node.next;
+		node.prev = nil;
+		node.next = nil;
+		node = next;
+	}
+}
+
 - (void)enqueue:(id)object {
 	@synchronized(self) {
 		MTLinkedListNode *newNode = [[MTLinkedListNode alloc] initWithData:object];

@@ -11,6 +11,7 @@
 #import "MTVertex.h"
 #import "MTEdge.h"
 #import "MTLinkedList.h"
+#import "MTTree.h"
 
 @interface MADDataStructuresTests : XCTestCase
 	@property (nonatomic, strong) MTGraph *graph;
@@ -155,6 +156,29 @@
 	
 	XCTAssertNotNil(topologicalSort, @"Topological sort results are nil. Error returned is \"%@\"", [error localizedDescription]);
 	XCTAssertNil(error, @"Topological sort showed error: %@", [error localizedDescription]);
+}
+
+// The tree's children are strong and there is no parent link, so releasing the
+// root releases the subtree; nothing should survive its scope.
+- (void)testTreeReleasesItsChildrenAndData {
+	__weak MTTree *weakRoot = nil;
+	__weak MTTree *weakLeft = nil;
+	__weak MTTree *weakRight = nil;
+	@autoreleasepool {
+		MTTree *root = [[MTTree alloc] initWithData:@"root"];
+		MTTree *left = [[MTTree alloc] initWithData:@"left"];
+		MTTree *right = [[MTTree alloc] initWithData:@"right"];
+		root.leftNode = left;
+		root.rightNode = right;
+		weakRoot = root;
+		weakLeft = left;
+		weakRight = right;
+		XCTAssertNotNil(weakLeft, @"the root should retain its left child");
+		XCTAssertNotNil(weakRight, @"the root should retain its right child");
+	}
+	XCTAssertNil(weakRoot, @"the root must not outlive its scope");
+	XCTAssertNil(weakLeft, @"the left child must not outlive the tree");
+	XCTAssertNil(weakRight, @"the right child must not outlive the tree");
 }
 
 @end

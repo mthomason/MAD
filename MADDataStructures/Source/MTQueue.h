@@ -21,13 +21,19 @@
   #endif
 #endif
 
+NS_ASSUME_NONNULL_BEGIN
+
 @interface MTQueue : NSObject <NSFastEnumeration,  MTProtocolLog>
 
 - (instancetype)init NS_DESIGNATED_INITIALIZER;
-- (void)enqueue:(id)object;
-- (id)dequeue;
+/// A nil object is enqueued as a nil value and dequeued as nil.
+- (void)enqueue:(nullable id)object;
+/// nil when the queue is empty (or the next value is nil).
+- (nullable id)dequeue;
 - (NSUInteger)count;
 
 @end
+
+NS_ASSUME_NONNULL_END
 
 #endif

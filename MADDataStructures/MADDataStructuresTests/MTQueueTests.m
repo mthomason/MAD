@@ -181,4 +181,29 @@
 	}
 }
 
+#pragma mark - Lifetime Tests
+
+// The queue's nodes link next/prev strongly; the queue must break those links
+// when it goes away or the chain (and its objects) leaks.
+- (void)testDeallocatingTheQueueReleasesItsNodesAndData {
+	__weak NSObject *weakOne = nil;
+	__weak NSObject *weakTwo = nil;
+	@autoreleasepool {
+		MTQueue *queue = [[MTQueue alloc] init];
+		NSObject *one = [[NSObject alloc] init];
+		NSObject *two = [[NSObject alloc] init];
+		weakOne = one;
+		weakTwo = two;
+		[queue enqueue:one];
+		[queue enqueue:two];
+		one = nil;
+		two = nil;
+		XCTAssertNotNil(weakOne, @"the queue should retain its first object");
+		XCTAssertNotNil(weakTwo, @"the queue should retain its second object");
+		queue = nil;
+	}
+	XCTAssertNil(weakOne, @"the first object must not outlive the queue");
+	XCTAssertNil(weakTwo, @"the second object must not outlive the queue");
+}
+
 @end

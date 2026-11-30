@@ -202,4 +202,75 @@
 	XCTAssertThrows(mutationBlock(), @"Mutating during enumeration should throw exception.");
 }
 
+#pragma mark - Lifetime Tests
+
+// The nodes' next/prev links are strong, so two adjacent nodes retain each
+// other.  The list must break those links when it goes away, or the whole
+// chain (and every object it holds) leaks.
+- (void)testDeallocatingTheListReleasesItsNodesAndData {
+	__weak NSObject *weakOne = nil;
+	__weak NSObject *weakTwo = nil;
+	@autoreleasepool {
+		MTLinkedList *list = [[MTLinkedList alloc] init];
+		NSObject *one = [[NSObject alloc] init];
+		NSObject *two = [[NSObject alloc] init];
+		weakOne = one;
+		weakTwo = two;
+		[list add:one];
+		[list add:two];
+		one = nil;
+		two = nil;
+		XCTAssertNotNil(weakOne, @"the list should retain its first object");
+		XCTAssertNotNil(weakTwo, @"the list should retain its second object");
+		list = nil;
+	}
+	XCTAssertNil(weakOne, @"the first object must not outlive the list");
+	XCTAssertNil(weakTwo, @"the second object must not outlive the list");
+}
+
+- (void)testDeallocatingAfterInsertReleasesItsNodesAndData {
+	__weak NSObject *weakOne = nil;
+	__weak NSObject *weakTwo = nil;
+	@autoreleasepool {
+		MTLinkedList *list = [[MTLinkedList alloc] init];
+		NSObject *one = [[NSObject alloc] init];
+		NSObject *two = [[NSObject alloc] init];
+		weakOne = one;
+		weakTwo = two;
+		[list insert:one];
+		[list insert:two];
+		one = nil;
+		two = nil;
+		list = nil;
+	}
+	XCTAssertNil(weakOne, @"the first object must not outlive an insert-built list");
+	XCTAssertNil(weakTwo, @"the second object must not outlive an insert-built list");
+}
+
+- (void)testDeallocatingAfterReverseReleasesItsNodesAndData {
+	__weak NSObject *weakOne = nil;
+	__weak NSObject *weakTwo = nil;
+	__weak NSObject *weakThree = nil;
+	@autoreleasepool {
+		MTLinkedList *list = [[MTLinkedList alloc] init];
+		NSObject *one = [[NSObject alloc] init];
+		NSObject *two = [[NSObject alloc] init];
+		NSObject *three = [[NSObject alloc] init];
+		weakOne = one;
+		weakTwo = two;
+		weakThree = three;
+		[list add:one];
+		[list add:two];
+		[list add:three];
+		[list reverse];
+		one = nil;
+		two = nil;
+		three = nil;
+		list = nil;
+	}
+	XCTAssertNil(weakOne, @"the first object must not outlive a reversed list");
+	XCTAssertNil(weakTwo, @"the second object must not outlive a reversed list");
+	XCTAssertNil(weakThree, @"the third object must not outlive a reversed list");
+}
+
 @end

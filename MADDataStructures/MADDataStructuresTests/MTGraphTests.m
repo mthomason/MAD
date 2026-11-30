@@ -49,6 +49,24 @@
 	XCTAssertNil([graph vertexForObject:@"A"]);
 }
 
+// An edge lives in its origin's incident list but names its destination
+// weakly.  Removing a vertex must remove the edges that name it, or the graph
+// keeps a half-edge whose destination is nil.
+- (void)testRemovingAVertexRemovesItsIncidentEdges {
+	MTGraph *graph = [[MTGraph alloc] init];
+	MTVertex *v1 = [graph addVertexWithObject:@"A"];
+	MTVertex *v2 = [graph addVertexWithObject:@"B"];
+	MTEdge *forward = [graph addEdgeWithOrigin:v1 destination:v2 object:nil andWeight:nil];
+	MTEdge *back = [graph addEdgeWithOrigin:v2 destination:v1 object:nil andWeight:nil];
+	XCTAssertEqual(graph.numberOfEdges, 2);
+
+	[graph removeVertex:v2];
+
+	XCTAssertEqual(graph.numberOfEdges, 0, @"edges naming the removed vertex must go with it");
+	XCTAssertFalse([[v1 incidentEdges] containsObject:forward]);
+	XCTAssertFalse([[v1 incidentEdges] containsObject:back]);
+}
+
 #pragma mark - Edge Management Tests
 
 - (void)testAddEdgeBetweenExistingVertices {
@@ -79,9 +97,45 @@
 	MTVertex *v1 = [graph addVertexWithObject:@"A"];
 	MTVertex *v2 = [graph addVertexWithObject:@"B"];
 	MTEdge *edge = [graph addEdgeWithOrigin:v1 destination:v2 object:nil andWeight:nil];
-	
+
 	[graph removeEdge:edge];
 	XCTAssertEqual(graph.numberOfEdges, 0);
+}
+
+// The convenience initializer takes an edge object; it must keep it.
+- (void)testEdgeInitializerKeepsItsObject {
+	MTVertex *v1 = [[MTVertex alloc] initWithID:0 andObject:@"A"];
+	MTVertex *v2 = [[MTVertex alloc] initWithID:1 andObject:@"B"];
+	MTEdge *edge = [[MTEdge alloc] initWithUniqueID:@(1)
+											 origin:v1
+										destination:v2
+										  andObject:@"payload"];
+	XCTAssertEqualObjects(edge.object, @"payload",
+						  @"the edge initializer must not drop its object");
+}
+
+// The graph owns its vertices; the vertices own their outgoing edges; the
+// edges name their endpoints weakly.  Releasing the graph must release all of
+// it, with no cycle and no half-edge keeping anything alive.
+- (void)testDeallocatingTheGraphReleasesItsVerticesAndEdges {
+	__weak MTVertex *weakV1 = nil;
+	__weak MTVertex *weakV2 = nil;
+	__weak MTEdge *weakEdge = nil;
+	@autoreleasepool {
+		MTGraph *graph = [[MTGraph alloc] init];
+		MTVertex *v1 = [graph addVertexWithObject:@"A"];
+		MTVertex *v2 = [graph addVertexWithObject:@"B"];
+		MTEdge *edge = [graph addEdgeWithOrigin:v1 destination:v2 object:nil andWeight:nil];
+		weakV1 = v1;
+		weakV2 = v2;
+		weakEdge = edge;
+		XCTAssertNotNil(weakV1, @"the graph should retain its first vertex");
+		XCTAssertNotNil(weakV2, @"the graph should retain its second vertex");
+		XCTAssertNotNil(weakEdge, @"the origin should retain its edge");
+	}
+	XCTAssertNil(weakV1, @"the first vertex must not outlive the graph");
+	XCTAssertNil(weakV2, @"the second vertex must not outlive the graph");
+	XCTAssertNil(weakEdge, @"the edge must not outlive the graph");
 }
 
 #pragma mark - Graph Algorithm Tests
