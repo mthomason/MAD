@@ -306,7 +306,8 @@ static NSString *MADCompositionSourceAliasForField(RptqQueryField *field) {
 		if (key.length > 0) [taken addObject:key];
 	}
 	for (RptqQueryField *field in fields) {
-		if (field.outputKey.length > 0) [taken addObject:field.outputKey];
+		NSString *outputKey = field.outputKey;
+		if (outputKey != nil && outputKey.length > 0) [taken addObject:outputKey];
 	}
 
 	// A bare name is "unique" when it appears once among the fields that still need
@@ -322,8 +323,9 @@ static NSString *MADCompositionSourceAliasForField(RptqQueryField *field) {
 
 	NSMutableArray<NSString *> *keys = [NSMutableArray arrayWithCapacity:fields.count];
 	for (RptqQueryField *field in fields) {
-		if (field.outputKey.length > 0) {
-			[keys addObject:field.outputKey];
+		NSString *outputKey = field.outputKey;
+		if (outputKey != nil && outputKey.length > 0) {
+			[keys addObject:outputKey];
 			continue;
 		}
 		NSString *bare = field.databaseSchemaField.name ?: @"";

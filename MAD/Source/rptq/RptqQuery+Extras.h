@@ -15,9 +15,12 @@
 
 @class RptqDocument, MADDatabase, RptqDocumentSection, RptqDatabaseSchemaTable, RptqQueryField;
 
+NS_ASSUME_NONNULL_BEGIN
+
 @interface RptqQuery (Extras)
 
-	- (RptqQueryGroup *)queryGroupForIndex:(NSUInteger)index;
+	/// nil when the index is past the query's group count.
+	- (nullable RptqQueryGroup *)queryGroupForIndex:(NSUInteger)index;
 	- (NSArray <RptqQueryGroup *> *)sortedQueryGroups;
 	- (NSArray *)sortDescriptorsForDatabase:(MADDatabase *)database;
 	- (NSUInteger)sectionCount;
@@ -28,7 +31,7 @@
 	/// A field with no output key is a join or filter field, not a projection.  Nil
 	/// with `error` when the query records fields but none names an output (an
 	/// earlier store or an unset projection) -- never an invented order.
-	- (nullable NSArray<RptqQueryField *> *)orderedOutputFieldsWithError:(NSError * _Nullable __autoreleasing *)error;
+	- (nullable NSArray<RptqQueryField *> *)orderedOutputFieldsWithError:(NSError * _Nullable __autoreleasing * _Nullable)error;
 
 	/// Derives one output key per field, in field order, preserving any field's
 	/// existing `outputKey` and naming the rest by their bare schema-field name when
@@ -48,7 +51,7 @@
 	/// root -- the document's single/default query (an ordinary report).  This is not
 	/// the composition `isRoot` the serve protocol reports; an ordinary report keeps
 	/// `isRoot == NO`.
-	- (BOOL)isLayoutRootInDocument:(RptqDocument *)document;
+	- (BOOL)isLayoutRootInDocument:(nullable RptqDocument *)document;
 
 	/// The query's report sections in render order: report header, page header, group
 	/// headers, detail, group footers, page footer, report footer.  The root's structural
@@ -69,5 +72,7 @@
 	- (void)ensureStructuralSectionsInContext:(RptqStoreContext *)context;
 
 @end
+
+NS_ASSUME_NONNULL_END
 
 #endif
