@@ -117,7 +117,18 @@ NSString * const TextCycleEncountered = @"Cycle encountered.";
 }
 
 - (void)removeVertex:(MTVertex *)vertex {
-	[self.vertices removeObject: vertex];
+	if (vertex == nil) return;
+	// An edge lives in its origin's incident list and names both endpoints.  A
+	// removed vertex must take every edge that names it; otherwise the graph
+	// keeps a half-edge whose destination or origin is nil.
+	for (MTVertex *other in [self.vertices copy]) {
+		for (MTEdge *edge in [other.incidentEdges copy]) {
+			if (edge.origin == vertex || edge.destination == vertex) {
+				[other removeEdge:edge];
+			}
+		}
+	}
+	[self.vertices removeObject:vertex];
 }
 
 - (void)removeEdgeOld:(MTEdge *)edge {

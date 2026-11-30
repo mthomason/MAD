@@ -176,4 +176,29 @@
 	);
 }
 
+#pragma mark - Lifetime Tests
+
+// The stack is a singly linked chain (next only), so releasing the top releases
+// the whole chain; nothing needs to be unlinked.
+- (void)testDeallocatingTheStackReleasesItsNodesAndData {
+	__weak NSObject *weakOne = nil;
+	__weak NSObject *weakTwo = nil;
+	@autoreleasepool {
+		MTStack *stack = [[MTStack alloc] init];
+		NSObject *one = [[NSObject alloc] init];
+		NSObject *two = [[NSObject alloc] init];
+		weakOne = one;
+		weakTwo = two;
+		[stack push:one];
+		[stack push:two];
+		one = nil;
+		two = nil;
+		XCTAssertNotNil(weakOne, @"the stack should retain its first object");
+		XCTAssertNotNil(weakTwo, @"the stack should retain its second object");
+		stack = nil;
+	}
+	XCTAssertNil(weakOne, @"the first object must not outlive the stack");
+	XCTAssertNil(weakTwo, @"the second object must not outlive the stack");
+}
+
 @end

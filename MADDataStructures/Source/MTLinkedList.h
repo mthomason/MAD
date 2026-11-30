@@ -20,23 +20,35 @@
   #endif
 #endif
 
+NS_ASSUME_NONNULL_BEGIN
+
 @interface MTLinkedList : NSObject <NSFastEnumeration>
 
 	- (instancetype)init NS_DESIGNATED_INITIALIZER;
 	- (NSUInteger)count;
-	- (void)insert:(id)object;
-	- (void)add:(id)object;
-	- (id)head;
-	- (id)getNext;
-	- (id)getPrevious;
-	- (id)getTop;
-	- (id)getBottom;
+	/// nil is ignored.
+	- (void)insert:(nullable id)object;
+	/// nil is ignored.
+	- (void)add:(nullable id)object;
+	/// nil when the list is empty.
+	- (nullable id)head;
+	/// nil at the end of the list.
+	- (nullable id)getNext;
+	/// nil at the start of the list.
+	- (nullable id)getPrevious;
+	/// nil when the list is empty.
+	- (nullable id)getTop;
+	/// nil when the list is empty.
+	- (nullable id)getBottom;
 	- (BOOL)isNext;
 	- (BOOL)isPrevious;
-	- (id)objectAtIndex:(NSUInteger)index;
+	/// nil when the index is out of range.
+	- (nullable id)objectAtIndex:(NSUInteger)index;
 	- (void)reverse;
 	- (NSArray *)toArray;
 
 @end
+
+NS_ASSUME_NONNULL_END
 
 #endif

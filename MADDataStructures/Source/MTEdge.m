@@ -43,7 +43,7 @@
 
 - (instancetype)initWithUniqueID:(NSNumber *)uniqueID origin:(MTVertex *)vertex1 destination:(MTVertex *)vertex2 andObject:(NSObject <NSCopying> *)object {
 	NSNumber *one = @(1);
-	return [self initWithUniqueID:uniqueID origin:vertex1 destination:vertex2 object:nil andWeight:one];
+	return [self initWithUniqueID:uniqueID origin:vertex1 destination:vertex2 object:object andWeight:one];
 }
 
 - (instancetype)initWithUniqueID:(NSNumber *)uniqueID

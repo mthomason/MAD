@@ -37,6 +37,19 @@
 	return self;
 }
 
+// The node links are strong in both directions, so adjacent nodes retain each
+// other.  Unlink the chain here; otherwise a two-or-more-node list keeps itself
+// (and every object it holds) alive after the list is gone.
+- (void)dealloc {
+	MTLinkedListNode *node = _headNode;
+	while (node != nil) {
+		MTLinkedListNode *next = node.next;
+		node.prev = nil;
+		node.next = nil;
+		node = next;
+	}
+}
+
 - (void)insert:(id)object {
 	if (!object) return;
 

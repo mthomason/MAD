@@ -13,14 +13,19 @@
 #import <Foundation/NSEnumerator.h>
 #import <MADDataStructures/MTProtocolLog.h>
 
+NS_ASSUME_NONNULL_BEGIN
+
 @interface MTStack : NSObject <NSFastEnumeration, MTProtocolLog>
 
 - (instancetype)init NS_DESIGNATED_INITIALIZER;
-- (instancetype)initWithObject:(id)object NS_DESIGNATED_INITIALIZER;
-- (void)push:(id)object;
-- (id)pop;
+- (instancetype)initWithObject:(nullable id)object NS_DESIGNATED_INITIALIZER;
+- (void)push:(nullable id)object;
+/// nil when the stack is empty (or the top value is nil).
+- (nullable id)pop;
 - (BOOL)isEmpty;
 
 @end
+
+NS_ASSUME_NONNULL_END
 
 #endif
