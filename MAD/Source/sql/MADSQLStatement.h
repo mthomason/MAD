@@ -81,8 +81,10 @@ NS_ASSUME_NONNULL_BEGIN
 @interface MADSQLJoinClause : NSObject
 
 @property (nonatomic, assign) MADLinkType type;
-/// The left and right sides, as written (table names or aliases).
-@property (nonatomic, copy) NSString *leftTable;
+/// The left side, as written or as the bare column resolves in the FROM set.
+/// Nil only while the parser holds a statement its name checks will reject.
+@property (nonatomic, copy, nullable) NSString *leftTable;
+/// The right side, as written (a table name or alias).
 @property (nonatomic, copy) NSString *rightTable;
 @property (nonatomic, strong) MADSQLColumnReference *leftColumn;
 @property (nonatomic, strong) MADSQLColumnReference *rightColumn;

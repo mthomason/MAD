@@ -165,6 +165,21 @@ static void testTokenizerReadsNumbers(void) {
 	MAD_PASS_EQUAL(tokenizer.tokens[1].value, @"1.5", "the second number's value");
 }
 
+static void testLiteralTokensCarryAValueAndOtherKindsDoNot(void) {
+	MADSQLTokenizer *tokenizer = [[MADSQLTokenizer alloc] initWithSQL:@"SELECT name, 'A', 42 FROM customers = ( )"
+										   identifierQuoteCharacters:@"\"\""];
+	NSError *error = nil;
+	MAD_PASS([tokenizer tokenizeWithError:&error], "%s", [[error description] UTF8String]);
+	for (MADSQLToken *token in tokenizer.tokens) {
+		BOOL literal = token.kind == MADSQLTokenKindStringLiteral || token.kind == MADSQLTokenKindNumber;
+		if (literal) {
+			MAD_PASS(token.value != nil, "literal token lost its value: %s", [token.text UTF8String]);
+		} else {
+			MAD_PASS(token.value == nil, "non-literal token carries a value: %s", [token.text UTF8String]);
+		}
+	}
+}
+
 static void testTokenizerSkipsComments(void) {
 	MADSQLTokenizer *tokenizer = [[MADSQLTokenizer alloc] initWithSQL:@"-- a comment\nSELECT /* another */ name"
 										   identifierQuoteCharacters:@"\"\""];
@@ -297,10 +312,23 @@ static void testJoinOnBareColumnsWhenUnambiguous(void) {
 	MADSQLStatement *statement =
 		ParseStatement(@"SELECT invoices.amount FROM customers INNER JOIN invoices ON name = customer_id");
 
+	MAD_PASS_EQUAL(statement.joins.firstObject.leftTable, @"customers", "the resolved left table");
 	MAD_PASS(statement.joins.firstObject.leftColumn.table == nil, "the left ON column is bare");
 	MAD_PASS_EQUAL(statement.joins.firstObject.leftColumn.name, @"name", "the left ON column's name");
 	MAD_PASS(statement.joins.firstObject.rightColumn.table == nil, "the right ON column is bare");
 	MAD_PASS_EQUAL(statement.joins.firstObject.rightColumn.name, @"customer_id", "the right ON column's name");
+}
+
+static void testAnAmbiguousBareOnColumnIsRejected(void) {
+	AssertParseFails(@"SELECT invoices.amount FROM customers INNER JOIN invoices "
+					 @"ON id = invoices.customer_id",
+					 MADSQLCompileErrorAmbiguousColumn, 1, 62);
+}
+
+static void testAnUnknownBareOnColumnIsRejected(void) {
+	AssertParseFails(@"SELECT invoices.amount FROM customers INNER JOIN invoices "
+					 @"ON nope = invoices.customer_id",
+					 MADSQLCompileErrorUnknownColumn, 1, 62);
 }
 
 static void testJoinChainsParse(void) {
@@ -723,6 +751,7 @@ MAD_TEST_MAIN("MADSQLParserTests",
 	MAD_TEST(testTokenizerReadsQuotedIdentifiersPerDialect),
 	MAD_TEST(testTokenizerReadsStringLiteralsWithEscapedQuotes),
 	MAD_TEST(testTokenizerReadsNumbers),
+	MAD_TEST(testLiteralTokensCarryAValueAndOtherKindsDoNot),
 	MAD_TEST(testTokenizerSkipsComments),
 	MAD_TEST(testTokenizerReadsEveryOperator),
 	MAD_TEST(testTokenizerReportsUnterminatedStringAtItsQuote),
@@ -733,6 +762,8 @@ MAD_TEST_MAIN("MADSQLParserTests",
 	MAD_TEST(testQualifiedWildcardSelect),
 	MAD_TEST(testEachJoinTypeParses),
 	MAD_TEST(testJoinOnBareColumnsWhenUnambiguous),
+	MAD_TEST(testAnAmbiguousBareOnColumnIsRejected),
+	MAD_TEST(testAnUnknownBareOnColumnIsRejected),
 	MAD_TEST(testJoinChainsParse),
 	MAD_TEST(testDropIndexAliasesParse),
 	MAD_TEST(testTheTablesOwnNameIsAValidAlias),

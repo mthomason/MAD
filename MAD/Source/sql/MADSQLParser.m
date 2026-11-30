@@ -504,12 +504,8 @@
 	MADSQLColumnReference *right = [self parseColumnReferenceReturningError:error];
 	if (right == nil) return NO;
 
-	if (left.table != nil) {
-		join.leftTable = left.table;
-	} else {
-		NSString *leftCanonical = [self canonicalTableForReference:left];
-		join.leftTable = leftCanonical != nil ? leftCanonical : left.table;
-	}
+	NSString *leftTable = left.table;
+	join.leftTable = leftTable != nil ? leftTable : [self canonicalTableForReference:left];
 	join.leftColumn = left;
 	join.rightColumn = right;
 
@@ -527,7 +523,9 @@
 	NSString *rightCanonical = [self canonicalTableForJoinColumn:right];
 	if (leftCanonical != nil && rightCanonical != nil && ![leftCanonical isEqualToString:rightCanonical]) {
 		for (MADSQLJoinClause *earlier in self.joins) {
-			NSString *earlierLeft = self.tableByAlias[earlier.leftTable.lowercaseString];
+			NSString *earlierLeftTable = earlier.leftTable;
+			if (earlierLeftTable == nil) continue;	// the name checks reject that join
+			NSString *earlierLeft = self.tableByAlias[earlierLeftTable.lowercaseString];
 			NSString *earlierRight = self.tableByAlias[earlier.rightTable.lowercaseString];
 			BOOL samePair = ([earlierLeft isEqualToString:leftCanonical] && [earlierRight isEqualToString:rightCanonical]) ||
 				([earlierLeft isEqualToString:rightCanonical] && [earlierRight isEqualToString:leftCanonical]);
@@ -547,8 +545,9 @@
 // qualified, its unique FROM table when bare; nil when the FROM set does not
 // answer yet (the reference validation reports it afterwards).
 - (NSString *)canonicalTableForJoinColumn:(MADSQLColumnReference *)column {
-	if (column.table != nil) {
-		return self.tableByAlias[column.table.lowercaseString];
+	NSString *table = column.table;
+	if (table != nil) {
+		return self.tableByAlias[table.lowercaseString];
 	}
 	return [self canonicalTableForReference:column];
 }
@@ -656,23 +655,30 @@
 
 	if (token.kind == MADSQLTokenKindNumber) {
 		[self advance];
-		MADSQLLiteral *literal = [MADSQLLiteral new];
-		literal.text = token.value;
-		literal.numeric = YES;
-		literal.line = token.line;
-		literal.column = token.column;
-		return literal;
+		return [self literalForToken:token numeric:YES error:error];
 	}
 	if (token.kind == MADSQLTokenKindStringLiteral) {
 		[self advance];
-		MADSQLLiteral *literal = [MADSQLLiteral new];
-		literal.text = token.value;
-		literal.numeric = NO;
-		literal.line = token.line;
-		literal.column = token.column;
-		return literal;
+		return [self literalForToken:token numeric:NO error:error];
 	}
 	return [self parseColumnReferenceReturningError:error];
+}
+
+// A literal token always carries its value; a nil here is a malformed token
+// stream, which is a syntax error rather than an absent value.
+- (MADSQLLiteral *)literalForToken:(MADSQLToken *)token numeric:(BOOL)numeric error:(NSError * __autoreleasing *)error {
+	NSString *text = token.value;
+	if (text == nil) {
+		[self fail:MADSQLCompileErrorSyntax at:token
+			 message:NSLocalizedString(@"The literal has no value.", @"SQL statement validation message for a pasted statement.") error:error];
+		return nil;
+	}
+	MADSQLLiteral *literal = [MADSQLLiteral new];
+	literal.text = text;
+	literal.numeric = numeric;
+	literal.line = token.line;
+	literal.column = token.column;
+	return literal;
 }
 
 // A column reference, with the function-call shape rejected at the name.
@@ -763,8 +769,9 @@
 
 // The canonical table a reference resolves to, without the existence checks.
 - (NSString *)canonicalTableForReference:(MADSQLColumnReference *)column {
-	if (column.table != nil) {
-		return self.tableByAlias[column.table.lowercaseString];
+	NSString *columnTable = column.table;
+	if (columnTable != nil) {
+		return self.tableByAlias[columnTable.lowercaseString];
 	}
 	NSString *match = nil;
 	for (NSString *table in self.fromTables) {
@@ -781,12 +788,13 @@
 // known.  Returns nil after recording the error.
 - (BOOL)validateReference:(MADSQLColumnReference *)column error:(NSError * __autoreleasing *)error {
 	if (column.isWildcard) {
-		if (column.table == nil || self.tableByAlias[column.table.lowercaseString] == nil) {
+		NSString *table = column.table;
+		if (table == nil || self.tableByAlias[table.lowercaseString] == nil) {
 			if (error) {
 				*error = [MADSQLCompileError errorWithCode:MADSQLCompileErrorUnknownColumn
 													  line:column.line
 													column:column.column
-												   message:[[NSString alloc] initWithFormat:@"Unknown table '%@' for the wildcard.", column.table]];
+												   message:[[NSString alloc] initWithFormat:@"Unknown table '%@' for the wildcard.", table]];
 			}
 			return NO;
 		}
@@ -794,26 +802,25 @@
 	}
 
 	MADSQLToken *nameToken = [self tokenAtLine:column.line column:column.column];
-	if (column.table != nil) {
-		NSString *canonical = self.tableByAlias[column.table.lowercaseString];
+	NSString *table = column.table;
+	if (table != nil) {
+		NSString *canonical = self.tableByAlias[table.lowercaseString];
 		if (canonical == nil) {
 			[self fail:MADSQLCompileErrorUnknownColumn at:nameToken
-				 message:[[NSString alloc] initWithFormat:@"'%@' is not a table of the FROM set.", column.table] error:error];
+				 message:[[NSString alloc] initWithFormat:@"'%@' is not a table of the FROM set.", table] error:error];
 			return NO;
 		}
 		if (![self.fieldsByTable[canonical.lowercaseString] containsObject:column.name.lowercaseString]) {
 			[self fail:MADSQLCompileErrorUnknownColumn at:nameToken
-				 message:[[NSString alloc] initWithFormat:@"Unknown column '%@'.%@'.", column.table, column.name] error:error];
+				 message:[[NSString alloc] initWithFormat:@"Unknown column '%@'.%@'.", table, column.name] error:error];
 			return NO;
 		}
 		return YES;
 	}
 
-	NSString *match = nil;
 	NSUInteger matches = 0;
-	for (NSString *table in self.fromTables) {
-		if ([self.fieldsByTable[table.lowercaseString] containsObject:column.name.lowercaseString]) {
-			match = table;
+	for (NSString *fromTable in self.fromTables) {
+		if ([self.fieldsByTable[fromTable.lowercaseString] containsObject:column.name.lowercaseString]) {
 			matches++;
 		}
 	}
