@@ -225,4 +225,3 @@ FOUNDATION_EXPORT const unsigned char MADVersionString[];
 #import <MAD/RptqTextStyle.h>
 #import <MAD/UIFontDescriptor+MADAdditions.h>
 #import <MAD/madmath.h>
-#import <MAD/miniz.h>

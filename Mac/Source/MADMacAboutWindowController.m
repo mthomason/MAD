@@ -403,12 +403,6 @@ static NSString * const kMADGitHubRepositoryURL = @"https://github.com/mthomason
 			@"licenseTitle": @""
 		},
 		@{
-			@"name": @"miniz",
-			@"details": @"Rich Geldreich. Released into the public domain (Unlicense).",
-			@"licenseFile": @"",
-			@"licenseTitle": @""
-		},
-		@{
 			@"name": @"Font Awesome",
 			@"details": @"© Dave Gandy. The font is provided under the SIL Open Font License 1.1.",
 			@"licenseFile": @"FontAwesome-OFL-1.1.txt",

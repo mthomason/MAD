@@ -43,7 +43,6 @@ possibly three more.**
 | 12b | PostgreSQL `libpq` 17.11 | PostgreSQL License (permissive) | Permitted; **copyright notice and disclaimer must ship** (`ThirdParty/Licenses/postgres-LICENSE.txt`). |
 | 13 | asn1c runtime | BSD | Permitted; notice must ship. |
 | 14 | pngquant `rwpng` | BSD-2-Clause | Permitted; notice must ship. |
-| 15 | miniz | Public domain (Unlicense) | No obligation. Header corrected 2026-10-04. |
 | 16 | NSData+Base64 (Matt Gallagher) | permissive, notice-retained | OK. |
 | 17 | Fonts | mixed | **OFL text and Larabie readme committed 2026-10-24; ClickBits/InfoBits are commercial and stay out of the bundle and any public mirror.** |
 
@@ -346,16 +345,12 @@ author and no license, since removed.
 | asn1c runtime (Lev Walkin) | `MADDesigner/Source/ReceiptModuleAsn1c/` (~50 runtime files plus generated receipt code) | BSD, per `asn_application.h`: "Redistribution and modifications are permitted subject to BSD license" | Copyright notice, conditions and disclaimer in materials. |
 | pngquant `rwpng` | `MADDesigner/Source/rwpng/` (2 files) | BSD-2-Clause, per `rwpng.c` | Copyright notice, conditions and disclaimer in materials. |
 | NSData+Base64 (Matt Gallagher) | `MADDesigner/Source/` (2 files) | Custom permissive: notice must be retained in source redistribution; binary use is permitted | Notice retained — OK as shipped. |
-| miniz (Rich Geldreich) | `MAD/Source/miniz.c`, `miniz.h` | Public domain / Unlicense, stated at the end of `miniz.c` | None — **but see below**. |
 
-**The miniz header** — **fixed 2026-10-04.** Both files carried a first-party
-header ("Created by Michael Thomason on 5/13/16. Copyright © 2017 Michael
-Thomason. All rights reserved.") and `miniz.h` was rebranded outright as
-`madmini.h` with no attribution at all. miniz is Rich Geldreich's public-domain
-code, so both headers now credit him and record the vendoring; the Unlicense
-statement at the end of `miniz.c` was never altered, so no obligation was ever
-at stake — it was a misstatement of authorship, and it is corrected. No further
-action.
+**miniz — removed 2026-11-30.**  The vendored v1.15 copy (`MAD/Source/miniz.c`,
+`miniz.h`) was unused: its only declared function was the PNG writer, and the
+thumbnail path had moved to libpng/UIKit.  It was Rich Geldreich's public-domain
+code (Unlicense), so no obligation attaches; the source, the public header, the
+build references, and its acknowledgement entries are removed.
 
 ### 4.3 Fonts
 
@@ -501,8 +496,6 @@ which case add the GPLv2 text and a written offer of the corresponding source.
 >
 > **NSData+Base64** — © 2009–2011 Matt Gallagher. Provided under a permissive
 > licence with copyright notice retained.
->
-> **miniz** — Rich Geldreich. Released into the public domain (Unlicense).
 >
 > **FreeTDS** — © 1998–2015 Brian Bruns, Frediano Ziglio and contributors.
 > This library is free software; you can redistribute it and/or modify it under

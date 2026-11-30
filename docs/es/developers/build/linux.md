@@ -288,7 +288,7 @@ Cada biblioteca vendida es C portable con una compilación upstream de autoconf/
 | mysqlclient | 8.4.10 | **GPL-2.0 + excepción FOSS** | nativa — **pero GPL es un bloqueador de envío para un binario propietario**; MariaDB Connector/C (LGPL-2.1) es el reemplazo ya nombrado en `LICENSE_COMPLIANCE_PLAN.md` |
 | zint | 2.16.0 | BSD-3 | nativa; el backend de códigos de barras que enlaza el núcleo PNG de MADBarcodes (con libpng arriba) |
 
-Más el C en el árbol (`miniz`, `madmath`, `madtar`, `madlib` — todos portables,
+Más el C en el árbol (`madmath`, `madtar`, `madlib` — todos portables,
 todos con licencias permisivas). Solo la capa de *empaquetado* de Compressor es específica de Apple
 (`xcrun`, `-isysroot`, `lipo`, `xcodebuild -create-xcframework`); un controlador de Linux
 descarta todo eso, ejecuta las mismas compilaciones upstream de forma nativa, y termina con un simple
