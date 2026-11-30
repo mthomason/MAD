@@ -1,5 +1,5 @@
 //
-//  MADDocumentObjectReference.m
+//  MADDocumentObjectDataReference.m
 //  MAD
 //
 //  Created by Michael on 1/16/17.
@@ -36,8 +36,8 @@
 #import <Foundation/NSDictionary.h>
 
 @interface MADDocumentObjectDataReference ()
-@property (readwrite, nonatomic, weak) NSObject <MADPrintPageRendererDataSourceProtocol> *datasource;
-@property (readwrite, nonatomic, weak) NSObject <MADDocumentObjectDataReferenceProtocol> *delegate;
+@property (readwrite, nonatomic, nullable, weak) NSObject <MADPrintPageRendererDataSourceProtocol> *datasource;
+@property (readwrite, nonatomic, nullable, weak) NSObject <MADDocumentObjectDataReferenceProtocol> *delegate;
 @end
 
 @interface MADDocumentObjectDataReferenceLabelStatic ()
@@ -177,8 +177,9 @@
 	// alias the way an ordinary query's columns are.  Reading the alias here would
 	// resolve to nothing and render the detail band blank, or worse, if two sources
 	// name a field the same, to the wrong source's value.
-	if (field.outputKey.length > 0) {
-		return field.outputKey;
+	NSString *outputKey = field.outputKey;
+	if (outputKey != nil && outputKey.length > 0) {
+		return outputKey;
 	}
 	NSString *qa = [field.inQueryTable queryAlias];
 	NSString *fieldName = field.databaseSchemaField.name;

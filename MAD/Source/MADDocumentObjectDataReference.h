@@ -1,5 +1,5 @@
 //
-//  MADDocumentObjectReference.h
+//  MADDocumentObjectDataReference.h
 //  MAD
 //
 //  Created by Michael on 1/16/17.
@@ -43,9 +43,12 @@ typedef NSData MADReferenceImage;
 
 @interface MADDocumentObjectDataReference : NSObject <NSCopying>
 
-@property (readonly, nonatomic, weak) NSObject <MADPrintPageRendererDataSourceProtocol> *datasource;
-@property (readonly, nonatomic, strong) NSMutableDictionary <NSNumber *, MADElementStylizedText *> *fontDescriptors;
-@property (readwrite, nonatomic, weak) __kindof RptqDocumentElement *item;
+/// Weak and not always set; nil after the data source goes away.
+@property (readonly, nonatomic, nullable, weak) NSObject <MADPrintPageRendererDataSourceProtocol> *datasource;
+/// Never populated today; nil is the normal state.
+@property (readonly, nonatomic, nullable, strong) NSMutableDictionary <NSNumber *, MADElementStylizedText *> *fontDescriptors;
+/// Weak; nil once the element is released.
+@property (readwrite, nonatomic, nullable, weak) __kindof RptqDocumentElement *item;
 @property (readonly, nonatomic, assign) MADPrintPageElementType type;
 @property (readwrite, nonatomic, assign) NSUInteger pageIndex;
 @property (readwrite, nonatomic, assign) NSUInteger detailRowId;
@@ -55,8 +58,9 @@ typedef NSData MADReferenceImage;
 										  page:(NSUInteger)page
 										  item:(__kindof RptqDocumentElement *)item
 										itemID:(NSUInteger)itemID;
-- (NSDictionary <NSString *, id> *)fontAttributes;
-- (NSString *)formattedString:(MADDataType)dataType forValue:(id)value;
+/// nil when the delegate is gone; callers treat nil as "no attributes".
+- (nullable NSDictionary <NSString *, id> *)fontAttributes;
+- (NSString *)formattedString:(MADDataType)dataType forValue:(nullable id)value;
 
 @end
 
@@ -68,19 +72,22 @@ typedef NSData MADReferenceImage;
 
 @interface MADDocumentObjectDataReferenceLabelDynamic : MADDocumentObjectDataReference
 
-@property (nonatomic, copy, readonly) NSString *fieldKey;
-- (NSString *)formattedStringForValue:(id)value;
+/// nil when the referenced field, its key, or the data source cannot be resolved.
+@property (nonatomic, copy, readonly, nullable) NSString *fieldKey;
+- (NSString *)formattedStringForValue:(nullable id)value;
 
 @end
 
 @interface MADDocumentObjectDataReferenceAggregate : MADDocumentObjectDataReference
 
-@property (nonatomic, copy, readonly) NSString *fieldKey;
+/// nil when the element, its aggregate field, schema field, table, or data
+/// source cannot be resolved.  The caller treats nil as "no key" and skips it.
+@property (nonatomic, copy, readonly, nullable) NSString *fieldKey;
 @property (nonatomic, assign, readonly) int32_t groupNumber;
 @property (nonatomic, assign, readonly) BOOL calculateInMemory;
 @property (nonatomic, assign, readonly) MTAggregateGroupByType groupType;
 @property (nonatomic, assign, readonly) MTAggregateFunctionType functionType;
-- (NSString *)formattedStringForValue:(id)value;
+- (NSString *)formattedStringForValue:(nullable id)value;
 
 @end
 
