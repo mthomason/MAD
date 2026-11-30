@@ -172,6 +172,21 @@ static MADSQLParser *ParserForSQLWithQuotes(NSString *sql, NSString *quotes) {
 	XCTAssertEqualObjects(tokenizer.tokens[1].value, @"1.5");
 }
 
+- (void)testLiteralTokensCarryAValueAndOtherKindsDoNot {
+	MADSQLTokenizer *tokenizer = [[MADSQLTokenizer alloc] initWithSQL:@"SELECT name, 'A', 42 FROM customers = ( )"
+										   identifierQuoteCharacters:@"\"\""];
+	NSError *error = nil;
+	XCTAssertTrue([tokenizer tokenizeWithError:&error], @"%@", error);
+	for (MADSQLToken *token in tokenizer.tokens) {
+		BOOL literal = token.kind == MADSQLTokenKindStringLiteral || token.kind == MADSQLTokenKindNumber;
+		if (literal) {
+			XCTAssertNotNil(token.value, @"literal token lost its value: %@", token.text);
+		} else {
+			XCTAssertNil(token.value, @"non-literal token carries a value: %@", token.text);
+		}
+	}
+}
+
 - (void)testTokenizerSkipsComments {
 	MADSQLTokenizer *tokenizer = [[MADSQLTokenizer alloc] initWithSQL:@"-- a comment\nSELECT /* another */ name"
 										   identifierQuoteCharacters:@"\"\""];
@@ -304,10 +319,23 @@ static MADSQLParser *ParserForSQLWithQuotes(NSString *sql, NSString *quotes) {
 	MADSQLStatement *statement =
 		[self parseStatement:@"SELECT invoices.amount FROM customers INNER JOIN invoices ON name = customer_id"];
 
+	XCTAssertEqualObjects(statement.joins.firstObject.leftTable, @"customers");
 	XCTAssertNil(statement.joins.firstObject.leftColumn.table);
 	XCTAssertEqualObjects(statement.joins.firstObject.leftColumn.name, @"name");
 	XCTAssertNil(statement.joins.firstObject.rightColumn.table);
 	XCTAssertEqualObjects(statement.joins.firstObject.rightColumn.name, @"customer_id");
+}
+
+- (void)testAnAmbiguousBareOnColumnIsRejected {
+	[self assertParseOfSQL:@"SELECT invoices.amount FROM customers INNER JOIN invoices "
+						   @"ON id = invoices.customer_id"
+					  code:MADSQLCompileErrorAmbiguousColumn line:1 column:62];
+}
+
+- (void)testAnUnknownBareOnColumnIsRejected {
+	[self assertParseOfSQL:@"SELECT invoices.amount FROM customers INNER JOIN invoices "
+						   @"ON nope = invoices.customer_id"
+					  code:MADSQLCompileErrorUnknownColumn line:1 column:62];
 }
 
 - (void)testJoinChainsParse {
