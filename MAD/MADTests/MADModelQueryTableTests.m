@@ -18,6 +18,7 @@
 
 #import <MADFoundation/MADDataType.h>
 
+#import "MADModelQuery.h"
 #import "MADModelQueryTable.h"
 #import "MADModelQueryField.h"
 #import "MADModelDatabase.h"
@@ -26,6 +27,13 @@
 #import "RptqDatabase.h"
 #import "RptqDatabaseSchemaTable.h"
 #import "RptqDatabaseSchemaField.h"
+#import "RptqQueryTable.h"
+#import "RptqQueryField.h"
+#import "RptqQueryLinks.h"
+
+@interface MADModelQuery (MADModelQueryTableTests)
+- (void)insertQueryLink:(NSNumber *)queryLinkID managedObjectContext:(RptqStoreContext *)managedObjectContext;
+@end
 
 @interface MADModelQueryTableTests : XCTestCase
 @end
@@ -143,6 +151,51 @@
 	}
 
 	XCTAssertNil(table.inQuery);
+}
+
+#pragma mark - MADModelQuery inserts
+
+- (void)testInsertQueryTableRegistersATableWithNoFields {
+	RptqStoreContext *context = [self inMemoryContext];
+	MADModelDatabase *database = [self modelDatabaseForContext:context];
+	MADModelQuery *query = database.queries.firstObject;
+	XCTAssertNotNil(query.tables);	// initialize the lazy collections
+
+	RptqQueryTable *queryTable = (RptqQueryTable *)[context insertObjectForEntity:@"RptqQueryTable" identifier:30];
+	queryTable.databaseSchemaTable = (RptqDatabaseSchemaTable *)[context objectForEntity:@"RptqDatabaseSchemaTable" identifier:10];
+	XCTAssertEqual(queryTable.hasQueryFields.count, (NSUInteger)0);
+
+	[query insertQueryTable:queryTable];
+
+	XCTAssertNotNil(query.tables[@30]);
+}
+
+- (void)testInsertQueryLinkByIDPostsTheInsertedLink {
+	RptqStoreContext *context = [self inMemoryContext];
+	MADModelDatabase *database = [self modelDatabaseForContext:context];
+	MADModelQuery *query = database.queries.firstObject;
+	XCTAssertNotNil(query.links);	// initialize the lazy collections before the insert
+
+	RptqDatabaseSchemaTable *schemaTable = (RptqDatabaseSchemaTable *)[context objectForEntity:@"RptqDatabaseSchemaTable" identifier:10];
+	RptqQueryTable *queryTable = (RptqQueryTable *)[context insertObjectForEntity:@"RptqQueryTable" identifier:30];
+	queryTable.databaseSchemaTable = schemaTable;
+	RptqQueryField *left = (RptqQueryField *)[context insertObjectForEntity:@"RptqQueryField" identifier:40];
+	left.inQueryTable = queryTable;
+	RptqQueryField *right = (RptqQueryField *)[context insertObjectForEntity:@"RptqQueryField" identifier:41];
+	right.inQueryTable = queryTable;
+	RptqQueryLinks *link = (RptqQueryLinks *)[context insertObjectForEntity:@"RptqQueryLinks" identifier:50];
+	link.hasLeftField = left;
+	link.hasRightField = right;
+
+	NSError *saveError = nil;
+	XCTAssertTrue([context save:&saveError], @"save failed: %@", saveError);
+
+	[self expectationForNotification:MADNotificationQueryLinkInsert object:query handler:^BOOL(NSNotification *note) {
+		XCTAssertNotNil(note.userInfo[@50]);
+		return YES;
+	}];
+	[query insertQueryLink:@50 managedObjectContext:context];
+	[self waitForExpectationsWithTimeout:2.0 handler:nil];
 }
 
 #pragma mark - MADModel identity

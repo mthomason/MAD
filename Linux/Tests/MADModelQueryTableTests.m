@@ -18,6 +18,7 @@
 
 #import <MADFoundation/MADDataType.h>
 
+#import <MAD/MADModelQuery.h>
 #import <MAD/MADModelQueryTable.h>
 #import <MAD/MADModelQueryField.h>
 #import <MAD/MADModelDatabase.h>
@@ -26,6 +27,13 @@
 #import <MAD/RptqDatabase.h>
 #import <MAD/RptqDatabaseSchemaTable.h>
 #import <MAD/RptqDatabaseSchemaField.h>
+#import <MAD/RptqQueryTable.h>
+#import <MAD/RptqQueryField.h>
+#import <MAD/RptqQueryLinks.h>
+
+@interface MADModelQuery (MADModelQueryTableTests)
+- (void)insertQueryLink:(NSNumber *)queryLinkID managedObjectContext:(RptqStoreContext *)managedObjectContext;
+@end
 
 #pragma mark - Fixture
 
@@ -143,6 +151,61 @@ static void testInQueryIsHeldWeakly(void) {
 	MAD_PASS(table.inQuery == nil, "the query is held weakly");
 }
 
+#pragma mark - MADModelQuery inserts
+
+static void testInsertQueryTableRegistersATableWithNoFields(void) {
+	RptqStoreContext *context = inMemoryContext();
+	MADModelDatabase *database = modelDatabaseForContext(context);
+	MADModelQuery *query = database.queries.firstObject;
+	MAD_PASS(query.tables != nil, "the lazy collections initialize");
+
+	RptqQueryTable *queryTable = (RptqQueryTable *)[context insertObjectForEntity:@"RptqQueryTable" identifier:30];
+	queryTable.databaseSchemaTable = (RptqDatabaseSchemaTable *)[context objectForEntity:@"RptqDatabaseSchemaTable" identifier:10];
+	MAD_PASS(queryTable.hasQueryFields.count == 0, "the table has no fields");
+
+	[query insertQueryTable:queryTable];
+
+	MAD_PASS(query.tables[@30] != nil, "the fieldless table is registered");
+}
+
+static void testInsertQueryLinkByIDPostsTheInsertedLink(void) {
+	RptqStoreContext *context = inMemoryContext();
+	MADModelDatabase *database = modelDatabaseForContext(context);
+	MADModelQuery *query = database.queries.firstObject;
+	MAD_PASS(query.links != nil, "the lazy collections initialize");
+
+	RptqDatabaseSchemaTable *schemaTable = (RptqDatabaseSchemaTable *)[context objectForEntity:@"RptqDatabaseSchemaTable" identifier:10];
+	RptqQueryTable *queryTable = (RptqQueryTable *)[context insertObjectForEntity:@"RptqQueryTable" identifier:30];
+	queryTable.databaseSchemaTable = schemaTable;
+	RptqQueryField *left = (RptqQueryField *)[context insertObjectForEntity:@"RptqQueryField" identifier:40];
+	left.inQueryTable = queryTable;
+	RptqQueryField *right = (RptqQueryField *)[context insertObjectForEntity:@"RptqQueryField" identifier:41];
+	right.inQueryTable = queryTable;
+	RptqQueryLinks *link = (RptqQueryLinks *)[context insertObjectForEntity:@"RptqQueryLinks" identifier:50];
+	link.hasLeftField = left;
+	link.hasRightField = right;
+
+	NSError *saveError = nil;
+	MAD_PASS([context save:&saveError], "save failed: %s", [[saveError description] UTF8String]);
+
+	__block BOOL sawNotification = NO;
+	__block id insertedLink = nil;
+	id observer = [[NSNotificationCenter defaultCenter] addObserverForName:MADNotificationQueryLinkInsert
+																	 object:query
+																	  queue:nil
+																 usingBlock:^(NSNotification *note) {
+		sawNotification = YES;
+		insertedLink = [note.userInfo[@50] retain];
+	}];
+	[query insertQueryLink:@50 managedObjectContext:context];
+	[[NSRunLoop currentRunLoop] runMode:NSDefaultRunLoopMode beforeDate:[NSDate dateWithTimeIntervalSinceNow:1.0]];
+	[[NSNotificationCenter defaultCenter] removeObserver:observer];
+
+	MAD_PASS(sawNotification, "the insert notification is posted");
+	MAD_PASS(insertedLink != nil, "the notification carries the inserted link");
+	[insertedLink release];
+}
+
 #pragma mark - MADModel identity
 
 static void testIdentityIsTheIdentifierWithinTheSameClass(void) {
@@ -163,4 +226,6 @@ MAD_TEST_MAIN("MADModelQueryTableTests",
 	MAD_TEST(testAliasIsTheTableNameForTheFirstCopy),
 	MAD_TEST(testAliasAppendsTheDropIndexForLaterCopies),
 	MAD_TEST(testInQueryIsHeldWeakly),
+	MAD_TEST(testInsertQueryTableRegistersATableWithNoFields),
+	MAD_TEST(testInsertQueryLinkByIDPostsTheInsertedLink),
 	MAD_TEST(testIdentityIsTheIdentifierWithinTheSameClass));

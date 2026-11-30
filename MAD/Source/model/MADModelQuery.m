@@ -181,30 +181,23 @@ static NSDictionary *MADStoreProjectionForQueryLink(RptqQueryLinks *link) {
 }
 
 - (NSSet <NSNumber *> *)tablesInLinks {
-	NSEnumerator <MADModelQueryLink *> *links = _links.objectEnumerator;
-	MADModelQueryLink *link;
-	NSSet <NSNumber *> *tablesInLinks;
-	tablesInLinks = [[NSMutableSet alloc] initWithCapacity:_links.count * 2];
-	for (link in links) {
-		tablesInLinks = [tablesInLinks setByAddingObjectsFromSet: link.tables];
-		
+	NSMutableSet <NSNumber *> *tablesInLinks = [NSMutableSet setWithCapacity:_links.count * 2];
+	for (MADModelQueryLink *link in _links.objectEnumerator) {
+		[tablesInLinks unionSet:link.tables];
 	}
 	return tablesInLinks;
 }
 
 
 - (NSSet <NSNumber *> *)orphanedQueryTables {
-	NSSet <NSNumber *> *orphanedQueryTables;
-	NSExpression *expressionMinusSet;
 	NSSet <NSNumber *> * joinedTables = [self tablesInLinks];
 	NSExpression *evaluatedObject = [NSExpression expressionForEvaluatedObject];
 	NSExpression *evaluatedJoinedTables = [NSExpression expressionForConstantValue:joinedTables];
-	expressionMinusSet = [NSExpression expressionForMinusSet: evaluatedObject
-														with: evaluatedJoinedTables];
-	
-	orphanedQueryTables = [expressionMinusSet expressionValueWithObject: self.queryTableIDs
-																context: nil];
-	
+	NSExpression *expressionMinusSet = [NSExpression expressionForMinusSet: evaluatedObject
+																	  with: evaluatedJoinedTables];
+	NSSet <NSNumber *> *orphanedQueryTables = [expressionMinusSet expressionValueWithObject: self.queryTableIDs
+																					context: nil];
+
 	return orphanedQueryTables;
 }
 
@@ -224,12 +217,10 @@ static NSDictionary *MADStoreProjectionForQueryLink(RptqQueryLinks *link) {
 - (void)insertTablesFromFetchRequestResults:(NSArray <NSDictionary *> *)results {
 	if (!results.count) return;
 	
-	NSArray <NSNumber *> *tableValues;
 	NSString *keyInQueryTable = [RptqQueryField keyInQueryTable];
-	tableValues = [results valueForKey:keyInQueryTable];
+	NSArray <NSNumber *> *tableValues = [results valueForKey:keyInQueryTable];
 	
-	NSOrderedSet <NSNumber *> *tableObjectIDs;
-	tableObjectIDs = [[NSOrderedSet alloc] initWithArray: tableValues copyItems:NO];
+	NSOrderedSet <NSNumber *> *tableObjectIDs = [[NSOrderedSet alloc] initWithArray: tableValues copyItems:NO];
 	
 	NSString *dropIndex = [MADStringUtilities stringByAppendingPeriod:NSStringFromSelector(@selector(inQueryTable))];
 	dropIndex = [dropIndex stringByAppendingString:NSStringFromSelector(@selector(dropIndex))];
@@ -366,8 +357,7 @@ static NSDictionary *MADStoreProjectionForQueryLink(RptqQueryLinks *link) {
 	modelQueryLink = [[MADModelQueryLink alloc] initWithRptqQueryLink:queryLink];
 	[_links setObject:modelQueryLink forKey:queryLinkID];
 	
-	NSDictionary *userInfo;
-	userInfo = [[NSDictionary alloc] initWithObjectsAndKeys:modelQueryLink, queryLinkID, nil];
+	NSDictionary *userInfo = [[NSDictionary alloc] initWithObjectsAndKeys:modelQueryLink, queryLinkID, nil];
 	[[NSOperationQueue mainQueue] addOperationWithBlock:^{
 		[[NSNotificationCenter defaultCenter] postNotificationName: MADNotificationQueryLinkInsert
 															object: self
@@ -376,14 +366,14 @@ static NSDictionary *MADStoreProjectionForQueryLink(RptqQueryLinks *link) {
 }
 
 - (void)insertQueryTable:(RptqQueryTable *)queryTable {
-	MADModelQueryTable *table;
+	if (queryTable == nil) return;
 	NSNumber *queryTableID = @(queryTable.identifier);
-	if ((table = [_tables objectForKey:queryTableID])) return;
+	if ([_tables objectForKey:queryTableID] != nil) return;
 	[self insertTableRptqQueryTable:queryTable];
-	table = [_tables objectForKey:queryTableID];
-	
-	NSDictionary *userInfo;
-	userInfo = [[NSDictionary alloc] initWithObjectsAndKeys:table, queryTableID, nil];
+	MADModelQueryTable *table = [_tables objectForKey:queryTableID];
+	if (table == nil) return;
+
+	NSDictionary *userInfo = @{ queryTableID: table };
 	[[NSOperationQueue mainQueue] addOperationWithBlock:^{
 		[[NSNotificationCenter defaultCenter] postNotificationName: MADNotificationQueryTableInsert
 															object: self
@@ -403,16 +393,15 @@ static NSDictionary *MADStoreProjectionForQueryLink(RptqQueryLinks *link) {
 	for (RptqQueryField *queryField in queryTable.hasQueryFields) {
 		[modelQueryTable addField: queryField.identifier
 					  schemaField: queryField.databaseSchemaField.identifier];
-		NSNumber *qtidn = @(modelQueryTable.identifier);
-		[_queryTableIDs addObject:qtidn];
-		[_tables setObject:modelQueryTable forKey:qtidn];
 	}
+	NSNumber *qtidn = @(modelQueryTable.identifier);
+	[_queryTableIDs addObject:qtidn];
+	[_tables setObject:modelQueryTable forKey:qtidn];
 }
 
 - (void)insertQueryTableID:(NSNumber *)queryTableID
 	  managedObjectContext:(RptqStoreContext *)managedObjectContext {
-	MADModelQueryTable *table;
-	if ((table = [_tables objectForKey:queryTableID])) return;
+	if ([_tables objectForKey:queryTableID] != nil) return;
 
 	NSArray *allFields = [managedObjectContext objectsForEntity:NSStringFromClass([RptqQueryField class])];
 	NSMutableArray *results = [NSMutableArray array];
@@ -421,10 +410,10 @@ static NSDictionary *MADStoreProjectionForQueryLink(RptqQueryLinks *link) {
 		[results addObject:MADStoreProjectionForQueryField(field)];
 	}
 	[self insertTablesFromFetchRequestResults:results];
-	table = [_tables objectForKey:queryTableID];
-	
-	NSDictionary *userInfo;
-	userInfo = [[NSDictionary alloc] initWithObjectsAndKeys:table, queryTableID, nil];
+	MADModelQueryTable *table = [_tables objectForKey:queryTableID];
+	if (table == nil) return;
+
+	NSDictionary *userInfo = @{ queryTableID: table };
 	[[NSOperationQueue mainQueue] addOperationWithBlock:^{
 		[[NSNotificationCenter defaultCenter] postNotificationName: MADNotificationQueryTableInsert
 															object: self
@@ -438,16 +427,17 @@ static NSDictionary *MADStoreProjectionForQueryLink(RptqQueryLinks *link) {
 
 - (void)insertQueryLink:(NSNumber *)queryLinkID
    managedObjectContext:(RptqStoreContext *)managedObjectContext {
-	MADModelQueryLink *link;
-	if ((link = [_links objectForKey:queryLinkID])) return;
+	MADModelQueryLink *link = [_links objectForKey:queryLinkID];
+	if (link != nil) return;
 
 	RptqQueryLinks *queryLinkObject = (RptqQueryLinks *)[managedObjectContext objectForEntity:NSStringFromClass([RptqQueryLinks class]) identifier:queryLinkID.longLongValue];
 	NSMutableArray *results = [NSMutableArray array];
 	if (queryLinkObject) [results addObject:MADStoreProjectionForQueryLink(queryLinkObject)];
 	[self insertLinksFromFetchRequestResults:results];
+	link = [_links objectForKey:queryLinkID];
+	if (link == nil) return;
 
-	NSDictionary *userInfo;
-	userInfo = [[NSDictionary alloc] initWithObjectsAndKeys:link, queryLinkID, nil];
+	NSDictionary *userInfo = @{ queryLinkID: link };
 	[[NSOperationQueue mainQueue] addOperationWithBlock:^{
 		[[NSNotificationCenter defaultCenter] postNotificationName: MADNotificationQueryLinkInsert
 															object: self
@@ -460,15 +450,17 @@ static NSDictionary *MADStoreProjectionForQueryLink(RptqQueryLinks *link) {
 	 managedObjectContext:(RptqStoreContext *)managedObjectContext {
 
 	MADModelQueryLink *link = [_links objectForKey:queryLinkID];
-	
+
 	if (link != nil) return;
 
 	RptqQueryLinks *queryLinkObject = (RptqQueryLinks *)[managedObjectContext objectForEntity:NSStringFromClass([RptqQueryLinks class]) identifier:queryLinkID.longLongValue];
 	NSMutableArray *results = [NSMutableArray array];
 	if (queryLinkObject) [results addObject:MADStoreProjectionForQueryLink(queryLinkObject)];
 	[self insertLinksFromFetchRequestResults:results];
+	link = [_links objectForKey:queryLinkID];
+	if (link == nil) return;
 
-	NSDictionary *userInfo = [[NSDictionary alloc] initWithObjectsAndKeys:link, queryLinkID, nil];
+	NSDictionary *userInfo = @{ queryLinkID: link };
 	[[NSOperationQueue mainQueue] addOperationWithBlock:^{
 		[[NSNotificationCenter defaultCenter] postNotificationName: MADNotificationQueryLinkInsert
 															object: self
