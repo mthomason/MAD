@@ -167,22 +167,28 @@
 	NSMutableArray<NSString *> *conflicts = [NSMutableArray array];
 
 	for (RptqDocumentElementLabelDataField *element in [self.context objectsForEntity:@"RptqDocumentElementLabelDataField"]) {
-		if ([droppedFields containsObject:element.referencesQueryField]) {
+		RptqQueryField *reference = element.referencesQueryField;
+		if (reference != nil && [droppedFields containsObject:reference]) {
 			[conflicts addObject:[self nameForElement:element]];
 		}
 	}
 	for (RptqDocumentElementAggregate *element in [self.context objectsForEntity:@"RptqDocumentElementAggregate"]) {
-		if ([droppedFields containsObject:element.aggregateField]) {
+		RptqQueryField *aggregateField = element.aggregateField;
+		if (aggregateField != nil && [droppedFields containsObject:aggregateField]) {
 			[conflicts addObject:[self nameForElement:element]];
 		}
 	}
 	for (RptqDocumentElementBarcode *element in [self.context objectsForEntity:@"RptqDocumentElementBarcode"]) {
-		if ([droppedFields containsObject:element.referencesField1] || [droppedFields containsObject:element.referencesField2]) {
+		RptqQueryField *reference1 = element.referencesField1;
+		RptqQueryField *reference2 = element.referencesField2;
+		if ((reference1 != nil && [droppedFields containsObject:reference1]) ||
+			(reference2 != nil && [droppedFields containsObject:reference2])) {
 			[conflicts addObject:[self nameForElement:element]];
 		}
 	}
 	for (RptqQueryGroup *group in self.query.hasQueryGroups) {
-		if ([droppedTables containsObject:group.hasField.inQueryTable]) {
+		RptqQueryTable *groupTable = group.hasField.inQueryTable;
+		if (groupTable != nil && [droppedTables containsObject:groupTable]) {
 			[conflicts addObject:[[NSString alloc] initWithFormat:@"group %lld's header and footer sections", (long long)group.identifier]];
 		}
 	}
@@ -226,10 +232,20 @@
 - (RptqQueryPredicate *)predicateForPlanPredicate:(MADSQLPlanPredicate *)planPredicate
 								  queryTableByPlan:(NSDictionary<NSString *, RptqQueryTable *> *)queryTableByPlan
 											error:(NSError * __autoreleasing *)error {
-	RptqQueryField *leftField = planPredicate.leftTable != nil ?
-		[self queryFieldNamed:planPredicate.leftField inQueryTable:queryTableByPlan[planPredicate.leftTable.alias.lowercaseString]] : nil;
-	RptqQueryField *rightField = planPredicate.rightTable != nil ?
-		[self queryFieldNamed:planPredicate.rightField inQueryTable:queryTableByPlan[planPredicate.rightTable.alias.lowercaseString]] : nil;
+	RptqQueryField *leftField = nil;
+	MADSQLPlanTable *leftTable = planPredicate.leftTable;
+	NSString *leftFieldName = planPredicate.leftField;
+	if (leftTable != nil && leftFieldName != nil) {
+		leftField = [self queryFieldNamed:leftFieldName
+							 inQueryTable:queryTableByPlan[leftTable.alias.lowercaseString]];
+	}
+	RptqQueryField *rightField = nil;
+	MADSQLPlanTable *rightTable = planPredicate.rightTable;
+	NSString *rightFieldName = planPredicate.rightField;
+	if (rightTable != nil && rightFieldName != nil) {
+		rightField = [self queryFieldNamed:rightFieldName
+							  inQueryTable:queryTableByPlan[rightTable.alias.lowercaseString]];
+	}
 
 	if (leftField != nil && rightField != nil) {
 		return [RptqQueryPredicate newQueryPredicateFactoryWithLeftFieldID:leftField.identifier
