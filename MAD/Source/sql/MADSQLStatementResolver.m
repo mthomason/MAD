@@ -57,15 +57,17 @@
 	NSMutableDictionary<NSString *, RptqDatabaseSchemaTable *> *tableByName = [NSMutableDictionary dictionary];
 	NSMutableDictionary<NSString *, NSDictionary<NSString *, RptqDatabaseSchemaField *> *> *fieldsByTable = [NSMutableDictionary dictionary];
 	for (RptqDatabaseSchemaTable *table in database.hasTables) {
-		if (table.name == nil) continue;
-		tableByName[table.name.lowercaseString] = table;
+		NSString *tableName = table.name;
+		if (tableName == nil) continue;
+		tableByName[tableName.lowercaseString] = table;
 
 		NSMutableDictionary<NSString *, RptqDatabaseSchemaField *> *fields = [NSMutableDictionary dictionary];
 		for (RptqDatabaseSchemaField *field in table.hasFields) {
-			if (field.name == nil) continue;
-			fields[field.name.lowercaseString] = field;
+			NSString *fieldName = field.name;
+			if (fieldName == nil) continue;
+			fields[fieldName.lowercaseString] = field;
 		}
-		fieldsByTable[table.name.lowercaseString] = fields;
+		fieldsByTable[tableName.lowercaseString] = fields;
 	}
 	_tableByName = tableByName;
 	_fieldsByTable = fieldsByTable;
@@ -224,13 +226,13 @@
 // unique FROM table when bare.  The parser already checked these; a nil here
 // means the resolver could not bind what the parser accepted.
 - (MADSQLPlanTable *)planTableForColumn:(MADSQLColumnReference *)column {
-	if (column.table != nil) {
-		return self.planTableByAlias[column.table.lowercaseString];
+	NSString *table = column.table;
+	if (table != nil) {
+		return self.planTableByAlias[table.lowercaseString];
 	}
 	MADSQLPlanTable *match = nil;
 	for (MADSQLPlanTable *planTable in self.planTables) {
-		NSDictionary<NSString *, RptqDatabaseSchemaField *> *fields =
-			self.fieldsByTable[planTable.schemaTable.name.lowercaseString];
+		NSDictionary<NSString *, RptqDatabaseSchemaField *> *fields = [self fieldsForPlanTable:planTable];
 		if (fields[column.name.lowercaseString] != nil) {
 			if (match != nil) return nil;	// ambiguous
 			match = planTable;
@@ -239,10 +241,17 @@
 	return match;
 }
 
+// The schema fields of a plan table; nil when the store row has no name, which
+// the resolver reports as an unresolved name rather than using a nil key.
+- (nullable NSDictionary<NSString *, RptqDatabaseSchemaField *> *)fieldsForPlanTable:(MADSQLPlanTable *)planTable {
+	NSString *tableName = planTable.schemaTable.name;
+	if (tableName == nil) return nil;
+	return self.fieldsByTable[tableName.lowercaseString];
+}
+
 // The schema field's name on the plan table, matched case-insensitively.
 - (NSString *)fieldNameForColumn:(MADSQLColumnReference *)column onTable:(MADSQLPlanTable *)planTable {
-	NSDictionary<NSString *, RptqDatabaseSchemaField *> *fields =
-		self.fieldsByTable[planTable.schemaTable.name.lowercaseString];
+	NSDictionary<NSString *, RptqDatabaseSchemaField *> *fields = [self fieldsForPlanTable:planTable];
 	RptqDatabaseSchemaField *field = fields[column.name.lowercaseString];
 	return field.name != nil ? field.name : column.name;
 }

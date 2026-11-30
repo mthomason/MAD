@@ -484,6 +484,63 @@
 	[self assertApplyFailsWithDesignerConflict:document sql:@"SELECT customers.name FROM customers"];
 }
 
+- (void)testElementsAndGroupsWithNoFieldReferenceDoNotBlockTheApply {
+	MADHeadlessDocument *document = [self makeDocumentNamed:@"conflict-no-reference.mad"];
+	RptqStoreContext *context = document.storeContext;
+	RptqQuery *query = [self queryOfDocument:document];
+	RptqDatabase *database = document.activeDocumentModel.defaultDatabase;
+
+	// The dropped table has fields, so the conflict check has something to
+	// compare against; the elements themselves name no field.
+	[self addQueryTableNamed:@"customers" toQuery:query database:database context:context];
+	[self addQueryTableNamed:@"lines" toQuery:query database:database context:context];
+
+	RptqDocumentSectionRows *row = document.activeDocumentModel.hasDetailSection.hasRows.firstObject;
+	for (NSString *entity in @[ @"RptqDocumentElementLabelDataField",
+								@"RptqDocumentElementAggregate",
+								@"RptqDocumentElementBarcode" ]) {
+		RptqDocumentElement *element = [context insertObjectForEntity:entity identifier:0];
+		element.inSectionRow = row;
+	}
+	RptqQueryGroup *group = [context insertObjectForEntity:@"RptqQueryGroup" identifier:0];
+	[query addHasQueryGroupsObject:group];
+
+	NSError *saveError = nil;
+	XCTAssertTrue([context save:&saveError], @"save failed: %@", saveError);
+
+	NSError *error = nil;
+	XCTAssertTrue([self applyStatement:@"SELECT customers.name FROM customers" toDocument:document error:&error], @"%@", error);
+	XCTAssertEqual([context objectsForEntity:@"RptqDocumentElementLabelDataField"].count, (NSUInteger)1);
+	XCTAssertEqual([context objectsForEntity:@"RptqDocumentElementAggregate"].count, (NSUInteger)1);
+	XCTAssertEqual([context objectsForEntity:@"RptqDocumentElementBarcode"].count, (NSUInteger)1);
+	XCTAssertEqual(query.hasQueryGroups.count, (NSUInteger)0);
+}
+
+- (void)testASchemaTableWithNoNameIsIgnoredByTheResolver {
+	MADHeadlessDocument *document = [self makeDocumentNamed:@"resolver-nameless.mad"];
+	RptqStoreContext *context = document.storeContext;
+	RptqDatabase *database = document.activeDocumentModel.defaultDatabase;
+	NSDictionary *schema = [self schemaDictionaryForDocument:document];
+
+	RptqDatabaseSchemaTable *nameless = (RptqDatabaseSchemaTable *)[context insertObjectForEntity:@"RptqDatabaseSchemaTable" identifier:99];
+	[database addHasTablesObject:nameless];
+	NSError *saveError = nil;
+	XCTAssertTrue([context save:&saveError], @"save failed: %@", saveError);
+
+	MADSQLParser *parser = [[MADSQLParser alloc] initWithSQL:@"SELECT customers.name FROM customers"
+									 identifierQuoteCharacters:[MADDatabase identifierQuoteCharacters]
+													  schema:schema];
+	NSError *error = nil;
+	MADSQLStatement *statement = [parser parseStatement:&error];
+	XCTAssertNotNil(statement, @"%@", error);
+
+	MADSQLStatementResolver *resolver = [[MADSQLStatementResolver alloc] initWithStatement:statement
+																				  database:database];
+	MADSQLQueryPlan *plan = [resolver resolveWithError:&error];
+	XCTAssertNotNil(plan, @"%@", error);
+	XCTAssertEqual(plan.tables.count, (NSUInteger)1);
+}
+
 - (void)testAnElementOnAKeptTableDoesNotBlockTheApply {
 	MADHeadlessDocument *document = [self makeDocumentNamed:@"conflict-kept.mad"];
 	RptqStoreContext *context = document.storeContext;

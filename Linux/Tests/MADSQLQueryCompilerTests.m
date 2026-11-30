@@ -55,6 +55,7 @@
 #import <MAD/RptqQueryGroup.h>
 #import <MAD/RptqQueryGroup+Extras.h>
 #import <MAD/RptqDocumentSection.h>
+#import <MAD/RptqDocumentSectionRows.h>
 #import <MAD/RptqDocumentElement.h>
 #import <MAD/RptqDocumentElementLabelDataField.h>
 #import <MAD/RptqDocumentElementAggregate.h>
@@ -446,6 +447,67 @@ static void testAGroupOnADroppedTableBlocksTheApply(void) {
 	assertApplyFailsWithDesignerConflict(document, @"SELECT customers.name FROM customers");
 }
 
+static void testElementsAndGroupsWithNoFieldReferenceDoNotBlockTheApply(void) {
+	MADHeadlessDocument *document = makeDocument();
+	RptqStoreContext *context = document.storeContext;
+	RptqQuery *query = queryOfDocument(document);
+	RptqDatabase *database = document.activeDocumentModel.defaultDatabase;
+
+	// The dropped table has fields, so the conflict check has something to
+	// compare against; the elements themselves name no field.
+	addQueryTable(@"customers", query, database, context);
+	addQueryTable(@"lines", query, database, context);
+
+	RptqDocumentSectionRows *row = document.activeDocumentModel.hasDetailSection.hasRows.firstObject;
+	for (NSString *entity in @[ @"RptqDocumentElementLabelDataField",
+								@"RptqDocumentElementAggregate",
+								@"RptqDocumentElementBarcode" ]) {
+		RptqDocumentElement *element = [context insertObjectForEntity:entity identifier:0];
+		element.inSectionRow = row;
+	}
+	RptqQueryGroup *group = [context insertObjectForEntity:@"RptqQueryGroup" identifier:0];
+	[query addHasQueryGroupsObject:group];
+
+	NSError *saveError = nil;
+	MAD_PASS([context save:&saveError], "save failed: %s", [[saveError description] UTF8String]);
+
+	NSError *error = nil;
+	MAD_PASS(applyStatement(@"SELECT customers.name FROM customers", document, &error),
+			 "the apply succeeds: %s", [[error description] UTF8String]);
+	MAD_PASS([context objectsForEntity:@"RptqDocumentElementLabelDataField"].count == (NSUInteger)1,
+			 "the label-data element survives");
+	MAD_PASS([context objectsForEntity:@"RptqDocumentElementAggregate"].count == (NSUInteger)1,
+			 "the aggregate element survives");
+	MAD_PASS([context objectsForEntity:@"RptqDocumentElementBarcode"].count == (NSUInteger)1,
+			 "the barcode element survives");
+	MAD_PASS(query.hasQueryGroups.count == (NSUInteger)0, "the fieldless group is removed");
+}
+
+static void testASchemaTableWithNoNameIsIgnoredByTheResolver(void) {
+	MADHeadlessDocument *document = makeDocument();
+	RptqStoreContext *context = document.storeContext;
+	RptqDatabase *database = document.activeDocumentModel.defaultDatabase;
+	NSDictionary *schema = schemaDictionaryForDocument(document);
+
+	RptqDatabaseSchemaTable *nameless = (RptqDatabaseSchemaTable *)[context insertObjectForEntity:@"RptqDatabaseSchemaTable" identifier:99];
+	[database addHasTablesObject:nameless];
+	NSError *saveError = nil;
+	MAD_PASS([context save:&saveError], "save failed: %s", [[saveError description] UTF8String]);
+
+	MADSQLParser *parser = [[MADSQLParser alloc] initWithSQL:@"SELECT customers.name FROM customers"
+									 identifierQuoteCharacters:[MADDatabase identifierQuoteCharacters]
+													  schema:schema];
+	NSError *error = nil;
+	MADSQLStatement *statement = [parser parseStatement:&error];
+	MAD_PASS(statement != nil, "%s", [[error description] UTF8String]);
+
+	MADSQLStatementResolver *resolver = [[MADSQLStatementResolver alloc] initWithStatement:statement
+																				  database:database];
+	MADSQLQueryPlan *plan = [resolver resolveWithError:&error];
+	MAD_PASS(plan != nil, "%s", [[error description] UTF8String]);
+	MAD_PASS(plan.tables.count == (NSUInteger)1, "the named table resolves and the nameless one is skipped");
+}
+
 static void testAnElementOnAKeptTableDoesNotBlockTheApply(void) {
 	MADHeadlessDocument *document = makeDocument();
 	RptqStoreContext *context = document.storeContext;
@@ -600,6 +662,8 @@ MAD_TEST_MAIN("MADSQLQueryCompilerTests",
 	MAD_TEST(testAnAggregateElementOnADroppedTableBlocksTheApply),
 	MAD_TEST(testABarcodeElementOnADroppedTableBlocksTheApply),
 	MAD_TEST(testAGroupOnADroppedTableBlocksTheApply),
+	MAD_TEST(testElementsAndGroupsWithNoFieldReferenceDoNotBlockTheApply),
+	MAD_TEST(testASchemaTableWithNoNameIsIgnoredByTheResolver),
 	MAD_TEST(testAnElementOnAKeptTableDoesNotBlockTheApply),
 	MAD_TEST(testFixpointRoundTrip),
 	MAD_TEST(testSchemaQualifiedTableApplyAndFixpointRoundTrip));
