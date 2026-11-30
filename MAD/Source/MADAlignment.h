@@ -34,10 +34,12 @@ struct MADAlignment_t {
 };
 typedef struct MADAlignment_t MADAlignment_t;
 
-@interface MADAlignment : NSObject <NSCoding>
+@interface MADAlignment : NSObject <NSSecureCoding>
 
 @property (nonatomic, assign, readwrite) MADHorizontalAlignment horizontal;
 @property (nonatomic, assign, readwrite) MADVerticalAlignment vertical;
+
++ (BOOL)supportsSecureCoding;
 
 - (instancetype)initWithHorizontal:(MADHorizontalAlignment)horizontal
 						  vertical:(MADVerticalAlignment)vertical;
