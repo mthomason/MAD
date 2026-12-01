@@ -13,9 +13,9 @@
 
 @interface MADLabelPageSlider : UILabel
 
-    @property (nonatomic, assign) NSUInteger pageNumber;
+@property (nonatomic, assign) NSUInteger pageNumber;
 
-    - (void)translateToPoint:(CGPoint)drawingPoint;
+- (void)translateToPoint:(CGPoint)drawingPoint;
 
 @end
 

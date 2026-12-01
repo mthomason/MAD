@@ -17,10 +17,10 @@
 
 @interface MTViewControllerBarcodePreview : UIViewController
 
-    @property (nonatomic, weak) id <MTViewControllerBarcodePreviewDelegate> delegate;
+@property (nonatomic, weak) id <MTViewControllerBarcodePreviewDelegate> delegate;
 
-    - (void)setBarcodeToPreview:(MADBarcode *)barcode;
-    - (void)update;
+- (void)setBarcodeToPreview:(MADBarcode *)barcode;
+- (void)update;
 
 @end
 

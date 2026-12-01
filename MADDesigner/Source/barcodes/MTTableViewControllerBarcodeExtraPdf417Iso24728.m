@@ -23,8 +23,7 @@
   #endif
 #endif
 
-@interface MTTableViewControllerBarcodeExtraPdf417Iso24728 ()
-    <MTTableViewControllerStaticSelectRowDelegate>
+@interface MTTableViewControllerBarcodeExtraPdf417Iso24728 () <MTTableViewControllerStaticSelectRowDelegate>
 
 @property (nonatomic, assign) BOOL displayingWidth;
 @property (nonatomic, assign) BOOL displayingFormat;
@@ -46,38 +45,37 @@
 }
 
 - (instancetype)initWithStyle:(UITableViewStyle)style {
-    self = [super initWithStyle:style];
-    if (self) { }
-    return self;
+	self = [super initWithStyle:style];
+	if (self) { }
+	return self;
 }
 
 - (void)viewDidLoad {
-    [super viewDidLoad];
-    self.displayingWidth = NO;
-    self.displayingErrorCorrection = NO;
-    self.displayingFormat = NO;
+	[super viewDidLoad];
+	self.displayingWidth = NO;
+	self.displayingErrorCorrection = NO;
+	self.displayingFormat = NO;
 }
 
 - (void)didReceiveMemoryWarning {
-    [super didReceiveMemoryWarning];
+	[super didReceiveMemoryWarning];
 }
 
 - (void)viewWillAppear:(BOOL)animated {
-    [super viewWillAppear:animated];
-    [self updateCells];
+	[super viewWillAppear:animated];
+	[self updateCells];
 }
 
 - (void)updateCells {
-    
-    NSIndexPath *pathSize = [NSIndexPath indexPathForRow:0 inSection:0];
-    NSIndexPath *pathError = [NSIndexPath indexPathForRow:1 inSection:0];
-    NSIndexPath *pathFormat = [NSIndexPath indexPathForRow:2 inSection:0];
+	NSIndexPath *pathSize = [NSIndexPath indexPathForRow:0 inSection:0];
+	NSIndexPath *pathError = [NSIndexPath indexPathForRow:1 inSection:0];
+	NSIndexPath *pathFormat = [NSIndexPath indexPathForRow:2 inSection:0];
+	
+	UITableViewCell *cellSize = [self.tableView cellForRowAtIndexPath:pathSize];
+	UITableViewCell *cellError = [self.tableView cellForRowAtIndexPath:pathError];
+	UITableViewCell *cellFormat = [self.tableView cellForRowAtIndexPath:pathFormat];
 
-    UITableViewCell *cellSize = [self.tableView cellForRowAtIndexPath:pathSize];
-    UITableViewCell *cellError = [self.tableView cellForRowAtIndexPath:pathError];
-    UITableViewCell *cellFormat = [self.tableView cellForRowAtIndexPath:pathFormat];
-
-    /*
+/*
     NSString *localziedSize, *localizedError, *localizedFormat;
     
     NSInteger width = [self.delegate barcodePDF417Columns];
@@ -119,80 +117,81 @@
             break;
         default:
             break;
-    }*/
-    
-    cellSize.detailTextLabel.text = @"";
-    cellError.detailTextLabel.text = @"";
-    cellFormat.detailTextLabel.text = @"";
+    }
+*/
+
+	cellSize.detailTextLabel.text = @"";
+	cellError.detailTextLabel.text = @"";
+	cellFormat.detailTextLabel.text = @"";
 }
 
 - (void)prepareForSegue:(UIStoryboardSegue *)segue sender:(id)sender {
-    if ([segue.identifier isEqualToString:@"MTIdentiferSegueBarcodeExtrasPdf417Columns"] ||
-        [segue.identifier isEqualToString:@"MTIdentiferSegueBarcodeExtrasPdf417ErrorCorrectionCapacity"] ||
-        [segue.identifier isEqualToString:@"MTIdentiferSegueBarcodeExtrasPdf417Format"]) {
-        ((MTTableViewControllerStaticSelectRow *)segue.destinationViewController).delegate = self;
-    }
+	if ([segue.identifier isEqualToString:@"MTIdentiferSegueBarcodeExtrasPdf417Columns"] ||
+		[segue.identifier isEqualToString:@"MTIdentiferSegueBarcodeExtrasPdf417ErrorCorrectionCapacity"] ||
+		[segue.identifier isEqualToString:@"MTIdentiferSegueBarcodeExtrasPdf417Format"]) {
+		((MTTableViewControllerStaticSelectRow *)segue.destinationViewController).delegate = self;
+	}
 }
 
 #pragma mark - Table view delegate
 
 - (void)tableView:(UITableView *)tableView didSelectRowAtIndexPath:(NSIndexPath *)indexPath {
-    [tableView deselectRowAtIndexPath:indexPath animated:YES];
-    
-    NSInteger section = indexPath.section;
-    NSInteger row = indexPath.row;
-    switch (section) {
-        case 0:
-            
-            switch (row) {
-                case 0:
-                    self.displayingWidth = YES;
-                    self.displayingErrorCorrection = NO;
-                    self.displayingFormat = NO;
-                    break;
-                    
-                case 1:
-                    self.displayingWidth = NO;
-                    self.displayingErrorCorrection = YES;
-                    self.displayingFormat = NO;
-                    break;
-                    
-                case 2:
-                    self.displayingWidth = NO;
-                    self.displayingErrorCorrection = NO;
-                    self.displayingFormat = YES;
-                    break;
-                    
-                default:
-                    break;
-            }
-            break;
-            
-        default:
-            break;
-    }
-    [self updateCells];
+	[tableView deselectRowAtIndexPath:indexPath animated:YES];
+	
+	NSInteger section = indexPath.section;
+	NSInteger row = indexPath.row;
+	switch (section) {
+		case 0:
+			
+			switch (row) {
+				case 0:
+					self.displayingWidth = YES;
+					self.displayingErrorCorrection = NO;
+					self.displayingFormat = NO;
+					break;
+					
+				case 1:
+					self.displayingWidth = NO;
+					self.displayingErrorCorrection = YES;
+					self.displayingFormat = NO;
+					break;
+					
+				case 2:
+					self.displayingWidth = NO;
+					self.displayingErrorCorrection = NO;
+					self.displayingFormat = YES;
+					break;
+					
+				default:
+					break;
+			}
+			break;
+			
+		default:
+			break;
+	}
+	[self updateCells];
 }
 
 - (NSInteger)initalRow {
-    return 0;
-    // [self displayingSize] ? [self.delegate barcodeGridMatrixInitalSize] : [self.delegate barcodeGridMatrixInitalErrorCorrection];
+	return 0;
+	// [self displayingSize] ? [self.delegate barcodeGridMatrixInitalSize] : [self.delegate barcodeGridMatrixInitalErrorCorrection];
 }
 
 - (void)didSelectTag:(NSInteger)tag {
-    
-    id <MTTableViewControllerBarcodeExtraPdf417Iso24728Delegate> delegate = self.delegate;
-    if (self.displayingWidth) {
-        [delegate barcodePDF417DidSetColumns:tag];
-        
-    } else if (self.displayingErrorCorrection) {
-        [delegate barcodePDF417DidSetErrorCorrection:tag];
-        
-    } else if (self.displayingFormat) {
-        [delegate barcodePDF417DidSetFormat:tag];
-    }
-    
-    [self updateCells];
+	
+	id <MTTableViewControllerBarcodeExtraPdf417Iso24728Delegate> delegate = self.delegate;
+	if (self.displayingWidth) {
+		[delegate barcodePDF417DidSetColumns:tag];
+		
+	} else if (self.displayingErrorCorrection) {
+		[delegate barcodePDF417DidSetErrorCorrection:tag];
+		
+	} else if (self.displayingFormat) {
+		[delegate barcodePDF417DidSetFormat:tag];
+	}
+	
+	[self updateCells];
 }
 
 @end

@@ -13,10 +13,10 @@
 
 @protocol MADViewControllerBarcodeDelegate
 
-    - (void)didUpdateBarcodeWithObjectID:(int64_t)barcodeObjectID
-                           barcodeObject:(MADBarcode *)barcode
-                            withFieldOne:(int64_t /* RptqQueryField */)fieldOne
-                             andFieldTwo:(int64_t /* RptqQueryField */)fieldTwo;
+- (void)didUpdateBarcodeWithObjectID:(int64_t)barcodeObjectID
+					   barcodeObject:(MADBarcode *)barcode
+						withFieldOne:(int64_t /* RptqQueryField */)fieldOne
+						 andFieldTwo:(int64_t /* RptqQueryField */)fieldTwo;
 
 @end
 

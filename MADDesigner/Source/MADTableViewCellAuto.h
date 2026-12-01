@@ -13,13 +13,13 @@
 
 @interface MADTableViewCellAuto : UITableViewCell
 
-    @property (nonatomic, strong) UILabel *label;
+@property (nonatomic, strong) UILabel *label;
 
-    @property (nonatomic, strong) NSArray *layoutConstraints;
-    @property (atomic, assign) BOOL updatingConstraints;
+@property (nonatomic, strong) NSArray *layoutConstraints;
+@property (atomic, assign) BOOL updatingConstraints;
 
-    - (void)updateConstraints;
-    - (void)initialize;
+- (void)updateConstraints;
+- (void)initialize;
 
 @end
 

@@ -21,9 +21,9 @@ NS_ASSUME_NONNULL_BEGIN
 
 @interface RptqSize (CoreDataProperties)
 
-        @property (nonatomic) float width;
-    @property (nonatomic) float height;
-    @property (nullable, nonatomic, retain) RptqRect *inRect;
+@property (nonatomic) float width;
+@property (nonatomic) float height;
+@property (nullable, nonatomic, retain) RptqRect *inRect;
 
 @end
 

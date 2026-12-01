@@ -11,56 +11,53 @@
 #endif
 
 #import "MTViewControllerBarcodePreview.h"
-
 #import <UIKit/UIPickerView.h>
-
 #import <MADBarcodes/MADBarcode.h>
 #import <MADBarcodes/MADBarcodeView.h>
 
-
 @interface MTViewControllerBarcodePreview ()
 
-    @property (nonatomic, weak) IBOutlet UIPickerView *barcodePicker;
-    @property (nonatomic, weak) IBOutlet MADBarcodeView *barcodeView;
+@property (nonatomic, weak) IBOutlet UIPickerView *barcodePicker;
+@property (nonatomic, weak) IBOutlet MADBarcodeView *barcodeView;
 
-    @property (nonatomic, strong) NSDictionary *barcodeNamesByType;
-    @property (nonatomic, strong) NSArray *barcodeNamesOrdered;
-    @property (nonatomic, strong) MADBarcode *barcode;
+@property (nonatomic, strong) NSDictionary *barcodeNamesByType;
+@property (nonatomic, strong) NSArray *barcodeNamesOrdered;
+@property (nonatomic, strong) MADBarcode *barcode;
 
 @end
 
 @implementation MTViewControllerBarcodePreview
 
 - (instancetype)initWithCoder:(NSCoder *)aDecoder {
-    self = [super initWithCoder:aDecoder];
-    if (self) {
-        NSDictionary *namesByType = [MADBarcode newDictionaryNames];
-        NSArray *names = namesByType.allValues;
-
-        self.barcodeNamesByType = namesByType;
-        
-        NSArray *namesSorted = [names sortedArrayUsingSelector:@selector(localizedCaseInsensitiveCompare:)];
-        namesSorted = [[NSArray alloc] initWithArray: namesSorted];
-        self.barcodeNamesOrdered = namesSorted;
-    }
-    return self;
+	self = [super initWithCoder:aDecoder];
+	if (self) {
+		NSDictionary *namesByType = [MADBarcode newDictionaryNames];
+		NSArray *names = namesByType.allValues;
+		
+		self.barcodeNamesByType = namesByType;
+		
+		NSArray *namesSorted = [names sortedArrayUsingSelector:@selector(localizedCaseInsensitiveCompare:)];
+		namesSorted = [[NSArray alloc] initWithArray: namesSorted];
+		self.barcodeNamesOrdered = namesSorted;
+	}
+	return self;
 }
 
 - (void)viewDidLoad {
-    [super viewDidLoad];
+	[super viewDidLoad];
 	self.barcodeView.backgroundColor = [UIColor systemGroupedBackgroundColor];
 }
 
 - (void)setBarcodeToPreview:(MADBarcode *)barcode {
-    self.barcode = barcode;
-    (self.barcodeView).barcode = barcode;
+	self.barcode = barcode;
+	(self.barcodeView).barcode = barcode;
 }
 
 - (void)update {
-    if ((self.barcodeView).barcode == nil) {
-        (self.barcodeView).barcode = self.barcode;
-    }
-    [self.barcodeView setNeedsDisplay];
+	if ((self.barcodeView).barcode == nil) {
+		(self.barcodeView).barcode = self.barcode;
+	}
+	[self.barcodeView setNeedsDisplay];
 }
 
 @end

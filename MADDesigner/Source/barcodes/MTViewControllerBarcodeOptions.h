@@ -29,23 +29,14 @@
 
 @class MADBarcode;
 
-@interface MTViewControllerBarcodeOptions : UITableViewController
-    <MADQueryChooseFieldProtocol,
-        MTViewControllerBarcodeTypeDelegate,
-        MTTableViewControllerBarcodeExtraAztecDelegate,
-        MTTableViewControllerBarcodeExtraGridMatrixDelegate,
-        MTTableViewControllerBarcodeExtraMicroQrCodeDelegate,
-        MTTableViewControllerBarcodeExtraQrCodeDelegate,
-        MTTableViewControllerBarcodeExtraMaxicodeDelegate,
-        MTTableViewControllerBarcodeExtraDataMatrixDelegate,
-        MTTableViewControllerBarcodeExtraPdf417Iso24728Delegate>
+@interface MTViewControllerBarcodeOptions : UITableViewController <MADQueryChooseFieldProtocol, MTViewControllerBarcodeTypeDelegate, MTTableViewControllerBarcodeExtraAztecDelegate, MTTableViewControllerBarcodeExtraGridMatrixDelegate, MTTableViewControllerBarcodeExtraMicroQrCodeDelegate, MTTableViewControllerBarcodeExtraQrCodeDelegate, MTTableViewControllerBarcodeExtraMaxicodeDelegate, MTTableViewControllerBarcodeExtraDataMatrixDelegate, MTTableViewControllerBarcodeExtraPdf417Iso24728Delegate>
 
-    @property (nonatomic, weak) id <MTViewControllerBarcodeOptionsDelegate> delegate;
-    @property (nonatomic, weak) MADocument *document;
+@property (nonatomic, weak) id <MTViewControllerBarcodeOptionsDelegate> delegate;
+@property (nonatomic, weak) MADocument *document;
 
-    @property (nonatomic, retain) NSArray *sampleBarcodeData;
-    @property (nonatomic, retain) NSArray *sampleBarcodeData2dComponent;
-    @property (nonatomic, retain) NSArray *sampleBarcodeDataMaxicode;
+@property (nonatomic, retain) NSArray *sampleBarcodeData;
+@property (nonatomic, retain) NSArray *sampleBarcodeData2dComponent;
+@property (nonatomic, retain) NSArray *sampleBarcodeDataMaxicode;
 
 @end
 

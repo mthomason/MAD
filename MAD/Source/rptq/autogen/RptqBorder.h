@@ -21,9 +21,9 @@ NS_ASSUME_NONNULL_BEGIN
 
 @interface RptqBorder (CoreDataProperties)
 
-    @property (nullable, nonatomic, retain) RptqDirectionalAsymmetry *width;
-    @property (nullable, nonatomic, retain) RptqDirectionalProperty *style;
-    @property (nullable, nonatomic, retain) RptqDocumentElement *inElement;
+@property (nullable, nonatomic, retain) RptqDirectionalAsymmetry *width;
+@property (nullable, nonatomic, retain) RptqDirectionalProperty *style;
+@property (nullable, nonatomic, retain) RptqDocumentElement *inElement;
 
 @end
 

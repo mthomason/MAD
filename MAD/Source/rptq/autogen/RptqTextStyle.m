@@ -14,7 +14,6 @@
 
 @implementation RptqTextStyle (CoreDataProperties)
 
-
 @dynamic strikethrough;
 @dynamic underline;
 @dynamic italic;

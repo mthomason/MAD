@@ -17,7 +17,6 @@
 
 @implementation RptqRect (CoreDataProperties)
 
-
 @dynamic origin;
 @dynamic size;
 @dynamic inElement;

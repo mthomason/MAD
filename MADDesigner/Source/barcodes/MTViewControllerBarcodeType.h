@@ -15,14 +15,13 @@
 #import <MADBarcodes/MADBarcodeType.h>
 
 @protocol MTViewControllerBarcodeTypeDelegate
-    - (void)didChangeBarcodeType:(MADBarcodeType)barcodeType;
+- (void)didChangeBarcodeType:(MADBarcodeType)barcodeType;
 @end
 
-@interface MTViewControllerBarcodeType : UIViewController
-    <UIPickerViewDataSource, UIPickerViewDelegate>
+@interface MTViewControllerBarcodeType : UIViewController <UIPickerViewDataSource, UIPickerViewDelegate>
 
-    @property (nonatomic, weak) id <MTViewControllerBarcodeTypeDelegate> delegate;
-    @property (nonatomic, assign) NSInteger initalKey;
+@property (nonatomic, weak) id <MTViewControllerBarcodeTypeDelegate> delegate;
+@property (nonatomic, assign) NSInteger initalKey;
 
 @end
 

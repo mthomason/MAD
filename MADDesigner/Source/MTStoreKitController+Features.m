@@ -12,7 +12,7 @@
 @implementation MADStoreKitController (Features)
 
 - (BOOL)isReportingLimited {
-    return !self.isReportingEnabledAndDesired;
+	return !self.isReportingEnabledAndDesired;
 }
 
 - (BOOL)isReportingEnabledAndDesired {
@@ -21,7 +21,7 @@
 }
 
 - (BOOL)isReportingEnabled {
-    return [[MADVerificationController sharedInstance] entitledToProduct:@"com.everydayapps.mad.designer.product.viewer"];
+	return [[MADVerificationController sharedInstance] entitledToProduct:@"com.everydayapps.mad.designer.product.viewer"];
 }
 
 - (BOOL)isBarcodeDesignerEnabled {

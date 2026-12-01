@@ -15,13 +15,13 @@
 
 @interface MADDesignerScrollView : UIScrollView
 
-    @property (nonatomic, strong) MADDesignerLayoutDesignView *container;
-    @property (nonatomic, strong) UITapGestureRecognizer *doubleTapToZoom;
+@property (nonatomic, strong) MADDesignerLayoutDesignView *container;
+@property (nonatomic, strong) UITapGestureRecognizer *doubleTapToZoom;
 
-    - (CGRect)positionForRectOfInterest:(CGRect)rectOfInterest
-                      withPresentedRect:(CGRect)presentedRect
-                          containerSize:(CGSize)containerSize
-                             adjustment:(CGFloat)adjustment;
+- (CGRect)positionForRectOfInterest:(CGRect)rectOfInterest
+				  withPresentedRect:(CGRect)presentedRect
+					  containerSize:(CGSize)containerSize
+						 adjustment:(CGFloat)adjustment;
 
 @end
 

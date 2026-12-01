@@ -28,45 +28,45 @@ const CGFloat MADViewDetailSmallAnimationDelay      =  0.6666f;
 @implementation MADDesignerStatusLabel
 
 - (instancetype)initWithFrame:(CGRect)frame {
-    self = [super initWithFrame:frame];
-    if (self) {
-        self.layer.cornerRadius = MADViewDetailSmallCornerRadius;
-        self.backgroundColor = [MADColorEverydayApps newColorBlackSeventyFivePercent];
-        self.alpha = MADAlphaHidden;
-        UILabel *label = [[UILabel alloc] initWithFrame:CGRectMake(CGPointZero.x, CGPointZero.y, frame.size.width, frame.size.height)];
-        label.textColor = [UIColor lightTextColor];
-        label.textAlignment = NSTextAlignmentCenter;
-        label.font = [UIFont systemFontOfSize: 8.0];
-        label.backgroundColor = [UIColor clearColor];
-        label.autoresizingMask = MADViewAutoresizingFlexable();
-        label.translatesAutoresizingMaskIntoConstraints = YES;
-        [self addSubview:label];
-        self.label = label;
-
-    }
-    return self;
+	self = [super initWithFrame:frame];
+	if (self) {
+		self.layer.cornerRadius = MADViewDetailSmallCornerRadius;
+		self.backgroundColor = [MADColorEverydayApps newColorBlackSeventyFivePercent];
+		self.alpha = MADAlphaHidden;
+		UILabel *label = [[UILabel alloc] initWithFrame:CGRectMake(CGPointZero.x, CGPointZero.y, frame.size.width, frame.size.height)];
+		label.textColor = [UIColor lightTextColor];
+		label.textAlignment = NSTextAlignmentCenter;
+		label.font = [UIFont systemFontOfSize: 8.0];
+		label.backgroundColor = [UIColor clearColor];
+		label.autoresizingMask = MADViewAutoresizingFlexable();
+		label.translatesAutoresizingMaskIntoConstraints = YES;
+		[self addSubview:label];
+		self.label = label;
+		
+	}
+	return self;
 }
 
 - (void)setText:(NSString *)text {
-    self.label.text = text;
+	self.label.text = text;
 }
 
 - (void)show {
-    [UIView animateWithDuration:MADViewDetailSmallAnimationDuration animations:^{
-        self.alpha = MADAlphaVisible;
-    }];
+	[UIView animateWithDuration:MADViewDetailSmallAnimationDuration animations:^{
+		self.alpha = MADAlphaVisible;
+	}];
 }
 
 - (void)hide {
-    [UIView animateWithDuration:MADViewDetailSmallAnimationDuration
-                          delay:MADViewDetailSmallAnimationDelay
-                        options:UIViewAnimationOptionCurveEaseOut animations:^{
-        self.alpha = MADAlphaHidden;
-    } completion:nil];
+	[UIView animateWithDuration:MADViewDetailSmallAnimationDuration
+						  delay:MADViewDetailSmallAnimationDelay
+						options:UIViewAnimationOptionCurveEaseOut animations:^{
+		self.alpha = MADAlphaHidden;
+	} completion:nil];
 }
 
 - (BOOL)isAccessibilityElement {
-    return NO;
+	return NO;
 }
 
 @end

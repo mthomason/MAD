@@ -18,24 +18,24 @@
 @class UIVisualEffectView;
 
 @protocol MADVibrantTableViewCellDelegate <NSObject>
-    - (UIBlurEffect *)blurEffectForCell:(UITableViewCell *)cell;
+- (UIBlurEffect *)blurEffectForCell:(UITableViewCell *)cell;
 @end
 
 @interface MADVibrantTableViewCellBase : UITableViewCell
 
-    @property (nonatomic, weak) id <MADVibrantTableViewCellDelegate> vibrantTableViewCellDelegate;
+@property (nonatomic, weak) id <MADVibrantTableViewCellDelegate> vibrantTableViewCellDelegate;
 
-    @property (nonatomic, weak) UILabel *label;
-    @property (nonatomic, weak) UIVisualEffectView *effectView;
-    @property (nonatomic, assign) MADVibrantTableViewCellMarginStyle marginStyle;
+@property (nonatomic, weak) UILabel *label;
+@property (nonatomic, weak) UIVisualEffectView *effectView;
+@property (nonatomic, assign) MADVibrantTableViewCellMarginStyle marginStyle;
 
-    @property (nonatomic, strong) NSArray *layoutConstraints;
-    @property (atomic, assign) BOOL updatingConstraints;
+@property (nonatomic, strong) NSArray *layoutConstraints;
+@property (atomic, assign) BOOL updatingConstraints;
 
-    + (UIBlurEffectStyle)blurEffectStyle;
++ (UIBlurEffectStyle)blurEffectStyle;
 
-    - (void)updateConstraints;
-    - (void)initialize;
+- (void)updateConstraints;
+- (void)initialize;
 
 @end
 

@@ -15,7 +15,7 @@
 
 @interface MADVibrantTableView : UITableView
 
-    @property (nonatomic, strong) UIVisualEffectView *visualEffectsView;
+@property (nonatomic, strong) UIVisualEffectView *visualEffectsView;
 
 @end
 
