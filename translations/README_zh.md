@@ -4,6 +4,8 @@
 
 [![Linux 验证](https://github.com/mthomason/MAD/actions/workflows/linux.yml/badge.svg)](https://github.com/mthomason/MAD/actions/workflows/linux.yml) [![Windows 验证](https://github.com/mthomason/MAD/actions/workflows/windows.yml/badge.svg)](https://github.com/mthomason/MAD/actions/workflows/windows.yml) [![macOS 验证](https://github.com/mthomason/MAD/actions/workflows/macos.yml/badge.svg)](https://github.com/mthomason/MAD/actions/workflows/macos.yml)
 
+[![MIT 许可证](https://img.shields.io/github/license/mthomason/MAD?label=%E8%AE%B8%E5%8F%AF%E8%AF%81)](../LICENSE) [![最新版本](https://img.shields.io/github/v/release/mthomason/MAD?label=%E6%9C%80%E6%96%B0%E7%89%88%E6%9C%AC)](https://github.com/mthomason/MAD/releases/latest)
+
 **面向关系型报表的开放格式与可嵌入引擎——每一份报表都是一个可移植的查询图、一张物化的 SQLite 表和一套参数化布局，而组合报表把来自不同数据库的多份报表联接进一个文档。**
 
 ## MAD 是什么
