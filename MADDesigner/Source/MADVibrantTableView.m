@@ -15,15 +15,15 @@
 @implementation MADVibrantTableView
 
 - (void)awakeFromNib {
-    [super awakeFromNib];
-    UIBlurEffect *effect = [UIBlurEffect effectWithStyle:[MADVibrantTableViewCell blurEffectStyle]];
-    UIVisualEffectView *visualEffectsView = [[UIVisualEffectView alloc] initWithEffect:effect];
-    self.backgroundView = visualEffectsView;
-    self.backgroundColor = [UIColor clearColor];
-    self.separatorStyle = UITableViewCellSeparatorStyleNone;
-    self.estimatedRowHeight = 44.0;
-    self.rowHeight = UITableViewAutomaticDimension;
-    self.visualEffectsView = visualEffectsView;
+	[super awakeFromNib];
+	UIBlurEffect *effect = [UIBlurEffect effectWithStyle:[MADVibrantTableViewCell blurEffectStyle]];
+	UIVisualEffectView *visualEffectsView = [[UIVisualEffectView alloc] initWithEffect:effect];
+	self.backgroundView = visualEffectsView;
+	self.backgroundColor = [UIColor clearColor];
+	self.separatorStyle = UITableViewCellSeparatorStyleNone;
+	self.estimatedRowHeight = 44.0;
+	self.rowHeight = UITableViewAutomaticDimension;
+	self.visualEffectsView = visualEffectsView;
 }
 
 @end

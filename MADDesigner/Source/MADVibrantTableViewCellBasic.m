@@ -11,19 +11,19 @@
 @implementation MADVibrantTableViewCellBasic
 
 - (void)updateConstraints {
-    
-    NSLayoutConstraint *minHeight = [NSLayoutConstraint constraintWithItem: self.contentView
-                                                                 attribute: NSLayoutAttributeHeight
-                                                                 relatedBy: NSLayoutRelationGreaterThanOrEqual
-                                                                    toItem: nil
-                                                                 attribute: NSLayoutAttributeNotAnAttribute
-                                                                multiplier: 1.0
-                                                                  constant: 44.0];
-    [self.contentView addConstraint:minHeight];
-    
-        
-    [super updateConstraints];
-    
+	
+	NSLayoutConstraint *minHeight = [NSLayoutConstraint constraintWithItem: self.contentView
+																 attribute: NSLayoutAttributeHeight
+																 relatedBy: NSLayoutRelationGreaterThanOrEqual
+																	toItem: nil
+																 attribute: NSLayoutAttributeNotAnAttribute
+																multiplier: 1.0
+																  constant: 44.0];
+	[self.contentView addConstraint:minHeight];
+	
+	
+	[super updateConstraints];
+	
 }
 
 @end

@@ -10,9 +10,9 @@
 #define MAD_MADControlState_h
 
 typedef NS_ENUM(NSUInteger, MTControlState) {
-    MTControlStateOff = 0,
-    MTControlStateOn,
-    MTControlStateAmbiguous
+	MTControlStateOff = 0,
+	MTControlStateOn,
+	MTControlStateAmbiguous
 };
 
 #endif

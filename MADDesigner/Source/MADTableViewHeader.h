@@ -18,12 +18,12 @@
 
 @interface MADTableViewHeader : UIView
 
-    + (instancetype)newTableViewHeaderWithType:(MADQueryViewSectionDelegate *)layout
-                                      andFrame:(CGRect)frame
-                                        target:(id <MADQueryViewControllerLayoutSectionSelectorProtocol>)target;
+@property (nonatomic, weak) IBOutlet UIButton *buttonAdd;
+@property (nonatomic, weak) IBOutlet UILabel *labelTitle;
 
-    @property (nonatomic, weak) IBOutlet UIButton *buttonAdd;
-    @property (nonatomic, weak) IBOutlet UILabel *labelTitle;
++ (instancetype)newTableViewHeaderWithType:(MADQueryViewSectionDelegate *)layout
+								  andFrame:(CGRect)frame
+									target:(id <MADQueryViewControllerLayoutSectionSelectorProtocol>)target;
 
 @end
 

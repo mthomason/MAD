@@ -16,17 +16,17 @@
 
 @interface MADResizeHandleView : UIView
 
-    @property (nonatomic, weak) IBOutlet id <MADResizeHandleViewDelegate> delegate;
-    @property (nonatomic, assign) MADCompassDirection type;
-    @property (nonatomic, assign) CGPoint initalPoint;
-    @property (nonatomic, assign, getter = isHighlighted) BOOL highlighted;
+@property (nonatomic, weak) IBOutlet id <MADResizeHandleViewDelegate> delegate;
+@property (nonatomic, assign) MADCompassDirection type;
+@property (nonatomic, assign) CGPoint initalPoint;
+@property (nonatomic, assign, getter = isHighlighted) BOOL highlighted;
 
-    - (instancetype)initWithFrame:(CGRect)frame andType:(MADCompassDirection)position;
+- (instancetype)initWithFrame:(CGRect)frame andType:(MADCompassDirection)position;
 
 @end
 
 @protocol MADResizeHandleViewDelegate
-    - (void)resizeHandle:(MADResizeHandleView *)handle translate:(CGPoint)distance;
+- (void)resizeHandle:(MADResizeHandleView *)handle translate:(CGPoint)distance;
 @end
 
 #endif

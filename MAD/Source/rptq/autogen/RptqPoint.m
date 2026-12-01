@@ -14,7 +14,6 @@
 
 @implementation RptqPoint (CoreDataProperties)
 
-
 @dynamic x;
 @dynamic y;
 @dynamic inElement;

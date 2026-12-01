@@ -15,7 +15,7 @@
 
 @interface MADDesignerView : UIView
 
-    @property (nonatomic, weak) IBOutlet MADDesignerScrollView *scroller;
+@property (nonatomic, weak) IBOutlet MADDesignerScrollView *scroller;
 
 @end
 

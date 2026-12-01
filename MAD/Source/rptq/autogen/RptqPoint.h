@@ -21,10 +21,10 @@ NS_ASSUME_NONNULL_BEGIN
 
 @interface RptqPoint (CoreDataProperties)
 
-        @property (nonatomic) float x;
-    @property (nonatomic) float y;
-    @property (nullable, nonatomic, retain) RptqDocumentElement *inElement;
-    @property (nullable, nonatomic, retain) RptqRect *inRect;
+@property (nonatomic) float x;
+@property (nonatomic) float y;
+@property (nullable, nonatomic, retain) RptqDocumentElement *inElement;
+@property (nullable, nonatomic, retain) RptqRect *inRect;
 
 @end
 

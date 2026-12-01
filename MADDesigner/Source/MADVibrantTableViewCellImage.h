@@ -15,7 +15,7 @@
 
 @interface MADVibrantTableViewCellImage : MADVibrantTableViewCellBase
 
-    @property (nonatomic, strong) UIImageView *imageViewMain;
+@property (nonatomic, strong) UIImageView *imageViewMain;
 
 @end
 

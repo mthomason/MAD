@@ -10,9 +10,9 @@
 #define MAD_Designer_MADSizeGeneral_h
 
 typedef NS_ENUM(NSUInteger, MADSizeGeneral) {
-    small,
-    medium,
-    large
+	small,
+	medium,
+	large
 };
 
 #endif

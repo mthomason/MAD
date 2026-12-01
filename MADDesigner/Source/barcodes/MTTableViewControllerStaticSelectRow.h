@@ -12,14 +12,13 @@
 #import <UIKit/UITableViewController.h>
 
 @protocol MTTableViewControllerStaticSelectRowDelegate
-    - (NSInteger)initalRow;
-    - (void)didSelectTag:(NSInteger)tag;
+- (NSInteger)initalRow;
+- (void)didSelectTag:(NSInteger)tag;
 @end
 
-@interface MTTableViewControllerStaticSelectRow : UITableViewController
-    <UITableViewDelegate>
+@interface MTTableViewControllerStaticSelectRow : UITableViewController <UITableViewDelegate>
 
-    @property (nonatomic, weak) id <MTTableViewControllerStaticSelectRowDelegate> delegate;
+@property (nonatomic, weak) id <MTTableViewControllerStaticSelectRowDelegate> delegate;
 
 @end
 

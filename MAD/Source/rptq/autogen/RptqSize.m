@@ -14,7 +14,6 @@
 
 @implementation RptqSize (CoreDataProperties)
 
-
 @dynamic width;
 @dynamic height;
 @dynamic inRect;

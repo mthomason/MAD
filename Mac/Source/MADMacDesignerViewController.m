@@ -288,8 +288,8 @@ static __weak MADMacDocument *sElementClipboardDocument = nil;
 }
 
 - (NSMenuItem *)menuItemForElementKind:(MADMacPaletteElementKind)kind
-                                  title:(NSString *)title
-                                 symbol:(NSString *)symbol {
+								 title:(NSString *)title
+								symbol:(NSString *)symbol {
 	NSMenuItem *item = [[NSMenuItem alloc] initWithTitle:title
 												 action:@selector(insertElementFromMenu:)
 										  keyEquivalent:[NSString stringWithFormat:@"%ld", (long)kind]];

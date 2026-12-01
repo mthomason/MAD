@@ -20,9 +20,9 @@
 @implementation MADTableViewCellAuto
 
 - (void)awakeFromNib {
-    self.accessoryType = UITableViewCellAccessoryNone;
-    [self initialize];
-    [super awakeFromNib];
+	self.accessoryType = UITableViewCellAccessoryNone;
+	[self initialize];
+	[super awakeFromNib];
 }
 
 - (instancetype)initWithCoder:(NSCoder *)aDecoder {

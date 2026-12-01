@@ -12,10 +12,10 @@
 #import <Foundation/NSObjCRuntime.h>
 
 typedef NS_ENUM(NSUInteger, MADVibrantTableViewCellMarginStyle) {
-    MADTableViewCellMarginStyleTop,
-    MADTableViewCellMarginStyleMiddle,
-    MADTableViewCellMarginStyleBottom,
-    MADTableViewCellMarginStyleFat
+	MADTableViewCellMarginStyleTop,
+	MADTableViewCellMarginStyleMiddle,
+	MADTableViewCellMarginStyleBottom,
+	MADTableViewCellMarginStyleFat
 };
 
 #endif

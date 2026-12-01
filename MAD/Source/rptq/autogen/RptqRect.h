@@ -21,9 +21,9 @@ NS_ASSUME_NONNULL_BEGIN
 
 @interface RptqRect (CoreDataProperties)
 
-        @property (nullable, nonatomic, retain) RptqPoint *origin;
-    @property (nullable, nonatomic, retain) RptqSize *size;
-    @property (nullable, nonatomic, retain) RptqDocumentElement *inElement;
+@property (nullable, nonatomic, retain) RptqPoint *origin;
+@property (nullable, nonatomic, retain) RptqSize *size;
+@property (nullable, nonatomic, retain) RptqDocumentElement *inElement;
 
 @end
 

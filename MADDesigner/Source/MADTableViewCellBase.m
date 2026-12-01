@@ -14,16 +14,16 @@
 
 @interface MADTableViewCellBase ()
 
-    @property (atomic, assign) BOOL initalSetupComplete;
+@property (atomic, assign) BOOL initalSetupComplete;
 
 @end
 
 @implementation MADTableViewCellBase
 
 - (void)awakeFromNib {
-    self.accessoryType = UITableViewCellAccessoryNone;
-    [self initialize];
-    [super awakeFromNib];
+	self.accessoryType = UITableViewCellAccessoryNone;
+	[self initialize];
+	[super awakeFromNib];
 }
 
 - (instancetype)initWithStyle:(UITableViewCellStyle)style reuseIdentifier:(NSString *)reuseIdentifier {
@@ -158,12 +158,12 @@
 }
 
 - (void)setMarginStyle:(MADVibrantTableViewCellMarginStyle)marginStyle {
-    if (_marginStyle != marginStyle) {
-        _marginStyle = marginStyle;
-        if (self.initalSetupComplete) {
-            [self setNeedsUpdateConstraints];
-        }
-    }
+	if (_marginStyle != marginStyle) {
+		_marginStyle = marginStyle;
+		if (self.initalSetupComplete) {
+			[self setNeedsUpdateConstraints];
+		}
+	}
 }
 
 @end

@@ -13,18 +13,17 @@
 #import "MADQueryChooseFieldProtocol.h"
 
 @protocol MTTableViewControllerBarcodeExtraMaxicodeDelegate
-    - (void)barcodeMaxicodeDidSetEncodingMode:(NSInteger)encodingMode;
-    - (void)barcodeMaxicodeDidSetPrimaryData:(NSString *)primaryData;
-    - (void)barcodeMaxicodeDidChooseSampleData:(NSArray *)sampleData;
+- (void)barcodeMaxicodeDidSetEncodingMode:(NSInteger)encodingMode;
+- (void)barcodeMaxicodeDidSetPrimaryData:(NSString *)primaryData;
+- (void)barcodeMaxicodeDidChooseSampleData:(NSArray *)sampleData;
 
-    - (NSInteger)initalEncodingMode;
-    - (NSString *)initalPrimaryData;
+- (NSInteger)initalEncodingMode;
+- (NSString *)initalPrimaryData;
 @end
 
 @class MADocument;
 
-@interface MTTableViewControllerBarcodeExtraMaxicode : UITableViewController
-    <MADQueryChooseFieldProtocol>
+@interface MTTableViewControllerBarcodeExtraMaxicode : UITableViewController <MADQueryChooseFieldProtocol>
 
 @property (nonatomic, weak) id <MTTableViewControllerBarcodeExtraMaxicodeDelegate> delegate;
 @property (nonatomic, weak) MADocument *document;
