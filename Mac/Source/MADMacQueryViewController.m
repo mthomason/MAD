@@ -155,7 +155,8 @@ static const CGFloat kCardFieldRowHeight = 20.0;
 		[super mouseDown:event];
 		return;
 	}
-	[card.canvasView selectCardBringToFront:card];
+	MADMacQueryCanvasView *canvasView = card.canvasView;
+	[canvasView selectCardBringToFront:card];
 
 	NSPoint localPt = [self convertPoint:event.locationInWindow fromView:nil];
 	NSInteger clickedRow = [self rowAtPoint:localPt];
@@ -180,16 +181,16 @@ static const CGFloat kCardFieldRowHeight = 20.0;
 		if (next.type == NSEventTypeLeftMouseDragged) {
 			if (!didDrag && hypot(curWinPt.x - startWinPt.x, curWinPt.y - startWinPt.y) > 3.0) {
 				didDrag = YES;
-				[card.canvasView beginFieldConnectionDragFromCard:card field:sourceField];
+				[canvasView beginFieldConnectionDragFromCard:card field:sourceField];
 			}
 			if (didDrag) {
-				NSPoint canvasPt = [card.canvasView convertPoint:curWinPt fromView:nil];
-				[card.canvasView updateFieldConnectionDragToPoint:canvasPt];
+				NSPoint canvasPt = [canvasView convertPoint:curWinPt fromView:nil];
+				[canvasView updateFieldConnectionDragToPoint:canvasPt];
 			}
 		} else if (next.type == NSEventTypeLeftMouseUp) {
 			if (didDrag) {
-				NSPoint canvasPt = [card.canvasView convertPoint:curWinPt fromView:nil];
-				[card.canvasView finishFieldConnectionDragAtPoint:canvasPt];
+				NSPoint canvasPt = [canvasView convertPoint:curWinPt fromView:nil];
+				[canvasView finishFieldConnectionDragAtPoint:canvasPt];
 			}
 			break;
 		}
@@ -415,7 +416,8 @@ static const CGFloat kCardFieldRowHeight = 20.0;
 }
 
 - (void)mouseDown:(NSEvent *)event {
-	[_canvasView selectCardBringToFront:self];
+	MADMacQueryCanvasView *canvasView = _canvasView;
+	[canvasView selectCardBringToFront:self];
 	NSPoint localStart = [self convertPoint:event.locationInWindow fromView:nil];
 	BOOL resizing = (localStart.x >= NSWidth(self.bounds) - 14.0 && localStart.y >= NSHeight(self.bounds) - 14.0);
 	BOOL draggingTitle = (localStart.y <= kCardTitleBarHeight) && !resizing;
@@ -424,7 +426,7 @@ static const CGFloat kCardFieldRowHeight = 20.0;
 		return;
 	}
 
-	NSPoint startCanvasPt = [_canvasView convertPoint:event.locationInWindow fromView:nil];
+	NSPoint startCanvasPt = [canvasView convertPoint:event.locationInWindow fromView:nil];
 	NSRect startFrame = self.frame;
 
 	while (YES) {
@@ -434,7 +436,7 @@ static const CGFloat kCardFieldRowHeight = 20.0;
 												   dequeue:YES];
 		if (next == nil) break;
 		if (next.type == NSEventTypeLeftMouseDragged) {
-			NSPoint curCanvasPt = [_canvasView convertPoint:next.locationInWindow fromView:nil];
+			NSPoint curCanvasPt = [canvasView convertPoint:next.locationInWindow fromView:nil];
 			CGFloat dx = curCanvasPt.x - startCanvasPt.x;
 			CGFloat dy = curCanvasPt.y - startCanvasPt.y;
 			if (resizing) {
@@ -446,10 +448,10 @@ static const CGFloat kCardFieldRowHeight = 20.0;
 				CGFloat newY = MAX(12.0, startFrame.origin.y + dy);
 				self.frame = NSMakeRect(newX, newY, startFrame.size.width, startFrame.size.height);
 			}
-			_canvasView.cachedFramesByTableID[@(_queryTable.identifier)] = [NSValue valueWithRect:self.frame];
-			[_canvasView cardDidMoveOrScroll:self];
+			canvasView.cachedFramesByTableID[@(_queryTable.identifier)] = [NSValue valueWithRect:self.frame];
+			[canvasView cardDidMoveOrScroll:self];
 		} else if (next.type == NSEventTypeLeftMouseUp) {
-			[_canvasView ensureCanvasSizeFitsCards];
+			[canvasView ensureCanvasSizeFitsCards];
 			break;
 		}
 	}
@@ -479,12 +481,13 @@ static const CGFloat kCardFieldRowHeight = 20.0;
 }
 
 - (nullable RptqQueryField *)queryFieldAtCanvasPoint:(NSPoint)canvasPoint rowOut:(nullable NSInteger *)rowOut {
-	NSPoint ptInCard = [self convertPoint:canvasPoint fromView:_canvasView];
+	MADMacQueryCanvasView *canvasView = _canvasView;
+	NSPoint ptInCard = [self convertPoint:canvasPoint fromView:canvasView];
 	if (!NSPointInRect(ptInCard, _scrollView.frame)) {
 		if (rowOut) *rowOut = -1;
 		return nil;
 	}
-	NSPoint ptInTable = [_tableView convertPoint:canvasPoint fromView:_canvasView];
+	NSPoint ptInTable = [_tableView convertPoint:canvasPoint fromView:canvasView];
 	NSInteger row = [_tableView rowAtPoint:ptInTable];
 	if (row < 0 || (NSUInteger)row >= _orderedFields.count) {
 		if (rowOut) *rowOut = -1;
@@ -502,10 +505,11 @@ static const CGFloat kCardFieldRowHeight = 20.0;
 	if (row < 0 || (NSUInteger)row >= _orderedFields.count) return nil;
 	RptqQueryField *qf = _orderedFields[(NSUInteger)row];
 	NSString *fieldName = qf.outputKey.length > 0 ? qf.outputKey : (qf.databaseSchemaField.name ?: @"Field");
+	MADMacQueryViewController *controller = _controller;
 
-	BOOL isLinked = [_controller isQueryFieldLinked:qf];
-	BOOL isGrouped = [_controller isQueryFieldGrouped:qf];
-	BOOL isFiltered = [_controller isQueryFieldFiltered:qf];
+	BOOL isLinked = [controller isQueryFieldLinked:qf];
+	BOOL isGrouped = [controller isQueryFieldGrouped:qf];
+	BOOL isFiltered = [controller isQueryFieldFiltered:qf];
 	BOOL isOutput = (qf.outputKey.length > 0);
 	BOOL isDropTarget = (row == _highlightedTargetRow);
 
@@ -537,7 +541,7 @@ static const CGFloat kCardFieldRowHeight = 20.0;
 	if (isOutput) [display appendString:@"  [OUT]"];
 	label.stringValue = display;
 	label.toolTip = [NSString stringWithFormat:@"%@.%@ — Drag to a field in another table to create a Left Outer Join",
-					 [_controller displayTableNameForQueryTable:_queryTable], fieldName];
+					 [controller displayTableNameForQueryTable:_queryTable], fieldName];
 
 	if (isDropTarget) {
 		cell.layer.backgroundColor = [[[NSColor controlAccentColor] colorWithAlphaComponent:0.25] CGColor];
@@ -602,20 +606,24 @@ static NSString *ShortBadgeTitleForLinkType(MADLinkType type) {
 
 - (void)mouseDown:(NSEvent *)event {
 	NSPoint pt = [self convertPoint:event.locationInWindow fromView:nil];
-	MADMacQueryLinkGeometry *geom = [_canvasView linkGeometryAtCanvasPoint:pt];
+	MADMacQueryCanvasView *canvasView = _canvasView;
+	MADMacQueryLinkGeometry *geom = [canvasView linkGeometryAtCanvasPoint:pt];
+	MADMacQueryViewController *controller = canvasView.controller;
 	if (geom != nil) {
-		[_canvasView.controller selectQueryLink:geom.link showPopover:YES];
+		[controller selectQueryLink:geom.link showPopover:YES];
 	} else {
-		[_canvasView.controller selectQueryLink:nil showPopover:NO];
+		[controller selectQueryLink:nil showPopover:NO];
 	}
 }
 
 - (nullable NSMenu *)menuForEvent:(NSEvent *)event {
 	NSPoint pt = [self convertPoint:event.locationInWindow fromView:nil];
-	MADMacQueryLinkGeometry *geom = [_canvasView linkGeometryAtCanvasPoint:pt];
+	MADMacQueryCanvasView *canvasView = _canvasView;
+	MADMacQueryLinkGeometry *geom = [canvasView linkGeometryAtCanvasPoint:pt];
 	if (geom == nil) return nil;
-	[_canvasView.controller selectQueryLink:geom.link showPopover:NO];
-	return [_canvasView.controller contextMenuForQueryLink:geom.link];
+	MADMacQueryViewController *controller = canvasView.controller;
+	[controller selectQueryLink:geom.link showPopover:NO];
+	return [controller contextMenuForQueryLink:geom.link];
 }
 
 - (void)drawConnectorFrom:(NSPoint)origin
@@ -701,9 +709,10 @@ static NSString *ShortBadgeTitleForLinkType(MADLinkType type) {
 
 - (void)drawRect:(NSRect) __unused dirtyRect {
 	NSColor *connectorRed = [MADColorEverydayApps newColorRed] ?: [NSColor systemRedColor];
-	NSArray<MADMacQueryLinkGeometry *> *geoms = [_canvasView computedLinkGeometries];
+	MADMacQueryCanvasView *canvasView = _canvasView;
+	NSArray<MADMacQueryLinkGeometry *> *geoms = [canvasView computedLinkGeometries];
 	for (MADMacQueryLinkGeometry *g in geoms) {
-		BOOL selected = (g.link.identifier == _canvasView.selectedLinkID);
+		BOOL selected = (g.link.identifier == canvasView.selectedLinkID);
 		NSColor *color = selected ? [NSColor controlAccentColor] : connectorRed;
 		NSString *badge = ShortBadgeTitleForLinkType((MADLinkType)g.link.type);
 		[self drawConnectorFrom:g.origin
@@ -718,17 +727,17 @@ static NSString *ShortBadgeTitleForLinkType(MADLinkType type) {
 	}
 
 	// Draw live rubber-band connection curve while dragging from a field in one table to another
-	if (_canvasView.isDraggingConnection && _canvasView.dragSourceCard != nil && _canvasView.dragSourceField != nil) {
-		NSRect srcRowRect = [_canvasView.dragSourceCard rectForQueryField:_canvasView.dragSourceField inCanvas:_canvasView];
-		NSPoint endPt = _canvasView.dragCurrentCanvasPoint;
-		if (_canvasView.dragTargetCard != nil && _canvasView.dragTargetField != nil) {
-			NSRect dstRowRect = [_canvasView.dragTargetCard rectForQueryField:_canvasView.dragTargetField inCanvas:_canvasView];
-			BOOL leftInit = (NSMidX(_canvasView.dragSourceCard.frame) <= NSMidX(_canvasView.dragTargetCard.frame));
-			endPt = NSMakePoint(leftInit ? NSMinX(_canvasView.dragTargetCard.frame) : NSMaxX(_canvasView.dragTargetCard.frame),
+	if (canvasView.isDraggingConnection && canvasView.dragSourceCard != nil && canvasView.dragSourceField != nil) {
+		NSRect srcRowRect = [canvasView.dragSourceCard rectForQueryField:canvasView.dragSourceField inCanvas:canvasView];
+		NSPoint endPt = canvasView.dragCurrentCanvasPoint;
+		if (canvasView.dragTargetCard != nil && canvasView.dragTargetField != nil) {
+			NSRect dstRowRect = [canvasView.dragTargetCard rectForQueryField:canvasView.dragTargetField inCanvas:canvasView];
+			BOOL leftInit = (NSMidX(canvasView.dragSourceCard.frame) <= NSMidX(canvasView.dragTargetCard.frame));
+			endPt = NSMakePoint(leftInit ? NSMinX(canvasView.dragTargetCard.frame) : NSMaxX(canvasView.dragTargetCard.frame),
 								NSMidY(dstRowRect));
 		}
-		BOOL leftIsInitial = (endPt.x >= NSMidX(_canvasView.dragSourceCard.frame));
-		NSPoint startPt = NSMakePoint(leftIsInitial ? NSMaxX(_canvasView.dragSourceCard.frame) : NSMinX(_canvasView.dragSourceCard.frame),
+		BOOL leftIsInitial = (endPt.x >= NSMidX(canvasView.dragSourceCard.frame));
+		NSPoint startPt = NSMakePoint(leftIsInitial ? NSMaxX(canvasView.dragSourceCard.frame) : NSMinX(canvasView.dragSourceCard.frame),
 									  NSMidY(srcRowRect));
 		CGFloat dx = MAX(fabs(endPt.x - startPt.x) * 0.45, 40.0);
 		NSPoint c1 = NSMakePoint(leftIsInitial ? startPt.x + dx : startPt.x - dx, startPt.y);
@@ -1003,9 +1012,10 @@ static NSString *ShortBadgeTitleForLinkType(MADLinkType type) {
 	[_linksOverlayView setNeedsDisplay:YES];
 
 	if (src != nil && dst != nil && src.inQueryTable.identifier != dst.inQueryTable.identifier) {
-		RptqQueryLinks *created = [_controller connectQueryField:src toQueryField:dst];
+		MADMacQueryViewController *controller = _controller;
+		RptqQueryLinks *created = [controller connectQueryField:src toQueryField:dst];
 		if (created != nil) {
-			[_controller selectQueryLink:created showPopover:NO];
+			[controller selectQueryLink:created showPopover:NO];
 		}
 	}
 }
@@ -2006,11 +2016,12 @@ static NSString *ShortBadgeTitleForLinkType(MADLinkType type) {
 	NSString *name = [field.stringValue stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
 	if (name.length == 0) name = NSLocalizedString(@"source", @"Default source query name.");
 
+	MADMacDocument *document = _document;
 	NSError *error = nil;
-	RptqQuery *query = [_document addSourceQueryNamed:name
-									   withConnection:connection
-										  credentials:credentials
-												error:&error];
+	RptqQuery *query = [document addSourceQueryNamed:name
+									  withConnection:connection
+										 credentials:credentials
+											   error:&error];
 	if (query == nil) {
 		NSAlert *errAlert = [[NSAlert alloc] init];
 		errAlert.messageText = NSLocalizedString(@"Could not add the source query", @"Alert title when a source query cannot be added.");
@@ -2018,14 +2029,15 @@ static NSString *ShortBadgeTitleForLinkType(MADLinkType type) {
 		[errAlert runModal];
 		return;
 	}
-	_document.selectedQuery = query;
+	document.selectedQuery = query;
 	[self reloadFromDocument];
 }
 
 - (void)addRootQueryAction:(id) __unused sender {
-	if (_document.rootQuery != nil) return;
+	MADMacDocument *document = _document;
+	if (document.rootQuery != nil) return;
 	NSError *error = nil;
-	RptqQuery *root = [_document addRootQueryNamed:NSLocalizedString(@"root", @"Default name of the composed root query.") error:&error];
+	RptqQuery *root = [document addRootQueryNamed:NSLocalizedString(@"root", @"Default name of the composed root query.") error:&error];
 	if (root == nil) {
 		NSAlert *errAlert = [[NSAlert alloc] init];
 		errAlert.messageText = NSLocalizedString(@"Could not create the root query", @"Alert title when the root query cannot be created.");
@@ -2033,7 +2045,7 @@ static NSString *ShortBadgeTitleForLinkType(MADLinkType type) {
 		[errAlert runModal];
 		return;
 	}
-	_document.selectedQuery = root;
+	document.selectedQuery = root;
 	[self reloadFromDocument];
 }
 
@@ -2120,7 +2132,8 @@ static NSString *ShortBadgeTitleForLinkType(MADLinkType type) {
 - (nullable RptqQueryTable *)addUpstreamQueryToRoot:(RptqQuery *)sourceQuery {
 	if (sourceQuery == nil || !_editingRoot) return nil;
 	RptqQuery *root = self.selectedQuery;
-	RptqStoreContext *ctx = _document.managedObjectContext;
+	MADMacDocument *document = _document;
+	RptqStoreContext *ctx = document.managedObjectContext;
 	if (root == nil || ctx == nil) return nil;
 
 	for (RptqQueryTable *existing in root.hasQueryTables) {
@@ -2146,14 +2159,15 @@ static NSString *ShortBadgeTitleForLinkType(MADLinkType type) {
 	table.hasQueryFields = fields;
 	[root addHasQueryTablesObject:table];
 
-	[_document notifyDocumentMutated];
+	[document notifyDocumentMutated];
 	return table;
 }
 
 - (nullable RptqQueryTable *)addSchemaTableToQuery:(RptqDatabaseSchemaTable *)schemaTable {
 	if (schemaTable == nil) return nil;
 	RptqQuery *query = self.selectedQuery;
-	RptqStoreContext *ctx = _document.managedObjectContext;
+	MADMacDocument *document = _document;
+	RptqStoreContext *ctx = document.managedObjectContext;
 	if (query == nil || ctx == nil || _editingRoot || [query isComposing]) return nil;
 
 	// Create RptqQueryTable AND populate all RptqQueryField children (matches MADQueryViewController+BuilderDelegates.m:421-440)
@@ -2170,24 +2184,25 @@ static NSString *ShortBadgeTitleForLinkType(MADLinkType type) {
 	newQueryTable.hasQueryFields = newQueryFields;
 	[query addHasQueryTablesObject:newQueryTable];
 
-	[_document notifyDocumentMutated];
+	[document notifyDocumentMutated];
 	return newQueryTable;
 }
 
 - (void)removeQueryTable:(RptqQueryTable *)qt {
 	if (qt == nil) return;
-	RptqStoreContext *ctx = _document.managedObjectContext;
+	MADMacDocument *document = _document;
+	RptqStoreContext *ctx = document.managedObjectContext;
 	RptqQuery *query = self.selectedQuery;
 	if (ctx == nil || query == nil) return;
 
 	[self dismissActiveLinkPopover];
 
-	[_document.headlessDocument deleteDatafieldsRelatedToTable:qt.identifier inContent:ctx];
-	[_document.headlessDocument deleteAggregateFieldRelatedToTable:qt.identifier inContent:ctx];
+	[document.headlessDocument deleteDatafieldsRelatedToTable:qt.identifier inContent:ctx];
+	[document.headlessDocument deleteAggregateFieldRelatedToTable:qt.identifier inContent:ctx];
 
 	for (RptqQueryGroup *grp in [query.hasQueryGroups copy]) {
 		if (grp.hasField.inQueryTable.identifier == qt.identifier) {
-			[_document.headlessDocument removeGroupWitObjectID:grp.identifier fromManagedObjectContext:ctx];
+			[document.headlessDocument removeGroupWitObjectID:grp.identifier fromManagedObjectContext:ctx];
 		}
 	}
 	for (RptqQueryLinks *link in [query.hasQueryLinks copy]) {
@@ -2212,7 +2227,7 @@ static NSString *ShortBadgeTitleForLinkType(MADLinkType type) {
 	[_canvasView.cachedFramesByTableID removeObjectForKey:@(qt.identifier)];
 	[query removeHasQueryTablesObject:qt];
 	[ctx deleteObject:qt error:NULL];
-	[_document notifyDocumentMutated];
+	[document notifyDocumentMutated];
 }
 
 - (void)autoArrangeTablesAction:(id) __unused sender {
@@ -2231,7 +2246,8 @@ static NSString *ShortBadgeTitleForLinkType(MADLinkType type) {
 	if (leftField.inQueryTable.identifier == rightField.inQueryTable.identifier) return nil;
 
 	RptqQuery *query = self.selectedQuery;
-	RptqStoreContext *ctx = _document.managedObjectContext;
+	MADMacDocument *document = _document;
+	RptqStoreContext *ctx = document.managedObjectContext;
 	if (query == nil || ctx == nil) return nil;
 
 	// If a link between these exact two fields already exists, return it
@@ -2249,7 +2265,7 @@ static NSString *ShortBadgeTitleForLinkType(MADLinkType type) {
 												 managedObjectContext:ctx];
 	[query addHasQueryLinksObject:link];
 	_canvasView.selectedLinkID = link.identifier;
-	[_document notifyDocumentMutated];
+	[document notifyDocumentMutated];
 	return link;
 }
 
@@ -2280,9 +2296,10 @@ static NSString *ShortBadgeTitleForLinkType(MADLinkType type) {
 	if (_canvasView.selectedLinkID == link.identifier) {
 		_canvasView.selectedLinkID = 0;
 	}
-	[_document.rptqQuery removeHasQueryLinksObject:link];
-	[_document.managedObjectContext deleteObject:link error:NULL];
-	[_document notifyDocumentMutated];
+	MADMacDocument *document = _document;
+	[document.rptqQuery removeHasQueryLinksObject:link];
+	[document.managedObjectContext deleteObject:link error:NULL];
+	[document notifyDocumentMutated];
 }
 
 - (void) dismissActiveLinkPopover {
@@ -2577,16 +2594,18 @@ static NSString *ShortBadgeTitleForLinkType(MADLinkType type) {
 - (void)handleContextMenuGroupFieldAsc:(NSMenuItem *)sender {
 	RptqQueryField *qf = sender.representedObject;
 	if ([qf isKindOfClass:[RptqQueryField class]]) {
-		[_document.headlessDocument addQueryGroupWithQueryField:qf.identifier andSortOrder:MADSortOrderAccending];
-		[_document notifyDocumentMutated];
+		MADMacDocument *document = _document;
+		[document.headlessDocument addQueryGroupWithQueryField:qf.identifier andSortOrder:MADSortOrderAccending];
+		[document notifyDocumentMutated];
 	}
 }
 
 - (void)handleContextMenuGroupFieldDesc:(NSMenuItem *)sender {
 	RptqQueryField *qf = sender.representedObject;
 	if ([qf isKindOfClass:[RptqQueryField class]]) {
-		[_document.headlessDocument addQueryGroupWithQueryField:qf.identifier andSortOrder:MADSortOrderDecending];
-		[_document notifyDocumentMutated];
+		MADMacDocument *document = _document;
+		[document.headlessDocument addQueryGroupWithQueryField:qf.identifier andSortOrder:MADSortOrderDecending];
+		[document notifyDocumentMutated];
 	}
 }
 
@@ -2799,16 +2818,17 @@ static NSString *ShortBadgeTitleForLinkType(MADLinkType type) {
 		default: op = MADPredicateOperatorEqual; break;
 	}
 
+	MADMacDocument *document = _document;
 	NSError *err = nil;
 	RptqQueryPredicate *pred = [RptqQueryPredicate newQueryPredicateFactoryWithLeftFieldID:fieldItem.tag
 																		 comparsonOperator:op
 																			 andRightValue:value
-																   forManagedObjectContext:_document.managedObjectContext
+																   forManagedObjectContext:document.managedObjectContext
 																					 error:&err];
 	if (pred != nil && err == nil) {
 		[self.selectedQuery addHasQueryPredicateObject:pred];
 		_predicateValueField.stringValue = @"";
-		[_document notifyDocumentMutated];
+		[document notifyDocumentMutated];
 	}
 }
 
@@ -2825,17 +2845,19 @@ static NSString *ShortBadgeTitleForLinkType(MADLinkType type) {
 	NSMenuItem *fieldItem = _groupFieldPopup.selectedItem;
 	if (fieldItem == nil) return;
 	MADSortOrder sort = (_groupSortPopup.indexOfSelectedItem == 1) ? MADSortOrderDecending : MADSortOrderAccending;
-	[_document.headlessDocument addQueryGroupWithQueryField:fieldItem.tag andSortOrder:sort];
-	[_document notifyDocumentMutated];
+	MADMacDocument *document = _document;
+	[document.headlessDocument addQueryGroupWithQueryField:fieldItem.tag andSortOrder:sort];
+	[document notifyDocumentMutated];
 }
 
 - (void)removeSelectedGroupAction:(id) __unused sender {
 	NSInteger row = _groupsTable.selectedRow;
 	if (row < 0 || (NSUInteger)row >= _queryGroups.count) return;
 	RptqQueryGroup *group = _queryGroups[(NSUInteger)row];
-	[_document.headlessDocument removeGroupWitObjectID:group.identifier
-							  fromManagedObjectContext:_document.managedObjectContext];
-	[_document notifyDocumentMutated];
+	MADMacDocument *document = _document;
+	[document.headlessDocument removeGroupWitObjectID:group.identifier
+							  fromManagedObjectContext:document.managedObjectContext];
+	[document notifyDocumentMutated];
 }
 
 #pragma mark - Composed Root Outputs
@@ -2997,10 +3019,11 @@ static NSString *ShortBadgeTitleForLinkType(MADLinkType type) {
 	if (connection == nil) return nil;
 	MADDatabase *database = [MADDatabase newDatabaseWithConnection:connection];
 	if (database == nil) return nil;
-	NSUInteger limit = self.document.headlessDocument.limitResultsDesignMode ? 50 : NSUIntegerMax;
+	MADMacDocument *document = self.document;
+	NSUInteger limit = document.headlessDocument.limitResultsDesignMode ? 50 : NSUIntegerMax;
 	MADQueryFull *full = [[MADQueryFull alloc] initWithQuery:query andQueryLimit:limit];
 	full.database = database;
-	full.dataDelegate = self.document.headlessDocument;
+	full.dataDelegate = document.headlessDocument;
 	return full;
 }
 
@@ -3012,13 +3035,14 @@ static NSString *ShortBadgeTitleForLinkType(MADLinkType type) {
 		// source statement to show.
 		return @"";
 	}
-	[_document.headlessDocument invalidateQueryAndModelCaches];
-	RptqStoreContext *context = _document.managedObjectContext;
+	MADMacDocument *document = self.document;
+	[document.headlessDocument invalidateQueryAndModelCaches];
+	RptqStoreContext *context = document.managedObjectContext;
 
 	// A non-root leaf compiles against its own database and dialect, not the document's
 	// default query (which may be a different source entirely).
-	MADQueryFull *compiler = [_document queryIsReportRoot:query]
-		? _document.headlessDocument.mainQuery
+	MADQueryFull *compiler = [document queryIsReportRoot:query]
+		? document.headlessDocument.mainQuery
 		: [self queryFullForSelectedLeaf];
 
 	NSError *allFieldsErr = nil;
@@ -3116,8 +3140,9 @@ static NSString *ShortBadgeTitleForLinkType(MADLinkType type) {
 
 	RptqDatabase *db = [self selectedDatabase];
 	RptqQuery *query = self.selectedQuery;
-	RptqStoreContext *ctx = _document.managedObjectContext;
-	MADHeadlessDocument *headless = _document.headlessDocument;
+	MADMacDocument *document = _document;
+	RptqStoreContext *ctx = document.managedObjectContext;
+	MADHeadlessDocument *headless = document.headlessDocument;
 	if (db == nil || query == nil || ctx == nil || headless == nil) return;
 
 	NSError *parseError = nil;
@@ -3156,7 +3181,7 @@ static NSString *ShortBadgeTitleForLinkType(MADLinkType type) {
 		NSLocalizedString(@"Applied: %1$lu tables, %2$lu joins, %3$lu predicates, %4$lu groups.", @"Status after applying the SQL to the query. Four counts: tables, joins, predicates, groups."),
 		(unsigned long)plan.tables.count, (unsigned long)plan.links.count,
 		(unsigned long)plan.predicates.count, (unsigned long)plan.groups.count];
-	[_document notifyDocumentMutated];
+	[document notifyDocumentMutated];
 }
 
 #pragma mark - NSTableViewDataSource & Delegate (Schema Table List + Popover Tables)
