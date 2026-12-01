@@ -4,6 +4,8 @@
 
 [![Linux verification](https://github.com/mthomason/MAD/actions/workflows/linux.yml/badge.svg)](https://github.com/mthomason/MAD/actions/workflows/linux.yml) [![Windows verification](https://github.com/mthomason/MAD/actions/workflows/windows.yml/badge.svg)](https://github.com/mthomason/MAD/actions/workflows/windows.yml) [![macOS verification](https://github.com/mthomason/MAD/actions/workflows/macos.yml/badge.svg)](https://github.com/mthomason/MAD/actions/workflows/macos.yml)
 
+[![Licença MIT](https://img.shields.io/github/license/mthomason/MAD?label=Licen%C3%A7a)](../LICENSE) [![Última versão](https://img.shields.io/github/v/release/mthomason/MAD?label=%C3%9Altima%20vers%C3%A3o)](https://github.com/mthomason/MAD/releases/latest)
+
 **Um formato aberto e uma engine embarcável para relatórios relacionais — onde cada relatório é um grafo de consulta portável, uma tabela SQLite materializada e um layout paramétrico, e um relatório de composição une vários relatórios de bancos de dados diferentes em um único documento.**
 
 ## O que é o MAD
