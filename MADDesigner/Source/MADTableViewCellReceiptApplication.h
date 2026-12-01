@@ -13,8 +13,8 @@
 
 @interface MADTableViewCellReceiptApplication : UITableViewCell
 
-    @property (weak, nonatomic) IBOutlet UILabel *product;
-    @property (weak, nonatomic) IBOutlet UILabel *version;
+@property (weak, nonatomic) IBOutlet UILabel *product;
+@property (weak, nonatomic) IBOutlet UILabel *version;
 
 @end
 

@@ -11,7 +11,7 @@
 @implementation MADTableViewCellReceiptApplication
 
 - (void)awakeFromNib {
-    self.backgroundColor = [UIColor clearColor];
+	self.backgroundColor = [UIColor clearColor];
 }
 
 @end

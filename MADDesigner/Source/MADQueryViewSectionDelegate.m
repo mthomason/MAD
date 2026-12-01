@@ -12,13 +12,6 @@
 #import "MADTableViewCellQueryLink.h"
 #import "MADQueryViewControllerLayoutSectionSelectorProtocol.h"
 
-static NSString * const TextHeaderInformation   = @"Database Information";
-static NSString * const TextHeaderTable         = @"Tables";
-static NSString * const TextHeaderLink          = @"Joins";
-static NSString * const TextHeaderGroups        = @"Grouped By";
-static NSString * const TextHeaderPredicate     = @"Having Specified Criteria";
-static NSString * const TextHeaderSettings      = @"Limit Query Result";
-
 @interface MADQueryViewSectionDelegate ()
 	@property (nonatomic, assign, readwrite) MADIdentifierQueryViewSections querySection;
 @end
@@ -142,28 +135,24 @@ static NSString * const TextHeaderSettings      = @"Limit Query Result";
 + (NSString *)nameForSection:(MADIdentifierQueryViewSections)section {
 	switch (section) {
 		case MADIdentifierQueryViewSectionsDocumentGroups:
-			return NSLocalizedString(TextHeaderGroups, TextHeaderGroups);
-			break;
-		case MADIdentifierQueryViewSectionsDatasource:
-			return NSLocalizedString(TextHeaderInformation, TextHeaderInformation);
-			break;
-		case MADIdentifierQueryViewSectionsTables:
-			return NSLocalizedString(TextHeaderTable, TextHeaderTable);
-			break;
-		case MADIdentifierQueryViewSectionsLinks:
-			return NSLocalizedString(TextHeaderLink, TextHeaderLink);
-			break;
 		case MADIdentifierQueryViewSectionsGroups:
-			return NSLocalizedString(TextHeaderGroups, TextHeaderGroups);
-			break;
-		case MADIdentifierQueryViewSectionsPredicate:
-			return NSLocalizedString(TextHeaderPredicate, TextHeaderPredicate);
+			return NSLocalizedString(@"Grouped By", @"Grouped By");
 			break;
 		case MADIdentifierQueryViewSectionsSql:
-			return NSLocalizedString(TextHeaderInformation, TextHeaderInformation);
+		case MADIdentifierQueryViewSectionsDatasource:
+			return NSLocalizedString(@"Database Information", @"Database Information");
+			break;
+		case MADIdentifierQueryViewSectionsTables:
+			return NSLocalizedString(@"Tables", @"Tables");
+			break;
+		case MADIdentifierQueryViewSectionsLinks:
+			return NSLocalizedString(@"Joins", @"Joins");
+			break;
+		case MADIdentifierQueryViewSectionsPredicate:
+			return NSLocalizedString(@"Having Specified Criteria", @"Having Specified Criteria");
 			break;
 		case MADIdentifierQueryViewSectionsNumberOfQueryResults:
-			return NSLocalizedString(TextHeaderSettings, TextHeaderSettings);
+			return NSLocalizedString(@"Limit Query Result", @"Limit Query Result");
 			break;
 		default:
 			return nil;

@@ -10,7 +10,7 @@
 #define MADQueryNavigationProtocol_h
 
 @protocol MADQueryNavigationProtocol <NSObject>
-    - (void)edit:(id)sender;
+- (void)edit:(id)sender;
 @end
 
 #endif /* Header_h */

@@ -152,7 +152,7 @@
 }
 
 //NSInteger indexGivenItem(NSInteger i, BOOL charterMember) {
-//    return charterMember ? (i) : i;
+//	return charterMember ? (i) : i;
 //}
 
 - (CGFloat)inAppPurchaseCellHeight:(NSUInteger)index {
