@@ -35,6 +35,13 @@ MAD 是一个用于即席查询、报表与设计的嵌入式关系型报表平�
 
 **语言。** 应用界面提供英语、简体中文、日语、巴西葡萄牙语、德语和拉丁美洲西班牙语。翻译由机器辅助完成，可能包含错误；请在 <https://github.com/mthomason/MAD/issues> 报告。
 
+## 帮助 MAD 成长
+
+<div class="cta">
+<p><strong>MAD 今天就能用。</strong>如果它能在你的技术栈中占有一席之地，在 GitHub 上加一颗星能帮助更多开发者发现它，也为下一个版本的开发争取支持。用一个你熟悉的数据库试一试；如果遇到阻碍，请告诉我们。这些反馈会决定接下来的方向。</p>
+<p class="cta-actions"><a class="cta-primary" href="https://github.com/mthomason/MAD"><span aria-hidden="true">⭐️</span> 为仓库加星</a><a class="cta-secondary" href="https://mad.everydayapps.com/">试用 MAD Designer</a><a class="cta-link" href="https://github.com/mthomason/MAD/issues">报告问题</a></p>
+</div>
+
 ## 看看效果
 
 适用于 macOS 的 MAD Designer：查询设计器和报表设计器。点击缩略图可查看完整尺寸的图片。

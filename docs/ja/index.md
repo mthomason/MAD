@@ -34,6 +34,13 @@ MADは、アドホッククエリ、レポーティング、レポート設計�
 
 **言語：** アプリのUIは英語、簡体字中国語、日本語、ブラジルポルトガル語、ドイツ語、ラテンアメリカスペイン語で利用できます。翻訳は機械支援によるもので、誤りを含む場合があります。問題は <https://github.com/mthomason/MAD/issues> で報告してください。
 
+## MAD の成長を支える
+
+<div class="cta">
+<p><strong>MAD は今すぐ使えます。</strong>あなたのツールキットに加える価値があると感じたら、GitHub でのスターは他の開発者の目に留まりやすくなり、次のリリースに向けた開発を後押しします。使い慣れたデータベースで試してみてください。うまくいかないことがあれば、ぜひ知らせてください。そのフィードバックが次の開発を決めます。</p>
+<p class="cta-actions"><a class="cta-primary" href="https://github.com/mthomason/MAD"><span aria-hidden="true">⭐️</span> リポジトリにスターを付ける</a><a class="cta-secondary" href="https://mad.everydayapps.com/">MAD Designer を試す</a><a class="cta-link" href="https://github.com/mthomason/MAD/issues">問題を報告する</a></p>
+</div>
+
 ## 実際の動作を見る
 
 MAD Designer for macOS：クエリデザイナとレポートデザイナ。サムネイルをクリックするとフルサイズの画像が表示されます。

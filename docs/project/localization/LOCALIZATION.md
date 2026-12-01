@@ -159,6 +159,10 @@ The switcher, the `hreflang` set, the translation notice, and the footer all liv
   uses the same counterpart lookup and fallback as the menu, with the current language
   as a `<span aria-current="page">`. The layout renders it from `is_home`, so a new
   language gains the row from its switcher entry.
+* **Repository link.** The header carries a GitHub-mark link to
+  `https://github.com/mthomason/MAD`. Its accessible name is `ui.github` in
+  `_data/ui.yml` (for English, `MAD on GitHub`), so it is localized like the rest of the
+  chrome.
 * **Counterpart lookup.** The layout strips the page's own language prefix to get
   `base_url`, appends each other language's prefix, and looks the result up in
   `site.pages` by `url`. A hit links to that exact page; a miss — the page is not

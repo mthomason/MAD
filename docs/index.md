@@ -36,6 +36,13 @@ The published release is app {{ site.data.versions.release_tag | remove_first: "
 
 **Languages.** The application UI is available in English, Simplified Chinese, Japanese, Brazilian Portuguese, German, and Latin American Spanish. Translations are machine-assisted and may contain errors; report them at <https://github.com/mthomason/MAD/issues>.
 
+## Help MAD grow
+
+<div class="cta">
+<p><strong>MAD works today.</strong> If it earns a place in your stack, a star on GitHub helps other developers find it — and helps justify the work that goes into the next release. Try it against a database you already understand; if something gets in your way, tell us. That feedback shapes what comes next.</p>
+<p class="cta-actions"><a class="cta-primary" href="https://github.com/mthomason/MAD"><span aria-hidden="true">⭐️</span> Star the repository</a><a class="cta-secondary" href="https://mad.everydayapps.com/">Try MAD Designer</a><a class="cta-link" href="https://github.com/mthomason/MAD/issues">Report an issue</a></p>
+</div>
+
 ## See it
 
 Composition Reports on macOS (top row) and Windows (bottom row): the query designer, the report designer, and the viewer, each over the cross-database sample. Click a thumbnail for the full-size image.
