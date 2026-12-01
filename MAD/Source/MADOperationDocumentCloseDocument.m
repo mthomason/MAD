@@ -18,9 +18,7 @@
 
 - (void)dealloc { }
 
-- (BOOL)isAsynchronous {
-    return YES;
-}
+- (BOOL)isAsynchronous { return YES; }
 
 - (void)execute {
 	if (self.cancelled) return [self finish];

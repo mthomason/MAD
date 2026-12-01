@@ -13,10 +13,10 @@
 
 @interface MADTableViewCellReceiptInAppPurchase : UITableViewCell
 
-    @property (weak, nonatomic) IBOutlet UILabel *labelID;
-    @property (weak, nonatomic) IBOutlet UILabel *labelOriginalPurchaseDate;
-    @property (weak, nonatomic) IBOutlet UILabel *labelCancellationDate;
-    @property (weak, nonatomic) IBOutlet UILabel *labelCancellationLabel;
+@property (weak, nonatomic) IBOutlet UILabel *labelID;
+@property (weak, nonatomic) IBOutlet UILabel *labelOriginalPurchaseDate;
+@property (weak, nonatomic) IBOutlet UILabel *labelCancellationDate;
+@property (weak, nonatomic) IBOutlet UILabel *labelCancellationLabel;
 
 @end
 

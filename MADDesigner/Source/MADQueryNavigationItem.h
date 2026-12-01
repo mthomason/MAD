@@ -15,7 +15,7 @@
 
 @interface MADQueryNavigationItem : UINavigationItem
 
-    @property (nonatomic, weak) IBOutlet id <MADQueryNavigationProtocol> delegate;
+@property (nonatomic, weak) IBOutlet id <MADQueryNavigationProtocol> delegate;
 
 @end
 
