@@ -199,6 +199,21 @@ body.docs-page {
 	white-space: nowrap;
 }
 
+/* The globe marks the control as language selection before its label is read. */
+.lang-globe {
+	display: inline-flex;
+	flex: none;
+	color: var(--muted);
+}
+
+.lang-globe svg {
+	display: block;
+}
+
+.lang-menu[open] .lang-globe {
+	color: var(--brand-text);
+}
+
 .chevron {
 	color: var(--muted);
 	font-size: 0.7rem;
@@ -622,6 +637,44 @@ body.no-toc .docs-layout {
 	text-wrap: pretty;
 }
 
+/* Native-language names directly under the landing heading, so a reader who
+   does not read English can find their language before the introduction. */
+.home-languages {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: baseline;
+	gap: 0.35rem 1.15rem;
+	margin: 0 0 1.1rem;
+	font-size: 0.86rem;
+	line-height: 1.4;
+}
+
+.home-hero .home-languages a,
+.home-hero .home-languages span {
+	color: #FFFFFF;
+	text-decoration: underline;
+	text-decoration-thickness: 1px;
+	text-decoration-color: rgba(255, 255, 255, 0.55);
+	text-underline-offset: 3px;
+}
+
+.home-hero .home-languages a:hover {
+	color: #FFFFFF;
+	text-decoration-thickness: 2px;
+	text-decoration-color: #FFFFFF;
+}
+
+.home-hero .home-languages [aria-current="page"] {
+	font-weight: 650;
+	text-decoration: none;
+}
+
+.home-hero .home-languages a:focus-visible {
+	outline: 2px solid #FFFFFF;
+	outline-offset: 3px;
+	border-radius: 3px;
+}
+
 .docs-content.landing blockquote {
 	margin: 1.25rem 0;
 	padding: 1.1rem 1.3rem;
@@ -902,6 +955,11 @@ table:focus-visible {
 
 	.home-hero {
 		padding: 26px 22px;
+	}
+
+	.home-languages {
+		gap: 0.3rem 0.9rem;
+		font-size: 0.82rem;
 	}
 
 	.docs-content.markdown-body .home-hero h1 {
