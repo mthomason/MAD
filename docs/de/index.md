@@ -37,6 +37,13 @@ Die veröffentlichte Version ist App {{ site.data.versions.release_tag | remove_
 
 **Sprachen.** Die App-Oberfläche ist in Englisch, vereinfachtem Chinesisch, Japanisch, brasilianischem Portugiesisch, Deutsch und lateinamerikanischem Spanisch verfügbar. Die Übersetzungen sind maschinell unterstützt und können Fehler enthalten; melden Sie sie unter <https://github.com/mthomason/MAD/issues>.
 
+## Helfen Sie, MAD wachsen zu lassen
+
+<div class="cta">
+<p><strong>MAD funktioniert heute.</strong> Wenn es einen Platz in Ihrem Werkzeugkasten verdient, hilft ein Stern auf GitHub anderen Entwicklern, es zu finden, und stützt die Entscheidung für die nächste Version. Probieren Sie es mit einer Datenbank aus, die Sie bereits kennen; wenn etwas im Weg steht, sagen Sie uns Bescheid. Dieses Feedback bestimmt, was als Nächstes kommt.</p>
+<p class="cta-actions"><a class="cta-primary" href="https://github.com/mthomason/MAD"><span aria-hidden="true">⭐️</span> Repository mit einem Stern markieren</a><a class="cta-secondary" href="https://mad.everydayapps.com/">MAD Designer ausprobieren</a><a class="cta-link" href="https://github.com/mthomason/MAD/issues">Problem melden</a></p>
+</div>
+
 ## In Aktion
 
 MAD Designer für macOS: der Abfragedesigner und der Berichtsdesigner. Klicken Sie auf ein Vorschaubild, um das Bild in voller Größe zu sehen.

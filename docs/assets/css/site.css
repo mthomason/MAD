@@ -165,6 +165,34 @@ body.docs-page {
 	border-radius: 1px;
 }
 
+/* Repository link */
+.github-link {
+	display: inline-flex;
+	flex: none;
+	align-items: center;
+	justify-content: center;
+	width: 32px;
+	height: 32px;
+	border: 1px solid var(--border);
+	border-radius: 8px;
+	background: var(--surface);
+	color: var(--ink);
+}
+
+.github-link:hover {
+	color: var(--brand-text);
+	border-color: var(--brand-text);
+}
+
+.github-link:focus-visible {
+	outline: 2px solid var(--brand-text);
+	outline-offset: 2px;
+}
+
+.github-link svg {
+	display: block;
+}
+
 /* Language menu */
 .lang-menu {
 	position: relative;
@@ -673,6 +701,72 @@ body.no-toc .docs-layout {
 	outline: 2px solid #FFFFFF;
 	outline-offset: 3px;
 	border-radius: 3px;
+}
+
+/* Landing-page call to action */
+.docs-content.markdown-body .cta {
+	margin: 1.5rem 0;
+	padding: 1.25rem 1.4rem;
+	border: 1px solid var(--border);
+	border-left: 4px solid var(--brand);
+	border-radius: 12px;
+	background: var(--surface-alt);
+}
+
+.docs-content.markdown-body .cta p {
+	margin: 0;
+	max-width: 72ch;
+}
+
+.docs-content.markdown-body .cta-actions {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: 0.6rem 0.85rem;
+	margin-top: 1rem;
+}
+
+.docs-content.markdown-body .cta-primary,
+.docs-content.markdown-body .cta-secondary {
+	display: inline-flex;
+	align-items: center;
+	gap: 0.35rem;
+	padding: 0.5rem 0.85rem;
+	border-radius: 8px;
+	font-size: 0.9rem;
+	font-weight: 600;
+	text-decoration: none;
+}
+
+.docs-content.markdown-body .cta-primary {
+	background: var(--brand-button);
+	color: #FFFFFF;
+}
+
+.docs-content.markdown-body .cta-primary:hover {
+	background: var(--brand-button-hover);
+	color: #FFFFFF;
+}
+
+.docs-content.markdown-body .cta-secondary {
+	border: 1px solid var(--border);
+	background: var(--surface);
+	color: var(--ink);
+}
+
+.docs-content.markdown-body .cta-secondary:hover {
+	border-color: var(--brand-text);
+	color: var(--brand-text);
+}
+
+.docs-content.markdown-body .cta-link {
+	font-size: 0.9rem;
+	font-weight: 600;
+}
+
+.docs-content.markdown-body .cta-actions a:focus-visible {
+	outline: 2px solid var(--brand-text-strong);
+	outline-offset: 2px;
 }
 
 .docs-content.landing blockquote {

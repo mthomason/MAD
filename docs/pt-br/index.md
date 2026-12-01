@@ -37,6 +37,13 @@ A versão publicada é app {{ site.data.versions.release_tag | remove_first: "v"
 
 **Idiomas.** A interface do aplicativo está disponível em inglês, chinês simplificado, japonês, português do Brasil, alemão e espanhol latino-americano. As traduções são assistidas por máquina e podem conter erros; reporte-os em <https://github.com/mthomason/MAD/issues>.
 
+## Ajude o MAD a crescer
+
+<div class="cta">
+<p><strong>O MAD funciona hoje.</strong> Se ele conquistar um lugar no seu conjunto de ferramentas, uma estrela no GitHub ajuda outros desenvolvedores a encontrá-lo e justifica o esforço da próxima versão. Experimente com um banco de dados que você já conhece; se algo ficar no caminho, conte para nós. Esse feedback decide o que vem a seguir.</p>
+<p class="cta-actions"><a class="cta-primary" href="https://github.com/mthomason/MAD"><span aria-hidden="true">⭐️</span> Dar uma estrela ao repositório</a><a class="cta-secondary" href="https://mad.everydayapps.com/">Experimentar o MAD Designer</a><a class="cta-link" href="https://github.com/mthomason/MAD/issues">Relatar um problema</a></p>
+</div>
+
 ## Veja em ação
 
 MAD Designer para macOS: o designer de consultas e o designer de relatórios. Clique em uma miniatura para ver a imagem em tamanho real.

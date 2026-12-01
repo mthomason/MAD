@@ -17,6 +17,7 @@ en-US:
   improve_page: Improve this page
   open_source: This site is open source.
   home: MAD documentation home
+  github: MAD on GitHub
   sidebar_nav: Documentation navigation
   footer_nav: Footer
   main_nav: Documentation sections
@@ -43,6 +44,7 @@ zh-CN:
   improve_page: 改进此页
   open_source: 本站点为开源项目。
   home: MAD 文档首页
+  github: GitHub 上的 MAD
   sidebar_nav: 文档导航
   footer_nav: 页脚
   main_nav: 文档章节
@@ -69,6 +71,7 @@ ja-JP:
   improve_page: このページを改善する
   open_source: このサイトはオープンソースです。
   home: MAD ドキュメントのホーム
+  github: GitHub の MAD
   sidebar_nav: ドキュメントナビゲーション
   footer_nav: フッター
   main_nav: ドキュメントセクション
@@ -95,6 +98,7 @@ pt-BR:
   improve_page: Melhore esta página
   open_source: Este site é open source.
   home: Início da documentação do MAD
+  github: MAD no GitHub
   sidebar_nav: Navegação da documentação
   footer_nav: Rodapé
   main_nav: Seções da documentação
@@ -121,6 +125,7 @@ de-DE:
   improve_page: Diese Seite verbessern
   open_source: Diese Website ist Open Source.
   home: Startseite der MAD-Dokumentation
+  github: MAD auf GitHub
   sidebar_nav: Dokumentationsnavigation
   footer_nav: Fußzeile
   main_nav: Dokumentationsabschnitte
@@ -147,6 +152,7 @@ es-419:
   improve_page: Mejora esta página
   open_source: Este sitio es de código abierto.
   home: Inicio de la documentación de MAD
+  github: MAD en GitHub
   sidebar_nav: Navegación de la documentación
   footer_nav: Pie de página
   main_nav: Secciones de la documentación
