@@ -151,6 +151,14 @@ The switcher, the `hreflang` set, the translation notice, and the footer all liv
 * **Order**, fixed and identical in every language: `English`, `简体中文`, `日本語`,
   `Português (Brasil)`, `Deutsch`, `Español`. The current language is a
   `<span aria-current="page">`, not a link.
+* **Globe cue.** The header button carries a decorative globe (`aria-hidden`, inline
+  SVG) beside the current language name, so the control is recognizable without reading
+  the label. The accessible name is still the language name.
+* **Homepage language row.** Each landing page repeats the same six labels, in the same
+  order, as a quiet row directly under the hero heading and above the introduction. It
+  uses the same counterpart lookup and fallback as the menu, with the current language
+  as a `<span aria-current="page">`. The layout renders it from `is_home`, so a new
+  language gains the row from its switcher entry.
 * **Counterpart lookup.** The layout strips the page's own language prefix to get
   `base_url`, appends each other language's prefix, and looks the result up in
   `site.pages` by `url`. A hit links to that exact page; a miss — the page is not

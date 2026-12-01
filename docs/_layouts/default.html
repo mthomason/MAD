@@ -142,6 +142,7 @@
           <nav class="lang-nav" aria-label="{{ ui.language | escape }}">
             <details class="lang-menu">
               <summary>
+                <span class="lang-globe" aria-hidden="true"><svg viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"><circle cx="8" cy="8" r="6.1"></circle><path d="M1.9 8h12.2"></path><ellipse cx="8" cy="8" rx="2.7" ry="6.1"></ellipse></svg></span>
                 <span class="lang-current">{{ current_language }}</span>
                 <span class="chevron" aria-hidden="true">&#9662;</span>
               </summary>
@@ -228,7 +229,24 @@
         {% endunless %}
 
         <article class="docs-content markdown-body{% if is_home %} landing{% endif %}">
+          {% if is_home %}
+          {%- comment -%}The landing pages carry their hero heading in content;
+          repeat the switcher under it as plain native language names.{%- endcomment -%}
+          {%- capture home_language_nav -%}
+          <nav class="home-languages" aria-label="{{ ui.language | escape }}">
+            {% if is_en %}<span aria-current="page" lang="en" hreflang="en">English</span>{% else %}<a href="{{ english_url | relative_url }}" lang="en" hreflang="en">English</a>{% endif %}
+            {% if is_zh %}<span aria-current="page" lang="zh-CN" hreflang="zh-CN">简体中文</span>{% else %}<a href="{{ chinese_url | relative_url }}" lang="zh-CN" hreflang="zh-CN">简体中文</a>{% endif %}
+            {% if is_ja %}<span aria-current="page" lang="ja-JP" hreflang="ja-JP">日本語</span>{% else %}<a href="{{ japanese_url | relative_url }}" lang="ja-JP" hreflang="ja-JP">日本語</a>{% endif %}
+            {% if is_pt %}<span aria-current="page" lang="pt-BR" hreflang="pt-BR">Português (Brasil)</span>{% else %}<a href="{{ portuguese_url | relative_url }}" lang="pt-BR" hreflang="pt-BR">Português (Brasil)</a>{% endif %}
+            {% if is_de %}<span aria-current="page" lang="de-DE" hreflang="de-DE">Deutsch</span>{% else %}<a href="{{ german_url | relative_url }}" lang="de-DE" hreflang="de-DE">Deutsch</a>{% endif %}
+            {% if is_es %}<span aria-current="page" lang="es-419" hreflang="es-419">Español</span>{% else %}<a href="{{ spanish_url | relative_url }}" lang="es-419" hreflang="es-419">Español</a>{% endif %}
+          </nav>
+          {%- endcapture -%}
+          {%- capture home_heading -%}</h1>{{ home_language_nav }}{%- endcapture -%}
+          {{ content | replace_first: "</h1>", home_heading }}
+          {%- else %}
           {{ content }}
+          {%- endif %}
         </article>
 
         {% if is_zh %}
