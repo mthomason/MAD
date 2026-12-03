@@ -168,6 +168,8 @@ El motor sin interfaz gráfica tiene sus propias compilaciones:
   conjunto de resultados de un informe como un solo contrato, y cómo la composición lo hace realidad.
 * [Informes multi-origen](multi-source.html) — los informes como tablas, los controladores
   para cualquier cosa que devuelva una tabla, y la composición dentro del mismo documento.
+* [Orígenes de datos, conexiones y credenciales](data-sources.html) — qué almacena un origen,
+  cómo lo lee cada controlador y de dónde vienen las credenciales.
 * [Pegar SQL en el diseñador de consultas](sql-entry.html) — el subconjunto admitido,
   el analizador y la ruta de aplicación.
 * [La arquitectura de MADDataTable](architecture/data-table.html) — el

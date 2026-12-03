@@ -168,6 +168,8 @@ A engine headless tem suas próprias compilações:
   conjunto de resultados de um relatório como um único contrato, e como a composição o concretiza.
 * [Relatórios multifonte](multi-source.html) — relatórios como tabelas, drivers para
   qualquer coisa que retorne uma tabela, e a composição no mesmo documento.
+* [Fontes de dados, conexões e credenciais](data-sources.html) — o que uma origem armazena,
+  como cada driver a lê e de onde vêm as credenciais.
 * [Colar SQL no designer de consultas](sql-entry.html) — o subconjunto suportado,
   o analisador e o caminho de aplicação.
 * [A arquitetura do MADDataTable](architecture/data-table.html) — o

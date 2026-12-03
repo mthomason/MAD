@@ -105,8 +105,8 @@ refreshed 148,392 rows in 1.21 s (122,638 rows/s)
 cache  ~/Library/Caches/MADDesigner/<id>/<tag>.maddb
 ```
 
-选项：`--credentials`、`--host`、`--port`、`--database`、`--no-cache`（运行
-但不持久化）、`--rows N`（在 N 行后停止，用于冒烟测试）。
+选项：`--credentials`、`--host`、`--port`、`--database`、`--rows N`（在 N 行后停止，
+用于冒烟测试）。解析器不接受 `--no-cache`；每次刷新都会持久化到缓存。
 
 `--rows` 之所以存在，是因为它让该动词可以在 CI 中针对实时
 服务器进行测试，而不必拉取上百万行，也因为
@@ -211,35 +211,38 @@ wrote /tmp/copy.mad (16261 bytes, reproducible)
 |---|---|
 | `--verbose` | 记录每个阶段的数据路径 |
 | `--quiet` | 除结果外一律抑制 |
-| `--credentials user:pass` | 源数据库凭据；否则使用钥匙串 |
+| `--credentials user:pass` | 源数据库凭据；CLI 没有钥匙串回退 |
 | `--host <name>` | 源数据库主机覆盖（refresh、export） |
 | `--port <n>` | 源数据库端口覆盖，1-65535（refresh、export） |
 | `--database <name>` | 源数据库名称覆盖（refresh、export） |
-| `--no-keychain` | 绝不触碰钥匙串 |
+| `--no-keychain` | 为兼容性而接受；CLI 从不读取钥匙串，因此没有效果 |
 | `--format <name>` | 输出格式 |
 | `--out <path>` | 输出路径；默认标准输出 |
 | `--deterministic` | 固定导出的日期和标识符，使对未变数据的两次运行字节相同 |
 | `--reproducible` | 固定 `.mad` 归档的输入——时间、所有权、成员顺序（`write`） |
 
 连接定义——主机、端口和数据库名——是文档可移植存储的一部分；
-用户名和密码则从不是。`--host`、`--port` 和 `--database` 仅覆盖本次运行的存储连接，
+连接的用户名和密码则从不是。`--host`、`--port` 和 `--database` 仅覆盖本次运行的存储连接，
 因此一份签入的文档可以针对 CI 服务容器运行，而无需
 被重写。未给出的部分保留其存储值。在连接为文件的 Sqlite3 文档上，
 以及在不连接的动词（`inspect`、`schema`、`query`、`write`）上，它们会被拒绝，
-或干脆不被使用。凭据仍用 `--credentials`；存储不保存用户名或密码。
+或干脆不被使用。连接凭据仍用 `--credentials`；存储不保存用户名或密码。
 
 ### 退出码
 
-| 代码 | 含义 |
-|---|---|
-| 0 | 成功 |
-| 1 | 用法错误 |
-| 2 | 文档无法读取或不是 `.mad` |
-| 3 | 源数据库不可达，或凭据被拒绝 |
-| 4 | 查询在服务器上失败 |
-| 5 | 导出失败 |
+| 代码 | 表面 | 含义 |
+|---|---|---|
+| 0 | CLI 进程 | 成功 |
+| 1 | CLI 进程 | 用法错误 |
+| 2 | CLI 进程 | 文档无法读取或不是 `.mad` |
+| 3 | `mad serve` 方法错误 | 源数据库不可达，或凭据被拒绝 |
+| 4 | 单次 CLI 进程 | 单次刷新失败，包括源不可达或凭据被拒绝；或查询在服务器上失败 |
+| 5 | CLI 进程 | 导出失败 |
 
-不同的代码很重要，因为这个工具的第一个真实用途是脚本，而
+单次脚本检查 CLI 进程退出码。`mad serve` 客户端检查 JSON 响应中的方法错误码。
+单次 `refresh` 谓词将所有刷新失败报告为 4。引擎自身的凭据缺失错误是
+`com.everydayapps.operation.refresh` 代码 3；那是引擎错误代码，不是 CLI 进程退出码。
+`mad serve` 的连接方法将其失败报告为 3。不同的代码很重要，因为这个工具的第一个真实用途是脚本，而
 脚本需要区分“文档有问题”和“服务器宕机”。
 
 ---
@@ -356,9 +359,9 @@ Core Graphics 的（Apple 的），在非 Apple 上它返回 `+isAvailable NO` �
 
 ### 5.4 凭据
 
-CLI 绝不能提示。它接受 `--credentials`，或读取应用写入的钥匙串，
-或失败并返回退出码 3。`--no-keychain` 的存在是为了让测试
-运行无法读取或写入开发者的真实凭据。
+CLI 绝不能提示。它接受 `--credentials`，不读取钥匙串；需要凭据的源在没有该选项时
+会以单次刷新的退出码 4 失败。`--no-keychain` 为兼容性而接受，且没有效果，
+因为无界面构建不链接任何钥匙串。
 
 ### 5.5 运行它：Linux 镜像
 

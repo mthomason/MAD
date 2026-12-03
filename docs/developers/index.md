@@ -169,6 +169,8 @@ The headless engine has its own builds:
   result set as one contract, and how composition realizes it.
 * [Multi-source reports](multi-source.html) — reports as tables, drivers for
   anything that returns a table, and same-document composition.
+* [Data sources, connections, and credentials](data-sources.html) — what a source
+  stores, how each driver reads it, and where credentials come from.
 * [Pasting SQL into the query designer](sql-entry.html) — the supported subset,
   the parser, and the apply path.
 * [The MADDataTable architecture](architecture/data-table.html) — the data-table
