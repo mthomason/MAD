@@ -22,14 +22,44 @@ Tests, kein Beleg über eine ausgelieferte Binärdatei.
 
 ---
 
+## 0. Gestaltungsabsicht und Geschichte
+
+Der erste MADQL-Vorschlag vor der Engine-Durchsicht begann mit einem sauberen relationalen
+Modell: jede Abfrage — Blatt oder Komposition — hatte ein benanntes, geordnetes
+Ausgabeschema; ein Blatt war ein `SELECT` mit expliziten Projektionen und Aliasen; eine
+zusammengesetzte Abfrage las die Ausgaben anderer Knoten. Die ausgelieferte Engine speichert
+das für ein Blatt nicht. Das `SELECT` eines Blatts ist die Menge der Felder, die seine
+Layoutelemente, Verknüpfungen, Gruppen und nachgelagerten Verbraucher verlangen, geordnet
+nach dem erzeugten Alias; der Blatt-Compiler ignoriert `outputKey` und `outputIndex`. Die
+Überarbeitung behielt die Absicht der Graphbearbeitung und Bewahrung bei und verlagerte die
+Blattprojektion in das Zielprofil.
+
+| Fähigkeit im ersten Vorschlag | Status in diesem Entwurf | Warum |
+| --- | --- | --- |
+| Explizite Blattprojektion und Aliase | Zurückgestellt; offene Entscheidung 1 | Der Blatt-Compiler hat keine gespeicherte Projektion, die er beachtet |
+| Geordnetes Ausgabeschema an jeder Abfrage | Teilweise: Komposition ja, Blatt nein | `outputKey`/`outputIndex` werden nur vom Kompositions-Compiler beachtet |
+| Prädikate | Enthalten | Das Prädikatmodell unterstützt flache AND-Vergleiche |
+| Gruppen und Sortierung | Bewahrt, nicht ausgedrückt | Gruppen besitzen auch Berichtsabschnitte; Layout-Kopplung |
+| Erstellung und ID-Zuweisung | An das Zielprofil zurückgestellt | Kern 1 bearbeitet ein vorhandenes Dokument |
+| Nativer SQL-Eingabetext | Keine semantische Eingabe; Herkunft bewahrt | Der kompilierte Graph ist die Abfrage; `sqlSourceText` ist Herkunft |
+| Knoten außerhalb der Hülle der Wurzel | Enthalten | Jeder Knoten in einer Komposition ist ein Bericht |
+| Layout-Austausch | Getrennt (CLI-Spezifikation §7) | Layout ist kein Abfragetext |
+
+Das langfristige Ziel ist unverändert: eine Mehrquellenabfrage definieren, die ohne ein
+Berichtslayout verstanden und verwendet werden kann. Das Zielprofil (§1.1) und Entscheidung 1
+(§8) tragen es.
+
+---
+
 ## 1. Was MADQL ist und was es nicht ist
 
 MADQL ist eine textuelle Projektion des Abfragegraphen, den ein `.mad`-Dokument bereits
 speichert. Ein Programm bezeichnet eine Bearbeitung dieses Graphen: welche Quellen die
 Abfragen lesen, welche Tabellen und Upstream-Abfragen jede Abfrage speisen, wie sie verknüpft
-werden, welche Filter gelten, welcher Knoten die Wurzel ist und (für eine zusammengesetzte
-Abfrage) welche Ausgabespalten sie veröffentlicht. Es bezeichnet nicht das Berichtslayout, die
-Verbindungsendpunkte, die Zugangsdaten, die materialisierten Zeilen oder die Dokumentmetadaten.
+werden, welche Filter gelten, welcher Knoten die Wurzel ist und welche Ausgabespalten sie
+veröffentlicht (eine zusammengesetzte Abfrage immer; ein Blatt im Zielprofil). Es bezeichnet
+nicht das Berichtslayout, die Verbindungsendpunkte, die Zugangsdaten, die materialisierten
+Zeilen oder die Dokumentmetadaten.
 
 | Anliegen | Eigentümer |
 | --- | --- |
@@ -55,12 +85,14 @@ Daraus folgen drei Konsequenzen, und sie bestimmen den Rest dieser Datei.
 
 | Fähigkeit | Anfangsprofil: ein vorhandenes Dokument bearbeiten | Zielprofil: layoutunabhängiges Authoring |
 | --- | --- | --- |
-| Basisdokument | Erforderlich; Abfragemitgliedschaft und Wurzel stammen aus der Basis | Darf Abfragen und Quellen erstellen |
+| Basisdokument | Erforderlich; Abfragemitgliedschaft und Wurzel stammen aus der Basis | Darf Abfragen erstellen; Quellen bleiben eine CLI/`serve`-Operation |
 | Blattprojektion | Layoutgetrieben; als `SELECT *` geschrieben | Explizite, geordnete Blattausgaben |
 | Kompositionsausgaben | Explizites `field AS key` | Explizites `field AS key` |
 | Gruppen und Aggregation | Bewahrt, nicht ausgedrückt | Ausgedrückt und bearbeitet |
 | Layout | Bewahrt; nicht ausgedrückt | Darf separat verfasst werden |
 | Ergebnisschema | Hängt vom Layout, den Verknüpfungen, Gruppen und Verbrauchern des Dokuments ab | Durch das Programm definiert |
+| Öffentliches Schema | Das gesamte aktive-plus-erforderliche Ergebnis | Nur Ausgaben; private Felder sind nicht adressierbar |
+| Verknüpfungsschlüssel | Jedes Schemafeld, das ein Elternteil verlangt | Muss eine Ausgabe sein oder ein deklarierter versteckter Schlüssel (Entscheidung 1 und §2.2.5) |
 
 Das Anfangsprofil ist Kern 1. Das Zielprofil ist das längerfristige Ziel: eine layoutunabhängige
 Mehrquellenabfrage, die aus Text verfasst werden kann, ohne dass ein Berichtslayout ihre Spalten
@@ -164,8 +196,7 @@ oder verboten werden. Wenn es beibehalten wird, bedeutet es alle Felder aller de
 Reihenfolge, die das Zielprofil definiert; diese Reihenfolge muss vor der Auslieferung des
 Modus festgelegt werden (zum Beispiel Eingabereihenfolge, dann Schema-Reihenfolge, oder
 explizite Ausgabeindizes). Ist die Reihenfolge nicht definiert, ist `*` verboten und das
-Programm listet jede Ausgabe explizit auf. Der Compiler beachtet die Projektion, sodass ein
-Blatt ohne Layoutfelder diese Spalten dennoch zurückgibt. Das erste ist näher an SQL; das zweite ist
+Programm listet jede Ausgabe explizit auf. Das erste ist näher an SQL; das zweite ist
 eindeutig. Dies ist Teil von Entscheidung 1.
 
 Schreibweisen, die einen SQL-Leser irreführen:
@@ -182,6 +213,111 @@ Schreibweisen, die einen SQL-Leser irreführen:
 Eine künftige Schreibweise wie `SELECT BY LAYOUT` (Anfangsprofil) oder `SELECT OUTPUT ...`
 (Zielprofil) würde die Mehrdeutigkeit der ersten Zeile vermeiden; Kern 1 behält `SELECT *` und
 dokumentiert es hier.
+
+#### 2.2.2 Ein Blatt mit Layout, Gruppe und Elternanforderung
+
+Nehmen Sie eine Tabelle `Customer` mit `CustomerID`, `CompanyName`, `City`, `Phone` und
+`Country`. Das Layout des Blatts zeigt `CompanyName` im Berichtsdetail; die Abfrage gruppiert
+nach `City`; ein zusammengesetztes Elternteil verknüpft über `CustomerID`.
+
+Die Engine wählt `CompanyName`, weil das Datenlabel darauf verweist, `City`, weil die Gruppe
+darauf verweist, und `CustomerID`, weil das Verknüpfungsfeld des Elternteils ein
+erforderliches Feld ist. `Phone` und `Country` sind nicht aktiv, und kein Verbraucher verlangt
+sie. Das Blatt-SQL sind die erzeugten Aliase `"Customer0"."City"`, `"Customer0"."CompanyName"`
+und `"Customer0"."CustomerID"`, sortiert nach dem vollständigen Alias. Das Ergebnis legt
+diese drei Spalten unter diesen Schlüsseln offen.
+
+Das Layout entscheidet, welche Felder ausgewählt werden; das Elternteil entscheidet, dass
+`CustomerID` ebenfalls erforderlich ist; keiner von beiden entscheidet die Reihenfolge. Der
+Blatt-Compiler tut es.
+
+Fügen Sie ein Datenlabel für `Phone` hinzu: es tritt der aktiven Menge und dem Ergebnis bei,
+angehängt nach `CustomerID` in diesem Einzeltabellenbeispiel. Entfernen Sie das
+`CompanyName`-Label: `CompanyName` fällt nur heraus, wenn kein Element, keine Verknüpfung,
+keine Gruppe und kein Elternteil es verlangt; der `CustomerID`-Join des Elternteils ist
+unberührt. Entfernen Sie die `City`-Gruppe: `City` fällt heraus, es sei denn, etwas anderes
+verweist darauf. Entfernen Sie `CustomerID` aus dem Join und der Ausgabe des Elternteils: das
+Blatt wählt es möglicherweise nicht mehr aus, und die Elternreferenz muss mitgehen.
+
+Ohne Layout macht die Gruppe `City` weiterhin aktiv, und die Elternanforderung macht
+`CustomerID` weiterhin aktiv; `CompanyName` verschwindet, es sei denn, das Elternteil verlangt
+es. Ohne Layout, ohne Gruppe, ohne Verknüpfung und ohne Elternanforderung ist die aktive Menge
+leer: der Compiler für aktive Felder gibt ein leeres SELECT zurück und die Aktualisierung
+scheitert mit Code 5774 („Empty query while using only active fields“). Es werden nicht alle
+Schemaspalten zurückgegeben.
+
+#### 2.2.3 Die Feldauswahlmodi
+
+| Modus | Was ausgewählt wird | Wo er verwendet wird | Für einen Verbraucher adressierbar |
+| --- | --- | --- | --- |
+| Aktiv plus erforderlich (Aktualisierung) | Elemente, Verknüpfungen, Gruppen und nachgelagerte erforderliche Felder | `MADQueryFull` mit `onlyActiveFields:YES`; Aktualisierung | Heute: jede ausgewählte Spalte im Blattergebnis |
+| Alle Felder | Jedes Feld jeder Abfragetabelle | Designer-Vorschau; `serve`-`query`-Rückfall; `SQLOnlyActiveFields:NO` | Nein; es ist nicht das Aktualisierungsergebnis |
+| Explizite geordnete Ausgaben (vorgeschlagenes Ziel) | Öffentliche Ausgaben plus private Felder für Layout, Joins, Gruppen und Prädikate | Ziel-Compiler | Nur die Ausgaben |
+
+Blattprädikate sind ein Sonderfall: SQL darf auf eine Spalte filtern, die nicht ausgewählt
+ist, daher fügt ein Blattprädikat nicht von selbst eine Ergebnisspalte hinzu. Ein
+Kompositionsprädikat ist anders: das Kind muss den Operanden projizieren, also fügt der
+Aktualisierungsdurchlauf ihn den erforderlichen Feldern hinzu.
+
+#### 2.2.4 Das effektive Schema finden
+
+Die effektiven Spalten eines Blatts hängen vom Dokumentkontext ab: seinen Layoutelementen,
+Verknüpfungen, Gruppen und den erforderlichen Feldern des Elternteils. Der Programmtext kann
+nicht als Schema gelesen werden.
+
+| Oberfläche | Was sie meldet | Ist es das effektive Schema? |
+| --- | --- | --- |
+| `describe --query N` | Die deklarierten Felder eines Blatts (jedes Feld jeder Abfragetabelle); die Ausgaben eines zusammengesetzten Knotens | Nein für ein Blatt; es ist die Kandidatenmenge, nicht die ausgewählte Menge |
+| `layout-model --query N` | Abschnitte, Elemente, Feldbindungen | Nein; es zeigt, welche Felder das Layout auswählt, nicht die Ergebnisspalten |
+| `node-result --query N` | Die tatsächlichen `columns` und `rows` des behaltenen Ergebnisses | Ja, nach einer Aktualisierung; maßgeblich für ein Blatt und einen Knoten |
+| `export --query N --format json` | Die tatsächlichen Spalten und Zeilen des Knotens | Ja; `json-report` ist im aktuellen Vertrag nur für die Wurzel |
+| Einmal-`mad query --query N` | Aktivfeld-SQL für ein Blatt | Das SQL, kein Schema; es kann leer sein und scheitern |
+| `serve` `query` | Zuerst Alle-Felder-SQL, Rückfall auf aktives SQL | Nein; der Rückfall ist eine Vorschau, nicht die Aktualisierungsabfrage |
+
+Das erzeugte SQL verwendet den Abfragealias (`Customer0`); `describe` meldet den gespeicherten
+Alias (`Customer`). Ein Aufrufer, der Schlüssel über Oberflächen hinweg vergleicht, muss das
+berücksichtigen. Der Lesezugriff, der die tatsächlichen Spaltenschlüssel und die Reihenfolge
+liefert, ist `node-result` oder ein Knoten-`export`.
+
+#### 2.2.5 Das Ziel des öffentlichen Schemas
+
+Heute hat ein Blatt keine Unterscheidung zwischen öffentlich und privat. Seine materialisierte
+Tabelle enthält die aktiven und erforderlichen Felder, und ein Elternteil kann auf jedes
+davon verweisen, indem es das Feld erforderlich macht. Ein Layoutfeld hinzuzufügen kann eine
+Spalte hinzufügen, die ein Verbraucher lesen könnte; es zu entfernen kann die Spalte
+entfernen. Das Schema ist eine Funktion des Dokuments, nicht der Abfrage.
+
+Das Zielprofil gibt einer Abfrage ein stabiles öffentliches Schema: ihre geordnete
+Ausgabeliste. Die Ergebnistabelle kann weiterhin private Felder für Layout, Joins, Gruppen
+und Prädikate tragen, aber Verbraucher lösen nur Ausgaben auf. Drei Designs sind tragfähig:
+
+| Design | Öffentliches Schema | Verknüpfungsschlüssel | Kosten |
+| --- | --- | --- | --- |
+| A. Nur Ausgaben | `outputKey`-Felder in `outputIndex`-Reihenfolge | Ein Eltern-Verknüpfungsschlüssel muss eine Ausgabe sein | Änderungen an Compiler, Resolver und `describe`/`node-result`; kein verstecktes Flag |
+| B. Ausgaben plus versteckte Schlüssel | Ausgaben plus deklarierte private Schlüssel | Auf einen privaten Schlüssel kann ein Elternteil verweisen, aber er wird nicht nach außen offengelegt | Braucht ein Versteckt-/Projektions-Flag und Resolver-Regeln; wahrscheinlich eine Speicherrevision |
+| C. Aktuell alle-erforderlich-sichtbar | Das gesamte aktive-plus-erforderliche Ergebnis | Jedes Schemafeld | Keine Änderung; kein stabiles Schema |
+
+Empfehlung: A für das Ziel, mit B nur, wenn ein echter Bericht einen Verknüpfungsschlüssel
+verbergen muss. C ist das Anfangsprofil. Bestehende Dokumente behalten C, es sei denn, der
+Autor entscheidet sich für A oder B.
+
+Beide Entwürfe verlangen eindeutige Ausgabeschlüssel und eine vollständige, duplikatfreie
+`outputIndex`-Reihenfolge. Das aktuelle `orderedOutputFieldsWithError:` prüft nur, ob ein nicht
+leerer Schlüssel existiert; ein Zielcompiler muss auch doppelte Schlüssel sowie doppelte oder
+lückenhafte Indizes zurückweisen.
+
+Ein Autor entscheidet sich für die expliziten Ausgaben, indem er die geordneten Ausgaben der
+Abfrage deklariert (ein künftiger GUI- oder `serve`-Ausgabeneditor und die
+Ziel-MADQL-Ausgabeliste) und den Projektionsmodus setzt; kein bestehendes Dokument ändert sich
+von selbst.
+
+Verfolgen Sie eine Ausgabe durch eine verschachtelte Komposition. Blatt L veröffentlicht
+`customer_id`, `company_name` und `city`; Elternteil P verknüpft `L.customer_id` und
+veröffentlicht `customer_name` und `customer.city`; Wurzel R konsumiert P und veröffentlicht
+`customer_name`. Ls privates `Phone` und jedes reine Layoutfeld erreichen P nie. Wenn L
+`company_name` entfernt, ist Ps Ausgabe `E_BINDING`; wenn L sie umbenennt, muss P aktualisiert
+werden; wenn L `Phone` im Layout hinzufügt oder entfernt, ändert sich das öffentliche Schema
+nicht.
 
 ### 2.3 Tabellenaliase werden berechnet, nicht deklariert
 
@@ -292,10 +428,11 @@ ist der Beutel `(1, 10)`, `(1, 15)`, `(2, NULL)`, `(3, 0)`: beide Zahlungen übe
 unbezahlte Rechnung überlebt, und die Spalte `paid` ist auf der rechten Seite des Left Join
 nullable. Dies ist das Abfrageergebnis vor Berichtsgruppierung, -sortierung oder -paginierung.
 
-Die Laufzeitspalten der Blätter selbst werden von diesem Programm nicht spezifiziert: es sind
-die Felder, die der Bericht auswählt (§2.2). Das zusammengesetzte Programm referenziert zwei
-davon, was sie im erzeugten `SELECT` jedes Blatts erforderlich macht; die Blätter können für
-ihre eigenen Layouts immer noch mehr Felder projizieren.
+Die Laufzeitspalten der Blätter selbst werden von diesem Programm nicht spezifiziert:
+`SELECT *` ist die layoutgetriebene Form von §2.2.1, nicht SQLs Alle-Spalten, und die
+Laufzeitspalten sind die Felder, die der Bericht auswählt (§2.2). Das zusammengesetzte
+Programm referenziert zwei davon, was sie im erzeugten `SELECT` jedes Blatts erforderlich
+macht; die Blätter können für ihre eigenen Layouts immer noch mehr Felder projizieren.
 
 ### 3.2 Umfang von Kern 1
 
@@ -624,13 +761,80 @@ Nativer SQL-Eingabetext und berichtsabhängige Projektion sind **nicht** nicht d
 sind Herkunft bzw. Layout; der kompilierte Graph ist es, was MADQL liest, und das Layout wird
 bewahrt. Dies korrigiert L08 des ursprünglichen Entwurfs und seine „native SQL entry“-Regel.
 
+### 6.5 Ausgearbeitete Bearbeitungen gegen ein zusammengesetztes Dokument
+
+Nehmen Sie das Beispiel aus §3.1: die Blätter `q21` und `q22`, die zusammengesetzte Wurzel
+`q23` und ein Layout an jedem Knoten. `emit` schreibt den Graphen, nicht das Layout.
+
+**Den emittierten Text unverändert anwenden.** Es ist ein No-op: dieselben Abfrage-IDs,
+Tabellen, Verknüpfungen, Prädikate, Ausgabeschlüssel und -reihenfolge und dieselbe Wurzel;
+Layouts, Gruppen, Quellen, Endpunkte, Zugangsdaten, Papier und Metadaten sind unberührt;
+`sqlSourceText` bleibt erhalten, weil sich kein Graph geändert hat. Es läuft keine
+Aktualisierung, also wird kein Cache veröffentlicht.
+
+**Ein Prädikat bearbeiten.** Ändern Sie das `WHERE Customer.City = 'London'` von `q21` zu
+`'Paris'`. Die Abfrage wird durch die ID 21 identifiziert; der Prädikatoperand durch seinen
+Eingabealias und sein Feld. Prädikate und Verknüpfungen werden für die bearbeitete Abfrage
+vollständig ersetzt; Tabellen, Felder, Ausgabeschlüssel und -reihenfolge, Layoutbindungen,
+Gruppen und Quellen überleben. `sqlSourceText` für `q21` wird gelöscht, weil sich sein Graph
+geändert hat, und das Apply-Ergebnis berichtet es. Der Cache bleibt die vorherige Generation
+bis zu einer Aktualisierung; ein an einen neuen Pfad geschriebenes Dokument hat keinen Cache.
+
+**Eine nachgelagert verwendete Ausgabe entfernen oder umbenennen.** Eine Kindausgabe zu
+entfernen, die ein zusammengesetztes Elternteil verbraucht — zum Beispiel den Kundenschlüssel,
+auf den `q23` verknüpft —, während das Elternteil darauf verweist, ist `E_BINDING`; nichts
+wird geschrieben. Sie umzubenennen behält die Feldzeile und jede Layoutbindung, ändert aber
+den öffentlichen Schlüssel; ein Elternteil, der weiterhin auf den alten Schlüssel verweist,
+ist `E_BINDING`, es sei denn, dasselbe Programm aktualisiert das Elternteil. Eine Ausgabe zu
+entfernen, die niemand verwendet, ist erlaubt; das Feld kann privat bleiben, das öffentliche
+Schema schrumpft, und ein externer Verbraucher, der die alte Spalte las, bricht auf eine Weise,
+die MAD nicht sehen kann. Deshalb ist das Entfernen explizit und das Apply-Ergebnis benennt
+die Änderung am öffentlichen Schema.
+
+**Mehrdeutigkeitsregeln.** Eine Abfrage wird durch `RptqQuery.identifier` identifiziert, nie
+durch den Anzeigenamen. Ein Feld wird durch seine Abfragetabelle (Alias und Drop-Index) und
+sein Schemafeld identifiziert; ein Name, der zu zwei Kopien auflöst, ist `E_REFERENCE`, und
+ein doppelter Ausgabeschlüssel ist `E_DUPLICATE`. Prädikate und Verknüpfungen werden pro
+bearbeiteter Abfrage vollständig ersetzt, sodass doppelte `(left, operator, value)`-Tripel
+nicht miteinander verwechselt werden können; keines davon wird von einem Layout referenziert.
+Ein geänderter Ausgabeschlüssel am selben Feld ist eine Umbenennung; ein geändertes Feld mit
+demselben Schlüssel ist eine Ersetzung; wenn eine nachgelagerte Referenz nicht klassifiziert
+werden kann, ist die Bearbeitung `E_BINDING`.
+
+Das Entfernen einer Tabelle entfernt auch ihre Links und Prädikate; wenn ein beibehaltenes Layout, eine Gruppe, eine Elternausgabe oder ein Elternlink eines ihrer Felder referenziert, ist die Bearbeitung `E_BINDING`. Eine Verknüpfung ist keine benannte Referenz für sich, daher kann ein konsistentes Programm sie ersetzen; sie wird nie allein durch den Namen bewahrt.
+
+**Was die Sprache nicht ausdrücken kann und bewahren muss.** Layoutgeometrie, Inhalt,
+Typografie, Abschnittszeilen, Gruppenabschnitte, Verbindungsfelder, Zugangsdaten, Papier und
+Dokumentmetadaten stehen nicht im Programm. Apply bewahrt sie. Einen Quellenendpunkt oder ein
+Zugangsdatum zu ändern ist eine CLI-/Laufzeitoperation, keine MADQL-Bearbeitung; eine
+Quellen-ID im Programm zu ändern ist eine `E_REFERENCE`.
+
+**Bearbeiten ist nicht Rekonstruieren.** Kern 1 bearbeitet ein vorhandenes `.mad`. Das
+Programm verlässt sich auf die Abfrage-IDs, erfassten Schemata, Quellen, Layouts, Gruppen und
+Metadaten der Basis. Ein Dokument allein aus MADQL-Text zu rekonstruieren bräuchte außerdem
+Dokumenterstellung, Quellendefinitionen und Zugangsdaten, Schemaerfassung, Erstellung von
+Abfrage/Layout/Gruppe/Abschnitt, ID-Zuweisung und Layout-Austausch. MADQL liefert das nicht;
+die Erstellungs-, Zugangsdaten- und Layout-Oberflächen der CLI tun es. Diese Lücke ist die
+Antwort auf „was mehr bräuchte MAD, bevor man aus einem leeren Verzeichnis verfassen kann“.
+
 ---
 
 ## 7. Abnahmekorpus
 
 Die IDs unten sind stabile Testnamen. Jede Zeile nennt eine Mutation oder ein Fixture und das
-beobachtbare Ergebnis. `L01`–`L12` überarbeiten den ursprünglichen Korpus; `L13`–`L21` fügen die
+beobachtbare Ergebnis. `L01`–`L12` überarbeiten den ursprünglichen Korpus; `L13`–`L23` fügen die
 Fälle hinzu, die die Durchsicht als fehlend erkannte.
+
+**Grundlage.** Die L-Zeilen sind vorgeschlagene Abnahmetests; L12, L16–L18 und L21–L22
+prüfen außerdem Verhalten, das bestehende Tests festnageln. Die C-Zeilen sagen ausdrücklich,
+ob das erwartete Verhalten aktuell oder vorgeschlagen ist. Vorhandene Belege:
+
+| Bestehender Test | Was er festnagelt |
+| --- | --- |
+| `MADQuerySelectExpressionTests.m` | Elemente, Aggregate, Barcodes, Verknüpfungen und Gruppen machen Felder aktiv; ein nicht referenziertes Feld nicht |
+| `MADQueryFullTests.m` | Aktiv- versus Alle-Felder-SQL; erzeugte Alias-Reihenfolge; der Vertrag zur leeren aktiven Abfrage (Code 5774) |
+| `RptqStoreContextTests.m` | `outputKey`/`outputIndex` und Neubindung durch eine verschachtelte Komposition |
+| `MADReportExporterTests.m` | Knotenprojektionen, schmale Projektionen und die veröffentlichten Spalten |
 
 | ID | Mutation oder Fixture | Beobachtbares Ergebnis |
 | --- | --- | --- |
@@ -658,6 +862,24 @@ Fälle hinzu, die die Durchsicht als fehlend erkannte.
 | L22 | Ein Blatt ohne aktive Felder unter dem Anfangsprofil | `emit` schreibt `SELECT *`; die Aktualisierung scheitert mit „Empty query while using only active fields“; es werden keine Spalten erfunden |
 | L23 | Ein Blatt des Zielprofils mit expliziten geordneten Ausgaben | Kern 1 weist es als außerhalb des Profils zurück; es ist der erste Test, wenn Entscheidung 1 den Modus mit expliziter Projektion wählt |
 
+Das Blattbeispiel aus §2.2.2, als Fälle mit einer aktuellen/vorgeschlagenen Grundlage:
+
+| ID | Mutation oder Fixture | Grundlage | Beobachtbares Ergebnis |
+| --- | --- | --- | --- |
+| C01 | Layout zeigt `CompanyName`, gruppiert nach `City`, Elternteil verknüpft `CustomerID` | Aktuell | Effektive Spalten `Customer0.City`, `Customer0.CompanyName`, `Customer0.CustomerID`, in dieser Reihenfolge; das Elternteil liest `CustomerID` |
+| C02 | C01 plus ein `Phone`-Datenlabel | Aktuell für Legacy; vorgeschlagen für das Ziel | Legacy fügt `Customer0.Phone` hinzu; die öffentlichen Zielausgaben sind unverändert und `Phone` ist privat |
+| C03 | C01 ohne das `CompanyName`-Label, mit und ohne Elternanforderung | Aktuell | Ohne Elternanforderung fehlt `CompanyName`; mit ihr bleibt es |
+| C04 | C01 ganz ohne Layout | Aktuell | `City` (Gruppe) und `CustomerID` (Elternteil) bleiben; `CompanyName` fehlt |
+| C05 | Kein Layout, keine Gruppe, keine Verknüpfung, keine Elternanforderung | Aktuell | Aktivfeld-SQL ist leer; die Aktualisierung scheitert mit Code 5774; `describe` listet weiterhin jedes Feld auf, und die Alle-Felder-Vorschau von `serve` ist nicht das Ergebnis |
+| C06 | Explizite Blattausgaben `customer_id`, `company_name`, `city`; privates `Phone` | Vorgeschlagen | Öffentliche Spalten in `outputIndex`-Reihenfolge; `Phone` ist für ein Elternteil nicht adressierbar; `describe` und `node-result` melden nur Ausgaben |
+| C07 | Verschachtelt: L gibt `customer_id`/`company_name`/`city` aus; P verknüpft `customer_id` und gibt `customer_name`/`city` aus; R verbraucht P | Vorgeschlagen | P sieht nur Ls Ausgaben; R sieht nur Ps Ausgaben; ein privates Layoutfeld an L hinzuzufügen oder zu entfernen ändert keines von beiden |
+| C08 | Ls `company_name`-Ausgabe entfernen, während P sie ausgibt | Vorgeschlagen | `E_BINDING`; nichts wird geschrieben |
+| C09 | Ls `company_name` zu `name` umbenennen, während P noch auf `company_name` verweist | Vorgeschlagen | `E_BINDING`; wenn dasselbe Programm P aktualisiert, überleben Feldidentität und Layout und der öffentliche Schlüssel ändert sich |
+| C10 | Nur ein Prädikat bearbeiten | Vorgeschlagen | Layout, Gruppen, Quellen und Ausgaben überleben; `sqlSourceText` für diese Abfrage wird gelöscht; der Cache ist bis zur Aktualisierung unverändert |
+| C11 | Unverändert emittieren und anwenden | Vorgeschlagen | No-op; erneut emittierte Bytes sind identisch; Layout, Gruppen, Quellen und Metadaten sind unverändert |
+| C12 | Doppelte Tabellenkopien mit demselben Schemafeld; doppelte Ausgabeschlüssel | Aktuell für die Mehrdeutigkeit; vorgeschlagen für die Diagnosen | Eine Anforderung per Schemafeld-ID kann beide Kopien auswählen; eine unqualifizierte Programreferenz ist `E_REFERENCE`; doppelte Ausgabeschlüssel sind `E_DUPLICATE` |
+| C13 | Dasselbe `SELECT *`-Blattprogramm gegen zwei verschiedene Layouts | Aktuell | Die beiden `node-result`-Schemata unterscheiden sich; der Aufrufer muss `node-result` oder einen Knotenexport lesen, nicht den Programmtext oder `describe` |
+
 Der Korpus läuft auf derselben Engine-Revision unter Linux, Windows, nativem macOS und der
 iOS-Aktion, wenn sie existiert. Ein Build, der nur parst, ist nicht konform: er muss anwenden,
 speichern, erneut öffnen und das Layout bewahren (§6.3). Die Plattformmatrix und die Prüfungen
@@ -668,7 +890,17 @@ der installierten Binärdatei stehen in [`cli-spec.md`](cli-spec.html) §8.3.
 ## 8. Entscheidungen, bevor die Sprache 1.0 genannt wird
 
 Dies sind echte Produktentscheidungen, nicht Formulierungen. Jede nennt die Alternativen und
-eine Empfehlung; der Maintainer entscheidet.
+eine Empfehlung; der Maintainer entscheidet. Die Entscheidungen, von denen eine
+1.0-Implementierung am direktesten abhängt:
+
+| Entscheidung | Empfohlene Richtung | Warum sie wichtig ist | Hängt ab von |
+| --- | --- | --- | --- |
+| 1. Blattprojektion | Layoutgetrieben für 1.0; explizite geordnete Ausgaben für das Zielprofil | Es ist der Unterschied zwischen einem dokumentabhängigen Ergebnis und einem stabilen öffentlichen Schema | Blatt-Compiler, Eltern-Resolver, `describe`/`node-result`, Korpus |
+| 2. Erstellung und IDs | Separates Erstellungsprofil | Erforderlich, bevor ein Autor aus einem leeren Verzeichnis arbeiten kann | Speichereinfügung/ID-Zuweisung, Standardlayout für neue Knoten |
+| 3. Gruppierung | Späteres Profil | Bestehende Gruppen müssen irgendwann ausdrückbar bleiben | Abschnitterstellung/-entfernung ohne verwaisste Elemente |
+| 5. SQL-Eingabe-Herkunft | `sqlSourceText` löschen, wenn sich der Graph ändert | Hält „As entered“ ehrlich | Apply-Differ, Editor-UI |
+| 11. Oberfläche des öffentlichen Schemas | Nur Berichtsausgaben für ein explizites Blatt | Ein Aufrufer muss wissen, was öffentlich ist | `describe`, `node-result`, Export |
+| 12. Opt-in für den Projektionsmodus | Pro-Abfrage-Modusflag bei der nächsten Speicherrevision | Legacy-Dokumente müssen ihr Verhalten behalten; das Opt-in muss bewusst sein | Speicherrevision/Migration, GUI-/`serve`-Ausgaben-Editor, Apply |
 
 1. **Die Projektion eines Blatts.** (a) Das layoutgesteuerte SELECT und `SELECT *` für das
    Anfangsprofil behalten (keine Speicheränderung; Kern 1). In diesem Modus bedeutet `SELECT *`
@@ -676,10 +908,12 @@ eine Empfehlung; der Maintainer entscheidet.
    scheitert, statt alle Spalten zurückzugeben. (b) Den Blatt-Compiler die vorhandenen
    `outputKey`/`outputIndex` an jedem Feld für das Zielprofil beachten lassen, sodass ein Blatt
    eine geordnete, layoutunabhängige Projektion deklarieren kann (keine neue Spalte; eine
-   Compiler- und Speicherschreibänderung). Unter (b) sollte `SELECT *` entweder alle
-   deklarierten Eingabefelder in der Reihenfolge des Dokuments bedeuten oder zugunsten
-   expliziter Ausgaben verboten werden. **Empfehlung:** (a) für 1.0; (b) erneut prüfen, wenn
-   ein Headless-Aufrufer die Spalten eines Blatts definieren muss, ohne ein Layout zu verfassen.
+   Compiler- und Speicherschreibänderung). Unter (b) ist das öffentliche Schema die geordneten
+   Ausgaben; private Felder für Layout, Joins, Gruppen und Prädikate dürfen weiterhin
+   ausgewählt werden. `SELECT *` bedeutet dann jedes Feld jeder deklarierten Eingabe in einer
+   definierten Reihenfolge (empfohlen: Eingabereihenfolge, dann Schema-Reihenfolge), oder es
+   ist zugunsten einer expliziten Ausgabeliste verboten. **Empfehlung:** (a) für 1.0; (b) als
+   Ziel, mit den Entscheidungen zu öffentlich/privat und Verknüpfungsschlüsseln in §2.2.5.
    Dies ist die größte einzelne Einschränkung im Entwurf, und die Schreibweise von `SELECT *`
    ändert ihre Bedeutung zwischen den beiden Modi.
 2. **Erstellung und ID-Zuweisung.** Kern 1 verbietet neue Abfragen und neue Quellen. Einen
@@ -722,10 +956,53 @@ eine Empfehlung; der Maintainer entscheidet.
     `1`-Parser mit `E_VERSION` zurückgewiesen und von `madqlVersions` angekündigt werden
     ([`cli-spec.md`](cli-spec.html) §2). Verwenden Sie die Engine- oder Formatversionsnummern
     nicht für die Sprache.
+11. **Die Oberfläche des öffentlichen Schemas.** Für eine Abfrage mit expliziter Projektion
+    sollten `describe --query` und `node-result --query` nur die Ausgaben melden; private
+    Felder bleiben über `layout-model` und den gerenderten Bericht sichtbar. Die Alternative
+    ist, jede materialisierte Spalte mit einer `public`/`private`-Markierung zu melden.
+    **Empfehlung:** nur Ausgaben für den Standard-Lesezugriff, mit einem optionalen
+    `includePrivate`-Diagnosemodus, falls nötig. **Warum es wichtig ist:** Der Zweck des
+    Zielprofils ist ein stabiles öffentliches Schema; ein Aufrufer, der private Spalten sieht,
+    kann nicht erkennen, was vertraglich ist. **Hängt ab von:** Änderungen an `describe`,
+    `node-result` und Knoten-`export`; Korpus C06/C07.
+12. **Opt-in für den Projektionsmodus.** Wie wird ein Blatt explizit? (a) Das Vorhandensein
+    eines beliebigen `outputKey` am Blatt; (b) ein Pro-Abfrage-`projectionMode`-Flag bei der
+    nächsten Speicherrevision; (c) ein Modus auf Dokumentebene. **Empfehlung:** (b) ein
+    Pro-Abfrage-Flag, wobei Legacy-Dokumente zu layoutgetrieben migrieren und eine bewusste
+    Autorenaktion zum Opt-in nötig ist. (a) ist verlockend, aber ein verirrter oder gemischter
+    `outputKey` macht „explizit“ mehrdeutig, und es gibt heute keinen Blattausgaben-Editor in
+    der GUI. **Warum es wichtig ist:** Bestehende Dokumente müssen ihr Verhalten behalten; ein
+    Autor muss das stabile Schema ohne einen Stichtag wählen können. **Hängt ab von:**
+    Speicherrevision und Migration, einem GUI-/`serve`-Blattausgaben-Editor und dem
+    MADQL-Apply-Pfad.
 
 ---
 
-## 9. Referenzen
+## 9. Übergabezusammenfassung
+
+- **Welche Daten legt diese Abfrage offen?** Im Anfangsprofil sind die effektiven Spalten das
+  aktive-plus-erforderliche Ergebnis des Blatts, das vom Layout, den Verknüpfungen, Gruppen und
+  Elternanforderungen abhängt; `node-result` (oder ein Knotenexport) ist der maßgebliche
+  Lesezugriff, nicht `describe` oder der Programmtext. Im Zielprofil ist das öffentliche Schema
+  die geordnete Ausgabeliste; private Felder, die für Layout, Joins, Gruppen oder Prädikate
+  ausgewählt werden, sind für einen Verbraucher nicht adressierbar.
+- **Was überlebt eine Bearbeitung und erneute Anwendung?** Abfrage-IDs, überlebende Tabellen
+  und Felder, Ausgabeschlüssel und -reihenfolge, Layouts und ihre Feldbindungen, Gruppen,
+  Quellen, Endpunkte, Zugangsdaten, Papier und Dokumentmetadaten. Eine entfernte oder
+  umbenannte Ausgabe, die ein nachgelagerter Verbraucher oder ein Layout am selben Knoten
+  verwendet, ist `E_BINDING`; ein entferntes Feld/eine Tabelle, das/die eine beibehaltene
+  Referenz verwendet, ist ebenfalls `E_BINDING`. Prädikate und Verknüpfungen werden pro
+  bearbeiteter Abfrage ersetzt; `sqlSourceText` wird bei einer geänderten Abfrage gelöscht und
+  bei einem No-op bewahrt. Der Cache ist nicht Teil der Bearbeitung.
+- **Was mehr bräuchte MAD, bevor man aus einem leeren Verzeichnis verfassen kann?**
+  Dokumenterstellung und Abfrage-ID-Zuweisung, Quellendefinitionen mit Schemaerfassung,
+  Zugangsdatenbereitstellung, Layout- und Gruppenerstellung oder Layout-Austausch und ein
+  bewusstes Opt-in für den Projektionsmodus. MADQL-Text liefert nichts davon; die
+  Erstellungs-, Zugangsdaten- und Layout-Oberflächen der CLI tun es.
+
+---
+
+## 10. Referenzen
 
 - [`docs/developers/sql-entry.md`](sql-entry.html) — der Parser, Resolver,
   Compiler, die unterstützte Teilmenge und das atomare Apply, die dieser Entwurf
@@ -743,4 +1020,11 @@ eine Empfehlung; der Maintainer entscheidet.
   und Plattformverträge.
 - `MAD/Source/rptq/store/MADStoreSchema.m:494-586` — die Abfragegraph-Entitäten;
   `MAD/Source/MADQueryFull.m:245-480` — die Blatt- und Kompositionscompiler;
-  `MAD/Source/MADQueryActiveQueryFields.m:37-97` — die Regel des aktiven Felds.
+  `MAD/Source/MADQueryActiveQueryFields.m:37-97` — die Regel des aktiven Felds;
+  `MAD/Source/MADOperationRefresh.m:384-451` — die erforderlichen Felder, die ein Elternteil
+  einem Blatt auferlegt.
+- `MAD/MADTests/MADQuerySelectExpressionTests.m` — die Aktivfeld-Fälle für
+  Elemente/Verknüpfungen/Gruppen; `MAD/MADTests/MADQueryFullTests.m` — erzeugte
+  Alias-Reihenfolge und der Vertrag zur leeren aktiven Abfrage;
+  `MAD/MADTests/RptqStoreContextTests.m` — Ausgabeschlüssel und verschachtelte Neubindung;
+  `MAD/MADTests/MADReportExporterTests.m` — Knotenprojektionen und schmale Projektionen.

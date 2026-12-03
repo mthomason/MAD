@@ -20,14 +20,40 @@ son especificaciones para pruebas futuras, no evidencia sobre un binario publica
 
 ---
 
+## 0. Intención de diseño e historia
+
+La primera propuesta de MADQL, antes de la revisión del motor, comenzaba con un modelo relacional limpio:
+cada consulta —hoja o componedora— tenía un esquema de salida nombrado y ordenado; una hoja era un `SELECT`
+con proyecciones y alias explícitos; una consulta componedora leía las salidas de otros nodos.
+El motor distribuido no almacena eso para una hoja. El `SELECT` de una hoja es el conjunto de campos que sus
+elementos de diseño, enlaces, grupos y consumidores descendentes requieren, ordenados por el alias generado;
+el compilador de hojas ignora `outputKey` y `outputIndex`. La reescritura conservó la intención de edición del grafo y
+de preservación, y trasladó la proyección de hoja al perfil objetivo.
+
+| Capacidad en la primera propuesta | Estado en este borrador | Por qué |
+| --- | --- | --- |
+| Proyección y alias de hoja explícitos | Aplazados; decisión 1 abierta | El compilador de hojas no tiene una proyección almacenada que respetar |
+| Esquema de salida ordenado en cada consulta | En parte: componedora sí, hoja no | `outputKey`/`outputIndex` solo los respeta el compilador de componedoras |
+| Predicados | Incluidos | El modelo de predicados admite comparaciones AND planas |
+| Grupos y ordenación | Preservados, no expresados | Los grupos también poseen secciones del informe; acoplamiento con el diseño |
+| Creación y asignación de ids | Aplazadas al perfil objetivo | El núcleo 1 edita un documento existente |
+| Texto nativo de entrada SQL | No es una entrada semántica; se preserva la procedencia | El grafo compilado es la consulta; `sqlSourceText` es procedencia |
+| Nodos fuera del cierre de la raíz | Incluidos | Cada nodo de una composición es un informe |
+| Intercambio de diseño | Separado (especificación de la CLI §7) | El diseño no es texto de consulta |
+
+La meta a largo plazo no cambia: definir una consulta de múltiples orígenes que pueda entenderse y usarse
+sin un diseño de informe. El perfil objetivo (§1.1) y la decisión 1 (§8) la llevan.
+
+---
+
 ## 1. Qué es MADQL y qué no es
 
 MADQL es una proyección textual del grafo de consulta que ya almacena un documento `.mad`. Un
 programa denota una edición de ese grafo: qué orígenes leen las consultas, qué tablas y
 consultas ascendentes alimentan cada consulta, cómo se unen, qué filtros se aplican, qué nodo es la
-raíz y (para una consulta componedora) qué columnas de salida publica. No denota el
-diseño del informe, los extremos de conexión, las credenciales, las filas materializadas ni los
-metadatos del documento.
+raíz y qué columnas de salida publica (una consulta componedora siempre; una hoja en el perfil
+objetivo). No denota el diseño del informe, los extremos de conexión, las credenciales, las filas
+materializadas ni los metadatos del documento.
 
 | Asunto | Responsable |
 | --- | --- |
@@ -53,12 +79,14 @@ Se derivan tres consecuencias, y gobiernan el resto de este archivo.
 
 | Capacidad | Perfil inicial: editar un documento existente | Perfil objetivo: autoría independiente del diseño |
 | --- | --- | --- |
-| Documento base | Obligatorio; la pertenencia de consultas y la raíz son las de la base | Puede crear consultas y orígenes |
+| Documento base | Obligatorio; la pertenencia de consultas y la raíz son las de la base | Puede crear consultas; los orígenes siguen siendo una operación de la CLI/`serve` |
 | Proyección de hoja | Guiada por el diseño; se escribe `SELECT *` | Salidas de hoja explícitas y ordenadas |
 | Salidas componedoras | `field AS key` explícito | `field AS key` explícito |
 | Grupos y agregación | Preservados, no expresados | Expresados y editados |
 | Diseño | Preservado; no expresado | Puede autorarse por separado |
 | Esquema de resultado | Depende del diseño, enlaces, grupos y consumidores del documento | Definido por el programa |
+| Esquema público | Todo el resultado activo-más-requerido | Solo las salidas; los campos privados no son direccionables |
+| Claves de unión | Cualquier campo de esquema que requiera un padre | Debe ser una salida, o una clave oculta declarada (decisión 1 y §2.2.5) |
 
 El perfil inicial es el núcleo 1. El perfil objetivo es la meta a más largo plazo: una consulta
 independiente del diseño y de múltiples orígenes que pueda autorarse desde texto sin que un diseño de informe
@@ -154,8 +182,7 @@ Bajo el perfil objetivo, de proyección explícita, hay que dar a `SELECT *` un 
 o prohibirlo. Si se conserva, significa todos los campos de todas las entradas declaradas en un orden que
 define el perfil objetivo; ese orden debe especificarse antes de entregar el modo (por
 ejemplo, orden de entrada y luego de esquema, o índices de salida explícitos). Si el orden
-no se define, `*` se prohíbe y el programa lista cada salida explícitamente. El compilador
-respeta la proyección, así que una hoja sin campos de diseño sigue devolviendo esas columnas. La
+no se define, `*` se prohíbe y el programa lista cada salida explícitamente. La
 primera está más cerca de SQL; la segunda no es ambigua. Esto forma parte de la decisión 1.
 
 Formas que engañan a un lector de SQL:
@@ -171,6 +198,75 @@ Formas que engañan a un lector de SQL:
 
 Una forma futura como `SELECT BY LAYOUT` (inicial) o `SELECT OUTPUT ...` (objetivo) evitaría
 la ambigüedad de la primera fila; el núcleo 1 conserva `SELECT *` y lo documenta aquí.
+
+#### 2.2.2 Una hoja con un diseño, un grupo y un requisito de padre
+
+Tomemos una tabla `Customer` con `CustomerID`, `CompanyName`, `City`, `Phone` y `Country`.
+El diseño de la hoja muestra `CompanyName` en Report Detail; la consulta agrupa por `City`; un padre componedor se une por `CustomerID`.
+
+El motor selecciona `CompanyName` porque la etiqueta de datos lo referencia, `City` porque el grupo lo referencia y `CustomerID` porque el campo de unión del padre es un campo requerido.
+`Phone` y `Country` no están activos y ningún consumidor los requiere. El SQL de la hoja son los alias generados `"Customer0"."City"`, `"Customer0"."CompanyName"` y `"Customer0"."CustomerID"`, ordenados por el alias completo. El resultado expone esas tres columnas con esas claves.
+
+El diseño decide qué campos se seleccionan; el padre decide que `CustomerID` también es requerido; ninguno decide el orden. Lo hace el compilador de hojas.
+
+Añadir una etiqueta de datos para `Phone`: se une al conjunto activo y al resultado, añadida después de `CustomerID` en este ejemplo de una sola tabla. Eliminar la etiqueta `CompanyName`: `CompanyName` desaparece solo si ningún elemento, enlace, grupo o padre lo requiere; la unión `CustomerID` del padre no se ve afectada. Eliminar el grupo `City`: `City` desaparece a menos que otra cosa lo referencie. Eliminar `CustomerID` de la unión y la salida del padre: la hoja puede dejar de seleccionarlo, y la referencia del padre debe irse con él.
+
+Sin diseño alguno, el grupo aún hace activo `City` y el requisito del padre aún hace activo `CustomerID`; `CompanyName` desaparece a menos que el padre lo requiera. Sin diseño, sin grupo, sin enlace y sin requisito de padre, el conjunto activo está vacío: el compilador de campos activos devuelve un SELECT vacío y la actualización falla con el código 5774 («Empty query while using only active fields»). No devuelve todas las columnas del esquema.
+
+#### 2.2.3 Los modos de selección de campos
+
+| Modo | Qué se selecciona | Dónde se usa | Direccionable por un consumidor |
+| --- | --- | --- | --- |
+| Activos más requeridos (actualización) | Elementos, enlaces, grupos y campos requeridos descendentes | `MADQueryFull` con `onlyActiveFields:YES`; actualización | Hoy: cada columna seleccionada en el resultado de la hoja |
+| Todos los campos | Cada campo de cada tabla de consulta | Vista previa del diseñador; respaldo de `query` de `serve`; `SQLOnlyActiveFields:NO` | No; no es el resultado de la actualización |
+| Salidas ordenadas explícitas (objetivo propuesto) | Salidas públicas más campos privados para diseño, uniones, grupos y predicados | Compilador objetivo | Solo las salidas |
+
+Los predicados de hoja son un caso especial: SQL puede filtrar por una columna que no está seleccionada, así que un predicado de hoja no añade por sí mismo una columna de resultado. Un predicado componedor es distinto: el hijo debe proyectar el operando, así que el recorrido de actualización lo añade a los campos requeridos.
+
+#### 2.2.4 Cómo encontrar el esquema efectivo
+
+Las columnas efectivas de una hoja dependen del contexto del documento: sus elementos de diseño, enlaces, grupos y los campos requeridos del padre. El texto del programa no puede leerse como un esquema.
+
+| Superficie | Qué informa | ¿Es el esquema efectivo? |
+| --- | --- | --- |
+| `describe --query N` | Los campos declarados de una hoja (cada campo de cada tabla de consulta); las salidas de un nodo componedor | No para una hoja; es el conjunto candidato, no el conjunto seleccionado |
+| `layout-model --query N` | Secciones, elementos, vinculaciones de campo | No; muestra qué campos selecciona el diseño, no las columnas del resultado |
+| `node-result --query N` | Las `columns` y `rows` reales del resultado retenido | Sí, tras una actualización; autoritativo para una hoja y un nodo |
+| `export --query N --format json` | Las columnas y filas reales del nodo | Sí; `json-report` es solo para la raíz en el contrato actual |
+| `mad query --query N` de una sola ejecución | El SQL de campos activos de una hoja | El SQL, no un esquema; puede estar vacío y fallar |
+| `query` de `serve` | Primero el SQL de todos los campos, con respaldo al de activos | No; el respaldo es una vista previa, no la consulta de actualización |
+
+El SQL generado usa el alias de consulta (`Customer0`); `describe` informa el alias almacenado (`Customer`). Un llamador que compare claves entre superficies debe tenerlo en cuenta. La lectura que devuelve las claves de columna y el orden reales es `node-result`, o un `export` de nodo.
+
+#### 2.2.5 El objetivo de esquema público
+
+Hoy una hoja no tiene distinción público/privado. Su tabla materializada contiene los campos activos y requeridos, y un padre puede referenciar cualquiera de ellos haciendo que el campo sea requerido. Añadir un campo de diseño puede añadir una columna que un consumidor podría leer; eliminarlo puede eliminar la columna. El esquema es una función del documento, no de la consulta.
+
+El perfil objetivo da a una consulta un esquema público estable: su lista de salida ordenada. La tabla de resultados aún puede llevar campos privados para diseño, uniones, grupos y predicados, pero los consumidores resuelven solo las salidas. Tres diseños son viables:
+
+| Diseño | Esquema público | Claves de unión | Costo |
+| --- | --- | --- | --- |
+| A. Solo salidas | Campos `outputKey` en orden `outputIndex` | Una clave de unión de padre debe ser una salida | Cambios en compilador, resolutor y `describe`/`node-result`; sin indicador oculto |
+| B. Salidas más claves ocultas | Salidas más claves privadas declaradas | Un padre puede referenciar una clave privada pero no exponerla hacia fuera | Requiere un indicador oculto/de proyección y reglas de resolutor; probablemente una revisión del almacén |
+| C. Todos los requeridos visibles actual | Todo el resultado activo-más-requerido | Cualquier campo de esquema | Sin cambios; sin esquema estable |
+
+Recomendación: A para el objetivo, con B solo si un informe real necesita ocultar una clave de unión. C es el perfil inicial. Los documentos existentes conservan C a menos que el autor opte por A o B.
+
+Ambos diseños exigen claves de salida únicas y un orden de `outputIndex` total y sin
+duplicados. El `orderedOutputFieldsWithError:` actual solo comprueba que exista una clave no
+vacía; un compilador objetivo también debe rechazar claves duplicadas e índices duplicados o
+con huecos.
+
+El autor opta por declarar las salidas ordenadas de la consulta (un futuro editor de salidas en
+la GUI o en `serve`, y la lista de salidas de MADQL objetivo) y establecer su modo de
+proyección; ningún documento existente cambia por sí solo.
+
+Siga una salida a través de una composición anidada. La hoja L publica `customer_id`,
+`company_name` y `city`; el padre P se une por `L.customer_id` y publica `customer_name` y
+`customer.city`; la raíz R consume P y publica `customer_name`. El `Phone` privado de L y
+cualquier campo solo de diseño nunca llegan a P. Si L elimina `company_name`, la salida de P es
+`E_BINDING`; si L la renombra, P debe actualizarse; si L añade o elimina `Phone` en su diseño,
+el esquema público no cambia.
 
 ### 2.3 Los alias de tabla se calculan, no se declaran
 
@@ -277,7 +373,8 @@ la bolsa `(1, 10)`, `(1, 15)`, `(2, NULL)`, `(3, 0)`: ambos pagos sobreviven, la
 impaga sobrevive, y la columna `paid` es anulable en el lado derecho de la unión izquierda.
 Este es el resultado de la consulta antes de la agrupación, ordenación o paginación del informe.
 
-Las columnas en tiempo de ejecución de las hojas no las especifica este programa: son los campos que
+Las columnas en tiempo de ejecución de las hojas no las especifica este programa: `SELECT *` es la forma
+guiada por el diseño de §2.2.1, no la de todas las columnas de SQL, y las columnas en tiempo de ejecución son los campos que
 selecciona el informe (§2.2). El programa componedor hace referencia a dos de ellos, lo que los hace
 obligatorios en el `SELECT` generado de cada hoja; las hojas aún pueden proyectar más campos para
 sus propios diseños.
@@ -582,13 +679,40 @@ El texto nativo de entrada SQL y la proyección dependiente del informe **no** s
 procedencia y diseño, respectivamente; el grafo compilado es lo que lee MADQL, y el diseño
 se conserva. Esto corrige el L08 del borrador original y su regla de «entrada SQL nativa».
 
+### 6.5 Ediciones trabajadas contra un documento compuesto
+
+Tomemos el ejemplo de §3.1: hojas `q21` y `q22`, raíz componedora `q23`, y un diseño en cada nodo. `emit` escribe el grafo, no el diseño.
+
+**Aplicar el texto emitido sin cambios.** Es una operación sin efecto: los mismos ids de consulta, tablas, enlaces, predicados, claves de salida y orden, y raíz; los diseños, grupos, orígenes, extremos, credenciales, papel y metadatos quedan intactos; `sqlSourceText` se preserva porque ningún grafo cambió. No se ejecuta ninguna actualización, así que no se publica ninguna caché.
+
+**Editar un predicado.** Cambiar `WHERE Customer.City = 'London'` de `q21` a `'Paris'`. La consulta se identifica por el id 21; el operando del predicado por su alias de entrada y su campo. Los predicados y enlaces se reemplazan por completo para la consulta editada; las tablas, campos, claves de salida y orden, vinculaciones de diseño, grupos y orígenes sobreviven. `sqlSourceText` de `q21` se borra porque su grafo cambió, y el resultado de la aplicación lo informa. La caché sigue siendo la generación anterior hasta una actualización; un documento escrito en una ruta nueva no tiene caché.
+
+**Eliminar o renombrar una salida usada aguas abajo.** Eliminar una salida hija que consume un padre componedor —por ejemplo, la clave de cliente por la que se une `q23`— mientras el padre la referencia es `E_BINDING`; no se escribe nada. Renombrarla conserva la fila de campo y cada vinculación de diseño, pero cambia la clave pública; un padre que todavía referencia la clave antigua es `E_BINDING` a menos que el mismo programa actualice el padre. Eliminar una salida que nadie usa está permitido; el campo puede seguir siendo privado, el esquema público se reduce, y un consumidor externo que leía la columna antigua se rompe de una forma que MAD no puede ver. Por eso la eliminación es explícita y el resultado de la aplicación nombra el cambio del esquema público.
+
+**Reglas de ambigüedad.** Una consulta se identifica por `RptqQuery.identifier`, nunca por el nombre visible. Un campo se identifica por su tabla de consulta (alias e índice de copia) y su campo de esquema; un nombre que se resuelve a dos copias es `E_REFERENCE`, y una clave de salida duplicada es `E_DUPLICATE`. Los predicados y enlaces se reemplazan por completo por consulta editada, así que los triples `(left, operator, value)` duplicados no pueden confundirse entre sí; ninguno es referenciado por un diseño. Una clave de salida cambiada sobre el mismo campo es un cambio de nombre; un campo cambiado con la misma clave es un reemplazo; si una referencia descendente no se puede clasificar, la edición es `E_BINDING`.
+
+Eliminar una tabla también elimina sus enlaces y predicados; si cualquier diseño, grupo, salida de padre o enlace de padre retenido hace referencia a uno de sus campos, la edición es `E_BINDING`. Una unión no es una referencia con nombre por sí misma, así que un programa coherente puede reemplazarla; nunca se conserva solo por el nombre.
+
+**Lo que el lenguaje no puede expresar y debe preservar.** La geometría del diseño, el contenido, la tipografía, las filas de sección, las secciones de grupo, los campos de conexión, las credenciales, el papel y los metadatos del documento no están en el programa. La aplicación los preserva. Cambiar un extremo de origen o una credencial es una operación de la CLI/tiempo de ejecución, no una edición de MADQL; cambiar un id de origen en el programa es un `E_REFERENCE`.
+
+**Editar no es reconstruir.** El núcleo 1 edita un `.mad` existente. El programa se apoya en los ids de consulta, los esquemas capturados, los orígenes, los diseños, los grupos y los metadatos de la base. Reconstruir un documento solo a partir del texto de MADQL también necesitaría la creación de documentos, las definiciones de origen y las credenciales, la captura de esquema, la creación de consultas/diseños/grupos/secciones, la asignación de ids y el intercambio de diseño. MADQL no los suministra; las superficies de creación, credenciales y diseño de la CLI sí. Esa brecha es la respuesta a «qué más necesitaría MAD antes de la autoría desde un directorio vacío».
+
 ---
 
 ## 7. Corpus de aceptación
 
 Los ids siguientes son nombres de prueba estables. Cada fila nombra una mutación o fixture y el resultado
-observable. `L01`–`L12` revisan el corpus original; `L13`–`L21` añaden los casos que la revisión encontró
+observable. `L01`–`L12` revisan el corpus original; `L13`–`L23` añaden los casos que la revisión encontró
 faltantes.
+
+**Base.** Las filas L son pruebas de aceptación propuestas; L12, L16–L18 y L21–L22 también afirman comportamiento fijado por pruebas existentes. Las filas C dicen explícitamente si el comportamiento esperado es actual o propuesto. Evidencia existente:
+
+| Prueba existente | Qué fija |
+| --- | --- |
+| `MADQuerySelectExpressionTests.m` | Los elementos, agregados, códigos de barras, enlaces y grupos hacen activos los campos; un campo no referenciado no lo es |
+| `MADQueryFullTests.m` | SQL de activos frente a todos los campos; orden de alias generados; el contrato de consulta activa vacía (código 5774) |
+| `RptqStoreContextTests.m` | `outputKey`/`outputIndex` y la revinculación a través de una composición anidada |
+| `MADReportExporterTests.m` | Proyecciones de nodo, proyecciones estrechas y las columnas publicadas |
 
 | ID | Mutación o fixture | Resultado observable |
 | --- | --- | --- |
@@ -616,6 +740,24 @@ faltantes.
 | L22 | Una hoja sin campos activos bajo el perfil inicial | `emit` escribe `SELECT *`; la actualización falla con «Empty query while using only active fields»; no se inventan columnas |
 | L23 | Una hoja del perfil objetivo con salidas explícitas y ordenadas | El núcleo 1 la rechaza por estar fuera del perfil; es la primera prueba cuando la decisión 1 selecciona el modo de proyección explícita |
 
+El ejemplo de hoja de §2.2.2, planteado como casos con una base actual/propuesta:
+
+| ID | Mutación o fixture | Base | Resultado observable |
+| --- | --- | --- | --- |
+| C01 | El diseño muestra `CompanyName`, agrupa por `City`, el padre se une por `CustomerID` | Actual | Columnas efectivas `Customer0.City`, `Customer0.CompanyName`, `Customer0.CustomerID`, en ese orden; el padre lee `CustomerID` |
+| C02 | C01 más una etiqueta de datos `Phone` | Actual para heredado; propuesta para el objetivo | Heredado añade `Customer0.Phone`; las salidas públicas del objetivo no cambian y `Phone` es privado |
+| C03 | C01 sin la etiqueta `CompanyName`, con y sin un requisito de padre | Actual | Sin un requisito de padre `CompanyName` está ausente; con uno permanece |
+| C04 | C01 sin diseño alguno | Actual | `City` (grupo) y `CustomerID` (padre) permanecen; `CompanyName` está ausente |
+| C05 | Sin diseño, grupo, enlace ni requisito de padre | Actual | El SQL de campos activos está vacío; la actualización falla con el código 5774; `describe` aún lista cada campo y la vista previa de todos los campos de `serve` no es el resultado |
+| C06 | Salidas de hoja explícitas `customer_id`, `company_name`, `city`; `Phone` privado | Propuesta | Columnas públicas en orden `outputIndex`; `Phone` no es direccionable por un padre; `describe` y `node-result` informan solo las salidas |
+| C07 | Anidado: L produce `customer_id`/`company_name`/`city`; P se une por `customer_id` y produce `customer_name`/`city`; R consume P | Propuesta | P ve solo las salidas de L; R ve solo las salidas de P; añadir o eliminar un campo de diseño privado en L no cambia ninguno de los dos |
+| C08 | Eliminar la salida `company_name` de L mientras P la produce | Propuesta | `E_BINDING`; no se escribe nada |
+| C09 | Renombrar `company_name` de L a `name` mientras P todavía referencia `company_name` | Propuesta | `E_BINDING`; si el mismo programa actualiza P, la identidad de campo y el diseño sobreviven y la clave pública cambia |
+| C10 | Editar solo un predicado | Propuesta | El diseño, los grupos, los orígenes y las salidas sobreviven; `sqlSourceText` de esa consulta se borra; la caché no cambia hasta la actualización |
+| C11 | Emitir y aplicar sin cambios | Propuesta | Sin efecto; los bytes reemitidos son idénticos; el diseño, los grupos, los orígenes y los metadatos no cambian |
+| C12 | Copias de tabla duplicadas con el mismo campo de esquema; claves de salida duplicadas | Actual para la ambigüedad; propuesta para los diagnósticos | Un requisito por id de campo de esquema puede seleccionar ambas copias; una referencia de programa no calificada es `E_REFERENCE`; las claves de salida duplicadas son `E_DUPLICATE` |
+| C13 | El mismo programa de hoja `SELECT *` contra dos diseños distintos | Actual | Los dos esquemas de `node-result` difieren; el llamador debe leer `node-result` o una exportación de nodo, no el texto del programa ni `describe` |
+
 El corpus se ejecuta en la misma revisión del motor en Linux, Windows, macOS nativo y la acción
 de iOS cuando existe. Una compilación que solo analiza no es conforme: debe aplicar, guardar,
 reabrir y preservar el diseño (§6.3). La matriz de plataformas y las comprobaciones de binario instalado
@@ -626,7 +768,17 @@ están en [`cli-spec.md`](cli-spec.html) §8.3.
 ## 8. Decisiones antes de llamar al lenguaje 1.0
 
 Estas son decisiones de producto genuinas, no de redacción. Cada una nombra las alternativas y una
-recomendación; el mantenedor decide.
+recomendación; el mantenedor decide. Las decisiones de las que más directamente depende una
+implementación 1.0:
+
+| Decisión | Dirección recomendada | Por qué importa | Depende de |
+| --- | --- | --- | --- |
+| 1. Proyección de hoja | Guiada por el diseño para 1.0; salidas explícitas y ordenadas para el perfil objetivo | Es la diferencia entre un resultado dependiente del documento y un esquema público estable | Compilador de hojas, resolutor de padres, `describe`/`node-result`, corpus |
+| 2. Creación e ids | Perfil de creación separado | Necesario antes de que un autor de directorio vacío pueda ejecutar | Inserción/asignación de ids del almacén, diseño predeterminado para nodos nuevos |
+| 3. Agrupación | Perfil posterior | Los grupos existentes deben seguir siendo expresables con el tiempo | Creación/eliminación de secciones sin elementos huérfanos |
+| 5. Procedencia de la entrada SQL | Borrar `sqlSourceText` cuando cambia el grafo | Mantiene honesta la pestaña «As entered» | Diferenciador de aplicación, interfaz del editor |
+| 11. Superficie del esquema público | Solo las salidas del informe para una hoja explícita | Un llamador debe saber qué es público | `describe`, `node-result`, exportación |
+| 12. Opt-in del modo de proyección | Indicador de modo por consulta en la próxima revisión del almacén | Los documentos heredados deben conservar su comportamiento; optar por el nuevo debe ser deliberado | Revisión/migración del almacén, editor de salidas de la GUI/serve, aplicación |
 
 1. **La proyección de una hoja.** (a) Mantener el SELECT guiado por el diseño y `SELECT *` para el perfil
    inicial (sin cambio en el almacén; núcleo 1). En este modo `SELECT *` significa «sin proyección
@@ -634,11 +786,12 @@ recomendación; el mantenedor decide.
    devolver todas las columnas. (b) Hacer que el compilador de hojas respete el `outputKey`/`outputIndex`
    existente en cada campo para el perfil objetivo, para que una hoja pueda declarar una proyección ordenada
    e independiente del diseño (sin columna nueva; un cambio en el compilador y en la escritura del almacén).
-   Bajo (b), `SELECT *` debería significar todos los campos de entrada declarados en el orden
-   del documento, o bien prohibirse en favor de salidas explícitas. **Recomendación:** (a) para 1.0;
-   revisar (b) cuando un llamador sin interfaz deba definir las columnas de una hoja sin crear un
-   diseño. Esta es la mayor restricción única del borrador, y la forma de `SELECT *`
-   cambia de significado entre los dos modos.
+   Bajo (b), el esquema público son las salidas ordenadas; los campos privados para diseño, uniones,
+   grupos y predicados aún pueden seleccionarse. `SELECT *` significa entonces cada campo de cada
+   entrada declarada en un orden definido (recomendado: orden de entrada y luego de esquema), o se
+   prohíbe en favor de una lista de salida explícita. **Recomendación:** (a) para 1.0; (b) como objetivo,
+   con las opciones público/privado y de clave de unión de §2.2.5. Esta es la mayor restricción única del
+   borrador, y la forma de `SELECT *` cambia de significado entre los dos modos.
 2. **Creación y asignación de ids.** El núcleo 1 prohíbe consultas nuevas y orígenes nuevos. Añadir un
    nodo requiere un id de consulta, un diseño predeterminado y posiblemente un origen. **Recomendación:** un
    perfil de creación separado que solo añada consultas; los orígenes siguen siendo una operación de la CLI/`serve`
@@ -674,10 +827,50 @@ recomendación; el mantenedor decide.
     con `E_VERSION` y debe anunciarla `madqlVersions`
     ([`cli-spec.md`](cli-spec.html) §2). No reutilizar los números de versión del motor ni del formato
     para el lenguaje.
+11. **La superficie del esquema público.** Para una consulta de proyección explícita, `describe --query` y
+    `node-result --query` deberían informar solo las salidas; los campos privados siguen visibles
+    mediante `layout-model` y el informe renderizado. La alternativa es informar cada
+    columna materializada con un marcador `public`/`private`. **Recomendación:** solo las salidas para
+    la lectura predeterminada, con un diagnóstico `includePrivate` opcional si hace falta. **Por qué
+    importa:** el punto del perfil objetivo es un esquema público estable; un llamador que ve columnas
+    privadas no puede saber qué es contractual. **Depende de:** cambios en `describe`, `node-result` y
+    `export` de nodo; corpus C06/C07.
+12. **Opt-in del modo de proyección.** ¿Cómo se vuelve explícita una hoja? (a) La presencia de cualquier
+    `outputKey` en la hoja; (b) un indicador `projectionMode` por consulta en la próxima revisión del
+    almacén; (c) un modo a nivel de documento. **Recomendación:** (b) un indicador por consulta, con
+    documentos heredados que migran a guiados por el diseño y una acción deliberada del autor para optar
+    por el nuevo. (a) es tentador, pero un `outputKey` disperso o mezclado vuelve ambigua la palabra
+    «explícito», y hoy no hay un editor de salidas de hoja en la GUI. **Por qué importa:** los
+    documentos existentes deben conservar su comportamiento; un autor debe poder elegir el esquema
+    estable sin un «flag day». **Depende de:** la revisión y migración del almacén, un editor de salidas
+    de hoja en la GUI/`serve` y la ruta de aplicación de MADQL.
 
 ---
 
-## 9. Referencias
+## 9. Resumen de traspaso
+
+- **¿Qué datos expone esta consulta?** En el perfil inicial, las columnas efectivas son el resultado
+  activo-más-requerido de la hoja, que depende del diseño, los enlaces, los grupos y los requisitos de
+  los padres; `node-result` (o una exportación de nodo) es la lectura autoritativa, no `describe` ni
+  el texto del programa. En el perfil objetivo, el esquema público es la lista de salida ordenada;
+  los campos privados seleccionados para diseño, uniones, grupos o predicados no son direccionables
+  por un consumidor.
+- **¿Qué sobrevive a una edición y reaplicación?** Ids de consulta, tablas y campos supervivientes,
+  claves de salida y orden, diseños y sus vinculaciones de campo, grupos, orígenes, extremos,
+  credenciales, papel y metadatos del documento. Una salida eliminada o renombrada que usa un
+  consumidor descendente o un diseño del mismo nodo es `E_BINDING`; un campo/tabla eliminado que usa
+  cualquier referencia retenida también es `E_BINDING`. Los predicados y enlaces se reemplazan por
+  consulta editada; `sqlSourceText` se borra en una consulta cambiada y se preserva en una operación
+  sin efecto. La caché no forma parte de la edición.
+- **¿Qué más necesitaría MAD antes de la autoría desde un directorio vacío?** La creación de documentos
+  y la asignación de ids de consulta, las definiciones de origen con captura de esquema, el
+  aprovisionamiento de credenciales, la autoría de diseño y grupos o el intercambio de diseño, y un
+  opt-in deliberado del modo de proyección. El texto de MADQL no suministra nada de eso; las superficies
+  de creación, credenciales y diseño de la CLI sí.
+
+---
+
+## 10. Referencias
 
 - [`docs/developers/sql-entry.md`](sql-entry.html) — el analizador, resolutor,
   compilador, subconjunto admitido y aplicación atómica que este borrador reutiliza y amplía.
@@ -692,4 +885,9 @@ recomendación; el mantenedor decide.
   y plataforma.
 - `MAD/Source/rptq/store/MADStoreSchema.m:494-586` — las entidades del grafo de consulta;
   `MAD/Source/MADQueryFull.m:245-480` — los compiladores de hojas y componedores;
-  `MAD/Source/MADQueryActiveQueryFields.m:37-97` — la regla de campo activo.
+  `MAD/Source/MADQueryActiveQueryFields.m:37-97` — la regla de campo activo;
+  `MAD/Source/MADOperationRefresh.m:384-451` — los campos requeridos que un padre impone a una hoja.
+- `MAD/MADTests/MADQuerySelectExpressionTests.m` — los casos de campo activo de elementos/enlaces/grupos;
+  `MAD/MADTests/MADQueryFullTests.m` — el orden de alias generados y el contrato de consulta activa
+  vacía; `MAD/MADTests/RptqStoreContextTests.m` — las claves de salida y la revinculación anidada;
+  `MAD/MADTests/MADReportExporterTests.m` — las proyecciones de nodo y las proyecciones estrechas.
