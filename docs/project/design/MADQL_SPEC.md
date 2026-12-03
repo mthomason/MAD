@@ -91,7 +91,8 @@ This is the decisive fact, and the original draft assumed the opposite.
   — `MADQueryActiveQueryFields` — plus the fields a downstream consumer requires
   ([`MADQueryActiveQueryFields.m:37-97`](../../../MAD/Source/MADQueryActiveQueryFields.m)).
   The all-fields form is a designer preview; refresh uses the active set. The column names
-  are the generated `"<tableAlias>"."<schemaField>"` aliases, sorted by that alias
+  are the generated `"<queryAlias>"."<schemaField>"` aliases — the SQL alias, for example
+  `Invoice0.InvoiceId` — sorted by that alias
   ([`MADQuerySelectExpressionActiveFields.m:32-56`](../../../MAD/Source/MADQuerySelectExpressionActiveFields.m)).
   The `outputKey`/`outputIndex` columns exist on every field row, but the leaf compiler
   ignores them; there is no leaf projection it honors.
@@ -117,9 +118,11 @@ That is decision 1 in §8; core 1 does not assume it.
 
 ### 2.3 Table aliases are computed, not declared
 
-`RptqQueryTable`'s alias is the schema table's name for the first copy and the name plus a
-drop index for later copies (`Invoice`, `Invoice0`, …). The SQL-entry parser accepts
-exactly those forms and rejects `Invoice AS i`
+`RptqQueryTable`'s stored alias is the schema table's name for the first copy and the name
+plus a drop index for later copies (`Invoice`, `Invoice0`, …). The generated SQL uses a
+separate `queryAlias` that always carries the index (`Invoice0`, `Invoice1`, …); MADQL uses
+the stored alias, and the compiler maps it to the SQL alias. The SQL-entry parser accepts
+both forms and rejects `Invoice AS i`
 ([`docs/developers/sql-entry.md`](../../developers/sql-entry.md) §5). MADQL follows the same
 rule: an input's alias is the document's computed alias. A program may write the alias, but
 it cannot rename a table. A free alias is `E_UNREPRESENTABLE`.
