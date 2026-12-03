@@ -193,7 +193,10 @@ mad refresh  DOC [--query ID] [--json]
 mad result   DOC [--query ID] [--json]
 mad export   DOC --format NAME [--query ID] [--out PATH] [--deterministic]
 mad write    DOC --out PATH [--reproducible]                    # unchanged
-mad madql    check PROGRAM [--against BASE] [--json]
+mad madql    run   PROGRAM [--bindings FILE] [--credentials-file FILE]
+                   [--against DOC] [--format json|csv|text] [--out PATH] [--json]
+             save  PROGRAM --out NEW.mad [--bindings FILE]          # future
+             check PROGRAM [--against BASE | --bindings FILE] [--json]
              emit  BASE [--out PATH]
              apply PROGRAM --against BASE --out NEW [--json]
 mad layout   emit  DOC [--query ID] [--out PATH]                # M1a
@@ -210,6 +213,12 @@ mad version  [--json]                                           # extended
 或不给 `--out` 表示标准输出。包含空格的路径是一个 argv 元素；该工具不执行
 glob 展开。
 
+`mad madql run` 是目标独立工作流：它针对调用者绑定的源执行程序并返回一个表格
+结果；不需要 `.mad`。`mad madql apply` 是现有文档编辑工作流：它编辑一个基础
+文档并保留其布局和周围状态。`run` 上的 `--against DOC` 可选地从文档的源解析
+源名称；它不是必需的。`save` 是从独立程序到 `.mad` 的未来桥梁，不属于首个
+交付物。
+
 ### 3.1 每个版本使什么变得充分
 
 | 接口 | 它足以胜任什么 | Chinook 示例 |
@@ -218,6 +227,7 @@ glob 展开。
 | 今天：单次 | `inspect`、`schema`、`query`、`refresh`、`export`、`write` | 读取已保存的文档、刷新它、导出 CSV |
 | M1a：单次发现与操作 | `inspect`/`describe`/`query`/`refresh`/`result` JSON、`layout emit`、凭据文件 | 发现已保存的图、用绑定刷新、读取先前结果、导出布局 |
 | M1b：单次查询文本 | 针对现有图的 `mad madql check`/`emit`/`apply` | 在不触碰布局的情况下更改谓词或联接 |
+| 目标：独立运行 | 带绑定和凭据的 `mad madql run`；不需要 `.mad` | 在没有报表的情况下联接 billing 和 ledger |
 | M2：单次编辑 | `mad create`、`layout check`/`apply`、组合动词、`export --query` | 从空目录创建、应用查询和布局、导出节点 |
 
 **M1a 不为布局或组合增加第二条编辑路径。** 这些任务已经通过 `mad serve` 运行；
@@ -236,7 +246,9 @@ iOS 适配器。
 | `mad refresh --json` | `serve` 的 `refresh`；`MADOperationRefresh` / `MADOperationRefreshComposed` | 带行数和源状态的结果对象 |
 | `mad result` | `serve` 的 `node-result`；`MADDocumentDataProtocol` | 不刷新即读取已发布缓存 |
 | `mad export --query ID` | `serve` 的 `export`；`MADReportExporterRegistry` | 仅单次管线 |
-| `mad madql` | SELECT 体用 `MADSQLParser`/`MADSQLStatementResolver`；程序用 `Rptq` 图 | 程序解析器、发射器、图比较器和暂存应用（见 `madql-spec.md` §2 和 §6） |
+| `mad madql run` | `MADQueryFull` 和数据库驱动；无文档 | 无文档执行器、源绑定/授权和结果对象 |
+| `mad madql check`/`emit`/`apply` | SELECT 体用 `MADSQLParser`/`MADSQLStatementResolver`；编辑程序用 `Rptq` 图 | 程序解析器、发射器、图比较器和暂存应用（见 `madql-spec.md` §2 和 §6） |
+| `mad madql save`（未来） | 存储写入和 id 分配 | 独立定义的保存桥 |
 | `mad layout` | `serve` 的 `layout-model` 和九个变更 | 规范 JSON 发射器；暂存、带冲突检查的应用器 |
 | `mad credentials` | `docs/developers/data-sources.md` §3.3 和 §3.5 | 绑定文件和端点校验器；无引擎存储 |
 
@@ -563,6 +575,47 @@ mad refresh /srv/reports/ledger.mad --credentials-file /etc/mad/credentials.json
 `--host/--port/--database`，在端点比较之前应用于该叶，使操作员可以测试副本
 而无需编辑文档。
 
+### 4.5 针对已配置源运行独立的 MADQL 程序
+
+**任务。** 联接来自不同数据库系统、从未出现在报表中的两张表。这是 MADQL 的
+目标；它不需要 `.mad`、报表图或布局。
+
+**提议的调用。** 程序是 `madql-spec.md` 中的 §0.1 示例；`billing` 绑定到一个
+MySQL 源，`ledger` 绑定到 PostgreSQL。调用者提供非机密绑定和一个单独的凭据
+文件：
+
+```sh
+mad madql run balance.madql --bindings sources.json \
+    --credentials-file credentials.json --format json
+```
+
+绑定文件只保存驱动和端点字段；凭据留在它之外，也留在程序之外。缺失或未经验证
+的绑定是 `E_SOURCE`（退出 6）；无法连接或拒绝凭据的源是查询失败（退出 4）。
+`--against report.mad` 可选地从文档的源解析名称；程序文本不变。
+`mad madql save balance.madql --out balance.mad` 是把定义存储到文档中的未来
+桥梁；它不属于首个交付物。
+
+**预期结果。** 调用者收到程序的有序列、带类型的行和行数，而不是一份渲染后的
+报表：
+
+```json
+{"ok":true,"command":"madql run",
+ "columns":[{"name":"invoice_id","type":"Integer"},
+            {"name":"customer_id","type":"Integer"},
+            {"name":"total","type":"Number"},
+            {"name":"amount","type":"Number"}],
+ "rows":[[1,100,40,10],[1,100,40,15],[2,200,60,null]],
+ "rowCount":3}
+```
+
+`--format csv` 和 `--format text` 写出同一张表；`--out` 把它写到文件。结果是一张
+表，不是 `.mad`：`apply` 是单独的编辑工作流，它接受 `--against BASE --out NEW`
+并保留基础的布局、分组、源和元数据。
+
+**依赖。** 此工作流是澄清后的目标，需要目标的与布局无关投影、源绑定/授权契约
+以及无文档执行器。M1b 仍是现有文档编辑；独立运行在它之后。§10 中的里程碑
+顺序除此之外不变。
+
 ---
 
 ## 5. shell 与自动化契约
@@ -860,6 +913,10 @@ M1a/M1b 有意把布局和组合编辑留在 `serve`。这不是任务中的缺�
 编辑引擎——而且它避免了在文本形式设计之前构建第二套布局接口面。拆分 M1 使
 低风险的发现/操作工作不必等待 MADQL 所需的图比较器。
 
+澄清后的 MADQL 目标增加了一项真实依赖：`mad madql run` 需要与布局无关的投影、
+源绑定/授权契约以及无文档执行器。它不是 M1b；M1b 仍是现有文档编辑。独立运行
+在 M1b 之后，而 M1a/M1b/M2/M3 的顺序除此之外不变。
+
 ---
 
 ## 11. 待定决定
@@ -883,6 +940,9 @@ M1a/M1b 有意把布局和组合编辑留在 `serve`。这不是任务中的缺�
    不同的错误类别，它得到 8，而不是重新编号。
 8. **查询作用域端点覆盖。** 组合上的 `--source` 加 `--host`/`--port`/`--database`，
    还是完全没有覆盖？建议：使用 `--source` 形式，在凭据端点比较之前应用。
+9. **独立 MADQL 运行。** 源绑定格式和授权、无文档执行器和结果物化，以及保存到
+   `.mad`，是 [`madql-spec.md`](madql-spec.html) §8 决定 13–15 中的开放选择。
+   本草稿负责调用、结果封装和退出码；它不选择绑定或存储设计。
 
 ---
 

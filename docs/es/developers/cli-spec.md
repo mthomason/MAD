@@ -209,7 +209,10 @@ mad refresh  DOC [--query ID] [--json]
 mad result   DOC [--query ID] [--json]
 mad export   DOC --format NAME [--query ID] [--out PATH] [--deterministic]
 mad write    DOC --out PATH [--reproducible]                    # unchanged
-mad madql    check PROGRAM [--against BASE] [--json]
+mad madql    run   PROGRAM [--bindings FILE] [--credentials-file FILE]
+                   [--against DOC] [--format json|csv|text] [--out PATH] [--json]
+             save  PROGRAM --out NEW.mad [--bindings FILE]          # future
+             check PROGRAM [--against BASE | --bindings FILE] [--json]
              emit  BASE [--out PATH]
              apply PROGRAM --against BASE --out NEW [--json]
 mad layout   emit  DOC [--query ID] [--out PATH]                # M1a
@@ -226,6 +229,13 @@ mad version  [--json]                                           # extended
 selecciona stdout. Una ruta que contiene espacios es un solo elemento argv; la herramienta no realiza
 expansión de glob.
 
+`mad madql run` es el flujo de trabajo independiente del objetivo: ejecuta el programa contra orígenes
+vinculados por el llamador y devuelve un resultado tabular; no se requiere ningún `.mad`. `mad madql apply` es
+el flujo de trabajo de edición de documentos existentes: edita un documento base y preserva su diseño y
+el estado circundante. `--against DOC` en `run` resuelve opcionalmente los nombres de origen a partir de los
+orígenes de un documento; no es obligatorio. `save` es un puente futuro de un programa independiente
+a un `.mad` y no forma parte del primer entregable.
+
 ### 3.1 Qué hace suficiente cada versión
 
 | Interfaz | Para qué es suficiente | Ejemplo de Chinook |
@@ -234,6 +244,7 @@ expansión de glob.
 | Hoy: una sola ejecución | `inspect`, `schema`, `query`, `refresh`, `export`, `write` | Leer el documento guardado, actualizarlo, exportar CSV |
 | M1a: descubrimiento y operación de una sola ejecución | JSON de `inspect`/`describe`/`query`/`refresh`/`result`, `layout emit`, archivo de credenciales | Descubrir el grafo guardado, actualizar con una vinculación, leer el resultado anterior, emitir el diseño |
 | M1b: texto de consulta de una sola ejecución | `mad madql check`/`emit`/`apply` para un grafo existente | Cambiar un predicado o una unión sin tocar el diseño |
+| Objetivo: ejecución independiente | `mad madql run` con vinculaciones y credenciales; sin `.mad` | Unir billing y ledger sin informe |
 | M2: autoría de una sola ejecución | `mad create`, `layout check`/`apply`, verbos de composición, `export --query` | Crear desde un directorio vacío, aplicar una consulta y un diseño, exportar un nodo |
 
 **M1a no añade una segunda ruta de autoría para diseño o composición.** Esos trabajos ya se ejecutan
@@ -252,7 +263,9 @@ composición. M3 añade el binario nativo de macOS y el adaptador de iOS.
 | `mad refresh --json` | `refresh` de `serve`; `MADOperationRefresh` / `MADOperationRefreshComposed` | Un objeto de resultado con recuento de filas y estado del origen |
 | `mad result` | `node-result` de `serve`; `MADDocumentDataProtocol` | Leer la caché publicada sin actualizar |
 | `mad export --query ID` | `export` de `serve`; `MADReportExporterRegistry` | Solo la plomería de una sola ejecución |
-| `mad madql` | `MADSQLParser`/`MADSQLStatementResolver` para el cuerpo SELECT; grafo `Rptq` para el programa | Un analizador de programas, un emisor, un diferenciador de grafos y una aplicación preparada (véase `madql-spec.md` §2 y §6) |
+| `mad madql run` | `MADQueryFull` y los controladores de base de datos; sin documento | Un ejecutor sin documento, vinculación/autorización de origen y un objeto de resultado |
+| `mad madql check`/`emit`/`apply` | `MADSQLParser`/`MADSQLStatementResolver` para el cuerpo SELECT; grafo `Rptq` para el programa de edición | Un analizador de programas, un emisor, un diferenciador de grafos y una aplicación preparada (véase `madql-spec.md` §2 y §6) |
+| `mad madql save` (futuro) | Escritura y asignación de ids del almacén | Un puente de guardado de definiciones independientes |
 | `mad layout` | `layout-model` de `serve` y las nueve mutaciones | Un emisor JSON canónico; un aplicador preparado y con comprobación de conflictos |
 | `mad credentials` | `docs/developers/data-sources.md` §3.3 y §3.5 | El archivo de vinculación y el verificador de extremos; sin almacén en el motor |
 
@@ -601,6 +614,49 @@ composición). Recomendación: `--source ID` más `--host/--port/--database`, ap
 hoja antes de la comparación de extremos, para que un operador pueda probar una réplica sin editar el
 documento.
 
+### 4.5 Ejecutar un programa MADQL independiente contra orígenes configurados
+
+**Trabajo.** Unir dos tablas de sistemas de bases de datos distintos que nunca han aparecido en un
+informe. Este es el objetivo de MADQL; no necesita un `.mad`, un grafo de informe ni un diseño.
+
+**Invocación propuesta.** El programa es el ejemplo de §0.1 en `madql-spec.md`; `billing` se vincula
+a un origen MySQL y `ledger` a PostgreSQL. El llamador aporta vinculaciones no secretas y un archivo de
+credenciales separado:
+
+```sh
+mad madql run balance.madql --bindings sources.json \
+    --credentials-file credentials.json --format json
+```
+
+El archivo de vinculaciones contiene solo los campos de controlador y extremo; las credenciales quedan fuera de él y
+fuera del programa. Una vinculación ausente o no verificada es `E_SOURCE` (salida 6); un origen que
+no puede conectar o rechaza una credencial es un fallo de consulta (salida 4). `--against report.mad`
+resuelve opcionalmente los nombres a partir de los orígenes de un documento; el texto del programa no cambia.
+`mad madql save balance.madql --out balance.mad` es el puente futuro que guarda la
+definición en un documento; no forma parte del primer entregable.
+
+**Resultado esperado.** El llamador recibe las columnas ordenadas del programa, filas tipificadas y un recuento
+de filas, no un informe renderizado:
+
+```json
+{"ok":true,"command":"madql run",
+ "columns":[{"name":"invoice_id","type":"Integer"},
+            {"name":"customer_id","type":"Integer"},
+            {"name":"total","type":"Number"},
+            {"name":"amount","type":"Number"}],
+ "rows":[[1,100,40,10],[1,100,40,15],[2,200,60,null]],
+ "rowCount":3}
+```
+
+`--format csv` y `--format text` escriben la misma tabla; `--out` la escribe en un archivo. El
+resultado es una tabla, no un `.mad`: `apply` es el flujo de trabajo de edición separado, que toma
+`--against BASE --out NEW` y preserva el diseño, los grupos, los orígenes y los metadatos de la base.
+
+**Dependencia.** Este flujo de trabajo es el objetivo aclarado y necesita la proyección independiente
+del diseño del objetivo, el contrato de vinculación/autorización de origen y un ejecutor sin documento.
+M1b sigue siendo la edición de documentos existentes; la ejecución independiente le sigue. El orden de hitos
+de §10 por lo demás no cambia.
+
 ---
 
 ## 5. El contrato del shell y la automatización
@@ -916,6 +972,11 @@ trabajo —es el motor de autoría distribuido— y evita construir una segunda 
 antes de que se diseñe la forma de texto. Dividir M1 evita que el trabajo de descubrimiento/operación de bajo riesgo
 espere al diferenciador de grafos que MADQL requiere.
 
+El objetivo aclarado de MADQL añade una dependencia real: `mad madql run` requiere proyección independiente
+del diseño, un contrato de vinculación/autorización de origen y un ejecutor sin documento. No es M1b;
+M1b sigue siendo la edición de documentos existentes. La ejecución independiente sigue a M1b, y la secuencia
+M1a/M1b/M2/M3 por lo demás no cambia.
+
 ---
 
 ## 11. Decisiones abiertas
@@ -940,6 +1001,10 @@ espere al diferenciador de grafos que MADQL requiere.
 8. **Anulaciones de extremo con ámbito de consulta.** ¿`--source` más `--host`/`--port`/`--database` en una
    composición, o ninguna anulación? Recomendación: la forma `--source`, aplicada antes de
    la comparación de extremos de la credencial.
+9. **Ejecución independiente de MADQL.** El formato de vinculación de origen y la autorización, el ejecutor
+   sin documento y la materialización del resultado, y el guardado en un `.mad` son las opciones abiertas en
+   las decisiones 13–15 de §8 de [`madql-spec.md`](madql-spec.html). Este borrador es responsable de la invocación,
+   la envoltura de resultado y los códigos de salida; no elige el diseño de vinculación ni de almacenamiento.
 
 ---
 

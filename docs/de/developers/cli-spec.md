@@ -142,9 +142,9 @@ Dies sind die konkreten Grenzen, auf die ein Headless-Aufrufer heute stößt:
 
 Die öffentliche CLI-Anleitung, [`docs/developers/cli.md`](cli.html) §1, sagte früher, die
 CLI „entwirft keine Dokumente“. Das ist für `mad serve` falsch, das Dokumente erstellt,
-Abfragegraphen und Layouts bearbeitet und Kompositionen verfasst; diese Änderung korrigiert
-die Anleitung, um die Einmal-Verben vom Authoring-Modus `serve` zu unterscheiden. Dieser
-Entwurf bleibt der Vorwärtsvertrag.
+Abfragegraphen und Layouts bearbeitet und Kompositionen verfasst; die ausgelieferte Anleitung
+unterscheidet jetzt die Einmal-Verben vom Authoring-Modus `serve`. Dieser Entwurf bleibt der
+Vorwärtsvertrag.
 
 ---
 
@@ -224,7 +224,10 @@ mad refresh  DOC [--query ID] [--json]
 mad result   DOC [--query ID] [--json]
 mad export   DOC --format NAME [--query ID] [--out PATH] [--deterministic]
 mad write    DOC --out PATH [--reproducible]                    # unchanged
-mad madql    check PROGRAM [--against BASE] [--json]
+mad madql    run   PROGRAM [--bindings FILE] [--credentials-file FILE]
+                   [--against DOC] [--format json|csv|text] [--out PATH] [--json]
+             save  PROGRAM --out NEW.mad [--bindings FILE]          # future
+             check PROGRAM [--against BASE | --bindings FILE] [--json]
              emit  BASE [--out PATH]
              apply PROGRAM --against BASE --out NEW [--json]
 mad layout   emit  DOC [--query ID] [--out PATH]                # M1a
@@ -241,6 +244,14 @@ mad version  [--json]                                           # extended
 `--out` stdout. Ein Pfad mit Leerzeichen ist ein argv-Element; das Werkzeug führt keine
 Glob-Expansion durch.
 
+`mad madql run` ist der eigenständige Ziel-Workflow: es führt das Programm gegen vom Aufrufer
+gebundene Quellen aus und gibt ein tabellarisches Ergebnis zurück; kein `.mad` ist
+erforderlich. `mad madql apply` ist der Bearbeitungsworkflow für vorhandene Dokumente: es
+bearbeitet ein Basisdokument und bewahrt dessen Layout und umgebenden Zustand. `--against DOC`
+bei `run` löst Quellennamen optional aus den Quellen eines Dokuments auf; es ist nicht
+erforderlich. `save` ist eine künftige Brücke von einem eigenständigen Programm zu einem
+`.mad` und nicht Teil der ersten Lieferung.
+
 ### 3.1 Was jede Version ausreichend macht
 
 | Oberfläche | Wofür sie ausreicht | Chinook-Beispiel |
@@ -248,7 +259,8 @@ Glob-Expansion durch.
 | Heute: `mad serve` | Jeder Authoring- und Operationsschritt; die Einmal-Verben lesen, führen aus und kopieren nur | Erstellen, Tabellen und den Join hinzufügen, das Label und die Datenfelder verfassen, aktualisieren, exportieren, speichern |
 | Heute: Einmal-Verben | `inspect`, `schema`, `query`, `refresh`, `export`, `write` | Das gespeicherte Dokument lesen, es aktualisieren, CSV exportieren |
 | M1a: Einmal-Discovery und -Operation | `inspect`/`describe`/`query`/`refresh`/`result` als JSON, `layout emit`, Zugangsdatendatei | Den gespeicherten Graphen entdecken, mit einer Bindung aktualisieren, das vorherige Ergebnis lesen, das Layout emittieren |
-| M1b: Einmal-Abfragetext | `mad madql check`/`emit`/`apply` für einen vorhandenen Graphen | Ein Prädikat oder einen Join ändern, ohne das Layout zu berühren |
+| M1b: Einmal-Abfragetext (Bearbeitung) | `mad madql check`/`emit`/`apply` für einen vorhandenen Graphen | Ein Prädikat oder einen Join ändern, ohne das Layout zu berühren |
+| Ziel: eigenständiger Lauf | `mad madql run` mit Bindungen und Zugangsdaten; kein `.mad` | Billing und Ledger ohne Bericht verknüpfen |
 | M2: Einmal-Authoring | `mad create`, `layout check`/`apply`, Kompositionsverben, `export --query` | Aus einem leeren Verzeichnis erstellen, eine Abfrage und ein Layout anwenden, einen Knoten exportieren |
 
 **M1a fügt keinen zweiten Authoring-Pfad für Layout oder Komposition hinzu.** Diese Aufgaben
@@ -268,7 +280,9 @@ macOS-Binärdatei und den iOS-Adapter hinzu.
 | `mad refresh --json` | `serve` `refresh`; `MADOperationRefresh` / `MADOperationRefreshComposed` | Ein Ergebnisobjekt mit Zeilenzahl und Quellenstatus |
 | `mad result` | `serve` `node-result`; `MADDocumentDataProtocol` | Den veröffentlichten Cache lesen, ohne zu aktualisieren |
 | `mad export --query ID` | `serve` `export`; `MADReportExporterRegistry` | Nur Einmal-Verkabelung |
-| `mad madql` | `MADSQLParser`/`MADSQLStatementResolver` für den SELECT-Körper; `Rptq`-Graph für das Programm | Ein Programmparser, Emitter, Graph-Differ und gestagtes Apply (siehe `madql-spec.md` §2 und §6) |
+| `mad madql run` | `MADQueryFull` und die Datenbanktreiber; kein Dokument | Ein dokumentfreier Executor, Quellenbindung/Autorisierung und ein Ergebnisobjekt |
+| `mad madql check`/`emit`/`apply` | `MADSQLParser`/`MADSQLStatementResolver` für den SELECT-Körper; `Rptq`-Graph für das Bearbeitungsprogramm | Ein Programmparser, Emitter, Graph-Differ und gestagtes Apply (siehe `madql-spec.md` §2 und §6) |
+| `mad madql save` (künftig) | Speicherschreiben und ID-Zuweisung | Eine Speicherbrücke für eigenständige Definitionen |
 | `mad layout` | `serve` `layout-model` und die neun Mutationen | Ein kanonischer JSON-Emitter; ein gestagter, konfliktgeprüfter Applier |
 | `mad credentials` | `docs/developers/data-sources.md` §3.3 und §3.5 | Die Bindungsdatei und der Endpunktprüfer; kein Engine-Speicher |
 
@@ -636,6 +650,52 @@ Komposition mehrdeutig). Empfehlung: `--source ID` plus `--host/--port/--databas
 Endpunktvergleich auf dieses Blatt angewendet, sodass ein Operator ein Replikat testen kann,
 ohne das Dokument zu bearbeiten.
 
+### 4.5 Ein eigenständiges MADQL-Programm gegen konfigurierte Quellen ausführen
+
+**Aufgabe.** Zwei Tabellen aus verschiedenen Datenbanksystemen verknüpfen, die nie in einem
+Bericht erschienen sind. Dies ist das MADQL-Ziel; es braucht kein `.mad`, keinen
+Berichtsgraphen und kein Layout.
+
+**Vorgeschlagener Aufruf.** Das Programm ist das Beispiel aus §0.1 in `madql-spec.md`;
+`billing` bindet an eine MySQL-Quelle und `ledger` an PostgreSQL. Der Aufrufer liefert nicht
+geheime Bindungen und eine separate Zugangsdatendatei:
+
+```sh
+mad madql run balance.madql --bindings sources.json \
+    --credentials-file credentials.json --format json
+```
+
+Die Bindungsdatei enthält nur die Treiber- und Endpunktfelder; Zugangsdaten bleiben außerhalb
+ihrer und außerhalb des Programms. Eine fehlende oder ungeprüfte Bindung ist `E_SOURCE`
+(Exit 6); eine Quelle, die sich nicht verbinden kann oder Zugangsdaten zurückweist, ist ein
+Abfragefehler (Exit 4). `--against report.mad` löst die Namen optional aus den Quellen eines
+Dokuments auf; der Programmtext ändert sich nicht. `mad madql save balance.madql --out
+balance.mad` ist die künftige Brücke, die die Definition in einem Dokument speichert; sie ist
+nicht Teil der ersten Lieferung.
+
+**Erwartetes Ergebnis.** Der Aufrufer erhält die geordneten Spalten, typisierten Zeilen und die
+Zeilenzahl des Programms, keinen gerenderten Bericht:
+
+```json
+{"ok":true,"command":"madql run",
+ "columns":[{"name":"invoice_id","type":"Integer"},
+            {"name":"customer_id","type":"Integer"},
+            {"name":"total","type":"Number"},
+            {"name":"amount","type":"Number"}],
+ "rows":[[1,100,40,10],[1,100,40,15],[2,200,60,null]],
+ "rowCount":3}
+```
+
+`--format csv` und `--format text` schreiben dieselbe Tabelle; `--out` schreibt sie in eine
+Datei. Das Ergebnis ist eine Tabelle, kein `.mad`: `apply` ist der separate
+Bearbeitungsworkflow, der `--against BASE --out NEW` nimmt und Layout, Gruppen, Quellen und
+Metadaten der Basis bewahrt.
+
+**Abhängigkeit.** Dieser Workflow ist das geklärte Ziel und braucht die layoutunabhängige
+Projektion, den Quellenbindungs-/Autorisierungsvertrag und einen dokumentfreien Executor des
+Ziels. M1b bleibt die Bearbeitung vorhandener Dokumente; der eigenständige Lauf folgt ihr. Die
+Meilensteinreihenfolge in §10 ist ansonsten unverändert.
+
 ---
 
 ## 5. Der Shell- und Automatisierungsvertrag
@@ -984,6 +1044,11 @@ der Aufgabe — es ist die ausgelieferte Authoring-Engine — und es vermeidet, 
 Layout-Oberfläche zu bauen, bevor die Textform entworfen ist. Die Aufteilung von M1 verhindert,
 dass die risikoarme Discovery-/Operationsarbeit auf den Graph-Differ wartet, den MADQL verlangt.
 
+Das geklärte MADQL-Ziel fügt eine echte Abhängigkeit hinzu: `mad madql run` verlangt eine
+layoutunabhängige Projektion, einen Quellenbindungs-/Autorisierungsvertrag und einen
+dokumentfreien Executor. Es ist nicht M1b; M1b bleibt die Bearbeitung vorhandener Dokumente.
+Der eigenständige Lauf folgt M1b, und die Reihenfolge M1a/M1b/M2/M3 ist ansonsten unverändert.
+
 ---
 
 ## 11. Offene Entscheidungen
@@ -1012,6 +1077,11 @@ dass die risikoarme Discovery-/Operationsarbeit auf den Graph-Differ wartet, den
 8. **Abfragebezogene Endpunkt-Überschreibungen.** `--source` plus `--host`/`--port`/`--database`
    bei einer Komposition oder gar keine Überschreibungen? Empfehlung: die `--source`-Form, vor
    dem Endpunktvergleich der Zugangsdaten angewendet.
+9. **Eigenständiger MADQL-Lauf.** Das Quellenbindungsformat und die Autorisierung, der
+   dokumentfreie Executor und die Ergebnismaterialisierung sowie das Speichern in ein `.mad`
+   sind die offenen Wahlen in [`madql-spec.md`](madql-spec.html) §8 Entscheidungen 13–15.
+   Dieser Entwurf besitzt den Aufruf, den Ergebnisumschlag und die Exit-Codes; er wählt das
+   Bindungs- oder Speicherdesign nicht.
 
 ---
 
