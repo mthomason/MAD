@@ -30,6 +30,8 @@ gitignored local-only scratch; they are not in version control.
 
 ## Design and history
 
+* [MAD_CLI_SPEC.md](design/MAD_CLI_SPEC.md) — the proposed headless command
+  contract, as a working draft.
 * [MAD_SCRIPTING.md](design/MAD_SCRIPTING.md) — the Scrimpter revival analysis.
 * [MAD_STORE_MIGRATION.md](design/MAD_STORE_MIGRATION.md) — the portable-store
   migration plan.
