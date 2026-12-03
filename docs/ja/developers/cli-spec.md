@@ -78,7 +78,7 @@ lang: ja-JP
 - `export`はノードを選択できません。`serve`の`export`は選択できます。
 - `write`はドキュメントをコピーしますが、別のプロセスによる編集を保存することはできません。
 
-公開CLIガイド[`docs/developers/cli.md`](cli.html)§1はかつて、CLIが「ドキュメントを設計しない」と述べていました。これは`mad serve`については誤りです。`mad serve`はドキュメントを作成し、クエリグラフとレイアウトを編集し、コンポジションをオーサリングします。このPRは、単発動詞と`serve`のオーサリングモードを区別するようガイドを修正します。このドラフトは前方の契約のままです。
+公開CLIガイド[`docs/developers/cli.md`](cli.html)§1はかつて、CLIが「ドキュメントを設計しない」と述べていました。これは`mad serve`については誤りです。`mad serve`はドキュメントを作成し、クエリグラフとレイアウトを編集し、コンポジションをオーサリングします。出荷済みガイドは今、単発動詞と`serve`のオーサリングモードを区別します。このドラフトは前方の契約のままです。
 
 ---
 
@@ -130,7 +130,10 @@ mad refresh  DOC [--query ID] [--json]
 mad result   DOC [--query ID] [--json]
 mad export   DOC --format NAME [--query ID] [--out PATH] [--deterministic]
 mad write    DOC --out PATH [--reproducible]                    # unchanged
-mad madql    check PROGRAM [--against BASE] [--json]
+mad madql    run   PROGRAM [--bindings FILE] [--credentials-file FILE]
+                   [--against DOC] [--format json|csv|text] [--out PATH] [--json]
+             save  PROGRAM --out NEW.mad [--bindings FILE]          # future
+             check PROGRAM [--against BASE | --bindings FILE] [--json]
              emit  BASE [--out PATH]
              apply PROGRAM --against BASE --out NEW [--json]
 mad layout   emit  DOC [--query ID] [--out PATH]                # M1a
@@ -145,6 +148,8 @@ mad version  [--json]                                           # extended
 
 `DOC`と`BASE`はパスです。`PROGRAM`は標準入力の場合は`-`です。`emit`では、`--out -`または`--out`なしが標準出力を選びます。空白を含むパスは1つのargv要素です。ツールはグロブ展開を行いません。
 
+`mad madql run`は目標のスタンドアロンワークフローです。呼び出し元がバインドしたソースに対してプログラムを実行し、表形式の結果を返します。`.mad`は必要ありません。`mad madql apply`は既存ドキュメント編集ワークフローです。ベースドキュメントを編集し、そのレイアウトと周囲の状態を保持します。`run`の`--against DOC`は任意で、ドキュメントのソースからソース名を解決します。必須ではありません。`save`はスタンドアロンプログラムから`.mad`への将来の橋渡しで、最初の成果物の一部ではありません。
+
 ### 3.1 各リリースが何を十分にするか
 
 | インターフェース | 何に対して十分か | Chinookの例 |
@@ -153,6 +158,7 @@ mad version  [--json]                                           # extended
 | 今日：単発 | `inspect`、`schema`、`query`、`refresh`、`export`、`write` | 保存済みドキュメントを読み、更新し、CSVをエクスポートする |
 | M1a：単発のディスカバリと操作 | `inspect`／`describe`／`query`／`refresh`／`result`のJSON、`layout emit`、認証情報ファイル | 保存済みグラフを発見し、バインディングで更新し、前回の結果を読み、レイアウトをemitする |
 | M1b：単発のクエリテキスト | 既存グラフに対する`mad madql check`／`emit`／`apply` | レイアウトに触れずに述語または結合を変更する |
+| 目標：スタンドアロン実行 | バインディングと認証情報を持つ`mad madql run`。`.mad`なし | レポートなしでbillingとledgerを結合する |
 | M2：単発のオーサリング | `mad create`、`layout check`／`apply`、コンポジション動詞、`export --query` | 空のディレクトリから作成し、クエリとレイアウトを適用し、ノードをエクスポートする |
 
 **M1aはレイアウトまたはコンポジションの2つ目のオーサリング経路を追加しません。** それらの作業はすでに`mad serve`を通じて実行されます。M1aはディスカバリ、更新／結果、認証情報、レイアウト検査を追加します。M1bはMADQLクエリ編集を追加します。M2は`mad create`、`mad layout apply`、コンポジションの便宜を追加します。M3はネイティブmacOSバイナリとiOSアダプタを追加します。
@@ -168,7 +174,9 @@ mad version  [--json]                                           # extended
 | `mad refresh --json` | `serve`の`refresh`、`MADOperationRefresh`／`MADOperationRefreshComposed` | 行数とソース状態を持つ結果オブジェクト |
 | `mad result` | `serve`の`node-result`、`MADDocumentDataProtocol` | 更新せずに公開済みキャッシュを読む |
 | `mad export --query ID` | `serve`の`export`、`MADReportExporterRegistry` | 単発の配線のみ |
-| `mad madql` | SELECT本体には`MADSQLParser`／`MADSQLStatementResolver`、プログラムには`Rptq`グラフ | プログラムパーサー、エミッタ、グラフ差分、ステージング適用（`madql-spec.md`§2と§6を参照） |
+| `mad madql run` | `MADQueryFull`とデータベースドライバ。ドキュメントなし | ドキュメントなしの実行器、ソースバインディング／認可、結果オブジェクト |
+| `mad madql check`／`emit`／`apply` | SELECT本体には`MADSQLParser`／`MADSQLStatementResolver`、編集プログラムには`Rptq`グラフ | プログラムパーサー、エミッタ、グラフ差分、ステージング適用（`madql-spec.md`§2と§6を参照） |
+| `mad madql save`（将来） | ストア書き込みとid割り当て | スタンドアロン定義の保存ブリッジ |
 | `mad layout` | `serve`の`layout-model`と9つの変更 | 正規JSONエミッタ、ステージングされ競合を検査する適用器 |
 | `mad credentials` | `docs/developers/data-sources.md`§3.3と§3.5 | バインディングファイルとエンドポイント検証器。エンジンストアなし |
 
@@ -393,11 +401,40 @@ mad refresh /srv/reports/ledger.mad --credentials-file /etc/mad/credentials.json
  "columns":[...],"rows":[...],"generation":"G1"}
 ```
 
-呼び出し元は`available.rowCount`をこの試行の結果として読んではなりません。`attempt.error.source`は失敗しているリーフを名指し、`available.query`は以前の結果が利用可能なノードを識別します。新しいパスには`available`がありません。`mad result`はエラーになり、クエリを名指します。
+呼び出し元は`available.rowCount`をこの試行の結果として読んではなりません。`attempt.error.source`は失敗しているリーフを名指し、トップレベルの`query`は以前の結果が利用可能なノードを識別します。新しいパスには`available`がありません。`mad result`はエラーになり、クエリを名指します。
 
 **ギャップ。** 認証情報ファイル、ソースごとのバインディング、単発のノードごとの読み取りは存在しません。`mad credentials add`は接続を必要としてはなりません。保存されたソースフィールドを読み、エンドポイントを正規化します。エンドポイントを変更するとバインディングは無効になります。`apply --out NEW`は新しいパスを生成し、設計上バインディングを継承しません。
 
 **未解決。** `mad refresh --credentials-file`がコマンドライン上のエンドポイントのソースごとの上書きも受け付けるべきか（現在の`--host`などはコンポジション上で曖昧です）。推奨：`--source ID`と`--host/--port/--database`を、エンドポイント比較の前に対象リーフへ適用し、オペレータがドキュメントを編集せずにレプリカをテストできるようにします。
+
+### 4.5 設定済みソースに対してスタンドアロンMADQLプログラムを実行する
+
+**作業。** レポートに現れたことのない、異なるデータベースシステムの2つのテーブルを結合します。これはMADQLの目標です。`.mad`、レポートグラフ、レイアウトは必要ありません。
+
+**提案の呼び出し。** プログラムは`madql-spec.md`の§0.1の例です。`billing`はMySQLソースに、`ledger`はPostgreSQLにバインドします。呼び出し元は非秘密のバインディングと別個の認証情報ファイルを供給します。
+
+```sh
+mad madql run balance.madql --bindings sources.json \
+    --credentials-file credentials.json --format json
+```
+
+バインディングファイルはドライバとエンドポイントのフィールドのみを保持し、認証情報はその外とプログラムの外に留まります。欠落または未検証のバインディングは`E_SOURCE`（終了6）です。接続できない、または認証情報を拒否するソースはクエリ失敗（終了4）です。`--against report.mad`は任意で、ドキュメントのソースから名前を解決します。プログラムテキストは変わりません。`mad madql save balance.madql --out balance.mad`は定義をドキュメントへ保存する将来の橋渡しで、最初の成果物の一部ではありません。
+
+**期待される結果。** 呼び出し元は、レンダリングされたレポートではなく、プログラムの順序付き列、型付き行、行数を受け取ります。
+
+```json
+{"ok":true,"command":"madql run",
+ "columns":[{"name":"invoice_id","type":"Integer"},
+            {"name":"customer_id","type":"Integer"},
+            {"name":"total","type":"Number"},
+            {"name":"amount","type":"Number"}],
+ "rows":[[1,100,40,10],[1,100,40,15],[2,200,60,null]],
+ "rowCount":3}
+```
+
+`--format csv`と`--format text`は同じテーブルを書き、`--out`はそれをファイルへ書きます。結果は`.mad`ではなくテーブルです。`apply`は別個の編集ワークフローで、`--against BASE --out NEW`を取り、ベースのレイアウト、グループ、ソース、メタデータを保持します。
+
+**依存。** このワークフローは明確化された目標で、目標のレイアウト非依存の射影、ソースバインディング／認可契約、ドキュメントなしの実行器を必要とします。M1bは既存ドキュメント編集のままで、スタンドアロン実行はその後に続きます。§10のマイルストーン順序はそれ以外は変わりません。
 
 ---
 
@@ -590,6 +627,8 @@ mad refresh /srv/reports/ledger.mad --credentials-file /etc/mad/credentials.json
 
 M1a／M1bは意図的にレイアウトとコンポジションのオーサリングを`serve`に残します。それは作業のギャップではなく、出荷済みのオーサリングエンジンであり、テキスト形式を設計する前に2つ目のレイアウト表面を構築するのを避けます。M1を分割することで、低リスクのディスカバリ／操作作業が、MADQLが必要とするグラフ差分を待たないようにします。
 
+明確化されたMADQL目標は実際の依存を追加します。`mad madql run`はレイアウト非依存の射影、ソースバインディング／認可契約、ドキュメントなしの実行器を必要とします。それはM1bではなく、M1bは既存ドキュメント編集のままです。スタンドアロン実行はM1bの後に続き、M1a／M1b／M2／M3の順序はそれ以外は変わりません。
+
 ---
 
 ## 11. 未解決の決定
@@ -602,6 +641,7 @@ M1a／M1bは意図的にレイアウトとコンポジションのオーサリ�
 6. **`--credentials`のargv秘密。** 互換性のために残すか、散文で非推奨にするか、削除するか。推奨：残し、警告し、ファイルを文書化された経路にします。
 7. **終了コード6と7。** ディスパッチャ一覧（§12）の後に凍結します。将来のコマンドが別個のエラークラスを必要とする場合は、振り直しではなく8を得ます。
 8. **クエリスコープのエンドポイント上書き。** コンポジション上の`--source`と`--host`／`--port`／`--database`か、上書きなしとするか。推奨：`--source`形式を認証情報のエンドポイント比較前に適用します。
+9. **スタンドアロンMADQL実行。** ソースバインディング形式と認可、ドキュメントなしの実行器と結果マテリアライズ、`.mad`への保存は、[`madql-spec.md`](madql-spec.html)§8の決定13〜15における未解決の選択肢です。このドラフトは呼び出し、結果エンベロープ、終了コードを担い、バインディングやストレージの設計は選びません。
 
 ---
 

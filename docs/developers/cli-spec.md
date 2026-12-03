@@ -208,7 +208,10 @@ mad refresh  DOC [--query ID] [--json]
 mad result   DOC [--query ID] [--json]
 mad export   DOC --format NAME [--query ID] [--out PATH] [--deterministic]
 mad write    DOC --out PATH [--reproducible]                    # unchanged
-mad madql    check PROGRAM [--against BASE] [--json]
+mad madql    run   PROGRAM [--bindings FILE] [--credentials-file FILE]
+                   [--against DOC] [--format json|csv|text] [--out PATH] [--json]
+             save  PROGRAM --out NEW.mad [--bindings FILE]          # future
+             check PROGRAM [--against BASE | --bindings FILE] [--json]
              emit  BASE [--out PATH]
              apply PROGRAM --against BASE --out NEW [--json]
 mad layout   emit  DOC [--query ID] [--out PATH]                # M1a
@@ -225,6 +228,13 @@ mad version  [--json]                                           # extended
 selects stdout. A path containing spaces is one argv element; the tool performs no glob
 expansion.
 
+`mad madql run` is the target standalone workflow: it executes the program against sources
+bound by the caller and returns a tabular result; no `.mad` is required. `mad madql apply` is
+the existing-document editing workflow: it edits a base document and preserves its layout and
+surrounding state. `--against DOC` on `run` optionally resolves source names from a
+document's sources; it is not required. `save` is a future bridge from a standalone program
+to a `.mad` and is not part of the first deliverable.
+
 ### 3.1 What each release makes sufficient
 
 | Interface | What it is sufficient for | Chinook example |
@@ -232,7 +242,8 @@ expansion.
 | Today: `mad serve` | Every authoring and operation step; the one-shot verbs only read, run, and copy | Create, add tables and the join, author the label and data fields, refresh, export, save |
 | Today: one-shot | `inspect`, `schema`, `query`, `refresh`, `export`, `write` | Read the saved document, refresh it, export CSV |
 | M1a: one-shot discovery and operation | `inspect`/`describe`/`query`/`refresh`/`result` JSON, `layout emit`, credentials file | Discover the saved graph, refresh with a binding, read the prior result, emit the layout |
-| M1b: one-shot query text | `mad madql check`/`emit`/`apply` for an existing graph | Change a predicate or join without touching the layout |
+| M1b: one-shot query text (editing) | `mad madql check`/`emit`/`apply` for an existing graph | Change a predicate or join without touching the layout |
+| Target: standalone run | `mad madql run` with bindings and credentials; no `.mad` | Join billing and ledger with no report |
 | M2: one-shot authoring | `mad create`, `layout check`/`apply`, composition verbs, `export --query` | Create from an empty directory, apply a query and layout, export a node |
 
 **M1a does not add a second authoring path for layout or composition.** Those jobs already run
@@ -251,7 +262,9 @@ conveniences. M3 adds the native macOS binary and the iOS adapter.
 | `mad refresh --json` | `serve` `refresh`; `MADOperationRefresh` / `MADOperationRefreshComposed` | A result object with row count and source status |
 | `mad result` | `serve` `node-result`; `MADDocumentDataProtocol` | Read the published cache without refreshing |
 | `mad export --query ID` | `serve` `export`; `MADReportExporterRegistry` | One-shot plumbing only |
-| `mad madql` | `MADSQLParser`/`MADSQLStatementResolver` for the SELECT body; `Rptq` graph for the program | A program parser, emitter, graph differ, and staged apply (see `madql-spec.md` §2 and §6) |
+| `mad madql run` | `MADQueryFull` and the database drivers; no document | A document-free executor, source binding/authorization, and a result object |
+| `mad madql check`/`emit`/`apply` | `MADSQLParser`/`MADSQLStatementResolver` for the SELECT body; `Rptq` graph for the edit program | A program parser, emitter, graph differ, and staged apply (see `madql-spec.md` §2 and §6) |
+| `mad madql save` (future) | Store write and id allocation | A standalone-definition save bridge |
 | `mad layout` | `serve` `layout-model` and the nine mutations | A canonical JSON emitter; a staged, conflict-checked applier |
 | `mad credentials` | `docs/developers/data-sources.md` §3.3 and §3.5 | The binding file and endpoint verifier; no engine store |
 
@@ -601,6 +614,49 @@ composition). Recommendation: `--source ID` plus `--host/--port/--database`, app
 leaf before the endpoint comparison, so an operator can test a replica without editing the
 document.
 
+### 4.5 Run a standalone MADQL program against configured sources
+
+**Job.** Join two tables from different database systems that have never appeared in a
+report. This is the MADQL target; it does not need a `.mad`, a report graph, or a layout.
+
+**Proposed invocation.** The program is the §0.1 example in `madql-spec.md`; `billing` binds
+to a MySQL source and `ledger` to PostgreSQL. The caller supplies non-secret bindings and a
+separate credentials file:
+
+```sh
+mad madql run balance.madql --bindings sources.json \
+    --credentials-file credentials.json --format json
+```
+
+The bindings file holds only the driver and endpoint fields; credentials stay outside it and
+outside the program. A missing or unverified binding is `E_SOURCE` (exit 6); a source that
+cannot connect or rejects a credential is a query failure (exit 4). `--against report.mad`
+optionally resolves the names from a document's sources; the program text does not change.
+`mad madql save balance.madql --out balance.mad` is the future bridge that stores the
+definition in a document; it is not part of the first deliverable.
+
+**Expected result.** The caller receives the program's ordered columns, typed rows, and row
+count, not a rendered report:
+
+```json
+{"ok":true,"command":"madql run",
+ "columns":[{"name":"invoice_id","type":"Integer"},
+            {"name":"customer_id","type":"Integer"},
+            {"name":"total","type":"Number"},
+            {"name":"amount","type":"Number"}],
+ "rows":[[1,100,40,10],[1,100,40,15],[2,200,60,null]],
+ "rowCount":3}
+```
+
+`--format csv` and `--format text` write the same table; `--out` writes it to a file. The
+result is a table, not a `.mad`: `apply` is the separate editing workflow, which takes
+`--against BASE --out NEW` and preserves the base's layout, groups, sources, and metadata.
+
+**Dependency.** This workflow is the clarified target and needs the target's layout-
+independent projection, source-binding/authorization contract, and a document-free executor.
+M1b remains the existing-document edit; the standalone run follows it. The milestone order
+in §10 is otherwise unchanged.
+
 ---
 
 ## 5. The shell and automation contract
@@ -917,6 +973,11 @@ the job — it is the shipped authoring engine — and it avoids building a seco
 before the text form is designed. Splitting M1 keeps the low-risk discovery/operation work
 from waiting on the graph differ that MADQL requires.
 
+The clarified MADQL target adds a real dependency: `mad madql run` requires layout-
+independent projection, a source-binding/authorization contract, and a document-free
+executor. It is not M1b; M1b remains the existing-document edit. The standalone run follows
+M1b, and the M1a/M1b/M2/M3 sequence is otherwise unchanged.
+
 ---
 
 ## 11. Open decisions
@@ -941,6 +1002,10 @@ from waiting on the graph differ that MADQL requires.
 8. **Query-scoped endpoint overrides.** `--source` plus `--host`/`--port`/`--database` on a
    composition, or no overrides at all? Recommendation: the `--source` form, applied before
    the credential endpoint comparison.
+9. **Standalone MADQL run.** The source-binding format and authorization, the document-free
+   executor and result materialization, and saving to a `.mad` are the open choices in
+   [`madql-spec.md`](madql-spec.html) §8 decisions 13–15. This draft owns the invocation,
+   result envelope, and exit codes; it does not choose the binding or storage design.
 
 ---
 

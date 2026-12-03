@@ -22,95 +22,214 @@ Tests, kein Beleg über eine ausgelieferte Binärdatei.
 
 ---
 
-## 0. Gestaltungsabsicht und Geschichte
+## 0. Der Zielvertrag
 
-Der erste MADQL-Vorschlag vor der Engine-Durchsicht begann mit einem sauberen relationalen
-Modell: jede Abfrage — Blatt oder Komposition — hatte ein benanntes, geordnetes
-Ausgabeschema; ein Blatt war ein `SELECT` mit expliziten Projektionen und Aliasen; eine
-zusammengesetzte Abfrage las die Ausgaben anderer Knoten. Die ausgelieferte Engine speichert
-das für ein Blatt nicht. Das `SELECT` eines Blatts ist die Menge der Felder, die seine
-Layoutelemente, Verknüpfungen, Gruppen und nachgelagerten Verbraucher verlangen, geordnet
-nach dem erzeugten Alias; der Blatt-Compiler ignoriert `outputKey` und `outputIndex`. Die
-Überarbeitung behielt die Absicht der Graphbearbeitung und Bewahrung bei und verlagerte die
-Blattprojektion in das Zielprofil.
+MADQL soll eine eigenständige relationale Abfragesprache über benannte, konfigurierte
+Datenquellen sein. Mit Quellenbindungen und Autorisierung kann ein Autor auf zugängliche
+Relationen verweisen, neue Joins und Zwischenabfragen definieren und das Programm ausführen,
+um ein tabellarisches Ergebnis zu erhalten. Ein `.mad`-Dokument, ein bereits vorhandener
+Berichtsgraph und ein Berichtslayout sind für diesen Anwendungsfall alle optional: Nichts
+davon ist erforderlich, um ein MADQL-Programm zu schreiben oder auszuführen.
 
-| Fähigkeit im ersten Vorschlag | Status in diesem Entwurf | Warum |
+Das Programm benennt seine Quellen; der Aufrufer bindet jeden Namen an eine konfigurierte
+Datenquelle und liefert die Autorisierung. Zugangsdaten erscheinen nie im Programm. Die
+expliziten Ausgaben des Programms, nicht ein Berichtslayout, bestimmen die Ergebnisspalten.
+Ein `.mad` kann optional Quellenbindungen liefern, wenn der Aufrufer ein Dokument besitzt,
+dessen Quellen passen, oder die gespeicherte Definition aufnehmen; nichts davon ist zum
+Ausführen erforderlich.
+
+### 0.1 Ausgearbeitetes Beispiel: zwei Datenbanksysteme, kein Bericht
+
+Das Folgende ist **illustrative Ziel-Syntax**, keine ausgelieferte Grammatik und nicht die
+Bearbeitungsgrammatik von Kern 1 aus §4:
+
+```
+MADQL 1;
+SOURCE billing;          -- a logical source name
+SOURCE ledger;
+
+QUERY invoices ON billing AS
+  SELECT InvoiceId AS invoice_id, CustomerId AS customer_id, Total AS total
+  FROM Invoice;
+
+QUERY payments ON ledger AS
+  SELECT InvoiceId AS invoice_id, Amount AS amount
+  FROM Payment;
+
+QUERY balance AS
+  SELECT i.invoice_id, i.customer_id, i.total, p.amount
+  FROM invoices AS i
+  LEFT JOIN payments AS p ON i.invoice_id = p.invoice_id;
+
+ROOT balance;
+```
+
+`billing` ist eine MySQL-Quelle und `ledger` eine PostgreSQL-Quelle. Keine der Tabellen ist je
+in einem `.mad`-Bericht erschienen; es gibt kein Layout. Der Aufrufer bindet die Namen:
+
+```json
+{"billing":{"driver":"mysql","host":"billing.example.com","port":3306,"database":"billing"},
+ "ledger":{"driver":"postgres","host":"ledger.example.com","port":5432,"database":"ledger"}}
+```
+
+und führt aus:
+
+```sh
+mad madql run balance.madql --bindings sources.json \
+    --credentials-file credentials.json --format json
+```
+
+Die `SELECT`-Listen der Blätter bestimmen die Ausgabespalten und die Reihenfolge jedes Blatts;
+das `SELECT` der Wurzel bestimmt das Ergebnis. Mit den Invoice-Zeilen `(1,100,40)` und
+`(2,200,60)` und den Payment-Zeilen `(1,10)`, `(1,15)`, `(3,0)` erhält der Aufrufer die
+geordneten Spalten `invoice_id`, `customer_id`, `total`, `amount` und die Zeilen `(1,100,40,10)`,
+`(1,100,40,15)`, `(2,200,60,NULL)`:
+
+```json
+{"ok":true,"command":"madql run",
+ "columns":[{"name":"invoice_id","type":"Integer"},
+            {"name":"customer_id","type":"Integer"},
+            {"name":"total","type":"Number"},
+            {"name":"amount","type":"Number"}],
+ "rows":[[1,100,40,10],[1,100,40,15],[2,200,60,null]],
+ "rowCount":3}
+```
+
+Die Ergebnisform und das Quellenbindungsformat sind illustrativ; der CLI-Entwurf besitzt den
+Kommandovertrag. Was nicht illustrativ ist, ist der Vertrag: Quellennamen werden außerhalb
+des Texts gebunden, Zugangsdaten stehen außerhalb des Texts, und die Ausgaben des Programms
+bestimmen die Spalten.
+
+Bis die Zielgrammatik geschrieben ist, sind dies die einzigen Zielregeln, auf die sich dieses
+Beispiel stützt: ein `SOURCE` deklariert einen logischen Namen, den der Aufrufer binden muss;
+ein Blatt-`SELECT` projiziert nur seine aufgelisteten Felder, unter den Aliasen, in der
+Reihenfolge; `FROM`/`JOIN` folgen denselben Regeln für genau eine Gleichheit und von links nach
+rechts wie §5.4; ein zusammengesetztes `SELECT` projiziert die Ausgabespalten seiner Eingaben;
+`ROOT` ist der zurückgegebene Knoten; eine fehlende Bindung ist `E_SOURCE`; ein
+Quellenverbindungs- oder Autorisierungsfehler ist ein Abfragefehler. Andere Schreibweisen im
+Beispiel sind illustrativ.
+
+### 0.2 Layoutunabhängige Projektion ist eine Zielanforderung
+
+Das Ziel verlangt, dass die Abfrage, nicht ein Berichtslayout, bestimmt, was sie offenlegt. Das
+Programm deklariert Ausgaben; eine Quellabfrage mit expliziten Ausgaben legt genau diese
+Spalten offen, und eine zusammengesetzte Abfrage legt ihre geordneten Ausgaben offen. Felder,
+die nur für Joins, Filter oder Gruppierung benötigt werden, dürfen intern abgerufen werden,
+sind aber nicht Teil des öffentlichen Ergebnisses. `SELECT *` darf als Kurzschreibweise für
+alle deklarierten Felder in einer definierten Reihenfolge erlaubt sein, aber es darf nicht
+„das Layout entscheidet“ bedeuten.
+
+Die Implementierung, die Speicherdarstellung und der Migrationspfad bleiben Designentscheidungen:
+ob explizite Ausgaben `outputKey`/`outputIndex` wiederverwenden, eine neue Projektionsentität
+oder einen Pro-Abfrage-Modus; ob versteckte Verknüpfungsschlüssel erlaubt sind; wie ein
+Legacy-`.mad` sich dafür entscheidet; und wie ein eigenständiges Programm, wenn es gespeichert
+wird, dargestellt wird. §2.2.5 gibt die Zielentwürfe und §8 die offenen Wahlen. Das
+Bearbeitungsprofil für vorhandene Dokumente (§1.1, §2–§6) leitet die Felder eines Blatts
+weiterhin aus dem Layout des Dokuments ab und ist die erste Lieferung, nicht der Zielvertrag.
+
+### 0.3 Gestaltungsabsicht und Geschichte
+
+Der erste Vorschlag vor der Engine-Durchsicht begann mit einem sauberen relationalen Modell:
+jede Abfrage — Blatt oder Komposition — hatte ein benanntes, geordnetes Ausgabeschema; ein
+Blatt war ein `SELECT` mit expliziten Projektionen und Aliasen; eine zusammengesetzte Abfrage
+las die Ausgaben anderer Knoten. Die ausgelieferte Engine speichert das für ein Blatt nicht.
+Die Überarbeitung behielt die Absicht der Graphbearbeitung und Bewahrung bei und verlagerte
+die Blattprojektion in das Zielprofil. Die geklärte Produktentscheidung macht dieses Ziel nun
+ausdrücklich: eine eigenständige Abfrage über konfigurierte Quellen mit layoutunabhängiger
+Projektion.
+
+| Fähigkeit | Status in diesem Entwurf | Warum |
 | --- | --- | --- |
-| Explizite Blattprojektion und Aliase | Zurückgestellt; offene Entscheidung 1 | Der Blatt-Compiler hat keine gespeicherte Projektion, die er beachtet |
-| Geordnetes Ausgabeschema an jeder Abfrage | Teilweise: Komposition ja, Blatt nein | `outputKey`/`outputIndex` werden nur vom Kompositions-Compiler beachtet |
+| Explizite Blattprojektion und Aliase | **Zielanforderung**; Implementierung offen | Das Ziel-Ausgabeschema darf nicht von einem Layout abhängen |
+| Geordnetes Ausgabeschema an jeder Abfrage | **Zielanforderung**; Komposition funktioniert heute | `outputKey`/`outputIndex` werden heute nur vom Kompositions-Compiler beachtet |
+| Eigenständige Quellenbindung | **Zielanforderung**; Bindungsformat offen | Ein Programm benennt Quellen; der Aufrufer bindet sie an konfigurierte Quellen |
 | Prädikate | Enthalten | Das Prädikatmodell unterstützt flache AND-Vergleiche |
-| Gruppen und Sortierung | Bewahrt, nicht ausgedrückt | Gruppen besitzen auch Berichtsabschnitte; Layout-Kopplung |
-| Erstellung und ID-Zuweisung | An das Zielprofil zurückgestellt | Kern 1 bearbeitet ein vorhandenes Dokument |
+| Gruppen und Sortierung | Im Bearbeitungsprofil bewahrt; Zielgruppierung künftig | Gruppen besitzen auch Berichtsabschnitte; Layout-Kopplung |
+| Erstellung und ID-Zuweisung | Eigenständiger Text benennt Abfragen; Speichern in ein `.mad` zurückgestellt | Das Bearbeitungsprofil verlangt Speicher-IDs; das Ziel nicht |
 | Nativer SQL-Eingabetext | Keine semantische Eingabe; Herkunft bewahrt | Der kompilierte Graph ist die Abfrage; `sqlSourceText` ist Herkunft |
 | Knoten außerhalb der Hülle der Wurzel | Enthalten | Jeder Knoten in einer Komposition ist ein Bericht |
 | Layout-Austausch | Getrennt (CLI-Spezifikation §7) | Layout ist kein Abfragetext |
 
 Das langfristige Ziel ist unverändert: eine Mehrquellenabfrage definieren, die ohne ein
-Berichtslayout verstanden und verwendet werden kann. Das Zielprofil (§1.1) und Entscheidung 1
-(§8) tragen es.
+Berichtslayout verstanden und verwendet werden kann. Das geklärte Ziel macht es zu einer
+Anforderung; §1.1 und Entscheidung 1 tragen die Liefer- und Designentscheidungen.
 
 ---
 
 ## 1. Was MADQL ist und was es nicht ist
 
-MADQL ist eine textuelle Projektion des Abfragegraphen, den ein `.mad`-Dokument bereits
-speichert. Ein Programm bezeichnet eine Bearbeitung dieses Graphen: welche Quellen die
-Abfragen lesen, welche Tabellen und Upstream-Abfragen jede Abfrage speisen, wie sie verknüpft
-werden, welche Filter gelten, welcher Knoten die Wurzel ist und welche Ausgabespalten sie
-veröffentlicht (eine zusammengesetzte Abfrage immer; ein Blatt im Zielprofil). Es bezeichnet
-nicht das Berichtslayout, die Verbindungsendpunkte, die Zugangsdaten, die materialisierten
-Zeilen oder die Dokumentmetadaten.
+MADQL hat zwei Betriebsprofile. Im **Ziel** (§0) ist es eine eigenständige relationale
+Abfragesprache: ein Programm definiert seine eigenen Abfragen, Quellennamen werden vom
+Aufrufer an konfigurierte Datenquellen gebunden, und explizite Ausgaben bestimmen das
+Ergebnis; kein `.mad`, Berichtsgraph oder Layout ist erforderlich. Im
+**Bearbeitungsprofil für vorhandene Dokumente** (§1.1, §2–§6) ist ein Programm eine textuelle
+Projektion des Abfragegraphen, den ein `.mad` bereits speichert: es bearbeitet diesen Graphen,
+behält die Abfragemitgliedschaft und die Wurzel des Dokuments bei, löst Speicherbezeichner auf
+und bewahrt das Layout und den umgebenden Zustand. Das Bearbeitungsprofil ist die erste
+Lieferung, nicht der Zielvertrag.
 
 | Anliegen | Eigentümer |
 | --- | --- |
-| Programmgrammatik, Namensräume, kanonischer Text, Abfragegraph-Abbildung, Bewahrungsregeln | diese Datei |
-| Kommandos, Argumente, Streams, Exit-Status, JSON-Umschläge, Zugangsdaten, Bindungen, Layout-Austausch, Plattformadapter | [`cli-spec.md`](cli-spec.html) |
+| Zielgrammatik, Quellenreferenzen, Projektion, statische Semantik, kanonischer Text, Ergebnisform | diese Datei |
+| Eigenständiger Lauf, Quellenbindungen, Autorisierung, Zugangsdaten, Ausgabe-Umschläge, `emit`/`apply`-Kommandos | [`cli-spec.md`](cli-spec.html) |
+| Abfragegraph-Abbildung und Bewahrungsregeln für das Profil für vorhandene Dokumente | diese Datei |
 | Übersetzung eines eingefügten `SELECT` in eine Abfrage | [`docs/developers/sql-entry.md`](sql-entry.html) |
 | Dokument- und Speicherformat, Zeilenidentität von Abfragen, Layout-Zeilen | [die `.mad`-Formatspezifikation](../README.html) und `MAD/Source/rptq/store/MADStoreSchema.m` |
 
-Daraus folgen drei Konsequenzen, und sie bestimmen den Rest dieser Datei.
+Drei Regeln gelten in beiden Profilen:
 
-1. **Ein Programm bearbeitet; es erstellt kein Dokument.** Kern 1 verlangt ein Basisdokument
-   und behält dessen Abfragemitgliedschaft und Wurzelidentität. Ein Dokument zu erstellen ist
-   eine CLI-Operation. Eine neue Abfrage-ID zuzuweisen ist ein späteres Profil (§8).
-2. **Ein Programm trägt nie ein Geheimnis oder einen Endpunkt.** Eine Quellendeklaration bindet
-   ein programmlokales Symbol über seinen Speicherbezeichner an eine vorhandene
-   `RptqDatabase`-Zeile. Sie trägt keinen Host, Port, keine Datenbank, keinen Benutzernamen,
-   kein Passwort und keinen Verbindungsstring. Diese sind Dokument- und Laufzeitzustand.
-3. **Ein Programm trägt nie ein Layout.** Feldidentitäten, Abschnitte, Elemente und ihre
-   Bindungen werden durch die Bearbeitung bewahrt, nicht in ihr ausgedrückt. Layout-Austausch
-   ist §7 der CLI-Spezifikation, nicht diese Datei.
+1. **Kein Geheimnis und kein Endpunkt steht im Programm.** Im Ziel bindet der Aufrufer einen
+   logischen Quellennamen an eine konfigurierte Quelle und liefert die Autorisierung. Im
+   Bearbeitungsprofil bindet eine Quellendeklaration über ihren Speicherbezeichner an eine
+   vorhandene `RptqDatabase`-Zeile. Das Programm trägt nie einen Host, Port, keine Datenbank,
+   keinen Benutzernamen, kein Passwort und keinen Verbindungsstring.
+2. **Kein Layout steht im Programm.** Das Ziel hat keines. Das Bearbeitungsprofil bewahrt das
+   Layout des Dokuments und drückt es nicht aus; Layout-Austausch ist §7 der CLI-Spezifikation.
+3. **Ausgaben sind die Sache des Programms.** Das Ziel verlangt explizite Ausgaben, und sie
+   bestimmen die Spalten. Das Bearbeitungsprofil leitet die Felder eines Blatts aus dem Layout,
+   den Verknüpfungen, Gruppen und Verbrauchern des Dokuments ab; das ist das Verhalten, das die
+   erste Lieferung bewahren muss.
+
+Das Bearbeitungsprofil legt zusätzlich die Abfragemitgliedschaft und die Wurzelidentität fest,
+verwendet Speicherbezeichner und bewahrt Layouts, Gruppen, Quellen und Metadaten. Diese Regeln
+gelten nur für dieses Profil; sie schränken das Ziel nicht ein.
 
 ### 1.1 Zwei Profile
 
-| Fähigkeit | Anfangsprofil: ein vorhandenes Dokument bearbeiten | Zielprofil: layoutunabhängiges Authoring |
+| Fähigkeit | Zielprofil: eigenständige Abfrage | Anfangsprofil: ein vorhandenes Dokument bearbeiten |
 | --- | --- | --- |
-| Basisdokument | Erforderlich; Abfragemitgliedschaft und Wurzel stammen aus der Basis | Darf Abfragen erstellen; Quellen bleiben eine CLI/`serve`-Operation |
-| Blattprojektion | Layoutgetrieben; als `SELECT *` geschrieben | Explizite, geordnete Blattausgaben |
-| Kompositionsausgaben | Explizites `field AS key` | Explizites `field AS key` |
-| Gruppen und Aggregation | Bewahrt, nicht ausgedrückt | Ausgedrückt und bearbeitet |
-| Layout | Bewahrt; nicht ausgedrückt | Darf separat verfasst werden |
-| Ergebnisschema | Hängt vom Layout, den Verknüpfungen, Gruppen und Verbrauchern des Dokuments ab | Durch das Programm definiert |
-| Öffentliches Schema | Das gesamte aktive-plus-erforderliche Ergebnis | Nur Ausgaben; private Felder sind nicht adressierbar |
-| Verknüpfungsschlüssel | Jedes Schemafeld, das ein Elternteil verlangt | Muss eine Ausgabe sein oder ein deklarierter versteckter Schlüssel (Entscheidung 1 und §2.2.5) |
+| Basisdokument | Optional; keines erforderlich | Erforderlich; Abfragemitgliedschaft und Wurzel stammen aus der Basis |
+| Quellenbindung | Aufrufer bindet logische Namen an konfigurierte Quellen | `SOURCE ... ID` bindet vorhandene `RptqDatabase`-Zeilen |
+| Autorisierung | Aufrufer liefert Zugangsdaten außerhalb des Texts | Aufrufer liefert Zugangsdaten bei der Aktualisierung; kein Geheimnis im Dokument |
+| Speicherbezeichner | Keine im Programm | Abfrage-, Quellen- und Feld-Speicher-IDs sind die Identität |
+| Blattprojektion | Explizite, geordnete Ausgaben (**Zielanforderung**) | Layoutgetriebene aktive Felder; `SELECT *` geschrieben |
+| Kompositionsausgaben | Explizite, geordnete Ausgaben | Explizites `field AS key` |
+| Gruppen und Aggregation | Ziel-Grammatikerweiterung; künftig | Bewahrt, nicht ausgedrückt |
+| Layout | Keines erforderlich | Bewahrt; nicht ausgedrückt |
+| Ergebnisschema | Durch das Programm definiert | Hängt vom Layout, den Verknüpfungen, Gruppen und Verbrauchern ab |
+| Öffentliches Schema | Nur Ausgaben; private Felder nicht adressierbar | Das gesamte aktive-plus-erforderliche Ergebnis |
+| Verknüpfungsschlüssel | Ausgaben oder ein deklarierter versteckter Schlüssel (offenes Design) | Jedes Schemafeld, das ein Elternteil verlangt |
+| Persistenz | Text; Speichern in ein `.mad` ist eine künftige Fähigkeit | Bearbeitet das vorhandene `.mad` |
 
-Das Anfangsprofil ist Kern 1. Das Zielprofil ist das längerfristige Ziel: eine layoutunabhängige
-Mehrquellenabfrage, die aus Text verfasst werden kann, ohne dass ein Berichtslayout ihre Spalten
-entscheidet. Die explizite, geordnete Blattprojektion ist das entscheidende Merkmal des
-Zielprofils; sie bleibt offen (Entscheidung 1 in §8), nicht angenommen.
+Das Zielprofil ist das geklärte Ziel. Layoutunabhängige Projektion ist eine Anforderung; die
+Implementierung, die Speicherdarstellung und der Migrationspfad bleiben Entscheidungen (§0.2,
+§8). Das Anfangsprofil ist Kern 1 und die erste Lieferung.
 
-Der vorhandene SQL-Eingabe-Compiler wird für den `SELECT`-Körper wiederverwendet, aber nicht
-für seine Ersetze-die-Abfrage-Politik. SQL-Eingabe löscht und erzeugt die Abfrage neu und kann
-Layout-Referenzen verwaisen lassen; MADQL muss die Feldidentität bewahren und eine Bearbeitung
-verweigern, die eine Layout-, Gruppen- oder Elternreferenz verwaisen würde (siehe §6.3). Die
-beiden sind in der Syntax kompatibel und in der Bewahrung unterschiedlich.
+Der vorhandene SQL-Eingabe-Compiler wird für den `SELECT`-Körper im Bearbeitungsprofil
+wiederverwendet, aber nicht für seine Ersetze-die-Abfrage-Politik. SQL-Eingabe löscht und
+erzeugt die Abfrage neu und kann Layout-Referenzen verwaisen lassen; das Bearbeitungsprofil
+muss die Feldidentität bewahren und eine Bearbeitung verweigern, die eine Layout-, Gruppen-
+oder Elternreferenz verwaisen würde (siehe §6.3). Der Compiler des Ziels darf den Körperparser
+teilen, aber seine Ausgabe- und Quellenbindungssemantik sind seine eigenen.
 
 ---
 
-## 2. Was das Dokument darstellen kann
+## 2. Was das Profil für vorhandene Dokumente darstellen kann
 
-Dieser Abschnitt ist der Teil der Spezifikation, der keine Geschmacksfrage ist. Er hält den
-ausgelieferten Speicher und Compiler fest; die Sprache ist um sie herum gebaut.
+Dieser Abschnitt hält den ausgelieferten Speicher und Compiler fest, die das Bearbeitungsprofil
+bewahren muss. Das eigenständige Zielprofil darf dieselben Engine-Grundelemente
+wiederverwenden, aber seine Quellenbindung, Persistenz und Projektionsdarstellung sind offen
+(§0.2). Nichts in diesem Abschnitt schränkt die Zielsprache ein.
 
 ### 2.1 Der Abfragegraph
 
@@ -175,8 +294,8 @@ Daher:
 
 Wenn das Produkt eine textdefinierte Blattprojektion braucht, ist das eine Compiler- und
 Speicherschreibänderung: Lassen Sie den Blatt-Compiler die vorhandenen
-`outputKey`/`outputIndex` an jedem `RptqQueryField` beachten. Das ist Entscheidung 1 in §8;
-Kern 1 nimmt es nicht an.
+`outputKey`/`outputIndex` an jedem `RptqQueryField` beachten. Das Ziel verlangt es
+(Entscheidung 1 in §8); das Bearbeitungsprofil setzt es nicht voraus.
 
 #### 2.2.1 Was `SELECT *` bedeutet
 
@@ -282,10 +401,10 @@ liefert, ist `node-result` oder ein Knoten-`export`.
 #### 2.2.5 Das Ziel des öffentlichen Schemas
 
 Heute hat ein Blatt keine Unterscheidung zwischen öffentlich und privat. Seine materialisierte
-Tabelle enthält die aktiven und erforderlichen Felder, und ein Elternteil kann auf jedes
-davon verweisen, indem es das Feld erforderlich macht. Ein Layoutfeld hinzuzufügen kann eine
-Spalte hinzufügen, die ein Verbraucher lesen könnte; es zu entfernen kann die Spalte
-entfernen. Das Schema ist eine Funktion des Dokuments, nicht der Abfrage.
+Tabelle enthält die aktiven und erforderlichen Felder, und ein Elternteil kann auf jedes davon
+verweisen, indem es das Feld erforderlich macht. Ein Layoutfeld hinzuzufügen kann eine Spalte
+hinzufügen, die ein Verbraucher lesen könnte; es zu entfernen kann die Spalte entfernen. Das
+Schema ist eine Funktion des Dokuments, nicht der Abfrage.
 
 Das Zielprofil gibt einer Abfrage ein stabiles öffentliches Schema: ihre geordnete
 Ausgabeliste. Die Ergebnistabelle kann weiterhin private Felder für Layout, Joins, Gruppen
@@ -297,19 +416,17 @@ und Prädikate tragen, aber Verbraucher lösen nur Ausgaben auf. Drei Designs si
 | B. Ausgaben plus versteckte Schlüssel | Ausgaben plus deklarierte private Schlüssel | Auf einen privaten Schlüssel kann ein Elternteil verweisen, aber er wird nicht nach außen offengelegt | Braucht ein Versteckt-/Projektions-Flag und Resolver-Regeln; wahrscheinlich eine Speicherrevision |
 | C. Aktuell alle-erforderlich-sichtbar | Das gesamte aktive-plus-erforderliche Ergebnis | Jedes Schemafeld | Keine Änderung; kein stabiles Schema |
 
-Empfehlung: A für das Ziel, mit B nur, wenn ein echter Bericht einen Verknüpfungsschlüssel
-verbergen muss. C ist das Anfangsprofil. Bestehende Dokumente behalten C, es sei denn, der
-Autor entscheidet sich für A oder B.
-
 Beide Entwürfe verlangen eindeutige Ausgabeschlüssel und eine vollständige, duplikatfreie
 `outputIndex`-Reihenfolge. Das aktuelle `orderedOutputFieldsWithError:` prüft nur, ob ein nicht
 leerer Schlüssel existiert; ein Zielcompiler muss auch doppelte Schlüssel sowie doppelte oder
 lückenhafte Indizes zurückweisen.
 
-Ein Autor entscheidet sich für die expliziten Ausgaben, indem er die geordneten Ausgaben der
-Abfrage deklariert (ein künftiger GUI- oder `serve`-Ausgabeneditor und die
-Ziel-MADQL-Ausgabeliste) und den Projektionsmodus setzt; kein bestehendes Dokument ändert sich
-von selbst.
+Empfehlung: A für das Ziel, mit B nur, wenn ein echter Bericht einen Verknüpfungsschlüssel
+verbergen muss. C ist das Anfangsprofil. Bestehende Dokumente behalten C, es sei denn, der
+Autor entscheidet sich für A oder B. Ein Autor entscheidet sich, indem er die geordneten
+Ausgaben der Abfrage deklariert (ein künftiger GUI- oder `serve`-Ausgabeneditor und die
+Ziel-MADQL-Ausgabeliste) und ihren Projektionsmodus setzt; kein bestehendes Dokument ändert
+sich von selbst.
 
 Verfolgen Sie eine Ausgabe durch eine verschachtelte Komposition. Blatt L veröffentlicht
 `customer_id`, `company_name` und `city`; Elternteil P verknüpft `L.customer_id` und
@@ -377,7 +494,11 @@ zusammengesetzten Knoten in beliebiger endlicher Tiefe speisen. Der Graph muss a
 
 ---
 
-## 3. Das Programm
+## 3. Das Programm für vorhandene Dokumente
+
+Alles in diesem Abschnitt beschreibt das Bearbeitungsprofil. Das Zielbeispiel ist §0.1; die
+Grammatik und der Ergebnisvertrag des Ziels sind Gegenstand der Zielarbeit, nicht dieser
+Bearbeitungsform.
 
 ### 3.1 Beispiel
 
@@ -453,7 +574,7 @@ Außerhalb des Umfangs von Kern 1 und der Grund:
 | --- | --- | --- |
 | Eine Abfrage erstellen oder löschen | `E_REFERENCE` | Die Abfragemitgliedschaft gehört zur Basis; Zuweisung ist ein späteres Profil |
 | Eine Blattprojektion oder ein Alias in Kern 1 | `E_UNREPRESENTABLE` | Der Blatt-Compiler hat keine gespeicherte Projektion zu beachten |
-| Layoutunabhängige Blattprojektion | Außerhalb des Profils | Zielprofil; explizite geordnete Blattausgaben bleiben Entscheidung 1 |
+| Layoutunabhängige Blattprojektion | Außerhalb des Profils | **Zielanforderung**; Implementierung und Speicherung offen |
 | Ein freier Tabellenalias (`Invoice AS i`) | `E_UNREPRESENTABLE` | Aliase werden berechnet |
 | `GROUP BY`, `ORDER BY`, Aggregation | `E_SYNTAX` | Gruppen besitzen Berichtsabschnitte; ein späteres Profil |
 | `NATURAL`-, `CROSS`-, `EQUI`-Joins | `E_UNREPRESENTABLE` in einem Dokument; `E_SYNTAX` in einem Programm | Die Ein-Paar-Form des Generators passt nicht |
@@ -464,11 +585,12 @@ Außerhalb des Umfangs von Kern 1 und der Grund:
 
 ---
 
-## 4. Konkrete Syntax
+## 4. Konkrete Syntax für das Bearbeitungsprofil
 
 EBNF-Konvention: zitierte Terminals; Komma für Sequenz; `|` für Auswahl; `{}` null oder mehr;
 `[]` optional. Das Startsymbol verbraucht die gesamte Eingabe. Die lexikalischen Tokens unten
-sind atomar.
+sind atomar. Dies ist die Bearbeitungsgrammatik von Kern 1; die illustrative Syntax des Ziels
+ist §0.1, und seine endgültige Grammatik ist eine künftige Lieferung.
 
 ```ebnf
 program    = "MADQL", version, ";", {source}, query, {query}, "ROOT", symbol, ";" ;
@@ -528,7 +650,11 @@ Ein optionales `AS <name>` an einer Eingabe MUSS dem berechneten Alias der Einga
 
 ---
 
-## 5. Statische Semantik
+## 5. Statische Semantik des Bearbeitungsprofils
+
+Die Mitgliedschaftsregel, Speicherbezeichner, layoutabgeleiteten Felder und Bindungsregeln in
+diesem Abschnitt gehören zum Bearbeitungsprofil. Die Semantik des Ziels teilt die relationale
+Absicht, aber nicht diese Regeln der Dokumentidentität.
 
 ### 5.1 Namensräume und Identität
 
@@ -645,7 +771,12 @@ Ein optionales `AS <name>` an einer Eingabe MUSS dem berechneten Alias der Einga
 
 ---
 
-## 6. Serialisierung, Apply und Bewahrung
+## 6. Serialisierung, Apply und Bewahrung (Bearbeitungsprofil)
+
+`emit` und `apply` sind die Operationen des Bearbeitungsprofils. Der eigenständige Ziellauf
+verwendet sie nicht: sein Programm ist der Quelltext, und ihn auszuführen erzeugt ein
+Ergebnis, statt einen Bericht zu bearbeiten. Die Bewahrungsregeln unten sind es, die die
+erste Lieferung einhalten muss.
 
 ### 6.1 Kanonischer Text
 
@@ -821,9 +952,10 @@ Antwort auf „was mehr bräuchte MAD, bevor man aus einem leeren Verzeichnis ve
 
 ## 7. Abnahmekorpus
 
-Die IDs unten sind stabile Testnamen. Jede Zeile nennt eine Mutation oder ein Fixture und das
-beobachtbare Ergebnis. `L01`–`L12` überarbeiten den ursprünglichen Korpus; `L13`–`L23` fügen die
-Fälle hinzu, die die Durchsicht als fehlend erkannte.
+Die Fälle L und C sind Tests des Bearbeitungsprofils für vorhandene Dokumente. `L01`–`L12`
+überarbeiten den ursprünglichen Korpus; `L13`–`L23` fügen die Fälle hinzu, die die Durchsicht
+als fehlend erkannte. Die Fälle T sind eigenständige Ziel-Anforderungen; sie sind illustrativ
+und nicht implementiert.
 
 **Grundlage.** Die L-Zeilen sind vorgeschlagene Abnahmetests; L12, L16–L18 und L21–L22
 prüfen außerdem Verhalten, das bestehende Tests festnageln. Die C-Zeilen sagen ausdrücklich,
@@ -860,7 +992,7 @@ ob das erwartete Verhalten aktuell oder vorgeschlagen ist. Vorhandene Belege:
 | L20 | Eine Basisabfrage weglassen, eine neue Abfrage hinzufügen oder eine umnummerieren | `E_REFERENCE`; die Mitgliedschaft ist exakt |
 | L21 | Ein Nicht-Wurzel-Blatt, das die Wurzel nicht verbraucht | Legal; emit deklariert es, apply bewahrt es und sein Layout |
 | L22 | Ein Blatt ohne aktive Felder unter dem Anfangsprofil | `emit` schreibt `SELECT *`; die Aktualisierung scheitert mit „Empty query while using only active fields“; es werden keine Spalten erfunden |
-| L23 | Ein Blatt des Zielprofils mit expliziten geordneten Ausgaben | Kern 1 weist es als außerhalb des Profils zurück; es ist der erste Test, wenn Entscheidung 1 den Modus mit expliziter Projektion wählt |
+| L23 | Ein Blatt des Zielprofils mit expliziten geordneten Ausgaben | Kern 1 weist es als außerhalb des Profils zurück; es ist der erste Test der Zielanforderung (Entscheidung 1 deckt die Implementierung ab) |
 
 Das Blattbeispiel aus §2.2.2, als Fälle mit einer aktuellen/vorgeschlagenen Grundlage:
 
@@ -880,42 +1012,54 @@ Das Blattbeispiel aus §2.2.2, als Fälle mit einer aktuellen/vorgeschlagenen Gr
 | C12 | Doppelte Tabellenkopien mit demselben Schemafeld; doppelte Ausgabeschlüssel | Aktuell für die Mehrdeutigkeit; vorgeschlagen für die Diagnosen | Eine Anforderung per Schemafeld-ID kann beide Kopien auswählen; eine unqualifizierte Programreferenz ist `E_REFERENCE`; doppelte Ausgabeschlüssel sind `E_DUPLICATE` |
 | C13 | Dasselbe `SELECT *`-Blattprogramm gegen zwei verschiedene Layouts | Aktuell | Die beiden `node-result`-Schemata unterscheiden sich; der Aufrufer muss `node-result` oder einen Knotenexport lesen, nicht den Programmtext oder `describe` |
 
-Der Korpus läuft auf derselben Engine-Revision unter Linux, Windows, nativem macOS und der
-iOS-Aktion, wenn sie existiert. Ein Build, der nur parst, ist nicht konform: er muss anwenden,
-speichern, erneut öffnen und das Layout bewahren (§6.3). Die Plattformmatrix und die Prüfungen
-der installierten Binärdatei stehen in [`cli-spec.md`](cli-spec.html) §8.3.
+Die illustrativen Fälle des Ziels:
+
+| ID | Fall | Grundlage | Beobachtbares Ergebnis |
+| --- | --- | --- | --- |
+| T01 | Das Zwei-System-Programm aus §0.1 mit beiden gebundenen Namen | Vorgeschlagenes Ziel | Die geordneten Spalten und drei Zeilen aus §0.1; kein `.mad`, Berichtsgraph oder Layout existiert |
+| T02 | Die `ledger`-Bindung weglassen | Vorgeschlagenes Ziel | `E_SOURCE` vor dem Verbinden; die Diagnose nennt `ledger`; kein Teilergebnis |
+| T03 | Die `billing`-Zugangsdaten weglassen oder zurückweisen | Vorgeschlagenes Ziel | `E_CREDENTIAL`/`E_SOURCE` vor dem Verbinden; kein Geheimnis erscheint in der Ausgabe |
+| T04 | Dasselbe Programm mit einem optionalen Dokument ausführen, dessen Quellen passen | Vorgeschlagenes Ziel | Namen lösen sich zu den Quellen des Dokuments auf; der Programmtext ist unverändert |
+| T05 | Das Programm in ein `.mad` speichern | Künftig | Ein Dokument trägt die Definition; ein Layout ist optional; das Ausführen erfordert kein `emit`/`apply` |
+
+Der Bearbeitungskorpus läuft auf derselben Engine-Revision unter Linux, Windows, nativem
+macOS und der iOS-Aktion, wenn sie existiert. Ein Build, der nur parst, ist nicht konform: er
+muss anwenden, speichern, erneut öffnen und das Layout bewahren (§6.3). Ein eigenständiger
+Ziellauf muss das Ergebnis aus §0.1 auf derselben Engine-Revision ohne ein Dokument erzeugen.
+Die Plattformmatrix und die Prüfungen der installierten Binärdatei stehen in
+[`cli-spec.md`](cli-spec.html) §8.3.
 
 ---
 
 ## 8. Entscheidungen, bevor die Sprache 1.0 genannt wird
 
-Dies sind echte Produktentscheidungen, nicht Formulierungen. Jede nennt die Alternativen und
-eine Empfehlung; der Maintainer entscheidet. Die Entscheidungen, von denen eine
-1.0-Implementierung am direktesten abhängt:
+Dies sind Designentscheidungen und offene Implementierungswahlen. Das geklärte Ziel legt das
+Ergebnis fest (eine eigenständige relationale Sprache mit layoutunabhängiger Projektion);
+Implementierung, Speicherdarstellung, Migration, Quellenbindungsformat und dokumentfreie
+Ausführung bleiben Entscheidungen. Die Entscheidungen, von denen eine Implementierung am
+direktesten abhängt:
 
 | Entscheidung | Empfohlene Richtung | Warum sie wichtig ist | Hängt ab von |
 | --- | --- | --- | --- |
-| 1. Blattprojektion | Layoutgetrieben für 1.0; explizite geordnete Ausgaben für das Zielprofil | Es ist der Unterschied zwischen einem dokumentabhängigen Ergebnis und einem stabilen öffentlichen Schema | Blatt-Compiler, Eltern-Resolver, `describe`/`node-result`, Korpus |
-| 2. Erstellung und IDs | Separates Erstellungsprofil | Erforderlich, bevor ein Autor aus einem leeren Verzeichnis arbeiten kann | Speichereinfügung/ID-Zuweisung, Standardlayout für neue Knoten |
-| 3. Gruppierung | Späteres Profil | Bestehende Gruppen müssen irgendwann ausdrückbar bleiben | Abschnitterstellung/-entfernung ohne verwaisste Elemente |
+| 1. Blattprojektion | **Zielanforderung:** explizite geordnete Ausgaben; Darstellung offen | Das Ergebnisschema muss aus dem Programm kommen, nicht aus einem Layout | Zielcompiler, öffentlich/privat-Auflösung, Migration |
+| 2. Erstellung und IDs | Bearbeitungsprofil: getrennte Erstellung; Ziel: programmdefinierte Abfragen; Speichern zurückgestellt | Authoring aus einem leeren Verzeichnis braucht eine Abfrageidentität, die keine Speicher-ID ist | Speichereinfügung zum Speichern, layoutoptionale Knoten |
+| 3. Gruppierung | Bearbeitungsprofil bewahrt; Zielgruppierung künftig | Bestehende Gruppen müssen ausdrückbar bleiben; Zielgruppierung ist relational | Abschnitterstellung/-entfernung; Zielgrammatik |
 | 5. SQL-Eingabe-Herkunft | `sqlSourceText` löschen, wenn sich der Graph ändert | Hält „As entered“ ehrlich | Apply-Differ, Editor-UI |
 | 11. Oberfläche des öffentlichen Schemas | Nur Berichtsausgaben für ein explizites Blatt | Ein Aufrufer muss wissen, was öffentlich ist | `describe`, `node-result`, Export |
 | 12. Opt-in für den Projektionsmodus | Pro-Abfrage-Modusflag bei der nächsten Speicherrevision | Legacy-Dokumente müssen ihr Verhalten behalten; das Opt-in muss bewusst sein | Speicherrevision/Migration, GUI-/`serve`-Ausgaben-Editor, Apply |
+| 13. Quellenbindung | Bindungsdatei mit nicht geheimen Feldern plus separate Zugangsdatendatei | Namen müssen außerhalb des Texts gebunden werden und Zugangsdaten draußen bleiben | CLI `run`, Quellenprüfung |
+| 14. Dokumentfreie Ausführung | Das Programm über die Treiber ausführen; Knoten materialisieren; Schema und Zeilen zurückgeben | Das Ziel darf nicht von einem `.mad` oder einem Layout abhängen | Engine-Executor, Ergebnisvertrag, T01 |
+| 15. Speichern in `.mad` | Die eigenständige Definition in ein Dokument ohne Layout speichern | Ein `.mad` kann die Definition aufnehmen; Layout bleibt optional | Speicherschreiben/ID-Zuweisung, layoutoptionaler Bericht |
 
-1. **Die Projektion eines Blatts.** (a) Das layoutgesteuerte SELECT und `SELECT *` für das
-   Anfangsprofil behalten (keine Speicheränderung; Kern 1). In diesem Modus bedeutet `SELECT *`
-   „keine gespeicherte Projektion; das Layout entscheidet“, und ein Blatt ohne aktive Felder
-   scheitert, statt alle Spalten zurückzugeben. (b) Den Blatt-Compiler die vorhandenen
-   `outputKey`/`outputIndex` an jedem Feld für das Zielprofil beachten lassen, sodass ein Blatt
-   eine geordnete, layoutunabhängige Projektion deklarieren kann (keine neue Spalte; eine
-   Compiler- und Speicherschreibänderung). Unter (b) ist das öffentliche Schema die geordneten
-   Ausgaben; private Felder für Layout, Joins, Gruppen und Prädikate dürfen weiterhin
-   ausgewählt werden. `SELECT *` bedeutet dann jedes Feld jeder deklarierten Eingabe in einer
-   definierten Reihenfolge (empfohlen: Eingabereihenfolge, dann Schema-Reihenfolge), oder es
-   ist zugunsten einer expliziten Ausgabeliste verboten. **Empfehlung:** (a) für 1.0; (b) als
-   Ziel, mit den Entscheidungen zu öffentlich/privat und Verknüpfungsschlüsseln in §2.2.5.
-   Dies ist die größte einzelne Einschränkung im Entwurf, und die Schreibweise von `SELECT *`
-   ändert ihre Bedeutung zwischen den beiden Modi.
+1. **Blattprojektion (Zielanforderung).** Das Ziel verlangt, dass das Programm, nicht das
+   Layout, seine Ausgaben bestimmt. Explizite, geordnete Blattausgaben sind der Mechanismus;
+   dies ist keine offene Produktfrage mehr. Offene Implementierungswahlen: `outputKey`/
+   `outputIndex` wiederverwenden, eine Projektionsentität einführen oder einen Pro-Abfrage-Modus
+   verwenden; öffentlich/privat-Auflösung; versteckte Verknüpfungsschlüssel; Migration von
+   Legacy-Dokumenten. **Empfohlene Richtung:** explizite geordnete Ausgaben mit eindeutigen
+   Schlüsseln und einer vollständigen, duplikatfreien Indexreihenfolge (§2.2.5); die
+   Speicherdarstellung vor der Implementierung wählen. Das Bearbeitungsprofil für vorhandene
+   Dokumente behält das layoutgetriebene SELECT und `SELECT *` und ist die erste Lieferung.
 2. **Erstellung und ID-Zuweisung.** Kern 1 verbietet neue Abfragen und neue Quellen. Einen
    Knoten hinzuzufügen verlangt eine Abfrage-ID, ein Standardlayout und möglicherweise eine
    Quelle. **Empfehlung:** ein separates Erstellungsprofil, das nur Abfragen hinzufügt; Quellen
@@ -965,40 +1109,71 @@ eine Empfehlung; der Maintainer entscheidet. Die Entscheidungen, von denen eine
     Zielprofils ist ein stabiles öffentliches Schema; ein Aufrufer, der private Spalten sieht,
     kann nicht erkennen, was vertraglich ist. **Hängt ab von:** Änderungen an `describe`,
     `node-result` und Knoten-`export`; Korpus C06/C07.
-12. **Opt-in für den Projektionsmodus.** Wie wird ein Blatt explizit? (a) Das Vorhandensein
-    eines beliebigen `outputKey` am Blatt; (b) ein Pro-Abfrage-`projectionMode`-Flag bei der
-    nächsten Speicherrevision; (c) ein Modus auf Dokumentebene. **Empfehlung:** (b) ein
-    Pro-Abfrage-Flag, wobei Legacy-Dokumente zu layoutgetrieben migrieren und eine bewusste
-    Autorenaktion zum Opt-in nötig ist. (a) ist verlockend, aber ein verirrter oder gemischter
-    `outputKey` macht „explizit“ mehrdeutig, und es gibt heute keinen Blattausgaben-Editor in
-    der GUI. **Warum es wichtig ist:** Bestehende Dokumente müssen ihr Verhalten behalten; ein
-    Autor muss das stabile Schema ohne einen Stichtag wählen können. **Hängt ab von:**
-    Speicherrevision und Migration, einem GUI-/`serve`-Blattausgaben-Editor und dem
-    MADQL-Apply-Pfad.
+12. **Opt-in für den Projektionsmodus im Bearbeitungsprofil.** Wie wird ein Legacy-Blatt
+    explizit? (a) Das Vorhandensein eines beliebigen `outputKey` am Blatt; (b) ein
+    Pro-Abfrage-`projectionMode`-Flag bei der nächsten Speicherrevision; (c) ein Modus auf
+    Dokumentebene. **Empfehlung:** (b) ein Pro-Abfrage-Flag, wobei Legacy-Dokumente zu
+    layoutgetrieben migrieren und eine bewusste Autorenaktion zum Opt-in nötig ist. (a) ist
+    verlockend, aber ein verirrter oder gemischter `outputKey` macht „explizit“ mehrdeutig,
+    und es gibt heute keinen Blattausgaben-Editor in der GUI. **Warum es wichtig ist:**
+    Bestehende Dokumente müssen ihr Verhalten behalten; ein Autor muss das stabile Schema ohne
+    einen Stichtag wählen können. **Hängt ab von:** Speicherrevision und Migration, einem
+    GUI-/`serve`-Blattausgaben-Editor und dem MADQL-Apply-Pfad.
+13. **Quellenbindung und Autorisierung.** Ein Programm benennt seine Quellen; der Aufrufer
+    bindet jeden Namen an eine konfigurierte Quelle und liefert Zugangsdaten. Kandidaten: eine
+    Bindungsdatei mit nicht geheimen Endpunktfeldern plus eine separate Zugangsdatendatei;
+    CLI-`--source NAME=...`-Flags; ein Katalog benannter Quellen; oder ein optionales `.mad`,
+    dessen Quellen passen. **Empfohlene Richtung:** eine Bindungsdatei für nicht geheime Felder
+    und eine Zugangsdatendatei, geschlüsselt nach Quellenname oder normalisiertem Endpunkt, ohne
+    Geheimnis im Programm oder in den Bindungen; `--against` darf optional Namen aus einem
+    Dokument auflösen. **Warum es wichtig ist:** Das Ziel kann ohne eine Bindungs- und
+    Autorisierungsgeschichte nicht laufen, und ein Dokument darf nicht erforderlich sein.
+    **Hängt ab von:** CLI `madql run`, Quellenprüfung, Zugangsdatenvertrag.
+14. **Dokumentfreie Ausführung und der Ergebnisvertrag.** Das Ziel führt ein Programm über die
+    Treiber aus, materialisiert Zwischenabfragen nach Bedarf und gibt ein tabellarisches
+    Ergebnis zurück. Kandidaten: jeden Knoten wie heute materialisieren und die Wurzel
+    zurückgeben; die Wurzel streamen; oder ein temporäres lokales Tabellenhandle zurückgeben.
+    **Empfohlene Richtung:** das Materialisierungsmodell der Engine ohne ein Dokument
+    wiederverwenden und geordnete Spalten, typisierte Zeilen und eine Zeilenzahl zurückgeben;
+    Streaming ist eine Optimierung. **Warum es wichtig ist:** Das Ziel ist eine Abfragesprache,
+    kein Bericht, und sein Ergebnis ist der Vertrag des Aufrufers. **Hängt ab von:** einem
+    dokumentfreien Executor, dem Abfragecompiler, dem CLI-Ergebnisumschlag, T01/T02.
+15. **Ein eigenständiges Programm in ein `.mad` speichern.** Ein `.mad` kann die gespeicherte
+    Definition aufnehmen. Kandidaten: ein neues `mad madql save`, das ein Dokument mit dem
+    Graphen und den Quellenbindungen des Programms und ohne Layout schreibt; oder eine
+    Erweiterung von `apply`, die ein neues Dokument erzeugt. **Empfohlene Richtung:** `save`
+    nach dem eigenständigen Lauf und der Zielprojektion; der gespeicherte Knoten ist als Zeilen
+    sichtbar und kann später ein Layout erhalten. **Warum es wichtig ist:** Es ist die Brücke
+    von einer eigenständigen Abfrage zu einem Bericht, ohne ein Dokument zwingend zu machen.
+    **Hängt ab von:** Speicherschreiben und ID-Zuweisung, layoutoptionale Knoten,
+    Zielprojektion, CLI `save`.
 
 ---
 
 ## 9. Übergabezusammenfassung
 
-- **Welche Daten legt diese Abfrage offen?** Im Anfangsprofil sind die effektiven Spalten das
-  aktive-plus-erforderliche Ergebnis des Blatts, das vom Layout, den Verknüpfungen, Gruppen und
-  Elternanforderungen abhängt; `node-result` (oder ein Knotenexport) ist der maßgebliche
-  Lesezugriff, nicht `describe` oder der Programmtext. Im Zielprofil ist das öffentliche Schema
-  die geordnete Ausgabeliste; private Felder, die für Layout, Joins, Gruppen oder Prädikate
-  ausgewählt werden, sind für einen Verbraucher nicht adressierbar.
-- **Was überlebt eine Bearbeitung und erneute Anwendung?** Abfrage-IDs, überlebende Tabellen
-  und Felder, Ausgabeschlüssel und -reihenfolge, Layouts und ihre Feldbindungen, Gruppen,
-  Quellen, Endpunkte, Zugangsdaten, Papier und Dokumentmetadaten. Eine entfernte oder
-  umbenannte Ausgabe, die ein nachgelagerter Verbraucher oder ein Layout am selben Knoten
-  verwendet, ist `E_BINDING`; ein entferntes Feld/eine Tabelle, das/die eine beibehaltene
-  Referenz verwendet, ist ebenfalls `E_BINDING`. Prädikate und Verknüpfungen werden pro
-  bearbeiteter Abfrage ersetzt; `sqlSourceText` wird bei einer geänderten Abfrage gelöscht und
-  bei einem No-op bewahrt. Der Cache ist nicht Teil der Bearbeitung.
-- **Was mehr bräuchte MAD, bevor man aus einem leeren Verzeichnis verfassen kann?**
-  Dokumenterstellung und Abfrage-ID-Zuweisung, Quellendefinitionen mit Schemaerfassung,
-  Zugangsdatenbereitstellung, Layout- und Gruppenerstellung oder Layout-Austausch und ein
-  bewusstes Opt-in für den Projektionsmodus. MADQL-Text liefert nichts davon; die
-  Erstellungs-, Zugangsdaten- und Layout-Oberflächen der CLI tun es.
+- **Welche Daten legt diese Abfrage offen?** Im Ziel die expliziten geordneten Ausgaben des
+  Programms; der Aufrufer erhält diese Spalten, typisierte Zeilen und eine Zeilenzahl, ohne
+  dass ein Dokument oder Layout beteiligt ist. Im Bearbeitungsprofil sind die effektiven
+  Spalten das aktive-plus-erforderliche Ergebnis des Blatts, das vom Layout, den Verknüpfungen,
+  Gruppen und Elternanforderungen abhängt; `node-result` (oder ein Knotenexport) ist der
+  maßgebliche Lesezugriff, nicht `describe` oder der Programmtext.
+- **Was überlebt eine Bearbeitung und erneute Anwendung?** Im Ziel hinterlässt ein Lauf keinen
+  Dokumentzustand, der zu bewahren wäre; der Programmtext ist die Definition, und ihn in ein
+  `.mad` zu speichern ist eine künftige Fähigkeit. Im Bearbeitungsprofil überleben Abfrage-IDs,
+  überlebende Tabellen und Felder, Ausgabeschlüssel und -reihenfolge, Layouts und ihre
+  Feldbindungen, Gruppen, Quellen, Endpunkte, Zugangsdaten, Papier und Dokumentmetadaten. Eine
+  entfernte oder umbenannte Ausgabe, die ein nachgelagerter Verbraucher oder ein Layout am
+  selben Knoten verwendet, ist `E_BINDING`; ein entferntes Feld/eine Tabelle, das/die eine
+  beibehaltene Referenz verwendet, ist ebenfalls `E_BINDING`. Prädikate und Verknüpfungen
+  werden pro bearbeiteter Abfrage ersetzt; `sqlSourceText` wird bei einer geänderten Abfrage
+  gelöscht und bei einem No-op bewahrt.
+- **Was mehr bräuchte MAD, bevor man aus einem leeren Verzeichnis verfassen kann?** Für das
+  Ziel: layoutunabhängige Projektion, Quellenbindung und Autorisierung, einen dokumentfreien
+  Executor und den Ergebnisvertrag implementieren. Das Speichern des Programms in ein `.mad`
+  braucht zusätzlich Speicherschreiben, ID-Zuweisung und layoutoptionale Knoten. Das
+  Bearbeitungsprofil für vorhandene Dokumente ist die erste Lieferung und hängt nicht von
+  diesen Zielteilen ab.
 
 ---
 
