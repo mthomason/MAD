@@ -26,9 +26,12 @@ Este registro se escribió cuando la capa de presentación de la aplicación de 
 - conectarse a la base de datos de origen, ejecutar la consulta y llenar la caché de filas
 - exportar un informe renderizado
 
-**Fuera de alcance, deliberadamente.** Cualquier cosa que edite un documento. La CLI lee y
-ejecuta documentos; no los diseña. El análisis de argumentos, los verbos y los códigos
-de salida son toda la superficie.
+**Fuera de alcance para los verbos de una sola ejecución.** Cualquier cosa que edite un documento. Los verbos de una
+sola ejecución leen y ejecutan documentos; no los diseñan. `mad serve` es la excepción: expone
+las operaciones de autoría del motor -- crear, consultar, diseñar, componer -- como el
+contrato de máquina que usa el shell de Windows (véase §3 y [el registro de compilación de Windows](build/windows.html)
+§6d). Los verbos de autoría propuestos de una sola ejecución están en [la especificación borrador de la CLI](cli-spec.html);
+no están distribuidos.
 
 ---
 

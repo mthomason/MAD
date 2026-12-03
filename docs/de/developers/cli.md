@@ -25,7 +25,7 @@ Dieser Bericht entstand, als die Präsentationsschicht der Apple-Anwendung volls
 - sich mit der Quelldatenbank verbinden, die Abfrage ausführen und den Zeilen-Cache füllen kann
 - einen gerenderten Bericht exportieren kann
 
-**Bewusst außerhalb des Umfangs.** Alles, was ein Dokument bearbeitet. Die CLI liest und führt Dokumente aus; sie entwirft sie nicht. Die Argumentanalyse, die Verben und die Exit-Codes sind die gesamte Oberfläche.
+**Bewusst außerhalb des Umfangs der Einmal-Verben.** Alles, was ein Dokument bearbeitet. Die Einmal-Verben lesen und führen Dokumente aus; sie entwerfen sie nicht. `mad serve` ist die Ausnahme: es legt die Authoring-Operationen der Engine -- Erstellen, Abfragen, Layout, Komposition -- als den Maschinenvertrag offen, den die Windows-Shell verwendet (siehe §3 und [die Windows-Build-Aufzeichnung](build/windows.html) §6d). Die vorgeschlagenen Einmal-Authoring-Verben stehen im [Entwurf der CLI-Spezifikation](cli-spec.html); sie sind nicht ausgeliefert.
 
 ---
 

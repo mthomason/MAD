@@ -25,9 +25,12 @@ This record was written when the Apple application's presentation layer was enti
 - connect to the source database, run the query and fill the row cache
 - export a rendered report
 
-**Out of scope, deliberately.** Anything that edits a document. The CLI reads and
-runs documents; it does not design them. Argument parsing, the verbs and the exit
-codes are the whole surface.
+**Out of scope for the one-shot verbs.** Anything that edits a document. The one-shot
+verbs read and run documents; they do not design them. `mad serve` is the exception: it
+exposes the engine's authoring operations — create, query, layout, composition — as the
+machine contract the Windows shell uses (see §3 and [the Windows build record](build/windows.html)
+§6d). The proposed one-shot authoring verbs are in [the draft CLI specification](cli-spec.html);
+they are not shipped.
 
 ---
 

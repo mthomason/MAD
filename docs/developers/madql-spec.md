@@ -48,6 +48,22 @@ Three consequences follow, and they govern the rest of this file.
    bindings are preserved by the edit, not expressed in it. Layout interchange is the CLI
    spec's §7, not this one.
 
+### 1.1 Two profiles
+
+| Capability | Initial profile: edit an existing document | Target profile: layout-independent authoring |
+| --- | --- | --- |
+| Base document | Required; query membership and root are the base's | May create queries and sources |
+| Leaf projection | Layout-driven; written `SELECT *` | Explicit, ordered leaf outputs |
+| Composing outputs | Explicit `field AS key` | Explicit `field AS key` |
+| Groups and aggregation | Preserved, not expressed | Expressed and edited |
+| Layout | Preserved; not expressed | May be authored separately |
+| Result schema | Depends on the document's layout, links, groups, and consumers | Defined by the program |
+
+The initial profile is core 1. The target profile is the longer-term goal: a
+layout-independent, multi-source query that can be authored from text without a report
+layout deciding its columns. Explicit, ordered leaf projection is the decisive target-profile
+feature; it remains open (decision 1 in §8), not assumed.
+
 The existing SQL-entry compiler is reused for the `SELECT` body, but not for its
 replace-the-query policy. SQL entry deletes and recreates the query and can orphan layout
 references; MADQL must preserve field identity and refuse an edit that would orphan a
@@ -118,9 +134,42 @@ Therefore:
 - A composing query is written with explicit `field AS key` outputs; the order is the output
   order. An output key must be non-empty and unique.
 
-If the product needs a text-defined leaf projection, that is a store change: add
-`outputKey`/`outputIndex` to every `RptqQueryField` and make the leaf compiler honor it.
-That is decision 1 in §8; core 1 does not assume it.
+If the product needs a text-defined leaf projection, that is a compiler and store-write
+change: make the leaf compiler honor the existing `outputKey`/`outputIndex` on every
+`RptqQueryField`. That is decision 1 in §8; core 1 does not assume it.
+
+#### 2.2.1 What `SELECT *` means
+
+Under the initial, layout-driven profile, `SELECT *` is **not** SQL's "all columns." It
+means "this leaf declares no projection; the document decides the runtime columns." The
+document's data elements, aggregate elements, barcode elements, links, groups, and
+downstream consumers supply the active fields; the leaf compiler orders them by generated
+alias. If none of them reference a field, the leaf
+has no active fields: refresh compiles an empty SELECT and fails with "Empty query while
+using only active fields." The all-fields form is a designer preview, not the refresh
+result. A leaf with no layout fields and no link, group, or downstream-consumer references
+therefore cannot produce a result, rather than returning every schema column.
+
+Under the target, explicit-projection profile, `SELECT *` must be given a different meaning
+or disallowed. If retained, it means all fields of all declared inputs in an order the target
+profile defines; that order must be specified before the mode ships (for example, input order
+then schema order, or explicit output indices). If the order is not defined, `*` is
+disallowed and the program lists every output explicitly. The first is closer to SQL; the
+second is unambiguous. This is part of decision 1.
+
+Spellings that mislead a SQL reader:
+
+| Spelling | What it is | Why it misleads |
+| --- | --- | --- |
+| `SELECT *` (initial profile) | "No stored projection; the layout decides" | SQL readers expect all columns; a leaf with no active fields fails rather than returning them |
+| `FROM q21` | An upstream query input, not a table | Looks like a table name |
+| `field AS key` (composing) | An output-key binding, not an expression alias | Looks like a SQL alias; it sets the published column name |
+| `WHERE n = 1` | A stored string literal, canonicalized to `'1'` | SQL readers expect numeric typing |
+| `JOIN ... ON a = b` | One equality in a graph edge | SQL readers expect arbitrary join predicates |
+| No `GROUP BY` | Groups are preserved, not expressed | SQL readers expect grouping in the statement |
+
+A future spelling such as `SELECT BY LAYOUT` (initial) or `SELECT OUTPUT ...` (target) would
+avoid the first row's ambiguity; core 1 keeps `SELECT *` and documents it here.
 
 ### 2.3 Table aliases are computed, not declared
 
@@ -228,8 +277,9 @@ the bag `(1, 10)`, `(1, 15)`, `(2, NULL)`, `(3, 0)`: both payments survive, the 
 invoice survives, and the `paid` column is nullable on the right side of the left join.
 This is the query result before report grouping, sorting, or pagination.
 
-The leaves' own runtime columns are not specified by this program: they are the fields the
-report selects (§2.2). The composing program references two of them, which makes them
+The leaves' own runtime columns are not specified by this program: `SELECT *` is the
+layout-driven form of §2.2.1, not SQL's all-columns, and the runtime columns are the fields
+the report selects (§2.2). The composing program references two of them, which makes them
 required in each leaf's generated `SELECT`; the leaves may still project more fields for
 their own layouts.
 
@@ -251,7 +301,8 @@ Out of scope in core 1, and the reason:
 | Construct | Status | Why |
 | --- | --- | --- |
 | Creating or deleting a query | `E_REFERENCE` | Query membership is the base's; allocation is a later profile |
-| A leaf projection or alias | `E_UNREPRESENTABLE` | The store has no leaf SELECT list |
+| A leaf projection or alias in core 1 | `E_UNREPRESENTABLE` | The leaf compiler has no stored projection to honor |
+| Layout-independent leaf projection | Out of profile | Target profile; explicit ordered leaf outputs remain decision 1 |
 | A free table alias (`Invoice AS i`) | `E_UNREPRESENTABLE` | Aliases are computed |
 | `GROUP BY`, `ORDER BY`, aggregation | `E_SYNTAX` | Groups own report sections; a later profile |
 | `NATURAL`, `CROSS`, `EQUI` joins | `E_UNREPRESENTABLE` in a document; `E_SYNTAX` in a program | The generator's one-pair shape does not fit |
@@ -563,6 +614,8 @@ missing.
 | L19 | Change the root id | `E_ROOT`; nothing is written |
 | L20 | Omit a base query, add a new query, or renumber one | `E_REFERENCE`; membership is exact |
 | L21 | A non-root leaf that the root does not consume | Legal; emit declares it, apply preserves it and its layout |
+| L22 | A leaf with no active fields under the initial profile | `emit` writes `SELECT *`; refresh fails with "Empty query while using only active fields"; no columns are invented |
+| L23 | A target-profile leaf with explicit ordered outputs | Core 1 rejects it as outside the profile; it is the first test when decision 1 selects the explicit-projection mode |
 
 The corpus runs on the same engine revision on Linux, Windows, native macOS, and the iOS
 action when that exists. A build that only parses is not conformant: it must apply, save,
@@ -576,12 +629,17 @@ are in [`cli-spec.md`](cli-spec.html) §8.3.
 These are genuine product decisions, not wording. Each names the alternatives and a
 recommendation; the maintainer decides.
 
-1. **A leaf's projection.** (a) Keep the layout-driven SELECT and `SELECT *` in MADQL (no
-   store change; core 1). (b) Make the leaf compiler honor the existing
-   `outputKey`/`outputIndex` on every field, so a leaf can declare an ordered projection
-   (no new column; a compiler and store-write change). **Recommendation:** (a) for 1.0;
-   revisit (b) if a headless caller must define a leaf's columns without authoring a
-   layout. This is the largest single constraint in the draft.
+1. **A leaf's projection.** (a) Keep the layout-driven SELECT and `SELECT *` for the initial
+   profile (no store change; core 1). Under this mode `SELECT *` means "no stored
+   projection; the layout decides," and a leaf with no active fields fails rather than
+   returning all columns. (b) Make the leaf compiler honor the existing
+   `outputKey`/`outputIndex` on every field for the target profile, so a leaf can declare an
+   ordered, layout-independent projection (no new column; a compiler and store-write change).
+   Under (b), `SELECT *` should either mean all declared input fields in the document's
+   order or be disallowed in favor of explicit outputs. **Recommendation:** (a) for 1.0;
+   revisit (b) when a headless caller must define a leaf's columns without authoring a
+   layout. This is the largest single constraint in the draft, and the spelling of `SELECT *`
+   changes meaning between the two modes.
 2. **Creation and id allocation.** Core 1 forbids new queries and new sources. Adding a
    node requires a query id, a default layout, and possibly a source. **Recommendation:** a
    separate creation profile that adds queries only; sources remain a CLI/`serve` operation

@@ -49,6 +49,22 @@ Três consequências decorrem disso, e governam o resto deste arquivo.
    vinculações são preservados pela edição, não expressos nela. O intercâmbio de layout é a §7 da
    especificação da CLI, não esta.
 
+### 1.1 Dois perfis
+
+| Capacidade | Perfil inicial: editar um documento existente | Perfil alvo: autoria independente de layout |
+| --- | --- | --- |
+| Documento base | Obrigatório; a participação de consultas e a raiz são da base | Pode criar consultas e origens |
+| Projeção de folha | Orientada pelo layout; escrita `SELECT *` | Saídas de folha explícitas e ordenadas |
+| Saídas de composição | `field AS key` explícito | `field AS key` explícito |
+| Agrupamentos e agregação | Preservados, não expressos | Expressos e editados |
+| Layout | Preservado; não expresso | Pode ser criado separadamente |
+| Esquema de resultado | Depende do layout, links, agrupamentos e consumidores do documento | Definido pelo programa |
+
+O perfil inicial é o core 1. O perfil alvo é o objetivo de longo prazo: uma consulta
+independente de layout e com várias origens que pode ser criada a partir de texto sem que um
+layout de relatório decida suas colunas. A projeção de folha explícita e ordenada é o recurso
+decisivo do perfil alvo; ela continua em aberto (decisão 1 na §8), não assumida.
+
 O compilador de entrada SQL existente é reutilizado para o corpo `SELECT`, mas não para sua
 política de substituir a consulta. A entrada SQL exclui e recria a consulta e pode orfanar
 referências de layout; o MADQL deve preservar a identidade de campo e recusar uma edição que
@@ -120,9 +136,44 @@ Portanto:
 - Uma consulta de composição é escrita com saídas explícitas `field AS key`; a ordem é a ordem de
   saída. Uma chave de saída deve ser não vazia e única.
 
-Se o produto precisar de uma projeção de folha definida por texto, isso é uma mudança no store:
-adicionar `outputKey`/`outputIndex` a cada `RptqQueryField` e fazer o compilador da folha
-respeitá-los. Essa é a decisão 1 da §8; o core 1 não a assume.
+Se o produto precisar de uma projeção de folha definida por texto, isso é uma mudança no
+compilador e na gravação do store: fazer o compilador da folha respeitar o
+`outputKey`/`outputIndex` existente em cada `RptqQueryField`. Essa é a decisão 1 da §8; o core 1
+não a assume.
+
+#### 2.2.1 O que `SELECT *` significa
+
+No perfil inicial, orientado pelo layout, `SELECT *` **não** é o "todas as colunas" do SQL.
+Ele significa "esta folha não declara projeção; o documento decide as colunas em runtime". Os
+elementos de dados, elementos agregados, elementos de código de barras, links, agrupamentos e
+consumidores downstream do documento fornecem os campos ativos; o compilador da folha os ordena pelo alias gerado. Se nenhum deles referenciar um
+campo, a folha não tem campos ativos: a atualização compila um SELECT vazio e falha com "Empty
+query while using only active fields". A forma com todos os campos é uma prévia do designer, não
+o resultado da atualização. Uma folha sem campos de layout e sem referências de link, grupo ou consumidor downstream, portanto, não consegue produzir um
+resultado, em vez de retornar todas as colunas de esquema.
+
+No perfil alvo, de projeção explícita, `SELECT *` deve receber um significado diferente ou ser
+proibido. Se for mantido, significa todos os campos de todas as entradas declaradas em uma ordem
+definida pelo perfil alvo; essa ordem deve ser especificada antes de o modo ser entregue
+(por exemplo, ordem de entrada e depois de esquema, ou índices de saída explícitos). Se a
+ordem não for definida, `*` é proibido e o programa lista cada saída explicitamente. O
+compilador respeita a projeção, então uma folha sem campos de layout ainda retorna essas
+colunas. Se for proibido, o programa lista cada saída explicitamente.
+O primeiro é mais próximo do SQL; o segundo é inequívoco. Isso faz parte da decisão 1.
+
+Grafias que enganam um leitor de SQL:
+
+| Grafia | O que é | Por que engana |
+| --- | --- | --- |
+| `SELECT *` (perfil inicial) | "Nenhuma projeção armazenada; o layout decide" | Leitores de SQL esperam todas as colunas; uma folha sem campos ativos falha em vez de retorná-las |
+| `FROM q21` | Uma entrada de consulta upstream, não uma tabela | Parece um nome de tabela |
+| `field AS key` (composição) | Uma vinculação de chave de saída, não um alias de expressão | Parece um alias SQL; ele define o nome da coluna publicada |
+| `WHERE n = 1` | Um literal de string armazenado, canonicalizado para `'1'` | Leitores de SQL esperam tipagem numérica |
+| `JOIN ... ON a = b` | Uma igualdade em uma aresta do grafo | Leitores de SQL esperam predicados de junção arbitrários |
+| Sem `GROUP BY` | Os agrupamentos são preservados, não expressos | Leitores de SQL esperam agrupamento na instrução |
+
+Uma grafia futura como `SELECT BY LAYOUT` (inicial) ou `SELECT OUTPUT ...` (alvo) evitaria a
+ambiguidade da primeira linha; o core 1 mantém `SELECT *` e o documenta aqui.
 
 ### 2.3 Os aliases de tabela são computados, não declarados
 
@@ -252,7 +303,8 @@ Fora do escopo no core 1, e o motivo:
 | Construção | Status | Por quê |
 | --- | --- | --- |
 | Criar ou excluir uma consulta | `E_REFERENCE` | A participação de consultas é da base; a alocação é um perfil posterior |
-| Uma projeção ou alias de folha | `E_UNREPRESENTABLE` | O store não tem lista SELECT de folha |
+| Uma projeção ou alias de folha no core 1 | `E_UNREPRESENTABLE` | O compilador da folha não tem projeção armazenada a respeitar |
+| Projeção de folha independente de layout | Fora do perfil | Perfil alvo; saídas de folha explícitas e ordenadas continuam sendo a decisão 1 |
 | Um alias de tabela livre (`Invoice AS i`) | `E_UNREPRESENTABLE` | Os aliases são computados |
 | `GROUP BY`, `ORDER BY`, agregação | `E_SYNTAX` | Agrupamentos possuem seções do relatório; um perfil posterior |
 | Junções `NATURAL`, `CROSS`, `EQUI` | `E_UNREPRESENTABLE` em um documento; `E_SYNTAX` em um programa | A forma de um par do gerador não se encaixa |
@@ -575,6 +627,8 @@ considerou ausentes.
 | L19 | Mudar o id da raiz | `E_ROOT`; nada é gravado |
 | L20 | Omitir uma consulta da base, adicionar uma nova consulta ou renumerar uma | `E_REFERENCE`; a participação é exata |
 | L21 | Uma folha que não é raiz e que a raiz não consome | Legal; emit a declara, apply a preserva e ao seu layout |
+| L22 | Uma folha sem campos ativos no perfil inicial | `emit` escreve `SELECT *`; a atualização falha com "Empty query while using only active fields"; nenhuma coluna é inventada |
+| L23 | Uma folha do perfil alvo com saídas explícitas e ordenadas | O core 1 a rejeita por estar fora do perfil; é o primeiro teste quando a decisão 1 seleciona o modo de projeção explícita |
 
 O corpus executa na mesma revisão da engine no Linux, Windows, macOS nativo e na ação do iOS
 quando ela existir. Uma build que apenas analisa não é conforme: ela deve aplicar, salvar, reabrir
@@ -588,12 +642,17 @@ em [`cli-spec.md`](cli-spec.html) §8.3.
 Estas são decisões genuínas de produto, não de redação. Cada uma nomeia as alternativas e uma
 recomendação; o mantenedor decide.
 
-1. **A projeção de uma folha.** (a) Manter o SELECT orientado pelo layout e `SELECT *` no MADQL
-   (nenhuma mudança no store; core 1). (b) Fazer o compilador da folha respeitar o
-   `outputKey`/`outputIndex` existente em cada campo, para que uma folha possa declarar uma
-   projeção ordenada (nenhuma coluna nova; uma mudança no compilador e na gravação do store).
-   **Recomendação:** (a) para 1.0; revisitar (b) se um chamador headless precisar definir as
-   colunas de uma folha sem criar um layout. Esta é a maior restrição única do rascunho.
+1. **A projeção de uma folha.** (a) Manter o SELECT orientado pelo layout e `SELECT *` para o
+   perfil inicial (nenhuma mudança no store; core 1). Neste modo, `SELECT *` significa "nenhuma
+   projeção armazenada; o layout decide", e uma folha sem campos ativos falha em vez de retornar
+   todas as colunas. (b) Fazer o compilador da folha respeitar o `outputKey`/`outputIndex`
+   existente em cada campo, para o perfil alvo, para que uma folha possa declarar uma projeção
+   ordenada e independente de layout (nenhuma coluna nova; uma mudança no compilador e na
+   gravação do store). Em (b), `SELECT *` deve significar todos os campos de entrada declarados
+   na ordem do documento, ou ser proibido em favor de saídas explícitas. **Recomendação:** (a)
+   para 1.0; revisitar (b) quando um chamador headless precisar definir as colunas de uma folha
+   sem criar um layout. Esta é a maior restrição única do rascunho, e a grafia de `SELECT *` muda
+   de significado entre os dois modos.
 2. **Criação e alocação de ids.** O core 1 proíbe novas consultas e novas origens. Adicionar um nó
    exige um id de consulta, um layout padrão e possivelmente uma origem. **Recomendação:** um
    perfil de criação separado que adiciona somente consultas; as origens continuam sendo uma

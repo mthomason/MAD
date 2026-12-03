@@ -63,6 +63,8 @@ lang: ja-JP
 
 `mad serve`はステートフルです。`create`と`create-empty`が初期ドキュメントを書き、その後はすべての変更が開いているドキュメントを編集します。`write`まで何も再びディスクに到達しません。あるプロセスで編集し、別のプロセスで単発の動詞を実行する呼び出し元は、先に`write`しなければなりません。
 
+**各インターフェースがどこで十分になるか。** `mad serve`は今日、あらゆるオーサリング手順に十分です。単発動詞はそうではありません。M1aは、オーサリングを追加せずに、ディスカバリ、更新／結果、認証情報、レイアウト検査をシェルから十分にします。M1bはMADQLクエリ編集を追加します。M2は単発の作成、レイアウト適用、コンポジションの便宜を追加します。§4.1は同じChinookの例を各時点でたどります。マイルストーン表は§10にあります。
+
 ### 1.4 出荷済み表面におけるディスカバリと出力のギャップ
 
 これらは、今日ヘッドレス呼び出し元が遭遇する具体的な限界です。
@@ -76,7 +78,7 @@ lang: ja-JP
 - `export`はノードを選択できません。`serve`の`export`は選択できます。
 - `write`はドキュメントをコピーしますが、別のプロセスによる編集を保存することはできません。
 
-公開CLIガイド[`docs/developers/cli.md`](cli.html)§1は、CLIが「ドキュメントを設計しない」とまだ述べています。この文は`mad serve`については今や誤りです。`mad serve`はドキュメントを作成し、クエリグラフとレイアウトを編集し、コンポジションをオーサリングします。公開ページの修正は別の公開変更です。このドラフトは前方の契約です。
+公開CLIガイド[`docs/developers/cli.md`](cli.html)§1はかつて、CLIが「ドキュメントを設計しない」と述べていました。これは`mad serve`については誤りです。`mad serve`はドキュメントを作成し、クエリグラフとレイアウトを編集し、コンポジションをオーサリングします。このPRは、単発動詞と`serve`のオーサリングモードを区別するようガイドを修正します。このドラフトは前方の契約のままです。
 
 ---
 
@@ -122,7 +124,8 @@ mad create   DOC --driver TOKEN (--file PATH | --host H --port N --database D)
 mad describe DOC [--query ID] [--json]
 mad inspect  DOC [--json]
 mad query    DOC [--query ID] [--json]
-mad refresh  DOC [--json] [--credentials USER:PASS | --credentials-file FILE]
+mad refresh  DOC [--query ID] [--json]
+             [--credentials USER:PASS | --credentials-file FILE]
              [--rows N] [--host H] [--port N] [--database D] [--source ID]
 mad result   DOC [--query ID] [--json]
 mad export   DOC --format NAME [--query ID] [--out PATH] [--deterministic]
@@ -130,7 +133,7 @@ mad write    DOC --out PATH [--reproducible]                    # unchanged
 mad madql    check PROGRAM [--against BASE] [--json]
              emit  BASE [--out PATH]
              apply PROGRAM --against BASE --out NEW [--json]
-mad layout   emit  DOC [--query ID] [--out PATH]                # M1
+mad layout   emit  DOC [--query ID] [--out PATH]                # M1a
              check LAYOUT --against DOC [--query ID] [--json]   # M2
              apply LAYOUT --against DOC [--query ID] --out NEW  # M2
 mad credentials add --file FILE DOC --source ID --credentials USER:PASS
@@ -142,9 +145,17 @@ mad version  [--json]                                           # extended
 
 `DOC`と`BASE`はパスです。`PROGRAM`は標準入力の場合は`-`です。`emit`では、`--out -`または`--out`なしが標準出力を選びます。空白を含むパスは1つのargv要素です。ツールはグロブ展開を行いません。
 
-### 3.1 最初の実用リリースに含まれるもの
+### 3.1 各リリースが何を十分にするか
 
-マイルストーンは§10にあります。短く言えば、**M1はレイアウトまたはコンポジションの2つ目のオーサリング経路を追加しません。** それらの作業はすでに`mad serve`を通じて実行されます。M1はディスカバリ、クエリテキスト編集、認証情報、機械可読結果を追加します。M2は`mad create`、`mad layout apply`、コンポジションの便宜を追加します。M3はネイティブmacOSバイナリとiOSアダプタを追加します。
+| インターフェース | 何に対して十分か | Chinookの例 |
+| --- | --- | --- |
+| 今日：`mad serve` | あらゆるオーサリングと操作の手順。単発動詞は読み取り、実行、コピーのみ | 作成し、テーブルと結合を追加し、ラベルとデータフィールドをオーサリングし、更新し、エクスポートし、保存する |
+| 今日：単発 | `inspect`、`schema`、`query`、`refresh`、`export`、`write` | 保存済みドキュメントを読み、更新し、CSVをエクスポートする |
+| M1a：単発のディスカバリと操作 | `inspect`／`describe`／`query`／`refresh`／`result`のJSON、`layout emit`、認証情報ファイル | 保存済みグラフを発見し、バインディングで更新し、前回の結果を読み、レイアウトをemitする |
+| M1b：単発のクエリテキスト | 既存グラフに対する`mad madql check`／`emit`／`apply` | レイアウトに触れずに述語または結合を変更する |
+| M2：単発のオーサリング | `mad create`、`layout check`／`apply`、コンポジション動詞、`export --query` | 空のディレクトリから作成し、クエリとレイアウトを適用し、ノードをエクスポートする |
+
+**M1aはレイアウトまたはコンポジションの2つ目のオーサリング経路を追加しません。** それらの作業はすでに`mad serve`を通じて実行されます。M1aはディスカバリ、更新／結果、認証情報、レイアウト検査を追加します。M1bはMADQLクエリ編集を追加します。M2は`mad create`、`mad layout apply`、コンポジションの便宜を追加します。M3はネイティブmacOSバイナリとiOSアダプタを追加します。
 
 ### 3.2 出荷済みエンジンへのマッピング
 
@@ -214,7 +225,25 @@ mad version  [--json]                                           # extended
 
 レポートの参照がフィールドをアクティブにします。クエリテーブルはスキーマフィールドごとに1つの`RptqQueryField`を持ちますが、生成されるSELECTはレポートの要素、リンク、グループが参照するフィールドです（[`MADQueryActiveQueryFields.m:37-97`](https://github.com/mthomason/MAD/blob/master/MAD/Source/MADQueryActiveQueryFields.m)）。上の実行では、データフィールド要素と結合が4つの列を生成しました。テーブルだけを追加した場合、レポートが選択しないクエリになっていたでしょう。
 
-**提案、M1。** この作業に新しいオーサリング動詞は不要です。`mad serve`が答えです。`mad create`（M2）と`mad describe`（M1）を追加し、1番目と2番目の手順がJSONリクエストを必要としないようにします。テキスト表面が着地するまで、クエリとレイアウトのオーサリングは`serve`に任せます。
+#### 4.1.1 保存されたレポートはまだ設計されたフィールドと配置を持っているか？
+
+行数とCSVは**データ結果**を証明します。保存された**レイアウト**を証明するものではありません。レイアウトは、クエリスコープのレイアウトモデルとレンダリングされたページウォークによって、再度開く前後で比較して証明します。
+
+- レイアウトモデル（`serve`の`layout-model`、またはM1aの`mad layout emit`）は、すべてのセクションと要素を、そのフィールドバインディング（`field`）、セクション（`section`）、フレーム（`x`、`y`、`w`、`h`）、タイポグラフィ、用紙サイズとともに与えます。接続は不要です。
+- `export --format json-report`はページウォークを与えます。`report.pages[].sections[].rows[].lines[]`で、各ラインの`kind`、`frame`、解決済み`text`を持ちます。フィールドがページに到達してレンダリングされたことを証明します。更新するため、到達可能なソースまたは公開済みキャッシュ（同じプロセスでは`node-result`、単発ではM1aの`mad result`）が必要です。
+- 書き出したドキュメントを新しいプロセスで再度開き、両方を繰り返します。レイアウトモデルは同一であるべきで、ページウォークは同じセクション、フレーム、テキストを持つべきです。キャッシュ世代は異なってもかまいません。キャッシュではなくレイアウトとレポートを比較してください。
+
+今日`serve`を通じたチェックは次のとおりです。
+
+```jsonc
+{"method":"open","params":{"path":"/tmp/fresh.mad"}}
+{"method":"layout-model","params":{"handle":0}}
+{"method":"export","params":{"handle":0,"format":"json-report","path":"/tmp/fresh.report.json"}}
+```
+
+コンポジションでは、`layout-model`に`query`を渡し、`query`とノードスコープのフォーマット（出荷済み契約では`json-report`はルート専用です）で`export`を使ってください。アサーションは具体的です。Report Detailがまだラベル「Album List」を持ち、データフィールドがまだ`Album.Title`、`Artist.Name`、`Album.ArtistId`にバインドされ、フレームがまだオーサリングされた`x`／`y`／`w`／`h`であり、ページウォークがまだアルバムタイトルとアーティスト名を解決することです。Chinookの実行では、それらのフィールドが4つの列と347行を生成しました。レイアウトチェックは、4つの列がまだ設計どおりに配置されていることを証明するものです。
+
+**提案、M1a。** この作業に新しいオーサリング動詞は不要です。`mad serve`がオーサリングの答えのままです。ディスカバリとレイアウト検査がJSONリクエストを必要としないよう、`mad describe`と`mad layout emit`を追加します。M2が`mad create`を追加します。テキスト表面が着地するまで、クエリとレイアウトのオーサリングは`serve`に任せます。
 
 **提案、M2。** テキストのみのパイプライン：
 
@@ -229,7 +258,7 @@ mad export report-designed.mad --format pdf --out report.pdf
 
 **ギャップ。** (a) 単発表面は作成も編集もできません。(b) `add-element`は6種類——静的ラベル、データフィールド、集計、画像、線、バーコード——を扱い、ドキュメントモデルが宣言するチャート、数式、グループキー、集計関数リスト、空白、ラベルリンクの種類は扱いません（[`MADDocumentObjectType.h:14-25`](https://github.com/mthomason/MAD/blob/master/MAD/Source/MADDocumentObjectType.h)）。(c) レイアウトモデルはセクションと要素を公開しますが、行は公開しません。エージェントは複数の要素を1つの行の異なる`y`オフセットに配置できますが、バンドに行を追加することはできません。(d) セクション配置以外にzオーダーのプリミティブはありません。(e) 成功したレイアウトはレンダリングによってのみ検証されます。§7を参照してください。
 
-**最初のリリースか後か。** `mad create`と`mad describe`はM1／M2に属します。欠けている要素種別と行のオーサリングは、製品が必要とする順に後から続けられます。チャート要素、数式要素、グループキー要素はそれぞれ、serveの腕だけでなくレンダラー契約とデザイナ表面を必要とします。§7の受け入れテストが合格するまで「レイアウトの同等性」を主張しないでください。
+**最初のリリースか後か。** `mad create`と`mad describe`はM1a／M2に属します。欠けている要素種別と行のオーサリングは、製品が必要とする順に後から続けられます。チャート要素、数式要素、グループキー要素はそれぞれ、serveの腕だけでなくレンダラー契約とデザイナ表面を必要とします。§7の受け入れテストが合格するまで「レイアウトの同等性」を主張しないでください。
 
 ### 4.2 既存のドキュメントを開き、発見し、1つを変更し、残りが生き残ったことを証明する
 
@@ -258,7 +287,7 @@ mad export report-designed.mad --format pdf --out report.pdf
 
 的を絞った変更は1つの変更です。`set-link-type`、`set-element-content`、`set-element-geometry`、`add-predicate`／`remove-predicate`などです。`write`はライブセッションを新しいパスへシリアライズします。その後、呼び出し元は新しいドキュメントを再度開き、`document-info`、`query-model`、`layout-model`を元のものと比較します。
 
-**提案、M1。** `mad inspect --json`と`mad describe --query ID --json`を追加し、最初の2つの発見を単発かつオフラインにします。クエリグラフ編集のために`mad madql emit`／`apply`を追加します。検証の三つ組は次のとおりです。
+**提案、M1a。** `mad inspect --json`と`mad describe --query ID --json`を追加し、最初の2つの発見を単発かつオフラインにします。クエリグラフ編集のために`mad madql emit`／`apply`を追加します。検証の三つ組は次のとおりです。
 
 ```sh
 mad inspect base.mad --json            > before.json
@@ -301,7 +330,7 @@ diff before.layout.json after.layout.json       # must be empty
 
 認証情報を供給し、サーバーを停止したままにすると、同じ形が生成されました。`"The source 'employees' could not connect: Can't connect to server on 'mac' (36)"`。`MADOperationRefreshComposed`は`MADOperationRefreshSourceNameKey`、`...SourceQueryIdentifierKey`、`...SourceConnectionStringKey`を埋め、`serve`がそれらを射影します（[`MADCLIServe.m:817-878`](https://github.com/mthomason/MAD/blob/master/CLI/Source/MADCLIServe.m)）。
 
-**提案、M1。** `mad inspect --json`は同じグラフを公開しなければなりません。ドキュメント種別、ルート、各クエリの`isRoot`／`isComposing`／名前／id、各リーフのドライバとエンドポイント（秘密は決して含めない）、各コンポジションクエリの上流入力、リンク、順序付き出力です。`mad refresh --json`は失敗時に失敗ソースオブジェクトを、成功時にルートの行数を返さなければなりません。`mad result --query N --json`は更新せずに1つのノードを読まなければなりません。
+**提案、M1a。** `mad inspect --json`は同じグラフを公開しなければなりません。ドキュメント種別、ルート、各クエリの`isRoot`／`isComposing`／名前／id、各リーフのドライバとエンドポイント（秘密は決して含めない）、各コンポジションクエリの上流入力、リンク、順序付き出力です。`mad refresh --json`は失敗時に失敗ソースオブジェクトを、成功時にルートの行数を返さなければなりません。`mad result --query N --json`は更新せずに1つのノードを読まなければなりません。
 
 **提案、M2。** シェルスクリプトがJSON-RPCを話す必要のない小さなコンポジション用の一群：`mad create --empty`、`mad import DOC --report CHILD.mad [--name N]`、`mad compose input DOC --query ID`、`mad compose outputs DOC --query ID ...`。これらは`create-empty`、`import-child`、`add-upstream`、`set-root-outputs`の射影です。
 
@@ -315,7 +344,7 @@ diff before.layout.json after.layout.json       # must be empty
 
 §1.2のキャッシュ保証は現実です。失敗した更新は以前の公開済み結果を無傷で残します。しかし`mad export`は常に先に更新するため、出荷済みの単発表面は失敗した更新後に生き残ったキャッシュをレンダリングできません。`serve`の`node-result`だけが更新せずに公開済み結果を読みます。ドキュメントを再度開く場合も同じパスの下で公開済みキャッシュを読みます。新しいパスへのコピーは読みません。
 
-**提案、M1。** 新しい契約を発明するのではなく、[`docs/developers/data-sources.md`](data-sources.html)§3.3と§3.5にすでに書かれている認証情報契約を採用します。
+**提案、M1a。** 新しい契約を発明するのではなく、[`docs/developers/data-sources.md`](data-sources.html)§3.3と§3.5にすでに書かれている認証情報契約を採用します。
 
 ```sh
 mad credentials add --file /etc/mad/credentials.json /srv/reports/ledger.mad \
@@ -325,14 +354,46 @@ mad refresh /srv/reports/ledger.mad --credentials-file /etc/mad/credentials.json
 
 ファイルはレポートの正規絶対パスとソースのクエリidをキーにし、各バインディングは正規化されたエンドポイント（ドライバ、ホスト、実効ポート、データベース、使用時はSQL Serverインスタンス）を記録します。認証情報は実効エンドポイントが記録されたものと一致する場合にのみ解放されます。そうでなければ更新は接続前に失敗し、ソースを名指し、両方のエンドポイントを出力します。ファイルはモード0600で、ランナーが所有します。`--credentials`は互換性のために残しますが、argvの秘密はプロセス一覧に見えるため、このドラフトはファイルを推奨します。
 
-`mad refresh --json`は次を出力しなければなりません。
+`mad refresh --json`は、選択したクエリについて、試行と現在利用可能な結果の両方を報告します。
 
 ```json
-{"ok":true,"command":"refresh","rowCount":0,"elapsed":0.06,
- "cache":{"generation":"...","published":true}}
+{"ok":true,"command":"refresh","query":1,
+ "attempt":{"status":"succeeded","rowCount":347,"elapsed":0.06},
+ "available":{"generation":"G2","rowCount":347,"publishedAt":"2026-12-03T19:00:00Z"}}
 ```
 
-失敗時は、安定した`code`、メッセージ、§4.3の`source`オブジェクトを持つJSONオブジェクトです。0行の成功は`ok:true`と`rowCount:0`です。失敗した更新は`ok:false`と終了4で、以前のキャッシュは無傷です。`mad result --json`は接続せずに公開済みキャッシュ（ルートまたは`--query N`）を読まなければならず、オペレータは何が生き残ったか検査できます。
+#### 4.4.1 0行、失敗、生き残った結果
+
+更新はドキュメント全体です。`--query ID`は、どのノードの`available`結果を報告するかを選択します（省略時はルート）。`attempt`はこの呼び出しのみを記述し、`available`は最後に正常に公開された結果を記述します。0行の成功と失敗した更新は、`ok`と終了ステータス、そして`available.generation`が変わったかどうかで異なります。`rowCount`だけでは曖昧です。0は有効な成功であり、失敗は以前の行を保つからです。
+
+成功した更新、0行：
+
+```json
+{"ok":true,"command":"refresh","query":1,
+ "attempt":{"status":"succeeded","rowCount":0,"elapsed":0.04},
+ "available":{"generation":"G2","rowCount":0,"publishedAt":"2026-12-03T19:00:00Z"}}
+```
+
+`ok:true`で終了0。`available.generation`は新しく、`mad result --query 1 --json`は0行を読みます。
+
+失敗した更新、以前のキャッシュが生き残る：
+
+```json
+{"ok":false,"command":"refresh","query":1,
+ "attempt":{"status":"failed","error":{"code":"E_SOURCE",
+   "message":"The source 'employees' could not connect: ...",
+   "source":{"name":"employees","queryId":1,"connectionString":"..."}}},
+ "available":{"generation":"G1","rowCount":347,"publishedAt":"2026-12-03T18:00:00Z"}}
+```
+
+終了4。`available`は以前の成功した世代です。`mad result --query 1 --json`はそれを読みます：
+
+```json
+{"ok":true,"command":"result","query":1,"rowCount":347,
+ "columns":[...],"rows":[...],"generation":"G1"}
+```
+
+呼び出し元は`available.rowCount`をこの試行の結果として読んではなりません。`attempt.error.source`は失敗しているリーフを名指し、`available.query`は以前の結果が利用可能なノードを識別します。新しいパスには`available`がありません。`mad result`はエラーになり、クエリを名指します。
 
 **ギャップ。** 認証情報ファイル、ソースごとのバインディング、単発のノードごとの読み取りは存在しません。`mad credentials add`は接続を必要としてはなりません。保存されたソースフィールドを読み、エンドポイントを正規化します。エンドポイントを変更するとバインディングは無効になります。`apply --out NEW`は新しいパスを生成し、設計上バインディングを継承しません。
 
@@ -409,7 +470,7 @@ mad refresh /srv/reports/ledger.mad --credentials-file /etc/mad/credentials.json
 
 ## 6. ディスカバリと機械可読出力
 
-**提案。** M1のディスカバリ表面は小さく安定した集合です。
+**提案。** M1aのディスカバリ表面は小さく安定した集合です。
 
 - `mad inspect --json`：コンテナの事実（フォーマット、メンバー、ジェネレータ、ストアリビジョン、WAL、サムネイル）、ドキュメント種別（`standard`／`composed`）、ルートid、各クエリの`isRoot`／`isComposing`／名前、各リーフのドライバと非秘密エンドポイント、各コンポジションクエリの上流idと出力列、セクション／要素数。決して接続しません。
 - `mad describe [--query ID] --json`：ドライバトークン、`columns`（`key`、`name`、`table`、`type`）、`tables`（名前とフィールド）。`--query`なしでは出荷済みの全データベース動作を保ちます。`--query`ありでは、リーフは自身のスキーマテーブルを報告し、コンポジションノードは`[]`を報告します。
@@ -439,7 +500,7 @@ mad refresh /srv/reports/ledger.mad --credentials-file /etc/mad/credentials.json
 
 レイアウトはクエリスコープです。標準レポートのドキュメントレイアウトでは`query`を省略し、ノードではクエリidを渡します。別のクエリのセクションまたは要素idは拒否されます。ノード単位のモデルは[コンポジションレポート](../composition.html)で説明されています。クエリスコープのserve契約は内部記録`docs/project/design/MAD_COMPOSITION_NODE_VIEW.md`§3.3-3.4bにあり、変更は[`MADCLIServe.m:2407-2900`](https://github.com/mthomason/MAD/blob/master/CLI/Source/MADCLIServe.m)で実装されています。
 
-**提案、M1。** `mad layout emit DOC [--query ID] [--out PATH]`はクエリスコープのレイアウトモデルを正規JSONとして書きます。読み取り専用かつオフラインです。すべてのレイアウト差分の「前」側であり、将来の適用への入力です。
+**提案、M1a。** `mad layout emit DOC [--query ID] [--out PATH]`はクエリスコープのレイアウトモデルを正規JSONとして書きます。読み取り専用かつオフラインです。すべてのレイアウト差分の「前」側であり、将来の適用への入力です。
 
 **提案、M2。** `mad layout check`と`mad layout apply`はそのドキュメントを再び受け付けます。適用は選択したクエリのレイアウトの完全な置き換えであり、コントロールごとのRPCではありません。
 
@@ -461,22 +522,34 @@ mad refresh /srv/reports/ledger.mad --credentials-file /etc/mad/credentials.json
 
 問題は「バイナリが実行できるか？」だけでなく、「同じエンジン操作が実行できるか？」です。エンジンは共有部分であり、アダプタはプラットフォーム作業です。
 
-| プラットフォーム | 単発実行ファイル | `serve` | エンジンを通じたオーサリング | 認証情報 | 状態 |
+**根拠。** このレビューで実行したAppleランタイムは**iOSシミュレータ**の実行（iPhone 17、iOS 26.0）であり、物理デバイスでもネイティブmacOSバイナリでもありません。LinuxとWindowsの所見はチェックインされたソースとビルド記録（[`Linux/README.md`](https://github.com/mthomason/MAD/blob/master/Linux/README.md)、[`docs/developers/build/windows.md`](build/windows.html)§6b、§6d、およびワークフロー）から得たもので、ここでは実行していません。ネイティブmacOS CLIは既存の成果物ではなく、提案された移植です。
+
+| プラットフォーム | 単発実行ファイル | `serve` | エンジンを通じたオーサリング | 認証情報 | 根拠と状態 |
 | --- | --- | --- | --- | --- | --- |
-| Linux | あり：ランタイムイメージのPATHにあるネイティブ`mad`（[`Linux/README.md`](https://github.com/mthomason/MAD/blob/master/Linux/README.md)、`Linux/verify-cli.sh`） | あり | あり：同じ`MADCLIServe`ソースがコンパイルされる | 呼び出し元が供給。ストアなし | M1として完全 |
-| Windows | あり：ネイティブ`mad.exe`（[`docs/developers/build/windows.md`](build/windows.html)§6b、§6d） | あり。WPFシェルが使う | あり。パッケージ済みアプリは`mad.exe`を同梱する | アプリはWindows Credential Manager。`mad`は呼び出し元が供給 | M1として完全 |
-| macOS | **ネイティブバイナリなし。** `CLI/build.sh`はiOSシミュレータ向けにビルドし、`xcrun simctl spawn`で実行する（[`docs/developers/cli.md`](cli.html)§4.2）。 | あり。シミュレータ開発者ビルド経由 | あり。ただしAppleでは`MADocument`（`UIDocument`）経由。ヘッドレス専用のクエリスコープ`apply-connection`は拒否される（「requires a headless document」） | 呼び出し元が供給 | **ギャップ** |
-| iOS | プロセスなし。サンドボックスに`exec`はない | 長時間実行プロセスとしては意味がない | インプロセスエンジンのみ | Keychainプロンプト／アプリ内 | **ギャップ。製品作業** |
+| Linux | あり：ランタイムイメージのPATHにあるネイティブ`mad`（[`Linux/README.md`](https://github.com/mthomason/MAD/blob/master/Linux/README.md)、`Linux/verify-cli.sh`） | あり | あり：同じ`MADCLIServe`ソースがコンパイルされる | 呼び出し元が供給。ストアなし | ソースとビルド記録。M1aとして完全 |
+| Windows | あり：ネイティブ`mad.exe`（[`docs/developers/build/windows.md`](build/windows.html)§6b、§6d） | あり。WPFシェルが使う | あり。パッケージ済みアプリは`mad.exe`を同梱する | アプリはWindows Credential Manager。`mad`は呼び出し元が供給 | ソースとビルド記録。M1aとして完全 |
+| macOS | **ネイティブバイナリなし。** `CLI/build.sh`はiOSシミュレータ向けにビルドし、`xcrun simctl spawn`で実行する（[`docs/developers/cli.md`](cli.html)§4.2）。 | あり。シミュレータ開発者ビルド経由 | あり。ただしAppleでは`MADocument`（`UIDocument`）経由。ヘッドレス専用のクエリスコープ`apply-connection`は拒否される（「requires a headless document」） | 呼び出し元が供給 | シミュレータ実行のみ。ネイティブ移植を提案 |
+| iOS | プロセスなし。サンドボックスに`exec`はない | 長時間実行プロセスとしては意味がない | インプロセスエンジンのみ | Keychainプロンプト／アプリ内 | 物理デバイスのテストなし。製品作業 |
 
 ### 8.1 macOS
 
 12のフレームワークはすでに`macosx`向けにビルドし、ネイティブアプリもビルドします。欠けているのは、LinuxとWindowsのビルドがするようにそれらをリンクし、アプリの`MADocument`ではなく`MADHeadlessDocument`を使うCLIターゲットです。出荷済みのmacOS開発者ビルドはインストール可能なコマンドではなく、当初のドラフトの「すべてのインストールが出荷するネイティブ実行ファイル」という要件は事実の記述ではなく製品決定です。
 
-**提案。** ネイティブターゲットをビルドするか（機械的な経路：CLIソースの`macosx`構成、Apple上の`MADHeadlessDocument`、コード署名済み成果物、`Mac/build.sh`の`--smoke-test`）、macOSのオーサリングはアプリ機能であると述べてCLI同等性を主張しないかです。推奨：M3でビルドします。それまではシミュレータビルドは開発者ツールです。
+**提案。** ネイティブターゲットをビルドするか、macOSのオーサリングはアプリ機能であると述べてCLI同等性を主張しないかです。推奨：M3でビルドします。それまではシミュレータビルドは開発者ツールです。
+
+**移植を見積もる前に検証しなければならないこと。** 機械的な経路は、CLIソースの`macosx`構成、Apple上の`MADHeadlessDocument`、コード署名済み成果物、`Mac/build.sh`の`--smoke-test`です。見積もりは、これらが確認されるまで正直ではありません。
+
+1. 12のフレームワークすべてが、Simulator、Xcode、Dockerを実行時に使わずに、それぞれの`macosx`スライスから`macosx` CLIターゲットへリンクすること。
+2. Apple CLIが`MADocument`から`MADHeadlessDocument`へ切り替わり、クエリスコープの`apply-connection`、`node-result`、`layout-model`操作がLinux／Windowsと同じように機能すること。
+3. Chinookの作成からエクスポートまでのシナリオと2ソースのコンポジションシナリオが、クリーンなマシンから端から端まで実行されること。
+4. コード署名、公証、パッケージング（zip／インストーラ）、バイナリのサイズと起動が、インストールされるツールとして許容できること。
+5. 同じMADQLコーパス、バイト同一のエクスポート、レイアウトチェックが`macosx`で合格すること。
+
+これらの測定が存在するまで、作業量は未見積もりとして扱ってください。
 
 ### 8.2 iOS
 
-アプリはサンドボックス化され、長時間実行プロセスを持たず、別のバイナリを実行できません。したがって有用なiOSアダプタはシェルではなく、ドキュメントスコープのアクションです。
+アプリはサンドボックス化され、長時間実行プロセスを持たず、別のバイナリを実行できません。このレビューでは物理デバイス上のiOS動作はテストしていません。以下は設計であり、本ファイルの他の箇所のAppleの根拠はSimulatorのみです。したがって有用なiOSアダプタはシェルではなく、ドキュメントスコープのアクションです。
 
 - **呼び出し。** App Intent／ショートカットアクション、またはアプリ内の「実行」パネルが、argv配列と、ユーザーが選択したセキュリティスコープ付きファイルハンドルを受け取ります。同じエンジン操作をインプロセスで実行し、stdoutバイト、stderrバイト、終了コード、任意の出力ドキュメントを返します。
 - **意味のあるケイパビリティ。** 選択したドキュメントに対する`inspect`、`describe`、`query`、`refresh`（Keychainで解決した認証情報またはプロンプト付き）、`export`、`madql check/emit/apply`、`layout emit/apply`。`serve`はなく、任意パスもなく、永続的な認証情報ファイルもなく、システムの予算を超えるバックグラウンド更新もありません。
@@ -510,11 +583,12 @@ mad refresh /srv/reports/ledger.mad --credentials-file /etc/mad/credentials.json
 
 | マイルストーン | 成果物 | 解き放つもの |
 | --- | --- | --- |
-| **M1 — 最初の実用リリース** | `version --json`の追加、`inspect --json`、`describe --json`、`query --query/--json`、0行／失敗を区別する`refresh --json`、`result --json`、`mad credentials add/list/remove`と`--credentials-file`、既存ドキュメント用の`mad madql check/emit/apply`（クエリグラフのみ）、`mad layout emit`（読み取り専用）、射影された`serve`ハンドラの共有エンジンエントリポイント | シナリオ1（`serve`を通じたオーサリング）、2（テキストクエリ編集とレイアウトemit）、3（`inspect --json`経由のグラフ、`refresh --json`経由のソースごとの失敗）、4（無人実行とキャッシュ読み取り） |
+| **M1a — ディスカバリと操作** | `version --json`の追加、`inspect --json`、`describe --json`、`query --query/--json`、試行／利用可能と0行／失敗の区別を持つ`refresh --json`、`result --json`、`mad credentials add/list/remove`と`--credentials-file`、`mad layout emit`（読み取り専用）、射影された`serve`ハンドラの共有エンジンエントリポイント | シナリオ1（`serve`を通じたオーサリング）、3（`inspect --json`経由のグラフ、`refresh --json`経由のソースごとの失敗）、4（無人実行とキャッシュ読み取り） |
+| **M1b — クエリテキスト** | 既存ドキュメント用の`mad madql check/emit/apply`（クエリグラフのみ） | シナリオ2（テキストクエリ編集とレイアウトemit）とレイアウトを失わない的を絞ったクエリ変更 |
 | **M2 — テキストによるオーサリング** | `mad create`、`mad layout check/apply`、コンポジション動詞（`create --empty`、`import`、`compose input/outputs`）、`export --query`、必要なら可搬なレイアウトid | §4.1のテキストのみのパイプラインと完全な単発コンポジションオーサリング |
 | **M3 — プラットフォーム同等性** | `MADHeadlessDocument`上のネイティブmacOS CLIターゲット、iOS App Intent／ショートカットアダプタ、§8.3の適合性マトリックス | すべてのプラットフォームで同じ作業を、仮定ではなく測定で |
 
-M1は意図的にレイアウトとコンポジションのオーサリングを`serve`に残します。それは作業のギャップではなく、出荷済みのオーサリングエンジンであり、テキスト形式を設計する前に2つ目のレイアウト表面を構築するのを避けます。
+M1a／M1bは意図的にレイアウトとコンポジションのオーサリングを`serve`に残します。それは作業のギャップではなく、出荷済みのオーサリングエンジンであり、テキスト形式を設計する前に2つ目のレイアウト表面を構築するのを避けます。M1を分割することで、低リスクのディスカバリ／操作作業が、MADQLが必要とするグラフ差分を待たないようにします。
 
 ---
 
@@ -524,7 +598,7 @@ M1は意図的にレイアウトとコンポジションのオーサリングを
 2. **iOSエントリポイント。** App Intent、ショートカットアクション、アプリ内ランナー、またはなし？ビューアはドキュメントを書くか？推奨：オーサリングはDesignerのみ、ビューアは読み取り／実行／エクスポート。
 3. **レイアウト交換。** 交換形式は`layout-model` JSONか、名前を持つ正規化ドキュメントか。推奨：M2ではモデルJSON。名前はクロスドキュメント可搬性のみに。
 4. **MADQLによる作成。** プログラムは何もないところからドキュメントを作成できるか、作成はCLI／`serve`操作に留まるか。推奨：作成はMADQLコア1の外。CLIがidを割り当て、MADQLは既存グラフを編集します。`madql-spec.md`§8はこれを未解決のままにしています。
-5. **ノードごとの更新状態。** `refresh --json`はノードごとの件数を報告するか、ルート件数と失敗ソースのみか。推奨：M1ではルート件数と失敗ソース。エンジンが部分成功を報告できるまでは`result --query`からノードごとの件数を得ます。
+5. **ノードごとの更新状態。** `refresh --json`はノードごとの件数を報告するか、ルート件数と失敗ソースのみか。推奨：M1aではルート件数と失敗ソース。エンジンが部分成功を報告できるまでは`result --query`からノードごとの件数を得ます。
 6. **`--credentials`のargv秘密。** 互換性のために残すか、散文で非推奨にするか、削除するか。推奨：残し、警告し、ファイルを文書化された経路にします。
 7. **終了コード6と7。** ディスパッチャ一覧（§12）の後に凍結します。将来のコマンドが別個のエラークラスを必要とする場合は、振り直しではなく8を得ます。
 8. **クエリスコープのエンドポイント上書き。** コンポジション上の`--source`と`--host`／`--port`／`--database`か、上書きなしとするか。推奨：`--source`形式を認証情報のエンドポイント比較前に適用します。
@@ -533,7 +607,7 @@ M1は意図的にレイアウトとコンポジションのオーサリングを
 
 ## 12. 検証ログ
 
-2026-12-03に、iPhone 17シミュレータ、iOS 26.0上で、`a84df882f`からビルドしたバイナリ（エンジン9.1、`MADBuildInfo` `r5260`。このドラフトディレクトリが未追跡だったため`sourceDirty`は`true`）で実行しました。
+2026-12-03に、`a84df882f`からビルドしたバイナリ（エンジン9.1、`MADBuildInfo` `r5260`。このドラフトディレクトリが未追跡だったため`sourceDirty`は`true`）を**iOSシミュレータ**（iPhone 17、iOS 26.0）で実行しました。このレビューでは物理iOSデバイス、ネイティブmacOSバイナリ、Linux／Windowsバイナリは実行していません。
 
 | チェック | 結果 |
 | --- | --- |
@@ -555,6 +629,8 @@ M1は意図的にレイアウトとコンポジションのオーサリングを
 | ここでの`CLI/Fixtures/London.portable.mad`に対する`mad refresh` | 終了4：SQLiteファイルがこのシミュレータにインストールされていないため、これはクエリ結果ではなく環境失敗 |
 
 実行せずソースから読んだもの：Linuxランタイムイメージと`verify-cli.sh`、Windowsの`mad.exe`ビルドとWPFシェルによる`serve`の使用、`docs/developers/data-sources.md`の認証情報ソースとストア、`MADHeadlessDocument.m`と`MADDocumentStore.m`のステージング更新とキャッシュ名前空間、`MADQueryFull.m`と`MADQueryActiveQueryFields.m`のクエリグラフ射影規則、`MADSQLQueryCompiler.m`のSQLエントリコンパイラとその`sqlSourceText`書き込み、`MADCLIServe.m`のレイアウトとコンポジションハンドラ。
+
+ここで検証していないもの：物理iOSデバイス（App Intents、セキュリティスコープ付きブックマーク、Keychain、バックグラウンド制限）、ネイティブmacOS CLI、LinuxとWindowsのバイナリ、ライブのMySQL、PostgreSQL、SQL Serverサーバー、同じ出力先で競合する並行ライター、347行のChinook実行を超えるスケール。ネイティブmacOS移植の作業量は、§8.1のチェックが行われるまで未見積もりです。
 
 ### 参照
 

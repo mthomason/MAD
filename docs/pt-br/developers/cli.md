@@ -26,9 +26,12 @@ Este registro foi escrito quando a camada de apresentação do aplicativo Apple 
 - conectar-se ao banco de dados de origem, executar a consulta e preencher o cache de linhas
 - exportar um relatório renderizado
 
-**Fora do escopo, deliberadamente.** Qualquer coisa que edite um documento. A CLI lê e
-executa documentos; ela não os projeta. A análise de argumentos, os verbos e os códigos de saída
-são toda a superfície.
+**Fora do escopo dos verbos de execução única.** Qualquer coisa que edite um documento. Os verbos
+de execução única leem e executam documentos; eles não os projetam. O `mad serve` é a exceção: ele
+expõe as operações de autoria da engine — criar, consultar, layout, composição — como o contrato de
+máquina que o shell do Windows usa (veja §3 e [o registro de build do Windows](build/windows.html)
+§6d). Os verbos de autoria de execução única propostos estão em [a especificação de rascunho da
+CLI](cli-spec.html); eles não estão entregues.
 
 ---
 

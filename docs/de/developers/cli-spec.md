@@ -112,6 +112,13 @@ und danach bearbeitet jede Mutation das offene Dokument; nichts erreicht wieder 
 `write`. Ein Aufrufer, der in einem Prozess bearbeitet und dann in einem anderen ein
 Einmal-Verb ausführt, muss zuerst `write` ausführen.
 
+**Wo welche Oberfläche ausreicht.** `mad serve` reicht heute für jeden Schritt des Authoring;
+die Einmal-Verben nicht. M1a macht Discovery, Aktualisierung/Ergebnis, Zugangsdaten und
+Layout-Inspektion von der Shell aus ausreichend, ohne Authoring hinzuzufügen. M1b fügt die
+MADQL-Abfragebearbeitung hinzu. M2 fügt Einmal-Erstellung, Layout-Anwendung und
+Kompositions-Komfortfunktionen hinzu. §4.1 geht dasselbe Chinook-Beispiel an jedem Punkt
+durch; die Meilensteintabelle steht in §10.
+
 ### 1.4 Lücken bei Discovery und Ausgabe in der ausgelieferten Oberfläche
 
 Dies sind die konkreten Grenzen, auf die ein Headless-Aufrufer heute stößt:
@@ -133,11 +140,11 @@ Dies sind die konkreten Grenzen, auf die ein Headless-Aufrufer heute stößt:
 - `write` kopiert ein Dokument; es kann keine Änderungen speichern, die ein anderer Prozess
   vorgenommen hat.
 
-Die öffentliche CLI-Anleitung, [`docs/developers/cli.md`](cli.html) §1, sagt weiterhin, die
-CLI „entwirft keine Dokumente“. Dieser Satz ist jetzt für `mad serve` falsch, das Dokumente
-erstellt, Abfragegraphen und Layouts bearbeitet und Kompositionen verfasst. Die öffentliche
-Seite zu korrigieren ist eine separate, öffentliche Änderung; dieser Entwurf ist der
-Vorwärtsvertrag.
+Die öffentliche CLI-Anleitung, [`docs/developers/cli.md`](cli.html) §1, sagte früher, die
+CLI „entwirft keine Dokumente“. Das ist für `mad serve` falsch, das Dokumente erstellt,
+Abfragegraphen und Layouts bearbeitet und Kompositionen verfasst; diese Änderung korrigiert
+die Anleitung, um die Einmal-Verben vom Authoring-Modus `serve` zu unterscheiden. Dieser
+Entwurf bleibt der Vorwärtsvertrag.
 
 ---
 
@@ -211,7 +218,8 @@ mad create   DOC --driver TOKEN (--file PATH | --host H --port N --database D)
 mad describe DOC [--query ID] [--json]
 mad inspect  DOC [--json]
 mad query    DOC [--query ID] [--json]
-mad refresh  DOC [--json] [--credentials USER:PASS | --credentials-file FILE]
+mad refresh  DOC [--query ID] [--json]
+             [--credentials USER:PASS | --credentials-file FILE]
              [--rows N] [--host H] [--port N] [--database D] [--source ID]
 mad result   DOC [--query ID] [--json]
 mad export   DOC --format NAME [--query ID] [--out PATH] [--deterministic]
@@ -219,7 +227,7 @@ mad write    DOC --out PATH [--reproducible]                    # unchanged
 mad madql    check PROGRAM [--against BASE] [--json]
              emit  BASE [--out PATH]
              apply PROGRAM --against BASE --out NEW [--json]
-mad layout   emit  DOC [--query ID] [--out PATH]                # M1
+mad layout   emit  DOC [--query ID] [--out PATH]                # M1a
              check LAYOUT --against DOC [--query ID] [--json]   # M2
              apply LAYOUT --against DOC [--query ID] --out NEW  # M2
 mad credentials add --file FILE DOC --source ID --credentials USER:PASS
@@ -233,13 +241,21 @@ mad version  [--json]                                           # extended
 `--out` stdout. Ein Pfad mit Leerzeichen ist ein argv-Element; das Werkzeug führt keine
 Glob-Expansion durch.
 
-### 3.1 Was in der ersten nutzbaren Version enthalten ist
+### 3.1 Was jede Version ausreichend macht
 
-Die Meilensteine stehen in §10. Die Kurzfassung: **M1 fügt keinen zweiten Authoring-Pfad für
-Layout oder Komposition hinzu.** Diese Aufgaben laufen bereits über `mad serve`; M1 fügt
-Discovery, Bearbeitung des Abfragetexts, Zugangsdaten und maschinenlesbare Ergebnisse hinzu. M2
-fügt `mad create`, `mad layout apply` und Kompositions-Komfortfunktionen hinzu. M3 fügt die
-native macOS-Binärdatei und den iOS-Adapter hinzu.
+| Oberfläche | Wofür sie ausreicht | Chinook-Beispiel |
+| --- | --- | --- |
+| Heute: `mad serve` | Jeder Authoring- und Operationsschritt; die Einmal-Verben lesen, führen aus und kopieren nur | Erstellen, Tabellen und den Join hinzufügen, das Label und die Datenfelder verfassen, aktualisieren, exportieren, speichern |
+| Heute: Einmal-Verben | `inspect`, `schema`, `query`, `refresh`, `export`, `write` | Das gespeicherte Dokument lesen, es aktualisieren, CSV exportieren |
+| M1a: Einmal-Discovery und -Operation | `inspect`/`describe`/`query`/`refresh`/`result` als JSON, `layout emit`, Zugangsdatendatei | Den gespeicherten Graphen entdecken, mit einer Bindung aktualisieren, das vorherige Ergebnis lesen, das Layout emittieren |
+| M1b: Einmal-Abfragetext | `mad madql check`/`emit`/`apply` für einen vorhandenen Graphen | Ein Prädikat oder einen Join ändern, ohne das Layout zu berühren |
+| M2: Einmal-Authoring | `mad create`, `layout check`/`apply`, Kompositionsverben, `export --query` | Aus einem leeren Verzeichnis erstellen, eine Abfrage und ein Layout anwenden, einen Knoten exportieren |
+
+**M1a fügt keinen zweiten Authoring-Pfad für Layout oder Komposition hinzu.** Diese Aufgaben
+laufen bereits über `mad serve`; M1a fügt Discovery, Aktualisierung/Ergebnis, Zugangsdaten und
+Layout-Inspektion hinzu. M1b fügt die MADQL-Abfragebearbeitung hinzu. M2 fügt `mad create`,
+`mad layout apply` und Kompositions-Komfortfunktionen hinzu. M3 fügt die native
+macOS-Binärdatei und den iOS-Adapter hinzu.
 
 ### 3.2 Zuordnung zur ausgelieferten Engine
 
@@ -322,10 +338,47 @@ Elemente, Verknüpfungen und Gruppen des Berichts verweisen
 Im obigen Lauf erzeugten die Datenfeldelemente plus der Join vier Spalten; allein das
 Hinzufügen der Tabellen hätte eine Abfrage erzeugt, die der Bericht nicht auswählt.
 
-**Vorgeschlagen, M1.** Für diese Aufgabe sind keine neuen Autoren-Verben erforderlich.
-`mad serve` ist die Antwort. Fügen Sie `mad create` (M2) und `mad describe` (M1) hinzu, damit der
-erste und zweite Schritt keine JSON-Anfrage brauchen; überlassen Sie das Authoring von Abfrage
-und Layout `serve`, bis die Textoberflächen landen.
+#### 4.1.1 Hat der gespeicherte Bericht noch die entworfenen Felder und ihre Platzierung?
+
+Eine Zeilenzahl und eine CSV beweisen das **Datenergebnis**. Sie beweisen nicht das gespeicherte
+**Layout**. Das Layout wird durch das abfragebezogene Layout-Modell plus den gerenderten
+Seitendurchlauf bewiesen, verglichen vor und nach dem erneuten Öffnen:
+
+- Das Layout-Modell (`serve` `layout-model` oder M1a `mad layout emit`) liefert jeden Abschnitt
+  und jedes Element mit seiner Feldbindung (`field`), seinem Abschnitt (`section`), seinem
+  Rahmen (`x`, `y`, `w`, `h`), seiner Typografie und der Papiergröße. Es braucht keine
+  Verbindung.
+- `export --format json-report` liefert den Seitendurchlauf:
+  `report.pages[].sections[].rows[].lines[]`, mit `kind`, `frame` und aufgelöstem `text`
+  jeder Zeile. Es beweist, dass die Felder die Seite erreichten und gerendert wurden. Es
+  aktualisiert, braucht also eine erreichbare Quelle oder einen veröffentlichten Cache (im
+  selben Prozess `node-result`; als Einmal-Verb M1a `mad result`).
+- Öffnen Sie das geschriebene Dokument in einem frischen Prozess erneut und wiederholen Sie
+  beides. Die Layout-Modelle sollten identisch sein; die Seitendurchläufe sollten dieselben
+  Abschnitte, Rahmen und Texte haben. Die Cache-Generation darf sich unterscheiden; vergleichen
+  Sie Layout und Bericht, nicht den Cache.
+
+Heute über `serve` ist die Prüfung:
+
+```jsonc
+{"method":"open","params":{"path":"/tmp/fresh.mad"}}
+{"method":"layout-model","params":{"handle":0}}
+{"method":"export","params":{"handle":0,"format":"json-report","path":"/tmp/fresh.report.json"}}
+```
+
+Bei einer Komposition übergeben Sie `query` an `layout-model` und verwenden `export` mit `query`
+und einem Format, das knotenbezogen ist (`json-report` ist im ausgelieferten Vertrag nur für die
+Wurzel). Die Zusicherungen sind konkret: der Abschnitt Report Detail hat weiterhin das Label
+„Album List“; die Datenfelder binden weiterhin an `Album.Title`, `Artist.Name` und
+`Album.ArtistId`; ihre Rahmen sind weiterhin die verfassten `x`/`y`/`w`/`h`; der Seitendurchlauf
+löst weiterhin Albumtitel und Künstlername auf. Im Chinook-Lauf erzeugten diese Felder vier
+Spalten und 347 Zeilen; die Layout-Prüfung ist es, die beweist, dass die vier Spalten noch wie
+entworfen platziert sind.
+
+**Vorgeschlagen, M1a.** Für diese Aufgabe sind keine neuen Authoring-Verben erforderlich. `mad
+serve` bleibt die Authoring-Antwort. Fügen Sie `mad describe` und `mad layout emit` hinzu, damit
+Discovery und Layout-Inspektion keine JSON-Anfrage brauchen; M2 fügt `mad create` hinzu.
+Überlassen Sie das Authoring von Abfrage und Layout `serve`, bis die Textoberflächen landen.
 
 **Vorgeschlagen, M2.** Die reine Text-Pipeline:
 
@@ -348,7 +401,7 @@ Elemente an verschiedenen `y`-Offsets in einer Zeile platzieren, aber keine Zeil
 Band hinzufügen. (d) Es gibt kein Z-Reihenfolge-Primitiv über die Abschnittsplatzierung hinaus.
 (e) Ein erfolgreiches Layout wird nur durch Rendering verifiziert; siehe §7.
 
-**Erste Version oder später.** `mad create` und `mad describe` gehören zu M1/M2; die fehlenden
+**Erste Version oder später.** `mad create` und `mad describe` gehören zu M1a/M2; die fehlenden
 Elementarten und das Zeilen-Authoring können folgen, in der Reihenfolge, in der das Produkt sie
 braucht. Ein Diagrammelement, ein Formelelement und ein Gruppenschlusselelement brauchen jeweils
 einen Renderer-Vertrag und eine Designer-Oberfläche, nicht nur einen serve-Arm. Behaupten Sie
@@ -386,7 +439,7 @@ Eine gezielte Änderung ist eine Mutation: `set-link-type`, `set-element-content
 die Live-Sitzung an einen neuen Pfad. Ein Aufrufer öffnet dann das neue Dokument erneut und
 vergleicht `document-info`, `query-model` und `layout-model` mit den Originalen.
 
-**Vorgeschlagen, M1.** Fügen Sie `mad inspect --json` und `mad describe --query ID --json`
+**Vorgeschlagen, M1a.** Fügen Sie `mad inspect --json` und `mad describe --query ID --json`
 hinzu, damit die ersten beiden Discovery-Schritte Einmal und offline sind. Fügen Sie
 `mad madql emit`/`apply` für Bearbeitungen des Abfragegraphen hinzu. Die Verifikationstriade
 ist:
@@ -454,7 +507,7 @@ Das Bereitstellen der Zugangsdaten und das Herunterlassen des Servers erzeugten 
 `...SourceQueryIdentifierKey` und `...SourceConnectionStringKey`, und `serve` projiziert sie
 ([`MADCLIServe.m:817-878`](https://github.com/mthomason/MAD/blob/master/CLI/Source/MADCLIServe.m)).
 
-**Vorgeschlagen, M1.** `mad inspect --json` muss denselben Graphen offenlegen: Dokumenttyp,
+**Vorgeschlagen, M1a.** `mad inspect --json` muss denselben Graphen offenlegen: Dokumenttyp,
 Wurzel, `isRoot`/`isComposing`/Name/ID jeder Abfrage, Treiber und Endpunkt jedes Blatts (nie
 ein Geheimnis), Upstream-Eingaben, Verknüpfungen und geordnete Ausgaben jeder zusammengesetzten
 Abfrage. `mad refresh --json` muss bei Fehler das Objekt der fehlerhaften Quelle und bei Erfolg
@@ -502,7 +555,7 @@ Aktualisierung nicht rendern kann. Nur `node-result` von `serve` liest das verö
 Ergebnis, ohne zu aktualisieren. Das erneute Öffnen eines Dokuments lädt auch seinen
 veröffentlichten Cache unter demselben Pfad; eine Kopie unter einem neuen Pfad nicht.
 
-**Vorgeschlagen, M1.** Übernehmen Sie den Zugangsdatenvertrag, der bereits in
+**Vorgeschlagen, M1a.** Übernehmen Sie den Zugangsdatenvertrag, der bereits in
 [`docs/developers/data-sources.md`](data-sources.html) §3.3 und §3.5 geschrieben steht, statt
 einen zu erfinden:
 
@@ -520,18 +573,57 @@ die Aktualisierung vor dem Verbinden, nennt die Quelle und gibt beide Endpunkte 
 hat Modus 0600 und gehört dem Ausführenden. `--credentials` bleibt aus Kompatibilität, aber
 dieser Entwurf empfiehlt die Datei, weil ein argv-Geheimnis in einer Prozessliste sichtbar ist.
 
-`mad refresh --json` muss ausgeben:
+`mad refresh --json` meldet sowohl den Versuch als auch das derzeit für die ausgewählte Abfrage
+verfügbare Ergebnis:
 
 ```json
-{"ok":true,"command":"refresh","rowCount":0,"elapsed":0.06,
- "cache":{"generation":"...","published":true}}
+{"ok":true,"command":"refresh","query":1,
+ "attempt":{"status":"succeeded","rowCount":347,"elapsed":0.06},
+ "available":{"generation":"G2","rowCount":347,"publishedAt":"2026-12-03T19:00:00Z"}}
 ```
 
-und bei Fehler ein JSON-Objekt mit einem stabilen `code`, einer Meldung und dem
-`source`-Objekt aus §4.3. Ein Erfolg mit null Zeilen ist `ok:true` mit `rowCount:0`; eine
-fehlgeschlagene Aktualisierung ist `ok:false` und Exit 4, mit unberührtem vorherigem Cache.
-`mad result --json` muss den veröffentlichten Cache (Wurzel oder `--query N`) lesen, ohne sich
-zu verbinden, sodass ein Operator inspizieren kann, was überlebt hat.
+#### 4.4.1 Null Zeilen, Fehler und das überlebende Ergebnis
+
+Die Aktualisierung ist dokumentweit; `--query ID` wählt, welcher Knoten mit seinem
+`available`-Ergebnis gemeldet wird (weggelassen: die Wurzel). `attempt` beschreibt nur diesen
+Aufruf; `available` beschreibt das zuletzt erfolgreich veröffentlichte Ergebnis. Ein Erfolg mit
+null Zeilen und eine fehlgeschlagene Aktualisierung unterscheiden sich in `ok` und Exit-Status
+sowie darin, ob sich `available.generation` geändert hat: `rowCount` allein ist mehrdeutig, weil
+null ein gültiger Erfolg ist und ein Fehler die vorherigen Zeilen behält.
+
+Erfolgreiche Aktualisierung, null Zeilen:
+
+```json
+{"ok":true,"command":"refresh","query":1,
+ "attempt":{"status":"succeeded","rowCount":0,"elapsed":0.04},
+ "available":{"generation":"G2","rowCount":0,"publishedAt":"2026-12-03T19:00:00Z"}}
+```
+
+`ok:true` und Exit 0; `available.generation` ist neu; `mad result --query 1 --json` liest null
+Zeilen.
+
+Fehlgeschlagene Aktualisierung, vorheriger Cache überlebt:
+
+```json
+{"ok":false,"command":"refresh","query":1,
+ "attempt":{"status":"failed","error":{"code":"E_SOURCE",
+   "message":"The source 'employees' could not connect: ...",
+   "source":{"name":"employees","queryId":1,"connectionString":"..."}}},
+ "available":{"generation":"G1","rowCount":347,"publishedAt":"2026-12-03T18:00:00Z"}}
+```
+
+Exit 4. `available` ist die vorherige erfolgreiche Generation; `mad result --query 1 --json`
+liest sie:
+
+```json
+{"ok":true,"command":"result","query":1,"rowCount":347,
+ "columns":[...],"rows":[...],"generation":"G1"}
+```
+
+Der Aufrufer darf `available.rowCount` nicht als Ergebnis dieses Versuchs lesen.
+`attempt.error.source` benennt das fehlschlagende Blatt; die `query` auf oberster Ebene
+identifiziert den Knoten, dessen vorheriges Ergebnis verfügbar ist. Ein neuer Pfad hat kein `available`;
+`mad result` scheitert und nennt die Abfrage.
 
 **Lücken.** Die Zugangsdatendatei, die Bindung pro Quelle und das Einmal-Lesen pro Knoten
 existieren nicht. `mad credentials add` darf keine Verbindung brauchen: es liest die
@@ -661,7 +753,7 @@ Skript und darf es nicht.
 
 ## 6. Discovery und maschinenlesbare Ausgabe
 
-**Vorgeschlagen.** Die M1-Discovery-Oberfläche ist eine kleine, stabile Menge:
+**Vorgeschlagen.** Die M1a-Discovery-Oberfläche ist eine kleine, stabile Menge:
 
 - `mad inspect --json`: Container-Fakten (Format, Mitglieder, Generator, Speicherrevision,
   WAL, Miniaturansicht), Dokumenttyp (`standard`/`composed`), Wurzel-ID, jede Abfrage mit
@@ -712,7 +804,7 @@ abfragebezogene Serve-Vertrag steht im internen Datensatz
 `docs/project/design/MAD_COMPOSITION_NODE_VIEW.md` §3.3-3.4b, und die Mutationen sind in [`MADCLIServe.m:2407-2900`](https://github.com/mthomason/MAD/blob/master/CLI/Source/MADCLIServe.m)
 implementiert.
 
-**Vorgeschlagen, M1.** `mad layout emit DOC [--query ID] [--out PATH]` schreibt das
+**Vorgeschlagen, M1a.** `mad layout emit DOC [--query ID] [--out PATH]` schreibt das
 abfragebezogene Layout-Modell als kanonisches JSON. Es ist schreibgeschützt und offline. Es ist
 die „Vorher“-Seite jedes Layout-Diffs und die Eingabe für ein künftiges Apply.
 
@@ -755,12 +847,20 @@ Die Frage ist nicht nur „kann eine Binärdatei laufen?“, sondern „kann die
 Engine-Operation laufen?“. Die Engine ist der gemeinsame Teil; der Adapter ist die
 Plattformarbeit.
 
-| Plattform | Einmal-Programm | `serve` | Authoring über die Engine | Zugangsdaten | Status |
+**Belege.** Die in dieser Durchsicht verwendete Apple-Laufzeit ist ein Lauf im
+**iOS-Simulator** (iPhone 17, iOS 26.0), kein physisches Gerät und keine native
+macOS-Binärdatei. Die Befunde zu Linux und Windows stammen aus eingechecktem Quellcode und
+Build-Aufzeichnungen ([`Linux/README.md`](https://github.com/mthomason/MAD/blob/master/Linux/README.md),
+[`docs/developers/build/windows.md`](build/windows.html) §6b, §6d und den Workflows); sie
+wurden hier nicht ausgeführt. Die native macOS-CLI ist ein vorgeschlagener Port, kein
+vorhandenes Artefakt.
+
+| Plattform | Einmal-Programm | `serve` | Authoring über die Engine | Zugangsdaten | Belege und Status |
 | --- | --- | --- | --- | --- | --- |
-| Linux | Ja: natives `mad` im PATH im Laufzeit-Image ([`Linux/README.md`](https://github.com/mthomason/MAD/blob/master/Linux/README.md), `Linux/verify-cli.sh`) | Ja | Ja: dieselben `MADCLIServe`-Quellen kompilieren | Vom Aufrufer geliefert; kein Speicher | Vollständig für M1 |
-| Windows | Ja: natives `mad.exe` ([`docs/developers/build/windows.md`](build/windows.html) §6b, §6d) | Ja; die WPF-Shell verwendet es | Ja; die paketierte App bündelt `mad.exe` | Windows Credential Manager für die App; vom Aufrufer geliefert für `mad` | Vollständig für M1 |
-| macOS | **Keine native Binärdatei.** `CLI/build.sh` baut für den iOS-Simulator und läuft über `xcrun simctl spawn` ([`docs/developers/cli.md`](cli.html) §4.2). | Ja, über den Simulator-Entwicklerbuild | Ja, aber über `MADocument` (ein `UIDocument`) auf Apple; das headless-only abfragebezogene `apply-connection` wird zurückgewiesen („requires a headless document“) | Vom Aufrufer geliefert | **Lücke** |
-| iOS | Kein Prozess; die Sandbox hat kein `exec` | Nicht sinnvoll als lang laufender Prozess | Nur In-Process-Engine | Keychain-Abfrage / In-App | **Lücke; Produktarbeit** |
+| Linux | Natives `mad` im PATH im Laufzeit-Image ([`Linux/README.md`](https://github.com/mthomason/MAD/blob/master/Linux/README.md), `Linux/verify-cli.sh`) | Ja | Ja: dieselben `MADCLIServe`-Quellen kompilieren | Vom Aufrufer geliefert; kein Speicher | Quellcode und Build-Aufzeichnungen; vollständig für M1a |
+| Windows | Natives `mad.exe` ([`docs/developers/build/windows.md`](build/windows.html) §6b, §6d) | Ja; die WPF-Shell verwendet es | Ja; die paketierte App bündelt `mad.exe` | Windows Credential Manager für die App; vom Aufrufer geliefert für `mad` | Quellcode und Build-Aufzeichnungen; vollständig für M1a |
+| macOS | **Keine native CLI.** `CLI/build.sh` baut für den iOS-Simulator und läuft über `xcrun simctl spawn` ([`docs/developers/cli.md`](cli.html) §4.2). | Ja, über den Simulator-Entwicklerbuild | Ja, aber über `MADocument` (ein `UIDocument`) auf Apple; das headless-only abfragebezogene `apply-connection` wird zurückgewiesen („requires a headless document“) | Vom Aufrufer geliefert | Nur Simulator-Lauf; nativer Port vorgeschlagen |
+| iOS | Kein Prozess; die Sandbox hat kein `exec` | Nicht sinnvoll als lang laufender Prozess | Nur In-Process-Engine | Keychain-Abfrage / In-App | Kein Test auf physischem Gerät; Produktarbeit |
 
 ### 8.1 macOS
 
@@ -770,17 +870,34 @@ Windows-Builds tun, statt `MADocument` der App. Der ausgelieferte macOS-Entwickl
 installierbares Kommando, und die Anforderung des ursprünglichen Entwurfs „jede Installation
 liefert eine native ausführbare Datei“ ist eine Produktentscheidung, keine Tatsachenaussage.
 
-**Vorgeschlagen.** Bauen Sie entweder das native Target (der mechanische Pfad: eine
-`macosx`-Konfiguration der CLI-Quellen, `MADHeadlessDocument` auf Apple, ein codesigniertes
-Artefakt und ein `--smoke-test` in `Mac/build.sh`) oder erklären Sie, dass macOS-Authoring eine
-App-Funktion ist, und behaupten Sie keine CLI-Parität. Empfehlung: bauen Sie es in M3; bis
+**Vorgeschlagen.** Bauen Sie entweder das native Target oder erklären Sie, dass macOS-Authoring
+eine App-Funktion ist, und behaupten Sie keine CLI-Parität. Empfehlung: bauen Sie es in M3; bis
 dahin ist der Simulator-Build ein Entwicklerwerkzeug.
+
+**Was geprüft werden muss, bevor der Port geschätzt wird.** Der mechanische Pfad ist eine
+`macosx`-Konfiguration der CLI-Quellen, `MADHeadlessDocument` auf Apple, ein codesigniertes
+Artefakt und ein `--smoke-test` in `Mac/build.sh`. Die Schätzung ist nicht ehrlich, bis diese
+Punkte geprüft sind:
+
+1. Alle zwölf Frameworks linken aus ihren `macosx`-Slices in ein `macosx`-CLI-Target, ohne
+   Simulator, Xcode oder Docker zur Laufzeit.
+2. Die Apple-CLI wechselt von `MADocument` zu `MADHeadlessDocument`, sodass die
+   abfragebezogenen Operationen `apply-connection`, `node-result` und `layout-model` so
+   funktionieren wie unter Linux/Windows.
+3. Das Chinook-Szenario von der Erstellung bis zum Export und das Kompositionsszenario mit zwei
+   Quellen laufen Ende-zu-Ende von einer sauberen Maschine aus.
+4. Codesignierung, Notarisierung, Paketierung (Zip/Installer) sowie Größe und Startzeit der
+   Binärdatei sind für ein installiertes Werkzeug akzeptabel.
+5. Derselbe MADQL-Korpus, byte-identische Exporte und Layout-Prüfungen bestehen unter `macosx`.
+
+Bis diese Messungen existieren, behandeln Sie den Aufwand als ungeschätzt.
 
 ### 8.2 iOS
 
 Die App ist in einer Sandbox, hat keinen lang laufenden Prozess und kann keine andere
-Binärdatei ausführen. Ein nützlicher iOS-Adapter ist daher eine dokumentbezogene Aktion, keine
-Shell:
+Binärdatei ausführen. In dieser Durchsicht wurde kein iOS-Verhalten auf einem physischen Gerät
+getestet; das Folgende ist Design, und die Apple-Belege anderswo in dieser Datei stammen nur aus
+dem Simulator. Ein nützlicher iOS-Adapter ist daher eine dokumentbezogene Aktion, keine Shell:
 
 - **Aufruf.** Eine App-Intent-/Shortcuts-Aktion oder ein In-App-„Ausführen“-Panel empfängt ein
   argv-Array plus sicherheitsbezogene Dateihandles, die von der Person ausgewählt wurden. Es
@@ -850,13 +967,15 @@ gemeinsame Engine-Einstiegspunkt existieren; es ist eine dünne Projektion, kein
 
 | Meilenstein | Lieferung | Was er freischaltet |
 | --- | --- | --- |
-| **M1 — erste nutzbare Version** | Ergänzungen an `version --json`; `inspect --json`; `describe --json`; `query --query/--json`; `refresh --json` mit Unterscheidung zwischen null Zeilen und Fehler; `result --json`; `mad credentials add/list/remove` und `--credentials-file`; `mad madql check/emit/apply` für vorhandene Dokumente (nur Abfragegraph); `mad layout emit` (schreibgeschützt); gemeinsame Engine-Einstiegspunkte für die projizierten `serve`-Handler | Szenarien 1 (Authoring über `serve`), 2 (Text-Abfragebearbeitung plus Layout-emit), 3 (Graph über `inspect --json`, Fehler pro Quelle über `refresh --json`) und 4 (unbeaufsichtigter Lauf und Cache-Lesen) |
+| **M1a — Discovery und Operation** | Ergänzungen an `version --json`; `inspect --json`; `describe --json`; `query --query/--json`; `refresh --json` mit attempt/available und Unterscheidung zwischen null Zeilen und Fehler; `result --json`; `mad credentials add/list/remove` und `--credentials-file`; `mad layout emit` (schreibgeschützt); gemeinsame Engine-Einstiegspunkte für die projizierten `serve`-Handler | Szenarien 1 (Authoring über `serve`), 3 (Graph über `inspect --json`, Fehler pro Quelle über `refresh --json`) und 4 (unbeaufsichtigter Lauf und Cache-Lesen) |
+| **M1b — Abfragetext** | `mad madql check/emit/apply` für vorhandene Dokumente (nur Abfragegraph) | Szenario 2 (Text-Abfragebearbeitung plus Layout-emit) und gezielte Abfrageänderungen ohne Layoutverlust |
 | **M2 — Authoring per Text** | `mad create`; `mad layout check/apply`; Kompositionsverben (`create --empty`, `import`, `compose input/outputs`); `export --query`; portable Layout-IDs, falls erforderlich | Die reine Text-Pipeline aus §4.1 und vollständiges Einmal-Authoring von Kompositionen |
 | **M3 — Plattformparität** | Natives macOS-CLI-Target auf `MADHeadlessDocument`; iOS-App-Intent-/Shortcuts-Adapter; Konformitätsmatrix in §8.3 | Dieselben Aufgaben auf jeder Plattform, gemessen statt angenommen |
 
-M1 hält Layout- und Kompositions-Authoring bewusst in `serve`. Das ist keine Lücke in der
-Aufgabe — es ist die ausgelieferte Authoring-Engine — und es vermeidet, eine zweite
-Layout-Oberfläche zu bauen, bevor die Textform entworfen ist.
+M1a/M1b halten Layout- und Kompositions-Authoring bewusst in `serve`. Das ist keine Lücke in
+der Aufgabe — es ist die ausgelieferte Authoring-Engine — und es vermeidet, eine zweite
+Layout-Oberfläche zu bauen, bevor die Textform entworfen ist. Die Aufteilung von M1 verhindert,
+dass die risikoarme Discovery-/Operationsarbeit auf den Graph-Differ wartet, den MADQL verlangt.
 
 ---
 
@@ -877,7 +996,7 @@ Layout-Oberfläche zu bauen, bevor die Textform entworfen ist.
    dies offen.
 5. **Aktualisierungsstatus pro Knoten.** Meldet `refresh --json` eine Zahl pro Knoten oder nur
    die Wurzelzahl und die fehlerhafte Quelle? Empfehlung: Wurzelzahl plus fehlerhafte Quelle in
-   M1; Zahlen pro Knoten aus `result --query`, bis die Engine partiellen Erfolg melden kann.
+   M1a; Zahlen pro Knoten aus `result --query`, bis die Engine partiellen Erfolg melden kann.
 6. **Das `--credentials`-argv-Geheimnis.** Aus Kompatibilität behalten, in Prosa als veraltet
    markieren oder entfernen? Empfehlung: behalten, warnen und die Datei zum dokumentierten Weg
    machen.
@@ -893,7 +1012,9 @@ Layout-Oberfläche zu bauen, bevor die Textform entworfen ist.
 
 Lauf am 2026-12-03 mit einer Binärdatei, die aus `a84df882f` gebaut wurde (Engine 9.1,
 `MADBuildInfo` `r5260`; `sourceDirty` war `true`, weil dieses Entwurfsverzeichnis nicht
-versioniert war) auf einem iPhone-17-Simulator, iOS 26.0:
+versioniert war) in einem **iOS-Simulator** (iPhone 17, iOS 26.0). In dieser Durchsicht wurden
+kein physisches iOS-Gerät, keine native macOS-Binärdatei und keine Linux-/Windows-Binärdatei
+ausgeführt.
 
 | Prüfung | Ergebnis |
 | --- | --- |
@@ -921,6 +1042,12 @@ Cache-Namensraum in `MADHeadlessDocument.m` und `MADDocumentStore.m`; die Projek
 den Abfragegraphen in `MADQueryFull.m` und `MADQueryActiveQueryFields.m`; der
 SQL-Eingabe-Compiler und sein `sqlSourceText`-Schreiben in `MADSQLQueryCompiler.m`; die Layout-
 und Kompositionshandler in `MADCLIServe.m`.
+
+Nicht hier verifiziert: ein physisches iOS-Gerät (App Intents, sicherheitsbezogene Lesezeichen,
+Keychain, Hintergrundgrenzen); eine native macOS-CLI; die Linux- und Windows-Binärdateien;
+laufende MySQL-, PostgreSQL- oder SQL-Server-Server; konkurrierende Schreiber, die auf dasselbe
+Ziel zugreifen; und Maßstab jenseits des Chinook-Laufs mit 347 Zeilen. Der Aufwand des nativen
+macOS-Ports ist ungeschätzt, bis die Prüfungen in §8.1 erfolgt sind.
 
 ### Referenzen
 
