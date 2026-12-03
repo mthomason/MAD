@@ -95,6 +95,8 @@ Die CLI läuft unter Linux und Windows; das veröffentlichte Container-Image ist
 iOS-Simulator läuft (`CLI/build.sh` und `xcrun simctl spawn booted`); sie ist kein natives
 macOS-Binary.
 
+Der zukünftige Vertrag — die vorgeschlagenen One-Shot-Befehle, die Credential-Bindung und die Plattformmatrix — steht in [der `mad`-Kommando-Schnittstelle (Entwurf)](cli-spec.html).
+
 ## Einen Treiber hinzufügen
 
 Ein Datenbanktreiber sind zwei Klassen: eine `MADDatabase`-Unterklasse, die das
@@ -170,6 +172,7 @@ Die headless Engine hat eigene Builds:
   speichert, wie jeder Treiber sie liest und woher die Anmeldeinformationen kommen.
 * [SQL in den Abfragedesigner einfügen](sql-entry.html) — die unterstützte Teilmenge,
   der Parser und der Apply-Pfad.
+* [MADQL (Entwurf)](madql-spec.html) — der vorgeschlagene Text zur Abfragedefinition, seine Darstellbarkeitsregeln und sein Round-Trip-Korpus.
 * [Die MADDataTable-Architektur](architecture/data-table.html) — der
   Datenbanktabellen-Klassencluster über die Frameworks hinweg.
 * [Die MADModel-Schicht](architecture/model-layer.html) — das Dokument-Read-Modell

@@ -1,7 +1,13 @@
-# The `mad` command interface — working draft
+---
+layout: default
+title: "The `mad` command interface (draft)"
+description: "A working draft of the proposed headless command contract: discovery, scenarios, layout, credentials, and platform feasibility."
+---
 
-**Status: working draft, 2026-12-03.** This is a design proposal, not a description of a
-released binary. It is the companion to [`MADQL_SPEC.md`](MADQL_SPEC.md); this file owns the
+# The `mad` command interface (draft)
+
+**Draft — not shipped.** This is a working design draft, not a description of a released
+binary. It is the companion to [`madql-spec.md`](madql-spec.html); this file owns the
 command surface, the process contract, credentials, output envelopes, and platform
 adapters, and MADQL owns the query-definition text. The baseline is `master` at
 `a84df882f` (engine 9.1, build `r5260`). The shipped behaviour in §1 was re-checked by
@@ -18,9 +24,9 @@ Every claim below is marked **Shipped**, **Proposed**, or **Open**.
 - **Open** is a product or design decision the maintainer must make; this draft names the
   alternatives and recommends one.
 
-The motivating use is a headless caller — a script, a build job, or an agent — that should
-be able to author, run, and inspect a report without a window. That premise does not change
-the shipped commands; it sets the jobs the interface is measured against.
+The interface is measured against the jobs a headless caller must finish: a script or a
+build job that opens, edits, runs, and inspects a report without the app. That premise does
+not change the shipped commands; it sets the jobs the interface is measured against.
 
 ---
 
@@ -29,8 +35,8 @@ the shipped commands; it sets the jobs the interface is measured against.
 ### 1.1 The one-shot binary
 
 `mad <command> [options] <document.mad>` dispatches eight commands
-([`CLI/Source/main.m`](../../../CLI/Source/main.m),
-[`CLI/Source/MADCLI.m`](../../../CLI/Source/MADCLI.m)). The command is the first positional
+([`CLI/Source/main.m`](https://github.com/mthomason/MAD/blob/master/CLI/Source/main.m),
+[`CLI/Source/MADCLI.m`](https://github.com/mthomason/MAD/blob/master/CLI/Source/MADCLI.m)). The command is the first positional
 argument; the second is the document. Options are accepted before or after the command, a
 `--name=value` spelling is accepted, and every unknown `--` option is a usage error
 (`MADCLI.m:118-252`).
@@ -46,35 +52,35 @@ argument; the second is the document. Options are accepted before or after the c
 | `serve` | The newline-delimited JSON process described in §1.3. It is the only shipped authoring surface. | One JSON response per request on stdout. |
 | `version` | Prints the engine identity; `--json` prints `protocolVersion`, `engineVersion`, `engineRevision`, `sourceCommit`, `sourceCommitShort`, `sourceDirty`, and `capabilities`. | JSON with `--json`. |
 
-The existing exit codes are [`MADCLI.h:13-20`](../../../CLI/Source/MADCLI.h): 0 success,
+The existing exit codes are [`MADCLI.h:13-20`](https://github.com/mthomason/MAD/blob/master/CLI/Source/MADCLI.h): 0 success,
 1 usage, 2 unreadable document, 3 database unreachable (serve's connection methods only),
 4 one-shot refresh/query failure, 5 export or write failure. The one-shot `refresh` reports
 *every* refresh failure as 4, including a missing credential and an unreachable server
-([`MADCLIRefresh.m:55-58`](../../../CLI/Source/MADCLIRefresh.m)); code 3 is not used by the
+([`MADCLIRefresh.m:55-58`](https://github.com/mthomason/MAD/blob/master/CLI/Source/MADCLIRefresh.m)); code 3 is not used by the
 one-shot path.
 
 `mad export` always refreshes first, so there is no shipped way to render the previous
 published cache without contacting the source
-([`MADCLIExport.m:24-66`](../../../CLI/Source/MADCLIExport.m)). That matters in §4.4.
+([`MADCLIExport.m:24-66`](https://github.com/mthomason/MAD/blob/master/CLI/Source/MADCLIExport.m)). That matters in §4.4.
 
 ### 1.2 The cache is external, staged, and published
 
 A refresh does not overwrite the live table in place. `beginRefreshResultWithError:` opens a
 new staging generation and `publishPendingResultWithError:` makes it the published result
 only at its commit point
-([`MADHeadlessDocument.m:565-625`](../../../MAD/Source/MADHeadlessDocument.m)). A failed
+([`MADHeadlessDocument.m:565-625`](https://github.com/mthomason/MAD/blob/master/MAD/Source/MADHeadlessDocument.m)). A failed
 refresh leaves the previous published result usable; a successful refresh with zero rows
 publishes the staged result (which may be empty) and replaces the previous one. The cache
 directory is keyed by the
-document's canonical path ([`MADDocumentStore.m:57-66`](../../../MAD/Source/MADDocumentStore.m)),
+document's canonical path ([`MADDocumentStore.m:57-66`](https://github.com/mthomason/MAD/blob/master/MAD/Source/MADDocumentStore.m)),
 so a document written to a new path starts with no cache.
 
 ### 1.3 `mad serve` is the shipped authoring interface
 
 `mad serve` reads one JSON request per line and writes one response per line. It is the
-contract the Windows WPF shell uses; [`docs/developers/build/windows.md`](../../developers/build/windows.md)
+contract the Windows WPF shell uses; [`docs/developers/build/windows.md`](build/windows.html)
 §6d records the wire shape and the method table, and
-[`CLI/serve-protocol.py`](../../../CLI/serve-protocol.py) exercises it end to end. The
+[`CLI/serve-protocol.py`](https://github.com/mthomason/MAD/blob/master/CLI/serve-protocol.py) exercises it end to end. The
 methods fall into five groups:
 
 | Group | **Shipped** methods |
@@ -86,7 +92,7 @@ methods fall into five groups:
 | Composition | `add-root`, `add-source`, `add-upstream`, `import-child`, `convert`, `set-root-outputs` |
 | Data and output | `refresh` (optional `rows`, `credentials`, `sourceCredentials`), `node-result` (optional `query`), `export` (optional `path`, `query`), `write` |
 
-The method constants are at [`MADCLIServe.m:119-164`](../../../CLI/Source/MADCLIServe.m) and
+The method constants are at [`MADCLIServe.m:119-164`](https://github.com/mthomason/MAD/blob/master/CLI/Source/MADCLIServe.m) and
 the dispatcher at `MADCLIServe.m:3084-3180`. The operations behind them are the same
 factories and `MADSQLQueryDocument` helpers the Mac and Windows designers call; `add-table`
 mirrors `-addSchemaTableToQuery:`, `apply-sql` runs `MADSQLParser` →
@@ -118,7 +124,7 @@ These are the concrete limits a headless caller hits today:
 - `export` cannot select a node; `serve`'s `export` can.
 - `write` copies a document; it cannot save edits made by another process.
 
-The public CLI guide, [`docs/developers/cli.md`](../../developers/cli.md) §1, still says the
+The public CLI guide, [`docs/developers/cli.md`](cli.html) §1, still says the
 CLI "does not design documents." That sentence is now false for `mad serve`, which creates
 documents, edits query graphs and layouts, and authors compositions. Correcting the public
 page is a separate, public change; this draft is the forward contract.
@@ -164,7 +170,7 @@ contract."
 `commandContractVersion` versions the command and output contract in this file, not the
 engine or the document format. `madqlVersions` names the program versions this build can
 parse; `madql-core-1` advertises that the mandatory MADQL checks and edits pass the corpus
-in `MADQL_SPEC.md` §7. The version token in a program is the language's, not the engine's.
+in `madql-spec.md` §7. The version token in a program is the language's, not the engine's.
 
 **Open.** Whether the existing capability array should carry language tokens at all. The
 array already mixes document capabilities (`query-composition`) with engine surfaces
@@ -231,7 +237,7 @@ adapter.
 | `mad refresh --json` | `serve` `refresh`; `MADOperationRefresh` / `MADOperationRefreshComposed` | A result object with row count and source status |
 | `mad result` | `serve` `node-result`; `MADDocumentDataProtocol` | Read the published cache without refreshing |
 | `mad export --query ID` | `serve` `export`; `MADReportExporterRegistry` | One-shot plumbing only |
-| `mad madql` | `MADSQLParser`/`MADSQLStatementResolver` for the SELECT body; `Rptq` graph for the program | A program parser, emitter, graph differ, and staged apply (see `MADQL_SPEC.md` §2 and §6) |
+| `mad madql` | `MADSQLParser`/`MADSQLStatementResolver` for the SELECT body; `Rptq` graph for the program | A program parser, emitter, graph differ, and staged apply (see `madql-spec.md` §2 and §6) |
 | `mad layout` | `serve` `layout-model` and the nine mutations | A canonical JSON emitter; a staged, conflict-checked applier |
 | `mad credentials` | `docs/developers/data-sources.md` §3.3 and §3.5 | The binding file and endpoint verifier; no engine store |
 
@@ -294,7 +300,7 @@ run against `Samples/Reports/chinook.sqlite3`; the results in brackets are actua
 The report's references are what make fields active. A query table carries one
 `RptqQueryField` per schema field, but the generated SELECT is the fields the report's
 elements, links, and groups reference
-([`MADQueryActiveQueryFields.m:37-97`](../../../MAD/Source/MADQueryActiveQueryFields.m)).
+([`MADQueryActiveQueryFields.m:37-97`](https://github.com/mthomason/MAD/blob/master/MAD/Source/MADQueryActiveQueryFields.m)).
 In the run above the data-field elements plus the join produced four columns; adding the
 tables alone would have produced a query the report does not select.
 
@@ -317,7 +323,7 @@ mad export report-designed.mad --format pdf --out report.pdf
 **Gaps.** (a) The one-shot surface cannot create or edit. (b) `add-element` covers six kinds
 — static label, data field, aggregate, image, line, barcode — and not the chart, formula,
 group-key, aggregate-function-list, whitespace, or label-link kinds the document model
-declares ([`MADDocumentObjectType.h:14-25`](../../../MAD/Source/MADDocumentObjectType.h)).
+declares ([`MADDocumentObjectType.h:14-25`](https://github.com/mthomason/MAD/blob/master/MAD/Source/MADDocumentObjectType.h)).
 (c) The layout model exposes sections and elements, not rows: an agent can place several
 elements at different `y` offsets in one row, but cannot add rows to a band. (d) There is no
 z-order primitive beyond section placement. (e) A successful layout is only verified by
@@ -386,7 +392,7 @@ layout half is `serve`'s `layout-model` plus its mutations.
 and outputs does this document have?" `query` is not query-scoped one-shot. The layout model
 is only available through `serve`. A move to a new path creates a new cache namespace, so
 the revised document has no cached rows even if the base did
-([`MADDocumentStore.m:57-66`](../../../MAD/Source/MADDocumentStore.m)); verification must
+([`MADDocumentStore.m:57-66`](https://github.com/mthomason/MAD/blob/master/MAD/Source/MADDocumentStore.m)); verification must
 compare the definition, not the cache.
 
 ### 4.3 Build a composition from reports on different connections
@@ -424,7 +430,7 @@ Supplying the credential and leaving the server down produced the same shape:
 `"The source 'employees' could not connect: Can't connect to server on 'mac' (36)"`.
 `MADOperationRefreshComposed` fills `MADOperationRefreshSourceNameKey`,
 `...SourceQueryIdentifierKey`, and `...SourceConnectionStringKey`, and `serve` projects them
-([`MADCLIServe.m:817-878`](../../../CLI/Source/MADCLIServe.m)).
+([`MADCLIServe.m:817-878`](https://github.com/mthomason/MAD/blob/master/CLI/Source/MADCLIServe.m)).
 
 **Proposed, M1.** `mad inspect --json` must expose the same graph: document type, root,
 each query's `isRoot`/`isComposing`/name/id, each leaf's driver and endpoint (never a
@@ -444,7 +450,7 @@ derives the new connection from `model.hasDatabaseSchemas.anyObject` — an unor
 and applies it with `updateDatabaseWithConnection:` to the document-level database, not to a
 named leaf. The per-source refresh does not reliably receive it, so the override can be
 derived from one source and used by none
-([`MADCLI.m:254-301`](../../../CLI/Source/MADCLI.m)). **Proposed:** those overrides are
+([`MADCLI.m:254-301`](https://github.com/mthomason/MAD/blob/master/CLI/Source/MADCLI.m)). **Proposed:** those overrides are
 defined for a single-source report; on a composition they are a usage error unless
 `--source ID` selects the leaf, and `--source` applies to that leaf only. This is a
 behaviour change only for the ambiguous case, which no correct script can rely on.
@@ -469,7 +475,7 @@ published result without refreshing. Reopening a document also loads its publish
 under the same path; a copy at a new path does not.
 
 **Proposed, M1.** Adopt the credential contract already written in
-[`docs/developers/data-sources.md`](../../developers/data-sources.md) §3.3 and §3.5 rather
+[`docs/developers/data-sources.md`](data-sources.html) §3.3 and §3.5 rather
 than inventing one:
 
 ```sh
@@ -532,7 +538,7 @@ The shipped parser's permissive rules stay for the shipped commands (§2).
 ### 5.2 Streams and exit status
 
 **Proposed.** Results go to stdout; progress, warnings, and diagnostics go to stderr. This
-is already the shipped convention ([`MADCLI.m:352-376`](../../../CLI/Source/MADCLI.m)).
+is already the shipped convention ([`MADCLI.m:352-376`](https://github.com/mthomason/MAD/blob/master/CLI/Source/MADCLI.m)).
 `--quiet` suppresses informational stderr but never an error. `--verbose` adds detail to
 stderr and never to stdout. No command reads from the terminal; no command prompts.
 
@@ -548,7 +554,7 @@ stderr and never to stdout. No command reads from the terminal; no command promp
 | 7 | Destination exists, or staged publication failed | `create`, `madql apply`, `layout apply` |
 
 Codes 6 and 7 are **Proposed** reservations. The shipped enum ends at 5 and no dispatcher
-uses 6 or 7 (verified at [`MADCLI.h:13-20`](../../../CLI/Source/MADCLI.h)); `serve`'s
+uses 6 or 7 (verified at [`MADCLI.h:13-20`](https://github.com/mthomason/MAD/blob/master/CLI/Source/MADCLI.h)); `serve`'s
 `error.code` is the same 0–5 vocabulary and keeps its meaning. Freeze these numbers only
 after the dispatcher inventory in §12 is captured and checked against them, and before either
 code is advertised by `commandContractVersion` 1.
@@ -658,10 +664,11 @@ intended sections, rows, and resolved text.
 | `set-paper-size` | Document-level paper |
 
 The layout is query-scoped: omit `query` for a standard report's document layout, pass a
-query id for a node. A section or element id from another query is rejected. The model and
-its mutations are described in
-[`docs/project/design/MAD_COMPOSITION_NODE_VIEW.md`](MAD_COMPOSITION_NODE_VIEW.md) §3.3-3.4b
-and implemented in [`MADCLIServe.m:2407-2900`](../../../CLI/Source/MADCLIServe.m).
+query id for a node. A section or element id from another query is rejected. The per-node
+model is described in [Composition Reports](../composition.html); the internal record
+`docs/project/design/MAD_COMPOSITION_NODE_VIEW.md` §3.3-3.4b gives the query-scoped serve
+contract, and the mutations are implemented in
+[`MADCLIServe.m:2407-2900`](https://github.com/mthomason/MAD/blob/master/CLI/Source/MADCLIServe.m).
 
 **Proposed, M1.** `mad layout emit DOC [--query ID] [--out PATH]` writes the query-scoped
 layout model as canonical JSON. It is read-only and offline. It is the "before" side of
@@ -701,9 +708,9 @@ engine is the shared part; the adapter is the platform work.
 
 | Platform | One-shot executable | `serve` | Authoring through the engine | Credentials | Status |
 | --- | --- | --- | --- | --- | --- |
-| Linux | Yes: native `mad` on PATH in the runtime image ([`Linux/README.md`](../../../Linux/README.md), `Linux/verify-cli.sh`) | Yes | Yes: the same `MADCLIServe` sources compile | Caller-supplied; no store | Full for M1 |
-| Windows | Yes: native `mad.exe` ([`docs/developers/build/windows.md`](../../developers/build/windows.md) §6b, §6d) | Yes; the WPF shell uses it | Yes; the packaged app bundles `mad.exe` | Windows Credential Manager for the app; caller-supplied for `mad` | Full for M1 |
-| macOS | **No native binary.** `CLI/build.sh` builds for the iOS Simulator and runs through `xcrun simctl spawn` ([`docs/developers/cli.md`](../../developers/cli.md) §4.2). | Yes, through the simulator developer build | Yes, but through `MADocument` (a `UIDocument`) on Apple; the headless-only query-scoped `apply-connection` is rejected ("requires a headless document") | Caller-supplied | **Gap** |
+| Linux | Yes: native `mad` on PATH in the runtime image ([`Linux/README.md`](https://github.com/mthomason/MAD/blob/master/Linux/README.md), `Linux/verify-cli.sh`) | Yes | Yes: the same `MADCLIServe` sources compile | Caller-supplied; no store | Full for M1 |
+| Windows | Yes: native `mad.exe` ([`docs/developers/build/windows.md`](build/windows.html) §6b, §6d) | Yes; the WPF shell uses it | Yes; the packaged app bundles `mad.exe` | Windows Credential Manager for the app; caller-supplied for `mad` | Full for M1 |
+| macOS | **No native binary.** `CLI/build.sh` builds for the iOS Simulator and runs through `xcrun simctl spawn` ([`docs/developers/cli.md`](cli.html) §4.2). | Yes, through the simulator developer build | Yes, but through `MADocument` (a `UIDocument`) on Apple; the headless-only query-scoped `apply-connection` is rejected ("requires a headless document") | Caller-supplied | **Gap** |
 | iOS | No process; the sandbox has no `exec` | Not meaningful as a long-lived process | In-process engine only | Keychain prompt / in-app | **Gap; product work** |
 
 ### 8.1 macOS
@@ -748,7 +755,7 @@ document but not write a new one. The iOS app is between releases and returns in
 **Proposed.** A platform claims a command only when it runs the same engine revision and
 produces the same canonical bytes, diagnostics, and exit status as the reference build:
 
-1. The MADQL corpus (`MADQL_SPEC.md` §7) on Linux, Windows, native macOS, and the iOS
+1. The MADQL corpus (`madql-spec.md` §7) on Linux, Windows, native macOS, and the iOS
    action: canonical bytes, diagnostics, schemas, row bags, and surviving layout bindings.
 2. Driver-call instrumentation: emit, both check modes, and apply make zero source
    connections. Inject source, parse, staged-save, and publication failures; compare the
@@ -807,7 +814,7 @@ before the text form is designed.
    with names? Recommendation: model JSON in M2; names only for cross-document portability.
 4. **MADQL creation.** May a program create a document from nothing, or does creation stay a
    CLI/`serve` operation? Recommendation: creation outside MADQL core 1; the CLI allocates
-   ids, MADQL edits an existing graph. `MADQL_SPEC.md` §8 keeps this open.
+   ids, MADQL edits an existing graph. `madql-spec.md` §8 keeps this open.
 5. **Per-node refresh status.** Does `refresh --json` report a count per node, or only the
    root count and the failing source? Recommendation: root count plus failing source in M1;
    per-node counts from `result --query` until the engine can report partial success.
@@ -856,16 +863,17 @@ in `docs/developers/data-sources.md`; the staged refresh and cache namespace in
 
 ### References
 
-- [`docs/developers/cli.md`](../../developers/cli.md) — the shipped CLI guide.
-- [`docs/developers/data-sources.md`](../../developers/data-sources.md) — the source,
+- [`docs/developers/cli.md`](cli.html) — the shipped CLI guide.
+- [`docs/developers/data-sources.md`](data-sources.html) — the source,
   connection, and credential contract; §3.5 is the unattended binding this draft adopts.
-- [`docs/developers/build/windows.md`](../../developers/build/windows.md) §6d — the
+- [`docs/developers/build/windows.md`](build/windows.html) §6d — the
   `serve` method table and the Windows process boundary.
-- [`docs/developers/sql-entry.md`](../../developers/sql-entry.md) — the existing SQL parser,
+- [`docs/developers/sql-entry.md`](sql-entry.html) — the existing SQL parser,
   resolver, compiler, and atomic apply; the SELECT body of MADQL reuses it.
-- [`docs/project/design/MAD_COMPOSITION_NODE_VIEW.md`](MAD_COMPOSITION_NODE_VIEW.md) — the
-  query-scoped layout, describe, node-result, and export contract.
-- [`CLI/Source/MADCLIServe.m`](../../../CLI/Source/MADCLIServe.m) — the shipped authoring
-  methods; [`CLI/serve-protocol.py`](../../../CLI/serve-protocol.py) — the end-to-end check.
-- [`MADQL_SPEC.md`](MADQL_SPEC.md) — the query-definition language and its representability
+- [Composition Reports](../composition.html) — the per-node model. The query-scoped
+  layout, describe, node-result, and export contract is the internal record
+  `docs/project/design/MAD_COMPOSITION_NODE_VIEW.md` §3.3-3.4b.
+- [`CLI/Source/MADCLIServe.m`](https://github.com/mthomason/MAD/blob/master/CLI/Source/MADCLIServe.m) — the shipped authoring
+  methods; [`CLI/serve-protocol.py`](https://github.com/mthomason/MAD/blob/master/CLI/serve-protocol.py) — the end-to-end check.
+- [`madql-spec.md`](madql-spec.html) — the query-definition language and its representability
   rules.

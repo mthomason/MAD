@@ -218,7 +218,7 @@ The documentation site is live at <https://docs.everydayapps.com>; GitHub Pages 
 * `docs/archive/` -- archived designs
 * `docs/superpowers/` -- plans and specifications
 
-Those trees are internal: `check_site_facts.py` asserts the built site contains none of them, and a public page must not link to them.  The documentation is six languages and 41 public documents -- 31 site pages, 10 root and folder documents, and 4 at the repository root.  Every public document has five translations: a rewrite of `README.md`, `CONTRIBUTING.md`, `SECURITY.md`, `CODE_OF_CONDUCT.md`, `docs/index.md`, or `docs/developers/index.md` must update the five translations in the same change, and a new public page must be translated into all five other languages at once.  The contract is `docs/project/localization/LOCALIZATION.md`.
+Those trees are internal: `check_site_facts.py` asserts the built site contains none of them, and a public page must not link to them.  The documentation is six languages and 44 public documents -- 34 site pages, 10 root and folder documents, and 4 at the repository root.  Every public document has five translations: a rewrite of `README.md`, `CONTRIBUTING.md`, `SECURITY.md`, `CODE_OF_CONDUCT.md`, `docs/index.md`, or `docs/developers/index.md` must update the five translations in the same change, and a new public page must be translated into all five other languages at once.  The contract is `docs/project/localization/LOCALIZATION.md`.
 
 Never edit `docs/project/registers/TODO.md`: it is the user's own wishlist (see *Tracking Files Are Maintained, Not Acted On* below).
 
@@ -248,7 +248,7 @@ The records an agent needs first; the remaining public material is linked from t
 * `docs/developers/build/linux.md` -- compiling the headless engine on Linux: the dependency audit, GNUstep coverage, and the compile-and-call plan.
 * `docs/developers/build/windows.md` -- the native Windows engine build: the pinned toolchain recipe (Clang 20.1.8, the STL gate override, the seven GNUstep revisions), the framework port and its shims, and the `Windows/Engine/build.ps1` entry point.
 * `docs/project/build/DEVELOPER.md` -- test database credentials and common build commands.
-* `docs/project/localization/LOCALIZATION.md` -- the documentation localization contract: the six languages, the 41 public documents that must exist in each, the naming and front-matter rules, the language switcher, the excluded internal record trees, and the validation checklist for adding the next language.
+* `docs/project/localization/LOCALIZATION.md` -- the documentation localization contract: the six languages, the 44 public documents that must exist in each, the naming and front-matter rules, the language switcher, the excluded internal record trees, and the validation checklist for adding the next language.
 
 Before adding or removing a third-party library, read `docs/project/THIRD_PARTY_LICENSES.md`; `docs/project/LICENSE_COMPLIANCE_PLAN.md` records the remediation plan.
 

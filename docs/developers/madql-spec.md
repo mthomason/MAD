@@ -1,10 +1,16 @@
-# MADQL — working draft
+---
+layout: default
+title: "MADQL (draft)"
+description: "A working draft of the proposed query-definition text: grammar, semantics, canonical form, and document preservation."
+---
 
-**Status: working draft, 2026-12-03.** Candidate core for design review. It is not a released
-language and no shipped binary parses it. `MUST` and `MUST NOT` are requirements for a host
+# MADQL (draft)
+
+**Draft — not shipped.** This is a candidate core for design review, not a released
+language, and no shipped binary parses it. `MUST` and `MUST NOT` are requirements for a host
 that claims the proposed core; `SHOULD` marks a recommendation whose violation the
 implementation must document. The baseline is `master` at `a84df882f` (engine 9.1, build
-`r5260`). The companion [`MAD_CLI_SPEC.md`](MAD_CLI_SPEC.md) owns the commands, the process
+`r5260`). The companion [`cli-spec.md`](cli-spec.html) owns the commands, the process
 contract, credentials, output envelopes, and platform adapters; this file owns the program,
 its grammar, its static semantics, its canonical text, and its mapping onto the document's
 query graph. No part of MADQL is shipped: §2 records shipped engine facts that constrain
@@ -25,9 +31,9 @@ document metadata.
 | Concern | Owner |
 | --- | --- |
 | Program grammar, namespaces, canonical text, query-graph mapping, preservation rules | this file |
-| Commands, arguments, streams, exit status, JSON envelopes, credentials, bindings, layout interchange, platform adapters | [`MAD_CLI_SPEC.md`](MAD_CLI_SPEC.md) |
-| Translating one pasted `SELECT` into one query | [`docs/developers/sql-entry.md`](../../developers/sql-entry.md) |
-| Document and store format, query row identity, layout rows | [`docs/project/MAD_FORMAT.md`](../MAD_FORMAT.md) and `MAD/Source/rptq/store/MADStoreSchema.m` |
+| Commands, arguments, streams, exit status, JSON envelopes, credentials, bindings, layout interchange, platform adapters | [`cli-spec.md`](cli-spec.html) |
+| Translating one pasted `SELECT` into one query | [`docs/developers/sql-entry.md`](sql-entry.html) |
+| Document and store format, query row identity, layout rows | [the `.mad` format specification](../README.html) and `MAD/Source/rptq/store/MADStoreSchema.m` |
 
 Three consequences follow, and they govern the rest of this file.
 
@@ -73,9 +79,9 @@ A document stores a graph of `RptqQuery` rows. Each query owns:
   `overrideText` (read only by a debug description today), and a `cachedText` slot.
 
 The entities and columns are declared at
-[`MADStoreSchema.m:494-586`](../../../MAD/Source/rptq/store/MADStoreSchema.m). The join
-types are [`MADQueryLinkType.h:12-20`](../../../MAD/Source/MADQueryLinkType.h); the predicate
-operators are [`MADPredicateOperator.h:12-19`](../../../MAD/Source/MADPredicateOperator.h).
+[`MADStoreSchema.m:494-586`](https://github.com/mthomason/MAD/blob/master/MAD/Source/rptq/store/MADStoreSchema.m). The join
+types are [`MADQueryLinkType.h:12-20`](https://github.com/mthomason/MAD/blob/master/MAD/Source/MADQueryLinkType.h); the predicate
+operators are [`MADPredicateOperator.h:12-19`](https://github.com/mthomason/MAD/blob/master/MAD/Source/MADPredicateOperator.h).
 
 A **source query** (a leaf) has an `inDatabase` and physical tables. A **composing query**
 has query tables whose `upstreamQuery` points at another query. A query with both is
@@ -89,17 +95,17 @@ This is the decisive fact, and the original draft assumed the opposite.
 - **A leaf query has no projection.** The generated `SELECT` is the set of fields the
   report's data elements, aggregate elements, barcode elements, links, and groups reference
   — `MADQueryActiveQueryFields` — plus the fields a downstream consumer requires
-  ([`MADQueryActiveQueryFields.m:37-97`](../../../MAD/Source/MADQueryActiveQueryFields.m)).
+  ([`MADQueryActiveQueryFields.m:37-97`](https://github.com/mthomason/MAD/blob/master/MAD/Source/MADQueryActiveQueryFields.m)).
   The all-fields form is a designer preview; refresh uses the active set. The column names
   are the generated `"<queryAlias>"."<schemaField>"` aliases — the SQL alias, for example
   `Invoice0.InvoiceId` — sorted by that alias
-  ([`MADQuerySelectExpressionActiveFields.m:32-56`](../../../MAD/Source/MADQuerySelectExpressionActiveFields.m)).
+  ([`MADQuerySelectExpressionActiveFields.m:32-56`](https://github.com/mthomason/MAD/blob/master/MAD/Source/MADQuerySelectExpressionActiveFields.m)).
   The `outputKey`/`outputIndex` columns exist on every field row, but the leaf compiler
   ignores them; there is no leaf projection it honors.
 - **A composing query does have an output list.** Its `SELECT` is
   `orderedOutputFieldsWithError:`: the fields with a non-empty `outputKey`, ordered by
   `outputIndex`, each emitted under that key
-  ([`MADQueryFull.m:415-480`](../../../MAD/Source/MADQueryFull.m)). This is the one place a
+  ([`MADQueryFull.m:415-480`](https://github.com/mthomason/MAD/blob/master/MAD/Source/MADQueryFull.m)). This is the one place a
   program can name output columns.
 
 Therefore:
@@ -123,7 +129,7 @@ plus a drop index for later copies (`Invoice`, `Invoice0`, …). The generated S
 separate `queryAlias` that always carries the index (`Invoice0`, `Invoice1`, …); MADQL uses
 the stored alias, and the compiler maps it to the SQL alias. The SQL-entry parser accepts
 both forms and rejects `Invoice AS i`
-([`docs/developers/sql-entry.md`](../../developers/sql-entry.md) §5). MADQL follows the same
+([`docs/developers/sql-entry.md`](sql-entry.html) §5). MADQL follows the same
 rule: an input's alias is the document's computed alias. A program may write the alias, but
 it cannot rename a table. A free alias is `E_UNREPRESENTABLE`.
 
@@ -134,7 +140,7 @@ A composing input has no schema-table alias to compute; it is identified by its
 ### 2.4 Joins and predicates
 
 A link is exactly one field pair, and the generator appends `ON left = right` for every link
-type ([`MADQueryFull.m:366-380`](../../../MAD/Source/MADQueryFull.m)). The store can hold
+type ([`MADQueryFull.m:366-380`](https://github.com/mthomason/MAD/blob/master/MAD/Source/MADQueryFull.m)). The store can hold
 `INNER`, `EQUI`, `NATURAL`, `CROSS`, `LEFT OUTER`, `RIGHT OUTER`, and `FULL OUTER`; the SQL
 entry parser rejects `NATURAL` and `CROSS` because their SQL forms do not take that
 condition.
@@ -162,7 +168,7 @@ section-creation semantics the SQL-entry compiler already has; that is decision 
 
 Every node in a composition is a complete report with its own query and layout; the root is
 the document's default node, not the only report
-([`MAD_COMPOSITION_SPEC.md`](MAD_COMPOSITION_SPEC.md) §0). A non-root node that is not an
+([Composition Reports](../composition.html)). A non-root node that is not an
 upstream input of the root is still a legal, viewable report. A program MUST preserve such
 a node; it MUST NOT reject it for being outside the root's transitive closure. This corrects
 the original draft's §4.4.
@@ -469,7 +475,7 @@ program MUST be byte-identical.
    bindings.
 5. Publishes `NEW` with a no-replace atomic rename; on any failure, `NEW` is untouched.
 
-The command contract, staging, and exit codes are in [`MAD_CLI_SPEC.md`](MAD_CLI_SPEC.md)
+The command contract, staging, and exit codes are in [`cli-spec.md`](cli-spec.html)
 §5.4. `apply` does not refresh. A new path has no cache and no credential binding.
 
 ### 6.3 Preservation
@@ -561,7 +567,7 @@ missing.
 The corpus runs on the same engine revision on Linux, Windows, native macOS, and the iOS
 action when that exists. A build that only parses is not conformant: it must apply, save,
 reopen, and preserve the layout (§6.3). The platform matrix and the installed-binary checks
-are in [`MAD_CLI_SPEC.md`](MAD_CLI_SPEC.md) §8.3.
+are in [`cli-spec.md`](cli-spec.html) §8.3.
 
 ---
 
@@ -609,24 +615,23 @@ recommendation; the maintainer decides.
 10. **Language and document naming.** `MADQL 1` is the program version; the document format
     and store revision are independent. A future language version must be refused by a `1`
     parser with `E_VERSION` and advertised by `madqlVersions`
-    ([`MAD_CLI_SPEC.md`](MAD_CLI_SPEC.md) §2). Do not reuse the engine or format version
+    ([`cli-spec.md`](cli-spec.html) §2). Do not reuse the engine or format version
     numbers for the language.
 
 ---
 
 ## 9. References
 
-- [`docs/developers/sql-entry.md`](../../developers/sql-entry.md) — the parser, resolver,
+- [`docs/developers/sql-entry.md`](sql-entry.html) — the parser, resolver,
   compiler, supported subset, and atomic apply this draft reuses and extends.
-- [`docs/developers/data-object.md`](../../developers/data-object.md) — the definition,
+- [`docs/developers/data-object.md`](data-object.html) — the definition,
   schema, and result-set contract; §3 records the active-field and single-query facts.
-- [`docs/project/design/MAD_COMPOSITION_SPEC.md`](MAD_COMPOSITION_SPEC.md) — every node is a
-  report; the root is the default node.
-- [`docs/project/design/MAD_COMPOSITION_NODE_VIEW.md`](MAD_COMPOSITION_NODE_VIEW.md) — the
-  query-scoped layout, describe, node-result, and export contract.
-- [`docs/developers/data-sources.md`](../../developers/data-sources.md) — source identity,
+- [Composition Reports](../composition.html) — every node is a report; the root is the
+  default node. The query-scoped layout, describe, node-result, and export contract is the
+  internal record `docs/project/design/MAD_COMPOSITION_NODE_VIEW.md` §3.3-3.4b.
+- [`docs/developers/data-sources.md`](data-sources.html) — source identity,
   endpoint normalization, and the unattended credential binding the CLI spec adopts.
-- [`MAD_CLI_SPEC.md`](MAD_CLI_SPEC.md) — the command, process, output, credential, layout,
+- [`cli-spec.md`](cli-spec.html) — the command, process, output, credential, layout,
   and platform contracts.
 - `MAD/Source/rptq/store/MADStoreSchema.m:494-586` — the query-graph entities;
   `MAD/Source/MADQueryFull.m:245-480` — the leaf and composing compilers;
