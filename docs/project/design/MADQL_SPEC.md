@@ -1,0 +1,630 @@
+# MADQL — working draft
+
+**Status: working draft, 2026-12-03.** Candidate core for design review. It is not a released
+language and no shipped binary parses it. `MUST` and `MUST NOT` are requirements for a host
+that claims the proposed core; `SHOULD` marks a recommendation whose violation the
+implementation must document. The baseline is `master` at `a84df882f` (engine 9.1, build
+`r5260`). The companion [`MAD_CLI_SPEC.md`](MAD_CLI_SPEC.md) owns the commands, the process
+contract, credentials, output envelopes, and platform adapters; this file owns the program,
+its grammar, its static semantics, its canonical text, and its mapping onto the document's
+query graph. No part of MADQL is shipped: §2 records shipped engine facts that constrain
+the language, and every grammar and behaviour rule outside §2 is proposed. The acceptance
+examples are specifications for future tests, not evidence about a released binary.
+
+---
+
+## 1. What MADQL is, and what it is not
+
+MADQL is a textual projection of the query graph a `.mad` document already stores. A
+program denotes an edit to that graph: which sources the queries read, which tables and
+upstream queries feed each query, how they join, what filters apply, which node is the
+root, and (for a composing query) which output columns it publishes. It does not denote the
+report layout, the connection endpoints, the credentials, the materialized rows, or the
+document metadata.
+
+| Concern | Owner |
+| --- | --- |
+| Program grammar, namespaces, canonical text, query-graph mapping, preservation rules | this file |
+| Commands, arguments, streams, exit status, JSON envelopes, credentials, bindings, layout interchange, platform adapters | [`MAD_CLI_SPEC.md`](MAD_CLI_SPEC.md) |
+| Translating one pasted `SELECT` into one query | [`docs/developers/sql-entry.md`](../../developers/sql-entry.md) |
+| Document and store format, query row identity, layout rows | [`docs/project/MAD_FORMAT.md`](../MAD_FORMAT.md) and `MAD/Source/rptq/store/MADStoreSchema.m` |
+
+Three consequences follow, and they govern the rest of this file.
+
+1. **A program edits; it does not create a document.** Core 1 requires a base document and
+   keeps its query membership and root identity. Creating a document is a CLI operation.
+   Allocating a new query id is a later profile (§8).
+2. **A program never carries a secret or an endpoint.** A source declaration binds a
+   program-local symbol to an existing `RptqDatabase` row by its store identifier. It does
+   not carry a host, port, database, username, password, or connection string. Those are
+   document and runtime state.
+3. **A program never carries a layout.** Field identities, sections, elements, and their
+   bindings are preserved by the edit, not expressed in it. Layout interchange is the CLI
+   spec's §7, not this one.
+
+The existing SQL-entry compiler is reused for the `SELECT` body, but not for its
+replace-the-query policy. SQL entry deletes and recreates the query and can orphan layout
+references; MADQL must preserve field identity and refuse an edit that would orphan a
+layout, group, or parent reference (see §6.3). The two are compatible in syntax and
+different in preservation.
+
+---
+
+## 2. What the document can represent
+
+This section is the part of the specification that is not a matter of taste. It records the
+shipped store and compiler; the language is built around them.
+
+### 2.1 The query graph
+
+A document stores a graph of `RptqQuery` rows. Each query owns:
+
+- zero or more `RptqQueryTable` rows, each with a computed alias and either a
+  `RptqDatabaseSchemaTable` (a physical table in that query's `inDatabase`) or an
+  `upstreamQuery` (another report node);
+- one `RptqQueryField` per schema field of each included table;
+- zero or more `RptqQueryLinks` (one join condition each: a left field, a right field, and a
+  `MADLinkType`);
+- zero or more `RptqQueryPredicate` rows (a left side, a comparison operator, and a right
+  side that is a field or a stored value string; predicates are AND-ed flat);
+- zero or more `RptqQueryGroup` rows (a field, a sort direction, a weight, and the report's
+  group header/footer sections);
+- a `sqlSourceText` (provenance of the last applied SQL-entry text), `override` and
+  `overrideText` (read only by a debug description today), and a `cachedText` slot.
+
+The entities and columns are declared at
+[`MADStoreSchema.m:494-586`](../../../MAD/Source/rptq/store/MADStoreSchema.m). The join
+types are [`MADQueryLinkType.h:12-20`](../../../MAD/Source/MADQueryLinkType.h); the predicate
+operators are [`MADPredicateOperator.h:12-19`](../../../MAD/Source/MADPredicateOperator.h).
+
+A **source query** (a leaf) has an `inDatabase` and physical tables. A **composing query**
+has query tables whose `upstreamQuery` points at another query. A query with both is
+outside the profile; so is a query with neither (an empty query), except for a newly created
+root before its first input, which MADQL never sees.
+
+### 2.2 The query's output is not a stored SELECT list
+
+This is the decisive fact, and the original draft assumed the opposite.
+
+- **A leaf query has no projection.** The generated `SELECT` is the set of fields the
+  report's data elements, aggregate elements, barcode elements, links, and groups reference
+  — `MADQueryActiveQueryFields` — plus the fields a downstream consumer requires
+  ([`MADQueryActiveQueryFields.m:37-97`](../../../MAD/Source/MADQueryActiveQueryFields.m)).
+  The all-fields form is a designer preview; refresh uses the active set. The column names
+  are the generated `"<tableAlias>"."<schemaField>"` aliases, sorted by that alias
+  ([`MADQuerySelectExpressionActiveFields.m:32-56`](../../../MAD/Source/MADQuerySelectExpressionActiveFields.m)).
+  The `outputKey`/`outputIndex` columns exist on every field row, but the leaf compiler
+  ignores them; there is no leaf projection it honors.
+- **A composing query does have an output list.** Its `SELECT` is
+  `orderedOutputFieldsWithError:`: the fields with a non-empty `outputKey`, ordered by
+  `outputIndex`, each emitted under that key
+  ([`MADQueryFull.m:415-480`](../../../MAD/Source/MADQueryFull.m)). This is the one place a
+  program can name output columns.
+
+Therefore:
+
+- A leaf query is written `SELECT *`. `*` denotes "the leaf has no projection to declare";
+  it is **not** a promise that the runtime result has every schema field. The runtime
+  columns are a function of the graph *and* the layout.
+- An `AS` alias in a leaf projection is `E_UNREPRESENTABLE` in core 1. There is nowhere to
+  store it.
+- A composing query is written with explicit `field AS key` outputs; the order is the output
+  order. An output key must be non-empty and unique.
+
+If the product needs a text-defined leaf projection, that is a store change: add
+`outputKey`/`outputIndex` to every `RptqQueryField` and make the leaf compiler honor it.
+That is decision 1 in §8; core 1 does not assume it.
+
+### 2.3 Table aliases are computed, not declared
+
+`RptqQueryTable`'s alias is the schema table's name for the first copy and the name plus a
+drop index for later copies (`Invoice`, `Invoice0`, …). The SQL-entry parser accepts
+exactly those forms and rejects `Invoice AS i`
+([`docs/developers/sql-entry.md`](../../developers/sql-entry.md) §5). MADQL follows the same
+rule: an input's alias is the document's computed alias. A program may write the alias, but
+it cannot rename a table. A free alias is `E_UNREPRESENTABLE`.
+
+A composing input has no schema-table alias to compute; it is identified by its
+`upstreamQuery`. Its program symbol is the child query's symbol, and a field reference is
+`<childSymbol>.<outputColumn>`.
+
+### 2.4 Joins and predicates
+
+A link is exactly one field pair, and the generator appends `ON left = right` for every link
+type ([`MADQueryFull.m:366-380`](../../../MAD/Source/MADQueryFull.m)). The store can hold
+`INNER`, `EQUI`, `NATURAL`, `CROSS`, `LEFT OUTER`, `RIGHT OUTER`, and `FULL OUTER`; the SQL
+entry parser rejects `NATURAL` and `CROSS` because their SQL forms do not take that
+condition.
+Core 1 supports `INNER`, `LEFT`, `RIGHT`, and `FULL`, each with one `ON`. The other three
+are outside the profile: a program may not write them, and a document containing one is not
+representable (`E_UNREPRESENTABLE`).
+
+A predicate has one operator from `=`, `<>`, `>`, `>=`, `<`, `<=` and a left side that is a
+field. The right side is a field or a stored value string. All predicates are AND-ed. There
+is no `OR`, `IN`, `LIKE`, `BETWEEN`, function, subquery, or `NOT`. A value is a string in
+the store; the driver quotes it at generation. Core 1 accepts a quoted string or a number
+as sugar and canonicalizes both to a single-quoted string, because that is what the store
+holds.
+
+### 2.5 Groups are presentation as well as definition
+
+A `RptqQueryGroup` is both a query-level sort key and the owner of the report's group
+header/footer sections. The SQL generator never emits `GROUP BY`; grouping and aggregation
+are computed over the materialized SQLite table. Core 1 does not express groups in the
+program. `emit` omits them, `apply` preserves them, and an edit that would remove a group's
+field or table is `E_BINDING`. A later profile may add `GROUP BY`/`ORDER BY` with the
+section-creation semantics the SQL-entry compiler already has; that is decision 3 in §8.
+
+### 2.6 Composition and per-node reports
+
+Every node in a composition is a complete report with its own query and layout; the root is
+the document's default node, not the only report
+([`MAD_COMPOSITION_SPEC.md`](MAD_COMPOSITION_SPEC.md) §0). A non-root node that is not an
+upstream input of the root is still a legal, viewable report. A program MUST preserve such
+a node; it MUST NOT reject it for being outside the root's transitive closure. This corrects
+the original draft's §4.4.
+
+A node may be consumed by more than one query. A node may feed another composing node to
+any finite depth. The graph must be acyclic.
+
+---
+
+## 3. The program
+
+### 3.1 Example
+
+The example uses canonical symbols (`s<sourceID>`, `q<queryID>`) so it is also a valid
+`emit` output. Source 7 is SQL Server with table `Invoice`; source 9 is PostgreSQL with
+table `Payment`. The ids are illustrative.
+
+```
+MADQL 1;
+SOURCE s7 ID 7;
+SOURCE s9 ID 9;
+QUERY q21 ID 21 ON s7 AS SELECT * FROM Invoice;
+QUERY q22 ID 22 ON s9 AS SELECT * FROM Payment;
+QUERY q23 ID 23 AS SELECT q21.InvoiceId AS invoice_id, q22.Amount AS paid FROM q21 LEFT JOIN q22 ON q21.InvoiceId = q22.InvoiceId;
+ROOT q23;
+```
+
+For readability this is the same program with line breaks; `emit` writes the one-line
+canonical form of §6.1:
+
+```
+MADQL 1;
+SOURCE s7 ID 7;
+SOURCE s9 ID 9;
+
+QUERY q21 ID 21 ON s7 AS
+  SELECT * FROM Invoice;
+
+QUERY q22 ID 22 ON s9 AS
+  SELECT * FROM Payment;
+
+QUERY q23 ID 23 AS
+  SELECT q21.InvoiceId AS invoice_id, q22.Amount AS paid
+  FROM q21
+  LEFT JOIN q22 ON q21.InvoiceId = q22.InvoiceId;
+
+ROOT q23;
+```
+
+`q21` and `q22` are leaves. `q23` is composing: its inputs are the two query symbols, its
+outputs are the two named columns. `q21.InvoiceId` names the leaf's output column by the
+schema field's name (the leaf's generated alias is internal); `q22.Amount` likewise. If
+`q22` were composing, its outputs would be its `outputKey`s.
+
+The data: Invoice ids 1, 2, 3; Payment rows `(1, 10)`, `(1, 15)`, `(3, 0)`. The result is
+the bag `(1, 10)`, `(1, 15)`, `(2, NULL)`, `(3, 0)`: both payments survive, the unpaid
+invoice survives, and the `paid` column is nullable on the right side of the left join.
+This is the query result before report grouping, sorting, or pagination.
+
+The leaves' own runtime columns are not specified by this program: they are the fields the
+report selects (§2.2). The composing program references two of them, which makes them
+required in each leaf's generated `SELECT`; the leaves may still project more fields for
+their own layouts.
+
+### 3.2 Core 1 scope
+
+In scope:
+
+- sources, query ids and symbols, the root, sources versus composing queries;
+- physical tables and computed aliases in a leaf;
+- upstream query inputs in a composing query;
+- `INNER`, `LEFT`, `RIGHT`, and `FULL` joins with one equality;
+- AND-ed predicates over fields and string/number values;
+- composing output columns with names and order;
+- canonical emit and staged apply against an existing document;
+- preservation of layout, groups, sources, endpoints, credentials, and metadata.
+
+Out of scope in core 1, and the reason:
+
+| Construct | Status | Why |
+| --- | --- | --- |
+| Creating or deleting a query | `E_REFERENCE` | Query membership is the base's; allocation is a later profile |
+| A leaf projection or alias | `E_UNREPRESENTABLE` | The store has no leaf SELECT list |
+| A free table alias (`Invoice AS i`) | `E_UNREPRESENTABLE` | Aliases are computed |
+| `GROUP BY`, `ORDER BY`, aggregation | `E_SYNTAX` | Groups own report sections; a later profile |
+| `NATURAL`, `CROSS`, `EQUI` joins | `E_UNREPRESENTABLE` in a document; `E_SYNTAX` in a program | The generator's one-pair shape does not fit |
+| `OR`, `IN`, `LIKE`, `BETWEEN`, functions, subqueries, `NOT` | `E_SYNTAX` | Not representable in the predicate model |
+| `DISTINCT`, `LIMIT` | `E_SYNTAX` | Not stored; the app owns its result limit |
+| Endpoints, credentials, connection strings | n/a | CLI and document state |
+| Layout, sections, elements | n/a | CLI spec §7 |
+
+---
+
+## 4. Concrete syntax
+
+EBNF convention: quoted terminals; comma for sequence; `|` for choice; `{}` zero or more;
+`[]` optional. The start symbol consumes the entire input. Lexical tokens below are atomic.
+
+```ebnf
+program    = "MADQL", version, ";", {source}, query, {query}, "ROOT", symbol, ";" ;
+source     = "SOURCE", symbol, "ID", positive, ";" ;
+query      = "QUERY", symbol, "ID", positive, ["ON", symbol], "AS", select, ";" ;
+select     = "SELECT", projection, "FROM", input, {join}, [where] ;
+projection = "*" | output, {",", output} ;
+output     = field, "AS", name ;
+input      = (tableName | symbol), ["AS", name] ;
+join       = joinType, "JOIN", input, "ON", field, "=", field ;
+joinType   = "INNER" | "LEFT" ["OUTER"] | "RIGHT" ["OUTER"] | "FULL" ["OUTER"] ;
+where      = "WHERE", predicate, {"AND", predicate} ;
+predicate  = field, operator, (field | literal) ;
+field      = name, ".", name ;
+operator   = "=" | "<>" | ">" | ">=" | "<" | "<=" ;
+literal    = string | number ;
+name       = bare | quoted ;
+tableName  = name ;
+symbol     = name ;
+version    = "1" ;
+positive   = decimal, 1..9223372036854775807, no leading zero ;
+```
+
+Lexical rules:
+
+- UTF-8, no BOM. Between tokens: space, tab, CR, LF, and a line comment from `--` through
+  end of line or file.
+- Scan maximal tokens. Adjacent word or number tokens require a separator.
+- `bare` matches `[A-Za-z_][A-Za-z_0-9]*`. Keywords are ASCII, case-insensitive, and
+  reserved: `MADQL`, `SOURCE`, `QUERY`, `ID`, `ON`, `AS`, `SELECT`, `FROM`, `INNER`, `LEFT`,
+  `RIGHT`, `FULL`, `JOIN`, `WHERE`, `AND`, `ROOT`.
+- `quoted` is a double-quoted name; a doubled quote encodes one quote. The decoded name must
+  be non-empty and must not contain NUL, CR, or LF. Bare and quoted names denote the exact
+  decoded sequence of Unicode scalar values; comparison is case-sensitive, with no
+  normalization.
+- `string` is single-quoted; a doubled single quote encodes one quote. The decoded value may
+  contain any scalar except NUL. `number` is an optional `-` and ASCII digits, with no
+  exponent and no leading zero unless the value is exactly `0`.
+- A version other than `1` is `E_VERSION`.
+- End of input inside a quoted name or string is `E_SYNTAX`.
+- A name that is a bare keyword must be quoted.
+
+The grammar deliberately has one `projection` production for both query kinds, but the
+semantics differ (§5.3): `*` is legal only in a leaf; an output list is legal only in a
+composing query. Writing the wrong one is `E_UNREPRESENTABLE`, not a parse error, because
+the text is well-formed and the document model is what refuses it.
+
+An `input` is a physical table name when the query declares `ON <source>`; it is a query
+symbol when the query does not. The two namespaces do not overlap within one query.
+
+An optional `AS <name>` on an input MUST equal the input's computed alias (§2.3). `emit`
+omits it when it would repeat the table name. A different alias is `E_UNREPRESENTABLE`.
+
+---
+
+## 5. Static semantics
+
+### 5.1 Namespaces and identity
+
+1. A source symbol and a query symbol are program-local. Each declares exactly once. Source
+   symbols and query symbols are separate namespaces; a source and a query may share a
+   name. The canonical symbols are `s<decimal source id>` and `q<decimal query id>`.
+2. A source `ID` is an existing `RptqDatabase.identifier` in the base. A query `ID` is an
+   existing `RptqQuery.identifier`. A declaration whose id does not exist, or whose id
+   belongs to the wrong kind, is `E_REFERENCE`.
+3. A program MUST declare every query in the base exactly once, with the same id and the
+   same root. Missing, extra, duplicated, or renumbered queries are `E_REFERENCE`. This is
+   the membership rule. It is what lets a targeted edit preserve unrelated nodes.
+4. A source may be declared and used by several leaves. A source in the base that no leaf
+   uses is not declared and is preserved.
+5. A symbol is not a document name. Declaring `QUERY q21` does not read or write
+   `RptqQuery.name`; it is not a rename. A query's display name is document metadata.
+
+### 5.2 Inputs and aliases
+
+1. In a leaf, every input is a physical table of the query's declared source, resolved
+   against that source's captured schema. The table name MUST match the captured spelling;
+   a quoted name is compared exactly. There is no catalog or schema qualification in core
+   1: a name with a dot is one table name, quoted.
+2. In a composing query, every input is a query symbol, and that query MUST exist, MUST not
+   be the query itself, and MUST not create a cycle. A leaf input and a query input cannot
+   share one `FROM`.
+3. An input alias MUST be the computed alias: the table name for the first copy, the name
+   plus a decimal drop index for later copies, or the child query symbol for a composing
+   input. An alias that renames is `E_UNREPRESENTABLE`.
+4. A relation alias is unique within a `FROM`. Two copies of one table use two different
+   computed aliases.
+5. Every field reference is qualified by an input alias. A reference to an alias not in the
+   `FROM` is `E_REFERENCE`; a field not on that input's schema is `E_FIELD`.
+
+### 5.3 Projection
+
+1. A leaf's projection MUST be `*`. It declares that the leaf has no stored projection; the
+   runtime columns follow §2.2. Any explicit output list in a leaf is
+   `E_UNREPRESENTABLE`.
+2. A composing query's projection MUST be a non-empty output list. Each output is
+   `<input>.<field> AS <key>`:
+   - `<input>` is an input alias in the `FROM`;
+   - `<field>` is a field of that input's output schema — a leaf child's schema field name,
+     or a composing child's `outputKey`;
+   - `<key>` is non-empty and unique across the list; a duplicate is `E_DUPLICATE`.
+3. Output order is the written order, and it becomes the `outputKey`/`outputIndex` pair on
+   the corresponding `RptqQueryField` rows. A field used only in a join or predicate is not
+   an output; it stays in the query as a non-output field.
+4. A composing query MUST have at least one output. A zero-output composing query has no
+   representable result columns in core 1; it is `E_UNREPRESENTABLE`, not an empty list.
+
+### 5.4 Joins
+
+1. A join has exactly one equality, `left = right`. Each side is a field. Exactly one side
+   belongs to the newly introduced input; the other belongs to the accumulated left side.
+   The join is evaluated left to right.
+2. The join type is one of `INNER`, `LEFT`, `RIGHT`, `FULL`. `OUTER` is accepted as an
+   optional word after `LEFT`, `RIGHT`, or `FULL`; `emit` omits it. A type outside this set
+   is `E_SYNTAX` in a program and `E_UNREPRESENTABLE` in a document.
+3. The join graph MUST be acyclic. A back edge is `E_CYCLE`, and the diagnostic identifies
+   a member of the cycle.
+4. Every input is connected by the `FROM`/join chain by construction; the grammar has no
+   comma join, and a cross join is not in core 1.
+
+### 5.5 Predicates
+
+1. Every predicate is `field operator (field | literal)`. A field operand resolves like a
+   projection field. A literal is a string or number; its stored form is the decoded string.
+2. A predicate on a field of an input that is not in the `FROM` is `E_REFERENCE`. A
+   comparison whose operands cannot be compared faithfully is `E_TYPE`; core 1 does not
+   define cross-driver coercions beyond the leaf driver's own comparison and the composing
+   query's SQLite materialization rules.
+3. Predicates are AND-ed in written order. Duplicate predicates are not an error; they are
+   redundant, not wrong.
+4. A literal `NULL` is not in core 1. A comparison to SQL NULL has no representable
+   predicate; use a field comparison or leave the filter out.
+
+### 5.6 Root and reachability
+
+1. Exactly one `ROOT <query symbol>;` is required. The symbol MUST name a declared query.
+2. In a composition, the root id MUST equal the base's stored root id; a different root is
+   `E_ROOT`. In an ordinary report there is no stored `RptqDocument.rootQuery`: its single
+   default query is the report's root for the program. `emit` names that query, and `apply`
+   preserves the rootless store state; creating a root row on an ordinary report is
+   `E_ROOT`, not a compatibility fix.
+3. A query that is not upstream of the root is still legal: a composition may contain a
+   leaf report that the root does not consume, and that report is independently viewable
+   (§2.6). The program declares it like any other query.
+4. The graph MUST be acyclic. A query may feed several consumers. A consumer may consume
+   several inputs.
+
+### 5.7 Offline and bound checks
+
+1. Grammar, symbol namespaces, duplicate declarations, output-name uniqueness, alias syntax,
+   and the dependency graph are checkable without a document (`check PROGRAM`).
+2. Computed-alias matching, source-schema resolution, source/query id existence, membership,
+   root identity, leaf representability, output field existence, and layout/group/parent
+   binding preservation require the base (`check --against BASE` and `apply`).
+3. Neither mode connects to a source. Physical-field checks use the captured schema, not the
+   live server. A `check PROGRAM` without a base reports `documentChecks: "pending"`.
+4. `apply` performs the same checks as bound `check`; there is no separate "force" mode in
+   core 1.
+
+---
+
+## 6. Serialization, apply, and preservation
+
+### 6.1 Canonical text
+
+`emit BASE` writes one UTF-8 program, `MADQL 1;` first, a final LF, and no BOM. It writes:
+
+1. source declarations in ascending source id;
+2. query definitions in ascending query id;
+3. `ROOT q<id>;`.
+
+Formatting rules:
+
+- Uppercase keywords; one ASCII space between tokens; a comma followed by one space; no
+  padding around `.`; no tabs; one declaration per line.
+- Canonical symbols are `s<sourceID>` and `q<queryID>`, always bare.
+- A table, field, or output name is bare when it matches `[A-Za-z_][A-Za-z_0-9]*` and is not
+  a keyword; otherwise it is double-quoted with doubled quotes.
+- A predicate value is always a single-quoted string, even when it looks numeric. This is
+  the storable form; a program may write a number, and `apply` stores its decimal text.
+- A leaf is `SELECT * FROM <table> [AS <computed alias>] ...`; the `AS` is omitted when the
+  alias equals the table name.
+- A composing input is `FROM q<childID>`; a field is `q<childID>.<name>`.
+- A join is `LEFT JOIN <input> ON <left> = <right>`. `INNER` is written for an inner join;
+  `OUTER` is omitted.
+- A `WHERE` clause is `WHERE <predicate> AND <predicate> ...` in stored order.
+- Comments are ignored on input and never emitted.
+- `emit` fails with `E_UNREPRESENTABLE` and writes no partial text if any query cannot be
+  represented.
+
+Emission followed by `apply` MUST reproduce the query ids, table aliases and drop indices,
+link types and field pairs, predicates and their stored values, output keys and order, the
+root id, and every query not upstream of the root. Re-emitting a successfully applied
+program MUST be byte-identical.
+
+### 6.2 Apply is a staged document edit
+
+`apply PROGRAM --against BASE --out NEW`:
+
+1. Parses and checks the program, then checks it against `BASE` (§5.7).
+2. Copies `BASE` to a staging directory on the destination filesystem.
+3. Applies the graph edit to the staged store, using the same factories the query designer
+   and `serve` use (`newQueryTableForSchemaTable:`, `newQueryLinksWithLeftField:`,
+   `newQueryPredicateFactory…`, the group and output helpers). It does not use the
+   SQL-entry compiler's delete-and-recreate replacement.
+4. Saves, reopens the staged document, and verifies the ids, edges, outputs, and surviving
+   bindings.
+5. Publishes `NEW` with a no-replace atomic rename; on any failure, `NEW` is untouched.
+
+The command contract, staging, and exit codes are in [`MAD_CLI_SPEC.md`](MAD_CLI_SPEC.md)
+§5.4. `apply` does not refresh. A new path has no cache and no credential binding.
+
+### 6.3 Preservation
+
+Apply MUST preserve, byte-for-byte where the format allows:
+
+- every query's layout sections, rows, elements, typography, geometry, and field bindings;
+- every `RptqQueryGroup` and its group header/footer sections;
+- every source's `RptqDatabase` and `RptqDatabaseCredentals` rows, endpoints, driver id,
+  and username hint;
+- the document row, paper size, metadata plist, thumbnail, and required-capabilities record;
+- every query's `sqlSourceText` when the program does not change that query's graph;
+- every query not upstream of the root.
+
+Field identity is `(query, query table, schema field)`. An edit that keeps a table and field
+keeps the `RptqQueryField` row, so a layout element's `referencesQueryField` stays valid. A
+composing output that keeps its key and field keeps its output row; a renamed output changes
+the key on the same field row, and a parent that resolves the shared schema field follows the
+new key. Removing the output itself is different: a consumer that needed that column no
+longer has it.
+
+Apply MUST refuse the whole edit, with `E_BINDING`, when it would orphan any retained
+reference:
+
+- a layout element's `referencesQueryField` whose table or field would be removed;
+- a group's field or its sections;
+- a composing parent's reference to a child field that would no longer be an output;
+- an output that a layout element on the same node displays, if the output is removed.
+
+Nothing is partially written: the base and the destination are unchanged.
+
+`sqlSourceText` is provenance, not semantics. A SQL-entry query emits from its compiled
+graph; the entered text is not part of the program. Core 1 SHOULD clear `sqlSourceText` on a
+query whose graph the program changes, and MUST preserve it on a query the program does not
+change; the apply result MUST report which happened. Decision 5 in §8 records the
+alternative (leave the stale text and mark it stale) and the recommendation.
+
+### 6.4 What is unrepresentable
+
+A document state that core 1 cannot reproduce is `E_UNREPRESENTABLE` on `emit`. It MUST not
+be silently dropped or approximated:
+
+- a query with both a source database and an upstream input, or with neither;
+- a query whose join type is `EQUI`, `NATURAL`, or `CROSS`;
+- a query with a field reference that does not resolve to exactly one schema field;
+- a composing query with a duplicate or empty `outputKey`, or a non-contiguous output
+  order that cannot be reconstructed;
+- a query whose `override` or `overrideText` is read by a future compiler (today it is not;
+  today it is preserved as metadata);
+- a document whose store revision is newer than the engine can read, which fails earlier as
+  a container/document error.
+
+Native SQL-entry text and report-dependent projection are **not** unrepresentable. They are
+provenance and layout, respectively; the compiled graph is what MADQL reads, and the layout
+is preserved. This corrects the original draft's L08 and its "native SQL entry" rule.
+
+---
+
+## 7. Acceptance corpus
+
+The ids below are stable test names. Each row names a mutation or fixture and the observable
+result. `L01`–`L12` revise the original corpus; `L13`–`L21` add the cases the review found
+missing.
+
+| ID | Mutation or fixture | Observable result |
+| --- | --- | --- |
+| L01 | The §3.1 example over the §3.1 rows | Ordered schema `invoice_id, paid` and the four-row bag `(1,10) (1,15) (2,NULL) (3,0)` |
+| L02 | Declare `q23` before `q21`/`q22` | Same graph and result; forward references are legal |
+| L03 | A program that adds a fourth query consuming `q23` and `q22`, and sets it as root | `E_REFERENCE` under core 1 (membership is the base's); the same case is the first test of the creation profile in §8 |
+| L04 | Change a composing `FROM` to an undeclared query symbol | `E_REFERENCE` on that input |
+| L05 | Introduce a back edge | `E_CYCLE`; the diagnostic identifies a cycle member |
+| L06 | Duplicate an output key, a query id, or a query symbol | `E_DUPLICATE` on the second definition |
+| L07 | Misspell a projected source field | `E_FIELD` with the query and field location |
+| L08 | Emit a document whose query was built through SQL entry | Emits from the compiled graph; the `sqlSourceText` policy of §6.3 is asserted; no `E_UNREPRESENTABLE` merely for provenance |
+| L09 | Emit/apply/emit a representable graph with a layout on each node | Identical canonical bytes; every layout, field binding, and group unchanged |
+| L10 | Remove an output that a parent or a layout on the same node still uses | `E_BINDING`; base and destination unchanged |
+| L11 | Source fields named `Order`, `a.b`, and `a"b` | Quoted names survive the round trip |
+| L12 | A single SQLite source, one leaf, no joins, no stored root row | `emit` names the default query as `ROOT`; apply preserves the ordinary (rootless) report and its layout |
+| L13 | `SELECT i.Id AS x` on a leaf | `E_UNREPRESENTABLE`; a leaf has no projection |
+| L14 | `FROM Invoice AS i` (a free alias) | `E_UNREPRESENTABLE`; aliases are computed |
+| L15 | A predicate `WHERE Invoice.City = 'London'` and a value containing a quote | Round trip preserves the operator and the decoded value byte-for-byte |
+| L16 | A document with a `CROSS`, `NATURAL`, or `EQUI` link | `emit` gives `E_UNREPRESENTABLE`; a program writing one gives `E_SYNTAX` |
+| L17 | A grouped report emits without `GROUP BY`; apply leaves its group sections unchanged; remove the group field | Canonical text omits the group; the sections survive; the removal is `E_BINDING` |
+| L18 | Apply a query edit and reopen | `document-info` shows the same driver, endpoint, and username hint; no credential appears anywhere in the document |
+| L19 | Change the root id | `E_ROOT`; nothing is written |
+| L20 | Omit a base query, add a new query, or renumber one | `E_REFERENCE`; membership is exact |
+| L21 | A non-root leaf that the root does not consume | Legal; emit declares it, apply preserves it and its layout |
+
+The corpus runs on the same engine revision on Linux, Windows, native macOS, and the iOS
+action when that exists. A build that only parses is not conformant: it must apply, save,
+reopen, and preserve the layout (§6.3). The platform matrix and the installed-binary checks
+are in [`MAD_CLI_SPEC.md`](MAD_CLI_SPEC.md) §8.3.
+
+---
+
+## 8. Decisions before calling the language 1.0
+
+These are genuine product decisions, not wording. Each names the alternatives and a
+recommendation; the maintainer decides.
+
+1. **A leaf's projection.** (a) Keep the layout-driven SELECT and `SELECT *` in MADQL (no
+   store change; core 1). (b) Make the leaf compiler honor the existing
+   `outputKey`/`outputIndex` on every field, so a leaf can declare an ordered projection
+   (no new column; a compiler and store-write change). **Recommendation:** (a) for 1.0;
+   revisit (b) if a headless caller must define a leaf's columns without authoring a
+   layout. This is the largest single constraint in the draft.
+2. **Creation and id allocation.** Core 1 forbids new queries and new sources. Adding a
+   node requires a query id, a default layout, and possibly a source. **Recommendation:** a
+   separate creation profile that adds queries only; sources remain a CLI/`serve` operation
+   because they require a live connection and schema import.
+3. **Grouping and presentation groups.** Core 1 preserves groups. A later profile can add
+   `GROUP BY`/`ORDER BY`, mapping to `RptqQueryGroup` and creating group sections as the
+   SQL-entry compiler does. **Recommendation:** add it after the apply path can create and
+   remove sections without orphaning elements.
+4. **Join types.** Core 1 supports `INNER`, `LEFT`, `RIGHT`, `FULL`. `NATURAL`, `CROSS`, and
+   `EQUI` exist in the store but not in the generator's one-pair shape. **Recommendation:**
+   leave them out; a document containing one is `E_UNREPRESENTABLE` rather than approximated.
+5. **SQL-entry provenance.** Clear `sqlSourceText` when its query's graph changes, leave it
+   and mark it stale, or refuse the edit. **Recommendation:** clear on change, preserve on a
+   no-op, and report it in the apply result. The alternative leaves the UI's "As entered"
+   tab claiming a statement that no longer compiles to the graph.
+6. **Literal typing, NULL, and collation.** The store keeps predicate values as strings and
+   the driver quotes them. Core 1 has no `NULL`, no `IS NULL`, and no collation override.
+   **Recommendation:** keep that boundary and pin type/coercion vectors per driver before
+   claiming cross-driver data parity.
+7. **Schema and catalog qualification.** The captured schema has table and field names, not
+   a catalog/schema hierarchy. Core 1 treats a dotted name as one quoted name. A driver that
+   needs `schema.table` or `catalog.schema.table` must either capture the qualified name as
+   the table name or wait for a qualified-name profile. **Recommendation:** capture the
+   qualified spelling; do not invent a second name grammar.
+8. **Layout interchange.** Layout is not in MADQL. The CLI spec's §7 proposes a declarative
+   layout document. **Recommendation:** keep the query and layout specs separate; a layout
+   round trip must still protect the query, and vice versa.
+9. **Cross-driver equality.** A composing join compares materialized SQLite values; a leaf
+   comparison follows its driver. Core 1 fails `E_TYPE` when an equality cannot be
+   represented faithfully. **Recommendation:** keep the failure; do not coerce silently.
+10. **Language and document naming.** `MADQL 1` is the program version; the document format
+    and store revision are independent. A future language version must be refused by a `1`
+    parser with `E_VERSION` and advertised by `madqlVersions`
+    ([`MAD_CLI_SPEC.md`](MAD_CLI_SPEC.md) §2). Do not reuse the engine or format version
+    numbers for the language.
+
+---
+
+## 9. References
+
+- [`docs/developers/sql-entry.md`](../../developers/sql-entry.md) — the parser, resolver,
+  compiler, supported subset, and atomic apply this draft reuses and extends.
+- [`docs/developers/data-object.md`](../../developers/data-object.md) — the definition,
+  schema, and result-set contract; §3 records the active-field and single-query facts.
+- [`docs/project/design/MAD_COMPOSITION_SPEC.md`](MAD_COMPOSITION_SPEC.md) — every node is a
+  report; the root is the default node.
+- [`docs/project/design/MAD_COMPOSITION_NODE_VIEW.md`](MAD_COMPOSITION_NODE_VIEW.md) — the
+  query-scoped layout, describe, node-result, and export contract.
+- [`docs/developers/data-sources.md`](../../developers/data-sources.md) — source identity,
+  endpoint normalization, and the unattended credential binding the CLI spec adopts.
+- [`MAD_CLI_SPEC.md`](MAD_CLI_SPEC.md) — the command, process, output, credential, layout,
+  and platform contracts.
+- `MAD/Source/rptq/store/MADStoreSchema.m:494-586` — the query-graph entities;
+  `MAD/Source/MADQueryFull.m:245-480` — the leaf and composing compilers;
+  `MAD/Source/MADQueryActiveQueryFields.m:37-97` — the active-field rule.
