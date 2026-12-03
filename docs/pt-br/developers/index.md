@@ -97,6 +97,8 @@ A CLI roda em Linux e Windows; a imagem de contêiner publicada é
 Simulador do iOS (`CLI/build.sh` e `xcrun simctl spawn booted`); não é um binário
 nativo do macOS.
 
+O contrato futuro — os comandos one-shot propostos, a vinculação de credenciais e a matriz de plataformas — está em [a interface de comando `mad` (rascunho)](cli-spec.html).
+
 ## Adicione um driver
 
 Um driver de banco de dados são duas classes: uma subclasse de `MADDatabase` que retorna o
@@ -172,6 +174,7 @@ A engine headless tem suas próprias compilações:
   como cada driver a lê e de onde vêm as credenciais.
 * [Colar SQL no designer de consultas](sql-entry.html) — o subconjunto suportado,
   o analisador e o caminho de aplicação.
+* [MADQL (rascunho)](madql-spec.html) — o texto proposto de definição de consulta, suas regras de representabilidade e seu corpus de ida e volta.
 * [A arquitetura do MADDataTable](architecture/data-table.html) — o
   cluster de classes da tabela de dados entre os frameworks.
 * [A camada MADModel](architecture/model-layer.html) — o modelo de leitura do documento

@@ -94,6 +94,8 @@ CLIはLinuxとWindowsで動作します。公開されているコンテナイ�
 （`CLI/build.sh`と`xcrun simctl spawn booted`）であり、ネイティブ
 macOSバイナリではありません。
 
+この前方互換契約——提案中のワンショットコマンド、資格情報バインディング、プラットフォームマトリクス——は[`mad`コマンドインターフェース（ドラフト）](cli-spec.html)を参照してください。
+
 ## ドライバを追加する
 
 データベースドライバは2つのクラスです：スキーマと行を返す`MADDatabase`サブクラスと、
@@ -165,6 +167,7 @@ xcodebuild test -workspace Reports.xcworkspace -scheme MADFoundation \
   各ドライバーがそれをどう読み、認証情報がどこから来るか。
 * [クエリデザイナへのSQL貼り付け](sql-entry.html)——サポートされるサブセット、
   パーサ、適用パス。
+* [MADQL（ドラフト）](madql-spec.html)——提案中のクエリ定義テキスト、その表現可能性ルール、およびラウンドトリップコーパス。
 * [MADDataTableアーキテクチャ](architecture/data-table.html)——フレームワーク横断の
   データテーブルクラスクラスタ。
 * [MADModelレイヤー](architecture/model-layer.html)——`Rptq`エンティティ上の

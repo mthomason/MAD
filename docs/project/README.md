@@ -30,10 +30,6 @@ gitignored local-only scratch; they are not in version control.
 
 ## Design and history
 
-* [MAD_CLI_SPEC.md](design/MAD_CLI_SPEC.md) — the proposed headless command
-  contract, as a working draft.
-* [MADQL_SPEC.md](design/MADQL_SPEC.md) — the proposed query-definition text,
-  as a working draft.
 * [MAD_SCRIPTING.md](design/MAD_SCRIPTING.md) — the Scrimpter revival analysis.
 * [MAD_STORE_MIGRATION.md](design/MAD_STORE_MIGRATION.md) — the portable-store
   migration plan.
@@ -73,7 +69,9 @@ gitignored local-only scratch; they are not in version control.
 The following records have moved to `docs/developers/` and are translated into
 the five languages. The public page is the only copy:
 
-[MAD_CLI](../developers/cli.md), [MAD_DATA_OBJECT](../developers/data-object.md),
+[MAD_CLI](../developers/cli.md), [MAD_CLI_SPEC](../developers/cli-spec.md),
+[MADQL_SPEC](../developers/madql-spec.md),
+[MAD_DATA_OBJECT](../developers/data-object.md),
 [MAD_MULTI_SOURCE](../developers/multi-source.md), [MAD_SQL_ENTRY](../developers/sql-entry.md),
 [SATELLITE_REPOS](../developers/satellites.md),
 [LIBRARIES](../developers/build/libraries.md),

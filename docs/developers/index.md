@@ -97,6 +97,9 @@ The CLI runs on Linux and Windows; the published container image is
 Simulator (`CLI/build.sh` and `xcrun simctl spawn booted`); it is not a native
 macOS binary.
 
+The forward contract — the proposed one-shot commands, the credential binding,
+and the platform matrix — is [the `mad` command interface (draft)](cli-spec.html).
+
 ## Add a driver
 
 A database driver is two classes: a `MADDatabase` subclass that returns the
@@ -173,6 +176,8 @@ The headless engine has its own builds:
   stores, how each driver reads it, and where credentials come from.
 * [Pasting SQL into the query designer](sql-entry.html) — the supported subset,
   the parser, and the apply path.
+* [MADQL (draft)](madql-spec.html) — the proposed query-definition text, its
+  representability rules, and its round-trip corpus.
 * [The MADDataTable architecture](architecture/data-table.html) — the data-table
   class cluster across the frameworks.
 * [The MADModel layer](architecture/model-layer.html) — the document read-model

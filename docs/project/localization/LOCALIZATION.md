@@ -27,12 +27,12 @@ The translation suffix keeps its case: `translations/README_pt-BR.md`, not
 
 ## The canonical public set
 
-Six languages × 42 documents. A new public page must be added to every language at the
+Six languages × 44 documents. A new public page must be added to every language at the
 same time. A page that is missing from a language is not an error the switcher reports:
 the per-page counterpart lookup falls back to that language's landing page, so the reader
 silently lands somewhere else. Add the page rather than accept the fallback.
 
-### Website pages (32, under `docs/`)
+### Website pages (34, under `docs/`)
 
 | English source | Served URL |
 | --- | --- |
@@ -55,10 +55,12 @@ silently lands somewhere else. Add the page rather than accept the fallback.
 | `docs/tutorials/driver-authoring.md` | `/tutorials/driver-authoring.html` |
 | `docs/developers/index.md` | `/developers/` |
 | `docs/developers/cli.md` | `/developers/cli.html` |
+| `docs/developers/cli-spec.md` | `/developers/cli-spec.html` |
 | `docs/developers/data-object.md` | `/developers/data-object.html` |
 | `docs/developers/multi-source.md` | `/developers/multi-source.html` |
 | `docs/developers/data-sources.md` | `/developers/data-sources.html` |
 | `docs/developers/sql-entry.md` | `/developers/sql-entry.html` |
+| `docs/developers/madql-spec.md` | `/developers/madql-spec.html` |
 | `docs/developers/satellites.md` | `/developers/satellites.html` |
 | `docs/developers/build/linux.md` | `/developers/build/linux.html` |
 | `docs/developers/build/windows.md` | `/developers/build/windows.html` |

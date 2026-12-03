@@ -89,6 +89,8 @@ CLI 运行于 Linux 和 Windows；已发布的容器镜像是
 （`CLI/build.sh` 和 `xcrun simctl spawn booted`）；它不是原生
 macOS 二进制文件。
 
+这份向前兼容的契约——拟议的一次性命令、凭据绑定和平台矩阵——见[`mad` 命令接口（草稿）](cli-spec.html)。
+
 ## 添加驱动
 
 一个数据库驱动是两个类：一个返回架构和数据行的 `MADDatabase` 子类，
@@ -160,6 +162,7 @@ xcodebuild test -workspace Reports.xcworkspace -scheme MADFoundation \
   每个驱动如何读取它，以及凭据来自哪里。
 * [将 SQL 粘贴到查询设计器](sql-entry.html)——支持的子集、
   解析器和应用路径。
+* [MADQL（草稿）](madql-spec.html)——拟议的查询定义文本、其可表示性规则和往返语料。
 * [MADDataTable 架构](architecture/data-table.html)——横跨各框架的数据表
   类簇。
 * [MADModel 层](architecture/model-layer.html)——基于 `Rptq` 实体的文档读模型。

@@ -97,6 +97,8 @@ La CLI se ejecuta en Linux y Windows; la imagen de contenedor publicada es
 Simulador de iOS (`CLI/build.sh` y `xcrun simctl spawn booted`); no es un binario
 nativo de macOS.
 
+El contrato futuro — los comandos de una sola ejecución propuestos, la vinculación de credenciales y la matriz de plataformas — está en [la interfaz de comandos `mad` (borrador)](cli-spec.html).
+
 ## Añade un controlador
 
 Un controlador de base de datos son dos clases: una subclase de `MADDatabase` que devuelve el
@@ -172,6 +174,7 @@ El motor sin interfaz gráfica tiene sus propias compilaciones:
   cómo lo lee cada controlador y de dónde vienen las credenciales.
 * [Pegar SQL en el diseñador de consultas](sql-entry.html) — el subconjunto admitido,
   el analizador y la ruta de aplicación.
+* [MADQL (borrador)](madql-spec.html) — el texto propuesto de definición de consultas, sus reglas de representabilidad y su corpus de ida y vuelta.
 * [La arquitectura de MADDataTable](architecture/data-table.html) — el
   clúster de clases de tabla de datos a través de los frameworks.
 * [La capa MADModel](architecture/model-layer.html) — el modelo de lectura del documento
