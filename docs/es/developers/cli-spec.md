@@ -134,7 +134,7 @@ Estos son los límites concretos con los que un llamador sin interfaz se encuent
 
 La guía pública de la CLI, [`docs/developers/cli.md`](cli.html) §1, solía decir que la CLI «no
 diseña documentos». Eso es falso para `mad serve`, que crea documentos, edita grafos de consulta
-y diseños, y compone informes de composición; este PR corrige la guía para distinguir los verbos de una sola
+y diseños, y compone informes de composición; la guía publicada ahora distingue los verbos de una sola
 ejecución del modo de autoría `serve`. Este borrador sigue siendo el contrato futuro.
 
 ---

@@ -137,7 +137,7 @@ Estes são os limites concretos que um chamador headless encontra hoje:
 
 O guia público da CLI, [`docs/developers/cli.md`](cli.html) §1, costumava dizer que a CLI "não
 projeta documentos". Isso é falso para o `mad serve`, que cria documentos, edita grafos de consulta
-e layouts, e cria composições; esta PR corrige o guia para distinguir os verbos de execução única do
+e layouts, e cria composições; o guia publicado agora distingue os verbos de execução única do
 modo de autoria do `serve`. Este rascunho continua sendo o contrato prospectivo.
 
 ---

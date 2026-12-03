@@ -132,7 +132,7 @@ These are the concrete limits a headless caller hits today:
 
 The public CLI guide, [`docs/developers/cli.md`](cli.html) §1, used to say the CLI "does not
 design documents." That is false for `mad serve`, which creates documents, edits query graphs
-and layouts, and authors compositions; this PR corrects the guide to distinguish the one-shot
+and layouts, and authors compositions; the shipped guide now distinguishes the one-shot
 verbs from the `serve` authoring mode. This draft remains the forward contract.
 
 ---
