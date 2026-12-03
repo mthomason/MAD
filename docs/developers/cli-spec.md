@@ -720,6 +720,11 @@ The human message is for a person and may change. The code is for a script and m
   composing node reports `[]`.
 - `mad query [--query ID] [--json]`: the generated SQL for a leaf; for a composing root,
   `sql` is `""` and the JSON carries the upstream graph and outputs, matching `serve`.
+  The one-shot and `serve` previews differ today: one-shot prints the active-field SQL the
+  refresh uses (and a leaf with no active fields fails), while `serve` tries the all-fields
+  preview first and falls back to active. The proposed `--json` object MUST say which form it
+  reports (`mode: "refresh"` or `"preview"`), and a `--preview` option SHOULD request the
+  all-fields form. This is the one CLI/MADQL cross-document inconsistency this review found.
 - `mad result [--query ID] [--json]`: the published result (`query`, `name`, `rowCount`,
   `columns`, `rows`) without a connection; an unrefreshed node is an error naming it.
 

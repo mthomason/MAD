@@ -731,6 +731,12 @@ A mensagem humana é para uma pessoa e pode mudar. O código é para um script e
   informa `[]`.
 - `mad query [--query ID] [--json]`: o SQL gerado para uma folha; para uma raiz composta, `sql` é
   `""` e o JSON carrega o grafo upstream e as saídas, correspondendo ao `serve`.
+  As prévias de execução única e do `serve` diferem hoje: a de execução única imprime o SQL de
+  campos ativos que a atualização usa (e uma folha sem campos ativos falha), enquanto o `serve`
+  tenta primeiro a prévia de todos os campos e recai para o ativo. O objeto `--json` proposto DEVE
+  dizer qual forma informa (`mode: "refresh"` ou `"preview"`), e uma opção `--preview` DEVERIA
+  solicitar a forma de todos os campos. Esta é a única inconsistência entre documentos da
+  CLI/MADQL que esta revisão encontrou.
 - `mad result [--query ID] [--json]`: o resultado publicado (`query`, `name`, `rowCount`,
   `columns`, `rows`) sem conexão; um nó não atualizado é um erro que o nomeia.
 

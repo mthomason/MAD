@@ -19,14 +19,40 @@ examples are specifications for future tests, not evidence about a released bina
 
 ---
 
+## 0. Design intent and history
+
+The first MADQL proposal, before the engine review, began with a clean relational model:
+every query — leaf or composing — had a named, ordered output schema; a leaf was a `SELECT`
+with explicit projections and aliases; a composing query read the outputs of other nodes.
+The shipped engine does not store that for a leaf. A leaf's `SELECT` is the fields its
+layout elements, links, groups, and downstream consumers require, ordered by generated alias;
+the leaf compiler ignores `outputKey` and `outputIndex`. The rewrite kept the graph-edit and
+preservation intent and moved leaf projection into the target profile.
+
+| Capability in the first proposal | Status in this draft | Why |
+| --- | --- | --- |
+| Explicit leaf projection and aliases | Deferred; open decision 1 | The leaf compiler has no stored projection it honors |
+| Ordered output schema on every query | Partly: composing yes, leaf no | `outputKey`/`outputIndex` are honored only by the composing compiler |
+| Predicates | Included | The predicate model supports flat AND comparisons |
+| Groups and ordering | Preserved, not expressed | Groups also own report sections; layout coupling |
+| Creation and id allocation | Deferred to the target profile | Core 1 edits an existing document |
+| Native SQL-entry text | Not a semantic input; provenance preserved | The compiled graph is the query; `sqlSourceText` is provenance |
+| Nodes outside the root's closure | Included | Every node in a composition is a report |
+| Layout interchange | Separate (CLI spec §7) | Layout is not query text |
+
+The long-term goal is unchanged: define a multi-source query that can be understood and used
+without a report layout. The target profile (§1.1) and decision 1 (§8) carry it.
+
+---
+
 ## 1. What MADQL is, and what it is not
 
 MADQL is a textual projection of the query graph a `.mad` document already stores. A
 program denotes an edit to that graph: which sources the queries read, which tables and
 upstream queries feed each query, how they join, what filters apply, which node is the
-root, and (for a composing query) which output columns it publishes. It does not denote the
-report layout, the connection endpoints, the credentials, the materialized rows, or the
-document metadata.
+root, and which output columns it publishes (a composing query always; a leaf in the target
+profile). It does not denote the report layout, the connection endpoints, the credentials,
+the materialized rows, or the document metadata.
 
 | Concern | Owner |
 | --- | --- |
@@ -52,12 +78,14 @@ Three consequences follow, and they govern the rest of this file.
 
 | Capability | Initial profile: edit an existing document | Target profile: layout-independent authoring |
 | --- | --- | --- |
-| Base document | Required; query membership and root are the base's | May create queries and sources |
+| Base document | Required; query membership and root are the base's | May create queries; sources remain a CLI/`serve` operation |
 | Leaf projection | Layout-driven; written `SELECT *` | Explicit, ordered leaf outputs |
 | Composing outputs | Explicit `field AS key` | Explicit `field AS key` |
 | Groups and aggregation | Preserved, not expressed | Expressed and edited |
 | Layout | Preserved; not expressed | May be authored separately |
 | Result schema | Depends on the document's layout, links, groups, and consumers | Defined by the program |
+| Public schema | The whole active-plus-required result | Outputs only; private fields are not addressable |
+| Join keys | Any schema field a parent requires | Must be an output, or a declared hidden key (decision 1 and §2.2.5) |
 
 The initial profile is core 1. The target profile is the longer-term goal: a
 layout-independent, multi-source query that can be authored from text without a report
@@ -170,6 +198,99 @@ Spellings that mislead a SQL reader:
 
 A future spelling such as `SELECT BY LAYOUT` (initial) or `SELECT OUTPUT ...` (target) would
 avoid the first row's ambiguity; core 1 keeps `SELECT *` and documents it here.
+
+#### 2.2.2 A leaf with a layout, a group, and a parent requirement
+
+Take a `Customer` table with `CustomerID`, `CompanyName`, `City`, `Phone`, and `Country`.
+The leaf's layout displays `CompanyName` in Report Detail; the query groups on `City`; a
+composing parent joins on `CustomerID`.
+
+The engine selects `CompanyName` because the data label references it, `City` because the
+group references it, and `CustomerID` because the parent's join field is a required field.
+`Phone` and `Country` are not active and no consumer requires them. The leaf SQL is the
+generated aliases `"Customer0"."City"`, `"Customer0"."CompanyName"`, and
+`"Customer0"."CustomerID"`, sorted by the full alias. The result exposes those three columns
+with those keys.
+
+The layout decides which fields are selected; the parent decides that `CustomerID` is also
+required; neither decides the order. The leaf compiler does.
+
+Add a data label for `Phone`: it joins the active set and the result, appended after
+`CustomerID` in this single-table example. Remove the `CompanyName` label: `CompanyName`
+drops out only if no element, link, group, or parent requires it; the parent's `CustomerID`
+join is unaffected. Remove the `City` group: `City` drops out unless something else
+references it. Remove `CustomerID` from the parent's join and output: the leaf may stop
+selecting it, and the parent reference must go with it.
+
+With no layout at all, the group still makes `City` active and the parent requirement still
+makes `CustomerID` active; `CompanyName` disappears unless the parent requires it. With no
+layout, no group, no link, and no parent requirement, the active set is empty: the
+active-field compiler returns an empty SELECT and refresh fails with code 5774 ("Empty query
+while using only active fields"). It does not return every schema column.
+
+#### 2.2.3 The field-selection modes
+
+| Mode | What is selected | Where it is used | Addressable by a consumer |
+| --- | --- | --- | --- |
+| Active plus required (refresh) | Elements, links, groups, and downstream required fields | `MADQueryFull` with `onlyActiveFields:YES`; refresh | Today: every selected column in the leaf result |
+| All fields | Every field of every query table | Designer preview; `serve` `query` fallback; `SQLOnlyActiveFields:NO` | No; it is not the refresh result |
+| Explicit ordered outputs (proposed target) | Public outputs plus private fields for layout, joins, groups, and predicates | Target compiler | Only the outputs |
+
+Leaf predicates are a special case: SQL may filter on a column that is not selected, so a
+leaf predicate does not by itself add a result column. A composing predicate is different:
+the child must project the operand, so the refresh walk adds it to the required fields.
+
+#### 2.2.4 Finding the effective schema
+
+A leaf's effective columns depend on the document context: its layout elements, links,
+groups, and the parent's required fields. The program text cannot be read as a schema.
+
+| Surface | What it reports | Is it the effective schema? |
+| --- | --- | --- |
+| `describe --query N` | A leaf's declared fields (every field of every query table); a composing node's outputs | No for a leaf; it is the candidate set, not the selected set |
+| `layout-model --query N` | Sections, elements, field bindings | No; it shows which fields the layout selects, not the result columns |
+| `node-result --query N` | The retained result's actual `columns` and `rows` | Yes, after a refresh; authoritative for a leaf and a node |
+| `export --query N --format json` | The node's actual columns and rows | Yes; `json-report` is root-only in the current contract |
+| one-shot `mad query --query N` | Active-field SQL for a leaf | The SQL, not a schema; it can be empty and fail |
+| `serve` `query` | All-fields SQL first, active SQL fallback | No; the fallback is a preview, not the refresh query |
+
+The generated SQL uses the query alias (`Customer0`); `describe` reports the stored alias
+(`Customer`). A caller comparing keys across surfaces must account for that. The read that
+returns the actual column keys and order is `node-result`, or a node `export`.
+
+#### 2.2.5 The public-schema target
+
+Today a leaf has no public/private distinction. Its materialized table contains the active and
+required fields, and a parent can reference any of them by making the field required. Adding a
+layout field can add a column a consumer could read; removing it can remove the column. The
+schema is a function of the document, not the query.
+
+The target profile gives a query a stable public schema: its ordered output list. The result
+table may still carry private fields for layout, joins, groups, and predicates, but consumers
+resolve only outputs. Three designs are viable:
+
+| Design | Public schema | Join keys | Cost |
+| --- | --- | --- | --- |
+| A. Outputs only | `outputKey` fields in `outputIndex` order | A parent join key must be an output | Compiler, resolver, and `describe`/`node-result` changes; no hidden flag |
+| B. Outputs plus hidden keys | Outputs plus declared private keys | A private key can be referenced by a parent but not exposed outward | Needs a hidden/projection flag and resolver rules; likely a store revision |
+| C. Current all-required-visible | The whole active-plus-required result | Any schema field | No change; no stable schema |
+
+Either design requires unique output keys and a total, duplicate-free `outputIndex` order.
+The current `orderedOutputFieldsWithError:` checks only that a non-empty key exists; a target
+compiler must also reject duplicate keys and duplicated or gapped indices.
+
+Recommendation: A for the target, with B only if a real report needs to hide a join key. C is
+the initial profile. Existing documents keep C unless the author opts in to A or B. An author
+opts in by declaring the query's ordered outputs (a future GUI or `serve` output editor, and
+the target MADQL output list) and setting its projection mode; no existing document changes by
+itself.
+
+Trace one output through a nested composition. Leaf L publishes `customer_id`,
+`company_name`, and `city`; parent P joins `L.customer_id` and publishes `customer_name` and
+`customer.city`; root R consumes P and publishes `customer_name`. L's private `Phone` and any
+layout-only field never reach P. If L removes `company_name`, P's output is `E_BINDING`; if L
+renames it, P must update; if L adds or removes `Phone` in its layout, no public schema
+changes.
 
 ### 2.3 Table aliases are computed, not declared
 
@@ -583,13 +704,77 @@ Native SQL-entry text and report-dependent projection are **not** unrepresentabl
 provenance and layout, respectively; the compiled graph is what MADQL reads, and the layout
 is preserved. This corrects the original draft's L08 and its "native SQL entry" rule.
 
+### 6.5 Worked edits against a composed document
+
+Take the §3.1 example: leaves `q21` and `q22`, composing root `q23`, and a layout on each
+node. `emit` writes the graph, not the layout.
+
+**Apply the emitted text unchanged.** It is a no-op: the same query ids, tables, links,
+predicates, output keys and order, and root; layouts, groups, sources, endpoints, credentials,
+paper, and metadata are untouched; `sqlSourceText` is preserved because no graph changed. No
+refresh runs, so no cache is published.
+
+**Edit one predicate.** Change `q21`'s `WHERE Customer.City = 'London'` to `'Paris'`. The
+query is identified by id 21; the predicate operand by its input alias and field. Predicates
+and links are replaced wholesale for the edited query; tables, fields, output keys and order,
+layout bindings, groups, and sources survive. `sqlSourceText` for `q21` is cleared because
+its graph changed, and the apply result reports it. The cache remains the previous generation
+until a refresh; a document written to a new path has no cache.
+
+**Remove or rename an output used downstream.** Removing a child output that a composing
+parent consumes — for example, the customer key `q23` joins on — while the parent references
+it is `E_BINDING`; nothing is written. Renaming it keeps the field row and every layout
+binding, but changes the public key; a parent that still references the old key is
+`E_BINDING` unless the same program updates the parent. Removing an output nobody uses is
+allowed; the field may remain private, the public schema shrinks, and an external consumer
+that read the old column breaks in a way MAD cannot see. That is why removal is explicit and
+the apply result names the public-schema change.
+
+**Ambiguity rules.** A query is identified by `RptqQuery.identifier`, never by display name.
+A field is identified by its query table (alias and drop index) and schema field; a name that
+resolves to two copies is `E_REFERENCE`, and a duplicate output key is `E_DUPLICATE`.
+Predicates and links are replaced wholesale per edited query, so duplicate `(left, operator,
+value)` triples cannot be mistaken for one another; neither is referenced by a layout. A
+changed output key on the same field is a rename; a changed field with the same key is a
+replacement; if a downstream reference cannot be classified, the edit is `E_BINDING`.
+
+Removing a table also removes its links and predicates; if any retained layout, group, parent
+output, or parent link references one of its fields, the edit is `E_BINDING`. A join is not a
+named reference of its own, so a consistent program may replace it; it is never preserved by
+name alone.
+
+**What the language cannot express and must preserve.** Layout geometry, content, typography,
+section rows, group sections, connection fields, credentials, paper, and document metadata
+are not in the program. Apply preserves them. Changing a source endpoint or a credential is a
+CLI/runtime operation, not a MADQL edit; changing a source id in the program is an
+`E_REFERENCE`.
+
+**Editing is not reconstructing.** Core 1 edits an existing `.mad`. The program relies on the
+base's query ids, captured schemas, sources, layouts, groups, and metadata. Reconstructing a
+document from MADQL text alone would also need document creation, source definitions and
+credentials, schema capture, query/layout/group/section creation, id allocation, and layout
+interchange. MADQL does not supply those; the CLI create, credential, and layout surfaces do.
+That gap is the answer to "what more would MAD need before authoring from an empty
+directory."
+
 ---
 
 ## 7. Acceptance corpus
 
 The ids below are stable test names. Each row names a mutation or fixture and the observable
-result. `L01`–`L12` revise the original corpus; `L13`–`L21` add the cases the review found
+result. `L01`–`L12` revise the original corpus; `L13`–`L23` add the cases the review found
 missing.
+
+**Basis.** The L rows are proposed acceptance tests; L12, L16–L18, and L21–L22 also assert
+behavior the current engine already has (and, for most, tests pin it). The C rows say
+explicitly whether the expected behavior is current or proposed. Existing evidence:
+
+| Existing test | What it pins |
+| --- | --- |
+| `MADQuerySelectExpressionTests.m` | Elements, aggregates, barcodes, links, and groups make fields active; an unreferenced field is not |
+| `MADQueryFullTests.m` | Active versus all-fields SQL; generated alias order; the empty-active-query contract (code 5774) |
+| `RptqStoreContextTests.m` | `outputKey`/`outputIndex` and rebinding through a nested composition |
+| `MADReportExporterTests.m` | Node projections, narrow projections, and the published columns |
 
 | ID | Mutation or fixture | Observable result |
 | --- | --- | --- |
@@ -617,6 +802,24 @@ missing.
 | L22 | A leaf with no active fields under the initial profile | `emit` writes `SELECT *`; refresh fails with "Empty query while using only active fields"; no columns are invented |
 | L23 | A target-profile leaf with explicit ordered outputs | Core 1 rejects it as outside the profile; it is the first test when decision 1 selects the explicit-projection mode |
 
+The §2.2.2 leaf example, stated as cases with a current/proposed basis:
+
+| ID | Mutation or fixture | Basis | Observable result |
+| --- | --- | --- | --- |
+| C01 | Layout displays `CompanyName`, groups on `City`, parent joins `CustomerID` | Current | Effective columns `Customer0.City`, `Customer0.CompanyName`, `Customer0.CustomerID`, in that order; the parent reads `CustomerID` |
+| C02 | C01 plus a `Phone` data label | Current for legacy; proposed for target | Legacy adds `Customer0.Phone`; target public outputs are unchanged and `Phone` is private |
+| C03 | C01 without the `CompanyName` label, with and without a parent requirement | Current | Without a parent requirement `CompanyName` is absent; with one it remains |
+| C04 | C01 with no layout at all | Current | `City` (group) and `CustomerID` (parent) remain; `CompanyName` is absent |
+| C05 | No layout, group, link, or parent requirement | Current | Active-field SQL is empty; refresh fails with code 5774; `describe` still lists every field and the `serve` all-fields preview is not the result |
+| C06 | Explicit leaf outputs `customer_id`, `company_name`, `city`; private `Phone` | Proposed | Public columns in `outputIndex` order; `Phone` is not addressable by a parent; `describe` and `node-result` report outputs only |
+| C07 | Nested: L outputs `customer_id`/`company_name`/`city`; P joins `customer_id` and outputs `customer_name`/`city`; R consumes P | Proposed | P sees only L's outputs; R sees only P's outputs; adding or removing a private layout field on L changes neither |
+| C08 | Remove L's `company_name` output while P outputs it | Proposed | `E_BINDING`; nothing is written |
+| C09 | Rename L's `company_name` to `name` while P still references `company_name` | Proposed | `E_BINDING`; if the same program updates P, field identity and layout survive and the public key changes |
+| C10 | Edit only a predicate | Proposed | Layout, groups, sources, and outputs survive; `sqlSourceText` for that query is cleared; the cache is unchanged until refresh |
+| C11 | Emit and apply unchanged | Proposed | No-op; re-emitted bytes are identical; layout, groups, sources, and metadata are unchanged |
+| C12 | Duplicate table copies with the same schema field; duplicate output keys | Current for the ambiguity; proposed for the diagnostics | A requirement by schema-field id may select both copies; an unqualified program reference is `E_REFERENCE`; duplicate output keys are `E_DUPLICATE` |
+| C13 | The same `SELECT *` leaf program against two different layouts | Current | The two `node-result` schemas differ; the caller must read `node-result` or a node export, not the program text or `describe` |
+
 The corpus runs on the same engine revision on Linux, Windows, native macOS, and the iOS
 action when that exists. A build that only parses is not conformant: it must apply, save,
 reopen, and preserve the layout (§6.3). The platform matrix and the installed-binary checks
@@ -627,7 +830,17 @@ are in [`cli-spec.md`](cli-spec.html) §8.3.
 ## 8. Decisions before calling the language 1.0
 
 These are genuine product decisions, not wording. Each names the alternatives and a
-recommendation; the maintainer decides.
+recommendation; the maintainer decides. The decisions a 1.0 implementation depends on most
+directly:
+
+| Decision | Recommended direction | Why it matters | Depends on |
+| --- | --- | --- | --- |
+| 1. Leaf projection | Layout-driven for 1.0; explicit ordered outputs for the target profile | It is the difference between a document-dependent result and a stable public schema | Leaf compiler, parent resolver, `describe`/`node-result`, corpus |
+| 2. Creation and ids | Separate creation profile | Required before an empty-directory author can run | Store insert/id allocation, default layout for new nodes |
+| 3. Grouping | Later profile | Existing groups must remain expressible eventually | Section creation/removal without orphaned elements |
+| 5. SQL-entry provenance | Clear `sqlSourceText` when the graph changes | Keeps "As entered" honest | Apply differ, editor UI |
+| 11. Public schema surface | Report outputs only for an explicit leaf | A caller must know what is public | `describe`, `node-result`, export |
+| 12. Projection-mode opt-in | Per-query mode flag at the next store revision | Legacy documents must keep behavior; opting in must be deliberate | Store revision/migration, GUI/serve output editor, apply |
 
 1. **A leaf's projection.** (a) Keep the layout-driven SELECT and `SELECT *` for the initial
    profile (no store change; core 1). Under this mode `SELECT *` means "no stored
@@ -635,11 +848,13 @@ recommendation; the maintainer decides.
    returning all columns. (b) Make the leaf compiler honor the existing
    `outputKey`/`outputIndex` on every field for the target profile, so a leaf can declare an
    ordered, layout-independent projection (no new column; a compiler and store-write change).
-   Under (b), `SELECT *` should either mean all declared input fields in the document's
-   order or be disallowed in favor of explicit outputs. **Recommendation:** (a) for 1.0;
-   revisit (b) when a headless caller must define a leaf's columns without authoring a
-   layout. This is the largest single constraint in the draft, and the spelling of `SELECT *`
-   changes meaning between the two modes.
+   Under (b), the public schema is the ordered outputs; private fields for layout, joins,
+   groups, and predicates may still be selected. `SELECT *` then means every field of every
+   declared input in a defined order (recommended: input order, then schema order), or it is
+   disallowed in favor of an explicit output list. **Recommendation:** (a) for 1.0; (b) as the
+   target, with the public/private and join-key choices in §2.2.5. This is the largest single
+   constraint in the draft, and the spelling of `SELECT *` changes meaning between the two
+   modes.
 2. **Creation and id allocation.** Core 1 forbids new queries and new sources. Adding a
    node requires a query id, a default layout, and possibly a source. **Recommendation:** a
    separate creation profile that adds queries only; sources remain a CLI/`serve` operation
@@ -675,10 +890,47 @@ recommendation; the maintainer decides.
     parser with `E_VERSION` and advertised by `madqlVersions`
     ([`cli-spec.md`](cli-spec.html) §2). Do not reuse the engine or format version
     numbers for the language.
+11. **The public schema surface.** For an explicit-projection query, `describe --query` and
+    `node-result --query` should report only the outputs; private fields remain visible
+    through `layout-model` and the rendered report. The alternative is to report every
+    materialized column with a `public`/`private` marker. **Recommendation:** outputs only for
+    the default read, with an opt-in `includePrivate` diagnostic if needed. **Why it matters:**
+    the point of the target profile is a stable public schema; a caller that sees private
+    columns cannot tell what is contractual. **Depends on:** `describe`, `node-result`, and
+    node `export` changes; corpus C06/C07.
+12. **Projection-mode opt-in.** How does a leaf become explicit? (a) The presence of any
+    `outputKey` on the leaf; (b) a per-query `projectionMode` flag at the next store revision;
+    (c) a document-level mode. **Recommendation:** (b) a per-query flag, with legacy documents
+    migrating to layout-driven and a deliberate author action to opt in. (a) is tempting but a
+    stray or mixed `outputKey` makes "explicit" ambiguous, and there is no leaf-output editor
+    in the GUI today. **Why it matters:** existing documents must keep their behavior; an
+    author must be able to choose the stable schema without a flag day. **Depends on:** store
+    revision and migration, a GUI/`serve` leaf-output editor, and the MADQL apply path.
 
 ---
 
-## 9. References
+## 9. Handoff summary
+
+- **What data does this query expose?** In the initial profile, the effective columns are the
+  leaf's active-plus-required result, which depends on the layout, links, groups, and parent
+  requirements; `node-result` (or a node export) is the authoritative read, not `describe` or
+  the program text. In the target profile, the public schema is the ordered output list;
+  private fields selected for layout, joins, groups, or predicates are not addressable by a
+  consumer.
+- **What survives an edit and reapply?** Query ids, surviving tables and fields, output keys
+  and order, layouts and their field bindings, groups, sources, endpoints, credentials, paper,
+  and document metadata. A removed or renamed output that a downstream consumer or a same-node
+  layout uses is `E_BINDING`; a removed field/table that any retained reference uses is also
+  `E_BINDING`. Predicates and links are replaced per edited query; `sqlSourceText` is cleared
+  on a changed query and preserved on a no-op. The cache is not part of the edit.
+- **What more would MAD need before authoring from an empty directory?** Document creation and
+  query-id allocation, source definitions with schema capture, credential provisioning, layout
+  and group authoring or layout interchange, and a deliberate projection-mode opt-in. MADQL
+  text supplies none of those; the CLI create, credential, and layout surfaces do.
+
+---
+
+## 10. References
 
 - [`docs/developers/sql-entry.md`](sql-entry.html) — the parser, resolver,
   compiler, supported subset, and atomic apply this draft reuses and extends.
@@ -693,4 +945,9 @@ recommendation; the maintainer decides.
   and platform contracts.
 - `MAD/Source/rptq/store/MADStoreSchema.m:494-586` — the query-graph entities;
   `MAD/Source/MADQueryFull.m:245-480` — the leaf and composing compilers;
-  `MAD/Source/MADQueryActiveQueryFields.m:37-97` — the active-field rule.
+  `MAD/Source/MADQueryActiveQueryFields.m:37-97` — the active-field rule;
+  `MAD/Source/MADOperationRefresh.m:384-451` — the required fields a parent imposes on a leaf.
+- `MAD/MADTests/MADQuerySelectExpressionTests.m` — the element/link/group active-field
+  cases; `MAD/MADTests/MADQueryFullTests.m` — generated alias order and the empty-active-query
+  contract; `MAD/MADTests/RptqStoreContextTests.m` — output keys and nested rebinding;
+  `MAD/MADTests/MADReportExporterTests.m` — node projections and narrow projections.

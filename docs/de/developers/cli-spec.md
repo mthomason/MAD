@@ -767,6 +767,13 @@ Skript und darf es nicht.
 - `mad query [--query ID] [--json]`: das erzeugte SQL für ein Blatt; für eine zusammengesetzte
   Wurzel ist `sql` `""` und das JSON trägt den Upstream-Graphen und die Ausgaben, passend zu
   `serve`.
+  Die Einmal- und die `serve`-Vorschau unterscheiden sich heute: die Einmalvariante gibt das
+  Aktivfeld-SQL aus, das die Aktualisierung verwendet (und ein Blatt ohne aktive Felder
+  scheitert), während `serve` zuerst die Alle-Felder-Vorschau versucht und auf aktiv
+  zurückfällt. Das vorgeschlagene `--json`-Objekt MUSS sagen, welche Form es meldet
+  (`mode: "refresh"` oder `"preview"`), und eine `--preview`-Option SOLLTE die
+  Alle-Felder-Form anfordern. Dies ist die einzige Inkonsistenz zwischen CLI- und
+  MADQL-Dokument, die diese Durchsicht fand.
 - `mad result [--query ID] [--json]`: das veröffentlichte Ergebnis (`query`, `name`,
   `rowCount`, `columns`, `rows`) ohne Verbindung; ein nicht aktualisierter Knoten ist ein
   Fehler, der ihn benennt.

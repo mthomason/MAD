@@ -474,7 +474,7 @@ mad refresh /srv/reports/ledger.mad --credentials-file /etc/mad/credentials.json
 
 - `mad inspect --json`：コンテナの事実（フォーマット、メンバー、ジェネレータ、ストアリビジョン、WAL、サムネイル）、ドキュメント種別（`standard`／`composed`）、ルートid、各クエリの`isRoot`／`isComposing`／名前、各リーフのドライバと非秘密エンドポイント、各コンポジションクエリの上流idと出力列、セクション／要素数。決して接続しません。
 - `mad describe [--query ID] --json`：ドライバトークン、`columns`（`key`、`name`、`table`、`type`）、`tables`（名前とフィールド）。`--query`なしでは出荷済みの全データベース動作を保ちます。`--query`ありでは、リーフは自身のスキーマテーブルを報告し、コンポジションノードは`[]`を報告します。
-- `mad query [--query ID] [--json]`：リーフ用の生成SQL。コンポジションルートでは`sql`は`""`で、JSONは上流グラフと出力を運び、`serve`と一致します。
+- `mad query [--query ID] [--json]`：リーフ用の生成SQL。コンポジションルートでは`sql`は`""`で、JSONは上流グラフと出力を運び、`serve`と一致します。単発と`serve`のプレビューは今日異なります。単発は更新が使うアクティブフィールドSQLを出力し（アクティブフィールドを持たないリーフは失敗します）、`serve`は全フィールドプレビューを先に試し、アクティブへフォールバックします。提案する`--json`オブジェクトは、どちらの形式を報告するかを述べなければなりません（`mode: "refresh"`または`"preview"`）。また、`--preview`オプションは全フィールド形式を要求すべきです（SHOULD）。これはこのレビューが見つけた唯一のCLI／MADQL横断ドキュメントの不整合です。
 - `mad result [--query ID] [--json]`：接続なしの公開済み結果（`query`、`name`、`rowCount`、`columns`、`rows`）。更新されていないノードはそれを名指すエラーです。
 
 これは、エージェントが散文を解析せずに「このドキュメントには何があり、何ができ、最後の実行は何を生成したか？」に答えるのに十分です。

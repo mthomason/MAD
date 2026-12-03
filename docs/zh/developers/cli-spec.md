@@ -679,7 +679,11 @@ span 使用 `null`。机密绝不出现于任何输出。
   `table`、`type`）和 `tables`（名称和字段）。没有 `--query` 时，保留已实现的
   全数据库行为。有 `--query` 时，叶报告自己的架构表，组合节点报告 `[]`。
 - `mad query [--query ID] [--json]`：叶的生成 SQL；对于组合根，`sql` 为 `""`，
-  JSON 携带上游图和输出，与 `serve` 一致。
+  JSON 携带上游图和输出，与 `serve` 一致。单次调用与 `serve` 预览今天不同：
+  单次调用打印刷新所用的活跃字段 SQL（没有活跃字段的叶会失败），而 `serve`
+  先尝试全字段预览，再回退到活跃。提议的 `--json` 对象必须说明它报告哪一种
+  形式（`mode: "refresh"` 或 `"preview"`），而 `--preview` 选项应请求全字段
+  形式。这是本次评审发现的唯一一处 CLI/MADQL 跨文档不一致。
 - `mad result [--query ID] [--json]`：已发布结果（`query`、`name`、`rowCount`、
   `columns`、`rows`），无需连接；未刷新的节点是错误，并指明它。
 

@@ -720,6 +720,12 @@ El mensaje humano es para una persona y puede cambiar. El código es para un scr
   nodo componedor informa `[]`.
 - `mad query [--query ID] [--json]`: el SQL generado para una hoja; para una raíz componedora,
   `sql` es `""` y el JSON lleva el grafo ascendente y las salidas, igual que `serve`.
+  Las vistas previas de una sola ejecución y de `serve` difieren hoy: la de una sola ejecución
+  imprime el SQL de campos activos que usa la actualización (y una hoja sin campos activos falla),
+  mientras que `serve` intenta primero la vista previa de todos los campos y recurre a la de
+  activos. El objeto `--json` propuesto **MUST** decir qué forma informa (`mode: "refresh"` o
+  `"preview"`), y una opción `--preview` **SHOULD** solicitar la forma de todos los campos. Esta es
+  la única inconsistencia entre documentos de la CLI y MADQL que encontró esta revisión.
 - `mad result [--query ID] [--json]`: el resultado publicado (`query`, `name`, `rowCount`,
   `columns`, `rows`) sin conexión; un nodo no actualizado es un error que lo nombra.
 
