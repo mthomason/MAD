@@ -51,6 +51,22 @@ Daraus folgen drei Konsequenzen, und sie bestimmen den Rest dieser Datei.
    Bindungen werden durch die Bearbeitung bewahrt, nicht in ihr ausgedrückt. Layout-Austausch
    ist §7 der CLI-Spezifikation, nicht diese Datei.
 
+### 1.1 Zwei Profile
+
+| Fähigkeit | Anfangsprofil: ein vorhandenes Dokument bearbeiten | Zielprofil: layoutunabhängiges Authoring |
+| --- | --- | --- |
+| Basisdokument | Erforderlich; Abfragemitgliedschaft und Wurzel stammen aus der Basis | Darf Abfragen und Quellen erstellen |
+| Blattprojektion | Layoutgetrieben; als `SELECT *` geschrieben | Explizite, geordnete Blattausgaben |
+| Kompositionsausgaben | Explizites `field AS key` | Explizites `field AS key` |
+| Gruppen und Aggregation | Bewahrt, nicht ausgedrückt | Ausgedrückt und bearbeitet |
+| Layout | Bewahrt; nicht ausgedrückt | Darf separat verfasst werden |
+| Ergebnisschema | Hängt vom Layout, den Verknüpfungen, Gruppen und Verbrauchern des Dokuments ab | Durch das Programm definiert |
+
+Das Anfangsprofil ist Kern 1. Das Zielprofil ist das längerfristige Ziel: eine layoutunabhängige
+Mehrquellenabfrage, die aus Text verfasst werden kann, ohne dass ein Berichtslayout ihre Spalten
+entscheidet. Die explizite, geordnete Blattprojektion ist das entscheidende Merkmal des
+Zielprofils; sie bleibt offen (Entscheidung 1 in §8), nicht angenommen.
+
 Der vorhandene SQL-Eingabe-Compiler wird für den `SELECT`-Körper wiederverwendet, aber nicht
 für seine Ersetze-die-Abfrage-Politik. SQL-Eingabe löscht und erzeugt die Abfrage neu und kann
 Layout-Referenzen verwaisen lassen; MADQL muss die Feldidentität bewahren und eine Bearbeitung
@@ -125,9 +141,47 @@ Daher:
   Reihenfolge ist die Ausgabereihenfolge. Ein Ausgabeschlüssel muss nicht leer und eindeutig
   sein.
 
-Wenn das Produkt eine textdefinierte Blattprojektion braucht, ist das eine Speicheränderung:
-`outputKey`/`outputIndex` an jedes `RptqQueryField` hinzufügen und den Blatt-Compiler sie
-beachten lassen. Das ist Entscheidung 1 in §8; Kern 1 nimmt es nicht an.
+Wenn das Produkt eine textdefinierte Blattprojektion braucht, ist das eine Compiler- und
+Speicherschreibänderung: Lassen Sie den Blatt-Compiler die vorhandenen
+`outputKey`/`outputIndex` an jedem `RptqQueryField` beachten. Das ist Entscheidung 1 in §8;
+Kern 1 nimmt es nicht an.
+
+#### 2.2.1 Was `SELECT *` bedeutet
+
+Unter dem anfänglichen, layoutgetriebenen Profil ist `SELECT *` **nicht** SQLs „alle Spalten“.
+Es bedeutet „dieses Blatt deklariert keine Projektion; das Dokument entscheidet die
+Laufzeitspalten“. Die Datenelemente, Aggregat-, Barcodeelemente, Verknüpfungen, Gruppen und
+nachgelagerten Verbraucher des Dokuments liefern die aktiven Felder; der Blattcompiler ordnet
+sie nach dem generierten Alias. Wenn keiner davon ein Feld
+referenziert, hat das Blatt keine aktiven Felder: die Aktualisierung kompiliert ein leeres SELECT
+und scheitert mit „Empty query while using only active fields.“ Die Alle-Felder-Form ist eine
+Designer-Vorschau, nicht das Aktualisierungsergebnis. Ein Blatt ohne Layoutfelder und ohne
+Link-, Gruppen- oder nachgelagerte Verbraucherreferenzen kann daher kein
+Ergebnis erzeugen, statt jede Schemaspalte zurückzugeben.
+
+Unter dem Zielprofil mit expliziter Projektion muss `SELECT *` eine andere Bedeutung erhalten
+oder verboten werden. Wenn es beibehalten wird, bedeutet es alle Felder aller deklarierten Eingaben in einer
+Reihenfolge, die das Zielprofil definiert; diese Reihenfolge muss vor der Auslieferung des
+Modus festgelegt werden (zum Beispiel Eingabereihenfolge, dann Schema-Reihenfolge, oder
+explizite Ausgabeindizes). Ist die Reihenfolge nicht definiert, ist `*` verboten und das
+Programm listet jede Ausgabe explizit auf. Der Compiler beachtet die Projektion, sodass ein
+Blatt ohne Layoutfelder diese Spalten dennoch zurückgibt. Das erste ist näher an SQL; das zweite ist
+eindeutig. Dies ist Teil von Entscheidung 1.
+
+Schreibweisen, die einen SQL-Leser irreführen:
+
+| Schreibweise | Was sie ist | Warum sie irreführt |
+| --- | --- | --- |
+| `SELECT *` (Anfangsprofil) | „Keine gespeicherte Projektion; das Layout entscheidet“ | SQL-Leser erwarten alle Spalten; ein Blatt ohne aktive Felder scheitert, statt sie zurückzugeben |
+| `FROM q21` | Eine Upstream-Abfrageeingabe, keine Tabelle | Sieht wie ein Tabellenname aus |
+| `field AS key` (Komposition) | Eine Ausgabeschlüsselbindung, kein Ausdrucksalias | Sieht wie ein SQL-Alias aus; es setzt den veröffentlichten Spaltennamen |
+| `WHERE n = 1` | Ein gespeichertes String-Literal, zu `'1'` kanonisiert | SQL-Leser erwarten numerische Typisierung |
+| `JOIN ... ON a = b` | Eine Gleichheit in einer Graphkante | SQL-Leser erwarten beliebige Join-Prädikate |
+| Kein `GROUP BY` | Gruppen werden bewahrt, nicht ausgedrückt | SQL-Leser erwarten Gruppierung in der Anweisung |
+
+Eine künftige Schreibweise wie `SELECT BY LAYOUT` (Anfangsprofil) oder `SELECT OUTPUT ...`
+(Zielprofil) würde die Mehrdeutigkeit der ersten Zeile vermeiden; Kern 1 behält `SELECT *` und
+dokumentiert es hier.
 
 ### 2.3 Tabellenaliase werden berechnet, nicht deklariert
 
@@ -261,7 +315,8 @@ Außerhalb des Umfangs von Kern 1 und der Grund:
 | Konstrukt | Status | Warum |
 | --- | --- | --- |
 | Eine Abfrage erstellen oder löschen | `E_REFERENCE` | Die Abfragemitgliedschaft gehört zur Basis; Zuweisung ist ein späteres Profil |
-| Eine Blattprojektion oder ein Alias | `E_UNREPRESENTABLE` | Der Speicher hat keine Blatt-SELECT-Liste |
+| Eine Blattprojektion oder ein Alias in Kern 1 | `E_UNREPRESENTABLE` | Der Blatt-Compiler hat keine gespeicherte Projektion zu beachten |
+| Layoutunabhängige Blattprojektion | Außerhalb des Profils | Zielprofil; explizite geordnete Blattausgaben bleiben Entscheidung 1 |
 | Ein freier Tabellenalias (`Invoice AS i`) | `E_UNREPRESENTABLE` | Aliase werden berechnet |
 | `GROUP BY`, `ORDER BY`, Aggregation | `E_SYNTAX` | Gruppen besitzen Berichtsabschnitte; ein späteres Profil |
 | `NATURAL`-, `CROSS`-, `EQUI`-Joins | `E_UNREPRESENTABLE` in einem Dokument; `E_SYNTAX` in einem Programm | Die Ein-Paar-Form des Generators passt nicht |
@@ -600,6 +655,8 @@ Fälle hinzu, die die Durchsicht als fehlend erkannte.
 | L19 | Die Wurzel-ID ändern | `E_ROOT`; nichts wird geschrieben |
 | L20 | Eine Basisabfrage weglassen, eine neue Abfrage hinzufügen oder eine umnummerieren | `E_REFERENCE`; die Mitgliedschaft ist exakt |
 | L21 | Ein Nicht-Wurzel-Blatt, das die Wurzel nicht verbraucht | Legal; emit deklariert es, apply bewahrt es und sein Layout |
+| L22 | Ein Blatt ohne aktive Felder unter dem Anfangsprofil | `emit` schreibt `SELECT *`; die Aktualisierung scheitert mit „Empty query while using only active fields“; es werden keine Spalten erfunden |
+| L23 | Ein Blatt des Zielprofils mit expliziten geordneten Ausgaben | Kern 1 weist es als außerhalb des Profils zurück; es ist der erste Test, wenn Entscheidung 1 den Modus mit expliziter Projektion wählt |
 
 Der Korpus läuft auf derselben Engine-Revision unter Linux, Windows, nativem macOS und der
 iOS-Aktion, wenn sie existiert. Ein Build, der nur parst, ist nicht konform: er muss anwenden,
@@ -613,13 +670,18 @@ der installierten Binärdatei stehen in [`cli-spec.md`](cli-spec.html) §8.3.
 Dies sind echte Produktentscheidungen, nicht Formulierungen. Jede nennt die Alternativen und
 eine Empfehlung; der Maintainer entscheidet.
 
-1. **Die Projektion eines Blatts.** (a) Das layoutgesteuerte SELECT und `SELECT *` in MADQL
-   behalten (keine Speicheränderung; Kern 1). (b) Den Blatt-Compiler die vorhandenen
-   `outputKey`/`outputIndex` an jedem Feld beachten lassen, sodass ein Blatt eine geordnete
-   Projektion deklarieren kann (keine neue Spalte; eine Compiler- und Speicherschreibänderung).
-   **Empfehlung:** (a) für 1.0; (b) erneut prüfen, wenn ein Headless-Aufrufer die Spalten eines
-   Blatts definieren muss, ohne ein Layout zu verfassen. Dies ist die größte einzelne
-   Einschränkung im Entwurf.
+1. **Die Projektion eines Blatts.** (a) Das layoutgesteuerte SELECT und `SELECT *` für das
+   Anfangsprofil behalten (keine Speicheränderung; Kern 1). In diesem Modus bedeutet `SELECT *`
+   „keine gespeicherte Projektion; das Layout entscheidet“, und ein Blatt ohne aktive Felder
+   scheitert, statt alle Spalten zurückzugeben. (b) Den Blatt-Compiler die vorhandenen
+   `outputKey`/`outputIndex` an jedem Feld für das Zielprofil beachten lassen, sodass ein Blatt
+   eine geordnete, layoutunabhängige Projektion deklarieren kann (keine neue Spalte; eine
+   Compiler- und Speicherschreibänderung). Unter (b) sollte `SELECT *` entweder alle
+   deklarierten Eingabefelder in der Reihenfolge des Dokuments bedeuten oder zugunsten
+   expliziter Ausgaben verboten werden. **Empfehlung:** (a) für 1.0; (b) erneut prüfen, wenn
+   ein Headless-Aufrufer die Spalten eines Blatts definieren muss, ohne ein Layout zu verfassen.
+   Dies ist die größte einzelne Einschränkung im Entwurf, und die Schreibweise von `SELECT *`
+   ändert ihre Bedeutung zwischen den beiden Modi.
 2. **Erstellung und ID-Zuweisung.** Kern 1 verbietet neue Abfragen und neue Quellen. Einen
    Knoten hinzuzufügen verlangt eine Abfrage-ID, ein Standardlayout und möglicherweise eine
    Quelle. **Empfehlung:** ein separates Erstellungsprofil, das nur Abfragen hinzufügt; Quellen

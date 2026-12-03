@@ -49,6 +49,22 @@ Se derivan tres consecuencias, y gobiernan el resto de este archivo.
    vinculaciones se preservan con la edición, no se expresan en ella. El intercambio de diseño es la §7 de la
    especificación de la CLI, no esta.
 
+### 1.1 Dos perfiles
+
+| Capacidad | Perfil inicial: editar un documento existente | Perfil objetivo: autoría independiente del diseño |
+| --- | --- | --- |
+| Documento base | Obligatorio; la pertenencia de consultas y la raíz son las de la base | Puede crear consultas y orígenes |
+| Proyección de hoja | Guiada por el diseño; se escribe `SELECT *` | Salidas de hoja explícitas y ordenadas |
+| Salidas componedoras | `field AS key` explícito | `field AS key` explícito |
+| Grupos y agregación | Preservados, no expresados | Expresados y editados |
+| Diseño | Preservado; no expresado | Puede autorarse por separado |
+| Esquema de resultado | Depende del diseño, enlaces, grupos y consumidores del documento | Definido por el programa |
+
+El perfil inicial es el núcleo 1. El perfil objetivo es la meta a más largo plazo: una consulta
+independiente del diseño y de múltiples orígenes que pueda autorarse desde texto sin que un diseño de informe
+decida sus columnas. La proyección de hoja explícita y ordenada es la característica decisiva del perfil objetivo;
+sigue abierta (decisión 1 de §8), no se asume.
+
 El compilador de entrada SQL existente se reutiliza para el cuerpo `SELECT`, pero no para su
 política de reemplazo de la consulta. La entrada SQL elimina y recrea la consulta y puede dejar huérfanas referencias
 de diseño; MADQL debe preservar la identidad de campo y rechazar una edición que dejaría huérfana una
@@ -119,9 +135,42 @@ Por lo tanto:
 - Una consulta componedora se escribe con salidas explícitas `field AS key`; el orden es el orden de salida.
   Una clave de salida debe ser no vacía y única.
 
-Si el producto necesita una proyección de hoja definida por texto, eso es un cambio en el almacén: añadir
-`outputKey`/`outputIndex` a cada `RptqQueryField` y hacer que el compilador de hojas lo respete.
+Si el producto necesita una proyección de hoja definida por texto, eso es un cambio en el compilador y en la escritura del almacén:
+hacer que el compilador de hojas respete el `outputKey`/`outputIndex` existente en cada `RptqQueryField`.
 Esa es la decisión 1 de §8; el núcleo 1 no la asume.
+
+#### 2.2.1 Qué significa `SELECT *`
+
+Bajo el perfil inicial, guiado por el diseño, `SELECT *` **no** es «todas las columnas» de SQL. Significa
+«esta hoja no declara ninguna proyección; el documento decide las columnas en tiempo de ejecución». Los
+elementos de datos, elementos de agregado, elementos de código de barras, enlaces, grupos y consumidores descendentes
+del documento aportan los campos activos; el compilador de hoja los ordena por el alias generado. Si ninguno de ellos hace referencia a un campo, la hoja
+no tiene campos activos: la actualización compila un SELECT vacío y falla con «Empty query while
+using only active fields». La forma de todos los campos es una vista previa del diseñador, no el resultado de la
+actualización. Por lo tanto, una hoja sin campos de diseño y sin referencias de enlace, grupo o consumidor descendente no puede producir un resultado, en lugar de devolver
+todas las columnas del esquema.
+
+Bajo el perfil objetivo, de proyección explícita, hay que dar a `SELECT *` un significado distinto
+o prohibirlo. Si se conserva, significa todos los campos de todas las entradas declaradas en un orden que
+define el perfil objetivo; ese orden debe especificarse antes de entregar el modo (por
+ejemplo, orden de entrada y luego de esquema, o índices de salida explícitos). Si el orden
+no se define, `*` se prohíbe y el programa lista cada salida explícitamente. El compilador
+respeta la proyección, así que una hoja sin campos de diseño sigue devolviendo esas columnas. La
+primera está más cerca de SQL; la segunda no es ambigua. Esto forma parte de la decisión 1.
+
+Formas que engañan a un lector de SQL:
+
+| Forma | Qué es | Por qué engaña |
+| --- | --- | --- |
+| `SELECT *` (perfil inicial) | «Sin proyección almacenada; el diseño decide» | Los lectores de SQL esperan todas las columnas; una hoja sin campos activos falla en lugar de devolverlas |
+| `FROM q21` | Una entrada de consulta ascendente, no una tabla | Parece un nombre de tabla |
+| `field AS key` (componedora) | Una vinculación de clave de salida, no un alias de expresión | Parece un alias SQL; establece el nombre de la columna publicada |
+| `WHERE n = 1` | Un literal de cadena almacenado, canonicalizado a `'1'` | Los lectores de SQL esperan tipificación numérica |
+| `JOIN ... ON a = b` | Una igualdad en una arista del grafo | Los lectores de SQL esperan predicados de unión arbitrarios |
+| Sin `GROUP BY` | Los grupos se preservan, no se expresan | Los lectores de SQL esperan agrupación en la sentencia |
+
+Una forma futura como `SELECT BY LAYOUT` (inicial) o `SELECT OUTPUT ...` (objetivo) evitaría
+la ambigüedad de la primera fila; el núcleo 1 conserva `SELECT *` y lo documenta aquí.
 
 ### 2.3 Los alias de tabla se calculan, no se declaran
 
@@ -251,7 +300,8 @@ Fuera del alcance en el núcleo 1, y el motivo:
 | Construcción | Estado | Por qué |
 | --- | --- | --- |
 | Crear o eliminar una consulta | `E_REFERENCE` | La pertenencia de consultas es de la base; la asignación es un perfil posterior |
-| Una proyección o alias de hoja | `E_UNREPRESENTABLE` | El almacén no tiene lista SELECT de hoja |
+| Una proyección o alias de hoja en el núcleo 1 | `E_UNREPRESENTABLE` | El compilador de hojas no tiene una proyección almacenada que respetar |
+| Proyección de hoja independiente del diseño | Fuera del perfil | Perfil objetivo; las salidas de hoja explícitas y ordenadas siguen siendo la decisión 1 |
 | Un alias de tabla libre (`Invoice AS i`) | `E_UNREPRESENTABLE` | Los alias se calculan |
 | `GROUP BY`, `ORDER BY`, agregación | `E_SYNTAX` | Los grupos poseen secciones del informe; un perfil posterior |
 | Uniones `NATURAL`, `CROSS`, `EQUI` | `E_UNREPRESENTABLE` en un documento; `E_SYNTAX` en un programa | La forma de un solo par del generador no encaja |
@@ -563,6 +613,8 @@ faltantes.
 | L19 | Cambiar el id de raíz | `E_ROOT`; no se escribe nada |
 | L20 | Omitir una consulta de la base, añadir una consulta nueva o renumerar una | `E_REFERENCE`; la pertenencia es exacta |
 | L21 | Una hoja no raíz que la raíz no consume | Legal; emit la declara, apply la conserva junto con su diseño |
+| L22 | Una hoja sin campos activos bajo el perfil inicial | `emit` escribe `SELECT *`; la actualización falla con «Empty query while using only active fields»; no se inventan columnas |
+| L23 | Una hoja del perfil objetivo con salidas explícitas y ordenadas | El núcleo 1 la rechaza por estar fuera del perfil; es la primera prueba cuando la decisión 1 selecciona el modo de proyección explícita |
 
 El corpus se ejecuta en la misma revisión del motor en Linux, Windows, macOS nativo y la acción
 de iOS cuando existe. Una compilación que solo analiza no es conforme: debe aplicar, guardar,
@@ -576,12 +628,17 @@ están en [`cli-spec.md`](cli-spec.html) §8.3.
 Estas son decisiones de producto genuinas, no de redacción. Cada una nombra las alternativas y una
 recomendación; el mantenedor decide.
 
-1. **La proyección de una hoja.** (a) Mantener el SELECT guiado por el diseño y `SELECT *` en MADQL (sin
-   cambio en el almacén; núcleo 1). (b) Hacer que el compilador de hojas respete el `outputKey`/`outputIndex`
-   existente en cada campo, para que una hoja pueda declarar una proyección ordenada
-   (sin columna nueva; un cambio en el compilador y en la escritura del almacén). **Recomendación:** (a) para 1.0;
-   revisar (b) si un llamador sin interfaz debe definir las columnas de una hoja sin crear un
-   diseño. Esta es la mayor restricción única del borrador.
+1. **La proyección de una hoja.** (a) Mantener el SELECT guiado por el diseño y `SELECT *` para el perfil
+   inicial (sin cambio en el almacén; núcleo 1). En este modo `SELECT *` significa «sin proyección
+   almacenada; el diseño decide», y una hoja sin campos activos falla en lugar de
+   devolver todas las columnas. (b) Hacer que el compilador de hojas respete el `outputKey`/`outputIndex`
+   existente en cada campo para el perfil objetivo, para que una hoja pueda declarar una proyección ordenada
+   e independiente del diseño (sin columna nueva; un cambio en el compilador y en la escritura del almacén).
+   Bajo (b), `SELECT *` debería significar todos los campos de entrada declarados en el orden
+   del documento, o bien prohibirse en favor de salidas explícitas. **Recomendación:** (a) para 1.0;
+   revisar (b) cuando un llamador sin interfaz deba definir las columnas de una hoja sin crear un
+   diseño. Esta es la mayor restricción única del borrador, y la forma de `SELECT *`
+   cambia de significado entre los dos modos.
 2. **Creación y asignación de ids.** El núcleo 1 prohíbe consultas nuevas y orígenes nuevos. Añadir un
    nodo requiere un id de consulta, un diseño predeterminado y posiblemente un origen. **Recomendación:** un
    perfil de creación separado que solo añada consultas; los orígenes siguen siendo una operación de la CLI/`serve`

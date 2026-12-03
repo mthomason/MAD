@@ -98,6 +98,11 @@ JSON，用已实现的 `mad` 二进制完成实质性编辑。** 单次动词只
 都编辑已打开的文档；在 `write` 之前，任何内容都不会再次到达磁盘。在一个进程中
 编辑、然后在另一个进程中运行单次动词的调用者必须先 `write`。
 
+**每个接口何时变得充分。** `mad serve` 今天足以完成每一个编辑步骤；单次动词则
+不是。M1a 使发现、刷新/结果、凭据和布局检查从 shell 就足够，而不增加编辑。
+M1b 增加 MADQL 查询编辑。M2 增加单次创建、布局应用和组合便利功能。§4.1 在
+每一点上走过同一个 Chinook 示例；里程碑表见 §10。
+
 ### 1.4 已实现接口面中的发现与输出缺口
 
 以下是无头调用者今天会遇到的具体限制：
@@ -116,10 +121,10 @@ JSON，用已实现的 `mad` 二进制完成实质性编辑。** 单次动词只
 - `export` 无法选择节点；`serve` 的 `export` 可以。
 - `write` 复制文档；它无法保存另一个进程所做的编辑。
 
-公开的 CLI 指南 [`docs/developers/cli.md`](cli.html) §1 仍然说
-CLI“不设计文档”。对 `mad serve` 而言这句话现在已不成立，因为它创建文档、
-编辑查询图和布局，并编辑组合。更正该公开页面是一项独立的、公开的变更；
-本草稿是未来的契约。
+公开的 CLI 指南 [`docs/developers/cli.md`](cli.html) §1 过去说
+CLI“不设计文档”。对 `mad serve` 而言这是错误的，因为它创建文档、
+编辑查询图和布局，并创作组合；本 PR 更正该指南，以区分单次动词和
+`serve` 编辑模式。本草稿仍是未来的契约。
 
 ---
 
@@ -182,7 +187,8 @@ mad create   DOC --driver TOKEN (--file PATH | --host H --port N --database D)
 mad describe DOC [--query ID] [--json]
 mad inspect  DOC [--json]
 mad query    DOC [--query ID] [--json]
-mad refresh  DOC [--json] [--credentials USER:PASS | --credentials-file FILE]
+mad refresh  DOC [--query ID] [--json]
+             [--credentials USER:PASS | --credentials-file FILE]
              [--rows N] [--host H] [--port N] [--database D] [--source ID]
 mad result   DOC [--query ID] [--json]
 mad export   DOC --format NAME [--query ID] [--out PATH] [--deterministic]
@@ -190,7 +196,7 @@ mad write    DOC --out PATH [--reproducible]                    # unchanged
 mad madql    check PROGRAM [--against BASE] [--json]
              emit  BASE [--out PATH]
              apply PROGRAM --against BASE --out NEW [--json]
-mad layout   emit  DOC [--query ID] [--out PATH]                # M1
+mad layout   emit  DOC [--query ID] [--out PATH]                # M1a
              check LAYOUT --against DOC [--query ID] [--json]   # M2
              apply LAYOUT --against DOC [--query ID] --out NEW  # M2
 mad credentials add --file FILE DOC --source ID --credentials USER:PASS
@@ -204,12 +210,20 @@ mad version  [--json]                                           # extended
 或不给 `--out` 表示标准输出。包含空格的路径是一个 argv 元素；该工具不执行
 glob 展开。
 
-### 3.1 第一个可用版本包含什么
+### 3.1 每个版本使什么变得充分
 
-里程碑见 §10。简言之：**M1 不为布局或组合增加第二条编辑路径。**
-这些任务已经通过 `mad serve` 运行；M1 增加发现、查询文本编辑、凭据和
-机器可读结果。M2 增加 `mad create`、`mad layout apply` 和组合便利功能。
-M3 增加原生 macOS 二进制和 iOS 适配器。
+| 接口 | 它足以胜任什么 | Chinook 示例 |
+| --- | --- | --- |
+| 今天：`mad serve` | 每一个编辑和操作步骤；单次动词只读取、运行和复制 | 创建、添加表和联接、编辑标签和数据字段、刷新、导出、保存 |
+| 今天：单次 | `inspect`、`schema`、`query`、`refresh`、`export`、`write` | 读取已保存的文档、刷新它、导出 CSV |
+| M1a：单次发现与操作 | `inspect`/`describe`/`query`/`refresh`/`result` JSON、`layout emit`、凭据文件 | 发现已保存的图、用绑定刷新、读取先前结果、导出布局 |
+| M1b：单次查询文本 | 针对现有图的 `mad madql check`/`emit`/`apply` | 在不触碰布局的情况下更改谓词或联接 |
+| M2：单次编辑 | `mad create`、`layout check`/`apply`、组合动词、`export --query` | 从空目录创建、应用查询和布局、导出节点 |
+
+**M1a 不为布局或组合增加第二条编辑路径。** 这些任务已经通过 `mad serve` 运行；
+M1a 增加发现、刷新/结果、凭据和布局检查。M1b 增加 MADQL 查询编辑。M2 增加
+`mad create`、`mad layout apply` 和组合便利功能。M3 增加原生 macOS 二进制和
+iOS 适配器。
 
 ### 3.2 到已实现引擎的映射
 
@@ -287,9 +301,39 @@ M3 增加原生 macOS 二进制和 iOS 适配器。
 在上面的运行中，数据字段元素加上联接产生了四列；只添加表会生成一个
 报表并未选择的查询。
 
-**提议，M1。** 这项任务不需要新的编辑动词。`mad serve` 就是答案。增加
-`mad create`（M2）和 `mad describe`（M1），使第一步和第二步不需要发送 JSON
-请求；在文本接口面落地之前，把查询和布局编辑留给 `serve`。
+#### 4.1.1 已保存的报表是否仍具有设计的字段和放置？
+
+行数和 CSV 证明的是**数据结果**。它们不证明已保存的**布局**。布局由查询作用域的
+布局模型加上渲染后的页面遍历来证明，在重新打开前后进行比较：
+
+- 布局模型（`serve` 的 `layout-model`，或 M1a 的 `mad layout emit`）给出每个带区和
+  元素及其字段绑定（`field`）、带区（`section`）、框架（`x`、`y`、`w`、`h`）、
+  字体排版和纸张尺寸。它不需要连接。
+- `export --format json-report` 给出页面遍历：
+  `report.pages[].sections[].rows[].lines[]`，包含每一行的 `kind`、`frame` 和解析后的
+  `text`。它证明字段到达了页面并完成渲染。它会刷新，因此需要可达的源或已发布缓存
+  （同一进程内为 `node-result`；单次为 M1a 的 `mad result`）。
+- 在新进程中重新打开写出的文档并重复两者。布局模型应完全相同；页面遍历应具有
+  相同的带区、框架和文本。缓存代可能不同；比较布局和报表，而不是缓存。
+
+今天通过 `serve`，检查是：
+
+```jsonc
+{"method":"open","params":{"path":"/tmp/fresh.mad"}}
+{"method":"layout-model","params":{"handle":0}}
+{"method":"export","params":{"handle":0,"format":"json-report","path":"/tmp/fresh.report.json"}}
+```
+
+在组合文档上，把 `query` 传给 `layout-model`，并使用带 `query` 的 `export` 和
+节点作用域的格式（在已实现契约中 `json-report` 仅限根）。断言是具体的：
+Report Detail 仍有标签“Album List”；数据字段仍绑定到
+`Album.Title`、`Artist.Name` 和 `Album.ArtistId`；它们的框架仍是编辑时的
+`x`/`y`/`w`/`h`；页面遍历仍解析出专辑标题和艺术家名。在 Chinook 运行中，
+这些字段产生了四列和 347 行；布局检查才是证明这四列仍按设计放置的依据。
+
+**提议，M1a。** 这项任务不需要新的编辑动词。`mad serve` 仍然是编辑的答案。增加
+`mad describe` 和 `mad layout emit`，使发现和布局检查不需要 JSON 请求；M2 增加
+`mad create`。在文本接口面落地之前，把查询和布局编辑留给 `serve`。
 
 **提议，M2。** 纯文本管线：
 
@@ -310,7 +354,7 @@ mad export report-designed.mad --format pdf --out report.pdf
 多个元素，但无法向带区添加行。(d) 除带区放置外没有 z 序原语。(e) 成功的布局
 只能通过渲染来验证；见 §7。
 
-**首个版本或更晚。** `mad create` 和 `mad describe` 属于 M1/M2；缺失的元素种类
+**首个版本或更晚。** `mad create` 和 `mad describe` 属于 M1a/M2；缺失的元素种类
 和行编辑可以随后按产品需要的顺序跟进。图表元素、公式元素和分组键元素各自
 需要渲染器契约和设计器接口面，而不仅仅是一个 serve 分支。在 §7 的验收测试
 通过之前，不要声称“布局对等”。
@@ -347,7 +391,7 @@ mad export report-designed.mad --format pdf --out report.pdf
 实时会话序列化到新路径。随后调用者重新打开新文档，并把 `document-info`、
 `query-model` 和 `layout-model` 与原始版本比较。
 
-**提议，M1。** 增加 `mad inspect --json` 和 `mad describe --query ID --json`，
+**提议，M1a。** 增加 `mad inspect --json` 和 `mad describe --query ID --json`，
 使前两项发现变成单次且离线。为查询图编辑增加 `mad madql emit`/`apply`。
 验证三件套是：
 
@@ -410,7 +454,7 @@ diff before.layout.json after.layout.json       # must be empty
 `...SourceQueryIdentifierKey` 和 `...SourceConnectionStringKey`，`serve` 将它们投影出来
 （[`MADCLIServe.m:817-878`](https://github.com/mthomason/MAD/blob/master/CLI/Source/MADCLIServe.m)）。
 
-**提议，M1。** `mad inspect --json` 必须暴露同一张图：文档类型、根、每个查询的
+**提议，M1a。** `mad inspect --json` 必须暴露同一张图：文档类型、根、每个查询的
 `isRoot`/`isComposing`/名称/id、每个叶的驱动和端点（绝不含机密）、每个组合
 查询的上游输入、链接和有序输出。`mad refresh --json` 在失败时必须返回失败源
 对象，在成功时返回根的行数。`mad result --query N --json` 必须在不刷新的情况下
@@ -448,7 +492,7 @@ diff before.layout.json after.layout.json       # must be empty
 缓存。只有 `serve` 的 `node-result` 在不刷新的情况下读取已发布结果。重新打开
 文档也会在同一路径下加载其已发布缓存；位于新路径的副本则不会。
 
-**提议，M1。** 采用 [`docs/developers/data-sources.md`](data-sources.html) §3.3 和 §3.5
+**提议，M1a。** 采用 [`docs/developers/data-sources.md`](data-sources.html) §3.3 和 §3.5
 中已经写好的凭据契约，而不是发明一个：
 
 ```sh
@@ -463,17 +507,52 @@ mad refresh /srv/reports/ledger.mad --credentials-file /etc/mad/credentials.json
 并打印两个端点。该文件为模式 0600，归运行者所有。`--credentials` 为兼容性
 保留，但本草稿推荐文件，因为 argv 中的机密在进程列表中可见。
 
-`mad refresh --json` 必须发出：
+`mad refresh --json` 报告所选查询的尝试和当前可用结果：
 
 ```json
-{"ok":true,"command":"refresh","rowCount":0,"elapsed":0.06,
- "cache":{"generation":"...","published":true}}
+{"ok":true,"command":"refresh","query":1,
+ "attempt":{"status":"succeeded","rowCount":347,"elapsed":0.06},
+ "available":{"generation":"G2","rowCount":347,"publishedAt":"2026-12-03T19:00:00Z"}}
 ```
 
-失败时，发出一个 JSON 对象，包含稳定的 `code`、消息和 §4.3 的 `source` 对象。
-零行成功是 `ok:true` 且 `rowCount:0`；失败的刷新是 `ok:false` 并退出 4，
-上一次缓存未受影响。`mad result --json` 必须在不连接的情况下读取已发布缓存
-（根或 `--query N`），使操作员可以检查幸存的内容。
+#### 4.4.1 零行、失败与幸存的结果
+
+刷新是整文档的；`--query ID` 选择报告哪个节点的 `available` 结果（省略时为根）。
+`attempt` 只描述本次调用；`available` 描述最后一次成功发布的结果。零行成功和
+失败刷新在 `ok` 和退出状态上不同，也在 `available.generation` 是否改变上不同：
+仅凭 `rowCount` 有歧义，因为零是有效的成功，而失败保留先前的行。
+
+成功刷新，零行：
+
+```json
+{"ok":true,"command":"refresh","query":1,
+ "attempt":{"status":"succeeded","rowCount":0,"elapsed":0.04},
+ "available":{"generation":"G2","rowCount":0,"publishedAt":"2026-12-03T19:00:00Z"}}
+```
+
+`ok:true` 且退出 0；`available.generation` 是新的；`mad result --query 1 --json`
+读取零行。
+
+刷新失败，先前缓存幸存：
+
+```json
+{"ok":false,"command":"refresh","query":1,
+ "attempt":{"status":"failed","error":{"code":"E_SOURCE",
+   "message":"The source 'employees' could not connect: ...",
+   "source":{"name":"employees","queryId":1,"connectionString":"..."}}},
+ "available":{"generation":"G1","rowCount":347,"publishedAt":"2026-12-03T18:00:00Z"}}
+```
+
+退出 4。`available` 是先前成功的代；`mad result --query 1 --json` 读取它：
+
+```json
+{"ok":true,"command":"result","query":1,"rowCount":347,
+ "columns":[...],"rows":[...],"generation":"G1"}
+```
+
+调用者不得把 `available.rowCount` 读作本次尝试的结果。
+`attempt.error.source` 指明失败的叶；`available.query` 标识其先前结果可用的
+节点。新路径没有 `available`；`mad result` 会报错并指明该查询。
 
 **缺口。** 凭据文件、按源绑定和单次逐节点读取都不存在。`mad credentials add`
 必须不需要连接：它读取存储的源字段并规范化端点。更改端点会使绑定失效；
@@ -590,7 +669,7 @@ span 使用 `null`。机密绝不出现于任何输出。
 
 ## 6. 发现与机器可读输出
 
-**提议。** M1 发现接口面是一小组稳定内容：
+**提议。** M1a 发现接口面是一小组稳定内容：
 
 - `mad inspect --json`：容器事实（格式、成员、生成器、存储修订、WAL、
   缩略图）、文档类型（`standard`/`composed`）、根 id、每个查询及其
@@ -636,7 +715,7 @@ span 使用 `null`。机密绝不出现于任何输出。
 serve 契约，变更在
 [`MADCLIServe.m:2407-2900`](https://github.com/mthomason/MAD/blob/master/CLI/Source/MADCLIServe.m) 中实现。
 
-**提议，M1。** `mad layout emit DOC [--query ID] [--out PATH]` 把查询作用域的
+**提议，M1a。** `mad layout emit DOC [--query ID] [--out PATH]` 把查询作用域的
 布局模型写为规范 JSON。它是只读且离线的。它是每次布局差异的“之前”一侧，
 也是未来 apply 的输入。
 
@@ -668,12 +747,18 @@ serve 契约，变更在
 问题不仅是“二进制能运行吗？”，而是“同一个引擎操作能运行吗？”引擎是共享
 部分；适配器是平台工作。
 
-| 平台 | 单次可执行文件 | `serve` | 通过引擎编辑 | 凭据 | 状态 |
+**证据。** 本次评审中演练的 Apple 运行时是 **iOS 模拟器**运行（iPhone 17，
+iOS 26.0），不是物理设备，也不是原生 macOS 二进制。Linux 和 Windows 的结论
+来自签入的源码和构建记录（[`Linux/README.md`](https://github.com/mthomason/MAD/blob/master/Linux/README.md)、
+[`docs/developers/build/windows.md`](build/windows.html) §6b、§6d 以及工作流）；
+它们没有在此处执行。原生 macOS CLI 是提议的移植，不是现有产物。
+
+| 平台 | 单次可执行文件 | `serve` | 通过引擎编辑 | 凭据 | 证据与状态 |
 | --- | --- | --- | --- | --- | --- |
-| Linux | 是：运行时镜像中 PATH 上的原生 `mad`（[`Linux/README.md`](https://github.com/mthomason/MAD/blob/master/Linux/README.md)、`Linux/verify-cli.sh`） | 是 | 是：相同的 `MADCLIServe` 源码可编译 | 调用者提供；无存储 | M1 完整 |
-| Windows | 是：原生 `mad.exe`（[`docs/developers/build/windows.md`](build/windows.html) §6b、§6d） | 是；WPF 外壳使用它 | 是；打包的应用捆绑 `mad.exe` | 应用使用 Windows 凭据管理器；`mad` 由调用者提供 | M1 完整 |
-| macOS | **无原生二进制。** `CLI/build.sh` 为 iOS 模拟器构建，并通过 `xcrun simctl spawn` 运行（[`docs/developers/cli.md`](cli.html) §4.2）。 | 是，通过模拟器开发者构建 | 是，但在 Apple 上通过 `MADocument`（一个 `UIDocument`）；仅无头的查询作用域 `apply-connection` 被拒绝（“requires a headless document”） | 调用者提供 | **缺口** |
-| iOS | 无进程；沙箱没有 `exec` | 作为长期进程没有意义 | 仅进程内引擎 | 钥匙串提示 / 应用内 | **缺口；产品工作** |
+| Linux | 运行时镜像中 PATH 上的原生 `mad`（[`Linux/README.md`](https://github.com/mthomason/MAD/blob/master/Linux/README.md)、`Linux/verify-cli.sh`） | 是 | 是：相同的 `MADCLIServe` 源码可编译 | 调用者提供；无存储 | 源码和构建记录；M1a 完整 |
+| Windows | 原生 `mad.exe`（[`docs/developers/build/windows.md`](build/windows.html) §6b、§6d） | 是；WPF 外壳使用它 | 是；打包的应用捆绑 `mad.exe` | 应用使用 Windows 凭据管理器；`mad` 由调用者提供 | 源码和构建记录；M1a 完整 |
+| macOS | **无原生 CLI。** `CLI/build.sh` 为 iOS 模拟器构建，并通过 `xcrun simctl spawn` 运行（[`docs/developers/cli.md`](cli.html) §4.2）。 | 是，通过模拟器开发者构建 | 是，但在 Apple 上通过 `MADocument`（一个 `UIDocument`）；仅无头的查询作用域 `apply-connection` 被拒绝（“requires a headless document”） | 调用者提供 | 仅模拟器运行；提议原生移植 |
+| iOS | 无进程；沙箱没有 `exec` | 作为长期进程没有意义 | 仅进程内引擎 | 钥匙串提示 / 应用内 | 未做物理设备测试；产品工作 |
 
 ### 8.1 macOS
 
@@ -682,15 +767,30 @@ serve 契约，变更在
 应用的 `MADocument`。已实现的 macOS 开发者构建不是可安装命令，原草稿的
 “每次安装都附带原生可执行文件”要求是产品决定，不是事实陈述。
 
-**提议。** 要么构建原生目标（机械路径：CLI 源码的 `macosx` 配置、Apple 上的
-`MADHeadlessDocument`、代码签名产物，以及 `Mac/build.sh` 中的 `--smoke-test`），
-要么声明 macOS 编辑是应用功能，不声称 CLI 对等。建议：在 M3 中构建它；
-在此之前，模拟器构建是开发者工具。
+**提议。** 要么构建原生目标，要么声明 macOS 编辑是应用功能，不声称 CLI 对等。
+建议：在 M3 中构建它；在此之前，模拟器构建是开发者工具。
+
+**在估算移植之前必须验证什么。** 机械路径是 CLI 源码的 `macosx` 配置、Apple 上的
+`MADHeadlessDocument`、代码签名产物，以及 `Mac/build.sh` 中的 `--smoke-test`。
+在这些检查完成之前，估算并不诚实：
+
+1. 所有十二个框架都能从其 `macosx` 切片链接进一个 `macosx` CLI 目标，运行时不需要
+   模拟器、Xcode 或 Docker。
+2. Apple CLI 从 `MADocument` 切换到 `MADHeadlessDocument`，使查询作用域的
+   `apply-connection`、`node-result` 和 `layout-model` 操作像在 Linux/Windows 上
+   一样工作。
+3. Chinook 从创建到导出的场景和双源组合场景在干净机器上端到端运行。
+4. 代码签名、公证、打包（zip/安装器）以及二进制的大小和启动对已安装工具来说
+   可以接受。
+5. 相同的 MADQL 语料库、逐字节相同的导出和布局检查在 `macosx` 上通过。
+
+在这些测量存在之前，把这项工作视为未估算。
 
 ### 8.2 iOS
 
-应用被沙箱化，没有长期进程，也无法执行另一个二进制。因此有用的 iOS 适配器
-是文档作用域的动作，而不是 shell：
+应用被沙箱化，没有长期进程，也无法执行另一个二进制。本次评审没有测试任何
+物理设备上的 iOS 行为；以下内容是设计，本文件其他地方的 Apple 证据仅来自
+模拟器。因此有用的 iOS 适配器是文档作用域的动作，而不是 shell：
 
 - **调用。** App Intent / 快捷指令动作，或应用内“运行”面板，接收一个 argv
   数组加上由人选择的安全作用域文件句柄。它在进程内运行相同的引擎操作，
@@ -747,12 +847,14 @@ serve 契约，变更在
 
 | 里程碑 | 交付物 | 它解锁什么 |
 | --- | --- | --- |
-| **M1——首个可用版本** | `version --json` 的增项；`inspect --json`；`describe --json`；`query --query/--json`；区分零行/失败的 `refresh --json`；`result --json`；`mad credentials add/list/remove` 和 `--credentials-file`；针对现有文档的 `mad madql check/emit/apply`（仅查询图）；`mad layout emit`（只读）；为投影的 `serve` 处理器提供共享引擎入口点 | 场景 1（通过 `serve` 编辑）、2（文本查询编辑加布局 emit）、3（通过 `inspect --json` 获取图，通过 `refresh --json` 获取按源失败）和 4（无人值守运行和缓存读取） |
+| **M1a——发现与操作** | `version --json` 的增项；`inspect --json`；`describe --json`；`query --query/--json`；带 attempt/available 和零行/失败区分的 `refresh --json`；`result --json`；`mad credentials add/list/remove` 和 `--credentials-file`；`mad layout emit`（只读）；为投影的 `serve` 处理器提供共享引擎入口点 | 场景 1（通过 `serve` 编辑）、3（通过 `inspect --json` 获取图，通过 `refresh --json` 获取按源失败）和 4（无人值守运行和缓存读取） |
+| **M1b——查询文本** | 针对现有文档的 `mad madql check/emit/apply`（仅查询图） | 场景 2（文本查询编辑加布局 emit）以及不丢失布局的针对性查询更改 |
 | **M2——通过文本编辑** | `mad create`；`mad layout check/apply`；组合动词（`create --empty`、`import`、`compose input/outputs`）；`export --query`；如需可移植布局 id | §4.1 的纯文本管线和完整的单次组合编辑 |
 | **M3——平台对等** | 基于 `MADHeadlessDocument` 的原生 macOS CLI 目标；iOS App Intent/快捷指令适配器；§8.3 的一致性矩阵 | 每个平台上的相同任务，经过度量，而非假设 |
 
-M1 有意把布局和组合编辑留在 `serve`。这不是任务中的缺口——它就是已实现的
-编辑引擎——而且它避免了在文本形式设计之前构建第二套布局接口面。
+M1a/M1b 有意把布局和组合编辑留在 `serve`。这不是任务中的缺口——它就是已实现的
+编辑引擎——而且它避免了在文本形式设计之前构建第二套布局接口面。拆分 M1 使
+低风险的发现/操作工作不必等待 MADQL 所需的图比较器。
 
 ---
 
@@ -769,7 +871,7 @@ M1 有意把布局和组合编辑留在 `serve`。这不是任务中的缺口—
    建议：创建在 MADQL 核心 1 之外；CLI 分配 id，MADQL 编辑现有图。
    `madql-spec.md` §8 对此保持开放。
 5. **逐节点刷新状态。** `refresh --json` 报告每个节点的计数，还是只报告根计数
-   和失败源？建议：M1 为根计数加失败源；逐节点计数来自 `result --query`，
+   和失败源？建议：M1a 为根计数加失败源；逐节点计数来自 `result --query`，
    直到引擎能报告部分成功。
 6. **`--credentials` argv 机密。** 为兼容性保留、在文档中弃用，还是移除？
    建议：保留、警告，并让文件成为记录的路径。
@@ -782,9 +884,10 @@ M1 有意把布局和组合编辑留在 `serve`。这不是任务中的缺口—
 
 ## 12. 验证记录
 
-于 2026-12-03 在 iPhone 17 模拟器、iOS 26.0 上，使用从 `a84df882f` 构建的
-二进制（引擎 9.1，`MADBuildInfo` `r5260`；`sourceDirty` 为 `true`，因为本
-草稿目录未跟踪）运行：
+于 2026-12-03 在 **iOS 模拟器**（iPhone 17，iOS 26.0）中，使用从 `a84df882f`
+构建的二进制（引擎 9.1，`MADBuildInfo` `r5260`；`sourceDirty` 为 `true`，因为本
+草稿目录未跟踪）运行。本次评审没有运行物理 iOS 设备、原生 macOS 二进制或
+Linux/Windows 二进制。
 
 | 检查 | 结果 |
 | --- | --- |
@@ -811,6 +914,11 @@ M1 有意把布局和组合编辑留在 `serve`。这不是任务中的缺口—
 缓存命名空间；`MADQueryFull.m` 和 `MADQueryActiveQueryFields.m` 中的查询图
 投影规则；SQL 录入编译器及其 `sqlSourceText` 写入（`MADSQLQueryCompiler.m`）；
 `MADCLIServe.m` 中的布局和组合处理器。
+
+此处未验证：物理 iOS 设备（App Intents、安全作用域书签、钥匙串、后台限制）；
+原生 macOS CLI；Linux 和 Windows 二进制；实时 MySQL、PostgreSQL 或 SQL Server
+服务器；竞争同一目标的并发写入者；以及超出 347 行 Chinook 运行之外的规模。
+在 §8.1 的检查完成之前，原生 macOS 移植的工作量未估算。
 
 ### 参考资料
 
