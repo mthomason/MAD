@@ -109,8 +109,9 @@ refreshed 148,392 rows in 1.21 s (122,638 rows/s)
 cache  ~/Library/Caches/MADDesigner/<id>/<tag>.maddb
 ```
 
-Opções: `--credentials`, `--host`, `--port`, `--database`, `--no-cache` (executar
-sem persistir), `--rows N` (parar após N linhas, para testes rápidos).
+Opções: `--credentials`, `--host`, `--port`, `--database`, `--rows N` (parar após
+N linhas, para testes rápidos). O analisador não aceita `--no-cache`; cada
+atualização persiste no cache.
 
 `--rows` existe porque é o que torna o verbo testável em CI contra um servidor
 ativo sem puxar um milhão de linhas, e porque o benchmark em
@@ -216,38 +217,44 @@ o mesmo documento grava os mesmos bytes ali (16.261 bytes no fixture London,
 |---|---|
 | `--verbose` | registrar o caminho de dados em cada estágio |
 | `--quiet` | suprimir tudo exceto o resultado |
-| `--credentials user:pass` | credenciais do banco de dados de origem; caso contrário, o chaveiro |
+| `--credentials user:pass` | credenciais do banco de dados de origem; a CLI não tem fallback de chaveiro |
 | `--host <name>` | substituição do host do banco de dados de origem (refresh, export) |
 | `--port <n>` | substituição da porta do banco de dados de origem, 1-65535 (refresh, export) |
 | `--database <name>` | substituição do nome do banco de dados de origem (refresh, export) |
-| `--no-keychain` | nunca tocar no chaveiro |
+| `--no-keychain` | aceito por compatibilidade; a CLI nunca lê um chaveiro, então não tem efeito |
 | `--format <name>` | formato de saída |
 | `--out <path>` | caminho de saída; padrão stdout |
 | `--deterministic` | fixar as datas e o identificador da exportação, para que duas execuções sobre dados inalterados sejam idênticas em bytes |
 | `--reproducible` | fixar as entradas do arquivo `.mad` -- tempo, propriedade, ordem dos membros (`write`) |
 
 A definição de conexão -- host, porta e nome do banco de dados -- faz parte do
-armazenamento portátil do documento; o nome de usuário e a senha nunca fazem. `--host`,
+armazenamento portátil do documento; o nome de usuário e a senha da conexão nunca fazem. `--host`,
 `--port` e `--database` substituem a conexão armazenada apenas nesta execução,
 então um documento versionado pode ser executado contra um contêiner de serviço de CI sem
 ser reescrito. Qualquer coisa não fornecida mantém seu valor armazenado. Eles são recusados
 em um documento Sqlite3, cuja conexão é um arquivo, e nos verbos que não
 se conectam (`inspect`, `schema`, `query`, `write`) eles são simplesmente ignorados.
-As credenciais permanecem em `--credentials`; o armazenamento não contém nome de usuário nem senha.
+As credenciais de conexão permanecem em `--credentials`; o armazenamento não contém nome de usuário nem senha.
 
 ### Códigos de saída
 
-| Código | Significado |
-|---|---|
-| 0 | sucesso |
-| 1 | erro de uso |
-| 2 | o documento não pôde ser lido ou não é um `.mad` |
-| 3 | banco de dados de origem inacessível, ou credenciais rejeitadas |
-| 4 | a consulta falhou no servidor |
-| 5 | a exportação falhou |
+| Código | Superfície | Significado |
+|---|---|---|
+| 0 | processo da CLI | sucesso |
+| 1 | processo da CLI | erro de uso |
+| 2 | processo da CLI | o documento não pôde ser lido ou não é um `.mad` |
+| 3 | erro de método do `mad serve` | banco de dados de origem inacessível, ou credenciais rejeitadas |
+| 4 | processo da CLI de execução única | falhou a atualização de execução única, incluindo fonte inacessível ou credenciais rejeitadas; ou a consulta falhou no servidor |
+| 5 | processo da CLI | a exportação falhou |
 
-Códigos distintos importam porque o primeiro uso real desta ferramenta é um script, e um
-script precisa distinguir "o documento está ruim" de "o servidor está fora do ar".
+Um script de execução única inspeciona o código de saída do processo da CLI. Um cliente do
+`mad serve` inspeciona o código de erro do método na resposta JSON. O verbo `refresh` de
+execução única informa toda falha de atualização como 4. O erro próprio do motor para
+credenciais ausentes é `com.everydayapps.operation.refresh` código 3; esse é um código de
+erro do motor, não o código de saída do processo da CLI. Os métodos de conexão do
+`mad serve` informam suas falhas como 3. Códigos distintos importam porque o primeiro uso
+real desta ferramenta é um script, e um script precisa distinguir "o documento está ruim"
+de "o servidor está fora do ar".
 
 ---
 
@@ -364,9 +371,10 @@ todo formato, `pdf` incluído, é procurado no registro.
 
 ### 5.4 Credenciais
 
-A CLI nunca deve solicitar entrada. Ela recebe `--credentials`, ou lê o chaveiro que o
-aplicativo gravou, ou falha com o código de saída 3. `--no-keychain` existe para que uma execução de teste
-não possa ler ou gravar as credenciais reais de um desenvolvedor.
+A CLI nunca deve solicitar entrada. Ela recebe `--credentials` e não lê um chaveiro; uma
+fonte que exige credenciais falha sem a opção com o código de saída 4 da atualização de
+execução única. `--no-keychain` é aceito por compatibilidade e não tem efeito, porque a
+compilação headless não vincula nenhum chaveiro.
 
 ### 5.5 Executá-la: a imagem Linux
 

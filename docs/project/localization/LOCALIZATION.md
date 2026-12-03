@@ -27,12 +27,12 @@ The translation suffix keeps its case: `translations/README_pt-BR.md`, not
 
 ## The canonical public set
 
-Six languages × 41 documents. A new public page must be added to every language at the
+Six languages × 42 documents. A new public page must be added to every language at the
 same time. A page that is missing from a language is not an error the switcher reports:
 the per-page counterpart lookup falls back to that language's landing page, so the reader
 silently lands somewhere else. Add the page rather than accept the fallback.
 
-### Website pages (31, under `docs/`)
+### Website pages (32, under `docs/`)
 
 | English source | Served URL |
 | --- | --- |
@@ -57,6 +57,7 @@ silently lands somewhere else. Add the page rather than accept the fallback.
 | `docs/developers/cli.md` | `/developers/cli.html` |
 | `docs/developers/data-object.md` | `/developers/data-object.html` |
 | `docs/developers/multi-source.md` | `/developers/multi-source.html` |
+| `docs/developers/data-sources.md` | `/developers/data-sources.html` |
 | `docs/developers/sql-entry.md` | `/developers/sql-entry.html` |
 | `docs/developers/satellites.md` | `/developers/satellites.html` |
 | `docs/developers/build/linux.md` | `/developers/build/linux.html` |
@@ -294,7 +295,7 @@ Run from the repository root unless a step says otherwise.
    done
    ```
 
-   Expected: no output for any language. Each language serves its 31 pages (the English
+   Expected: no output for any language. Each language serves its 32 pages (the English
    set includes `/assets/london.html`, the sample report, and `/404.html`, which are
    excluded here).
 
@@ -356,7 +357,7 @@ Spanish (`es-419`, directory `docs/es/`, suffix `_es`, label `Español`) was the
 added, on 2026-11-03, and followed these steps. The same steps apply to any language;
 substitute its tag, directory, suffix, and label.
 
-1. **Create `docs/<lang>/`** and translate the 31 website pages, mirroring the English
+1. **Create `docs/<lang>/`** and translate the 32 website pages, mirroring the English
    relative paths, including the `developers/` tree. Each page gets its BCP-47 tag as
    `lang:` in its front matter — for Spanish, `lang: es-419` on every page.
 2. **Add a `_config.yml` default** so pages without an explicit `lang` still resolve:

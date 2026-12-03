@@ -109,8 +109,9 @@ refreshed 148,392 rows in 1.21 s (122,638 rows/s)
 cache  ~/Library/Caches/MADDesigner/<id>/<tag>.maddb
 ```
 
-Options: `--credentials`, `--host`, `--port`, `--database`, `--no-cache` (run
-without persisting), `--rows N` (stop after N rows, for smoke tests).
+Options: `--credentials`, `--host`, `--port`, `--database`, `--rows N` (stop after
+N rows, for smoke tests). The parser does not accept `--no-cache`; every refresh
+persists to the cache.
 
 `--rows` exists because it is what makes the verb testable in CI against a live
 server without pulling a million rows, and because the benchmark in
@@ -216,36 +217,41 @@ the same document writes the same bytes there (16,261 bytes on the London fixtur
 |---|---|
 | `--verbose` | log the data path at each stage |
 | `--quiet` | suppress everything but the result |
-| `--credentials user:pass` | source-database credentials; otherwise the keychain |
+| `--credentials user:pass` | source-database credentials; the CLI has no Keychain fallback |
 | `--host <name>` | source-database host override (refresh, export) |
 | `--port <n>` | source-database port override, 1-65535 (refresh, export) |
 | `--database <name>` | source-database name override (refresh, export) |
-| `--no-keychain` | never touch the keychain |
+| `--no-keychain` | accepted for compatibility; the CLI never reads a Keychain, so it has no effect |
 | `--format <name>` | output format |
 | `--out <path>` | output path; default stdout |
 | `--deterministic` | pin the export's dates and identifier, so two runs over unchanged data are byte-identical |
 | `--reproducible` | pin the `.mad` archive's inputs -- time, ownership, member order (`write`) |
 
 The connection definition -- host, port and database name -- is part of the
-document's portable store; the username and password never are. `--host`,
+document's portable store; the connection's username and password never are. `--host`,
 `--port` and `--database` override the stored connection for this run only,
 so one checked-in document can run against a CI service container without
 being rewritten. Anything not given keeps its stored value. They are refused
 on a Sqlite3 document, whose connection is a file, and on the verbs that do
 not connect (`inspect`, `schema`, `query`, `write`) they are simply unused.
-Credentials stay `--credentials`; the store holds no username or password.
+Connection credentials stay `--credentials`; the store holds no username or password.
 
 ### Exit codes
 
-| Code | Meaning |
-|---|---|
-| 0 | success |
-| 1 | usage error |
-| 2 | document could not be read or is not a `.mad` |
-| 3 | source database unreachable, or credentials rejected |
-| 4 | the query failed on the server |
-| 5 | export failed |
+| Code | Surface | Meaning |
+|---|---|---|
+| 0 | CLI process | success |
+| 1 | CLI process | usage error |
+| 2 | CLI process | document could not be read or is not a `.mad` |
+| 3 | `mad serve` method error | source database unreachable, or credentials rejected |
+| 4 | One-shot CLI process | one-shot refresh failed, including an unreachable source or rejected credentials; or the query failed on the server |
+| 5 | CLI process | export failed |
 
+A one-shot script inspects the CLI process exit code. A `mad serve` client inspects
+the method's error code in the JSON response. The one-shot `refresh` verb reports
+every refresh failure as 4. The engine's own missing-credential error is
+`com.everydayapps.operation.refresh` code 3; that is an engine error code, not the
+CLI process exit code. `mad serve`'s connection methods report their failures as 3.
 Distinct codes matter because the first real use of this tool is a script, and a
 script needs to tell "the document is bad" from "the server is down".
 
@@ -364,9 +370,10 @@ left; every format, `pdf` included, is looked up in the registry.
 
 ### 5.4 Credentials
 
-The CLI must never prompt. It takes `--credentials`, or reads the keychain the
-application wrote, or fails with exit code 3. `--no-keychain` exists so that a test
-run cannot read or write a developer's real credentials.
+The CLI must never prompt. It takes `--credentials` and does not read a Keychain; a
+credential-taking source without the flag fails with the one-shot refresh exit code 4.
+`--no-keychain` is accepted for compatibility and has no effect, because the headless
+build links no Keychain.
 
 ### 5.5 Running it: the Linux image
 

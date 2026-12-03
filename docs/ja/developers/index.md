@@ -161,6 +161,8 @@ xcodebuild test -workspace Reports.xcworkspace -scheme MADFoundation \
   1つの契約として扱い、コンポジションがそれをどう実現するか。
 * [マルチソースレポート](multi-source.html)——テーブルとしてのレポート、
   テーブルを返すあらゆるもののためのドライバ、同一ドキュメントのコンポジション。
+* [データソース、接続、認証情報](data-sources.html)——ソースが何を保存し、
+  各ドライバーがそれをどう読み、認証情報がどこから来るか。
 * [クエリデザイナへのSQL貼り付け](sql-entry.html)——サポートされるサブセット、
   パーサ、適用パス。
 * [MADDataTableアーキテクチャ](architecture/data-table.html)——フレームワーク横断の

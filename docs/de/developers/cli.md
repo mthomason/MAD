@@ -91,7 +91,7 @@ refreshed 148,392 rows in 1.21 s (122,638 rows/s)
 cache  ~/Library/Caches/MADDesigner/<id>/<tag>.maddb
 ```
 
-Optionen: `--credentials`, `--host`, `--port`, `--database`, `--no-cache` (ohne Persistieren ausführen), `--rows N` (nach N Zeilen stoppen, für Smoke-Tests).
+Optionen: `--credentials`, `--host`, `--port`, `--database`, `--rows N` (nach N Zeilen stoppen, für Smoke-Tests). Der Parser akzeptiert `--no-cache` nicht; jede Aktualisierung persistiert in den Cache.
 
 `--rows` existiert, weil es das Verb in CI gegen einen echten Server testbar macht, ohne eine Million Zeilen zu ziehen, und weil der Benchmark in `MADDataTableFastBenchmarkTests` bereits beweist, dass der Pfad im großen Maßstab messbar ist.
 
@@ -143,30 +143,30 @@ wrote /tmp/copy.mad (16261 bytes, reproducible)
 |---|---|
 | `--verbose` | den Datenpfad in jeder Stufe protokollieren |
 | `--quiet` | alles außer dem Ergebnis unterdrücken |
-| `--credentials user:pass` | Zugangsdaten der Quelldatenbank; sonst der Schlüsselbund |
+| `--credentials user:pass` | Zugangsdaten der Quelldatenbank; die CLI hat keinen Schlüsselbund-Rückfall |
 | `--host <name>` | Überschreibung des Hosts der Quelldatenbank (refresh, export) |
 | `--port <n>` | Überschreibung des Ports der Quelldatenbank, 1-65535 (refresh, export) |
 | `--database <name>` | Überschreibung des Namens der Quelldatenbank (refresh, export) |
-| `--no-keychain` | den Schlüsselbund nie berühren |
+| `--no-keychain` | aus Kompatibilität akzeptiert; die CLI liest nie einen Schlüsselbund, daher ohne Wirkung |
 | `--format <name>` | Ausgabeformat |
 | `--out <path>` | Ausgabepfad; Standard stdout |
 | `--deterministic` | die Daten und die Kennung des Exports festlegen, damit zwei Läufe über unveränderte Daten byte-identisch sind |
 | `--reproducible` | die Eingaben des `.mad`-Archivs festlegen -- Zeit, Besitz, Mitgliederreihenfolge (`write`) |
 
-Die Verbindungsdefinition -- Host, Port und Datenbankname -- ist Teil des portablen Speichers des Dokuments; Benutzername und Passwort sind es nie. `--host`, `--port` und `--database` überschreiben die gespeicherte Verbindung nur für diesen Lauf, sodass ein eingechecktes Dokument gegen einen CI-Service-Container laufen kann, ohne umgeschrieben zu werden. Was nicht angegeben ist, behält seinen gespeicherten Wert. Sie werden bei einem Sqlite3-Dokument, dessen Verbindung eine Datei ist, und bei den Verben, die sich nicht verbinden (`inspect`, `schema`, `query`, `write`), einfach nicht verwendet. Zugangsdaten bleiben `--credentials`; der Speicher enthält keinen Benutzernamen und kein Passwort.
+Die Verbindungsdefinition -- Host, Port und Datenbankname -- ist Teil des portablen Speichers des Dokuments; der Benutzername und das Passwort der Verbindung sind es nie. `--host`, `--port` und `--database` überschreiben die gespeicherte Verbindung nur für diesen Lauf, sodass ein eingechecktes Dokument gegen einen CI-Service-Container laufen kann, ohne umgeschrieben zu werden. Was nicht angegeben ist, behält seinen gespeicherten Wert. Sie werden bei einem Sqlite3-Dokument, dessen Verbindung eine Datei ist, und bei den Verben, die sich nicht verbinden (`inspect`, `schema`, `query`, `write`), einfach nicht verwendet. Verbindungs-Zugangsdaten bleiben `--credentials`; der Speicher enthält keinen Benutzernamen und kein Passwort.
 
 ### Exit-Codes
 
-| Code | Bedeutung |
-|---|---|
-| 0 | Erfolg |
-| 1 | Nutzungsfehler |
-| 2 | Dokument konnte nicht gelesen werden oder ist kein `.mad` |
-| 3 | Quelldatenbank nicht erreichbar oder Zugangsdaten abgelehnt |
-| 4 | die Abfrage ist auf dem Server gescheitert |
-| 5 | Export gescheitert |
+| Code | Oberfläche | Bedeutung |
+|---|---|---|
+| 0 | CLI-Prozess | Erfolg |
+| 1 | CLI-Prozess | Nutzungsfehler |
+| 2 | CLI-Prozess | Dokument konnte nicht gelesen werden oder ist kein `.mad` |
+| 3 | `mad serve`-Methodenfehler | Quelldatenbank nicht erreichbar oder Zugangsdaten abgelehnt |
+| 4 | CLI-Prozess des Einmal-Verbs | Einmal-Refresh fehlgeschlagen, einschließlich nicht erreichbarer Quelle oder abgelehnter Zugangsdaten; oder die Abfrage ist auf dem Server gescheitert |
+| 5 | CLI-Prozess | Export gescheitert |
 
-Getrennte Codes zählen, weil die erste echte Verwendung dieses Werkzeugs ein Skript ist, und ein Skript muss „das Dokument ist schlecht“ von „der Server ist aus“ unterscheiden können.
+Ein Einmal-Skript prüft den Exit-Code des CLI-Prozesses. Ein `mad serve`-Client prüft den Methodenfehlercode in der JSON-Antwort. Das Einmal-Verb `refresh` meldet jeden Aktualisierungsfehler als 4. Der eigene Fehler der Engine für fehlende Zugangsdaten ist `com.everydayapps.operation.refresh` Code 3; das ist ein Engine-Fehlercode, nicht der Exit-Code des CLI-Prozesses. Die Verbindungsmethoden von `mad serve` melden ihre Fehler als 3. Getrennte Codes zählen, weil die erste echte Verwendung dieses Werkzeugs ein Skript ist, und ein Skript muss „das Dokument ist schlecht“ von „der Server ist aus“ unterscheiden können.
 
 ---
 
@@ -239,7 +239,7 @@ Eine Buildkonfiguration von `MADFoundation`, `MADAPI` und `MAD`, die ohne UIKit 
 
 ### 5.4 Zugangsdaten
 
-Die CLI darf nie nachfragen. Sie nimmt `--credentials`, oder liest den Schlüsselbund, den die Anwendung geschrieben hat, oder scheitert mit Exit-Code 3. `--no-keychain` existiert, damit ein Testlauf die echten Zugangsdaten eines Entwicklers weder lesen noch schreiben kann.
+Die CLI darf nie nachfragen. Sie nimmt `--credentials` und liest keinen Schlüsselbund; eine Quelle, die Zugangsdaten verlangt, scheitert ohne das Flag mit dem Exit-Code 4 des Einmal-Refresh. `--no-keychain` wird aus Kompatibilität akzeptiert und hat keine Wirkung, weil der headless Build keinen Schlüsselbund linkt.
 
 ### 5.5 Ausführen: das Linux-Image
 

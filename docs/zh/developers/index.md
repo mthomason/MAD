@@ -156,6 +156,8 @@ xcodebuild test -workspace Reports.xcworkspace -scheme MADFoundation \
   结果集作为同一个契约，以及组合如何实现它。
 * [多源报表](multi-source.html)——把报表当作表、为
   任何返回表的来源提供驱动，以及同一文档内的组合。
+* [数据源、连接与凭据](data-sources.html)——源存储什么、
+  每个驱动如何读取它，以及凭据来自哪里。
 * [将 SQL 粘贴到查询设计器](sql-entry.html)——支持的子集、
   解析器和应用路径。
 * [MADDataTable 架构](architecture/data-table.html)——横跨各框架的数据表

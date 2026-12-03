@@ -166,6 +166,8 @@ Die headless Engine hat eigene Builds:
   Ergebnismenge eines Berichts als ein Vertrag, und wie die Komposition ihn verwirklicht.
 * [Berichte mit mehreren Quellen](multi-source.html) — Berichte als Tabellen, Treiber für
   alles, was eine Tabelle zurückgibt, und die Komposition im selben Dokument.
+* [Datenquellen, Verbindungen und Anmeldeinformationen](data-sources.html) — was eine Quelle
+  speichert, wie jeder Treiber sie liest und woher die Anmeldeinformationen kommen.
 * [SQL in den Abfragedesigner einfügen](sql-entry.html) — die unterstützte Teilmenge,
   der Parser und der Apply-Pfad.
 * [Die MADDataTable-Architektur](architecture/data-table.html) — der
