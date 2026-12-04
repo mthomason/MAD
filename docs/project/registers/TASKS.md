@@ -1577,3 +1577,33 @@ the node-scoped walk uses the node's own bands; the Apple suites and
 `MAD/Source/MADReportTextRepresentation.m`.
 
 **Register:** [`BUGS_FIXED.md`](BUGS_FIXED.md) — the archived block-comment entry.
+
+## 24. Reusable connections for reports and standalone MADQL
+
+**Status:** planned. The desktop GUI and CLI should share a user-scoped
+catalog of named connections. A headless deployment should have a
+service-scoped catalog. Keep credentials in a separate provider. Decide
+the platform paths, on-disk format, service permissions, and CLI syntax
+before implementation.
+
+**Acceptance:**
+
+- Save a new connection for reuse from the desktop report workflow. Find,
+  edit, and remove catalog entries through both the GUI and CLI. Select
+  an existing entry when creating or editing a report.
+- Open and refresh an existing report independently of the catalog.
+  Renaming, changing, or removing a catalog entry leaves saved report
+  endpoints intact. Attaching a connection copies the endpoint into the
+  report and uses the existing schema capture path.
+- Configure two authorized sources for a headless deployment. Run a
+  standalone MADQL join over them from an empty directory and obtain
+  program-defined columns. Catalog support supplies the bindings.
+  Layout-independent projection and document-free execution are separate
+  prerequisites for the run.
+- Keep separate accounts at the same endpoint independently selectable.
+  Require credential reauthorization on endpoint changes. Reject a
+  missing or unauthorized binding before releasing its credential.
+
+See [Data sources §7](../../developers/data-sources.md),
+[CLI draft](../../developers/cli-spec.md), and
+[MADQL draft](../../developers/madql-spec.md).

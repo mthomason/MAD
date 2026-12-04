@@ -1065,3 +1065,9 @@ checks in §8.1 are made.
   methods; [`CLI/serve-protocol.py`](https://github.com/mthomason/MAD/blob/master/CLI/serve-protocol.py) — the end-to-end check.
 - [`madql-spec.md`](madql-spec.html) — the query-definition language and its representability
   rules.
+
+## 13. Reusable connections (planned)
+
+The proposed CLI will manage entries in an explicitly selected user or service catalog and attach an entry to an open report using the report connection workflow. Catalog management and report attachment are separate operations. Command spelling and service administration are open.
+
+[Data sources §7](data-sources.html)

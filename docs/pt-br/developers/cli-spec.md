@@ -1089,3 +1089,9 @@ macOS não é estimado até que as verificações da §8.1 sejam feitas.
   entregues; [`CLI/serve-protocol.py`](https://github.com/mthomason/MAD/blob/master/CLI/serve-protocol.py) — a verificação de ponta a ponta.
 - [`madql-spec.md`](madql-spec.html) — a linguagem de definição de consulta e suas regras de
   representabilidade.
+
+## 13. Conexões reutilizáveis (planejadas)
+
+A CLI proposta gerencia entradas em um catálogo de usuário ou serviço selecionado explicitamente e permite anexar uma entrada a um relatório aberto pelo fluxo de conexão do relatório. Gerenciar o catálogo e anexar uma conexão são operações separadas. A sintaxe e a administração do serviço estão em aberto.
+
+[Data sources §7](data-sources.html)

@@ -1143,3 +1143,9 @@ macOS-Ports ist ungeschätzt, bis die Prüfungen in §8.1 erfolgt sind.
   Methoden; [`CLI/serve-protocol.py`](https://github.com/mthomason/MAD/blob/master/CLI/serve-protocol.py) — die Ende-zu-Ende-Prüfung.
 - [`madql-spec.md`](madql-spec.html) — die Abfragedefinitionssprache und ihre
   Repräsentierbarkeitsregeln.
+
+## 13. Wiederverwendbare Verbindungen (geplant)
+
+Die geplante CLI verwaltet Einträge in einem ausdrücklich ausgewählten Benutzer- oder Dienstkatalog und kann einen Eintrag über den bestehenden Verbindungsablauf einem geöffneten Bericht zuordnen. Katalogverwaltung und Zuordnung sind getrennte Vorgänge. Befehlssyntax und Dienstverwaltung sind offen.
+
+[Data sources §7](data-sources.html)

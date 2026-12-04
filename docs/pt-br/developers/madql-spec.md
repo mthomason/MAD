@@ -1061,16 +1061,8 @@ documento continuam decisões. As decisões das quais uma implementação depend
     existentes devem manter seu comportamento; um autor deve poder escolher o esquema estável sem
     um dia de mudança. **Depende de:** revisão e migração do store, um editor de saída de folha
     GUI/`serve`, e o caminho de apply do MADQL.
-13. **Vinculação de origem e autorização.** Um programa nomeia suas origens; o chamador vincula
-    cada nome a uma origem configurada e fornece credenciais. Candidatos: um arquivo de vinculações
-    com campos de endpoint não secretos mais um arquivo de credenciais separado; sinalizadores
-    `--source NAME=...` da CLI; um catálogo de origens nomeadas; ou um `.mad` opcional cujas
-    origens coincidem. **Direção recomendada:** um arquivo de vinculações para campos não secretos
-    e um arquivo de credenciais com chave por nome de origem ou endpoint normalizado, sem segredo
-    no programa nem nas vinculações; `--against` pode opcionalmente resolver nomes a partir de um
-    documento. **Por que importa:** o alvo não pode executar sem uma história de vinculação e
-    autorização, e um documento não deve ser obrigatório. **Depende de:** `madql run` da CLI,
-    verificação de origem, o contrato de credenciais.
+13. **Conexões reutilizáveis (planejadas).** O alvo autônomo resolve nomes de origem por vinculações do chamador a entradas do catálogo ou por um arquivo explícito de vinculações. Uma execução pode combinar várias conexões autorizadas e retorna colunas definidas pelo programa sem um `.mad`. As credenciais ficam fora do texto. A resolução do catálogo e das credenciais cabe ao host.
+    [Data sources §7](data-sources.html)
 14. **Execução sem documento e o contrato de resultado.** O alvo executa um programa sobre os
     drivers, materializa consultas intermediárias conforme necessário e retorna um resultado
     tabular. Candidatos: materializar cada nó como hoje e retornar a raiz; transmitir a raiz em

@@ -1119,16 +1119,8 @@ direktesten abhängt:
     Bestehende Dokumente müssen ihr Verhalten behalten; ein Autor muss das stabile Schema ohne
     einen Stichtag wählen können. **Hängt ab von:** Speicherrevision und Migration, einem
     GUI-/`serve`-Blattausgaben-Editor und dem MADQL-Apply-Pfad.
-13. **Quellenbindung und Autorisierung.** Ein Programm benennt seine Quellen; der Aufrufer
-    bindet jeden Namen an eine konfigurierte Quelle und liefert Zugangsdaten. Kandidaten: eine
-    Bindungsdatei mit nicht geheimen Endpunktfeldern plus eine separate Zugangsdatendatei;
-    CLI-`--source NAME=...`-Flags; ein Katalog benannter Quellen; oder ein optionales `.mad`,
-    dessen Quellen passen. **Empfohlene Richtung:** eine Bindungsdatei für nicht geheime Felder
-    und eine Zugangsdatendatei, geschlüsselt nach Quellenname oder normalisiertem Endpunkt, ohne
-    Geheimnis im Programm oder in den Bindungen; `--against` darf optional Namen aus einem
-    Dokument auflösen. **Warum es wichtig ist:** Das Ziel kann ohne eine Bindungs- und
-    Autorisierungsgeschichte nicht laufen, und ein Dokument darf nicht erforderlich sein.
-    **Hängt ab von:** CLI `madql run`, Quellenprüfung, Zugangsdatenvertrag.
+13. **Wiederverwendbare Verbindungen (geplant).** Das eigenständige Zielprofil löst Quellnamen über Bindungen des Aufrufers zu Katalogeinträgen oder über eine explizite Bindungsdatei auf. Eine Ausführung kann mehrere autorisierte Verbindungen verknüpfen und liefert programmdefinierte Spalten ohne `.mad`. Zugangsdaten bleiben außerhalb des Programms. Katalogsuche und Zugangsdatenauflösung obliegen dem Host.
+    [Data sources §7](data-sources.html)
 14. **Dokumentfreie Ausführung und der Ergebnisvertrag.** Das Ziel führt ein Programm über die
     Treiber aus, materialisiert Zwischenabfragen nach Bedarf und gibt ein tabellarisches
     Ergebnis zurück. Kandidaten: jeden Knoten wie heute materialisieren und die Wurzel

@@ -338,3 +338,11 @@ Die obigen Beobachtungen wurden bei `2f77939d8161e55d711d6f6c1541f88221230db8` a
 Die Fixtures in §2.6 wurden mit `bzip2 -dc | tar -xf -` nach dem 16-Byte-`MADFILE`-Header entpackt und mit `sqlite3` abgefragt; so wurden die SQLite-Feldkombinationen und die Kompositionszeilen bestätigt. Das Verhalten ist außerdem durch `Mac/Tests/MADMacSmokeTest.m` (fehlende und 0-Byte-SQLite-Dateien, Nachbarauflösung, Wiederverbindung), `Linux/Tests/RptqStoreContextTests.m` (Hin- und Rückweg von `dbname`, Quellen nach Namen wiedergefunden), `Linux/Tests/MADDatabaseDriverDispatchTests.m` (Treiberweiterleitung nach Typ) und `MAD/MADTests/MADReportExporterTests.m` (Vorrang pro Abfrage und pro Verbindung) festgehalten.
 
 Die Windows-Anwendung und der iOS-Keychain-Prompt wurden nur durch Quellcodeprüfung verifiziert; keine der beiden wurde für diese Seite gebaut oder ausgeführt. Es wurde kein Liveserver verwendet. Die Dokumentationsprüfungen wurden getrennt ausgeführt, wie in der Änderung festgehalten, die diese Seite hinzugefügt hat.
+
+## 7. Wiederverwendbare Verbindungen (geplant)
+
+Desktop-App und CLI sollen wiederverwendbare Verbindungen speichern, auflisten, bearbeiten und entfernen können. Der Desktop-Katalog gehört dem Benutzer, der Headless-Katalog der jeweiligen Bereitstellung. Plattformpfade, Format und Zugriffsregeln sind vor der Implementierung festzulegen. Jeder Eintrag hat eine stabile Identität und einen im Katalog eindeutigen Namen. Zugangsdaten liegen separat und sind an Eintrag oder Konto und den geprüften Endpunkt gebunden.
+
+Bei einem Endpunktwechsel müssen Zugangsdaten erneut autorisiert werden. Verschiedene Konten am selben Endpunkt benötigen getrennte Bindungen.
+
+Beim Anlegen einer Verbindung soll die App das Speichern zur Wiederverwendung anbieten. Beim Erstellen oder Bearbeiten eines Berichts soll eine vorhandene Verbindung auswählbar sein. Die App kopiert den Endpunkt in den Bericht und erfasst das Schema wie bisher. Änderungen im Katalog lassen gespeicherte Berichtsverbindungen unverändert. Ein Endpunktwechsel im Bericht erfordert eine ausdrückliche Neuverbindung.

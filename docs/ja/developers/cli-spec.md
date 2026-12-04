@@ -681,3 +681,9 @@ M1a／M1bは意図的にレイアウトとコンポジションのオーサリ�
 - [コンポジションレポート](../composition.html) — ノード単位のモデル。クエリスコープのレイアウト、describe、node-result、エクスポート契約は内部記録`docs/project/design/MAD_COMPOSITION_NODE_VIEW.md`§3.3-3.4bにあります。
 - [`CLI/Source/MADCLIServe.m`](https://github.com/mthomason/MAD/blob/master/CLI/Source/MADCLIServe.m) — 出荷済みオーサリングメソッド。[`CLI/serve-protocol.py`](https://github.com/mthomason/MAD/blob/master/CLI/serve-protocol.py) — 端から端までのチェック。
 - [`madql-spec.md`](madql-spec.html) — クエリ定義言語とその表現可能性規則。
+
+## 13. 再利用可能な接続（計画）
+
+提案中のCLIは、明示的に選んだユーザーまたはサービスのカタログを管理し、既存の接続手順で開いているレポートに項目を追加できるようにします。カタログ管理とレポートへの追加は別の操作です。コマンド構文とサービス管理方式は未決定です。
+
+[Data sources §7](data-sources.html)

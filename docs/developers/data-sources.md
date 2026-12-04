@@ -163,7 +163,7 @@ In this section, **MUST** and **MUST NOT** are requirements for the next version
 
 ### 3.2 Nickname and identity
 
-The nickname is a user-defined reference, not an identifier. The word has two meanings. In this contract it means `RptqQuery.name`, which labels a query inside one report. A future server-side connection catalog could give a configured data source its own name (for example `accounting`) so a person or agent can discover it before a report exists; that catalog is a separate design and is not stored in the `.mad`. The display-only and non-key rules below apply to `RptqQuery.name`, not to a catalog name. The contract distinguishes the concepts in this table.
+The nickname is a user-defined reference, not an identifier. The word has two meanings. In this contract it means `RptqQuery.name`, which labels a query inside one report. The planned reusable connection catalog in §7 gives a configured data source its own name (for example `accounting`) so a person or agent can discover it before a report exists; the catalog lives outside the `.mad`. The display-only and non-key rules below apply to `RptqQuery.name`, not to a catalog name. The contract distinguishes the concepts in this table.
 
 | Concept | Field | Scope | Mutable | Used for lookup |
 | --- | --- | --- | --- | --- |
@@ -337,3 +337,11 @@ The observations above were verified at `2f77939d8161e55d711d6f6c1541f88221230db
 The fixtures in §2.6 were extracted with `bzip2 -dc | tar -xf -` after the 16-byte `MADFILE` header and queried with `sqlite3`; that is how the SQLite field combinations and the composition rows were confirmed. The behavior is also pinned by `Mac/Tests/MADMacSmokeTest.m` (missing and zero-byte SQLite files, sibling resolution, reconnect), `Linux/Tests/RptqStoreContextTests.m` (credential `dbname` round trip, sources recovered by name), `Linux/Tests/MADDatabaseDriverDispatchTests.m` (driver dispatch by type), and `MAD/MADTests/MADReportExporterTests.m` (per-query and per-connection credential precedence).
 
 The Windows application and the iOS Keychain prompt were verified by source inspection only; neither was built or run for this page. No live server was exercised. The documentation checks were run separately, as recorded in the change that added this page.
+
+## 7. Reusable connections (planned)
+
+The desktop app and CLI will let users save, list, edit, and remove reusable connection definitions. The desktop catalog belongs to the user. A headless service has a deployment-scoped catalog. Define platform paths, format, and service access rules before implementation. Each entry has a stable identity and a name unique within its catalog. Keep credentials in a separate provider, bound to the entry or account and its verified endpoint.
+
+If an endpoint changes, require reauthorization before releasing the old credential. Distinct accounts at the same endpoint need distinct bindings.
+
+Offer **Save for reuse** when creating a connection and **Add Existing Connection** when creating or editing a report. Copy the selected endpoint into the report and capture the schema through the existing workflow. Renaming, editing, or deleting a catalog entry leaves saved report connections intact. Changing a saved report’s endpoint requires explicit reconnection.

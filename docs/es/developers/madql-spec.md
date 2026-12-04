@@ -985,15 +985,8 @@ implementación:
     documentos existentes deben conservar su comportamiento; un autor debe poder elegir el esquema
     estable sin un «flag day». **Depende de:** la revisión y migración del almacén, un editor de salidas
     de hoja en la GUI/`serve` y la ruta de aplicación de MADQL.
-13. **Vinculación de origen y autorización.** Un programa nombra sus orígenes; el llamador vincula cada
-    nombre a un origen configurado y aporta credenciales. Candidatos: un archivo de vinculaciones con
-    campos de extremo no secretos más un archivo de credenciales separado; opciones `--source NAME=...`
-    de la CLI; un catálogo de orígenes con nombre; o un `.mad` opcional cuyos orígenes coincidan. **Dirección
-    recomendada:** un archivo de vinculaciones para los campos no secretos y un archivo de credenciales con clave por nombre de origen
-    o extremo normalizado, sin secreto en el programa ni en las vinculaciones; `--against`
-    puede resolver opcionalmente los nombres desde un documento. **Por qué importa:** el objetivo no puede ejecutarse
-    sin una historia de vinculación y autorización, y no debe exigirse un documento.
-    **Depende de:** `madql run` de la CLI, verificación de origen, el contrato de credenciales.
+13. **Conexiones reutilizables (previstas).** El objetivo autónomo resuelve nombres de origen mediante vinculaciones del llamador a entradas del catálogo o mediante un archivo explícito de vinculaciones. Una ejecución puede unir varias conexiones autorizadas y devuelve columnas definidas por el programa sin un `.mad`. Las credenciales quedan fuera del texto. El host resuelve el catálogo y las credenciales.
+    [Data sources §7](data-sources.html)
 14. **Ejecución sin documento y el contrato de resultado.** El objetivo ejecuta un programa sobre
     los controladores, materializa las consultas intermedias según sea necesario y devuelve un resultado tabular.
     Candidatos: materializar cada nodo como hoy y devolver la raíz; transmitir la raíz en flujo; o

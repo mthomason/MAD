@@ -1045,15 +1045,8 @@ execution remain decisions. The decisions an implementation depends on most dire
     in the GUI today. **Why it matters:** existing documents must keep their behavior; an
     author must be able to choose the stable schema without a flag day. **Depends on:** store
     revision and migration, a GUI/`serve` leaf-output editor, and the MADQL apply path.
-13. **Source binding and authorization.** A program names its sources; the caller binds each
-    name to a configured source and supplies credentials. Candidates: a bindings file with
-    non-secret endpoint fields plus a separate credentials file; CLI `--source NAME=...`
-    flags; a named-source catalog; or an optional `.mad` whose sources match. **Recommended
-    direction:** a bindings file for non-secret fields and a credentials file keyed by source
-    name or normalized endpoint, with no secret in the program or the bindings; `--against`
-    may optionally resolve names from a document. **Why it matters:** the target cannot run
-    without a binding and authorization story, and a document must not be required.
-    **Depends on:** CLI `madql run`, source verification, the credential contract.
+13. **Reusable connections (planned).** The standalone target resolves program source names through caller-supplied bindings to reusable catalog entries, or through an explicit bindings file. A run can join multiple authorized connections and returns program-defined columns without a `.mad`. Keep credentials outside program text. Catalog lookup and credential resolution are host responsibilities.
+    [Data sources §7](data-sources.html)
 14. **Document-free execution and the result contract.** The target executes a program over
     the drivers, materializes intermediate queries as needed, and returns a tabular result.
     Candidates: materialize every node as today and return the root; stream the root; or

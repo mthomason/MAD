@@ -1064,3 +1064,9 @@ las comprobaciones de §8.1.
   distribuidos; [`CLI/serve-protocol.py`](https://github.com/mthomason/MAD/blob/master/CLI/serve-protocol.py) — la comprobación de extremo a extremo.
 - [`madql-spec.md`](madql-spec.html) — el lenguaje de definición de consultas y sus reglas de
   representabilidad.
+
+## 13. Conexiones reutilizables (previstas)
+
+La CLI propuesta gestionará entradas en un catálogo de usuario o servicio seleccionado explícitamente y permitirá adjuntar una entrada a un informe abierto mediante su flujo de conexión. Gestionar el catálogo y adjuntar una conexión son operaciones separadas. La sintaxis y la administración del servicio están pendientes.
+
+[Data sources §7](data-sources.html)

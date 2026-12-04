@@ -338,3 +338,11 @@ As observações acima foram verificadas em `2f77939d8161e55d711d6f6c1541f882212
 Os fixtures de §2.6 foram extraídos com `bzip2 -dc | tar -xf -` após o cabeçalho `MADFILE` de 16 bytes e consultados com `sqlite3`; foi assim que as combinações de campos SQLite e as linhas de composição foram confirmadas. O comportamento também é fixado por `Mac/Tests/MADMacSmokeTest.m` (arquivos SQLite ausentes e de 0 byte, resolução de irmãos, reconexão), `Linux/Tests/RptqStoreContextTests.m` (ida e volta de `dbname`, origens recuperadas por nome), `Linux/Tests/MADDatabaseDriverDispatchTests.m` (despacho de driver por tipo) e `MAD/MADTests/MADReportExporterTests.m` (precedência por consulta e por conexão).
 
 O aplicativo Windows e a pergunta do Keychain do iOS foram verificados apenas por inspeção do código-fonte; nenhum dos dois foi compilado ou executado para esta página. Nenhum servidor real foi usado. As verificações de documentação foram executadas separadamente, conforme registrado na alteração que adicionou esta página.
+
+## 7. Conexões reutilizáveis (planejadas)
+
+O aplicativo de desktop e a CLI permitirão salvar, listar, editar e remover definições reutilizáveis. O catálogo do desktop pertence ao usuário e o do serviço ao ambiente de implantação. Caminhos, formato e regras de acesso serão definidos antes da implementação. Cada entrada tem identidade estável e um nome único no catálogo. As credenciais ficam em um provedor separado, vinculadas à entrada ou conta e ao endpoint verificado.
+
+Se o endpoint mudar, exija nova autorização antes de usar a credencial anterior. Contas distintas no mesmo endpoint precisam de vinculações separadas.
+
+Ao criar uma conexão, o aplicativo oferecerá salvá-la para reutilização. Ao criar ou editar um relatório, será possível escolher uma conexão existente. O aplicativo copia o endpoint no relatório e captura o esquema pelo fluxo atual. Alterações no catálogo deixam intactas as conexões dos relatórios salvos. Mudar o endpoint de um relatório exige reconexão explícita.

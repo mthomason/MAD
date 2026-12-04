@@ -338,3 +338,11 @@ Las observaciones anteriores se verificaron en `2f77939d8161e55d711d6f6c1541f882
 Los fixtures de §2.6 se extrajeron con `bzip2 -dc | tar -xf -` después de la cabecera `MADFILE` de 16 bytes y se consultaron con `sqlite3`; así se confirmaron las combinaciones de campos SQLite y las filas de composición. El comportamiento también está fijado por `Mac/Tests/MADMacSmokeTest.m` (archivos SQLite ausentes y de 0 bytes, resolución de hermanos, reconexión), `Linux/Tests/RptqStoreContextTests.m` (ida y vuelta de `dbname`, orígenes recuperados por nombre), `Linux/Tests/MADDatabaseDriverDispatchTests.m` (despacho de controlador por tipo) y `MAD/MADTests/MADReportExporterTests.m` (precedencia por consulta y por conexión).
 
 La aplicación de Windows y la pregunta del Keychain de iOS se verificaron solo por inspección del código fuente; ninguna se compiló ni se ejecutó para esta página. No se usó ningún servidor real. Las comprobaciones de documentación se ejecutaron por separado, como se registra en el cambio que añadió esta página.
+
+## 7. Conexiones reutilizables (previstas)
+
+La aplicación de escritorio y la CLI permitirán guardar, listar, editar y eliminar definiciones reutilizables. El catálogo de escritorio pertenece al usuario y el del servicio a su despliegue. Las rutas, el formato y las reglas de acceso se definirán antes de implementar. Cada entrada tiene una identidad estable y un nombre único dentro del catálogo. Las credenciales se guardan aparte, vinculadas a la entrada o cuenta y al punto de conexión verificado.
+
+Si cambia el punto de conexión, se requiere volver a autorizar las credenciales antes de usarlas. Las cuentas distintas en un mismo punto de conexión requieren vinculaciones separadas.
+
+Al crear una conexión, la aplicación ofrecerá guardarla para reutilizarla. Al crear o editar un informe, permitirá elegir una conexión existente. Copiará el punto de conexión al informe y capturará el esquema mediante el flujo actual. Los cambios del catálogo dejan intactas las conexiones de informes guardados. Cambiar el punto de conexión de un informe exige reconectarlo explícitamente.

@@ -1000,3 +1000,9 @@ Linux/Windows 二进制。
   方法；[`CLI/serve-protocol.py`](https://github.com/mthomason/MAD/blob/master/CLI/serve-protocol.py)——端到端检查。
 - [`madql-spec.md`](madql-spec.html)——查询定义语言及其可表示性
   规则。
+
+## 13. 可复用连接（计划）
+
+拟议的 CLI 将在明确选定的用户或服务目录中管理条目，并通过报表的连接流程将条目添加到已打开的报表。目录管理与添加到报表是两个独立操作。命令语法和服务管理方式尚待确定。
+
+[Data sources §7](data-sources.html)
