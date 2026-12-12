@@ -28,16 +28,21 @@
 #import <MADFoundation/MADOperationQueue.h>
 #import <MADFoundation/MADCredential.h>
 
-#if __APPLE__
+#if defined(__APPLE__)
+#import <TargetConditionals.h>
+#endif
+
+#if defined(TARGET_OS_IPHONE) && TARGET_OS_IPHONE
 // The app's document class.  MADocument is a UIDocument, so a process with no run
 // loop gets a MADHeadlessDocument instead -- the same data half and the same render
-// half, on the protocols the refresh chain and the exporters take.
+// half, on the protocols the refresh chain and the exporters take.  A native macOS
+// process has no UIDocument at all, so it takes the headless document too.
 #import <MAD/MADocument.h>
 #else
 #import <MAD/MADHeadlessDocument.h>
 #endif
 
-#if __APPLE__
+#if defined(TARGET_OS_IPHONE) && TARGET_OS_IPHONE
 static NSError *MADCLIDocumentError(NSString *message) {
 	return [NSError errorWithDomain: @"MADCLI" code: MADCLIExitBadDocument
 						   userInfo: @{ NSLocalizedDescriptionKey: message }];
@@ -69,7 +74,7 @@ static NSError *MADCLIDocumentError(NSString *message) {
 
 	id <MADDocumentDataProtocol> document = nil;
 
-#if __APPLE__
+#if defined(TARGET_OS_IPHONE) && TARGET_OS_IPHONE
 	MADocument *appDocument = [[MADocument alloc] initWithFileURL: url];
 	document = appDocument;
 

@@ -542,6 +542,39 @@
 	return _currentResult;
 }
 
+- (MADDataResult *)loadResultFromColumnMapURL:(NSURL *)columnMapURL error:(NSError **)error {
+	if (columnMapURL == nil) {
+		if (error) *error = [NSError errorWithDomain: @"MADHeadlessDocument" code: 17 userInfo: @{
+			NSLocalizedDescriptionKey: @"No generation column map was supplied." }];
+		return nil;
+	}
+	MADDataTableFast *table = [[MADDataTableFast alloc] initWithId: self.documentStore.cacheNamespaceHash];
+	table.cacheDelegate = self;
+	if (![table loadFromCacheWithUrl: columnMapURL error: error]) return nil;
+	return [MADDataResult resultWithDataTable: table columnMapURL: columnMapURL];
+}
+
+- (BOOL)installResult:(MADDataResult *)result
+   forQueryIdentifier:(int64_t)queryIdentifier
+			   isRoot:(BOOL)isRoot
+				error:(NSError **)error {
+	if (result == nil) {
+		if (error) *error = [NSError errorWithDomain: @"MADHeadlessDocument" code: 18 userInfo: @{
+			NSLocalizedDescriptionKey: @"No result generation was supplied." }];
+		return NO;
+	}
+	if (isRoot) {
+		_dataTable = result.dataTable;
+		_currentResult = result;
+		return YES;
+	}
+	NSMutableDictionary<NSNumber *, MADDataResult *> *nodes =
+		[_nodeResults mutableCopy] ?: [NSMutableDictionary dictionary];
+	nodes[@(queryIdentifier)] = result;
+	_nodeResults = nodes;
+	return YES;
+}
+
 - (MADDataResult *)pendingResult {
 	return _pendingResult;
 }

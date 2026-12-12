@@ -1,0 +1,72 @@
+//  Copyright © 2012-2026 Michael Thomason. SPDX-License-Identifier: MIT
+
+//
+//  MADCLIGenerations.h
+//  mad
+//
+//  The CLI's publication receipt: a non-secret manifest beside the document's
+//  cache that names the generation a refresh published, its definition
+//  fingerprint, its retained column map, and the same for every non-root node.
+//  It makes `--generation` a real pin and lets a reopened document read a node
+//  result offline (the engine's in-memory nodeResults do not survive a reopen).
+//
+
+#ifndef MAD_MADCLIGenerations_h
+#define MAD_MADCLIGenerations_h
+
+#import <Foundation/Foundation.h>
+#import <MAD/MADDocumentDataProtocol.h>
+
+NS_ASSUME_NONNULL_BEGIN
+
+/// Write the receipt for the generation the document currently publishes.
+/// A document that has never refreshed, or a platform whose document cannot
+/// retain a column map, returns YES with no manifest (the cache remains the
+/// latest-only fallback).  The write is atomic.
+FOUNDATION_EXPORT BOOL MADCLIWriteGenerationManifest(id<MADDocumentDataProtocol> document,
+													 NSError * _Nullable * _Nullable error);
+
+/// The manifest, or nil when none exists.  A malformed manifest fills `error`.
+FOUNDATION_EXPORT NSDictionary * _Nullable
+MADCLIReadGenerationManifest(id<MADDocumentDataProtocol> document,
+							 NSError * _Nullable * _Nullable error);
+
+/// Every generation token the manifest knows: the root first, then nodes.
+FOUNDATION_EXPORT NSArray<NSString *> *MADCLIManifestGenerationTokens(NSDictionary *manifest);
+
+/// Verifies that `generation` is this document's reviewed publication: the
+/// token matches, the definition hash still matches the file, and the retained
+/// column map exists.  A mismatch is E_GENERATION; a changed definition is
+/// E_STALE.
+FOUNDATION_EXPORT BOOL MADCLIVerifyGeneration(NSDictionary *manifest,
+											  id<MADDocumentDataProtocol> document,
+											  NSString *generation,
+											  NSError * _Nullable * _Nullable error);
+
+/// The retained column map for a generation (root or node), or nil.
+FOUNDATION_EXPORT NSURL * _Nullable
+MADCLIColumnMapURLForGeneration(NSDictionary *manifest,
+								id<MADDocumentDataProtocol> document,
+								NSString *generation);
+
+/// The query identifier a node generation belongs to, or 0 for the root.
+FOUNDATION_EXPORT int64_t MADCLIQueryIdentifierForGeneration(NSDictionary *manifest,
+															 NSString *generation);
+
+/// Loads a pinned generation and installs it on the document.  The caller may
+/// then export it or read its rows.  Does not connect to a source.
+FOUNDATION_EXPORT BOOL MADCLIInstallGeneration(id<MADDocumentDataProtocol> document,
+											   NSDictionary *manifest,
+											   NSString *generation,
+											   NSError * _Nullable * _Nullable error);
+
+/// The manifest's publication time as an NSDate, or nil.
+FOUNDATION_EXPORT NSDate * _Nullable MADCLIManifestPublishedAt(NSDictionary *manifest);
+
+/// The definition fingerprint of a document file, lowercase hex SHA-256.
+FOUNDATION_EXPORT NSString * _Nullable MADCLIDocumentFingerprint(NSURL *documentURL,
+																 NSError * _Nullable * _Nullable error);
+
+NS_ASSUME_NONNULL_END
+
+#endif

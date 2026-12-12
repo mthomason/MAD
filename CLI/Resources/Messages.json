@@ -1,0 +1,1288 @@
+{
+	"version": 1,
+	"messages": {
+		"cli.help.title": {
+			"comment": "Top-level help title. 'mad' is the program name and is not translated.",
+			"en": "mad    Query databases and build portable reports",
+			"zh-Hans": "mad    查询数据库并构建可移植报表",
+			"ja": "mad    データベースをクエリし、ポータブルなレポートを作成",
+			"pt-BR": "mad    Consulte bancos de dados e crie relatórios portáveis",
+			"de": "mad    Datenbanken abfragen und portable Berichte erstellen",
+			"es": "mad    Consulta bases de datos y crea informes portátiles"
+		},
+		"cli.help.usage": {
+			"comment": "One-line usage synopsis. Words inside angle brackets are descriptions, not tokens to translate literally.",
+			"en": "Usage: mad <command> [options] [arguments]",
+			"zh-Hans": "用法：mad <命令> [选项] [参数]",
+			"ja": "使用法: mad <コマンド> [オプション] [引数]",
+			"pt-BR": "Uso: mad <comando> [opções] [argumentos]",
+			"de": "Aufruf: mad <Befehl> [Optionen] [Argumente]",
+			"es": "Uso: mad <comando> [opciones] [argumentos]"
+		},
+		"cli.help.commands": {
+			"comment": "Heading for the list of commands.",
+			"en": "Commands",
+			"zh-Hans": "命令",
+			"ja": "コマンド",
+			"pt-BR": "Comandos",
+			"de": "Befehle",
+			"es": "Comandos"
+		},
+		"cli.help.options": {
+			"comment": "Heading for the list of options.",
+			"en": "Options",
+			"zh-Hans": "选项",
+			"ja": "オプション",
+			"pt-BR": "Opções",
+			"de": "Optionen",
+			"es": "Opciones"
+		},
+		"cli.help.arguments": {
+			"comment": "Heading for the list of positional arguments.",
+			"en": "Arguments",
+			"zh-Hans": "参数",
+			"ja": "引数",
+			"pt-BR": "Argumentos",
+			"de": "Argumente",
+			"es": "Argumentos"
+		},
+		"cli.help.examples": {
+			"comment": "Heading for the examples section.",
+			"en": "Examples",
+			"zh-Hans": "示例",
+			"ja": "例",
+			"pt-BR": "Exemplos",
+			"de": "Beispiele",
+			"es": "Ejemplos"
+		},
+		"cli.help.exitCodes": {
+			"comment": "Heading for the exit-status table.",
+			"en": "Exit codes",
+			"zh-Hans": "退出码",
+			"ja": "終了コード",
+			"pt-BR": "Códigos de saída",
+			"de": {
+				"value": "Exit-Codes",
+				"review": true
+			},
+			"es": "Códigos de salida"
+		},
+		"cli.help.environment": {
+			"comment": "Heading for the environment-variable section.",
+			"en": "Environment",
+			"zh-Hans": "环境变量",
+			"ja": "環境変数",
+			"pt-BR": "Variáveis de ambiente",
+			"de": "Umgebungsvariablen",
+			"es": "Variables de entorno"
+		},
+		"cli.help.moreInfo": {
+			"comment": "{0} is a command path. Keep 'mad help' and the command name untranslated; use the language's quotation marks.",
+			"en": "Run 'mad help {0}' for more information.",
+			"zh-Hans": "运行“mad help {0}”获取更多信息。",
+			"ja": "詳細は「mad help {0}」を実行してください。",
+			"pt-BR": "Execute 'mad help {0}' para obter mais informações.",
+			"de": "Führen Sie „mad help {0}“ aus, um weitere Informationen zu erhalten.",
+			"es": "Ejecuta 'mad help {0}' para obtener más información."
+		},
+		"cli.help.globalOptions": {
+			"comment": "Heading for options every command accepts.",
+			"en": "Global options",
+			"zh-Hans": "全局选项",
+			"ja": "グローバルオプション",
+			"pt-BR": "Opções globais",
+			"de": "Globale Optionen",
+			"es": "Opciones globales"
+		},
+		"cli.help.seeAlso": {
+			"comment": "Heading for related commands and documents.",
+			"en": "See also",
+			"zh-Hans": "另请参阅",
+			"ja": "関連項目",
+			"pt-BR": "Veja também",
+			"de": "Siehe auch",
+			"es": "Véase también"
+		},
+		"cli.command.help.summary": {
+			"comment": "One-line summary in the command list; the command name is printed outside it.",
+			"en": "Show help for mad or for one command.",
+			"zh-Hans": "显示 mad 或某个命令的帮助。",
+			"ja": "mad 全体または1つのコマンドのヘルプを表示します。",
+			"pt-BR": "Mostra a ajuda do mad ou de um comando.",
+			"de": "Zeigt die Hilfe für mad oder einen Befehl an.",
+			"es": "Muestra la ayuda de mad o de un comando."
+		},
+		"cli.command.version.summary": {
+			"comment": "One-line summary in the command list; the command name is printed outside it.",
+			"en": "Print the engine version, revision, and source commit.",
+			"zh-Hans": "输出引擎版本、修订号和源代码提交。",
+			"ja": "エンジンのバージョン、リビジョン、ソースコミットを表示します。",
+			"pt-BR": "Imprime a versão do motor, a revisão e o commit do código-fonte.",
+			"de": "Gibt Engine-Version, Revision und Quellcode-Commit aus.",
+			"es": "Imprime la versión del motor, la revisión y el commit del código fuente."
+		},
+		"cli.command.capabilities.summary": {
+			"comment": "One-line summary in the command list; the command name is printed outside it.",
+			"en": "List the commands and features this build supports.",
+			"zh-Hans": "列出此构建支持的命令和功能。",
+			"ja": "このビルドがサポートするコマンドと機能を一覧表示します。",
+			"pt-BR": "Lista os comandos e recursos compatíveis com esta compilação.",
+			"de": "Listet die Befehle und Funktionen auf, die dieser Build unterstützt.",
+			"es": "Enumera los comandos y funciones que admite esta compilación."
+		},
+		"cli.command.contract.summary": {
+			"comment": "One-line summary in the command list; the command name is printed outside it.",
+			"en": "Print the machine-readable command and output contract.",
+			"zh-Hans": "输出机器可读的命令与输出契约。",
+			"ja": "機械可読なコマンドおよび出力契約を表示します。",
+			"pt-BR": "Imprime o contrato legível por máquina de comandos e saída.",
+			"de": "Gibt den maschinenlesbaren Befehls- und Ausgabevertrag aus.",
+			"es": "Imprime el contrato legible por máquina de comandos y salida."
+		},
+		"cli.command.completion.summary": {
+			"comment": "One-line summary in the command list; the command name is printed outside it.",
+			"en": "Print a shell completion script.",
+			"zh-Hans": "输出 shell 补全脚本。",
+			"ja": "シェル補完スクリプトを出力します。",
+			"pt-BR": "Imprime um script de conclusão para o shell.",
+			"de": "Gibt ein Shell-Vervollständigungsskript aus.",
+			"es": "Imprime un script de autocompletado para el shell."
+		},
+		"cli.command.doctor.summary": {
+			"comment": "One-line summary in the command list; the command name is printed outside it.",
+			"en": "Check the installation, drivers, credentials, and locale resources.",
+			"zh-Hans": "检查安装、驱动、凭据和语言资源。",
+			"ja": "インストール、ドライバ、認証情報、ロケールリソースを確認します。",
+			"pt-BR": "Verifica a instalação, os drivers, as credenciais e os recursos de idioma.",
+			"de": "Prüft Installation, Treiber, Zugangsdaten und Sprachressourcen.",
+			"es": "Comprueba la instalación, los controladores, las credenciales y los recursos de idioma."
+		},
+		"cli.command.demo.summary": {
+			"comment": "One-line summary in the command list; the command name is printed outside it.",
+			"en": "Create a runnable two-source MADQL demonstration.",
+			"zh-Hans": "创建可运行的双数据源 MADQL 演示。",
+			"ja": "実行可能な2データソースのMADQLデモを作成します。",
+			"pt-BR": "Cria uma demonstração MADQL executável com duas fontes.",
+			"de": "Erstellt eine ausführbare MADQL-Demonstration mit zwei Datenquellen.",
+			"es": "Crea una demostración MADQL ejecutable con dos orígenes."
+		},
+		"cli.command.madql.run.summary": {
+			"comment": "One-line summary in the command list; 'run' is a MADQL subcommand.",
+			"en": "Run a MADQL program against bound sources.",
+			"zh-Hans": "针对已绑定的数据源运行 MADQL 程序。",
+			"ja": "バインドされたデータソースに対してMADQLプログラムを実行します。",
+			"pt-BR": "Executa um programa MADQL em fontes vinculadas.",
+			"de": "Führt ein MADQL-Programm gegen gebundene Datenquellen aus.",
+			"es": "Ejecuta un programa MADQL contra orígenes vinculados."
+		},
+		"cli.command.madql.check.summary": {
+			"comment": "One-line summary in the command list; 'check' is a MADQL subcommand.",
+			"en": "Validate a MADQL program without running it.",
+			"zh-Hans": "校验 MADQL 程序而不运行它。",
+			"ja": "実行せずにMADQLプログラムを検証します。",
+			"pt-BR": "Valida um programa MADQL sem executá-lo.",
+			"de": "Validiert ein MADQL-Programm, ohne es auszuführen.",
+			"es": "Valida un programa MADQL sin ejecutarlo."
+		},
+		"cli.command.madql.plan.summary": {
+			"comment": "One-line summary in the command list; 'plan' is a MADQL subcommand.",
+			"en": "Show how a MADQL program will run, without returning data.",
+			"zh-Hans": "显示 MADQL 程序的执行计划，不返回数据。",
+			"ja": "データを返さずに、MADQLプログラムの実行計画を表示します。",
+			"pt-BR": "Mostra como um programa MADQL será executado, sem retornar dados.",
+			"de": "Zeigt, wie ein MADQL-Programm ausgeführt wird, ohne Daten zurückzugeben.",
+			"es": "Muestra cómo se ejecutará un programa MADQL, sin devolver datos."
+		},
+		"cli.command.sources.list.summary": {
+			"comment": "One-line summary in the command list; 'sources list' is one command path.",
+			"en": "List the sources a document or bindings file defines.",
+			"zh-Hans": "列出文档或绑定文件定义的数据源。",
+			"ja": "ドキュメントまたはバインディングファイルが定義するデータソースを一覧表示します。",
+			"pt-BR": "Lista as fontes definidas por um documento ou arquivo de vinculações.",
+			"de": "Listet die Datenquellen auf, die ein Dokument oder eine Bindungsdatei definiert.",
+			"es": "Enumera los orígenes que define un documento o archivo de vinculaciones."
+		},
+		"cli.command.sources.show.summary": {
+			"comment": "One-line summary in the command list; 'sources show' is one command path.",
+			"en": "Show one source's non-secret connection details.",
+			"zh-Hans": "显示某个数据源的非机密连接信息。",
+			"ja": "1つのデータソースの非機密の接続情報を表示します。",
+			"pt-BR": "Mostra os detalhes de conexão não sigilosos de uma fonte.",
+			"de": "Zeigt die nicht geheimen Verbindungsdetails einer Datenquelle an.",
+			"es": "Muestra los detalles de conexión no secretos de un origen."
+		},
+		"cli.command.sources.test.summary": {
+			"comment": "One-line summary in the command list; 'sources test' is one command path.",
+			"en": "Test that a source's endpoint and credentials work.",
+			"zh-Hans": "测试数据源的端点和凭据是否可用。",
+			"ja": "データソースのエンドポイントと認証情報が機能するかテストします。",
+			"pt-BR": "Testa se o endpoint e as credenciais de uma fonte funcionam.",
+			"de": "Prüft, ob Endpunkt und Zugangsdaten einer Datenquelle funktionieren.",
+			"es": "Comprueba si el endpoint y las credenciales de un origen funcionan."
+		},
+		"cli.command.sources.schema.summary": {
+			"comment": "One-line summary in the command list; 'sources schema' is one command path.",
+			"en": "Read and print a source's live database schema.",
+			"zh-Hans": "读取并输出数据源的实时数据库架构。",
+			"ja": "データソースの現在のデータベーススキーマを読み取って表示します。",
+			"pt-BR": "Lê e imprime o esquema atual do banco de dados de uma fonte.",
+			"de": "Liest und gibt das aktuelle Datenbankschema einer Datenquelle aus.",
+			"es": "Lee e imprime el esquema actual de la base de datos de un origen."
+		},
+		"cli.command.inspect.summary": {
+			"comment": "One-line summary in the command list; the command name is printed outside it.",
+			"en": "Read a document's container, query graph, and cached result.",
+			"zh-Hans": "读取文档的容器、查询图和缓存结果。",
+			"ja": "ドキュメントのコンテナ、クエリグラフ、キャッシュされた結果を読み取ります。",
+			"pt-BR": "Lê o contêiner, o grafo de consulta e o resultado em cache de um documento.",
+			"de": "Liest Container, Abfragegraph und zwischengespeichertes Ergebnis eines Dokuments.",
+			"es": "Lee el contenedor, el grafo de consultas y el resultado en caché de un documento."
+		},
+		"cli.command.schema.summary": {
+			"comment": "One-line summary in the command list; the command name is printed outside it.",
+			"en": "Print the database schema captured in a document.",
+			"zh-Hans": "输出文档中捕获的数据库架构。",
+			"ja": "ドキュメントに記録されたデータベーススキーマを表示します。",
+			"pt-BR": "Imprime o esquema do banco de dados registrado em um documento.",
+			"de": "Gibt das im Dokument erfasste Datenbankschema aus.",
+			"es": "Imprime el esquema de la base de datos capturado en un documento."
+		},
+		"cli.command.describe.summary": {
+			"comment": "One-line summary in the command list; the command name is printed outside it.",
+			"en": "Describe a document's queries and their output columns.",
+			"zh-Hans": "描述文档的查询及其输出列。",
+			"ja": "ドキュメントのクエリとその出力列を記述します。",
+			"pt-BR": "Descreve as consultas de um documento e suas colunas de saída.",
+			"de": "Beschreibt die Abfragen eines Dokuments und ihre Ausgabespalten.",
+			"es": "Describe las consultas de un documento y sus columnas de salida."
+		},
+		"cli.command.query.summary": {
+			"comment": "One-line summary in the command list; the command name is printed outside it.",
+			"en": "Print the SQL a document's query graph generates.",
+			"zh-Hans": "输出文档查询图生成的 SQL。",
+			"ja": "ドキュメントのクエリグラフが生成するSQLを表示します。",
+			"pt-BR": "Imprime o SQL gerado pelo grafo de consulta de um documento.",
+			"de": "Gibt das SQL aus, das der Abfragegraph eines Dokuments erzeugt.",
+			"es": "Imprime el SQL que genera el grafo de consultas de un documento."
+		},
+		"cli.command.validate.summary": {
+			"comment": "One-line summary in the command list; the command name is printed outside it.",
+			"en": "Check a document's integrity, graph, and optional live drift.",
+			"zh-Hans": "检查文档的完整性、查询图以及可选的实时差异。",
+			"ja": "ドキュメントの整合性、グラフ、およびオプションのライブ差分を確認します。",
+			"pt-BR": "Verifica a integridade, o grafo e a possível divergência ao vivo de um documento.",
+			"de": "Prüft Integrität, Graph und optional die Live-Abweichung eines Dokuments.",
+			"es": "Comprueba la integridad, el grafo y la posible deriva en vivo de un documento."
+		},
+		"cli.command.refresh.summary": {
+			"comment": "One-line summary in the command list; the command name is printed outside it.",
+			"en": "Run a document's queries and publish a new result generation.",
+			"zh-Hans": "运行文档的查询并发布新的结果代次。",
+			"ja": "ドキュメントのクエリを実行し、新しい結果ジェネレーションを公開します。",
+			"pt-BR": "Executa as consultas de um documento e publica uma nova geração de resultado.",
+			"de": "Führt die Abfragen eines Dokuments aus und veröffentlicht eine neue Ergebnisgeneration.",
+			"es": "Ejecuta las consultas de un documento y publica una nueva generación de resultados."
+		},
+		"cli.command.result.summary": {
+			"comment": "One-line summary in the command list; the command name is printed outside it.",
+			"en": "Read a document's published result without connecting.",
+			"zh-Hans": "在不连接数据库的情况下读取文档已发布的结果。",
+			"ja": "接続せずにドキュメントの公開済み結果を読み取ります。",
+			"pt-BR": "Lê o resultado publicado de um documento sem se conectar.",
+			"de": "Liest das veröffentlichte Ergebnis eines Dokuments, ohne eine Verbindung herzustellen.",
+			"es": "Lee el resultado publicado de un documento sin conectarse."
+		},
+		"cli.command.export.summary": {
+			"comment": "One-line summary in the command list; the command name is printed outside it.",
+			"en": "Render a published result or refreshed document in a chosen format.",
+			"zh-Hans": "按选定格式渲染已发布的结果或已刷新的文档。",
+			"ja": "公開済みの結果または更新済みのドキュメントを指定の形式でレンダリングします。",
+			"pt-BR": "Renderiza um resultado publicado ou documento atualizado no formato escolhido.",
+			"de": "Rendert ein veröffentlichtes Ergebnis oder ein aktualisiertes Dokument im gewählten Format.",
+			"es": "Renderiza un resultado publicado o un documento actualizado en el formato elegido."
+		},
+		"cli.command.write.summary": {
+			"comment": "One-line summary in the command list; the command name is printed outside it.",
+			"en": "Write a document to a new .mad file without editing it.",
+			"zh-Hans": "将文档写入新的 .mad 文件，但不编辑它。",
+			"ja": "編集せずにドキュメントを新しい.madファイルに書き出します。",
+			"pt-BR": "Grava um documento em um novo arquivo .mad sem editá-lo.",
+			"de": "Schreibt ein Dokument ohne Bearbeitung in eine neue .mad-Datei.",
+			"es": "Escribe un documento en un archivo .mad nuevo sin editarlo."
+		},
+		"cli.command.formats.list.summary": {
+			"comment": "One-line summary in the command list; 'formats list' is one command path.",
+			"en": "List the export formats this build provides.",
+			"zh-Hans": "列出此构建提供的导出格式。",
+			"ja": "このビルドが提供するエクスポート形式を一覧表示します。",
+			"pt-BR": "Lista os formatos de exportação fornecidos por esta compilação.",
+			"de": "Listet die Exportformate auf, die dieser Build bereitstellt.",
+			"es": "Enumera los formatos de exportación que ofrece esta compilación."
+		},
+		"cli.command.formats.show.summary": {
+			"comment": "One-line summary in the command list; 'formats show' is one command path.",
+			"en": "Describe one export format.",
+			"zh-Hans": "描述一种导出格式。",
+			"ja": "1つのエクスポート形式を説明します。",
+			"pt-BR": "Descreve um formato de exportação.",
+			"de": "Beschreibt ein Exportformat.",
+			"es": "Describe un formato de exportación."
+		},
+		"cli.command.locales.list.summary": {
+			"comment": "One-line summary in the command list; 'locales list' is one command path.",
+			"en": "List the interface languages this build supports.",
+			"zh-Hans": "列出此构建支持的界面语言。",
+			"ja": "このビルドがサポートする表示言語を一覧表示します。",
+			"pt-BR": "Lista os idiomas de interface compatíveis com esta compilação.",
+			"de": "Listet die Oberflächensprachen auf, die dieser Build unterstützt.",
+			"es": "Enumera los idiomas de interfaz que admite esta compilación."
+		},
+		"cli.command.credentials.status.summary": {
+			"comment": "One-line summary in the command list; 'credentials status' is one command path.",
+			"en": "Show the credential store, provider, and binding status.",
+			"zh-Hans": "显示凭据存储、提供方和绑定状态。",
+			"ja": "認証情報ストア、プロバイダー、バインディングの状態を表示します。",
+			"pt-BR": "Mostra o status do armazenamento de credenciais, do provedor e das vinculações.",
+			"de": {
+				"value": "Zeigt den Status von Zugangsdatenspeicher, Anbieter und Bindungen an.",
+				"review": true
+			},
+			"es": "Muestra el estado del almacén de credenciales, del proveedor y de las vinculaciones."
+		},
+		"cli.command.credentials.add.summary": {
+			"comment": "One-line summary in the command list; 'credentials add' is one command path.",
+			"en": "Create a credential profile and bind it to a source.",
+			"zh-Hans": "创建凭据配置并将其绑定到数据源。",
+			"ja": "認証情報プロファイルを作成し、データソースにバインドします。",
+			"pt-BR": "Cria um perfil de credencial e o vincula a uma fonte.",
+			"de": "Erstellt ein Zugangsdatenprofil und bindet es an eine Datenquelle.",
+			"es": "Crea un perfil de credenciales y lo vincula a un origen."
+		},
+		"cli.command.credentials.list.summary": {
+			"comment": "One-line summary in the command list; 'credentials list' is one command path.",
+			"en": "List credential profiles, endpoints, and bindings.",
+			"zh-Hans": "列出凭据配置、端点和绑定。",
+			"ja": "認証情報プロファイル、エンドポイント、バインディングを一覧表示します。",
+			"pt-BR": "Lista perfis de credenciais, endpoints e vinculações.",
+			"de": "Listet Zugangsdatenprofile, Endpunkte und Bindungen auf.",
+			"es": "Enumera perfiles de credenciales, endpoints y vinculaciones."
+		},
+		"cli.command.credentials.check.summary": {
+			"comment": "One-line summary in the command list; 'credentials check' is one command path.",
+			"en": "Check a stored credential against its source endpoint.",
+			"zh-Hans": "用数据源端点验证已存储的凭据。",
+			"ja": "保存済みの認証情報を対応するデータソースのエンドポイントで確認します。",
+			"pt-BR": "Verifica uma credencial armazenada no endpoint da fonte correspondente.",
+			"de": "Prüft gespeicherte Zugangsdaten gegen den Endpunkt ihrer Datenquelle.",
+			"es": "Comprueba una credencial almacenada contra el endpoint de su origen."
+		},
+		"cli.command.credentials.remove.summary": {
+			"comment": "One-line summary in the command list; 'credentials remove' is one command path.",
+			"en": "Remove a source's credential binding.",
+			"zh-Hans": "移除数据源的凭据绑定。",
+			"ja": "データソースの認証情報バインディングを削除します。",
+			"pt-BR": "Remove a vinculação de credencial de uma fonte.",
+			"de": "Entfernt die Zugangsdatenbindung einer Datenquelle.",
+			"es": "Elimina la vinculación de credenciales de un origen."
+		},
+		"cli.command.credentials.link.summary": {
+			"comment": "One-line summary in the command list; 'credentials link' is one command path.",
+			"en": "Bind an existing credential profile to another source.",
+			"zh-Hans": "将现有凭据配置绑定到另一个数据源。",
+			"ja": "既存の認証情報プロファイルを別のデータソースにバインドします。",
+			"pt-BR": "Vincula um perfil de credencial existente a outra fonte.",
+			"de": "Bindet ein vorhandenes Zugangsdatenprofil an eine weitere Datenquelle.",
+			"es": "Vincula un perfil de credenciales existente a otro origen."
+		},
+		"cli.command.credentials.uses.summary": {
+			"comment": "One-line summary in the command list; 'credentials uses' is one command path.",
+			"en": "List the sources bound to a credential profile.",
+			"zh-Hans": "列出绑定到某凭据配置的数据源。",
+			"ja": "認証情報プロファイルにバインドされているデータソースを一覧表示します。",
+			"pt-BR": "Lista as fontes vinculadas a um perfil de credencial.",
+			"de": "Listet die Datenquellen auf, die an ein Zugangsdatenprofil gebunden sind.",
+			"es": "Enumera los orígenes vinculados a un perfil de credenciales."
+		},
+		"cli.command.credentials.rotate.summary": {
+			"comment": "One-line summary in the command list; 'credentials rotate' is one command path.",
+			"en": "Store a new secret version for a credential profile.",
+			"zh-Hans": "为凭据配置存储新的机密版本。",
+			"ja": "認証情報プロファイルに新しいシークレットバージョンを保存します。",
+			"pt-BR": "Armazena uma nova versão do segredo para um perfil de credencial.",
+			"de": "Speichert eine neue geheime Version für ein Zugangsdatenprofil.",
+			"es": "Almacena una nueva versión del secreto para un perfil de credenciales."
+		},
+		"cli.command.credentials.disable.summary": {
+			"comment": "One-line summary in the command list; 'credentials disable' is one command path.",
+			"en": "Disable a credential profile without deleting it.",
+			"zh-Hans": "禁用凭据配置而不删除它。",
+			"ja": "削除せずに認証情報プロファイルを無効化します。",
+			"pt-BR": "Desativa um perfil de credencial sem excluí-lo.",
+			"de": "Deaktiviert ein Zugangsdatenprofil, ohne es zu löschen.",
+			"es": "Desactiva un perfil de credenciales sin eliminarlo."
+		},
+		"cli.command.credentials.delete.summary": {
+			"comment": "One-line summary in the command list; 'credentials delete' is one command path.",
+			"en": "Delete a credential profile and all its bindings.",
+			"zh-Hans": "删除凭据配置及其所有绑定。",
+			"ja": "認証情報プロファイルとそのすべてのバインディングを削除します。",
+			"pt-BR": "Exclui um perfil de credencial e todas as suas vinculações.",
+			"de": "Löscht ein Zugangsdatenprofil und alle seine Bindungen.",
+			"es": "Elimina un perfil de credenciales y todas sus vinculaciones."
+		},
+		"cli.command.credentials.template.summary": {
+			"comment": "One-line summary in the command list; 'credentials template' is one command path.",
+			"en": "Print a JSON template for non-interactive credential input.",
+			"zh-Hans": "输出用于非交互式凭据输入的 JSON 模板。",
+			"ja": "非対話形式の認証情報入力用のJSONテンプレートを出力します。",
+			"pt-BR": "Imprime um modelo JSON para entrada não interativa de credenciais.",
+			"de": "Gibt eine JSON-Vorlage für die nicht interaktive Eingabe von Zugangsdaten aus.",
+			"es": "Imprime una plantilla JSON para la entrada no interactiva de credenciales."
+		},
+		"cli.command.serve.summary": {
+			"comment": "One-line summary in the command list; the command name is printed outside it.",
+			"en": "Speak the newline-delimited JSON protocol over standard input and output.",
+			"zh-Hans": "通过标准输入和输出使用换行分隔的 JSON 协议。",
+			"ja": "標準入力と標準出力で改行区切りのJSONプロトコルを使用します。",
+			"pt-BR": "Usa o protocolo JSON delimitado por linhas na entrada e saída padrão.",
+			"de": "Verwendet das zeilenweise JSON-Protokoll über Standardeingabe und -ausgabe.",
+			"es": "Usa el protocolo JSON delimitado por líneas por la entrada y salida estándar."
+		},
+		"cli.option.json": {
+			"comment": "Option description; the help renderer prints the '--json' flag itself.",
+			"en": "Write exactly one JSON object to standard output.",
+			"zh-Hans": "向标准输出写入恰好一个 JSON 对象。",
+			"ja": "標準出力に1つのJSONオブジェクトだけを書き込みます。",
+			"pt-BR": "Grava exatamente um objeto JSON na saída padrão.",
+			"de": "Schreibt genau ein JSON-Objekt in die Standardausgabe.",
+			"es": "Escribe exactamente un objeto JSON en la salida estándar."
+		},
+		"cli.option.out": {
+			"comment": "Option description; '-' is a literal token and stays as is.",
+			"en": "Write output to this path; '-' means standard output.",
+			"zh-Hans": "将输出写入此路径；“-”表示标准输出。",
+			"ja": "出力をこのパスに書き込みます。「-」は標準出力を意味します。",
+			"pt-BR": "Grava a saída neste caminho; '-' significa saída padrão.",
+			"de": "Schreibt die Ausgabe in diesen Pfad; „-“ bedeutet Standardausgabe.",
+			"es": "Escribe la salida en esta ruta; '-' significa salida estándar."
+		},
+		"cli.option.format": {
+			"comment": "Option description; the help renderer prints the '--format' flag itself.",
+			"en": "Choose the output format.",
+			"zh-Hans": "选择输出格式。",
+			"ja": "出力形式を選択します。",
+			"pt-BR": "Escolhe o formato de saída.",
+			"de": "Wählt das Ausgabeformat.",
+			"es": "Elige el formato de salida."
+		},
+		"cli.option.bindings": {
+			"comment": "Option description; the help renderer prints the '--bindings' flag itself.",
+			"en": "Read source bindings from a JSON file.",
+			"zh-Hans": "从 JSON 文件读取数据源绑定。",
+			"ja": "JSONファイルからデータソースのバインディングを読み取ります。",
+			"pt-BR": "Lê as vinculações de fontes de um arquivo JSON.",
+			"de": "Liest Datenquellenbindungen aus einer JSON-Datei.",
+			"es": "Lee las vinculaciones de orígenes de un archivo JSON."
+		},
+		"cli.option.against": {
+			"comment": "Option description; the help renderer prints the '--against' flag itself.",
+			"en": "Resolve source names from a document's sources.",
+			"zh-Hans": "从文档的数据源解析源名称。",
+			"ja": "ドキュメントのデータソースからソース名を解決します。",
+			"pt-BR": "Resolve os nomes das fontes a partir das fontes de um documento.",
+			"de": "Löst Quellennamen aus den Datenquellen eines Dokuments auf.",
+			"es": "Resuelve los nombres de origen a partir de los orígenes de un documento."
+		},
+		"cli.option.limit": {
+			"comment": "Option description; the help renderer prints the '--limit' flag itself.",
+			"en": "Return at most this many rows.",
+			"zh-Hans": "最多返回指定的行数。",
+			"ja": "最大でこの行数だけ返します。",
+			"pt-BR": "Retorna no máximo esta quantidade de linhas.",
+			"de": "Gibt höchstens so viele Zeilen zurück.",
+			"es": "Devuelve como máximo esta cantidad de filas."
+		},
+		"cli.option.offset": {
+			"comment": "Option description; the help renderer prints the '--offset' flag itself.",
+			"en": "Skip this many rows before returning results.",
+			"zh-Hans": "返回结果前跳过指定的行数。",
+			"ja": "結果を返す前にこの行数だけスキップします。",
+			"pt-BR": "Ignora esta quantidade de linhas antes de retornar os resultados.",
+			"de": "Überspringt so viele Zeilen, bevor Ergebnisse zurückgegeben werden.",
+			"es": "Omite esta cantidad de filas antes de devolver los resultados."
+		},
+		"cli.option.columns": {
+			"comment": "Option description; the help renderer prints the '--columns' flag itself.",
+			"en": "Return only these comma-separated columns.",
+			"zh-Hans": "仅返回这些以逗号分隔的列。",
+			"ja": "カンマ区切りで指定した列だけを返します。",
+			"pt-BR": "Retorna apenas estas colunas separadas por vírgulas.",
+			"de": "Gibt nur diese durch Kommas getrennten Spalten zurück.",
+			"es": "Devuelve solo estas columnas separadas por comas."
+		},
+		"cli.option.vertical": {
+			"comment": "Option description; the help renderer prints the '--vertical' flag itself.",
+			"en": "Print one field per line instead of a table.",
+			"zh-Hans": "每行输出一个字段，而不是表格。",
+			"ja": "表の代わりに1行に1フィールドずつ出力します。",
+			"pt-BR": "Imprime um campo por linha em vez de uma tabela.",
+			"de": "Gibt ein Feld pro Zeile statt einer Tabelle aus.",
+			"es": "Imprime un campo por línea en lugar de una tabla."
+		},
+		"cli.option.width": {
+			"comment": "Option description; the help renderer prints the '--width' flag itself.",
+			"en": "Wrap the table to this many columns.",
+			"zh-Hans": "按此列宽将表格折行。",
+			"ja": "表をこの桁数で折り返します。",
+			"pt-BR": "Ajusta a tabela a esta largura de colunas.",
+			"de": "Bricht die Tabelle auf diese Spaltenbreite um.",
+			"es": "Ajusta la tabla a este ancho de columnas."
+		},
+		"cli.option.store": {
+			"comment": "Option description; the help renderer prints the '--store' flag itself.",
+			"en": "Use the named credential store.",
+			"zh-Hans": "使用指定的凭据存储。",
+			"ja": "指定した認証情報ストアを使用します。",
+			"pt-BR": "Usa o armazenamento de credenciais indicado.",
+			"de": "Verwendet den benannten Zugangsdatenspeicher.",
+			"es": "Usa el almacén de credenciales indicado."
+		},
+		"cli.option.prompt": {
+			"comment": "Option description; the help renderer prints the '--prompt' flag itself.",
+			"en": "Read secrets from the controlling terminal.",
+			"zh-Hans": "从控制终端读取机密。",
+			"ja": "制御端末からシークレットを読み取ります。",
+			"pt-BR": "Lê segredos do terminal de controle.",
+			"de": "Liest Geheimnisse vom steuernden Terminal.",
+			"es": "Lee secretos desde el terminal de control."
+		},
+		"cli.option.credentialsStdin": {
+			"comment": "Option description; the help renderer prints the '--credentials-stdin' flag itself.",
+			"en": "Read a bounded JSON credential object from standard input.",
+			"zh-Hans": "从标准输入读取有大小限制的 JSON 凭据对象。",
+			"ja": "標準入力からサイズ制限付きのJSON認証情報オブジェクトを読み取ります。",
+			"pt-BR": "Lê um objeto JSON de credenciais limitado da entrada padrão.",
+			"de": "Liest ein größenbegrenztes JSON-Zugangsdatenobjekt aus der Standardeingabe.",
+			"es": "Lee un objeto JSON de credenciales con límite de tamaño desde la entrada estándar."
+		},
+		"cli.option.passwordStdin": {
+			"comment": "Option description; the help renderer prints the '--password-stdin' flag itself.",
+			"en": "Read the password from standard input.",
+			"zh-Hans": "从标准输入读取密码。",
+			"ja": "標準入力からパスワードを読み取ります。",
+			"pt-BR": "Lê a senha da entrada padrão.",
+			"de": "Liest das Passwort aus der Standardeingabe.",
+			"es": "Lee la contraseña desde la entrada estándar."
+		},
+		"cli.option.credentialMap": {
+			"comment": "Option description; the help renderer prints the '--credential-map' flag itself.",
+			"en": "Read credentials from a service map file.",
+			"zh-Hans": "从服务映射文件读取凭据。",
+			"ja": {
+				"value": "サービスマップファイルから認証情報を読み取ります。",
+				"review": true
+			},
+			"pt-BR": "Lê credenciais de um arquivo de mapa de serviço.",
+			"de": {
+				"value": "Liest Zugangsdaten aus einer Dienstzuordnungsdatei.",
+				"review": true
+			},
+			"es": "Lee credenciales de un archivo de mapa de servicios."
+		},
+		"cli.option.credentialDir": {
+			"comment": "Option description; the help renderer prints the '--credential-dir' flag itself.",
+			"en": "Read service map envelopes from this directory.",
+			"zh-Hans": "从此目录读取服务映射信封。",
+			"ja": {
+				"value": "このディレクトリからサービスマップのエンベロープを読み取ります。",
+				"review": true
+			},
+			"pt-BR": "Lê envelopes do mapa de serviço deste diretório.",
+			"de": {
+				"value": "Liest Dienstzuordnungs-Umschläge aus diesem Verzeichnis.",
+				"review": true
+			},
+			"es": "Lee los sobres del mapa de servicios de este directorio."
+		},
+		"cli.option.nonInteractive": {
+			"comment": "Option description; the help renderer prints the '--non-interactive' flag itself.",
+			"en": "Never prompt or start a shell.",
+			"zh-Hans": "绝不提示或启动 shell。",
+			"ja": "プロンプトを表示せず、シェルも起動しません。",
+			"pt-BR": "Nunca solicita entrada nem inicia um shell.",
+			"de": "Fordert niemals zur Eingabe auf und startet keine Shell.",
+			"es": "Nunca solicita entrada ni inicia un shell."
+		},
+		"cli.option.cached": {
+			"comment": "Option description; the help renderer prints the '--cached' flag itself.",
+			"en": "Read the latest published result without refreshing.",
+			"zh-Hans": "在不刷新的情况下读取最新发布的结果。",
+			"ja": "更新せずに最新の公開済み結果を読み取ります。",
+			"pt-BR": "Lê o resultado publicado mais recente sem atualizar.",
+			"de": "Liest das zuletzt veröffentlichte Ergebnis, ohne zu aktualisieren.",
+			"es": "Lee el resultado publicado más reciente sin actualizar."
+		},
+		"cli.option.generation": {
+			"comment": "Option description; the help renderer prints the '--generation' flag itself.",
+			"en": "Read the result generation with this token.",
+			"zh-Hans": "读取此令牌对应的结果代次。",
+			"ja": "このトークンを持つ結果ジェネレーションを読み取ります。",
+			"pt-BR": "Lê a geração de resultado com este token.",
+			"de": "Liest die Ergebnisgeneration mit diesem Token.",
+			"es": "Lee la generación de resultados con este token."
+		},
+		"cli.option.maxAgeSeconds": {
+			"comment": "Option description; the help renderer prints the '--max-age-seconds' flag itself.",
+			"en": "Fail when the published result is older than this.",
+			"zh-Hans": "当已发布的结果早于此时间时失败。",
+			"ja": "公開済みの結果がこれより古い場合は失敗します。",
+			"pt-BR": "Falha quando o resultado publicado for mais antigo que isto.",
+			"de": "Schlägt fehl, wenn das veröffentlichte Ergebnis älter ist.",
+			"es": "Falla si el resultado publicado es más antiguo que esto."
+		},
+		"cli.option.timeoutMs": {
+			"comment": "Option description; the help renderer prints the '--timeout-ms' flag itself.",
+			"en": "Stop execution after this many milliseconds.",
+			"zh-Hans": "执行达到此毫秒数后停止。",
+			"ja": "このミリ秒数が経過したら実行を停止します。",
+			"pt-BR": "Interrompe a execução após esta quantidade de milissegundos.",
+			"de": "Beendet die Ausführung nach so vielen Millisekunden.",
+			"es": "Detiene la ejecución tras esta cantidad de milisegundos."
+		},
+		"cli.option.maxRows": {
+			"comment": "Option description; the help renderer prints the '--max-rows' flag itself.",
+			"en": "Stop after this many rows.",
+			"zh-Hans": "达到此行数后停止。",
+			"ja": "この行数に達したら停止します。",
+			"pt-BR": "Para após esta quantidade de linhas.",
+			"de": "Hält nach so vielen Zeilen an.",
+			"es": "Se detiene tras esta cantidad de filas."
+		},
+		"cli.option.maxBytes": {
+			"comment": "Option description; the help renderer prints the '--max-bytes' flag itself.",
+			"en": "Stop after this many result bytes.",
+			"zh-Hans": "结果达到此字节数后停止。",
+			"ja": "結果がこのバイト数に達したら停止します。",
+			"pt-BR": "Para após esta quantidade de bytes de resultado.",
+			"de": "Hält nach so vielen Ergebnisbytes an.",
+			"es": "Se detiene tras esta cantidad de bytes de resultado."
+		},
+		"cli.option.maxTempBytes": {
+			"comment": "Option description; the help renderer prints the '--max-temp-bytes' flag itself.",
+			"en": "Limit temporary storage to this many bytes.",
+			"zh-Hans": "将临时存储限制为此字节数。",
+			"ja": "一時ストレージをこのバイト数に制限します。",
+			"pt-BR": "Limita o armazenamento temporário a esta quantidade de bytes.",
+			"de": "Begrenzt den temporären Speicher auf so viele Bytes.",
+			"es": "Limita el almacenamiento temporal a esta cantidad de bytes."
+		},
+		"cli.option.noClobber": {
+			"comment": "Option description; the help renderer prints the '--no-clobber' flag itself.",
+			"en": "Fail if the output file already exists.",
+			"zh-Hans": "如果输出文件已存在则失败。",
+			"ja": "出力ファイルが既に存在する場合は失敗します。",
+			"pt-BR": "Falha se o arquivo de saída já existir.",
+			"de": "Schlägt fehl, wenn die Ausgabedatei bereits existiert.",
+			"es": "Falla si el archivo de salida ya existe."
+		},
+		"cli.option.locale": {
+			"comment": "Option description; the help renderer prints the '--locale' flag itself. BCP 47 is a standard name and stays untranslated.",
+			"en": "Use this interface language (BCP 47 tag).",
+			"zh-Hans": "使用此界面语言（BCP 47 标记）。",
+			"ja": "この表示言語を使用します（BCP 47タグ）。",
+			"pt-BR": "Usa este idioma da interface (tag BCP 47).",
+			"de": "Verwendet diese Oberflächensprache (BCP-47-Tag).",
+			"es": "Usa este idioma de interfaz (etiqueta BCP 47)."
+		},
+		"cli.error.usage": {
+			"comment": "Common error when the command line cannot be parsed.",
+			"en": "Invalid command line.",
+			"zh-Hans": "命令行无效。",
+			"ja": "コマンドラインが無効です。",
+			"pt-BR": "Linha de comando inválida.",
+			"de": "Ungültige Befehlszeile.",
+			"es": "Línea de comandos no válida."
+		},
+		"cli.error.unknownOption": {
+			"comment": "{0} is the option as the user wrote it; keep it untranslated.",
+			"en": "Unknown option {0}.",
+			"zh-Hans": "未知选项 {0}。",
+			"ja": "不明なオプション {0} です。",
+			"pt-BR": "Opção desconhecida {0}.",
+			"de": "Unbekannte Option {0}.",
+			"es": "Opción desconocida {0}."
+		},
+		"cli.error.missingValue": {
+			"comment": "{0} is the option name; keep it untranslated.",
+			"en": "Option {0} needs a value.",
+			"zh-Hans": "选项 {0} 需要一个值。",
+			"ja": "オプション {0} には値が必要です。",
+			"pt-BR": "A opção {0} precisa de um valor.",
+			"de": "Option {0} benötigt einen Wert.",
+			"es": "La opción {0} necesita un valor."
+		},
+		"cli.error.documentUnreadable": {
+			"comment": "{0} is a document path and {1} the underlying reason; both stay untranslated.",
+			"en": "Cannot read the document {0}: {1}",
+			"zh-Hans": "无法读取文档 {0}：{1}",
+			"ja": "ドキュメント {0} を読み取れません: {1}",
+			"pt-BR": "Não é possível ler o documento {0}: {1}",
+			"de": "Das Dokument {0} kann nicht gelesen werden: {1}",
+			"es": "No se puede leer el documento {0}: {1}"
+		},
+		"cli.error.noResult": {
+			"comment": "'mad refresh' is a command line and stays untranslated; use the language's quotation marks.",
+			"en": "The document has no published result. Run 'mad refresh' first.",
+			"zh-Hans": "文档没有已发布的结果。请先运行“mad refresh”。",
+			"ja": "ドキュメントに公開済みの結果がありません。先に「mad refresh」を実行してください。",
+			"pt-BR": "O documento não tem um resultado publicado. Execute 'mad refresh' primeiro.",
+			"de": "Das Dokument hat kein veröffentlichtes Ergebnis. Führen Sie zuerst „mad refresh“ aus.",
+			"es": "El documento no tiene un resultado publicado. Ejecuta 'mad refresh' primero."
+		},
+		"cli.error.generationUnavailable": {
+			"comment": "{0} is an opaque generation token and stays untranslated.",
+			"en": "Result generation {0} is not available.",
+			"zh-Hans": "结果代次 {0} 不可用。",
+			"ja": "結果ジェネレーション {0} は利用できません。",
+			"pt-BR": "A geração de resultado {0} não está disponível.",
+			"de": "Ergebnisgeneration {0} ist nicht verfügbar.",
+			"es": "La generación de resultados {0} no está disponible."
+		},
+		"cli.error.stale": {
+			"comment": "The published result is older than --max-age-seconds allows.",
+			"en": "The published result is older than the allowed age.",
+			"zh-Hans": "已发布的结果超过了允许的时限。",
+			"ja": "公開済みの結果が許容期間より古いです。",
+			"pt-BR": "O resultado publicado é mais antigo que o limite permitido.",
+			"de": "Das veröffentlichte Ergebnis ist älter als zulässig.",
+			"es": "El resultado publicado es más antiguo de lo permitido."
+		},
+		"cli.error.credentialMissing": {
+			"comment": "{0} is a source name or endpoint and stays untranslated.",
+			"en": "No credential is available for {0}.",
+			"zh-Hans": "没有可用于 {0} 的凭据。",
+			"ja": "{0} で使用できる認証情報がありません。",
+			"pt-BR": "Não há credencial disponível para {0}.",
+			"de": "Für {0} sind keine Zugangsdaten verfügbar.",
+			"es": "No hay credenciales disponibles para {0}."
+		},
+		"cli.error.credentialDenied": {
+			"comment": "{0} is a source name or endpoint and stays untranslated.",
+			"en": "The source denied the credential for {0}.",
+			"zh-Hans": "数据源拒绝了 {0} 的凭据。",
+			"ja": "データソースが {0} の認証情報を拒否しました。",
+			"pt-BR": "A fonte recusou a credencial de {0}.",
+			"de": "Die Datenquelle hat die Zugangsdaten für {0} abgelehnt.",
+			"es": "El origen rechazó las credenciales de {0}."
+		},
+		"cli.error.credentialEndpointMismatch": {
+			"comment": "{0} is a source name or endpoint and stays untranslated.",
+			"en": "The credential for {0} is bound to a different endpoint.",
+			"zh-Hans": "{0} 的凭据绑定到了其他端点。",
+			"ja": "{0} の認証情報は別のエンドポイントにバインドされています。",
+			"pt-BR": "A credencial de {0} está vinculada a outro endpoint.",
+			"de": "Die Zugangsdaten für {0} sind an einen anderen Endpunkt gebunden.",
+			"es": "Las credenciales de {0} están vinculadas a otro endpoint."
+		},
+		"cli.error.credentialDisabled": {
+			"comment": "{0} is a source name or endpoint and stays untranslated.",
+			"en": "The credential profile for {0} is disabled.",
+			"zh-Hans": "{0} 的凭据配置已禁用。",
+			"ja": "{0} の認証情報プロファイルは無効です。",
+			"pt-BR": "O perfil de credencial de {0} está desativado.",
+			"de": "Das Zugangsdatenprofil für {0} ist deaktiviert.",
+			"es": "El perfil de credenciales de {0} está desactivado."
+		},
+		"cli.error.sourceUnavailable": {
+			"comment": "{0} is a source name and {1} the underlying reason; both stay untranslated.",
+			"en": "Source {0} is unavailable: {1}",
+			"zh-Hans": "数据源 {0} 不可用：{1}",
+			"ja": "データソース {0} を利用できません: {1}",
+			"pt-BR": "A fonte {0} não está disponível: {1}",
+			"de": "Datenquelle {0} ist nicht verfügbar: {1}",
+			"es": "El origen {0} no está disponible: {1}"
+		},
+		"cli.error.unsupported": {
+			"comment": "{0} is a feature or format name and stays untranslated.",
+			"en": "This build does not support {0}.",
+			"zh-Hans": "此构建不支持 {0}。",
+			"ja": "このビルドは {0} をサポートしていません。",
+			"pt-BR": "Esta compilação não oferece suporte a {0}.",
+			"de": "Dieser Build unterstützt {0} nicht.",
+			"es": "Esta compilación no admite {0}."
+		},
+		"cli.error.cancelled": {
+			"comment": "Used when the caller interrupts an operation.",
+			"en": "Operation cancelled.",
+			"zh-Hans": "操作已取消。",
+			"ja": "操作はキャンセルされました。",
+			"pt-BR": "Operação cancelada.",
+			"de": "Vorgang abgebrochen.",
+			"es": "Operación cancelada."
+		},
+		"cli.error.internal": {
+			"comment": "{0} is the underlying internal detail and stays untranslated.",
+			"en": "Internal error: {0}",
+			"zh-Hans": "内部错误：{0}",
+			"ja": "内部エラー: {0}",
+			"pt-BR": "Erro interno: {0}",
+			"de": "Interner Fehler: {0}",
+			"es": "Error interno: {0}"
+		},
+		"cli.error.unsupportedLocale": {
+			"comment": "{0} is the requested tag and {1} the supported tag list; both stay untranslated.",
+			"en": "Unsupported locale '{0}'. Supported locales: {1}.",
+			"zh-Hans": "不支持的区域设置“{0}”。支持的区域设置：{1}。",
+			"ja": "サポートされていないロケール「{0}」です。サポートされるロケール: {1}。",
+			"pt-BR": "Localidade não suportada: '{0}'. Localidades suportadas: {1}.",
+			"de": "Nicht unterstützte Spracheinstellung „{0}“. Unterstützte Spracheinstellungen: {1}.",
+			"es": "Configuración regional no admitida: '{0}'. Configuraciones admitidas: {1}."
+		},
+		"cli.table.null": {
+			"comment": "Marker for a SQL NULL cell. NULL is a SQL keyword and stays untranslated.",
+			"en": "NULL",
+			"zh-Hans": "NULL",
+			"ja": "NULL",
+			"pt-BR": "NULL",
+			"de": "NULL",
+			"es": "NULL"
+		},
+		"cli.table.empty": {
+			"comment": "Marker for a text cell that is present but empty.",
+			"en": "empty",
+			"zh-Hans": "空",
+			"ja": "空",
+			"pt-BR": "vazio",
+			"de": "leer",
+			"es": "vacío"
+		},
+		"cli.table.rowsCount": {
+			"comment": "Table footer. {count} is a row count; use the language's plural categories.",
+			"en": {
+				"one": "{count} row",
+				"other": "{count} rows"
+			},
+			"zh-Hans": {
+				"other": "{count} 行"
+			},
+			"ja": {
+				"other": "{count} 行"
+			},
+			"pt-BR": {
+				"one": "{count} linha",
+				"other": "{count} linhas"
+			},
+			"de": {
+				"one": "{count} Zeile",
+				"other": "{count} Zeilen"
+			},
+			"es": {
+				"one": "{count} fila",
+				"other": "{count} filas"
+			}
+		},
+		"cli.table.moreRows": {
+			"comment": "Table footer after the visible rows. {count} is the number of rows not shown.",
+			"en": {
+				"one": "… {count} more row",
+				"other": "… {count} more rows"
+			},
+			"zh-Hans": {
+				"other": "……还有 {count} 行"
+			},
+			"ja": {
+				"other": "…ほか {count} 行"
+			},
+			"pt-BR": {
+				"one": "… mais {count} linha",
+				"other": "… mais {count} linhas"
+			},
+			"de": {
+				"one": "… {count} weitere Zeile",
+				"other": "… {count} weitere Zeilen"
+			},
+			"es": {
+				"one": "… {count} fila más",
+				"other": "… {count} filas más"
+			}
+		},
+		"cli.table.columnsOmitted": {
+			"comment": "Table footer when the width hides columns. {count} is the number of hidden columns.",
+			"en": {
+				"one": "{count} column omitted",
+				"other": "{count} columns omitted"
+			},
+			"zh-Hans": {
+				"other": "已省略 {count} 列"
+			},
+			"ja": {
+				"other": "{count} 列を省略"
+			},
+			"pt-BR": {
+				"one": "{count} coluna omitida",
+				"other": "{count} colunas omitidas"
+			},
+			"de": {
+				"one": "{count} Spalte ausgelassen",
+				"other": "{count} Spalten ausgelassen"
+			},
+			"es": {
+				"one": "{count} columna omitida",
+				"other": "{count} columnas omitidas"
+			}
+		},
+		"cli.prompt.username": {
+			"comment": "Interactive credential prompt label. A space follows the colon when the prompt is written.",
+			"en": "Username:",
+			"zh-Hans": "用户名：",
+			"ja": "ユーザー名:",
+			"pt-BR": "Usuário:",
+			"de": "Benutzername:",
+			"es": "Nombre de usuario:"
+		},
+		"cli.prompt.password": {
+			"comment": "Interactive credential prompt label. A space follows the colon when the prompt is written.",
+			"en": "Password:",
+			"zh-Hans": "密码：",
+			"ja": "パスワード:",
+			"pt-BR": "Senha:",
+			"de": "Passwort:",
+			"es": "Contraseña:"
+		},
+		"cli.prompt.confirmPassword": {
+			"comment": "Interactive credential prompt label. A space follows the colon when the prompt is written.",
+			"en": "Confirm password:",
+			"zh-Hans": "确认密码：",
+			"ja": "パスワードの確認:",
+			"pt-BR": "Confirmar senha:",
+			"de": "Passwort bestätigen:",
+			"es": "Confirmar contraseña:"
+		},
+		"cli.prompt.destination": {
+			"comment": "Prompt label for the destination path. A space follows the colon when the prompt is written.",
+			"en": "Destination:",
+			"zh-Hans": "目标：",
+			"ja": "保存先:",
+			"pt-BR": "Destino:",
+			"de": "Ziel:",
+			"es": "Destino:"
+		},
+		"cli.capabilities.heading.commands": {
+			"comment": "Capabilities report heading for the implemented command list.",
+			"en": "Commands",
+			"zh-Hans": "命令",
+			"ja": "コマンド",
+			"pt-BR": "Comandos",
+			"de": "Befehle",
+			"es": "Comandos"
+		},
+		"cli.capabilities.heading.features": {
+			"comment": "Capabilities report heading for feature flags.",
+			"en": "Features",
+			"zh-Hans": "功能",
+			"ja": "機能",
+			"pt-BR": "Recursos",
+			"de": "Funktionen",
+			"es": "Funciones"
+		},
+		"cli.capabilities.heading.drivers": {
+			"comment": "Capabilities report heading for the database drivers compiled into this build.",
+			"en": "Database drivers",
+			"zh-Hans": "数据库驱动",
+			"ja": "データベースドライバ",
+			"pt-BR": "Drivers de banco de dados",
+			"de": "Datenbanktreiber",
+			"es": "Controladores de base de datos"
+		},
+		"cli.capabilities.heading.formats": {
+			"comment": "Capabilities report heading for the export formats compiled into this build.",
+			"en": "Export formats",
+			"zh-Hans": "导出格式",
+			"ja": "エクスポート形式",
+			"pt-BR": "Formatos de exportação",
+			"de": "Exportformate",
+			"es": "Formatos de exportación"
+		},
+		"cli.capabilities.heading.languages": {
+			"comment": "Capabilities report heading for the interface languages this build provides.",
+			"en": "Interface languages",
+			"zh-Hans": "界面语言",
+			"ja": "表示言語",
+			"pt-BR": "Idiomas da interface",
+			"de": "Oberflächensprachen",
+			"es": "Idiomas de interfaz"
+		},
+		"cli.capabilities.available": {
+			"comment": "Status word for a capability that is present.",
+			"en": "available",
+			"zh-Hans": "可用",
+			"ja": "利用可能",
+			"pt-BR": "disponível",
+			"de": "verfügbar",
+			"es": "disponible"
+		},
+		"cli.capabilities.unavailable": {
+			"comment": "Status word for a capability that is not present.",
+			"en": "unavailable",
+			"zh-Hans": "不可用",
+			"ja": "利用不可",
+			"pt-BR": "indisponível",
+			"de": "nicht verfügbar",
+			"es": "no disponible"
+		},
+		"cli.doctor.heading": {
+			"comment": "Heading for the doctor report. The command name 'doctor' itself is not translated.",
+			"en": "Doctor",
+			"zh-Hans": "诊断",
+			"ja": "診断",
+			"pt-BR": "Diagnóstico",
+			"de": "Diagnose",
+			"es": "Diagnóstico"
+		},
+		"cli.doctor.check.installation": {
+			"comment": "Doctor check label for the installed binary and its resources.",
+			"en": "Installation",
+			"zh-Hans": "安装",
+			"ja": "インストール",
+			"pt-BR": "Instalação",
+			"de": "Installation",
+			"es": "Instalación"
+		},
+		"cli.doctor.check.drivers": {
+			"comment": "Doctor check label for the database drivers compiled into this build.",
+			"en": "Database drivers",
+			"zh-Hans": "数据库驱动",
+			"ja": "データベースドライバ",
+			"pt-BR": "Drivers de banco de dados",
+			"de": "Datenbanktreiber",
+			"es": "Controladores de base de datos"
+		},
+		"cli.doctor.check.credentials": {
+			"comment": "Doctor check label for the platform credential provider.",
+			"en": "Credential store",
+			"zh-Hans": "凭据存储",
+			"ja": "認証情報ストア",
+			"pt-BR": "Armazenamento de credenciais",
+			"de": {
+				"value": "Zugangsdatenspeicher",
+				"review": true
+			},
+			"es": "Almacén de credenciales"
+		},
+		"cli.doctor.check.locales": {
+			"comment": "Doctor check label for the interface languages this build provides.",
+			"en": "Interface languages",
+			"zh-Hans": "界面语言",
+			"ja": "表示言語",
+			"pt-BR": "Idiomas da interface",
+			"de": "Oberflächensprachen",
+			"es": "Idiomas de interfaz"
+		},
+		"cli.doctor.check.messages": {
+			"comment": "Doctor check label for the loaded Messages.json registry.",
+			"en": "Message registry",
+			"zh-Hans": "消息注册表",
+			"ja": "メッセージレジストリ",
+			"pt-BR": "Registro de mensagens",
+			"de": {
+				"value": "Meldungsregistrierung",
+				"review": true
+			},
+			"es": "Registro de mensajes"
+		},
+		"cli.doctor.status.ok": {
+			"comment": "Doctor status word for a passing check.",
+			"en": "OK",
+			"zh-Hans": "OK",
+			"ja": "OK",
+			"pt-BR": "OK",
+			"de": "OK",
+			"es": "OK"
+		},
+		"cli.doctor.status.warning": {
+			"comment": "Doctor status word for a non-fatal problem.",
+			"en": "Warning",
+			"zh-Hans": "警告",
+			"ja": "警告",
+			"pt-BR": "Aviso",
+			"de": "Warnung",
+			"es": "Advertencia"
+		},
+		"cli.doctor.status.error": {
+			"comment": "Doctor status word for a failing check.",
+			"en": "Error",
+			"zh-Hans": "错误",
+			"ja": "エラー",
+			"pt-BR": "Erro",
+			"de": "Fehler",
+			"es": "Error"
+		},
+		"cli.doctor.summary.ok": {
+			"comment": "Doctor summary after all checks pass. {count} is a check count; use the language's plural categories.",
+			"en": {
+				"one": "{count} check passed",
+				"other": "{count} checks passed"
+			},
+			"zh-Hans": {
+				"other": "{count} 项检查通过"
+			},
+			"ja": {
+				"other": "{count} 件のチェックに合格しました"
+			},
+			"pt-BR": {
+				"one": "{count} verificação aprovada",
+				"other": "{count} verificações aprovadas"
+			},
+			"de": {
+				"one": "{count} Prüfung bestanden",
+				"other": "{count} Prüfungen bestanden"
+			},
+			"es": {
+				"one": "{count} comprobación superada",
+				"other": "{count} comprobaciones superadas"
+			}
+		},
+		"cli.doctor.summary.problems": {
+			"comment": "Doctor summary when checks fail. {count} is a problem count; use the language's plural categories.",
+			"en": {
+				"one": "{count} problem found",
+				"other": "{count} problems found"
+			},
+			"zh-Hans": {
+				"other": "发现 {count} 个问题"
+			},
+			"ja": {
+				"other": "{count} 件の問題が見つかりました"
+			},
+			"pt-BR": {
+				"one": "{count} problema encontrado",
+				"other": "{count} problemas encontrados"
+			},
+			"de": {
+				"one": "{count} Problem gefunden",
+				"other": "{count} Probleme gefunden"
+			},
+			"es": {
+				"one": "{count} problema encontrado",
+				"other": "{count} problemas encontrados"
+			}
+		},
+		"cli.help.start": {
+			"comment": "Heading for the first-run examples",
+			"en": "Start here",
+			"zh-Hans": "从这里开始",
+			"ja": "ここから始める",
+			"pt-BR": "Comece aqui",
+			"de": "Erste Schritte",
+			"es": "Empiece aquí"
+		},
+		"cli.help.learn": {
+			"comment": "Heading for help and discovery hints",
+			"en": "Learn",
+			"zh-Hans": "了解",
+			"ja": "学ぶ",
+			"pt-BR": "Aprender",
+			"de": "Lernen",
+			"es": "Aprender"
+		},
+		"cli.help.group.run": {
+			"comment": "Command group heading",
+			"en": "Run",
+			"zh-Hans": "运行",
+			"ja": "実行",
+			"pt-BR": "Executar",
+			"de": "Ausführen",
+			"es": "Ejecutar"
+		},
+		"cli.help.group.reports": {
+			"comment": "Command group heading",
+			"en": "Work with reports",
+			"zh-Hans": "处理报表",
+			"ja": "レポートを扱う",
+			"pt-BR": "Trabalhar com relatórios",
+			"de": "Mit Berichten arbeiten",
+			"es": "Trabajar con informes"
+		},
+		"cli.help.group.discover": {
+			"comment": "Command group heading",
+			"en": "Discover",
+			"zh-Hans": "发现",
+			"ja": "見つける",
+			"pt-BR": "Descobrir",
+			"de": "Entdecken",
+			"es": "Descubrir"
+		},
+		"cli.help.group.credentials": {
+			"comment": "Command group heading",
+			"en": "Credentials",
+			"zh-Hans": "凭据",
+			"ja": "認証情報",
+			"pt-BR": "Credenciais",
+			"de": "Zugangsdaten",
+			"es": "Credenciales"
+		},
+		"cli.help.group.automate": {
+			"comment": "Command group heading",
+			"en": "Automate",
+			"zh-Hans": "自动化",
+			"ja": "自動化",
+			"pt-BR": "Automatizar",
+			"de": "Automatisieren",
+			"es": "Automatizar"
+		},
+		"cli.help.starter.demo": {
+			"comment": "First-run example",
+			"en": "Try a local two-source join",
+			"zh-Hans": "试用本地双源联接",
+			"ja": "ローカルで2つのソースを結合してみる",
+			"pt-BR": "Experimente uma junção local de duas fontes",
+			"de": "Einen lokalen Join aus zwei Quellen ausprobieren",
+			"es": "Pruebe una combinación local de dos fuentes"
+		},
+		"cli.help.starter.run": {
+			"comment": "First-run example",
+			"en": "Run a query against bound sources",
+			"zh-Hans": "对已绑定源运行查询",
+			"ja": "バインド済みソースに対してクエリを実行",
+			"pt-BR": "Executar uma consulta em fontes vinculadas",
+			"de": "Eine Abfrage gegen gebundene Quellen ausführen",
+			"es": "Ejecutar una consulta en fuentes vinculadas"
+		},
+		"cli.help.starter.inspect": {
+			"comment": "First-run example",
+			"en": "See a report's sources and queries",
+			"zh-Hans": "查看报表的源和查询",
+			"ja": "レポートのソースとクエリを確認",
+			"pt-BR": "Ver as fontes e consultas de um relatório",
+			"de": "Quellen und Abfragen eines Berichts anzeigen",
+			"es": "Ver las fuentes y consultas de un informe"
+		},
+		"cli.help.starter.refresh": {
+			"comment": "First-run example",
+			"en": "Replace its cached results",
+			"zh-Hans": "替换其缓存结果",
+			"ja": "キャッシュされた結果を置き換える",
+			"pt-BR": "Substituir os resultados em cache",
+			"de": "Die zwischengespeicherten Ergebnisse ersetzen",
+			"es": "Reemplazar sus resultados en caché"
+		},
+		"cli.help.starter.result": {
+			"comment": "First-run example",
+			"en": "Read cached rows offline",
+			"zh-Hans": "离线读取缓存行",
+			"ja": "キャッシュされた行をオフラインで読む",
+			"pt-BR": "Ler linhas em cache offline",
+			"de": "Zwischengespeicherte Zeilen offline lesen",
+			"es": "Leer filas en caché sin conexión"
+		},
+		"cli.help.starter.export": {
+			"comment": "First-run example",
+			"en": "Refresh and export",
+			"zh-Hans": "刷新并导出",
+			"ja": "更新してエクスポート",
+			"pt-BR": "Atualizar e exportar",
+			"de": "Aktualisieren und exportieren",
+			"es": "Actualizar y exportar"
+		}
+	}
+}

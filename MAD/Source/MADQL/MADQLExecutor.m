@@ -8,6 +8,8 @@
 #import "MADQLExecutor.h"
 #import "MADQLError.h"
 
+#import <CoreFoundation/CoreFoundation.h>
+
 #import "MADDatabase+Constructor.h"
 #import "MADDatabaseConnection+Constructor.h"
 
@@ -155,6 +157,42 @@ static id MADQLNormalizedValue(id value, MADQueryValueKind kind) {
 			return [value description];
 	}
 	return value;
+}
+
+static MADQueryValueKind MADQLKindForValue(id value) {
+	if (value == nil || [value isKindOfClass: [NSNull class]]) return MADQueryValueKindNull;
+	if ([value isKindOfClass: [NSNumber class]]) {
+		return CFNumberIsFloatType((CFNumberRef)value) ? MADQueryValueKindNumber : MADQueryValueKindInteger;
+	}
+	if ([value isKindOfClass: [NSData class]]) return MADQueryValueKindBinary;
+	if ([value isKindOfClass: [NSDate class]] || [value isKindOfClass: [NSDateComponents class]]) {
+		return MADQueryValueKindTimestamp;
+	}
+	if ([value isKindOfClass: [NSString class]]) return MADQueryValueKindText;
+	return MADQueryValueKindText;
+}
+
+/// A driver that prepares an aliased projection before its first row reports a
+/// Null type for the alias.  Infer the kind from the values once they exist, so
+/// the machine result (and JSON) keep the type the data actually has.
+static NSArray<MADQueryColumn *> *MADQLInferredColumns(NSArray<MADQueryColumn *> *columns,
+													   NSArray<NSArray *> *rows) {
+	NSMutableArray<MADQueryColumn *> *result = [NSMutableArray arrayWithCapacity: columns.count];
+	for (NSUInteger c = 0; c < columns.count; c++) {
+		MADQueryColumn *column = columns[c];
+		MADQueryValueKind kind = column.kind;
+		if (kind == MADQueryValueKindNull || kind == MADQueryValueKindUnknown) {
+			kind = MADQueryValueKindUnknown;
+			for (NSArray *row in rows) {
+				id value = c < row.count ? row[c] : nil;
+				if (value == nil || [value isKindOfClass: [NSNull class]]) continue;
+				kind = MADQLKindForValue(value);
+				break;
+			}
+		}
+		[result addObject: [[MADQueryColumn alloc] initWithKey: column.key name: column.name kind: kind]];
+	}
+	return result;
 }
 
 static unsigned long long MADQLApproximateBytesForValue(id value) {
@@ -764,6 +802,7 @@ static void MADQLDecimalAverageFinal(sqlite3_context *context) {
 		return NO;
 	}
 
+	columns = [MADQLInferredColumns(columns, rows) mutableCopy];
 	_columnsByQuery[query.symbol] = columns;
 	_rowsByQuery[query.symbol] = rows;
 	if (![self materializeRows: rows columns: columns forQuery: query error: error]) return NO;
@@ -841,7 +880,14 @@ static void MADQLDecimalAverageFinal(sqlite3_context *context) {
 										   @"execute", session.source.logicalName, query.symbol);
 		return NO;
 	}
-	if (![self insertRows: readRows intoTable: tableName columns: readColumns error: error]) return NO;
+	NSArray<MADQueryColumn *> *inferredRead = MADQLInferredColumns(readColumns, readRows);
+	for (NSUInteger i = 0; i < inferredRead.count; i++) {
+		kinds[read.aliases[i]] = @([inferredRead[i] kind]);
+	}
+	for (NSUInteger i = 0; i < references.count && i < inferredRead.count; i++) {
+		kinds[references[i]] = @([inferredRead[i] kind]);
+	}
+	if (![self insertRows: readRows intoTable: tableName columns: inferredRead error: error]) return NO;
 
 	MADQLSourceSQL *sql = [self localAggregateSQLForQuery: query
 												tableName: tableName
@@ -930,6 +976,7 @@ static void MADQLDecimalAverageFinal(sqlite3_context *context) {
 	sqlite3_finalize(statementHandle);
 	if (!success) return NO;
 
+	columns = MADQLInferredColumns(columns, rows);
 	_columnsByQuery[query.symbol] = columns;
 	_rowsByQuery[query.symbol] = rows;
 	if (![self materializeRows: rows columns: columns forQuery: query error: error]) return NO;

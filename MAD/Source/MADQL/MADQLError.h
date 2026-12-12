@@ -46,6 +46,7 @@ FOUNDATION_EXPORT NSString * const MADQLDiagnosticCodeErrorKey;	// NSString, e.g
 FOUNDATION_EXPORT NSString * const MADQLQuerySymbolErrorKey;	// NSString
 FOUNDATION_EXPORT NSString * const MADQLSourceNameErrorKey;		// NSString
 FOUNDATION_EXPORT NSString * const MADQLPhaseErrorKey;			// NSString
+FOUNDATION_EXPORT NSString * const MADQLReasonErrorKey;			// NSString
 
 FOUNDATION_EXPORT MADQLErrorCode MADQLErrorCodeForDiagnostic(NSString *diagnosticCode);
 

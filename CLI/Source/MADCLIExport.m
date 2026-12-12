@@ -18,6 +18,7 @@
 #import <MAD/MADDocumentDataProtocol.h>
 #import <MAD/MADReportExporting.h>
 #import <MAD/MADReportExporterRegistry.h>
+#import "MADCLIGenerations.h"
 
 #import <MADFoundation/MADCredential.h>
 
@@ -60,6 +61,11 @@ static MADCLIDocument *MADCLIOpenRefreshedDocument(MADCLIInvocation *invocation,
 		MADCLIError(@"refresh failed: %@", MADCLIDescriptionForError(error));
 		*exitCode = MADCLIExitQueryFailed;
 		return nil;
+	}
+
+	NSError *manifestError = nil;
+	if (!MADCLIWriteGenerationManifest(cliDocument.document, &manifestError) && manifestError != nil) {
+		MADCLIVerbose(invocation, @"generation receipt not written: %@", MADCLIDescriptionForError(manifestError));
 	}
 
 	return cliDocument;

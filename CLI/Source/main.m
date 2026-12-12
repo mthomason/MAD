@@ -7,6 +7,7 @@
 
 #import <Foundation/Foundation.h>
 #import "MADCLI.h"
+#import "MADCLIParser.h"
 
 int main(int argc, const char *argv[]) {
 	@autoreleasepool {
@@ -14,6 +15,13 @@ int main(int argc, const char *argv[]) {
 		NSMutableArray <NSString *> *arguments = [NSMutableArray array];
 		for (int i = 1; i < argc; i++) {
 			[arguments addObject: [NSString stringWithUTF8String: argv[i]]];
+		}
+
+		// The shipped verbs keep their exact grammar, output and exit codes
+		// through the legacy dispatcher.  Everything else -- a new option, a new
+		// command, help and version -- runs through the registry-based parser.
+		if (!MADCLIIsLegacyInvocation(arguments)) {
+			return MADCLIMain(arguments);
 		}
 
 		NSError *parseError = nil;

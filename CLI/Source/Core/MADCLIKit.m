@@ -1,0 +1,438 @@
+//  Copyright © 2012-2026 Michael Thomason. SPDX-License-Identifier: MIT
+
+//
+//  MADCLIKit.m
+//  mad
+//
+
+#import "MADCLIKit.h"
+#import "MADCLI.h"
+#import "MADCLILocalization.h"
+
+#import <MAD/MADQLError.h>
+#import <MAD/MADQLProgram.h>
+#import <MADFoundation/MADURLFactory.h>
+
+NSInteger MADCLICommandContractVersion = 1;
+
+#pragma mark - Errors
+
+@implementation MADCLICommandError
+
++ (instancetype)errorWithCode:(NSString *)code
+					   reason:(NSString *)reason
+					  message:(NSString *)message
+						phase:(NSString *)phase {
+	MADCLICommandError *error = [[MADCLICommandError alloc] init];
+	error.code = code.length > 0 ? code : @"E_INTERNAL";
+	error.reason = reason;
+	error.message = message.length > 0 ? message : @"The command failed.";
+	error.phase = phase;
+	error.arguments = @[];
+	error.span = NSMakeRange(NSNotFound, 0);
+	return error;
+}
+
+- (NSDictionary *)JSONObject {
+	NSMutableDictionary *object = [NSMutableDictionary dictionary];
+	object[@"code"] = self.code;
+	if (self.reason.length > 0) object[@"reason"] = self.reason;
+	if (self.phase.length > 0) object[@"phase"] = self.phase;
+	object[@"message"] = self.message;
+	if (self.messageId.length > 0) object[@"messageId"] = self.messageId;
+	if (self.arguments.count > 0) object[@"arguments"] = self.arguments;
+	object[@"retryable"] = self.retryable ? @YES : @NO;
+	if (self.queryId != nil) object[@"queryId"] = self.queryId;
+	if (self.sourceName.length > 0) object[@"source"] = self.sourceName;
+	if (self.fieldKey.length > 0) object[@"field"] = self.fieldKey;
+	if (self.span.location != NSNotFound) {
+		object[@"span"] = @{ @"startByte": @(self.span.location),
+							 @"endByte": @(self.span.location + self.span.length) };
+	}
+	return object;
+}
+
+- (MADCLIExitStatus)exitStatus {
+	NSString *code = self.code;
+	if ([code isEqualToString: @"E_USAGE"]) return MADCLIExitStatusUsage;
+	if ([code isEqualToString: @"E_INPUT"]) return MADCLIExitStatusInput;
+	if ([code isEqualToString: @"E_OUTPUT"] || [code isEqualToString: @"E_DELIVERY"]) return MADCLIExitStatusOutput;
+	if ([code isEqualToString: @"E_CONFLICT"]) return MADCLIExitStatusConflict;
+	// A static check failure is a validation failure even when its code is
+	// E_SOURCE; the same code at execution time is exit 4.
+	if (([self.phase isEqualToString: @"check"] || [self.phase isEqualToString: @"parse"] ||
+		 [self.phase isEqualToString: @"validate"] || [self.phase isEqualToString: @"bind"]) &&
+		![code isEqualToString: @"E_CREDENTIAL"] && [code hasPrefix: @"E_"]) {
+		return MADCLIExitStatusValidation;
+	}
+	if ([code isEqualToString: @"E_DENIED"]) return MADCLIExitStatusDenied;
+	if ([code isEqualToString: @"E_CANCELLED"]) return MADCLIExitStatusCancelled;
+	if ([code isEqualToString: @"E_INTERNAL"]) return MADCLIExitStatusInternal;
+	if ([code isEqualToString: @"E_SOURCE"] || [code isEqualToString: @"E_CREDENTIAL"] ||
+		[code isEqualToString: @"E_QUERY"] || [code isEqualToString: @"E_LIMIT"] ||
+		[code isEqualToString: @"E_TIMEOUT"] || [code isEqualToString: @"E_NO_RESULT"] ||
+		[code isEqualToString: @"E_STALE"] || [code isEqualToString: @"E_GENERATION"]) {
+		return MADCLIExitStatusExecution;
+	}
+	if ([code hasPrefix: @"E_"]) return MADCLIExitStatusValidation;
+	return MADCLIExitStatusExecution;
+}
+
+@end
+
+@implementation MADCLIOutcome
+
++ (instancetype)success { return [self successWithBody: @{}]; }
+
++ (instancetype)successWithBody:(NSDictionary<NSString *, id> *)body {
+	MADCLIOutcome *outcome = [[MADCLIOutcome alloc] init];
+	outcome.status = MADCLIExitStatusSuccess;
+	outcome.body = body ?: @{};
+	return outcome;
+}
+
++ (instancetype)failure:(MADCLICommandError *)error {
+	MADCLIOutcome *outcome = [[MADCLIOutcome alloc] init];
+	outcome.error = error;
+	outcome.status = error.exitStatus;
+	outcome.body = @{};
+	return outcome;
+}
+
++ (instancetype)failureWithCode:(NSString *)code message:(NSString *)message {
+	return [self failure: [MADCLICommandError errorWithCode: code reason: nil message: message phase: nil]];
+}
+
+- (NSDictionary *)envelopeForCommand:(NSString *)command {
+	NSMutableDictionary *object = [NSMutableDictionary dictionary];
+	object[@"ok"] = self.error == nil ? @YES : @NO;
+	object[@"command"] = command;
+	object[@"commandContractVersion"] = @(MADCLICommandContractVersion);
+	if (self.error != nil) {
+		object[@"error"] = [self.error JSONObject];
+	} else {
+		[object addEntriesFromDictionary: self.body];
+	}
+	return object;
+}
+
+@end
+
+#pragma mark - Options
+
+@implementation MADCLIOptions
+
+- (instancetype)initWithValues:(NSDictionary<NSString *, NSArray<NSString *> *> *)values {
+	if (self = [super init]) {
+		_values = [values copy];
+	}
+	return self;
+}
+
+- (BOOL)hasOptionNamed:(NSString *)name { return self.values[name] != nil; }
+
+- (NSString *)stringForOptionNamed:(NSString *)name {
+	return self.values[name].lastObject;
+}
+
+- (NSArray<NSString *> *)stringsForOptionNamed:(NSString *)name {
+	return self.values[name] ?: @[];
+}
+
+- (BOOL)boolForOptionNamed:(NSString *)name default:(BOOL)defaultValue {
+	if (![self hasOptionNamed: name]) return defaultValue;
+	NSString *value = [self stringForOptionNamed: name];
+	if (value.length == 0) return YES;
+	NSString *lower = value.lowercaseString;
+	if ([lower isEqualToString: @"no"] || [lower isEqualToString: @"false"] ||
+		[lower isEqualToString: @"0"] || [lower isEqualToString: @"off"]) return NO;
+	return YES;
+}
+
+- (NSNumber *)integerForOptionNamed:(NSString *)name
+							minimum:(long long)minimum
+							maximum:(long long)maximum
+							  error:(NSError **)error {
+	NSString *value = [self stringForOptionNamed: name];
+	if (value == nil) return nil;
+	NSScanner *scanner = [NSScanner scannerWithString: value];
+	long long number = 0;
+	if (![scanner scanLongLong: &number] || !scanner.isAtEnd || number < minimum || number > maximum) {
+		if (error) *error = MADCLIUsageError([NSString stringWithFormat:
+			@"--%@ needs a number between %lld and %lld, got '%@'.", name, minimum, maximum, value]);
+		return nil;
+	}
+	return @(number);
+}
+
+@end
+
+#pragma mark - Context
+
+@implementation MADCLIContext
+
+- (instancetype)init {
+	if (self = [super init]) {
+		_options = [[MADCLIOptions alloc] initWithValues: @{}];
+		_operands = @[];
+		_workingDirectory = [NSFileManager defaultManager].currentDirectoryPath ?: @"/";
+		_output = stdout;
+		_errorOutput = stderr;
+		_color = NO;
+	}
+	return self;
+}
+
+- (NSString *)localizedString:(NSString *)messageId fallback:(NSString *)fallback arguments:(NSArray<NSString *> *)arguments {
+	if (messageId.length == 0) return fallback;
+	NSString *localized = [[MADCLILocalization sharedLocalization] stringForMessageId: messageId
+																			 fallback: fallback
+																			arguments: arguments];
+	return localized.length > 0 ? localized : fallback;
+}
+
+- (NSString *)localized:(NSString *)messageId fallback:(NSString *)fallback, ... {
+	va_list arguments;
+	va_start(arguments, fallback);
+	NSString *formatted = [[NSString alloc] initWithFormat: fallback arguments: arguments];
+	va_end(arguments);
+	return [self localizedString: messageId fallback: formatted arguments: @[]];
+}
+
+- (void)writeText:(NSString *)text {
+	if (text.length == 0) return;
+	fwrite(text.UTF8String, 1, [text lengthOfBytesUsingEncoding: NSUTF8StringEncoding], self.output);
+}
+
+- (void)writeLine:(NSString *)line {
+	[self writeText: line ?: @""];
+	[self writeText: @"\n"];
+}
+
+- (void)writeErrorLine:(NSString *)line {
+	[self writeText: @""];
+	NSString *text = [line stringByAppendingString: @"\n"];
+	fwrite(text.UTF8String, 1, [text lengthOfBytesUsingEncoding: NSUTF8StringEncoding], self.errorOutput);
+}
+
+- (void)writeData:(NSData *)data {
+	if (data.length > 0) fwrite(data.bytes, 1, data.length, self.output);
+}
+
+- (void)writeJSONObject:(NSDictionary *)object {
+	NSError *error = nil;
+	NSData *data = MADCLIJSONData(object, &error);
+	if (data == nil) {
+		MADCLICommandError *typed = MADCLIErrorFromNSError(error, @"E_INTERNAL");
+		NSData *fallback = MADCLIJSONData(@{ @"ok": @NO,
+											@"command": self.commandPath ?: @"",
+											@"commandContractVersion": @(MADCLICommandContractVersion),
+											@"error": [typed JSONObject] }, NULL);
+		if (fallback != nil) [self writeData: fallback];
+		return;
+	}
+	[self writeData: data];
+}
+
+- (NSString *)resolvePath:(NSString *)path {
+	if (path.length == 0) return path;
+	if ([path isEqualToString: @"-"]) return path;
+	if (path.isAbsolutePath) return path;
+	return [self.workingDirectory stringByAppendingPathComponent: path].stringByStandardizingPath;
+}
+
+@end
+
+#pragma mark - Registry
+
+@implementation MADCLIOptionSpec
++ (instancetype)flag:(NSString *)name summary:(NSString *)summary {
+	MADCLIOptionSpec *spec = [[MADCLIOptionSpec alloc] init];
+	spec.name = name;
+	spec.takesValue = NO;
+	spec.summary = summary;
+	return spec;
+}
++ (instancetype)value:(NSString *)name summary:(NSString *)summary {
+	MADCLIOptionSpec *spec = [[MADCLIOptionSpec alloc] init];
+	spec.name = name;
+	spec.takesValue = YES;
+	spec.summary = summary;
+	return spec;
+}
++ (instancetype)repeatableValue:(NSString *)name summary:(NSString *)summary {
+	MADCLIOptionSpec *spec = [self value: name summary: summary];
+	spec.repeatable = YES;
+	return spec;
+}
+@end
+
+@implementation MADCLICommandSpec
+- (instancetype)init {
+	if (self = [super init]) {
+		_operandNames = @[];
+		_options = @[];
+		_examples = @[];
+		_group = @"";
+		_summary = @"";
+	}
+	return self;
+}
+- (BOOL)isAlias { return self.canonicalPath.length > 0; }
+@end
+
+@interface MADCLICommandRegistry ()
+@property (nonatomic, strong) NSMutableArray<MADCLICommandSpec *> *mutableCommands;
+@end
+
+@implementation MADCLICommandRegistry
+
++ (instancetype)sharedRegistry {
+	static MADCLICommandRegistry *registry;
+	static dispatch_once_t once;
+	dispatch_once(&once, ^{
+		registry = [[MADCLICommandRegistry alloc] init];
+	});
+	return registry;
+}
+
+- (instancetype)init {
+	if (self = [super init]) {
+		_mutableCommands = [NSMutableArray array];
+	}
+	return self;
+}
+
+- (NSArray<MADCLICommandSpec *> *)commands { return [self.mutableCommands copy]; }
+
+- (void)registerSpec:(MADCLICommandSpec *)spec {
+	if (spec == nil) return;
+	[self.mutableCommands addObject: spec];
+}
+
+- (void)registerSpecs:(NSArray<MADCLICommandSpec *> *)specs {
+	[self.mutableCommands addObjectsFromArray: specs];
+}
+
+- (MADCLICommandSpec *)specForPath:(NSString *)path {
+	for (MADCLICommandSpec *spec in self.mutableCommands) {
+		if ([spec.path isEqualToString: path]) return spec;
+	}
+	return nil;
+}
+
+- (MADCLICommandSpec *)specForArguments:(NSArray<NSString *> *)arguments consumed:(NSUInteger *)consumed {
+	MADCLICommandSpec *best = nil;
+	NSUInteger bestCount = 0;
+	for (MADCLICommandSpec *spec in self.mutableCommands) {
+		NSArray<NSString *> *components = [spec.path componentsSeparatedByString: @" "];
+		if (components.count > arguments.count) continue;
+		BOOL matches = YES;
+		for (NSUInteger i = 0; i < components.count; i++) {
+			if (![components[i] isEqualToString: arguments[i]]) { matches = NO; break; }
+		}
+		if (matches && components.count > bestCount) {
+			best = spec;
+			bestCount = components.count;
+		}
+	}
+	if (consumed) *consumed = bestCount;
+	return best;
+}
+
+- (NSString *)canonicalPathForPath:(NSString *)path {
+	MADCLICommandSpec *spec = [self specForPath: path];
+	return spec.canonicalPath.length > 0 ? spec.canonicalPath : path;
+}
+
+@end
+
+#pragma mark - Helpers
+
+NSError *MADCLIUsageError(NSString *message) {
+	return [NSError errorWithDomain: @"MADCLI" code: MADCLIExitStatusUsage
+						   userInfo: @{ NSLocalizedDescriptionKey: message ?: @"Invalid invocation." }];
+}
+
+NSData *MADCLIJSONData(id object, NSError **error) {
+	if (![NSJSONSerialization isValidJSONObject: object]) {
+		if (error) *error = [NSError errorWithDomain: @"MADCLI" code: 1 userInfo: @{
+			NSLocalizedDescriptionKey: @"The JSON output could not be encoded." }];
+		return nil;
+	}
+	NSMutableData *data = [[NSJSONSerialization dataWithJSONObject: object options: 0 error: error] mutableCopy];
+	if (data == nil) return nil;
+	[data appendBytes: "\n" length: 1];
+	return data;
+}
+
+MADCLICommandError *MADCLIErrorFromNSError(NSError *error, NSString *fallbackCode) {
+	if (error == nil) return [MADCLICommandError errorWithCode: fallbackCode reason: nil message: @"The command failed." phase: nil];
+
+	MADCLICommandError *typed = [MADCLICommandError errorWithCode: fallbackCode
+											 reason: nil
+											message: error.localizedDescription ?: @"The command failed."
+											  phase: nil];
+
+	if ([error.domain isEqualToString: MADQLErrorDomain]) {
+		NSString *code = error.userInfo[MADQLDiagnosticCodeErrorKey];
+		if (code.length > 0) typed.code = code;
+		typed.phase = error.userInfo[MADQLPhaseErrorKey];
+		typed.reason = error.userInfo[MADQLReasonErrorKey];
+		typed.sourceName = error.userInfo[MADQLSourceNameErrorKey];
+		typed.queryId = nil;
+		NSArray *diagnostics = error.userInfo[MADQLDiagnosticsErrorKey];
+		if ([diagnostics isKindOfClass: [NSArray class]] && diagnostics.count > 0) {
+			MADQLDiagnostic *first = diagnostics.firstObject;
+			if ([first isKindOfClass: [MADQLDiagnostic class]]) {
+				typed.messageId = first.messageId;
+				typed.arguments = first.arguments;
+				if (first.span != nil && first.span.startByte != NSNotFound) {
+					typed.span = NSMakeRange(first.span.startByte, first.span.endByte - first.span.startByte);
+				}
+			}
+		}
+		return typed;
+	}
+
+	if ([error.domain isEqualToString: @"MADCLI"]) {
+		typed.code = fallbackCode;
+		typed.phase = @"parse";
+	}
+	// Never let an argv secret survive into a diagnostic.
+	NSString *redacted = typed.message;
+	NSRange credentials = [redacted rangeOfString: @"--credentials" options: NSCaseInsensitiveSearch];
+	if (credentials.location != NSNotFound) {
+		redacted = [redacted substringToIndex: credentials.location];
+		redacted = [redacted stringByAppendingString: @"--credentials [redacted]"];
+		typed.message = redacted;
+	}
+	return typed;
+}
+
+NSString *MADCLIExecutionCacheDirectory(void) {
+	NSURL *url = [MADURLFactory newURLCacheFilesDirectoryForFilename: @"mad"];
+	NSString *path = url.path;
+	if (path.length == 0) return NSTemporaryDirectory();
+	[[NSFileManager defaultManager] createDirectoryAtPath: path
+							  withIntermediateDirectories: YES
+											   attributes: @{ NSFilePosixPermissions: @(0700) }
+													error: NULL];
+	return path;
+}
+
+NSDictionary *MADCLIExtendedVersionInfo(void) {
+	NSMutableDictionary *info = [MADCLIEngineInfoDictionary() mutableCopy] ?: [NSMutableDictionary dictionary];
+	NSString *appVersion = MADCLIBuildInfo()[@"MADAppVersion"];
+	if ([appVersion isKindOfClass: [NSString class]]) info[@"appVersion"] = appVersion;
+	info[@"commandContractVersion"] = @(MADCLICommandContractVersion);
+	info[@"madqlVersions"] = @[ @1 ];
+	NSMutableArray *capabilities = [info[@"capabilities"] mutableCopy] ?: [NSMutableArray array];
+	for (NSString *capability in @[ @"madql-standalone-1", @"madql-core-1", @"inspect-json",
+								   @"result", @"generation-pin", @"credentials-v2",
+								   @"row-output", @"localization" ]) {
+		if (![capabilities containsObject: capability]) [capabilities addObject: capability];
+	}
+	info[@"capabilities"] = capabilities;
+	return info;
+}

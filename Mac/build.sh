@@ -8,6 +8,9 @@
 #    ./Mac/build.sh --no-frameworks     build only MAD Designer.app (fast iteration)
 #    ./Mac/build.sh --smoke-test        build and run the end-to-end macOS smoke suite
 #    ./Mac/build.sh --package           build and create MAD-Designer-macOS.zip + .dmg
+#    ./Mac/build.sh --cli               build the native mad command-line tool
+#    ./Mac/build.sh --cli --install-cli DIR
+#                                       install it under DIR (bin/, lib/, share/)
 #
 
 set -euo pipefail
@@ -166,6 +169,39 @@ assemble_app_bundle() {
 		"${LEGACY_SOURCES[@]}" \
 		-o "${MACOS_DIR}/${APP_NAME}"
 
+	# 5b. The native command-line tool rides in the app bundle as well, so the
+	# packaged application and a terminal install are the same build.
+	echo "==> Compiling mad (native command line)..."
+	local cli_sources
+	cli_sources="$(find "${REPO_ROOT}/CLI/Source" -name '*.m' -type f | sort)"
+	# shellcheck disable=SC2046,SC2086
+	xcrun --sdk macosx clang \
+		-fobjc-arc \
+		-g -O2 \
+		-target "arm64-apple-macos${DEPLOYMENT_TARGET}" \
+		-I "${REPO_ROOT}/CLI/Source" \
+		-I "${REPO_ROOT}/CLI/Source/Core" \
+		-I "${REPO_ROOT}/CLI/Source/Commands" \
+		-I "${REPO_ROOT}/CLI/Source/Output" \
+		-I "${REPO_ROOT}/CLI/Source/Credentials" \
+		-I "${REPO_ROOT}/MAD/Source" \
+		-I "${REPO_ROOT}/MAD/Source/MADQL" \
+		-I "${REPO_ROOT}/MADDesigner/Source" \
+		-I "${REPO_ROOT}/MADDesigner/Source/MADStoreLegacy" \
+		-I "${REPO_ROOT}/MADDesigner/Resources/MADFileDefinition" \
+		-F "${FRAMEWORKS_DIR}" \
+		$(framework_flags) \
+		-framework CoreData \
+		-framework CoreGraphics \
+		-framework AppKit \
+		-Wl,-rpath,@executable_path/Frameworks \
+		${cli_sources} \
+		"${TRANSFORMERS[@]}" \
+		"${LEGACY_SOURCES[@]}" \
+		-o "${MACOS_DIR}/mad"
+	cp "${REPO_ROOT}/CLI/Resources/Messages.json" "${RESOURCES_DIR}/Messages.json"
+	cp "${RESOURCES_DIR}/MADBuildInfo.plist" "${MACOS_DIR}/MADBuildInfo.plist"
+
 	# 6. Ad-hoc sign embedded frameworks and app bundle
 	echo "==> Signing ${APP_BUNDLE}..."
 	for fw in "${FRAMEWORKS[@]}"; do
@@ -248,24 +284,137 @@ package_release_artifacts() {
 	ls -lh "${zip_out}" "${dmg_out}"
 }
 
+# The native command-line tool: the same CLI sources the simulator and Linux
+# builds compile, linked against the macOS framework slices and MADHeadlessDocument.
+assemble_cli() {
+	local cli_dir="${BUILD_DIR}/mad-cli"
+	local cli_bin="${cli_dir}/mad"
+	local cli_frameworks="${cli_dir}/Frameworks"
+	echo "==> Assembling the native mad command-line tool..."
+	rm -rf "${cli_dir}"
+	mkdir -p "${cli_dir}/Resources" "${cli_frameworks}"
+
+	local fw
+	for fw in "${FRAMEWORKS[@]}"; do
+		if [[ ! -d "${PRODUCTS}/${fw}.framework" ]]; then
+			echo "ERROR: Missing ${PRODUCTS}/${fw}.framework. Run ./Mac/build.sh without --no-frameworks first." >&2
+			exit 1
+		fi
+		cp -R "${PRODUCTS}/${fw}.framework" "${cli_frameworks}/${fw}.framework"
+	done
+
+	local cli_sources
+	cli_sources="$(find "${REPO_ROOT}/CLI/Source" -name '*.m' -type f | sort)"
+
+	# shellcheck disable=SC2046,SC2086
+	xcrun --sdk macosx clang \
+		-fobjc-arc \
+		-g -O2 \
+		-target "arm64-apple-macos${DEPLOYMENT_TARGET}" \
+		-I "${REPO_ROOT}/CLI/Source" \
+		-I "${REPO_ROOT}/CLI/Source/Core" \
+		-I "${REPO_ROOT}/CLI/Source/Commands" \
+		-I "${REPO_ROOT}/CLI/Source/Output" \
+		-I "${REPO_ROOT}/CLI/Source/Credentials" \
+		-I "${REPO_ROOT}/MAD/Source" \
+		-I "${REPO_ROOT}/MAD/Source/MADQL" \
+		-I "${REPO_ROOT}/MADDesigner/Source" \
+		-I "${REPO_ROOT}/MADDesigner/Source/MADStoreLegacy" \
+		-I "${REPO_ROOT}/MADDesigner/Resources/MADFileDefinition" \
+		-F "${cli_frameworks}" \
+		$(framework_flags) \
+		-framework CoreData \
+		-framework CoreGraphics \
+		-framework AppKit \
+		-Wl,-rpath,@executable_path/Frameworks \
+		${cli_sources} \
+		"${TRANSFORMERS[@]}" \
+		"${LEGACY_SOURCES[@]}" \
+		-o "${cli_bin}"
+
+	cp "${REPO_ROOT}/CLI/Resources/Messages.json" "${cli_dir}/Resources/Messages.json"
+	"${REPO_ROOT}/scripts/dev/build-info.sh" --format plist \
+		--output "${cli_dir}/MADBuildInfo.plist" \
+		--app-version "$(python3 -I "${REPO_ROOT}/scripts/dev/versions.py" read macos_app_version)" \
+		--app-build "$(git -C "${REPO_ROOT}" rev-list --count HEAD 2>/dev/null || echo 0)"
+
+	for fw in "${FRAMEWORKS[@]}"; do
+		codesign --force --sign - "${cli_frameworks}/${fw}.framework" >/dev/null 2>&1
+	done
+	codesign --force --sign - "${cli_bin}" >/dev/null 2>&1
+
+	echo "==> Built: ${cli_bin}"
+	echo "    Run:  ${cli_bin} version"
+}
+
+install_cli() {
+	local prefix="$1"
+	if [[ -z "${prefix}" ]]; then
+		echo "ERROR: --install-cli needs a prefix directory." >&2
+		exit 1
+	fi
+	local cli_dir="${BUILD_DIR}/mad-cli"
+	if [[ ! -x "${cli_dir}/mad" ]]; then
+		echo "ERROR: ${cli_dir}/mad is missing. Run ./Mac/build.sh --cli first." >&2
+		exit 1
+	fi
+	local bin_dir="${prefix}/bin"
+	local lib_dir="${prefix}/lib/mad"
+	local share_dir="${prefix}/share/mad/messages"
+	mkdir -p "${bin_dir}" "${lib_dir}" "${share_dir}"
+	cp "${cli_dir}/mad" "${bin_dir}/mad"
+	cp "${cli_dir}/MADBuildInfo.plist" "${bin_dir}/MADBuildInfo.plist"
+	rm -rf "${lib_dir}/Frameworks"
+	cp -R "${cli_dir}/Frameworks" "${lib_dir}/Frameworks"
+	cp "${cli_dir}/Resources/Messages.json" "${share_dir}/Messages.json"
+	# The binary beside its frameworks, with the shared catalog one level up.
+	if [[ -d "${prefix}/lib/mad/Frameworks" ]]; then
+		ln -sfn "../lib/mad/Frameworks" "${bin_dir}/Frameworks"
+	fi
+	echo "==> Installed ${bin_dir}/mad"
+}
+
 BUILD_FW=1
 RUN_SMOKE=0
 DO_PACKAGE=0
+BUILD_CLI=0
+INSTALL_CLI_PREFIX=""
 
-for arg in "$@"; do
-	case "${arg}" in
+while [[ $# -gt 0 ]]; do
+	case "$1" in
 		--no-frameworks) BUILD_FW=0 ;;
 		--smoke-test) RUN_SMOKE=1 ;;
 		--package) DO_PACKAGE=1 ;;
+		--cli) BUILD_CLI=1 ;;
+		--install-cli)
+			BUILD_CLI=1
+			shift
+			INSTALL_CLI_PREFIX="${1:-}"
+			if [[ -z "${INSTALL_CLI_PREFIX}" ]]; then
+				echo "ERROR: --install-cli needs a prefix directory." >&2
+				exit 1
+			fi
+			;;
 		*)
-			echo "Unknown option: ${arg}" >&2
+			echo "Unknown option: $1" >&2
 			exit 1
 			;;
 	esac
+	shift
 done
 
 if [[ "${BUILD_FW}" -eq 1 ]]; then
 	build_frameworks
+fi
+
+if [[ "${BUILD_CLI}" -eq 1 ]]; then
+	assemble_cli
+	if [[ -n "${INSTALL_CLI_PREFIX}" ]]; then
+		install_cli "${INSTALL_CLI_PREFIX}"
+	fi
+	if [[ "${RUN_SMOKE}" -eq 0 && "${DO_PACKAGE}" -eq 0 ]]; then
+		exit 0
+	fi
 fi
 
 assemble_app_bundle

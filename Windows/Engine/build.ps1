@@ -1466,15 +1466,23 @@ if ($LASTEXITCODE -ne 0) { throw "link failed" }
 # ---------------------------------------------------------------------------
 Write-Host "### CLI (mad.exe)"
 $cliSourceDir = Join-Path $RepoRoot "CLI\Source"
-$cliFlags = @("-fobjc-arc", "-I$cliSourceDir", "-I$Sqlite3Dir")
+$cliFlags = @("-fobjc-arc", "-I$cliSourceDir", "-I$Sqlite3Dir", "-I$madSource")
+foreach ($d in @("Core", "Commands", "Output", "Credentials")) {
+	$cliFlags += "-I$(Join-Path $cliSourceDir $d)"
+}
 foreach ($d in $driverIncludeDirs) { $cliFlags += "-I$d" }
 $cliObjects = New-Object System.Collections.Generic.List[string]
-foreach ($f in (Get-ChildItem -Path $cliSourceDir -Filter *.m -File | Sort-Object Name)) {
+foreach ($f in (Get-ChildItem -Path $cliSourceDir -Filter *.m -File -Recurse | Sort-Object FullName)) {
 	$obj = Join-Path $ObjDir ("cli_" + $f.BaseName + ".obj")
 	Compile-One $f.FullName $obj $cliFlags
 	$cliObjects.Add($obj)
 }
 $madExe = Join-Path $BuildDir "mad.exe"
+# The human message catalog sits beside the binary; the CLI searches Resources.
+$cliResources = Join-Path $BuildDir "Resources"
+New-Item -ItemType Directory -Force -Path $cliResources | Out-Null
+Copy-Item (Join-Path $RepoRoot "CLI\Resources\Messages.json") `
+	(Join-Path $cliResources "Messages.json") -Force
 Write-Host "### linking mad.exe"
 & clang "-fuse-ld=lld" "-fexceptions" "-fobjc-runtime=gnustep-2.2" "-fblocks" "-m64" `
 	"-L$GsLib" @allObjects @cliObjects @archiveLibs @linkLibs `

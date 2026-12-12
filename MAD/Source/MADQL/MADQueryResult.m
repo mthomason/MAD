@@ -85,7 +85,7 @@ static const long long MADQuerySafeIntegerLimit = 9007199254740992LL;
 			}
 			return [NSData data];
 		case MADQueryValueKindNull:
-			return [NSNull null];
+			return value;
 		case MADQueryValueKindText:
 		case MADQueryValueKindDate:
 		case MADQueryValueKindTime:

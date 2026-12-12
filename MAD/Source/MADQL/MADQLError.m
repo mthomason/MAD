@@ -14,6 +14,7 @@ NSString * const MADQLDiagnosticCodeErrorKey	= @"MADQLDiagnosticCode";
 NSString * const MADQLQuerySymbolErrorKey		= @"MADQLQuerySymbol";
 NSString * const MADQLSourceNameErrorKey		= @"MADQLSourceName";
 NSString * const MADQLPhaseErrorKey				= @"MADQLPhase";
+NSString * const MADQLReasonErrorKey			= @"MADQLReason";
 
 MADQLErrorCode MADQLErrorCodeForDiagnostic(NSString *diagnosticCode) {
 	if ([diagnosticCode isEqualToString: @"E_SYNTAX"]) return MADQLErrorSyntax;

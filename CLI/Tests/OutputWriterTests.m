@@ -1,0 +1,652 @@
+//  Copyright © 2012-2026 Michael Thomason. SPDX-License-Identifier: MIT
+
+//
+//  OutputWriterTests.m
+//  MAD Designer
+//
+//  Standalone tests for the CLI row and table writers.  The program links only
+//  Foundation and compiles MADQueryResult.m and the two output sources beside
+//  it, so it runs without a built MAD framework.  See run-output-tests.sh.
+//
+
+#import <Foundation/Foundation.h>
+#include <errno.h>
+#include <limits.h>
+#include <stdio.h>
+#include <stdlib.h>
+
+#import <MADQL/MADQueryResult.h>
+#import "MADCLIRowOutput.h"
+#import "MADCLITableWriter.h"
+
+static NSUInteger MADCTestFailureCount = 0;
+
+static void MADCTestExpect(BOOL condition, NSString *what) {
+	if (!condition) {
+		MADCTestFailureCount++;
+		fprintf(stderr, "FAIL: %s\n", what.UTF8String);
+	}
+}
+
+static void MADCTestEqualStrings(NSString *actual, NSString *expected, NSString *what) {
+	if (![actual isEqualToString: expected]) {
+		MADCTestFailureCount++;
+		fprintf(stderr, "FAIL: %s\nexpected: |%s|\nactual:   |%s|\n",
+				what.UTF8String, expected.UTF8String, actual.UTF8String);
+	}
+}
+
+static void MADCTestEqualObjects(id actual, id expected, NSString *what) {
+	if (![actual isEqual: expected]) {
+		MADCTestFailureCount++;
+		fprintf(stderr, "FAIL: %s\nexpected: |%s|\nactual:   |%s|\n",
+				what.UTF8String,
+				[[expected description] UTF8String],
+				[[actual description] UTF8String]);
+	}
+}
+
+static void MADCTestEqualUnsigned(NSUInteger actual, NSUInteger expected, NSString *what) {
+	if (actual != expected) {
+		MADCTestFailureCount++;
+		fprintf(stderr, "FAIL: %s\nexpected: %lu\nactual:   %lu\n",
+				what.UTF8String, (unsigned long)expected, (unsigned long)actual);
+	}
+}
+
+static void MADCTestContains(NSString *haystack, NSString *needle, NSString *what) {
+	if ([haystack rangeOfString: needle].location == NSNotFound) {
+		MADCTestFailureCount++;
+		fprintf(stderr, "FAIL: %s\nmissing: |%s|\nin:      |%s|\n",
+				what.UTF8String, needle.UTF8String, haystack.UTF8String);
+	}
+}
+
+static void MADCTestDoesNotContain(NSString *haystack, NSString *needle, NSString *what) {
+	if ([haystack rangeOfString: needle].location != NSNotFound) {
+		MADCTestFailureCount++;
+		fprintf(stderr, "FAIL: %s\nunexpected: |%s|\nin:         |%s|\n",
+				what.UTF8String, needle.UTF8String, haystack.UTF8String);
+	}
+}
+
+typedef NSError * _Nullable (^MADCTestWriterBlock)(FILE *file);
+
+static NSString *MADCTestCapture(MADCTestWriterBlock writer,
+								 NSError * _Nullable * _Nullable outError) {
+	char *buffer = NULL;
+	size_t size = 0;
+	FILE *file = open_memstream(&buffer, &size);
+	if (file == NULL) {
+		if (outError != NULL) {
+			*outError = [NSError errorWithDomain: NSPOSIXErrorDomain code: errno userInfo: nil];
+		}
+		return @"";
+	}
+
+	NSError *error = writer(file);
+	if (fclose(file) != 0 && error == nil) {
+		error = [NSError errorWithDomain: NSPOSIXErrorDomain code: errno userInfo: nil];
+	}
+
+	NSString *output = @"";
+	if (buffer != NULL) {
+		output = [[NSString alloc] initWithBytes: buffer length: size
+										encoding: NSUTF8StringEncoding] ?: @"";
+	}
+	free(buffer);
+	if (outError != NULL) *outError = error;
+	return output;
+}
+
+static NSString *MADCTestOutput(MADQueryResult *result,
+								void (^ _Nullable configure)(MADCLIRowOptions *options)) {
+	MADCLIRowOptions *options = [[MADCLIRowOptions alloc] init];
+	if (configure != nil) configure(options);
+
+	NSError *error = nil;
+	NSString *output = MADCTestCapture(^NSError * _Nullable(FILE *file) {
+		return [MADCLIRowWriter writeResult: result options: options toFile: file];
+	}, &error);
+	MADCTestExpect(error == nil, [NSString stringWithFormat: @"write failed: %@", error]);
+	return output;
+}
+
+static NSString *MADCTestLastNonemptyLine(NSString *text) {
+	NSArray<NSString *> *lines = [text componentsSeparatedByString: @"\n"];
+	for (NSInteger index = (NSInteger)lines.count - 1; index >= 0; index--) {
+		if (lines[(NSUInteger)index].length > 0) return lines[(NSUInteger)index];
+	}
+	return @"";
+}
+
+static id _Nullable MADCTestJSON(NSString *text) {
+	NSData *data = [text dataUsingEncoding: NSUTF8StringEncoding];
+	NSError *error = nil;
+	id object = [NSJSONSerialization JSONObjectWithData: data options: 0 error: &error];
+	MADCTestExpect(object != nil, [NSString stringWithFormat: @"JSON parse failed: %@", error]);
+	return object;
+}
+
+static MADQueryColumn *MADCTestColumn(NSString *key, MADQueryValueKind kind) {
+	return [[MADQueryColumn alloc] initWithKey: key name: key kind: kind];
+}
+
+static MADQueryResult *MADCTestResult(NSArray<MADQueryColumn *> *columns,
+									  NSArray<NSArray *> *rows) {
+	return [[MADQueryResult alloc] initWithColumns: columns rows: rows
+										 rowCount: rows.count truncated: NO];
+}
+
+static MADQueryResult *MADCTestResultWithCount(NSArray<MADQueryColumn *> *columns,
+											   NSArray<NSArray *> *rows,
+											   NSUInteger rowCount,
+											   BOOL truncated) {
+	return [[MADQueryResult alloc] initWithColumns: columns rows: rows
+										 rowCount: rowCount truncated: truncated];
+}
+
+#pragma mark - Tests
+
+static void MADCTestFormatTokens(void) {
+	MADCTestEqualStrings([MADCLIRowWriter formatNameForToken: @"table"], @"table", @"table token");
+	MADCTestEqualStrings([MADCLIRowWriter formatNameForToken: @"text"], @"text", @"text token");
+	MADCTestEqualStrings([MADCLIRowWriter formatNameForToken: @"csv"], @"csv", @"csv token");
+	MADCTestEqualStrings([MADCLIRowWriter formatNameForToken: @"json"], @"json", @"json token");
+	MADCTestEqualStrings([MADCLIRowWriter formatNameForToken: @"ndjson"], @"ndjson", @"ndjson token");
+	MADCTestEqualStrings([MADCLIRowWriter formatNameForToken: @"CSV"], @"csv", @"case-insensitive token");
+	MADCTestExpect([MADCLIRowWriter formatNameForToken: @"yaml"] == nil, @"unknown token is nil");
+}
+
+static void MADCTestDisplayWidths(void) {
+	MADCTestEqualUnsigned(MADCLIDisplayWidth(@""), 0, @"empty width");
+	MADCTestEqualUnsigned(MADCLIDisplayWidth(@"abc"), 3, @"ASCII width");
+	MADCTestEqualUnsigned(MADCLIDisplayWidth(@"日本語"), 6, @"CJK width");
+	MADCTestEqualUnsigned(MADCLIDisplayWidth(@"한글"), 4, @"Hangul width");
+	MADCTestEqualUnsigned(MADCLIDisplayWidth(@"ＭＡＤ"), 6, @"fullwidth width");
+	MADCTestEqualUnsigned(MADCLIDisplayWidth(@"é"), 1, @"combining mark width");
+	MADCTestEqualUnsigned(MADCLIDisplayWidth(@"👨‍👩‍👧‍👦"), 2, @"family emoji width");
+	MADCTestEqualUnsigned(MADCLIDisplayWidth(@"👍🏽"), 2, @"emoji modifier width");
+}
+
+static void MADCTestHeaderAndAlignment(void) {
+	NSArray<MADQueryColumn *> *columns = @[
+		MADCTestColumn(@"id", MADQueryValueKindInteger),
+		MADCTestColumn(@"name", MADQueryValueKindText),
+	];
+	NSArray<NSArray *> *rows = @[
+		@[ @1, @"a" ],
+		@[ @22, @"b" ],
+	];
+	NSString *out = MADCTestOutput(MADCTestResult(columns, rows), nil);
+	MADCTestEqualStrings(out, @"id  name\n--  ----\n 1  a\n22  b\n2 rows\n",
+						 @"header order and numeric alignment");
+}
+
+static void MADCTestCJKColumns(void) {
+	NSArray<MADQueryColumn *> *columns = @[
+		MADCTestColumn(@"a", MADQueryValueKindText),
+		MADCTestColumn(@"b", MADQueryValueKindInteger),
+	];
+	NSArray<NSArray *> *rows = @[ @[ @"日", @1 ] ];
+	NSString *out = MADCTestOutput(MADCTestResult(columns, rows), nil);
+	MADCTestEqualStrings(out, @"a   b\n--  -\n日  1\n1 row\n",
+						 @"a CJK cell takes two cells and keeps the columns aligned");
+}
+
+static void MADCTestTruncation(void) {
+	// A wide cell is cut at a cluster boundary and padded to the column.
+	NSArray<MADQueryColumn *> *cjkColumns = @[ MADCTestColumn(@"name", MADQueryValueKindText) ];
+	NSArray<NSArray *> *cjkRows = @[ @[ @"日本語日本語" ] ];
+	NSString *cjk = MADCTestOutput(MADCTestResult(cjkColumns, cjkRows), ^(MADCLIRowOptions *options) {
+		options.width = 8;
+	});
+	MADCTestEqualStrings(cjk, @"name\n--------\n日本語…\n1 row\n",
+						 @"CJK truncation reserves one cell for the ellipsis");
+
+	// A family emoji is one cluster; it is never split into its people.
+	NSArray<MADQueryColumn *> *emojiColumns = @[ MADCTestColumn(@"v", MADQueryValueKindText) ];
+	NSArray<NSArray *> *emojiRows = @[ @[ @"👨‍👩‍👧‍👦xyz" ] ];
+	NSString *emoji = MADCTestOutput(MADCTestResult(emojiColumns, emojiRows), ^(MADCLIRowOptions *options) {
+		options.width = 3;
+	});
+	MADCTestEqualStrings(emoji, @"v\n---\n👨‍👩‍👧‍👦…\n1 row\n",
+						 @"a family emoji truncates as one grapheme cluster");
+
+	// A base and its combining mark stay together.
+	NSArray<NSArray *> *combiningRows = @[ @[ @"ééé" ] ];
+	NSString *combining = MADCTestOutput(MADCTestResult(emojiColumns, combiningRows), ^(MADCLIRowOptions *options) {
+		options.width = 2;
+	});
+	MADCTestEqualStrings(combining, @"v\n--\né…\n1 row\n",
+						 @"combining marks are not separated from their base");
+}
+
+static void MADCTestNullEmptyZeroFalse(void) {
+	NSArray<MADQueryColumn *> *columns = @[
+		MADCTestColumn(@"null", MADQueryValueKindText),
+		MADCTestColumn(@"empty", MADQueryValueKindText),
+		MADCTestColumn(@"zero", MADQueryValueKindInteger),
+		MADCTestColumn(@"flag", MADQueryValueKindBoolean),
+	];
+	NSArray<NSArray *> *rows = @[ @[ [NSNull null], @"", @0, @NO ] ];
+	MADQueryResult *result = MADCTestResult(columns, rows);
+
+	NSString *vertical = MADCTestOutput(result, ^(MADCLIRowOptions *options) {
+		options.vertical = YES;
+	});
+	MADCTestEqualStrings(vertical,
+						 @"null: NULL\nempty: \"\"\nzero: 0\nflag: false\n\n1 row\n",
+						 @"NULL, empty, zero and false are distinct");
+
+	NSString *table = MADCTestOutput(result, nil);
+	MADCTestContains(table, @"NULL", @"table shows the NULL marker");
+	MADCTestContains(table, @"\"\"", @"table shows the empty-string marker");
+	MADCTestContains(table, @"0", @"table shows zero");
+	MADCTestContains(table, @"false", @"table shows false");
+}
+
+static void MADCTestControlEscaping(void) {
+	MADQueryColumn *column = [[MADQueryColumn alloc] initWithKey: @"k"
+														   name: @"bad\nname"
+														   kind: MADQueryValueKindText];
+	NSArray<MADQueryColumn *> *columns = @[ column ];
+	NSArray<NSArray *> *rows = @[ @[ @"a\tb\nc\x1b[31mred\xC2\x85" ] ];
+	NSString *out = MADCTestOutput(MADCTestResult(columns, rows), nil);
+
+	MADCTestDoesNotContain(out, @"\x1b", @"no raw ESC reaches the terminal");
+	MADCTestContains(out, @"bad\\x0Aname", @"control characters in a heading are escaped");
+	MADCTestContains(out, @"a\\x09b\\x0Ac\\x1B[31mred\\x85",
+					 @"C0, ESC and C1 in a cell are escaped with \\xNN");
+}
+
+static void MADCTestDefaultLimit(void) {
+	NSArray<MADQueryColumn *> *columns = @[ MADCTestColumn(@"n", MADQueryValueKindInteger) ];
+	NSMutableArray<NSArray *> *rows = [NSMutableArray arrayWithCapacity: 26];
+	for (NSUInteger value = 1; value <= 26; value++) {
+		[rows addObject: @[ @(value) ]];
+	}
+	MADQueryResult *result = MADCTestResult(columns, rows);
+
+	NSString *out = MADCTestOutput(result, nil);
+	NSArray<NSString *> *lines = [out componentsSeparatedByString: @"\n"];
+	MADCTestEqualUnsigned(lines.count, 29, @"header, rule, 25 rows, summary and the trailing empty");
+	MADCTestEqualStrings(lines[0], @" n", @"numeric header is right aligned");
+	MADCTestEqualStrings(lines[2], @" 1", @"first data row is right aligned");
+	MADCTestEqualStrings(lines[26], @"25", @"the 25th data row is the last shown");
+	MADCTestEqualStrings(lines[27], @"26 rows · showing first 25",
+						 @"the default page reports the total and the showing count");
+}
+
+static void MADCTestExplicitLimits(void) {
+	NSArray<MADQueryColumn *> *columns = @[ MADCTestColumn(@"n", MADQueryValueKindInteger) ];
+	NSMutableArray<NSArray *> *rows = [NSMutableArray arrayWithCapacity: 26];
+	for (NSUInteger value = 1; value <= 26; value++) {
+		[rows addObject: @[ @(value) ]];
+	}
+	MADQueryResult *result = MADCTestResult(columns, rows);
+
+	NSString *limited = MADCTestOutput(result, ^(MADCLIRowOptions *options) {
+		options.displayLimit = 10;
+	});
+	NSArray<NSString *> *limitedLines = [limited componentsSeparatedByString: @"\n"];
+	MADCTestEqualUnsigned(limitedLines.count, 14, @"header, rule, 10 rows, summary and the trailing empty");
+	MADCTestEqualStrings(limitedLines[11], @"10", @"explicit limit shows exactly 10 rows");
+	MADCTestEqualStrings(limitedLines[12], @"26 rows · showing first 10",
+						 @"explicit limit reports the total and the showing count");
+
+	NSString *columnsOnly = MADCTestOutput(result, ^(MADCLIRowOptions *options) {
+		options.displayLimit = 0;
+		options.displayLimitIsExplicit = YES;
+	});
+	NSArray<NSString *> *columnsOnlyLines = [columnsOnly componentsSeparatedByString: @"\n"];
+	MADCTestEqualUnsigned(columnsOnlyLines.count, 4, @"explicit --limit 0 shows no data rows");
+	MADCTestEqualStrings(columnsOnlyLines[2], @"26 rows · more rows available",
+						 @"a zero-row page reports more rows");
+
+	NSString *offset = MADCTestOutput(result, ^(MADCLIRowOptions *options) {
+		options.offset = 5;
+		options.displayLimit = 2;
+	});
+	NSArray<NSString *> *offsetLines = [offset componentsSeparatedByString: @"\n"];
+	MADCTestEqualStrings(offsetLines[2], @"6", @"offset starts the page at row 6");
+	MADCTestEqualStrings(offsetLines[3], @"7", @"the page contains the next row");
+	MADCTestEqualStrings(offsetLines[4], @"26 rows · more rows available",
+						 @"a later page says more rows are available");
+
+	MADQueryResult *truncated = MADCTestResultWithCount(columns,
+														@[ @[@1], @[@2], @[@3] ],
+														100, YES);
+	NSString *truncatedOut = MADCTestOutput(truncated, nil);
+	MADCTestEqualStrings(MADCTestLastNonemptyLine(truncatedOut),
+						 @"100 rows · showing first 3",
+						 @"an executor-truncated result reports its known total");
+}
+
+static void MADCTestEmptyResult(void) {
+	NSArray<MADQueryColumn *> *columns = @[ MADCTestColumn(@"a", MADQueryValueKindText) ];
+	NSString *out = MADCTestOutput(MADCTestResult(columns, @[]), nil);
+	MADCTestEqualStrings(out, @"a\n-\n0 rows\n",
+						 @"an empty success still prints the header and 0 rows");
+}
+
+static void MADCTestVertical(void) {
+	NSArray<MADQueryColumn *> *columns = @[
+		MADCTestColumn(@"a", MADQueryValueKindInteger),
+		MADCTestColumn(@"b", MADQueryValueKindText),
+	];
+	NSArray<NSArray *> *rows = @[
+		@[ @1, @"x" ],
+		@[ [NSNull null], @"" ],
+	];
+	NSString *out = MADCTestOutput(MADCTestResult(columns, rows), ^(MADCLIRowOptions *options) {
+		options.vertical = YES;
+	});
+	MADCTestEqualStrings(out,
+						 @"a: 1\nb: x\n\na: NULL\nb: \"\"\n\n2 rows\n",
+						 @"vertical writes one block per record");
+}
+
+static void MADCTestCSV(void) {
+	NSArray<MADQueryColumn *> *columns = @[
+		MADCTestColumn(@"text", MADQueryValueKindText),
+		MADCTestColumn(@"note", MADQueryValueKindText),
+	];
+	NSArray<NSArray *> *rows = @[
+		@[ @"a,b", @"He said \"hi\"\nnext" ],
+		@[ [NSNull null], @"" ],
+		@[ @"日本語", @"plain" ],
+	];
+	NSString *out = MADCTestOutput(MADCTestResult(columns, rows), ^(MADCLIRowOptions *options) {
+		options.format = MADCLIRowFormatCSV;
+	});
+	MADCTestEqualStrings(out,
+						 @"text,note\r\n"
+						 @"\"a,b\",\"He said \"\"hi\"\"\nnext\"\r\n"
+						 @",\r\n"
+						 @"日本語,plain\r\n",
+						 @"RFC 4180 quoting, CRLF, NULL as empty and UTF-8");
+
+	NSArray<MADQueryColumn *> *numericColumns = @[
+		MADCTestColumn(@"a", MADQueryValueKindNumber),
+		MADCTestColumn(@"b", MADQueryValueKindInteger),
+	];
+	NSArray<NSArray *> *numericRows = @[ @[ @"12.3400", @(LLONG_MAX) ] ];
+	NSString *numeric = MADCTestOutput(MADCTestResult(numericColumns, numericRows), ^(MADCLIRowOptions *options) {
+		options.format = MADCLIRowFormatCSV;
+	});
+	NSString *expected = [NSString stringWithFormat: @"a,b\r\n12.3400,%lld\r\n", LLONG_MAX];
+	MADCTestEqualStrings(numeric, expected,
+						 @"CSV keeps exact decimals and large integers unformatted");
+}
+
+static void MADCTestJSONTypes(void) {
+	NSArray<MADQueryColumn *> *columns = @[
+		MADCTestColumn(@"id", MADQueryValueKindInteger),
+		MADCTestColumn(@"amount", MADQueryValueKindNumber),
+		MADCTestColumn(@"blob", MADQueryValueKindBinary),
+		MADCTestColumn(@"flag", MADQueryValueKindBoolean),
+		MADCTestColumn(@"note", MADQueryValueKindText),
+	];
+	NSData *blob = [@"hi" dataUsingEncoding: NSUTF8StringEncoding];
+	NSArray<NSArray *> *rows = @[ @[ @(LLONG_MAX), @"12.3400", blob, @NO, [NSNull null] ] ];
+	MADQueryResult *result = MADCTestResult(columns, rows);
+
+	NSDictionary *object = [MADCLIRowWriter JSONObjectForResult: result];
+	MADCTestEqualUnsigned([object[@"columns"] count], 5, @"JSON columns");
+	MADCTestEqualUnsigned([object[@"rows"] count], 1, @"JSON rows");
+	MADCTestEqualUnsigned([object[@"rowCount"] unsignedIntegerValue], 1, @"JSON rowCount");
+	MADCTestEqualUnsigned([object[@"returned"] unsignedIntegerValue], 1, @"JSON returned");
+	MADCTestExpect(![object[@"truncated"] boolValue], @"JSON truncated");
+
+	NSDictionary *idColumn = object[@"columns"][0];
+	MADCTestEqualStrings(idColumn[@"key"], @"id", @"column key");
+	MADCTestEqualStrings(idColumn[@"name"], @"id", @"column name");
+	MADCTestEqualStrings(idColumn[@"type"], @"Integer", @"column type");
+	MADCTestEqualStrings(idColumn[@"encoding"], @"number", @"column encoding");
+
+	NSArray *values = object[@"rows"][0];
+	MADCTestEqualStrings(values[0], @"9223372036854775807", @"unsafe integer is a string");
+	MADCTestEqualStrings(values[1], @"12.3400", @"exact decimal is a string");
+	MADCTestEqualStrings(values[2], @"aGk=", @"binary is base64");
+	MADCTestExpect([values[3] isEqual: @NO], @"boolean stays boolean");
+	MADCTestExpect([values[4] isKindOfClass: [NSNull class]], @"NULL is null");
+
+	NSString *json = MADCTestOutput(result, ^(MADCLIRowOptions *options) {
+		options.format = MADCLIRowFormatJSON;
+	});
+	MADCTestExpect([json hasSuffix: @"\n"], @"JSON output ends with one LF");
+	MADCTestEqualUnsigned([[json componentsSeparatedByString: @"\n"] count], 2,
+						  @"JSON is one object and one LF");
+
+	NSString *envelope = MADCTestOutput(result, ^(MADCLIRowOptions *options) {
+		options.format = MADCLIRowFormatJSON;
+		options.includeEnvelope = YES;
+	});
+	NSDictionary *envelopeObject = MADCTestJSON(envelope);
+	MADCTestExpect([envelopeObject[@"ok"] boolValue], @"envelope ok");
+	MADCTestEqualUnsigned([envelopeObject[@"result"][@"rows"] count], 1,
+						  @"envelope carries the result object");
+}
+
+static void MADCTestMachineJSONOverride(void) {
+	NSArray<MADQueryColumn *> *columns = @[ MADCTestColumn(@"n", MADQueryValueKindInteger) ];
+	NSMutableArray<NSArray *> *rows = [NSMutableArray arrayWithCapacity: 26];
+	for (NSUInteger value = 1; value <= 26; value++) {
+		[rows addObject: @[ @(value) ]];
+	}
+	NSString *out = MADCTestOutput(MADCTestResult(columns, rows), ^(MADCLIRowOptions *options) {
+		options.machineJSON = YES;
+		options.displayLimit = 1;
+	});
+	NSDictionary *object = MADCTestJSON(out);
+	MADCTestEqualUnsigned([object[@"rows"] count], 26,
+						  @"machine JSON is a data format and ignores the display page");
+}
+
+static void MADCTestNDJSON(void) {
+	NSArray<MADQueryColumn *> *columns = @[
+		MADCTestColumn(@"a", MADQueryValueKindInteger),
+		MADCTestColumn(@"b", MADQueryValueKindText),
+	];
+	MADQueryResult *result = MADCTestResult(columns, @[ @[ @1, @"x" ] ]);
+
+	NSError *error = nil;
+	NSString *out = MADCTestCapture(^NSError * _Nullable(FILE *file) {
+		return [MADCLIRowWriter writeNDJSONForResult: result toFile: file];
+	}, &error);
+	MADCTestExpect(error == nil, @"NDJSON write succeeds");
+
+	NSArray<NSString *> *lines = [out componentsSeparatedByString: @"\n"];
+	MADCTestEqualUnsigned(lines.count, 4, @"schema, row, end and the trailing empty");
+
+	NSDictionary *schema = MADCTestJSON(lines[0]);
+	MADCTestEqualStrings(schema[@"type"], @"schema", @"NDJSON schema type");
+	MADCTestEqualUnsigned([schema[@"columns"] count], 2, @"NDJSON schema columns");
+
+	NSDictionary *row = MADCTestJSON(lines[1]);
+	MADCTestEqualStrings(row[@"type"], @"row", @"NDJSON row type");
+	MADCTestEqualObjects(row[@"values"][0], @1, @"NDJSON row value");
+
+	NSDictionary *end = MADCTestJSON(lines[2]);
+	MADCTestEqualStrings(end[@"type"], @"end", @"NDJSON end type");
+	MADCTestExpect([end[@"ok"] boolValue], @"NDJSON end ok");
+	MADCTestEqualUnsigned([end[@"returned"] unsignedIntegerValue], 1, @"NDJSON end returned");
+	MADCTestEqualUnsigned([end[@"rowCount"] unsignedIntegerValue], 1, @"NDJSON end rowCount");
+	MADCTestExpect(![end[@"truncated"] boolValue], @"NDJSON end truncated");
+
+	NSString *selected = MADCTestOutput(result, ^(MADCLIRowOptions *options) {
+		options.format = MADCLIRowFormatNDJSON;
+		options.selectedColumnKeys = @[ @"b" ];
+	});
+	NSArray<NSString *> *selectedLines = [selected componentsSeparatedByString: @"\n"];
+	NSDictionary *selectedSchema = MADCTestJSON(selectedLines[0]);
+	MADCTestEqualUnsigned([selectedSchema[@"columns"] count], 1,
+						  @"NDJSON applies the column projection");
+	NSDictionary *selectedRow = MADCTestJSON(selectedLines[1]);
+	MADCTestEqualObjects(selectedRow[@"values"][0], @"x",
+						 @"NDJSON row has the projected column");
+
+	// A write failure is reported even when the terminal error record cannot
+	// reach the same broken stream.  /dev/null opened for reading accepts the
+	// FILE but rejects every write at the descriptor.
+	FILE *broken = fopen("/dev/null", "r");
+	MADCTestExpect(broken != NULL, @"open /dev/null for reading");
+	if (broken != NULL) {
+		NSError *writeError = [MADCLIRowWriter writeNDJSONForResult: result toFile: broken];
+		MADCTestExpect(writeError != nil, @"a failed NDJSON write returns an error");
+		MADCTestEqualStrings(writeError.domain, MADCLIOutputErrorDomain,
+							 @"NDJSON write error domain");
+		MADCTestEqualUnsigned(writeError.code, MADCLIOutputErrorWrite,
+							  @"NDJSON write error code");
+		fclose(broken);
+	}
+}
+
+static void MADCTestColumnSelection(void) {
+	NSArray<MADQueryColumn *> *columns = @[
+		MADCTestColumn(@"a", MADQueryValueKindInteger),
+		MADCTestColumn(@"b", MADQueryValueKindInteger),
+	];
+	MADQueryResult *result = MADCTestResult(columns, @[ @[ @1, @2 ] ]);
+
+	NSString *table = MADCTestOutput(result, ^(MADCLIRowOptions *options) {
+		options.selectedColumnKeys = @[ @"b", @"a" ];
+	});
+	MADCTestEqualStrings(table, @"b  a\n-  -\n2  1\n1 row\n",
+						 @"--columns controls table order");
+
+	NSString *csv = MADCTestOutput(result, ^(MADCLIRowOptions *options) {
+		options.format = MADCLIRowFormatCSV;
+		options.selectedColumnKeys = @[ @"b", @"a" ];
+	});
+	MADCTestEqualStrings(csv, @"b,a\r\n2,1\r\n", @"--columns controls CSV order");
+
+	NSError *error = nil;
+	NSString *out = MADCTestCapture(^NSError * _Nullable(FILE *file) {
+		MADCLIRowOptions *options = [[MADCLIRowOptions alloc] init];
+		options.selectedColumnKeys = @[ @"missing" ];
+		return [MADCLIRowWriter writeResult: result options: options toFile: file];
+	}, &error);
+	MADCTestExpect(error != nil, @"an unknown column fails");
+	MADCTestEqualStrings(error.domain, MADCLIOutputErrorDomain, @"unknown column error domain");
+	MADCTestEqualUnsigned(error.code, MADCLIOutputErrorUnknownColumn, @"unknown column error code");
+	MADCTestEqualStrings(error.userInfo[MADCLIOutputColumnKeyErrorKey], @"missing",
+						 @"unknown column error names the key");
+	MADCTestEqualStrings(out, @"", @"an unknown column writes nothing");
+}
+
+static void MADCTestWidthOverflow(void) {
+	NSArray<MADQueryColumn *> *columns = @[
+		MADCTestColumn(@"a", MADQueryValueKindText),
+		MADCTestColumn(@"b", MADQueryValueKindText),
+		MADCTestColumn(@"c", MADQueryValueKindText),
+	];
+	NSString *twenty = @"aaaaaaaaaaaaaaaaaaaa";
+	NSString *other = @"bbbbbbbbbbbbbbbbbbbb";
+	NSString *third = @"cccccccccccccccccccc";
+	MADQueryResult *result = MADCTestResult(columns, @[ @[ twenty, other, third ] ]);
+
+	NSString *out = MADCTestOutput(result, ^(MADCLIRowOptions *options) {
+		options.width = 30;
+	});
+	NSArray<NSString *> *lines = [out componentsSeparatedByString: @"\n"];
+	MADCTestEqualStrings(lines[3],
+						 @"… 2 more columns omitted; use --columns or --vertical to see them.",
+						 @"the omitted-column hint names the count and the options");
+	MADCTestEqualStrings(lines[4], @"1 row", @"the row summary is the final line");
+}
+
+static void MADCTestDataFormatsIgnorePage(void) {
+	NSArray<MADQueryColumn *> *columns = @[ MADCTestColumn(@"v", MADQueryValueKindInteger) ];
+	NSArray<NSArray *> *rows = @[ @[@1], @[@2], @[@3] ];
+	MADQueryResult *result = MADCTestResult(columns, rows);
+
+	NSString *csv = MADCTestOutput(result, ^(MADCLIRowOptions *options) {
+		options.format = MADCLIRowFormatCSV;
+		options.offset = 1;
+		options.displayLimit = 1;
+	});
+	MADCTestEqualStrings(csv, @"v\r\n1\r\n2\r\n3\r\n",
+						 @"CSV contains every row regardless of offset and limit");
+
+	NSString *json = MADCTestOutput(result, ^(MADCLIRowOptions *options) {
+		options.format = MADCLIRowFormatJSON;
+		options.offset = 1;
+		options.displayLimit = 1;
+	});
+	NSDictionary *object = MADCTestJSON(json);
+	MADCTestEqualUnsigned([object[@"rows"] count], 3,
+						  @"JSON contains every row regardless of offset and limit");
+	MADCTestEqualUnsigned([object[@"returned"] unsignedIntegerValue], 3,
+						  @"JSON returned counts the whole result");
+
+	NSString *ndjson = MADCTestOutput(result, ^(MADCLIRowOptions *options) {
+		options.format = MADCLIRowFormatNDJSON;
+		options.offset = 1;
+		options.displayLimit = 1;
+	});
+	NSArray<NSString *> *lines = [ndjson componentsSeparatedByString: @"\n"];
+	NSUInteger rowRecords = 0;
+	for (NSString *line in lines) {
+		if (line.length == 0) continue;
+		id record = MADCTestJSON(line);
+		if ([record isKindOfClass: [NSDictionary class]] &&
+			[record[@"type"] isEqual: @"row"]) {
+			rowRecords++;
+		}
+	}
+	MADCTestEqualUnsigned(rowRecords, 3,
+						  @"NDJSON contains every row regardless of offset and limit");
+}
+
+static void MADCTestColor(void) {
+	NSArray<MADQueryColumn *> *columns = @[ MADCTestColumn(@"v", MADQueryValueKindText) ];
+	MADQueryResult *result = MADCTestResult(columns, @[ @[ [NSNull null] ] ]);
+
+	NSString *color = MADCTestOutput(result, ^(MADCLIRowOptions *options) {
+		options.color = YES;
+	});
+	MADCTestContains(color, @"\x1b[33mNULL\x1b[0m", @"color touches the NULL marker");
+	MADCTestContains(color, @"\x1b[2m", @"color touches the header rule");
+
+	NSString *text = MADCTestOutput(result, ^(MADCLIRowOptions *options) {
+		options.color = YES;
+		options.format = MADCLIRowFormatText;
+	});
+	MADCTestDoesNotContain(text, @"\x1b", @"text format never emits ANSI color");
+
+	NSString *plain = MADCTestOutput(result, nil);
+	MADCTestDoesNotContain(plain, @"\x1b", @"color is off by default");
+}
+
+int main(void) {
+	@autoreleasepool {
+		MADCTestFormatTokens();
+		MADCTestDisplayWidths();
+		MADCTestHeaderAndAlignment();
+		MADCTestCJKColumns();
+		MADCTestTruncation();
+		MADCTestNullEmptyZeroFalse();
+		MADCTestControlEscaping();
+		MADCTestDefaultLimit();
+		MADCTestExplicitLimits();
+		MADCTestEmptyResult();
+		MADCTestVertical();
+		MADCTestCSV();
+		MADCTestJSONTypes();
+		MADCTestMachineJSONOverride();
+		MADCTestNDJSON();
+		MADCTestColumnSelection();
+		MADCTestWidthOverflow();
+		MADCTestDataFormatsIgnorePage();
+		MADCTestColor();
+	}
+
+	if (MADCTestFailureCount > 0) {
+		fprintf(stderr, "%lu failure(s)\n", (unsigned long)MADCTestFailureCount);
+		return 1;
+	}
+	printf("output writer tests passed\n");
+	return 0;
+}

@@ -9,6 +9,7 @@
 
 #import "MADCLI.h"
 #import "MADCLIDocument.h"
+#import "MADCLIGenerations.h"
 
 #import <MAD/MADDocumentDataProtocol.h>
 #import <MAD/MADQueryFull.h>
@@ -59,6 +60,12 @@ MADCLIExitCode MADCLIRunRefresh(MADCLIInvocation *invocation) {
 	NSTimeInterval elapsed = -[started timeIntervalSinceNow];
 
 	NSUInteger rows = cliDocument.document.numberOfResults;
+	// The receipt is additive: a platform whose document cannot retain a
+	// generation still refreshes, and the cache remains the latest-only read.
+	NSError *manifestError = nil;
+	if (!MADCLIWriteGenerationManifest(cliDocument.document, &manifestError) && manifestError != nil) {
+		MADCLIVerbose(invocation, @"generation receipt not written: %@", MADCLIDescriptionForError(manifestError));
+	}
 	MADCLILog(invocation, @"refreshed %lu rows in %.2f s", (unsigned long)rows, elapsed);
 	MADCLIVerbose(invocation, @"cache %@", cliDocument.document.urlDataTableCache.path);
 
