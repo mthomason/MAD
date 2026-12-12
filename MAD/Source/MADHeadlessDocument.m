@@ -545,7 +545,7 @@
 - (MADDataResult *)loadResultFromColumnMapURL:(NSURL *)columnMapURL error:(NSError **)error {
 	if (columnMapURL == nil) {
 		if (error) *error = [NSError errorWithDomain: @"MADHeadlessDocument" code: 17 userInfo: @{
-			NSLocalizedDescriptionKey: @"No generation column map was supplied." }];
+			NSLocalizedDescriptionKey: NSLocalizedString(@"No generation column map was supplied.", @"Error when a pinned generation read is asked for without a column map.") }];
 		return nil;
 	}
 	MADDataTableFast *table = [[MADDataTableFast alloc] initWithId: self.documentStore.cacheNamespaceHash];
@@ -560,7 +560,7 @@
 				error:(NSError **)error {
 	if (result == nil) {
 		if (error) *error = [NSError errorWithDomain: @"MADHeadlessDocument" code: 18 userInfo: @{
-			NSLocalizedDescriptionKey: @"No result generation was supplied." }];
+			NSLocalizedDescriptionKey: NSLocalizedString(@"No result generation was supplied.", @"Error when a pinned result is installed without one.") }];
 		return NO;
 	}
 	if (isRoot) {

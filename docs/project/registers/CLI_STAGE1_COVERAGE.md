@@ -192,3 +192,83 @@ Update the row when evidence changes; a claim without a test is `pending`.
 | Jobs/delivery | `job check/run/status/retry` | 3 |
 | Interactive | `shell`, completion packaging | 3 |
 | Agent host | `mcp` | 3 |
+
+---
+
+## Evidence snapshot (2026-12-12, branch `feat/cli-query-platform`)
+
+This section supersedes the `pending` cells above where it gives a concrete
+result.  Rows not mentioned remain as recorded.
+
+### Implemented command surface
+
+`help`, `version`, `capabilities`, `contract`, `completion`, `doctor`, `demo`,
+`run` (alias `madql run`), `check` (alias `madql check`), `plan`
+(alias `madql plan`), `sources list|show|test|schema`, `inspect`, `schema`,
+`describe`, `query`, `validate`, `refresh`, `result`, `export`, `write`,
+`formats list|show`, `locales list`, `credentials status|add|list|check|remove|link|uses|rotate|disable|delete|template`,
+and the legacy `serve`.  `refresh` accepts per-invocation endpoint overrides
+(`--source`, `--host`, `--port`, `--database`); they apply to that run only and
+do not rewrite the document or a credential binding.
+
+Not implemented and not advertised: `create`, `madql save|emit|apply`, `diff`,
+`layout *`, `compose *`, `sources capture|compare|check|apply`, `labels *`,
+`job *`, `shell`, `mcp`.
+
+### Test evidence
+
+| Area | Evidence | Result |
+|---|---|---|
+| MADQL grammar, checker, executor | `MAD/MADTests/MADQLTests.m` (17 cases) | pass on macOS |
+| Credential model/providers | `MADFoundation/MADFoundationTests/{MADSHA256,MADEndpoint,MADCredentialIndex,MADCredentialProvider}Tests.m` | 273 MADFoundation tests pass |
+| Row/terminal output | `CLI/Tests/OutputWriterTests.m` + `run-output-tests.sh` | pass |
+| CLI localization | `CLI/Tests/LocalizationTests.m` + `run-localization-tests.sh` | 5,204 checks pass |
+| CLI process surface | `CLI/Tests/run-cli-tests.sh` | 79/79 pass against the native macOS binary |
+| Cross-database standalone | MySQL `employees` + PostgreSQL `chinook` via a service map | implemented; left join over two servers returns the expected row |
+| SQL Server standalone | `SalesLT.Product` over `mad-mssql` | implemented; typed row returned |
+| Report refresh endpoint override | `PostgreSQL-Chinook.mad` with `--host/--port/--database` and one-use input | 347 rows; the override does not rewrite the document |
+| CLI live suite | `CLI/Tests/run-live-tests.sh` | 6/6 pass (MySQL, PostgreSQL, report override, cross-join, endpoint rejection, SQL Server) |
+| Linux headless engine | `./Linux/build.sh --test` | 132/132 suites pass; `MADQLTests` 17 passed, 0 failed, 0 skipped |
+| Linux runtime surface | `./Linux/build.sh --verify` | `MADVERIFY 47 passed, 0 failed`, including the Stage 1 command surface |
+| Credential endpoint guard | edited binding host in place | `E_CREDENTIAL/endpoint_mismatch` before a connection |
+| Two accounts, one endpoint | two MySQL bindings with separate profiles | both bindings resolved independently |
+| Rotation | envelope version replaced for one profile | next run used the new account |
+| Limits/cancellation | `--max-rows`, `--timeout-ms` | `E_LIMIT`/`E_TIMEOUT`, no partial success |
+| Pinned generation | refresh, `result --generation`, `export --generation` | retained map read offline |
+| Composed report | `Chinook-Composition.mad` refresh, root and node result/export | root 347 rows; node read offline from the receipt |
+| Native macOS CLI | `Mac/build.sh --cli`, installed prefix | `version`, help in six languages, demo and the process suite pass |
+| Linux | `./Linux/build.sh` | compile and ctest result recorded in the PR |
+
+### Deliberate decisions made during implementation
+
+1. **Static vs runtime status.** A missing binding during `check`/`bind` is a
+   validation failure (exit 6); the same `E_SOURCE` during execution is exit 4.
+2. **Local comparison semantics.** Cross-source text equality is exact Unicode
+   (SQLite BINARY), not the source collation.  Local joins and predicates over
+   exact decimals or binary values are rejected with `E_TYPE`; a leaf's own
+   joins and predicates are pushed to its driver.
+3. **Aggregation.** `COUNT`, `SUM`, `MIN`, `MAX` and `AVG` are evaluated
+   locally after the inputs are materialized, with exact decimal arithmetic.
+   Integer `SUM` stays an integer.  Integer inputs to `AVG` return six decimal
+   places.  This is one semantic across drivers; it is not pushed down.
+4. **Freshness.** `--max-age-seconds` is measured from the publication receipt
+   (`publishedAt`), not from per-source read start times; the engine does not
+   yet record per-source intervals.
+5. **Transport.** CLI-created profiles record `prefer` (SQLite `plaintext`);
+   the drivers do not yet enforce certificate or server-name verification.
+   Capabilities must state this rather than imply `verify-full`.
+6. **Native provider on Linux.** No libsecret adapter is compiled.  The user
+   store reports `libsecret_absent`; one-use input and service maps remain
+   fully usable.  Do not describe a Linux native store as available.
+7. **Service-map metadata checks.** `credentials list/check` validate the map
+   without a credential directory and report `secretState: unchecked`; a live
+   run still requires the directory.
+8. **Help and version.** `mad help` and `mad version` now use the registry-based
+   surface.  The seven data verbs keep the shipped dispatcher and byte
+   fixtures; help/version are additive and were not an automation contract.
+9. **Windows.** The provider and CLI sources are in the Windows build path, but
+   this engagement did not execute the native Windows engine.  Hosted CI still
+   uses the pinned release asset; it now warns when that asset's source commit
+   differs from the checkout and states that the run verifies the WPF client,
+   not the native engine.  Native verification is the workstation handoff in
+   `CLI_STAGE1_WINDOWS_HANDOFF.md`.

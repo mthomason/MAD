@@ -92,8 +92,12 @@ static BOOL MADCLIParseOptions(NSArray<NSString *> *arguments,
 			MADCLIOptionSpec *option = MADCLIOptionSpecNamed(specs, name);
 			BOOL global = MADCLIIsGlobalOption(name);
 			if (option == nil && !global) {
-				if (error) *error = MADCLIUsageError([NSString stringWithFormat:
-					@"Unknown option '--%@'.", name]);
+				if (error) {
+					NSString *option = [NSString stringWithFormat: @"--%@", name];
+					*error = MADCLIUsageMessageError(@"cli.error.unknownOption",
+													 [NSString stringWithFormat: @"Unknown option '%@'.", option],
+													 @[ option ]);
+				}
 				return NO;
 			}
 			BOOL takesValue = option != nil ? option.takesValue :
@@ -101,8 +105,12 @@ static BOOL MADCLIParseOptions(NSArray<NSString *> *arguments,
 			if (takesValue && value == nil) {
 				index++;
 				if (index >= arguments.count) {
-					if (error) *error = MADCLIUsageError([NSString stringWithFormat:
-						@"Option '--%@' needs a value.", name]);
+					if (error) {
+						NSString *option = [NSString stringWithFormat: @"--%@", name];
+						*error = MADCLIUsageMessageError(@"cli.error.missingValue",
+														 [NSString stringWithFormat: @"Option '%@' needs a value.", option],
+														 @[ option ]);
+					}
 					return NO;
 				}
 				value = arguments[index];
@@ -131,9 +139,35 @@ static NSString *MADCLICommandPathForSpec(MADCLICommandSpec *spec) {
 
 static BOOL colorEnabledForValues(NSDictionary<NSString *, NSArray<NSString *> *> *values);
 
+/// Select a valid `--locale` before parsing, so a parse error is already in the
+/// language the user asked for.  An unsupported tag is left for the normal
+/// post-parse check, which reports it.
+static void MADCLISelectLocaleFromArguments(NSArray<NSString *> *arguments) {
+	for (NSUInteger i = 0; i < arguments.count; i++) {
+		NSString *argument = arguments[i];
+		if ([argument isEqualToString: @"--"]) break;
+		NSString *tag = nil;
+		if ([argument isEqualToString: @"--locale"] && i + 1 < arguments.count) {
+			tag = arguments[i + 1];
+		} else if ([argument hasPrefix: @"--locale="]) {
+			tag = [argument substringFromIndex: @"--locale=".length];
+		}
+		if (tag.length > 0) {
+			[[MADCLILocalization sharedLocalization] selectLocaleIdentifier: tag error: NULL];
+			return;
+		}
+	}
+}
+
 static void MADCLIWriteHumanFailure(MADCLIContext *context, MADCLICommandError *error) {
 	if (error == nil) return;
-	[context writeErrorLine: [NSString stringWithFormat: @"error [%@]: %@", error.code, error.message]];
+	NSString *message = error.message;
+	if (error.messageId.length > 0) {
+		message = [[MADCLILocalization sharedLocalization] stringForMessageId: error.messageId
+																	 fallback: error.message
+																	arguments: error.arguments];
+	}
+	[context writeErrorLine: [NSString stringWithFormat: @"error [%@]: %@", error.code, message]];
 	if (error.reason.length > 0) {
 		[context writeErrorLine: [NSString stringWithFormat: @"reason: %@", error.reason]];
 	}
@@ -153,6 +187,7 @@ static void MADCLIWriteHumanFailure(MADCLIContext *context, MADCLICommandError *
 int MADCLIMain(NSArray<NSString *> *arguments) {
 	MADCLIInstallRegistry();
 	MADCLICommandRegistry *registry = [MADCLICommandRegistry sharedRegistry];
+	MADCLISelectLocaleFromArguments(arguments);
 
 	if (arguments.count == 0) {
 		MADCLIContext *context = [[MADCLIContext alloc] init];
@@ -200,9 +235,14 @@ int MADCLIMain(NSArray<NSString *> *arguments) {
 	if (spec == nil) {
 		MADCLIContext *context = [[MADCLIContext alloc] init];
 		context.commandPath = @"help";
-		NSString *first = arguments.firstObject ?: @"";
-		[context writeErrorLine: [NSString stringWithFormat: @"Unknown command '%@'.", first]];
-		[context writeErrorLine: @"Run 'mad help' to see the implemented commands."];
+		NSString *first = commandArguments.firstObject ?: arguments.firstObject ?: @"";
+		MADCLILocalization *localization = [MADCLILocalization sharedLocalization];
+		[context writeErrorLine: [localization stringForMessageId: @"cli.error.unknownCommand"
+														   fallback: [NSString stringWithFormat: @"Unknown command '%@'.", first]
+														  arguments: @[ first ]]];
+		[context writeErrorLine: [localization stringForMessageId: @"cli.error.unknownCommandHelp"
+														   fallback: @"Run 'mad help' to see the implemented commands."
+														  arguments: @[]]];
 		return MADCLIExitStatusUsage;
 	}
 
@@ -219,7 +259,7 @@ int MADCLIMain(NSArray<NSString *> *arguments) {
 	if (!MADCLIParseOptions(rest, spec, values, operands, &helpRequested, &parseError)) {
 		MADCLIContext *context = [[MADCLIContext alloc] init];
 		context.commandPath = MADCLICommandPathForSpec(spec);
-		[context writeErrorLine: [NSString stringWithFormat: @"error: %@", parseError.localizedDescription]];
+		[context writeErrorLine: [NSString stringWithFormat: @"error: %@", MADCLILocalizedErrorText(parseError)]];
 		[context writeErrorLine: [NSString stringWithFormat: @"Run 'mad help %@' for usage.", spec.path]];
 		return MADCLIExitStatusUsage;
 	}

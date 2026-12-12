@@ -787,7 +787,7 @@ MADQLParseResult *MADQLParseProgram(NSString *text) {
 	if (state.bytes == nil) {
 		[state.diagnostics addObject:
 			[[MADQLDiagnostic alloc] initWithCode: @"E_SYNTAX"
-										  message: @"The program is not valid UTF-8."
+										  message: NSLocalizedString(@"The program is not valid UTF-8.", @"MADQL diagnostic when the program bytes are not UTF-8.")
 										messageId: @"madql.syntax"
 											 span: [MADQLSpan unknownSpan]
 										arguments: @[]]];
@@ -800,7 +800,7 @@ MADQLParseResult *MADQLParseProgram(NSString *text) {
 	if (length >= 3 && raw[0] == 0xEF && raw[1] == 0xBB && raw[2] == 0xBF) {
 		[state.diagnostics addObject:
 			[[MADQLDiagnostic alloc] initWithCode: @"E_SYNTAX"
-										  message: @"A program must not begin with a byte-order mark."
+										  message: NSLocalizedString(@"A program must not begin with a byte-order mark.", @"MADQL diagnostic when the program begins with a UTF-8 BOM.")
 										messageId: @"madql.syntax"
 											 span: [MADQLSpan spanWithStartByte: 0 endByte: 3]
 										arguments: @[]]];
@@ -915,7 +915,7 @@ MADQLParseResult *MADQLParseProgram(NSString *text) {
 BOOL MADQLValidateBindingsDictionary(NSDictionary *dictionary, NSError **error) {
 	if (![dictionary isKindOfClass: [NSDictionary class]]) {
 		if (error) *error = [NSError errorWithDomain: @"MADQL" code: 1 userInfo: @{
-			NSLocalizedDescriptionKey: @"A bindings file must contain a JSON object." }];
+			NSLocalizedDescriptionKey: NSLocalizedString(@"A bindings file must contain a JSON object.", @"Error when the bindings root is not a JSON object.") }];
 		return NO;
 	}
 	static NSSet<NSString *> *drivers;
@@ -927,7 +927,7 @@ BOOL MADQLValidateBindingsDictionary(NSDictionary *dictionary, NSError **error) 
 	for (id key in dictionary) {
 		if (![key isKindOfClass: [NSString class]] || [key length] == 0) {
 			if (error) *error = [NSError errorWithDomain: @"MADQL" code: 2 userInfo: @{
-				NSLocalizedDescriptionKey: @"A source name must be a non-empty string." }];
+				NSLocalizedDescriptionKey: NSLocalizedString(@"A source name must be a non-empty string.", @"Error when a bindings key is not a usable source name.") }];
 			return NO;
 		}
 		id value = dictionary[key];

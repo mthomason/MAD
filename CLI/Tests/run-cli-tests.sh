@@ -72,6 +72,11 @@ contains help-credentials "${WORK}/last.out" "mad credentials"
 
 run help-run 0 help run
 contains help-run-usage "${WORK}/last.out" "mad run"
+run help-refresh 0 help refresh
+contains help-refresh-source "${WORK}/last.out" "--source"
+contains help-refresh-host "${WORK}/last.out" "--host"
+run help-run-de 0 help run --locale de
+contains help-run-de-text "${WORK}/last.out" "Führt ein MADQL-Programm"
 
 run capabilities-json 0 capabilities --json
 contains capabilities-run "${WORK}/last.out" '"path":"run"'
@@ -141,6 +146,10 @@ contains missing-source "${WORK}/last.err" "E_SOURCE"
 
 run unknown-command 1 frobnicate
 run unknown-option 1 run "${WORK}/trial/balance.madql" --nonesuch value
+run unknown-command-de 1 --locale de frobnicate
+contains unknown-command-de-text "${WORK}/last.err" "Unbekannter Befehl"
+run unknown-option-de 1 --locale de help --nonesuch
+contains unknown-option-de-text "${WORK}/last.err" "Unbekannte Option"
 
 # --- Report operations -----------------------------------------------------
 
@@ -152,6 +161,17 @@ contains inspect-format "${WORK}/last.out" "format"
 cp "${TEST_DOC}" "${WORK}/chinook.mad"
 run result-before-refresh 4 result "${WORK}/chinook.mad"
 run refresh-copy 0 refresh "${WORK}/chinook.mad"
+
+# Endpoint overrides describe one disposable connection.  On a SQLite document
+# there is no server to override, and an unknown source name is a reference
+# error -- both must be refused before any connection or credential work.
+run refresh-sqlite-override 1 refresh "${WORK}/chinook.mad" --host db.example.test --json
+contains refresh-sqlite-override-code "${WORK}/last.out" '"code":"E_USAGE"'
+run refresh-bad-port 1 refresh "${WORK}/chinook.mad" --port notaport --json
+contains refresh-bad-port-code "${WORK}/last.out" '"code":"E_USAGE"'
+run refresh-unknown-source 6 refresh "${WORK}/chinook.mad" --source nope --host db.example.test --json
+contains refresh-unknown-source-code "${WORK}/last.out" '"code":"E_REFERENCE"'
+
 run result-cached 0 result "${WORK}/chinook.mad" --limit 3 --json
 contains result-rowcount "${WORK}/last.out" '"rowCount":'
 run export-cached 0 export "${WORK}/chinook.mad" --cached --format csv --out "${WORK}/cached.csv"

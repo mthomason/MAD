@@ -11,6 +11,7 @@
 
 #import <MADFoundation/MADCredentialSecret.h>
 
+#import <Foundation/NSBundle.h>
 #import <Foundation/NSDictionary.h>
 #import <Foundation/NSException.h>
 #import <Foundation/NSJSONSerialization.h>
@@ -180,7 +181,7 @@ static BOOL MADSecretDigestIsValid(NSString *value) {
 		*error = [NSError errorWithDomain:MADCredentialSecretErrorDomain
 									 code:MADCredentialSecretErrorInvalidJSON
 								 userInfo:@{
-			NSLocalizedDescriptionKey : @"The credential secret envelope could not be encoded.",
+			NSLocalizedDescriptionKey : NSLocalizedString(@"The credential secret envelope could not be encoded.", @"Error when a secret envelope cannot be serialized."),
 			NSUnderlyingErrorKey : underlying,
 		}];
 	}

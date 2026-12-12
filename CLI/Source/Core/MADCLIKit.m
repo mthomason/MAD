@@ -38,7 +38,13 @@ NSInteger MADCLICommandContractVersion = 1;
 	object[@"code"] = self.code;
 	if (self.reason.length > 0) object[@"reason"] = self.reason;
 	if (self.phase.length > 0) object[@"phase"] = self.phase;
-	object[@"message"] = self.message;
+	NSString *message = self.message;
+	if (self.messageId.length > 0) {
+		message = [[MADCLILocalization sharedLocalization] stringForMessageId: self.messageId
+																	 fallback: self.message
+																	arguments: self.arguments];
+	}
+	object[@"message"] = message;
 	if (self.messageId.length > 0) object[@"messageId"] = self.messageId;
 	if (self.arguments.count > 0) object[@"arguments"] = self.arguments;
 	object[@"retryable"] = self.retryable ? @YES : @NO;
@@ -354,6 +360,24 @@ NSError *MADCLIUsageError(NSString *message) {
 						   userInfo: @{ NSLocalizedDescriptionKey: message ?: @"Invalid invocation." }];
 }
 
+NSError *MADCLIUsageMessageError(NSString *messageId, NSString *fallback, NSArray<NSString *> *arguments) {
+	NSMutableDictionary *userInfo = [NSMutableDictionary dictionary];
+	userInfo[NSLocalizedDescriptionKey] = fallback ?: @"Invalid invocation.";
+	if (messageId.length > 0) userInfo[@"MADCLIMessageId"] = messageId;
+	if (arguments.count > 0) userInfo[@"MADCLIMessageArguments"] = arguments;
+	return [NSError errorWithDomain: @"MADCLI" code: MADCLIExitStatusUsage userInfo: userInfo];
+}
+
+NSString *MADCLILocalizedErrorText(NSError *error) {
+	NSString *fallback = error.localizedDescription;
+	id messageId = error.userInfo[@"MADCLIMessageId"];
+	if (![messageId isKindOfClass: [NSString class]] || [messageId length] == 0) return fallback;
+	id arguments = error.userInfo[@"MADCLIMessageArguments"];
+	return [[MADCLILocalization sharedLocalization] stringForMessageId: messageId
+															 fallback: fallback
+															arguments: [arguments isKindOfClass: [NSArray class]] ? arguments : @[]];
+}
+
 NSData *MADCLIJSONData(id object, NSError **error) {
 	if (![NSJSONSerialization isValidJSONObject: object]) {
 		if (error) *error = [NSError errorWithDomain: @"MADCLI" code: 1 userInfo: @{
@@ -424,6 +448,10 @@ MADCLICommandError *MADCLIErrorFromNSError(NSError *error, NSString *fallbackCod
 	if ([error.domain isEqualToString: @"MADCLI"]) {
 		typed.code = fallbackCode;
 		typed.phase = @"parse";
+		id messageId = error.userInfo[@"MADCLIMessageId"];
+		if ([messageId isKindOfClass: [NSString class]]) typed.messageId = messageId;
+		id arguments = error.userInfo[@"MADCLIMessageArguments"];
+		if ([arguments isKindOfClass: [NSArray class]]) typed.arguments = arguments;
 	}
 	// Never let an argv secret survive into a diagnostic.
 	NSString *redacted = typed.message;

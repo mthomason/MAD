@@ -210,6 +210,16 @@ FOUNDATION_EXPORT NSDictionary *MADCLIExtendedVersionInfo(void);
 /// The canonical usage error.
 FOUNDATION_EXPORT NSError *MADCLIUsageError(NSString *message);
 
+/// A usage error whose human text is a localized catalog entry.  `fallback` is
+/// the English text used when the catalog has no entry; `arguments` fills its
+/// {0}, {1} placeholders.
+FOUNDATION_EXPORT NSError *MADCLIUsageMessageError(NSString *messageId,
+												   NSString *fallback,
+												   NSArray<NSString *> *arguments);
+
+/// The error's human text through the catalog when it carries a message ID.
+FOUNDATION_EXPORT NSString *MADCLILocalizedErrorText(NSError *error);
+
 NS_ASSUME_NONNULL_END
 
 #endif

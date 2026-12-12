@@ -11,6 +11,7 @@
 
 #import <MADFoundation/MADUnavailableCredentialProvider.h>
 
+#import <Foundation/NSBundle.h>
 #import <Foundation/NSException.h>
 
 static NSError *MADUnavailableError(NSString *reason) {
@@ -18,7 +19,7 @@ static NSError *MADUnavailableError(NSString *reason) {
 							   code:MADCredentialProviderErrorUnavailable
 						   userInfo:@{
 		NSLocalizedDescriptionKey :
-			@"No native credential store is available on this platform.",
+			NSLocalizedString(@"No native credential store is available on this platform.", @"Error when a native credential provider is absent."),
 		MADCredentialProviderReasonErrorKey : reason,
 	}];
 }

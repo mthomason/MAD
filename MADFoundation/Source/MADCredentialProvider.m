@@ -11,6 +11,7 @@
 
 #import <MADFoundation/MADCredentialProvider.h>
 
+#import <Foundation/NSBundle.h>
 #import <Foundation/NSException.h>
 
 NSString * const MADCredentialProviderErrorDomain = @"com.everydayapps.mad.credential.provider";
@@ -38,7 +39,7 @@ BOOL MADCredentialSecretMatchesProfile(MADCredentialSecret *secret,
 			*error = [NSError errorWithDomain:MADCredentialProviderErrorDomain
 										 code:MADCredentialProviderErrorUnsupported
 									 userInfo:@{
-				NSLocalizedDescriptionKey : @"The credential profile does not take a password.",
+				NSLocalizedDescriptionKey : NSLocalizedString(@"The credential profile does not take a password.", @"Error when a password secret is checked against a passwordless profile."),
 				MADCredentialProviderReasonErrorKey : @"profile_auth_is_none",
 			}];
 		}
@@ -58,7 +59,7 @@ BOOL MADCredentialSecretMatchesProfile(MADCredentialSecret *secret,
 										 code:MADCredentialProviderErrorInvalidSecret
 									 userInfo:@{
 				NSLocalizedDescriptionKey :
-					@"The stored secret does not belong to this profile version.",
+					NSLocalizedString(@"The stored secret does not belong to this profile version.", @"Error when a secret fails profile, version or endpoint matching."),
 				MADCredentialProviderReasonErrorKey : reason,
 			}];
 		}

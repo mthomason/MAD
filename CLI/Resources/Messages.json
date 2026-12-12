@@ -1283,6 +1283,78 @@
 			"pt-BR": "Atualizar e exportar",
 			"de": "Aktualisieren und exportieren",
 			"es": "Actualizar y exportar"
+		},
+		"cli.error.unknownCommand": {
+			"comment": "The first word was not a command. {0} is the word as the user wrote it and stays untranslated.",
+			"en": "Unknown command '{0}'.",
+			"zh-Hans": "未知命令“{0}”。",
+			"ja": "不明なコマンド「{0}」です。",
+			"pt-BR": "Comando desconhecido: '{0}'.",
+			"de": "Unbekannter Befehl „{0}“.",
+			"es": "Comando desconocido: '{0}'."
+		},
+		"cli.error.unknownCommandHelp": {
+			"comment": "Follows an unknown-command error. 'mad help' is a command and is not translated.",
+			"en": "Run 'mad help' to see the implemented commands.",
+			"zh-Hans": "运行“mad help”查看已实现的命令。",
+			"ja": "「mad help」を実行して、実装済みのコマンドを確認してください。",
+			"pt-BR": "Execute 'mad help' para ver os comandos implementados.",
+			"de": "Führen Sie „mad help“ aus, um die implementierten Befehle anzuzeigen.",
+			"es": "Ejecute 'mad help' para ver los comandos implementados."
+		},
+		"cli.command.run.summary": {
+			"comment": "One-line summary in the command list for the short form of 'madql run'.",
+			"en": "Run a MADQL program against bound sources.",
+			"zh-Hans": "针对已绑定的数据源运行 MADQL 程序。",
+			"ja": "バインドされたデータソースに対してMADQLプログラムを実行します。",
+			"pt-BR": "Executa um programa MADQL em fontes vinculadas.",
+			"de": "Führt ein MADQL-Programm gegen gebundene Datenquellen aus.",
+			"es": "Ejecuta un programa MADQL contra orígenes vinculados."
+		},
+		"cli.command.check.summary": {
+			"comment": "One-line summary in the command list for the short form of 'madql check'.",
+			"en": "Validate a MADQL program without running it.",
+			"zh-Hans": "校验 MADQL 程序而不运行它。",
+			"ja": "実行せずにMADQLプログラムを検証します。",
+			"pt-BR": "Valida um programa MADQL sem executá-lo.",
+			"de": "Validiert ein MADQL-Programm, ohne es auszuführen.",
+			"es": "Valida un programa MADQL sin ejecutarlo."
+		},
+		"cli.command.plan.summary": {
+			"comment": "One-line summary in the command list for the short form of 'madql plan'.",
+			"en": "Show how a MADQL program will run, without returning data.",
+			"zh-Hans": "显示 MADQL 程序的执行计划，不返回数据。",
+			"ja": "データを返さずに、MADQLプログラムの実行計画を表示します。",
+			"pt-BR": "Mostra como um programa MADQL será executado, sem retornar dados.",
+			"de": "Zeigt, wie ein MADQL-Programm ausgeführt wird, ohne Daten zurückzugeben.",
+			"es": "Muestra cómo se ejecutará un programa MADQL, sin devolver datos."
+		},
+		"cli.help.operands": {
+			"comment": "Heading over the command operands.",
+			"en": "Operands",
+			"zh-Hans": "操作数",
+			"ja": "オペランド",
+			"pt-BR": "Operandos",
+			"de": "Operanden",
+			"es": "Operandos"
+		},
+		"cli.help.effect": {
+			"comment": "Heading before the command effect.",
+			"en": "Effect:",
+			"zh-Hans": "效果：",
+			"ja": "効果:",
+			"pt-BR": "Efeito:",
+			"de": "Wirkung:",
+			"es": "Efecto:"
+		},
+		"cli.help.locale": {
+			"comment": "Footer explaining locale selection. Flags and environment variable names stay untranslated.",
+			"en": "Human text follows --locale, MAD_LOCALE, then the platform preference; machine keys never change.",
+			"zh-Hans": "人类文本遵循 --locale、MAD_LOCALE，然后是平台偏好；机器键从不改变。",
+			"ja": "人間向けテキストは --locale、MAD_LOCALE、プラットフォーム設定の順に従います。機械向けキーは変わりません。",
+			"pt-BR": "O texto humano segue --locale, MAD_LOCALE e depois a preferência da plataforma; as chaves de máquina nunca mudam.",
+			"de": "Menschlicher Text folgt --locale, MAD_LOCALE und dann der Plattformpräferenz; Maschinenschlüssel ändern sich nie.",
+			"es": "El texto humano sigue --locale, MAD_LOCALE y luego la preferencia de la plataforma; las claves de máquina nunca cambian."
 		}
 	}
 }

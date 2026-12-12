@@ -466,7 +466,7 @@ static NSURL *MADCLIDocumentURL(MADCLIContext *context) {
 @interface MADCLIDocumentSources : NSObject
 @property (copy, nonatomic) NSArray<RptqQuery *> *leaves;
 @property (copy, nonatomic) NSDictionary<NSNumber *, NSString *> *nameForQuery;
-@property (copy, nonatomic) NSDictionary<NSString *, MADQLSourceDescriptor *> *descriptors;
+@property (strong, nonatomic) NSMutableDictionary<NSString *, MADQLSourceDescriptor *> *descriptors;
 @property (nonatomic) BOOL composed;
 @end
 
@@ -533,6 +533,165 @@ static MADQLSourceDescriptor * _Nullable MADCLISourceDescriptorForDatabase(NSStr
 													 database: stored.database
 													 instance: instance
 													 filePath: nil];
+}
+
+/// `refresh`'s per-invocation endpoint overrides.  The flags describe one
+/// disposable connection, so they neither replace the document's stored endpoint
+/// nor a service-map binding: a credential whose binding pins the old endpoint
+/// still fails closed, which is what makes the override safe to hand a script.
+static BOOL MADCLIApplyRefreshOverrides(MADCLIContext *context,
+										id <MADDocumentDataProtocol> document,
+										RptqDocument *model,
+										MADCLIDocumentSources *sources,
+										MADCLIOutcome * _Nullable * _Nullable failure) {
+	BOOL hasHost = [context.options hasOptionNamed: @"host"];
+	BOOL hasPort = [context.options hasOptionNamed: @"port"];
+	BOOL hasDatabase = [context.options hasOptionNamed: @"database"];
+	BOOL hasSource = [context.options hasOptionNamed: @"source"];
+	if (!hasHost && !hasPort && !hasDatabase && !hasSource) return YES;
+
+	if (hasSource && !hasHost && !hasPort && !hasDatabase) {
+		if (failure != NULL) *failure = MADCLIUsageFailure(
+			@"--source names the source that --host, --port or --database changes.");
+		return NO;
+	}
+
+	NSString *host = hasHost ? [context.options stringForOptionNamed: @"host"] : nil;
+	if (hasHost && host.length == 0) {
+		if (failure != NULL) *failure = MADCLIUsageFailure(@"--host needs a value.");
+		return NO;
+	}
+	NSString *database = hasDatabase ? [context.options stringForOptionNamed: @"database"] : nil;
+	if (hasDatabase && database.length == 0) {
+		if (failure != NULL) *failure = MADCLIUsageFailure(@"--database needs a value.");
+		return NO;
+	}
+	NSInteger port = 0;
+	if (hasPort) {
+		NSString *text = [context.options stringForOptionNamed: @"port"];
+		NSScanner *scanner = [NSScanner scannerWithString: text ?: @""];
+		NSInteger parsed = 0;
+		if (![scanner scanInteger: &parsed] || !scanner.isAtEnd || parsed < 1 || parsed > 65535) {
+			if (failure != NULL) *failure = MADCLIUsageFailure(@"--port needs a number from 1 to 65535.");
+			return NO;
+		}
+		port = parsed;
+	}
+
+	RptqQuery *target = nil;
+	NSString *sourceName = hasSource ? [context.options stringForOptionNamed: @"source"] : nil;
+	if (sourceName.length > 0) {
+		for (RptqQuery *leaf in sources.leaves) {
+			NSString *identifier = [NSString stringWithFormat: @"%lld", (long long)leaf.identifier];
+			if ([identifier isEqualToString: sourceName] || [leaf.name isEqualToString: sourceName]) {
+				target = leaf;
+				break;
+			}
+		}
+		if (target == nil) {
+			if (failure != NULL) *failure = MADCLIReferenceFailure([NSString stringWithFormat:
+				@"No source named '%@'.", sourceName]);
+			return NO;
+		}
+	} else if (sources.leaves.count == 1) {
+		target = sources.leaves.firstObject;
+	} else if (sources.leaves.count == 0) {
+		if (failure != NULL) *failure = MADCLIReferenceFailure(@"The document has no source to reconnect.");
+		return NO;
+	} else {
+		if (failure != NULL) *failure = MADCLIUsageFailure(
+			@"A composed document has several sources; name one with --source.");
+		return NO;
+	}
+
+	RptqDatabase *rptqDatabase = target.inDatabase;
+	NSObject <MADConnectionsPropertiesProtocol> *stored =
+		(NSObject <MADConnectionsPropertiesProtocol> *)rptqDatabase.ownedByUser;
+	if (stored == nil) {
+		if (failure != NULL) *failure = MADCLIOutcomeForFailure(
+			MADCLISourceError([NSString stringWithFormat: @"The source '%@' has no stored endpoint.",
+							   target.name ?: sourceName ?: @"?"]),
+			@"E_SOURCE", @"bind");
+		return NO;
+	}
+	NSString *driver = MADCLIDriverTokenForDatabase(rptqDatabase);
+	if ([driver isEqualToString: @"sqlite3"]) {
+		if (failure != NULL) *failure = MADCLIUsageFailure(
+			@"--host, --port and --database apply to server sources, not SQLite files.");
+		return NO;
+	}
+	if ([driver isEqualToString: @"unknown"]) {
+		if (failure != NULL) *failure = MADCLIOutcomeForFailure(
+			MADCLIUnsupportedError(@"The source is not a driver this build knows."),
+			@"E_UNSUPPORTED", @"bind");
+		return NO;
+	}
+
+	NSString *oldHost = stored.host;
+	NSString *newHost = hasHost ? host : oldHost;
+	if (newHost.length == 0) {
+		if (failure != NULL) *failure = MADCLIOutcomeForFailure(
+			MADCLISourceError(@"The source has no host; give one with --host."),
+			@"E_SOURCE", @"bind");
+		return NO;
+	}
+	NSInteger newPort = hasPort ? port : stored.port;
+	if (newPort <= 0) newPort = [MADQLSourceDescriptor defaultPortForDriverToken: driver];
+	NSString *newDatabase = hasDatabase ? database : stored.database;
+	NSString *server = stored.server;
+	if ([driver isEqualToString: @"sqlserver"] &&
+		(server.length == 0 || [server isEqualToString: oldHost])) {
+		server = newHost;
+	}
+
+	MADDatabaseConnection *connection = nil;
+	if ([driver isEqualToString: @"mysql"]) {
+		connection = [[MADDatabaseConnectionMySql alloc] initWithHost: newHost
+															 database: newDatabase ?: @""
+															  andPort: newPort];
+	} else if ([driver isEqualToString: @"postgres"]) {
+		connection = [[MADDatabaseConnectionPostgres alloc] initWithHost: newHost
+																database: newDatabase ?: @""
+																 andPort: newPort];
+	} else {
+		connection = [[MADDatabaseConnectionSQLServer alloc] initWithHost: newHost
+																  server: server ?: newHost
+																database: newDatabase ?: @""
+																 andPort: newPort];
+	}
+
+	if (model.rootQuery != nil) {
+		if (![document respondsToSelector: @selector(applyDatabaseConnection:forQueryIdentifier:error:)]) {
+			if (failure != NULL) *failure = MADCLIOutcomeForFailure(
+				MADCLIUnsupportedError(@"Per-source overrides need the headless document; this build's app document cannot apply one."),
+				@"E_UNSUPPORTED", @"bind");
+			return NO;
+		}
+		NSError *applyError = nil;
+		if (![(MADHeadlessDocument *)document applyDatabaseConnection: connection
+												   forQueryIdentifier: target.identifier
+																 error: &applyError]) {
+			if (failure != NULL) *failure = MADCLIOutcomeForFailure(applyError, @"E_SOURCE", @"bind");
+			return NO;
+		}
+	} else {
+		[document updateDatabaseWithConnection: connection];
+	}
+
+	NSString *logicalName = sources.nameForQuery[@(target.identifier)];
+	if (logicalName.length > 0) {
+		NSString *instance = ([driver isEqualToString: @"sqlserver"] &&
+							 ![server isEqualToString: newHost]) ? server : nil;
+		sources.descriptors[logicalName] =
+			[[MADQLSourceDescriptor alloc] initWithLogicalName: logicalName
+													driverToken: driver
+														   host: newHost
+														   port: newPort
+													   database: newDatabase
+													   instance: instance
+													   filePath: nil];
+	}
+	return YES;
 }
 
 static MADCLIDocumentSources * _Nullable MADCLIDocumentSourcesForModel(RptqDocument *model,
@@ -1658,6 +1817,7 @@ static MADCLIOutcome *MADCLIRefreshCommand(MADCLIContext *context, NSError **err
 	NSError *sourcesError = nil;
 	MADCLIDocumentSources *sources = MADCLIDocumentSourcesForModel(model, url, &sourcesError);
 	if (sources == nil) return MADCLIOutcomeForFailure(sourcesError, @"E_SOURCE", @"bind");
+	if (!MADCLIApplyRefreshOverrides(context, document, model, sources, &failure)) return failure;
 
 	NSDate *started = [NSDate date];
 	NSError *refreshError = nil;
@@ -2257,6 +2417,10 @@ void MADCLIRegisterReportCommands(MADCLICommandRegistry *registry) {
 
 	NSMutableArray<MADCLIOptionSpec *> *refreshOptions = [NSMutableArray arrayWithArray: MADCLISelectionOptions()];
 	[refreshOptions addObjectsFromArray: MADCLIAuthOptions()];
+	[refreshOptions addObject: [MADCLIOptionSpec value: @"source" summary: @"Name the source whose endpoint this refresh overrides"]];
+	[refreshOptions addObject: [MADCLIOptionSpec value: @"host" summary: @"Connect to this host for this refresh only"]];
+	[refreshOptions addObject: [MADCLIOptionSpec value: @"port" summary: @"Connect to this port for this refresh only"]];
+	[refreshOptions addObject: [MADCLIOptionSpec value: @"database" summary: @"Use this database for this refresh only"]];
 	MADCLIRegisterReportCommand(registry, @"refresh",
 		@"Refresh the document's result and publish a cache generation",
 		@"DOC [NODE] [options]",

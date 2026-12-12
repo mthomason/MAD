@@ -122,6 +122,29 @@ EOF
 	else
 		fail "PostgreSQL standalone row" "$(cat "${WORK}/pg/err")"
 	fi
+	# A report refresh can override the endpoint for one run.  The credential is
+	# one-use and pinned to the overridden endpoint, so the check needs no
+	# personal credential store and cannot release a secret to a third host.
+	PG_DOC="${REPO_ROOT}/Samples/Reports/PostgreSQL-Chinook.mad"
+	if [[ -f "${PG_DOC}" ]]; then
+		cp "${PG_DOC}" "${WORK}/pg/pgdoc.mad"
+		cat > "${WORK}/pg/pgdoc-bindings.json" <<EOF
+{"pgdoc":{"driver":"postgres","host":"${PG_HOST}","port":${PG_PORT},"database":"chinook"}}
+EOF
+		PG_FPR="$("${MAD}" sources show pgdoc --bindings "${WORK}/pg/pgdoc-bindings.json" --json 2>/dev/null \
+			| python3 -I -c 'import json,sys; print(json.load(sys.stdin)["fingerprint"])')"
+		printf '{"user":"%s","password":"%s"}\n' "${PG_USER}" "${PG_PASSWORD}" \
+			| "${MAD}" refresh "${WORK}/pg/pgdoc.mad" --host "${PG_HOST}" --port "${PG_PORT}" \
+				--database chinook --credentials-stdin --expect-endpoint "${PG_FPR}" --json \
+				>"${WORK}/pg/refresh.json" 2>"${WORK}/pg/refresh.err"
+		if [[ $? -eq 0 ]] && python3 -I -c 'import json,sys; d=json.load(open(sys.argv[1])); assert d["ok"] and d["attempt"]["status"]=="ok"' "${WORK}/pg/refresh.json"; then
+			pass "report refresh endpoint override"
+		else
+			fail "report refresh endpoint override" "$(cat "${WORK}/pg/refresh.err")"
+		fi
+	else
+		skip "report refresh endpoint override (sample document absent)"
+	fi
 else
 	skip "PostgreSQL (no server on ${PG_HOST}:${PG_PORT})"
 fi
