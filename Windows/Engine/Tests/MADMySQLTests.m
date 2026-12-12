@@ -143,14 +143,14 @@ static void testInstanceNewSafeIdentifierQuotesName(void) {
 #pragma mark - Literal quoting
 
 // The complete escape needs the live session (see -newSafeLiteral:), and the live
-// suite covers that. This pins the path taken when there is none: the base's ANSI
-// quoting, which is what a preview that never connects gets. A backslash is NOT
-// escaped on that path, and this test says so out loud rather than leaving it implied.
-static void testNewSafeLiteralWithoutASessionFallsBackToAnsiQuoting(void) {
+// suite covers that. This pins the path taken when there is none: MySQL's default
+// string rules, where a backslash escapes the next byte. Doubling it keeps a later
+// query from reading C:\temp as C:<TAB>emp after the session is gone.
+static void testNewSafeLiteralWithoutASessionUsesMySQLDefaultEscapes(void) {
 	MADDatabaseMySQL *db = [[MADDatabaseMySQL alloc] init];
 	MAD_PASS_EQUAL([db newSafeLiteral:@"London"], @"'London'", "a plain value is single-quoted");
 	MAD_PASS_EQUAL([db newSafeLiteral:@"O'Brien"], @"'O''Brien'", "an apostrophe is doubled");
-	MAD_PASS_EQUAL([db newSafeLiteral:@"C:\\temp"], @"'C:\\temp'", "a backslash is left alone without a session");
+	MAD_PASS_EQUAL([db newSafeLiteral:@"C:\\temp"], @"'C:\\\\temp'", "a backslash is doubled without a session");
 	MAD_PASS_EQUAL([db newSafeLiteral:nil], @"NULL", "nil literalises as NULL");
 }
 
@@ -412,7 +412,7 @@ MAD_TEST_MAIN("MADMySQLTests",
 	MAD_TEST(testNewSafeIdentifierQuotesBareName),
 	MAD_TEST(testQueryKeyTableMatchesSafeQueryField),
 	MAD_TEST(testInstanceNewSafeIdentifierQuotesName),
-	MAD_TEST(testNewSafeLiteralWithoutASessionFallsBackToAnsiQuoting),
+	MAD_TEST(testNewSafeLiteralWithoutASessionUsesMySQLDefaultEscapes),
 	MAD_TEST(testDriverMetadata),
 	MAD_TEST(testDomainIsClassName),
 	MAD_TEST(testErrorCouldNotGetCredientalsShape),
