@@ -337,7 +337,16 @@ assemble_cli() {
 	# executable that is the directory holding the binary, so the compiled model
 	# sits beside it, as in the simulator build.
 	rm -rf "${cli_dir}/MAD.momd"
-	cp -R "${PRODUCTS}/MAD Designer.app/Contents/Resources/MAD.momd" "${cli_dir}/MAD.momd"
+	local momd="${APP_BUNDLE}/Contents/Resources/MAD.momd"
+	if [[ ! -d "${momd}" ]]; then
+		momd="${PRODUCTS}/MAD Designer.app/Contents/Resources/MAD.momd"
+	fi
+	if [[ -d "${momd}" ]]; then
+		cp -R "${momd}" "${cli_dir}/MAD.momd"
+	else
+		xcrun momc "${REPO_ROOT}/MADDesigner/Resources/MADFileDefinition/MAD.xcdatamodeld" \
+			"${cli_dir}/MAD.momd"
+	fi
 	"${REPO_ROOT}/scripts/dev/build-info.sh" --format plist \
 		--output "${cli_dir}/MADBuildInfo.plist" \
 		--app-version "$(python3 -I "${REPO_ROOT}/scripts/dev/versions.py" read macos_app_version)" \
