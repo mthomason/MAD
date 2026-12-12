@@ -3017,6 +3017,10 @@
         }
       }
     },
+    "A bindings file must contain a JSON object.": {
+      "comment": "Error when the bindings root is not a JSON object.",
+      "extractionState": "manual"
+    },
     "A composing field references an upstream query with no published result.": {
       "comment": "Missing upstream result in a composing query.",
       "extractionState": "manual",
@@ -3269,6 +3273,10 @@
         }
       }
     },
+    "A program must not begin with a byte-order mark.": {
+      "comment": "MADQL diagnostic when the program begins with a UTF-8 BOM.",
+      "extractionState": "manual"
+    },
     "A query name and a database connection are required to add a source query.": {
       "comment": "Error: a source query was added without its name or connection.",
       "extractionState": "manual",
@@ -3304,6 +3312,10 @@
           }
         }
       }
+    },
+    "A source name must be a non-empty string.": {
+      "comment": "Error when a bindings key is not a usable source name.",
+      "extractionState": "manual"
     },
     "A source report is required to import a child.": {
       "comment": "Import error: no source report.",
@@ -22894,6 +22906,10 @@
         }
       }
     },
+    "No generation column map was supplied.": {
+      "comment": "Error when a pinned generation read is asked for without a column map.",
+      "extractionState": "manual"
+    },
     "No model version in MAD.momd matches the legacy store.": {
       "comment": "Error when no legacy Core Data model matches the store being converted.",
       "extractionState": "manual",
@@ -22929,6 +22945,10 @@
           }
         }
       }
+    },
+    "No native credential store is available on this platform.": {
+      "comment": "Error when a native credential provider is absent.",
+      "extractionState": "manual"
     },
     "No open report store to add a root query to.": {
       "comment": "Error: a root query was added with no open store.",
@@ -23109,6 +23129,10 @@
           }
         }
       }
+    },
+    "No result generation was supplied.": {
+      "comment": "Error when a pinned result is installed without one.",
+      "extractionState": "manual"
     },
     "No source database for query %lld.": {
       "comment": "Error when a query-scoped connection names an unknown or connection-less query.",
@@ -32178,6 +32202,14 @@
         }
       }
     },
+    "The credential profile does not take a password.": {
+      "comment": "Error when a password secret is checked against a passwordless profile.",
+      "extractionState": "manual"
+    },
+    "The credential secret envelope could not be encoded.": {
+      "comment": "Error when a secret envelope cannot be serialized.",
+      "extractionState": "manual"
+    },
     "The database driver reported no error.": {
       "comment": "Failure reason when the SQL validation probe fails without a driver error.",
       "extractionState": "manual",
@@ -32938,6 +32970,10 @@
         }
       }
     },
+    "The program is not valid UTF-8.": {
+      "comment": "MADQL diagnostic when the program bytes are not UTF-8.",
+      "extractionState": "manual"
+    },
     "The query '%1$@' references a missing upstream query (%2$@).": {
       "comment": "Missing-upstream validation error.",
       "extractionState": "manual",
@@ -33657,6 +33693,10 @@
           }
         }
       }
+    },
+    "The stored secret does not belong to this profile version.": {
+      "comment": "Error when a secret fails profile, version or endpoint matching.",
+      "extractionState": "manual"
     },
     "The text colour of the selected elements.": {
       "comment": "Tooltip for the foreground colour well.",
