@@ -692,6 +692,9 @@ static MADCLIOutcome *MADCLIRunCommand(MADCLIContext *context, NSError **error) 
 	MADQueryResult *result = nil;
 	// A SIGINT cancels the executor cooperatively, so its workspace and source
 	// sessions are closed and the process returns 130 rather than dying mid-row.
+	// Windows has no POSIX signal/dispatch-source pairing; Ctrl-C terminates the
+	// process there, which is the documented platform difference.
+#if !defined(_WIN32)
 	__block dispatch_source_t interruptSource = nil;
 	sig_t previousInterrupt = signal(SIGINT, SIG_IGN);
 	if (previousInterrupt != SIG_ERR) {
@@ -702,11 +705,14 @@ static MADCLIOutcome *MADCLIRunCommand(MADCLIContext *context, NSError **error) 
 			dispatch_resume(interruptSource);
 		}
 	}
+#endif
 	@try {
 		result = [executor executeWithError: error];
 	} @finally {
+#if !defined(_WIN32)
 		if (interruptSource != nil) dispatch_source_cancel(interruptSource);
 		if (previousInterrupt != SIG_ERR) signal(SIGINT, previousInterrupt);
+#endif
 		[provider closeAll];
 	}
 	if (result == nil) return nil;
