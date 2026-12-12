@@ -8,7 +8,7 @@
 #import "MADQLExecutor.h"
 #import "MADQLError.h"
 
-#import <CoreFoundation/CoreFoundation.h>
+#include <string.h>
 
 #import "MADDatabase+Constructor.h"
 #import "MADDatabaseConnection+Constructor.h"
@@ -162,7 +162,9 @@ static id MADQLNormalizedValue(id value, MADQueryValueKind kind) {
 static MADQueryValueKind MADQLKindForValue(id value) {
 	if (value == nil || [value isKindOfClass: [NSNull class]]) return MADQueryValueKindNull;
 	if ([value isKindOfClass: [NSNumber class]]) {
-		return CFNumberIsFloatType((CFNumberRef)value) ? MADQueryValueKindNumber : MADQueryValueKindInteger;
+		const char *type = [(NSNumber *)value objCType];
+		BOOL floating = type != NULL && (strcmp(type, "f") == 0 || strcmp(type, "d") == 0);
+		return floating ? MADQueryValueKindNumber : MADQueryValueKindInteger;
 	}
 	if ([value isKindOfClass: [NSData class]]) return MADQueryValueKindBinary;
 	if ([value isKindOfClass: [NSDate class]] || [value isKindOfClass: [NSDateComponents class]]) {
@@ -571,8 +573,8 @@ static void MADQLDecimalAverageFinal(sqlite3_context *context) {
 
 - (NSError *)cancellationError {
 	BOOL timedOut = _deadline > 0 && [NSDate timeIntervalSinceReferenceDate] > _deadline && !self.options.cancelled;
-	return MADQLErrorMake(MADQLErrorCancelled,
-						  timedOut ? @"E_LIMIT" : @"E_CANCELLED",
+	return MADQLErrorMake(timedOut ? MADQLErrorTimeout : MADQLErrorCancelled,
+						  timedOut ? @"E_TIMEOUT" : @"E_CANCELLED",
 						  timedOut ? @"The operation exceeded its time limit." : @"The operation was cancelled.",
 						  @"execute", nil, nil);
 }
@@ -681,12 +683,17 @@ static void MADQLDecimalAverageFinal(sqlite3_context *context) {
 	session.source = descriptor;
 	session.database = database;
 	session.connection = dbconn;
-	_sessions[descriptor.logicalName] = session;
+	// SQL Server's -executeSQL: closes the process it was given; the connection
+	// cannot be reused or closed a second time.  Every TDS read gets its own.
+	if (![descriptor.driverToken isEqualToString: @"sqlserver"]) {
+		_sessions[descriptor.logicalName] = session;
+	}
 	return session;
 }
 
 - (void)closeSessions {
 	for (MADQLSourceSession *session in _sessions.allValues) {
+		if ([session.source.driverToken isEqualToString: @"sqlserver"]) continue;
 		if ([session.database respondsToSelector: @selector(closeConnection:)]) {
 			[session.database closeConnection: session.connection];
 		}
@@ -1013,14 +1020,17 @@ static void MADQLDecimalAverageFinal(sqlite3_context *context) {
 	NSMutableArray<MADQueryColumn *> *columns = [NSMutableArray array];
 	for (MADQLOutput *output in query.outputs) {
 		MADQueryValueKind kind = MADQueryValueKindUnknown;
+		MADQueryValueKind inputKind = kinds[[NSString stringWithFormat: @"%@.%@", output.inputAlias, output.fieldName]].integerValue;
 		if (output.aggregate == MADQLAggregateFunctionCount) kind = MADQueryValueKindInteger;
-		else if (output.aggregate == MADQLAggregateFunctionSum ||
-				 output.aggregate == MADQLAggregateFunctionAverage) kind = MADQueryValueKindNumber;
-		else if (output.aggregate == MADQLAggregateFunctionMin ||
+		else if (output.aggregate == MADQLAggregateFunctionSum) {
+			kind = inputKind == MADQueryValueKindInteger ? MADQueryValueKindInteger : MADQueryValueKindNumber;
+		} else if (output.aggregate == MADQLAggregateFunctionAverage) {
+			kind = MADQueryValueKindNumber;
+		} else if (output.aggregate == MADQLAggregateFunctionMin ||
 				 output.aggregate == MADQLAggregateFunctionMax) {
-			kind = kinds[[NSString stringWithFormat: @"%@.%@", output.inputAlias, output.fieldName]].integerValue;
+			kind = inputKind;
 		} else {
-			kind = kinds[[NSString stringWithFormat: @"%@.%@", output.inputAlias, output.fieldName]].integerValue;
+			kind = inputKind;
 		}
 		if (kind == MADQueryValueKindUnknown) {
 			// A child result's own column kind is authoritative for composing.

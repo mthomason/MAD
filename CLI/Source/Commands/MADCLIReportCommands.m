@@ -222,8 +222,8 @@ static NSDictionary *MADCLIQueryObject(RptqQuery *query, RptqDocument *model) {
 	return @{
 		@"id": @(query.identifier),
 		@"name": query.name ?: @"",
-		@"isRoot": @(model.rootQuery == query),
-		@"isComposing": @([query isComposing]),
+		@"isRoot": (model.rootQuery == query ? @YES : @NO),
+		@"isComposing": ([query isComposing] ? @YES : @NO),
 	};
 }
 
@@ -968,7 +968,7 @@ static NSDictionary *MADCLIContainerObject(MADCLIContainer *container) {
 		NSMutableDictionary *store = [NSMutableDictionary dictionary];
 		store[@"member"] = [@"StoreContent" stringByAppendingPathComponent: container.storeURL.lastPathComponent];
 		store[@"kind"] = container.storeKind == MADCLIContainerStoreKindPortable ? @"portable" : @"legacy";
-		store[@"present"] = @(header.present);
+		store[@"present"] = (header.present ? @YES : @NO);
 		if (header.present) {
 			store[@"sqliteVersion"] = MADCLISQLiteVersionString(header.sqliteVersion);
 			store[@"pageSize"] = @(header.pageSize);
@@ -981,7 +981,7 @@ static NSDictionary *MADCLIContainerObject(MADCLIContainer *container) {
 	for (NSString *name in @[ @"wal", @"shm" ]) {
 		NSURL *url = [name isEqualToString: @"wal"] ? container.walURL : container.shmURL;
 		NSMutableDictionary *file = [NSMutableDictionary dictionary];
-		file[@"present"] = @(url != nil);
+		file[@"present"] = (url != nil ? @YES : @NO);
 		if (url != nil) {
 			NSDictionary *attributes = [fileManager attributesOfItemAtPath: url.path error: NULL];
 			file[@"bytes"] = attributes[NSFileSize] ?: @0;
@@ -993,7 +993,7 @@ static NSDictionary *MADCLIContainerObject(MADCLIContainer *container) {
 	if (container.additionalContentURL != nil) {
 		thumbnail = [container.additionalContentURL URLByAppendingPathComponent: @"thumbnail@2x.png"];
 	}
-	object[@"thumbnail"] = @(thumbnail != nil && [fileManager fileExistsAtPath: thumbnail.path]);
+	object[@"thumbnail"] = ((thumbnail != nil && [fileManager fileExistsAtPath: thumbnail.path]) ? @YES : @NO);
 	return object;
 }
 
@@ -1188,7 +1188,7 @@ static NSArray<NSDictionary *> *MADCLITableObjectsForDatabase(RptqDatabase *data
 			[fields addObject: @{
 				@"name": field.name ?: @"",
 				@"type": MADCLIStableTypeName((MADDataType)field.dataType),
-				@"primaryKey": @(field.primaryKey),
+				@"primaryKey": (field.primaryKey ? @YES : @NO),
 			}];
 		}
 		[objects addObject: @{ @"name": table.name ?: @"", @"fields": fields }];
@@ -1276,7 +1276,7 @@ static NSArray<NSDictionary *> *MADCLITableObjectsForQueries(NSArray<RptqQuery *
 			[fields addObject: @{
 				@"name": field.name ?: @"",
 				@"type": MADCLIStableTypeName((MADDataType)field.dataType),
-				@"primaryKey": @(field.primaryKey),
+				@"primaryKey": (field.primaryKey ? @YES : @NO),
 			}];
 		}
 		[objects addObject: @{ @"name": table.name ?: @"", @"fields": fields }];
@@ -1614,8 +1614,8 @@ static MADCLIOutcome *MADCLIValidateCommand(MADCLIContext *context, NSError **er
 
 	BOOL valid = diagnostics.count == 0;
 	NSMutableDictionary *body = [NSMutableDictionary dictionary];
-	body[@"ok"] = @(valid);
-	body[@"valid"] = @(valid);
+	body[@"ok"] = (valid ? @YES : @NO);
+	body[@"valid"] = (valid ? @YES : @NO);
 	body[@"diagnostics"] = diagnostics;
 	body[@"warnings"] = warnings;
 
@@ -1684,7 +1684,8 @@ static MADCLIOutcome *MADCLIRefreshCommand(MADCLIContext *context, NSError **err
 	body[@"attempt"] = @{
 		@"status": succeeded ? @"ok" : @"failed",
 		@"rowCount": @(rowCount),
-		@"elapsed": @(round(elapsed * 100.0) / 100.0),
+		@"elapsed": [NSDecimalNumber decimalNumberWithString:
+			[NSString stringWithFormat: @"%.2f", elapsed]],
 	};
 	body[@"available"] = available != nil ? MADCLIGenerationObject(available) : [NSNull null];
 
@@ -1762,7 +1763,7 @@ static BOOL MADCLICheckResultAge(MADCLIContext *context,
 	if (![context.options hasOptionNamed: @"max-age-seconds"]) return YES;
 	NSError *ageError = nil;
 	NSNumber *maximum = [context.options integerForOptionNamed: @"max-age-seconds" minimum: 0
-													   maximum: LONG_LONG_MAX error: &ageError];
+													   maximum: NSIntegerMax error: &ageError];
 	if (maximum == nil) {
 		if (error) *error = ageError ?: MADCLIUsageError(@"--max-age-seconds needs a non-negative number.");
 		return NO;
@@ -1847,13 +1848,13 @@ static MADCLIOutcome *MADCLIResultCommand(MADCLIContext *context, NSError **erro
 	if (limitExplicit) {
 		NSError *limitError = nil;
 		NSNumber *value = [context.options integerForOptionNamed: @"limit" minimum: 0
-														 maximum: LONG_LONG_MAX error: &limitError];
+														 maximum: NSIntegerMax error: &limitError];
 		if (value == nil) return MADCLIUsageFailure(limitError.localizedDescription ?: @"--limit is not a number.");
 		limit = value.longLongValue;
 	}
 	NSError *offsetError = nil;
 	NSNumber *offsetValue = [context.options integerForOptionNamed: @"offset" minimum: 0
-														   maximum: LONG_LONG_MAX error: &offsetError];
+														   maximum: NSIntegerMax error: &offsetError];
 	if (offsetValue == nil && offsetError != nil) {
 		return MADCLIUsageFailure(offsetError.localizedDescription ?: @"--offset is not a number.");
 	}
@@ -2163,7 +2164,7 @@ static MADCLIOutcome *MADCLIWriteCommand(MADCLIContext *context, NSError **error
 	return [MADCLIOutcome successWithBody: @{
 		@"path": outURL.path,
 		@"bytes": bytes,
-		@"reproducible": @(reproducible),
+		@"reproducible": (reproducible ? @YES : @NO),
 	}];
 }
 

@@ -225,7 +225,7 @@ static NSString *MADCLIPluralTextFromValue(id value, NSString *locale, NSInteger
 + (NSDictionary *)messagesAtRegistryURL:(NSURL *)url {
 	if (url == nil) return nil;
 
-	NSData *data = [NSData dataWithContentsOfURL: url options: 0 error: NULL];
+	NSData *data = [NSData dataWithContentsOfURL: url];
 	if (data.length == 0) return nil;
 
 	id object = [NSJSONSerialization JSONObjectWithData: data options: 0 error: NULL];

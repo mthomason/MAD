@@ -149,6 +149,27 @@ static NSDictionary *MADCLIJSONObjectForResultColumns(MADQueryResult *result,
 	};
 }
 
+static NSData *MADCLICompactJSON(NSData *encoded) {
+	if (encoded == nil) return nil;
+	NSMutableData *data = [NSMutableData dataWithCapacity: encoded.length];
+	const uint8_t *bytes = encoded.bytes;
+	BOOL inString = NO, escaped = NO;
+	for (NSUInteger i = 0; i < encoded.length; i++) {
+		uint8_t byte = bytes[i];
+		if (inString) {
+			[data appendBytes: &byte length: 1];
+			if (escaped) { escaped = NO; continue; }
+			if (byte == '\\') { escaped = YES; continue; }
+			if (byte == '"') inString = NO;
+			continue;
+		}
+		if (byte == '"') { inString = YES; [data appendBytes: &byte length: 1]; continue; }
+		if (byte == ' ' || byte == '\t' || byte == '\r' || byte == '\n') continue;
+		[data appendBytes: &byte length: 1];
+	}
+	return data;
+}
+
 static NSError * _Nullable MADCLISerializedJSONData(id object, NSData * _Nonnull * _Nonnull data) {
 	NSError *error = nil;
 	NSData *json = [NSJSONSerialization dataWithJSONObject: object options: 0 error: &error];
@@ -160,7 +181,7 @@ static NSError * _Nullable MADCLISerializedJSONData(id object, NSData * _Nonnull
 								   code: MADCLIOutputErrorSerialization
 							   userInfo: userInfo];
 	}
-	*data = json;
+	*data = MADCLICompactJSON(json);
 	return nil;
 }
 

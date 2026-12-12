@@ -33,6 +33,7 @@ typedef NS_ENUM(NSInteger, MADQLErrorCode) {
 	MADQLErrorCredential,
 	MADQLErrorUnrepresentable,
 	MADQLErrorUnsupported,
+	MADQLErrorTimeout,
 	MADQLErrorLimit,
 	MADQLErrorInput,
 	MADQLErrorOutput,

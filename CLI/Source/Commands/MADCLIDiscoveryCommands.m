@@ -43,6 +43,21 @@ static NSArray<NSNumber *> *MADCLIShippedDriverTypes(void) {
 			  @(MADDatabaseTypePostgres), @(MADDatabaseTypeTDS) ];
 }
 
+static NSArray<NSDictionary *> *MADCLICredentialProviderObjects(void) {
+	NSMutableArray *providers = [NSMutableArray array];
+	// The service map is always compiled and needs no desktop service.
+	[providers addObject: @{ @"name": @"service-map", @"available": @YES, @"scope": @"service" }];
+#if __APPLE__
+	[providers addObject: @{ @"name": @"keychain", @"available": @YES, @"scope": @"user" }];
+#elif defined(_WIN32)
+	[providers addObject: @{ @"name": @"windows-credential", @"available": @YES, @"scope": @"user" }];
+#else
+	[providers addObject: @{ @"name": @"unavailable", @"available": @NO,
+							  @"reason": @"libsecret_absent", @"scope": @"user" }];
+#endif
+	return providers;
+}
+
 static NSDictionary *MADCLIDriverObject(MADDatabaseType type) {
 	Class <MADDatabaseDriver> driver = [MADDatabaseDriverRegistry driverClassForType: type];
 	NSMutableDictionary *object = [NSMutableDictionary dictionary];
@@ -242,6 +257,17 @@ static MADCLIOutcome *MADCLICapabilitiesCommand(MADCLIContext *context, NSError 
 			@"maxBytes": @(128ull * 1024 * 1024),
 			@"maxTempBytes": @(512ull * 1024 * 1024),
 		},
+		// Honest capability statements: these are contract facts, not goals.
+		@"transport": @{
+			@"verification": @"not-enforced",
+			@"note": @"Drivers do not yet enforce certificate or server-name verification; profiles record the requested mode.",
+		},
+		@"freshness": @{
+			@"maxAgeBasis": @"publication",
+			@"sourceReadIntervals": @NO,
+		},
+		@"credentialProviders": MADCLICredentialProviderObjects(),
+		@"parameters": @NO,
 	};
 	if (context.jsonRequested) return [MADCLIOutcome successWithBody: body];
 

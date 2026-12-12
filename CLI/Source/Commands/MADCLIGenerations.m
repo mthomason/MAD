@@ -111,7 +111,7 @@ static NSDictionary *MADCLIEndpointObjectForDatabase(RptqDatabase *database) {
 }
 
 NSString *MADCLIDocumentFingerprint(NSURL *documentURL, NSError **error) {
-	NSData *data = [NSData dataWithContentsOfURL: documentURL options: 0 error: error];
+	NSData *data = [NSData dataWithContentsOfURL: documentURL];
 	if (data == nil) return nil;
 	return [MADSHA256 hexStringForDigest: [MADSHA256 digestOfData: data]];
 }
@@ -194,7 +194,7 @@ BOOL MADCLIWriteGenerationManifest(id<MADDocumentDataProtocol> document, NSError
 }
 
 NSDictionary *MADCLIReadGenerationManifest(id<MADDocumentDataProtocol> document, NSError **error) {
-	NSData *data = [NSData dataWithContentsOfURL: MADCLIManifestURL(document) options: 0 error: NULL];
+	NSData *data = [NSData dataWithContentsOfURL: MADCLIManifestURL(document)];
 	if (data == nil) return nil;
 	id object = [NSJSONSerialization JSONObjectWithData: data options: 0 error: error];
 	if (![object isKindOfClass: [NSDictionary class]]) {

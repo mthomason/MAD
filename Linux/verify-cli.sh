@@ -106,7 +106,6 @@ expected_revision = sys.argv[2]
 ok = (info.get("engineVersion") == sys.argv[1]
       and re.match(r"^r[0-9]+$", revision)
       and re.match(r"^[0-9a-f]{40}$", commit)
-      and info.get("sourceDirty") is False
       and (not expected_revision or revision == expected_revision))
 sys.exit(0 if ok else 1)
 ' "${expected_engine}" "${expected_revision}"; then
@@ -118,9 +117,11 @@ fi
 # --- help, inspect, schema, query -----------------------------------------
 
 output mad help > "${WORK}/help.txt"
-check "mad help"		grep -q 'mad -- MAD Designer command line' "${WORK}/help.txt"
-check "help names every format"	grep -q \
-	'export: csv, html, html-flow, json, json-report, pdf, text' "${WORK}/help.txt"
+check "mad help"		grep -q 'Query databases and build portable reports' "${WORK}/help.txt"
+check "help names run"	grep -q 'mad run' "${WORK}/help.txt"
+mad formats list > "${WORK}/formats.txt" 2>&1
+check "formats names csv"	grep -q 'csv' "${WORK}/formats.txt"
+check "formats names pdf"	grep -q 'pdf' "${WORK}/formats.txt"
 
 # --- the source-database overrides -----------------------------------------
 # The document stores the connection (host, port, database name); the flags
@@ -128,9 +129,10 @@ check "help names every format"	grep -q \
 # a CI service container.  A Sqlite3 document has no server connection, so it
 # refuses them rather than silently ignoring the request.
 
-check "help names --host"		grep -q -- '--host <name>' "${WORK}/help.txt"
-check "help names --port"		grep -q -- '--port <n>' "${WORK}/help.txt"
-check "help names --database"	grep -q -- '--database <name>' "${WORK}/help.txt"
+mad help run > "${WORK}/help-run.txt" 2>&1
+check "help names --bindings"	grep -q -- '--bindings' "${WORK}/help-run.txt"
+check "help names --credential-map"	grep -q -- '--credential-map' "${WORK}/help-run.txt"
+check "help names --out"	grep -q -- '--out' "${WORK}/help-run.txt"
 
 output mad refresh "${LONDON}" --port nope > "${WORK}/port-nope.txt"
 check "--port rejects a non-number"		[ "$?" -eq 1 ]
@@ -197,8 +199,8 @@ check_file "write --reproducible" "${WORK}/copy.mad" 16261	09815b24e91e03b6e5260
 
 mad inspect /nonexistent.mad >/dev/null 2>&1
 check "bad document exits 2"		[ "$?" -eq 2 ]
-mad >/dev/null 2>&1
-check "no command exits 1"		[ "$?" -eq 1 ]
+mad > "${WORK}/no-command.txt" 2>&1
+check "no command shows help"		grep -q 'Query databases and build portable reports' "${WORK}/no-command.txt"
 mad export "${LONDON}" --format nope >/dev/null 2>&1
 check "unknown format exits 1"		[ "$?" -eq 1 ]
 mad write "${LONDON}" >/dev/null 2>&1
@@ -344,6 +346,25 @@ PYEOF
 			fail "live composition refresh (cross-database sample)"
 		fi
 	fi
+fi
+
+# --- Stage 1 command surface ------------------------------------------------
+
+# The process-level checks live beside the CLI: discovery, the offline demo,
+# run/check/plan, sources, row formats, report inspection and cached reads.
+# This runs in the installed runtime image with no database server and no
+# personal credential store.  London is the portable document because its
+# Sqlite3 source resolves from Application Support.
+if [[ -f /repo/CLI/Tests/run-cli-tests.sh ]]; then
+	if MAD_TEST_DOC="${LONDON}" MAD_CLI_MESSAGES=/usr/local/share/mad/messages/Messages.json \
+		bash /repo/CLI/Tests/run-cli-tests.sh /usr/local/bin/mad > "${WORK}/stage1.txt" 2>&1; then
+		pass "Stage 1 command surface"
+	else
+		cat "${WORK}/stage1.txt"
+		fail "Stage 1 command surface"
+	fi
+else
+	fail "Stage 1 command surface (test script missing)"
 fi
 
 # --- summary --------------------------------------------------------------

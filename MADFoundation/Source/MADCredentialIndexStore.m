@@ -409,7 +409,13 @@ static BOOL MADWriteDataAtomically(NSString *path, NSData *data, NSError **error
 		return nil;
 	}
 	NSError *readError = nil;
-	NSData *data = [NSData dataWithContentsOfFile:path options:0 error:&readError];
+	NSData *data = [NSData dataWithContentsOfFile: path];
+	if (data == nil) {
+		readError = [NSError errorWithDomain: MADCredentialIndexStoreErrorDomain
+										code: MADCredentialIndexStoreErrorFileIO
+									userInfo: @{ NSLocalizedDescriptionKey:
+						[NSString stringWithFormat: @"The credential index '%@' could not be read.", path] }];
+	}
 	if (data == nil) {
 		if (readError != nil && [readError.domain isEqualToString:NSCocoaErrorDomain]
 			&& readError.code == NSFileReadNoSuchFileError) {

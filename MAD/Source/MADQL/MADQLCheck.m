@@ -618,6 +618,8 @@ static BOOL MADQLIsTextualKind(MADQueryValueKind kind) {
 				kind = MADQueryValueKindInteger;
 				break;
 			case MADQLAggregateFunctionSum:
+				kind = inputKind == MADQueryValueKindInteger ? MADQueryValueKindInteger : MADQueryValueKindNumber;
+				break;
 			case MADQLAggregateFunctionAverage:
 				kind = MADQueryValueKindNumber;
 				break;

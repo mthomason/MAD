@@ -194,7 +194,7 @@ assemble_app_bundle() {
 		-framework CoreData \
 		-framework CoreGraphics \
 		-framework AppKit \
-		-Wl,-rpath,@executable_path/Frameworks \
+		-Wl,-rpath,@executable_path/../Frameworks \
 		${cli_sources} \
 		"${TRANSFORMERS[@]}" \
 		"${LEGACY_SOURCES[@]}" \

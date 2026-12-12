@@ -360,9 +360,29 @@ NSData *MADCLIJSONData(id object, NSError **error) {
 			NSLocalizedDescriptionKey: @"The JSON output could not be encoded." }];
 		return nil;
 	}
-	NSMutableData *data = [[NSJSONSerialization dataWithJSONObject: object options: 0 error: error] mutableCopy];
-	if (data == nil) return nil;
-	[data appendBytes: "\n" length: 1];
+	NSData *encoded = [NSJSONSerialization dataWithJSONObject: object options: 0 error: error];
+	if (encoded == nil) return nil;
+	// GNUstep's writer pretty-prints; the contract is one object, and a stable
+	// compact form across platforms is simpler for every script that reads it.
+	NSMutableData *data = [NSMutableData dataWithCapacity: encoded.length + 1];
+	const uint8_t *bytes = encoded.bytes;
+	BOOL inString = NO;
+	BOOL escaped = NO;
+	for (NSUInteger i = 0; i < encoded.length; i++) {
+		uint8_t byte = bytes[i];
+		if (inString) {
+			[data appendBytes: &byte length: 1];
+			if (escaped) { escaped = NO; continue; }
+			if (byte == '\\') { escaped = YES; continue; }
+			if (byte == '"') inString = NO;
+			continue;
+		}
+		if (byte == '"') { inString = YES; [data appendBytes: &byte length: 1]; continue; }
+		if (byte == ' ' || byte == '\t' || byte == '\r' || byte == '\n') continue;
+		[data appendBytes: &byte length: 1];
+	}
+	uint8_t newline = '\n';
+	[data appendBytes: &newline length: 1];
 	return data;
 }
 
@@ -395,6 +415,12 @@ MADCLICommandError *MADCLIErrorFromNSError(NSError *error, NSString *fallbackCod
 		return typed;
 	}
 
+	if ([error.domain isEqualToString: @"MADCLIOutput"]) {
+		typed.code = error.code == 1 ? @"E_USAGE" : @"E_OUTPUT";
+		typed.phase = @"output";
+		typed.messageId = @"cli.error.usage";
+		return typed;
+	}
 	if ([error.domain isEqualToString: @"MADCLI"]) {
 		typed.code = fallbackCode;
 		typed.phase = @"parse";

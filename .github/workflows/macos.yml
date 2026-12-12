@@ -172,6 +172,14 @@ jobs:
       - name: Build and smoke-test the macOS app
         run: ./Mac/build.sh --smoke-test
 
+      - name: Build and test the native command line
+        run: |
+          set -euo pipefail
+          ./Mac/build.sh --cli --no-frameworks
+          CLI/Tests/run-output-tests.sh
+          CLI/Tests/run-localization-tests.sh
+          MAD_BIN="${PWD}/Mac/build/mad-cli/mad" CLI/Tests/run-cli-tests.sh
+
       - name: Upload test results
         if: failure()
         uses: actions/upload-artifact@v7

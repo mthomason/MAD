@@ -224,6 +224,12 @@ int MADCLIMain(NSArray<NSString *> *arguments) {
 		return MADCLIExitStatusUsage;
 	}
 
+	if ([values[@"quiet"] count] > 0 && [values[@"verbose"] count] > 0) {
+		MADCLIContext *conflict = [[MADCLIContext alloc] init];
+		conflict.commandPath = MADCLICommandPathForSpec(spec);
+		[conflict writeErrorLine: @"error [E_USAGE]: --quiet and --verbose are mutually exclusive."];
+		return MADCLIExitStatusUsage;
+	}
 	MADCLIContext *context = [[MADCLIContext alloc] init];
 	context.commandPath = MADCLICommandPathForSpec(spec);
 	context.operands = operands;

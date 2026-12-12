@@ -9,6 +9,7 @@
 //
 
 #import "MADCLIQueryCommands.h"
+#include <limits.h>
 #import "MADCLICredentialSupport.h"
 #import "MADCLIRowOutput.h"
 #import "MADCLITableWriter.h"
@@ -41,6 +42,8 @@
 #import <MADTdsClient/MADDatabaseConnectionSQLServer.h>
 
 #import <sqlite3.h>
+#import <dispatch/dispatch.h>
+#include <signal.h>
 
 #pragma mark - Bindings
 
@@ -54,7 +57,12 @@
 + (nullable instancetype)bindingsWithPath:(NSString *)path error:(NSError **)error {
 	NSString *resolved = [path isAbsolutePath] ? path : [[NSFileManager defaultManager].currentDirectoryPath stringByAppendingPathComponent: path];
 	resolved = resolved.stringByStandardizingPath;
-	NSData *data = [NSData dataWithContentsOfFile: resolved options: 0 error: error];
+	NSData *data = [NSData dataWithContentsOfFile: resolved];
+	if (data == nil && error != NULL && *error == NULL) {
+		*error = MADQLErrorMake(MADQLErrorInput, @"E_INPUT",
+								[NSString stringWithFormat: @"The bindings file '%@' could not be read.", path],
+								@"bind", nil, nil);
+	}
 	if (data == nil) {
 		if (error && *error == nil) {
 			*error = MADQLErrorMake(MADQLErrorInput, @"E_INPUT",
@@ -327,6 +335,7 @@ static MADDatabaseConnection *MADCLIConnectionForSource(MADQLSourceDescriptor *s
 
 - (void)closeAll {
 	for (NSString *name in self.databases) {
+		if ([self.sources[name].driverToken isEqualToString: @"sqlserver"]) continue;
 		MADDatabase *database = self.databases[name];
 		if ([database respondsToSelector: @selector(closeConnection:)]) {
 			[database closeConnection: self.connections[name]];
@@ -442,11 +451,11 @@ static MADQLExecutionOptions *MADCLIExecutionOptionsFromContext(MADCLIContext *c
 	MADQLExecutionOptions *options = [[MADQLExecutionOptions alloc] init];
 	NSNumber *timeout = [context.options integerForOptionNamed: @"timeout-ms" minimum: 1 maximum: 86400000 error: error];
 	if (timeout != nil) options.timeout = timeout.doubleValue / 1000.0;
-	NSNumber *maxRows = [context.options integerForOptionNamed: @"max-rows" minimum: 1 maximum: LONG_LONG_MAX error: error];
+	NSNumber *maxRows = [context.options integerForOptionNamed: @"max-rows" minimum: 1 maximum: NSIntegerMax error: error];
 	if (maxRows != nil) options.maximumRows = (NSUInteger)maxRows.unsignedLongLongValue;
-	NSNumber *maxBytes = [context.options integerForOptionNamed: @"max-bytes" minimum: 1 maximum: LONG_LONG_MAX error: error];
+	NSNumber *maxBytes = [context.options integerForOptionNamed: @"max-bytes" minimum: 1 maximum: NSIntegerMax error: error];
 	if (maxBytes != nil) options.maximumBytes = (unsigned long long)maxBytes.longLongValue;
-	NSNumber *maxTemp = [context.options integerForOptionNamed: @"max-temp-bytes" minimum: 1 maximum: LONG_LONG_MAX error: error];
+	NSNumber *maxTemp = [context.options integerForOptionNamed: @"max-temp-bytes" minimum: 1 maximum: NSIntegerMax error: error];
 	if (maxTemp != nil) options.maximumTemporaryBytes = (unsigned long long)maxTemp.longLongValue;
 	return (error == NULL || *error == nil) ? options : nil;
 }
@@ -544,13 +553,13 @@ static MADCLIOutcome *MADCLIWriteQueryResult(MADCLIContext *context,
 		BOOL explicitLimit = [context.options hasOptionNamed: @"limit"];
 		if (explicitLimit) {
 			NSError *limitError = nil;
-			limit = [context.options integerForOptionNamed: @"limit" minimum: 0 maximum: LONG_LONG_MAX error: &limitError];
+			limit = [context.options integerForOptionNamed: @"limit" minimum: 0 maximum: NSIntegerMax error: &limitError];
 			if (limit == nil) { if (file != stdout) fclose(file); if (error) *error = limitError; return nil; }
 			options.displayLimit = limit.integerValue;
 		}
 		options.displayLimitIsExplicit = explicitLimit;
 		NSError *offsetError = nil;
-		NSNumber *offset = [context.options integerForOptionNamed: @"offset" minimum: 0 maximum: LONG_LONG_MAX error: &offsetError];
+		NSNumber *offset = [context.options integerForOptionNamed: @"offset" minimum: 0 maximum: NSIntegerMax error: &offsetError];
 		if (offsetError != nil) { if (file != stdout) fclose(file); if (error) *error = offsetError; return nil; }
 		options.offset = offset.unsignedIntegerValue;
 		options.selectedColumnKeys = [context.options stringForOptionNamed: @"columns"] ?
@@ -603,8 +612,25 @@ static NSString *MADCLIOutputFormatFromContext(MADCLIContext *context, NSError *
 
 #pragma mark - run
 
+static BOOL MADCLIRejectParameters(MADCLIContext *context, NSError **error) {
+	if ([context.options hasOptionNamed: @"param"] || [context.options hasOptionNamed: @"params"]) {
+		if (error) *error = MADQLErrorMake(MADQLErrorUnsupported, @"E_UNSUPPORTED",
+										   @"MADQL 1 has no declared parameter slots; --param and --params are not supported in this build.",
+										   @"parse", nil, nil);
+		return NO;
+	}
+	return YES;
+}
+
 static MADCLIOutcome *MADCLIRunCommand(MADCLIContext *context, NSError **error) {
+	if (!MADCLIRejectParameters(context, error)) return nil;
 	NSString *programPath = context.operands.firstObject;
+	BOOL programFromStdin = [programPath isEqualToString: @"-"];
+	if (programFromStdin && ([context.options hasOptionNamed: @"credentials-stdin"] ||
+							 [context.options hasOptionNamed: @"password-stdin"])) {
+		if (error) *error = MADCLIUsageError(@"The program and a credential input cannot share standard input.");
+		return nil;
+	}
 	NSString *resolvedProgram = [context resolvePath: programPath];
 	MADQLParseResult *parsed = MADCLIParseProgramAtPath(resolvedProgram, error);
 	if (parsed == nil) return nil;
@@ -647,9 +673,23 @@ static MADCLIOutcome *MADCLIRunCommand(MADCLIContext *context, NSError **error) 
 															  provider: provider
 															   options: options];
 	MADQueryResult *result = nil;
+	// A SIGINT cancels the executor cooperatively, so its workspace and source
+	// sessions are closed and the process returns 130 rather than dying mid-row.
+	__block dispatch_source_t interruptSource = nil;
+	sig_t previousInterrupt = signal(SIGINT, SIG_IGN);
+	if (previousInterrupt != SIG_ERR) {
+		interruptSource = dispatch_source_create(DISPATCH_SOURCE_TYPE_SIGNAL, SIGINT, 0,
+												 dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_DEFAULT, 0));
+		if (interruptSource != nil) {
+			dispatch_source_set_event_handler(interruptSource, ^{ [options cancel]; });
+			dispatch_resume(interruptSource);
+		}
+	}
 	@try {
 		result = [executor executeWithError: error];
 	} @finally {
+		if (interruptSource != nil) dispatch_source_cancel(interruptSource);
+		if (previousInterrupt != SIG_ERR) signal(SIGINT, previousInterrupt);
 		[provider closeAll];
 	}
 	if (result == nil) return nil;
@@ -657,10 +697,10 @@ static MADCLIOutcome *MADCLIRunCommand(MADCLIContext *context, NSError **error) 
 	BOOL limitExplicit = [context.options hasOptionNamed: @"limit"];
 	NSNumber *limit = nil;
 	if (limitExplicit) {
-		limit = [context.options integerForOptionNamed: @"limit" minimum: 0 maximum: LONG_LONG_MAX error: error];
+		limit = [context.options integerForOptionNamed: @"limit" minimum: 0 maximum: NSIntegerMax error: error];
 		if (limit == nil) return nil;
 	}
-	NSNumber *offset = [context.options integerForOptionNamed: @"offset" minimum: 0 maximum: LONG_LONG_MAX error: error];
+	NSNumber *offset = [context.options integerForOptionNamed: @"offset" minimum: 0 maximum: NSIntegerMax error: error];
 	if (offset == nil) offset = @0;
 	NSArray<NSString *> *columns = [context.options stringForOptionNamed: @"columns"] ?
 		[[context.options stringForOptionNamed: @"columns"] componentsSeparatedByString: @","] : nil;
@@ -703,6 +743,7 @@ static MADCLIOutcome *MADCLIRunCommand(MADCLIContext *context, NSError **error) 
 #pragma mark - check
 
 static MADCLIOutcome *MADCLICheckCommand(MADCLIContext *context, NSError **error) {
+	if (!MADCLIRejectParameters(context, error)) return nil;
 	if ([context.options hasOptionNamed: @"for-save"]) {
 		if (error) *error = MADQLErrorMake(MADQLErrorUnsupported, @"E_UNSUPPORTED",
 										   @"Saving a program to a .mad document belongs to Stage 2 and is not implemented in this build.",
@@ -793,6 +834,7 @@ static MADCLIOutcome *MADCLICheckCommand(MADCLIContext *context, NSError **error
 #pragma mark - plan
 
 static MADCLIOutcome *MADCLIPlanCommand(MADCLIContext *context, NSError **error) {
+	if (!MADCLIRejectParameters(context, error)) return nil;
 	NSString *inputPath = [context resolvePath: context.operands.firstObject];
 	if ([inputPath.pathExtension.lowercaseString isEqualToString: @"mad"]) {
 		MADCLIDocument *document = [MADCLIDocument documentWithURL: [NSURL fileURLWithPath: inputPath] error: error];

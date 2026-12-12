@@ -11,6 +11,7 @@
 //
 
 #import "MADCLIKit.h"
+#include <limits.h>
 #import "MADCLICredentialSupport.h"
 #import "MADCLIDocument.h"
 
@@ -46,7 +47,11 @@
 	NSString *bindingsPath = [context.options stringForOptionNamed: @"bindings"];
 	if (bindingsPath.length > 0) {
 		NSString *resolved = [context resolvePath: bindingsPath];
-		NSData *data = [NSData dataWithContentsOfFile: resolved options: 0 error: error];
+		NSData *data = [NSData dataWithContentsOfFile: resolved];
+		if (data == nil && error != NULL && *error == NULL) {
+			*error = MADCLICredentialFailure(@"input_required",
+				[NSString stringWithFormat: @"The bindings file '%@' could not be read.", resolved], nil, @"bind");
+		}
 		if (data == nil) return nil;
 		id object = [NSJSONSerialization JSONObjectWithData: data options: 0 error: error];
 		if (![object isKindOfClass: [NSDictionary class]]) {
@@ -151,7 +156,7 @@
 		if (resolvedKey) *resolvedKey = key;
 		return source;
 	}
-	if (key.length > 0 && [key rangeOfCharacterFromSet: [NSCharacterSet decimalDigitCharacterSet].invertedSet].location == NSNotFound) {
+	if (key.length > 0 && [key rangeOfCharacterFromSet: [[NSCharacterSet decimalDigitCharacterSet] invertedSet]].location == NSNotFound) {
 		NSNumber *identifier = @(key.longLongValue);
 		for (NSString *name in self.queryIdentifiers) {
 			if ([self.queryIdentifiers[name] isEqualToNumber: identifier]) {
@@ -692,7 +697,7 @@ static MADCLIOutcome *MADCLIUsesCommand(MADCLIContext *context, NSError **error)
 
 static MADCLIOutcome *MADCLIRotateCommand(MADCLIContext *context, NSError **error) {
 	NSString *profileName = [context.options stringForOptionNamed: @"profile"];
-	NSNumber *revisionNumber = [context.options integerForOptionNamed: @"if-revision" minimum: 0 maximum: LONG_LONG_MAX error: error];
+	NSNumber *revisionNumber = [context.options integerForOptionNamed: @"if-revision" minimum: 0 maximum: NSIntegerMax error: error];
 	if (profileName.length == 0 || revisionNumber == nil) {
 		if (error && *error == nil) *error = MADCLIUsageError(@"credentials rotate needs --profile NAME and --if-revision N.");
 		return nil;
@@ -771,7 +776,7 @@ static MADCLIOutcome *MADCLIRotateCommand(MADCLIContext *context, NSError **erro
 
 static MADCLIOutcome *MADCLISetEnabledCommand(MADCLIContext *context, BOOL enabled, NSError **error) {
 	NSString *profileName = [context.options stringForOptionNamed: @"profile"];
-	NSNumber *revisionNumber = [context.options integerForOptionNamed: @"if-revision" minimum: 0 maximum: LONG_LONG_MAX error: error];
+	NSNumber *revisionNumber = [context.options integerForOptionNamed: @"if-revision" minimum: 0 maximum: NSIntegerMax error: error];
 	if (profileName.length == 0 || revisionNumber == nil) {
 		if (error && *error == nil) *error = MADCLIUsageError(@"This command needs --profile NAME and --if-revision N.");
 		return nil;
@@ -812,7 +817,7 @@ static MADCLIOutcome *MADCLIDisableCommand(MADCLIContext *context, NSError **err
 
 static MADCLIOutcome *MADCLIDeleteCommand(MADCLIContext *context, NSError **error) {
 	NSString *profileName = [context.options stringForOptionNamed: @"profile"];
-	NSNumber *revisionNumber = [context.options integerForOptionNamed: @"if-revision" minimum: 0 maximum: LONG_LONG_MAX error: error];
+	NSNumber *revisionNumber = [context.options integerForOptionNamed: @"if-revision" minimum: 0 maximum: NSIntegerMax error: error];
 	if (profileName.length == 0 || revisionNumber == nil) {
 		if (error && *error == nil) *error = MADCLIUsageError(@"credentials delete needs --profile NAME and --if-revision N.");
 		return nil;

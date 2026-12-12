@@ -91,7 +91,7 @@ NSString *MADQLStringForAggregateFunction(MADQLAggregateFunction function) {
 		codes = @[ @"E_SYNTAX", @"E_VERSION", @"E_DUPLICATE", @"E_REFERENCE",
 				   @"E_FIELD", @"E_TYPE", @"E_CYCLE", @"E_ROOT", @"E_BINDING",
 				   @"E_SOURCE", @"E_CREDENTIAL", @"E_UNREPRESENTABLE",
-				   @"E_UNSUPPORTED", @"E_LIMIT", @"E_INPUT", @"E_OUTPUT" ];
+				   @"E_UNSUPPORTED", @"E_TIMEOUT", @"E_LIMIT", @"E_INPUT", @"E_OUTPUT", @"E_CANCELLED" ];
 	});
 	return codes;
 }

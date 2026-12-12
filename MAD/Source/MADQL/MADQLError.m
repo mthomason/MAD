@@ -30,6 +30,7 @@ MADQLErrorCode MADQLErrorCodeForDiagnostic(NSString *diagnosticCode) {
 	if ([diagnosticCode isEqualToString: @"E_CREDENTIAL"]) return MADQLErrorCredential;
 	if ([diagnosticCode isEqualToString: @"E_UNREPRESENTABLE"]) return MADQLErrorUnrepresentable;
 	if ([diagnosticCode isEqualToString: @"E_UNSUPPORTED"]) return MADQLErrorUnsupported;
+	if ([diagnosticCode isEqualToString: @"E_TIMEOUT"]) return MADQLErrorTimeout;
 	if ([diagnosticCode isEqualToString: @"E_LIMIT"]) return MADQLErrorLimit;
 	if ([diagnosticCode isEqualToString: @"E_INPUT"]) return MADQLErrorInput;
 	if ([diagnosticCode isEqualToString: @"E_OUTPUT"]) return MADQLErrorOutput;
