@@ -1355,6 +1355,15 @@
 			"pt-BR": "O texto humano segue --locale, MAD_LOCALE e depois a preferência da plataforma; as chaves de máquina nunca mudam.",
 			"de": "Menschlicher Text folgt --locale, MAD_LOCALE und dann der Plattformpräferenz; Maschinenschlüssel ändern sich nie.",
 			"es": "El texto humano sigue --locale, MAD_LOCALE y luego la preferencia de la plataforma; las claves de máquina nunca cambian."
+		},
+		"cli.command.credentials.enable.summary": {
+			"comment": "One-line summary in the command list; 'credentials enable' is one command path.",
+			"en": "Enable a reviewed credential profile.",
+			"zh-Hans": "启用已审核的凭据配置。",
+			"ja": "レビュー済みの認証情報プロファイルを有効化します。",
+			"pt-BR": "Ativa um perfil de credencial revisado.",
+			"de": "Aktiviert ein geprüftes Zugangsdatenprofil.",
+			"es": "Activa un perfil de credenciales revisado."
 		}
 	}
 }

@@ -829,6 +829,10 @@ static MADCLIOutcome *MADCLIDisableCommand(MADCLIContext *context, NSError **err
 	return MADCLISetEnabledCommand(context, NO, error);
 }
 
+static MADCLIOutcome *MADCLIEnableCommand(MADCLIContext *context, NSError **error) {
+	return MADCLISetEnabledCommand(context, YES, error);
+}
+
 static MADCLIOutcome *MADCLIDeleteCommand(MADCLIContext *context, NSError **error) {
 	NSString *profileName = [context.options stringForOptionNamed: @"profile"];
 	NSNumber *revisionNumber = [context.options integerForOptionNamed: @"if-revision" minimum: 0 maximum: NSIntegerMax error: error];
@@ -1045,6 +1049,13 @@ void MADCLIRegisterCredentialCommands(MADCLICommandRegistry *registry) {
 					  [MADCLIOptionSpec flag: @"password-stdin" summary: @"Read the password from redirected stdin"],
 					  [MADCLIOptionSpec value: @"user" summary: @"Username for --password-stdin"] ];
 	spec.function = MADCLIRotateCommand;
+	[registry registerSpec: spec];
+
+	spec = [[MADCLICommandSpec alloc] init];
+	spec.path = @"credentials enable"; spec.group = @"Credentials"; spec.summary = @"Enable a reviewed profile";
+	spec.summaryId = @"cli.command.credentials.enable.summary"; spec.effect = @"secret";
+	spec.maximumOperands = 0; spec.options = @[ MADCLIProfileOption(), MADCLIRevisionOption() ];
+	spec.function = MADCLIEnableCommand;
 	[registry registerSpec: spec];
 
 	spec = [[MADCLICommandSpec alloc] init];
