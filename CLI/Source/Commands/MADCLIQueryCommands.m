@@ -205,6 +205,7 @@
 
 + (NSString *)tokenForStoredDriver:(NSObject <MADConnectionsPropertiesProtocol> *)stored {
 	switch (stored.databaseType) {
+		case MADDatabaseTypeSqlite3:	return @"sqlite3";
 		case MADDatabaseTypeMySQL:		return @"mysql";
 		case MADDatabaseTypePostgres:	return @"postgres";
 		case MADDatabaseTypeTDS:		return @"sqlserver";
@@ -324,6 +325,8 @@ static MADDatabaseConnection *MADCLIConnectionForSource(MADQLSourceDescriptor *s
 		NSMutableArray<MADQLFieldInfo *> *fieldInfos = [NSMutableArray array];
 		for (MADDatabaseField *field in fields) {
 			NSString *typeName = NSStringFromMADDataType(field.fieldType);
+			static NSString * const prefix = @"MADDataType";
+			if ([typeName hasPrefix: prefix]) typeName = [typeName substringFromIndex: prefix.length];
 			[fieldInfos addObject: [[MADQLFieldInfo alloc] initWithName: field.name
 															   typeName: typeName
 																   kind: MADQueryValueKindForTypeName(typeName)]];
@@ -439,9 +442,18 @@ NSString *MADCLIAdjacentBindingsPath(NSString *programPath) {
 	return nil;
 }
 
-static NSDictionary<NSString *, MADQLSourceDescriptor *> *MADCLICredentialSources(NSDictionary *sources) {
+static NSDictionary<NSString *, MADQLSourceDescriptor *> *MADCLICredentialSources(NSDictionary *sources,
+																				 MADQLProgram * _Nullable program) {
+	NSMutableSet<NSString *> *declared = nil;
+	if (program != nil) {
+		declared = [NSMutableSet set];
+		for (MADQLSourceDeclaration *source in program.sources) {
+			if (source.symbol.length > 0) [declared addObject: source.symbol];
+		}
+	}
 	NSMutableDictionary *result = [NSMutableDictionary dictionary];
 	for (NSString *name in sources) {
+		if (declared != nil && ![declared containsObject: name]) continue;
 		if ([sources[name] requiresCredentials]) result[name] = sources[name];
 	}
 	return result;
@@ -507,6 +519,11 @@ static MADCLIOutcome *MADCLIWriteQueryResult(MADCLIContext *context,
 	NSString *outPath = [context.options stringForOptionNamed: @"out"];
 	BOOL noClobber = [context.options hasOptionNamed: @"no-clobber"];
 	NSString *resolvedOut = outPath.length > 0 ? [context resolvePath: outPath] : nil;
+	if (!context.jsonRequested && [format isEqualToString: @"json"] &&
+		[resolvedOut isEqualToString: @"-"]) {
+		if (error) *error = MADCLIUsageError(@"--format json is not streamable; use ndjson for --out -.");
+		return nil;
+	}
 	if (resolvedOut.length > 0 && ![resolvedOut isEqualToString: @"-"] &&
 		noClobber && [[NSFileManager defaultManager] fileExistsAtPath: resolvedOut]) {
 		if (error) *error = MADQLErrorMake(MADQLErrorOutput, @"E_CONFLICT",
@@ -655,7 +672,7 @@ static MADCLIOutcome *MADCLIRunCommand(MADCLIContext *context, NSError **error) 
 	}
 
 	MADCLICredentialRequest *request = [[MADCLICredentialRequest alloc] init];
-	request.sources = MADCLICredentialSources(sources);
+	request.sources = MADCLICredentialSources(sources, parsed.program);
 	request.kind = kind;
 	request.canonicalPath = canonicalPath;
 	request.queryIdentifiers = queryIDs ?: @{};
@@ -759,6 +776,28 @@ static MADCLIOutcome *MADCLICheckCommand(MADCLIContext *context, NSError **error
 	NSString *programPath = [context resolvePath: context.operands.firstObject];
 	MADQLParseResult *parsed = MADCLIParseProgramAtPath(programPath, error);
 	if (parsed == nil) return nil;
+	if (!parsed.succeeded) {
+		NSError *diagnosticsError = MADQLErrorWithDiagnostics(parsed.diagnostics, @"parse");
+		if (error != NULL) *error = diagnosticsError;
+		NSMutableArray *diagnostics = [NSMutableArray array];
+		for (MADQLDiagnostic *diagnostic in parsed.diagnostics) {
+			NSMutableDictionary *object = [NSMutableDictionary dictionary];
+			object[@"code"] = diagnostic.code;
+			object[@"message"] = diagnostic.message;
+			if (diagnostic.messageId.length > 0) object[@"messageId"] = diagnostic.messageId;
+			if (diagnostic.span != nil && diagnostic.span.startByte != NSNotFound) {
+				object[@"span"] = @{ @"startByte": @(diagnostic.span.startByte),
+									 @"endByte": @(diagnostic.span.endByte) };
+			}
+			[diagnostics addObject: object];
+		}
+		MADCLIOutcome *outcome = [MADCLIOutcome failure: MADCLIErrorFromNSError(diagnosticsError, @"E_SYNTAX")];
+		outcome.body = @{ @"level": @"grammar",
+						  @"diagnostics": diagnostics,
+						  @"checksPerformed": @[],
+						  @"checksPending": @[ @"symbols", @"references", @"outputs", @"physical-field", @"field-types" ] };
+		return outcome;
+	}
 
 	NSDictionary<NSString *, MADQLSourceDescriptor *> *sources = nil;
 	NSString *canonicalPath = nil;
@@ -771,7 +810,7 @@ static MADCLIOutcome *MADCLICheckCommand(MADCLIContext *context, NSError **error
 	BOOL live = [context.options hasOptionNamed: @"live"];
 	if (live) {
 		MADCLICredentialRequest *request = [[MADCLICredentialRequest alloc] init];
-		request.sources = MADCLICredentialSources(sources);
+		request.sources = MADCLICredentialSources(sources, parsed.program);
 		request.kind = kind;
 		request.canonicalPath = canonicalPath;
 		request.queryIdentifiers = queryIDs ?: @{};
@@ -872,7 +911,7 @@ static MADCLIOutcome *MADCLIPlanCommand(MADCLIContext *context, NSError **error)
 	MADCLIQueryProvider *provider = nil;
 	if ([context.options hasOptionNamed: @"live"]) {
 		MADCLICredentialRequest *request = [[MADCLICredentialRequest alloc] init];
-		request.sources = MADCLICredentialSources(sources);
+		request.sources = MADCLICredentialSources(sources, parsed.program);
 		request.kind = kind;
 		request.canonicalPath = canonicalPath;
 		request.queryIdentifiers = queryIDs ?: @{};
@@ -1003,7 +1042,7 @@ static MADCLIOutcome *MADCLISourcesMetadataCommand(MADCLIContext *context, BOOL 
 		return nil;
 	}
 	MADCLICredentialRequest *request = [[MADCLICredentialRequest alloc] init];
-	request.sources = MADCLICredentialSources(bindings.sources);
+	request.sources = MADCLICredentialSources(bindings.sources, nil);
 	request.kind = MADCLICredentialContextKindSourcesFile;
 	request.canonicalPath = bindings.path;
 	request.queryIdentifiers = @{};

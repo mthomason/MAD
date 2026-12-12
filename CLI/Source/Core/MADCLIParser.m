@@ -6,9 +6,21 @@
 //
 
 #import "MADCLIParser.h"
+
+#if defined(_WIN32)
+#include <io.h>
+#define MADCLIisatty _isatty
+#define MADCLIfileno _fileno
+#else
+#include <unistd.h>
+#define MADCLIisatty isatty
+#define MADCLIfileno fileno
+#endif
 #import "MADCLIKit.h"
 #import "MADCLIHelp.h"
 #import "MADCLILocalization.h"
+
+#import <MAD/MADQLError.h>
 
 static NSArray<NSString *> *MADCLIGlobalOptionNames(void) {
 	static NSArray<NSString *> *names;
@@ -201,9 +213,28 @@ int MADCLIMain(NSArray<NSString *> *arguments) {
 		[context writeText: MADCLIGeneralHelp(context)];
 		return MADCLIExitStatusSuccess;
 	}
-	if ([arguments.firstObject isEqualToString: @"--version"] ||
-		[arguments.firstObject isEqualToString: @"-V"]) {
-		arguments = @[ @"version" ];
+	BOOL versionRequested = NO;
+	for (NSString *argument in arguments) {
+		if ([argument isEqualToString: @"--version"] || [argument isEqualToString: @"-V"]) {
+			versionRequested = YES;
+			break;
+		}
+	}
+	if (versionRequested) {
+		NSMutableArray<NSString *> *versionArguments = [NSMutableArray arrayWithObject: @"version"];
+		for (NSUInteger i = 0; i < arguments.count; i++) {
+			NSString *argument = arguments[i];
+			if ([argument isEqualToString: @"--json"] || [argument isEqualToString: @"--quiet"] ||
+				[argument isEqualToString: @"--verbose"] || [argument isEqualToString: @"--non-interactive"]) {
+				[versionArguments addObject: argument];
+			} else if ([argument isEqualToString: @"--locale"] || [argument isEqualToString: @"--color"]) {
+				[versionArguments addObject: argument];
+				if (i + 1 < arguments.count) [versionArguments addObject: arguments[++i]];
+			} else if ([argument hasPrefix: @"--locale="] || [argument hasPrefix: @"--color="]) {
+				[versionArguments addObject: argument];
+			}
+		}
+		arguments = versionArguments;
 	}
 
 	NSUInteger commandIndex = 0;
@@ -312,7 +343,16 @@ int MADCLIMain(NSArray<NSString *> *arguments) {
 	}
 
 	NSError *commandError = nil;
-	MADCLIOutcome *outcome = spec.function ? spec.function(context, &commandError) : nil;
+	MADCLIOutcome *outcome = nil;
+	@try {
+		outcome = spec.function ? spec.function(context, &commandError) : nil;
+	} @catch (NSException *exception) {
+		commandError = MADQLErrorMake(MADQLErrorInput, @"E_INPUT",
+									  [NSString stringWithFormat: @"The input could not be read: %@",
+									   exception.reason ?: exception.name],
+									  @"open", nil, nil);
+		outcome = nil;
+	}
 	if (outcome == nil) {
 		MADCLICommandError *error = MADCLIErrorFromNSError(commandError, @"E_INTERNAL");
 		outcome = [MADCLIOutcome failure: error];
@@ -339,7 +379,7 @@ static BOOL colorEnabledForValues(NSDictionary<NSString *, NSArray<NSString *> *
 	NSString *color = values[@"color"].lastObject;
 	if ([color isEqualToString: @"always"]) return YES;
 	if ([color isEqualToString: @"never"]) return NO;
-	return NO;
+	return MADCLIisatty(MADCLIfileno(stdout)) != 0;
 }
 
 #pragma mark - Legacy routing

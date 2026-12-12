@@ -19,6 +19,7 @@
 #import <MAD/RptqDocument.h>
 #import <MAD/RptqDatabase.h>
 #import <MAD/RptqQuery.h>
+#import <MAD/RptqQuery+Extras.h>
 
 #import <MADAPI/MADDatabaseType.h>
 #import <MADAPI/MADConnectionsPropertiesProtocol.h>
@@ -92,6 +93,7 @@
 			(NSObject <MADConnectionsPropertiesProtocol> *)database.ownedByUser;
 		if (stored == nil) continue;
 		for (RptqQuery *query in database.hasQueries) {
+			if ([query isComposing]) continue;
 			NSString *name = query.name.length > 0 ? query.name : documentURL.lastPathComponent.stringByDeletingPathExtension;
 			if (sources[name] != nil) {
 				if (error) *error = MADCLICredentialFailure(@"ambiguous_item",
@@ -334,8 +336,9 @@ static NSDictionary *MADCLISourceStatus(MADCredentialIndex *index,
 		object[@"status"] = @"bound";
 		object[@"secretState"] = @"present";
 	} else if (existsError != nil) {
-		object[@"status"] = @"bound";
-		object[@"secretState"] = @"unchecked";
+		object[@"status"] = @"invalid_secret";
+		object[@"secretState"] = @"invalid";
+		object[@"reason"] = existsError.userInfo[MADCredentialProviderReasonErrorKey] ?: @"secret_unreadable";
 		if (providerErrorOut) *providerErrorOut = existsError;
 	} else {
 		object[@"status"] = @"missing_secret";
@@ -364,15 +367,21 @@ static MADCLIOutcome *MADCLIListOrCheckCommand(MADCLIContext *context, BOOL chec
 	}
 	NSArray<NSString *> *required = [target passwordSourceNames];
 	NSMutableArray *sources = [NSMutableArray array];
-	BOOL failed = NO;
+	BOOL failed = provider != nil && ![provider isAvailable];
 	for (NSString *name in required) {
-		NSDictionary *status = MADCLISourceStatus(index, provider, target, name, target.sources[name], NULL);
+		NSError *statusError = nil;
+		NSDictionary *status = MADCLISourceStatus(index, provider, target, name, target.sources[name], &statusError);
 		[sources addObject: status];
 		if (![status[@"status"] isEqualToString: @"bound"]) failed = YES;
+		if (statusError != nil) failed = YES;
 	}
-	NSDictionary *body = @{ @"revision": @(index.revision),
-							@"scope": mapPath.length > 0 ? @"service" : @"user",
-							@"sources": sources };
+	NSMutableDictionary *body = [@{ @"revision": @(index.revision),
+									@"scope": mapPath.length > 0 ? @"service" : @"user",
+									@"sources": sources } mutableCopy];
+	if (provider != nil && ![provider isAvailable]) {
+		body[@"provider"] = @{ @"status": @"unavailable",
+							   @"reason": provider.unavailableReason ?: @"unavailable" };
+	}
 	if (check && failed) {
 		MADCLIOutcome *outcome = [MADCLIOutcome failure: [MADCLICommandError errorWithCode: @"E_CREDENTIAL"
 																			reason: @"missing"
@@ -766,9 +775,14 @@ static MADCLIOutcome *MADCLIRotateCommand(MADCLIContext *context, NSError **erro
 																	 versionId: newVersion error: error];
 	if (newIndex == nil) return nil;
 	if (!MADCLISaveIndex(store, newIndex, index.revision, error)) return nil;
+	BOOL previousRemoved = NO;
+	if (provider.isAvailable) {
+		previousRemoved = [provider deleteSecretForProfile: profile error: NULL];
+	}
 	NSDictionary *body = @{ @"profile": @{ @"id": profile.identifier, @"label": profile.label,
 										   @"version": newVersion },
-							@"revision": @(newIndex.revision) };
+							@"revision": @(newIndex.revision),
+							@"previousSecretRemoved": @(previousRemoved) };
 	if (context.jsonRequested) return [MADCLIOutcome successWithBody: body];
 	[context writeLine: [NSString stringWithFormat: @"Rotated %@ · revision %lu", profile.label, (unsigned long)newIndex.revision]];
 	return [MADCLIOutcome successWithBody: body];
@@ -847,7 +861,14 @@ static MADCLIOutcome *MADCLIDeleteCommand(MADCLIContext *context, NSError **erro
 	NSError *providerError = nil;
 	id<MADCredentialProvider> provider = MADCLICredentialProviderForIndex(index, nil, nil, &providerError);
 	if (provider != nil && provider.isAvailable) {
-		[provider deleteSecretForProfile: profile error: NULL];
+		NSError *deleteSecretError = nil;
+		if (![provider deleteSecretForProfile: profile error: &deleteSecretError]) {
+			if (error) *error = MADCLICredentialFailure(@"delete_failed",
+				[NSString stringWithFormat: @"The stored secret could not be deleted: %@",
+				 deleteSecretError.localizedDescription ?: @"unknown error"],
+				profile.label, @"credential");
+			return nil;
+		}
 	}
 	MADCredentialIndex *newIndex = [index indexByDeletingProfileWithIdentifier: profile.identifier error: error];
 	if (newIndex == nil) return nil;

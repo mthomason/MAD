@@ -12,11 +12,8 @@
 #                                    (excluded on Linux too)
 #   MADKeychainCredentialProvider.m  the Apple Keychain credential provider;
 #                                    Apple target only
-#   MADWindowsCredentialProvider.m   Win32 CredReadW/CredWriteW; it needs
-#                                    advapi32 and is wired into this build when
-#                                    the CLI takes a native user store.  It is
-#                                    excluded here so both headless lists name
-#                                    the same set.
+#   (MADWindowsCredentialProvider.m is included below: the CLI's --store user
+#    selects it under _WIN32, and mad.exe links advapi32.)
 #
 # BDHost.m is back in: its reverse-DNS lookups now carry a Winsock2 branch
 # behind #if defined(_WIN32) (getaddrinfo/getnameinfo, WSAStartup once), so it
@@ -57,6 +54,7 @@ set(MADFOUNDATION_SOURCES
 	"${SOURCE_DIR}/MADCredentialProvider.m"
 	"${SOURCE_DIR}/MADCredentialMapProvider.m"
 	"${SOURCE_DIR}/MADUnavailableCredentialProvider.m"
+	"${SOURCE_DIR}/MADWindowsCredentialProvider.m"
 
 	# need the madlog/os_log shim
 	"${SOURCE_DIR}/madlog.m"

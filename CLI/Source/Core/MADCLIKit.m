@@ -8,9 +8,11 @@
 #import "MADCLIKit.h"
 #import "MADCLI.h"
 #import "MADCLILocalization.h"
+#import "MADCLIRowOutput.h"
 
 #import <MAD/MADQLError.h>
 #import <MAD/MADQLProgram.h>
+#import <MADFoundation/MADCredentialProvider.h>
 #import <MADFoundation/MADURLFactory.h>
 
 NSInteger MADCLICommandContractVersion = 1;
@@ -111,14 +113,11 @@ NSInteger MADCLICommandContractVersion = 1;
 
 - (NSDictionary *)envelopeForCommand:(NSString *)command {
 	NSMutableDictionary *object = [NSMutableDictionary dictionary];
+	[object addEntriesFromDictionary: self.body];
 	object[@"ok"] = self.error == nil ? @YES : @NO;
 	object[@"command"] = command;
 	object[@"commandContractVersion"] = @(MADCLICommandContractVersion);
-	if (self.error != nil) {
-		object[@"error"] = [self.error JSONObject];
-	} else {
-		[object addEntriesFromDictionary: self.body];
-	}
+	if (self.error != nil) object[@"error"] = [self.error JSONObject];
 	return object;
 }
 
@@ -357,12 +356,14 @@ NSInteger MADCLICommandContractVersion = 1;
 
 NSError *MADCLIUsageError(NSString *message) {
 	return [NSError errorWithDomain: @"MADCLI" code: MADCLIExitStatusUsage
-						   userInfo: @{ NSLocalizedDescriptionKey: message ?: @"Invalid invocation." }];
+						   userInfo: @{ NSLocalizedDescriptionKey: message ?: @"Invalid invocation.",
+										@"MADCLIUsage": @YES }];
 }
 
 NSError *MADCLIUsageMessageError(NSString *messageId, NSString *fallback, NSArray<NSString *> *arguments) {
 	NSMutableDictionary *userInfo = [NSMutableDictionary dictionary];
 	userInfo[NSLocalizedDescriptionKey] = fallback ?: @"Invalid invocation.";
+	userInfo[@"MADCLIUsage"] = @YES;
 	if (messageId.length > 0) userInfo[@"MADCLIMessageId"] = messageId;
 	if (arguments.count > 0) userInfo[@"MADCLIMessageArguments"] = arguments;
 	return [NSError errorWithDomain: @"MADCLI" code: MADCLIExitStatusUsage userInfo: userInfo];
@@ -439,14 +440,25 @@ MADCLICommandError *MADCLIErrorFromNSError(NSError *error, NSString *fallbackCod
 		return typed;
 	}
 
-	if ([error.domain isEqualToString: @"MADCLIOutput"]) {
-		typed.code = error.code == 1 ? @"E_USAGE" : @"E_OUTPUT";
+	if ([error.domain isEqualToString: MADCLIOutputErrorDomain]) {
+		typed.code = error.code == MADCLIOutputErrorUnknownColumn ? @"E_USAGE" : @"E_OUTPUT";
 		typed.phase = @"output";
-		typed.messageId = @"cli.error.usage";
+		if (error.code == MADCLIOutputErrorUnknownColumn) typed.messageId = @"cli.error.usage";
+		return typed;
+	}
+	if ([error.domain isEqualToString: MADCredentialProviderErrorDomain]) {
+		typed.code = @"E_CREDENTIAL";
+		typed.phase = @"credential";
+		id reason = error.userInfo[MADCredentialProviderReasonErrorKey];
+		if ([reason isKindOfClass: [NSString class]]) typed.reason = reason;
 		return typed;
 	}
 	if ([error.domain isEqualToString: @"MADCLI"]) {
-		typed.code = fallbackCode;
+		if ([error.userInfo[@"MADCLIUsage"] boolValue]) {
+			typed.code = @"E_USAGE";
+		} else {
+			typed.code = fallbackCode;
+		}
 		typed.phase = @"parse";
 		id messageId = error.userInfo[@"MADCLIMessageId"];
 		if ([messageId isKindOfClass: [NSString class]]) typed.messageId = messageId;
@@ -481,11 +493,17 @@ NSDictionary *MADCLIExtendedVersionInfo(void) {
 	if ([appVersion isKindOfClass: [NSString class]]) info[@"appVersion"] = appVersion;
 	info[@"commandContractVersion"] = @(MADCLICommandContractVersion);
 	info[@"madqlVersions"] = @[ @1 ];
+	BOOL headless = NSClassFromString(@"MADHeadlessDocument") != Nil;
 	NSMutableArray *capabilities = [info[@"capabilities"] mutableCopy] ?: [NSMutableArray array];
 	for (NSString *capability in @[ @"madql-standalone-1", @"madql-core-1", @"inspect-json",
-								   @"result", @"generation-pin", @"credentials-v2",
-								   @"row-output", @"localization" ]) {
+								   @"result", @"credentials-v2", @"row-output", @"localization" ]) {
 		if (![capabilities containsObject: capability]) [capabilities addObject: capability];
+	}
+	if (headless) {
+		if (![capabilities containsObject: @"generation-pin"]) [capabilities addObject: @"generation-pin"];
+	} else {
+		[capabilities removeObject: @"generation-pin"];
+		[capabilities removeObject: @"node-result"];
 	}
 	info[@"capabilities"] = capabilities;
 	return info;

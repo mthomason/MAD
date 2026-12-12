@@ -220,10 +220,10 @@ Not implemented and not advertised: `create`, `madql save|emit|apply`, `diff`,
 | Area | Evidence | Result |
 |---|---|---|
 | MADQL grammar, checker, executor | `MAD/MADTests/MADQLTests.m` (17 cases) | pass on macOS |
-| Credential model/providers | `MADFoundation/MADFoundationTests/{MADSHA256,MADEndpoint,MADCredentialIndex,MADCredentialProvider}Tests.m` | 273 MADFoundation tests pass |
+| Credential model/providers | `MADFoundation/MADFoundationTests/{MADSHA256,MADEndpoint,MADCredentialIndex,MADCredentialProvider}Tests.m` | MADFoundation 273 tests pass; MAD 821 tests pass |
 | Row/terminal output | `CLI/Tests/OutputWriterTests.m` + `run-output-tests.sh` | pass |
-| CLI localization | `CLI/Tests/LocalizationTests.m` + `run-localization-tests.sh` | 5,204 checks pass |
-| CLI process surface | `CLI/Tests/run-cli-tests.sh` | 79/79 pass against the native macOS binary |
+| CLI localization | `CLI/Tests/LocalizationTests.m` + `run-localization-tests.sh` | 5,474 checks pass |
+| CLI process surface | `CLI/Tests/run-cli-tests.sh` | 89/89 pass against the native macOS binary |
 | Cross-database standalone | MySQL `employees` + PostgreSQL `chinook` via a service map | implemented; left join over two servers returns the expected row |
 | SQL Server standalone | `SalesLT.Product` over `mad-mssql` | implemented; typed row returned |
 | Report refresh endpoint override | `PostgreSQL-Chinook.mad` with `--host/--port/--database` and one-use input | 347 rows; the override does not rewrite the document |
@@ -231,6 +231,8 @@ Not implemented and not advertised: `create`, `madql save|emit|apply`, `diff`,
 | Linux headless engine | `./Linux/build.sh --test` | 132/132 suites pass; `MADQLTests` 17 passed, 0 failed, 0 skipped |
 | Linux runtime surface | `./Linux/build.sh --verify` | `MADVERIFY 47 passed, 0 failed`, including the Stage 1 command surface |
 | Credential endpoint guard | edited binding host in place | `E_CREDENTIAL/endpoint_mismatch` before a connection |
+| Corrective pass (review) | malformed program/document, stale cache, COUNT(*), kind propagation, identifier quoting, MySQL BIT/time/error, generation row file, shared-row override, credentials check | all reproduced as fixed with the process suite or a live container |
+| Review residuals | partial localization, TLS not enforced, legacy argv password, Windows native unexecuted | documented limits; see the acceptance report |
 | Two accounts, one endpoint | two MySQL bindings with separate profiles | both bindings resolved independently |
 | Rotation | envelope version replaced for one profile | next run used the new account |
 | Limits/cancellation | `--max-rows`, `--timeout-ms` | `E_LIMIT`/`E_TIMEOUT`, no partial success |

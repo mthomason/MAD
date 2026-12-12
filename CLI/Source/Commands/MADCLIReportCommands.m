@@ -409,6 +409,32 @@ static void MADCLILoadPublishedCacheIfNeeded(id <MADDocumentDataProtocol> docume
 }
 
 static NSString * _Nullable MADCLIPublicationTime(MADDataResult *result) {
+	NSURL *mapURL = result.columnMapURL;
+	if (mapURL != nil && result.identifier.length > 0) {
+		NSURL *manifestURL = [[mapURL URLByDeletingLastPathComponent] URLByAppendingPathComponent: @"generation.json"];
+		NSData *data = [NSData dataWithContentsOfURL: manifestURL];
+		if (data != nil) {
+			id object = [NSJSONSerialization JSONObjectWithData: data options: 0 error: NULL];
+			if ([object isKindOfClass: [NSDictionary class]]) {
+				NSDictionary *manifest = object;
+				NSDictionary *entry = [manifest[@"generation"] isEqualToString: result.identifier]
+					? manifest : nil;
+				if (entry == nil) {
+					NSDictionary *nodes = manifest[@"nodes"];
+					if ([nodes isKindOfClass: [NSDictionary class]]) {
+						for (NSString *key in nodes) {
+							if ([nodes[key][@"generation"] isEqualToString: result.identifier]) {
+								entry = nodes[key];
+								break;
+							}
+						}
+					}
+				}
+				NSDate *published = entry != nil ? MADCLIManifestPublishedAt(manifest) : nil;
+				if (published != nil) return [MADReportExportSource stringForDate: published];
+			}
+		}
+	}
 	NSURL *url = result.rowDatabaseURL ?: result.columnMapURL;
 	if (url == nil) return nil;
 	NSDictionary *attributes = [[NSFileManager defaultManager] attributesOfItemAtPath: url.path error: NULL];
@@ -452,6 +478,24 @@ static MADCLIDocument * _Nullable MADCLIOpenDocument(MADCLIContext *context,
 	MADCLIDocument *document = [MADCLIDocument documentWithURL: url error: &error];
 	if (document == nil) {
 		if (failure != NULL) *failure = MADCLIOutcomeForFailure(error, @"E_INPUT", @"open");
+		return nil;
+	}
+	// A readable archive can still hold a store the engine rejects.  Touch the
+	// model behind the same guard the public boundary uses, so a malformed
+	// document is an E_INPUT result rather than an uncaught exception.
+	@try {
+		if (document.document.activeDocumentModel == nil) {
+			if (failure != NULL) *failure = MADCLIOutcomeForFailure(
+				MADQLErrorMake(MADQLErrorInput, @"E_INPUT", @"The document has no readable store.", @"open", nil, nil),
+				@"E_INPUT", @"open");
+			return nil;
+		}
+	} @catch (NSException *exception) {
+		if (failure != NULL) *failure = MADCLIOutcomeForFailure(
+			MADQLErrorMake(MADQLErrorInput, @"E_INPUT",
+						   [NSString stringWithFormat: @"The document store could not be read: %@", exception.reason ?: exception.name],
+						   @"open", nil, nil),
+			@"E_INPUT", @"open");
 		return nil;
 	}
 	return document;
@@ -605,6 +649,21 @@ static BOOL MADCLIApplyRefreshOverrides(MADCLIContext *context,
 	}
 
 	RptqDatabase *rptqDatabase = target.inDatabase;
+	// A page can share one database row between several leaf queries.  Writing an
+	// override into that row would also redirect the siblings' connections while
+	// their bindings still pin the old endpoint -- the very leak endpoint pinning
+	// exists to prevent.  Refuse rather than mutate a shared definition.
+	for (RptqQuery *sibling in sources.leaves) {
+		if (sibling == target) continue;
+		RptqDatabase *siblingDatabase = sibling.inDatabase;
+		if (siblingDatabase != nil &&
+			(siblingDatabase == rptqDatabase || siblingDatabase.identifier == rptqDatabase.identifier)) {
+			if (failure != NULL) *failure = MADCLIUsageFailure([NSString stringWithFormat:
+				@"The source '%@' shares its database definition with '%@'; per-source endpoint overrides need separate database definitions.",
+				target.name ?: sourceName ?: @"?", sibling.name ?: @"?"]);
+			return NO;
+		}
+	}
 	NSObject <MADConnectionsPropertiesProtocol> *stored =
 		(NSObject <MADConnectionsPropertiesProtocol> *)rptqDatabase.ownedByUser;
 	if (stored == nil) {
@@ -801,8 +860,9 @@ static MADCLICommandError *MADCLIRefreshError(NSError * _Nullable error) {
 		}
 	}
 	typed.phase = @"execute";
-	typed.retryable = [typed.code isEqualToString: @"E_SOURCE"] ||
-					  [typed.code isEqualToString: @"E_TIMEOUT"];
+	// A failed refresh is retryable only when the failure itself is transient.
+	// A missing file, a rejected credential, or a malformed document is not.
+	typed.retryable = [typed.code isEqualToString: @"E_TIMEOUT"];
 	return typed;
 }
 
@@ -1170,7 +1230,7 @@ static NSDictionary *MADCLIInspectQueryObject(RptqQuery *query, RptqDocument *mo
 		object[@"endpoint"] = endpoint != nil ? [endpoint portableDictionary] : [NSNull null];
 		object[@"endpointSHA256"] = endpoint != nil ? [endpoint endpointSHA256] : [NSNull null];
 		object[@"inputs"] = @[];
-		object[@"outputKeys"] = @[];
+		object[@"outputKeys"] = MADCLIOutputKeys(query, NULL) ?: @[];
 	}
 	return object;
 }
@@ -1796,6 +1856,19 @@ static MADCLIOutcome *MADCLIValidateCommand(MADCLIContext *context, NSError **er
 		}
 	}
 
+	if (!valid && context.jsonRequested) {
+		NSString *code = diagnostics.firstObject[@"code"] ?: @"E_INPUT";
+		MADCLICommandError *typed = [MADCLICommandError errorWithCode: code
+															 reason: @"invalid"
+															message: [NSString stringWithFormat:
+																	  @"The document has %lu diagnostic%@.",
+																	  (unsigned long)diagnostics.count,
+																	  diagnostics.count == 1 ? @"" : @"s"]
+															  phase: @"validate"];
+		MADCLIOutcome *outcome = [MADCLIOutcome failure: typed];
+		outcome.body = body;
+		return outcome;
+	}
 	MADCLIOutcome *outcome = [MADCLIOutcome successWithBody: body];
 	if (!valid) outcome.status = MADCLIExitStatusValidation;
 	return outcome;
@@ -1826,17 +1899,22 @@ static MADCLIOutcome *MADCLIRefreshCommand(MADCLIContext *context, NSError **err
 	if (elapsed < 0) elapsed = 0;
 
 	MADDataResult *available = document.currentResult;
-	if (!succeeded && available == nil) {
-		MADCLILoadPublishedCacheIfNeeded(document);
-		available = document.currentResult;
+	if (!succeeded) {
+		if (MADCLIDocumentIsHeadless(document)) [document resetCache];
+		else MADCLILoadPublishedCacheIfNeeded(document);
+		available = document.currentResult ?: available;
 	}
 
 	NSUInteger rowCount = 0;
+	MADDataResult *selectedResult = available;
 	if (succeeded) {
 		rowCount = document.numberOfResults;
 		if (![node isLayoutRootInDocument: model]) {
 			MADDataResult *nodeResult = document.nodeResults[@(node.identifier)];
-			if (nodeResult != nil) rowCount = nodeResult.numberOfRows;
+			if (nodeResult != nil) {
+				rowCount = nodeResult.numberOfRows;
+				selectedResult = nodeResult;
+			}
 		}
 	}
 
@@ -1847,24 +1925,24 @@ static MADCLIOutcome *MADCLIRefreshCommand(MADCLIContext *context, NSError **err
 		@"elapsed": [NSDecimalNumber decimalNumberWithString:
 			[NSString stringWithFormat: @"%.2f", elapsed]],
 	};
-	body[@"available"] = available != nil ? MADCLIGenerationObject(available) : [NSNull null];
+	body[@"available"] = selectedResult != nil ? MADCLIGenerationObject(selectedResult) : [NSNull null];
 
 	if (succeeded) {
 		if (!context.jsonRequested) {
-			[context writeLine: [NSString stringWithFormat: @"refreshed %lu row%@ in %.2f s · generation %@",
+			if (!context.quiet) [context writeLine: [NSString stringWithFormat: @"refreshed %lu row%@ in %.2f s · generation %@",
 								 (unsigned long)rowCount, rowCount == 1 ? @"" : @"s", elapsed,
-								 available.identifier ?: @"?"]];
+								 selectedResult.identifier ?: @"?"]];
 		}
 		return [MADCLIOutcome successWithBody: body];
 	}
 
 	MADCLIOutcome *outcome = [MADCLIOutcome failure: MADCLIRefreshError(refreshError)];
 	outcome.body = body;
-	if (!context.jsonRequested && available != nil) {
+	if (!context.jsonRequested && selectedResult != nil) {
 		[context writeErrorLine: [NSString stringWithFormat:
 			@"available: generation %@, %lu row%@ (the previous result is unchanged)",
-			available.identifier ?: @"?", (unsigned long)available.numberOfRows,
-			available.numberOfRows == 1 ? @"" : @"s"]];
+			selectedResult.identifier ?: @"?", (unsigned long)selectedResult.numberOfRows,
+			selectedResult.numberOfRows == 1 ? @"" : @"s"]];
 	}
 	return outcome;
 }
@@ -1915,6 +1993,30 @@ static BOOL MADCLIApplyGenerationPin(MADCLIContext *context,
 		return NO;
 	}
 	return MADCLIInstallGeneration(document, manifest, generation, error);
+}
+
+/// An unpinned read still has to be a read of *this* document.  The receipt
+/// records the definition hash at publication; a document replaced at the same
+/// path must not serve the old rows as if they were current.
+static BOOL MADCLIValidateCachedDefinition(id <MADDocumentDataProtocol> document,
+										   NSURL *documentURL,
+										   NSError **error) {
+	NSDictionary *manifest = MADCLIReadGenerationManifest(document, NULL);
+	NSString *expected = manifest[@"definitionSha256"];
+	if (expected.length == 0) return YES;
+	NSError *fingerprintError = nil;
+	NSString *actual = MADCLIDocumentFingerprint(documentURL, &fingerprintError);
+	if (actual == nil) {
+		if (error) *error = fingerprintError;
+		return NO;
+	}
+	if (![expected isEqualToString: actual]) {
+		if (error) *error = MADQLErrorMake(MADQLErrorInput, @"E_STALE",
+										   @"The document definition changed after this generation was published; refresh it.",
+										   @"result", nil, nil);
+		return NO;
+	}
+	return YES;
 }
 
 static BOOL MADCLICheckResultAge(MADCLIContext *context,
@@ -1971,6 +2073,10 @@ static MADCLIOutcome *MADCLIResultCommand(MADCLIContext *context, NSError **erro
 			return MADCLIOutcomeForFailure(pinError, @"E_GENERATION", @"read");
 		}
 	} else {
+		NSError *definitionError = nil;
+		if (!MADCLIValidateCachedDefinition(document, url, &definitionError)) {
+			return MADCLIOutcomeForFailure(definitionError, @"E_STALE", @"read");
+		}
 		MADCLILoadPublishedCacheIfNeeded(document);
 		// A node's in-memory result does not survive a reopen; the receipt's
 		// node generation is what makes `result --query N` work offline.
@@ -1990,6 +2096,14 @@ static MADCLIOutcome *MADCLIResultCommand(MADCLIContext *context, NSError **erro
 
 	NSString *format = MADCLIResultFormat(context, error);
 	if (format == nil) return MADCLIOutcomeForFailure(error ? *error : nil, @"E_USAGE", @"parse");
+	if (([context.options hasOptionNamed: @"vertical"] || [context.options hasOptionNamed: @"width"]) &&
+		![format isEqualToString: @"table"] && ![format isEqualToString: @"text"]) {
+		return MADCLIUsageFailure(@"--vertical and --width apply only to the table and text formats.");
+	}
+	if (!context.jsonRequested && [format isEqualToString: @"json"] &&
+		[[context.options stringForOptionNamed: @"out"] isEqualToString: @"-"]) {
+		return MADCLIUsageFailure(@"--format json is not streamable; use ndjson for --out -.");
+	}
 
 	RptqQuery *exportQuery = [node isLayoutRootInDocument: model] ? nil : node;
 	NSError *sourceError = nil;
@@ -2025,6 +2139,10 @@ static MADCLIOutcome *MADCLIResultCommand(MADCLIContext *context, NSError **erro
 	BOOL summary = [context.options hasOptionNamed: @"summary"];
 
 	if (summary) {
+		NSString *summaryFormat = [context.options stringForOptionNamed: @"format"];
+		if (summaryFormat.length > 0 && ![[MADCLIRowWriter formatNameForToken: summaryFormat] isEqualToString: @"json"]) {
+			return MADCLIUsageFailure(@"--summary writes JSON metadata; use --format json or omit --format.");
+		}
 		MADQueryResult *displayed = result;
 		if (columns.count > 0) {
 			NSError *columnError = nil;
@@ -2041,6 +2159,14 @@ static MADCLIOutcome *MADCLIResultCommand(MADCLIContext *context, NSError **erro
 		NSString *outOption = [context.options stringForOptionNamed: @"out"];
 		NSString *resolvedOut = outOption.length > 0 ? [context resolvePath: outOption] : nil;
 		if (resolvedOut.length > 0 && ![resolvedOut isEqualToString: @"-"]) {
+			if ([context.options hasOptionNamed: @"no-clobber"] &&
+				[[NSFileManager defaultManager] fileExistsAtPath: resolvedOut]) {
+				return [MADCLIOutcome failure: [MADCLICommandError errorWithCode: @"E_CONFLICT"
+																   reason: @"exists"
+																  message: [NSString stringWithFormat:
+																			@"The destination '%@' already exists.", resolvedOut]
+																	phase: @"output"]];
+			}
 			NSData *data = MADCLIJSONData(summaryObject, error);
 			if (data == nil) return MADCLIOutcomeForFailure(error ? *error : nil, @"E_OUTPUT", @"output");
 			if (![data writeToFile: resolvedOut options: NSDataWritingAtomic error: error]) {
@@ -2179,6 +2305,14 @@ static MADCLIOutcome *MADCLIExportCommand(MADCLIContext *context, NSError **erro
 	if (cached && hasGeneration) {
 		return MADCLIUsageFailure(@"--cached and --generation are mutually exclusive.");
 	}
+	if (cached || hasGeneration) {
+		for (NSString *option in @[ @"store", @"credential-map", @"credential-dir", @"prompt",
+									@"credentials-stdin", @"password-stdin", @"user", @"expect-endpoint" ]) {
+			if ([context.options hasOptionNamed: option]) {
+				return MADCLIUsageFailure(@"Cached and pinned exports do not connect; omit credential options.");
+			}
+		}
+	}
 	if (hasGeneration) {
 		NSError *pinError = nil;
 		if (!MADCLIApplyGenerationPin(context, document, model, node, &pinError)) {
@@ -2188,6 +2322,7 @@ static MADCLIOutcome *MADCLIExportCommand(MADCLIContext *context, NSError **erro
 	}
 	if (cached) {
 		if (!hasGeneration) {
+			if (!MADCLIValidateCachedDefinition(document, url, error)) return nil;
 			MADCLILoadPublishedCacheIfNeeded(document);
 			if (![node isLayoutRootInDocument: model] && document.nodeResults[@(node.identifier)] == nil) {
 				NSDictionary *manifest = MADCLIReadGenerationManifest(document, NULL);

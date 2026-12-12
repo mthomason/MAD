@@ -93,8 +93,13 @@
 		}
 		MADLogError("MADDatabaseMySQL: the session would not escape a literal; falling back to ANSI quoting.");
 	}
-	MADLogDebug("MADDatabaseMySQL: no live connection; quoting a literal without the session's escapes.");
-	return [super newSafeLiteral: value];
+	MADLogDebug("MADDatabaseMySQL: no live connection; quoting with MySQL's default escapes.");
+	// Without the session, use MySQL's default string rules: backslash escapes
+	// the next byte, and a quote is doubled.  This keeps later queries from
+	// silently turning a backslash into an escape or a syntax error.
+	NSString *escaped = [value stringByReplacingOccurrencesOfString: @"\\" withString: @"\\\\"];
+	escaped = [escaped stringByReplacingOccurrencesOfString: @"'" withString: @"''"];
+	return [[NSString alloc] initWithFormat: @"'%@'", escaped];
 }
 
 + (NSError *)errorCouldNotGetCredientals {
@@ -333,6 +338,7 @@
 	// -newSafeLiteral: is no longer needed -- and this driver keeps no idle connection.
 	if (dbconn == self.liveConnection) self.liveConnection = nil;
 
+	if (fetchError != nil && error != NULL) *error = fetchError;
 	return fetchError == nil;
 }
 
@@ -418,11 +424,14 @@
 }
 
 - (MADSafeQueryField *)safeIdentifierForTable:(NSString *)tableName andField:(NSString *)fieldName {
-	return [[NSString alloc] initWithFormat:@"`%@`.`%@`", tableName, fieldName];
+	NSString *safeTable = [tableName stringByReplacingOccurrencesOfString: @"`" withString: @"``"];
+	NSString *safeField = [fieldName stringByReplacingOccurrencesOfString: @"`" withString: @"``"];
+	return [[NSString alloc] initWithFormat:@"`%@`.`%@`", safeTable, safeField];
 }
 
 - (MADSafeQueryField *)newSafeIdentifier:(NSString *)fieldOrTableName {
-	return [[NSString alloc] initWithFormat:@"`%@`", fieldOrTableName];
+	NSString *escaped = [fieldOrTableName stringByReplacingOccurrencesOfString: @"`" withString: @"``"];
+	return [[NSString alloc] initWithFormat:@"`%@`", escaped];
 }
 
 #pragma mark - MADDatabase

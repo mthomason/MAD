@@ -494,8 +494,9 @@ static void MADQLDecimalAverageFinal(sqlite3_context *context) {
 	root.kind = MADQLPlanStageKindReturn;
 	root.querySymbol = self.program.rootSymbol;
 	root.reads = @[ self.program.rootSymbol ];
-	root.outputKeys = [(MADQLPlanStage *)stages.lastObject outputKeys] ?: @[];
-	root.columns = checked.columnsByQuery[self.program.rootSymbol] ?: @[];
+	NSArray<MADQueryColumn *> *rootColumns = checked.columnsByQuery[self.program.rootSymbol] ?: @[];
+	root.outputKeys = [rootColumns valueForKey: @"key"] ?: @[];
+	root.columns = rootColumns;
 	[stages addObject: root];
 
 	plan.stages = stages;
@@ -724,11 +725,26 @@ static void MADQLDecimalAverageFinal(sqlite3_context *context) {
 	return descriptor;
 }
 
+- (BOOL)rejectUnsupportedJoinsForQuery:(MADQLQuery *)query
+							  database:(MADDatabase *)database
+								 error:(NSError **)error {
+	if (database.databaseConnection.databaseType != MADDatabaseTypeMySQL) return YES;
+	for (MADQLJoin *join in query.joins) {
+		if (join.kind != MADQLJoinKindFull) continue;
+		if (error) *error = MADQLErrorMake(MADQLErrorUnsupported, @"E_UNSUPPORTED",
+										   @"MySQL has no FULL JOIN; use LEFT JOIN or a composing query.",
+										   @"execute", nil, query.symbol);
+		return NO;
+	}
+	return YES;
+}
+
 - (BOOL)executePlainLeafQuery:(MADQLQuery *)query error:(NSError **)error {
 	MADQLSourceDescriptor *descriptor = [self descriptorForLeafQuery: query error: error];
 	if (descriptor == nil) return NO;
 	MADQLSourceSession *session = [self sessionForSource: descriptor error: error];
 	if (session == nil) return NO;
+	if (![self rejectUnsupportedJoinsForQuery: query database: session.database error: error]) return NO;
 
 	NSString *sql = [self sourceSQLForQuery: query database: session.database includeOrdering: YES];
 	MADDataTableVirtual *table = [[MADDataTableVirtual alloc] initWithNumberOfColumns: query.outputs.count];
@@ -821,10 +837,19 @@ static void MADQLDecimalAverageFinal(sqlite3_context *context) {
 	if (descriptor == nil) return NO;
 	MADQLSourceSession *session = [self sessionForSource: descriptor error: error];
 	if (session == nil) return NO;
+	if (![self rejectUnsupportedJoinsForQuery: query database: session.database error: error]) return NO;
 
 	// Read every referenced field once, then aggregate locally so the exact
 	// decimal rules are the same for every source.
 	NSArray<NSString *> *references = [self referencedFieldsForQuery: query];
+	for (NSString *reference in references) {
+		if ([reference componentsSeparatedByString: @"."].count != 2) {
+			if (error) *error = MADQLErrorMake(MADQLErrorUnsupported, @"E_UNSUPPORTED",
+											   @"An aggregate query cannot reference a quoted field name that contains a dot.",
+											   @"execute", nil, query.symbol);
+			return NO;
+		}
+	}
 	MADQLSourceSQL *read = [self sourceReadSQLForReferences: references
 													  query: query
 												   database: session.database];
@@ -878,6 +903,12 @@ static void MADQLDecimalAverageFinal(sqlite3_context *context) {
 			[values addObject: value];
 			_receivedBytes += MADQLApproximateBytesForValue(value);
 		}
+		if (self.options.maximumBytes > 0 && _receivedBytes > self.options.maximumBytes) {
+			if (error) *error = MADQLErrorMake(MADQLErrorLimit, @"E_LIMIT",
+											   @"The sources returned more bytes than the configured ceiling.",
+											   @"execute", session.source.logicalName, query.symbol);
+			return NO;
+		}
 		[readRows addObject: values];
 	}
 	_sourceRowCount += readRows.count;
@@ -903,6 +934,49 @@ static void MADQLDecimalAverageFinal(sqlite3_context *context) {
 	return [self executeLocalSQL: sql query: query kinds: kinds error: error];
 }
 
+- (BOOL)validateLocalKindsForQuery:(MADQLQuery *)query
+					  kindsByAlias:(NSDictionary<NSString *, NSDictionary<NSString *, NSNumber *> *> *)kindsByAlias
+							 error:(NSError **)error {
+	BOOL (^isNumeric)(MADQueryValueKind) = ^BOOL(MADQueryValueKind kind) {
+		return kind == MADQueryValueKindInteger || kind == MADQueryValueKindBoolean;
+	};
+	BOOL (^isTextual)(MADQueryValueKind) = ^BOOL(MADQueryValueKind kind) {
+		return kind == MADQueryValueKindText || kind == MADQueryValueKindDate ||
+			   kind == MADQueryValueKindTime || kind == MADQueryValueKindTimestamp;
+	};
+	BOOL (^compare)(NSString *, NSString *, NSString *, NSString *) =
+		^BOOL(NSString *leftAlias, NSString *leftField, NSString *rightAlias, NSString *rightField) {
+		NSNumber *leftNumber = kindsByAlias[leftAlias][leftField];
+		NSNumber *rightNumber = kindsByAlias[rightAlias][rightField];
+		if (leftNumber == nil || rightNumber == nil) return YES;
+		MADQueryValueKind left = leftNumber.integerValue;
+		MADQueryValueKind right = rightNumber.integerValue;
+		if (left == MADQueryValueKindUnknown || right == MADQueryValueKindUnknown) return YES;
+		if (left == MADQueryValueKindNumber || right == MADQueryValueKindNumber ||
+			left == MADQueryValueKindBinary || right == MADQueryValueKindBinary) {
+			if (error) *error = MADQLErrorMake(MADQLErrorInput, @"E_TYPE",
+											   @"A local join or predicate cannot compare an exact decimal or binary value without loss.",
+											   @"execute", nil, query.symbol);
+			return NO;
+		}
+		if ((isNumeric(left) && isNumeric(right)) || (isTextual(left) && isTextual(right))) return YES;
+		if (error) *error = MADQLErrorMake(MADQLErrorInput, @"E_TYPE",
+										   @"The two operands have incompatible types for a local comparison.",
+										   @"execute", nil, query.symbol);
+		return NO;
+	};
+
+	if (!query.isComposing) return YES;
+	for (MADQLJoin *join in query.joins) {
+		if (!compare(join.leftAlias, join.leftField, join.rightAlias, join.rightField)) return NO;
+	}
+	for (MADQLPredicate *predicate in query.predicates) {
+		if (predicate.rightAlias == nil) continue;
+		if (!compare(predicate.leftAlias, predicate.leftField, predicate.rightAlias, predicate.rightField)) return NO;
+	}
+	return YES;
+}
+
 - (BOOL)executeComposingQuery:(MADQLQuery *)query error:(NSError **)error {
 	NSMutableDictionary<NSString *, NSString *> *tableByAlias = [NSMutableDictionary dictionary];
 	NSMutableDictionary<NSString *, NSDictionary<NSString *, NSNumber *> *> *kindsByAlias = [NSMutableDictionary dictionary];
@@ -922,11 +996,18 @@ static void MADQLDecimalAverageFinal(sqlite3_context *context) {
 		kindsByAlias[input.alias] = kinds;
 	}
 
+	if (![self validateLocalKindsForQuery: query kindsByAlias: kindsByAlias error: error]) return NO;
+
 	MADQLSourceSQL *local = [self localComposingSQLForQuery: query
 											  tableByAlias: tableByAlias
 											  kindsByAlias: kindsByAlias];
 	NSMutableDictionary<NSString *, NSNumber *> *kinds = [NSMutableDictionary dictionary];
-	for (NSString *alias in kindsByAlias) [kinds addEntriesFromDictionary: kindsByAlias[alias]];
+	for (NSString *alias in kindsByAlias) {
+		for (NSString *key in kindsByAlias[alias]) {
+			kinds[key] = kindsByAlias[alias][key];
+			kinds[[NSString stringWithFormat: @"%@.%@", alias, key]] = kindsByAlias[alias][key];
+		}
+	}
 	return [self executeLocalSQL: local query: query kinds: kinds error: error];
 }
 
@@ -1285,6 +1366,12 @@ static void MADQLDecimalAverageFinal(sqlite3_context *context) {
 		[projections addObject: [NSString stringWithFormat: @"%@.%@ AS %@",
 								 alias, field, [database newSafeIdentifier: name]]];
 		[aliases addObject: name];
+	}
+	if (projections.count == 0) {
+		// COUNT(*) alone references no field.  A constant projection keeps one
+		// source row per output row without inventing a column to aggregate.
+		[projections addObject: @"1 AS \"f0\""];
+		[aliases addObject: @"f0"];
 	}
 
 	MADQLInput *first = query.inputs.firstObject;

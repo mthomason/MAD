@@ -986,7 +986,9 @@ BOOL MADQLValidateBindingsDictionary(NSDictionary *dictionary, NSError **error) 
 			}
 			id port = descriptor[@"port"];
 			if (port != nil) {
-				if (![port isKindOfClass: [NSNumber class]] ||
+				const char *numberType = [port isKindOfClass: [NSNumber class]] ? [port objCType] : NULL;
+				BOOL boolean = numberType != NULL && (numberType[0] == 'c' || numberType[0] == 'B');
+				if (![port isKindOfClass: [NSNumber class]] || boolean ||
 					[port integerValue] < 1 || [port integerValue] > 65535 ||
 					([port doubleValue] != [port integerValue])) {
 					if (error) *error = [NSError errorWithDomain: @"MADQL" code: 10 userInfo: @{

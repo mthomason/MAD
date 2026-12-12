@@ -333,6 +333,11 @@ assemble_cli() {
 		-o "${cli_bin}"
 
 	cp "${REPO_ROOT}/CLI/Resources/Messages.json" "${cli_dir}/Resources/Messages.json"
+	# The legacy converter finds its model in the main bundle.  For a plain
+	# executable that is the directory holding the binary, so the compiled model
+	# sits beside it, as in the simulator build.
+	rm -rf "${cli_dir}/MAD.momd"
+	cp -R "${PRODUCTS}/MAD Designer.app/Contents/Resources/MAD.momd" "${cli_dir}/MAD.momd"
 	"${REPO_ROOT}/scripts/dev/build-info.sh" --format plist \
 		--output "${cli_dir}/MADBuildInfo.plist" \
 		--app-version "$(python3 -I "${REPO_ROOT}/scripts/dev/versions.py" read macos_app_version)" \
@@ -364,6 +369,8 @@ install_cli() {
 	mkdir -p "${bin_dir}" "${lib_dir}" "${share_dir}"
 	cp "${cli_dir}/mad" "${bin_dir}/mad"
 	cp "${cli_dir}/MADBuildInfo.plist" "${bin_dir}/MADBuildInfo.plist"
+	rm -rf "${bin_dir}/MAD.momd"
+	cp -R "${cli_dir}/MAD.momd" "${bin_dir}/MAD.momd"
 	rm -rf "${lib_dir}/Frameworks"
 	cp -R "${cli_dir}/Frameworks" "${lib_dir}/Frameworks"
 	cp "${cli_dir}/Resources/Messages.json" "${share_dir}/Messages.json"

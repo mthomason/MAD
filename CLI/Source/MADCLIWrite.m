@@ -27,6 +27,10 @@ MADCLIExitCode MADCLIRunWrite(MADCLIInvocation *invocation) {
 		return MADCLIExitUsage;
 	}
 
+	// Resolve against the caller's shell before opening the archive: unpacking
+	// changes the process working directory, and a relative --out must not follow it.
+	NSString *outPath = MADCLIResolveArgumentPath(invocation.outPath);
+
 	NSError *error = nil;
 	MADCLIVerbose(invocation, @"Opening %@", invocation.documentURL.lastPathComponent);
 	MADHeadlessDocument *document = [MADHeadlessDocument documentWithContentsOfURL: invocation.documentURL
@@ -35,8 +39,17 @@ MADCLIExitCode MADCLIRunWrite(MADCLIInvocation *invocation) {
 		MADCLIError(@"%@", MADCLIDescriptionForError(error));
 		return MADCLIExitBadDocument;
 	}
+	@try {
+		if (document.activeDocumentModel == nil) {
+			MADCLIError(@"The document has no readable store.");
+			return MADCLIExitBadDocument;
+		}
+	} @catch (NSException *exception) {
+		MADCLIError(@"The document store could not be read: %@", exception.reason ?: exception.name);
+		return MADCLIExitBadDocument;
+	}
 
-	NSURL *outURL = [NSURL fileURLWithPath: MADCLIResolveArgumentPath(invocation.outPath)];
+	NSURL *outURL = [NSURL fileURLWithPath: outPath];
 	NSError *directoryError = nil;
 	if (![[NSFileManager defaultManager] createDirectoryAtURL: [outURL URLByDeletingLastPathComponent]
 								 withIntermediateDirectories: YES

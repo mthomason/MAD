@@ -25,8 +25,10 @@ request description carries the final SHA).
   adds the MADQL include path, and copies `CLI/Resources/Messages.json` to
   `Windows/Engine/build/Resources/Messages.json` beside `mad.exe`.
 - `Windows/Engine/cmake/MADFoundationSources.cmake` and `MADSources.cmake`
-  carry the new cross-platform credential and MADQL sources; both native
-  providers are excluded from the headless inventories.
+  carry the new cross-platform credential and MADQL sources.  Linux excludes
+  both native providers; the Windows list includes
+  `MADWindowsCredentialProvider.m` (the CLI's `--store user` branch needs it),
+  and `advapi32` is already on the link line.
 - `Windows/Engine/Tests/MADQLTests.m` is a byte-identical copy of the Linux
   suite and `MADQLTests` is registered in `$testNames`.
 - `MADFoundation/Source/MADWindowsCredentialProvider.{h,m}` implements

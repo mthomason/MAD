@@ -16,6 +16,7 @@
 #import "MADCLIDocument.h"
 
 #import <MAD/RptqDocument.h>
+#import <MAD/RptqDatabase.h>
 
 #import <MAD/MADReportExporterRegistry.h>
 #import <MAD/MADReportExporting.h>
@@ -110,9 +111,10 @@ static NSDictionary *MADCLICommandContract(MADCLICommandSpec *spec) {
 	NSMutableArray<NSString *> *required = [NSMutableArray array];
 	NSUInteger index = 0;
 	for (NSString *operand in spec.operandNames) {
-		NSString *name = [NSString stringWithFormat: @"operand%lu", (unsigned long)index++];
+		NSString *name = [NSString stringWithFormat: @"operand%lu", (unsigned long)index];
 		properties[name] = @{ @"type": @"string", @"description": operand };
-		[required addObject: name];
+		if (index < spec.minimumOperands) [required addObject: name];
+		index++;
 	}
 	for (MADCLIOptionSpec *option in spec.options) {
 		properties[option.name] = option.takesValue
@@ -134,7 +136,7 @@ static NSDictionary *MADCLICommandContract(MADCLICommandSpec *spec) {
 		@"required": @[ @"ok", @"command", @"commandContractVersion" ],
 		@"properties": @{
 			@"ok": @{ @"const": @YES },
-			@"command": @{ @"const": spec.path },
+			@"command": @{ @"const": spec.canonicalPath ?: spec.path },
 			@"commandContractVersion": @{ @"const": @(MADCLICommandContractVersion) },
 		},
 		@"additionalProperties": @YES,
@@ -146,7 +148,7 @@ static NSDictionary *MADCLICommandContract(MADCLICommandSpec *spec) {
 		@"required": @[ @"ok", @"command", @"commandContractVersion", @"error" ],
 		@"properties": @{
 			@"ok": @{ @"const": @NO },
-			@"command": @{ @"const": spec.path },
+			@"command": @{ @"const": spec.canonicalPath ?: spec.path },
 			@"commandContractVersion": @{ @"const": @(MADCLICommandContractVersion) },
 			@"error": MADCLIErrorSchema(),
 		},
@@ -167,6 +169,10 @@ static NSDictionary *MADCLICommandContract(MADCLICommandSpec *spec) {
 #pragma mark - Commands
 
 static MADCLIOutcome *MADCLIHelpCommand(MADCLIContext *context, NSError **error) {
+	if (context.jsonRequested) {
+		if (error) *error = MADCLIUsageError(@"help writes text; omit --json.");
+		return nil;
+	}
 	MADCLICommandRegistry *registry = [MADCLICommandRegistry sharedRegistry];
 	if (context.operands.count == 0) {
 		[context writeText: MADCLIGeneralHelp(context)];
@@ -316,8 +322,10 @@ static MADCLIOutcome *MADCLIContractCommand(MADCLIContext *context, NSError **er
 		@"commandContractVersion": @(MADCLICommandContractVersion),
 		@"commands": contracts,
 	};
-	if (context.jsonRequested || context.operands.count == 0) {
-		return [MADCLIOutcome successWithBody: body];
+	if (!context.jsonRequested) {
+		NSData *data = MADCLIJSONData(body, error);
+		if (data == nil) return nil;
+		[context writeData: data];
 	}
 	return [MADCLIOutcome successWithBody: body];
 }
@@ -387,6 +395,10 @@ static NSString *MADCLICompletionPowerShell(MADCLICommandRegistry *registry) {
 }
 
 static MADCLIOutcome *MADCLICompletionCommand(MADCLIContext *context, NSError **error) {
+	if (context.jsonRequested) {
+		if (error) *error = MADCLIUsageError(@"completion writes a script; omit --json.");
+		return nil;
+	}
 	NSString *shell = context.operands.firstObject.lowercaseString;
 	MADCLICommandRegistry *registry = [MADCLICommandRegistry sharedRegistry];
 	NSString *script = nil;
@@ -525,15 +537,33 @@ static MADCLIOutcome *MADCLIDoctorCommand(MADCLIContext *context, NSError **erro
 			[checks addObject: @{ @"id": @"document", @"status": @"fail",
 								  @"detail": openError.localizedDescription ?: @"could not open" }];
 		} else {
-			RptqDocument *model = document.document.activeDocumentModel;
-			body[@"document"] = @{ @"path": path, @"status": @"readable",
-								  @"queries": @(model.hasDatabaseSchemas.count),
-								  @"composed": @(model.rootQuery != nil) };
-			[checks addObject: @{ @"id": @"document", @"status": @"ok", @"detail": @"readable" }];
+			@try {
+				RptqDocument *model = document.document.activeDocumentModel;
+				NSUInteger queryCount = 0;
+				for (RptqDatabase *database in model.hasDatabaseSchemas) queryCount += database.hasQueries.count;
+				body[@"document"] = @{ @"path": path, @"status": @"readable",
+									  @"queries": @(queryCount),
+									  @"composed": @(model.rootQuery != nil) };
+				[checks addObject: @{ @"id": @"document", @"status": @"ok", @"detail": @"readable" }];
+			} @catch (NSException *exception) {
+				body[@"document"] = @{ @"path": path, @"status": @"unreadable",
+									  @"detail": exception.reason ?: exception.name };
+				[checks addObject: @{ @"id": @"document", @"status": @"fail",
+									  @"detail": exception.reason ?: exception.name }];
+			}
 		}
 	}
 
-	if (context.jsonRequested) return [MADCLIOutcome successWithBody: body];
+	BOOL failed = NO;
+	for (NSDictionary *check in checks) if ([check[@"status"] isEqualToString: @"fail"]) failed = YES;
+
+	if (context.jsonRequested) {
+		if (!failed) return [MADCLIOutcome successWithBody: body];
+		MADCLIOutcome *outcome = [MADCLIOutcome failureWithCode: @"E_INPUT"
+														 message: @"The document could not be read."];
+		outcome.body = body;
+		return outcome;
+	}
 	NSMutableString *text = [NSMutableString string];
 	[text appendString: @"mad doctor\n"];
 	for (NSDictionary *check in checks) {
@@ -541,8 +571,6 @@ static MADCLIOutcome *MADCLIDoctorCommand(MADCLIContext *context, NSError **erro
 			[check[@"status"] uppercaseString].UTF8String, check[@"detail"]];
 	}
 	[context writeText: text];
-	BOOL failed = NO;
-	for (NSDictionary *check in checks) if ([check[@"status"] isEqualToString: @"fail"]) failed = YES;
 	if (failed) {
 		return [MADCLIOutcome failureWithCode: @"E_INPUT" message: @"The document could not be read."];
 	}

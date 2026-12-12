@@ -32,6 +32,8 @@
 #if defined(_WIN32)
 #include <io.h>
 #include <windows.h>
+#else
+#include <sys/file.h>
 #endif
 
 NSString * const MADCredentialIndexStoreErrorDomain = @"com.everydayapps.mad.credential.index.store";
@@ -285,8 +287,42 @@ static BOOL MADWriteDataAtomically(NSString *path, NSData *data, NSError **error
 	return YES;
 }
 
+static int MADOpenIndexLock(NSString *indexPath) {
+	NSString *lockPath = [indexPath stringByAppendingString: @".lock"];
+#if defined(_WIN32)
+	return _open(lockPath.fileSystemRepresentation, _O_CREAT | _O_RDWR | _O_BINARY, _S_IREAD | _S_IWRITE);
+#else
+	return open(lockPath.fileSystemRepresentation, O_CREAT | O_RDWR, 0600);
+#endif
+}
+
+static BOOL MADLockIndex(int descriptor) {
+#if defined(_WIN32)
+	HANDLE handle = (HANDLE)_get_osfhandle(descriptor);
+	if (handle == INVALID_HANDLE_VALUE) return NO;
+	OVERLAPPED overlapped = {0};
+	return LockFileEx(handle, LOCKFILE_EXCLUSIVE_LOCK, 0, 1, 0, &overlapped) != 0;
+#else
+	return flock(descriptor, LOCK_EX) == 0;
+#endif
+}
+
+static void MADUnlockIndex(int descriptor) {
+#if defined(_WIN32)
+	HANDLE handle = (HANDLE)_get_osfhandle(descriptor);
+	if (handle == INVALID_HANDLE_VALUE) return;
+	OVERLAPPED overlapped = {0};
+	UnlockFileEx(handle, 0, 1, 0, &overlapped);
+#else
+	flock(descriptor, LOCK_UN);
+#endif
+}
+
 @interface MADCredentialIndexStore ()
 @property (nonatomic, copy, readwrite) NSURL *indexURL;
+- (BOOL)saveIndexLocked:(MADCredentialIndex *)index
+		expectedRevision:(NSUInteger)expectedRevision
+				 error:(NSError * _Nullable __autoreleasing * _Nullable)error;
 @end
 
 @implementation MADCredentialIndexStore
@@ -459,7 +495,40 @@ static BOOL MADWriteDataAtomically(NSString *path, NSData *data, NSError **error
 		[NSException raise:NSInvalidArgumentException
 					format:@"-[MADCredentialIndexStore saveIndex:expectedRevision:error:] received nil."];
 	}
+	NSString *indexPath = self.indexURL.path;
+	if (indexPath.length == 0) {
+		if (error) {
+			*error = MADStoreError(MADCredentialIndexStoreErrorFileIO,
+								   @"The credentials index URL has no file path.", nil);
+		}
+		return NO;
+	}
+	NSURL *directoryURL = [self.indexURL URLByDeletingLastPathComponent];
+	NSDictionary *attributes = @{ NSFilePosixPermissions: @(0700) };
+	if (![[NSFileManager defaultManager] createDirectoryAtURL: directoryURL
+								  withIntermediateDirectories: YES
+												   attributes: attributes
+														error: error]) {
+		return NO;
+	}
+	int lockDescriptor = MADOpenIndexLock(indexPath);
+	if (lockDescriptor < 0 || !MADLockIndex(lockDescriptor)) {
+		if (lockDescriptor >= 0) close(lockDescriptor);
+		if (error) {
+			*error = MADStoreError(MADCredentialIndexStoreErrorFileIO,
+								   @"The credentials index lock could not be acquired.", nil);
+		}
+		return NO;
+	}
+	BOOL saved = [self saveIndexLocked: index expectedRevision: expectedRevision error: error];
+	MADUnlockIndex(lockDescriptor);
+	close(lockDescriptor);
+	return saved;
+}
 
+- (BOOL)saveIndexLocked:(MADCredentialIndex *)index
+	   expectedRevision:(NSUInteger)expectedRevision
+				error:(NSError * _Nullable __autoreleasing * _Nullable)error {
 	NSError *loadError = nil;
 	MADCredentialIndex *current = [self loadIndexWithError:&loadError];
 	NSUInteger actualRevision = 0;

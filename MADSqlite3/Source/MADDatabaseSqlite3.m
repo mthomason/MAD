@@ -1102,12 +1102,14 @@ static void MADSqlite3LogBindViolation(MADDataType datatype, Class valueClass) {
 }
 
 + (MADSafeQueryField *)newSafeIdentifier:(NSString *)fieldOrTableName {
-	id result = [[NSString alloc] initWithFormat:MADDatabaseSqlite3SafeFormatIdentifier, fieldOrTableName];
+	NSString *escaped = [fieldOrTableName stringByReplacingOccurrencesOfString: @"\"" withString: @"\"\""];
+	id result = [[NSString alloc] initWithFormat:MADDatabaseSqlite3SafeFormatIdentifier, escaped];
 	return result;
 }
 
 - (MADSafeQueryField *)newSafeIdentifier:(NSString *)fieldOrTableName {
-	id result = [[NSString alloc] initWithFormat:MADDatabaseSqlite3SafeFormatIdentifier, fieldOrTableName];
+	NSString *escaped = [fieldOrTableName stringByReplacingOccurrencesOfString: @"\"" withString: @"\"\""];
+	id result = [[NSString alloc] initWithFormat:MADDatabaseSqlite3SafeFormatIdentifier, escaped];
 	return result;
 }
 

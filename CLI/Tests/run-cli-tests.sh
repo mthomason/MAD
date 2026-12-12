@@ -143,6 +143,20 @@ contains bad-code "${WORK}/last.err" "E_UNSUPPORTED"
 printf 'MADQL 1; SOURCE s; QUERY q ON s AS SELECT t.a AS x FROM t; ROOT q;\n' >"${WORK}/missing.madql"
 run missing-binding 6 check "${WORK}/missing.madql"
 contains missing-source "${WORK}/last.err" "E_SOURCE"
+printf 'SELECT ;\n' >"${WORK}/syntax.madql"
+run bad-syntax-check 6 check "${WORK}/syntax.madql" --json
+contains bad-syntax-check-code "${WORK}/last.out" '"code":"E_SYNTAX"'
+
+printf 'not a document\n' >"${WORK}/corrupt.mad"
+run corrupt-validate 2 validate "${WORK}/corrupt.mad" --json
+contains corrupt-validate-code "${WORK}/last.out" '"code":"E_INPUT"'
+run corrupt-doctor 2 doctor "${WORK}/corrupt.mad" --json
+contains corrupt-doctor-ok "${WORK}/last.out" '"ok":false'
+
+run help-json 1 help --json
+contains help-json-code "${WORK}/last.out" '"code":"E_USAGE"'
+run version-after-global 0 --json --version
+contains version-after-global-commit "${WORK}/last.out" '"sourceCommit"'
 
 run unknown-command 1 frobnicate
 run unknown-option 1 run "${WORK}/trial/balance.madql" --nonesuch value
@@ -159,6 +173,11 @@ contains inspect-format "${WORK}/last.out" "format"
 # A copied SQLite document starts with no cache; refresh it, then read the
 # published generation offline.
 cp "${TEST_DOC}" "${WORK}/chinook.mad"
+# The sample's stored SQLite path is absolute on the machine that authored it.
+# Put the checked-in database beside the copy too, so a clean CI runner uses the
+# document-directory fallback instead of the author's Application Support.
+TEST_DB="$(dirname "${TEST_DOC}")/chinook.sqlite3"
+if [[ -f "${TEST_DB}" ]]; then cp "${TEST_DB}" "${WORK}/chinook.sqlite3"; fi
 run result-before-refresh 4 result "${WORK}/chinook.mad"
 run refresh-copy 0 refresh "${WORK}/chinook.mad"
 

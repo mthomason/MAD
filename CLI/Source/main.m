@@ -33,20 +33,25 @@ int main(int argc, const char *argv[]) {
 			return MADCLIExitUsage;
 		}
 
-		if ([invocation.command isEqualToString: @"help"]) {
-			fputs(MADCLIUsageString().UTF8String, stdout);
-			return MADCLIExitSuccess;
+		@try {
+			if ([invocation.command isEqualToString: @"help"]) {
+				fputs(MADCLIUsageString().UTF8String, stdout);
+				return MADCLIExitSuccess;
+			}
+
+			if ([invocation.command isEqualToString: @"version"])	return MADCLIRunVersion(invocation);
+			if ([invocation.command isEqualToString: @"inspect"])	return MADCLIRunInspect(invocation);
+			if ([invocation.command isEqualToString: @"schema"])		return MADCLIRunSchema(invocation);
+			if ([invocation.command isEqualToString: @"query"])		return MADCLIRunQuery(invocation);
+			if ([invocation.command isEqualToString: @"refresh"])	return MADCLIRunRefresh(invocation);
+			if ([invocation.command isEqualToString: @"export"])		return MADCLIRunExport(invocation);
+			if ([invocation.command isEqualToString: @"write"])		return MADCLIRunWrite(invocation);
+			if ([invocation.command isEqualToString: @"serve"])		return MADCLIRunServe(invocation);
+
+			return MADCLIExitUsage;
+		} @catch (NSException *exception) {
+			MADCLIError(@"The document could not be read: %@", exception.reason ?: exception.name);
+			return MADCLIExitBadDocument;
 		}
-
-		if ([invocation.command isEqualToString: @"version"])	return MADCLIRunVersion(invocation);
-		if ([invocation.command isEqualToString: @"inspect"])	return MADCLIRunInspect(invocation);
-		if ([invocation.command isEqualToString: @"schema"])		return MADCLIRunSchema(invocation);
-		if ([invocation.command isEqualToString: @"query"])		return MADCLIRunQuery(invocation);
-		if ([invocation.command isEqualToString: @"refresh"])	return MADCLIRunRefresh(invocation);
-		if ([invocation.command isEqualToString: @"export"])		return MADCLIRunExport(invocation);
-		if ([invocation.command isEqualToString: @"write"])		return MADCLIRunWrite(invocation);
-		if ([invocation.command isEqualToString: @"serve"])		return MADCLIRunServe(invocation);
-
-		return MADCLIExitUsage;
 	}
 }

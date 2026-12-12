@@ -1823,9 +1823,10 @@ int err_handler(DBPROCESS *__unused dbproc, int severity, int dberr, int oserr, 
 
 + (NSString *)newSafeIdentifier:(NSString *)fieldOrTableName {
 	if ([fieldOrTableName rangeOfString:@"."].location == NSNotFound) {
-		return [NSString stringWithFormat:@"[%@]", fieldOrTableName];
+		NSString *escaped = [fieldOrTableName stringByReplacingOccurrencesOfString: @"]" withString: @"]]"];
+		return [NSString stringWithFormat:@"[%@]", escaped];
 	}
-	
+
 	return [self bracketedIdentifierFromName:fieldOrTableName];
 }
 
@@ -1849,7 +1850,8 @@ int err_handler(DBPROCESS *__unused dbproc, int severity, int dberr, int oserr, 
 	
 	for (NSString *part in components) {
 		if (part.length > 0) {
-			NSString *wrapped = [NSString stringWithFormat:@"[%@]", part];
+			NSString *escaped = [part stringByReplacingOccurrencesOfString: @"]" withString: @"]]"];
+			NSString *wrapped = [NSString stringWithFormat:@"[%@]", escaped];
 			[wrappedComponents addObject:wrapped];
 		}
 	}

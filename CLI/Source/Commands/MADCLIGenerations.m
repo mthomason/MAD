@@ -50,6 +50,39 @@ static NSURL *MADCLIManifestURL(id<MADDocumentDataProtocol> document) {
 	return [MADCLICacheDirectory(document) URLByAppendingPathComponent: MADCLIManifestFileName];
 }
 
+static NSDictionary *MADCLIManifestEntryForGeneration(NSDictionary *manifest, NSString *generation) {
+	if ([manifest[@"generation"] isEqualToString: generation]) return manifest;
+	NSDictionary *nodes = manifest[@"nodes"];
+	if ([nodes isKindOfClass: [NSDictionary class]]) {
+		for (NSString *key in nodes) {
+			NSDictionary *node = nodes[key];
+			if ([node[@"generation"] isEqualToString: generation]) return node;
+		}
+	}
+	return nil;
+}
+
+/// A retained column map beside no row database is not a zero-row result: it is a
+/// purged or damaged cache.  Refuse it rather than opening an empty table, which
+/// would make a data loss look like a successful zero-row generation.
+static BOOL MADCLIVerifyRetainedRows(NSDictionary *manifest,
+									 NSString *generation,
+									 id<MADDocumentDataProtocol> document,
+									 NSError **error) {
+	NSDictionary *entry = MADCLIManifestEntryForGeneration(manifest, generation);
+	if (entry == nil) return YES;
+	NSNumber *rowCount = entry[@"rowCount"];
+	NSString *rowFile = entry[@"rowFile"];
+	if (rowCount.integerValue <= 0 || rowFile.length == 0) return YES;
+	NSURL *url = [MADCLICacheDirectory(document) URLByAppendingPathComponent: rowFile];
+	NSDictionary *attributes = [[NSFileManager defaultManager] attributesOfItemAtPath: url.path error: NULL];
+	if (attributes != nil && [attributes[NSFileSize] unsignedLongLongValue] > 0) return YES;
+	if (error) *error = MADQLErrorMake(MADQLErrorInput, @"E_GENERATION",
+									   [NSString stringWithFormat: @"The retained generation '%@' is missing its row database.", generation],
+									   @"result", nil, nil);
+	return NO;
+}
+
 static NSString *MADCLIEncodingForColumn(MADDataColumn *column) {
 	switch (column.type) {
 		case MADDataTypeInteger:
@@ -259,6 +292,7 @@ BOOL MADCLIVerifyGeneration(NSDictionary *manifest, id<MADDocumentDataProtocol> 
 										   @"result", nil, nil);
 		return NO;
 	}
+	if (!MADCLIVerifyRetainedRows(manifest, generation, document, error)) return NO;
 	return YES;
 }
 

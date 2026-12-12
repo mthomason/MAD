@@ -242,8 +242,8 @@ static BOOL MADSecretDigestIsValid(NSString *value) {
 		}
 		if (![value isKindOfClass:[NSString class]]) {
 			if (error) {
-				*error = MADSecretFieldError(MADCredentialSecretErrorInvalidField, key,
-											 [value description]);
+				// Never echo the value: this loop includes the password field.
+				*error = MADSecretFieldError(MADCredentialSecretErrorInvalidField, key, nil);
 			}
 			return nil;
 		}
