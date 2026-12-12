@@ -1,0 +1,91 @@
+//  Copyright © 2012-2026 Michael Thomason. SPDX-License-Identifier: MIT
+
+//
+//  MADQueryResult.h
+//  MAD
+//
+//  A typed, ordered tabular result independent of any document, layout or
+//  exporter.  The standalone MADQL executor returns one; the CLI's row writers
+//  and JSON envelope read it.  Values keep their type: exact decimals are
+//  strings, instants are RFC 3339 strings, binary is NSData, NULL is NSNull.
+//
+
+#ifndef MAD_MADQueryResult_h
+#define MAD_MADQueryResult_h
+
+#import <Foundation/Foundation.h>
+
+NS_ASSUME_NONNULL_BEGIN
+
+typedef NS_ENUM(NSInteger, MADQueryValueKind) {
+	MADQueryValueKindNull = 0,
+	MADQueryValueKindInteger,
+	MADQueryValueKindNumber,
+	MADQueryValueKindText,
+	MADQueryValueKindBoolean,
+	MADQueryValueKindDate,
+	MADQueryValueKindTime,
+	MADQueryValueKindTimestamp,
+	MADQueryValueKindBinary,
+	MADQueryValueKindUnknown,
+};
+
+FOUNDATION_EXPORT NSString *MADQueryValueTypeName(MADQueryValueKind kind);
+FOUNDATION_EXPORT NSString *MADQueryValueEncodingName(MADQueryValueKind kind);
+
+/// One result column.  `key` is the program's output key and is unique within a
+/// result; `name` is the author-facing name (the key unless a label is given).
+@interface MADQueryColumn : NSObject <NSCopying>
+
+- (instancetype)initWithKey:(NSString *)key
+					   name:(NSString *)name
+					   kind:(MADQueryValueKind)kind NS_DESIGNATED_INITIALIZER;
+- (instancetype)init NS_UNAVAILABLE;
++ (instancetype)new NS_UNAVAILABLE;
+
+@property (readonly, copy, nonatomic) NSString *key;
+@property (readonly, copy, nonatomic) NSString *name;
+@property (readonly, nonatomic) MADQueryValueKind kind;
+
+/// The invariant machine type name: Integer, Number, String, Boolean, Date,
+/// Time, Timestamp, Binary, Unknown.
+@property (readonly, copy, nonatomic) NSString *typeName;
+
+/// The JSON/value encoding: number, decimal-string, string, boolean, base64.
+@property (readonly, copy, nonatomic) NSString *encoding;
+
+/// The JSON-shaped value for one cell: NSNull, NSNumber, NSString or NSData.
+/// Exact decimals and integers outside the safe JSON range become strings; the
+/// caller decides how to serialize, this method returns the canonical value.
+- (id)machineValueForValue:(nullable id)value;
+
+@end
+
+/// An ordered result.  `rowCount` is the total when the executor knows it and
+/// `rows.count` otherwise; `truncated` says rows were withheld by a limit.
+@interface MADQueryResult : NSObject
+
+- (instancetype)initWithColumns:(NSArray<MADQueryColumn *> *)columns
+						   rows:(NSArray<NSArray *> *)rows
+					   rowCount:(NSUInteger)rowCount
+					  truncated:(BOOL)truncated NS_DESIGNATED_INITIALIZER;
+- (instancetype)init NS_UNAVAILABLE;
++ (instancetype)new NS_UNAVAILABLE;
+
+@property (readonly, copy, nonatomic) NSArray<MADQueryColumn *> *columns;
+@property (readonly, copy, nonatomic) NSArray<NSArray *> *rows;
+@property (readonly, nonatomic) NSUInteger rowCount;
+@property (readonly, nonatomic) NSUInteger returned;
+@property (readonly, nonatomic) BOOL truncated;
+
+/// The published generation token when the result came from a document cache.
+@property (copy, nonatomic, nullable) NSString *generation;
+
+/// The column index for a key, or NSNotFound.
+- (NSUInteger)indexOfColumnWithKey:(NSString *)key;
+
+@end
+
+NS_ASSUME_NONNULL_END
+
+#endif

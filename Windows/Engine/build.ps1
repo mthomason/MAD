@@ -1124,7 +1124,7 @@ function New-Shim([string]$framework, [string]$sourceDir) {
 		New-Item -ItemType Directory -Force -Path $link | Out-Null
 		foreach ($d in @("$sourceDir", "$sourceDir\model", "$sourceDir\rptq",
 						 "$sourceDir\rptq\autogen", "$sourceDir\rptq\store",
-						 "$sourceDir\sql", "$sourceDir\paper")) {
+						 "$sourceDir\sql", "$sourceDir\paper", "$sourceDir\MADQL")) {
 			if (Test-Path $d) {
 				Get-ChildItem -Path $d -Filter *.h -File | ForEach-Object {
 					Copy-Item $_.FullName (Join-Path $link $_.Name) -Force
@@ -1286,7 +1286,7 @@ Compile-FrameworkSources "MADBarcodes" "bc_" $barcodeSource (Join-Path $EngineDi
 # is on the path too (the Linux build's -I/usr/local/include).
 $madIncludeDirs = @("$madSource", "$madSource\model", "$madSource\rptq",
 					"$madSource\rptq\autogen", "$madSource\rptq\store",
-					"$madSource\sql", "$madSource\paper", $LibArchiveInclude,
+					"$madSource\sql", "$madSource\paper", "$madSource\MADQL", $LibArchiveInclude,
 					(Join-Path $GsInclude "libxml2"), $Sqlite3Dir) +
 					$cairoIncludeDirs + $freetypeIncludeDirs + $pixmanIncludeDirs
 $madFlags = {

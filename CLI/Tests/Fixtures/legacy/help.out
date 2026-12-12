@@ -1,0 +1,33 @@
+mad -- MAD Designer command line
+
+  mad <command> [options] <document.mad>
+
+Commands:
+  inspect   read the container and report what is in it
+  schema    print the database schema the document was built against
+  query     print the SQL the document's query generates
+  refresh   run the query and fill the row cache
+  export    render the report and write it out
+  write     write the document out as a .mad (a copy; --out is required)
+  serve     speak newline-delimited JSON over stdio (the Windows shell's boundary)
+  version   print the engine identity and the source commit (--json for machines)
+
+Options:
+  --format <name>          output format (export: csv, html, html-flow, json, json-report, pdf, text)
+  --out <path>             output path; '-' or absent is stdout
+  --credentials user:pass  source-database credentials
+  --host <name>            source-database host override
+  --port <n>               source-database port override, 1-65535
+  --database <name>        source-database name override
+  --no-keychain            never read the keychain
+  --deterministic          pin the export's dates and identifier, so two
+                           runs over unchanged data are byte-identical
+  --reproducible           pin the .mad archive's inputs -- time, ownership,
+                           member order -- so the same document writes the
+                           same bytes anywhere (write)
+  --rows N                 stop after N rows (refresh)
+  --verbose                log the data path at each stage
+  --quiet                  suppress everything but the result
+
+Exit codes: 0 success, 1 usage, 2 bad document, 3 database unreachable,
+            4 query failed, 5 export failed

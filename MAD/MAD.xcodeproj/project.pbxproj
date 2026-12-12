@@ -603,6 +603,21 @@
 		4CFA87451E446B96002903B7 /* MADModelQueryLink.m in Sources */ = {isa = PBXBuildFile; fileRef = 4CFA87441E446B96002903B7 /* MADModelQueryLink.m */; };
 		4CFA87471E446E78002903B7 /* MADTableFieldIdentifier.h in Headers */ = {isa = PBXBuildFile; fileRef = 4CFA87461E446E78002903B7 /* MADTableFieldIdentifier.h */; settings = {ATTRIBUTES = (Public, ); }; };
 		4CFA87491E446E94002903B7 /* MADTableFieldIdentifier.m in Sources */ = {isa = PBXBuildFile; fileRef = 4CFA87481E446E94002903B7 /* MADTableFieldIdentifier.m */; };
+		4C4D51B00000000000000001 /* MADQLProgram.h in Headers */ = {isa = PBXBuildFile; fileRef = 4C4D51A00000000000000001 /* MADQLProgram.h */; settings = {ATTRIBUTES = (Public, ); }; };
+		4C4D51B00000000000000002 /* MADQLError.h in Headers */ = {isa = PBXBuildFile; fileRef = 4C4D51A00000000000000002 /* MADQLError.h */; settings = {ATTRIBUTES = (Public, ); }; };
+		4C4D51B00000000000000003 /* MADQLSource.h in Headers */ = {isa = PBXBuildFile; fileRef = 4C4D51A00000000000000003 /* MADQLSource.h */; settings = {ATTRIBUTES = (Public, ); }; };
+		4C4D51B00000000000000004 /* MADQLCheck.h in Headers */ = {isa = PBXBuildFile; fileRef = 4C4D51A00000000000000004 /* MADQLCheck.h */; settings = {ATTRIBUTES = (Public, ); }; };
+		4C4D51B00000000000000005 /* MADQLPlan.h in Headers */ = {isa = PBXBuildFile; fileRef = 4C4D51A00000000000000005 /* MADQLPlan.h */; settings = {ATTRIBUTES = (Public, ); }; };
+		4C4D51B00000000000000006 /* MADQLExecutor.h in Headers */ = {isa = PBXBuildFile; fileRef = 4C4D51A00000000000000006 /* MADQLExecutor.h */; settings = {ATTRIBUTES = (Public, ); }; };
+		4C4D51B00000000000000007 /* MADQueryResult.h in Headers */ = {isa = PBXBuildFile; fileRef = 4C4D51A00000000000000007 /* MADQueryResult.h */; settings = {ATTRIBUTES = (Public, ); }; };
+		4C4D51B00000000000000008 /* MADQLProgram.m in Sources */ = {isa = PBXBuildFile; fileRef = 4C4D51A00000000000000008 /* MADQLProgram.m */; };
+		4C4D51B00000000000000009 /* MADQLError.m in Sources */ = {isa = PBXBuildFile; fileRef = 4C4D51A00000000000000009 /* MADQLError.m */; };
+		4C4D51B0000000000000000A /* MADQLSource.m in Sources */ = {isa = PBXBuildFile; fileRef = 4C4D51A0000000000000000A /* MADQLSource.m */; };
+		4C4D51B0000000000000000B /* MADQLCheck.m in Sources */ = {isa = PBXBuildFile; fileRef = 4C4D51A0000000000000000B /* MADQLCheck.m */; };
+		4C4D51B0000000000000000C /* MADQLPlan.m in Sources */ = {isa = PBXBuildFile; fileRef = 4C4D51A0000000000000000C /* MADQLPlan.m */; };
+		4C4D51B0000000000000000D /* MADQLExecutor.m in Sources */ = {isa = PBXBuildFile; fileRef = 4C4D51A0000000000000000D /* MADQLExecutor.m */; };
+		4C4D51B0000000000000000E /* MADQueryResult.m in Sources */ = {isa = PBXBuildFile; fileRef = 4C4D51A0000000000000000E /* MADQueryResult.m */; };
+		4C4D51B00000000000000020 /* MADQLTests.m in Sources */ = {isa = PBXBuildFile; fileRef = 4C4D51A00000000000000020 /* MADQLTests.m */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -1217,6 +1232,21 @@
 		4CFA87441E446B96002903B7 /* MADModelQueryLink.m */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.objc; path = MADModelQueryLink.m; sourceTree = "<group>"; };
 		4CFA87461E446E78002903B7 /* MADTableFieldIdentifier.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; path = MADTableFieldIdentifier.h; sourceTree = "<group>"; };
 		4CFA87481E446E94002903B7 /* MADTableFieldIdentifier.m */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.objc; path = MADTableFieldIdentifier.m; sourceTree = "<group>"; };
+		4C4D51A00000000000000001 /* MADQLProgram.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; path = MADQLProgram.h; sourceTree = "<group>"; };
+		4C4D51A00000000000000002 /* MADQLError.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; path = MADQLError.h; sourceTree = "<group>"; };
+		4C4D51A00000000000000003 /* MADQLSource.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; path = MADQLSource.h; sourceTree = "<group>"; };
+		4C4D51A00000000000000004 /* MADQLCheck.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; path = MADQLCheck.h; sourceTree = "<group>"; };
+		4C4D51A00000000000000005 /* MADQLPlan.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; path = MADQLPlan.h; sourceTree = "<group>"; };
+		4C4D51A00000000000000006 /* MADQLExecutor.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; path = MADQLExecutor.h; sourceTree = "<group>"; };
+		4C4D51A00000000000000007 /* MADQueryResult.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; path = MADQueryResult.h; sourceTree = "<group>"; };
+		4C4D51A00000000000000008 /* MADQLProgram.m */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.objc; path = MADQLProgram.m; sourceTree = "<group>"; };
+		4C4D51A00000000000000009 /* MADQLError.m */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.objc; path = MADQLError.m; sourceTree = "<group>"; };
+		4C4D51A0000000000000000A /* MADQLSource.m */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.objc; path = MADQLSource.m; sourceTree = "<group>"; };
+		4C4D51A0000000000000000B /* MADQLCheck.m */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.objc; path = MADQLCheck.m; sourceTree = "<group>"; };
+		4C4D51A0000000000000000C /* MADQLPlan.m */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.objc; path = MADQLPlan.m; sourceTree = "<group>"; };
+		4C4D51A0000000000000000D /* MADQLExecutor.m */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.objc; path = MADQLExecutor.m; sourceTree = "<group>"; };
+		4C4D51A0000000000000000E /* MADQueryResult.m */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.objc; path = MADQueryResult.m; sourceTree = "<group>"; };
+		4C4D51A00000000000000020 /* MADQLTests.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = MADQLTests.m; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin XCVersionGroup section */
@@ -1365,6 +1395,7 @@
 		4CA7C30F2EA445F900475743 /* Source */ = {
 			isa = PBXGroup;
 			children = (
+				4C4D51C00000000000000001 /* MADQL */,
 				4CA7C3142EA6F00000475743 /* model */,
 				4CA7C3122EA44BA900475743 /* paper */,
 				4CA7C3102EA44B3800475743 /* rptq */,
@@ -1893,6 +1924,7 @@
 		4CF781521BADE5EA0050A67D /* MADTests */ = {
 			isa = PBXGroup;
 			children = (
+				4C4D51A00000000000000020 /* MADQLTests.m */,
 				4CF781531BADE5EA0050A67D /* MADTests.m */,
 				4CDA7A0100000000000000B1 /* MADDataTableRegressionTests.m */,
 				4CDA7A0300000000000000B1 /* MADCoreLogicTests.m */,
@@ -1981,6 +2013,27 @@
 				4CA7C4612EA44B3800470061 /* Music.mad */,
 			);
 			path = MADTests;
+			sourceTree = "<group>";
+		};
+		4C4D51C00000000000000001 /* MADQL */ = {
+			isa = PBXGroup;
+			children = (
+				4C4D51A00000000000000001 /* MADQLProgram.h */,
+				4C4D51A00000000000000002 /* MADQLError.h */,
+				4C4D51A00000000000000003 /* MADQLSource.h */,
+				4C4D51A00000000000000004 /* MADQLCheck.h */,
+				4C4D51A00000000000000005 /* MADQLPlan.h */,
+				4C4D51A00000000000000006 /* MADQLExecutor.h */,
+				4C4D51A00000000000000007 /* MADQueryResult.h */,
+				4C4D51A00000000000000008 /* MADQLProgram.m */,
+				4C4D51A00000000000000009 /* MADQLError.m */,
+				4C4D51A0000000000000000A /* MADQLSource.m */,
+				4C4D51A0000000000000000B /* MADQLCheck.m */,
+				4C4D51A0000000000000000C /* MADQLPlan.m */,
+				4C4D51A0000000000000000D /* MADQLExecutor.m */,
+				4C4D51A0000000000000000E /* MADQueryResult.m */,
+			);
+			path = MADQL;
 			sourceTree = "<group>";
 		};
 /* End PBXGroup section */
@@ -2271,6 +2324,13 @@
 				4C4754511CF4099600BC9E02 /* MADDocumentProtocol.h in Headers */,
 				4C35E26D1EC9E7480090D1BF /* RptqRect+Extras.h in Headers */,
 				4C35E2651EC9D6CA0090D1BF /* RptqDirectionalAsymmetry+Extras.h in Headers */,
+				4C4D51B00000000000000001 /* MADQLProgram.h in Headers */,
+				4C4D51B00000000000000002 /* MADQLError.h in Headers */,
+				4C4D51B00000000000000003 /* MADQLSource.h in Headers */,
+				4C4D51B00000000000000004 /* MADQLCheck.h in Headers */,
+				4C4D51B00000000000000005 /* MADQLPlan.h in Headers */,
+				4C4D51B00000000000000006 /* MADQLExecutor.h in Headers */,
+				4C4D51B00000000000000007 /* MADQueryResult.h in Headers */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -2598,6 +2658,13 @@
 				4CC284731BADE99E00775B72 /* RptqDocument+Extras.m in Sources */,
 				4CEFDD161CF61EE80092C148 /* madmath.c in Sources */,
 				4C4F12791D0A70A90002294E /* MADQuerySelectExpression.m in Sources */,
+				4C4D51B00000000000000008 /* MADQLProgram.m in Sources */,
+				4C4D51B00000000000000009 /* MADQLError.m in Sources */,
+				4C4D51B0000000000000000A /* MADQLSource.m in Sources */,
+				4C4D51B0000000000000000B /* MADQLCheck.m in Sources */,
+				4C4D51B0000000000000000C /* MADQLPlan.m in Sources */,
+				4C4D51B0000000000000000D /* MADQLExecutor.m in Sources */,
+				4C4D51B0000000000000000E /* MADQueryResult.m in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -2689,6 +2756,7 @@
 				4CDA7A0900000000000000A1 /* MADRptqQueryTests.m in Sources */,
 				4CDA7A0A00000000000000A1 /* MADRptqDatabaseTests.m in Sources */,
 				4C37AD342E86D125003C2B2C /* MADTestReportFormatter.m in Sources */,
+				4C4D51B00000000000000020 /* MADQLTests.m in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};

@@ -1,0 +1,6 @@
+SELECT
+	"Album0"."AlbumId",
+	"Album0"."ArtistId",
+	"Album0"."Title"
+FROM
+	"Album" "Album0"
