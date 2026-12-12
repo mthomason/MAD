@@ -219,10 +219,11 @@ Not implemented and not advertised: `create`, `madql save|emit|apply`, `diff`,
 
 | Area | Evidence | Result |
 |---|---|---|
-| MADQL grammar, checker, executor | `MAD/MADTests/MADQLTests.m` (17 cases) | pass on macOS |
-| Credential model/providers | `MADFoundation/MADFoundationTests/{MADSHA256,MADEndpoint,MADCredentialIndex,MADCredentialProvider}Tests.m` | MADFoundation 273 tests pass; MAD 821 tests pass |
+| MADQL grammar, checker, executor | `MAD/MADTests/MADQLTests.m` (17 cases) | MAD 821 tests pass on macOS (includes MADQL) |
+| Credential model/providers | `MADFoundation/MADFoundationTests/{MADSHA256,MADEndpoint,MADCredentialIndex,MADCredentialProvider}Tests.m` | MADFoundation 273 tests pass |
+| Driver suites | MADSqlite3 127 (5 skipped), MADMySQL 123, MADTdsClient 78, MADPostgres 35 | all pass on macOS |
 | Row/terminal output | `CLI/Tests/OutputWriterTests.m` + `run-output-tests.sh` | pass |
-| CLI localization | `CLI/Tests/LocalizationTests.m` + `run-localization-tests.sh` | 5,474 checks pass |
+| CLI localization | `CLI/Tests/LocalizationTests.m` + `run-localization-tests.sh` | 5,507 checks pass |
 | CLI process surface | `CLI/Tests/run-cli-tests.sh` | 89/89 pass against the native macOS binary |
 | Cross-database standalone | MySQL `employees` + PostgreSQL `chinook` via a service map | implemented; left join over two servers returns the expected row |
 | SQL Server standalone | `SalesLT.Product` over `mad-mssql` | implemented; typed row returned |
