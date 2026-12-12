@@ -365,6 +365,20 @@ whole-archive, and runs in the image:
 	/build/mad query   <document.mad>
 	/build/mad refresh --credentials user:pass <document.mad>
 
+**Stage 1 commands run here too (2026-12-12).** The same binary carries the registry-based
+surface: `run`/`check`/`plan` (and the `madql` aliases), `sources list|show|test|schema`,
+`demo`, `inspect`/`describe`/`query`/`validate`/`refresh`/`result`/`export`/`write`, the
+`credentials` family, and the discovery commands (`help`, `version --json`, `capabilities`,
+`contract`, `completion`, `doctor`, `formats list|show`, `locales list`). `mad run` needs no
+document at all: it binds source names from a bindings file and executes a MADQL program.
+
+The headless credential story is the service map and one-use input. The image has no native
+user store, so `--store user` reports the stable reason `libsecret_absent`; a script supplies
+`--credential-map`/`--credential-dir` (or a systemd `CREDENTIALS_DIRECTORY`) for stored
+service secrets, or `--credentials-stdin`/`--password-stdin` with `--expect-endpoint` for a
+one-use credential. There is no prompt in a headless container, and no secret is accepted in
+argv on a Stage 1 command.
+
 **`export` grew its Foundation formats here (Phase E, 2026-10-16).** The export seam
 (`MADReportExporting` + `MADReportExporterRegistry`, `docs/developers/cli.md` §5.3) is in `mad`, so
 `text`, `csv` and `json` run in the image and write the same bytes as the Mac's tool
@@ -556,6 +570,9 @@ The image carries:
   already inside the binary;
 * `/usr/local/share/mad/fonts`, the twelve Liberation faces (Sans, Serif,
   Mono) the PDF writer shapes with, and their OFL text;
+* `/usr/local/share/mad/messages/Messages.json`, the CLI message registry with
+  the six languages (`en`, `zh-Hans`, `ja`, `pt-BR`, `de`, `es`), which the
+  binary finds through `../share/mad/messages`;
 * none of mysqlclient's share data: Connector/C embeds its client error
   messages and installs no `share/` files;
 * `chinook.sqlite3` at `/root/GNUstep/Library/ApplicationSupport/`, where a
@@ -585,10 +602,12 @@ runs as root; a `--user` run needs the sample database (and any document) in
 that user's own Application Support directory.
 
 **`--verify` is the repeatable check.** It rebuilds the runtime image and runs
-`Linux/verify-cli.sh` in it with the repository mounted read-only: the six
-verbs, every export format against its pinned digest, `pdf`'s refusal, the
-`--reproducible` writer's bytes, the exit codes, and the image's own shape (no
-clang, cmake, git or build tree). 41 checks; it exits non-zero on any failure.
+`Linux/verify-cli.sh` in it with the repository mounted read-only: the six legacy
+verbs, every export format against its pinned digest, `pdf`'s structural check, the
+`--reproducible` writer's bytes, the exit codes, the image's own shape (no
+clang, cmake, git or build tree), and the Stage 1 command-surface suite
+(`CLI/Tests/run-cli-tests.sh`, run with the installed `mad` and the installed
+message catalog). The script exits non-zero on any failure.
 
 	./Linux/build.sh --verify
 	...

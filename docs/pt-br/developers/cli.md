@@ -1,37 +1,32 @@
 ---
 layout: default
 title: "A ferramenta de linha de comando `mad`"
-description: "Abra, inspecione, consulte, atualize e exporte documentos `.mad` sem uma interface gráfica."
+description: "Consulte bancos de dados e inspecione, atualize e exporte relatórios `.mad` sem uma interface gráfica."
 lang: pt-BR
 ---
 
 # `mad` -- a Interface de Linha de Comando do MAD Designer
 
-Esta página descreve a ferramenta de linha de comando `mad`: a superfície de incorporação da engine, e a maneira mais rápida de exercitar um documento `.mad` sem o aplicativo. Leia primeiro a especificação do formato se o contêiner e o armazenamento forem novidades para você.
+Esta página descreve a ferramenta de linha de comando `mad` entregue na Etapa 1: a superfície de incorporação da engine, e a maneira mais rápida de consultar um banco de dados ou exercitar um documento `.mad` sem o aplicativo. Leia primeiro a especificação do formato se o contêiner e o armazenamento forem novidades para você.
 
-Este documento define uma ferramenta de linha de comando que abre, inspeciona, atualiza e exporta
-documentos `.mad` sem uma interface de usuário.
-
-Este registro foi escrito quando a camada de apresentação do aplicativo Apple era inteiramente UIKit, portanto ele não podia ser executado como um aplicativo nativo para macOS ou Windows. Os aplicativos nativos para macOS (AppKit) e Windows (WPF) agora existem; a CLI `mad` continua sendo o caminho headless que executa a mesma engine sem uma UI. O caminho de dados -- abrir o documento, executar a consulta, preencher o cache, renderizar o relatório -- está quase inteiramente livre de UIKit (veja §4), e é isso que torna a CLI portátil.
+A mesma árvore `CLI/Source` compila um binário nativo para macOS (`./Mac/build.sh --cli`), a imagem de runtime do Linux e o `mad.exe` do Windows. O caminho de dados -- abrir o documento, executar a consulta, preencher o cache, renderizar o relatório -- está quase inteiramente livre de UIKit, e é isso que torna a CLI portátil. O binário também é incluído em `MAD Designer.app/Contents/MacOS/mad`.
 
 ---
 
 ## 1. Escopo
 
-**No escopo.** Um único binário, `mad`, que pode:
+**Entregue na Etapa 1.** Um único binário, `mad`, com uma superfície de comandos baseada em registro:
 
-- abrir um documento `.mad` e relatar o que há nele
-- imprimir o esquema do banco de dados contra o qual o documento foi criado
-- imprimir a consulta que o documento define, como SQL
-- conectar-se ao banco de dados de origem, executar a consulta e preencher o cache de linhas
-- exportar um relatório renderizado
+- descoberta e automação: `help`, `version`, `capabilities`, `contract`, `completion`, `doctor`, `formats list|show`, `locales list`;
+- MADQL autônomo: `run` (`madql run`), `check` (`madql check`), `plan` (`madql plan`), `sources list|show|test|schema`, e o `demo` offline;
+- relatórios existentes: `inspect`, `schema`, `describe`, `query`, `validate`, `refresh`, `result`, `export`, `write`;
+- credenciais: `credentials status|add|list|check|remove|link|uses|rotate|enable|disable|delete|template`.
 
-**Fora do escopo dos verbos de execução única.** Qualquer coisa que edite um documento. Os verbos
-de execução única leem e executam documentos; eles não os projetam. O `mad serve` é a exceção: ele
-expõe as operações de autoria da engine — criar, consultar, layout, composição — como o contrato de
-máquina que o shell do Windows usa (veja §3 e [o registro de build do Windows](build/windows.html)
-§6d). Os verbos de autoria de execução única propostos estão em [a especificação de rascunho da
-CLI](cli-spec.html); eles não estão entregues.
+Os comandos são entradas de um único registro (`MADCommandRegistry`), e `help`, `capabilities`, `contract` e `completion` são gerados a partir dele. Um comando que não está no registro não pode ser executado.
+
+**Adiado, deliberadamente.** A criação e a edição de documentos (`create`, `madql save`, `madql emit`, `madql apply`, `layout`, `compose`, `labels`), jobs e entrega (`job`), o `shell` interativo e `mcp` pertencem às Etapas 2 e 3. Eles não estão implementados e não são anunciados por `capabilities` ou `contract`.
+
+**Ainda entregue.** O `mad serve` mantém seu protocolo JSON delimitado por linhas, que é o contrato de máquina que o shell do Windows usa (veja §3.9). Ele não faz parte da superfície baseada em registro, então não tem entrada em `capabilities` nem esquema em `contract`.
 
 ---
 
@@ -57,95 +52,225 @@ frameworks já portáveis.
 ## 3. Superfície de comandos
 
 ```
-mad <command> [options] <document.mad>
+mad <command> [subcommand] [options] [operands]
 ```
 
-### `mad inspect <doc.mad>`
+O comando é o caminho mais longo registrado no `MADCommandRegistry`. As opções aceitam `--name value` e `--name=value`, antes ou depois dos operandos; `--` encerra a análise de opções; uma opção escalar repetida é um erro de uso; uma opção desconhecida é um erro de uso. `-o` e `-f` são aceitos para `--out` e `--format`. `mad <command> --help` grava a ajuda desse comando e sai com 0.
 
-Lê somente o contêiner. Sem conexão com o banco de dados, sem Core Data.
+Opções globais:
 
-```
-$ mad inspect London.mad
-London.mad
-  format      v0 (bzip2 tar, no magic header)
-  generator   MAD Designer
-  version     1
-  store       StoreContent/analyitics (SQLite 3.43.2, 126 pages)
-  wal         present, 313152 bytes (not checkpointed)
-  thumbnail   none
-  elements    14 sections, 63 elements
-```
+| Opção | Significado |
+|---|---|
+| `--json` | Gravar exatamente um objeto JSON e um LF na saída padrão. |
+| `--quiet` | Suprimir o stderr informativo; erros ainda são impressos. |
+| `--verbose` | Adicionar detalhe ao stderr. |
+| `--non-interactive` | Rejeitar prompts e entrada interativa antes de qualquer E/S. |
+| `--locale TAG` | Selecionar um idioma humano: en, zh-Hans, ja, pt-BR, de, es. |
+| `--color MODE` | `auto`, `always` ou `never`; `NO_COLOR` é respeitado. |
+| `--no-color` | O mesmo que `--color never`. |
+| `--help` | Imprimir a ajuda deste comando e sair com 0. |
 
-Este é o verbo que prova que `MAD_FORMAT.md` §7 foi implementado: ele deve funcionar
-em uma amostra v0. É também o verbo que torna visíveis os perigos do formato -- H2
-(o WAL não checkpointado) é relatado em vez de sofrer silenciosamente.
+O texto voltado à máquina é invariável: nomes de comando, flags, palavras-chave do MADQL, chaves JSON, códigos de erro, tags de tipo, códigos de saída e chaves CSV não mudam com `--locale`. A ajuda humana, os diagnósticos com um ID de mensagem no catálogo, os prompts e os cabeçalhos de tabela mudam.
 
-### `mad schema <doc.mad>`
-
-Imprime o esquema do banco de dados capturado na definição do documento: o driver, as
-tabelas ordenadas por nome, e os campos de cada tabela com seu tipo de exibição e um marcador
-`pk`. Ele lê o snapshot armazenado no momento da criação, então não precisa de credenciais e
-nem de banco de dados de origem. (O plano original aqui era emitir SQL `CREATE TABLE`; o
-snapshot armazena a abstração `MADDataType` em vez dos nomes de tipo de cada dialeto de origem,
-então um `CREATE TABLE` fiel precisa de um mapeamento por dialeto que ainda não existe.
-A listagem legível é o que a ferramenta produz até então.)
-
-### `mad query <doc.mad>`
-
-Imprime o SQL que a consulta do documento gera, sem executá-lo. Este é o
-recurso em torno do qual o aplicativo é construído -- o usuário monta tabelas, junções e
-filtros, e o software escreve o SQL -- então expô-lo é o primeiro verbo não trivial natural.
+### 3.1 Descoberta e automação
 
 ```
-$ mad query London.mad --format sql
-SELECT ... FROM ... WHERE ...
+$ mad help run
+$ mad version --json
+$ mad capabilities --json
+$ mad contract run --json
+$ mad completion zsh
+$ mad doctor
+$ mad formats list
+$ mad formats show csv
+$ mad locales list
+$ mad demo --out trial
 ```
 
-### `mad refresh <doc.mad>`
+- `help [TOPIC...]` imprime a ajuda geral ou o uso, as opções e os exemplos de um comando.
+- `version` imprime a identidade do aplicativo, a versão e a revisão da engine, o commit e a linha do contrato de comando; `--json` imprime `protocolVersion`, `engineVersion`, `engineRevision`, `sourceCommit`, `sourceCommitShort`, `sourceDirty`, `appVersion`, `commandContractVersion`, `madqlVersions` e `capabilities`.
+- `capabilities` lista os comandos, os tokens de driver (com seus identificadores armazenados), os exportadores de documento, os formatos de linha, os limites, as versões do MADQL, os perfis de gramática, os locales e os aliases; `--json` é a forma de máquina.
+- `contract [COMMAND...]` imprime um JSON Schema para a entrada, o envelope de sucesso e o envelope de falha de cada comando.
+- `completion bash|zsh|fish|powershell` imprime um script de completion gerado a partir do registro.
+- `doctor [DOC]` verifica a identidade da compilação, o diretório de cache, os drivers vinculados, os exportadores e o catálogo de mensagens; com um documento, ele também verifica a prontidão desse documento.
+- `formats list|show` distingue os exportadores de documento dos formatos de linha.
+- `locales list` relata o catálogo selecionado e todos os idiomas instalados.
+- `demo [--out DIR]` grava dois bancos de dados SQLite, um arquivo de vinculações e um programa MADQL executável. Sem `--out` ele executa o programa em um diretório temporário e o remove; com `--out` o diretório não deve existir.
 
-Conecta-se ao banco de dados de origem, executa a consulta e preenche o cache de linhas. Este é o
-caminho de dados, e é o verbo do qual o resto depende.
+### 3.2 Executar um programa MADQL
 
-```
-$ mad refresh London.mad --credentials user:pass
-refreshed 148,392 rows in 1.21 s (122,638 rows/s)
-cache  ~/Library/Caches/MADDesigner/<id>/<tag>.maddb
-```
+`run PROGRAM` analisa o programa inteiro, verifica-o, conecta-se a cada origem que uma consulta lê e retorna as linhas da raiz. `PROGRAM` é um caminho, ou `-` para a entrada padrão. Os nomes de origem são vinculados por `--bindings FILE`; `--against DOC` os resolve a partir das consultas folha de um documento, e as duas opções são mutuamente exclusivas. Quando nenhuma delas é fornecida, `mad run` procura por `sources.json` ao lado do programa.
 
-Opções: `--credentials`, `--host`, `--port`, `--database`, `--rows N` (parar após
-N linhas, para testes rápidos). O analisador não aceita `--no-cache`; cada
-atualização persiste no cache.
-
-`--rows` existe porque é o que torna o verbo testável em CI contra um servidor
-ativo sem puxar um milhão de linhas, e porque o benchmark em
-`MADDataTableFastBenchmarkTests` já prova que o caminho é mensurável em escala.
-
-### `mad export <doc.mad>`
-
-Renderiza o relatório e o grava.
+As credenciais são separadas das vinculações: o arquivo de vinculações contém apenas campos de driver e de endpoint. Selecione um modo de credencial (§3.4): `--store user`, `--credential-map` com `--credential-dir`, `--prompt`, `--credentials-stdin`, ou `--user` com `--password-stdin`. Uma entrada de uso único redirecionada também precisa de `--expect-endpoint`. A CLI resolve cada origem que carrega senha antes de abrir a primeira conexão.
 
 ```
-$ mad export London.mad --format pdf  --out London.pdf
-$ mad export London.mad --format json --out -          # to the standard output
+$ mad demo --out trial
+Created /path/to/trial
+  billing.sqlite3  ledger.sqlite3  sources.json  balance.madql
+Next: cd /path/to/trial && mad run balance.madql
+$ cd trial
+$ mad run balance.madql
+invoice_id  total  amount
+----------  -----  ------
+         1  40.00  10.00
+         1  40.00  15.00
+         2  60.00  NULL
+3 rows
+$ mad run balance.madql --json
+{"ok":true,"command":"run","commandContractVersion":1,"columns":[{"key":"invoice_id","name":"invoice_id","type":"Integer","encoding":"number"},{"key":"total","name":"total","type":"String","encoding":"string"},{"key":"amount","name":"amount","type":"String","encoding":"string"}],"rows":[[1,"40.00","10.00"],[1,"40.00","15.00"],[2,"60.00",null]],"rowCount":3,"returned":3,"truncated":false}
+$ mad run balance.madql --format csv --out balance.csv
 ```
 
-Os formatos são a costura de exportação (§5.3): cada um é uma classe registrada no
-`MADReportExporterRegistry`, e o texto de uso nomeia o que a compilação tiver.
+`check PROGRAM` executa as verificações de gramática, símbolos, referências e saída, além das verificações de vinculação quando vinculações ou `--against` são fornecidos. `plan PROGRAM` imprime os estágios de execução e o SQL de origem gerado sem ler linhas. Ambos aceitam `--live`, que lê metadados de catálogo autorizados para verificar campos e tipos físicos; nenhum se conecta, a menos que `--live` seja fornecido.
 
-| formato | grava | onde executa |
+Opções não suportadas da Etapa 1 falham em vez de fazer algo aproximado: `--for-save` é uma verificação de gravação da Etapa 2, `--snapshot` não está implementado, e `--param`/`--params` são rejeitados porque o MADQL 1 não tem slots de parâmetro declarados. Cada um é `E_UNSUPPORTED` com status de saída 6.
+
+Os limites de recurso são `--timeout-ms`, `--max-rows`, `--max-bytes` e `--max-temp-bytes`; ultrapassar um deles cancela a leitura e falha sem retornar um registro de sucesso. `capabilities` relata os padrões da compilação. `--limit` e `--offset` paginam as linhas retornadas, e `--columns` seleciona e ordena as chaves de saída. Para os formatos de dados CSV, JSON e NDJSON, um offset precisa de um `ORDER BY` explícito na consulta raiz; use um para uma página estável em todos os formatos.
+
+O executor lê cada consulta folha uma vez. A projeção, as junções, os predicados e a ordenação de uma folha simples são empurrados para sua origem; uma folha agregada lê seus campos referenciados e agrega localmente. As consultas de composição, o agrupamento e a agregação executam sobre um banco de dados SQLite temporário isolado (diretório com modo 0700, banco de dados com modo 0600), que é removido em todos os caminhos de saída. Nada é gravado em um cache de relatório, e as origens são leituras independentes, não uma transação: o resultado não é um snapshot consistente entre as origens.
+
+### 3.3 Trabalhar com relatórios
+
+```
+$ mad inspect report.mad
+$ mad inspect report.mad --json
+$ mad describe report.mad --query 2 --json
+$ mad query report.mad --query 2
+$ mad validate report.mad
+$ mad refresh report.mad --json
+$ mad refresh report.mad --source 2 --host replica.example.com --json
+$ mad result report.mad --limit 20
+$ mad result report.mad --summary --json
+$ mad export report.mad --format csv --cached --out rows.csv
+$ mad write report.mad --out copy.mad --reproducible
+```
+
+- `inspect --json` lê o contêiner e relata o grafo de composição, as origens e o status do cache; ele nunca se conecta. O `mad inspect DOC` legado mantém seu relatório de contêiner entregue.
+- `schema` imprime o esquema capturado de cada origem no documento, offline.
+- `describe` lista as tabelas e os campos capturados e as chaves de saída de uma consulta. `query` com `--query ID` ou `--root` imprime o SQL gerado daquele nó, ou o grafo a montante de um nó de composição; o `mad query DOC` legado mantém sua saída de consulta principal entregue.
+- `validate` verifica a integridade do documento; `--live` também compara as tabelas e os campos referenciados com o catálogo ativo.
+- Um nó é selecionado com o segundo operando `NODE`, `--query ID` (o identificador decimal da consulta) ou `--root`; as formas são mutuamente exclusivas. Sem seleção, a consulta principal ou padrão do documento é usada.
+
+`refresh` conecta-se às origens, executa a atualização e publica um novo resultado. `--json` relata tanto a tentativa quanto o resultado disponível no momento:
+
+```
+{"ok":true,"command":"refresh","commandContractVersion":1,"attempt":{"status":"ok","rowCount":275,"elapsed":0.06},"available":{"generation":"G2","rowCount":275,"publishedAt":"2026-12-12T21:53:28Z"}}
+```
+
+**Substituições de endpoint.** `mad refresh` também aceita `--source ID`, `--host H`, `--port N` (1-65535) e `--database D` para uma conexão descartável. `--source` é um identificador de consulta ou o nome de uma origem folha e deve acompanhar pelo menos um sinalizador de endpoint; um documento com uma origem folha pode omiti-lo, e um documento com várias origens folha deve nomear uma. A substituição nunca edita o documento nem reescreve uma vinculação de credencial: um perfil salvo ou vinculação de mapa de serviços continua fixando seu endpoint armazenado, então falha fechado com `endpoint_mismatch`. Combine uma substituição com `--prompt`, `--credentials-stdin`/`--password-stdin` mais `--expect-endpoint`, ou reprovisione o mapa de serviços para o novo endpoint. Uma origem SQLite rejeita `--host`, `--port` e `--database` com `E_USAGE`.
+
+A forma legada `mad refresh DOC --host ...` (sem outra opção da Etapa 1) permanece no caminho legado, onde ficam as antigas substituições globais; adicione `--json` ou outra opção da Etapa 1 para alcançar a semântica por origem.
+
+Um sucesso com zero linhas publica uma nova geração com zero linhas e sai com 0. Uma atualização com falha deixa a geração anterior intacta e a relata em `available`.
+
+`result` lê o cache publicado sem se conectar. `--summary` retorna metadados e colunas, mas nenhuma linha; `--limit`, `--offset`, `--columns`, `--format`, `--out` e `--vertical` funcionam como em um run. Um documento não atualizado é `E_NO_RESULT` com saída 4.
+
+**Gerações.** Uma atualização grava um recibo, `generation.json`, ao lado do cache de linhas. O recibo nomeia a geração da raiz e de cada nó não raiz, seu horário de publicação, a impressão digital da definição do documento e o mapa de colunas retidas. `--generation TOKEN` lê exatamente essa publicação e falha com `E_GENERATION` em vez de substituí-la por uma mais nova; o token deve pertencer ao nó selecionado, e um documento cuja definição mudou após a publicação é `E_STALE`. `--cached` lê a geração compatível mais recente e não se conecta a nada. `--cached` e `--generation` são mutuamente exclusivos.
+
+`--max-age-seconds N` compara o horário atual apenas com o horário de publicação do recibo -- não com o horário de busca das linhas nem com o horário de modificação de um arquivo -- e falha com `E_STALE` quando a publicação é mais antiga que N segundos. Um recibo ausente, ou um horário de publicação mais de cinco minutos no futuro, também falha. Um cache gravado antes de o recibo existir é legível como a geração mais recente; uma leitura fixada sobre ele falha e pede uma atualização com esta compilação.
+
+As linhas de um nó não raiz não sobrevivem a uma reinicialização do processo. `result --query N` (e `export --query N --cached`) instala a geração do nó nomeada pelo recibo, e é por isso que um resultado de nó exige uma atualização realizada por esta compilação (legada ou da Etapa 1). Sem um recibo, somente o cache mais recente da raiz é legível.
+
+### 3.4 Credenciais
+
+```
+$ mad credentials status
+$ mad credentials list --bindings sources.json
+$ mad credentials check --bindings sources.json
+$ mad credentials template --bindings sources.json --out credentials.json
+$ mad run balance.madql --bindings sources.json \
+    --credential-map credentials.json --credential-dir /run/secrets
+$ printf '%s' "$PASSWORD" | mad run balance.madql --bindings sources.json \
+    --user report_reader --password-stdin --expect-endpoint "$ENDPOINT_SHA256"
+```
+
+- `status` relata o caminho, a revisão e o provedor do armazenamento sem desbloqueá-lo.
+- `add` cria um perfil nativo e o vincula a uma origem; ele aceita os mesmos modos de entrada de uso único que um run.
+- `list` e `check` mostram o status de vinculação redigido e fazem a pré-verificação de cada vinculação necessária sem se conectar. Ambos leem um armazenamento nativo ou um mapa de serviços.
+- `remove`, `link`, `uses`, `rotate`, `enable`, `disable` e `delete` gerenciam um perfil ou uma vinculação exata.
+- `template` grava um mapa de serviços desabilitado para as origens em um documento ou arquivo de vinculações; ele nunca contém um segredo.
+
+Um modo de credencial é selecionado por comando, e apenas um. `--store user` seleciona o armazenamento de usuário do SO. `--credential-map FILE` seleciona um mapa de serviços e precisa de `--credential-dir DIR` ou de um `CREDENTIALS_DIRECTORY` do systemd. `--prompt` lê um nome de usuário e uma senha oculta do terminal controlador, `--credentials-stdin` lê um JSON `{user,password}`, e `--password-stdin` lê apenas a senha quando `--user` fornece o nome. `--non-interactive` rejeita `--prompt` antes de qualquer E/S. Senhas nunca são aceitas em argv.
+
+| Provedor | Selecionado por | Armazenamento |
 |---|---|---|
-| `pdf` | o relatório renderizado (páginas, desenhadas) | Apple: `UIPrintPageRenderer` do UIKit, Core Graphics; Linux explica por que não |
-| `html` | o relatório renderizado como um arquivo HTML, uma caixa de página por página, impresso de um navegador | ambas as plataformas |
-| `html-flow` | o relatório renderizado como HTML refluível, uma tabela por seção | ambas as plataformas |
-| `text` | as linhas como uma tabela de largura fixa | ambas as plataformas |
-| `csv` | as linhas como CSV RFC 4180 | ambas as plataformas |
-| `json` | o esquema e as linhas como JSON (§8.3) | ambas as plataformas |
-| `json-report` | `json` mais as seções do relatório renderizado | ambas as plataformas |
+| Keychain da Apple | `--store user` no macOS | itens de senha genérica, somente no dispositivo, sem sincronização |
+| Gerenciador de Credenciais do Windows | `--store user` no Windows | `CRED_TYPE_GENERIC` sob `MAD/v2/<profile>/<version>` |
+| Mapa de serviços | `--credential-map` | arquivos de envelope de segredo somente leitura no diretório de credenciais |
+| Sem armazenamento nativo | `--store user` no Linux | indisponível, relatado com o motivo estável `libsecret_absent` |
 
-`--out` é opcional para os formatos Foundation -- ausente, ou `-`, grava a saída padrão
--- e obrigatório para `pdf`. Os formatos Foundation gravam os mesmos bytes na Apple
-e no Linux para o mesmo documento (`Linux/README.md`; as exportações das duas plataformas do
-fixture London são iguais por digest).
+O perfil nativo registra o endpoint normalizado e uma versão do segredo; uma vinculação registra o escopo do armazenamento, o tipo, o caminho canônico, a chave de origem e o endpoint esperado. Uma credencial só é liberada quando o endpoint efetivo ainda corresponde à vinculação e ao perfil. `sources show` imprime a impressão digital do endpoint, e `--expect-endpoint` na entrada de uso único redirecionada exige esse digest SHA-256. O digest é um auxílio à comparação; a vinculação protegida é a autoridade. Esta compilação registra a política de transporte de uma origem de servidor como `prefer`; ela ainda não impõe uma política TLS verificada.
+
+`--credentials USER:PASS` permanece na forma legada de `refresh` e `export`, os comandos entregues que se conectam. Ele é excluído da nova ajuda, dos exemplos e das capabilities, redigido dos erros de análise e rejeitado por todo comando da Etapa 1. A compilação do Windows não tem prompt interativo; use um mapa de serviços ou entrada de uso único. O Linux não tem armazenamento de usuário nativo; mapas de serviços e entrada de uso único funcionam sem sessão de desktop.
+
+### 3.5 Linhas no terminal
+
+```
+$ mad result report.mad --format csv --out rows.csv
+$ mad run balance.madql --format ndjson
+$ mad run balance.madql --columns total,amount --limit 2
+$ mad result report.mad --vertical --limit 1
+```
+
+| Formato | Grava | Linhas |
+|---|---|---|
+| `table` | tabela de terminal alinhada; colunas numéricas alinhadas à direita | primeiras 25 por padrão |
+| `text` | o mesmo layout sem cor ANSI | primeiras 25 por padrão |
+| `csv` | RFC 4180, cabeçalho das chaves de saída, NULL como vazio | toda linha da página |
+| `json` | objeto de resultado tipado: columns, rows, rowCount, returned, truncated | toda linha da página |
+| `ndjson` | registros schema, row e end | toda linha da página |
+
+Os formatos table e text nunca perguntam o tamanho ao terminal: a largura padrão é 120 células e `--width` define outra. As células são medidas em células de exibição, então CJK, marcas combinantes e emoji permanecem alinhados; uma célula larga demais é truncada em um limite de grafema com reticências. NULL é o marcador `NULL`, uma string vazia é `""`, e zero e falso são `0` e `false`. Uma página table ou text exibe 25 linhas, a menos que `--limit` diga outra coisa; um `--limit 0` explícito mostra apenas as colunas. A linha final relata o total e se as linhas foram mostradas ou estão disponíveis. `--vertical` grava um bloco `key: value` por registro.
+
+CSV, JSON e NDJSON são formatos de dados: eles carregam todas as linhas da página de resultado e seus valores são invariantes (decimais exatos e inteiros inseguros como strings, binário como base64, instantes como RFC 3339, NULL como null). `--format json` grava o objeto de resultado puro; `--json` grava o envelope do comando. Em `run` e `result`, combinar `--json` com um `--format` não JSON é um erro de uso; `export --json` grava o envelope somente quando o artefato tem seu próprio `--out`. A saída é UTF-8, nunca colorida a menos que `--color always` seja fornecido, e idêntica quando canalizada.
+
+### 3.6 Envelope JSON e códigos de saída
+
+Com `--json`, um comando grava um objeto e um LF na saída padrão. Os diagnósticos permanecem no stderr. Um envelope de sucesso mescla o corpo do comando:
+
+```
+{"ok":true,"command":"validate","commandContractVersion":1,"valid":true,"diagnostics":[],"warnings":[]}
+```
+
+Uma falha mantém o mesmo envelope e adiciona um erro tipado:
+
+```
+{"ok":false,"command":"check","commandContractVersion":1,"error":{"code":"E_SOURCE","phase":"check","message":"The source 'billing' has no binding.","retryable":false,"span":{"startByte":9,"endByte":16}}}
+```
+
+`version --json` é o único comando cujo JSON não é um envelope `ok`: ele mantém seu objeto de identidade entregue e ganha os membros da Etapa 1 de forma aditiva. Os objetos de erro podem carregar `reason`, `phase`, `messageId`, `arguments`, `queryId`, `source`, `field` e um `span` UTF-8 baseado em zero e com fim exclusivo quando o comando os conhece. Nomes de comando, códigos, chaves e status de saída são estáveis; a mensagem humana pode mudar.
+
+| Saída | Significado |
+|---|---|
+| 0 | Sucesso, incluindo um resultado com zero linhas |
+| 1 | Erro de uso ou de invocação |
+| 2 | Programa, arquivo de vinculações ou documento ilegível |
+| 3 | Reservado para a semântica de métodos do `serve`; não usado por um processo de execução única |
+| 4 | Origem, credencial, consulta, limite, timeout, resultado ausente, geração obsoleta ou falha de fixação de geração |
+| 5 | Falha de saída, de exportação ou de gravação |
+| 6 | Validação, semântica não suportada ou conflito de vinculação |
+| 7 | Conflito, incluindo um destino existente com `--no-clobber` |
+| 8 | Negado |
+| 9 | Falha interna |
+| 130 | Cancelado (incluindo SIGINT) |
+
+Uma invocação em forma legada de um comando entregue mantém os significados e o texto 0-5 entregues, conforme descrito na §3.9.
+
+### 3.7 Formatos de exportação e `write`
+
+`mad export` atualiza o documento, a menos que `--cached` ou `--generation` selecione o resultado publicado. Ele então grava através do registro de exportadores (§5.3): cada formato é uma classe registrada no `MADReportExporterRegistry`, e o texto de uso nomeia o que a compilação tiver.
+
+| Formato | Grava | Onde executa |
+|---|---|---|
+| `pdf` | o relatório renderizado (páginas, desenhadas) | Apple: Core Graphics; Linux e Windows: Cairo e FreeType; explica por que não quando o gravador está ausente |
+| `html` | o relatório renderizado como um arquivo HTML, uma caixa de página por página, impresso de um navegador | todas as plataformas |
+| `html-flow` | o relatório renderizado como HTML refluível, uma tabela por seção | todas as plataformas |
+| `text` | as linhas como uma tabela de largura fixa | todas as plataformas |
+| `csv` | as linhas como CSV RFC 4180 | todas as plataformas |
+| `json` | o esquema e as linhas como JSON | todas as plataformas |
+| `json-report` | `json` mais as seções do relatório renderizado | todas as plataformas |
+
+`--out` é opcional para os formatos Foundation -- ausente, ou `-`, grava a saída padrão -- e obrigatório para `pdf`. Os formatos Foundation gravam os mesmos bytes na Apple, no Linux e no Windows para o mesmo documento (`Linux/README.md`; as exportações das plataformas do fixture London são iguais por digest).
 
 **A ordem definida.** A ordem de agrupamento da exportação faz parte desse contrato, então é uma
 ordem definida, não a da plataforma: as chaves de texto são comparadas sem diferenciar maiúsculas de minúsculas, depois por
@@ -165,14 +290,14 @@ do formatador de relatórios. A ordem é determinística entre plataformas,
 versões de SO e locales; ela mudou da ordem localizada em 2026-10-25, então
 exportações anteriores a essa data não são iguais às exportações posteriores.
 
-**`json-report`** (`MAD_LINUX.md` §10.1, §9 Fase E) é o mesmo esquema com o
+**`json-report`** é o mesmo esquema com o
 relatório renderizado como um membro `report`: páginas, as seções de cada página na ordem de desenho (tipo,
 nível de agrupamento, visibilidade), as linhas de cada seção, e o tipo de elemento, quadro e
 texto resolvido de cada linha. É o que os testes e um renderizador leem, e é a própria
 estrutura do renderizador -- a caminhada pelas páginas sem nada desenhado -- então não pode divergir do que um PDF
 mostra. O quadro é onde a linha fica **na página** (o quadro do elemento deslocado por
 sua seção), que é o que um renderizador ou um navegador precisa. A metade de renderização é compilada
-no Linux agora, então este formato executa em ambas as plataformas.
+no Linux e no Windows agora, então este formato executa em todas as três plataformas.
 
 **`html`** é o artefato em forma de página que um navegador imprime: uma caixa de página CSS por página
 percorrida, cada elemento posicionado absolutamente em seu quadro, seu texto resolvido na
@@ -183,19 +308,18 @@ e nenhum script. **`html-flow`** é o mesmo relatório com as páginas descartad
 por seção do relatório, uma `<table>` por seção, um `<td>` por elemento, mobiliário de página
 emitido uma vez, e uma classe gerada por estilo de elemento distinto. É uma visão de leitura;
 `json` é o contrato de dados. Nenhum dos dois carrega cores (as colunas de cor do armazenamento não têm
-leitor em nenhuma das plataformas hoje) nem imagens no Linux (o caminho Apple as desenha a partir de
-`UIImage`; uma exportação Linux coloca a caixa vazia).
+leitor em nenhuma plataforma hoje) nem imagens no Linux e no Windows (o caminho Apple as desenha a partir de
+`UIImage`; uma exportação headless coloca a caixa vazia).
 
-A renderização para PDF passa pelo `MADPrintPageRenderer`; o wrapper de folha de compartilhamento
+A renderização para PDF passa pelo `MADPrintPageRenderer` na Apple; o wrapper de folha de compartilhamento
 `MADActivityItemProviderPdf` é seu outro chamador, e `MADActivityItemProviderDelegate.h`
 é o protocolo com o qual ele fala. Todos os três vivem no framework `MAD` em vez de no
-aplicativo. O que o PDF não é é **headless**: ele é o `UIPrintPageRenderer` do UIKit, e é por isso
-que é o único formato ainda implementado do lado da CLI (veja §5.3).
+aplicativo. O gravador headless é `MADReportExporterPDFCairo`, que desenha as mesmas páginas
+percorridas com Cairo e FreeType a partir das faces Liberation incluídas.
 
-### `mad write <doc.mad> --out <copy.mad>`
+### 3.7.1 `mad write <doc.mad> --out <copy.mad>`
 
-Grava o documento como um `.mad` -- uma *cópia*: o diretório de conteúdo interno no qual o documento foi
-lido, arquivado novamente com o cabeçalho v1.  Ele não edita o documento que leu,
+Grava o documento como um `.mad` -- uma *cópia*: o diretório de conteúdo interno no qual o documento foi lido, arquivado novamente com o cabeçalho v1.  Ele não edita o documento que leu,
 e a CLI continua não projetando documentos (§1); para o que este verbo serve é o
 requisito de identidade de bytes -- o mesmo documento gravado em duas plataformas deve ser o
 mesmo arquivo -- e o fixture de ida e volta da §6.1, que precisa de um gravador que um script possa executar.
@@ -214,50 +338,26 @@ metadados reais dos membros.  O documento é aberto de forma headless em ambas a
 o mesmo documento grava os mesmos bytes ali (16.261 bytes no fixture London,
 `Linux/README.md`).
 
-### Opções globais
+### 3.8 Localização
 
-| Opção | Significado |
-|---|---|
-| `--verbose` | registrar o caminho de dados em cada estágio |
-| `--quiet` | suprimir tudo exceto o resultado |
-| `--credentials user:pass` | credenciais do banco de dados de origem; a CLI não tem fallback de chaveiro |
-| `--host <name>` | substituição do host do banco de dados de origem (refresh, export) |
-| `--port <n>` | substituição da porta do banco de dados de origem, 1-65535 (refresh, export) |
-| `--database <name>` | substituição do nome do banco de dados de origem (refresh, export) |
-| `--no-keychain` | aceito por compatibilidade; a CLI nunca lê um chaveiro, então não tem efeito |
-| `--format <name>` | formato de saída |
-| `--out <path>` | caminho de saída; padrão stdout |
-| `--deterministic` | fixar as datas e o identificador da exportação, para que duas execuções sobre dados inalterados sejam idênticas em bytes |
-| `--reproducible` | fixar as entradas do arquivo `.mad` -- tempo, propriedade, ordem dos membros (`write`) |
+A CLI entrega um registro de mensagens, `CLI/Resources/Messages.json`, com um ID, texto em inglês, nota do tradutor e variantes por idioma para cada string catalogada voltada ao ser humano. Detalhes de diagnóstico sem entrada no catálogo voltam ao inglês; as máquinas os identificam pelo código de erro estável e pelo `messageId`. `--locale` vence `MAD_LOCALE`, que vence a preferência da plataforma, depois `en`; uma tag exata recorre apenas a um pai suportado. Um catálogo é carregado de `MAD_CLI_MESSAGES`, do diretório `Resources` do executável, de `../share/mad/messages` ou da árvore de compilação, e o texto do registro em inglês é o último recurso. Uma tag explicitamente não suportada falha antes do trabalho. `locales list` relata o que está instalado. As flags de apresentação do relatório (`--report-locale`, `--labels`, `--time-zone`) não fazem parte da Etapa 1.
 
-A definição de conexão -- host, porta e nome do banco de dados -- faz parte do
-armazenamento portátil do documento; o nome de usuário e a senha da conexão nunca fazem. `--host`,
-`--port` e `--database` substituem a conexão armazenada apenas nesta execução,
-então um documento versionado pode ser executado contra um contêiner de serviço de CI sem
-ser reescrito. Qualquer coisa não fornecida mantém seu valor armazenado. Eles são recusados
-em um documento Sqlite3, cuja conexão é um arquivo, e nos verbos que não
-se conectam (`inspect`, `schema`, `query`, `write`) eles são simplesmente ignorados.
-As credenciais de conexão permanecem em `--credentials`; o armazenamento não contém nome de usuário nem senha.
+### 3.9 Compatibilidade legada e `serve`
 
-### Códigos de saída
+Os sete comandos entregues (`inspect`, `schema`, `query`, `refresh`, `export`, `write`, `serve`) mantêm seu argv, texto e status de saída entregues quando invocados em sua forma legada. Fixtures capturados em `CLI/Tests/Fixtures/legacy/` fixam argv, stdout, stderr e status. `version` e `help` sempre executam pelo registro; `version --json` mantém seu objeto de identidade entregue e ganha membros. Adicionar uma nova opção da Etapa 1 encaminha o mesmo comando pelo caminho mais rico; uma invocação legada mantém sua tolerância a opções repetidas. `serve` é sempre o protocolo legado: ele lê uma requisição JSON por linha e grava uma resposta por linha, e é a fronteira de processo que o shell WPF do Windows usa. Ele está documentado em [o registro de build do Windows](build/windows.html) §6d.
 
-| Código | Superfície | Significado |
-|---|---|---|
-| 0 | processo da CLI | sucesso |
-| 1 | processo da CLI | erro de uso |
-| 2 | processo da CLI | o documento não pôde ser lido ou não é um `.mad` |
-| 3 | erro de método do `mad serve` | banco de dados de origem inacessível, ou credenciais rejeitadas |
-| 4 | processo da CLI de execução única | falhou a atualização de execução única, incluindo fonte inacessível ou credenciais rejeitadas; ou a consulta falhou no servidor |
-| 5 | processo da CLI | a exportação falhou |
+`--credentials USER:PASS` é a opção de credencial legada e permanece apenas neste caminho legado. Tudo o que é novo usa os modos da §3.4.
 
-Um script de execução única inspeciona o código de saída do processo da CLI. Um cliente do
-`mad serve` inspeciona o código de erro do método na resposta JSON. O verbo `refresh` de
-execução única informa toda falha de atualização como 4. O erro próprio do motor para
-credenciais ausentes é `com.everydayapps.operation.refresh` código 3; esse é um código de
-erro do motor, não o código de saída do processo da CLI. Os métodos de conexão do
-`mad serve` informam suas falhas como 3. Códigos distintos importam porque o primeiro uso
-real desta ferramenta é um script, e um script precisa distinguir "o documento está ruim"
-de "o servidor está fora do ar".
+### 3.10 Limites atuais
+
+- Sem criação ou edição de documentos: `create`, `madql save`, `madql emit`, `madql apply`, `layout`, `compose`, `labels`, `diff` e `sources capture/compare/apply` são as Etapas 2 e 3.
+- Sem jobs, shell interativo ou host de agente: `job`, `shell` e `mcp` não estão implementados.
+- Sem parâmetros: `--param` e `--params` são rejeitados com `E_UNSUPPORTED`.
+- Ainda sem verificação TLS imposta: uma origem de servidor registra a política de transporte `prefer`, e os drivers se conectam conforme configurados.
+- Um resultado de nó não raiz exige o recibo de geração gravado por esta compilação; sem um, somente o cache mais recente da raiz é legível.
+- A localização com escopo de relatório (`--report-locale`, `--labels`, `--time-zone`) e a tradução de rótulos não estão implementadas.
+- Os títulos de ajuda e os resumos de comando da CLI estão traduzidos; as descrições individuais das opções e os diagnósticos não catalogados voltam ao inglês, pendentes de revisão por falantes nativos.
+- Uma substituição de endpoint num refresh é recusada quando a folha compartilha uma definição de banco com outra folha, pois reescrever essa linha redirecionaria a conexão irmã enquanto sua vinculação ainda fixa o endpoint antigo. O MySQL não tem `FULL JOIN`; essa junção é recusada em vez de emulada.
 
 ---
 
@@ -322,9 +422,10 @@ GNUstep, e a CLI é um alvo ao lado deles. A peça que a §4.1 atribuiu ao frame
 `MADocument`, um `UIDocument`, sobre o qual `MADCLIDocument` foi construído -- é respondida por
 `MADHeadlessDocument` atrás de `MADDocumentDataProtocol`: a mesma metade de dados, sem
 ciclo de vida de documento e nada para renderizar. `inspect`, `schema`, `query` e `refresh`
-são as mesmas fontes em ambas as plataformas; `export` é PDF e permanece na Apple (§5.2,
-a preparação da §9). Um alvo macOS ainda é o da Trilha 5.1, mas agora ele tem a costura e a
-classe de documento que lhe faltava.
+são as mesmas fontes em todas as plataformas; `export` está na costura em todos os lugares. O alvo
+nativo para macOS foi entregue com a Etapa 1: `./Mac/build.sh --cli` compila `Mac/build/mad-cli/mad`
+a partir das mesmas fontes, vinculado aos doze frameworks `macosx`, e o bundle do aplicativo
+carrega o mesmo binário em `MAD Designer.app/Contents/MacOS/mad`.
 
 ---
 
@@ -359,37 +460,39 @@ protocolo (o nome de um formato, extensão, se ele precisa de `--out`, se esta c
 produzi-lo, e um método de exportação), `MADReportExporterRegistry` é a busca, e cada
 exportador se registra em `+load` -- então quais formatos um processo tem é o que ele vincula,
 e a CLI pede um pelo nome. `text`, `csv` e `json` são os do próprio framework
-(`MADReportExporterText/CSV/JSON`, Foundation puro, ambas as plataformas);
+(`MADReportExporterText/CSV/JSON`, Foundation puro, todas as plataformas);
 `MADReportExportSource` é o único lugar onde um documento é lido como colunas e linhas, então os
 formatos não podem discordar sobre o que é um documento; e `MADReportExportWriter` é o único
-lugar onde os bytes chegam a um arquivo ou à saída padrão.
-
-`json-report`, `html` e `html-flow` também estão na costura, construídos sobre o protocolo da metade de renderização
-(`MADDocumentRenderProtocol`: um documento que pode preparar suas linhas, formatar e
-entregar seu formatador) e sobre uma única caminhada de páginas (`MADReportPageBuilder`). **`pdf` também está na
-costura** agora: `MADReportExporterPDF` se registra em todos os lugares, seu corpo é o do
-Core Graphics (da Apple), e fora da Apple ele responde `+isAvailable NO` com o motivo
-(`MAD_LINUX.md` §10.2: o escritor Linux é o próximo passo). A CLI não tem mais braços locais;
+lugar onde os bytes chegam a um arquivo ou à saída padrão. A CLI não tem braços locais de exportação;
 todo formato, `pdf` incluído, é procurado no registro.
 
 ### 5.4 Credenciais
 
-A CLI nunca deve solicitar entrada. Ela recebe `--credentials` e não lê um chaveiro; uma
-fonte que exige credenciais falha sem a opção com o código de saída 4 da atualização de
-execução única. `--no-keychain` é aceito por compatibilidade e não tem efeito, porque a
-compilação headless não vincula nenhum chaveiro.
+O modelo da Etapa 1 está na §3.4: um modo selecionado, perfis e vinculações no armazenamento
+da plataforma ou em um mapa de serviços, entrada de uso único para automação, e fixação de endpoint antes de um
+segredo ser liberado. A CLI nunca coloca uma senha em argv em um comando da Etapa 1. A
+opção legada `--credentials` sobrevive apenas no caminho legado, onde é redigida
+dos diagnósticos. Os aplicativos para macOS e Windows mantêm sua própria interface de credenciais; o
+armazenamento nativo da CLI é o Keychain ou o Gerenciador de Credenciais, não o esquema de keychain do aplicativo,
+e a compilação para Linux não tem armazenamento nativo.
 
 ### 5.5 Executá-la: a imagem Linux
 
 `Linux/build.sh --runtime` compila `mad-cli:latest`, uma camada somente de runtime com a
-CLI no PATH, as bibliotecas compartilhadas que ela vincula e o banco de dados de exemplo Sqlite3 — sem
-compilador, fontes ou binários de teste (283 MB em disco; `Linux/README.md` tem o
+CLI no PATH, as bibliotecas compartilhadas que ela vincula, o banco de dados de exemplo Sqlite3 e o
+catálogo de mensagens em `/usr/local/share/mad/messages/Messages.json` — sem compilador,
+fontes ou binários de teste (283 MB em disco; `Linux/README.md` tem o
 conteúdo). Um documento é montado, não armazenado:
 
 	docker run --rm -v "$PWD/CLI/Fixtures":/docs:ro mad-cli:latest \
 		mad inspect /docs/London.portable.mad
 	docker run --rm -v "$PWD/CLI/Fixtures":/docs:ro mad-cli:latest \
 		mad refresh /docs/MySQL.employees.mad --credentials root:root --rows 50
+
+Os comandos da Etapa 1 executam na mesma imagem: `mad demo`, `mad run --bindings`,
+`mad check`, `mad plan`, `sources list`, `result`, e o resto da §3. Um chamador
+headless fornece credenciais com `--credential-map`/`--credential-dir` ou entrada de uso
+único; não há armazenamento de usuário nativo na imagem.
 
 A imagem é publicada (2026-10-26, revertendo a decisão anterior de não publicar)
 como `ghcr.io/mthomason/mad`, marcada com `latest` e o SHA curto do commit,
@@ -414,9 +517,9 @@ na imagem publicada obrigam ofertas de relink; a oferta escrita em
 §9 é a entrada do registro).
 
 `Linux/build.sh --verify` recompila a imagem e executa a verificação repetível: todos
-os seis verbos nos fixtures, o digest fixado de cada formato, a recusa do `pdf`, os
-bytes do gravador e os códigos de saída (`Linux/verify-cli.sh`; `--live` adiciona os três
-bancos de dados ativos).
+os seis verbos nos fixtures, o digest fixado de cada formato, a verificação estrutural do `pdf`, os
+bytes do gravador e os códigos de saída, mais a suíte de processos da Etapa 1
+(`CLI/Tests/run-cli-tests.sh`; `--live` adiciona os três bancos de dados ativos).
 
 ---
 
@@ -439,8 +542,15 @@ O formato e a CLI são fixados por **fixtures de ida e volta**, não por prosa:
 4. **Escala.** `mad refresh --rows 200000` contra uma fonte SQLite local, afirmado
    contra os mesmos limites que o benchmark usa, para que a CLI não possa se tornar silenciosamente o
    caminho lento.
-5. **Códigos de saída.** Um teste por linha da tabela na §3, conduzido por entradas
+5. **Códigos de saída.** Cobertura para as classes de saída documentadas, conduzida por entradas
    deliberadamente quebradas.
+
+A Etapa 1 adiciona suítes em nível de processo ao lado da CLI: `CLI/Tests/run-cli-tests.sh` exercita
+a descoberta, o demo offline, run/check/plan, sources, os formatos de linha, a inspeção de
+relatório e uma leitura em cache contra o binário compilado; `run-output-tests.sh` fixa os
+gravadores de tabela e de linha; `run-localization-tests.sh` fixa a seleção de locale e o registro
+de mensagens. No macOS, a primeira executa contra `Mac/build/mad-cli/mad`; na imagem
+Linux, ela executa dentro de `Linux/verify-cli.sh`.
 
 Os fixtures ficam ao lado das amostras que testam. Os testes que precisam de um servidor MySQL, SQL Server
 ou PostgreSQL ativo **são ignorados** quando nenhum está acessível, seguindo a convenção existente
@@ -464,23 +574,24 @@ em `MADMySQLLiveTests.m`, `MADTdsClientLiveTests.m` e
 
 As fases 4-6 são ordenadas por dependência, não por dificuldade: `inspect` precisa apenas do
 contêiner, `query` precisa do modelo do documento, e `refresh` precisa de uma conexão
-com o banco de dados.
+com o banco de dados. A Etapa 1 (a superfície de registro, o MADQL, as credenciais, as gerações e a
+compilação nativa para macOS) é sobreposta às mesmas fases e não muda o formato.
 
 ---
 
 ## 8. Questões em aberto
 
-1. **A CLI é distribuída ou é uma ferramenta de desenvolvedor?** Isso decide se ela precisa de
-   assinatura de código, notarização e um instalador, e se `--credentials` pode
-   aceitar um argumento em texto simples ou deve receber um descritor de arquivo.
+1. **A CLI é distribuída ou é uma ferramenta de desenvolvedor?** Respondido para macOS: a CLI é
+   compilada por `Mac/build.sh --cli`, instalada por `--install-cli DIR` e incluída em
+   `MAD Designer.app`; a assinatura de código e a notarização continuam sendo decisões de empacotamento.
 2. **`mad` deve aceitar o cache de linhas de um arquivo externo?** Um `.mad` empacotado
-   (§8.3 do documento de formato) tornaria possível a exportação offline. Nada precisa disso
-   ainda.
+   (§8.3 do documento de formato) tornaria a exportação offline portátil. A Etapa 1 lê
+   o cache publicado e uma geração retida, não um arquivo de cache externo.
 3. **Qual é a forma da exportação JSON? — respondido em 2026-10-16: ambas, a metade do relatório como
    seu próprio formato.** `--format json` é o contrato de dados, `--format json-report`
    adiciona o relatório renderizado como um membro extra. A forma está em
    `MADReportExporterJSON.h`, implementada por `MADReportExporterJSON` (a metade de dados,
-   ambas as plataformas) e `MADReportExporterJSONReport` (o membro do relatório, onde a
+   todas as plataformas) e `MADReportExporterJSONReport` (o membro do relatório, onde a
    metade de renderização está). Suas colunas são as da própria consulta, na ordem que a lista
    SELECT define -- o alias da coluna, ordenado (`BUGS.md`, a entrada da lista SELECT) --
    e um valor mantém seu tipo JSON: números são números, NULL é `null`, datas são

@@ -1,35 +1,32 @@
 ---
 layout: default
 title: "`mad` 命令行工具"
-description: "无需界面即可打开、检查、查询、刷新和导出 `.mad` 文档。"
+description: "无需界面即可查询数据库，并检查、刷新和导出 `.mad` 报表。"
 lang: zh-CN
 ---
 
 # `mad`——MAD Designer 命令行界面
 
-本页介绍 `mad` 命令行工具：引擎的嵌入接口，也是在不用应用的情况下使用 `.mad` 文档最快的方式。如果你对容器和存储还不熟悉，请先阅读格式规范。
+本页介绍已发布的 Stage 1 `mad` 命令行工具：引擎的嵌入接口，也是无需应用即可查询数据库或使用 `.mad` 文档的最快方式。如果你对容器和存储还不熟悉，请先阅读格式规范。
 
-本文档定义了一个命令行工具，它无需用户界面即可打开、检查、刷新和导出
-`.mad` 文档。
-
-这份记录撰写于 Apple 应用的表现层仍完全基于 UIKit 的时期，因此它无法作为原生 macOS 或 Windows 应用运行。现在已有原生 macOS（AppKit）和 Windows（WPF）应用；`mad` CLI 仍是无需 UI 即可运行同一引擎的无头路径。数据路径——打开文档、运行查询、填充缓存、渲染报表——几乎完全摆脱了 UIKit（见 §4），这正是 CLI 具备可移植性的原因。
+同一个 `CLI/Source` 源码树构建原生 macOS 二进制（`./Mac/build.sh --cli`）、Linux 运行时镜像和 Windows `mad.exe`。数据路径——打开文档、运行查询、填充缓存、渲染报表——几乎完全摆脱了 UIKit，这正是 CLI 具备可移植性的原因。该二进制也捆绑在 `MAD Designer.app/Contents/MacOS/mad` 中。
 
 ---
 
 ## 1. 范围
 
-**范围内。** 一个单一二进制文件 `mad`，它可以：
+**Stage 1 已发布。** 一个二进制文件 `mad`，带有一个由注册表支持的命令接口：
 
-- 打开一份 `.mad` 文档并报告其中有什么
-- 打印文档所依据的数据库架构
-- 把文档定义的查询以 SQL 形式打印出来
-- 连接到源数据库，运行查询并填充行缓存
-- 导出渲染后的报表
+- 发现与自动化：`help`、`version`、`capabilities`、`contract`、`completion`、`doctor`、`formats list|show`、`locales list`；
+- 独立 MADQL：`run`（`madql run`）、`check`（`madql check`）、`plan`（`madql plan`）、`sources list|show|test|schema`，以及离线 `demo`；
+- 现有报表：`inspect`、`schema`、`describe`、`query`、`validate`、`refresh`、`result`、`export`、`write`；
+- 凭据：`credentials status|add|list|check|remove|link|uses|rotate|enable|disable|delete|template`。
 
-**单次动词范围外。** 任何编辑文档的功能。单次动词读取并运行文档；它们不设计
-文档。`mad serve` 是例外：它把引擎的编辑操作——创建、查询、布局、组合——
-作为 Windows 外壳使用的机器契约暴露出来（见 §3 和 [Windows 构建记录](build/windows.html)
-§6d）。拟议的单次编辑动词在[CLI 规范草稿](cli-spec.html)中；它们尚未发布。
+这些命令是一个注册表（`MADCommandRegistry`）中的条目，`help`、`capabilities`、`contract` 和 `completion` 都从它生成。不在注册表中的命令无法运行。
+
+**刻意推迟。** 文档创建和编辑（`create`、`madql save`、`madql emit`、`madql apply`、`layout`、`compose`、`labels`）、作业与投递（`job`）、交互式 `shell` 以及 `mcp` 属于 Stage 2 和 Stage 3。它们尚未实现，也不会被 `capabilities` 或 `contract` 公布。
+
+**仍然发布。** `mad serve` 保留其换行分隔的 JSON 协议，这是 Windows 外壳使用的机器契约（见 §3.9）。它不属于基于注册表的接口面，因此没有 `capabilities` 条目或 `contract` 架构。
 
 ---
 
@@ -53,137 +50,233 @@ CLI 都需要先具备。先做 UI 移植会是以昂贵的方式发现同样的
 ## 3. 命令接口
 
 ```
-mad <command> [options] <document.mad>
+mad <command> [subcommand] [options] [operands]
 ```
 
-### `mad inspect <doc.mad>`
+命令是 `MADCommandRegistry` 中注册的最长路径。选项接受 `--name value` 和 `--name=value`，可以位于操作数之前或之后；`--` 结束选项解析；重复的标量选项是用法错误；未知选项是用法错误。`-o` 和 `-f` 分别被接受为 `--out` 和 `--format`。`mad <command> --help` 写出该命令的帮助并以 0 退出。
 
-仅读取容器。无数据库连接，无 Core Data。
+全局选项：
 
-```
-$ mad inspect London.mad
-London.mad
-  format      v0 (bzip2 tar, no magic header)
-  generator   MAD Designer
-  version     1
-  store       StoreContent/analyitics (SQLite 3.43.2, 126 pages)
-  wal         present, 313152 bytes (not checkpointed)
-  thumbnail   none
-  elements    14 sections, 63 elements
-```
+| 选项 | 含义 |
+|---|---|
+| `--json` | 向标准输出恰好写一个 JSON 对象和一个 LF。 |
+| `--quiet` | 抑制信息性 stderr；错误仍会打印。 |
+| `--verbose` | 向 stderr 增加细节。 |
+| `--non-interactive` | 在任何 I/O 之前拒绝提示和交互式输入。 |
+| `--locale TAG` | 选择人类语言：en、zh-Hans、ja、pt-BR、de、es。 |
+| `--color MODE` | `auto`、`always` 或 `never`；`NO_COLOR` 会被遵守。 |
+| `--no-color` | 与 `--color never` 相同。 |
+| `--help` | 打印此命令的帮助并以 0 退出。 |
 
-这个动词证明 `MAD_FORMAT.md` §7 已被实现：它必须在 v0 样本上工作。
-它也是让格式隐患可见的动词——H2（未检查点的 WAL）会被报告，
-而不是被默默承受。
+面向机器的文本保持不变：命令名、标志、MADQL 关键字、JSON 键、错误代码、类型标签、退出码和 CSV 键不会随 `--locale` 改变。人类可读的帮助、带目录消息 ID 的诊断、提示和表头会改变。
 
-### `mad schema <doc.mad>`
-
-打印文档定义中捕获的数据库架构：驱动、按名称排序的表，
-以及每个表字段的显示类型和 `pk` 标记。它读取创建时存储的快照，
-因此不需要凭据，也不需要源数据库。（这里的原始计划是输出 SQL `CREATE TABLE`；
-快照存储的是 `MADDataType` 抽象，而不是每种源方言的类型名，
-因此若要忠实地生成 `CREATE TABLE`，还需要一个尚不存在的按方言映射。
-在那之前，工具产出的是可读列表。）
-
-### `mad query <doc.mad>`
-
-打印文档查询生成的 SQL，但不运行它。这是应用所围绕的核心功能——用户组装表、联接和
-筛选器，软件写出 SQL——因此暴露它是自然的第一个
-非平凡动词。
+### 3.1 发现与自动化
 
 ```
-$ mad query London.mad --format sql
-SELECT ... FROM ... WHERE ...
+$ mad help run
+$ mad version --json
+$ mad capabilities --json
+$ mad contract run --json
+$ mad completion zsh
+$ mad doctor
+$ mad formats list
+$ mad formats show csv
+$ mad locales list
+$ mad demo --out trial
 ```
 
-### `mad refresh <doc.mad>`
+- `help [TOPIC...]` 打印一般帮助或某个命令的用法、选项和示例。
+- `version` 打印应用标识、引擎版本与修订、提交和命令契约行；`--json` 打印 `protocolVersion`、`engineVersion`、`engineRevision`、`sourceCommit`、`sourceCommitShort`、`sourceDirty`、`appVersion`、`commandContractVersion`、`madqlVersions` 和 `capabilities`。
+- `capabilities` 列出命令、驱动记号（及其存储标识符）、文档导出器、行格式、限制、MADQL 版本、语法配置、区域设置和别名；`--json` 是机器形式。
+- `contract [COMMAND...]` 为每个命令的输入、成功封装和失败封装打印一个 JSON Schema。
+- `completion bash|zsh|fish|powershell` 打印从注册表生成的补全脚本。
+- `doctor [DOC]` 检查构建标识、缓存目录、链接的驱动、导出器和消息目录；带文档时，它还会检查该文档的就绪状态。
+- `formats list|show` 区分文档导出器与行格式。
+- `locales list` 报告选中的目录和每个已安装的语言。
+- `demo [--out DIR]` 写出两个 SQLite 数据库、一个绑定文件和一个可运行的 MADQL 程序。没有 `--out` 时，它在一个临时目录中运行该程序并将其删除；有 `--out` 时，该目录必须不存在。
 
-连接到源数据库，运行查询并填充行缓存。这就是
-数据路径，也是其余功能所依赖的动词。
+### 3.2 运行 MADQL 程序
 
-```
-$ mad refresh London.mad --credentials user:pass
-refreshed 148,392 rows in 1.21 s (122,638 rows/s)
-cache  ~/Library/Caches/MADDesigner/<id>/<tag>.maddb
-```
+`run PROGRAM` 解析整个程序、检查它、连接到查询读取的每个源，并返回根的行。`PROGRAM` 是一个路径，或 `-` 表示标准输入。源名称由 `--bindings FILE` 绑定；`--against DOC` 改为从文档的叶查询解析它们，这两个选项互斥。两者都未给出时，`mad run` 会在程序旁查找 `sources.json`。
 
-选项：`--credentials`、`--host`、`--port`、`--database`、`--rows N`（在 N 行后停止，
-用于冒烟测试）。解析器不接受 `--no-cache`；每次刷新都会持久化到缓存。
-
-`--rows` 之所以存在，是因为它让该动词可以在 CI 中针对实时
-服务器进行测试，而不必拉取上百万行，也因为
-`MADDataTableFastBenchmarkTests` 中的基准已经证明该路径在大规模下可度量。
-
-### `mad export <doc.mad>`
-
-渲染报表并写出。
+凭据与绑定是分开的：绑定文件只保存驱动和端点字段。选择一种凭据模式（§3.4）：`--store user`、带 `--credential-dir` 的 `--credential-map`、`--prompt`、`--credentials-stdin`，或带 `--password-stdin` 的 `--user`。重定向的一次性输入还需要 `--expect-endpoint`。CLI 在打开第一个连接之前解析每个带密码的源。
 
 ```
-$ mad export London.mad --format pdf  --out London.pdf
-$ mad export London.mad --format json --out -          # to the standard output
+$ mad demo --out trial
+Created /path/to/trial
+  billing.sqlite3  ledger.sqlite3  sources.json  balance.madql
+Next: cd /path/to/trial && mad run balance.madql
+$ cd trial
+$ mad run balance.madql
+invoice_id  total  amount
+----------  -----  ------
+         1  40.00  10.00
+         1  40.00  15.00
+         2  60.00  NULL
+3 rows
+$ mad run balance.madql --json
+{"ok":true,"command":"run","commandContractVersion":1,"columns":[{"key":"invoice_id","name":"invoice_id","type":"Integer","encoding":"number"},{"key":"total","name":"total","type":"String","encoding":"string"},{"key":"amount","name":"amount","type":"String","encoding":"string"}],"rows":[[1,"40.00","10.00"],[1,"40.00","15.00"],[2,"60.00",null]],"rowCount":3,"returned":3,"truncated":false}
+$ mad run balance.madql --format csv --out balance.csv
 ```
 
-这些格式就是导出接缝的格式（§5.3）：每一个都是向
-`MADReportExporterRegistry` 注册的类，用法文本会列出构建中已有的格式。
+`check PROGRAM` 执行语法、符号、引用和输出检查，以及在提供绑定或 `--against` 时的绑定检查。`plan PROGRAM` 打印执行阶段和生成的源 SQL，不读取行。两者都接受 `--live`，它会读取已授权的目录元数据以检查物理字段和类型；除非给出 `--live`，否则两者都不连接。
+
+不支持的 Stage 1 选项会失败，而不是做某种近似：`--for-save` 是 Stage 2 的保存检查，`--snapshot` 未实现，而 `--param`/`--params` 会被拒绝，因为 MADQL 1 没有声明的参数槽位。每一项都是 `E_UNSUPPORTED`，退出状态为 6。
+
+资源限制是 `--timeout-ms`、`--max-rows`、`--max-bytes` 和 `--max-temp-bytes`；越过其中一项会取消读取并失败，不返回成功记录。`capabilities` 报告构建的默认值。`--limit` 和 `--offset` 对返回的行分页，`--columns` 选择输出键并排序。对于 CSV、JSON 和 NDJSON 数据格式，偏移量需要根查询中有显式的 `ORDER BY`；要在每种格式中获得稳定的分页，请使用它。
+
+执行器只读取每个叶查询一次。普通叶的投影、联接、谓词和排序会下推到其源；聚合叶读取其引用的字段并在本地聚合。组合查询、分组和聚合在一个隔离的临时 SQLite 数据库上运行（目录模式 0700，数据库模式 0600），每条退出路径都会删除它。不会向报表缓存写入任何内容，且各源是独立的读取，而不是一个事务：结果不是跨源的一致快照。
+
+### 3.3 处理报表
+
+```
+$ mad inspect report.mad
+$ mad inspect report.mad --json
+$ mad describe report.mad --query 2 --json
+$ mad query report.mad --query 2
+$ mad validate report.mad
+$ mad refresh report.mad --json
+$ mad refresh report.mad --source 2 --host replica.example.com --json
+$ mad result report.mad --limit 20
+$ mad result report.mad --summary --json
+$ mad export report.mad --format csv --cached --out rows.csv
+$ mad write report.mad --out copy.mad --reproducible
+```
+
+- `inspect --json` 读取容器并报告组合图、源和缓存状态；它从不连接。旧版 `mad inspect DOC` 保留其已发布的容器报告。
+- `schema` 离线打印文档中每个源捕获的架构。
+- `describe` 列出捕获的表、字段和查询的输出键。带 `--query ID` 或 `--root` 的 `query` 打印该节点生成的 SQL，或组合节点的上游图；旧版 `mad query DOC` 保留其已发布的主查询输出。
+- `validate` 检查文档完整性；`--live` 还会把引用的表和字段与实时目录比较。
+- 节点通过第二个 `NODE` 操作数、`--query ID`（十进制查询标识符）或 `--root` 选择；这些形式互斥。未选择时，使用文档的主查询或默认查询。
+
+`refresh` 连接到源，运行刷新并发布一个新结果。`--json` 同时报告尝试和当前可用的结果：
+
+```
+{"ok":true,"command":"refresh","commandContractVersion":1,"attempt":{"status":"ok","rowCount":275,"elapsed":0.06},"available":{"generation":"G2","rowCount":275,"publishedAt":"2026-12-12T21:53:28Z"}}
+```
+
+**端点覆盖。** `mad refresh` 还接受 `--source ID`、`--host H`、`--port N`（1-65535）和 `--database D`，用于一次一次性连接。`--source` 是查询标识符或叶源名称，必须与至少一个端点选项一起使用；只有一个叶源的文档可以省略它，有多个叶源的文档必须指定一个。覆盖既不会编辑文档，也不会重写凭据绑定：已保存的配置文件或服务映射绑定仍固定其存储的端点，因此会以 `endpoint_mismatch` 失败关闭。请将覆盖与 `--prompt`、`--credentials-stdin`/`--password-stdin` 加 `--expect-endpoint` 配合使用，或为新端点重新配置服务映射。SQLite 源会以 `E_USAGE` 拒绝 `--host`、`--port` 和 `--database`。
+
+旧式 `mad refresh DOC --host ...`（没有其他 Stage 1 选项）仍走旧路径，旧的全局覆盖就在那里；添加 `--json` 或其他 Stage 1 选项以使用按源语义。
+
+零行的成功会发布一个零行的新代并以 0 退出。失败的刷新不改动上一代，并在 `available` 下报告它。
+
+`result` 读取已发布的缓存而不连接。`--summary` 返回元数据和列，但不返回行；`--limit`、`--offset`、`--columns`、`--format`、`--out` 和 `--vertical` 的用法与运行时相同。未刷新的文档是 `E_NO_RESULT`，退出码为 4。
+
+**代。** 刷新会在行缓存旁写一个收据 `generation.json`。该收据命名根节点和每个非根节点的代、其发布时间、文档定义指纹和保留的列映射。`--generation TOKEN` 读取那次确切的发布，并以 `E_GENERATION` 失败，而不是替换为更新的一次；该令牌必须属于所选节点，而定义在发布之后发生变化的文档是 `E_STALE`。`--cached` 读取最新的兼容代，不连接任何东西。`--cached` 和 `--generation` 互斥。
+
+`--max-age-seconds N` 只把当前时间与收据的发布时间比较——不与行获取时间或文件修改时间比较——当发布早于 N 秒时以 `E_STALE` 失败。缺少收据，或发布时间比当前时间超前五分钟以上，也会失败。在收据存在之前写出的缓存可作为最新代读取；对它进行固定读取会失败，并要求在此构建下刷新。
+
+非根节点的行不会在进程重启后保留。`result --query N`（以及 `export --query N --cached`）安装收据命名的节点代，这就是为什么节点结果需要由本构建执行的刷新（旧版或 Stage 1）。没有收据时，只有根的最新缓存可读。
+
+### 3.4 凭据
+
+```
+$ mad credentials status
+$ mad credentials list --bindings sources.json
+$ mad credentials check --bindings sources.json
+$ mad credentials template --bindings sources.json --out credentials.json
+$ mad run balance.madql --bindings sources.json \
+    --credential-map credentials.json --credential-dir /run/secrets
+$ printf '%s' "$PASSWORD" | mad run balance.madql --bindings sources.json \
+    --user report_reader --password-stdin --expect-endpoint "$ENDPOINT_SHA256"
+```
+
+- `status` 报告存储路径、修订和提供者，而不解锁它。
+- `add` 创建一个本机配置并将其绑定到一个源；它接受与运行相同的一次性输入模式。
+- `list` 和 `check` 显示经过脱敏的绑定状态，并在不连接的情况下预检每个必需的绑定。两者都读取本机存储或服务映射。
+- `remove`、`link`、`uses`、`rotate`、`enable`、`disable` 和 `delete` 管理一个确切的配置或绑定。
+- `template` 为文档或绑定文件中的源写出一个禁用的服务映射；它从不包含机密。
+
+每个命令选择一种凭据模式，且仅一种。`--store user` 选择操作系统用户存储。`--credential-map FILE` 选择服务映射，并需要 `--credential-dir DIR` 或 systemd 的 `CREDENTIALS_DIRECTORY`。`--prompt` 从控制终端读取用户名和隐藏密码，`--credentials-stdin` 读取一个 JSON `{user,password}`，而 `--user` 提供名称时 `--password-stdin` 只读取密码。`--non-interactive` 在任何 I/O 之前拒绝 `--prompt`。密码从不在 argv 中被接受。
+
+| 提供者 | 选择方式 | 存储 |
+|---|---|---|
+| Apple Keychain | macOS 上的 `--store user` | 通用密码项，仅设备，不同步 |
+| Windows Credential Manager | Windows 上的 `--store user` | `MAD/v2/<profile>/<version>` 下的 `CRED_TYPE_GENERIC` |
+| 服务映射 | `--credential-map` | 凭据目录中的只读机密信封文件 |
+| 无本机存储 | Linux 上的 `--store user` | 不可用，以稳定原因 `libsecret_absent` 报告 |
+
+本机配置记录规范化端点和机密版本；绑定记录存储作用域、种类、规范路径、源键和预期端点。只有当有效端点仍与绑定和配置匹配时，凭据才会被释放。`sources show` 打印端点指纹，重定向的一次性输入上的 `--expect-endpoint` 要求该 SHA-256 摘要。该摘要是比较的辅助；受保护的绑定才是权威。此构建把服务器源的传输策略记录为 `prefer`；它尚未强制经过验证的 TLS 策略。
+
+`--credentials USER:PASS` 仍保留在 `refresh` 和 `export` 的旧式形态上，这两个是已发布且会连接的命令。它被排除在新的帮助、示例和 capabilities 之外，在解析错误中被脱敏，并被每个 Stage 1 命令拒绝。Windows 构建没有交互式提示；请使用服务映射或一次性输入。Linux 没有本机用户存储；服务映射和一次性输入在没有桌面会话时也能工作。
+
+### 3.5 终端上的行
+
+```
+$ mad result report.mad --format csv --out rows.csv
+$ mad run balance.madql --format ndjson
+$ mad run balance.madql --columns total,amount --limit 2
+$ mad result report.mad --vertical --limit 1
+```
+
+| 格式 | 写出 | 行 |
+|---|---|---|
+| `table` | 对齐的终端表；数字列右对齐 | 默认前 25 行 |
+| `text` | 相同布局，但不带 ANSI 颜色 | 默认前 25 行 |
+| `csv` | RFC 4180，表头来自输出键，NULL 为空 | 页面中的每一行 |
+| `json` | 带类型的结果对象：columns、rows、rowCount、returned、truncated | 页面中的每一行 |
+| `ndjson` | 架构、行和结束记录 | 页面中的每一行 |
+
+表格和文本格式从不询问终端大小：默认宽度是 120 个单元格，`--width` 可设置另一个值。单元格以显示单元格度量，因此 CJK、组合标记和 emoji 保持对齐；过宽的单元格在字素边界处用省略号截断。NULL 是标记 `NULL`，空字符串是 `""`，零和 false 分别是 `0` 和 `false`。除非 `--limit` 另有说明，表格或文本页面显示 25 行；显式的 `--limit 0` 只显示列。结束行报告总数以及显示了行还是存在可用行。`--vertical` 为每条记录写一个 `key: value` 块。
+
+CSV、JSON 和 NDJSON 是数据格式：它们携带结果页中的每一行，其值保持不变（精确小数和不安全整数作为字符串，二进制作为 base64，时刻作为 RFC 3339，NULL 作为 null）。`--format json` 写出裸结果对象；`--json` 写出命令封装。在 `run` 和 `result` 上，把 `--json` 与非 JSON 的 `--format` 组合是用法错误；`export --json` 只在产物有自己的 `--out` 时才写出封装。输出是 UTF-8，除非给出 `--color always`，否则从不着色，并且被管道传输时也相同。
+
+### 3.6 JSON 封装与退出码
+
+使用 `--json` 时，命令向标准输出写一个对象和一个 LF。诊断留在 stderr 上。成功封装会合并命令的主体：
+
+```
+{"ok":true,"command":"validate","commandContractVersion":1,"valid":true,"diagnostics":[],"warnings":[]}
+```
+
+失败保留相同的封装并加入一个带类型的错误：
+
+```
+{"ok":false,"command":"check","commandContractVersion":1,"error":{"code":"E_SOURCE","phase":"check","message":"The source 'billing' has no binding.","retryable":false,"span":{"startByte":9,"endByte":16}}}
+```
+
+`version --json` 是唯一一个其 JSON 不是 `ok` 封装的命令：它保留其已发布的标识对象，并以附加方式获得 Stage 1 成员。错误对象在命令知道它们时可以携带 `reason`、`phase`、`messageId`、`arguments`、`queryId`、`source`、`field` 和一个从零开始、末端不含的 UTF-8 `span`。命令名、代码、键和退出状态是稳定的；人类可读消息可以改变。
+
+| 退出 | 含义 |
+|---|---|
+| 0 | 成功，包括零行结果 |
+| 1 | 用法或调用错误 |
+| 2 | 程序、绑定文件或文档不可读 |
+| 3 | 保留给 `serve` 方法语义；单次进程不使用 |
+| 4 | 源、凭据、查询、限制、超时、缺少结果、陈旧代或代固定失败 |
+| 5 | 输出、导出或写入失败 |
+| 6 | 验证、不支持的语义或绑定冲突 |
+| 7 | 冲突，包括 `--no-clobber` 下已存在的目标 |
+| 8 | 被拒绝 |
+| 9 | 内部失败 |
+| 130 | 已取消（包括 SIGINT） |
+
+已发布命令的旧式调用保留其已发布的 0-5 含义和文本，如 §3.9 所述。
+
+### 3.7 导出格式与 `write`
+
+`mad export` 刷新文档，除非 `--cached` 或 `--generation` 选择已发布的结果。然后它通过导出器注册表写出（§5.3）：每种格式都是一个向 `MADReportExporterRegistry` 注册的类，用法文本会列出构建中已有的格式。
 
 | 格式 | 写出内容 | 运行位置 |
 |---|---|---|
-| `pdf` | 渲染后的报表（页面，已绘制） | Apple：UIKit 的 `UIPrintPageRenderer`、Core Graphics；Linux 会说明为何不可 |
-| `html` | 渲染后的报表作为单个 HTML 文件，每页一个页面框，从浏览器打印 | 两个平台 |
-| `html-flow` | 渲染后的报表作为可重排 HTML，每个带区一张表 | 两个平台 |
-| `text` | 行作为定宽表 | 两个平台 |
-| `csv` | 行作为 RFC 4180 CSV | 两个平台 |
-| `json` | 架构和行作为 JSON（§8.3） | 两个平台 |
-| `json-report` | `json` 加上渲染后报表的各带区 | 两个平台 |
+| `pdf` | 渲染后的报表（页面，已绘制） | Apple：Core Graphics；Linux 和 Windows：Cairo 和 FreeType；写出器缺失时说明原因 |
+| `html` | 渲染后的报表作为单个 HTML 文件，每页一个页面框，从浏览器打印 | 每个平台 |
+| `html-flow` | 渲染后的报表作为可重排 HTML，每个带区一张表 | 每个平台 |
+| `text` | 行作为定宽表 | 每个平台 |
+| `csv` | 行作为 RFC 4180 CSV | 每个平台 |
+| `json` | 架构和行作为 JSON | 每个平台 |
+| `json-report` | `json` 加上渲染后报表的各带区 | 每个平台 |
 
-对 Foundation 格式而言 `--out` 是可选的——缺省或 `-` 写出标准
-输出——而对 `pdf` 是必需的。同一文档在 Apple 和 Linux 上，Foundation 格式写出相同字节
-（`Linux/README.md`；两个平台对 London fixture 的导出按摘要比较相等）。
+对 Foundation 格式而言 `--out` 是可选的——缺省或 `-` 写出标准输出——而对 `pdf` 是必需的。同一文档在 Apple、Linux 和 Windows 上，Foundation 格式写出相同字节（`Linux/README.md`；各平台对 London fixture 的导出按摘要比较相等）。
 
-**已定义的顺序。** 导出的分组顺序是契约的一部分，因此它是
-已定义的顺序，而非平台的顺序：文本键不区分大小写比较，然后按
-UTF-8 字节上的码点顺序。大小写折叠是 Unicode 17.0.0 的简单（一对一）大小写
-折叠，保存为签入的表（`MADFoundation/Source/NSString+Comparison.m` 中的
-`MADStringOrderingTable`，由 UCD 的
-`CaseFolding.txt` status-C/S 条目生成）——ASCII 和表中映射的每一对 Unicode
-都会折叠；其他一切，包括变音符号，都按其自身码点比较。由于
-折叠把每个字母送入小写区，而小写区位于每个 ASCII
-标点字节之后，以标点开头的键（`[1997] Black Light Syndrome`）会排在
-以单词开头的键（`Core`）之前——与 SQLite 的 `NOCASE` 放置它的位置相同。UTF-8 保持
-码点顺序，因此字节比较就是码点比较。一个
-比较器（`-[NSString mad_orderedCompare:]` 及其 C 核心
-`MADStringOrderedCompareUTF8`）驱动全部三个位置：缓存的 `LSASC` 排序规则、
-内存排序描述符（`MADDataTypeSelectorForSorting`）以及报表
-格式化器的分组边界比较。该顺序跨平台、
-操作系统版本和区域设置都是确定性的；它于 2026-10-25 从本地化顺序改变，因此
-该日期之前的导出与之后的导出比较不相等。
+**已定义的顺序。** 导出的分组顺序是契约的一部分，因此它是已定义的顺序，而非平台的顺序：文本键不区分大小写比较，然后按 UTF-8 字节上的码点顺序。大小写折叠是 Unicode 17.0.0 的简单（一对一）大小写折叠，保存为签入的表（`MADFoundation/Source/NSString+Comparison.m` 中的 `MADStringOrderingTable`，由 UCD 的 `CaseFolding.txt` status-C/S 条目生成）——ASCII 和表中映射的每一对 Unicode 都会折叠；其他一切，包括变音符号，都按其自身码点比较。由于折叠把每个字母送入小写区，而小写区位于每个 ASCII 标点字节之后，以标点开头的键（`[1997] Black Light Syndrome`）会排在以单词开头的键（`Core`）之前——与 SQLite 的 `NOCASE` 放置它的位置相同。UTF-8 保持码点顺序，因此字节比较就是码点比较。一个比较器（`-[NSString mad_orderedCompare:]` 及其 C 核心 `MADStringOrderedCompareUTF8`）驱动全部三个位置：缓存的 `LSASC` 排序规则、内存排序描述符（`MADDataTypeSelectorForSorting`）以及报表格式化器的分组边界比较。该顺序跨平台、操作系统版本和区域设置都是确定性的；它于 2026-10-25 从本地化顺序改变，因此该日期之前的导出与之后的导出比较不相等。
 
-**`json-report`**（`MAD_LINUX.md` §10.1、§9 Phase E）是同一架构，外加
-渲染后的报表作为 `report` 成员：页面、每页按绘制顺序的带区（类型、
-分组级别、可见性）、每个带区的行，以及每行元素的种类、框架和
-解析后的文本。它是测试和渲染器所读取的内容，也是渲染器自身的
-结构——未绘制任何东西的页面遍历——因此它不会偏离 PDF
-所显示的内容。框架是行**在页面上**的位置（元素的框架按其
-带区偏移），这是渲染器或浏览器所需要的。渲染那一半现在已在 Linux 上编译，
-因此该格式在两个平台上都能运行。
+**`json-report`** 是同一架构，外加渲染后的报表作为 `report` 成员：页面、每页按绘制顺序的带区（类型、分组级别、可见性）、每个带区的行，以及每行元素的种类、框架和解析后的文本。它是测试和渲染器所读取的内容，也是渲染器自身的结构——未绘制任何东西的页面遍历——因此它不会偏离 PDF 所显示的内容。框架是行**在页面上**的位置（元素的框架按其带区偏移），这是渲染器或浏览器所需要的。渲染那一半现在已在 Linux 和 Windows 上编译，因此该格式在三个平台上都能运行。
 
-**`html`** 是浏览器打印的页面形态产物：每个已遍历
-页面一个 CSS 页面框，每个元素绝对定位在其框架处，其解析后的文本使用
-元素自身的字体、字号、字重、倾斜、装饰和对齐。换行规则
-是渲染器的（`NSLineBreakByTruncatingTail` -> `white-space: pre; overflow:
-hidden; text-overflow: ellipsis`）。它是一个 UTF-8 文件，内嵌样式块
-且无脚本。**`html-flow`** 是去掉页面的同一份报表：每个报表带区一个 `<section>`，
-每个带区一张 `<table>`，每个元素一个 `<td>`，页面装饰只发出一次，
-每个不同的元素样式生成一个类。它是阅读视图；
-`json` 是数据契约。两者都不携带颜色（存储的颜色列目前在两个平台上
-都没有读取者），在 Linux 上也不携带图片（Apple 路径从
-`UIImage` 绘制它们；Linux 导出放置空框）。
+**`html`** 是浏览器打印的页面形态产物：每个已遍历页面一个 CSS 页面框，每个元素绝对定位在其框架处，其解析后的文本使用元素自身的字体、字号、字重、倾斜、装饰和对齐。换行规则是渲染器的（`NSLineBreakByTruncatingTail` -> `white-space: pre; overflow: hidden; text-overflow: ellipsis`）。它是一个 UTF-8 文件，内嵌样式块且无脚本。**`html-flow`** 是去掉页面的同一份报表：每个报表带区一个 `<section>`，每个带区一张 `<table>`，每个元素一个 `<td>`，页面装饰只发出一次，每个不同的元素样式生成一个类。它是阅读视图；`json` 是数据契约。两者都不携带颜色（存储的颜色列目前在任一平台上都没有读取者），在 Linux 和 Windows 上也不携带图片（Apple 路径从 `UIImage` 绘制它们；无头导出放置空框）。
 
-渲染为 PDF 经由 `MADPrintPageRenderer`；分享面板包装器
-`MADActivityItemProviderPdf` 是它的另一个调用者，`MADActivityItemProviderDelegate.h`
-是它与之对话的协议。三者都位于 `MAD` 框架中，而非
-应用中。PDF 所**不是**的是**无头**：它是 UIKit 的 `UIPrintPageRenderer`，这也是
-它仍是唯一一个在 CLI 侧实现的格式的原因（见 §5.3）。
+渲染为 PDF 在 Apple 上经由 `MADPrintPageRenderer`；分享面板包装器 `MADActivityItemProviderPdf` 是它的另一个调用者，`MADActivityItemProviderDelegate.h` 是它与之对话的协议。三者都位于 `MAD` 框架中，而非应用中。无头写出器是 `MADReportExporterPDFCairo`，它用 Cairo 和 FreeType 从捆绑的 Liberation 字体绘制同样的已遍历页面。
 
 ### `mad write <doc.mad> --out <copy.mad>`
 
@@ -207,45 +300,26 @@ wrote /tmp/copy.mad (16261 bytes, reproducible)
 同一份文档在那里写出相同字节（London fixture 上为 16,261 字节，
 `Linux/README.md`）。
 
-### 全局选项
+### 3.8 本地化
 
-| 选项 | 含义 |
-|---|---|
-| `--verbose` | 记录每个阶段的数据路径 |
-| `--quiet` | 除结果外一律抑制 |
-| `--credentials user:pass` | 源数据库凭据；CLI 没有钥匙串回退 |
-| `--host <name>` | 源数据库主机覆盖（refresh、export） |
-| `--port <n>` | 源数据库端口覆盖，1-65535（refresh、export） |
-| `--database <name>` | 源数据库名称覆盖（refresh、export） |
-| `--no-keychain` | 为兼容性而接受；CLI 从不读取钥匙串，因此没有效果 |
-| `--format <name>` | 输出格式 |
-| `--out <path>` | 输出路径；默认标准输出 |
-| `--deterministic` | 固定导出的日期和标识符，使对未变数据的两次运行字节相同 |
-| `--reproducible` | 固定 `.mad` 归档的输入——时间、所有权、成员顺序（`write`） |
+CLI 附带一个消息注册表 `CLI/Resources/Messages.json`，其中为每个已编目的面向人类的字符串提供 ID、英文文本、译者注和按语言的变体。没有目录条目的诊断细节回退为英文；机器通过稳定的错误代码和 `messageId` 识别它。`--locale` 优先于 `MAD_LOCALE`，后者优先于平台偏好，然后是 `en`；精确标签只回退到受支持的父标签。目录从 `MAD_CLI_MESSAGES`、可执行文件的 `Resources` 目录、`../share/mad/messages` 或构建树加载，英文注册表文本是最后的回退。显式不受支持的标签会在工作之前失败。`locales list` 报告已安装的内容。报表呈现标志（`--report-locale`、`--labels`、`--time-zone`）不属于 Stage 1。
 
-连接定义——主机、端口和数据库名——是文档可移植存储的一部分；
-连接的用户名和密码则从不是。`--host`、`--port` 和 `--database` 仅覆盖本次运行的存储连接，
-因此一份签入的文档可以针对 CI 服务容器运行，而无需
-被重写。未给出的部分保留其存储值。在连接为文件的 Sqlite3 文档上，
-以及在不连接的动词（`inspect`、`schema`、`query`、`write`）上，它们会被拒绝，
-或干脆不被使用。连接凭据仍用 `--credentials`；存储不保存用户名或密码。
+### 3.9 旧版兼容与 `serve`
 
-### 退出码
+这七个已发布命令（`inspect`、`schema`、`query`、`refresh`、`export`、`write`、`serve`）在以旧式形态调用时保留其已发布的 argv、文本和退出状态。`CLI/Tests/Fixtures/legacy/` 下的捕获 fixture 固定 argv、stdout、stderr 和状态。`version` 和 `help` 总是走注册表；`version --json` 保留其已发布的标识对象并获得成员。添加新的 Stage 1 选项会使同一命令走更丰富的路径；旧式调用保留其对重复选项的容忍。`serve` 始终是旧版协议：它每行读取一个 JSON 请求并每行写出一个响应，它是 Windows WPF 外壳使用的进程边界。它在 [Windows 构建记录](build/windows.html) §6d 中有记录。
 
-| 代码 | 表面 | 含义 |
-|---|---|---|
-| 0 | CLI 进程 | 成功 |
-| 1 | CLI 进程 | 用法错误 |
-| 2 | CLI 进程 | 文档无法读取或不是 `.mad` |
-| 3 | `mad serve` 方法错误 | 源数据库不可达，或凭据被拒绝 |
-| 4 | 单次 CLI 进程 | 单次刷新失败，包括源不可达或凭据被拒绝；或查询在服务器上失败 |
-| 5 | CLI 进程 | 导出失败 |
+`--credentials USER:PASS` 是旧版凭据选项，只保留在这条旧版路径上。所有新功能都使用 §3.4 中的模式。
 
-单次脚本检查 CLI 进程退出码。`mad serve` 客户端检查 JSON 响应中的方法错误码。
-单次 `refresh` 谓词将所有刷新失败报告为 4。引擎自身的凭据缺失错误是
-`com.everydayapps.operation.refresh` 代码 3；那是引擎错误代码，不是 CLI 进程退出码。
-`mad serve` 的连接方法将其失败报告为 3。不同的代码很重要，因为这个工具的第一个真实用途是脚本，而
-脚本需要区分“文档有问题”和“服务器宕机”。
+### 3.10 当前限制
+
+- 无文档创建或编辑：`create`、`madql save`、`madql emit`、`madql apply`、`layout`、`compose`、`labels`、`diff` 和 `sources capture/compare/apply` 属于 Stage 2 和 Stage 3。
+- 无作业、交互式 shell 或智能体宿主：`job`、`shell` 和 `mcp` 未实现。
+- 无参数：`--param` 和 `--params` 以 `E_UNSUPPORTED` 拒绝。
+- 尚未强制 TLS 验证：服务器源记录传输策略 `prefer`，驱动按配置连接。
+- 非根节点结果需要本构建写出的代收据；没有它，只有根的最新缓存可读。
+- 报表作用域的本地化（`--report-locale`、`--labels`、`--time-zone`）和标签翻译未实现。
+- CLI 帮助标题和命令摘要已翻译；个别选项说明和未编目的诊断回退为英文，等待母语者审校。
+- 当某个叶查询与另一个叶查询共享同一个数据库定义时，刷新端点覆盖会被拒绝，因为改写该行会改变兄弟连接的指向，而其绑定仍固定旧端点。MySQL 没有 `FULL JOIN`；该连接会被拒绝，而不是模拟。
 
 ---
 
@@ -309,9 +383,10 @@ CLI 是它们旁边的一个目标。§4.1 交给 `MAD`
 `MADocument`，一个 `UIDocument`，`MADCLIDocument` 曾建于其上——由
 `MADDocumentDataProtocol` 背后的 `MADHeadlessDocument` 回答：同样的数据那一半，没有
 文档生命周期，也没有任何要渲染的东西。`inspect`、`schema`、`query` 和 `refresh`
-在两个平台上都是同样的源码；`export` 是 PDF，留在 Apple（§5.2、
-§9 的分阶段）。macOS 目标仍属于 Track 5.1，但它现在拥有了曾经缺失的接缝和
-文档类。
+在每个平台上都是同样的源码；`export` 在各处都位于接缝上。原生 macOS
+目标随 Stage 1 发布：`./Mac/build.sh --cli` 从同一批源码构建
+`Mac/build/mad-cli/mad`，链接十二个 `macosx` 框架，应用包在
+`MAD Designer.app/Contents/MacOS/mad` 携带同一个二进制。
 
 ---
 
@@ -346,29 +421,24 @@ CLI 是它们旁边的一个目标。§4.1 交给 `MAD`
 产出它，以及一个导出方法），`MADReportExporterRegistry` 是查找表，每个
 导出器在 `+load` 中注册自身——因此一个进程有哪些格式取决于它链接了什么，
 而 CLI 按名称请求其中一个。`text`、`csv` 和 `json` 是框架自有的
-（`MADReportExporterText/CSV/JSON`，纯 Foundation，两个平台）；
+（`MADReportExporterText/CSV/JSON`，纯 Foundation，每个平台）；
 `MADReportExportSource` 是把文档作为列和行读取的唯一位置，因此各
 格式不能对“文档是什么”有分歧；`MADReportExportWriter` 是字节到达文件或标准输出的
-唯一位置。
-
-`json-report`、`html` 和 `html-flow` 也在接缝上，构建于渲染那一半的
-协议（`MADDocumentRenderProtocol`：一个能准备其行、格式化并
-交出格式化器的文档）之上，以及同一次页面遍历（`MADReportPageBuilder`）之上。**`pdf` 现在也在
-接缝上**：`MADReportExporterPDF` 在每个平台注册，其主体是
-Core Graphics 的（Apple 的），在非 Apple 上它返回 `+isAvailable NO` 并给出原因
-（`MAD_LINUX.md` §10.2：Linux 写出器是下一步）。CLI 已没有本地分支；
-每个格式，包括 `pdf`，都在注册表中查找。
+唯一位置。CLI 已没有本地导出分支；每个格式，包括 `pdf`，都在注册表中查找。
 
 ### 5.4 凭据
 
-CLI 绝不能提示。它接受 `--credentials`，不读取钥匙串；需要凭据的源在没有该选项时
-会以单次刷新的退出码 4 失败。`--no-keychain` 为兼容性而接受，且没有效果，
-因为无界面构建不链接任何钥匙串。
+Stage 1 模型在 §3.4：只选择一种模式，配置和绑定位于平台存储或服务映射中，自动化
+使用一次性输入，并在释放机密之前固定端点。在 Stage 1 命令上，CLI 从不把密码
+放入 argv。旧版 `--credentials` 选项只保留在旧版路径上，并在诊断中被脱敏。
+macOS 和 Windows 应用保留自己的凭据 UI；CLI 的本机存储是 Keychain 或
+Credential Manager，而不是应用的钥匙串架构，Linux 构建没有本机存储。
 
 ### 5.5 运行它：Linux 镜像
 
 `Linux/build.sh --runtime` 构建 `mad-cli:latest`，一个仅运行时层，其中包含
-PATH 上的 CLI、它链接的共享库，以及 Sqlite3 样本数据库——没有
+PATH 上的 CLI、它链接的共享库、Sqlite3 样本数据库，以及位于
+`/usr/local/share/mad/messages/Messages.json` 的消息目录——没有
 编译器、源码或测试二进制文件（磁盘上 283 MB；`Linux/README.md` 有
 内容清单）。文档是挂载的，不是存储的：
 
@@ -376,6 +446,11 @@ PATH 上的 CLI、它链接的共享库，以及 Sqlite3 样本数据库——�
 		mad inspect /docs/London.portable.mad
 	docker run --rm -v "$PWD/CLI/Fixtures":/docs:ro mad-cli:latest \
 		mad refresh /docs/MySQL.employees.mad --credentials root:root --rows 50
+
+Stage 1 命令在同一镜像中运行：`mad demo`、`mad run --bindings`、
+`mad check`、`mad plan`、`sources list`、`result` 以及 §3 的其余部分。无头
+调用者通过 `--credential-map`/`--credential-dir` 或一次性输入提供凭据；
+镜像中没有本机用户存储。
 
 该镜像已发布（2026-10-26，推翻了早先不发布的
 决定），名称为 `ghcr.io/mthomason/mad`，标签为 `latest` 和提交的短
@@ -400,9 +475,9 @@ Application Support 目录解析其存储的数据库名，在镜像中该目录
 §9 是登记条目）。
 
 `Linux/build.sh --verify` 重建镜像并运行可重复检查：对 fixture 执行全部
-六个动词、每个格式的锁定摘要、`pdf` 的拒绝、写出器的字节
-和退出码（`Linux/verify-cli.sh`；`--live` 增加三个
-实时数据库）。
+六个动词、每个格式的锁定摘要、`pdf` 的结构检查、写出器的字节
+和退出码，外加 Stage 1 进程套件（`CLI/Tests/run-cli-tests.sh`；
+`--live` 增加三个实时数据库）。
 
 ---
 
@@ -425,8 +500,14 @@ Application Support 目录解析其存储的数据库名，在镜像中该目录
 4. **规模。** 针对本地 SQLite 来源执行 `mad refresh --rows 200000`，断言
    基准所用的同样上限，因此 CLI 无法悄悄变成
    慢路径。
-5. **退出码。** §3 表每一行一个测试，由刻意破坏的
+5. **退出码。** 针对文档化退出类别的覆盖，由刻意破坏的
    输入驱动。
+
+Stage 1 在 CLI 旁增加了进程级套件：`CLI/Tests/run-cli-tests.sh` 针对已构建的
+二进制驱动发现、离线 demo、run/check/plan、sources、行格式、报表检查和一次
+缓存读取；`run-output-tests.sh` 固定表格和行写出器；`run-localization-tests.sh`
+固定区域设置选择和消息注册表。在 macOS 上，第一个针对
+`Mac/build/mad-cli/mad` 运行；在 Linux 镜像中，它在 `Linux/verify-cli.sh` 内运行。
 
 fixture 与它们所测试的样本放在一起。需要实时 MySQL、SQL Server
 或 PostgreSQL 服务器的测试在不可达时会**跳过**，遵循
@@ -450,22 +531,24 @@ fixture 与它们所测试的样本放在一起。需要实时 MySQL、SQL Serve
 
 Phase 4-6 按依赖排序，而非按难度：`inspect` 只需要
 容器，`query` 需要文档模型，而 `refresh` 需要数据库
-连接。
+连接。Stage 1（注册表接口面、MADQL、凭据、代和原生 macOS 构建）
+分层于同样的阶段之上，且不改变格式。
 
 ---
 
 ## 8. 未决问题
 
-1. **CLI 会发布吗，还是开发者工具？** 这决定它是否需要
-   代码签名、公证和安装器，以及 `--credentials` 是否可以
-   接受明文参数，还是必须接受文件描述符。
+1. **CLI 会发布吗，还是开发者工具？** macOS 已作答：CLI 由
+   `Mac/build.sh --cli` 构建，由 `--install-cli DIR` 安装，并捆绑在
+   `MAD Designer.app` 中；代码签名和公证仍是打包决定。
 2. **`mad` 是否应接受来自外部文件的行缓存？** 打包的 `.mad`
-   （格式文档 §8.3）将使离线导出成为可能。目前还没有任何东西需要它。
+   （格式文档 §8.3）将使离线导出可移植。Stage 1 读取已发布的缓存和
+   保留的代，而不是外部缓存文件。
 3. **JSON 导出形态是什么？——已于 2026-10-16 回答：两者都要，报表那一半作为
    自己的格式。** `--format json` 是数据契约，`--format json-report`
    把渲染后的报表作为额外成员加入。形态在
    `MADReportExporterJSON.h`，由 `MADReportExporterJSON`（数据那一半，
-   两个平台）和 `MADReportExporterJSONReport`（报表成员，即
+   每个平台）和 `MADReportExporterJSONReport`（报表成员，即
    渲染那一半所在）实现。其列就是查询自身的列，按 SELECT
    列表定义的顺序——列别名，排序后（`BUGS.md`，SELECT 列表条目）——
    而值保留其 JSON 类型：数字是数字，NULL 是 `null`，日期是

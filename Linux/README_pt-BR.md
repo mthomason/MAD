@@ -231,6 +231,21 @@ O binário `mad` é compilado por este `CMakeLists.txt` a partir de `CLI/Source`
 	/build/mad query   <document.mad>
 	/build/mad refresh --credentials user:pass <document.mad>
 
+**Os comandos da Etapa 1 também rodam aqui (2026-12-12).** O mesmo binário carrega a
+superfície baseada em registro: `run`/`check`/`plan` (e os aliases `madql`), `sources
+list|show|test|schema`, `demo`, `inspect`/`describe`/`query`/`validate`/`refresh`/`result`/`export`/`write`,
+a família `credentials` e os comandos de descoberta (`help`, `version --json`, `capabilities`,
+`contract`, `completion`, `doctor`, `formats list|show`, `locales list`). O `mad run` não precisa de
+documento algum: ele vincula nomes de origem a partir de um arquivo de vinculações e executa um
+programa MADQL.
+
+O modelo de credenciais headless é o mapa de serviços e a entrada de uso único. A imagem não tem
+armazenamento de usuário nativo, então `--store user` relata o motivo estável `libsecret_absent`;
+um script fornece `--credential-map`/`--credential-dir` (ou um `CREDENTIALS_DIRECTORY` do systemd)
+para segredos de serviço armazenados, ou `--credentials-stdin`/`--password-stdin` com
+`--expect-endpoint` para uma credencial de uso único. Não há prompt em um contêiner headless, e
+nenhum segredo é aceito em argv em um comando da Etapa 1.
+
 **`export` recebeu seus formatos baseados em Foundation e renderização na Fase E (2026-10-16).** A interface de exportação (`MADReportExporting` + `MADReportExporterRegistry`, `docs/developers/cli.md` §5.3) está integrada ao `mad`, de modo que `text`, `csv`, `json`, `html`, `html-flow` e `json-report` rodam na imagem Linux e geram exatamente os mesmos bytes que a ferramenta no Mac (enquanto `pdf` informa explicitamente por que não está disponível no Linux).
 
 Comparação dos formatos de dados na fixture London (`CLI/Fixtures/London.portable.mad`, atualizada antes do teste, com `sha256sum` em ambas as plataformas):
@@ -293,9 +308,9 @@ A imagem é publicada automaticamente pelo CI (`.github/workflows/publish-image.
 	docker run --rm --platform linux/amd64 -v "$PWD/CLI/Fixtures":/docs:ro \
 		ghcr.io/mthomason/mad mad inspect /docs/London.portable.mad
 
-A imagem de runtime inclui `/usr/local/bin/mad`, as bibliotecas compartilhadas necessárias (GNUstep Base, libobjc2, libdispatch e libBlocksRuntime; as demais bibliotecas C estão vinculadas estaticamente no binário) e o banco de exemplo `chinook.sqlite3` em `/root/GNUstep/Library/ApplicationSupport/`.
+A imagem de runtime inclui `/usr/local/bin/mad`, as bibliotecas compartilhadas necessárias (GNUstep Base, libobjc2, libdispatch e libBlocksRuntime; as demais bibliotecas C estão vinculadas estaticamente no binário), o catálogo de mensagens em `/usr/local/share/mad/messages/Messages.json` (o registro de mensagens da CLI com os seis idiomas `en`, `zh-Hans`, `ja`, `pt-BR`, `de` e `es`, que o binário encontra por meio de `../share/mad/messages`) e o banco de exemplo `chinook.sqlite3` em `/root/GNUstep/Library/ApplicationSupport/`.
 
-**`--verify` é a verificação automatizada completa:** reconstrói a imagem de runtime e executa `Linux/verify-cli.sh` montando o repositório em modo somente leitura, validando 41 verificações ponta a ponta:
+**`--verify` é a verificação repetível.** Ela reconstrói a imagem de runtime e executa `Linux/verify-cli.sh` nela com o repositório montado somente para leitura: os seis verbos legados, cada formato de exportação contra seu digest fixado, a verificação estrutural do `pdf`, os bytes do gravador `--reproducible`, os códigos de saída, a própria forma da imagem (sem clang, cmake, git ou árvore de compilação) e a suíte da superfície de comandos da Etapa 1 (`CLI/Tests/run-cli-tests.sh`, executada com o `mad` instalado e o catálogo de mensagens instalado). O script sai com código diferente de zero em qualquer falha.
 
 	./Linux/build.sh --verify
 	...

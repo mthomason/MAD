@@ -87,14 +87,16 @@ id <MADReportExporting> exporter = [[(Class)exporterClass alloc] init];
 
 ## CLIを操作する
 
-[`mad`コマンドラインツール](cli.html)は、動詞を備えた同じエンジンです：`inspect`、
-`schema`、`query`、`refresh`、`export`、`write`、および`serve` JSONプロトコル。
-CLIはLinuxとWindowsで動作します。公開されているコンテナイメージは
-`linux/amd64`です。macOSでは、iOSシミュレータ経由で実行する開発者向けビルド
-（`CLI/build.sh`と`xcrun simctl spawn booted`）であり、ネイティブ
-macOSバイナリではありません。
+[`mad`コマンドラインツール](cli.html)は、動詞を備えた同じエンジンです：`run`、
+`check`、`plan`と`madql`エイリアス、`sources`、`demo`、`inspect`、`schema`、
+`describe`、`query`、`validate`、`refresh`、`result`、`export`、`write`、
+`credentials`ファミリ、ディスカバリ、および`serve` JSONプロトコル。CLIはmacOS
+（`./Mac/build.sh --cli`）、Linux（ランタイムイメージ）、Windows（`mad.exe`）で
+ネイティブにビルドします。[初回実行チュートリアル](../tutorials/cli-first-run.html)が
+`mad demo`から2ソースの結合、レポートの更新、固定エクスポート、サービスマップまで
+案内します。
 
-この前方互換契約——提案中のワンショットコマンド、資格情報バインディング、プラットフォームマトリクス——は[`mad`コマンドインターフェース（ドラフト）](cli-spec.html)を参照してください。
+この前方互換契約——残りのワンショットコマンド、資格情報バインディング、プラットフォームマトリクス——は[`mad`コマンドインターフェース（ドラフト）](cli-spec.html)を参照してください。
 
 ## ドライバを追加する
 
@@ -167,7 +169,7 @@ xcodebuild test -workspace Reports.xcworkspace -scheme MADFoundation \
   各ドライバーがそれをどう読み、認証情報がどこから来るか。
 * [クエリデザイナへのSQL貼り付け](sql-entry.html)——サポートされるサブセット、
   パーサ、適用パス。
-* [MADQL（ドラフト）](madql-spec.html)——提案中のクエリ定義テキスト、その表現可能性ルール、およびラウンドトリップコーパス。
+* [MADQL（実装済みステージ1サブセット）](madql-spec.html)——出荷済みのスタンドアロンクエリテキストとその文法、ならびに提案中の既存ドキュメント編集プロファイルとそのラウンドトリップコーパス。
 * [MADDataTableアーキテクチャ](architecture/data-table.html)——フレームワーク横断の
   データテーブルクラスクラスタ。
 * [MADModelレイヤー](architecture/model-layer.html)——`Rptq`エンティティ上の

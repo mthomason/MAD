@@ -1,31 +1,32 @@
 ---
 layout: default
 title: "`mad`コマンドラインツール"
-description: "UIなしで`.mad`ドキュメントを開き、検査し、クエリし、更新し、エクスポートします。"
+description: "UIなしでデータベースにクエリし、`.mad`レポートを検査、更新、エクスポートします。"
 lang: ja-JP
 ---
 
 # `mad` -- MAD Designerコマンドラインインターフェース
 
-このページでは`mad`コマンドラインツールについて説明します。これはエンジンの組み込み面であり、アプリなしで`.mad`ドキュメントを試す最速の方法です。コンテナとストアに初めて触れる場合は、先にフォーマット仕様をお読みください。
+このページでは、出荷済みのステージ1 `mad`コマンドラインツールについて説明します。エンジンの組み込み面であり、アプリなしでデータベースにクエリし、`.mad`ドキュメントを試す最速の方法です。コンテナとストアに初めて触れる場合は、先にフォーマット仕様をお読みください。
 
-このドキュメントは、ユーザーインターフェースなしで`.mad`ドキュメントを開き、検査し、更新し、エクスポートするコマンドラインツールを定義します。
-
-この記録は、Apple アプリケーションのプレゼンテーション層がすべて UIKit だった時期に書かれたもので、そのためネイティブの macOS アプリケーションや Windows アプリケーションとして実行できませんでした。現在はネイティブの macOS（AppKit）アプリケーションと Windows（WPF）アプリケーションが存在します。`mad` CLI は、UI なしで同じエンジンを実行するヘッドレス経路として残っています。データパス——ドキュメントを開き、クエリを実行し、キャッシュを埋め、レポートをレンダリングする——はすでにほぼ完全に UIKit から自由であり（§4参照）、それが CLI を移植可能にしています。
+同じ`CLI/Source`ツリーが、ネイティブmacOSバイナリ（`./Mac/build.sh --cli`）、Linuxランタイムイメージ、Windowsの`mad.exe`をビルドします。データパス——ドキュメントを開き、クエリを実行し、キャッシュを埋め、レポートをレンダリングする——はほぼ完全にUIKitから自由であり、それがCLIを移植可能にしています。バイナリは`MAD Designer.app/Contents/MacOS/mad`にもバンドルされています。
 
 ---
 
 ## 1. スコープ
 
-**スコープ内。** 単一のバイナリ`mad`で、次のことができるもの:
+**ステージ1で出荷済み。** レジストリに裏打ちされたコマンド表面を持つ単一のバイナリ`mad`：
 
-- `.mad`ドキュメントを開き、その内容を報告する
-- ドキュメントが構築されたデータベーススキーマを出力する
-- ドキュメントが定義するクエリをSQLとして出力する
-- ソースデータベースに接続し、クエリを実行して行キャッシュを埋める
-- レンダリングされたレポートをエクスポートする
+- ディスカバリと自動化：`help`、`version`、`capabilities`、`contract`、`completion`、`doctor`、`formats list|show`、`locales list`；
+- スタンドアロンMADQL：`run`（`madql run`）、`check`（`madql check`）、`plan`（`madql plan`）、`sources list|show|test|schema`、およびオフラインの`demo`；
+- 既存のレポート：`inspect`、`schema`、`describe`、`query`、`validate`、`refresh`、`result`、`export`、`write`；
+- 認証情報：`credentials status|add|list|check|remove|link|uses|rotate|enable|disable|delete|template`。
 
-**単発動詞のスコープ外。** ドキュメントを編集するものすべて。単発動詞はドキュメントを読み、実行しますが、設計はしません。`mad serve`は例外です。エンジンのオーサリング操作——作成、クエリ、レイアウト、コンポジション——を、Windowsシェルが使う機械契約として公開します（§3と[Windowsビルド記録](build/windows.html)§6dを参照）。提案された単発オーサリング動詞は[CLI仕様ドラフト](cli-spec.html)にあり、出荷されていません。
+コマンドは1つのレジストリ（`MADCommandRegistry`）のエントリであり、`help`、`capabilities`、`contract`、`completion`はそこから生成されます。レジストリにないコマンドは実行できません。
+
+**意図的に延期。** ドキュメントの作成と編集（`create`、`madql save`、`madql emit`、`madql apply`、`layout`、`compose`、`labels`）、ジョブと配信（`job`）、対話型`shell`、および`mcp`はステージ2と3に属します。それらは実装されておらず、`capabilities`や`contract`で広告もされません。
+
+**依然として出荷済み。** `mad serve`は改行区切りJSONプロトコルを維持します。これはWindowsシェルが使う機械契約です（§3.9参照）。レジストリベースの表面の一部ではないため、`capabilities`エントリや`contract`スキーマを持ちません。
 
 ---
 
@@ -47,91 +48,235 @@ Macアプリケーションが存在するために必要なものすべて—�
 ## 3. コマンド表面
 
 ```
-mad <command> [options] <document.mad>
+mad <command> [subcommand] [options] [operands]
 ```
 
+コマンドは`MADCommandRegistry`に登録された最長のパスです。オプションは`--name value`と`--name=value`を受け付け、オペランドの前後どちらでも置けます。`--`はオプション解析を終了します。反復されたスカラーオプションは使用法エラーで、未知のオプションも使用法エラーです。`-o`と`-f`は`--out`と`--format`の代わりに受け付けられます。`mad <command> --help`はそのコマンドのヘルプを書いて終了0で終わります。
 
-### `mad inspect <doc.mad>`
+グローバルオプション：
 
-コンテナのみを読みます。データベース接続もCore Dataもありません。
+| オプション | 意味 |
+|---|---|
+| `--json` | ちょうど1つのJSONオブジェクトと1つのLFをstdoutに書く。 |
+| `--quiet` | 情報メッセージをstderrに出さない。エラーは依然として表示。 |
+| `--verbose` | stderrに詳細を追加する。 |
+| `--non-interactive` | プロンプトと対話入力を、何らかのI/Oの前に拒否する。 |
+| `--locale TAG` | 人間の言語を選択する：en、zh-Hans、ja、pt-BR、de、es。 |
+| `--color MODE` | `auto`、`always`、`never`。`NO_COLOR`が尊重される。 |
+| `--no-color` | `--color never`と同じ。 |
+| `--help` | このコマンドのヘルプを出力して終了0。 |
 
-```
-$ mad inspect London.mad
-London.mad
-  format      v0 (bzip2 tar, no magic header)
-  generator   MAD Designer
-  version     1
-  store       StoreContent/analyitics (SQLite 3.43.2, 126 pages)
-  wal         present, 313152 bytes (not checkpointed)
-  thumbnail   none
-  elements    14 sections, 63 elements
-```
+機械向けテキストは不変です：コマンド名、フラグ、MADQLキーワード、JSONキー、エラーコード、型タグ、終了コード、CSVキーは`--locale`で変わりません。人間向けのヘルプ、カタログのメッセージIDを持つ診断、プロンプト、テーブル見出しは変わります。
 
-
-これは`MAD_FORMAT.md` §7が実装されたことを証明する動詞です。v0サンプルで動作しなければなりません。また、フォーマットの危険を可視化する動詞でもあります——H2（チェックポイントされていないWAL）は黙って受け入れられるのではなく、報告されます。
-
-### `mad schema <doc.mad>`
-
-ドキュメント定義に取り込まれたデータベーススキーマを出力します。ドライバ、名前順に並べたテーブル、そして各テーブルのフィールドを表示型と`pk`マーカー付きで示します。作成時に保存されたスナップショットを読むため、認証情報もソースデータベースも必要ありません。（ここでの当初の計画はSQLの`CREATE TABLE`を出力することでしたが、スナップショットは各ソース方言の型名ではなく`MADDataType`抽象を保存するため、忠実な`CREATE TABLE`にはまだ存在しない方言ごとのマッピングが必要です。それまでの間、ツールが生成するのはこの読みやすい一覧です。）
-
-### `mad query <doc.mad>`
-
-ドキュメントのクエリが生成するSQLを、実行せずに出力します。これはアプリケーションの中心となる機能です——ユーザーがテーブル、結合、フィルタを組み立て、ソフトウェアがSQLを書く——ので、それを公開することが自然な最初の非自明な動詞です。
+### 3.1 ディスカバリと自動化
 
 ```
-$ mad query London.mad --format sql
-SELECT ... FROM ... WHERE ...
+$ mad help run
+$ mad version --json
+$ mad capabilities --json
+$ mad contract run --json
+$ mad completion zsh
+$ mad doctor
+$ mad formats list
+$ mad formats show csv
+$ mad locales list
+$ mad demo --out trial
 ```
 
+- `help [TOPIC...]`は一般ヘルプ、または1つのコマンドの使用法、オプション、例を出力します。
+- `version`はアプリケーション識別情報、エンジンバージョンとリビジョン、コミット、コマンド契約行を出力します。`--json`は`protocolVersion`、`engineVersion`、`engineRevision`、`sourceCommit`、`sourceCommitShort`、`sourceDirty`、`appVersion`、`commandContractVersion`、`madqlVersions`、`capabilities`を出力します。
+- `capabilities`はコマンド、ドライバトークン（およびその保存された識別子）、ドキュメントエクスポーター、行フォーマット、制限、MADQLバージョン、文法プロファイル、ロケール、エイリアスを一覧します。`--json`は機械向けの形式です。
+- `contract [COMMAND...]`は各コマンドの入力、成功エンベロープ、失敗エンベロープのJSONスキーマを出力します。
+- `completion bash|zsh|fish|powershell`はレジストリから生成された補完スクリプトを出力します。
+- `doctor [DOC]`はビルド識別情報、キャッシュディレクトリ、リンクされたドライバ、エクスポーター、メッセージカタログをチェックします。ドキュメントを指定すると、そのドキュメントの準備状態もチェックします。
+- `formats list|show`はドキュメントエクスポーターと行フォーマットを区別します。
+- `locales list`は選択されたカタログとインストール済みのすべての言語を報告します。
+- `demo [--out DIR]`は2つのSQLiteデータベース、バインディングファイル、実行可能なMADQLプログラムを書き出します。`--out`なしでは一時ディレクトリでプログラムを実行してそれを削除します。`--out`ありではディレクトリが存在してはなりません。
 
-### `mad refresh <doc.mad>`
+### 3.2 MADQLプログラムを実行する
 
-ソースデータベースに接続し、クエリを実行して行キャッシュを埋めます。これがデータパスであり、残りのすべてが依存する動詞です。
+`run PROGRAM`はプログラム全体を解析してチェックし、各クエリが読むソースへ接続し、ルートの行を返します。`PROGRAM`はパス、または標準入力の`-`です。ソース名は`--bindings FILE`でバインドされます。`--against DOC`は代わりにドキュメントのリーフクエリからそれらを解決し、2つのオプションは相互排他です。どちらも指定されない場合、`mad run`はプログラムの隣で`sources.json`を探します。
 
-```
-$ mad refresh London.mad --credentials user:pass
-refreshed 148,392 rows in 1.21 s (122,638 rows/s)
-cache  ~/Library/Caches/MADDesigner/<id>/<tag>.maddb
-```
-
-
-オプション: `--credentials`、`--host`、`--port`、`--database`、`--rows N`（N行で停止、スモークテスト用）。パーサーは`--no-cache`を受け付けません。すべての更新はキャッシュに永続化されます。
-
-`--rows`が存在するのは、ライブサーバーに対してCIで何百万行も取得せずにこの動詞をテスト可能にするためであり、`MADDataTableFastBenchmarkTests`のベンチマークがすでにこのパスが大規模でも測定可能であることを証明しているからです。
-
-### `mad export <doc.mad>`
-
-レポートをレンダリングして書き出します。
+認証情報はバインディングとは別です。バインディングファイルはドライバとエンドポイントのフィールドだけを保持します。1つの認証情報モード（§3.4）を選択します：`--store user`、`--credential-map`と`--credential-dir`、`--prompt`、`--credentials-stdin`、または`--user`と`--password-stdin`。リダイレクトされた1回使用入力には`--expect-endpoint`も必要です。CLIは最初の接続を開く前に、パスワードを持つすべてのソースを解決します。
 
 ```
-$ mad export London.mad --format pdf  --out London.pdf
-$ mad export London.mad --format json --out -          # to the standard output
+$ mad demo --out trial
+Created /path/to/trial
+  billing.sqlite3  ledger.sqlite3  sources.json  balance.madql
+Next: cd /path/to/trial && mad run balance.madql
+$ cd trial
+$ mad run balance.madql
+invoice_id  total  amount
+----------  -----  ------
+         1  40.00  10.00
+         1  40.00  15.00
+         2  60.00  NULL
+3 rows
+$ mad run balance.madql --json
+{"ok":true,"command":"run","commandContractVersion":1,"columns":[{"key":"invoice_id","name":"invoice_id","type":"Integer","encoding":"number"},{"key":"total","name":"total","type":"String","encoding":"string"},{"key":"amount","name":"amount","type":"String","encoding":"string"}],"rows":[[1,"40.00","10.00"],[1,"40.00","15.00"],[2,"60.00",null]],"rowCount":3,"returned":3,"truncated":false}
+$ mad run balance.madql --format csv --out balance.csv
 ```
 
+`check PROGRAM`は文法、シンボル、参照、出力のチェックを実行し、バインディングまたは`--against`が供給された場合はバインディングチェックも行います。`plan PROGRAM`は実行ステージと生成されたソースSQLを、行を読まずに出力します。どちらも`--live`を受け付け、これは認可されたカタログメタデータを読んで物理フィールドと型をチェックします。`--live`が指定されない限り、どちらも接続しません。
 
-フォーマットはエクスポートシーム（§5.3）です。それぞれが`MADReportExporterRegistry`に登録されたクラスであり、使用法のテキストはビルドが持つものを列挙します。
+サポートされていないステージ1オプションは、何かを近似的に行うのではなく失敗します：`--for-save`はステージ2の保存チェックで、`--snapshot`は未実装で、`--param`/`--params`はMADQL 1に宣言されたパラメータスロットがないため拒否されます。それぞれ`E_UNSUPPORTED`で終了ステータス6です。
+
+リソース制限は`--timeout-ms`、`--max-rows`、`--max-bytes`、`--max-temp-bytes`です。1つを超えると読み取りをキャンセルし、成功レコードを返さずに失敗します。`capabilities`はビルドのデフォルトを報告します。`--limit`と`--offset`は返される行をページングし、`--columns`は出力キーを選択して順序付けます。CSV、JSON、NDJSONデータフォーマットでは、オフセットにはルートクエリの明示的な`ORDER BY`が必要です。すべてのフォーマットで安定したページにするために、1つを使ってください。
+
+実行器は各リーフクエリを1回読みます。プレーンなリーフの射影、結合、述語、順序付けはそのソースにプッシュされ、集計リーフは参照されたフィールドを読んでローカルで集計します。コンポジションクエリ、グループ化、集計は隔離された一時SQLiteデータベース（ディレクトリモード0700、データベースモード0600）上で実行され、すべての終了経路で削除されます。レポートキャッシュには何も書き込まれず、ソースは1つのトランザクションではなく独立した読み取りです。結果はソース間で一貫したスナップショットではありません。
+
+### 3.3 レポートを扱う
+
+```
+$ mad inspect report.mad
+$ mad inspect report.mad --json
+$ mad describe report.mad --query 2 --json
+$ mad query report.mad --query 2
+$ mad validate report.mad
+$ mad refresh report.mad --json
+$ mad refresh report.mad --source 2 --host replica.example.com --json
+$ mad result report.mad --limit 20
+$ mad result report.mad --summary --json
+$ mad export report.mad --format csv --cached --out rows.csv
+$ mad write report.mad --out copy.mad --reproducible
+```
+
+- `inspect --json`はコンテナを読み、コンポジショングラフ、ソース、キャッシュ状態を報告します。決して接続しません。レガシーの`mad inspect DOC`は出荷済みのコンテナレポートを保ちます。
+- `schema`はドキュメント内のすべてのソースの取り込み済みスキーマを、オフラインで出力します。
+- `describe`は取り込み済みのテーブル、フィールド、およびクエリの出力キーを一覧します。`--query ID`または`--root`付きの`query`は、そのノードが生成するSQL、またはコンポジションノードの上流グラフを出力します。レガシーの`mad query DOC`は出荷済みのメインクエリ出力を保ちます。
+- `validate`はドキュメントの整合性をチェックします。`--live`は参照されたテーブルとフィールドをライブカタログと比較します。
+- ノードは第2の`NODE`オペランド、`--query ID`（10進のクエリ識別子）、または`--root`で選択します。これらの形式は相互排他です。選択がない場合、ドキュメントのメインまたはデフォルトクエリが使われます。
+
+`refresh`はソースに接続し、更新を実行して新しい結果を公開します。`--json`は試行と現在利用可能な結果の両方を報告します：
+
+```
+{"ok":true,"command":"refresh","commandContractVersion":1,"attempt":{"status":"ok","rowCount":275,"elapsed":0.06},"available":{"generation":"G2","rowCount":275,"publishedAt":"2026-12-12T21:53:28Z"}}
+```
+
+**エンドポイントの上書き。** `mad refresh`はさらに`--source ID`、`--host H`、`--port N`（1〜65535）、`--database D`を1回限りの接続として受け付けます。`--source`はクエリ識別子またはリーフソース名で、少なくとも1つのエンドポイントフラグと組み合わせる必要があります。リーフソースが1つのドキュメントでは省略でき、複数のリーフソースを持つドキュメントでは名前を指定する必要があります。上書きはドキュメントも資格情報のバインディングも書き換えません。保存済みプロファイルまたはサービスマップのバインディングは保存されたエンドポイントに固定されたままなので、`endpoint_mismatch`でフェイルクローズします。上書きは`--prompt`、`--credentials-stdin`/`--password-stdin`と`--expect-endpoint`、または新しいエンドポイント用に再プロビジョニングしたサービスマップと組み合わせてください。SQLiteソースは`--host`、`--port`、`--database`を`E_USAGE`で拒否します。
+
+レガシー形式の`mad refresh DOC --host ...`（他のStage 1オプションなし）は、古いグローバル上書きがあるレガシーパスに残ります。ソースごとのセマンティクスを使うには`--json`または別のStage 1オプションを追加してください。
+
+行が0件の成功は、0行の新しい世代を公開し、終了0で終わります。失敗した更新は前の世代を変更せずに残し、それを`available`の下で報告します。
+
+`result`は接続せずに公開済みキャッシュを読みます。`--summary`はメタデータと列を返しますが行は返しません。`--limit`、`--offset`、`--columns`、`--format`、`--out`、`--vertical`はrunと同様に動作します。更新されていないドキュメントは`E_NO_RESULT`で終了4です。
+
+**世代。** 更新は行キャッシュの隣にレシート`generation.json`を書きます。レシートはルートと各非ルートノードの世代、その公開時刻、ドキュメント定義のフィンガープリント、保持された列マップを名指します。`--generation TOKEN`はその正確な公開を読み、より新しいものに置き換えるのではなく`E_GENERATION`で失敗します。トークンは選択されたノードに属していなければならず、公開後に定義が変わったドキュメントは`E_STALE`です。`--cached`は最新の互換世代を読み、何にも接続しません。`--cached`と`--generation`は相互排他です。
+
+`--max-age-seconds N`は現在時刻をレシートの公開時刻とのみ比較し、行の取得時刻やファイルの変更時刻とは比較しません。公開がN秒より古い場合は`E_STALE`で失敗します。レシートがない場合、または公開時刻が5分以上未来の場合も失敗します。レシートが存在する前に書かれたキャッシュは最新世代として読めますが、その上での固定読み取りは失敗し、このビルドでの更新を求めます。
+
+非ルートノードの行はプロセスの再起動を生き残りません。`result --query N`（および`export --query N --cached`）はレシートが名指すノード世代をインストールします。そのためノード結果には、このビルド（レガシーまたはステージ1）が実行した更新が必要です。レシートなしではルートの最新キャッシュだけが読めます。
+
+### 3.4 認証情報
+
+```
+$ mad credentials status
+$ mad credentials list --bindings sources.json
+$ mad credentials check --bindings sources.json
+$ mad credentials template --bindings sources.json --out credentials.json
+$ mad run balance.madql --bindings sources.json \
+    --credential-map credentials.json --credential-dir /run/secrets
+$ printf '%s' "$PASSWORD" | mad run balance.madql --bindings sources.json \
+    --user report_reader --password-stdin --expect-endpoint "$ENDPOINT_SHA256"
+```
+
+- `status`はストアのパス、リビジョン、プロバイダを、ロックを解除せずに報告します。
+- `add`は1つのネイティブプロファイルを作成し、それをソースにバインドします。runと同じ1回使用入力モードを受け付けます。
+- `list`と`check`は秘匿化されたバインディング状態を示し、接続せずにすべての必須バインディングを事前チェックします。どちらもネイティブストアまたはサービスマップを読みます。
+- `remove`、`link`、`uses`、`rotate`、`enable`、`disable`、`delete`は1つの正確なプロファイルまたはバインディングを管理します。
+- `template`はドキュメントまたはバインディングファイル内のソース用に、無効化されたサービスマップを書き出します。秘密は決して含まれません。
+
+コマンドごとに1つの認証情報モードが選択され、1つだけです。`--store user`はOSのユーザーストアを選択します。`--credential-map FILE`はサービスマップを選択し、`--credential-dir DIR`またはsystemdの`CREDENTIALS_DIRECTORY`を必要とします。`--prompt`は制御端末からユーザー名と非表示のパスワードを読み、`--credentials-stdin`は1つのJSON `{user,password}`を読み、`--password-stdin`は`--user`が名前を供給する場合にパスワードだけを読みます。`--non-interactive`は何らかのI/Oの前に`--prompt`を拒否します。パスワードは決してargvで受け付けられません。
+
+| プロバイダ | 選択方法 | ストレージ |
+|---|---|---|
+| Apple Keychain | macOSでの`--store user` | generic-password項目、デバイス専用、同期されない |
+| Windows Credential Manager | Windowsでの`--store user` | `MAD/v2/<profile>/<version>`の下の`CRED_TYPE_GENERIC` |
+| サービスマップ | `--credential-map` | 認証情報ディレクトリ内の読み取り専用の秘密エンベロープファイル |
+| ネイティブストアなし | Linuxでの`--store user` | 利用不可。安定した理由`libsecret_absent`で報告 |
+
+ネイティブプロファイルは正規化されたエンドポイントと秘密バージョンを記録し、バインディングはストアスコープ、種別、正規パス、ソースキー、期待されるエンドポイントを記録します。認証情報は、有効なエンドポイントが依然としてバインディングとプロファイルに一致する場合にのみ解放されます。`sources show`はエンドポイントのフィンガープリントを出力し、リダイレクトされた1回使用入力での`--expect-endpoint`はそのSHA-256ダイジェストを要求します。ダイジェストは比較の補助であり、保護されたバインディングが権威です。このビルドはサーバーソースのトランスポートポリシーを`prefer`として記録しますが、検証されたTLSポリシーをまだ強制しません。
+
+`--credentials USER:PASS`は、接続する出荷済みコマンドである`refresh`と`export`のレガシー形状に残っています。新しいヘルプ、例、capabilitiesからは除外され、解析エラーからは秘匿され、すべてのステージ1コマンドで拒否されます。Windowsビルドには対話型プロンプトがありません。サービスマップか1回使用入力を使ってください。Linuxにはネイティブユーザーストアがありません。サービスマップと1回使用入力はデスクトップセッションなしで動作します。
+
+### 3.5 ターミナルでの行
+
+```
+$ mad result report.mad --format csv --out rows.csv
+$ mad run balance.madql --format ndjson
+$ mad run balance.madql --columns total,amount --limit 2
+$ mad result report.mad --vertical --limit 1
+```
+
+| フォーマット | 書き出すもの | 行 |
+|---|---|---|
+| `table` | 整列されたターミナルテーブル。数値列は右揃え | デフォルトでは最初の25行 |
+| `text` | ANSIカラーなしの同じレイアウト | デフォルトでは最初の25行 |
+| `csv` | RFC 4180、出力キーからのヘッダー、NULLは空 | ページ内のすべての行 |
+| `json` | 型付き結果オブジェクト：columns、rows、rowCount、returned、truncated | ページ内のすべての行 |
+| `ndjson` | schema、row、endレコード | ページ内のすべての行 |
+
+tableとtextフォーマットはターミナルにサイズを尋ねません。デフォルト幅は120セルで、`--width`が別の値を設定します。セルは表示セルで測定されるため、CJK、結合文字、絵文字は整列したままです。幅が広すぎるセルは書記素境界で省略記号付きに切り詰められます。NULLはマーカー`NULL`、空文字列は`""`、ゼロとfalseは`0`と`false`です。tableまたはtextのページは、`--limit`が別の値を言わない限り25行を表示します。明示的な`--limit 0`は列のみを表示します。末尾の行は合計と、行が表示されたか利用可能かを報告します。`--vertical`はレコードごとに1つの`key: value`ブロックを書きます。
+
+CSV、JSON、NDJSONはデータフォーマットです。それらは結果ページのすべての行を運び、その値は不変です（正確な小数と安全でない整数は文字列、バイナリはbase64、インスタントはRFC 3339、NULLはnull）。`--format json`は裸の結果オブジェクトを書き、`--json`はコマンドエンベロープを書きます。`run`と`result`では、`--json`とJSON以外の`--format`の組み合わせは使用法エラーです。`export --json`は、成果物が独自の`--out`を持つ場合にのみエンベロープを書きます。出力はUTF-8で、`--color always`が指定されない限り色付けされず、パイプされても同一です。
+
+### 3.6 JSONエンベロープと終了コード
+
+`--json`では、コマンドは1つのオブジェクトと1つのLFをstdoutに書きます。診断はstderrに留まります。成功エンベロープはコマンドの本体をマージします：
+
+```
+{"ok":true,"command":"validate","commandContractVersion":1,"valid":true,"diagnostics":[],"warnings":[]}
+```
+
+失敗は同じエンベロープを保ち、型付きエラーを追加します：
+
+```
+{"ok":false,"command":"check","commandContractVersion":1,"error":{"code":"E_SOURCE","phase":"check","message":"The source 'billing' has no binding.","retryable":false,"span":{"startByte":9,"endByte":16}}}
+```
+
+`version --json`は、JSONが`ok`エンベロープではない唯一のコマンドです。出荷済みの識別情報オブジェクトを保ち、ステージ1のメンバーを追加的に得ます。エラーオブジェクトは、コマンドがそれらを知っている場合、`reason`、`phase`、`messageId`、`arguments`、`queryId`、`source`、`field`、およびゼロベースで終端排他のUTF-8 `span`を運ぶことがあります。コマンド名、コード、キー、終了ステータスは安定しています。人間向けメッセージは変わる可能性があります。
+
+| 終了 | 意味 |
+|---|---|
+| 0 | 成功。行が0件の結果を含む |
+| 1 | 使用法または呼び出しエラー |
+| 2 | 読めないプログラム、バインディングファイル、またはドキュメント |
+| 3 | `serve`のメソッド意味論用に予約。単発プロセスでは使われない |
+| 4 | ソース、認証情報、クエリ、制限、タイムアウト、結果の欠落、古い世代、または世代固定の失敗 |
+| 5 | 出力、エクスポート、または書き込みの失敗 |
+| 6 | 検証、サポートされない意味論、またはバインディングの競合 |
+| 7 | 競合。`--no-clobber`での既存の出力先を含む |
+| 8 | 拒否 |
+| 9 | 内部失敗 |
+| 130 | キャンセル（SIGINTを含む） |
+
+出荷済みコマンドのレガシー形状の呼び出しは、§3.9で説明するように、出荷済みの0〜5の意味とテキストを保ちます。
+
+### 3.7 エクスポートフォーマットと`write`
+
+`mad export`は、`--cached`または`--generation`が公開済み結果を選択しない限り、ドキュメントを更新します。その後、エクスポーターレジストリ（§5.3）を通じて書き出します。各フォーマットは`MADReportExporterRegistry`に登録されたクラスであり、使用法のテキストはビルドが持つものを名指します。
 
 | フォーマット | 書き出すもの | 実行場所 |
 |---|---|---|
-| `pdf` | レンダリングされたレポート（ページ、描画済み） | Apple: UIKitの`UIPrintPageRenderer`、Core Graphics。Linuxはできない理由を返す |
-| `html` | レンダリングされたレポートを1つのHTMLファイルとして。ページごとに1つのページボックス、ブラウザから印刷 | 両プラットフォーム |
-| `html-flow` | レンダリングされたレポートをリフロー可能なHTMLとして。セクションごとに1つのテーブル | 両プラットフォーム |
-| `text` | 行を固定幅テーブルとして | 両プラットフォーム |
-| `csv` | 行をRFC 4180 CSVとして | 両プラットフォーム |
-| `json` | スキーマと行をJSONとして（§8.3） | 両プラットフォーム |
-| `json-report` | `json`にレンダリングされたレポートのセクションを加えたもの | 両プラットフォーム |
+| `pdf` | レンダリングされたレポート（ページ、描画済み） | Apple: Core Graphics；LinuxとWindows: CairoとFreeType；ライターがない場合はその理由を述べる |
+| `html` | レンダリングされたレポートを1つのHTMLファイルとして。ページごとに1つのページボックス、ブラウザから印刷 | すべてのプラットフォーム |
+| `html-flow` | レンダリングされたレポートをリフロー可能なHTMLとして。セクションごとに1つのテーブル | すべてのプラットフォーム |
+| `text` | 行を固定幅テーブルとして | すべてのプラットフォーム |
+| `csv` | 行をRFC 4180 CSVとして | すべてのプラットフォーム |
+| `json` | スキーマと行をJSONとして | すべてのプラットフォーム |
+| `json-report` | `json`にレンダリングされたレポートのセクションを加えたもの | すべてのプラットフォーム |
 
-`--out`はFoundation系フォーマットでは任意です——省略するか`-`を指定すると標準出力に書き出します——が、`pdf`では必須です。Foundation系フォーマットは、同じドキュメントに対してAppleとLinuxで同じバイトを書き出します（`Linux/README.md`。両プラットフォームによるLondonフィクスチャのエクスポートはダイジェストで一致します）。
+`--out`はFoundation系フォーマットでは任意です——省略するか`-`を指定すると標準出力に書き出します——が、`pdf`では必須です。Foundation系フォーマットは、同じドキュメントに対してApple、Linux、Windowsで同じバイトを書き出します（`Linux/README.md`。各プラットフォームのLondonフィクスチャのエクスポートはダイジェストで一致します）。
 
 **定義された順序。** エクスポートのグループ順はこの契約の一部であるため、プラットフォームの順序ではなく定義された順序です。テキストキーは大文字小文字を区別せずに比較し、次にUTF-8バイト上のコードポイント順で比較します。ケースフォールドはUnicode 17.0.0の単純な（1対1の）ケースフォールドで、チェックインされたテーブル（`MADFoundation/Source/NSString+Comparison.m`の`MADStringOrderingTable`、UCDの`CaseFolding.txt`のstatus-C/Sエントリから生成）として保持されています——ASCIIと、テーブルがマップするすべてのUnicodeペアはフォールドし、それ以外（発音記号を含む）はそれ自身のコードポイントとして比較されます。フォールドはすべての文字を小文字範囲に送り、それはすべてのASCII句読点バイトより後に来るため、句読点で始まるキー（`[1997] Black Light Syndrome`）は単語で始まるキー（`Core`）より前にソートされます——SQLiteの`NOCASE`が置くのと同じ位置です。UTF-8はコードポイント順を保つため、バイト比較はコードポイント比較です。1つのコンパレータ（`-[NSString mad_orderedCompare:]`とそのCコア`MADStringOrderedCompareUTF8`）が3つのサイトすべてを駆動します。キャッシュの`LSASC`照合順序、メモリ内のソート記述子（`MADDataTypeSelectorForSorting`）、およびレポートフォーマッタのグループ境界比較です。順序はプラットフォーム、OSリリース、ロケールをまたいで決定論的です。2026-10-25にローカライズされた順序から変更されたため、それ以前のエクスポートはそれ以後のエクスポートと等しく比較されません。
 
-**`json-report`**（`MAD_LINUX.md` §10.1、§9 Phase E）は同じスキーマに、レンダリングされたレポートを`report`メンバーとして加えたものです。ページ、各ページの描画順のセクション（型、グループレベル、可視性）、各セクションの行、各ラインの要素種別、フレーム、解決済みテキストを含みます。テストとレンダラーが読むものであり、レンダラー自身の構造——何も描画しないページウォーク——であるため、PDFが示すものからドリフトできません。フレームはラインが**ページ上**のどこに位置するか（要素のフレームをそのセクションでオフセットしたもの）であり、レンダラーやブラウザが必要とするものです。レンダー半分は現在Linuxでコンパイルされるため、このフォーマットは両プラットフォームで動作します。
+**`json-report`**は同じスキーマに、レンダリングされたレポートを`report`メンバーとして加えたものです。ページ、各ページの描画順のセクション（型、グループレベル、可視性）、各セクションの行、各ラインの要素種別、フレーム、解決済みテキストを含みます。テストとレンダラーが読むものであり、レンダラー自身の構造——何も描画しないページウォーク——であるため、PDFが示すものからドリフトできません。フレームはラインが**ページ上**のどこに位置するか（要素のフレームをそのセクションでオフセットしたもの）であり、レンダラーやブラウザが必要とするものです。レンダー半分は現在LinuxとWindowsでコンパイルされるため、このフォーマットは3つのプラットフォームすべてで動作します。
 
-**`html`**はブラウザが印刷するページ形状の成果物です。ウォークされたページごとに1つのCSSページボックスを持ち、各要素はそのフレームに絶対配置され、解決済みテキストは要素自身のフォント、サイズ、ウェイト、傾き、装飾、配置で描かれます。改行ルールはレンダラーのものです（`NSLineBreakByTruncatingTail` -> `white-space: pre; overflow: hidden; text-overflow: ellipsis`）。埋め込みスタイルブロックを持ち、スクリプトを持たない1つのUTF-8ファイルです。**`html-flow`**は同じレポートからページを落としたものです。レポートセクションごとに`<section>`、セクションごとに`<table>`、要素ごとに`<td>`、ページ家具は一度だけ出力し、異なる要素スタイルごとに生成されたクラスを持ちます。これは読むためのビューであり、`json`がデータ契約です。どちらも色（ストアの色カラムは現在どちらのプラットフォームでも読み手がいません）や、Linuxでの画像（Appleのパスは`UIImage`から描画しますが、Linuxのエクスポートは空のボックスを置きます）を持ちません。
+**`html`**はブラウザが印刷するページ形状の成果物です。ウォークされたページごとに1つのCSSページボックスを持ち、各要素はそのフレームに絶対配置され、解決済みテキストは要素自身のフォント、サイズ、ウェイト、傾き、装飾、配置で描かれます。改行ルールはレンダラーのものです（`NSLineBreakByTruncatingTail` -> `white-space: pre; overflow: hidden; text-overflow: ellipsis`）。埋め込みスタイルブロックを持ち、スクリプトを持たない1つのUTF-8ファイルです。**`html-flow`**は同じレポートからページを落としたものです。レポートセクションごとに`<section>`、セクションごとに`<table>`、要素ごとに`<td>`、ページ家具は一度だけ出力し、異なる要素スタイルごとに生成されたクラスを持ちます。これは読むためのビューであり、`json`がデータ契約です。どちらも色（ストアの色カラムは現在どのプラットフォームでも読み手がいません）や、LinuxとWindowsでの画像（Appleのパスは`UIImage`から描画しますが、ヘッドレスエクスポートは空のボックスを置きます）を持ちません。
 
-PDFへのレンダリングは`MADPrintPageRenderer`を通ります。共有シートのラッパー`MADActivityItemProviderPdf`がそのもう1つの呼び出し元であり、`MADActivityItemProviderDelegate.h`がそれが話すプロトコルです。3つともアプリではなく`MAD`フレームワークにあります。PDFが**ヘッドレス**でないことが重要です。それはUIKitの`UIPrintPageRenderer`であり、それゆえCLI側でまだ実装されている唯一のフォーマットです（§5.3参照）。
+PDFへのレンダリングはAppleでは`MADPrintPageRenderer`を通ります。共有シートのラッパー`MADActivityItemProviderPdf`がそのもう1つの呼び出し元であり、`MADActivityItemProviderDelegate.h`がそれが話すプロトコルです。3つともアプリではなく`MAD`フレームワークにあります。ヘッドレスライターは`MADReportExporterPDFCairo`で、バンドルされたLiberationフェイスからのCairoとFreeTypeで同じウォーク済みページを描画します。
 
-### `mad write <doc.mad> --out <copy.mad>`
+### 3.7.1 `mad write <doc.mad> --out <copy.mad>`
 
 ドキュメントを`.mad`として書き出します——*コピー*です。ドキュメントが読み込まれたgutsディレクトリを、v1ヘッダーで再びアーカイブします。読み込んだドキュメントを編集するものではなく、CLIは依然としてドキュメントを設計しません（§1）。この動詞の目的はバイト同一性の要件——2つのプラットフォームで書かれた同じドキュメントは同じファイルでなければならない——と、スクリプトが実行できるライターを必要とする§6.1のラウンドトリップフィクスチャです。
 
@@ -140,39 +285,28 @@ $ mad write London.portable.mad --out copy.mad --reproducible
 wrote /tmp/copy.mad (16261 bytes, reproducible)
 ```
 
-
 `--reproducible`は、時計とファイルシステムがアーカイブに刻むであろうものを固定します。固定の変更時刻（2001-01-12T00:00:00Z、PDFエクスポートが日付を固定する瞬間）、所有者とグループ0、ソートされたメンバーウォーク（`MADArchiveManager.reproducible`）です。これがないと、メンバーの実際のメタデータを持つ通常の保存が書き出されます。ドキュメントは両プラットフォームでヘッドレスに開かれる（`MADHeadlessDocument`）ため、比較の両側が同じライターを実行し、同じドキュメントがそこで同じバイトを書き出します（Londonフィクスチャで16,261バイト、`Linux/README.md`）。
 
-### グローバルオプション
+### 3.8 ローカリゼーション
 
-| オプション | 意味 |
-|---|---|
-| `--verbose` | データパスを各段階でログ出力する |
-| `--quiet` | 結果以外のすべてを抑制する |
-| `--credentials user:pass` | ソースデータベースの認証情報。CLIにキーチェーンのフォールバックはない |
-| `--host <name>` | ソースデータベースのホスト上書き（refresh、export） |
-| `--port <n>` | ソースデータベースのポート上書き、1-65535（refresh、export） |
-| `--database <name>` | ソースデータベース名の上書き（refresh、export） |
-| `--no-keychain` | 互換性のために受け付ける。CLIはキーチェーンを読まないため効果はない |
-| `--format <name>` | 出力フォーマット |
-| `--out <path>` | 出力パス。デフォルトは標準出力 |
-| `--deterministic` | エクスポートの日付と識別子を固定し、変更のないデータに対する2回の実行をバイト同一にする |
-| `--reproducible` | `.mad`アーカイブの入力——時刻、所有権、メンバー順——を固定する（`write`） |
+CLIはメッセージレジストリ`CLI/Resources/Messages.json`を出荷します。カタログ化されたすべての人間向け文字列について、ID、英語テキスト、翻訳者向け注記、言語ごとの変種を持ちます。カタログ項目のない診断の詳細は英語にフォールバックします。機械は安定したエラーコードと`messageId`で識別します。`--locale`は`MAD_LOCALE`に勝り、`MAD_LOCALE`はプラットフォームの設定に勝り、次に`en`です。正確なタグはサポートされる親にのみフォールバックします。カタログは`MAD_CLI_MESSAGES`、実行ファイルの`Resources`ディレクトリ、`../share/mad/messages`、またはビルドツリーから読み込まれ、英語レジストリのテキストが最後のフォールバックです。明示的にサポートされないタグは作業の前に失敗します。`locales list`はインストール済みのものを報告します。レポートプレゼンテーションのフラグ（`--report-locale`、`--labels`、`--time-zone`）はステージ1の一部ではありません。
 
-接続定義——ホスト、ポート、データベース名——はドキュメントのポータブルストアの一部であり、接続のユーザー名とパスワードは決してそうではありません。`--host`、`--port`、`--database`はこの実行に限り保存された接続を上書きするため、チェックインされた1つのドキュメントを書き換えることなくCIサービスコンテナに対して実行できます。指定されないものは保存値を保ちます。Sqlite3ドキュメント（接続がファイルである）や、接続しない動詞（`inspect`、`schema`、`query`、`write`）では単に未使用です。接続の認証情報は`--credentials`のままであり、ストアはユーザー名もパスワードも保持しません。
+### 3.9 レガシー互換性と`serve`
 
-### 終了コード
+7つの出荷済みコマンド（`inspect`、`schema`、`query`、`refresh`、`export`、`write`、`serve`）は、レガシー形状で呼び出された場合、出荷済みのargv、テキスト、終了ステータスを保ちます。`CLI/Tests/Fixtures/legacy/`のキャプチャ済みフィクスチャがargv、stdout、stderr、ステータスを固定します。`version`と`help`は常にレジストリを通じて実行されます。`version --json`は出荷済みの識別情報オブジェクトを保ち、メンバーを得ます。新しいステージ1オプションを追加すると同じコマンドがより豊かな経路を通りますが、レガシー呼び出しは反復オプションへの寛容さを保ちます。`serve`は常にレガシープロトコルです。1行につき1つのJSONリクエストを読み、1行につき1つのレスポンスを書き、Windows WPFシェルが使うプロセス境界です。[Windowsビルド記録](build/windows.html)§6dに文書化されています。
 
-| コード | 表面 | 意味 |
-|---|---|---|
-| 0 | CLIプロセス | 成功 |
-| 1 | CLIプロセス | 使用法エラー |
-| 2 | CLIプロセス | ドキュメントを読めなかった、または`.mad`ではない |
-| 3 | `mad serve`メソッドエラー | ソースデータベースに到達できない、または認証情報が拒否された |
-| 4 | 単発CLIプロセス | 単発の更新が失敗した（到達不能なソースや拒否された認証情報を含む）、またはサーバー上でクエリが失敗した |
-| 5 | CLIプロセス | エクスポートが失敗した |
+`--credentials USER:PASS`はレガシーの認証情報オプションであり、このレガシーパスにのみ残ります。新しいものはすべて§3.4のモードを使います。
 
-単発スクリプトはCLIプロセスの終了コードを調べます。`mad serve`クライアントはJSON応答のメソッドエラーコードを調べます。単発の`refresh`動詞は、すべての更新失敗を4として報告します。認証情報の欠落に対するエンジン自身のエラーは`com.everydayapps.operation.refresh`コード3であり、これはエンジンのエラーコードであって、CLIプロセスの終了コードではありません。`mad serve`の接続メソッドは失敗を3として報告します。個別のコードが重要なのは、このツールの最初の実際の用途がスクリプトであり、スクリプトは「ドキュメントが悪い」と「サーバーがダウンしている」を区別する必要があるからです。
+### 3.10 現在の制限
+
+- ドキュメントの作成や編集はありません：`create`、`madql save`、`madql emit`、`madql apply`、`layout`、`compose`、`labels`、`diff`、`sources capture/compare/apply`はステージ2と3です。
+- ジョブ、対話型シェル、エージェントホストはありません：`job`、`shell`、`mcp`は実装されていません。
+- パラメータはありません：`--param`と`--params`は`E_UNSUPPORTED`で拒否されます。
+- 強制されるTLS検証はまだありません：サーバーソースはトランスポートポリシー`prefer`を記録し、ドライバは設定されたとおりに接続します。
+- 非ルートノードの結果には、このビルドが書いた世代レシートが必要です。ない場合、ルートの最新キャッシュだけが読めます。
+- レポートスコープのローカリゼーション（`--report-locale`、`--labels`、`--time-zone`）とラベル翻訳は実装されていません。
+- CLIのヘルプ見出しとコマンド概要は翻訳済みです。個々のオプション説明とカタログにない診断は英語にフォールバックし、ネイティブスピーカーによるレビュー待ちです。
+- リーフが別のリーフと同じデータベース定義を共有している場合、リフレッシュのエンドポイント上書きは拒否されます。その行を書き換えると、兄弟のバインディングが古いエンドポイントを固定したまま接続先だけが変わるためです。MySQLには`FULL JOIN`がないため、エミュレートせず拒否します。
 
 ---
 
@@ -219,7 +353,7 @@ wrote /tmp/copy.mad (16261 bytes, reproducible)
 
 UIKitなしでコンパイルされる`MADFoundation`、`MADAPI`、`MAD`のビルド構成、およびCLIターゲット自体です。機械的には、`SUPPORTED_PLATFORMS`を`macosx`で拡張し、`LIBRARIES.md` §6のSDKごとのライブラリ検索パスを適用し、上記の3つのファイルレベルの除外を行います。
 
-**Linuxで完了、2026-10-16**（`MAD_LINUX.md` §9 Phase D）。そしてこの方法で行われました。ヘッドレスターゲットは`Linux/CMakeLists.txt`がGNUstepに対してコンパイルする12のフレームワークであり、CLIはそれらの隣のターゲットです。§4.1が`MAD`フレームワークに割り当てた部分——リフレッシュチェーン——はそこへ移動し、予期していなかった部分——`UIDocument`である`MADocument`、その上に`MADCLIDocument`が構築された——は`MADDocumentDataProtocol`の背後にある`MADHeadlessDocument`で解決されます。同じデータ半分であり、ドキュメントライフサイクルもレンダリングするものもありません。`inspect`、`schema`、`query`、`refresh`は両プラットフォームで同じソースです。`export`はPDFでありApple側に残ります（§5.2、§9の段階分け）。macOSターゲットは依然としてTrack 5.1のものですが、今ではそれが欠いていたシームとドキュメントクラスを持っています。
+**Linuxで完了、2026-10-16**（`MAD_LINUX.md` §9 Phase D）。そしてこの方法で行われました。ヘッドレスターゲットは`Linux/CMakeLists.txt`がGNUstepに対してコンパイルする12のフレームワークであり、CLIはそれらの隣のターゲットです。§4.1が`MAD`フレームワークに割り当てた部分——リフレッシュチェーン——はそこへ移動し、予期していなかった部分——`UIDocument`である`MADocument`、その上に`MADCLIDocument`が構築された——は`MADDocumentDataProtocol`の背後にある`MADHeadlessDocument`で解決されます。同じデータ半分であり、ドキュメントライフサイクルもレンダリングするものもありません。`inspect`、`schema`、`query`、`refresh`はすべてのプラットフォームで同じソースです。`export`はどこでもこのシーム上にあります。ネイティブmacOSターゲットはステージ1で出荷されました。`./Mac/build.sh --cli`が同じソースから`Mac/build/mad-cli/mad`を、12の`macosx`フレームワークにリンクしてビルドし、アプリバンドルは同じバイナリを`MAD Designer.app/Contents/MacOS/mad`に運びます。
 
 ---
 
@@ -237,22 +371,22 @@ UIKitなしでコンパイルされる`MADFoundation`、`MADAPI`、`MAD`のビ�
 
 `MAD_FORMAT.md`はドキュメントを記述し、ドキュメントはレポート要素を含みます。エクスポートは拡張ポイントであるべきで、開発者が「新しいドキュメントエクスポートフォーマット（例: PDFおよびJSONへのエクスポート）を作成する」というプロジェクトの明示的な目標に合致します。`<MADReportExporting>`を1つのメソッドで定義し、実装を登録します。そうすれば`--format json`はスイッチ内の新しい分岐ではなく、新しいクラスになります。
 
-**2026-10-16に完了**。§5.1のドライバレジストリがすでに持つ形で行われました。`MADReportExporting.h`がプロトコル（フォーマットの名前、拡張子、`--out`が必要か、このビルドが生成できるか、および1つのエクスポートメソッド）、`MADReportExporterRegistry`がルックアップであり、各エクスポーターは`+load`で自身を登録します。したがって、プロセスが持つフォーマットはリンクしたものであり、CLIは名前で1つを要求します。`text`、`csv`、`json`はフレームワーク自身のもの（`MADReportExporterText/CSV/JSON`、純粋なFoundation、両プラットフォーム）です。`MADReportExportSource`はドキュメントを列と行として読む唯一の場所であり、フォーマットがドキュメントとは何かについて意見を異にすることはできません。`MADReportExportWriter`はバイトがファイルまたは標準出力に到達する唯一の場所です。
-
-`json-report`、`html`、`html-flow`もシーム上にあり、レンダー半分のプロトコル（`MADDocumentRenderProtocol`。行を準備し、フォーマットし、フォーマッタを引き渡せるドキュメント）と1つのページウォーク（`MADReportPageBuilder`）の上に構築されています。**`pdf`も同様にシーム上にあります**。`MADReportExporterPDF`はどこでも登録され、その本体はCore Graphics（Appleのもの）であり、Apple以外では理由とともに`+isAvailable NO`と答えます（`MAD_LINUX.md` §10.2。Linuxライターが次のステップです）。CLIにはローカルの腕が残っていません。`pdf`を含むすべてのフォーマットはレジストリでルックアップされます。
+**2026-10-16に完了**。§5.1のドライバレジストリがすでに持つ形で行われました。`MADReportExporting.h`がプロトコル（フォーマットの名前、拡張子、`--out`が必要か、このビルドが生成できるか、および1つのエクスポートメソッド）、`MADReportExporterRegistry`がルックアップであり、各エクスポーターは`+load`で自身を登録します。したがって、プロセスが持つフォーマットはリンクしたものであり、CLIは名前で1つを要求します。`text`、`csv`、`json`はフレームワーク自身のもの（`MADReportExporterText/CSV/JSON`、純粋なFoundation、すべてのプラットフォーム）です。`MADReportExportSource`はドキュメントを列と行として読む唯一の場所であり、フォーマットがドキュメントとは何かについて意見を異にすることはできません。`MADReportExportWriter`はバイトがファイルまたは標準出力に到達する唯一の場所です。CLIにはローカルのエクスポート用の腕がありません。`pdf`を含むすべてのフォーマットはレジストリでルックアップされます。
 
 ### 5.4 認証情報
 
-CLIは決してプロンプトを出してはなりません。`--credentials`を受け取り、キーチェーンは読みません。認証情報を必要とするソースは、フラグなしでは単発更新の終了コード4で失敗します。`--no-keychain`は互換性のために受け付けられ、ヘッドレスビルドはキーチェーンをリンクしないため効果はありません。
+ステージ1のモデルは§3.4にあります。1つの選択されたモード、プラットフォームストアまたはサービスマップ内のプロファイルとバインディング、自動化のための1回使用入力、秘密が解放される前のエンドポイント固定です。CLIはステージ1コマンドでパスワードを決してargvに置きません。レガシーの`--credentials`オプションはレガシーパスでのみ存続し、そこでは診断から秘匿されます。macOSとWindowsのアプリケーションは独自の認証情報UIを保ちます。CLIのネイティブストアはKeychainまたはCredential Managerであり、アプリのキーチェーンスキーマではなく、Linuxビルドにはネイティブストアがありません。
 
 ### 5.5 実行する: Linuxイメージ
 
-`Linux/build.sh --runtime`は`mad-cli:latest`をビルドします。CLIをPATHに置き、それがリンクする共有ライブラリとSqlite3サンプルデータベースを含むランタイム専用レイヤーです——コンパイラ、ソース、テストバイナリはありません（ディスク上283 MB。内容は`Linux/README.md`）。ドキュメントは保存されず、マウントされます。
+`Linux/build.sh --runtime`は`mad-cli:latest`をビルドします。CLIをPATHに置き、それがリンクする共有ライブラリ、Sqlite3サンプルデータベース、`/usr/local/share/mad/messages/Messages.json`のメッセージカタログを含むランタイム専用レイヤーです——コンパイラ、ソース、テストバイナリはありません（ディスク上283 MB。内容は`Linux/README.md`）。ドキュメントは保存されず、マウントされます。
 
 	docker run --rm -v "$PWD/CLI/Fixtures":/docs:ro mad-cli:latest \
 		mad inspect /docs/London.portable.mad
 	docker run --rm -v "$PWD/CLI/Fixtures":/docs:ro mad-cli:latest \
 		mad refresh /docs/MySQL.employees.mad --credentials root:root --rows 50
+
+ステージ1のコマンドは同じイメージで実行されます。`mad demo`、`mad run --bindings`、`mad check`、`mad plan`、`sources list`、`result`、その他§3のものです。ヘッドレス呼び出し元は`--credential-map`/`--credential-dir`または1回使用入力で認証情報を供給します。イメージにはネイティブユーザーストアがありません。
 
 イメージは（2026-10-26、以前の未公開決定を覆して）`ghcr.io/mthomason/mad`として公開され、`latest`とコミットの短いSHAでタグ付けされ、masterへのプッシュごとに（および`workflow_dispatch`で）`.github/workflows/publish-image.yml`によってプッシュされます。公開タグは**linux/amd64**で、CIがubuntu-latest上でビルドします。Macのローカル`mad-cli:latest`はarm64であり、Appleシリコンでは公開タグに`--platform linux/amd64`が必要です（エミュレーション下で実行。フラグなしではプルが`no matching manifest`で失敗します）。公開イメージに対する同じ動詞:
 
@@ -261,7 +395,7 @@ CLIは決してプロンプトを出してはなりません。`--credentials`�
 
 Sqlite3ドキュメントは、保存されたデータベース名をユーザーごとのApplication Supportディレクトリで解決します。イメージでは`/root/GNUstep/Library/ApplicationSupport`であり、`chinook.sqlite3`がそこにあるため、LondonとMusicのフィクスチャはセットアップなしでリフレッシュできます。行キャッシュは同じホームの下にあり、コンテナごとです。すべてのエクスポートがドキュメント自体をリフレッシュするため、キャッシュが実行間で永続化する必要はありません。公開イメージ内のLGPLコンポーネントは再リンクの申し出を義務付けます。`ThirdParty/Licenses/README.md`の書面による申し出がイメージを名指しします（`THIRD_PARTY_LICENSES.md` §9がレジスタエントリです）。
 
-`Linux/build.sh --verify`はイメージを再ビルドし、反復可能なチェックを実行します。フィクスチャに対する6つの動詞すべて、各フォーマットの固定ダイジェスト、`pdf`の拒否、ライターのバイト、終了コードです（`Linux/verify-cli.sh`。`--live`は3つのライブデータベースを追加します）。
+`Linux/build.sh --verify`はイメージを再ビルドし、反復可能なチェックを実行します。フィクスチャに対する6つの動詞すべて、各フォーマットの固定ダイジェスト、`pdf`の構造チェック、ライターのバイトと終了コード、そしてステージ1プロセススイート（`CLI/Tests/run-cli-tests.sh`。`--live`は3つのライブデータベースを追加します）。
 
 ---
 
@@ -273,7 +407,9 @@ Sqlite3ドキュメントは、保存されたデータベース名をユーザ�
 2. **v0可読性。** 両方の出荷サンプルに対する`mad inspect`が成功し、`MAD_FORMAT.md` §2の値を報告しなければなりません。チェックポイントされていないWALを含み、これはWALの危険が無視されるのではなく報告されていることを証明するアサーションです。
 3. **キャッシュなしのラウンドトリップ。** ドキュメントを開き、リフレッシュし、エクスポートし、閉じ、再度開きます。2回目のオープンはネットワークを必要としてはなりません。これはフォーマットドキュメントの§5——キャッシュは派生かつ外部である——を固定します。
 4. **スケール。** ローカルSQLiteソースに対して`mad refresh --rows 200000`を実行し、ベンチマークが使うのと同じ上限に対してアサートします。CLIが静かに遅いパスになってはなりません。
-5. **終了コード。** §3の表の各行に1つのテスト、意図的に壊れた入力で駆動します。
+5. **終了コード。** 文書化された終了クラスを、意図的に壊れた入力で駆動します。
+
+ステージ1はCLIの隣にプロセスレベルのスイートを追加します。`CLI/Tests/run-cli-tests.sh`はビルド済みバイナリに対してディスカバリ、オフラインデモ、run/check/plan、sources、行フォーマット、レポート検査、キャッシュ読み取りを駆動します。`run-output-tests.sh`はテーブルと行ライターを固定し、`run-localization-tests.sh`はロケール選択とメッセージレジストリを固定します。macOSでは最初のものが`Mac/build/mad-cli/mad`に対して実行されます。Linuxイメージでは`Linux/verify-cli.sh`の内側で実行されます。
 
 フィクスチャはテストするサンプルの隣にあります。ライブのMySQL、SQL Server、PostgreSQLサーバーを必要とするテストは、到達できない場合に**スキップ**します。`MADMySQLLiveTests.m`、`MADTdsClientLiveTests.m`、`MADPostgresLiveTests.m`の既存の慣習に従います。
 
@@ -292,12 +428,12 @@ Sqlite3ドキュメントは、保存されたデータベース名をユーザ�
 | 6 | `mad export`（最初はPDF） | フェーズ5 |
 | 7 | ラウンドトリップフィクスチャをテストマトリックスに配線 | フェーズ6 |
 
-フェーズ4〜6は難易度ではなく依存関係で順序付けられています。`inspect`はコンテナだけを必要とし、`query`はドキュメントモデルを必要とし、`refresh`はデータベース接続を必要とします。
+フェーズ4〜6は難易度ではなく依存関係で順序付けられています。`inspect`はコンテナだけを必要とし、`query`はドキュメントモデルを必要とし、`refresh`はデータベース接続を必要とします。ステージ1（レジストリ表面、MADQL、認証情報、世代、ネイティブmacOSビルド）は同じフェーズの上に重ねられ、フォーマットを変えません。
 
 ---
 
 ## 8. 未解決の問い
 
-1. **CLIは出荷されるのか、それとも開発者ツールなのか。** これはコード署名、公証、インストーラが必要かどうか、そして`--credentials`が平文引数を受け入れてよいのかファイル記述子を取らなければならないのかを決めます。
-2. **`mad`は外部ファイルから行キャッシュを受け入れるべきか。** パックされた`.mad`（フォーマットドキュメントの§8.3）はオフラインエクスポートを可能にします。まだ必要とするものはありません。
-3. **JSONエクスポートの形状は何か。— 2026-10-16に回答: 両方、レポート半分は独自のフォーマットとして。** `--format json`はデータ契約であり、`--format json-report`はレンダリングされたレポートを追加メンバーとして加えます。形状は`MADReportExporterJSON.h`にあり、`MADReportExporterJSON`（データ半分、両プラットフォーム）と`MADReportExporterJSONReport`（レポートメンバー、レンダー半分がある場所）で実装されています。その列はクエリ自身のもので、SELECTリストが定義する順序——列エイリアス、ソート済み（`BUGS.md`、SELECTリストのエントリ）——であり、値はJSON型を保ちます。数値は数値、NULLは`null`、日付はISO 8601、バイナリはbase64です。
+1. **CLIは出荷されるのか、それとも開発者ツールなのか。** macOSについては回答済みです。CLIは`Mac/build.sh --cli`でビルドされ、`--install-cli DIR`でインストールされ、`MAD Designer.app`にバンドルされます。コード署名と公証はパッケージングの決定として残ります。
+2. **`mad`は外部ファイルから行キャッシュを受け入れるべきか。** パックされた`.mad`（フォーマットドキュメントの§8.3）はオフラインエクスポートをポータブルにします。ステージ1は公開済みキャッシュと保持された世代を読み、外部キャッシュファイルは読みません。
+3. **JSONエクスポートの形状は何か。— 2026-10-16に回答: 両方、レポート半分は独自のフォーマットとして。** `--format json`はデータ契約であり、`--format json-report`はレンダリングされたレポートを追加メンバーとして加えます。形状は`MADReportExporterJSON.h`にあり、`MADReportExporterJSON`（データ半分、すべてのプラットフォーム）と`MADReportExporterJSONReport`（レポートメンバー、レンダー半分がある場所）で実装されています。その列はクエリ自身のもので、SELECTリストが定義する順序——列エイリアス、ソート済み（`BUGS.md`、SELECTリストのエントリ）——であり、値はJSON型を保ちます。数値は数値、NULLは`null`、日付はISO 8601、バイナリはbase64です。

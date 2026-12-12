@@ -25,6 +25,38 @@ Or download [**MAD-Designer-macOS.dmg**](https://github.com/mthomason/MAD/releas
 
 You can also build, run, and debug the application directly in Xcode by opening `Reports.xcworkspace`, selecting the **`MAD Designer Mac`** shared scheme, and choosing the **My Mac** destination.
 
+## The Command-Line Tool
+
+`./Mac/build.sh --cli` builds the native `mad` from the same `CLI/Source` tree the Linux and Windows builds compile, linked against the twelve `macosx` frameworks and using `MADHeadlessDocument`. The default build also builds the frameworks first; add `--no-frameworks` to reuse the ones already in the derived-data products.
+
+The output is `Mac/build/mad-cli/`:
+
+* `mad` — the executable, with `-rpath @executable_path/Frameworks`;
+* `Frameworks/` — the twelve framework bundles the binary links;
+* `MADBuildInfo.plist` — the generated identity `mad version` reports;
+* `Resources/Messages.json` — the English message registry and the five translations.
+
+Install it under a prefix with `--install-cli DIR`:
+
+```sh
+./Mac/build.sh --cli --install-cli "$HOME/.local"
+"$HOME/.local/bin/mad" version
+```
+
+The install writes `DIR/bin/mad` and `DIR/bin/MADBuildInfo.plist`, `DIR/lib/mad/Frameworks`, and `DIR/share/mad/messages/Messages.json`; `DIR/bin/Frameworks` is a relative symlink to the library directory, so the binary runs from the prefix without an environment variable.
+
+The application bundle built by `--smoke-test` or `--package` also carries the command-line tool at `MAD Designer.app/Contents/MacOS/mad`, with the message catalog in `Contents/Resources/Messages.json` and its identity in `Contents/MacOS/MADBuildInfo.plist`. The app and the terminal install are the same CLI sources and the same bundled frameworks.
+
+Three test scripts cover the CLI. They need no simulator and no database server:
+
+```sh
+CLI/Tests/run-cli-tests.sh            # Stage 1 process checks against Mac/build/mad-cli/mad
+CLI/Tests/run-output-tests.sh         # table and row-writer tests
+CLI/Tests/run-localization-tests.sh   # locale selection and the message registry
+```
+
+`run-cli-tests.sh` takes an optional path to `mad`, or `MAD_BIN`; it sets `MAD_CLI_MESSAGES` to `CLI/Resources/Messages.json` unless the variable is already set, and `MAD_TEST_DOC` selects the document it copies and refreshes (the checked-in `Samples/Reports/Chinook-Standard.mad` by default).
+
 ## Layout
 
 * `Mac/Source/` — `AppKit` application, `NSDocument` architecture, and the three workspaces:

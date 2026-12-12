@@ -306,6 +306,35 @@ ou neutras em bytes no Linux; a CI Linux e as suítes Apple são os portões):
   constantes de formato de documento diretamente, para que um processo que vincule apenas Sqlite3 ainda possa
   mapear um `driverID` armazenado para um tipo. (A Fase 3b removeu essa proteção — veja §6c.)
 
+### 6b.3 A CLI da Etapa 1 (2026-12-12)
+
+O `build.ps1` percorre `CLI/Source` recursivamente (`Core/`, `Commands/`, `Credentials/`,
+`Output/`) e compila cada `.m` em `mad.exe`, então o binário carrega toda a
+superfície baseada em registro: `run`/`check`/`plan` e os aliases `madql`, `sources
+list|show|test|schema`, `demo`, as operações de relatório, a família `credentials`
+e os comandos de descoberta. A compilação copia `CLI/Resources/Messages.json` para
+`Resources/Messages.json` ao lado de `mad.exe`; a busca padrão da CLI o encontra
+ali, então `--locale`, `locales list` e a ajuda traduzida funcionam sem uma
+variável de ambiente.
+
+O provedor de credenciais é `MADWindowsCredentialProvider`, construído sobre o Gerenciador de
+Credenciais do Win32 (`CredReadW`/`CredWriteW`/`CredDeleteW`): cada versão de perfil
+é um item `CRED_TYPE_GENERIC` chamado `MAD/v2/<profile>/<version>`, com o envelope
+de segredo no blob e uma verificação de 2.560 bytes no envelope codificado. `--store user`
+o seleciona. `--credential-map` mais `--credential-dir` seleciona o mapa de serviços
+somente leitura, e `--credentials-stdin`/`--password-stdin` com `--expect-endpoint` fornece
+uma credencial de uso único. O `--prompt` interativo não está implementado nesta compilação e
+relata que um mapa de serviços deve ser usado.
+
+**Entrega de verificação.** A verificação nativa no Windows da Etapa 1 ainda precisa da
+estação de trabalho: `Windows/Engine/build.ps1` compila os frameworks e o `mad.exe` e executa
+as suítes portadas mais o teste rápido, e a suíte de processos da CLI precisa ser executada
+contra esse binário como parte da mesma entrega. O `.github/workflows/windows.yml` hospedado
+não compila esta revisão: ele testa o cliente .NET e o aplicativo contra o ativo pré-compilado
+`mad-windows-x64.zip` anexado à versão `v0.8.0`, que antecede a Etapa 1, e seu portão de
+capacidades verifica apenas `query-composition`. Não leia uma execução hospedada verde como uma
+verificação da Etapa 1 no Windows.
+
 ## 6c. Fase 3b — os drivers, o BDHost e os fixtures ativos
 
 A Fase 3b adiciona os quatro drivers de banco de dados e as bibliotecas C que eles vinculam:

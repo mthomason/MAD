@@ -307,6 +307,36 @@ or byte-neutral on Linux; the Linux CI and Apple suites are the gates):
   document-format constants directly, so a process linking only Sqlite3 can still
   map a stored `driverID` to a type. (Phase 3b removed this guard — see §6c.)
 
+### 6b.3 The Stage 1 CLI (2026-12-12)
+
+`build.ps1` walks `CLI/Source` recursively (`Core/`, `Commands/`, `Credentials/`,
+`Output/`) and compiles every `.m` into `mad.exe`, so the binary carries the whole
+registry-based surface: `run`/`check`/`plan` and the `madql` aliases, `sources
+list|show|test|schema`, `demo`, the report operations, the `credentials` family,
+and the discovery commands. The build copies `CLI/Resources/Messages.json` to
+`Resources/Messages.json` beside `mad.exe`; the CLI's default search finds it
+there, so `--locale`, `locales list` and the translated help work without an
+environment variable.
+
+The credential provider is `MADWindowsCredentialProvider`, built on Win32
+Credential Manager (`CredReadW`/`CredWriteW`/`CredDeleteW`): each profile version
+is a `CRED_TYPE_GENERIC` item named `MAD/v2/<profile>/<version>`, with the secret
+envelope in the blob and a 2,560-byte check on the encoded envelope. `--store user`
+selects it. `--credential-map` plus `--credential-dir` selects the read-only service
+map, and `--credentials-stdin`/`--password-stdin` with `--expect-endpoint` supplies
+a one-use credential. Interactive `--prompt` is not implemented in this build and
+reports that a service map should be used.
+
+**Verification handoff.** The native Windows verification of Stage 1 still needs the
+workstation: `Windows/Engine/build.ps1` builds the frameworks and `mad.exe` and runs
+the ported suites plus the smoke test, and the CLI process suite has to be run
+against that binary as part of the same handoff. The hosted
+`.github/workflows/windows.yml` does not build this revision: it tests the .NET
+client and app against the prebuilt `mad-windows-x64.zip` asset attached to the
+`v0.8.0` release, which predates Stage 1, and its capability gate only checks
+`query-composition`. Do not read a green hosted run as a Stage 1 Windows
+verification.
+
 ## 6c. Phase 3b — the drivers, BDHost and the live fixtures
 
 Phase 3b adds the four database drivers and the C libraries they link:

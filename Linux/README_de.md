@@ -386,6 +386,22 @@ whole-archive und läuft im Image:
 	/build/mad query   <document.mad>
 	/build/mad refresh --credentials user:pass <document.mad>
 
+**Stage-1-Kommandos laufen auch hier (2026-12-12).** Dieselbe Binärdatei trägt die
+registerbasierte Oberfläche: `run`/`check`/`plan` (und die `madql`-Aliase), `sources
+list|show|test|schema`, `demo`, `inspect`/`describe`/`query`/`validate`/`refresh`/`result`/`export`/`write`, die
+`credentials`-Familie und die Discovery-Kommandos (`help`, `version --json`, `capabilities`,
+`contract`, `completion`, `doctor`, `formats list|show`, `locales list`). `mad run` braucht
+überhaupt kein Dokument: es bindet Quellennamen aus einer Bindungsdatei und führt ein
+MADQL-Programm aus.
+
+Die headless Zugangsdaten-Geschichte ist die Service-Map und die Einmal-Eingabe. Das Image hat
+keinen nativen Benutzerspeicher, also meldet `--store user` den stabilen Grund
+`libsecret_absent`; ein Skript liefert `--credential-map`/`--credential-dir` (oder ein
+systemd-`CREDENTIALS_DIRECTORY`) für gespeicherte Dienst-Geheimnisse oder
+`--credentials-stdin`/`--password-stdin` mit `--expect-endpoint` für ein
+Einmal-Zugangsdatum. In einem headless Container gibt es keine Eingabeaufforderung, und auf
+einem Stage-1-Kommando wird kein Geheimnis in argv akzeptiert.
+
 `export` ist das eine Verb, das hier nicht vorkommt: PDF ist ein
 Core-Graphics-Kontext, gezeichnet von einem `UIPrintPageRenderer`, also bleibt es
 auf Apple und sagt das auch (`docs/developers/build/linux.md` §5.2; die Entscheidung
@@ -587,6 +603,9 @@ Das Image enthält:
   und libBlocksRuntime —, plus GNUsteps Runtime-Verzeichnisse und -Konfiguration.
   Die anderen C-Bibliotheken (sqlite3, freetds, openssl, zlib, bzip2, libarchive,
   mariadb, postgres) sind statisch und bereits im Binary;
+* `/usr/local/share/mad/messages/Messages.json`, die CLI-Meldungsregistratur mit
+  den sechs Sprachen (`en`, `zh-Hans`, `ja`, `pt-BR`, `de`, `es`), die die
+  Binärdatei über `../share/mad/messages` findet;
 * keine Share-Daten von mysqlclient: Connector/C bettet seine
   Client-Fehlermeldungen ein und installiert keine `share/`-Dateien;
 * `chinook.sqlite3` unter `/root/GNUstep/Library/ApplicationSupport/`, wo der
@@ -618,10 +637,12 @@ Dokument) im eigenen Application-Support-Verzeichnis dieses Benutzers.
 
 **`--verify` ist die wiederholbare Prüfung.** Es baut das Runtime-Image neu und
 führt `Linux/verify-cli.sh` darin mit read-only eingebundenem Repository aus: die
-sechs Verben, jedes Exportformat gegen seinen fixierten Digest, die Verweigerung
-von `pdf`, die Bytes des `--reproducible`-Writers, die Exit-Codes und die Form
-des Images selbst (kein clang, cmake, git oder Build-Baum). 41 Prüfungen; bei
-jedem Fehler endet es mit einem Wert ungleich null.
+sechs Legacy-Verben, jedes Exportformat gegen seinen fixierten Digest, die
+strukturelle Prüfung von `pdf`, die Bytes des `--reproducible`-Writers, die
+Exit-Codes, die Form des Images selbst (kein clang, cmake, git oder Build-Baum)
+und die Stage-1-Kommandooberflächen-Suite (`CLI/Tests/run-cli-tests.sh`,
+ausgeführt mit dem installierten `mad` und dem installierten Meldungskatalog).
+Das Skript endet bei jedem Fehler mit einem Wert ungleich null.
 
 	./Linux/build.sh --verify
 	...

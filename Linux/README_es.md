@@ -351,6 +351,20 @@ con whole-archive y se ejecuta en la imagen:
 	/build/mad query   <document.mad>
 	/build/mad refresh --credentials user:pass <document.mad>
 
+**Los comandos de la Etapa 1 también se ejecutan aquí (2026-12-12).** El mismo binario lleva la
+superficie basada en el registro: `run`/`check`/`plan` (y los alias `madql`), `sources list|show|test|schema`,
+`demo`, `inspect`/`describe`/`query`/`validate`/`refresh`/`result`/`export`/`write`, la
+familia `credentials`, y los comandos de descubrimiento (`help`, `version --json`, `capabilities`,
+`contract`, `completion`, `doctor`, `formats list|show`, `locales list`). `mad run` no necesita
+ningún documento: vincula los nombres de origen desde un archivo de vinculaciones y ejecuta un programa MADQL.
+
+La historia de credenciales sin interfaz es el mapa de servicio y la entrada de un solo uso. La imagen no tiene
+almacén de usuario nativo, así que `--store user` informa el motivo estable `libsecret_absent`; un script suministra
+`--credential-map`/`--credential-dir` (o un `CREDENTIALS_DIRECTORY` de systemd) para secretos de servicio
+almacenados, o `--credentials-stdin`/`--password-stdin` con `--expect-endpoint` para una
+credencial de un solo uso. No hay solicitud interactiva en un contenedor sin interfaz, y ningún secreto se acepta en
+argv en un comando de la Etapa 1.
+
 `export` es el único verbo que no está aquí: el PDF es un contexto de Core Graphics dibujado por
 un `UIPrintPageRenderer`, así que se queda en Apple y lo dice (`docs/developers/build/linux.md` §5.2;
 la decisión del renderizador es de la Fase E).
@@ -530,6 +544,9 @@ La imagen contiene:
   y libBlocksRuntime, más los directorios de ejecución y la configuración de GNUstep. Las
   demás bibliotecas C (sqlite3, freetds, openssl, zlib, bzip2, libarchive,
   mariadb, postgres) son estáticas y ya están dentro del binario;
+* `/usr/local/share/mad/messages/Messages.json`, el registro de mensajes de la CLI con
+  los seis idiomas (`en`, `zh-Hans`, `ja`, `pt-BR`, `de`, `es`), que el
+  binario encuentra mediante `../share/mad/messages`;
 * ninguno de los datos de `share` de mysqlclient: Connector/C incorpora sus mensajes
   de error de cliente y no instala archivos en `share/`;
 * `chinook.sqlite3` en `/root/GNUstep/Library/ApplicationSupport/`, donde se resuelve el nombre
@@ -559,10 +576,12 @@ se ejecuta como root; una ejecución con `--user` necesita la base de datos de m
 el directorio Application Support propio de ese usuario.
 
 **`--verify` es la comprobación repetible.** Reconstruye la imagen de ejecución y ejecuta
-`Linux/verify-cli.sh` en ella con el repositorio montado en solo lectura: los seis
-verbos, cada formato de exportación contra su resumen fijado, la negativa de `pdf`, los
-bytes del escritor `--reproducible`, los códigos de salida y la forma de la propia imagen (sin
-clang, cmake, git ni árbol de compilación). 41 comprobaciones; termina con un código distinto de cero en cualquier fallo.
+`Linux/verify-cli.sh` en ella con el repositorio montado en solo lectura: los seis verbos
+heredados, cada formato de exportación contra su resumen fijado, la comprobación estructural de `pdf`, los
+bytes del escritor `--reproducible`, los códigos de salida, la forma de la propia imagen (sin
+clang, cmake, git ni árbol de compilación) y la suite de la superficie de comandos de la Etapa 1
+(`CLI/Tests/run-cli-tests.sh`, ejecutada con el `mad` instalado y el catálogo de mensajes
+instalado). El script termina con un código distinto de cero en cualquier fallo.
 
 	./Linux/build.sh --verify
 	...

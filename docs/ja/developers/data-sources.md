@@ -119,10 +119,15 @@ SQLite はサーバーではなくファイルです。ドライバーが消費�
 | --- | --- | --- | --- |
 | macOS と iOS のアプリ | Apple キーチェーンの汎用パスワード。ユーザー名は `u:<key>`、パスワードは `p:<key>` というサービス。アカウントは `Client Database Username` または `Client Database Password` | `connectionString`。macOS は保存された `key` とドライバー識別子も試す | iOS は入力を求める。macOS はエラーを報告して入力を求める |
 | Windows アプリ | Windows 資格情報マネージャーの汎用資格情報。ターゲットは `MAD/<driver>:<host>:<port>/<database>` | そのターゲット。たとえば `MAD/mysql:127.0.0.1:13306/employees` | アプリはコンポジションのソースについて入力を求め、接続ウィンドウが通常のレポートの認証情報を提供する |
-| Linux または Windows の `mad` と `mad serve` | なし | 該当なし | 呼び出し元が秘密を提供する必要がある。更新は失敗する |
+| `mad` CLI（ステージ1） | ネイティブ: macOSではAppleキーチェーン、WindowsではWindows資格情報マネージャー。Linuxではネイティブストアなし。サービスマップ: 読み取り専用のエンベロープファイル。 | ネイティブ: インデックスのプロファイルIDとバージョン。サービスマップ: プロファイルの`secretRef`。 | 有効なエンドポイントがバインディングとプロファイルに一致する場合のみ解放される。それ以外は接続前に更新が失敗する。 |
+| `mad serve` | なし。呼び出し元がリクエストごとに秘密を提供する。 | 該当なし。 | 更新は失敗し、ソースを名指す。 |
 | ドキュメント自身のセッション | メモリ内の `MADCredential`。接続文字列またはクエリ識別子でキー付け | 永続化されない | 該当なし |
 
-キーチェーンの名前は `MADKeyChainUsernameAccountDesc` と `MADKeyChainPasswordAccountDesc` で、サービスは `MADFoundation/Source/MADKeyChain.m:30` にあります（`u:` と `p:` の接頭辞）。Windows のストアは `WindowsCredentialStore`（`Windows/App/Mad.Designer.Windows/Infrastructure/WindowsCredentialStore.cs:10`）で、ターゲットが `MAD/` で始まる汎用資格情報に対して `CredRead`、`CredWrite`、`CredDelete` を呼びます。Windows のターゲットは `serve` のワイヤトークン（`mysql`、`sqlserver`、`postgres`）を使い、保存された `driverID`（`MySQL`、`TDS`、`PostgreSQL`）は使いません。現在の Windows ターゲットは SQL Server インスタンス（`server`）を省略していますが、Apple の `connectionString` はそれを含みます。二つの名前は交換できず、どちらも `.mad` 形式の一部ではありません。
+ステージ1のCLIは平文のパスワードデータベースを持ちません。ネイティブプロファイルは正規化されたエンドポイントと秘密のバージョンを記録し、バインディングはストアスコープ、種類、正規パス、ソースキー、期待エンドポイントを記録します。秘密のエンベロープはキーチェーンまたは資格情報マネージャーにあり、インデックスにはありません。Linuxはネイティブプロバイダーをコンパイルしないため（`--store user`は`libsecret_absent`を報告）、ヘッドレスではサービスマップと1回使用入力を使います。保存済みの資格情報は、有効なエンドポイントがバインディングとプロファイルに一致する場合にのみ解放されます。`--credentials USER:PASS`は`refresh`と`export`のレガシー形式にのみ残り、ステージ1のコマンドは拒否します。
+
+CLIのネイティブプロバイダーは独自の名前空間を使います。キーチェーンのサービス`com.everydayapps.mad.cli`とアカウント`<profileId>/<versionId>`、資格情報マネージャーのターゲット`MAD/v2/<profile>/<version>`です。以下に説明するアプリのストアは別です。
+
+アプリのキーチェーン名は `MADKeyChainUsernameAccountDesc` と `MADKeyChainPasswordAccountDesc` で、そのサービスは `MADFoundation/Source/MADKeyChain.m:30` にあります（`u:` と `p:` の接頭辞）。アプリのWindowsストアは `WindowsCredentialStore`（`Windows/App/Mad.Designer.Windows/Infrastructure/WindowsCredentialStore.cs:10`）で、ターゲットが `MAD/` で始まる汎用資格情報に対して `CredRead`、`CredWrite`、`CredDelete` を呼びます。Windows のターゲットは `serve` のワイヤトークン（`mysql`、`sqlserver`、`postgres`）を使い、保存された `driverID`（`MySQL`、`TDS`、`PostgreSQL`）は使いません。現在の Windows ターゲットは SQL Server インスタンス（`server`）を省略していますが、Apple の `connectionString` はそれを含みます。二つの名前は交換できず、どちらも `.mad` 形式の一部ではありません。
 
 `RptqDatabaseCredentals.domain` は、ドキュメントが持つことのできる唯一のアカウント情報です。秘密でないユーザー名のヒントであり、サンプルドキュメントはそこに `root`、`mad`、`sa` を保存し、`document-info` はそれを `usernameHint` として公開し、Windows の接続シートはそれを事前入力します。パスワードでも検索キーでもありません。
 

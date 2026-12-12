@@ -88,14 +88,16 @@ ist der Test.
 
 ## Die CLI steuern
 
-[Das Kommandozeilenwerkzeug `mad`](cli.html) ist dieselbe Engine mit Verben: `inspect`,
-`schema`, `query`, `refresh`, `export`, `write` und das JSON-Protokoll `serve`.
-Die CLI läuft unter Linux und Windows; das veröffentlichte Container-Image ist
-`linux/amd64`. Unter macOS ist sie ein Entwickler-Build, der über den
-iOS-Simulator läuft (`CLI/build.sh` und `xcrun simctl spawn booted`); sie ist kein natives
-macOS-Binary.
+[Das Kommandozeilenwerkzeug `mad`](cli.html) ist dieselbe Engine mit Verben: `run`,
+`check`, `plan` und die `madql`-Aliase; `sources`, `demo`; `inspect`, `schema`,
+`describe`, `query`, `validate`, `refresh`, `result`, `export` und `write`; die
+`credentials`-Familie; Discovery; und das JSON-Protokoll `serve`. Die CLI baut
+nativ unter macOS (`./Mac/build.sh --cli`), Linux (das Runtime-Image) und Windows
+(`mad.exe`). [Das Tutorial für den ersten Lauf](../tutorials/cli-first-run.html) führt von
+`mad demo` über einen Zwei-Quellen-Join, eine Berichtsaktualisierung, einen gepinnten Export und eine Service-Map.
 
-Der zukünftige Vertrag — die vorgeschlagenen One-Shot-Befehle, die Credential-Bindung und die Plattformmatrix — steht in [der `mad`-Kommando-Schnittstelle (Entwurf)](cli-spec.html).
+Der zukünftige Vertrag — die verbleibenden One-Shot-Befehle, die Credential-Bindung
+und die Plattformmatrix — steht in [der `mad`-Kommando-Schnittstelle (Entwurf)](cli-spec.html).
 
 ## Einen Treiber hinzufügen
 
@@ -172,7 +174,9 @@ Die headless Engine hat eigene Builds:
   speichert, wie jeder Treiber sie liest und woher die Anmeldeinformationen kommen.
 * [SQL in den Abfragedesigner einfügen](sql-entry.html) — die unterstützte Teilmenge,
   der Parser und der Apply-Pfad.
-* [MADQL (Entwurf)](madql-spec.html) — der vorgeschlagene Text zur Abfragedefinition, seine Darstellbarkeitsregeln und sein Round-Trip-Korpus.
+* [MADQL (implementierte Stage-1-Teilmenge)](madql-spec.html) — der ausgelieferte eigenständige
+  Abfragetext und seine Grammatik, plus das vorgeschlagene Bearbeitungsprofil für vorhandene
+  Dokumente und seinen Round-Trip-Korpus.
 * [Die MADDataTable-Architektur](architecture/data-table.html) — der
   Datenbanktabellen-Klassencluster über die Frameworks hinweg.
 * [Die MADModel-Schicht](architecture/model-layer.html) — das Dokument-Read-Modell

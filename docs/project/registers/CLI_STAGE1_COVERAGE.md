@@ -206,7 +206,7 @@ result.  Rows not mentioned remain as recorded.
 `run` (alias `madql run`), `check` (alias `madql check`), `plan`
 (alias `madql plan`), `sources list|show|test|schema`, `inspect`, `schema`,
 `describe`, `query`, `validate`, `refresh`, `result`, `export`, `write`,
-`formats list|show`, `locales list`, `credentials status|add|list|check|remove|link|uses|rotate|disable|delete|template`,
+`formats list|show`, `locales list`, `credentials status|add|list|check|remove|link|uses|rotate|enable|disable|delete|template`,
 and the legacy `serve`.  `refresh` accepts per-invocation endpoint overrides
 (`--source`, `--host`, `--port`, `--database`); they apply to that run only and
 do not rewrite the document or a credential binding.

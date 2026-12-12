@@ -156,6 +156,14 @@ Die zusätzlichen Windows-`Compat`-Shims sind `unistd.h`, `dirent.h`, `libgen.h`
 * `MADArchiveManager.m`, `MADStore.m` und `MADCLIInspect.m` verwenden `NSString -UTF8String`, wo sie `-fileSystemRepresentation` nahmen (GNUsteps NSString-Schreibweise liefert unter Windows UTF-16).
 * Das `+Identifier:` von `MADDatabaseConnection+Constructor.m` gibt die vier Dokumentformat-Konstanten direkt zurück, sodass ein Prozess, der nur Sqlite3 linkt, eine gespeicherte `driverID` trotzdem auf einen Typ abbilden kann. (Phase 3b entfernte diesen Guard — siehe §6c.)
 
+### 6b.3 Die Stage-1-CLI (2026-12-12)
+
+`build.ps1` durchläuft `CLI/Source` rekursiv (`Core/`, `Commands/`, `Credentials/`, `Output/`) und kompiliert jede `.m` in `mad.exe`, sodass die Binärdatei die ganze registerbasierte Oberfläche trägt: `run`/`check`/`plan` und die `madql`-Aliase, `sources list|show|test|schema`, `demo`, die Berichtsoperationen, die `credentials`-Familie und die Discovery-Kommandos. Der Build kopiert `CLI/Resources/Messages.json` nach `Resources/Messages.json` neben `mad.exe`; die Standardsuche der CLI findet sie dort, sodass `--locale`, `locales list` und die übersetzte Hilfe ohne eine Umgebungsvariable funktionieren.
+
+Der Zugangsdaten-Provider ist `MADWindowsCredentialProvider`, gebaut auf dem Win32 Credential Manager (`CredReadW`/`CredWriteW`/`CredDeleteW`): jede Profilversion ist ein `CRED_TYPE_GENERIC`-Element namens `MAD/v2/<profile>/<version>`, mit dem Geheimnis-Envelope im Blob und einer 2.560-Byte-Prüfung auf dem kodierten Envelope. `--store user` wählt ihn. `--credential-map` plus `--credential-dir` wählt die schreibgeschützte Service-Map, und `--credentials-stdin`/`--password-stdin` mit `--expect-endpoint` liefert ein Einmal-Zugangsdatum. Das interaktive `--prompt` ist in diesem Build nicht implementiert und meldet, dass eine Service-Map verwendet werden sollte.
+
+**Verifikationsübergabe.** Die native Windows-Verifikation von Stage 1 braucht noch die Workstation: `Windows/Engine/build.ps1` baut die Frameworks und `mad.exe` und führt die portierten Suiten plus den Smoke-Test aus, und die CLI-Prozesssuite muss gegen diese Binärdatei als Teil derselben Übergabe laufen. Das gehostete `.github/workflows/windows.yml` baut diese Revision nicht: es testet den .NET-Client und die App gegen das vorgebaute `mad-windows-x64.zip`-Asset, das am `v0.8.0`-Release hängt und Stage 1 vorausgeht, und sein Fähigkeits-Gate prüft nur `query-composition`. Lesen Sie einen grünen gehosteten Lauf nicht als Stage-1-Windows-Verifikation.
+
 ## 6c. Phase 3b — die Treiber, BDHost und die Live-Fixtures
 
 Phase 3b fügt die vier Datenbanktreiber und die C-Bibliotheken hinzu, die sie linken:

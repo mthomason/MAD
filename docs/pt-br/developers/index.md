@@ -90,14 +90,16 @@ do mesmo modo que o `MADCLICredentialsOperation` da CLI. Um documento composto u
 
 ## Dirija a CLI
 
-[A ferramenta de linha de comando `mad`](cli.html) é a mesma engine com verbos: `inspect`,
-`schema`, `query`, `refresh`, `export`, `write` e o protocolo JSON `serve`.
-A CLI roda em Linux e Windows; a imagem de contêiner publicada é
-`linux/amd64`. No macOS, ela é uma compilação de desenvolvedor que roda através do
-Simulador do iOS (`CLI/build.sh` e `xcrun simctl spawn booted`); não é um binário
-nativo do macOS.
+[A ferramenta de linha de comando `mad`](cli.html) é a mesma engine com verbos: `run`,
+`check`, `plan` e os aliases `madql`; `sources`, `demo`; `inspect`, `schema`,
+`describe`, `query`, `validate`, `refresh`, `result`, `export` e `write`; a família
+`credentials`; descoberta; e o protocolo JSON `serve`. A CLI compila nativamente no
+macOS (`./Mac/build.sh --cli`), no Linux (a imagem de runtime) e no Windows
+(`mad.exe`). [O tutorial de primeira execução](../tutorials/cli-first-run.html) percorre de
+`mad demo` a um join de duas fontes, uma atualização de relatório, uma exportação
+fixada e um mapa de serviços.
 
-O contrato futuro — os comandos one-shot propostos, a vinculação de credenciais e a matriz de plataformas — está em [a interface de comando `mad` (rascunho)](cli-spec.html).
+O contrato futuro — os comandos one-shot restantes, a vinculação de credenciais e a matriz de plataformas — está em [a interface de comando `mad` (rascunho)](cli-spec.html).
 
 ## Adicione um driver
 
@@ -174,7 +176,7 @@ A engine headless tem suas próprias compilações:
   como cada driver a lê e de onde vêm as credenciais.
 * [Colar SQL no designer de consultas](sql-entry.html) — o subconjunto suportado,
   o analisador e o caminho de aplicação.
-* [MADQL (rascunho)](madql-spec.html) — o texto proposto de definição de consulta, suas regras de representabilidade e seu corpus de ida e volta.
+* [MADQL (subconjunto implementado da Etapa 1)](madql-spec.html) — o texto de consulta autônomo entregue e sua gramática, além do perfil proposto de edição de documentos existentes e seu corpus de ida e volta.
 * [A arquitetura do MADDataTable](architecture/data-table.html) — o
   cluster de classes da tabela de dados entre os frameworks.
 * [A camada MADModel](architecture/model-layer.html) — o modelo de leitura do documento

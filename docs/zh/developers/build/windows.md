@@ -297,6 +297,33 @@ Phase 3a 构建其余无头框架、`.mad` 容器的 C
   文档格式常量，使只链接 Sqlite3 的进程仍能把存储的 `driverID`
   映射为类型。（Phase 3b 移除了该守卫——见 §6c。）
 
+### 6b.3 Stage 1 CLI（2026-12-12）
+
+`build.ps1` 递归遍历 `CLI/Source`（`Core/`、`Commands/`、`Credentials/`、
+`Output/`），把每个 `.m` 编译进 `mad.exe`，因此该二进制携带整个
+基于注册表的接口面：`run`/`check`/`plan` 和 `madql` 别名、`sources
+list|show|test|schema`、`demo`、报表操作、`credentials` 家族，
+以及发现命令。构建会把 `CLI/Resources/Messages.json` 复制到
+`mad.exe` 旁的 `Resources/Messages.json`；CLI 的默认搜索会在那里找到它，
+因此 `--locale`、`locales list` 和翻译后的帮助无需环境变量即可工作。
+
+凭据提供者是 `MADWindowsCredentialProvider`，构建于 Win32
+Credential Manager（`CredReadW`/`CredWriteW`/`CredDeleteW`）：每个配置版本
+是一个名为 `MAD/v2/<profile>/<version>` 的 `CRED_TYPE_GENERIC` 项，
+机密信封位于 blob 中，并对编码后的信封做 2,560 字节检查。`--store user`
+选择它。`--credential-map` 加 `--credential-dir` 选择只读的
+服务映射，而 `--credentials-stdin`/`--password-stdin` 配合 `--expect-endpoint`
+提供一次性凭据。此构建未实现交互式 `--prompt`，并会报告应使用服务映射。
+
+**验证交接。** Stage 1 的原生 Windows 验证仍需要工作站：
+`Windows/Engine/build.ps1` 构建框架和 `mad.exe` 并运行移植的套件和
+冒烟测试，CLI 进程套件必须作为同一交接的一部分针对该二进制运行。托管的
+`.github/workflows/windows.yml` 不构建此修订：它针对附加在
+`v0.8.0` 发布上的预构建 `mad-windows-x64.zip` 资产测试 .NET
+客户端和应用，该版本早于 Stage 1，其能力闸门只检查
+`query-composition`。不要把托管的绿色运行解读为 Stage 1 Windows
+验证。
+
 ## 6c. Phase 3b——驱动、BDHost 与实时 fixture
 
 Phase 3b 增加四个数据库驱动及其链接的 C 库：

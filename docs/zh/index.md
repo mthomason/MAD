@@ -16,7 +16,7 @@ MAD 是一个用于即席查询、报表与设计的嵌入式关系型报表平�
 
 代码位于 [github.com/mthomason/MAD](https://github.com/mthomason/MAD)，采用 MIT 许可证；项目名称与应用美术资源不在该许可证的覆盖范围内（参见 [NOTICE](https://github.com/mthomason/MAD/blob/master/NOTICE)）。
 
-**平台。** 应用运行于 macOS、Windows 和 iOS（iOS 正处于发布间隔期，将在 2027 年初回归）。无头引擎和 `mad` CLI 支持 Linux 和 Windows。macOS CLI 是一个通过 iOS 模拟器运行的开发者构建（`CLI/build.sh` 和 `xcrun simctl spawn booted`）；它不是原生 macOS 二进制文件。
+**平台。** 应用运行于 macOS、Windows 和 iOS（iOS 正处于发布间隔期，将在 2027 年初回归）。无头引擎和 `mad` CLI 支持 Linux 和 Windows。在 macOS 上，`./Mac/build.sh --cli` 在 `Mac/build/mad-cli` 中构建原生 `mad`（macOS 12+，arm64），打包后的应用在 `MAD Designer.app/Contents/MacOS/mad` 携带同一个二进制；较早的 iOS 模拟器开发者构建（`CLI/build.sh`）保留用于依赖测试。
 
 ## 一分钟上手
 

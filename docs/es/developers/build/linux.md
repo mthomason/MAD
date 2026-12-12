@@ -619,10 +619,10 @@ de mensajes y juegos de caracteres de mysqlclient, y `chinook.sqlite3` en la rut
 atrás el compilador, fuentes, pruebas, encabezados y archivos estáticos. Es
 283 MB en disco (66.5 MB comprimidos) frente a la imagen de compilación de 6.65 GB.
 `./Linux/build.sh --runtime` la compila, y `--verify` ejecuta
-`Linux/verify-cli.sh` dentro de ella: 30 comprobaciones — los seis verbos, el digest fijado de cada formato
-sin conexión, la negativa de `pdf`, los bytes del escritor reproducible, los
-códigos de salida, y la propia forma de la imagen (sin clang, cmake, git ni árbol de compilación).
-Verde el 2026-10-17; `--live` añade las actualizaciones de MySQL y TDS (32/32). La suite
+`Linux/verify-cli.sh` dentro de ella: los seis verbos heredados, el digest fijado de cada formato
+sin conexión, la comprobación estructural de `pdf`, los bytes del escritor reproducible, los
+códigos de salida, la propia forma de la imagen (sin clang, cmake, git ni árbol de compilación)
+y la suite de la superficie de comandos de la Etapa 1. `--live` añade las actualizaciones de MySQL y TDS. La suite
 también ganó un `RESOURCE_LOCK` entre los dos binarios de prueba que comparten el
 fixture London y la base de datos de muestra — el paralelismo de ctest había hecho que ese par
 fallara de forma intermitente (35 ejecuciones paralelas verdes consecutivas después del bloqueo).
@@ -633,6 +633,31 @@ la comprobación) y **sin publicación** (nada se extrae de un registro, así qu
 cuestión de GPL se queda donde la dejó §10.3). El controlador Linux de Compressor es la
 única parte de la Fase F no hecha, y no es necesaria para la CLI: la imagen compila
 las bibliotecas C de forma nativa.
+
+**CLI de la Etapa 1 (2026-12-12).** `Linux/CMakeLists.txt` ahora instala el registro de mensajes
+con el binario: `CLI/Resources/Messages.json` va a
+`share/mad/messages/Messages.json`, que es
+`/usr/local/share/mad/messages/Messages.json` en la imagen de ejecución. El binario
+lo encuentra mediante `../share/mad/messages`, así que `--locale` y `locales list` funcionan
+en el contenedor sin una variable de entorno.
+
+El binario instalado lleva la superficie basada en el registro: `run`/`check`/`plan`
+(y los alias `madql`), `sources list|show|test|schema`, `demo`,
+`inspect`/`describe`/`query`/`validate`/`refresh`/`result`/`export`/`write`,
+la familia `credentials`, y los comandos de descubrimiento (`help`, `version --json`,
+`capabilities`, `contract`, `completion`, `doctor`, `formats list|show`,
+`locales list`). `mad run` no necesita ningún documento: un archivo de vinculaciones aporta los
+extremos no secretos y un programa MADQL aporta la consulta.
+
+La historia de credenciales sin interfaz es el mapa de servicio y la entrada de un solo uso; la imagen no tiene
+almacén de usuario nativo, así que `--store user` informa `libsecret_absent`. Un mapa de servicio
+(`--credential-map` más `--credential-dir`, o un `CREDENTIALS_DIRECTORY` de systemd)
+lee sobres de secreto aprovisionados por el operador, y
+`--credentials-stdin`/`--password-stdin` con `--expect-endpoint` suministra una
+credencial de un solo uso. `Linux/verify-cli.sh` ejecuta la suite de procesos de la Etapa 1
+(`CLI/Tests/run-cli-tests.sh`) contra el `mad` instalado, con
+`MAD_CLI_MESSAGES` apuntando al catálogo instalado, después de sus comprobaciones existentes de digest,
+escritor y códigos de salida.
 
 ## 10. Decisiones para el usuario
 

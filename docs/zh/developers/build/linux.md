@@ -590,17 +590,43 @@ libBlocksRuntime、mysqlclient）、GNUstep 的运行时目录、mysqlclient 的
 留下编译器、源码、测试、头文件和静态归档。它在磁盘上
 283 MB（压缩 66.5 MB），对比 6.65 GB 构建镜像。
 `./Linux/build.sh --runtime` 构建它，`--verify` 在其中运行
-`Linux/verify-cli.sh`：30 项检查——六个动词、每个离线
-格式的锁定摘要、`pdf` 的拒绝、可复现写出器的字节、退出码，以及镜像自身的形态（无 clang、cmake、git 或构建树）。
-2026-10-17 通过；`--live` 增加 MySQL 和 TDS 刷新（32/32）。套件
-还在共享 London fixture 和样本数据库的两个测试二进制之间获得一个 `RESOURCE_LOCK`——ctest 的并行曾使那一对
-间歇失败（加锁后连续 35 次并行运行通过）。
+`Linux/verify-cli.sh`：六个旧版动词、每个离线格式的锁定摘要、`pdf` 的结构
+检查、可复现写出器的字节、退出码、镜像自身的形态（无 clang、cmake、git 或
+构建树），以及 Stage 1 命令接口面套件。`--live` 增加 MySQL 和 TDS 刷新。套件
+还在共享 London fixture 和样本数据库的两个测试二进制之间获得一个
+`RESOURCE_LOCK`——ctest 的并行曾使那一对间歇失败（加锁后连续 35 次并行运行
+通过）。
 
 用户同一天的决定：**无 CI**（Linux 移植是概念验证和可重复测试，
 而非发布；`./Linux/build.sh --verify` 是检查）和**不发布**（不从注册表拉取任何东西，
 因此 GPL 问题停在 §10.3 所留之处）。Compressor Linux 驱动是
 Phase F 唯一未完成的部分，且 CLI 不需要它：镜像
 原生构建 C 库。
+
+**Stage 1 CLI（2026-12-12）。** `Linux/CMakeLists.txt` 现在随二进制一起安装消息
+注册表：`CLI/Resources/Messages.json` 安装到
+`share/mad/messages/Messages.json`，在运行时镜像中即
+`/usr/local/share/mad/messages/Messages.json`。二进制通过
+`../share/mad/messages` 找到它，因此 `--locale` 和 `locales list` 在
+容器中无需环境变量即可工作。
+
+安装后的二进制携带基于注册表的接口面：`run`/`check`/`plan`
+（以及 `madql` 别名）、`sources list|show|test|schema`、`demo`、
+`inspect`/`describe`/`query`/`validate`/`refresh`/`result`/`export`/`write`、
+`credentials` 家族，以及发现命令（`help`、`version --json`、
+`capabilities`、`contract`、`completion`、`doctor`、`formats list|show`、
+`locales list`）。`mad run` 不需要文档：绑定文件提供非机密端点，
+MADQL 程序提供查询。
+
+无头凭据方案是服务映射和一次性输入；镜像没有本机用户存储，因此
+`--store user` 报告 `libsecret_absent`。服务映射
+（`--credential-map` 加 `--credential-dir`，或 systemd 的
+`CREDENTIALS_DIRECTORY`）读取操作者提供的机密信封，而
+`--credentials-stdin`/`--password-stdin` 配合 `--expect-endpoint` 提供
+一次性凭据。`Linux/verify-cli.sh` 在现有的摘要、
+写出器和退出码检查之后，针对安装后的 `mad` 运行 Stage 1 进程套件
+（`CLI/Tests/run-cli-tests.sh`），并将
+`MAD_CLI_MESSAGES` 设为安装后的目录。
 
 ## 10. 留给用户的决策
 

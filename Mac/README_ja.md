@@ -26,6 +26,38 @@ brew install --cask mthomason/tap/mad-designer
 
 また、Xcodeで`Reports.xcworkspace`を開き、共有スキーム**`MAD Designer Mac`**とデスティネーション**My Mac**を選択して、直接アプリケーションをビルド・実行・デバッグすることもできます。
 
+## コマンドラインツール
+
+`./Mac/build.sh --cli`は、LinuxとWindowsのビルドがコンパイルするのと同じ`CLI/Source`ツリーから、12個の`macosx`フレームワークにリンクし、`MADHeadlessDocument`を使ってネイティブ`mad`をビルドします。デフォルトのビルドは先にフレームワークもビルドします。派生データのプロダクトにすでにあるものを使い回すには`--no-frameworks`を追加してください。
+
+出力は`Mac/build/mad-cli/`です：
+
+* `mad` — 実行ファイル。`-rpath @executable_path/Frameworks`付き；
+* `Frameworks/` — バイナリがリンクする12個のフレームワークバンドル；
+* `MADBuildInfo.plist` — `mad version`が報告する生成された識別情報；
+* `Resources/Messages.json` — 英語のメッセージレジストリと5つの翻訳。
+
+`--install-cli DIR`でプレフィックスの下にインストールします：
+
+```sh
+./Mac/build.sh --cli --install-cli "$HOME/.local"
+"$HOME/.local/bin/mad" version
+```
+
+インストールは`DIR/bin/mad`と`DIR/bin/MADBuildInfo.plist`、`DIR/lib/mad/Frameworks`、`DIR/share/mad/messages/Messages.json`を書き出します。`DIR/bin/Frameworks`はライブラリディレクトリへの相対シンボリックリンクであるため、バイナリは環境変数なしでプレフィックスから実行されます。
+
+`--smoke-test`または`--package`がビルドするアプリケーションバンドルも、コマンドラインツールを`MAD Designer.app/Contents/MacOS/mad`に運び、メッセージカタログを`Contents/Resources/Messages.json`に、識別情報を`Contents/MacOS/MADBuildInfo.plist`に持ちます。アプリとターミナルインストールは同じCLIソースと同じバンドル済みフレームワークです。
+
+3つのテストスクリプトがCLIをカバーします。シミュレータもデータベースサーバーも不要です：
+
+```sh
+CLI/Tests/run-cli-tests.sh            # Stage 1 process checks against Mac/build/mad-cli/mad
+CLI/Tests/run-output-tests.sh         # table and row-writer tests
+CLI/Tests/run-localization-tests.sh   # locale selection and the message registry
+```
+
+`run-cli-tests.sh`は`mad`への任意のパス、または`MAD_BIN`を取ります。変数がまだ設定されていなければ`MAD_CLI_MESSAGES`を`CLI/Resources/Messages.json`に設定し、`MAD_TEST_DOC`がコピーして更新するドキュメントを選択します（デフォルトはチェックインされた`Samples/Reports/Chinook-Standard.mad`）。
+
 ## ディレクトリ構成
 
 * `Mac/Source/` — `AppKit`アプリケーション、`NSDocument`アーキテクチャ、および3つのワークスペース：

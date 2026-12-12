@@ -308,6 +308,35 @@ o neutrales en bytes en Linux; la CI de Linux y las suites de Apple son las comp
   constantes del formato de documento directamente, para que un proceso que solo enlaza Sqlite3 todavía pueda
   asignar un `driverID` almacenado a un tipo. (La Fase 3b eliminó esta guarda — véase §6c.)
 
+### 6b.3 La CLI de la Etapa 1 (2026-12-12)
+
+`build.ps1` recorre `CLI/Source` de forma recursiva (`Core/`, `Commands/`, `Credentials/`,
+`Output/`) y compila cada `.m` en `mad.exe`, así que el binario lleva toda la
+superficie basada en el registro: `run`/`check`/`plan` y los alias `madql`, `sources
+list|show|test|schema`, `demo`, las operaciones de informe, la familia `credentials`,
+y los comandos de descubrimiento. La compilación copia `CLI/Resources/Messages.json` a
+`Resources/Messages.json` junto a `mad.exe`; la búsqueda predeterminada de la CLI lo encuentra
+allí, así que `--locale`, `locales list` y la ayuda traducida funcionan sin una
+variable de entorno.
+
+El proveedor de credenciales es `MADWindowsCredentialProvider`, construido sobre el Administrador
+de credenciales de Win32 (`CredReadW`/`CredWriteW`/`CredDeleteW`): cada versión de perfil
+es un elemento `CRED_TYPE_GENERIC` llamado `MAD/v2/<profile>/<version>`, con el sobre del secreto
+en el blob y una comprobación de 2.560 bytes sobre el sobre codificado. `--store user`
+lo selecciona. `--credential-map` más `--credential-dir` selecciona el mapa de servicio
+de solo lectura, y `--credentials-stdin`/`--password-stdin` con `--expect-endpoint` suministra
+una credencial de un solo uso. `--prompt` interactivo no está implementado en esta compilación e
+informa que debe usarse un mapa de servicio.
+
+**Traspaso de verificación.** La verificación nativa de Windows de la Etapa 1 aún necesita la
+estación de trabajo: `Windows/Engine/build.ps1` compila los frameworks y `mad.exe` y ejecuta
+las suites portadas más la prueba de humo, y la suite de procesos de la CLI debe ejecutarse
+contra ese binario como parte del mismo traspaso. El archivo alojado
+`.github/workflows/windows.yml` no compila esta revisión: prueba el cliente .NET
+y la aplicación contra el artefacto precompilado `mad-windows-x64.zip` adjunto a la
+versión `v0.8.0`, que es anterior a la Etapa 1, y su compuerta de capacidades solo comprueba
+`query-composition`. No leas una ejecución alojada en verde como una verificación de Windows de la Etapa 1.
+
 ## 6c. Fase 3b — los controladores, BDHost y los fixtures en vivo
 
 La Fase 3b añade los cuatro controladores de base de datos y las bibliotecas C que enlazan:

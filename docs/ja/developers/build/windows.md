@@ -157,6 +157,14 @@ Phase 3aは残りのヘッドレスフレームワーク、`.mad`コンテナの
 * `MADArchiveManager.m`、`MADStore.m`、`MADCLIInspect.m`が`-fileSystemRepresentation`を使っていたところで`NSString -UTF8String`を使う（GNUstepのNSStringの綴りはWindowsでUTF-16を返す）。
 * `MADDatabaseConnection+Constructor.m`の`+Identifier:`が4つのドキュメントフォーマット定数を直接返すため、Sqlite3だけをリンクするプロセスでも保存された`driverID`を型にマップできます。（Phase 3bがこのガードを除去——§6c参照。）
 
+### 6b.3 ステージ1 CLI（2026-12-12）
+
+`build.ps1`は`CLI/Source`を再帰的に（`Core/`、`Commands/`、`Credentials/`、`Output/`）走査し、すべての`.m`を`mad.exe`へコンパイルします。そのためバイナリはレジストリベースの表面全体を運びます：`run`／`check`／`plan`と`madql`エイリアス、`sources list|show|test|schema`、`demo`、レポート操作、`credentials`ファミリ、ディスカバリコマンド。ビルドは`CLI/Resources/Messages.json`を`mad.exe`の隣の`Resources/Messages.json`へコピーし、CLIのデフォルト検索がそこでそれを見つけるため、`--locale`、`locales list`、翻訳されたヘルプが環境変数なしで動作します。
+
+認証情報プロバイダは`MADWindowsCredentialProvider`で、Win32 Credential Manager（`CredReadW`／`CredWriteW`／`CredDeleteW`）上に構築されます。各プロファイルバージョンは`MAD/v2/<profile>/<version>`という名前の`CRED_TYPE_GENERIC`項目で、秘密エンベロープがblob内にあり、エンコードされたエンベロープに2,560バイトのチェックがあります。`--store user`がそれを選択します。`--credential-map`と`--credential-dir`は読み取り専用のサービスマップを選択し、`--credentials-stdin`／`--password-stdin`と`--expect-endpoint`が1回使用の認証情報を供給します。対話型`--prompt`はこのビルドでは実装されておらず、サービスマップを使うべきだと報告します。
+
+**検証の引き継ぎ。** ステージ1のネイティブWindows検証には依然としてワークステーションが必要です。`Windows/Engine/build.ps1`がフレームワークと`mad.exe`をビルドし、移植済みスイートとスモークテストを実行しますが、CLIプロセススイートは同じ引き継ぎの一部としてそのバイナリに対して実行しなければなりません。ホストされた`.github/workflows/windows.yml`はこのリビジョンをビルドしません。`v0.8.0`リリースに添付されたビルド済み`mad-windows-x64.zip`アセットに対して.NETクライアントとアプリをテストしており、それはステージ1より前で、そのケイパビリティゲートは`query-composition`だけをチェックします。ホストされたグリーンの実行をステージ1のWindows検証と読まないでください。
+
 ## 6c. Phase 3b — ドライバ、BDHost、およびライブフィクスチャ
 
 Phase 3bは4つのデータベースドライバと、それらがリンクするCライブラリを追加します。

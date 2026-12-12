@@ -27,6 +27,38 @@ brew install --cask mthomason/tap/mad-designer
 
 你也可以直接在 Xcode 中构建、运行和调试该应用：打开 `Reports.xcworkspace`，选择 **`MAD Designer Mac`** 共享方案，并选择 **My Mac** 作为目标。
 
+## 命令行工具
+
+`./Mac/build.sh --cli` 从 Linux 和 Windows 构建所编译的同一个 `CLI/Source` 源码树构建原生 `mad`，链接十二个 `macosx` 框架并使用 `MADHeadlessDocument`。默认构建还会先构建框架；添加 `--no-frameworks` 可复用派生数据产品中已有的框架。
+
+输出位于 `Mac/build/mad-cli/`：
+
+* `mad` —— 可执行文件，带 `-rpath @executable_path/Frameworks`；
+* `Frameworks/` —— 该二进制链接的十二个框架包；
+* `MADBuildInfo.plist` —— `mad version` 报告的生成标识；
+* `Resources/Messages.json` —— 英文消息注册表和五种翻译。
+
+使用 `--install-cli DIR` 把它安装到一个前缀下：
+
+```sh
+./Mac/build.sh --cli --install-cli "$HOME/.local"
+"$HOME/.local/bin/mad" version
+```
+
+安装会写出 `DIR/bin/mad` 和 `DIR/bin/MADBuildInfo.plist`、`DIR/lib/mad/Frameworks` 以及 `DIR/share/mad/messages/Messages.json`；`DIR/bin/Frameworks` 是指向库目录的相对符号链接，因此二进制无需环境变量即可从前缀运行。
+
+由 `--smoke-test` 或 `--package` 构建的应用包也在 `MAD Designer.app/Contents/MacOS/mad` 携带命令行工具，消息目录位于 `Contents/Resources/Messages.json`，其标识位于 `Contents/MacOS/MADBuildInfo.plist`。应用和终端安装使用同一批 CLI 源码和同样捆绑的框架。
+
+三个测试脚本覆盖 CLI。它们不需要模拟器，也不需要数据库服务器：
+
+```sh
+CLI/Tests/run-cli-tests.sh            # Stage 1 process checks against Mac/build/mad-cli/mad
+CLI/Tests/run-output-tests.sh         # table and row-writer tests
+CLI/Tests/run-localization-tests.sh   # locale selection and the message registry
+```
+
+`run-cli-tests.sh` 接受可选的 `mad` 路径，或 `MAD_BIN`；它把 `MAD_CLI_MESSAGES` 设为 `CLI/Resources/Messages.json`，除非该变量已设置，而 `MAD_TEST_DOC` 选择它复制并刷新的文档（默认是签入的 `Samples/Reports/Chinook-Standard.mad`）。
+
 ## 布局
 
 * `Mac/Source/` —— `AppKit` 应用、`NSDocument` 架构，以及三个工作区：

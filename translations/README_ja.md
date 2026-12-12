@@ -30,7 +30,7 @@
 
 MAD Designerで`Samples/Reports/Chinook-Standard.mad`を開き、**Refresh**を押します。SQLiteのサンプルにはデータベースサーバーも認証情報も不要です。公開されているダウンロードはアプリ0.8.0 / エンジン9.1 (r5164)です。
 
-**プラットフォーム。** アプリはmacOS、Windows、iOSで動作します（iOSはリリース間の期間にあり、2027年初頭に復帰します）。ヘッドレスエンジンと`mad` CLIはLinuxとWindowsでサポートされています。macOS CLIはiOSシミュレータ経由で実行する開発者向けビルド（`CLI/build.sh`と`xcrun simctl spawn booted`）であり、ネイティブmacOSバイナリではありません。
+**プラットフォーム。** アプリはmacOS、Windows、iOSで動作します（iOSはリリース間の期間にあり、2027年初頭に復帰します）。ヘッドレスエンジンと`mad` CLIはLinuxとWindowsでサポートされています。macOSでは、`./Mac/build.sh --cli`がネイティブ`mad`（macOS 12以降、arm64）を`Mac/build/mad-cli`にビルドし、パッケージ済みアプリは同じバイナリを`MAD Designer.app/Contents/MacOS/mad`に運びます。以前のiOSシミュレータ開発者ビルド（`CLI/build.sh`）は依存関係のテスト用に残っています。
 
 ## 実際の動作を見る
 

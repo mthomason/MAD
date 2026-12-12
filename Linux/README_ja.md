@@ -148,6 +148,10 @@ Appleプラットフォームでは、ホスト（アプリやCLI）がMADMySQL�
 	/build/mad query   <document.mad>
 	/build/mad refresh --credentials user:pass <document.mad>
 
+**ステージ1のコマンドもここで実行されます（2026-12-12）。** 同じバイナリがレジストリベースの表面を運びます：`run`／`check`／`plan`（および`madql`エイリアス）、`sources list|show|test|schema`、`demo`、`inspect`／`describe`／`query`／`validate`／`refresh`／`result`／`export`／`write`、`credentials`ファミリ、およびディスカバリコマンド（`help`、`version --json`、`capabilities`、`contract`、`completion`、`doctor`、`formats list|show`、`locales list`）。`mad run`はドキュメントをまったく必要としません。バインディングファイルからソース名をバインドし、MADQLプログラムを実行します。
+
+ヘッドレスの認証情報ストーリーはサービスマップと1回使用入力です。イメージにはネイティブユーザーストアがないため、`--store user`は安定した理由`libsecret_absent`を報告します。スクリプトは保存されたサービス秘密用に`--credential-map`／`--credential-dir`（またはsystemdの`CREDENTIALS_DIRECTORY`）を、1回使用の認証情報用に`--credentials-stdin`／`--password-stdin`と`--expect-endpoint`を供給します。ヘッドレスコンテナにプロンプトはなく、ステージ1コマンドではargvに秘密を受け付けません。
+
 当初はPDFが`UIPrintPageRenderer`によるCore Graphicsコンテキスト描画であったため`export`のみが含まれていませんでしたが（`docs/developers/build/linux.md` §5.2）、**フェーズE（2026-10-16）でFoundationおよびレンダー系の全エクスポートフォーマットが実装されました。** エクスポートインターフェース（`MADReportExporting` + `MADReportExporterRegistry`、`docs/developers/cli.md` §5.3）が`mad`に組み込まれ、`text`、`csv`、`json`、およびレンダー系の`html`、`html-flow`、`json-report`がイメージ内で動作し、Mac版ツールとバイト単位で同一の出力を生成します（`pdf`のみ、Linux上で実行できない理由を返して明示的に拒否します）。
 
 Londonフィクスチャ（`CLI/Fixtures/London.portable.mad`、事前に更新を実行し両環境で`sha256sum`を計測）での比較結果：
@@ -231,6 +235,7 @@ LondonフィクスチャにおけるMacとの比較実測値：
 
 * `/usr/local/bin/mad`（CMakeのインストールルールによる固定パス）
 * バイナリがリンクする共有オブジェクト（GNUstep Base、libobjc2、libdispatch、libBlocksRuntime）およびGNUstepのランタイムディレクトリと設定ファイル。その他のCライブラリ（sqlite3、freetds、openssl、zlib、bzip2、libarchive、mariadb、postgres）は静的リンクされバイナリ内に組み込まれています。
+* `/usr/local/share/mad/messages/Messages.json`、6言語（`en`、`zh-Hans`、`ja`、`pt-BR`、`de`、`es`）を持つCLIメッセージレジストリ。バイナリは`../share/mad/messages`を通じてそれを見つけます。
 * `/root/GNUstep/Library/ApplicationSupport/`配下の`chinook.sqlite3`。Sqlite3ドキュメントのベース名のみのデータベース参照がここで解決されるため、コミット済みのLondonおよびMusicフィクスチャを追加設定なしで更新できます。
 
 コンパイラ、cmake、git、ソースコード、126個のテストバイナリ、および静的アーカイブとヘッダーはすべて除外されており、最終ステージは`ubuntu:24.04`とaptのランタイムライブラリのみで構成されます。サイズは**ディスク上で283 MB（圧縮時66.5 MB）**です（ビルドイメージは6.65 GB）。
@@ -243,7 +248,7 @@ LondonフィクスチャにおけるMacとの比較実測値：
 	docker run --rm -v "$PWD/CLI/Fixtures":/docs:ro mad-cli:latest \
 		mad refresh /docs/MySQL.employees.mad --credentials root:root --rows 50
 
-**`--verify`による反復検証。** ランタイムイメージを再ビルドし、リポジトリを読み取り専用マウントして`Linux/verify-cli.sh`を実行します。6つのサブコマンド、固定ダイジェストに対する全エクスポートフォーマット、`pdf`の拒否動作、`--reproducible`ライターの出力バイト列、終了コード、およびイメージ自体の構成（clang、cmake、git、ビルドツリーが含まれていないこと）の計41項目をチェックし、1つでも失敗すれば非ゼロで終了します：
+**`--verify`による反復検証。** ランタイムイメージを再ビルドし、リポジトリを読み取り専用マウントして`Linux/verify-cli.sh`を実行します。6つのレガシー動詞、各エクスポートフォーマットの固定ダイジェスト、`pdf`の構造チェック、`--reproducible`ライターの出力バイト列、終了コード、イメージ自体の構成（clang、cmake、git、ビルドツリーが含まれていないこと）、およびステージ1のコマンド表面スイート（`CLI/Tests/run-cli-tests.sh`、インストール済みの`mad`とインストール済みメッセージカタログで実行）をチェックし、1つでも失敗すれば非ゼロで終了します：
 
 	./Linux/build.sh --verify
 	...

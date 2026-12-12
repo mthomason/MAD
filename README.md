@@ -30,7 +30,7 @@ A **Composition Report** combines other reports into one document. Each source i
 
 Open `Samples/Reports/Chinook-Standard.mad` in MAD Designer and press **Refresh**. The SQLite sample needs no database server and no credentials. The published download is app 0.8.0 / engine 9.1 (r5164).
 
-**Platforms.** The apps run on macOS, Windows, and iOS (iOS is between releases and returns in early 2027). The headless engine and `mad` CLI are supported on Linux and Windows. The macOS CLI is a developer build that runs through the iOS Simulator (`CLI/build.sh` and `xcrun simctl spawn booted`); it is not a native macOS binary.
+**Platforms.** The apps run on macOS, Windows, and iOS (iOS is between releases and returns in early 2027). The headless engine and `mad` CLI are supported on Linux and Windows. On macOS, `./Mac/build.sh --cli` builds a native `mad` (macOS 12+, arm64) in `Mac/build/mad-cli`, and the packaged app carries the same binary at `MAD Designer.app/Contents/MacOS/mad`; the older iOS Simulator developer build (`CLI/build.sh`) remains for dependency testing.
 
 ## See it
 

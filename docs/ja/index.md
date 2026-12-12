@@ -15,7 +15,7 @@ MADは、アドホッククエリ、レポーティング、レポート設計�
 
 ソースコードは[github.com/mthomason/MAD](https://github.com/mthomason/MAD)にてMITライセンスで公開されています。なお、名称およびアプリケーションのアートワークは同ライセンスの対象外です（[NOTICE](https://github.com/mthomason/MAD/blob/master/NOTICE)を参照）。
 
-**プラットフォーム。** アプリはmacOS、Windows、iOSで動作します（iOSはリリース間の期間にあり、2027年初頭に復帰します）。ヘッドレスエンジンと`mad` CLIはLinuxとWindowsでサポートされています。macOS CLIはiOSシミュレータ経由で実行する開発者向けビルド（`CLI/build.sh`と`xcrun simctl spawn booted`）であり、ネイティブmacOSバイナリではありません。
+**プラットフォーム。** アプリはmacOS、Windows、iOSで動作します（iOSはリリース間の期間にあり、2027年初頭に復帰します）。ヘッドレスエンジンと`mad` CLIはLinuxとWindowsでサポートされています。macOSでは、`./Mac/build.sh --cli`がネイティブ`mad`（macOS 12以降、arm64）を`Mac/build/mad-cli`にビルドし、パッケージ済みアプリは同じバイナリを`MAD Designer.app/Contents/MacOS/mad`に運びます。以前のiOSシミュレータ開発者ビルド（`CLI/build.sh`）は依存関係のテスト用に残っています。
 
 ## 1分で試す
 

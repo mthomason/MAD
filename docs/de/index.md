@@ -18,7 +18,7 @@ Der Code ist unter
 die Namen und das App-Artwork sind nicht von dieser Lizenz abgedeckt (siehe
 [NOTICE](https://github.com/mthomason/MAD/blob/master/NOTICE)).
 
-**Plattformen.** Die Apps laufen unter macOS, Windows und iOS (iOS ist zwischen Releases und kehrt Anfang 2027 zurück). Die headless Engine und die `mad`-CLI werden unter Linux und Windows unterstützt. Die macOS-CLI ist ein Entwickler-Build, der über den iOS-Simulator läuft (`CLI/build.sh` und `xcrun simctl spawn booted`); sie ist kein natives macOS-Binary.
+**Plattformen.** Die Apps laufen unter macOS, Windows und iOS (iOS ist zwischen Releases und kehrt Anfang 2027 zurück). Die headless Engine und die `mad`-CLI werden unter Linux und Windows unterstützt. Unter macOS baut `./Mac/build.sh --cli` ein natives `mad` (macOS 12+, arm64) in `Mac/build/mad-cli`, und die paketierte App trägt dieselbe Binärdatei unter `MAD Designer.app/Contents/MacOS/mad`; der ältere Entwickler-Build über den iOS-Simulator (`CLI/build.sh`) bleibt für Abhängigkeitstests.
 
 ## In einer Minute ausprobieren
 

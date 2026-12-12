@@ -147,6 +147,19 @@ Linux 构建在不改动框架源码的前提下提供 GNUstep 所缺的功能�
 	/build/mad query   <document.mad>
 	/build/mad refresh --credentials user:pass <document.mad>
 
+**Stage 1 命令也在此运行（2026-12-12）。** 同一个二进制携带基于注册表的
+接口面：`run`/`check`/`plan`（以及 `madql` 别名）、`sources list|show|test|schema`、
+`demo`、`inspect`/`describe`/`query`/`validate`/`refresh`/`result`/`export`/`write`、
+`credentials` 家族，以及发现命令（`help`、`version --json`、`capabilities`、
+`contract`、`completion`、`doctor`、`formats list|show`、`locales list`）。`mad run`
+完全不需要文档：它从绑定文件绑定源名称，并执行一个 MADQL 程序。
+
+无头凭据方案是服务映射和一次性输入。镜像没有本机用户存储，因此 `--store user`
+报告稳定原因 `libsecret_absent`；脚本为存储的服务机密提供
+`--credential-map`/`--credential-dir`（或 systemd 的 `CREDENTIALS_DIRECTORY`），
+或为一次性凭据提供 `--credentials-stdin`/`--password-stdin` 配合
+`--expect-endpoint`。无头容器中没有提示，且 Stage 1 命令的 argv 中不接受任何机密。
+
 `export` 是唯一不在此处的动词：PDF 是由 `UIPrintPageRenderer` 绘制的 Core Graphics 上下文，因此它留在 Apple 上，并会说明这一点（`docs/developers/build/linux.md` §5.2；渲染器决策属于阶段 E）。
 
 **`export` 在这里增加了它的 Foundation 格式（阶段 E，2026-10-16）。** 导出接缝（`MADReportExporting` + `MADReportExporterRegistry`，`docs/developers/cli.md` §5.3）位于 `mad` 中，因此 `text`、`csv` 和 `json` 在镜像中运行，并写出与 Mac 工具相同的字节（渲染侧格式——`html`、`html-flow`、`json-report`——也在这里运行；见下面一节，`pdf` 则说明它为什么不能运行）。为留档而在 London 测试夹具（`CLI/Fixtures/London.portable.mad`，先刷新，两侧均做 `sha256sum`）上运行的比较：
@@ -236,6 +249,9 @@ Linux 构建在不改动框架源码的前提下提供 GNUstep 所缺的功能�
 
 * `/usr/local/bin/mad`，CMake 安装规则的稳定路径（该二进制不再只能通过 `Linux/build/mad` 访问）；
 * 该二进制所链接的共享对象——GNUstep Base、libobjc2、libdispatch 和 libBlocksRuntime——加上 GNUstep 的运行时目录和配置。其他 C 库（sqlite3、freetds、openssl、zlib、bzip2、libarchive、mariadb、postgres）是静态的，已经在二进制内部；
+* `/usr/local/share/mad/messages/Messages.json`，CLI 消息注册表，含六种语言
+  （`en`、`zh-Hans`、`ja`、`pt-BR`、`de`、`es`），二进制通过
+  `../share/mad/messages` 找到它；
 * 没有任何 mysqlclient 的 share 数据：Connector/C 内嵌其客户端错误消息，不安装 `share/` 文件；
 * 位于 `/root/GNUstep/Library/ApplicationSupport/` 的 `chinook.sqlite3`，Sqlite3 文档的裸数据库名在此解析。文档存储的是名称而不是路径，因此正是这一个文件让已检入的 London 和 Music 测试夹具无需额外设置即可刷新。
 
@@ -251,7 +267,7 @@ Linux 构建在不改动框架源码的前提下提供 GNUstep 所缺的功能�
 
 实时测试夹具将服务器命名为 `mac`（`CLI/Fixtures/README.md`）；从容器中，该名称会通过 Docker Desktop 解析到这台 Mac。刷新缓存写入容器内的 `/root/GNUstep/Library/Caches`，因此不会在 `--rm` 之后保留；`export` 会刷新文档本身，所以这不是问题。如果缓存需要在多次运行之间持久保留，请添加数据卷。镜像以 root 运行；以 `--user` 运行时，需要将示例数据库（以及任何文档）放在该用户自己的 Application Support 目录中。
 
-**`--verify` 是可重复的检查。** 它会重新构建运行时镜像，并在其中以只读方式挂载仓库来运行 `Linux/verify-cli.sh`：六个动词、每个导出格式对照其固定摘要、`pdf` 的拒绝、`--reproducible` 写入器的字节、退出码，以及镜像自身的形态（没有 clang、cmake、git 或构建树）。共 41 项检查；任何失败都会使其以非零状态退出。
+**`--verify` 是可重复的检查。** 它会重新构建运行时镜像，并在其中以只读方式挂载仓库来运行 `Linux/verify-cli.sh`：六个旧版动词、每个导出格式对照其固定摘要、`pdf` 的结构检查、`--reproducible` 写入器的字节、退出码、镜像自身的形态（没有 clang、cmake、git 或构建树），以及 Stage 1 命令接口面套件（`CLI/Tests/run-cli-tests.sh`，使用安装后的 `mad` 和安装后的消息目录运行）。任何失败都会使脚本以非零状态退出。
 
 	./Linux/build.sh --verify
 	...

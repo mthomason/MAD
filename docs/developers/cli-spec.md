@@ -6,14 +6,26 @@ description: "A working draft of the proposed headless command contract: discove
 
 # The `mad` command interface (draft)
 
-**Draft — not shipped.** This is a working design draft, not a description of a released
-binary. It is the companion to [`madql-spec.md`](madql-spec.html); this file owns the
-command surface, the process contract, credentials, output envelopes, and platform
-adapters, and MADQL owns the query-definition text. The baseline is `master` at
-`a84df882f` (engine 9.1, build `r5260`). The shipped behaviour in §1 was re-checked by
-building and running the CLI from that commit; §12 records what was executed and what was
-read from source. Linux and Windows conclusions come from the checked-in build records and
-source, not from a run in this review.
+**Status (2026-12-12).** Stage 1 ships a subset of this draft. The table below records the
+milestone status; the proposal text that follows is retained as the design record. The
+shipped command surface, options and output are documented in [`cli.md`](cli.html).
+
+| Milestone | Status | What ships |
+|---|---|---|
+| M1a discovery and operation | **Shipped** | `version` additions, `inspect`/`describe`/`query`/`refresh`/`result` JSON, credentials, `result` and generation pins |
+| M1b standalone MADQL | **Shipped** | `run`/`check`/`plan` (`madql` aliases), `sources list/show/test/schema`, `demo` |
+| M1b existing-document query text | Proposed | `madql emit`, `madql apply`, `madql save` |
+| M2 authoring by text | Proposed | `create`, `layout check/apply`, composition verbs |
+| M3 native macOS CLI | **Shipped** | `Mac/build.sh --cli`, `--install-cli DIR`, the binary in `MAD Designer.app` |
+| M3 iOS adapter | Proposed | App Intent / Shortcuts document action |
+| Credentials | **Shipped** | profiles, bindings, Keychain, Credential Manager, service maps, one-use input, endpoint pinning |
+| Generations | **Shipped** | `generation.json` receipt, `--generation`, `--cached`, `--max-age-seconds` |
+| Refresh endpoint overrides | **Shipped** | `--source`/`--host`/`--port`/`--database` describe one disposable connection; saved credentials still fail closed on an endpoint mismatch |
+| Layout, composition, jobs, shell, MCP | Proposed | `layout`, `compose`, `job`, `shell`, `mcp` |
+
+The measurements in §1, §8 and §12 describe the pre-Stage-1 baseline (`a84df882f`); where
+they say that no native macOS CLI or no standalone MADQL run exists, the status table above
+and [`cli.md`](cli.html) supersede them. The proposal text is not rewritten.
 
 Every claim below is marked **Shipped**, **Proposed**, or **Open**.
 
