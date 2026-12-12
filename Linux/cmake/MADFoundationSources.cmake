@@ -3,7 +3,7 @@
 # The MADFoundation subset the Linux build compiles (docs/developers/build/linux.md §9): 37 of
 # the framework's 40 implementation files, plus madlib.c.
 #
-# The three excluded files and why:
+# The two excluded files and why:
 #   MADKeyChain.m                    Security.framework SecItem*; §4 excludes it
 #                                    -- the refresh path never reads the
 #                                    keychain, the credential comes from an
@@ -11,9 +11,10 @@
 #                                    --credentials
 #   MADKeychainCredentialProvider.m  the Apple Keychain credential provider;
 #                                    compiled by the Apple target only
-#   MADWindowsCredentialProvider.m   Win32 CredReadW/CredWriteW; compiled by a
-#                                    Windows target only.  Both headless lists
-#                                    exclude it so they stay equal.
+#
+# MADWindowsCredentialProvider.m IS in the list: its implementation is guarded
+# by _WIN32, so Linux compiles an empty translation unit and the two headless
+# inventories can name the same set.
 #
 # The umbrella MADFoundation.h stays out with MADKeyChain.h: it imports it.
 #
@@ -51,6 +52,9 @@ set(MADFOUNDATION_SOURCES
 	"${SOURCE_DIR}/MADCredentialProvider.m"
 	"${SOURCE_DIR}/MADCredentialMapProvider.m"
 	"${SOURCE_DIR}/MADUnavailableCredentialProvider.m"
+	# Empty translation unit on Linux: the implementation is inside
+	# #if defined(_WIN32).  Named here so the two headless inventories stay equal.
+	"${SOURCE_DIR}/MADWindowsCredentialProvider.m"
 
 	# need the madlog/os_log shim
 	"${SOURCE_DIR}/madlog.m"
