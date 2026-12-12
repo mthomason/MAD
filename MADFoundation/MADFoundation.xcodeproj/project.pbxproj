@@ -7,6 +7,33 @@
 	objects = {
 
 /* Begin PBXBuildFile section */
+		4CE200000000000000000001 /* MADSHA256.h in Headers */ = {isa = PBXBuildFile; fileRef = 4CE100000000000000000001 /* MADSHA256.h */; settings = {ATTRIBUTES = (Public, ); }; };
+		4CE200000000000000000002 /* MADSHA256.m in Sources */ = {isa = PBXBuildFile; fileRef = 4CE100000000000000000002 /* MADSHA256.m */; };
+		4CE200000000000000000003 /* MADEndpointDescriptor.h in Headers */ = {isa = PBXBuildFile; fileRef = 4CE100000000000000000003 /* MADEndpointDescriptor.h */; settings = {ATTRIBUTES = (Public, ); }; };
+		4CE200000000000000000004 /* MADEndpointDescriptor.m in Sources */ = {isa = PBXBuildFile; fileRef = 4CE100000000000000000004 /* MADEndpointDescriptor.m */; };
+		4CE200000000000000000005 /* MADCredentialProfile.h in Headers */ = {isa = PBXBuildFile; fileRef = 4CE100000000000000000005 /* MADCredentialProfile.h */; settings = {ATTRIBUTES = (Public, ); }; };
+		4CE200000000000000000006 /* MADCredentialProfile.m in Sources */ = {isa = PBXBuildFile; fileRef = 4CE100000000000000000006 /* MADCredentialProfile.m */; };
+		4CE200000000000000000007 /* MADCredentialBinding.h in Headers */ = {isa = PBXBuildFile; fileRef = 4CE100000000000000000007 /* MADCredentialBinding.h */; settings = {ATTRIBUTES = (Public, ); }; };
+		4CE200000000000000000008 /* MADCredentialBinding.m in Sources */ = {isa = PBXBuildFile; fileRef = 4CE100000000000000000008 /* MADCredentialBinding.m */; };
+		4CE200000000000000000009 /* MADCredentialSecret.h in Headers */ = {isa = PBXBuildFile; fileRef = 4CE100000000000000000009 /* MADCredentialSecret.h */; settings = {ATTRIBUTES = (Public, ); }; };
+		4CE20000000000000000000A /* MADCredentialSecret.m in Sources */ = {isa = PBXBuildFile; fileRef = 4CE10000000000000000000A /* MADCredentialSecret.m */; };
+		4CE20000000000000000000B /* MADCredentialIndex.h in Headers */ = {isa = PBXBuildFile; fileRef = 4CE10000000000000000000B /* MADCredentialIndex.h */; settings = {ATTRIBUTES = (Public, ); }; };
+		4CE20000000000000000000C /* MADCredentialIndex.m in Sources */ = {isa = PBXBuildFile; fileRef = 4CE10000000000000000000C /* MADCredentialIndex.m */; };
+		4CE20000000000000000000D /* MADCredentialIndexStore.h in Headers */ = {isa = PBXBuildFile; fileRef = 4CE10000000000000000000D /* MADCredentialIndexStore.h */; settings = {ATTRIBUTES = (Public, ); }; };
+		4CE20000000000000000000E /* MADCredentialIndexStore.m in Sources */ = {isa = PBXBuildFile; fileRef = 4CE10000000000000000000E /* MADCredentialIndexStore.m */; };
+		4CE20000000000000000000F /* MADCredentialProvider.h in Headers */ = {isa = PBXBuildFile; fileRef = 4CE10000000000000000000F /* MADCredentialProvider.h */; settings = {ATTRIBUTES = (Public, ); }; };
+		4CE200000000000000000010 /* MADCredentialProvider.m in Sources */ = {isa = PBXBuildFile; fileRef = 4CE100000000000000000010 /* MADCredentialProvider.m */; };
+		4CE200000000000000000011 /* MADCredentialMapProvider.h in Headers */ = {isa = PBXBuildFile; fileRef = 4CE100000000000000000011 /* MADCredentialMapProvider.h */; settings = {ATTRIBUTES = (Public, ); }; };
+		4CE200000000000000000012 /* MADCredentialMapProvider.m in Sources */ = {isa = PBXBuildFile; fileRef = 4CE100000000000000000012 /* MADCredentialMapProvider.m */; };
+		4CE200000000000000000013 /* MADKeychainCredentialProvider.h in Headers */ = {isa = PBXBuildFile; fileRef = 4CE100000000000000000013 /* MADKeychainCredentialProvider.h */; settings = {ATTRIBUTES = (Public, ); }; };
+		4CE200000000000000000014 /* MADKeychainCredentialProvider.m in Sources */ = {isa = PBXBuildFile; fileRef = 4CE100000000000000000014 /* MADKeychainCredentialProvider.m */; };
+		4CE200000000000000000015 /* MADUnavailableCredentialProvider.h in Headers */ = {isa = PBXBuildFile; fileRef = 4CE100000000000000000015 /* MADUnavailableCredentialProvider.h */; settings = {ATTRIBUTES = (Public, ); }; };
+		4CE200000000000000000016 /* MADUnavailableCredentialProvider.m in Sources */ = {isa = PBXBuildFile; fileRef = 4CE100000000000000000016 /* MADUnavailableCredentialProvider.m */; };
+		4CE400000000000000000002 /* MADFakeCredentialProvider.m in Sources */ = {isa = PBXBuildFile; fileRef = 4CE300000000000000000002 /* MADFakeCredentialProvider.m */; };
+		4CE400000000000000000003 /* MADSHA256Tests.m in Sources */ = {isa = PBXBuildFile; fileRef = 4CE300000000000000000003 /* MADSHA256Tests.m */; };
+		4CE400000000000000000004 /* MADEndpointTests.m in Sources */ = {isa = PBXBuildFile; fileRef = 4CE300000000000000000004 /* MADEndpointTests.m */; };
+		4CE400000000000000000005 /* MADCredentialIndexTests.m in Sources */ = {isa = PBXBuildFile; fileRef = 4CE300000000000000000005 /* MADCredentialIndexTests.m */; };
+		4CE400000000000000000006 /* MADCredentialProviderTests.m in Sources */ = {isa = PBXBuildFile; fileRef = 4CE300000000000000000006 /* MADCredentialProviderTests.m */; };
 		4C00A3441F57CCE400F6A6C1 /* BDHost.h in Headers */ = {isa = PBXBuildFile; fileRef = 4C00A3421F57CCE400F6A6C1 /* BDHost.h */; settings = {ATTRIBUTES = (Public, ); }; };
 		4C00A3451F57CCE400F6A6C1 /* BDHost.m in Sources */ = {isa = PBXBuildFile; fileRef = 4C00A3431F57CCE400F6A6C1 /* BDHost.m */; };
 		4C1E54E31E5639B900E3FAF0 /* MADDataTableType.h in Headers */ = {isa = PBXBuildFile; fileRef = 4C1E54E21E5639B900E3FAF0 /* MADDataTableType.h */; settings = {ATTRIBUTES = (Public, ); }; };
@@ -119,6 +146,34 @@
 /* End PBXContainerItemProxy section */
 
 /* Begin PBXFileReference section */
+		4CE100000000000000000001 /* MADSHA256.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; path = MADSHA256.h; sourceTree = "<group>"; };
+		4CE100000000000000000002 /* MADSHA256.m */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.objc; path = MADSHA256.m; sourceTree = "<group>"; };
+		4CE100000000000000000003 /* MADEndpointDescriptor.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; path = MADEndpointDescriptor.h; sourceTree = "<group>"; };
+		4CE100000000000000000004 /* MADEndpointDescriptor.m */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.objc; path = MADEndpointDescriptor.m; sourceTree = "<group>"; };
+		4CE100000000000000000005 /* MADCredentialProfile.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; path = MADCredentialProfile.h; sourceTree = "<group>"; };
+		4CE100000000000000000006 /* MADCredentialProfile.m */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.objc; path = MADCredentialProfile.m; sourceTree = "<group>"; };
+		4CE100000000000000000007 /* MADCredentialBinding.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; path = MADCredentialBinding.h; sourceTree = "<group>"; };
+		4CE100000000000000000008 /* MADCredentialBinding.m */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.objc; path = MADCredentialBinding.m; sourceTree = "<group>"; };
+		4CE100000000000000000009 /* MADCredentialSecret.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; path = MADCredentialSecret.h; sourceTree = "<group>"; };
+		4CE10000000000000000000A /* MADCredentialSecret.m */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.objc; path = MADCredentialSecret.m; sourceTree = "<group>"; };
+		4CE10000000000000000000B /* MADCredentialIndex.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; path = MADCredentialIndex.h; sourceTree = "<group>"; };
+		4CE10000000000000000000C /* MADCredentialIndex.m */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.objc; path = MADCredentialIndex.m; sourceTree = "<group>"; };
+		4CE10000000000000000000D /* MADCredentialIndexStore.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; path = MADCredentialIndexStore.h; sourceTree = "<group>"; };
+		4CE10000000000000000000E /* MADCredentialIndexStore.m */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.objc; path = MADCredentialIndexStore.m; sourceTree = "<group>"; };
+		4CE10000000000000000000F /* MADCredentialProvider.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; path = MADCredentialProvider.h; sourceTree = "<group>"; };
+		4CE100000000000000000010 /* MADCredentialProvider.m */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.objc; path = MADCredentialProvider.m; sourceTree = "<group>"; };
+		4CE100000000000000000011 /* MADCredentialMapProvider.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; path = MADCredentialMapProvider.h; sourceTree = "<group>"; };
+		4CE100000000000000000012 /* MADCredentialMapProvider.m */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.objc; path = MADCredentialMapProvider.m; sourceTree = "<group>"; };
+		4CE100000000000000000013 /* MADKeychainCredentialProvider.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; path = MADKeychainCredentialProvider.h; sourceTree = "<group>"; };
+		4CE100000000000000000014 /* MADKeychainCredentialProvider.m */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.objc; path = MADKeychainCredentialProvider.m; sourceTree = "<group>"; };
+		4CE100000000000000000015 /* MADUnavailableCredentialProvider.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; path = MADUnavailableCredentialProvider.h; sourceTree = "<group>"; };
+		4CE100000000000000000016 /* MADUnavailableCredentialProvider.m */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.objc; path = MADUnavailableCredentialProvider.m; sourceTree = "<group>"; };
+		4CE300000000000000000001 /* MADFakeCredentialProvider.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; path = MADFakeCredentialProvider.h; sourceTree = "<group>"; };
+		4CE300000000000000000002 /* MADFakeCredentialProvider.m */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.objc; path = MADFakeCredentialProvider.m; sourceTree = "<group>"; };
+		4CE300000000000000000003 /* MADSHA256Tests.m */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.objc; path = MADSHA256Tests.m; sourceTree = "<group>"; };
+		4CE300000000000000000004 /* MADEndpointTests.m */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.objc; path = MADEndpointTests.m; sourceTree = "<group>"; };
+		4CE300000000000000000005 /* MADCredentialIndexTests.m */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.objc; path = MADCredentialIndexTests.m; sourceTree = "<group>"; };
+		4CE300000000000000000006 /* MADCredentialProviderTests.m */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.objc; path = MADCredentialProviderTests.m; sourceTree = "<group>"; };
 		4C00A3421F57CCE400F6A6C1 /* BDHost.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; path = BDHost.h; sourceTree = "<group>"; };
 		4C00A3431F57CCE400F6A6C1 /* BDHost.m */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.objc; path = BDHost.m; sourceTree = "<group>"; };
 		4C1E54E21E5639B900E3FAF0 /* MADDataTableType.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; path = MADDataTableType.h; sourceTree = "<group>"; };
@@ -296,6 +351,12 @@
 				4CDB7A0E00000000000000B1 /* MADOperationConditionTests.m */,
 				4CDB7A0F00000000000000B1 /* MADOperationConditionResultTests.m */,
 				4C9372AB1BACFC9200D6BD62 /* Info.plist */,
+				4CE300000000000000000001 /* MADFakeCredentialProvider.h */,
+				4CE300000000000000000002 /* MADFakeCredentialProvider.m */,
+				4CE300000000000000000003 /* MADSHA256Tests.m */,
+				4CE300000000000000000004 /* MADEndpointTests.m */,
+				4CE300000000000000000005 /* MADCredentialIndexTests.m */,
+				4CE300000000000000000006 /* MADCredentialProviderTests.m */,
 			);
 			path = MADFoundationTests;
 			sourceTree = "<group>";
@@ -371,6 +432,28 @@
 				4CF6AA381F5503440061B0C6 /* MADDataTable.m */,
 				4C9372CD1BACFF0F00D6BD62 /* MADDataColumn.h */,
 				4C9372CE1BACFF0F00D6BD62 /* MADDataColumn.m */,
+				4CE100000000000000000001 /* MADSHA256.h */,
+				4CE100000000000000000002 /* MADSHA256.m */,
+				4CE100000000000000000003 /* MADEndpointDescriptor.h */,
+				4CE100000000000000000004 /* MADEndpointDescriptor.m */,
+				4CE100000000000000000005 /* MADCredentialProfile.h */,
+				4CE100000000000000000006 /* MADCredentialProfile.m */,
+				4CE100000000000000000007 /* MADCredentialBinding.h */,
+				4CE100000000000000000008 /* MADCredentialBinding.m */,
+				4CE100000000000000000009 /* MADCredentialSecret.h */,
+				4CE10000000000000000000A /* MADCredentialSecret.m */,
+				4CE10000000000000000000B /* MADCredentialIndex.h */,
+				4CE10000000000000000000C /* MADCredentialIndex.m */,
+				4CE10000000000000000000D /* MADCredentialIndexStore.h */,
+				4CE10000000000000000000E /* MADCredentialIndexStore.m */,
+				4CE10000000000000000000F /* MADCredentialProvider.h */,
+				4CE100000000000000000010 /* MADCredentialProvider.m */,
+				4CE100000000000000000011 /* MADCredentialMapProvider.h */,
+				4CE100000000000000000012 /* MADCredentialMapProvider.m */,
+				4CE100000000000000000013 /* MADKeychainCredentialProvider.h */,
+				4CE100000000000000000014 /* MADKeychainCredentialProvider.m */,
+				4CE100000000000000000015 /* MADUnavailableCredentialProvider.h */,
+				4CE100000000000000000016 /* MADUnavailableCredentialProvider.m */,
 			);
 			path = Source;
 			sourceTree = "<group>";
@@ -439,6 +522,17 @@
 				4C855B872D8A16FA00AC69FE /* NSData+Comparison.h in Headers */,
 				4C855B8BA7B1C2D300AC69FE /* NSString+Comparison.h in Headers */,
 				4C2D78581F56F34B005415F7 /* madlib.h in Headers */,
+				4CE200000000000000000001 /* MADSHA256.h in Headers */,
+				4CE200000000000000000003 /* MADEndpointDescriptor.h in Headers */,
+				4CE200000000000000000005 /* MADCredentialProfile.h in Headers */,
+				4CE200000000000000000007 /* MADCredentialBinding.h in Headers */,
+				4CE200000000000000000009 /* MADCredentialSecret.h in Headers */,
+				4CE20000000000000000000B /* MADCredentialIndex.h in Headers */,
+				4CE20000000000000000000D /* MADCredentialIndexStore.h in Headers */,
+				4CE20000000000000000000F /* MADCredentialProvider.h in Headers */,
+				4CE200000000000000000011 /* MADCredentialMapProvider.h in Headers */,
+				4CE200000000000000000013 /* MADKeychainCredentialProvider.h in Headers */,
+				4CE200000000000000000015 /* MADUnavailableCredentialProvider.h in Headers */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -568,6 +662,17 @@
 				4CB98E111F47BA720043B583 /* MADOperationConditionHasResultStringResult.m in Sources */,
 				4CB98E131F47BA720043B583 /* MADOperationConditionHasResultString.m in Sources */,
 				4CB98E151F47BA720043B583 /* MADOperationConditionMissingResultString.m in Sources */,
+				4CE200000000000000000002 /* MADSHA256.m in Sources */,
+				4CE200000000000000000004 /* MADEndpointDescriptor.m in Sources */,
+				4CE200000000000000000006 /* MADCredentialProfile.m in Sources */,
+				4CE200000000000000000008 /* MADCredentialBinding.m in Sources */,
+				4CE20000000000000000000A /* MADCredentialSecret.m in Sources */,
+				4CE20000000000000000000C /* MADCredentialIndex.m in Sources */,
+				4CE20000000000000000000E /* MADCredentialIndexStore.m in Sources */,
+				4CE200000000000000000010 /* MADCredentialProvider.m in Sources */,
+				4CE200000000000000000012 /* MADCredentialMapProvider.m in Sources */,
+				4CE200000000000000000014 /* MADKeychainCredentialProvider.m in Sources */,
+				4CE200000000000000000016 /* MADUnavailableCredentialProvider.m in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -602,6 +707,11 @@
 				4CDB7A0D00000000000000A1 /* MADNotificationProgressTests.m in Sources */,
 				4CDB7A0E00000000000000A1 /* MADOperationConditionTests.m in Sources */,
 				4CDB7A0F00000000000000A1 /* MADOperationConditionResultTests.m in Sources */,
+				4CE400000000000000000002 /* MADFakeCredentialProvider.m in Sources */,
+				4CE400000000000000000003 /* MADSHA256Tests.m in Sources */,
+				4CE400000000000000000004 /* MADEndpointTests.m in Sources */,
+				4CE400000000000000000005 /* MADCredentialIndexTests.m in Sources */,
+				4CE400000000000000000006 /* MADCredentialProviderTests.m in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
