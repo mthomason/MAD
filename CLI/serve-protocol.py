@@ -200,6 +200,22 @@ def main():
         handle = result(opened).get("handle")
         check(isinstance(handle, int), "open returns a numeric handle")
 
+        # Selecting the paper size a saved report already uses is not an edit.
+        layout_clean = result(client.request("layout-model", {"handle": handle}))
+        current_paper = layout_clean.get("paperSize", 0)
+        before_paper = result(client.request("document-info", {"handle": handle})).get("dirty")
+        check(before_paper is False, "a freshly opened saved report is clean")
+        paper_set = client.request("set-paper-size", {"handle": handle, "paperSize": current_paper})
+        check(ok(paper_set), "setting the current paper size succeeds")
+        after_paper = result(client.request("document-info", {"handle": handle})).get("dirty")
+        check(after_paper is False, "setting the current paper size leaves the report clean")
+        if current_paper == 0:
+            letter = client.request("set-paper-size", {"handle": handle, "paperSize": 2})
+            check(ok(letter), "choosing US Letter for an unset paper succeeds")
+            after_letter = result(client.request("document-info", {"handle": handle})).get("dirty")
+            check(after_letter is False,
+                  "choosing US Letter for an unset paper leaves the report clean")
+
         # A clean session publishes normally, and another session opening the
         # same file reads that generation.
         clean_refresh = client.request("refresh", {"handle": handle})
@@ -1160,6 +1176,47 @@ def main():
             if crashed_client.proc.poll() is None:
                 crashed_client.proc.kill()
                 crashed_client.proc.wait(timeout=10)
+
+        # --- competing publication identities -------------------------------------
+        # Two sessions review the same saved report.  The first must export the
+        # generation it reviewed even after the second publishes a later one; a
+        # token that is unavailable must fail rather than fall back to the latest.
+        reader_a = ServeClient(argv, env)
+        reader_b = ServeClient(argv, env)
+        try:
+            open_a = reader_a.request("open", {"path": sales_document})
+            open_b = reader_b.request("open", {"path": sales_document})
+            check(ok(open_a) and ok(open_b),
+                  "generation: two sessions open the saved report")
+            handle_a = result(open_a).get("handle")
+            handle_b = result(open_b).get("handle")
+            refresh_a = reader_a.request("refresh", {"handle": handle_a})
+            generation_a = result(refresh_a).get("generation")
+            check(ok(refresh_a) and isinstance(generation_a, str) and generation_a,
+                  "generation: the first session publishes a named generation")
+            refresh_b = reader_b.request("refresh", {"handle": handle_b})
+            generation_b = result(refresh_b).get("generation")
+            check(ok(refresh_b) and isinstance(generation_b, str) and generation_b
+                  and generation_b != generation_a,
+                  "generation: a second session publishes a different generation")
+            node_a = reader_a.request("node-result", {"handle": handle_a})
+            check(result(node_a).get("generation") == generation_a,
+                  "generation: the first session's reviewed node keeps its generation")
+            export_a = reader_a.request("export", {"handle": handle_a, "format": "csv",
+                                                   "generation": generation_a})
+            check(ok(export_a) and result(export_a).get("generation") == generation_a,
+                  "generation: a pinned export returns the reviewed generation")
+            export_b = reader_b.request("export", {"handle": handle_b, "format": "csv",
+                                                   "generation": generation_b})
+            check(ok(export_b) and result(export_b).get("generation") == generation_b,
+                  "generation: the competing session exports its own generation")
+            stale = reader_a.request("export", {"handle": handle_a, "format": "csv",
+                                                "generation": "99999999-0000-0000-0000-000000000000"})
+            check(not ok(stale) and not result(stale).get("data"),
+                  "generation: an unavailable pin is refused, never substituted")
+        finally:
+            reader_a.close()
+            reader_b.close()
 
         # --- unknown query ---------------------------------------------------------
         unknown = client.request("layout-model", {"handle": handle, "query": 987654321})

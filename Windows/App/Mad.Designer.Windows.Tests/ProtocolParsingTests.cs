@@ -160,4 +160,26 @@ public sealed class ProtocolParsingTests
         using JsonDocument document = JsonDocument.Parse(json);
         Assert.Equal(expected, DocumentInfo.Parse(document.RootElement).Queries[0].IsRoot);
     }
+
+    [Fact]
+    public void NodeResult_ReadsTheGenerationAndPublicationTime()
+    {
+        string json = """
+            {
+              "query": 1,
+              "name": "Result",
+              "rowCount": 4,
+              "columns": [ { "key": "s.id", "name": "id", "table": "s", "type": "Integer" } ],
+              "rows": [],
+              "generation": "82B760F2-080E-FE0E-5AB3-A6B23B26A315",
+              "publishedAt": "2026-12-13T22:58:40Z"
+            }
+            """;
+
+        using JsonDocument document = JsonDocument.Parse(json);
+        NodeResult result = NodeResult.Parse(document.RootElement);
+
+        Assert.Equal("82B760F2-080E-FE0E-5AB3-A6B23B26A315", result.Generation);
+        Assert.Equal("2026-12-13T22:58:40Z", result.PublishedAt);
+    }
 }

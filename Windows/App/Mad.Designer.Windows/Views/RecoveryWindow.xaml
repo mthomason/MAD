@@ -24,8 +24,8 @@
 
         <StackPanel DockPanel.Dock="Bottom" Orientation="Horizontal" HorizontalAlignment="Right"
                     Margin="0,12,0,0">
-            <Button Content="{infra:Loc Recovery.Later}" Style="{StaticResource MAD.CommandButton}"
-                    Click="Later_Click" />
+            <Button Content="{Binding CloseText}" Style="{StaticResource MAD.CommandButton}"
+                    AutomationProperties.Name="{Binding CloseText}" Click="Later_Click" />
         </StackPanel>
 
         <ScrollViewer VerticalScrollBarVisibility="Auto">

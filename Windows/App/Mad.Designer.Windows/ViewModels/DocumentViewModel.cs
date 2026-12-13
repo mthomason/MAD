@@ -10,6 +10,14 @@ using Mad.Designer.Windows.Models;
 
 namespace Mad.Designer.Windows.ViewModels;
 
+/// <summary>The opt-in automatic-save preference's visible state.</summary>
+public enum AutomaticSaveMode
+{
+    Off,
+    On,
+    Paused,
+}
+
 /// <summary>The shared state of one opened .mad document — the WPF counterpart of the Mac
 /// app's <c>MADMacDocument</c>. Open populates the schema and generated SQL; Refresh runs the
 /// query and loads the rows for the viewer grid; Export writes CSV or JSON; Save/Save As
@@ -18,6 +26,8 @@ namespace Mad.Designer.Windows.ViewModels;
 /// <see cref="ErrorText"/> rather than crashing.</summary>
 public sealed class DocumentViewModel : ObservableObject
 {
+    private const int IdleCheckpointSeconds = 5;
+    private const int ContinuousCheckpointSeconds = 60;
     private readonly EngineService _engine;
     private readonly Func<string, string?>? _exportPath;
     private readonly Func<string?>? _saveAsPath;
@@ -25,6 +35,14 @@ public sealed class DocumentViewModel : ObservableObject
     private readonly SourceCredentialCollector _sourceCredentials;
     private readonly Func<bool>? _automaticSave;
     private bool _automaticSavePaused;
+    private bool _automaticSaveBlockedByRecovery;
+    private string? _automaticSavePauseReason;
+    private DateTime _lastLocalEditAt = DateTime.MinValue;
+    private DateTime? _dirtySince;
+    private DateTime? _lastCheckpointAt;
+    private DateTime? _lastAutomaticSaveAt;
+    private bool _checkpointCurrent;
+    private int _stateTicks;
     private int _handle = -1;
     private string? _filePath;
     private ConnectionSpec? _connection;
@@ -78,6 +96,8 @@ public sealed class DocumentViewModel : ObservableObject
         ExportJsonCommand = new AsyncRelayCommand(() => ExportAsync("json"), () => HasDocument);
         SaveCommand = new AsyncRelayCommand(SaveAsync, () => HasDocument);
         SaveAsCommand = new AsyncRelayCommand(SaveAsAsync, () => HasDocument);
+        ResumeAutomaticSaveCommand = new AsyncRelayCommand(ResumeAutomaticSaveAsync,
+            () => HasDocument && AutomaticSaveState == AutomaticSaveMode.Paused);
         Query = new QueryViewModel(engine);
         Designer = new DesignerViewModel(engine);
         Viewer = new ViewerViewModel(engine, exportPath);
@@ -103,11 +123,13 @@ public sealed class DocumentViewModel : ObservableObject
             if (args.PropertyName == nameof(QueryViewModel.Model) && Query.HasDocument)
             {
                 Composition.UpdateModel(Query.QueryId, Query.Model);
+                NoteLocalEdit();
             }
         };
         Designer.PropertyChanged += (_, args) =>
         {
             if (args.PropertyName == nameof(DesignerViewModel.ErrorText)) ForwardWorkspaceError(Designer.ErrorText, ref _designerError);
+            if (args.PropertyName == nameof(DesignerViewModel.Model) && Designer.HasDocument) NoteLocalEdit();
         };
     }
 
@@ -195,6 +217,9 @@ public sealed class DocumentViewModel : ObservableObject
 
     public bool HasDocument => _handle >= 0;
 
+    /// <summary>The engine handle, for tests that read the same session's result.</summary>
+    internal int Handle => _handle;
+
     /// <summary>The working definition has unsaved changes.</summary>
     public bool IsDirty
     {
@@ -232,7 +257,49 @@ public sealed class DocumentViewModel : ObservableObject
     /// as the engine's lineage.  Null for an ordinary session.</summary>
     public string? RecoveredFrom { get => _recoveredFrom; private set => Set(ref _recoveredFrom, value); }
 
-    public string? RecoveryError { get => _recoveryError; private set => Set(ref _recoveryError, value); }
+    public string? RecoveryError
+    {
+        get => _recoveryError;
+        private set
+        {
+            if (!Set(ref _recoveryError, value)) return;
+            OnPropertyChanged(nameof(HasRecoveryError));
+            OnPropertyChanged(nameof(RecoveryStatusText));
+        }
+    }
+
+    public bool HasRecoveryError => !string.IsNullOrEmpty(_recoveryError);
+
+    /// <summary>A recovery checkpoint failure, kept visually separate from automatic
+    /// saving: the checkpoint protects unsaved work even when automatic saving is off.</summary>
+    public string RecoveryStatusText
+        => string.IsNullOrEmpty(_recoveryError) ? ""
+            : Localizer.Format("Document.Recovery.Failed", _recoveryError);
+
+    public AsyncRelayCommand ResumeAutomaticSaveCommand { get; }
+
+    public AutomaticSaveMode AutomaticSaveState
+    {
+        get
+        {
+            if (_automaticSave?.Invoke() != true) return AutomaticSaveMode.Off;
+            return _automaticSavePaused ? AutomaticSaveMode.Paused : AutomaticSaveMode.On;
+        }
+    }
+
+    public string AutomaticSaveStatusText => AutomaticSaveState switch
+    {
+        AutomaticSaveMode.On => Localizer.Get("Document.AutoSave.On"),
+        AutomaticSaveMode.Paused => Localizer.Get("Document.AutoSave.Paused"),
+        _ => Localizer.Get("Document.AutoSave.Off"),
+    };
+
+    public string AutomaticSaveStatusDetail
+        => AutomaticSaveState == AutomaticSaveMode.Paused && !string.IsNullOrEmpty(_automaticSavePauseReason)
+            ? Localizer.Format("Document.AutoSave.Paused.Tooltip", _automaticSavePauseReason)
+            : AutomaticSaveStatusText;
+
+    public bool CanResumeAutomaticSave => AutomaticSaveState == AutomaticSaveMode.Paused;
 
     /// <summary>The always-visible state badge: dirty, preview, stale and published are
     /// independent facts, so a dirty preview reads as both.</summary>
@@ -444,6 +511,15 @@ public sealed class DocumentViewModel : ObservableObject
         _handle = open.Handle;
         _recoveryEpoch++;
         _automaticSavePaused = false;
+        _automaticSaveBlockedByRecovery = false;
+        _automaticSavePauseReason = null;
+        _lastLocalEditAt = DateTime.MinValue;
+        _dirtySince = null;
+        _lastCheckpointAt = null;
+        _lastAutomaticSaveAt = null;
+        _checkpointCurrent = false;
+        _stateTicks = 0;
+        NotifyAutomaticSavePreferenceChanged();
         FileName = open.Filename;
         FilePath = path;
         RecoverySessionId = null;
@@ -607,6 +683,7 @@ public sealed class DocumentViewModel : ObservableObject
     private async Task ApplyPaperSizeAsync(int paperSize)
     {
         await _engine.SetPaperSizeAsync(_handle, paperSize);
+        NoteLocalEdit();
         await Designer.ReloadAsync();
     }
 
@@ -746,13 +823,36 @@ public sealed class DocumentViewModel : ObservableObject
         finally { IsBusy = false; }
     }
 
-    /// <summary>Polls the engine's live document state and checkpoints dirty work.  The
-    /// engine is the authority for dirty, preview and stale; the client never infers them
-    /// from its own edits.</summary>
+    /// <summary>The client's edit signal.  Every mutation the Query or Designer model
+    /// publishes notes a local edit, which drives the 5-second idle / 60-second
+    /// continuous checkpoint cadence independently of the slower engine state poll.</summary>
+    private void NoteLocalEdit()
+    {
+        DateTime now = DateTime.UtcNow;
+        _lastLocalEditAt = now;
+        _dirtySince ??= now;
+        _checkpointCurrent = false;
+    }
+
+    /// <summary>The recovery cadence as a pure decision: checkpoint after five seconds
+    /// without an edit, or at most every sixty seconds while dirty edits continue.
+    /// A revision already covered by a checkpoint is never written again.</summary>
+    internal static bool RecoveryCheckpointDue(DateTime lastLocalEditAt, DateTime dirtySince,
+        DateTime now, bool checkpointCurrent)
+    {
+        if (checkpointCurrent) return false;
+        bool idle = lastLocalEditAt == DateTime.MinValue ||
+            (now - lastLocalEditAt).TotalSeconds >= IdleCheckpointSeconds;
+        bool continuous = (now - dirtySince).TotalSeconds >= ContinuousCheckpointSeconds;
+        return idle || continuous;
+    }
+
+    /// <summary>One second of local timing; the engine state itself is polled every
+    /// five ticks so the cadence does not add engine traffic.</summary>
     private void StartStatePolling()
     {
         if (_stateTimer != null) return;
-        _stateTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(5) };
+        _stateTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(1) };
         _stateTimer.Tick += async (_, _) =>
         {
             if (!HasDocument || _pollingState) return;
@@ -761,9 +861,19 @@ public sealed class DocumentViewModel : ObservableObject
             _pollingState = true;
             try
             {
-                await RefreshStateAsync();
-                if (IsDirty) await CheckpointAsync();
-                if (_automaticSave?.Invoke() == true) await ConsiderAutomaticSaveAsync();
+                _stateTicks++;
+                if (_stateTicks % 5 == 0) await RefreshStateAsync();
+                if (handle != _handle || epoch != _recoveryEpoch) return;
+                // The AppKit document considers an automatic save when its
+                // recovery timer writes (or finds covered) a checkpoint: five
+                // seconds idle, or sixty seconds of continuous editing.  Tying the
+                // client to the same signal avoids a write every five seconds while
+                // someone is still typing.
+                bool checkpointReady = await CheckpointIfDueAsync();
+                if (checkpointReady && _automaticSave?.Invoke() == true)
+                {
+                    await AutomaticSaveIfDueAsync();
+                }
             }
             catch (Exception exception)
             {
@@ -783,6 +893,94 @@ public sealed class DocumentViewModel : ObservableObject
     {
         _stateTimer?.Stop();
         _stateTimer = null;
+    }
+
+    /// <summary>The recovery cadence: after five seconds without an edit, or at most
+    /// every sixty seconds while edits continue.  A revision already covered by a
+    /// checkpoint is not written again.  Recovery is independent of automatic saving
+    /// and keeps running with the preference off.</summary>
+    private async Task<bool> CheckpointIfDueAsync()
+    {
+        if (!HasDocument || IsBusy) return false;
+        if (!IsDirty)
+        {
+            _dirtySince = null;
+            _checkpointCurrent = false;
+            return false;
+        }
+        // A checkpoint that already covers this revision is the AppKit "covered"
+        // branch: the recovery timer stops, and the automatic-save consideration
+        // runs once.
+        if (_checkpointCurrent) return true;
+        DateTime now = DateTime.UtcNow;
+        _dirtySince ??= now;
+        if (!RecoveryCheckpointDue(_lastLocalEditAt, _dirtySince.Value, now, _checkpointCurrent)) return false;
+        if (_lastCheckpointAt is { } last && (now - last).TotalSeconds < 2) return false;
+        try
+        {
+            RecoveryCheckpointResult? result = await CheckpointAsync();
+            _lastCheckpointAt = DateTime.UtcNow;
+            if (result != null && !string.IsNullOrEmpty(result.Session))
+            {
+                _checkpointCurrent = true;
+                if (!result.Unchanged) _dirtySince = DateTime.UtcNow;
+                return true;
+            }
+        }
+        catch (Exception exception)
+        {
+            _lastCheckpointAt = now;
+            RecoveryError = exception.Message;
+        }
+        return false;
+    }
+
+    /// <summary>Automatic saving runs when the recovery timer has a checkpoint
+    /// ready, exactly the AppKit signal, and only for the opt-in preference.  It
+    /// never substitutes for a checkpoint and pauses on any failure, including an
+    /// external modification.</summary>
+    private async Task AutomaticSaveIfDueAsync()
+    {
+        if (_automaticSavePaused || IsBusy || !IsDirty) return;
+        if (_lastAutomaticSaveAt is { } last && (DateTime.UtcNow - last).TotalSeconds < 5) return;
+        await ConsiderAutomaticSaveAsync();
+    }
+
+    private void PauseAutomaticSave(string reason)
+    {
+        _automaticSavePaused = true;
+        _automaticSavePauseReason = reason;
+        OnPropertyChanged(nameof(AutomaticSaveState));
+        OnPropertyChanged(nameof(AutomaticSaveStatusText));
+        OnPropertyChanged(nameof(AutomaticSaveStatusDetail));
+        OnPropertyChanged(nameof(CanResumeAutomaticSave));
+        ResumeAutomaticSaveCommand.RaiseCanExecuteChanged();
+    }
+
+    /// <summary>Clears a paused preference so the next attempt can retry.  The retry
+    /// still goes through the engine's conflict check, so an unresolved external
+    /// modification pauses again instead of being overwritten.</summary>
+    public async Task ResumeAutomaticSaveAsync()
+    {
+        if (_automaticSave?.Invoke() != true) return;
+        _automaticSavePaused = false;
+        _automaticSavePauseReason = null;
+        OnPropertyChanged(nameof(AutomaticSaveState));
+        OnPropertyChanged(nameof(AutomaticSaveStatusText));
+        OnPropertyChanged(nameof(AutomaticSaveStatusDetail));
+        OnPropertyChanged(nameof(CanResumeAutomaticSave));
+        ResumeAutomaticSaveCommand.RaiseCanExecuteChanged();
+        await ConsiderAutomaticSaveAsync();
+    }
+
+    /// <summary>The menu toggled the preference; the badge and resume action follow it.</summary>
+    public void NotifyAutomaticSavePreferenceChanged()
+    {
+        OnPropertyChanged(nameof(AutomaticSaveState));
+        OnPropertyChanged(nameof(AutomaticSaveStatusText));
+        OnPropertyChanged(nameof(AutomaticSaveStatusDetail));
+        OnPropertyChanged(nameof(CanResumeAutomaticSave));
+        ResumeAutomaticSaveCommand.RaiseCanExecuteChanged();
     }
 
     /// <summary>Writes one durable checkpoint of the working definition and records its
@@ -807,25 +1005,46 @@ public sealed class DocumentViewModel : ObservableObject
     internal async Task ConsiderAutomaticSaveAsync()
     {
         if (_automaticSavePaused || IsBusy || !IsDirty) return;
-        if (string.IsNullOrEmpty(FilePath) || !string.IsNullOrEmpty(RecoveredFrom)) return;
+        // An untitled document has nowhere to save, and a recovered session must not
+        // write over the source it was recovered from.  Both pause visibly with the
+        // reason, so "Autosave on" never claims to be protecting work it cannot save.
+        if (string.IsNullOrEmpty(FilePath))
+        {
+            PauseAutomaticSave(Localizer.Get("Document.NoFile"));
+            return;
+        }
+        if (_automaticSaveBlockedByRecovery)
+        {
+            PauseAutomaticSave(Localizer.Get("Document.AutoSave.Recovered"));
+            return;
+        }
         string path = FilePath!;
+        _lastAutomaticSaveAt = DateTime.UtcNow;
         try
         {
             if (!File.Exists(path) || new FileInfo(path).IsReadOnly)
             {
-                _automaticSavePaused = true;
-                RecoveryError = Localizer.Get("Document.SaveFailed");
+                PauseAutomaticSave(Localizer.Get("Document.SaveFailed"));
                 return;
             }
             await _engine.WriteAsync(_handle, path);
             await RefreshStateAsync();
             if (IsDirty)
             {
-                _automaticSavePaused = true;
-                RecoveryError = Localizer.Get("Document.SaveFailed");
+                PauseAutomaticSave(Localizer.Get("Document.SaveFailed"));
             }
             else
             {
+                _automaticSavePaused = false;
+                _automaticSavePauseReason = null;
+                _checkpointCurrent = true;
+                _dirtySince = null;
+                OnPropertyChanged(nameof(AutomaticSaveState));
+                OnPropertyChanged(nameof(AutomaticSaveStatusText));
+                OnPropertyChanged(nameof(AutomaticSaveStatusDetail));
+                OnPropertyChanged(nameof(CanResumeAutomaticSave));
+                ResumeAutomaticSaveCommand.RaiseCanExecuteChanged();
+                ErrorText = null;
                 StatusText = Localizer.Format("Document.Saved", path);
             }
         }
@@ -833,9 +1052,8 @@ public sealed class DocumentViewModel : ObservableObject
         {
             // An external edit, a locked destination or a failed write pauses the
             // preference instead of retrying over the user's copy.
-            _automaticSavePaused = true;
+            PauseAutomaticSave(exception.Message);
             ErrorText = exception.Message;
-            RecoveryError = exception.Message;
         }
     }
 
@@ -877,6 +1095,20 @@ public sealed class DocumentViewModel : ObservableObject
         RecoveredFrom = adopted.RecoveredFrom ?? session.Session;
         RecoveryError = null;
         _automaticSavePaused = false;
+        _automaticSaveBlockedByRecovery = true;
+        _automaticSavePauseReason = null;
+        _lastLocalEditAt = DateTime.MinValue;
+        _dirtySince = DateTime.UtcNow;
+        _lastCheckpointAt = null;
+        _lastAutomaticSaveAt = null;
+        _checkpointCurrent = true;
+        NotifyAutomaticSavePreferenceChanged();
+        if (_automaticSave?.Invoke() == true)
+        {
+            // The adopted session is a distinct working document; automatic saving
+            // waits for an explicit Save As rather than writing over the source.
+            PauseAutomaticSave(Localizer.Get("Document.AutoSave.Recovered"));
+        }
 
         // Retain the document's own state: a saved report keeps its original path,
         // an untitled recovered report stays untitled (a Save offers Save As).
@@ -940,6 +1172,11 @@ public sealed class DocumentViewModel : ObservableObject
         {
             await _engine.WriteAsync(_handle, FilePath!);
             _automaticSavePaused = false;
+            _automaticSaveBlockedByRecovery = false;
+            _automaticSavePauseReason = null;
+            _checkpointCurrent = true;
+            _dirtySince = null;
+            NotifyAutomaticSavePreferenceChanged();
             await RefreshStateAsync();
             StatusText = Localizer.Format("Document.Saved", FilePath);
         }
@@ -984,6 +1221,11 @@ public sealed class DocumentViewModel : ObservableObject
             await _engine.WriteAsync(_handle, path);
             FilePath = path;
             _automaticSavePaused = false;
+            _automaticSaveBlockedByRecovery = false;
+            _automaticSavePauseReason = null;
+            _checkpointCurrent = true;
+            _dirtySince = null;
+            NotifyAutomaticSavePreferenceChanged();
             await RefreshStateAsync();
             StatusText = Localizer.Format("Document.Saved", path);
         }

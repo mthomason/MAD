@@ -52,6 +52,8 @@
   <sys:String x:Key="Viewer.ExportStatus">{0} nach {1} exportiert</sys:String>
   <sys:String x:Key="Viewer.ExportStatusBytes">{0} nach {1} exportiert ({2} Bytes)</sys:String>
   <sys:String x:Key="Viewer.Exporting">Exportiere {0}…</sys:String>
+  <sys:String x:Key="Viewer.Generation">Generation {0}</sys:String>
+  <sys:String x:Key="Viewer.GenerationPublished">Generation {0} · veröffentlicht {1}</sys:String>
   <sys:String x:Key="Viewer.PaperStatus">Gerenderte Seitengröße: {0}</sys:String>
   <sys:String x:Key="Viewer.PageLabel">Seite {0} von {1}</sys:String>
   <sys:String x:Key="Viewer.PageZero">Seite 0 von 0</sys:String>
@@ -318,6 +320,14 @@
   <sys:String x:Key="Document.RefreshFailed">Aktualisierung fehlgeschlagen.</sys:String>
   <sys:String x:Key="Document.NoDocument">Es ist kein Dokument geöffnet.</sys:String>
   <sys:String x:Key="Document.NoFile">Dieses Dokument hat keine Datei, in die gespeichert werden kann.</sys:String>
+  <sys:String x:Key="Document.AutoSave.Off">Automatisches Speichern aus</sys:String>
+  <sys:String x:Key="Document.AutoSave.On">Automatisches Speichern an</sys:String>
+  <sys:String x:Key="Document.AutoSave.Paused">Automatisches Speichern pausiert</sys:String>
+  <sys:String x:Key="Document.AutoSave.Resume">Fortsetzen</sys:String>
+  <sys:String x:Key="Document.AutoSave.Paused.Tooltip">Automatisches Speichern ist pausiert: {0}</sys:String>
+  <sys:String x:Key="Document.AutoSave.Recovered">Dieser Bericht wurde in einer neuen Sitzung wiederhergestellt. Verwenden Sie „Speichern unter“, um automatisches Speichern zu aktivieren.</sys:String>
+  <sys:String x:Key="Document.Discard.Failed">Die Wiederherstellungssitzung konnte nicht verworfen werden; der Bericht bleibt geöffnet.</sys:String>
+  <sys:String x:Key="Document.Recovery.Failed">Sicherung des Wiederherstellungspunkts fehlgeschlagen: {0}</sys:String>
   <sys:String x:Key="Document.SaveFailed">Speichern fehlgeschlagen.</sys:String>
   <sys:String x:Key="Document.Saved">{0} gespeichert</sys:String>
   <sys:String x:Key="Document.ReconnectFailed">Erneutes Verbinden fehlgeschlagen.</sys:String>
@@ -442,6 +452,7 @@
   <sys:String x:Key="Recovery.Recover">Wiederherstellen</sys:String>
   <sys:String x:Key="Recovery.Discard">Verwerfen</sys:String>
   <sys:String x:Key="Recovery.Later">Später entscheiden</sys:String>
+  <sys:String x:Key="Recovery.OpenSelected">Ausgewählten Bericht öffnen</sys:String>
   <sys:String x:Key="Document.Close.Title">Änderungen vor dem Schließen speichern?</sys:String>
   <sys:String x:Key="Document.Close.Message">Der Bericht "{0}" hat nicht gespeicherte Änderungen.</sys:String>
   <sys:String x:Key="Document.Close.Save">Speichern</sys:String>

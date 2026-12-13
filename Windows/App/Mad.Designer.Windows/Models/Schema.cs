@@ -17,9 +17,10 @@ public sealed record OpenResult(int Handle, string Filename, string Driver);
 /// <summary>The `describe` result: the driver, the report columns, and the stored schema.</summary>
 public sealed record DescribeResult(string Driver, IReadOnlyList<ReportColumn> Columns, IReadOnlyList<SchemaTable> Tables);
 
-/// <summary>The `refresh` result: how many rows the query produced, how long it took, and
-/// whether the rows were published or are a session preview.</summary>
-public sealed record RefreshResult(int RowCount, double Elapsed, bool Published);
+/// <summary>The `refresh` result: how many rows the query produced, how long it took,
+/// whether the rows were published or are a session preview, and the generation token
+/// that identifies the result the refresh produced.</summary>
+public sealed record RefreshResult(int RowCount, double Elapsed, bool Published, string? Generation = null);
 
 /// <summary>The `write` result: the destination path and the number of bytes written.</summary>
 public sealed record WriteResult(string Path, long Bytes);

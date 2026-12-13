@@ -109,6 +109,43 @@
                         <TextBlock Text="{Binding Document.ResultStateText}" Foreground="#F9FAFB"
                                    FontSize="11" FontWeight="SemiBold" />
                     </Border>
+                    <Border x:Name="AutoSaveBadge" CornerRadius="3" Padding="6,2" Margin="6,0,0,0"
+                            VerticalAlignment="Center"
+                            ToolTip="{Binding Document.AutomaticSaveStatusDetail}"
+                            Visibility="{Binding Document.HasDocument, Converter={StaticResource BoolToVis}}">
+                        <Border.Style>
+                            <Style TargetType="Border">
+                                <Setter Property="Background" Value="#1F2937" />
+                                <Style.Triggers>
+                                    <DataTrigger Binding="{Binding Document.AutomaticSaveState}" Value="On">
+                                        <Setter Property="Background" Value="{DynamicResource AccentFillColorDefaultBrush}" />
+                                    </DataTrigger>
+                                    <DataTrigger Binding="{Binding Document.AutomaticSaveState}" Value="Paused">
+                                        <Setter Property="Background" Value="{DynamicResource MAD.ErrorBrush}" />
+                                    </DataTrigger>
+                                </Style.Triggers>
+                            </Style>
+                        </Border.Style>
+                        <TextBlock Text="{Binding Document.AutomaticSaveStatusText}" Foreground="#F9FAFB"
+                                   FontSize="11" FontWeight="SemiBold"
+                                   AutomationProperties.Name="{Binding Document.AutomaticSaveStatusText}" />
+                    </Border>
+                    <Button Content="{infra:Loc Document.AutoSave.Resume}"
+                            Command="{Binding Document.ResumeAutomaticSaveCommand}"
+                            Style="{StaticResource MAD.CommandButton}" Margin="6,0,0,0"
+                            VerticalAlignment="Center"
+                            ToolTip="{infra:Loc Document.AutoSave.Resume}"
+                            AutomationProperties.Name="{infra:Loc Document.AutoSave.Resume}"
+                            Visibility="{Binding Document.CanResumeAutomaticSave, Converter={StaticResource BoolToVis}}" />
+                    <Border CornerRadius="3" Padding="6,2" Margin="6,0,0,0"
+                            VerticalAlignment="Center"
+                            Background="{DynamicResource MAD.ErrorBrush}"
+                            ToolTip="{Binding Document.RecoveryStatusText}"
+                            Visibility="{Binding Document.HasRecoveryError, Converter={StaticResource BoolToVis}}">
+                        <TextBlock Text="{Binding Document.RecoveryStatusText}" Foreground="#F9FAFB"
+                                   FontSize="11" FontWeight="SemiBold" MaxWidth="420"
+                                   TextTrimming="CharacterEllipsis" />
+                    </Border>
                 </StackPanel>
 
                 <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" HorizontalAlignment="Right">

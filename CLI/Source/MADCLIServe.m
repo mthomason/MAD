@@ -1258,6 +1258,7 @@ static void MADCLIServeRefresh(NSDictionary *params, NSMutableDictionary <NSNumb
 		@"rowCount": @(document.numberOfResults),
 		@"elapsed": @(elapsed),
 		@"published": published ? @YES : @NO,
+		@"generation": document.currentResult.identifier ?: [NSNull null],
 	});
 }
 
@@ -1378,22 +1379,62 @@ static void MADCLIServeNodeResult(NSDictionary *params, NSMutableDictionary <NSN
 	}
 
 	NSMutableArray <NSArray *> *rows = [NSMutableArray array];
-	for (NSDictionary <NSString *, id> *row in [source rowEnumerator]) {
-		NSMutableArray *values = [NSMutableArray arrayWithCapacity: source.columnKeys.count];
-		for (NSString *key in source.columnKeys) {
-			id value = row[key];
-			[values addObject: value != nil ? value : [NSNull null]];
+	BOOL summary = [params[@"summary"] isKindOfClass: [NSNumber class]] &&
+		[params[@"summary"] boolValue];
+	if (!summary) {
+		for (NSDictionary <NSString *, id> *row in [source rowEnumerator]) {
+			NSMutableArray *values = [NSMutableArray arrayWithCapacity: source.columnKeys.count];
+			for (NSString *key in source.columnKeys) {
+				id value = row[key];
+				[values addObject: value != nil ? value : [NSNull null]];
+			}
+			[rows addObject: values];
 		}
-		[rows addObject: values];
 	}
 
+	BOOL rootNode = query.rootOfDocument != nil || query == MADCLIServeReportQuery(document);
+	MADDataResult *resultForQuery = rootNode ? document.currentResult : document.nodeResults[@(query.identifier)];
+	// The publication time belongs only to a result the receipt names.  A fresh open
+	// already loaded the manifest; a session that refreshed has its result in memory,
+	// so read the receipt for metadata and match it to this node before reporting a
+	// publication time.  A preview or a competing generation reports none.
+	NSDictionary *publication = manifest;
+	if (publication == nil) {
+		NSDictionary *receipt = nil;
+		if (MADCLIReadReceipt(document, &receipt, NULL) == MADCLIReceiptStateValid) publication = receipt;
+	}
+	id publishedAt = [NSNull null];
+	if (resultForQuery.identifier.length > 0 && publication != nil) {
+		NSString *publishedGeneration = rootNode
+			? publication[@"generation"]
+			: publication[@"nodes"][@(query.identifier).stringValue][@"generation"];
+		if ([publishedGeneration isKindOfClass: [NSString class]] &&
+			[publishedGeneration isEqualToString: resultForQuery.identifier] &&
+			[publication[@"publishedAt"] isKindOfClass: [NSString class]]) {
+			publishedAt = publication[@"publishedAt"];
+		}
+	}
 	MADCLIServeWriteResult(requestID, @{
 		@"query": @(query.identifier),
 		@"name": query.name ?: @"",
 		@"rowCount": @(source.numberOfRows),
 		@"columns": columns,
 		@"rows": rows,
+		@"generation": resultForQuery.identifier ?: [NSNull null],
+		@"publishedAt": publishedAt,
 	});
+}
+
+/// Whether a generation this session already computed is still held in memory.
+/// Such a result is retained by its MADDataResult exactly as reviewed, even if a
+/// competing session has since published another generation.
+static BOOL MADCLIServeHasGenerationInMemory(id <MADDocumentDataProtocol> document, NSString *generation) {
+	if (generation.length == 0) return NO;
+	if ([document.currentResult.identifier isEqualToString: generation]) return YES;
+	for (NSNumber *key in document.nodeResults) {
+		if ([document.nodeResults[key].identifier isEqualToString: generation]) return YES;
+	}
+	return NO;
 }
 
 static void MADCLIServeExport(NSDictionary *params, NSMutableDictionary <NSNumber *, MADCLIServeDocument *> *documents, id requestID) {
@@ -1401,9 +1442,28 @@ static void MADCLIServeExport(NSDictionary *params, NSMutableDictionary <NSNumbe
 	if (entry == nil) return;
 
 	id <MADDocumentDataProtocol> exportDocument = entry.document.document;
+	NSString *requestedGeneration = [params[@"generation"] isKindOfClass: [NSString class]]
+		? params[@"generation"] : nil;
 	NSError *cacheError = nil;
 	NSDictionary *exportManifest = nil;
-	if (!MADCLIServeLoadPublicationIfNeeded(entry, &exportManifest, &cacheError)) {
+	if (requestedGeneration.length > 0) {
+		// A reviewed generation is exported as reviewed.  The in-memory result is
+		// retained; a generation no longer in memory must be verified and installed
+		// from the receipt, or the request fails explicitly.
+		if (!MADCLIServeHasGenerationInMemory(exportDocument, requestedGeneration)) {
+			NSDictionary *manifest = nil;
+			NSError *receiptError = nil;
+			MADCLIReceiptState state = MADCLIReadReceipt(exportDocument, &manifest, &receiptError);
+			if (state != MADCLIReceiptStateValid ||
+				!MADCLIVerifyGeneration(manifest, exportDocument, requestedGeneration, &receiptError) ||
+				!MADCLIInstallGeneration(exportDocument, manifest, requestedGeneration, &receiptError)) {
+				MADCLIServeWriteError(requestID, MADCLIExitQueryFailed,
+					receiptError.localizedDescription ?: @"The reviewed generation is no longer available.");
+				return;
+			}
+			exportManifest = manifest;
+		}
+	} else if (!MADCLIServeLoadPublicationIfNeeded(entry, &exportManifest, &cacheError)) {
 		MADCLIServeWriteError(requestID, MADCLIExitQueryFailed, MADCLIDescriptionForError(cacheError));
 		return;
 	}
@@ -1482,6 +1542,18 @@ static void MADCLIServeExport(NSDictionary *params, NSMutableDictionary <NSNumbe
 	id <MADReportExporting> exporter = [[(Class)exporterClass alloc] init];
 	MADReportExportOptions exportOptions = deterministic ? MADReportExportOptionsDeterministic : MADReportExportOptionsNone;
 	BOOL rootNode = query.rootOfDocument != nil || query == MADCLIServeReportQuery(document);
+	if (requestedGeneration.length > 0) {
+		// The requested token must be this node's own reviewed result.  A token from
+		// another node, or one the receipt could not restore for this node, fails
+		// explicitly rather than exporting whatever result happens to be current.
+		MADDataResult *reviewed = rootNode ? document.currentResult : document.nodeResults[@(query.identifier)];
+		if (![reviewed.identifier isEqualToString: requestedGeneration]) {
+			if (temporaryURL) [[NSFileManager defaultManager] removeItemAtURL: temporaryURL error: NULL];
+			MADCLIServeWriteError(requestID, MADCLIExitQueryFailed,
+				@"The reviewed generation is no longer available for this node; refresh and review the publication again.");
+			return;
+		}
+	}
 	BOOL ok = NO;
 	if ([exporter respondsToSelector: @selector(exportDocument:query:toURL:options:error:)]) {
 		ok = [exporter exportDocument: document query: query toURL: outURL options: exportOptions error: &error];
@@ -1501,17 +1573,25 @@ static void MADCLIServeExport(NSDictionary *params, NSMutableDictionary <NSNumbe
 		return;
 	}
 
+	MADDataResult *exportedResult = rootNode ? document.currentResult : document.nodeResults[@(query.identifier)];
+	id exportedGeneration = exportedResult.identifier ?: [NSNull null];
+	id publishedAt = exportManifest[@"publishedAt"];
+	if (![publishedAt isKindOfClass: [NSString class]]) publishedAt = [NSNull null];
 	if (capture) {
 		NSData *bytes = [NSData dataWithContentsOfURL: temporaryURL];
 		NSString *data = [[NSString alloc] initWithData: bytes encoding: NSUTF8StringEncoding];
 		[[NSFileManager defaultManager] removeItemAtURL: temporaryURL error: NULL];
-		MADCLIServeWriteResult(requestID, @{ @"format": format, @"data": data ?: @"" });
+		MADCLIServeWriteResult(requestID, @{ @"format": format, @"data": data ?: @"",
+											@"generation": exportedGeneration,
+											@"publishedAt": publishedAt });
 	} else {
 		NSDictionary *attributes = [[NSFileManager defaultManager] attributesOfItemAtPath: outURL.path error: NULL];
 		MADCLIServeWriteResult(requestID, @{
 			@"format": format,
 			@"path": path,
 			@"bytes": attributes[NSFileSize] ?: @0,
+			@"generation": exportedGeneration,
+			@"publishedAt": publishedAt,
 		});
 	}
 }
@@ -3894,7 +3974,13 @@ static void MADCLIServeSetPaperSize(NSDictionary *params, NSMutableDictionary <N
 
 	id <MADDocumentDataProtocol> document = entry.document.document;
 	RptqDocument *doc = [RptqDocument newDocumentReadFromManagedObjectContext: document.storeContext];
-	doc.papersize = (int16_t)[params[@"paperSize"] integerValue];
+	int16_t paperSize = (int16_t)[params[@"paperSize"] integerValue];
+	// Selecting the paper a report already uses is not an edit.  Assigning the same
+	// value would mark the store changed and make a saved report dirty on every
+	// Viewer render.  A stored 0 means no paper was chosen and renders as US Letter,
+	// so choosing US Letter for it is also not a definition change.
+	BOOL implicitLetter = doc.papersize == 0 && paperSize == MTPaperTypeLetter;
+	if (!implicitLetter && doc.papersize != paperSize) doc.papersize = paperSize;
 
 	// The layout model lives in the store, but a render document caches its MTPaper the
 	// first time it lays a page out.  Set the paper on the render document too -- the call

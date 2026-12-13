@@ -52,6 +52,8 @@
   <sys:String x:Key="Viewer.ExportStatus">已将 {0} 导出到 {1}</sys:String>
   <sys:String x:Key="Viewer.ExportStatusBytes">已将 {0} 导出到 {1}（{2} 字节）</sys:String>
   <sys:String x:Key="Viewer.Exporting">正在导出 {0}…</sys:String>
+  <sys:String x:Key="Viewer.Generation">生成 {0}</sys:String>
+  <sys:String x:Key="Viewer.GenerationPublished">生成 {0} · 发布于 {1}</sys:String>
   <sys:String x:Key="Viewer.PaperStatus">渲染的页面大小：{0}</sys:String>
   <sys:String x:Key="Viewer.PageLabel">第 {0} 页，共 {1} 页</sys:String>
   <sys:String x:Key="Viewer.PageZero">第 0 页，共 0 页</sys:String>
@@ -318,6 +320,14 @@
   <sys:String x:Key="Document.RefreshFailed">刷新失败。</sys:String>
   <sys:String x:Key="Document.NoDocument">没有打开的文档。</sys:String>
   <sys:String x:Key="Document.NoFile">此文档没有可保存的文件。</sys:String>
+  <sys:String x:Key="Document.AutoSave.Off">自动保存关闭</sys:String>
+  <sys:String x:Key="Document.AutoSave.On">自动保存开启</sys:String>
+  <sys:String x:Key="Document.AutoSave.Paused">自动保存暂停</sys:String>
+  <sys:String x:Key="Document.AutoSave.Resume">恢复</sys:String>
+  <sys:String x:Key="Document.AutoSave.Paused.Tooltip">自动保存已暂停：{0}</sys:String>
+  <sys:String x:Key="Document.AutoSave.Recovered">此报表已恢复到新会话。请使用“另存为”启用自动保存。</sys:String>
+  <sys:String x:Key="Document.Discard.Failed">无法丢弃恢复会话；报表保持打开。</sys:String>
+  <sys:String x:Key="Document.Recovery.Failed">恢复检查点保存失败：{0}</sys:String>
   <sys:String x:Key="Document.SaveFailed">保存失败。</sys:String>
   <sys:String x:Key="Document.Saved">已保存 {0}</sys:String>
   <sys:String x:Key="Document.ReconnectFailed">重新连接失败。</sys:String>
@@ -442,6 +452,7 @@
   <sys:String x:Key="Recovery.Recover">恢复</sys:String>
   <sys:String x:Key="Recovery.Discard">丢弃</sys:String>
   <sys:String x:Key="Recovery.Later">稍后决定</sys:String>
+  <sys:String x:Key="Recovery.OpenSelected">打开所选报表</sys:String>
   <sys:String x:Key="Document.Close.Title">关闭前保存更改？</sys:String>
   <sys:String x:Key="Document.Close.Message">报告“{0}”有未保存的更改。</sys:String>
   <sys:String x:Key="Document.Close.Save">保存</sys:String>

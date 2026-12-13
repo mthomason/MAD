@@ -46,7 +46,8 @@ public partial class MainWindow : Window
             persistRecent: _recentFiles.Add,
             sourceCredentialPrompt: PromptForSourceCredential,
             editSourceConnection: () => _ = OpenSourceConnectionWindowAsync(),
-            automaticSave: () => _preferences.AutomaticSave);
+            automaticSave: () => _preferences.AutomaticSave,
+            confirmReplace: ConfirmReplaceAsync);
         AutomaticSaveItem.IsChecked = _preferences.AutomaticSave;
         DataContext = _viewModel;
         _viewModel.Document.PropertyChanged += OnDocumentPropertyChanged;
@@ -110,7 +111,10 @@ public partial class MainWindow : Window
     /// <summary>The opt-in preference for saving named documents automatically.  It
     /// defaults off and is independent of recovery, which stays on.</summary>
     private void ToggleAutomaticSave_Click(object sender, RoutedEventArgs e)
-        => _preferences.SetAutomaticSave(AutomaticSaveItem.IsChecked);
+    {
+        _preferences.SetAutomaticSave(AutomaticSaveItem.IsChecked);
+        _viewModel.Document.NotifyAutomaticSavePreferenceChanged();
+    }
 
     private async void OpenAboutWindow()
     {
@@ -165,6 +169,7 @@ public partial class MainWindow : Window
     /// then opens it in the Query workspace so the author can add sources and join them.</summary>
     private async void NewComposition()
     {
+        if (!await ConfirmReplaceAsync()) return;
         var dialog = new Microsoft.Win32.SaveFileDialog
         {
             Filter = Localizer.Get("Dialog.SaveMadFilter"),
@@ -200,6 +205,7 @@ public partial class MainWindow : Window
     /// (Database Connection…), and adopts the result back into the open document.</summary>
     private async void OpenConnectionWindow(bool isEdit)
     {
+        if (!isEdit && !await ConfirmReplaceAsync()) return;
         try
         {
             ConnectionSpec? initial = null;
@@ -413,6 +419,18 @@ public partial class MainWindow : Window
 
     private async Task PromptCloseAsync(DocumentViewModel document)
     {
+        if (!await PromptReplaceAsync(document)) return;
+        document.StopStatePolling();
+        _allowClose = true;
+        Close();
+    }
+
+    /// <summary>Opens another report over the current one only after the user has
+    /// saved or explicitly discarded unsaved work.  The window stays on the current
+    /// document when the choice is Cancel, a save fails, or a discard fails.</summary>
+    private async Task<bool> PromptReplaceAsync(DocumentViewModel document)
+    {
+        if (!document.HasDocument) return true;
         try
         {
             await document.RefreshStateAsync();
@@ -420,32 +438,42 @@ public partial class MainWindow : Window
             if (!document.HasUnsavedChanges && !uncertain)
             {
                 await document.DiscardRecoveryAsync();
-                _allowClose = true;
-                Close();
-                return;
+                return DiscardCompleted(document);
             }
             MessageBoxResult answer = MessageBox.Show(this,
                 Localizer.Format("Document.Close.Message", document.FileName),
                 Localizer.Get("Document.Close.Title"),
                 MessageBoxButton.YesNoCancel, MessageBoxImage.Warning);
-            if (answer == MessageBoxResult.Cancel) return;
+            if (answer == MessageBoxResult.Cancel) return false;
             if (answer == MessageBoxResult.Yes)
             {
                 await document.SaveAsync();
-                if (document.HasError || document.HasUnsavedChanges) return;
+                if (document.HasError || document.HasUnsavedChanges) return false;
             }
             else
             {
                 await document.DiscardRecoveryAsync();
+                if (!DiscardCompleted(document)) return false;
             }
-            document.StopStatePolling();
-            _allowClose = true;
-            Close();
+            return true;
         }
         catch (Exception exception)
         {
             document.ReportFailure(exception.Message);
+            return false;
         }
+    }
+
+    private Task<bool> ConfirmReplaceAsync() => PromptReplaceAsync(_viewModel.Document);
+
+    /// <summary>A discard that failed leaves the recovery session in place.  The window
+    /// stays open and shows the reason, so work is never lost behind a failed discard.</summary>
+    private static bool DiscardCompleted(DocumentViewModel document)
+    {
+        if (document.RecoverySessionId == null) return true;
+        document.ReportFailure(document.RecoveryError
+            ?? Localizer.Get("Document.Discard.Failed"));
+        return false;
     }
 
     private static string? FindCommandLineDocument()

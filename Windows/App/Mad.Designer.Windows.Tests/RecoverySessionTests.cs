@@ -128,6 +128,73 @@ public sealed class RecoverySessionTests : IDisposable
     }
 
     [Fact]
+    public async Task UnicodePaths_SaveReopenCheckpointAndExport()
+    {
+        string source = CopyFixture();
+        string directory = Path.Combine(_workRoot, "Unicode ü 日本 saved");
+        Directory.CreateDirectory(directory);
+        string document = Path.Combine(directory, "Report ü 日本.mad");
+        File.Copy(source, document);
+        File.Copy(Path.Combine(Path.GetDirectoryName(source)!, "chinook.sqlite3"),
+                  Path.Combine(directory, "chinook.sqlite3"));
+
+        await using (var engine = new EngineService())
+        {
+            var viewModel = new DocumentViewModel(engine);
+            await viewModel.OpenAsync(document);
+            Assert.True(viewModel.HasDocument, viewModel.ErrorText);
+            LayoutSection body = viewModel.Designer.Sections.First(s => s.Type == SectionType.Body);
+            await viewModel.Designer.AddElementAsync("label", body.Id, 16, 16);
+            await viewModel.RefreshStateAsync();
+            RecoveryCheckpointResult? checkpoint = await viewModel.CheckpointAsync();
+            Assert.NotNull(checkpoint);
+            Assert.False(string.IsNullOrEmpty(checkpoint!.Session));
+
+            int expectedElements = viewModel.Designer.Elements.Count;
+            await viewModel.SaveAsync();
+            Assert.False(viewModel.HasError, viewModel.ErrorText);
+            Assert.False(viewModel.HasUnsavedChanges);
+            Assert.True(File.Exists(document));
+            Assert.True(await viewModel.RefreshAsync(), viewModel.ErrorText);
+
+            string exported = Path.Combine(directory, "Export ü 日本.csv");
+            await viewModel.ExportAsync("csv", exported);
+            Assert.True(File.Exists(exported));
+            Assert.Equal(78, File.ReadAllText(exported).Split("\r\n", StringSplitOptions.None).Length);
+
+            var reopened = new DocumentViewModel(engine);
+            await reopened.OpenAsync(document);
+            Assert.True(reopened.HasDocument, reopened.ErrorText);
+            Assert.Equal(expectedElements, reopened.Designer.Elements.Count);
+            await reopened.DiscardRecoveryAsync();
+        }
+        Directory.Delete(directory, recursive: true);
+    }
+
+    [Fact]
+    public async Task OpeningAnotherReport_AsksBeforeReplacingDirtyWork()
+    {
+        string first = CopyFixture();
+        string second = CopyFixture();
+        await using var engine = new EngineService();
+        int confirmations = 0;
+        var viewModel = new MainWindowViewModel(engine,
+            confirmReplace: () => { confirmations++; return Task.FromResult(false); });
+
+        Assert.True(await viewModel.OpenPathAsync(first), viewModel.Document.ErrorText);
+        LayoutSection body = viewModel.Document.Designer.Sections.First(s => s.Type == SectionType.Body);
+        await viewModel.Document.Designer.AddElementAsync("label", body.Id, 16, 16);
+        await viewModel.Document.RefreshStateAsync();
+        Assert.True(viewModel.Document.HasUnsavedChanges);
+
+        Assert.False(await viewModel.OpenPathAsync(second));
+        Assert.Equal(1, confirmations);
+        Assert.Equal(Path.GetFullPath(first), Path.GetFullPath(viewModel.Document.FilePath!));
+        Assert.True(viewModel.Document.HasUnsavedChanges);
+        await viewModel.Document.DiscardRecoveryAsync();
+    }
+
+    [Fact]
     public async Task FailedPoll_DoesNotLoseTheAdoptedIdentity()
     {
         string document = CopyFixture();
@@ -160,6 +227,9 @@ public sealed class RecoverySessionTests : IDisposable
         await secondEngine.ShutdownAsync();
         await second.RefreshStateAsync();
         Assert.False(string.IsNullOrEmpty(second.RecoveryError));
+        Assert.True(second.HasRecoveryError);
+        Assert.Contains(Localizer.Get("Document.Recovery.Failed").Split('{')[0].Trim(),
+            second.RecoveryStatusText);
         Assert.Equal(adopted, second.RecoverySessionId);
         Assert.True(second.IsDirty);
     }
@@ -221,6 +291,12 @@ public sealed class RecoverySessionTests : IDisposable
             SourcePath = recovered.SourcePath,
             Checkpoint = recovered.Checkpoint,
         });
+        // The status explains why the preference cannot act on this session, instead of
+        // claiming protection the recovered document does not have.
+        Assert.Equal(AutomaticSaveMode.Paused, second.AutomaticSaveState);
+        Assert.True(second.CanResumeAutomaticSave);
+        Assert.Contains(Localizer.Get("Document.AutoSave.Recovered"),
+                        second.AutomaticSaveStatusDetail);
         LayoutSection secondBody = second.Designer.Sections.First(s => s.Type == SectionType.Body);
         await second.Designer.AddElementAsync("label", secondBody.Id, 200, 200);
         await second.RefreshStateAsync();
@@ -232,6 +308,7 @@ public sealed class RecoverySessionTests : IDisposable
         Assert.True(second.IsDirty);
         Assert.Equal(original, await File.ReadAllBytesAsync(document));
         Assert.Equal(sourceSession, second.RecoveredFrom);
+        Assert.Equal(AutomaticSaveMode.Paused, second.AutomaticSaveState);
         await second.DiscardRecoveryAsync();
     }
 
@@ -345,13 +422,16 @@ public sealed class RecoverySessionTests : IDisposable
         Assert.Equal("First report", offer.Items[0].Name);
         Assert.Equal("Untitled work", offer.Items[1].Name);
         Assert.Empty(offer.Recovered);
+        Assert.Equal(Localizer.Get("Recovery.Later"), offer.CloseText);
 
         offer.ChooseRecover(offer.Items[1]);
         Assert.Single(offer.Recovered);
         Assert.Equal("B", offer.Recovered[0].Session.Session);
+        Assert.Equal(Localizer.Get("Recovery.OpenSelected"), offer.CloseText);
 
         offer.ChooseLater(offer.Items[1]);
         Assert.Empty(offer.Recovered);
+        Assert.Equal(Localizer.Get("Recovery.Later"), offer.CloseText);
 
         offer.ChooseRecover(offer.Items[0]);
         Assert.Single(offer.Recovered);
@@ -370,6 +450,100 @@ public sealed class RecoverySessionTests : IDisposable
 
         preferences.SetAutomaticSave(false);
         Assert.False(new AppPreferences(path).AutomaticSave);
+    }
+
+    [Fact]
+    public void RecoveryCheckpointCadence_IsFiveSecondsIdleOrSixtySecondsContinuous()
+    {
+        DateTime start = new(2026, 12, 13, 12, 0, 0, DateTimeKind.Utc);
+        Assert.False(DocumentViewModel.RecoveryCheckpointDue(start, start, start.AddSeconds(4), false));
+        Assert.True(DocumentViewModel.RecoveryCheckpointDue(start, start, start.AddSeconds(5), false));
+        Assert.False(DocumentViewModel.RecoveryCheckpointDue(start.AddSeconds(59), start, start.AddSeconds(59), false));
+        Assert.True(DocumentViewModel.RecoveryCheckpointDue(start.AddSeconds(60), start, start.AddSeconds(60), false));
+        Assert.False(DocumentViewModel.RecoveryCheckpointDue(start, start, start.AddSeconds(120), true));
+    }
+
+    [Fact]
+    public async Task AutomaticSave_StatusDistinguishesOffOnPausedAndResumes()
+    {
+        string document = CopyFixture();
+        byte[] original = await File.ReadAllBytesAsync(document);
+        bool enabled = false;
+        await using var engine = new EngineService();
+        var viewModel = new DocumentViewModel(engine, automaticSave: () => enabled);
+        await viewModel.OpenAsync(document);
+
+        Assert.Equal(AutomaticSaveMode.Off, viewModel.AutomaticSaveState);
+        enabled = true;
+        viewModel.NotifyAutomaticSavePreferenceChanged();
+        Assert.Equal(AutomaticSaveMode.On, viewModel.AutomaticSaveState);
+
+        LayoutSection body = viewModel.Designer.Sections.First(s => s.Type == SectionType.Body);
+        await viewModel.Designer.AddElementAsync("label", body.Id, 16, 16);
+        await viewModel.RefreshStateAsync();
+        await viewModel.CheckpointAsync();
+        await File.WriteAllBytesAsync(document, "external change"u8.ToArray());
+        await viewModel.ConsiderAutomaticSaveAsync();
+
+        Assert.Equal(AutomaticSaveMode.Paused, viewModel.AutomaticSaveState);
+        Assert.True(viewModel.CanResumeAutomaticSave);
+        Assert.Contains(Localizer.Get("Document.AutoSave.Paused"), viewModel.AutomaticSaveStatusText);
+        Assert.False(string.IsNullOrEmpty(viewModel.AutomaticSaveStatusDetail));
+        // Automatic saving and recovery are distinct: the pause is not a checkpoint failure.
+        Assert.False(viewModel.HasRecoveryError);
+        Assert.False(string.IsNullOrEmpty(viewModel.RecoverySessionId));
+
+        // The underlying problem is resolved (the reviewed bytes are back); resume may
+        // save then, and the external content was never overwritten by the pause path.
+        await File.WriteAllBytesAsync(document, original);
+        await viewModel.ResumeAutomaticSaveAsync();
+        Assert.Equal(AutomaticSaveMode.On, viewModel.AutomaticSaveState);
+        Assert.False(viewModel.HasError, viewModel.ErrorText);
+        Assert.False(viewModel.IsDirty);
+    }
+
+    [Fact]
+    public async Task CompetingSessions_ExportTheGenerationTheyReviewed()
+    {
+        string document = CopyFixture();
+        await using var firstEngine = new EngineService();
+        await using var secondEngine = new EngineService();
+        var first = new DocumentViewModel(firstEngine);
+        var second = new DocumentViewModel(secondEngine);
+        await first.OpenAsync(document);
+        await second.OpenAsync(document);
+
+        Assert.True(await first.RefreshAsync(), first.ErrorText);
+        string? reviewed = first.Viewer.GenerationText;
+        Assert.False(string.IsNullOrEmpty(first.Viewer.GenerationText));
+        Assert.True(await second.RefreshAsync(), second.ErrorText);
+        Assert.NotEqual(first.Viewer.GenerationText, second.Viewer.GenerationText);
+
+        // The first editor's result was reviewed before the second publication.
+        // Exporting it must return that result, not the competing generation.
+        NodeResult node = await firstEngine.NodeResultAsync(first.Handle);
+        Assert.Equal(76, node.RowCount);
+        Assert.False(string.IsNullOrEmpty(node.Generation));
+        string csv = await firstEngine.ExportAsync(first.Handle, "csv", null, node.Generation);
+        Assert.Equal(78, csv.Split("\r\n", StringSplitOptions.None).Length);
+        NodeResult after = await firstEngine.NodeResultAsync(first.Handle);
+        Assert.Equal(node.Generation, after.Generation);
+        Assert.NotNull(reviewed);
+    }
+
+    [Fact]
+    public async Task Viewer_DisplaysTheSelectedNodesGeneration()
+    {
+        await using var engine = new EngineService();
+        var viewer = new ViewerViewModel(engine);
+        Assert.False(viewer.HasGeneration);
+        viewer.SetGeneration("gen-A", "2026-12-13T12:00:00Z");
+        Assert.True(viewer.HasGeneration);
+        Assert.Contains("gen-A", viewer.GenerationText);
+        Assert.Contains("2026-12-13T12:00:00Z", viewer.GenerationText);
+        viewer.SetGeneration("gen-B", null);
+        Assert.Contains("gen-B", viewer.GenerationText);
+        Assert.DoesNotContain("published", viewer.GenerationText);
     }
 
     [Fact]

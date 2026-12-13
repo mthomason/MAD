@@ -433,16 +433,21 @@ public sealed class EngineService : IAsyncDisposable
         bool published = result.TryGetProperty("published", out var publishedElement)
             && (publishedElement.ValueKind == System.Text.Json.JsonValueKind.True
                 || (publishedElement.ValueKind == System.Text.Json.JsonValueKind.Number && publishedElement.GetInt32() != 0));
+        string? generation = result.TryGetProperty("generation", out var generationElement)
+            && generationElement.ValueKind == System.Text.Json.JsonValueKind.String
+            ? generationElement.GetString() : null;
         return new RefreshResult(
             result.GetProperty("rowCount").GetInt32(),
             result.GetProperty("elapsed").GetDouble(),
-            published);
+            published,
+            generation);
     }
 
-    public async Task<string> ExportAsync(int handle, string format, long? query = null)
+    public async Task<string> ExportAsync(int handle, string format, long? query = null, string? generation = null)
     {
         var parameters = new Dictionary<string, object?> { ["handle"] = handle, ["format"] = format };
         if (query is long queryId) parameters["query"] = queryId;
+        if (!string.IsNullOrEmpty(generation)) parameters["generation"] = generation;
         var result = await CallAsync("export", parameters).ConfigureAwait(false);
         return result.GetProperty("data").GetString() ?? "";
     }
@@ -451,7 +456,7 @@ public sealed class EngineService : IAsyncDisposable
     /// The response's <c>data</c> member is text (the serve handler decodes the exporter's
     /// bytes as UTF-8), so it cannot carry a binary PDF; passing <c>path</c> makes the engine
     /// write the exporter's bytes to that file instead.</summary>
-    public async Task<long> ExportToPathAsync(int handle, string format, string path, long? query = null)
+    public async Task<long> ExportToPathAsync(int handle, string format, string path, long? query = null, string? generation = null)
     {
         var parameters = new Dictionary<string, object?>
         {
@@ -460,16 +465,19 @@ public sealed class EngineService : IAsyncDisposable
             ["path"] = path,
         };
         if (query is long queryId) parameters["query"] = queryId;
+        if (!string.IsNullOrEmpty(generation)) parameters["generation"] = generation;
         var result = await CallAsync("export", parameters).ConfigureAwait(false);
         return result.GetProperty("bytes").GetInt64();
     }
 
     /// <summary>Reads one node's materialized rows — the query-scoped result read. Omitted,
-    /// it reads the report root's published result.</summary>
-    public async Task<NodeResult> NodeResultAsync(int handle, long? query = null)
+    /// it reads the report root's published result. <paramref name="summary"/> asks only for
+    /// the metadata and generation, without materializing the rows.</summary>
+    public async Task<NodeResult> NodeResultAsync(int handle, long? query = null, bool summary = false)
     {
         var parameters = new Dictionary<string, object?> { ["handle"] = handle };
         if (query is long queryId) parameters["query"] = queryId;
+        if (summary) parameters["summary"] = true;
         var result = await CallAsync("node-result", parameters).ConfigureAwait(false);
         return NodeResult.Parse(result);
     }

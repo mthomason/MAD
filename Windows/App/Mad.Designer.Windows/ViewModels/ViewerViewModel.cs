@@ -88,6 +88,8 @@ public sealed class ViewerViewModel : ObservableObject
     private bool _isRowGrid;
     private string _statusText = NotYetRefreshedText;
     private ViewerStatusKind _statusKind = ViewerStatusKind.Neutral;
+    private string? _generation;
+    private string? _publishedAt;
     private bool _isExporting;
 
     public ViewerViewModel(EngineService engine, Func<string, string?>? exportPath = null)
@@ -133,6 +135,7 @@ public sealed class ViewerViewModel : ObservableObject
         PageCount = 0;
         CurrentPage = 0;
         SetNodeRows(null);
+        SetGeneration(null, null);
         SetStatus(NotYetRefreshedText, ViewerStatusKind.Neutral);
     }
 
@@ -175,6 +178,30 @@ public sealed class ViewerViewModel : ObservableObject
     }
 
     public string PaperStatusText => Localizer.Format("Viewer.PaperStatus", OptionForType(_renderedPaperType).ShortName);
+
+    /// <summary>The selected node's result generation, and its publication time when the
+    /// result is a shared publication rather than a session preview.  The line changes with
+    /// the selected node, so it can never describe a different node's rows.</summary>
+    public bool HasGeneration => !string.IsNullOrEmpty(_generation);
+    public string GenerationText
+    {
+        get
+        {
+            if (string.IsNullOrEmpty(_generation)) return "";
+            return string.IsNullOrEmpty(_publishedAt)
+                ? Localizer.Format("Viewer.Generation", _generation)
+                : Localizer.Format("Viewer.GenerationPublished", _generation, _publishedAt);
+        }
+    }
+
+    public void SetGeneration(string? generation, string? publishedAt)
+    {
+        if (_generation == generation && _publishedAt == publishedAt) return;
+        _generation = generation;
+        _publishedAt = publishedAt;
+        OnPropertyChanged(nameof(HasGeneration));
+        OnPropertyChanged(nameof(GenerationText));
+    }
 
     private static PaperOption OptionForType(int type)
         => PaperOptions.FirstOrDefault(option => option.Type == type) ?? PaperOptions[0];
@@ -391,15 +418,19 @@ public sealed class ViewerViewModel : ObservableObject
                 RenderedPaperType = paper;
                 PreviewHtml = null;
                 SetNodeRows(null);
+                SetGeneration(null, null);
                 PageCount = 0;
                 CurrentPage = 0;
                 SetStatus(Localizer.Get("Viewer.NodeNotRefreshed"), ViewerStatusKind.Neutral);
                 return;
             }
 
+            SetGeneration(node.Generation, node.PublishedAt);
             if (hasLayout)
             {
-                string html = await _engine.ExportAsync(_handle, "html", _queryId);
+                // Export the same reviewed generation the Viewer is displaying, so the
+                // preview and the file cannot come from different publications.
+                string html = await _engine.ExportAsync(_handle, "html", _queryId, _generation);
                 SetRenderedHtml(html, node.RowCount);
             }
             else
@@ -473,7 +504,7 @@ public sealed class ViewerViewModel : ObservableObject
                 // The engine writes the bytes itself. Stage beside the target and move on
                 // success, so a failure can never delete a file the user already had.
                 stagedPath = $"{outPath}.{Guid.NewGuid():N}.part";
-                long bytes = await _engine.ExportToPathAsync(_handle, format.Format, stagedPath, _queryId);
+                long bytes = await _engine.ExportToPathAsync(_handle, format.Format, stagedPath, _queryId, _generation);
                 File.Move(stagedPath, outPath, overwrite: true);
                 stagedPath = null;
                 succeeded = true;
@@ -484,7 +515,7 @@ public sealed class ViewerViewModel : ObservableObject
             }
             else
             {
-                string data = await _engine.ExportAsync(_handle, format.Format, _queryId);
+                string data = await _engine.ExportAsync(_handle, format.Format, _queryId, _generation);
                 await File.WriteAllTextAsync(outPath, data);
                 succeeded = true;
                 SetStatus(Localizer.Format("Viewer.ExportStatus",

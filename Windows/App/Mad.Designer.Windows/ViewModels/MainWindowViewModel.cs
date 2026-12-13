@@ -30,6 +30,7 @@ public sealed class MainWindowViewModel : ObservableObject
     private readonly Action? _newComposition;
     private readonly Action? _importChild;
     private readonly Action<string>? _persistRecent;
+    private readonly Func<Task<bool>>? _confirmReplace;
     private Workspace _selectedWorkspace = Workspace.Viewer;
 
     public MainWindowViewModel(
@@ -46,7 +47,8 @@ public sealed class MainWindowViewModel : ObservableObject
         Action<string>? persistRecent = null,
         Func<SourceCredentialPrompt, Task<SourceCredentialResult?>>? sourceCredentialPrompt = null,
         Action? editSourceConnection = null,
-        Func<bool>? automaticSave = null)
+        Func<bool>? automaticSave = null,
+        Func<Task<bool>>? confirmReplace = null)
     {
         _openAbout = openAbout;
         _newDocument = newDocument;
@@ -55,6 +57,7 @@ public sealed class MainWindowViewModel : ObservableObject
         _newComposition = newComposition;
         _importChild = importChild;
         _persistRecent = persistRecent;
+        _confirmReplace = confirmReplace;
         Document = new DocumentViewModel(engine, exportPath, saveAsPath, credentials, sourceCredentialPrompt, automaticSave);
         RecentFiles = new ObservableCollection<string>(NormalizeRecent(recentFiles));
         Document.PropertyChanged += OnDocumentChanged;
@@ -150,6 +153,10 @@ public sealed class MainWindowViewModel : ObservableObject
     /// Result or a source.</summary>
     public async Task<bool> OpenPathAsync(string path)
     {
+        // Opening another report replaces the current working document.  Ask before
+        // discarding unsaved edits or an uncertain recovery session; a saved or
+        // explicitly discarded document may be replaced directly.
+        if (HasDocument && _confirmReplace != null && !await _confirmReplace()) return false;
         await Document.OpenAsync(path);
         if (!Document.HasDocument) return false;
 

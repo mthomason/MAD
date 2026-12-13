@@ -128,6 +128,16 @@ public sealed class RecoveryOfferViewModel : ObservableObject
         _engine = engine;
         Items = new ObservableCollection<RecoveryOfferItem>(
             sessions.Select(session => new RecoveryOfferItem(session)));
+        foreach (RecoveryOfferItem item in Items)
+        {
+            item.PropertyChanged += (_, args) =>
+            {
+                if (args.PropertyName == nameof(RecoveryOfferItem.Decision))
+                {
+                    OnPropertyChanged(nameof(CloseText));
+                }
+            };
+        }
     }
 
     public ObservableCollection<RecoveryOfferItem> Items { get; }
@@ -135,6 +145,12 @@ public sealed class RecoveryOfferViewModel : ObservableObject
     public string Title => Localizer.Get("Recovery.Title");
 
     public string Message => Localizer.Format("Recovery.Message", Items.Count);
+
+    /// <summary>The dialog's close action names what closing will do.  While a session is
+    /// marked Recover, closing opens it; with no marked session it leaves them for later.</summary>
+    public string CloseText => Items.Any(item => item.IsRecovered)
+        ? Localizer.Get("Recovery.OpenSelected")
+        : Localizer.Get("Recovery.Later");
 
     /// <summary>The sessions the user asked to recover, in listing order.</summary>
     public IReadOnlyList<RecoveryOfferItem> Recovered
