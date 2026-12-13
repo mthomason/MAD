@@ -9,8 +9,8 @@ in diesem Verzeichnis wird sie umgesetzt. Der Build kompiliert inzwischen **alle
 zwölf headless Frameworks** — jedes Framework aus der Tabelle in
 docs/developers/build/linux.md §3 plus `MADPostgres`, außer den reinen UI-Frameworks
 (`MADExplorer`, `MADBarcodes`, die App) — und führt
-ihre Suites im Container aus: 131 Suiten, 1.313 Tests, 7 festgehaltene
-Needs. Die Testabdeckung, die am 2026-10-10 in master zusammengeführt wurde
+ihre Suites im Container aus: 132 Suiten, 1.414 Tests, 7 festgehaltene
+Needs (gemessen am 2026-12-13). Die Testabdeckung, die am 2026-10-10 in master zusammengeführt wurde
 (~100 Xcode-Testdateien), ist vollständig portiert, Suite für Suite. Nichts davon
 wird in der App ausgeliefert; auch die CLI — der Checkpoint von Phase D — wird
 hier gebaut und ausgeführt (siehe „Die CLI läuft hier“ unten), und das

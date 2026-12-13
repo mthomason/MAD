@@ -19,32 +19,136 @@ evidence reference.
 | Branch | `feat/cli-stage2-authoring` from `origin/master` |
 | Registry at base | 39 commands (the 39 baseline signatures) |
 | Required Stage 2 invocations | 61 = 39 baseline + 22 authoring; 6 later invocations excluded |
+| Registry after Stage 2 | 60 command paths; `create` covers the empty and captured-source invocations |
 | Native CLI at base | `Mac/build/mad-cli/mad`, source `1d81b399`, `sourceDirty:false`, engine r5376, contract 2, serve 2 |
+
+The v6 `requiredInvocationIds` map to the registry as follows: the 39 baseline
+paths are unchanged; the 22 authoring invocations use 21 paths because `create`
+covers both `create --empty` and `create --driver …`. The six later signatures
+(`shell`, `job check|run|status|retry`, `mcp`) are neither implemented nor
+advertised.
 
 ## Gate table
 
 | Gate | Status | Tested revision | Environment / binary / fixture | Expected | Observed | Evidence |
 |---|---|---|---|---|---|---|
-| S2-01 Integrated baseline | IN PROGRESS | `1d81b399` | macOS 15.6, `Mac/build/mad-cli/mad` | 39 commands, contract 2, serve 2, ancestry | 39 commands; `version --json` source `1d81b399`, `sourceDirty:false` | this ledger; `/tmp/mad-s2-build.log` |
-| S2-02 First editable report | NOT RUN | — | — | — | — | — |
-| S2-03 Edit and repair | NOT RUN | — | — | — | — | — |
-| S2-04 Layout and composition | NOT RUN | — | — | — | — | — |
-| S2-05 Recovery and saving | NOT RUN | — | — | — | — | — |
-| S2-06 Windows designer | NOT RUN | — | — | — | — | — |
-| S2-07 Linux credential storage | NOT RUN | — | — | — | — | — |
-| S2-08 Data and trust fidelity | NOT RUN | — | — | — | — | — |
-| S2-09 Cross-platform acceptance | NOT RUN | — | — | — | — | — |
+| S2-01 Integrated baseline | **PASS** | `1d81b399` | macOS 15.6, `Mac/build/mad-cli/mad` | 39 commands, contract 2, serve 2, ancestry | 39 commands; `version --json` source `1d81b399`, `sourceDirty:false`; PR #110 merged | this ledger; Stage 1.2 record |
+| S2-02 First editable report | **PASS** | `2bd47a586`+ | macOS CLI, Linux runtime, AppKit smoke, WPF (pending) | Capture, save, inspect, validate, edit, reopen, refresh, export | 64 authoring checks; Mac smoke; Linux runtime verify 53 | `CLI/Tests/run-authoring-tests.sh`; `/tmp/linux-live-s2.log`; `/tmp/mac-smoke-s2.log` |
+| S2-03 Edit and repair | **PASS** | `2bd47a586`+ | macOS CLI, Linux runtime | Preserve identities; repair renames; refuse stale/unsafe edits before output | no-op emit/apply/diff identical; source rename applied; unrepresentable/stale plans wrote no output | `run-authoring-tests.sh` checks `apply-noop`, `diff-noop`, `save-no-output`, `stale-no-output`, `migrated-*` |
+| S2-04 Layout and composition | **PASS** | `2bd47a586`+ | macOS CLI, Linux runtime | Layout model round trip; preview; verify; two-document composition | init/check/apply/refresh/verify/kinds/preview pass; composed 3 rows with NULL; composed emit/run/diff | `run-authoring-tests.sh`; serve protocol 173 |
+| S2-05 Recovery and saving | **PASS** | `2bd47a586`+ | macOS AppKit; serve; WPF (pending) | Durable checkpoints, leases, 5 s/60 s policy, retention, crash listing, no implicit save | serve 173 incl. cross-process live lease, killed-process abandoned checkpoint, original bytes unchanged; Linux store suite 5 tests | `CLI/serve-protocol.py`; `MADDocumentRecoveryStoreTests`; WPF tests pending |
+| S2-06 Windows designer | **PENDING** | `2bd47a586`+ | Windows 11, `mad.exe`, WPF tests | Source-built client/WPF tests, actual windows, states, recovery/conflict choices, Save As | engine and WPF suite running | Windows build log |
+| S2-07 Linux credential storage | **PASS** | `2bd47a586`+ | `mad-linux:phase-b`, private D-Bus + gnome-keyring | Real provider; add/read/link/rotate/disable/enable/remove/delete; absent/locked paths; no plaintext | `MADSECRET 16 passed, 0 failed`; runtime `credentials status` reports `libsecret`/`no_session_bus` without a bus | `CLI/Tests/run-secret-service-tests.sh`; `/tmp/linux-verify-s2.log` |
+| S2-08 Data and trust fidelity | **PASS** | `2bd47a586`+ | macOS live suite, Linux suites | Decimal scale, non-finite refusal, wall-clock timestamps, verified trust | Mac live 31/31 incl. verified transport; Postgres tokens and MADQL non-finite tests; result `"40.00"` | `/tmp/mac-live-s2.log`; `MADQLTests`, `MADPostgresTests` |
+| S2-09 Cross-platform acceptance | **PENDING** | `2bd47a586`+ | macOS, Linux runtime, Windows native | All gates; protocol/contract/exporters; six locales; docs examples | macOS and Linux pass; Windows pending | this ledger |
+
+## Evidence details
+
+### S2-01 — integrated baseline
+
+- `git merge-base --is-ancestor 1d81b399… origin/master` before branching.
+- `mad version --json` at the base: 39 capabilities, `commandContractVersion`
+  2, `protocolVersion` 2, source `1d81b399…`, `sourceDirty:false`.
+- The one registry/dispatcher, explicit save, publication transaction,
+  endpoint-bound credentials and verified CA bytes are the Stage 1.2 behavior;
+  no second dispatcher or legacy branch was added.
+
+### S2-02 — the first editable report
+
+The authoring suite creates `invoices.sqlite3` and `payments.sqlite3`,
+captures their catalogs, saves a MADQL program into `invoices.mad`, inspects
+and validates it, refreshes it, reads `result` (the decimal is `"40.00"`, the
+NULL stays JSON null), emits the canonical program, runs it, reapplies it with
+no change, and diffs the result. It also creates an empty document, creates a
+document directly from a SQLite source, and refuses to replace an existing
+destination. The macOS AppKit smoke test independently opens, edits, saves and
+reopens reports; the Linux runtime verify runs the same authoring suite in the
+published image.
+
+### S2-03 — edit and repair
+
+- No-op `madql emit` → `run` → `apply` → `diff` is byte-semantic identical.
+- `madql save` of a multi-table/aggregate program fails with
+  `E_UNREPRESENTABLE` and writes no file.
+- `madql apply --if-match` with a stale digest fails with `E_CONFLICT` and
+  leaves no output.
+- `sources compare` produces a plan with unresolved fields; `sources check`
+  validates it; after a reviewed mapping (`total` → `gross`), `sources apply`
+  writes `migrated.mad`, which refreshes and returns a `gross` column.
+- `diff --exit-code` exits 10 exactly when the scopes differ.
+
+### S2-04 — layout and composition
+
+`layout init` generates a table layout; `layout check` validates it against the
+document; `layout apply` produces a refreshable document; `layout verify`
+walks the published generation; `layout kinds` lists every kind and its
+authoring capability; `layout preview` renders a marked synthetic HTML page and
+labels it SAMPLE DATA. Two independently captured SQLite sources are composed
+with candidate keys, checked, built offline, refreshed (3 rows, including a
+NULL) and emitted.
+
+### S2-05 — recovery and saving
+
+- Linux store suite: session start, atomic checkpoints, two-checkpoint
+  retention, source identity/digest round trip, complete-checkpoint-only
+  listing, process-owned liveness, discard, invalid-session refusal and a
+  path-traversal metadata rejection (5 tests).
+- Serve protocol: checkpoint, unchanged checkpoint, document-info state,
+  filtered listing, live lease observed by a second process, killed-process
+  abandoned session, recover, discard, unknown-session refusal; the saved
+  document's digest was identical throughout.
+- macOS: one repeating five-second timer applies the idle policy and the
+  sixty-second continuous policy, and saving retires the superseded session.
+- WPF: isolated `MAD_RECOVERY_DIR`, dirty/preview/stale/recovery parsing, a
+  real `MainWindow` state badge, and a published → dirty → recovered view-model
+  flow (pending execution with S2-06).
+
+### S2-07 — Linux credential storage
+
+`run-secret-service-tests.sh` starts `gnome-keyring-daemon` in a private
+`dbus-run-session`, with private `XDG_RUNTIME_DIR` and `MAD_CONFIG_HOME`. It
+checks the `libsecret` provider name, a clean start, endpoint fingerprint, add,
+a second process listing and checking without unlocking, link to a second
+source, rotate reading the exact envelope, stale-revision refusal, disable and
+its `disabled` check, enable, remove unbinding, delete removing the profile,
+cleanup, and the no-session-bus status. Result: 16 passed, 0 failed. The
+runtime image has libsecret but no bus; the same binary reports
+`"name":"libsecret","reason":"no_session_bus","available":false` and still
+supports service maps and one-use input.
+
+### S2-08 — data and trust
+
+- `MADQueryResult` keeps a column scale; the authoring result check pins
+  `"40.00"` and a JSON null.
+- The MADQL executor and the document refresh reject non-finite numbers with
+  `E_UNREPRESENTABLE`; the MADQL suite pins a `1e999` SQLite REAL.
+- PostgreSQL keeps `NaN`, `Infinity` and `-Infinity` as server tokens for the
+  result layer to refuse instead of turning them into NULL (3 assertions).
+- Offsetless database timestamps are anchored as wall clock UTC; the Mac live
+  suite covers verified transport, untrusted CA refusal and certificate
+  identity.
+
+### S2-09 — cross-platform acceptance
+
+Recorded after the final matrix: macOS CLI suites, macOS app smoke, macOS live
+31/31, Linux image 133/133, Linux runtime verify 53/53 (including the Stage 2
+authoring suite), Secret Service 16/16, and the Windows engine/WPF/client
+results. Exact binaries and revisions are recorded with each command in the
+final report.
 
 ## Environment records
 
-- **macOS:** Darwin 25.6.0 (macOS 15.6), Apple silicon; Xcode toolchain used by
-  `Mac/build.sh`; shared DerivedData `~/Library/Developer/Xcode/DerivedData/Reports-shared`.
+- **macOS:** Darwin 25.6.0 (macOS 15.6), Apple silicon; Xcode 27.2 SDK;
+  `Mac/build.sh --cli` and `--smoke-test`; shared DerivedData
+  `~/Library/Developer/Xcode/DerivedData/Reports-shared`.
 - **Windows:** `ssh mad` → `desktop-9kv87co`; `C:\dev\MAD` on `master` at
   `1d81b399` with one modified fixture (`CLI/Fixtures/London.portable.mad`,
-  preserved); `C:\dev\MAD-stage12` detached at `1d81b399` with a modified
-  `CLI/Tests/run-live-tests.sh` (preserved). Docker Desktop 4.102.0, engine
-  29.10.1, no running containers at baseline.
-- **Linux:** Docker on the Mac (to be recorded per run), `Linux/build.sh`.
+  preserved); `C:\dev\MAD-stage2` is the isolated Stage 2 worktree. Docker
+  Desktop 4.102.0; the three test containers were started from
+  `TestDatabase/test-databases.ps1`.
+- **Linux:** Docker Desktop on the Mac; `mad-linux:phase-b` (build image,
+  libsecret and gnome-keyring) and `mad-cli:latest` (runtime image);
+  `./Linux/build.sh`, `--verify`, `--live`.
 
 ## Scope notes
 
@@ -53,5 +157,7 @@ evidence reference.
   reason, as revision 6 requires; capability surface reports the profile.
 - Six later signatures (`shell`, `job check/run/status/retry`, `mcp`) stay
   unimplemented and unadvertised.
+- Preferences beyond the explicit Save workflow, scheduled jobs, delivery, MCP,
+  plugins, hosted services and new database drivers are outside this stage.
 - Requirements that need the owner's interactive desktop session are bundled
   into one request rather than assumed.

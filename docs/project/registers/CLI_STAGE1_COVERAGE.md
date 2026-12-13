@@ -236,7 +236,7 @@ Not implemented and not advertised: `create`, `madql save|emit|apply`, `diff`,
 | Linux runtime surface | `./Linux/build.sh --verify` | `MADVERIFY 47 passed, 0 failed`, including the Stage 1 command surface |
 | Credential endpoint guard | edited binding host in place | `E_CREDENTIAL/endpoint_mismatch` before a connection |
 | Corrective pass (review) | malformed program/document, stale cache, COUNT(*), kind propagation, identifier quoting, MySQL BIT/time/error, generation row file, shared-row override, credentials check | all reproduced as fixed with the process suite or a live container |
-| Review residuals | Stage 1.1 closed the publication, transport, decimal/temporal, contract and credential-file findings; remaining limits are documented in `docs/developers/cli.md` §3.10 | see the Stage 1.1 acceptance report |
+| Review residuals | Stage 1.1 closed the publication, transport, decimal/temporal, contract and credential-file findings; remaining limits are documented in `docs/developers/cli.md` §3.12 | see the Stage 1.1 acceptance report |
 | Two accounts, one endpoint | two MySQL bindings with separate profiles | both bindings resolved independently |
 | Rotation | envelope version replaced for one profile | next run used the new account |
 | Limits/cancellation | `--max-rows`, `--timeout-ms` | `E_LIMIT`/`E_TIMEOUT`, no partial success |
