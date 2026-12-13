@@ -51,6 +51,7 @@ FOUNDATION_EXPORT NSInteger MADCLICommandContractVersion;
 @property (strong, nonatomic, nullable) NSNumber *queryId;
 @property (copy, nonatomic, nullable) NSString *sourceName;
 @property (copy, nonatomic, nullable) NSString *fieldKey;
+@property (copy, nonatomic, nullable) NSDictionary<NSString *, id> *publication;
 @property (nonatomic) NSRange span;					// NSNotFound when absent
 
 + (instancetype)errorWithCode:(NSString *)code
@@ -152,7 +153,18 @@ typedef MADCLIOutcome * _Nullable (*MADCLICommandFunction)(MADCLIContext *contex
 + (instancetype)flag:(NSString *)name summary:(NSString *)summary;
 + (instancetype)value:(NSString *)name summary:(NSString *)summary;
 + (instancetype)repeatableValue:(NSString *)name summary:(NSString *)summary;
+
+/// The JSON Schema type this option accepts.  The class knows the shared
+/// option vocabulary (numeric limits, booleans), so help, the parser and the
+/// contract cannot drift.
+- (NSString *)contractValueType;
+/// The closed set of accepted values, or nil when the value is open.
+- (nullable NSArray<NSString *> *)contractEnumValues;
 @end
+
+/// Options every command accepts and the parser recognizes after the command
+/// path.  Help, completion, capabilities and the contract derive them here.
+FOUNDATION_EXPORT NSArray<MADCLIOptionSpec *> *MADCLIGlobalOptionSpecs(void);
 
 @interface MADCLICommandSpec : NSObject
 @property (copy, nonatomic) NSString *path;				// "credentials add"
@@ -165,6 +177,8 @@ typedef MADCLIOutcome * _Nullable (*MADCLICommandFunction)(MADCLIContext *contex
 @property (nonatomic) NSUInteger minimumOperands;
 @property (nonatomic) NSUInteger maximumOperands;
 @property (copy, nonatomic) NSArray<MADCLIOptionSpec *> *options;
+/// Options the parser requires for every successful invocation.
+@property (copy, nonatomic) NSArray<NSString *> *requiredOptions;
 @property (copy, nonatomic) NSArray<NSString *> *examples;
 @property (copy, nonatomic, nullable) NSString *effect;	// offline, connect, execute, publish, cache, secret, create, session
 @property (nonatomic) MADCLICommandFunction function;

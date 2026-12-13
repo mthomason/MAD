@@ -13,11 +13,13 @@
 
 #import "MADCLIKit.h"
 #import "MADCLIGenerations.h"
+#import "MADCLIPublication.h"
 #import "MADCLICredentialSupport.h"
 #import "MADCLIRowOutput.h"
 #import "MADCLIDocument.h"
 #import "MADCLIContainer.h"
 
+#import <MADAPI/MADDatabaseConnection.h>
 #import <MAD/MADDocumentDataProtocol.h>
 #import <MAD/MADQueryFull.h>
 #import <MAD/MADReportExportSource.h>
@@ -592,12 +594,17 @@ static BOOL MADCLIApplyRefreshOverrides(MADCLIContext *context,
 	BOOL hasPort = [context.options hasOptionNamed: @"port"];
 	BOOL hasDatabase = [context.options hasOptionNamed: @"database"];
 	BOOL hasSource = [context.options hasOptionNamed: @"source"];
-	if (!hasHost && !hasPort && !hasDatabase && !hasSource) return YES;
-
-	if (hasSource && !hasHost && !hasPort && !hasDatabase) {
-		if (failure != NULL) *failure = MADCLIUsageFailure(
-			@"--source names the source that --host, --port or --database changes.");
-		return NO;
+	BOOL hasTransport = [context.options hasOptionNamed: @"transport"] ||
+		[context.options hasOptionNamed: @"server-name"] ||
+		[context.options hasOptionNamed: @"trust"] ||
+		[context.options hasOptionNamed: @"ca"];
+	if (!hasHost && !hasPort && !hasDatabase) {
+		if (hasSource && !hasTransport) {
+			if (failure != NULL) *failure = MADCLIUsageFailure(
+				@"--source names the source that --host, --port or --database changes.");
+			return NO;
+		}
+		return YES;
 	}
 
 	NSString *host = hasHost ? [context.options stringForOptionNamed: @"host"] : nil;
@@ -814,6 +821,88 @@ MADCLIResolveDocumentCredentials(MADCLIContext *context,
 	return MADCLIResolveSourceCredentials(context, request, error);
 }
 
+/// The CLI owns the managed transport policy; the document's portable credential
+/// row does not carry it.  Install the policy for this refresh only, before the
+/// engine builds its connections.
+static void MADCLIApplyTransportConfigurations(id <MADDocumentDataProtocol> document,
+											   MADCLIDocumentSources *sources) {
+	if (![document respondsToSelector: @selector(setTransportConfiguration:forQueryIdentifier:)]) return;
+	for (RptqQuery *leaf in sources.leaves) {
+		NSString *name = sources.nameForQuery[@(leaf.identifier)];
+		MADQLSourceDescriptor *source = sources.descriptors[name];
+		if (source == nil || source.isSQLite) continue;
+		NSMutableDictionary<NSString *, id> *configuration = [NSMutableDictionary dictionary];
+		configuration[@"mode"] = source.transportMode ?: @"verify-full";
+		if (source.transportServerName.length > 0) configuration[@"serverName"] = source.transportServerName;
+		if (source.transportTrustPolicy.length > 0) configuration[@"trust"] = source.transportTrustPolicy;
+		if (source.transportCAPath.length > 0) configuration[@"ca"] = source.transportCAPath;
+		[(id<MADDocumentTransportConfiguration>)document setTransportConfiguration: configuration
+															   forQueryIdentifier: leaf.identifier];
+	}
+	// A standard document refreshes through one long-lived database, not the
+	// per-leaf plan the composed path builds.  Install the same policy on that
+	// connection now; the engine's composed path applies it per leaf itself.
+	if (!sources.composed && sources.leaves.count > 0) {
+		RptqQuery *leaf = sources.leaves.firstObject;
+		NSDictionary<NSString *, id> *configuration =
+			[(id<MADDocumentTransportConfiguration>)document transportConfigurationForQueryIdentifier: leaf.identifier];
+		MADDatabaseConnection *connection = document.database.databaseConnection;
+		if (configuration.count > 0 &&
+			[connection conformsToProtocol: @protocol(MADDatabaseTransportConfiguration)]) {
+			id<MADDatabaseTransportConfiguration> transport = (id)connection;
+			transport.transportMode = configuration[@"mode"];
+			transport.transportServerName = configuration[@"serverName"];
+			transport.transportTrustPolicy = configuration[@"trust"];
+			transport.transportCAPath = configuration[@"ca"];
+		}
+	}
+}
+
+/// Applies `--transport` and its companions to the same source selection the
+/// endpoint overrides use.  The credential endpoint comparison later in the
+/// refresh sees the resulting policy, so a saved binding that pins another
+/// policy fails closed instead of being weakened by this invocation's flags.
+static BOOL MADCLIApplyDocumentTransportOverrides(MADCLIContext *context,
+												  MADCLIDocumentSources *sources,
+												  MADCLIOutcome * _Nullable * _Nullable failure) {
+	BOOL hasOverride = [context.options hasOptionNamed: @"transport"] ||
+		[context.options hasOptionNamed: @"server-name"] ||
+		[context.options hasOptionNamed: @"trust"] ||
+		[context.options hasOptionNamed: @"ca"];
+	if (!hasOverride) return YES;
+
+	NSArray<NSString *> *names = nil;
+	NSString *sourceName = [context.options stringForOptionNamed: @"source"];
+	if (sourceName.length > 0) {
+		RptqQuery *target = nil;
+		for (RptqQuery *leaf in sources.leaves) {
+			NSString *identifier = [NSString stringWithFormat: @"%lld", (long long)leaf.identifier];
+			if ([identifier isEqualToString: sourceName] || [leaf.name isEqualToString: sourceName]) {
+				target = leaf;
+				break;
+			}
+		}
+		NSString *logicalName = target != nil ? sources.nameForQuery[@(target.identifier)] : nil;
+		if (logicalName.length == 0) {
+			if (failure != NULL) *failure = MADCLIReferenceFailure([NSString stringWithFormat:
+				@"No source named '%@'.", sourceName]);
+			return NO;
+		}
+		names = @[ logicalName ];
+	}
+
+	NSMutableDictionary<NSString *, MADQLSourceDescriptor *> *descriptors =
+		[sources.descriptors mutableCopy];
+	NSError *transportError = nil;
+	if (!MADCLIApplyTransportOverrides(context, descriptors, names, &transportError)) {
+		if (failure != NULL) *failure = MADCLIOutcomeForFailure(transportError ?: MADCLIUsageError(
+			@"The transport override is invalid."), @"E_USAGE", @"bind");
+		return NO;
+	}
+	sources.descriptors = descriptors;
+	return YES;
+}
+
 static BOOL MADCLIRefreshDocument(MADCLIContext *context,
 								  MADCLIDocument *document,
 								  MADCLIDocumentSources *sources,
@@ -833,20 +922,47 @@ static BOOL MADCLIRefreshDocument(MADCLIContext *context,
 		RptqQuery *leaf = sources.leaves.firstObject;
 		single = credentials[sources.nameForQuery[@(leaf.identifier)]];
 	}
-	BOOL refreshed = [document refreshWithCredentials: single sourceCredentials: byIdentifier error: error];
-	if (refreshed) {
-		NSError *manifestError = nil;
-		if (!MADCLIWriteGenerationManifest(document.document, &manifestError) && manifestError != nil && context.verbose && !context.quiet) {
-			[context writeErrorLine: [NSString stringWithFormat: @"generation receipt not written: %@",
-									  manifestError.localizedDescription]];
+	MADCLIApplyTransportConfigurations(document.document, sources);
+	return MADCLIRefreshWithReceipt(document.document, ^BOOL(NSError **refreshError) {
+		return [document refreshWithCredentials: single sourceCredentials: byIdentifier error: refreshError];
+	}, error);
+}
+
+/// Walks the driver error chain for the transport classification.  A driver
+/// that cannot enforce the requested policy marks it explicitly; the remaining
+/// failures are classified by the detail the adapter preserved.
+static BOOL MADCLIErrorIsTransport(NSError *error, BOOL *unsupported) {
+	NSError *current = error;
+	for (NSUInteger depth = 0; current != nil && depth < 4; depth++) {
+		if ([current.userInfo[MADDatabaseTransportUnsupportedErrorKey] boolValue]) {
+			if (unsupported) *unsupported = YES;
+			return YES;
 		}
+		if ([current.domain hasSuffix: @"MADTds"] && current.code == 3) {
+			if (unsupported) *unsupported = YES;
+			return YES;
+		}
+		NSString *detail = current.userInfo[NSLocalizedFailureReasonErrorKey]
+			?: current.localizedFailureReason
+			?: current.localizedDescription
+			?: @"";
+		NSString *lower = detail.lowercaseString;
+		if ([lower rangeOfString: @"tls"].location != NSNotFound ||
+			[lower rangeOfString: @"ssl"].location != NSNotFound ||
+			[lower rangeOfString: @"certificate"].location != NSNotFound ||
+			[lower rangeOfString: @"handshake"].location != NSNotFound) {
+			return YES;
+		}
+		id nested = current.userInfo[NSUnderlyingErrorKey];
+		current = [nested isKindOfClass: [NSError class]] ? nested : nil;
 	}
-	return refreshed;
+	return NO;
 }
 
 /// The refresh operation's own error domain is private to MADOperationRefresh.m;
 /// the credential code is the one its missing-credential path reports.
-static MADCLICommandError *MADCLIRefreshError(NSError * _Nullable error) {
+static MADCLICommandError *MADCLIRefreshError(NSError * _Nullable error,
+											  MADCLIDocumentSources * _Nullable sources) {
 	MADCLICommandError *typed = MADCLIErrorFromNSError(error, @"E_SOURCE");
 	if (error != nil) {
 		if (![error.domain isEqualToString: MADQLErrorDomain]) typed.message = MADCLIErrorText(error);
@@ -857,6 +973,16 @@ static MADCLICommandError *MADCLIRefreshError(NSError * _Nullable error) {
 		if ([error.domain hasSuffix: @"operation.refresh"] && error.code == 3) {
 			typed.code = @"E_CREDENTIAL";
 			if (typed.reason.length == 0) typed.reason = @"missing";
+		}
+		BOOL unsupported = NO;
+		if (MADCLIErrorIsTransport(error, &unsupported)) {
+			typed.reason = @"transport";
+			if (unsupported) typed.code = @"E_UNSUPPORTED";
+		}
+		if (typed.sourceName.length == 0 && sources.leaves.count == 1) {
+			RptqQuery *leaf = sources.leaves.firstObject;
+			NSString *name = sources.nameForQuery[@(leaf.identifier)] ?: leaf.name;
+			if (name.length > 0) typed.sourceName = name;
 		}
 	}
 	typed.phase = @"execute";
@@ -1891,6 +2017,7 @@ static MADCLIOutcome *MADCLIRefreshCommand(MADCLIContext *context, NSError **err
 	MADCLIDocumentSources *sources = MADCLIDocumentSourcesForModel(model, url, &sourcesError);
 	if (sources == nil) return MADCLIOutcomeForFailure(sourcesError, @"E_SOURCE", @"bind");
 	if (!MADCLIApplyRefreshOverrides(context, document, model, sources, &failure)) return failure;
+	if (!MADCLIApplyDocumentTransportOverrides(context, sources, &failure)) return failure;
 
 	NSDate *started = [NSDate date];
 	NSError *refreshError = nil;
@@ -1936,7 +2063,7 @@ static MADCLIOutcome *MADCLIRefreshCommand(MADCLIContext *context, NSError **err
 		return [MADCLIOutcome successWithBody: body];
 	}
 
-	MADCLIOutcome *outcome = [MADCLIOutcome failure: MADCLIRefreshError(refreshError)];
+	MADCLIOutcome *outcome = [MADCLIOutcome failure: MADCLIRefreshError(refreshError, sources)];
 	outcome.body = body;
 	if (!context.jsonRequested && selectedResult != nil) {
 		[context writeErrorLine: [NSString stringWithFormat:
@@ -1995,27 +2122,21 @@ static BOOL MADCLIApplyGenerationPin(MADCLIContext *context,
 	return MADCLIInstallGeneration(document, manifest, generation, error);
 }
 
-/// An unpinned read still has to be a read of *this* document.  The receipt
-/// records the definition hash at publication; a document replaced at the same
-/// path must not serve the old rows as if they were current.
-static BOOL MADCLIValidateCachedDefinition(id <MADDocumentDataProtocol> document,
-										   NSURL *documentURL,
-										   NSError **error) {
-	NSDictionary *manifest = MADCLIReadGenerationManifest(document, NULL);
-	NSString *expected = manifest[@"definitionSha256"];
-	if (expected.length == 0) return YES;
-	NSError *fingerprintError = nil;
-	NSString *actual = MADCLIDocumentFingerprint(documentURL, &fingerprintError);
-	if (actual == nil) {
-		if (error) *error = fingerprintError;
-		return NO;
+/// Loads the receipt's root generation from its retained, immutable map.  A
+/// legacy cache is loaded from the stable map; a platform that cannot install a
+/// retained map keeps the legacy-compatible stable read.
+static BOOL MADCLILoadCurrentReceipt(id <MADDocumentDataProtocol> document,
+									 NSDictionary * _Nullable * _Nullable manifestOut,
+									 NSError **error) {
+	NSDictionary *manifest = nil;
+	MADCLIReceiptState state = MADCLIReadReceipt(document, &manifest, error);
+	if (state == MADCLIReceiptStateInvalid) return NO;
+	if (manifestOut != NULL) *manifestOut = manifest;
+	if (state == MADCLIReceiptStateValid && MADCLIDocumentSupportsGenerationReceipts(document)) {
+		NSString *generation = manifest[@"generation"];
+		return MADCLIInstallGeneration(document, manifest, generation, error);
 	}
-	if (![expected isEqualToString: actual]) {
-		if (error) *error = MADQLErrorMake(MADQLErrorInput, @"E_STALE",
-										   @"The document definition changed after this generation was published; refresh it.",
-										   @"result", nil, nil);
-		return NO;
-	}
+	MADCLILoadPublishedCacheIfNeeded(document);
 	return YES;
 }
 
@@ -2073,15 +2194,14 @@ static MADCLIOutcome *MADCLIResultCommand(MADCLIContext *context, NSError **erro
 			return MADCLIOutcomeForFailure(pinError, @"E_GENERATION", @"read");
 		}
 	} else {
-		NSError *definitionError = nil;
-		if (!MADCLIValidateCachedDefinition(document, url, &definitionError)) {
-			return MADCLIOutcomeForFailure(definitionError, @"E_STALE", @"read");
+		NSDictionary *manifest = nil;
+		NSError *receiptError = nil;
+		if (!MADCLILoadCurrentReceipt(document, &manifest, &receiptError)) {
+			return MADCLIOutcomeForFailure(receiptError, @"E_GENERATION", @"read");
 		}
-		MADCLILoadPublishedCacheIfNeeded(document);
 		// A node's in-memory result does not survive a reopen; the receipt's
 		// node generation is what makes `result --query N` work offline.
 		if (![node isLayoutRootInDocument: model] && document.nodeResults[@(node.identifier)] == nil) {
-			NSDictionary *manifest = MADCLIReadGenerationManifest(document, NULL);
 			NSDictionary *nodes = manifest[@"nodes"];
 			NSString *token = [nodes isKindOfClass: [NSDictionary class]]
 				? nodes[@(node.identifier).stringValue][@"generation"] : nil;
@@ -2249,6 +2369,52 @@ static MADCLIOutcome *MADCLIResultCommand(MADCLIContext *context, NSError **erro
 
 #pragma mark - export and write
 
+/// Everything that can be known to fail before a live refresh is checked here:
+/// the destination is not the document, not a hard link to it, and its parent
+/// directory exists and accepts a file.  A failed export must not leave a new
+/// generation behind.
+static BOOL MADCLIPreflightExportDestination(NSURL *outURL, NSURL *documentURL, NSError **error) {
+	if (outURL == nil) return YES;
+	NSString *outPath = outURL.path.stringByStandardizingPath;
+	NSString *documentPath = documentURL.path.stringByStandardizingPath;
+	if (outPath.length == 0) {
+		if (error) *error = MADCLIUsageError(@"export needs a destination path.");
+		return NO;
+	}
+	if (documentPath.length > 0 && [outPath isEqualToString: documentPath]) {
+		if (error) *error = MADQLErrorMake(MADQLErrorInput, @"E_USAGE",
+										   @"export refuses to overwrite its input document.", @"output", nil, nil);
+		return NO;
+	}
+	NSDictionary *documentAttributes = documentPath.length > 0
+		? [[NSFileManager defaultManager] attributesOfItemAtPath: documentPath error: NULL] : nil;
+	NSDictionary *outAttributes = [[NSFileManager defaultManager] attributesOfItemAtPath: outPath error: NULL];
+	if (documentAttributes != nil && outAttributes != nil &&
+		[documentAttributes[NSFileSystemFileNumber] isEqual: outAttributes[NSFileSystemFileNumber]] &&
+		[documentAttributes[NSFileSystemNumber] isEqual: outAttributes[NSFileSystemNumber]]) {
+		if (error) *error = MADQLErrorMake(MADQLErrorInput, @"E_USAGE",
+										   @"export refuses a destination that is a hard link to its input document.",
+										   @"output", nil, nil);
+		return NO;
+	}
+	NSError *directoryError = nil;
+	if (![[NSFileManager defaultManager] createDirectoryAtURL: [outURL URLByDeletingLastPathComponent]
+								 withIntermediateDirectories: YES
+												  attributes: nil
+													   error: &directoryError]) {
+		if (error) *error = directoryError;
+		return NO;
+	}
+	NSURL *probe = [[outURL URLByDeletingLastPathComponent] URLByAppendingPathComponent:
+					 [NSString stringWithFormat: @".mad-export-probe-%@", NSUUID.UUID.UUIDString]];
+	if (![[NSData data] writeToURL: probe options: NSDataWritingAtomic error: &directoryError]) {
+		if (error) *error = directoryError;
+		return NO;
+	}
+	[[NSFileManager defaultManager] removeItemAtURL: probe error: NULL];
+	return YES;
+}
+
 static MADCLIOutcome *MADCLIExportCommand(MADCLIContext *context, NSError **error) {
 	NSString *formatToken = [context.options stringForOptionNamed: @"format"];
 	if (formatToken.length == 0) return MADCLIUsageFailure(@"export needs --format NAME.");
@@ -2291,6 +2457,10 @@ static MADCLIOutcome *MADCLIExportCommand(MADCLIContext *context, NSError **erro
 	}
 
 	NSURL *url = MADCLIDocumentURL(context);
+	NSError *preflightError = nil;
+	if (!MADCLIPreflightExportDestination(outURL, url, &preflightError)) {
+		return MADCLIOutcomeForFailure(preflightError, @"E_OUTPUT", @"output");
+	}
 	MADCLIOutcome *failure = nil;
 	MADCLIDocument *cliDocument = MADCLIOpenDocument(context, url, &failure);
 	if (cliDocument == nil) return failure;
@@ -2307,9 +2477,10 @@ static MADCLIOutcome *MADCLIExportCommand(MADCLIContext *context, NSError **erro
 	}
 	if (cached || hasGeneration) {
 		for (NSString *option in @[ @"store", @"credential-map", @"credential-dir", @"prompt",
-									@"credentials-stdin", @"password-stdin", @"user", @"expect-endpoint" ]) {
+									@"credentials-stdin", @"password-stdin", @"user", @"expect-endpoint",
+									@"transport", @"server-name", @"trust", @"ca" ]) {
 			if ([context.options hasOptionNamed: option]) {
-				return MADCLIUsageFailure(@"Cached and pinned exports do not connect; omit credential options.");
+				return MADCLIUsageFailure(@"Cached and pinned exports do not connect; omit credential and transport options.");
 			}
 		}
 	}
@@ -2322,10 +2493,9 @@ static MADCLIOutcome *MADCLIExportCommand(MADCLIContext *context, NSError **erro
 	}
 	if (cached) {
 		if (!hasGeneration) {
-			if (!MADCLIValidateCachedDefinition(document, url, error)) return nil;
-			MADCLILoadPublishedCacheIfNeeded(document);
+			NSDictionary *manifest = nil;
+			if (!MADCLILoadCurrentReceipt(document, &manifest, error)) return nil;
 			if (![node isLayoutRootInDocument: model] && document.nodeResults[@(node.identifier)] == nil) {
-				NSDictionary *manifest = MADCLIReadGenerationManifest(document, NULL);
 				NSDictionary *nodes = manifest[@"nodes"];
 				NSString *token = [nodes isKindOfClass: [NSDictionary class]]
 					? nodes[@(node.identifier).stringValue][@"generation"] : nil;
@@ -2342,9 +2512,11 @@ static MADCLIOutcome *MADCLIExportCommand(MADCLIContext *context, NSError **erro
 		NSError *sourcesError = nil;
 		MADCLIDocumentSources *sources = MADCLIDocumentSourcesForModel(model, url, &sourcesError);
 		if (sources == nil) return MADCLIOutcomeForFailure(sourcesError, @"E_SOURCE", @"bind");
+		MADCLIOutcome *transportFailure = nil;
+		if (!MADCLIApplyDocumentTransportOverrides(context, sources, &transportFailure)) return transportFailure;
 		NSError *refreshError = nil;
 		if (!MADCLIRefreshDocument(context, cliDocument, sources, url, &refreshError)) {
-			MADCLIOutcome *outcome = [MADCLIOutcome failure: MADCLIRefreshError(refreshError)];
+			MADCLIOutcome *outcome = [MADCLIOutcome failure: MADCLIRefreshError(refreshError, sources)];
 			MADDataResult *available = document.currentResult;
 			if (available == nil) {
 				MADCLILoadPublishedCacheIfNeeded(document);
@@ -2472,6 +2644,15 @@ static NSArray<MADCLIOptionSpec *> *MADCLISelectionOptions(void) {
 	];
 }
 
+static NSArray<MADCLIOptionSpec *> *MADCLITransportOptions(void) {
+	return @[
+		[MADCLIOptionSpec value: @"transport" summary: @"TLS policy: verify-full, verify-ca, require, prefer, allow or disable"],
+		[MADCLIOptionSpec value: @"server-name" summary: @"The server name the certificate must match"],
+		[MADCLIOptionSpec value: @"trust" summary: @"The certificate trust policy (system)"],
+		[MADCLIOptionSpec value: @"ca" summary: @"A CA bundle file to trust"],
+	];
+}
+
 static NSArray<MADCLIOptionSpec *> *MADCLIAuthOptions(void) {
 	return @[
 		[MADCLIOptionSpec value: @"store" summary: @"user -- the OS user credential store"],
@@ -2556,6 +2737,7 @@ void MADCLIRegisterReportCommands(MADCLICommandRegistry *registry) {
 	[refreshOptions addObject: [MADCLIOptionSpec value: @"host" summary: @"Connect to this host for this refresh only"]];
 	[refreshOptions addObject: [MADCLIOptionSpec value: @"port" summary: @"Connect to this port for this refresh only"]];
 	[refreshOptions addObject: [MADCLIOptionSpec value: @"database" summary: @"Use this database for this refresh only"]];
+	[refreshOptions addObjectsFromArray: MADCLITransportOptions()];
 	MADCLIRegisterReportCommand(registry, @"refresh",
 		@"Refresh the document's result and publish a cache generation",
 		@"DOC [NODE] [options]",
@@ -2593,6 +2775,7 @@ void MADCLIRegisterReportCommands(MADCLICommandRegistry *registry) {
 	[exportOptions addObject: [MADCLIOptionSpec value: @"max-age-seconds" summary: @"Reject a generation older than N seconds"]];
 	[exportOptions addObjectsFromArray: MADCLISelectionOptions()];
 	[exportOptions addObjectsFromArray: MADCLIAuthOptions()];
+	[exportOptions addObjectsFromArray: MADCLITransportOptions()];
 	MADCLIRegisterReportCommand(registry, @"export",
 		@"Render the report through the exporter registry",
 		@"DOC --format NAME [NODE] [options]",
@@ -2609,6 +2792,10 @@ void MADCLIRegisterReportCommands(MADCLICommandRegistry *registry) {
 		   [MADCLIOptionSpec flag: @"no-clobber" summary: @"Fail if --out already exists"] ],
 		@"create", MADCLIWriteCommand,
 		@[ @"mad write report.mad --out copy.mad --reproducible" ]);
+
+	// export infers a format from a recognized --out extension, so --format is
+	// not unconditionally required; the contract still declares both options.
+	[registry specForPath: @"write"].requiredOptions = @[ @"out" ];
 }
 
 NS_ASSUME_NONNULL_END

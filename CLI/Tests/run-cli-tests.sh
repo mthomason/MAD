@@ -82,12 +82,20 @@ run capabilities-json 0 capabilities --json
 contains capabilities-run "${WORK}/last.out" '"path":"run"'
 contains capabilities-sqlite "${WORK}/last.out" '"token":"sqlite3"'
 contains capabilities-formats "${WORK}/last.out" '"name":"csv"'
+contains capabilities-globals "${WORK}/last.out" '"globalOptions":['
+contains capabilities-required "${WORK}/last.out" '"requiredOptions":["bindings"]'
+contains capabilities-transport "${WORK}/last.out" '"verify-full"'
 
 run contract-run 0 contract run --json
 contains contract-run-name "${WORK}/last.out" '"path":"run"'
+contains contract-run-global "${WORK}/last.out" '"json"'
+contains contract-run-required "${WORK}/last.out" '"required":["program"'
 
 run completion-bash 0 completion bash
 contains completion-run "${WORK}/last.out" "run"
+contains completion-nested "${WORK}/last.out" "credentials add"
+run help-nested 0 help credentials add
+contains help-nested-source "${WORK}/last.out" "--source"
 
 run formats-list 0 formats list --json
 contains formats-csv "${WORK}/last.out" '"name":"csv"'
@@ -133,6 +141,13 @@ run sources-show 0 sources show billing --bindings "${WORK}/trial/sources.json" 
 contains sources-fingerprint "${WORK}/last.out" '"fingerprint"'
 run sources-schema 0 sources schema billing --bindings "${WORK}/trial/sources.json" --json
 contains sources-table "${WORK}/last.out" '"name":"Invoice"'
+
+# A network source that does not name a policy gets the secure default, not a
+# silent downgrade.
+printf '{"secure":{"driver":"mysql","host":"db.example.test","port":3306,"database":"billing"}}' \
+	>"${WORK}/secure.json"
+run sources-show-default-transport 0 sources show secure --bindings "${WORK}/secure.json" --json
+contains sources-show-default-verify-full "${WORK}/last.out" '"transportMode":"verify-full"'
 
 # --- Negative cases --------------------------------------------------------
 
@@ -181,6 +196,14 @@ if [[ -f "${TEST_DB}" ]]; then cp "${TEST_DB}" "${WORK}/chinook.sqlite3"; fi
 run result-before-refresh 4 result "${WORK}/chinook.mad"
 run refresh-copy 0 refresh "${WORK}/chinook.mad"
 
+run transport-bad-mode 1 refresh "${WORK}/chinook.mad" --transport opportunistic --json
+contains transport-bad-mode-code "${WORK}/last.out" '"code":"E_USAGE"'
+run transport-sqlite 1 refresh "${WORK}/chinook.mad" --transport prefer --json
+contains transport-sqlite-code "${WORK}/last.out" '"code":"E_USAGE"'
+run transport-cached 1 export "${WORK}/chinook.mad" --cached --format csv \
+	--out "${WORK}/transport.csv" --transport prefer --json
+contains transport-cached-code "${WORK}/last.out" '"code":"E_USAGE"'
+
 # Endpoint overrides describe one disposable connection.  On a SQLite document
 # there is no server to override, and an unknown source name is a reference
 # error -- both must be refused before any connection or credential work.
@@ -195,6 +218,161 @@ run result-cached 0 result "${WORK}/chinook.mad" --limit 3 --json
 contains result-rowcount "${WORK}/last.out" '"rowCount":'
 run export-cached 0 export "${WORK}/chinook.mad" --cached --format csv --out "${WORK}/cached.csv"
 contains export-cached-header "${WORK}/cached.csv" "Artist"
+
+# --- Publication integrity -------------------------------------------------
+
+# The receipt is the commit point.  Every check below either proves a reader
+# sees one complete generation or proves a failed publication left the prior
+# one untouched.
+generation_of() {
+	"${MAD}" result "$1" --json 2>/dev/null | grep -o '"generation":"[^"]*"' | head -1 | cut -d'"' -f4
+}
+
+cache_dir_of() {
+	local json path
+	json="$("${MAD}" inspect "$1" --json 2>/dev/null)"
+	path="$(printf '%s' "${json}" | sed -n 's#.*"cache":{[^}]*"path":"\([^"]*\)".*#\1#p')"
+	path="$(printf '%s' "${path}" | sed 's#\\/#/#g')"
+	[[ -n "${path}" ]] && dirname "${path}"
+}
+
+GEN_BEFORE="$(generation_of "${WORK}/chinook.mad")"
+if [[ -n "${GEN_BEFORE}" ]]; then pass gen-before; else fail gen-before "no generation on result"; fi
+CACHE_DIR="$(cache_dir_of "${WORK}/chinook.mad")"
+RECEIPT="${CACHE_DIR}/generation.json"
+if [[ -f "${RECEIPT}" ]]; then pass receipt-exists; else fail receipt-exists "missing ${RECEIPT}"; fi
+if grep -q '"version":1' "${RECEIPT}" 2>/dev/null; then pass receipt-version; else fail receipt-version "missing version 1"; fi
+if grep -q "\"generation\":\"${GEN_BEFORE}\"" "${RECEIPT}" 2>/dev/null; then pass receipt-generation; else fail receipt-generation "receipt generation differs"; fi
+if grep -Eq '"definitionSha256":"[0-9a-f]{64}"' "${RECEIPT}" 2>/dev/null; then pass receipt-fingerprint; else fail receipt-fingerprint "missing definition hash"; fi
+if grep -q '"nodes":{' "${RECEIPT}" 2>/dev/null; then pass receipt-nodes; else fail receipt-nodes "missing node table"; fi
+
+cp "${RECEIPT}" "${WORK}/receipt.json"
+printf 'not a receipt\n' >"${RECEIPT}"
+run receipt-corrupt 4 result "${WORK}/chinook.mad" --json
+contains receipt-corrupt-code "${WORK}/last.out" '"code":"E_GENERATION"'
+cp "${WORK}/receipt.json" "${RECEIPT}"
+
+mv "${RECEIPT}" "${WORK}/receipt.away"
+run receipt-missing 4 result "${WORK}/chinook.mad" --json
+contains receipt-missing-code "${WORK}/last.out" '"code":"E_GENERATION"'
+mv "${WORK}/receipt.away" "${RECEIPT}"
+
+ROW_NAME="$(grep -o '"[^"]*\.maddb"' "${RECEIPT}" | head -1 | tr -d '"')"
+if [[ -n "${ROW_NAME}" && -f "${CACHE_DIR}/${ROW_NAME}" ]]; then
+	mv "${CACHE_DIR}/${ROW_NAME}" "${WORK}/row.maddb"
+	run receipt-row-missing 4 result "${WORK}/chinook.mad" --json
+	contains receipt-row-missing-code "${WORK}/last.out" '"code":"E_GENERATION"'
+	mv "${WORK}/row.maddb" "${CACHE_DIR}/${ROW_NAME}"
+else
+	fail receipt-row-missing "the receipt named no readable row file"
+fi
+
+sed 's/"version":1/"version":2/' "${WORK}/receipt.json" >"${RECEIPT}"
+run receipt-version-unsupported 4 result "${WORK}/chinook.mad" --json
+contains receipt-version-unsupported-code "${WORK}/last.out" '"code":"E_GENERATION"'
+cp "${WORK}/receipt.json" "${RECEIPT}"
+
+sed 's/"definitionSha256":"[0-9a-f]*"/"definitionSha256":"not-a-digest"/' \
+	"${WORK}/receipt.json" >"${RECEIPT}"
+run receipt-bad-fingerprint 4 result "${WORK}/chinook.mad" --json
+contains receipt-bad-fingerprint-code "${WORK}/last.out" '"code":"E_GENERATION"'
+cp "${WORK}/receipt.json" "${RECEIPT}"
+
+printf '{"version":1,"nodes":[],"columns":[],"sources":[]}\n' >"${RECEIPT}"
+run receipt-bad-nodes 4 result "${WORK}/chinook.mad" --json
+contains receipt-bad-nodes-code "${WORK}/last.out" '"code":"E_GENERATION"'
+cp "${WORK}/receipt.json" "${RECEIPT}"
+
+MAP_NAME="$(grep -o '"[^"]*\.mdcache"' "${RECEIPT}" | head -1 | tr -d '"')"
+if [[ -n "${MAP_NAME}" && -f "${CACHE_DIR}/${MAP_NAME}" ]]; then
+	mv "${CACHE_DIR}/${MAP_NAME}" "${WORK}/map.mdcache"
+	run receipt-map-missing 4 result "${WORK}/chinook.mad" --json
+	contains receipt-map-missing-code "${WORK}/last.out" '"code":"E_GENERATION"'
+	mv "${WORK}/map.mdcache" "${CACHE_DIR}/${MAP_NAME}"
+else
+	fail receipt-map-missing "the receipt named no readable column map"
+fi
+
+# A failure after the engine wrote rows must roll back to the prior generation,
+# not merely report an error while leaving the new rows visible.
+if MAD_CLI_TEST_FAIL_RECEIPT=1 "${MAD}" refresh "${WORK}/chinook.mad" --json >"${WORK}/fault.out" 2>"${WORK}/fault.err"; then
+	fail receipt-rollback-exit "faulted refresh succeeded"
+else
+	pass receipt-rollback-exit
+fi
+contains receipt-rollback-code "${WORK}/fault.out" '"code":"E_GENERATION"'
+if [[ "$(generation_of "${WORK}/chinook.mad")" == "${GEN_BEFORE}" ]]; then
+	pass receipt-rollback-generation
+else
+	fail receipt-rollback-generation "reader did not return the previous generation"
+fi
+if MAD_CLI_TEST_FAIL_RETAINED_MAP=1 "${MAD}" refresh "${WORK}/chinook.mad" --json >"${WORK}/fault2.out" 2>"${WORK}/fault2.err"; then
+	fail retained-map-rollback-exit "faulted refresh succeeded"
+else
+	pass retained-map-rollback-exit
+fi
+contains retained-map-rollback-code "${WORK}/fault2.out" '"code":"E_GENERATION"'
+if [[ "$(generation_of "${WORK}/chinook.mad")" == "${GEN_BEFORE}" ]]; then
+	pass retained-map-rollback-generation
+else
+	fail retained-map-rollback-generation "reader did not return the previous generation"
+fi
+
+# A pin on the current generation reads exactly that token.  Once a later
+# publication removes its receipt entry, the pin fails closed; it must never
+# substitute the newer rows.
+run refresh-again 0 refresh "${WORK}/chinook.mad"
+GEN_PINNED="$(generation_of "${WORK}/chinook.mad")"
+run result-pinned 0 result "${WORK}/chinook.mad" --generation "${GEN_PINNED}" --limit 1 --json
+contains result-pinned-generation "${WORK}/last.out" "\"generation\":\"${GEN_PINNED}\""
+run refresh-again-2 0 refresh "${WORK}/chinook.mad"
+run result-pinned-stale 4 result "${WORK}/chinook.mad" --generation "${GEN_PINNED}" --limit 1 --json
+contains result-pinned-stale-code "${WORK}/last.out" '"code":"E_GENERATION"'
+
+# Two publishers serialize on the cache lock; whichever wins, the receipt and
+# the rows a reader sees must name the same complete generation.
+"${MAD}" refresh "${WORK}/chinook.mad" --json >"${WORK}/writer1.out" 2>"${WORK}/writer1.err" & W1=$!
+"${MAD}" refresh "${WORK}/chinook.mad" --json >"${WORK}/writer2.out" 2>"${WORK}/writer2.err" & W2=$!
+wait "${W1}"; S1=$?
+wait "${W2}"; S2=$?
+if [[ "${S1}" -eq 0 && "${S2}" -eq 0 ]]; then pass concurrent-writers; else fail concurrent-writers "exits ${S1} and ${S2}"; fi
+GEN_AFTER="$(generation_of "${WORK}/chinook.mad")"
+if [[ -n "${GEN_AFTER}" ]] && grep -q "\"generation\":\"${GEN_AFTER}\"" "${RECEIPT}"; then
+	pass concurrent-receipt-agrees
+else
+	fail concurrent-receipt-agrees "result generation does not match the receipt"
+fi
+
+# Composition nodes get their own retained generations in the same receipt.
+cp "${REPO_ROOT}/Samples/Reports/Chinook-Composition.mad" "${WORK}/composition.mad"
+if [[ -f "${REPO_ROOT}/Samples/Reports/chinook.sqlite3" ]]; then
+	cp "${REPO_ROOT}/Samples/Reports/chinook.sqlite3" "${WORK}/chinook.sqlite3"
+fi
+run refresh-composition 0 refresh "${WORK}/composition.mad"
+COMPOSE_CACHE="$(cache_dir_of "${WORK}/composition.mad")"
+COMPOSE_RECEIPT="${COMPOSE_CACHE}/generation.json"
+if grep -q '"2":{' "${COMPOSE_RECEIPT}" 2>/dev/null && grep -q '"3":{' "${COMPOSE_RECEIPT}" 2>/dev/null; then
+	pass composition-receipt-nodes
+else
+	fail composition-receipt-nodes "receipt is missing a child generation"
+fi
+run result-composition-node 0 result "${WORK}/composition.mad" --query 2 --limit 1 --json
+contains result-composition-node-generation "${WORK}/last.out" '"generation":"'
+
+# Export preflight happens before the live refresh.  A bad destination must
+# leave the existing generation untouched.
+GEN_BEFORE_EXPORT="$(generation_of "${WORK}/chinook.mad")"
+run export-same-path 1 export "${WORK}/chinook.mad" --format csv --out "${WORK}/chinook.mad" --json
+contains export-same-path-code "${WORK}/last.out" '"code":"E_USAGE"'
+: >"${WORK}/not-a-directory"
+run export-blocked-parent 5 export "${WORK}/chinook.mad" --format csv \
+	--out "${WORK}/not-a-directory/rows.csv" --json
+contains export-blocked-parent-code "${WORK}/last.out" '"code":"E_OUTPUT"'
+if [[ "$(generation_of "${WORK}/chinook.mad")" == "${GEN_BEFORE_EXPORT}" ]]; then
+	pass export-preflight-generation
+else
+	fail export-preflight-generation "a failed preflight changed the generation"
+fi
 
 # --- Localization ----------------------------------------------------------
 

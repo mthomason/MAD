@@ -31,6 +31,29 @@ FOUNDATION_EXPORT NSDictionary * _Nullable
 MADCLIReadGenerationManifest(id<MADDocumentDataProtocol> document,
 							 NSError * _Nullable * _Nullable error);
 
+/// Whether this document can retain and install generation maps.  The app's
+/// MADocument cannot; the headless document on macOS, Linux and Windows can.
+FOUNDATION_EXPORT BOOL MADCLIDocumentSupportsGenerationReceipts(id<MADDocumentDataProtocol> document);
+
+typedef NS_ENUM(NSInteger, MADCLIReceiptState) {
+	/// No receipt and no retained modern generation files: a genuine pre-receipt
+	/// cache, which may be read as the latest-only legacy publication.
+	MADCLIReceiptStateLegacy = 0,
+	/// A receipt exists and passed schema, consistency and definition checks.
+	MADCLIReceiptStateValid,
+	/// A receipt or modern retained generation exists but is unusable.  The
+	/// accompanying error says why; this state must never be read as legacy.
+	MADCLIReceiptStateInvalid,
+};
+
+/// Reads and structurally validates the receipt.  A malformed, truncated,
+/// unsupported, incomplete, or inconsistent receipt fills `error`; it is never
+/// downgraded to a legacy cache.  A missing receipt is legacy only when no
+/// retained generation file exists beside the cache.
+FOUNDATION_EXPORT MADCLIReceiptState MADCLIReadReceipt(id<MADDocumentDataProtocol> document,
+													   NSDictionary * _Nullable * _Nullable manifest,
+													   NSError * _Nullable * _Nullable error);
+
 /// Every generation token the manifest knows: the root first, then nodes.
 FOUNDATION_EXPORT NSArray<NSString *> *MADCLIManifestGenerationTokens(NSDictionary *manifest);
 

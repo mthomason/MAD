@@ -53,6 +53,7 @@ NSInteger MADCLICommandContractVersion = 1;
 	if (self.queryId != nil) object[@"queryId"] = self.queryId;
 	if (self.sourceName.length > 0) object[@"source"] = self.sourceName;
 	if (self.fieldKey.length > 0) object[@"field"] = self.fieldKey;
+	if (self.publication.count > 0) object[@"publication"] = self.publication;
 	if (self.span.location != NSNotFound) {
 		object[@"span"] = @{ @"startByte": @(self.span.location),
 							 @"endByte": @(self.span.location + self.span.length) };
@@ -270,13 +271,52 @@ NSInteger MADCLICommandContractVersion = 1;
 	spec.repeatable = YES;
 	return spec;
 }
+- (NSString *)contractValueType {
+	if (!self.takesValue) return @"boolean";
+	static NSSet<NSString *> *integers;
+	static dispatch_once_t once;
+	dispatch_once(&once, ^{
+		integers = [NSSet setWithArray: @[ @"limit", @"offset", @"port", @"width", @"max-rows",
+										   @"max-bytes", @"max-temp-bytes", @"timeout-ms",
+										   @"max-age-seconds", @"if-revision" ]];
+	});
+	return [integers containsObject: self.name] ? @"integer" : @"string";
+}
+- (NSArray<NSString *> *)contractEnumValues {
+	if ([self.name isEqualToString: @"transport"]) {
+		return @[ @"verify-full", @"verify-ca", @"require", @"prefer", @"allow", @"disable" ];
+	}
+	if ([self.name isEqualToString: @"trust"]) return @[ @"system" ];
+	if ([self.name isEqualToString: @"color"]) return @[ @"auto", @"always", @"never" ];
+	if ([self.name isEqualToString: @"store"]) return @[ @"user" ];
+	return nil;
+}
 @end
+
+NSArray<MADCLIOptionSpec *> *MADCLIGlobalOptionSpecs(void) {
+	static NSArray<MADCLIOptionSpec *> *specs;
+	static dispatch_once_t once;
+	dispatch_once(&once, ^{
+		specs = @[
+			[MADCLIOptionSpec flag: @"json" summary: @"Write one JSON object to stdout."],
+			[MADCLIOptionSpec flag: @"quiet" summary: @"Suppress informational messages."],
+			[MADCLIOptionSpec flag: @"verbose" summary: @"Add detail to stderr."],
+			[MADCLIOptionSpec flag: @"non-interactive" summary: @"Reject prompts and interactive input."],
+			[MADCLIOptionSpec value: @"locale" summary: @"Human language tag, for example pt-BR."],
+			[MADCLIOptionSpec value: @"color" summary: @"auto, always or never; NO_COLOR is honoured."],
+			[MADCLIOptionSpec flag: @"no-color" summary: @"Alias for --color=never."],
+			[MADCLIOptionSpec flag: @"help" summary: @"Show this command's help."],
+		];
+	});
+	return specs;
+}
 
 @implementation MADCLICommandSpec
 - (instancetype)init {
 	if (self = [super init]) {
 		_operandNames = @[];
 		_options = @[];
+		_requiredOptions = @[];
 		_examples = @[];
 		_group = @"";
 		_summary = @"";
@@ -418,6 +458,19 @@ MADCLICommandError *MADCLIErrorFromNSError(NSError *error, NSString *fallbackCod
 											 reason: nil
 											message: error.localizedDescription ?: @"The command failed."
 											  phase: nil];
+
+	NSMutableDictionary *publicationInfo = [NSMutableDictionary dictionary];
+	for (NSString *key in @[ @"MADCLIPublicationCommittedGeneration",
+							 @"MADCLIPublicationPreviousGeneration",
+							 @"MADCLIPublicationRollbackFailed" ]) {
+		id value = error.userInfo[key];
+		if (value != nil) publicationInfo[key] = value;
+	}
+	if (publicationInfo.count > 0) {
+		typed.publication = @{ @"committedGeneration": publicationInfo[@"MADCLIPublicationCommittedGeneration"] ?: [NSNull null],
+							   @"previousGeneration": publicationInfo[@"MADCLIPublicationPreviousGeneration"] ?: [NSNull null],
+							   @"rollbackFailed": publicationInfo[@"MADCLIPublicationRollbackFailed"] ?: @NO };
+	}
 
 	if ([error.domain isEqualToString: MADQLErrorDomain]) {
 		NSString *code = error.userInfo[MADQLDiagnosticCodeErrorKey];
