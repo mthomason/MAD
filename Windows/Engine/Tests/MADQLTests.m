@@ -443,6 +443,71 @@ static void testIntegerSumOverflowIsUnrepresentable(void) {
 	MAD_PASS_EQUAL(error.userInfo[MADQLDiagnosticCodeErrorKey], @"E_UNREPRESENTABLE", "integer SUM overflow is E_UNREPRESENTABLE");
 }
 
+static void testDecimalAggregateRejectsMalformedLiterals(void) {
+	NSURL *billing = MADQLCreateSQLiteFile(@"malformed-decimal.sqlite3", @[
+		@"CREATE TABLE Invoice (Total TEXT);",
+		@"INSERT INTO Invoice VALUES ('1..2'), ('1.2.3');",
+	]);
+	MADQLProgram *program = MADQLParseOrFail(
+		@"MADQL 1; SOURCE s; QUERY q ON s AS SELECT SUM(Invoice.Total) AS total FROM Invoice; ROOT q;");
+	MADQLSourceDescriptor *source = MADQLSQLiteSource(@"s", billing);
+	MADQLTestProvider *provider = [[MADQLTestProvider alloc] init];
+	provider.urls = @{ @"s": billing };
+	MADQLExecutor *executor = [[MADQLExecutor alloc] initWithProgram: program
+															  bindings: @{ @"s": source }
+															  provider: provider
+															   options: nil];
+	NSError *error = nil;
+	MAD_PASS([executor executeWithError: &error] == nil, "a malformed decimal literal fails");
+	MAD_PASS_EQUAL(error.userInfo[MADQLDiagnosticCodeErrorKey], @"E_UNREPRESENTABLE",
+				   "a malformed decimal literal is E_UNREPRESENTABLE");
+}
+
+static void testIntegerOutputRejectsNonIntegralValue(void) {
+	NSURL *billing = MADQLCreateSQLiteFile(@"mixed-integer.sqlite3", @[
+		@"CREATE TABLE Counter (Value INTEGER);",
+		@"INSERT INTO Counter VALUES (1), (1.5);",
+	]);
+	MADQLProgram *program = MADQLParseOrFail(
+		@"MADQL 1; SOURCE s; QUERY q ON s AS SELECT Counter.Value AS value FROM Counter; ROOT q;");
+	MADQLSourceDescriptor *source = MADQLSQLiteSource(@"s", billing);
+	MADQLTestProvider *provider = [[MADQLTestProvider alloc] init];
+	provider.urls = @{ @"s": billing };
+	MADQLExecutor *executor = [[MADQLExecutor alloc] initWithProgram: program
+															  bindings: @{ @"s": source }
+															  provider: provider
+															   options: nil];
+	NSError *error = nil;
+	MAD_PASS([executor executeWithError: &error] == nil, "a non-integral value in an integer output fails");
+	MAD_PASS_EQUAL(error.userInfo[MADQLDiagnosticCodeErrorKey], @"E_UNREPRESENTABLE",
+				   "the non-integral value is E_UNREPRESENTABLE");
+}
+
+static void testAverageReportsSixPlacesForAnExactWholeResult(void) {
+	NSURL *billing = MADQLCreateSQLiteFile(@"average-scale.sqlite3", @[
+		@"CREATE TABLE Invoice (Total TEXT);",
+		@"INSERT INTO Invoice VALUES ('2'), ('4');",
+	]);
+	MADQLProgram *program = MADQLParseOrFail(
+		@"MADQL 1; SOURCE s; QUERY q ON s AS SELECT AVG(Invoice.Total) AS average FROM Invoice; ROOT q;");
+	MADQLSourceDescriptor *source = MADQLSQLiteSource(@"s", billing);
+	MADQLTestProvider *provider = [[MADQLTestProvider alloc] init];
+	provider.urls = @{ @"s": billing };
+	MADQLExecutor *executor = [[MADQLExecutor alloc] initWithProgram: program
+															  bindings: @{ @"s": source }
+															  provider: provider
+															   options: nil];
+	NSError *error = nil;
+	MADQueryResult *result = [executor executeWithError: &error];
+	MAD_PASS(result != nil, "the average query runs: %s", [[error description] UTF8String] ?: "(no error)");
+	MAD_PASS_EQUAL(result.rows[0][0], @"3.000000", "AVG supplies the documented six decimal places");
+}
+
+static void testEnumAndSetTypeNamesAreText(void) {
+	MAD_PASS(MADQueryValueKindForTypeName(@"enum") == MADQueryValueKindText, "ENUM is a text label");
+	MAD_PASS(MADQueryValueKindForTypeName(@"set") == MADQueryValueKindText, "SET is a text label");
+}
+
 static void testRowCeilingFailsWithoutPartialSuccess(void) {
 	NSURL *billing = MADQLCreateSQLiteFile(@"limit.sqlite3", @[
 		@"CREATE TABLE Invoice (InvoiceId INTEGER);",
@@ -540,6 +605,10 @@ MAD_TEST_MAIN("MADQLTests",
 	MAD_TEST(testDecimalSumHandlesExponentsAndRealValues),
 	MAD_TEST(testDecimalSumAcceptsRepresentableTrailingZeros),
 	MAD_TEST(testIntegerSumOverflowIsUnrepresentable),
+	MAD_TEST(testDecimalAggregateRejectsMalformedLiterals),
+	MAD_TEST(testIntegerOutputRejectsNonIntegralValue),
+	MAD_TEST(testAverageReportsSixPlacesForAnExactWholeResult),
+	MAD_TEST(testEnumAndSetTypeNamesAreText),
 	MAD_TEST(testRowCeilingFailsWithoutPartialSuccess),
 	MAD_TEST(testPagingAppliesToReturnedRowsOnly),
 	MAD_TEST(testPlanShowsTwoReadsAndOneLocalJoin));
