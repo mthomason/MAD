@@ -419,9 +419,17 @@ método desconocido, un parámetro faltante y una excepción inesperada del moto
 | `refresh` | `handle`, `rows`/`credentials`/`sourceCredentials` opcionales y `transport`/`serverName`/`trust`/`ca` | `rowCount`, `elapsed`, `published` |
 | `export` | `handle`, `format`, `path`/`deterministic` opcionales | `format` + `data` (los bytes del exportador) o `path` + `bytes` |
 | `write` | `handle`, `out`, `reproducible` opcional | `path`, `bytes` — serializa el documento en vivo |
+| `document-info` | `handle` | `composed`, `rootQuery`, `queries`, `dirty`, `sessionResult`, `resultStale`, `recovery` |
+| `recovery-list` | `path` opcional | `sessions` — `session`, `name`, `untitled`, `sourcePath`, `revision`, `dirty`, `updatedAt`, `bytes`, `checkpoint`, `live` |
+| `recovery-checkpoint` | `handle` | `session`, `revision`, `bytes`, `checkpoint`; o `unchanged: true` |
+| `recovery-recover` | `session` | `session`, `name`, `sourcePath`, `checkpoint`, `revision`, `bytes` |
+| `recovery-discard` | `session`, `handle` opcional | `discarded`, `session` |
+| `recovery-close` | `handle` (alias de `recovery-discard`) | `discarded`, `session` |
 | `shutdown` | — | `{}`, luego el proceso sale con 0 |
 
 Una actualización nunca guarda la definición de trabajo. Una sesión con ediciones sin guardar, una actualización limitada con `rows`, o una abierta con una anulación de extremo o de transporte solo de sesión, prepara sus filas en una caché de sesión privada e informa `published: false`; la generación del documento guardado queda intacta. Un límite de `rows` se aplica solo a esa actualización. Solo una definición limpia sin anulación publica. `write` es el guardado explícito: se niega a sobrescribir un archivo que otro proceso cambió en disco, informa un guardado sin cambios sin reescribir el archivo, y mueve la sesión al nuevo archivo en Guardar como. Los campos de transporte opcionales nombran una política para esta sesión; sin uno, se aplica el valor predeterminado documentado del controlador (prefer).
+
+**Sesiones de trabajo y recuperación.** `document-info` informa el estado de trabajo que representa el shell WPF: `dirty` (cambios de almacén sin guardar), `sessionResult` (las filas disponibles proceden de una vista previa, no de una publicación), `resultStale` (el resultado disponible es anterior a la definición actual) y `recovery` (`session`, `revision`, `checkpoint`, `bytes` y `error` cuando falló un punto de control). Una sesión de recuperación es almacenamiento de aplicación duradero propiedad de la sesión de edición, nunca del documento guardado: `recovery-list` devuelve solo puntos de control completos, con `live` verdadero para el arrendamiento reciente de otro proceso o para la sesión de este proceso; `recovery-checkpoint` escribe un punto de control atómico completo y deja intacto el archivo guardado; `recovery-recover` resuelve una sesión a una ruta de punto de control legible; `recovery-discard` y su alias `recovery-close` eliminan el directorio de la sesión. `recovery-discard` rechaza una sesión desconocida. Un guardado retira la sesión con punto de control a la que sustituye e inicia una sesión limpia en el archivo nuevo. `MAD_RECOVERY_DIR` aísla el almacén para pruebas e integradores.
 
 Los métodos de conexión (`create`, `test-connection`, `connection`, `apply-connection`)
 toman un token `driver` — `sqlite3` | `mysql` | `sqlserver` | `postgres` — y

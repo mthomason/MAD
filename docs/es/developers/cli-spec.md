@@ -7,7 +7,7 @@ lang: es-419
 
 # La interfaz del comando `mad` (borrador)
 
-**Estado (2026-12-12).** La Etapa 1 distribuye un subconjunto de este borrador. La tabla siguiente
+**Estado (2026-12-13).** La Etapa 2 distribuye la superficie de autoría que propone este borrador; los trabajos, el shell y MCP siguen en la Etapa 3. La tabla siguiente
 registra el estado de los hitos; el texto de propuesta que sigue se conserva como registro de
 diseño. La superficie de comandos, las opciones y la salida distribuidas se documentan en
 [`cli.md`](cli.html).
@@ -16,14 +16,14 @@ diseño. La superficie de comandos, las opciones y la salida distribuidas se doc
 |---|---|---|
 | M1a descubrimiento y operación | **Distribuido** | adiciones de `version`, JSON de `inspect`/`describe`/`query`/`refresh`/`result`, credenciales, fijaciones de `result` y generación |
 | M1b MADQL independiente | **Distribuido** | `run`/`check`/`plan` (alias `madql`), `sources list/show/test/schema`, `demo` |
-| M1b texto de consulta de documentos existentes | Propuesto | `madql emit`, `madql apply`, `madql save` |
-| M2 autoría por texto | Propuesto | `create`, `layout check/apply`, verbos de composición |
+| M1b texto de consulta de documentos existentes | **Distribuido** | `madql emit`, `madql apply`, `madql save` |
+| M2 autoría por texto | **Distribuido** | `create`, `layout check/apply`, verbos de composición |
 | M3 CLI nativa de macOS | **Distribuido** | `Mac/build.sh --cli`, `--install-cli DIR`, el binario en `MAD Designer.app` |
 | M3 adaptador de iOS | Propuesto | acción de documento de App Intent / Atajos |
 | Credenciales | **Distribuido** | perfiles, vinculaciones, Llavero, Administrador de credenciales, mapas de servicio, entrada de un solo uso, fijación de extremo |
 | Generaciones | **Distribuido** | recibo `generation.json`, `--generation`, `--cached`, `--max-age-seconds` |
 | Anulaciones de extremo en la actualización | **Distribuido** | `--source`/`--host`/`--port`/`--database` describen una conexión desechable; las credenciales guardadas siguen fallando cerrado ante una divergencia de extremo |
-| Diseño, composición, trabajos, shell, MCP | Propuesto | `layout`, `compose`, `job`, `shell`, `mcp` |
+| Diseño, composición, trabajos, shell, MCP | **Parcialmente distribuido** | `layout`, `compose`, `labels`, `sources` y `diff` se distribuyen; `job`, `shell` y `mcp` son de la Etapa 3 |
 
 Las mediciones de §1, §8 y §12 describen la línea base anterior a la Etapa 1 (`a84df882f`); donde
 dicen que no existe una CLI nativa de macOS ni una ejecución MADQL independiente, la tabla de estado anterior

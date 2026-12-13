@@ -6,7 +6,7 @@ description: "A working draft of the proposed headless command contract: discove
 
 # The `mad` command interface (draft)
 
-**Status (2026-12-12).** Stage 1 ships a subset of this draft. The table below records the
+**Status (2026-12-13).** Stage 2 ships the authoring surface this draft proposes; jobs, the shell and MCP remain Stage 3. The table below records the
 milestone status; the proposal text that follows is retained as the design record. The
 shipped command surface, options and output are documented in [`cli.md`](cli.html).
 
@@ -14,14 +14,14 @@ shipped command surface, options and output are documented in [`cli.md`](cli.htm
 |---|---|---|
 | M1a discovery and operation | **Shipped** | `version` additions, `inspect`/`describe`/`query`/`refresh`/`result` JSON, credentials, `result` and generation pins |
 | M1b standalone MADQL | **Shipped** | `run`/`check`/`plan` (`madql` aliases), `sources list/show/test/schema`, `demo` |
-| M1b existing-document query text | Proposed | `madql emit`, `madql apply`, `madql save` |
-| M2 authoring by text | Proposed | `create`, `layout check/apply`, composition verbs |
+| M1b existing-document query text | **Shipped** | `madql emit`, `madql apply`, `madql save` |
+| M2 authoring by text | **Shipped** | `create`, `layout check/apply`, composition verbs |
 | M3 native macOS CLI | **Shipped** | `Mac/build.sh --cli`, `--install-cli DIR`, the binary in `MAD Designer.app` |
 | M3 iOS adapter | Proposed | App Intent / Shortcuts document action |
 | Credentials | **Shipped** | profiles, bindings, Keychain, Credential Manager, service maps, one-use input, endpoint pinning |
 | Generations | **Shipped** | `generation.json` receipt, `--generation`, `--cached`, `--max-age-seconds` |
 | Refresh endpoint overrides | **Shipped** | `--source`/`--host`/`--port`/`--database` describe one disposable connection; saved credentials still fail closed on an endpoint mismatch |
-| Layout, composition, jobs, shell, MCP | Proposed | `layout`, `compose`, `job`, `shell`, `mcp` |
+| Layout, composition, jobs, shell, MCP | **Partly shipped** | `layout`, `compose`, `labels`, `sources` and `diff` ship; `job`, `shell` and `mcp` are Stage 3 |
 
 The measurements in §1, §8 and §12 describe the pre-Stage-1 baseline (`a84df882f`); where
 they say that no native macOS CLI or no standalone MADQL run exists, the status table above

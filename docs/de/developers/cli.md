@@ -7,7 +7,7 @@ description: "Datenbanken abfragen und `.mad`-Berichte ohne UI inspizieren, aktu
 
 # `mad` -- die MAD Designer-Kommandozeilenschnittstelle
 
-Diese Seite beschreibt das ausgelieferte `mad`-Kommandozeilenwerkzeug aus Stage 1: die Einbettungsoberfläche der Engine und den schnellsten Weg, eine Datenbank abzufragen oder ein `.mad`-Dokument ohne die App durchzuspielen. Lesen Sie zuerst die Formatspezifikation, falls Container und Speicher für Sie neu sind.
+Diese Seite beschreibt das ausgelieferte `mad`-Kommandozeilenwerkzeug aus Stage 2: die Einbettungsoberfläche der Engine und den schnellsten Weg, eine Datenbank abzufragen, ein `.mad`-Dokument zu verfassen oder zu bearbeiten oder einen Bericht ohne die App durchzuspielen. Lesen Sie zuerst die Formatspezifikation, falls Container und Speicher für Sie neu sind.
 
 Derselbe Baum `CLI/Source` baut eine native macOS-Binärdatei (`./Mac/build.sh --cli`), das Linux-Runtime-Image und Windows `mad.exe`. Der Datenpfad -- das Dokument öffnen, die Abfrage ausführen, den Cache füllen, den Bericht rendern -- ist fast vollständig frei von UIKit, und das macht die CLI portabel. Die Binärdatei ist außerdem in `MAD Designer.app/Contents/MacOS/mad` gebündelt.
 
@@ -15,16 +15,17 @@ Derselbe Baum `CLI/Source` baut eine native macOS-Binärdatei (`./Mac/build.sh -
 
 ## 1. Umfang
 
-**In Stage 1 ausgeliefert.** Eine Binärdatei, `mad`, mit einer registerbasierten Kommandooberfläche:
+**In Stage 2 ausgeliefert.** Eine Binärdatei, `mad`, mit einer registerbasierten Kommandooberfläche:
 
 - Discovery und Automatisierung: `help`, `version`, `capabilities`, `contract`, `completion`, `doctor`, `formats list|show`, `locales list`;
 - eigenständiges MADQL: `run` (`madql run`), `check` (`madql check`), `plan` (`madql plan`), `sources list|show|test|schema` und das Offline-`demo`;
 - vorhandene Berichte: `inspect`, `schema`, `describe`, `query`, `validate`, `refresh`, `result`, `export`, `write`;
+- Verfassen: `create`, `madql save|emit|apply`, `layout emit|init|check|apply|verify|preview|kinds`, `labels extract|check`, `sources capture|compare|check|apply`, `diff`, `compose init|check|build`;
 - Zugangsdaten: `credentials status|add|list|check|remove|link|uses|rotate|enable|disable|delete|template`.
 
 Die Kommandos sind Einträge in einem Register (`MADCLICommandRegistry`), und `help`, `capabilities`, `contract` und `completion` werden daraus generiert. Ein Kommando, das nicht im Register steht, kann nicht laufen.
 
-**Bewusst zurückgestellt.** Das Erstellen und Bearbeiten von Dokumenten (`create`, `madql save`, `madql emit`, `madql apply`, `layout`, `compose`, `labels`), Jobs und Zustellung (`job`), die interaktive `shell` und `mcp` gehören zu den Stages 2 und 3. Sie sind nicht implementiert und werden von `capabilities` oder `contract` nicht angekündigt.
+**Bewusst zurückgestellt.** Jobs und Zustellung (`job check|run|status|retry`), die interaktive `shell` und `mcp` gehören zu Stage 3. Sie sind nicht implementiert und werden von `capabilities` oder `contract` nicht angekündigt.
 
 **Weiterhin ausgeliefert.** `mad serve` behält sein zeilengetrenntes JSON-Protokoll, den Maschinenvertrag, den die Windows-Shell verwendet (siehe §3.9). Es ist nicht Teil der registerbasierten Oberfläche, hat also keinen `capabilities`-Eintrag und kein `contract`-Schema.
 
@@ -296,7 +297,7 @@ wrote /tmp/copy.mad (16261 bytes, reproducible)
 
 ### 3.8 Lokalisierung
 
-Die CLI liefert eine Meldungsregistratur, `CLI/Resources/Messages.json`, mit einer ID, englischem Text, Übersetzerhinweis und sprachspezifischen Varianten für jede katalogisierte menschengerichtete Zeichenkette. Diagnosedetails ohne Katalogeintrag fallen auf Englisch zurück; Maschinen erkennen sie anhand des stabilen Fehlercodes und der `messageId`. `--locale` schlägt `MAD_LOCALE`, das schlägt die Plattformpräferenz, dann `en`; ein exakter Tag fällt nur auf einen unterstützten Eltern-Tag zurück. Ein Katalog wird aus `MAD_CLI_MESSAGES`, dem `Resources`-Verzeichnis der ausführbaren Datei, `../share/mad/messages` oder dem Build-Baum geladen, und der englische Registraturtext ist der letzte Rückfall. Ein ausdrücklich nicht unterstützter Tag scheitert vor der Arbeit. `locales list` meldet, was installiert ist. Berichtspräsentationsflags (`--report-locale`, `--labels`, `--time-zone`) sind nicht Teil von Stage 1.
+Die CLI liefert eine Meldungsregistratur, `CLI/Resources/Messages.json`, mit einer ID, englischem Text, Übersetzerhinweis und sprachspezifischen Varianten für jede katalogisierte menschengerichtete Zeichenkette. Diagnosedetails ohne Katalogeintrag fallen auf Englisch zurück; Maschinen erkennen sie anhand des stabilen Fehlercodes und der `messageId`. `--locale` schlägt `MAD_LOCALE`, das schlägt die Plattformpräferenz, dann `en`; ein exakter Tag fällt nur auf einen unterstützten Eltern-Tag zurück. Ein Katalog wird aus `MAD_CLI_MESSAGES`, dem `Resources`-Verzeichnis der ausführbaren Datei, `../share/mad/messages` oder dem Build-Baum geladen, und der englische Registraturtext ist der letzte Rückfall. Ein ausdrücklich nicht unterstützter Tag scheitert vor der Arbeit. `locales list` meldet, was installiert ist. Berichtspräsentationsflags (`--report-locale`, `--labels`, `--time-zone`) wählen die Berichtssprache, einen geprüften Labelkatalog und die Darstellungszeitzone; `export` wendet sie auf die festgeschriebene Generation an, die es rendert.
 
 ### 3.9 Ein Dispatcher und `serve`
 
@@ -304,15 +305,55 @@ Jedes Kommando, einschließlich der sieben ausgelieferten Berichtsverben, wird v
 
 `version --json` behält sein ausgeliefertes Identitätsobjekt und gewinnt Mitglieder. `serve` ist ein gewöhnliches Registerkommando: Es liest eine JSON-Anfrage pro Zeile und schreibt eine Antwort pro Zeile, und es ist die Prozessgrenze, die die Windows-WPF-Shell verwendet. Es besitzt die Standardausgabe für seinen gesamten Lauf, daher ist `--json` ein Nutzungsfehler. Seine Anfragen `open` und `refresh` akzeptieren optional `transport`, `serverName`, `trust` und `ca`; wenn angegeben, gilt die Richtlinie für jede Netzwerkquelle der Sitzung, und ein Dokument, das sie nicht erzwingen kann, wird zurückgewiesen. Ohne eine solche Angabe gilt der dokumentierte Standard des Treibers (prefer), und die native App besitzt die Wahl; die Einmal-Oberfläche `refresh`/`export` verwendet standardmäßig `verify-full`. Es ist in [der Windows-Build-Aufzeichnung](build/windows.html) §6d dokumentiert.
 
-### 3.10 Aktuelle Grenzen
+### 3.10 Verfassen, Bearbeiten und Zusammensetzen
 
-- Keine Dokumenterstellung oder -bearbeitung: `create`, `madql save`, `madql emit`, `madql apply`, `layout`, `compose`, `labels`, `diff` und `sources capture/compare/apply` sind Stages 2 und 3.
-- Keine Jobs, interaktive Shell oder Agent-Host: `job`, `shell` und `mcp` sind nicht implementiert.
+```
+$ mad create report.mad --driver sqlite3 --file data.sqlite3
+$ mad create empty.mad --empty
+$ mad madql save program.madql --out report.mad --bindings sources.json
+$ mad madql emit report.mad
+$ mad layout init report.mad --style table --out layout.json
+$ mad layout check layout.json --against report.mad --json
+$ mad layout apply layout.json --against report.mad --out edited.mad --if-match SHA256
+$ mad layout preview report.mad --fixture rows.json --out preview.html
+$ mad sources capture --bindings sources.json --source report --out catalog.json
+$ mad sources compare report.mad --source report --bindings sources.json --snapshot catalog.json --out plan.json
+$ mad sources check plan.json --against report.mad --bindings sources.json --snapshot catalog.json
+$ mad sources apply plan.json --against report.mad --bindings sources.json --snapshot catalog.json --out migrated.mad
+$ mad labels extract report.mad --report-locale de-DE --out labels.json
+$ mad labels check labels.json --against report.mad --strict
+$ mad compose init --input invoices=invoices.mad --input customers=customers.mad --out composition.json
+$ mad compose build composition.json --out composed.mad
+$ mad diff before.mad after.mad --scope all --exit-code
+```
+
+- `create` schreibt ein leeres Dokument oder eines, dessen Schema von einer laufenden Quelle erfasst wird; `--empty` überspringt die Erfassung.
+- `madql save` senkt ein geprüftes MADQL-Programm in ein Dokument mit Abfragegraph, Schema, Abschnitten und einem Tabellenlayout ab. `madql emit` schreibt das kanonische Programm eines bearbeitbaren Dokuments; `madql apply` ersetzt den Abfragegraphen, während Layout, Feldidentitäten und unabhängige Änderungen erhalten bleiben.
+- `layout emit|init` schreibt das versionierte Layoutmodell; `layout check` prüft ein Modell gegen das Dokument; `layout apply` ersetzt das Layout; `layout verify` durchläuft eine Veröffentlichung und meldet Elemente außerhalb der Seite oder leere Elemente; `layout kinds` listet Elementarten und die Arten, die das Verfassen bearbeiten kann; `layout preview` stellt typisierte synthetische Zeilen ohne Quellverbindung in einer markierten HTML-Vorschau dar.
+- `sources capture` zeichnet den laufenden Katalog in einem versionierten Snapshot auf; `sources compare` schreibt einen prüfbaren Änderungsplan; `sources check` prüft den Plan offline; `sources apply` bindet umbenannte Tabellen und Felder in einem neuen Dokument neu.
+- `labels extract` sammelt geeigneten Text statischer Labels und Label-Links mit stabilen Elementidentitäten; `labels check` prüft einen Übersetzungskatalog; `--strict` behandelt eine fehlende Übersetzung als Fehler.
+- `compose init` schreibt ein Manifest mit Kandidatenschlüsseln für jede Eingabe; `compose check` prüft Importe, Verknüpfungen, Typen und Ausgaben; `compose build` importiert gespeicherte Dokumente und schreibt ein zusammengesetztes Dokument offline.
+- `diff` vergleicht zwei Dokumente nach Bedeutung und ignoriert Kennungen und Zeitstempel; `--scope` beschränkt den Vergleich auf `query`, `layout` oder `sources`; `--exit-code` beendet mit 10, wenn sie abweichen.
+
+**Das Bearbeitungsprofil ist exakt.** Das Verfassen akzeptiert, was es ohne Näherung darstellen kann. Ein Abfragegraph ist bearbeitbar, wenn jedes Blatt eine Tabelle mit allen Feldern und höchstens einer Sortierung liest. Eine Komposition ist bearbeitbar, wenn ihre Blätter solche Abfragen sind und ihre Wurzel sie mit Gleichheitsprädikaten verknüpft, deren Eingaben benannte Ausgaben haben. Aggregate, `GROUP BY`, mehrere Sortierungen, Blätter mit mehreren Tabellen und andere Konstrukte werden mit `E_UNREPRESENTABLE`, einer Position und einem Grund abgelehnt, bevor eine Ausgabe geschrieben wird. Ein abgelehntes Kommando schreibt keine Teil-Datei, und ein `emit`/`apply` ohne Änderung ändert nichts.
+
+**Das Eingabedokument wird niemals an Ort und Stelle bearbeitet.** Jedes verfassende Kommando, das ein Dokument ändert, schreibt eine neue Datei; `--if-match` fixiert den erwarteten Eingabe-Digest, und ein veralteter Plan oder eine gleichzeitig geänderte Eingabe schlägt als `E_CONFLICT` vor der Ausgabe fehl. Austauschdateien sind strikt versioniertes JSON: doppelte Schlüssel, nachfolgende Daten, ein BOM und unbekannte Felder werden abgelehnt.
+
+### 3.11 Wiederherstellung und die Arbeitssitzung
+
+Die macOS-App und der `serve`-Prozess halten ungespeicherte Arbeit in einer dauerhaften Wiederherstellungssitzung, die der Bearbeitungssitzung gehört, nicht dem gespeicherten Dokument. Ein Prüfpunkt wird nach fünf Sekunden untätiger Bearbeitung oder alle sechzig Sekunden fortlaufender Bearbeitung geschrieben; die letzten zwei Prüfpunkte werden innerhalb eines Budgets von 64 MiB behalten. Automatisches Speichern ist aus, Speichern ist ausdrücklich, und die Wiederherstellung überschreibt niemals die gespeicherte Datei: Nach einem unerwarteten Ende bietet die App Wiederherstellen, Verwerfen oder Später entscheiden an, und das Übernehmen eines Prüfpunkts markiert das Dokument als geändert, statt es zu speichern.
+
+Eine Sitzung trägt einen Eigentümer-Lease (Prozess, Host und Aktualisierungszeit), sodass eine Auflistung einen aktiven Bearbeiter von einer verwaisten Sitzung unterscheiden kann; Sitzungen dieses Prozesses sind per Definition aktiv. `serve` macht den Lebenszyklus über `recovery-list`, `recovery-checkpoint`, `recovery-recover`, `recovery-discard` und `recovery-close` verfügbar, und `document-info` meldet die Sitzung, ihre Revision, ihren Prüfpunkt und jeden Fehler. Ein ausdrückliches Speichern beendet die Sitzung, die es ablöst, und beginnt eine saubere Sitzung, die der neuen Datei folgt. `MAD_RECOVERY_DIR` isoliert den Speicher für Tests und Einbetter; der Standard ist der Anwendungsspeicher des Benutzers, niemals ein löschbarer Cache.
+
+### 3.12 Aktuelle Grenzen
+
+- Das Verfassen arbeitet innerhalb des erklärten Bearbeitungsprofils: Aggregate, `GROUP BY`, mehrere Sortierungen und Blätter mit mehreren Tabellen werden abgelehnt statt genähert. `layout apply` bearbeitet Abschnitte, Elemente, Stile und Gruppen; Formeln, Diagramme und Label-Links werden ausgegeben und geprüft, aber noch nicht bearbeitet. `sources apply` bindet Schemafelder neu und lehnt Formeln und Label-Links ab, deren Feldverweise die Bearbeitung überschreiten.
+- Keine Jobs, interaktive Shell oder Agent-Host: `job check|run|status|retry`, `shell` und `mcp` sind nicht implementiert.
 - Keine Parameter: `--param` und `--params` werden mit `E_UNSUPPORTED` zurückgewiesen.
 - Der iOS-Simulator-Entwicklungsbuild (`CLI/build.sh`) verwendet `MADocument`, das weder eine Transportrichtlinie noch einen isolierten Sitzungs-Cache installieren kann; eine Netzwerkdokument-Aktualisierung liefert dort `E_UNSUPPORTED`, und `serve` kann ein In-Memory-App-Dokument mit ungespeicherten Änderungen nicht speichern. Die native macOS-CLI und die headless Linux/Windows-Engine verwenden `MADHeadlessDocument` und erzwingen die Richtlinie.
 - SQL Server kann mit FreeTDS weder Verschlüsselung verlangen noch Zertifikatskette oder Servername prüfen; verwaltetes require, verify-full und verify-ca liefern E_UNSUPPORTED. MySQL verify-full lehnt außerdem Loopback-Namen ab, weil der mitgelieferte Client dort die Namensprüfung überspringt; verwenden Sie einen Nicht-Loopback-Namen mit einem vertrauenswürdigen Zertifikat.
 - Ein Nicht-Wurzel-Knotenergebnis braucht den Generationsbeleg, den dieser Build schreibt; ohne einen ist nur der neueste Cache der Wurzel lesbar.
-- Berichtsspezifische Lokalisierung (`--report-locale`, `--labels`, `--time-zone`) und Label-Übersetzung sind nicht implementiert.
+- Die Berichtspräsentation (`--report-locale`, `--labels`, `--time-zone`) wird beim Export angewandt; die Darstellungszeitzone akzeptiert derzeit nur UTC, und ein Labelkatalog muss der gegen das Dokument geprüfte sein.
 - CLI-Hilfeüberschriften und Kommandozusammenfassungen sind übersetzt; einzelne Optionsbeschreibungen und nicht katalogisierte Diagnosen fallen auf Englisch zurück und warten auf muttersprachliche Prüfung.
 - Eine Endpunktüberschreibung beim Refresh wird abgelehnt, wenn das Blatt seine Datenbankdefinition mit einem anderen Blatt teilt, weil das Umleiten dieser Zeile auch die Verbindung des Geschwisters umleiten würde, während dessen Bindung weiter den alten Endpunkt pinnt. MySQL kennt kein `FULL JOIN`; dieser Join wird abgelehnt statt emuliert.
 - Eine Sitzungsvorschau wird durch ein ausdrückliches Speichern nicht zu einer Veröffentlichung befördert; die nächste Aktualisierung unter der gespeicherten Definition veröffentlicht sie. Das ist beabsichtigt: Die Vorschau kann aus einer früheren Arbeitsdefinition berechnet worden sein.
@@ -421,7 +462,7 @@ Das Format und die CLI sind durch **Round-Trip-Fixtures** festgeschrieben, nicht
 4. **Maßstab.** `mad refresh --rows 200000` gegen eine lokale SQLite-Quelle, geprüft gegen dieselben Obergrenzen, die der Benchmark verwendet, sodass die CLI nicht still zum langsamen Pfad werden kann.
 5. **Exit-Codes.** Abdeckung für die dokumentierten Exit-Klassen, angetrieben durch absichtlich fehlerhafte Eingaben.
 
-Stage 1 fügt Prozess-Suiten neben der CLI hinzu: `CLI/Tests/run-cli-tests.sh` treibt Discovery, die Offline-Demo, run/check/plan, Quellen, die Zeilenformate, Berichtsinspektion und eine Cache-Lesung gegen die gebaute Binärdatei; `run-output-tests.sh` schreibt die Tabellen- und Zeilen-Writer fest; `run-localization-tests.sh` schreibt die Locale-Auswahl und die Meldungsregistratur fest. Unter macOS läuft die erste gegen `Mac/build/mad-cli/mad`; im Linux-Image läuft sie in `Linux/verify-cli.sh`.
+Prozess-Suiten stehen neben der CLI: `CLI/Tests/run-cli-tests.sh` treibt Discovery, die Offline-Demo, run/check/plan, Quellen, die Zeilenformate, Berichtsinspektion und eine Cache-Lesung gegen die gebaute Binärdatei; `run-output-tests.sh` schreibt die Tabellen- und Zeilen-Writer fest; `run-localization-tests.sh` schreibt die Locale-Auswahl und die Meldungsregistratur fest; `run-authoring-tests.sh` treibt create, MADQL save/emit/apply, layout init/check/apply/verify/preview, labels, Quellenmigration, compose und diff, einschließlich der Fehlerpfade ohne Ausgabe und der `--if-match`-Konflikte. `run-secret-service-tests.sh` prüft den Linux-Zugangsdatenanbieter über eine private D-Bus-Sitzung. `CLI/serve-protocol.py` schreibt das serve-Protokoll fest, einschließlich des Wiederherstellungslebenszyklus. Unter macOS laufen die Prozess-Suiten gegen `Mac/build/mad-cli/mad`; im Linux-Image laufen sie in `Linux/verify-cli.sh`.
 
 Fixtures liegen neben den Beispielen, die sie testen. Tests, die einen echten MySQL-, SQL-Server- oder PostgreSQL-Server brauchen, **überspringen** sich, wenn keiner erreichbar ist, der bestehenden Konvention in `MADMySQLLiveTests.m`, `MADTdsClientLiveTests.m` und `MADPostgresLiveTests.m` folgend.
 

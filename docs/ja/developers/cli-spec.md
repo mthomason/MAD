@@ -7,20 +7,20 @@ lang: ja-JP
 
 # `mad`コマンドインターフェース（ドラフト）
 
-**ステータス（2026-12-12）。** ステージ1はこのドラフトのサブセットを出荷します。以下の表がマイルストーンの状態を記録し、続く提案テキストは設計記録として保持されます。出荷済みのコマンド表面、オプション、出力は[`cli.md`](cli.html)に文書化されています。
+**ステータス（2026-12-13）。** ステージ2はこのドラフトが提案するオーサリング表面を出荷します。ジョブ、シェル、MCPはステージ3のままです。以下の表がマイルストーンの状態を記録し、続く提案テキストは設計記録として保持されます。出荷済みのコマンド表面、オプション、出力は[`cli.md`](cli.html)に文書化されています。
 
 | マイルストーン | 状態 | 出荷されるもの |
 |---|---|---|
 | M1a ディスカバリと操作 | **出荷済み** | `version`の追加、`inspect`／`describe`／`query`／`refresh`／`result`のJSON、認証情報、`result`と世代固定 |
 | M1b スタンドアロンMADQL | **出荷済み** | `run`／`check`／`plan`（`madql`エイリアス）、`sources list/show/test/schema`、`demo` |
-| M1b 既存ドキュメントのクエリテキスト | 提案 | `madql emit`、`madql apply`、`madql save` |
-| M2 テキストによるオーサリング | 提案 | `create`、`layout check/apply`、コンポジション動詞 |
+| M1b 既存ドキュメントのクエリテキスト | **出荷済み** | `madql emit`、`madql apply`、`madql save` |
+| M2 テキストによるオーサリング | **出荷済み** | `create`、`layout check/apply`、コンポジション動詞 |
 | M3 ネイティブmacOS CLI | **出荷済み** | `Mac/build.sh --cli`、`--install-cli DIR`、`MAD Designer.app`内のバイナリ |
 | M3 iOSアダプタ | 提案 | App Intent／Shortcutsのドキュメントアクション |
 | 認証情報 | **出荷済み** | プロファイル、バインディング、Keychain、Credential Manager、サービスマップ、1回使用入力、エンドポイント固定 |
 | 世代 | **出荷済み** | `generation.json`レシート、`--generation`、`--cached`、`--max-age-seconds` |
 | 更新のエンドポイント上書き | **出荷済み** | `--source`/`--host`/`--port`/`--database`は1回限りの接続を記述する。保存済みの資格情報はエンドポイント不一致で引き続きフェイルクローズする |
-| レイアウト、コンポジション、ジョブ、シェル、MCP | 提案 | `layout`、`compose`、`job`、`shell`、`mcp` |
+| レイアウト、コンポジション、ジョブ、シェル、MCP | **一部出荷済み** | `layout`、`compose`、`labels`、`sources`、`diff`を出荷。`job`、`shell`、`mcp`はステージ3 |
 
 §1、§8、§12の測定値はステージ1以前の基準（`a84df882f`）を記述しています。ネイティブmacOS CLIやスタンドアロンMADQL実行が存在しないと述べている箇所では、上の状態表と[`cli.md`](cli.html)がそれらに取って代わります。提案テキストは書き換えられていません。
 

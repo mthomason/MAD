@@ -7,7 +7,7 @@ lang: pt-BR
 
 # A interface do comando `mad` (rascunho)
 
-**Status (2026-12-12).** A Etapa 1 entrega um subconjunto deste rascunho. A tabela abaixo registra
+**Status (2026-12-13).** A Etapa 2 entrega a superfície de criação que este rascunho propõe; jobs, o shell e MCP permanecem na Etapa 3. A tabela abaixo registra
 o status dos marcos; o texto de proposta que se segue é mantido como o registro de design. A
 superfície de comando, as opções e a saída entregues estão documentadas em [`cli.md`](cli.html).
 
@@ -15,14 +15,14 @@ superfície de comando, as opções e a saída entregues estão documentadas em 
 |---|---|---|
 | M1a descoberta e operação | **Entregue** | adições de `version`, JSON de `inspect`/`describe`/`query`/`refresh`/`result`, credenciais, `result` e fixações de geração |
 | M1b MADQL autônomo | **Entregue** | `run`/`check`/`plan` (aliases `madql`), `sources list/show/test/schema`, `demo` |
-| M1b texto de consulta de documento existente | Proposto | `madql emit`, `madql apply`, `madql save` |
-| M2 autoria por texto | Proposto | `create`, `layout check/apply`, verbos de composição |
+| M1b texto de consulta de documento existente | **Entregue** | `madql emit`, `madql apply`, `madql save` |
+| M2 autoria por texto | **Entregue** | `create`, `layout check/apply`, verbos de composição |
 | M3 CLI nativa para macOS | **Entregue** | `Mac/build.sh --cli`, `--install-cli DIR`, o binário em `MAD Designer.app` |
 | M3 adaptador iOS | Proposto | ação de documento App Intent / Shortcuts |
 | Credenciais | **Entregue** | perfis, vinculações, Keychain, Gerenciador de Credenciais, mapas de serviços, entrada de uso único, fixação de endpoint |
 | Gerações | **Entregue** | recibo `generation.json`, `--generation`, `--cached`, `--max-age-seconds` |
 | Substituições de endpoint na atualização | **Entregue** | `--source`/`--host`/`--port`/`--database` descrevem uma conexão descartável; credenciais salvas continuam falhando fechado em uma divergência de endpoint |
-| Layout, composição, jobs, shell, MCP | Proposto | `layout`, `compose`, `job`, `shell`, `mcp` |
+| Layout, composição, jobs, shell, MCP | **Parcialmente entregue** | `layout`, `compose`, `labels`, `sources` e `diff` são entregues; `job`, `shell` e `mcp` são da Etapa 3 |
 
 As medições nas §1, §8 e §12 descrevem a linha de base anterior à Etapa 1 (`a84df882f`); onde
 elas dizem que não existe CLI nativa para macOS nem execução MADQL autônoma, a tabela de status

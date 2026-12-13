@@ -7,7 +7,7 @@ lang: ja-JP
 
 # `mad` -- MAD Designerコマンドラインインターフェース
 
-このページでは、出荷済みのステージ1 `mad`コマンドラインツールについて説明します。エンジンの組み込み面であり、アプリなしでデータベースにクエリし、`.mad`ドキュメントを試す最速の方法です。コンテナとストアに初めて触れる場合は、先にフォーマット仕様をお読みください。
+このページでは、出荷済みのステージ2 `mad`コマンドラインツールについて説明します。エンジンの組み込み面であり、アプリなしでデータベースにクエリし、`.mad`ドキュメントを作成・編集し、レポートを試す最速の方法です。コンテナとストアに初めて触れる場合は、先にフォーマット仕様をお読みください。
 
 同じ`CLI/Source`ツリーが、ネイティブmacOSバイナリ（`./Mac/build.sh --cli`）、Linuxランタイムイメージ、Windowsの`mad.exe`をビルドします。データパス——ドキュメントを開き、クエリを実行し、キャッシュを埋め、レポートをレンダリングする——はほぼ完全にUIKitから自由であり、それがCLIを移植可能にしています。バイナリは`MAD Designer.app/Contents/MacOS/mad`にもバンドルされています。
 
@@ -15,16 +15,17 @@ lang: ja-JP
 
 ## 1. スコープ
 
-**ステージ1で出荷済み。** レジストリに裏打ちされたコマンド表面を持つ単一のバイナリ`mad`：
+**ステージ2で出荷済み。** レジストリに裏打ちされたコマンド表面を持つ単一のバイナリ`mad`：
 
 - ディスカバリと自動化：`help`、`version`、`capabilities`、`contract`、`completion`、`doctor`、`formats list|show`、`locales list`；
 - スタンドアロンMADQL：`run`（`madql run`）、`check`（`madql check`）、`plan`（`madql plan`）、`sources list|show|test|schema`、およびオフラインの`demo`；
 - 既存のレポート：`inspect`、`schema`、`describe`、`query`、`validate`、`refresh`、`result`、`export`、`write`；
+- オーサリング：`create`、`madql save|emit|apply`、`layout emit|init|check|apply|verify|preview|kinds`、`labels extract|check`、`sources capture|compare|check|apply`、`diff`、`compose init|check|build`；
 - 認証情報：`credentials status|add|list|check|remove|link|uses|rotate|enable|disable|delete|template`。
 
 コマンドは1つのレジストリ（`MADCLICommandRegistry`）のエントリであり、`help`、`capabilities`、`contract`、`completion`はそこから生成されます。レジストリにないコマンドは実行できません。
 
-**意図的に延期。** ドキュメントの作成と編集（`create`、`madql save`、`madql emit`、`madql apply`、`layout`、`compose`、`labels`）、ジョブと配信（`job`）、対話型`shell`、および`mcp`はステージ2と3に属します。それらは実装されておらず、`capabilities`や`contract`で広告もされません。
+**意図的に延期。** ジョブと配信（`job check|run|status|retry`）、対話型`shell`、および`mcp`はステージ3に属します。それらは実装されておらず、`capabilities`や`contract`で広告もされません。
 
 **依然として出荷済み。** `mad serve`は改行区切りJSONプロトコルを維持します。これはWindowsシェルが使う機械契約です（§3.9参照）。レジストリベースの表面の一部ではないため、`capabilities`エントリや`contract`スキーマを持ちません。
 
@@ -302,7 +303,7 @@ wrote /tmp/copy.mad (16261 bytes, reproducible)
 
 ### 3.8 ローカリゼーション
 
-CLIはメッセージレジストリ`CLI/Resources/Messages.json`を出荷します。カタログ化されたすべての人間向け文字列について、ID、英語テキスト、翻訳者向け注記、言語ごとの変種を持ちます。カタログ項目のない診断の詳細は英語にフォールバックします。機械は安定したエラーコードと`messageId`で識別します。`--locale`は`MAD_LOCALE`に勝り、`MAD_LOCALE`はプラットフォームの設定に勝り、次に`en`です。正確なタグはサポートされる親にのみフォールバックします。カタログは`MAD_CLI_MESSAGES`、実行ファイルの`Resources`ディレクトリ、`../share/mad/messages`、またはビルドツリーから読み込まれ、英語レジストリのテキストが最後のフォールバックです。明示的にサポートされないタグは作業の前に失敗します。`locales list`はインストール済みのものを報告します。レポートプレゼンテーションのフラグ（`--report-locale`、`--labels`、`--time-zone`）はステージ1の一部ではありません。
+CLIはメッセージレジストリ`CLI/Resources/Messages.json`を出荷します。カタログ化されたすべての人間向け文字列について、ID、英語テキスト、翻訳者向け注記、言語ごとの変種を持ちます。カタログ項目のない診断の詳細は英語にフォールバックします。機械は安定したエラーコードと`messageId`で識別します。`--locale`は`MAD_LOCALE`に勝り、`MAD_LOCALE`はプラットフォームの設定に勝り、次に`en`です。正確なタグはサポートされる親にのみフォールバックします。カタログは`MAD_CLI_MESSAGES`、実行ファイルの`Resources`ディレクトリ、`../share/mad/messages`、またはビルドツリーから読み込まれ、英語レジストリのテキストが最後のフォールバックです。明示的にサポートされないタグは作業の前に失敗します。`locales list`はインストール済みのものを報告します。レポートプレゼンテーションのフラグ（`--report-locale`、`--labels`、`--time-zone`）はレポート言語、検査済みラベルカタログ、表示タイムゾーンを選択します。`export`はそれらを描画する固定済み生成に適用します。
 
 ### 3.9 1つのディスパッチャーと`serve`
 
@@ -310,15 +311,55 @@ CLIはメッセージレジストリ`CLI/Resources/Messages.json`を出荷しま
 
 `version --json`は出荷済みの識別情報オブジェクトを保ち、メンバーを得ます。`serve`は通常のレジストリコマンドです。1行につき1つのJSONリクエストを読み、1行につき1つのレスポンスを書き、Windows WPFシェルが使うプロセス境界です。実行全体を通じて標準出力を所有するため、`--json`は使用法エラーです。その`open`と`refresh`リクエストは任意の`transport`、`serverName`、`trust`、`ca`を受け付けます。供給された場合、ポリシーはセッションのすべてのネットワークソースに適用され、それを強制できないドキュメントは拒否されます。供給されない場合、ドライバーの文書化された既定値（prefer）が適用され、ネイティブアプリが選択を所有します。単発の`refresh`/`export`面は`verify-full`を既定とします。[Windowsビルド記録](build/windows.html)§6dに文書化されています。
 
-### 3.10 現在の制限
+### 3.10 オーサリング、編集、合成
 
-- ドキュメントの作成や編集はありません：`create`、`madql save`、`madql emit`、`madql apply`、`layout`、`compose`、`labels`、`diff`、`sources capture/compare/apply`はステージ2と3です。
-- ジョブ、対話型シェル、エージェントホストはありません：`job`、`shell`、`mcp`は実装されていません。
+```
+$ mad create report.mad --driver sqlite3 --file data.sqlite3
+$ mad create empty.mad --empty
+$ mad madql save program.madql --out report.mad --bindings sources.json
+$ mad madql emit report.mad
+$ mad layout init report.mad --style table --out layout.json
+$ mad layout check layout.json --against report.mad --json
+$ mad layout apply layout.json --against report.mad --out edited.mad --if-match SHA256
+$ mad layout preview report.mad --fixture rows.json --out preview.html
+$ mad sources capture --bindings sources.json --source report --out catalog.json
+$ mad sources compare report.mad --source report --bindings sources.json --snapshot catalog.json --out plan.json
+$ mad sources check plan.json --against report.mad --bindings sources.json --snapshot catalog.json
+$ mad sources apply plan.json --against report.mad --bindings sources.json --snapshot catalog.json --out migrated.mad
+$ mad labels extract report.mad --report-locale de-DE --out labels.json
+$ mad labels check labels.json --against report.mad --strict
+$ mad compose init --input invoices=invoices.mad --input customers=customers.mad --out composition.json
+$ mad compose build composition.json --out composed.mad
+$ mad diff before.mad after.mad --scope all --exit-code
+```
+
+- `create` は空のドキュメント、または稼働中のソースからスキーマを取得したドキュメントを書き込みます。`--empty` は取得を省略します。
+- `madql save` は検査済みの MADQL プログラムを、クエリグラフ、スキーマ、セクション、表レイアウトを持つドキュメントに変換します。`madql emit` は編集可能なドキュメントの正規プログラムを書き出します。`madql apply` はレイアウト、フィールドの同一性、無関係な編集を保持したままクエリグラフを置き換えます。
+- `layout emit|init` はバージョン付きレイアウトモデルを書き出します。`layout check` はドキュメントに対してモデルを検証します。`layout apply` はレイアウトを置き換えます。`layout verify` は公開済みの生成を走査し、ページ外または空の要素を報告します。`layout kinds` は要素の種類とオーサリングで編集できる種類を一覧します。`layout preview` は型付きの合成行を、ソースに接続せずマーク付き HTML プレビューに描画します。
+- `sources capture` は稼働中のカタログをバージョン付きスナップショットに記録します。`sources compare` はレビュー可能な変更計画を書き出します。`sources check` は計画をオフラインで検証します。`sources apply` は名前が変わったテーブルとフィールドを新しいドキュメントで再バインドします。
+- `labels extract` は翻訳可能な静的ラベルとラベルリンクのテキストを安定した要素 ID とともに収集します。`labels check` は翻訳カタログを検証します。`--strict` は翻訳の欠落をエラーとして扱います。
+- `compose init` は各入力の候補結合キーを含むマニフェストを書き出します。`compose check` はインポート、結合、型、出力を検証します。`compose build` は保存済みドキュメントをオフラインでインポートし、1 つの合成ドキュメントを書き出します。
+- `diff` は識別子とタイムスタンプを無視して 2 つのドキュメントを意味的に比較します。`--scope` は比較を `query`、`layout`、`sources` に限定します。`--exit-code` は差異があると 10 で終了します。
+
+**編集プロファイルは正確です。** オーサリングは近似せずに表現できるものだけを受け入れます。各リーフが 1 つのテーブルを全フィールドで読み、順序が最大 1 つであるとき、クエリグラフは編集可能です。リーフがそのようなクエリで、ルートが名前付き出力を持つ入力を等値述語で結合するとき、合成は編集可能です。集計、`GROUP BY`、複数の順序、複数テーブルのリーフ、その他の構文は、出力を書く前に `E_UNREPRESENTABLE` と位置、理由で拒否されます。拒否されたコマンドは部分ファイルを書き出さず、無操作の `emit`/`apply` は何も変更しません。
+
+**入力ドキュメントは決して直接編集されません。** ドキュメントを変更するすべてのオーサリングコマンドは新しいファイルを書き出します。`--if-match` は入力の期待ダイジェストを固定し、古い計画や同時に変更された入力は出力前に `E_CONFLICT` で失敗します。交換ファイルは厳密なバージョン付き JSON です。重複キー、末尾データ、BOM、未知のフィールドは拒否されます。
+
+### 3.11 リカバリと作業セッション
+
+macOS アプリと `serve` プロセスは、未保存の作業を、保存済みドキュメントではなく編集セッションが所有する永続リカバリセッションに保持します。編集が 5 秒間アイドルした後、または継続編集では 60 秒ごとにチェックポイントを書き込みます。最新 2 つのチェックポイントを 64 MiB の予算内で保持します。自動保存はオフで、保存は明示的であり、リカバリが保存済みファイルを上書きすることは決してありません。予期しない終了後、アプリは「リカバリ」「破棄」「後で決定」を提示し、チェックポイントを採用すると保存ではなくドキュメントを未保存としてマークします。
+
+セッションは所有者リース（プロセス、ホスト、更新時刻）を持つため、一覧は活動中の編集者と放棄されたセッションを区別できます。このプロセスが所有するセッションは定義上活動中です。`serve` は `recovery-list`、`recovery-checkpoint`、`recovery-recover`、`recovery-discard`、`recovery-close` でライフサイクルを公開し、`document-info` はセッション、リビジョン、チェックポイント、失敗を報告します。明示的な保存は、置き換えられるセッションを退役させ、新しいファイルに従うクリーンなセッションを開始します。`MAD_RECOVERY_DIR` はテストと埋め込み用にストアを分離します。既定はユーザーのアプリケーションストレージであり、パージ可能なキャッシュではありません。
+
+### 3.12 現在の制限
+
+- オーサリングは宣言された編集プロファイル内で動作します。集計、`GROUP BY`、複数の順序、複数テーブルのリーフは近似せず拒否されます。`layout apply` はセクション、要素、スタイル、グループを編集します。数式、グラフ、ラベルリンクは出力・検査されますが、まだ編集できません。`sources apply` はスキーマフィールドを再バインドし、フィールド参照が編集をまたぐ数式とラベルリンクを拒否します。
+- ジョブ、対話型シェル、エージェントホストはありません：`job check|run|status|retry`、`shell`、`mcp`は実装されていません。
 - パラメータはありません：`--param`と`--params`は`E_UNSUPPORTED`で拒否されます。
 - iOS シミュレータ開発ビルド（`CLI/build.sh`）は `MADocument` を使用し、トランスポートポリシーも隔離されたセッションキャッシュも設定できません。ネットワーク文書の更新は `E_UNSUPPORTED` を返し、`serve`は未保存の変更を持つインメモリアプリドキュメントを保存できません。ネイティブ macOS CLI と Linux/Windows ヘッドレスエンジンは `MADHeadlessDocument` を使用してポリシーを強制します。
 - SQL ServerはFreeTDSで暗号化を要求できず、証明書チェーンやサーバー名も検証できません。管理されたrequire、verify-full、verify-caはE_UNSUPPORTEDを返します。MySQLのverify-fullも、同梱クライアントがループバックでホスト名検証を省略するためループバック名を拒否します。信頼できる証明書を持つ非ループバック名を使用してください。
 - 非ルートノードの結果には、このビルドが書いた世代レシートが必要です。ない場合、ルートの最新キャッシュだけが読めます。
-- レポートスコープのローカリゼーション（`--report-locale`、`--labels`、`--time-zone`）とラベル翻訳は実装されていません。
+- レポートプレゼンテーション（`--report-locale`、`--labels`、`--time-zone`）はエクスポート時に適用されます。表示タイムゾーンは現在UTCのみを受け付け、ラベルカタログはドキュメントに対して検査済みのものでなければなりません。
 - CLIのヘルプ見出しとコマンド概要は翻訳済みです。個々のオプション説明とカタログにない診断は英語にフォールバックし、ネイティブスピーカーによるレビュー待ちです。
 - リーフが別のリーフと同じデータベース定義を共有している場合、リフレッシュのエンドポイント上書きは拒否されます。その行をリダイレクトすると、兄弟の接続もリダイレクトされ、そのバインディングは古いエンドポイントを固定したままになるためです。MySQLには`FULL JOIN`がないため、エミュレートせず拒否します。
 - セッションプレビューは明示的な保存によって公開に昇格されません。保存された定義の下での次の更新がそれを公開します。これは意図的です。プレビューは以前の作業定義から計算された可能性があるためです。
@@ -425,7 +466,7 @@ Sqlite3ドキュメントは、保存されたデータベース名をユーザ�
 4. **スケール。** ローカルSQLiteソースに対して`mad refresh --rows 200000`を実行し、ベンチマークが使うのと同じ上限に対してアサートします。CLIが静かに遅いパスになってはなりません。
 5. **終了コード。** 文書化された終了クラスを、意図的に壊れた入力で駆動します。
 
-ステージ1はCLIの隣にプロセスレベルのスイートを追加します。`CLI/Tests/run-cli-tests.sh`はビルド済みバイナリに対してディスカバリ、オフラインデモ、run/check/plan、sources、行フォーマット、レポート検査、キャッシュ読み取りを駆動します。`run-output-tests.sh`はテーブルと行ライターを固定し、`run-localization-tests.sh`はロケール選択とメッセージレジストリを固定します。macOSでは最初のものが`Mac/build/mad-cli/mad`に対して実行されます。Linuxイメージでは`Linux/verify-cli.sh`の内側で実行されます。
+プロセスレベルのスイートはCLIの隣にあります。`CLI/Tests/run-cli-tests.sh`はビルド済みバイナリに対してディスカバリ、オフラインデモ、run/check/plan、sources、行フォーマット、レポート検査、キャッシュ読み取りを駆動します。`run-output-tests.sh`はテーブルと行ライターを固定し、`run-localization-tests.sh`はロケール選択とメッセージレジストリを固定します。`run-authoring-tests.sh`はcreate、MADQL save/emit/apply、layout init/check/apply/verify/preview、labels、sources移行、compose、diffを、出力なしの失敗と`--if-match`競合の経路を含めて駆動します。`run-secret-service-tests.sh`はプライベートD-BusセッションでLinux認証情報プロバイダーを試します。`CLI/serve-protocol.py`はリカバリのライフサイクルを含むserveプロトコルを固定します。macOSではプロセススイートが`Mac/build/mad-cli/mad`に対して実行されます。Linuxイメージでは`Linux/verify-cli.sh`の内側で実行されます。
 
 フィクスチャはテストするサンプルの隣にあります。ライブのMySQL、SQL Server、PostgreSQLサーバーを必要とするテストは、到達できない場合に**スキップ**します。`MADMySQLLiveTests.m`、`MADTdsClientLiveTests.m`、`MADPostgresLiveTests.m`の既存の慣習に従います。
 
