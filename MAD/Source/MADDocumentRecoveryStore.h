@@ -105,11 +105,12 @@ typedef NS_ENUM(NSInteger, MADDocumentRecoveryErrorCode) {
 /// session directory is skipped rather than deleted.
 - (NSArray<MADRecoverySession *> *)sessionsWithError:(NSError * _Nullable * _Nullable)error;
 
-/// Takes exclusive ownership of an abandoned or same-process session.  A
-/// session owned by another live process is refused with
-/// MADDocumentRecoveryErrorConflict.  Recovery and adoption call this before
-/// opening the checkpoint, so two clients racing for one session have one
-/// winner.
+/// Takes exclusive ownership of an abandoned or legacy tokenless session.  A
+/// session owned by another live process, or by another live handle through its
+/// owner token, is refused with MADDocumentRecoveryErrorConflict.  Recovery and
+/// adoption call this before opening the checkpoint, so two clients racing for
+/// one session have one winner.  A handle that already owns a live session
+/// retries with -claimSessionWithIdentifier:ownerToken:error: instead.
 - (nullable MADRecoverySession *)claimSessionWithIdentifier:(NSString *)sessionID
 													  error:(NSError * _Nullable * _Nullable)error;
 
@@ -131,7 +132,8 @@ typedef NS_ENUM(NSInteger, MADDocumentRecoveryErrorCode) {
 															error:(NSError * _Nullable * _Nullable)error;
 
 /// Refreshes the owner lease without writing a checkpoint.  The session must be
-/// owned by this process or abandoned; a live foreign owner is a conflict.
+/// owned by this handle or abandoned; a live foreign owner or another handle in
+/// this process is a conflict.
 - (BOOL)touchSession:(MADRecoverySession *)session error:(NSError * _Nullable * _Nullable)error;
 
 /// Removes the session's checkpoints and metadata.  Used after an explicit
