@@ -479,6 +479,12 @@
 										   withIntermediateDirectories:YES attributes:nil error:&error]);
 	XCTAssertTrue([@"not json" writeToFile:indexPath atomically:YES
 								  encoding:NSUTF8StringEncoding error:&error]);
+#if !defined(_WIN32)
+	// The store refuses an index other users can read before it parses it; the
+	// file this test writes is deliberately malformed, not deliberately shared.
+	XCTAssertTrue([[NSFileManager defaultManager] setAttributes:@{ NSFilePosixPermissions: @(0600) }
+													ofItemAtPath:indexPath error:&error], @"attributes error: %@", error);
+#endif
 	XCTAssertNil([store loadIndexWithError:&error]);
 	XCTAssertEqual(error.domain, MADCredentialIndexStoreErrorDomain);
 	XCTAssertEqual(error.code, MADCredentialIndexStoreErrorInvalidIndex);
