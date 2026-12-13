@@ -467,6 +467,24 @@ freetds). Las suites en vivo están de acuerdo — `MADMySQLLiveTests` 44/44 y
 `MADTdsClientLiveTests` 29/29 en la misma imagen — y la ejecución de ctest es 117
 ejecutables, 1153 pruebas, 6 necesidades, todo en verde.
 
+**Credenciales de composición por origen (2026-11-27).** El motor headless no tiene
+pregunta ni almacén de contraseñas: las credenciales de una composición son del llamador. El
+`refresh` de `mad serve` acepta `sourceCredentials`, un objeto con clave por el identificador
+decimal de consulta (`{ "2": "user:password" }`), y la CLI entrega ese mapa a
+`MADOperationRefreshComposed.credentialsByQueryIdentifier`. El mapa de cadenas de conexión
+sigue siendo el siguiente respaldo, luego una única `credentials`, así que los llamadores anteriores y un
+informe estándar no cambian. Un origen que falla responde `error.source` con su
+nombre, identificador de consulta y cadena de conexión. `document-info` expone la conexión de cada
+**hoja no raíz y no componedora** (`driver`, `file` o `host`/`port`/`database`
+[/`server`], `requiresCredentials`, `usernameHint`, `connectionString`); un script de Linux,
+un cliente de `mad-action` u otro llamador headless lo lee y suministra las
+contraseñas por sí mismo. Las aplicaciones de macOS y Windows son las que preguntan; la imagen headless
+no incluye ni una pregunta ni el Llavero de Apple, así que la entrada estándar de un solo uso, un mapa de servicio o un
+mapa de credenciales explícito es el único modo de credenciales allí. `Linux/verify-cli.sh --live` actualiza la muestra entre bases de datos a través de
+`mad serve` cuando los tres contenedores son alcanzables y las contraseñas de muestra están en
+`MAD_MYSQL_SAMPLE_PASSWORD`, `MAD_PG_SAMPLE_PASSWORD` y
+`MAD_TDS_SAMPLE_PASSWORD`; de lo contrario, esa comprobación imprime SKIP.
+
 Hubo que resolver dos cosas para llegar allí, ambas registradas en `Linux/README.md`:
 
 1. **La cuestión del documento (§5.1, §9 Fase D).** `MADocument` es un `UIDocument`,

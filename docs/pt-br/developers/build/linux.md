@@ -469,6 +469,10 @@ freetds). As suítes ativas concordam — `MADMySQLLiveTests` 44/44 e
 `MADTdsClientLiveTests` 29/29 na mesma imagem — e a execução do ctest tem 117
 executáveis, 1153 testes, 6 necessidades, todos verdes.
 
+Os aplicativos para macOS e Windows são os que perguntam; a imagem headless não traz nem
+um prompt nem o Keychain da Apple, então entrada padrão de uso único, um mapa de serviços ou
+um mapa de credenciais explícito é o único modo de credencial ali.
+
 Duas coisas tiveram de ser resolvidas para chegar lá, ambas registradas em `Linux/README.md`:
 
 1. **A questão do documento (§5.1, §9 Fase D).** `MADocument` é um `UIDocument`,

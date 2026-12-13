@@ -445,6 +445,8 @@ UIDocument，以及 `MADReportFormatter` 等待 Phase D，那既是平台的问�
 `MADMySQLLiveTests` 44/44 和 `MADTdsClientLiveTests` 29/29 在同一镜像中——且 ctest 运行是 117 个
 可执行文件、1153 个测试、6 个需求，全部通过。
 
+macOS 和 Windows 应用负责提示；无头镜像既不带提示，也不带 Apple 的 Keychain，因此一次性标准输入、服务映射或显式凭据映射是那里唯一的凭据模式。
+
 到达那里必须解决两件事，均记录在 `Linux/README.md`：
 
 1. **文档问题（§5.1、§9 Phase D）。** `MADocument` 是 `UIDocument`，

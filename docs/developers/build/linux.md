@@ -480,8 +480,8 @@ non-composing leaf's** connection (`driver`, `file` or `host`/`port`/`database`
 [/`server`], `requiresCredentials`, `usernameHint`, `connectionString`); a Linux
 script, `mad-action` client or other headless caller reads that and supplies the
 passwords itself. The macOS and Windows apps are the prompters; the headless image
-ships neither a prompt nor Apple's Keychain, and the CLI's `--no-keychain` is the
-default. `Linux/verify-cli.sh --live` refreshes the cross-database sample through
+ships neither a prompt nor Apple's Keychain, so one-use stdin, a service map or an
+explicit credential map is the only credential mode there. `Linux/verify-cli.sh --live` refreshes the cross-database sample through
 `mad serve` when the three containers are reachable and the sample passwords are in
 `MAD_MYSQL_SAMPLE_PASSWORD`, `MAD_PG_SAMPLE_PASSWORD` and
 `MAD_TDS_SAMPLE_PASSWORD`; otherwise that check prints SKIP.

@@ -256,7 +256,7 @@ CLIが追加したGNUstepの差異: ディレクトリ列挙子（`-enumeratorAt
 
 インストール済みバイナリはレジストリベースの表面を運びます：`run`／`check`／`plan`（および`madql`エイリアス）、`sources list|show|test|schema`、`demo`、`inspect`／`describe`／`query`／`validate`／`refresh`／`result`／`export`／`write`、`credentials`ファミリ、およびディスカバリコマンド（`help`、`version --json`、`capabilities`、`contract`、`completion`、`doctor`、`formats list|show`、`locales list`）。`mad run`はドキュメントを必要としません。バインディングファイルが非秘密のエンドポイントを供給し、MADQLプログラムがクエリを供給します。
 
-ヘッドレスの認証情報ストーリーはサービスマップと1回使用入力です。イメージにはネイティブユーザーストアがないため、`--store user`は`libsecret_absent`を報告します。サービスマップ（`--credential-map`と`--credential-dir`、またはsystemdの`CREDENTIALS_DIRECTORY`）は運用者が用意した秘密エンベロープを読み、`--credentials-stdin`／`--password-stdin`と`--expect-endpoint`が1回使用の認証情報を供給します。`Linux/verify-cli.sh`は、既存のダイジェスト、ライター、終了コードのチェックの後に、ステージ1のプロセススイート（`CLI/Tests/run-cli-tests.sh`）をインストール済みの`mad`に対して、`MAD_CLI_MESSAGES`をインストール済みカタログに設定して実行します。
+macOSとWindowsのアプリがプロンプトを担当します。ヘッドレスイメージにはプロンプトもAppleのKeychainもないため、1回使用の標準入力、サービスマップ、または明示的な認証情報マップだけがそこでの認証情報モードです。イメージにはネイティブユーザーストアがないため、`--store user`は`libsecret_absent`を報告します。サービスマップ（`--credential-map`と`--credential-dir`、またはsystemdの`CREDENTIALS_DIRECTORY`）は運用者が用意した秘密エンベロープを読み、`--credentials-stdin`／`--password-stdin`と`--expect-endpoint`が1回使用の認証情報を供給します。`Linux/verify-cli.sh`は、既存のダイジェスト、ライター、終了コードのチェックの後に、ステージ1のプロセススイート（`CLI/Tests/run-cli-tests.sh`）をインストール済みの`mad`に対して、`MAD_CLI_MESSAGES`をインストール済みカタログに設定して実行します。
 
 ## 10. ユーザーのための決定
 
