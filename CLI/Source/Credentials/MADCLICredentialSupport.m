@@ -132,6 +132,13 @@ MADEndpointDescriptor *MADCLIEndpointForSource(MADQLSourceDescriptor *source, NS
 	BOOL sqlite = source.isSQLite;
 	NSString *transport = sqlite ? MADEndpointTransportModePlaintext : source.transportMode;
 	NSString *serverName = sqlite ? @"" : (source.transportServerName ?: source.host ?: @"");
+	NSString *trust = sqlite ? MADEndpointTrustPolicySystem : (source.transportTrustPolicy ?: MADEndpointTrustPolicySystem);
+	if (!sqlite && ![trust isEqualToString: MADEndpointTrustPolicySystem]) {
+		if (error) *error = MADQLErrorMake(MADQLErrorUnsupported, @"E_UNSUPPORTED",
+										   [NSString stringWithFormat: @"This build enforces only the '%@' trust policy.", MADEndpointTrustPolicySystem],
+										   @"bind", source.logicalName, nil);
+		return nil;
+	}
 	return [MADEndpointDescriptor descriptorWithDriver: source.driverToken
 												  host: source.host
 												  port: source.port
@@ -141,7 +148,7 @@ MADEndpointDescriptor *MADCLIEndpointForSource(MADQLSourceDescriptor *source, NS
 												  auth: source.requiresCredentials ? @"password" : @"none"
 										 transportMode: transport
 											serverName: serverName
-										   trustPolicy: source.transportTrustPolicy ?: MADEndpointTrustPolicySystem
+										   trustPolicy: trust
 												 error: error];
 }
 
@@ -231,6 +238,12 @@ static NSDictionary<NSString *, MADCredential *> *MADCLIResolveFromIndex(MADCLIC
 
 	for (NSString *sourceName in [request.sources.allKeys sortedArrayUsingSelector: @selector(compare:)]) {
 		MADQLSourceDescriptor *source = request.sources[sourceName];
+		if (source.transportCAPath.length > 0) {
+			if (error) *error = MADCLICredentialError(@"unsafe_trust",
+				[NSString stringWithFormat: @"The source '%@' supplies a portable CA bundle; a managed profile cannot extend its trust store.", sourceName],
+				sourceName, @"bind");
+			return nil;
+		}
 		NSError *endpointError = nil;
 		MADEndpointDescriptor *endpoint = MADCLIEndpointForSource(source, &endpointError);
 		if (endpoint == nil) {

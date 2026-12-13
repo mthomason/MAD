@@ -12,6 +12,7 @@
 #import <MADFoundation/MADCredentialIndexStore.h>
 
 #import <Foundation/NSDictionary.h>
+#import <Foundation/NSData.h>
 #import <Foundation/NSException.h>
 #import <Foundation/NSFileManager.h>
 #import <Foundation/FoundationErrors.h>
@@ -152,7 +153,7 @@ static BOOL MADEnsureDirectory(NSString *directory, BOOL privateIfExisting, NSEr
 
 #if defined(_WIN32)
 static wchar_t *MADStoreCopyWidePath(NSString *path) {
-	const char *utf8 = path.fileSystemRepresentation;
+	const char *utf8 = path.UTF8String;
 	if (utf8 == NULL) {
 		return NULL;
 	}
@@ -169,6 +170,28 @@ static wchar_t *MADStoreCopyWidePath(NSString *path) {
 		return NULL;
 	}
 	return buffer;
+}
+
+static int MADStoreOpenExclusive(NSString *path) {
+	wchar_t *wide = MADStoreCopyWidePath(path);
+	if (wide == NULL) return -1;
+	int descriptor = _wopen(wide, _O_WRONLY | _O_CREAT | _O_EXCL | _O_BINARY, _S_IREAD | _S_IWRITE);
+	free(wide);
+	return descriptor;
+}
+
+static void MADStoreRemovePath(NSString *path) {
+	wchar_t *wide = MADStoreCopyWidePath(path);
+	if (wide != NULL) _wunlink(wide);
+	free(wide);
+}
+#else
+static int MADStoreOpenExclusive(NSString *path) {
+	return open(path.fileSystemRepresentation, O_WRONLY | O_CREAT | O_EXCL, 0600);
+}
+
+static void MADStoreRemovePath(NSString *path) {
+	unlink(path.fileSystemRepresentation);
 }
 #endif
 
@@ -198,8 +221,7 @@ static BOOL MADWriteDataAtomically(NSString *path, NSData *data, NSError **error
 	NSString *temporaryPath = [directory stringByAppendingPathComponent:
 							   [NSString stringWithFormat:@".%@.%@.tmp",
 								path.lastPathComponent, NSUUID.UUID.UUIDString]];
-	const char *temporaryRepresentation = temporaryPath.fileSystemRepresentation;
-	int descriptor = open(temporaryRepresentation, O_WRONLY | O_CREAT | O_EXCL, 0600);
+	int descriptor = MADStoreOpenExclusive(temporaryPath);
 	if (descriptor < 0) {
 		int errorNumber = errno;
 		if (error) {
@@ -244,7 +266,7 @@ static BOOL MADWriteDataAtomically(NSString *path, NSData *data, NSError **error
 		writeErrorNumber = errno;
 	}
 	if (!writeSucceeded) {
-		unlink(temporaryRepresentation);
+		MADStoreRemovePath(temporaryPath);
 		if (error) {
 			*error = MADStoreIOError(@"The temporary credentials index could not be written",
 									 writeErrorNumber);
@@ -264,7 +286,7 @@ static BOOL MADWriteDataAtomically(NSString *path, NSData *data, NSError **error
 	free(temporaryWide);
 	free(destinationWide);
 	if (!renamed) {
-		unlink(temporaryRepresentation);
+		MADStoreRemovePath(temporaryPath);
 		if (error) {
 			NSString *message = [NSString stringWithFormat:
 								 @"The credentials index could not be replaced (Windows error %lu).",
@@ -274,9 +296,9 @@ static BOOL MADWriteDataAtomically(NSString *path, NSData *data, NSError **error
 		return NO;
 	}
 #else
-	if (rename(temporaryRepresentation, path.fileSystemRepresentation) != 0) {
+	if (rename(temporaryPath.fileSystemRepresentation, path.fileSystemRepresentation) != 0) {
 		int errorNumber = errno;
-		unlink(temporaryRepresentation);
+		MADStoreRemovePath(temporaryPath);
 		if (error) {
 			*error = MADStoreIOError(@"The credentials index could not be replaced", errorNumber);
 		}
@@ -290,7 +312,11 @@ static BOOL MADWriteDataAtomically(NSString *path, NSData *data, NSError **error
 static int MADOpenIndexLock(NSString *indexPath) {
 	NSString *lockPath = [indexPath stringByAppendingString: @".lock"];
 #if defined(_WIN32)
-	return _open(lockPath.fileSystemRepresentation, _O_CREAT | _O_RDWR | _O_BINARY, _S_IREAD | _S_IWRITE);
+	wchar_t *wide = MADStoreCopyWidePath(lockPath);
+	if (wide == NULL) return -1;
+	int descriptor = _wopen(wide, _O_CREAT | _O_RDWR | _O_BINARY, _S_IREAD | _S_IWRITE);
+	free(wide);
+	return descriptor;
 #else
 	return open(lockPath.fileSystemRepresentation, O_CREAT | O_RDWR, 0600);
 #endif
@@ -396,6 +422,98 @@ static void MADUnlockIndex(int descriptor) {
 	return [self initWithIndexURL:[[self class] defaultIndexURLForClientName:clientName]];
 }
 
+
+static NSData *MADStoreReadIndexData(NSString *path, NSError **error) {
+#if defined(_WIN32)
+	wchar_t *wide = MADStoreCopyWidePath(path);
+	if (wide == NULL) {
+		if (error) *error = MADStoreError(MADCredentialIndexStoreErrorFileIO,
+										   @"The credentials index path could not be encoded.", nil);
+		return nil;
+	}
+	HANDLE handle = CreateFileW(wide, GENERIC_READ | READ_CONTROL, FILE_SHARE_READ, NULL,
+								OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT, NULL);
+	free(wide);
+	if (handle == INVALID_HANDLE_VALUE) {
+		DWORD status = GetLastError();
+		if (status == ERROR_FILE_NOT_FOUND || status == ERROR_PATH_NOT_FOUND) return nil;
+		if (error) *error = MADStoreError(MADCredentialIndexStoreErrorFileIO,
+										   @"The credentials index could not be opened.", nil);
+		return nil;
+	}
+	BY_HANDLE_FILE_INFORMATION information = {0};
+	if (!GetFileInformationByHandle(handle, &information) ||
+		(information.dwFileAttributes & (FILE_ATTRIBUTE_REPARSE_POINT | FILE_ATTRIBUTE_DIRECTORY)) ||
+		information.nNumberOfLinks > 1) {
+		CloseHandle(handle);
+		if (error) *error = MADStoreError(MADCredentialIndexStoreErrorFileIO,
+										   @"The credentials index is not a private regular file.", nil);
+		return nil;
+	}
+	unsigned long long size = ((unsigned long long)information.nFileSizeHigh << 32) | information.nFileSizeLow;
+	if (size > MADCredentialIndexMaximumBytes) {
+		CloseHandle(handle);
+		if (error) *error = MADStoreError(MADCredentialIndexStoreErrorFileTooLarge,
+										   @"The credentials index exceeds its size limit.", nil);
+		return nil;
+	}
+	NSMutableData *data = [NSMutableData dataWithLength: (NSUInteger)size];
+	DWORD total = 0;
+	while (total < (DWORD)size) {
+		DWORD got = 0;
+		if (!ReadFile(handle, (uint8_t *)data.mutableBytes + total, (DWORD)size - total, &got, NULL) || got == 0) break;
+		total += got;
+	}
+	CloseHandle(handle);
+	if (total != (DWORD)size) {
+		if (error) *error = MADStoreError(MADCredentialIndexStoreErrorFileIO,
+										   @"The credentials index could not be read completely.", nil);
+		return nil;
+	}
+	return data;
+#else
+	int descriptor = open(path.fileSystemRepresentation, O_RDONLY | O_NOFOLLOW);
+	if (descriptor < 0) {
+		if (errno == ENOENT) return nil;
+		if (error) *error = MADStoreError(MADCredentialIndexStoreErrorFileIO,
+										   errno == ELOOP ? @"The credentials index is a symbolic link."
+														  : @"The credentials index could not be opened.", nil);
+		return nil;
+	}
+	struct stat information;
+	if (fstat(descriptor, &information) != 0 ||
+		!S_ISREG(information.st_mode) || information.st_nlink != 1 ||
+		information.st_uid != geteuid() ||
+		(information.st_mode & (S_IRWXG | S_IRWXO)) != 0) {
+		close(descriptor);
+		if (error) *error = MADStoreError(MADCredentialIndexStoreErrorFileIO,
+										   @"The credentials index is not a private regular file.", nil);
+		return nil;
+	}
+	if ((unsigned long long)information.st_size > MADCredentialIndexMaximumBytes) {
+		close(descriptor);
+		if (error) *error = MADStoreError(MADCredentialIndexStoreErrorFileTooLarge,
+										   @"The credentials index exceeds its size limit.", nil);
+		return nil;
+	}
+	NSMutableData *data = [NSMutableData dataWithLength: (NSUInteger)information.st_size];
+	uint8_t *bytes = (uint8_t *)data.mutableBytes;
+	NSUInteger total = 0;
+	while (total < data.length) {
+		ssize_t got = read(descriptor, bytes + total, data.length - total);
+		if (got <= 0) break;
+		total += (NSUInteger)got;
+	}
+	close(descriptor);
+	if (total != data.length) {
+		if (error) *error = MADStoreError(MADCredentialIndexStoreErrorFileIO,
+										   @"The credentials index could not be read completely.", nil);
+		return nil;
+	}
+	return data;
+#endif
+}
+
 - (MADCredentialIndex *)loadIndexWithError:(NSError * _Nullable __autoreleasing * _Nullable)error {
 	NSString *path = self.indexURL.path;
 	if (path.length == 0) {
@@ -445,7 +563,7 @@ static void MADUnlockIndex(int descriptor) {
 		return nil;
 	}
 	NSError *readError = nil;
-	NSData *data = [NSData dataWithContentsOfFile: path];
+	NSData *data = MADStoreReadIndexData(path, &readError);
 	if (data == nil) {
 		readError = [NSError errorWithDomain: MADCredentialIndexStoreErrorDomain
 										code: MADCredentialIndexStoreErrorFileIO

@@ -9,8 +9,19 @@
 #import "MADCLI.h"
 #import "MADCLIParser.h"
 
+#if defined(_WIN32)
+#include <fcntl.h>
+#include <io.h>
+#endif
+
 int main(int argc, const char *argv[]) {
 	@autoreleasepool {
+#if defined(_WIN32)
+		// The machine contract is one UTF-8 JSON object and LF, and data formats
+		// are byte-identical across platforms.  Keep the CRT from rewriting LF.
+		_setmode(_fileno(stdout), _O_BINARY);
+		_setmode(_fileno(stdin), _O_BINARY);
+#endif
 
 		NSMutableArray <NSString *> *arguments = [NSMutableArray array];
 		for (int i = 1; i < argc; i++) {

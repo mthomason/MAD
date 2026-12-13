@@ -123,6 +123,16 @@ static NSString *const MADMySQLSchemaKey = @"MySQLSchemaKey";
 
 	NSString *mode = server.transportMode.lowercaseString ?: @"prefer";
 	if ([mode isEqualToString: @"verify-full"] || [mode isEqualToString: @"verify-ca"]) {
+		NSString *loopback = server.host.lowercaseString;
+		BOOL localTarget = [loopback isEqualToString: @"127.0.0.1"] ||
+			[loopback isEqualToString: @"::1"] || [loopback isEqualToString: @"localhost"];
+		if (localTarget && [mode isEqualToString: @"verify-full"]) {
+			// MariaDB's bundled auth plugin skips hostname verification for
+			// loopback TCP targets, so this mode would verify less than its name
+			// promises.  Refuse it instead of silently weakening the policy.
+			self.transportFailureMessage = @"The MySQL client cannot verify a certificate server name on a loopback target.";
+			return NO;
+		}
 		NSString *expected = server.transportServerName.length > 0 ? server.transportServerName : server.host;
 		if (expected.length > 0 && ![expected.lowercaseString isEqualToString: server.host.lowercaseString]) {
 			// This client has no SNI/server-name override; silently verifying the
