@@ -269,6 +269,26 @@ if [[ -n "${PUBLISHED_ROWS}" && "${AFTER_ROWS}" == "${PUBLISHED_ROWS}" ]]; then
 else
 	fail refresh-rows-does-not-publish "published rows ${PUBLISHED_ROWS} became ${AFTER_ROWS}"
 fi
+# A preview's own generation is private; `available` reports the shared
+# publication another process can still read.
+GEN_FULL="$("${MAD}" result "${WORK}/chinook.mad" --limit 1 --json 2>/dev/null \
+	| sed -n 's/.*"generation":"\([^"]*\)".*/\1/p' | head -1)"
+AVAILABLE_ROWS="$(sed -n 's/.*"available":{"generation":"\([^"]*\)".*/\1/p' "${WORK}/refresh-rows.out")"
+if [[ -n "${GEN_FULL}" && "${AVAILABLE_ROWS}" == "${GEN_FULL}" ]]; then
+	pass refresh-rows-available-published
+else
+	fail refresh-rows-available-published "available ${AVAILABLE_ROWS:-none}, published ${GEN_FULL:-none}"
+fi
+# A failed preview refresh still reports the previous publication.
+MAD_CLI_TEST_FAIL_REFRESH=1 "${MAD}" refresh "${WORK}/chinook.mad" --rows 2 --json \
+	>"${WORK}/rows-failure.out" 2>"${WORK}/rows-failure.err"
+ROWS_FAILURE_STATUS=$?
+if [[ "${ROWS_FAILURE_STATUS}" -ne 0 ]] && \
+	grep -q "\"available\":{\"generation\":\"${GEN_FULL}\"" "${WORK}/rows-failure.out"; then
+	pass refresh-rows-failure-available
+else
+	fail refresh-rows-failure-available "exit ${ROWS_FAILURE_STATUS}: $(head -2 "${WORK}/rows-failure.out")"
+fi
 # The removed legacy credential option is an unknown option, and its value is
 # never echoed by the diagnostic.
 run legacy-credentials 1 refresh "${WORK}/chinook.mad" --credentials user:s3cret --json

@@ -21,6 +21,11 @@ FOUNDATION_EXPORT BOOL MADCLIPreflightExportDestination(NSURL * _Nullable outURL
 														NSURL * _Nullable documentURL,
 														NSError * _Nullable * _Nullable error);
 
+/// YES when both paths name the same file: the same inode on POSIX, or the same
+/// volume and file index on Windows.  A hard link or symbolic link to the
+/// document is the document for save-conflict and overwrite purposes.
+FOUNDATION_EXPORT BOOL MADCLIPathIsSameFile(NSString *left, NSString *right);
+
 typedef NS_ENUM(NSInteger, MADCLIRefreshPublication) {
 	/// Publish the result as the document's named generation.
 	MADCLIRefreshPublicationPublish = 0,

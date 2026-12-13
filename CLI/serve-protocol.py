@@ -324,6 +324,107 @@ def main():
         check(not ok(conflict_write) and "changed on disk" in error_message(conflict_write),
               "conflict: Save refuses an externally changed document")
 
+        # A Save through a hard link names the same file, so it cannot bypass the
+        # conflict check.
+        link_source = os.path.join(workdir, "link-source.mad")
+        link_path = os.path.join(workdir, "link-save.mad")
+        shutil.copy(fixture, link_source)
+        os.link(link_source, link_path)
+        link_open = client.request("open", {"path": link_source})
+        link_handle = result(link_open).get("handle")
+        with open(link_source, "ab") as link_file:
+            link_file.write(b"\0")
+        link_write = client.request("write", {"handle": link_handle, "out": link_path})
+        check(not ok(link_write) and "changed on disk" in error_message(link_write),
+              "conflict: a save through a hard link is refused")
+
+        # A Save to a source that disappeared cannot answer "unchanged".
+        gone_path = os.path.join(workdir, "gone.mad")
+        shutil.copy(fixture, gone_path)
+        gone_open = client.request("open", {"path": gone_path})
+        gone_handle = result(gone_open).get("handle")
+        os.remove(gone_path)
+        gone_write = client.request("write", {"handle": gone_handle, "out": gone_path})
+        check(not ok(gone_write) and "disappeared" in error_message(gone_write),
+              "conflict: a vanished source is refused, not a no-op")
+
+        # `rows` caps this refresh only: the saved generation is untouched, the
+        # preview is not another session's result, and the next refresh is whole.
+        preview_path = os.path.join(workdir, "preview.mad")
+        shutil.copy(fixture, preview_path)
+        preview_open = client.request("open", {"path": preview_path})
+        preview_handle = result(preview_open).get("handle")
+        full_refresh = client.request("refresh", {"handle": preview_handle})
+        full_rows = result(full_refresh).get("rowCount", 0)
+        check(ok(full_refresh) and result(full_refresh).get("published") is True,
+              "rows: a clean refresh publishes")
+        rows_preview = client.request("refresh", {"handle": preview_handle, "rows": 3})
+        check(ok(rows_preview) and result(rows_preview).get("rowCount") == 3
+              and result(rows_preview).get("published") is False,
+              "rows: a capped refresh is a preview")
+        preview_reader = client.request("open", {"path": preview_path})
+        preview_rows = client.request("node-result",
+                                      {"handle": result(preview_reader).get("handle")})
+        check(ok(preview_rows) and result(preview_rows).get("rowCount") == full_rows,
+              "rows: a capped preview is not another session's result")
+        after_rows = client.request("refresh", {"handle": preview_handle})
+        check(ok(after_rows) and result(after_rows).get("rowCount") == full_rows
+              and result(after_rows).get("published") is True,
+              "rows: the cap does not persist past its refresh")
+
+        # An explicit transport policy is session-only, so its refresh is a preview.
+        transport_path = os.path.join(workdir, "transport.mad")
+        shutil.copy(fixture, transport_path)
+        transport_open = client.request("open", {"path": transport_path, "transport": "prefer"})
+        check(ok(transport_open), "transport: open with a session policy")
+        transport_refresh = client.request("refresh",
+                                           {"handle": result(transport_open).get("handle")})
+        check(ok(transport_refresh) and result(transport_refresh).get("published") is False,
+              "transport: a policy refresh stays a preview")
+
+        # A definition-changing Save makes the served result stale; a refresh
+        # restores a result that matches the saved definition.
+        stale_path = os.path.join(workdir, "stale.mad")
+        shutil.copy(fixture, stale_path)
+        stale_open = client.request("open", {"path": stale_path})
+        stale_handle = result(stale_open).get("handle")
+        stale_first = client.request("refresh", {"handle": stale_handle})
+        check(ok(stale_first) and result(stale_first).get("published") is True,
+              "stale: publish before the edit")
+        stale_layout = result(client.request("layout-model", {"handle": stale_handle}))
+        stale_detail = next(s["id"] for s in stale_layout["sections"]
+                            if s.get("title") == "Report Detail")
+        stale_edit = client.request("set-section", {"handle": stale_handle,
+                                                    "section": stale_detail, "height": 222})
+        check(ok(stale_edit), "stale: edit the working definition")
+        stale_save = client.request("write", {"handle": stale_handle, "out": stale_path})
+        check(ok(stale_save), "stale: save the edited definition")
+        stale_info = client.request("document-info", {"handle": stale_handle})
+        check(result(stale_info).get("resultStale") is True,
+              "stale: document-info reports the stale result")
+        stale_read = client.request("node-result", {"handle": stale_handle})
+        check(not ok(stale_read) and "refresh" in error_message(stale_read),
+              "stale: a read refuses the old generation")
+        stale_again = client.request("refresh", {"handle": stale_handle})
+        check(ok(stale_again) and result(stale_again).get("published") is True,
+              "stale: a refresh restores the result")
+
+        # Save As moves the session to the file it wrote: a later refresh publishes
+        # under the new path, not the original one.
+        as_path = os.path.join(workdir, "standard-copy.mad")
+        as_original = file_digest(standard_path)
+        save_as = client.request("write", {"handle": standard_handle, "out": as_path})
+        check(ok(save_as), "save as: write the copy")
+        check(file_digest(standard_path) == as_original,
+              "save as: the original document is unchanged")
+        as_refresh = client.request("refresh", {"handle": standard_handle})
+        check(ok(as_refresh) and result(as_refresh).get("published") is True,
+              "save as: the session publishes under the new path")
+        as_reader = client.request("open", {"path": as_path})
+        as_rows = client.request("node-result", {"handle": result(as_reader).get("handle")})
+        check(ok(as_rows) and result(as_rows).get("rowCount", 0) > 0,
+              "save as: another session reads the new file's publication")
+
         converted = client.request("convert", {"handle": handle, "childName": "invoices"})
         check(ok(converted), "convert to a composition")
         root_id = result(converted).get("rootQuery", 0)

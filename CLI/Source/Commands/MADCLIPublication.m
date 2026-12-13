@@ -25,7 +25,7 @@
 #define MADCLICloseDescriptor close
 #endif
 
-static BOOL MADCLIPathIsSameFile(NSString *left, NSString *right) {
+BOOL MADCLIPathIsSameFile(NSString *left, NSString *right) {
 	if (left.length == 0 || right.length == 0) return NO;
 #if defined(_WIN32)
 	const char *leftUTF8 = left.UTF8String;

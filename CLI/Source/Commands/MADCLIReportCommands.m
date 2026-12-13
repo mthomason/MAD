@@ -965,6 +965,11 @@ static BOOL MADCLIRefreshDocument(MADCLIContext *context,
 			return NO;
 		}
 	}
+	if (getenv("MAD_CLI_TEST_FAIL_REFRESH") != NULL) {
+		if (error) *error = MADQLErrorMake(MADQLErrorInput, @"E_SOURCE",
+										   @"Injected refresh failure.", @"refresh", nil, nil);
+		return NO;
+	}
 	return MADCLIRefreshWithReceipt(document.document, mode, ^BOOL(NSError **refreshError) {
 		return [document refreshWithCredentials: single sourceCredentials: byIdentifier error: refreshError];
 	}, error);
@@ -2079,6 +2084,30 @@ static MADCLIOutcome *MADCLIValidateCommand(MADCLIContext *context, NSError **er
 
 #pragma mark - refresh
 
+/// The saved document's published result, read from its shared cache.  A
+/// session-mode refresh stages its preview in a private directory, so the
+/// publication an independent reader sees is opened here rather than reported
+/// from the session's rows.
+static MADDataResult * _Nullable MADCLISharedPublishedResult(NSURL *url) {
+	NSError *error = nil;
+	MADCLIDocument *published = [MADCLIDocument documentWithURL: url error: &error];
+	if (published == nil) return nil;
+	id <MADDocumentDataProtocol> document = published.document;
+	NSDictionary *manifest = nil;
+	MADCLIReceiptState state = MADCLIReadReceipt(document, &manifest, NULL);
+	if (state == MADCLIReceiptStateInvalid) return nil;
+	if (state == MADCLIReceiptStateValid && MADCLIDocumentSupportsGenerationReceipts(document)) {
+		NSString *generation = manifest[@"generation"];
+		if (![generation isKindOfClass: [NSString class]] ||
+			!MADCLIInstallGeneration(document, manifest, generation, NULL)) {
+			return nil;
+		}
+	} else if (MADCLIDocumentIsHeadless(document)) {
+		[document resetCache];
+	}
+	return document.currentResult;
+}
+
 static MADCLIOutcome *MADCLIRefreshCommand(MADCLIContext *context, NSError **error) {
 	NSURL *url = MADCLIDocumentURL(context);
 	MADCLIOutcome *failure = nil;
@@ -2115,8 +2144,12 @@ static MADCLIOutcome *MADCLIRefreshCommand(MADCLIContext *context, NSError **err
 	NSTimeInterval elapsed = -[started timeIntervalSinceNow];
 	if (elapsed < 0) elapsed = 0;
 
+	BOOL sessionExecution = MADCLIUsesSessionExecution(context);
 	MADDataResult *available = document.currentResult;
-	if (!succeeded) {
+	if (sessionExecution) {
+		// The preview is not the document's publication; report the shared one.
+		available = MADCLISharedPublishedResult(url);
+	} else if (!succeeded) {
 		if (MADCLIDocumentIsHeadless(document)) [document resetCache];
 		else MADCLILoadPublishedCacheIfNeeded(document);
 		available = document.currentResult ?: available;
@@ -2142,26 +2175,29 @@ static MADCLIOutcome *MADCLIRefreshCommand(MADCLIContext *context, NSError **err
 		@"elapsed": [NSDecimalNumber decimalNumberWithString:
 			[NSString stringWithFormat: @"%.2f", elapsed]],
 	};
-	body[@"available"] = selectedResult != nil ? MADCLIGenerationObject(selectedResult) : [NSNull null];
-	BOOL published = !MADCLIUsesSessionExecution(context) && MADCLIDocumentSupportsGenerationReceipts(document);
+	MADDataResult *reported = sessionExecution ? available : selectedResult;
+	body[@"available"] = reported != nil ? MADCLIGenerationObject(reported) : [NSNull null];
+	BOOL published = !sessionExecution && MADCLIDocumentSupportsGenerationReceipts(document);
 	body[@"published"] = published ? @YES : @NO;
 
 	if (succeeded) {
 		if (!context.jsonRequested) {
-			if (!context.quiet) [context writeLine: [NSString stringWithFormat: @"refreshed %lu row%@ in %.2f s · generation %@",
-								 (unsigned long)rowCount, rowCount == 1 ? @"" : @"s", elapsed,
-								 selectedResult.identifier ?: @"?"]];
+			if (!context.quiet) {
+				NSString *generation = published ? (selectedResult.identifier ?: @"?") : @"preview";
+				[context writeLine: [NSString stringWithFormat: @"refreshed %lu row%@ in %.2f s · %@",
+									 (unsigned long)rowCount, rowCount == 1 ? @"" : @"s", elapsed, generation]];
+			}
 		}
 		return [MADCLIOutcome successWithBody: body];
 	}
 
 	MADCLIOutcome *outcome = [MADCLIOutcome failure: MADCLIRefreshError(refreshError, sources)];
 	outcome.body = body;
-	if (!context.jsonRequested && selectedResult != nil) {
+	if (!context.jsonRequested && reported != nil) {
 		[context writeErrorLine: [NSString stringWithFormat:
 			@"available: generation %@, %lu row%@ (the previous result is unchanged)",
-			selectedResult.identifier ?: @"?", (unsigned long)selectedResult.numberOfRows,
-			selectedResult.numberOfRows == 1 ? @"" : @"s"]];
+			reported.identifier ?: @"?", (unsigned long)reported.numberOfRows,
+			reported.numberOfRows == 1 ? @"" : @"s"]];
 	}
 	return outcome;
 }

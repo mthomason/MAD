@@ -406,7 +406,7 @@ error:     { "id": <id|null>, "ok": false, "error": { "code": <int>, "message": 
 | `write` | `handle`、`out`，可选 `reproducible` | `path`、`bytes`——序列化活动文档 |
 | `shutdown` | — | `{}`，然后进程退出 0 |
 
-刷新从不保存工作定义。带有未保存编辑的会话，或使用仅限会话的端点或传输覆盖打开的会话，会把行暂存在私有的会话缓存中，并报告 `published: false`；已保存文档的代不受影响。只有没有覆盖的干净定义才会发布。`write` 是显式保存，它会拒绝覆盖另一个进程在会话打开该文件之后更改过的文件。可选的传输字段为该会话指定一种策略；未提供时，应用驱动文档化的默认值（prefer）。
+刷新从不保存工作定义。带有未保存编辑的会话、以 `rows` 封顶的刷新，或使用仅限会话的端点或传输覆盖打开的会话，会把行暂存在私有的会话缓存中，并报告 `published: false`；已保存文档的代不受影响。`rows` 上限只应用于那一次刷新。只有没有覆盖的干净定义才会发布。`write` 是显式保存：它拒绝覆盖磁盘上已被另一个进程更改的文件，在保存内容未变化时报告保存而不重写归档，并在 Save As 时把会话移动到新文件。可选的传输字段为该会话指定一种策略；未提供时，应用驱动文档化的默认值（prefer）。
 
 连接方法（`create`、`test-connection`、`connection`、`apply-connection`）
 取一个 `driver` token——`sqlite3` | `mysql` | `sqlserver` | `postgres`——以及

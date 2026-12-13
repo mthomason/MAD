@@ -421,7 +421,7 @@ unknown method, a missing parameter and an unexpected engine exception all answe
 | `write` | `handle`, `out`, optional `reproducible` | `path`, `bytes` — serializes the live document |
 | `shutdown` | — | `{}`, then the process exits 0 |
 
-A refresh never saves the working definition. A session with unsaved edits, or one opened with a session-only endpoint or transport override, stages its rows in a private session cache and reports `published: false`; the saved document's generation is untouched. Only a clean definition with no override publishes. `write` is the explicit save, and it refuses to overwrite a file another process changed after the session opened it. The optional transport fields name a policy for this session; without one the driver's documented default (prefer) applies.
+A refresh never saves the working definition. A session with unsaved edits, a refresh capped with `rows`, or one opened with a session-only endpoint or transport override, stages its rows in a private session cache and reports `published: false`; the saved document's generation is untouched. A `rows` cap applies to that one refresh only. Only a clean definition with no override publishes. `write` is the explicit save: it refuses to overwrite a file another process changed on disk, reports an unchanged save without rewriting the archive, and moves the session to the new file on Save As. The optional transport fields name a policy for this session; without one the driver's documented default (prefer) applies.
 
 The connection methods (`create`, `test-connection`, `connection`, `apply-connection`)
 take a `driver` token — `sqlite3` | `mysql` | `sqlserver` | `postgres` — and

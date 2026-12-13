@@ -73,8 +73,9 @@ only by an explicit save.
 
 ## 4. Session results
 
-A refresh of a dirty working definition, or of an overridden one, runs against a
-private session cache (`MADCLICreateSessionCache`):
+A refresh of a dirty working definition, of an overridden one, or one capped
+with a preview row limit runs against a private session cache
+(`MADCLICreateSessionCache`):
 
 * the cache directory is mode 0700 under the platform temporary directory;
 * the engine stages and publishes the row table and column map there;
@@ -109,19 +110,30 @@ An explicit save is separate:
 
 * it writes the working store to the requested path through the archive
   writer's backup/restore path;
+* it identifies the source by file identity, not path spelling: a hard link or
+  symbolic link to the source is the source, so it cannot bypass the conflict
+  check;
 * it refuses to overwrite the source when the file's digest differs from the
-  digest recorded when the session opened it;
+  digest recorded when the session opened it, and refuses when the file has
+  disappeared -- a vanished source is a conflict, not a successful no-op;
 * it does nothing when the working definition has no changes, which keeps a
-  valid receipt valid;
+  valid receipt valid (for every document class, headless or app);
 * it never promotes a session result. A preview may have been computed from an
   earlier working definition, and publishing it under the saved definition
   would associate rows with a definition that did not produce them. The next
-  refresh under the saved definition publishes.
+  refresh under the saved definition publishes;
+* Save As moves the session to the file it wrote: the source URL, conflict
+  digest and cache namespace follow the save, and session-only settings are
+  re-applied, so a later refresh cannot publish under the original path.
 
-`changeRevision` records whether the preview still matches the current working
-definition; `serve` reports `resultStale` in `document-info`. A later milestone
-may use the same revision to promote a result after a save, but only when every
-required identity (definition, endpoints, parameters, schema) is proven equal.
+`queryRevision` (the subset of `changeRevision` that covers the query graph and
+its source connections) records whether rows still correspond to the working
+definition: a layout edit does not make a result stale, and a query edit does.
+A published result additionally requires the saved archive's digest to match
+the digest recorded when the rows were computed; `serve` refuses a stale read
+and reports `resultStale` in `document-info`. A later milestone may promote a
+result after a save, but only when every required identity (definition,
+endpoints, parameters, schema) is proven equal.
 
 ## 6. Recovery: proposed boundaries
 

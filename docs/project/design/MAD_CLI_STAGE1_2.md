@@ -161,3 +161,57 @@ requests TLS and accepts a server that cannot provide it.
 | Verified transport | live `MySQL verified transport`, `MySQL required encryption`, `PostgreSQL verified transport` |
 | Identity and trust rejection | live `MySQL untrusted CA`, `PostgreSQL untrusted CA`, `PostgreSQL certificate identity`, `required encryption` |
 | FreeTDS guarantee | live `SQL Server verify-full is unsupported` |
+
+## 8. Independent review corrections
+
+Two independent reviewers examined the Stage 1.2 range. The confirmed defects
+and their dispositions:
+
+* **Serve published a capped or overridden refresh.** A `rows` cap, an explicit
+  transport policy, or a document without receipt support now forces the
+  session path; `published` is false unless a receipt was actually written. The
+  cap is applied to one refresh and restored afterward, and a composed document
+  refuses `rows` as the one-shot verb does.
+* **Save As kept publishing under the original path.** A successful write to a
+  different path reopens the written archive as the session document, follows
+  the new source URL and digest, clears the old session cache, and reapplies
+  the session-only endpoint and transport policy.
+* **A definition-changing Save left the old result served as current.** The
+  session records the query-graph revision (`RptqStoreContext.queryRevision`,
+  which layout edits do not advance) and the saved archive digest at refresh;
+  a read that no longer matches either answers `E_STALE`, and `document-info`
+  reports `resultStale`.
+* **Serve loaded the mutable stable map.** A fresh session now installs the
+  receipt's immutable retained root generation, exactly as the one-shot result
+  path does; an interrupted publication can no longer be read as valid.
+* **Save conflict detection used path spelling.** File identity (inode or
+  Windows file index) decides whether a save targets the source, a vanished
+  source is a conflict rather than a no-op, and the no-op applies to every
+  document class.
+* **`refresh --rows` reported the preview generation under `available`.** A
+  session refresh now reports the shared publication, on success and on failure.
+* **MySQL `allow`/`disable`/`plaintext` negotiated TLS.** Both connector options
+  are cleared; the server's `require_secure_transport` mode proves the binding
+  is plaintext and that `require` still negotiates TLS. A TLS-disabled
+  disposable server proves the required-encryption refusal happens before
+  authentication.
+* **MySQL `verify-ca` checked the host name on non-loopback targets.** A chain
+  verification callback accepts only a valid chain (and rejects period or
+  revocation failures), so `verify-ca` keeps its documented chain-only meaning.
+* **A post-connect cipher failure was unclassified.** `errmsg.h` is included so
+  the error carries `CR_SSL_CONNECTION_ERROR`, and the message names the
+  missing SSL session.
+* **`credentials rotate` could not reproduce a CA-bound identity.** `--ca PATH`
+  is accepted and required when the profile's endpoint carries a trust anchor;
+  `credentials add` verifies the operator's pin against the digest it stores.
+* **Composed document refresh escaped literals before connecting.** Each leaf's
+  SELECT is compiled after its session opens, so MySQL and PostgreSQL escape
+  through the connection that executes it.
+* **The V2 endpoint digest had no exact vector.** The test pins the digest for
+  the documented V2 encoding.
+
+Remaining documented limits: the CA bundle is hashed when the credential is
+released and read by path again at connect (a swap inside that window is not
+detected); a session preview is not promoted by Save; the WPF connection editor
+persists through Save; and Save As does not rebind a non-headless iOS-Simulator
+app document's engine source (the native builds do).
