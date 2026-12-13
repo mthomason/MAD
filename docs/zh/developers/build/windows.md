@@ -405,17 +405,17 @@ error:     { "id": <id|null>, "ok": false, "error": { "code": <int>, "message": 
 | `export` | `handle`、`format`，可选 `path`/`deterministic` | `format` + `data`（导出器的字节）或 `path` + `bytes` |
 | `write` | `handle`、`out`，可选 `reproducible` | `path`、`bytes`——序列化活动文档 |
 | `document-info` | `handle` | `composed`、`rootQuery`、`queries`、`dirty`、`sessionResult`、`resultStale`、`recovery` |
-| `recovery-list` | 可选 `path` | `sessions`——`session`、`name`、`untitled`、`sourcePath`、`revision`、`dirty`、`updatedAt`、`bytes`、`checkpoint`、`live` |
-| `recovery-checkpoint` | `handle` | `session`、`revision`、`bytes`、`checkpoint`；或 `unchanged: true` |
+| `recovery-list` | 可选 `path` | `sessions`——`session`、`name`、`untitled`、`sourcePath`、`revision`、`sequence`、`dirty`、`updatedAt`、`bytes`、`checkpoint`、`live` |
+| `recovery-checkpoint` | `handle` | `session`、`revision`、`sequence`、`bytes`、`checkpoint`；或 `unchanged: true` |
 | `recovery-recover` | `session` | `session`、`name`、`sourcePath`、`checkpoint`、`revision`、`bytes` |
 | `recovery-discard` | `session`，可选 `handle` | `discarded`、`session` |
-| `recovery-adopt` | `handle`、`session` | `session`、`sourcePath`、`checkpoint`、`revision`、`dirty` |
+| `recovery-adopt` | `handle`、`session` | `session`（新的工作会话）、`recoveredFrom`、`sourcePath`、`checkpoint`、`revision`、`sequence`、`dirty` |
 | `recovery-close` | `handle`（`recovery-discard` 的别名） | `discarded`、`session` |
 | `shutdown` | — | `{}`，然后进程退出 0 |
 
 刷新从不保存工作定义。带有未保存编辑的会话、以 `rows` 封顶的刷新，或使用仅限会话的端点或传输覆盖打开的会话，会把行暂存在私有的会话缓存中，并报告 `published: false`；已保存文档的代不受影响。`rows` 上限只应用于那一次刷新。只有没有覆盖的干净定义才会发布。`write` 是显式保存：它拒绝覆盖磁盘上已被另一个进程更改的文件，在保存内容未变化时报告保存而不重写归档，并在 Save As 时把会话移动到新文件。可选的传输字段为该会话指定一种策略；未提供时，应用驱动文档化的默认值（prefer）。
 
-**工作会话与恢复。** `document-info` 报告 WPF 外壳所呈现的工作状态：`dirty`（未保存的存储更改）、`sessionResult`（可用行来自预览而非发布）、`resultStale`（可用结果早于当前定义）和 `recovery`（`session`、`revision`、`checkpoint`、`bytes`，以及检查点失败时的 `error`）。恢复会话是由编辑会话而非已保存文档拥有的持久应用存储：`recovery-list` 只返回完整的检查点，对另一进程的近期租约或本进程自己的会话将 `live` 置为 true；`recovery-checkpoint` 写入完整的原子检查点且不触碰已保存文件；`recovery-recover` 将会话解析为可读的检查点路径；`recovery-adopt` 将已打开的检查点绑定到原始源并标记引擎的工作定义为已修改，因此轮询不会将其报告为干净；`recovery-discard` 及其 `recovery-close` 别名删除会话目录。`recovery-discard` 拒绝未知会话。保存会退役其取代的检查点会话，并在新文件上启动干净会话。`MAD_RECOVERY_DIR` 为测试和嵌入方隔离存储。
+**工作会话与恢复。** `document-info` 报告 WPF 外壳所呈现的工作状态：`dirty`（未保存的存储更改）、`sessionResult`（可用行来自预览而非发布）、`resultStale`（可用结果早于当前定义）和 `recovery`（`session`、`revision`、`sequence`、`recoveredFrom`、`checkpoint`、`bytes`，以及检查点失败时的 `error`）。恢复会话是由编辑会话而非已保存文档拥有的持久应用存储：`recovery-list` 只返回完整的检查点，对另一进程的近期租约或本进程自己的会话将 `live` 置为 true；`recovery-checkpoint` 写入完整的原子检查点且不触碰已保存文件；`recovery-recover` 将会话解析为可读的检查点路径；`recovery-adopt` 从已打开的检查点创建独立的工作会话，将其报告为 `session`，并将源报告为 `recoveredFrom`，同时标记引擎的工作定义为已修改，因此轮询不会将其报告为干净。源会话会保留到播种的工作检查点持久化。`recovery-discard` 及其 `recovery-close` 别名删除会话目录；丢弃与认领串行化，已丢弃的会话不能被采用。`recovery-discard` 拒绝未知会话。保存会退役其取代的工作会话，并在新文件上启动干净会话。`MAD_RECOVERY_DIR` 为测试和嵌入方隔离存储。
 
 连接方法（`create`、`test-connection`、`connection`、`apply-connection`）
 取一个 `driver` token——`sqlite3` | `mysql` | `sqlserver` | `postgres`——以及
