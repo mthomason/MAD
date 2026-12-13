@@ -77,6 +77,7 @@ NSError *MADQLErrorWithConnectionFailure(NSError *failure, NSString *sourceName)
 		?: @"unknown error";
 	BOOL unsupported = [failure.userInfo[MADDatabaseTransportUnsupportedErrorKey] boolValue]
 		|| ([failure.domain hasSuffix: @"MADTds"] && failure.code == 3)
+		|| ([failure.domain hasSuffix: @"MTDatabaseTds"] && failure.code == 3)
 		|| ([failure.domain containsString: @"Postgres"] && failure.code == 1003);
 	if (unsupported) {
 		return MADQLErrorMake(MADQLErrorUnsupported, @"E_UNSUPPORTED",

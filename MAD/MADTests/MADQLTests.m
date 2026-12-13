@@ -429,7 +429,7 @@ static NSString *MADQLDiagnosticCode(NSString *text) {
 - (void)testAggregateOrderingUsesTheAggregateOutput {
 	NSURL *billing = MADQLCreateSQLiteFile(@"ordered-aggregate.sqlite3", @[
 		@"CREATE TABLE Invoice (Customer TEXT, Total TEXT);",
-		@"INSERT INTO Invoice VALUES ('small', '1'), ('large', '9'), ('large', '8'), ('medium', '5');",
+		@"INSERT INTO Invoice VALUES ('small', '1'), ('large', '10'), ('large', '9'), ('medium', '12');",
 	]);
 	MADQLProgram *program = MADQLParseOrFail(
 		@"MADQL 1; SOURCE s; QUERY q ON s AS SELECT Invoice.Customer AS customer, "
@@ -446,11 +446,72 @@ static NSString *MADQLDiagnosticCode(NSString *text) {
 	XCTAssertNotNil(result, @"%@", error);
 	XCTAssertEqual(result.rowCount, 3);
 	XCTAssertEqualObjects(result.rows[0][0], @"large");
-	XCTAssertEqualObjects(result.rows[0][1], @"17");
+	XCTAssertEqualObjects(result.rows[0][1], @"19");
 	XCTAssertEqualObjects(result.rows[1][0], @"medium");
-	XCTAssertEqualObjects(result.rows[1][1], @"5");
+	XCTAssertEqualObjects(result.rows[1][1], @"12");
 	XCTAssertEqualObjects(result.rows[2][0], @"small");
 	XCTAssertEqualObjects(result.rows[2][1], @"1");
+}
+
+- (void)testDecimalSumHandlesExponentsAndRealValues {
+	NSURL *billing = MADQLCreateSQLiteFile(@"exponent-decimal.sqlite3", @[
+		@"CREATE TABLE Small (Amount REAL, Label TEXT);",
+		@"INSERT INTO Small VALUES (0.00001, '1e-7'), (0.00002, '2e-7');",
+	]);
+	MADQLProgram *program = MADQLParseOrFail(
+		@"MADQL 1; SOURCE s; QUERY q ON s AS SELECT SUM(Small.Amount) AS real_total, "
+		@"SUM(Small.Label) AS text_total FROM Small; ROOT q;");
+	MADQLSourceDescriptor *source = MADQLSQLiteSource(@"s", billing);
+	MADQLTestProvider *provider = [[MADQLTestProvider alloc] init];
+	provider.urls = @{ @"s": billing };
+	MADQLExecutor *executor = [[MADQLExecutor alloc] initWithProgram: program
+															  bindings: @{ @"s": source }
+															  provider: provider
+															   options: nil];
+	NSError *error = nil;
+	MADQueryResult *result = [executor executeWithError: &error];
+	XCTAssertNotNil(result, @"%@", error);
+	XCTAssertEqualObjects(result.rows[0][0], @"0.00003");
+	XCTAssertEqualObjects(result.rows[0][1], @"0.0000003");
+}
+
+- (void)testDecimalSumAcceptsRepresentableTrailingZeros {
+	NSURL *billing = MADQLCreateSQLiteFile(@"trailing-zero.sqlite3", @[
+		@"CREATE TABLE Invoice (Total TEXT);",
+		@"INSERT INTO Invoice VALUES ('100000000000000000000000000000000000000');",	// 1e38, one digit
+	]);
+	MADQLProgram *program = MADQLParseOrFail(
+		@"MADQL 1; SOURCE s; QUERY q ON s AS SELECT SUM(Invoice.Total) AS total FROM Invoice; ROOT q;");
+	MADQLSourceDescriptor *source = MADQLSQLiteSource(@"s", billing);
+	MADQLTestProvider *provider = [[MADQLTestProvider alloc] init];
+	provider.urls = @{ @"s": billing };
+	MADQLExecutor *executor = [[MADQLExecutor alloc] initWithProgram: program
+															  bindings: @{ @"s": source }
+															  provider: provider
+															   options: nil];
+	NSError *error = nil;
+	MADQueryResult *result = [executor executeWithError: &error];
+	XCTAssertNotNil(result, @"a representable trailing-zero value is not an overflow: %@", error);
+	XCTAssertEqualObjects(result.rows[0][0], @"100000000000000000000000000000000000000");
+}
+
+- (void)testIntegerSumOverflowIsUnrepresentable {
+	NSURL *billing = MADQLCreateSQLiteFile(@"integer-overflow.sqlite3", @[
+		@"CREATE TABLE Counter (Value INTEGER);",
+		@"INSERT INTO Counter VALUES (9223372036854775807), (9223372036854775807);",
+	]);
+	MADQLProgram *program = MADQLParseOrFail(
+		@"MADQL 1; SOURCE s; QUERY q ON s AS SELECT SUM(Counter.Value) AS total FROM Counter; ROOT q;");
+	MADQLSourceDescriptor *source = MADQLSQLiteSource(@"s", billing);
+	MADQLTestProvider *provider = [[MADQLTestProvider alloc] init];
+	provider.urls = @{ @"s": billing };
+	MADQLExecutor *executor = [[MADQLExecutor alloc] initWithProgram: program
+															  bindings: @{ @"s": source }
+															  provider: provider
+															   options: nil];
+	NSError *error = nil;
+	XCTAssertNil([executor executeWithError: &error]);
+	XCTAssertEqualObjects(error.userInfo[MADQLDiagnosticCodeErrorKey], @"E_UNREPRESENTABLE");
 }
 
 - (void)testNullDecimalAggregatesStayNullAndAverageRounds {
@@ -576,6 +637,7 @@ static NSString *MADQLDiagnosticCode(NSString *text) {
 	MADQLPlan *plan = [executor planWithCatalog: nil error: &error];
 	XCTAssertNotNil(plan, @"%@", error);
 	XCTAssertEqual(plan.stages.count, 4);
+	XCTAssertEqual(plan.stages[0].sql.length, 0, @"a plan without a driver must not emit placeholder SQL");
 	XCTAssertEqualObjects(plan.stages[0].driverToken, @"mysql");
 	XCTAssertEqualObjects(plan.stages[1].driverToken, @"postgres");
 	XCTAssertEqual(plan.stages[2].kind, MADQLPlanStageKindLocalJoin);

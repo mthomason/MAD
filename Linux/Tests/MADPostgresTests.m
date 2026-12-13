@@ -172,6 +172,8 @@ static void testIdentifierQuotingUsesANSIDoubleQuotes(void) {
 	MAD_PASS_EQUAL([MADDatabasePostgres newSafeIdentifier:@"sales..orders"], @"\"sales\".\"orders\"", "empty dot component is skipped");
 	MAD_PASS_EQUAL([MADDatabasePostgres newSafeIdentifier:@""], @"", "empty identifier returns empty string");
 	MAD_PASS_EQUAL([MADDatabasePostgres newSafeIdentifier:nil], @"", "nil identifier returns empty string");
+	MAD_PASS_EQUAL([MADDatabasePostgres newSafeFieldIdentifier:@"order.total"], @"\"order.total\"", "field identifier keeps its dot");
+	MAD_PASS_EQUAL([db newSafeFieldIdentifier:@"order.total"], @"\"order.total\"", "instance field identifier keeps its dot");
 }
 
 static void testSafeQueryFieldAndTable(void) {
@@ -289,18 +291,18 @@ static void testObjectValueConversionCoversAllDataTypes(void) {
 	MAD_PASS_EQUAL([MADDatabasePostgres objectValueForCString:"NaN" isNull:NO dataType:MADDataTypeDecimal],
 				   [NSNull null], "NaN decimal maps to NSNull");
 
-	NSDateComponents *dateVal = [MADDatabasePostgres objectValueForCString:"2026-10-28" isNull:NO dataType:MADDataTypeDate];
-	MAD_PASS([dateVal isKindOfClass:[NSDateComponents class]], "dateVal is NSDateComponents");
-	MAD_PASS(dateVal.year == 2026 && dateVal.month == 10 && dateVal.day == 28, "dateVal components match");
-
-	NSDateComponents *timeVal = [MADDatabasePostgres objectValueForCString:"14:35:20" isNull:NO dataType:MADDataTypeTime];
-	MAD_PASS([timeVal isKindOfClass:[NSDateComponents class]], "timeVal is NSDateComponents");
-	MAD_PASS(timeVal.hour == 14 && timeVal.minute == 35 && timeVal.second == 20, "timeVal components match");
-
-	NSDateComponents *tsVal = [MADDatabasePostgres objectValueForCString:"2026-10-28 14:35:20" isNull:NO dataType:MADDataTypeDateTime];
-	MAD_PASS([tsVal isKindOfClass:[NSDateComponents class]], "tsVal is NSDateComponents");
-	MAD_PASS(tsVal.year == 2026 && tsVal.month == 10 && tsVal.day == 28 &&
-			 tsVal.hour == 14 && tsVal.minute == 35 && tsVal.second == 20, "tsVal components match");
+	MAD_PASS_EQUAL([MADDatabasePostgres objectValueForCString:"2026-10-28" isNull:NO dataType:MADDataTypeDate],
+				   @"2026-10-28", "date keeps the server calendar text");
+	MAD_PASS_EQUAL([MADDatabasePostgres objectValueForCString:"14:35:20.654321" isNull:NO dataType:MADDataTypeTime],
+				   @"14:35:20.654321", "time keeps fractional seconds");
+	MAD_PASS_EQUAL([MADDatabasePostgres objectValueForCString:"14:35:20.123456+05:30" isNull:NO dataType:MADDataTypeTime],
+				   @"14:35:20.123456+05:30", "time keeps its offset");
+	MAD_PASS_EQUAL([MADDatabasePostgres objectValueForCString:"2026-10-28 14:35:20.123456" isNull:NO dataType:MADDataTypeDateTime],
+				   @"2026-10-28T14:35:20.123456", "timestamp keeps fractional seconds");
+	MAD_PASS_EQUAL([MADDatabasePostgres objectValueForCString:"2026-10-28 14:35:20.123456+00" isNull:NO dataType:MADDataTypeDateTime],
+				   @"2026-10-28T14:35:20.123456+00:00", "timestamp normalizes the offset");
+	MAD_PASS_EQUAL([MADDatabasePostgres objectValueForCString:"2026-10-28 14:35:20.123456-0530" isNull:NO dataType:MADDataTypeDateTime],
+				   @"2026-10-28T14:35:20.123456-05:30", "timestamp expands a compact offset");
 
 	NSData *blobVal = [MADDatabasePostgres objectValueForCString:"\\x48656c6c6f" isNull:NO dataType:MADDataTypeBlob];
 	MAD_PASS_EQUAL(blobVal, [@"Hello" dataUsingEncoding:NSUTF8StringEncoding], "hex bytea parses to NSData");

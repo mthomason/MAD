@@ -111,6 +111,15 @@ static int MADHexNibble(char c) {
 	return [MADDatabasePostgres newSafeIdentifier:fieldOrTableName];
 }
 
++ (MADSafeQueryField *)newSafeFieldIdentifier:(NSString *)fieldName {
+	if (fieldName.length == 0) return @"";
+	return MADQuotePostgresComponent(fieldName);
+}
+
+- (MADSafeQueryField *)newSafeFieldIdentifier:(NSString *)fieldName {
+	return [MADDatabasePostgres newSafeFieldIdentifier: fieldName];
+}
+
 + (MADSafeQueryField *)newSafeQueryField:(NSString *)fieldName andTable:(NSString *)tableName {
 	NSString *safeTable = [self newSafeIdentifier:tableName];
 	NSString *safeField = [self newSafeIdentifier:fieldName];

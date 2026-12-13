@@ -477,8 +477,8 @@ static void testExecuteSQLAllPostgresDataTypesRoundTrip(void) {
 		@"CAST(2.75 AS DOUBLE PRECISION) AS col_float8, "
 		@"CAST(19.99 AS NUMERIC(10,2)) AS col_numeric, "
 		@"DATE '2026-10-28' AS col_date, "
-		@"TIME '14:35:20' AS col_time, "
-		@"TIMESTAMP '2026-10-28 14:35:20' AS col_ts, "
+		@"TIME '14:35:20.654321' AS col_time, "
+		@"TIMESTAMP '2026-10-28 14:35:20.123456' AS col_ts, "
 		@"decode('48656c6c6f', 'hex') AS col_bytea, "
 		@"CAST('Chinook' AS VARCHAR(20)) AS col_varchar, "
 		@"CAST('PostgreSQL' AS TEXT) AS col_text, "
@@ -506,18 +506,9 @@ static void testExecuteSQLAllPostgresDataTypesRoundTrip(void) {
 	MAD_PASS(fabs([[table objectAtRow:0 column:5] doubleValue] - 2.75) < 0.0001, "col_float8 is 2.75");
 	MAD_PASS_EQUAL([table objectAtRow:0 column:6], [NSDecimalNumber decimalNumberWithString:@"19.99"], "col_numeric is 19.99");
 
-	NSDateComponents *dateComp = [table objectAtRow:0 column:7];
-	MAD_PASS([dateComp isKindOfClass:[NSDateComponents class]], "col_date is NSDateComponents");
-	MAD_PASS(dateComp.year == 2026 && dateComp.month == 10 && dateComp.day == 28, "col_date components match");
-
-	NSDateComponents *timeComp = [table objectAtRow:0 column:8];
-	MAD_PASS([timeComp isKindOfClass:[NSDateComponents class]], "col_time is NSDateComponents");
-	MAD_PASS(timeComp.hour == 14 && timeComp.minute == 35 && timeComp.second == 20, "col_time components match");
-
-	NSDateComponents *tsComp = [table objectAtRow:0 column:9];
-	MAD_PASS([tsComp isKindOfClass:[NSDateComponents class]], "col_ts is NSDateComponents");
-	MAD_PASS(tsComp.year == 2026 && tsComp.month == 10 && tsComp.day == 28 &&
-			 tsComp.hour == 14 && tsComp.minute == 35 && tsComp.second == 20, "col_ts components match");
+	MAD_PASS_EQUAL([table objectAtRow:0 column:7], @"2026-10-28", "col_date keeps calendar text");
+	MAD_PASS_EQUAL([table objectAtRow:0 column:8], @"14:35:20.654321", "col_time keeps fractional seconds");
+	MAD_PASS_EQUAL([table objectAtRow:0 column:9], @"2026-10-28T14:35:20.123456", "col_ts keeps fractional seconds");
 
 	MAD_PASS_EQUAL([table objectAtRow:0 column:10], [@"Hello" dataUsingEncoding:NSUTF8StringEncoding], "col_bytea is Hello");
 	MAD_PASS_EQUAL([table objectAtRow:0 column:11], @"Chinook", "col_varchar is Chinook");

@@ -65,6 +65,39 @@
 	XCTAssertEqual(binding.datatype, MADDataTypeString);
 }
 
+- (void)testDateFamilyTextIsParsedNotTreatedAsAnEpoch {
+	MADDatabaseDataBinding *date = [[MADDatabaseDataBinding alloc] initWithDataType:MADDataTypeDate
+																		 fieldIndex:0 value:@"2026-10-28"];
+	XCTAssertTrue([date.value isKindOfClass:[NSNumber class]]);
+	NSCalendar *calendar = [[NSCalendar alloc] initWithCalendarIdentifier:NSCalendarIdentifierGregorian];
+	NSDateComponents *parts = [calendar components:NSCalendarUnitYear | NSCalendarUnitMonth | NSCalendarUnitDay
+										  fromDate:[NSDate dateWithTimeIntervalSince1970:[date.value doubleValue]]];
+	XCTAssertEqual(parts.year, 2026);
+	XCTAssertEqual(parts.month, 10);
+	XCTAssertEqual(parts.day, 28);
+
+	MADDatabaseDataBinding *timestamp = [[MADDatabaseDataBinding alloc] initWithDataType:MADDataTypeDateTime
+																			  fieldIndex:0
+																				   value:@"2026-10-28T14:35:20.123456+05:30"];
+	XCTAssertTrue([timestamp.value isKindOfClass:[NSNumber class]]);
+	NSCalendar *utc = [[NSCalendar alloc] initWithCalendarIdentifier:NSCalendarIdentifierGregorian];
+	utc.timeZone = [NSTimeZone timeZoneForSecondsFromGMT:0];
+	NSDateComponents *expected = [[NSDateComponents alloc] init];
+	expected.year = 2026; expected.month = 10; expected.day = 28;
+	expected.hour = 9; expected.minute = 5; expected.second = 20; expected.nanosecond = 123456000;
+	NSDate *expectedDate = [utc dateFromComponents:expected];
+	XCTAssertEqualWithAccuracy([timestamp.value doubleValue], expectedDate.timeIntervalSince1970, 0.001);
+
+	MADDatabaseDataBinding *time = [[MADDatabaseDataBinding alloc] initWithDataType:MADDataTypeTime
+																		 fieldIndex:0 value:@"14:35:20.654321"];
+	XCTAssertTrue([time.value isKindOfClass:[NSNumber class]]);
+	NSDateComponents *timeParts = [calendar components:NSCalendarUnitHour | NSCalendarUnitMinute | NSCalendarUnitSecond
+											   fromDate:[NSDate dateWithTimeIntervalSince1970:[time.value doubleValue]]];
+	XCTAssertEqual(timeParts.hour, 14);
+	XCTAssertEqual(timeParts.minute, 35);
+	XCTAssertEqual(timeParts.second, 20);
+}
+
 #pragma mark - DataTypeLimited mappings
 
 - (void)testDataTypeLimitedIntegerFamily {

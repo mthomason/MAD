@@ -507,6 +507,13 @@ static BOOL MADQLIsTextualKind(MADQueryValueKind kind) {
 		BOOL exists = YES;
 		MADQueryValueKind kind = [self kindForReference: output.inputAlias field: output.fieldName
 												  query: query context: context exists: &exists];
+		if (query.hasAggregates && output.aggregate != MADQLAggregateFunctionNone &&
+			[output.fieldName rangeOfString: @"."].location != NSNotFound) {
+			MADQLAddDiagnostic(context, @"E_UNSUPPORTED",
+							   [NSString stringWithFormat: @"The aggregate output '%@' uses a quoted field name containing a dot, which this local aggregate cannot address.",
+								output.key],
+							   query.symbol, output.span, @[ output.key ]);
+		}
 		if (!exists) {
 			MADQLAddDiagnostic(context, @"E_FIELD",
 							   [NSString stringWithFormat: @"The output '%@' names the unknown field '%@.%@'.",

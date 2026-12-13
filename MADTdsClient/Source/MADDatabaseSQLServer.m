@@ -1697,12 +1697,15 @@ int err_handler(DBPROCESS *__unused dbproc, int severity, int dberr, int oserr, 
 	if ([self.databaseConnection conformsToProtocol: @protocol(MADDatabaseTransportConfiguration)]) {
 		transportMode = ((id <MADDatabaseTransportConfiguration>)self.databaseConnection).transportMode.lowercaseString;
 	}
-	if ([transportMode isEqualToString: @"verify-full"] || [transportMode isEqualToString: @"verify-ca"]) {
-		// FreeTDS db-lib exposes encryption but not a CA/name verification API;
-		// do not authenticate a managed credential over an unverified channel.
+	if ([transportMode isEqualToString: @"verify-full"] ||
+		[transportMode isEqualToString: @"verify-ca"] ||
+		[transportMode isEqualToString: @"require"]) {
+		// FreeTDS db-lib's DBSETLENCRYPT is unimplemented, so it cannot require
+		// encryption, and it exposes no CA or server-name verification.  Do not
+		// send a managed login over a channel weaker than the requested policy.
 		*err = [NSError errorWithDomain:MADDomainTDS code:3 userInfo:@{
 			NSLocalizedDescriptionKey : NSLocalizedString(@"SQL Server transport verification is unsupported.", @"Error when FreeTDS cannot enforce a verified TLS policy."),
-			NSLocalizedFailureReasonErrorKey : NSLocalizedString(@"This FreeTDS build cannot verify a SQL Server certificate chain and name.", @"Transport failure when FreeTDS cannot enforce certificate verification."),
+			NSLocalizedFailureReasonErrorKey : NSLocalizedString(@"This FreeTDS build cannot require encryption or verify a SQL Server certificate chain and name.", @"Transport failure when FreeTDS cannot enforce the requested policy."),
 			MADDatabaseTransportUnsupportedErrorKey : @YES }];
 		return NULL;
 	}
@@ -1740,12 +1743,9 @@ int err_handler(DBPROCESS *__unused dbproc, int severity, int dberr, int oserr, 
 			DBSETLPWD(login, p);
 			DBSETLAPP(login, a);
 			DBSETLDBNAME(login, n);
-			if ([transportMode isEqualToString: @"require"]) {
-				DBSETLENCRYPT(login, 1);
-			} else {
-				DBSETLENCRYPT(login, 0);
-			}
-			
+			// FreeTDS has no encryption control in db-lib; require and the
+			// verified modes were refused above.
+
 			if (gethostname(hostname, max_len) == 0) {
 				DBSETLHOST(login, hostname);
 			}
@@ -1851,6 +1851,16 @@ int err_handler(DBPROCESS *__unused dbproc, int severity, int dberr, int oserr, 
 
 - (NSString *)newSafeIdentifier:(NSString *)fieldOrTableName {
 	return [MADDatabaseSQLServer newSafeIdentifier:fieldOrTableName];
+}
+
++ (NSString *)newSafeFieldIdentifier:(NSString *)fieldName {
+	if (fieldName.length == 0) return @"";
+	NSString *escaped = [fieldName stringByReplacingOccurrencesOfString: @"]" withString: @"]]"];
+	return [NSString stringWithFormat:@"[%@]", escaped];
+}
+
+- (NSString *)newSafeFieldIdentifier:(NSString *)fieldName {
+	return [MADDatabaseSQLServer newSafeFieldIdentifier: fieldName];
 }
 
 // Overrides the base only for the N prefix.  A T-SQL literal without it is varchar, and the

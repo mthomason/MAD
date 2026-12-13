@@ -21,6 +21,7 @@
 #import <MADSqlite3/MADDataTableFast.h>
 
 #import <MAD/MADDocumentDataProtocol.h>
+#import <MAD/MADQLError.h>
 #import <MAD/RptqStoreContext.h>
 #import <MAD/MADConstants.h>
 #import <MAD/MADOperationHoldsCredentialsProtocol.h>
@@ -653,12 +654,23 @@ static void MADApplyDocumentTransport(id<MADDocumentDataProtocol> document,
 	id dbconn = [database connectWithConnection: leafConnection credentals: leafCredentials connectionError: &connectError];
 	if (connectError != nil) {
 		NSMutableDictionary *userInfo = [NSMutableDictionary dictionary];
+		NSString *detail = connectError.userInfo[NSLocalizedFailureReasonErrorKey]
+			?: connectError.localizedFailureReason ?: connectError.localizedDescription ?: @"unknown error";
 		userInfo[NSLocalizedDescriptionKey] = [NSString stringWithFormat:
 			NSLocalizedString(@"The source '%1$@' could not connect: %2$@", @"Source connection failure."),
-			plan.name, connectError.localizedDescription];
+			plan.name, detail];
 		if (plan.name.length > 0) userInfo[MADOperationRefreshSourceNameKey] = plan.name;
 		if (connectionString.length > 0) userInfo[MADOperationRefreshSourceConnectionStringKey] = connectionString;
 		userInfo[MADOperationRefreshSourceQueryIdentifierKey] = @(plan.identifier);
+		if (connectError != nil) userInfo[NSUnderlyingErrorKey] = connectError;
+		// Keep the driver's policy signal; the CLI classifies on the key before
+		// falling back to message text.
+		if (connectError.userInfo[MADDatabaseTransportUnsupportedErrorKey] != nil) {
+			userInfo[MADDatabaseTransportUnsupportedErrorKey] = connectError.userInfo[MADDatabaseTransportUnsupportedErrorKey];
+		}
+		if (connectError.userInfo[MADQLReasonErrorKey] != nil) {
+			userInfo[MADQLReasonErrorKey] = connectError.userInfo[MADQLReasonErrorKey];
+		}
 		NSError *sourceError = [NSError errorWithDomain: MADOperationRefreshErrorDomain
 												   code: errExecute
 											   userInfo: userInfo];

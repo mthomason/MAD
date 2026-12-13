@@ -208,6 +208,10 @@ NSString * const MADSqlTextFromPart = @"\nFROM\n";
 	return result;
 }
 
+- (MADSafeQueryField *)newSafeFieldIdentifier:(NSString *)fieldName {
+	return [self newSafeIdentifier: fieldName];
+}
+
 // The ANSI form: single quotes, with an interior quote doubled.  Every dialect this
 // framework ships accepts it, so it is the default rather than a fallback.
 //

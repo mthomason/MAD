@@ -381,6 +381,68 @@ static void testExactDecimalAggregation(void) {
 	MAD_PASS_EQUAL(result.rows[1][1], @"1.25", "the second sum is exact");
 }
 
+
+static void testDecimalSumHandlesExponentsAndRealValues(void) {
+	NSURL *billing = MADQLCreateSQLiteFile(@"exponent-decimal.sqlite3", @[
+		@"CREATE TABLE Small (Amount REAL, Label TEXT);",
+		@"INSERT INTO Small VALUES (0.00001, '1e-7'), (0.00002, '2e-7');",
+	]);
+	MADQLProgram *program = MADQLParseOrFail(
+		@"MADQL 1; SOURCE s; QUERY q ON s AS SELECT SUM(Small.Amount) AS real_total, "
+		@"SUM(Small.Label) AS text_total FROM Small; ROOT q;");
+	MADQLSourceDescriptor *source = MADQLSQLiteSource(@"s", billing);
+	MADQLTestProvider *provider = [[MADQLTestProvider alloc] init];
+	provider.urls = @{ @"s": billing };
+	MADQLExecutor *executor = [[MADQLExecutor alloc] initWithProgram: program
+															  bindings: @{ @"s": source }
+															  provider: provider
+															   options: nil];
+	NSError *error = nil;
+	MADQueryResult *result = [executor executeWithError: &error];
+	MAD_PASS(result != nil, "the exponent sum runs: %s", [[error description] UTF8String] ?: "(no error)");
+	MAD_PASS_EQUAL(result.rows[0][0], @"0.00003", "REAL exponent sum keeps its scale");
+	MAD_PASS_EQUAL(result.rows[0][1], @"0.0000003", "text exponent sum keeps its scale");
+}
+
+static void testDecimalSumAcceptsRepresentableTrailingZeros(void) {
+	NSURL *billing = MADQLCreateSQLiteFile(@"trailing-zero.sqlite3", @[
+		@"CREATE TABLE Invoice (Total TEXT);",
+		@"INSERT INTO Invoice VALUES ('100000000000000000000000000000000000000');",
+	]);
+	MADQLProgram *program = MADQLParseOrFail(
+		@"MADQL 1; SOURCE s; QUERY q ON s AS SELECT SUM(Invoice.Total) AS total FROM Invoice; ROOT q;");
+	MADQLSourceDescriptor *source = MADQLSQLiteSource(@"s", billing);
+	MADQLTestProvider *provider = [[MADQLTestProvider alloc] init];
+	provider.urls = @{ @"s": billing };
+	MADQLExecutor *executor = [[MADQLExecutor alloc] initWithProgram: program
+															  bindings: @{ @"s": source }
+															  provider: provider
+															   options: nil];
+	NSError *error = nil;
+	MADQueryResult *result = [executor executeWithError: &error];
+	MAD_PASS(result != nil, "a representable trailing-zero value is accepted: %s", [[error description] UTF8String] ?: "(no error)");
+	MAD_PASS_EQUAL(result.rows[0][0], @"100000000000000000000000000000000000000", "the trailing-zero value is exact");
+}
+
+static void testIntegerSumOverflowIsUnrepresentable(void) {
+	NSURL *billing = MADQLCreateSQLiteFile(@"integer-overflow.sqlite3", @[
+		@"CREATE TABLE Counter (Value INTEGER);",
+		@"INSERT INTO Counter VALUES (9223372036854775807), (9223372036854775807);",
+	]);
+	MADQLProgram *program = MADQLParseOrFail(
+		@"MADQL 1; SOURCE s; QUERY q ON s AS SELECT SUM(Counter.Value) AS total FROM Counter; ROOT q;");
+	MADQLSourceDescriptor *source = MADQLSQLiteSource(@"s", billing);
+	MADQLTestProvider *provider = [[MADQLTestProvider alloc] init];
+	provider.urls = @{ @"s": billing };
+	MADQLExecutor *executor = [[MADQLExecutor alloc] initWithProgram: program
+															  bindings: @{ @"s": source }
+															  provider: provider
+															   options: nil];
+	NSError *error = nil;
+	MAD_PASS([executor executeWithError: &error] == nil, "integer SUM overflow fails");
+	MAD_PASS_EQUAL(error.userInfo[MADQLDiagnosticCodeErrorKey], @"E_UNREPRESENTABLE", "integer SUM overflow is E_UNREPRESENTABLE");
+}
+
 static void testRowCeilingFailsWithoutPartialSuccess(void) {
 	NSURL *billing = MADQLCreateSQLiteFile(@"limit.sqlite3", @[
 		@"CREATE TABLE Invoice (InvoiceId INTEGER);",
@@ -451,6 +513,7 @@ static void testPlanShowsTwoReadsAndOneLocalJoin(void) {
 	MADQLPlan *plan = [executor planWithCatalog: nil error: &error];
 	MAD_PASS(plan != nil, "the plan is derived: %s", [[error description] UTF8String] ?: "(no error)");
 	MAD_PASS(plan.stages.count == 4, "the plan has four stages");
+	MAD_PASS(plan.stages[0].sql.length == 0, "a plan without a driver does not emit placeholder SQL");
 	MAD_PASS_EQUAL(plan.stages[0].driverToken, @"mysql", "the first read is MySQL");
 	MAD_PASS_EQUAL(plan.stages[1].driverToken, @"postgres", "the second read is PostgreSQL");
 	MAD_PASS(plan.stages[2].kind == MADQLPlanStageKindLocalJoin, "the third stage is the local join");
@@ -474,6 +537,9 @@ MAD_TEST_MAIN("MADQLTests",
 	MAD_TEST(testTwoSourceLeftJoin),
 	MAD_TEST(testZeroRowsIsSuccess),
 	MAD_TEST(testExactDecimalAggregation),
+	MAD_TEST(testDecimalSumHandlesExponentsAndRealValues),
+	MAD_TEST(testDecimalSumAcceptsRepresentableTrailingZeros),
+	MAD_TEST(testIntegerSumOverflowIsUnrepresentable),
 	MAD_TEST(testRowCeilingFailsWithoutPartialSuccess),
 	MAD_TEST(testPagingAppliesToReturnedRowsOnly),
 	MAD_TEST(testPlanShowsTwoReadsAndOneLocalJoin));

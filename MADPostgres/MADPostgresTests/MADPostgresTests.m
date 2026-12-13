@@ -172,6 +172,8 @@
 	XCTAssertEqualObjects([db newSafeIdentifier:@"sales.orders"], @"\"sales\".\"orders\"");
 	XCTAssertEqualObjects([MADDatabasePostgres newSafeIdentifier:@"sales..orders"], @"\"sales\".\"orders\"");
 	XCTAssertEqualObjects([MADDatabasePostgres newSafeIdentifier:@""], @"");
+	XCTAssertEqualObjects([MADDatabasePostgres newSafeFieldIdentifier:@"order.total"], @"\"order.total\"");
+	XCTAssertEqualObjects([db newSafeFieldIdentifier:@"order.total"], @"\"order.total\"");
 	XCTAssertEqualObjects([MADDatabasePostgres newSafeIdentifier:nil], @"");
 }
 

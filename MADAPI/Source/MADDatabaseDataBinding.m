@@ -20,6 +20,8 @@
 #import <Foundation/NSData.h>
 #import <Foundation/NSDate.h>
 #import <Foundation/NSCalendar.h>
+#import <Foundation/NSCharacterSet.h>
+#import <Foundation/NSTimeZone.h>
 #import <Foundation/NSSet.h>
 #import <Foundation/NSValue.h>
 #import <string.h>
@@ -109,6 +111,116 @@ static void MADBindingLogViolation(MADDataType declaredType, Class valueClass, N
 	}
 }
 
+
+#pragma mark - Temporal text
+
+static BOOL MADTemporalInteger(NSString *text, NSInteger *value) {
+	if (text.length == 0) return NO;
+	NSInteger result = 0;
+	for (NSUInteger i = 0; i < text.length; i++) {
+		unichar c = [text characterAtIndex: i];
+		if (c < '0' || c > '9') return NO;
+		result = result * 10 + (c - '0');
+	}
+	if (value) *value = result;
+	return YES;
+}
+
+/// A date-family text from a driver is a calendar value, not an epoch number.
+/// Parse the ISO forms the drivers emit, including fractional seconds and an
+/// explicit UTC offset, so a refreshed report does not turn 2026 into 1970.
+static NSDate *MADDateFromTemporalString(NSString *text, MADDataType declaredType __unused) {
+	NSString *trimmed = [text stringByTrimmingCharactersInSet: [NSCharacterSet whitespaceAndNewlineCharacterSet]];
+	if (trimmed.length == 0) return nil;
+
+	NSString *datePart = nil;
+	NSString *timePart = nil;
+	NSRange separator = [trimmed rangeOfString: @"T"];
+	if (separator.location == NSNotFound) separator = [trimmed rangeOfString: @" "];
+	if (separator.location != NSNotFound) {
+		datePart = [trimmed substringToIndex: separator.location];
+		timePart = [trimmed substringFromIndex: separator.location + 1];
+	} else if ([trimmed rangeOfString: @"-"].location != NSNotFound) {
+		datePart = trimmed;
+	} else {
+		timePart = trimmed;
+	}
+
+	NSDateComponents *components = [[NSDateComponents alloc] init];
+	if (datePart.length > 0) {
+		NSArray<NSString *> *date = [datePart componentsSeparatedByString: @"-"];
+		NSInteger year = 0, month = 0, day = 0;
+		if (date.count != 3 || !MADTemporalInteger(date[0], &year) ||
+			!MADTemporalInteger(date[1], &month) || !MADTemporalInteger(date[2], &day)) return nil;
+		components.year = year;
+		components.month = month;
+		components.day = day;
+	} else {
+		// A time without a date needs a stable anchor; the calendar day is not
+		// part of the value, and display formats read only the clock.
+		components.year = 2000;
+		components.month = 1;
+		components.day = 1;
+	}
+
+	NSInteger offsetSeconds = 0;
+	BOOL hasOffset = NO;
+	if (timePart.length > 0) {
+		NSString *clock = timePart;
+		NSRange zulu = [clock rangeOfString: @"Z" options: NSBackwardsSearch];
+		if (zulu.location != NSNotFound && zulu.location == clock.length - 1) {
+			hasOffset = YES;
+			clock = [clock substringToIndex: zulu.location];
+		} else {
+			NSRange plus = [clock rangeOfString: @"+" options: NSBackwardsSearch];
+			NSRange minus = [clock rangeOfString: @"-" options: NSBackwardsSearch];
+			NSRange sign = plus.location != NSNotFound ? plus : minus;
+			if (sign.location != NSNotFound && sign.location > 0) {
+				NSString *suffix = [clock substringFromIndex: sign.location + 1];
+				suffix = [suffix stringByReplacingOccurrencesOfString: @":" withString: @""];
+				NSInteger hours = 0, minutes = 0;
+				BOOL valid = suffix.length == 2 && MADTemporalInteger(suffix, &hours);
+				if (!valid && suffix.length == 4) {
+					valid = MADTemporalInteger([suffix substringToIndex: 2], &hours) &&
+							MADTemporalInteger([suffix substringFromIndex: 2], &minutes);
+				}
+				if (!valid || hours > 23 || minutes > 59) return nil;
+				hasOffset = YES;
+				offsetSeconds = (hours * 3600 + minutes * 60) * (plus.location != NSNotFound ? 1 : -1);
+				clock = [clock substringToIndex: sign.location];
+			}
+		}
+
+		NSArray<NSString *> *time = [clock componentsSeparatedByString: @":"];
+		if (time.count < 2 || time.count > 3) return nil;
+		NSInteger hour = 0, minute = 0, second = 0;
+		if (!MADTemporalInteger(time[0], &hour) || !MADTemporalInteger(time[1], &minute)) return nil;
+		NSInteger nanosecond = 0;
+		if (time.count == 3) {
+			NSArray<NSString *> *secondParts = [time[2] componentsSeparatedByString: @"."];
+			if (!MADTemporalInteger(secondParts[0], &second)) return nil;
+			if (secondParts.count == 2) {
+				NSString *fraction = secondParts[1];
+				NSMutableString *nanos = [fraction mutableCopy];
+				while (nanos.length < 9) [nanos appendString: @"0"];
+				if (nanos.length > 9) [nanos setString: [nanos substringToIndex: 9]];
+				if (!MADTemporalInteger(nanos, &nanosecond)) return nil;
+			} else if (secondParts.count > 2) {
+				return nil;
+			}
+		}
+		if (hour > 23 || minute > 59 || second > 60) return nil;
+		components.hour = hour;
+		components.minute = minute;
+		components.second = second;
+		components.nanosecond = nanosecond;
+	}
+
+	NSCalendar *calendar = [[NSCalendar alloc] initWithCalendarIdentifier: NSCalendarIdentifierGregorian];
+	if (hasOffset) calendar.timeZone = [NSTimeZone timeZoneForSecondsFromGMT: offsetSeconds];
+	return [calendar dateFromComponents: components];
+}
+
 //  The canonical cache value for a column: one class per declared type, decided
 //  here so the sqlite binder never meets a value outside it (docs/project/registers/BUGS.md,
 //  "MADReportFormatter compares untyped values through id").  A value the type
@@ -147,6 +259,10 @@ static id MADCanonicalValueForType(MADResult *value, MADDataType datatype, MADDa
 					return [[NSNumber alloc] initWithDouble:date.timeIntervalSince1970];
 				}
 				if ([value isKindOfClass:[NSString class]]) {
+					NSDate *parsed = MADDateFromTemporalString((NSString *)value, declaredType);
+					if (parsed != nil) {
+						return [[NSNumber alloc] initWithDouble: parsed.timeIntervalSince1970];
+					}
 					MADBindingLogViolation(declaredType, [value class], @"parsing the epoch");
 					return [[NSNumber alloc] initWithDouble:((NSString *)value).doubleValue];
 				}

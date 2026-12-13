@@ -222,6 +222,7 @@
 - (void)testNewSafeIdentifierSplitsQualifiedName {
 	MADDatabaseSQLServer *db = [[MADDatabaseSQLServer alloc] init];
 	XCTAssertEqualObjects([db newSafeIdentifier:@"dbo.employees"], @"[dbo].[employees]");
+	XCTAssertEqualObjects([db newSafeFieldIdentifier:@"order.total"], @"[order.total]");
 }
 
 - (void)testQueryKeyMatchesNewSafeQueryField {

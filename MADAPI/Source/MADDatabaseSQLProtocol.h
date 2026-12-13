@@ -16,6 +16,9 @@
 	+ (NSString *)newSafeQueryField:(NSString *)fieldName andTable:(NSString *)tableName;
 	- (NSString *)queryKey:(NSString *)fieldName table:(NSString *)tableName;
 	- (NSString *)newSafeIdentifier:(NSString *)fieldOrTableName;
+	/// Quote one field name.  Unlike -newSafeIdentifier:, a dot inside the name
+	/// is part of that name, never a schema/table separator.
+	- (NSString *)newSafeFieldIdentifier:(NSString *)fieldName;
 	- (NSString *)tableAliasForTable:(NSString *)tableName;
 
 	// The two characters that quote an identifier in this dialect -- open then

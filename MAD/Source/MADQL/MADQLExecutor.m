@@ -226,18 +226,19 @@ static BOOL MADQLDecimalPrecisionIsSupported(NSString *string) {
 		NSInteger exponentValue = [string substringFromIndex: exponent.location + 1].integerValue;
 		if (exponentValue > 127 || exponentValue < -128) return NO;
 	}
-	NSUInteger significant = 0;
-	BOOL leading = YES;
+	NSMutableString *digits = [NSMutableString string];
 	for (NSUInteger i = 0; i < string.length; i++) {
 		unichar c = [string characterAtIndex: i];
 		if (c == '-' || c == '+' || c == '.') continue;
 		if (c == 'e' || c == 'E') break;
 		if (c < '0' || c > '9') return NO;
-		if (leading && c == '0') continue;
-		leading = NO;
-		significant++;
+		[digits appendFormat: @"%C", c];
 	}
-	return significant <= 38;
+	NSUInteger first = 0;
+	while (first < digits.length && [digits characterAtIndex: first] == '0') first++;
+	NSUInteger last = digits.length;
+	while (last > first && [digits characterAtIndex: last - 1] == '0') last--;
+	return last - first <= 38;
 }
 
 static NSDecimalNumber *MADQLDecimalFromValue(sqlite3_value *value) {
@@ -260,6 +261,17 @@ static BOOL MADQLDecimalValueIsUsable(NSDecimalNumber *value) {
 	return value != nil && ![value isEqual: [NSDecimalNumber notANumber]];
 }
 
+static NSError *MADQLSourceQueryError(NSError *underlying, NSString *sourceName, NSString *querySymbol) {
+	NSError *wrapped = MADQLErrorMake(MADQLErrorSource, @"E_SOURCE",
+									  [NSString stringWithFormat: @"The source '%@' could not run the query: %@",
+									   sourceName, underlying.localizedDescription ?: @"unknown error"],
+									  @"execute", sourceName, querySymbol);
+	if (underlying == nil) return wrapped;
+	NSMutableDictionary *userInfo = [wrapped.userInfo mutableCopy];
+	userInfo[NSUnderlyingErrorKey] = underlying;
+	return [NSError errorWithDomain: wrapped.domain code: wrapped.code userInfo: userInfo];
+}
+
 static NSMutableDictionary *MADQLAggregateState(sqlite3_context *context) {
 	void **slot = sqlite3_aggregate_context(context, sizeof(void *));
 	if (slot == NULL) return nil;
@@ -273,11 +285,16 @@ static NSMutableDictionary *MADQLAggregateState(sqlite3_context *context) {
 
 static NSUInteger MADQLDecimalScaleForString(NSString *string) {
 	NSRange dot = [string rangeOfString: @"."];
-	if (dot.location == NSNotFound) return 0;
 	NSRange exponent = [string rangeOfCharacterFromSet: [NSCharacterSet characterSetWithCharactersInString: @"eE"]];
 	NSUInteger end = exponent.location == NSNotFound ? string.length : exponent.location;
-	if (end <= dot.location + 1) return 0;
-	return end - dot.location - 1;
+	NSInteger fractional = (dot.location != NSNotFound && end > dot.location + 1)
+		? (NSInteger)(end - dot.location - 1) : 0;
+	NSInteger power = 0;
+	if (exponent.location != NSNotFound && exponent.location + 1 < string.length) {
+		power = [string substringFromIndex: exponent.location + 1].integerValue;
+	}
+	NSInteger scale = fractional - power;
+	return scale > 0 ? (NSUInteger)scale : 0;
 }
 
 static int MADQLDecimalCollation(void *context, int leftLength, const void *leftBytes,
@@ -663,7 +680,8 @@ static void MADQLDecimalAverageFinal(sqlite3_context *context) {
 		connection = [self.provider connectionForSource: descriptor error: NULL];
 	}
 	MADDatabase *database = connection ? [MADDatabase newDatabaseWithConnection: connection] : nil;
-	if (query.hasAggregates && database != nil) {
+	if (database == nil) return nil;
+	if (query.hasAggregates) {
 		// Aggregates run locally: the source read projects every referenced field
 		// and the plan must show that statement, not a raw projection of the
 		// aggregate expression.
@@ -910,10 +928,7 @@ static void MADQLDecimalAverageFinal(sqlite3_context *context) {
 						   intoResultTable: table
 								 withError: &executeError];
 	if (!ok) {
-		if (error) *error = MADQLErrorMake(MADQLErrorSource, @"E_SOURCE",
-										   [NSString stringWithFormat: @"The source '%@' could not run the query: %@",
-											session.source.logicalName, executeError.localizedDescription ?: @"unknown error"],
-										   @"execute", session.source.logicalName, query.symbol);
+		if (error) *error = MADQLSourceQueryError(executeError, session.source.logicalName, query.symbol);
 		return NO;
 	}
 
@@ -1012,10 +1027,7 @@ static void MADQLDecimalAverageFinal(sqlite3_context *context) {
 						 onConnection: session.connection
 					  intoResultTable: table
 							withError: &executeError]) {
-		if (error) *error = MADQLErrorMake(MADQLErrorSource, @"E_SOURCE",
-										   [NSString stringWithFormat: @"The source '%@' could not run the query: %@",
-											session.source.logicalName, executeError.localizedDescription ?: @"unknown error"],
-										   @"execute", session.source.logicalName, query.symbol);
+		if (error) *error = MADQLSourceQueryError(executeError, session.source.logicalName, query.symbol);
 		return NO;
 	}
 	if (table.numberOfRows > self.options.maximumRows) {
@@ -1209,8 +1221,10 @@ static void MADQLDecimalAverageFinal(sqlite3_context *context) {
 	if (success && stepResult != SQLITE_DONE) {
 		NSString *message = [NSString stringWithUTF8String: sqlite3_errmsg(_sqlite)] ?: @"";
 		BOOL decimal = [message rangeOfString: @"decimal" options: NSCaseInsensitiveSearch].location != NSNotFound;
-		if (error) *error = MADQLErrorMake(decimal ? MADQLErrorUnrepresentable : MADQLErrorInternal,
-										   decimal ? @"E_UNREPRESENTABLE" : @"E_INTERNAL",
+		BOOL integerOverflow = [message rangeOfString: @"integer overflow" options: NSCaseInsensitiveSearch].location != NSNotFound;
+		BOOL unrepresentable = decimal || integerOverflow;
+		if (error) *error = MADQLErrorMake(unrepresentable ? MADQLErrorUnrepresentable : MADQLErrorInternal,
+										   unrepresentable ? @"E_UNREPRESENTABLE" : @"E_INTERNAL",
 										   [NSString stringWithFormat: @"The local query for '%@' failed: %@",
 											query.symbol, message],
 										   @"execute", nil, query.symbol);
@@ -1446,7 +1460,7 @@ static void MADQLDecimalAverageFinal(sqlite3_context *context) {
 	index = 0;
 	for (MADQLOutput *output in query.outputs) {
 		NSString *sqlAlias = sqlAliasByAlias[output.inputAlias];
-		NSString *field = [database newSafeIdentifier: output.fieldName];
+		NSString *field = [database newSafeFieldIdentifier: output.fieldName];
 		[projections addObject: [NSString stringWithFormat: @"%@.%@ AS %@",
 								 sqlAlias, field, [database newSafeIdentifier:
 												   [NSString stringWithFormat: @"o%lu", (unsigned long)index]]]];
@@ -1458,9 +1472,9 @@ static void MADQLDecimalAverageFinal(sqlite3_context *context) {
 	[from appendFormat: @"%@ AS %@", [database newSafeIdentifier: first.name], sqlAliasByAlias[first.alias]];
 	for (MADQLJoin *join in query.joins) {
 		NSString *left = [NSString stringWithFormat: @"%@.%@",
-						  sqlAliasByAlias[join.leftAlias], [database newSafeIdentifier: join.leftField]];
+						  sqlAliasByAlias[join.leftAlias], [database newSafeFieldIdentifier: join.leftField]];
 		NSString *right = [NSString stringWithFormat: @"%@.%@",
-						   sqlAliasByAlias[join.rightAlias], [database newSafeIdentifier: join.rightField]];
+						   sqlAliasByAlias[join.rightAlias], [database newSafeFieldIdentifier: join.rightField]];
 		[from appendFormat: @"\n%@ %@ AS %@ ON %@ = %@",
 			MADQLStringForJoinSQL(join.kind),
 			[database newSafeIdentifier: join.input.name],
@@ -1475,7 +1489,7 @@ static void MADQLDecimalAverageFinal(sqlite3_context *context) {
 		NSMutableArray<NSString *> *terms = [NSMutableArray array];
 		for (MADQLOrdering *ordering in query.orderings) {
 			NSString *alias = sqlAliasByAlias[ordering.inputAlias];
-			NSString *field = [database newSafeIdentifier: ordering.fieldName];
+			NSString *field = [database newSafeFieldIdentifier: ordering.fieldName];
 			[terms addObject: [NSString stringWithFormat: @"%@.%@ %@", alias, field,
 							   ordering.ascending ? @"ASC" : @"DESC"]];
 		}
@@ -1516,7 +1530,7 @@ static void MADQLDecimalAverageFinal(sqlite3_context *context) {
 		NSArray<NSString *> *parts = [reference componentsSeparatedByString: @"."];
 		if (parts.count != 2) continue;
 		NSString *alias = sqlAliasByAlias[parts[0]];
-		NSString *field = [database newSafeIdentifier: parts[1]];
+		NSString *field = [database newSafeFieldIdentifier: parts[1]];
 		NSString *name = [NSString stringWithFormat: @"f%lu", (unsigned long)aliases.count];
 		[projections addObject: [NSString stringWithFormat: @"%@.%@ AS %@",
 								 alias, field, [database newSafeIdentifier: name]]];
@@ -1534,9 +1548,9 @@ static void MADQLDecimalAverageFinal(sqlite3_context *context) {
 	[from appendFormat: @"%@ AS %@", [database newSafeIdentifier: first.name], sqlAliasByAlias[first.alias]];
 	for (MADQLJoin *join in query.joins) {
 		NSString *left = [NSString stringWithFormat: @"%@.%@",
-						  sqlAliasByAlias[join.leftAlias], [database newSafeIdentifier: join.leftField]];
+						  sqlAliasByAlias[join.leftAlias], [database newSafeFieldIdentifier: join.leftField]];
 		NSString *right = [NSString stringWithFormat: @"%@.%@",
-						   sqlAliasByAlias[join.rightAlias], [database newSafeIdentifier: join.rightField]];
+						   sqlAliasByAlias[join.rightAlias], [database newSafeFieldIdentifier: join.rightField]];
 		[from appendFormat: @"\n%@ %@ AS %@ ON %@ = %@",
 			MADQLStringForJoinSQL(join.kind),
 			[database newSafeIdentifier: join.input.name],
@@ -1568,11 +1582,11 @@ static void MADQLDecimalAverageFinal(sqlite3_context *context) {
 	NSMutableArray<NSString *> *terms = [NSMutableArray array];
 	for (MADQLPredicate *predicate in query.predicates) {
 		NSString *left = [NSString stringWithFormat: @"%@.%@",
-						  sqlAliasByAlias[predicate.leftAlias], [database newSafeIdentifier: predicate.leftField]];
+						  sqlAliasByAlias[predicate.leftAlias], [database newSafeFieldIdentifier: predicate.leftField]];
 		NSString *right = nil;
 		if (predicate.rightAlias != nil) {
 			right = [NSString stringWithFormat: @"%@.%@",
-					 sqlAliasByAlias[predicate.rightAlias], [database newSafeIdentifier: predicate.rightField]];
+					 sqlAliasByAlias[predicate.rightAlias], [database newSafeFieldIdentifier: predicate.rightField]];
 		} else {
 			right = [database newSafeLiteral: predicate.literalValue ?: @""];
 		}
