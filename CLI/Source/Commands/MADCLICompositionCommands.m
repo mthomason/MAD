@@ -366,7 +366,7 @@ MADCLIOutcome *MADCLIComposeInitCommand(MADCLIContext *context, NSError **error)
 							 @"nodes": @[], @"root": @"" };
 	NSError *jsonError = nil;
 	NSData *data = [NSJSONSerialization dataWithJSONObject: model
-												   options: NSJSONWritingPrettyPrinted | NSJSONWritingSortedKeys
+												   options: NSJSONWritingPrettyPrinted | MADCLIJSONSortedWritingOptions()
 													 error: &jsonError];
 	if (data == nil) {
 		return MADCLIAuthoringFailureOutcome(jsonError, @"E_OUTPUT", @"output");

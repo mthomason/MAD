@@ -483,6 +483,27 @@ static void testIntegerOutputRejectsNonIntegralValue(void) {
 				   "the non-integral value is E_UNREPRESENTABLE");
 }
 
+
+static void testNonFiniteNumberIsUnrepresentable(void) {
+	NSURL *billing = MADQLCreateSQLiteFile(@"non-finite.sqlite3", @[
+		@"CREATE TABLE Measurement (Value REAL);",
+		@"INSERT INTO Measurement VALUES (1e999);",
+	]);
+	MADQLProgram *program = MADQLParseOrFail(
+		@"MADQL 1; SOURCE s; QUERY q ON s AS SELECT Measurement.Value AS value FROM Measurement; ROOT q;");
+	MADQLSourceDescriptor *source = MADQLSQLiteSource(@"s", billing);
+	MADQLTestProvider *provider = [[MADQLTestProvider alloc] init];
+	provider.urls = @{ @"s": billing };
+	MADQLExecutor *executor = [[MADQLExecutor alloc] initWithProgram: program
+															  bindings: @{ @"s": source }
+															  provider: provider
+															   options: nil];
+	NSError *error = nil;
+	MAD_PASS([executor executeWithError: &error] == nil, "a non-finite number fails");
+	MAD_PASS_EQUAL(error.userInfo[MADQLDiagnosticCodeErrorKey], @"E_UNREPRESENTABLE",
+				   "a non-finite number is E_UNREPRESENTABLE");
+}
+
 static void testAverageReportsSixPlacesForAnExactWholeResult(void) {
 	NSURL *billing = MADQLCreateSQLiteFile(@"average-scale.sqlite3", @[
 		@"CREATE TABLE Invoice (Total TEXT);",
@@ -607,6 +628,7 @@ MAD_TEST_MAIN("MADQLTests",
 	MAD_TEST(testIntegerSumOverflowIsUnrepresentable),
 	MAD_TEST(testDecimalAggregateRejectsMalformedLiterals),
 	MAD_TEST(testIntegerOutputRejectsNonIntegralValue),
+	MAD_TEST(testNonFiniteNumberIsUnrepresentable),
 	MAD_TEST(testAverageReportsSixPlacesForAnExactWholeResult),
 	MAD_TEST(testEnumAndSetTypeNamesAreText),
 	MAD_TEST(testRowCeilingFailsWithoutPartialSuccess),

@@ -52,6 +52,11 @@ FOUNDATION_EXPORT BOOL MADCLIWriteArtifact(NSData *data,
 FOUNDATION_EXPORT NSData * _Nullable MADCLIJSONLine(id object,
 													NSError * _Nullable * _Nullable error);
 
+/// `NSJSONWritingSortedKeys` where Foundation declares it (Apple), zero where
+/// it does not (GNUstep Base).  Every artifact writer uses this so the option
+/// list is written once.
+FOUNDATION_EXPORT NSJSONWritingOptions MADCLIJSONSortedWritingOptions(void);
+
 /// "query 2 'sales'" style location for a diagnostic.
 FOUNDATION_EXPORT NSString *MADCLILocation(NSString * _Nullable query, NSString * _Nullable field);
 

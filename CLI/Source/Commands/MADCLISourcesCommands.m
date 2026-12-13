@@ -455,7 +455,7 @@ MADCLIOutcome *MADCLISourcesCompareCommand(MADCLIContext *context, NSError **err
 	MADCLISourcesSelection *selection = MADCLISourcesSelect(model, document.fileURL, sourceKey, error);
 	if (selection == nil) return MADCLIAuthoringFailureOutcome(error ? *error : nil, @"E_INPUT", @"select");
 	NSString *snapshotPath = [context resolvePath: snapshotOption];
-	NSData *snapshotData = [NSData dataWithContentsOfFile: snapshotPath options: 0 error: NULL];
+	NSData *snapshotData = [NSData dataWithContentsOfURL: [NSURL fileURLWithPath: snapshotPath] options: 0 error: NULL];
 	if (snapshotData == nil) {
 		return MADCLIAuthoringFailureOutcome(MADCLIAuthoringError(@"E_INPUT",
 			[NSString stringWithFormat: @"The snapshot '%@' could not be read.", snapshotOption], @"snapshot"),
@@ -556,7 +556,7 @@ MADCLIOutcome *MADCLISourcesCheckCommand(MADCLIContext *context, NSError **error
 	NSDictionary *plan = MADCLIStrictJSONObjectFromFile([context resolvePath: context.operands.firstObject], &readError);
 	if (plan == nil) return MADCLIAuthoringFailureOutcome(readError, @"E_INPUT", @"read");
 	NSString *documentPath = [context resolvePath: against];
-	NSData *snapshotData = [NSData dataWithContentsOfFile: [context resolvePath: snapshotOption] options: 0 error: NULL];
+	NSData *snapshotData = [NSData dataWithContentsOfURL: [NSURL fileURLWithPath: [context resolvePath: snapshotOption]] options: 0 error: NULL];
 	MADCLISourceSnapshot *snapshot = snapshotData != nil ? MADCLISnapshotFromData(snapshotData, &readError) : nil;
 	if (snapshot == nil) {
 		return MADCLIAuthoringFailureOutcome(readError ?: MADCLIAuthoringError(@"E_INPUT",
@@ -645,7 +645,7 @@ MADCLIOutcome *MADCLISourcesApplyCommand(MADCLIContext *context, NSError **error
 	NSDictionary *plan = MADCLIStrictJSONObjectFromFile([context resolvePath: context.operands.firstObject], &readError);
 	if (plan == nil) return MADCLIAuthoringFailureOutcome(readError, @"E_INPUT", @"read");
 	NSString *snapshotPath = [context resolvePath: snapshotOption];
-	NSData *snapshotData = [NSData dataWithContentsOfFile: snapshotPath options: 0 error: NULL];
+	NSData *snapshotData = [NSData dataWithContentsOfURL: [NSURL fileURLWithPath: snapshotPath] options: 0 error: NULL];
 	MADCLISourceSnapshot *snapshot = snapshotData != nil ? MADCLISnapshotFromData(snapshotData, &readError) : nil;
 	if (snapshot == nil) {
 		return MADCLIAuthoringFailureOutcome(readError ?: MADCLIAuthoringError(@"E_INPUT",

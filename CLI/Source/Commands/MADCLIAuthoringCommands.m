@@ -186,7 +186,7 @@ static NSString *MADCLIAuthoringReadPath(NSString *path, NSError **error) {
 		}
 		data = buffer;
 	} else {
-		data = [NSData dataWithContentsOfFile: path options: 0 error: NULL];
+		data = [NSData dataWithContentsOfURL: [NSURL fileURLWithPath: path] options: 0 error: NULL];
 	}
 	if (data == nil) {
 		if (error) *error = MADCLIAuthoringInputError(
@@ -329,7 +329,7 @@ NSDictionary<NSString *, MADCLISourceSnapshot *> *MADCLIAuthoringSchemasForProgr
 		for (NSString *path in snapshotPaths) {
 			NSError *error = nil;
 			NSString *resolved = [context resolvePath: path];
-			NSData *data = [NSData dataWithContentsOfFile: resolved options: 0 error: NULL];
+			NSData *data = [NSData dataWithContentsOfURL: [NSURL fileURLWithPath: resolved] options: 0 error: NULL];
 			MADCLISourceSnapshot *snapshot = data != nil ? MADCLISnapshotFromData(data, &error) : nil;
 			if (snapshot == nil) {
 				if (failure) *failure = MADCLIAuthoringFailure(error ?: MADCLIAuthoringInputError(
@@ -594,7 +594,7 @@ static MADCLIOutcome *MADCLIMadQLSaveCommand(MADCLIContext *context, NSError **e
 																	 schemas: schemas
 																	   error: &buildError];
 	if (document == nil) return MADCLIAuthoringFailure(buildError, @"E_UNREPRESENTABLE", @"save");
-	NSData *bytes = [NSData dataWithContentsOfFile: out options: 0 error: NULL];
+	NSData *bytes = [NSData dataWithContentsOfURL: [NSURL fileURLWithPath: out] options: 0 error: NULL];
 	RptqDocument *model = [RptqDocument newDocumentReadFromManagedObjectContext: document.storeContext];
 	RptqQuery *root = model.rootQuery ?: model.defaultDatabase.defaultQuery;
 	NSMutableArray<NSString *> *outputs = [NSMutableArray array];

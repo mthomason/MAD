@@ -289,7 +289,11 @@ static void testObjectValueConversionCoversAllDataTypes(void) {
 	NSDecimalNumber *decVal = [MADDatabasePostgres objectValueForCString:"99.95" isNull:NO dataType:MADDataTypeDecimal];
 	MAD_PASS_EQUAL(decVal, [NSDecimalNumber decimalNumberWithString:@"99.95"], "decimal 99.95 parses");
 	MAD_PASS_EQUAL([MADDatabasePostgres objectValueForCString:"NaN" isNull:NO dataType:MADDataTypeDecimal],
-				   [NSNull null], "NaN decimal maps to NSNull");
+				   @"NaN", "NaN decimal keeps the server token");
+	MAD_PASS_EQUAL([MADDatabasePostgres objectValueForCString:"Infinity" isNull:NO dataType:MADDataTypeDecimal],
+				   @"Infinity", "Infinity decimal keeps the server token");
+	MAD_PASS_EQUAL([MADDatabasePostgres objectValueForCString:"-Infinity" isNull:NO dataType:MADDataTypeDecimal],
+				   @"-Infinity", "-Infinity decimal keeps the server token");
 
 	MAD_PASS_EQUAL([MADDatabasePostgres objectValueForCString:"2026-10-28" isNull:NO dataType:MADDataTypeDate],
 				   @"2026-10-28", "date keeps the server calendar text");

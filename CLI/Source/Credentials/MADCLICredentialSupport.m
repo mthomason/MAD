@@ -18,6 +18,8 @@
 #import <MADFoundation/MADKeychainCredentialProvider.h>
 #elif defined(_WIN32)
 #import <MADFoundation/MADWindowsCredentialProvider.h>
+#elif defined(__linux__) && defined(MAD_HAVE_LIBSECRET)
+#import <MADFoundation/MADLinuxSecretServiceCredentialProvider.h>
 #endif
 
 @implementation MADCLICredentialRequest

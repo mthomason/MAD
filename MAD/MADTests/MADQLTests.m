@@ -554,6 +554,26 @@ static NSString *MADQLDiagnosticCode(NSString *text) {
 	XCTAssertEqualObjects(error.userInfo[MADQLDiagnosticCodeErrorKey], @"E_UNREPRESENTABLE");
 }
 
+
+- (void)testNonFiniteNumberIsUnrepresentable {
+	NSURL *billing = MADQLCreateSQLiteFile(@"non-finite.sqlite3", @[
+		@"CREATE TABLE Measurement (Value REAL);",
+		@"INSERT INTO Measurement VALUES (1e999);",
+	]);
+	MADQLProgram *program = MADQLParseOrFail(
+		@"MADQL 1; SOURCE s; QUERY q ON s AS SELECT Measurement.Value AS value FROM Measurement; ROOT q;");
+	MADQLSourceDescriptor *source = MADQLSQLiteSource(@"s", billing);
+	MADQLTestProvider *provider = [[MADQLTestProvider alloc] init];
+	provider.urls = @{ @"s": billing };
+	MADQLExecutor *executor = [[MADQLExecutor alloc] initWithProgram: program
+															  bindings: @{ @"s": source }
+															  provider: provider
+															   options: nil];
+	NSError *error = nil;
+	XCTAssertNil([executor executeWithError: &error]);
+	XCTAssertEqualObjects(error.userInfo[MADQLDiagnosticCodeErrorKey], @"E_UNREPRESENTABLE");
+}
+
 - (void)testAverageReportsSixPlacesForAnExactWholeResult {
 	NSURL *billing = MADQLCreateSQLiteFile(@"average-scale.sqlite3", @[
 		@"CREATE TABLE Invoice (Total TEXT);",

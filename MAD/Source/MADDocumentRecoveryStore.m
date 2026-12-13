@@ -136,8 +136,15 @@ static BOOL MADRecoveryWriteAtomic(NSData *data, NSURL *url, NSError **error) {
 }
 
 static NSData *MADRecoveryJSON(id object, NSError **error) {
+#if defined(__APPLE__)
+	// Sorted keys make the session metadata byte-stable for a given revision.
+	// GNUstep Base does not declare the option; its object order is used there.
+	NSJSONWritingOptions options = NSJSONWritingSortedKeys;
+#else
+	NSJSONWritingOptions options = 0;
+#endif
 	NSData *data = [NSJSONSerialization dataWithJSONObject: object
-												   options: NSJSONWritingSortedKeys
+												   options: options
 													 error: error];
 	if (data == nil) return nil;
 	NSMutableData *line = [data mutableCopy];
@@ -196,6 +203,13 @@ static NSDate *MADRecoveryDate(NSString *text) {
 @implementation MADDocumentRecoveryStore
 
 + (instancetype)defaultStore {
+	// Tests, the serve process and embedders may isolate recovery storage.  The
+	// override is a directory the caller owns; it never changes what a document
+	// or credential provider treats as the user's storage.
+	NSString *override = [NSProcessInfo processInfo].environment[@"MAD_RECOVERY_DIR"];
+	if (override.length > 0) {
+		return [[self alloc] initWithDirectory: [NSURL fileURLWithPath: override isDirectory: YES]];
+	}
 	NSString *base = nil;
 #if defined(_WIN32)
 	base = [NSProcessInfo processInfo].environment[@"LOCALAPPDATA"];
@@ -423,8 +437,15 @@ static NSDate *MADRecoveryDate(NSString *text) {
 	if (![metadata[@"version"] isEqual: @1] || ![metadata[@"sessionId"] isKindOfClass: [NSString class]]) {
 		return nil;
 	}
+	NSString *sessionID = metadata[@"sessionId"];
+	// The session identifier names the directory a discard removes.  Accept only
+	// a UUID that matches this directory, never a path read from the file.
+	if ([[NSUUID alloc] initWithUUIDString: sessionID] == nil ||
+		![sessionID isEqualToString: directory.lastPathComponent]) {
+		return nil;
+	}
 	MADRecoverySession *session = [[MADRecoverySession alloc] init];
-	session.sessionID = metadata[@"sessionId"];
+	session.sessionID = sessionID;
 	session.displayName = [metadata[@"name"] isKindOfClass: [NSString class]] ? metadata[@"name"] : @"Untitled";
 	if ([metadata[@"sourcePath"] isKindOfClass: [NSString class]]) {
 		session.sourceURL = [NSURL fileURLWithPath: metadata[@"sourcePath"]];
@@ -449,8 +470,15 @@ static NSDate *MADRecoveryDate(NSString *text) {
 		NSDate *leaseDate = MADRecoveryDate(lease[@"updatedAt"]);
 		BOOL sameHost = [host isKindOfClass: [NSString class]] && [host isEqualToString: MADRecoveryHostName()];
 		BOOL recent = leaseDate != nil && [[NSDate date] timeIntervalSinceDate: leaseDate] < 300.0;
-		if (sameHost && [pid isKindOfClass: [NSNumber class]] && recent &&
-			MADRecoveryProcessIsAlive(pid.longLongValue) && pid.longLongValue != MADRecoveryProcessIdentifier()) {
+		BOOL ownProcess = [pid isKindOfClass: [NSNumber class]] &&
+			pid.longLongValue == MADRecoveryProcessIdentifier();
+		// A session owned by this process is live by definition; one owned by
+		// another process is live only while its lease is recent and the process
+		// still exists.
+		if (sameHost && ownProcess) {
+			session.live = YES;
+		} else if (sameHost && [pid isKindOfClass: [NSNumber class]] && recent &&
+				   MADRecoveryProcessIsAlive(pid.longLongValue)) {
 			session.live = YES;
 		}
 	}
@@ -478,8 +506,9 @@ static NSDate *MADRecoveryDate(NSString *text) {
 }
 
 - (BOOL)discardSession:(MADRecoverySession *)session error:(NSError **)error {
-	if (session == nil || session.sessionID.length == 0) {
-		if (error) *error = MADRecoveryError(MADDocumentRecoveryErrorInvalidSession, @"No session is open.");
+	if (session == nil || session.sessionID.length == 0 ||
+		[[NSUUID alloc] initWithUUIDString: session.sessionID] == nil) {
+		if (error) *error = MADRecoveryError(MADDocumentRecoveryErrorInvalidSession, @"No valid session is open.");
 		return NO;
 	}
 	return [[NSFileManager defaultManager] removeItemAtURL: [self sessionURL: session.sessionID] error: error];

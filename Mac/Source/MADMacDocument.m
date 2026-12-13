@@ -1202,7 +1202,8 @@ static NSString *MADMacDocumentDigest(NSURL *url) {
 		if (error) *error = [NSError errorWithDomain: MADDocumentRecoveryErrorDomain
 												code: MADDocumentRecoveryErrorInvalidSession
 											userInfo: @{ NSLocalizedDescriptionKey:
-															 @"No recovery session is open." }];
+															 NSLocalizedString(@"No recovery session is open.",
+																@"Error: a recovery checkpoint was requested with no session.") }];
 		return NO;
 	}
 	NSUInteger revision = self.managedObjectContext.changeRevision;

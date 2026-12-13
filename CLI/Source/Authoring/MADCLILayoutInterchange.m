@@ -1018,10 +1018,13 @@ static NSArray<RptqDocumentSection *> *MADCLIOrderedSections(MADHeadlessDocument
 					BOOL textKind = [kind isEqualToString: @"LabelDynamic"] ||
 						[kind isEqualToString: @"Aggregate"] || [kind isEqualToString: @"GroupKey"];
 					NSString *text = line[@"text"];
-					if (textKind && (![text isKindOfClass: [NSString class]] || text.length == 0)) {
+					// A bound value may legitimately resolve to NULL or have no value
+					// on this row; the renderer then omits `text` entirely.  Only an
+					// explicit empty string is a rendering defect.
+					if (textKind && [text isKindOfClass: [NSString class]] && text.length == 0) {
 						[issues addObject: @{ @"severity": @"warning", @"code": @"empty-text",
 											  @"page": @(index), @"kind": kind,
-											  @"message": @"A bound element resolved to no text." }];
+											  @"message": @"A bound element rendered an empty string." }];
 					}
 				}
 			}

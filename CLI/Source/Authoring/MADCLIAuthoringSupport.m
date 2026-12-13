@@ -369,7 +369,7 @@ id MADCLIStrictJSONObjectFromData(NSData *data, NSError **error) {
 }
 
 id MADCLIStrictJSONObjectFromFile(NSString *path, NSError **error) {
-	NSData *data = [NSData dataWithContentsOfFile: path options: 0 error: NULL];
+	NSData *data = [NSData dataWithContentsOfURL: [NSURL fileURLWithPath: path] options: 0 error: NULL];
 	if (data == nil) {
 		if (error) *error = MADCLIAuthoringError(@"E_INPUT",
 			[NSString stringWithFormat: @"The file '%@' could not be read.", path], @"read");
@@ -385,10 +385,18 @@ NSString *MADCLIFileDigest(NSURL *url) {
 	return data != nil ? [MADSHA256 hexStringForDigest: [MADSHA256 digestOfData: data]] : nil;
 }
 
+NSJSONWritingOptions MADCLIJSONSortedWritingOptions(void) {
+#if defined(__APPLE__)
+	return NSJSONWritingSortedKeys;
+#else
+	return 0;
+#endif
+}
+
 NSData *MADCLIJSONLine(id object, NSError **error) {
 	NSError *jsonError = nil;
 	NSData *data = [NSJSONSerialization dataWithJSONObject: object
-												   options: NSJSONWritingSortedKeys
+												   options: MADCLIJSONSortedWritingOptions()
 													 error: &jsonError];
 	if (data == nil) {
 		if (error) *error = MADCLIAuthoringError(@"E_INTERNAL",

@@ -66,9 +66,9 @@ static NSMenuItem *MADAddMenuItem(NSMenu *menu, NSString *title, SEL action, NSS
 	alert.messageText = NSLocalizedString(@"Recover unsaved reports?", @"Recovery prompt title.");
 	MADRecoverySession *first = sessions.firstObject;
 	alert.informativeText = [NSString stringWithFormat:
-		NSLocalizedString(@"%lu unsaved report%@ can be recovered. The most recent is \"%@\", last changed %@. The original documents were not modified.",
+		NSLocalizedString(@"%1$lu unsaved report(s) can be recovered. The most recent is \"%2$@\", last changed %3$@. The original documents were not modified.",
 						  @"Recovery prompt detail."),
-		(unsigned long)sessions.count, sessions.count == 1 ? @"" : @"s",
+		(unsigned long)sessions.count,
 		first.displayName ?: NSLocalizedString(@"Untitled", @"An unnamed report."),
 		[NSDateFormatter localizedStringFromDate: first.updatedAt
 									   dateStyle: NSDateFormatterMediumStyle
