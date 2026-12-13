@@ -16,6 +16,11 @@
 static NSString * const MADEndpointConformanceDigest =
 	@"f1d2f806028b861a14ce735f43abd91c49039ff646ac98f1a9451bd9a4eeb076";
 
+// The same endpoint with the anchor 64 x "a": "MAD-ENDPOINT-V2", a zero byte,
+// the ordered length-prefixed fields, then the anchor digest as the last field.
+static NSString * const MADEndpointV2ConformanceDigest =
+	@"32497db35060d75a085a221b849cb09ffd6aa09073b558eb1e611857e56d302e";
+
 @interface MADEndpointTests : XCTestCase
 @end
 
@@ -423,6 +428,7 @@ static NSString * const MADEndpointConformanceDigest =
 	XCTAssertNotNil(endpoint, @"endpoint error: %@", error);
 	XCTAssertEqual(endpoint.fingerprintVersion, 2);
 	XCTAssertEqualObjects(endpoint.trustAnchorSha256, anchor);
+	XCTAssertEqualObjects(endpoint.endpointSHA256, MADEndpointV2ConformanceDigest);
 	XCTAssertNotEqualObjects(endpoint.endpointSHA256, MADEndpointConformanceDigest);
 
 	NSDictionary *portable = [endpoint portableDictionary];
