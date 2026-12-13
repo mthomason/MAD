@@ -91,8 +91,9 @@ the receipt named the file. That is removed:
   changed on disk after the session opened it;
 * a save of an unchanged definition is a no-op, so it cannot invalidate a
   receipt without changing the definition;
-* a session preview is never promoted by save; the next refresh under the saved
-  definition publishes it.
+* a session preview is promoted by save only when it is a complete execution of
+  the saved definition with every identity proven equal; otherwise the next
+  refresh under the saved definition publishes it.
 
 The record for sessions, recovery boundaries and the ownership rules is
 [`MAD_DOCUMENT_LIFECYCLE.md`](MAD_DOCUMENT_LIFECYCLE.md).
