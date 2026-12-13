@@ -2184,7 +2184,9 @@ static BOOL MADCLICheckResultAge(MADCLIContext *context,
 		if (error) *error = ageError ?: MADCLIUsageError(@"--max-age-seconds needs a non-negative number.");
 		return NO;
 	}
-	NSDate *published = MADCLIPublicationTime(document.currentResult);
+	NSString *publishedText = MADCLIPublicationTime(document.currentResult);
+	NSDate *published = publishedText != nil
+		? MADCLIManifestPublishedAt(@{ @"publishedAt": publishedText }) : nil;
 	if (published == nil) {
 		NSDictionary *manifest = MADCLIReadGenerationManifest(document, NULL);
 		published = manifest != nil ? MADCLIManifestPublishedAt(manifest) : nil;
