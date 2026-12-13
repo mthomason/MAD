@@ -328,7 +328,8 @@ static void MADApplyDocumentTransport(id<MADDocumentDataProtocol> document,
 @property (nonatomic, assign) BOOL composing;                    // YES when it joins children, NO for a leaf
 @property (nonatomic, strong) RptqQuery *query;                  // held for a composing compile
 @property (nonatomic, strong) MADDatabase *database;             // a leaf's own dialect; a composing node's scratch SQLite
-@property (nonatomic, copy) NSString *sql;                       // a leaf's pre-compiled SELECT
+@property (nonatomic, copy) NSArray<RptqQueryField *> *requiredFields; // a leaf's required projection fields
+@property (nonatomic, copy) NSString *sql;                       // a leaf's SELECT, compiled on its live session
 @property (nonatomic, copy) NSArray<NSString *> *fieldKeys;      // a leaf's projection keys, in order
 @property (nonatomic, copy) NSArray<NSNumber *> *childIdentifiers; // a composing node's children, in attach order
 @property (nonatomic, strong) MADDataResult *result;             // the published node result, after it runs
@@ -475,14 +476,10 @@ static void MADApplyDocumentTransport(id<MADDocumentDataProtocol> document,
 					}
 				}
 
-				MADQueryFull *query = [[MADQueryFull alloc] initWithQuery: node andQueryLimit: NSUIntegerMax];
-				query.database = database;
-				query.requiredQueryFields = requiredFields.count > 0 ? requiredFields : nil;
-				NSError *sqlError = nil;
-				NSString *sql = [query copySQLWithManagedObjectContext: document.storeContext error: &sqlError];
-				if (sql.length == 0) { resolveError = sqlError; return; }
-				plan.sql = sql;
-				plan.fieldKeys = query.fieldKeys;
+				// The SELECT is compiled after this leaf connects, so a driver whose
+				// literal escaping depends on the live session escapes for the session
+				// that will execute it.  Only the projection requirement is planned here.
+				plan.requiredFields = requiredFields.count > 0 ? requiredFields : nil;
 			}
 			[plans addObject: plan];
 			byId[@(node.identifier)] = plan;
@@ -686,6 +683,33 @@ static void MADApplyDocumentTransport(id<MADDocumentDataProtocol> document,
 		[self finishWithError: sourceError];
 		return nil;
 	}
+
+	// Compile the SELECT now that the session is open: MySQL and PostgreSQL
+	// escape a literal through the live connection, so a filter value has to be
+	// escaped the way the session that executes it reads.  Compiling during the
+	// planning pass would use the driver's sessionless fallback for every leaf.
+	NSError *sqlError = nil;
+	MADQueryFull *compiler = [[MADQueryFull alloc] initWithQuery: plan.query andQueryLimit: NSUIntegerMax];
+	compiler.database = database;
+	compiler.requiredQueryFields = plan.requiredFields;
+	NSString *sql = [compiler copySQLWithManagedObjectContext: _document.storeContext error: &sqlError];
+	if (sql.length == 0) {
+		[database closeConnection: dbconn];
+		NSMutableDictionary *userInfo = [NSMutableDictionary dictionary];
+		userInfo[NSLocalizedDescriptionKey] = [NSString stringWithFormat:
+			NSLocalizedString(@"The source '%1$@' failed: %2$@", @"Source query failure."),
+			plan.name, (sqlError.localizedDescription ?: NSLocalizedString(@"the query could not be compiled", @"Query compilation failure."))];
+		if (plan.name.length > 0) userInfo[MADOperationRefreshSourceNameKey] = plan.name;
+		if (connectionString.length > 0) userInfo[MADOperationRefreshSourceConnectionStringKey] = connectionString;
+		userInfo[MADOperationRefreshSourceQueryIdentifierKey] = @(plan.identifier);
+		if (sqlError != nil) userInfo[NSUnderlyingErrorKey] = sqlError;
+		[self finishWithError:[NSError errorWithDomain: MADOperationRefreshErrorDomain
+												   code: errExecute
+											   userInfo: userInfo]];
+		return nil;
+	}
+	plan.sql = sql;
+	plan.fieldKeys = compiler.fieldKeys;
 
 	NSString *identifier = NSUUID.UUID.UUIDString;
 	MADDataTableFast *table = [[MADDataTableFast alloc] initWithId: identifier.hash cacheDirectory: cacheDirectory];

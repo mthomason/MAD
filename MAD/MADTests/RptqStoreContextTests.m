@@ -541,6 +541,24 @@
 						 @"an attribute set advances the working revision");
 }
 
+- (void)testQueryRevisionIgnoresLayoutEditsAndTracksTheQueryGraph {
+	RptqStoreContext *context = [self openContextAtPath:@"query-revision.sqlite"];
+	XCTAssertTrue([context loadAllWithError:NULL]);
+	NSUInteger start = context.queryRevision;
+
+	RptqObject *section = [context insertObjectForEntity:@"RptqDocumentSection" identifier:11];
+	XCTAssertGreaterThan(context.changeRevision, start,
+						 @"a layout insert advances the edit revision");
+	XCTAssertEqual(context.queryRevision, start,
+				   @"a layout insert leaves the query revision alone");
+
+	RptqObject *table = [context insertObjectForEntity:@"RptqQueryTable" identifier:12];
+	XCTAssertGreaterThan(context.queryRevision, start,
+						 @"a query-graph insert advances the query revision");
+	XCTAssertNotNil(section);
+	XCTAssertNotNil(table);
+}
+
 - (void)testSettingTheSameValueDoesNotDirtyTheRow {
 	RptqStoreContext *context = [self savedContextAtPath:@"same-value.sqlite"];
 	RptqObject *customers = [context objectForEntity:@"RptqDatabaseSchemaTable" identifier:11];

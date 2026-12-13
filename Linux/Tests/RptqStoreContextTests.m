@@ -517,6 +517,23 @@ static void testChangeRevisionTracksEditsAndSurvivesSave(void) {
 	removeTempDirectory(directory);
 }
 
+static void testQueryRevisionIgnoresLayoutEditsAndTracksTheQueryGraph(void) {
+	NSURL *directory = makeTempDirectory();
+	RptqStoreContext *context = openContextAtPath(directory, @"query-revision.sqlite");
+	MAD_PASS([context loadAllWithError:NULL], "the context loads");
+	NSUInteger start = context.queryRevision;
+
+	RptqObject *section = [context insertObjectForEntity:@"RptqDocumentSection" identifier:11];
+	MAD_PASS(context.changeRevision > start, "a layout insert advances the edit revision");
+	MAD_PASS(context.queryRevision == start, "a layout insert leaves the query revision alone");
+
+	RptqObject *table = [context insertObjectForEntity:@"RptqQueryTable" identifier:12];
+	MAD_PASS(context.queryRevision > start, "a query-graph insert advances the query revision");
+	MAD_PASS(section != nil && table != nil, "both inserts answer an object");
+
+	removeTempDirectory(directory);
+}
+
 static void testSettingTheSameValueDoesNotDirtyTheRow(void) {
 	NSURL *directory = makeTempDirectory();
 	RptqStoreContext *context = savedContextAtPath(directory, @"same-value.sqlite");
@@ -1856,6 +1873,7 @@ MAD_TEST_MAIN("RptqStoreContextTests",
 	MAD_TEST(testOwnerEntityInsertStillMintsPastItsTableMaximum),
 	MAD_TEST(testHasChangesTracksInsertEditAndSave),
 	MAD_TEST(testChangeRevisionTracksEditsAndSurvivesSave),
+	MAD_TEST(testQueryRevisionIgnoresLayoutEditsAndTracksTheQueryGraph),
 	MAD_TEST(testSettingTheSameValueDoesNotDirtyTheRow),
 	MAD_TEST(testACleanSaveLeavesTheStoreFileUntouched),
 	MAD_TEST(testOnePropertyChangeWritesOnlyThatRow),
