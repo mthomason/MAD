@@ -351,7 +351,7 @@ static void testRefreshIsSilentWhenTheLastMatchingFileIsGone(void) {
 
 #pragma mark - remove / duplicate / rename
 
-static void testRemoveReportsTheURLAsUpdatedNotRemoved(void) {
+static void testRemoveReportsTheURLAsRemoved(void) {
 	MADCoordinatorBeginTest();
 	MADLocalFileCoordinator *coordinator = MADCoordinator();
 	MADRecordingFileCoordinatorDelegate *delegate = [[MADRecordingFileCoordinatorDelegate alloc] init];
@@ -363,10 +363,10 @@ static void testRemoveReportsTheURLAsUpdatedNotRemoved(void) {
 	[coordinator removeFileAtURL:URL];
 	MAD_PASS([delegate waitForRecordWithTimeout:5.0], "the remove is reported");
 
-	// The success branch hands the arrays over swapped.  The file is deleted,
-	// but the delegate is told the URL was updated.
-	MAD_PASS_EQUAL(delegate.lastUpdatedURLs, @[URL], "the URL is reported as updated");
-	MAD_PASS_EQUAL(delegate.lastRemovedURLs, @[], "nothing is reported as removed");
+	// The remove success branch reports the URL in the removed list, not as an
+	// update.
+	MAD_PASS_EQUAL(delegate.lastUpdatedURLs, @[], "no URL is reported as updated");
+	MAD_PASS_EQUAL(delegate.lastRemovedURLs, @[URL], "the URL is reported as removed");
 	MAD_PASS_EQUAL(delegate.lastInsertedURLs, @[], "nothing is inserted");
 	MAD_PASS(![[NSFileManager defaultManager] fileExistsAtPath:(URL.path ?: @"")], "the file is gone");
 
@@ -442,7 +442,7 @@ MAD_TEST_MAIN("MADLocalFileCoordinatorTests",
 	MAD_TEST(testRefreshReportsANewFileAsInsertedAndRunsTheFirstQueryHandler),
 	MAD_TEST(testRefreshReportsARemovedFileWhenFilesRemain),
 	MAD_TEST(testRefreshIsSilentWhenTheLastMatchingFileIsGone),
-	MAD_TEST(testRemoveReportsTheURLAsUpdatedNotRemoved),
+	MAD_TEST(testRemoveReportsTheURLAsRemoved),
 	MAD_TEST(testRemoveOfAMissingFileReportsAFailure),
 	MAD_TEST(testDuplicateReportsTheCopyAsInserted),
 	MAD_TEST(testRenameReportsTheOldURLRemovedAndTheNewURLInserted));
