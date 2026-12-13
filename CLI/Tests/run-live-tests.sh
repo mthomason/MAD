@@ -617,22 +617,31 @@ EOF
 		if [[ -f "${WORK}/pg/pgdoc.mad" ]]; then
 			if python3 -I - "${MAD}" "${WORK}/pg/pgdoc.mad" "${PG_HOST}" "${PG_PORT}" \
 				"${PG_DATABASE}" "${PG_USER}" "${PG_PASSWORD}" "${PG_CA}" <<'PY'
-import json, os, subprocess, sys
+import json, os, subprocess, sys, threading, time
 mad, doc, host, port, database, user, password, ca = sys.argv[1:9]
 env = dict(os.environ)
+# Standard output is the protocol channel; stderr is not read here, so it goes
+# to the void rather than filling a pipe and blocking serve.  A watchdog turns
+# a wedged child into a failure instead of an endless wait.
 process = subprocess.Popen([mad, "serve"], stdin=subprocess.PIPE,
-                           stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                           stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
                            text=True, bufsize=1, env=env)
+def watchdog():
+    time.sleep(180)
+    process.kill()
+    os._exit(3)
+threading.Thread(target=watchdog, daemon=True).start()
 request_id = 0
 def call(method, params=None):
     global request_id
     request_id += 1
+    print("serve check:", method, file=sys.stderr, flush=True)
     process.stdin.write(json.dumps({"id": request_id, "method": method,
                                     "params": params or {}}) + "\n")
     process.stdin.flush()
     line = process.stdout.readline()
     if not line:
-        raise SystemExit("serve exited: " + process.stderr.read())
+        raise SystemExit("serve exited before answering " + method)
     return json.loads(line)
 opened = call("open", {"path": doc, "host": host, "port": int(port),
                         "database": database, "transport": "verify-full", "ca": ca})
