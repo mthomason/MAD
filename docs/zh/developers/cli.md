@@ -22,7 +22,7 @@ lang: zh-CN
 - 现有报表：`inspect`、`schema`、`describe`、`query`、`validate`、`refresh`、`result`、`export`、`write`；
 - 凭据：`credentials status|add|list|check|remove|link|uses|rotate|enable|disable|delete|template`。
 
-这些命令是一个注册表（`MADCommandRegistry`）中的条目，`help`、`capabilities`、`contract` 和 `completion` 都从它生成。不在注册表中的命令无法运行。
+这些命令是一个注册表（`MADCLICommandRegistry`）中的条目，`help`、`capabilities`、`contract` 和 `completion` 都从它生成。不在注册表中的命令无法运行。
 
 **刻意推迟。** 文档创建和编辑（`create`、`madql save`、`madql emit`、`madql apply`、`layout`、`compose`、`labels`）、作业与投递（`job`）、交互式 `shell` 以及 `mcp` 属于 Stage 2 和 Stage 3。它们尚未实现，也不会被 `capabilities` 或 `contract` 公布。
 
@@ -53,7 +53,7 @@ CLI 都需要先具备。先做 UI 移植会是以昂贵的方式发现同样的
 mad <command> [subcommand] [options] [operands]
 ```
 
-命令是 `MADCommandRegistry` 中注册的最长路径。选项接受 `--name value` 和 `--name=value`，可以位于操作数之前或之后；`--` 结束选项解析；重复的标量选项是用法错误；未知选项是用法错误。`-o` 和 `-f` 分别被接受为 `--out` 和 `--format`。`mad <command> --help` 写出该命令的帮助并以 0 退出。
+命令是 `MADCLICommandRegistry` 中注册的最长路径。选项接受 `--name value` 和 `--name=value`，可以位于操作数之前或之后；`--` 结束选项解析；重复的标量选项是用法错误；未知选项是用法错误。`-o` 和 `-f` 分别被接受为 `--out` 和 `--format`。`mad <command> --help` 写出该命令的帮助并以 0 退出。
 
 全局选项：
 
@@ -315,7 +315,7 @@ CLI 附带一个消息注册表 `CLI/Resources/Messages.json`，其中为每个�
 - 无文档创建或编辑：`create`、`madql save`、`madql emit`、`madql apply`、`layout`、`compose`、`labels`、`diff` 和 `sources capture/compare/apply` 属于 Stage 2 和 Stage 3。
 - 无作业、交互式 shell 或智能体宿主：`job`、`shell` 和 `mcp` 未实现。
 - 无参数：`--param` 和 `--params` 以 `E_UNSUPPORTED` 拒绝。
-- SQL Server 无法通过 FreeTDS 验证证书链或服务器名称；托管的 `verify-full`/`verify-ca` 返回 `E_UNSUPPORTED`，`require` 仅加密。
+- SQL Server 无法通过 FreeTDS 要求加密或验证证书链或服务器名称；托管的 `require`、`verify-full` 和 `verify-ca` 返回 `E_UNSUPPORTED`。MySQL 的 `verify-full` 也会拒绝回环主机名，因为捆绑客户端在那里跳过主机名验证；请使用带可信证书的非回环名称。
 - 非根节点结果需要本构建写出的代收据；没有它，只有根的最新缓存可读。
 - 报表作用域的本地化（`--report-locale`、`--labels`、`--time-zone`）和标签翻译未实现。
 - CLI 帮助标题和命令摘要已翻译；个别选项说明和未编目的诊断回退为英文，等待母语者审校。
@@ -342,7 +342,7 @@ CLI 附带一个消息注册表 `CLI/Resources/Messages.json`，其中为每个�
 
 | 文件 | UIKit 用途 | 处置 |
 |---|---|---|
-| `MADApplication.{h,m}` | 一个 `UIApplication` 包装器 | CLI 不需要；从无头目标中排除 |
+| `MADApplication.{h,m}` | 一个 `UIApplication` 包装器 | 已包含；AppDelegate 返回 nil，UIKit 的使用受保护 |
 | `MADURLFactory.m:32` | `UIScreen.mainScreen.scale > 1.0` | 一处调用；非 iOS 返回 2.0 |
 | `MADOperation.m:550-563` | `beginBackgroundTaskWithName:` | 一项功能，由 `#if TARGET_OS_IPHONE` 保护 |
 

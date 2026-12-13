@@ -22,7 +22,7 @@ lang: ja-JP
 - 既存のレポート：`inspect`、`schema`、`describe`、`query`、`validate`、`refresh`、`result`、`export`、`write`；
 - 認証情報：`credentials status|add|list|check|remove|link|uses|rotate|enable|disable|delete|template`。
 
-コマンドは1つのレジストリ（`MADCommandRegistry`）のエントリであり、`help`、`capabilities`、`contract`、`completion`はそこから生成されます。レジストリにないコマンドは実行できません。
+コマンドは1つのレジストリ（`MADCLICommandRegistry`）のエントリであり、`help`、`capabilities`、`contract`、`completion`はそこから生成されます。レジストリにないコマンドは実行できません。
 
 **意図的に延期。** ドキュメントの作成と編集（`create`、`madql save`、`madql emit`、`madql apply`、`layout`、`compose`、`labels`）、ジョブと配信（`job`）、対話型`shell`、および`mcp`はステージ2と3に属します。それらは実装されておらず、`capabilities`や`contract`で広告もされません。
 
@@ -51,7 +51,7 @@ Macアプリケーションが存在するために必要なものすべて—�
 mad <command> [subcommand] [options] [operands]
 ```
 
-コマンドは`MADCommandRegistry`に登録された最長のパスです。オプションは`--name value`と`--name=value`を受け付け、オペランドの前後どちらでも置けます。`--`はオプション解析を終了します。反復されたスカラーオプションは使用法エラーで、未知のオプションも使用法エラーです。`-o`と`-f`は`--out`と`--format`の代わりに受け付けられます。`mad <command> --help`はそのコマンドのヘルプを書いて終了0で終わります。
+コマンドは`MADCLICommandRegistry`に登録された最長のパスです。オプションは`--name value`と`--name=value`を受け付け、オペランドの前後どちらでも置けます。`--`はオプション解析を終了します。反復されたスカラーオプションは使用法エラーで、未知のオプションも使用法エラーです。`-o`と`-f`は`--out`と`--format`の代わりに受け付けられます。`mad <command> --help`はそのコマンドのヘルプを書いて終了0で終わります。
 
 グローバルオプション：
 
@@ -302,7 +302,7 @@ CLIはメッセージレジストリ`CLI/Resources/Messages.json`を出荷しま
 - ドキュメントの作成や編集はありません：`create`、`madql save`、`madql emit`、`madql apply`、`layout`、`compose`、`labels`、`diff`、`sources capture/compare/apply`はステージ2と3です。
 - ジョブ、対話型シェル、エージェントホストはありません：`job`、`shell`、`mcp`は実装されていません。
 - パラメータはありません：`--param`と`--params`は`E_UNSUPPORTED`で拒否されます。
-- SQL ServerはFreeTDSで証明書チェーンやサーバー名を検証できません。管理されたverify-full/verify-caはE_UNSUPPORTEDを返し、requireは暗号化のみ行います。
+- SQL ServerはFreeTDSで暗号化を要求できず、証明書チェーンやサーバー名も検証できません。管理されたrequire、verify-full、verify-caはE_UNSUPPORTEDを返します。MySQLのverify-fullも、同梱クライアントがループバックでホスト名検証を省略するためループバック名を拒否します。信頼できる証明書を持つ非ループバック名を使用してください。
 - 非ルートノードの結果には、このビルドが書いた世代レシートが必要です。ない場合、ルートの最新キャッシュだけが読めます。
 - レポートスコープのローカリゼーション（`--report-locale`、`--labels`、`--time-zone`）とラベル翻訳は実装されていません。
 - CLIのヘルプ見出しとコマンド概要は翻訳済みです。個々のオプション説明とカタログにない診断は英語にフォールバックし、ネイティブスピーカーによるレビュー待ちです。
@@ -329,7 +329,7 @@ CLIはメッセージレジストリ`CLI/Resources/Messages.json`を出荷しま
 
 | ファイル | UIKitの使用 | 処置 |
 |---|---|---|
-| `MADApplication.{h,m}` | `UIApplication`ラッパー | CLIには不要。ヘッドレスターゲットから除外 |
+| `MADApplication.{h,m}` | `UIApplication`ラッパー | 含まれる。AppDelegate は nil を返し、UIKit の使用はガードされる |
 | `MADURLFactory.m:32` | `UIScreen.mainScreen.scale > 1.0` | 1回の呼び出し。iOS以外では2.0を返す |
 | `MADOperation.m:550-563` | `beginBackgroundTaskWithName:` | 1つの機能。`#if TARGET_OS_IPHONE`でガード |
 

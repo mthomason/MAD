@@ -22,7 +22,7 @@ El mismo árbol `CLI/Source` compila un binario nativo de macOS (`./Mac/build.sh
 - informes existentes: `inspect`, `schema`, `describe`, `query`, `validate`, `refresh`, `result`, `export`, `write`;
 - credenciales: `credentials status|add|list|check|remove|link|uses|rotate|enable|disable|delete|template`.
 
-Los comandos son entradas de un único registro (`MADCommandRegistry`), y `help`, `capabilities`, `contract` y `completion` se generan a partir de él. Un comando que no está en el registro no puede ejecutarse.
+Los comandos son entradas de un único registro (`MADCLICommandRegistry`), y `help`, `capabilities`, `contract` y `completion` se generan a partir de él. Un comando que no está en el registro no puede ejecutarse.
 
 **Aplazado, deliberadamente.** La creación y edición de documentos (`create`, `madql save`, `madql emit`, `madql apply`, `layout`, `compose`, `labels`), los trabajos y la entrega (`job`), el `shell` interactivo y `mcp` pertenecen a las Etapas 2 y 3. No están implementados y no se anuncian en `capabilities` ni en `contract`.
 
@@ -55,7 +55,7 @@ frameworks ya portables.
 mad <command> [subcommand] [options] [operands]
 ```
 
-El comando es la ruta más larga registrada en `MADCommandRegistry`. Las opciones aceptan `--name value` y `--name=value`, antes o después de los operandos; `--` termina el análisis de opciones; una opción escalar repetida es un error de uso; una opción desconocida es un error de uso. `-o` y `-f` se aceptan para `--out` y `--format`. `mad <command> --help` escribe la ayuda de ese comando y sale con 0.
+El comando es la ruta más larga registrada en `MADCLICommandRegistry`. Las opciones aceptan `--name value` y `--name=value`, antes o después de los operandos; `--` termina el análisis de opciones; una opción escalar repetida es un error de uso; una opción desconocida es un error de uso. `-o` y `-f` se aceptan para `--out` y `--format`. `mad <command> --help` escribe la ayuda de ese comando y sale con 0.
 
 Opciones globales:
 
@@ -317,7 +317,7 @@ Los siete comandos distribuidos (`inspect`, `schema`, `query`, `refresh`, `expor
 - Sin creación ni edición de documentos: `create`, `madql save`, `madql emit`, `madql apply`, `layout`, `compose`, `labels`, `diff` y `sources capture/compare/apply` son las Etapas 2 y 3.
 - Sin trabajos, shell interactivo ni host de agentes: `job`, `shell` y `mcp` no están implementados.
 - Sin parámetros: `--param` y `--params` se rechazan con `E_UNSUPPORTED`.
-- SQL Server no puede verificar la cadena de certificados ni el nombre del servidor con FreeTDS; verify-full/verify-ca gestionados devuelven E_UNSUPPORTED, y require solo cifra.
+- SQL Server no puede exigir cifrado ni verificar la cadena de certificados o el nombre del servidor con FreeTDS; require, verify-full y verify-ca gestionados devuelven E_UNSUPPORTED. El verify-full de MySQL también rechaza nombres de loopback porque el cliente incluido omite allí la verificación del nombre; use un nombre que no sea loopback con un certificado de confianza.
 - Un resultado de nodo no raíz requiere el recibo de generación escrito por esta compilación; sin uno, solo la última caché de la raíz es legible.
 - La localización con ámbito de informe (`--report-locale`, `--labels`, `--time-zone`) y la traducción de etiquetas no están implementadas.
 - Los títulos de ayuda y los resúmenes de comando de la CLI están traducidos; las descripciones individuales de opciones y los diagnósticos no catalogados vuelven al inglés, pendientes de revisión por hablantes nativos.
@@ -344,7 +344,7 @@ Cuatro archivos en `MADFoundation` llevan toda la dependencia de UIKit del frame
 
 | Archivo | Uso de UIKit | Disposición |
 |---|---|---|
-| `MADApplication.{h,m}` | un contenedor de `UIApplication` | no necesitado por la CLI; excluido del objetivo headless |
+| `MADApplication.{h,m}` | un contenedor de `UIApplication` | incluido; AppDelegate devuelve nil y el uso de UIKit está protegido |
 | `MADURLFactory.m:32` | `UIScreen.mainScreen.scale > 1.0` | una llamada; devolver 2.0 fuera de iOS |
 | `MADOperation.m:550-563` | `beginBackgroundTaskWithName:` | una función, protegida por `#if TARGET_OS_IPHONE` |
 

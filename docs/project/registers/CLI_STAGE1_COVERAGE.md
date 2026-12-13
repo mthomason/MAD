@@ -43,7 +43,7 @@ Update the row when evidence changes; a claim without a test is `pending`.
 
 | ID | Requirement | Status | Implementation | Tests | mac | linux | win |
 |---|---|---|---|---|---|---|---|
-| D01 | Single command registry drives parser/help/contract/completion | S1 | `MADCommandRegistry` | unit | pending | pending | pending |
+| D01 | Single command registry drives parser/help/contract/completion | S1 | `MADCLICommandRegistry` | unit | pending | pending | pending |
 | D02 | Contextual help and executable examples | S1 | `help` | cli | pending | pending | pending |
 | D03 | `version --json` additive identity | S1 | version | cli | pending | pending | pending |
 | D04 | `capabilities --json` runtime truth | S1 | capabilities | cli | pending | pending | pending |
@@ -233,7 +233,7 @@ Not implemented and not advertised: `create`, `madql save|emit|apply`, `diff`,
 | Linux runtime surface | `./Linux/build.sh --verify` | `MADVERIFY 47 passed, 0 failed`, including the Stage 1 command surface |
 | Credential endpoint guard | edited binding host in place | `E_CREDENTIAL/endpoint_mismatch` before a connection |
 | Corrective pass (review) | malformed program/document, stale cache, COUNT(*), kind propagation, identifier quoting, MySQL BIT/time/error, generation row file, shared-row override, credentials check | all reproduced as fixed with the process suite or a live container |
-| Review residuals | partial localization, TLS not enforced, legacy argv password, Windows native unexecuted | documented limits; see the acceptance report |
+| Review residuals | Stage 1.1 closed the publication, transport, decimal/temporal, contract and credential-file findings; remaining limits are documented in `docs/developers/cli.md` §3.10 | see the Stage 1.1 acceptance report |
 | Two accounts, one endpoint | two MySQL bindings with separate profiles | both bindings resolved independently |
 | Rotation | envelope version replaced for one profile | next run used the new account |
 | Limits/cancellation | `--max-rows`, `--timeout-ms` | `E_LIMIT`/`E_TIMEOUT`, no partial success |
@@ -257,9 +257,11 @@ Not implemented and not advertised: `create`, `madql save|emit|apply`, `diff`,
 4. **Freshness.** `--max-age-seconds` is measured from the publication receipt
    (`publishedAt`), not from per-source read start times; the engine does not
    yet record per-source intervals.
-5. **Transport.** CLI-created profiles record `prefer` (SQLite `plaintext`);
-   the drivers do not yet enforce certificate or server-name verification.
-   Capabilities must state this rather than imply `verify-full`.
+5. **Transport.** Superseded by the Stage 1.1 corrective pass: a network source
+   defaults to `verify-full`; MySQL and PostgreSQL enforce the requested chain
+   and name policy, FreeTDS returns `E_UNSUPPORTED` for `verify-full` and
+   `verify-ca`, and capabilities state the per-driver modes.  SQLite records
+   `plaintext`.
 6. **Native provider on Linux.** No libsecret adapter is compiled.  The user
    store reports `libsecret_absent`; one-use input and service maps remain
    fully usable.  Do not describe a Linux native store as available.
@@ -275,3 +277,24 @@ Not implemented and not advertised: `create`, `madql save|emit|apply`, `diff`,
    differs from the checkout and states that the run verifies the WPF client,
    not the native engine.  Native verification is the workstation handoff in
    `CLI_STAGE1_WINDOWS_HANDOFF.md`.
+
+## Stage 1.1 corrective pass (2026-12-13)
+
+The corrective pass kept the revision 5 design and catalog governing, and
+closed the P0 findings from the Stage 1 acceptance report.  The branch remains
+`feat/cli-query-platform`; every change is a signed-off commit on the Stage 1
+pull request.
+
+| Area | Change | Evidence |
+|---|---|---|
+| Publication | Receipt is the commit point; publication lock, snapshot, rollback and durable receipt writes; malformed/unsupported/inconsistent receipts are `E_GENERATION`; retained map column count must match the receipt | `CLI/Tests/run-cli-tests.sh`: corrupt, missing, version, fingerprint, node, row and map faults; rollback fault injection; concurrent writers; racing readers; composed nodes |
+| Export | Destination preflight before the refresh; render failure reports the committed generation | process suite same-path, blocked-parent and render-failure cases |
+| Transport | Secure `verify-full` default; MySQL/PG chain and name enforcement; TDS `E_UNSUPPORTED`; explicit transport flags on refresh/export/credentials add; transport/authentication reasons | live MySQL/PG/TDS probes and `run-live-tests.sh` |
+| Query fidelity | Exact decimal overflow/precision/invalid/NULL; numeric decimal ordering; quoted dotted identifiers; PostgreSQL fractional seconds and offsets | `MADQLTests` 22 cases, `MADPostgresTests` 35, live PG all-types |
+| Credentials | Service map opens once and rejects symlink, hard link, owner, mode, size and Windows null DACL/extra links; isolated native Keychain lifecycle | `MADCredentialProviderTests` 18 (1 conditional skip); `run-credential-tests.sh` passes with Keychain |
+| Contracts | Registry-driven input/success/failure schemas, required options, global options and per-driver transport; parser agreement | `contract-conformance.py`: 38 contracts, positive and negative cases; 160 CLI process tests |
+| Localization | Every catalogued option summary and the four transport diagnostics in six languages | 6,497 localization checks; option help verified in German/Japanese |
+| Docs | Transport, publication transaction, decimal/temporal behavior, contracts and preflight; translated transport limits corrected | `docs/developers/cli.md` and the five translations |
+| macOS | CLI, framework suites and application smoke test | MAD 826, MADFoundation 275, MADAPI 115, MADMySQL 123, MADPostgres 35, MADTdsClient 78; `Mac/build.sh --smoke-test` |
+| Windows | Native engine/CLI build and suites | pending native verification |
+| Linux | CI verification and runtime verify | pending CI run |

@@ -22,7 +22,7 @@ Derselbe Baum `CLI/Source` baut eine native macOS-Binärdatei (`./Mac/build.sh -
 - vorhandene Berichte: `inspect`, `schema`, `describe`, `query`, `validate`, `refresh`, `result`, `export`, `write`;
 - Zugangsdaten: `credentials status|add|list|check|remove|link|uses|rotate|enable|disable|delete|template`.
 
-Die Kommandos sind Einträge in einem Register (`MADCommandRegistry`), und `help`, `capabilities`, `contract` und `completion` werden daraus generiert. Ein Kommando, das nicht im Register steht, kann nicht laufen.
+Die Kommandos sind Einträge in einem Register (`MADCLICommandRegistry`), und `help`, `capabilities`, `contract` und `completion` werden daraus generiert. Ein Kommando, das nicht im Register steht, kann nicht laufen.
 
 **Bewusst zurückgestellt.** Das Erstellen und Bearbeiten von Dokumenten (`create`, `madql save`, `madql emit`, `madql apply`, `layout`, `compose`, `labels`), Jobs und Zustellung (`job`), die interaktive `shell` und `mcp` gehören zu den Stages 2 und 3. Sie sind nicht implementiert und werden von `capabilities` oder `contract` nicht angekündigt.
 
@@ -51,7 +51,7 @@ Alles, was die Mac-Anwendung braucht, um zu existieren -- portable Frameworks, e
 mad <command> [subcommand] [options] [operands]
 ```
 
-Das Kommando ist der längste Pfad, der in `MADCommandRegistry` registriert ist. Optionen akzeptieren `--name value` und `--name=value`, vor oder nach Operanden; `--` beendet die Optionsanalyse; eine wiederholte skalare Option ist ein Nutzungsfehler; eine unbekannte Option ist ein Nutzungsfehler. `-o` und `-f` werden für `--out` und `--format` akzeptiert. `mad <command> --help` schreibt die Hilfe dieses Kommandos und endet mit 0.
+Das Kommando ist der längste Pfad, der in `MADCLICommandRegistry` registriert ist. Optionen akzeptieren `--name value` und `--name=value`, vor oder nach Operanden; `--` beendet die Optionsanalyse; eine wiederholte skalare Option ist ein Nutzungsfehler; eine unbekannte Option ist ein Nutzungsfehler. `-o` und `-f` werden für `--out` und `--format` akzeptiert. `mad <command> --help` schreibt die Hilfe dieses Kommandos und endet mit 0.
 
 Globale Optionen:
 
@@ -302,7 +302,7 @@ Die sieben ausgelieferten Kommandos (`inspect`, `schema`, `query`, `refresh`, `e
 - Keine Dokumenterstellung oder -bearbeitung: `create`, `madql save`, `madql emit`, `madql apply`, `layout`, `compose`, `labels`, `diff` und `sources capture/compare/apply` sind Stages 2 und 3.
 - Keine Jobs, interaktive Shell oder Agent-Host: `job`, `shell` und `mcp` sind nicht implementiert.
 - Keine Parameter: `--param` und `--params` werden mit `E_UNSUPPORTED` zurückgewiesen.
-- SQL Server kann mit FreeTDS weder Zertifikatskette noch Servername prüfen; verwaltetes verify-full/verify-ca liefert E_UNSUPPORTED, require verschlüsselt nur.
+- SQL Server kann mit FreeTDS weder Verschlüsselung verlangen noch Zertifikatskette oder Servername prüfen; verwaltetes require, verify-full und verify-ca liefern E_UNSUPPORTED. MySQL verify-full lehnt außerdem Loopback-Namen ab, weil der mitgelieferte Client dort die Namensprüfung überspringt; verwenden Sie einen Nicht-Loopback-Namen mit einem vertrauenswürdigen Zertifikat.
 - Ein Nicht-Wurzel-Knotenergebnis braucht den Generationsbeleg, den dieser Build schreibt; ohne einen ist nur der neueste Cache der Wurzel lesbar.
 - Berichtsspezifische Lokalisierung (`--report-locale`, `--labels`, `--time-zone`) und Label-Übersetzung sind nicht implementiert.
 - CLI-Hilfeüberschriften und Kommandozusammenfassungen sind übersetzt; einzelne Optionsbeschreibungen und nicht katalogisierte Diagnosen fallen auf Englisch zurück und warten auf muttersprachliche Prüfung.
@@ -329,7 +329,7 @@ Vier Dateien in `MADFoundation` tragen die gesamte UIKit-Abhängigkeit des Basis
 
 | Datei | UIKit-Verwendung | Behandlung |
 |---|---|---|
-| `MADApplication.{h,m}` | ein `UIApplication`-Wrapper | von der CLI nicht benötigt; vom headless Target ausgeschlossen |
+| `MADApplication.{h,m}` | ein `UIApplication`-Wrapper | enthalten; der AppDelegate gibt nil zurück und die UIKit-Nutzung ist geschützt |
 | `MADURLFactory.m:32` | `UIScreen.mainScreen.scale > 1.0` | ein Aufruf; außerhalb von iOS 2.0 zurückgeben |
 | `MADOperation.m:550-563` | `beginBackgroundTaskWithName:` | eine Funktion, geschützt durch `#if TARGET_OS_IPHONE` |
 

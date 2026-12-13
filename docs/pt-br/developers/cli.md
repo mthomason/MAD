@@ -22,7 +22,7 @@ A mesma árvore `CLI/Source` compila um binário nativo para macOS (`./Mac/build
 - relatórios existentes: `inspect`, `schema`, `describe`, `query`, `validate`, `refresh`, `result`, `export`, `write`;
 - credenciais: `credentials status|add|list|check|remove|link|uses|rotate|enable|disable|delete|template`.
 
-Os comandos são entradas de um único registro (`MADCommandRegistry`), e `help`, `capabilities`, `contract` e `completion` são gerados a partir dele. Um comando que não está no registro não pode ser executado.
+Os comandos são entradas de um único registro (`MADCLICommandRegistry`), e `help`, `capabilities`, `contract` e `completion` são gerados a partir dele. Um comando que não está no registro não pode ser executado.
 
 **Adiado, deliberadamente.** A criação e a edição de documentos (`create`, `madql save`, `madql emit`, `madql apply`, `layout`, `compose`, `labels`), jobs e entrega (`job`), o `shell` interativo e `mcp` pertencem às Etapas 2 e 3. Eles não estão implementados e não são anunciados por `capabilities` ou `contract`.
 
@@ -55,7 +55,7 @@ frameworks já portáveis.
 mad <command> [subcommand] [options] [operands]
 ```
 
-O comando é o caminho mais longo registrado no `MADCommandRegistry`. As opções aceitam `--name value` e `--name=value`, antes ou depois dos operandos; `--` encerra a análise de opções; uma opção escalar repetida é um erro de uso; uma opção desconhecida é um erro de uso. `-o` e `-f` são aceitos para `--out` e `--format`. `mad <command> --help` grava a ajuda desse comando e sai com 0.
+O comando é o caminho mais longo registrado no `MADCLICommandRegistry`. As opções aceitam `--name value` e `--name=value`, antes ou depois dos operandos; `--` encerra a análise de opções; uma opção escalar repetida é um erro de uso; uma opção desconhecida é um erro de uso. `-o` e `-f` são aceitos para `--out` e `--format`. `mad <command> --help` grava a ajuda desse comando e sai com 0.
 
 Opções globais:
 
@@ -353,7 +353,7 @@ Os sete comandos entregues (`inspect`, `schema`, `query`, `refresh`, `export`, `
 - Sem criação ou edição de documentos: `create`, `madql save`, `madql emit`, `madql apply`, `layout`, `compose`, `labels`, `diff` e `sources capture/compare/apply` são as Etapas 2 e 3.
 - Sem jobs, shell interativo ou host de agente: `job`, `shell` e `mcp` não estão implementados.
 - Sem parâmetros: `--param` e `--params` são rejeitados com `E_UNSUPPORTED`.
-- O SQL Server não consegue verificar a cadeia de certificados nem o nome do servidor com o FreeTDS; verify-full/verify-ca gerenciados retornam E_UNSUPPORTED, e require apenas criptografa.
+- O SQL Server não consegue exigir criptografia nem verificar a cadeia de certificados ou o nome do servidor com o FreeTDS; require, verify-full e verify-ca gerenciados retornam E_UNSUPPORTED. O verify-full do MySQL também recusa nomes de loopback porque o cliente incluído ignora a verificação do nome ali; use um nome não-loopback com um certificado confiável.
 - Um resultado de nó não raiz exige o recibo de geração gravado por esta compilação; sem um, somente o cache mais recente da raiz é legível.
 - A localização com escopo de relatório (`--report-locale`, `--labels`, `--time-zone`) e a tradução de rótulos não estão implementadas.
 - Os títulos de ajuda e os resumos de comando da CLI estão traduzidos; as descrições individuais das opções e os diagnósticos não catalogados voltam ao inglês, pendentes de revisão por falantes nativos.
@@ -380,7 +380,7 @@ Quatro arquivos em `MADFoundation` carregam toda a dependência de UIKit do fram
 
 | Arquivo | Uso de UIKit | Disposição |
 |---|---|---|
-| `MADApplication.{h,m}` | um wrapper de `UIApplication` | não necessário para a CLI; excluído do alvo headless |
+| `MADApplication.{h,m}` | um wrapper de `UIApplication` | incluído; o AppDelegate retorna nil e o uso de UIKit é protegido |
 | `MADURLFactory.m:32` | `UIScreen.mainScreen.scale > 1.0` | uma chamada; retornar 2.0 fora do iOS |
 | `MADOperation.m:550-563` | `beginBackgroundTaskWithName:` | um recurso, protegido por `#if TARGET_OS_IPHONE` |
 

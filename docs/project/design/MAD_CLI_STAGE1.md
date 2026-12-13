@@ -64,7 +64,7 @@ therefore engine code; only rendering and the command process are CLI code.
 
 ## 3. Command architecture
 
-One registry (`MADCommandRegistry`) owns every implemented command: path, operands,
+One registry (`MADCLICommandRegistry`) owns every implemented command: path, operands,
 options, effect, summary, examples and response schema name. The parser, `help`,
 `capabilities`, `contract` and `completion` are generated from it. A command may not
 be implemented anywhere else; `main.m` dispatches by registry path.

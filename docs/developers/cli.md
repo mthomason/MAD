@@ -21,7 +21,7 @@ The same `CLI/Source` tree builds a native macOS binary (`./Mac/build.sh --cli`)
 - existing reports: `inspect`, `schema`, `describe`, `query`, `validate`, `refresh`, `result`, `export`, `write`;
 - credentials: `credentials status|add|list|check|remove|link|uses|rotate|enable|disable|delete|template`.
 
-The commands are entries in one registry (`MADCommandRegistry`), and `help`, `capabilities`, `contract` and `completion` are generated from it. A command that is not in the registry cannot run.
+The commands are entries in one registry (`MADCLICommandRegistry`), and `help`, `capabilities`, `contract` and `completion` are generated from it. A command that is not in the registry cannot run.
 
 **Deferred, deliberately.** Document creation and editing (`create`, `madql save`, `madql emit`, `madql apply`, `layout`, `compose`, `labels`), jobs and delivery (`job`), the interactive `shell`, and `mcp` belong to Stages 2 and 3. They are not implemented and are not advertised by `capabilities` or `contract`.
 
@@ -50,7 +50,7 @@ Everything the Mac application needs in order to exist -- portable frameworks, a
 mad <command> [subcommand] [options] [operands]
 ```
 
-The command is the longest path registered in `MADCommandRegistry`. Options accept `--name value` and `--name=value`, before or after operands; `--` ends option parsing; a repeated scalar option is a usage error; an unknown option is a usage error. `-o` and `-f` are accepted for `--out` and `--format`. `mad <command> --help` writes that command's help and exits 0.
+The command is the longest path registered in `MADCLICommandRegistry`. Options accept `--name value` and `--name=value`, before or after operands; `--` ends option parsing; a repeated scalar option is a usage error; an unknown option is a usage error. `-o` and `-f` are accepted for `--out` and `--format`. `mad <command> --help` writes that command's help and exits 0.
 
 Global options:
 
@@ -154,7 +154,7 @@ $ mad write report.mad --out copy.mad --reproducible
 
 **Endpoint overrides.** `mad refresh` also accepts `--source ID`, `--host H`, `--port N` (1-65535) and `--database D` for one disposable connection. `--source` is a query identifier or a leaf source name and must accompany an endpoint or transport flag; a document with one leaf source may omit it, and a document with several leaf sources must name one. The override never edits the document and never rewrites a credential binding: a saved profile or service-map binding still pins its stored endpoint, so it fails closed with `endpoint_mismatch`. Pair an override with `--prompt`, `--credentials-stdin`/`--password-stdin` plus `--expect-endpoint`, or re-provision the service map for the new endpoint. A SQLite source rejects `--host`, `--port`, `--database` and the transport flags with `E_USAGE`.
 
-**Transport.** A network source defaults to `verify-full`; there is no implicit downgrade. `--transport` accepts `verify-full`, `verify-ca`, `require`, `prefer`, `allow` or `disable`; `--server-name` names the certificate identity, `--trust system` selects the system trust store, and `--ca PATH` supplies a CA bundle. MySQL and PostgreSQL enforce chain and server-name verification for `verify-full`, chain verification for `verify-ca`, and encryption for `require`. FreeTDS encrypts for `require` but cannot verify a chain or name, so `verify-full` and `verify-ca` return `E_UNSUPPORTED` before a password is sent. A `--transport` value chosen for an unmanaged test container must also be used when creating the managed binding, because it is part of the endpoint digest; a later refresh with a different value fails as `endpoint_mismatch` rather than weakening the stored profile.
+**Transport.** A network source defaults to `verify-full`; there is no implicit downgrade. `--transport` accepts `verify-full`, `verify-ca`, `require`, `prefer`, `allow` or `disable`; `--server-name` names the certificate identity, `--trust system` is the only accepted trust policy, and `--ca PATH` supplies a CA bundle. MySQL and PostgreSQL enforce chain and server-name verification for `verify-full`, chain verification for `verify-ca`, and encryption for `require`. The bundled MariaDB client cannot verify a loopback host name, so MySQL `verify-full` on `localhost`, `127.0.0.1` or `::1` returns `E_UNSUPPORTED`; its `prefer`, `allow` and `disable` modes do not request TLS. FreeTDS db-lib cannot require encryption or verify a chain or name, so SQL Server `require`, `verify-full` and `verify-ca` return `E_UNSUPPORTED` before a password is sent; only the explicit unmanaged modes `prefer`, `allow` and `disable` connect. A `--transport` value chosen for an unmanaged test container must also be used when creating the managed binding, because it is part of the endpoint digest; a later refresh with a different value fails as `endpoint_mismatch` rather than weakening the stored profile.
 
 The legacy-shaped `mad refresh DOC --host ...` (no other Stage 1 option) stays on the legacy path, which is where the old global overrides live; add `--json` or another Stage 1 option to reach the per-source semantics.
 
@@ -312,7 +312,7 @@ The CLI ships a message registry, `CLI/Resources/Messages.json`, with an ID, Eng
 
 ### 3.9 Legacy compatibility and `serve`
 
-The seven shipped commands (`inspect`, `schema`, `query`, `refresh`, `export`, `write`, `serve`) keep their shipped argv, text, and exit status when invoked in their legacy shape. Captured fixtures under `CLI/Tests/Fixtures/legacy/` pin argv, stdout, stderr and status. `version` and `help` always run through the registry; `version --json` keeps its shipped identity object and gains members. Adding a new Stage 1 option routes the same command through the richer path; a legacy invocation keeps its tolerance for repeated options. `serve` is always the legacy protocol: it reads one JSON request per line and writes one response per line, and it is the process boundary the Windows WPF shell uses. It is documented in [the Windows build record](build/windows.html) §6d.
+The seven shipped commands (`inspect`, `schema`, `query`, `refresh`, `export`, `write`, `serve`) keep their shipped argv, text, and exit status when invoked in their legacy shape. Reference captures under `CLI/Tests/Fixtures/legacy/` record argv, stdout, stderr and status; they are comparison material, not an executing gate, and the Stage 1.1 suite adds process checks for the legacy export guard. `version` and `help` always run through the registry; `version --json` keeps its shipped identity object and gains members. Adding a new Stage 1 option routes the same command through the richer path; a legacy invocation keeps its tolerance for repeated options. `serve` is always the legacy protocol: it reads one JSON request per line and writes one response per line, and it is the process boundary the Windows WPF shell uses. It is documented in [the Windows build record](build/windows.html) §6d.
 
 `--credentials USER:PASS` is the legacy credential option and remains only on this legacy path. Everything new uses the modes in §3.4.
 
@@ -321,7 +321,7 @@ The seven shipped commands (`inspect`, `schema`, `query`, `refresh`, `export`, `
 - No document creation or editing: `create`, `madql save`, `madql emit`, `madql apply`, `layout`, `compose`, `labels`, `diff` and `sources capture/compare/apply` are Stages 2 and 3.
 - No jobs, interactive shell or agent host: `job`, `shell` and `mcp` are not implemented.
 - No parameters: `--param` and `--params` are rejected with `E_UNSUPPORTED`.
-- SQL Server cannot verify a certificate chain or server name through FreeTDS; managed `verify-full` and `verify-ca` return `E_UNSUPPORTED`. `require` encrypts without identity verification.
+- SQL Server cannot require encryption or verify a certificate chain or server name through FreeTDS; managed `require`, `verify-full` and `verify-ca` return `E_UNSUPPORTED`. MySQL `verify-full` also refuses loopback host names because the bundled client skips hostname verification there; use a non-loopback name with a trusted certificate.
 - A non-root node result requires the generation receipt written by this build; without one, only the root's latest cache is readable.
 - Report-scoped localization (`--report-locale`, `--labels`, `--time-zone`) and label translation are not implemented.
 - CLI help headings, command summaries and catalogued option descriptions are translated; an uncatalogued diagnostic falls back to invariant English.
@@ -348,7 +348,7 @@ Four files in `MADFoundation` carry the whole UIKit dependency of the base frame
 
 | File | UIKit use | Disposition |
 |---|---|---|
-| `MADApplication.{h,m}` | a `UIApplication` wrapper | not needed by the CLI; excluded from the headless target |
+| `MADApplication.{h,m}` | a `UIApplication` wrapper | included; the AppDelegate returns nil and the UIKit use is guarded |
 | `MADURLFactory.m:32` | `UIScreen.mainScreen.scale > 1.0` | one call; return 2.0 off iOS |
 | `MADOperation.m:550-563` | `beginBackgroundTaskWithName:` | one feature, guarded by `#if TARGET_OS_IPHONE` |
 
