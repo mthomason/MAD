@@ -326,6 +326,23 @@ static BOOL MADRecoveryDirectoryIsEmpty(NSURL *url) {
 	return contents != nil && contents.count == 0;
 }
 
+/// Removes every entry of a discarded session except the discard marker.  The
+/// marker is deleted last, after the contents are gone, because Windows refuses
+/// to delete a checkpoint another handle still holds: a recursive directory
+/// removal can delete the marker first and expose the held checkpoint on the
+/// next listing.  Answers YES only when every other entry was removed.
+static BOOL MADRecoveryRemoveSessionContents(NSURL *directory) {
+	NSFileManager *manager = [NSFileManager defaultManager];
+	NSArray<NSString *> *names = [manager contentsOfDirectoryAtPath: directory.path error: NULL] ?: @[];
+	BOOL removedEverything = YES;
+	for (NSString *name in names) {
+		if ([name isEqualToString: @".discard"]) continue;
+		NSURL *entry = [directory URLByAppendingPathComponent: name];
+		if (![manager removeItemAtURL: entry error: NULL]) removedEverything = NO;
+	}
+	return removedEverything;
+}
+
 static NSData *MADRecoveryJSON(id object, NSError **error) {
 #if defined(__APPLE__)
 	// Sorted keys make the session metadata byte-stable for a given revision.
@@ -920,10 +937,13 @@ static NSDate *MADRecoveryDate(NSString *text) {
 	MADRecoveryUnlockSession(lock);
 	MADRecoveryCloseSessionLock(lock);
 	if (tombstoned) {
-		[[NSFileManager defaultManager] removeItemAtURL: oldDirectory error: NULL];
-		if (MADRecoverySessionIsTombstoned(oldDirectory) &&
-			MADRecoveryDirectoryIsEmpty(oldDirectory)) {
-			MADRecoveryRemoveEmptyDirectory(oldDirectory);
+		// Remove the old files before the marker so a held checkpoint cannot be
+		// offered again after a partial Windows removal.
+		if (MADRecoveryRemoveSessionContents(oldDirectory)) {
+			[[NSFileManager defaultManager] removeItemAtURL: MADRecoveryTombstoneURL(oldDirectory) error: NULL];
+			if (![[NSFileManager defaultManager] removeItemAtURL: oldDirectory error: NULL]) {
+				MADRecoveryRemoveEmptyDirectory(oldDirectory);
+			}
 		}
 	}
 	// Even if the old directory could not be tombstoned, the working session's
@@ -1086,8 +1106,15 @@ static NSDate *MADRecoveryDate(NSString *text) {
 		if (![manager fileExistsAtPath: directory.path isDirectory: &isDirectory] || !isDirectory) continue;
 		if (MADRecoverySessionIsTombstoned(directory)) {
 			// The discard marker is the removal from the claimable set; the
-			// directory bytes are cleaned up now or by a later listing.
-			[manager removeItemAtURL: directory error: NULL];
+			// directory bytes are cleaned up now or by a later listing.  The
+			// marker itself goes only after every other file, so a checkpoint
+			// still held by a closing handle cannot become visible again.
+			if (MADRecoveryRemoveSessionContents(directory)) {
+				[manager removeItemAtURL: MADRecoveryTombstoneURL(directory) error: NULL];
+				if (![manager removeItemAtURL: directory error: NULL]) {
+					MADRecoveryRemoveEmptyDirectory(directory);
+				}
+			}
 			continue;
 		}
 		NSURL *metadata = [directory URLByAppendingPathComponent: @"session.json"];
@@ -1137,8 +1164,19 @@ static NSDate *MADRecoveryDate(NSString *text) {
 	if (MADRecoverySessionIsTombstoned(directory)) {
 		MADRecoveryUnlockSession(lock);
 		MADRecoveryCloseSessionLock(lock);
-		[[NSFileManager defaultManager] removeItemAtURL: directory error: NULL];
-		return YES;
+		if (!MADRecoveryRemoveSessionContents(directory)) {
+			// The marker stays; the session remains out of the claimable set.
+			if (error) *error = MADRecoveryError(MADDocumentRecoveryErrorWriteFailed,
+				@"The recovery session files are still in use.");
+			return NO;
+		}
+		[[NSFileManager defaultManager] removeItemAtURL: MADRecoveryTombstoneURL(directory) error: NULL];
+		if ([[NSFileManager defaultManager] removeItemAtURL: directory error: NULL]) return YES;
+		if (MADRecoveryRemoveEmptyDirectory(directory)) return YES;
+		if (MADRecoveryDirectoryIsEmpty(directory)) return YES;
+		if (error) *error = MADRecoveryError(MADDocumentRecoveryErrorWriteFailed,
+			@"The recovery session directory could not be removed.");
+		return NO;
 	}
 	NSDictionary *lease = [self leaseAtDirectory: directory];
 	if (MADRecoveryLeaseIsLive(lease) && !MADRecoveryLeaseIsOwnedBySession(lease, session)) {
@@ -1160,14 +1198,22 @@ static NSDate *MADRecoveryDate(NSString *text) {
 	}
 	MADRecoveryUnlockSession(lock);
 	MADRecoveryCloseSessionLock(lock);
+	// The marker remains until every other file is gone.  Windows may hold a
+	// closing handle on the last checkpoint for a few milliseconds; a partial
+	// removal must leave the session tombstoned, never expose its checkpoint.
+	if (!MADRecoveryRemoveSessionContents(directory)) {
+		if (error) *error = MADRecoveryError(MADDocumentRecoveryErrorWriteFailed,
+			@"The recovery session files are still in use.");
+		return NO;
+	}
 	NSError *removeError = nil;
+	[[NSFileManager defaultManager] removeItemAtURL: MADRecoveryTombstoneURL(directory) error: NULL];
 	if ([[NSFileManager defaultManager] removeItemAtURL: directory error: &removeError]) {
 		return YES;
 	}
 	if (MADRecoveryRemoveEmptyDirectory(directory)) return YES;
-	// Windows may hold a closing handle on the last checkpoint file for a few
-	// milliseconds; an empty directory holds no user work and is removed by the
-	// next listing, so the session is already discarded.
+	// An empty directory holds no user work and is removed by the next listing,
+	// so the session is already discarded.
 	if (MADRecoveryDirectoryIsEmpty(directory)) return YES;
 	if (error) {
 		*error = removeError ?: MADRecoveryError(MADDocumentRecoveryErrorWriteFailed,
