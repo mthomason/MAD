@@ -409,6 +409,8 @@ contains export-render-failure-generation "${WORK}/last.out" '"committedGenerati
 
 run help-de 0 help --locale de
 contains help-de-text "${WORK}/last.out" "Beisp"
+run help-refresh-de 0 help refresh --locale de
+contains help-refresh-de-transport "${WORK}/last.out" "TLS-Richtlinie"
 
 printf '\n%d passed, %d failed\n' "${PASS}" "${FAIL}"
 [[ "${FAIL}" -eq 0 ]]

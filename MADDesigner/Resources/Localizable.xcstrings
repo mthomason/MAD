@@ -25525,6 +25525,42 @@
         }
       }
     },
+    "PostgreSQL transport configuration is unsupported.": {
+      "comment": "Error when a verified server name differs from the connection host.",
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Die PostgreSQL-Transportkonfiguration wird nicht unterstützt."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "La configuración de transporte de PostgreSQL no es compatible."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "PostgreSQLのトランスポート構成はサポートされていません。"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "A configuração de transporte do PostgreSQL não é suportada."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "不支持 PostgreSQL 传输配置。"
+          }
+        }
+      }
+    },
     "Predicate": {
       "comment": "Defined as MADTextQueryPredicate in MADDesigner/Source/MADQueryViewControllerTableLayout.m.",
       "extractionState": "manual",
@@ -28280,6 +28316,42 @@
           "stringUnit": {
             "state": "translated",
             "value": "SQL 解析错误：%@"
+          }
+        }
+      }
+    },
+    "SQL Server transport verification is unsupported.": {
+      "comment": "Error when FreeTDS cannot enforce a verified TLS policy.",
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Die SQL Server-Transportverifikation wird nicht unterstützt."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "La verificación de transporte de SQL Server no es compatible."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "SQL Serverのトランスポート検証はサポートされていません。"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "A verificação de transporte do SQL Server não é suportada."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "不支持 SQL Server 传输验证。"
           }
         }
       }
@@ -32646,6 +32718,42 @@
         }
       }
     },
+    "The libpq endpoint cannot verify a server name that differs from its host without a separate address.": {
+      "comment": "Transport failure when the verified server name is not the connection host.",
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Der libpq-Endpunkt kann einen Servernamen, der vom Host abweicht, nicht ohne eine separate Adresse verifizieren."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "El extremo de libpq no puede verificar un nombre de servidor distinto de su host sin una dirección separada."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "libpq エンドポイントは、別個のアドレスなしでホストと異なるサーバー名を検証できません。"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "O endpoint libpq não consegue verificar um nome de servidor diferente do host sem um endereço separado."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "libpq 端点在没有单独地址的情况下无法验证与主机不同的服务器名称。"
+          }
+        }
+      }
+    },
     "The link model holds one `left = right` condition per join -- split the extra conditions into the WHERE clause.": {
       "comment": "SQL statement validation message for a pasted statement.",
       "extractionState": "manual",
@@ -33946,6 +34054,42 @@
           "stringUnit": {
             "state": "translated",
             "value": "第三方致谢"
+          }
+        }
+      }
+    },
+    "This FreeTDS build cannot verify a SQL Server certificate chain and name.": {
+      "comment": "Transport failure when FreeTDS cannot enforce certificate verification.",
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Dieser FreeTDS-Build kann keine SQL Server-Zertifikatskette und keinen Namen verifizieren."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Esta compilación de FreeTDS no puede verificar una cadena de certificados ni un nombre de SQL Server."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "この FreeTDS ビルドは SQL Server の証明書チェーンと名前を検証できません。"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Esta compilação do FreeTDS não consegue verificar uma cadeia de certificados e um nome do SQL Server."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "此 FreeTDS 构建无法验证 SQL Server 证书链和名称。"
           }
         }
       }
