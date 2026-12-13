@@ -12,6 +12,11 @@
 
 set -u
 
+# Git Bash rewrites arguments that look like POSIX paths; the host paths here
+# are already Windows-form (cygpath) and the container paths must reach the
+# container verbatim, so conversion is off on MSYS.  Other shells ignore it.
+export MSYS_NO_PATHCONV=1
+
 readonly SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 readonly REPO_ROOT="$(cd "${SCRIPT_DIR}/../.." && pwd)"
 readonly MAD="${1:-${MAD_BIN:-${REPO_ROOT}/Mac/build/mad-cli/mad}}"

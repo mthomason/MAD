@@ -14,6 +14,7 @@
 #import <MADAPI/MADNotificationDidReadRows.h>
 #import <MADAPI/MADDatabaseConnection.h>
 #import <MADFoundation/MADCredential.h>
+#import <MADFoundation/MADSHA256.h>
 
 // -newDatabaseWithConnection: is implemented on the base class but declared nowhere
 // public; this test-only category is the deliberate bridge.
@@ -453,7 +454,78 @@ static void testNewSafeLiteralLeavesBackslashUntouched(void) {
 				   "the connection-aware literal applies the same base rules");
 }
 
+static NSData *MADTrustTestBundle(void) {
+	return [@"-----BEGIN CERTIFICATE-----\nMAD-TRUST-TEST\n-----END CERTIFICATE-----\n"
+			dataUsingEncoding: NSUTF8StringEncoding];
+}
+
+// The driver reads a private copy of the bytes the caller authorized, not the
+// caller's path again: a file replaced between authorization and connect cannot
+// substitute another trust anchor.
+static void testVerifiedTrustBundleSnapshotsAuthorizedContent(void) {
+	NSFileManager *manager = [NSFileManager defaultManager];
+	NSString *original = [NSTemporaryDirectory() stringByAppendingPathComponent:
+						  [@"mad-trust-" stringByAppendingString: NSUUID.UUID.UUIDString]];
+	NSData *content = MADTrustTestBundle();
+	MAD_PASS([content writeToFile: original options: 0 error: NULL], "the test bundle is written");
+	NSString *digest = [MADSHA256 hexStringForDigest: [MADSHA256 digestOfData: content]];
+	NSError *error = nil;
+	NSString *staged = MADDatabaseVerifiedTrustCAPath(original, digest, &error);
+	MAD_PASS(staged != nil, "the authorized bundle is staged");
+	MAD_PASS(staged != nil && ![staged isEqualToString: original], "the staged path is a private copy");
+	MAD_PASS(staged != nil && [[NSData dataWithContentsOfFile: staged] isEqualToData: content],
+			 "the copy holds the authorized bytes");
+#if !defined(_WIN32)
+	MAD_PASS([[manager attributesOfItemAtPath: staged ?: @"" error: NULL][NSFilePosixPermissions] unsignedShortValue] == 0600,
+			 "the copy is owner-only");
+#endif
+	MADDatabaseRemoveVerifiedTrustCA(staged);
+	MAD_PASS(staged == nil || ![manager fileExistsAtPath: staged], "the private copy is removed");
+	MAD_PASS([manager fileExistsAtPath: original], "the original bundle is untouched");
+	[manager removeItemAtPath: original error: NULL];
+}
+
+static void testVerifiedTrustBundleRefusesAChangedBundle(void) {
+	NSFileManager *manager = [NSFileManager defaultManager];
+	NSString *original = [NSTemporaryDirectory() stringByAppendingPathComponent:
+						  [@"mad-trust-" stringByAppendingString: NSUUID.UUID.UUIDString]];
+	MAD_PASS([MADTrustTestBundle() writeToFile: original options: 0 error: NULL], "the test bundle is written");
+	NSString *otherDigest = [MADSHA256 hexStringForDigest:
+							 [MADSHA256 digestOfData: [@"another bundle" dataUsingEncoding: NSUTF8StringEncoding]]];
+	NSError *error = nil;
+	NSString *staged = MADDatabaseVerifiedTrustCAPath(original, otherDigest, &error);
+	MAD_PASS(staged == nil, "a bundle that no longer matches its authorized digest is refused");
+	MAD_PASS(error != nil && [error.localizedDescription rangeOfString: @"changed"].location != NSNotFound,
+			 "the error names the changed bundle");
+	[manager removeItemAtPath: original error: NULL];
+}
+
+static void testVerifiedTrustBundleWithoutADigestUsesThePath(void) {
+	NSFileManager *manager = [NSFileManager defaultManager];
+	NSString *original = [NSTemporaryDirectory() stringByAppendingPathComponent:
+						  [@"mad-trust-" stringByAppendingString: NSUUID.UUID.UUIDString]];
+	MAD_PASS([MADTrustTestBundle() writeToFile: original options: 0 error: NULL], "the test bundle is written");
+	NSString *staged = MADDatabaseVerifiedTrustCAPath(original, nil, NULL);
+	MAD_PASS([staged isEqualToString: original], "without an authorized digest the caller's path is used");
+	MADDatabaseRemoveVerifiedTrustCA(staged);
+	MAD_PASS([manager fileExistsAtPath: original], "the caller's bundle is not removed");
+	[manager removeItemAtPath: original error: NULL];
+}
+
+static void testVerifiedTrustBundleWithoutAReadableFileFails(void) {
+	NSString *missing = [NSTemporaryDirectory() stringByAppendingPathComponent:
+						 [@"mad-trust-missing-" stringByAppendingString: NSUUID.UUID.UUIDString]];
+	NSError *error = nil;
+	NSString *staged = MADDatabaseVerifiedTrustCAPath(missing, @"00", &error);
+	MAD_PASS(staged == nil, "an unreadable bundle is refused");
+	MAD_PASS(error != nil, "the refusal carries an error");
+}
+
 MAD_TEST_MAIN("MADDatabaseTests",
+	MAD_TEST(testVerifiedTrustBundleSnapshotsAuthorizedContent),
+	MAD_TEST(testVerifiedTrustBundleRefusesAChangedBundle),
+	MAD_TEST(testVerifiedTrustBundleWithoutADigestUsesThePath),
+	MAD_TEST(testVerifiedTrustBundleWithoutAReadableFileFails),
 	MAD_TEST(testClassLevelDefaults),
 	MAD_TEST(testInstanceIdentifier),
 	MAD_TEST(testInitInitializesErrors),

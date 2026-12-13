@@ -492,4 +492,23 @@ static NSString * const MADEndpointV2ConformanceDigest =
 	XCTAssertNotEqualObjects(left, different);
 }
 
+- (void)testTransportModeAndServerNameArePartOfTheIdentity {
+	MADEndpointDescriptor *verifying = [self mysqlEndpoint];
+	MADEndpointDescriptor *chainOnly =
+		[self descriptorWithDriver:@"mysql" host:@"billing.example.com" port:3306
+						  database:@"billing" instance:nil sqlitePath:nil auth:@"password"
+					 transportMode:@"verify-ca" serverName:@"billing.example.com"
+					   trustPolicy:@"system"];
+	XCTAssertFalse([verifying isEqualToEndpoint: chainOnly]);
+	XCTAssertNotEqualObjects(verifying.endpointSHA256, chainOnly.endpointSHA256);
+
+	MADEndpointDescriptor *anotherName =
+		[self descriptorWithDriver:@"mysql" host:@"billing.example.com" port:3306
+						  database:@"billing" instance:nil sqlitePath:nil auth:@"password"
+					 transportMode:@"verify-full" serverName:@"db.example.com"
+					   trustPolicy:@"system"];
+	XCTAssertFalse([verifying isEqualToEndpoint: anotherName]);
+	XCTAssertNotEqualObjects(verifying.endpointSHA256, anotherName.endpointSHA256);
+}
+
 @end

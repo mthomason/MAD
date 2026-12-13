@@ -51,6 +51,36 @@ hash_of() {
 }
 
 pass() { PASS=$((PASS + 1)); printf 'ok   %s\n' "$1"; }
+
+# provision_map BINDINGS MAP SECRETS SOURCE:USER:PASSWORD -- a service map whose
+# one profile and envelope are bound to the bindings' endpoint.
+provision_map() {
+	local bindings="$1" map="$2" secrets="$3"
+	shift 3
+	mkdir -p "${secrets}"
+	"${MAD}" credentials template --bindings "${bindings}" --out "${map}" --json > "${WORK}/provision-receipt.json"
+	python3 -I - "${map}" "${WORK}/provision-receipt.json" "${secrets}" "$@" <<'PY'
+import json, os, sys
+map_path, receipt_path, secrets_dir = sys.argv[1:4]
+m = json.load(open(map_path))
+r = json.load(open(receipt_path))
+for p in m["profiles"]:
+    p["enabled"] = True
+json.dump(m, open(map_path, "w"), indent="\t")
+users = {}
+for item in sys.argv[4:]:
+    name, user, password = item.split(":", 2)
+    users[name] = (user, password)
+for entry in r["profiles"]:
+    user, password = users[entry["source"]]
+    version = [p["versionId"] for p in m["profiles"] if p["id"] == entry["profile"]][0]
+    envelope = {"version": 1, "profileId": entry["profile"], "versionId": version,
+                "endpointSha256": entry["fingerprint"], "user": user, "password": password}
+    with open(os.path.join(secrets_dir, entry["secretRef"]), "w") as handle:
+        json.dump(envelope, handle)
+    os.chmod(os.path.join(secrets_dir, entry["secretRef"]), 0o600)
+PY
+}
 fail() { FAIL=$((FAIL + 1)); printf 'FAIL %s\n' "$1"; shift; for line in "$@"; do printf '     %s\n' "$line"; done; }
 
 # run NAME EXPECTED_STATUS ARGS...
@@ -304,6 +334,46 @@ if [[ "$(hash_of "${WORK}/chinook.mad")" == "${DOC_HASH_BEFORE}" ]]; then
 	pass refresh-leaves-document-unchanged
 else
 	fail refresh-leaves-document-unchanged "refresh wrote the document"
+fi
+
+# A client cannot weaken a saved binding by rewording the bindings it runs
+# with: the map was provisioned for verify-full plus a CA, and the endpoint
+# identity covers the transport mode and the CA content.  Both weakened copies
+# are refused before the credential is released or a connection is attempted
+# (192.0.2.1 is TEST-NET-1 and answers nothing).
+printf 'MAD trust anchor\n' > "${WORK}/policy-ca.pem"
+printf 'MAD other anchor\n' > "${WORK}/policy-ca-other.pem"
+cat > "${WORK}/policy-bindings.json" <<EOF
+{"db":{"driver":"mysql","host":"192.0.2.1","port":3306,"database":"employees","transport":"verify-full","serverName":"db.example.com","ca":"${WORK}/policy-ca.pem"}}
+EOF
+provision_map "${WORK}/policy-bindings.json" "${WORK}/policy-map.json" \
+	"${WORK}/policy-secrets" "db:testuser:testpass"
+cp "${WORK}/policy-bindings.json" "${WORK}/policy-authorized.json"
+sed 's/"verify-full"/"prefer"/' "${WORK}/policy-authorized.json" > "${WORK}/policy-weakened.json"
+sed 's#policy-ca.pem#policy-ca-other.pem#' "${WORK}/policy-authorized.json" > "${WORK}/policy-ca-swap.json"
+cat > "${WORK}/policy.madql" <<'EOF'
+MADQL 1;
+SOURCE db;
+QUERY one ON db AS
+  SELECT employees.emp_no AS id FROM employees WHERE employees.emp_no = 1;
+ROOT one;
+EOF
+# The binding names this bindings file.  Editing its policy in place must not
+# satisfy the binding.
+cp "${WORK}/policy-weakened.json" "${WORK}/policy-bindings.json"
+run policy-transport-weak 4 run "${WORK}/policy.madql" \
+	--bindings "${WORK}/policy-bindings.json" --credential-map "${WORK}/policy-map.json" \
+	--credential-dir "${WORK}/policy-secrets" --json
+contains policy-transport-weak-reason "${WORK}/last.out" '"reason":"endpoint_mismatch"'
+cp "${WORK}/policy-ca-swap.json" "${WORK}/policy-bindings.json"
+run policy-ca-swap 4 run "${WORK}/policy.madql" \
+	--bindings "${WORK}/policy-bindings.json" --credential-map "${WORK}/policy-map.json" \
+	--credential-dir "${WORK}/policy-secrets" --json
+contains policy-ca-swap-reason "${WORK}/last.out" '"reason":"endpoint_mismatch"'
+if grep -qE 'testpass|testuser' "${WORK}/policy-transport-weak.out" "${WORK}/policy-ca-swap.out"; then
+	fail policy-secret-not-echoed "a credential reached the output"
+else
+	pass policy-secret-not-echoed
 fi
 
 # A read-only document still refreshes: the working store and the session cache
