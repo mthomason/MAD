@@ -321,6 +321,7 @@ The seven shipped commands (`inspect`, `schema`, `query`, `refresh`, `export`, `
 - No document creation or editing: `create`, `madql save`, `madql emit`, `madql apply`, `layout`, `compose`, `labels`, `diff` and `sources capture/compare/apply` are Stages 2 and 3.
 - No jobs, interactive shell or agent host: `job`, `shell` and `mcp` are not implemented.
 - No parameters: `--param` and `--params` are rejected with `E_UNSUPPORTED`.
+- The iOS-Simulator developer build (`CLI/build.sh`) uses `MADocument`, which cannot install a transport policy; a network document refresh there returns `E_UNSUPPORTED`. The native macOS CLI and the headless Linux/Windows engine use `MADHeadlessDocument` and enforce the policy.
 - SQL Server cannot require encryption or verify a certificate chain or server name through FreeTDS; managed `require`, `verify-full` and `verify-ca` return `E_UNSUPPORTED`. MySQL `verify-full` also refuses loopback host names because the bundled client skips hostname verification there; use a non-loopback name with a trusted certificate.
 - A non-root node result requires the generation receipt written by this build; without one, only the root's latest cache is readable.
 - Report-scoped localization (`--report-locale`, `--labels`, `--time-zone`) and label translation are not implemented.
