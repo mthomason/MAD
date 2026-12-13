@@ -110,6 +110,23 @@ static void testDataTypeLimitedBlob(void) {
 // type can represent and storing NULL for what it cannot -- never silently as
 // another class.
 
+static void testDateFamilyTextParsesOffsets(void) {
+	MADDatabaseDataBinding *date = [[MADDatabaseDataBinding alloc]
+									initWithDataType:MADDataTypeDate fieldIndex:0 value:@"2026-10-28"];
+	MAD_PASS([date.value isKindOfClass:[NSNumber class]], "a date-family text stores its epoch");
+
+	// A clock with a negative offset is still a clock, not a date.
+	MADDatabaseDataBinding *time = [[MADDatabaseDataBinding alloc]
+									initWithDataType:MADDataTypeTime fieldIndex:0 value:@"14:35:20-05:00"];
+	MAD_PASS([time.value isKindOfClass:[NSNumber class]], "the time stores its epoch");
+	NSCalendar *utc = [[NSCalendar alloc] initWithCalendarIdentifier:NSCalendarIdentifierGregorian];
+	utc.timeZone = [NSTimeZone timeZoneForSecondsFromGMT:0];
+	NSDateComponents *parts = [utc components:NSCalendarUnitHour | NSCalendarUnitMinute | NSCalendarUnitSecond
+									fromDate:[NSDate dateWithTimeIntervalSince1970:[time.value doubleValue]]];
+	MAD_PASS(parts.hour == 19 && parts.minute == 35 && parts.second == 20,
+			 "the negative offset moves the clock to 19:35:20Z");
+}
+
 static void testCanonicalDateFamilyStoresTheEpochNumber(void) {
 	NSDate *date = [NSDate dateWithTimeIntervalSince1970:1234567890.5];
 	NSArray<NSNumber *> *types = @[
@@ -234,6 +251,7 @@ MAD_TEST_MAIN("MADDatabaseDataBindingTests",
 	MAD_TEST(testDataTypeLimitedStringFamily),
 	MAD_TEST(testDataTypeLimitedFloatAndDoubleFamily),
 	MAD_TEST(testDataTypeLimitedBlob),
+	MAD_TEST(testDateFamilyTextParsesOffsets),
 	MAD_TEST(testCanonicalDateFamilyStoresTheEpochNumber),
 	MAD_TEST(testCanonicalBlobConvertsTextToUtf8Data),
 	MAD_TEST(testCanonicalStringConvertsNumbersToText),

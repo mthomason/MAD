@@ -230,6 +230,7 @@
 	XCTAssertEqualObjects([db queryKey:@"salary" table:@"salaries"],
 						  [MADDatabaseSQLServer newSafeQueryField:@"salary" andTable:@"salaries"]);
 	XCTAssertEqualObjects([db queryKey:@"salary" table:@"salaries"], @"[salaries].[salary]");
+	XCTAssertEqualObjects([db queryKey:@"a]b" table:@"salaries"], @"[salaries].[a]]b]");
 }
 
 // The table half is taken as already-safe and is not re-bracketed, so the result is

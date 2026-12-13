@@ -20,12 +20,13 @@ MADQueryValueKind MADQueryValueKindForTypeName(NSString *typeName) {
 	if ([name containsString: @"date"]) return MADQueryValueKindDate;
 	if ([name containsString: @"time"]) return MADQueryValueKindTime;
 	if ([name containsString: @"int"] || [name containsString: @"long"] ||
-		[name containsString: @"short"] || [name containsString: @"year"] ||
-		[name containsString: @"enum"] || [name containsString: @"set"]) return MADQueryValueKindInteger;
+		[name containsString: @"short"] || [name containsString: @"year"]) return MADQueryValueKindInteger;
 	if ([name containsString: @"float"] || [name containsString: @"double"] ||
 		[name containsString: @"real"]) return MADQueryValueKindNumber;
+	// MySQL ENUM and SET values are labels, not numbers.
 	if ([name containsString: @"string"] || [name containsString: @"varchar"] ||
-		[name containsString: @"char"] || [name containsString: @"text"]) return MADQueryValueKindText;
+		[name containsString: @"char"] || [name containsString: @"text"] ||
+		[name containsString: @"enum"] || [name containsString: @"set"]) return MADQueryValueKindText;
 	return MADQueryValueKindUnknown;
 }
 

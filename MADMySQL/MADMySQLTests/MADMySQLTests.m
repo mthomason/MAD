@@ -114,10 +114,10 @@
 						  @"`employees`.`emp_no`");
 }
 
-- (void)testNewSafeQueryFieldQuotesEmbeddedBackticksLiterally {
-	// The helper quotes but does not escape; a name containing a backtick yields
-	// a doubled backtick run. Pin the behaviour so a future escaping change is visible.
-	XCTAssertEqualObjects([MADDatabaseMySQL newSafeQueryField:@"a`b" andTable:@"t"], @"`t`.`a`b`");
+- (void)testNewSafeQueryFieldEscapesEmbeddedBackticks {
+	// A backtick inside a name is escaped by doubling it, or the quoted name
+	// would end early and the rest would be read as SQL.
+	XCTAssertEqualObjects([MADDatabaseMySQL newSafeQueryField:@"a`b" andTable:@"t"], @"`t`.`a``b`");
 }
 
 - (void)testNewSafeIdentifierQuotesBareName {
@@ -132,6 +132,7 @@
 	XCTAssertEqualObjects([db queryKey:@"salary" table:@"salaries"],
 						  [MADDatabaseMySQL newSafeQueryField:@"salary" andTable:@"salaries"]);
 	XCTAssertEqualObjects([db queryKey:@"salary" table:@"salaries"], @"`salaries`.`salary`");
+	XCTAssertEqualObjects([db queryKey:@"a`b" table:@"salaries"], @"`salaries`.`a``b`");
 }
 
 - (void)testInstanceNewSafeIdentifierQuotesName {

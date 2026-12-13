@@ -8,6 +8,10 @@
 #import "MADQLExecutor.h"
 #import "MADQLError.h"
 
+#include <errno.h>
+#include <limits.h>
+#include <math.h>
+#include <stdlib.h>
 #include <string.h>
 
 #import "MADDatabase+Constructor.h"
@@ -87,9 +91,11 @@ static MADQueryValueKind MADQLKindForColumnType(MADDataType type) {
 		case MADDataTypeLong:
 		case MADDataTypeLongLong:
 		case MADDataTypeShort:
-		case MADDataTypeYear:
+		case MADDataTypeYear:		return MADQueryValueKindInteger;
+		// ENUM and SET are label sets in MySQL; the label is the value.  Treating
+		// them as integers coerced every row to 0.
 		case MADDataTypeEnum:
-		case MADDataTypeSet:		return MADQueryValueKindInteger;
+		case MADDataTypeSet:		return MADQueryValueKindText;
 		case MADDataTypeDecimal:
 		case MADDataTypeNumber:
 		case MADDataTypeFloat:
@@ -100,7 +106,41 @@ static MADQueryValueKind MADQLKindForColumnType(MADDataType type) {
 	}
 }
 
-static id MADQLNormalizedValue(id value, MADQueryValueKind kind) {
+/// An integer output must carry an actual integer.  A double that is not
+/// integral, or a label such as a MySQL ENUM value, must fail rather than be
+/// truncated to a plausible-looking number.
+static BOOL MADQLStrictInteger(id value, long long *result) {
+	if ([value isKindOfClass: [NSNumber class]]) {
+		NSNumber *number = value;
+		const char *type = number.objCType;
+		if (type != NULL && (type[0] == 'd' || type[0] == 'f')) {
+			double numberValue = number.doubleValue;
+			if (!isfinite(numberValue) || numberValue != trunc(numberValue) ||
+				numberValue < (double)LLONG_MIN || numberValue > (double)LLONG_MAX) {
+				return NO;
+			}
+		}
+		if (result) *result = number.longLongValue;
+		return YES;
+	}
+	if ([value isKindOfClass: [NSString class]]) {
+		const char *text = ((NSString *)value).UTF8String;
+		if (text == NULL || text[0] == '\0') return NO;
+		const char *first = text;
+		if (*first == '+' || *first == '-') first++;
+		if (*first < '0' || *first > '9') return NO;
+		char *end = NULL;
+		errno = 0;
+		long long parsed = strtoll(text, &end, 10);
+		if (errno == ERANGE || end == text || end == NULL || *end != '\0') return NO;
+		if (result) *result = parsed;
+		return YES;
+	}
+	return NO;
+}
+
+static id MADQLNormalizedValue(id value, MADQueryValueKind kind, NSString * _Nullable * _Nullable failure) {
+	if (failure != NULL) *failure = nil;
 	if (value == nil || [value isKindOfClass: [NSNull class]]) return [NSNull null];
 
 	if ([value isKindOfClass: [NSDate class]]) {
@@ -124,11 +164,15 @@ static id MADQLNormalizedValue(id value, MADQueryValueKind kind) {
 
 	switch (kind) {
 		case MADQueryValueKindInteger: {
-			if ([value isKindOfClass: [NSNumber class]]) return @([(NSNumber *)value longLongValue]);
-			if ([value isKindOfClass: [NSString class]]) {
-				return @([(NSString *)value longLongValue]);
+			long long parsed = 0;
+			if (!MADQLStrictInteger(value, &parsed)) {
+				if (failure != NULL) {
+					*failure = [NSString stringWithFormat:
+								@"the value '%@' is not an integer this output can represent", value];
+				}
+				return nil;
 			}
-			return value;
+			return @(parsed);
 		}
 		case MADQueryValueKindBoolean: {
 			if ([value isKindOfClass: [NSNumber class]]) return @([(NSNumber *)value boolValue]);
@@ -221,19 +265,58 @@ static NSDecimalNumberHandler *MADQLDecimalHandler(void) {
 }
 
 static BOOL MADQLDecimalPrecisionIsSupported(NSString *string) {
-	NSRange exponent = [string rangeOfCharacterFromSet: [NSCharacterSet characterSetWithCharactersInString: @"eE"]];
-	if (exponent.location != NSNotFound) {
-		NSInteger exponentValue = [string substringFromIndex: exponent.location + 1].integerValue;
-		if (exponentValue > 127 || exponentValue < -128) return NO;
+	NSUInteger length = string.length;
+	NSUInteger i = 0;
+	if (i < length) {
+		unichar sign = [string characterAtIndex: i];
+		if (sign == '+' || sign == '-') i++;
 	}
 	NSMutableString *digits = [NSMutableString string];
-	for (NSUInteger i = 0; i < string.length; i++) {
+	BOOL sawDigit = NO;
+	while (i < length) {
 		unichar c = [string characterAtIndex: i];
-		if (c == '-' || c == '+' || c == '.') continue;
-		if (c == 'e' || c == 'E') break;
-		if (c < '0' || c > '9') return NO;
+		if (c < '0' || c > '9') break;
 		[digits appendFormat: @"%C", c];
+		sawDigit = YES;
+		i++;
 	}
+	if (i < length && [string characterAtIndex: i] == '.') {
+		i++;
+		while (i < length) {
+			unichar c = [string characterAtIndex: i];
+			if (c < '0' || c > '9') break;
+			[digits appendFormat: @"%C", c];
+			sawDigit = YES;
+			i++;
+		}
+	}
+	if (!sawDigit) return NO;
+	if (i < length) {
+		unichar marker = [string characterAtIndex: i];
+		if (marker != 'e' && marker != 'E') return NO;
+		i++;
+		BOOL negative = NO;
+		if (i < length) {
+			unichar sign = [string characterAtIndex: i];
+			if (sign == '+' || sign == '-') {
+				negative = sign == '-';
+				i++;
+			}
+		}
+		NSUInteger exponentStart = i;
+		while (i < length) {
+			unichar c = [string characterAtIndex: i];
+			if (c < '0' || c > '9') break;
+			i++;
+		}
+		NSUInteger exponentLength = i - exponentStart;
+		if (exponentLength == 0) return NO;
+		if (exponentLength > 4) return NO;
+		NSInteger exponentValue = [string substringWithRange: NSMakeRange(exponentStart, exponentLength)].integerValue;
+		if (negative) exponentValue = -exponentValue;
+		if (exponentValue > 127 || exponentValue < -128) return NO;
+	}
+	if (i != length) return NO;
 	NSUInteger first = 0;
 	while (first < digits.length && [digits characterAtIndex: first] == '0') first++;
 	NSUInteger last = digits.length;
@@ -485,6 +568,31 @@ static void MADQLDecimalAverageStep(sqlite3_context *context, int count, sqlite3
 	state[@"count"] = @([state[@"count"] unsignedLongLongValue] + 1);
 }
 
+/// AVG is documented as six decimal places.  NSDecimalNumber drops trailing
+/// zeros from -stringValue, so pad the rounded result back out to the stated
+/// scale rather than reporting "3" for "3.000000".
+static NSString *MADQLDecimalSixPlaceString(NSDecimalNumber *number) {
+	NSString *text = number.stringValue;
+	if (text.length == 0) return text;
+	if ([text rangeOfCharacterFromSet: [NSCharacterSet characterSetWithCharactersInString: @"eE"]].location != NSNotFound) {
+		NSNumberFormatter *formatter = [[NSNumberFormatter alloc] init];
+		formatter.locale = [NSLocale localeWithLocaleIdentifier: @"en_US_POSIX"];
+		formatter.numberStyle = NSNumberFormatterDecimalStyle;
+		formatter.usesGroupingSeparator = NO;
+		formatter.minimumFractionDigits = 6;
+		formatter.maximumFractionDigits = 6;
+		NSString *formatted = [formatter stringFromNumber: number];
+		return formatted.length > 0 ? formatted : text;
+	}
+	NSRange dot = [text rangeOfString: @"."];
+	NSUInteger decimals = dot.location == NSNotFound ? 0 : text.length - dot.location - 1;
+	if (decimals >= 6) return text;
+	NSMutableString *padded = [text mutableCopy];
+	if (dot.location == NSNotFound) [padded appendString: @"."];
+	for (NSUInteger i = decimals; i < 6; i++) [padded appendString: @"0"];
+	return padded;
+}
+
 static void MADQLDecimalAverageFinal(sqlite3_context *context) {
 	void **slot = sqlite3_aggregate_context(context, 0);
 	if (slot == NULL || *slot == NULL) {
@@ -523,7 +631,7 @@ static void MADQLDecimalAverageFinal(sqlite3_context *context) {
 		sqlite3_result_error(context, "The decimal AVG could not be represented.", -1);
 		return;
 	}
-	sqlite3_result_text(context, average.stringValue.UTF8String, -1, SQLITE_TRANSIENT);
+	sqlite3_result_text(context, MADQLDecimalSixPlaceString(average).UTF8String, -1, SQLITE_TRANSIENT);
 }
 
 #pragma mark - Executor
@@ -972,7 +1080,18 @@ static void MADQLDecimalAverageFinal(sqlite3_context *context) {
 			MADQueryColumn *column = columns[c];
 			NSString *key = table.columnKeys[c];
 			id raw = row[key];
-			id value = MADQLNormalizedValue(raw, column.kind);
+			NSString *normalizationFailure = nil;
+			id value = MADQLNormalizedValue(raw, column.kind, &normalizationFailure);
+			if (value == nil) {
+				if (error) *error = MADQLErrorMake(MADQLErrorUnrepresentable, @"E_UNREPRESENTABLE",
+												   [NSString stringWithFormat:
+													@"The source '%@' returned %@ for the integer output '%@'.",
+													session.source.logicalName,
+													normalizationFailure ?: @"an unrepresentable value",
+													column.name],
+												   @"execute", session.source.logicalName, query.symbol);
+				return NO;
+			}
 			[values addObject: value];
 			_receivedBytes += MADQLApproximateBytesForValue(value);
 			if (self.options.maximumBytes > 0 && _receivedBytes > self.options.maximumBytes) {
@@ -1063,7 +1182,18 @@ static void MADQLDecimalAverageFinal(sqlite3_context *context) {
 		for (NSUInteger c = 0; c < readColumns.count; c++) {
 			NSString *key = table.columnKeys[c];
 			MADQueryColumn *column = readColumns[c];
-			id value = MADQLNormalizedValue(row[key], column.kind);
+			NSString *normalizationFailure = nil;
+			id value = MADQLNormalizedValue(row[key], column.kind, &normalizationFailure);
+			if (value == nil) {
+				if (error) *error = MADQLErrorMake(MADQLErrorUnrepresentable, @"E_UNREPRESENTABLE",
+												   [NSString stringWithFormat:
+													@"The source '%@' returned %@ for the integer output '%@'.",
+													session.source.logicalName,
+													normalizationFailure ?: @"an unrepresentable value",
+													read.aliases[c]],
+												   @"execute", session.source.logicalName, query.symbol);
+				return NO;
+			}
 			[values addObject: value];
 			_receivedBytes += MADQLApproximateBytesForValue(value);
 		}

@@ -188,6 +188,8 @@
 						  @"\"sales\".\"orders\".\"total\"");
 	XCTAssertEqualObjects([db queryKey:@"total" table:@"sales.orders"],
 						  @"\"sales\".\"orders\".\"total\"");
+	XCTAssertEqualObjects([db queryKey:@"a.b" table:@"Artist"],
+						  @"\"Artist\".\"a.b\"");
 }
 
 - (void)testSafeLiteralQuotingOffline {

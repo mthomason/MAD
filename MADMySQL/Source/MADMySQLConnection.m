@@ -33,6 +33,8 @@ static NSString *const MADMySQLSchemaKey = @"MySQLSchemaKey";
 
 	@property(nonatomic, assign, readwrite) BOOL transactionsEnabled;
 	@property(nonatomic, assign, readwrite) BOOL handleClosed;
+	@property(nonatomic, assign, readwrite) unsigned int transportFailureCode;
+	@property(nonatomic, assign, readwrite) BOOL transportFailureIsUnsupported;
 	@property(nonatomic, readonly) BOOL connected;
 	@property(nonatomic, readonly) MYSQL *mysqlHandle;
 
@@ -131,6 +133,7 @@ static NSString *const MADMySQLSchemaKey = @"MySQLSchemaKey";
 			// loopback TCP targets, so this mode would verify less than its name
 			// promises.  Refuse it instead of silently weakening the policy.
 			self.transportFailureMessage = @"The MySQL client cannot verify a certificate server name on a loopback target.";
+			self.transportFailureIsUnsupported = YES;
 			return NO;
 		}
 		NSString *expected = server.transportServerName.length > 0 ? server.transportServerName : server.host;
@@ -138,6 +141,7 @@ static NSString *const MADMySQLSchemaKey = @"MySQLSchemaKey";
 			// This client has no SNI/server-name override; silently verifying the
 			// endpoint host would not authorize the name the caller required.
 			self.transportFailureMessage = @"The MySQL client cannot verify a server name that differs from the connection host.";
+			self.transportFailureIsUnsupported = YES;
 			return NO;
 		}
 		NSString *caPath = server.transportCAPath;
@@ -155,6 +159,7 @@ static NSString *const MADMySQLSchemaKey = @"MySQLSchemaKey";
 		}
 		if (caPath.length == 0) {
 			self.transportFailureMessage = @"The MySQL client has no CA bundle for the required certificate verification.";
+			self.transportFailureIsUnsupported = YES;
 			return NO;
 		}
 		my_bool enforce = 1;
@@ -183,16 +188,35 @@ static NSString *const MADMySQLSchemaKey = @"MySQLSchemaKey";
 	if (handle == NULL) {
 		return NO;
 	}
+	// MariaDB's VERIFY_SERVER_CERT=0 suppresses the "SSL is required" error and
+	// then clears CLIENT_SSL when the server does not advertise it, so a
+	// successful connect is not by itself proof of encryption.  require,
+	// verify-ca and verify-full must all see a negotiated cipher.
+	const char *cipher = mysql_get_ssl_cipher(handle);
+	if (MADDatabaseTransportModeEncrypts(mode) && (cipher == NULL || cipher[0] == '\0')) {
+		self.transportFailureMessage =
+			@"The MySQL server did not establish the required encrypted session.";
+		self.transportFailureIsUnsupported = NO;
+#ifdef CR_SSL_CONNECTION_ERROR
+		self.transportFailureCode = CR_SSL_CONNECTION_ERROR;
+#endif
+		_connected = NO;
+		[self closeHandle];
+		return NO;
+	}
 	_connected = YES;
 	return YES;
 }
 
 - (NSError *)connectionFailureError {
-	unsigned int code = mysql_errno(_mysqlHandle);
-	const char *message = mysql_error(_mysqlHandle);
+	// A failed post-connect transport check closes the handle first, so neither
+	// mysql_errno nor mysql_error may be read in that case.
+	unsigned int code = self.handleClosed ? self.transportFailureCode : mysql_errno(_mysqlHandle);
+	const char *message = self.handleClosed ? NULL : mysql_error(_mysqlHandle);
 	NSString *description = self.transportFailureMessage;
 	if (description.length == 0) {
-		description = [[NSString alloc] initWithUTF8String:message] ?: @"MySQL connection failed.";
+		description = message != NULL ? [[NSString alloc] initWithUTF8String: message]
+									  : @"MySQL connection failed.";
 	}
 	NSMutableDictionary *userInfo = [@{
 		MADMySQLErrorNumberKey: @(code),
@@ -201,7 +225,9 @@ static NSString *const MADMySQLSchemaKey = @"MySQLSchemaKey";
 		NSLocalizedDescriptionKey: description,
 	} mutableCopy];
 	if (self.transportFailureMessage.length > 0) {
-		userInfo[MADDatabaseTransportUnsupportedErrorKey] = @YES;
+		if (self.transportFailureIsUnsupported) {
+			userInfo[MADDatabaseTransportUnsupportedErrorKey] = @YES;
+		}
 		userInfo[NSLocalizedFailureReasonErrorKey] = self.transportFailureMessage;
 	}
 	return [NSError errorWithDomain:MADMySQLConnectErrorDomain code:(NSInteger)code userInfo:userInfo];

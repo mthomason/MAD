@@ -1833,8 +1833,8 @@ int err_handler(DBPROCESS *__unused dbproc, int severity, int dberr, int oserr, 
 	// [schema].[table], not one bracket pair containing a dot -- T-SQL would read the
 	// latter as a table literally named "schema.table".  Dot-free aliases are unaffected.
 	NSString *safeTable = [self newSafeIdentifier:tableName];
-	NSString *safeQueryField = [[NSString alloc] initWithFormat:@"%@.[%@]", safeTable, fieldName];
-	return safeQueryField;
+	NSString *safeField = [self newSafeFieldIdentifier:fieldName];
+	return [[NSString alloc] initWithFormat:@"%@.%@", safeTable, safeField];
 }
 - (NSString *)queryKey:(NSString *)fieldName table:(NSString *)tableName {
 	return [MADDatabaseSQLServer newSafeQueryField:fieldName andTable:tableName];

@@ -64,7 +64,9 @@
 + (NSString *)driverName { return @"MySQL Native Client"; }
 
 + (MADSafeQueryField *)newSafeQueryField:(NSString *)fieldName andTable:(NSString *)tableName {
-	return [[NSString alloc] initWithFormat:@"`%@`.`%@`", tableName, fieldName];
+	NSString *safeTable = [tableName stringByReplacingOccurrencesOfString: @"`" withString: @"``"];
+	NSString *safeField = [fieldName stringByReplacingOccurrencesOfString: @"`" withString: @"``"];
+	return [[NSString alloc] initWithFormat:@"`%@`.`%@`", safeTable, safeField];
 }
 
 + (NSString *)identifierQuoteCharacters { return @"``"; }

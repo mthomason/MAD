@@ -514,6 +514,71 @@ static NSString *MADQLDiagnosticCode(NSString *text) {
 	XCTAssertEqualObjects(error.userInfo[MADQLDiagnosticCodeErrorKey], @"E_UNREPRESENTABLE");
 }
 
+- (void)testDecimalAggregateRejectsMalformedLiterals {
+	NSURL *billing = MADQLCreateSQLiteFile(@"malformed-decimal.sqlite3", @[
+		@"CREATE TABLE Invoice (Total TEXT);",
+		@"INSERT INTO Invoice VALUES ('1..2'), ('1.2.3');",
+	]);
+	MADQLProgram *program = MADQLParseOrFail(
+		@"MADQL 1; SOURCE s; QUERY q ON s AS SELECT SUM(Invoice.Total) AS total FROM Invoice; ROOT q;");
+	MADQLSourceDescriptor *source = MADQLSQLiteSource(@"s", billing);
+	MADQLTestProvider *provider = [[MADQLTestProvider alloc] init];
+	provider.urls = @{ @"s": billing };
+	MADQLExecutor *executor = [[MADQLExecutor alloc] initWithProgram: program
+															  bindings: @{ @"s": source }
+															  provider: provider
+															   options: nil];
+	NSError *error = nil;
+	XCTAssertNil([executor executeWithError: &error]);
+	XCTAssertEqualObjects(error.userInfo[MADQLDiagnosticCodeErrorKey], @"E_UNREPRESENTABLE");
+}
+
+- (void)testIntegerOutputRejectsNonIntegralValue {
+	NSURL *billing = MADQLCreateSQLiteFile(@"mixed-integer.sqlite3", @[
+		@"CREATE TABLE Counter (Value INTEGER);",
+		// The first row types the output Integer; the second must not be
+		// silently truncated to fit that kind.
+		@"INSERT INTO Counter VALUES (1), (1.5);",
+	]);
+	MADQLProgram *program = MADQLParseOrFail(
+		@"MADQL 1; SOURCE s; QUERY q ON s AS SELECT Counter.Value AS value FROM Counter; ROOT q;");
+	MADQLSourceDescriptor *source = MADQLSQLiteSource(@"s", billing);
+	MADQLTestProvider *provider = [[MADQLTestProvider alloc] init];
+	provider.urls = @{ @"s": billing };
+	MADQLExecutor *executor = [[MADQLExecutor alloc] initWithProgram: program
+															  bindings: @{ @"s": source }
+															  provider: provider
+															   options: nil];
+	NSError *error = nil;
+	XCTAssertNil([executor executeWithError: &error]);
+	XCTAssertEqualObjects(error.userInfo[MADQLDiagnosticCodeErrorKey], @"E_UNREPRESENTABLE");
+}
+
+- (void)testAverageReportsSixPlacesForAnExactWholeResult {
+	NSURL *billing = MADQLCreateSQLiteFile(@"average-scale.sqlite3", @[
+		@"CREATE TABLE Invoice (Total TEXT);",
+		@"INSERT INTO Invoice VALUES ('2'), ('4');",
+	]);
+	MADQLProgram *program = MADQLParseOrFail(
+		@"MADQL 1; SOURCE s; QUERY q ON s AS SELECT AVG(Invoice.Total) AS average FROM Invoice; ROOT q;");
+	MADQLSourceDescriptor *source = MADQLSQLiteSource(@"s", billing);
+	MADQLTestProvider *provider = [[MADQLTestProvider alloc] init];
+	provider.urls = @{ @"s": billing };
+	MADQLExecutor *executor = [[MADQLExecutor alloc] initWithProgram: program
+															  bindings: @{ @"s": source }
+															  provider: provider
+															   options: nil];
+	NSError *error = nil;
+	MADQueryResult *result = [executor executeWithError: &error];
+	XCTAssertNotNil(result, @"%@", error);
+	XCTAssertEqualObjects(result.rows.firstObject.firstObject, @"3.000000");
+}
+
+- (void)testEnumAndSetTypeNamesAreText {
+	XCTAssertEqual(MADQueryValueKindForTypeName(@"enum"), MADQueryValueKindText);
+	XCTAssertEqual(MADQueryValueKindForTypeName(@"set"), MADQueryValueKindText);
+}
+
 - (void)testNullDecimalAggregatesStayNullAndAverageRounds {
 	NSURL *billing = MADQLCreateSQLiteFile(@"null-decimal.sqlite3", @[
 		@"CREATE TABLE Invoice (GroupName TEXT, Total TEXT);",

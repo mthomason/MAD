@@ -96,6 +96,19 @@
 	XCTAssertEqual(timeParts.hour, 14);
 	XCTAssertEqual(timeParts.minute, 35);
 	XCTAssertEqual(timeParts.second, 20);
+
+	// A time with a negative offset is still a clock, not a date: '-' must not
+	// send it down the date branch and store the leading 14 as an epoch.
+	MADDatabaseDataBinding *offsetTime = [[MADDatabaseDataBinding alloc]
+										  initWithDataType:MADDataTypeTime
+												fieldIndex:0 value:@"14:35:20-05:00"];
+	XCTAssertTrue([offsetTime.value isKindOfClass:[NSNumber class]]);
+	NSDateComponents *offsetParts = [utc components:NSCalendarUnitHour | NSCalendarUnitMinute |
+									 NSCalendarUnitSecond
+										  fromDate:[NSDate dateWithTimeIntervalSince1970:[offsetTime.value doubleValue]]];
+	XCTAssertEqual(offsetParts.hour, 19);
+	XCTAssertEqual(offsetParts.minute, 35);
+	XCTAssertEqual(offsetParts.second, 20);
 }
 
 #pragma mark - DataTypeLimited mappings

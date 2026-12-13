@@ -140,10 +140,20 @@ static NSDate *MADDateFromTemporalString(NSString *text, MADDataType declaredTyp
 	if (separator.location != NSNotFound) {
 		datePart = [trimmed substringToIndex: separator.location];
 		timePart = [trimmed substringFromIndex: separator.location + 1];
-	} else if ([trimmed rangeOfString: @"-"].location != NSNotFound) {
-		datePart = trimmed;
 	} else {
-		timePart = trimmed;
+		// A clock may carry a negative offset ("14:35:20-05:00"), so a '-' alone
+		// does not make the value a date; only the yyyy- prefix does.
+		NSUInteger digits = 0;
+		while (digits < trimmed.length && [trimmed characterAtIndex: digits] >= '0' &&
+			   [trimmed characterAtIndex: digits] <= '9') {
+			digits++;
+		}
+		BOOL dateOnly = digits == 4 && trimmed.length > 5 && [trimmed characterAtIndex: 4] == '-';
+		if (dateOnly) {
+			datePart = trimmed;
+		} else {
+			timePart = trimmed;
+		}
 	}
 
 	NSDateComponents *components = [[NSDateComponents alloc] init];

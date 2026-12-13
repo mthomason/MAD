@@ -122,7 +122,9 @@ static int MADHexNibble(char c) {
 
 + (MADSafeQueryField *)newSafeQueryField:(NSString *)fieldName andTable:(NSString *)tableName {
 	NSString *safeTable = [self newSafeIdentifier:tableName];
-	NSString *safeField = [self newSafeIdentifier:fieldName];
+	// The field is one component; a dot inside it is part of its name, not a
+	// schema separator.
+	NSString *safeField = [self newSafeFieldIdentifier:fieldName];
 	if (safeTable.length == 0) return safeField;
 	return [[NSString alloc] initWithFormat:@"%@.%@", safeTable, safeField];
 }
