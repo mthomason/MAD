@@ -464,12 +464,11 @@ static NSDictionary *MADCLICommandContract(MADCLICommandSpec *spec) {
 		@"commandContractVersion": @{ @"const": @(MADCLICommandContractVersion) },
 		@"error": MADCLIErrorSchema(),
 	} mutableCopy];
-	// A failing check or refresh still carries the body fields it gathered.
-	if ([spec.path isEqualToString: @"check"] || [spec.path isEqualToString: @"refresh"] ||
-		[spec.path isEqualToString: @"validate"] || [spec.path isEqualToString: @"export"]) {
-		for (NSString *key in success[@"properties"]) {
-			if (failureProperties[key] == nil) failureProperties[key] = success[@"properties"][key];
-		}
+	// A failure can still carry the body fields the command gathered before it
+	// failed (a check's diagnostics, a refresh's available generation, a
+	// credentials check's source statuses), so type them on the failure too.
+	for (NSString *key in success[@"properties"]) {
+		if (failureProperties[key] == nil) failureProperties[key] = success[@"properties"][key];
 	}
 	NSDictionary *failure = @{
 		@"$schema": @"https://json-schema.org/draft/2020-12/schema",
