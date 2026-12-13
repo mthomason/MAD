@@ -114,6 +114,15 @@ public sealed class CompositionNodeReportsTests
             var direct = await engine.NodeResultAsync(created.Handle, child);
             Assert.Equal(3, direct.RowCount);
 
+            // Materializing the leaf's bands and setting the paper are the two calls
+            // the viewer makes before it reads the node; neither may stale the result.
+            await engine.LayoutModelAsync(created.Handle, child);
+            var afterLayout = await engine.NodeResultAsync(created.Handle, child);
+            Assert.Equal(3, afterLayout.RowCount);
+            await engine.SetPaperSizeAsync(created.Handle, (int)PaperSize.Letter);
+            var afterPaper = await engine.NodeResultAsync(created.Handle, child);
+            Assert.Equal(3, afterPaper.RowCount);
+
             await document.SelectQueryAsync(child);
 
             Assert.True(document.Viewer.IsRowGrid, document.Viewer.StatusText);
