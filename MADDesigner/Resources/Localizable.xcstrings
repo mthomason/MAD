@@ -37250,6 +37250,10 @@
         }
       }
     },
+    "the query could not be compiled": {
+      "comment": "Query compilation failure.",
+      "extractionState": "manual"
+    },
     "the query reported no error": {
       "comment": "No driver error.",
       "extractionState": "manual",
