@@ -138,8 +138,13 @@ static int MADHexNibble(char c) {
 }
 
 - (NSString *)newSafeLiteral:(NSString *)value {
+	return [self newSafeLiteral: value onConnection: nil];
+}
+
+- (NSString *)newSafeLiteral:(NSString *)value onConnection:(id)session {
 	if (value == nil) return @"NULL";
-	MADPostgresConnection *connection = self.liveConnection;
+	MADPostgresConnection *connection = [session isKindOfClass: [MADPostgresConnection class]]
+		? (MADPostgresConnection *)session : self.liveConnection;
 	if (connection != nil && connection.isConnected) {
 		NSString *escaped = [connection escapeLiteral:value];
 		if (escaped != nil) {

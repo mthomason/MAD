@@ -85,6 +85,19 @@
 }
 @end
 
+// Records the session a literal was built for, so the connection-aware seam is
+// exercised the way the MADQL executor uses it.
+@interface MADTestSessionLiteralDatabase : MADDatabase
+@property (nonatomic, strong) id seenConnection;
+@end
+
+@implementation MADTestSessionLiteralDatabase
+- (NSString *)newSafeLiteral:(NSString *)value onConnection:(id)connection {
+	self.seenConnection = connection;
+	return [super newSafeLiteral:value onConnection:connection];
+}
+@end
+
 @interface MADDatabaseTests : XCTestCase
 @end
 
@@ -415,6 +428,15 @@
 	MADDatabase *db = [[MADDatabase alloc] init];
 	XCTAssertEqualObjects([db newSafeLiteral:@"a\\b"], @"'a\\b'");
 	XCTAssertEqualObjects([db newSafeLiteral:@"a\\'b"], @"'a\\''b'");
+}
+
+- (void)testConnectionAwareLiteralReceivesTheSession {
+	MADTestSessionLiteralDatabase *db = [[MADTestSessionLiteralDatabase alloc] init];
+	NSObject *session = [[NSObject alloc] init];
+	XCTAssertEqualObjects([db newSafeLiteral:@"a\\'b" onConnection:session], @"'a\\''b'");
+	XCTAssertEqual(db.seenConnection, session);
+	XCTAssertEqualObjects([db newSafeLiteral:@"a\\'b" onConnection:nil], @"'a\\''b'");
+	XCTAssertNil(db.seenConnection);
 }
 
 @end

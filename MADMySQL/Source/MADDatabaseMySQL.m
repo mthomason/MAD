@@ -86,10 +86,18 @@
 // base, which is what this driver emitted before; it is no worse for such a value than
 // it ever was.
 - (NSString *)newSafeLiteral:(NSString *)value {
+	return [self newSafeLiteral: value onConnection: nil];
+}
+
+- (NSString *)newSafeLiteral:(NSString *)value onConnection:(id)connection {
 	if (value == nil) return @"NULL";
-	MADMySQLConnection *connection = self.liveConnection;
-	if (connection != nil) {
-		NSString *escaped = [connection mysqlEscapeString: value];
+	// The caller's live session is authoritative when it has one: the executor
+	// holds one connection across several leaves, and only that session knows
+	// whether a backslash is an escape character for it.
+	MADMySQLConnection *session = [connection isKindOfClass: [MADMySQLConnection class]]
+		? (MADMySQLConnection *)connection : self.liveConnection;
+	if (session != nil) {
+		NSString *escaped = [session mysqlEscapeString: value];
 		if (escaped != nil) {
 			return [[NSString alloc] initWithFormat:@"'%@'", escaped];
 		}

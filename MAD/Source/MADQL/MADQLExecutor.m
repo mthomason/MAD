@@ -794,9 +794,9 @@ static void MADQLDecimalAverageFinal(sqlite3_context *context) {
 		// and the plan must show that statement, not a raw projection of the
 		// aggregate expression.
 		NSArray<NSString *> *references = [self referencedFieldsForQuery: query];
-		return [self sourceReadSQLForReferences: references query: query database: database].sql;
+		return [self sourceReadSQLForReferences: references query: query database: database connection: nil].sql;
 	}
-	return [self sourceSQLForQuery: query database: database includeOrdering: YES];
+	return [self sourceSQLForQuery: query database: database includeOrdering: YES connection: nil];
 }
 
 #pragma mark - Execution entry
@@ -1024,7 +1024,8 @@ static void MADQLDecimalAverageFinal(sqlite3_context *context) {
 	if (session == nil) return NO;
 	if (![self rejectUnsupportedJoinsForQuery: query database: session.database error: error]) return NO;
 
-	NSString *sql = [self sourceSQLForQuery: query database: session.database includeOrdering: YES];
+	NSString *sql = [self sourceSQLForQuery: query database: session.database includeOrdering: YES
+								 connection: session.connection];
 	MADDataTableVirtual *table = [[MADDataTableVirtual alloc] initWithNumberOfColumns: query.outputs.count];
 	NSMutableArray<NSString *> *fieldKeys = [NSMutableArray array];
 	for (NSUInteger i = 0; i < query.outputs.count; i++) [fieldKeys addObject: [NSString stringWithFormat: @"o%lu", (unsigned long)i]];
@@ -1138,7 +1139,8 @@ static void MADQLDecimalAverageFinal(sqlite3_context *context) {
 	}
 	MADQLSourceSQL *read = [self sourceReadSQLForReferences: references
 													  query: query
-												   database: session.database];
+												   database: session.database
+												 connection: session.connection];
 	MADDataTableVirtual *table = [[MADDataTableVirtual alloc] initWithNumberOfColumns: read.aliases.count];
 	NSError *executeError = nil;
 	if (![session.database executeSQL: read.sql
@@ -1578,7 +1580,8 @@ static void MADQLDecimalAverageFinal(sqlite3_context *context) {
 
 - (NSString *)sourceSQLForQuery:(MADQLQuery *)query
 					   database:(MADDatabase *)database
-			   includeOrdering:(BOOL)includeOrdering {
+			   includeOrdering:(BOOL)includeOrdering
+					 connection:(id)connection {
 	NSMutableDictionary<NSString *, NSString *> *sqlAliasByAlias = [NSMutableDictionary dictionary];
 	NSUInteger index = 0;
 	for (MADQLInput *input in query.inputs) {
@@ -1613,7 +1616,8 @@ static void MADQLDecimalAverageFinal(sqlite3_context *context) {
 
 	NSString *where = [self predicateSQLForQuery: query
 								   sqlAliasByAlias: sqlAliasByAlias
-										  database: database];
+										  database: database
+										connection: connection];
 	NSString *order = @"";
 	if (includeOrdering && query.orderings.count > 0 && !query.hasAggregates) {
 		NSMutableArray<NSString *> *terms = [NSMutableArray array];
@@ -1646,7 +1650,8 @@ static void MADQLDecimalAverageFinal(sqlite3_context *context) {
 
 - (MADQLSourceSQL *)sourceReadSQLForReferences:(NSArray<NSString *> *)references
 										 query:(MADQLQuery *)query
-									  database:(MADDatabase *)database {
+									  database:(MADDatabase *)database
+									connection:(id)connection {
 	NSDictionary<NSString *, MADQLInput *> *inputs = [self inputsByAliasForQuery: query];
 	NSMutableDictionary<NSString *, NSString *> *sqlAliasByAlias = [NSMutableDictionary dictionary];
 	NSUInteger index = 0;
@@ -1686,7 +1691,8 @@ static void MADQLDecimalAverageFinal(sqlite3_context *context) {
 			[database newSafeIdentifier: join.input.name],
 			sqlAliasByAlias[join.input.alias], left, right];
 	}
-	NSString *where = [self predicateSQLForQuery: query sqlAliasByAlias: sqlAliasByAlias database: database];
+	NSString *where = [self predicateSQLForQuery: query sqlAliasByAlias: sqlAliasByAlias
+										  database: database connection: connection];
 	NSString *limit = @"";
 	NSString *selectPart = [database selectPart];
 	if (self.options.maximumRows > 0) {
@@ -1707,7 +1713,8 @@ static void MADQLDecimalAverageFinal(sqlite3_context *context) {
 
 - (NSString *)predicateSQLForQuery:(MADQLQuery *)query
 				   sqlAliasByAlias:(NSDictionary<NSString *, NSString *> *)sqlAliasByAlias
-						  database:(MADDatabase *)database {
+						  database:(MADDatabase *)database
+						connection:(id)connection {
 	if (query.predicates.count == 0) return @"";
 	NSMutableArray<NSString *> *terms = [NSMutableArray array];
 	for (MADQLPredicate *predicate in query.predicates) {
@@ -1718,7 +1725,8 @@ static void MADQLDecimalAverageFinal(sqlite3_context *context) {
 			right = [NSString stringWithFormat: @"%@.%@",
 					 sqlAliasByAlias[predicate.rightAlias], [database newSafeFieldIdentifier: predicate.rightField]];
 		} else {
-			right = [database newSafeLiteral: predicate.literalValue ?: @""];
+			right = [database newSafeLiteral: predicate.literalValue ?: @""
+								onConnection: connection];
 		}
 		[terms addObject: [NSString stringWithFormat: @"(%@ %@ %@)",
 						   left, MADQLStringForOperatorSQL(predicate.predicateOperator), right]];

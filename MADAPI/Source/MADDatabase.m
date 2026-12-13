@@ -229,6 +229,11 @@ NSString * const MADSqlTextFromPart = @"\nFROM\n";
 	return [[NSString alloc] initWithFormat:@"'%@'", escaped];
 }
 
+- (NSString *)newSafeLiteral:(NSString *)value onConnection:(id)connection {
+	(void)connection;
+	return [self newSafeLiteral: value];
+}
+
 - (NSString *)selectPart { return @"SELECT\n"; }
 - (NSString *)selectPartWithLimitedResults:(NSUInteger)limit { return @"SELECT\n"; }
 - (NSString *)sqlLimitClause { return [self sqlLimitClause:  NSUIntegerMax]; }

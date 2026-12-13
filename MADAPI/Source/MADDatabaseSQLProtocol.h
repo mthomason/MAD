@@ -32,6 +32,13 @@
 	// same way but escaped differently, and only the dialect knows how.
 	- (NSString *)newSafeLiteral:(NSString *)value;
 
+	// The same, escaped by the rules of `connection`, the session the statement
+	// will run on.  A caller that holds a connection for a query batch (the MADQL
+	// executor's per-source session) passes it so every statement -- not only the
+	// first -- is escaped by its own session.  nil uses the driver's ambient or
+	// no-session rules, which is what a plan or preview without a connection gets.
+	- (NSString *)newSafeLiteral:(NSString *)value onConnection:(id)connection;
+
 	- (NSString *)selectPart;
 	- (NSString *)selectPartWithLimitedResults:(NSUInteger)limit;
 	- (NSString *)sqlLimitClause;

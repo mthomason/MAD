@@ -446,6 +446,11 @@ static void testNewSafeLiteralLeavesBackslashUntouched(void) {
 	MADDatabase *db = [[MADDatabase alloc] init];
 	MAD_PASS_EQUAL([db newSafeLiteral:@"a\\b"], @"'a\\b'", "a backslash is left alone");
 	MAD_PASS_EQUAL([db newSafeLiteral:@"a\\'b"], @"'a\\''b'", "a backslash before a quote stays as written");
+	// The connection-aware form is the seam the MADQL executor uses; the base
+	// driver applies the same dialect rules when it has no session to consult.
+	NSObject *session = [[NSObject alloc] init];
+	MAD_PASS_EQUAL([db newSafeLiteral:@"a\\'b" onConnection:session], @"'a\\''b'",
+				   "the connection-aware literal applies the same base rules");
 }
 
 MAD_TEST_MAIN("MADDatabaseTests",
