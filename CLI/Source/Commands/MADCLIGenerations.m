@@ -245,8 +245,8 @@ static BOOL MADCLICopyRetainedMap(MADDataResult *result, NSURL *cacheDirectory, 
 
 static BOOL MADCLIReceiptVersionIsOne(id version) {
 	if (![version isKindOfClass: [NSNumber class]]) return NO;
-	const char *type = [(NSNumber *)version objCType];
-	if (type != NULL && (strcmp(type, @encode(BOOL)) == 0 || strcmp(type, "c") == 0)) return NO;
+	// GNUstep may encode the integer 1 as a char-sized NSNumber, so do not use
+	// objCType to distinguish it from a boolean; the exact value is what matters.
 	return [(NSNumber *)version doubleValue] == 1.0;
 }
 
