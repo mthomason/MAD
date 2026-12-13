@@ -300,6 +300,8 @@
 						  @"14:35:20.123456");
 	XCTAssertEqualObjects([MADDatabasePostgres objectValueForCString:"14:35:20.123456+05:30" isNull:NO dataType:MADDataTypeTime],
 						  @"14:35:20.123456+05:30");
+	XCTAssertEqualObjects([MADDatabasePostgres objectValueForCString:"14:35:20+05" isNull:NO dataType:MADDataTypeTime],
+						  @"14:35:20+05:00");
 	XCTAssertEqualObjects([MADDatabasePostgres objectValueForCString:"2026-10-28 14:35:20.123456" isNull:NO dataType:MADDataTypeDateTime],
 						  @"2026-10-28T14:35:20.123456");
 	XCTAssertEqualObjects([MADDatabasePostgres objectValueForCString:"2026-10-28 14:35:20.123456+00" isNull:NO dataType:MADDataTypeDateTime],

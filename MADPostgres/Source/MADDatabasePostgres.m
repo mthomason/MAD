@@ -182,8 +182,9 @@ static NSString *MADPostgresCanonicalTemporalString(const char *cStr) {
 	// Normalize a two-digit offset to the ISO 8601 form, preserving a seconds
 	// component when the server supplied one.
 	NSRange t = [text rangeOfString: @"T"];
-	if (t.location != NSNotFound) {
-		NSUInteger start = t.location + 1;
+	BOOL hasClock = t.location != NSNotFound || [text rangeOfString: @":"].location != NSNotFound;
+	if (hasClock) {
+		NSUInteger start = t.location != NSNotFound ? t.location + 1 : 0;
 		NSRange plus = [text rangeOfString: @"+" options: 0 range: NSMakeRange(start, text.length - start)];
 		NSRange minus = [text rangeOfString: @"-" options: 0 range: NSMakeRange(start, text.length - start)];
 		NSRange sign = plus.location != NSNotFound ? plus : minus;

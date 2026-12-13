@@ -334,7 +334,8 @@ static BOOL MADMapWindowsPrivateSecurity(HANDLE handle, NSError **error) {
 		BOOL trusted = EqualSid(sid, user->User.Sid)
 					|| IsWellKnownSid(sid, WinLocalSystemSid)
 					|| IsWellKnownSid(sid, WinBuiltinAdministratorsSid);
-		BOOL reads = (ace->Mask & (FILE_READ_DATA | FILE_ALL_ACCESS | GENERIC_READ)) != 0;
+		BOOL reads = (ace->Mask & (FILE_READ_DATA | FILE_ALL_ACCESS | GENERIC_READ |
+								   GENERIC_ALL | FILE_GENERIC_READ)) != 0;
 		if (!trusted && reads) {
 			LocalFree(descriptor);
 			free(user);
