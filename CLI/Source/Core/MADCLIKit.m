@@ -618,7 +618,10 @@ void MADCLITestTraceEvent(NSString *event, NSString *sourceName) {
 		[handle writeData: data];
 	} @catch (__unused NSException *exception) {
 		// The observation hook must never change the operation it observes.
-	} @finally {
-		[handle closeFile];
 	}
+	// Deliberately not @finally: Clang 20.1.8's IR generation crashes on this
+	// @try/@catch/@finally shape in the Windows build.  Closing after the
+	// handler runs on both paths the @finally covered.  See
+	// docs/developers/build/windows.md §6b.1.
+	[handle closeFile];
 }

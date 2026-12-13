@@ -298,6 +298,14 @@ or byte-neutral on Linux; the Linux CI and Apple suites are the gates):
 
 * `MADReportSectionRepresentation.m` drops an empty `@finally` (clang 20.1.8's
   GNUstep-2.2 + ARC codegen crashed on it).
+* `CLI/Source/Core/MADCLIKit.m` closes its trace file after the `@try/@catch`
+  instead of in a third `@finally` clause.  The crash is the same codegen defect
+  and is not limited to an empty block: a minimal C function whose only body is
+  `@try{} @catch{} @finally{}` reproduces it under the Windows flags, while
+  either pair without the third clause compiles.  Closing after the handler runs
+  on the same paths the `@finally` covered, so the change is behaviour-neutral
+  on Apple and Linux.  Found in the Stage 2.3 Windows pass; the trace hook had
+  never before been compiled on this platform.
 * `madtar.m` gains a `_WIN32` mtime branch (the UCRT `struct stat` has `st_mtime`,
   no `st_mtim`).
 * `MADArchiveManager.m`, `MADStore.m` and `MADCLIInspect.m` use
