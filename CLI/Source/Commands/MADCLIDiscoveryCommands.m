@@ -101,25 +101,351 @@ static NSDictionary *MADCLIErrorSchema(void) {
 			@"queryId": @{ @"type": @[ @"integer", @"null" ] },
 			@"source": @{ @"type": @[ @"string", @"null" ] },
 			@"span": @{ @"type": @[ @"object", @"null" ] },
+			@"publication": @{
+				@"type": @"object",
+				@"properties": @{
+					@"committedGeneration": @{ @"type": @[ @"string", @"null" ] },
+					@"previousGeneration": @{ @"type": @[ @"string", @"null" ] },
+					@"rollbackFailed": @{ @"type": @"boolean" },
+				},
+				@"required": @[ @"committedGeneration", @"previousGeneration", @"rollbackFailed" ],
+			},
 		},
 		@"additionalProperties": @YES,
 	};
 }
 
+static NSDictionary *MADCLIStringArraySchema(void) {
+	return @{ @"type": @"array", @"items": @{ @"type": @"string" } };
+}
+
+static NSDictionary *MADCLIColumnSchema(void) {
+	return @{
+		@"type": @"object",
+		@"required": @[ @"key", @"name", @"type" ],
+		@"properties": @{
+			@"key": @{ @"type": @"string" },
+			@"name": @{ @"type": @"string" },
+			@"type": @{ @"type": @"string" },
+			@"encoding": @{ @"type": @"string" },
+		},
+		@"additionalProperties": @YES,
+	};
+}
+
+static NSDictionary *MADCLIColumnsSchema(void) {
+	return @{ @"type": @"array", @"items": MADCLIColumnSchema() };
+}
+
+static NSDictionary *MADCLIGenerationObjectSchema(void) {
+	return @{
+		@"type": @"object",
+		@"required": @[ @"generation", @"rowCount", @"publishedAt" ],
+		@"properties": @{
+			@"generation": @{ @"type": @"string" },
+			@"rowCount": @{ @"type": @"integer", @"minimum": @0 },
+			@"publishedAt": @{ @"type": @"string", @"format": @"date-time" },
+		},
+		@"additionalProperties": @YES,
+	};
+}
+
+/// Turns an operand label into a stable JSON property name: DOC -> doc,
+/// "bash|zsh|fish|powershell" -> shell, "COMMAND..." -> command.
+static NSArray<NSString *> *MADCLIInputNames(NSArray<NSString *> *operands) {
+	NSMutableArray<NSString *> *names = [NSMutableArray array];
+	NSMutableSet<NSString *> *used = [NSMutableSet set];
+	for (NSUInteger index = 0; index < operands.count; index++) {
+		NSString *operand = operands[index];
+		NSString *name = operand.lowercaseString;
+		if ([name containsString: @"|"]) {
+			name = @"shell";
+		} else {
+			NSMutableString *safe = [NSMutableString string];
+			BOOL separator = NO;
+			for (NSUInteger i = 0; i < name.length; i++) {
+				unichar c = [name characterAtIndex: i];
+				if ((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9')) {
+					[safe appendFormat: @"%C", c];
+					separator = NO;
+				} else if (!separator && safe.length > 0) {
+					[safe appendString: @"_"];
+					separator = YES;
+				}
+			}
+			name = [safe stringByTrimmingCharactersInSet:
+				[NSCharacterSet characterSetWithCharactersInString: @"_"]];
+		}
+		if (name.length == 0) name = [NSString stringWithFormat: @"operand%lu", (unsigned long)index];
+		NSString *candidate = name;
+		NSUInteger suffix = 2;
+		while ([used containsObject: candidate]) {
+			candidate = [NSString stringWithFormat: @"%@_%lu", name, (unsigned long)suffix++];
+		}
+		[used addObject: candidate];
+		[names addObject: candidate];
+	}
+	return names;
+}
+
+static NSDictionary *MADCLIEnvelopeProperties(MADCLICommandSpec *spec) {
+	return @{
+		@"ok": @{ @"const": @YES },
+		@"command": @{ @"const": spec.canonicalPath ?: spec.path },
+		@"commandContractVersion": @{ @"const": @(MADCLICommandContractVersion) },
+	};
+}
+
+static NSDictionary *MADCLISuccessSchema(MADCLICommandSpec *spec) {
+	NSMutableDictionary *properties = [MADCLIEnvelopeProperties(spec) mutableCopy];
+	NSMutableArray<NSString *> *required = [@[ @"ok", @"command", @"commandContractVersion" ] mutableCopy];
+	NSMutableArray *anyOf = [NSMutableArray array];
+
+	NSString *path = spec.path;
+	if ([path isEqualToString: @"version"]) {
+		return @{
+			@"$schema": @"https://json-schema.org/draft/2020-12/schema",
+			@"title": @"mad version --json",
+			@"type": @"object",
+			@"required": @[ @"engineVersion", @"engineRevision", @"sourceCommit" ],
+			@"properties": @{
+				@"engineVersion": @{ @"type": @"string" },
+				@"engineRevision": @{ @"type": @"string" },
+				@"sourceCommit": @{ @"type": @"string" },
+				@"madqlVersions": @{ @"type": @"array", @"items": @{ @"type": @[ @"integer", @"string" ] } },
+			},
+			@"additionalProperties": @YES,
+			@"x-envelope": @NO,
+		};
+	}
+	if ([path isEqualToString: @"help"] || [path isEqualToString: @"completion"]) {
+		return @{
+			@"$schema": @"https://json-schema.org/draft/2020-12/schema",
+			@"title": [NSString stringWithFormat: @"mad %@ text", path],
+			@"type": @"string",
+			@"x-envelope": @NO,
+			@"x-json": @NO,
+		};
+	}
+
+	if ([path isEqualToString: @"run"] || [path isEqualToString: @"result"]) {
+		properties[@"columns"] = MADCLIColumnsSchema();
+		properties[@"rows"] = @{ @"type": @"array", @"items": @{ @"type": @"array" } };
+		properties[@"rowCount"] = @{ @"type": @"integer", @"minimum": @0 };
+		properties[@"returned"] = @{ @"type": @"integer", @"minimum": @0 };
+		properties[@"truncated"] = @{ @"type": @"boolean" };
+		properties[@"generation"] = @{ @"type": @"string" };
+		properties[@"query"] = @{ @"type": @"integer" };
+		properties[@"name"] = @{ @"type": @"string" };
+		properties[@"summary"] = @{ @"const": @YES };
+		[required addObjectsFromArray: @[ @"columns", @"rowCount" ]];
+		if ([path isEqualToString: @"run"]) {
+			[required addObjectsFromArray: @[ @"rows", @"returned", @"truncated" ]];
+		} else {
+			[anyOf addObject: @{ @"required": @[ @"rows", @"returned", @"truncated" ] }];
+			[anyOf addObject: @{ @"required": @[ @"summary" ] }];
+		}
+	} else if ([path isEqualToString: @"check"]) {
+		for (NSString *key in @[ @"level", @"documentChecks" ]) properties[key] = @{ @"type": @"string" };
+		for (NSString *key in @[ @"diagnostics", @"warnings", @"checksPerformed", @"checksPending" ]) {
+			properties[key] = MADCLIStringArraySchema();
+		}
+		properties[@"diagnostics"] = @{ @"type": @"array", @"items": @{ @"type": @"object" } };
+		[required addObjectsFromArray: @[ @"level", @"documentChecks", @"diagnostics", @"warnings",
+										  @"checksPerformed", @"checksPending" ]];
+	} else if ([path isEqualToString: @"plan"]) {
+		properties[@"stages"] = @{ @"type": @"array", @"items": @{ @"type": @"object" } };
+		properties[@"warnings"] = MADCLIStringArraySchema();
+		properties[@"checksPerformed"] = MADCLIStringArraySchema();
+		properties[@"checksPending"] = MADCLIStringArraySchema();
+		properties[@"sourceDrivers"] = @{ @"type": @"array", @"items": @{ @"type": @"object" } };
+		properties[@"input"] = @{ @"type": @"string" };
+		properties[@"composed"] = @{ @"type": @"boolean" };
+		properties[@"sources"] = @{ @"type": @"array", @"items": @{ @"type": @"object" } };
+		[anyOf addObject: @{ @"required": @[ @"stages", @"warnings", @"checksPerformed",
+											  @"checksPending", @"sourceDrivers" ] }];
+		[anyOf addObject: @{ @"required": @[ @"input", @"composed", @"sources", @"warnings", @"checksPending" ] }];
+	} else if ([path isEqualToString: @"inspect"]) {
+		properties[@"path"] = @{ @"type": @"string" };
+		for (NSString *key in @[ @"container", @"document", @"cache" ]) {
+			properties[key] = @{ @"type": @"object" };
+		}
+		[required addObjectsFromArray: @[ @"path", @"container", @"document", @"cache" ]];
+	} else if ([path isEqualToString: @"schema"]) {
+		properties[@"document"] = @{ @"type": @"string" };
+		properties[@"schemas"] = @{ @"type": @"array", @"items": @{ @"type": @"object" } };
+		[required addObjectsFromArray: @[ @"document", @"schemas" ]];
+	} else if ([path isEqualToString: @"describe"]) {
+		properties[@"document"] = @{ @"type": @"string" };
+		properties[@"query"] = @{ @"type": @"object" };
+		properties[@"driver"] = @{ @"type": @"string" };
+		properties[@"columns"] = MADCLIColumnsSchema();
+		properties[@"outputKeys"] = MADCLIStringArraySchema();
+		properties[@"tables"] = @{ @"type": @"array", @"items": @{ @"type": @"object" } };
+		[required addObjectsFromArray: @[ @"document", @"query", @"driver", @"columns", @"outputKeys", @"tables" ]];
+	} else if ([path isEqualToString: @"query"]) {
+		properties[@"query"] = @{ @"type": @"object" };
+		properties[@"mode"] = @{ @"type": @"string", @"enum": @[ @"refresh", @"preview" ] };
+		properties[@"driver"] = @{ @"type": @"string" };
+		properties[@"sql"] = @{ @"type": @"string" };
+		properties[@"inputs"] = @{ @"type": @"array", @"items": @{ @"type": @"object" } };
+		properties[@"outputKeys"] = MADCLIStringArraySchema();
+		properties[@"graph"] = @{ @"type": @"array", @"items": @{ @"type": @"object" } };
+		[required addObjectsFromArray: @[ @"query", @"mode", @"driver", @"sql", @"inputs", @"outputKeys", @"graph" ]];
+	} else if ([path isEqualToString: @"validate"]) {
+		properties[@"valid"] = @{ @"type": @"boolean" };
+		properties[@"diagnostics"] = @{ @"type": @"array", @"items": @{ @"type": @"object" } };
+		properties[@"warnings"] = MADCLIStringArraySchema();
+		[required addObjectsFromArray: @[ @"valid", @"diagnostics", @"warnings" ]];
+	} else if ([path isEqualToString: @"refresh"]) {
+		properties[@"attempt"] = @{
+			@"type": @"object",
+			@"required": @[ @"status", @"rowCount", @"elapsed" ],
+			@"properties": @{
+				@"status": @{ @"type": @"string", @"enum": @[ @"ok", @"failed" ] },
+				@"rowCount": @{ @"type": @"integer", @"minimum": @0 },
+				@"elapsed": @{ @"type": @"number", @"minimum": @0 },
+			},
+		};
+		properties[@"available"] = @{ @"anyOf": @[ MADCLIGenerationObjectSchema(), @{ @"type": @"null" } ] };
+		[required addObjectsFromArray: @[ @"attempt", @"available" ]];
+	} else if ([path isEqualToString: @"export"]) {
+		properties[@"path"] = @{ @"type": @"string" };
+		properties[@"format"] = @{ @"type": @"string" };
+		properties[@"bytes"] = @{ @"type": @"integer", @"minimum": @0 };
+	} else if ([path isEqualToString: @"write"]) {
+		properties[@"path"] = @{ @"type": @"string" };
+		properties[@"bytes"] = @{ @"type": @"integer", @"minimum": @0 };
+		properties[@"reproducible"] = @{ @"type": @"boolean" };
+		[required addObjectsFromArray: @[ @"path", @"bytes", @"reproducible" ]];
+	} else if ([path isEqualToString: @"demo"]) {
+		for (NSString *key in @[ @"directory", @"program", @"bindings", @"next" ]) {
+			properties[key] = @{ @"type": @"string" };
+		}
+		[required addObjectsFromArray: @[ @"directory", @"program", @"bindings", @"next" ]];
+	} else if ([path isEqualToString: @"formats list"]) {
+		properties[@"document"] = @{ @"type": @"array", @"items": @{ @"type": @"object" } };
+		properties[@"rows"] = @{ @"type": @"array", @"items": @{ @"type": @"object" } };
+		[required addObjectsFromArray: @[ @"document", @"rows" ]];
+	} else if ([path isEqualToString: @"formats show"]) {
+		for (NSString *key in @[ @"name", @"extension", @"description", @"scope" ]) {
+			properties[key] = @{ @"type": @"string" };
+		}
+		properties[@"available"] = @{ @"type": @"boolean" };
+		properties[@"requiresOutputPath"] = @{ @"type": @"boolean" };
+		[required addObjectsFromArray: @[ @"name", @"extension", @"description", @"scope",
+										  @"available", @"requiresOutputPath" ]];
+	} else if ([path isEqualToString: @"locales list"]) {
+		properties[@"resolved"] = @{ @"type": @"string" };
+		properties[@"catalogs"] = @{ @"type": @"array", @"items": @{ @"type": @"object" } };
+		[required addObjectsFromArray: @[ @"resolved", @"catalogs" ]];
+	} else if ([path isEqualToString: @"sources list"]) {
+		properties[@"sources"] = @{ @"type": @"array", @"items": @{ @"type": @"object" } };
+		[required addObject: @"sources"];
+	} else if ([path isEqualToString: @"sources show"]) {
+		properties[@"name"] = @{ @"type": @"string" };
+		properties[@"endpoint"] = @{ @"type": @"object" };
+		properties[@"fingerprint"] = @{ @"type": @"string", @"pattern": @"^[0-9a-f]{64}$" };
+		[required addObjectsFromArray: @[ @"name", @"endpoint", @"fingerprint" ]];
+	} else if ([path isEqualToString: @"sources test"] || [path isEqualToString: @"sources schema"]) {
+		properties[@"source"] = @{ @"type": @"string" };
+		properties[@"tables"] = @{ @"type": @"array", @"items": @{ @"type": @"object" } };
+		[required addObjectsFromArray: @[ @"source", @"tables" ]];
+	} else if ([path isEqualToString: @"credentials status"]) {
+		properties[@"store"] = @{ @"type": @"object" };
+		properties[@"provider"] = @{ @"type": @"object" };
+		[required addObjectsFromArray: @[ @"store", @"provider" ]];
+	} else if ([path isEqualToString: @"credentials list"] || [path isEqualToString: @"credentials check"]) {
+		properties[@"revision"] = @{ @"type": @"integer", @"minimum": @0 };
+		properties[@"scope"] = @{ @"type": @"string" };
+		properties[@"sources"] = @{ @"type": @"array", @"items": @{ @"type": @"object" } };
+		[required addObjectsFromArray: @[ @"revision", @"scope", @"sources" ]];
+	} else if ([path isEqualToString: @"credentials add"]) {
+		properties[@"store"] = @{ @"type": @"string" };
+		properties[@"profile"] = @{ @"type": @"object" };
+		properties[@"source"] = @{ @"type": @"object" };
+		properties[@"fingerprint"] = @{ @"type": @"string" };
+		[required addObjectsFromArray: @[ @"store", @"profile", @"source", @"fingerprint" ]];
+	} else if ([path isEqualToString: @"credentials template"]) {
+		properties[@"path"] = @{ @"type": @"string" };
+		properties[@"revision"] = @{ @"type": @"integer" };
+		properties[@"profiles"] = @{ @"type": @"array", @"items": @{ @"type": @"object" } };
+		[required addObjectsFromArray: @[ @"path", @"revision", @"profiles" ]];
+	} else if ([path isEqualToString: @"capabilities"]) {
+		for (NSString *key in @[ @"commands", @"aliases", @"drivers", @"formats", @"rowFormats" ]) {
+			properties[key] = @{ @"type": @"array", @"items": @{ @"type": @"object" } };
+		}
+		properties[@"locales"] = MADCLIStringArraySchema();
+		properties[@"installedLocales"] = MADCLIStringArraySchema();
+		properties[@"madqlVersions"] = @{ @"type": @"array", @"items": @{ @"type": @"integer" } };
+		properties[@"grammarProfiles"] = MADCLIStringArraySchema();
+		properties[@"limits"] = @{ @"type": @"object" };
+		properties[@"transport"] = @{ @"type": @"object" };
+		properties[@"freshness"] = @{ @"type": @"object" };
+		properties[@"credentialProviders"] = @{ @"type": @"array", @"items": @{ @"type": @"object" } };
+		[required addObjectsFromArray: @[ @"commands", @"drivers", @"formats", @"limits", @"transport" ]];
+	} else if ([path isEqualToString: @"doctor"]) {
+		properties[@"checks"] = @{ @"type": @"array", @"items": @{ @"type": @"object" } };
+		properties[@"build"] = @{ @"type": @"object" };
+		[required addObjectsFromArray: @[ @"checks", @"build" ]];
+	} else if ([path isEqualToString: @"contract"]) {
+		properties[@"commands"] = @{ @"type": @"array", @"items": @{ @"type": @"object" } };
+		[required addObject: @"commands"];
+	}
+
+	NSMutableDictionary *schema = [@{
+		@"$schema": @"https://json-schema.org/draft/2020-12/schema",
+		@"title": [NSString stringWithFormat: @"mad %@ success", path],
+		@"type": @"object",
+		@"properties": properties,
+		@"required": required,
+		@"additionalProperties": @YES,
+	} mutableCopy];
+	if (anyOf.count > 0) schema[@"anyOf"] = anyOf;
+	return schema;
+}
+
 static NSDictionary *MADCLICommandContract(MADCLICommandSpec *spec) {
 	NSMutableDictionary *properties = [NSMutableDictionary dictionary];
 	NSMutableArray<NSString *> *required = [NSMutableArray array];
-	NSUInteger index = 0;
-	for (NSString *operand in spec.operandNames) {
-		NSString *name = [NSString stringWithFormat: @"operand%lu", (unsigned long)index];
-		properties[name] = @{ @"type": @"string", @"description": operand };
+	NSArray<NSString *> *inputNames = MADCLIInputNames(spec.operandNames ?: @[]);
+	for (NSUInteger index = 0; index < inputNames.count; index++) {
+		NSString *name = inputNames[index];
+		properties[name] = @{ @"type": @"string", @"description": spec.operandNames[index],
+							  @"x-operand": @YES };
 		if (index < spec.minimumOperands) [required addObject: name];
-		index++;
 	}
 	for (MADCLIOptionSpec *option in spec.options) {
-		properties[option.name] = option.takesValue
-			? @{ @"type": @"string", @"description": option.summary ?: @"" }
-			: @{ @"type": @"boolean", @"description": option.summary ?: @"" };
+		NSMutableDictionary *schema = [@{ @"type": [option contractValueType],
+										  @"description": option.summary ?: @"" } mutableCopy];
+		NSArray<NSString *> *enumValues = [option contractEnumValues];
+		if (enumValues.count > 0) schema[@"enum"] = enumValues;
+		if (option.repeatable) {
+			properties[option.name] = @{ @"type": @"array", @"items": schema };
+		} else {
+			properties[option.name] = schema;
+		}
+	}
+	for (MADCLIOptionSpec *option in MADCLIGlobalOptionSpecs()) {
+		if (properties[option.name] != nil) continue;
+		NSMutableDictionary *schema = [@{ @"type": [option contractValueType],
+										  @"description": option.summary ?: @"",
+										  @"x-global": @YES } mutableCopy];
+		NSArray<NSString *> *enumValues = [option contractEnumValues];
+		if (enumValues.count > 0) schema[@"enum"] = enumValues;
+		properties[option.name] = schema;
+	}
+	for (NSString *name in spec.requiredOptions) {
+		[required addObject: name];
+	}
+	NSMutableArray *mutuallyExclusive = [NSMutableArray arrayWithObject: @[ @"quiet", @"verbose" ]];
+	NSMutableArray *authModes = [NSMutableArray array];
+	for (NSString *name in @[ @"store", @"credential-map", @"prompt", @"credentials-stdin", @"password-stdin" ]) {
+		if (properties[name] != nil) [authModes addObject: name];
+	}
+	if (authModes.count > 1) [mutuallyExclusive addObject: authModes];
+	if (properties[@"cached"] != nil && properties[@"generation"] != nil) {
+		[mutuallyExclusive addObject: @[ @"cached", @"generation" ]];
 	}
 	NSDictionary *input = @{
 		@"$schema": @"https://json-schema.org/draft/2020-12/schema",
@@ -128,42 +454,47 @@ static NSDictionary *MADCLICommandContract(MADCLICommandSpec *spec) {
 		@"properties": properties,
 		@"required": required,
 		@"additionalProperties": @NO,
+		@"x-required-options": spec.requiredOptions ?: @[],
+		@"x-mutually-exclusive": mutuallyExclusive,
 	};
-	NSDictionary *success = @{
-		@"$schema": @"https://json-schema.org/draft/2020-12/schema",
-		@"title": [NSString stringWithFormat: @"mad %@ success", spec.path],
-		@"type": @"object",
-		@"required": @[ @"ok", @"command", @"commandContractVersion" ],
-		@"properties": @{
-			@"ok": @{ @"const": @YES },
-			@"command": @{ @"const": spec.canonicalPath ?: spec.path },
-			@"commandContractVersion": @{ @"const": @(MADCLICommandContractVersion) },
-		},
-		@"additionalProperties": @YES,
-	};
+	NSDictionary *success = MADCLISuccessSchema(spec);
+	NSMutableDictionary *failureProperties = [@{
+		@"ok": @{ @"const": @NO },
+		@"command": @{ @"const": spec.canonicalPath ?: spec.path },
+		@"commandContractVersion": @{ @"const": @(MADCLICommandContractVersion) },
+		@"error": MADCLIErrorSchema(),
+	} mutableCopy];
+	// A failing check or refresh still carries the body fields it gathered.
+	if ([spec.path isEqualToString: @"check"] || [spec.path isEqualToString: @"refresh"] ||
+		[spec.path isEqualToString: @"validate"] || [spec.path isEqualToString: @"export"]) {
+		for (NSString *key in success[@"properties"]) {
+			if (failureProperties[key] == nil) failureProperties[key] = success[@"properties"][key];
+		}
+	}
 	NSDictionary *failure = @{
 		@"$schema": @"https://json-schema.org/draft/2020-12/schema",
 		@"title": [NSString stringWithFormat: @"mad %@ failure", spec.path],
 		@"type": @"object",
 		@"required": @[ @"ok", @"command", @"commandContractVersion", @"error" ],
-		@"properties": @{
-			@"ok": @{ @"const": @NO },
-			@"command": @{ @"const": spec.canonicalPath ?: spec.path },
-			@"commandContractVersion": @{ @"const": @(MADCLICommandContractVersion) },
-			@"error": MADCLIErrorSchema(),
-		},
+		@"properties": failureProperties,
 		@"additionalProperties": @YES,
 	};
-	return @{
+	NSMutableDictionary *contract = [@{
 		@"path": spec.path,
 		@"effect": spec.effect ?: @"offline",
 		@"summary": spec.summary,
 		@"operands": spec.operandNames ?: @[],
+		@"operandProperties": MADCLIInputNames(spec.operandNames ?: @[]),
 		@"options": [spec.options valueForKey: @"name"] ?: @[],
+		@"requiredOptions": spec.requiredOptions ?: @[],
 		@"input": input,
 		@"success": success,
 		@"failure": failure,
-	};
+	} mutableCopy];
+	if (spec.examples.count > 0) contract[@"examples"] = spec.examples;
+	NSString *canonical = spec.canonicalPath;
+	if (canonical.length > 0) contract[@"canonical"] = canonical;
+	return contract;
 }
 
 #pragma mark - Commands
@@ -221,9 +552,11 @@ static MADCLIOutcome *MADCLICapabilitiesCommand(MADCLIContext *context, NSError 
 		if (spec.isAlias) continue;
 		[commands addObject: @{
 			@"path": spec.path,
+			@"summary": spec.summary ?: @"",
 			@"effect": spec.effect ?: @"offline",
 			@"operands": spec.operandNames ?: @[],
 			@"options": [spec.options valueForKey: @"name"] ?: @[],
+			@"requiredOptions": spec.requiredOptions ?: @[],
 		}];
 	}
 	NSMutableArray *drivers = [NSMutableArray array];
@@ -251,6 +584,7 @@ static MADCLIOutcome *MADCLICapabilitiesCommand(MADCLIContext *context, NSError 
 		@"madqlVersions": @[ @1 ],
 		@"grammarProfiles": @[ @"standalone-1" ],
 		@"commands": commands,
+		@"globalOptions": [MADCLIGlobalOptionSpecs() valueForKey: @"name"] ?: @[],
 		@"aliases": aliases,
 		@"drivers": drivers,
 		@"formats": formats,
@@ -264,9 +598,25 @@ static MADCLIOutcome *MADCLICapabilitiesCommand(MADCLIContext *context, NSError 
 			@"maxTempBytes": @(512ull * 1024 * 1024),
 		},
 		// Honest capability statements: these are contract facts, not goals.
+		// FreeTDS exposes encryption control but no certificate-chain or
+		// server-name verification, so those modes fail with E_UNSUPPORTED
+		// before a password is sent.
 		@"transport": @{
-			@"verification": @"not-enforced",
-			@"note": @"Drivers do not yet enforce certificate or server-name verification; profiles record the requested mode.",
+			@"verification": @"enforced-per-mode",
+			@"defaultMode": @"verify-full",
+			@"modes": @{
+				@"mysql": @[ @"verify-full", @"verify-ca", @"require", @"prefer", @"allow", @"disable" ],
+				@"postgres": @[ @"verify-full", @"verify-ca", @"require", @"prefer", @"allow", @"disable" ],
+				@"sqlserver": @[ @"require", @"prefer", @"allow", @"disable" ],
+				@"sqlite3": @[ @"plaintext" ],
+			},
+			@"enforced": @{
+				@"certificateChain": @[ @"mysql", @"postgres" ],
+				@"serverName": @[ @"mysql", @"postgres" ],
+			},
+			@"unsupported": @{
+				@"sqlserver": @[ @"verify-full", @"verify-ca" ],
+			},
 		},
 		@"freshness": @{
 			@"maxAgeBasis": @"publication",

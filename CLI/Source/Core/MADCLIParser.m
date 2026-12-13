@@ -22,17 +22,15 @@
 
 #import <MAD/MADQLError.h>
 
-static NSArray<NSString *> *MADCLIGlobalOptionNames(void) {
-	static NSArray<NSString *> *names;
-	static dispatch_once_t once;
-	dispatch_once(&once, ^{
-		names = @[ @"json", @"quiet", @"verbose", @"non-interactive", @"locale", @"color", @"no-color", @"help" ];
-	});
-	return names;
+static MADCLIOptionSpec *MADCLIGlobalOptionSpecNamed(NSString *name) {
+	for (MADCLIOptionSpec *spec in MADCLIGlobalOptionSpecs()) {
+		if ([spec.name isEqualToString: name]) return spec;
+	}
+	return nil;
 }
 
 static BOOL MADCLIIsGlobalOption(NSString *name) {
-	return [MADCLIGlobalOptionNames() containsObject: name];
+	return MADCLIGlobalOptionSpecNamed(name) != nil;
 }
 
 static void MADCLIInstallRegistry(void) {
@@ -112,8 +110,10 @@ static BOOL MADCLIParseOptions(NSArray<NSString *> *arguments,
 				}
 				return NO;
 			}
+			MADCLIOptionSpec *globalSpec = MADCLIGlobalOptionSpecNamed(name);
 			BOOL takesValue = option != nil ? option.takesValue :
-				([name isEqualToString: @"locale"] || [name isEqualToString: @"color"]);
+				(globalSpec != nil ? globalSpec.takesValue :
+				 ([name isEqualToString: @"locale"] || [name isEqualToString: @"color"]));
 			if (takesValue && value == nil) {
 				index++;
 				if (index >= arguments.count) {
@@ -315,6 +315,15 @@ int MADCLIMain(NSArray<NSString *> *arguments) {
 	if (helpRequested) {
 		[context writeText: MADCLIHelpForSpec(spec, context)];
 		return MADCLIExitStatusSuccess;
+	}
+
+	for (NSString *required in spec.requiredOptions) {
+		if ([values[required] count] == 0) {
+			[context writeErrorLine: [NSString stringWithFormat:
+				@"error [E_USAGE]: mad %@ needs --%@. Run 'mad help %@'.",
+				spec.path, required, spec.path]];
+			return MADCLIExitStatusUsage;
+		}
 	}
 
 	if (operands.count < spec.minimumOperands || operands.count > spec.maximumOperands) {
