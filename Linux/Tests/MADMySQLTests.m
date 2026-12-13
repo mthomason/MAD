@@ -113,11 +113,11 @@ static void testNewSafeQueryFieldQualifiesAndQuotes(void) {
 				   @"`employees`.`emp_no`", "the table and field are backticked");
 }
 
-static void testNewSafeQueryFieldQuotesEmbeddedBackticksLiterally(void) {
-	// The helper quotes but does not escape; a name containing a backtick yields
-	// a doubled backtick run. Pin the behaviour so a future escaping change is visible.
-	MAD_PASS_EQUAL([MADDatabaseMySQL newSafeQueryField:@"a`b" andTable:@"t"], @"`t`.`a`b`",
-				   "an embedded backtick is passed through");
+static void testNewSafeQueryFieldEscapesEmbeddedBackticks(void) {
+	// A backtick inside a name is escaped by doubling it, or the quoted name
+	// would end early and the rest would be read as SQL.
+	MAD_PASS_EQUAL([MADDatabaseMySQL newSafeQueryField:@"a`b" andTable:@"t"], @"`t`.`a``b`",
+				   "an embedded backtick is doubled");
 }
 
 static void testNewSafeIdentifierQuotesBareName(void) {
@@ -408,7 +408,7 @@ MAD_TEST_MAIN("MADMySQLTests",
 	MAD_TEST(testDataTypeForNativeTypeMapsNullToNumber),
 	MAD_TEST(testDataTypeForNativeTypeDefaultsToUnknownNativeCodesAreStrings),
 	MAD_TEST(testNewSafeQueryFieldQualifiesAndQuotes),
-	MAD_TEST(testNewSafeQueryFieldQuotesEmbeddedBackticksLiterally),
+	MAD_TEST(testNewSafeQueryFieldEscapesEmbeddedBackticks),
 	MAD_TEST(testNewSafeIdentifierQuotesBareName),
 	MAD_TEST(testQueryKeyTableMatchesSafeQueryField),
 	MAD_TEST(testInstanceNewSafeIdentifierQuotesName),
