@@ -361,7 +361,7 @@ Phase 3b adds the four database drivers and the C libraries they link:
   `err_handler` collides with `MADDatabaseSQLServer.m`'s). The Phase 3a
   `+Identifier:` guard is removed — the registry lookup works with all four drivers
   linked, pinned by `MADDatabaseDriverDispatchTests` (9/9).
-* **Test inventory** — **131 suites, 1,395 tests (including the smoke test), 6 needs, 5 skips
+* **Test inventory** — **131 suites, 1,400 tests (including the smoke test), 6 needs, 5 skips
   (48 when the live containers are not running), 0 failures** (the barcode increment
   added `MADBarcodesTests` and `MADBarcodeExportTests`; the image closure added
   `MADImageElementTests` and `MADImageExportTests`). Live suites against the local

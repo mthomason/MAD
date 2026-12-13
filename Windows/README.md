@@ -13,7 +13,7 @@ This increment builds all twelve headless frameworks — **MADDataStructures**,
 pinned SQLite, zlib, bzip2, libarchive, libpng, zint, pixman, FreeType, cairo,
 OpenSSL, FreeTDS, MariaDB Connector/C and libpq libraries, and builds **`mad.exe`** from `CLI/Source`. It
 runs the ported Linux test suites (GNUstep `Testing.h` + `MADTestSupport.h`) plus
-a smoke test: 131 suites, 1,395 tests, 6 needs, 5 skips (48 without the live
+a smoke test: 131 suites, 1,400 tests, 6 needs, 5 skips (48 without the live
 containers), 0 failures, including the live MySQL/SQL Server/PostgreSQL suites
 against the local `127.0.0.1` containers.
 `mad.exe` runs `inspect`, `schema`, `query`, `refresh` (76 rows on the London

@@ -1,41 +1,51 @@
 # Stage 1 Windows handoff
 
-**Status:** native Windows verification pending; no Windows build was executed in
-this engagement.  Hosted `Windows verification` still tests the pinned release
-asset, which is not the revision under test.  This record is the focused handoff
-for the Windows workstation.
+**Status:** native Windows verification executed on the authorized workstation
+(`desktop-9kv87co`; Windows 11 Enterprise Evaluation 10.0.26300, AMD64; Visual
+Studio 18.0; Clang 20.1.8; the GNUstep revisions in
+`C:\GNUstep\x64\Release\build.txt`) against the PR revision.  The source build
+compiled 132 executables with 0 failures (131 suites, 1,400 tests, plus the smoke
+test); the CLI process suite, the .NET client and the WPF suites passed.  One item is
+blocked: the Windows Credential Manager synthetic lifecycle, because the only
+available logon is an SSH network logon and `CredWriteW` answers
+`ERROR_NO_SUCH_LOGON_SESSION` (1312).  The staged wrapper
+`C:\Users\Michael\win-cred-lifecycle.sh` completes that lifecycle from an
+interactive console session.  Hosted `Windows verification` still tests the
+pinned release asset, not this source revision.
 
 **Branch:** `feat/cli-query-platform`
-**Integration point:** the head commit of the Stage 1 pull request (the pull
-request description carries the final SHA).
+**Integration point:** the final code and test revision tested here is
+`3b2bcc051` (the binary is `5c8b5bca7` plus the fixture-independent test
+script); the commits after it are documentation records.
 **Source of truth:** the branch's `CLI/Source`, `MAD/Source/MADQL`,
-`MADFoundation/Source/MADCredential*`, `Windows/Engine/build.ps1`, and the two
-`MADQLTests.m` copies.
+`MADFoundation/Source/MADCredential*`, `MADAPI/Source/MADDatabaseDataBinding.m`,
+the three network drivers, `Windows/Engine/build.ps1`, and the ported
+`Windows/Engine/Tests`.
 
 ---
 
-## 1. What is already done
+## 1. What was verified
 
-- The command core, MADQL engine, report operations, credential engine, row
-  output and localization catalogs are all portable Objective-C/C and are
-  compiled by the Linux build (132/132 suites, 17 MADQL tests, the Stage 1
-  process suite).
-- `Windows/Engine/build.ps1` now compiles every `CLI/Source/*.m` recursively
-  (`Source/Core`, `Source/Commands`, `Source/Output`, `Source/Credentials`),
-  adds the MADQL include path, and copies `CLI/Resources/Messages.json` to
-  `Windows/Engine/build/Resources/Messages.json` beside `mad.exe`.
-- `Windows/Engine/cmake/MADFoundationSources.cmake` and `MADSources.cmake`
-  carry the new cross-platform credential and MADQL sources.  Linux excludes
-  both native providers; the Windows list includes
-  `MADWindowsCredentialProvider.m` (the CLI's `--store user` branch needs it),
-  and `advapi32` is already on the link line.
-- `Windows/Engine/Tests/MADQLTests.m` is a byte-identical copy of the Linux
-  suite and `MADQLTests` is registered in `$testNames`.
-- `MADFoundation/Source/MADWindowsCredentialProvider.{h,m}` implements
-  `CredReadW`/`CredWriteW`/`CredDeleteW` with `MAD/v2/<profile>/<version>`
-  targets, `CRED_TYPE_GENERIC`, `CRED_PERSIST_LOCAL_MACHINE`, a pre-write
-  2,560-byte envelope check, distinct not-found/access-denied errors and
-  freed/zeroed buffers.
+- The native engine build is the source revision under test, not the pinned
+  release asset: `Windows\Engine\build\mad.exe` reports the `5c8b5bc` source
+  commit and the Stage 1 capabilities.
+- All 131 native suites pass, including `MADLocalFileCoordinatorTests` and
+  `MADModelQueryTableTests` (the two suites that failed before the corrective
+  pass; their stale assertions were updated to the current setter, remove,
+  missing-file and main-thread notification behavior).
+- `MADQLTests` passes with the strict decimal, integer, AVG and ENUM/SET cases;
+  `MADDatabaseDataBindingTests` passes the negative-offset time case.
+- The CLI process suite passes every discovery, demo, run, report, publication,
+  transport-refusal, export, credential-status and localization check; the
+  source build also passes the Unicode/spaced-path and closed-stdin probes and
+  a repeated two-writer stress run.
+- `Mad.Client.Tests` passes against the source-built `mad.exe` (the `serve`
+  consumer), and `Mad.Designer.Windows.Tests` passes, including the WPF smoke
+  test pinned to the London export bytes.
+- Ordinary and composed report workflows, offline generation reads/exports and
+  machine-readable output are exercised by the process suite and the client.
+- The two previously failing suites were investigated: both were stale tests
+  against behavior the branch had already corrected, not engine regressions.
 
 ## 2. Required environment
 
@@ -47,109 +57,107 @@ The documented Windows engine recipe (`Windows/Engine/toolchain.conf`,
 - Windows SDK 10.0.26100, Clang/lld 20.1.8, CMake, Ninja, NASM, Meson,
   Strawberry Perl 5.42
 - MSYS2 at `C:\msys64`; GNUstep prefix `C:\GNUstep` (the bootstrap builds it)
-- Git, curl, tar, Python at the path `build.ps1` expects (or edit the local
-  untracked path)
+- Git, curl, tar, Python at the path `build.ps1` expects
 - For the live checks, Docker Desktop with the three TestDatabase containers;
-  otherwise those tests skip.
+  otherwise those tests skip
 
-## 3. Build and test
+At run time the GNUstep DLL directory must be on `PATH`:
+`C:\GNUstep\x64\Release\bin` and the build directory holding `mad.exe`.
+
+## 3. Build and test: actual results
 
 From `C:\dev\MAD` on the branch, elevated:
 
 ```powershell
-pwsh -File .\Windows\Engine\build.ps1 -Clean
+pwsh -File .\Windows\Engine\build.ps1
 ```
 
-Expected: the framework build, `mad.exe`, the 130+ test executables, and the
-run.  The MADQL suite must print:
+Result: `### BUILD OK - 132 executable(s), 0 failures`.  The run includes the
+smoke test and all 131 suites; `MADTEST MADQLTests tests=24 needs=0 skips=0
+failed=0` and `MADTEST MADDatabaseDataBindingTests tests=22 needs=0 skips=0
+failed=0` in the final revision.
 
-```text
-MADTEST MADQLTests tests=17 needs=0 skips=0 failed=0
-```
-
-Then:
-
-```powershell
-.\Windows\Engine\build\mad.exe version --json
-.\Windows\Engine\build\mad.exe help
-.\Windows\Engine\build\mad.exe demo
-.\Windows\Engine\build\mad.exe help --locale ja
-```
-
-`version --json` must include `commandContractVersion`, `madqlVersions`, the
-`madql-standalone-1` capability, and a real source commit/revision.
-`demo` must print the three-row balance table with a NULL amount.
-
-From Git Bash (the process suite is POSIX shell):
+From Git Bash:
 
 ```bash
-MAD_BIN="$(pwd)/Windows/Engine/build/mad.exe" \
-  ./CLI/Tests/run-cli-tests.sh
+export PATH="/c/GNUstep/x64/Release/bin:/c/dev/MAD/Windows/Engine/build:$PATH"
+MAD_BIN="$(pwd)/Windows/Engine/build/mad.exe" CLI/Tests/run-cli-tests.sh
 ```
 
-The suite uses `mktemp`, `grep`, `find` and Python; Git Bash provides them.  It
-does not touch Credential Manager.  The installed message catalog is found at
-`<exe dir>/Resources/Messages.json`.
+Result: `178 passed, 0 failed` at `3b2bcc051`.  The run before the last two
+test-only commits was 167/168, the one failure being a stale headless backtick
+expectation that the corrective commit updates.
 
-For live standalone checks (Docker containers up):
+Unicode and spaced paths, with redirected/closed stdin:
 
 ```bash
-MAD_BIN="$(pwd)/Windows/Engine/build/mad.exe" \
-  ./CLI/Tests/run-live-tests.sh
+mad demo --out "C:/Users/Michael/AppData/Local/Temp/mäd 路径 with spaces"
+mad run "<that path>/balance.madql" --bindings "<that path>/sources.json" --json
+mad run - --bindings "<that path>/sources.json" --json </dev/null
 ```
 
-The cross-database section uses `docker exec mad-postgres` for a tiny probe
-table; supply `MAD_*_TEST_*` overrides for a different server.
+The first two succeed (all seven accent/CJK/space variants exit 0) and the
+third fails promptly as `E_SYNTAX` with exit 6; the wide-argument entry point
+is what makes the Unicode path work.
 
-Finally:
+The .NET suites:
 
 ```powershell
+$env:MAD_EXE = 'C:\dev\MAD\Windows\Engine\build\mad.exe'
 dotnet test Windows\Client\Mad.Client.Tests\Mad.Client.Tests.csproj
 dotnet test Windows\App\Mad.Designer.Windows.Tests\Mad.Designer.Windows.Tests.csproj
 ```
 
-with `MAD_EXE` pointing at the freshly built `mad.exe` (not the release asset).
+`Mad.Client.Tests` 25/25 and `Mad.Designer.Windows.Tests` 191/191, both against
+the source-built engine.
 
-## 4. Remaining Windows-specific work
+## 4. Blocked: Credential Manager synthetic lifecycle
 
-1. **Compile and fix.**  No Windows toolchain ran here.  Expect possible
-   GNUstep/Windows gaps in the new files: `_WIN32` guards, `<wincred.h>`,
-   `advapi32` in the link line, `strcasecmp`/`strdup` spellings, and dispatch
-   signal sources (the CLI installs a `DISPATCH_SOURCE_TYPE_SIGNAL` handler;
-   Windows has no SIGINT through that API — if it does not compile, guard the
-   cancellation block to POSIX and let Ctrl-C terminate the process on Windows,
-   documenting the difference).
-2. **Credential Manager.**  The provider is excluded from the Apple target and
-   included in the Windows engine sources, but has never been executed.  Test:
-   `credentials status`, `credentials template`, a service-map run, and a user
-   store add/read/rotate/delete with a synthetic account.  Verify the 2,560-byte
-   envelope boundary and UTF-8 cross-read with the Objective-C engine.
-3. **Messages.**  Confirm `build.ps1` copies `Messages.json` into
-   `build/Resources`; if the packaging step relocates `mad.exe`, the catalog must
-   travel with it (the search is `<exe>/Resources`, then
-   `<exe>/../share/mad/messages`).
-4. **CLI tests.**  The process suite expects a POSIX shell.  If Git Bash is not
-   acceptable, port the checks to PowerShell; do not weaken them.
-5. **Hot path.**  Confirm `mad serve` still powers WPF unchanged and the client
-   acceptance suites pass against the source-built engine.
-6. **TDS ownership.**  The executor no longer closes a SQL Server connection
-   after `executeSQL:` (the driver owns it); verify a program with two SQL
-   Server reads and a metadata `sources test` leaves no crash or leaked
-   process.
+The native Windows provider is compiled and its error paths are exercised, but
+the lifecycle script cannot write a synthetic credential over the SSH
+connection: a network logon has no interactive token, so `CredWriteW` (and
+`cmdkey`) return `ERROR_NO_SUCH_LOGON_SESSION` (1312).  The provider reports the
+failure as `E_CREDENTIAL`/`store_denied`:
+
+```json
+{"error":{"code":"E_CREDENTIAL","reason":"store_denied","message":"The secret could not be stored: The Windows credential store could not complete the credential write (error 1312)."}}
+```
+
+`credentials status` then reports `"profiles":0`, so no synthetic entry was
+left behind.  The provider does not fall back or write a plaintext copy.
+Nothing else about the Windows CLI is blocked by this.
+
+To complete the verification, run the staged wrapper from an interactive
+console session on the workstation (it creates one synthetic profile in an
+isolated `MAD_CONFIG_HOME`, exercises add/list/check/remove/delete and cleans
+up):
+
+```text
+C:\Program Files\Git\bin\bash.exe -lc "/c/Users/Michael/win-cred-lifecycle.sh"
+type C:\Users\Michael\cred-lifecycle.out
+```
+
+The expected last line is `ok: windows-credential stored, read, checked and
+deleted one synthetic profile`.  Do not run it as a scheduled or unattended
+task; it needs the interactive user's Credential Manager.
 
 ## 5. Acceptance criteria
 
-- `build.ps1 -Clean` exits 0; all suites pass; `MADQLTests` reports 17/0.
-- `mad.exe version --json` is the revision under test (full SHA) and advertises
-  the Stage 1 capabilities.
-- `mad demo` and the offline Stage 1 process suite pass from a clean build.
-- `mad.exe help --locale ja|zh-Hans|pt-BR|de|es` shows translated headings.
-- A service-map run reaches MySQL, PostgreSQL and SQL Server; a changed endpoint
-  fails before release; two accounts on one endpoint resolve independently.
-- The WPF client and its acceptance suites pass against the source-built
-  `mad.exe`.
-- Record the OS version, compiler and GNUstep revisions, the exact commands and
-  the results in this file or the pull request.
+- `build.ps1` exits 0 and `### BUILD OK - 132 executable(s), 0 failures`:
+  **pass**.
+- `mad.exe version --json` is the revision under test and advertises the Stage
+  1 capabilities: **pass** (`5c8b5bc`).
+- `mad demo`, the offline Stage 1 process suite, Unicode/spaced paths and
+  closed stdin: **pass**.
+- `mad help --locale ja|zh-Hans|pt-BR|de|es` shows translated headings:
+  **pass**.
+- Managed transport defaults and pre-connection refusals: **pass** in the
+  process suite (MySQL loopback and SQL Server verify-full return
+  `E_UNSUPPORTED` without a server).
+- The WPF client and its acceptance suites against the source-built `mad.exe`:
+  **pass**.
+- Native Credential Manager lifecycle: **blocked** by the network logon, with
+  the exact error and the interactive command above.
 
 ## 6. Integrating corrections
 
@@ -164,7 +172,7 @@ macOS CLI checks before pushing.
 `.github/workflows/windows.yml` downloads `mad-windows-x64.zip` from the pinned
 `v0.8.0` release and tests the WPF client against it.  That is compatibility
 verification of the shipped asset, not verification of the revision under test.
-The workflow now prints the asset's `sourceCommit` and warns when it differs
-from the checkout; it does not silently present the asset as native
-verification.  A real native job needs the elevated toolchain and is therefore
-the workstation task above.
+The workflow prints the asset's `sourceCommit` and warns when it differs from
+the checkout; it does not present the asset as native verification.  A real
+native job needs the elevated toolchain and is therefore the workstation task
+above.

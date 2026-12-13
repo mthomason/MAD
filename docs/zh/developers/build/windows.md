@@ -348,7 +348,7 @@ Phase 3b 增加四个数据库驱动及其链接的 C 库：
   `err_handler` 与 `MADDatabaseSQLServer.m` 的冲突）。Phase 3a 的
   `+Identifier:` 守卫被移除——注册表查找在四个驱动全部链接时工作，
   由 `MADDatabaseDriverDispatchTests` 锁定（9/9）。
-* **测试清单**——**131 个套件，1,395 个测试（含冒烟测试），6 个需求，5 个跳过
+* **测试清单**——**131 个套件，1,400 个测试（含冒烟测试），6 个需求，5 个跳过
   （实时容器未运行时 48 个），0 个失败**（条形码增量
   增加 `MADBarcodesTests` 和 `MADBarcodeExportTests`；镜像收尾增加
   `MADImageElementTests` 和 `MADImageExportTests`）。针对本地

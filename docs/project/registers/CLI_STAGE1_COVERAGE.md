@@ -296,5 +296,5 @@ pull request.
 | Localization | Every catalogued option summary and the four transport diagnostics in six languages; guide translations carry the transport, publication, precision and credential safety facts | 6,497 localization checks; option help verified in German/Japanese |
 | Docs | Transport, publication transaction, decimal/temporal behavior, contracts and preflight; translated safety limits and tutorial corrected | `docs/developers/cli.md` and the five translations |
 | macOS | CLI, framework suites, serve protocol and application suites | MAD 833, MADFoundation 275 (1 skip), MADAPI 116, MADSqlite3 127 (5 skips), MADFileManager 87, MADExplorer 10, MADBarcodes 31, MADDataStructures 81, MADCocoaExtensions 116 (4 skips), MADMySQL 123, MADPostgres 35, MADTdsClient 78; app unit 112 + UI 1; smoke 27 PASS; CLI 178/178; serve 104/104 |
-| Windows | Native engine/CLI build and suites | pending native verification |
-| Linux | CI verification and runtime verify | pending CI run |
+| Windows | Native build, CLI, client and WPF | `### BUILD OK - 132 executable(s), 0 failures` (131 suites, 1,400 tests); CLI process suite 178/178 at `3b2bcc051`; `Mad.Client.Tests` 25/25; WPF 191/191; Unicode/spaced paths and closed stdin; Credential Manager lifecycle blocked by the SSH network logon (1312) |
+| Linux | ctest and runtime verify | 132/132 ctest entries; `MADVERIFY 47 passed, 0 failed` including the Stage 1 command surface and serve 104/104 (`./Linux/build.sh --verify` at `3b2bcc051`) |

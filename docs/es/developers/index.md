@@ -149,7 +149,7 @@ xcodebuild test -workspace Reports.xcworkspace -scheme MADFoundation \
 El motor sin interfaz gráfica tiene sus propias compilaciones:
 
 * [Compilar el motor en Linux](build/linux.html) — `./Linux/build.sh`, la imagen de Docker,
-  los doce frameworks sin interfaz gráfica y sus suites (131 suites, 1 398 pruebas).
+  los doce frameworks sin interfaz gráfica y sus suites (131 suites, 1 403 pruebas).
 * [Compilar el motor en Windows](build/windows.html) — la cadena de herramientas fijada de Clang y
   GNUstep y `Windows/Engine/build.ps1`.
 * [Portabilidad y la aplicación nativa de macOS](build/macos.html) — la auditoría de

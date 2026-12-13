@@ -149,7 +149,7 @@ xcodebuild test -workspace Reports.xcworkspace -scheme MADFoundation \
 The headless engine has its own builds:
 
 * [Building the engine on Linux](build/linux.html) — `./Linux/build.sh`, the Docker
-  image, the twelve headless frameworks, and their suites (131 suites, 1,398 tests).
+  image, the twelve headless frameworks, and their suites (131 suites, 1,403 tests).
 * [Building the engine on Windows](build/windows.html) — the pinned Clang and
   GNUstep toolchain and `Windows/Engine/build.ps1`.
 * [Portability and the native macOS application](build/macos.html) — the
