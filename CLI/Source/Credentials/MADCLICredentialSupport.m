@@ -401,6 +401,20 @@ static NSInteger MADCLIReadTTYLine(FILE *tty, char *buffer, size_t length) {
 }
 #endif
 
+/// A source name and endpoint come from a portable file, which an attacker may
+/// write; a control character there could redraw the terminal lines that show
+/// the destination and endpoint hash immediately before the password prompt.
+static NSString *MADCLIPromptSafeText(NSString *text) {
+	NSMutableString *safe = [text mutableCopy] ?: [NSMutableString string];
+	NSCharacterSet *controls = [NSCharacterSet controlCharacterSet];
+	for (NSUInteger i = 0; i < safe.length; i++) {
+		if ([controls characterIsMember: [safe characterAtIndex: i]]) {
+			[safe replaceCharactersInRange: NSMakeRange(i, 1) withString: @"?"];
+		}
+	}
+	return safe;
+}
+
 static MADCredential *MADCLIPromptForCredential(MADQLSourceDescriptor *source,
 												MADEndpointDescriptor *endpoint,
 												NSString *userName,
@@ -421,7 +435,9 @@ static MADCredential *MADCLIPromptForCredential(MADQLSourceDescriptor *source,
 		? [NSString stringWithFormat: @"file %@", source.filePath]
 		: [NSString stringWithFormat: @"%@@%@:%ld/%@", source.driverToken, source.host,
 		   (long)source.port, source.database];
-	fprintf(tty, "Source %s -> %s\n", source.logicalName.UTF8String, destination.UTF8String);
+	fprintf(tty, "Source %s -> %s\n",
+			MADCLIPromptSafeText(source.logicalName).UTF8String,
+			MADCLIPromptSafeText(destination).UTF8String);
 	fprintf(tty, "Endpoint %s\n", endpoint.endpointSHA256.UTF8String);
 	fflush(tty);
 
@@ -478,6 +494,15 @@ static NSDictionary<NSString *, MADCredential *> *MADCLIResolveOneUse(MADCLICred
 	MADQLSourceDescriptor *source = request.sources[sourceName];
 	MADEndpointDescriptor *endpoint = MADCLIEndpointForSource(source, error);
 	if (endpoint == nil) return nil;
+
+	if (request.expectedEndpointSha256.length > 0 && source.transportCAPath.length > 0) {
+		// The endpoint digest names host, port, database, transport mode and
+		// server name, not the trust anchor; a changed CA would pass the pin.
+		if (error) *error = MADQLErrorMake(MADQLErrorUnsupported, @"E_UNSUPPORTED",
+			@"--expect-endpoint does not cover a portable CA; omit --ca from the bindings or use a credential map.",
+			@"credential", sourceName, nil);
+		return nil;
+	}
 
 	if (request.expectedEndpointSha256.length > 0 &&
 		![request.expectedEndpointSha256.lowercaseString isEqualToString: endpoint.endpointSHA256]) {

@@ -235,13 +235,20 @@ static NSString *MADCLINewIdentifier(void) {
 }
 
 static MADQLSourceDescriptor *MADCLUSourceFromEndpoint(MADEndpointDescriptor *endpoint, NSString *name) {
+	// The endpoint's transport mode and server name are part of its digest; a
+	// rotate that rebuilt them from the defaults could never match a profile
+	// provisioned with anything but verify-full.
 	return [[MADQLSourceDescriptor alloc] initWithLogicalName: name
 												  driverToken: endpoint.driver
 														 host: endpoint.host
 														 port: endpoint.port
 													 database: endpoint.database
 													 instance: endpoint.instance
-													 filePath: endpoint.sqlitePath];
+													 filePath: endpoint.sqlitePath
+												transportMode: endpoint.transportMode
+												   serverName: endpoint.serverName
+												  trustPolicy: endpoint.trustPolicy
+													   caPath: nil];
 }
 
 #pragma mark - Status/list/check
@@ -350,13 +357,24 @@ static MADCLIOutcome *MADCLIListOrCheckCommand(MADCLIContext *context, BOOL chec
 	MADCLICredentialTarget *target = [MADCLICredentialTarget targetWithContext: context error: error];
 	if (target == nil) return nil;
 	NSString *mapPath = [context.options stringForOptionNamed: @"credential-map"];
+	if (mapPath.length > 0) mapPath = [context resolvePath: mapPath];
+	NSString *credentialDirectory = [context.options stringForOptionNamed: @"credential-dir"];
+	if (credentialDirectory.length > 0) {
+		// A directory is only meaningful with the map that names its files; the
+		// live path rejects the orphan option, and an offline check must not
+		// silently fall back to the native user store instead.
+		if (mapPath.length == 0) {
+			if (error) *error = MADCLIUsageError(@"--credential-dir needs --credential-map.");
+			return nil;
+		}
+		credentialDirectory = [context resolvePath: credentialDirectory];
+	}
 	NSError *storeError = nil;
 	MADCredentialIndexStore *store = MADCLICredentialIndexStoreForMapPath(mapPath, &storeError);
 	if (store == nil) { if (error) *error = storeError; return nil; }
 	BOOL existed = NO;
 	MADCredentialIndex *index = MADCLILoadIndex(store, &existed, error);
 	if (index == nil) return nil;
-	NSString *credentialDirectory = [context.options stringForOptionNamed: @"credential-dir"];
 	id<MADCredentialProvider> provider = nil;
 	NSError *providerError = nil;
 	BOOL metadataOnlyMap = mapPath.length > 0 && credentialDirectory.length == 0 &&
@@ -465,6 +483,14 @@ static MADCLIOutcome *MADCLIAddCommand(MADCLIContext *context, NSError **error) 
 	NSString *storeMode = [context.options stringForOptionNamed: @"store"];
 	if (storeMode.length > 0 && ![storeMode isEqualToString: @"user"]) {
 		if (error) *error = MADCLIUsageError(@"--store accepts only 'user'.");
+		return nil;
+	}
+	if ([context.options hasOptionNamed: @"ca"]) {
+		// The profile's endpoint cannot retain a CA, and accepting one here only
+		// to verify against the system store later would be a silent downgrade.
+		if (error) *error = MADQLErrorMake(MADQLErrorUnsupported, @"E_UNSUPPORTED",
+			@"A managed profile verifies against the system trust store and cannot retain --ca; use a service map or one-use input for a portable CA.",
+			@"credential", nil, nil);
 		return nil;
 	}
 	MADCLICredentialTarget *target = [MADCLICredentialTarget targetWithContext: context error: error];

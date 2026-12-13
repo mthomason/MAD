@@ -31,6 +31,7 @@
 #include <unistd.h>
 
 #if defined(_WIN32)
+#include <aclapi.h>
 #include <io.h>
 #include <windows.h>
 #else
@@ -423,6 +424,91 @@ static void MADUnlockIndex(int descriptor) {
 }
 
 
+#if defined(_WIN32)
+/// The index is the service map: it names bindings, endpoints and secret
+/// references.  The secret files are DACL-checked; the map that points at them
+/// must be owned by the effective user and readable by nobody else.
+static BOOL MADStoreWindowsPrivateFile(HANDLE handle, NSError **error) {
+	HANDLE token = NULL;
+	if (!OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &token)) {
+		if (error) *error = MADStoreError(MADCredentialIndexStoreErrorFileIO,
+										  @"The process token could not be inspected.", nil);
+		return NO;
+	}
+	DWORD needed = 0;
+	GetTokenInformation(token, TokenUser, NULL, 0, &needed);
+	TOKEN_USER *user = needed > 0 ? (TOKEN_USER *)malloc(needed) : NULL;
+	BOOL ok = user != NULL && GetTokenInformation(token, TokenUser, user, needed, &needed);
+	CloseHandle(token);
+	if (!ok) {
+		free(user);
+		if (error) *error = MADStoreError(MADCredentialIndexStoreErrorFileIO,
+										  @"The effective user could not be determined.", nil);
+		return NO;
+	}
+	PSID owner = NULL;
+	PACL dacl = NULL;
+	PSECURITY_DESCRIPTOR descriptor = NULL;
+	DWORD status = GetSecurityInfo(handle, SE_FILE_OBJECT,
+								   OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION,
+								   &owner, NULL, &dacl, NULL, &descriptor);
+	if (status != ERROR_SUCCESS) {
+		free(user);
+		if (error) *error = MADStoreError(MADCredentialIndexStoreErrorFileIO,
+										  @"The credentials index security descriptor could not be read.", nil);
+		return NO;
+	}
+	if (owner == NULL || !EqualSid(owner, user->User.Sid)) {
+		LocalFree(descriptor);
+		free(user);
+		if (error) *error = MADStoreError(MADCredentialIndexStoreErrorFileIO,
+										  @"The credentials index is not owned by the effective user.", nil);
+		return NO;
+	}
+	if (dacl == NULL) {
+		LocalFree(descriptor);
+		free(user);
+		if (error) *error = MADStoreError(MADCredentialIndexStoreErrorFileIO,
+										  @"The credentials index has a null DACL.", nil);
+		return NO;
+	}
+	for (USHORT i = 0; i < dacl->AceCount; i++) {
+		ACCESS_ALLOWED_ACE *ace = NULL;
+		if (!GetAce(dacl, i, (LPVOID *)&ace)) {
+			LocalFree(descriptor);
+			free(user);
+			if (error) *error = MADStoreError(MADCredentialIndexStoreErrorFileIO,
+											  @"The credentials index ACL could not be inspected.", nil);
+			return NO;
+		}
+		if (ace->Header.AceType == ACCESS_DENIED_ACE_TYPE) continue;
+		if (ace->Header.AceType != ACCESS_ALLOWED_ACE_TYPE) {
+			LocalFree(descriptor);
+			free(user);
+			if (error) *error = MADStoreError(MADCredentialIndexStoreErrorFileIO,
+											  @"The credentials index ACL contains an unsupported entry.", nil);
+			return NO;
+		}
+		PSID sid = (PSID)&ace->SidStart;
+		BOOL trusted = EqualSid(sid, user->User.Sid)
+					|| IsWellKnownSid(sid, WinLocalSystemSid)
+					|| IsWellKnownSid(sid, WinBuiltinAdministratorsSid);
+		BOOL reads = (ace->Mask & (FILE_READ_DATA | FILE_ALL_ACCESS | GENERIC_READ |
+								   GENERIC_ALL | FILE_GENERIC_READ)) != 0;
+		if (!trusted && reads) {
+			LocalFree(descriptor);
+			free(user);
+			if (error) *error = MADStoreError(MADCredentialIndexStoreErrorFileIO,
+											  @"The credentials index grants another identity read access.", nil);
+			return NO;
+		}
+	}
+	LocalFree(descriptor);
+	free(user);
+	return YES;
+}
+#endif
+
 static NSData *MADStoreReadIndexData(NSString *path, NSError **error) {
 #if defined(_WIN32)
 	wchar_t *wide = MADStoreCopyWidePath(path);
@@ -448,6 +534,10 @@ static NSData *MADStoreReadIndexData(NSString *path, NSError **error) {
 		CloseHandle(handle);
 		if (error) *error = MADStoreError(MADCredentialIndexStoreErrorFileIO,
 										   @"The credentials index is not a private regular file.", nil);
+		return nil;
+	}
+	if (!MADStoreWindowsPrivateFile(handle, error)) {
+		CloseHandle(handle);
 		return nil;
 	}
 	unsigned long long size = ((unsigned long long)information.nFileSizeHigh << 32) | information.nFileSizeLow;

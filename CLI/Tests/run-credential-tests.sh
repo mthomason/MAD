@@ -53,10 +53,21 @@ else
 	CONFIG_HOME="${WORK}/config"
 fi
 
-PROVIDER="$(MAD_CONFIG_HOME="${CONFIG_HOME}" "${MAD}" credentials status --json 2>/dev/null \
-	| python3 -I -c 'import json,sys; d=json.load(sys.stdin); print(d["provider"].get("name",""), d["provider"].get("available",False))' 2>/dev/null)"
-if [[ -z "${PROVIDER}" || "${PROVIDER}" == *"False"* || "${PROVIDER}" == "unavailable "* ]]; then
-	echo "skip: no native credential provider (${PROVIDER:-unavailable})"
+STATUS_JSON="$(MAD_CONFIG_HOME="${CONFIG_HOME}" "${MAD}" credentials status --json 2>/dev/null)"
+STATUS_EXIT=$?
+if [[ "${STATUS_EXIT}" -ne 0 || -z "${STATUS_JSON}" ]]; then
+	# A crash, a permission failure or a malformed response is not the same
+	# answer as a build with no native provider; do not turn it into a skip.
+	echo "FAIL: credentials status exited ${STATUS_EXIT} without a JSON status" >&2
+	exit 1
+fi
+PROVIDER="$(printf '%s' "${STATUS_JSON}" | python3 -I -c 'import json,sys; d=json.load(sys.stdin); print(d["provider"].get("name",""), d["provider"].get("available",False))')"
+if [[ $? -ne 0 || -z "${PROVIDER}" ]]; then
+	echo "FAIL: the credentials status did not name a provider" >&2
+	exit 1
+fi
+if [[ "${PROVIDER}" == *"False"* || "${PROVIDER}" == "unavailable "* ]]; then
+	echo "skip: no native credential provider (${PROVIDER})"
 	exit 0
 fi
 
