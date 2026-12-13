@@ -539,7 +539,9 @@ static NSDate *MADRecoveryDate(NSString *text) {
 		} else if (MADRecoveryDirectoryIsEmpty(directory)) {
 			// A discarded session whose directory could not be removed while a
 			// closing handle existed is cleaned up on the next listing.
-			[manager removeItemAtURL: directory error: NULL];
+			if (![manager removeItemAtURL: directory error: NULL]) {
+				MADRecoveryRemoveEmptyDirectory(directory);
+			}
 		}
 	}
 	[sessions sortUsingComparator: ^NSComparisonResult(MADRecoverySession *a, MADRecoverySession *b) {
