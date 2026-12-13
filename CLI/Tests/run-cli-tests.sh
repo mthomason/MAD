@@ -430,6 +430,11 @@ GEN_BEFORE_EXPORT="$(generation_of "${WORK}/chinook.mad")"
 # A row result written to the document path would destroy the source; the same
 # destination guard the exporters use must run before the write.
 cp "${WORK}/chinook.mad" "${WORK}/chinook-intact.mad"
+# The credential-mode exclusion is part of the command contract even when the
+# static validate path never connects.
+run validate-credential-conflict 1 validate "${WORK}/chinook.mad" --store user --prompt --json
+contains validate-credential-conflict-code "${WORK}/last.out" '"code":"E_USAGE"'
+
 run result-same-path 1 result "${WORK}/chinook.mad" --out "${WORK}/chinook.mad" --json
 contains result-same-path-code "${WORK}/last.out" '"code":"E_USAGE"'
 if cmp -s "${WORK}/chinook.mad" "${WORK}/chinook-intact.mad"; then

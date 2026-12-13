@@ -1979,6 +1979,16 @@ static MADCLIOutcome *MADCLIValidateCommand(MADCLIContext *context, NSError **er
 	}
 
 	BOOL live = [context.options hasOptionNamed: @"live"];
+	if (!live) {
+		for (NSString *authOption in @[ @"store", @"credential-map", @"credential-dir",
+										@"prompt", @"credentials-stdin", @"password-stdin",
+										@"user", @"expect-endpoint" ]) {
+			if (![context.options hasOptionNamed: authOption]) continue;
+			MADCLICredentialRequest *validation = [[MADCLICredentialRequest alloc] init];
+			if (!MADCLIApplyAuthOptions(context, validation, error)) return nil;
+			break;
+		}
+	}
 	if (live && leaves.count > 0) {
 		NSError *sourcesError = nil;
 		MADCLIDocumentSources *sources = MADCLIDocumentSourcesForModel(model, url, &sourcesError);

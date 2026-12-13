@@ -822,6 +822,18 @@ static MADCLIOutcome *MADCLICheckCommand(MADCLIContext *context, NSError **error
 	id<MADQLSourceCatalog> catalog = nil;
 	MADCLIQueryProvider *provider = nil;
 	BOOL live = [context.options hasOptionNamed: @"live"];
+	// The auth-mode exclusions are part of the command's contract; a static
+	// check rejects the same invalid combinations even when it never connects.
+	if (!live) {
+		for (NSString *authOption in @[ @"store", @"credential-map", @"credential-dir",
+										@"prompt", @"credentials-stdin", @"password-stdin",
+										@"user", @"expect-endpoint" ]) {
+			if (![context.options hasOptionNamed: authOption]) continue;
+			MADCLICredentialRequest *validation = [[MADCLICredentialRequest alloc] init];
+			if (!MADCLIApplyAuthOptions(context, validation, error)) return nil;
+			break;
+		}
+	}
 	if (live) {
 		MADCLICredentialRequest *request = [[MADCLICredentialRequest alloc] init];
 		request.sources = MADCLICredentialSources(sources, parsed.program);
@@ -923,6 +935,16 @@ static MADCLIOutcome *MADCLIPlanCommand(MADCLIContext *context, NSError **error)
 
 	id<MADQLSourceCatalog> catalog = nil;
 	MADCLIQueryProvider *provider = nil;
+	if (![context.options hasOptionNamed: @"live"]) {
+		for (NSString *authOption in @[ @"store", @"credential-map", @"credential-dir",
+										@"prompt", @"credentials-stdin", @"password-stdin",
+										@"user", @"expect-endpoint" ]) {
+			if (![context.options hasOptionNamed: authOption]) continue;
+			MADCLICredentialRequest *validation = [[MADCLICredentialRequest alloc] init];
+			if (!MADCLIApplyAuthOptions(context, validation, error)) return nil;
+			break;
+		}
+	}
 	if ([context.options hasOptionNamed: @"live"]) {
 		MADCLICredentialRequest *request = [[MADCLICredentialRequest alloc] init];
 		request.sources = MADCLICredentialSources(sources, parsed.program);
