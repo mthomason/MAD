@@ -2547,6 +2547,10 @@ static MADCLIOutcome *MADCLIExportCommand(MADCLIContext *context, NSError **erro
 	MADReportExportOptions options = [context.options hasOptionNamed: @"deterministic"]
 		? MADReportExportOptionsDeterministic : MADReportExportOptionsNone;
 	RptqQuery *exportQuery = [node isLayoutRootInDocument: model] ? nil : node;
+	NSString *publishedGeneration =
+		node && ![node isLayoutRootInDocument: model]
+		? document.nodeResults[@(node.identifier)].identifier
+		: document.currentResult.identifier;
 	NSError *exportError = nil;
 	BOOL exported = NO;
 	if (exportQuery != nil &&
@@ -2559,7 +2563,23 @@ static MADCLIOutcome *MADCLIExportCommand(MADCLIContext *context, NSError **erro
 	} else {
 		exported = [exporter exportDocument: document toURL: outURL options: options error: &exportError];
 	}
-	if (!exported) return MADCLIOutcomeForFailure(exportError, @"E_OUTPUT", @"export");
+	if (!exported) {
+		// A live refresh may already have committed.  Keep the generation in the
+		// machine error so a caller can retry the render without requerying.
+		NSError *failure = exportError ?: [NSError errorWithDomain: MADCLIOutputErrorDomain
+															 code: MADCLIOutputErrorWrite
+														 userInfo: @{ NSLocalizedDescriptionKey:
+																		  @"The export did not complete." }];
+		if (publishedGeneration.length > 0) {
+			NSMutableDictionary *userInfo = [failure.userInfo mutableCopy] ?: [NSMutableDictionary dictionary];
+			userInfo[MADCLIPublicationCommittedGenerationErrorKey] = publishedGeneration;
+			failure = [NSError errorWithDomain: failure.domain code: failure.code userInfo: userInfo];
+		}
+		MADCLIOutcome *outcome = MADCLIOutcomeForFailure(failure, @"E_OUTPUT", @"export");
+		outcome.body = @{ @"available": document.currentResult != nil
+			? (id)MADCLIGenerationObject(document.currentResult) : (id)[NSNull null] };
+		return outcome;
+	}
 
 	if (outURL == nil) return [MADCLIOutcome success];
 

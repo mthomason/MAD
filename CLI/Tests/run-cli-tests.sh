@@ -390,6 +390,14 @@ else
 	fail export-preflight-generation "a failed preflight changed the generation"
 fi
 
+# A render failure after a successful live refresh reports the committed
+# generation rather than pretending the refresh failed too.
+mkdir -p "${WORK}/an-output-directory"
+run export-render-failure 5 export "${WORK}/chinook.mad" --format csv \
+	--out "${WORK}/an-output-directory" --json
+contains export-render-failure-code "${WORK}/last.out" '"code":"E_OUTPUT"'
+contains export-render-failure-generation "${WORK}/last.out" '"committedGeneration"'
+
 # --- Localization ----------------------------------------------------------
 
 run help-de 0 help --locale de
