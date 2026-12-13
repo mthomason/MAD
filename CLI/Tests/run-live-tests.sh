@@ -31,6 +31,23 @@ TDS_PORT="${MAD_TDS_TEST_PORT:-1433}"
 TDS_USER="${MAD_TDS_TEST_USER:-sa}"
 TDS_PASSWORD="${MAD_TDS_TEST_PASSWORD:-Root1@Root2}"
 
+# A disposable server uses the image the standard container was created from
+# when that container exists: a digest-pinned reference resolves locally, while
+# a plain tag makes Docker contact a registry -- and a network logon cannot
+# open the Windows credential helper.
+MYSQL_IMAGE="${MAD_MYSQL_TEST_IMAGE:-}"
+PG_IMAGE="${MAD_PG_TEST_IMAGE:-}"
+if command -v docker >/dev/null 2>&1; then
+	if [[ -z "${MYSQL_IMAGE}" ]]; then
+		MYSQL_IMAGE="$(docker inspect mad-mysql --format '{{.Config.Image}}' 2>/dev/null)"
+	fi
+	if [[ -z "${PG_IMAGE}" ]]; then
+		PG_IMAGE="$(docker inspect mad-postgres --format '{{.Config.Image}}' 2>/dev/null)"
+	fi
+fi
+MYSQL_IMAGE="${MYSQL_IMAGE:-mysql:8.4}"
+PG_IMAGE="${PG_IMAGE:-postgres:17-bookworm}"
+
 WORK="$(mktemp -d "${TMPDIR:-/tmp}/mad-live-tests.XXXXXX")"
 LIVE_EXTRA_CONTAINERS=""
 MYSQL_MODE_ORIG=""
@@ -136,7 +153,8 @@ provision_pg_tls() {
 		ssl="$(docker exec mad-postgres psql -U "${PG_USER}" -d "${PG_DATABASE}" -tAc 'show ssl;' 2>/dev/null)"
 		[[ "${ssl}" == "on" ]] || return 1
 	fi
-	docker exec mad-postgres cat /var/lib/postgresql/data/mad-test-server.crt >"${cafile}" || return 1
+	# The double slash keeps MSYS (Git Bash) from rewriting the container path.
+	docker exec mad-postgres cat //var/lib/postgresql/data/mad-test-server.crt >"${cafile}" || return 1
 	[[ -s "${cafile}" ]]
 }
 
@@ -151,13 +169,13 @@ start_postgres() {
 		docker run -d --name "${name}" \
 			-e POSTGRES_PASSWORD=mad_test_pw -e POSTGRES_DB=chinook \
 			-p "127.0.0.1:${port}:5432" -v "${certdir}:/certs:ro" \
-			postgres:17-bookworm -c ssl=on \
+			"${PG_IMAGE}" -c ssl=on \
 			-c ssl_cert_file=/certs/server.crt -c ssl_key_file=/certs/server.key \
 			>/dev/null 2>&1 || return 1
 	else
 		docker run -d --name "${name}" \
 			-e POSTGRES_PASSWORD=mad_test_pw -e POSTGRES_DB=chinook \
-			-p "127.0.0.1:${port}:5432" postgres:17-bookworm >/dev/null 2>&1 || return 1
+			-p "127.0.0.1:${port}:5432" "${PG_IMAGE}" >/dev/null 2>&1 || return 1
 	fi
 	local i
 	for i in $(seq 1 30); do
@@ -200,7 +218,7 @@ EOF
 	MYSQL_CA="${MAD_MYSQL_TEST_CA:-}"
 	if [[ -z "${MYSQL_CA}" ]] && command -v docker >/dev/null 2>&1; then
 		MYSQL_CA="${WORK}/mysql/ca.pem"
-		docker exec mad-mysql cat /var/lib/mysql/ca.pem >"${MYSQL_CA}" 2>/dev/null \
+		docker exec mad-mysql cat //var/lib/mysql/ca.pem >"${MYSQL_CA}" 2>/dev/null \
 			|| { rm -f "${MYSQL_CA}"; MYSQL_CA=""; }
 	fi
 	if [[ -n "${MYSQL_CA}" && -s "${MYSQL_CA}" ]]; then
@@ -361,7 +379,7 @@ EOF
 	docker rm -f mad-mysql-notls >/dev/null 2>&1 || true
 	if command -v docker >/dev/null 2>&1 && \
 		docker run -d --name mad-mysql-notls -e MYSQL_ROOT_PASSWORD=root -e MYSQL_DATABASE=employees \
-			-p 127.0.0.1:13307:3306 mysql:8.4 --tls-version='' >/dev/null 2>&1; then
+			-p 127.0.0.1:13307:3306 "${MYSQL_IMAGE}" --tls-version='' >/dev/null 2>&1; then
 		LIVE_EXTRA_CONTAINERS="mad-mysql-notls"
 		NOTLS_READY=0
 		for i in $(seq 1 45); do
