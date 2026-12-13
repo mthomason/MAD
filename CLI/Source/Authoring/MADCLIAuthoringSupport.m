@@ -412,7 +412,9 @@ NSData *MADCLIJSONLine(id object, NSError **error) {
 
 #if defined(_WIN32)
 static wchar_t *MADCLIWidePath(NSString *path) {
-	const char *utf8 = path.fileSystemRepresentation;
+	// NSString -fileSystemRepresentation is UTF-16 on GNUstep/Windows; the
+	// UTF-8 contract here is explicit, as it is for NSURL in the compat shim.
+	const char *utf8 = path.UTF8String;
 	if (utf8 == NULL) return NULL;
 	int length = MultiByteToWideChar(CP_UTF8, 0, utf8, -1, NULL, 0);
 	if (length <= 1) return NULL;
