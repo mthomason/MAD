@@ -1702,7 +1702,7 @@ int err_handler(DBPROCESS *__unused dbproc, int severity, int dberr, int oserr, 
 		// do not authenticate a managed credential over an unverified channel.
 		*err = [NSError errorWithDomain:MADDomainTDS code:3 userInfo:@{
 			NSLocalizedDescriptionKey : NSLocalizedString(@"SQL Server transport verification is unsupported.", @"Error when FreeTDS cannot enforce a verified TLS policy."),
-			NSLocalizedFailureReasonErrorKey : @"This FreeTDS build cannot verify a SQL Server certificate chain and name.",
+			NSLocalizedFailureReasonErrorKey : NSLocalizedString(@"This FreeTDS build cannot verify a SQL Server certificate chain and name.", @"Transport failure when FreeTDS cannot enforce certificate verification."),
 			MADDatabaseTransportUnsupportedErrorKey : @YES }];
 		return NULL;
 	}

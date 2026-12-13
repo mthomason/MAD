@@ -64,7 +64,7 @@ static NSString * const MADPostgresErrorDomain = @"MADDatabasePostgres";
 		if (error != NULL) {
 			*error = [NSError errorWithDomain:MADPostgresErrorDomain code:1003 userInfo:@{
 				NSLocalizedDescriptionKey : NSLocalizedString(@"PostgreSQL transport configuration is unsupported.", @"Error when a verified server name differs from the connection host."),
-				NSLocalizedFailureReasonErrorKey : @"The libpq endpoint cannot verify a server name that differs from its host without a separate address.",
+				NSLocalizedFailureReasonErrorKey : NSLocalizedString(@"The libpq endpoint cannot verify a server name that differs from its host without a separate address.", @"Transport failure when the verified server name is not the connection host."),
 				MADDatabaseTransportUnsupportedErrorKey : @YES,
 				@"PostgresHostnameKey" : host ?: @"" }];
 		}
