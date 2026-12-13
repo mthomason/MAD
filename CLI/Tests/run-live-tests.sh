@@ -49,6 +49,11 @@ MYSQL_IMAGE="${MYSQL_IMAGE:-mysql:8.4}"
 PG_IMAGE="${PG_IMAGE:-postgres:17-bookworm}"
 
 WORK="$(mktemp -d "${TMPDIR:-/tmp}/mad-live-tests.XXXXXX")"
+# Git Bash hands a native Windows program MSYS paths it cannot resolve; give the
+# CLI, Python and Docker the Windows form of the scratch directory.
+if command -v cygpath >/dev/null 2>&1; then
+	WORK="$(cygpath -m "${WORK}")"
+fi
 LIVE_EXTRA_CONTAINERS=""
 MYSQL_MODE_ORIG=""
 MYSQL_REQUIRE_TLS_SET=""
