@@ -34058,6 +34058,42 @@
         }
       }
     },
+    "The report changed on disk since it was opened. Save a copy or reopen it before saving.": {
+      "comment": "Error: an explicit save found the source document changed or removed.",
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Der Bericht wurde auf dem Datenträger geändert, seit er geöffnet wurde. Speichern Sie eine Kopie oder öffnen Sie ihn erneut, bevor Sie speichern."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "El informe cambió en el disco desde que se abrió. Guarde una copia o vuelva a abrirlo antes de guardar."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "レポートは開いた後にディスク上で変更されました。保存する前にコピーを保存するか、レポートを再度開いてください。"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "O relatório mudou no disco desde que foi aberto. Salve uma cópia ou reabra-o antes de salvar."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "报告自打开后已在磁盘上更改。请在存储前保存副本或重新打开报告。"
+          }
+        }
+      }
+    },
     "The report changed on disk. Automatic saving is paused; save a copy or reopen the report.": {
       "comment": "Defined as a Stage 2 recovery or automatic-save string.",
       "extractionState": "manual",
