@@ -192,6 +192,7 @@ $ printf '%s' "$PASSWORD" | mad run balance.madql --bindings sources.json \
 - `add` 创建一个本机配置并将其绑定到一个源；它接受与运行相同的一次性输入模式。
 - `list` 和 `check` 显示经过脱敏的绑定状态，并在不连接的情况下预检每个必需的绑定。两者都读取本机存储或服务映射。
 - `remove`、`link`、`uses`、`rotate`、`enable`、`disable` 和 `delete` 管理一个确切的配置或绑定。
+- `rotate` 保留配置的端点身份。绑定到 CA 证书包的配置需要再次用 `--ca PATH` 提供同一个证书包；另一个证书包是 `endpoint_mismatch`，新密码不会被存储。
 - `template` 为文档或绑定文件中的源写出一个禁用的服务映射；它从不包含机密。
 
 每个命令选择一种凭据模式，且仅一种。`--store user` 选择操作系统用户存储。`--credential-map FILE` 选择服务映射，并需要 `--credential-dir DIR` 或 systemd 的 `CREDENTIALS_DIRECTORY`。`--prompt` 从控制终端读取用户名和隐藏密码，`--credentials-stdin` 读取一个 JSON `{user,password}`，而 `--user` 提供名称时 `--password-stdin` 只读取密码。`--non-interactive` 在任何 I/O 之前拒绝 `--prompt`。密码从不在 argv 中被接受。

@@ -190,6 +190,7 @@ $ printf '%s' "$PASSWORD" | mad run balance.madql --bindings sources.json \
 - `add` erzeugt ein natives Profil und bindet es an eine Quelle; es akzeptiert dieselben Einmal-Eingabemodi wie ein Lauf.
 - `list` und `check` zeigen den redigierten Bindungsstatus und prüfen jede erforderliche Bindung vorab, ohne sich zu verbinden. Beide lesen einen nativen Speicher oder eine Service-Map.
 - `remove`, `link`, `uses`, `rotate`, `enable`, `disable` und `delete` verwalten genau ein Profil oder eine Bindung.
+- `rotate` behält die Endpunktidentität des Profils. Ein an ein CA-Bundle gebundenes Profil braucht dasselbe Bundle erneut mit `--ca PATH`; ein anderes Bundle ist ein `endpoint_mismatch`, und das neue Passwort wird nicht gespeichert.
 - `template` schreibt eine deaktivierte Service-Map für die Quellen in einem Dokument oder einer Bindungsdatei; sie enthält nie ein Geheimnis.
 
 Pro Kommando wird ein Zugangsdatenmodus gewählt, und nur einer. `--store user` wählt den OS-Benutzerspeicher. `--credential-map FILE` wählt eine Service-Map und braucht `--credential-dir DIR` oder ein systemd-`CREDENTIALS_DIRECTORY`. `--prompt` liest einen Benutzernamen und ein verborgenes Passwort vom steuernden Terminal, `--credentials-stdin` liest ein JSON `{user,password}`, und `--password-stdin` liest nur das Passwort, wenn `--user` den Namen liefert. `--non-interactive` weist `--prompt` vor jeder I/O zurück. Passwörter werden nie in argv akzeptiert.

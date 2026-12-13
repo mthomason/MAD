@@ -10,6 +10,7 @@
 //  connects to a database.
 //
 
+#import "MADCLI.h"
 #import "MADCLIKit.h"
 #include <limits.h>
 #import "MADCLICredentialSupport.h"
@@ -234,10 +235,11 @@ static NSString *MADCLINewIdentifier(void) {
 	return NSUUID.UUID.UUIDString.lowercaseString;
 }
 
-static MADQLSourceDescriptor *MADCLUSourceFromEndpoint(MADEndpointDescriptor *endpoint, NSString *name) {
-	// The endpoint's transport mode and server name are part of its digest; a
-	// rotate that rebuilt them from the defaults could never match a profile
-	// provisioned with anything but verify-full.
+static MADQLSourceDescriptor *MADCLUSourceFromEndpoint(MADEndpointDescriptor *endpoint, NSString *name, NSString *caPath) {
+	// The endpoint's transport mode, server name and trust-anchor content are
+	// part of its digest; a rotate that rebuilt them from the defaults could
+	// never match a profile provisioned with anything but verify-full and the
+	// platform trust store.
 	return [[MADQLSourceDescriptor alloc] initWithLogicalName: name
 												  driverToken: endpoint.driver
 														 host: endpoint.host
@@ -248,7 +250,7 @@ static MADQLSourceDescriptor *MADCLUSourceFromEndpoint(MADEndpointDescriptor *en
 												transportMode: endpoint.transportMode
 												   serverName: endpoint.serverName
 												  trustPolicy: endpoint.trustPolicy
-													   caPath: nil];
+													   caPath: caPath];
 }
 
 #pragma mark - Status/list/check
@@ -511,8 +513,22 @@ static MADCLIOutcome *MADCLIAddCommand(MADCLIContext *context, NSError **error) 
 	MADEndpointDescriptor *endpoint = MADCLIEndpointForSource(source, &endpointError);
 	if (endpoint == nil) { if (error) *error = endpointError; return nil; }
 
+	// The endpoint was hashed above for the profile that will be stored.  Check
+	// the operator's pin against that same value and make the one-use reader
+	// confirm it recomputes the same digest, so a CA bundle that changes between
+	// the two derivations cannot bind one content and pin another.
+	NSString *expectedEndpoint = [context.options stringForOptionNamed: @"expect-endpoint"];
+	if (expectedEndpoint.length > 0) {
+		if (![expectedEndpoint.lowercaseString isEqualToString: endpoint.endpointSHA256]) {
+			if (error) *error = MADCLICredentialFailure(@"endpoint_mismatch",
+				[NSString stringWithFormat: @"The source '%@' does not match --expect-endpoint.", source.logicalName],
+				source.logicalName, @"credential");
+			return nil;
+		}
+		expectedEndpoint = endpoint.endpointSHA256;
+	}
 	MADCredential *credential = nil;
-	if (!MADCLIReadOneUseCredential(context, source, [context.options stringForOptionNamed: @"expect-endpoint"],
+	if (!MADCLIReadOneUseCredential(context, source, expectedEndpoint,
 									[context.options stringForOptionNamed: @"user"], &credential, error)) {
 		return nil;
 	}
@@ -767,7 +783,18 @@ static MADCLIOutcome *MADCLIRotateCommand(MADCLIContext *context, NSError **erro
 		return nil;
 	}
 
-	MADQLSourceDescriptor *source = MADCLUSourceFromEndpoint(profile.endpoint, profile.label);
+	// A profile bound to a CA bundle carries the anchor's content digest in its
+	// endpoint identity.  Recomputing that identity needs the bundle itself.
+	NSString *caPath = [context.options stringForOptionNamed: @"ca"];
+	if (profile.endpoint.trustAnchorSha256.length > 0 && caPath.length == 0) {
+		if (error) *error = MADCLIUsageError(
+			@"This profile's endpoint identity includes a trust anchor; give --ca PATH with the same CA bundle.");
+		return nil;
+	}
+	if (caPath.length > 0 && ![caPath isAbsolutePath]) {
+		caPath = MADCLIResolveArgumentPath(caPath);
+	}
+	MADQLSourceDescriptor *source = MADCLUSourceFromEndpoint(profile.endpoint, profile.label, caPath);
 	MADCredential *credential = nil;
 	if (!MADCLIReadOneUseCredential(context, source, profile.endpoint.endpointSHA256, oldSecret.user, &credential, error)) {
 		return nil;
@@ -1078,7 +1105,8 @@ void MADCLIRegisterCredentialCommands(MADCLICommandRegistry *registry) {
 					  [MADCLIOptionSpec flag: @"prompt" summary: @"Read a new hidden password from the terminal"],
 					  [MADCLIOptionSpec flag: @"credentials-stdin" summary: @"Read one JSON {user,password} from stdin"],
 					  [MADCLIOptionSpec flag: @"password-stdin" summary: @"Read the password from redirected stdin"],
-					  [MADCLIOptionSpec value: @"user" summary: @"Username for --password-stdin"] ];
+					  [MADCLIOptionSpec value: @"user" summary: @"Username for --password-stdin"],
+					  [MADCLIOptionSpec value: @"ca" summary: @"CA bundle the profile's trust anchor names"] ];
 	spec.function = MADCLIRotateCommand;
 	[registry registerSpec: spec];
 

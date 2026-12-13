@@ -193,6 +193,7 @@ $ printf '%s' "$PASSWORD" | mad run balance.madql --bindings sources.json \
 - `add` creates one native profile and binds it to a source; it accepts the same one-use input modes as a run.
 - `list` and `check` show redacted binding status and preflight every required binding without connecting. Both read a native store or a service map.
 - `remove`, `link`, `uses`, `rotate`, `enable`, `disable` and `delete` manage one exact profile or binding.
+- `rotate` keeps the profile's endpoint identity. A profile bound to a CA bundle needs that same bundle again with `--ca PATH`; another bundle is an `endpoint_mismatch` and the new password is not stored.
 - `template` writes a disabled service map for the sources in a document or bindings file; it never contains a secret.
 
 One credential mode is selected per command, and only one. `--store user` selects the OS user store. `--credential-map FILE` selects a service map and needs `--credential-dir DIR` or a systemd `CREDENTIALS_DIRECTORY`. `--prompt` reads a username and hidden password from the controlling terminal, `--credentials-stdin` reads one JSON `{user,password}`, and `--password-stdin` reads only the password when `--user` supplies the name. `--non-interactive` rejects `--prompt` before any I/O. Passwords are never accepted in argv.

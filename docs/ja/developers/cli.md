@@ -192,6 +192,7 @@ $ printf '%s' "$PASSWORD" | mad run balance.madql --bindings sources.json \
 - `add`は1つのネイティブプロファイルを作成し、それをソースにバインドします。runと同じ1回使用入力モードを受け付けます。
 - `list`と`check`は秘匿化されたバインディング状態を示し、接続せずにすべての必須バインディングを事前チェックします。どちらもネイティブストアまたはサービスマップを読みます。
 - `remove`、`link`、`uses`、`rotate`、`enable`、`disable`、`delete`は1つの正確なプロファイルまたはバインディングを管理します。
+- `rotate`はプロファイルのエンドポイント同一性を保ちます。CAバンドルにバインドされたプロファイルは、同じバンドルを`--ca PATH`で再度提示する必要があります。別のバンドルは`endpoint_mismatch`であり、新しいパスワードは保存されません。
 - `template`はドキュメントまたはバインディングファイル内のソース用に、無効化されたサービスマップを書き出します。秘密は決して含まれません。
 
 コマンドごとに1つの認証情報モードが選択され、1つだけです。`--store user`はOSのユーザーストアを選択します。`--credential-map FILE`はサービスマップを選択し、`--credential-dir DIR`またはsystemdの`CREDENTIALS_DIRECTORY`を必要とします。`--prompt`は制御端末からユーザー名と非表示のパスワードを読み、`--credentials-stdin`は1つのJSON `{user,password}`を読み、`--password-stdin`は`--user`が名前を供給する場合にパスワードだけを読みます。`--non-interactive`は何らかのI/Oの前に`--prompt`を拒否します。パスワードは決してargvで受け付けられません。

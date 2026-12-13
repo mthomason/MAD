@@ -192,6 +192,7 @@ $ printf '%s' "$PASSWORD" | mad run balance.madql --bindings sources.json \
 - `add` cria um perfil nativo e o vincula a uma origem; ele aceita os mesmos modos de entrada de uso único que um run.
 - `list` e `check` mostram o status de vinculação redigido e fazem a pré-verificação de cada vinculação necessária sem se conectar. Ambos leem um armazenamento nativo ou um mapa de serviços.
 - `remove`, `link`, `uses`, `rotate`, `enable`, `disable` e `delete` gerenciam um perfil ou uma vinculação exata.
+- `rotate` mantém a identidade de endpoint do perfil. Um perfil vinculado a um bundle de CA precisa desse mesmo bundle novamente com `--ca PATH`; outro bundle é um `endpoint_mismatch` e a nova senha não é armazenada.
 - `template` grava um mapa de serviços desabilitado para as origens em um documento ou arquivo de vinculações; ele nunca contém um segredo.
 
 Um modo de credencial é selecionado por comando, e apenas um. `--store user` seleciona o armazenamento de usuário do SO. `--credential-map FILE` seleciona um mapa de serviços e precisa de `--credential-dir DIR` ou de um `CREDENTIALS_DIRECTORY` do systemd. `--prompt` lê um nome de usuário e uma senha oculta do terminal controlador, `--credentials-stdin` lê um JSON `{user,password}`, e `--password-stdin` lê apenas a senha quando `--user` fornece o nome. `--non-interactive` rejeita `--prompt` antes de qualquer E/S. Senhas nunca são aceitas em argv.
