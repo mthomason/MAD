@@ -910,6 +910,21 @@ def main():
             check(source.get("queryId") == b_query, "two-source: the error carries the query id")
             check("b.sqlite3" in source.get("connectionString", ""),
                   "two-source: the error carries the source connection string")
+
+            # A trusted minimum applies to every network source of a multi-source
+            # document, not merely to the first one.
+            two_saved = os.path.join(workdir, "two-source-saved.mad")
+            check(ok(client.request("write", {"handle": two_handle, "out": two_saved})),
+                  "two-source: save the composition")
+            two_policy = client.request("open", {"path": two_saved, "transport": "verify-full",
+                                                 "serverName": "trusted.example"})
+            two_policy_handle = result(two_policy).get("handle")
+            check(ok(two_policy), "two-source: reopen with a session transport policy")
+            two_weaker = client.request("refresh", {"handle": two_policy_handle,
+                                                    "sourceCredentials": credentials,
+                                                    "transport": "prefer"})
+            check(not ok(two_weaker) and "weaker" in error_message(two_weaker),
+                  "two-source: a weaker refresh is refused for all sources")
         else:
             print("SKIP two-source credentials (chinook sample database not found)")
 
