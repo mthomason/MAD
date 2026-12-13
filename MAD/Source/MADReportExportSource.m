@@ -12,6 +12,7 @@
 #endif
 
 #import "MADReportExportSource.h"
+#import <MAD/MADQueryResult.h>
 
 #import <MADFoundation/MADDataColumn.h>
 #import <MADFoundation/MADDataType.h>
@@ -321,6 +322,14 @@ static NSString *MADReportExportTypeName(MADDataType type) {
 	if ([value isKindOfClass: [NSDate class]]) return [MADReportExportSource stringForDate: value];
 	if ([value isKindOfClass: [NSData class]]) return [value base64EncodedStringWithOptions: 0];
 	return [value description];
+}
+
+- (NSString *)stringForValue:(id)value columnKey:(NSString *)columnKey {
+	NSString *text = [self stringForValue: value];
+	if (![value isKindOfClass: [NSNumber class]]) return text;
+	RptqDatabaseSchemaField *field = self.schemaFields[columnKey];
+	if (field == nil || field.decimals <= 0) return text;
+	return MADQueryStringAtScale(text, field.decimals);
 }
 
 + (NSString *)stringForNumber:(NSNumber *)number {

@@ -363,6 +363,38 @@ static NSString *MADQLDiagnosticCode(NSString *text) {
 	XCTAssertEqualObjects(result.rows[1][1], @"1.25");
 }
 
+- (void)testDeclaredDecimalScaleSurvivesSQLiteStorageClass {
+	// SQLite stores 40.00 in NUMERIC(12,2) as integer 40 and 1234.50 as real
+	// 1234.5.  The declared scale, not the first row's storage class, decides
+	// the value: both must render with two fraction digits and neither may be
+	// rejected as a non-integer.
+	NSURL *billing = MADQLCreateSQLiteFile(@"declared-decimal.sqlite3", @[
+		@"CREATE TABLE Sale (Id INTEGER, Amount NUMERIC(12,2));",
+		@"INSERT INTO Sale VALUES (1, 40.00), (2, 1234.50), (3, 0.00), (4, NULL);",
+	]);
+	MADQLProgram *program = MADQLParseOrFail(
+		@"MADQL 1; SOURCE s; QUERY q ON s AS SELECT Sale.Id AS id, Sale.Amount AS amount "
+		@"FROM Sale ORDER BY Sale.Id; ROOT q;");
+	MADQLSourceDescriptor *source = MADQLSQLiteSource(@"s", billing);
+	MADQLTestProvider *provider = [[MADQLTestProvider alloc] init];
+	provider.urls = @{ @"s": billing };
+	MADQLExecutor *executor = [[MADQLExecutor alloc] initWithProgram: program
+															  bindings: @{ @"s": source }
+															  provider: provider
+															   options: nil];
+	NSError *error = nil;
+	MADQueryResult *result = [executor executeWithError: &error];
+	XCTAssertNotNil(result, @"%@", error);
+	XCTAssertEqual(result.rowCount, 4);
+	XCTAssertEqualObjects(result.rows[0][1], @"40.00");
+	XCTAssertEqualObjects(result.rows[1][1], @"1234.50");
+	XCTAssertEqualObjects(result.rows[2][1], @"0.00");
+	XCTAssertEqualObjects(result.rows[3][1], [NSNull null]);
+	MADQueryColumn *amount = result.columns[1];
+	XCTAssertEqual(amount.kind, MADQueryValueKindNumber);
+	XCTAssertEqual(amount.scale, 2);
+}
+
 - (void)testDecimalAggregateRejectsUnrepresentableInput {
 	NSURL *billing = MADQLCreateSQLiteFile(@"bad-decimal.sqlite3", @[
 		@"CREATE TABLE Invoice (Total TEXT);",

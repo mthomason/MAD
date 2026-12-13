@@ -33,6 +33,9 @@ typedef NS_ENUM(NSInteger, MADQueryValueKind) {
 FOUNDATION_EXPORT NSString *MADQueryValueTypeName(MADQueryValueKind kind);
 FOUNDATION_EXPORT NSString *MADQueryValueEncodingName(MADQueryValueKind kind);
 
+/// Pads a decimal string to the declared scale without rounding it.
+FOUNDATION_EXPORT NSString *MADQueryStringAtScale(NSString *text, int16_t scale);
+
 /// One result column.  `key` is the program's output key and is unique within a
 /// result; `name` is the author-facing name (the key unless a label is given).
 @interface MADQueryColumn : NSObject <NSCopying>

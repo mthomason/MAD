@@ -46,7 +46,7 @@ static const long long MADQuerySafeIntegerLimit = 9007199254740992LL;
 /// Pads a decimal string to the declared scale without changing its value.
 /// A string already carrying more fraction digits is returned unchanged: the
 /// declared scale is a floor for trailing zeros, never a licence to round.
-static NSString *MADQueryStringAtScale(NSString *text, int16_t scale) {
+NSString *MADQueryStringAtScale(NSString *text, int16_t scale) {
 	if (scale <= 0 || text.length == 0) return text;
 	NSString *value = text;
 	NSRange exponent = [value rangeOfString: @"e" options: NSCaseInsensitiveSearch];

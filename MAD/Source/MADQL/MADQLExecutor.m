@@ -155,7 +155,8 @@ static BOOL MADQLStrictInteger(id value, long long *result) {
 	return NO;
 }
 
-static id MADQLNormalizedValue(id value, MADQueryValueKind kind, NSString * _Nullable * _Nullable failure) {
+static id MADQLNormalizedValue(id value, MADQueryValueKind kind, int16_t scale,
+							   NSString * _Nullable * _Nullable failure) {
 	if (failure != NULL) *failure = nil;
 	if (value == nil || [value isKindOfClass: [NSNull class]]) return [NSNull null];
 
@@ -199,6 +200,7 @@ static id MADQLNormalizedValue(id value, MADQueryValueKind kind, NSString * _Nul
 			return @YES;
 		}
 		case MADQueryValueKindNumber: {
+			NSString *text = nil;
 			if ([value isKindOfClass: [NSNumber class]]) {
 				double number = [(NSNumber *)value doubleValue];
 				if (!isfinite(number)) {
@@ -206,27 +208,28 @@ static id MADQLNormalizedValue(id value, MADQueryValueKind kind, NSString * _Nul
 						@"the non-finite value '%@'", [(NSNumber *)value stringValue]];
 					return nil;
 				}
-				return [(NSNumber *)value stringValue];
-			}
-			if ([value isKindOfClass: [NSDecimalNumber class]]) {
+				text = [(NSNumber *)value stringValue];
+			} else if ([value isKindOfClass: [NSDecimalNumber class]]) {
 				NSDecimalNumber *decimal = value;
 				if ([decimal isEqualToNumber: [NSDecimalNumber notANumber]]) {
 					if (failure != NULL) *failure = @"the non-finite value 'NaN'";
 					return nil;
 				}
-				return [decimal stringValue];
+				text = [decimal stringValue];
+			} else {
+				text = [value description];
 			}
-			if ([value isKindOfClass: [NSString class]]) {
-				NSString *lower = [(NSString *)value lowercaseString];
-				if ([lower isEqualToString: @"nan"] || [lower isEqualToString: @"inf"] ||
-					[lower isEqualToString: @"-inf"] || [lower isEqualToString: @"infinity"] ||
-					[lower isEqualToString: @"-infinity"]) {
-					if (failure != NULL) *failure = [NSString stringWithFormat:
-						@"the non-finite value '%@'", value];
-					return nil;
-				}
+			NSString *lower = text.lowercaseString;
+			if ([lower isEqualToString: @"nan"] || [lower isEqualToString: @"inf"] ||
+				[lower isEqualToString: @"-inf"] || [lower isEqualToString: @"infinity"] ||
+				[lower isEqualToString: @"-infinity"]) {
+				if (failure != NULL) *failure = [NSString stringWithFormat:
+					@"the non-finite value '%@'", text];
+				return nil;
 			}
-			return [value description];
+			// The declared decimal scale is part of the value: 40 stored as an
+			// integer in NUMERIC(12,2) is "40.00", not "40".
+			return scale > 0 ? MADQueryStringAtScale(text, scale) : text;
 		}
 		case MADQueryValueKindBinary: {
 			if ([value isKindOfClass: [NSData class]]) return value;
@@ -277,7 +280,8 @@ static NSArray<MADQueryColumn *> *MADQLInferredColumns(NSArray<MADQueryColumn *>
 				break;
 			}
 		}
-		[result addObject: [[MADQueryColumn alloc] initWithKey: column.key name: column.name kind: kind]];
+		[result addObject: [[MADQueryColumn alloc] initWithKey: column.key name: column.name kind: kind
+														 scale: column.scale]];
 	}
 	return result;
 }
@@ -1097,7 +1101,8 @@ static void MADQLDecimalAverageFinal(sqlite3_context *context) {
 		MADDataColumn *dataColumn = table.columns[key];
 		MADQueryValueKind kind = MADQLKindForColumnType(dataColumn.type);
 		MADQLOutput *output = query.outputs[index];
-		[columns addObject: [[MADQueryColumn alloc] initWithKey: output.key name: output.key kind: kind]];
+		int16_t scale = (kind == MADQueryValueKindNumber) ? dataColumn.dataPercision : 0;
+		[columns addObject: [[MADQueryColumn alloc] initWithKey: output.key name: output.key kind: kind scale: scale]];
 		index++;
 	}
 	if (columns.count != query.outputs.count) {
@@ -1123,7 +1128,7 @@ static void MADQLDecimalAverageFinal(sqlite3_context *context) {
 			NSString *key = table.columnKeys[c];
 			id raw = row[key];
 			NSString *normalizationFailure = nil;
-			id value = MADQLNormalizedValue(raw, column.kind, &normalizationFailure);
+			id value = MADQLNormalizedValue(raw, column.kind, column.scale, &normalizationFailure);
 			if (value == nil) {
 				if (error) *error = MADQLErrorMake(MADQLErrorUnrepresentable, @"E_UNREPRESENTABLE",
 												   [NSString stringWithFormat:
@@ -1206,9 +1211,11 @@ static void MADQLDecimalAverageFinal(sqlite3_context *context) {
 	for (NSUInteger i = 0; i < read.aliases.count; i++) {
 		MADDataColumn *dataColumn = table.columns[table.columnKeys[i]];
 		MADQueryValueKind kind = MADQLKindForColumnType(dataColumn.type);
+		int16_t scale = (kind == MADQueryValueKindNumber) ? dataColumn.dataPercision : 0;
 		[readColumns addObject: [[MADQueryColumn alloc] initWithKey: read.aliases[i]
 															  name: read.aliases[i]
-															  kind: kind]];
+															  kind: kind
+															 scale: scale]];
 		kinds[read.aliases[i]] = @(kind);
 	}
 	for (NSUInteger i = 0; i < references.count; i++) {
@@ -1226,7 +1233,7 @@ static void MADQLDecimalAverageFinal(sqlite3_context *context) {
 			NSString *key = table.columnKeys[c];
 			MADQueryColumn *column = readColumns[c];
 			NSString *normalizationFailure = nil;
-			id value = MADQLNormalizedValue(row[key], column.kind, &normalizationFailure);
+			id value = MADQLNormalizedValue(row[key], column.kind, column.scale, &normalizationFailure);
 			if (value == nil) {
 				if (error) *error = MADQLErrorMake(MADQLErrorUnrepresentable, @"E_UNREPRESENTABLE",
 												   [NSString stringWithFormat:

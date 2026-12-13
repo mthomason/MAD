@@ -134,7 +134,8 @@ static void MADReportExporterAppendSpaces(NSMutableString *out, NSUInteger count
 		NSMutableArray <NSString *> *cells = [NSMutableArray arrayWithCapacity: columnKeys.count];
 		column = 0;
 		for (NSString *columnKey in columnKeys) {
-			NSString *cell = MADReportExporterTextCell([source stringForValue: row[columnKey]]);
+			NSString *cell = MADReportExporterTextCell([source stringForValue: row[columnKey]
+																  columnKey: columnKey]);
 			[cells addObject: cell];
 			widths[column] = @(MAX(widths[column].unsignedIntegerValue, cell.length));
 			column++;
