@@ -768,8 +768,13 @@ def main():
         after = client.request("recovery-list", {})
         check(all(s.get("session") != recovery_session for s in result(after).get("sessions", [])),
               "recovery-list no longer lists a discarded session")
-        check(not os.path.exists(os.path.dirname(checkpoint_path)),
-              "recovery-discard removes the session directory")
+        # Windows may keep an emptied directory locked until the process exits;
+        # the session is gone when no metadata, lease or checkpoint remains, and
+        # a later process's listing reclaims the empty directory.
+        session_dir = os.path.dirname(checkpoint_path)
+        check(not os.path.exists(os.path.join(session_dir, "session.json")) and
+              not os.path.exists(os.path.join(session_dir, "owner.json")),
+              "recovery-discard removes the session files")
         check(not os.path.exists(checkpoint_path), "recovery-discard removes its checkpoint")
 
         # --- a second process sees a live lease; a killed one leaves it abandoned --
