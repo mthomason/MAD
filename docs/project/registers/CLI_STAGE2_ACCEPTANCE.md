@@ -111,7 +111,7 @@ checks the `libsecret` provider name, a clean start, endpoint fingerprint, add,
 a second process listing and checking without unlocking, link to a second
 source, rotate reading the exact envelope, stale-revision refusal, disable and
 its `disabled` check, enable, remove unbinding, delete removing the profile,
-cleanup, and the no-session-bus status. Result: 16 passed, 0 failed. The
+cleanup, and the no-session-bus status. Result: 17 passed, 0 failed. The
 runtime image has libsecret but no bus; the same binary reports
 `"name":"libsecret","reason":"no_session_bus","available":false` and still
 supports service maps and one-use input.
