@@ -39,13 +39,14 @@ FOUNDATION_EXPORT NSString *MADQueryValueEncodingName(MADQueryValueKind kind);
 
 - (instancetype)initWithKey:(NSString *)key
 					   name:(NSString *)name
-					   kind:(MADQueryValueKind)kind NS_DESIGNATED_INITIALIZER;
-/// The same, carrying the source's declared decimal scale.  A Number column
-/// with a positive scale renders exact decimal strings at that scale.
+					   kind:(MADQueryValueKind)kind;
+/// The designated initializer: the same, carrying the source's declared
+/// decimal scale.  A Number column with a positive scale renders exact
+/// decimal strings at that scale.
 - (instancetype)initWithKey:(NSString *)key
 					   name:(NSString *)name
 					   kind:(MADQueryValueKind)kind
-					  scale:(int16_t)scale;
+					  scale:(int16_t)scale NS_DESIGNATED_INITIALIZER;
 - (instancetype)init NS_UNAVAILABLE;
 + (instancetype)new NS_UNAVAILABLE;
 
