@@ -196,6 +196,8 @@ static NSString * const MADCLIServeMethodRecoveryAdopt		= @"recovery-adopt";
 /// The saved archive's fingerprint when those rows were computed.  A published
 /// result is stale when the file on disk no longer has this fingerprint.
 @property (nonatomic, copy, nullable) NSString *definitionDigestAtRefresh;
+@property (nonatomic) NSUInteger definitionRevisionAtRefresh;
+@property (nonatomic) BOOL hasDefinitionRevisionAtRefresh;
 @property (nonatomic) BOOL sessionResultStale;
 /// An explicit transport policy for this session, when the client supplied one.
 /// nil leaves the driver's documented default (prefer) in place.
@@ -1170,6 +1172,8 @@ static void MADCLIServeRefresh(NSDictionary *params, NSMutableDictionary <NSNumb
 	}
 	NSTimeInterval elapsed = -[started timeIntervalSinceNow];
 	entry.definitionDigestAtRefresh = MADCLIDocumentFingerprint(entry.sourceURL, NULL);
+	entry.definitionRevisionAtRefresh = document.storeContext.changeRevision;
+	entry.hasDefinitionRevisionAtRefresh = YES;
 	entry.sessionResultStale = NO;
 
 	BOOL published = !sessionOnly && MADCLIDocumentSupportsGenerationReceipts(document);
@@ -1212,6 +1216,8 @@ static BOOL MADCLIServeLoadPublicationIfNeeded(MADCLIServeDocument *entry,
 	}
 	// The rows just loaded are the saved definition's.
 	entry.definitionDigestAtRefresh = MADCLIDocumentFingerprint(entry.sourceURL, NULL);
+	entry.definitionRevisionAtRefresh = document.storeContext.changeRevision;
+	entry.hasDefinitionRevisionAtRefresh = YES;
 	if (manifestOut != NULL) *manifestOut = manifest;
 	return YES;
 }
@@ -2211,7 +2217,11 @@ static void MADCLIServeDocumentInfo(NSDictionary *params, NSMutableDictionary <N
 	BOOL hasResult = document.currentResult != nil || document.nodeResults.count > 0;
 	info[@"dirty"] = document.storeContext.hasChanges ? @YES : @NO;
 	info[@"sessionResult"] = entry.sessionCacheURL != nil ? @YES : @NO;
-	info[@"resultStale"] = (hasResult && !MADCLIServeResultIsCurrent(entry, NULL)) ? @YES : @NO;
+	BOOL definitionChanged = entry.hasDefinitionRevisionAtRefresh &&
+		document.storeContext.hasChanges &&
+		document.storeContext.changeRevision != entry.definitionRevisionAtRefresh;
+	info[@"resultStale"] = (hasResult &&
+		(definitionChanged || !MADCLIServeResultIsCurrent(entry, NULL))) ? @YES : @NO;
 	info[@"recovery"] = MADCLIServeRecoveryInfo(entry);
 	MADCLIServeWriteResult(requestID, info);
 }
