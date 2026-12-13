@@ -112,7 +112,7 @@ public sealed class CompositionNodeReportsTests
 
             await document.SelectQueryAsync(child);
 
-            Assert.True(document.Viewer.IsRowGrid);
+            Assert.True(document.Viewer.IsRowGrid, document.Viewer.StatusText);
             Assert.Null(document.Viewer.PreviewHtml);
             Assert.NotNull(document.Viewer.NodeRows);
             Assert.Equal(3, document.Viewer.NodeRows!.Count);
@@ -121,7 +121,7 @@ public sealed class CompositionNodeReportsTests
 
             // The Result, also layout-less after a convert from a layout-less report, grids too.
             await document.SelectQueryAsync(root);
-            Assert.True(document.Viewer.IsRowGrid);
+            Assert.True(document.Viewer.IsRowGrid, document.Viewer.StatusText);
             Assert.Equal(3, document.Viewer.NodeRows!.Count);
         }
         finally

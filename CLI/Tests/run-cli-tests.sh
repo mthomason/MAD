@@ -273,7 +273,7 @@ fi
 # publication another process can still read.
 GEN_FULL="$("${MAD}" result "${WORK}/chinook.mad" --limit 1 --json 2>/dev/null \
 	| sed -n 's/.*"generation":"\([^"]*\)".*/\1/p' | head -1)"
-AVAILABLE_ROWS="$(sed -n 's/.*"available":{"generation":"\([^"]*\)".*/\1/p' "${WORK}/refresh-rows.out")"
+AVAILABLE_ROWS="$(python3 -I -c 'import json,sys; d=json.load(open(sys.argv[1])); a=d.get("available") or {}; print(a.get("generation",""))' "${WORK}/refresh-rows.out")"
 if [[ -n "${GEN_FULL}" && "${AVAILABLE_ROWS}" == "${GEN_FULL}" ]]; then
 	pass refresh-rows-available-published
 else
@@ -283,8 +283,8 @@ fi
 MAD_CLI_TEST_FAIL_REFRESH=1 "${MAD}" refresh "${WORK}/chinook.mad" --rows 2 --json \
 	>"${WORK}/rows-failure.out" 2>"${WORK}/rows-failure.err"
 ROWS_FAILURE_STATUS=$?
-if [[ "${ROWS_FAILURE_STATUS}" -ne 0 ]] && \
-	grep -q "\"available\":{\"generation\":\"${GEN_FULL}\"" "${WORK}/rows-failure.out"; then
+FAILURE_AVAILABLE="$(python3 -I -c 'import json,sys; d=json.load(open(sys.argv[1])); a=d.get("available") or {}; print(a.get("generation",""))' "${WORK}/rows-failure.out" 2>/dev/null)"
+if [[ "${ROWS_FAILURE_STATUS}" -ne 0 && -n "${GEN_FULL}" && "${FAILURE_AVAILABLE}" == "${GEN_FULL}" ]]; then
 	pass refresh-rows-failure-available
 else
 	fail refresh-rows-failure-available "exit ${ROWS_FAILURE_STATUS}: $(head -2 "${WORK}/rows-failure.out")"
