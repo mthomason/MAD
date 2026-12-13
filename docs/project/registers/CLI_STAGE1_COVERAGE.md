@@ -228,7 +228,7 @@ Not implemented and not advertised: `create`, `madql save|emit|apply`, `diff`,
 | Cross-database standalone | MySQL `employees` + PostgreSQL `chinook` via a service map | implemented; left join over two servers returns the expected row |
 | SQL Server standalone | `SalesLT.Product` over `mad-mssql` | implemented; typed row returned |
 | Report refresh endpoint override | `PostgreSQL-Chinook.mad` with `--host/--port/--database` and one-use input | 347 rows; the override does not rewrite the document |
-| CLI live suite | `CLI/Tests/run-live-tests.sh` | 6/6 pass (MySQL, PostgreSQL, report override, cross-join, endpoint rejection, SQL Server) |
+| CLI live suite | `CLI/Tests/run-live-tests.sh` | 9/9 pass in Stage 1.1 (MySQL, PostgreSQL, report override, live validate, cross-join, endpoint rejection, SQL Server, catalog reuse, verify-full refusal) |
 | Linux headless engine | `./Linux/build.sh --test` | 132/132 suites pass; `MADQLTests` 17 passed, 0 failed, 0 skipped |
 | Linux runtime surface | `./Linux/build.sh --verify` | `MADVERIFY 47 passed, 0 failed`, including the Stage 1 command surface |
 | Credential endpoint guard | edited binding host in place | `E_CREDENTIAL/endpoint_mismatch` before a connection |
@@ -292,7 +292,7 @@ pull request.
 | Transport | Secure `verify-full` default; MySQL/PG chain and name enforcement; TDS `E_UNSUPPORTED`; explicit transport flags on refresh/export/credentials add; transport/authentication reasons | live MySQL/PG/TDS probes and `run-live-tests.sh` |
 | Query fidelity | Exact decimal overflow/precision/invalid/NULL; numeric decimal ordering; quoted dotted identifiers; PostgreSQL fractional seconds and offsets | `MADQLTests` 22 cases, `MADPostgresTests` 35, live PG all-types |
 | Credentials | Service map opens once and rejects symlink, hard link, owner, mode, size and Windows null DACL/extra links; isolated native Keychain lifecycle | `MADCredentialProviderTests` 18 (1 conditional skip); `run-credential-tests.sh` passes with Keychain |
-| Contracts | Registry-driven input/success/failure schemas, required options, global options and per-driver transport; parser agreement | `contract-conformance.py`: 38 contracts, positive and negative cases; 160 CLI process tests |
+| Contracts | Registry-driven input/success/failure schemas, required options, global options and per-driver transport; parser agreement | `contract-conformance.py`: 41 contracts, positive and negative cases; 164 CLI process tests |
 | Localization | Every catalogued option summary and the four transport diagnostics in six languages | 6,497 localization checks; option help verified in German/Japanese |
 | Docs | Transport, publication transaction, decimal/temporal behavior, contracts and preflight; translated transport limits corrected | `docs/developers/cli.md` and the five translations |
 | macOS | CLI, framework suites and application smoke test | MAD 826, MADFoundation 275, MADAPI 115, MADMySQL 123, MADPostgres 35, MADTdsClient 78; `Mac/build.sh --smoke-test` |
