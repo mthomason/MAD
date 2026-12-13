@@ -585,7 +585,7 @@ instalado). El script termina con un código distinto de cero en cualquier fallo
 
 	./Linux/build.sh --verify
 	...
-	MADVERIFY 41 passed, 0 failed
+	MADVERIFY 47 passed, 0 failed
 
 `--live` añade las actualizaciones de MySQL, TDS y PostgreSQL (50, 20 y 25 filas); inicie
 primero los tres contenedores de prueba (`docs/project/build/DEVELOPER.md` tiene sus scripts

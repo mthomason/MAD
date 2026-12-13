@@ -61,7 +61,8 @@ docker run --rm --platform linux/amd64 -v "$PWD":/work \
 
 ```powershell
 pwsh -File .\Windows\Engine\build.ps1
-.\Windows\Engine\build\mad.exe version
+$env:PATH = "$PWD\Windows\Engine\build;C:\GNUstep\x64\Release\bin;" + $env:PATH
+mad version
 ```
 
 Execute a verificação de instalação. Ela relata a identidade da compilação, o diretório de cache,
@@ -298,4 +299,5 @@ comportamento pretendido para um artefato versionado.
 
 A Etapa 1 não edita documentos, aplica layouts, compõe relatórios, executa jobs nem salva um
 programa MADQL em um `.mad`; esses são as Etapas 2 e 3. Parâmetros (`--param`) são
-rejeitados, e esta compilação ainda não impõe uma política TLS verificada.
+rejeitados. Fontes de rede gerenciadas usam `verify-full` por padrão; as formas
+legadas de `refresh`/`export` mantêm o transporte não gerenciado original.

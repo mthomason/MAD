@@ -143,7 +143,7 @@ xcodebuild test -workspace Reports.xcworkspace -scheme MADFoundation \
 ヘッドレスエンジンには独自のビルドがあります：
 
 * [Linuxでのエンジンビルド](build/linux.html)——`./Linux/build.sh`、Docker
-  イメージ、12のヘッドレスフレームワーク、およびそれらのスイート（130スイート、1,313テスト）。
+  イメージ、12のヘッドレスフレームワーク、およびそれらのスイート（131スイート、1,398テスト）。
 * [Windowsでのエンジンビルド](build/windows.html)——固定されたClangと
   GNUstepのツールチェーン、および`Windows/Engine/build.ps1`。
 * [ポータビリティとネイティブmacOSアプリケーション](build/macos.html)——フレームワーク監査と

@@ -8,7 +8,7 @@ do MADFoundation); a Fase C corresponde à lista de shims da §4, e este diretó
 O build agora compila **todos os doze frameworks headless** — cada framework da tabela
 da §3 de `docs/developers/build/linux.md` mais `MADPostgres`, exceto os exclusivos de interface gráfica (`MADExplorer`, `MADBarcodes`
 e o aplicativo) — e executa suas suítes de teste dentro do
-contêiner: 130 suítes, 1.313 testes e 7 `NEED`s registrados. A cobertura
+contêiner: 131 suítes, 1.313 testes e 7 `NEED`s registrados. A cobertura
 de testes mesclada na `master` em 2026-10-10 (~100 arquivos de teste do Xcode) foi portada na
 íntegra, suíte por suíte. Nada daqui é embarcado no aplicativo iOS/macOS; a CLI — marco da
 Fase D — também compila e roda aqui (veja "A CLI roda aqui — Fase D" abaixo), e
@@ -314,7 +314,7 @@ A imagem de runtime inclui `/usr/local/bin/mad`, as bibliotecas compartilhadas n
 
 	./Linux/build.sh --verify
 	...
-	MADVERIFY 41 passed, 0 failed
+	MADVERIFY 47 passed, 0 failed
 
 ## O que ainda não é feito aqui
 

@@ -157,7 +157,7 @@ $ mad write report.mad --out copy.mad --reproducible
 
 **端点覆盖。** `mad refresh` 还接受 `--source ID`、`--host H`、`--port N`（1-65535）和 `--database D`，用于一次一次性连接。`--source` 是查询标识符或叶源名称，必须与至少一个端点选项一起使用；只有一个叶源的文档可以省略它，有多个叶源的文档必须指定一个。覆盖既不会编辑文档，也不会重写凭据绑定：已保存的配置文件或服务映射绑定仍固定其存储的端点，因此会以 `endpoint_mismatch` 失败关闭。请将覆盖与 `--prompt`、`--credentials-stdin`/`--password-stdin` 加 `--expect-endpoint` 配合使用，或为新端点重新配置服务映射。SQLite 源会以 `E_USAGE` 拒绝 `--host`、`--port` 和 `--database`。
 
-旧式 `mad refresh DOC --host ...`（没有其他 Stage 1 选项）仍走旧路径，旧的全局覆盖就在那里；添加 `--json` 或其他 Stage 1 选项以使用按源语义。
+旧式 `mad refresh DOC --host ...`（没有其他 Stage 1 选项）仍走旧路径，旧的全局覆盖就在那里；添加 `--json` 或其他 Stage 1 选项以使用按源语义。旧式形态不会安装受管理的传输策略，保留原有的非托管连接；上述经过验证的默认值适用于 Stage 1 命令面。`serve` 刷新会在发布前保存当前定义，使回执命名的定义与之后一次性读取文件时看到的一致。
 
 零行的成功会发布一个零行的新代并以 0 退出。失败的刷新不改动上一代，并在 `available` 下报告它。
 
@@ -199,7 +199,7 @@ $ printf '%s' "$PASSWORD" | mad run balance.madql --bindings sources.json \
 
 本机配置记录规范化端点和机密版本；绑定记录存储作用域、种类、规范路径、源键和预期端点。只有当有效端点仍与绑定和配置匹配时，凭据才会被释放。`sources show` 打印端点指纹，重定向的一次性输入上的 `--expect-endpoint` 要求该 SHA-256 摘要。该摘要是比较的辅助；受保护的绑定才是权威。此构建要求托管网络访问进行证书链和服务器名称验证；MySQL 和 PostgreSQL 会强制所请求的策略，FreeTDS 对无法验证的 verify-full/verify-ca 返回 `E_UNSUPPORTED`，不会静默降级。网络源默认使用 `verify-full`。
 
-`--credentials USER:PASS` 仍保留在 `refresh` 和 `export` 的旧式形态上，这两个是已发布且会连接的命令。它被排除在新的帮助、示例和 capabilities 之外，在解析错误中被脱敏，并被每个 Stage 1 命令拒绝。Windows 构建没有交互式提示；请使用服务映射或一次性输入。Linux 没有本机用户存储；服务映射和一次性输入在没有桌面会话时也能工作。
+`--credentials USER:PASS` 仍保留在 `refresh` 和 `export` 的旧式形态上，这两个是已发布且会连接的命令。它被排除在新的帮助、示例和 capabilities 之外，在解析错误中被脱敏，并被每个 Stage 1 命令拒绝。Windows 构建没有交互式提示；请使用服务映射或一次性输入。Linux 没有本机用户存储；服务映射和一次性输入在没有桌面会话时也能工作。安全与精度保证：刷新是一次包含锁、快照、分阶段发布和持久化已验证回执的事务；提交前失败会恢复先前的发布，读取方绝不会把元数据与其他发布的行混合。存在但格式错误或不一致的回执是 `E_GENERATION`；完全缺失的回执属于旧式形式。精确小数支持 38 位有效数字；无法表示的值以 `E_UNREPRESENTABLE` 失败；`AVG` 返回六位小数。PostgreSQL 时间戳保留小数秒和偏移。受管理的配置文件要求系统信任，并以 `unsafe_trust` 拒绝可移植 CA；服务映射只打开一次，并拒绝符号链接、额外硬链接、非所有者、非私有权限、超大文件以及 Windows 重解析点/DACL。
 
 ### 3.5 终端上的行
 

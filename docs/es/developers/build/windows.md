@@ -361,7 +361,7 @@ La Fase 3b añade los cuatro controladores de base de datos y las bibliotecas C 
   `err_handler` global colisiona con el de `MADDatabaseSQLServer.m`). La guarda
   `+Identifier:` de la Fase 3a se elimina — la búsqueda en el registro funciona con los cuatro controladores
   enlazados, fijada por `MADDatabaseDriverDispatchTests` (9/9).
-* **Inventario de pruebas** — **130 suites, 1,313 pruebas (incluida la prueba de humo), 6 necesidades, 5 omisiones
+* **Inventario de pruebas** — **131 suites, 1,395 pruebas (incluida la prueba de humo), 6 necesidades, 5 omisiones
   (48 cuando los contenedores en vivo no están en ejecución), 0 fallos** (el incremento de códigos de barras
   añadió `MADBarcodesTests` y `MADBarcodeExportTests`; el cierre de imágenes añadió
   `MADImageElementTests` y `MADImageExportTests`). Suites en vivo contra los contenedores

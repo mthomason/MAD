@@ -61,7 +61,8 @@ docker run --rm --platform linux/amd64 -v "$PWD":/work \
 
 ```powershell
 pwsh -File .\Windows\Engine\build.ps1
-.\Windows\Engine\build\mad.exe version
+$env:PATH = "$PWD\Windows\Engine\build;C:\GNUstep\x64\Release\bin;" + $env:PATH
+mad version
 ```
 
 Führen Sie die Installationsprüfung aus. Sie meldet die Build-Identität, das
@@ -306,5 +307,6 @@ Sie es einmal aus. Ein zweiter Lauf scheitert an `--no-clobber`, statt das gepr�
 
 Stage 1 bearbeitet keine Dokumente, wendet keine Layouts an, komponiert keine Berichte,
 führt keine Jobs aus und speichert kein MADQL-Programm in ein `.mad`; das sind Stages 2 und
-3. Parameter (`--param`) werden zurückgewiesen, und dieser Build erzwingt noch keine
-verifizierte TLS-Richtlinie.
+3. Parameter (`--param`) werden zurückgewiesen. Verwaltete Netzwerkquellen verwenden
+standardmäßig `verify-full`; die alten Formen von `refresh`/`export` behalten ihren
+bisherigen unverwalteten Transport.

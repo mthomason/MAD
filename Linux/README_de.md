@@ -9,7 +9,7 @@ in diesem Verzeichnis wird sie umgesetzt. Der Build kompiliert inzwischen **alle
 zwölf headless Frameworks** — jedes Framework aus der Tabelle in
 docs/developers/build/linux.md §3 plus `MADPostgres`, außer den reinen UI-Frameworks
 (`MADExplorer`, `MADBarcodes`, die App) — und führt
-ihre Suites im Container aus: 130 Suiten, 1.313 Tests, 7 festgehaltene
+ihre Suites im Container aus: 131 Suiten, 1.313 Tests, 7 festgehaltene
 Needs. Die Testabdeckung, die am 2026-10-10 in master zusammengeführt wurde
 (~100 Xcode-Testdateien), ist vollständig portiert, Suite für Suite. Nichts davon
 wird in der App ausgeliefert; auch die CLI — der Checkpoint von Phase D — wird
@@ -646,7 +646,7 @@ Das Skript endet bei jedem Fehler mit einem Wert ungleich null.
 
 	./Linux/build.sh --verify
 	...
-	MADVERIFY 41 passed, 0 failed
+	MADVERIFY 47 passed, 0 failed
 
 `--live` ergänzt die Refreshes für MySQL, TDS und PostgreSQL (50, 20 und 25
 Zeilen); starten Sie zuerst die drei Testcontainer (`docs/project/build/DEVELOPER.md`

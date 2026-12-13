@@ -60,8 +60,12 @@ docker run --rm --platform linux/amd64 -v "$PWD":/work \
 
 ```powershell
 pwsh -File .\Windows\Engine\build.ps1
-.\Windows\Engine\build\mad.exe version
+$env:PATH = "$PWD\Windows\Engine\build;C:\GNUstep\x64\Release\bin;" + $env:PATH
+mad version
 ```
+
+The two directories on `PATH` are required at run time: `mad.exe` finds GNUstep's
+DLLs in `C:\GNUstep\x64\Release\bin`, and later commands use the unqualified `mad`.
 
 Run the installation check. It reports the build identity, cache directory, linked
 drivers, exporters and message catalog:
@@ -297,4 +301,5 @@ intended behaviour for a checked artifact.
 
 Stage 1 does not edit documents, apply layouts, compose reports, run jobs, or save a
 MADQL program into a `.mad`; those are Stages 2 and 3. Parameters (`--param`) are
-rejected, and this build does not yet enforce a verified TLS policy.
+rejected. Managed network sources default to `verify-full`; the legacy
+`refresh`/`export` shapes keep their shipped unmanaged transport.

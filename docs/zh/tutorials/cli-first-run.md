@@ -57,7 +57,8 @@ docker run --rm --platform linux/amd64 -v "$PWD":/work \
 
 ```powershell
 pwsh -File .\Windows\Engine\build.ps1
-.\Windows\Engine\build\mad.exe version
+$env:PATH = "$PWD\Windows\Engine\build;C:\GNUstep\x64\Release\bin;" + $env:PATH
+mad version
 ```
 
 运行安装检查。它报告构建标识、缓存目录、链接的驱动、导出器和消息目录：
@@ -278,5 +279,5 @@ printf 'balance: %s rows\n' "$rows"
   组合、作业、shell 和 MCP。
 
 Stage 1 不编辑文档、不应用布局、不组合报表、不运行作业，也不把 MADQL 程序
-保存进 `.mad`；那些是 Stage 2 和 Stage 3。参数（`--param`）会被拒绝，本构建
-尚未强制经过验证的 TLS 策略。
+保存进 `.mad`；那些是 Stage 2 和 Stage 3。参数（`--param`）会被拒绝。受管理的
+网络源默认使用 `verify-full`；旧式 `refresh`/`export` 形式保留原有的非托管传输。

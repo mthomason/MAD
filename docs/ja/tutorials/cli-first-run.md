@@ -49,7 +49,8 @@ docker run --rm --platform linux/amd64 -v "$PWD":/work \
 
 ```powershell
 pwsh -File .\Windows\Engine\build.ps1
-.\Windows\Engine\build\mad.exe version
+$env:PATH = "$PWD\Windows\Engine\build;C:\GNUstep\x64\Release\bin;" + $env:PATH
+mad version
 ```
 
 インストールチェックを実行します。ビルド識別情報、キャッシュディレクトリ、リンクされたドライバ、エクスポーター、メッセージカタログを報告します：
@@ -232,4 +233,4 @@ printf 'balance: %s rows\n' "$rows"
 - [MADQL仕様](../developers/madql-spec.html)は文法と、ローカルの比較および集計の意味論を示します。
 - [CLIインターフェースドラフト](../developers/cli-spec.html)は延期されたステージの前方契約です：レイアウト、コンポジション、ジョブ、シェル、MCP。
 
-ステージ1はドキュメントの編集、レイアウトの適用、レポートのコンポジション、ジョブの実行、MADQLプログラムの`.mad`への保存を行いません。それらはステージ2と3です。パラメータ（`--param`）は拒否され、このビルドは検証されたTLSポリシーをまだ強制しません。
+ステージ1はドキュメントの編集、レイアウトの適用、レポートのコンポジション、ジョブの実行、MADQLプログラムの`.mad`への保存を行いません。それらはステージ2と3です。パラメータ（`--param`）は拒否されます。管理対象のネットワークソースは既定で`verify-full`を使用し、従来の`refresh`/`export`形式は従来の非管理トランスポートを維持します。
