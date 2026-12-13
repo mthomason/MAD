@@ -251,9 +251,9 @@ dependency testing.
 | MADQL grammar/semantics | XCTest in `MAD/MADTests/MADQL*Tests.m`; negative corpus, span assertions, decimal/NULL/join/aggregation vectors |
 | Executor | SQLite fixtures generated per test; live MySQL/PostgreSQL/SQL Server suites skip when unreachable |
 | Credential model | Fake provider + endpoint conformance vector; fault injection for index write, envelope digest, rotation, disabled/deleted profiles |
-| Credential providers | Keychain integration on macOS (isolated service namespace, synthetic values); Windows tests compiled but require a Windows workstation |
-| CLI process | `CLI/Tests/run-tests.sh` (native macOS) and `Linux/verify-cli.sh`; every documented example executed through the real dispatcher |
+| Credential providers | Keychain integration on macOS (isolated service namespace, synthetic values); the Windows provider is compiled and the synthetic lifecycle script is `CLI/Tests/run-credential-tests.sh` (its write path requires an interactive logon; see the Windows handoff) |
+| CLI process | `CLI/Tests/run-cli-tests.sh` (native macOS, installed prefix, Windows Git Bash) and `Linux/verify-cli.sh`; every documented example executed through the real dispatcher |
 | Compatibility | Captured legacy argv/stdout/exit fixtures for the seven shipped commands |
 | Exporters | Byte/structural fixtures for all seven formats, plus a linked test eighth exporter discovered and invoked with no command edits |
-| Localization | Every message ID present in all six catalogs; placeholder parity; `--locale` matrix over help/errors/table |
-| Platforms | macOS native (run), Linux (CI), Windows (native engine CI and workstation handoff) |
+| Localization | Every catalogued message ID present in all six catalogs; placeholder parity; `--locale` matrix over help/errors/table; uncatalogued diagnostics remain invariant English |
+| Platforms | macOS native (run), Linux (CI `--test` and `--verify`), Windows native engine/CLI on the workstation; hosted Windows CI exercises the pinned release asset, not the source build |

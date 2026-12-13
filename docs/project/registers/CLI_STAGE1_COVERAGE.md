@@ -219,17 +219,17 @@ Not implemented and not advertised: `create`, `madql save|emit|apply`, `diff`,
 
 | Area | Evidence | Result |
 |---|---|---|
-| MADQL grammar, checker, executor | `MAD/MADTests/MADQLTests.m` (17 cases) | MAD 821 tests pass on macOS (includes MADQL) |
+| MADQL grammar, checker, executor | `MAD/MADTests/MADQLTests.m` (29 cases) | MAD 833 tests pass on macOS (includes MADQL) |
 | Credential model/providers | `MADFoundation/MADFoundationTests/{MADSHA256,MADEndpoint,MADCredentialIndex,MADCredentialProvider}Tests.m` | MADFoundation 273 tests pass |
 | Driver suites | MADSqlite3 127 (5 skipped), MADMySQL 123, MADTdsClient 78, MADPostgres 35 | all pass on macOS |
 | Row/terminal output | `CLI/Tests/OutputWriterTests.m` + `run-output-tests.sh` | pass |
-| CLI localization | `CLI/Tests/LocalizationTests.m` + `run-localization-tests.sh` | 5,507 checks pass |
-| CLI process surface | `CLI/Tests/run-cli-tests.sh` | 89/89 pass against the native macOS binary |
+| CLI localization | `CLI/Tests/LocalizationTests.m` + `run-localization-tests.sh` | 6,497 checks pass |
+| CLI process surface | `CLI/Tests/run-cli-tests.sh` | 176/176 pass against the native macOS binary and the installed prefix |
 | Cross-database standalone | MySQL `employees` + PostgreSQL `chinook` via a service map | implemented; left join over two servers returns the expected row |
 | SQL Server standalone | `SalesLT.Product` over `mad-mssql` | implemented; typed row returned |
 | Report refresh endpoint override | `PostgreSQL-Chinook.mad` with `--host/--port/--database` and one-use input | 347 rows; the override does not rewrite the document |
 | CLI live suite | `CLI/Tests/run-live-tests.sh` | 9/9 pass in Stage 1.1 (MySQL, PostgreSQL, report override, live validate, cross-join, endpoint rejection, SQL Server, catalog reuse, verify-full refusal) |
-| Linux headless engine | `./Linux/build.sh --test` | 132/132 suites pass; `MADQLTests` 17 passed, 0 failed, 0 skipped |
+| Linux headless engine | `./Linux/build.sh --test` | 132/132 ctest entries pass; `MADQLTests` 20 passed, 0 failed, 0 skipped |
 | Linux runtime surface | `./Linux/build.sh --verify` | `MADVERIFY 47 passed, 0 failed`, including the Stage 1 command surface |
 | Credential endpoint guard | edited binding host in place | `E_CREDENTIAL/endpoint_mismatch` before a connection |
 | Corrective pass (review) | malformed program/document, stale cache, COUNT(*), kind propagation, identifier quoting, MySQL BIT/time/error, generation row file, shared-row override, credentials check | all reproduced as fixed with the process suite or a live container |
@@ -290,11 +290,11 @@ pull request.
 | Publication | Receipt is the commit point; publication lock, snapshot, rollback and durable receipt writes; malformed/unsupported/inconsistent receipts are `E_GENERATION`; retained map column count must match the receipt | `CLI/Tests/run-cli-tests.sh`: corrupt, missing, version, fingerprint, node, row and map faults; rollback fault injection; concurrent writers; racing readers; composed nodes |
 | Export | Destination preflight before the refresh; render failure reports the committed generation | process suite same-path, blocked-parent and render-failure cases |
 | Transport | Secure `verify-full` default; MySQL/PG chain and name enforcement; TDS `E_UNSUPPORTED`; explicit transport flags on refresh/export/credentials add; transport/authentication reasons | live MySQL/PG/TDS probes and `run-live-tests.sh` |
-| Query fidelity | Exact decimal overflow/precision/invalid/NULL; numeric decimal ordering; quoted dotted identifiers; PostgreSQL fractional seconds and offsets | `MADQLTests` 22 cases, `MADPostgresTests` 35, live PG all-types |
-| Credentials | Service map opens once and rejects symlink, hard link, owner, mode, size and Windows null DACL/extra links; isolated native Keychain lifecycle | `MADCredentialProviderTests` 18 (1 conditional skip); `run-credential-tests.sh` passes with Keychain |
-| Contracts | Registry-driven input/success/failure schemas, required options, global options and per-driver transport; parser agreement | `contract-conformance.py`: 41 contracts, positive and negative cases; 164 CLI process tests |
-| Localization | Every catalogued option summary and the four transport diagnostics in six languages | 6,497 localization checks; option help verified in German/Japanese |
-| Docs | Transport, publication transaction, decimal/temporal behavior, contracts and preflight; translated transport limits corrected | `docs/developers/cli.md` and the five translations |
-| macOS | CLI, framework suites and application smoke test | MAD 826, MADFoundation 275, MADAPI 115, MADMySQL 123, MADPostgres 35, MADTdsClient 78; `Mac/build.sh --smoke-test` |
+| Query fidelity | Exact decimal overflow/precision/invalid/NULL; numeric decimal ordering; strict decimal literals and integer outputs; MySQL ENUM/SET as text; negative-offset times; quoted dotted/bracketed identifiers; PostgreSQL fractional seconds and offsets | `MADQLTests` 29 Apple cases (20 headless), `MADPostgresTests` 35, `MADDatabaseDataBindingTests` date-family text; live PG all-types |
+| Credentials | Service map opens once and rejects symlink, hard link, owner, mode, size and Windows null DACL/extra links (index too); isolated native Keychain lifecycle; managed CA/pin and rotate fixes | `MADCredentialProviderTests` 18 (1 conditional skip); `run-credential-tests.sh` passes with Keychain |
+| Contracts | Registry-driven input/success/failure schemas, required options, global options, mutual exclusions and per-driver transport; parser agreement and pre-command option validation | `contract-conformance.py`: 41 contracts, positive and negative cases; 178 CLI process tests |
+| Localization | Every catalogued option summary and the four transport diagnostics in six languages; guide translations carry the transport, publication, precision and credential safety facts | 6,497 localization checks; option help verified in German/Japanese |
+| Docs | Transport, publication transaction, decimal/temporal behavior, contracts and preflight; translated safety limits and tutorial corrected | `docs/developers/cli.md` and the five translations |
+| macOS | CLI, framework suites, serve protocol and application suites | MAD 833, MADFoundation 275 (1 skip), MADAPI 116, MADSqlite3 127 (5 skips), MADFileManager 87, MADExplorer 10, MADBarcodes 31, MADDataStructures 81, MADCocoaExtensions 116 (4 skips), MADMySQL 123, MADPostgres 35, MADTdsClient 78; app unit 112 + UI 1; smoke 27 PASS; CLI 178/178; serve 104/104 |
 | Windows | Native engine/CLI build and suites | pending native verification |
 | Linux | CI verification and runtime verify | pending CI run |

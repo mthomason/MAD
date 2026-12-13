@@ -1,7 +1,7 @@
 # Copyright © 2012-2026 Michael Thomason. SPDX-License-Identifier: MIT
 
-# The MADFoundation subset the Linux build compiles (docs/developers/build/linux.md §9): 37 of
-# the framework's 40 implementation files, plus madlib.c.
+# The MADFoundation subset the Linux build compiles (docs/developers/build/linux.md §9): 38 of
+# the framework's 41 implementation files, plus madlib.c.
 #
 # The two excluded files and why:
 #   MADKeyChain.m                    Security.framework SecItem*; §4 excludes it

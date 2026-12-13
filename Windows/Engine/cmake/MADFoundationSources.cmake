@@ -1,7 +1,7 @@
 # Copyright © 2012-2026 Michael Thomason. SPDX-License-Identifier: MIT
 
 # The MADFoundation subset the Windows build compiles (docs/developers/build/windows.md
-# §4): the Linux list (37 of the framework's 40 implementation files plus
+# §4): the Linux list (38 of the framework's 41 implementation files plus
 # madlib.c), unchanged.
 #
 # Excluded, and why (the same exclusions the Linux build makes):
