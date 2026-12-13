@@ -258,7 +258,7 @@ Uma invocação em forma legada de um comando entregue mantém os significados e
 
 ### 3.7 Formatos de exportação e `write`
 
-`mad export` atualiza o documento, a menos que `--cached` ou `--generation` selecione o resultado publicado. Ele então grava através do registro de exportadores (§5.3): cada formato é uma classe registrada no `MADReportExporterRegistry`, e o texto de uso nomeia o que a compilação tiver.
+`mad export` atualiza o documento, a menos que `--cached` ou `--generation` selecione o resultado publicado. Antes dessa atualização, resolve o formato, verifica a disponibilidade e as opções obrigatórias, recusa um destino que seja o documento, um diretório ou um link físico para o documento, cria o diretório pai e verifica que ele aceita um arquivo. Uma falha de destino, portanto, deixa a geração anterior intacta. Ele então grava através do registro de exportadores (§5.3): cada formato é uma classe registrada no `MADReportExporterRegistry`, e o texto de uso nomeia o que a compilação tiver.
 
 | Formato | Grava | Onde executa |
 |---|---|---|

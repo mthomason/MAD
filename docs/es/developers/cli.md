@@ -258,7 +258,7 @@ Una invocación con forma heredada de un comando distribuido conserva sus signif
 
 ### 3.7 Formatos de exportación y `write`
 
-`mad export` actualiza el documento a menos que `--cached` o `--generation` seleccionen el resultado publicado. Luego escribe a través del registro de exportadores (§5.3): cada formato es una clase registrada con `MADReportExporterRegistry`, y el texto de uso nombra lo que tenga la compilación.
+`mad export` actualiza el documento a menos que `--cached` o `--generation` seleccionen el resultado publicado. Antes de esa actualización resuelve el formato, comprueba la disponibilidad y las opciones requeridas, rechaza un destino que sea el documento, un directorio o un enlace fijo al documento, crea el directorio principal y verifica que acepte un archivo. Por tanto, un fallo de destino deja intacta la generación anterior. Luego escribe a través del registro de exportadores (§5.3): cada formato es una clase registrada con `MADReportExporterRegistry`, y el texto de uso nombra lo que tenga la compilación.
 
 | Formato | Escribe | Dónde se ejecuta |
 |---|---|---|

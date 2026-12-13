@@ -254,7 +254,7 @@ Ein Legacy-förmiger Aufruf eines ausgelieferten Kommandos behält seine ausgeli
 
 ### 3.7 Exportformate und `write`
 
-`mad export` aktualisiert das Dokument, außer `--cached` oder `--generation` wählt das veröffentlichte Ergebnis. Es schreibt dann über das Exporter-Register (§5.3): jedes Format ist eine bei `MADReportExporterRegistry` registrierte Klasse, und der Nutzungstext nennt, was der Build hat.
+`mad export` aktualisiert das Dokument, außer `--cached` oder `--generation` wählt das veröffentlichte Ergebnis. Vor dieser Aktualisierung löst es das Format auf, prüft Verfügbarkeit und erforderliche Optionen, lehnt ein Ziel ab, das das Dokument, ein Verzeichnis oder eine Festverknüpfung auf das Dokument ist, erstellt das übergeordnete Verzeichnis und prüft, dass es eine Datei aufnimmt. Ein Zielfehler lässt daher die vorherige Generation unberührt. Es schreibt dann über das Exporter-Register (§5.3): jedes Format ist eine bei `MADReportExporterRegistry` registrierte Klasse, und der Nutzungstext nennt, was der Build hat.
 
 | Format | Schreibt | Wo es läuft |
 |---|---|---|

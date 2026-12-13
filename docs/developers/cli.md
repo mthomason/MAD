@@ -263,7 +263,7 @@ A legacy-shaped invocation of a shipped command keeps its shipped 0-5 meanings a
 
 ### 3.7 Export formats and `write`
 
-`mad export` refreshes the document unless `--cached` or `--generation` selects the published result. Before that refresh it resolves the format, checks availability and required options, refuses a destination that is the document or a hard link to it, creates the parent directory and verifies it accepts a file. A destination failure therefore leaves the prior generation untouched. It then writes through the exporter registry (§5.3): each format is a class registered with `MADReportExporterRegistry`, and the usage text names whatever the build has.
+`mad export` refreshes the document unless `--cached` or `--generation` selects the published result. Before that refresh it resolves the format, checks availability and required options, refuses a destination that is the document, a directory, or a hard link to the document, creates the parent directory and verifies it accepts a file. A destination failure therefore leaves the prior generation untouched. It then writes through the exporter registry (§5.3): each format is a class registered with `MADReportExporterRegistry`, and the usage text names whatever the build has.
 
 | Format | Writes | Where it runs |
 |---|---|---|
