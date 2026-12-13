@@ -126,12 +126,13 @@ An explicit save is separate:
   digest and cache namespace follow the save, and session-only settings are
   re-applied, so a later refresh cannot publish under the original path.
 
-`queryRevision` (the subset of `changeRevision` that covers the query graph and
-its source connections) records whether rows still correspond to the working
-definition: a layout edit does not make a result stale, and a query edit does.
-A published result additionally requires the saved archive's digest to match
-the digest recorded when the rows were computed; `serve` refuses a stale read
-and reports `resultStale` in `document-info`. A later milestone may promote a
+A published result is current only while the saved archive's digest still
+matches the digest recorded when the rows were computed.  An explicit save or
+another process's write changes that digest, so `serve` refuses the old
+generation with `E_STALE` and reports `resultStale` in `document-info` until a
+refresh republishes it.  An in-session edit that has not been saved does not
+change the archive, so the session keeps reading its own last refresh -- the
+client refreshes again when it wants new rows.  A later milestone may promote a
 result after a save, but only when every required identity (definition,
 endpoints, parameters, schema) is proven equal.
 

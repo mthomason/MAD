@@ -177,10 +177,13 @@ and their dispositions:
   the new source URL and digest, clears the old session cache, and reapplies
   the session-only endpoint and transport policy.
 * **A definition-changing Save left the old result served as current.** The
-  session records the query-graph revision (`RptqStoreContext.queryRevision`,
-  which layout edits do not advance) and the saved archive digest at refresh;
-  a read that no longer matches either answers `E_STALE`, and `document-info`
-  reports `resultStale`.
+  session records the saved archive digest at refresh; when a save or another
+  process changes the archive, a read answers `E_STALE` and `document-info`
+  reports `resultStale` until a refresh republishes.  (An initial attempt also
+  compared an edit revision and refused reads after any edit; materializing a
+  leaf's sections advances that revision through inverse relationship
+  maintenance, so the check was narrowed to the archive identity the receipt
+  actually promises.)
 * **Serve loaded the mutable stable map.** A fresh session now installs the
   receipt's immutable retained root generation, exactly as the one-shot result
   path does; an interrupted publication can no longer be read as valid.

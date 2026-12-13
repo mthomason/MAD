@@ -186,11 +186,6 @@ static NSString * const MADCLIServeMethodCreateEmpty	= @"create-empty";
 /// first refresh of an unsaved or session-overridden definition and removed when
 /// the session ends.
 @property (nonatomic, strong, nullable) NSURL *sessionCacheURL;
-/// The store's query-graph revision when the session last refreshed (or last
-/// loaded a saved publication).  Equal means the rows still correspond to the
-/// working definition; a query edit after the refresh makes them stale.  A
-/// layout edit advances `changeRevision` but not this counter.
-@property (nonatomic) NSUInteger queryRevisionAtRefresh;
 /// The saved archive's fingerprint when those rows were computed.  A published
 /// result is stale when the file on disk no longer has this fingerprint.
 @property (nonatomic, copy, nullable) NSString *definitionDigestAtRefresh;
@@ -1131,7 +1126,6 @@ static void MADCLIServeRefresh(NSDictionary *params, NSMutableDictionary <NSNumb
 		return;
 	}
 	NSTimeInterval elapsed = -[started timeIntervalSinceNow];
-	entry.queryRevisionAtRefresh = document.storeContext.queryRevision;
 	entry.definitionDigestAtRefresh = MADCLIDocumentFingerprint(entry.sourceURL, NULL);
 	entry.sessionResultStale = NO;
 
@@ -1174,7 +1168,6 @@ static BOOL MADCLIServeLoadPublicationIfNeeded(MADCLIServeDocument *entry,
 		[document resetCache];
 	}
 	// The rows just loaded are the saved definition's.
-	entry.queryRevisionAtRefresh = document.storeContext.queryRevision;
 	entry.definitionDigestAtRefresh = MADCLIDocumentFingerprint(entry.sourceURL, NULL);
 	if (manifestOut != NULL) *manifestOut = manifest;
 	return YES;
@@ -1188,12 +1181,6 @@ static BOOL MADCLIServeResultIsCurrent(MADCLIServeDocument *entry, NSError **err
 	id <MADDocumentDataProtocol> document = entry.document.document;
 	BOOL hasRows = document.currentResult != nil || document.nodeResults.count > 0;
 	if (!hasRows) return YES;
-	if (document.storeContext.queryRevision != entry.queryRevisionAtRefresh) {
-		if (error) *error = MADQLErrorMake(MADQLErrorInput, @"E_STALE",
-			@"The working definition changed after the last refresh; refresh again.",
-			@"result", nil, nil);
-		return NO;
-	}
 	if (entry.sessionCacheURL == nil && entry.definitionDigestAtRefresh.length > 0) {
 		NSString *current = MADCLIDocumentFingerprint(entry.sourceURL, NULL);
 		if (current != nil && ![current isEqualToString: entry.definitionDigestAtRefresh]) {
@@ -1517,8 +1504,7 @@ static void MADCLIServeWriteCopy(NSDictionary *params, NSMutableDictionary <NSNu
 		entry.document = rebound;
 		entry.sourceURL = outURL;
 		entry.sourceDigest = MADCLIDocumentFingerprint(outURL, NULL);
-		entry.queryRevisionAtRefresh = rebound.document.storeContext.queryRevision;
-		entry.definitionDigestAtRefresh = entry.sourceDigest;
+			entry.definitionDigestAtRefresh = entry.sourceDigest;
 		entry.sessionResultStale = NO;
 		// Session-only settings follow the session across an explicit Save As.
 		if (entry.transportConfiguration != nil) {

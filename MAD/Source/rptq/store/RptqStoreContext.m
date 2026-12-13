@@ -47,7 +47,6 @@ NSString * const RptqStoreContextDeletedObjectsKey = @"RptqStoreContextDeletedOb
 @property (nonatomic, strong) NSMutableSet<RptqObject *> *dirtyObjects;
 @property (nonatomic, strong) NSMutableArray<MADStoreObject *> *deletedObjects;
 @property (nonatomic, assign) NSUInteger changeRevision;
-@property (nonatomic, assign) NSUInteger queryRevision;
 // Accumulated since the last post, so a gesture that sets many properties posts
 // one notification instead of one per setter.
 @property (nonatomic, strong) NSMutableSet<RptqObject *> *pendingInserted;
@@ -96,28 +95,10 @@ static NSArray<NSNumber *> *MADStoreIdentifiersOfValue(id value) {
 - (BOOL)hasChanges { return self.dirtyObjects.count > 0 || self.deletedObjects.count > 0; }
 
 /// Records one edited object and advances the working-definition revision.
-/// The entities whose values decide which rows a query returns and in what
-/// order.  Layout entities are absent on purpose: an element's text or a
-/// section's height cannot change a result.
-static BOOL MADStoreEntityAffectsQueryResults(NSString *entity) {
-	static NSSet<NSString *> *entities = nil;
-	static dispatch_once_t onceToken;
-	dispatch_once(&onceToken, ^{
-		entities = [NSSet setWithArray: @[
-			@"RptqQuery", @"RptqDatabase", @"RptqDatabaseCredentals",
-			@"RptqDatabaseSchemaTable", @"RptqDatabaseSchemaField",
-			@"RptqQueryTable", @"RptqQueryField", @"RptqQueryLinks",
-			@"RptqQueryGroup", @"RptqQueryPredicate", @"RptqQuerySort",
-		]];
-	});
-	return entity != nil && [entities containsObject: entity];
-}
-
 - (void)markDirtyObject:(RptqObject *)object {
 	if (object == nil) return;
 	[self.dirtyObjects addObject:object];
 	_changeRevision++;
-	if (MADStoreEntityAffectsQueryResults(object.entity)) _queryRevision++;
 }
 
 #pragma mark - Change notification
@@ -348,8 +329,7 @@ static BOOL MADStoreEntityAffectsQueryResults(NSString *entity) {
 	if (![self.deletedObjects containsObject:object.backingObject]) {
 		[self.deletedObjects addObject:object.backingObject];
 		_changeRevision++;
-		if (MADStoreEntityAffectsQueryResults(object.entity)) _queryRevision++;
-	}
+		}
 	@synchronized (self) {
 		[self.pendingInserted removeObject:object];
 		[self.pendingUpdated removeObject:object];

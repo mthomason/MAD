@@ -50,12 +50,6 @@ FOUNDATION_EXPORT NSString * const RptqStoreContextDeletedObjectsKey;
 /// the user is looking at, without needing a second definition engine.
 @property (nonatomic, assign, readonly) NSUInteger changeRevision;
 
-/// The subset of `changeRevision` that can change a query's rows: edits to the
-/// query graph, its source connections or their schema.  A layout edit -- an
-/// element's text, a section's height -- advances `changeRevision` but not
-/// this counter, so a result stays current across presentation edits.
-@property (nonatomic, assign, readonly) NSUInteger queryRevision;
-
 #pragma mark Loading
 
 /// Loads the whole document definition.  Part loads are the app's normal shape; the
