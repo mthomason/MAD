@@ -1507,9 +1507,18 @@ New-Item -ItemType Directory -Force -Path $cliResources | Out-Null
 Copy-Item (Join-Path $RepoRoot "CLI\Resources\Messages.json") `
 	(Join-Path $cliResources "Messages.json") -Force
 Write-Host "### linking mad.exe"
-& clang "-fuse-ld=lld" "-fexceptions" "-fobjc-runtime=gnustep-2.2" "-fblocks" "-m64" `
-	"-L$GsLib" @allObjects @cliObjects @archiveLibs @linkLibs `
-	"-o" $madExe 2>&1 | ForEach-Object { Write-Host $_ }
+# The CLI now has more objects than a Windows command line can name (~32 KB).
+# clang's response-file form carries the same arguments without the limit.
+$cliLinkArgs = @("-fuse-ld=lld", "-fexceptions", "-fobjc-runtime=gnustep-2.2",
+	"-fblocks", "-m64", "-L$GsLib") + $allObjects + $cliObjects + $archiveLibs +
+	$linkLibs + @("-o", $madExe)
+$cliLinkRsp = Join-Path $BuildDir "mad-cli-link.rsp"
+$cliLinkLines = foreach ($arg in $cliLinkArgs) {
+	$text = [string]$arg
+	if ($text -match '\s') { '"' + $text.Replace('"', '\"') + '"' } else { $text }
+}
+Set-Content -Path $cliLinkRsp -Value $cliLinkLines -Encoding ascii
+& clang "@$cliLinkRsp" 2>&1 | ForEach-Object { Write-Host $_ }
 if ($LASTEXITCODE -ne 0) { throw "link failed: mad.exe" }
 
 # ---------------------------------------------------------------------------
