@@ -368,7 +368,9 @@ A Fase 3b adiciona os quatro drivers de banco de dados e as bibliotecas C que el
 
 ## 6d. Fase 4 — o contrato de processo JSON por stdio
 
-A Fase 4 adiciona `mad serve`, a fronteira de processo de longa duração que o shell WPF usará. Ele
+A Fase 4 adiciona `mad serve`, a fronteira de processo de longa duração que o shell WPF usará.
+A versão 2 do protocolo adiciona o membro `published` da atualização e a regra de que uma atualização
+nunca salva; uma sessão com edições não salvas ou substituída é uma pré-visualização. Ele
 lê JSON delimitado por novas linhas na entrada padrão e grava uma resposta JSON delimitada por nova linha
 por requisição na saída padrão; os diagnósticos ficam na saída de erro padrão, para que os dois nunca se misturem. A forma de transmissão reutiliza o contrato JSON existente do projeto em vez de
 inventar um paralelo.

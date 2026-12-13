@@ -357,7 +357,7 @@ Phase 3b 增加四个数据库驱动及其链接的 C 库：
 
 ## 6d. Phase 4——stdio JSON 进程契约
 
-Phase 4 增加 `mad serve`，即 WPF shell 将使用的长驻进程边界。它
+Phase 4 增加 `mad serve`，即 WPF shell 将使用的长驻进程边界。协议版本 2 增加了刷新的 `published` 成员，以及刷新从不保存的规则；脏的或使用覆盖的会话是预览。它
 在标准输入上读取换行分隔的 JSON，并在标准输出上为每个请求写一个换行分隔的 JSON
 响应；诊断留在标准错误，因此
 两者永不混淆。线格式复用项目既有的 JSON 契约，而非

@@ -31,7 +31,7 @@ published_engine_revision: "r4433"
 container_major: "1"
 container_minor: "0"
 store_revision: "2"
-serve_protocol_version: "1"
+serve_protocol_version: "2"
 """
 
 
@@ -79,7 +79,7 @@ class BuildInfoTest(unittest.TestCase):
 		self.assertEqual(values["MADEngineRevision"], "r1")
 		self.assertEqual(values["MADContainerFormat"], "1.0")
 		self.assertEqual(values["MADStoreRevision"], "2")
-		self.assertEqual(values["MADServeProtocolVersion"], "1")
+		self.assertEqual(values["MADServeProtocolVersion"], "2")
 		self.assertEqual(len(values["MADSourceCommit"]), 40)
 		self.assertEqual(values["MADSourceCommitShort"], values["MADSourceCommit"][:8])
 		self.assertFalse(values["MADSourceDirty"])

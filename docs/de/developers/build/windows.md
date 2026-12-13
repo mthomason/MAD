@@ -175,7 +175,7 @@ Phase 3b fügt die vier Datenbanktreiber und die C-Bibliotheken hinzu, die sie l
 
 ## 6d. Phase 4 — der stdio-JSON-Prozessvertrag
 
-Phase 4 fügt `mad serve` hinzu, die langlebige Prozessgrenze, die die WPF-Shell verwenden wird. Er liest zeilengetrenntes JSON auf der Standardeingabe und schreibt pro Anfrage eine zeilengetrennte JSON-Antwort auf der Standardausgabe; Diagnosen bleiben auf der Standardfehlerausgabe, sodass sich die beiden nie vermischen. Die Wire-Form verwendet den vorhandenen JSON-Vertrag des Projekts wieder, statt einen parallelen zu erfinden.
+Phase 4 fügt `mad serve` hinzu, die langlebige Prozessgrenze, die die WPF-Shell verwenden wird. Protokollversion 2 ergänzt das `published`-Mitglied der Aktualisierung und die Regel, dass eine Aktualisierung nie speichert; eine geänderte oder überschriebene Sitzung ist eine Vorschau. Er liest zeilengetrenntes JSON auf der Standardeingabe und schreibt pro Anfrage eine zeilengetrennte JSON-Antwort auf der Standardausgabe; Diagnosen bleiben auf der Standardfehlerausgabe, sodass sich die beiden nie vermischen. Die Wire-Form verwendet den vorhandenen JSON-Vertrag des Projekts wieder, statt einen parallelen zu erfinden.
 
 **Anfrage / Antwort** — ein JSON-Wert pro Zeile, UTF-8, `\n`-terminiert:
 

@@ -370,7 +370,9 @@ Phase 3b adds the four database drivers and the C libraries they link:
 
 ## 6d. Phase 4 — the stdio JSON process contract
 
-Phase 4 adds `mad serve`, the long-lived process boundary the WPF shell will use. It
+Phase 4 adds `mad serve`, the long-lived process boundary the WPF shell will use.
+Protocol version 2 adds the refresh `published` member and the rule that a refresh
+never saves; a dirty or overridden session is a preview. It
 reads newline-delimited JSON on standard input and writes one newline-delimited JSON
 response per request on standard output; diagnostics stay on standard error, so the
 two never mix. The wire shape reuses the project's existing JSON contract rather than

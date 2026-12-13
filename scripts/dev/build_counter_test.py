@@ -29,7 +29,7 @@ published_engine_revision: "r4433"
 container_major: "1"
 container_minor: "0"
 store_revision: "2"
-serve_protocol_version: "1"
+serve_protocol_version: "2"
 """
 
 INFO_PLIST = """\
