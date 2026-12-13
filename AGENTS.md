@@ -5,7 +5,7 @@
 **MAD (Mobile Analytics Document)** is an open format and embeddable engine for relational reporting: the portable `.mad` document, the Objective-C engine that refreshes and renders it, the `mad` command-line tool, and the `MAD Designer` and `MAD Viewer` apps.  Every report is a portable query graph, a materialized SQLite table, and a parametric layout; a composition report joins several reports from different databases into one document.  It provides ad hoc query, reporting, and design.  It is business intelligence (BI) software.
 
 * **Apps:** native macOS (`AppKit`, macOS 12.0+), Windows (WPF, Windows 10 1903+), and iOS (`UIKit`, iOS 15+), in Objective-C and C.  iOS is between releases and returns in early 2027.
-* **Headless engine and `mad` CLI:** Linux and Windows.  The macOS CLI is a developer build through the iOS Simulator (`CLI/build.sh`), not a native binary.
+* **Headless engine and `mad` CLI:** Native macOS, Linux and Windows. The native macOS CLI is built with `./Mac/build.sh --cli`.  The iOS Simulator CLI (`CLI/build.sh`) remains a separate developer path with platform-specific limitations. See `docs/developers/cli.md`.
 * **Composition reports:** authored in MAD Designer for macOS and Windows; the iOS app does not author compositions yet.
 * **Current release:** app 0.8.0 / engine 9.1 (r5164).  `Versions.yml` is the one checked-in statement of intended versions; `scripts/dev/versions.py check` keeps other surfaces in agreement.
 * **Format:** a `.mad` document is a portable, versioned SQLite store of our own inside a bzip2 tar container, cleanly separated from the materialized result table.  MIT-licensed software; the names and product artwork are excluded (see `NOTICE`).
@@ -75,12 +75,161 @@ The native macOS (`AppKit`) application lives in `Mac` (`Mac/Source`, `Mac/Resou
 
 The native Windows application and engine live in `Windows/`: `Windows/Engine` compiles the same twelve headless frameworks with Clang against GNUstep Base and produces `mad.exe`, `Windows/App` is the WPF MAD Designer, and `Windows/Client` is the .NET acceptance client.  See `Windows/README.md` and `docs/developers/build/windows.md`.
 
-The `mad` command-line tool's source is in `CLI/Source`; `CLI/build.sh` builds it, including the macOS developer build that runs through the iOS Simulator.  See `docs/developers/cli.md`.
+The `mad` command-line tool's source is in `CLI/Source`. The native macOS CLI is built through `Mac/build.sh --cli`. Linux and Windows compile the shared CLI sources through their respective native build systems. `CLI/build.sh` remains the iOS Simulator developer path.  See `docs/developers/cli.md` and the platform build guides.
 
 The codebase also includes static library build scrips in a file called `Compressor`.  This is used to build the static libraries used by the project.  This is a very important part of the project.
 
 The codebase also includes `Linux`, the headless engine's build (`docs/developers/build/linux.md` §9): a Docker image that builds libobjc2, GNUstep and the C libraries from pinned sources, compiles all twelve headless frameworks against them, and runs their ported suites — 130 suites, 1,313 tests (`./Linux/build.sh`, measured 2026-11-20), plus the CLI.  It proves the environment for the headless engine; nothing there ships in the app.  See `Linux/README.md`.
 
+## Engineering priorities
+
+MAD is a reporting engine, document format, application platform and programmable interface. Correctness, data integrity, security, maintainability and predictable behavior take priority over convenience, historical implementation choices and short-term development speed.
+
+A reporting engine must never knowingly return an incorrect result. Reject unsupported operations, unrepresentable values and ambiguous semantics with actionable errors. Never silently approximate, truncate, substitute, discard or reinterpret data where doing so could change the meaning of a report.
+
+Preserve SQL NULL semantics, numeric precision, source type information, date and time semantics, field identity and output ordering wherever the supported operation requires them. Explicitly document representation limits and rounding policies.
+
+An operation that reports success must have completed its documented effects. An operation that fails after committing an effect must accurately report the committed state.
+
+Validate requests before acquiring credentials, connecting to databases, modifying documents, publishing results or creating artifacts whenever the required validation can be performed beforehand.
+
+## Pre-1.0 compatibility and architectural integrity
+
+MAD is under active development. During the 0.x release series, correctness, consistency, security and architectural integrity take precedence over preserving historical command-line syntax, undocumented behavior and obsolete implementation details.
+
+Protect user documents, report definitions, layouts, stored data and supported document migration paths. Existing documents must remain readable through appropriate compatibility or migration mechanisms. Never silently destroy or discard user work.
+
+Preserve supported application functionality and explicitly established external integration contracts. Update first-party consumers alongside intentional interface changes.
+
+Breaking changes to the pre-1.0 CLI are permitted when they improve the design. Document meaningful changes, update affected consumers and provide migration guidance where appropriate.
+
+Do not introduce parallel command dispatchers, duplicate operation implementations, invocation-shape detection, legacy execution branches or compatibility-specific security exceptions solely to preserve historical CLI behavior.
+
+Maintain one canonical implementation for each operation. Simple aliases are acceptable when they resolve unambiguously to the same implementation, validation rules, security policy and result semantics.
+
+When replacing an implementation, migrate all meaningful behavioral guarantees and regression coverage, then remove obsolete code, obsolete tests and obsolete documentation. Do not leave a second implementation behind as a precaution.
+
+Do not preserve known defects, incorrect results or insecure behavior because an earlier version exhibited them.
+
+Machine-readable interfaces must be explicitly versioned. Make changes to their semantics deliberately, document them and test affected consumers.
+
+These policies do not waive the repository's approval gate for architectural changes, removals or public interface changes.
+
+## Shared engine and interface architecture
+
+Business logic, query execution, document operations, credential policy, publication integrity and validation belong in the shared engine or appropriate shared service layer.
+
+Native applications, the command-line interface, interactive shells, automation adapters and future MCP integrations should invoke the same underlying operations.
+
+Keep interface-specific parsing, presentation and interaction separate from operation semantics.
+
+The CLI command registry is the authoritative source of command discovery and argument semantics. Keep parsing, help, capabilities, completion, machine-readable contracts, documentation and validation consistent.
+
+Human-readable output, JSON, NDJSON and other presentation choices must not silently change the underlying operation, credential policy, transport requirements, validation or side effects.
+
+Do not introduce independent execution paths for different output formats, platforms or consumers unless a genuine platform requirement necessitates an adapter.
+
+Keep non-interactive operation fully functional without a terminal, graphical session, interactive shell, MCP server or optional integration package.
+
+Optional interfaces must remain optional. Adding an interactive or agent-facing feature must not impair unattended or minimal installations.
+
+## Document lifecycle and ownership
+
+Treat the saved document, editable working document, recovery snapshot and materialized result cache as distinct concepts with independent ownership and lifetimes.
+
+The saved document represents the user's explicitly persisted work.
+
+An editing session owns an isolated working representation. Users must be able to edit, refresh, preview and experiment with a report without implicitly overwriting its saved definition.
+
+Opening, inspecting, validating, querying, refreshing, previewing, rendering or exporting a document must not implicitly save changes to the original document.
+
+Save and Save As are explicit persistence operations. Future automatic saving to the original document requires an explicitly enabled user preference or an equivalent explicit application policy.
+
+Saving must use safe replacement semantics and preserve the previous valid document when a pre-commit failure occurs. Detect conflicting external modifications before overwriting a document.
+
+Temporary connection overrides and other session-only settings must remain transient unless the user explicitly requests their persistence. Never persist credentials in portable documents or recovery snapshots.
+
+An unsaved working definition must be refreshable. Results produced from an unsaved or temporarily overridden definition must not be presented as verified results of a different saved definition.
+
+A session result may become a published result only after verifying that its effective definition, source identities, parameters and other required publication identities match the intended saved state.
+
+Closing without saving must preserve the original document.
+
+Implement shared document lifecycle behavior in the portable engine where appropriate. Native applications own platform-specific interaction, dialogs, preferences and presentation.
+
+## Recovery and temporary storage
+
+Automatic recovery protects unsaved work independently of saving the original document.
+
+Design recovery around isolated editing sessions, stable session identities, revision tracking, atomic checkpoints and explicit ownership.
+
+Recovery must accommodate modified documents and newly created documents that have never been saved.
+
+Keep recoverable unsaved work in appropriate durable application storage. Do not rely exclusively on purgeable caches or operating-system temporary directories for crash recovery.
+
+Recovery must never automatically overwrite the original document.
+
+Bound the number and size of ordinary recovery checkpoints. Avoid accumulating complete historical copies of every edit or refresh. Keep materialized query results separate from recovery snapshots unless a particular workflow explicitly requires them.
+
+Clean up session-owned temporary files after successful completion, normal closure and explicit discard. Reconcile abandoned sessions after unexpected termination without interfering with active sessions.
+
+Never automatically delete the only recoverable copy of unsaved user work solely because of its age. Provide an appropriate recovery or user-directed cleanup mechanism.
+
+Every temporary file, extraction directory, cache, snapshot and staged artifact introduced by a feature must have a defined owner, lifetime, cleanup policy and failure-recovery strategy.
+
+Do not implement automatic recovery or automatic saving as an incidental side effect of unrelated work. Follow the approved milestone scope.
+
+## Publication and cache integrity
+
+A published result must correspond to a coherent, identifiable execution of the intended report definition.
+
+Validate publication metadata, generation identity, retained maps, row files and relevant source identities before presenting a result as verified.
+
+Distinguish genuine legacy caches from damaged or incomplete modern publications. A failed modern integrity check must never silently become a successful legacy read.
+
+Pinned reads must return the requested supported generation or fail explicitly. Never silently substitute another generation.
+
+Readers must not combine metadata and data from different publications. Competing writers must not produce mixed or partially visible results.
+
+Offline operations must remain offline. Cached access must not silently refresh a report, acquire credentials or contact a database.
+
+Protect the previous valid publication during failed refreshes, cancellation, interrupted writes and storage failures.
+
+Distinguish a successful empty result from a failed execution and from the absence of a result.
+
+## Credentials and transport
+
+Credentials belong outside portable reports, query programs, recovery snapshots and generated artifacts.
+
+Apply credential authorization, endpoint verification and transport requirements consistently across supported interfaces.
+
+Do not introduce plaintext password command-line arguments, implicit credential discovery, silent transport downgrade or legacy security exceptions.
+
+A request for a security guarantee that the current provider, driver or platform cannot enforce must fail explicitly before the protected operation proceeds.
+
+Treat effective trust configuration as part of the authorization decision. Portable input must not weaken trusted credential or transport policy.
+
+Never expose secrets through logs, diagnostics, command output, machine responses, source-control artifacts or test reports.
+
+Use isolated synthetic credentials for provider and integration testing. Do not inspect, alter or delete unrelated personal credentials.
+
+## Testing behavioral guarantees
+
+Test observable behavior and architectural guarantees in addition to individual implementation functions.
+
+For affected features, cover successful operation, malformed input, boundary conditions, unsupported combinations, failure paths, cancellation, concurrent access and unintended side effects.
+
+When practical, use deterministic fault injection to test storage, publication, provider and network failures.
+
+Verify the actual compiled command-line interface through process tests. Validate machine-readable responses against their advertised schemas, including negative and mutation cases.
+
+Exercise non-interactive operation with redirected and closed stdin. Verify that optional features and packages can be absent.
+
+Preserve regression coverage when removing obsolete implementations. Replace tests that merely pin obsolete syntax with tests that protect the intended behavior of the canonical implementation.
+
+Distinguish native source verification from tests of previously built or published assets. Identify the exact revision tested.
+
+Report skipped, simulated, partially verified and environmentally blocked behavior accurately. Do not represent a passing smoke test as complete integration verification.
 ## Code Style Guidance
 
 * This project uses tabs for spacing.
