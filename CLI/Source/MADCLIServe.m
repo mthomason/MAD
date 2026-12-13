@@ -2215,6 +2215,24 @@ static void MADCLIServeDocumentInfo(NSDictionary *params, NSMutableDictionary <N
 	MADCLIServeWriteResult(requestID, info);
 }
 
+static NSString *MADCLIServeRecoveryTimestamp(NSDate *date) {
+#if defined(__APPLE__)
+	return [[NSISO8601DateFormatter new] stringFromDate: date ?: [NSDate date]];
+#else
+	// GNUstep Base does not ship NSISO8601DateFormatter.  The machine field keeps
+	// the same UTC ISO 8601 shape.
+	static NSDateFormatter *formatter;
+	static dispatch_once_t once;
+	dispatch_once(&once, ^{
+		formatter = [[NSDateFormatter alloc] init];
+		formatter.locale = [NSLocale localeWithLocaleIdentifier: @"en_US_POSIX"];
+		formatter.timeZone = [NSTimeZone timeZoneForSecondsFromGMT: 0];
+		formatter.dateFormat = @"yyyy-MM-dd'T'HH:mm:ss'Z'";
+	});
+	return [formatter stringFromDate: date ?: [NSDate date]];
+#endif
+}
+
 static void MADCLIServeRecoveryList(NSDictionary *params, id requestID) {
 	MADDocumentRecoveryStore *store = [MADDocumentRecoveryStore defaultStore];
 	NSError *error = nil;
@@ -2236,8 +2254,7 @@ static void MADCLIServeRecoveryList(NSDictionary *params, id requestID) {
 			@"sourcePath": session.sourceURL.path ?: [NSNull null],
 			@"revision": @(session.revision),
 			@"dirty": @(session.dirty),
-			@"updatedAt": [[NSISO8601DateFormatter new] stringFromDate: session.updatedAt]
-							?: [NSNull null],
+			@"updatedAt": MADCLIServeRecoveryTimestamp(session.updatedAt) ?: [NSNull null],
 			@"bytes": @(session.byteCount),
 			@"checkpoint": session.checkpointURL.path ?: [NSNull null],
 			@"live": @(session.live),
@@ -2303,7 +2320,11 @@ static void MADCLIServeRecoveryDiscard(NSDictionary *params, NSMutableDictionary
 	for (MADRecoverySession *session in sessions) {
 		if ([session.sessionID isEqualToString: sessionID]) { target = session; break; }
 	}
-	if (target != nil && ![store discardSession: target error: &error]) {
+	if (target == nil) {
+		MADCLIServeWriteError(requestID, MADCLIExitBadDocument, @"No such recovery session.");
+		return;
+	}
+	if (![store discardSession: target error: &error]) {
 		MADCLIServeWriteError(requestID, MADCLIExitDatabaseUnreachable,
 							  error.localizedDescription ?: @"The recovery session could not be discarded.");
 		return;

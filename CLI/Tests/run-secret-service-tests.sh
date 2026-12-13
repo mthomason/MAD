@@ -57,6 +57,9 @@ fail() { FAIL=$((FAIL + 1)); printf 'FAIL %s: %s\n' "$1" "$2"; }
 cat >"${WORK}/bindings.json" <<'JSON'
 {"test":{"driver":"mysql","host":"cred.example.com","port":3306,"database":"test"}}
 JSON
+cat >"${WORK}/bindings2.json" <<'JSON'
+{"test2":{"driver":"mysql","host":"cred.example.com","port":3306,"database":"test"}}
+JSON
 
 status="$("${MAD}" credentials status --json)"
 if grep -q '"name":"libsecret"' <<<"${status}"; then pass provider-libsecret; else fail provider-libsecret "$status"; fi
@@ -78,6 +81,11 @@ fi
 if grep -q '"status":"bound"' "${WORK}/list.json"; then pass list-second-process; else fail list-second-process "$(cat "${WORK}/list.json")"; fi
 "${MAD}" credentials check --bindings "${WORK}/bindings.json" --json >"${WORK}/check.json" || true
 if grep -q '"ok":true' "${WORK}/check.json"; then pass check-second-process; else fail check-second-process "$(cat "${WORK}/check.json")"; fi
+
+"${MAD}" credentials link --bindings "${WORK}/bindings2.json" --source test2 \
+	--profile synthetic --json >"${WORK}/link.json" || true
+"${MAD}" credentials list --bindings "${WORK}/bindings2.json" --json >"${WORK}/list2.json" || true
+if grep -q '"status":"bound"' "${WORK}/list2.json"; then pass link-second-binding; else fail link-second-binding "$(cat "${WORK}/link.json" "${WORK}/list2.json" 2>/dev/null)"; fi
 
 REVISION="$("${MAD}" credentials uses --profile synthetic --json | python3 -I -c 'import json,sys;print(json.load(sys.stdin)["revision"])')"
 if [[ -n "${REVISION}" ]]; then pass uses-revision; else fail uses-revision "no revision"; fi
@@ -109,9 +117,17 @@ NEW_REVISION="$("${MAD}" credentials uses --profile synthetic --json | python3 -
 if grep -q '"enabled":true' "${WORK}/enable.json"; then pass enable; else fail enable "$(cat "${WORK}/enable.json")"; fi
 
 "${MAD}" credentials remove --bindings "${WORK}/bindings.json" --source test --json >"${WORK}/remove.json" || true
+"${MAD}" credentials remove --bindings "${WORK}/bindings2.json" --source test2 --json >"${WORK}/remove2.json" || true
+"${MAD}" credentials list --bindings "${WORK}/bindings.json" --json >"${WORK}/list-removed.json" || true
+if grep -q '"status":"missing_binding"' "${WORK}/list-removed.json"; then
+	pass remove-unbinds
+else
+	fail remove-unbinds "$(cat "${WORK}/remove.json" "${WORK}/list-removed.json" 2>/dev/null)"
+fi
 NEW_REVISION="$("${MAD}" credentials uses --profile synthetic --json | python3 -I -c 'import json,sys;print(json.load(sys.stdin)["revision"])')"
 "${MAD}" credentials delete --profile synthetic --if-revision "${NEW_REVISION}" --json >"${WORK}/delete.json" || true
-if grep -q '"profiles":0' <("${MAD}" credentials status --json); then pass cleanup; else fail cleanup "profile remained"; fi
+if grep -q '"profiles":0' <("${MAD}" credentials status --json); then pass delete-removes-profile; else fail delete-removes-profile "profile remained"; fi
+if grep -q '"deleted":"synthetic"' "${WORK}/delete.json"; then pass delete-removes-secret; else fail delete-removes-secret "$(cat "${WORK}/delete.json" 2>/dev/null)"; fi
 
 # Absent service: the same binary, no bus, reports the stable reason instead
 # of a plaintext fallback.

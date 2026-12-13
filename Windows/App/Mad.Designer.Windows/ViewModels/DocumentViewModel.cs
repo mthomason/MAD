@@ -2,6 +2,7 @@
 
 using System.Data;
 using System.IO;
+using System.Windows;
 using System.Windows.Threading;
 using Mad.Designer.Windows.Engine;
 using Mad.Designer.Windows.Infrastructure;
@@ -739,7 +740,7 @@ public sealed class DocumentViewModel : ObservableObject
             try
             {
                 await RefreshStateAsync();
-                if (IsDirty) await _engine.RecoveryCheckpointAsync(_handle);
+                if (IsDirty) await CheckpointAsync();
             }
             catch (Exception exception)
             {
@@ -757,6 +758,16 @@ public sealed class DocumentViewModel : ObservableObject
     {
         _stateTimer?.Stop();
         _stateTimer = null;
+    }
+
+    /// <summary>Writes one durable checkpoint of the working definition and records its
+    /// session.  The engine owns the timing policy; this is the client's single call.</summary>
+    public async Task<RecoveryCheckpointResult?> CheckpointAsync()
+    {
+        if (!HasDocument) return null;
+        RecoveryCheckpointResult result = await _engine.RecoveryCheckpointAsync(_handle);
+        if (!string.IsNullOrEmpty(result.Session)) RecoverySessionId = result.Session;
+        return result;
     }
 
     /// <summary>Re-reads the live state from the engine.  Safe to call from a UI event.</summary>

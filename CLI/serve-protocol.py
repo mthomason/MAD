@@ -148,14 +148,23 @@ def main():
         error = response.get("error", {})
         return error.get("message", "")
 
-    client = ServeClient(argv, env)
     workdir = tempfile.mkdtemp(prefix="mad-serve-")
+    # Recovery sessions are durable application storage.  Point them at this run's
+    # temporary directory so the test never reads or writes the user's real
+    # recovery store.
+    env = dict(env)
+    env["MAD_RECOVERY_DIR"] = os.path.join(workdir, "recovery")
+    client = ServeClient(argv, env)
     try:
         # --- engine-info advertises the node-scoped members -------------------------
         info = client.request("engine-info")
         capabilities = result(info).get("capabilities", [])
         check(ok(info), "engine-info answers")
         check("node-result" in capabilities, "engine-info advertises node-result")
+        check(all(method in capabilities for method in
+                  ("recovery-list", "recovery-checkpoint", "recovery-recover",
+                   "recovery-discard", "recovery-close")),
+              "engine-info advertises the recovery lifecycle")
 
         # --- open the fixture -------------------------------------------------------
         # A serve refresh saves the definition it publishes, so the session works on
@@ -691,6 +700,118 @@ def main():
                   "two-source: the error carries the source connection string")
         else:
             print("SKIP two-source credentials (chinook sample database not found)")
+
+        # --- recovery: checkpoint, list, recover, discard --------------------------
+        # `handle` carries unsaved layout edits at this point (the leaf label added
+        # after the last publish), so a checkpoint must be dirty and must exist as
+        # a readable working copy without touching the saved document.
+        saved_before = file_digest(composition_path)
+        checkpoint = client.request("recovery-checkpoint", {"handle": handle})
+        check(ok(checkpoint), "recovery-checkpoint answers")
+        recovery_session = result(checkpoint).get("session", "")
+        checkpoint_path = result(checkpoint).get("checkpoint", "")
+        check(isinstance(recovery_session, str) and len(recovery_session) > 0,
+              "recovery-checkpoint names a session")
+        check(os.path.exists(checkpoint_path), "recovery-checkpoint writes a readable file")
+        check(result(checkpoint).get("bytes", 0) > 0, "recovery-checkpoint reports its bytes")
+        check(file_digest(composition_path) == saved_before,
+              "recovery-checkpoint leaves the saved document unchanged")
+
+        unchanged = client.request("recovery-checkpoint", {"handle": handle})
+        check(ok(unchanged) and result(unchanged).get("unchanged") is True,
+              "recovery-checkpoint without edits reports unchanged")
+
+        info = client.request("document-info", {"handle": handle})
+        recovery_info = result(info).get("recovery", {})
+        check(recovery_info.get("session") == recovery_session,
+              "document-info reports the recovery session")
+        check(recovery_info.get("checkpoint") == checkpoint_path,
+              "document-info reports the checkpoint path")
+
+        listing = client.request("recovery-list", {})
+        sessions = result(listing).get("sessions", [])
+        listed = next((s for s in sessions if s.get("session") == recovery_session), None)
+        check(ok(listing) and listed is not None, "recovery-list lists the session")
+        check(listed.get("live") is True, "recovery-list marks an open session live")
+        check(listed.get("dirty") is True, "recovery-list records the unsaved state")
+        check(listed.get("name", "") == "composition",
+              "recovery-list names the document")
+
+        filtered = client.request("recovery-list", {"path": composition_path})
+        filtered_sessions = result(filtered).get("sessions", [])
+        check(ok(filtered) and any(s.get("session") == recovery_session for s in filtered_sessions),
+              "recovery-list filters by the source path")
+        other_filter = client.request("recovery-list", {"path": os.path.join(workdir, "absent.mad")})
+        check(ok(other_filter) and result(other_filter).get("sessions") == [],
+              "recovery-list filters out other paths")
+
+        recovered = client.request("recovery-recover", {"session": recovery_session})
+        check(ok(recovered), "recovery-recover answers for an existing session")
+        check(result(recovered).get("checkpoint") == checkpoint_path,
+              "recovery-recover returns the checkpoint")
+        check(os.path.getsize(checkpoint_path) == result(recovered).get("bytes"),
+              "recovery-recover reports the checkpoint size")
+
+        missing = client.request("recovery-recover", {"session": "00000000-0000-0000-0000-000000000000"})
+        check(not ok(missing) and "No such recovery session" in error_message(missing),
+              "recovery-recover refuses an unknown session")
+        missing_discard = client.request("recovery-discard",
+                                         {"session": "00000000-0000-0000-0000-000000000000"})
+        check(not ok(missing_discard) and "No such recovery session" in error_message(missing_discard),
+              "recovery-discard refuses an unknown session")
+
+        discarded = client.request("recovery-discard", {"session": recovery_session})
+        check(ok(discarded) and result(discarded).get("discarded") is True,
+              "recovery-discard removes the session")
+        after = client.request("recovery-list", {})
+        check(all(s.get("session") != recovery_session for s in result(after).get("sessions", [])),
+              "recovery-list no longer lists a discarded session")
+        check(not os.path.exists(os.path.dirname(checkpoint_path)),
+              "recovery-discard removes the session directory")
+        check(not os.path.exists(checkpoint_path), "recovery-discard removes its checkpoint")
+
+        # --- a second process sees a live lease; a killed one leaves it abandoned --
+        # The owner lease is what lets one editor distinguish another active window
+        # from work left behind by an unexpected termination.
+        crashed_path = os.path.join(workdir, "crashed.mad")
+        shutil.copy(fixture, crashed_path)
+        crashed_client = ServeClient(argv, env)
+        try:
+            crashed_open = crashed_client.request("open", {"path": crashed_path})
+            check(ok(crashed_open), "crash session: open a copy")
+            crashed_handle = result(crashed_open).get("handle")
+            crashed_checkpoint = crashed_client.request("recovery-checkpoint", {"handle": crashed_handle})
+            check(ok(crashed_checkpoint), "crash session: write a checkpoint")
+            crash_session = result(crashed_checkpoint).get("session", "")
+            check(isinstance(crash_session, str) and len(crash_session) > 0,
+                  "crash session: names the session")
+            crashed_digest = file_digest(crashed_path)
+
+            other_listing = client.request("recovery-list", {"path": crashed_path})
+            other_listed = next((s for s in result(other_listing).get("sessions", [])
+                                 if s.get("session") == crash_session), None)
+            check(other_listed is not None and other_listed.get("live") is True,
+                  "a second process sees another editor's session live")
+
+            crashed_client.proc.kill()
+            crashed_client.proc.wait(timeout=10)
+            abandoned = client.request("recovery-list", {"path": crashed_path})
+            abandoned_session = next((s for s in result(abandoned).get("sessions", [])
+                                      if s.get("session") == crash_session), None)
+            check(abandoned_session is not None and abandoned_session.get("live") is False,
+                  "a killed process leaves an abandoned session")
+            check(file_digest(crashed_path) == crashed_digest,
+                  "the abandoned checkpoint never rewrote the saved document")
+
+            recovered_crash = client.request("recovery-recover", {"session": crash_session})
+            check(ok(recovered_crash) and os.path.exists(result(recovered_crash).get("checkpoint", "")),
+                  "the abandoned checkpoint can be recovered")
+            check(ok(client.request("recovery-discard", {"session": crash_session})),
+                  "the abandoned session can be discarded")
+        finally:
+            if crashed_client.proc.poll() is None:
+                crashed_client.proc.kill()
+                crashed_client.proc.wait(timeout=10)
 
         # --- unknown query ---------------------------------------------------------
         unknown = client.request("layout-model", {"handle": handle, "query": 987654321})

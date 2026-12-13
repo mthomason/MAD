@@ -194,10 +194,13 @@ python3 -I - "${WORK}/de.json" <<'PY'
 import json,sys
 p=sys.argv[1]; d=json.load(open(p))
 for e in d['entries']:
-    e['target'] = e['source'].upper()
+    e['target'] = 'DE:' + e['source']
 json.dump(d, open(p,'w'))
 PY
 expect_exit labels-check 0 "${MAD}" labels check de.json --against invoices.mad --strict --json
+expect_exit labels-export 0 "${MAD}" export invoices.mad --format html --labels de.json \
+	--report-locale de-DE --out labels.html --json
+expect_contains labels-export-translated 'DE:' labels.html
 
 python3 -I - "${WORK}" <<'PY'
 import sqlite3, sys, os, json

@@ -116,6 +116,15 @@ jobs:
       - name: Run the Linux suites
         run: ./Linux/build.sh --test
 
+      # The desktop credential adapter is compiled into the build image; this
+      # drives it against a disposable Secret Service collection in a private
+      # D-Bus session.  The runtime image carries no keyring, which the same
+      # script checks as the headless `no_session_bus` path.
+      - name: Run the Secret Service lifecycle
+        run: |
+          docker run --rm mad-linux:phase-b \
+            dbus-run-session -- bash /src/CLI/Tests/run-secret-service-tests.sh /usr/local/bin/mad
+
       - name: Verify the runtime image end to end
         run: ./Linux/build.sh --verify
 

@@ -85,6 +85,61 @@ public sealed class ProtocolParsingTests
         Assert.Equal("mysql:127.0.0.1:3306/db", leaf.ToSpec().CredentialKey);
     }
 
+    [Fact]
+    public void DocumentInfo_ReadsDirtyPreviewAndRecoveryState()
+    {
+        string json = """
+            {
+              "composed": false,
+              "rootQuery": 1,
+              "queries": [ { "id": 1, "name": "Result", "isRoot": true } ],
+              "dirty": true,
+              "sessionResult": 1,
+              "resultStale": true,
+              "recovery": {
+                "session": "3B0D1A52-0000-0000-0000-000000000001",
+                "revision": 4,
+                "checkpoint": "/tmp/recovery/3B0D1A52/checkpoint-4.mad",
+                "bytes": 16261,
+                "error": null
+              }
+            }
+            """;
+
+        using JsonDocument document = JsonDocument.Parse(json);
+        DocumentInfo info = DocumentInfo.Parse(document.RootElement);
+
+        Assert.True(info.Dirty);
+        Assert.True(info.SessionResult);
+        Assert.True(info.ResultStale);
+        Assert.NotNull(info.Recovery);
+        Assert.Equal("3B0D1A52-0000-0000-0000-000000000001", info.Recovery!.Session);
+        Assert.Equal(4, info.Recovery.Revision);
+        Assert.Equal(16261, info.Recovery.Bytes);
+        Assert.Null(info.Recovery.Error);
+    }
+
+    [Fact]
+    public void DocumentInfo_WithNoRecoveryObjectReportsNoSession()
+    {
+        string json = """
+            {
+              "composed": false,
+              "rootQuery": 1,
+              "queries": [ { "id": 1, "name": "Result", "isRoot": true } ],
+              "dirty": false
+            }
+            """;
+
+        using JsonDocument document = JsonDocument.Parse(json);
+        DocumentInfo info = DocumentInfo.Parse(document.RootElement);
+
+        Assert.False(info.Dirty);
+        Assert.False(info.SessionResult);
+        Assert.False(info.ResultStale);
+        Assert.Null(info.Recovery);
+    }
+
     [Theory]
     [InlineData("true", true)]
     [InlineData("1", true)]

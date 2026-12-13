@@ -49,6 +49,50 @@ public sealed class DocumentViewModelTests
     }
 
     [Fact]
+    public async Task OpenedCopy_RendersPublishedThenDirtyThenRecoveredStates()
+    {
+        string copy = Path.Combine(Path.GetTempPath(), $"mad-vm-state-{Guid.NewGuid():N}.mad");
+        File.Copy(MadPathResolver.DefaultDocument(), copy);
+        try
+        {
+            await using var engine = new EngineService();
+            var viewModel = new DocumentViewModel(engine);
+
+            await viewModel.OpenAsync(copy);
+            Assert.True(viewModel.HasDocument);
+
+            Assert.True(await viewModel.RefreshAsync(), viewModel.ErrorText);
+            Assert.True(viewModel.IsPublished);
+            Assert.Contains(Localizer.Get("Document.State.Published"), viewModel.ResultStateText);
+
+            LayoutSection body = viewModel.Designer.Sections.First(s => s.Type == SectionType.Body);
+            await viewModel.Designer.AddElementAsync("label", body.Id, 16, 16);
+            await viewModel.RefreshStateAsync();
+            Assert.True(viewModel.IsDirty);
+            Assert.Contains(Localizer.Get("Document.State.Dirty"), viewModel.ResultStateText);
+
+            RecoveryCheckpointResult? checkpoint = await viewModel.CheckpointAsync();
+            Assert.NotNull(checkpoint);
+            Assert.False(string.IsNullOrEmpty(checkpoint.Session));
+            Assert.Equal(checkpoint.Session, viewModel.RecoverySessionId);
+
+            viewModel.AdoptRecovered(new RecoverySessionInfo(
+                checkpoint.Session, "state", false, copy,
+                checkpoint.Revision, true, DateTimeOffset.UtcNow, checkpoint.Bytes, copy, false));
+            Assert.True(viewModel.IsDirty);
+            Assert.Equal(checkpoint.Session, viewModel.RecoverySessionId);
+
+            await viewModel.DiscardRecoveryAsync();
+            Assert.Null(viewModel.RecoverySessionId);
+            Assert.True(File.Exists(copy)); // never touches the saved document
+        }
+        finally
+        {
+            if (File.Exists(copy)) File.Delete(copy);
+        }
+    }
+
+    [Fact]
     public async Task Open_BadDocument_SetsErrorAndStaysUsable()
     {
         await using var engine = new EngineService();

@@ -438,6 +438,23 @@ else
 	fail "Stage 1 command surface (test script missing)"
 fi
 
+# --- Stage 2 authoring surface ---------------------------------------------
+
+# create, MADQL save/emit/apply, layout, labels, sources migration, compose and
+# diff, all offline against a generated SQLite fixture.  It needs only python3
+# and its own temporary directory, like the Stage 1 suite.
+if [[ -f /repo/CLI/Tests/run-authoring-tests.sh ]]; then
+	if MAD_CLI_MESSAGES=/usr/local/share/mad/messages/Messages.json \
+		bash /repo/CLI/Tests/run-authoring-tests.sh /usr/local/bin/mad > "${WORK}/stage2.txt" 2>&1; then
+		pass "Stage 2 authoring surface"
+	else
+		cat "${WORK}/stage2.txt"
+		fail "Stage 2 authoring surface"
+	fi
+else
+	fail "Stage 2 authoring surface (test script missing)"
+fi
+
 # --- summary --------------------------------------------------------------
 
 rm -rf "${WORK}"
