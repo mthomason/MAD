@@ -34058,6 +34058,42 @@
         }
       }
     },
+    "This FreeTDS build cannot require encryption or verify a SQL Server certificate chain and name.": {
+      "comment": "Transport failure when FreeTDS cannot enforce the requested policy.",
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Dieser FreeTDS-Build kann weder Verschlüsselung verlangen noch eine SQL Server-Zertifikatskette und einen Namen verifizieren."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Esta compilación de FreeTDS no puede exigir cifrado ni verificar una cadena de certificados y un nombre de SQL Server."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "この FreeTDS ビルドは暗号化を要求できず、SQL Server の証明書チェーンと名前も検証できません。"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Esta compilação do FreeTDS não consegue exigir criptografia nem verificar uma cadeia de certificados e um nome do SQL Server."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "此 FreeTDS 构建无法要求加密，也无法验证 SQL Server 证书链和名称。"
+          }
+        }
+      }
+    },
     "This FreeTDS build cannot verify a SQL Server certificate chain and name.": {
       "comment": "Transport failure when FreeTDS cannot enforce certificate verification.",
       "extractionState": "manual",
