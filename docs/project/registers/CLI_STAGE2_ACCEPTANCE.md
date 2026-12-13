@@ -13,10 +13,10 @@ PASS even when the unsupported transformation itself remains open.
 | Pull request | [#111](https://github.com/mthomason/MAD/pull/111) |
 | Base | `1d81b399cf27340e656161a54a222d34a046b107` |
 | Reviewed starting head | `7405022754afc894d20f028238dbe6393a4dd758` |
-| Product revision | `7f2ff320b654d8573b8f9625f1c3bb1351e9e3da` |
+| Product revision | `4841c4c4a503b0addc79547773aaec20fce5cddc` |
 | Platform ownership | This pass: macOS, AppKit, shared engine/CLI/serve. Windows: separate agent. Linux provider/runtime acceptance: separate pass; the shared headless build and runtime verify were run here. |
-| macOS binaries | `Mac/build/mad-cli/mad` and `Mac/build/MAD Designer.app`, source `7f2ff320`, `sourceDirty:false`, engine 9.1 `r5418`, command contract 2, serve protocol 2 |
-| Linux headless build | The shared sources of `7f2ff320`; the local build is container-compiled and CI proves the same sources at the final head |
+| macOS binaries | `Mac/build/mad-cli/mad` and `Mac/build/MAD Designer.app`, source `4841c4c4a`, `sourceDirty:false`, engine 9.1 `r5423`, command contract 2, serve protocol 2 |
+| Linux headless build | The shared sources of `4841c4c4a`; the local build is container-compiled and CI proves the same sources at the final head |
 | Registry | 39 baseline signatures + 22 authoring signatures = 60 command paths; no registry change in this pass |
 
 The product revision above contains the code, tests, scripts and public-documentation
@@ -40,7 +40,7 @@ translations. This ledger and final comment-only test cleanup follow it.
 | S2.2-4 formula and label-link refusal | macOS CLI | **PASS** | Same authoring suite; two fixtures, each with one opaque element | Refuse with location, reason, unchanged inputs and no output | Both applies exited 6 with `E_UNSUPPORTED`, named the element id, stated the expression/link cannot be rewritten, wrote no destination, and left the archive digest unchanged | `CLI/Tests/run-authoring-tests.sh`; `MADCLISourcesCommands.m` |
 | S2.2-4 supported formula/link migration | — | **OPEN** | Required v6 migration is not implemented | Rewrite formula dependencies and label-link references by identity | Deliberately open in S2-03; the safe refusal is the implemented behavior, not a claim that migration exists | `docs/developers/cli.md` §3.12; this ledger |
 | S2.2-5 regression suites | macOS and Linux | **PASS** | Commands below | The affected native and headless suites stay green | CLI 223/223; authoring 121/121; Sales 30/30 and handoff 44/44; serve 225/225; contracts 63; iOS MAD 836/836; Linux ctest 133/133; runtime verify 49/49; docs checks 0 findings | named suites |
-| **Overall** | | **BLOCKED** | Windows and the Linux provider pass are unexecuted | Every platform gate | macOS and the Linux headless contract are verified at `7f2ff320`; overall acceptance still waits on the Windows agent and the Linux provider pass | this ledger |
+| **Overall** | | **BLOCKED** | Windows and the Linux provider pass are unexecuted | Every platform gate | macOS and the Linux headless contract are verified at `4841c4c4a`; overall acceptance still waits on the Windows agent and the Linux provider pass | this ledger |
 
 ## Corrections made in this pass
 
@@ -88,8 +88,8 @@ translations. This ledger and final comment-only test cleanup follow it.
 ## Evidence details
 
 - **Clean binaries.** `Mac/build/mad-cli/mad version --json` reports
-  `sourceCommit=7f2ff320b654d8573b8f9625f1c3bb1351e9e3da`, `sourceDirty=false`,
-  `engineVersion=9.1`, `engineRevision=r5418`, `commandContractVersion=2`,
+  `sourceCommit=4841c4c4a503b0addc79547773aaec20fce5cddc`, `sourceDirty=false`,
+  `engineVersion=9.1`, `engineRevision=r5423`, `commandContractVersion=2`,
   `protocolVersion=2`. The app-bundle engine reports the same commit and revision.
 - **macOS smoke.** `./Mac/build.sh --smoke-test` completed with 29 PASS. The recovery
   line is quoted in the outcome table; the Sales line is `PASS: Sales first report:
@@ -136,7 +136,7 @@ translations. This ledger and final comment-only test cleanup follow it.
 
 ## Windows handoff
 
-- **Product commit:** `7f2ff320b654d8573b8f9625f1c3bb1351e9e3da`, plus this ledger and
+- **Product commit:** `4841c4c4a503b0addc79547773aaec20fce5cddc`, plus this ledger and
   final test-cleanup commit.
 - **Shared changes:** store-allocated checkpoint sequences with revision sidecars; a
   distinct seeded recovery session and `recoveredFrom` lineage; per-handle owner tokens;
