@@ -358,7 +358,8 @@ static NSString *MADPostgresCanonicalTemporalString(const char *cStr) {
 		connError = trustError ?: [NSError errorWithDomain: [self domain]
 													  code: 1002
 												  userInfo: @{
-			NSLocalizedDescriptionKey: @"The TLS certificate authority bundle could not be verified for the connection.",
+			NSLocalizedDescriptionKey: NSLocalizedString(@"The TLS certificate authority bundle could not be verified for the connection.",
+														@"PostgreSQL connect failure when the authorized CA bundle cannot be staged."),
 		}];
 	} else {
 		ok = [pgConn connectWithHost:[connection server]

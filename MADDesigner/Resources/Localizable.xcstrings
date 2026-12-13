@@ -31914,6 +31914,10 @@
         }
       }
     },
+    "The TLS certificate authority bundle could not be verified for the connection.": {
+      "comment": "PostgreSQL connect failure when the authorized CA bundle cannot be staged.",
+      "extractionState": "manual"
+    },
     "The aggregate function to apply.": {
       "comment": "Tooltip for the aggregate function popup.",
       "extractionState": "manual",
