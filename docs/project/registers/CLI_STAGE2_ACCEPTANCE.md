@@ -167,6 +167,134 @@ translations. This ledger and final comment-only test cleanup follow it.
   protocol-2 recovery/promotion contract; that is distinct from a branch-engine result.
   Do not treat the pinned-asset failures as branch evidence.
 
+## Windows verification (Stage 2.3)
+
+**Status:** native Windows verification, executed 2026-12-13 on the Windows 11
+workstation from a clean worktree at `753f82fa7` (nine commits on the PR branch).
+Engine `Windows/Engine/build/mad.exe` SHA-256 `9c16bdde288932f1a63736c90e5654b4a61f7fb69d36269a57863a1143b17d5f`;
+`version --json` reports `sourceCommit=753f82fa7...`, `sourceDirty=false`,
+engine 9.1 `r5433`, command contract 2, serve protocol 2, app 0.8.0.
+Clang 20.1.8 with the pinned GNUstep recipe. The desktop session was
+**disconnected** during the pass; UIA inspection worked, pointer/keyboard input
+did not (see S2-06 below).
+
+### Windows baseline and shared suites
+
+| Check | Result | Command and observation |
+|---|---|---|
+| Native engine build | **PASS** | `pwsh -File Windows/Engine/build.ps1 -SkipToolchain`: `### BUILD OK — 133 executable(s), 0 failures`; 132 suites, **1,422 tests, 12 needs, 48 skips, 0 failures**; smoke `SMOKE RESULT: 0 failure(s)` |
+| WPF tests | **PASS** | `dotnet test Windows/App/Mad.Designer.Windows.Tests`: **204 passed, 0 failed** |
+| .NET client | **PASS** | `dotnet test Windows/Client/Mad.Client.Tests`: **25 passed, 0 failed** |
+| CLI | **PASS** | `bash CLI/Tests/run-cli-tests.sh <mad.exe>`: **223 passed, 0 failed** |
+| Authoring | **PASS** | `bash CLI/Tests/run-authoring-tests.sh <mad.exe>`: **121 passed, 0 failed** |
+| Serve protocol 2 | **PASS** | `python3 -I CLI/serve-protocol.py`: **228 passed, 0 failed** |
+| Contracts | **PASS** | `python3 -I CLI/Tests/contract-conformance.py <mad.exe>`: **63 contracts**; positive and negative conformance |
+| Sales ordinary | **PASS** | `bash CLI/Tests/run-sales-first-report-tests.sh <mad.exe>`: **30 passed, 0 failed** |
+| Sales handoff | **PASS** | Fresh `MAD_SALES_FIXTURE_DIR`: **44 passed, 0 failed**; four rows, NULL label, amounts `40.00`, `60.00`, `1234.50`, `0.00`, total **1334.50** |
+| Live providers | **PASS** | `bash CLI/Tests/run-live-tests.sh <mad.exe>`: **31 passed, 0 failed, 0 skipped**; MySQL 300,024 employees, PostgreSQL 275 artists, SQL Server 295 products; PostgreSQL verify-full, untrusted CA and a trusted-but-wrong certificate identity refused |
+| Credential Manager | **PASS** | Interactively: `windows-credential` provider; add, list, second-process check, link, endpoint-mismatch refusal, rotate/protected read, stale-rotation refusal with the prior secret intact, disable, enable, unlink, delete, `profiles:0` |
+
+The 48 native skips are the recorded platform/benchmark gaps (`MADDataTableFastBenchmarkTests`
+at its default scale and the suites that skip an unavailable optional service); the
+12 needs are the platform gaps recorded in `Windows/README.md`. No Windows suite
+failed and none was weakened.
+
+### Windows subchecks
+
+| Requirement | Status | Evidence |
+|---|---|---|
+| S2-01 baseline | **PASS** | Build, both .NET suites, CLI, authoring, serve, contracts and the smoke test above |
+| S2-02 Sales first editable report | **PASS** | Ordinary and handoff runs above; exact rows, scale, NULL and total |
+| S2-03 source repair | **PASS** (supported checks) | Authoring 121/121 includes the grouped rename and the formula/label-link refusals; formula/link migration itself remains **OPEN** |
+| S2-04 composition | **PASS** (suite) | Authoring composition checks and the WPF composition acceptance tests in 204/204; no separate manual composition walkthrough was performed |
+| S2-05 lifecycle | **PASS** | Windows store suite **17/17** (second crash, claims, corruption fallback, Windows sharing, Unicode/spaced paths); WPF recovery tests 9/9; serve 228/228; auto-save tests |
+| S2-06 WPF | **PARTIAL** | 204/204 suite pass and the real-window recovery prompt below were verified. The Sales heading edit in a real window is **BLOCKED**: the user session was disconnected (`OpenInputDesktop` error 5) and injected pointer/keyboard input was ignored; UIA could inspect the heading and inspector but could not click them |
+| S2-08 fidelity and trust | **PASS** | Live suite exact scale, NULL, ordering, transport and trust refusals; CLI/authoring checks |
+| S2-09 cross-platform evidence | **BLOCKED overall** | Windows evidence is recorded here; Linux and macOS reruns are required for the shared changes listed under limits, and overall Stage 2 is not complete |
+
+### Windows recovery and WPF observations
+
+- **Real recovery prompt.** Three abandoned sessions were offered in a real
+  `RecoveryWindow`, each row showing its name, local time and size (16.2 KB) and
+  source path. The first two were marked Recover and the third Discard, then the
+  dialog closed with Decide Later. Two recovered documents opened in two windows
+  (`recovery-demo-2.mad` and `recovery-demo-3.mad`); a fresh listing then showed
+  exactly those two **live working sessions**, with the discarded session and both
+  adopted source sessions gone. No dirty report was replaced.
+- **Adoption identity.** `recovery-adopt` now binds the engine's distinct working
+  session immediately; the source is lineage only. A failed poll kept the adopted
+  identity; a second crash offered exactly one recovery carrying the newer edit;
+  discard acted on the working session, not the source; the saved source bytes
+  were unchanged.
+- **Automatic save.** The opt-in preference is off by default and localized in all
+  six dictionaries. A named, writable, conflict-free document is saved; recovered
+  and untitled work is left to the user; an external change pauses the preference
+  while the recovery checkpoint keeps the dirty work.
+- **Unicode and spaced paths.** A recovery root and source name containing `ü`,
+  `日本` and spaces wrote a checkpoint, listed it, validated it by reopening the
+  archive and discarded it. `mad write` produced and `mad inspect`/`validate`
+  reopened an archive under the same directory.
+- **Blocked Sales edit.** The app opened a fresh `Sales.mad` copy; the Designer
+  exposed the heading (`Sales`) and the inspector controls, but the disconnected
+  desktop accepted no click or key input, so the heading edit, save, close/reopen,
+  refresh and pinned export were not performed. No file was substituted.
+
+### Corrections made in this pass
+
+1. **Adoption bound the source session.** The WPF facade discarded the
+   `recovery-adopt` response and set the pre-adoption identity. It now parses and
+   binds the new working session, keeps `recoveredFrom` as lineage, parses the
+   durable `sequence`, and uses a recovery epoch so a stale poll or checkpoint
+   cannot overwrite a newer session.
+2. **A second recovery could replace the first.** The single prompt looped over
+   sessions in one document view model. Each abandoned session now has its own
+   Recover / Discard / Decide Later choice, and each recovered report opens in its
+   own window; a Discard removes only the chosen session.
+3. **A failed Windows discard could resurrect the session.** A recursive
+   directory removal could delete the `.discard` marker before a checkpoint still
+   held open, so the next listing offered the checkpoint again. Listing, adoption
+   and discard now remove every other file first and the marker last, and report a
+   partial removal. Pinned by the Windows open-file sharing case.
+4. **A Unicode document path could not be written or reopened.** libarchive's
+   narrow open converts through the ANSI code page on Windows. The archive writer
+   now uses the wide open, extraction reads the archive bytes through Foundation,
+   and backup/remove/restore use Foundation's Unicode-aware paths. Pinned by the
+   recovery store's Unicode/spaced case and a `mad write` round trip.
+5. **The trace hook did not compile on Windows.** Clang 20.1.8 crashes in IR
+   generation for the `@try/@catch/@finally` shape (a minimal reproducer fails
+   identically); the hook closes the file after the handler instead, with the
+   build record updated.
+6. **The serve promotion proof could not run on Windows.** Windows refuses to
+   rename a SQLite file the server holds. The check now uses the engine's test
+   trace to prove a promoted Save and Save As record no source open or secret
+   acquisition, on every platform.
+7. **The disposable PostgreSQL key was exposed as 0644.** The live script keeps
+   `/certs` read-only and stages the key on private tmpfs (`umask 077`,
+   `postgres:postgres`, `0600`) before the normal entrypoint; the wrong-identity
+   and untrusted-CA cases still fail for the intended transport reason.
+8. **The native credential lifecycle was under-tested.** The script now covers
+   link, endpoint mismatch, rotation/protected read, stale rotation, disable,
+   enable, unlink and delete against the synthetic profile.
+9. **Two test runs could share a recovery root.** Each .NET suite now uses a
+   unique per-run recovery directory and removes it on exit.
+
+### Windows limits and required reruns
+
+- The Sales heading edit, its save/close/reopen, Viewer refresh and the pinned
+  no-source-read export in a real WPF window remain **BLOCKED** by the disconnected
+  desktop. A user reconnect to the interactive session is required; the
+  instructions and the prepared copy are recorded in the final report.
+- The shared changes need macOS and Linux reruns: the recovery store's ordered
+  removal, the archive manager's Unicode paths, the CLI trace-hook rewrite, the
+  serve promotion trace proof, the credential script extension and the PostgreSQL
+  staging. The Linux CI/DCO/docs checks are the required gates on push.
+- The Windows CI job still downloads the pinned v0.8.0 engine asset, which is
+  protocol 1 and cannot answer this branch's protocol-2 recovery/promotion
+  contract. A failure there is an asset mismatch, not a branch result. The pin
+  was not changed.
+- No overall Stage 2 completion is claimed; the Linux Secret Service/provider
+  pass and the macOS-owned gaps remain open.
+
 ## Linux follow-up
 
 - The shared headless build is green at the product revision: 133/133 ctest and 49/49
