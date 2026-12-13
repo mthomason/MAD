@@ -378,14 +378,17 @@ else
 fi
 
 # A reader racing a publisher either sees one complete generation or fails
-# closed; it never reports another generation's row count.
+# closed; it never reports another generation's row count.  The expected count
+# comes from the fixture, which differs between the developer and runtime images.
+EXPECTED_ROWS="$("${MAD}" result "${WORK}/chinook.mad" --limit 1 --json 2>/dev/null \
+	| sed -n 's/.*"rowCount":\([0-9]*\).*/\1/p' | head -1)"
 ( for i in 1 2 3; do "${MAD}" refresh "${WORK}/chinook.mad" >/dev/null 2>&1; done ) & PUBLISHER=$!
 MIXED=0
 for i in 1 2 3 4 5 6 7 8; do
 	"${MAD}" result "${WORK}/chinook.mad" --limit 1 --json >"${WORK}/race.out" 2>/dev/null
 	status=$?
 	if [[ "${status}" -eq 0 ]]; then
-		grep -q '"rowCount":275' "${WORK}/race.out" || MIXED=1
+		[[ -n "${EXPECTED_ROWS}" ]] && grep -q "\"rowCount\":${EXPECTED_ROWS}" "${WORK}/race.out" || MIXED=1
 	else
 		grep -q '"code":"E_GENERATION"' "${WORK}/race.out" || MIXED=1
 	fi
@@ -409,7 +412,8 @@ cp "${WORK}/receipt-good-nodes.json" "${RECEIPT}"
 run refresh-composition 0 refresh "${WORK}/composition.mad"
 COMPOSE_CACHE="$(cache_dir_of "${WORK}/composition.mad")"
 COMPOSE_RECEIPT="${COMPOSE_CACHE}/generation.json"
-COMPOSE_NODE_TOKEN="$(grep -o '"2":{"generation":"[^"]*"' "${COMPOSE_RECEIPT}" 2>/dev/null | sed 's/.*"generation":"\([^"]*\)"/\1/' | head -1)"
+COMPOSE_NODE_TOKEN="$("${MAD}" result "${WORK}/composition.mad" --query 2 --limit 1 --json 2>/dev/null \
+	| sed -n 's/.*"generation":"\([^"]*\)".*/\1/p' | head -1)"
 if [[ -n "${COMPOSE_NODE_TOKEN}" ]]; then
 	run result-node-max-age 0 result "${WORK}/composition.mad" --query 2 \
 		--generation "${COMPOSE_NODE_TOKEN}" --max-age-seconds 600 --json
