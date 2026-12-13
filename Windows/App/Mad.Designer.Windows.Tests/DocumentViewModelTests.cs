@@ -51,8 +51,17 @@ public sealed class DocumentViewModelTests
     [Fact]
     public async Task OpenedCopy_RendersPublishedThenDirtyThenRecoveredStates()
     {
-        string copy = Path.Combine(Path.GetTempPath(), $"mad-vm-state-{Guid.NewGuid():N}.mad");
+        // The fixture names a bare chinook.sqlite3, resolved beside the document
+        // first.  A copy in the temp directory needs that database beside it;
+        // a clean runner has no Application Support copy to fall back to.
+        string directory = Path.Combine(Path.GetTempPath(), $"mad-vm-state-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(directory);
+        string copy = Path.Combine(directory, "London.portable.mad");
         File.Copy(MadPathResolver.DefaultDocument(), copy);
+        File.Copy(Path.Combine(MadPathResolver.RepoRoot(),
+                               "MADDesigner", "Resources", "Assets", "Samples.xcassets",
+                               "Data", "chinook.dataset", "chinook.sqlite3"),
+                  Path.Combine(directory, "chinook.sqlite3"));
         try
         {
             await using var engine = new EngineService();
@@ -84,7 +93,7 @@ public sealed class DocumentViewModelTests
         }
         finally
         {
-            if (File.Exists(copy)) File.Delete(copy);
+            if (Directory.Exists(directory)) Directory.Delete(directory, recursive: true);
         }
     }
 
