@@ -20,7 +20,10 @@
 #include <windows.h>
 #endif
 
-NSInteger MADCLICommandContractVersion = 1;
+// 2: every invocation is parsed by the registry.  The seven shipped report
+// verbs now report the rev 5 exit vocabulary and the --json envelope on the
+// same argv, and `serve` is an ordinary registry command.
+NSInteger MADCLICommandContractVersion = 2;
 
 FILE *MADCLIOpenBinaryFile(NSString *path) {
 	if (path.length == 0) return NULL;

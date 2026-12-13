@@ -218,6 +218,18 @@ static NSDictionary *MADCLISuccessSchema(MADCLICommandSpec *spec) {
 			@"x-envelope": @NO,
 		};
 	}
+	if ([path isEqualToString: @"serve"]) {
+		// The protocol owns stdout and has no command envelope; its responses are
+		// documented in the Windows build record §6d, not as a JSON Schema here.
+		return @{
+			@"$schema": @"https://json-schema.org/draft/2020-12/schema",
+			@"title": @"mad serve protocol",
+			@"type": @"object",
+			@"description": @"Newline-delimited JSON requests and responses on stdio; see docs/developers/build/windows.md section 6d.",
+			@"x-envelope": @NO,
+			@"x-json": @NO,
+		};
+	}
 	if ([path isEqualToString: @"help"] || [path isEqualToString: @"completion"]) {
 		return @{
 			@"$schema": @"https://json-schema.org/draft/2020-12/schema",
@@ -312,7 +324,8 @@ static NSDictionary *MADCLISuccessSchema(MADCLICommandSpec *spec) {
 			},
 		};
 		properties[@"available"] = @{ @"anyOf": @[ MADCLIGenerationObjectSchema(), @{ @"type": @"null" } ] };
-		[required addObjectsFromArray: @[ @"attempt", @"available" ]];
+		properties[@"published"] = @{ @"type": @"boolean" };
+		[required addObjectsFromArray: @[ @"attempt", @"available", @"published" ]];
 	} else if ([path isEqualToString: @"export"]) {
 		properties[@"path"] = @{ @"type": @"string" };
 		properties[@"format"] = @{ @"type": @"string" };

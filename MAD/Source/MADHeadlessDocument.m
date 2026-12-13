@@ -98,6 +98,8 @@ static NSURL *MADHeadlessDocumentGutsURL(NSURL *documentURL) {
 	int64_t _renderQueryIdentifier;
 	BOOL _refreshed;
 	NSMutableDictionary<NSNumber *, NSDictionary<NSString *, id> *> *_transportConfigurations;
+	NSMutableDictionary<NSNumber *, MADDatabaseConnection *> *_sessionConnections;
+	NSURL *_sessionCacheDirectory;
 	BOOL _limitResultsDesignMode;
 	MADReportFormatter *_reportFormatter;
 	MADDocumentRenderDataSource *_renderDataSource;
@@ -391,7 +393,9 @@ static NSURL *MADHeadlessDocumentGutsURL(NSURL *documentURL) {
 }
 
 - (NSURL *)cachedFilesDirectory {
-	return self.documentStore.cacheDirectory;
+	// A session refresh stages its files in the caller's private directory, so a
+	// preview of unsaved work cannot replace the saved definition's publication.
+	return _sessionCacheDirectory ?: self.documentStore.cacheDirectory;
 }
 
 #pragma mark - The source database
@@ -402,16 +406,68 @@ static NSURL *MADHeadlessDocumentGutsURL(NSURL *documentURL) {
 		// An empty document -- a composition before any child is imported -- has
 		// no database, so there is no source to build a connection for.
 		if (database == nil) return nil;
-		// The credential row conforms through its category
-		// (RptqDatabaseCredentals+MADDatabaseConnection.h), which the compiler
-		// cannot see from the class alone -- the same cast the app makes.
-		NSObject <MADConnectionsPropertiesProtocol> *user = (NSObject <MADConnectionsPropertiesProtocol> *)database.ownedByUser;
-		MADDatabaseConnection *connection = [MADDatabaseConnection newDatabaseConnection: user documentURL: self.fileURL];
+		MADDatabaseConnection *connection = [self sessionConnectionForQueryIdentifier: 0];
+		if (connection == nil) {
+			RptqQuery *defaultQuery = self.activeDocumentModel.defaultDatabase.defaultQuery;
+			if (defaultQuery != nil) {
+				connection = [self sessionConnectionForQueryIdentifier: defaultQuery.identifier];
+			}
+		}
+		if (connection == nil) {
+			// The credential row conforms through its category
+			// (RptqDatabaseCredentals+MADDatabaseConnection.h), which the compiler
+			// cannot see from the class alone -- the same cast the app makes.
+			NSObject <MADConnectionsPropertiesProtocol> *user = (NSObject <MADConnectionsPropertiesProtocol> *)database.ownedByUser;
+			connection = [MADDatabaseConnection newDatabaseConnection: user documentURL: self.fileURL];
+		}
 		MADDatabase *db = [MADDatabase newDatabaseWithConnection: connection];
 		db.delegate = self;
 		self.database = db;
 	}
 	return _database;
+}
+
+#pragma mark - Session overrides
+
+- (void)setSessionConnection:(MADDatabaseConnection *)connection
+		  forQueryIdentifier:(int64_t)queryIdentifier {
+	if (_sessionConnections == nil) _sessionConnections = [NSMutableDictionary dictionary];
+	NSNumber *key = @(queryIdentifier);
+	if (connection == nil) {
+		[_sessionConnections removeObjectForKey: key];
+	} else {
+		_sessionConnections[key] = connection;
+	}
+	// Rebuild the document-level database lazily so the next compile and refresh
+	// use the session connection.  The definition itself is untouched.
+	_database = nil;
+	self.mainQuery.database = nil;
+}
+
+- (MADDatabaseConnection *)sessionConnectionForQueryIdentifier:(int64_t)queryIdentifier {
+	return _sessionConnections[@(queryIdentifier)];
+}
+
+- (BOOL)hasSessionConnectionOverrides {
+	return _sessionConnections.count > 0;
+}
+
+- (NSURL *)sessionCacheDirectory {
+	return _sessionCacheDirectory;
+}
+
+- (void)setSessionCacheDirectory:(NSURL *)sessionCacheDirectory {
+	BOOL changed = (_sessionCacheDirectory != sessionCacheDirectory) &&
+		![_sessionCacheDirectory.path isEqualToString: sessionCacheDirectory.path];
+	_sessionCacheDirectory = [sessionCacheDirectory copy];
+	if (changed) {
+		// A new location invalidates the loaded table so the next read resolves
+		// its files from the new directory.  The shared publication is not read
+		// into a session; a failed session refresh must not present it as the
+		// result of the working definition.
+		_refreshed = NO;
+		[self resetCache];
+	}
 }
 
 - (void)setDatabase:(MADDatabase *)database {

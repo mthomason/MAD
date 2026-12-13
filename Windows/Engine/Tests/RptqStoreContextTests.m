@@ -496,6 +496,27 @@ static void testHasChangesTracksInsertEditAndSave(void) {
 	removeTempDirectory(directory);
 }
 
+static void testChangeRevisionTracksEditsAndSurvivesSave(void) {
+	NSURL *directory = makeTempDirectory();
+	RptqStoreContext *context = openContextAtPath(directory, @"revision.sqlite");
+	MAD_PASS([context loadAllWithError:NULL], "the context loads");
+	NSUInteger start = context.changeRevision;
+
+	RptqObject *database = [context insertObjectForEntity:@"RptqDatabase" identifier:10];
+	NSUInteger afterInsert = context.changeRevision;
+	MAD_PASS(afterInsert > start, "an insert advances the working revision");
+
+	MAD_PASS([context save:NULL], "the save succeeds");
+	MAD_PASS(context.changeRevision == afterInsert,
+			 "a save does not rewind the working revision");
+
+	[database setValue:@"Changed driver" forKey:@"databaseDriverType"];
+	MAD_PASS(context.changeRevision > afterInsert,
+			 "an attribute set advances the working revision");
+
+	removeTempDirectory(directory);
+}
+
 static void testSettingTheSameValueDoesNotDirtyTheRow(void) {
 	NSURL *directory = makeTempDirectory();
 	RptqStoreContext *context = savedContextAtPath(directory, @"same-value.sqlite");
@@ -1834,6 +1855,7 @@ MAD_TEST_MAIN("RptqStoreContextTests",
 	MAD_TEST(testSubentityInsertMintsPastSiblingKindsInTheSharedTable),
 	MAD_TEST(testOwnerEntityInsertStillMintsPastItsTableMaximum),
 	MAD_TEST(testHasChangesTracksInsertEditAndSave),
+	MAD_TEST(testChangeRevisionTracksEditsAndSurvivesSave),
 	MAD_TEST(testSettingTheSameValueDoesNotDirtyTheRow),
 	MAD_TEST(testACleanSaveLeavesTheStoreFileUntouched),
 	MAD_TEST(testOnePropertyChangeWritesOnlyThatRow),

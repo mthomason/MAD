@@ -95,6 +95,33 @@ FOUNDATION_EXPORT NSDate * _Nullable MADCLIManifestPublishedAt(NSDictionary *man
 FOUNDATION_EXPORT NSString * _Nullable MADCLIDocumentFingerprint(NSURL *documentURL,
 																 NSError * _Nullable * _Nullable error);
 
+/// The lowercase hex SHA-256 of a file's bytes, or nil when it cannot be read.
+FOUNDATION_EXPORT NSString * _Nullable MADCLIFileSHA256(NSURL *fileURL);
+
+/// Writes the cache's durable publication-format marker.  `state` is
+/// "pending" or "committed".  Pending names the format the transition started
+/// from (legacy, modern or none) and the stable map it started from, so an
+/// interrupted upgrade can still roll back to a readable legacy publication
+/// while an interrupted modern publication fails closed.  The write is atomic
+/// and flushed before it answers YES.
+FOUNDATION_EXPORT BOOL MADCLIWritePublicationFormatMarker(id<MADDocumentDataProtocol> document,
+														   NSString *state,
+														   NSString * _Nullable previousFormat,
+														   NSString * _Nullable previousStableSha256,
+														   NSError * _Nullable * _Nullable error);
+
+/// Reads and strictly validates the marker.  `exists` answers whether the file
+/// is present; a malformed marker answers nil with `error` and `exists` YES.
+FOUNDATION_EXPORT NSDictionary<NSString *, id> * _Nullable
+MADCLIReadPublicationFormatMarker(id<MADDocumentDataProtocol> document,
+								  BOOL *exists,
+								  NSError * _Nullable * _Nullable error);
+
+/// YES when the cache directory holds a retained generation map, which only a
+/// modern publication writes.  It is the fallback evidence for a cache that
+/// was published before the marker existed.
+FOUNDATION_EXPORT BOOL MADCLICacheHasRetainedModernGeneration(id<MADDocumentDataProtocol> document);
+
 NS_ASSUME_NONNULL_END
 
 #endif

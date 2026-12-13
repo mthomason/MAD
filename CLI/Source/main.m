@@ -6,7 +6,6 @@
 //
 
 #import <Foundation/Foundation.h>
-#import "MADCLI.h"
 #import "MADCLIParser.h"
 
 #if defined(_WIN32)
@@ -53,41 +52,6 @@ int main(int argc, const char *argv[]) {
 		}
 #endif
 
-		// The shipped verbs keep their exact grammar, output and exit codes
-		// through the legacy dispatcher.  Everything else -- a new option, a new
-		// command, help and version -- runs through the registry-based parser.
-		if (!MADCLIIsLegacyInvocation(arguments)) {
-			return MADCLIMain(arguments);
-		}
-
-		NSError *parseError = nil;
-		MADCLIInvocation *invocation = MADCLIParseInvocation(arguments, &parseError);
-		if (invocation == nil) {
-			MADCLIError(@"%@", parseError.localizedDescription);
-			fputs("\n", stderr);
-			fputs(MADCLIUsageString().UTF8String, stderr);
-			return MADCLIExitUsage;
-		}
-
-		@try {
-			if ([invocation.command isEqualToString: @"help"]) {
-				fputs(MADCLIUsageString().UTF8String, stdout);
-				return MADCLIExitSuccess;
-			}
-
-			if ([invocation.command isEqualToString: @"version"])	return MADCLIRunVersion(invocation);
-			if ([invocation.command isEqualToString: @"inspect"])	return MADCLIRunInspect(invocation);
-			if ([invocation.command isEqualToString: @"schema"])		return MADCLIRunSchema(invocation);
-			if ([invocation.command isEqualToString: @"query"])		return MADCLIRunQuery(invocation);
-			if ([invocation.command isEqualToString: @"refresh"])	return MADCLIRunRefresh(invocation);
-			if ([invocation.command isEqualToString: @"export"])		return MADCLIRunExport(invocation);
-			if ([invocation.command isEqualToString: @"write"])		return MADCLIRunWrite(invocation);
-			if ([invocation.command isEqualToString: @"serve"])		return MADCLIRunServe(invocation);
-
-			return MADCLIExitUsage;
-		} @catch (NSException *exception) {
-			MADCLIError(@"The document could not be read: %@", exception.reason ?: exception.name);
-			return MADCLIExitBadDocument;
-		}
+		return MADCLIMain(arguments);
 	}
 }

@@ -18,8 +18,8 @@
 
 NS_ASSUME_NONNULL_BEGIN
 
-/// The rev 5 process vocabulary.  Legacy invocations keep their shipped 0-5
-/// meanings; the legacy dispatcher reports those codes itself.
+/// The rev 5 process vocabulary.  Every invocation, including the seven
+/// shipped report verbs, reports these codes through the one dispatcher.
 typedef NS_ENUM(int, MADCLIExitStatus) {
 	MADCLIExitStatusSuccess		= 0,
 	MADCLIExitStatusUsage		= 1,

@@ -451,7 +451,16 @@ static void MADApplyDocumentTransport(id<MADDocumentDataProtocol> document,
 			} else {
 				RptqDatabase *rptqDatabase = node.inDatabase;
 				NSObject <MADConnectionsPropertiesProtocol> *user = (NSObject <MADConnectionsPropertiesProtocol> *)rptqDatabase.ownedByUser;
-				MADDatabaseConnection *connection = [MADDatabaseConnection newDatabaseConnection: user documentURL: documentURL];
+				// A session-only endpoint override replaces the stored connection for
+				// this run; it is held by the document, not written into the store.
+				MADDatabaseConnection *connection = nil;
+				if ([document respondsToSelector: @selector(sessionConnectionForQueryIdentifier:)]) {
+					connection = [(id <MADDocumentSessionConnectionConfiguration>)document
+								  sessionConnectionForQueryIdentifier: node.identifier];
+				}
+				if (connection == nil) {
+					connection = [MADDatabaseConnection newDatabaseConnection: user documentURL: documentURL];
+				}
 				MADApplyDocumentTransport(document, connection, node.identifier);
 				MADDatabase *database = [MADDatabase newDatabaseWithConnection: connection];
 				plan.database = database;

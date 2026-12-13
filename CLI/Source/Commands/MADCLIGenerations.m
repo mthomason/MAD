@@ -535,6 +535,127 @@ static BOOL MADCLIValidateReceiptDocument(id<MADDocumentDataProtocol> document,
 	return YES;
 }
 
+static NSError *MADCLIReceiptError(NSString *message);
+
+static NSString *const MADCLIPublicationFormatFileName = @"publication-format.json";
+
+static NSURL *MADCLIPublicationFormatURL(id<MADDocumentDataProtocol> document) {
+	return [MADCLICacheDirectory(document) URLByAppendingPathComponent: MADCLIPublicationFormatFileName];
+}
+
+NSString *MADCLIFileSHA256(NSURL *fileURL) {
+	if (fileURL == nil) return nil;
+	NSData *data = [NSData dataWithContentsOfURL: fileURL options: 0 error: NULL];
+	return data != nil ? [MADSHA256 hexStringForDigest: [MADSHA256 digestOfData: data]] : nil;
+}
+
+static BOOL MADCLIDigestIsHex64(id value) {
+	if (![value isKindOfClass: [NSString class]] || [value length] != 64) return NO;
+	return [value rangeOfCharacterFromSet:
+			[[NSCharacterSet characterSetWithCharactersInString: @"0123456789abcdefABCDEF"] invertedSet]].location == NSNotFound;
+}
+
+NSDictionary<NSString *, id> *MADCLIReadPublicationFormatMarker(id<MADDocumentDataProtocol> document,
+																 BOOL *exists,
+																 NSError **error) {
+	if (exists != NULL) *exists = NO;
+	NSURL *url = MADCLIPublicationFormatURL(document);
+	NSData *data = [NSData dataWithContentsOfURL: url options: 0 error: NULL];
+	if (data == nil) {
+		if ([[NSFileManager defaultManager] fileExistsAtPath: url.path]) {
+			if (exists != NULL) *exists = YES;
+			if (error) *error = MADCLIReceiptError(@"The publication-format marker cannot be read; check its permissions.");
+		}
+		return nil;
+	}
+	if (exists != NULL) *exists = YES;
+	id object = [NSJSONSerialization JSONObjectWithData: data options: 0 error: NULL];
+	if (![object isKindOfClass: [NSDictionary class]]) {
+		if (error) *error = MADCLIReceiptError(@"The publication-format marker is malformed; refresh the document.");
+		return nil;
+	}
+	NSDictionary *marker = object;
+	if (!MADCLIReceiptVersionIsOne(marker[@"version"]) ||
+		![marker[@"format"] isEqualToString: @"mad-generation"]) {
+		if (error) *error = MADCLIReceiptError(@"The publication-format marker has an unsupported version or format.");
+		return nil;
+	}
+	NSString *state = marker[@"state"];
+	if (![state isKindOfClass: [NSString class]] ||
+		!([state isEqualToString: @"pending"] || [state isEqualToString: @"committed"])) {
+		if (error) *error = MADCLIReceiptError(@"The publication-format marker has an invalid state.");
+		return nil;
+	}
+	if ([state isEqualToString: @"pending"]) {
+		NSString *previousFormat = marker[@"previousFormat"];
+		if (![previousFormat isKindOfClass: [NSString class]] ||
+			!([previousFormat isEqualToString: @"legacy"] ||
+			  [previousFormat isEqualToString: @"modern"] ||
+			  [previousFormat isEqualToString: @"none"])) {
+			if (error) *error = MADCLIReceiptError(@"The publication-format marker has an invalid prior format.");
+			return nil;
+		}
+		id previous = marker[@"previousStableSha256"];
+		if (previous != nil && ![previous isKindOfClass: [NSNull class]] && !MADCLIDigestIsHex64(previous)) {
+			if (error) *error = MADCLIReceiptError(@"The publication-format marker has an invalid prior stable-map digest.");
+			return nil;
+		}
+	}
+	return marker;
+}
+
+BOOL MADCLIWritePublicationFormatMarker(id<MADDocumentDataProtocol> document,
+										NSString *state,
+										NSString *previousFormat,
+										NSString *previousStableSha256,
+										NSError **error) {
+	NSMutableDictionary *marker = [@{
+		@"version": @1,
+		@"format": @"mad-generation",
+		@"state": state,
+	} mutableCopy];
+	if ([state isEqualToString: @"pending"]) {
+		marker[@"previousFormat"] = previousFormat ?: @"none";
+		marker[@"previousStableSha256"] = previousStableSha256 ?: [NSNull null];
+	} else if (![state isEqualToString: @"committed"]) {
+		if (error) *error = MADCLIReceiptError(@"The publication-format marker state is invalid.");
+		return NO;
+	}
+	NSData *data = MADCLIJSONData(marker, error);
+	if (data == nil) return NO;
+	NSURL *directory = MADCLICacheDirectory(document);
+	if (![[NSFileManager defaultManager] createDirectoryAtURL: directory
+								 withIntermediateDirectories: YES
+												  attributes: @{ NSFilePosixPermissions: @(0700) }
+													   error: error]) {
+		return NO;
+	}
+	NSURL *url = MADCLIPublicationFormatURL(document);
+	if (![data writeToURL: url options: NSDataWritingAtomic error: error]) return NO;
+	if (!MADCLISyncPath(url.path, NO)) {
+		if (error) *error = MADCLIReceiptError(@"The publication-format marker could not be flushed.");
+		return NO;
+	}
+	MADCLISyncParentDirectory(url.path);
+	return YES;
+}
+
+BOOL MADCLICacheHasRetainedModernGeneration(id<MADDocumentDataProtocol> document) {
+	NSURL *directory = MADCLICacheDirectory(document);
+	NSString *stableName = document.urlDataTableCache.lastPathComponent;
+	NSArray<NSString *> *names = [[NSFileManager defaultManager] contentsOfDirectoryAtPath: directory.path
+																					 error: NULL];
+	for (NSString *name in names) {
+		// A retained map is a generation-named .mdcache copy; the stable map keeps
+		// its own name and is the one a legacy cache has.
+		if ([name.pathExtension isEqualToString: @"mdcache"] &&
+			(stableName.length == 0 || ![name isEqualToString: stableName])) {
+			return YES;
+		}
+	}
+	return NO;
+}
+
 MADCLIReceiptState MADCLIReadReceipt(id<MADDocumentDataProtocol> document,
 									 NSDictionary **manifestOut,
 									 NSError **error) {
@@ -542,9 +663,37 @@ MADCLIReceiptState MADCLIReadReceipt(id<MADDocumentDataProtocol> document,
 	NSURL *manifestURL = MADCLIManifestURL(document);
 	BOOL exists = [[NSFileManager defaultManager] fileExistsAtPath: manifestURL.path];
 	if (!exists) {
-		// A release-era cache (including a composed one with UUID node maps) has
-		// no receipt.  Its stable root map is the engine's commit point and stays
-		// readable; node and pinned reads still require a receipt.
+		// A receipt is mandatory once the cache has entered the modern format.
+		// A genuine legacy cache has no receipt and no modern evidence; its
+		// stable root map is the engine's commit point and stays readable.
+		BOOL markerExists = NO;
+		NSDictionary *marker = MADCLIReadPublicationFormatMarker(document, &markerExists, error);
+		if (markerExists) {
+			NSString *state = marker[@"state"];
+			if ([state isEqualToString: @"committed"]) {
+				if (error) *error = MADCLIReceiptError(@"The cache is a modern publication but its receipt is missing; refresh the document.");
+				return MADCLIReceiptStateInvalid;
+			}
+			// A pending marker describes a transition whose receipt was not yet
+			// committed.  Only a transition that began from a legacy publication
+			// may fall back to it, and only while its stable map is unchanged.
+			if ([marker[@"previousFormat"] isEqualToString: @"legacy"]) {
+				id previousDigest = marker[@"previousStableSha256"];
+				if (![previousDigest isKindOfClass: [NSString class]]) return MADCLIReceiptStateLegacy;
+				NSString *currentDigest = MADCLIFileSHA256(document.urlDataTableCache);
+				if (currentDigest != nil && [currentDigest isEqualToString: previousDigest]) {
+					return MADCLIReceiptStateLegacy;
+				}
+			}
+			if (error) *error = MADCLIReceiptError(
+				@"The cache has an interrupted publication with no receipt; refresh the document.");
+			return MADCLIReceiptStateInvalid;
+		}
+		if (MADCLICacheHasRetainedModernGeneration(document)) {
+			if (error) *error = MADCLIReceiptError(
+				@"The cache has modern retained generations but no receipt; refresh the document.");
+			return MADCLIReceiptStateInvalid;
+		}
 		return MADCLIReceiptStateLegacy;
 	}
 	NSData *data = [NSData dataWithContentsOfURL: manifestURL options: 0 error: NULL];

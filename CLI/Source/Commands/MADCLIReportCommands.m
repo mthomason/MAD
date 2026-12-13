@@ -18,6 +18,7 @@
 #import "MADCLIRowOutput.h"
 #import "MADCLIDocument.h"
 #import "MADCLIContainer.h"
+#import "MADCLI.h"
 
 #import <MADAPI/MADDatabaseConnection.h>
 #import <MAD/MADDocumentDataProtocol.h>
@@ -732,23 +733,18 @@ static BOOL MADCLIApplyRefreshOverrides(MADCLIContext *context,
 																 andPort: newPort];
 	}
 
-	if (model.rootQuery != nil) {
-		if (![document respondsToSelector: @selector(applyDatabaseConnection:forQueryIdentifier:error:)]) {
-			if (failure != NULL) *failure = MADCLIOutcomeForFailure(
-				MADCLIUnsupportedError(@"Per-source overrides need the headless document; this build's app document cannot apply one."),
-				@"E_UNSUPPORTED", @"bind");
-			return NO;
-		}
-		NSError *applyError = nil;
-		if (![(MADHeadlessDocument *)document applyDatabaseConnection: connection
-												   forQueryIdentifier: target.identifier
-																 error: &applyError]) {
-			if (failure != NULL) *failure = MADCLIOutcomeForFailure(applyError, @"E_SOURCE", @"bind");
-			return NO;
-		}
-	} else {
-		[document updateDatabaseWithConnection: connection];
+	// The override is session-only: it changes the connection this run uses and
+	// never the stored definition.  A document that cannot hold one is refused
+	// rather than silently reconnecting its persisted source.
+	if (![document conformsToProtocol: @protocol(MADDocumentSessionConnectionConfiguration)]) {
+		if (failure != NULL) *failure = MADCLIOutcomeForFailure(
+			MADCLIUnsupportedError(@"This document type cannot take a session-only endpoint override."),
+			@"E_UNSUPPORTED", @"bind");
+		return NO;
 	}
+	int64_t overrideIdentifier = model.rootQuery != nil ? target.identifier : 0;
+	[(id <MADDocumentSessionConnectionConfiguration>)document setSessionConnection: connection
+															   forQueryIdentifier: overrideIdentifier];
 
 	NSString *logicalName = sources.nameForQuery[@(target.identifier)];
 	if (logicalName.length > 0) {
@@ -922,6 +918,20 @@ static BOOL MADCLIApplyDocumentTransportOverrides(MADCLIContext *context,
 	return YES;
 }
 
+/// YES when this invocation's execution differs from the document's saved
+/// definition: a session endpoint or transport override is in force.  Such a
+/// result stays in a session cache and never replaces the saved publication.
+static BOOL MADCLIUsesSessionExecution(MADCLIContext *context) {
+	// --rows is a preview limit, not the report's full result: publishing it
+	// would label a truncated row set as the document's generation.  It stays
+	// in the session cache like an endpoint override.
+	for (NSString *option in @[ @"host", @"port", @"database", @"transport",
+								@"server-name", @"trust", @"ca", @"rows" ]) {
+		if ([context.options hasOptionNamed: option]) return YES;
+	}
+	return NO;
+}
+
 static BOOL MADCLIRefreshDocument(MADCLIContext *context,
 								  MADCLIDocument *document,
 								  MADCLIDocumentSources *sources,
@@ -946,7 +956,16 @@ static BOOL MADCLIRefreshDocument(MADCLIContext *context,
 		RptqQuery *leaf = sources.leaves.firstObject;
 		single = credentials[sources.nameForQuery[@(leaf.identifier)]];
 	}
-	return MADCLIRefreshWithReceipt(document.document, ^BOOL(NSError **refreshError) {
+	MADCLIRefreshPublication mode = MADCLIUsesSessionExecution(context)
+		? MADCLIRefreshPublicationSession : MADCLIRefreshPublicationPublish;
+	if (mode == MADCLIRefreshPublicationSession) {
+		NSError *sessionError = nil;
+		if (MADCLICreateSessionCache(document.document, &sessionError) == nil) {
+			if (error) *error = sessionError;
+			return NO;
+		}
+	}
+	return MADCLIRefreshWithReceipt(document.document, mode, ^BOOL(NSError **refreshError) {
 		return [document refreshWithCredentials: single sourceCredentials: byIdentifier error: refreshError];
 	}, error);
 }
@@ -964,6 +983,13 @@ static BOOL MADCLIErrorIsTransport(NSError *error, BOOL *unsupported) {
 		if (([current.domain hasSuffix: @"MADTds"] ||
 			 [current.domain hasSuffix: @"MTDatabaseTds"]) && current.code == 3) {
 			if (unsupported) *unsupported = YES;
+			return YES;
+		}
+		// MariaDB reports every TLS failure -- an untrusted chain, a hostname
+		// mismatch, a refused cipher -- as CR_SSL_CONNECTION_ERROR (2026); its
+		// text does not always say which.
+		if ([current.domain isEqualToString: @"MADDatabaseMySQL"] &&
+			current.code == 2026) {
 			return YES;
 		}
 		NSString *detail = current.userInfo[NSLocalizedFailureReasonErrorKey]
@@ -2064,6 +2090,19 @@ static MADCLIOutcome *MADCLIRefreshCommand(MADCLIContext *context, NSError **err
 	RptqQuery *node = MADCLIResolveQuerySelection(context, model, &failure);
 	if (node == nil) return failure;
 
+	if ([context.options hasOptionNamed: @"rows"]) {
+		NSError *rowsError = nil;
+		NSNumber *rows = [context.options integerForOptionNamed: @"rows" minimum: 0
+														maximum: NSIntegerMax error: &rowsError];
+		if (rows == nil) return MADCLIOutcomeForFailure(rowsError, @"E_USAGE", @"parse");
+		if (rows.unsignedIntegerValue > 0) {
+			if (model.rootQuery != nil) {
+				return MADCLIUsageFailure(@"--rows applies to a standard report; a composed document refreshes its whole graph.");
+			}
+			document.mainQuery.limitResults = rows.unsignedIntegerValue;
+		}
+	}
+
 	NSError *sourcesError = nil;
 	MADCLIDocumentSources *sources = MADCLIDocumentSourcesForModel(model, url, &sourcesError);
 	if (sources == nil) return MADCLIOutcomeForFailure(sourcesError, @"E_SOURCE", @"bind");
@@ -2104,6 +2143,8 @@ static MADCLIOutcome *MADCLIRefreshCommand(MADCLIContext *context, NSError **err
 			[NSString stringWithFormat: @"%.2f", elapsed]],
 	};
 	body[@"available"] = selectedResult != nil ? MADCLIGenerationObject(selectedResult) : [NSNull null];
+	BOOL published = !MADCLIUsesSessionExecution(context) && MADCLIDocumentSupportsGenerationReceipts(document);
+	body[@"published"] = published ? @YES : @NO;
 
 	if (succeeded) {
 		if (!context.jsonRequested) {
@@ -2528,6 +2569,7 @@ static MADCLIOutcome *MADCLIExportCommand(MADCLIContext *context, NSError **erro
 	if (cached || hasGeneration) {
 		for (NSString *option in @[ @"store", @"credential-map", @"credential-dir", @"prompt",
 									@"credentials-stdin", @"password-stdin", @"user", @"expect-endpoint",
+									@"source", @"host", @"port", @"database",
 									@"transport", @"server-name", @"trust", @"ca" ]) {
 			if ([context.options hasOptionNamed: option]) {
 				return MADCLIUsageFailure(@"Cached and pinned exports do not connect; omit credential and transport options.");
@@ -2562,6 +2604,10 @@ static MADCLIOutcome *MADCLIExportCommand(MADCLIContext *context, NSError **erro
 		NSError *sourcesError = nil;
 		MADCLIDocumentSources *sources = MADCLIDocumentSourcesForModel(model, url, &sourcesError);
 		if (sources == nil) return MADCLIOutcomeForFailure(sourcesError, @"E_SOURCE", @"bind");
+		MADCLIOutcome *endpointFailure = nil;
+		if (!MADCLIApplyRefreshOverrides(context, document, model, sources, &endpointFailure)) {
+			return endpointFailure;
+		}
 		MADCLIOutcome *transportFailure = nil;
 		if (!MADCLIApplyDocumentTransportOverrides(context, sources, &transportFailure)) return transportFailure;
 		NSError *refreshError = nil;
@@ -2815,6 +2861,7 @@ void MADCLIRegisterReportCommands(MADCLICommandRegistry *registry) {
 	[refreshOptions addObject: [MADCLIOptionSpec value: @"host" summary: @"Connect to this host for this refresh only"]];
 	[refreshOptions addObject: [MADCLIOptionSpec value: @"port" summary: @"Connect to this port for this refresh only"]];
 	[refreshOptions addObject: [MADCLIOptionSpec value: @"database" summary: @"Use this database for this refresh only"]];
+	[refreshOptions addObject: [MADCLIOptionSpec value: @"rows" summary: @"Stop after N rows"]];
 	[refreshOptions addObjectsFromArray: MADCLITransportOptions()];
 	MADCLIRegisterReportCommand(registry, @"refresh",
 		@"Refresh the document's result and publish a cache generation",
@@ -2852,6 +2899,10 @@ void MADCLIRegisterReportCommands(MADCLICommandRegistry *registry) {
 	[exportOptions addObject: [MADCLIOptionSpec value: @"generation" summary: @"Render one retained generation by token"]];
 	[exportOptions addObject: [MADCLIOptionSpec value: @"max-age-seconds" summary: @"Reject a generation older than N seconds"]];
 	[exportOptions addObjectsFromArray: MADCLISelectionOptions()];
+	[exportOptions addObject: [MADCLIOptionSpec value: @"source" summary: @"Name the source whose endpoint this export overrides"]];
+	[exportOptions addObject: [MADCLIOptionSpec value: @"host" summary: @"Connect to this host for this export only"]];
+	[exportOptions addObject: [MADCLIOptionSpec value: @"port" summary: @"Connect to this port for this export only"]];
+	[exportOptions addObject: [MADCLIOptionSpec value: @"database" summary: @"Use this database for this export only"]];
 	[exportOptions addObjectsFromArray: MADCLIAuthOptions()];
 	[exportOptions addObjectsFromArray: MADCLITransportOptions()];
 	MADCLIRegisterReportCommand(registry, @"export",
@@ -2873,6 +2924,23 @@ void MADCLIRegisterReportCommands(MADCLICommandRegistry *registry) {
 
 	[registry specForPath: @"export"].requiredOptions = @[ @"format" ];
 	[registry specForPath: @"write"].requiredOptions = @[ @"out" ];
+
+	// The stdio protocol is the native app's engine boundary.  It is a command
+	// like every other one, so unknown options are rejected and it cannot be
+	// reached through a second dispatcher.
+	MADCLICommandSpec *serve = [[MADCLICommandSpec alloc] init];
+	serve.path = @"serve";
+	serve.group = @"Automate";
+	serve.summary = @"Speak newline-delimited JSON over stdio (the native app's engine boundary)";
+	serve.usage = @"[options]";
+	serve.operandNames = @[];
+	serve.minimumOperands = 0;
+	serve.maximumOperands = 0;
+	serve.options = @[];
+	serve.effect = @"session";
+	serve.function = MADCLIServeCommand;
+	serve.examples = @[ @"mad serve" ];
+	[registry registerSpec: serve];
 }
 
 NS_ASSUME_NONNULL_END

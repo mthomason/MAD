@@ -19,6 +19,7 @@
 #  Exit 0 when every check passes, 1 otherwise.
 #
 
+import hashlib
 import json
 import os
 import shutil
@@ -26,6 +27,11 @@ import subprocess
 import sys
 import tempfile
 import threading
+
+
+def file_digest(path):
+    with open(path, "rb") as handle:
+        return hashlib.sha256(handle.read()).hexdigest()
 
 
 def repo_root():
@@ -181,6 +187,7 @@ def main():
         standard_open = client.request("open", {"path": standard_path})
         check(ok(standard_open), "standard report: open a writable copy")
         standard_handle = result(standard_open).get("handle")
+        standard_original = file_digest(standard_path)
 
         standard_layout = client.request("layout-model", {"handle": standard_handle})
         check(ok(standard_layout), "standard report: layout-model answers")
@@ -221,6 +228,19 @@ def main():
         standard_refresh = client.request("refresh", {"handle": standard_handle})
         check(ok(standard_refresh), "standard report: refresh")
         standard_rows = result(standard_refresh).get("rowCount", 0)
+        check(result(standard_refresh).get("published") == False,
+              "standard report: a dirty refresh stays unpublished")
+        check(file_digest(standard_path) == standard_original,
+              "standard report: refresh leaves the saved document unchanged")
+
+        # The session result is readable here, but it is not the saved
+        # definition's publication: another session opening the file sees none.
+        other_open = client.request("open", {"path": standard_path})
+        check(ok(other_open), "standard report: a second session opens the same file")
+        other_result = client.request("node-result", {"handle": result(other_open).get("handle")})
+        other_rows = result(other_result).get("rowCount", 0) if ok(other_result) else 0
+        check(not ok(other_result) or other_rows == 0,
+              "standard report: a session preview is not another session's published result")
 
         standard_node = client.request("node-result", {"handle": standard_handle})
         check(ok(standard_node) and result(standard_node).get("rowCount") == standard_rows,
@@ -257,6 +277,40 @@ def main():
         expected_height = 120 if headless_session else original_detail_height
         check(abs((reopened_detail.get("height") or 0) - expected_height) < 0.5,
               "standard report: save/reopen keeps the document detail height")
+        check(file_digest(standard_path) == standard_original,
+              "standard report: Save As preserves the original document")
+
+        # Save in place is an explicit persistence operation.  The session's
+        # working definition is written, and the original publication is not
+        # silently promoted from a preview computed before the later edit.
+        in_place_edit = client.request("set-section", {"handle": standard_handle,
+                                                        "section": standard_detail,
+                                                        "height": 140})
+        check(ok(in_place_edit), "standard report: edit before Save")
+        in_place = client.request("write", {"handle": standard_handle, "out": standard_path})
+        check(ok(in_place), "standard report: Save writes the source path")
+        check(file_digest(standard_path) != standard_original,
+              "standard report: Save persists the working definition")
+        reopened_again = client.request("open", {"path": standard_path})
+        check(ok(reopened_again), "standard report: reopen after Save")
+        again_layout = result(client.request("layout-model",
+                                             {"handle": result(reopened_again).get("handle")}))
+        again_detail = next((s for s in again_layout.get("sections", [])
+                             if s.get("id") == standard_detail), {})
+        check(abs((again_detail.get("height") or 0) - 140) < 0.5,
+              "standard report: Save persisted the edit")
+
+        # A file another process changed after open is not overwritten.
+        conflict_path = os.path.join(workdir, "conflict.mad")
+        shutil.copy(fixture, conflict_path)
+        conflict_open = client.request("open", {"path": conflict_path})
+        check(ok(conflict_open), "conflict: open a copy")
+        conflict_handle = result(conflict_open).get("handle")
+        with open(conflict_path, "ab") as conflict_file:
+            conflict_file.write(b"\0")
+        conflict_write = client.request("write", {"handle": conflict_handle, "out": conflict_path})
+        check(not ok(conflict_write) and "changed on disk" in error_message(conflict_write),
+              "conflict: Save refuses an externally changed document")
 
         converted = client.request("convert", {"handle": handle, "childName": "invoices"})
         check(ok(converted), "convert to a composition")

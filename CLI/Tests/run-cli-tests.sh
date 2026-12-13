@@ -42,6 +42,14 @@ trap cleanup EXIT
 PASS=0
 FAIL=0
 
+hash_of() {
+	if command -v shasum >/dev/null 2>&1; then
+		shasum -a 256 "$1" | cut -d' ' -f1
+	else
+		sha256sum "$1" | cut -d' ' -f1
+	fi
+}
+
 pass() { PASS=$((PASS + 1)); printf 'ok   %s\n' "$1"; }
 fail() { FAIL=$((FAIL + 1)); printf 'FAIL %s\n' "$1"; shift; for line in "$@"; do printf '     %s\n' "$line"; done; }
 
@@ -73,7 +81,7 @@ contains() {
 # --- Discovery -------------------------------------------------------------
 
 run version-json 0 version --json
-contains version-contract "${WORK}/last.out" '"commandContractVersion":1'
+contains version-contract "${WORK}/last.out" '"commandContractVersion":2'
 contains version-madql "${WORK}/last.out" '"madqlVersions":[1]'
 
 run help 0 help
@@ -224,7 +232,63 @@ cp "${TEST_DOC}" "${WORK}/chinook.mad"
 TEST_DB="$(dirname "${TEST_DOC}")/chinook.sqlite3"
 if [[ -f "${TEST_DB}" ]]; then cp "${TEST_DB}" "${WORK}/chinook.sqlite3"; fi
 run result-before-refresh 4 result "${WORK}/chinook.mad"
+DOC_HASH_BEFORE="$(hash_of "${WORK}/chinook.mad")"
 run refresh-copy 0 refresh "${WORK}/chinook.mad"
+PUBLISHED_ROWS="$("${MAD}" result "${WORK}/chinook.mad" --limit 1 --json 2>/dev/null \
+	| sed -n 's/.*"rowCount":\([0-9]*\).*/\1/p' | head -1)"
+run refresh-rows 0 refresh "${WORK}/chinook.mad" --rows 3 --json
+contains refresh-rows-count "${WORK}/last.out" '"rowCount":3'
+contains refresh-rows-published "${WORK}/last.out" '"published":false'
+AFTER_ROWS="$("${MAD}" result "${WORK}/chinook.mad" --limit 1 --json 2>/dev/null \
+	| sed -n 's/.*"rowCount":\([0-9]*\).*/\1/p' | head -1)"
+if [[ -n "${PUBLISHED_ROWS}" && "${AFTER_ROWS}" == "${PUBLISHED_ROWS}" ]]; then
+	pass refresh-rows-does-not-publish
+else
+	fail refresh-rows-does-not-publish "published rows ${PUBLISHED_ROWS} became ${AFTER_ROWS}"
+fi
+# The removed legacy credential option is an unknown option, and its value is
+# never echoed by the diagnostic.
+run legacy-credentials 1 refresh "${WORK}/chinook.mad" --credentials user:s3cret --json
+contains legacy-credentials-code "${WORK}/last.out" '"code":"E_USAGE"'
+if grep -q 's3cret' "${WORK}/last.out" "${WORK}/last.err"; then
+	fail legacy-credentials-secret "the removed password reached the output"
+else
+	pass legacy-credentials-secret
+fi
+run serve-json 1 serve --json
+contains serve-json-code "${WORK}/last.out" '"code":"E_USAGE"'
+if [[ "$(hash_of "${WORK}/chinook.mad")" == "${DOC_HASH_BEFORE}" ]]; then
+	pass refresh-leaves-document-unchanged
+else
+	fail refresh-leaves-document-unchanged "refresh wrote the document"
+fi
+
+# A read-only document still refreshes: the working store and the session cache
+# are writable even when the source archive is not.
+cp "${WORK}/chinook.mad" "${WORK}/readonly.mad"
+chmod 0444 "${WORK}/readonly.mad"
+run refresh-read-only 0 refresh "${WORK}/readonly.mad"
+chmod 0644 "${WORK}/readonly.mad"
+
+# A failed refresh leaves the document exactly as it was, including its bytes.
+mkdir -p "${WORK}/failing"
+cp "${WORK}/chinook.mad" "${WORK}/failing/fail.mad"
+cp "${WORK}/chinook.sqlite3" "${WORK}/failing/" 2>/dev/null || true
+FAIL_HASH_BEFORE="$(hash_of "${WORK}/failing/fail.mad")"
+if MAD_CLI_TEST_FAIL_RECEIPT=1 "${MAD}" refresh "${WORK}/failing/fail.mad" --json \
+	>"${WORK}/failing/out.json" 2>"${WORK}/failing/err"; then
+	fail refresh-failure 0 "the injected failure refreshed successfully"
+	cp "${WORK}/failing/out.json" "${WORK}/last.out"
+else
+	cp "${WORK}/failing/out.json" "${WORK}/last.out"
+	pass refresh-failure
+fi
+contains refresh-failure-code "${WORK}/last.out" '"code":"E_GENERATION"'
+if [[ "$(hash_of "${WORK}/failing/fail.mad")" == "${FAIL_HASH_BEFORE}" ]]; then
+	pass failed-refresh-leaves-document-unchanged
+else
+	fail failed-refresh-leaves-document-unchanged "failed refresh wrote the document"
+fi
 
 run transport-bad-mode 1 refresh "${WORK}/chinook.mad" --transport opportunistic --json
 contains transport-bad-mode-code "${WORK}/last.out" '"code":"E_USAGE"'
@@ -260,11 +324,16 @@ generation_of() {
 	"${MAD}" result "$1" --json 2>/dev/null | grep -o '"generation":"[^"]*"' | head -1 | cut -d'"' -f4
 }
 
-cache_dir_of() {
+cache_map_of() {
 	local json path
 	json="$("${MAD}" inspect "$1" --json 2>/dev/null)"
 	path="$(printf '%s' "${json}" | sed -n 's#.*"cache":{[^}]*"path":"\([^"]*\)".*#\1#p')"
-	path="$(printf '%s' "${path}" | sed 's#\\/#/#g')"
+	printf '%s' "${path}" | sed 's#\\/#/#g'
+}
+
+cache_dir_of() {
+	local path
+	path="$(cache_map_of "$1")"
 	[[ -n "${path}" ]] && dirname "${path}"
 }
 
@@ -284,12 +353,77 @@ run receipt-corrupt 4 result "${WORK}/chinook.mad" --json
 contains receipt-corrupt-code "${WORK}/last.out" '"code":"E_GENERATION"'
 cp "${WORK}/receipt.json" "${RECEIPT}"
 
+MARKER="${CACHE_DIR}/publication-format.json"
+if [[ -f "${MARKER}" ]] && grep -q '"state":"committed"' "${MARKER}"; then
+	pass marker-committed
+else
+	fail marker-committed "the refresh wrote no committed format marker"
+fi
+
 mv "${RECEIPT}" "${WORK}/receipt.away"
-# A release-era cache has no receipt; its stable root map remains readable.
-# Node and pinned reads still require a receipt.
-run receipt-missing 0 result "${WORK}/chinook.mad" --limit 1 --json
-contains receipt-missing-ok "${WORK}/last.out" '"ok":true'
+# A modern cache whose mandatory receipt is missing must fail closed.  It must
+# never be read as a release-era latest-only cache.
+run receipt-missing 4 result "${WORK}/chinook.mad" --limit 1 --json
+contains receipt-missing-code "${WORK}/last.out" '"code":"E_GENERATION"'
 mv "${WORK}/receipt.away" "${RECEIPT}"
+
+# A genuine release-era cache has no receipt, no marker and no retained
+# generation map.  Its stable root map remains readable.
+STABLE_MAP="$(cache_map_of "${WORK}/chinook.mad")"
+mv "${RECEIPT}" "${WORK}/receipt.modern"
+mkdir -p "${WORK}/retained"
+for map in "${CACHE_DIR}"/*.mdcache; do
+	[[ -e "${map}" ]] || continue
+	[[ "${map}" == "${STABLE_MAP}" ]] && continue
+	mv "${map}" "${WORK}/retained/"
+done
+if [[ -z "${STABLE_MAP}" || ! -f "${STABLE_MAP}" ]]; then fail legacy-cache-fixture "no stable map found"; fi
+cp "${STABLE_MAP}" "${WORK}/stable.orig"
+mv "${MARKER}" "${WORK}/marker.away" 2>/dev/null || true
+run legacy-cache-read 0 result "${WORK}/chinook.mad" --limit 1 --json
+contains legacy-cache-read-ok "${WORK}/last.out" '"ok":true'
+
+# An interrupted upgrade of that cache keeps the prior legacy publication:
+# the pending marker names the stable map it started from.
+STABLE_HASH="$(shasum -a 256 "${STABLE_MAP}" | cut -d' ' -f1)"
+printf '{"version":1,"format":"mad-generation","state":"pending","previousFormat":"legacy","previousStableSha256":"%s"}\n' \
+	"${STABLE_HASH}" >"${MARKER}"
+run legacy-upgrade-pending 0 result "${WORK}/chinook.mad" --limit 1 --json
+contains legacy-upgrade-pending-ok "${WORK}/last.out" '"ok":true'
+printf '\001' >>"${STABLE_MAP}"
+run legacy-upgrade-switched 4 result "${WORK}/chinook.mad" --limit 1 --json
+contains legacy-upgrade-switched-code "${WORK}/last.out" '"code":"E_GENERATION"'
+rm -f "${MARKER}"
+cp "${WORK}/stable.orig" "${STABLE_MAP}"
+
+# A failed upgrade restores the legacy cache exactly.
+if MAD_CLI_TEST_FAIL_RECEIPT=1 "${MAD}" refresh "${WORK}/chinook.mad" --json >"${WORK}/upgrade.out" 2>&1; then
+	fail legacy-upgrade-rollback "faulted upgrade succeeded"
+else
+	pass legacy-upgrade-rollback
+fi
+if [[ ! -f "${MARKER}" ]]; then pass legacy-upgrade-marker-restored; else fail legacy-upgrade-marker-restored "a marker survived a failed upgrade"; fi
+run legacy-upgrade-readable 0 result "${WORK}/chinook.mad" --limit 1 --json
+contains legacy-upgrade-readable-ok "${WORK}/last.out" '"ok":true'
+
+# An interrupted first publication leaves no stable map and no receipt: fail
+# closed rather than reporting an absence of data as a success.
+mv "${STABLE_MAP}" "${WORK}/stable.away"
+printf '{"version":1,"format":"mad-generation","state":"pending","previousFormat":"none","previousStableSha256":null}\n' \
+	>"${MARKER}"
+run interrupted-first-publication 4 result "${WORK}/chinook.mad" --limit 1 --json
+contains interrupted-first-publication-code "${WORK}/last.out" '"code":"E_GENERATION"'
+rm -f "${MARKER}"
+mv "${WORK}/stable.away" "${STABLE_MAP}"
+
+# Restore the modern publication for the checks that follow.
+mv "${WORK}/marker.away" "${MARKER}"
+mv "${WORK}/receipt.modern" "${RECEIPT}"
+for map in "${WORK}"/retained/*.mdcache; do
+	[[ -e "${map}" ]] || continue
+	mv "${map}" "${CACHE_DIR}/"
+done
+rmdir "${WORK}/retained"
 
 ROW_NAME="$(grep -o '"[^"]*\.maddb"' "${RECEIPT}" | head -1 | tr -d '"')"
 if [[ -n "${ROW_NAME}" && -f "${CACHE_DIR}/${ROW_NAME}" ]]; then
@@ -428,6 +562,21 @@ fi
 run result-composition-node 0 result "${WORK}/composition.mad" --query 2 --limit 1 --json
 contains result-composition-node-generation "${WORK}/last.out" '"generation":"'
 
+# A composed modern cache is held to the same receipt rule: losing its receipt
+# or corrupting its format marker must fail closed, never expose a node map.
+COMPOSITION_CACHE="$(cache_dir_of "${WORK}/composition.mad")"
+COMPOSITION_RECEIPT="${COMPOSITION_CACHE}/generation.json"
+COMPOSITION_MARKER="${COMPOSITION_CACHE}/publication-format.json"
+mv "${COMPOSITION_RECEIPT}" "${WORK}/composition-receipt.away"
+run composition-receipt-missing 4 result "${WORK}/composition.mad" --query 2 --json
+contains composition-receipt-missing-code "${WORK}/last.out" '"code":"E_GENERATION"'
+mv "${COMPOSITION_MARKER}" "${WORK}/composition-marker.away"
+printf 'not a marker\n' >"${COMPOSITION_MARKER}"
+run composition-marker-corrupt 4 result "${WORK}/composition.mad" --query 2 --json
+contains composition-marker-corrupt-code "${WORK}/last.out" '"code":"E_GENERATION"'
+mv "${WORK}/composition-marker.away" "${COMPOSITION_MARKER}"
+mv "${WORK}/composition-receipt.away" "${COMPOSITION_RECEIPT}"
+
 # Export preflight happens before the live refresh.  A bad destination must
 # leave the existing generation untouched.
 GEN_BEFORE_EXPORT="$(generation_of "${WORK}/chinook.mad")"
@@ -449,8 +598,7 @@ fi
 
 run export-same-path 1 export "${WORK}/chinook.mad" --format csv --out "${WORK}/chinook.mad" --json
 contains export-same-path-code "${WORK}/last.out" '"code":"E_USAGE"'
-# The legacy argv shape (no --json) takes a different dispatcher but must refuse
-# the same self-overwrite before refreshing.
+# The same refusal holds without --json: one dispatcher, one set of semantics.
 cp "${WORK}/chinook.mad" "${WORK}/legacy-export.mad"
 run export-same-path-legacy 1 export "${WORK}/legacy-export.mad" --format csv --out "${WORK}/legacy-export.mad"
 if cmp -s "${WORK}/legacy-export.mad" "${WORK}/chinook.mad"; then pass export-same-path-legacy-intact; else fail export-same-path-legacy-intact "the document changed"; fi

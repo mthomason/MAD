@@ -46,6 +46,7 @@ NSString * const RptqStoreContextDeletedObjectsKey = @"RptqStoreContextDeletedOb
 @property (nonatomic, strong) NSMutableDictionary<NSString *, NSMutableDictionary<NSNumber *, RptqObject *> *> *registry;
 @property (nonatomic, strong) NSMutableSet<RptqObject *> *dirtyObjects;
 @property (nonatomic, strong) NSMutableArray<MADStoreObject *> *deletedObjects;
+@property (nonatomic, assign) NSUInteger changeRevision;
 // Accumulated since the last post, so a gesture that sets many properties posts
 // one notification instead of one per setter.
 @property (nonatomic, strong) NSMutableSet<RptqObject *> *pendingInserted;
@@ -92,6 +93,13 @@ static NSArray<NSNumber *> *MADStoreIdentifiersOfValue(id value) {
 
 /// Any unsaved insert, attribute set, relationship set, or deletion.
 - (BOOL)hasChanges { return self.dirtyObjects.count > 0 || self.deletedObjects.count > 0; }
+
+/// Records one edited object and advances the working-definition revision.
+- (void)markDirtyObject:(RptqObject *)object {
+	if (object == nil) return;
+	[self.dirtyObjects addObject:object];
+	_changeRevision++;
+}
 
 #pragma mark - Change notification
 
@@ -240,7 +248,7 @@ static NSArray<NSNumber *> *MADStoreIdentifiersOfValue(id value) {
 	RptqObject *object = [self objectForEntity:entity identifier:identifier];
 	NSAssert(object != nil, @"an inserted row must fault back into the context");
 	[object awakeFromInsert];
-	[self.dirtyObjects addObject:object];
+	[self markDirtyObject:object];
 	@synchronized (self) {
 		[self.pendingInserted addObject:object];
 	}
@@ -251,7 +259,7 @@ static NSArray<NSNumber *> *MADStoreIdentifiersOfValue(id value) {
 /// The row is new or one of its values changed; the next save writes it.
 - (void)markObjectChanged:(RptqObject *)object {
 	if (!object) return;
-	[self.dirtyObjects addObject:object];
+	[self markDirtyObject:object];
 	@synchronized (self) {
 		[self.pendingUpdated addObject:object];
 	}
@@ -320,6 +328,7 @@ static NSArray<NSNumber *> *MADStoreIdentifiersOfValue(id value) {
 	[self.dirtyObjects removeObject:object];
 	if (![self.deletedObjects containsObject:object.backingObject]) {
 		[self.deletedObjects addObject:object.backingObject];
+		_changeRevision++;
 	}
 	@synchronized (self) {
 		[self.pendingInserted removeObject:object];
@@ -343,11 +352,11 @@ static NSArray<NSNumber *> *MADStoreIdentifiersOfValue(id value) {
 
 	// Both ends of the edge change -- the reference here and the inverse elsewhere --
 	// so both rows are dirty and the next save rewrites them both.
-	[self.dirtyObjects addObject:object];
+	[self markDirtyObject:object];
 	void (^markMember)(int64_t) = ^(int64_t identifier) {
 		if (identifier == 0) return;
 		RptqObject *member = [self objectForEntity:relationship.destination identifier:identifier];
-		if (member) [self.dirtyObjects addObject:member];
+		if (member) [self markDirtyObject:member];
 	};
 
 	if (!relationship.isToMany) {
@@ -435,7 +444,7 @@ static NSArray<NSNumber *> *MADStoreIdentifiersOfValue(id value) {
 	} else {
 		[target.backingObject setReference:nil forName:inverse.name];
 	}
-	[self.dirtyObjects addObject:target];
+	[self markDirtyObject:target];
 }
 
 - (void)addObject:(id)member toRelationshipNamed:(NSString *)name onObject:(RptqObject *)object {
@@ -449,7 +458,7 @@ static NSArray<NSNumber *> *MADStoreIdentifiersOfValue(id value) {
 	NSMutableArray<NSNumber *> *collection = [object.backingObject collectionForName:name];
 	if ([collection containsObject:@(memberIdentifier)]) return; // Not a change.
 	[collection addObject:@(memberIdentifier)];
-	[self.dirtyObjects addObject:object];
+	[self markDirtyObject:object];
 
 	MADStoreEntity *destination = [schema entityNamed:relationship.destination];
 	MADStoreRelationship *inverse = [destination anyRelationshipNamed:relationship.inverse];
@@ -457,7 +466,7 @@ static NSArray<NSNumber *> *MADStoreIdentifiersOfValue(id value) {
 	MADStoreObject *target = [self.graph objectForEntity:relationship.destination identifier:memberIdentifier];
 	if (!target) return;
 	RptqObject *memberObject = [self objectForEntity:relationship.destination identifier:memberIdentifier];
-	if (memberObject) [self.dirtyObjects addObject:memberObject];
+	if (memberObject) [self markDirtyObject:memberObject];
 	if (inverse.isToMany) {
 		NSMutableArray<NSNumber *> *members = [target collectionForName:inverse.name];
 		if (![members containsObject:@(object.identifier)]) [members addObject:@(object.identifier)];
@@ -475,7 +484,7 @@ static NSArray<NSNumber *> *MADStoreIdentifiersOfValue(id value) {
 	int64_t memberIdentifier = MADStoreIdentifierOfValue(member);
 	NSMutableArray<NSNumber *> *collection = (NSMutableArray<NSNumber *> *)[object.backingObject existingCollectionForName:name];
 	[collection removeObject:@(memberIdentifier)];
-	[self.dirtyObjects addObject:object];
+	[self markDirtyObject:object];
 
 	MADStoreEntity *destination = [schema entityNamed:relationship.destination];
 	MADStoreRelationship *inverse = [destination anyRelationshipNamed:relationship.inverse];
@@ -483,7 +492,7 @@ static NSArray<NSNumber *> *MADStoreIdentifiersOfValue(id value) {
 	MADStoreObject *target = [self.graph objectForEntity:relationship.destination identifier:memberIdentifier];
 	if (!target) return;
 	RptqObject *memberObject = [self objectForEntity:relationship.destination identifier:memberIdentifier];
-	if (memberObject) [self.dirtyObjects addObject:memberObject];
+	if (memberObject) [self markDirtyObject:memberObject];
 	if (inverse.isToMany) {
 		NSMutableArray<NSNumber *> *members = [target collectionForName:inverse.name];
 		[members removeObject:@(object.identifier)];

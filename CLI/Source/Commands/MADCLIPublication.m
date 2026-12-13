@@ -228,15 +228,87 @@ static void MADCLIRemoveGenerationFiles(NSURL *cacheDirectory, NSArray<NSString 
 	}
 }
 
+static NSMutableArray<NSString *> *MADCLISessionCleanupPaths;
+static NSObject *MADCLISessionLock;
+
+/// Process-exit cleanup for session caches.  A session result is a purgeable
+/// preview, not recoverable work: a crash may leave the directory in the
+/// system temporary directory, and the next ordinary exit or the platform's
+/// temporary-directory policy reclaims it.
+static void MADCLICleanupSessionCaches(void) {
+	@synchronized (MADCLISessionLock) {
+		for (NSString *path in MADCLISessionCleanupPaths) {
+			[[NSFileManager defaultManager] removeItemAtPath: path error: NULL];
+		}
+		[MADCLISessionCleanupPaths removeAllObjects];
+	}
+}
+
+static void MADCLIRegisterSessionCache(NSString *path) {
+	static dispatch_once_t once;
+	dispatch_once(&once, ^{
+		MADCLISessionCleanupPaths = [NSMutableArray array];
+		MADCLISessionLock = [[NSObject alloc] init];
+		atexit(MADCLICleanupSessionCaches);
+	});
+	@synchronized (MADCLISessionLock) {
+		[MADCLISessionCleanupPaths addObject: path];
+	}
+}
+
+NSURL *MADCLICreateSessionCache(id<MADDocumentDataProtocol> document, NSError **error) {
+	if (![document conformsToProtocol: @protocol(MADDocumentSessionCacheConfiguration)]) {
+		if (error) *error = [NSError errorWithDomain: MADQLErrorDomain code: MADQLErrorUnsupported userInfo: @{
+			NSLocalizedDescriptionKey: @"This document type cannot keep a session-only result.",
+			MADQLDiagnosticCodeErrorKey: @"E_UNSUPPORTED" }];
+		return nil;
+	}
+	NSString *name = [NSString stringWithFormat: @"mad-session-%@", NSUUID.UUID.UUIDString];
+	NSURL *directory = [NSURL fileURLWithPath: [NSTemporaryDirectory() stringByAppendingPathComponent: name]
+								  isDirectory: YES];
+	if (![[NSFileManager defaultManager] createDirectoryAtURL: directory
+								 withIntermediateDirectories: YES
+												  attributes: @{ NSFilePosixPermissions: @(0700) }
+													   error: error]) {
+		return nil;
+	}
+	[(id <MADDocumentSessionCacheConfiguration>)document setSessionCacheDirectory: directory];
+	MADCLIRegisterSessionCache(directory.path);
+	return directory;
+}
+
+void MADCLIRemoveSessionCache(NSURL *directory) {
+	if (directory == nil) return;
+	@synchronized (MADCLISessionLock) {
+		[MADCLISessionCleanupPaths removeObject: directory.path];
+	}
+	[[NSFileManager defaultManager] removeItemAtURL: directory error: NULL];
+}
+
 BOOL MADCLIRefreshWithReceipt(id<MADDocumentDataProtocol> document,
+							  MADCLIRefreshPublication mode,
 							  BOOL (^refreshBlock)(NSError **error),
 							  NSError **error) {
 	if (document == nil || refreshBlock == nil) {
 		if (error) *error = MADCLIPublicationError(@"The refresh has no document or refresh block.", nil, nil, nil, NO);
 		return NO;
 	}
-	if (!MADCLIDocumentSupportsGenerationReceipts(document)) {
+	// A session result is deliberately unpublished: no lock, no receipt, and no
+	// change to the stable map that independent readers load.
+	if (mode == MADCLIRefreshPublicationSession ||
+		!MADCLIDocumentSupportsGenerationReceipts(document)) {
 		return refreshBlock(error);
+	}
+	// A publication must go to the document's shared cache.  A document still
+	// pointed at a session directory would write its receipt and rows where no
+	// independent reader looks, and would report success for a publication that
+	// never happened.
+	if ([document conformsToProtocol: @protocol(MADDocumentSessionCacheConfiguration)] &&
+		[(id <MADDocumentSessionCacheConfiguration>)document sessionCacheDirectory] != nil) {
+		if (error) *error = MADQLErrorMake(MADQLErrorInternal, @"E_INTERNAL",
+										   @"A publication refresh was asked to write into a session cache.",
+										   @"refresh", nil, nil);
+		return NO;
 	}
 
 	NSURL *stableURL = document.urlDataTableCache;
@@ -263,10 +335,14 @@ BOOL MADCLIRefreshWithReceipt(id<MADDocumentDataProtocol> document,
 	NSFileManager *fileManager = [NSFileManager defaultManager];
 	BOOL hadStable = [fileManager fileExistsAtPath: stableURL.path];
 	BOOL hadManifest = [fileManager fileExistsAtPath: manifestURL.path];
+	NSURL *markerURL = [cacheDirectory URLByAppendingPathComponent: @"publication-format.json"];
+	BOOL hadMarker = [fileManager fileExistsAtPath: markerURL.path];
 	NSError *snapshotError = nil;
 	NSData *stableSnapshot = hadStable ? [NSData dataWithContentsOfURL: stableURL options: 0 error: &snapshotError] : nil;
 	NSData *manifestSnapshot = hadManifest ? [NSData dataWithContentsOfURL: manifestURL options: 0 error: &snapshotError] : nil;
-	if (snapshotError != nil || (hadStable && stableSnapshot == nil) || (hadManifest && manifestSnapshot == nil)) {
+	NSData *markerSnapshot = hadMarker ? [NSData dataWithContentsOfURL: markerURL options: 0 error: &snapshotError] : nil;
+	if (snapshotError != nil || (hadStable && stableSnapshot == nil) || (hadManifest && manifestSnapshot == nil) ||
+		(hadMarker && markerSnapshot == nil)) {
 		MADCLIUnlockPublication(lockDescriptor);
 		MADCLICloseDescriptor(lockDescriptor);
 		if (error) *error = MADCLIPublicationError(@"The previous publication could not be snapshotted; nothing was refreshed.",
@@ -287,6 +363,22 @@ BOOL MADCLIRefreshWithReceipt(id<MADDocumentDataProtocol> document,
 		return NO;
 	}
 
+	// Mark the transition before the engine can replace the stable map.  The
+	// marker names the format the transition started from, so a crash during an
+	// upgrade still leaves a readable legacy publication while a crash during a
+	// modern refresh fails closed instead of masquerading as legacy.
+	BOOL retainedModern = MADCLICacheHasRetainedModernGeneration(document);
+	NSString *previousFormat = (hadManifest || retainedModern) ? @"modern" : (hadStable ? @"legacy" : @"none");
+	NSError *markerError = nil;
+	if (!MADCLIWritePublicationFormatMarker(document, @"pending", previousFormat,
+											hadStable ? MADCLIFileSHA256(stableURL) : nil, &markerError)) {
+		MADCLIUnlockPublication(lockDescriptor);
+		MADCLICloseDescriptor(lockDescriptor);
+		if (error) *error = MADCLIPublicationError(@"The publication-format marker could not be written; nothing was refreshed.",
+												   nil, previousGeneration, markerError, NO);
+		return NO;
+	}
+
 	NSError *refreshError = nil;
 	if (!refreshBlock(&refreshError)) {
 		// The engine reports a failed refresh before publication, but a partial
@@ -294,8 +386,10 @@ BOOL MADCLIRefreshWithReceipt(id<MADDocumentDataProtocol> document,
 		// pair back so every reader keeps the prior generation.
 		NSError *stableRestoreError = nil;
 		NSError *manifestRestoreError = nil;
+		NSError *markerRestoreError = nil;
 		BOOL stableRestored = YES;
 		BOOL manifestRestored = YES;
+		BOOL markerRestored = YES;
 		NSString *attempted = document.currentResult.identifier;
 		BOOL foreignPublication = !MADCLIStableUnchanged(stableURL, stableSnapshot, hadStable) &&
 								  (attempted.length == 0 ||
@@ -303,8 +397,9 @@ BOOL MADCLIRefreshWithReceipt(id<MADDocumentDataProtocol> document,
 		if (!foreignPublication) {
 			stableRestored = MADCLIRestoreData(stableURL, stableSnapshot, hadStable, &stableRestoreError);
 			manifestRestored = MADCLIRestoreData(manifestURL, manifestSnapshot, hadManifest, &manifestRestoreError);
+			markerRestored = MADCLIRestoreData(markerURL, markerSnapshot, hadMarker, &markerRestoreError);
 		}
-		BOOL rollbackFailed = !stableRestored || !manifestRestored;
+		BOOL rollbackFailed = !stableRestored || !manifestRestored || !markerRestored;
 		MADCLIUnlockPublication(lockDescriptor);
 		MADCLICloseDescriptor(lockDescriptor);
 		if (error) {
@@ -334,6 +429,14 @@ BOOL MADCLIRefreshWithReceipt(id<MADDocumentDataProtocol> document,
 		receiptWritten = state == MADCLIReceiptStateValid;
 	}
 	if (receiptWritten) {
+		// The committed marker is part of the publication, not a convenience: a
+		// later missing receipt must fail closed rather than look like a cache
+		// that predates receipts.
+		if (!MADCLIWritePublicationFormatMarker(document, @"committed", nil, nil, &receiptError)) {
+			receiptWritten = NO;
+		}
+	}
+	if (receiptWritten) {
 		MADCLIUnlockPublication(lockDescriptor);
 		MADCLICloseDescriptor(lockDescriptor);
 		return YES;
@@ -347,8 +450,10 @@ BOOL MADCLIRefreshWithReceipt(id<MADDocumentDataProtocol> document,
 	NSError *rollbackError = nil;
 	NSError *stableRestoreError = nil;
 	NSError *manifestRestoreError = nil;
+	NSError *markerRestoreError = nil;
 	BOOL stableRestored = YES;
 	BOOL manifestRestored = YES;
+	BOOL markerRestored = YES;
 	BOOL foreignPublication = !MADCLIStableUnchanged(stableURL, stableSnapshot, hadStable) &&
 							  !MADCLIStableReferencesGeneration(stableURL, root.identifier);
 	if (foreignPublication) {
@@ -356,12 +461,14 @@ BOOL MADCLIRefreshWithReceipt(id<MADDocumentDataProtocol> document,
 		// held the lock.  Restoring our snapshot would discard that publication.
 		stableRestored = NO;
 		manifestRestored = NO;
+		markerRestored = NO;
 	} else {
 		stableRestored = MADCLIRestoreData(stableURL, stableSnapshot, hadStable, &stableRestoreError);
 		manifestRestored = MADCLIRestoreData(manifestURL, manifestSnapshot, hadManifest, &manifestRestoreError);
+		markerRestored = MADCLIRestoreData(markerURL, markerSnapshot, hadMarker, &markerRestoreError);
 	}
-	rollbackError = stableRestoreError ?: manifestRestoreError;
-	BOOL rollbackFailed = !stableRestored || !manifestRestored;
+	rollbackError = stableRestoreError ?: manifestRestoreError ?: markerRestoreError;
+	BOOL rollbackFailed = !stableRestored || !manifestRestored || !markerRestored;
 	if (!rollbackFailed) {
 		[document resetCache];
 		MADCLIRemoveGenerationFiles(cacheDirectory, attemptedGenerations);

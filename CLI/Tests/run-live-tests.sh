@@ -25,14 +25,35 @@ PG_HOST="${MAD_PG_TEST_HOST:-127.0.0.1}"
 PG_PORT="${MAD_PG_TEST_PORT:-5432}"
 PG_USER="${MAD_PG_TEST_USER:-mad}"
 PG_PASSWORD="${MAD_PG_TEST_PASSWORD:-mad_test_pw}"
+PG_DATABASE="${MAD_PG_TEST_DATABASE:-chinook}"
 TDS_HOST="${MAD_TDS_TEST_HOST:-127.0.0.1}"
 TDS_PORT="${MAD_TDS_TEST_PORT:-1433}"
 TDS_USER="${MAD_TDS_TEST_USER:-sa}"
 TDS_PASSWORD="${MAD_TDS_TEST_PASSWORD:-Root1@Root2}"
 
 WORK="$(mktemp -d "${TMPDIR:-/tmp}/mad-live-tests.XXXXXX")"
-trap 'rm -rf "${WORK}"' EXIT
+LIVE_EXTRA_CONTAINERS=""
+MYSQL_MODE_ORIG=""
+cleanup() {
+	if [[ -n "${MYSQL_MODE_ORIG}" ]] && command -v docker >/dev/null 2>&1; then
+		docker exec mad-mysql mysql -uroot -proot -e \
+			"SET GLOBAL sql_mode='${MYSQL_MODE_ORIG}'" >/dev/null 2>&1 || true
+	fi
+	for container in ${LIVE_EXTRA_CONTAINERS}; do
+		docker rm -f "${container}" >/dev/null 2>&1 || true
+	done
+	rm -rf "${WORK}"
+}
+trap cleanup EXIT
 PASS=0; FAIL=0; SKIP=0
+hash_of() {
+	if command -v shasum >/dev/null 2>&1; then
+		shasum -a 256 "$1" | cut -d' ' -f1
+	else
+		sha256sum "$1" | cut -d' ' -f1
+	fi
+}
+
 pass() { PASS=$((PASS+1)); printf 'ok   %s\n' "$1"; }
 fail() { FAIL=$((FAIL+1)); printf 'FAIL %s\n' "$1"; shift; for l in "$@"; do printf '     %s\n' "$l"; done; }
 skip() { SKIP=$((SKIP+1)); printf 'skip %s\n' "$1"; }
@@ -69,6 +90,71 @@ for entry in r["profiles"]:
 PY
 }
 
+# provision_pg_tls CAFILE -- enable a self-signed certificate on the
+# mad-postgres container (idempotent) and write the certificate to CAFILE.
+# Answers 1 when the container or Docker is unavailable.
+provision_pg_tls() {
+	local cafile="$1"
+	command -v docker >/dev/null 2>&1 || return 1
+	docker exec mad-postgres true >/dev/null 2>&1 || return 1
+	docker exec -u root mad-postgres sh -c '
+		if [ ! -f /var/lib/postgresql/data/mad-test-server.crt ]; then
+			openssl req -x509 -newkey rsa:2048 -nodes -days 2 \
+				-keyout /var/lib/postgresql/data/mad-test-server.key \
+				-out /var/lib/postgresql/data/mad-test-server.crt \
+				-subj "/CN=localhost" \
+				-addext "subjectAltName=DNS:localhost,IP:127.0.0.1" >/dev/null 2>&1 || exit 1
+			chown postgres:postgres /var/lib/postgresql/data/mad-test-server.key \
+				/var/lib/postgresql/data/mad-test-server.crt
+			chmod 600 /var/lib/postgresql/data/mad-test-server.key
+		fi
+	' || return 1
+	local ssl
+	ssl="$(docker exec mad-postgres psql -U "${PG_USER}" -d "${PG_DATABASE}" -tAc 'show ssl;' 2>/dev/null)"
+	if [[ "${ssl}" != "on" ]]; then
+		docker exec -u postgres mad-postgres psql -U "${PG_USER}" -d "${PG_DATABASE}" \
+			-tAc "ALTER SYSTEM SET ssl=on" >/dev/null 2>&1 || return 1
+		docker exec -u postgres mad-postgres psql -U "${PG_USER}" -d "${PG_DATABASE}" \
+			-tAc "ALTER SYSTEM SET ssl_cert_file='mad-test-server.crt'" >/dev/null 2>&1 || return 1
+		docker exec -u postgres mad-postgres psql -U "${PG_USER}" -d "${PG_DATABASE}" \
+			-tAc "ALTER SYSTEM SET ssl_key_file='mad-test-server.key'" >/dev/null 2>&1 || return 1
+		docker exec -u postgres mad-postgres psql -U "${PG_USER}" -d "${PG_DATABASE}" \
+			-tAc "SELECT pg_reload_conf()" >/dev/null 2>&1 || return 1
+		sleep 1
+		ssl="$(docker exec mad-postgres psql -U "${PG_USER}" -d "${PG_DATABASE}" -tAc 'show ssl;' 2>/dev/null)"
+		[[ "${ssl}" == "on" ]] || return 1
+	fi
+	docker exec mad-postgres cat /var/lib/postgresql/data/mad-test-server.crt >"${cafile}" || return 1
+	[[ -s "${cafile}" ]]
+}
+
+# start_postgres <name> <port> <certdir-or-empty> -- a disposable server for the
+# transport cases that the main container cannot express.  Answers 1 when it
+# cannot start.
+start_postgres() {
+	local name="$1" port="$2" certdir="${3:-}"
+	command -v docker >/dev/null 2>&1 || return 1
+	docker rm -f "${name}" >/dev/null 2>&1 || true
+	if [[ -n "${certdir}" ]]; then
+		docker run -d --name "${name}" \
+			-e POSTGRES_PASSWORD=mad_test_pw -e POSTGRES_DB=chinook \
+			-p "127.0.0.1:${port}:5432" -v "${certdir}:/certs:ro" \
+			postgres:17-bookworm -c ssl=on \
+			-c ssl_cert_file=/certs/server.crt -c ssl_key_file=/certs/server.key \
+			>/dev/null 2>&1 || return 1
+	else
+		docker run -d --name "${name}" \
+			-e POSTGRES_PASSWORD=mad_test_pw -e POSTGRES_DB=chinook \
+			-p "127.0.0.1:${port}:5432" postgres:17-bookworm >/dev/null 2>&1 || return 1
+	fi
+	local i
+	for i in $(seq 1 30); do
+		docker exec "${name}" psql -U postgres -d chinook -tAc 'select 1' >/dev/null 2>&1 && return 0
+		sleep 2
+	done
+	return 1
+}
+
 echo "mad live standalone checks"
 
 # --- MySQL ----------------------------------------------------------------
@@ -94,6 +180,132 @@ EOF
 			&& pass "MySQL standalone row" || fail "MySQL standalone row"
 	else
 		fail "MySQL standalone row" "$(cat "${WORK}/mysql/err")"
+	fi
+
+	# --- managed transport ----------------------------------------------------
+	# The server's auto-generated CA is the trust anchor.  verify-ca checks the
+	# chain; the loopback target is why verify-full is (correctly) refused.
+	MYSQL_CA="${MAD_MYSQL_TEST_CA:-}"
+	if [[ -z "${MYSQL_CA}" ]] && command -v docker >/dev/null 2>&1; then
+		MYSQL_CA="${WORK}/mysql/ca.pem"
+		docker exec mad-mysql cat /var/lib/mysql/ca.pem >"${MYSQL_CA}" 2>/dev/null \
+			|| { rm -f "${MYSQL_CA}"; MYSQL_CA=""; }
+	fi
+	if [[ -n "${MYSQL_CA}" && -s "${MYSQL_CA}" ]]; then
+		mkdir -p "${WORK}/mysql-verified"
+		cp "${MYSQL_CA}" "${WORK}/mysql-verified/ca.pem"
+		cat > "${WORK}/mysql-verified/sources.json" <<EOF
+{"employees":{"driver":"mysql","host":"${MYSQL_HOST}","port":${MYSQL_PORT},"database":"employees","transport":"verify-ca","ca":"${WORK}/mysql-verified/ca.pem"}}
+EOF
+		provision "${WORK}/mysql-verified/sources.json" "${WORK}/mysql-verified/map.json" \
+			"${WORK}/mysql-verified/secrets" "employees:${MYSQL_USER}:${MYSQL_PASSWORD}"
+		if "${MAD}" run "${WORK}/mysql/q.madql" --bindings "${WORK}/mysql-verified/sources.json" \
+			--credential-map "${WORK}/mysql-verified/map.json" \
+			--credential-dir "${WORK}/mysql-verified/secrets" --json \
+			>"${WORK}/mysql-verified/out.json" 2>"${WORK}/mysql-verified/err"; then
+			python3 -I -c 'import json,sys; d=json.load(open(sys.argv[1])); assert d["rowCount"]==1' "${WORK}/mysql-verified/out.json" \
+				&& pass "MySQL verified transport (verify-ca)" || fail "MySQL verified transport (verify-ca)"
+		else
+			fail "MySQL verified transport (verify-ca)" "$(cat "${WORK}/mysql-verified/err")"
+		fi
+
+		cat > "${WORK}/mysql-verified/require.json" <<EOF
+{"employees":{"driver":"mysql","host":"${MYSQL_HOST}","port":${MYSQL_PORT},"database":"employees","transport":"require"}}
+EOF
+		provision "${WORK}/mysql-verified/require.json" "${WORK}/mysql-verified/require-map.json" \
+			"${WORK}/mysql-verified/require-secrets" "employees:${MYSQL_USER}:${MYSQL_PASSWORD}"
+		if "${MAD}" run "${WORK}/mysql/q.madql" --bindings "${WORK}/mysql-verified/require.json" \
+			--credential-map "${WORK}/mysql-verified/require-map.json" \
+			--credential-dir "${WORK}/mysql-verified/require-secrets" --json \
+			>"${WORK}/mysql-verified/require-out.json" 2>"${WORK}/mysql-verified/require-err"; then
+			pass "MySQL required encryption"
+		else
+			fail "MySQL required encryption" "$(cat "${WORK}/mysql-verified/require-err")"
+		fi
+
+		# The trust anchor is part of the identity by content, not by path.
+		cp "${WORK}/mysql-verified/ca.pem" "${WORK}/mysql-verified/ca-copy.pem"
+		cat > "${WORK}/mysql-verified/copy.json" <<EOF
+{"employees":{"driver":"mysql","host":"${MYSQL_HOST}","port":${MYSQL_PORT},"database":"employees","transport":"verify-ca","ca":"${WORK}/mysql-verified/ca-copy.pem"}}
+EOF
+		FPR_CA="$("${MAD}" sources show employees --bindings "${WORK}/mysql-verified/sources.json" --json 2>/dev/null | python3 -I -c 'import json,sys; print(json.load(sys.stdin)["fingerprint"])')"
+		FPR_COPY="$("${MAD}" sources show employees --bindings "${WORK}/mysql-verified/copy.json" --json 2>/dev/null | python3 -I -c 'import json,sys; print(json.load(sys.stdin)["fingerprint"])')"
+		if [[ -n "${FPR_CA}" && "${FPR_CA}" == "${FPR_COPY}" ]]; then
+			pass "MySQL CA identity follows content, not path"
+		else
+			fail "MySQL CA identity follows content, not path"
+		fi
+
+		openssl req -x509 -newkey rsa:2048 -nodes -days 1 \
+			-keyout "${WORK}/mysql-verified/wrong-key.pem" \
+			-out "${WORK}/mysql-verified/wrong-ca.pem" -subj "/CN=untrusted" >/dev/null 2>&1
+		cat > "${WORK}/mysql-verified/untrusted.json" <<EOF
+{"employees":{"driver":"mysql","host":"${MYSQL_HOST}","port":${MYSQL_PORT},"database":"employees","transport":"verify-ca","ca":"${WORK}/mysql-verified/wrong-ca.pem"}}
+EOF
+		provision "${WORK}/mysql-verified/untrusted.json" "${WORK}/mysql-verified/untrusted-map.json" \
+			"${WORK}/mysql-verified/untrusted-secrets" "employees:${MYSQL_USER}:${MYSQL_PASSWORD}"
+		if "${MAD}" run "${WORK}/mysql/q.madql" --bindings "${WORK}/mysql-verified/untrusted.json" \
+			--credential-map "${WORK}/mysql-verified/untrusted-map.json" \
+			--credential-dir "${WORK}/mysql-verified/untrusted-secrets" --json \
+			>"${WORK}/mysql-verified/untrusted-out.json" 2>"${WORK}/mysql-verified/untrusted-err"; then
+			fail "MySQL untrusted CA is rejected"
+		elif grep -q '"reason":"transport"' "${WORK}/mysql-verified/untrusted-out.json"; then
+			pass "MySQL untrusted CA is rejected"
+		else
+			fail "MySQL untrusted CA is rejected" "$(cat "${WORK}/mysql-verified/untrusted-out.json")"
+		fi
+		FPR_WRONG="$("${MAD}" sources show employees --bindings "${WORK}/mysql-verified/untrusted.json" --json 2>/dev/null | python3 -I -c 'import json,sys; print(json.load(sys.stdin)["fingerprint"])')"
+		if [[ -n "${FPR_WRONG}" && "${FPR_WRONG}" != "${FPR_CA}" ]]; then
+			pass "a different CA has a different endpoint identity"
+		else
+			fail "a different CA has a different endpoint identity"
+		fi
+
+		# Session-aware literals: one source, two leaves.  The second leaf's SQL
+		# is built after the first leaf's session has run; under
+		# NO_BACKSLASH_ESCAPES only that session can escape the backslash.
+		if command -v docker >/dev/null 2>&1 && [[ "${MYSQL_USER}" == "root" && "${MYSQL_PASSWORD}" == "root" ]] && \
+			docker exec mad-mysql mysql -uroot -proot employees -e \
+				"DROP TABLE IF EXISTS mad_escape; CREATE TABLE mad_escape (id INT, label VARCHAR(64)); INSERT INTO mad_escape VALUES (1,'O''Brien'),(1,'C:\\\\temp'),(1,'plain');" >/dev/null 2>&1; then
+			MYSQL_MODE_ORIG="$(docker exec mad-mysql mysql -uroot -proot -N -e 'SELECT @@GLOBAL.sql_mode' 2>/dev/null)"
+			docker exec mad-mysql mysql -uroot -proot -e \
+				"SET GLOBAL sql_mode=CONCAT(@@GLOBAL.sql_mode, ',NO_BACKSLASH_ESCAPES')" >/dev/null 2>&1
+			cat > "${WORK}/mysql/escape.madql" <<'EOF'
+MADQL 1;
+SOURCE employees;
+QUERY first ON employees AS
+  SELECT mad_escape.id AS id, mad_escape.label AS label
+  FROM mad_escape WHERE mad_escape.label = 'O''Brien';
+QUERY second ON employees AS
+  SELECT mad_escape.id AS id, mad_escape.label AS label
+  FROM mad_escape WHERE mad_escape.label = 'C:\temp';
+QUERY joined AS
+  SELECT x.id AS id, x.label AS a_label, y.label AS b_label
+  FROM first AS x INNER JOIN second AS y ON x.id = y.id;
+ROOT joined;
+EOF
+			ESCAPE_OK=1
+			for attempt in 1 2; do
+				if ! "${MAD}" run "${WORK}/mysql/escape.madql" --bindings "${WORK}/mysql/sources.json" \
+					--credential-map "${WORK}/mysql/map.json" --credential-dir "${WORK}/mysql/secrets" --json \
+					>"${WORK}/mysql/escape${attempt}.json" 2>"${WORK}/mysql/escape${attempt}.err"; then
+					ESCAPE_OK=0
+				elif ! python3 -I -c 'import json,sys; d=json.load(open(sys.argv[1])); assert d["rowCount"]==1 and d["rows"][0][1]=="O\u0027Brien" and d["rows"][0][2]=="C:\\temp"' "${WORK}/mysql/escape${attempt}.json"; then
+					ESCAPE_OK=0
+				fi
+			done
+			docker exec mad-mysql mysql -uroot -proot -e "SET GLOBAL sql_mode='${MYSQL_MODE_ORIG}'" >/dev/null 2>&1
+			MYSQL_MODE_ORIG=""
+			if [[ "${ESCAPE_OK}" -eq 1 ]]; then
+				pass "MySQL multi-leaf session-aware literals"
+			else
+				fail "MySQL multi-leaf session-aware literals" "$(cat "${WORK}/mysql/escape2.err" 2>/dev/null)"
+			fi
+		else
+			skip "MySQL multi-leaf session-aware literals (needs the mad-mysql container)"
+		fi
+	else
+		skip "MySQL verified transport (no CA; set MAD_MYSQL_TEST_CA or run the mad-mysql container)"
 	fi
 else
 	skip "MySQL (no server on ${MYSQL_HOST}:${MYSQL_PORT})"
@@ -133,14 +345,51 @@ EOF
 EOF
 		PG_FPR="$("${MAD}" sources show pgdoc --bindings "${WORK}/pg/pgdoc-bindings.json" --json 2>/dev/null \
 			| python3 -I -c 'import json,sys; print(json.load(sys.stdin)["fingerprint"])')"
+		PGDOC_HASH="$(hash_of "${WORK}/pg/pgdoc.mad")"
+		mkdir -p "${WORK}/pg/tmp"
 		printf '{"user":"%s","password":"%s"}\n' "${PG_USER}" "${PG_PASSWORD}" \
-			| "${MAD}" refresh "${WORK}/pg/pgdoc.mad" --host "${PG_HOST}" --port "${PG_PORT}" \
-				--database chinook --transport prefer --credentials-stdin --expect-endpoint "${PG_FPR}" --json \
+			| TMPDIR="${WORK}/pg/tmp" "${MAD}" refresh "${WORK}/pg/pgdoc.mad" \
+				--host "${PG_HOST}" --port "${PG_PORT}" --database chinook \
+				--transport prefer --credentials-stdin --expect-endpoint "${PG_FPR}" --json \
 				>"${WORK}/pg/refresh.json" 2>"${WORK}/pg/refresh.err"
-		if [[ $? -eq 0 ]] && python3 -I -c 'import json,sys; d=json.load(open(sys.argv[1])); assert d["ok"] and d["attempt"]["status"]=="ok"' "${WORK}/pg/refresh.json"; then
-			pass "report refresh endpoint override"
+		if [[ $? -eq 0 ]] && python3 -I -c 'import json,sys; d=json.load(open(sys.argv[1])); assert d["ok"] and d["attempt"]["status"]=="ok" and d["published"]==False' "${WORK}/pg/refresh.json"; then
+			pass "report refresh endpoint override (session preview)"
 		else
-			fail "report refresh endpoint override" "$(cat "${WORK}/pg/refresh.err")"
+			fail "report refresh endpoint override (session preview)" "$(cat "${WORK}/pg/refresh.err")"
+		fi
+		if "${MAD}" result "${WORK}/pg/pgdoc.mad" --json >"${WORK}/pg/override-result.json" 2>/dev/null; then
+			fail "override preview is not published" "the saved document has a result"
+		else
+			grep -q '"code":"E_NO_RESULT"' "${WORK}/pg/override-result.json" \
+				&& pass "override preview is not published" || fail "override preview is not published" "$(cat "${WORK}/pg/override-result.json")"
+		fi
+		if [[ "$(hash_of "${WORK}/pg/pgdoc.mad")" == "${PGDOC_HASH}" ]]; then
+			pass "override refresh leaves the document unchanged"
+		else
+			fail "override refresh leaves the document unchanged"
+		fi
+		if [[ -z "$(find "${WORK}/pg/tmp" -maxdepth 1 -name 'mad-session-*' -print -quit 2>/dev/null)" ]]; then
+			pass "session cache is removed on exit"
+		else
+			fail "session cache is removed on exit"
+		fi
+		# An export with the same override renders the preview without saving or
+		# publishing it.
+		printf '{"user":"%s","password":"%s"}\n' "${PG_USER}" "${PG_PASSWORD}" \
+			| TMPDIR="${WORK}/pg/tmp" "${MAD}" export "${WORK}/pg/pgdoc.mad" --format csv \
+				--out "${WORK}/pg/override.csv" --host "${PG_HOST}" --port "${PG_PORT}" \
+				--database chinook --transport prefer --credentials-stdin \
+				--expect-endpoint "${PG_FPR}" --json \
+				>"${WORK}/pg/export-override.json" 2>"${WORK}/pg/export-override.err"
+		if [[ $? -eq 0 && -s "${WORK}/pg/override.csv" ]]; then
+			pass "export endpoint override renders the preview"
+		else
+			fail "export endpoint override renders the preview" "$(cat "${WORK}/pg/export-override.err")"
+		fi
+		if "${MAD}" result "${WORK}/pg/pgdoc.mad" --json >/dev/null 2>&1; then
+			fail "export override does not publish" "the saved document has a result"
+		else
+			pass "export override does not publish"
 		fi
 
 		printf '{"user":"%s","password":"%s"}\n' "${PG_USER}" "${PG_PASSWORD}" \
@@ -154,6 +403,150 @@ EOF
 		fi
 	else
 		skip "report refresh endpoint override (sample document absent)"
+	fi
+
+	# --- managed transport ----------------------------------------------------
+	PG_CA="${MAD_PG_TEST_CA:-}"
+	if [[ -z "${PG_CA}" ]]; then
+		PG_CA="${WORK}/pg/ca.pem"
+		provision_pg_tls "${PG_CA}" || PG_CA=""
+	fi
+	if [[ -n "${PG_CA}" && -s "${PG_CA}" ]]; then
+		cat > "${WORK}/pg/verified.json" <<EOF
+{"pg":{"driver":"postgres","host":"${PG_HOST}","port":${PG_PORT},"database":"${PG_DATABASE}","transport":"verify-full","ca":"${PG_CA}"}}
+EOF
+		provision "${WORK}/pg/verified.json" "${WORK}/pg/verified-map.json" \
+			"${WORK}/pg/verified-secrets" "pg:${PG_USER}:${PG_PASSWORD}"
+		if "${MAD}" run "${WORK}/pg/q.madql" --bindings "${WORK}/pg/verified.json" \
+			--credential-map "${WORK}/pg/verified-map.json" \
+			--credential-dir "${WORK}/pg/verified-secrets" --json \
+			>"${WORK}/pg/verified-out.json" 2>"${WORK}/pg/verified-err"; then
+			python3 -I -c 'import json,sys; d=json.load(open(sys.argv[1])); assert d["rowCount"]==1' "${WORK}/pg/verified-out.json" \
+				&& pass "PostgreSQL verified transport (verify-full)" || fail "PostgreSQL verified transport (verify-full)"
+		else
+			fail "PostgreSQL verified transport (verify-full)" "$(cat "${WORK}/pg/verified-err")"
+		fi
+
+		openssl req -x509 -newkey rsa:2048 -nodes -days 1 \
+			-keyout "${WORK}/pg/wrong-key.pem" -out "${WORK}/pg/wrong-ca.pem" \
+			-subj "/CN=untrusted" >/dev/null 2>&1
+		cat > "${WORK}/pg/untrusted.json" <<EOF
+{"pg":{"driver":"postgres","host":"${PG_HOST}","port":${PG_PORT},"database":"${PG_DATABASE}","transport":"verify-full","ca":"${WORK}/pg/wrong-ca.pem"}}
+EOF
+		provision "${WORK}/pg/untrusted.json" "${WORK}/pg/untrusted-map.json" \
+			"${WORK}/pg/untrusted-secrets" "pg:${PG_USER}:${PG_PASSWORD}"
+		if "${MAD}" run "${WORK}/pg/q.madql" --bindings "${WORK}/pg/untrusted.json" \
+			--credential-map "${WORK}/pg/untrusted-map.json" \
+			--credential-dir "${WORK}/pg/untrusted-secrets" --json \
+			>"${WORK}/pg/untrusted-out.json" 2>"${WORK}/pg/untrusted-err"; then
+			fail "PostgreSQL untrusted CA is rejected"
+		elif grep -q '"reason":"transport"' "${WORK}/pg/untrusted-out.json"; then
+			pass "PostgreSQL untrusted CA is rejected"
+		else
+			fail "PostgreSQL untrusted CA is rejected" "$(cat "${WORK}/pg/untrusted-out.json")"
+		fi
+
+		# The native app's stdio boundary accepts the same explicit policy.  A
+		# session-only endpoint is a preview (`published: false`) even when the
+		# transport verification succeeds.
+		if [[ -f "${WORK}/pg/pgdoc.mad" ]]; then
+			if python3 -I - "${MAD}" "${WORK}/pg/pgdoc.mad" "${PG_HOST}" "${PG_PORT}" \
+				"${PG_DATABASE}" "${PG_USER}" "${PG_PASSWORD}" "${PG_CA}" <<'PY'
+import json, os, subprocess, sys
+mad, doc, host, port, database, user, password, ca = sys.argv[1:9]
+env = dict(os.environ)
+process = subprocess.Popen([mad, "serve"], stdin=subprocess.PIPE,
+                           stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                           text=True, bufsize=1, env=env)
+request_id = 0
+def call(method, params=None):
+    global request_id
+    request_id += 1
+    process.stdin.write(json.dumps({"id": request_id, "method": method,
+                                    "params": params or {}}) + "\n")
+    process.stdin.flush()
+    line = process.stdout.readline()
+    if not line:
+        raise SystemExit("serve exited: " + process.stderr.read())
+    return json.loads(line)
+opened = call("open", {"path": doc, "host": host, "port": int(port),
+                        "database": database, "transport": "verify-full", "ca": ca})
+assert opened.get("ok"), opened
+handle = opened["result"]["handle"]
+refreshed = call("refresh", {"handle": handle, "credentials": user + ":" + password})
+assert refreshed.get("ok"), refreshed
+assert refreshed["result"]["published"] is False, refreshed
+info = call("document-info", {"handle": handle})
+assert info.get("ok") and info["result"]["sessionResult"] is True, info
+call("shutdown")
+process.wait(timeout=30)
+PY
+			then
+				pass "serve verified transport is a session preview"
+			else
+				fail "serve verified transport is a session preview"
+			fi
+		else
+			skip "serve verified transport (sample document absent)"
+		fi
+
+		# A certificate for another name must be refused before the password is
+		# accepted.  A disposable server presents exactly that certificate.
+		BAD_CERT="${WORK}/pg/bad-cert"
+		mkdir -p "${BAD_CERT}"
+		openssl req -x509 -newkey rsa:2048 -nodes -days 1 \
+			-keyout "${BAD_CERT}/server.key" -out "${BAD_CERT}/server.crt" \
+			-subj "/CN=wrong.example" -addext "subjectAltName=DNS:wrong.example" >/dev/null 2>&1
+		chmod 644 "${BAD_CERT}/server.crt"; chmod 600 "${BAD_CERT}/server.key"
+		if start_postgres mad-postgres-tlsbad 5434 "${BAD_CERT}"; then
+			LIVE_EXTRA_CONTAINERS="mad-postgres-tlsbad"
+			cat > "${WORK}/pg/identity.json" <<EOF
+{"pg":{"driver":"postgres","host":"127.0.0.1","port":5434,"database":"chinook","transport":"verify-full","ca":"${BAD_CERT}/server.crt"}}
+EOF
+			provision "${WORK}/pg/identity.json" "${WORK}/pg/identity-map.json" \
+				"${WORK}/pg/identity-secrets" "pg:postgres:mad_test_pw"
+			if "${MAD}" run "${WORK}/pg/q.madql" --bindings "${WORK}/pg/identity.json" \
+				--credential-map "${WORK}/pg/identity-map.json" \
+				--credential-dir "${WORK}/pg/identity-secrets" --json \
+				>"${WORK}/pg/identity-out.json" 2>"${WORK}/pg/identity-err"; then
+				fail "PostgreSQL certificate identity is rejected"
+			elif grep -q '"reason":"transport"' "${WORK}/pg/identity-out.json"; then
+				pass "PostgreSQL certificate identity is rejected"
+			else
+				fail "PostgreSQL certificate identity is rejected" "$(cat "${WORK}/pg/identity-out.json")"
+			fi
+			docker rm -f mad-postgres-tlsbad >/dev/null 2>&1 || true
+			LIVE_EXTRA_CONTAINERS=""
+		else
+			skip "PostgreSQL certificate identity (could not start a disposable TLS server)"
+		fi
+
+		# A server without TLS must fail a required-encryption request before
+		# authentication.
+		if start_postgres mad-postgres-notls 5435 ""; then
+			LIVE_EXTRA_CONTAINERS="mad-postgres-notls"
+			cat > "${WORK}/pg/notls.json" <<EOF
+{"pg":{"driver":"postgres","host":"127.0.0.1","port":5435,"database":"chinook","transport":"require"}}
+EOF
+			provision "${WORK}/pg/notls.json" "${WORK}/pg/notls-map.json" \
+				"${WORK}/pg/notls-secrets" "pg:postgres:mad_test_pw"
+			if "${MAD}" run "${WORK}/pg/q.madql" --bindings "${WORK}/pg/notls.json" \
+				--credential-map "${WORK}/pg/notls-map.json" \
+				--credential-dir "${WORK}/pg/notls-secrets" --json \
+				>"${WORK}/pg/notls-out.json" 2>"${WORK}/pg/notls-err"; then
+				fail "required encryption is enforced"
+			elif grep -q '"reason":"transport"' "${WORK}/pg/notls-out.json"; then
+				pass "required encryption is enforced"
+			else
+				fail "required encryption is enforced" "$(cat "${WORK}/pg/notls-out.json")"
+			fi
+			docker rm -f mad-postgres-notls >/dev/null 2>&1 || true
+			LIVE_EXTRA_CONTAINERS=""
+		else
+			skip "required encryption is enforced (could not start a disposable no-TLS server)"
+		fi
+	else
+		skip "PostgreSQL verified transport (no CA; set MAD_PG_TEST_CA or run the mad-postgres container)"
 	fi
 else
 	skip "PostgreSQL (no server on ${PG_HOST}:${PG_PORT})"

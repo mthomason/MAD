@@ -69,6 +69,27 @@ NS_ASSUME_NONNULL_BEGIN
 - (nullable NSDictionary<NSString *, id> *)transportConfigurationForQueryIdentifier:(int64_t)queryIdentifier;
 @end
 
+/// Session-only connection overrides.  They change the endpoint a refresh
+/// connects to for this process only; they are never part of the document's
+/// definition, are not written by a save, and do not mark the store dirty.
+/// Query identifier 0 names the document's default database.  A document that
+/// does not conform cannot take an override.
+@protocol MADDocumentSessionConnectionConfiguration <NSObject>
+- (void)setSessionConnection:(nullable MADDatabaseConnection *)connection
+		  forQueryIdentifier:(int64_t)queryIdentifier;
+- (nullable MADDatabaseConnection *)sessionConnectionForQueryIdentifier:(int64_t)queryIdentifier;
+/// YES while any session-only endpoint override is installed.
+@property (readonly, nonatomic) BOOL hasSessionConnectionOverrides;
+@end
+
+/// Session-only derived-file location.  When set, the refresh stages and
+/// publishes its row cache here instead of the document's shared cache
+/// directory, so a preview of unsaved work cannot replace the publication of
+/// the saved definition.  The caller owns the directory and its cleanup.
+@protocol MADDocumentSessionCacheConfiguration <NSObject>
+@property (nonatomic, copy, nullable) NSURL *sessionCacheDirectory;
+@end
+
 @protocol MADDocumentDataProtocol <NSObject>
 @required
 
