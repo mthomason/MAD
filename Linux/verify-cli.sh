@@ -228,39 +228,37 @@ if [[ "${1:-}" == "--live" ]]; then
 		mad sources show "${name}" --bindings "${bindings}" --json 2>/dev/null \
 			| python3 -I -c 'import json,sys; print(json.load(sys.stdin)["fingerprint"])'
 	}
-	refresh_live() { # doc fpr user password rows file port database
+	refresh_live() { # doc fpr user password rows file
 		local doc="$1" fpr="$2" user="$3" password="$4" rows="$5" file="$6"
-		local port="$7" database="$8"
 		printf '{"user":"%s","password":"%s"}\n' "${user}" "${password}" \
-			| mad refresh "${doc}" --host 127.0.0.1 --port "${port}" --database "${database}" \
-				--credentials-stdin --expect-endpoint "${fpr}" --rows "${rows}" \
-				--transport prefer > "${file}" 2>&1
+			| mad refresh "${doc}" --credentials-stdin --expect-endpoint "${fpr}" \
+				--rows "${rows}" --transport prefer > "${file}" 2>&1
 	}
 
-	MYSQL_FPR="$(fingerprint_for mysql mysql 127.0.0.1 13306 employees prefer)"
-	refresh_live "${MYSQL_DOC}" "${MYSQL_FPR}" root root 50 "${WORK}/mysql.txt" 13306 employees
+	# The fixtures name the server `mac`; the container resolves it to the host.
+	MYSQL_FPR="$(fingerprint_for mysql mysql mac 13306 employees prefer)"
+	refresh_live "${MYSQL_DOC}" "${MYSQL_FPR}" root root 50 "${WORK}/mysql.txt"
 	check "refresh MySQL: 50 rows"	grep -q 'refreshed 50 rows' "${WORK}/mysql.txt"
-	TDS_FPR="$(fingerprint_for tds sqlserver 127.0.0.1 1433 AdventureWorksLT2022 prefer)"
-	refresh_live "${TDS_DOC}" "${TDS_FPR}" sa 'Root1@Root2' 20 "${WORK}/tds.txt" 1433 AdventureWorksLT2022
+	TDS_FPR="$(fingerprint_for tds sqlserver mac 1433 AdventureWorksLT2022 prefer)"
+	refresh_live "${TDS_DOC}" "${TDS_FPR}" sa 'Root1@Root2' 20 "${WORK}/tds.txt"
 	check "refresh TDS: 20 rows"	grep -q 'refreshed 20 rows' "${WORK}/tds.txt"
-	POSTGRES_FPR="$(fingerprint_for postgres postgres 127.0.0.1 5432 chinook prefer)"
-	refresh_live "${POSTGRES_DOC}" "${POSTGRES_FPR}" mad mad_test_pw 25 "${WORK}/postgres.txt" 5432 chinook
+	POSTGRES_FPR="$(fingerprint_for postgres postgres mac 5432 chinook prefer)"
+	refresh_live "${POSTGRES_DOC}" "${POSTGRES_FPR}" mad mad_test_pw 25 "${WORK}/postgres.txt"
 	check "refresh Postgres: 25 rows"	grep -q 'refreshed 25 rows' "${WORK}/postgres.txt"
 
 	# A wrong database and an unreachable host must fail in the connection, not
 	# in the parser: the override reached the driver and the endpoint pin held.
-	BAD_DB_FPR="$(fingerprint_for mysql-db mysql 127.0.0.1 13306 definitely_not_a_database prefer)"
+	BAD_DB_FPR="$(fingerprint_for mysql-db mysql mac 13306 definitely_not_a_database prefer)"
 	printf '{"user":"root","password":"root"}\n' \
-		| mad refresh "${MYSQL_DOC}" --host 127.0.0.1 --port 13306 \
-			--database definitely_not_a_database --credentials-stdin \
-			--expect-endpoint "${BAD_DB_FPR}" --rows 5 --transport prefer \
-			> "${WORK}/mysql-database.txt" 2>&1
+		| mad refresh "${MYSQL_DOC}" --database definitely_not_a_database \
+			--credentials-stdin --expect-endpoint "${BAD_DB_FPR}" --rows 5 \
+			--transport prefer > "${WORK}/mysql-database.txt" 2>&1
 	check "MySQL --database override reaches the connection"	grep -q 'E_SOURCE' "${WORK}/mysql-database.txt"
 	BAD_HOST_FPR="$(fingerprint_for mysql-host mysql 192.0.2.1 13306 employees prefer)"
 	printf '{"user":"root","password":"root"}\n' \
-		| mad refresh "${MYSQL_DOC}" --host 192.0.2.1 --port 13306 \
-			--database employees --credentials-stdin --expect-endpoint "${BAD_HOST_FPR}" \
-			--rows 5 --transport prefer > "${WORK}/mysql-host.txt" 2>&1
+		| mad refresh "${MYSQL_DOC}" --host 192.0.2.1 --credentials-stdin \
+			--expect-endpoint "${BAD_HOST_FPR}" --rows 5 --transport prefer \
+			> "${WORK}/mysql-host.txt" 2>&1
 	check "MySQL --host override reaches the connection"	grep -q 'E_SOURCE' "${WORK}/mysql-host.txt"
 
 	# The cross-database composition: one `sourceCredentials` entry per source query.
