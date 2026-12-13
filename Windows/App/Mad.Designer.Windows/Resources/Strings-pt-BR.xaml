@@ -430,4 +430,20 @@
   <sys:String x:Key="Composition.EditConnection">Conexão…</sys:String>
   <sys:String x:Key="Composition.EditConnection.Tooltip">Editar a conexão de banco de dados da fonte selecionada.</sys:String>
   <sys:String x:Key="Composition.EditConnection.Name">Editar a conexão da fonte</sys:String>
+  <sys:String x:Key="Document.State.Dirty">Modificado</sys:String>
+  <sys:String x:Key="Document.State.Preview">Prévia (sessão)</sys:String>
+  <sys:String x:Key="Document.State.Stale">Desatualizado</sys:String>
+  <sys:String x:Key="Document.State.Published">Publicado</sys:String>
+  <sys:String x:Key="Document.State.NeverRefreshed">Não atualizado</sys:String>
+  <sys:String x:Key="Document.Recovered">{0} recuperado</sys:String>
+  <sys:String x:Key="Recovery.Title">Recuperar relatórios não salvos?</sys:String>
+  <sys:String x:Key="Recovery.Message">{0} relatório(s) não salvo(s) podem ser recuperados. Os documentos originais não foram modificados.</sys:String>
+  <sys:String x:Key="Recovery.Recover">Recuperar</sys:String>
+  <sys:String x:Key="Recovery.Discard">Descartar</sys:String>
+  <sys:String x:Key="Recovery.Later">Decidir depois</sys:String>
+  <sys:String x:Key="Document.Close.Title">Salvar alterações antes de fechar?</sys:String>
+  <sys:String x:Key="Document.Close.Message">O relatório "{0}" tem alterações não salvas.</sys:String>
+  <sys:String x:Key="Document.Close.Save">Salvar</sys:String>
+  <sys:String x:Key="Document.Close.Discard">Descartar</sys:String>
+  <sys:String x:Key="Document.Close.Cancel">Cancelar</sys:String>
 </ResourceDictionary>

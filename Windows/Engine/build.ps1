@@ -1431,7 +1431,7 @@ $testNames = @(
 	# MAD.  The four suites that need the drivers are wired with them.
 	"MADArchiveManagerTests", "MADCoreLogicTests",
 	"MADDatabaseDriverDispatchTests",
-	"MADHeadlessDocumentTests", "MADDataTableRegressionTests",
+	"MADHeadlessDocumentTests", "MADDataTableRegressionTests", "MADDocumentRecoveryStoreTests",
 	"MADDesignerQueryTests", "MADDesignerViewerTests",
 	"MADDocumentObjectDataReferenceTests", "MADDocumentObjectDataReferenceAggregateTests",
 	"MADDocumentObjectDataReferenceImageTests", "MADDocumentObjectDataReferenceLabelDynamicTests",
@@ -1490,7 +1490,7 @@ if ($LASTEXITCODE -ne 0) { throw "link failed" }
 Write-Host "### CLI (mad.exe)"
 $cliSourceDir = Join-Path $RepoRoot "CLI\Source"
 $cliFlags = @("-fobjc-arc", "-I$cliSourceDir", "-I$Sqlite3Dir", "-I$madSource")
-foreach ($d in @("Core", "Commands", "Output", "Credentials")) {
+foreach ($d in @("Core", "Commands", "Output", "Credentials", "Authoring")) {
 	$cliFlags += "-I$(Join-Path $cliSourceDir $d)"
 }
 foreach ($d in $driverIncludeDirs) { $cliFlags += "-I$d" }

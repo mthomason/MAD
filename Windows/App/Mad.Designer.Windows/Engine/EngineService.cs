@@ -430,9 +430,13 @@ public sealed class EngineService : IAsyncDisposable
         }
 
         var result = await CallAsync("refresh", parameters).ConfigureAwait(false);
+        bool published = result.TryGetProperty("published", out var publishedElement)
+            && (publishedElement.ValueKind == System.Text.Json.JsonValueKind.True
+                || (publishedElement.ValueKind == System.Text.Json.JsonValueKind.Number && publishedElement.GetInt32() != 0));
         return new RefreshResult(
             result.GetProperty("rowCount").GetInt32(),
-            result.GetProperty("elapsed").GetDouble());
+            result.GetProperty("elapsed").GetDouble(),
+            published);
     }
 
     public async Task<string> ExportAsync(int handle, string format, long? query = null)
@@ -468,6 +472,91 @@ public sealed class EngineService : IAsyncDisposable
         if (query is long queryId) parameters["query"] = queryId;
         var result = await CallAsync("node-result", parameters).ConfigureAwait(false);
         return NodeResult.Parse(result);
+    }
+
+    /// <summary>Lists durable recovery sessions.  A null path lists them all.</summary>
+    public async Task<IReadOnlyList<RecoverySessionInfo>> RecoveryListAsync(string? path = null)
+    {
+        var parameters = new Dictionary<string, object?>();
+        if (!string.IsNullOrEmpty(path)) parameters["path"] = path;
+        var result = await CallAsync("recovery-list", parameters).ConfigureAwait(false);
+        var sessions = new List<RecoverySessionInfo>();
+        if (!result.TryGetProperty("sessions", out var list) || list.ValueKind != System.Text.Json.JsonValueKind.Array)
+        {
+            return sessions;
+        }
+        foreach (var e in list.EnumerateArray())
+        {
+            string session = e.TryGetProperty("session", out var sessionElement) && sessionElement.ValueKind == System.Text.Json.JsonValueKind.String
+                ? sessionElement.GetString() ?? "" : "";
+            if (session.Length == 0) continue;
+            string name = e.TryGetProperty("name", out var nameElement) && nameElement.ValueKind == System.Text.Json.JsonValueKind.String
+                ? nameElement.GetString() ?? "" : "";
+            string? sourcePath = e.TryGetProperty("sourcePath", out var sourceElement) && sourceElement.ValueKind == System.Text.Json.JsonValueKind.String
+                ? sourceElement.GetString() : null;
+            string? checkpoint = e.TryGetProperty("checkpoint", out var checkpointElement) && checkpointElement.ValueKind == System.Text.Json.JsonValueKind.String
+                ? checkpointElement.GetString() : null;
+            long revision = e.TryGetProperty("revision", out var revisionElement) && revisionElement.ValueKind == System.Text.Json.JsonValueKind.Number
+                ? revisionElement.GetInt64() : 0;
+            long bytes = e.TryGetProperty("bytes", out var bytesElement) && bytesElement.ValueKind == System.Text.Json.JsonValueKind.Number
+                ? bytesElement.GetInt64() : 0;
+            bool dirty = e.TryGetProperty("dirty", out var dirtyElement)
+                && (dirtyElement.ValueKind == System.Text.Json.JsonValueKind.True
+                    || (dirtyElement.ValueKind == System.Text.Json.JsonValueKind.Number && dirtyElement.GetInt32() != 0));
+            bool live = e.TryGetProperty("live", out var liveElement)
+                && (liveElement.ValueKind == System.Text.Json.JsonValueKind.True
+                    || (liveElement.ValueKind == System.Text.Json.JsonValueKind.Number && liveElement.GetInt32() != 0));
+            bool untitled = e.TryGetProperty("untitled", out var untitledElement)
+                && (untitledElement.ValueKind == System.Text.Json.JsonValueKind.True
+                    || (untitledElement.ValueKind == System.Text.Json.JsonValueKind.Number && untitledElement.GetInt32() != 0));
+            DateTimeOffset updated = DateTimeOffset.MinValue;
+            if (e.TryGetProperty("updatedAt", out var updatedElement) && updatedElement.ValueKind == System.Text.Json.JsonValueKind.String)
+            {
+                DateTimeOffset.TryParse(updatedElement.GetString(), out updated);
+            }
+            sessions.Add(new RecoverySessionInfo(session, name, untitled, sourcePath, revision, dirty,
+                updated, bytes, checkpoint, live));
+        }
+        return sessions;
+    }
+
+    /// <summary>Writes a checkpoint of the working definition for a handle.</summary>
+    public async Task<RecoveryCheckpointResult> RecoveryCheckpointAsync(int handle)
+    {
+        var result = await CallAsync("recovery-checkpoint", new Dictionary<string, object?> { ["handle"] = handle }).ConfigureAwait(false);
+        string session = result.TryGetProperty("session", out var sessionElement) && sessionElement.ValueKind == System.Text.Json.JsonValueKind.String
+            ? sessionElement.GetString() ?? "" : "";
+        long revision = result.TryGetProperty("revision", out var revisionElement) && revisionElement.ValueKind == System.Text.Json.JsonValueKind.Number
+            ? revisionElement.GetInt64() : 0;
+        long bytes = result.TryGetProperty("bytes", out var bytesElement) && bytesElement.ValueKind == System.Text.Json.JsonValueKind.Number
+            ? bytesElement.GetInt64() : 0;
+        string? checkpoint = result.TryGetProperty("checkpoint", out var checkpointElement) && checkpointElement.ValueKind == System.Text.Json.JsonValueKind.String
+            ? checkpointElement.GetString() : null;
+        bool unchanged = result.TryGetProperty("unchanged", out var unchangedElement)
+            && unchangedElement.ValueKind == System.Text.Json.JsonValueKind.True;
+        return new RecoveryCheckpointResult(session, revision, bytes, checkpoint, unchanged);
+    }
+
+    /// <summary>Removes one recovery session's checkpoints.</summary>
+    public async Task RecoveryDiscardAsync(string session)
+    {
+        await CallAsync("recovery-discard", new Dictionary<string, object?> { ["session"] = session }).ConfigureAwait(false);
+    }
+
+    /// <summary>Resolves a checkpoint path for a recovery session.</summary>
+    public async Task<RecoveryRecoverResult> RecoveryRecoverAsync(string session)
+    {
+        var result = await CallAsync("recovery-recover", new Dictionary<string, object?> { ["session"] = session }).ConfigureAwait(false);
+        string checkpoint = result.GetProperty("checkpoint").GetString() ?? "";
+        string name = result.TryGetProperty("name", out var nameElement) && nameElement.ValueKind == System.Text.Json.JsonValueKind.String
+            ? nameElement.GetString() ?? "" : "";
+        string? sourcePath = result.TryGetProperty("sourcePath", out var sourceElement) && sourceElement.ValueKind == System.Text.Json.JsonValueKind.String
+            ? sourceElement.GetString() : null;
+        long revision = result.TryGetProperty("revision", out var revisionElement) && revisionElement.ValueKind == System.Text.Json.JsonValueKind.Number
+            ? revisionElement.GetInt64() : 0;
+        long bytes = result.TryGetProperty("bytes", out var bytesElement) && bytesElement.ValueKind == System.Text.Json.JsonValueKind.Number
+            ? bytesElement.GetInt64() : 0;
+        return new RecoveryRecoverResult(session, name, sourcePath, checkpoint, revision, bytes);
     }
 
     public async Task<int> TestConnectionAsync(ConnectionSpec spec)

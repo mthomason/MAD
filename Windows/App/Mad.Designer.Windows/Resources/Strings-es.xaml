@@ -430,4 +430,20 @@
   <sys:String x:Key="Composition.EditConnection">Conexión…</sys:String>
   <sys:String x:Key="Composition.EditConnection.Tooltip">Editar la conexión de base de datos de la fuente seleccionada.</sys:String>
   <sys:String x:Key="Composition.EditConnection.Name">Editar la conexión de la fuente</sys:String>
+  <sys:String x:Key="Document.State.Dirty">Modificado</sys:String>
+  <sys:String x:Key="Document.State.Preview">Vista previa (sesión)</sys:String>
+  <sys:String x:Key="Document.State.Stale">Desactualizado</sys:String>
+  <sys:String x:Key="Document.State.Published">Publicado</sys:String>
+  <sys:String x:Key="Document.State.NeverRefreshed">Sin actualizar</sys:String>
+  <sys:String x:Key="Document.Recovered">{0} recuperado</sys:String>
+  <sys:String x:Key="Recovery.Title">¿Recuperar informes sin guardar?</sys:String>
+  <sys:String x:Key="Recovery.Message">Se pueden recuperar {0} informe(s) sin guardar. Los documentos originales no se modificaron.</sys:String>
+  <sys:String x:Key="Recovery.Recover">Recuperar</sys:String>
+  <sys:String x:Key="Recovery.Discard">Descartar</sys:String>
+  <sys:String x:Key="Recovery.Later">Decidir más tarde</sys:String>
+  <sys:String x:Key="Document.Close.Title">¿Guardar los cambios antes de cerrar?</sys:String>
+  <sys:String x:Key="Document.Close.Message">El informe "{0}" tiene cambios sin guardar.</sys:String>
+  <sys:String x:Key="Document.Close.Save">Guardar</sys:String>
+  <sys:String x:Key="Document.Close.Discard">Descartar</sys:String>
+  <sys:String x:Key="Document.Close.Cancel">Cancelar</sys:String>
 </ResourceDictionary>

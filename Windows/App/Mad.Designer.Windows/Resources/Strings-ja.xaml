@@ -430,4 +430,20 @@
   <sys:String x:Key="Composition.EditConnection">接続…</sys:String>
   <sys:String x:Key="Composition.EditConnection.Tooltip">選択したソースのデータベース接続を編集します。</sys:String>
   <sys:String x:Key="Composition.EditConnection.Name">ソース接続の編集</sys:String>
+  <sys:String x:Key="Document.State.Dirty">変更済み</sys:String>
+  <sys:String x:Key="Document.State.Preview">プレビュー（セッション）</sys:String>
+  <sys:String x:Key="Document.State.Stale">古い</sys:String>
+  <sys:String x:Key="Document.State.Published">公開済み</sys:String>
+  <sys:String x:Key="Document.State.NeverRefreshed">未更新</sys:String>
+  <sys:String x:Key="Document.Recovered">{0} を復元しました</sys:String>
+  <sys:String x:Key="Recovery.Title">未保存のレポートを復元しますか？</sys:String>
+  <sys:String x:Key="Recovery.Message">未保存のレポートが {0} 件あります。元のドキュメントは変更されていません。</sys:String>
+  <sys:String x:Key="Recovery.Recover">復元</sys:String>
+  <sys:String x:Key="Recovery.Discard">破棄</sys:String>
+  <sys:String x:Key="Recovery.Later">後で決める</sys:String>
+  <sys:String x:Key="Document.Close.Title">閉じる前に変更を保存しますか？</sys:String>
+  <sys:String x:Key="Document.Close.Message">レポート「{0}」には未保存の変更があります。</sys:String>
+  <sys:String x:Key="Document.Close.Save">保存</sys:String>
+  <sys:String x:Key="Document.Close.Discard">破棄</sys:String>
+  <sys:String x:Key="Document.Close.Cancel">キャンセル</sys:String>
 </ResourceDictionary>

@@ -16,6 +16,7 @@
 #import "MADStoreLegacyConverter.h"
 
 #import <MAD/MAD.h>
+#import <MAD/MADDocumentRecoveryStore.h>
 #import <MADFoundation/MADApplication.h>
 #import <MADFoundation/MADURLFactory.h>
 #import <MADAPI/MADDatabaseDriverRegistry.h>
@@ -30,6 +31,8 @@
 @property (nonatomic, strong, readwrite) MADMacAboutWindowController *aboutWindowController;
 @property (nonatomic, strong, nullable) NSMenu *openRecentMenu;
 @property (nonatomic, strong, nullable) NSMenuItem *openRecentMenuItem;
+
+- (BOOL)offerRecoveryIfNeeded;
 
 @end
 
@@ -47,6 +50,61 @@ static NSMenuItem *MADAddMenuItem(NSMenu *menu, NSString *title, SEL action, NSS
 }
 
 @implementation MADMacAppDelegate
+
+#pragma mark - Recovery
+
+- (BOOL)offerRecoveryIfNeeded {
+	MADDocumentRecoveryStore *store = [MADDocumentRecoveryStore defaultStore];
+	NSArray<MADRecoverySession *> *all = [store sessionsWithError: NULL];
+	NSMutableArray<MADRecoverySession *> *sessions = [NSMutableArray array];
+	for (MADRecoverySession *session in all) {
+		if (!session.live && session.checkpointURL != nil) [sessions addObject: session];
+	}
+	if (sessions.count == 0) return NO;
+
+	NSAlert *alert = [[NSAlert alloc] init];
+	alert.messageText = NSLocalizedString(@"Recover unsaved reports?", @"Recovery prompt title.");
+	MADRecoverySession *first = sessions.firstObject;
+	alert.informativeText = [NSString stringWithFormat:
+		NSLocalizedString(@"%lu unsaved report%@ can be recovered. The most recent is \"%@\", last changed %@. The original documents were not modified.",
+						  @"Recovery prompt detail."),
+		(unsigned long)sessions.count, sessions.count == 1 ? @"" : @"s",
+		first.displayName ?: NSLocalizedString(@"Untitled", @"An unnamed report."),
+		[NSDateFormatter localizedStringFromDate: first.updatedAt
+									   dateStyle: NSDateFormatterMediumStyle
+									   timeStyle: NSDateFormatterShortStyle]];
+	[alert addButtonWithTitle: NSLocalizedString(@"Recover", @"Recovery prompt: recover the checkpoints.")];
+	[alert addButtonWithTitle: NSLocalizedString(@"Discard", @"Recovery prompt: discard the checkpoints.")];
+	[alert addButtonWithTitle: NSLocalizedString(@"Decide Later", @"Recovery prompt: leave the checkpoints for later.")];
+	NSModalResponse response = [alert runModal];
+	if (response == NSAlertSecondButtonReturn) {
+		for (MADRecoverySession *session in sessions) {
+			[store discardSession: session error: NULL];
+		}
+		return NO;
+	}
+	if (response != NSAlertFirstButtonReturn) return NO;
+
+	NSDocumentController *controller = [NSDocumentController sharedDocumentController];
+	BOOL openedAny = NO;
+	for (MADRecoverySession *session in sessions) {
+		NSError *error = nil;
+		MADMacDocument *document = [[MADMacDocument alloc] initWithContentsOfURL: session.checkpointURL
+																		  ofType: @"com.everydayapps.mad"
+																		   error: &error];
+		if (document == nil) {
+			NSLog(@"Recovery: %@ could not be opened: %@", session.displayName, error.localizedDescription);
+			continue;
+		}
+		[document adoptRecoveredSession: session store: store];
+		[controller addDocument: document];
+		[document makeWindowControllers];
+		[document showWindows];
+		openedAny = YES;
+	}
+	return openedAny;
+}
+
 
 - (void)applicationWillFinishLaunching:(NSNotification *) __unused notification {
 	(void)[[MADMacDocumentController alloc] init];
@@ -66,7 +124,8 @@ static NSMenuItem *MADAddMenuItem(NSMenu *menu, NSString *title, SEL action, NSS
 	// this app ships an icon-bearing one, so drop the stock duplicate.
 	[self removeStockOpenRecentMenu];
 	[NSApp activateIgnoringOtherApps:YES];
-	if ([NSDocumentController sharedDocumentController].documents.count == 0) {
+	BOOL recovered = [self offerRecoveryIfNeeded];
+	if (!recovered && [NSDocumentController sharedDocumentController].documents.count == 0) {
 		[[NSDocumentController sharedDocumentController] openDocument:nil];
 	}
 }

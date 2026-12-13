@@ -22,7 +22,7 @@ extern NSNotificationName const MADMacDocumentDidRefreshNotification;
 /// a real store mutation that is saved; selection itself has no other side effect.
 extern NSNotificationName const MADMacDocumentDidSelectQueryNotification;
 
-@class MADCredential, MADDatabaseConnection;
+@class MADCredential, MADDatabaseConnection, MADRecoverySession, MADDocumentRecoveryStore;
 
 @interface MADMacDocument : NSDocument <MADocumentDesignerProtocol>
 
@@ -120,6 +120,19 @@ extern NSNotificationName const MADMacDocumentDidSelectQueryNotification;
 
 /// In-memory session credentials for the active document (used before or in addition to Keychain lookup).
 @property (nonatomic, strong, nullable) MADCredential *sessionCredentials;
+
+/// The durable recovery session covering this document's unsaved work.  It is
+/// separate from the saved file: checkpoints go to the application recovery
+/// directory, and an explicit save retires the session.
+@property (nonatomic, strong, nullable) MADRecoverySession *recoverySession;
+
+/// Adopts a recovered session and marks the document dirty so closing asks to
+/// save it.  The checkpoint itself is never overwritten by a save.
+- (void)adoptRecoveredSession:(MADRecoverySession *)session
+						store:(MADDocumentRecoveryStore *)store;
+
+/// Writes a checkpoint now when the working definition is dirty.
+- (BOOL)checkpointRecoveryNow:(NSError * _Nullable __autoreleasing *)error;
 
 /// Adopts an already-created MADHeadlessDocument (e.g., from MADMacConnectionWindowController).
 - (void)adoptHeadlessDocument:(MADHeadlessDocument *)headlessDocument;

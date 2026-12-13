@@ -429,4 +429,20 @@
   <sys:String x:Key="Composition.EditConnection">Connection…</sys:String>
   <sys:String x:Key="Composition.EditConnection.Tooltip">Edit the selected source's database connection.</sys:String>
   <sys:String x:Key="Composition.EditConnection.Name">Edit source connection</sys:String>
+  <sys:String x:Key="Document.State.Dirty">Modified</sys:String>
+  <sys:String x:Key="Document.State.Preview">Preview (session)</sys:String>
+  <sys:String x:Key="Document.State.Stale">Out of date</sys:String>
+  <sys:String x:Key="Document.State.Published">Published</sys:String>
+  <sys:String x:Key="Document.State.NeverRefreshed">Not refreshed</sys:String>
+  <sys:String x:Key="Document.Recovered">Recovered {0}</sys:String>
+  <sys:String x:Key="Recovery.Title">Recover unsaved reports?</sys:String>
+  <sys:String x:Key="Recovery.Message">{0} unsaved report(s) can be recovered. The original documents were not modified.</sys:String>
+  <sys:String x:Key="Recovery.Recover">Recover</sys:String>
+  <sys:String x:Key="Recovery.Discard">Discard</sys:String>
+  <sys:String x:Key="Recovery.Later">Decide Later</sys:String>
+  <sys:String x:Key="Document.Close.Title">Save changes before closing?</sys:String>
+  <sys:String x:Key="Document.Close.Message">The report "{0}" has unsaved changes.</sys:String>
+  <sys:String x:Key="Document.Close.Save">Save</sys:String>
+  <sys:String x:Key="Document.Close.Discard">Discard</sys:String>
+  <sys:String x:Key="Document.Close.Cancel">Cancel</sys:String>
 </ResourceDictionary>

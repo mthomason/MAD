@@ -6,6 +6,8 @@
 //
 
 #import "MADMacDocument.h"
+#import <MAD/MADDocumentRecoveryStore.h>
+#import <MADFoundation/MADSHA256.h>
 #import "MADMacWindowController.h"
 
 #import <MADFoundation/MADCredential.h>
@@ -61,6 +63,10 @@ NSNotificationName const MADMacDocumentDidSelectQueryNotification = @"MADMacDocu
 /// string.  Kept apart from `sessionCredentials` so one source's password is never
 /// offered to another source.
 @property (nonatomic, strong) NSMutableDictionary<NSString *, MADCredential *> *sourceSessionCredentials;
+@property (nonatomic, strong) MADDocumentRecoveryStore *recoveryStore;
+@property (nonatomic, strong, nullable) NSTimer *recoveryTimer;
+@property (nonatomic, strong, nullable) NSDate *lastMutatedAt;
+@property (nonatomic, strong, nullable) NSDate *dirtySince;
 
 - (void)refreshComposedDataWithDocument:(MADHeadlessDocument *)document
 							completion:(void (^)(BOOL success, NSError * _Nullable error))completion;
@@ -69,6 +75,11 @@ NSNotificationName const MADMacDocumentDidSelectQueryNotification = @"MADMacDocu
 - (void)persistAfterLayoutCreation;
 - (void)noteRecentDocumentURL:(nullable NSURL *)url;
 - (void)updateWindowRepresentations;
+- (void)beginRecoverySession;
+- (void)scheduleRecoveryCheckpoint;
+- (void)recoveryTimerFired:(NSTimer *)timer;
+- (BOOL)writeRecoveryCheckpoint:(NSError * _Nullable __autoreleasing *)error;
+- (void)discardRecoverySession;
 
 @end
 
@@ -227,6 +238,7 @@ NSNotificationName const MADMacDocumentDidSelectQueryNotification = @"MADMacDocu
 
 - (void)persistAfterLayoutCreation {
 	[self updateChangeCount:NSChangeDone];
+	[self scheduleRecoveryCheckpoint];
 	[_headlessDocument invalidateQueryAndModelCaches];
 	NSError *saveError = nil;
 	if ([self requiresComposedStore]) {
@@ -434,6 +446,7 @@ NSNotificationName const MADMacDocumentDidSelectQueryNotification = @"MADMacDocu
 	}
 	[self rebuildSectionsLayout];
 	[self updateWindowRepresentations];
+	[self beginRecoverySession];
 }
 
 - (BOOL)readFromURL:(NSURL *)url ofType:(NSString *) __unused typeName error:(NSError * __autoreleasing *)outError {
@@ -446,6 +459,9 @@ NSNotificationName const MADMacDocumentDidSelectQueryNotification = @"MADMacDocu
 	[self rebuildSectionsLayout];
 	[self noteRecentDocumentURL:url];
 	[self updateWindowRepresentations];
+	if (![url.path containsString:@"/Recovery/"]) {
+		[self beginRecoverySession];
+	}
 	return YES;
 }
 
@@ -466,6 +482,10 @@ originalContentsURL:(NSURL *) __unused absoluteOriginalContentsURL
 	BOOL wrote = [_headlessDocument writeToURL:url reproducible:NO error:outError];
 	if (wrote) {
 		[self noteRecentDocumentURL:url];
+		// The explicit save owns the new bytes; the session covering the
+		// unsaved work is retired and a clean one follows the written file.
+		[self discardRecoverySession];
+		[self beginRecoverySession];
 	}
 	return wrote;
 }
@@ -602,6 +622,7 @@ originalContentsURL:(NSURL *) __unused absoluteOriginalContentsURL
 
 - (void)notifyDocumentMutated {
 	[self updateChangeCount:NSChangeDone];
+	[self scheduleRecoveryCheckpoint];
 	[_headlessDocument invalidateQueryAndModelCaches];
 	[self rebuildSectionsLayout];
 	NSError *saveError = nil;
@@ -1119,6 +1140,110 @@ originalContentsURL:(NSURL *) __unused absoluteOriginalContentsURL
 							  toURL:url
 							options:MADReportExportOptionsNone
 							  error:error];
+}
+
+#pragma mark - Recovery
+
+static NSString *MADMacDocumentDigest(NSURL *url) {
+	NSData *data = url != nil ? [NSData dataWithContentsOfURL: url options: 0 error: NULL] : nil;
+	return data != nil ? [MADSHA256 hexStringForDigest: [MADSHA256 digestOfData: data]] : nil;
+}
+
+- (void)beginRecoverySession {
+	if (_headlessDocument == nil) return;
+	if (self.recoveryStore == nil) self.recoveryStore = [MADDocumentRecoveryStore defaultStore];
+	if (self.recoverySession != nil) {
+		[self.recoveryStore discardSession: self.recoverySession error: NULL];
+	}
+	NSString *name = self.fileURL.lastPathComponent.stringByDeletingPathExtension;
+	if (name.length == 0) name = NSLocalizedString(@"Untitled", @"An unnamed report.");
+	self.recoverySession = [self.recoveryStore beginSessionForDocumentURL: self.fileURL
+																	name: name
+															  baseDigest: MADMacDocumentDigest(self.fileURL)
+																   error: NULL];
+	self.lastMutatedAt = nil;
+	self.dirtySince = nil;
+	if (self.managedObjectContext.hasChanges) [self scheduleRecoveryCheckpoint];
+}
+
+- (void)scheduleRecoveryCheckpoint {
+	if (self.recoverySession == nil) [self beginRecoverySession];
+	NSDate *now = [NSDate date];
+	self.lastMutatedAt = now;
+	if (self.dirtySince == nil) self.dirtySince = now;
+	[self.recoveryTimer invalidate];
+	self.recoveryTimer = [NSTimer scheduledTimerWithTimeInterval: 5.0
+														  target: self
+														selector: @selector(recoveryTimerFired:)
+														userInfo: nil
+														 repeats: YES];
+}
+
+- (void)recoveryTimerFired:(NSTimer *)timer {
+	if (self.managedObjectContext == nil || !self.managedObjectContext.hasChanges) {
+		[timer invalidate];
+		self.recoveryTimer = nil;
+		self.dirtySince = nil;
+		return;
+	}
+	NSTimeInterval now = [NSDate date].timeIntervalSince1970;
+	NSTimeInterval idle = now - self.lastMutatedAt.timeIntervalSince1970;
+	NSTimeInterval dirtyFor = now - self.dirtySince.timeIntervalSince1970;
+	if (idle >= 5.0 || dirtyFor >= 60.0) {
+		[self writeRecoveryCheckpoint: NULL];
+		self.lastMutatedAt = [NSDate date];
+		if (dirtyFor >= 60.0) self.dirtySince = [NSDate date];
+	}
+}
+
+- (BOOL)writeRecoveryCheckpoint:(NSError **)error {
+	if (self.recoverySession == nil) [self beginRecoverySession];
+	if (self.recoverySession == nil || _headlessDocument == nil) {
+		if (error) *error = [NSError errorWithDomain: MADDocumentRecoveryErrorDomain
+												code: MADDocumentRecoveryErrorInvalidSession
+											userInfo: @{ NSLocalizedDescriptionKey:
+															 @"No recovery session is open." }];
+		return NO;
+	}
+	NSUInteger revision = self.managedObjectContext.changeRevision;
+	BOOL dirty = self.managedObjectContext.hasChanges;
+	if (!dirty && self.recoverySession.checkpointURL != nil &&
+		self.recoverySession.revision == (NSInteger)revision) {
+		return YES;
+	}
+	return [self.recoveryStore checkpointDocument: (id<MADRecoveryWritableDocument>)_headlessDocument
+										  session: self.recoverySession
+										 revision: (NSInteger)revision
+											dirty: dirty
+											error: error];
+}
+
+- (BOOL)checkpointRecoveryNow:(NSError **)error {
+	return [self writeRecoveryCheckpoint: error];
+}
+
+- (void)discardRecoverySession {
+	[self.recoveryTimer invalidate];
+	self.recoveryTimer = nil;
+	if (self.recoverySession != nil && self.recoveryStore != nil) {
+		[self.recoveryStore discardSession: self.recoverySession error: NULL];
+	}
+	self.recoverySession = nil;
+	self.lastMutatedAt = nil;
+	self.dirtySince = nil;
+}
+
+- (void)adoptRecoveredSession:(MADRecoverySession *)session
+						store:(MADDocumentRecoveryStore *)store {
+	self.recoveryStore = store;
+	self.recoverySession = session;
+	[self updateChangeCount: NSChangeDone];
+	[self scheduleRecoveryCheckpoint];
+}
+
+- (void)close {
+	[self discardRecoverySession];
+	[super close];
 }
 
 @end

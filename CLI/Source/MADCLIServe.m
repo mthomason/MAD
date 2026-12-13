@@ -41,6 +41,7 @@
 #import <MAD/MADDocumentDataProtocol.h>
 #import <MAD/MADDocumentRenderProtocol.h>
 #import <MAD/MADHeadlessDocument.h>
+#import <MAD/MADDocumentRecoveryStore.h>
 #import <MAD/MADQLError.h>
 #import <MAD/MADOperationRefresh.h>
 #import <MAD/MADQueryFull.h>
@@ -165,6 +166,11 @@ static NSString * const MADCLIServeMethodImportChild	= @"import-child";
 static NSString * const MADCLIServeMethodConvert		= @"convert";
 static NSString * const MADCLIServeMethodSetRootOutputs	= @"set-root-outputs";
 static NSString * const MADCLIServeMethodCreateEmpty	= @"create-empty";
+static NSString * const MADCLIServeMethodRecoveryList		= @"recovery-list";
+static NSString * const MADCLIServeMethodRecoveryCheckpoint	= @"recovery-checkpoint";
+static NSString * const MADCLIServeMethodRecoveryDiscard	= @"recovery-discard";
+static NSString * const MADCLIServeMethodRecoveryClose		= @"recovery-close";
+static NSString * const MADCLIServeMethodRecoveryRecover	= @"recovery-recover";
 
 #pragma mark - Session state
 
@@ -196,10 +202,44 @@ static NSString * const MADCLIServeMethodCreateEmpty	= @"create-empty";
 /// The session-only endpoint override installed at open, when there is one.
 /// It follows the session across an explicit Save As.
 @property (nonatomic, strong, nullable) MADDatabaseConnection *sessionConnection;
+/// The durable recovery session for this handle.  A checkpoint is the working
+/// store archived to the recovery directory; it is never the saved document.
+@property (nonatomic, strong, nullable) MADRecoverySession *recoverySession;
+@property (nonatomic, strong) MADDocumentRecoveryStore *recoveryStore;
+@property (nonatomic, copy, nullable) NSString *recoveryError;
 @end
 
 @implementation MADCLIServeDocument
 @end
+
+static void MADCLIServeBeginRecovery(MADCLIServeDocument *entry) {
+	if (entry.recoveryStore == nil) entry.recoveryStore = [MADDocumentRecoveryStore defaultStore];
+	NSError *error = nil;
+	NSString *name = entry.sourceURL.lastPathComponent.stringByDeletingPathExtension ?: @"Untitled";
+	entry.recoverySession = [entry.recoveryStore beginSessionForDocumentURL: entry.sourceURL
+																	 name: name
+															   baseDigest: entry.sourceDigest
+																	error: &error];
+	entry.recoveryError = error.localizedDescription;
+}
+
+static void MADCLIServeRestartRecovery(MADCLIServeDocument *entry) {
+	if (entry.recoverySession != nil && entry.recoveryStore != nil) {
+		[entry.recoveryStore discardSession: entry.recoverySession error: NULL];
+	}
+	entry.recoverySession = nil;
+	entry.recoveryError = nil;
+}
+
+static NSDictionary *MADCLIServeRecoveryInfo(MADCLIServeDocument *entry) {
+	NSMutableDictionary *info = [NSMutableDictionary dictionary];
+	info[@"session"] = entry.recoverySession.sessionID ?: [NSNull null];
+	info[@"revision"] = @(entry.recoverySession.revision);
+	info[@"checkpoint"] = entry.recoverySession.checkpointURL.path ?: [NSNull null];
+	info[@"bytes"] = @(entry.recoverySession.byteCount);
+	if (entry.recoveryError.length > 0) info[@"error"] = entry.recoveryError;
+	return info;
+}
 
 #pragma mark - Line and JSON plumbing
 
@@ -1450,6 +1490,7 @@ static void MADCLIServeWriteCopy(NSDictionary *params, NSMutableDictionary <NSNu
 	// This holds for every document class, not only the headless one.
 	if (writingSource && !protocolDocument.storeContext.hasChanges) {
 		NSDictionary *attributes = [[NSFileManager defaultManager] attributesOfItemAtPath: outURL.path error: NULL];
+		MADCLIServeRestartRecovery(entry);
 		MADCLIServeWriteResult(requestID, @{
 			@"path": outPath,
 			@"bytes": attributes[NSFileSize] ?: @0,
@@ -1519,6 +1560,9 @@ static void MADCLIServeWriteCopy(NSDictionary *params, NSMutableDictionary <NSNu
 		}
 	}
 
+	// The save is the explicit persistence: the recovery session that covered
+	// the unsaved work is retired, and a clean session follows the new file.
+	MADCLIServeRestartRecovery(entry);
 	NSDictionary *attributes = [[NSFileManager defaultManager] attributesOfItemAtPath: outURL.path error: NULL];
 	MADCLIServeWriteResult(requestID, @{ @"path": outPath, @"bytes": attributes[NSFileSize] ?: @0 });
 }
@@ -2167,7 +2211,134 @@ static void MADCLIServeDocumentInfo(NSDictionary *params, NSMutableDictionary <N
 	info[@"dirty"] = document.storeContext.hasChanges ? @YES : @NO;
 	info[@"sessionResult"] = entry.sessionCacheURL != nil ? @YES : @NO;
 	info[@"resultStale"] = (hasResult && !MADCLIServeResultIsCurrent(entry, NULL)) ? @YES : @NO;
+	info[@"recovery"] = MADCLIServeRecoveryInfo(entry);
 	MADCLIServeWriteResult(requestID, info);
+}
+
+static void MADCLIServeRecoveryList(NSDictionary *params, id requestID) {
+	MADDocumentRecoveryStore *store = [MADDocumentRecoveryStore defaultStore];
+	NSError *error = nil;
+	NSArray<MADRecoverySession *> *sessions = [store sessionsWithError: &error];
+	if (sessions == nil) {
+		MADCLIServeWriteError(requestID, MADCLIExitDatabaseUnreachable,
+							  error.localizedDescription ?: @"The recovery directory could not be read.");
+		return;
+	}
+	NSString *pathFilter = [params[@"path"] isKindOfClass: [NSString class]]
+		? MADCLIResolveArgumentPath(params[@"path"]) : nil;
+	NSMutableArray *objects = [NSMutableArray array];
+	for (MADRecoverySession *session in sessions) {
+		if (pathFilter.length > 0 && ![session.sourceURL.path isEqualToString: pathFilter]) continue;
+		[objects addObject: @{
+			@"session": session.sessionID,
+			@"name": session.displayName ?: @"Untitled",
+			@"untitled": @(session.sourceURL == nil),
+			@"sourcePath": session.sourceURL.path ?: [NSNull null],
+			@"revision": @(session.revision),
+			@"dirty": @(session.dirty),
+			@"updatedAt": [[NSISO8601DateFormatter new] stringFromDate: session.updatedAt]
+							?: [NSNull null],
+			@"bytes": @(session.byteCount),
+			@"checkpoint": session.checkpointURL.path ?: [NSNull null],
+			@"live": @(session.live),
+		}];
+	}
+	MADCLIServeWriteResult(requestID, @{ @"sessions": objects });
+}
+
+static void MADCLIServeRecoveryCheckpoint(NSDictionary *params, NSMutableDictionary <NSNumber *, MADCLIServeDocument *> *documents, id requestID) {
+	MADCLIServeDocument *entry = MADCLIServeLookup(params, documents, requestID);
+	if (entry == nil) return;
+	if (entry.recoverySession == nil) MADCLIServeBeginRecovery(entry);
+	if (entry.recoverySession == nil) {
+		MADCLIServeWriteError(requestID, MADCLIExitDatabaseUnreachable,
+							  entry.recoveryError ?: @"The recovery session could not be opened.");
+		return;
+	}
+	id <MADDocumentDataProtocol> document = entry.document.document;
+	NSUInteger revision = document.storeContext.changeRevision;
+	BOOL dirty = document.storeContext.hasChanges;
+	if (!dirty && entry.recoverySession.checkpointURL != nil &&
+		entry.recoverySession.revision == (NSInteger)revision) {
+		MADCLIServeWriteResult(requestID, @{ @"unchanged": @YES,
+											 @"session": entry.recoverySession.sessionID,
+											 @"revision": @(revision) });
+		return;
+	}
+	NSError *error = nil;
+	if (![entry.recoveryStore checkpointDocument: (id<MADRecoveryWritableDocument>)document
+										 session: entry.recoverySession
+										revision: (NSInteger)revision
+										   dirty: dirty
+										   error: &error]) {
+		entry.recoveryError = error.localizedDescription;
+		MADCLIServeWriteError(requestID, MADCLIExitDatabaseUnreachable,
+							  error.localizedDescription ?: @"The checkpoint could not be written.");
+		return;
+	}
+	MADCLIServeWriteResult(requestID, @{ @"session": entry.recoverySession.sessionID,
+										 @"revision": @(revision),
+										 @"bytes": @(entry.recoverySession.byteCount),
+										 @"checkpoint": entry.recoverySession.checkpointURL.path ?: @"" });
+}
+
+static void MADCLIServeRecoveryDiscard(NSDictionary *params, NSMutableDictionary <NSNumber *, MADCLIServeDocument *> *documents, id requestID) {
+	MADDocumentRecoveryStore *store = [MADDocumentRecoveryStore defaultStore];
+	NSString *sessionID = [params[@"session"] isKindOfClass: [NSString class]] ? params[@"session"] : nil;
+	MADCLIServeDocument *entry = nil;
+	if (sessionID.length == 0) {
+		entry = MADCLIServeLookup(params, documents, requestID);
+		if (entry == nil) return;
+		sessionID = entry.recoverySession.sessionID;
+	} else if ([params[@"handle"] isKindOfClass: [NSNumber class]]) {
+		entry = documents[params[@"handle"]];
+	}
+	if (sessionID.length == 0) {
+		MADCLIServeWriteError(requestID, MADCLIExitUsage, @"recovery-discard needs a session id.");
+		return;
+	}
+	NSError *error = nil;
+	NSArray<MADRecoverySession *> *sessions = [store sessionsWithError: NULL];
+	MADRecoverySession *target = nil;
+	for (MADRecoverySession *session in sessions) {
+		if ([session.sessionID isEqualToString: sessionID]) { target = session; break; }
+	}
+	if (target != nil && ![store discardSession: target error: &error]) {
+		MADCLIServeWriteError(requestID, MADCLIExitDatabaseUnreachable,
+							  error.localizedDescription ?: @"The recovery session could not be discarded.");
+		return;
+	}
+	if ([entry.recoverySession.sessionID isEqualToString: sessionID]) {
+		entry.recoverySession = nil;
+	}
+	MADCLIServeWriteResult(requestID, @{ @"discarded": @YES, @"session": sessionID });
+}
+
+static void MADCLIServeRecoveryRecover(NSDictionary *params, id requestID) {
+	NSString *sessionID = [params[@"session"] isKindOfClass: [NSString class]] ? params[@"session"] : nil;
+	if (sessionID.length == 0) {
+		MADCLIServeWriteError(requestID, MADCLIExitUsage, @"recovery-recover needs a session id.");
+		return;
+	}
+	MADDocumentRecoveryStore *store = [MADDocumentRecoveryStore defaultStore];
+	NSArray<MADRecoverySession *> *sessions = [store sessionsWithError: NULL];
+	for (MADRecoverySession *session in sessions) {
+		if (![session.sessionID isEqualToString: sessionID]) continue;
+		if (session.checkpointURL == nil) {
+			MADCLIServeWriteError(requestID, MADCLIExitBadDocument, @"The session has no readable checkpoint.");
+			return;
+		}
+		MADCLIServeWriteResult(requestID, @{
+			@"session": session.sessionID,
+			@"name": session.displayName,
+			@"sourcePath": session.sourceURL.path ?: [NSNull null],
+			@"checkpoint": session.checkpointURL.path,
+			@"revision": @(session.revision),
+			@"bytes": @(session.byteCount),
+		});
+		return;
+	}
+	MADCLIServeWriteError(requestID, MADCLIExitBadDocument, @"No such recovery session.");
 }
 
 static void MADCLIServeCreateEmpty(NSDictionary *params, NSMutableDictionary <NSNumber *, MADCLIServeDocument *> *documents, id requestID) {
@@ -3551,6 +3722,15 @@ static BOOL MADCLIServeDispatch(NSDictionary *request, NSMutableDictionary <NSNu
 			MADCLIServeCreate(params, documents, requestID);
 		} else if ([method isEqualToString: MADCLIServeMethodCreateEmpty]) {
 			MADCLIServeCreateEmpty(params, documents, requestID);
+		} else if ([method isEqualToString: MADCLIServeMethodRecoveryList]) {
+			MADCLIServeRecoveryList(params, requestID);
+		} else if ([method isEqualToString: MADCLIServeMethodRecoveryCheckpoint]) {
+			MADCLIServeRecoveryCheckpoint(params, documents, requestID);
+		} else if ([method isEqualToString: MADCLIServeMethodRecoveryDiscard] ||
+				   [method isEqualToString: MADCLIServeMethodRecoveryClose]) {
+			MADCLIServeRecoveryDiscard(params, documents, requestID);
+		} else if ([method isEqualToString: MADCLIServeMethodRecoveryRecover]) {
+			MADCLIServeRecoveryRecover(params, requestID);
 		} else if ([method isEqualToString: MADCLIServeMethodTestConnection]) {
 			MADCLIServeTestConnection(params, documents, requestID);
 		} else if ([method isEqualToString: MADCLIServeMethodConnection]) {

@@ -17,6 +17,8 @@ public partial class MainWindow : Window
     private readonly ICredentialStore _credentials = new WindowsCredentialStore();
     private readonly RecentFilesService _recentFiles = new();
     private readonly MainWindowViewModel _viewModel;
+    private bool _allowClose;
+    private bool _offeringRecovery;
 
     public MainWindow()
     {
@@ -267,9 +269,15 @@ public partial class MainWindow : Window
         }
     }
 
-    protected override void OnContentRendered(EventArgs e)
+    protected override async void OnContentRendered(EventArgs e)
     {
         base.OnContentRendered(e);
+
+        // Offer durable recovery before opening anything.  A recovered checkpoint is a
+        // dirty working document bound to its original path; the original bytes are
+        // unchanged until the user explicitly saves.
+        bool recovered = await OfferRecoveryAsync();
+        if (recovered) return;
 
         // Launch into the empty main window; open a document only when one was
         // passed on the command line (double-click association). No auto-open, no
@@ -277,7 +285,105 @@ public partial class MainWindow : Window
         string? document = FindCommandLineDocument();
         if (document != null)
         {
-            _ = OpenPathAsync(document);
+            await OpenPathAsync(document);
+        }
+    }
+
+    /// <summary>Offers every abandoned session for recovery, discard or later.  A live
+    /// session belongs to another window and is never touched.</summary>
+    private async Task<bool> OfferRecoveryAsync()
+    {
+        if (_offeringRecovery) return false;
+        _offeringRecovery = true;
+        try
+        {
+            IReadOnlyList<RecoverySessionInfo> all = await _engine.RecoveryListAsync();
+            var sessions = all.Where(s => !s.Live && !string.IsNullOrEmpty(s.Checkpoint)).ToList();
+            if (sessions.Count == 0) return false;
+
+            MessageBoxResult answer = MessageBox.Show(this,
+                Localizer.Format("Recovery.Message", sessions.Count),
+                Localizer.Get("Recovery.Title"),
+                MessageBoxButton.YesNoCancel, MessageBoxImage.Question);
+            if (answer == MessageBoxResult.No)
+            {
+                foreach (RecoverySessionInfo session in sessions)
+                {
+                    try { await _engine.RecoveryDiscardAsync(session.Session); } catch { /* best effort cleanup */ }
+                }
+                return false;
+            }
+            if (answer != MessageBoxResult.Yes) return false;
+
+            bool openedAny = false;
+            foreach (RecoverySessionInfo session in sessions)
+            {
+                try
+                {
+                    RecoveryRecoverResult recovered = await _engine.RecoveryRecoverAsync(session.Session);
+                    await OpenPathAsync(recovered.Checkpoint);
+                    if (!_viewModel.Document.HasDocument) continue;
+                    var adopted = session with { SourcePath = recovered.SourcePath, Checkpoint = recovered.Checkpoint };
+                    _viewModel.Document.AdoptRecovered(adopted);
+                    openedAny = true;
+                }
+                catch (Exception exception)
+                {
+                    _viewModel.Document.ReportFailure(exception.Message);
+                }
+            }
+            return openedAny;
+        }
+        finally
+        {
+            _offeringRecovery = false;
+        }
+    }
+
+    protected override void OnClosing(CancelEventArgs e)
+    {
+        if (_allowClose || _viewModel.Document is not { HasDocument: true } document)
+        {
+            base.OnClosing(e);
+            return;
+        }
+        e.Cancel = true;
+        _ = PromptCloseAsync(document);
+    }
+
+    private async Task PromptCloseAsync(DocumentViewModel document)
+    {
+        try
+        {
+            await document.RefreshStateAsync();
+            if (!document.HasUnsavedChanges)
+            {
+                await document.DiscardRecoveryAsync();
+                _allowClose = true;
+                Close();
+                return;
+            }
+            MessageBoxResult answer = MessageBox.Show(this,
+                Localizer.Format("Document.Close.Message", document.FileName),
+                Localizer.Get("Document.Close.Title"),
+                MessageBoxButton.YesNoCancel, MessageBoxImage.Warning);
+            if (answer == MessageBoxResult.Cancel) return;
+            if (answer == MessageBoxResult.Yes)
+            {
+                await document.SaveAsync();
+                if (document.HasError || document.HasUnsavedChanges) return;
+            }
+            else
+            {
+                await document.DiscardRecoveryAsync();
+            }
+            document.StopStatePolling();
+            _allowClose = true;
+            Close();
+        }
+        catch (Exception exception)
+        {
+            document.ReportFailure(exception.Message);
         }
     }
 

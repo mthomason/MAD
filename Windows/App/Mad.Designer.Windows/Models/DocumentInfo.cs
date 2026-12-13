@@ -69,10 +69,14 @@ public sealed record QueryInfo(long Id, string Name, bool IsRoot, bool IsComposi
             ? QueryConnection.Parse(connection) : null);
 }
 
-/// <summary>The document's type and its queries, from the engine's <c>document-info</c>.
-/// <see cref="Composed"/> distinguishes a Composition Report from a Standard Report;
-/// the selected query is tracked separately by the client.</summary>
-public sealed record DocumentInfo(bool Composed, long RootQuery, IReadOnlyList<QueryInfo> Queries)
+/// <summary>One handle's recovery state, from `document-info`.</summary>
+public sealed record DocumentRecoveryInfo(string? Session, long Revision, string? Checkpoint, long Bytes, string? Error);
+
+/// <summary>The document's type, its queries and its live publication/recovery state, from
+/// the engine's <c>document-info</c>. <see cref="Composed"/> distinguishes a Composition
+/// Report from a Standard Report; the selected query is tracked separately by the client.</summary>
+public sealed record DocumentInfo(bool Composed, long RootQuery, IReadOnlyList<QueryInfo> Queries,
+    bool Dirty = false, bool SessionResult = false, bool ResultStale = false, DocumentRecoveryInfo? Recovery = null)
 {
     public static DocumentInfo Parse(JsonElement root)
     {
@@ -87,8 +91,31 @@ public sealed record DocumentInfo(bool Composed, long RootQuery, IReadOnlyList<Q
         {
             foreach (var e in queriesEl.EnumerateArray()) queries.Add(QueryInfo.Parse(e));
         }
-        return new DocumentInfo(composed, rootQuery, queries);
+        bool dirty = Bool(root, "dirty");
+        bool sessionResult = Bool(root, "sessionResult");
+        bool stale = Bool(root, "resultStale");
+        DocumentRecoveryInfo? recovery = null;
+        if (root.TryGetProperty("recovery", out var recoveryElement) && recoveryElement.ValueKind == JsonValueKind.Object)
+        {
+            string? session = recoveryElement.TryGetProperty("session", out var sessionElement) && sessionElement.ValueKind == JsonValueKind.String
+                ? sessionElement.GetString() : null;
+            long revision = recoveryElement.TryGetProperty("revision", out var revisionElement) && revisionElement.ValueKind == JsonValueKind.Number
+                ? revisionElement.GetInt64() : 0;
+            string? checkpoint = recoveryElement.TryGetProperty("checkpoint", out var checkpointElement) && checkpointElement.ValueKind == JsonValueKind.String
+                ? checkpointElement.GetString() : null;
+            long bytes = recoveryElement.TryGetProperty("bytes", out var bytesElement) && bytesElement.ValueKind == JsonValueKind.Number
+                ? bytesElement.GetInt64() : 0;
+            string? error = recoveryElement.TryGetProperty("error", out var errorElement) && errorElement.ValueKind == JsonValueKind.String
+                ? errorElement.GetString() : null;
+            recovery = new DocumentRecoveryInfo(session, revision, checkpoint, bytes, error);
+        }
+        return new DocumentInfo(composed, rootQuery, queries, dirty, sessionResult, stale, recovery);
     }
+
+    private static bool Bool(JsonElement e, string name)
+        => e.TryGetProperty(name, out var value)
+            && (value.ValueKind == JsonValueKind.True
+                || (value.ValueKind == JsonValueKind.Number && value.GetInt32() != 0));
 }
 
 /// <summary>One composed root output: a field and its persisted output key, in order.</summary>

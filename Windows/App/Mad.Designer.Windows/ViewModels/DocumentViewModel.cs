@@ -2,6 +2,7 @@
 
 using System.Data;
 using System.IO;
+using System.Windows.Threading;
 using Mad.Designer.Windows.Engine;
 using Mad.Designer.Windows.Infrastructure;
 using Mad.Designer.Windows.Models;
@@ -31,6 +32,14 @@ public sealed class DocumentViewModel : ObservableObject
     private Task? _nodeReloadTask;
     private bool _suppressSelectionReload;
     private bool _hasRefreshed;
+    private bool _isDirty;
+    private bool _hasSessionResult;
+    private bool _isResultStale;
+    private bool _isPublished;
+    private string? _recoverySessionId;
+    private string? _recoveryError;
+    private DispatcherTimer? _stateTimer;
+    private bool _pollingState;
 
     private bool _isBusy;
     private string _statusText = "";
@@ -175,6 +184,58 @@ public sealed class DocumentViewModel : ObservableObject
     public string? FilePath { get => _filePath; private set => Set(ref _filePath, value); }
 
     public bool HasDocument => _handle >= 0;
+
+    /// <summary>The working definition has unsaved changes.</summary>
+    public bool IsDirty
+    {
+        get => _isDirty;
+        private set { if (Set(ref _isDirty, value)) { OnPropertyChanged(nameof(HasUnsavedChanges)); OnPropertyChanged(nameof(ResultStateText)); OnPropertyChanged(nameof(HasResultState)); } }
+    }
+
+    /// <summary>A refresh produced session-only rows (an unsaved definition, a capped read,
+    /// or a temporary endpoint): they are a preview, not the saved generation.</summary>
+    public bool HasSessionResult
+    {
+        get => _hasSessionResult;
+        private set { if (Set(ref _hasSessionResult, value)) { OnPropertyChanged(nameof(ResultStateText)); OnPropertyChanged(nameof(HasResultState)); } }
+    }
+
+    /// <summary>The published generation predates a change to the saved definition.</summary>
+    public bool IsResultStale
+    {
+        get => _isResultStale;
+        private set { if (Set(ref _isResultStale, value)) { OnPropertyChanged(nameof(ResultStateText)); OnPropertyChanged(nameof(HasResultState)); } }
+    }
+
+    /// <summary>The last refresh committed a shared publication.</summary>
+    public bool IsPublished
+    {
+        get => _isPublished;
+        private set { if (Set(ref _isPublished, value)) { OnPropertyChanged(nameof(ResultStateText)); OnPropertyChanged(nameof(HasResultState)); } }
+    }
+
+    public bool HasUnsavedChanges => IsDirty;
+
+    public string? RecoverySessionId { get => _recoverySessionId; private set => Set(ref _recoverySessionId, value); }
+    public string? RecoveryError { get => _recoveryError; private set => Set(ref _recoveryError, value); }
+
+    /// <summary>The always-visible state badge: dirty, preview, stale and published are
+    /// independent facts, so a dirty preview reads as both.</summary>
+    public string ResultStateText
+    {
+        get
+        {
+            var parts = new List<string>();
+            if (IsDirty) parts.Add(Localizer.Get("Document.State.Dirty"));
+            if (HasSessionResult) parts.Add(Localizer.Get("Document.State.Preview"));
+            if (IsResultStale) parts.Add(Localizer.Get("Document.State.Stale"));
+            if (IsPublished) parts.Add(Localizer.Get("Document.State.Published"));
+            if (parts.Count == 0) parts.Add(Localizer.Get("Document.State.NeverRefreshed"));
+            return string.Join(" · ", parts);
+        }
+    }
+
+    public bool HasResultState => true;
 
     /// <summary>True when the document is a Composition Report (it has an explicit root),
     /// false for a Standard Report.</summary>
@@ -415,6 +476,7 @@ public sealed class DocumentViewModel : ObservableObject
         DataView = null;
         RowCount = 0;
         _hasRefreshed = false;
+        StartStatePolling();
         StatusText = Localizer.Format("Document.Opened", FileName);
     }
 
@@ -433,6 +495,7 @@ public sealed class DocumentViewModel : ObservableObject
         {
             bool refreshed = IsComposed ? await RefreshComposedAsync() : await RefreshStandardAsync();
             if (!refreshed) return false;
+            await RefreshStateAsync();
 
             // The refresh proved each prompted credential works, so it may be saved now.
             _sourceCredentials.CommitPendingSaves();
@@ -474,6 +537,9 @@ public sealed class DocumentViewModel : ObservableObject
     {
         var refresh = await _engine.RefreshAsync(_handle, credentials: ResolveCredentials(_connection, _credentials));
         RowCount = refresh.RowCount;
+        IsPublished = refresh.Published;
+        HasSessionResult = !refresh.Published;
+        if (refresh.Published) IsResultStale = false;
         return true;
     }
 
@@ -494,6 +560,9 @@ public sealed class DocumentViewModel : ObservableObject
         {
             var refresh = await _engine.RefreshAsync(_handle, sourceCredentials: credentials);
             RowCount = refresh.RowCount;
+            IsPublished = refresh.Published;
+            HasSessionResult = !refresh.Published;
+            if (refresh.Published) IsResultStale = false;
             return true;
         }
         catch (Mad.Client.MadEngineException exception)
@@ -507,6 +576,9 @@ public sealed class DocumentViewModel : ObservableObject
 
             var refresh = await _engine.RefreshAsync(_handle, sourceCredentials: credentials);
             RowCount = refresh.RowCount;
+            IsPublished = refresh.Published;
+            HasSessionResult = !refresh.Published;
+            if (refresh.Published) IsResultStale = false;
             return true;
         }
     }
@@ -530,6 +602,11 @@ public sealed class DocumentViewModel : ObservableObject
     /// <summary>Publishes one document-info snapshot to the views that depend on it.</summary>
     private void ApplyDocumentInfo(DocumentInfo info)
     {
+        IsDirty = info.Dirty;
+        HasSessionResult = info.SessionResult;
+        IsResultStale = info.ResultStale;
+        RecoverySessionId = info.Recovery?.Session;
+        RecoveryError = info.Recovery?.Error;
         IsComposed = info.Composed;
         Queries = info.Queries;
         Query.SetQueries(info.Queries);
@@ -648,6 +725,84 @@ public sealed class DocumentViewModel : ObservableObject
         finally { IsBusy = false; }
     }
 
+    /// <summary>Polls the engine's live document state and checkpoints dirty work.  The
+    /// engine is the authority for dirty, preview and stale; the client never infers them
+    /// from its own edits.</summary>
+    private void StartStatePolling()
+    {
+        if (_stateTimer != null) return;
+        _stateTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(5) };
+        _stateTimer.Tick += async (_, _) =>
+        {
+            if (!HasDocument || _pollingState) return;
+            _pollingState = true;
+            try
+            {
+                await RefreshStateAsync();
+                if (IsDirty) await _engine.RecoveryCheckpointAsync(_handle);
+            }
+            catch (Exception exception)
+            {
+                RecoveryError = exception.Message;
+            }
+            finally
+            {
+                _pollingState = false;
+            }
+        };
+        _stateTimer.Start();
+    }
+
+    public void StopStatePolling()
+    {
+        _stateTimer?.Stop();
+        _stateTimer = null;
+    }
+
+    /// <summary>Re-reads the live state from the engine.  Safe to call from a UI event.</summary>
+    public async Task RefreshStateAsync()
+    {
+        if (!HasDocument) return;
+        try
+        {
+            DocumentInfo info = await _engine.DocumentInfoAsync(_handle);
+            ApplyDocumentInfo(info);
+        }
+        catch (Exception exception)
+        {
+            RecoveryError = exception.Message;
+        }
+    }
+
+    /// <summary>Adopts a recovered checkpoint as a dirty working document bound to its
+    /// original path.  Saving then writes the recovered work to the original only through the
+    /// ordinary explicit Save (or Save As for an untitled document).</summary>
+    public void AdoptRecovered(RecoverySessionInfo session)
+    {
+        FilePath = session.SourcePath;
+        RecoverySessionId = session.Session;
+        IsDirty = true;
+        StatusText = Localizer.Format("Document.Recovered", session.Name);
+        StartStatePolling();
+    }
+
+    /// <summary>Discards this document's recovery session, used when the user closes without
+    /// saving.</summary>
+    public async Task DiscardRecoveryAsync()
+    {
+        string? session = RecoverySessionId;
+        if (session == null) return;
+        try
+        {
+            await _engine.RecoveryDiscardAsync(session);
+            RecoverySessionId = null;
+        }
+        catch (Exception exception)
+        {
+            RecoveryError = exception.Message;
+        }
+    }
+
     public async Task SaveAsync()
     {
         if (!HasDocument)
@@ -658,8 +813,7 @@ public sealed class DocumentViewModel : ObservableObject
         }
         if (string.IsNullOrEmpty(FilePath))
         {
-            ErrorText = Localizer.Get("Document.NoFile");
-            StatusText = Localizer.Get("Document.SaveFailed");
+            await SaveAsAsync();
             return;
         }
 
@@ -668,12 +822,22 @@ public sealed class DocumentViewModel : ObservableObject
         try
         {
             await _engine.WriteAsync(_handle, FilePath!);
+            await RefreshStateAsync();
             StatusText = Localizer.Format("Document.Saved", FilePath);
         }
         catch (Exception exception)
         {
             ErrorText = exception.Message;
             StatusText = Localizer.Get("Document.SaveFailed");
+            if (exception.Message.Contains("changed on disk", StringComparison.OrdinalIgnoreCase) ||
+                exception.Message.Contains("disappeared", StringComparison.OrdinalIgnoreCase))
+            {
+                MessageBoxResult answer = System.Windows.MessageBox.Show(
+                    exception.Message + "\n\nSave the working definition to a new file?",
+                    Localizer.Get("Document.Close.Title"),
+                    MessageBoxButton.YesNo, MessageBoxImage.Warning);
+                if (answer == MessageBoxResult.Yes) await SaveAsAsync();
+            }
         }
         finally
         {
@@ -701,6 +865,7 @@ public sealed class DocumentViewModel : ObservableObject
         {
             await _engine.WriteAsync(_handle, path);
             FilePath = path;
+            await RefreshStateAsync();
             StatusText = Localizer.Format("Document.Saved", path);
         }
         catch (Exception exception)
