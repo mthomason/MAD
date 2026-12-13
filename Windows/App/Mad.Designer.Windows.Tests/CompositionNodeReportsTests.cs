@@ -110,6 +110,10 @@ public sealed class CompositionNodeReportsTests
             await document.AdoptAsync(created, mad);
             Assert.True(await document.RefreshAsync(), document.ErrorText);
 
+            // The engine's own answer for the leaf, before the viewer presents it.
+            var direct = await engine.NodeResultAsync(created.Handle, child);
+            Assert.Equal(3, direct.RowCount);
+
             await document.SelectQueryAsync(child);
 
             Assert.True(document.Viewer.IsRowGrid, document.Viewer.StatusText);
