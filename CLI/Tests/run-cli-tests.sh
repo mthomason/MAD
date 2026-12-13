@@ -385,7 +385,7 @@ contains legacy-cache-read-ok "${WORK}/last.out" '"ok":true'
 
 # An interrupted upgrade of that cache keeps the prior legacy publication:
 # the pending marker names the stable map it started from.
-STABLE_HASH="$(shasum -a 256 "${STABLE_MAP}" | cut -d' ' -f1)"
+STABLE_HASH="$(hash_of "${STABLE_MAP}")"
 printf '{"version":1,"format":"mad-generation","state":"pending","previousFormat":"legacy","previousStableSha256":"%s"}\n' \
 	"${STABLE_HASH}" >"${MARKER}"
 run legacy-upgrade-pending 0 result "${WORK}/chinook.mad" --limit 1 --json

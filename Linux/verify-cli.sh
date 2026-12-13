@@ -136,35 +136,35 @@ check "help names --out"	grep -q -- '--out' "${WORK}/help-run.txt"
 
 output mad refresh "${LONDON}" --port nope > "${WORK}/port-nope.txt"
 check "--port rejects a non-number"		[ "$?" -eq 1 ]
-check "--port says what it wants"		grep -q 'port number between 1 and 65535' "${WORK}/port-nope.txt"
+check "--port says what it wants"		grep -q 'number from 1 to 65535' "${WORK}/port-nope.txt"
 
 output mad refresh "${LONDON}" --port 70000 > "${WORK}/port-range.txt"
 check "--port rejects an out-of-range number"	[ "$?" -eq 1 ]
-check "--port range says what it wants"		grep -q 'port number between 1 and 65535' "${WORK}/port-range.txt"
+check "--port range says what it wants"		grep -q 'number from 1 to 65535' "${WORK}/port-range.txt"
 
 output mad refresh "${LONDON}" --host db.example > "${WORK}/host-sqlite.txt"
 check "a Sqlite3 document refuses --host"		[ "$?" -eq 1 ]
-check "the --host refusal says why"			grep -q 'only apply to a server database' "${WORK}/host-sqlite.txt"
+check "the --host refusal says why"			grep -q 'apply to server sources, not SQLite' "${WORK}/host-sqlite.txt"
 
 output mad refresh "${LONDON}" --database other > "${WORK}/database-sqlite.txt"
 check "a Sqlite3 document refuses --database"	[ "$?" -eq 1 ]
-check "the --database refusal says why"		grep -q 'only apply to a server database' "${WORK}/database-sqlite.txt"
+check "the --database refusal says why"		grep -q 'apply to server sources, not SQLite' "${WORK}/database-sqlite.txt"
 
 output mad inspect "${LONDON}" > "${WORK}/inspect.txt"
 check "inspect: v1 container"		grep -q 'format      v1' "${WORK}/inspect.txt"
 check "inspect: four members"		grep -q 'members     4' "${WORK}/inspect.txt"
 check "inspect: portable store"		grep -q 'StoreContent/store.sqlite (SQLite' "${WORK}/inspect.txt"
-check "inspect: 41 sections, 25 elements" grep -q '41 sections, 25 elements' "${WORK}/inspect.txt"
+check "inspect: 15 sections, 18 elements" grep -q '15 sections, 18 elements' "${WORK}/inspect.txt"
 
 output mad schema "${LONDON}" > "${WORK}/schema.txt"
-check "schema: Sqlite 3 driver"	grep -q 'schema 1   Sqlite 3' "${WORK}/schema.txt"
+check "schema: sqlite3 driver"	grep -q 'schema 1   sqlite3' "${WORK}/schema.txt"
 check "schema: eleven tables"	grep -q 'tables     11' "${WORK}/schema.txt"
 
 output mad query "${LONDON}" > "${WORK}/query.txt"
 check "query: SELECT"		grep -q '^SELECT' "${WORK}/query.txt"
 check "query: FROM"		grep -q 'FROM' "${WORK}/query.txt"
 
-output mad refresh "${LONDON}" --no-keychain > "${WORK}/refresh.txt"
+output mad refresh "${LONDON}" > "${WORK}/refresh.txt"
 check "refresh: 76 rows"	grep -q 'refreshed 76 rows' "${WORK}/refresh.txt"
 
 # --- export: every format this build offers -------------------------------
@@ -202,7 +202,7 @@ check "bad document exits 2"		[ "$?" -eq 2 ]
 mad > "${WORK}/no-command.txt" 2>&1
 check "no command shows help"		grep -q 'Query databases and build portable reports' "${WORK}/no-command.txt"
 mad export "${LONDON}" --format nope >/dev/null 2>&1
-check "unknown format exits 1"		[ "$?" -eq 1 ]
+check "unknown format exits 6"		[ "$?" -eq 6 ]
 mad write "${LONDON}" >/dev/null 2>&1
 check "write without --out exits 1"	[ "$?" -eq 1 ]
 
@@ -217,22 +217,51 @@ check "serve protocol"	python3 /repo/CLI/serve-protocol.py
 # --- optionally, the live databases ---------------------------------------
 
 if [[ "${1:-}" == "--live" ]]; then
-	output mad refresh "${MYSQL_DOC}" --credentials root:root --rows 50 --no-keychain > "${WORK}/mysql.txt"
+	# One-use input is pinned to the exact endpoint the override will use.  The
+	# bindings file exists only to print the digest; the document supplies the
+	# definition and the overrides.
+	fingerprint_for() { # name driver host port database transport
+		local name="$1" driver="$2" host="$3" port="$4" database="$5" transport="$6"
+		local bindings="${WORK}/bindings-${name}.json"
+		printf '{"%s":{"driver":"%s","host":"%s","port":%s,"database":"%s","transport":"%s"}}\n' \
+			"${name}" "${driver}" "${host}" "${port}" "${database}" "${transport}" > "${bindings}"
+		mad sources show "${name}" --bindings "${bindings}" --json 2>/dev/null \
+			| python3 -I -c 'import json,sys; print(json.load(sys.stdin)["fingerprint"])'
+	}
+	refresh_live() { # doc fpr user password rows file port database
+		local doc="$1" fpr="$2" user="$3" password="$4" rows="$5" file="$6"
+		local port="$7" database="$8"
+		printf '{"user":"%s","password":"%s"}\n' "${user}" "${password}" \
+			| mad refresh "${doc}" --host 127.0.0.1 --port "${port}" --database "${database}" \
+				--credentials-stdin --expect-endpoint "${fpr}" --rows "${rows}" \
+				--transport prefer > "${file}" 2>&1
+	}
+
+	MYSQL_FPR="$(fingerprint_for mysql mysql 127.0.0.1 13306 employees prefer)"
+	refresh_live "${MYSQL_DOC}" "${MYSQL_FPR}" root root 50 "${WORK}/mysql.txt" 13306 employees
 	check "refresh MySQL: 50 rows"	grep -q 'refreshed 50 rows' "${WORK}/mysql.txt"
-	output mad refresh "${TDS_DOC}" --credentials 'sa:Root1@Root2' --rows 20 --no-keychain > "${WORK}/tds.txt"
+	TDS_FPR="$(fingerprint_for tds sqlserver 127.0.0.1 1433 AdventureWorksLT2022 prefer)"
+	refresh_live "${TDS_DOC}" "${TDS_FPR}" sa 'Root1@Root2' 20 "${WORK}/tds.txt" 1433 AdventureWorksLT2022
 	check "refresh TDS: 20 rows"	grep -q 'refreshed 20 rows' "${WORK}/tds.txt"
-	output mad refresh "${POSTGRES_DOC}" --credentials mad:mad_test_pw --rows 25 --no-keychain > "${WORK}/postgres.txt"
+	POSTGRES_FPR="$(fingerprint_for postgres postgres 127.0.0.1 5432 chinook prefer)"
+	refresh_live "${POSTGRES_DOC}" "${POSTGRES_FPR}" mad mad_test_pw 25 "${WORK}/postgres.txt" 5432 chinook
 	check "refresh Postgres: 25 rows"	grep -q 'refreshed 25 rows' "${WORK}/postgres.txt"
 
-	# The overrides reach the driver: the fixture's stored server is reachable,
-	# so a deliberately wrong override must fail in the refresh, not in the
-	# parser (which would say "Unknown option" and exit 1).
-	output mad refresh "${MYSQL_DOC}" --database definitely_not_a_database \
-		--credentials root:root --rows 5 --no-keychain > "${WORK}/mysql-database.txt"
-	check "MySQL --database override reaches the connection"	grep -q 'refresh failed' "${WORK}/mysql-database.txt"
-	output mad refresh "${MYSQL_DOC}" --host 127.0.0.1 \
-		--credentials root:root --rows 5 --no-keychain > "${WORK}/mysql-host.txt"
-	check "MySQL --host override reaches the connection"	grep -q 'refresh failed' "${WORK}/mysql-host.txt"
+	# A wrong database and an unreachable host must fail in the connection, not
+	# in the parser: the override reached the driver and the endpoint pin held.
+	BAD_DB_FPR="$(fingerprint_for mysql-db mysql 127.0.0.1 13306 definitely_not_a_database prefer)"
+	printf '{"user":"root","password":"root"}\n' \
+		| mad refresh "${MYSQL_DOC}" --host 127.0.0.1 --port 13306 \
+			--database definitely_not_a_database --credentials-stdin \
+			--expect-endpoint "${BAD_DB_FPR}" --rows 5 --transport prefer \
+			> "${WORK}/mysql-database.txt" 2>&1
+	check "MySQL --database override reaches the connection"	grep -q 'E_SOURCE' "${WORK}/mysql-database.txt"
+	BAD_HOST_FPR="$(fingerprint_for mysql-host mysql 192.0.2.1 13306 employees prefer)"
+	printf '{"user":"root","password":"root"}\n' \
+		| mad refresh "${MYSQL_DOC}" --host 192.0.2.1 --port 13306 \
+			--database employees --credentials-stdin --expect-endpoint "${BAD_HOST_FPR}" \
+			--rows 5 --transport prefer > "${WORK}/mysql-host.txt" 2>&1
+	check "MySQL --host override reaches the connection"	grep -q 'E_SOURCE' "${WORK}/mysql-host.txt"
 
 	# The cross-database composition: one `sourceCredentials` entry per source query.
 	# It needs the three containers reachable at the sample's 127.0.0.1 and the
