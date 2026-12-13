@@ -111,6 +111,19 @@ contains doctor-ok "${WORK}/last.out" '"id":"build"'
 run demo 0 demo --out "${WORK}/trial"
 contains demo-program "${WORK}/last.out" "balance.madql"
 
+# Paths with spaces and a program read from standard input are ordinary input.
+run demo-spaces 0 demo --out "${WORK}/demo with spaces"
+run run-spaces 0 run "${WORK}/demo with spaces/balance.madql" \
+	--bindings "${WORK}/demo with spaces/sources.json"
+contains run-spaces-rows "${WORK}/last.out" "invoice_id"
+cat "${WORK}/trial/balance.madql" | "${MAD}" run - --bindings "${WORK}/trial/sources.json" --json \
+	>"${WORK}/stdin.out" 2>"${WORK}/stdin.err"
+if [[ $? -eq 0 ]] && grep -q '"rowCount":3' "${WORK}/stdin.out"; then
+	pass run-stdin
+else
+	fail run-stdin "$(cat "${WORK}/stdin.err")"
+fi
+
 run run-demo 0 run "${WORK}/trial/balance.madql" --bindings "${WORK}/trial/sources.json"
 contains run-rows "${WORK}/last.out" "invoice_id"
 contains run-null "${WORK}/last.out" "NULL"
