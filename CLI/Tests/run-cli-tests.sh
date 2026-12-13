@@ -360,6 +360,12 @@ else
 	fail marker-committed "the refresh wrote no committed format marker"
 fi
 
+# A receipt written before the marker existed is still a valid publication.
+mv "${MARKER}" "${WORK}/marker.legacy"
+run receipt-without-marker 0 result "${WORK}/chinook.mad" --limit 1 --json
+contains receipt-without-marker-ok "${WORK}/last.out" '"ok":true'
+mv "${WORK}/marker.legacy" "${MARKER}"
+
 mv "${RECEIPT}" "${WORK}/receipt.away"
 # A modern cache whose mandatory receipt is missing must fail closed.  It must
 # never be read as a release-era latest-only cache.
