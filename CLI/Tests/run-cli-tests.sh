@@ -29,6 +29,13 @@ if [[ ! -x "${MAD}" ]]; then
 fi
 
 WORK="$(mktemp -d "${TMPDIR:-/tmp}/mad-cli-tests.XXXXXX")"
+# Git Bash hands a native Windows program an argument unconverted when its
+# POSIX form cannot be resolved -- a regular file where a directory belongs,
+# as the blocked-parent test makes.  Give the CLI the Windows form of the
+# scratch directory, so every path it receives is the one the shell uses.
+if command -v cygpath >/dev/null 2>&1; then
+	WORK="$(cygpath -m "${WORK}")"
+fi
 cleanup() { rm -rf "${WORK}"; }
 trap cleanup EXIT
 
@@ -419,13 +426,39 @@ else
 	fail export-preflight-generation "a failed preflight changed the generation"
 fi
 
-# A render failure after a successful live refresh reports the committed
-# generation rather than pretending the refresh failed too.
+# A destination that is a directory is refused before the live refresh.
 mkdir -p "${WORK}/an-output-directory"
-run export-render-failure 5 export "${WORK}/chinook.mad" --format csv \
+run export-directory-destination 5 export "${WORK}/chinook.mad" --format csv \
 	--out "${WORK}/an-output-directory" --json
+contains export-directory-destination-code "${WORK}/last.out" '"code":"E_OUTPUT"'
+if [[ "$(generation_of "${WORK}/chinook.mad")" == "${GEN_BEFORE_EXPORT}" ]]; then
+	pass export-directory-destination-generation
+else
+	fail export-directory-destination-generation "a directory destination changed the generation"
+fi
+
+# A render failure after a successful live refresh reports the committed
+# generation rather than pretending the refresh failed too.  The exporter is
+# made to fail at its own seam, after the refresh has committed.
+if MAD_CLI_TEST_FAIL_EXPORT=1 "${MAD}" export "${WORK}/chinook.mad" --format csv \
+	--out "${WORK}/render-failure.csv" --json >"${WORK}/last.out" 2>"${WORK}/last.err"; then
+	fail export-render-failure "the injected render failure succeeded"
+	status=0
+else
+	status=$?
+fi
+if [[ "${status}" -eq 5 ]]; then
+	pass export-render-failure
+else
+	fail export-render-failure "exit ${status}, expected 5"
+fi
 contains export-render-failure-code "${WORK}/last.out" '"code":"E_OUTPUT"'
 contains export-render-failure-generation "${WORK}/last.out" '"committedGeneration"'
+if [[ ! -e "${WORK}/render-failure.csv" ]]; then
+	pass export-render-failure-no-file
+else
+	fail export-render-failure-no-file "the failed export wrote a file"
+fi
 
 # --- Localization ----------------------------------------------------------
 

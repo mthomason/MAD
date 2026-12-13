@@ -78,6 +78,15 @@ BOOL MADCLIPreflightExportDestination(NSURL *outURL, NSURL *documentURL, NSError
 										   @"export needs a destination path.", @"output", nil, nil);
 		return NO;
 	}
+	// A directory is a knowable failure, and on Windows the underlying atomic
+	// write would replace an empty one with a regular file instead of failing.
+	BOOL isDirectory = NO;
+	if ([[NSFileManager defaultManager] fileExistsAtPath: outPath isDirectory: &isDirectory] && isDirectory) {
+		if (error) *error = MADQLErrorMake(MADQLErrorOutput, @"E_OUTPUT",
+										   @"export needs a file path; the destination is a directory.",
+										   @"output", nil, nil);
+		return NO;
+	}
 	if (documentPath.length > 0 && [outPath isEqualToString: documentPath]) {
 		if (error) *error = MADQLErrorMake(MADQLErrorInput, @"E_USAGE",
 										   @"export refuses to overwrite its input document.", @"output", nil, nil);

@@ -63,6 +63,7 @@
 
 #include <limits.h>
 #include <math.h>
+#include <stdlib.h>
 
 NS_ASSUME_NONNULL_BEGIN
 
@@ -2561,7 +2562,10 @@ static MADCLIOutcome *MADCLIExportCommand(MADCLIContext *context, NSError **erro
 		: document.currentResult.identifier;
 	NSError *exportError = nil;
 	BOOL exported = NO;
-	if (exportQuery != nil &&
+	if (getenv("MAD_CLI_TEST_FAIL_EXPORT") != NULL) {
+		exportError = MADQLErrorMake(MADQLErrorOutput, @"E_OUTPUT",
+									 @"Injected export failure.", @"export", nil, nil);
+	} else if (exportQuery != nil &&
 		[exporter respondsToSelector: @selector(exportDocument:query:toURL:options:error:)]) {
 		exported = [exporter exportDocument: document
 									  query: exportQuery
