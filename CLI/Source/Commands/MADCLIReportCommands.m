@@ -2184,12 +2184,24 @@ static BOOL MADCLICheckResultAge(MADCLIContext *context,
 		if (error) *error = ageError ?: MADCLIUsageError(@"--max-age-seconds needs a non-negative number.");
 		return NO;
 	}
-	NSString *publishedText = MADCLIPublicationTime(document.currentResult);
-	NSDate *published = publishedText != nil
-		? MADCLIManifestPublishedAt(@{ @"publishedAt": publishedText }) : nil;
-	if (published == nil) {
-		NSDictionary *manifest = MADCLIReadGenerationManifest(document, NULL);
-		published = manifest != nil ? MADCLIManifestPublishedAt(manifest) : nil;
+	// Age is a property of the verified publication, never a file timestamp.
+	// If another writer replaced the receipt after this result was installed,
+	// its token is absent and the result is stale rather than newly fresh.
+	NSDictionary *manifest = MADCLIReadGenerationManifest(document, NULL);
+	NSDate *published = nil;
+	NSString *installedGeneration = document.currentResult.identifier;
+	if (manifest != nil && installedGeneration.length > 0) {
+		BOOL known = [manifest[@"generation"] isEqualToString: installedGeneration];
+		NSDictionary *nodes = manifest[@"nodes"];
+		if (!known && [nodes isKindOfClass: [NSDictionary class]]) {
+			for (NSString *key in nodes) {
+				if ([nodes[key][@"generation"] isEqualToString: installedGeneration]) {
+					known = YES;
+					break;
+				}
+			}
+		}
+		if (known) published = MADCLIManifestPublishedAt(manifest);
 	}
 	if (published == nil) {
 		if (error) *error = MADQLErrorMake(MADQLErrorInput, @"E_STALE",
