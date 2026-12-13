@@ -15,7 +15,30 @@
 #import <MADFoundation/MADCredentialProvider.h>
 #import <MADFoundation/MADURLFactory.h>
 
+#include <stdlib.h>
+#if defined(_WIN32)
+#include <windows.h>
+#endif
+
 NSInteger MADCLICommandContractVersion = 1;
+
+FILE *MADCLIOpenBinaryFile(NSString *path) {
+	if (path.length == 0) return NULL;
+#if defined(_WIN32)
+	const char *utf8 = path.UTF8String;
+	if (utf8 == NULL) return NULL;
+	int length = MultiByteToWideChar(CP_UTF8, 0, utf8, -1, NULL, 0);
+	if (length <= 0) return NULL;
+	wchar_t *wide = calloc((size_t)length, sizeof(wchar_t));
+	if (wide == NULL) return NULL;
+	MultiByteToWideChar(CP_UTF8, 0, utf8, -1, wide, length);
+	FILE *file = _wfopen(wide, L"wb");
+	free(wide);
+	return file;
+#else
+	return fopen(path.fileSystemRepresentation, "wb");
+#endif
+}
 
 #pragma mark - Errors
 

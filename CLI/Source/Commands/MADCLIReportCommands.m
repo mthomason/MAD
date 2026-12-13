@@ -1259,7 +1259,7 @@ static MADCLIOutcome * _Nullable MADCLIDeliverResult(MADCLIContext *context,
 
 	FILE *file = stdout;
 	if (!toStdout) {
-		file = fopen(resolvedOut.UTF8String, "wb");
+		file = MADCLIOpenBinaryFile(resolvedOut);
 		if (file == NULL) {
 			if (error != NULL) *error = MADQLErrorMake(MADQLErrorOutput, @"E_OUTPUT",
 				[NSString stringWithFormat: @"The destination '%@' could not be written.", resolvedOut],
@@ -2184,8 +2184,11 @@ static BOOL MADCLICheckResultAge(MADCLIContext *context,
 		if (error) *error = ageError ?: MADCLIUsageError(@"--max-age-seconds needs a non-negative number.");
 		return NO;
 	}
-	NSDictionary *manifest = MADCLIReadGenerationManifest(document, NULL);
-	NSDate *published = manifest != nil ? MADCLIManifestPublishedAt(manifest) : nil;
+	NSDate *published = MADCLIPublicationTime(document.currentResult);
+	if (published == nil) {
+		NSDictionary *manifest = MADCLIReadGenerationManifest(document, NULL);
+		published = manifest != nil ? MADCLIManifestPublishedAt(manifest) : nil;
+	}
 	if (published == nil) {
 		if (error) *error = MADQLErrorMake(MADQLErrorInput, @"E_STALE",
 										   @"The result has no verified publication time; refresh it.",

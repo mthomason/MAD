@@ -556,7 +556,7 @@ static MADCLIOutcome *MADCLIWriteQueryResult(MADCLIContext *context,
 
 	FILE *file = stdout;
 	if (resolvedOut.length > 0 && ![resolvedOut isEqualToString: @"-"]) {
-		file = fopen(resolvedOut.UTF8String, "wb");
+		file = MADCLIOpenBinaryFile(resolvedOut);
 		if (file == NULL) {
 			if (error) *error = MADQLErrorMake(MADQLErrorOutput, @"E_OUTPUT",
 											   [NSString stringWithFormat: @"The destination '%@' could not be written.", resolvedOut],

@@ -214,6 +214,10 @@ FOUNDATION_EXPORT void MADCLIRegisterCredentialCommands(MADCLICommandRegistry *r
 /// phase and span.  Secrets are redacted from the message.
 FOUNDATION_EXPORT MADCLICommandError *MADCLIErrorFromNSError(NSError * _Nullable error, NSString *fallbackCode);
 
+/// Opens a binary output file by path, using the wide API on Windows so a
+/// non-ASCII name is not interpreted in the active ANSI code page.
+FOUNDATION_EXPORT FILE * _Nullable MADCLIOpenBinaryFile(NSString *path);
+
 /// Serializes one UTF-8 JSON object followed by a single LF.
 FOUNDATION_EXPORT NSData * _Nullable MADCLIJSONData(id object, NSError * _Nullable * _Nullable error);
 
