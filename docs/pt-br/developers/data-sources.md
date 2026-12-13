@@ -54,7 +54,7 @@ O MAD reconstrói a conexão ativa a partir de `driverID`, `host`, `port`, `serv
 
 "Ambos os escritores" significa `-[RptqDocument storeDatabaseConnectionDefination:forManagedObjectContext:]` (`MAD/Source/rptq/RptqDocument+Extras.m:376`) e `-[MADHeadlessDocument applyDatabaseConnection:toDatabase:]` (`MAD/Source/MADHeadlessDocument.m:462`). O escritor de criação define `databaseDriverType` a partir da classe do driver; o escritor de reconexão atualiza `driverID` e a enumeração, mas deixa o campo de texto obsoleto. Por isso o campo de texto é apenas de exibição, e `driverID` é o contrato.
 
-Essas categorias não são intercambiáveis. Um campo da interface é um controle da folha de conexão; ele só é serializado quando um escritor o copia nas linhas acima. Uma propriedade em memória é um valor em uma `MADDatabaseConnection` construída para uma execução. Um argumento de tempo de execução é uma opção ou um mapa por origem fornecido ao motor (`--host`, `--credentials`, `sourceCredentials`). Uma entrada do armazenamento de credenciais do sistema operacional é um item do Keychain ou do Gerenciador de Credenciais, com chave pela conexão serializada, e nunca faz parte do `.mad`. A tabela registra apenas a coluna serializada; os runtimes em §2.7 registram o resto.
+Essas categorias não são intercambiáveis. Um campo da interface é um controle da folha de conexão; ele só é serializado quando um escritor o copia nas linhas acima. Uma propriedade em memória é um valor em uma `MADDatabaseConnection` construída para uma execução. Um argumento de tempo de execução é uma opção ou um mapa por origem fornecido ao motor (`--host`, `--credentials-stdin`, `--password-stdin`, `sourceCredentials`). Uma entrada do armazenamento de credenciais do sistema operacional é um item do Keychain ou do Gerenciador de Credenciais, com chave pela conexão serializada, e nunca faz parte do `.mad`. A tabela registra apenas a coluna serializada; os runtimes em §2.7 registram o resto.
 
 ### 2.3 Identidade do driver
 
@@ -123,7 +123,7 @@ O motor não tem um armazenamento de credenciais próprio. O aplicativo resolve 
 | `mad serve` | Nenhum; o chamador fornece o segredo por solicitação. | Não se aplica. | A atualização falha e nomeia a origem. |
 | A sessão de um documento | `MADCredential` em memória, com chave por string de conexão ou identificador de consulta | Não é persistida | Não se aplica |
 
-A CLI da Etapa 1 não mantém um banco de senhas em texto claro. Um perfil nativo registra o endpoint normalizado e uma versão do segredo; uma vinculação registra o escopo do armazenamento, o tipo, o caminho canônico, a chave da origem e o endpoint esperado. O envelope do segredo fica no Keychain ou no Gerenciador de Credenciais, nunca no índice. O Linux não compila um provedor nativo (`--store user` relata `libsecret_absent`), então mapas de serviços e entrada de uso único são os caminhos headless. Uma credencial salva só é liberada quando o endpoint efetivo ainda corresponde à vinculação e ao perfil. `--credentials USER:PASS` permanece apenas na forma legada de `refresh` e `export`; os comandos da Etapa 1 o rejeitam.
+A CLI da Etapa 1 não mantém um banco de senhas em texto claro. Um perfil nativo registra o endpoint normalizado e uma versão do segredo; uma vinculação registra o escopo do armazenamento, o tipo, o caminho canônico, a chave da origem e o endpoint esperado. O envelope do segredo fica no Keychain ou no Gerenciador de Credenciais, nunca no índice. O Linux não compila um provedor nativo (`--store user` relata `libsecret_absent`), então mapas de serviços e entrada de uso único são os caminhos headless. Uma credencial salva só é liberada quando o endpoint efetivo ainda corresponde à vinculação e ao perfil. `--credentials USER:PASS` foi removido com o despachante legado; uma senha nunca é aceita em argv.
 
 Os provedores nativos da CLI usam seus próprios namespaces: o serviço Keychain `com.everydayapps.mad.cli` com conta `<profileId>/<versionId>`, e destinos do Gerenciador de Credenciais `MAD/v2/<profile>/<version>`. Os armazenamentos dos aplicativos descritos abaixo são separados.
 
@@ -216,66 +216,34 @@ O formato `.mad` não tem UUID de documento: `RptqDocument` tem apenas `identifi
 
 A garantia é exatamente por caminho: um caminho canônico diferente não pode selecionar a entrada. Um relatório substituto gravado no mesmo caminho com o mesmo identificador de consulta e o mesmo endpoint pode selecioná-la, porque a vinculação não carrega UUID de documento. Implantar um novo relatório sobre o antigo no mesmo caminho reutiliza a vinculação deliberadamente; se sua consulta 2 apontar para o mesmo endpoint, ela herda a credencial. Se isso não for desejado, configure o novo relatório em outro caminho ou remova a vinculação antes da implantação. Se forem necessárias vinculações estáveis a movimentos ou por identidade de conteúdo, adicionar um UUID de documento ao `.mad` é a razão exata para considerar uma mudança de formato; este contrato não a exige.
 
-**Próxima versão:** a CLI de execução única ganha um comando de provisionamento e um arquivo de credenciais. O comando lê os campos armazenados da origem, normaliza o endpoint com as regras do driver e grava a vinculação. O arquivo registra o endpoint normalizado; ele nunca guarda apenas um identificador de consulta.
-
-```json
-{
-  "reports": {
-    "/srv/reports/ledger.mad": {
-      "2": {
-        "endpoint": {
-          "driver": "mysql",
-          "host": "accounting-prod.example.com",
-          "port": 3306,
-          "database": "ledger"
-        },
-        "credential": "report_reader:s3cret-one"
-      },
-      "3": {
-        "endpoint": {
-          "driver": "postgres",
-          "host": "warehouse.example.com",
-          "port": 5432,
-          "database": "analytics"
-        },
-        "credential": "warehouse_reader:s3cret-two"
-      },
-      "4": {
-        "endpoint": {
-          "driver": "mysql",
-          "host": "accounting-prod.example.com",
-          "port": 3306,
-          "database": "ledger"
-        },
-        "credential": "auditor:s3cret-three"
-      }
-    }
-  }
-}
-```
+**Implementado na Etapa 1.** A CLI de execução única provisiona um mapa de serviços e um diretório de envelopes de segredo, e resolve o mapa antes de abrir uma conexão. `mad credentials template --bindings SOURCES.json --out MAP.json` grava os perfis desabilitados, as vinculações e os digests de endpoint; o operador preenche os envelopes em `--credential-dir` e habilita os perfis. O mapa nunca contém um segredo. `mad credentials list` e `mad credentials check` mostram o status da vinculação sem desbloqueá-la, e `mad credentials add` cria um perfil nativo no armazenamento do SO.
 
 ```sh
-mad credentials add --file /etc/mad/credentials.json /srv/reports/ledger.mad --source 2 --credentials report_reader:s3cret-one
-mad credentials add --file /etc/mad/credentials.json /srv/reports/ledger.mad --source 3 --credentials warehouse_reader:s3cret-two
-mad credentials add --file /etc/mad/credentials.json /srv/reports/ledger.mad --source 4 --credentials auditor:s3cret-three
-mad refresh --credentials-file /etc/mad/credentials.json /srv/reports/ledger.mad
+mad credentials template --bindings sources.json --out credentials.json --json
+mad run balance.madql --bindings sources.json \
+    --credential-map credentials.json --credential-dir /run/secrets
 ```
 
-O arquivo carrega segredos: **MUST** ter modo 0600 e pertencer à conta que executa a atualização.
+Para uma execução única assistida manualmente, `--prompt` lê o nome de usuário e a senha oculta do terminal controlador. Para automação, a entrada de uso único redirecionada também precisa de uma fixação de endpoint:
+
+```sh
+printf '%s' "$PASSWORD" | mad refresh report.mad --user report_reader \
+    --password-stdin --expect-endpoint "$ENDPOINT_SHA256"
+```
+
+O digest do endpoint efetivo cobre o driver, o host, a porta, o banco de dados, a instância, o tipo de autenticação, o modo de transporte, o nome do servidor, a política de confiança e (quando uma é nomeada) o conteúdo do bundle de CA. O envelope de segredo repete o digest; um endpoint ou âncora de confiança alterado falha fechado antes de o segredo ser liberado.
 
 Na atualização, para cada origem folha que exige credenciais:
 
 1. Calcule o caminho absoluto canônico do relatório e o identificador de consulta da origem.
 2. Procure a vinculação. Se não existir, falhe antes de conectar e nomeie a origem.
-3. Aplique as substituições de tempo de execução (`--host`, `--port`, `--database`) aos campos da origem e normalize o endpoint efetivo com as regras do driver: apara o host, converte para minúsculas um nome DNS ou de instância, resolve a porta 0 para o padrão do driver, preserva a string do banco de dados e inclui a instância do SQL Server.
+3. Aplique as substituições de tempo de execução (`--host`, `--port`, `--database`) aos campos da origem e normalize o endpoint efetivo com as regras do driver: apara o host, converte para minúsculas um nome DNS ou de instância, resolve a porta 0 para o padrão do driver, preserva a string do banco de dados, inclui a instância do SQL Server e inclui o digest do bundle de CA quando um é nomeado.
 4. Compare o endpoint efetivo com o endpoint armazenado da vinculação. Se qualquer campo diferir, falhe antes de conectar, nomeie a origem e ambos os endpoints, e não libere a credencial.
 5. Se coincidirem, libere a credencial para essa origem. Duas origens no mesmo endpoint podem ter contas diferentes porque cada uma tem sua própria vinculação de relatório/consulta.
 
-Rotacionar uma senha edita a credencial em uma vinculação existente; o endpoint esperado não muda. Reconfigurar após uma mudança de endpoint captura o novo endpoint e o novo segredo.
+Rotacionar uma senha edita a credencial em uma vinculação existente; o endpoint esperado não muda. Reconfigurar após uma mudança de endpoint ou de âncora de confiança captura o novo endpoint e o novo segredo.
 
-`sourceCredentials` do `mad serve` continua sendo um mapa por requisição com chave pelo identificador de consulta. Ele não é persistido e não é vinculado ao endpoint pelo motor; um chamador que o use é responsável por enviar o segredo correto ao endpoint correto. O arquivo persistente de credenciais é um recurso da CLI de execução única e não é consultado pelo `mad serve` nesta versão. Clientes desktop usam seu próprio armazenamento do sistema operacional; o arquivo descrito aqui é o mecanismo da CLI de execução única.
-
-Um provedor de Secret Service para Linux é de **próxima versão** e opcional. Ele não é necessário para a atualização autônoma, e o motor não mantém um armazenamento em nenhum dos dois casos.
+`sourceCredentials` do `mad serve` continua sendo um mapa por requisição com chave pelo identificador de consulta. Ele não é persistido e não é vinculado ao endpoint pelo motor; um chamador que o use é responsável por enviar o segredo correto ao endpoint correto. O aplicativo WPF nativo lê suas próprias entradas do Gerenciador de Credenciais; o mapa de serviços é o mecanismo da CLI de execução única. Um provedor de Secret Service para Linux é opcional e não é necessário para a atualização autônoma.
 
 ### 3.6 Um driver de API web como exemplo de extensão
 

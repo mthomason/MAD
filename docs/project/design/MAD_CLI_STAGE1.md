@@ -71,9 +71,8 @@ be implemented anywhere else; `main.m` dispatches by registry path.
 
 - Options accept `--name value` and `--name=value`, before or after operands; `--`
   ends option parsing; duplicate scalar options are usage errors; unknown options
-  are usage errors. Legacy commands retain their shipped tolerance for repeated
-  options when invoked in their legacy shape (no new options), which keeps existing
-  scripts working byte-for-byte.
+  are usage errors. Every invocation is parsed by this one registry, including the
+  seven shipped report verbs (Stage 1.2 removed the second dispatcher).
 - `--json` writes exactly one JSON object and one LF to stdout. Diagnostics stay on
   stderr. `version --json` keeps its shipped object and gains members additively.
 - Exit codes follow the rev 5 vocabulary: 0 success (including zero rows), 1 usage,
@@ -85,13 +84,14 @@ be implemented anywhere else; `main.m` dispatches by registry path.
   optional machine error (`code`, `reason`, `phase`, `retryable`, `message`,
   `messageId`, source/query/span when known).
 
-### 3.1 Compatibility mode
+### 3.1 One dispatcher
 
 The seven shipped commands (`inspect`, `schema`, `query`, `refresh`, `export`,
-`write`, `serve`) plus `version`/`help` keep their existing text output on the same
-argv. The implementation grows new options; a legacy-shaped invocation runs the
-legacy presentation path. Captured fixtures under `CLI/Tests/Fixtures/legacy/` pin
-argv, stdout, stderr and exit status. New options route to the richer path.
+`write`, `serve`) are registry commands. Stage 1.2 removed invocation-shape
+detection, the second parser and every legacy-only output, credential and
+transport path; the process exit vocabulary is the rev 5 set on every argv
+shape. Captured fixtures under `CLI/Tests/Fixtures/legacy/` remain historical
+comparison material. The migration table is in `MAD_CLI_STAGE1_2.md`.
 
 ## 4. Standalone MADQL
 
@@ -181,10 +181,15 @@ manifest beside the column map:
 - `--cached` reads the latest compatible generation and reports its timestamp;
 - a failed refresh leaves the prior manifest and rows untouched; a zero-row success
   publishes a new generation with zero rows;
-- `refresh --json` reports both `attempt` and `available`.
+- `refresh --json` reports `attempt`, `available` and `published`.
 
-Legacy caches with no manifest are readable as the latest generation without a
-token; pinned reads over them fail with the documented refresh requirement.
+A durable `publication-format.json` marker distinguishes a genuine release-era
+cache from a modern cache whose receipt is missing. A missing receipt on a
+committed modern cache, an interrupted first publication or a switched stable
+map without a committed receipt fails closed; a pending transition from an
+unchanged legacy publication may still be read as legacy. A refresh of unsaved
+work, or with a session-only endpoint, stages its rows in a private session cache
+and does not replace the saved publication (`"published": false`).
 
 ## 6. Credentials
 
@@ -212,9 +217,10 @@ Mirrors rev 5's "storage decision":
   `f1d2f806028b861a14ce735f43abd91c49039ff646ac98f1a9451bd9a4eeb076`.
   A digest is an aid to comparison; authority is the protected binding.
 
-Legacy `--credentials user:pass` stays on shipped invocations, is excluded from new
-help/examples/capabilities, and is redacted from parse errors. The CLI never
-reconstructs a command line to launch another process.
+`--credentials user:pass` was removed with the legacy dispatcher; passwords are
+never accepted in argv. The CLI never reconstructs a command line to launch
+another process. A supplied CA is part of the endpoint identity by content
+(`MAD-ENDPOINT-V2`), so a binding authorizes the exact trust anchor it recorded.
 
 ## 7. Native macOS CLI
 
@@ -253,7 +259,7 @@ dependency testing.
 | Credential model | Fake provider + endpoint conformance vector; fault injection for index write, envelope digest, rotation, disabled/deleted profiles |
 | Credential providers | Keychain integration on macOS (isolated service namespace, synthetic values); the Windows provider is compiled and the synthetic lifecycle script is `CLI/Tests/run-credential-tests.sh` (its write path requires an interactive logon; see the Windows handoff) |
 | CLI process | `CLI/Tests/run-cli-tests.sh` (native macOS, installed prefix, Windows Git Bash) and `Linux/verify-cli.sh`; every documented example executed through the real dispatcher |
-| Compatibility | Captured legacy argv/stdout/exit fixtures for the seven shipped commands |
+| Migration | The seven shipped commands keep their names and useful syntax but share the registry's validation, exit vocabulary, credential and transport policy; captured legacy argv/stdout/exit fixtures remain historical material (`MAD_CLI_STAGE1_2.md`) |
 | Exporters | Byte/structural fixtures for all seven formats, plus a linked test eighth exporter discovered and invoked with no command edits |
 | Localization | Every catalogued message ID present in all six catalogs; placeholder parity; `--locale` matrix over help/errors/table; uncatalogued diagnostics remain invariant English |
 | Platforms | macOS native (run), Linux (CI `--test` and `--verify`), Windows native engine/CLI on the workstation; hosted Windows CI exercises the pinned release asset, not the source build |

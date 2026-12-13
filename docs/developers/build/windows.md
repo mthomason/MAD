@@ -394,7 +394,7 @@ unknown method, a missing parameter and an unexpected engine exception all answe
 
 | method | params | result |
 |---|---|---|
-| `open` | `path`, optional `host`/`port`/`database` | `handle`, `filename`, `driver` |
+| `open` | `path`, optional `host`/`port`/`database` and `transport`/`serverName`/`trust`/`ca` | `handle`, `filename`, `driver` |
 | `create` | `path`, `driver` + connection fields, optional `credentials` | `handle`, `filename`, `driver` (the created document) |
 | `test-connection` | `driver` + connection fields, optional `credentials` | `tableCount` |
 | `describe` | `handle` | `driver`, `columns` (key/name/table/type), `tables` (name + fields) |
@@ -414,10 +414,12 @@ unknown method, a missing parameter and an unexpected engine exception all answe
 | `remove-group` | `handle`, `group` | the full `query-model` |
 | `validate-sql` | `handle`, `sql` | `tables`, `links`, `predicates`, `groups` (the plan's counts) |
 | `apply-sql` | `handle`, `sql` | `tables`, `links`, `predicates`, `groups` |
-| `refresh` | `handle`, optional `rows`/`credentials`/`sourceCredentials` | `rowCount`, `elapsed` |
+| `refresh` | `handle`, optional `rows`/`credentials`/`sourceCredentials` and `transport`/`serverName`/`trust`/`ca` | `rowCount`, `elapsed`, `published` |
 | `export` | `handle`, `format`, optional `path`/`deterministic` | `format` + `data` (the exporter's bytes) or `path` + `bytes` |
 | `write` | `handle`, `out`, optional `reproducible` | `path`, `bytes` — serializes the live document |
 | `shutdown` | — | `{}`, then the process exits 0 |
+
+A refresh never saves the working definition. A session with unsaved edits, or one opened with a session-only endpoint or transport override, stages its rows in a private session cache and reports `published: false`; the saved document's generation is untouched. Only a clean definition with no override publishes. `write` is the explicit save, and it refuses to overwrite a file another process changed after the session opened it. The optional transport fields name a policy for this session; without one the driver's documented default (prefer) applies.
 
 The connection methods (`create`, `test-connection`, `connection`, `apply-connection`)
 take a `driver` token — `sqlite3` | `mysql` | `sqlserver` | `postgres` — and

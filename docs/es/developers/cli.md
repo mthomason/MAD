@@ -117,7 +117,7 @@ invoice_id  total  amount
          2  60.00  NULL
 3 rows
 $ mad run balance.madql --json
-{"ok":true,"command":"run","commandContractVersion":1,"columns":[{"key":"invoice_id","name":"invoice_id","type":"Integer","encoding":"number"},{"key":"total","name":"total","type":"String","encoding":"string"},{"key":"amount","name":"amount","type":"String","encoding":"string"}],"rows":[[1,"40.00","10.00"],[1,"40.00","15.00"],[2,"60.00",null]],"rowCount":3,"returned":3,"truncated":false}
+{"ok":true,"command":"run","commandContractVersion":2,"columns":[{"key":"invoice_id","name":"invoice_id","type":"Integer","encoding":"number"},{"key":"total","name":"total","type":"String","encoding":"string"},{"key":"amount","name":"amount","type":"String","encoding":"string"}],"rows":[[1,"40.00","10.00"],[1,"40.00","15.00"],[2,"60.00",null]],"rowCount":3,"returned":3,"truncated":false}
 $ mad run balance.madql --format csv --out balance.csv
 ```
 
@@ -145,27 +145,33 @@ $ mad export report.mad --format csv --cached --out rows.csv
 $ mad write report.mad --out copy.mad --reproducible
 ```
 
-- `inspect --json` lee el contenedor e informa el grafo de composición, los orígenes y el estado de la caché; nunca se conecta. El `mad inspect DOC` heredado conserva su informe de contenedor distribuido.
+- `inspect --json` lee el contenedor e informa el grafo de composición, los orígenes y el estado de la caché; nunca se conecta. `mad inspect DOC` escribe el mismo informe como texto.
 - `schema` imprime el esquema capturado de cada origen del documento, sin conexión.
-- `describe` lista las tablas, los campos capturados y las claves de salida de una consulta. `query` con `--query ID` o `--root` imprime el SQL generado de ese nodo, o el grafo ascendente de un nodo componedor; el `mad query DOC` heredado conserva su salida de consulta principal distribuida.
+- `describe` lista las tablas, los campos capturados y las claves de salida de una consulta. `query` con `--query ID` o `--root` imprime el SQL generado de ese nodo, o el grafo ascendente de un nodo componedor; sin selección, imprime el SQL de la consulta principal.
 - `validate` comprueba la integridad del documento; `--live` también compara las tablas y los campos referenciados con el catálogo en vivo.
 - Un nodo se selecciona con el segundo operando `NODE`, `--query ID` (el identificador decimal de consulta) o `--root`; las formas son mutuamente excluyentes. Sin selección, se usa la consulta principal o predeterminada del documento.
 
 `refresh` se conecta a los orígenes, ejecuta la actualización y publica un nuevo resultado. `--json` informa tanto el intento como el resultado disponible actualmente:
 
 ```
-{"ok":true,"command":"refresh","commandContractVersion":1,"attempt":{"status":"ok","rowCount":275,"elapsed":0.06},"available":{"generation":"G2","rowCount":275,"publishedAt":"2026-12-12T21:53:28Z"}}
+{"ok":true,"command":"refresh","commandContractVersion":2,"attempt":{"status":"ok","rowCount":275,"elapsed":0.06},"available":{"generation":"G2","rowCount":275,"publishedAt":"2026-12-12T21:53:28Z"},"published":true}
 ```
 
-**Anulaciones de extremo.** `mad refresh` también acepta `--source ID`, `--host H`, `--port N` (1-65535) y `--database D` para una conexión desechable. `--source` es un identificador de consulta o el nombre de un origen hoja y debe acompañar al menos a una opción de extremo; un documento con un solo origen hoja puede omitirlo, y un documento con varios orígenes hoja debe nombrar uno. La anulación nunca edita el documento ni reescribe una vinculación de credencial: un perfil guardado o una vinculación del mapa de servicio sigue fijando su extremo almacenado, por lo que falla cerrado con `endpoint_mismatch`. Combine una anulación con `--prompt`, `--credentials-stdin`/`--password-stdin` más `--expect-endpoint`, o reprovisione el mapa de servicio para el nuevo extremo. Un origen SQLite rechaza `--host`, `--port` y `--database` con `E_USAGE`.
+**Anulaciones de extremo.** `mad refresh` también acepta `--source ID`, `--host H`, `--port N` (1-65535) y `--database D` para una conexión desechable. `--source` es un identificador de consulta o el nombre de un origen hoja y debe acompañar a una opción de extremo o de transporte; un documento con un solo origen hoja puede omitirlo, y un documento con varios orígenes hoja debe nombrar uno. La anulación es solo de sesión: nunca edita el documento ni reescribe una vinculación de credencial, y un perfil guardado o una vinculación del mapa de servicio sigue fijando su extremo almacenado, por lo que falla cerrado con `endpoint_mismatch`. Una actualización que usa una anulación es una vista previa, no una publicación: prepara sus filas en una caché de sesión privada y sale sin reemplazar la generación del documento guardado (`"published": false`). Combine una anulación con `--prompt`, `--credentials-stdin`/`--password-stdin` más `--expect-endpoint`, o reprovisione el mapa de servicio para el nuevo extremo. Un origen SQLite rechaza `--host`, `--port`, `--database` y las opciones de transporte con `E_USAGE`. `mad export` acepta las mismas opciones para su actualización en vivo y renderiza la vista previa sin publicar; `--cached` y `--generation` las rechazan.
 
-La forma heredada `mad refresh DOC --host ...` (sin otra opción de la Etapa 1) permanece en la ruta heredada, donde viven las antiguas anulaciones globales; añada `--json` u otra opción de la Etapa 1 para alcanzar la semántica por origen. Las formas heredadas no instalan la política de transporte gestionada y conservan la conexión no gestionada original; el valor verificado descrito arriba se aplica a la superficie de la Etapa 1. Una actualización de `serve` guarda la definición actual antes de publicar, para que el recibo nombre la definición que verá una lectura posterior del archivo.
+**Transporte.** Un origen de red usa `verify-full` de forma predeterminada; no hay degradación implícita. `--transport` acepta `verify-full`, `verify-ca`, `require`, `prefer`, `allow` o `disable`; `--server-name` nombra la identidad del certificado, `--trust system` es la única política de confianza aceptada, y `--ca PATH` suministra un paquete de CA. MySQL y PostgreSQL exigen la verificación de la cadena y del nombre del servidor para `verify-full`, la verificación de la cadena para `verify-ca`, y el cifrado para `require`. MySQL establece el cifrado requerido antes de la autenticación: un servidor sin TLS se rechaza antes de enviar la contraseña, y la comprobación del cifrado posterior a la conexión sigue como verificación. El cliente MariaDB incluido no puede verificar un nombre de host de loopback, así que MySQL `verify-full` sobre `localhost`, `127.0.0.1` o `::1` devuelve `E_UNSUPPORTED`; `prefer` solicita TLS y acepta un servidor que no puede ofrecerlo, mientras que `allow` y `disable` permanecen en texto plano. FreeTDS db-lib no puede exigir cifrado ni verificar una cadena o un nombre, así que SQL Server `require`, `verify-full` y `verify-ca` devuelven `E_UNSUPPORTED` antes de enviar una contraseña; solo conectan los modos no gestionados explícitos `prefer`, `allow` y `disable`. Un valor de `--transport` elegido para un contenedor de prueba no gestionado también debe usarse al crear la vinculación gestionada, porque forma parte del digest del extremo; una actualización posterior con un valor distinto falla como `endpoint_mismatch` en lugar de debilitar el perfil almacenado.
+
+Una CA suministrada con `--ca` (o `ca` en un archivo de vinculaciones) forma parte de la identidad del extremo por su contenido, no por su ruta. `sources show`, una vinculación y un sobre de secreto comparan el digest `MAD-ENDPOINT-V2`, que incluye el SHA-256 del paquete de CA; el mismo paquete en otra ruta es el mismo extremo, y un paquete distinto es un extremo distinto. Las huellas de confianza del sistema existentes conservan su valor `MAD-ENDPOINT-V1` exacto, así que los registros escritos antes de este cambio siguen siendo válidos. `--expect-endpoint` también fija la CA y, por tanto, puede combinarse con `--ca`.
+
+Una actualización nunca guarda la definición de trabajo. Una sesión con ediciones sin guardar, o una actualización que usa un extremo solo de sesión, prepara sus filas en una caché privada y deja intacta la publicación del documento guardado; el miembro `published` del resultado dice cuál ocurrió. Un documento limpio sin anulación publica con normalidad. La sesión nativa de `serve` sigue la misma regla: una actualización de una definición de trabajo con cambios es una vista previa, y un `write` explícito es el único guardado.
 
 Un éxito con cero filas publica una nueva generación con cero filas y sale con 0. Una actualización fallida deja intacta la generación anterior y la informa bajo `available`.
 
 `result` lee la caché publicada sin conectarse. `--summary` devuelve metadatos y columnas pero ninguna fila; `--limit`, `--offset`, `--columns`, `--format`, `--out` y `--vertical` funcionan como en una ejecución. Un documento sin actualizar es `E_NO_RESULT` con salida 4.
 
-**Generaciones.** Una actualización escribe un recibo, `generation.json`, junto a la caché de filas. El recibo nombra la generación raíz y la de cada nodo no raíz, su hora de publicación, la huella de la definición del documento y el mapa de columnas retenido. `--generation TOKEN` lee exactamente esa publicación y falla con `E_GENERATION` en lugar de sustituir una más nueva; el token debe pertenecer al nodo seleccionado, y un documento cuya definición cambió después de la publicación es `E_STALE`. `--cached` lee la última generación compatible y no se conecta a nada. `--cached` y `--generation` son mutuamente excluyentes.
+**Límites de vista previa.** `--rows N` (N > 0) limita la actualización a N filas. Como una anulación de extremo, una actualización limitada es una vista previa de sesión: informa el recuento de filas limitado con `"published": false` y deja intacta la generación del documento guardado. Un `result` posterior sigue leyendo la última publicación completa.
+
+**Generaciones.** Una actualización es una transacción de publicación. Toma un bloqueo por documento, hace una instantánea del mapa estable y del recibo anteriores, actualiza en archivos por etapas, copia cada mapa retenido, escribe y valida `generation.json`, lo vuelca a disco y solo entonces informa éxito. El recibo nombra la generación raíz y la de cada nodo no raíz, su hora de publicación, la huella de la definición del documento, los mapas de columnas retenidos y los archivos de filas, y las tablas de columnas y de orígenes. Un recibo presente pero malformado, no compatible, incompleto o incoherente falla como `E_GENERATION`. Una caché sin ningún recibo solo es legible cuando es una caché genuina de una versión publicada anterior: sin marcador `publication-format.json` y sin mapa de generaciones retenido. Una publicación moderna escribe un marcador de formato duradero en su punto de confirmación. Una caché moderna cuyo recibo obligatorio falta, una primera publicación interrumpida y una caché cuyo mapa estable cambió sin un recibo confirmado fallan todas cerradas con `E_GENERATION`; un marcador pendiente que nombra un mapa estable heredado sin cambios es la única transición que aún puede recurrir a la forma heredada de solo la última generación. `--generation TOKEN` lee exactamente esa publicación y falla con `E_GENERATION` en lugar de sustituir una más nueva; el token debe pertenecer al nodo seleccionado, y un documento cuya definición cambió después de la publicación es `E_STALE`. `--cached` lee la última generación compatible y no se conecta a nada. `--cached` y `--generation` son mutuamente excluyentes.
 
 `--max-age-seconds N` compara la hora actual solo con la hora de publicación del recibo -- no con la hora de obtención de filas ni con una hora de modificación de archivo -- y falla con `E_STALE` cuando la publicación es más antigua que N segundos. Un recibo ausente, o una hora de publicación con más de cinco minutos en el futuro, también falla. Una caché escrita antes de que existiera el recibo es legible como la última generación; una lectura fijada sobre una de ellas falla y pide una actualización con esta compilación.
 
@@ -199,9 +205,9 @@ Se selecciona un modo de credenciales por comando, y solo uno. `--store user` se
 | Mapa de servicio | `--credential-map` | archivos de sobre de secreto de solo lectura en el directorio de credenciales |
 | Sin almacén nativo | `--store user` en Linux | no disponible, informado con el motivo estable `libsecret_absent` |
 
-El perfil nativo registra el extremo normalizado y una versión del secreto; una vinculación registra el ámbito del almacén, el tipo, la ruta canónica, la clave de origen y el extremo esperado. Una credencial solo se libera cuando el extremo efectivo aún coincide con la vinculación y el perfil. `sources show` imprime la huella del extremo, y `--expect-endpoint` en la entrada de un solo uso redirigida requiere ese digest SHA-256. El digest es una ayuda para la comparación; la vinculación protegida es la autoridad. Esta compilación exige la verificación de la cadena de certificados y del nombre del servidor para el acceso de red gestionado; MySQL y PostgreSQL aplican la política solicitada, FreeTDS devuelve E_UNSUPPORTED para verify-full/verify-ca que no puede verificar y no hay degradación silenciosa. Los orígenes de red usan verify-full de forma predeterminada.
+El perfil nativo registra el extremo normalizado, su modo de transporte, el nombre del servidor y el digest de la CA de confianza, y una versión del secreto; una vinculación registra el ámbito del almacén, el tipo, la ruta canónica, la clave de origen y el extremo esperado. Una credencial solo se libera cuando el extremo efectivo aún coincide con la vinculación y el perfil. `sources show` imprime la huella del extremo, y `--expect-endpoint` en la entrada de un solo uso redirigida requiere ese digest SHA-256. El digest es una ayuda para la comparación; la vinculación protegida es la autoridad. Esta compilación exige la verificación de la cadena de certificados y del nombre del servidor para el acceso de red gestionado: los campos de transporte del perfil provienen de una configuración de confianza, y un origen portátil no puede debilitarlos. Un perfil gestionado puede nombrar una CA; su SHA-256 forma parte de la identidad de extremo del perfil, así que la misma CA debe presentarse cuando se usa el perfil o la comparación de extremos falla cerrada. Un origen portátil que nombra una CA que la vinculación no autorizó es un `endpoint_mismatch`, no una extensión de confianza. Un controlador que no puede aplicar un modo solicitado devuelve `E_UNSUPPORTED`; no hay respaldo a una política más débil. Los orígenes de red usan `verify-full` de forma predeterminada.
 
-`--credentials USER:PASS` permanece en la forma heredada de `refresh` y `export`, los comandos distribuidos que se conectan. Se excluye de la nueva ayuda, los ejemplos y `capabilities`, se redacta de los errores de análisis y lo rechaza cada comando de la Etapa 1. La compilación de Windows no tiene solicitud interactiva; usa un mapa de servicio o entrada de un solo uso. Linux no tiene almacén de usuario nativo; los mapas de servicio y la entrada de un solo uso funcionan sin sesión de escritorio. Garantías de seguridad y precisión: una actualización es una transacción con bloqueo, instantánea, publicación por etapas y un recibo duradero y validado; un fallo antes de la confirmación restaura la publicación anterior, y un lector nunca mezcla metadatos con filas ajenas. Un recibo presente pero malformado o incoherente es `E_GENERATION`; un recibo totalmente ausente es la forma heredada. Los decimales exactos admiten 38 dígitos significativos; los valores no representables fallan con `E_UNREPRESENTABLE`; `AVG` devuelve seis decimales. Las marcas de tiempo de PostgreSQL conservan fracciones y desplazamientos. Los perfiles gestionados exigen la confianza del sistema y rechazan una CA portátil con `unsafe_trust`; los mapas de servicio se abren una vez y se rechazan enlaces simbólicos, enlaces físicos adicionales, propietario, permisos privados, tamaño y reparse/DACL de Windows.
+Las contraseñas nunca se aceptan en argv. `--credentials USER:PASS` se eliminó con el despachador heredado; use `--credentials-stdin`, `--password-stdin`, `--prompt`, `--store user` o `--credential-map`. La compilación de Windows no tiene solicitud interactiva; usa un mapa de servicio o entrada de un solo uso. Linux no tiene almacén de usuario nativo; los mapas de servicio y la entrada de un solo uso funcionan sin sesión de escritorio. Garantías de seguridad y precisión: una actualización es una transacción con bloqueo, instantánea, publicación por etapas y un recibo duradero y validado; un fallo antes de la confirmación restaura la publicación anterior, y un lector nunca mezcla metadatos con filas ajenas. Un recibo presente pero malformado o incoherente es `E_GENERATION`; una caché moderna a la que le falta el recibo obligatorio falla cerrada. Los decimales exactos admiten 38 dígitos significativos; los valores no representables fallan con `E_UNREPRESENTABLE`; `AVG` devuelve seis decimales. Las marcas de tiempo de PostgreSQL conservan fracciones y desplazamientos. Los mapas de servicio se abren una vez y se rechazan enlaces simbólicos, enlaces físicos adicionales, propietario, permisos privados, tamaño y reparse/DACL de Windows.
 
 ### 3.5 Filas en el terminal
 
@@ -229,13 +235,13 @@ CSV, JSON y NDJSON son formatos de datos: llevan cada fila de la página de resu
 Con `--json`, un comando escribe un objeto y un LF en stdout. Los diagnósticos se quedan en stderr. Un sobre de éxito fusiona el cuerpo del comando:
 
 ```
-{"ok":true,"command":"validate","commandContractVersion":1,"valid":true,"diagnostics":[],"warnings":[]}
+{"ok":true,"command":"validate","commandContractVersion":2,"valid":true,"diagnostics":[],"warnings":[]}
 ```
 
 Un fallo conserva el mismo sobre y añade un error con tipo:
 
 ```
-{"ok":false,"command":"check","commandContractVersion":1,"error":{"code":"E_SOURCE","phase":"check","message":"The source 'billing' has no binding.","retryable":false,"span":{"startByte":9,"endByte":16}}}
+{"ok":false,"command":"check","commandContractVersion":2,"error":{"code":"E_SOURCE","phase":"check","message":"The source 'billing' has no binding.","retryable":false,"span":{"startByte":9,"endByte":16}}}
 ```
 
 `version --json` es el único comando cuyo JSON no es un sobre `ok`: conserva su objeto de identidad distribuido y gana los miembros de la Etapa 1 de forma aditiva. Los objetos de error pueden llevar `reason`, `phase`, `messageId`, `arguments`, `queryId`, `source`, `field` y un `span` UTF-8 de base cero y fin exclusivo cuando el comando los conoce. Los nombres de comando, los códigos, las claves y los estados de salida son estables; el mensaje humano puede cambiar.
@@ -254,7 +260,7 @@ Un fallo conserva el mismo sobre y añade un error con tipo:
 | 9 | Fallo interno |
 | 130 | Cancelado (incluido SIGINT) |
 
-Una invocación con forma heredada de un comando distribuido conserva sus significados 0-5 y su texto distribuidos, como se describe en §3.9.
+Toda invocación, incluidos los siete verbos de informe distribuidos, informa estos estados de salida; no hay un segundo vocabulario.
 
 ### 3.7 Formatos de exportación y `write`
 
@@ -306,23 +312,24 @@ el mismo documento escribe los mismos bytes allí (16,261 bytes en el fixture de
 
 La CLI distribuye un registro de mensajes, `CLI/Resources/Messages.json`, con un ID, texto en inglés, una nota para el traductor y variantes por idioma para cada cadena catalogada orientada a humanos. Los detalles de diagnóstico sin entrada en el catálogo vuelven al inglés; las máquinas los identifican por el código de error estable y el `messageId`. `--locale` prevalece sobre `MAD_LOCALE`, que prevalece sobre la preferencia de la plataforma y luego sobre `en`; una etiqueta exacta solo recurre a un padre compatible. Un catálogo se carga desde `MAD_CLI_MESSAGES`, el directorio `Resources` del ejecutable, `../share/mad/messages` o el árbol de compilación, y el texto del registro en inglés es el último respaldo. Una etiqueta explícitamente no compatible falla antes de trabajar. `locales list` informa lo que está instalado. Las opciones de presentación de informes (`--report-locale`, `--labels`, `--time-zone`) no forman parte de la Etapa 1.
 
-### 3.9 Compatibilidad heredada y `serve`
+### 3.9 Un solo despachador y `serve`
 
-Los siete comandos distribuidos (`inspect`, `schema`, `query`, `refresh`, `export`, `write`, `serve`) conservan su argv, texto y estado de salida distribuidos cuando se invocan en su forma heredada. Los fixtures capturados en `CLI/Tests/Fixtures/legacy/` fijan argv, stdout, stderr y estado. `version` y `help` siempre se ejecutan a través del registro; `version --json` conserva su objeto de identidad distribuido y gana miembros. Añadir una nueva opción de la Etapa 1 enruta el mismo comando por la ruta más rica; una invocación heredada conserva su tolerancia a las opciones repetidas. `serve` es siempre el protocolo heredado: lee una solicitud JSON por línea y escribe una respuesta por línea, y es la frontera de proceso que usa el shell WPF de Windows. Se documenta en [el registro de compilación de Windows](build/windows.html) §6d.
+Todo comando, incluidos los siete verbos de informe distribuidos, se analiza y valida con el mismo registro. No hay detección de la forma de invocación, un segundo analizador, una ruta de salida heredada ni una regla de credenciales o de transporte específica de compatibilidad. `mad refresh DOC`, `mad refresh DOC --json`, un alias y la grafía de un script llegan todos a la misma operación, la misma validación y la misma política de credenciales y transporte; solo difiere la presentación. Las grafías heredadas eliminadas y sus reemplazos se enumeran en la tabla de migración del registro de diseño interno de la Etapa 1.2 del repositorio.
 
-`--credentials USER:PASS` es la opción de credenciales heredada y permanece solo en esta ruta heredada. Todo lo nuevo usa los modos de §3.4.
+`version --json` conserva su objeto de identidad distribuido y gana miembros. `serve` es un comando ordinario del registro: lee una solicitud JSON por línea y escribe una respuesta por línea, y es la frontera de proceso que usa el shell WPF de Windows. Es dueño de la salida estándar durante toda su ejecución, así que `--json` es un error de uso. Sus solicitudes `open` y `refresh` aceptan `transport`, `serverName`, `trust` y `ca` opcionales; cuando se suministran, la política se aplica a cada origen de red para la sesión, y un documento que no puede aplicarla se rechaza. Sin ellos, se aplica el valor predeterminado documentado del controlador (prefer) y la aplicación nativa elige; la superficie de una sola ejecución de `refresh`/`export` usa `verify-full` de forma predeterminada. Se documenta en [el registro de compilación de Windows](build/windows.html) §6d.
 
 ### 3.10 Límites actuales
 
 - Sin creación ni edición de documentos: `create`, `madql save`, `madql emit`, `madql apply`, `layout`, `compose`, `labels`, `diff` y `sources capture/compare/apply` son las Etapas 2 y 3.
 - Sin trabajos, shell interactivo ni host de agentes: `job`, `shell` y `mcp` no están implementados.
 - Sin parámetros: `--param` y `--params` se rechazan con `E_UNSUPPORTED`.
-- La compilación de desarrollo para el Simulador de iOS (`CLI/build.sh`) usa `MADocument` y no puede instalar una política de transporte; una actualización de documento de red allí devuelve `E_UNSUPPORTED`. La CLI nativa de macOS y el motor headless de Linux/Windows usan `MADHeadlessDocument` y aplican la política.
+- La compilación de desarrollo para el Simulador de iOS (`CLI/build.sh`) usa `MADocument`, que no puede instalar una política de transporte ni una caché de sesión aislada; una actualización de documento de red allí devuelve `E_UNSUPPORTED`, y `serve` no puede guardar un documento de aplicación en memoria con cambios sin guardar. La CLI nativa de macOS y el motor headless de Linux/Windows usan `MADHeadlessDocument` y aplican la política.
 - SQL Server no puede exigir cifrado ni verificar la cadena de certificados o el nombre del servidor con FreeTDS; require, verify-full y verify-ca gestionados devuelven E_UNSUPPORTED. El verify-full de MySQL también rechaza nombres de loopback porque el cliente incluido omite allí la verificación del nombre; use un nombre que no sea loopback con un certificado de confianza.
 - Un resultado de nodo no raíz requiere el recibo de generación escrito por esta compilación; sin uno, solo la última caché de la raíz es legible.
 - La localización con ámbito de informe (`--report-locale`, `--labels`, `--time-zone`) y la traducción de etiquetas no están implementadas.
 - Los títulos de ayuda y los resúmenes de comando de la CLI están traducidos; las descripciones individuales de opciones y los diagnósticos no catalogados vuelven al inglés, pendientes de revisión por hablantes nativos.
-- Una sustitución de endpoint en refresh se rechaza cuando la hoja comparte una definición de base de datos con otra hoja, porque reescribir esa fila redirigiría la conexión hermana mientras su vinculación sigue fijando el endpoint antiguo. MySQL no tiene `FULL JOIN`; esa unión se rechaza en vez de emularse.
+- Una sustitución de endpoint en refresh se rechaza cuando la hoja comparte una definición de base de datos con otra hoja, porque redirigir esa fila también redirigiría la conexión hermana mientras su vinculación sigue fijando el endpoint antiguo. MySQL no tiene `FULL JOIN`; esa unión se rechaza en vez de emularse.
+- Una vista previa de sesión no se promueve a publicación con un guardado explícito; la siguiente actualización bajo la definición guardada la publica. Esto es deliberado: la vista previa puede haberse calculado a partir de una definición de trabajo anterior.
 
 ---
 
@@ -436,12 +443,12 @@ cada formato, incluido `pdf`, se busca en el registro.
 
 El modelo de la Etapa 1 está en §3.4: un modo seleccionado, perfiles y vinculaciones en el
 almacén de la plataforma o un mapa de servicio, entrada de un solo uso para automatización, y
-fijación de extremo antes de liberar un secreto. La CLI nunca pone una contraseña en argv en
-un comando de la Etapa 1. La opción heredada `--credentials` sobrevive solo en la ruta
-heredada, donde se redacta de los diagnósticos. Las aplicaciones de macOS y Windows conservan
-su propia interfaz de credenciales; el almacén nativo de la CLI es el Llavero o el
-Administrador de credenciales, no el esquema de llavero de la aplicación, y la compilación de
-Linux no tiene almacén nativo.
+fijación de extremo antes de liberar un secreto. La CLI nunca pone una contraseña en argv. La
+opción heredada `--credentials` se eliminó con el despachador heredado; un llamador que aún la
+suministre recibe un error de uso que nombra la opción pero nunca repite su valor. Las
+aplicaciones de macOS y Windows conservan su propia interfaz de credenciales; el almacén
+nativo de la CLI es el Llavero o el Administrador de credenciales, no el esquema de llavero de
+la aplicación, y la compilación de Linux no tiene almacén nativo.
 
 ### 5.5 Ejecutarla: la imagen de Linux
 
@@ -454,7 +461,8 @@ documento se monta, no se almacena:
 	docker run --rm -v "$PWD/CLI/Fixtures":/docs:ro mad-cli:latest \
 		mad inspect /docs/London.portable.mad
 	docker run --rm -v "$PWD/CLI/Fixtures":/docs:ro mad-cli:latest \
-		mad refresh /docs/MySQL.employees.mad --credentials root:root --rows 50
+		printf '%s' "$PASSWORD" | mad refresh /docs/MySQL.employees.mad \
+			--user root --password-stdin --expect-endpoint "$ENDPOINT_SHA256" --rows 50
 
 Los comandos de la Etapa 1 se ejecutan en la misma imagen: `mad demo`, `mad run --bindings`,
 `mad check`, `mad plan`, `sources list`, `result` y el resto de §3. Un llamador sin interfaz
@@ -477,8 +485,8 @@ Un documento Sqlite3 resuelve su nombre de base de datos almacenado contra el di
 Application Support por usuario, que es
 `/root/GNUstep/Library/ApplicationSupport` en la imagen; `chinook.sqlite3` está
 allí, así que los fixtures de London y Music se actualizan sin configuración. La caché de filas
-vive bajo el mismo home y es por contenedor; cada exportación actualiza el
-documento mismo, así que una caché no necesita persistir entre ejecuciones. Los componentes LGPL
+vive bajo el mismo home y es por contenedor; una exportación limpia actualiza y
+publica las filas del documento, así que una caché no necesita persistir entre ejecuciones. Los componentes LGPL
 de la imagen publicada obligan a ofertas de relink; la oferta escrita en
 `ThirdParty/Licenses/README.md` nombra la imagen (`THIRD_PARTY_LICENSES.md`
 §9 es la entrada del registro).

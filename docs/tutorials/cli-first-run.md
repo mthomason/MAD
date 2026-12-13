@@ -261,8 +261,8 @@ printf '%s' "$PASSWORD" | mad run balance.madql --bindings sources.json \
     --user report_reader --password-stdin --expect-endpoint "$ENDPOINT_SHA256"
 ```
 
-Passwords are never accepted in argv on a Stage 1 command. `--credentials USER:PASS`
-survives only on the legacy shape of the seven originally shipped commands. Linux has
+Passwords are never accepted in argv. `--credentials USER:PASS` was removed with the
+legacy dispatcher; use one-use input, a service map, or the native store. Linux has
 no native user store, so `--store user` reports `libsecret_absent`; the service map and
 one-use input still work with no desktop session.
 
@@ -301,5 +301,7 @@ intended behaviour for a checked artifact.
 
 Stage 1 does not edit documents, apply layouts, compose reports, run jobs, or save a
 MADQL program into a `.mad`; those are Stages 2 and 3. Parameters (`--param`) are
-rejected. Managed network sources default to `verify-full`; the legacy
-`refresh`/`export` shapes keep their shipped unmanaged transport.
+rejected. Managed network sources default to `verify-full`, and every refresh and
+export uses the same managed policy. A refresh of unsaved or temporarily overridden
+work is a session preview: it does not save the document or replace its published
+result.

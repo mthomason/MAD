@@ -242,8 +242,8 @@ printf '%s' "$PASSWORD" | mad run balance.madql --bindings sources.json \
     --user report_reader --password-stdin --expect-endpoint "$ENDPOINT_SHA256"
 ```
 
-Stage 1 命令的 argv 中从不接受密码。`--credentials USER:PASS` 只保留在七个最初
-发布的命令的旧式形态上。Linux 没有本机用户存储，因此 `--store user` 报告
+密码从不在 argv 中被接受。`--credentials USER:PASS` 已随旧版分发器移除；请使用一次性
+输入、服务映射或本机存储。Linux 没有本机用户存储，因此 `--store user` 报告
 `libsecret_absent`；服务映射和一次性输入在没有桌面会话时仍可工作。
 
 ---
@@ -280,4 +280,5 @@ printf 'balance: %s rows\n' "$rows"
 
 Stage 1 不编辑文档、不应用布局、不组合报表、不运行作业，也不把 MADQL 程序
 保存进 `.mad`；那些是 Stage 2 和 Stage 3。参数（`--param`）会被拒绝。受管理的
-网络源默认使用 `verify-full`；旧式 `refresh`/`export` 形式保留原有的非托管传输。
+网络源默认使用 `verify-full`，每次刷新和导出都使用同一套受管理策略。对未保存或
+临时覆盖的工作进行刷新是会话预览：它不会保存文档，也不会替换其已发布的结果。

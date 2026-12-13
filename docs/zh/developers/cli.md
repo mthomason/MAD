@@ -115,7 +115,7 @@ invoice_id  total  amount
          2  60.00  NULL
 3 rows
 $ mad run balance.madql --json
-{"ok":true,"command":"run","commandContractVersion":1,"columns":[{"key":"invoice_id","name":"invoice_id","type":"Integer","encoding":"number"},{"key":"total","name":"total","type":"String","encoding":"string"},{"key":"amount","name":"amount","type":"String","encoding":"string"}],"rows":[[1,"40.00","10.00"],[1,"40.00","15.00"],[2,"60.00",null]],"rowCount":3,"returned":3,"truncated":false}
+{"ok":true,"command":"run","commandContractVersion":2,"columns":[{"key":"invoice_id","name":"invoice_id","type":"Integer","encoding":"number"},{"key":"total","name":"total","type":"String","encoding":"string"},{"key":"amount","name":"amount","type":"String","encoding":"string"}],"rows":[[1,"40.00","10.00"],[1,"40.00","15.00"],[2,"60.00",null]],"rowCount":3,"returned":3,"truncated":false}
 $ mad run balance.madql --format csv --out balance.csv
 ```
 
@@ -143,27 +143,33 @@ $ mad export report.mad --format csv --cached --out rows.csv
 $ mad write report.mad --out copy.mad --reproducible
 ```
 
-- `inspect --json` 读取容器并报告组合图、源和缓存状态；它从不连接。旧版 `mad inspect DOC` 保留其已发布的容器报告。
+- `inspect --json` 读取容器并报告组合图、源和缓存状态；它从不连接。`mad inspect DOC` 以文本写出同一份报告。
 - `schema` 离线打印文档中每个源捕获的架构。
-- `describe` 列出捕获的表、字段和查询的输出键。带 `--query ID` 或 `--root` 的 `query` 打印该节点生成的 SQL，或组合节点的上游图；旧版 `mad query DOC` 保留其已发布的主查询输出。
+- `describe` 列出捕获的表、字段和查询的输出键。带 `--query ID` 或 `--root` 的 `query` 打印该节点生成的 SQL，或组合节点的上游图；未作选择时，它打印主查询的 SQL。
 - `validate` 检查文档完整性；`--live` 还会把引用的表和字段与实时目录比较。
 - 节点通过第二个 `NODE` 操作数、`--query ID`（十进制查询标识符）或 `--root` 选择；这些形式互斥。未选择时，使用文档的主查询或默认查询。
 
 `refresh` 连接到源，运行刷新并发布一个新结果。`--json` 同时报告尝试和当前可用的结果：
 
 ```
-{"ok":true,"command":"refresh","commandContractVersion":1,"attempt":{"status":"ok","rowCount":275,"elapsed":0.06},"available":{"generation":"G2","rowCount":275,"publishedAt":"2026-12-12T21:53:28Z"}}
+{"ok":true,"command":"refresh","commandContractVersion":2,"attempt":{"status":"ok","rowCount":275,"elapsed":0.06},"available":{"generation":"G2","rowCount":275,"publishedAt":"2026-12-12T21:53:28Z"},"published":true}
 ```
 
-**端点覆盖。** `mad refresh` 还接受 `--source ID`、`--host H`、`--port N`（1-65535）和 `--database D`，用于一次一次性连接。`--source` 是查询标识符或叶源名称，必须与至少一个端点选项一起使用；只有一个叶源的文档可以省略它，有多个叶源的文档必须指定一个。覆盖既不会编辑文档，也不会重写凭据绑定：已保存的配置文件或服务映射绑定仍固定其存储的端点，因此会以 `endpoint_mismatch` 失败关闭。请将覆盖与 `--prompt`、`--credentials-stdin`/`--password-stdin` 加 `--expect-endpoint` 配合使用，或为新端点重新配置服务映射。SQLite 源会以 `E_USAGE` 拒绝 `--host`、`--port` 和 `--database`。
+**端点覆盖。** `mad refresh` 还接受 `--source ID`、`--host H`、`--port N`（1-65535）和 `--database D`，用于一次一次性连接。`--source` 是查询标识符或叶源名称，必须与端点或传输选项一起使用；只有一个叶源的文档可以省略它，有多个叶源的文档必须指定一个。覆盖仅限本次会话：它既不会编辑文档，也不会重写凭据绑定，已保存的配置文件或服务映射绑定仍固定其存储的端点，因此会以 `endpoint_mismatch` 失败关闭。使用覆盖的刷新是预览，而不是发布：它把行暂存在私有的会话缓存中，退出时不替换已保存文档的代（`"published": false`）。请将覆盖与 `--prompt`、`--credentials-stdin`/`--password-stdin` 加 `--expect-endpoint` 配合使用，或为新端点重新配置服务映射。SQLite 源会以 `E_USAGE` 拒绝 `--host`、`--port`、`--database` 和传输选项。`mad export` 在其实时刷新中接受同样的选项，并渲染预览而不发布；`--cached` 和 `--generation` 拒绝它们。
 
-旧式 `mad refresh DOC --host ...`（没有其他 Stage 1 选项）仍走旧路径，旧的全局覆盖就在那里；添加 `--json` 或其他 Stage 1 选项以使用按源语义。旧式形态不会安装受管理的传输策略，保留原有的非托管连接；上述经过验证的默认值适用于 Stage 1 命令面。`serve` 刷新会在发布前保存当前定义，使回执命名的定义与之后一次性读取文件时看到的一致。
+**传输。** 网络源默认使用 `verify-full`；不存在隐式降级。`--transport` 接受 `verify-full`、`verify-ca`、`require`、`prefer`、`allow` 或 `disable`；`--server-name` 指定证书身份，`--trust system` 是唯一被接受的信任策略，`--ca PATH` 提供 CA 证书包。MySQL 和 PostgreSQL 对 `verify-full` 强制证书链和服务器名称验证，对 `verify-ca` 强制证书链验证，对 `require` 强制加密。MySQL 在认证之前建立所需的加密：没有 TLS 的服务器会在发送密码之前被拒绝，连接后的密码套件检查保留作为验证。捆绑的 MariaDB 客户端无法验证回环主机名，因此在 `localhost`、`127.0.0.1` 或 `::1` 上使用 MySQL `verify-full` 会返回 `E_UNSUPPORTED`；`prefer` 请求 TLS 并接受无法提供 TLS 的服务器，而 `allow` 和 `disable` 保持明文。FreeTDS db-lib 无法要求加密或验证证书链或名称，因此 SQL Server 的 `require`、`verify-full` 和 `verify-ca` 会在发送密码之前返回 `E_UNSUPPORTED`；只有显式的非托管模式 `prefer`、`allow` 和 `disable` 会连接。为未托管测试容器选择的 `--transport` 值在创建托管绑定时也必须使用，因为它是端点摘要的一部分；之后使用不同值刷新会以 `endpoint_mismatch` 失败，而不是削弱已存储的配置。
+
+通过 `--ca`（或绑定文件中的 `ca`）提供的 CA 按内容而不是按路径成为端点身份的一部分。`sources show`、绑定和秘密信封都比较 `MAD-ENDPOINT-V2` 摘要，其中包含 CA 证书包的 SHA-256；位于另一个路径的同一证书包是同一个端点，而不同的证书包是不同的端点。现有的系统信任指纹保留其精确的 `MAD-ENDPOINT-V1` 值，因此在此更改之前写入的记录仍然有效。`--expect-endpoint` 也会固定 CA，因此可以与 `--ca` 组合使用。
+
+刷新从不保存工作定义。带有未保存编辑的会话，或使用仅限会话的端点的刷新，会把行暂存在私有缓存中，并保持已保存文档的发布不变；结果中的 `published` 成员说明发生了哪一种情况。没有覆盖的干净文档会正常发布。原生 `serve` 会话遵循同样的规则：对脏工作定义的刷新是预览，显式 `write` 是唯一的保存。
+
+**预览限制。** `--rows N`（N > 0）将刷新限制为 N 行。与端点覆盖一样，受限刷新是会话预览：它报告受限的行数并带有 `"published": false`，并且不改变已保存文档的代。之后的 `result` 仍读取上一次完整发布。
 
 零行的成功会发布一个零行的新代并以 0 退出。失败的刷新不改动上一代，并在 `available` 下报告它。
 
 `result` 读取已发布的缓存而不连接。`--summary` 返回元数据和列，但不返回行；`--limit`、`--offset`、`--columns`、`--format`、`--out` 和 `--vertical` 的用法与运行时相同。未刷新的文档是 `E_NO_RESULT`，退出码为 4。
 
-**代。** 刷新会在行缓存旁写一个收据 `generation.json`。该收据命名根节点和每个非根节点的代、其发布时间、文档定义指纹和保留的列映射。`--generation TOKEN` 读取那次确切的发布，并以 `E_GENERATION` 失败，而不是替换为更新的一次；该令牌必须属于所选节点，而定义在发布之后发生变化的文档是 `E_STALE`。`--cached` 读取最新的兼容代，不连接任何东西。`--cached` 和 `--generation` 互斥。
+**代。** 刷新会在行缓存旁写一个收据 `generation.json`。该收据命名根节点和每个非根节点的代、其发布时间、文档定义指纹和保留的列映射。存在但格式错误、不受支持、不完整或不一致的回执会以 `E_GENERATION` 失败。完全没有回执的缓存只有在它是真正的旧发行版缓存时才可读取：没有 `publication-format.json` 标记，也没有保留的代映射。现代发布会在其提交点写入持久的格式标记。缺少必需回执的现代缓存、被中断的首次发布，以及稳定映射已变化但没有已提交回执的缓存，都会以 `E_GENERATION` 失败关闭；指向未发生变化的旧版稳定映射的待定标记，是唯一仍可回退到旧版仅最新形式的过渡情形。`--generation TOKEN` 读取那次确切的发布，并以 `E_GENERATION` 失败，而不是替换为更新的一次；该令牌必须属于所选节点，而定义在发布之后发生变化的文档是 `E_STALE`。`--cached` 读取最新的兼容代，不连接任何东西。`--cached` 和 `--generation` 互斥。
 
 `--max-age-seconds N` 只把当前时间与收据的发布时间比较——不与行获取时间或文件修改时间比较——当发布早于 N 秒时以 `E_STALE` 失败。缺少收据，或发布时间比当前时间超前五分钟以上，也会失败。在收据存在之前写出的缓存可作为最新代读取；对它进行固定读取会失败，并要求在此构建下刷新。
 
@@ -197,9 +203,9 @@ $ printf '%s' "$PASSWORD" | mad run balance.madql --bindings sources.json \
 | 服务映射 | `--credential-map` | 凭据目录中的只读机密信封文件 |
 | 无本机存储 | Linux 上的 `--store user` | 不可用，以稳定原因 `libsecret_absent` 报告 |
 
-本机配置记录规范化端点和机密版本；绑定记录存储作用域、种类、规范路径、源键和预期端点。只有当有效端点仍与绑定和配置匹配时，凭据才会被释放。`sources show` 打印端点指纹，重定向的一次性输入上的 `--expect-endpoint` 要求该 SHA-256 摘要。该摘要是比较的辅助；受保护的绑定才是权威。此构建要求托管网络访问进行证书链和服务器名称验证；MySQL 和 PostgreSQL 会强制所请求的策略，FreeTDS 对无法验证的 verify-full/verify-ca 返回 `E_UNSUPPORTED`，不会静默降级。网络源默认使用 `verify-full`。
+本机配置记录规范化端点、其传输模式、服务器名称和受信任 CA 摘要，以及机密版本；绑定记录存储作用域、种类、规范路径、源键和预期端点。只有当有效端点仍与绑定和配置匹配时，凭据才会被释放。`sources show` 打印端点指纹，重定向的一次性输入上的 `--expect-endpoint` 要求该 SHA-256 摘要。该摘要是比较的辅助；受保护的绑定才是权威。托管网络访问要求证书链和服务器名称验证：配置的传输字段来自受信任配置，可移植源无法削弱它们。受管理的配置可以指定 CA；其 SHA-256 是配置端点身份的一部分，因此使用配置时必须提供同一个 CA，否则端点比较会失败关闭。可移植源指定了绑定未授权的 CA 时是 `endpoint_mismatch`，而不是信任扩展。MySQL 和 PostgreSQL 会强制所请求的策略，FreeTDS 对无法验证的 verify-full/verify-ca 返回 `E_UNSUPPORTED`，不会静默降级。网络源默认使用 `verify-full`。
 
-`--credentials USER:PASS` 仍保留在 `refresh` 和 `export` 的旧式形态上，这两个是已发布且会连接的命令。它被排除在新的帮助、示例和 capabilities 之外，在解析错误中被脱敏，并被每个 Stage 1 命令拒绝。Windows 构建没有交互式提示；请使用服务映射或一次性输入。Linux 没有本机用户存储；服务映射和一次性输入在没有桌面会话时也能工作。安全与精度保证：刷新是一次包含锁、快照、分阶段发布和持久化已验证回执的事务；提交前失败会恢复先前的发布，读取方绝不会把元数据与其他发布的行混合。存在但格式错误或不一致的回执是 `E_GENERATION`；完全缺失的回执属于旧式形式。精确小数支持 38 位有效数字；无法表示的值以 `E_UNREPRESENTABLE` 失败；`AVG` 返回六位小数。PostgreSQL 时间戳保留小数秒和偏移。受管理的配置文件要求系统信任，并以 `unsafe_trust` 拒绝可移植 CA；服务映射只打开一次，并拒绝符号链接、额外硬链接、非所有者、非私有权限、超大文件以及 Windows 重解析点/DACL。
+密码从不在 argv 中被接受。`--credentials USER:PASS` 已随旧版分发器移除；请使用 `--credentials-stdin`、`--password-stdin`、`--prompt`、`--store user` 或 `--credential-map`。Windows 构建没有交互式提示；请使用服务映射或一次性输入。Linux 没有本机用户存储；服务映射和一次性输入在没有桌面会话时也能工作。安全与精度保证：刷新是一次包含锁、快照、分阶段发布和持久化已验证回执的事务；提交前失败会恢复先前的发布，读取方绝不会把元数据与其他发布的行混合。存在但格式错误或不一致的回执是 `E_GENERATION`；完全没有回执的缓存只有在真正的旧发行版缓存时才可读取。精确小数支持 38 位有效数字；无法表示的值以 `E_UNREPRESENTABLE` 失败；`AVG` 返回六位小数。PostgreSQL 时间戳保留小数秒和偏移。服务映射只打开一次，并拒绝符号链接、额外硬链接、非所有者、非私有权限、超大文件以及 Windows 重解析点/DACL。
 
 ### 3.5 终端上的行
 
@@ -227,13 +233,13 @@ CSV、JSON 和 NDJSON 是数据格式：它们携带结果页中的每一行，�
 使用 `--json` 时，命令向标准输出写一个对象和一个 LF。诊断留在 stderr 上。成功封装会合并命令的主体：
 
 ```
-{"ok":true,"command":"validate","commandContractVersion":1,"valid":true,"diagnostics":[],"warnings":[]}
+{"ok":true,"command":"validate","commandContractVersion":2,"valid":true,"diagnostics":[],"warnings":[]}
 ```
 
 失败保留相同的封装并加入一个带类型的错误：
 
 ```
-{"ok":false,"command":"check","commandContractVersion":1,"error":{"code":"E_SOURCE","phase":"check","message":"The source 'billing' has no binding.","retryable":false,"span":{"startByte":9,"endByte":16}}}
+{"ok":false,"command":"check","commandContractVersion":2,"error":{"code":"E_SOURCE","phase":"check","message":"The source 'billing' has no binding.","retryable":false,"span":{"startByte":9,"endByte":16}}}
 ```
 
 `version --json` 是唯一一个其 JSON 不是 `ok` 封装的命令：它保留其已发布的标识对象，并以附加方式获得 Stage 1 成员。错误对象在命令知道它们时可以携带 `reason`、`phase`、`messageId`、`arguments`、`queryId`、`source`、`field` 和一个从零开始、末端不含的 UTF-8 `span`。命令名、代码、键和退出状态是稳定的；人类可读消息可以改变。
@@ -252,7 +258,7 @@ CSV、JSON 和 NDJSON 是数据格式：它们携带结果页中的每一行，�
 | 9 | 内部失败 |
 | 130 | 已取消（包括 SIGINT） |
 
-已发布命令的旧式调用保留其已发布的 0-5 含义和文本，如 §3.9 所述。
+每次调用（包括七个已发布的报表动词）都报告这些退出状态；不存在第二套词汇。
 
 ### 3.7 导出格式与 `write`
 
@@ -304,23 +310,24 @@ wrote /tmp/copy.mad (16261 bytes, reproducible)
 
 CLI 附带一个消息注册表 `CLI/Resources/Messages.json`，其中为每个已编目的面向人类的字符串提供 ID、英文文本、译者注和按语言的变体。没有目录条目的诊断细节回退为英文；机器通过稳定的错误代码和 `messageId` 识别它。`--locale` 优先于 `MAD_LOCALE`，后者优先于平台偏好，然后是 `en`；精确标签只回退到受支持的父标签。目录从 `MAD_CLI_MESSAGES`、可执行文件的 `Resources` 目录、`../share/mad/messages` 或构建树加载，英文注册表文本是最后的回退。显式不受支持的标签会在工作之前失败。`locales list` 报告已安装的内容。报表呈现标志（`--report-locale`、`--labels`、`--time-zone`）不属于 Stage 1。
 
-### 3.9 旧版兼容与 `serve`
+### 3.9 单一分发器与 `serve`
 
-这七个已发布命令（`inspect`、`schema`、`query`、`refresh`、`export`、`write`、`serve`）在以旧式形态调用时保留其已发布的 argv、文本和退出状态。`CLI/Tests/Fixtures/legacy/` 下的捕获 fixture 固定 argv、stdout、stderr 和状态。`version` 和 `help` 总是走注册表；`version --json` 保留其已发布的标识对象并获得成员。添加新的 Stage 1 选项会使同一命令走更丰富的路径；旧式调用保留其对重复选项的容忍。`serve` 始终是旧版协议：它每行读取一个 JSON 请求并每行写出一个响应，它是 Windows WPF 外壳使用的进程边界。它在 [Windows 构建记录](build/windows.html) §6d 中有记录。
+每个命令（包括七个已发布的报表动词）都由同一个注册表解析和验证。不存在调用形态检测、第二解析器、旧版输出路径或兼容性专用的凭据或传输规则。`mad refresh DOC`、`mad refresh DOC --json`、一个别名和脚本的拼写都会到达同一个操作、同一套验证以及同一套凭据和传输策略；只有呈现方式不同。已移除的旧式拼写及其替代项列在仓库内部 Stage 1.2 设计记录的迁移表中。
 
-`--credentials USER:PASS` 是旧版凭据选项，只保留在这条旧版路径上。所有新功能都使用 §3.4 中的模式。
+`version --json` 保留其已发布的标识对象并获得成员。`serve` 是普通的注册表命令：它每行读取一个 JSON 请求并每行写出一个响应，它是 Windows WPF 外壳使用的进程边界。它在整个运行期间拥有标准输出，因此 `--json` 是用法错误。它的 `open` 和 `refresh` 请求接受可选的 `transport`、`serverName`、`trust` 和 `ca`；提供时，该策略应用于会话中的每个网络源，无法强制执行它的文档会被拒绝。未提供时，应用驱动文档化的默认值（prefer），由原生应用做出选择；单次 `refresh`/`export` 接口面默认使用 `verify-full`。它在 [Windows 构建记录](build/windows.html) §6d 中有记录。
 
 ### 3.10 当前限制
 
 - 无文档创建或编辑：`create`、`madql save`、`madql emit`、`madql apply`、`layout`、`compose`、`labels`、`diff` 和 `sources capture/compare/apply` 属于 Stage 2 和 Stage 3。
 - 无作业、交互式 shell 或智能体宿主：`job`、`shell` 和 `mcp` 未实现。
 - 无参数：`--param` 和 `--params` 以 `E_UNSUPPORTED` 拒绝。
-- iOS 模拟器开发者构建（`CLI/build.sh`）使用 `MADocument`，无法安装传输策略；其中的网络文档刷新返回 `E_UNSUPPORTED`。原生 macOS CLI 和 Linux/Windows 无头引擎使用 `MADHeadlessDocument` 并强制该策略。
+- iOS 模拟器开发者构建（`CLI/build.sh`）使用 `MADocument`，无法安装传输策略或隔离的会话缓存；其中的网络文档刷新返回 `E_UNSUPPORTED`，且 `serve` 无法保存带未保存更改的内存应用文档。原生 macOS CLI 和 Linux/Windows 无头引擎使用 `MADHeadlessDocument` 并强制该策略。
 - SQL Server 无法通过 FreeTDS 要求加密或验证证书链或服务器名称；托管的 `require`、`verify-full` 和 `verify-ca` 返回 `E_UNSUPPORTED`。MySQL 的 `verify-full` 也会拒绝回环主机名，因为捆绑客户端在那里跳过主机名验证；请使用带可信证书的非回环名称。
 - 非根节点结果需要本构建写出的代收据；没有它，只有根的最新缓存可读。
 - 报表作用域的本地化（`--report-locale`、`--labels`、`--time-zone`）和标签翻译未实现。
 - CLI 帮助标题和命令摘要已翻译；个别选项说明和未编目的诊断回退为英文，等待母语者审校。
-- 当某个叶查询与另一个叶查询共享同一个数据库定义时，刷新端点覆盖会被拒绝，因为改写该行会改变兄弟连接的指向，而其绑定仍固定旧端点。MySQL 没有 `FULL JOIN`；该连接会被拒绝，而不是模拟。
+- 当某个叶查询与另一个叶查询共享同一个数据库定义时，刷新端点覆盖会被拒绝，因为重定向该行也会重定向兄弟连接，而其绑定仍固定旧端点。MySQL 没有 `FULL JOIN`；该连接会被拒绝，而不是模拟。
+- 会话预览不会因显式保存而被提升为发布；下一次按已保存定义进行的刷新才会发布它。这是有意为之：该预览可能是根据更早的工作定义计算出来的。
 
 ---
 
@@ -430,8 +437,8 @@ CLI 是它们旁边的一个目标。§4.1 交给 `MAD`
 ### 5.4 凭据
 
 Stage 1 模型在 §3.4：只选择一种模式，配置和绑定位于平台存储或服务映射中，自动化
-使用一次性输入，并在释放机密之前固定端点。在 Stage 1 命令上，CLI 从不把密码
-放入 argv。旧版 `--credentials` 选项只保留在旧版路径上，并在诊断中被脱敏。
+使用一次性输入，并在释放机密之前固定端点。CLI 从不把密码放入 argv。旧版 `--credentials` 选项已随
+旧版分发器移除；仍提供它的调用方会收到一个用法错误，该错误会点明该选项，但绝不回显其值。
 macOS 和 Windows 应用保留自己的凭据 UI；CLI 的本机存储是 Keychain 或
 Credential Manager，而不是应用的钥匙串架构，Linux 构建没有本机存储。
 
@@ -446,7 +453,8 @@ PATH 上的 CLI、它链接的共享库、Sqlite3 样本数据库，以及位于
 	docker run --rm -v "$PWD/CLI/Fixtures":/docs:ro mad-cli:latest \
 		mad inspect /docs/London.portable.mad
 	docker run --rm -v "$PWD/CLI/Fixtures":/docs:ro mad-cli:latest \
-		mad refresh /docs/MySQL.employees.mad --credentials root:root --rows 50
+		printf '%s' "$PASSWORD" | mad refresh /docs/MySQL.employees.mad \
+			--user root --password-stdin --expect-endpoint "$ENDPOINT_SHA256" --rows 50
 
 Stage 1 命令在同一镜像中运行：`mad demo`、`mad run --bindings`、
 `mad check`、`mad plan`、`sources list`、`result` 以及 §3 的其余部分。无头
@@ -469,8 +477,8 @@ Sqlite3 文档会针对每用户
 Application Support 目录解析其存储的数据库名，在镜像中该目录是
 `/root/GNUstep/Library/ApplicationSupport`；`chinook.sqlite3` 就在那里，
 因此 London 和 Music fixture 无需设置即可刷新。行缓存
-位于同一主目录下且每容器独立；每次导出都会刷新
-文档本身，因此缓存无需在运行之间持久化。已发布镜像中的 LGPL
+位于同一主目录下且每容器独立；干净的导出会刷新并
+发布文档的行，因此缓存无需在运行之间持久化。已发布镜像中的 LGPL
 组件要求提供重新链接要约；`ThirdParty/Licenses/README.md` 中的书面要约
 点明了该镜像（`THIRD_PARTY_LICENSES.md`
 §9 是登记条目）。

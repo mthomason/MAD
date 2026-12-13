@@ -191,7 +191,7 @@ error:     { "id": <id|null>, "ok": false, "error": { "code": <int>, "message": 
 
 | Methode | Parameter | Ergebnis |
 |---|---|---|
-| `open` | `path`, optional `host`/`port`/`database` | `handle`, `filename`, `driver` |
+| `open` | `path`, optional `host`/`port`/`database` und `transport`/`serverName`/`trust`/`ca` | `handle`, `filename`, `driver` |
 | `create` | `path`, `driver` + Verbindungsfelder, optional `credentials` | `handle`, `filename`, `driver` (das erzeugte Dokument) |
 | `test-connection` | `driver` + Verbindungsfelder, optional `credentials` | `tableCount` |
 | `describe` | `handle` | `driver`, `columns` (key/name/table/type), `tables` (Name + Felder) |
@@ -211,10 +211,12 @@ error:     { "id": <id|null>, "ok": false, "error": { "code": <int>, "message": 
 | `remove-group` | `handle`, `group` | das vollständige `query-model` |
 | `validate-sql` | `handle`, `sql` | `tables`, `links`, `predicates`, `groups` (die Zählungen des Plans) |
 | `apply-sql` | `handle`, `sql` | `tables`, `links`, `predicates`, `groups` |
-| `refresh` | `handle`, optional `rows`/`credentials` | `rowCount`, `elapsed` |
+| `refresh` | `handle`, optional `rows`/`credentials`/`sourceCredentials` und `transport`/`serverName`/`trust`/`ca` | `rowCount`, `elapsed`, `published` |
 | `export` | `handle`, `format`, optional `path`/`deterministic` | `format` + `data` (die Bytes des Exporters) oder `path` + `bytes` |
 | `write` | `handle`, `out`, optional `reproducible` | `path`, `bytes` — serialisiert das lebende Dokument |
 | `shutdown` | — | `{}`, dann beendet sich der Prozess mit 0 |
+
+Eine Aktualisierung speichert nie die Arbeitsdefinition. Eine Sitzung mit ungespeicherten Änderungen oder eine Sitzung, die mit einer nur für die Sitzung geltenden Endpunkt- oder Transportüberschreibung geöffnet wurde, legt ihre Zeilen in einem privaten Sitzungs-Cache ab und meldet `published: false`; die Generation des gespeicherten Dokuments bleibt unberührt. Nur eine saubere Definition ohne Überschreibung veröffentlicht. `write` ist die ausdrückliche Speicherung, und sie weigert sich, eine Datei zu überschreiben, die ein anderer Prozess geändert hat, nachdem die Sitzung sie geöffnet hat. Die optionalen Transportfelder benennen eine Richtlinie für diese Sitzung; ohne eine solche gilt der dokumentierte Standard des Treibers (prefer).
 
 Die Verbindungsmethoden (`create`, `test-connection`, `connection`, `apply-connection`) nehmen ein `driver`-Token — `sqlite3` | `mysql` | `sqlserver` | `postgres` — und treiberspezifische Felder: SQLite nimmt `file`; die Server-Treiber nehmen `host`/`port`/`database` (SQL Server nimmt zudem eine optionale `server`-Instanz), plus den vorhandenen `credentials`-String (`user:password`). Sie verwenden `createDocumentAtURL:`, `MADDatabase` (connect/getTables/close) und `applyDatabaseConnection:` der Engine wieder — dieselben Aufrufe, die das Verbindungsfenster des Macs macht.
 

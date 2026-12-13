@@ -20,15 +20,15 @@ Update the row when evidence changes; a claim without a test is `pending`.
 
 | ID | Requirement | Status | Implementation | Tests | mac | linux | win |
 |---|---|---|---|---|---|---|---|
-| C01 | Existing commands keep argv, stdout, stderr and exit status | Existing | legacy path + fixture mode | legacy fixtures | pending | pending | pending |
+| C01 | Existing commands keep their names and useful syntax; one canonical implementation validates and executes them | S1.2 (supersedes byte identity) | command registry | process suite, contract suite | pending | pending | pending |
 | C02 | Existing document formats and store revisions unchanged | Existing | no format change | MAD suite | pending | pending | pending |
 | C03 | Existing refresh/materialization preserved | Existing | shared refresh chain | MAD suite | pending | pending | pending |
 | C04 | Existing exporters and their contracts preserved | Existing | registry unchanged | exporter fixtures | pending | pending | pending |
 | C05 | `serve` protocol methods/wire shapes preserved | Existing | untouched | serve protocol test | pending | pending | pending |
 | C06 | WPF consumers keep working | Existing | serve unchanged | Windows client | pending | — | pending |
 | C07 | macOS/iOS app behavior unchanged | Existing | additive only | app suites | pending | — | — |
-| C08 | Legacy `--credentials USER:PASS` kept on shipped commands only | S1 | AUTH gate | cli | pending | pending | pending |
-| C09 | Legacy exit codes 0–5 keep their meanings | Existing | exit map | cli | pending | pending | pending |
+| C08 | Passwords are never accepted in argv | S1.2 (supersedes legacy retention) | AUTH gate | process suite | pending | pending | pending |
+| C09 | Every invocation reports the rev 5 exit vocabulary | S1.2 (supersedes legacy 0–5) | one exit map | process suite | pending | pending | pending |
 
 ## 2. Native macOS CLI
 
@@ -207,9 +207,12 @@ result.  Rows not mentioned remain as recorded.
 (alias `madql plan`), `sources list|show|test|schema`, `inspect`, `schema`,
 `describe`, `query`, `validate`, `refresh`, `result`, `export`, `write`,
 `formats list|show`, `locales list`, `credentials status|add|list|check|remove|link|uses|rotate|enable|disable|delete|template`,
-and the legacy `serve`.  `refresh` accepts per-invocation endpoint overrides
-(`--source`, `--host`, `--port`, `--database`); they apply to that run only and
-do not rewrite the document or a credential binding.
+and `serve` as an ordinary registry command.  `refresh` accepts per-invocation endpoint overrides
+(`--source`, `--host`, `--port`, `--database`); they apply to that run only,
+do not rewrite the document or a credential binding, and stage the rows in a
+private session cache rather than replacing the saved publication.  Stage 1.2
+removed the second dispatcher and the legacy credential/transport paths; see
+`docs/project/design/MAD_CLI_STAGE1_2.md`.
 
 Not implemented and not advertised: `create`, `madql save|emit|apply`, `diff`,
 `layout *`, `compose *`, `sources capture|compare|check|apply`, `labels *`,

@@ -86,7 +86,7 @@ die geordneten Spalten `invoice_id`, `total`, `amount` und die Zeilen sind
 `(1, "40.00", "10.00")`, `(1, "40.00", "15.00")`, `(2, "60.00", NULL)`:
 
 ```json
-{"ok":true,"command":"run","commandContractVersion":1,
+{"ok":true,"command":"run","commandContractVersion":2,
  "columns":[{"key":"invoice_id","type":"Integer"},
             {"key":"total","type":"String"},
             {"key":"amount","type":"String"}],

@@ -391,7 +391,7 @@ método desconhecido, um parâmetro ausente e uma exceção inesperada da engine
 
 | método | params | resultado |
 |---|---|---|
-| `open` | `path`, `host`/`port`/`database` opcionais | `handle`, `filename`, `driver` |
+| `open` | `path`, `host`/`port`/`database` opcionais e `transport`/`serverName`/`trust`/`ca` | `handle`, `filename`, `driver` |
 | `create` | `path`, `driver` + campos de conexão, `credentials` opcionais | `handle`, `filename`, `driver` (o documento criado) |
 | `test-connection` | `driver` + campos de conexão, `credentials` opcionais | `tableCount` |
 | `describe` | `handle` | `driver`, `columns` (chave/nome/tabela/tipo), `tables` (nome + campos) |
@@ -411,10 +411,12 @@ método desconhecido, um parâmetro ausente e uma exceção inesperada da engine
 | `remove-group` | `handle`, `group` | o `query-model` completo |
 | `validate-sql` | `handle`, `sql` | `tables`, `links`, `predicates`, `groups` (as contagens do plano) |
 | `apply-sql` | `handle`, `sql` | `tables`, `links`, `predicates`, `groups` |
-| `refresh` | `handle`, `rows`/`credentials` opcionais | `rowCount`, `elapsed` |
+| `refresh` | `handle`, `rows`/`credentials`/`sourceCredentials` opcionais e `transport`/`serverName`/`trust`/`ca` | `rowCount`, `elapsed`, `published` |
 | `export` | `handle`, `format`, `path`/`deterministic` opcionais | `format` + `data` (os bytes do exportador) ou `path` + `bytes` |
 | `write` | `handle`, `out`, `reproducible` opcionais | `path`, `bytes` — serializa o documento ativo |
 | `shutdown` | — | `{}`, depois o processo sai com 0 |
+
+Uma atualização nunca salva a definição de trabalho. Uma sessão com edições não salvas, ou uma aberta com uma substituição de endpoint ou de transporte somente da sessão, prepara suas linhas em um cache de sessão privado e relata `published: false`; a geração do documento salvo fica intacta. Só uma definição limpa, sem substituição, publica. `write` é a gravação explícita, e ele recusa sobrescrever um arquivo que outro processo alterou depois que a sessão o abriu. Os campos de transporte opcionais nomeiam uma política para esta sessão; sem um, o padrão documentado do driver (prefer) se aplica.
 
 Os métodos de conexão (`create`, `test-connection`, `connection`, `apply-connection`)
 recebem um token `driver` — `sqlite3` | `mysql` | `sqlserver` | `postgres` — e

@@ -193,7 +193,7 @@ error:     { "id": <id|null>, "ok": false, "error": { "code": <int>, "message": 
 
 | メソッド | パラメータ | 結果 |
 |---|---|---|
-| `open` | `path`、任意の`host`/`port`/`database` | `handle`、`filename`、`driver` |
+| `open` | `path`、任意の`host`/`port`/`database`および`transport`/`serverName`/`trust`/`ca` | `handle`、`filename`、`driver` |
 | `create` | `path`、`driver` + 接続フィールド、任意の`credentials` | `handle`、`filename`、`driver`（作成されたドキュメント） |
 | `test-connection` | `driver` + 接続フィールド、任意の`credentials` | `tableCount` |
 | `describe` | `handle` | `driver`、`columns`（key/name/table/type）、`tables`（名前+フィールド） |
@@ -213,10 +213,12 @@ error:     { "id": <id|null>, "ok": false, "error": { "code": <int>, "message": 
 | `remove-group` | `handle`、`group` | 完全な`query-model` |
 | `validate-sql` | `handle`、`sql` | `tables`、`links`、`predicates`、`groups`（プランのカウント） |
 | `apply-sql` | `handle`、`sql` | `tables`、`links`、`predicates`、`groups` |
-| `refresh` | `handle`、任意の`rows`/`credentials` | `rowCount`、`elapsed` |
+| `refresh` | `handle`、任意の`rows`/`credentials`/`sourceCredentials`および`transport`/`serverName`/`trust`/`ca` | `rowCount`、`elapsed`、`published` |
 | `export` | `handle`、`format`、任意の`path`/`deterministic` | `format` + `data`（エクスポーターのバイト）または`path` + `bytes` |
 | `write` | `handle`、`out`、任意の`reproducible` | `path`、`bytes`——ライブドキュメントをシリアライズ |
 | `shutdown` | — | `{}`、その後プロセスは0で終了 |
+
+更新は作業定義を決して保存しません。未保存の編集があるセッション、またはセッション限りのエンドポイントやトランスポートの上書きで開かれたセッションは、行を専用のセッションキャッシュにステージングし、`published: false`を報告します。保存済みドキュメントの世代は変更されません。上書きのないクリーンな定義だけが公開します。`write`が明示的な保存であり、セッションが開いた後に別のプロセスが変更したファイルの上書きを拒否します。任意のトランスポートフィールドはこのセッションのポリシーを名指します。供給されない場合、ドライバーの文書化された既定値（prefer）が適用されます。
 
 接続メソッド（`create`、`test-connection`、`connection`、`apply-connection`）は`driver`トークン——`sqlite3` | `mysql` | `sqlserver` | `postgres`——とドライバ固有フィールドを取ります。SQLiteは`file`を、サーバードライバは`host`/`port`/`database`（SQL Serverは任意の`server`インスタンスも）を取り、加えて既存の`credentials`（`user:password`）文字列を取ります。それらはエンジンの`createDocumentAtURL:`、`MADDatabase`（connect/getTables/close）、`applyDatabaseConnection:`を再利用します——Macの接続ウィンドウが呼ぶのと同じ呼び出しです。
 

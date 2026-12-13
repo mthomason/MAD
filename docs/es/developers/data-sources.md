@@ -54,7 +54,7 @@ MAD reconstruye la conexión activa a partir de `driverID`, `host`, `port`, `ser
 
 "Ambos escritores" significa `-[RptqDocument storeDatabaseConnectionDefination:forManagedObjectContext:]` (`MAD/Source/rptq/RptqDocument+Extras.m:376`) y `-[MADHeadlessDocument applyDatabaseConnection:toDatabase:]` (`MAD/Source/MADHeadlessDocument.m:462`). El escritor de creación establece `databaseDriverType` a partir de la clase del controlador; el escritor de reconexión actualiza `driverID` y la enumeración pero deja obsoleto el campo de texto. Por eso el campo de texto es solo de visualización y `driverID` es el contrato.
 
-Estas categorías no son intercambiables. Un campo de la interfaz es un control de la hoja de conexión; solo se serializa cuando un escritor lo copia en las filas anteriores. Una propiedad en memoria es un valor de una `MADDatabaseConnection` construida para una ejecución. Un argumento de tiempo de ejecución es una opción o un mapa por origen que se entrega al motor (`--host`, `--credentials`, `sourceCredentials`). Una entrada del almacén de credenciales del sistema operativo es un elemento del Keychain o del Administrador de credenciales, con clave por la conexión serializada, y nunca forma parte del `.mad`. La tabla registra solo la columna serializada; los entornos de §2.7 registran el resto.
+Estas categorías no son intercambiables. Un campo de la interfaz es un control de la hoja de conexión; solo se serializa cuando un escritor lo copia en las filas anteriores. Una propiedad en memoria es un valor de una `MADDatabaseConnection` construida para una ejecución. Un argumento de tiempo de ejecución es una opción o un mapa por origen que se entrega al motor (`--host`, `--credentials-stdin`, `--password-stdin`, `sourceCredentials`). Una entrada del almacén de credenciales del sistema operativo es un elemento del Keychain o del Administrador de credenciales, con clave por la conexión serializada, y nunca forma parte del `.mad`. La tabla registra solo la columna serializada; los entornos de §2.7 registran el resto.
 
 ### 2.3 Identidad del controlador
 
@@ -123,7 +123,7 @@ El motor no tiene un almacén de credenciales propio. La aplicación resuelve un
 | `mad serve` | Ninguno; el llamador aporta el secreto por solicitud. | No aplica. | La actualización falla y nombra el origen. |
 | La sesión de un documento | `MADCredential` en memoria, con clave por cadena de conexión o identificador de consulta | No se persiste | No aplica |
 
-La CLI de la Etapa 1 no mantiene una base de contraseñas en texto claro. Un perfil nativo registra el extremo normalizado y una versión del secreto; una vinculación registra el ámbito del almacén, el tipo, la ruta canónica, la clave del origen y el extremo esperado. El sobre del secreto vive en el Keychain o en el Administrador de credenciales, nunca en el índice. Linux no compila un proveedor nativo (`--store user` informa `libsecret_absent`), así que los mapas de servicio y la entrada de un solo uso son las rutas sin interfaz. Una credencial guardada se libera solo cuando el extremo efectivo sigue coincidiendo con la vinculación y el perfil. `--credentials USER:PASS` permanece solo en la forma heredada de `refresh` y `export`; los comandos de la Etapa 1 lo rechazan.
+La CLI de la Etapa 1 no mantiene una base de contraseñas en texto claro. Un perfil nativo registra el extremo normalizado y una versión del secreto; una vinculación registra el ámbito del almacén, el tipo, la ruta canónica, la clave del origen y el extremo esperado. El sobre del secreto vive en el Keychain o en el Administrador de credenciales, nunca en el índice. Linux no compila un proveedor nativo (`--store user` informa `libsecret_absent`), así que los mapas de servicio y la entrada de un solo uso son las rutas sin interfaz. Una credencial guardada se libera solo cuando el extremo efectivo sigue coincidiendo con la vinculación y el perfil. `--credentials USER:PASS` se eliminó con el despachador heredado; una contraseña nunca se acepta en argv.
 
 Los proveedores nativos de la CLI usan sus propios espacios de nombres: el servicio de Keychain `com.everydayapps.mad.cli` con cuenta `<profileId>/<versionId>`, y destinos del Administrador de credenciales `MAD/v2/<profile>/<version>`. Los almacenes de las aplicaciones descritos abajo son distintos.
 
@@ -216,66 +216,46 @@ El formato `.mad` no tiene UUID de documento: `RptqDocument` solo tiene `identif
 
 La garantía es exactamente por ruta: una ruta canónica diferente no puede seleccionar la entrada. Un informe de reemplazo escrito en la misma ruta con el mismo identificador de consulta y el mismo extremo sí puede seleccionarla, porque la vinculación no lleva UUID de documento. Desplegar un informe nuevo sobre el antiguo en la misma ruta reutiliza la vinculación de forma deliberada; si su consulta 2 apunta al mismo extremo, hereda la credencial. Si no se desea, aprovisiona el nuevo informe en otra ruta o elimina la vinculación antes del despliegue. Si se requieren vinculaciones estables ante movimientos o por identidad de contenido, añadir un UUID de documento al `.mad` es la razón exacta para considerar un cambio de formato; este contrato no lo exige.
 
-**Próxima versión:** la CLI de una sola ejecución gana un comando de aprovisionamiento y un archivo de credenciales. El comando lee los campos guardados del origen, normaliza el extremo con las reglas del controlador y escribe la vinculación. El archivo registra el extremo normalizado; nunca guarda solo un identificador de consulta.
-
-```json
-{
-  "reports": {
-    "/srv/reports/ledger.mad": {
-      "2": {
-        "endpoint": {
-          "driver": "mysql",
-          "host": "accounting-prod.example.com",
-          "port": 3306,
-          "database": "ledger"
-        },
-        "credential": "report_reader:s3cret-one"
-      },
-      "3": {
-        "endpoint": {
-          "driver": "postgres",
-          "host": "warehouse.example.com",
-          "port": 5432,
-          "database": "analytics"
-        },
-        "credential": "warehouse_reader:s3cret-two"
-      },
-      "4": {
-        "endpoint": {
-          "driver": "mysql",
-          "host": "accounting-prod.example.com",
-          "port": 3306,
-          "database": "ledger"
-        },
-        "credential": "auditor:s3cret-three"
-      }
-    }
-  }
-}
-```
+**Implementado en la Etapa 1.** La CLI de una sola ejecución aprovisiona un mapa de servicio y un
+directorio de sobres de secreto, y resuelve el mapa antes de abrir una
+conexión. `mad credentials template --bindings SOURCES.json --out MAP.json`
+escribe los perfiles, vinculaciones y digests de extremo deshabilitados; el operador llena
+los sobres en `--credential-dir` y habilita los perfiles. El mapa nunca
+contiene un secreto. `mad credentials list` y `mad credentials check` muestran el
+estado de las vinculaciones sin desbloquearlo, y `mad credentials add` crea un perfil nativo
+en el almacén del sistema operativo.
 
 ```sh
-mad credentials add --file /etc/mad/credentials.json /srv/reports/ledger.mad --source 2 --credentials report_reader:s3cret-one
-mad credentials add --file /etc/mad/credentials.json /srv/reports/ledger.mad --source 3 --credentials warehouse_reader:s3cret-two
-mad credentials add --file /etc/mad/credentials.json /srv/reports/ledger.mad --source 4 --credentials auditor:s3cret-three
-mad refresh --credentials-file /etc/mad/credentials.json /srv/reports/ledger.mad
+mad credentials template --bindings sources.json --out credentials.json --json
+mad run balance.madql --bindings sources.json \
+    --credential-map credentials.json --credential-dir /run/secrets
 ```
 
-El archivo contiene secretos: **MUST** tener modo 0600 y pertenecer a la cuenta que ejecuta la actualización.
+Para una ejecución manual atendida, `--prompt` lee el nombre de usuario y la contraseña oculta
+del terminal de control. Para la automatización, la entrada de un solo uso redirigida
+también necesita una fijación de extremo:
+
+```sh
+printf '%s' "$PASSWORD" | mad refresh report.mad --user report_reader \
+    --password-stdin --expect-endpoint "$ENDPOINT_SHA256"
+```
+
+El digest del extremo efectivo cubre el controlador, el host, el puerto, la base de datos,
+la instancia, el tipo de autenticación, el modo de transporte, el nombre del servidor, la política
+de confianza y (cuando se nombra una) el contenido del paquete de CA. El sobre de secreto repite el digest; un
+extremo o ancla de confianza cambiados fallan cerrados antes de liberar el secreto.
 
 En la actualización, para cada origen hoja que requiere credenciales:
 
 1. Calcula la ruta absoluta canónica del informe y el identificador de consulta del origen.
 2. Busca la vinculación. Si no existe, falla antes de conectar y nombra el origen.
-3. Aplica las anulaciones de tiempo de ejecución (`--host`, `--port`, `--database`) a los campos del origen y normaliza el extremo efectivo con las reglas del controlador: recorta el host, pasa a minúsculas un nombre DNS o de instancia, resuelve el puerto 0 al valor predeterminado del controlador, conserva la cadena de base de datos e incluye la instancia de SQL Server.
+3. Aplica las anulaciones de tiempo de ejecución (`--host`, `--port`, `--database`) a los campos del origen y normaliza el extremo efectivo con las reglas del controlador: recorta el host, pasa a minúsculas un nombre DNS o de instancia, resuelve el puerto 0 al valor predeterminado del controlador, conserva la cadena de base de datos, incluye la instancia de SQL Server e incluye el digest del paquete de CA cuando se nombra una.
 4. Compara el extremo efectivo con el extremo guardado de la vinculación. Si algún campo difiere, falla antes de conectar, nombra el origen y ambos extremos, y no libera la credencial.
 5. Si coinciden, libera la credencial para ese origen. Dos orígenes en el mismo extremo pueden tener cuentas distintas porque cada uno tiene su propia vinculación de informe/consulta.
 
-Rotar una contraseña edita la credencial de una vinculación existente; el extremo esperado no cambia. Volver a aprovisionar tras un cambio de extremo captura el nuevo extremo y el nuevo secreto.
+Rotar una contraseña edita la credencial de una vinculación existente; el extremo esperado no cambia. Volver a aprovisionar tras un cambio de extremo o de ancla de confianza captura el nuevo extremo y el nuevo secreto.
 
-`sourceCredentials` de `mad serve` sigue siendo un mapa por solicitud con clave por identificador de consulta. No se persiste y el motor no lo vincula al extremo; un llamador que lo use es responsable de enviar el secreto correcto al extremo correcto. El archivo persistente de credenciales es una función de la CLI de una sola ejecución y `mad serve` no lo consulta en esta versión. Los clientes de escritorio usan su propio almacén del sistema operativo; el archivo descrito aquí es el mecanismo de la CLI de una sola ejecución.
-
-Un proveedor de Secret Service para Linux es de **próxima versión** y opcional. No es necesario para la actualización desatendida, y el motor no mantiene un almacén en ninguno de los dos casos.
+`sourceCredentials` de `mad serve` sigue siendo un mapa por solicitud con clave por identificador de consulta. No se persiste y el motor no lo vincula al extremo; un llamador que lo use es responsable de enviar el secreto correcto al extremo correcto. La aplicación WPF nativa lee sus propias entradas del Administrador de credenciales; el mapa de servicio es el mecanismo de la CLI de una sola ejecución. Un proveedor de Secret Service para Linux es opcional y no es necesario para la actualización desatendida.
 
 ### 3.6 Un controlador de API web como ejemplo de extensión
 

@@ -381,7 +381,7 @@ error:     { "id": <id|null>, "ok": false, "error": { "code": <int>, "message": 
 
 | 方法 | 参数 | 结果 |
 |---|---|---|
-| `open` | `path`，可选 `host`/`port`/`database` | `handle`、`filename`、`driver` |
+| `open` | `path`，可选 `host`/`port`/`database` 以及 `transport`/`serverName`/`trust`/`ca` | `handle`、`filename`、`driver` |
 | `create` | `path`、`driver` + 连接字段，可选 `credentials` | `handle`、`filename`、`driver`（创建的文档） |
 | `test-connection` | `driver` + 连接字段，可选 `credentials` | `tableCount` |
 | `describe` | `handle` | `driver`、`columns`（键/名称/表/类型）、`tables`（名称 + 字段） |
@@ -401,10 +401,12 @@ error:     { "id": <id|null>, "ok": false, "error": { "code": <int>, "message": 
 | `remove-group` | `handle`、`group` | 完整的 `query-model` |
 | `validate-sql` | `handle`、`sql` | `tables`、`links`、`predicates`、`groups`（计划的计数） |
 | `apply-sql` | `handle`、`sql` | `tables`、`links`、`predicates`、`groups` |
-| `refresh` | `handle`，可选 `rows`/`credentials` | `rowCount`、`elapsed` |
+| `refresh` | `handle`，可选 `rows`/`credentials`/`sourceCredentials` 以及 `transport`/`serverName`/`trust`/`ca` | `rowCount`、`elapsed`、`published` |
 | `export` | `handle`、`format`，可选 `path`/`deterministic` | `format` + `data`（导出器的字节）或 `path` + `bytes` |
 | `write` | `handle`、`out`，可选 `reproducible` | `path`、`bytes`——序列化活动文档 |
 | `shutdown` | — | `{}`，然后进程退出 0 |
+
+刷新从不保存工作定义。带有未保存编辑的会话，或使用仅限会话的端点或传输覆盖打开的会话，会把行暂存在私有的会话缓存中，并报告 `published: false`；已保存文档的代不受影响。只有没有覆盖的干净定义才会发布。`write` 是显式保存，它会拒绝覆盖另一个进程在会话打开该文件之后更改过的文件。可选的传输字段为该会话指定一种策略；未提供时，应用驱动文档化的默认值（prefer）。
 
 连接方法（`create`、`test-connection`、`connection`、`apply-connection`）
 取一个 `driver` token——`sqlite3` | `mysql` | `sqlserver` | `postgres`——以及

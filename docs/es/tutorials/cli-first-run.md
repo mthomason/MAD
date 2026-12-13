@@ -259,9 +259,9 @@ printf '%s' "$PASSWORD" | mad run balance.madql --bindings sources.json \
     --user report_reader --password-stdin --expect-endpoint "$ENDPOINT_SHA256"
 ```
 
-Las contraseñas nunca se aceptan en argv en un comando de la Etapa 1. `--credentials USER:PASS`
-sobrevive solo en la forma heredada de los siete comandos distribuidos originalmente. Linux no tiene
-almacén de usuario nativo, así que `--store user` informa `libsecret_absent`; el mapa de servicio y
+Las contraseñas nunca se aceptan en argv. `--credentials USER:PASS` se eliminó con el
+despachador heredado; use la entrada de un solo uso, un mapa de servicio o el almacén nativo. Linux
+no tiene almacén de usuario nativo, así que `--store user` informa `libsecret_absent`; el mapa de servicio y
 la entrada de un solo uso siguen funcionando sin sesión de escritorio.
 
 ---
@@ -299,5 +299,7 @@ comportamiento previsto para un artefacto versionado.
 
 La Etapa 1 no edita documentos, no aplica diseños, no compone informes, no ejecuta trabajos ni guarda un
 programa MADQL en un `.mad`; esas son las Etapas 2 y 3. Los parámetros (`--param`) se
-rechazan. Las fuentes de red gestionadas usan `verify-full` por defecto; las formas
-heredadas de `refresh`/`export` conservan su transporte no gestionado original.
+rechazan. Las fuentes de red gestionadas usan `verify-full` de forma predeterminada, y cada
+actualización y exportación usa la misma política gestionada. Una actualización de trabajo sin
+guardar o anulado temporalmente es una vista previa de sesión: no guarda el documento ni reemplaza su
+resultado publicado.

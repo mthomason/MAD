@@ -266,10 +266,11 @@ printf '%s' "$PASSWORD" | mad run balance.madql --bindings sources.json \
     --user report_reader --password-stdin --expect-endpoint "$ENDPOINT_SHA256"
 ```
 
-Passwörter werden auf einem Stage-1-Kommando nie in argv akzeptiert. `--credentials USER:PASS`
-überlebt nur auf der Legacy-Form der sieben ursprünglich ausgelieferten Kommandos. Linux hat
-keinen nativen Benutzerspeicher, also meldet `--store user` `libsecret_absent`; die
-Service-Map und die Einmal-Eingabe funktionieren weiterhin ohne Desktop-Sitzung.
+Passwörter werden nie in argv akzeptiert. `--credentials USER:PASS` wurde mit dem
+Legacy-Dispatcher entfernt; verwenden Sie Einmal-Eingabe, eine Service-Map oder den nativen
+Speicher. Linux hat keinen nativen Benutzerspeicher, also meldet `--store user`
+`libsecret_absent`; die Service-Map und die Einmal-Eingabe funktionieren weiterhin ohne
+Desktop-Sitzung.
 
 ---
 
@@ -308,5 +309,7 @@ Sie es einmal aus. Ein zweiter Lauf scheitert an `--no-clobber`, statt das gepr�
 Stage 1 bearbeitet keine Dokumente, wendet keine Layouts an, komponiert keine Berichte,
 führt keine Jobs aus und speichert kein MADQL-Programm in ein `.mad`; das sind Stages 2 und
 3. Parameter (`--param`) werden zurückgewiesen. Verwaltete Netzwerkquellen verwenden
-standardmäßig `verify-full`; die alten Formen von `refresh`/`export` behalten ihren
-bisherigen unverwalteten Transport.
+standardmäßig `verify-full`, und jede Aktualisierung und jeder Export verwendet dieselbe
+verwaltete Richtlinie. Eine Aktualisierung nicht gespeicherter oder vorübergehend
+überschriebener Arbeit ist eine Sitzungsvorschau: Sie speichert das Dokument nicht und
+ersetzt sein veröffentlichtes Ergebnis nicht.

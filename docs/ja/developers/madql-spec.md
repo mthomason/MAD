@@ -59,7 +59,7 @@ mad run balance.madql --bindings sources.json --format json
 Invoice行`(1, 40)`、`(2, 60)`とPayment行`(1, 10)`、`(1, 15)`を持つとき、順序付きの列は`invoice_id`、`total`、`amount`で、行は`(1, "40.00", "10.00")`、`(1, "40.00", "15.00")`、`(2, "60.00", NULL)`です：
 
 ```json
-{"ok":true,"command":"run","commandContractVersion":1,
+{"ok":true,"command":"run","commandContractVersion":2,
  "columns":[{"key":"invoice_id","type":"Integer"},
             {"key":"total","type":"String"},
             {"key":"amount","type":"String"}],

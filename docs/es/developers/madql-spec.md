@@ -83,7 +83,7 @@ ordenadas son `invoice_id`, `total`, `amount` y las filas son `(1, "40.00", "10.
 `(1, "40.00", "15.00")`, `(2, "60.00", NULL)`:
 
 ```json
-{"ok":true,"command":"run","commandContractVersion":1,
+{"ok":true,"command":"run","commandContractVersion":2,
  "columns":[{"key":"invoice_id","type":"Integer"},
             {"key":"total","type":"String"},
             {"key":"amount","type":"String"}],
