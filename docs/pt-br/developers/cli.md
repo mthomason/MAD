@@ -377,7 +377,7 @@ $ mad diff before.mad after.mad --scope all --exit-code
 ```
 
 - `create` grava um documento vazio, ou um cujo esquema é capturado de uma fonte ativa; `--empty` pula a captura.
-- `madql save` reduz um programa MADQL verificado a um documento com o grafo de consulta, esquema, seções e um layout de tabela. `madql emit` grava o programa canônico de um documento editável; `madql apply` substitui o grafo de consulta preservando o layout, as identidades dos campos e as edições não relacionadas.
+- `madql save` reduz um programa MADQL verificado a um documento com o grafo de consulta, esquema, seções e um layout de tabela. `madql emit` grava o programa canônico de um documento editável; `madql apply` substitui filtros e ordenação preservando o layout, as identidades dos campos e as edições não relacionadas; uma mudança de tabela, alias, junção ou vinculação de saída é recusada com `E_UNSUPPORTED`.
 - `layout emit|init` grava o modelo de layout versionado; `layout check` valida um modelo contra o documento; `layout apply` substitui o layout; `layout verify` percorre uma publicação e relata elementos fora da página ou vazios; `layout kinds` lista os tipos de elemento e quais a criação pode editar; `layout preview` renderiza linhas sintéticas tipadas em uma prévia HTML marcada sem se conectar a uma fonte.
 - `sources capture` registra o catálogo ativo em um instantâneo versionado; `sources compare` grava um plano de alteração revisável; `sources check` valida o plano offline; `sources apply` vincula novamente tabelas e campos renomeados em um novo documento.
 - `labels extract` coleta texto de rótulos estáticos e de links de rótulo elegíveis, com identidades de elemento estáveis; `labels check` verifica um catálogo de tradução; `--strict` trata uma tradução ausente como erro.
@@ -396,7 +396,7 @@ Uma sessão carrega um lease de proprietário (processo, host e hora de atualiza
 
 ### 3.12 Limites atuais
 
-- A criação trabalha dentro do perfil de edição declarado: agregações, `GROUP BY`, múltiplas ordenações e folhas com várias tabelas são recusadas em vez de aproximadas. `layout apply` edita seções, elementos, estilos e grupos; fórmulas, gráficos e links de rótulo são emitidos e verificados, mas ainda não editados. `sources apply` vincula novamente campos do esquema e recusa fórmulas e links de rótulo cujas referências de campo atravessam a edição.
+- A criação trabalha dentro do perfil de edição declarado: agregações, `GROUP BY`, múltiplas ordenações e folhas com várias tabelas são recusadas em vez de aproximadas. `layout apply` edita seções, elementos, estilos e grupos; fórmulas, gráficos e links de rótulo são emitidos e verificados, mas ainda não editados. `sources apply` vincula novamente campos do esquema e recusa fórmulas e links de rótulo cujas referências de campo atravessam a edição; também recusa uma decisão `drop` e uma folha que alimenta uma raiz composta.
 - Sem jobs, shell interativo ou host de agente: `job check|run|status|retry`, `shell` e `mcp` não estão implementados.
 - Sem parâmetros: `--param` e `--params` são rejeitados com `E_UNSUPPORTED`.
 - A compilação de desenvolvimento para o Simulador iOS (`CLI/build.sh`) usa `MADocument`, que não consegue instalar uma política de transporte nem um cache de sessão isolado; uma atualização de documento de rede ali retorna `E_UNSUPPORTED`, e o `serve` não consegue salvar um documento de aplicativo em memória com alterações não salvas. A CLI nativa do macOS e o motor headless Linux/Windows usam `MADHeadlessDocument` e aplicam a política.

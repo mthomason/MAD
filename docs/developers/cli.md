@@ -345,7 +345,7 @@ $ mad diff before.mad after.mad --scope all --exit-code
 ```
 
 - `create` writes an empty document, or one whose schema is captured from a live source; `--empty` skips the capture.
-- `madql save` lowers a checked MADQL program into a document with the query graph, schema, sections and a table layout. `madql emit` writes the canonical program for an editable document; `madql apply` replaces the query graph while preserving the layout, field identities and unrelated edits.
+- `madql save` lowers a checked MADQL program into a document with the query graph, schema, sections and a table layout. `madql emit` writes the canonical program for an editable document; `madql apply` replaces filters and sort while preserving the layout, field identities and unrelated edits; a change to a table, alias, join or output binding is refused with `E_UNSUPPORTED`.
 - `layout emit|init` writes the versioned layout model; `layout check` validates a model against the document; `layout apply` replaces the layout; `layout verify` walks a publication and reports out-of-page or empty elements; `layout kinds` lists element kinds and which kinds authoring can edit; `layout preview` renders typed synthetic rows to a marked HTML preview without connecting to a source.
 - `sources capture` records the live catalog in a versioned snapshot; `sources compare` writes a reviewable change plan; `sources check` validates the plan offline; `sources apply` rebinds renamed tables and fields in a new document.
 - `labels extract` collects eligible static label text and label-link text with stable element identities; `labels check` verifies a translation catalog; `--strict` treats a missing translation as an error.
@@ -364,7 +364,7 @@ A session carries an owner lease (process, host and update time), so a listing c
 
 ### 3.12 Current limits
 
-- Authoring works within the declared editing profile: aggregates, `GROUP BY`, multiple orderings and multi-table leaves are refused rather than approximated. `layout apply` edits sections, elements, styles and groups; formulas, charts and label links are emitted and checked but not edited yet. `sources apply` rebinds schema fields and refuses formulas and label links whose field references cross the edit.
+- Authoring works within the declared editing profile: aggregates, `GROUP BY`, multiple orderings and multi-table leaves are refused rather than approximated. `layout apply` edits sections, elements, styles and groups; formulas, charts and label links are emitted and checked but not edited yet. `sources apply` rebinds schema fields and refuses formulas and label links whose field references cross the edit; it also refuses a `drop` decision and a leaf that feeds a composed root.
 - No jobs, interactive shell or agent host: `job check|run|status|retry`, `shell` and `mcp` are not implemented.
 - No parameters: `--param` and `--params` are rejected with `E_UNSUPPORTED`.
 - The iOS-Simulator developer build (`CLI/build.sh`) uses `MADocument`, which cannot install a transport policy or an isolated session cache; a network document refresh there returns `E_UNSUPPORTED`, and `serve` cannot save an in-memory app document with unsaved changes. The native macOS CLI and the headless Linux/Windows engine use `MADHeadlessDocument` and enforce the policy.

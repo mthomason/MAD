@@ -341,7 +341,7 @@ $ mad diff before.mad after.mad --scope all --exit-code
 ```
 
 - `create` 写入空文档，或从实时数据源捕获架构的文档；`--empty` 跳过快照捕获。
-- `madql save` 将已检查的 MADQL 程序降为带查询图、架构、分区和表格布局的文档。`madql emit` 为可编辑文档写出规范程序；`madql apply` 在保留布局、字段身份和无关编辑的前提下替换查询图。
+- `madql save` 将已检查的 MADQL 程序降为带查询图、架构、分区和表格布局的文档。`madql emit` 为可编辑文档写出规范程序；`madql apply` 在保留布局、字段身份和无关编辑的前提下替换筛选和排序；对表、别名、连接或输出绑定的更改会以 `E_UNSUPPORTED` 拒绝。
 - `layout emit|init` 写出带版本的布局模型；`layout check` 根据文档验证模型；`layout apply` 替换布局；`layout verify` 遍历一次发布并报告越界或空元素；`layout kinds` 列出元素类型以及编写可编辑的类型；`layout preview` 将类型化合成行渲染为带标记的 HTML 预览，不连接数据源。
 - `sources capture` 将实时目录记录为带版本的快照；`sources compare` 写出可审核的更改计划；`sources check` 离线验证该计划；`sources apply` 在新文档中重新绑定已重命名的表和字段。
 - `labels extract` 以稳定的元素身份收集可翻译的静态标签文本和标签链接文本；`labels check` 验证翻译目录；`--strict` 将缺失翻译视为错误。
@@ -360,7 +360,7 @@ macOS 应用和 `serve` 进程将未保存的工作保存在由编辑会话而�
 
 ### 3.12 当前限制
 
-- 编写在声明的编辑配置内工作：聚合、`GROUP BY`、多重排序和多表叶节点会被拒绝而不是近似处理。`layout apply` 编辑分区、元素、样式和分组；公式、图表和标签链接会发出并检查，但尚不可编辑。`sources apply` 重新绑定架构字段，并拒绝其字段引用跨越编辑的公式和标签链接。
+- 编写在声明的编辑配置内工作：聚合、`GROUP BY`、多重排序和多表叶节点会被拒绝而不是近似处理。`layout apply` 编辑分区、元素、样式和分组；公式、图表和标签链接会发出并检查，但尚不可编辑。`sources apply` 重新绑定架构字段，并拒绝其字段引用跨越编辑的公式和标签链接；它还会拒绝 `drop` 决策以及馈送给组合根的叶节点。
 - 无作业、交互式 shell 或智能体宿主：`job check|run|status|retry`、`shell` 和 `mcp` 未实现。
 - 无参数：`--param` 和 `--params` 以 `E_UNSUPPORTED` 拒绝。
 - iOS 模拟器开发者构建（`CLI/build.sh`）使用 `MADocument`，无法安装传输策略或隔离的会话缓存；其中的网络文档刷新返回 `E_UNSUPPORTED`，且 `serve` 无法保存带未保存更改的内存应用文档。原生 macOS CLI 和 Linux/Windows 无头引擎使用 `MADHeadlessDocument` 并强制该策略。
