@@ -217,6 +217,28 @@ check "serve protocol"	python3 /repo/CLI/serve-protocol.py
 # --- optionally, the live databases ---------------------------------------
 
 if [[ "${1:-}" == "--live" ]]; then
+	# The three refresh checks require the test database containers; when this
+	# script runs inside the runtime image, `Linux/build.sh --live` attaches it
+	# to a user-defined network where the containers answer by name.  Every
+	# check overrides the document's stored endpoint and pins the credential to
+	# the overridden endpoint's digest, so the fixture's original hostname does
+	# not matter and no saved definition is touched.
+	LIVE_MYSQL_HOST="${MAD_MYSQL_TEST_HOST:-mad-mysql}"
+	LIVE_MYSQL_PORT="${MAD_MYSQL_TEST_PORT:-3306}"
+	LIVE_MYSQL_DATABASE="${MAD_MYSQL_TEST_DATABASE:-employees}"
+	LIVE_MYSQL_USER="${MAD_MYSQL_TEST_USER:-root}"
+	LIVE_MYSQL_PASSWORD="${MAD_MYSQL_TEST_PASSWORD:-root}"
+	LIVE_PG_HOST="${MAD_PG_TEST_HOST:-mad-postgres}"
+	LIVE_PG_PORT="${MAD_PG_TEST_PORT:-5432}"
+	LIVE_PG_DATABASE="${MAD_PG_TEST_DATABASE:-chinook}"
+	LIVE_PG_USER="${MAD_PG_TEST_USER:-mad}"
+	LIVE_PG_PASSWORD="${MAD_PG_TEST_PASSWORD:-mad_test_pw}"
+	LIVE_TDS_HOST="${MAD_TDS_TEST_HOST:-mad-mssql}"
+	LIVE_TDS_PORT="${MAD_TDS_TEST_PORT:-1433}"
+	LIVE_TDS_DATABASE="${MAD_TDS_TEST_DATABASE:-AdventureWorksLT2022}"
+	LIVE_TDS_USER="${MAD_TDS_TEST_USER:-sa}"
+	LIVE_TDS_PASSWORD="${MAD_TDS_TEST_PASSWORD:-Root1@Root2}"
+
 	# One-use input is pinned to the exact endpoint the override will use.  The
 	# bindings file exists only to print the digest; the document supplies the
 	# definition and the overrides.
@@ -228,38 +250,60 @@ if [[ "${1:-}" == "--live" ]]; then
 		mad sources show "${name}" --bindings "${bindings}" --json 2>/dev/null \
 			| python3 -I -c 'import json,sys; print(json.load(sys.stdin)["fingerprint"])'
 	}
-	refresh_live() { # doc fpr user password rows file
-		local doc="$1" fpr="$2" user="$3" password="$4" rows="$5" file="$6"
+	refresh_live() { # doc driver host port database transport user password rows file
+		local doc="$1" driver="$2" host="$3" port="$4" database="$5" transport="$6"
+		local user="$7" password="$8" rows="$9" file="${10}"
+		local fpr
+		fpr="$(fingerprint_for "live-${driver}" "${driver}" "${host}" "${port}" "${database}" "${transport}")"
+		if [[ -z "${fpr}" ]]; then
+			: > "${file}"
+			printf 'the endpoint fingerprint could not be computed\n' > "${file}"
+			return 1
+		fi
 		printf '{"user":"%s","password":"%s"}\n' "${user}" "${password}" \
-			| mad refresh "${doc}" --credentials-stdin --expect-endpoint "${fpr}" \
-				--rows "${rows}" --transport prefer > "${file}" 2>&1
+			| mad refresh "${doc}" --host "${host}" --port "${port}" --database "${database}" \
+				--credentials-stdin --expect-endpoint "${fpr}" --rows "${rows}" \
+				--transport "${transport}" > "${file}" 2>&1
+	}
+	check_live() { # description file pattern
+		if grep -q "$3" "$2" 2>/dev/null; then
+			pass "$1"
+		else
+			fail "$1"
+			sed 's/^/  /' "$2" 2>/dev/null | head -8
+		fi
 	}
 
-	# The fixtures name the server `mac`; the container resolves it to the host.
-	MYSQL_FPR="$(fingerprint_for mysql mysql mac 13306 employees prefer)"
-	refresh_live "${MYSQL_DOC}" "${MYSQL_FPR}" root root 50 "${WORK}/mysql.txt"
-	check "refresh MySQL: 50 rows"	grep -q 'refreshed 50 rows' "${WORK}/mysql.txt"
-	TDS_FPR="$(fingerprint_for tds sqlserver mac 1433 AdventureWorksLT2022 prefer)"
-	refresh_live "${TDS_DOC}" "${TDS_FPR}" sa 'Root1@Root2' 20 "${WORK}/tds.txt"
-	check "refresh TDS: 20 rows"	grep -q 'refreshed 20 rows' "${WORK}/tds.txt"
-	POSTGRES_FPR="$(fingerprint_for postgres postgres mac 5432 chinook prefer)"
-	refresh_live "${POSTGRES_DOC}" "${POSTGRES_FPR}" mad mad_test_pw 25 "${WORK}/postgres.txt"
-	check "refresh Postgres: 25 rows"	grep -q 'refreshed 25 rows' "${WORK}/postgres.txt"
+	refresh_live "${MYSQL_DOC}" mysql "${LIVE_MYSQL_HOST}" "${LIVE_MYSQL_PORT}" \
+		"${LIVE_MYSQL_DATABASE}" prefer "${LIVE_MYSQL_USER}" "${LIVE_MYSQL_PASSWORD}" \
+		50 "${WORK}/mysql.txt"
+	check_live "refresh MySQL: 50 rows" "${WORK}/mysql.txt" 'refreshed 50 rows'
+	refresh_live "${TDS_DOC}" sqlserver "${LIVE_TDS_HOST}" "${LIVE_TDS_PORT}" \
+		"${LIVE_TDS_DATABASE}" prefer "${LIVE_TDS_USER}" "${LIVE_TDS_PASSWORD}" \
+		20 "${WORK}/tds.txt"
+	check_live "refresh TDS: 20 rows" "${WORK}/tds.txt" 'refreshed 20 rows'
+	refresh_live "${POSTGRES_DOC}" postgres "${LIVE_PG_HOST}" "${LIVE_PG_PORT}" \
+		"${LIVE_PG_DATABASE}" prefer "${LIVE_PG_USER}" "${LIVE_PG_PASSWORD}" \
+		25 "${WORK}/postgres.txt"
+	check_live "refresh Postgres: 25 rows" "${WORK}/postgres.txt" 'refreshed 25 rows'
 
 	# A wrong database and an unreachable host must fail in the connection, not
 	# in the parser: the override reached the driver and the endpoint pin held.
-	BAD_DB_FPR="$(fingerprint_for mysql-db mysql mac 13306 definitely_not_a_database prefer)"
-	printf '{"user":"root","password":"root"}\n' \
-		| mad refresh "${MYSQL_DOC}" --database definitely_not_a_database \
+	BAD_DB_FPR="$(fingerprint_for mysql-db mysql "${LIVE_MYSQL_HOST}" "${LIVE_MYSQL_PORT}" definitely_not_a_database prefer)"
+	printf '{"user":"%s","password":"%s"}\n' "${LIVE_MYSQL_USER}" "${LIVE_MYSQL_PASSWORD}" \
+		| mad refresh "${MYSQL_DOC}" --host "${LIVE_MYSQL_HOST}" --port "${LIVE_MYSQL_PORT}" \
+			--database definitely_not_a_database \
 			--credentials-stdin --expect-endpoint "${BAD_DB_FPR}" --rows 5 \
 			--transport prefer > "${WORK}/mysql-database.txt" 2>&1
-	check "MySQL --database override reaches the connection"	grep -q 'E_SOURCE' "${WORK}/mysql-database.txt"
-	BAD_HOST_FPR="$(fingerprint_for mysql-host mysql 192.0.2.1 13306 employees prefer)"
-	printf '{"user":"root","password":"root"}\n' \
-		| mad refresh "${MYSQL_DOC}" --host 192.0.2.1 --credentials-stdin \
+	check_live "MySQL --database override reaches the connection" \
+		"${WORK}/mysql-database.txt" 'E_SOURCE'
+	BAD_HOST_FPR="$(fingerprint_for mysql-host mysql 192.0.2.1 "${LIVE_MYSQL_PORT}" "${LIVE_MYSQL_DATABASE}" prefer)"
+	printf '{"user":"%s","password":"%s"}\n' "${LIVE_MYSQL_USER}" "${LIVE_MYSQL_PASSWORD}" \
+		| mad refresh "${MYSQL_DOC}" --host 192.0.2.1 --port "${LIVE_MYSQL_PORT}" \
+			--database "${LIVE_MYSQL_DATABASE}" --credentials-stdin \
 			--expect-endpoint "${BAD_HOST_FPR}" --rows 5 --transport prefer \
 			> "${WORK}/mysql-host.txt" 2>&1
-	check "MySQL --host override reaches the connection"	grep -q 'E_SOURCE' "${WORK}/mysql-host.txt"
+	check_live "MySQL --host override reaches the connection"	"${WORK}/mysql-host.txt" 'E_SOURCE'
 
 	# The cross-database composition: one `sourceCredentials` entry per source query.
 	# It needs the three containers reachable at the sample's 127.0.0.1 and the

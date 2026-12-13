@@ -14,6 +14,7 @@
 #    build.sh --test          run the tests in the existing build image
 #    build.sh --runtime       build the runtime image (mad-cli:latest)
 #    build.sh --verify        build the runtime image, then verify the CLI in it
+#    build.sh --live          --verify, plus the three live database refreshes
 #    build.sh --probe         run only the toolchain probe, with its report
 #    build.sh --info          print clang and gnustep-config from the image
 #    build.sh --shell         interactive shell in the build image
@@ -129,6 +130,51 @@ run_verify() { # build the runtime image, then run the CLI end-to-end checks in 
 		"${RUNTIME_IMAGE}" /repo/Linux/verify-cli.sh
 }
 
+run_live() { # build the runtime image, then run verify-cli.sh --live beside the DB containers
+	local db args=() expected_revision network container
+	local mysql_container="${MAD_LIVE_MYSQL_CONTAINER:-mad-mysql}"
+	local postgres_container="${MAD_LIVE_POSTGRES_CONTAINER:-mad-postgres}"
+	local tds_container="${MAD_LIVE_TDS_CONTAINER:-mad-mssql}"
+	network="${MAD_LIVE_NETWORK:-mad-live}"
+	db="$(docker_bin)"
+	build_runtime_image
+	for container in "${mysql_container}" "${postgres_container}" "${tds_container}"; do
+		"${db}" inspect "${container}" >/dev/null 2>&1 || die \
+			"the test database container '${container}' is not running; start the standard databases with TestDatabase/test-databases.sh"
+	done
+	"${db}" network inspect "${network}" >/dev/null 2>&1 || "${db}" network create "${network}" >/dev/null
+	# Attaching an already-attached container is a harmless "already exists".
+	for container in "${mysql_container}" "${postgres_container}" "${tds_container}"; do
+		"${db}" network connect "${network}" "${container}" >/dev/null 2>&1 || true
+	done
+	expected_revision="r$(git -C "${REPO_ROOT}" rev-list --count HEAD 2>/dev/null || echo 0)"
+	log "live ${RUNTIME_IMAGE} (${expected_revision}) on network ${network}"
+	args=(run --rm --network "${network}")
+	if [[ -n "${PLATFORM}" ]]; then args+=(--platform "${PLATFORM}"); fi
+	# Hosts default to the container names on the shared network; ports are the
+	# containers' own ports, not the host-published ones.  Every value can be
+	# overridden for another arrangement.
+	"${db}" "${args[@]}" --entrypoint bash \
+		-e "MAD_EXPECTED_REVISION=${expected_revision}" \
+		-e "MAD_MYSQL_TEST_HOST=${MAD_LIVE_MYSQL_HOST:-${mysql_container}}" \
+		-e "MAD_MYSQL_TEST_PORT=${MAD_LIVE_MYSQL_PORT:-3306}" \
+		-e "MAD_MYSQL_TEST_DATABASE=${MAD_LIVE_MYSQL_DATABASE:-employees}" \
+		-e "MAD_MYSQL_TEST_USER=${MAD_LIVE_MYSQL_USER:-root}" \
+		-e "MAD_MYSQL_TEST_PASSWORD=${MAD_LIVE_MYSQL_PASSWORD:-root}" \
+		-e "MAD_PG_TEST_HOST=${MAD_LIVE_PG_HOST:-${postgres_container}}" \
+		-e "MAD_PG_TEST_PORT=${MAD_LIVE_PG_PORT:-5432}" \
+		-e "MAD_PG_TEST_DATABASE=${MAD_LIVE_PG_DATABASE:-chinook}" \
+		-e "MAD_PG_TEST_USER=${MAD_LIVE_PG_USER:-mad}" \
+		-e "MAD_PG_TEST_PASSWORD=${MAD_LIVE_PG_PASSWORD:-mad_test_pw}" \
+		-e "MAD_TDS_TEST_HOST=${MAD_LIVE_TDS_HOST:-${tds_container}}" \
+		-e "MAD_TDS_TEST_PORT=${MAD_LIVE_TDS_PORT:-1433}" \
+		-e "MAD_TDS_TEST_DATABASE=${MAD_LIVE_TDS_DATABASE:-AdventureWorksLT2022}" \
+		-e "MAD_TDS_TEST_USER=${MAD_LIVE_TDS_USER:-sa}" \
+		-e "MAD_TDS_TEST_PASSWORD=${MAD_LIVE_TDS_PASSWORD:-Root1@Root2}" \
+		-v "${REPO_ROOT}:/repo:ro" \
+		"${RUNTIME_IMAGE}" /repo/Linux/verify-cli.sh --live
+}
+
 run_image() { # [command...] -> docker run --rm IMAGE command...
 	local db args=()
 	db="$(docker_bin)"
@@ -193,6 +239,7 @@ parse_args() {
 			--test) MODE=test ;;
 			--runtime) MODE=runtime ;;
 			--verify) MODE=verify ;;
+			--live) MODE=live ;;
 			--probe) MODE=probe ;;
 			--info) MODE=info ;;
 			--shell) MODE=shell ;;
@@ -229,6 +276,7 @@ main() {
 		test) run_image ;;
 		runtime) build_runtime_image ;;
 		verify) run_verify ;;
+		live) run_live ;;
 		probe) run_image bash Linux/build.sh --in-image probe ;;
 		info)
 			run_image sh -c 'clang --version | head -1; echo; gnustep-config --objc-flags; echo; gnustep-config --base-libs'

@@ -63,7 +63,14 @@ pass() { PASS=$((PASS+1)); printf 'ok   %s\n' "$1"; }
 fail() { FAIL=$((FAIL+1)); printf 'FAIL %s\n' "$1"; shift; for l in "$@"; do printf '     %s\n' "$l"; done; }
 skip() { SKIP=$((SKIP+1)); printf 'skip %s\n' "$1"; }
 
-reachable() { nc -z "$1" "$2" >/dev/null 2>&1; }
+reachable() {
+	# netcat is absent from Git Bash; bash's own /dev/tcp answers there.
+	if command -v nc >/dev/null 2>&1; then
+		nc -z "$1" "$2" >/dev/null 2>&1
+	else
+		(echo > "/dev/tcp/$1/$2") >/dev/null 2>&1
+	fi
+}
 
 # provision BINDINGS MAP SECRETS SOURCE:USER:PASSWORD ...
 provision() {
