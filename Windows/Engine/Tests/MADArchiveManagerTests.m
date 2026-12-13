@@ -350,6 +350,56 @@ static void testComposedArchiveRequirementsAreChecked(void) {
 	}
 }
 
+/// The document, its destination directory and its extraction directory all carry
+/// spaces and non-ASCII text: the archive reader and libarchive's disk writer must
+/// both use paths Windows can actually open.
+static void testUnicodeArchiveAndExtractionPaths(void) {
+#if !defined(_WIN32)
+	MAD_SKIP(YES, @"Windows Unicode archive paths");
+	return;
+#else
+	NSData *fixture = [NSData dataWithContentsOfFile: MADArchiveFixturePath()];
+	MAD_NEED(fixture.length > 0, @"CLI/Fixtures/London.portable.mad is missing (it is checked in)");
+	if (fixture.length == 0) return;
+	NSFileManager *manager = [NSFileManager defaultManager];
+	NSURL *root = [[NSURL fileURLWithPath: NSTemporaryDirectory() isDirectory: YES]
+		URLByAppendingPathComponent: [NSString stringWithFormat: @"mad archive ü 日本 %@", [[NSUUID UUID] UUIDString]]
+						isDirectory: YES];
+	[manager createDirectoryAtURL: root withIntermediateDirectories: YES attributes: nil error: NULL];
+	NSURL *archive = [root URLByAppendingPathComponent: @"CASE Source ü 日本.MAD"];
+	NSURL *extraction = [root URLByAppendingPathComponent: @"extract ü 日本" isDirectory: YES];
+	MAD_PASS([fixture writeToURL: archive atomically: YES], "the archive is written at a Unicode path");
+	MADArchiveManager *reader = [[MADArchiveManager alloc] initWithFileWrapperURL: extraction archiveURL: archive];
+	NSError *error = nil;
+	MAD_PASS([reader unarchiveWithError: &error], "a Unicode archive extracts to a Unicode directory: %s",
+			 error ? [[error description] UTF8String] : "none");
+	MAD_PASS([manager fileExistsAtPath:
+			  [extraction URLByAppendingPathComponent: @"StoreContent/store.sqlite"].path],
+			 "the portable store landed in the Unicode extraction directory");
+
+	// Saving walks a Unicode filewrapper and writes a Unicode archive path; neither
+	// may go through the narrow stat/open calls.
+	NSURL *guts = [root URLByAppendingPathComponent: @"guts ü 日本" isDirectory: YES];
+	MAD_PASS([manager createDirectoryAtURL: guts withIntermediateDirectories: YES attributes: nil error: NULL],
+			 "a Unicode filewrapper is created");
+	MAD_PASS([[@"payload" dataUsingEncoding: NSUTF8StringEncoding]
+			  writeToURL: [guts URLByAppendingPathComponent: @"meta.plist"] atomically: YES],
+			 "a member is written into the Unicode filewrapper");
+	NSURL *roundTrip = [root URLByAppendingPathComponent: @"RoundTrip ü 日本.MAD"];
+	MADArchiveManager *writer = [[MADArchiveManager alloc] initWithFileWrapperURL: guts archiveURL: roundTrip];
+	MAD_PASS([writer archive: YES], "a Unicode filewrapper writes an archive at a Unicode path");
+	NSURL *roundTripExtraction = [root URLByAppendingPathComponent: @"roundtrip extract ü 日本" isDirectory: YES];
+	MADArchiveManager *roundTripReader = [[MADArchiveManager alloc] initWithFileWrapperURL: roundTripExtraction archiveURL: roundTrip];
+	NSError *readError = nil;
+	MAD_PASS([roundTripReader unarchiveWithError: &readError],
+			 "the Unicode-written archive reads back: %s", readError ? [[readError description] UTF8String] : "none");
+	NSString *payload = [NSString stringWithContentsOfURL:
+		[roundTripExtraction URLByAppendingPathComponent: @"meta.plist"] encoding: NSUTF8StringEncoding error: NULL];
+	MAD_PASS([payload isEqualToString: @"payload"], "the Unicode member bytes survive the round trip");
+	[manager removeItemAtURL: root error: NULL];
+#endif
+}
+
 MAD_TEST_MAIN("MADArchiveManagerTests",
 	MAD_TEST(testUnarchiveReadsAContainer),
 	MAD_TEST(testArchiveRoundTripIsByteIdentical),
@@ -357,4 +407,5 @@ MAD_TEST_MAIN("MADArchiveManagerTests",
 	MAD_TEST(testTheReproducibleWriterIsByteIdentical),
 	MAD_TEST(testTheHeadlessDocumentWritesACopy),
 	MAD_TEST(testComposedArchiveIsContainer11WithARequirementsRecord),
-	MAD_TEST(testComposedArchiveRequirementsAreChecked));
+	MAD_TEST(testComposedArchiveRequirementsAreChecked),
+	MAD_TEST(testUnicodeArchiveAndExtractionPaths));

@@ -575,17 +575,12 @@ int restore_backup(char *origional_path, char *backup_path, char *backup_name) {
 		if (!sucessExist) success = -1;
 	}
 	if (success >= 0) {
-		
-#if defined(_WIN32)
-		wchar_t wideDestination[32768];
-		if (MultiByteToWideChar(CP_UTF8, 0, destinationURL.path.UTF8String, -1, wideDestination, 32768) <= 0) {
-			r = -1;
-		} else {
-			r = _wchdir(wideDestination);
-		}
-#else
-		r = chdir(destinationURL.fileSystemRepresentation);
-#endif
+		// The working directory is process-wide: remember it and restore it once the
+		// extraction is done, so opening a document cannot move later relative work.
+		NSFileManager *fileManager = [NSFileManager defaultManager];
+		NSString *previousDirectory = fileManager.currentDirectoryPath;
+		BOOL changed = [fileManager changeCurrentDirectoryPath: destinationURL.path];
+		r = changed ? 0 : -1;
 		if (r != 0) {
 			os_log_error(OS_LOG_DEFAULT, "Error %d: Chdir (%s) failed.", errno, destinationURL.path.UTF8String);
 			success = -1;
@@ -606,6 +601,9 @@ int restore_backup(char *origional_path, char *backup_path, char *backup_name) {
 			if (dest != 0) free(dest);
 			if (filename != 0) free(filename);
 			if (source != 0) free(source);
+			if (previousDirectory != nil) {
+				[fileManager changeCurrentDirectoryPath: previousDirectory];
+			}
 		}
 	}
 	return success;

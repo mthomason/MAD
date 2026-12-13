@@ -25,6 +25,8 @@
 
 #if defined(_WIN32)
 #import <Foundation/Foundation.h>
+#import <direct.h>
+#import <windows.h>
 #endif
 
 #import "archive.h"
@@ -164,10 +166,28 @@ void strip_trailing_slashes(char **path) {
 }
 
 int mad_extract(const char *source, const char *dest, const char *filename) {
-	
+
+#if defined(_WIN32)
+	// The narrow stat/copy paths cannot name a Unicode document.  Foundation
+	// answers the file kind, and its copy handles a directory source.
+	NSString *sourcePath = [NSString stringWithUTF8String: source];
+	BOOL isDirectory = NO;
+	if (sourcePath != nil &&
+		[[NSFileManager defaultManager] fileExistsAtPath: sourcePath isDirectory: &isDirectory] &&
+		isDirectory) {
+		os_log_debug(OS_LOG_DEFAULT, "Source file is a directory.  Going to try to copy it.");
+		NSString *destinationPath = [NSString stringWithUTF8String: dest];
+		if (destinationPath == nil ||
+			![[NSFileManager defaultManager] copyItemAtPath: sourcePath toPath: destinationPath error: NULL]) {
+			os_log_debug(OS_LOG_DEFAULT, "Failed to copy directory %s to %s.", source, dest);
+			return ARCHIVE_FAILED;
+		}
+		return ARCHIVE_OK;
+	}
+#else
 	struct stat source_status;
 	stat(source, &source_status);
-	
+
 	switch (source_status.st_mode) {
 		case S_IFDIR: {
 			os_log_debug(OS_LOG_DEFAULT, "Source file is a directory.  Going to try to copy it.");
@@ -184,31 +204,57 @@ int mad_extract(const char *source, const char *dest, const char *filename) {
 			}
 			break;
 		}
-			
+
 		case S_IFREG:
 			os_log_debug(OS_LOG_DEFAULT, "Source file is a regular file.  Going to try to unarchive it.");
 			break;
-			
+
 		default:
 			//assert(source_status.st_mode);
 			break;
 	}
+#endif
 	
 	struct archive *source_archive, *dest_archive;
 	struct archive_entry *source_archive_entry;
 	
 	char *dest_root = 0;
 	int flags, r, ar;
+#if !defined(_WIN32)
 	bool mkdirstatus = 0;
+#endif
 	
 	os_log_debug(OS_LOG_DEFAULT, "Unpacking archiver.");
 	// Does dest exist?
-	
+#if defined(_WIN32)
+	// Work from the extraction root and keep the archive members relative, so
+	// libarchive never has to convert a Unicode absolute path through the ANSI
+	// code page.  Foundation creates the root (its name may be Unicode), then the
+	// process enters it and libarchive writes ASCII member paths below it.  The
+	// previous directory is restored before this function returns: the working
+	// directory is process-wide and an extraction must not move it for later work.
+	NSString *destinationRoot = [[NSString stringWithUTF8String: dest]
+		stringByAppendingPathComponent: [NSString stringWithUTF8String: filename]];
+	wchar_t previousDirectory[32768];
+	BOOL restoreDirectory = _wgetcwd(previousDirectory, 32768) != NULL;
+	wchar_t wideRoot[32768];
+	if (destinationRoot == nil ||
+		![[NSFileManager defaultManager] createDirectoryAtPath: destinationRoot
+								  withIntermediateDirectories: YES
+												   attributes: nil
+														error: NULL] ||
+		MultiByteToWideChar(CP_UTF8, 0, destinationRoot.UTF8String, -1, wideRoot, 32768) <= 0 ||
+		_wchdir(wideRoot) != 0) {
+		os_log_debug(OS_LOG_DEFAULT, "Could not enter the extraction directory %s.", dest);
+		return ARCHIVE_FAILED;
+	}
+#else
 	if (!path_exist(dest)) {
 		os_log_debug(OS_LOG_DEFAULT, "Destination doesn't exist.  Going to create path.");
 		mkdirstatus = mad_mkdir(dest);
 		assert(mkdirstatus);
 	}
+#endif
 	
 	flags = ARCHIVE_EXTRACT_TIME |
 	ARCHIVE_EXTRACT_PERM |
@@ -263,6 +309,10 @@ int mad_extract(const char *source, const char *dest, const char *filename) {
 		assert(r);
 	}
 	
+#if defined(_WIN32)
+	// The current directory is the extraction root; members are relative to it.
+	dest_root = strdup(filename);
+#else
 	//size_t dest_root_len = (strlen(dest) + strlen(filename) + 1 + 1);
 	dest_root = (char *)malloc((strlen(dest) + strlen(filename) + 1 + 1) * sizeof(char));
 	dest_root[0] = '\0';
@@ -270,10 +320,11 @@ int mad_extract(const char *source, const char *dest, const char *filename) {
 	strlcat(dest_root, "/", strlen(dest_root) + 2);
 	strlcat(dest_root, filename, strlen(dest_root) + strlen(filename) + 1);
 	assert(strlen(dest_root) > strlen(dest));
-	
+
 	if (!path_exist(dest_root)) {
 		mad_mkdir(dest_root);
 	}
+#endif
 	
 	while ((r = archive_read_next_header(source_archive, &source_archive_entry)) >= ARCHIVE_WARN &&
 		   r != ARCHIVE_EOF) {
@@ -281,17 +332,25 @@ int mad_extract(const char *source, const char *dest, const char *filename) {
 		const char *entry_pathname;
 		entry_pathname = archive_entry_pathname(source_archive_entry);
 
+#if defined(_WIN32)
+		char *location = strdup(entry_pathname);
+#else
 		char *location = (char *)malloc((strlen(entry_pathname) + strlen(filename) + 1 + 1) * sizeof(char));
 		location[0] = '\0';
 		strlcpy(location, filename, strlen(location) + strlen(filename) + 1);
 		strlcat(location, "/", strlen(location) + 2);
 		strlcat(location, entry_pathname, strlen(location) + strlen(entry_pathname) + 1);
-		
+#endif
+
+#if defined(_WIN32)
+		char *path = strdup(location);
+#else
 		char *path = (char *)malloc((strlen(dest) + strlen(location) + 1 + 1) * sizeof(char));
 		path[0] = '\0';
 		strlcpy(path, dest, strlen(path) + strlen(dest) + 1);
 		strlcat(path, "/", strlen(path) + 2);
 		strlcat(path, location, strlen(path) + strlen(location) + 1);
+#endif
 		
 		mode_t file_mode = archive_entry_filetype(source_archive_entry);
 		bool file_is_directory = S_ISDIR(file_mode);
@@ -325,9 +384,12 @@ int mad_extract(const char *source, const char *dest, const char *filename) {
 	goto EXTRACT_MAD_FINISH;
 	
 	EXTRACT_MAD_FAIL:;
-	
+
 	EXTRACT_MAD_FINISH:;
-	
+
+#if defined(_WIN32)
+	if (restoreDirectory) _wchdir(previousDirectory);
+#endif
 	free(dest_root);
 	
 	archive_read_close(source_archive);
@@ -401,7 +463,55 @@ void mad_archive_entry_set_attributes(struct archive_entry **e, struct stat *st,
 }
 
 int mad_archive_write_file(struct archive *archive, const char *filename, const char *relativePath, int reproducible) {
-	
+#if defined(_WIN32)
+	// The narrow stat/open/read path cannot name a Unicode source directory or a
+	// Unicode member.  Foundation reads the member's metadata and bytes, and
+	// libarchive only serializes them, so the archive writer never needs a narrow
+	// filesystem call.
+	NSString *filePath = filename ? [NSString stringWithUTF8String: filename] : nil;
+	NSString *entryPath = relativePath ? [NSString stringWithUTF8String: relativePath] : nil;
+	if (filePath == nil || entryPath == nil) return -1;
+	entryPath = [entryPath stringByReplacingOccurrencesOfString: @"\\" withString: @"/"];
+	NSDictionary *attributes = [[NSFileManager defaultManager] attributesOfItemAtPath: filePath error: NULL];
+	if (attributes == nil) {
+		os_log_error(OS_LOG_DEFAULT, "Failed to get file status for %s.", filename);
+		return -1;
+	}
+	BOOL isDirectory = [attributes[NSFileType] isEqualToString: NSFileTypeDirectory];
+	struct stat st;
+	memset(&st, 0, sizeof(st));
+	st.st_mode = isDirectory ? (S_IFDIR | 0755) : (S_IFREG | 0644);
+	st.st_size = (off_t)[attributes[NSFileSize] longLongValue];
+	st.st_mtime = (time_t)[attributes[NSFileModificationDate] timeIntervalSince1970];
+	st.st_nlink = 1;
+	struct archive_entry *entry = archive_entry_new2(archive);
+	archive_entry_set_pathname(entry, entryPath.UTF8String);
+	archive_entry_set_size(entry, st.st_size);
+	mad_archive_entry_set_attributes(&entry, &st, reproducible);
+	int status = archive_write_header(archive, entry);
+	archive_entry_free(entry);
+	if (status != ARCHIVE_OK) {
+		os_log_error(OS_LOG_DEFAULT, "Error: archive_write_header() returned %d: %s.",
+					 status, archive_error_string(archive) ?: "no error string");
+		return status;
+	}
+	if (!isDirectory && st.st_size > 0) {
+		NSData *bytes = [NSData dataWithContentsOfFile: filePath];
+		if (bytes == nil) {
+			os_log_error(OS_LOG_DEFAULT, "Failed to open file %s.", filename);
+			return -1;
+		}
+		if (bytes.length > 0) {
+			la_ssize_t written = archive_write_data(archive, bytes.bytes, bytes.length);
+			if (written < 0) {
+				os_log_error(OS_LOG_DEFAULT, "Error: archive_write_data() returned %ld: %s.",
+							 written, archive_error_string(archive) ?: "no error string");
+				return (int)written;
+			}
+		}
+	}
+	return ARCHIVE_OK;
+#else
 	int fd = 0, status = 0;
 	ssize_t len;
 
@@ -455,4 +565,5 @@ int mad_archive_write_file(struct archive *archive, const char *filename, const 
 		archive_entry_free(entry);
 	}
 	return status;
+#endif
 }

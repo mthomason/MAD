@@ -20,6 +20,7 @@
 #import "MADTestSupport.h"
 
 #import <MAD/MADDocumentDataProtocol.h>
+#import <MAD/MADDocumentStore.h>
 #import <MAD/MADHeadlessDocument.h>
 #import <MAD/MADOperationRefresh.h>
 #import <MAD/MADOperationRefreshInitialize.h>
@@ -258,10 +259,35 @@ static void testTheRefreshChainFillsTheRowCache(void) {
 			 "the cache was written where the document says it is");
 }
 
+/// Windows reaches one file through `/` or `\`, and compares it without regard
+/// to case.  A refresh through one spelling must publish where a read through
+/// another spelling finds it.
+static void testCacheNamespaceNormalizesWindowsPathSpellings(void) {
+#if !defined(_WIN32)
+	MAD_SKIP(YES, @"Windows path identity");
+	return;
+#else
+	MADDocumentStore *native = [MADDocumentStore storeForDocumentURL:
+		[NSURL fileURLWithPath: @"C:\\Reports\\Case Test.mad"]];
+	MADDocumentStore *slashed = [MADDocumentStore storeForDocumentURL:
+		[NSURL fileURLWithPath: @"C:/reports/case test.mad"]];
+	MAD_PASS([[native.cacheDirectory.path lowercaseString]
+			  isEqualToString: [slashed.cacheDirectory.path lowercaseString]],
+			 "slash and case variants name one cache namespace");
+	MAD_PASS(native.cacheNamespaceHash == slashed.cacheNamespaceHash,
+			 "slash and case variants hash to one namespace");
+	MADDocumentStore *other = [MADDocumentStore storeForDocumentURL:
+		[NSURL fileURLWithPath: @"C:/reports/Other.mad"]];
+	MAD_PASS(native.cacheNamespaceHash != other.cacheNamespaceHash,
+			 "a different document keeps a different namespace");
+#endif
+}
+
 MAD_TEST_MAIN("MADHeadlessDocumentTests",
 	MAD_TEST(testOpeningReadsTheDefinition),
 	MAD_TEST(testTheQueryCompilesToSQL),
 	MAD_TEST(testTheDataSourceResolvesWithoutCredentials),
 	MAD_TEST(testMainQueryUsesTheUpdatedDatabaseDialect),
 	MAD_TEST(testTheRefreshChainFillsTheRowCache),
-	MAD_TEST(testMoneyIsFormattedFromTheDocumentNotTheMachine));
+	MAD_TEST(testMoneyIsFormattedFromTheDocumentNotTheMachine),
+	MAD_TEST(testCacheNamespaceNormalizesWindowsPathSpellings));
