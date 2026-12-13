@@ -364,6 +364,9 @@ PY3
 				else
 					fail "handoff-rows" "the copied result did not match the expected rows"
 				fi
+				# A profiling build writes its raw profile beside the working
+				# directory; it is not a handoff artifact.
+				rm -f "${HANDOFF_DIR}"/*.profraw
 				expect_exit handoff-invalid-destination 5 "${MAD}" export Sales-Edited.mad \
 					--format csv --cached --out "${HANDOFF_DIR}"
 				if ! grep -qE '"ok":true|Exported|Wrote' "${WORK}/handoff-invalid-destination.out" \
@@ -372,6 +375,7 @@ PY3
 				else
 					fail "handoff-invalid-message" "a success message accompanied the refusal"
 				fi
+				rm -f "${HANDOFF_DIR}"/*.profraw
 				cd "${HANDOFF_PREVIOUS}"
 			else
 				fail "handoff-cwd" "the copied directory could not be entered"
