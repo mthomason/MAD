@@ -171,6 +171,9 @@ run_live() { # build the runtime image, then run verify-cli.sh --live beside the
 		-e "MAD_TDS_TEST_DATABASE=${MAD_LIVE_TDS_DATABASE:-AdventureWorksLT2022}" \
 		-e "MAD_TDS_TEST_USER=${MAD_LIVE_TDS_USER:-sa}" \
 		-e "MAD_TDS_TEST_PASSWORD=${MAD_LIVE_TDS_PASSWORD:-Root1@Root2}" \
+		-e "MAD_MYSQL_SAMPLE_PASSWORD=${MAD_MYSQL_SAMPLE_PASSWORD:-}" \
+		-e "MAD_PG_SAMPLE_PASSWORD=${MAD_PG_SAMPLE_PASSWORD:-}" \
+		-e "MAD_TDS_SAMPLE_PASSWORD=${MAD_TDS_SAMPLE_PASSWORD:-}" \
 		-v "${REPO_ROOT}:/repo:ro" \
 		"${RUNTIME_IMAGE}" /repo/Linux/verify-cli.sh --live
 }

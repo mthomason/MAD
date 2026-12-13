@@ -1171,7 +1171,10 @@ static NSString *MADMacDocumentDigest(NSURL *url) {
 	NSDate *now = [NSDate date];
 	self.lastMutatedAt = now;
 	if (self.dirtySince == nil) self.dirtySince = now;
-	[self.recoveryTimer invalidate];
+	// One repeating timer covers both policies: five seconds without an edit,
+	// or sixty seconds of continuous editing since the last checkpoint.  It is
+	// not restarted per edit, or continuous work would never reach the second.
+	if (self.recoveryTimer != nil) return;
 	self.recoveryTimer = [NSTimer scheduledTimerWithTimeInterval: 5.0
 														  target: self
 														selector: @selector(recoveryTimerFired:)
@@ -1186,13 +1189,13 @@ static NSString *MADMacDocumentDigest(NSURL *url) {
 		self.dirtySince = nil;
 		return;
 	}
-	NSTimeInterval now = [NSDate date].timeIntervalSince1970;
-	NSTimeInterval idle = now - self.lastMutatedAt.timeIntervalSince1970;
-	NSTimeInterval dirtyFor = now - self.dirtySince.timeIntervalSince1970;
+	NSDate *now = [NSDate date];
+	NSTimeInterval idle = now.timeIntervalSince1970 - self.lastMutatedAt.timeIntervalSince1970;
+	NSTimeInterval dirtyFor = now.timeIntervalSince1970 - self.dirtySince.timeIntervalSince1970;
 	if (idle >= 5.0 || dirtyFor >= 60.0) {
 		[self writeRecoveryCheckpoint: NULL];
-		self.lastMutatedAt = [NSDate date];
-		if (dirtyFor >= 60.0) self.dirtySince = [NSDate date];
+		self.lastMutatedAt = now;
+		self.dirtySince = now;
 	}
 }
 

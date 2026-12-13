@@ -2309,6 +2309,16 @@ static void MADCLIServeRecoveryDiscard(NSDictionary *params, NSMutableDictionary
 		sessionID = entry.recoverySession.sessionID;
 	} else if ([params[@"handle"] isKindOfClass: [NSNumber class]]) {
 		entry = documents[params[@"handle"]];
+	} else {
+		// A session id alone is enough to close a session this process owns;
+		// another process's session is refused below.
+		for (NSNumber *key in documents) {
+			MADCLIServeDocument *candidate = documents[key];
+			if ([candidate.recoverySession.sessionID isEqualToString: sessionID]) {
+				entry = candidate;
+				break;
+			}
+		}
 	}
 	if (sessionID.length == 0) {
 		MADCLIServeWriteError(requestID, MADCLIExitUsage, @"recovery-discard needs a session id.");
@@ -2322,6 +2332,13 @@ static void MADCLIServeRecoveryDiscard(NSDictionary *params, NSMutableDictionary
 	}
 	if (target == nil) {
 		MADCLIServeWriteError(requestID, MADCLIExitBadDocument, @"No such recovery session.");
+		return;
+	}
+	// A live lease belongs to an editor that may still be writing.  Only the
+	// session this serve process owns may be discarded while live.
+	if (target.live && ![entry.recoverySession.sessionID isEqualToString: sessionID]) {
+		MADCLIServeWriteError(requestID, MADCLIExitUsage,
+							  @"The recovery session is in use by another process.");
 		return;
 	}
 	if (![store discardSession: target error: &error]) {

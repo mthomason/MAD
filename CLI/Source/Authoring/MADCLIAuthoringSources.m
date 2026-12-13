@@ -91,7 +91,7 @@ NSString *MADCLIDriverTokenForDatabase(RptqDatabase *database) {
 	return token.length > 0 ? token : @"unknown";
 }
 
-FOUNDATION_EXPORT MADQLSourceDescriptor * _Nullable
+MADQLSourceDescriptor * _Nullable
 MADCLISourceDescriptorForDatabase(NSString *name,
 								  RptqDatabase *database,
 								  NSURL *documentURL,

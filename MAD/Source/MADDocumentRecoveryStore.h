@@ -48,7 +48,8 @@ typedef NS_ENUM(NSInteger, MADDocumentRecoveryErrorCode) {
 @property (strong, nonatomic, readonly) NSDate *updatedAt;
 @property (nonatomic, readonly) unsigned long long byteCount;
 @property (strong, nonatomic, readonly, nullable) NSURL *checkpointURL;
-/// YES when another live process still owns the session.
+/// YES when a live process still owns the session (this process or another
+/// process whose recent lease names a running process on this host).
 @property (nonatomic, readonly) BOOL live;
 
 @end
@@ -58,6 +59,7 @@ typedef NS_ENUM(NSInteger, MADDocumentRecoveryErrorCode) {
 /// ~/Library/Application Support/MAD Designer/Recovery on macOS,
 /// %LOCALAPPDATA%\MAD Designer\Recovery on Windows, and
 /// $XDG_STATE_HOME/mad/recovery (or ~/.local/state/mad/recovery) on Linux.
+/// `MAD_RECOVERY_DIR` overrides the root for tests and embedders.
 + (instancetype)defaultStore;
 
 /// A store rooted at `directory`; created private (0700) on first use.

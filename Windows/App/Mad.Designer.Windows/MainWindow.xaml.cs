@@ -334,6 +334,13 @@ public partial class MainWindow : Window
             }
             return openedAny;
         }
+        catch (Exception exception)
+        {
+            // Recovery is a safety net, not a startup gate: an engine that cannot
+            // list sessions must not prevent the app from opening.
+            _viewModel.Document.ReportFailure(exception.Message);
+            return false;
+        }
         finally
         {
             _offeringRecovery = false;
@@ -356,7 +363,8 @@ public partial class MainWindow : Window
         try
         {
             await document.RefreshStateAsync();
-            if (!document.HasUnsavedChanges)
+            bool uncertain = !string.IsNullOrEmpty(document.RecoveryError);
+            if (!document.HasUnsavedChanges && !uncertain)
             {
                 await document.DiscardRecoveryAsync();
                 _allowClose = true;

@@ -11,6 +11,7 @@
 #import <MADFoundation/MADDataType.h>
 
 #include <limits.h>
+#include <stdlib.h>
 #include <string.h>
 
 #if defined(_WIN32)

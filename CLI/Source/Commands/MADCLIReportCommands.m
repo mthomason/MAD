@@ -2221,7 +2221,9 @@ static MADCLIOutcome *MADCLIRefreshCommand(MADCLIContext *context, NSError **err
 	};
 	MADDataResult *reported = sessionExecution ? available : selectedResult;
 	body[@"available"] = reported != nil ? MADCLIGenerationObject(reported) : [NSNull null];
-	BOOL published = !sessionExecution && MADCLIDocumentSupportsGenerationReceipts(document);
+	// `published` describes this attempt, not the definition's eligibility: a
+	// failed refresh reported a publication it did not make.
+	BOOL published = succeeded && !sessionExecution && MADCLIDocumentSupportsGenerationReceipts(document);
 	body[@"published"] = published ? @YES : @NO;
 
 	if (succeeded) {
