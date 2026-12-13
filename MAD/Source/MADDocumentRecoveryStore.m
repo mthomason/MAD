@@ -43,6 +43,7 @@
 NSString * const MADDocumentRecoveryErrorDomain = @"com.everydayapps.mad.recovery";
 
 static NSDate *MADRecoveryDate(NSString *text);
+static BOOL MADRecoveryWriteAtomic(NSData *data, NSURL *url, NSError **error);
 
 static NSError *MADRecoveryError(MADDocumentRecoveryErrorCode code, NSString *message) {
 	return [NSError errorWithDomain: MADDocumentRecoveryErrorDomain
@@ -107,11 +108,71 @@ static BOOL MADRecoveryLeaseIsLive(NSDictionary *lease) {
 	return updated != nil && [[NSDate date] timeIntervalSinceDate: updated] < 300.0;
 }
 
-static BOOL MADRecoveryLeaseIsOwnedByCurrentProcess(NSDictionary *lease) {
-	NSNumber *pid = [lease isKindOfClass: [NSDictionary class]] ? lease[@"pid"] : nil;
-	NSString *host = [lease isKindOfClass: [NSDictionary class]] ? lease[@"host"] : nil;
-	return [host isKindOfClass: [NSString class]] && [host isEqualToString: MADRecoveryHostName()] &&
-		[pid isKindOfClass: [NSNumber class]] && pid.longLongValue == MADRecoveryProcessIdentifier();
+static NSString *MADRecoveryLeaseOwnerToken(NSDictionary *lease) {
+	NSString *token = [lease isKindOfClass: [NSDictionary class]] ? lease[@"owner"] : nil;
+	return [token isKindOfClass: [NSString class]] ? token : nil;
+}
+
+/// Ownership is per client handle, not per process: two handles in one serve
+/// process have different tokens, so a live lease owned by the other handle is
+/// a competing claim rather than a retry.
+static BOOL MADRecoveryLeaseIsOwnedBySession(NSDictionary *lease, MADRecoverySession *session) {
+	if (![lease isKindOfClass: [NSDictionary class]] || session == nil) return NO;
+	NSString *host = lease[@"host"];
+	NSNumber *pid = lease[@"pid"];
+	if (![host isKindOfClass: [NSString class]] || ![host isEqualToString: MADRecoveryHostName()] ||
+		![pid isKindOfClass: [NSNumber class]] || pid.longLongValue != MADRecoveryProcessIdentifier()) {
+		return NO;
+	}
+	NSString *leaseToken = MADRecoveryLeaseOwnerToken(lease);
+	NSString *sessionToken = session.ownerToken;
+	if (leaseToken.length == 0) return sessionToken.length > 0;
+	return sessionToken.length > 0 && [leaseToken isEqualToString: sessionToken];
+}
+
+static NSURL *MADRecoveryTombstoneURL(NSURL *directory) {
+	return [directory URLByAppendingPathComponent: @".discard"];
+}
+
+static BOOL MADRecoverySessionIsTombstoned(NSURL *directory) {
+	return [[NSFileManager defaultManager] fileExistsAtPath: MADRecoveryTombstoneURL(directory).path];
+}
+
+static NSUInteger MADRecoverySequenceFromName(NSString *name) {
+	if (![name hasPrefix: @"checkpoint-"] || ![name.pathExtension isEqualToString: @"mad"]) return 0;
+	NSRange dash = [name rangeOfString: @"checkpoint-"];
+	NSRange dot = [name rangeOfString: @"." options: NSBackwardsSearch];
+	if (dash.location != 0 || dot.location == NSNotFound || dot.location <= dash.length) return 0;
+	NSString *digits = [name substringWithRange: NSMakeRange(dash.length, dot.location - dash.length)];
+	if (digits.length == 0) return 0;
+	NSCharacterSet *notDigits = [[NSCharacterSet decimalDigitCharacterSet] invertedSet];
+	if ([digits rangeOfCharacterFromSet: notDigits].location != NSNotFound) return 0;
+	unsigned long long value = digits.longLongValue;
+	return value > NSUIntegerMax ? NSUIntegerMax : (NSUInteger)value;
+}
+
+static NSURL *MADRecoveryRevisionURL(NSURL *directory, NSUInteger sequence) {
+	return [directory URLByAppendingPathComponent:
+		[NSString stringWithFormat: @"checkpoint-%lu.revision", (unsigned long)sequence]];
+}
+
+static BOOL MADRecoveryWriteRevision(NSInteger revision, NSURL *directory, NSUInteger sequence) {
+	NSData *data = [[NSString stringWithFormat: @"%ld\n", (long)revision]
+		dataUsingEncoding: NSUTF8StringEncoding];
+	return MADRecoveryWriteAtomic(data, MADRecoveryRevisionURL(directory, sequence), NULL);
+}
+
+static BOOL MADRecoveryReadRevision(NSURL *directory, NSUInteger sequence, NSInteger *revision) {
+	NSData *data = [NSData dataWithContentsOfURL: MADRecoveryRevisionURL(directory, sequence)
+										 options: 0 error: NULL];
+	if (data.length == 0) return NO;
+	NSString *text = [[NSString alloc] initWithData: data encoding: NSUTF8StringEncoding];
+	if (revision != NULL) *revision = text.integerValue;
+	return YES;
+}
+
+static BOOL MADRecoveryWriteTombstone(NSURL *directory) {
+	return MADRecoveryWriteAtomic([NSData data], MADRecoveryTombstoneURL(directory), NULL);
 }
 
 #if defined(_WIN32)
@@ -313,11 +374,14 @@ static NSDate *MADRecoveryDate(NSString *text) {
 @property (strong, nonatomic, readwrite, nullable) NSURL *sourceURL;
 @property (copy, nonatomic, readwrite, nullable) NSString *baseDigest;
 @property (nonatomic, readwrite) NSInteger revision;
+@property (nonatomic, readwrite) NSUInteger sequence;
 @property (nonatomic, readwrite) BOOL dirty;
 @property (strong, nonatomic, readwrite) NSDate *updatedAt;
 @property (nonatomic, readwrite) unsigned long long byteCount;
 @property (strong, nonatomic, readwrite, nullable) NSURL *checkpointURL;
 @property (nonatomic, readwrite) BOOL live;
+@property (copy, nonatomic, readwrite, nullable) NSString *ownerToken;
+@property (copy, nonatomic, readwrite, nullable) NSString *recoveredFromSessionID;
 @property (strong, nonatomic) NSURL *directory;
 @end
 
@@ -331,7 +395,12 @@ static NSDate *MADRecoveryDate(NSString *text) {
 - (nullable NSDictionary *)leaseAtDirectory:(NSURL *)directory;
 - (BOOL)ensureSessionDirectory:(NSURL *)directory isOwnedWithSession:(MADRecoverySession *)session
 						 error:(NSError **)error;
-- (nullable NSURL *)newestValidCheckpointAtDirectory:(NSURL *)directory revision:(NSInteger *)revision;
+- (nullable NSURL *)newestValidCheckpointAtDirectory:(NSURL *)directory sequence:(NSUInteger *)sequence;
+- (NSUInteger)nextSequenceForDirectory:(NSURL *)directory session:(MADRecoverySession *)session;
+- (BOOL)markSessionDiscarded:(NSURL *)directory;
+- (nullable MADRecoverySession *)claimSessionWithIdentifier:(NSString *)sessionID
+												 ownerToken:(nullable NSString *)ownerToken
+													  error:(NSError **)error;
 @end
 
 @implementation MADDocumentRecoveryStore
@@ -414,6 +483,7 @@ static NSDate *MADRecoveryDate(NSString *text) {
 		@"version": @1,
 		@"pid": @(MADRecoveryProcessIdentifier()),
 		@"host": MADRecoveryHostName() ?: @"",
+		@"owner": session.ownerToken ?: @"",
 		@"updatedAt": MADRecoveryISO([NSDate date]),
 	};
 	NSError *jsonError = nil;
@@ -432,6 +502,7 @@ static NSDate *MADRecoveryDate(NSString *text) {
 		@"sessionId": session.sessionID,
 		@"name": session.displayName ?: @"Untitled",
 		@"revision": @(session.revision),
+		@"sequence": @(session.sequence),
 		@"dirty": @(session.dirty),
 		@"updatedAt": MADRecoveryISO(session.updatedAt ?: [NSDate date]),
 		@"byteCount": @(session.byteCount),
@@ -439,6 +510,7 @@ static NSDate *MADRecoveryDate(NSString *text) {
 	} mutableCopy];
 	if (session.sourceURL != nil) metadata[@"sourcePath"] = session.sourceURL.path;
 	if (session.baseDigest.length > 0) metadata[@"baseDigest"] = session.baseDigest;
+	if (session.recoveredFromSessionID.length > 0) metadata[@"recoveredFrom"] = session.recoveredFromSessionID;
 	if (session.checkpointURL != nil) metadata[@"checkpoint"] = session.checkpointURL.lastPathComponent;
 	NSError *jsonError = nil;
 	NSData *data = MADRecoveryJSON(metadata, &jsonError);
@@ -468,6 +540,8 @@ static NSDate *MADRecoveryDate(NSString *text) {
 	session.updatedAt = [NSDate date];
 	session.dirty = NO;
 	session.revision = 0;
+	session.sequence = 0;
+	session.ownerToken = [[NSUUID UUID] UUIDString];
 	session.live = YES;
 	session.directory = directory;
 	if (![self writeLeaseForSession: session error: error] ||
@@ -501,7 +575,11 @@ static NSDate *MADRecoveryDate(NSString *text) {
 		MADRecoveryCloseSessionLock(lock);
 		return NO;
 	}
-	NSString *name = [NSString stringWithFormat: @"checkpoint-%lld.mad", (long long)revision];
+	// The filename order is durable and store-allocated: it never derives from
+	// the caller's process-local edit revision, so a recovered context starting
+	// below its predecessor's revisions cannot collide with or sort beneath it.
+	NSUInteger sequence = [self nextSequenceForDirectory: directory session: session];
+	NSString *name = [NSString stringWithFormat: @"checkpoint-%lu.mad", (unsigned long)sequence];
 	NSURL *destination = [directory URLByAppendingPathComponent: name];
 	NSURL *temporary = [directory URLByAppendingPathComponent:
 		[NSString stringWithFormat: @".checkpoint-%@.mad", [[NSUUID UUID] UUIDString]]];
@@ -534,13 +612,25 @@ static NSDate *MADRecoveryDate(NSString *text) {
 			@"The checkpoint bytes could not be read back.");
 		return NO;
 	}
+	// The sidecar records what the caller's revision meant for this durable
+	// sequence.  It is written first so a checkpoint never exists without the
+	// revision that produced it; a failed checkpoint removes it again.
+	if (!MADRecoveryWriteRevision(revision, directory, sequence)) {
+		MADRecoveryUnlockSession(lock);
+		MADRecoveryCloseSessionLock(lock);
+		if (error) *error = MADRecoveryError(MADDocumentRecoveryErrorWriteFailed,
+			@"The checkpoint revision could not be recorded.");
+		return NO;
+	}
 	if (!MADRecoveryWriteAtomic(bytes, destination, &writeError)) {
+		[[NSFileManager defaultManager] removeItemAtURL: MADRecoveryRevisionURL(directory, sequence) error: NULL];
 		MADRecoveryUnlockSession(lock);
 		MADRecoveryCloseSessionLock(lock);
 		if (error) *error = writeError;
 		return NO;
 	}
 	session.revision = revision;
+	session.sequence = sequence;
 	session.dirty = dirty;
 	session.updatedAt = [NSDate date];
 	session.byteCount = bytes.length;
@@ -571,10 +661,15 @@ static NSDate *MADRecoveryDate(NSString *text) {
 
 - (BOOL)ensureSessionDirectory:(NSURL *)directory isOwnedWithSession:(MADRecoverySession *)session
 						 error:(NSError **)error {
-	NSDictionary *lease = [self leaseAtDirectory: directory];
-	if (MADRecoveryLeaseIsLive(lease) && !MADRecoveryLeaseIsOwnedByCurrentProcess(lease)) {
+	if (MADRecoverySessionIsTombstoned(directory)) {
 		if (error) *error = MADRecoveryError(MADDocumentRecoveryErrorConflict,
-			@"The recovery session is in use by another process.");
+			@"The recovery session is being discarded.");
+		return NO;
+	}
+	NSDictionary *lease = [self leaseAtDirectory: directory];
+	if (MADRecoveryLeaseIsLive(lease) && !MADRecoveryLeaseIsOwnedBySession(lease, session)) {
+		if (error) *error = MADRecoveryError(MADDocumentRecoveryErrorConflict,
+			@"The recovery session is in use by another handle or process.");
 		return NO;
 	}
 	// Taking over an abandoned session writes our lease before any checkpoint
@@ -584,24 +679,19 @@ static NSDate *MADRecoveryDate(NSString *text) {
 	return YES;
 }
 
-- (nullable NSURL *)newestValidCheckpointAtDirectory:(NSURL *)directory revision:(NSInteger *)revision {
+- (nullable NSURL *)newestValidCheckpointAtDirectory:(NSURL *)directory sequence:(NSUInteger *)sequence {
 	NSFileManager *manager = [NSFileManager defaultManager];
 	NSArray<NSString *> *names = [manager contentsOfDirectoryAtPath: directory.path error: NULL] ?: @[];
 	NSMutableArray<NSString *> *checkpoints = [NSMutableArray array];
 	for (NSString *name in names) {
 		if (![name hasPrefix: @"checkpoint-"] || ![name.pathExtension isEqualToString: @"mad"]) continue;
-		NSRange dash = [name rangeOfString: @"checkpoint-"];
-		NSRange dot = [name rangeOfString: @"." options: NSBackwardsSearch];
-		if (dash.location != 0 || dot.location == NSNotFound || dot.location <= dash.length) continue;
-		NSString *digits = [name substringWithRange: NSMakeRange(dash.length, dot.location - dash.length)];
-		if (digits.length == 0 || digits.longLongValue < 0) continue;
-		NSCharacterSet *digitsSet = [NSCharacterSet decimalDigitCharacterSet];
-		NSCharacterSet *notDigits = [digitsSet invertedSet];
-		if ([digits rangeOfCharacterFromSet: notDigits].location != NSNotFound) continue;
 		[checkpoints addObject: name];
 	}
 	[checkpoints sortUsingComparator: ^NSComparisonResult(NSString *a, NSString *b) {
-		return [b compare: a options: NSNumericSearch];
+		NSUInteger left = MADRecoverySequenceFromName(a);
+		NSUInteger right = MADRecoverySequenceFromName(b);
+		if (left != right) return left > right ? NSOrderedAscending : NSOrderedDescending;
+		return [b compare: a];
 	}];
 	for (NSString *name in checkpoints) {
 		NSURL *url = [directory URLByAppendingPathComponent: name];
@@ -614,18 +704,37 @@ static NSDate *MADRecoveryDate(NSString *text) {
 			probe = nil;
 		}
 		if (probe == nil) continue;
-		if (revision != NULL) {
-			NSRange dash = [name rangeOfString: @"checkpoint-"];
-			NSRange dot = [name rangeOfString: @"." options: NSBackwardsSearch];
-			NSString *digits = [name substringWithRange: NSMakeRange(dash.length, dot.location - dash.length)];
-			*revision = (NSInteger)digits.longLongValue;
-		}
+		if (sequence != NULL) *sequence = MADRecoverySequenceFromName(name);
 		return url;
 	}
 	return nil;
 }
 
+- (NSUInteger)nextSequenceForDirectory:(NSURL *)directory session:(MADRecoverySession *)session {
+	NSFileManager *manager = [NSFileManager defaultManager];
+	NSArray<NSString *> *names = [manager contentsOfDirectoryAtPath: directory.path error: NULL] ?: @[];
+	NSUInteger maximum = session.sequence;
+	for (NSString *name in names) {
+		if (![name hasPrefix: @"checkpoint-"] || ![name.pathExtension isEqualToString: @"mad"]) continue;
+		maximum = MAX(maximum, MADRecoverySequenceFromName(name));
+	}
+	return maximum + 1;
+}
+
+- (BOOL)markSessionDiscarded:(NSURL *)directory {
+	// The tombstone is written under the session lock.  A claimant that locks
+	// after this point sees it and refuses; the directory removal may then
+	// proceed without a window in which the session is both claimable and gone.
+	return MADRecoveryWriteTombstone(directory);
+}
+
 - (MADRecoverySession *)claimSessionWithIdentifier:(NSString *)sessionID error:(NSError **)error {
+	return [self claimSessionWithIdentifier: sessionID ownerToken: nil error: error];
+}
+
+- (MADRecoverySession *)claimSessionWithIdentifier:(NSString *)sessionID
+										ownerToken:(NSString *)ownerToken
+											 error:(NSError **)error {
 	if (sessionID.length == 0 || [[NSUUID alloc] initWithUUIDString: sessionID] == nil) {
 		if (error) *error = MADRecoveryError(MADDocumentRecoveryErrorInvalidSession, @"No valid recovery session was named.");
 		return nil;
@@ -641,6 +750,12 @@ static NSDate *MADRecoveryDate(NSString *text) {
 		if (error) *error = MADRecoveryError(MADDocumentRecoveryErrorLeaseFailed, @"The recovery session lock could not be acquired.");
 		return nil;
 	}
+	if (MADRecoverySessionIsTombstoned(directory)) {
+		MADRecoveryUnlockSession(lock);
+		MADRecoveryCloseSessionLock(lock);
+		if (error) *error = MADRecoveryError(MADDocumentRecoveryErrorConflict, @"The recovery session is being discarded.");
+		return nil;
+	}
 	MADRecoverySession *session = [self sessionWithMetadataAtURL:
 		[directory URLByAppendingPathComponent: @"session.json"] directory: directory];
 	if (session == nil) {
@@ -649,14 +764,157 @@ static NSDate *MADRecoveryDate(NSString *text) {
 		if (error) *error = MADRecoveryError(MADDocumentRecoveryErrorReadFailed, @"The recovery session has no readable checkpoint.");
 		return nil;
 	}
-	if (![self ensureSessionDirectory: directory isOwnedWithSession: session error: error]) {
+	NSDictionary *lease = [self leaseAtDirectory: directory];
+	BOOL live = MADRecoveryLeaseIsLive(lease);
+	NSString *leaseToken = MADRecoveryLeaseOwnerToken(lease);
+	if (live) {
+		BOOL sameHandle = ownerToken.length > 0 && [leaseToken isEqualToString: ownerToken];
+		BOOL legacySameProcess = leaseToken.length == 0 && ownerToken.length == 0 &&
+			[lease[@"host"] isEqual: MADRecoveryHostName()] &&
+			[lease[@"pid"] longLongValue] == MADRecoveryProcessIdentifier();
+		if (!sameHandle && !legacySameProcess) {
+			MADRecoveryUnlockSession(lock);
+			MADRecoveryCloseSessionLock(lock);
+			if (error) *error = MADRecoveryError(MADDocumentRecoveryErrorConflict,
+				@"The recovery session is owned by another live handle.");
+			return nil;
+		}
+		session.ownerToken = leaseToken.length > 0 ? leaseToken
+			: (ownerToken.length > 0 ? ownerToken : [[NSUUID UUID] UUIDString]);
+	} else {
+		session.ownerToken = ownerToken.length > 0 ? ownerToken : [[NSUUID UUID] UUIDString];
+	}
+	if (![self writeLeaseForSession: session error: error]) {
 		MADRecoveryUnlockSession(lock);
 		MADRecoveryCloseSessionLock(lock);
 		return nil;
 	}
+	session.live = YES;
 	MADRecoveryUnlockSession(lock);
 	MADRecoveryCloseSessionLock(lock);
 	return session;
+}
+
+- (MADRecoverySession *)beginRecoveredSessionFromSession:(MADRecoverySession *)session
+												   name:(NSString *)name
+												  error:(NSError **)error {
+	if (session == nil || session.sessionID.length == 0) {
+		if (error) *error = MADRecoveryError(MADDocumentRecoveryErrorInvalidSession, @"No recovery session was supplied.");
+		return nil;
+	}
+	MADRecoverySession *claimed = session;
+	if (claimed.ownerToken.length == 0) {
+		claimed = [self claimSessionWithIdentifier: session.sessionID error: error];
+		if (claimed == nil) return nil;
+	}
+	NSURL *oldDirectory = [self sessionURL: claimed.sessionID];
+	int lock = MADRecoveryOpenSessionLock(oldDirectory);
+	if (!MADRecoveryLockSession(lock)) {
+		MADRecoveryCloseSessionLock(lock);
+		if (error) *error = MADRecoveryError(MADDocumentRecoveryErrorLeaseFailed, @"The recovery session lock could not be acquired.");
+		return nil;
+	}
+	if (MADRecoverySessionIsTombstoned(oldDirectory) ||
+		![self ensureSessionDirectory: oldDirectory isOwnedWithSession: claimed error: error]) {
+		MADRecoveryUnlockSession(lock);
+		MADRecoveryCloseSessionLock(lock);
+		return nil;
+	}
+	NSUInteger oldSequence = 0;
+	NSURL *oldCheckpoint = [self newestValidCheckpointAtDirectory: oldDirectory sequence: &oldSequence];
+	if (oldCheckpoint == nil) {
+		MADRecoveryUnlockSession(lock);
+		MADRecoveryCloseSessionLock(lock);
+		if (error) *error = MADRecoveryError(MADDocumentRecoveryErrorReadFailed,
+			@"The recovery session has no valid checkpoint to seed the working session.");
+		return nil;
+	}
+	NSData *seedBytes = [NSData dataWithContentsOfURL: oldCheckpoint options: 0 error: NULL];
+	if (seedBytes.length == 0) {
+		MADRecoveryUnlockSession(lock);
+		MADRecoveryCloseSessionLock(lock);
+		if (error) *error = MADRecoveryError(MADDocumentRecoveryErrorReadFailed,
+			@"The recovery checkpoint could not be read.");
+		return nil;
+	}
+	MADHeadlessDocument *probe = nil;
+	@try {
+		probe = [MADHeadlessDocument documentWithContentsOfURL: oldCheckpoint error: NULL];
+	} @catch (__unused NSException *exception) {
+		probe = nil;
+	}
+	if (probe == nil) {
+		MADRecoveryUnlockSession(lock);
+		MADRecoveryCloseSessionLock(lock);
+		if (error) *error = MADRecoveryError(MADDocumentRecoveryErrorReadFailed,
+			@"The recovery checkpoint is not a reopenable MAD archive.");
+		return nil;
+	}
+
+	// A separate working session: new identity, token and sequence, seeded with
+	// the validated old bytes.  The old session stays intact until the seed and
+	// its metadata are durable.
+	MADRecoverySession *working = [self beginSessionForDocumentURL: claimed.sourceURL
+															 name: name.length > 0 ? name : claimed.displayName
+													   baseDigest: claimed.baseDigest
+															error: error];
+	if (working == nil) {
+		MADRecoveryUnlockSession(lock);
+		MADRecoveryCloseSessionLock(lock);
+		return nil;
+	}
+	working.recoveredFromSessionID = claimed.sessionID;
+	working.revision = claimed.revision;
+	working.sequence = 1;
+	working.dirty = YES;
+	NSURL *workingDirectory = [self sessionURL: working.sessionID];
+	NSURL *seedURL = [workingDirectory URLByAppendingPathComponent: @"checkpoint-1.mad"];
+	working.checkpointURL = seedURL;
+	working.byteCount = seedBytes.length;
+	working.updatedAt = [NSDate date];
+	NSError *writeError = nil;
+	// The metadata that names the replacement is durable before its checkpoint
+	// exists.  A crash between the two then leaves the old session as the only
+	// offered recovery; a crash after the seed leaves only the replacement.
+	BOOL seeded = [self writeMetadataForSession: working error: &writeError] &&
+		[self writeLeaseForSession: working error: &writeError];
+	if (seeded) {
+		seeded = MADRecoveryWriteRevision(working.revision, workingDirectory, 1);
+	}
+	if (seeded) {
+		seeded = MADRecoveryWriteAtomic(seedBytes, seedURL, &writeError);
+	}
+	if (seeded) {
+		NSData *readBack = [NSData dataWithContentsOfURL: seedURL options: 0 error: NULL];
+		seeded = readBack.length == seedBytes.length && [readBack isEqualToData: seedBytes];
+		if (!seeded) {
+			writeError = MADRecoveryError(MADDocumentRecoveryErrorWriteFailed,
+				@"The recovered working checkpoint did not read back intact.");
+		}
+	}
+	if (!seeded) {
+		[[NSFileManager defaultManager] removeItemAtURL: workingDirectory error: NULL];
+		MADRecoveryUnlockSession(lock);
+		MADRecoveryCloseSessionLock(lock);
+		if (error) *error = writeError ?: MADRecoveryError(MADDocumentRecoveryErrorWriteFailed,
+			@"The recovered working session could not be seeded.");
+		return nil;
+	}
+	// The replacement is durable.  Hide the old session atomically and remove
+	// it after releasing the lock (Windows cannot delete an open lock file).
+	BOOL tombstoned = [self markSessionDiscarded: oldDirectory];
+	MADRecoveryUnlockSession(lock);
+	MADRecoveryCloseSessionLock(lock);
+	if (tombstoned) {
+		[[NSFileManager defaultManager] removeItemAtURL: oldDirectory error: NULL];
+		if (MADRecoverySessionIsTombstoned(oldDirectory) &&
+			MADRecoveryDirectoryIsEmpty(oldDirectory)) {
+			MADRecoveryRemoveEmptyDirectory(oldDirectory);
+		}
+	}
+	// Even if the old directory could not be tombstoned, the working session's
+	// metadata names it as recoveredFrom, so the listing offers only the new one.
+	return working;
 }
 
 - (void)pruneSessionDirectory:(NSURL *)directory {
@@ -668,21 +926,50 @@ static NSDate *MADRecoveryDate(NSString *text) {
 		[checkpoints addObject: [directory URLByAppendingPathComponent: name]];
 	}
 	[checkpoints sortUsingComparator: ^NSComparisonResult(NSURL *a, NSURL *b) {
-		return [b.lastPathComponent compare: a.lastPathComponent options: NSNumericSearch];
+		NSUInteger left = MADRecoverySequenceFromName(a.lastPathComponent);
+		NSUInteger right = MADRecoverySequenceFromName(b.lastPathComponent);
+		if (left != right) return left > right ? NSOrderedAscending : NSOrderedDescending;
+		return [b.lastPathComponent compare: a.lastPathComponent];
 	}];
+	// A corrupt newest file must not consume the retained-valid slots.  Keep the
+	// newest valid checkpoint always, then at most one more valid one; a corrupt
+	// file is removed only when at least one valid checkpoint remains.
+	NSMutableArray<NSNumber *> *valid = [NSMutableArray arrayWithCapacity: checkpoints.count];
+	BOOL anyValid = NO;
+	for (NSURL *checkpoint in checkpoints) {
+		MADHeadlessDocument *probe = nil;
+		@try {
+			probe = [MADHeadlessDocument documentWithContentsOfURL: checkpoint error: NULL];
+		} @catch (__unused NSException *exception) {
+			probe = nil;
+		}
+		[valid addObject: @(probe != nil)];
+		if (probe != nil) anyValid = YES;
+	}
 	NSUInteger keep = MAX((NSUInteger)1, self.retainedCheckpoints);
+	NSUInteger keptValid = 0;
 	unsigned long long total = 0;
 	for (NSUInteger i = 0; i < checkpoints.count; i++) {
+		BOOL isValid = valid[i].boolValue;
 		NSDictionary *attributes = [manager attributesOfItemAtPath: checkpoints[i].path error: NULL];
 		unsigned long long bytes = [attributes[NSFileSize] unsignedLongLongValue];
-		BOOL overCount = i >= keep;
+		if (!isValid) {
+			if (anyValid) {
+				NSUInteger sequence = MADRecoverySequenceFromName(checkpoints[i].lastPathComponent);
+				[manager removeItemAtURL: MADRecoveryRevisionURL(directory, sequence) error: NULL];
+				[manager removeItemAtURL: checkpoints[i] error: NULL];
+			}
+			continue;
+		}
+		BOOL overCount = keptValid >= keep;
 		BOOL overBudget = total + bytes > self.byteBudget && total > 0;
-		if (overCount || overBudget) {
-			// Never remove the newest complete checkpoint.
-			if (i == 0) { total += bytes; continue; }
+		if ((overCount || overBudget) && keptValid >= 1) {
+			NSUInteger sequence = MADRecoverySequenceFromName(checkpoints[i].lastPathComponent);
+			[manager removeItemAtURL: MADRecoveryRevisionURL(directory, sequence) error: NULL];
 			[manager removeItemAtURL: checkpoints[i] error: NULL];
 			continue;
 		}
+		keptValid++;
 		total += bytes;
 	}
 }
@@ -728,8 +1015,8 @@ static NSDate *MADRecoveryDate(NSString *text) {
 	// The newest valid checkpoint wins even when the metadata still names an
 	// older revision: the metadata write follows the checkpoint commit, so a
 	// failure between them must not hide the work that was committed.
-	NSInteger revision = 0;
-	NSURL *checkpoint = [self newestValidCheckpointAtDirectory: directory revision: &revision];
+	NSUInteger sequence = 0;
+	NSURL *checkpoint = [self newestValidCheckpointAtDirectory: directory sequence: &sequence];
 	if (checkpoint == nil) return nil;
 
 	MADRecoverySession *session = [[MADRecoverySession alloc] init];
@@ -739,7 +1026,20 @@ static NSDate *MADRecoveryDate(NSString *text) {
 		session.sourceURL = [NSURL fileURLWithPath: metadata[@"sourcePath"]];
 	}
 	session.baseDigest = [metadata[@"baseDigest"] isKindOfClass: [NSString class]] ? metadata[@"baseDigest"] : nil;
-	session.revision = revision;
+	NSInteger checkpointRevision = 0;
+	BOOL hasCheckpointRevision = MADRecoveryReadRevision(directory, sequence, &checkpointRevision);
+	if (hasCheckpointRevision) {
+		session.revision = checkpointRevision;
+	} else {
+		NSString *named = [metadata[@"checkpoint"] isKindOfClass: [NSString class]]
+			? metadata[@"checkpoint"] : nil;
+		BOOL namesThisCheckpoint = named != nil && [named isEqualToString: checkpoint.lastPathComponent];
+		session.revision = namesThisCheckpoint && [metadata[@"revision"] isKindOfClass: [NSNumber class]]
+			? [metadata[@"revision"] integerValue] : (NSInteger)sequence;
+	}
+	session.sequence = sequence;
+	session.recoveredFromSessionID = [metadata[@"recoveredFrom"] isKindOfClass: [NSString class]]
+		? metadata[@"recoveredFrom"] : nil;
 	// A recovered checkpoint always represents unsaved work.  Metadata may record
 	// a clean state from a previous lifecycle; the checkpoint itself is still a
 	// working copy that requires an explicit save.
@@ -754,6 +1054,9 @@ static NSDate *MADRecoveryDate(NSString *text) {
 		? metadataDate : (fileDate ?: metadataDate ?: [NSDate date]);
 	session.directory = directory;
 	session.live = MADRecoveryLeaseIsLive([self leaseAtDirectory: directory]);
+	// A listing never carries the owner token: only the handle that claimed or
+	// began a session holds it.  A listed live session therefore cannot be
+	// checkpointed or discarded by a competing handle in this process.
 	return session;
 }
 
@@ -767,6 +1070,12 @@ static NSDate *MADRecoveryDate(NSString *text) {
 		NSURL *directory = [self.directory URLByAppendingPathComponent: name isDirectory: YES];
 		BOOL isDirectory = NO;
 		if (![manager fileExistsAtPath: directory.path isDirectory: &isDirectory] || !isDirectory) continue;
+		if (MADRecoverySessionIsTombstoned(directory)) {
+			// The discard marker is the removal from the claimable set; the
+			// directory bytes are cleaned up now or by a later listing.
+			[manager removeItemAtURL: directory error: NULL];
+			continue;
+		}
 		NSURL *metadata = [directory URLByAppendingPathComponent: @"session.json"];
 		MADRecoverySession *session = [self sessionWithMetadataAtURL: metadata directory: directory];
 		if (session != nil) {
@@ -779,6 +1088,18 @@ static NSDate *MADRecoveryDate(NSString *text) {
 			}
 		}
 	}
+	// A crash during adoption can leave both the seeded working session and its
+	// source; the source names the replacement, so only the replacement is
+	// offered.
+	NSMutableSet<NSString *> *superseded = [NSMutableSet set];
+	for (MADRecoverySession *session in sessions) {
+		if (session.recoveredFromSessionID.length > 0) [superseded addObject: session.recoveredFromSessionID];
+	}
+	NSMutableArray<MADRecoverySession *> *visible = [NSMutableArray arrayWithCapacity: sessions.count];
+	for (MADRecoverySession *session in sessions) {
+		if (![superseded containsObject: session.sessionID]) [visible addObject: session];
+	}
+	sessions = visible;
 	[sessions sortUsingComparator: ^NSComparisonResult(MADRecoverySession *a, MADRecoverySession *b) {
 		return [b.updatedAt compare: a.updatedAt];
 	}];
@@ -799,15 +1120,32 @@ static NSDate *MADRecoveryDate(NSString *text) {
 		if (error) *error = MADRecoveryError(MADDocumentRecoveryErrorLeaseFailed, @"The recovery session lock could not be acquired.");
 		return NO;
 	}
+	if (MADRecoverySessionIsTombstoned(directory)) {
+		MADRecoveryUnlockSession(lock);
+		MADRecoveryCloseSessionLock(lock);
+		[[NSFileManager defaultManager] removeItemAtURL: directory error: NULL];
+		return YES;
+	}
 	NSDictionary *lease = [self leaseAtDirectory: directory];
-	BOOL foreignLive = MADRecoveryLeaseIsLive(lease) && !MADRecoveryLeaseIsOwnedByCurrentProcess(lease);
-	MADRecoveryUnlockSession(lock);
-	MADRecoveryCloseSessionLock(lock);
-	if (foreignLive) {
+	if (MADRecoveryLeaseIsLive(lease) && !MADRecoveryLeaseIsOwnedBySession(lease, session)) {
+		MADRecoveryUnlockSession(lock);
+		MADRecoveryCloseSessionLock(lock);
 		if (error) *error = MADRecoveryError(MADDocumentRecoveryErrorConflict,
-			@"The recovery session is in use by another process.");
+			@"The recovery session is in use by another handle or process.");
 		return NO;
 	}
+	// The tombstone is written while the lock is held.  A claimant that waits on
+	// this lock sees it and refuses; there is no gap in which the session is both
+	// claimable and being deleted.
+	if (![self markSessionDiscarded: directory]) {
+		MADRecoveryUnlockSession(lock);
+		MADRecoveryCloseSessionLock(lock);
+		if (error) *error = MADRecoveryError(MADDocumentRecoveryErrorWriteFailed,
+			@"The recovery session could not be removed from the claimable set.");
+		return NO;
+	}
+	MADRecoveryUnlockSession(lock);
+	MADRecoveryCloseSessionLock(lock);
 	NSError *removeError = nil;
 	if ([[NSFileManager defaultManager] removeItemAtURL: directory error: &removeError]) {
 		return YES;

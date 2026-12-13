@@ -217,6 +217,13 @@ static NSString * const MADCLIServeMethodRecoveryAdopt		= @"recovery-adopt";
 @property (nonatomic, strong, nullable) MADRecoverySession *recoverySession;
 @property (nonatomic, strong) MADDocumentRecoveryStore *recoveryStore;
 @property (nonatomic, copy, nullable) NSString *recoveryError;
+/// The session the current working session was recovered from, so a repeated
+/// recovery-adopt is idempotent rather than creating a second working session.
+@property (nonatomic, copy, nullable) NSString *recoveredFromSessionID;
+/// The local revision covered by the last successful checkpoint.  It is
+/// process-local on purpose: a recovered context's changeRevision is not
+/// comparable with the previous process's counter.
+@property (nonatomic) NSUInteger recoveryCheckpointRevision;
 @end
 
 @implementation MADCLIServeDocument
@@ -231,6 +238,8 @@ static void MADCLIServeBeginRecovery(MADCLIServeDocument *entry) {
 															   baseDigest: entry.sourceDigest
 																	error: &error];
 	entry.recoveryError = error.localizedDescription;
+	entry.recoveryCheckpointRevision = entry.document.document.storeContext.changeRevision;
+	entry.recoveredFromSessionID = nil;
 }
 
 static void MADCLIServeRestartRecovery(MADCLIServeDocument *entry) {
@@ -239,14 +248,18 @@ static void MADCLIServeRestartRecovery(MADCLIServeDocument *entry) {
 	}
 	entry.recoverySession = nil;
 	entry.recoveryError = nil;
+	entry.recoveredFromSessionID = nil;
+	entry.recoveryCheckpointRevision = 0;
 }
 
 static NSDictionary *MADCLIServeRecoveryInfo(MADCLIServeDocument *entry) {
 	NSMutableDictionary *info = [NSMutableDictionary dictionary];
 	info[@"session"] = entry.recoverySession.sessionID ?: [NSNull null];
 	info[@"revision"] = @(entry.recoverySession.revision);
+	info[@"sequence"] = @(entry.recoverySession.sequence);
 	info[@"checkpoint"] = entry.recoverySession.checkpointURL.path ?: [NSNull null];
 	info[@"bytes"] = @(entry.recoverySession.byteCount);
+	if (entry.recoveredFromSessionID.length > 0) info[@"recoveredFrom"] = entry.recoveredFromSessionID;
 	if (entry.recoveryError.length > 0) info[@"error"] = entry.recoveryError;
 	return info;
 }
@@ -2459,6 +2472,7 @@ static void MADCLIServeRecoveryList(NSDictionary *params, id requestID) {
 			@"untitled": @(session.sourceURL == nil),
 			@"sourcePath": session.sourceURL.path ?: [NSNull null],
 			@"revision": @(session.revision),
+			@"sequence": @(session.sequence),
 			@"dirty": @(session.dirty),
 			@"updatedAt": MADCLIServeRecoveryTimestamp(session.updatedAt) ?: [NSNull null],
 			@"bytes": @(session.byteCount),
@@ -2484,7 +2498,7 @@ static void MADCLIServeRecoveryCheckpoint(NSDictionary *params, NSMutableDiction
 	// The revision names the working definition; a checkpoint at that revision is
 	// current even while the definition remains unsaved (dirty).
 	if (entry.recoverySession.checkpointURL != nil &&
-		entry.recoverySession.revision == (NSInteger)revision) {
+		revision == entry.recoveryCheckpointRevision) {
 		// An idle editor keeps its lease current even when there is no new
 		// revision to write, so another client never reads it as abandoned.
 		[entry.recoveryStore touchSession: entry.recoverySession error: NULL];
@@ -2504,8 +2518,10 @@ static void MADCLIServeRecoveryCheckpoint(NSDictionary *params, NSMutableDiction
 							  error.localizedDescription ?: @"The checkpoint could not be written.");
 		return;
 	}
+	entry.recoveryCheckpointRevision = revision;
 	MADCLIServeWriteResult(requestID, @{ @"session": entry.recoverySession.sessionID,
 										 @"revision": @(revision),
+										 @"sequence": @(entry.recoverySession.sequence),
 										 @"bytes": @(entry.recoverySession.byteCount),
 										 @"checkpoint": entry.recoverySession.checkpointURL.path ?: @"" });
 }
@@ -2552,7 +2568,12 @@ static void MADCLIServeRecoveryDiscard(NSDictionary *params, NSMutableDictionary
 							  @"The recovery session is in use by another process.");
 		return;
 	}
-	if (![store discardSession: target error: &error]) {
+	MADRecoverySession *ownedTarget = target;
+	if (entry != nil && entry.recoverySession != nil &&
+		[entry.recoverySession.sessionID isEqualToString: sessionID]) {
+		ownedTarget = entry.recoverySession;
+	}
+	if (![store discardSession: ownedTarget error: &error]) {
 		MADCLIServeWriteError(requestID, MADCLIExitDatabaseUnreachable,
 							  error.localizedDescription ?: @"The recovery session could not be discarded.");
 		return;
@@ -2611,18 +2632,34 @@ static void MADCLIServeRecoveryAdopt(NSDictionary *params, NSMutableDictionary <
 		MADCLIServeWriteError(requestID, MADCLIExitBadDocument, @"No such recovery session.");
 		return;
 	}
+	// A repeated adopt of the same source is a legitimate retry, not a second
+	// working session.
+	if (entry.recoverySession != nil && [entry.recoveredFromSessionID isEqualToString: sessionID]) {
+		MADCLIServeWriteResult(requestID, @{
+			@"session": entry.recoverySession.sessionID,
+			@"recoveredFrom": sessionID,
+			@"sourcePath": entry.sourceURL.path ?: [NSNull null],
+			@"checkpoint": entry.recoverySession.checkpointURL.path ?: @"",
+			@"revision": @(entry.recoverySession.revision),
+			@"sequence": @(entry.recoverySession.sequence),
+			@"dirty": @YES,
+		});
+		return;
+	}
 	if (![entry.sourceURL.path isEqualToString: listed.checkpointURL.path]) {
 		MADCLIServeWriteError(requestID, MADCLIExitUsage,
 			@"Open the session's checkpoint before adopting it.");
 		return;
 	}
-	// Adoption is the ownership operation: two clients racing for one session
-	// get one claim and one conflict, never two editors writing one checkpoint.
+	// Adoption creates a separate working session seeded from the validated
+	// checkpoint; the source session stays until that seed is durable.
 	NSError *claimError = nil;
-	MADRecoverySession *session = [store claimSessionWithIdentifier: sessionID error: &claimError];
+	MADRecoverySession *session = [store beginRecoveredSessionFromSession: listed
+																	name: listed.displayName
+																   error: &claimError];
 	if (session == nil) {
 		MADCLIServeWriteError(requestID, MADCLIExitUsage,
-			claimError.localizedDescription ?: @"The recovery session could not be claimed.");
+			claimError.localizedDescription ?: @"The recovery session could not be adopted.");
 		return;
 	}
 	MADHeadlessDocument *document = (MADHeadlessDocument *)entry.document.document;
@@ -2636,12 +2673,16 @@ static void MADCLIServeRecoveryAdopt(NSDictionary *params, NSMutableDictionary <
 	entry.sourceDigest = session.baseDigest;
 	entry.recoveryStore = store;
 	entry.recoverySession = session;
+	entry.recoveredFromSessionID = sessionID;
+	entry.recoveryCheckpointRevision = document.storeContext.changeRevision;
 	entry.recoveryError = nil;
 	MADCLIServeWriteResult(requestID, @{
 		@"session": session.sessionID,
+		@"recoveredFrom": sessionID,
 		@"sourcePath": session.sourceURL.path ?: [NSNull null],
 		@"checkpoint": session.checkpointURL.path,
 		@"revision": @(session.revision),
+		@"sequence": @(session.sequence),
 		@"dirty": @YES,
 	});
 }
@@ -3442,7 +3483,11 @@ static void MADCLIServeAddElement(NSDictionary *params, NSMutableDictionary <NSN
 		agg.functionType = MTAggregateFunctionTypeSum;
 		if (section.type == MADDocumentSectionTypeGroupHeader || section.type == MADDocumentSectionTypeGroupFooter) {
 			agg.groupType = MTAggregateGroupByTypeSection;
-			agg.groupNumber = 1;
+			// The renderer addresses group levels from zero; a group section knows
+			// its group, and the sorted order is the level order.
+			NSArray<RptqQueryGroup *> *groups = [query sortedQueryGroups];
+			NSUInteger level = section.inGroup != nil ? [groups indexOfObject: section.inGroup] : NSNotFound;
+			agg.groupNumber = level == NSNotFound ? 0 : (int32_t)level;
 		} else if (section.type == MADDocumentSectionTypePageHeader || section.type == MADDocumentSectionTypePageFooter) {
 			agg.groupType = MTAggregateGroupByTypePage;
 		} else {

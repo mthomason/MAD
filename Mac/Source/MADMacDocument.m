@@ -1387,23 +1387,25 @@ static BOOL MADMacDocumentURLsAreSameFile(NSURL *left, NSURL *right) {
 - (BOOL)adoptRecoveredSession:(MADRecoverySession *)session
 						store:(MADDocumentRecoveryStore *)store
 						error:(NSError **)error {
-	MADRecoverySession *claimed = [store claimSessionWithIdentifier: session.sessionID error: error];
-	if (claimed == nil) return NO;
+	MADRecoverySession *working = [store beginRecoveredSessionFromSession: session
+																	name: session.displayName
+																   error: error];
+	if (working == nil) return NO;
 	if (self.recoverySession != nil &&
-		![self.recoverySession.sessionID isEqualToString: claimed.sessionID]) {
+		![self.recoverySession.sessionID isEqualToString: working.sessionID]) {
 		[self.recoveryStore discardSession: self.recoverySession error: NULL];
 	}
 	self.recoveryStore = store;
-	self.recoverySession = claimed;
+	self.recoverySession = working;
 	// The checkpoint is the unsaved working copy of the saved document, not a new
 	// document that lives in the recovery directory.  A later save must write the
 	// original (or prompt Save As for an untitled session), never overwrite and
 	// then delete its own checkpoint.
-	self.fileURL = claimed.sourceURL;
-	self.sourceDigestAtOpen = claimed.baseDigest;
+	self.fileURL = working.sourceURL;
+	self.sourceDigestAtOpen = working.baseDigest;
 	self.recoveredWorkingCopy = YES;
 	self.automaticSavePaused = NO;
-	[_headlessDocument adoptWorkingSourceURL: claimed.sourceURL];
+	[_headlessDocument adoptWorkingSourceURL: working.sourceURL];
 	[self.managedObjectContext markAllLoadedObjectsChanged];
 	[self updateChangeCount: NSChangeDone];
 	// The claimed checkpoint already contains the recovered state; further

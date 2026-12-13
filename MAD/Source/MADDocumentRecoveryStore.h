@@ -53,6 +53,10 @@ typedef NS_ENUM(NSInteger, MADDocumentRecoveryErrorCode) {
 @property (strong, nonatomic, readonly, nullable) NSURL *sourceURL;
 @property (copy, nonatomic, readonly, nullable) NSString *baseDigest;
 @property (nonatomic, readonly) NSInteger revision;
+/// The durable checkpoint order.  It is allocated by the store, not derived
+/// from a process-local edit counter, so a recovered context with a lower
+/// revision can never collide with or sort below its predecessor's files.
+@property (nonatomic, readonly) NSUInteger sequence;
 @property (nonatomic, readonly) BOOL dirty;
 @property (strong, nonatomic, readonly) NSDate *updatedAt;
 @property (nonatomic, readonly) unsigned long long byteCount;
@@ -60,6 +64,10 @@ typedef NS_ENUM(NSInteger, MADDocumentRecoveryErrorCode) {
 /// YES when a live process still owns the session (this process or another
 /// process whose recent lease names a running process on this host).
 @property (nonatomic, readonly) BOOL live;
+/// The opaque token identifying the owning client handle.  Two handles in one
+/// process have different tokens; a retry by the same handle passes its token
+/// back to -claimSessionWithIdentifier:ownerToken:error:.
+@property (copy, nonatomic, readonly, nullable) NSString *ownerToken;
 
 @end
 
@@ -88,7 +96,7 @@ typedef NS_ENUM(NSInteger, MADDocumentRecoveryErrorCode) {
 /// Writes one complete checkpoint and updates the session metadata.  The
 /// previous valid checkpoint remains until the new one is safely renamed.
 - (BOOL)checkpointDocument:(id<MADRecoveryWritableDocument>)document
-				   session:(MADRecoverySession *)session
+				   session:(nullable MADRecoverySession *)session
 				  revision:(NSInteger)revision
 					 dirty:(BOOL)dirty
 					 error:(NSError * _Nullable * _Nullable)error;
@@ -104,6 +112,23 @@ typedef NS_ENUM(NSInteger, MADDocumentRecoveryErrorCode) {
 /// winner.
 - (nullable MADRecoverySession *)claimSessionWithIdentifier:(NSString *)sessionID
 													  error:(NSError * _Nullable * _Nullable)error;
+
+/// The same claim with the caller's stable handle token.  A live session is
+/// claimable only by the handle whose token the lease names; passing nil for a
+/// live session (even in this process) is a competing claim and is refused.
+/// A legitimate retry passes the token from its previous claim.
+- (nullable MADRecoverySession *)claimSessionWithIdentifier:(NSString *)sessionID
+												 ownerToken:(nullable NSString *)ownerToken
+													  error:(NSError * _Nullable * _Nullable)error;
+
+/// Claims `session` and creates a distinct working session seeded with its
+/// newest valid checkpoint.  The old session is retained until the new
+/// checkpoint copy is durable and readable, then discarded with a tombstone.
+/// The returned session has a new identity, owner token and sequence; the
+/// caller opens or continues from the same checkpoint bytes.
+- (nullable MADRecoverySession *)beginRecoveredSessionFromSession:(MADRecoverySession *)session
+															 name:(nullable NSString *)name
+															error:(NSError * _Nullable * _Nullable)error;
 
 /// Refreshes the owner lease without writing a checkpoint.  The session must be
 /// owned by this process or abandoned; a live foreign owner is a conflict.

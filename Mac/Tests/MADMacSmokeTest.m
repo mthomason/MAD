@@ -1368,6 +1368,47 @@ static int MADSmokeRecoveryWriter(NSString *documentPath, NSString *recoveryDire
 	return 0;
 }
 
+/// A child that adopts a killed editor's session, edits, checkpoints under a new
+/// working identity, and waits to be killed in turn.  It is the second crash in
+/// the two-crash recovery contract.
+static int MADSmokeRecoveryAdopter(NSString *documentPath, NSString *recoveryDirectory,
+								   NSString *sourceSessionID, NSString *markerPath) {
+	setenv("MAD_RECOVERY_DIR", recoveryDirectory.fileSystemRepresentation, 1);
+	NSError *error = nil;
+	MADMacDocument *document = [[MADMacDocument alloc] initWithContentsOfURL: [NSURL fileURLWithPath: documentPath]
+																	  ofType: @"com.everydayapps.mad"
+																	   error: &error];
+	if (document == nil) {
+		fprintf(stderr, "recovery adopter: could not open %s: %s\n",
+				documentPath.UTF8String, error.localizedDescription.UTF8String);
+		return 2;
+	}
+	MADDocumentRecoveryStore *store = [MADDocumentRecoveryStore defaultStore];
+	MADRecoverySession *source = nil;
+	for (MADRecoverySession *candidate in [store sessionsWithError: NULL]) {
+		if ([candidate.sessionID isEqualToString: sourceSessionID]) source = candidate;
+	}
+	if (source == nil || ![document adoptRecoveredSession: source store: store error: &error]) {
+		fprintf(stderr, "recovery adopter: could not adopt the source session: %s\n",
+				error.localizedDescription.UTF8String);
+		return 3;
+	}
+	[document renameQuery: document.reportQuery to: @"Second Crash Edit"];
+	if (![document checkpointRecoveryNow: &error] || document.recoverySession == nil) {
+		fprintf(stderr, "recovery adopter: checkpoint failed: %s\n", error.localizedDescription.UTF8String);
+		return 4;
+	}
+	NSDictionary *marker = @{ @"session": document.recoverySession.sessionID,
+							  @"recoveredFrom": sourceSessionID,
+							  @"revision": @(document.recoverySession.revision),
+							  @"sequence": @(document.recoverySession.sequence),
+							  @"checkpoint": document.recoverySession.checkpointURL.path ?: @"" };
+	NSData *markerData = [NSJSONSerialization dataWithJSONObject: marker options: 0 error: NULL];
+	if (![markerData writeToFile: markerPath atomically: YES]) return 5;
+	while (YES) sleep(1);
+	return 0;
+}
+
 static int MADSmokeRunMad(NSString *executable, NSArray<NSString *> *arguments,
 						  NSString *directory, NSString *logName, NSString *messagesPath) {
 	NSTask *task = [[NSTask alloc] init];
@@ -1844,16 +1885,66 @@ static int MADSmokeRecoverySuite(NSString *repoRoot) {
 		fprintf(stderr, "FAIL: the killed editor's checkpoint was not offered for recovery\n");
 		return 1;
 	}
-	MADMacDocument *recovered = [[MADMacDocument alloc] initWithContentsOfURL: abandoned.checkpointURL
+	// A second editor recovers that checkpoint, edits, checkpoints under its own
+	// working identity, and is killed without saving.  The relaunch must offer
+	// the second edit, not the first checkpoint or a duplicate replacement.
+	NSString *adopterMarkerPath = [root stringByAppendingPathComponent: @"adopter-marker.json"];
+	NSTask *adopter = [[NSTask alloc] init];
+	adopter.launchPath = [NSProcessInfo processInfo].arguments.firstObject;
+	adopter.arguments = @[ @"--recovery-adopter", crashPath, recoveryDirectory,
+						   crashedSessionID, adopterMarkerPath ];
+	[adopter launch];
+	BOOL adopterMarkerAppeared = MADSmokePumpUntil(^BOOL{
+		return [[NSFileManager defaultManager] fileExistsAtPath: adopterMarkerPath];
+	}, 20.0);
+	if (!adopterMarkerAppeared) {
+		[adopter terminate];
+		[adopter waitUntilExit];
+		fprintf(stderr, "FAIL: the second recovery editor did not checkpoint\n");
+		return 1;
+	}
+	NSDictionary *secondMarker = [NSJSONSerialization JSONObjectWithData:
+		[NSData dataWithContentsOfFile: adopterMarkerPath] options: 0 error: NULL];
+	NSString *secondSessionID = secondMarker[@"session"];
+	if ([secondSessionID isEqualToString: crashedSessionID] ||
+		![secondMarker[@"recoveredFrom"] isEqualToString: crashedSessionID]) {
+		kill(adopter.processIdentifier, SIGKILL);
+		[adopter waitUntilExit];
+		fprintf(stderr, "FAIL: the second editor did not adopt a distinct working session\n");
+		return 1;
+	}
+	kill(adopter.processIdentifier, SIGKILL);
+	[adopter waitUntilExit];
+	MADRecoverySession *secondSession = nil;
+	for (MADRecoverySession *candidate in [store sessionsWithError: NULL]) {
+		if ([candidate.sessionID isEqualToString: secondSessionID]) secondSession = candidate;
+		if ([candidate.sessionID isEqualToString: crashedSessionID]) {
+			fprintf(stderr, "FAIL: the recovered source session is still offered\n");
+			return 1;
+		}
+	}
+	if (secondSession == nil || secondSession.live || secondSession.checkpointURL == nil) {
+		fprintf(stderr, "FAIL: the second crash was not offered for recovery\n");
+		return 1;
+	}
+	if (secondSession.sequence < 2 ||
+		![secondSession.checkpointURL.lastPathComponent isEqualToString: @"checkpoint-2.mad"]) {
+		fprintf(stderr, "FAIL: the second edit did not use a distinct durable sequence (%lu, %s)\n",
+				(unsigned long)secondSession.sequence,
+				secondSession.checkpointURL.lastPathComponent.UTF8String);
+		return 1;
+	}
+	MADMacDocument *recovered = [[MADMacDocument alloc] initWithContentsOfURL: secondSession.checkpointURL
 																	  ofType: @"com.everydayapps.mad"
 																	   error: &error];
-	if (recovered == nil || ![recovered adoptRecoveredSession: abandoned store: store error: &error]) {
-		fprintf(stderr, "FAIL: the killed editor's checkpoint was not claimable: %s\n",
+	if (recovered == nil || ![recovered adoptRecoveredSession: secondSession store: store error: &error]) {
+		fprintf(stderr, "FAIL: the second crash's checkpoint was not claimable: %s\n",
 				error.localizedDescription.UTF8String);
 		return 1;
 	}
-	if (![recovered.reportQuery.name isEqualToString: @"Recovered From Crash"]) {
-		fprintf(stderr, "FAIL: the recovered definition lost the edit\n");
+	if (![recovered.reportQuery.name isEqualToString: @"Second Crash Edit"]) {
+		fprintf(stderr, "FAIL: the second recovery lost the second edit (found %s)\n",
+				recovered.reportQuery.name.UTF8String);
 		return 1;
 	}
 	if (![MADSmokeDigestAtPath(crashPath) isEqualToString: crashDigest]) {
@@ -1862,7 +1953,7 @@ static int MADSmokeRecoverySuite(NSString *repoRoot) {
 	}
 	[recovered discardRecoverySession];
 
-	printf("PASS: AppKit recovery: idle checkpoint after a flushed edit, unchanged revision not rewritten, external edit refused, explicit save retired the session, killed editor recovered once (lease age ignored while the process lived), original bytes unchanged\n");
+	printf("PASS: AppKit recovery: idle checkpoint after a flushed edit, unchanged revision not rewritten, external edit refused, explicit save retired the session, two killed editors recovered in sequence without losing the second edit (lease age ignored while the process lived), original bytes unchanged\n");
 	[fm removeItemAtPath: root error: NULL];
 	return 0;
 }
@@ -1870,6 +1961,12 @@ static int MADSmokeRecoverySuite(NSString *repoRoot) {
 int main(int argc, const char * argv[]) {
 	sRetainedPanels = [[NSMutableArray alloc] init];
 	@autoreleasepool {
+		if (argc >= 6 && strcmp(argv[1], "--recovery-adopter") == 0) {
+			return MADSmokeRecoveryAdopter([NSString stringWithUTF8String: argv[2]],
+										   [NSString stringWithUTF8String: argv[3]],
+										   [NSString stringWithUTF8String: argv[4]],
+										   [NSString stringWithUTF8String: argv[5]]);
+		}
 		if (argc >= 3 && strcmp(argv[1], "--recovery-writer") == 0) {
 			if (argc < 5) return 2;
 			return MADSmokeRecoveryWriter([NSString stringWithUTF8String: argv[2]],

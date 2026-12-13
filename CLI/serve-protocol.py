@@ -1044,24 +1044,95 @@ def main():
             check(ok(recovered_crash) and os.path.exists(result(recovered_crash).get("checkpoint", "")),
                   "the abandoned checkpoint can be recovered")
 
-            adopt_open = client.request("open", {"path": result(recovered_crash).get("checkpoint", "")})
-            check(ok(adopt_open), "the checkpoint opens as a working document")
-            adopt_handle = result(adopt_open).get("handle")
-            adopt_before = client.request("document-info", {"handle": adopt_handle})
-            check(ok(adopt_before) and result(adopt_before).get("dirty") is False,
-                  "a freshly opened checkpoint is not yet a dirty working copy")
-            adopted = client.request("recovery-adopt",
-                                     {"handle": adopt_handle, "session": crash_session})
-            check(ok(adopted) and result(adopted).get("dirty") is True,
-                  "recovery-adopt binds the working copy to the original")
-            adopt_info = client.request("document-info", {"handle": adopt_handle})
-            check(ok(adopt_info) and result(adopt_info).get("dirty") is True,
-                  "the adopted working copy stays dirty")
-            check(result(adopt_info).get("recovery", {}).get("session") == crash_session,
-                  "document-info reports the adopted recovery session")
+            # A dedicated editor process recovers the killed checkpoint, edits,
+            # checkpoints again, and is killed in turn.  The relaunch below must
+            # offer the second edit under a distinct working identity.
+            recovery_client = ServeClient(argv, env)
+            try:
+                adopt_open = recovery_client.request(
+                    "open", {"path": result(recovered_crash).get("checkpoint", "")})
+                check(ok(adopt_open), "the checkpoint opens as a working document")
+                adopt_handle = result(adopt_open).get("handle")
+                adopt_before = recovery_client.request("document-info", {"handle": adopt_handle})
+                check(ok(adopt_before) and result(adopt_before).get("dirty") is False,
+                      "a freshly opened checkpoint is not yet a dirty working copy")
+                adopted = recovery_client.request("recovery-adopt",
+                                                  {"handle": adopt_handle, "session": crash_session})
+                working_session = result(adopted).get("session", "")
+                check(ok(adopted) and result(adopted).get("dirty") is True,
+                      "recovery-adopt binds the working copy to the original")
+                check(isinstance(working_session, str) and working_session not in ("", crash_session),
+                      "adoption creates a distinct working session")
+                check(result(adopted).get("recoveredFrom") == crash_session,
+                      "adoption records the source session")
+                check(result(adopted).get("sequence") == 1,
+                      "the seeded working checkpoint starts at sequence 1")
+                adopt_info = recovery_client.request("document-info", {"handle": adopt_handle})
+                adopt_recovery = result(adopt_info).get("recovery", {})
+                check(ok(adopt_info) and result(adopt_info).get("dirty") is True,
+                      "the adopted working copy stays dirty")
+                check(adopt_recovery.get("session") == working_session and
+                      adopt_recovery.get("recoveredFrom") == crash_session,
+                      "document-info reports the adopted working session and its source")
 
-            check(ok(client.request("recovery-discard", {"session": crash_session})),
-                  "the adopted session can be discarded")
+                # Author one static label in the recovered root layout, then
+                # checkpoint under the new session and die without saving.
+                root_layout = result(recovery_client.request(
+                    "layout-model", {"handle": adopt_handle})).get("sections", [])
+                detail = next((section.get("id", 0) for section in root_layout
+                               if section.get("type") == 5), 0)
+                check(detail > 0, "the recovered layout has a detail band")
+                added = recovery_client.request("add-element",
+                                                {"handle": adopt_handle, "section": detail,
+                                                 "kind": "label", "x": 16, "y": 10})
+                element = max((item.get("id", 0) for item in result(added).get("elements", [])),
+                              default=0)
+                check(ok(added) and element > 0, "the second editor adds a label")
+                check(ok(recovery_client.request(
+                    "set-element-content",
+                    {"handle": adopt_handle, "element": element,
+                     "content": {"text": "SECOND CRASH EDIT"}})),
+                      "the second editor changes the label text")
+                second_checkpoint = recovery_client.request(
+                    "recovery-checkpoint", {"handle": adopt_handle})
+                check(ok(second_checkpoint) and result(second_checkpoint).get("session") == working_session,
+                      "the second editor checkpoints under its working session")
+                check(result(second_checkpoint).get("sequence") == 2,
+                      "the second checkpoint advances the durable sequence")
+                second_checkpoint_path = result(second_checkpoint).get("checkpoint", "")
+                check(os.path.basename(second_checkpoint_path) == "checkpoint-2.mad",
+                      "the second checkpoint does not reuse the old revision as a file name")
+            finally:
+                if recovery_client.proc.poll() is None:
+                    recovery_client.proc.kill()
+                    recovery_client.proc.wait(timeout=10)
+
+            after_second = result(client.request("recovery-list", {"path": crashed_path})).get("sessions", [])
+            second_listed = next((s for s in after_second if s.get("session") == working_session), None)
+            check(second_listed is not None and second_listed.get("live") is False,
+                  "the killed second editor leaves its working session recoverable")
+            check(second_listed.get("sequence") == 2 and
+                  second_listed.get("checkpoint") == second_checkpoint_path,
+                  "the listing reports the second edit's durable checkpoint")
+            check(all(s.get("session") != crash_session for s in after_second),
+                  "the recovered source session is not offered a second time")
+            check(file_digest(crashed_path) == crashed_digest,
+                  "neither crash rewrote the saved document")
+
+            relaunch_open = client.request("open", {"path": second_checkpoint_path})
+            check(ok(relaunch_open), "the second edit's checkpoint opens after relaunch")
+            relaunch_handle = result(relaunch_open).get("handle")
+            relaunched = client.request("recovery-adopt",
+                                        {"handle": relaunch_handle, "session": working_session})
+            check(ok(relaunched) and result(relaunched).get("recoveredFrom") == working_session,
+                  "the second crash is adopted from its working session")
+            resumed_session = result(relaunched).get("session", "")
+            relaunch_layout = result(client.request("layout-model",
+                                                    {"handle": relaunch_handle})).get("elements", [])
+            check(any(item.get("text") == "SECOND CRASH EDIT" for item in relaunch_layout),
+                  "the second edit survives the second crash and relaunch")
+            check(ok(client.request("recovery-discard", {"session": resumed_session})),
+                  "the resumed working session can be discarded")
         finally:
             if crashed_client.proc.poll() is None:
                 crashed_client.proc.kill()
