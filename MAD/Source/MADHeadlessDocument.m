@@ -71,6 +71,21 @@
 #import <Foundation/NSBundle.h>
 #import <Foundation/NSURL.h>
 
+// A headless document is opened by one process at a time, and two processes may
+// read the same document at once.  A guts directory named by the document alone
+// would make them extract into -- and delete -- one another's working tree; on
+// Windows an unlink of the other reader's open store is an error, not the POSIX
+// no-op.  One private directory per instance keeps the reads independent.
+static NSURL *MADHeadlessDocumentGutsURL(NSURL *documentURL) {
+	NSString *key = documentURL.standardizedURL.path ?: documentURL.absoluteString;
+	NSString *name = [NSString stringWithFormat: @"mad-headless-%lu-%@.%@",
+					  (unsigned long)key.hash,
+					  NSUUID.UUID.UUIDString,
+					  MADFileExtentionMobleApplicationDocumentArchive];
+	NSURL *temporaryDirectory = [NSURL fileURLWithPath: NSTemporaryDirectory() isDirectory: YES];
+	return [temporaryDirectory URLByAppendingPathComponent: name isDirectory: YES];
+}
+
 @implementation MADHeadlessDocument {
 	RptqStoreContext *_storeContext;
 	RptqDocument *_activeDocumentModel;
@@ -217,13 +232,19 @@
 - (instancetype)initWithFileURL:(NSURL *)url {
 	if (self = [super init]) {
 		_fileURL = [url copy];
-		_documentStore = [MADDocumentStore storeForDocumentURL: url];
+		_documentStore = [MADDocumentStore storeForDocumentURL: url
+													   gutsURL: MADHeadlessDocumentGutsURL(url)];
 
 		MADDataTableFast *dataTable = [[MADDataTableFast alloc] initWithId: self.documentStore.cacheNamespaceHash];
 		dataTable.cacheDelegate = self;
 		_dataTable = dataTable;
 	}
 	return self;
+}
+
+- (void)dealloc {
+	[_documentStore close];
+	[[NSFileManager defaultManager] removeItemAtURL: _documentStore.gutsURL error: NULL];
 }
 
 - (NSString *)filename {
