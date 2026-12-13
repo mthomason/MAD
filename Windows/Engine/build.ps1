@@ -1514,7 +1514,9 @@ $cliLinkArgs = @("-fuse-ld=lld", "-fexceptions", "-fobjc-runtime=gnustep-2.2",
 	$linkLibs + @("-o", $madExe)
 $cliLinkRsp = Join-Path $BuildDir "mad-cli-link.rsp"
 $cliLinkLines = foreach ($arg in $cliLinkArgs) {
-	$text = [string]$arg
+	# clang's response-file parser treats a backslash as an escape; Windows
+	# accepts forward slashes in every path form used here.
+	$text = ([string]$arg).Replace('\', '/')
 	if ($text -match '\s') { '"' + $text.Replace('"', '\"') + '"' } else { $text }
 }
 Set-Content -Path $cliLinkRsp -Value $cliLinkLines -Encoding ascii
