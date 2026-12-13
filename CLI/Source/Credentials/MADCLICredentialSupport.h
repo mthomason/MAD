@@ -63,11 +63,20 @@ MADCLIResolveSourceCredentials(MADCLIContext *context,
 							   NSError * _Nullable * _Nullable error);
 
 /// The normalized endpoint for a MADQL source.  SQLite gets auth "none" and a
-/// file path; a server source gets auth "password" and the driver-default
-/// transport (this build does not yet enforce a verified TLS policy; the
-/// capability contract says so).
+/// file path; a server source gets auth "password" and its transport policy.
 FOUNDATION_EXPORT MADEndpointDescriptor * _Nullable
 MADCLIEndpointForSource(MADQLSourceDescriptor *source, NSError * _Nullable * _Nullable error);
+
+/// Applies the per-invocation `--transport`, `--server-name`, `--trust` and
+/// `--ca` overrides to the named sources (nil means all), replacing entries in
+/// `sources`.  A managed endpoint comparison still sees the resulting policy,
+/// so an override that differs from a saved binding fails closed.  Returns NO
+/// with an E_USAGE or E_UNSUPPORTED error when an override is malformed or the
+/// build cannot enforce it.
+FOUNDATION_EXPORT BOOL MADCLIApplyTransportOverrides(MADCLIContext *context,
+													 NSMutableDictionary<NSString *, MADQLSourceDescriptor *> *sources,
+													 NSArray<NSString *> * _Nullable names,
+													 NSError * _Nullable * _Nullable error);
 
 /// The canonical absolute path used as a binding's path: standardized and with
 /// symlinks resolved when the file exists.

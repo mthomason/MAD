@@ -299,6 +299,12 @@
 		serv.port = (unsigned int)connection.port;
 		serv.user = credentals.username.copy;
 		serv.password = credentals.password.copy;
+		if ([connection conformsToProtocol: @protocol(MADDatabaseTransportConfiguration)]) {
+			id <MADDatabaseTransportConfiguration> transport = (id)connection;
+			serv.transportMode = transport.transportMode;
+			serv.transportServerName = transport.transportServerName;
+			serv.transportCAPath = transport.transportCAPath;
+		}
 		
 		conn = [MADMySQLConnection connectToServer:serv error:&connError];
 		

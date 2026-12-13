@@ -24,6 +24,9 @@
 	@property(nonatomic, assign) unsigned int port;
 	@property(nonatomic, assign) unsigned long flags;
 	@property(nonatomic, assign) unsigned int connectionTimeout;
+	@property(nonatomic, copy, nullable) NSString *transportMode;
+	@property(nonatomic, copy, nullable) NSString *transportServerName;
+	@property(nonatomic, copy, nullable) NSString *transportCAPath;
 
 @end
 

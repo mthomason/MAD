@@ -58,6 +58,22 @@ static void MADOperationRefreshInitializeRunOnMain(dispatch_block_t block) {
 	else dispatch_sync(dispatch_get_main_queue(), block);
 }
 
+static void MADApplyTransportToConnection(id<MADDocumentDataProtocol> document,
+										 MADDatabaseConnection *connection,
+										 int64_t queryIdentifier) {
+	if (connection == nil ||
+		![document respondsToSelector: @selector(transportConfigurationForQueryIdentifier:)] ||
+		![connection conformsToProtocol: @protocol(MADDatabaseTransportConfiguration)]) return;
+	NSDictionary *configuration =
+		[(id<MADDocumentTransportConfiguration>)document transportConfigurationForQueryIdentifier: queryIdentifier];
+	if (configuration.count == 0) return;
+	id<MADDatabaseTransportConfiguration> transport = (id)connection;
+	transport.transportMode = configuration[@"mode"];
+	transport.transportServerName = configuration[@"serverName"];
+	transport.transportTrustPolicy = configuration[@"trust"];
+	transport.transportCAPath = configuration[@"ca"];
+}
+
 @implementation MADOperationRefreshInitialize
 
 - (void)dealloc {}
@@ -104,6 +120,7 @@ static void MADOperationRefreshInitializeRunOnMain(dispatch_block_t block) {
 			RptqDatabaseCredentals *rptqUser = rptqQuery.inDatabase.ownedByUser;
 			NSURL *docURL = [document respondsToSelector:@selector(fileURL)] ? [(id)document fileURL] : nil;
 			MADDatabaseConnection *databaseConnection = [MADDatabaseConnection newDatabaseConnection:rptqUser documentURL:docURL];
+			MADApplyTransportToConnection(document, databaseConnection, rptqQuery.identifier);
 			[document updateDatabaseWithConnection:databaseConnection];
 		} else if (document.database.databaseConnection.databaseType == MADDatabaseTypeSqlite3 &&
 				   [document.database.databaseConnection conformsToProtocol:@protocol(MADDatabaseConnectionsPropertiesURL)]) {
@@ -117,6 +134,7 @@ static void MADOperationRefreshInitializeRunOnMain(dispatch_block_t block) {
 				if (rptqUser != nil) {
 					MADDatabaseConnection *resolved = [MADDatabaseConnection newDatabaseConnection:rptqUser documentURL:docURL];
 					if (resolved != nil) {
+						MADApplyTransportToConnection(document, resolved, rptqQuery.identifier);
 						[document updateDatabaseWithConnection:resolved];
 					}
 				}

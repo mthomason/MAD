@@ -16,6 +16,9 @@
 #import <Foundation/NSArray.h>
 #import <Foundation/NSDictionary.h>
 #import <Foundation/NSError.h>
+#import <Foundation/NSFileManager.h>
+
+#import <MADAPI/MADDatabaseConnection.h>
 
 #import <mysql.h>
 #import <stdlib.h>
@@ -118,6 +121,47 @@ static NSString *const MADMySQLSchemaKey = @"MySQLSchemaKey";
 		mysql_options(_mysqlHandle, MYSQL_OPT_CONNECT_TIMEOUT, &timeout);
 	}
 
+	NSString *mode = server.transportMode.lowercaseString ?: @"prefer";
+	if ([mode isEqualToString: @"verify-full"] || [mode isEqualToString: @"verify-ca"]) {
+		NSString *expected = server.transportServerName.length > 0 ? server.transportServerName : server.host;
+		if (expected.length > 0 && ![expected.lowercaseString isEqualToString: server.host.lowercaseString]) {
+			// This client has no SNI/server-name override; silently verifying the
+			// endpoint host would not authorize the name the caller required.
+			self.transportFailureMessage = @"The MySQL client cannot verify a server name that differs from the connection host.";
+			return NO;
+		}
+		NSString *caPath = server.transportCAPath;
+		if (caPath.length == 0) {
+			// The bundled MariaDB client does not read the system trust store
+			// implicitly; name the platform bundle explicitly or fail closed.
+			for (NSString *candidate in @[ @"/etc/ssl/cert.pem",
+										   @"/etc/ssl/certs/ca-certificates.crt",
+										   @"/etc/pki/tls/certs/ca-bundle.crt" ]) {
+				if ([[NSFileManager defaultManager] fileExistsAtPath: candidate]) {
+					caPath = candidate;
+					break;
+				}
+			}
+		}
+		if (caPath.length == 0) {
+			self.transportFailureMessage = @"The MySQL client has no CA bundle for the required certificate verification.";
+			return NO;
+		}
+		my_bool enforce = 1;
+		my_bool verify = 1;
+		mysql_options(_mysqlHandle, MYSQL_OPT_SSL_ENFORCE, &enforce);
+		mysql_options(_mysqlHandle, MYSQL_OPT_SSL_VERIFY_SERVER_CERT, &verify);
+		mysql_options(_mysqlHandle, MYSQL_OPT_SSL_CA, caPath.UTF8String);
+	} else if ([mode isEqualToString: @"require"]) {
+		my_bool enforce = 1;
+		my_bool verify = 0;
+		mysql_options(_mysqlHandle, MYSQL_OPT_SSL_ENFORCE, &enforce);
+		mysql_options(_mysqlHandle, MYSQL_OPT_SSL_VERIFY_SERVER_CERT, &verify);
+	} else {
+		my_bool enforce = 0;
+		mysql_options(_mysqlHandle, MYSQL_OPT_SSL_ENFORCE, &enforce);
+	}
+
 	MYSQL *handle = mysql_real_connect(_mysqlHandle,
 									   server.host.UTF8String,
 									   server.user.UTF8String,
@@ -136,12 +180,20 @@ static NSString *const MADMySQLSchemaKey = @"MySQLSchemaKey";
 - (NSError *)connectionFailureError {
 	unsigned int code = mysql_errno(_mysqlHandle);
 	const char *message = mysql_error(_mysqlHandle);
-	NSDictionary *userInfo = @{
+	NSString *description = self.transportFailureMessage;
+	if (description.length == 0) {
+		description = [[NSString alloc] initWithUTF8String:message] ?: @"MySQL connection failed.";
+	}
+	NSMutableDictionary *userInfo = [@{
 		MADMySQLErrorNumberKey: @(code),
 		MADMySQLHostnameKey: self.server.host ?: @"",
 		MADMySQLSchemaKey: self.server.schema ?: @"",
-		NSLocalizedDescriptionKey: [[NSString alloc] initWithUTF8String:message],
-	};
+		NSLocalizedDescriptionKey: description,
+	} mutableCopy];
+	if (self.transportFailureMessage.length > 0) {
+		userInfo[MADDatabaseTransportUnsupportedErrorKey] = @YES;
+		userInfo[NSLocalizedFailureReasonErrorKey] = self.transportFailureMessage;
+	}
 	return [NSError errorWithDomain:MADMySQLConnectErrorDomain code:(NSInteger)code userInfo:userInfo];
 }
 

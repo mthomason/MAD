@@ -53,14 +53,85 @@ NSString *MADCLICanonicalExistingPath(NSString *path) {
 	return url.URLByResolvingSymlinksInPath.path ?: url.path;
 }
 
+static NSError *MADCLITransportError(NSString *code, NSString *message) {
+	MADQLErrorCode errorCode = [code isEqualToString: @"E_UNSUPPORTED"] ? MADQLErrorUnsupported : MADQLErrorInput;
+	return MADQLErrorMake(errorCode, code, message, @"bind", nil, nil);
+}
+
+BOOL MADCLIApplyTransportOverrides(MADCLIContext *context,
+								   NSMutableDictionary<NSString *, MADQLSourceDescriptor *> *sources,
+								   NSArray<NSString *> *names,
+								   NSError **error) {
+	BOOL hasMode = [context.options hasOptionNamed: @"transport"];
+	BOOL hasServerName = [context.options hasOptionNamed: @"server-name"];
+	BOOL hasTrust = [context.options hasOptionNamed: @"trust"];
+	BOOL hasCA = [context.options hasOptionNamed: @"ca"];
+	if (!hasMode && !hasServerName && !hasTrust && !hasCA) return YES;
+
+	NSString *mode = hasMode ? [[context.options stringForOptionNamed: @"transport"] lowercaseString] : nil;
+	NSSet<NSString *> *modes = [NSSet setWithArray: @[ @"verify-full", @"verify-ca", @"require",
+													   @"prefer", @"allow", @"disable" ]];
+	if (hasMode && ![modes containsObject: mode ?: @""]) {
+		if (error) *error = MADCLITransportError(@"E_USAGE",
+			@"--transport accepts verify-full, verify-ca, require, prefer, allow or disable.");
+		return NO;
+	}
+	NSString *serverName = hasServerName ? [context.options stringForOptionNamed: @"server-name"] : nil;
+	serverName = [serverName stringByTrimmingCharactersInSet: [NSCharacterSet whitespaceAndNewlineCharacterSet]];
+	if (hasServerName && serverName.length == 0) {
+		if (error) *error = MADCLITransportError(@"E_USAGE", @"--server-name needs a name.");
+		return NO;
+	}
+	NSString *trust = hasTrust ? [[context.options stringForOptionNamed: @"trust"] lowercaseString] : nil;
+	if (hasTrust && ![trust isEqualToString: MADEndpointTrustPolicySystem]) {
+		if (error) *error = MADCLITransportError(@"E_UNSUPPORTED",
+			[NSString stringWithFormat: @"This build enforces only the '%@' trust policy.", MADEndpointTrustPolicySystem]);
+		return NO;
+	}
+	NSString *caPath = hasCA ? [context resolvePath: [context.options stringForOptionNamed: @"ca"]] : nil;
+	if (hasCA) {
+		BOOL directory = NO;
+		if (caPath.length == 0 ||
+			![[NSFileManager defaultManager] fileExistsAtPath: caPath isDirectory: &directory] || directory) {
+			if (error) *error = MADCLITransportError(@"E_USAGE", @"--ca needs the path to an existing certificate file.");
+			return NO;
+		}
+	}
+
+	NSArray<NSString *> *targets = names ?: sources.allKeys;
+	NSMutableDictionary<NSString *, MADQLSourceDescriptor *> *replacements = [NSMutableDictionary dictionary];
+	for (NSString *name in targets) {
+		MADQLSourceDescriptor *source = sources[name];
+		if (source == nil) continue;
+		if (source.isSQLite) {
+			if (error) *error = MADCLITransportError(@"E_USAGE",
+				@"Transport options apply to server sources, not SQLite files.");
+			return NO;
+		}
+		replacements[name] = [[MADQLSourceDescriptor alloc] initWithLogicalName: source.logicalName
+																  driverToken: source.driverToken
+																		 host: source.host
+																		 port: source.port
+																	 database: source.database
+																	 instance: source.instance
+																	 filePath: source.filePath
+																transportMode: mode ?: source.transportMode
+																   serverName: serverName.length > 0 ? serverName : source.transportServerName
+																  trustPolicy: MADEndpointTrustPolicySystem
+																	   caPath: caPath ?: source.transportCAPath];
+	}
+	[sources addEntriesFromDictionary: replacements];
+	return YES;
+}
+
 MADEndpointDescriptor *MADCLIEndpointForSource(MADQLSourceDescriptor *source, NSError **error) {
 	// SQLite is a local file: plaintext transport, no server name.  A network
 	// source records the transport policy this build asks the driver for; the
 	// capability contract states that certificate verification is not yet
 	// enforced by every driver.
 	BOOL sqlite = source.isSQLite;
-	NSString *transport = sqlite ? MADEndpointTransportModePlaintext : MADEndpointTransportModePrefer;
-	NSString *serverName = sqlite ? @"" : (source.host ?: @"");
+	NSString *transport = sqlite ? MADEndpointTransportModePlaintext : source.transportMode;
+	NSString *serverName = sqlite ? @"" : (source.transportServerName ?: source.host ?: @"");
 	return [MADEndpointDescriptor descriptorWithDriver: source.driverToken
 												  host: source.host
 												  port: source.port
@@ -70,7 +141,7 @@ MADEndpointDescriptor *MADCLIEndpointForSource(MADQLSourceDescriptor *source, NS
 												  auth: source.requiresCredentials ? @"password" : @"none"
 										 transportMode: transport
 											serverName: serverName
-										   trustPolicy: MADEndpointTrustPolicySystem
+										   trustPolicy: source.transportTrustPolicy ?: MADEndpointTrustPolicySystem
 												 error: error];
 }
 

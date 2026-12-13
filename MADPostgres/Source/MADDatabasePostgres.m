@@ -158,6 +158,39 @@ static int MADHexNibble(char c) {
 
 #pragma mark - Cell parsing
 
+static NSString *MADPostgresCanonicalTemporalString(const char *cStr) {
+	if (cStr == NULL) return nil;
+	NSString *text = [[NSString alloc] initWithUTF8String: cStr];
+	if (text == nil) return nil;
+	text = [text stringByTrimmingCharactersInSet: [NSCharacterSet whitespaceAndNewlineCharacterSet]];
+	if (text.length == 0) return text;
+	// PostgreSQL prints a space between date and time.  Keep the fraction and
+	// the offset it supplies; never convert a zone-bearing value to local time.
+	NSRange space = [text rangeOfString: @" "];
+	if (space.location != NSNotFound) {
+		text = [text stringByReplacingCharactersInRange: space withString: @"T"];
+	}
+	// Normalize a two-digit offset to the ISO 8601 form, preserving a seconds
+	// component when the server supplied one.
+	NSRange t = [text rangeOfString: @"T"];
+	if (t.location != NSNotFound) {
+		NSUInteger start = t.location + 1;
+		NSRange plus = [text rangeOfString: @"+" options: 0 range: NSMakeRange(start, text.length - start)];
+		NSRange minus = [text rangeOfString: @"-" options: 0 range: NSMakeRange(start, text.length - start)];
+		NSRange sign = plus.location != NSNotFound ? plus : minus;
+		if (sign.location != NSNotFound) {
+			NSString *suffix = [text substringFromIndex: sign.location];
+			NSString *clock = [text substringToIndex: sign.location];
+			if (suffix.length == 3) suffix = [suffix stringByAppendingString: @":00"];
+			else if (suffix.length == 5 && [suffix rangeOfString: @":"].location == NSNotFound) {
+				suffix = [NSString stringWithFormat: @"%@:%@", [suffix substringToIndex: 3], [suffix substringFromIndex: 3]];
+			}
+			text = [clock stringByAppendingString: suffix];
+		}
+	}
+	return text;
+}
+
 + (id)objectValueForCString:(const char *)cStr
 					 isNull:(BOOL)isNull
 				   dataType:(MADDataType)dataType {
@@ -212,51 +245,15 @@ static int MADHexNibble(char c) {
 			return decimal;
 		}
 
-		case MADDataTypeDate: {
-			int year = 0, month = 0, day = 0;
-			if (sscanf(cStr, "%d-%d-%d", &year, &month, &day) == 3) {
-				NSDateComponents *comps = [[NSDateComponents alloc] init];
-				comps.year = year;
-				comps.month = month;
-				comps.day = day;
-				return comps;
-			}
-			NSString *str = [[NSString alloc] initWithUTF8String:cStr];
-			return str ?: [NSNull null];
-		}
-
-		case MADDataTypeTime: {
-			int hour = 0, minute = 0, second = 0;
-			if (sscanf(cStr, "%d:%d:%d", &hour, &minute, &second) >= 2) {
-				NSDateComponents *comps = [[NSDateComponents alloc] init];
-				comps.hour = hour;
-				comps.minute = minute;
-				comps.second = second;
-				return comps;
-			}
-			NSString *str = [[NSString alloc] initWithUTF8String:cStr];
-			return str ?: [NSNull null];
-		}
-
+		case MADDataTypeDate:
+		case MADDataTypeTime:
 		case MADDataTypeDateTime:
 		case MADDataTypeTimeStamp: {
-			int year = 0, month = 0, day = 0, hour = 0, minute = 0, second = 0;
-			int matched = sscanf(cStr, "%d-%d-%d %d:%d:%d", &year, &month, &day, &hour, &minute, &second);
-			if (matched < 3) {
-				matched = sscanf(cStr, "%d-%d-%dT%d:%d:%d", &year, &month, &day, &hour, &minute, &second);
-			}
-			if (matched >= 3) {
-				NSDateComponents *comps = [[NSDateComponents alloc] init];
-				comps.year = year;
-				comps.month = month;
-				comps.day = day;
-				comps.hour = hour;
-				comps.minute = minute;
-				comps.second = second;
-				return comps;
-			}
-			NSString *str = [[NSString alloc] initWithUTF8String:cStr];
-			return str ?: [NSNull null];
+			// Keep the server's own temporal precision and offset.  A timestamp
+			// without a zone stays zone-naive; a zone-bearing value keeps its
+			// offset rather than being silently converted to the client's zone.
+			NSString *text = MADPostgresCanonicalTemporalString(cStr);
+			return text ?: (id)[NSNull null];
 		}
 
 		case MADDataTypeBlob:
@@ -325,11 +322,21 @@ static int MADHexNibble(char c) {
 
 	MADPostgresConnection *pgConn = [[MADPostgresConnection alloc] init];
 	NSError *connError = nil;
+	NSString *transportMode = nil, *transportCA = nil, *transportName = nil;
+	if ([connection conformsToProtocol: @protocol(MADDatabaseTransportConfiguration)]) {
+		id <MADDatabaseTransportConfiguration> transport = (id)connection;
+		transportMode = transport.transportMode;
+		transportCA = transport.transportCAPath;
+		transportName = transport.transportServerName;
+	}
 	BOOL ok = [pgConn connectWithHost:[connection server]
 								 port:(int32_t)connection.port
 								 user:credentals.username
 							 password:credentals.password
 							 database:connection.database
+							  sslMode:transportMode
+						   sslRootCert:transportCA
+						   serverName:transportName
 								error:&connError];
 	self.liveConnection = ok ? pgConn : nil;
 	if (!ok) {

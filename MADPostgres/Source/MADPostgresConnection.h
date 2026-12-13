@@ -27,6 +27,16 @@ NS_ASSUME_NONNULL_BEGIN
 			   database:(NSString *)database
 				  error:(NSError *_Nullable __autoreleasing *_Nullable)error;
 
+- (BOOL)connectWithHost:(NSString *)host
+				   port:(int32_t)port
+				   user:(NSString *)user
+			   password:(nullable NSString *)password
+			   database:(NSString *)database
+				sslMode:(nullable NSString *)sslMode
+			 sslRootCert:(nullable NSString *)sslRootCert
+			 serverName:(nullable NSString *)serverName
+				  error:(NSError *_Nullable __autoreleasing *_Nullable)error;
+
 - (void)disconnect;
 
 - (nullable NSString *)escapeLiteral:(nullable NSString *)literal;

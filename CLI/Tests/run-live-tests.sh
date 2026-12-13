@@ -75,7 +75,7 @@ echo "mad live standalone checks"
 if reachable "${MYSQL_HOST}" "${MYSQL_PORT}"; then
 	mkdir -p "${WORK}/mysql"
 	cat > "${WORK}/mysql/sources.json" <<EOF
-{"employees":{"driver":"mysql","host":"${MYSQL_HOST}","port":${MYSQL_PORT},"database":"employees"}}
+{"employees":{"driver":"mysql","host":"${MYSQL_HOST}","port":${MYSQL_PORT},"database":"employees","transport":"prefer"}}
 EOF
 	provision "${WORK}/mysql/sources.json" "${WORK}/mysql/map.json" "${WORK}/mysql/secrets" \
 		"employees:${MYSQL_USER}:${MYSQL_PASSWORD}"
@@ -103,7 +103,7 @@ fi
 if reachable "${PG_HOST}" "${PG_PORT}"; then
 	mkdir -p "${WORK}/pg"
 	cat > "${WORK}/pg/sources.json" <<EOF
-{"pg":{"driver":"postgres","host":"${PG_HOST}","port":${PG_PORT},"database":"chinook"}}
+{"pg":{"driver":"postgres","host":"${PG_HOST}","port":${PG_PORT},"database":"chinook","transport":"prefer"}}
 EOF
 	provision "${WORK}/pg/sources.json" "${WORK}/pg/map.json" "${WORK}/pg/secrets" \
 		"pg:${PG_USER}:${PG_PASSWORD}"
@@ -129,13 +129,13 @@ EOF
 	if [[ -f "${PG_DOC}" ]]; then
 		cp "${PG_DOC}" "${WORK}/pg/pgdoc.mad"
 		cat > "${WORK}/pg/pgdoc-bindings.json" <<EOF
-{"pgdoc":{"driver":"postgres","host":"${PG_HOST}","port":${PG_PORT},"database":"chinook"}}
+{"pgdoc":{"driver":"postgres","host":"${PG_HOST}","port":${PG_PORT},"database":"chinook","transport":"prefer"}}
 EOF
 		PG_FPR="$("${MAD}" sources show pgdoc --bindings "${WORK}/pg/pgdoc-bindings.json" --json 2>/dev/null \
 			| python3 -I -c 'import json,sys; print(json.load(sys.stdin)["fingerprint"])')"
 		printf '{"user":"%s","password":"%s"}\n' "${PG_USER}" "${PG_PASSWORD}" \
 			| "${MAD}" refresh "${WORK}/pg/pgdoc.mad" --host "${PG_HOST}" --port "${PG_PORT}" \
-				--database chinook --credentials-stdin --expect-endpoint "${PG_FPR}" --json \
+				--database chinook --transport prefer --credentials-stdin --expect-endpoint "${PG_FPR}" --json \
 				>"${WORK}/pg/refresh.json" 2>"${WORK}/pg/refresh.err"
 		if [[ $? -eq 0 ]] && python3 -I -c 'import json,sys; d=json.load(open(sys.argv[1])); assert d["ok"] and d["attempt"]["status"]=="ok"' "${WORK}/pg/refresh.json"; then
 			pass "report refresh endpoint override"
@@ -156,8 +156,8 @@ if reachable "${MYSQL_HOST}" "${MYSQL_PORT}" && reachable "${PG_HOST}" "${PG_POR
 		'CREATE TABLE IF NOT EXISTS mad_probe (id integer PRIMARY KEY, label text); INSERT INTO mad_probe VALUES (10001, $$alpha$$) ON CONFLICT (id) DO NOTHING;' >/dev/null 2>&1
 	mkdir -p "${WORK}/join"
 	cat > "${WORK}/join/sources.json" <<EOF
-{"mysql":{"driver":"mysql","host":"${MYSQL_HOST}","port":${MYSQL_PORT},"database":"employees"},
- "pg":{"driver":"postgres","host":"${PG_HOST}","port":${PG_PORT},"database":"chinook"}}
+{"mysql":{"driver":"mysql","host":"${MYSQL_HOST}","port":${MYSQL_PORT},"database":"employees","transport":"prefer"},
+ "pg":{"driver":"postgres","host":"${PG_HOST}","port":${PG_PORT},"database":"chinook","transport":"prefer"}}
 EOF
 	provision "${WORK}/join/sources.json" "${WORK}/join/map.json" "${WORK}/join/secrets" \
 		"mysql:${MYSQL_USER}:${MYSQL_PASSWORD}" "pg:${PG_USER}:${PG_PASSWORD}"
@@ -204,7 +204,7 @@ fi
 if reachable "${TDS_HOST}" "${TDS_PORT}"; then
 	mkdir -p "${WORK}/tds"
 	cat > "${WORK}/tds/sources.json" <<EOF
-{"aw":{"driver":"sqlserver","host":"${TDS_HOST}","port":${TDS_PORT},"database":"AdventureWorksLT2022"}}
+{"aw":{"driver":"sqlserver","host":"${TDS_HOST}","port":${TDS_PORT},"database":"AdventureWorksLT2022","transport":"prefer"}}
 EOF
 	provision "${WORK}/tds/sources.json" "${WORK}/tds/map.json" "${WORK}/tds/secrets" \
 		"aw:${TDS_USER}:${TDS_PASSWORD}"

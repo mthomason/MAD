@@ -1693,6 +1693,20 @@ int err_handler(DBPROCESS *__unused dbproc, int severity, int dberr, int oserr, 
 	NSError * __autoreleasing *err = (error != NULL) ? error : &localError;
 	*err = nil;
 
+	NSString *transportMode = nil;
+	if ([self.databaseConnection conformsToProtocol: @protocol(MADDatabaseTransportConfiguration)]) {
+		transportMode = ((id <MADDatabaseTransportConfiguration>)self.databaseConnection).transportMode.lowercaseString;
+	}
+	if ([transportMode isEqualToString: @"verify-full"] || [transportMode isEqualToString: @"verify-ca"]) {
+		// FreeTDS db-lib exposes encryption but not a CA/name verification API;
+		// do not authenticate a managed credential over an unverified channel.
+		*err = [NSError errorWithDomain:MADDomainTDS code:3 userInfo:@{
+			NSLocalizedDescriptionKey : NSLocalizedString(@"SQL Server transport verification is unsupported.", @"Error when FreeTDS cannot enforce a verified TLS policy."),
+			NSLocalizedFailureReasonErrorKey : @"This FreeTDS build cannot verify a SQL Server certificate chain and name.",
+			MADDatabaseTransportUnsupportedErrorKey : @YES }];
+		return NULL;
+	}
+
 	LOGINREC *login;
 	char hostname[30];
 	size_t max_len = 30;
@@ -1726,6 +1740,11 @@ int err_handler(DBPROCESS *__unused dbproc, int severity, int dberr, int oserr, 
 			DBSETLPWD(login, p);
 			DBSETLAPP(login, a);
 			DBSETLDBNAME(login, n);
+			if ([transportMode isEqualToString: @"require"]) {
+				DBSETLENCRYPT(login, 1);
+			} else {
+				DBSETLENCRYPT(login, 0);
+			}
 			
 			if (gethostname(hostname, max_len) == 0) {
 				DBSETLHOST(login, hostname);

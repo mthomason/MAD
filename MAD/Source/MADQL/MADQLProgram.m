@@ -941,12 +941,36 @@ BOOL MADQLValidateBindingsDictionary(NSDictionary *dictionary, NSError **error) 
 		static dispatch_once_t onceAllowed;
 		dispatch_once(&onceAllowed, ^{
 			allowed = [NSSet setWithArray: @[ @"driver", @"host", @"port", @"database",
-											  @"instance", @"file", @"server" ]];
+											  @"instance", @"file", @"server", @"transport", @"transportMode",
+											  @"serverName", @"trust", @"trustPolicy", @"ca", @"caFile" ]];
 		});
 		for (id field in descriptor) {
 			if (![allowed containsObject: field]) {
 				if (error) *error = [NSError errorWithDomain: @"MADQL" code: 4 userInfo: @{
 					NSLocalizedDescriptionKey: [NSString stringWithFormat: @"The source '%@' has an unknown field '%@'.", key, field] }];
+				return NO;
+			}
+		}
+		id transportValue = descriptor[@"transport"] ?: descriptor[@"transportMode"];
+		if (transportValue != nil) {
+			static NSSet<NSString *> *modes;
+			static dispatch_once_t onceModes;
+			dispatch_once(&onceModes, ^{
+				modes = [NSSet setWithArray: @[ @"verify-full", @"verify-ca", @"require",
+												 @"prefer", @"allow", @"disable", @"plaintext" ]];
+			});
+			if (![transportValue isKindOfClass: [NSString class]] ||
+				![modes containsObject: [transportValue lowercaseString]]) {
+				if (error) *error = [NSError errorWithDomain: @"MADQL" code: 11 userInfo: @{
+					NSLocalizedDescriptionKey: [NSString stringWithFormat: @"The source '%@' has an invalid transport mode.", key] }];
+				return NO;
+			}
+		}
+		for (NSString *field in @[ @"serverName", @"trust", @"trustPolicy", @"ca", @"caFile" ]) {
+			id value = descriptor[field];
+			if (value != nil && ![value isKindOfClass: [NSString class]]) {
+				if (error) *error = [NSError errorWithDomain: @"MADQL" code: 12 userInfo: @{
+					NSLocalizedDescriptionKey: [NSString stringWithFormat: @"The source '%@' has an invalid %@ value.", key, field] }];
 				return NO;
 			}
 		}
@@ -965,6 +989,12 @@ BOOL MADQLValidateBindingsDictionary(NSDictionary *dictionary, NSError **error) 
 			if (![file isKindOfClass: [NSString class]] || [file length] == 0) {
 				if (error) *error = [NSError errorWithDomain: @"MADQL" code: 6 userInfo: @{
 					NSLocalizedDescriptionKey: [NSString stringWithFormat: @"The SQLite source '%@' needs a file.", key] }];
+				return NO;
+			}
+			id sqliteTransport = descriptor[@"transport"] ?: descriptor[@"transportMode"];
+			if (sqliteTransport != nil && ![[sqliteTransport lowercaseString] isEqualToString: @"plaintext"]) {
+				if (error) *error = [NSError errorWithDomain: @"MADQL" code: 13 userInfo: @{
+					NSLocalizedDescriptionKey: [NSString stringWithFormat: @"The SQLite source '%@' cannot use a network transport.", key] }];
 				return NO;
 			}
 			if (host != nil || database != nil || descriptor[@"port"] != nil) {

@@ -18,6 +18,24 @@
 							 database:(NSString *)database
 							 instance:(NSString *)instance
 							 filePath:(NSString *)filePath {
+	BOOL sqlite = [driverToken isEqualToString: @"sqlite3"];
+	return [self initWithLogicalName: logicalName driverToken: driverToken host: host port: port
+							database: database instance: instance filePath: filePath
+					   transportMode: sqlite ? @"plaintext" : @"verify-full"
+						  serverName: host trustPolicy: @"system" caPath: nil];
+}
+
+- (instancetype)initWithLogicalName:(NSString *)logicalName
+						  driverToken:(NSString *)driverToken
+								 host:(NSString *)host
+								 port:(NSInteger)port
+							 database:(NSString *)database
+							 instance:(NSString *)instance
+							 filePath:(NSString *)filePath
+						transportMode:(NSString *)transportMode
+						   serverName:(NSString *)serverName
+						  trustPolicy:(NSString *)trustPolicy
+							   caPath:(NSString *)caPath {
 	if (self = [super init]) {
 		_logicalName = [logicalName copy];
 		_driverToken = [driverToken copy];
@@ -26,6 +44,11 @@
 		_database = [database copy];
 		_instance = [instance copy];
 		_filePath = [filePath copy];
+		BOOL sqlite = [driverToken isEqualToString: @"sqlite3"];
+		_transportMode = [(transportMode ?: (sqlite ? @"plaintext" : @"verify-full")) copy];
+		_transportServerName = [(serverName ?: host) copy];
+		_transportTrustPolicy = [(trustPolicy ?: @"system") copy];
+		_transportCAPath = [caPath copy];
 	}
 	return self;
 }
@@ -146,13 +169,24 @@
 	}
 	if (![token isEqualToString: @"sqlserver"]) instance = nil;
 
+	NSString *transport = [(NSString *)(dictionary[@"transport"] ?: dictionary[@"transportMode"]) lowercaseString];
+	if (transport.length == 0) transport = @"verify-full";
+	NSString *serverName = dictionary[@"serverName"];
+	if (serverName.length == 0) serverName = host;
+	NSString *trust = dictionary[@"trust"] ?: dictionary[@"trustPolicy"] ?: @"system";
+	NSString *caPath = dictionary[@"ca"] ?: dictionary[@"caFile"];
+	if (caPath.length == 0) caPath = nil;
 	return [[self alloc] initWithLogicalName: name
 								driverToken: token
 									   host: host
 									   port: port
 								   database: database
 								   instance: instance
-								   filePath: nil];
+								   filePath: nil
+							  transportMode: transport
+								 serverName: serverName
+								trustPolicy: trust
+									 caPath: caPath];
 }
 
 - (NSDictionary *)portableDictionary {

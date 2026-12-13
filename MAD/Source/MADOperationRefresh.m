@@ -140,6 +140,24 @@ static void MADOperationRefreshRunOnMain(dispatch_block_t block) {
 @property (nonatomic, weak) id <MADDocumentDataProtocol> document;
 @end
 
+static void MADApplyDocumentTransport(id<MADDocumentDataProtocol> document,
+									  MADDatabaseConnection *connection,
+									  int64_t queryIdentifier) {
+	if (connection == nil ||
+		![document respondsToSelector: @selector(transportConfigurationForQueryIdentifier:)] ||
+		![connection conformsToProtocol: @protocol(MADDatabaseTransportConfiguration)]) {
+		return;
+	}
+	NSDictionary<NSString *, id> *configuration =
+		[(id<MADDocumentTransportConfiguration>)document transportConfigurationForQueryIdentifier: queryIdentifier];
+	if (configuration.count == 0) return;
+	id<MADDatabaseTransportConfiguration> transport = (id)connection;
+	transport.transportMode = configuration[@"mode"];
+	transport.transportServerName = configuration[@"serverName"];
+	transport.transportTrustPolicy = configuration[@"trust"];
+	transport.transportCAPath = configuration[@"ca"];
+}
+
 @implementation MADOperationRefresh
 
 + (BOOL)documentUsesComposedRefresh:(id <MADDocumentDataProtocol>)document {
@@ -433,6 +451,7 @@ static void MADOperationRefreshRunOnMain(dispatch_block_t block) {
 				RptqDatabase *rptqDatabase = node.inDatabase;
 				NSObject <MADConnectionsPropertiesProtocol> *user = (NSObject <MADConnectionsPropertiesProtocol> *)rptqDatabase.ownedByUser;
 				MADDatabaseConnection *connection = [MADDatabaseConnection newDatabaseConnection: user documentURL: documentURL];
+				MADApplyDocumentTransport(document, connection, node.identifier);
 				MADDatabase *database = [MADDatabase newDatabaseWithConnection: connection];
 				plan.database = database;
 

@@ -6,6 +6,7 @@
 //
 
 #import "MADQLError.h"
+#import <MADAPI/MADDatabaseConnection.h>
 
 NSString * const MADQLErrorDomain = @"com.everydayapps.mad.madql";
 
@@ -67,4 +68,34 @@ NSError *MADQLErrorMake(MADQLErrorCode code,
 	if (sourceName.length > 0) userInfo[MADQLSourceNameErrorKey] = sourceName;
 	if (querySymbol.length > 0) userInfo[MADQLQuerySymbolErrorKey] = querySymbol;
 	return [NSError errorWithDomain: MADQLErrorDomain code: code userInfo: userInfo];
+}
+
+NSError *MADQLErrorWithConnectionFailure(NSError *failure, NSString *sourceName) {
+	NSString *detail = failure.userInfo[NSLocalizedFailureReasonErrorKey]
+		?: failure.localizedFailureReason
+		?: failure.localizedDescription
+		?: @"unknown error";
+	BOOL unsupported = [failure.userInfo[MADDatabaseTransportUnsupportedErrorKey] boolValue]
+		|| ([failure.domain hasSuffix: @"MADTds"] && failure.code == 3)
+		|| ([failure.domain containsString: @"Postgres"] && failure.code == 1003);
+	if (unsupported) {
+		return MADQLErrorMake(MADQLErrorUnsupported, @"E_UNSUPPORTED",
+							  [NSString stringWithFormat: @"The source '%@' cannot enforce the requested transport policy: %@",
+							   sourceName ?: @"", detail],
+							  @"connect", sourceName, nil);
+	}
+	NSString *lower = detail.lowercaseString;
+	BOOL transport = [lower rangeOfString: @"tls"].location != NSNotFound
+		|| [lower rangeOfString: @"ssl"].location != NSNotFound
+		|| [lower rangeOfString: @"certificate"].location != NSNotFound
+		|| [lower rangeOfString: @"handshake"].location != NSNotFound;
+	NSMutableDictionary *userInfo = [NSMutableDictionary dictionary];
+	userInfo[NSLocalizedDescriptionKey] = [NSString stringWithFormat: @"The source '%@' could not connect: %@",
+										   sourceName ?: @"", detail];
+	userInfo[MADQLDiagnosticCodeErrorKey] = @"E_SOURCE";
+	userInfo[MADQLPhaseErrorKey] = @"connect";
+	userInfo[MADQLReasonErrorKey] = transport ? @"transport" : @"authentication";
+	if (sourceName.length > 0) userInfo[MADQLSourceNameErrorKey] = sourceName;
+	if (failure != nil) userInfo[NSUnderlyingErrorKey] = failure;
+	return [NSError errorWithDomain: MADQLErrorDomain code: MADQLErrorSource userInfo: userInfo];
 }

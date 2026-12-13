@@ -82,6 +82,7 @@
 	NSDictionary<NSNumber *, MADDataResult *> *_nodeResults;
 	int64_t _renderQueryIdentifier;
 	BOOL _refreshed;
+	NSMutableDictionary<NSNumber *, NSDictionary<NSString *, id> *> *_transportConfigurations;
 	BOOL _limitResultsDesignMode;
 	MADReportFormatter *_reportFormatter;
 	MADDocumentRenderDataSource *_renderDataSource;
@@ -518,6 +519,16 @@
 
 - (MADDataTableFast *)dataTable {
 	return _dataTable;
+}
+
+- (void)setTransportConfiguration:(NSDictionary<NSString *, id> *)configuration
+			   forQueryIdentifier:(int64_t)queryIdentifier {
+	if (_transportConfigurations == nil) _transportConfigurations = [NSMutableDictionary dictionary];
+	_transportConfigurations[@(queryIdentifier)] = [configuration copy] ?: @{};
+}
+
+- (NSDictionary<NSString *, id> *)transportConfigurationForQueryIdentifier:(int64_t)queryIdentifier {
+	return _transportConfigurations[@(queryIdentifier)];
 }
 
 - (void)resetCache {

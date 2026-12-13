@@ -65,6 +65,13 @@ FOUNDATION_EXPORT NSError *MADQLErrorMake(MADQLErrorCode code,
 										  NSString * _Nullable sourceName,
 										  NSString * _Nullable querySymbol);
 
+/// Wraps a driver connection failure for the MADQL surface.  A policy the
+/// driver cannot enforce becomes E_UNSUPPORTED; every other failure keeps
+/// E_SOURCE and is classified as transport or authentication in
+/// MADQLReasonErrorKey.  The driver error is preserved as the underlying error.
+FOUNDATION_EXPORT NSError *MADQLErrorWithConnectionFailure(NSError * _Nullable failure,
+														   NSString * _Nullable sourceName);
+
 NS_ASSUME_NONNULL_END
 
 #endif

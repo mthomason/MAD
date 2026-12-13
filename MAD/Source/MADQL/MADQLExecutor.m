@@ -206,15 +206,58 @@ static unsigned long long MADQLApproximateBytesForValue(id value) {
 
 #pragma mark - Decimal aggregates
 
+static NSDecimalNumberHandler *MADQLDecimalHandler(void) {
+	static NSDecimalNumberHandler *handler;
+	static dispatch_once_t once;
+	dispatch_once(&once, ^{
+		handler = [NSDecimalNumberHandler decimalNumberHandlerWithRoundingMode: NSRoundPlain
+																		scale: NSDecimalNoScale
+															 raiseOnExactness: YES
+															  raiseOnOverflow: YES
+															 raiseOnUnderflow: YES
+														   raiseOnDivideByZero: YES];
+	});
+	return handler;
+}
+
+static BOOL MADQLDecimalPrecisionIsSupported(NSString *string) {
+	NSRange exponent = [string rangeOfCharacterFromSet: [NSCharacterSet characterSetWithCharactersInString: @"eE"]];
+	if (exponent.location != NSNotFound) {
+		NSInteger exponentValue = [string substringFromIndex: exponent.location + 1].integerValue;
+		if (exponentValue > 127 || exponentValue < -128) return NO;
+	}
+	NSUInteger significant = 0;
+	BOOL leading = YES;
+	for (NSUInteger i = 0; i < string.length; i++) {
+		unichar c = [string characterAtIndex: i];
+		if (c == '-' || c == '+' || c == '.') continue;
+		if (c == 'e' || c == 'E') break;
+		if (c < '0' || c > '9') return NO;
+		if (leading && c == '0') continue;
+		leading = NO;
+		significant++;
+	}
+	return significant <= 38;
+}
+
 static NSDecimalNumber *MADQLDecimalFromValue(sqlite3_value *value) {
 	const unsigned char *text = sqlite3_value_text(value);
 	if (text == NULL) return nil;
 	NSString *string = [NSString stringWithUTF8String: (const char *)text];
 	if (string.length == 0) return nil;
+	if (!MADQLDecimalPrecisionIsSupported(string)) return nil;
 	NSDecimalNumber *number = [NSDecimalNumber decimalNumberWithString: string
 																locale: @{ NSLocaleDecimalSeparator: @"." }];
 	if (number == nil || [number isEqual: [NSDecimalNumber notANumber]]) return nil;
 	return number;
+}
+
+static void MADQLDecimalFail(NSMutableDictionary *state, NSString *message) {
+	if (state[@"error"] == nil && message.length > 0) state[@"error"] = message;
+}
+
+static BOOL MADQLDecimalValueIsUsable(NSDecimalNumber *value) {
+	return value != nil && ![value isEqual: [NSDecimalNumber notANumber]];
 }
 
 static NSMutableDictionary *MADQLAggregateState(sqlite3_context *context) {
@@ -237,6 +280,51 @@ static NSUInteger MADQLDecimalScaleForString(NSString *string) {
 	return end - dot.location - 1;
 }
 
+static int MADQLDecimalCollation(void *context, int leftLength, const void *leftBytes,
+								 int rightLength, const void *rightBytes) {
+	(void)context;
+	NSString *left = [[NSString alloc] initWithBytes: leftBytes length: (NSUInteger)leftLength encoding: NSUTF8StringEncoding];
+	NSString *right = [[NSString alloc] initWithBytes: rightBytes length: (NSUInteger)rightLength encoding: NSUTF8StringEncoding];
+	NSDecimalNumber *leftNumber = left.length > 0 && MADQLDecimalPrecisionIsSupported(left)
+		? [NSDecimalNumber decimalNumberWithString: left locale: @{ NSLocaleDecimalSeparator: @"." }] : nil;
+	NSDecimalNumber *rightNumber = right.length > 0 && MADQLDecimalPrecisionIsSupported(right)
+		? [NSDecimalNumber decimalNumberWithString: right locale: @{ NSLocaleDecimalSeparator: @"." }] : nil;
+	if (leftNumber != nil && rightNumber != nil &&
+		![leftNumber isEqual: [NSDecimalNumber notANumber]] &&
+		![rightNumber isEqual: [NSDecimalNumber notANumber]]) {
+		return (int)[leftNumber compare: rightNumber];
+	}
+	NSComparisonResult fallback = [left ?: @"" compare: right ?: @""];
+	return (int)fallback;
+}
+
+/// Exact decimals are carried as text, so SQLite's default comparison would
+/// order "10" before "9".  A numeric output gets this collation in ORDER BY.
+static NSString *MADQLOrderedExpression(NSString *expression, MADQueryValueKind kind) {
+	return kind == MADQueryValueKindNumber ? [expression stringByAppendingString: @" COLLATE mad_decimal"] : expression;
+}
+
+/// The kind the aggregate expression produces, which can differ from its input:
+/// SUM over a text column still evaluates to an exact decimal here, and every
+/// AVG does.  ORDER BY must use this kind, not the source column's.
+static MADQueryValueKind MADQLAggregateOutputKind(MADQLAggregateFunction function,
+												  MADQueryValueKind inputKind) {
+	switch (function) {
+		case MADQLAggregateFunctionCount:
+			return MADQueryValueKindInteger;
+		case MADQLAggregateFunctionSum:
+			return inputKind == MADQueryValueKindInteger ? MADQueryValueKindInteger : MADQueryValueKindNumber;
+		case MADQLAggregateFunctionMin:
+		case MADQLAggregateFunctionMax:
+			return inputKind == MADQueryValueKindNumber ? MADQueryValueKindNumber : inputKind;
+		case MADQLAggregateFunctionAverage:
+			return MADQueryValueKindNumber;
+		case MADQLAggregateFunctionNone:
+			return inputKind;
+	}
+	return inputKind;
+}
+
 static NSString *MADQLDecimalString(NSDecimalNumber *number, NSUInteger scale) {
 	if (number == nil) return nil;
 	NSNumberFormatter *formatter = [[NSNumberFormatter alloc] init];
@@ -252,11 +340,25 @@ static NSString *MADQLDecimalString(NSDecimalNumber *number, NSUInteger scale) {
 static void MADQLDecimalSumStep(sqlite3_context *context, int count, sqlite3_value **values) {
 	if (count < 1 || sqlite3_value_type(values[0]) == SQLITE_NULL) return;
 	NSMutableDictionary *state = MADQLAggregateState(context);
-	if (state == nil) return;
+	if (state == nil || state[@"error"] != nil) return;
 	NSDecimalNumber *value = MADQLDecimalFromValue(values[0]);
-	if (value == nil) return;
+	if (value == nil) {
+		MADQLDecimalFail(state, @"A SUM input is not a representable exact decimal.");
+		return;
+	}
 	NSDecimalNumber *sum = state[@"sum"];
-	state[@"sum"] = sum ? [sum decimalNumberByAdding: value] : value;
+	NSDecimalNumber *next = value;
+	@try {
+		if (sum != nil) next = [sum decimalNumberByAdding: value withBehavior: MADQLDecimalHandler()];
+	} @catch (NSException *exception) {
+		MADQLDecimalFail(state, @"The decimal SUM is not exactly representable in the supported exact decimal range.");
+		return;
+	}
+	if (!MADQLDecimalValueIsUsable(next)) {
+		MADQLDecimalFail(state, @"The decimal SUM overflowed the supported exact decimal range.");
+		return;
+	}
+	state[@"sum"] = next;
 	const unsigned char *raw = sqlite3_value_text(values[0]);
 	if (raw != NULL) {
 		NSString *string = [NSString stringWithUTF8String: (const char *)raw];
@@ -273,6 +375,11 @@ static void MADQLDecimalSumFinal(sqlite3_context *context) {
 	}
 	NSMutableDictionary *state = (__bridge_transfer NSMutableDictionary *)(*slot);
 	*slot = NULL;
+	NSString *failure = state[@"error"];
+	if (failure.length > 0) {
+		sqlite3_result_error(context, failure.UTF8String, -1);
+		return;
+	}
 	NSDecimalNumber *sum = state[@"sum"];
 	if (sum == nil) sqlite3_result_null(context);
 	else {
@@ -284,9 +391,12 @@ static void MADQLDecimalSumFinal(sqlite3_context *context) {
 static void MADQLDecimalMinStep(sqlite3_context *context, int count, sqlite3_value **values) {
 	if (count < 1 || sqlite3_value_type(values[0]) == SQLITE_NULL) return;
 	NSMutableDictionary *state = MADQLAggregateState(context);
-	if (state == nil) return;
+	if (state == nil || state[@"error"] != nil) return;
 	NSDecimalNumber *value = MADQLDecimalFromValue(values[0]);
-	if (value == nil) return;
+	if (value == nil) {
+		MADQLDecimalFail(state, @"A MIN/MAX input is not a representable exact decimal.");
+		return;
+	}
 	NSDecimalNumber *current = state[@"value"];
 	if (current == nil || [value compare: current] == NSOrderedAscending) {
 		state[@"value"] = value;
@@ -298,9 +408,12 @@ static void MADQLDecimalMinStep(sqlite3_context *context, int count, sqlite3_val
 static void MADQLDecimalMaxStep(sqlite3_context *context, int count, sqlite3_value **values) {
 	if (count < 1 || sqlite3_value_type(values[0]) == SQLITE_NULL) return;
 	NSMutableDictionary *state = MADQLAggregateState(context);
-	if (state == nil) return;
+	if (state == nil || state[@"error"] != nil) return;
 	NSDecimalNumber *value = MADQLDecimalFromValue(values[0]);
-	if (value == nil) return;
+	if (value == nil) {
+		MADQLDecimalFail(state, @"A MIN/MAX input is not a representable exact decimal.");
+		return;
+	}
 	NSDecimalNumber *current = state[@"value"];
 	if (current == nil || [value compare: current] == NSOrderedDescending) {
 		state[@"value"] = value;
@@ -317,6 +430,11 @@ static void MADQLDecimalValueFinal(sqlite3_context *context) {
 	}
 	NSMutableDictionary *state = (__bridge_transfer NSMutableDictionary *)(*slot);
 	*slot = NULL;
+	NSString *failure = state[@"error"];
+	if (failure.length > 0) {
+		sqlite3_result_error(context, failure.UTF8String, -1);
+		return;
+	}
 	NSDecimalNumber *value = state[@"value"];
 	if (value == nil) sqlite3_result_null(context);
 	else {
@@ -328,11 +446,25 @@ static void MADQLDecimalValueFinal(sqlite3_context *context) {
 static void MADQLDecimalAverageStep(sqlite3_context *context, int count, sqlite3_value **values) {
 	if (count < 1 || sqlite3_value_type(values[0]) == SQLITE_NULL) return;
 	NSMutableDictionary *state = MADQLAggregateState(context);
-	if (state == nil) return;
+	if (state == nil || state[@"error"] != nil) return;
 	NSDecimalNumber *value = MADQLDecimalFromValue(values[0]);
-	if (value == nil) return;
+	if (value == nil) {
+		MADQLDecimalFail(state, @"An AVG input is not a representable exact decimal.");
+		return;
+	}
 	NSDecimalNumber *sum = state[@"sum"];
-	state[@"sum"] = sum ? [sum decimalNumberByAdding: value] : value;
+	NSDecimalNumber *next = value;
+	@try {
+		if (sum != nil) next = [sum decimalNumberByAdding: value withBehavior: MADQLDecimalHandler()];
+	} @catch (NSException *exception) {
+		MADQLDecimalFail(state, @"The decimal AVG sum is not exactly representable in the supported exact decimal range.");
+		return;
+	}
+	if (!MADQLDecimalValueIsUsable(next)) {
+		MADQLDecimalFail(state, @"The decimal AVG sum overflowed the supported exact decimal range.");
+		return;
+	}
+	state[@"sum"] = next;
 	state[@"count"] = @([state[@"count"] unsignedLongLongValue] + 1);
 }
 
@@ -344,6 +476,11 @@ static void MADQLDecimalAverageFinal(sqlite3_context *context) {
 	}
 	NSMutableDictionary *state = (__bridge_transfer NSMutableDictionary *)(*slot);
 	*slot = NULL;
+	NSString *failure = state[@"error"];
+	if (failure.length > 0) {
+		sqlite3_result_error(context, failure.UTF8String, -1);
+		return;
+	}
 	NSDecimalNumber *sum = state[@"sum"];
 	unsigned long long count = [state[@"count"] unsignedLongLongValue];
 	if (sum == nil || count == 0) {
@@ -354,11 +491,21 @@ static void MADQLDecimalAverageFinal(sqlite3_context *context) {
 		[NSDecimalNumberHandler decimalNumberHandlerWithRoundingMode: NSRoundPlain
 															   scale: 6
 													raiseOnExactness: NO
-													 raiseOnOverflow: NO
-													raiseOnUnderflow: NO
-												 raiseOnDivideByZero: NO];
-	NSDecimalNumber *average = [sum decimalNumberByDividingBy: [NSDecimalNumber decimalNumberWithString: @(count).stringValue]
-													withBehavior: handler];
+													 raiseOnOverflow: YES
+													raiseOnUnderflow: YES
+													raiseOnDivideByZero: YES];
+	NSDecimalNumber *average = nil;
+	@try {
+		average = [sum decimalNumberByDividingBy: [NSDecimalNumber decimalNumberWithString: @(count).stringValue]
+									   withBehavior: handler];
+	} @catch (NSException *exception) {
+		sqlite3_result_error(context, "The decimal AVG could not be represented.", -1);
+		return;
+	}
+	if (!MADQLDecimalValueIsUsable(average)) {
+		sqlite3_result_error(context, "The decimal AVG could not be represented.", -1);
+		return;
+	}
 	sqlite3_result_text(context, average.stringValue.UTF8String, -1, SQLITE_TRANSIENT);
 }
 
@@ -516,6 +663,13 @@ static void MADQLDecimalAverageFinal(sqlite3_context *context) {
 		connection = [self.provider connectionForSource: descriptor error: NULL];
 	}
 	MADDatabase *database = connection ? [MADDatabase newDatabaseWithConnection: connection] : nil;
+	if (query.hasAggregates && database != nil) {
+		// Aggregates run locally: the source read projects every referenced field
+		// and the plan must show that statement, not a raw projection of the
+		// aggregate expression.
+		NSArray<NSString *> *references = [self referencedFieldsForQuery: query];
+		return [self sourceReadSQLForReferences: references query: query database: database].sql;
+	}
 	return [self sourceSQLForQuery: query database: database includeOrdering: YES];
 }
 
@@ -614,6 +768,7 @@ static void MADQLDecimalAverageFinal(sqlite3_context *context) {
 							NULL, MADQLDecimalMaxStep, MADQLDecimalValueFinal);
 	sqlite3_create_function(_sqlite, "mad_decimal_avg", 1, SQLITE_UTF8, NULL,
 							NULL, MADQLDecimalAverageStep, MADQLDecimalAverageFinal);
+	sqlite3_create_collation(_sqlite, "mad_decimal", SQLITE_UTF8, NULL, MADQLDecimalCollation);
 	[fileManager setAttributes: @{ NSFilePosixPermissions: @(0600) }
 				  ofItemAtPath: _temporaryDatabasePath error: NULL];
 	return YES;
@@ -673,10 +828,7 @@ static void MADQLDecimalAverageFinal(sqlite3_context *context) {
 	NSError *connectError = nil;
 	id dbconn = [database connectWithConnection: connection credentals: credential connectionError: &connectError];
 	if (dbconn == nil) {
-		if (error) *error = MADQLErrorMake(MADQLErrorSource, @"E_SOURCE",
-										   [NSString stringWithFormat: @"The source '%@' could not connect: %@",
-											descriptor.logicalName, connectError.localizedDescription ?: @"unknown error"],
-										   @"connect", descriptor.logicalName, nil);
+		if (error) *error = MADQLErrorWithConnectionFailure(connectError, descriptor.logicalName);
 		return nil;
 	}
 
@@ -1055,9 +1207,12 @@ static void MADQLDecimalAverageFinal(sqlite3_context *context) {
 		[rows addObject: values];
 	}
 	if (success && stepResult != SQLITE_DONE) {
-		if (error) *error = MADQLErrorMake(MADQLErrorInternal, @"E_INTERNAL",
-										   [NSString stringWithFormat: @"The local query for '%@' failed: %s",
-											query.symbol, sqlite3_errmsg(_sqlite)],
+		NSString *message = [NSString stringWithUTF8String: sqlite3_errmsg(_sqlite)] ?: @"";
+		BOOL decimal = [message rangeOfString: @"decimal" options: NSCaseInsensitiveSearch].location != NSNotFound;
+		if (error) *error = MADQLErrorMake(decimal ? MADQLErrorUnrepresentable : MADQLErrorInternal,
+										   decimal ? @"E_UNREPRESENTABLE" : @"E_INTERNAL",
+										   [NSString stringWithFormat: @"The local query for '%@' failed: %@",
+											query.symbol, message],
 										   @"execute", nil, query.symbol);
 		success = NO;
 	}
@@ -1490,10 +1645,30 @@ static void MADQLDecimalAverageFinal(sqlite3_context *context) {
 
 	NSMutableArray<NSString *> *orders = [NSMutableArray array];
 	for (MADQLOrdering *ordering in query.orderings) {
-		NSString *reference = [NSString stringWithFormat: @"%@.%@", ordering.inputAlias, ordering.fieldName];
-		NSString *column = referenceToSQL[reference] ?: ordering.fieldName;
-		[orders addObject: [NSString stringWithFormat: @"%@.%@ %@",
-							MADQLSQLiteIdentifier(@"i0"), MADQLSQLiteIdentifier(column),
+		NSString *expression = nil;
+		MADQueryValueKind kind = MADQueryValueKindUnknown;
+		NSUInteger outputIndex = 0;
+		for (MADQLOutput *output in query.outputs) {
+			if (output.aggregate != MADQLAggregateFunctionNone &&
+				[output.inputAlias isEqualToString: ordering.inputAlias] &&
+				[output.fieldName isEqualToString: ordering.fieldName]) {
+				// Order by the aggregate result, never by an arbitrary row's raw
+				// operand (SQLite accepts a bare column there with arbitrary choice).
+				expression = MADQLSQLiteIdentifier([NSString stringWithFormat: @"o%lu", (unsigned long)outputIndex]);
+				NSString *reference = [NSString stringWithFormat: @"%@.%@", output.inputAlias, output.fieldName];
+				kind = MADQLAggregateOutputKind(output.aggregate, kinds[reference].integerValue);
+				break;
+			}
+			outputIndex++;
+		}
+		if (expression == nil) {
+			NSString *reference = [NSString stringWithFormat: @"%@.%@", ordering.inputAlias, ordering.fieldName];
+			NSString *column = referenceToSQL[reference] ?: ordering.fieldName;
+			expression = [NSString stringWithFormat: @"%@.%@",
+						  MADQLSQLiteIdentifier(@"i0"), MADQLSQLiteIdentifier(column)];
+			kind = kinds[reference].integerValue;
+		}
+		[orders addObject: [NSString stringWithFormat: @"%@ %@", MADQLOrderedExpression(expression, kind),
 							ordering.ascending ? @"ASC" : @"DESC"]];
 	}
 
@@ -1596,8 +1771,25 @@ static void MADQLDecimalAverageFinal(sqlite3_context *context) {
 	}
 	NSMutableArray<NSString *> *orders = [NSMutableArray array];
 	for (MADQLOrdering *ordering in query.orderings) {
-		[orders addObject: [NSString stringWithFormat: @"%@ %@",
-							expressionFor(ordering.inputAlias, ordering.fieldName),
+		NSString *expression = nil;
+		MADQueryValueKind kind = MADQueryValueKindUnknown;
+		NSUInteger outputIndex = 0;
+		for (MADQLOutput *output in query.outputs) {
+			if (output.aggregate != MADQLAggregateFunctionNone &&
+				[output.inputAlias isEqualToString: ordering.inputAlias] &&
+				[output.fieldName isEqualToString: ordering.fieldName]) {
+				expression = MADQLSQLiteIdentifier([NSString stringWithFormat: @"o%lu", (unsigned long)outputIndex]);
+				kind = MADQLAggregateOutputKind(output.aggregate,
+												kindsByAlias[output.inputAlias][output.fieldName].integerValue);
+				break;
+			}
+			outputIndex++;
+		}
+		if (expression == nil) {
+			expression = expressionFor(ordering.inputAlias, ordering.fieldName);
+			kind = kindsByAlias[ordering.inputAlias][ordering.fieldName].integerValue;
+		}
+		[orders addObject: [NSString stringWithFormat: @"%@ %@", MADQLOrderedExpression(expression, kind),
 							ordering.ascending ? @"ASC" : @"DESC"]];
 	}
 

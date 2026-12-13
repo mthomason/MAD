@@ -34,7 +34,19 @@ typedef NS_ENUM(NSInteger, MADQLDriverFamily) {
 								 port:(NSInteger)port
 							 database:(nullable NSString *)database
 							 instance:(nullable NSString *)instance
-							 filePath:(nullable NSString *)filePath NS_DESIGNATED_INITIALIZER;
+							 filePath:(nullable NSString *)filePath;
+
+- (instancetype)initWithLogicalName:(NSString *)logicalName
+						  driverToken:(NSString *)driverToken
+								 host:(nullable NSString *)host
+								 port:(NSInteger)port
+							 database:(nullable NSString *)database
+							 instance:(nullable NSString *)instance
+							 filePath:(nullable NSString *)filePath
+						transportMode:(nullable NSString *)transportMode
+						   serverName:(nullable NSString *)serverName
+						  trustPolicy:(nullable NSString *)trustPolicy
+							   caPath:(nullable NSString *)caPath NS_DESIGNATED_INITIALIZER;
 - (instancetype)init NS_UNAVAILABLE;
 + (instancetype)new NS_UNAVAILABLE;
 
@@ -47,6 +59,10 @@ typedef NS_ENUM(NSInteger, MADQLDriverFamily) {
 @property (readonly, copy, nonatomic, nullable) NSString *database;
 @property (readonly, copy, nonatomic, nullable) NSString *instance;
 @property (readonly, copy, nonatomic, nullable) NSString *filePath;
+@property (readonly, copy, nonatomic) NSString *transportMode;
+@property (readonly, copy, nonatomic, nullable) NSString *transportServerName;
+@property (readonly, copy, nonatomic) NSString *transportTrustPolicy;
+@property (readonly, copy, nonatomic, nullable) NSString *transportCAPath;
 
 @property (readonly, nonatomic) MADQLDriverFamily family;
 @property (readonly, nonatomic) BOOL requiresCredentials;

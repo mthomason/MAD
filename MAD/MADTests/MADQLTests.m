@@ -363,6 +363,149 @@ static NSString *MADQLDiagnosticCode(NSString *text) {
 	XCTAssertEqualObjects(result.rows[1][1], @"1.25");
 }
 
+- (void)testDecimalAggregateRejectsUnrepresentableInput {
+	NSURL *billing = MADQLCreateSQLiteFile(@"bad-decimal.sqlite3", @[
+		@"CREATE TABLE Invoice (Total TEXT);",
+		@"INSERT INTO Invoice VALUES ('1.25'), ('not-a-number');",
+	]);
+	MADQLProgram *program = MADQLParseOrFail(
+		@"MADQL 1; SOURCE s; QUERY q ON s AS SELECT SUM(Invoice.Total) AS total FROM Invoice; ROOT q;");
+	MADQLSourceDescriptor *source = MADQLSQLiteSource(@"s", billing);
+	MADQLTestProvider *provider = [[MADQLTestProvider alloc] init];
+	provider.urls = @{ @"s": billing };
+	MADQLExecutor *executor = [[MADQLExecutor alloc] initWithProgram: program
+															  bindings: @{ @"s": source }
+															  provider: provider
+															   options: nil];
+	NSError *error = nil;
+	XCTAssertNil([executor executeWithError: &error]);
+	XCTAssertEqualObjects(error.domain, MADQLErrorDomain);
+	XCTAssertEqualObjects(error.userInfo[MADQLDiagnosticCodeErrorKey], @"E_UNREPRESENTABLE");
+	XCTAssertTrue([error.localizedDescription rangeOfString: @"decimal"].location != NSNotFound);
+}
+
+- (void)testDecimalAggregateRejectsPrecisionOverloadAndOverflow {
+	NSString *wide = @"99999999999999999999999999999999999999";	// 38 nines
+	NSMutableString *insert = [NSMutableString stringWithString: @"INSERT INTO Invoice VALUES "];
+	for (NSUInteger i = 0; i < 10; i++) {
+		[insert appendFormat: @"%@('%@')", i == 0 ? @"" : @", ", wide];
+	}
+	[insert appendString: @";"];
+	NSURL *billing = MADQLCreateSQLiteFile(@"overflow-decimal.sqlite3", @[
+		@"CREATE TABLE Invoice (Total TEXT);",
+		insert,
+	]);
+	MADQLProgram *program = MADQLParseOrFail(
+		@"MADQL 1; SOURCE s; QUERY q ON s AS SELECT SUM(Invoice.Total) AS total FROM Invoice; ROOT q;");
+	MADQLSourceDescriptor *source = MADQLSQLiteSource(@"s", billing);
+	MADQLTestProvider *provider = [[MADQLTestProvider alloc] init];
+	provider.urls = @{ @"s": billing };
+	MADQLExecutor *executor = [[MADQLExecutor alloc] initWithProgram: program
+															  bindings: @{ @"s": source }
+															  provider: provider
+															   options: nil];
+	NSError *error = nil;
+	XCTAssertNil([executor executeWithError: &error]);
+	XCTAssertEqualObjects(error.userInfo[MADQLDiagnosticCodeErrorKey], @"E_UNREPRESENTABLE");
+
+	NSURL *tooWide = MADQLCreateSQLiteFile(@"precision-decimal.sqlite3", @[
+		@"CREATE TABLE Invoice (Total TEXT);",
+		@"INSERT INTO Invoice VALUES ('123456789012345678901234567890123456789');",	// 39 digits
+	]);
+	MADQLProgram *wideProgram = MADQLParseOrFail(
+		@"MADQL 1; SOURCE s; QUERY q ON s AS SELECT SUM(Invoice.Total) AS total FROM Invoice; ROOT q;");
+	MADQLSourceDescriptor *wideSource = MADQLSQLiteSource(@"s", tooWide);
+	MADQLTestProvider *wideProvider = [[MADQLTestProvider alloc] init];
+	wideProvider.urls = @{ @"s": tooWide };
+	MADQLExecutor *wideExecutor = [[MADQLExecutor alloc] initWithProgram: wideProgram
+																 bindings: @{ @"s": wideSource }
+																 provider: wideProvider
+																  options: nil];
+	error = nil;
+	XCTAssertNil([wideExecutor executeWithError: &error]);
+	XCTAssertEqualObjects(error.userInfo[MADQLDiagnosticCodeErrorKey], @"E_UNREPRESENTABLE");
+}
+
+- (void)testAggregateOrderingUsesTheAggregateOutput {
+	NSURL *billing = MADQLCreateSQLiteFile(@"ordered-aggregate.sqlite3", @[
+		@"CREATE TABLE Invoice (Customer TEXT, Total TEXT);",
+		@"INSERT INTO Invoice VALUES ('small', '1'), ('large', '9'), ('large', '8'), ('medium', '5');",
+	]);
+	MADQLProgram *program = MADQLParseOrFail(
+		@"MADQL 1; SOURCE s; QUERY q ON s AS SELECT Invoice.Customer AS customer, "
+		@"SUM(Invoice.Total) AS total FROM Invoice GROUP BY Invoice.Customer ORDER BY Invoice.Total DESC; ROOT q;");
+	MADQLSourceDescriptor *source = MADQLSQLiteSource(@"s", billing);
+	MADQLTestProvider *provider = [[MADQLTestProvider alloc] init];
+	provider.urls = @{ @"s": billing };
+	MADQLExecutor *executor = [[MADQLExecutor alloc] initWithProgram: program
+															  bindings: @{ @"s": source }
+															  provider: provider
+															   options: nil];
+	NSError *error = nil;
+	MADQueryResult *result = [executor executeWithError: &error];
+	XCTAssertNotNil(result, @"%@", error);
+	XCTAssertEqual(result.rowCount, 3);
+	XCTAssertEqualObjects(result.rows[0][0], @"large");
+	XCTAssertEqualObjects(result.rows[0][1], @"17");
+	XCTAssertEqualObjects(result.rows[1][0], @"medium");
+	XCTAssertEqualObjects(result.rows[1][1], @"5");
+	XCTAssertEqualObjects(result.rows[2][0], @"small");
+	XCTAssertEqualObjects(result.rows[2][1], @"1");
+}
+
+- (void)testNullDecimalAggregatesStayNullAndAverageRounds {
+	NSURL *billing = MADQLCreateSQLiteFile(@"null-decimal.sqlite3", @[
+		@"CREATE TABLE Invoice (GroupName TEXT, Total TEXT);",
+		@"INSERT INTO Invoice VALUES ('a', '1'), ('a', '2'), ('a', '2'), ('empty', NULL);",
+	]);
+	MADQLProgram *program = MADQLParseOrFail(
+		@"MADQL 1; SOURCE s; QUERY q ON s AS SELECT Invoice.GroupName AS name, "
+		@"SUM(Invoice.Total) AS total, AVG(Invoice.Total) AS average, MIN(Invoice.Total) AS low, MAX(Invoice.Total) AS high "
+		@"FROM Invoice GROUP BY Invoice.GroupName ORDER BY Invoice.GroupName; ROOT q;");
+	MADQLSourceDescriptor *source = MADQLSQLiteSource(@"s", billing);
+	MADQLTestProvider *provider = [[MADQLTestProvider alloc] init];
+	provider.urls = @{ @"s": billing };
+	MADQLExecutor *executor = [[MADQLExecutor alloc] initWithProgram: program
+															  bindings: @{ @"s": source }
+															  provider: provider
+															   options: nil];
+	NSError *error = nil;
+	MADQueryResult *result = [executor executeWithError: &error];
+	XCTAssertNotNil(result, @"%@", error);
+	XCTAssertEqual(result.rowCount, 2);
+	XCTAssertEqualObjects(result.rows[0][0], @"a");
+	XCTAssertEqualObjects(result.rows[0][1], @"5");
+	XCTAssertEqualObjects(result.rows[0][2], @"1.666667");
+	XCTAssertEqualObjects(result.rows[0][3], @"1");
+	XCTAssertEqualObjects(result.rows[0][4], @"2");
+	XCTAssertEqualObjects(result.rows[1][0], @"empty");
+	for (NSUInteger column = 1; column < 5; column++) {
+		XCTAssertEqualObjects(result.rows[1][column], [NSNull null]);
+	}
+}
+
+- (void)testQuotedDottedIdentifiersStayOneName {
+	NSURL *billing = MADQLCreateSQLiteFile(@"dotted.sqlite3", @[
+		@"CREATE TABLE \"sales.orders\" (\"id\" INTEGER, \"order.total\" TEXT);",
+		@"INSERT INTO \"sales.orders\" VALUES (1, '10.00');",
+	]);
+	MADQLProgram *program = MADQLParseOrFail(
+		@"MADQL 1; SOURCE s; QUERY q ON s AS SELECT \"sales.orders\".\"order.total\" AS amount "
+		@"FROM \"sales.orders\" WHERE \"sales.orders\".\"id\" = 1; ROOT q;");
+	MADQLSourceDescriptor *source = MADQLSQLiteSource(@"s", billing);
+	MADQLTestProvider *provider = [[MADQLTestProvider alloc] init];
+	provider.urls = @{ @"s": billing };
+	MADQLExecutor *executor = [[MADQLExecutor alloc] initWithProgram: program
+															  bindings: @{ @"s": source }
+															  provider: provider
+															   options: nil];
+	NSError *error = nil;
+	MADQueryResult *result = [executor executeWithError: &error];
+	XCTAssertNotNil(result, @"dotted names must be quoted explicitly: %@", error);
+	XCTAssertEqual(result.rowCount, 1);
+	XCTAssertEqualObjects(result.rows[0][0], @"10.00");
+}
+
 - (void)testRowCeilingFailsWithoutPartialSuccess {
 	NSURL *billing = MADQLCreateSQLiteFile(@"limit.sqlite3", @[
 		@"CREATE TABLE Invoice (InvoiceId INTEGER);",

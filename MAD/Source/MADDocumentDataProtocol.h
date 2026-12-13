@@ -61,6 +61,14 @@ NS_ASSUME_NONNULL_BEGIN
 
 @end
 
+/// In-process transport policy for a refresh.  The portable credential row does
+/// not carry secrets or transport policy; the CLI installs this for one refresh.
+@protocol MADDocumentTransportConfiguration <NSObject>
+- (void)setTransportConfiguration:(NSDictionary<NSString *, id> *)configuration
+			   forQueryIdentifier:(int64_t)queryIdentifier;
+- (nullable NSDictionary<NSString *, id> *)transportConfigurationForQueryIdentifier:(int64_t)queryIdentifier;
+@end
+
 @protocol MADDocumentDataProtocol <NSObject>
 @required
 

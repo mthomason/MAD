@@ -14,6 +14,19 @@
 
 @protocol MADConnectionsPropertiesProtocol;
 
+/// The transport policy a driver connection must honor.  Values use the endpoint
+/// vocabulary: verify-full, verify-ca, require, prefer, allow, disable, plaintext.
+@protocol MADDatabaseTransportConfiguration <NSObject>
+@property (copy, nonatomic, nullable) NSString *transportMode;
+@property (copy, nonatomic, nullable) NSString *transportServerName;
+@property (copy, nonatomic, nullable) NSString *transportTrustPolicy;
+@property (copy, nonatomic, nullable) NSString *transportCAPath;
+@end
+
+FOUNDATION_EXPORT NSString * const MADDatabaseTransportUnsupportedErrorKey;
+FOUNDATION_EXPORT BOOL MADDatabaseTransportModeVerifies(NSString * _Nullable mode);
+FOUNDATION_EXPORT BOOL MADDatabaseTransportModeEncrypts(NSString * _Nullable mode);
+
 @protocol MADDatabaseConnectionConstructors <NSObject>
 @optional
 	+ (instancetype)newDatabaseConnection:(NSObject<MADConnectionsPropertiesProtocol> *)credentials;

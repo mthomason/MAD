@@ -95,4 +95,17 @@
 	@throw [NSException exceptionWithName:NSInternalInconsistencyException reason:reason userInfo:nil];
 }
 
+
+NSString * const MADDatabaseTransportUnsupportedErrorKey = @"MADDatabaseTransportUnsupported";
+
+BOOL MADDatabaseTransportModeVerifies(NSString *mode) {
+	NSString *value = mode.lowercaseString;
+	return [value isEqualToString: @"verify-full"] || [value isEqualToString: @"verify-ca"];
+}
+
+BOOL MADDatabaseTransportModeEncrypts(NSString *mode) {
+	NSString *value = mode.lowercaseString;
+	return [value isEqualToString: @"verify-full"] || [value isEqualToString: @"verify-ca"] ||
+		   [value isEqualToString: @"require"];
+}
 @end

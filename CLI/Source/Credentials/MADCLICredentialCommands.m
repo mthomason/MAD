@@ -481,6 +481,10 @@ static MADCLIOutcome *MADCLIAddCommand(MADCLIContext *context, NSError **error) 
 		if (error) *error = MADCLIUsageError(@"A SQLite source needs no credential.");
 		return nil;
 	}
+	NSMutableDictionary<NSString *, MADQLSourceDescriptor *> *overridden =
+		[@{ source.logicalName: source } mutableCopy];
+	if (!MADCLIApplyTransportOverrides(context, overridden, @[ source.logicalName ], error)) return nil;
+	source = overridden[source.logicalName];
 
 	NSError *endpointError = nil;
 	MADEndpointDescriptor *endpoint = MADCLIEndpointForSource(source, &endpointError);
@@ -995,7 +999,12 @@ void MADCLIRegisterCredentialCommands(MADCLICommandRegistry *registry) {
 	NSMutableArray *addOptions = [NSMutableArray arrayWithObject: MADCLIBindingsOption()];
 	[addOptions addObject: MADCLISourceOption()];
 	[addOptions addObjectsFromArray: MADCLIInputOptions()];
-	spec.options = addOptions; spec.function = MADCLIAddCommand;
+	[addOptions addObject: [MADCLIOptionSpec value: @"transport" summary: @"TLS policy to bind: verify-full, verify-ca, require, prefer, allow or disable"]];
+	[addOptions addObject: [MADCLIOptionSpec value: @"server-name" summary: @"The server name the certificate must match"]];
+	[addOptions addObject: [MADCLIOptionSpec value: @"trust" summary: @"The certificate trust policy (system)"]];
+	[addOptions addObject: [MADCLIOptionSpec value: @"ca" summary: @"A CA bundle file to trust"]];
+	spec.options = addOptions; spec.requiredOptions = @[ @"source" ];
+	spec.function = MADCLIAddCommand;
 	[registry registerSpec: spec];
 
 	spec = [[MADCLICommandSpec alloc] init];
@@ -1077,6 +1086,7 @@ void MADCLIRegisterCredentialCommands(MADCLICommandRegistry *registry) {
 	spec.summaryId = @"cli.command.credentials.template.summary"; spec.effect = @"create";
 	spec.operandNames = @[ @"DOC" ]; spec.maximumOperands = 1;
 	spec.options = @[ MADCLIBindingsOption(), [MADCLIOptionSpec value: @"out" summary: @"Destination map file"] ];
+	spec.requiredOptions = @[ @"out" ];
 	spec.function = MADCLITemplateCommand;
 	[registry registerSpec: spec];
 }

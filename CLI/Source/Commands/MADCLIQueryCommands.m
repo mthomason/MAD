@@ -217,6 +217,18 @@
 
 #pragma mark - Connection factory and provider
 
+static MADDatabaseConnection *MADCLIConfigureTransport(MADDatabaseConnection *connection,
+												   MADQLSourceDescriptor *source) {
+	if (connection != nil && [connection conformsToProtocol: @protocol(MADDatabaseTransportConfiguration)]) {
+		id <MADDatabaseTransportConfiguration> transport = (id)connection;
+		transport.transportMode = source.transportMode;
+		transport.transportServerName = source.transportServerName;
+		transport.transportTrustPolicy = source.transportTrustPolicy;
+		transport.transportCAPath = source.transportCAPath;
+	}
+	return connection;
+}
+
 static MADDatabaseConnection *MADCLIConnectionForSource(MADQLSourceDescriptor *source, NSError **error) {
 	if (source.isSQLite) {
 		NSFileManager *fileManager = [NSFileManager defaultManager];
@@ -230,20 +242,20 @@ static MADDatabaseConnection *MADCLIConnectionForSource(MADQLSourceDescriptor *s
 		return [[MADDatabaseConnectionSqlite3 alloc] initWithUrl: [NSURL fileURLWithPath: source.filePath]];
 	}
 	if ([source.driverToken isEqualToString: @"mysql"]) {
-		return [[MADDatabaseConnectionMySql alloc] initWithHost: source.host
-													  database: source.database
-													   andPort: source.port];
+		return MADCLIConfigureTransport([[MADDatabaseConnectionMySql alloc] initWithHost: source.host
+																				database: source.database
+																				andPort: source.port], source);
 	}
 	if ([source.driverToken isEqualToString: @"postgres"]) {
-		return [[MADDatabaseConnectionPostgres alloc] initWithHost: source.host
-														  database: source.database
-														   andPort: source.port];
+		return MADCLIConfigureTransport([[MADDatabaseConnectionPostgres alloc] initWithHost: source.host
+																				   database: source.database
+																					andPort: source.port], source);
 	}
 	if ([source.driverToken isEqualToString: @"sqlserver"]) {
-		return [[MADDatabaseConnectionSQLServer alloc] initWithHost: source.host
-															 server: source.instance ?: source.host
-														   database: source.database
-															andPort: source.port];
+		return MADCLIConfigureTransport([[MADDatabaseConnectionSQLServer alloc] initWithHost: source.host
+																					 server: source.instance ?: source.host
+																				   database: source.database
+																					andPort: source.port], source);
 	}
 	if (error) *error = MADQLErrorMake(MADQLErrorUnsupported, @"E_UNSUPPORTED",
 									   [NSString stringWithFormat: @"The driver '%@' is not available.", source.driverToken],
@@ -294,10 +306,7 @@ static MADDatabaseConnection *MADCLIConnectionForSource(MADQLSourceDescriptor *s
 									 credentals: self.credentials[source.logicalName]
 								connectionError: &connectError];
 	if (dbconn == nil) {
-		if (error) *error = MADQLErrorMake(MADQLErrorSource, @"E_SOURCE",
-										   [NSString stringWithFormat: @"The source '%@' could not connect: %@",
-											source.logicalName, connectError.localizedDescription ?: @"unknown error"],
-										   @"connect", source.logicalName, nil);
+		if (error) *error = MADQLErrorWithConnectionFailure(connectError, source.logicalName);
 		return nil;
 	}
 	self.databases[source.logicalName] = database;
@@ -338,7 +347,6 @@ static MADDatabaseConnection *MADCLIConnectionForSource(MADQLSourceDescriptor *s
 
 - (void)closeAll {
 	for (NSString *name in self.databases) {
-		if ([self.sources[name].driverToken isEqualToString: @"sqlserver"]) continue;
 		MADDatabase *database = self.databases[name];
 		if ([database respondsToSelector: @selector(closeConnection:)]) {
 			[database closeConnection: self.connections[name]];
@@ -1344,7 +1352,7 @@ void MADCLIRegisterQueryCommands(MADCLICommandRegistry *registry) {
 	spec = [[MADCLICommandSpec alloc] init];
 	spec.path = @"sources list"; spec.group = @"Discover"; spec.summary = @"List logical source names and driver tokens";
 	spec.summaryId = @"cli.command.sources.list.summary"; spec.effect = @"offline";
-	spec.options = versionOptions; spec.maximumOperands = 0;
+	spec.options = versionOptions; spec.requiredOptions = @[ @"bindings" ]; spec.maximumOperands = 0;
 	spec.function = MADCLISourcesListCommand;
 	[registry registerSpec: spec];
 
@@ -1352,7 +1360,8 @@ void MADCLIRegisterQueryCommands(MADCLICommandRegistry *registry) {
 	spec.path = @"sources show"; spec.group = @"Discover"; spec.summary = @"Show a sanitized endpoint and its fingerprint";
 	spec.summaryId = @"cli.command.sources.show.summary"; spec.effect = @"offline";
 	spec.operandNames = @[ @"NAME" ]; spec.minimumOperands = 1; spec.maximumOperands = 1;
-	spec.options = versionOptions; spec.function = MADCLISourcesShowCommand;
+	spec.options = versionOptions; spec.requiredOptions = @[ @"bindings" ];
+	spec.function = MADCLISourcesShowCommand;
 	[registry registerSpec: spec];
 
 	NSMutableArray<MADCLIOptionSpec *> *sourcesLiveOptions = [NSMutableArray array];
@@ -1366,6 +1375,7 @@ void MADCLIRegisterQueryCommands(MADCLICommandRegistry *registry) {
 	spec.summaryId = @"cli.command.sources.test.summary"; spec.effect = @"connect";
 	spec.operandNames = @[ @"NAME" ]; spec.minimumOperands = 1; spec.maximumOperands = 1;
 	spec.options = sourcesLiveOptions;
+	spec.requiredOptions = @[ @"bindings" ];
 	spec.function = MADCLISourcesTestCommand;
 	[registry registerSpec: spec];
 
@@ -1376,7 +1386,7 @@ void MADCLIRegisterQueryCommands(MADCLICommandRegistry *registry) {
 	spec.path = @"sources schema"; spec.group = @"Discover"; spec.summary = @"Read a source's live tables, fields and types";
 	spec.summaryId = @"cli.command.sources.schema.summary"; spec.effect = @"metadata";
 	spec.operandNames = @[ @"NAME" ]; spec.minimumOperands = 1; spec.maximumOperands = 1;
-	spec.options = schemaOptions;
+	spec.options = schemaOptions; spec.requiredOptions = @[ @"bindings" ];
 	spec.function = MADCLISourcesSchemaCommand;
 	[registry registerSpec: spec];
 
