@@ -302,7 +302,18 @@ expect_contains compose-rows '"rowCount":3' compose-result.out
 expect_contains compose-null 'null' compose-result.out
 expect_exit compose-emit 0 "${MAD}" madql emit combined.mad --out combined.madql
 # A structural change to the composed query graph is refused, not ignored.
-sed -E '0,/ AS [a-zA-Z_][a-zA-Z0-9_]*/s// AS changed_key/' combined.madql > changed.madql
+# Flip the root join kind; the program stays valid but the plan is not the same.
+python3 -I - combined.madql changed.madql <<'PYCHANGE'
+import sys
+text = open(sys.argv[1]).read()
+if " LEFT JOIN " in text:
+    changed = text.replace(" LEFT JOIN ", " INNER JOIN ", 1)
+elif " INNER JOIN " in text:
+    changed = text.replace(" INNER JOIN ", " LEFT JOIN ", 1)
+else:
+    raise SystemExit("no join to change")
+open(sys.argv[2], 'w').write(changed)
+PYCHANGE
 expect_exit compose-structural 6 "${MAD}" madql apply changed.madql --against combined.mad \
 	--out structural.mad --json
 expect_contains compose-structural-code 'E_UNSUPPORTED' compose-structural.out
