@@ -289,6 +289,25 @@ BOOL MADCLIWriteGenerationManifest(id<MADDocumentDataProtocol> document, NSStrin
 		};
 	}
 
+	// The receipt is the commit point, so the rows it names must be durable
+	// first; the result table commits with synchronous=OFF while it is being
+	// built.  Sync every row database before the receipt can be written.
+	NSMutableArray<MADDataResult *> *results = [NSMutableArray arrayWithObject: root];
+	for (NSNumber *queryIdentifier in document.nodeResults) {
+		MADDataResult *node = document.nodeResults[queryIdentifier];
+		if (node != nil) [results addObject: node];
+	}
+	for (MADDataResult *result in results) {
+		NSString *rowPath = result.rowDatabaseURL.path;
+		if (rowPath.length == 0) continue;
+		if (!MADCLISyncPath(rowPath, NO)) {
+			if (error) *error = MADQLErrorMake(MADQLErrorOutput, @"E_GENERATION",
+											   @"The result rows could not be flushed before publication.",
+											   @"refresh", nil, nil);
+			return NO;
+		}
+	}
+
 	NSMutableArray *sources = [NSMutableArray array];
 	for (RptqDatabase *database in document.activeDocumentModel.hasDatabaseSchemas) {
 		[sources addObject: MADCLIEndpointObjectForDatabase(database)];
@@ -470,7 +489,12 @@ static BOOL MADCLIValidateReceiptDocument(id<MADDocumentDataProtocol> document,
 		return NO;
 	}
 	for (NSString *key in nodes) {
-		NSDictionary *node = nodes[key];
+		id nodeValue = nodes[key];
+		if (![nodeValue isKindOfClass: [NSDictionary class]]) {
+			if (error) *error = MADCLIReceiptError(@"The generation receipt has an invalid node entry.");
+			return NO;
+		}
+		NSDictionary *node = nodeValue;
 		NSString *token = node[@"generation"];
 		if (![token isKindOfClass: [NSString class]] || [tokens containsObject: token]) {
 			if (error) *error = MADCLIReceiptError(@"The generation receipt has a duplicate or invalid node generation.");

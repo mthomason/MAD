@@ -294,8 +294,16 @@ BOOL MADCLIRefreshWithReceipt(id<MADDocumentDataProtocol> document,
 		// pair back so every reader keeps the prior generation.
 		NSError *stableRestoreError = nil;
 		NSError *manifestRestoreError = nil;
-		BOOL stableRestored = MADCLIRestoreData(stableURL, stableSnapshot, hadStable, &stableRestoreError);
-		BOOL manifestRestored = MADCLIRestoreData(manifestURL, manifestSnapshot, hadManifest, &manifestRestoreError);
+		BOOL stableRestored = YES;
+		BOOL manifestRestored = YES;
+		NSString *attempted = document.currentResult.identifier;
+		BOOL foreignPublication = !MADCLIStableUnchanged(stableURL, stableSnapshot, hadStable) &&
+								  (attempted.length == 0 ||
+								   !MADCLIStableReferencesGeneration(stableURL, attempted));
+		if (!foreignPublication) {
+			stableRestored = MADCLIRestoreData(stableURL, stableSnapshot, hadStable, &stableRestoreError);
+			manifestRestored = MADCLIRestoreData(manifestURL, manifestSnapshot, hadManifest, &manifestRestoreError);
+		}
 		BOOL rollbackFailed = !stableRestored || !manifestRestored;
 		MADCLIUnlockPublication(lockDescriptor);
 		MADCLICloseDescriptor(lockDescriptor);

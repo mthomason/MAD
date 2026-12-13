@@ -64,8 +64,10 @@ NSDictionary * MADCLIBuildInfo(void) {
 }
 
 static id MADCLIIdentityValue(NSDictionary *info, NSString *key) {
+	// The version contract types these as strings; a build with no plist has no
+	// identity to name, which is an empty string, not JSON null.
 	id value = info[key];
-	return value ?: [NSNull null];
+	return [value isKindOfClass: [NSString class]] ? value : @"";
 }
 
 NSDictionary * MADCLIEngineInfoDictionary(void) {

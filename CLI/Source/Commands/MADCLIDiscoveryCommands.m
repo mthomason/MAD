@@ -317,6 +317,7 @@ static NSDictionary *MADCLISuccessSchema(MADCLICommandSpec *spec) {
 		properties[@"path"] = @{ @"type": @"string" };
 		properties[@"format"] = @{ @"type": @"string" };
 		properties[@"bytes"] = @{ @"type": @"integer", @"minimum": @0 };
+		[required addObjectsFromArray: @[ @"path", @"format", @"bytes" ]];
 	} else if ([path isEqualToString: @"write"]) {
 		properties[@"path"] = @{ @"type": @"string" };
 		properties[@"bytes"] = @{ @"type": @"integer", @"minimum": @0 };
@@ -454,11 +455,33 @@ static NSDictionary *MADCLICommandContract(MADCLICommandSpec *spec) {
 	NSMutableArray *mutuallyExclusive = [NSMutableArray arrayWithObject: @[ @"quiet", @"verbose" ]];
 	NSMutableArray *authModes = [NSMutableArray array];
 	for (NSString *name in @[ @"store", @"credential-map", @"prompt", @"credentials-stdin", @"password-stdin" ]) {
+		// On the credentials commands --store is the destination store, not a
+		// source of secrets, so it is not one of the input modes.
+		if ([spec.path hasPrefix: @"credentials "] && [name isEqualToString: @"store"]) continue;
 		if (properties[name] != nil) [authModes addObject: name];
 	}
 	if (authModes.count > 1) [mutuallyExclusive addObject: authModes];
+	if (properties[@"bindings"] != nil && properties[@"against"] != nil) {
+		[mutuallyExclusive addObject: @[ @"bindings", @"against" ]];
+	}
+	if (properties[@"query"] != nil && properties[@"root"] != nil) {
+		[mutuallyExclusive addObject: @[ @"query", @"root" ]];
+	}
 	if (properties[@"cached"] != nil && properties[@"generation"] != nil) {
 		[mutuallyExclusive addObject: @[ @"cached", @"generation" ]];
+	}
+	if ([spec.path isEqualToString: @"export"]) {
+		// A cached or pinned export does not connect, so every connection option
+		// is inconsistent with it.
+		NSArray *connectionOptions = @[ @"store", @"prompt", @"credentials-stdin", @"password-stdin",
+										@"user", @"expect-endpoint", @"transport", @"server-name",
+										@"trust", @"ca", @"credential-map", @"credential-dir" ];
+		for (NSString *pinned in @[ @"cached", @"generation" ]) {
+			if (properties[pinned] == nil) continue;
+			for (NSString *name in connectionOptions) {
+				if (properties[name] != nil) [mutuallyExclusive addObject: @[ pinned, name ]];
+			}
+		}
 	}
 	NSDictionary *input = @{
 		@"$schema": @"https://json-schema.org/draft/2020-12/schema",
@@ -482,6 +505,12 @@ static NSDictionary *MADCLICommandContract(MADCLICommandSpec *spec) {
 	// credentials check's source statuses), so type them on the failure too.
 	for (NSString *key in success[@"properties"]) {
 		if (failureProperties[key] == nil) failureProperties[key] = success[@"properties"][key];
+	}
+	if ([spec.path isEqualToString: @"export"]) {
+		// A render failure still reports the generation that was committed (or
+		// null when there was none).
+		failureProperties[@"available"] = @{ @"anyOf": @[ MADCLIGenerationObjectSchema(),
+														  @{ @"type": @"null" } ] };
 	}
 	NSDictionary *failure = @{
 		@"$schema": @"https://json-schema.org/draft/2020-12/schema",
@@ -908,7 +937,7 @@ static MADCLIOutcome *MADCLIDoctorCommand(MADCLIContext *context, NSError **erro
 				for (RptqDatabase *database in model.hasDatabaseSchemas) queryCount += database.hasQueries.count;
 				body[@"document"] = @{ @"path": path, @"status": @"readable",
 									  @"queries": @(queryCount),
-									  @"composed": @(model.rootQuery != nil) };
+									  @"composed": model.rootQuery != nil ? @YES : @NO };
 				[checks addObject: @{ @"id": @"document", @"status": @"ok", @"detail": @"readable" }];
 			} @catch (NSException *exception) {
 				body[@"document"] = @{ @"path": path, @"status": @"unreadable",

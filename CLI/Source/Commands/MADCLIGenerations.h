@@ -20,9 +20,8 @@
 NS_ASSUME_NONNULL_BEGIN
 
 /// Write the receipt for the generation the document currently publishes.
-/// A document that has never refreshed, or a platform whose document cannot
-/// retain a column map, returns YES with no manifest (the cache remains the
-/// latest-only fallback).  The write is atomic.
+/// A document with no current result cannot be receipted and fills `error`;
+/// the caller rolls the publication back.  The write is atomic.
 FOUNDATION_EXPORT BOOL MADCLIWriteGenerationManifest(id<MADDocumentDataProtocol> document,
 													 NSString * _Nullable definitionFingerprint,
 													 NSError * _Nullable * _Nullable error);
@@ -37,8 +36,9 @@ MADCLIReadGenerationManifest(id<MADDocumentDataProtocol> document,
 FOUNDATION_EXPORT BOOL MADCLIDocumentSupportsGenerationReceipts(id<MADDocumentDataProtocol> document);
 
 typedef NS_ENUM(NSInteger, MADCLIReceiptState) {
-	/// No receipt and no retained modern generation files: a genuine pre-receipt
-	/// cache, which may be read as the latest-only legacy publication.
+	/// No receipt: a pre-receipt cache, including a release-era composed one with
+	/// retained node maps.  Its root may be read as latest-only; pinned and node
+	/// reads fail closed.
 	MADCLIReceiptStateLegacy = 0,
 	/// A receipt exists and passed schema, consistency and definition checks.
 	MADCLIReceiptStateValid,
@@ -49,8 +49,7 @@ typedef NS_ENUM(NSInteger, MADCLIReceiptState) {
 
 /// Reads and structurally validates the receipt.  A malformed, truncated,
 /// unsupported, incomplete, or inconsistent receipt fills `error`; it is never
-/// downgraded to a legacy cache.  A missing receipt is legacy only when no
-/// retained generation file exists beside the cache.
+/// downgraded to a legacy cache.  A missing receipt is always the legacy state.
 FOUNDATION_EXPORT MADCLIReceiptState MADCLIReadReceipt(id<MADDocumentDataProtocol> document,
 													   NSDictionary * _Nullable * _Nullable manifest,
 													   NSError * _Nullable * _Nullable error);

@@ -50,6 +50,9 @@ run() {
 	local name="$1" expected="$2"
 	shift 2
 	local out="${WORK}/${name}.out" err="${WORK}/${name}.err"
+	# A failed run must not leave the previous command's output where the
+	# contains checks would read it as this command's.
+	rm -f "${WORK}/last.out" "${WORK}/last.err"
 	"${MAD}" "$@" >"${out}" 2>"${err}"
 	local status=$?
 	if [[ "${status}" -eq "${expected}" ]]; then
@@ -395,9 +398,24 @@ cp "${REPO_ROOT}/Samples/Reports/Chinook-Composition.mad" "${WORK}/composition.m
 if [[ -f "${REPO_ROOT}/Samples/Reports/chinook.sqlite3" ]]; then
 	cp "${REPO_ROOT}/Samples/Reports/chinook.sqlite3" "${WORK}/chinook.sqlite3"
 fi
+# A malformed node value is a receipt failure, not an Objective-C exception.
+cp "${RECEIPT}" "${WORK}/receipt-good-nodes.json"
+sed 's/"nodes":{/"nodes":{"2":"oops",/' "${RECEIPT}" > "${WORK}/receipt-bad-node.json"
+cp "${WORK}/receipt-bad-node.json" "${RECEIPT}"
+run receipt-bad-node 4 result "${WORK}/chinook.mad" --json
+contains receipt-bad-node-code "${WORK}/last.out" '"code":"E_GENERATION"'
+cp "${WORK}/receipt-good-nodes.json" "${RECEIPT}"
+
 run refresh-composition 0 refresh "${WORK}/composition.mad"
 COMPOSE_CACHE="$(cache_dir_of "${WORK}/composition.mad")"
 COMPOSE_RECEIPT="${COMPOSE_CACHE}/generation.json"
+COMPOSE_NODE_TOKEN="$(grep -o '"2":{"generation":"[^"]*"' "${COMPOSE_RECEIPT}" 2>/dev/null | sed 's/.*"generation":"\([^"]*\)"/\1/' | head -1)"
+if [[ -n "${COMPOSE_NODE_TOKEN}" ]]; then
+	run result-node-max-age 0 result "${WORK}/composition.mad" --query 2 \
+		--generation "${COMPOSE_NODE_TOKEN}" --max-age-seconds 600 --json
+else
+	fail result-node-max-age "no node generation in the receipt"
+fi
 if grep -q '"2":{' "${COMPOSE_RECEIPT}" 2>/dev/null && grep -q '"3":{' "${COMPOSE_RECEIPT}" 2>/dev/null; then
 	pass composition-receipt-nodes
 else
@@ -409,6 +427,17 @@ contains result-composition-node-generation "${WORK}/last.out" '"generation":"'
 # Export preflight happens before the live refresh.  A bad destination must
 # leave the existing generation untouched.
 GEN_BEFORE_EXPORT="$(generation_of "${WORK}/chinook.mad")"
+# A row result written to the document path would destroy the source; the same
+# destination guard the exporters use must run before the write.
+cp "${WORK}/chinook.mad" "${WORK}/chinook-intact.mad"
+run result-same-path 1 result "${WORK}/chinook.mad" --out "${WORK}/chinook.mad" --json
+contains result-same-path-code "${WORK}/last.out" '"code":"E_USAGE"'
+if cmp -s "${WORK}/chinook.mad" "${WORK}/chinook-intact.mad"; then
+	pass result-same-path-intact
+else
+	fail result-same-path-intact "the document was overwritten"
+fi
+
 run export-same-path 1 export "${WORK}/chinook.mad" --format csv --out "${WORK}/chinook.mad" --json
 contains export-same-path-code "${WORK}/last.out" '"code":"E_USAGE"'
 # The legacy argv shape (no --json) takes a different dispatcher but must refuse
@@ -459,6 +488,44 @@ if [[ ! -e "${WORK}/render-failure.csv" ]]; then
 else
 	fail export-render-failure-no-file "the failed export wrote a file"
 fi
+
+# --- Transport capability refusals ----------------------------------------
+# These happen before the driver opens a socket, so they are real tests on a
+# host with no database servers.
+mkdir -p "${WORK}/transport"
+cat > "${WORK}/transport/refusal.madql" <<'EOF'
+MADQL 1;
+SOURCE db;
+QUERY one ON db AS
+  SELECT "t".id AS id
+  FROM "t";
+ROOT one;
+EOF
+transport_refusal() {
+	local name="$1" driver="$2" host="$3" port="$4" code="$5"
+	cat > "${WORK}/transport/${name}.json" <<EOF
+{"db":{"driver":"${driver}","host":"${host}","port":${port},"database":"x","transport":"verify-full"}}
+EOF
+	local fingerprint
+	fingerprint="$("${MAD}" sources show db --bindings "${WORK}/transport/${name}.json" --json 2>/dev/null \
+		| sed -n 's/.*"fingerprint":"\([^"]*\)".*/\1/p' | head -1)"
+	if [[ -z "${fingerprint}" ]]; then
+		fail "${name}" "no endpoint fingerprint"
+		return
+	fi
+	if printf '{"user":"synthetic","password":"synthetic"}' | \
+		"${MAD}" run "${WORK}/transport/refusal.madql" --bindings "${WORK}/transport/${name}.json" \
+			--credentials-stdin --expect-endpoint "${fingerprint}" --json \
+			>"${WORK}/transport/${name}.out" 2>"${WORK}/transport/${name}.err"; then
+		fail "${name}" "the unsupported policy was accepted"
+	elif [[ "$?" -eq 6 ]] && grep -q "\"code\":\"${code}\"" "${WORK}/transport/${name}.out"; then
+		pass "${name}"
+	else
+		fail "${name}" "expected exit 6 and ${code}" "$(head -c 300 "${WORK}/transport/${name}.out")"
+	fi
+}
+transport_refusal sqlserver-verify-full sqlserver 192.0.2.1 1433 E_UNSUPPORTED
+transport_refusal mysql-loopback-verify-full mysql 127.0.0.1 3306 E_UNSUPPORTED
 
 # --- Localization ----------------------------------------------------------
 

@@ -143,7 +143,7 @@ def main():
         return error.get("message", "")
 
     client = ServeClient(argv, env)
-    workdir = None
+    workdir = tempfile.mkdtemp(prefix="mad-serve-")
     try:
         # --- engine-info advertises the node-scoped members -------------------------
         info = client.request("engine-info")
@@ -152,10 +152,20 @@ def main():
         check("node-result" in capabilities, "engine-info advertises node-result")
 
         # --- open the fixture -------------------------------------------------------
-        opened = client.request("open", {"path": fixture})
+        # A serve refresh saves the definition it publishes, so the session works on
+        # a copy and the checked-in fixture stays untouched.
+        composition_path = os.path.join(workdir, "composition.mad")
+        shutil.copy(fixture, composition_path)
+        opened = client.request("open", {"path": composition_path})
         check(ok(opened), "open London fixture")
         handle = result(opened).get("handle")
         check(isinstance(handle, int), "open returns a numeric handle")
+
+        # An export over the open document would destroy the publication source.
+        same_path_export = client.request("export", {"handle": handle, "format": "csv",
+                                                     "path": composition_path})
+        check(not ok(same_path_export) and "input document" in error_message(same_path_export),
+              "serve export refuses the open document as its destination")
 
         # --- convert to a composition: one composing root over one leaf -------------
         before = client.request("document-info", {"handle": handle})
@@ -166,7 +176,6 @@ def main():
         # The document's own five structural sections are its layout.  A no-`query`
         # call must not materialize per-query sections or treat the single query as a
         # node: the report root is the document's default query when it has no root.
-        workdir = tempfile.mkdtemp(prefix="mad-serve-")
         standard_path = os.path.join(workdir, "standard.mad")
         shutil.copy(fixture, standard_path)
         standard_open = client.request("open", {"path": standard_path})
@@ -238,7 +247,9 @@ def main():
               "standard report: save/reopen keeps the document's own section ids")
         # Linux and Windows run the headless document, whose session edits are in the
         # store that `write` serializes; macOS's UIDocument re-opens its source.
-        headless_session = sys.platform.startswith("linux") or sys.platform.startswith("win")
+        # A native macOS build has no UIDocument; it runs MADHeadlessDocument just
+        # as Linux and Windows do.  Only the Simulator route uses MADocument.
+        headless_session = (not sys.platform.startswith("darwin")) or bool(os.environ.get("MAD_BIN"))
         expected_elements = element_count + 1 if headless_session else element_count
         check(len(reopened_layout.get("elements", [])) == expected_elements,
               "standard report: save/reopen keeps the document layout")

@@ -135,6 +135,16 @@ for path,c in contracts.items():
         if req not in c['input'].get('required',[]): failures.append(f'contract {path}: required option {req} not required in input')
 if 'store' not in contracts.get('credentials add',{}).get('input',{}).get('properties',{}):
     failures.append('contract credentials add: --store is missing')
+def exclusive_group(path,pair):
+    return any(set(pair) <= set(group) for group in contracts.get(path,{}).get('input',{}).get('x-mutually-exclusive',[]))
+for path,pair in {'run':['bindings','against'],'query':['query','root'],
+                  'export':['cached','store'],'export':['cached','prompt'],
+                  'export':['generation','transport']}.items():
+    if not exclusive_group(path,pair):
+        failures.append(f'contract {path}: {pair} is enforced but not declared exclusive')
+if any('store' in group and 'credentials-stdin' in group for group in
+       contracts.get('credentials add',{}).get('input',{}).get('x-mutually-exclusive',[])):
+    failures.append('contract credentials add: --store is declared an input mode')
 for path,names in {'credentials link':['source','profile'],'credentials uses':['profile'],
                    'credentials rotate':['profile','if-revision'],
                    'credentials enable':['profile','if-revision'],
@@ -177,6 +187,7 @@ if os.path.exists(std):
     check_result('schema',['schema',copy,'--json'],contracts)
     check_result('describe',['describe',copy,'--json'],contracts)
     check_result('query',['query',copy,'--json'],contracts)
+    check_result('plan document',['plan',copy,'--json'],contracts)
     check_result('validate',['validate',copy,'--json'],contracts)
     check_result('refresh',['refresh',copy,'--json'],contracts)
     check_result('result',['result',copy,'--limit','2','--json'],contracts)
@@ -197,11 +208,19 @@ bad=dict(good); bad['rows']={}
 if not validate(bad,contracts['run']['success']): failures.append('negative test: wrong rows type was accepted')
 bad=dict(good); bad['command']='evil'
 if not validate(bad,contracts['run']['success']): failures.append('negative test: wrong command was accepted')
+if os.path.exists(std):
+    p=run(['export',copy,'--cached','--format','csv','--out',os.path.join(WORK,'neg.csv'),'--json'])
+    if p.returncode==0:
+        good_export=json.loads(p.stdout)
+        for key in ('path','format','bytes'):
+            bad=dict(good_export); bad.pop(key,None)
+            if not validate(bad,contracts['export']['success']):
+                failures.append(f'negative test: export without {key} was accepted')
 # parser agreement: required operands and required options are rejected
 def expect_usage(args,label):
     p=run(args)
     if p.returncode!=1: failures.append(f'parser {label}: expected exit 1, got {p.returncode}')
-def expect_usage_json(args,label,expected_command):
+def expect_usage_json(args,label,expected_command,expected_reason=None):
     p=run(args+['--json'])
     if p.returncode!=1:
         failures.append(f'parser {label}: expected exit 1, got {p.returncode}')
@@ -214,21 +233,29 @@ def expect_usage_json(args,label,expected_command):
     if obj.get('ok') is not False or obj.get('command')!=expected_command or \
        not isinstance(obj.get('error'),dict) or obj['error'].get('code')!='E_USAGE':
         failures.append(f'parser {label}: wrong failure envelope {obj}')
+    if expected_reason is not None and obj.get('error',{}).get('reason')!=expected_reason:
+        failures.append(f'parser {label}: reason {obj.get("error",{}).get("reason")}, expected {expected_reason}')
 
+some_doc=os.path.join(WORK,'required-option.mad')
 expect_usage(['run'],'run operand')
-expect_usage_json(['run'],'run operand json','run')
+expect_usage_json(['run'],'run operand json','run','missing_operand')
 expect_usage(['sources','list'],'sources list bindings')
-expect_usage_json(['sources','list'],'sources list bindings json','sources list')
-expect_usage(['write'],'write operands')
-expect_usage_json(['write'],'write operands json envelope','write')
+expect_usage_json(['sources','list'],'sources list bindings json','sources list','missing_option')
+# Supply the operand and omit only the required option, so the parser's
+# required-option gate, not a command's own later check, is what answers.
+expect_usage(['write',some_doc],'write missing out')
+expect_usage_json(['write',some_doc],'write missing out json envelope','write','missing_option')
 expect_usage(['credentials','add'],'credentials add source')
-expect_usage_json(['credentials','add'],'credentials add source json','credentials add')
-expect_usage_json(['credentials','uses'],'credentials uses profile json','credentials uses')
+expect_usage_json(['credentials','add'],'credentials add source json','credentials add','missing_option')
+expect_usage_json(['credentials','uses'],'credentials uses profile json','credentials uses','missing_option')
 expect_usage(['formats','show'],'formats show operand')
-expect_usage_json(['formats','show'],'formats show operand json','formats show')
-expect_usage_json(['run',prog,'--bindings',bind,'--quiet','--verbose'],'quiet verbose conflict json','run')
-expect_usage_json(['run',prog,'--bindings',bind,'--color','banana'],'bad color json','run')
-expect_usage_json(['export'],'export missing format json','export')
+expect_usage_json(['formats','show'],'formats show operand json','formats show','missing_operand')
+expect_usage_json(['run',prog,'--bindings',bind,'--quiet','--verbose'],'quiet verbose conflict json','run','conflicting_options')
+expect_usage_json(['run',prog,'--bindings',bind,'--color','banana'],'bad color json','run','invalid_option')
+expect_usage_json(['export',some_doc],'export missing format json','export','missing_option')
+expect_usage_json(['--bogus'],'unknown option before command','help','unknown_option')
+expect_usage_json(['--color','banana'],'bad color before command','help','invalid_option')
+expect_usage_json(['-x'],'unknown short option before command','help','unknown_option')
 
 shutil.rmtree(WORK,ignore_errors=True)
 if failures:

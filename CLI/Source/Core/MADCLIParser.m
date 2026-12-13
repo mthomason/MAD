@@ -42,8 +42,14 @@ static void MADCLIEmitParseFailure(NSArray<NSString *> *arguments,
 								   NSString *message,
 								   NSString *hint) {
 	BOOL json = NO;
-	for (NSString *argument in arguments) {
-		if ([argument isEqualToString: @"--json"]) { json = YES; break; }
+	for (NSUInteger i = 0; i < arguments.count; i++) {
+		NSString *argument = arguments[i];
+		if ([argument isEqualToString: @"--"]) break;
+		if ([argument isEqualToString: @"--json"] || [argument isEqualToString: @"--json=true"]) {
+			json = YES;
+			break;
+		}
+		if ([argument isEqualToString: @"--locale"] || [argument isEqualToString: @"--color"]) i++;
 	}
 	if (!json) return;
 	MADCLIContext *context = [[MADCLIContext alloc] init];
@@ -55,6 +61,18 @@ static void MADCLIEmitParseFailure(NSArray<NSString *> *arguments,
 														  phase: @"parse"];
 	[context writeJSONObject: [[MADCLIOutcome failure: error] envelopeForCommand: context.commandPath]];
 	if (hint.length > 0) [context writeErrorLine: hint];
+}
+
+/// An option before any command is still parsed and validated; an unknown or
+/// incomplete one cannot silently fall through to general help.
+static int MADCLIPreCommandUsageFailure(NSArray<NSString *> *arguments,
+										NSString *reason,
+										NSString *message) {
+	MADCLIContext *context = [[MADCLIContext alloc] init];
+	context.commandPath = @"help";
+	[context writeErrorLine: message];
+	MADCLIEmitParseFailure(arguments, @"", reason, message, nil);
+	return MADCLIExitStatusUsage;
 }
 
 
@@ -238,26 +256,28 @@ int MADCLIMain(NSArray<NSString *> *arguments) {
 		[context writeText: MADCLIGeneralHelp(context)];
 		return MADCLIExitStatusSuccess;
 	}
-	BOOL versionRequested = NO;
-	for (NSString *argument in arguments) {
+	// --version and -V are a shortcut only before a command, and everything else
+	// on the line still has to parse: the other arguments are handed to the
+	// version command rather than silently dropped.
+	NSInteger versionIndex = NSNotFound;
+	for (NSUInteger i = 0; i < arguments.count; ) {
+		NSString *argument = arguments[i];
+		if ([argument isEqualToString: @"--"]) break;
 		if ([argument isEqualToString: @"--version"] || [argument isEqualToString: @"-V"]) {
-			versionRequested = YES;
+			versionIndex = (NSInteger)i;
 			break;
 		}
+		if (![argument hasPrefix: @"-"] || [argument isEqualToString: @"-"]) break;
+		NSString *name = [argument hasPrefix: @"--"] ? [argument substringFromIndex: 2] : argument;
+		NSRange equals = [name rangeOfString: @"="];
+		if (equals.location != NSNotFound) name = [name substringToIndex: equals.location];
+		BOOL takesValue = [name isEqualToString: @"locale"] || [name isEqualToString: @"color"];
+		i += (takesValue && equals.location == NSNotFound) ? 2 : 1;
 	}
-	if (versionRequested) {
+	if (versionIndex != NSNotFound) {
 		NSMutableArray<NSString *> *versionArguments = [NSMutableArray arrayWithObject: @"version"];
 		for (NSUInteger i = 0; i < arguments.count; i++) {
-			NSString *argument = arguments[i];
-			if ([argument isEqualToString: @"--json"] || [argument isEqualToString: @"--quiet"] ||
-				[argument isEqualToString: @"--verbose"] || [argument isEqualToString: @"--non-interactive"]) {
-				[versionArguments addObject: argument];
-			} else if ([argument isEqualToString: @"--locale"] || [argument isEqualToString: @"--color"]) {
-				[versionArguments addObject: argument];
-				if (i + 1 < arguments.count) [versionArguments addObject: arguments[++i]];
-			} else if ([argument hasPrefix: @"--locale="] || [argument hasPrefix: @"--color="]) {
-				[versionArguments addObject: argument];
-			}
+			if (i != (NSUInteger)versionIndex) [versionArguments addObject: arguments[i]];
 		}
 		arguments = versionArguments;
 	}
@@ -265,15 +285,54 @@ int MADCLIMain(NSArray<NSString *> *arguments) {
 	NSUInteger commandIndex = 0;
 	while (commandIndex < arguments.count) {
 		NSString *candidate = arguments[commandIndex];
+		if ([candidate isEqualToString: @"--"]) {
+			commandIndex++;
+			break;
+		}
 		if ([candidate hasPrefix: @"--"]) {
 			NSString *name = [candidate substringFromIndex: 2];
 			NSRange equals = [name rangeOfString: @"="];
-			if (equals.location != NSNotFound) name = [name substringToIndex: equals.location];
-			BOOL takesValue = [name isEqualToString: @"locale"] || [name isEqualToString: @"color"];
-			commandIndex += (takesValue && equals.location == NSNotFound) ? 2 : 1;
+			NSString *inlineValue = nil;
+			if (equals.location != NSNotFound) {
+				inlineValue = [name substringFromIndex: equals.location + 1];
+				name = [name substringToIndex: equals.location];
+			}
+			MADCLIOptionSpec *spec = MADCLIGlobalOptionSpecNamed(name);
+			if (spec == nil) {
+				return MADCLIPreCommandUsageFailure(arguments, @"unknown_option",
+					[NSString stringWithFormat: @"Unknown option '--%@'. Run 'mad help' for usage.", name]);
+			}
+			if (spec.takesValue) {
+				NSString *value = inlineValue;
+				if (value == nil) {
+					if (commandIndex + 1 >= arguments.count) {
+						return MADCLIPreCommandUsageFailure(arguments, @"missing_value",
+							[NSString stringWithFormat: @"--%@ needs a value.", name]);
+					}
+					value = arguments[commandIndex + 1];
+					commandIndex++;
+				}
+				if (value.length == 0) {
+					return MADCLIPreCommandUsageFailure(arguments, @"missing_value",
+						[NSString stringWithFormat: @"--%@ needs a value.", name]);
+				}
+				if ([name isEqualToString: @"color"] &&
+					![@[ @"auto", @"always", @"never" ] containsObject: value.lowercaseString]) {
+					return MADCLIPreCommandUsageFailure(arguments, @"invalid_option",
+						@"--color accepts auto, always or never.");
+				}
+			} else if (inlineValue != nil) {
+				return MADCLIPreCommandUsageFailure(arguments, @"invalid_option",
+					[NSString stringWithFormat: @"--%@ does not take a value.", name]);
+			}
+			commandIndex++;
 			continue;
 		}
 		if ([candidate hasPrefix: @"-"] && candidate.length > 1) {
+			if (![candidate isEqualToString: @"-h"] && ![candidate isEqualToString: @"-V"]) {
+				return MADCLIPreCommandUsageFailure(arguments, @"unknown_option",
+					[NSString stringWithFormat: @"Unknown option '%@'. Run 'mad help' for usage.", candidate]);
+			}
 			commandIndex++;
 			continue;
 		}

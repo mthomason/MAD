@@ -420,14 +420,19 @@ static NSString * _Nullable MADCLIPublicationTime(MADDataResult *result) {
 			id object = [NSJSONSerialization JSONObjectWithData: data options: 0 error: NULL];
 			if ([object isKindOfClass: [NSDictionary class]]) {
 				NSDictionary *manifest = object;
-				NSDictionary *entry = [manifest[@"generation"] isEqualToString: result.identifier]
-					? manifest : nil;
+				id rootGeneration = manifest[@"generation"];
+				NSDictionary *entry = [rootGeneration isKindOfClass: [NSString class]] &&
+					[rootGeneration isEqualToString: result.identifier] ? manifest : nil;
 				if (entry == nil) {
 					NSDictionary *nodes = manifest[@"nodes"];
 					if ([nodes isKindOfClass: [NSDictionary class]]) {
 						for (NSString *key in nodes) {
-							if ([nodes[key][@"generation"] isEqualToString: result.identifier]) {
-								entry = nodes[key];
+							id node = nodes[key];
+							if (![node isKindOfClass: [NSDictionary class]]) continue;
+							id token = node[@"generation"];
+							if ([token isKindOfClass: [NSString class]] &&
+								[token isEqualToString: result.identifier]) {
+								entry = node;
 								break;
 							}
 						}
@@ -1221,6 +1226,12 @@ static MADCLIOutcome * _Nullable MADCLIDeliverResult(MADCLIContext *context,
 	BOOL toStdout = resolvedOut.length == 0 || [resolvedOut isEqualToString: @"-"];
 
 	if (!toStdout) {
+		NSError *preflightError = nil;
+		NSURL *documentURL = MADCLIDocumentURL(context);
+		if (!MADCLIPreflightExportDestination([NSURL fileURLWithPath: resolvedOut], documentURL, &preflightError)) {
+			if (error != NULL) *error = preflightError;
+			return nil;
+		}
 		NSString *directory = resolvedOut.stringByDeletingLastPathComponent;
 		NSError *directoryError = nil;
 		if (directory.length > 0 &&
@@ -2191,12 +2202,27 @@ static BOOL MADCLICheckResultAge(MADCLIContext *context,
 	NSDictionary *manifest = MADCLIReadGenerationManifest(document, NULL);
 	NSDate *published = nil;
 	NSString *installedGeneration = document.currentResult.identifier;
+	if (installedGeneration.length == 0) {
+		// A node-pinned read installs nodeResults, not currentResult.
+		for (MADDataResult *node in document.nodeResults.allValues) {
+			if (node.identifier.length > 0) {
+				installedGeneration = node.identifier;
+				break;
+			}
+		}
+	}
 	if (manifest != nil && installedGeneration.length > 0) {
-		BOOL known = [manifest[@"generation"] isEqualToString: installedGeneration];
+		id rootGeneration = manifest[@"generation"];
+		BOOL known = [rootGeneration isKindOfClass: [NSString class]] &&
+			[rootGeneration isEqualToString: installedGeneration];
 		NSDictionary *nodes = manifest[@"nodes"];
 		if (!known && [nodes isKindOfClass: [NSDictionary class]]) {
 			for (NSString *key in nodes) {
-				if ([nodes[key][@"generation"] isEqualToString: installedGeneration]) {
+				id node = nodes[key];
+				if (![node isKindOfClass: [NSDictionary class]]) continue;
+				id token = node[@"generation"];
+				if ([token isKindOfClass: [NSString class]] &&
+					[token isEqualToString: installedGeneration]) {
 					known = YES;
 					break;
 				}
@@ -2330,6 +2356,11 @@ static MADCLIOutcome *MADCLIResultCommand(MADCLIContext *context, NSError **erro
 		NSString *outOption = [context.options stringForOptionNamed: @"out"];
 		NSString *resolvedOut = outOption.length > 0 ? [context resolvePath: outOption] : nil;
 		if (resolvedOut.length > 0 && ![resolvedOut isEqualToString: @"-"]) {
+			NSError *preflightError = nil;
+			if (!MADCLIPreflightExportDestination([NSURL fileURLWithPath: resolvedOut],
+												  MADCLIDocumentURL(context), &preflightError)) {
+				return MADCLIOutcomeForFailure(preflightError, @"E_OUTPUT", @"output");
+			}
 			if ([context.options hasOptionNamed: @"no-clobber"] &&
 				[[NSFileManager defaultManager] fileExistsAtPath: resolvedOut]) {
 				return [MADCLIOutcome failure: [MADCLICommandError errorWithCode: @"E_CONFLICT"

@@ -902,7 +902,7 @@ static MADCLIOutcome *MADCLIPlanCommand(MADCLIContext *context, NSError **error)
 								   @"database": stored.database ?: @"" }];
 		}
 		NSDictionary *body = @{ @"input": @"document",
-								@"composed": @(model.rootQuery != nil),
+								@"composed": model.rootQuery != nil ? @YES : @NO,
 								@"sources": sources,
 								@"warnings": @[],
 								@"checksPending": @[ @"live-metadata" ] };

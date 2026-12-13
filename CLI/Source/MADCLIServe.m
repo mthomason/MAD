@@ -166,6 +166,10 @@ static NSString * const MADCLIServeMethodCreateEmpty	= @"create-empty";
 
 #pragma mark - Session state
 
+@protocol MADCLIServeWritableDocument <NSObject>
+- (BOOL)writeToURL:(NSURL *)url reproducible:(BOOL)reproducible error:(NSError **)error;
+@end
+
 /// One opened document, by integer handle.  The document is the same MADCLIDocument
 /// the one-shot verbs use (MADHeadlessDocument underneath, off Apple); the source URL
 /// is kept so `write` can re-open and copy the file the way `mad write` does.
@@ -867,6 +871,21 @@ static void MADCLIServeRefresh(NSDictionary *params, NSMutableDictionary <NSNumb
 		return;
 	}
 
+	// The receipt's definition fingerprint is taken from the document file, but a
+	// serve session refreshes the in-memory definition its mutation methods built.
+	// Save first, so the receipt names the same definition the rows came from and
+	// a later one-shot read of the file is not a different graph.
+	id<MADDocumentDataProtocol> sessionDocument = entry.document.document;
+	if ([sessionDocument respondsToSelector: @selector(writeToURL:reproducible:error:)]) {
+		NSError *saveError = nil;
+		if (![(id<MADCLIServeWritableDocument>)sessionDocument writeToURL: entry.sourceURL
+															  reproducible: NO
+																	 error: &saveError]) {
+			MADCLIServeWriteRefreshError(requestID, MADCLIExitQueryFailed, saveError);
+			return;
+		}
+	}
+
 	NSDate *started = [NSDate date];
 	if (!MADCLIRefreshWithReceipt(document, ^BOOL(NSError **refreshError) {
 		return [entry.document refreshWithCredentials: credentials sourceCredentials: sourceCredentials error: refreshError];
@@ -973,6 +992,15 @@ static void MADCLIServeExport(NSDictionary *params, NSMutableDictionary <NSNumbe
 		outURL = temporaryURL;
 	} else {
 		outURL = [NSURL fileURLWithPath: MADCLIResolveArgumentPath(path)];
+		// The serve surface writes through the same exporters; a destination that
+		// is the document (or a hard link, a directory, or under a blocked parent)
+		// is refused before it can destroy the publication's source.
+		NSError *preflightError = nil;
+		if (!MADCLIPreflightExportDestination(outURL, entry.sourceURL, &preflightError)) {
+			MADCLIServeWriteError(requestID, MADCLIExitUsage,
+				[NSString stringWithFormat: @"export: %@", MADCLIDescriptionForError(preflightError)]);
+			return;
+		}
 		NSError *directoryError = nil;
 		if (![[NSFileManager defaultManager] createDirectoryAtURL: [outURL URLByDeletingLastPathComponent]
 									  withIntermediateDirectories: YES
