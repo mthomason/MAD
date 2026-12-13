@@ -504,6 +504,30 @@ static void testClaimAndDiscardAreMutuallyExclusive(void) {
 									ownerToken: [[NSUUID UUID] UUIDString]
 										 error: &otherClaimError] == nil && otherClaimError != nil,
 			 "a distinct handle cannot adopt the same live checkpoint");
+	// A second, unrelated session remains claimable and writable while the first
+	// live checkpoint is owned by another handle: ownership is per session, not a
+	// process-wide lock.
+	MADRecoverySession *unrelated = [store beginSessionForDocumentURL: nil
+																 name: @"Unrelated"
+														   baseDigest: nil
+																error: NULL];
+	MAD_PASS([store checkpointDocument: document session: unrelated revision: 6 dirty: YES error: NULL],
+			 "an unrelated session has its own checkpoint");
+	MAD_PASS(MADRecoveryWriteLease([directory URLByAppendingPathComponent: unrelated.sessionID isDirectory: YES],
+								   @2147483647, @"2020-01-01T00:00:00Z"),
+			 "the unrelated session is abandoned");
+	NSError *unrelatedError = nil;
+	MADRecoverySession *unrelatedClaim = [store claimSessionWithIdentifier: unrelated.sessionID
+																 ownerToken: [[NSUUID UUID] UUIDString]
+																	  error: &unrelatedError];
+	MAD_PASS(unrelatedClaim != nil, "an unrelated handle claims its own session");
+	MAD_PASS(unrelatedClaim != nil &&
+			 [store checkpointDocument: document session: unrelatedClaim revision: 7 dirty: YES error: NULL],
+			 "the unrelated handle writes its own checkpoint");
+	MAD_PASS([store discardSession: unrelatedClaim error: NULL],
+			 "the unrelated handle discards its own session");
+	MAD_PASS([[NSFileManager defaultManager] fileExistsAtPath: claimed.checkpointURL.path],
+			 "the unrelated session activity leaves the first live checkpoint intact");
 	MAD_PASS([store discardSession: claimed error: NULL],
 			 "the owning handle discards its own checkpoint");
 	MAD_PASS(![manager fileExistsAtPath: sessionDirectory.path],
