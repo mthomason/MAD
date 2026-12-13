@@ -1364,6 +1364,276 @@
 			"pt-BR": "Ativa um perfil de credencial revisado.",
 			"de": "Aktiviert ein geprüftes Zugangsdatenprofil.",
 			"es": "Activa un perfil de credenciales revisado."
+		},
+		"cli.option.ca": {
+			"comment": "Option summary. A file path to a certificate authority bundle.",
+			"en": "A CA bundle file to trust",
+			"zh-Hans": "要信任的 CA 证书包文件",
+			"ja": "信頼する CA バンドルファイル",
+			"pt-BR": "Um arquivo de pacote de CAs a confiar",
+			"de": "Eine CA-Bündeldatei, der vertraut wird",
+			"es": "Un archivo de lote de CA en el que confiar"
+		},
+		"cli.option.database": {
+			"comment": "Option summary. The database name for this one connection.",
+			"en": "Use this database for this one connection",
+			"zh-Hans": "仅本次连接使用此数据库",
+			"ja": "この接続だけでこのデータベースを使用",
+			"pt-BR": "Usa este banco de dados apenas nesta conexão",
+			"de": "Diese Datenbank nur für diese Verbindung verwenden",
+			"es": "Usa esta base de datos solo para esta conexión"
+		},
+		"cli.option.deterministic": {
+			"comment": "Option summary. Reproducible output.",
+			"en": "Pin clock and filesystem values",
+			"zh-Hans": "固定时钟和文件系统值",
+			"ja": "時計とファイルシステムの値を固定",
+			"pt-BR": "Fixa valores de relógio e sistema de arquivos",
+			"de": "Uhr- und Dateisystemwerte fixieren",
+			"es": "Fija los valores de reloj y sistema de archivos"
+		},
+		"cli.option.expectEndpoint": {
+			"comment": "Option summary. A SHA-256 endpoint digest for one-use credentials.",
+			"en": "Required SHA-256 endpoint for redirected one-use input",
+			"zh-Hans": "重定向的一次性输入所需的 SHA-256 端点",
+			"ja": "リダイレクトされた使い捨て入力に必要な SHA-256 エンドポイント",
+			"pt-BR": "Endpoint SHA-256 necessário para entrada avulsa redirecionada",
+			"de": "Erforderlicher SHA-256-Endpunkt für umgeleitete Einmaleingaben",
+			"es": "Endpoint SHA-256 requerido para entrada de un solo uso redirigida"
+		},
+		"cli.option.forSave": {
+			"comment": "Option summary. Write a portable document for saving.",
+			"en": "Write the portable form for saving",
+			"zh-Hans": "写出用于保存的可移植形式",
+			"ja": "保存用のポータブル形式を書き出す",
+			"pt-BR": "Grava a forma portátil para salvar",
+			"de": "Die portable Form zum Speichern schreiben",
+			"es": "Escribe la forma portátil para guardar"
+		},
+		"cli.option.host": {
+			"comment": "Option summary. The host for this one run.",
+			"en": "Connect to this host for this one run",
+			"zh-Hans": "仅本次运行连接到此主机",
+			"ja": "この実行だけでこのホストに接続",
+			"pt-BR": "Conecta a este host apenas nesta execução",
+			"de": "Nur für diesen Lauf mit diesem Host verbinden",
+			"es": "Conecta a este host solo para esta ejecución"
+		},
+		"cli.option.ifRevision": {
+			"comment": "Option summary. Optimistic concurrency for the credential index.",
+			"en": "Require this index revision",
+			"zh-Hans": "要求此索引修订版",
+			"ja": "このインデックスのリビジョンを要求",
+			"pt-BR": "Exige esta revisão do índice",
+			"de": "Diese Indexrevision verlangen",
+			"es": "Exige esta revisión del índice"
+		},
+		"cli.option.label": {
+			"comment": "Option summary. A human label for a credential profile.",
+			"en": "Profile label",
+			"zh-Hans": "配置标签",
+			"ja": "プロファイルのラベル",
+			"pt-BR": "Rótulo do perfil",
+			"de": "Profilbezeichnung",
+			"es": "Etiqueta del perfil"
+		},
+		"cli.option.live": {
+			"comment": "Option summary. Connect and read metadata from a source.",
+			"en": "Connect and read live metadata",
+			"zh-Hans": "连接并读取实时元数据",
+			"ja": "接続してライブメタデータを読み取る",
+			"pt-BR": "Conecta e lê metadados ao vivo",
+			"de": "Verbinden und Live-Metadaten lesen",
+			"es": "Conecta y lee metadatos en vivo"
+		},
+		"cli.option.param": {
+			"comment": "Option summary. Repeatable query parameter.",
+			"en": "Declared parameter NAME=JSON",
+			"zh-Hans": "声明的参数 NAME=JSON",
+			"ja": "宣言済みパラメーター NAME=JSON",
+			"pt-BR": "Parâmetro declarado NAME=JSON",
+			"de": "Deklarierter Parameter NAME=JSON",
+			"es": "Parámetro declarado NAME=JSON"
+		},
+		"cli.option.params": {
+			"comment": "Option summary. A JSON file of query parameters.",
+			"en": "JSON file of declared parameters",
+			"zh-Hans": "声明参数的 JSON 文件",
+			"ja": "宣言済みパラメーターの JSON ファイル",
+			"pt-BR": "Arquivo JSON de parâmetros declarados",
+			"de": "JSON-Datei deklarierter Parameter",
+			"es": "Archivo JSON de parámetros declarados"
+		},
+		"cli.option.port": {
+			"comment": "Option summary. The port for this one run.",
+			"en": "Connect to this port for this one run",
+			"zh-Hans": "仅本次运行连接到此端口",
+			"ja": "この実行だけでこのポートに接続",
+			"pt-BR": "Conecta a esta porta apenas nesta execução",
+			"de": "Nur für diesen Lauf mit diesem Port verbinden",
+			"es": "Conecta a este puerto solo para esta ejecución"
+		},
+		"cli.option.preview": {
+			"comment": "Option summary. Compile with the designer preview row cap.",
+			"en": "Compile the designer's 50-row preview cap",
+			"zh-Hans": "按设计器的 50 行预览上限编译",
+			"ja": "デザイナーの 50 行プレビュー上限でコンパイル",
+			"pt-BR": "Compila com o limite de pré-visualização de 50 linhas do designer",
+			"de": "Mit dem 50-Zeilen-Vorschaulimit des Designers kompilieren",
+			"es": "Compila con el límite de vista previa de 50 filas del diseñador"
+		},
+		"cli.option.profile": {
+			"comment": "Option summary. Select a credential profile by label or identifier.",
+			"en": "Profile label or identifier",
+			"zh-Hans": "配置标签或标识符",
+			"ja": "プロファイルのラベルまたは識別子",
+			"pt-BR": "Rótulo ou identificador do perfil",
+			"de": "Profilbezeichnung oder -kennung",
+			"es": "Etiqueta o identificador del perfil"
+		},
+		"cli.option.query": {
+			"comment": "Option summary. Select a document query by its numeric identifier.",
+			"en": "Select a document query by identifier",
+			"zh-Hans": "按标识符选择文档查询",
+			"ja": "識別子で文書クエリを選択",
+			"pt-BR": "Seleciona uma consulta do documento pelo identificador",
+			"de": "Eine Dokumentabfrage nach Kennung auswählen",
+			"es": "Selecciona una consulta del documento por identificador"
+		},
+		"cli.option.reproducible": {
+			"comment": "Option summary. Byte-stable archive output.",
+			"en": "Byte-stable archive inputs",
+			"zh-Hans": "字节稳定的归档输入",
+			"ja": "バイト単位で安定したアーカイブ入力",
+			"pt-BR": "Entradas de arquivo estáveis em bytes",
+			"de": "Byte-stabile Archiveingaben",
+			"es": "Entradas de archivo estables en bytes"
+		},
+		"cli.option.root": {
+			"comment": "Option summary. Select the composition root query.",
+			"en": "Select the composition root",
+			"zh-Hans": "选择组合根",
+			"ja": "コンポジションルートを選択",
+			"pt-BR": "Seleciona a raiz da composição",
+			"de": "Die Kompositionswurzel auswählen",
+			"es": "Selecciona la raíz de la composición"
+		},
+		"cli.option.serverName": {
+			"comment": "Option summary. The certificate name to verify.",
+			"en": "The server name the certificate must match",
+			"zh-Hans": "证书必须匹配的服务器名称",
+			"ja": "証明書が一致する必要があるサーバー名",
+			"pt-BR": "O nome do servidor que o certificado deve corresponder",
+			"de": "Der Servername, dem das Zertifikat entsprechen muss",
+			"es": "El nombre del servidor que debe coincidir con el certificado"
+		},
+		"cli.option.snapshot": {
+			"comment": "Option summary. Write a metadata snapshot.",
+			"en": "Write a metadata snapshot",
+			"zh-Hans": "写出元数据快照",
+			"ja": "メタデータスナップショットを書き出す",
+			"pt-BR": "Grava um instantâneo de metadados",
+			"de": "Einen Metadaten-Snapshot schreiben",
+			"es": "Escribe una instantánea de metadatos"
+		},
+		"cli.option.source": {
+			"comment": "Option summary. Select a source by name or document leaf id.",
+			"en": "Source name (or a document leaf id)",
+			"zh-Hans": "源名称（或文档叶节点 ID）",
+			"ja": "ソース名（または文書リーフ ID）",
+			"pt-BR": "Nome da origem (ou id da folha do documento)",
+			"de": "Quellenname (oder Blatt-ID des Dokuments)",
+			"es": "Nombre de la fuente (o id de hoja del documento)"
+		},
+		"cli.option.summary": {
+			"comment": "Option summary. Metadata without rows.",
+			"en": "Metadata only; no rows",
+			"zh-Hans": "仅元数据；不含行",
+			"ja": "メタデータのみ。行なし",
+			"pt-BR": "Apenas metadados; sem linhas",
+			"de": "Nur Metadaten; keine Zeilen",
+			"es": "Solo metadatos; sin filas"
+		},
+		"cli.option.table": {
+			"comment": "Option summary. Filter live schema output to one table.",
+			"en": "Show one table and its fields",
+			"zh-Hans": "显示一个表及其字段",
+			"ja": "1 つのテーブルとそのフィールドを表示",
+			"pt-BR": "Mostra uma tabela e seus campos",
+			"de": "Eine Tabelle und ihre Felder anzeigen",
+			"es": "Muestra una tabla y sus campos"
+		},
+		"cli.option.transport": {
+			"comment": "Option summary. The TLS policy for a network source.",
+			"en": "TLS policy: verify-full, verify-ca, require, prefer, allow or disable",
+			"zh-Hans": "TLS 策略：verify-full、verify-ca、require、prefer、allow 或 disable",
+			"ja": "TLS ポリシー: verify-full、verify-ca、require、prefer、allow、disable",
+			"pt-BR": "Política TLS: verify-full, verify-ca, require, prefer, allow ou disable",
+			"de": "TLS-Richtlinie: verify-full, verify-ca, require, prefer, allow oder disable",
+			"es": "Política TLS: verify-full, verify-ca, require, prefer, allow o disable"
+		},
+		"cli.option.trust": {
+			"comment": "Option summary. The certificate trust policy.",
+			"en": "The certificate trust policy (system)",
+			"zh-Hans": "证书信任策略（system）",
+			"ja": "証明書の信頼ポリシー（system）",
+			"pt-BR": "A política de confiança do certificado (system)",
+			"de": "Die Zertifikatsvertrauensrichtlinie (system)",
+			"es": "La política de confianza del certificado (system)"
+		},
+		"cli.option.user": {
+			"comment": "Option summary. A username for prompt or password-stdin input.",
+			"en": "Username for --prompt or --password-stdin",
+			"zh-Hans": "用于 --prompt 或 --password-stdin 的用户名",
+			"ja": "--prompt または --password-stdin のユーザー名",
+			"pt-BR": "Nome de usuário para --prompt ou --password-stdin",
+			"de": "Benutzername für --prompt oder --password-stdin",
+			"es": "Nombre de usuario para --prompt o --password-stdin"
+		},
+		"cli.option.quiet": {
+			"comment": "Global option summary.",
+			"en": "Suppress informational messages.",
+			"zh-Hans": "抑制信息性消息。",
+			"ja": "情報メッセージを抑制します。",
+			"pt-BR": "Suprime mensagens informativas.",
+			"de": "Informative Meldungen unterdrücken.",
+			"es": "Suprime los mensajes informativos."
+		},
+		"cli.option.verbose": {
+			"comment": "Global option summary.",
+			"en": "Add detail to stderr.",
+			"zh-Hans": "向标准错误添加详细信息。",
+			"ja": "標準エラーに詳細を追加します。",
+			"pt-BR": "Adiciona detalhes ao stderr.",
+			"de": "Details zu stderr hinzufügen.",
+			"es": "Añade detalles a stderr."
+		},
+		"cli.option.color": {
+			"comment": "Global option summary.",
+			"en": "auto, always or never; NO_COLOR is honoured.",
+			"zh-Hans": "auto、always 或 never；遵循 NO_COLOR。",
+			"ja": "auto、always、never。NO_COLOR を尊重します。",
+			"pt-BR": "auto, always ou never; NO_COLOR é respeitado.",
+			"de": "auto, always oder never; NO_COLOR wird beachtet.",
+			"es": "auto, always o never; se respeta NO_COLOR."
+		},
+		"cli.option.noColor": {
+			"comment": "Global option summary.",
+			"en": "Alias for --color=never.",
+			"zh-Hans": "--color=never 的别名。",
+			"ja": "--color=never の別名。",
+			"pt-BR": "Alias de --color=never.",
+			"de": "Alias für --color=never.",
+			"es": "Alias de --color=never."
+		},
+		"cli.option.help": {
+			"comment": "Global option summary.",
+			"en": "Show this command's help.",
+			"zh-Hans": "显示此命令的帮助。",
+			"ja": "このコマンドのヘルプを表示します。",
+			"pt-BR": "Mostra a ajuda deste comando.",
+			"de": "Die Hilfe dieses Befehls anzeigen.",
+			"es": "Muestra la ayuda de este comando."
 		}
 	}
 }

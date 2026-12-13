@@ -8,19 +8,7 @@
 #import "MADCLIHelp.h"
 
 static NSArray<MADCLIOptionSpec *> *MADCLIGlobalOptions(void) {
-	static NSArray<MADCLIOptionSpec *> *options;
-	static dispatch_once_t once;
-	dispatch_once(&once, ^{
-		options = @[
-			[MADCLIOptionSpec flag: @"json" summary: @"Write one JSON object to stdout."],
-			[MADCLIOptionSpec flag: @"quiet" summary: @"Suppress informational messages."],
-			[MADCLIOptionSpec flag: @"verbose" summary: @"Add detail to stderr."],
-			[MADCLIOptionSpec flag: @"non-interactive" summary: @"Reject prompts and interactive input."],
-			[MADCLIOptionSpec value: @"locale" summary: @"Human language tag, for example pt-BR."],
-			[MADCLIOptionSpec value: @"color" summary: @"auto, always or never; NO_COLOR is honoured."],
-		];
-	});
-	return options;
+	return MADCLIGlobalOptionSpecs();
 }
 
 static NSString *MADCLIAlignedLine(NSString *left, NSString *right, NSUInteger width) {

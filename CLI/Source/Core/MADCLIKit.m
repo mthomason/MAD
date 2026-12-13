@@ -251,12 +251,25 @@ NSInteger MADCLICommandContractVersion = 1;
 
 #pragma mark - Registry
 
+static NSString *MADCLIOptionMessageId(NSString *name) {
+	NSArray<NSString *> *parts = [name componentsSeparatedByString: @"-"];
+	NSMutableString *camel = [NSMutableString stringWithString: parts.firstObject ?: @""];
+	for (NSUInteger i = 1; i < parts.count; i++) {
+		NSString *part = parts[i];
+		if (part.length == 0) continue;
+		[camel appendString: [[part substringToIndex: 1] uppercaseString]];
+		[camel appendString: [part substringFromIndex: 1]];
+	}
+	return [@"cli.option." stringByAppendingString: camel];
+}
+
 @implementation MADCLIOptionSpec
 + (instancetype)flag:(NSString *)name summary:(NSString *)summary {
 	MADCLIOptionSpec *spec = [[MADCLIOptionSpec alloc] init];
 	spec.name = name;
 	spec.takesValue = NO;
 	spec.summary = summary;
+	spec.summaryId = MADCLIOptionMessageId(name);
 	return spec;
 }
 + (instancetype)value:(NSString *)name summary:(NSString *)summary {
@@ -264,6 +277,7 @@ NSInteger MADCLICommandContractVersion = 1;
 	spec.name = name;
 	spec.takesValue = YES;
 	spec.summary = summary;
+	spec.summaryId = MADCLIOptionMessageId(name);
 	return spec;
 }
 + (instancetype)repeatableValue:(NSString *)name summary:(NSString *)summary {
