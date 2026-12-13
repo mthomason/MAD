@@ -315,6 +315,7 @@ CLI 附带一个消息注册表 `CLI/Resources/Messages.json`，其中为每个�
 - 无文档创建或编辑：`create`、`madql save`、`madql emit`、`madql apply`、`layout`、`compose`、`labels`、`diff` 和 `sources capture/compare/apply` 属于 Stage 2 和 Stage 3。
 - 无作业、交互式 shell 或智能体宿主：`job`、`shell` 和 `mcp` 未实现。
 - 无参数：`--param` 和 `--params` 以 `E_UNSUPPORTED` 拒绝。
+- iOS 模拟器开发者构建（`CLI/build.sh`）使用 `MADocument`，无法安装传输策略；其中的网络文档刷新返回 `E_UNSUPPORTED`。原生 macOS CLI 和 Linux/Windows 无头引擎使用 `MADHeadlessDocument` 并强制该策略。
 - SQL Server 无法通过 FreeTDS 要求加密或验证证书链或服务器名称；托管的 `require`、`verify-full` 和 `verify-ca` 返回 `E_UNSUPPORTED`。MySQL 的 `verify-full` 也会拒绝回环主机名，因为捆绑客户端在那里跳过主机名验证；请使用带可信证书的非回环名称。
 - 非根节点结果需要本构建写出的代收据；没有它，只有根的最新缓存可读。
 - 报表作用域的本地化（`--report-locale`、`--labels`、`--time-zone`）和标签翻译未实现。

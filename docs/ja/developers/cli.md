@@ -302,6 +302,7 @@ CLIはメッセージレジストリ`CLI/Resources/Messages.json`を出荷しま
 - ドキュメントの作成や編集はありません：`create`、`madql save`、`madql emit`、`madql apply`、`layout`、`compose`、`labels`、`diff`、`sources capture/compare/apply`はステージ2と3です。
 - ジョブ、対話型シェル、エージェントホストはありません：`job`、`shell`、`mcp`は実装されていません。
 - パラメータはありません：`--param`と`--params`は`E_UNSUPPORTED`で拒否されます。
+- iOS シミュレータ開発ビルド（`CLI/build.sh`）は `MADocument` を使用し、トランスポートポリシーを設定できません。ネットワーク文書の更新は `E_UNSUPPORTED` を返します。ネイティブ macOS CLI と Linux/Windows ヘッドレスエンジンは `MADHeadlessDocument` を使用してポリシーを強制します。
 - SQL ServerはFreeTDSで暗号化を要求できず、証明書チェーンやサーバー名も検証できません。管理されたrequire、verify-full、verify-caはE_UNSUPPORTEDを返します。MySQLのverify-fullも、同梱クライアントがループバックでホスト名検証を省略するためループバック名を拒否します。信頼できる証明書を持つ非ループバック名を使用してください。
 - 非ルートノードの結果には、このビルドが書いた世代レシートが必要です。ない場合、ルートの最新キャッシュだけが読めます。
 - レポートスコープのローカリゼーション（`--report-locale`、`--labels`、`--time-zone`）とラベル翻訳は実装されていません。

@@ -317,6 +317,7 @@ Los siete comandos distribuidos (`inspect`, `schema`, `query`, `refresh`, `expor
 - Sin creación ni edición de documentos: `create`, `madql save`, `madql emit`, `madql apply`, `layout`, `compose`, `labels`, `diff` y `sources capture/compare/apply` son las Etapas 2 y 3.
 - Sin trabajos, shell interactivo ni host de agentes: `job`, `shell` y `mcp` no están implementados.
 - Sin parámetros: `--param` y `--params` se rechazan con `E_UNSUPPORTED`.
+- La compilación de desarrollo para el Simulador de iOS (`CLI/build.sh`) usa `MADocument` y no puede instalar una política de transporte; una actualización de documento de red allí devuelve `E_UNSUPPORTED`. La CLI nativa de macOS y el motor headless de Linux/Windows usan `MADHeadlessDocument` y aplican la política.
 - SQL Server no puede exigir cifrado ni verificar la cadena de certificados o el nombre del servidor con FreeTDS; require, verify-full y verify-ca gestionados devuelven E_UNSUPPORTED. El verify-full de MySQL también rechaza nombres de loopback porque el cliente incluido omite allí la verificación del nombre; use un nombre que no sea loopback con un certificado de confianza.
 - Un resultado de nodo no raíz requiere el recibo de generación escrito por esta compilación; sin uno, solo la última caché de la raíz es legible.
 - La localización con ámbito de informe (`--report-locale`, `--labels`, `--time-zone`) y la traducción de etiquetas no están implementadas.

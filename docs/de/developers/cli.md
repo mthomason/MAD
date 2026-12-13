@@ -302,6 +302,7 @@ Die sieben ausgelieferten Kommandos (`inspect`, `schema`, `query`, `refresh`, `e
 - Keine Dokumenterstellung oder -bearbeitung: `create`, `madql save`, `madql emit`, `madql apply`, `layout`, `compose`, `labels`, `diff` und `sources capture/compare/apply` sind Stages 2 und 3.
 - Keine Jobs, interaktive Shell oder Agent-Host: `job`, `shell` und `mcp` sind nicht implementiert.
 - Keine Parameter: `--param` und `--params` werden mit `E_UNSUPPORTED` zurückgewiesen.
+- Der iOS-Simulator-Entwicklungsbuild (`CLI/build.sh`) verwendet `MADocument` und kann keine Transportrichtlinie installieren; eine Netzwerkdokument-Aktualisierung liefert dort `E_UNSUPPORTED`. Die native macOS-CLI und die headless Linux/Windows-Engine verwenden `MADHeadlessDocument` und erzwingen die Richtlinie.
 - SQL Server kann mit FreeTDS weder Verschlüsselung verlangen noch Zertifikatskette oder Servername prüfen; verwaltetes require, verify-full und verify-ca liefern E_UNSUPPORTED. MySQL verify-full lehnt außerdem Loopback-Namen ab, weil der mitgelieferte Client dort die Namensprüfung überspringt; verwenden Sie einen Nicht-Loopback-Namen mit einem vertrauenswürdigen Zertifikat.
 - Ein Nicht-Wurzel-Knotenergebnis braucht den Generationsbeleg, den dieser Build schreibt; ohne einen ist nur der neueste Cache der Wurzel lesbar.
 - Berichtsspezifische Lokalisierung (`--report-locale`, `--labels`, `--time-zone`) und Label-Übersetzung sind nicht implementiert.
