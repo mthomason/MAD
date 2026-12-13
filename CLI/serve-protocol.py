@@ -155,6 +155,22 @@ def main():
     # recovery store.
     env = dict(env)
     env["MAD_RECOVERY_DIR"] = os.path.join(workdir, "recovery")
+    # The trace records every source open and secret acquisition the engine
+    # performs.  The promotion checks below use it to prove a Save did no source
+    # read: Windows refuses to rename a SQLite file the server still holds open,
+    # so the older rename-away proof cannot be used there.
+    trace_path = os.path.join(workdir, "test-trace.log")
+    env["MAD_CLI_TEST_TRACE"] = trace_path
+
+    def trace_size():
+        return os.path.getsize(trace_path) if os.path.exists(trace_path) else 0
+
+    def trace_events_since(offset):
+        if not os.path.exists(trace_path):
+            return []
+        with open(trace_path, "rb") as handle:
+            handle.seek(offset)
+            return handle.read().decode("utf-8", "replace").splitlines()
 
     def run_mad(arguments):
         """Run one one-shot command with the same binary the server uses."""
@@ -490,11 +506,15 @@ def main():
         sales_info = result(client.request("document-info", {"handle": sales_handle}))
         check(sales_info.get("sessionResult") is True,
               "promotion: document-info reports the session result")
-        away_db = sales_db + ".away"
-        os.rename(sales_db, away_db)
+        trace_offset = trace_size()
         promoted_save = client.request("write", {"handle": sales_handle, "out": sales_document})
+        promotion_events = trace_events_since(trace_offset)
         check(ok(promoted_save) and result(promoted_save).get("promoted") is True,
-              "promotion: Save promotes the complete preview without a source read")
+              "promotion: Save promotes the complete preview")
+        check(not any(event.startswith("source-open\t") for event in promotion_events),
+              "promotion: Save made no source read")
+        check(not any(event.startswith("secret-acquire\t") for event in promotion_events),
+              "promotion: Save acquired no secret")
         promoted_info = result(client.request("document-info", {"handle": sales_handle}))
         check(promoted_info.get("sessionResult") is False and
               promoted_info.get("resultStale") is False,
@@ -507,7 +527,6 @@ def main():
                                              {"handle": result(promoted_reader).get("handle")})
         check(ok(promoted_reader_rows) and result(promoted_reader_rows).get("rowCount") == 3,
               "promotion: another session reads the saved publication")
-        os.rename(away_db, sales_db)
 
         # Save As with an absolute source can promote; a relative source may not
         # because the destination directory changes where the source resolves.
@@ -515,9 +534,13 @@ def main():
                                        "section": sales_detail, "height": 165})
         client.request("refresh", {"handle": sales_handle})
         sales_copy = os.path.join(workdir, "sales-copy.mad")
+        trace_offset = trace_size()
         promoted_as = client.request("write", {"handle": sales_handle, "out": sales_copy})
+        promotion_events = trace_events_since(trace_offset)
         check(ok(promoted_as) and result(promoted_as).get("promoted") is True,
               "promotion: Save As with an absolute source promotes")
+        check(not any(event.startswith("source-open\t") for event in promotion_events),
+              "promotion: Save As made no source read")
         sales_copy_reader = client.request("open", {"path": sales_copy})
         sales_copy_rows = client.request("node-result",
                                          {"handle": result(sales_copy_reader).get("handle")})
