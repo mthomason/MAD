@@ -142,6 +142,16 @@ EOF
 		else
 			fail "report refresh endpoint override" "$(cat "${WORK}/pg/refresh.err")"
 		fi
+
+		printf '{"user":"%s","password":"%s"}\n' "${PG_USER}" "${PG_PASSWORD}" \
+			| "${MAD}" validate "${WORK}/pg/pgdoc.mad" --live --transport prefer \
+				--credentials-stdin --expect-endpoint "${PG_FPR}" --json \
+				>"${WORK}/pg/validate.json" 2>"${WORK}/pg/validate.err"
+		if [[ $? -eq 0 ]] && python3 -I -c 'import json,sys; d=json.load(open(sys.argv[1])); assert d["ok"] and d["valid"]' "${WORK}/pg/validate.json"; then
+			pass "live validate with credentials"
+		else
+			fail "live validate with credentials" "$(cat "${WORK}/pg/validate.err")"
+		fi
 	else
 		skip "report refresh endpoint override (sample document absent)"
 	fi
