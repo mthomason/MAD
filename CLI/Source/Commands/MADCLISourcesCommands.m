@@ -694,6 +694,11 @@ MADCLIOutcome *MADCLISourcesApplyCommand(MADCLIContext *context, NSError **error
 		RptqQuery *leaf = (RptqQuery *)[storeContext objectForEntity: NSStringFromClass([RptqQuery class])
 														  identifier: leafID.longLongValue];
 		if (leaf == nil) continue;
+		if (leaf.upstreamOfTable.count > 0) {
+			return MADCLIAuthoringFailureOutcome(MADCLIAuthoringError(@"E_UNSUPPORTED",
+				@"This leaf feeds a composed root; rebuild or re-compose the report after migrating a standard report.",
+				@"apply"), @"E_UNSUPPORTED", @"apply");
+		}
 		RptqDatabase *database = leaf.inDatabase;
 		// A formula or label link may carry an opaque expression that we cannot
 		// rewrite from metadata alone; refuse rather than guess.
@@ -725,10 +730,13 @@ MADCLIOutcome *MADCLISourcesApplyCommand(MADCLIContext *context, NSError **error
 				NSString *toName = nil;
 				for (NSDictionary *decision in tableChange[@"fields"] ?: @[]) {
 					if (![decision[@"from"] isEqual: oldName]) continue;
+					if ([decision[@"decision"] isEqual: @"drop"]) {
+						return MADCLIAuthoringFailureOutcome(MADCLIAuthoringError(@"E_UNSUPPORTED",
+							[NSString stringWithFormat: @"The migration drops '%@.%@'; a report layout may still bind it. Map it to a field instead.",
+							 tableChange[@"from"], oldName], @"apply"), @"E_UNSUPPORTED", @"apply");
+					}
 					if ([decision[@"decision"] isEqual: @"map"] || [decision[@"decision"] isEqual: @"keep"]) {
 						toName = decision[@"to"];
-					} else if ([decision[@"decision"] isEqual: @"drop"]) {
-						toName = nil;
 					}
 					break;
 				}

@@ -132,6 +132,32 @@ static NSString *MADCLIInputFieldKey(NSString *alias, NSString *field) {
 	return [NSString stringWithFormat: @"%@.%@", alias ?: @"", field ?: @""];
 }
 
+static NSString *MADCLIStoredTableAlias(RptqQueryTable *table) {
+	return table.alias ?: (table.upstreamQuery.name ?: table.databaseSchemaTable.name);
+}
+
+static NSString *MADCLIProgramJoinKind(MADQLJoinKind kind) {
+	switch (kind) {
+		case MADQLJoinKindLeft: return @"left";
+		case MADQLJoinKindRight: return @"right";
+		case MADQLJoinKindFull: return @"full";
+		case MADQLJoinKindInner: break;
+	}
+	return @"inner";
+}
+
+static NSString *MADCLIStoredJoinKind(int16_t type) {
+	if (type == MADLinkTypeLeftOuterJoin) return @"left";
+	if (type == MADLinkTypeRightOuterJoin) return @"right";
+	if (type == MADLinkTypeFullOuterJoin) return @"full";
+	return @"inner";
+}
+
+static NSString *MADCLIJoinSignature(NSString *kind, NSString *left, NSString *right) {
+	NSArray<NSString *> *ends = [@[left ?: @"", right ?: @""] sortedArrayUsingSelector: @selector(compare:)];
+	return [NSString stringWithFormat: @"%@|%@|%@", kind, ends[0], ends[1]];
+}
+
 static MADCLIEditingDiagnostic *MADCLIDiagnostic(NSString *code, NSString *message,
 												 NSString *query, NSString *field,
 												 MADQLSpan *span) {
@@ -1402,14 +1428,41 @@ static MADQLQuery * _Nullable MADCLIQueryNamed(MADQLProgram *program, NSString *
 			return NO;
 		}
 		if (programQuery.sourceSymbol != nil) {
+			// A leaf's table, alias and output bindings are structural: apply may
+			// replace filters and sort, never silently ignore a different table or
+			// a renamed output.
+			if (programQuery.inputs.count != 1 || programQuery.joins.count != 0 ||
+				query.hasQueryTables.count != 1) {
+				if (error) *error = MADCLIAuthoringError(@"E_UNSUPPORTED",
+					[NSString stringWithFormat: @"Apply cannot change the leaf '%@' inputs or joins; save a new report instead.",
+					 programQuery.symbol], @"apply");
+				return NO;
+			}
+			MADQLInput *input = programQuery.inputs.firstObject;
+			RptqQueryTable *table = query.hasQueryTables.anyObject;
+			NSString *storedTable = table.databaseSchemaTable.name;
+			NSString *storedAlias = MADCLIStoredTableAlias(table);
+			NSString *programAlias = input.alias.length > 0 ? input.alias : input.name;
+			if (![storedTable isEqualToString: input.name] ||
+				![storedAlias isEqualToString: programAlias]) {
+				if (error) *error = MADCLIAuthoringError(@"E_UNSUPPORTED",
+					[NSString stringWithFormat: @"Apply cannot change the leaf '%@' table or alias; save a new report instead.",
+					 programQuery.symbol], @"apply");
+				return NO;
+			}
 			NSArray<RptqQueryField *> *fields = [self canonicalFieldsForLeafQuery: query];
 			NSMutableSet<NSString *> *existingFields = [NSMutableSet set];
-			for (RptqQueryField *field in fields) [existingFields addObject: field.databaseSchemaField.name];
+			for (RptqQueryField *field in fields) {
+				[existingFields addObject: MADCLIInputFieldKey(field.databaseSchemaField.name,
+					[self outputKeyForField: field])];
+			}
 			NSMutableSet<NSString *> *programFields = [NSMutableSet set];
-			for (MADQLOutput *output in programQuery.outputs) [programFields addObject: output.fieldName];
-			if (![existingFields isEqualToSet: programFields] || query.hasQueryTables.count != 1) {
+			for (MADQLOutput *output in programQuery.outputs) {
+				[programFields addObject: MADCLIInputFieldKey(output.fieldName, MADCLIOutputKey(output))];
+			}
+			if (![existingFields isEqualToSet: programFields]) {
 				if (error) *error = MADCLIAuthoringError(@"E_UNSUPPORTED",
-					[NSString stringWithFormat: @"Apply cannot change the leaf '%@' fields or table; save a new report instead.",
+					[NSString stringWithFormat: @"Apply cannot change the leaf '%@' fields or output keys; save a new report instead.",
 					 programQuery.symbol], @"apply");
 				return NO;
 			}
@@ -1486,18 +1539,54 @@ static MADQLQuery * _Nullable MADCLIQueryNamed(MADQLProgram *program, NSString *
 			query.hasQuerySort = sort;
 		}
 		if (programQuery.sourceSymbol == nil) {
-			// Output keys must remain the same set so every layout binding survives.
-			NSMutableSet<NSString *> *existingKeys = [NSMutableSet set];
+			// The composing root's inputs, join graph and output-to-input bindings
+			// are structural.  A change to any of them is refused before the
+			// document is written; apply only replaces filters and sort.
+			NSMutableSet<NSString *> *existingInputs = [NSMutableSet set];
 			for (RptqQueryTable *table in query.hasQueryTables) {
+				[existingInputs addObject: MADCLIInputFieldKey(MADCLIStoredTableAlias(table),
+					table.upstreamQuery.name ?: table.databaseSchemaTable.name)];
+			}
+			NSMutableSet<NSString *> *programInputs = [NSMutableSet set];
+			for (MADQLInput *input in programQuery.inputs) {
+				NSString *alias = input.alias.length > 0 ? input.alias : input.name;
+				[programInputs addObject: MADCLIInputFieldKey(alias, input.name)];
+			}
+			NSMutableSet<NSString *> *existingJoins = [NSMutableSet set];
+			for (RptqQueryLinks *link in query.hasQueryLinks) {
+				NSString *leftAlias = MADCLIStoredTableAlias(link.hasLeftField.inQueryTable);
+				NSString *rightAlias = MADCLIStoredTableAlias(link.hasRightField.inQueryTable);
+				[existingJoins addObject: MADCLIJoinSignature(MADCLIStoredJoinKind(link.type),
+					MADCLIInputFieldKey(leftAlias, [self outputKeyForField: link.hasLeftField]),
+					MADCLIInputFieldKey(rightAlias, [self outputKeyForField: link.hasRightField]))];
+			}
+			NSMutableSet<NSString *> *programJoins = [NSMutableSet set];
+			for (MADQLJoin *join in programQuery.joins) {
+				NSString *leftAlias = join.leftAlias.length > 0 ? join.leftAlias : join.input.alias;
+				NSString *rightAlias = join.rightAlias.length > 0 ? join.rightAlias : join.input.alias;
+				[programJoins addObject: MADCLIJoinSignature(MADCLIProgramJoinKind(join.kind),
+					MADCLIInputFieldKey(leftAlias, join.leftField),
+					MADCLIInputFieldKey(rightAlias, join.rightField))];
+			}
+			NSMutableSet<NSString *> *existingOutputs = [NSMutableSet set];
+			for (RptqQueryTable *table in query.hasQueryTables) {
+				NSString *alias = MADCLIStoredTableAlias(table);
 				for (RptqQueryField *field in table.hasQueryFields) {
-					if (field.outputKey.length > 0) [existingKeys addObject: field.outputKey];
+					NSString *key = field.outputKey.length > 0 ? field.outputKey : [self outputKeyForField: field];
+					[existingOutputs addObject: MADCLIInputFieldKey(key,
+						MADCLIInputFieldKey(alias, [self outputKeyForField: field]))];
 				}
 			}
-			NSMutableSet<NSString *> *programKeys = [NSMutableSet set];
-			for (MADQLOutput *output in programQuery.outputs) [programKeys addObject: MADCLIOutputKey(output)];
-			if (![existingKeys isEqualToSet: programKeys]) {
+			NSMutableSet<NSString *> *programOutputs = [NSMutableSet set];
+			for (MADQLOutput *output in programQuery.outputs) {
+				[programOutputs addObject: MADCLIInputFieldKey(MADCLIOutputKey(output),
+					MADCLIInputFieldKey(output.inputAlias, output.fieldName))];
+			}
+			if (![existingInputs isEqualToSet: programInputs] ||
+				![existingJoins isEqualToSet: programJoins] ||
+				![existingOutputs isEqualToSet: programOutputs]) {
 				if (error) *error = MADCLIAuthoringError(@"E_UNSUPPORTED",
-					[NSString stringWithFormat: @"Apply cannot add or remove the composing query '%@' outputs; save a new report instead.",
+					[NSString stringWithFormat: @"Apply cannot change the composing query '%@' inputs, joins or output bindings; save a new report instead.",
 					 programQuery.symbol], @"apply");
 				return NO;
 			}

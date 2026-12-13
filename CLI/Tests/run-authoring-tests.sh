@@ -301,6 +301,12 @@ expect_exit compose-result 0 "${MAD}" result combined.mad --json
 expect_contains compose-rows '"rowCount":3' compose-result.out
 expect_contains compose-null 'null' compose-result.out
 expect_exit compose-emit 0 "${MAD}" madql emit combined.mad --out combined.madql
+# A structural change to the composed query graph is refused, not ignored.
+sed -E '0,/ AS [a-zA-Z_][a-zA-Z0-9_]*/s// AS changed_key/' combined.madql > changed.madql
+expect_exit compose-structural 6 "${MAD}" madql apply changed.madql --against combined.mad \
+	--out structural.mad --json
+expect_contains compose-structural-code 'E_UNSUPPORTED' compose-structural.out
+if [[ -e structural.mad ]]; then fail compose-structural-no-output "structural.mad exists"; else pass compose-structural-no-output; fi
 expect_exit compose-diff 0 "${MAD}" diff combined.mad combined.mad --exit-code
 
 echo

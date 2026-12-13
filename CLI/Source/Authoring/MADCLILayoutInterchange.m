@@ -83,7 +83,11 @@ static NSString *MADCLIElementKind(RptqDocumentElement *element) {
 	if ([element isKindOfClass: [RptqDocumentElementLabelDataField class]]) return @"data-field";
 	if ([element isKindOfClass: [RptqDocumentElementLabel class]]) {
 		if (element.type == MADPrintPageElementTypeLabelStatic) {
-			BOOL line = element.border != nil && element.border.width != nil &&
+			// A bordered label with text is still a label; only an empty label with
+			// a rule is the designer's line element.  Otherwise an emit/apply round
+			// trip would erase the caption.
+			NSString *text = [(RptqDocumentElementLabel *)element text];
+			BOOL line = (text.length == 0) && element.border != nil && element.border.width != nil &&
 				(element.border.width.bottom > 0.0 || element.border.width.top > 0.0);
 			return line ? @"line" : @"static-label";
 		}
@@ -249,7 +253,16 @@ static NSArray<RptqDocumentSection *> *MADCLIOrderedSections(MADHeadlessDocument
 	for (NSUInteger index = 0; index < groups.count; index++) {
 		RptqQueryGroup *group = groups[index];
 		NSMutableArray *sectionIds = [NSMutableArray array];
-		for (RptqDocumentSection *section in group.hasSection) {
+		// The group's sections are an unordered set; write the header first so a
+		// reader can rely on the order and the two bands never swap.
+		NSArray<RptqDocumentSection *> *groupSections = [group.hasSection.allObjects
+			sortedArrayUsingComparator: ^NSComparisonResult(RptqDocumentSection *a, RptqDocumentSection *b) {
+				BOOL aHeader = a.type == MADDocumentSectionTypeGroupHeader;
+				BOOL bHeader = b.type == MADDocumentSectionTypeGroupHeader;
+				if (aHeader != bHeader) return aHeader ? NSOrderedAscending : NSOrderedDescending;
+				return [@(a.identifier) compare: @(b.identifier)];
+			}];
+		for (RptqDocumentSection *section in groupSections) {
 			[sectionIds addObject: @(section.identifier)];
 			groupIndexBySection[@(section.identifier)] = @(index + 1);
 		}
@@ -709,6 +722,14 @@ static NSArray<RptqDocumentSection *> *MADCLIOrderedSections(MADHeadlessDocument
 
 	NSMutableDictionary<NSNumber *, RptqDocumentSection *> *sectionByIdentifier = [NSMutableDictionary dictionary];
 	NSMutableDictionary<NSNumber *, RptqDocumentSection *> *structuralByType = [NSMutableDictionary dictionary];
+	NSMutableDictionary<NSNumber *, NSString *> *modelSectionTypes = [NSMutableDictionary dictionary];
+	for (NSDictionary *section in model[@"sections"]) {
+		NSNumber *identifier = section[@"id"];
+		NSString *typeName = section[@"type"];
+		if ([identifier isKindOfClass: [NSNumber class]] && [typeName isKindOfClass: [NSString class]]) {
+			modelSectionTypes[identifier] = typeName;
+		}
+	}
 	// Re-read the structural sections after the group deletions; ensure the
 	// non-root query has all five.
 	[query ensureStructuralSectionsInContext: context];
@@ -743,6 +764,9 @@ static NSArray<RptqDocumentSection *> *MADCLIOrderedSections(MADHeadlessDocument
 		if ([height isKindOfClass: [NSNumber class]]) [structural setInterfaceHeight: height.doubleValue];
 		structural.visibility = [section[@"visible"] isKindOfClass: [NSNumber class]]
 			? [section[@"visible"] boolValue] : YES;
+		if ([section[@"pageBreak"] isKindOfClass: [NSNumber class]]) {
+			[structural setProducesFormFeed: [section[@"pageBreak"] boolValue]];
+		}
 	}
 
 	NSMutableDictionary<NSNumber *, NSNumber *> *groupNumberByIndex = [NSMutableDictionary dictionary];
@@ -777,15 +801,36 @@ static NSArray<RptqDocumentSection *> *MADCLIOrderedSections(MADHeadlessDocument
 			[section addHasRowsFixed: row];
 			[section setInterfaceHeight: 44.0];
 		}
-		// The model's group section ids map to the freshly created pair, in order.
+		// The model's group section ids map by their recorded type, not by the
+		// order an unordered stored set happened to emit.
 		NSArray *modelGroupSections = groupObject[@"sections"];
 		if ([modelGroupSections isKindOfClass: [NSArray class]]) {
 			for (NSUInteger i = 0; i < MIN((NSUInteger)2, modelGroupSections.count); i++) {
 				NSNumber *identifier = modelGroupSections[i];
-				if ([identifier isKindOfClass: [NSNumber class]]) {
-					sectionByIdentifier[identifier] = i == 0 ? header : footer;
-				}
+				if (![identifier isKindOfClass: [NSNumber class]]) continue;
+				NSString *typeName = modelSectionTypes[identifier];
+				RptqDocumentSection *mapped = nil;
+				if ([typeName isEqualToString: @"group-header"]) mapped = header;
+				else if ([typeName isEqualToString: @"group-footer"]) mapped = footer;
+				if (mapped == nil) mapped = i == 0 ? header : footer;
+				sectionByIdentifier[identifier] = mapped;
 			}
+		}
+	}
+	// Group bands keep the model's own visibility, height and page break.
+	for (NSDictionary *section in model[@"sections"]) {
+		NSString *typeName = section[@"type"];
+		if (![typeName isEqualToString: @"group-header"] && ![typeName isEqualToString: @"group-footer"]) continue;
+		RptqDocumentSection *mapped = sectionByIdentifier[section[@"id"]];
+		if (mapped == nil) continue;
+		if ([section[@"height"] isKindOfClass: [NSNumber class]]) {
+			[mapped setInterfaceHeight: [section[@"height"] doubleValue]];
+		}
+		if ([section[@"visible"] isKindOfClass: [NSNumber class]]) {
+			mapped.visibility = [section[@"visible"] boolValue];
+		}
+		if ([section[@"pageBreak"] isKindOfClass: [NSNumber class]]) {
+			[mapped setProducesFormFeed: [section[@"pageBreak"] boolValue]];
 		}
 	}
 	// Elements that name a group section by the model id need that id; elements in
