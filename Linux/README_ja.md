@@ -146,7 +146,8 @@ Appleプラットフォームでは、ホスト（アプリやCLI）がMADMySQL�
 	/build/mad inspect <document.mad>
 	/build/mad schema  <document.mad>
 	/build/mad query   <document.mad>
-	/build/mad refresh --credentials user:pass <document.mad>
+	printf '{"user":"USER","password":"PASS"}' | \
+		/build/mad refresh --credentials-stdin --expect-endpoint "$ENDPOINT" <document.mad>
 
 **ステージ1のコマンドもここで実行されます（2026-12-12）。** 同じバイナリがレジストリベースの表面を運びます：`run`／`check`／`plan`（および`madql`エイリアス）、`sources list|show|test|schema`、`demo`、`inspect`／`describe`／`query`／`validate`／`refresh`／`result`／`export`／`write`、`credentials`ファミリ、およびディスカバリコマンド（`help`、`version --json`、`capabilities`、`contract`、`completion`、`doctor`、`formats list|show`、`locales list`）。`mad run`はドキュメントをまったく必要としません。バインディングファイルからソース名をバインドし、MADQLプログラムを実行します。
 
@@ -171,13 +172,13 @@ Londonフィクスチャ（`CLI/Fixtures/London.portable.mad`、事前に更新�
 | 実行内容 | 結果 |
 |---|---|
 | `London.mad`（レガシーサンプル）に対する`mad inspect` | v0、6メンバ、store + WAL + SHMを報告 |
-| `London.portable.mad`に対する`mad inspect` | v1、4メンバ、`StoreContent/store.sqlite (portable)`、41セクション／25要素 |
+| `London.portable.mad`に対する`mad inspect` | v1、4メンバ、`StoreContent/store.sqlite (portable)`、15セクション／18要素 |
 | 2つのポータブルフィクスチャに対する`mad schema` | Macの出力とバイト単位で完全一致 |
 | 同じフィクスチャに対する`mad query` | Macと同一のフィールドセット（順序については下記参照） |
 | `London.portable.mad`に対する`mad refresh` | 76行。行キャッシュはMacと同一（名前順で21カラム、76行、すべての値が一致） |
-| `MySQL.employees.mad`に対する`mad refresh --rows 50 --credentials root:root` | ライブMySQL 8.4から50行取得（プリペアドステートメントフェッチ、データベース`employees`） |
-| `TDS.AdventureWorksLT2022.mad`に対する`mad refresh --rows 20 --credentials sa:Root1@Root2` | ライブSQL Server 2022から20行取得（freetds、`AdventureWorksLT2022`） |
-| `Postgres.chinook.mad`に対する`mad refresh --rows 25 --credentials mad:mad_test_pw` | ライブPostgreSQL 17から25行取得（libpq、`chinook`） |
+| エンドポイントに固定された1回使用の`root`認証情報を使う`MySQL.employees.mad`に対する`mad refresh --rows 50` | ライブMySQL 8.4から50行取得（プリペアドステートメントフェッチ、データベース`employees`） |
+| エンドポイントに固定された1回使用の`sa`認証情報を使う`TDS.AdventureWorksLT2022.mad`に対する`mad refresh --rows 20` | ライブSQL Server 2022から20行取得（freetds、`AdventureWorksLT2022`） |
+| エンドポイントに固定された1回使用の`mad`認証情報を使う`Postgres.chinook.mad`に対する`mad refresh --rows 25` | ライブPostgreSQL 17から25行取得（libpq、`chinook`） |
 
 **ここで発見され解決されたSELECTリスト順序の差異。** 以前、SELECTリストのカラム順序は`NSSet`の列挙順序（`MADQueryActiveQueryFields`が`NSSet`に蓄積していたため）になっており、同じドキュメントでもAppleとGNUstepでカラム順およびハッシュ由来の`c<hash>`カラム名が異なっていました。**2026-10-16に解決（`docs/developers/build/linux.md` §10.1）：** 両方のSQLビルダにおいて、カラムエイリアスを`-compare:`でソートした順序として明確に定義したため、生成されるSQL、行キャッシュ、およびすべてのエクスポートが両プラットフォームで完全に一致するようになりました（`Linux/Tests/MADQuerySelectExpressionTests.m`でテスト固定済み）。
 
@@ -245,16 +246,18 @@ LondonフィクスチャにおけるMacとの比較実測値：
 	docker run --rm -v "$PWD/docs":/docs mad-cli:latest mad schema /docs/x.mad
 	docker run --rm -v "$PWD/docs":/docs -v "$PWD/out":/out mad-cli:latest \
 		mad export /docs/x.mad --format html --out /out/x.html
-	docker run --rm -v "$PWD/CLI/Fixtures":/docs:ro mad-cli:latest \
-		mad refresh /docs/MySQL.employees.mad --credentials root:root --rows 50
+	printf '{"user":"root","password":"root"}' | docker run --rm -i \
+		-v "$PWD/CLI/Fixtures":/docs:ro mad-cli:latest \
+		mad refresh /docs/MySQL.employees.mad --credentials-stdin \
+		--expect-endpoint "$ENDPOINT" --rows 50
 
-**`--verify`による反復検証。** ランタイムイメージを再ビルドし、リポジトリを読み取り専用マウントして`Linux/verify-cli.sh`を実行します。6つのレガシー動詞、各エクスポートフォーマットの固定ダイジェスト、`pdf`の構造チェック、`--reproducible`ライターの出力バイト列、終了コード、イメージ自体の構成（clang、cmake、git、ビルドツリーが含まれていないこと）、およびステージ1のコマンド表面スイート（`CLI/Tests/run-cli-tests.sh`、インストール済みの`mad`とインストール済みメッセージカタログで実行）をチェックし、1つでも失敗すれば非ゼロで終了します：
+**`--verify`による反復検証。** ランタイムイメージを再ビルドし、リポジトリを読み取り専用マウントして`Linux/verify-cli.sh`を実行します。レポート動詞、各エクスポートフォーマットの固定ダイジェスト、`pdf`の構造チェック、`--reproducible`ライターの出力バイト列、終了コード、イメージ自体の構成（clang、cmake、git、ビルドツリーが含まれていないこと）、およびステージ1のコマンド表面スイート（`CLI/Tests/run-cli-tests.sh`、インストール済みの`mad`とインストール済みメッセージカタログで実行）をチェックし、1つでも失敗すれば非ゼロで終了します：
 
 	./Linux/build.sh --verify
 	...
 	MADVERIFY 47 passed, 0 failed
 
-`--live`を付けるとMySQL、TDS、PostgreSQLの更新チェック（50行、20行、25行）が追加されます（先に`docs/project/build/DEVELOPER.md`の3つのテストコンテナを起動してください）：
+`--live`を付けるとMySQL、TDS、PostgreSQLの更新チェック（50行、20行、25行）が追加されます。各更新は上書きされたエンドポイントに固定された1回使用の認証情報を使います。先に`docs/project/build/DEVELOPER.md`の3つのテストコンテナを起動してください：
 
 	MADMySQL/TestDatabase/mysql-test-db.sh up
 	MADTdsClient/TestDatabase/sqlserver-test-db.sh up

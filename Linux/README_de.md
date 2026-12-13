@@ -384,7 +384,8 @@ whole-archive und läuft im Image:
 	/build/mad inspect <document.mad>
 	/build/mad schema  <document.mad>
 	/build/mad query   <document.mad>
-	/build/mad refresh --credentials user:pass <document.mad>
+	printf '{"user":"USER","password":"PASS"}' | \
+		/build/mad refresh --credentials-stdin --expect-endpoint "$ENDPOINT" <document.mad>
 
 **Stage-1-Kommandos laufen auch hier (2026-12-12).** Dieselbe Binärdatei trägt die
 registerbasierte Oberfläche: `run`/`check`/`plan` (und die `madql`-Aliase), `sources
@@ -458,13 +459,13 @@ in `CLI/Fixtures/`, und ihr Hostname `mac` löst hier zum Mac auf):
 | Lauf | Ergebnis |
 |---|---|
 | `mad inspect` auf `London.mad` (das Legacy-Beispiel) | v0, 6 Mitglieder, Store + WAL + SHM gemeldet |
-| `mad inspect` auf `London.portable.mad` | v1, 4 Mitglieder, `StoreContent/store.sqlite (portable)`, 41 Bereiche / 25 Elemente |
+| `mad inspect` auf `London.portable.mad` | v1, 4 Mitglieder, `StoreContent/store.sqlite (portable)`, 15 Bereiche / 18 Elemente |
 | `mad schema` auf den beiden portablen Fixtures | identisch mit der Ausgabe des Macs, Byte für Byte |
 | `mad query` auf denselben | dieselbe Feldmenge wie auf dem Mac; die *Reihenfolge* weicht ab (unten) |
 | `mad refresh` auf `London.portable.mad` | 76 Zeilen, und der Zeilen-Cache ist identisch mit dem des Macs (21 Spalten nach Namen, 76 Zeilen, jeder Wert gleich) |
-| `mad refresh --rows 50 --credentials root:root` auf `MySQL.employees.mad` | 50 Zeilen aus live MySQL 8.4 (Prepared-Statement-Fetch, Datenbank `employees`) |
-| `mad refresh --rows 20 --credentials sa:Root1@Root2` auf `TDS.AdventureWorksLT2022.mad` | 20 Zeilen aus live SQL Server 2022 (freetds, `AdventureWorksLT2022`) |
-| `mad refresh --rows 25 --credentials mad:mad_test_pw` auf `Postgres.chinook.mad` | 25 Zeilen aus live PostgreSQL 17 (libpq, `chinook`) |
+| `mad refresh --rows 50` mit an den Endpunkt gepinnten Einmal-Zugangsdaten (`root`) auf `MySQL.employees.mad` | 50 Zeilen aus live MySQL 8.4 (Prepared-Statement-Fetch, Datenbank `employees`) |
+| `mad refresh --rows 20` mit an den Endpunkt gepinnten Einmal-Zugangsdaten (`sa`) auf `TDS.AdventureWorksLT2022.mad` | 20 Zeilen aus live SQL Server 2022 (freetds, `AdventureWorksLT2022`) |
+| `mad refresh --rows 25` mit an den Endpunkt gepinnten Einmal-Zugangsdaten (`mad`) auf `Postgres.chinook.mad` | 25 Zeilen aus live PostgreSQL 17 (libpq, `chinook`) |
 
 Die Live-Suites stimmen zu: `MADMySQLLiveTests` 44/44, `MADTdsClientLiveTests`
 29/29 und `MADPostgresLiveTests` 14/14 aus demselben Image.
@@ -624,8 +625,10 @@ Jedes Verb läuft auf dieselbe Weise:
 	docker run --rm -v "$PWD/docs":/docs mad-cli:latest mad schema /docs/x.mad
 	docker run --rm -v "$PWD/docs":/docs -v "$PWD/out":/out mad-cli:latest \
 		mad export /docs/x.mad --format html --out /out/x.html
-	docker run --rm -v "$PWD/CLI/Fixtures":/docs:ro mad-cli:latest \
-		mad refresh /docs/MySQL.employees.mad --credentials root:root --rows 50
+	printf '{"user":"root","password":"root"}' | docker run --rm -i \
+		-v "$PWD/CLI/Fixtures":/docs:ro mad-cli:latest \
+		mad refresh /docs/MySQL.employees.mad --credentials-stdin \
+		--expect-endpoint "$ENDPOINT" --rows 50
 
 Die Live-Fixtures nennen den Server `mac` (`CLI/Fixtures/README.md`); vom Container
 aus löst das über Docker Desktop zum Mac auf. Der Refresh-Cache wird im Container
@@ -637,7 +640,7 @@ Dokument) im eigenen Application-Support-Verzeichnis dieses Benutzers.
 
 **`--verify` ist die wiederholbare Prüfung.** Es baut das Runtime-Image neu und
 führt `Linux/verify-cli.sh` darin mit read-only eingebundenem Repository aus: die
-sechs Legacy-Verben, jedes Exportformat gegen seinen fixierten Digest, die
+Berichtsverben, jedes Exportformat gegen seinen fixierten Digest, die
 strukturelle Prüfung von `pdf`, die Bytes des `--reproducible`-Writers, die
 Exit-Codes, die Form des Images selbst (kein clang, cmake, git oder Build-Baum)
 und die Stage-1-Kommandooberflächen-Suite (`CLI/Tests/run-cli-tests.sh`,
@@ -649,7 +652,8 @@ Das Skript endet bei jedem Fehler mit einem Wert ungleich null.
 	MADVERIFY 47 passed, 0 failed
 
 `--live` ergänzt die Refreshes für MySQL, TDS und PostgreSQL (50, 20 und 25
-Zeilen); starten Sie zuerst die drei Testcontainer (`docs/project/build/DEVELOPER.md`
+Zeilen), jeweils mit Einmal-Zugangsdaten, an den überschriebenen Endpunkt gepinnt;
+starten Sie zuerst die drei Testcontainer (`docs/project/build/DEVELOPER.md`
 hat ihre Skripte und Logins):
 
 	MADMySQL/TestDatabase/mysql-test-db.sh up

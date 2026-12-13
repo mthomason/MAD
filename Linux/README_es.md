@@ -349,7 +349,8 @@ con whole-archive y se ejecuta en la imagen:
 	/build/mad inspect <document.mad>
 	/build/mad schema  <document.mad>
 	/build/mad query   <document.mad>
-	/build/mad refresh --credentials user:pass <document.mad>
+	printf '{"user":"USER","password":"PASS"}' | \
+		/build/mad refresh --credentials-stdin --expect-endpoint "$ENDPOINT" <document.mad>
 
 **Los comandos de la Etapa 1 también se ejecutan aquí (2026-12-12).** El mismo binario lleva la
 superficie basada en el registro: `run`/`check`/`plan` (y los alias `madql`), `sources list|show|test|schema`,
@@ -414,13 +415,13 @@ en Compat y de dividir `MADocument` mismo.
 | Ejecución | Resultado |
 |---|---|
 | `mad inspect` sobre `London.mad` (la muestra heredada) | v0, 6 miembros, almacén + WAL + SHM informados |
-| `mad inspect` sobre `London.portable.mad` | v1, 4 miembros, `StoreContent/store.sqlite (portable)`, 41 secciones / 25 elementos |
+| `mad inspect` sobre `London.portable.mad` | v1, 4 miembros, `StoreContent/store.sqlite (portable)`, 15 secciones / 18 elementos |
 | `mad schema` sobre las dos fixtures portátiles | idéntico a la salida del Mac, byte a byte |
 | `mad query` sobre las mismas | el mismo conjunto de campos que el Mac; el *orden* difiere (abajo) |
 | `mad refresh` sobre `London.portable.mad` | 76 filas, y la caché de filas es idéntica a la del Mac (21 columnas por nombre, 76 filas, todos los valores iguales) |
-| `mad refresh --rows 50 --credentials root:root` sobre `MySQL.employees.mad` | 50 filas de MySQL 8.4 en vivo (obtención con sentencia preparada, base de datos `employees`) |
-| `mad refresh --rows 20 --credentials sa:Root1@Root2` sobre `TDS.AdventureWorksLT2022.mad` | 20 filas de SQL Server 2022 en vivo (freetds, `AdventureWorksLT2022`) |
-| `mad refresh --rows 25 --credentials mad:mad_test_pw` sobre `Postgres.chinook.mad` | 25 filas de PostgreSQL 17 en vivo (libpq, `chinook`) |
+| `mad refresh --rows 50` con credenciales de un solo uso `root` fijadas al extremo sobre `MySQL.employees.mad` | 50 filas de MySQL 8.4 en vivo (obtención con sentencia preparada, base de datos `employees`) |
+| `mad refresh --rows 20` con credenciales de un solo uso `sa` fijadas al extremo sobre `TDS.AdventureWorksLT2022.mad` | 20 filas de SQL Server 2022 en vivo (freetds, `AdventureWorksLT2022`) |
+| `mad refresh --rows 25` con credenciales de un solo uso `mad` fijadas al extremo sobre `Postgres.chinook.mad` | 25 filas de PostgreSQL 17 en vivo (libpq, `chinook`) |
 
 Las suites en vivo están de acuerdo: `MADMySQLLiveTests` 44/44, `MADTdsClientLiveTests` 29/29
 y `MADPostgresLiveTests` 14/14 desde la misma imagen. `Linux/Tests/MADHeadlessDocumentTests.m` es el mismo
@@ -564,8 +565,10 @@ Cada verbo se ejecuta de la misma manera:
 	docker run --rm -v "$PWD/docs":/docs mad-cli:latest mad schema /docs/x.mad
 	docker run --rm -v "$PWD/docs":/docs -v "$PWD/out":/out mad-cli:latest \
 		mad export /docs/x.mad --format html --out /out/x.html
-	docker run --rm -v "$PWD/CLI/Fixtures":/docs:ro mad-cli:latest \
-		mad refresh /docs/MySQL.employees.mad --credentials root:root --rows 50
+	printf '{"user":"root","password":"root"}' | docker run --rm -i \
+		-v "$PWD/CLI/Fixtures":/docs:ro mad-cli:latest \
+		mad refresh /docs/MySQL.employees.mad --credentials-stdin \
+		--expect-endpoint "$ENDPOINT" --rows 50
 
 Las fixtures en vivo nombran el servidor `mac` (`CLI/Fixtures/README.md`); desde el
 contenedor eso se resuelve al Mac a través de Docker Desktop. La caché de actualización
@@ -576,8 +579,8 @@ se ejecuta como root; una ejecución con `--user` necesita la base de datos de m
 el directorio Application Support propio de ese usuario.
 
 **`--verify` es la comprobación repetible.** Reconstruye la imagen de ejecución y ejecuta
-`Linux/verify-cli.sh` en ella con el repositorio montado en solo lectura: los seis verbos
-heredados, cada formato de exportación contra su resumen fijado, la comprobación estructural de `pdf`, los
+`Linux/verify-cli.sh` en ella con el repositorio montado en solo lectura: los verbos
+de informe, cada formato de exportación contra su resumen fijado, la comprobación estructural de `pdf`, los
 bytes del escritor `--reproducible`, los códigos de salida, la forma de la propia imagen (sin
 clang, cmake, git ni árbol de compilación) y la suite de la superficie de comandos de la Etapa 1
 (`CLI/Tests/run-cli-tests.sh`, ejecutada con el `mad` instalado y el catálogo de mensajes
@@ -587,7 +590,8 @@ instalado). El script termina con un código distinto de cero en cualquier fallo
 	...
 	MADVERIFY 47 passed, 0 failed
 
-`--live` añade las actualizaciones de MySQL, TDS y PostgreSQL (50, 20 y 25 filas); inicie
+`--live` añade las actualizaciones de MySQL, TDS y PostgreSQL (50, 20 y 25 filas), cada una
+con credenciales de un solo uso fijadas al extremo anulado; inicie
 primero los tres contenedores de prueba (`docs/project/build/DEVELOPER.md` tiene sus scripts
 y credenciales):
 
