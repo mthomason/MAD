@@ -427,6 +427,22 @@ def main():
         check(ok(leaf_html), "export?query=leaf&format=html answers")
         check(len(result(leaf_html).get("data", "")) > 0, "export?query=leaf&format=html returns bytes")
 
+        # Save the working composition, refresh the clean definition so it
+        # publishes, and read the leaf's retained node generation from a new
+        # session.  A node result is not only an in-memory convenience.
+        composition_saved = client.request("write", {"handle": handle, "out": composition_path})
+        check(ok(composition_saved), "composition: save the working definition")
+        composition_publish = client.request("refresh", {"handle": handle})
+        check(ok(composition_publish) and result(composition_publish).get("published") is True,
+              "composition: a clean saved refresh publishes")
+        composition_reader = client.request("open", {"path": composition_path})
+        check(ok(composition_reader), "composition: a second session opens the saved file")
+        node_reopened = client.request("node-result",
+                                       {"handle": result(composition_reader).get("handle"),
+                                        "query": leaf_id})
+        check(ok(node_reopened) and result(node_reopened).get("rowCount") == 76,
+              "composition: the leaf generation survives reopen")
+
         # json-report is not node-scoped yet.
         leaf_report = client.request("export", {"handle": handle, "query": leaf_id, "format": "json-report"})
         check(not ok(leaf_report), "export?query=leaf&format=json-report is refused")

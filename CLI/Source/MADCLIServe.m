@@ -1109,17 +1109,40 @@ static void MADCLIServeRefresh(NSDictionary *params, NSMutableDictionary <NSNumb
 
 /// Loads the saved publication into a freshly opened session.  The receipt is
 /// checked first: a damaged modern cache fails closed with its reason rather
-/// than presenting rows from a publication no reader can verify.
-static BOOL MADCLIServeLoadPublicationIfNeeded(id <MADDocumentDataProtocol> document, NSError **error) {
+/// than presenting rows from a publication no reader can verify.  The receipt
+/// is returned so a node read can install its own retained generation.
+static BOOL MADCLIServeLoadPublicationIfNeeded(id <MADDocumentDataProtocol> document,
+											   NSDictionary **manifestOut,
+											   NSError **error) {
+	if (manifestOut != NULL) *manifestOut = nil;
 	if (document.currentResult != nil) return YES;
 	NSError *receiptError = nil;
-	MADCLIReceiptState state = MADCLIReadReceipt(document, NULL, &receiptError);
+	NSDictionary *manifest = nil;
+	MADCLIReceiptState state = MADCLIReadReceipt(document, &manifest, &receiptError);
 	if (state == MADCLIReceiptStateInvalid) {
 		if (error) *error = receiptError;
 		return NO;
 	}
 	[document resetCache];
+	if (manifestOut != NULL) *manifestOut = manifest;
 	return YES;
+}
+
+/// Installs the requested node's retained generation when the session only has
+/// the root loaded.  A legacy cache has no node map, so the read stays "not
+/// refreshed" rather than substituting the root's rows.
+static void MADCLIServeInstallNodeGeneration(id <MADDocumentDataProtocol> document,
+											 RptqQuery *query,
+											 RptqDocument *model,
+											 NSDictionary *manifest) {
+	if (manifest == nil || query == nil || [query isLayoutRootInDocument: model]) return;
+	if (document.nodeResults[@(query.identifier)] != nil) return;
+	NSDictionary *nodes = manifest[@"nodes"];
+	if (![nodes isKindOfClass: [NSDictionary class]]) return;
+	NSString *token = nodes[@(query.identifier).stringValue][@"generation"];
+	if ([token isKindOfClass: [NSString class]] && token.length > 0) {
+		MADCLIInstallGeneration(document, manifest, token, NULL);
+	}
 }
 
 /// A node's materialized rows: the selected query's output columns and rows, read
@@ -1131,7 +1154,8 @@ static void MADCLIServeNodeResult(NSDictionary *params, NSMutableDictionary <NSN
 
 	id <MADDocumentDataProtocol> document = entry.document.document;
 	NSError *error = nil;
-	if (!MADCLIServeLoadPublicationIfNeeded(document, &error)) {
+	NSDictionary *manifest = nil;
+	if (!MADCLIServeLoadPublicationIfNeeded(document, &manifest, &error)) {
 		MADCLIServeWriteError(requestID, MADCLIExitQueryFailed, MADCLIDescriptionForError(error));
 		return;
 	}
@@ -1140,6 +1164,7 @@ static void MADCLIServeNodeResult(NSDictionary *params, NSMutableDictionary <NSN
 		MADCLIServeWriteError(requestID, MADCLIExitUsage, MADCLIDescriptionForError(error));
 		return;
 	}
+	MADCLIServeInstallNodeGeneration(document, query, document.activeDocumentModel, manifest);
 
 	MADReportExportSource *source = [MADReportExportSource sourceWithDocument: document query: query error: &error];
 	if (source == nil) {
@@ -1182,7 +1207,8 @@ static void MADCLIServeExport(NSDictionary *params, NSMutableDictionary <NSNumbe
 
 	id <MADDocumentDataProtocol> exportDocument = entry.document.document;
 	NSError *cacheError = nil;
-	if (!MADCLIServeLoadPublicationIfNeeded(exportDocument, &cacheError)) {
+	NSDictionary *exportManifest = nil;
+	if (!MADCLIServeLoadPublicationIfNeeded(exportDocument, &exportManifest, &cacheError)) {
 		MADCLIServeWriteError(requestID, MADCLIExitQueryFailed, MADCLIDescriptionForError(cacheError));
 		return;
 	}
@@ -1252,6 +1278,7 @@ static void MADCLIServeExport(NSDictionary *params, NSMutableDictionary <NSNumbe
 		MADCLIServeWriteError(requestID, MADCLIExitUsage, MADCLIDescriptionForError(error));
 		return;
 	}
+	MADCLIServeInstallNodeGeneration(document, query, document.activeDocumentModel, exportManifest);
 
 	id <MADReportExporting> exporter = [[(Class)exporterClass alloc] init];
 	MADReportExportOptions exportOptions = deterministic ? MADReportExportOptionsDeterministic : MADReportExportOptionsNone;
