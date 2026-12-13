@@ -540,12 +540,12 @@
 		},
 		"cli.option.store": {
 			"comment": "Option description; the help renderer prints the '--store' flag itself.",
-			"en": "Use the named credential store.",
-			"zh-Hans": "使用指定的凭据存储。",
-			"ja": "指定した認証情報ストアを使用します。",
-			"pt-BR": "Usa o armazenamento de credenciais indicado.",
-			"de": "Verwendet den benannten Zugangsdatenspeicher.",
-			"es": "Usa el almacén de credenciales indicado."
+			"en": "user -- the OS user credential store",
+			"zh-Hans": "user -- 操作系统用户凭据存储",
+			"ja": "user -- OS のユーザー認証情報ストア",
+			"pt-BR": "user -- o armazenamento de credenciais do usuário do SO",
+			"de": "user -- der Zugangsdatenspeicher des Betriebssystembenutzers",
+			"es": "user -- el almacén de credenciales del usuario del sistema operativo"
 		},
 		"cli.option.prompt": {
 			"comment": "Option description; the help renderer prints the '--prompt' flag itself.",

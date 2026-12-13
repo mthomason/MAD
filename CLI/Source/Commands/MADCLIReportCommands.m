@@ -1805,6 +1805,14 @@ static void MADCLIValidateLeavesLive(NSArray<RptqQuery *> *leaves,
 
 		NSError *connectFailure = nil;
 		MADDatabaseConnection *connection = MADCLIConnectionForSource(descriptor, YES, &connectFailure);
+		if (connection != nil &&
+			[connection conformsToProtocol: @protocol(MADDatabaseTransportConfiguration)]) {
+			id<MADDatabaseTransportConfiguration> transport = (id)connection;
+			transport.transportMode = descriptor.transportMode;
+			transport.transportServerName = descriptor.transportServerName;
+			transport.transportTrustPolicy = descriptor.transportTrustPolicy;
+			transport.transportCAPath = descriptor.transportCAPath;
+		}
 		MADDatabase *database = connection != nil ? [MADDatabase newDatabaseWithConnection: connection] : nil;
 		if (database == nil) {
 			NSString *message = connectFailure != nil ? MADCLIErrorText(connectFailure) :
@@ -1944,6 +1952,8 @@ static MADCLIOutcome *MADCLIValidateCommand(MADCLIContext *context, NSError **er
 		NSError *sourcesError = nil;
 		MADCLIDocumentSources *sources = MADCLIDocumentSourcesForModel(model, url, &sourcesError);
 		if (sources == nil) return MADCLIOutcomeForFailure(sourcesError, @"E_SOURCE", @"bind");
+		MADCLIOutcome *transportFailure = nil;
+		if (!MADCLIApplyDocumentTransportOverrides(context, sources, &transportFailure)) return transportFailure;
 
 		NSError *credentialError = nil;
 		NSDictionary<NSString *, MADCredential *> *credentials =
@@ -2576,8 +2586,10 @@ static MADCLIOutcome *MADCLIExportCommand(MADCLIContext *context, NSError **erro
 			failure = [NSError errorWithDomain: failure.domain code: failure.code userInfo: userInfo];
 		}
 		MADCLIOutcome *outcome = MADCLIOutcomeForFailure(failure, @"E_OUTPUT", @"export");
-		outcome.body = @{ @"available": document.currentResult != nil
-			? (id)MADCLIGenerationObject(document.currentResult) : (id)[NSNull null] };
+		MADDataResult *available = exportQuery != nil
+			? document.nodeResults[@(exportQuery.identifier)] : document.currentResult;
+		outcome.body = @{ @"available": available != nil
+			? (id)MADCLIGenerationObject(available) : (id)[NSNull null] };
 		return outcome;
 	}
 
@@ -2743,13 +2755,16 @@ void MADCLIRegisterReportCommands(MADCLICommandRegistry *registry) {
 		@[ @"mad query report.mad", @"mad query report.mad --query 2 --json",
 		   @"mad query report.mad --root --preview" ]);
 
+	NSMutableArray<MADCLIOptionSpec *> *validateOptions = [NSMutableArray array];
+	[validateOptions addObject: [MADCLIOptionSpec flag: @"live" summary: @"Connect and compare the referenced tables and fields"]];
+	[validateOptions addObjectsFromArray: MADCLIAuthOptions()];
+	[validateOptions addObjectsFromArray: MADCLITransportOptions()];
 	MADCLIRegisterReportCommand(registry, @"validate",
 		@"Document integrity, with an optional live catalog comparison",
-		@"DOC [--live]",
-		@[ @"DOC" ], 1, 1,
-		@[ [MADCLIOptionSpec flag: @"live" summary: @"Connect and compare the referenced tables and fields"] ],
+		@"DOC [--live] [options]",
+		@[ @"DOC" ], 1, 1, validateOptions,
 		@"conditional", MADCLIValidateCommand,
-		@[ @"mad validate report.mad", @"mad validate report.mad --live --json" ]);
+		@[ @"mad validate report.mad", @"mad validate report.mad --live --store user --json" ]);
 
 	NSMutableArray<MADCLIOptionSpec *> *refreshOptions = [NSMutableArray arrayWithArray: MADCLISelectionOptions()];
 	[refreshOptions addObjectsFromArray: MADCLIAuthOptions()];
@@ -2813,8 +2828,7 @@ void MADCLIRegisterReportCommands(MADCLICommandRegistry *registry) {
 		@"create", MADCLIWriteCommand,
 		@[ @"mad write report.mad --out copy.mad --reproducible" ]);
 
-	// export infers a format from a recognized --out extension, so --format is
-	// not unconditionally required; the contract still declares both options.
+	[registry specForPath: @"export"].requiredOptions = @[ @"format" ];
 	[registry specForPath: @"write"].requiredOptions = @[ @"out" ];
 }
 

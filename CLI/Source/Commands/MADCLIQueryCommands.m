@@ -1307,6 +1307,8 @@ void MADCLIRegisterQueryCommands(MADCLICommandRegistry *registry) {
 	[checkOptions addObject: [MADCLIOptionSpec flag: @"live" summary: @"Read authorized catalog metadata"]];
 	[checkOptions addObject: [MADCLIOptionSpec flag: @"for-save" summary: @"Check that the program can be saved (Stage 2)"]];
 	[checkOptions addObject: [MADCLIOptionSpec value: @"snapshot" summary: @"Offline catalog snapshot (not yet implemented)"]];
+	[checkOptions addObject: [MADCLIOptionSpec repeatableValue: @"param" summary: @"Declared parameter NAME=JSON"]];
+	[checkOptions addObject: [MADCLIOptionSpec value: @"params" summary: @"JSON file of declared parameters"]];
 
 	spec = [[MADCLICommandSpec alloc] init];
 	spec.path = @"check"; spec.group = @"Run"; spec.summary = @"Parse and validate a MADQL program";
@@ -1330,6 +1332,7 @@ void MADCLIRegisterQueryCommands(MADCLICommandRegistry *registry) {
 	[planOptions addObjectsFromArray: MADCLILiveOptions()];
 	[planOptions addObject: [MADCLIOptionSpec flag: @"live" summary: @"Read authorized catalog metadata"]];
 	[planOptions addObject: [MADCLIOptionSpec repeatableValue: @"param" summary: @"Declared parameter NAME=JSON"]];
+	[planOptions addObject: [MADCLIOptionSpec value: @"params" summary: @"JSON file of declared parameters"]];
 
 	spec = [[MADCLICommandSpec alloc] init];
 	spec.path = @"plan"; spec.group = @"Run"; spec.summary = @"Show execution stages and diagnostics without reading rows";

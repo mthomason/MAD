@@ -998,6 +998,7 @@ void MADCLIRegisterCredentialCommands(MADCLICommandRegistry *registry) {
 	spec.operandNames = @[ @"DOC" ]; spec.maximumOperands = 1;
 	NSMutableArray *addOptions = [NSMutableArray arrayWithObject: MADCLIBindingsOption()];
 	[addOptions addObject: MADCLISourceOption()];
+	[addOptions addObject: MADCLIStoreOption()];
 	[addOptions addObjectsFromArray: MADCLIInputOptions()];
 	[addOptions addObject: [MADCLIOptionSpec value: @"transport" summary: @"TLS policy to bind: verify-full, verify-ca, require, prefer, allow or disable"]];
 	[addOptions addObject: [MADCLIOptionSpec value: @"server-name" summary: @"The server name the certificate must match"]];
@@ -1089,4 +1090,12 @@ void MADCLIRegisterCredentialCommands(MADCLICommandRegistry *registry) {
 	spec.requiredOptions = @[ @"out" ];
 	spec.function = MADCLITemplateCommand;
 	[registry registerSpec: spec];
+
+	[registry specForPath: @"credentials remove"].requiredOptions = @[ @"source" ];
+	[registry specForPath: @"credentials link"].requiredOptions = @[ @"source", @"profile" ];
+	[registry specForPath: @"credentials uses"].requiredOptions = @[ @"profile" ];
+	[registry specForPath: @"credentials rotate"].requiredOptions = @[ @"profile", @"if-revision" ];
+	[registry specForPath: @"credentials enable"].requiredOptions = @[ @"profile", @"if-revision" ];
+	[registry specForPath: @"credentials disable"].requiredOptions = @[ @"profile", @"if-revision" ];
+	[registry specForPath: @"credentials delete"].requiredOptions = @[ @"profile", @"if-revision" ];
 }

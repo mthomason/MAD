@@ -47,11 +47,9 @@ def validate(inst, schema, path='$'):
         branches=[validate(inst,b,path) for b in schema['anyOf']]
         if all(b for b in branches):
             errs.append(f'{path}: no anyOf branch matched: {[b[:2] for b in branches]}')
-        return errs
     if 'oneOf' in schema:
         ok=sum(1 for b in schema['oneOf'] if not validate(inst,b,path))
         if ok!=1: errs.append(f'{path}: oneOf matched {ok}')
-        return errs
     if 'const' in schema and inst != schema['const']:
         errs.append(f'{path}: expected const {schema["const"]!r}, got {inst!r}')
     if 'enum' in schema and inst not in schema['enum']:
@@ -134,6 +132,17 @@ for path,c in contracts.items():
         if req not in c['input'].get('properties',{}): failures.append(f'contract {path}: required {req} not a property')
     for req in c.get('requiredOptions',[]):
         if req not in c['input'].get('properties',{}): failures.append(f'contract {path}: required option {req} not a property')
+        if req not in c['input'].get('required',[]): failures.append(f'contract {path}: required option {req} not required in input')
+if 'store' not in contracts.get('credentials add',{}).get('input',{}).get('properties',{}):
+    failures.append('contract credentials add: --store is missing')
+for path,names in {'credentials link':['source','profile'],'credentials uses':['profile'],
+                   'credentials rotate':['profile','if-revision'],
+                   'credentials enable':['profile','if-revision'],
+                   'credentials disable':['profile','if-revision'],
+                   'credentials delete':['profile','if-revision'],
+                   'export':['format'],'write':['out']}.items():
+    if contracts.get(path,{}).get('requiredOptions') != names:
+        failures.append(f'contract {path}: requiredOptions is {contracts.get(path,{}).get("requiredOptions")}, expected {names}')
 
 demo=os.path.join(WORK,'demo')
 check_result('demo',['demo','--out',demo,'--json'],contracts)
@@ -144,12 +153,15 @@ check_result('contract',['contract','--json'],contracts)
 check_result('doctor',['doctor','--json'],contracts)
 check_result('formats list',['formats','list','--json'],contracts)
 check_result('formats show',['formats','show','csv','--json'],contracts)
+check_result('formats show row',['formats','show','table','--json'],contracts)
+check_result('formats show ndjson',['formats','show','ndjson','--json'],contracts)
 check_result('locales list',['locales','list','--json'],contracts)
 check_result('sources list',['sources','list','--bindings',bind,'--json'],contracts)
 check_result('sources show',['sources','show','billing','--bindings',bind,'--json'],contracts)
 check_result('sources schema',['sources','schema','billing','--bindings',bind,'--json'],contracts)
 check_result('sources test',['sources','test','billing','--bindings',bind,'--json'],contracts)
 check_result('run',['run',prog,'--bindings',bind,'--json'],contracts)
+check_result('run to file',['run',prog,'--bindings',bind,'--json','--out',os.path.join(WORK,'rows.json')],contracts)
 check_result('check',['check',prog,'--bindings',bind,'--json'],contracts)
 check_result('plan',['plan',prog,'--bindings',bind,'--json'],contracts)
 check_result('credentials status',['credentials','status','--json'],contracts)
@@ -169,6 +181,8 @@ if os.path.exists(std):
     check_result('refresh',['refresh',copy,'--json'],contracts)
     check_result('result',['result',copy,'--limit','2','--json'],contracts)
     check_result('result summary',['result',copy,'--summary','--json'],contracts)
+    check_result('result to file',['result',copy,'--json','--out',os.path.join(WORK,'result.json')],contracts)
+    check_result('result summary to file',['result',copy,'--summary','--json','--out',os.path.join(WORK,'summary.json')],contracts)
     check_result('export',['export',copy,'--cached','--format','csv','--out',os.path.join(WORK,'x.csv'),'--json'],contracts)
     check_result('write',['write',copy,'--out',os.path.join(WORK,'copy.mad'),'--json'],contracts)
     # failures
@@ -187,11 +201,34 @@ if not validate(bad,contracts['run']['success']): failures.append('negative test
 def expect_usage(args,label):
     p=run(args)
     if p.returncode!=1: failures.append(f'parser {label}: expected exit 1, got {p.returncode}')
+def expect_usage_json(args,label,expected_command):
+    p=run(args+['--json'])
+    if p.returncode!=1:
+        failures.append(f'parser {label}: expected exit 1, got {p.returncode}')
+        return
+    try:
+        obj=json.loads(p.stdout)
+    except Exception:
+        failures.append(f'parser {label}: --json usage failure wrote no JSON envelope')
+        return
+    if obj.get('ok') is not False or obj.get('command')!=expected_command or \
+       not isinstance(obj.get('error'),dict) or obj['error'].get('code')!='E_USAGE':
+        failures.append(f'parser {label}: wrong failure envelope {obj}')
+
 expect_usage(['run'],'run operand')
+expect_usage_json(['run'],'run operand json','run')
 expect_usage(['sources','list'],'sources list bindings')
+expect_usage_json(['sources','list'],'sources list bindings json','sources list')
 expect_usage(['write'],'write operands')
+expect_usage_json(['write'],'write operands json envelope','write')
 expect_usage(['credentials','add'],'credentials add source')
+expect_usage_json(['credentials','add'],'credentials add source json','credentials add')
+expect_usage_json(['credentials','uses'],'credentials uses profile json','credentials uses')
 expect_usage(['formats','show'],'formats show operand')
+expect_usage_json(['formats','show'],'formats show operand json','formats show')
+expect_usage_json(['run',prog,'--bindings',bind,'--quiet','--verbose'],'quiet verbose conflict json','run')
+expect_usage_json(['run',prog,'--bindings',bind,'--color','banana'],'bad color json','run')
+expect_usage_json(['export'],'export missing format json','export')
 
 shutil.rmtree(WORK,ignore_errors=True)
 if failures:

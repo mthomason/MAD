@@ -33,6 +33,31 @@ static BOOL MADCLIIsGlobalOption(NSString *name) {
 	return MADCLIGlobalOptionSpecNamed(name) != nil;
 }
 
+/// A usage failure discovered before the command function runs.  The parser
+/// still has to honour --json: a machine caller gets the same envelope shape
+/// as every command-level failure, in addition to the human stderr lines.
+static void MADCLIEmitParseFailure(NSArray<NSString *> *arguments,
+								   NSString *command,
+								   NSString *reason,
+								   NSString *message,
+								   NSString *hint) {
+	BOOL json = NO;
+	for (NSString *argument in arguments) {
+		if ([argument isEqualToString: @"--json"]) { json = YES; break; }
+	}
+	if (!json) return;
+	MADCLIContext *context = [[MADCLIContext alloc] init];
+	context.commandPath = command.length > 0 ? command : @"help";
+	context.jsonRequested = YES;
+	MADCLICommandError *error = [MADCLICommandError errorWithCode: @"E_USAGE"
+														 reason: reason
+														message: message
+														  phase: @"parse"];
+	[context writeJSONObject: [[MADCLIOutcome failure: error] envelopeForCommand: context.commandPath]];
+	if (hint.length > 0) [context writeErrorLine: hint];
+}
+
+
 static void MADCLIInstallRegistry(void) {
 	static dispatch_once_t once;
 	dispatch_once(&once, ^{
@@ -271,9 +296,12 @@ int MADCLIMain(NSArray<NSString *> *arguments) {
 		[context writeErrorLine: [localization stringForMessageId: @"cli.error.unknownCommand"
 														   fallback: [NSString stringWithFormat: @"Unknown command '%@'.", first]
 														  arguments: @[ first ]]];
-		[context writeErrorLine: [localization stringForMessageId: @"cli.error.unknownCommandHelp"
-														   fallback: @"Run 'mad help' to see the implemented commands."
-														  arguments: @[]]];
+		NSString *hint = [localization stringForMessageId: @"cli.error.unknownCommandHelp"
+												 fallback: @"Run 'mad help' to see the implemented commands."
+												arguments: @[]];
+		[context writeErrorLine: hint];
+		MADCLIEmitParseFailure(arguments, first, @"unknown_command",
+			[NSString stringWithFormat: @"Unknown command '%@'.", first], nil);
 		return MADCLIExitStatusUsage;
 	}
 
@@ -291,7 +319,10 @@ int MADCLIMain(NSArray<NSString *> *arguments) {
 		MADCLIContext *context = [[MADCLIContext alloc] init];
 		context.commandPath = MADCLICommandPathForSpec(spec);
 		[context writeErrorLine: [NSString stringWithFormat: @"error: %@", MADCLILocalizedErrorText(parseError)]];
-		[context writeErrorLine: [NSString stringWithFormat: @"Run 'mad help %@' for usage.", spec.path]];
+		NSString *hint = [NSString stringWithFormat: @"Run 'mad help %@' for usage.", spec.path];
+		[context writeErrorLine: hint];
+		MADCLIEmitParseFailure(arguments, MADCLICommandPathForSpec(spec), @"invalid_option",
+			MADCLILocalizedErrorText(parseError) ?: @"The arguments could not be parsed.", nil);
 		return MADCLIExitStatusUsage;
 	}
 
@@ -299,6 +330,18 @@ int MADCLIMain(NSArray<NSString *> *arguments) {
 		MADCLIContext *conflict = [[MADCLIContext alloc] init];
 		conflict.commandPath = MADCLICommandPathForSpec(spec);
 		[conflict writeErrorLine: @"error [E_USAGE]: --quiet and --verbose are mutually exclusive."];
+		MADCLIEmitParseFailure(arguments, MADCLICommandPathForSpec(spec), @"conflicting_options",
+			@"--quiet and --verbose are mutually exclusive.", nil);
+		return MADCLIExitStatusUsage;
+	}
+	NSString *colorValue = values[@"color"].lastObject;
+	if (colorValue.length > 0 &&
+		![@[ @"auto", @"always", @"never" ] containsObject: colorValue]) {
+		MADCLIContext *colorContext = [[MADCLIContext alloc] init];
+		colorContext.commandPath = MADCLICommandPathForSpec(spec);
+		NSString *message = @"--color accepts auto, always or never.";
+		[colorContext writeErrorLine: message];
+		MADCLIEmitParseFailure(arguments, MADCLICommandPathForSpec(spec), @"invalid_option", message, nil);
 		return MADCLIExitStatusUsage;
 	}
 	MADCLIContext *context = [[MADCLIContext alloc] init];
@@ -319,19 +362,22 @@ int MADCLIMain(NSArray<NSString *> *arguments) {
 
 	for (NSString *required in spec.requiredOptions) {
 		if ([values[required] count] == 0) {
-			[context writeErrorLine: [NSString stringWithFormat:
-				@"error [E_USAGE]: mad %@ needs --%@. Run 'mad help %@'.",
-				spec.path, required, spec.path]];
+			NSString *message = [NSString stringWithFormat:
+				@"mad %@ needs --%@. Run 'mad help %@'.", spec.path, required, spec.path];
+			[context writeErrorLine: message];
+			MADCLIEmitParseFailure(arguments, MADCLICommandPathForSpec(spec), @"missing_option", message, nil);
 			return MADCLIExitStatusUsage;
 		}
 	}
 
 	if (operands.count < spec.minimumOperands || operands.count > spec.maximumOperands) {
 		NSString *operative = spec.operandNames.count > 0 ? spec.operandNames.firstObject : @"operand";
-		[context writeErrorLine: [NSString stringWithFormat:
+		NSString *message = [NSString stringWithFormat:
 			@"mad %@ needs %@. Run 'mad help %@'.", spec.path,
 			spec.minimumOperands == spec.maximumOperands && spec.minimumOperands == 1 ? operative : @"different operands",
-			spec.path]];
+			spec.path];
+		[context writeErrorLine: message];
+		MADCLIEmitParseFailure(arguments, MADCLICommandPathForSpec(spec), @"missing_operand", message, nil);
 		return MADCLIExitStatusUsage;
 	}
 

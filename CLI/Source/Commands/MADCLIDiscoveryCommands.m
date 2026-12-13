@@ -201,7 +201,7 @@ static NSDictionary *MADCLISuccessSchema(MADCLICommandSpec *spec) {
 	NSMutableArray<NSString *> *required = [@[ @"ok", @"command", @"commandContractVersion" ] mutableCopy];
 	NSMutableArray *anyOf = [NSMutableArray array];
 
-	NSString *path = spec.path;
+	NSString *path = spec.canonicalPath ?: spec.path;
 	if ([path isEqualToString: @"version"]) {
 		return @{
 			@"$schema": @"https://json-schema.org/draft/2020-12/schema",
@@ -238,12 +238,16 @@ static NSDictionary *MADCLISuccessSchema(MADCLICommandSpec *spec) {
 		properties[@"query"] = @{ @"type": @"integer" };
 		properties[@"name"] = @{ @"type": @"string" };
 		properties[@"summary"] = @{ @"const": @YES };
-		[required addObjectsFromArray: @[ @"columns", @"rowCount" ]];
+		properties[@"path"] = @{ @"type": @"string" };
+		properties[@"format"] = @{ @"type": @"string" };
+		properties[@"bytes"] = @{ @"type": @"integer", @"minimum": @0 };
 		if ([path isEqualToString: @"run"]) {
-			[required addObjectsFromArray: @[ @"rows", @"returned", @"truncated" ]];
+			[anyOf addObject: @{ @"required": @[ @"columns", @"rowCount", @"rows", @"returned", @"truncated" ] }];
+			[anyOf addObject: @{ @"required": @[ @"path", @"format", @"bytes", @"rowCount", @"returned" ] }];
 		} else {
-			[anyOf addObject: @{ @"required": @[ @"rows", @"returned", @"truncated" ] }];
-			[anyOf addObject: @{ @"required": @[ @"summary" ] }];
+			[anyOf addObject: @{ @"required": @[ @"columns", @"rowCount", @"rows", @"returned", @"truncated" ] }];
+			[anyOf addObject: @{ @"required": @[ @"columns", @"rowCount", @"summary" ] }];
+			[anyOf addObject: @{ @"required": @[ @"path", @"format", @"bytes", @"rowCount" ] }];
 		}
 	} else if ([path isEqualToString: @"check"]) {
 		for (NSString *key in @[ @"level", @"documentChecks" ]) properties[key] = @{ @"type": @"string" };
@@ -258,7 +262,7 @@ static NSDictionary *MADCLISuccessSchema(MADCLICommandSpec *spec) {
 		properties[@"warnings"] = MADCLIStringArraySchema();
 		properties[@"checksPerformed"] = MADCLIStringArraySchema();
 		properties[@"checksPending"] = MADCLIStringArraySchema();
-		properties[@"sourceDrivers"] = @{ @"type": @"array", @"items": @{ @"type": @"object" } };
+		properties[@"sourceDrivers"] = @{ @"type": @"object" };
 		properties[@"input"] = @{ @"type": @"string" };
 		properties[@"composed"] = @{ @"type": @"boolean" };
 		properties[@"sources"] = @{ @"type": @"array", @"items": @{ @"type": @"object" } };
@@ -322,7 +326,15 @@ static NSDictionary *MADCLISuccessSchema(MADCLICommandSpec *spec) {
 		for (NSString *key in @[ @"directory", @"program", @"bindings", @"next" ]) {
 			properties[key] = @{ @"type": @"string" };
 		}
-		[required addObjectsFromArray: @[ @"directory", @"program", @"bindings", @"next" ]];
+		properties[@"columns"] = MADCLIColumnsSchema();
+		properties[@"rows"] = @{ @"type": @"array", @"items": @{ @"type": @"array" } };
+		properties[@"rowCount"] = @{ @"type": @"integer", @"minimum": @0 };
+		properties[@"returned"] = @{ @"type": @"integer", @"minimum": @0 };
+		properties[@"truncated"] = @{ @"type": @"boolean" };
+		// With --out the command creates the example; without it, it runs the
+		// program and returns the run body under the demo command name.
+		[anyOf addObject: @{ @"required": @[ @"directory", @"program", @"bindings", @"next" ] }];
+		[anyOf addObject: @{ @"required": @[ @"columns", @"rows", @"rowCount", @"returned", @"truncated" ] }];
 	} else if ([path isEqualToString: @"formats list"]) {
 		properties[@"document"] = @{ @"type": @"array", @"items": @{ @"type": @"object" } };
 		properties[@"rows"] = @{ @"type": @"array", @"items": @{ @"type": @"object" } };
@@ -333,6 +345,7 @@ static NSDictionary *MADCLISuccessSchema(MADCLICommandSpec *spec) {
 		}
 		properties[@"available"] = @{ @"type": @"boolean" };
 		properties[@"requiresOutputPath"] = @{ @"type": @"boolean" };
+		properties[@"stream"] = @{ @"type": @"boolean" };
 		[required addObjectsFromArray: @[ @"name", @"extension", @"description", @"scope",
 										  @"available", @"requiresOutputPath" ]];
 	} else if ([path isEqualToString: @"locales list"]) {
@@ -653,7 +666,6 @@ static MADCLIOutcome *MADCLIContractCommand(MADCLIContext *context, NSError **er
 	NSMutableArray *contracts = [NSMutableArray array];
 	if (context.operands.count == 0) {
 		for (MADCLICommandSpec *spec in registry.commands) {
-			if (spec.isAlias) continue;
 			[contracts addObject: MADCLICommandContract(spec)];
 		}
 	} else {
@@ -813,8 +825,12 @@ static MADCLIOutcome *MADCLIFormatsShowCommand(MADCLIContext *context, NSError *
 	}
 	NSSet *rowFormats = [NSSet setWithArray: @[ @"table", @"text", @"csv", @"json", @"ndjson" ]];
 	if ([rowFormats containsObject: name]) {
+		BOOL stream = ![name isEqualToString: @"json"];
 		NSDictionary *object = @{ @"name": name, @"scope": @"rows",
-								  @"available": @YES, @"requiresOutputPath": @NO };
+								  @"extension": @"",
+								  @"description": @"a typed row format for run and result",
+								  @"available": @YES, @"requiresOutputPath": @NO,
+								  @"stream": @(stream) };
 		if (context.jsonRequested) return [MADCLIOutcome successWithBody: object];
 		[context writeLine: [NSString stringWithFormat: @"%@ -- a row format for run and result", name]];
 		return [MADCLIOutcome success];
