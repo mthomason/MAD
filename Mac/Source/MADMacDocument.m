@@ -1239,6 +1239,10 @@ static NSString *MADMacDocumentDigest(NSURL *url) {
 
 - (void)adoptRecoveredSession:(MADRecoverySession *)session
 						store:(MADDocumentRecoveryStore *)store {
+	if (self.recoverySession != nil &&
+		![self.recoverySession.sessionID isEqualToString: session.sessionID]) {
+		[self.recoveryStore discardSession: self.recoverySession error: NULL];
+	}
 	self.recoveryStore = store;
 	self.recoverySession = session;
 	// The checkpoint is the unsaved working copy of the saved document, not a new

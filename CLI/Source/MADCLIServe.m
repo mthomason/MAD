@@ -2409,6 +2409,10 @@ static void MADCLIServeRecoveryAdopt(NSDictionary *params, NSMutableDictionary <
 		return;
 	}
 	MADHeadlessDocument *document = (MADHeadlessDocument *)entry.document.document;
+	if (entry.recoverySession != nil &&
+		![entry.recoverySession.sessionID isEqualToString: session.sessionID]) {
+		[store discardSession: entry.recoverySession error: NULL];
+	}
 	[document adoptWorkingSourceURL: session.sourceURL];
 	[document.storeContext markAllLoadedObjectsChanged];
 	entry.sourceURL = session.sourceURL;
