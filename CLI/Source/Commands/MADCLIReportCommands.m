@@ -849,7 +849,10 @@ static BOOL MADCLIApplyTransportConfigurations(id <MADDocumentDataProtocol> docu
 		configuration[@"mode"] = source.transportMode ?: @"verify-full";
 		if (source.transportServerName.length > 0) configuration[@"serverName"] = source.transportServerName;
 		if (source.transportTrustPolicy.length > 0) configuration[@"trust"] = source.transportTrustPolicy;
-		if (source.transportCAPath.length > 0) configuration[@"ca"] = source.transportCAPath;
+		if (source.transportCAPath.length > 0) {
+			configuration[@"ca"] = source.transportCAPath;
+			configuration[@"caSha256"] = source.transportCAAnchorSha256;
+		}
 		[(id<MADDocumentTransportConfiguration>)document setTransportConfiguration: configuration
 															   forQueryIdentifier: leaf.identifier];
 	}
@@ -868,6 +871,7 @@ static BOOL MADCLIApplyTransportConfigurations(id <MADDocumentDataProtocol> docu
 			transport.transportServerName = configuration[@"serverName"];
 			transport.transportTrustPolicy = configuration[@"trust"];
 			transport.transportCAPath = configuration[@"ca"];
+			transport.transportCAContentSha256 = configuration[@"caSha256"];
 		}
 	}
 	return YES;
@@ -1873,6 +1877,7 @@ static void MADCLIValidateLeavesLive(NSArray<RptqQuery *> *leaves,
 			transport.transportServerName = descriptor.transportServerName;
 			transport.transportTrustPolicy = descriptor.transportTrustPolicy;
 			transport.transportCAPath = descriptor.transportCAPath;
+			transport.transportCAContentSha256 = descriptor.transportCAAnchorSha256;
 		}
 		MADDatabase *database = connection != nil ? [MADDatabase newDatabaseWithConnection: connection] : nil;
 		if (database == nil) {

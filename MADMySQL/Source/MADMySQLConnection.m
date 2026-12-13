@@ -77,6 +77,9 @@ static int MADMySQLVerifyCertificateChain(void *tls, unsigned int flags __unused
 	@property(nonatomic, assign, readwrite) BOOL transportFailureIsUnsupported;
 	@property(nonatomic, readonly) BOOL connected;
 	@property(nonatomic, readonly) MYSQL *mysqlHandle;
+	/// The private copy of the verified CA bundle this connection's TLS handshake
+	/// reads.  Removed when the handle closes.
+	@property(nonatomic, copy, nullable) NSString *verifiedCAPath;
 
 @end
 
@@ -145,6 +148,8 @@ static int MADMySQLVerifyCertificateChain(void *tls, unsigned int flags __unused
 	}
 	mysql_close(_mysqlHandle);
 	_handleClosed = YES;
+	MADDatabaseRemoveVerifiedTrustCA(self.verifiedCAPath);
+	self.verifiedCAPath = nil;
 }
 
 - (NSString *)description {
@@ -202,11 +207,25 @@ static int MADMySQLVerifyCertificateChain(void *tls, unsigned int flags __unused
 			self.transportFailureIsUnsupported = YES;
 			return NO;
 		}
+		// The caller may have authorized this bundle by content.  Read it once,
+		// refuse a mismatch, and give the connector a private copy of the same
+		// bytes, so the file cannot be replaced between authorization and the
+		// handshake.
+		NSError *trustError = nil;
+		NSString *verifiedPath = MADDatabaseVerifiedTrustCAPath(caPath, server.transportCAContentSha256, &trustError);
+		if (verifiedPath == nil) {
+			self.transportFailureMessage = trustError.localizedDescription ?:
+				@"The TLS certificate authority bundle could not be verified for the connection.";
+			self.transportFailureIsUnsupported = NO;
+			self.transportFailureCode = CR_SSL_CONNECTION_ERROR;
+			return NO;
+		}
+		self.verifiedCAPath = verifiedPath;
 		my_bool enforce = 1;
 		my_bool verify = 1;
 		mysql_options(_mysqlHandle, MYSQL_OPT_SSL_ENFORCE, &enforce);
 		mysql_options(_mysqlHandle, MYSQL_OPT_SSL_VERIFY_SERVER_CERT, &verify);
-		mysql_options(_mysqlHandle, MYSQL_OPT_SSL_CA, caPath.UTF8String);
+		mysql_options(_mysqlHandle, MYSQL_OPT_SSL_CA, verifiedPath.UTF8String);
 		if ([mode isEqualToString: @"verify-ca"]) {
 			// Chain-only verification.  Without this callback the connector would
 			// also require the certificate name to match a non-loopback host.

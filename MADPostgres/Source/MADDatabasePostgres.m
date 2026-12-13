@@ -339,22 +339,39 @@ static NSString *MADPostgresCanonicalTemporalString(const char *cStr) {
 
 	MADPostgresConnection *pgConn = [[MADPostgresConnection alloc] init];
 	NSError *connError = nil;
-	NSString *transportMode = nil, *transportCA = nil, *transportName = nil;
+	NSString *transportMode = nil, *transportCA = nil, *transportName = nil, *transportCASha = nil;
 	if ([connection conformsToProtocol: @protocol(MADDatabaseTransportConfiguration)]) {
 		id <MADDatabaseTransportConfiguration> transport = (id)connection;
 		transportMode = transport.transportMode;
 		transportCA = transport.transportCAPath;
 		transportName = transport.transportServerName;
+		transportCASha = transport.transportCAContentSha256;
 	}
-	BOOL ok = [pgConn connectWithHost:[connection server]
-								 port:(int32_t)connection.port
-								 user:credentals.username
-							 password:credentals.password
-							 database:connection.database
-							  sslMode:transportMode
-						   sslRootCert:transportCA
-						   serverName:transportName
-								error:&connError];
+	// When the caller authorized the bundle by content, libpq reads a private
+	// copy of exactly those bytes rather than reopening the caller's path; a
+	// file replaced after authorization is refused here.
+	NSError *trustError = nil;
+	NSString *trustPath = transportCA.length > 0
+		? MADDatabaseVerifiedTrustCAPath(transportCA, transportCASha, &trustError) : nil;
+	BOOL ok = NO;
+	if (transportCA.length > 0 && trustPath == nil) {
+		connError = trustError ?: [NSError errorWithDomain: [self domain]
+													  code: 1002
+												  userInfo: @{
+			NSLocalizedDescriptionKey: @"The TLS certificate authority bundle could not be verified for the connection.",
+		}];
+	} else {
+		ok = [pgConn connectWithHost:[connection server]
+								port:(int32_t)connection.port
+								user:credentals.username
+							password:credentals.password
+							database:connection.database
+							 sslMode:transportMode
+						  sslRootCert:trustPath
+						  serverName:transportName
+							   error:&connError];
+		MADDatabaseRemoveVerifiedTrustCA(trustPath);
+	}
 	self.liveConnection = ok ? pgConn : nil;
 	if (!ok) {
 		if (error != NULL) {

@@ -63,6 +63,10 @@ typedef NS_ENUM(NSInteger, MADQLDriverFamily) {
 @property (readonly, copy, nonatomic, nullable) NSString *transportServerName;
 @property (readonly, copy, nonatomic) NSString *transportTrustPolicy;
 @property (readonly, copy, nonatomic, nullable) NSString *transportCAPath;
+/// The SHA-256 of `transportCAPath`, computed once and cached.  The endpoint
+/// identity and the driver connection both use this same authorized content;
+/// a file replaced after it was read makes the driver refuse the connection.
+@property (readonly, copy, nonatomic, nullable) NSString *transportCAAnchorSha256;
 
 @property (readonly, nonatomic) MADQLDriverFamily family;
 @property (readonly, nonatomic) BOOL requiresCredentials;

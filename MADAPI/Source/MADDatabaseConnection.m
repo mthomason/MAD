@@ -9,7 +9,70 @@
 #import "MADDatabaseConnection.h"
 #import <Foundation/NSString.h>
 #import <Foundation/NSCoder.h>
+#import <Foundation/NSData.h>
+#import <Foundation/NSError.h>
 #import <Foundation/NSException.h>
+#import <Foundation/NSFileManager.h>
+#import <Foundation/NSURL.h>
+#import <Foundation/NSUUID.h>
+#import <MADFoundation/MADSHA256.h>
+
+static NSString * const MADDatabaseTrustErrorDomain = @"com.everydayapps.mad.database.transport";
+static NSString * const MADVerifiedTrustCAPrefix = @"mad-verified-ca-";
+
+static NSError *MADDatabaseTrustError(NSString *message) {
+	return [NSError errorWithDomain: MADDatabaseTrustErrorDomain
+							   code: 1
+						   userInfo: @{ NSLocalizedDescriptionKey: message }];
+}
+
+NSString * _Nullable MADDatabaseVerifiedTrustCAPath(NSString * _Nullable caPath,
+													NSString * _Nullable expectedSha256,
+													NSError * _Nullable * _Nullable error) {
+	if (caPath.length == 0) return nil;
+	if (expectedSha256.length == 0) return caPath;
+	NSData *data = [NSData dataWithContentsOfFile: caPath options: 0 error: NULL];
+	if (data == nil) {
+		if (error) *error = MADDatabaseTrustError(
+			@"The TLS certificate authority bundle could not be read for the connection.");
+		return nil;
+	}
+	NSString *actual = [MADSHA256 hexStringForDigest: [MADSHA256 digestOfData: data]];
+	if (![actual.lowercaseString isEqualToString: expectedSha256.lowercaseString]) {
+		if (error) *error = MADDatabaseTrustError(
+			@"The TLS certificate authority bundle changed after it was authorized; retry with the current file.");
+		return nil;
+	}
+	NSFileManager *manager = [NSFileManager defaultManager];
+	NSString *directory = [NSTemporaryDirectory() stringByAppendingPathComponent:
+						   [MADVerifiedTrustCAPrefix stringByAppendingString: NSUUID.UUID.UUIDString]];
+	NSError *directoryError = nil;
+	if (![manager createDirectoryAtPath: directory
+			withIntermediateDirectories: YES
+							 attributes: @{ NSFilePosixPermissions: @(0700) }
+								  error: &directoryError]) {
+		if (error) *error = directoryError ?: MADDatabaseTrustError(
+			@"The verified TLS certificate bundle could not be staged.");
+		return nil;
+	}
+	NSString *file = [directory stringByAppendingPathComponent: @"ca.pem"];
+	NSError *writeError = nil;
+	if (![data writeToFile: file options: 0 error: &writeError]) {
+		[manager removeItemAtPath: directory error: NULL];
+		if (error) *error = writeError ?: MADDatabaseTrustError(
+			@"The verified TLS certificate bundle could not be staged.");
+		return nil;
+	}
+	[manager setAttributes: @{ NSFilePosixPermissions: @(0600) } ofItemAtPath: file error: NULL];
+	return file;
+}
+
+void MADDatabaseRemoveVerifiedTrustCA(NSString * _Nullable path) {
+	if (path.length == 0) return;
+	NSString *directory = path.stringByDeletingLastPathComponent;
+	if (![directory.lastPathComponent hasPrefix: MADVerifiedTrustCAPrefix]) return;
+	[[NSFileManager defaultManager] removeItemAtPath: directory error: NULL];
+}
 
 @interface MADDatabaseConnection()
 @property (readwrite, nonatomic, assign) BOOL requiresCredentials;

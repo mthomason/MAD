@@ -24,6 +24,7 @@
 @property (copy, nonatomic, nullable) NSString *transportServerName;
 @property (copy, nonatomic, nullable) NSString *transportTrustPolicy;
 @property (copy, nonatomic, nullable) NSString *transportCAPath;
+@property (copy, nonatomic, nullable) NSString *transportCAContentSha256;
 @end
 
 #endif

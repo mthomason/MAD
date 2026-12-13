@@ -49,6 +49,7 @@
 @synthesize transportServerName = _transportServerName;
 @synthesize transportTrustPolicy = _transportTrustPolicy;
 @synthesize transportCAPath = _transportCAPath;
+@synthesize transportCAContentSha256 = _transportCAContentSha256;
 
 @dynamic identifier;
 
@@ -80,6 +81,7 @@
 	[copy setTransportServerName: _transportServerName];
 	[copy setTransportTrustPolicy: _transportTrustPolicy];
 	[copy setTransportCAPath: _transportCAPath];
+	[copy setTransportCAContentSha256: _transportCAContentSha256];
 	return copy;
 }
 
@@ -92,6 +94,7 @@
 	[coder encodeObject:_transportServerName forKey:@"transportServerName"];
 	[coder encodeObject:_transportTrustPolicy forKey:@"transportTrustPolicy"];
 	[coder encodeObject:_transportCAPath forKey:@"transportCAPath"];
+	[coder encodeObject:_transportCAContentSha256 forKey:@"transportCAContentSha256"];
 }
 
 - (instancetype)initWithCoder:(NSCoder *)decoder {
@@ -106,6 +109,7 @@
 		_transportServerName = [decoder decodeObjectOfClass:[NSString class] forKey:@"transportServerName"];
 		_transportTrustPolicy = [decoder decodeObjectOfClass:[NSString class] forKey:@"transportTrustPolicy"];
 		_transportCAPath = [decoder decodeObjectOfClass:[NSString class] forKey:@"transportCAPath"];
+		_transportCAContentSha256 = [decoder decodeObjectOfClass:[NSString class] forKey:@"transportCAContentSha256"];
 	}
 	return self;
 }

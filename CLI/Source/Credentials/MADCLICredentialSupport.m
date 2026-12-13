@@ -142,10 +142,12 @@ MADEndpointDescriptor *MADCLIEndpointForSource(MADQLSourceDescriptor *source, NS
 	}
 	// A named CA bundle is part of the endpoint identity by content, not by
 	// path: the binding authorizes exactly these trust anchors, and a later
-	// file at the same path with other bytes does not satisfy it.
+	// file at the same path with other bytes does not satisfy it.  The digest
+	// is the descriptor's cached value, so the connection later carries the
+	// exact content this identity authorized.
 	NSString *trustAnchor = nil;
 	if (!sqlite && source.transportCAPath.length > 0) {
-		trustAnchor = MADCLIFileSHA256([NSURL fileURLWithPath: source.transportCAPath]);
+		trustAnchor = source.transportCAAnchorSha256;
 		if (trustAnchor == nil) {
 			if (error) *error = MADCLICredentialError(@"unsafe_trust",
 				[NSString stringWithFormat: @"The source '%@' names a CA bundle that cannot be read.", source.logicalName],

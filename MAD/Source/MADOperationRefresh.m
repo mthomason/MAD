@@ -157,6 +157,7 @@ static void MADApplyDocumentTransport(id<MADDocumentDataProtocol> document,
 	transport.transportServerName = configuration[@"serverName"];
 	transport.transportTrustPolicy = configuration[@"trust"];
 	transport.transportCAPath = configuration[@"ca"];
+	transport.transportCAContentSha256 = configuration[@"caSha256"];
 }
 
 @implementation MADOperationRefresh

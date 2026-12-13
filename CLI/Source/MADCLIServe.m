@@ -563,6 +563,7 @@ static NSDictionary<NSString *, id> *MADCLIServeTransportFromParams(NSDictionary
 			return nil;
 		}
 		configuration[@"ca"] = resolved;
+		configuration[@"caSha256"] = MADCLIFileSHA256([NSURL fileURLWithPath: resolved]);
 	}
 	configuration[@"trust"] = @"system";
 	return configuration;
@@ -609,6 +610,7 @@ static BOOL MADCLIServeApplyTransport(id <MADDocumentDataProtocol> document,
 			transport.transportServerName = configuration[@"serverName"];
 			transport.transportTrustPolicy = configuration[@"trust"];
 			transport.transportCAPath = configuration[@"ca"];
+			transport.transportCAContentSha256 = configuration[@"caSha256"];
 		}
 	}
 	return YES;

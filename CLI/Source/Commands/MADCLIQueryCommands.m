@@ -225,6 +225,7 @@ static MADDatabaseConnection *MADCLIConfigureTransport(MADDatabaseConnection *co
 		transport.transportServerName = source.transportServerName;
 		transport.transportTrustPolicy = source.transportTrustPolicy;
 		transport.transportCAPath = source.transportCAPath;
+		transport.transportCAContentSha256 = source.transportCAAnchorSha256;
 	}
 	return connection;
 }

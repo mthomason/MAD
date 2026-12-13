@@ -9,7 +9,16 @@
 #import "MADQLError.h"
 #import "MADQLProgram.h"
 
+#import <Foundation/NSData.h>
+#import <MADFoundation/MADSHA256.h>
+
+@interface MADQLSourceDescriptor ()
+@property (nonatomic, copy) NSString *transportCAAnchorSha256;
+@end
+
 @implementation MADQLSourceDescriptor
+
+@synthesize transportCAAnchorSha256 = _transportCAAnchorSha256;
 
 - (instancetype)initWithLogicalName:(NSString *)logicalName
 						  driverToken:(NSString *)driverToken
@@ -54,6 +63,16 @@
 }
 
 - (id)copyWithZone:(NSZone *)zone { return self; }
+
+- (NSString *)transportCAAnchorSha256 {
+	if (_transportCAPath.length == 0) return nil;
+	if (_transportCAAnchorSha256 == nil) {
+		NSData *data = [NSData dataWithContentsOfFile: _transportCAPath options: 0 error: NULL];
+		if (data == nil) return nil;
+		_transportCAAnchorSha256 = [MADSHA256 hexStringForDigest: [MADSHA256 digestOfData: data]];
+	}
+	return _transportCAAnchorSha256;
+}
 
 - (MADQLDriverFamily)family {
 	if ([self.driverToken isEqualToString: @"sqlite3"]) return MADQLDriverFamilySQLite;

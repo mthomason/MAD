@@ -314,6 +314,7 @@
 			serv.transportMode = transport.transportMode;
 			serv.transportServerName = transport.transportServerName;
 			serv.transportCAPath = transport.transportCAPath;
+			serv.transportCAContentSha256 = transport.transportCAContentSha256;
 		}
 		
 		conn = [MADMySQLConnection connectToServer:serv error:&connError];

@@ -961,8 +961,10 @@ static MADCLIOutcome *MADCLITemplateCommand(MADCLIContext *context, NSError **er
 		if (endpoint == nil) { if (error) *error = endpointError; return nil; }
 		NSString *profileId = MADCLINewIdentifier();
 		NSString *versionId = MADCLINewIdentifier();
+		// A document's leaf name may contain a period ("MySQL.employees"); the
+		// service-map secret reference accepts letters, digits, '_' and '-'.
 		NSString *safe = [[name componentsSeparatedByCharactersInSet:
-						   [NSCharacterSet characterSetWithCharactersInString: @" /\\:"] ] componentsJoinedByString: @"-"];
+						   [NSCharacterSet characterSetWithCharactersInString: @" /\\:."] ] componentsJoinedByString: @"-"];
 		NSString *secretRef = [NSString stringWithFormat: @"mad-%@-v1", safe];
 		NSError *profileError = nil;
 		MADCredentialProfile *profile =
