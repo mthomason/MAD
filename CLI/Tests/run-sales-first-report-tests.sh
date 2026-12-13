@@ -99,12 +99,28 @@ expect_exit capture 0 "${MAD}" sources capture --bindings sales-bindings.json \
 	--source sales --out sales.schema.json --json
 expect_contains capture-complete '"complete":true' capture.out
 
-ORIGINAL_DIGEST="$(python3 -I - "${WORK}/sales.sqlite3" <<'PY'
+# The capture trace is the positive control for the observation hook: an empty
+# offline trace means nothing only when the same hook just recorded this open.
+if grep -q $'^source-open\tsales$' "${MAD_CLI_TEST_TRACE}" 2>/dev/null; then
+	pass "trace: capture records the live source open"
+else
+	fail "trace-positive-control" "capture did not record source-open: $(head -3 "${MAD_CLI_TEST_TRACE}" 2>/dev/null | tr '\n' ' ')"
+fi
+
+ORIGINAL_DIGEST="$(python3 -I - "${WORK}/sales.sqlite3" <<'PY2'
 import hashlib, sys
 print(hashlib.sha256(open(sys.argv[1], 'rb').read()).hexdigest())
-PY
+PY2
 )"
-chmod 000 sales.sqlite3
+# Portable disconnection: move the source out of the path its bindings name and
+# prove it is absent.  chmod 000 is neither effective for an administrator nor
+# meaningful on Windows.
+if mv sales.sqlite3 sales.offline.sqlite3; then pass "disconnect: source moved aside"; else
+	fail "disconnect" "the source could not be moved aside"
+fi
+if [[ ! -e sales.sqlite3 ]]; then pass "disconnect: source absent from its bound path"; else
+	fail "disconnect-absent" "the source is still readable at sales.sqlite3"
+fi
 # Capture is the one operation that legitimately opens the source; the offline
 # sequence starts with a clean trace.
 rm -f "${MAD_CLI_TEST_TRACE}"
@@ -161,20 +177,23 @@ if [[ ! -s "${MAD_CLI_TEST_TRACE}" ]]; then
 else
 	fail "offline" "trace recorded: $(cat "${MAD_CLI_TEST_TRACE}" | head -3 | tr '\n' ' ')"
 fi
-# The source file is inaccessible to the engine by design; its bytes are read
-# back after the mode is restored at the end of the run for the digest check.
-chmod 644 sales.sqlite3
-CURRENT_DIGEST="$(python3 -I - "${WORK}/sales.sqlite3" <<'PY'
+# Restore the source before any export or handoff copy.  The offline sequence
+# itself never needed it.
+if mv sales.offline.sqlite3 sales.sqlite3; then
+	pass "restore: source restored before export"
+else
+	fail "restore" "the source could not be restored"
+fi
+CURRENT_DIGEST="$(python3 -I - "${WORK}/sales.sqlite3" <<'PY2'
 import hashlib, sys
 print(hashlib.sha256(open(sys.argv[1], 'rb').read()).hexdigest())
-PY
+PY2
 )"
 if [[ "${CURRENT_DIGEST}" == "${ORIGINAL_DIGEST}" ]]; then
 	pass "offline: the source bytes are unchanged"
 else
 	fail "offline-source" "the source changed"
 fi
-chmod 000 sales.sqlite3
 
 # -------------------------------------------------------- archive checks ---
 python3 -I - "${WORK}" <<'PY'
@@ -206,8 +225,12 @@ for row in credentials:
             raise SystemExit("credential-bearing value in the archive: %r" % (value,))
 described = json.load(open(os.path.join(work, "describe.out")))
 outputs = described.get("outputKeys", [])
-check(len(outputs) == 3 and all(any(key.endswith("\"%s\"" % name) for key in outputs)
-                                for name in ("amount", "id", "label")),
+names = []
+for key in outputs:
+    for name in ("amount", "id", "label"):
+        if key.endswith("\"%s\"" % name):
+            names.append(name)
+check(names == ["amount", "id", "label"],
       "unexpected ordered outputs: %s" % outputs)
 check(not any(term in archive for term in (b"Caf\xc3\xa9", "日本".encode(), b"A deliberately long synthetic label")),
       "synthetic or source rows were materialized into the archive")
@@ -225,12 +248,139 @@ if [[ $? -eq 0 ]]; then pass "archive: portable graph, layout and no credentials
 fi
 
 # ----------------------------------------------------- Windows handoff ---
+# The handoff is verified, not merely copied: the destination must be fresh,
+# every artifact must be present and readable, the copied database digest must
+# match, and an independent run from that directory must reproduce the four
+# rows and their exact decimal scale.
 if [[ -n "${MAD_SALES_FIXTURE_DIR:-}" ]]; then
-	mkdir -p "${MAD_SALES_FIXTURE_DIR}"
-	cp sales.sqlite3 sales-bindings.json sales.madql sales.schema.json Sales.mad \
-		Sales-Edited.mad Sales.layout.json sales.rows.json Sales-expected.json \
-		"${MAD_SALES_FIXTURE_DIR}/"
-	printf 'fixture copied to %s\n' "${MAD_SALES_FIXTURE_DIR}"
+	HANDOFF_DIR="${MAD_SALES_FIXTURE_DIR}"
+	HANDOFF_READY=1
+	if [[ -e "${HANDOFF_DIR}" ]]; then
+		if [[ ! -d "${HANDOFF_DIR}" ]]; then
+			fail "handoff-destination" "the destination exists and is not a directory"
+			HANDOFF_READY=0
+		elif [[ -n "$(ls -A "${HANDOFF_DIR}" 2>/dev/null)" ]]; then
+			fail "handoff-destination" "the destination is not a fresh directory"
+			HANDOFF_READY=0
+		fi
+	elif ! mkdir -p "${HANDOFF_DIR}"; then
+		fail "handoff-mkdir" "the destination directory could not be created"
+		HANDOFF_READY=0
+	fi
+	if [[ ${HANDOFF_READY} -eq 1 ]]; then
+		HANDOFF_FILES="sales.sqlite3 sales-bindings.json sales.madql sales.schema.json Sales.mad Sales-Edited.mad Sales.layout.json sales.rows.json Sales-expected.json"
+		COPIES_OK=1
+		for name in ${HANDOFF_FILES}; do
+			if ! cp "${WORK}/${name}" "${HANDOFF_DIR}/${name}" 2>"${WORK}/handoff-copy-${name}.err"; then
+				fail "handoff-copy-${name}" "$(head -2 "${WORK}/handoff-copy-${name}.err" | tr '\n' ' ')"
+				COPIES_OK=0
+			fi
+		done
+		if [[ ${COPIES_OK} -eq 1 ]]; then
+			pass "handoff: all expected artifacts copied"
+			HANDOFF_DIGEST="$(python3 -I - "${HANDOFF_DIR}/sales.sqlite3" <<'PY3'
+import hashlib, sys
+print(hashlib.sha256(open(sys.argv[1], 'rb').read()).hexdigest())
+PY3
+)"
+			if [[ "${HANDOFF_DIGEST}" == "${ORIGINAL_DIGEST}" ]]; then
+				pass "handoff: the copied source digest matches"
+			else
+				fail "handoff-source-digest" "the copied source digest differs"
+			fi
+			READABLE=1
+			for name in ${HANDOFF_FILES}; do
+				if [[ ! -s "${HANDOFF_DIR}/${name}" ]] || [[ ! -r "${HANDOFF_DIR}/${name}" ]]; then
+					fail "handoff-artifact-${name}" "missing, empty or unreadable"
+					READABLE=0
+				fi
+			done
+			[[ ${READABLE} -eq 1 ]] && pass "handoff: every expected artifact is readable"
+			# Independent bindings are written in the destination; they do not
+			# depend on the authoring work directory or its bindings file.
+			python3 -I - "${HANDOFF_DIR}/handoff-bindings.json" <<'PY3'
+import json, sys
+json.dump({"sales": {"driver": "sqlite3", "file": "sales.sqlite3"}}, open(sys.argv[1], "w"))
+PY3
+			EXPECTED_CONTENTS="$(printf '%s\n' ${HANDOFF_FILES} handoff-bindings.json | sort)"
+			ACTUAL_CONTENTS="$(cd "${HANDOFF_DIR}" && find . -maxdepth 1 -type f -print | sed 's|^\./||' | sort)"
+			if [[ "${ACTUAL_CONTENTS}" == "${EXPECTED_CONTENTS}" ]]; then
+				pass "handoff: the fresh directory contains no stale artifacts"
+			else
+				fail "handoff-stale-artifacts" "unexpected contents: $(printf '%s ' ${ACTUAL_CONTENTS})"
+			fi
+			HANDOFF_PREVIOUS="${PWD}"
+			if cd "${HANDOFF_DIR}"; then
+				expect_exit handoff-refresh 0 "${MAD}" refresh Sales-Edited.mad --json
+				expect_contains handoff-refresh-published '"published":true' "${WORK}/handoff-refresh.out"
+				expect_contains handoff-refresh-rows '"rowCount":4' "${WORK}/handoff-refresh.out"
+				expect_exit handoff-result 0 "${MAD}" result Sales-Edited.mad --format csv \
+					--out handoff-rows.csv
+				expect_exit handoff-independent 0 "${MAD}" run sales.madql \
+					--bindings handoff-bindings.json --format csv --out handoff-baseline.csv
+				if [[ -s handoff-rows.csv && -r handoff-rows.csv ]]; then
+					pass "handoff: the refreshed result is readable"
+				else
+					fail "handoff-result-file" "the refreshed result is missing, empty or unreadable"
+				fi
+				if [[ -s handoff-baseline.csv && -r handoff-baseline.csv ]]; then
+					pass "handoff: the independent result is readable"
+				else
+					fail "handoff-independent-file" "the independent result is missing, empty or unreadable"
+				fi
+				if python3 -I - "${HANDOFF_DIR}" <<'PY3'
+import csv, decimal, os, sys
+root = sys.argv[1]
+def read_csv(path):
+    with open(path, newline="", encoding="utf-8") as handle:
+        reader = csv.reader(handle)
+        header = next(reader)
+        names = [name.split(".")[-1].strip('"') for name in header]
+        rows = [dict(zip(names, row)) for row in reader]
+    return names, rows
+document_names, document_rows = read_csv(os.path.join(root, "handoff-rows.csv"))
+baseline_names, baseline_rows = read_csv(os.path.join(root, "handoff-baseline.csv"))
+assert document_names == ["amount", "id", "label"], document_names
+assert baseline_names == ["id", "label", "amount"], baseline_names
+document = {int(row["id"]): row for row in document_rows}
+baseline = {int(row["id"]): row for row in baseline_rows}
+assert sorted(document) == [1, 2, 3, 4], sorted(document)
+assert sorted(baseline) == [1, 2, 3, 4], sorted(baseline)
+expected_labels = {1: "Café", 2: "", 3: "日本", 4: "Zürich"}
+expected_amounts = {1: "40.00", 2: "60.00", 3: "1234.50", 4: "0.00"}
+for identifier in (1, 2, 3, 4):
+    assert document[identifier]["label"] == expected_labels[identifier], document[identifier]
+    assert baseline[identifier]["label"] == expected_labels[identifier], baseline[identifier]
+    assert document[identifier]["amount"] == expected_amounts[identifier], document[identifier]
+    assert baseline[identifier]["amount"] == expected_amounts[identifier], baseline[identifier]
+    assert document[identifier]["label"] == baseline[identifier]["label"]
+    assert document[identifier]["amount"] == baseline[identifier]["amount"]
+total = sum(decimal.Decimal(row["amount"]) for row in document.values())
+assert total == decimal.Decimal("1334.50"), total
+print("rows=4 total=%s" % total)
+PY3
+				then
+					pass "handoff: four rows, NULL label, exact amounts and total 1334.50"
+				else
+					fail "handoff-rows" "the copied result did not match the expected rows"
+				fi
+				expect_exit handoff-invalid-destination 5 "${MAD}" export Sales-Edited.mad \
+					--format csv --cached --out "${HANDOFF_DIR}"
+				if ! grep -qE '"ok":true|Exported|Wrote' "${WORK}/handoff-invalid-destination.out" \
+					"${WORK}/handoff-invalid-destination.err" 2>/dev/null; then
+					pass "handoff: an invalid destination fails without a success message"
+				else
+					fail "handoff-invalid-message" "a success message accompanied the refusal"
+				fi
+				cd "${HANDOFF_PREVIOUS}"
+			else
+				fail "handoff-cwd" "the copied directory could not be entered"
+			fi
+			printf 'fixture copied to %s\n' "${HANDOFF_DIR}"
+		else
+			fail "handoff" "the copy was incomplete; verification skipped"
+		fi
+	fi
 fi
 
 printf '\nexpected source rows (id, label, amount):\n'
