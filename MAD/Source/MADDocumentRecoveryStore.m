@@ -22,6 +22,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <wchar.h>
 
 #if defined(_WIN32)
 #include <direct.h>
@@ -151,6 +152,11 @@ static BOOL MADRecoveryRemoveEmptyDirectory(NSURL *url) {
 	if (wide == NULL) return NO;
 	BOOL ok = NO;
 	if (MultiByteToWideChar(CP_UTF8, 0, utf8, -1, wide, length) > 0) {
+		size_t end = wcslen(wide);
+		while (end > 3 && (wide[end - 1] == L'/' || wide[end - 1] == L'\\')) wide[--end] = L'\0';
+		for (size_t i = 0; i < end; i++) {
+			if (wide[i] == L'/') wide[i] = L'\\';
+		}
 		ok = _wrmdir(wide) == 0 || errno == ENOENT;
 	}
 	free(wide);
@@ -158,6 +164,12 @@ static BOOL MADRecoveryRemoveEmptyDirectory(NSURL *url) {
 #else
 	return rmdir(utf8) == 0 || errno == ENOENT;
 #endif
+}
+
+static BOOL MADRecoveryDirectoryIsEmpty(NSURL *url) {
+	NSArray<NSString *> *contents = [[NSFileManager defaultManager] contentsOfDirectoryAtPath: url.path
+																						 error: NULL];
+	return contents != nil && contents.count == 0;
 }
 
 static NSData *MADRecoveryJSON(id object, NSError **error) {
@@ -522,7 +534,13 @@ static NSDate *MADRecoveryDate(NSString *text) {
 		if (![manager fileExistsAtPath: directory.path isDirectory: &isDirectory] || !isDirectory) continue;
 		NSURL *metadata = [directory URLByAppendingPathComponent: @"session.json"];
 		MADRecoverySession *session = [self sessionWithMetadataAtURL: metadata directory: directory];
-		if (session != nil) [sessions addObject: session];
+		if (session != nil) {
+			[sessions addObject: session];
+		} else if (MADRecoveryDirectoryIsEmpty(directory)) {
+			// A discarded session whose directory could not be removed while a
+			// closing handle existed is cleaned up on the next listing.
+			[manager removeItemAtURL: directory error: NULL];
+		}
 	}
 	[sessions sortUsingComparator: ^NSComparisonResult(MADRecoverySession *a, MADRecoverySession *b) {
 		return [b.updatedAt compare: a.updatedAt];
@@ -542,6 +560,10 @@ static NSDate *MADRecoveryDate(NSString *text) {
 		return YES;
 	}
 	if (MADRecoveryRemoveEmptyDirectory(directory)) return YES;
+	// Windows may hold a closing handle on the last checkpoint file for a few
+	// milliseconds; an empty directory holds no user work and is removed by the
+	// next listing, so the session is already discarded.
+	if (MADRecoveryDirectoryIsEmpty(directory)) return YES;
 	if (error) {
 		*error = removeError ?: MADRecoveryError(MADDocumentRecoveryErrorWriteFailed,
 			@"The recovery session directory could not be removed.");
