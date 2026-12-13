@@ -32,6 +32,7 @@ typedef NS_ENUM(int, MADCLIExitStatus) {
 	MADCLIExitStatusDenied		= 8,
 	MADCLIExitStatusInternal	= 9,
 	MADCLIExitStatusCancelled	= 130,
+	MADCLIExitStatusDifference	= 10,
 };
 
 FOUNDATION_EXPORT NSInteger MADCLICommandContractVersion;
@@ -207,6 +208,7 @@ FOUNDATION_EXPORT void MADCLIRegisterDiscoveryCommands(MADCLICommandRegistry *re
 FOUNDATION_EXPORT void MADCLIRegisterReportCommands(MADCLICommandRegistry *registry);
 FOUNDATION_EXPORT void MADCLIRegisterQueryCommands(MADCLICommandRegistry *registry);
 FOUNDATION_EXPORT void MADCLIRegisterCredentialCommands(MADCLICommandRegistry *registry);
+FOUNDATION_EXPORT void MADCLIRegisterAuthoringCommands(MADCLICommandRegistry *registry);
 
 #pragma mark - Diagnostics helpers
 

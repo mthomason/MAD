@@ -84,6 +84,7 @@ static void MADCLIInstallRegistry(void) {
 		MADCLIRegisterReportCommands(registry);
 		MADCLIRegisterQueryCommands(registry);
 		MADCLIRegisterCredentialCommands(registry);
+		MADCLIRegisterAuthoringCommands(registry);
 	});
 }
 
