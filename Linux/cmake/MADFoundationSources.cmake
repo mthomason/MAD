@@ -52,6 +52,9 @@ set(MADFOUNDATION_SOURCES
 	"${SOURCE_DIR}/MADCredentialProvider.m"
 	"${SOURCE_DIR}/MADCredentialMapProvider.m"
 	"${SOURCE_DIR}/MADUnavailableCredentialProvider.m"
+	# Empty translation unit off Linux; the implementation is inside the
+	# __linux__ + MAD_HAVE_LIBSECRET guard.
+	"${SOURCE_DIR}/MADLinuxSecretServiceCredentialProvider.m"
 	# Empty translation unit on Linux: the implementation is inside
 	# #if defined(_WIN32).  Named here so the two headless inventories stay equal.
 	"${SOURCE_DIR}/MADWindowsCredentialProvider.m"

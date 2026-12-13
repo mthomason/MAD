@@ -188,6 +188,8 @@ id<MADCredentialProvider> MADCLICredentialProviderForIndex(MADCredentialIndex *i
 	return [[MADKeychainCredentialProvider alloc] init];
 #elif defined(_WIN32)
 	return [[MADWindowsCredentialProvider alloc] init];
+#elif defined(__linux__) && defined(MAD_HAVE_LIBSECRET)
+	return [[MADLinuxSecretServiceCredentialProvider alloc] init];
 #else
 	return [[MADUnavailableCredentialProvider alloc] init];
 #endif

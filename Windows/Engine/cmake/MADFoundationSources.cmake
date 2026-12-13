@@ -54,6 +54,9 @@ set(MADFOUNDATION_SOURCES
 	"${SOURCE_DIR}/MADCredentialProvider.m"
 	"${SOURCE_DIR}/MADCredentialMapProvider.m"
 	"${SOURCE_DIR}/MADUnavailableCredentialProvider.m"
+	# Empty translation unit off Linux; the implementation is inside the
+	# __linux__ + MAD_HAVE_LIBSECRET guard.
+	"${SOURCE_DIR}/MADLinuxSecretServiceCredentialProvider.m"
 	"${SOURCE_DIR}/MADWindowsCredentialProvider.m"
 
 	# need the madlog/os_log shim

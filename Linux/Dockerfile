@@ -31,7 +31,7 @@ RUN apt-get update \
 		libbsd-dev \
 		libffi-dev libxml2-dev libxslt1-dev libgnutls28-dev zlib1g-dev \
 		libavahi-client-dev libicu-dev tzdata libcurl4-openssl-dev \
-		libncurses-dev libtirpc-dev \
+		libncurses-dev libtirpc-dev libsecret-1-dev dbus-x11 gnome-keyring \
 	&& rm -rf /var/lib/apt/lists/*
 
 # The toolchain lives in /usr/local, like GNUstep's Linux guide says.
@@ -114,7 +114,7 @@ RUN apt-get update \
 	&& apt-get install -y --no-install-recommends \
 		ca-certificates libavahi-client3 libcurl4 libffi8 libgmp10 \
 		libgnutls30 libicu74 libsasl2-2 libssl3 libstdc++6 libxml2 \
-		libxslt1.1 tzdata zlib1g python3 \
+		libxslt1.1 tzdata zlib1g python3 libsecret-1-0 \
 	&& rm -rf /var/lib/apt/lists/*
 
 # The toolchain stage installs everything into /usr/local.  Only the shared
