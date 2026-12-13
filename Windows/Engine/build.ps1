@@ -1165,8 +1165,14 @@ function Get-SourceFiles([string]$cmakeList) {
 # Compile one file; returns the object path via the caller.  A source that is
 # older than its object is skipped (fast iteration; -Clean forces a full pass).
 function Compile-One([string]$src, [string]$obj, [string[]]$extra) {
-	if ((Test-Path $obj) -and ((Get-Item $src).LastWriteTime -le (Get-Item $obj).LastWriteTime)) {
-		return
+	# A header-only change (a new property in a class's header, a new protocol
+	# member) must recompile every object that could include it.  The source
+	# timestamp alone misses that; compare the newest header as well.
+	if (Test-Path $obj) {
+		$objTime = (Get-Item $obj).LastWriteTime
+		if ((Get-Item $src).LastWriteTime -le $objTime -and $script:newestHeader -le $objTime) {
+			return
+		}
 	}
 	& clang @commonFlags @extra -c $src -o $obj 2>&1 | ForEach-Object { Write-Host $_ }
 	if ($LASTEXITCODE -ne 0) { throw "compile failed: $src" }
@@ -1204,6 +1210,22 @@ $mysqlSource = Join-Path $RepoRoot "MADMySQL\Source"
 $tdsSource = Join-Path $RepoRoot "MADTds\MADTds"
 $tdsClientSource = Join-Path $RepoRoot "MADTdsClient\Source"
 $pgSource = Join-Path $RepoRoot "MADPostgres\Source"
+
+# The newest header over every compiled source tree.  Objects older than it are
+# stale even when their .m is unchanged (a header-only property or protocol
+# member); Compile-One compares against this.
+$script:newestHeader = [datetime]::MinValue
+foreach ($headerRoot in @($dsSource, $fdSource, $apiSource, $sqlite3Source, $cocoSource,
+		$fmSource, $barcodeSource, $madSource, $mysqlSource, $tdsSource, $tdsClientSource,
+		$pgSource, (Join-Path $RepoRoot "CLI\Source"), (Join-Path $PSScriptRoot "Compat"))) {
+	if (-not (Test-Path $headerRoot)) { continue }
+	$latest = Get-ChildItem -Path $headerRoot -Recurse -Filter *.h -ErrorAction SilentlyContinue |
+		Measure-Object -Property LastWriteTime -Maximum
+	if ($latest.Maximum -and $latest.Maximum -gt $script:newestHeader) {
+		$script:newestHeader = $latest.Maximum
+	}
+}
+if ($script:newestHeader -eq [datetime]::MinValue) { $script:newestHeader = Get-Date "2000-01-01" }
 
 $dsFlags = {
 	param($f)
