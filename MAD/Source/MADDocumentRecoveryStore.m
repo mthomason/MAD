@@ -20,9 +20,11 @@
 #include <errno.h>
 #include <signal.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 #if defined(_WIN32)
+#include <direct.h>
 #include <fcntl.h>
 #include <io.h>
 #include <process.h>
@@ -133,6 +135,29 @@ static BOOL MADRecoveryWriteAtomic(NSData *data, NSURL *url, NSError **error) {
 		return NO;
 	}
 	return YES;
+}
+
+/// GNUstep's -removeItemAtURL: can report "The data is invalid" after it has
+/// already removed every entry of an empty Windows directory.  Finish the
+/// directory removal through the platform call rather than leaving an empty
+/// session behind.
+static BOOL MADRecoveryRemoveEmptyDirectory(NSURL *url) {
+	const char *utf8 = url.path.UTF8String;
+	if (utf8 == NULL) return NO;
+#if defined(_WIN32)
+	int length = MultiByteToWideChar(CP_UTF8, 0, utf8, -1, NULL, 0);
+	if (length <= 1) return NO;
+	wchar_t *wide = calloc((size_t)length, sizeof(wchar_t));
+	if (wide == NULL) return NO;
+	BOOL ok = NO;
+	if (MultiByteToWideChar(CP_UTF8, 0, utf8, -1, wide, length) > 0) {
+		ok = _wrmdir(wide) == 0 || errno == ENOENT;
+	}
+	free(wide);
+	return ok;
+#else
+	return rmdir(utf8) == 0 || errno == ENOENT;
+#endif
 }
 
 static NSData *MADRecoveryJSON(id object, NSError **error) {
@@ -511,7 +536,17 @@ static NSDate *MADRecoveryDate(NSString *text) {
 		if (error) *error = MADRecoveryError(MADDocumentRecoveryErrorInvalidSession, @"No valid session is open.");
 		return NO;
 	}
-	return [[NSFileManager defaultManager] removeItemAtURL: [self sessionURL: session.sessionID] error: error];
+	NSURL *directory = [self sessionURL: session.sessionID];
+	NSError *removeError = nil;
+	if ([[NSFileManager defaultManager] removeItemAtURL: directory error: &removeError]) {
+		return YES;
+	}
+	if (MADRecoveryRemoveEmptyDirectory(directory)) return YES;
+	if (error) {
+		*error = removeError ?: MADRecoveryError(MADDocumentRecoveryErrorWriteFailed,
+			@"The recovery session directory could not be removed.");
+	}
+	return NO;
 }
 
 @end
