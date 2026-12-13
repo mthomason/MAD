@@ -156,9 +156,24 @@ BOOL MADCLIRefreshWithReceipt(id<MADDocumentDataProtocol> document,
 
 	NSError *refreshError = nil;
 	if (!refreshBlock(&refreshError)) {
+		// The engine reports a failed refresh before publication, but a partial
+		// publish can still have replaced the stable map.  Put the snapshotted
+		// pair back so every reader keeps the prior generation.
+		NSError *stableRestoreError = nil;
+		NSError *manifestRestoreError = nil;
+		BOOL stableRestored = MADCLIRestoreData(stableURL, stableSnapshot, hadStable, &stableRestoreError);
+		BOOL manifestRestored = MADCLIRestoreData(manifestURL, manifestSnapshot, hadManifest, &manifestRestoreError);
+		BOOL rollbackFailed = !stableRestored || !manifestRestored;
 		MADCLIUnlockPublication(lockDescriptor);
 		MADCLICloseDescriptor(lockDescriptor);
-		if (error) *error = refreshError;
+		if (error) {
+			*error = rollbackFailed
+				? MADCLIPublicationError(@"The refresh failed and the prior publication could not be restored.",
+										  nil, previousGeneration,
+										  refreshError ?: stableRestoreError ?: manifestRestoreError, YES)
+				: (refreshError ?: MADQLErrorMake(MADQLErrorSource, @"E_SOURCE",
+												  @"The refresh failed without an error.", @"refresh", nil, nil));
+		}
 		return NO;
 	}
 
