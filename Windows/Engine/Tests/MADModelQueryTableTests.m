@@ -198,6 +198,7 @@ static void testInsertQueryLinkByIDPostsTheInsertedLink(void) {
 		insertedLink = [note.userInfo[@50] retain];
 	}];
 	[query insertQueryLink:@50 managedObjectContext:context];
+	[[NSOperationQueue mainQueue] waitUntilAllOperationsAreFinished];
 	[[NSRunLoop currentRunLoop] runMode:NSDefaultRunLoopMode beforeDate:[NSDate dateWithTimeIntervalSinceNow:1.0]];
 	[[NSNotificationCenter defaultCenter] removeObserver:observer];
 
