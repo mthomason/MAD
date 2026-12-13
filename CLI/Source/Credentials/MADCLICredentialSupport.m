@@ -6,6 +6,7 @@
 //
 
 #import "MADCLICredentialSupport.h"
+#import "MADCLIGenerations.h"
 
 #import <MAD/MADQLError.h>
 #import <MADFoundation/MADCredentialIndex.h>
@@ -139,6 +140,19 @@ MADEndpointDescriptor *MADCLIEndpointForSource(MADQLSourceDescriptor *source, NS
 										   @"bind", source.logicalName, nil);
 		return nil;
 	}
+	// A named CA bundle is part of the endpoint identity by content, not by
+	// path: the binding authorizes exactly these trust anchors, and a later
+	// file at the same path with other bytes does not satisfy it.
+	NSString *trustAnchor = nil;
+	if (!sqlite && source.transportCAPath.length > 0) {
+		trustAnchor = MADCLIFileSHA256([NSURL fileURLWithPath: source.transportCAPath]);
+		if (trustAnchor == nil) {
+			if (error) *error = MADCLICredentialError(@"unsafe_trust",
+				[NSString stringWithFormat: @"The source '%@' names a CA bundle that cannot be read.", source.logicalName],
+				source.logicalName, @"bind");
+			return nil;
+		}
+	}
 	return [MADEndpointDescriptor descriptorWithDriver: source.driverToken
 												  host: source.host
 												  port: source.port
@@ -149,6 +163,7 @@ MADEndpointDescriptor *MADCLIEndpointForSource(MADQLSourceDescriptor *source, NS
 										 transportMode: transport
 											serverName: serverName
 										   trustPolicy: trust
+								 trustAnchorSha256: trustAnchor
 												 error: error];
 }
 
@@ -238,12 +253,9 @@ static NSDictionary<NSString *, MADCredential *> *MADCLIResolveFromIndex(MADCLIC
 
 	for (NSString *sourceName in [request.sources.allKeys sortedArrayUsingSelector: @selector(compare:)]) {
 		MADQLSourceDescriptor *source = request.sources[sourceName];
-		if (source.transportCAPath.length > 0) {
-			if (error) *error = MADCLICredentialError(@"unsafe_trust",
-				[NSString stringWithFormat: @"The source '%@' supplies a portable CA bundle; a managed profile cannot extend its trust store.", sourceName],
-				sourceName, @"bind");
-			return nil;
-		}
+		// A CA named by the source is compared through the endpoint identity, not
+		// trusted because it is present: the binding authorizes exactly the CA
+		// content it was written with, and any other anchor is endpoint_mismatch.
 		NSError *endpointError = nil;
 		MADEndpointDescriptor *endpoint = MADCLIEndpointForSource(source, &endpointError);
 		if (endpoint == nil) {
@@ -495,15 +507,8 @@ static NSDictionary<NSString *, MADCredential *> *MADCLIResolveOneUse(MADCLICred
 	MADEndpointDescriptor *endpoint = MADCLIEndpointForSource(source, error);
 	if (endpoint == nil) return nil;
 
-	if (request.expectedEndpointSha256.length > 0 && source.transportCAPath.length > 0) {
-		// The endpoint digest names host, port, database, transport mode and
-		// server name, not the trust anchor; a changed CA would pass the pin.
-		if (error) *error = MADQLErrorMake(MADQLErrorUnsupported, @"E_UNSUPPORTED",
-			@"--expect-endpoint does not cover a portable CA; omit --ca from the bindings or use a credential map.",
-			@"credential", sourceName, nil);
-		return nil;
-	}
-
+	// The endpoint digest covers the trust anchor, so --expect-endpoint pins the
+	// exact CA content the password may be released to.
 	if (request.expectedEndpointSha256.length > 0 &&
 		![request.expectedEndpointSha256.lowercaseString isEqualToString: endpoint.endpointSHA256]) {
 		if (error) *error = MADCLICredentialError(@"endpoint_mismatch",
@@ -560,11 +565,6 @@ BOOL MADCLIApplyAuthOptions(MADCLIContext *context, MADCLICredentialRequest *req
 	request.userName = [context.options stringForOptionNamed: @"user"];
 	request.expectedEndpointSha256 = [context.options stringForOptionNamed: @"expect-endpoint"];
 
-	if ([context.options hasOptionNamed: @"credentials"]) {
-		if (error) *error = MADCLICredentialUsage(
-			@"--credentials USER:PASS is compatibility-only on the shipped commands; use --store, --credential-map, --prompt, --credentials-stdin or --password-stdin.");
-		return NO;
-	}
 	if (modes > 1) {
 		if (error) *error = MADCLICredentialUsage(@"Select exactly one credential mode.");
 		return NO;

@@ -485,14 +485,9 @@ static MADCLIOutcome *MADCLIAddCommand(MADCLIContext *context, NSError **error) 
 		if (error) *error = MADCLIUsageError(@"--store accepts only 'user'.");
 		return nil;
 	}
-	if ([context.options hasOptionNamed: @"ca"]) {
-		// The profile's endpoint cannot retain a CA, and accepting one here only
-		// to verify against the system store later would be a silent downgrade.
-		if (error) *error = MADQLErrorMake(MADQLErrorUnsupported, @"E_UNSUPPORTED",
-			@"A managed profile verifies against the system trust store and cannot retain --ca; use a service map or one-use input for a portable CA.",
-			@"credential", nil, nil);
-		return nil;
-	}
+	// --ca is allowed: the profile records the CA's content digest as part of
+	// the endpoint identity.  The same CA must be presented when the profile is
+	// used, or the endpoint comparison fails closed.
 	MADCLICredentialTarget *target = [MADCLICredentialTarget targetWithContext: context error: error];
 	if (target == nil) return nil;
 	NSString *sourceKey = [context.options stringForOptionNamed: @"source"];

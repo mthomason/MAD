@@ -175,7 +175,16 @@
 	if (serverName.length == 0) serverName = host;
 	NSString *trust = dictionary[@"trust"] ?: dictionary[@"trustPolicy"] ?: @"system";
 	NSString *caPath = dictionary[@"ca"] ?: dictionary[@"caFile"];
-	if (caPath.length == 0) caPath = nil;
+	if (![caPath isKindOfClass: [NSString class]] || caPath.length == 0) {
+		caPath = nil;
+	} else if (![caPath isAbsolutePath]) {
+		// A portable path is relative to the file that named it, never to the
+		// process's working directory (the same rule SQLite paths follow).
+		NSURL *base = baseURL.URLByDeletingLastPathComponent;
+		if (base != nil) {
+			caPath = [base.path stringByAppendingPathComponent: caPath].stringByStandardizingPath;
+		}
+	}
 	return [[self alloc] initWithLogicalName: name
 								driverToken: token
 									   host: host

@@ -459,6 +459,32 @@ static void MADAppendLengthPrefixed(NSMutableData *buffer, NSString *value) {
 									 serverName:(NSString *)serverName
 									trustPolicy:(NSString *)trustPolicy
 										  error:(NSError * _Nullable __autoreleasing * _Nullable)error {
+	return [self descriptorWithDriver: driver
+								 host: host
+								 port: port
+							 database: database
+							 instance: instance
+						   sqlitePath: sqlitePath
+								 auth: auth
+						transportMode: transportMode
+						   serverName: serverName
+						  trustPolicy: trustPolicy
+					 trustAnchorSha256: nil
+								error: error];
+}
+
++ (MADEndpointDescriptor *)descriptorWithDriver:(NSString *)driver
+										   host:(NSString *)host
+										   port:(NSInteger)port
+									   database:(NSString *)database
+									   instance:(NSString *)instance
+									 sqlitePath:(NSString *)sqlitePath
+										   auth:(NSString *)auth
+								  transportMode:(NSString *)transportMode
+									 serverName:(NSString *)serverName
+									trustPolicy:(NSString *)trustPolicy
+							  trustAnchorSha256:(NSString *)trustAnchorSha256
+										  error:(NSError * _Nullable __autoreleasing * _Nullable)error {
 	if (driver == nil) {
 		[NSException raise:NSInvalidArgumentException
 					format:@"+[MADEndpointDescriptor descriptorWithDriver:...] received a nil driver."];
@@ -476,6 +502,20 @@ static void MADAppendLengthPrefixed(NSMutableData *buffer, NSString *value) {
 		return nil;
 	}
 
+	NSString *normalizedAnchor = nil;
+	if (trustAnchorSha256 != nil) {
+		NSString *trimmed = [MADTrimmedString(trustAnchorSha256) lowercaseString];
+		BOOL hex = trimmed.length == 64;
+		if (hex) {
+			NSCharacterSet *notHex = [[NSCharacterSet characterSetWithCharactersInString: @"0123456789abcdef"] invertedSet];
+			hex = [trimmed rangeOfCharacterFromSet: notHex].location == NSNotFound;
+		}
+		if (!hex) {
+			if (error) *error = MADEndpointFieldError(MADEndpointErrorInvalidTrustAnchor, @"trustAnchorSha256", trustAnchorSha256);
+			return nil;
+		}
+		normalizedAnchor = trimmed;
+	}
 	NSString *normalizedAuth = auth == nil ? nil : [MADTrimmedString(auth) lowercaseString];
 	NSString *normalizedMode = transportMode == nil ? nil : [MADTrimmedString(transportMode) lowercaseString];
 	NSString *normalizedPolicy = trustPolicy == nil ? nil : [MADTrimmedString(trustPolicy) lowercaseString];
@@ -552,6 +592,12 @@ static void MADAppendLengthPrefixed(NSMutableData *buffer, NSString *value) {
 			}
 			return nil;
 		}
+		if (normalizedAnchor != nil) {
+			if (error) {
+				*error = MADEndpointFieldError(MADEndpointErrorInvalidTrustAnchor, @"trustAnchorSha256", normalizedAnchor);
+			}
+			return nil;
+		}
 		return [[MADEndpointDescriptor alloc] initWithDriver:token
 														host:@""
 														port:0
@@ -561,7 +607,8 @@ static void MADAppendLengthPrefixed(NSMutableData *buffer, NSString *value) {
 														auth:authKind
 											   transportMode:mode
 												  serverName:@""
-												 trustPolicy:policy];
+												 trustPolicy:policy
+										   trustAnchorSha256:nil];
 	}
 
 	// Server-backed drivers: mysql, postgres, sqlserver.
@@ -651,6 +698,14 @@ static void MADAppendLengthPrefixed(NSMutableData *buffer, NSString *value) {
 		}
 		return nil;
 	}
+	if (normalizedAnchor != nil && ![policy isEqualToString:MADEndpointTrustPolicySystem]) {
+		// A trust anchor is the system policy's CA bundle; naming one while asking
+		// for another policy would describe two different trust decisions.
+		if (error) {
+			*error = MADEndpointFieldError(MADEndpointErrorInvalidTrustPolicy, @"trustPolicy", policy);
+		}
+		return nil;
+	}
 
 	return [[MADEndpointDescriptor alloc] initWithDriver:token
 													host:normalizedHost
@@ -661,7 +716,8 @@ static void MADAppendLengthPrefixed(NSMutableData *buffer, NSString *value) {
 													auth:authKind
 										   transportMode:mode
 											  serverName:effectiveServerName
-											 trustPolicy:policy];
+											 trustPolicy:policy
+									   trustAnchorSha256:normalizedAnchor];
 }
 
 - (instancetype)initWithDriver:(NSString *)driver
@@ -673,7 +729,8 @@ static void MADAppendLengthPrefixed(NSMutableData *buffer, NSString *value) {
 						  auth:(NSString *)auth
 				 transportMode:(NSString *)transportMode
 					serverName:(NSString *)serverName
-				   trustPolicy:(NSString *)trustPolicy {
+				   trustPolicy:(NSString *)trustPolicy
+			 trustAnchorSha256:(NSString *)trustAnchorSha256 {
 	if (self = [super init]) {
 		_driver = [driver copy];
 		_host = [host copy];
@@ -685,6 +742,7 @@ static void MADAppendLengthPrefixed(NSMutableData *buffer, NSString *value) {
 		_transportMode = [transportMode copy];
 		_serverName = [serverName copy];
 		_trustPolicy = [trustPolicy copy];
+		_trustAnchorSha256 = [trustAnchorSha256 copy];
 	}
 	return self;
 }
@@ -693,9 +751,14 @@ static void MADAppendLengthPrefixed(NSMutableData *buffer, NSString *value) {
 	return self;
 }
 
+- (NSInteger)fingerprintVersion {
+	return self.trustAnchorSha256.length > 0 ? 2 : 1;
+}
+
 - (NSString *)endpointSHA256 {
 	NSMutableData *buffer = [NSMutableData dataWithCapacity:256];
-	NSData *prefix = [@"MAD-ENDPOINT-V1" dataUsingEncoding:NSASCIIStringEncoding] ?: [NSData data];
+	NSString *label = self.fingerprintVersion == 2 ? @"MAD-ENDPOINT-V2" : @"MAD-ENDPOINT-V1";
+	NSData *prefix = [label dataUsingEncoding:NSASCIIStringEncoding] ?: [NSData data];
 	[buffer appendData:prefix];
 	uint8_t zero = 0;
 	[buffer appendBytes:&zero length:1];
@@ -713,11 +776,14 @@ static void MADAppendLengthPrefixed(NSMutableData *buffer, NSString *value) {
 	MADAppendLengthPrefixed(buffer, self.transportMode);
 	MADAppendLengthPrefixed(buffer, self.serverName);
 	MADAppendLengthPrefixed(buffer, self.trustPolicy);
+	if (self.fingerprintVersion == 2) {
+		MADAppendLengthPrefixed(buffer, self.trustAnchorSha256);
+	}
 	return [MADSHA256 hexStringForDigest:[MADSHA256 digestOfData:buffer]];
 }
 
 - (NSDictionary<NSString *, id> *)portableDictionary {
-	return @{
+	NSMutableDictionary *dictionary = [@{
 		@"driver" : self.driver,
 		@"host" : self.host,
 		@"port" : @(self.port),
@@ -728,7 +794,13 @@ static void MADAppendLengthPrefixed(NSMutableData *buffer, NSString *value) {
 		@"transportMode" : self.transportMode,
 		@"serverName" : self.serverName,
 		@"trustPolicy" : self.trustPolicy,
-	};
+	} mutableCopy];
+	// Omitted for the system trust store, so a v1-shaped record is unchanged
+	// and an older strict decoder can still read it.
+	if (self.trustAnchorSha256.length > 0) {
+		dictionary[@"trustAnchorSha256"] = self.trustAnchorSha256;
+	}
+	return dictionary;
 }
 
 + (MADEndpointDescriptor *)descriptorWithPortableDictionary:(NSDictionary<NSString *, id> *)dictionary
@@ -739,7 +811,7 @@ static void MADAppendLengthPrefixed(NSMutableData *buffer, NSString *value) {
 	}
 	NSSet<NSString *> *knownKeys = [NSSet setWithArray:@[
 		@"driver", @"host", @"port", @"database", @"instance", @"sqlitePath",
-		@"auth", @"transportMode", @"serverName", @"trustPolicy",
+		@"auth", @"transportMode", @"serverName", @"trustPolicy", @"trustAnchorSha256",
 	]];
 	for (NSString *key in dictionary) {
 		if (![key isKindOfClass:[NSString class]] || ![knownKeys containsObject:key]) {
@@ -752,6 +824,7 @@ static void MADAppendLengthPrefixed(NSMutableData *buffer, NSString *value) {
 		}
 	}
 	for (NSString *key in knownKeys) {
+		if ([key isEqualToString: @"trustAnchorSha256"]) continue;	// optional
 		if (dictionary[key] == nil) {
 			if (error) {
 				*error = MADEndpointError(MADEndpointErrorInvalidDictionary, key, @"",
@@ -808,6 +881,16 @@ static void MADAppendLengthPrefixed(NSMutableData *buffer, NSString *value) {
 	NSString *transportModeValue = dictionary[@"transportMode"];
 	NSString *serverNameValue = dictionary[@"serverName"];
 	NSString *trustPolicyValue = dictionary[@"trustPolicy"];
+	id trustAnchorValue = dictionary[@"trustAnchorSha256"];
+	if (trustAnchorValue != nil && trustAnchorValue != [NSNull null] &&
+		![trustAnchorValue isKindOfClass:[NSString class]]) {
+		if (error) {
+			*error = MADEndpointError(MADEndpointErrorInvalidDictionary, @"trustAnchorSha256",
+									 [trustAnchorValue description],
+									 @"The endpoint field \"trustAnchorSha256\" must be a string or null.");
+		}
+		return nil;
+	}
 	return [self descriptorWithDriver:driverValue
 								 host:hostValue
 								 port:port.integerValue
@@ -818,6 +901,7 @@ static void MADAppendLengthPrefixed(NSMutableData *buffer, NSString *value) {
 						transportMode:transportModeValue
 						   serverName:serverNameValue
 						  trustPolicy:trustPolicyValue
+					trustAnchorSha256:trustAnchorValue == [NSNull null] ? nil : trustAnchorValue
 								error:error];
 }
 
@@ -834,7 +918,8 @@ static void MADAppendLengthPrefixed(NSMutableData *buffer, NSString *value) {
 		&& [self.auth isEqualToString:other.auth]
 		&& [self.transportMode isEqualToString:other.transportMode]
 		&& [self.serverName isEqualToString:other.serverName]
-		&& [self.trustPolicy isEqualToString:other.trustPolicy];
+		&& [self.trustPolicy isEqualToString:other.trustPolicy]
+		&& MADEqualStrings(self.trustAnchorSha256, other.trustAnchorSha256);
 }
 
 - (BOOL)isEqual:(id)object {
@@ -858,6 +943,7 @@ static void MADAppendLengthPrefixed(NSMutableData *buffer, NSString *value) {
 	hash ^= self.transportMode.hash;
 	hash ^= self.serverName.hash * 11u;
 	hash ^= self.trustPolicy.hash * 19u;
+	hash ^= self.trustAnchorSha256.hash * 23u;
 	return hash;
 }
 

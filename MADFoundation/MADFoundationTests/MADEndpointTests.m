@@ -392,6 +392,83 @@ static NSString * const MADEndpointConformanceDigest =
 	XCTAssertTrue([endpoint isEqualToEndpoint:decoded]);
 }
 
+- (MADEndpointDescriptor *)mysqlEndpointWithTrustAnchor:(NSString *)trustAnchor
+												  error:(NSError **)error {
+	return [MADEndpointDescriptor descriptorWithDriver:@"mysql"
+												  host:@"billing.example.com"
+												  port:3306
+											  database:@"billing"
+											  instance:nil
+											sqlitePath:nil
+												  auth:@"password"
+										 transportMode:@"verify-full"
+											serverName:@"billing.example.com"
+										   trustPolicy:@"system"
+									 trustAnchorSha256:trustAnchor
+												 error:error];
+}
+
+- (void)testSystemTrustKeepsTheV1ConformanceDigest {
+	MADEndpointDescriptor *endpoint = [self mysqlEndpoint];
+	XCTAssertEqual(endpoint.fingerprintVersion, 1);
+	XCTAssertNil(endpoint.trustAnchorSha256);
+	XCTAssertEqualObjects(endpoint.endpointSHA256, MADEndpointConformanceDigest);
+	XCTAssertNil(endpoint.portableDictionary[@"trustAnchorSha256"]);
+}
+
+- (void)testTrustAnchorVersionsAndRoundTripsTheIdentity {
+	NSString *anchor = @"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+	NSError *error = nil;
+	MADEndpointDescriptor *endpoint = [self mysqlEndpointWithTrustAnchor:anchor error:&error];
+	XCTAssertNotNil(endpoint, @"endpoint error: %@", error);
+	XCTAssertEqual(endpoint.fingerprintVersion, 2);
+	XCTAssertEqualObjects(endpoint.trustAnchorSha256, anchor);
+	XCTAssertNotEqualObjects(endpoint.endpointSHA256, MADEndpointConformanceDigest);
+
+	NSDictionary *portable = [endpoint portableDictionary];
+	XCTAssertEqualObjects(portable[@"trustAnchorSha256"], anchor);
+	MADEndpointDescriptor *decoded =
+		[MADEndpointDescriptor descriptorWithPortableDictionary:portable error:&error];
+	XCTAssertNotNil(decoded, @"decode error: %@", error);
+	XCTAssertTrue([endpoint isEqualToEndpoint:decoded]);
+	XCTAssertEqualObjects(endpoint.endpointSHA256, decoded.endpointSHA256);
+
+	NSString *other = @"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+	MADEndpointDescriptor *different = [self mysqlEndpointWithTrustAnchor:other error:&error];
+	XCTAssertNotNil(different);
+	XCTAssertFalse([endpoint isEqualToEndpoint:different]);
+	XCTAssertNotEqualObjects(endpoint.endpointSHA256, different.endpointSHA256);
+}
+
+- (void)testTrustAnchorRequiresTheSystemPolicy {
+	NSError *error = nil;
+	XCTAssertNil([MADEndpointDescriptor descriptorWithDriver:@"mysql"
+														host:@"billing.example.com"
+														port:3306
+													database:@"billing"
+													instance:nil
+												  sqlitePath:nil
+														auth:@"password"
+											   transportMode:@"verify-full"
+												  serverName:@"billing.example.com"
+												 trustPolicy:@"pinned"
+										   trustAnchorSha256:@"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+													   error:&error]);
+	XCTAssertEqual(error.code, MADEndpointErrorInvalidTrustPolicy);
+}
+
+- (void)testTrustAnchorRejectsMalformedDigests {
+	NSError *error = nil;
+	XCTAssertNil([self mysqlEndpointWithTrustAnchor:@"not-a-digest" error:&error]);
+	XCTAssertEqual(error.code, MADEndpointErrorInvalidTrustAnchor);
+
+	error = nil;
+	NSMutableDictionary *dictionary = [[self mysqlEndpoint] portableDictionary].mutableCopy;
+	dictionary[@"trustAnchorSha256"] = @42;
+	XCTAssertNil([MADEndpointDescriptor descriptorWithPortableDictionary:dictionary error:&error]);
+	XCTAssertEqual(error.code, MADEndpointErrorInvalidDictionary);
+}
+
 - (void)testEqualityIsFieldByField {
 	MADEndpointDescriptor *left = [self mysqlEndpoint];
 	MADEndpointDescriptor *right =

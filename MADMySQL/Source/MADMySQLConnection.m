@@ -21,6 +21,7 @@
 #import <MADAPI/MADDatabaseConnection.h>
 
 #import <mysql.h>
+#import <ma_pvio.h>
 #import <stdlib.h>
 #import <string.h>
 
@@ -28,6 +29,30 @@ static NSString *const MADMySQLConnectErrorDomain = @"MADDatabaseMySQL";
 static NSString *const MADMySQLErrorNumberKey = @"MySQLErrorNumberKey";
 static NSString *const MADMySQLHostnameKey = @"MySQLHostnameKey";
 static NSString *const MADMySQLSchemaKey = @"MySQLSchemaKey";
+
+// `require` promises encryption, not identity.  MariaDB's pre-authentication
+// "SSL is required, but the server does not support it" check only runs when
+// certificate verification is enabled, so require enables it and installs this
+// callback: the handshake must be encrypted, but no certificate is judged.
+// Without it, a server without TLS would be authenticated in cleartext and the
+// post-connect cipher check would only notice after the password was sent.
+//
+// The connector records certificate errors in tls_verify_status and later
+// refuses a caching_sha2 login when it is nonzero.  Clearing it here is what
+// makes "do not judge the certificate" true; the struct prefix is the pinned
+// 3.4.11 layout, and the pre-authentication TLS check has already run.
+typedef struct {
+	void *data;
+	MARIADB_PVIO *pvio;
+} MADMySQLTLSView;
+
+static int MADMySQLAcceptAnyCertificate(void *tls, unsigned int flags __unused) {
+	MADMySQLTLSView *view = (MADMySQLTLSView *)tls;
+	if (view != NULL && view->pvio != NULL && view->pvio->mysql != NULL) {
+		view->pvio->mysql->net.tls_verify_status = 0;
+	}
+	return 0;
+}
 
 @interface MADMySQLConnection ()
 
@@ -168,6 +193,17 @@ static NSString *const MADMySQLSchemaKey = @"MySQLSchemaKey";
 		mysql_options(_mysqlHandle, MYSQL_OPT_SSL_VERIFY_SERVER_CERT, &verify);
 		mysql_options(_mysqlHandle, MYSQL_OPT_SSL_CA, caPath.UTF8String);
 	} else if ([mode isEqualToString: @"require"]) {
+		// VERIFY_SERVER_CERT enables the connector's pre-authentication check
+		// that the server advertises TLS; the callback above then declines to
+		// judge the certificate, which is what require promises.
+		my_bool enforce = 1;
+		my_bool verify = 1;
+		mysql_options(_mysqlHandle, MYSQL_OPT_SSL_ENFORCE, &enforce);
+		mysql_options(_mysqlHandle, MYSQL_OPT_SSL_VERIFY_SERVER_CERT, &verify);
+		mysql_optionsv(_mysqlHandle, MARIADB_OPT_TLS_VERIFICATION_CALLBACK, MADMySQLAcceptAnyCertificate);
+	} else if ([mode isEqualToString: @"prefer"]) {
+		// Prefer asks for TLS and accepts a server that cannot provide it; an
+		// invalid certificate may be tolerated because no identity was promised.
 		my_bool enforce = 1;
 		my_bool verify = 0;
 		mysql_options(_mysqlHandle, MYSQL_OPT_SSL_ENFORCE, &enforce);

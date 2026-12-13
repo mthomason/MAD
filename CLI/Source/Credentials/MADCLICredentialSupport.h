@@ -102,9 +102,9 @@ MADCLICredentialProviderForIndex(MADCredentialIndex *index,
 								 NSError * _Nullable * _Nullable error);
 
 /// Reads the AUTH selector from options into `request`.  Returns NO with an
-/// `E_USAGE`/`E_CREDENTIAL` error when more than one selector is present, when
-/// legacy --credentials is used on a new command, or when --non-interactive
-/// meets --prompt.
+/// `E_USAGE`/`E_CREDENTIAL` error when more than one selector is present or
+/// when --non-interactive meets --prompt.  Passwords are never accepted in
+/// argv: --credentials was removed with the legacy dispatcher.
 FOUNDATION_EXPORT BOOL MADCLIApplyAuthOptions(MADCLIContext *context,
 											  MADCLICredentialRequest *request,
 											  NSError * _Nullable * _Nullable error);

@@ -30,8 +30,15 @@
 //  bytes "MAD-ENDPOINT-V1", a zero byte, then the ordered UTF-8 values driver,
 //  host, decimal port, database, instance, auth, transport mode, server name
 //  and trust policy, each prefixed by its 32-bit big-endian length.  An absent
-//  instance is encoded as the length 0xffffffff with no bytes.  The digest is
-//  an aid to comparison; authority is the protected binding.
+//  instance is encoded as the length 0xffffffff with no bytes.
+//
+//  An endpoint that names a trust anchor -- the SHA-256 of a CA bundle the
+//  caller trusts -- uses MAD-ENDPOINT-V2 instead: the same fields plus the
+//  length-prefixed trust-anchor digest under the "MAD-ENDPOINT-V2" prefix.  A
+//  v1 digest therefore keeps its exact historical value for every endpoint
+//  that uses the platform trust store, and a binding or profile written for a
+//  custom CA cannot be satisfied by naming a different one.  The digest is an
+//  aid to comparison; authority is the protected binding.
 //
 
 #ifndef MADFoundation_MADEndpointDescriptor_h
@@ -58,6 +65,7 @@ typedef NS_ENUM(NSInteger, MADEndpointErrorCode) {
 	MADEndpointErrorInvalidTransportMode,
 	MADEndpointErrorInvalidServerName,
 	MADEndpointErrorInvalidTrustPolicy,
+	MADEndpointErrorInvalidTrustAnchor,
 	MADEndpointErrorInvalidDictionary,
 };
 
@@ -101,6 +109,14 @@ FOUNDATION_EXPORT NSString * const MADEndpointValueErrorKey;	// NSString
 @property (nonatomic, copy, readonly) NSString *transportMode;
 @property (nonatomic, copy, readonly) NSString *serverName;		// may be "" when not verifying
 @property (nonatomic, copy, readonly) NSString *trustPolicy;
+/// The lowercase SHA-256 of the CA bundle this endpoint trusts, or nil when it
+/// uses the platform trust store.  The digest is part of the endpoint identity,
+/// so a protected binding that names one cannot be satisfied by another.
+@property (nonatomic, copy, readonly, nullable) NSString *trustAnchorSha256;
+
+/// 1 for the historical MAD-ENDPOINT-V1 digest, 2 when a trust anchor is part
+/// of the identity.  A v1 endpoint keeps the exact value earlier builds wrote.
+@property (nonatomic, readonly) NSInteger fingerprintVersion;
 
 /// Normalizes and validates the fields.  `host` nil is treated as empty and is
 /// legal only for SQLite; `database` nil may be derived from the SQLite file
@@ -117,6 +133,22 @@ FOUNDATION_EXPORT NSString * const MADEndpointValueErrorKey;	// NSString
 								transportMode:(nullable NSString *)transportMode
 								   serverName:(nullable NSString *)serverName
 								  trustPolicy:(nullable NSString *)trustPolicy
+										error:(NSError * _Nullable __autoreleasing * _Nullable)error;
+
+/// The same, with an explicit trust anchor (the SHA-256 of a CA bundle).  A nil
+/// anchor is the platform trust store and produces the v1 digest.  An anchor
+/// is legal only with the system trust policy and only on a server driver.
++ (nullable instancetype)descriptorWithDriver:(nonnull NSString *)driver
+										 host:(nullable NSString *)host
+										 port:(NSInteger)port
+									 database:(nullable NSString *)database
+									 instance:(nullable NSString *)instance
+								   sqlitePath:(nullable NSString *)sqlitePath
+										 auth:(nullable NSString *)auth
+								transportMode:(nullable NSString *)transportMode
+								   serverName:(nullable NSString *)serverName
+								  trustPolicy:(nullable NSString *)trustPolicy
+							trustAnchorSha256:(nullable NSString *)trustAnchorSha256
 										error:(NSError * _Nullable __autoreleasing * _Nullable)error;
 
 - (instancetype)init NS_UNAVAILABLE;
