@@ -11,8 +11,15 @@ internal static class TestEnvironment
     [ModuleInitializer]
     internal static void InitializeRecoveryDirectory()
     {
-        string directory = Path.Combine(Path.GetTempPath(), "mad-client-tests-recovery");
+        // A unique root per run keeps two concurrent test runs from listing or
+        // discarding each other's sessions; it is removed when this process exits.
+        string directory = Path.Combine(Path.GetTempPath(),
+            $"mad-client-tests-recovery-{System.Environment.ProcessId}-{Guid.NewGuid():N}");
         Directory.CreateDirectory(directory);
         System.Environment.SetEnvironmentVariable("MAD_RECOVERY_DIR", directory);
+        AppDomain.CurrentDomain.ProcessExit += (_, _) =>
+        {
+            try { Directory.Delete(directory, recursive: true); } catch { /* best effort */ }
+        };
     }
 }
