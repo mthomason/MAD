@@ -79,7 +79,7 @@ public sealed class DocumentViewModelTests
             Assert.Equal(checkpoint.Session, viewModel.RecoverySessionId);
 
             await viewModel.DiscardRecoveryAsync();
-            Assert.Null(viewModel.RecoverySessionId);
+            Assert.True(viewModel.RecoverySessionId == null, viewModel.RecoveryError);
             Assert.True(File.Exists(copy)); // never touches the saved document
         }
         finally

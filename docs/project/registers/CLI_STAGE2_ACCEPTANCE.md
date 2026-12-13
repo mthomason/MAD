@@ -33,14 +33,14 @@ advertised.
 | Gate | Status | Tested revision | Environment / binary / fixture | Expected | Observed | Evidence |
 |---|---|---|---|---|---|---|
 | S2-01 Integrated baseline | **PASS** | `1d81b399` | macOS 15.6, `Mac/build/mad-cli/mad` | 39 commands, contract 2, serve 2, ancestry | 39 commands; `version --json` source `1d81b399`, `sourceDirty:false`; PR #110 merged | this ledger; Stage 1.2 record |
-| S2-02 First editable report | **PASS** | `2bd47a586`+ | macOS CLI, Linux runtime, AppKit smoke, WPF (pending) | Capture, save, inspect, validate, edit, reopen, refresh, export | 64 authoring checks; Mac smoke; Linux runtime verify 53 | `CLI/Tests/run-authoring-tests.sh`; `/tmp/linux-live-s2.log`; `/tmp/mac-smoke-s2.log` |
-| S2-03 Edit and repair | **PASS** | `2bd47a586`+ | macOS CLI, Linux runtime | Preserve identities; repair renames; refuse stale/unsafe edits before output | no-op emit/apply/diff identical; source rename applied; unrepresentable/stale plans wrote no output | `run-authoring-tests.sh` checks `apply-noop`, `diff-noop`, `save-no-output`, `stale-no-output`, `migrated-*` |
-| S2-04 Layout and composition | **PASS** | `2bd47a586`+ | macOS CLI, Linux runtime | Layout model round trip; preview; verify; two-document composition | init/check/apply/refresh/verify/kinds/preview pass; composed 3 rows with NULL; composed emit/run/diff | `run-authoring-tests.sh`; serve protocol 173 |
-| S2-05 Recovery and saving | **PASS** | `2bd47a586`+ | macOS AppKit; serve; WPF (pending) | Durable checkpoints, leases, 5 s/60 s policy, retention, crash listing, no implicit save | serve 173 incl. cross-process live lease, killed-process abandoned checkpoint, original bytes unchanged; Linux store suite 5 tests | `CLI/serve-protocol.py`; `MADDocumentRecoveryStoreTests`; WPF tests pending |
-| S2-06 Windows designer | **PENDING** | `2bd47a586`+ | Windows 11, `mad.exe`, WPF tests | Source-built client/WPF tests, actual windows, states, recovery/conflict choices, Save As | engine and WPF suite running | Windows build log |
-| S2-07 Linux credential storage | **PASS** | `2bd47a586`+ | `mad-linux:phase-b`, private D-Bus + gnome-keyring | Real provider; add/read/link/rotate/disable/enable/remove/delete; absent/locked paths; no plaintext | `MADSECRET 16 passed, 0 failed`; runtime `credentials status` reports `libsecret`/`no_session_bus` without a bus | `CLI/Tests/run-secret-service-tests.sh`; `/tmp/linux-verify-s2.log` |
-| S2-08 Data and trust fidelity | **PASS** | `2bd47a586`+ | macOS live suite, Linux suites | Decimal scale, non-finite refusal, wall-clock timestamps, verified trust | Mac live 31/31 incl. verified transport; Postgres tokens and MADQL non-finite tests; result `"40.00"` | `/tmp/mac-live-s2.log`; `MADQLTests`, `MADPostgresTests` |
-| S2-09 Cross-platform acceptance | **PENDING** | `2bd47a586`+ | macOS, Linux runtime, Windows native | All gates; protocol/contract/exporters; six locales; docs examples | macOS and Linux pass; Windows pending | this ledger |
+| S2-02 First editable report | **PASS** | `e772a8e1d`+ | macOS CLI, Linux runtime, AppKit smoke, WPF 195/195 | Capture, save, inspect, validate, edit, reopen, refresh, export | 76 authoring checks; Mac smoke 27 PASS; Linux runtime verify 53 | `CLI/Tests/run-authoring-tests.sh`; `/tmp/linux-live-final2.log`; `/tmp/mac-smoke-final3.log` |
+| S2-03 Edit and repair | **PASS** | `e772a8e1d`+ | macOS CLI, Linux runtime | Preserve identities; repair renames; refuse stale/unsafe edits before output | no-op emit/apply/diff identical; source rename applied; unrepresentable/stale plans wrote no output | `run-authoring-tests.sh` checks `apply-noop`, `noop-preserves-identities`, `compose-structural*`, `save-no-output`, `stale-no-output`, `migrated-*` |
+| S2-04 Layout and composition | **PASS** | `e772a8e1d`+ | macOS CLI, Linux runtime | Layout model round trip; preview; verify; two-document composition | init/check/apply/refresh/verify/kinds/preview pass; composed 3 rows with NULL; composed emit/run/diff | `run-authoring-tests.sh`; serve protocol 180 |
+| S2-05 Recovery and saving | **PASS** | `e772a8e1d`+ | macOS AppKit; serve; WPF 195/195 | Durable checkpoints, leases, 5 s/60 s policy, retention, crash listing, no implicit save | serve 180 incl. live lease, killed-process checkpoint, engine adoption, dirty-after-checkpoint; Linux store suite 5 tests | `CLI/serve-protocol.py`; `MADDocumentRecoveryStoreTests`; WPF 195/195 |
+| S2-06 Windows designer | **PASS** | `e772a8e1d`+ | Windows 11, `mad.exe` `7407629c`, WPF tests | Source-built client/WPF tests, actual windows, states, recovery/conflict choices, Save As | engine 132 suites/1,410 tests, 0 failures; WPF 195/195 incl. actual `MainWindow` state badge, dirty/preview/stale/recovery parsing, published→dirty→checkpoint→discard; client 25/25 | `/tmp/win-wpf-full3.log`; `/tmp/win-client-tests.log` |
+| S2-07 Linux credential storage | **PASS** | `e772a8e1d`+ | `mad-linux:phase-b`, private D-Bus + gnome-keyring | Real provider; add/read/link/rotate/disable/enable/remove/delete; absent/locked paths; no plaintext | `MADSECRET 17 passed, 0 failed`; runtime `credentials status` reports `libsecret`/`no_session_bus` without a bus | `CLI/Tests/run-secret-service-tests.sh`; `/tmp/linux-live-final2.log` |
+| S2-08 Data and trust fidelity | **PASS** | `e772a8e1d`+ | macOS live suite, Linux suites | Decimal scale, non-finite refusal, wall-clock timestamps, verified trust | Mac live 31/31 incl. verified transport; Postgres tokens and MADQL non-finite tests; result `"40.00"` | `/tmp/mac-live-s2.log`; `MADQLTests`, `MADPostgresTests` |
+| S2-09 Cross-platform acceptance | **PASS** | `e772a8e1d`+ | macOS, Linux runtime, Windows native | All gates; protocol/contract/exporters; six locales; docs examples | macOS: 223+76+180+63, smoke 27, live 31, iOS MADQL 30; Linux: 133/133, runtime 53/53, Secret 17/17; Windows: authoring 76/76, serve 180/180, WPF 195/195, client 25/25, native live 24 checks (disposable TLS containers blocked by Docker) | this ledger; platform logs |
 
 ## Evidence details
 
@@ -100,8 +100,8 @@ NULL) and emitted.
 - macOS: one repeating five-second timer applies the idle policy and the
   sixty-second continuous policy, and saving retires the superseded session.
 - WPF: isolated `MAD_RECOVERY_DIR`, dirty/preview/stale/recovery parsing, a
-  real `MainWindow` state badge, and a published → dirty → recovered view-model
-  flow (pending execution with S2-06).
+  real `MainWindow` state badge, and a published → dirty → checkpoint → discard
+  view-model flow; the suite is 195/195 on Windows.
 
 ### S2-07 — Linux credential storage
 
@@ -130,10 +130,10 @@ supports service maps and one-use input.
 
 ### S2-09 — cross-platform acceptance
 
-Recorded after the final matrix: macOS CLI suites, macOS app smoke, macOS live
-31/31, Linux image 133/133, Linux runtime verify 53/53 (including the Stage 2
-authoring suite), Secret Service 16/16, and the Windows engine/WPF/client
-results. Exact binaries and revisions are recorded with each command in the
+Recorded after the final matrix: macOS CLI suites (223 + 76 + 180 + 63 contracts), macOS app smoke 27 PASS,
+macOS live 31/31, iOS MADQL 30/30, Linux image 133/133, Linux runtime verify
+53/53 (including the Stage 2 authoring suite), Secret Service 17/17, and the
+Windows engine/WPF/client results. Exact binaries and revisions are recorded with each command in the
 final report.
 
 ## Environment records
