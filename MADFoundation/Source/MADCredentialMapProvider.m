@@ -27,6 +27,9 @@
 #include <sys/stat.h>
 #include <sys/types.h>
 #include <unistd.h>
+#else
+#include <windows.h>
+#include <aclapi.h>
 #endif
 
 static const unsigned long long MADMapMaximumSecretFileBytes = 64ULL * 1024ULL;
@@ -106,6 +109,14 @@ static MADMapFileState MADMapInspectOpenFile(int descriptor,
 			*error = MADMapError(MADCredentialProviderErrorInvalidSecret,
 								 @"secret_file_not_regular",
 								 @"The credential path is not a regular file.", nil);
+		}
+		return MADMapFileStateInvalid;
+	}
+	if (information.st_nlink != 1) {
+		if (error) {
+			*error = MADMapError(MADCredentialProviderErrorInvalidSecret,
+								 @"secret_file_hard_link",
+								 @"The credential file has an unexpected hard link.", nil);
 		}
 		return MADMapFileStateInvalid;
 	}
@@ -236,77 +247,170 @@ static MADMapFileState MADMapInspectFile(NSString *path, NSError **error) {
 
 #else
 
-static MADMapFileState MADMapInspectFile(NSString *path, NSError **error) {
-	NSFileManager *fileManager = [NSFileManager defaultManager];
-	NSError *attributesError = nil;
-	NSDictionary *attributes = [fileManager attributesOfItemAtPath:path error:&attributesError];
-	if (attributes == nil) {
-		if (attributesError != nil
-			&& [attributesError.domain isEqualToString:NSCocoaErrorDomain]
-			&& attributesError.code == NSFileReadNoSuchFileError) {
-			return MADMapFileStateMissing;
-		}
-		if (error) {
-			*error = MADMapError(MADCredentialProviderErrorInvalidSecret,
-								 @"secret_file_unreadable",
-								 @"The credential file could not be inspected.", attributesError);
-		}
-		return MADMapFileStateInvalid;
+static wchar_t *MADMapWindowsPath(NSString *path) {
+	const char *utf8 = path.UTF8String;
+	if (utf8 == NULL) return NULL;
+	int count = MultiByteToWideChar(CP_UTF8, 0, utf8, -1, NULL, 0);
+	if (count <= 0) return NULL;
+	wchar_t *wide = (wchar_t *)malloc(sizeof(wchar_t) * (size_t)count);
+	if (wide == NULL) return NULL;
+	if (MultiByteToWideChar(CP_UTF8, 0, utf8, -1, wide, count) <= 0) {
+		free(wide);
+		return NULL;
 	}
-	NSString *type = attributes[NSFileType];
-	if ([type isEqualToString:NSFileTypeSymbolicLink]) {
-		if (error) {
-			*error = MADMapError(MADCredentialProviderErrorInvalidSecret,
-								 @"secret_file_symlink",
-								 @"The credential path is a symbolic link.", nil);
-		}
-		return MADMapFileStateInvalid;
-	}
-	if (![type isEqualToString:NSFileTypeRegular]) {
-		if (error) {
-			*error = MADMapError(MADCredentialProviderErrorInvalidSecret,
-								 @"secret_file_not_regular",
-								 @"The credential path is not a regular file.", nil);
-		}
-		return MADMapFileStateInvalid;
-	}
-	unsigned long long size = [attributes[NSFileSize] unsignedLongLongValue];
-	if (size > MADMapMaximumSecretFileBytes) {
-		if (error) {
-			*error = MADMapError(MADCredentialProviderErrorSecretTooLarge,
-								 @"secret_file_too_large",
-								 [NSString stringWithFormat:
-								  @"The credential file is %llu bytes; the limit is %llu.",
-								  size, MADMapMaximumSecretFileBytes], nil);
-		}
-		return MADMapFileStateInvalid;
-	}
-	return MADMapFileStateValid;
+	return wide;
 }
 
-static MADMapFileState MADMapReadFile(NSString *path, NSData **data, NSError **error) {
-	*data = nil;
-	MADMapFileState state = MADMapInspectFile(path, error);
-	if (state != MADMapFileStateValid) {
-		return state;
+static BOOL MADMapWindowsPrivateSecurity(HANDLE handle, NSError **error) {
+	HANDLE token = NULL;
+	if (!OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &token)) {
+		if (error) *error = MADMapError(MADCredentialProviderErrorInvalidSecret,
+										@"secret_file_unreadable",
+										@"The process token could not be inspected.", nil);
+		return NO;
 	}
-	NSError *readError = nil;
-	NSData *contents = [NSData dataWithContentsOfFile:path options:0 error:&readError];
-	if (contents == nil) {
-		if (readError != nil && [readError.domain isEqualToString:NSCocoaErrorDomain]
-			&& readError.code == NSFileReadNoSuchFileError) {
-			return MADMapFileStateMissing;
+	DWORD needed = 0;
+	GetTokenInformation(token, TokenUser, NULL, 0, &needed);
+	TOKEN_USER *user = needed > 0 ? (TOKEN_USER *)malloc(needed) : NULL;
+	BOOL ok = user != NULL && GetTokenInformation(token, TokenUser, user, needed, &needed);
+	CloseHandle(token);
+	if (!ok) {
+		free(user);
+		if (error) *error = MADMapError(MADCredentialProviderErrorInvalidSecret,
+										@"secret_file_unreadable",
+										@"The effective user could not be determined.", nil);
+		return NO;
+	}
+
+	PSID owner = NULL;
+	PACL dacl = NULL;
+	PSECURITY_DESCRIPTOR descriptor = NULL;
+	DWORD security = GetSecurityInfo(handle, SE_FILE_OBJECT,
+									 OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION,
+									 &owner, NULL, &dacl, NULL, &descriptor);
+	if (security != ERROR_SUCCESS) {
+		free(user);
+		if (error) *error = MADMapError(MADCredentialProviderErrorInvalidSecret,
+										@"secret_file_unreadable",
+										@"The credential file security descriptor could not be read.", nil);
+		return NO;
+	}
+	if (owner == NULL || !EqualSid(owner, user->User.Sid)) {
+		LocalFree(descriptor);
+		free(user);
+		if (error) *error = MADMapError(MADCredentialProviderErrorInvalidSecret,
+										@"secret_file_not_owned",
+										@"The credential file is not owned by the effective user.", nil);
+		return NO;
+	}
+	if (dacl != NULL) {
+		for (USHORT i = 0; i < dacl->AceCount; i++) {
+			ACCESS_ALLOWED_ACE *ace = NULL;
+			if (!GetAce(dacl, i, (LPVOID *)&ace) || ace->Header.AceType != ACCESS_ALLOWED_ACE_TYPE) continue;
+			PSID sid = (PSID)&ace->SidStart;
+			BOOL trusted = EqualSid(sid, user->User.Sid)
+						|| IsWellKnownSid(sid, WinLocalSystemSid)
+						|| IsWellKnownSid(sid, WinBuiltinAdministratorsSid);
+			BOOL reads = (ace->Mask & (FILE_READ_DATA | FILE_ALL_ACCESS | GENERIC_READ)) != 0;
+			if (!trusted && reads) {
+				LocalFree(descriptor);
+				free(user);
+				if (error) *error = MADMapError(MADCredentialProviderErrorInvalidSecret,
+												@"secret_file_permissions",
+												@"The credential file grants another identity read access.", nil);
+				return NO;
+			}
 		}
-		if (error) {
-			*error = MADMapError(MADCredentialProviderErrorInvalidSecret,
-								 @"secret_file_unreadable",
-								 @"The credential file could not be read.", readError);
-		}
+	}
+	LocalFree(descriptor);
+	free(user);
+	return YES;
+}
+
+static MADMapFileState MADMapWindowsInspectAndRead(NSString *path, NSData **data, NSError **error) {
+	*data = nil;
+	wchar_t *widePath = MADMapWindowsPath(path);
+	if (widePath == NULL) {
+		if (error) *error = MADMapError(MADCredentialProviderErrorInvalidSecret,
+										@"secret_file_unreadable",
+										@"The credential path could not be encoded.", nil);
+		return MADMapFileStateInvalid;
+	}
+	HANDLE handle = CreateFileW(widePath, GENERIC_READ | READ_CONTROL,
+								FILE_SHARE_READ, NULL, OPEN_EXISTING,
+								FILE_FLAG_OPEN_REPARSE_POINT, NULL);
+	free(widePath);
+	if (handle == INVALID_HANDLE_VALUE) {
+		DWORD status = GetLastError();
+		if (status == ERROR_FILE_NOT_FOUND || status == ERROR_PATH_NOT_FOUND) return MADMapFileStateMissing;
+		if (error) *error = MADMapError(MADCredentialProviderErrorInvalidSecret,
+										@"secret_file_unreadable",
+										@"The credential file could not be opened.", nil);
+		return MADMapFileStateInvalid;
+	}
+	BY_HANDLE_FILE_INFORMATION information = {0};
+	if (!GetFileInformationByHandle(handle, &information)) {
+		CloseHandle(handle);
+		if (error) *error = MADMapError(MADCredentialProviderErrorInvalidSecret,
+										@"secret_file_unreadable",
+										@"The credential file could not be inspected.", nil);
+		return MADMapFileStateInvalid;
+	}
+	if (information.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) {
+		CloseHandle(handle);
+		if (error) *error = MADMapError(MADCredentialProviderErrorInvalidSecret,
+										@"secret_file_symlink",
+										@"The credential path is a reparse point.", nil);
+		return MADMapFileStateInvalid;
+	}
+	if (information.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) {
+		CloseHandle(handle);
+		if (error) *error = MADMapError(MADCredentialProviderErrorInvalidSecret,
+										@"secret_file_not_regular",
+										@"The credential path is not a regular file.", nil);
+		return MADMapFileStateInvalid;
+	}
+	unsigned long long size = ((unsigned long long)information.nFileSizeHigh << 32) | information.nFileSizeLow;
+	if (size > MADMapMaximumSecretFileBytes) {
+		CloseHandle(handle);
+		if (error) *error = MADMapError(MADCredentialProviderErrorSecretTooLarge,
+										@"secret_file_too_large",
+										[NSString stringWithFormat: @"The credential file is %llu bytes; the limit is %llu.",
+										 size, MADMapMaximumSecretFileBytes], nil);
+		return MADMapFileStateInvalid;
+	}
+	if (!MADMapWindowsPrivateSecurity(handle, error)) {
+		CloseHandle(handle);
+		return MADMapFileStateInvalid;
+	}
+	NSMutableData *contents = [NSMutableData dataWithLength: (NSUInteger)size];
+	BYTE *bytes = contents.mutableBytes;
+	DWORD total = 0;
+	while (total < (DWORD)size) {
+		DWORD read = 0;
+		if (!ReadFile(handle, bytes + total, (DWORD)size - total, &read, NULL) || read == 0) break;
+		total += read;
+	}
+	CloseHandle(handle);
+	if (total != (DWORD)size) {
+		if (error) *error = MADMapError(MADCredentialProviderErrorInvalidSecret,
+										@"secret_file_unreadable",
+										@"The credential file could not be read completely.", nil);
 		return MADMapFileStateInvalid;
 	}
 	*data = contents;
 	return MADMapFileStateValid;
 }
+
+static MADMapFileState MADMapInspectFile(NSString *path, NSError **error) {
+	NSData *ignored = nil;
+	return MADMapWindowsInspectAndRead(path, &ignored, error);
+}
+
+static MADMapFileState MADMapReadFile(NSString *path, NSData **data, NSError **error) {
+	return MADMapWindowsInspectAndRead(path, data, error);
+}
+
 
 #endif
 
@@ -399,6 +503,13 @@ static MADMapFileState MADMapReadFile(NSString *path, NSData **data, NSError **e
 	if (!isDirectory) {
 		return @"credential_directory_not_directory";
 	}
+	wchar_t *wide = MADMapWindowsPath(self.credentialDirectory);
+	if (wide == NULL) return @"credential_directory_unreadable";
+	DWORD attributes = GetFileAttributesW(wide);
+	free(wide);
+	if (attributes == INVALID_FILE_ATTRIBUTES) return @"credential_directory_unreadable";
+	if (attributes & FILE_ATTRIBUTE_REPARSE_POINT) return @"credential_directory_symlink";
+	if (!(attributes & FILE_ATTRIBUTE_DIRECTORY)) return @"credential_directory_not_directory";
 #endif
 	return nil;
 }

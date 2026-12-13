@@ -17,6 +17,9 @@
 #import <MADFoundation/MADCredentialSecret.h>
 #import <MADFoundation/MADEndpointDescriptor.h>
 #import <MADFoundation/MADUnavailableCredentialProvider.h>
+#if __APPLE__
+#import <MADFoundation/MADKeychainCredentialProvider.h>
+#endif
 
 #include <stdlib.h>
 
@@ -341,6 +344,28 @@
 	XCTAssertEqualObjects(error.userInfo[MADCredentialProviderReasonErrorKey], @"secret_file_symlink");
 }
 
+- (void)testServiceMapProviderRejectsHardLink {
+	NSString *directory = [self temporaryDirectory];
+	MADCredentialProfile *profile = [self profileWithIdentifier:@"profile" versionId:@"v1"
+														   host:@"db.example.com"
+													  secretRef:@"hard-linked-file"];
+	[self writeSecret:[self secretForProfile:profile] toFile:@"original-file"
+												  directory:directory permissions:0600];
+	NSError *error = nil;
+	XCTAssertTrue([[NSFileManager defaultManager] linkItemAtPath:
+				   [directory stringByAppendingPathComponent:@"original-file"]
+														 toPath:[directory stringByAppendingPathComponent:@"hard-linked-file"]
+															error:&error],
+				  @"hard link error: %@", error);
+	MADCredentialMapProvider *provider =
+		[[MADCredentialMapProvider alloc] initWithIndex:[self serviceIndexWithProfile:profile]
+									credentialDirectory:directory];
+	error = nil;
+	XCTAssertNil([provider secretForProfile:profile error:&error]);
+	XCTAssertEqual(error.code, MADCredentialProviderErrorInvalidSecret);
+	XCTAssertEqualObjects(error.userInfo[MADCredentialProviderReasonErrorKey], @"secret_file_hard_link");
+}
+
 - (void)testServiceMapProviderIsReadOnly {
 	NSString *directory = [self temporaryDirectory];
 	MADCredentialProfile *profile = [self profileWithIdentifier:@"profile" versionId:@"v1"
@@ -395,5 +420,62 @@
 	XCTAssertEqualObjects(provider.credentialDirectory, directory);
 	unsetenv("CREDENTIALS_DIRECTORY");
 }
+
+#if __APPLE__
+/// Exercises the real Keychain with an isolated service namespace, then
+/// removes every synthetic item in a finally block.  No personal item is
+/// enumerated or opened.
+- (void)testKeychainProviderSyntheticEnvelopeLifecycle {
+	NSString *service = [NSString stringWithFormat: @"com.everydayapps.mad.tests.%@", NSUUID.UUID.UUIDString];
+	MADKeychainCredentialProvider *provider =
+		[[MADKeychainCredentialProvider alloc] initWithService: service];
+	XCTAssertTrue(provider.isAvailable, @"%@", provider.unavailableReason);
+	XCTAssertEqualObjects(provider.capabilities[MADCredentialProviderCapabilityScope], @"user");
+
+	NSString *identifier = NSUUID.UUID.UUIDString;
+	MADCredentialProfile *profile = [self profileWithIdentifier: identifier
+													   versionId: NSUUID.UUID.UUIDString
+															host: @"synthetic.invalid"
+													   secretRef: nil];
+	MADCredentialSecret *secret = [self secretForProfile: profile];
+	@try {
+		NSError *error = nil;
+		BOOL deleted = [provider deleteSecretForProfile: profile error: &error];
+		if (!deleted && [error.userInfo[MADCredentialProviderStatusErrorKey] integerValue] == -34018) {
+			XCTSkip(@"The unsigned test bundle has no Keychain entitlement; the CLI credential suite exercises the native provider.");
+		}
+		XCTAssertTrue(deleted, @"delete absent: %@", error);
+		XCTAssertFalse([provider secretExistsForProfile: profile error: &error],
+					   @"exists after delete: %@", error);
+		XCTAssertNil([provider secretForProfile: profile error: &error],
+					 @"read absent: %@", error);
+
+		XCTAssertTrue([provider storeSecret: secret forProfile: profile error: &error],
+					  @"store: %@", error);
+		XCTAssertTrue([provider secretExistsForProfile: profile error: &error],
+					  @"exists: %@", error);
+		MADCredentialSecret *read = [provider secretForProfile: profile error: &error];
+		XCTAssertNotNil(read, @"read: %@", error);
+		XCTAssertEqualObjects(read.user, @"report_reader");
+		XCTAssertEqualObjects(read.password, @"s3cret-one");
+		XCTAssertEqualObjects(read.endpointSha256, profile.endpoint.endpointSHA256);
+
+		MADCredentialProfile *other = [self profileWithIdentifier: NSUUID.UUID.UUIDString
+													   versionId: NSUUID.UUID.UUIDString
+															host: @"other.invalid" secretRef: nil];
+		XCTAssertFalse([provider storeSecret: secret forProfile: other error: &error]);
+		XCTAssertEqual(error.code, MADCredentialProviderErrorInvalidSecret);
+
+		XCTAssertTrue([provider deleteSecretForProfile: profile error: &error],
+					  @"delete: %@", error);
+		XCTAssertFalse([provider secretExistsForProfile: profile error: &error]);
+		XCTAssertNil([provider secretForProfile: profile error: &error]);
+		XCTAssertTrue([provider deleteSecretForProfile: profile error: &error],
+					  @"delete absent is success: %@", error);
+	} @finally {
+		[provider deleteSecretForProfile: profile error: NULL];
+	}
+}
+#endif
 
 @end
