@@ -13,6 +13,7 @@
 
 #include <errno.h>
 #include <fcntl.h>
+#include <stdlib.h>
 
 #if defined(_WIN32)
 #include <io.h>
@@ -24,6 +25,88 @@
 #define MADCLICloseDescriptor close
 #endif
 
+static BOOL MADCLIPathIsSameFile(NSString *left, NSString *right) {
+	if (left.length == 0 || right.length == 0) return NO;
+#if defined(_WIN32)
+	const char *leftUTF8 = left.UTF8String;
+	const char *rightUTF8 = right.UTF8String;
+	if (leftUTF8 == NULL || rightUTF8 == NULL) return NO;
+	int leftLength = MultiByteToWideChar(CP_UTF8, 0, leftUTF8, -1, NULL, 0);
+	int rightLength = MultiByteToWideChar(CP_UTF8, 0, rightUTF8, -1, NULL, 0);
+	if (leftLength <= 0 || rightLength <= 0) return NO;
+	wchar_t *leftWide = calloc((size_t)leftLength, sizeof(wchar_t));
+	wchar_t *rightWide = calloc((size_t)rightLength, sizeof(wchar_t));
+	if (leftWide == NULL || rightWide == NULL) { free(leftWide); free(rightWide); return NO; }
+	MultiByteToWideChar(CP_UTF8, 0, leftUTF8, -1, leftWide, leftLength);
+	MultiByteToWideChar(CP_UTF8, 0, rightUTF8, -1, rightWide, rightLength);
+	HANDLE leftHandle = CreateFileW(leftWide, FILE_READ_ATTRIBUTES,
+									FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+									NULL, OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT, NULL);
+	HANDLE rightHandle = CreateFileW(rightWide, FILE_READ_ATTRIBUTES,
+									 FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+									 NULL, OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT, NULL);
+	free(leftWide); free(rightWide);
+	if (leftHandle == INVALID_HANDLE_VALUE || rightHandle == INVALID_HANDLE_VALUE) {
+		if (leftHandle != INVALID_HANDLE_VALUE) CloseHandle(leftHandle);
+		if (rightHandle != INVALID_HANDLE_VALUE) CloseHandle(rightHandle);
+		return NO;
+	}
+	BY_HANDLE_FILE_INFORMATION leftInfo = {0}, rightInfo = {0};
+	BOOL same = GetFileInformationByHandle(leftHandle, &leftInfo) &&
+				GetFileInformationByHandle(rightHandle, &rightInfo) &&
+				leftInfo.dwVolumeSerialNumber == rightInfo.dwVolumeSerialNumber &&
+				leftInfo.nFileIndexHigh == rightInfo.nFileIndexHigh &&
+				leftInfo.nFileIndexLow == rightInfo.nFileIndexLow;
+	CloseHandle(leftHandle);
+	CloseHandle(rightHandle);
+	return same;
+#else
+	NSDictionary *leftAttributes = [[NSFileManager defaultManager] attributesOfItemAtPath: left error: NULL];
+	NSDictionary *rightAttributes = [[NSFileManager defaultManager] attributesOfItemAtPath: right error: NULL];
+	return leftAttributes != nil && rightAttributes != nil &&
+		[leftAttributes[NSFileSystemFileNumber] isEqual: rightAttributes[NSFileSystemFileNumber]] &&
+		[leftAttributes[NSFileSystemNumber] isEqual: rightAttributes[NSFileSystemNumber]];
+#endif
+}
+
+BOOL MADCLIPreflightExportDestination(NSURL *outURL, NSURL *documentURL, NSError **error) {
+	if (outURL == nil) return YES;
+	NSString *outPath = outURL.path.stringByStandardizingPath;
+	NSString *documentPath = documentURL.path.stringByStandardizingPath;
+	if (outPath.length == 0) {
+		if (error) *error = MADQLErrorMake(MADQLErrorInput, @"E_USAGE",
+										   @"export needs a destination path.", @"output", nil, nil);
+		return NO;
+	}
+	if (documentPath.length > 0 && [outPath isEqualToString: documentPath]) {
+		if (error) *error = MADQLErrorMake(MADQLErrorInput, @"E_USAGE",
+										   @"export refuses to overwrite its input document.", @"output", nil, nil);
+		return NO;
+	}
+	if (documentPath.length > 0 && MADCLIPathIsSameFile(outPath, documentPath)) {
+		if (error) *error = MADQLErrorMake(MADQLErrorInput, @"E_USAGE",
+										   @"export refuses a destination that is a hard link to its input document.",
+										   @"output", nil, nil);
+		return NO;
+	}
+	NSError *directoryError = nil;
+	if (![[NSFileManager defaultManager] createDirectoryAtURL: [outURL URLByDeletingLastPathComponent]
+								 withIntermediateDirectories: YES
+												  attributes: nil
+													   error: &directoryError]) {
+		if (error) *error = directoryError;
+		return NO;
+	}
+	NSURL *probe = [[outURL URLByDeletingLastPathComponent] URLByAppendingPathComponent:
+					 [NSString stringWithFormat: @".mad-export-probe-%@", NSUUID.UUID.UUIDString]];
+	if (![[NSData data] writeToURL: probe options: NSDataWritingAtomic error: &directoryError]) {
+		if (error) *error = directoryError;
+		return NO;
+	}
+	[[NSFileManager defaultManager] removeItemAtURL: probe error: NULL];
+	return YES;
+}
+
 NSString * const MADCLIPublicationCommittedGenerationErrorKey = @"MADCLIPublicationCommittedGeneration";
 NSString * const MADCLIPublicationPreviousGenerationErrorKey = @"MADCLIPublicationPreviousGeneration";
 NSString * const MADCLIPublicationRollbackFailedErrorKey = @"MADCLIPublicationRollbackFailed";
@@ -31,7 +114,16 @@ NSString * const MADCLIPublicationRollbackFailedErrorKey = @"MADCLIPublicationRo
 static int MADCLIOpenPublicationLock(NSString *cacheDirectory) {
 	NSString *lockPath = [cacheDirectory stringByAppendingPathComponent: @".publication.lock"];
 #if defined(_WIN32)
-	return _open(lockPath.fileSystemRepresentation, _O_CREAT | _O_RDWR | _O_BINARY, _S_IREAD | _S_IWRITE);
+	const char *utf8 = lockPath.UTF8String;
+	if (utf8 == NULL) return -1;
+	int length = MultiByteToWideChar(CP_UTF8, 0, utf8, -1, NULL, 0);
+	if (length <= 0) return -1;
+	wchar_t *wide = calloc((size_t)length, sizeof(wchar_t));
+	if (wide == NULL) return -1;
+	MultiByteToWideChar(CP_UTF8, 0, utf8, -1, wide, length);
+	int descriptor = _wopen(wide, _O_CREAT | _O_RDWR | _O_BINARY, _S_IREAD | _S_IWRITE);
+	free(wide);
+	return descriptor;
 #else
 	return open(lockPath.fileSystemRepresentation, O_CREAT | O_RDWR, 0600);
 #endif
@@ -96,6 +188,22 @@ static BOOL MADCLIRestoreData(NSURL *url, NSData *data, BOOL existed, NSError **
 	return YES;
 }
 
+static BOOL MADCLIStableUnchanged(NSURL *stableURL, NSData *snapshot, BOOL existed) {
+	BOOL exists = [[NSFileManager defaultManager] fileExistsAtPath: stableURL.path];
+	if (existed != exists) return NO;
+	if (!existed) return YES;
+	NSData *current = [NSData dataWithContentsOfURL: stableURL options: 0 error: NULL];
+	return current != nil && [current isEqualToData: snapshot];
+}
+
+static BOOL MADCLIStableReferencesGeneration(NSURL *stableURL, NSString *generation) {
+	if (generation.length == 0) return NO;
+	NSDictionary *map = [NSDictionary dictionaryWithContentsOfURL: stableURL];
+	NSString *row = map[@"urlFastCache"];
+	return [row isKindOfClass: [NSString class]] && [row isEqualToString:
+		[generation stringByAppendingPathExtension: @"maddb"]];
+}
+
 static void MADCLIRemoveGenerationFiles(NSURL *cacheDirectory, NSArray<NSString *> *generations) {
 	NSFileManager *fileManager = [NSFileManager defaultManager];
 	for (NSString *generation in generations) {
@@ -153,6 +261,18 @@ BOOL MADCLIRefreshWithReceipt(id<MADDocumentDataProtocol> document,
 		return NO;
 	}
 	NSString *previousGeneration = document.currentResult.identifier;
+	NSError *fingerprintError = nil;
+	NSURL *definitionURL = [document respondsToSelector: @selector(fileURL)]
+		? [(id)document fileURL] : nil;
+	NSString *definitionFingerprint = MADCLIDocumentFingerprint(definitionURL, &fingerprintError);
+	if (definitionFingerprint == nil) {
+		MADCLIUnlockPublication(lockDescriptor);
+		MADCLICloseDescriptor(lockDescriptor);
+		if (error) *error = fingerprintError ?: MADQLErrorMake(MADQLErrorInput, @"E_INPUT",
+															   @"The document definition could not be fingerprinted.",
+															   @"refresh", nil, nil);
+		return NO;
+	}
 
 	NSError *refreshError = nil;
 	if (!refreshBlock(&refreshError)) {
@@ -187,7 +307,7 @@ BOOL MADCLIRefreshWithReceipt(id<MADDocumentDataProtocol> document,
 
 	NSError *receiptError = nil;
 	NSDictionary *receipt = nil;
-	BOOL receiptWritten = MADCLIWriteGenerationManifest(document, &receiptError);
+	BOOL receiptWritten = MADCLIWriteGenerationManifest(document, definitionFingerprint, &receiptError);
 	if (receiptWritten) {
 		MADCLIReceiptState state = MADCLIReadReceipt(document, &receipt, &receiptError);
 		receiptWritten = state == MADCLIReceiptStateValid;
@@ -206,8 +326,19 @@ BOOL MADCLIRefreshWithReceipt(id<MADDocumentDataProtocol> document,
 	NSError *rollbackError = nil;
 	NSError *stableRestoreError = nil;
 	NSError *manifestRestoreError = nil;
-	BOOL stableRestored = MADCLIRestoreData(stableURL, stableSnapshot, hadStable, &stableRestoreError);
-	BOOL manifestRestored = MADCLIRestoreData(manifestURL, manifestSnapshot, hadManifest, &manifestRestoreError);
+	BOOL stableRestored = YES;
+	BOOL manifestRestored = YES;
+	BOOL foreignPublication = !MADCLIStableUnchanged(stableURL, stableSnapshot, hadStable) &&
+							  !MADCLIStableReferencesGeneration(stableURL, root.identifier);
+	if (foreignPublication) {
+		// A non-cooperating writer (serve or the app) published while this refresh
+		// held the lock.  Restoring our snapshot would discard that publication.
+		stableRestored = NO;
+		manifestRestored = NO;
+	} else {
+		stableRestored = MADCLIRestoreData(stableURL, stableSnapshot, hadStable, &stableRestoreError);
+		manifestRestored = MADCLIRestoreData(manifestURL, manifestSnapshot, hadManifest, &manifestRestoreError);
+	}
 	rollbackError = stableRestoreError ?: manifestRestoreError;
 	BOOL rollbackFailed = !stableRestored || !manifestRestored;
 	if (!rollbackFailed) {

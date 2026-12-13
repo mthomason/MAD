@@ -27,6 +27,13 @@ FOUNDATION_EXPORT NSString * const MADCLIPublicationRollbackFailedErrorKey;
 /// present and consistent.  A NO answer preserves the previous publication when
 /// rollback succeeds; if rollback itself fails, the error carries the committed
 /// generation and the rollback failure.
+/// Refuses an export destination that is the input document, a hard link to it,
+/// or a path whose parent cannot accept a file.  This runs before a live refresh
+/// so a destination failure cannot leave a newly committed generation behind.
+FOUNDATION_EXPORT BOOL MADCLIPreflightExportDestination(NSURL * _Nullable outURL,
+														NSURL * _Nullable documentURL,
+														NSError * _Nullable * _Nullable error);
+
 FOUNDATION_EXPORT BOOL MADCLIRefreshWithReceipt(id<MADDocumentDataProtocol> document,
 											   BOOL (^refreshBlock)(NSError * _Nullable * _Nullable error),
 											   NSError * _Nullable * _Nullable error);

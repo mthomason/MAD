@@ -236,6 +236,8 @@ contains refresh-unknown-source-code "${WORK}/last.out" '"code":"E_REFERENCE"'
 
 run result-cached 0 result "${WORK}/chinook.mad" --limit 3 --json
 contains result-rowcount "${WORK}/last.out" '"rowCount":'
+run result-empty-generation 1 result "${WORK}/chinook.mad" --generation "" --json
+contains result-empty-generation-code "${WORK}/last.out" '"code":"E_USAGE"'
 run export-cached 0 export "${WORK}/chinook.mad" --cached --format csv --out "${WORK}/cached.csv"
 contains export-cached-header "${WORK}/cached.csv" "Artist"
 
@@ -273,8 +275,10 @@ contains receipt-corrupt-code "${WORK}/last.out" '"code":"E_GENERATION"'
 cp "${WORK}/receipt.json" "${RECEIPT}"
 
 mv "${RECEIPT}" "${WORK}/receipt.away"
-run receipt-missing 4 result "${WORK}/chinook.mad" --json
-contains receipt-missing-code "${WORK}/last.out" '"code":"E_GENERATION"'
+# A release-era cache has no receipt; its stable root map remains readable.
+# Node and pinned reads still require a receipt.
+run receipt-missing 0 result "${WORK}/chinook.mad" --limit 1 --json
+contains receipt-missing-ok "${WORK}/last.out" '"ok":true'
 mv "${WORK}/receipt.away" "${RECEIPT}"
 
 ROW_NAME="$(grep -o '"[^"]*\.maddb"' "${RECEIPT}" | head -1 | tr -d '"')"
@@ -400,6 +404,11 @@ contains result-composition-node-generation "${WORK}/last.out" '"generation":"'
 GEN_BEFORE_EXPORT="$(generation_of "${WORK}/chinook.mad")"
 run export-same-path 1 export "${WORK}/chinook.mad" --format csv --out "${WORK}/chinook.mad" --json
 contains export-same-path-code "${WORK}/last.out" '"code":"E_USAGE"'
+# The legacy argv shape (no --json) takes a different dispatcher but must refuse
+# the same self-overwrite before refreshing.
+cp "${WORK}/chinook.mad" "${WORK}/legacy-export.mad"
+run export-same-path-legacy 1 export "${WORK}/legacy-export.mad" --format csv --out "${WORK}/legacy-export.mad"
+if cmp -s "${WORK}/legacy-export.mad" "${WORK}/chinook.mad"; then pass export-same-path-legacy-intact; else fail export-same-path-legacy-intact "the document changed"; fi
 : >"${WORK}/not-a-directory"
 run export-blocked-parent 5 export "${WORK}/chinook.mad" --format csv \
 	--out "${WORK}/not-a-directory/rows.csv" --json

@@ -619,7 +619,7 @@ static MADCLIOutcome *MADCLICapabilitiesCommand(MADCLIContext *context, NSError 
 			@"modes": @{
 				@"mysql": @[ @"verify-full", @"verify-ca", @"require", @"prefer", @"allow", @"disable" ],
 				@"postgres": @[ @"verify-full", @"verify-ca", @"require", @"prefer", @"allow", @"disable" ],
-				@"sqlserver": @[ @"require", @"prefer", @"allow", @"disable" ],
+				@"sqlserver": @[ @"prefer", @"allow", @"disable" ],
 				@"sqlite3": @[ @"plaintext" ],
 			},
 			@"enforced": @{
@@ -627,7 +627,7 @@ static MADCLIOutcome *MADCLICapabilitiesCommand(MADCLIContext *context, NSError 
 				@"serverName": @[ @"mysql", @"postgres" ],
 			},
 			@"unsupported": @{
-				@"sqlserver": @[ @"verify-full", @"verify-ca" ],
+				@"sqlserver": @[ @"verify-full", @"verify-ca", @"require" ],
 			},
 		},
 		@"freshness": @{

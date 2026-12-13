@@ -36,27 +36,29 @@ static NSString *const MADCLIManifestFileName = @"generation.json";
 /// A receipt is the commit point; make it durable before the refresh reports
 /// success.  The rename that installed it is atomic, and these syncs cover the
 /// contents and the directory entry.
-static void MADCLISyncPath(NSString *path, BOOL directory __unused) {
-	if (path.length == 0) return;
+static BOOL MADCLISyncPath(NSString *path, BOOL directory __unused) {
+	if (path.length == 0) return NO;
 #if defined(_WIN32)
 	int length = MultiByteToWideChar(CP_UTF8, 0, path.UTF8String, -1, NULL, 0);
-	if (length <= 0) return;
+	if (length <= 0) return NO;
 	wchar_t *wide = calloc((size_t)length, sizeof(wchar_t));
-	if (wide == NULL) return;
+	if (wide == NULL) return NO;
 	MultiByteToWideChar(CP_UTF8, 0, path.UTF8String, -1, wide, length);
 	HANDLE handle = CreateFileW(wide, GENERIC_READ | GENERIC_WRITE,
 								FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
 								NULL, OPEN_EXISTING,
 								directory ? FILE_FLAG_BACKUP_SEMANTICS : FILE_ATTRIBUTE_NORMAL, NULL);
 	free(wide);
-	if (handle == INVALID_HANDLE_VALUE) return;
-	FlushFileBuffers(handle);
+	if (handle == INVALID_HANDLE_VALUE) return NO;
+	BOOL flushed = FlushFileBuffers(handle) != 0;
 	CloseHandle(handle);
+	return flushed;
 #else
 	int fd = open(path.fileSystemRepresentation, O_RDONLY);
-	if (fd < 0) return;
-	fsync(fd);
+	if (fd < 0) return NO;
+	BOOL synced = fsync(fd) == 0;
 	close(fd);
+	return synced;
 #endif
 }
 
@@ -184,8 +186,15 @@ static NSDictionary *MADCLIEndpointObjectForDatabase(RptqDatabase *database) {
 }
 
 NSString *MADCLIDocumentFingerprint(NSURL *documentURL, NSError **error) {
-	NSData *data = [NSData dataWithContentsOfURL: documentURL];
-	if (data == nil) return nil;
+	NSError *readError = nil;
+	NSData *data = documentURL != nil
+		? [NSData dataWithContentsOfURL: documentURL options: 0 error: &readError] : nil;
+	if (data == nil) {
+		if (error) *error = readError ?: MADQLErrorMake(MADQLErrorInput, @"E_INPUT",
+														@"The document definition could not be read.",
+														@"result", nil, nil);
+		return nil;
+	}
 	return [MADSHA256 hexStringForDigest: [MADSHA256 digestOfData: data]];
 }
 
@@ -200,7 +209,15 @@ static BOOL MADCLICopyRetainedMap(MADDataResult *result, NSURL *cacheDirectory, 
 	NSURL *stable = result.columnMapURL;
 	NSURL *retained = [cacheDirectory URLByAppendingPathComponent:
 					   [generation stringByAppendingPathExtension: @"mdcache"]];
-	if ([fileManager fileExistsAtPath: retained.path]) return YES;
+	if ([fileManager fileExistsAtPath: retained.path]) {
+		if (!MADCLISyncPath(retained.path, NO)) {
+			if (error) *error = MADQLErrorMake(MADQLErrorOutput, @"E_GENERATION",
+											   @"The retained column map could not be flushed.", @"refresh", nil, nil);
+			return NO;
+		}
+		MADCLISyncParentDirectory(retained.path);
+		return YES;
+	}
 
 	NSDictionary *plist = [NSDictionary dictionaryWithContentsOfURL: stable];
 	if (![plist isKindOfClass: [NSDictionary class]]) {
@@ -217,18 +234,27 @@ static BOOL MADCLICopyRetainedMap(MADDataResult *result, NSURL *cacheDirectory, 
 		return NO;
 	}
 	BOOL copied = [fileManager copyItemAtURL: stable toURL: retained error: error];
-	if (copied) {
-		MADCLISyncPath(retained.path, NO);
-		MADCLISyncParentDirectory(retained.path);
+	if (copied && !MADCLISyncPath(retained.path, NO)) {
+		if (error) *error = MADQLErrorMake(MADQLErrorOutput, @"E_GENERATION",
+										   @"The retained column map could not be flushed.", @"refresh", nil, nil);
+		return NO;
 	}
+	if (copied) MADCLISyncParentDirectory(retained.path);
 	return copied;
+}
+
+static BOOL MADCLIReceiptVersionIsOne(id version) {
+	if (![version isKindOfClass: [NSNumber class]]) return NO;
+	const char *type = [(NSNumber *)version objCType];
+	if (type != NULL && (strcmp(type, @encode(BOOL)) == 0 || strcmp(type, "c") == 0)) return NO;
+	return [(NSNumber *)version doubleValue] == 1.0;
 }
 
 static BOOL MADCLIValidateReceiptDocument(id<MADDocumentDataProtocol> document,
 										  NSDictionary *manifest,
 										  NSError **error);
 
-BOOL MADCLIWriteGenerationManifest(id<MADDocumentDataProtocol> document, NSError **error) {
+BOOL MADCLIWriteGenerationManifest(id<MADDocumentDataProtocol> document, NSString *definitionFingerprint, NSError **error) {
 	if (!MADCLIDocumentSupportsGenerationReceipts(document)) {
 		// The app's MADocument cannot retain or install a generation map; its
 		// cache remains the latest-only behavior it had before receipts.
@@ -269,7 +295,7 @@ BOOL MADCLIWriteGenerationManifest(id<MADDocumentDataProtocol> document, NSError
 	}
 
 	NSString *publishedAt = [MADCLIIsoFormatter() stringFromDate: [NSDate date]];
-	NSString *fingerprint = MADCLIDocumentFingerprint(MADCLIDocumentURL(document), error);
+	NSString *fingerprint = definitionFingerprint ?: MADCLIDocumentFingerprint(MADCLIDocumentURL(document), error);
 	if (fingerprint == nil) return NO;
 
 	NSDictionary *manifest = @{
@@ -294,7 +320,11 @@ BOOL MADCLIWriteGenerationManifest(id<MADDocumentDataProtocol> document, NSError
 	if (data == nil) return NO;
 	NSURL *manifestURL = MADCLIManifestURL(document);
 	if (![data writeToURL: manifestURL options: NSDataWritingAtomic error: error]) return NO;
-	MADCLISyncPath(manifestURL.path, NO);
+	if (!MADCLISyncPath(manifestURL.path, NO)) {
+		if (error) *error = MADQLErrorMake(MADQLErrorOutput, @"E_GENERATION",
+										   @"The generation receipt could not be flushed.", @"refresh", nil, nil);
+		return NO;
+	}
 	MADCLISyncParentDirectory(manifestURL.path);
 	return YES;
 }
@@ -308,29 +338,6 @@ static BOOL MADCLISafeReceiptFile(NSString *name) {
 	if (name.length == 0 || name.length > 255) return NO;
 	if ([name isEqualToString: @"."] || [name isEqualToString: @".."]) return NO;
 	return [name rangeOfCharacterFromSet: [NSCharacterSet characterSetWithCharactersInString: @"/\\"]].location == NSNotFound;
-}
-
-static BOOL MADCLIUUIDLikeName(NSString *name) {
-	NSString *base = name.stringByDeletingPathExtension;
-	if (base.length != 36) return NO;
-	for (NSUInteger i = 0; i < base.length; i++) {
-		unichar c = [base characterAtIndex: i];
-		BOOL dash = (i == 8 || i == 13 || i == 18 || i == 23);
-		if (dash) { if (c != '-') return NO; continue; }
-		if (!((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F'))) return NO;
-	}
-	return [name.pathExtension.lowercaseString isEqualToString: @"mdcache"];
-}
-
-static BOOL MADCLIModernRetainedArtifactsExist(id<MADDocumentDataProtocol> document) {
-	NSURL *directory = MADCLICacheDirectory(document);
-	NSString *stable = document.urlDataTableCache.lastPathComponent;
-	NSArray<NSString *> *names = [[NSFileManager defaultManager] contentsOfDirectoryAtPath: directory.path error: NULL];
-	for (NSString *name in names) {
-		if ([name isEqualToString: stable]) continue;
-		if (MADCLIUUIDLikeName(name)) return YES;
-	}
-	return NO;
 }
 
 static NSError *MADCLIReceiptError(NSString *message) {
@@ -431,7 +438,7 @@ static BOOL MADCLIValidateReceiptDocument(id<MADDocumentDataProtocol> document,
 										  NSDictionary *manifest,
 										  NSError **error) {
 	id version = manifest[@"version"];
-	if (![version isKindOfClass: [NSNumber class]] || [(NSNumber *)version integerValue] != 1) {
+	if (!MADCLIReceiptVersionIsOne(version)) {
 		if (error) *error = MADQLErrorMake(MADQLErrorUnsupported, @"E_GENERATION",
 										   @"The generation receipt uses an unsupported version; refresh it under this build.",
 										   @"result", nil, nil);
@@ -469,7 +476,7 @@ static BOOL MADCLIValidateReceiptDocument(id<MADDocumentDataProtocol> document,
 			if (error) *error = MADCLIReceiptError(@"The generation receipt has a duplicate or invalid node generation.");
 			return NO;
 		}
-		if (key.longLongValue == 0 || ![key isEqualToString: [NSString stringWithFormat: @"%lld", key.longLongValue]]) {
+		if (key.longLongValue <= 0 || ![key isEqualToString: [NSString stringWithFormat: @"%lld", key.longLongValue]]) {
 			if (error) *error = MADCLIReceiptError(@"The generation receipt has an invalid node identifier.");
 			return NO;
 		}
@@ -498,10 +505,9 @@ MADCLIReceiptState MADCLIReadReceipt(id<MADDocumentDataProtocol> document,
 	NSURL *manifestURL = MADCLIManifestURL(document);
 	BOOL exists = [[NSFileManager defaultManager] fileExistsAtPath: manifestURL.path];
 	if (!exists) {
-		if (MADCLIModernRetainedArtifactsExist(document)) {
-			if (error) *error = MADCLIReceiptError(@"The generation receipt is missing but retained generations exist; refresh the document.");
-			return MADCLIReceiptStateInvalid;
-		}
+		// A release-era cache (including a composed one with UUID node maps) has
+		// no receipt.  Its stable root map is the engine's commit point and stays
+		// readable; node and pinned reads still require a receipt.
 		return MADCLIReceiptStateLegacy;
 	}
 	NSData *data = [NSData dataWithContentsOfURL: manifestURL options: 0 error: NULL];
@@ -516,7 +522,7 @@ MADCLIReceiptState MADCLIReadReceipt(id<MADDocumentDataProtocol> document,
 	}
 	NSDictionary *manifest = object;
 	id version = manifest[@"version"];
-	if (![version isKindOfClass: [NSNumber class]] || [(NSNumber *)version integerValue] != 1) {
+	if (!MADCLIReceiptVersionIsOne(version)) {
 		if (error) *error = MADQLErrorMake(MADQLErrorUnsupported, @"E_GENERATION",
 										   @"The generation receipt uses an unsupported version; refresh it under this build.",
 										   @"result", nil, nil);

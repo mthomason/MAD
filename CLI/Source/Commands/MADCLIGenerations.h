@@ -24,6 +24,7 @@ NS_ASSUME_NONNULL_BEGIN
 /// retain a column map, returns YES with no manifest (the cache remains the
 /// latest-only fallback).  The write is atomic.
 FOUNDATION_EXPORT BOOL MADCLIWriteGenerationManifest(id<MADDocumentDataProtocol> document,
+													 NSString * _Nullable definitionFingerprint,
 													 NSError * _Nullable * _Nullable error);
 
 /// The manifest, or nil when none exists.  A malformed manifest fills `error`.

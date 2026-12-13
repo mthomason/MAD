@@ -34,6 +34,7 @@
 
 #import "MADCLI.h"
 #import "MADCLIDocument.h"
+#import "MADCLIPublication.h"
 
 #import <MAD/MADDatabaseConnection+Constructor.h>
 #import <MAD/MADDocumentDataProtocol.h>
@@ -867,7 +868,9 @@ static void MADCLIServeRefresh(NSDictionary *params, NSMutableDictionary <NSNumb
 	}
 
 	NSDate *started = [NSDate date];
-	if (![entry.document refreshWithCredentials: credentials sourceCredentials: sourceCredentials error: &error]) {
+	if (!MADCLIRefreshWithReceipt(document, ^BOOL(NSError **refreshError) {
+		return [entry.document refreshWithCredentials: credentials sourceCredentials: sourceCredentials error: refreshError];
+	}, &error)) {
 		MADCLIServeWriteRefreshError(requestID, MADCLIExitQueryFailed, error);
 		return;
 	}

@@ -824,9 +824,21 @@ MADCLIResolveDocumentCredentials(MADCLIContext *context,
 /// The CLI owns the managed transport policy; the document's portable credential
 /// row does not carry it.  Install the policy for this refresh only, before the
 /// engine builds its connections.
-static void MADCLIApplyTransportConfigurations(id <MADDocumentDataProtocol> document,
-											   MADCLIDocumentSources *sources) {
-	if (![document respondsToSelector: @selector(setTransportConfiguration:forQueryIdentifier:)]) return;
+static BOOL MADCLIApplyTransportConfigurations(id <MADDocumentDataProtocol> document,
+											   MADCLIDocumentSources *sources,
+											   NSError **error) {
+	if (![document respondsToSelector: @selector(setTransportConfiguration:forQueryIdentifier:)]) {
+		for (RptqQuery *leaf in sources.leaves) {
+			MADQLSourceDescriptor *source = sources.descriptors[sources.nameForQuery[@(leaf.identifier)]];
+			if (source != nil && !source.isSQLite) {
+				if (error) *error = MADQLErrorMake(MADQLErrorUnsupported, @"E_UNSUPPORTED",
+												   @"This document type cannot apply a transport policy; use a headless document build for a network refresh.",
+												   @"bind", source.logicalName, nil);
+				return NO;
+			}
+		}
+		return YES;
+	}
 	for (RptqQuery *leaf in sources.leaves) {
 		NSString *name = sources.nameForQuery[@(leaf.identifier)];
 		MADQLSourceDescriptor *source = sources.descriptors[name];
@@ -856,6 +868,7 @@ static void MADCLIApplyTransportConfigurations(id <MADDocumentDataProtocol> docu
 			transport.transportCAPath = configuration[@"ca"];
 		}
 	}
+	return YES;
 }
 
 /// Applies `--transport` and its companions to the same source selection the
@@ -908,6 +921,11 @@ static BOOL MADCLIRefreshDocument(MADCLIContext *context,
 								  MADCLIDocumentSources *sources,
 								  NSURL *documentURL,
 								  NSError * _Nullable * _Nullable error) {
+	NSError *transportError = nil;
+	if (!MADCLIApplyTransportConfigurations(document.document, sources, &transportError)) {
+		if (error) *error = transportError;
+		return NO;
+	}
 	NSDictionary<NSString *, MADCredential *> *credentials =
 		MADCLIResolveDocumentCredentials(context, sources, documentURL, error);
 	if (credentials == nil) return NO;
@@ -922,7 +940,6 @@ static BOOL MADCLIRefreshDocument(MADCLIContext *context,
 		RptqQuery *leaf = sources.leaves.firstObject;
 		single = credentials[sources.nameForQuery[@(leaf.identifier)]];
 	}
-	MADCLIApplyTransportConfigurations(document.document, sources);
 	return MADCLIRefreshWithReceipt(document.document, ^BOOL(NSError **refreshError) {
 		return [document refreshWithCredentials: single sourceCredentials: byIdentifier error: refreshError];
 	}, error);
@@ -938,7 +955,8 @@ static BOOL MADCLIErrorIsTransport(NSError *error, BOOL *unsupported) {
 			if (unsupported) *unsupported = YES;
 			return YES;
 		}
-		if ([current.domain hasSuffix: @"MADTds"] && current.code == 3) {
+		if (([current.domain hasSuffix: @"MADTds"] ||
+			 [current.domain hasSuffix: @"MTDatabaseTds"]) && current.code == 3) {
 			if (unsupported) *unsupported = YES;
 			return YES;
 		}
@@ -1828,9 +1846,10 @@ static void MADCLIValidateLeavesLive(NSArray<RptqQuery *> *leaves,
 										 credentals: credentials[sourceName ?: @""]
 									connectionError: &openError];
 		if (dbconn == nil) {
-			[diagnostics addObject: MADCLIDiagnosticObject(@"E_SOURCE",
-				openError != nil ? MADCLIErrorText(openError) :
-					[NSString stringWithFormat: @"The source '%@' could not connect.", sourceName ?: @""],
+			NSError *classified = MADQLErrorWithConnectionFailure(openError, sourceName);
+			MADCLICommandError *typed = MADCLIErrorFromNSError(classified, @"E_SOURCE");
+			[diagnostics addObject: MADCLIDiagnosticObject(typed.code,
+				MADCLIErrorText(classified),
 				@(leaf.identifier), nil)];
 			continue;
 		}
@@ -2110,7 +2129,11 @@ static BOOL MADCLIApplyGenerationPin(MADCLIContext *context,
 									 RptqQuery *node,
 									 NSError **error) {
 	NSString *generation = [context.options stringForOptionNamed: @"generation"];
-	if (generation.length == 0) return YES;
+	if (![context.options hasOptionNamed: @"generation"]) return YES;
+	if (generation.length == 0) {
+		if (error) *error = MADCLIUsageError(@"--generation needs a token.");
+		return NO;
+	}
 	NSDictionary *manifest = MADCLIReadGenerationManifest(document, error);
 	if (manifest == nil) {
 		if (error && *error == nil) {
@@ -2383,48 +2406,6 @@ static MADCLIOutcome *MADCLIResultCommand(MADCLIContext *context, NSError **erro
 /// the destination is not the document, not a hard link to it, and its parent
 /// directory exists and accepts a file.  A failed export must not leave a new
 /// generation behind.
-static BOOL MADCLIPreflightExportDestination(NSURL *outURL, NSURL *documentURL, NSError **error) {
-	if (outURL == nil) return YES;
-	NSString *outPath = outURL.path.stringByStandardizingPath;
-	NSString *documentPath = documentURL.path.stringByStandardizingPath;
-	if (outPath.length == 0) {
-		if (error) *error = MADCLIUsageError(@"export needs a destination path.");
-		return NO;
-	}
-	if (documentPath.length > 0 && [outPath isEqualToString: documentPath]) {
-		if (error) *error = MADQLErrorMake(MADQLErrorInput, @"E_USAGE",
-										   @"export refuses to overwrite its input document.", @"output", nil, nil);
-		return NO;
-	}
-	NSDictionary *documentAttributes = documentPath.length > 0
-		? [[NSFileManager defaultManager] attributesOfItemAtPath: documentPath error: NULL] : nil;
-	NSDictionary *outAttributes = [[NSFileManager defaultManager] attributesOfItemAtPath: outPath error: NULL];
-	if (documentAttributes != nil && outAttributes != nil &&
-		[documentAttributes[NSFileSystemFileNumber] isEqual: outAttributes[NSFileSystemFileNumber]] &&
-		[documentAttributes[NSFileSystemNumber] isEqual: outAttributes[NSFileSystemNumber]]) {
-		if (error) *error = MADQLErrorMake(MADQLErrorInput, @"E_USAGE",
-										   @"export refuses a destination that is a hard link to its input document.",
-										   @"output", nil, nil);
-		return NO;
-	}
-	NSError *directoryError = nil;
-	if (![[NSFileManager defaultManager] createDirectoryAtURL: [outURL URLByDeletingLastPathComponent]
-								 withIntermediateDirectories: YES
-												  attributes: nil
-													   error: &directoryError]) {
-		if (error) *error = directoryError;
-		return NO;
-	}
-	NSURL *probe = [[outURL URLByDeletingLastPathComponent] URLByAppendingPathComponent:
-					 [NSString stringWithFormat: @".mad-export-probe-%@", NSUUID.UUID.UUIDString]];
-	if (![[NSData data] writeToURL: probe options: NSDataWritingAtomic error: &directoryError]) {
-		if (error) *error = directoryError;
-		return NO;
-	}
-	[[NSFileManager defaultManager] removeItemAtURL: probe error: NULL];
-	return YES;
-}
-
 static MADCLIOutcome *MADCLIExportCommand(MADCLIContext *context, NSError **error) {
 	NSString *formatToken = [context.options stringForOptionNamed: @"format"];
 	if (formatToken.length == 0) return MADCLIUsageFailure(@"export needs --format NAME.");

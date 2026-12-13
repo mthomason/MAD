@@ -116,6 +116,11 @@ MADCLIExitCode MADCLIRunExport(MADCLIInvocation *invocation) {
 		MADCLIError(@"export: --format %@ needs --out.", format);
 		return MADCLIExitUsage;
 	}
+	NSError *preflightError = nil;
+	if (!MADCLIPreflightExportDestination(outURL, invocation.documentURL, &preflightError)) {
+		MADCLIError(@"export: %@", MADCLIDescriptionForError(preflightError));
+		return MADCLIExitUsage;
+	}
 	if (!MADCLIExportPrepareDirectory(outURL)) {
 		return MADCLIExitUsage;
 	}
