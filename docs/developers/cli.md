@@ -358,9 +358,9 @@ $ mad diff before.mad after.mad --scope all --exit-code
 
 ### 3.11 Recovery and the working session
 
-The macOS app and the `serve` process keep unsaved work in a durable recovery session owned by the editing session, not by the saved document. A checkpoint is written after five seconds of idle edits or every sixty seconds of continuous edits; the latest two checkpoints are retained within a 64 MiB budget. Autosave is off, saving is explicit, and recovery never overwrites the saved file: after an unexpected termination the app offers Recover, Discard or Decide Later, and adopting a checkpoint marks the document dirty rather than saving it.
+The macOS app and the `serve` process keep unsaved work in a durable recovery session owned by the editing session, not by the saved document. A checkpoint is written after five seconds of idle edits or every sixty seconds of continuous edits; the latest two checkpoints are retained within a 64 MiB budget. Automatic saving to the original file is off by default and is a separate opt-in File-menu preference for named, writable documents; saving is explicit otherwise, and recovery never overwrites the saved file: after an unexpected termination the app offers Recover, Discard or Decide Later, and adopting a checkpoint marks the document dirty rather than saving it.
 
-A session carries an owner lease (process, host and update time), so a listing can distinguish a live editor from an abandoned session; sessions owned by this process are live by definition. `serve` exposes the lifecycle through `recovery-list`, `recovery-checkpoint`, `recovery-recover`, `recovery-discard` and `recovery-close`, and `document-info` reports the session, its revision, its checkpoint and any failure. An explicit save retires the session it supersedes and starts a clean one that follows the new file. `MAD_RECOVERY_DIR` isolates the store for tests and embedders; the default is the user's application storage, never a purgeable cache.
+A session carries an owner lease (process, host and update time), so a listing can distinguish a live editor from an abandoned session. On this host a process that still exists is the live owner regardless of lease age or machine sleep; only a dead process is abandoned. A checkpoint is validated as a reopenable MAD archive before it is committed, damaged metadata is rebuilt from the newest valid checkpoint, and an older valid checkpoint survives a corrupt newest one. `serve` exposes the lifecycle through `recovery-list`, `recovery-checkpoint`, `recovery-recover`, `recovery-discard` and `recovery-close`, and `document-info` reports the session, its revision, its checkpoint and any failure. An explicit save retires the session it supersedes and starts a clean one that follows the new file. `MAD_RECOVERY_DIR` isolates the store for tests and embedders; the default is the user's application storage, never a purgeable cache.
 
 ### 3.12 Current limits
 
@@ -373,7 +373,7 @@ A session carries an owner lease (process, host and update time), so a listing c
 - Report presentation (`--report-locale`, `--labels`, `--time-zone`) applies on export; the presentation time zone currently accepts UTC only, and a label catalog must be the one checked against the document.
 - CLI help headings, command summaries and catalogued option descriptions are translated; an uncatalogued diagnostic falls back to invariant English.
 - A refresh endpoint override is refused when its leaf shares one database definition with another leaf, because redirecting that row would also redirect the sibling's connection while its binding still pins the old endpoint. MySQL has no `FULL JOIN`; that join is rejected rather than emulated.
-- A session preview is not promoted to a publication by an explicit save; the next refresh under the saved definition publishes it. This is deliberate: the preview may have been computed from an earlier working definition.
+- An explicit save promotes a complete preview when every identity is proven equal (see §9); a preview that is capped, overridden, or edited after its refresh is not promoted, and the next refresh under the saved definition publishes it.
 
 ---
 
@@ -618,3 +618,14 @@ native macOS build) is layered on the same phases and does not change the format
    list defines -- the column alias, sorted (`BUGS.md`, the SELECT-list entry) --
    and a value keeps its JSON type: numbers are numbers, NULL is `null`, dates are
    ISO 8601 and binary is base64.
+
+## 9. Stage 2.1 corrections
+
+An explicit save may promote a complete preview when every identity is proven equal: the working definition was not edited after the refresh, there was no row cap, endpoint override or transport override, and a Save As does not move a relative SQLite source to another directory. The rows and column map are copied into the shared cache through the same receipt transaction, with no second source read; the save result reports `"promoted": true`. Otherwise the save succeeds, `"promoted"` is false, the preview remains a session result, and a refresh is required to publish. A capped or overridden preview is never promoted.
+
+The transport policy accepted when a serve session opened is the trusted minimum. A later refresh may repeat it or strengthen it; a weaker mode, a different server name or different CA content is refused with `E_DENIED` before any connection or credential release. When a request omits the policy, the session policy applies.
+
+A SQLite column's declared decimal scale is part of its value. A `NUMERIC(12,2)` column returns `"40.00"` and `"1234.50"` whether SQLite stored the value as an integer or a real, and `run`, result JSON and CSV/text exports keep those exact strings. Non-finite values are still refused with `E_UNREPRESENTABLE`.
+
+Recovery checkpoints are validated as reopenable MAD archives before they are committed. A live process remains the owner for as long as it exists, regardless of how old its lease is or how long the machine slept; only a dead process is abandoned. Recovery and adoption claim a session exclusively, a damaged session metadata file is reconstructed from the newest valid checkpoint, and an older valid checkpoint survives a corrupt newest one. In the macOS app the idle timer tracks the working revision independently of the flushed `hasChanges` state, so a normal edit now checkpoints; the app also checkpoints on sleep and deactivation. Automatic saving to the original file remains off by default and is a separate File-menu preference, limited to named writable documents and paused on an external change or a failed save.
+

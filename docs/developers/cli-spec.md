@@ -1077,3 +1077,8 @@ checks in §8.1 are made.
   methods; [`CLI/serve-protocol.py`](https://github.com/mthomason/MAD/blob/master/CLI/serve-protocol.py) — the end-to-end check.
 - [`madql-spec.md`](madql-spec.html) — the query-definition language and its representability
   rules.
+
+## Stage 2.1 corrections
+
+An explicit save of a complete preview promotes it through the generation receipt transaction when the definition was not edited after the refresh, the preview was not capped or overridden, and a Save As does not change where a relative SQLite source resolves. The save answer gains `"promoted": true|false`; a failed publication keeps the preview and reports `promotionError`. A serve refresh may repeat or strengthen the transport policy the session opened with, but a weaker mode, a different server name or different CA content fails with `E_DENIED` before connecting. Declared SQLite decimal scale is preserved through execution and CSV/text export.
+

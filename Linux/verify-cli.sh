@@ -455,6 +455,23 @@ else
 	fail "Stage 2 authoring surface (test script missing)"
 fi
 
+# --- Stage 2 first editable report ----------------------------------------
+
+# Capture a deterministic SQLite catalog, disconnect, and check/save/inspect/
+# validate/edit/preview Sales.mad with a zero source-open and secret-acquisition
+# trace.  The same script emits the Windows handoff fixture.
+if [[ -f /repo/CLI/Tests/run-sales-first-report-tests.sh ]]; then
+	if MAD_CLI_MESSAGES=/usr/local/share/mad/messages/Messages.json \
+		bash /repo/CLI/Tests/run-sales-first-report-tests.sh /usr/local/bin/mad > "${WORK}/sales.txt" 2>&1; then
+		pass "Stage 2 first editable report"
+	else
+		cat "${WORK}/sales.txt"
+		fail "Stage 2 first editable report"
+	fi
+else
+	fail "Stage 2 first editable report (test script missing)"
+fi
+
 # --- summary --------------------------------------------------------------
 
 rm -rf "${WORK}"

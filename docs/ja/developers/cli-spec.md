@@ -696,3 +696,8 @@ M1a／M1bは意図的にレイアウトとコンポジションのオーサリ�
 - [コンポジションレポート](../composition.html) — ノード単位のモデル。クエリスコープのレイアウト、describe、node-result、エクスポート契約は内部記録`docs/project/design/MAD_COMPOSITION_NODE_VIEW.md`§3.3-3.4bにあります。
 - [`CLI/Source/MADCLIServe.m`](https://github.com/mthomason/MAD/blob/master/CLI/Source/MADCLIServe.m) — 出荷済みオーサリングメソッド。[`CLI/serve-protocol.py`](https://github.com/mthomason/MAD/blob/master/CLI/serve-protocol.py) — 端から端までのチェック。
 - [`madql-spec.md`](madql-spec.html) — クエリ定義言語とその表現可能性規則。
+
+## Stage 2.1 の修正
+
+完全なプレビューの明示的な保存は、更新後に定義が編集されておらず、プレビューに上限や上書きがなく、「別名で保存」が相対 SQLite ソースの解決先を変えない場合、世代レシート取引を通じてプレビューを昇格します。保存の応答には `"promoted": true|false` が加わり、公開に失敗した場合はプレビューを保持して `promotionError` を報告します。serve の更新は、セッションを開いたときのトランスポートポリシーを繰り返すか強化できますが、弱いモード、異なるサーバー名、異なる CA 内容は接続前に `E_DENIED` で失敗します。宣言された SQLite の小数位は実行と CSV/テキスト出力を通じて保持されます。
+

@@ -1076,3 +1076,8 @@ las comprobaciones de §8.1.
   distribuidos; [`CLI/serve-protocol.py`](https://github.com/mthomason/MAD/blob/master/CLI/serve-protocol.py) — la comprobación de extremo a extremo.
 - [`madql-spec.md`](madql-spec.html) — el lenguaje de definición de consultas y sus reglas de
   representabilidad.
+
+## Correcciones de la etapa 2.1
+
+Un guardado explícito de una vista previa completa la promociona mediante la transacción de recibo de generación cuando la definición no se editó después de la actualización, la vista previa no estaba limitada ni anulada, y «Guardar como» no cambia dónde se resuelve una fuente SQLite relativa. La respuesta del guardado añade `"promoted": true|false`; una publicación fallida conserva la vista previa e informa `promotionError`. Una actualización de serve puede repetir o reforzar la política de transporte con la que se abrió la sesión, pero un modo más débil, otro nombre de servidor u otro contenido de CA falla con `E_DENIED` antes de conectar. La escala decimal declarada de SQLite se conserva durante la ejecución y en las exportaciones CSV/texto.
+

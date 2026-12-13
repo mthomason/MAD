@@ -1014,3 +1014,8 @@ Linux/Windows 二进制。
   方法；[`CLI/serve-protocol.py`](https://github.com/mthomason/MAD/blob/master/CLI/serve-protocol.py)——端到端检查。
 - [`madql-spec.md`](madql-spec.html)——查询定义语言及其可表示性
   规则。
+
+## Stage 2.1 更正
+
+当刷新后定义未被编辑、预览没有行数上限或覆盖，并且“存储为”不会改变相对 SQLite 源的解析位置时，显式存储完整预览会通过代次收据事务将其提升。存储响应增加 `"promoted": true|false`；发布失败时保留预览并报告 `promotionError`。serve 刷新可以重复或加强会话打开时的传输策略，但较弱的模式、不同的服务器名称或不同的 CA 内容会在连接前以 `E_DENIED` 失败。声明的 SQLite 十进制小数位在执行以及 CSV/文本导出中保持不变。
+

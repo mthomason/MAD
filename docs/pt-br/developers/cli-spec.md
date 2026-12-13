@@ -1101,3 +1101,8 @@ macOS não é estimado até que as verificações da §8.1 sejam feitas.
   entregues; [`CLI/serve-protocol.py`](https://github.com/mthomason/MAD/blob/master/CLI/serve-protocol.py) — a verificação de ponta a ponta.
 - [`madql-spec.md`](madql-spec.html) — a linguagem de definição de consulta e suas regras de
   representabilidade.
+
+## Correções da etapa 2.1
+
+Um salvamento explícito de uma prévia completa a promove pela transação de recibo de geração quando a definição não foi editada após a atualização, a prévia não foi limitada nem substituída, e “Salvar como” não altera onde uma fonte SQLite relativa é resolvida. A resposta do salvamento ganha `"promoted": true|false`; uma publicação com falha mantém a prévia e informa `promotionError`. Uma atualização do serve pode repetir ou reforçar a política de transporte com que a sessão foi aberta, mas um modo mais fraco, outro nome de servidor ou outro conteúdo de CA falha com `E_DENIED` antes de conectar. A escala decimal declarada do SQLite é preservada na execução e nas exportações CSV/texto.
+

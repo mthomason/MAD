@@ -278,6 +278,11 @@ expect_exit sources-apply 0 "${MAD}" sources apply plan.json --against invoices.
 expect_exit migrated-refresh 0 "${MAD}" refresh migrated.mad --json
 expect_exit migrated-result 0 "${MAD}" result migrated.mad --json
 expect_contains migrated-column '"name":"gross"' migrated-result.out
+expect_exit migrated-layout 0 "${MAD}" layout emit migrated.mad --out migrated.layout.json --json
+expect_contains migrated-layout-gross '"gross"' migrated.layout.json
+expect_exit migrated-layout-check 0 "${MAD}" layout check migrated.layout.json --against migrated.mad --json
+expect_exit migrated-export 0 "${MAD}" export migrated.mad --cached --format html --out migrated.html --json
+expect_contains migrated-export-rows '40.00' migrated.html
 
 # -------------------------------------------------------------- compose ---
 expect_exit compose-init 0 "${MAD}" compose init --input invoices=invoices.mad \

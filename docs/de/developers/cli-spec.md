@@ -1166,3 +1166,8 @@ macOS-Ports ist ungeschätzt, bis die Prüfungen in §8.1 erfolgt sind.
   Methoden; [`CLI/serve-protocol.py`](https://github.com/mthomason/MAD/blob/master/CLI/serve-protocol.py) — die Ende-zu-Ende-Prüfung.
 - [`madql-spec.md`](madql-spec.html) — die Abfragedefinitionssprache und ihre
   Repräsentierbarkeitsregeln.
+
+## Korrekturen in Stage 2.1
+
+Ein ausdrückliches Sichern einer vollständigen Vorschau übernimmt sie über die Belegtransaktion der Generation, wenn die Definition nach der Aktualisierung nicht bearbeitet wurde, die Vorschau weder begrenzt noch überschrieben wurde und ein „Sichern unter“ nicht ändert, wo eine relative SQLite-Quelle aufgelöst wird. Die Antwort des Sicherns erhält `"promoted": true|false`; eine fehlgeschlagene Veröffentlichung behält die Vorschau und meldet `promotionError`. Eine serve-Aktualisierung darf die Transportrichtlinie der Sitzung wiederholen oder verstärken; ein schwächerer Modus, ein anderer Servername oder andere CA-Inhalte scheitern vor dem Verbinden mit `E_DENIED`. Die deklarierte SQLite-Dezimalstelle bleibt durch Ausführung und CSV-/Text-Export erhalten.
+
