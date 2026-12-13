@@ -1107,6 +1107,21 @@ static void MADCLIServeRefresh(NSDictionary *params, NSMutableDictionary <NSNumb
 	});
 }
 
+/// Loads the saved publication into a freshly opened session.  The receipt is
+/// checked first: a damaged modern cache fails closed with its reason rather
+/// than presenting rows from a publication no reader can verify.
+static BOOL MADCLIServeLoadPublicationIfNeeded(id <MADDocumentDataProtocol> document, NSError **error) {
+	if (document.currentResult != nil) return YES;
+	NSError *receiptError = nil;
+	MADCLIReceiptState state = MADCLIReadReceipt(document, NULL, &receiptError);
+	if (state == MADCLIReceiptStateInvalid) {
+		if (error) *error = receiptError;
+		return NO;
+	}
+	[document resetCache];
+	return YES;
+}
+
 /// A node's materialized rows: the selected query's output columns and rows, read
 /// from its retained result (the root's published result, or a non-root node's from
 /// the per-node map).  `refresh` stays whole-document; this is the query-scoped read.
@@ -1116,6 +1131,10 @@ static void MADCLIServeNodeResult(NSDictionary *params, NSMutableDictionary <NSN
 
 	id <MADDocumentDataProtocol> document = entry.document.document;
 	NSError *error = nil;
+	if (!MADCLIServeLoadPublicationIfNeeded(document, &error)) {
+		MADCLIServeWriteError(requestID, MADCLIExitQueryFailed, MADCLIDescriptionForError(error));
+		return;
+	}
 	RptqQuery *query = MADCLIServeResolveLayoutQuery(document, params, &error);
 	if (query == nil) {
 		MADCLIServeWriteError(requestID, MADCLIExitUsage, MADCLIDescriptionForError(error));
@@ -1160,6 +1179,13 @@ static void MADCLIServeNodeResult(NSDictionary *params, NSMutableDictionary <NSN
 static void MADCLIServeExport(NSDictionary *params, NSMutableDictionary <NSNumber *, MADCLIServeDocument *> *documents, id requestID) {
 	MADCLIServeDocument *entry = MADCLIServeLookup(params, documents, requestID);
 	if (entry == nil) return;
+
+	id <MADDocumentDataProtocol> exportDocument = entry.document.document;
+	NSError *cacheError = nil;
+	if (!MADCLIServeLoadPublicationIfNeeded(exportDocument, &cacheError)) {
+		MADCLIServeWriteError(requestID, MADCLIExitQueryFailed, MADCLIDescriptionForError(cacheError));
+		return;
+	}
 
 	NSError *error = nil;
 	NSString *format = MADCLIServeStringParam(params, @"format", &error);

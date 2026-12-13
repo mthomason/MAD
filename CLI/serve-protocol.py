@@ -167,6 +167,18 @@ def main():
         handle = result(opened).get("handle")
         check(isinstance(handle, int), "open returns a numeric handle")
 
+        # A clean session publishes normally, and another session opening the
+        # same file reads that generation.
+        clean_refresh = client.request("refresh", {"handle": handle})
+        check(ok(clean_refresh) and result(clean_refresh).get("published") is True,
+              "clean serve refresh publishes a generation")
+        published_reader = client.request("open", {"path": composition_path})
+        check(ok(published_reader), "a second session opens the published copy")
+        published_rows = client.request("node-result",
+                                        {"handle": result(published_reader).get("handle")})
+        check(ok(published_rows) and result(published_rows).get("rowCount") == 76,
+              "the published generation is visible to another session")
+
         # An export over the open document would destroy the publication source.
         same_path_export = client.request("export", {"handle": handle, "format": "csv",
                                                      "path": composition_path})
