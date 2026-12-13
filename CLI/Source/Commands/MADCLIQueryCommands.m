@@ -736,21 +736,21 @@ static MADCLIOutcome *MADCLIRunCommand(MADCLIContext *context, NSError **error) 
 	NSArray<NSString *> *columns = [context.options stringForOptionNamed: @"columns"] ?
 		[[context.options stringForOptionNamed: @"columns"] componentsSeparatedByString: @","] : nil;
 
+	if (offset.unsignedIntegerValue > 0) {
+		MADQLQuery *root = nil;
+		for (MADQLQuery *query in parsed.program.queries) {
+			if ([query.symbol isEqualToString: parsed.program.rootSymbol]) { root = query; break; }
+		}
+		if (root.orderings.count == 0) {
+			if (error) *error = MADQLErrorMake(MADQLErrorUnsupported, @"E_UNSUPPORTED",
+											   @"--offset needs an explicit ORDER BY in the root query.",
+											   @"parse", nil, root.symbol);
+			return nil;
+		}
+	}
 	BOOL dataFormat = [format isEqualToString: @"csv"] || [format isEqualToString: @"json"] ||
 		[format isEqualToString: @"ndjson"];
 	if (dataFormat) {
-		if (offset.unsignedIntegerValue > 0) {
-			MADQLQuery *root = nil;
-			for (MADQLQuery *query in parsed.program.queries) {
-				if ([query.symbol isEqualToString: parsed.program.rootSymbol]) { root = query; break; }
-			}
-			if (root.orderings.count == 0) {
-				if (error) *error = MADQLErrorMake(MADQLErrorUnsupported, @"E_UNSUPPORTED",
-												   @"--offset needs an explicit ORDER BY in the root query.",
-												   @"parse", nil, root.symbol);
-				return nil;
-			}
-		}
 		result = MADCLIPageRows(result, columns, offset.unsignedIntegerValue,
 								limitExplicit ? limit.unsignedIntegerValue : result.rows.count,
 								limitExplicit, error);

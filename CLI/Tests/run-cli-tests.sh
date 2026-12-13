@@ -135,6 +135,13 @@ run plan-demo 0 plan "${WORK}/trial/balance.madql" --bindings "${WORK}/trial/sou
 contains plan-local "${WORK}/last.out" '"local-join"'
 contains plan-pending "${WORK}/last.out" '"physical-field"'
 
+# Offset needs a stable order in every output format, not just JSON/CSV.
+printf 'MADQL 1; SOURCE billing; QUERY q ON billing AS SELECT Invoice.InvoiceId AS id FROM Invoice; ROOT q;\n' \
+	>"${WORK}/unordered.madql"
+run offset-unordered-table 6 run "${WORK}/unordered.madql" --bindings "${WORK}/trial/sources.json" \
+	--offset 1 --format table
+contains offset-unordered-table-code "${WORK}/last.err" "E_UNSUPPORTED"
+
 run sources-list 0 sources list --bindings "${WORK}/trial/sources.json" --json
 contains sources-billing "${WORK}/last.out" '"name":"billing"'
 run sources-show 0 sources show billing --bindings "${WORK}/trial/sources.json" --json
