@@ -11,6 +11,10 @@
 #import <stdlib.h>
 #import <string.h>
 #import <stdio.h>
+#if defined(_WIN32)
+#import <direct.h>
+#import <windows.h>
+#endif
 #if __APPLE__
 #import <copyfile.h>
 #else
@@ -39,15 +43,50 @@
 
 size_t m_malloc(char **str, size_t len);
 int backup_file(char *, char *);
-int write_archive(char *, NSURL *, int);
+int write_archive(NSURL *, NSURL *, int);
 int restore_backup(char *, char *, char *);
 int mad_file_remove_if_exist(char *);
+
+/// Opens the archive's output file with the platform's widest path API.
+/// libarchive's narrow form converts the name through the current code page on
+/// Windows, so a Unicode document path fails there; the wide form takes the
+/// UTF-8 path converted explicitly.
+static int MADArchiveOpenOutput(struct archive *archive, NSURL *url) {
+#if defined(_WIN32)
+	wchar_t wide[32768];
+	if (MultiByteToWideChar(CP_UTF8, 0, url.path.UTF8String, -1, wide, 32768) <= 0) {
+		return ARCHIVE_FATAL;
+	}
+	return archive_write_open_filename_w(archive, wide);
+#else
+	return archive_write_open_filename(archive, url.path.fileSystemRepresentation);
+#endif
+}
 // Left over from an earlier path-handling pass: nothing calls these two, so they are
 // parked as static and marked rather than left bare or deleted outright.
 static int mad_path_is_absolute(const char *) __attribute__((unused));
 static int mad_path_is_relative(const char *) __attribute__((unused));
 
-int mad_file_remove_if_exist(char *path) { return (access(path, F_OK) == 0) ? remove(path) : -1; }
+static BOOL mad_file_exists(const char *path) {
+	if (path == NULL) return NO;
+#if defined(_WIN32)
+	NSString *file = [NSString stringWithUTF8String: path];
+	return file != nil && [[NSFileManager defaultManager] fileExistsAtPath: file];
+#else
+	return access(path, F_OK) == 0;
+#endif
+}
+
+int mad_file_remove_if_exist(char *path) {
+	if (path == NULL) return -1;
+#if defined(_WIN32)
+	NSString *file = [NSString stringWithUTF8String: path];
+	if (file == nil || ![[NSFileManager defaultManager] fileExistsAtPath: file]) return -1;
+	return [[NSFileManager defaultManager] removeItemAtPath: file error: NULL] ? 0 : -1;
+#else
+	return (access(path, F_OK) == 0) ? remove(path) : -1;
+#endif
+}
 static int mad_path_is_absolute(const char *path) { return strlen(path) > 1 && path[0] == '/' ? 1 : 0; }
 static int mad_path_is_relative(const char *path) { return mad_path_is_absolute(path) ? 0 : 1; }
 
@@ -107,6 +146,16 @@ size_t m_malloc(char **str, size_t len) {
 // 3. Copy file to backup location... that is, create the backup.
 int backup_file(char *path_origin, char *path_destination) {
 
+#if defined(_WIN32)
+	// The POSIX names below go through the CRT's narrow (ANSI) API, which cannot
+	// name a Unicode document.  Foundation's own paths can.
+	NSString *origin = path_origin ? [NSString stringWithUTF8String: path_origin] : nil;
+	NSString *destination = path_destination ? [NSString stringWithUTF8String: path_destination] : nil;
+	NSFileManager *manager = [NSFileManager defaultManager];
+	if (destination != nil) [manager removeItemAtPath: destination error: NULL];
+	if (origin == nil || ![manager fileExistsAtPath: origin]) return 0;
+	return [manager copyItemAtPath: origin toPath: destination error: NULL] ? 0 : -1;
+#else
 	int r;
 	// dirname(3) and basename(3) may modify their argument, and glibc's do: the
 	// caller's path is used again after this returns, and a path truncated at its last
@@ -145,6 +194,7 @@ int backup_file(char *path_origin, char *path_destination) {
 	free(name_copy);
 
 	return r;
+#endif
 }
 
 // The old walk skipped hidden members (NSDirectoryEnumerationSkipsHiddenFiles) and
@@ -158,7 +208,7 @@ static int mad_path_is_hidden(NSString *relativePath) {
 	return 0;
 }
 
-int write_archive(char *outname, NSURL *filewrapper, int reproducible) {
+int write_archive(NSURL *outURL, NSURL *filewrapper, int reproducible) {
 	int r = 0;
 	struct archive *archive = archive_write_new();
 
@@ -180,7 +230,7 @@ int write_archive(char *outname, NSURL *filewrapper, int reproducible) {
 	// member into that state and fails every time; on Apple that error storm has
 	// taken the caller down (a document save whose directory was removed while the
 	// save was still pending).  Stop here and report the failure instead.
-	if ((r = archive_write_open_filename(archive, outname)) != ARCHIVE_OK) {
+	if ((r = MADArchiveOpenOutput(archive, outURL)) != ARCHIVE_OK) {
 		os_log_error(OS_LOG_DEFAULT, "Error: archive_write_open_filename() returned %d: %s.",
 					 r, archive_error_string(archive) ?: "no error string");
 		archive_write_free(archive);
@@ -237,6 +287,16 @@ int write_archive(char *outname, NSURL *filewrapper, int reproducible) {
 }
 
 int restore_backup(char *origional_path, char *backup_path, char *backup_name) {
+#if defined(_WIN32)
+	NSString *origin = origional_path ? [NSString stringWithUTF8String: origional_path] : nil;
+	NSString *backup = backup_path ? [NSString stringWithUTF8String: backup_path] : nil;
+	NSString *name = backup_name ? [NSString stringWithUTF8String: backup_name] : nil;
+	NSFileManager *manager = [NSFileManager defaultManager];
+	if (origin == nil || backup == nil || name == nil) return -1;
+	if (![manager fileExistsAtPath: backup]) return -1;
+	[manager removeItemAtPath: name error: NULL];
+	return [manager copyItemAtPath: backup toPath: name error: NULL] ? 0 : -1;
+#else
 	int r = 0;
 	if ((r = chdir(origional_path)) < 0) {
 		os_log_error(OS_LOG_DEFAULT, "Error: Change directory returned %d. Error (%d): %s", r, errno, strerror(errno));
@@ -257,6 +317,7 @@ int restore_backup(char *origional_path, char *backup_path, char *backup_name) {
 	}
 
 	return r;
+#endif
 }
 
 @interface MADArchiveManager ()
@@ -336,8 +397,17 @@ int restore_backup(char *origional_path, char *backup_path, char *backup_name) {
 	int r;
 
 	//Change directory to the location to archive.
+#if defined(_WIN32)
+	// GNUstep's -fileSystemRepresentation is not a UTF-8 C string on Windows,
+	// while the archive helpers read these paths as UTF-8 (MADComposeV1Archive
+	// uses +stringWithUTF8String:, the member walk uses .UTF8String).  Using
+	// the UTF-8 spelling keeps Unicode and spaced document paths writable.
+	char *origin_path = strdup(self.filewrapper.path.UTF8String);
+	char *archive_path = strdup(self.archive.path.UTF8String);
+#else
 	char *origin_path = strdup(self.filewrapper.fileSystemRepresentation);
 	char *archive_path = strdup(self.archive.fileSystemRepresentation);
+#endif
 	char *backup_path;
 	size_t backup_size = m_malloc(&backup_path, strlen(archive_path) + 2);
 	backup_path[0] = '\n';
@@ -364,19 +434,20 @@ int restore_backup(char *origional_path, char *backup_path, char *backup_name) {
 		// 2. Write the archive body to a sibling temp file, then compose the v1 header
 		// and the body into the document URL.  libarchive opens its own output, so the
 		// header cannot simply be written first and have libarchive append to it.
+		NSString *bodyFile = [self.archive.path stringByAppendingString: @".tmp"];
 		char *body_path;
 		size_t body_size = m_malloc(&body_path, strlen(archive_path) + 5);
 		strlcpy(body_path, archive_path, body_size);
 		strlcat(body_path, ".tmp", body_size);
 
 		uint16_t minorVersion = self.composed ? MADFileFormatCompositionMinorVersion : MADFileFormatMinorVersion;
-		if ((r = write_archive(body_path, self.filewrapper, self.reproducible)) < 0) {
+		if ((r = write_archive([NSURL fileURLWithPath: bodyFile], self.filewrapper, self.reproducible)) < 0) {
 			os_log_error(OS_LOG_DEFAULT, "Failed to archive file with %d.", r);
 		} else if (!MADComposeV1Archive(archive_path, body_path, self.checkpointed, minorVersion)) {
 			r = -1;
 			os_log_error(OS_LOG_DEFAULT, "Failed to write the document header.");
 		}
-		mad_file_remove_if_exist(body_path);
+		[[NSFileManager defaultManager] removeItemAtPath: bodyFile error: NULL];
 		free(body_path);
 	}
 
@@ -385,7 +456,7 @@ int restore_backup(char *origional_path, char *backup_path, char *backup_name) {
 	// 3. Put the previous archive back on failure.  access() answers 0 when the file
 	// is present, which is what guards the restore -- a first save has no backup, and
 	// a stale backup must not be restored.  On success the backup is dropped instead.
-	if (!success && access(backup_path, F_OK) == 0) {
+	if (!success && mad_file_exists(backup_path)) {
 		if (restore_backup(origin_path, backup_path, archive_path) < 0) {
 			os_log_error(OS_LOG_DEFAULT, "Error in restore_backup.");
 		}
@@ -505,20 +576,32 @@ int restore_backup(char *origional_path, char *backup_path, char *backup_name) {
 	}
 	if (success >= 0) {
 		
-		if (((r = chdir(destinationURL.fileSystemRepresentation))) != 0) {
-			os_log_error(OS_LOG_DEFAULT, "Error %d: %s. Chdir (%s) failed.", errno, strerror(errno), destinationURL.fileSystemRepresentation);
+#if defined(_WIN32)
+		wchar_t wideDestination[32768];
+		if (MultiByteToWideChar(CP_UTF8, 0, destinationURL.path.UTF8String, -1, wideDestination, 32768) <= 0) {
+			r = -1;
+		} else {
+			r = _wchdir(wideDestination);
+		}
+#else
+		r = chdir(destinationURL.fileSystemRepresentation);
+#endif
+		if (r != 0) {
+			os_log_error(OS_LOG_DEFAULT, "Error %d: Chdir (%s) failed.", errno, destinationURL.path.UTF8String);
 			success = -1;
 		} else {
 			char *source = 0, *dest = 0, *filename = 0;
-			dest = strdup(destinationURL.fileSystemRepresentation);
 			// UTF8String, not -fileSystemRepresentation (GNUstep NSString returns
 			// UTF-16 on Windows); see the note at write_archive.
 #if defined(_WIN32)
+			dest = strdup(destinationURL.path.UTF8String);
 			filename = strdup(destinationLastPathComponent.UTF8String);
+			source = strdup(sourceArchive.path.UTF8String);
 #else
+			dest = strdup(destinationURL.fileSystemRepresentation);
 			filename = strdup(destinationLastPathComponent.fileSystemRepresentation);
-#endif
 			source = strdup(sourceArchive.fileSystemRepresentation);
+#endif
 			success = mad_extract(source, dest, filename);
 			if (dest != 0) free(dest);
 			if (filename != 0) free(filename);

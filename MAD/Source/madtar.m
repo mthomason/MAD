@@ -23,6 +23,10 @@
 
 #import <MADFoundation/madlog.h>
 
+#if defined(_WIN32)
+#import <Foundation/Foundation.h>
+#endif
+
 #import "archive.h"
 #import "archive_entry.h"
 
@@ -233,7 +237,17 @@ int mad_extract(const char *source, const char *dest, const char *filename) {
 	ar = archive_write_disk_set_standard_lookup(dest_archive);
 	archive_function_result_handler(ar, "Archive correctly set standard lookup.");
 	
+#if defined(_WIN32)
+	// libarchive's narrow open converts the name through the ANSI code page, so a
+	// Unicode document path cannot be opened there.  Foundation reads the file and
+	// libarchive parses the bytes instead.
+	NSData *sourceBytes = [NSData dataWithContentsOfFile: [NSString stringWithUTF8String: source]];
+	r = sourceBytes != nil
+		? archive_read_open_memory(source_archive, sourceBytes.bytes, sourceBytes.length)
+		: ARCHIVE_FATAL;
+#else
 	r = archive_read_open_filename(source_archive, source, 10240);
+#endif
 
 	if (r < 0) {
 		if (r == ARCHIVE_FATAL) {

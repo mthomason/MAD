@@ -306,6 +306,15 @@ or byte-neutral on Linux; the Linux CI and Apple suites are the gates):
   on the same paths the `@finally` covered, so the change is behaviour-neutral
   on Apple and Linux.  Found in the Stage 2.3 Windows pass; the trace hook had
   never before been compiled on this platform.
+* `MAD/Source/MADArchiveManager.m` and `MAD/Source/madtar.m` use the wide
+  libarchive open on Windows, and the archive backup/remove/restore paths use
+  Foundation's Unicode-aware file operations.  libarchive's narrow
+  `archive_write_open_filename`/`archive_read_open_filename` convert the name
+  through the ANSI code page, so a document at a Unicode path failed to save or
+  reopen; the wide write open and a memory read (Foundation reads the bytes)
+  remove that limit.  The non-Windows branches are unchanged.  Pinned by the
+  Windows recovery store's Unicode and spaced path case and by `mad write`
+  round-tripping an archive under such a directory.
 * `madtar.m` gains a `_WIN32` mtime branch (the UCRT `struct stat` has `st_mtime`,
   no `st_mtim`).
 * `MADArchiveManager.m`, `MADStore.m` and `MADCLIInspect.m` use

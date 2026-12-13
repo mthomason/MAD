@@ -847,6 +847,45 @@ static void testFailedReplacementLeavesTheSourceClaimable(void) {
 	MADRecoveryTestRemove(directory);
 }
 
+/// A recovery root and source name with spaces and non-ASCII characters: the
+/// checkpoint is written and validated by reopening a real archive, so this
+/// exercises the Windows wide archive paths as well as the store.
+static void testUnicodeAndSpacedRecoveryPath(void) {
+	NSData *archive = MADRecoveryFixtureBytes();
+	MAD_NEED(archive.length > 0, @"CLI/Fixtures/London.portable.mad is missing (it is checked in)");
+	if (archive.length == 0) return;
+	NSURL *directory = [[[NSURL fileURLWithPath: NSTemporaryDirectory()]
+		URLByAppendingPathComponent: [NSString stringWithFormat: @"mad recovery ü 日本 %@", [[NSUUID UUID] UUIDString]]
+						isDirectory: YES] retain];
+	MADDocumentRecoveryStore *store = [[[MADDocumentRecoveryStore alloc] initWithDirectory: directory] autorelease];
+	NSURL *source = [directory URLByAppendingPathComponent: @"Source Copy ü 日本.mad"];
+	MADRecoverySession *session = [store beginSessionForDocumentURL: source
+															   name: @"Source Copy ü 日本"
+														 baseDigest: @"unicode-digest"
+															  error: NULL];
+	MAD_PASS(session != nil, "a session starts under a Unicode and spaced recovery root");
+	MADRecoveryTestDocument *document = [[[MADRecoveryTestDocument alloc] init] autorelease];
+	document.bytes = archive;
+	NSError *error = nil;
+	MAD_PASS([store checkpointDocument: document session: session revision: 1 dirty: YES error: &error],
+			 "a checkpoint is written under a Unicode and spaced path");
+	MADRecoverySession *listed = [store sessionsWithError: NULL].firstObject;
+	MAD_PASS(listed != nil && [listed.sessionID isEqualToString: session.sessionID],
+			 "the Unicode checkpoint is listed");
+	MAD_PASS(listed != nil && [listed.sourceURL.path isEqualToString: source.path],
+			 "the Unicode source path round trips");
+	MAD_PASS(listed != nil && listed.checkpointURL != nil &&
+			 [[NSFileManager defaultManager] fileExistsAtPath: listed.checkpointURL.path],
+			 "the Unicode checkpoint is readable");
+	MAD_PASS([store discardSession: session error: NULL],
+			 "the Unicode session is discarded");
+	MAD_PASS(!MADRecoveryDirectoryHasSessionFiles(
+			 [directory URLByAppendingPathComponent: session.sessionID isDirectory: YES]),
+			 "the Unicode session files are removed");
+	MADRecoveryTestRemove(directory);
+	[directory release];
+}
+
 /// Windows open-file sharing: a reader of the previous checkpoint does not block
 /// the replacement, and a discard whose directory removal is blocked by that
 /// reader is still tombstoned -- it is not offered again, and a later discard
@@ -919,4 +958,5 @@ MAD_TEST_MAIN("MADDocumentRecoveryStoreTests",
 	MAD_TEST(testInterruptedReplacementOffersOneSession),
 	MAD_TEST(testFailedReplacementAndUntitledRecovery),
 	MAD_TEST(testFailedReplacementLeavesTheSourceClaimable),
-	MAD_TEST(testWindowsSharingDuringReplacementAndDiscard));
+	MAD_TEST(testWindowsSharingDuringReplacementAndDiscard),
+	MAD_TEST(testUnicodeAndSpacedRecoveryPath));
