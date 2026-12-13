@@ -14,6 +14,7 @@
   <sys:String x:Key="Menu.File.Open">_打开…</sys:String>
   <sys:String x:Key="Menu.File.Save">_存储</sys:String>
   <sys:String x:Key="Menu.File.SaveAs">_存储为…</sys:String>
+  <sys:String x:Key="Menu.File.AutomaticSave">自动保存已命名文档</sys:String>
   <sys:String x:Key="Menu.File.DatabaseConnection">_数据库连接…</sys:String>
   <sys:String x:Key="Menu.File.RecentFiles">_最近使用文件</sys:String>
   <sys:String x:Key="Menu.Help">_帮助</sys:String>

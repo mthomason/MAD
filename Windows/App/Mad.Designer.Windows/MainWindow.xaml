@@ -40,6 +40,10 @@
                 <MenuItem Header="{infra:Loc Menu.File.Import}" Command="{Binding ImportChildCommand}" />
                 <MenuItem Header="{infra:Loc Menu.File.Save}" Command="{Binding Document.SaveCommand}" InputGestureText="Ctrl+S" />
                 <MenuItem Header="{infra:Loc Menu.File.SaveAs}" Command="{Binding Document.SaveAsCommand}" InputGestureText="Ctrl+Shift+S" />
+                <MenuItem x:Name="AutomaticSaveItem" Header="{infra:Loc Menu.File.AutomaticSave}"
+                          IsCheckable="True" Click="ToggleAutomaticSave_Click"
+                          ToolTip="{infra:Loc Menu.File.AutomaticSave}"
+                          AutomationProperties.Name="{infra:Loc Menu.File.AutomaticSave}" />
                 <Separator />
                 <MenuItem Header="{infra:Loc Menu.File.DatabaseConnection}" Command="{Binding EditConnectionCommand}"
                           IsEnabled="{Binding Document.HasDocument}" />

@@ -14,6 +14,7 @@
   <sys:String x:Key="Menu.File.Open">_Öffnen…</sys:String>
   <sys:String x:Key="Menu.File.Save">_Speichern</sys:String>
   <sys:String x:Key="Menu.File.SaveAs">_Sichern unter…</sys:String>
+  <sys:String x:Key="Menu.File.AutomaticSave">Benannte Dokumente automatisch speichern</sys:String>
   <sys:String x:Key="Menu.File.DatabaseConnection">_Datenbankverbindung…</sys:String>
   <sys:String x:Key="Menu.File.RecentFiles">_Zuletzt verwendete Dateien</sys:String>
   <sys:String x:Key="Menu.Help">_Hilfe</sys:String>

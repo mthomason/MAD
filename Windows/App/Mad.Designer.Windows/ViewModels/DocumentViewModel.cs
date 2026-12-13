@@ -23,6 +23,8 @@ public sealed class DocumentViewModel : ObservableObject
     private readonly Func<string?>? _saveAsPath;
     private readonly ICredentialStore? _credentials;
     private readonly SourceCredentialCollector _sourceCredentials;
+    private readonly Func<bool>? _automaticSave;
+    private bool _automaticSavePaused;
     private int _handle = -1;
     private string? _filePath;
     private ConnectionSpec? _connection;
@@ -38,9 +40,14 @@ public sealed class DocumentViewModel : ObservableObject
     private bool _isResultStale;
     private bool _isPublished;
     private string? _recoverySessionId;
+    private string? _recoveredFrom;
     private string? _recoveryError;
     private DispatcherTimer? _stateTimer;
     private bool _pollingState;
+    /// <summary>Orders recovery-session changes.  A poll, checkpoint or adopt that
+    /// was already in flight when the handle or session changed must not publish
+    /// its older answer over the newer state.</summary>
+    private int _recoveryEpoch;
 
     private bool _isBusy;
     private string _statusText = "";
@@ -57,12 +64,14 @@ public sealed class DocumentViewModel : ObservableObject
 
     public DocumentViewModel(EngineService engine, Func<string, string?>? exportPath = null, Func<string?>? saveAsPath = null,
         ICredentialStore? credentials = null,
-        Func<SourceCredentialPrompt, Task<SourceCredentialResult?>>? sourceCredentialPrompt = null)
+        Func<SourceCredentialPrompt, Task<SourceCredentialResult?>>? sourceCredentialPrompt = null,
+        Func<bool>? automaticSave = null)
     {
         _engine = engine ?? throw new ArgumentNullException(nameof(engine));
         _exportPath = exportPath;
         _saveAsPath = saveAsPath;
         _credentials = credentials;
+        _automaticSave = automaticSave;
         _sourceCredentials = new SourceCredentialCollector(credentials, sourceCredentialPrompt);
         RefreshCommand = new AsyncRelayCommand(async () => { await RefreshAsync(); }, () => HasDocument);
         ExportCsvCommand = new AsyncRelayCommand(() => ExportAsync("csv"), () => HasDocument);
@@ -218,6 +227,11 @@ public sealed class DocumentViewModel : ObservableObject
     public bool HasUnsavedChanges => IsDirty;
 
     public string? RecoverySessionId { get => _recoverySessionId; private set => Set(ref _recoverySessionId, value); }
+
+    /// <summary>The abandoned session this working document was recovered from,
+    /// as the engine's lineage.  Null for an ordinary session.</summary>
+    public string? RecoveredFrom { get => _recoveredFrom; private set => Set(ref _recoveredFrom, value); }
+
     public string? RecoveryError { get => _recoveryError; private set => Set(ref _recoveryError, value); }
 
     /// <summary>The always-visible state badge: dirty, preview, stale and published are
@@ -428,8 +442,13 @@ public sealed class DocumentViewModel : ObservableObject
     private async Task LoadAsync(OpenResult open, string path)
     {
         _handle = open.Handle;
+        _recoveryEpoch++;
+        _automaticSavePaused = false;
         FileName = open.Filename;
         FilePath = path;
+        RecoverySessionId = null;
+        RecoveredFrom = null;
+        RecoveryError = null;
         Composition.Collapse();
         OnPropertyChanged(nameof(HasDocument));
 
@@ -607,6 +626,7 @@ public sealed class DocumentViewModel : ObservableObject
         HasSessionResult = info.SessionResult;
         IsResultStale = info.ResultStale;
         RecoverySessionId = info.Recovery?.Session;
+        RecoveredFrom = info.Recovery?.RecoveredFrom;
         RecoveryError = info.Recovery?.Error;
         IsComposed = info.Composed;
         Queries = info.Queries;
@@ -736,15 +756,20 @@ public sealed class DocumentViewModel : ObservableObject
         _stateTimer.Tick += async (_, _) =>
         {
             if (!HasDocument || _pollingState) return;
+            int handle = _handle;
+            int epoch = _recoveryEpoch;
             _pollingState = true;
             try
             {
                 await RefreshStateAsync();
                 if (IsDirty) await CheckpointAsync();
+                if (_automaticSave?.Invoke() == true) await ConsiderAutomaticSaveAsync();
             }
             catch (Exception exception)
             {
-                RecoveryError = exception.Message;
+                // A tick that belonged to the previous document must not report its
+                // failure over the document now on screen.
+                if (handle == _handle && epoch == _recoveryEpoch) RecoveryError = exception.Message;
             }
             finally
             {
@@ -765,40 +790,110 @@ public sealed class DocumentViewModel : ObservableObject
     public async Task<RecoveryCheckpointResult?> CheckpointAsync()
     {
         if (!HasDocument) return null;
-        RecoveryCheckpointResult result = await _engine.RecoveryCheckpointAsync(_handle);
+        int handle = _handle;
+        int epoch = _recoveryEpoch;
+        RecoveryCheckpointResult result = await _engine.RecoveryCheckpointAsync(handle);
+        // A checkpoint that started before an adoption or an Open must not restore
+        // the superseded session identity when it returns.
+        if (handle != _handle || epoch != _recoveryEpoch || !HasDocument) return result;
         if (!string.IsNullOrEmpty(result.Session)) RecoverySessionId = result.Session;
         return result;
+    }
+
+    /// <summary>The opt-in automatic save.  It applies only to a named, writable,
+    /// conflict-free document that was not recovered and is not untitled; a failure
+    /// or external change pauses it and leaves the choice to the user.  The recovery
+    /// checkpoint remains either way, so a failed automatic save never loses work.</summary>
+    internal async Task ConsiderAutomaticSaveAsync()
+    {
+        if (_automaticSavePaused || IsBusy || !IsDirty) return;
+        if (string.IsNullOrEmpty(FilePath) || !string.IsNullOrEmpty(RecoveredFrom)) return;
+        string path = FilePath!;
+        try
+        {
+            if (!File.Exists(path) || new FileInfo(path).IsReadOnly)
+            {
+                _automaticSavePaused = true;
+                RecoveryError = Localizer.Get("Document.SaveFailed");
+                return;
+            }
+            await _engine.WriteAsync(_handle, path);
+            await RefreshStateAsync();
+            if (IsDirty)
+            {
+                _automaticSavePaused = true;
+                RecoveryError = Localizer.Get("Document.SaveFailed");
+            }
+            else
+            {
+                StatusText = Localizer.Format("Document.Saved", path);
+            }
+        }
+        catch (Exception exception)
+        {
+            // An external edit, a locked destination or a failed write pauses the
+            // preference instead of retrying over the user's copy.
+            _automaticSavePaused = true;
+            ErrorText = exception.Message;
+            RecoveryError = exception.Message;
+        }
     }
 
     /// <summary>Re-reads the live state from the engine.  Safe to call from a UI event.</summary>
     public async Task RefreshStateAsync()
     {
         if (!HasDocument) return;
+        int handle = _handle;
+        int epoch = _recoveryEpoch;
         try
         {
-            DocumentInfo info = await _engine.DocumentInfoAsync(_handle);
+            DocumentInfo info = await _engine.DocumentInfoAsync(handle);
+            if (handle != _handle || epoch != _recoveryEpoch || !HasDocument) return;
             ApplyDocumentInfo(info);
         }
         catch (Exception exception)
         {
-            RecoveryError = exception.Message;
+            if (handle == _handle && epoch == _recoveryEpoch) RecoveryError = exception.Message;
         }
     }
 
     /// <summary>Adopts a recovered checkpoint through the engine.  The checkpoint must
     /// already be the open document; the engine then binds it to the original path and
     /// marks the working definition dirty, so a later explicit Save writes the original
-    /// and the state poll keeps reporting the unsaved copy.</summary>
+    /// and the state poll keeps reporting the unsaved copy.  Adoption creates a distinct
+    /// working session: that new identity is bound here, immediately, and the adopted
+    /// session is kept only as lineage.</summary>
     public async Task AdoptRecoveredAsync(RecoverySessionInfo session)
     {
         if (!HasDocument) return;
-        await _engine.RecoveryAdoptAsync(_handle, session.Session);
-        FilePath = session.SourcePath;
-        RecoverySessionId = session.Session;
-        await RefreshStateAsync();
+        int handle = _handle;
+        int epoch = ++_recoveryEpoch;
+        RecoveryAdoptResult adopted = await _engine.RecoveryAdoptAsync(handle, session.Session);
+        if (handle != _handle || epoch != _recoveryEpoch || !HasDocument) return;
+
+        // The engine names the working session; the source is lineage, not the
+        // identity a later discard, checkpoint or close may act on.
+        RecoverySessionId = adopted.Session;
+        RecoveredFrom = adopted.RecoveredFrom ?? session.Session;
+        RecoveryError = null;
+        _automaticSavePaused = false;
+
+        // Retain the document's own state: a saved report keeps its original path,
+        // an untitled recovered report stays untitled (a Save offers Save As).
+        FilePath = adopted.SourcePath;
+        if (string.IsNullOrEmpty(adopted.SourcePath))
+        {
+            FileName = string.IsNullOrWhiteSpace(session.Name) ? "Untitled" : session.Name;
+        }
+        else
+        {
+            FileName = Path.GetFileName(adopted.SourcePath);
+        }
+
         IsDirty = true;
         if (IsPublished || HasSessionResult) IsResultStale = true;
         StatusText = Localizer.Format("Document.Recovered", session.Name);
+        await RefreshStateAsync();
         StartStatePolling();
     }
 
@@ -808,14 +903,20 @@ public sealed class DocumentViewModel : ObservableObject
     {
         string? session = RecoverySessionId;
         if (session == null) return;
+        int handle = _handle;
+        int epoch = _recoveryEpoch;
         try
         {
             await _engine.RecoveryDiscardAsync(session);
-            RecoverySessionId = null;
+            if (handle == _handle && epoch == _recoveryEpoch && RecoverySessionId == session)
+            {
+                RecoverySessionId = null;
+                RecoveredFrom = null;
+            }
         }
         catch (Exception exception)
         {
-            RecoveryError = exception.Message;
+            if (handle == _handle && epoch == _recoveryEpoch) RecoveryError = exception.Message;
         }
     }
 
@@ -838,6 +939,7 @@ public sealed class DocumentViewModel : ObservableObject
         try
         {
             await _engine.WriteAsync(_handle, FilePath!);
+            _automaticSavePaused = false;
             await RefreshStateAsync();
             StatusText = Localizer.Format("Document.Saved", FilePath);
         }
@@ -881,6 +983,7 @@ public sealed class DocumentViewModel : ObservableObject
         {
             await _engine.WriteAsync(_handle, path);
             FilePath = path;
+            _automaticSavePaused = false;
             await RefreshStateAsync();
             StatusText = Localizer.Format("Document.Saved", path);
         }

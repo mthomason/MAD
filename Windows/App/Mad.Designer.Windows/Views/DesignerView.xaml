@@ -319,7 +319,8 @@
                                               AutomationProperties.Name="{infra:Loc Designer.Band}" />
 
                                     <TextBlock Text="{infra:Loc Designer.Text}" Style="{StaticResource MAD.FieldLabel}" />
-                                    <TextBox Text="{Binding ElementText, UpdateSourceTrigger=LostFocus}" Margin="0,0,0,8" />
+                                    <TextBox Text="{Binding ElementText, UpdateSourceTrigger=LostFocus}" Margin="0,0,0,8"
+                                             AutomationProperties.Name="{infra:Loc Designer.Text}" />
 
                                     <!-- The barcode's content: a static string (the Text box above) or a
                                          query field, plus the symbology and its two options. -->

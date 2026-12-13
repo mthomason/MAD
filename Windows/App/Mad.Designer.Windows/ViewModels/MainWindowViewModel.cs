@@ -45,7 +45,8 @@ public sealed class MainWindowViewModel : ObservableObject
         ICredentialStore? credentials = null,
         Action<string>? persistRecent = null,
         Func<SourceCredentialPrompt, Task<SourceCredentialResult?>>? sourceCredentialPrompt = null,
-        Action? editSourceConnection = null)
+        Action? editSourceConnection = null,
+        Func<bool>? automaticSave = null)
     {
         _openAbout = openAbout;
         _newDocument = newDocument;
@@ -54,7 +55,7 @@ public sealed class MainWindowViewModel : ObservableObject
         _newComposition = newComposition;
         _importChild = importChild;
         _persistRecent = persistRecent;
-        Document = new DocumentViewModel(engine, exportPath, saveAsPath, credentials, sourceCredentialPrompt);
+        Document = new DocumentViewModel(engine, exportPath, saveAsPath, credentials, sourceCredentialPrompt, automaticSave);
         RecentFiles = new ObservableCollection<string>(NormalizeRecent(recentFiles));
         Document.PropertyChanged += OnDocumentChanged;
 

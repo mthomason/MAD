@@ -16,13 +16,22 @@ public partial class MainWindow : Window
     private readonly EngineService _engine = new();
     private readonly ICredentialStore _credentials = new WindowsCredentialStore();
     private readonly RecentFilesService _recentFiles = new();
+    private readonly AppPreferences _preferences = new();
     private readonly MainWindowViewModel _viewModel;
+    private readonly bool _offerRecoveryOnRender;
     private bool _allowClose;
     private bool _offeringRecovery;
 
-    public MainWindow()
+    public MainWindow() : this(offerRecoveryOnRender: true)
+    {
+    }
+
+    /// <summary>The launcher's window offers recovery once.  A window opened to show
+    /// an already-recovered report must not offer the same sessions again.</summary>
+    public MainWindow(bool offerRecoveryOnRender)
     {
         InitializeComponent();
+        _offerRecoveryOnRender = offerRecoveryOnRender;
         _viewModel = new MainWindowViewModel(
             _engine,
             openAbout: OpenAboutWindow,
@@ -36,7 +45,9 @@ public partial class MainWindow : Window
             credentials: _credentials,
             persistRecent: _recentFiles.Add,
             sourceCredentialPrompt: PromptForSourceCredential,
-            editSourceConnection: () => _ = OpenSourceConnectionWindowAsync());
+            editSourceConnection: () => _ = OpenSourceConnectionWindowAsync(),
+            automaticSave: () => _preferences.AutomaticSave);
+        AutomaticSaveItem.IsChecked = _preferences.AutomaticSave;
         DataContext = _viewModel;
         _viewModel.Document.PropertyChanged += OnDocumentPropertyChanged;
         _viewModel.Document.Composition.PropertyChanged += OnCompositionPropertyChanged;
@@ -95,6 +106,11 @@ public partial class MainWindow : Window
 
     private void CompositionExpand_Click(object sender, RoutedEventArgs e)
         => _viewModel.Document.Composition.ToggleExpanded();
+
+    /// <summary>The opt-in preference for saving named documents automatically.  It
+    /// defaults off and is independent of recovery, which stays on.</summary>
+    private void ToggleAutomaticSave_Click(object sender, RoutedEventArgs e)
+        => _preferences.SetAutomaticSave(AutomaticSaveItem.IsChecked);
 
     private async void OpenAboutWindow()
     {
@@ -273,6 +289,8 @@ public partial class MainWindow : Window
     {
         base.OnContentRendered(e);
 
+        if (!_offerRecoveryOnRender) return;
+
         // Offer durable recovery before opening anything.  A recovered checkpoint is a
         // dirty working document bound to its original path; the original bytes are
         // unchanged until the user explicitly saves.
@@ -289,8 +307,10 @@ public partial class MainWindow : Window
         }
     }
 
-    /// <summary>Offers every abandoned session for recovery, discard or later.  A live
-    /// session belongs to another window and is never touched.</summary>
+    /// <summary>Offers every abandoned session for an independent recovery, discard or
+    /// later choice.  A live session belongs to another window and is never touched.
+    /// Each recovered report opens in its own window, so a second recovery can never
+    /// replace the first one's dirty document.</summary>
     private async Task<bool> OfferRecoveryAsync()
     {
         if (_offeringRecovery) return false;
@@ -301,41 +321,25 @@ public partial class MainWindow : Window
             var sessions = all.Where(s => !s.Live && !string.IsNullOrEmpty(s.Checkpoint)).ToList();
             if (sessions.Count == 0) return false;
 
-            MessageBoxResult answer = MessageBox.Show(this,
-                Localizer.Format("Recovery.Message", sessions.Count),
-                Localizer.Get("Recovery.Title"),
-                MessageBoxButton.YesNoCancel, MessageBoxImage.Question);
-            if (answer == MessageBoxResult.No)
-            {
-                foreach (RecoverySessionInfo session in sessions)
-                {
-                    try { await _engine.RecoveryDiscardAsync(session.Session); } catch { /* best effort cleanup */ }
-                }
-                return false;
-            }
-            if (answer != MessageBoxResult.Yes) return false;
+            var offer = new RecoveryOfferViewModel(_engine, sessions);
+            var dialog = new RecoveryWindow { DataContext = offer, Owner = this };
+            dialog.ShowDialog();
 
             bool openedAny = false;
-            foreach (RecoverySessionInfo session in sessions)
+            bool first = true;
+            foreach (RecoveryOfferItem item in offer.Recovered)
             {
-                try
+                // The first recovered report may use this empty window; every later
+                // one gets its own, so no recovered document overwrites another.
+                if (first && !_viewModel.Document.HasDocument)
                 {
-                    RecoveryRecoverResult recovered = await _engine.RecoveryRecoverAsync(session.Session);
-                    // Open the checkpoint as a working document without recording the
-                    // checkpoint itself as a recent file.
-                    await _viewModel.Document.OpenAsync(recovered.Checkpoint);
-                    if (!_viewModel.Document.HasDocument) continue;
-                    var adopted = session with { SourcePath = recovered.SourcePath, Checkpoint = recovered.Checkpoint };
-                    await _viewModel.Document.AdoptRecoveredAsync(adopted);
-                    if (!string.IsNullOrEmpty(recovered.SourcePath)) _viewModel.AddRecent(recovered.SourcePath);
-                    _viewModel.SelectedWorkspace = _viewModel.Document.IsComposed
-                        ? Workspace.Query : Workspace.Designer;
-                    openedAny = true;
+                    openedAny |= await OpenRecoveredAsync(item.Session);
                 }
-                catch (Exception exception)
+                else
                 {
-                    _viewModel.Document.ReportFailure(exception.Message);
+                    openedAny |= await OpenRecoveredWindowAsync(item.Session);
                 }
+                first = false;
             }
             return openedAny;
         }
@@ -350,6 +354,50 @@ public partial class MainWindow : Window
         {
             _offeringRecovery = false;
         }
+    }
+
+    /// <summary>Opens an abandoned checkpoint as a dirty working document bound to its
+    /// original source (or untitled), using the session identity the engine created.
+    /// A failure is reported and the checkpoint-path session is discarded, so a failed
+    /// adopt never leaves a phantom offer behind.</summary>
+    internal async Task<bool> OpenRecoveredAsync(RecoverySessionInfo session)
+    {
+        try
+        {
+            RecoveryRecoverResult recovered = await _engine.RecoveryRecoverAsync(session.Session);
+            // Open the checkpoint as a working document without recording the
+            // checkpoint itself as a recent file.
+            await _viewModel.Document.OpenAsync(recovered.Checkpoint);
+            if (!_viewModel.Document.HasDocument)
+            {
+                _viewModel.Document.ReportFailure(string.IsNullOrEmpty(_viewModel.Document.ErrorText)
+                    ? Localizer.Get("Document.OpenFailed") : _viewModel.Document.ErrorText);
+                return false;
+            }
+            var adopted = session with { SourcePath = recovered.SourcePath, Checkpoint = recovered.Checkpoint };
+            await _viewModel.Document.AdoptRecoveredAsync(adopted);
+            if (!string.IsNullOrEmpty(recovered.SourcePath)) _viewModel.AddRecent(recovered.SourcePath);
+            _viewModel.SelectedWorkspace = _viewModel.Document.IsComposed
+                ? Workspace.Query : Workspace.Designer;
+            return true;
+        }
+        catch (Exception exception)
+        {
+            _viewModel.Document.ReportFailure(exception.Message);
+            // The opened checkpoint's own session is not the user's source session;
+            // remove it rather than leave a second offer behind.
+            await _viewModel.Document.DiscardRecoveryAsync();
+            return false;
+        }
+    }
+
+    private async Task<bool> OpenRecoveredWindowAsync(RecoverySessionInfo session)
+    {
+        var window = new MainWindow(offerRecoveryOnRender: false);
+        window.Show();
+        bool opened = await window.OpenRecoveredAsync(session);
+        if (!opened) window.Close();
+        return opened;
     }
 
     protected override void OnClosing(CancelEventArgs e)
@@ -417,6 +465,7 @@ public partial class MainWindow : Window
 
     protected override void OnClosed(EventArgs e)
     {
+        _viewModel.Document.StopStatePolling();
         base.OnClosed(e);
         _engine.DisposeAsync().GetAwaiter().GetResult();
     }
