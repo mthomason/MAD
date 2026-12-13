@@ -725,6 +725,8 @@ def main():
         recovery_info = result(info).get("recovery", {})
         check(recovery_info.get("session") == recovery_session,
               "document-info reports the recovery session")
+        check(result(info).get("dirty") is True,
+              "a checkpoint leaves the working definition dirty")
         check(recovery_info.get("checkpoint") == checkpoint_path,
               "document-info reports the checkpoint path")
 
