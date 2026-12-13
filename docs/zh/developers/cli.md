@@ -197,7 +197,7 @@ $ printf '%s' "$PASSWORD" | mad run balance.madql --bindings sources.json \
 | 服务映射 | `--credential-map` | 凭据目录中的只读机密信封文件 |
 | 无本机存储 | Linux 上的 `--store user` | 不可用，以稳定原因 `libsecret_absent` 报告 |
 
-本机配置记录规范化端点和机密版本；绑定记录存储作用域、种类、规范路径、源键和预期端点。只有当有效端点仍与绑定和配置匹配时，凭据才会被释放。`sources show` 打印端点指纹，重定向的一次性输入上的 `--expect-endpoint` 要求该 SHA-256 摘要。该摘要是比较的辅助；受保护的绑定才是权威。此构建把服务器源的传输策略记录为 `prefer`；它尚未强制经过验证的 TLS 策略。
+本机配置记录规范化端点和机密版本；绑定记录存储作用域、种类、规范路径、源键和预期端点。只有当有效端点仍与绑定和配置匹配时，凭据才会被释放。`sources show` 打印端点指纹，重定向的一次性输入上的 `--expect-endpoint` 要求该 SHA-256 摘要。该摘要是比较的辅助；受保护的绑定才是权威。此构建要求托管网络访问进行证书链和服务器名称验证；MySQL 和 PostgreSQL 会强制所请求的策略，FreeTDS 对无法验证的 verify-full/verify-ca 返回 `E_UNSUPPORTED`，不会静默降级。网络源默认使用 `verify-full`。
 
 `--credentials USER:PASS` 仍保留在 `refresh` 和 `export` 的旧式形态上，这两个是已发布且会连接的命令。它被排除在新的帮助、示例和 capabilities 之外，在解析错误中被脱敏，并被每个 Stage 1 命令拒绝。Windows 构建没有交互式提示；请使用服务映射或一次性输入。Linux 没有本机用户存储；服务映射和一次性输入在没有桌面会话时也能工作。
 
@@ -315,7 +315,7 @@ CLI 附带一个消息注册表 `CLI/Resources/Messages.json`，其中为每个�
 - 无文档创建或编辑：`create`、`madql save`、`madql emit`、`madql apply`、`layout`、`compose`、`labels`、`diff` 和 `sources capture/compare/apply` 属于 Stage 2 和 Stage 3。
 - 无作业、交互式 shell 或智能体宿主：`job`、`shell` 和 `mcp` 未实现。
 - 无参数：`--param` 和 `--params` 以 `E_UNSUPPORTED` 拒绝。
-- 尚未强制 TLS 验证：服务器源记录传输策略 `prefer`，驱动按配置连接。
+- SQL Server 无法通过 FreeTDS 验证证书链或服务器名称；托管的 `verify-full`/`verify-ca` 返回 `E_UNSUPPORTED`，`require` 仅加密。
 - 非根节点结果需要本构建写出的代收据；没有它，只有根的最新缓存可读。
 - 报表作用域的本地化（`--report-locale`、`--labels`、`--time-zone`）和标签翻译未实现。
 - CLI 帮助标题和命令摘要已翻译；个别选项说明和未编目的诊断回退为英文，等待母语者审校。

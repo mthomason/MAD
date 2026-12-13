@@ -199,7 +199,7 @@ Um modo de credencial é selecionado por comando, e apenas um. `--store user` se
 | Mapa de serviços | `--credential-map` | arquivos de envelope de segredo somente leitura no diretório de credenciais |
 | Sem armazenamento nativo | `--store user` no Linux | indisponível, relatado com o motivo estável `libsecret_absent` |
 
-O perfil nativo registra o endpoint normalizado e uma versão do segredo; uma vinculação registra o escopo do armazenamento, o tipo, o caminho canônico, a chave de origem e o endpoint esperado. Uma credencial só é liberada quando o endpoint efetivo ainda corresponde à vinculação e ao perfil. `sources show` imprime a impressão digital do endpoint, e `--expect-endpoint` na entrada de uso único redirecionada exige esse digest SHA-256. O digest é um auxílio à comparação; a vinculação protegida é a autoridade. Esta compilação registra a política de transporte de uma origem de servidor como `prefer`; ela ainda não impõe uma política TLS verificada.
+O perfil nativo registra o endpoint normalizado e uma versão do segredo; uma vinculação registra o escopo do armazenamento, o tipo, o caminho canônico, a chave de origem e o endpoint esperado. Uma credencial só é liberada quando o endpoint efetivo ainda corresponde à vinculação e ao perfil. `sources show` imprime a impressão digital do endpoint, e `--expect-endpoint` na entrada de uso único redirecionada exige esse digest SHA-256. O digest é um auxílio à comparação; a vinculação protegida é a autoridade. Esta compilação exige verificação da cadeia de certificados e do nome do servidor para acesso de rede gerenciado; MySQL e PostgreSQL aplicam a política solicitada, o FreeTDS retorna E_UNSUPPORTED para verify-full/verify-ca que não consegue verificar e não há downgrade silencioso. Origens de rede usam verify-full por padrão.
 
 `--credentials USER:PASS` permanece na forma legada de `refresh` e `export`, os comandos entregues que se conectam. Ele é excluído da nova ajuda, dos exemplos e das capabilities, redigido dos erros de análise e rejeitado por todo comando da Etapa 1. A compilação do Windows não tem prompt interativo; use um mapa de serviços ou entrada de uso único. O Linux não tem armazenamento de usuário nativo; mapas de serviços e entrada de uso único funcionam sem sessão de desktop.
 
@@ -353,7 +353,7 @@ Os sete comandos entregues (`inspect`, `schema`, `query`, `refresh`, `export`, `
 - Sem criação ou edição de documentos: `create`, `madql save`, `madql emit`, `madql apply`, `layout`, `compose`, `labels`, `diff` e `sources capture/compare/apply` são as Etapas 2 e 3.
 - Sem jobs, shell interativo ou host de agente: `job`, `shell` e `mcp` não estão implementados.
 - Sem parâmetros: `--param` e `--params` são rejeitados com `E_UNSUPPORTED`.
-- Ainda sem verificação TLS imposta: uma origem de servidor registra a política de transporte `prefer`, e os drivers se conectam conforme configurados.
+- O SQL Server não consegue verificar a cadeia de certificados nem o nome do servidor com o FreeTDS; verify-full/verify-ca gerenciados retornam E_UNSUPPORTED, e require apenas criptografa.
 - Um resultado de nó não raiz exige o recibo de geração gravado por esta compilação; sem um, somente o cache mais recente da raiz é legível.
 - A localização com escopo de relatório (`--report-locale`, `--labels`, `--time-zone`) e a tradução de rótulos não estão implementadas.
 - Os títulos de ajuda e os resumos de comando da CLI estão traduzidos; as descrições individuais das opções e os diagnósticos não catalogados voltam ao inglês, pendentes de revisão por falantes nativos.
