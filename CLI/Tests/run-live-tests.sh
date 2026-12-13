@@ -209,6 +209,32 @@ EOF
 			fail "MySQL verified transport (verify-ca)" "$(cat "${WORK}/mysql-verified/err")"
 		fi
 
+		# The one-use pin covers the trust anchor too: the same CA authenticates,
+		# and another digest is refused before a connection is opened.
+		MYSQL_VERIFIED_FPR="$("${MAD}" sources show employees \
+			--bindings "${WORK}/mysql-verified/sources.json" --json 2>/dev/null \
+			| python3 -I -c 'import json,sys; print(json.load(sys.stdin)["fingerprint"])')"
+		printf '{"user":"%s","password":"%s"}\n' "${MYSQL_USER}" "${MYSQL_PASSWORD}" \
+			| "${MAD}" run "${WORK}/mysql/q.madql" --bindings "${WORK}/mysql-verified/sources.json" \
+				--credentials-stdin --expect-endpoint "${MYSQL_VERIFIED_FPR}" --json \
+				>"${WORK}/mysql-verified/pin.json" 2>"${WORK}/mysql-verified/pin.err"
+		if [[ $? -eq 0 ]] && python3 -I -c 'import json,sys; d=json.load(open(sys.argv[1])); assert d["rowCount"]==1' "${WORK}/mysql-verified/pin.json"; then
+			pass "MySQL one-use pin covers the CA"
+		else
+			fail "MySQL one-use pin covers the CA" "$(cat "${WORK}/mysql-verified/pin.err")"
+		fi
+		WRONG_PIN="$(printf '0%.0s' $(seq 1 64))"
+		if printf '{"user":"%s","password":"%s"}\n' "${MYSQL_USER}" "${MYSQL_PASSWORD}" \
+			| "${MAD}" run "${WORK}/mysql/q.madql" --bindings "${WORK}/mysql-verified/sources.json" \
+				--credentials-stdin --expect-endpoint "${WRONG_PIN}" --json \
+				>"${WORK}/mysql-verified/wrongpin.json" 2>/dev/null; then
+			fail "a wrong CA pin is refused"
+		elif grep -q '"reason":"endpoint_mismatch"' "${WORK}/mysql-verified/wrongpin.json"; then
+			pass "a wrong CA pin is refused"
+		else
+			fail "a wrong CA pin is refused" "$(cat "${WORK}/mysql-verified/wrongpin.json")"
+		fi
+
 		cat > "${WORK}/mysql-verified/require.json" <<EOF
 {"employees":{"driver":"mysql","host":"${MYSQL_HOST}","port":${MYSQL_PORT},"database":"employees","transport":"require"}}
 EOF
