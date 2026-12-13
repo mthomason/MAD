@@ -31,7 +31,7 @@ NSString * _Nullable MADDatabaseVerifiedTrustCAPath(NSString * _Nullable caPath,
 													NSError * _Nullable * _Nullable error) {
 	if (caPath.length == 0) return nil;
 	if (expectedSha256.length == 0) return caPath;
-	NSData *data = [NSData dataWithContentsOfFile: caPath options: 0 error: NULL];
+	NSData *data = [NSData dataWithContentsOfFile: caPath];
 	if (data == nil) {
 		if (error) *error = MADDatabaseTrustError(
 			@"The TLS certificate authority bundle could not be read for the connection.");

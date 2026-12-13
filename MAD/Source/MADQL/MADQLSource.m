@@ -67,7 +67,7 @@
 - (NSString *)transportCAAnchorSha256 {
 	if (_transportCAPath.length == 0) return nil;
 	if (_transportCAAnchorSha256 == nil) {
-		NSData *data = [NSData dataWithContentsOfFile: _transportCAPath options: 0 error: NULL];
+		NSData *data = [NSData dataWithContentsOfFile: _transportCAPath];
 		if (data == nil) return nil;
 		_transportCAAnchorSha256 = [MADSHA256 hexStringForDigest: [MADSHA256 digestOfData: data]];
 	}
