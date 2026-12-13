@@ -224,6 +224,38 @@ EOF
 	else
 		fail "SQL Server standalone row" "$(cat "${WORK}/tds/err")"
 	fi
+
+	# SQL Server metadata reads get a fresh process because a TDS connection
+	# cannot be reused after executeSQL; two consecutive schemas prove it.
+	TDS_SCHEMA_OK=1
+	for attempt in 1 2; do
+		"${MAD}" sources schema aw --bindings "${WORK}/tds/sources.json" \
+			--credential-map "${WORK}/tds/map.json" --credential-dir "${WORK}/tds/secrets" --json \
+			>"${WORK}/tds/schema${attempt}.json" 2>"${WORK}/tds/schema${attempt}.err" || TDS_SCHEMA_OK=0
+	done
+	if [[ "${TDS_SCHEMA_OK}" -eq 1 ]] && \
+		python3 -I -c 'import json,sys; d=json.load(open(sys.argv[1])); assert d["tables"]' "${WORK}/tds/schema2.json"; then
+		pass "SQL Server catalog connections are reusable"
+	else
+		fail "SQL Server catalog connections are reusable" "$(cat "${WORK}/tds/schema2.err")"
+	fi
+
+	# FreeTDS cannot verify a certificate chain or name, so a managed verified
+	# policy is refused as unsupported before the password is sent.
+	cat > "${WORK}/tds/verified.json" <<EOF
+{"aw":{"driver":"sqlserver","host":"${TDS_HOST}","port":${TDS_PORT},"database":"AdventureWorksLT2022","transport":"verify-full"}}
+EOF
+	provision "${WORK}/tds/verified.json" "${WORK}/tds/verified-map.json" "${WORK}/tds/verified-secrets" \
+		"aw:${TDS_USER}:${TDS_PASSWORD}"
+	if "${MAD}" run "${WORK}/tds/q.madql" --bindings "${WORK}/tds/verified.json" \
+		--credential-map "${WORK}/tds/verified-map.json" --credential-dir "${WORK}/tds/verified-secrets" --json \
+		>"${WORK}/tds/verified.json.out" 2>/dev/null; then
+		fail "SQL Server verify-full is unsupported"
+	elif grep -q '"code":"E_UNSUPPORTED"' "${WORK}/tds/verified.json.out"; then
+		pass "SQL Server verify-full is unsupported"
+	else
+		fail "SQL Server verify-full is unsupported" "$(cat "${WORK}/tds/verified.json.out")"
+	fi
 else
 	skip "SQL Server (no server on ${TDS_HOST}:${TDS_PORT})"
 fi

@@ -392,6 +392,23 @@ static BOOL MADCLIValidateReceiptEntry(NSDictionary *manifest,
 			@"The generation receipt's column map '%@' points at a different row database.", mapFile]);
 		return NO;
 	}
+	NSArray *receiptColumns = entry[@"columns"];
+	NSArray *mapColumns = map[@"columnKeys"];
+	if (![receiptColumns isKindOfClass: [NSArray class]] ||
+		![mapColumns isKindOfClass: [NSArray class]] || receiptColumns.count != mapColumns.count) {
+		if (error) *error = MADCLIReceiptError([NSString stringWithFormat:
+			@"The generation receipt's columns do not match its column map '%@'.", mapFile]);
+		return NO;
+	}
+	NSMutableSet<NSString *> *keys = [NSMutableSet set];
+	for (id column in receiptColumns) {
+		NSString *key = [column isKindOfClass: [NSDictionary class]] ? column[@"key"] : nil;
+		if (![key isKindOfClass: [NSString class]] || key.length == 0 || [keys containsObject: key]) {
+			if (error) *error = MADCLIReceiptError(@"The generation receipt has a missing or duplicate column key.");
+			return NO;
+		}
+		[keys addObject: key];
+	}
 	NSDictionary *rowAttributes = [[NSFileManager defaultManager] attributesOfItemAtPath: rowURL.path error: NULL];
 	if (rowAttributes == nil) {
 		if (error) *error = MADCLIReceiptError([NSString stringWithFormat:

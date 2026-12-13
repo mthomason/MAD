@@ -303,23 +303,45 @@ static BOOL MADMapWindowsPrivateSecurity(HANDLE handle, NSError **error) {
 										@"The credential file is not owned by the effective user.", nil);
 		return NO;
 	}
-	if (dacl != NULL) {
-		for (USHORT i = 0; i < dacl->AceCount; i++) {
-			ACCESS_ALLOWED_ACE *ace = NULL;
-			if (!GetAce(dacl, i, (LPVOID *)&ace) || ace->Header.AceType != ACCESS_ALLOWED_ACE_TYPE) continue;
-			PSID sid = (PSID)&ace->SidStart;
-			BOOL trusted = EqualSid(sid, user->User.Sid)
-						|| IsWellKnownSid(sid, WinLocalSystemSid)
-						|| IsWellKnownSid(sid, WinBuiltinAdministratorsSid);
-			BOOL reads = (ace->Mask & (FILE_READ_DATA | FILE_ALL_ACCESS | GENERIC_READ)) != 0;
-			if (!trusted && reads) {
-				LocalFree(descriptor);
-				free(user);
-				if (error) *error = MADMapError(MADCredentialProviderErrorInvalidSecret,
-												@"secret_file_permissions",
-												@"The credential file grants another identity read access.", nil);
-				return NO;
-			}
+	if (dacl == NULL) {
+		LocalFree(descriptor);
+		free(user);
+		if (error) *error = MADMapError(MADCredentialProviderErrorInvalidSecret,
+										@"secret_file_permissions",
+										@"The credential file has a null DACL.", nil);
+		return NO;
+	}
+	for (USHORT i = 0; i < dacl->AceCount; i++) {
+		ACCESS_ALLOWED_ACE *ace = NULL;
+		if (!GetAce(dacl, i, (LPVOID *)&ace)) {
+			LocalFree(descriptor);
+			free(user);
+			if (error) *error = MADMapError(MADCredentialProviderErrorInvalidSecret,
+											@"secret_file_permissions",
+											@"The credential file ACL could not be inspected.", nil);
+			return NO;
+		}
+		if (ace->Header.AceType == ACCESS_DENIED_ACE_TYPE) continue;
+		if (ace->Header.AceType != ACCESS_ALLOWED_ACE_TYPE) {
+			LocalFree(descriptor);
+			free(user);
+			if (error) *error = MADMapError(MADCredentialProviderErrorInvalidSecret,
+											@"secret_file_permissions",
+											@"The credential file ACL contains an unsupported entry.", nil);
+			return NO;
+		}
+		PSID sid = (PSID)&ace->SidStart;
+		BOOL trusted = EqualSid(sid, user->User.Sid)
+					|| IsWellKnownSid(sid, WinLocalSystemSid)
+					|| IsWellKnownSid(sid, WinBuiltinAdministratorsSid);
+		BOOL reads = (ace->Mask & (FILE_READ_DATA | FILE_ALL_ACCESS | GENERIC_READ)) != 0;
+		if (!trusted && reads) {
+			LocalFree(descriptor);
+			free(user);
+			if (error) *error = MADMapError(MADCredentialProviderErrorInvalidSecret,
+											@"secret_file_permissions",
+											@"The credential file grants another identity read access.", nil);
+			return NO;
 		}
 	}
 	LocalFree(descriptor);
@@ -368,6 +390,13 @@ static MADMapFileState MADMapWindowsInspectAndRead(NSString *path, NSData **data
 		if (error) *error = MADMapError(MADCredentialProviderErrorInvalidSecret,
 										@"secret_file_not_regular",
 										@"The credential path is not a regular file.", nil);
+		return MADMapFileStateInvalid;
+	}
+	if (information.nNumberOfLinks > 1) {
+		CloseHandle(handle);
+		if (error) *error = MADMapError(MADCredentialProviderErrorInvalidSecret,
+										@"secret_file_hard_link",
+										@"The credential file has an unexpected hard link.", nil);
 		return MADMapFileStateInvalid;
 	}
 	unsigned long long size = ((unsigned long long)information.nFileSizeHigh << 32) | information.nFileSizeLow;
@@ -495,21 +524,26 @@ static MADMapFileState MADMapReadFile(NSString *path, NSData **data, NSError **e
 		return @"credential_directory_not_directory";
 	}
 #else
-	NSFileManager *fileManager = [NSFileManager defaultManager];
-	BOOL isDirectory = NO;
-	if (![fileManager fileExistsAtPath:self.credentialDirectory isDirectory:&isDirectory]) {
-		return @"credential_directory_missing";
-	}
-	if (!isDirectory) {
-		return @"credential_directory_not_directory";
-	}
 	wchar_t *wide = MADMapWindowsPath(self.credentialDirectory);
 	if (wide == NULL) return @"credential_directory_unreadable";
-	DWORD attributes = GetFileAttributesW(wide);
+	HANDLE handle = CreateFileW(wide, GENERIC_READ | READ_CONTROL,
+								FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+								NULL, OPEN_EXISTING,
+								FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT, NULL);
 	free(wide);
-	if (attributes == INVALID_FILE_ATTRIBUTES) return @"credential_directory_unreadable";
-	if (attributes & FILE_ATTRIBUTE_REPARSE_POINT) return @"credential_directory_symlink";
-	if (!(attributes & FILE_ATTRIBUTE_DIRECTORY)) return @"credential_directory_not_directory";
+	if (handle == INVALID_HANDLE_VALUE) {
+		DWORD status = GetLastError();
+		return (status == ERROR_FILE_NOT_FOUND || status == ERROR_PATH_NOT_FOUND)
+			? @"credential_directory_missing" : @"credential_directory_unreadable";
+	}
+	BY_HANDLE_FILE_INFORMATION information = {0};
+	BOOL inspected = GetFileInformationByHandle(handle, &information);
+	BOOL private = inspected && MADMapWindowsPrivateSecurity(handle, NULL);
+	CloseHandle(handle);
+	if (!inspected) return @"credential_directory_unreadable";
+	if (information.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) return @"credential_directory_symlink";
+	if (!(information.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)) return @"credential_directory_not_directory";
+	if (!private) return @"credential_directory_permissions";
 #endif
 	return nil;
 }
