@@ -847,6 +847,42 @@
         }
       }
     },
+    "%1$lu unsaved report(s) can be recovered. The most recent is \"%2$@\", last changed %3$@. The original documents were not modified.": {
+      "comment": "Recovery prompt detail.",
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Wiederherstellbar: %1$lu Bericht(e) mit ungespeicherten Änderungen. Der neueste ist \"%2$@\", zuletzt geändert %3$@. Die Originaldokumente wurden nicht verändert."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Se puede recuperar %1$lu informe(s) sin guardar. El más reciente es \"%2$@\", modificado por última vez el %3$@. Los documentos originales no se modificaron."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "未保存のレポートを %1$lu 件復元できます。最新は「%2$@」、最終変更 %3$@。元のドキュメントは変更されていません。"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Há %1$lu relatório(s) não salvo(s) para recuperar. O mais recente é \"%2$@\", alterado pela última vez em %3$@. Os documentos originais não foram modificados."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "可恢复 %1$lu 个未保存的报表。最近的是“%2$@”，最后更改于 %3$@。原始文档未被修改。"
+          }
+        }
+      }
+    },
     "%1$lu · %2$.0fpt%3$@": {
       "comment": "Band size summary: element count, height in points, and an optional form-feed glyph. %3$@ may be empty.",
       "extractionState": "manual",
@@ -915,6 +951,42 @@
           "stringUnit": {
             "state": "translated",
             "value": "%@ MB"
+          }
+        }
+      }
+    },
+    "%@; a report cannot represent NaN or infinity.": {
+      "comment": "Non-finite value detail.",
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@; ein Bericht kann NaN oder Unendlich nicht darstellen."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@; un informe no puede representar NaN o infinito."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@。レポートは NaN や無限大を表現できません。"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@; um relatório não pode representar NaN ou infinito."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@；报表无法表示 NaN 或无穷大。"
           }
         }
       }
@@ -2283,6 +2355,42 @@
           "stringUnit": {
             "state": "translated",
             "value": "%lu 页"
+          }
+        }
+      }
+    },
+    "%lu unsaved report(s) can be recovered. The original documents were not modified.": {
+      "comment": "Defined as a Stage 2 recovery or automatic-save string.",
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%lu ungesicherte Berichte können wiederhergestellt werden. Die Originaldokumente wurden nicht geändert."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Se pueden recuperar %lu informes sin guardar. Los documentos originales no se modificaron."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "未保存のレポートを %lu 件復元できます。元の書類は変更されていません。"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%lu relatórios não salvos podem ser recuperados. Os documentos originais não foram modificados."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "可以恢复 %lu 份未保存的报告。原始文稿未被修改。"
           }
         }
       }
@@ -11071,6 +11179,42 @@
         }
       }
     },
+    "Decide Later": {
+      "comment": "Recovery prompt: leave the checkpoints for later.",
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Später entscheiden"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Decidir más tarde"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "後で決定"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Decidir depois"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "稍后决定"
+          }
+        }
+      }
+    },
     "Decimal": {
       "comment": "Date data type.",
       "extractionState": "manual",
@@ -11936,6 +12080,42 @@
           "stringUnit": {
             "state": "translated",
             "value": "取消下划线"
+          }
+        }
+      }
+    },
+    "Discard": {
+      "comment": "Recovery prompt: discard the checkpoints.",
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Verwerfen"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Descartar"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "破棄"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Descartar"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "丢弃"
           }
         }
       }
@@ -23022,6 +23202,42 @@
         }
       }
     },
+    "No recovery session is open.": {
+      "comment": "Defined as a Stage 2 recovery or automatic-save string.",
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Es ist keine Wiederherstellungssitzung geöffnet."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No hay ninguna sesión de recuperación abierta."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "復元セッションが開かれていません。"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Nenhuma sessão de recuperação está aberta."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "没有打开的恢复会话。"
+          }
+        }
+      }
+    },
     "No report layout; showing %lu cached rows.": {
       "comment": "Viewer status line when a node with no elements is shown as a row grid. %lu is the row count.",
       "extractionState": "manual",
@@ -26317,6 +26533,150 @@
         }
       }
     },
+    "Recover": {
+      "comment": "Recovery prompt: recover the checkpoints.",
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Wiederherstellen"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Recuperar"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "復元"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Recuperar"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "恢复"
+          }
+        }
+      }
+    },
+    "Recover unsaved reports?": {
+      "comment": "Recovery prompt title.",
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ungespeicherte Berichte wiederherstellen?"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "¿Recuperar informes no guardados?"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "未保存のレポートを復元しますか？"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Recuperar relatórios não salvos?"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "恢复未保存的报表？"
+          }
+        }
+      }
+    },
+    "Recovered unsaved work": {
+      "comment": "Defined as a Stage 2 recovery or automatic-save string.",
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Wiederhergestellte ungesicherte Arbeit"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Trabajo sin guardar recuperado"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "復元された未保存の作業"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Trabalho não salvo recuperado"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已恢复的未保存工作"
+          }
+        }
+      }
+    },
+    "Recovery unavailable: %@": {
+      "comment": "Defined as a Stage 2 recovery or automatic-save string.",
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Wiederherstellung nicht verfügbar: %@"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Recuperación no disponible: %@"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "復元を利用できません: %@"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Recuperação indisponível: %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "恢复不可用：%@"
+          }
+        }
+      }
+    },
     "Redo": {
       "comment": "Edit menu item that redoes the last undone change.",
       "extractionState": "manual",
@@ -28614,6 +28974,42 @@
           "stringUnit": {
             "state": "translated",
             "value": "存储凭据"
+          }
+        }
+      }
+    },
+    "Save Named Documents Automatically": {
+      "comment": "Defined as a Stage 2 recovery or automatic-save string.",
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Benannte Dokumente automatisch sichern"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Guardar automáticamente los documentos con nombre"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "名前付き書類を自動的に保存"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Salvar automaticamente documentos nomeados"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "自动保存已命名的文稿"
           }
         }
       }
@@ -32134,6 +32530,42 @@
         }
       }
     },
+    "The composed result contains a non-finite number.": {
+      "comment": "Non-finite composed result.",
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Das zusammengesetzte Ergebnis enthält eine nicht endliche Zahl."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "El resultado compuesto contiene un número no finito."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "合成結果に非有限の数値が含まれています。"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "O resultado composto contém um número não finito."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "组合结果包含非有限数字。"
+          }
+        }
+      }
+    },
     "The composition graph could not be ordered.": {
       "comment": "Composition ordering failure.",
       "extractionState": "manual",
@@ -33410,6 +33842,78 @@
         }
       }
     },
+    "The recovery session could not be opened.": {
+      "comment": "Defined as a Stage 2 recovery or automatic-save string.",
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Die Wiederherstellungssitzung konnte nicht geöffnet werden."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No se pudo abrir la sesión de recuperación."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "復元セッションを開けませんでした。"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Não foi possível abrir a sessão de recuperação."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无法打开恢复会话。"
+          }
+        }
+      }
+    },
+    "The recovery session is in use by another process.": {
+      "comment": "Defined as a Stage 2 recovery or automatic-save string.",
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Die Wiederherstellungssitzung wird von einem anderen Prozess verwendet."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Otro proceso está usando la sesión de recuperación."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "復元セッションは別のプロセスで使用されています。"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "A sessão de recuperação está em uso por outro processo."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "另一个进程正在使用恢复会话。"
+          }
+        }
+      }
+    },
     "The refresh result could not be prepared.": {
       "comment": "The staged refresh table could not be created.",
       "extractionState": "manual",
@@ -33554,6 +34058,78 @@
         }
       }
     },
+    "The report changed on disk. Automatic saving is paused; save a copy or reopen the report.": {
+      "comment": "Defined as a Stage 2 recovery or automatic-save string.",
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Der Bericht wurde auf dem Datenträger geändert. Das automatische Sichern ist pausiert; sichern Sie eine Kopie oder öffnen Sie den Bericht erneut."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "El informe cambió en el disco. El guardado automático está en pausa; guarde una copia o vuelva a abrir el informe."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "レポートがディスク上で変更されました。自動保存は一時停止しています。コピーを保存するか、レポートを再度開いてください。"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "O relatório mudou no disco. O salvamento automático está pausado; salve uma cópia ou reabra o relatório."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "报告已在磁盘上更改。自动保存已暂停；请存储副本或重新打开报告。"
+          }
+        }
+      }
+    },
+    "The report contains a non-finite number.": {
+      "comment": "Non-finite refresh value.",
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Der Bericht enthält eine nicht endliche Zahl."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "El informe contiene un número no finito."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "レポートに非有限の数値が含まれています。"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "O relatório contém um número não finito."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "报表包含非有限数字。"
+          }
+        }
+      }
+    },
     "The server validated the statement.": {
       "comment": "Localized UI string.",
       "extractionState": "manual",
@@ -33694,6 +34270,42 @@
           "stringUnit": {
             "state": "translated",
             "value": "源 '%@' 需要凭据，但未提供。"
+          }
+        }
+      }
+    },
+    "The source contains a non-finite number.": {
+      "comment": "Non-finite composed source value.",
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Die Quelle enthält eine nicht endliche Zahl."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "El origen contiene un número no finito."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ソースに非有限の数値が含まれています。"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "A fonte contém um número não finito."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "数据源包含非有限数字。"
           }
         }
       }
@@ -35173,6 +35785,42 @@
           "stringUnit": {
             "state": "translated",
             "value": "未知的导出格式 '%@'。"
+          }
+        }
+      }
+    },
+    "Untitled": {
+      "comment": "An unnamed report.",
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ohne Titel"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Sin título"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "名称未設定"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Sem título"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "未命名"
           }
         }
       }
@@ -37619,402 +38267,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "⇄ 交换方向"
-          }
-        }
-      }
-    },
-    "Recover unsaved reports?": {
-      "comment": "Recovery prompt title.",
-      "extractionState": "manual",
-      "localizations": {
-        "de": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Ungespeicherte Berichte wiederherstellen?"
-          }
-        },
-        "es": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "¿Recuperar informes no guardados?"
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "未保存のレポートを復元しますか？"
-          }
-        },
-        "pt-BR": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Recuperar relatórios não salvos?"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "恢复未保存的报表？"
-          }
-        }
-      }
-    },
-    "%1$lu unsaved report(s) can be recovered. The most recent is \"%2$@\", last changed %3$@. The original documents were not modified.": {
-      "comment": "Recovery prompt detail.",
-      "extractionState": "manual",
-      "localizations": {
-        "de": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Wiederherstellbar: %1$lu Bericht(e) mit ungespeicherten Änderungen. Der neueste ist \"%2$@\", zuletzt geändert %3$@. Die Originaldokumente wurden nicht verändert."
-          }
-        },
-        "es": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Se puede recuperar %1$lu informe(s) sin guardar. El más reciente es \"%2$@\", modificado por última vez el %3$@. Los documentos originales no se modificaron."
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "未保存のレポートを %1$lu 件復元できます。最新は「%2$@」、最終変更 %3$@。元のドキュメントは変更されていません。"
-          }
-        },
-        "pt-BR": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Há %1$lu relatório(s) não salvo(s) para recuperar. O mais recente é \"%2$@\", alterado pela última vez em %3$@. Os documentos originais não foram modificados."
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "可恢复 %1$lu 个未保存的报表。最近的是“%2$@”，最后更改于 %3$@。原始文档未被修改。"
-          }
-        }
-      }
-    },
-    "Untitled": {
-      "comment": "An unnamed report.",
-      "extractionState": "manual",
-      "localizations": {
-        "de": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Ohne Titel"
-          }
-        },
-        "es": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Sin título"
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "名称未設定"
-          }
-        },
-        "pt-BR": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Sem título"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "未命名"
-          }
-        }
-      }
-    },
-    "Recover": {
-      "comment": "Recovery prompt: recover the checkpoints.",
-      "extractionState": "manual",
-      "localizations": {
-        "de": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Wiederherstellen"
-          }
-        },
-        "es": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Recuperar"
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "復元"
-          }
-        },
-        "pt-BR": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Recuperar"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "恢复"
-          }
-        }
-      }
-    },
-    "Discard": {
-      "comment": "Recovery prompt: discard the checkpoints.",
-      "extractionState": "manual",
-      "localizations": {
-        "de": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Verwerfen"
-          }
-        },
-        "es": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Descartar"
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "破棄"
-          }
-        },
-        "pt-BR": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Descartar"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "丢弃"
-          }
-        }
-      }
-    },
-    "Decide Later": {
-      "comment": "Recovery prompt: leave the checkpoints for later.",
-      "extractionState": "manual",
-      "localizations": {
-        "de": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Später entscheiden"
-          }
-        },
-        "es": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Decidir más tarde"
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "後で決定"
-          }
-        },
-        "pt-BR": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Decidir depois"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "稍后决定"
-          }
-        }
-      }
-    },
-    "No recovery session is open.": {
-      "comment": "Error: a recovery checkpoint was requested with no session.",
-      "extractionState": "manual",
-      "localizations": {
-        "de": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Es ist keine Wiederherstellungssitzung geöffnet."
-          }
-        },
-        "es": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "No hay ninguna sesión de recuperación abierta."
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "開いているリカバリセッションがありません。"
-          }
-        },
-        "pt-BR": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Nenhuma sessão de recuperação está aberta."
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "没有打开的恢复会话。"
-          }
-        }
-      }
-    },
-    "The report contains a non-finite number.": {
-      "comment": "Non-finite refresh value.",
-      "extractionState": "manual",
-      "localizations": {
-        "de": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Der Bericht enthält eine nicht endliche Zahl."
-          }
-        },
-        "es": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "El informe contiene un número no finito."
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "レポートに非有限の数値が含まれています。"
-          }
-        },
-        "pt-BR": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "O relatório contém um número não finito."
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "报表包含非有限数字。"
-          }
-        }
-      }
-    },
-    "The source contains a non-finite number.": {
-      "comment": "Non-finite composed source value.",
-      "extractionState": "manual",
-      "localizations": {
-        "de": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Die Quelle enthält eine nicht endliche Zahl."
-          }
-        },
-        "es": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "El origen contiene un número no finito."
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "ソースに非有限の数値が含まれています。"
-          }
-        },
-        "pt-BR": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "A fonte contém um número não finito."
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "数据源包含非有限数字。"
-          }
-        }
-      }
-    },
-    "The composed result contains a non-finite number.": {
-      "comment": "Non-finite composed result.",
-      "extractionState": "manual",
-      "localizations": {
-        "de": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Das zusammengesetzte Ergebnis enthält eine nicht endliche Zahl."
-          }
-        },
-        "es": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "El resultado compuesto contiene un número no finito."
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "合成結果に非有限の数値が含まれています。"
-          }
-        },
-        "pt-BR": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "O resultado composto contém um número não finito."
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "组合结果包含非有限数字。"
-          }
-        }
-      }
-    },
-    "%@; a report cannot represent NaN or infinity.": {
-      "comment": "Non-finite value detail.",
-      "extractionState": "manual",
-      "localizations": {
-        "de": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "%@; ein Bericht kann NaN oder Unendlich nicht darstellen."
-          }
-        },
-        "es": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "%@; un informe no puede representar NaN o infinito."
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "%@。レポートは NaN や無限大を表現できません。"
-          }
-        },
-        "pt-BR": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "%@; um relatório não pode representar NaN ou infinito."
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "%@；报表无法表示 NaN 或无穷大。"
           }
         }
       }

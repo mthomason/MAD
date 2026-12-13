@@ -25,6 +25,7 @@
 NSNotificationName const MADMacDocumentDidMutateNotification = @"MADMacDocumentDidMutateNotification";
 NSNotificationName const MADMacDocumentDidRefreshNotification = @"MADMacDocumentDidRefreshNotification";
 NSNotificationName const MADMacDocumentDidSelectQueryNotification = @"MADMacDocumentDidSelectQueryNotification";
+NSString * const MADMacDocumentAutomaticSavePreferenceKey = @"MADMacAutomaticSaveNamedDocuments";
 
 @interface MADMacCredentialsOperation : MADOperation <MADOperationHoldsCredentialsProtocol>
 @property (nonatomic, strong, nullable) MADCredential *credentials;
@@ -50,6 +51,9 @@ NSNotificationName const MADMacDocumentDidSelectQueryNotification = @"MADMacDocu
 
 @end
 
+static NSString *MADMacDocumentDigest(NSURL *url);
+static BOOL MADMacDocumentURLsAreSameFile(NSURL *left, NSURL *right);
+
 @interface MADMacDocument () {
 	RptqQuery *_selectedQuery;
 	NSUInteger _selectionVersion;
@@ -67,6 +71,16 @@ NSNotificationName const MADMacDocumentDidSelectQueryNotification = @"MADMacDocu
 @property (nonatomic, strong, nullable) NSTimer *recoveryTimer;
 @property (nonatomic, strong, nullable) NSDate *lastMutatedAt;
 @property (nonatomic, strong, nullable) NSDate *dirtySince;
+/// The working-store revision the recovery directory already covers.  It is
+/// independent of -hasChanges: the in-memory flush clears that on every edit.
+@property (nonatomic) NSUInteger lastCheckpointRevision;
+@property (nonatomic) BOOL checkpointInFlight;
+@property (nonatomic, strong, readwrite, nullable) NSError *recoveryError;
+/// The saved digest at open (or the recovered session's base digest).  A save
+/// to this file is refused when the file changed underneath the session.
+@property (nonatomic, copy, nullable) NSString *sourceDigestAtOpen;
+@property (nonatomic) BOOL recoveredWorkingCopy;
+@property (nonatomic) BOOL automaticSavePaused;
 
 - (void)refreshComposedDataWithDocument:(MADHeadlessDocument *)document
 							completion:(void (^)(BOOL success, NSError * _Nullable error))completion;
@@ -80,6 +94,10 @@ NSNotificationName const MADMacDocumentDidSelectQueryNotification = @"MADMacDocu
 - (void)recoveryTimerFired:(NSTimer *)timer;
 - (BOOL)writeRecoveryCheckpoint:(NSError * _Nullable __autoreleasing *)error;
 - (void)discardRecoverySession;
+- (void)beginRecoverySessionForURL:(nullable NSURL *)url;
+- (void)applicationWillSleep:(NSNotification *)notification;
+- (void)applicationDidResignActive:(NSNotification *)notification;
+- (void)considerAutomaticSave;
 
 @end
 
@@ -92,8 +110,26 @@ NSNotificationName const MADMacDocumentDidSelectQueryNotification = @"MADMacDocu
 		_refreshQueue = [[MADOperationQueue alloc] init];
 		_refreshQueue.maxConcurrentOperationCount = 1;
 		_sourceSessionCredentials = [NSMutableDictionary dictionary];
+		[[NSUserDefaults standardUserDefaults] registerDefaults:@{ MADMacDocumentAutomaticSavePreferenceKey: @NO }];
+		// Recovery is on by default.  A checkpoint on sleep or deactivation
+		// protects the last few seconds of work even when the idle timer has not
+		// fired yet.
+		[[NSNotificationCenter defaultCenter] addObserver: self
+												 selector: @selector(applicationDidResignActive:)
+													 name: NSApplicationDidResignActiveNotification
+												   object: nil];
+		[[[NSWorkspace sharedWorkspace] notificationCenter] addObserver: self
+															   selector: @selector(applicationWillSleep:)
+																   name: NSWorkspaceWillSleepNotification
+																 object: nil];
 	}
 	return self;
+}
+
+- (void)dealloc {
+	[[NSNotificationCenter defaultCenter] removeObserver: self];
+	[[[NSWorkspace sharedWorkspace] notificationCenter] removeObserver: self];
+	[_recoveryTimer invalidate];
 }
 
 + (BOOL)autosavesInPlace {
@@ -456,6 +492,9 @@ NSNotificationName const MADMacDocumentDidSelectQueryNotification = @"MADMacDocu
 	}
 	_headlessDocument = doc;
 	_selectedQuery = nil;
+	self.sourceDigestAtOpen = MADMacDocumentDigest(url);
+	self.recoveredWorkingCopy = NO;
+	self.automaticSavePaused = NO;
 	[self rebuildSectionsLayout];
 	[self noteRecentDocumentURL:url];
 	[self updateWindowRepresentations];
@@ -478,14 +517,37 @@ originalContentsURL:(NSURL *) __unused absoluteOriginalContentsURL
 		}
 		return NO;
 	}
+	// Writing the file the session was opened from must not discard an edit made
+	// by another process.  File identity (inode or file number), not spelling,
+	// decides whether this is the source.
+	BOOL writingSource = self.fileURL != nil &&
+		([url.path.stringByStandardizingPath isEqualToString: self.fileURL.path.stringByStandardizingPath] ||
+		 MADMacDocumentURLsAreSameFile(url, self.fileURL));
+	if (writingSource && self.sourceDigestAtOpen.length > 0) {
+		NSString *current = MADMacDocumentDigest(self.fileURL);
+		if (current == nil || ![current isEqualToString: self.sourceDigestAtOpen]) {
+			if (outError != NULL) {
+				*outError = [NSError errorWithDomain:@"MADMacDocument"
+												code:17
+											userInfo:@{ NSLocalizedDescriptionKey:
+															NSLocalizedString(@"The report changed on disk since it was opened. Save a copy or reopen it before saving.",
+																			  @"Error: an explicit save found the source document changed or removed.") }];
+			}
+			return NO;
+		}
+	}
 	[_headlessDocument invalidateQueryAndModelCaches];
 	BOOL wrote = [_headlessDocument writeToURL:url reproducible:NO error:outError];
 	if (wrote) {
 		[self noteRecentDocumentURL:url];
+		self.sourceDigestAtOpen = MADMacDocumentDigest(url);
+		self.recoveredWorkingCopy = NO;
+		self.automaticSavePaused = NO;
 		// The explicit save owns the new bytes; the session covering the
-		// unsaved work is retired and a clean one follows the written file.
-		[self discardRecoverySession];
-		[self beginRecoverySession];
+		// unsaved work is retired only after a clean session for the destination
+		// exists.  A Save As must bind the checkpoint to the file it wrote, not
+		// to the old fileURL.
+		[self beginRecoverySessionForURL:url];
 	}
 	return wrote;
 }
@@ -502,6 +564,14 @@ originalContentsURL:(NSURL *) __unused absoluteOriginalContentsURL
 - (void)updateWindowRepresentations {
 	NSURL * _Nullable url = self.fileURL;
 	NSString *title = self.displayName;
+	NSString *subtitle = @"";
+	if (self.recoveryError != nil) {
+		subtitle = [NSString stringWithFormat:
+			NSLocalizedString(@"Recovery unavailable: %@", @"Window subtitle when a recovery checkpoint failed. %@ is the error."),
+			self.recoveryError.localizedDescription ?: @""];
+	} else if (self.recoveredWorkingCopy) {
+		subtitle = NSLocalizedString(@"Recovered unsaved work", @"Window subtitle for a working copy adopted from recovery.");
+	}
 	for (NSWindowController *controller in self.windowControllers) {
 		NSWindow *window = controller.window;
 		if (window == nil) continue;
@@ -510,6 +580,9 @@ originalContentsURL:(NSURL *) __unused absoluteOriginalContentsURL
 		}
 		if (title.length > 0) {
 			window.title = title;
+		}
+		if (@available(macOS 11.0, *)) {
+			window.subtitle = subtitle;
 		}
 	}
 }
@@ -1149,21 +1222,51 @@ static NSString *MADMacDocumentDigest(NSURL *url) {
 	return data != nil ? [MADSHA256 hexStringForDigest: [MADSHA256 digestOfData: data]] : nil;
 }
 
+static BOOL MADMacDocumentURLsAreSameFile(NSURL *left, NSURL *right) {
+	if (left == nil || right == nil) return NO;
+	NSDictionary *leftAttributes = [[NSFileManager defaultManager] attributesOfItemAtPath: left.path error: NULL];
+	NSDictionary *rightAttributes = [[NSFileManager defaultManager] attributesOfItemAtPath: right.path error: NULL];
+	return leftAttributes != nil && rightAttributes != nil &&
+		[leftAttributes[NSFileSystemFileNumber] isEqual: rightAttributes[NSFileSystemFileNumber]] &&
+		[leftAttributes[NSFileSystemNumber] isEqual: rightAttributes[NSFileSystemNumber]];
+}
+
 - (void)beginRecoverySession {
+	[self beginRecoverySessionForURL: self.fileURL];
+}
+
+- (void)beginRecoverySessionForURL:(nullable NSURL *)url {
 	if (_headlessDocument == nil) return;
 	if (self.recoveryStore == nil) self.recoveryStore = [MADDocumentRecoveryStore defaultStore];
-	if (self.recoverySession != nil) {
-		[self.recoveryStore discardSession: self.recoverySession error: NULL];
-	}
-	NSString *name = self.fileURL.lastPathComponent.stringByDeletingPathExtension;
+	MADDocumentRecoveryStore *store = self.recoveryStore;
+	MADRecoverySession *previous = self.recoverySession;
+	NSString *name = url.lastPathComponent.stringByDeletingPathExtension;
 	if (name.length == 0) name = NSLocalizedString(@"Untitled", @"An unnamed report.");
-	self.recoverySession = [self.recoveryStore beginSessionForDocumentURL: self.fileURL
-																	name: name
-															  baseDigest: MADMacDocumentDigest(self.fileURL)
-																   error: NULL];
+	NSString *digest = url != nil ? (self.sourceDigestAtOpen ?: MADMacDocumentDigest(url)) : nil;
+	MADRecoverySession *session = [store beginSessionForDocumentURL: url
+															   name: name
+														 baseDigest: digest
+															  error: NULL];
+	if (session == nil) {
+		self.recoveryError = [NSError errorWithDomain: MADDocumentRecoveryErrorDomain
+												 code: MADDocumentRecoveryErrorWriteFailed
+											 userInfo: @{ NSLocalizedDescriptionKey:
+															 NSLocalizedString(@"The recovery session could not be opened.",
+																				@"Error: recovery storage is unavailable.") }];
+		return;
+	}
+	self.recoverySession = session;
+	self.lastCheckpointRevision = self.managedObjectContext.changeRevision;
 	self.lastMutatedAt = nil;
 	self.dirtySince = nil;
+	self.recoveryError = nil;
+	// The new session exists before the old one is retired, so a failed begin
+	// never removes the only recoverable copy of the unsaved work.
+	if (previous != nil && ![previous.sessionID isEqualToString: session.sessionID]) {
+		[store discardSession: previous error: NULL];
+	}
 	if (self.managedObjectContext.hasChanges) [self scheduleRecoveryCheckpoint];
+	[self updateWindowRepresentations];
 }
 
 - (void)scheduleRecoveryCheckpoint {
@@ -1183,10 +1286,27 @@ static NSString *MADMacDocumentDigest(NSURL *url) {
 }
 
 - (void)recoveryTimerFired:(NSTimer *)timer {
-	if (self.managedObjectContext == nil || !self.managedObjectContext.hasChanges) {
+	RptqStoreContext *context = self.managedObjectContext;
+	if (context == nil) {
 		[timer invalidate];
 		self.recoveryTimer = nil;
 		self.dirtySince = nil;
+		return;
+	}
+	NSUInteger revision = context.changeRevision;
+	BOOL covered = self.recoverySession.checkpointURL != nil &&
+		revision == self.lastCheckpointRevision;
+	if (covered) {
+		// The checkpoint already holds this revision.  Refresh the lease so an
+		// idle editor is not mistaken for an abandoned one, then stop the timer;
+		// the next mutation restarts it.
+		if (self.recoverySession != nil) {
+			[self.recoveryStore touchSession: self.recoverySession error: NULL];
+		}
+		[timer invalidate];
+		self.recoveryTimer = nil;
+		self.dirtySince = nil;
+		[self considerAutomaticSave];
 		return;
 	}
 	NSDate *now = [NSDate date];
@@ -1209,17 +1329,44 @@ static NSString *MADMacDocumentDigest(NSURL *url) {
 																@"Error: a recovery checkpoint was requested with no session.") }];
 		return NO;
 	}
-	NSUInteger revision = self.managedObjectContext.changeRevision;
-	BOOL dirty = self.managedObjectContext.hasChanges;
-	if (!dirty && self.recoverySession.checkpointURL != nil &&
-		self.recoverySession.revision == (NSInteger)revision) {
+	RptqStoreContext *context = self.managedObjectContext;
+	NSUInteger revision = context.changeRevision;
+	if (self.recoverySession.checkpointURL != nil &&
+		revision == self.lastCheckpointRevision) {
+		[self.recoveryStore touchSession: self.recoverySession error: NULL];
 		return YES;
 	}
-	return [self.recoveryStore checkpointDocument: (id<MADRecoveryWritableDocument>)_headlessDocument
-										  session: self.recoverySession
-										 revision: (NSInteger)revision
-											dirty: dirty
-											error: error];
+	// A clean document that has never been edited has no unsaved work to keep.
+	if (self.recoverySession.checkpointURL == nil && revision == self.lastCheckpointRevision &&
+		!context.hasChanges && !self.isDocumentEdited) {
+		return YES;
+	}
+	if (self.checkpointInFlight) return YES;
+	self.checkpointInFlight = YES;
+	NSError *checkpointError = nil;
+	BOOL ok = [self.recoveryStore checkpointDocument: (id<MADRecoveryWritableDocument>)_headlessDocument
+											 session: self.recoverySession
+											revision: (NSInteger)revision
+											   dirty: self.isDocumentEdited || context.hasChanges
+											   error: &checkpointError];
+	self.checkpointInFlight = NO;
+	if (ok) {
+		self.lastCheckpointRevision = revision;
+		self.recoveryError = nil;
+		[self updateWindowRepresentations];
+		[self considerAutomaticSave];
+		return YES;
+	}
+	self.recoveryError = checkpointError;
+	// A live foreign owner is not a transient write failure; retrying would
+	// fight the other editor.  Other failures keep the timer alive and retry.
+	if (checkpointError.code == MADDocumentRecoveryErrorConflict) {
+		[self.recoveryTimer invalidate];
+		self.recoveryTimer = nil;
+	}
+	[self updateWindowRepresentations];
+	if (error) *error = checkpointError;
+	return NO;
 }
 
 - (BOOL)checkpointRecoveryNow:(NSError **)error {
@@ -1237,23 +1384,80 @@ static NSString *MADMacDocumentDigest(NSURL *url) {
 	self.dirtySince = nil;
 }
 
-- (void)adoptRecoveredSession:(MADRecoverySession *)session
-						store:(MADDocumentRecoveryStore *)store {
+- (BOOL)adoptRecoveredSession:(MADRecoverySession *)session
+						store:(MADDocumentRecoveryStore *)store
+						error:(NSError **)error {
+	MADRecoverySession *claimed = [store claimSessionWithIdentifier: session.sessionID error: error];
+	if (claimed == nil) return NO;
 	if (self.recoverySession != nil &&
-		![self.recoverySession.sessionID isEqualToString: session.sessionID]) {
+		![self.recoverySession.sessionID isEqualToString: claimed.sessionID]) {
 		[self.recoveryStore discardSession: self.recoverySession error: NULL];
 	}
 	self.recoveryStore = store;
-	self.recoverySession = session;
+	self.recoverySession = claimed;
 	// The checkpoint is the unsaved working copy of the saved document, not a new
 	// document that lives in the recovery directory.  A later save must write the
 	// original (or prompt Save As for an untitled session), never overwrite and
 	// then delete its own checkpoint.
-	self.fileURL = session.sourceURL;
-	[_headlessDocument adoptWorkingSourceURL: session.sourceURL];
+	self.fileURL = claimed.sourceURL;
+	self.sourceDigestAtOpen = claimed.baseDigest;
+	self.recoveredWorkingCopy = YES;
+	self.automaticSavePaused = NO;
+	[_headlessDocument adoptWorkingSourceURL: claimed.sourceURL];
 	[self.managedObjectContext markAllLoadedObjectsChanged];
 	[self updateChangeCount: NSChangeDone];
+	// The claimed checkpoint already contains the recovered state; further
+	// checkpoints wait for the next edit.
+	self.lastCheckpointRevision = self.managedObjectContext.changeRevision;
+	self.lastMutatedAt = [NSDate date];
+	self.dirtySince = [NSDate date];
+	self.recoveryError = nil;
 	[self scheduleRecoveryCheckpoint];
+	[self updateWindowRepresentations];
+	return YES;
+}
+
+- (void)applicationWillSleep:(NSNotification *)__unused notification {
+	if (self.recoverySession != nil &&
+		self.managedObjectContext.changeRevision != self.lastCheckpointRevision) {
+		[self writeRecoveryCheckpoint: NULL];
+	}
+}
+
+- (void)applicationDidResignActive:(NSNotification *)__unused notification {
+	if (self.recoverySession != nil &&
+		self.managedObjectContext.changeRevision != self.lastCheckpointRevision) {
+		[self writeRecoveryCheckpoint: NULL];
+	}
+}
+
+- (void)considerAutomaticSave {
+	if (![[NSUserDefaults standardUserDefaults] boolForKey: MADMacDocumentAutomaticSavePreferenceKey]) return;
+	if (self.automaticSavePaused || self.recoveredWorkingCopy) return;
+	if (self.fileURL == nil || !self.isDocumentEdited) return;
+	NSString *current = MADMacDocumentDigest(self.fileURL);
+	if (self.sourceDigestAtOpen.length > 0 &&
+		(current == nil || ![current isEqualToString: self.sourceDigestAtOpen])) {
+		// The file changed underneath the session.  Automatic saving must pause
+		// and leave the choice to the user; it never overwrites an external edit.
+		self.automaticSavePaused = YES;
+		self.recoveryError = [NSError errorWithDomain: @"MADMacDocument"
+												 code: 17
+											 userInfo: @{ NSLocalizedDescriptionKey:
+															 NSLocalizedString(@"The report changed on disk. Automatic saving is paused; save a copy or reopen the report.",
+																				@"Error: an automatic save found the document changed by another application.") }];
+		[self updateWindowRepresentations];
+		return;
+	}
+	if (![[NSFileManager defaultManager] isWritableFileAtPath: self.fileURL.path]) {
+		self.automaticSavePaused = YES;
+		return;
+	}
+	// The save path discards the recovery session only after writeToURL succeeds.
+	[self saveDocument: nil];
+	if (self.isDocumentEdited) {
+		self.automaticSavePaused = YES;
+	}
 }
 
 - (void)close {

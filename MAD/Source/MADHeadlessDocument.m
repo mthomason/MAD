@@ -341,6 +341,23 @@ static NSURL *MADHeadlessDocumentGutsURL(NSURL *documentURL) {
 	return [self archiveWorkingStoreToURL: url reproducible: NO composed: composed error: outError];
 }
 
+- (BOOL)validateCheckpointAtURL:(NSURL *)url error:(NSError **)outError {
+	MADHeadlessDocument *probe = nil;
+	@try {
+		probe = [MADHeadlessDocument documentWithContentsOfURL: url error: outError];
+	} @catch (NSException *exception) {
+		if (outError != NULL) {
+			*outError = [NSError errorWithDomain: @"MADHeadlessDocument" code: 19 userInfo: @{
+				NSLocalizedDescriptionKey: exception.reason ?: @"The checkpoint is not a readable MAD archive." }];
+		}
+		probe = nil;
+	}
+	if (probe == nil) return NO;
+	// Opening loaded the archive's portable store.  Release it now; the store
+	// removes its private extraction directory on deallocation.
+	return YES;
+}
+
 - (BOOL)workingDefinitionIsComposed {
 	RptqStoreContext *context = self.storeContext;
 	if (context == nil) return NO;

@@ -17,6 +17,10 @@ NS_ASSUME_NONNULL_BEGIN
 extern NSNotificationName const MADMacDocumentDidMutateNotification;
 extern NSNotificationName const MADMacDocumentDidRefreshNotification;
 
+/// The explicit opt-in for automatic saving of named, writable documents.  The
+/// default is NO: recovery checkpoints do not change the original file.
+extern NSString * const MADMacDocumentAutomaticSavePreferenceKey;
+
 /// Posted when `selectedQuery` changes.  Selection does not change the active workspace.
 /// Selecting a legacy leaf for the first time materializes its five structural bands --
 /// a real store mutation that is saved; selection itself has no other side effect.
@@ -126,13 +130,18 @@ extern NSNotificationName const MADMacDocumentDidSelectQueryNotification;
 /// directory, and an explicit save retires the session.
 @property (nonatomic, strong, nullable) MADRecoverySession *recoverySession;
 
-/// Adopts a recovered session and marks the document dirty so closing asks to
-/// save it.  The checkpoint itself is never overwritten by a save.
-- (void)adoptRecoveredSession:(MADRecoverySession *)session
-						store:(MADDocumentRecoveryStore *)store;
+/// Claims a recovered session and adopts it.  Returns NO with an error when
+/// another live process owns the session; the checkpoint is left untouched.
+- (BOOL)adoptRecoveredSession:(MADRecoverySession *)session
+						store:(MADDocumentRecoveryStore *)store
+						error:(NSError * _Nullable __autoreleasing *)error;
 
 /// Writes a checkpoint now when the working definition is dirty.
 - (BOOL)checkpointRecoveryNow:(NSError * _Nullable __autoreleasing *)error;
+
+/// The last recovery failure, or nil after a successful checkpoint.  A failed
+/// checkpoint retains the dirty state and is retried.
+@property (nonatomic, strong, readonly, nullable) NSError *recoveryError;
 
 /// Adopts an already-created MADHeadlessDocument (e.g., from MADMacConnectionWindowController).
 - (void)adoptHeadlessDocument:(MADHeadlessDocument *)headlessDocument;

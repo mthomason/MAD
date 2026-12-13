@@ -96,6 +96,11 @@ NS_ASSUME_NONNULL_BEGIN
 - (BOOL)writeCheckpointToURL:(NSURL *)url
 					   error:(NSError * _Nullable __autoreleasing *)error;
 
+/// Proves a staged checkpoint is a complete, reopenable MAD archive.  The
+/// recovery store calls this before publishing the checkpoint.
+- (BOOL)validateCheckpointAtURL:(NSURL *)url
+						  error:(NSError * _Nullable __autoreleasing *)error;
+
 /// Rebinds the working definition to the saved document a recovered checkpoint
 /// belongs to.  Relative source paths and an explicit save resolve against the
 /// original; the private working store is unchanged.

@@ -42,9 +42,21 @@
 #import <MADPostgres/MADDatabaseConnectionPostgres.h>
 #import <MADTdsClient/MADDatabaseConnectionSQLServer.h>
 #import <MADFoundation/MADCredential.h>
+#import <MADFoundation/MADSHA256.h>
+#import <MAD/MADDocumentRecoveryStore.h>
 #import <MADBarcodes/MADBarcodes.h>
 #import <Quartz/Quartz.h>
 #import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
+
+#include <signal.h>
+#include <sys/stat.h>
+#include <unistd.h>
+
+// The recovery checks drive the document's private session cleanup directly;
+// the user-facing path reaches it through -close and an explicit save.
+@interface MADMacDocument (MADSmokeRecovery)
+- (void)discardRecoverySession;
+@end
 
 // The document's serial refresh queue is private to MADMacDocument.  The smoke test
 // uses it to wait for a refresh to finish, not merely for its first visible effect;
@@ -1299,9 +1311,579 @@ static int MADSmokeWriteLiveReports(NSString *directory) {
 	return (mysqlOK && postgresOK && sqlServerOK) ? 0 : 1;
 }
 
+static NSString *MADSmokeDigestAtPath(NSString *path) {
+	NSData *data = path != nil ? [NSData dataWithContentsOfFile: path] : nil;
+	return data != nil ? [MADSHA256 hexStringForDigest: [MADSHA256 digestOfData: data]] : nil;
+}
+
+static void MADSmokePump(NSTimeInterval seconds) {
+	[[NSRunLoop currentRunLoop] runUntilDate: [NSDate dateWithTimeIntervalSinceNow: seconds]];
+}
+
+static BOOL MADSmokePumpUntil(BOOL (^condition)(void), NSTimeInterval timeout) {
+	NSDate *deadline = [NSDate dateWithTimeIntervalSinceNow: timeout];
+	while (!condition() && deadline.timeIntervalSinceNow > 0) {
+		[[NSRunLoop currentRunLoop] runMode: NSDefaultRunLoopMode
+								 beforeDate: [NSDate dateWithTimeIntervalSinceNow: 0.05]];
+	}
+	return condition();
+}
+
+/// A child that edits, checkpoints, ages its own lease, and then waits to be
+/// killed.  It lets the recovery suite test process death without a crash in
+/// the parent process.
+static int MADSmokeRecoveryWriter(NSString *documentPath, NSString *recoveryDirectory, NSString *markerPath) {
+	setenv("MAD_RECOVERY_DIR", recoveryDirectory.fileSystemRepresentation, 1);
+	NSError *error = nil;
+	MADMacDocument *document = [[MADMacDocument alloc] initWithContentsOfURL: [NSURL fileURLWithPath: documentPath]
+																	  ofType: @"com.everydayapps.mad"
+																	   error: &error];
+	if (document == nil) {
+		fprintf(stderr, "recovery writer: could not open %s: %s\n",
+				documentPath.UTF8String, error.localizedDescription.UTF8String);
+		return 2;
+	}
+	[document renameQuery: document.reportQuery to: @"Recovered From Crash"];
+	if (![document checkpointRecoveryNow: &error] || document.recoverySession == nil) {
+		fprintf(stderr, "recovery writer: checkpoint failed: %s\n", error.localizedDescription.UTF8String);
+		return 3;
+	}
+	NSString *sessionDirectory = [recoveryDirectory stringByAppendingPathComponent: document.recoverySession.sessionID];
+	NSString *leasePath = [sessionDirectory stringByAppendingPathComponent: @"owner.json"];
+	NSData *leaseData = [NSData dataWithContentsOfFile: leasePath];
+	NSMutableDictionary *lease = leaseData != nil
+		? [[NSJSONSerialization JSONObjectWithData: leaseData options: 0 error: NULL] mutableCopy] : nil;
+	if (lease != nil) {
+		// Ten minutes old: an idle editor's lease must not decide liveness while
+		// its process is still alive.
+		lease[@"updatedAt"] = @"2020-01-01T00:00:00Z";
+		NSData *stale = [NSJSONSerialization dataWithJSONObject: lease options: 0 error: NULL];
+		[stale writeToFile: leasePath atomically: YES];
+	}
+	NSDictionary *marker = @{ @"session": document.recoverySession.sessionID,
+							  @"revision": @(document.recoverySession.revision) };
+	NSData *markerData = [NSJSONSerialization dataWithJSONObject: marker options: 0 error: NULL];
+	[markerData writeToFile: markerPath atomically: YES];
+	while (YES) sleep(1);
+	return 0;
+}
+
+static int MADSmokeRunMad(NSString *executable, NSArray<NSString *> *arguments,
+						  NSString *directory, NSString *logName, NSString *messagesPath) {
+	NSTask *task = [[NSTask alloc] init];
+	task.launchPath = executable;
+	task.arguments = arguments;
+	task.currentDirectoryPath = directory;
+	NSPipe *pipe = [NSPipe pipe];
+	task.standardOutput = pipe;
+	task.standardError = pipe;
+	NSMutableDictionary *environment = [[[NSProcessInfo processInfo] environment] mutableCopy];
+	if (messagesPath.length > 0) environment[@"MAD_CLI_MESSAGES"] = messagesPath;
+	// The first-use path is offline; keep the vault and recovery store out of it.
+	environment[@"MAD_CONFIG_HOME"] = [directory stringByAppendingPathComponent: @"config"];
+	environment[@"MAD_RECOVERY_DIR"] = [directory stringByAppendingPathComponent: @"recovery"];
+	task.environment = environment;
+	[task launch];
+	NSData *output = [[pipe fileHandleForReading] readDataToEndOfFile];
+	[task waitUntilExit];
+	NSString *log = [[NSString alloc] initWithData: output encoding: NSUTF8StringEncoding];
+	[log writeToFile: [directory stringByAppendingPathComponent: logName]
+		  atomically: YES encoding: NSUTF8StringEncoding error: NULL];
+	return task.terminationStatus;
+}
+
+static NSString *MADSmokeColumnSuffix(NSArray<NSDictionary *> *columns, NSString *suffix, NSUInteger *index) {
+	for (NSUInteger i = 0; i < columns.count; i++) {
+		NSString *key = columns[i][@"key"];
+		if ([key isKindOfClass: [NSString class]] &&
+			([key isEqualToString: suffix] ||
+			 [key hasSuffix: [@"." stringByAppendingString: suffix]] ||
+			 [key hasSuffix: [NSString stringWithFormat: @"\"%@\"", suffix]])) {
+			if (index != NULL) *index = i;
+			return key;
+		}
+	}
+	return nil;
+}
+
+/// The Sales rows keyed by id, with the label and the exact decimal string.
+static NSDictionary<NSString *, NSDictionary *> *MADSmokeSalesRows(NSDictionary *envelope) {
+	NSArray<NSDictionary *> *columns = envelope[@"columns"];
+	NSArray<NSArray *> *rows = envelope[@"rows"];
+	if (![columns isKindOfClass: [NSArray class]] || ![rows isKindOfClass: [NSArray class]]) return nil;
+	NSUInteger idIndex = 0, labelIndex = 0, amountIndex = 0;
+	if (MADSmokeColumnSuffix(columns, @"id", &idIndex) == nil ||
+		MADSmokeColumnSuffix(columns, @"label", &labelIndex) == nil ||
+		MADSmokeColumnSuffix(columns, @"amount", &amountIndex) == nil) return nil;
+	NSMutableDictionary<NSString *, NSDictionary *> *byID = [NSMutableDictionary dictionary];
+	for (NSArray *row in rows) {
+		if (row.count <= MAX(idIndex, MAX(labelIndex, amountIndex))) return nil;
+		id identifier = row[idIndex];
+		id label = row[labelIndex];
+		id amount = row[amountIndex];
+		if (![identifier isKindOfClass: [NSString class]] && ![identifier isKindOfClass: [NSNumber class]]) return nil;
+		byID[[identifier description]] = @{ @"label": label ?: [NSNull null],
+											@"amount": amount ?: [NSNull null] };
+	}
+	return byID;
+}
+
+/// The v6 first editable report on the real AppKit path: generate a Sales.mad
+/// from the actual CLI, open it in the Designer, add a visible heading, save,
+/// close, reopen, refresh once, compare with a standalone run, and export the
+/// pinned generation after the source is gone.
+static int MADSmokeSalesFirstReport(NSString *appPath, NSString *repoRoot) {
+	NSFileManager *fm = [NSFileManager defaultManager];
+	NSString *root = [NSTemporaryDirectory() stringByAppendingPathComponent:
+		[NSString stringWithFormat: @"mad-smoke-sales-%@", NSUUID.UUID.UUIDString]];
+	NSString *evidence = [[repoRoot stringByAppendingPathComponent: @"Mac/build"]
+						  stringByAppendingPathComponent: @"smoke-evidence/sales-first-report"];
+	[fm createDirectoryAtPath: root withIntermediateDirectories: YES attributes: nil error: NULL];
+	[fm createDirectoryAtPath: evidence withIntermediateDirectories: YES attributes: nil error: NULL];
+	NSString *database = [root stringByAppendingPathComponent: @"sales.sqlite3"];
+	if (!MADSmokeRunSQLite([NSURL fileURLWithPath: database],
+						   @[@"CREATE TABLE sales(id INTEGER PRIMARY KEY, label TEXT, amount NUMERIC(12,2));",
+							 @"INSERT INTO sales VALUES (1, 'Café', 40.00);",
+							 @"INSERT INTO sales VALUES (2, NULL, 60.00);",
+							 @"INSERT INTO sales VALUES (3, '日本', 1234.50);",
+							 @"INSERT INTO sales VALUES (4, 'Zürich', 0.00);"])) {
+		fprintf(stderr, "FAIL: Sales first report: could not create the source\n");
+		return 1;
+	}
+	NSString *bindings = [root stringByAppendingPathComponent: @"sales-bindings.json"];
+	NSString *program = [root stringByAppendingPathComponent: @"sales.madql"];
+	NSString *schemaPath = [root stringByAppendingPathComponent: @"sales.schema.json"];
+	NSString *documentPath = [root stringByAppendingPathComponent: @"Sales.mad"];
+	NSDictionary *bindingsObject = @{ @"sales": @{ @"driver": @"sqlite3", @"file": @"sales.sqlite3" } };
+	[[NSJSONSerialization dataWithJSONObject: bindingsObject options: 0 error: NULL] writeToFile: bindings atomically: YES];
+	[@"MADQL 1;\nSOURCE sales;\nQUERY sales ON sales AS\n"
+	  "  SELECT s.id, s.label, s.amount FROM sales AS s ORDER BY s.id ASC;\nROOT sales;\n"
+	 writeToFile: program atomically: YES encoding: NSUTF8StringEncoding error: NULL];
+
+	NSString *mad = [appPath stringByAppendingPathComponent: @"Contents/MacOS/mad"];
+	NSString *messages = [appPath stringByAppendingPathComponent: @"Contents/Resources/Messages.json"];
+	if (![fm isExecutableFileAtPath: mad]) {
+		fprintf(stderr, "FAIL: Sales first report: the app bundle has no mad binary at %s\n", mad.UTF8String);
+		return 1;
+	}
+	if (MADSmokeRunMad(mad, @[@"sources", @"capture", @"--bindings", bindings, @"--source", @"sales",
+							  @"--out", schemaPath, @"--json"], root, @"capture.log", messages) != 0 ||
+		MADSmokeRunMad(mad, @[@"madql", @"save", program, @"--bindings", bindings,
+							  @"--snapshot", schemaPath, @"--out", documentPath, @"--json"],
+					   root, @"save.log", messages) != 0 ||
+		![fm fileExistsAtPath: documentPath]) {
+		fprintf(stderr, "FAIL: Sales first report: the actual CLI did not generate Sales.mad\n");
+		return 1;
+	}
+	// The report is complete before the Designer opens it: the source is not
+	// needed to inspect, edit, preview or save the generated document.
+	chmod(database.fileSystemRepresentation, 0000);
+	NSError *error = nil;
+	MADMacDocument *document = [[MADMacDocument alloc] initWithContentsOfURL: [NSURL fileURLWithPath: documentPath]
+																	 ofType: @"com.everydayapps.mad"
+																	  error: &error];
+	if (document == nil) {
+		chmod(database.fileSystemRepresentation, 0644);
+		fprintf(stderr, "FAIL: Sales first report: could not open the generated document: %s\n",
+				error.localizedDescription.UTF8String);
+		return 1;
+	}
+	[document makeWindowControllers];
+	MADMacWindowController *windowController = document.windowControllers.firstObject;
+	NSWindow *window = windowController.window;
+	[NSApp setActivationPolicy: NSApplicationActivationPolicyRegular];
+	[NSApp activateIgnoringOtherApps: YES];
+	[window makeKeyAndOrderFront: nil];
+	[windowController switchToWorkspaceTab: MADMacWorkspaceTabDesigner];
+	MADMacDesignerViewController *designer = windowController.designerViewController;
+	[designer reloadFromDocument];
+	RptqDocumentSection *header = nil;
+	for (RptqDocumentSection *section in [document orderedSections]) {
+		if ((MADDocumentSectionType)section.type == MADDocumentSectionTypeReportHeader) {
+			header = section;
+			break;
+		}
+	}
+	if (header == nil) {
+		fprintf(stderr, "FAIL: Sales first report: the generated layout has no report header\n");
+		chmod(database.fileSystemRepresentation, 0644);
+		return 1;
+	}
+	RptqDocumentElementLabel *heading = [designer addStaticLabelInSection: header atPoint: NSMakePoint(12.0, 6.0)];
+	heading.text = @"Sales by Region";
+	[heading setSizeWidth: 220.0f height: 18.0f];
+	heading.fontsize = 14;
+	[document notifyDocumentMutated];
+	[designer reloadFromDocument];
+	MADSmokePump(0.5);
+	MADSmokeWriteWindowSnapshots(window, evidence, @"01-sales-designer-edited");
+	if (![document writeToURL: [NSURL fileURLWithPath: documentPath]
+					   ofType: @"com.everydayapps.mad"
+			 forSaveOperation: NSSaveOperation
+		  originalContentsURL: nil
+						error: &error]) {
+		fprintf(stderr, "FAIL: Sales first report: explicit save failed: %s\n", error.localizedDescription.UTF8String);
+		chmod(database.fileSystemRepresentation, 0644);
+		return 1;
+	}
+	[document updateChangeCount: NSChangeCleared];
+	[document close];
+	[windowController close];
+
+	MADMacDocument *reopened = [[MADMacDocument alloc] initWithContentsOfURL: [NSURL fileURLWithPath: documentPath]
+																	 ofType: @"com.everydayapps.mad"
+																	  error: &error];
+	if (reopened == nil) {
+		fprintf(stderr, "FAIL: Sales first report: saved Sales.mad did not reopen: %s\n",
+				error.localizedDescription.UTF8String);
+		chmod(database.fileSystemRepresentation, 0644);
+		return 1;
+	}
+	[reopened makeWindowControllers];
+	MADMacWindowController *reopenedController = reopened.windowControllers.firstObject;
+	[reopenedController switchToWorkspaceTab: MADMacWorkspaceTabDesigner];
+	MADMacDesignerViewController *reopenedDesigner = reopenedController.designerViewController;
+	[reopenedDesigner reloadFromDocument];
+	MADSmokePump(0.5);
+	MADSmokeWriteWindowSnapshots(reopenedController.window, evidence, @"02-sales-designer-reopened");
+	BOOL headingSurvived = NO;
+	RptqStoreContext *context = reopened.managedObjectContext;
+	for (NSString *entity in @[NSStringFromClass([RptqDocumentElementLabel class]),
+							   NSStringFromClass([RptqDocumentElement class])]) {
+		for (RptqObject *element in [context objectsForEntity: entity]) {
+			id text = [element valueForKey: @"text"];
+			if ([text isKindOfClass: [NSString class]] && [text isEqualToString: @"Sales by Region"]) headingSurvived = YES;
+		}
+	}
+	NSUInteger boundFields = 0;
+	for (RptqDocumentSection *section in [reopened orderedSections]) {
+		for (RptqDocumentSectionRows *row in section.hasRows) {
+			for (RptqDocumentElement *element in row.hasObjects) {
+				if ([element isKindOfClass: [RptqDocumentElementLabelDataField class]]) boundFields++;
+			}
+		}
+	}
+	if (!headingSurvived || boundFields < 3) {
+		fprintf(stderr, "FAIL: Sales first report: reopen lost the heading or field bindings (heading=%d fields=%lu)\n",
+				headingSurvived, (unsigned long)boundFields);
+		chmod(database.fileSystemRepresentation, 0644);
+		return 1;
+	}
+	if (![reopened writeToURL: [NSURL fileURLWithPath: documentPath]
+					   ofType: @"com.everydayapps.mad"
+			 forSaveOperation: NSSaveOperation
+		  originalContentsURL: nil
+						error: &error]) {
+		fprintf(stderr, "FAIL: Sales first report: the reopened heading could not be saved: %s\n",
+				error.localizedDescription.UTF8String);
+		chmod(database.fileSystemRepresentation, 0644);
+		return 1;
+	}
+	[reopened updateChangeCount: NSChangeCleared];
+
+	// Reconnect once, refresh once, and compare the rows with a standalone run.
+	chmod(database.fileSystemRepresentation, 0644);
+	__block BOOL refreshed = NO;
+	__block NSError *refreshError = nil;
+	[reopened refreshDataWithPassword: nil completion: ^(BOOL success, NSError *refreshFailure) {
+		refreshed = success;
+		refreshError = refreshFailure;
+	}];
+	NSDate *deadline = [NSDate dateWithTimeIntervalSinceNow: 60.0];
+	while (!refreshed && refreshError == nil && deadline.timeIntervalSinceNow > 0) {
+		[[NSRunLoop currentRunLoop] runMode: NSDefaultRunLoopMode
+								 beforeDate: [NSDate dateWithTimeIntervalSinceNow: 0.05]];
+	}
+	if (!refreshed) {
+		fprintf(stderr, "FAIL: Sales first report: refresh failed: %s\n",
+				refreshError.localizedDescription.UTF8String ?: "timed out");
+		return 1;
+	}
+	NSString *referencePath = [root stringByAppendingPathComponent: @"reference.json"];
+	NSString *resultPath = [root stringByAppendingPathComponent: @"result.json"];
+	if (MADSmokeRunMad(mad, @[@"run", program, @"--bindings", bindings, @"--format", @"json",
+							  @"--out", referencePath], root, @"run.log", messages) != 0 ||
+		MADSmokeRunMad(mad, @[@"result", documentPath, @"--json", @"--out", resultPath],
+					   root, @"result.log", messages) != 0) {
+		fprintf(stderr, "FAIL: Sales first report: the reference or document result did not run\n");
+		return 1;
+	}
+	NSDictionary *referenceJSON = [NSJSONSerialization JSONObjectWithData: [NSData dataWithContentsOfFile: referencePath]
+																  options: 0 error: NULL];
+	NSDictionary *resultJSON = [NSJSONSerialization JSONObjectWithData: [NSData dataWithContentsOfFile: resultPath]
+															   options: 0 error: NULL];
+	NSDictionary *referenceRows = MADSmokeSalesRows(referenceJSON);
+	NSDictionary *documentRows = MADSmokeSalesRows(resultJSON);
+	if (referenceRows == nil || documentRows == nil || ![referenceRows isEqualToDictionary: documentRows] ||
+		referenceRows.count != 4) {
+		fprintf(stderr, "FAIL: Sales first report: rows differ from the standalone run (ref=%s doc=%s)\n",
+				referenceRows.description.UTF8String, documentRows.description.UTF8String);
+		return 1;
+	}
+	// Export the pinned generation with the source gone; no second source read.
+	NSString *away = [database stringByAppendingString: @".away"];
+	[fm moveItemAtPath: database toPath: away error: NULL];
+	NSString *htmlPath = [evidence stringByAppendingPathComponent: @"03-sales-pinned.html"];
+	NSString *csvPath = [evidence stringByAppendingPathComponent: @"03-sales-pinned.csv"];
+	BOOL htmlOK = [reopened exportToURL: [NSURL fileURLWithPath: htmlPath] format: @"html" error: &error];
+	BOOL csvOK = [reopened exportToURL: [NSURL fileURLWithPath: csvPath] format: @"csv" error: &error];
+	[fm moveItemAtPath: away toPath: database error: NULL];
+	if (!htmlOK || !csvOK) {
+		fprintf(stderr, "FAIL: Sales first report: the pinned export needed the source: %s\n",
+				error.localizedDescription.UTF8String);
+		return 1;
+	}
+	NSString *html = [NSString stringWithContentsOfFile: htmlPath encoding: NSUTF8StringEncoding error: NULL];
+	NSString *csv = [NSString stringWithContentsOfFile: csvPath encoding: NSUTF8StringEncoding error: NULL];
+	if (![html containsString: @"Sales by Region"] || ![csv containsString: @"Café"] ||
+		![csv containsString: @"40.00"] || ![csv containsString: @"1234.50"] ||
+		![csv containsString: @"Zürich"]) {
+		fprintf(stderr, "FAIL: Sales first report: the pinned export lost the heading or values\n");
+		return 1;
+	}
+	[reopened updateChangeCount: NSChangeCleared];
+	[reopened close];
+	[reopenedController close];
+	printf("PASS: Sales first report: CLI-generated Sales.mad, AppKit heading edit, explicit save/reopen, one refresh, 4 rows matching the standalone run, pinned export without the source; evidence %s\n",
+		   evidence.UTF8String);
+	return 0;
+}
+
+/// The AppKit recovery contract: the idle timer checkpoints even though the
+/// working-store flush cleared `hasChanges`; a checkpoint is not rewritten for
+/// an unchanged revision; an external edit blocks a save; an explicit save
+/// retires the session; and a killed editor's checkpoint is recovered once and
+/// claimed.
+static int MADSmokeRecoverySuite(NSString *repoRoot) {
+	NSFileManager *fm = [NSFileManager defaultManager];
+	NSString *root = [NSTemporaryDirectory() stringByAppendingPathComponent:
+		[NSString stringWithFormat: @"mad-smoke-recovery-suite-%@", NSUUID.UUID.UUIDString]];
+	NSString *recoveryDirectory = [root stringByAppendingPathComponent: @"recovery"];
+	[fm createDirectoryAtPath: root withIntermediateDirectories: YES attributes: nil error: NULL];
+	setenv("MAD_RECOVERY_DIR", recoveryDirectory.fileSystemRepresentation, 1);
+	NSString *fixture = [repoRoot stringByAppendingPathComponent: @"CLI/Fixtures/London.portable.mad"];
+	if (![fm fileExistsAtPath: fixture]) {
+		fprintf(stderr, "FAIL: recovery suite needs %s\n", fixture.UTF8String);
+		return 1;
+	}
+
+	// 1. The idle checkpoint path.  The edit is flushed into the working store
+	// immediately, so only an independent revision can prove it is unsaved.
+	NSString *probePath = [root stringByAppendingPathComponent: @"Recovery Probe.mad"];
+	[fm copyItemAtPath: fixture toPath: probePath error: NULL];
+	NSString *originalDigest = MADSmokeDigestAtPath(probePath);
+	NSError *error = nil;
+	MADMacDocument *document = [[MADMacDocument alloc] initWithContentsOfURL: [NSURL fileURLWithPath: probePath]
+																	 ofType: @"com.everydayapps.mad"
+																	  error: &error];
+	if (document == nil) {
+		fprintf(stderr, "FAIL: recovery suite could not open the probe: %s\n", error.localizedDescription.UTF8String);
+		return 1;
+	}
+	[document renameQuery: document.reportQuery to: @"Recovery Rename One"];
+	MADSmokePump(6.5);
+	if (document.recoverySession == nil || document.recoverySession.checkpointURL == nil ||
+		document.recoverySession.revision <= 0) {
+		fprintf(stderr, "FAIL: the idle timer did not checkpoint the flushed edit (session=%s checkpoint=%s revision=%ld)\n",
+				document.recoverySession.sessionID.UTF8String ?: "nil",
+				document.recoverySession.checkpointURL.path.UTF8String ?: "nil",
+				(long)document.recoverySession.revision);
+		return 1;
+	}
+	NSString *firstCheckpointDigest = MADSmokeDigestAtPath(document.recoverySession.checkpointURL.path);
+	NSInteger firstRevision = document.recoverySession.revision;
+	MADSmokePump(6.0);
+	if (firstCheckpointDigest == nil ||
+		![firstCheckpointDigest isEqualToString: MADSmokeDigestAtPath(document.recoverySession.checkpointURL.path)]) {
+		fprintf(stderr, "FAIL: an unchanged dirty session rewrote its checkpoint\n");
+		return 1;
+	}
+	if (![MADSmokeDigestAtPath(probePath) isEqualToString: originalDigest]) {
+		fprintf(stderr, "FAIL: checkpointing changed the original document\n");
+		return 1;
+	}
+
+	// 2. Another edit advances the revision and produces a new checkpoint.
+	[document renameQuery: document.reportQuery to: @"Recovery Rename Two"];
+	MADSmokePump(6.5);
+	NSString *secondCheckpointDigest = MADSmokeDigestAtPath(document.recoverySession.checkpointURL.path);
+	if (document.recoverySession.revision <= firstRevision || secondCheckpointDigest == nil ||
+		[secondCheckpointDigest isEqualToString: firstCheckpointDigest]) {
+		fprintf(stderr, "FAIL: a second edit did not produce a newer checkpoint (revision=%ld)\n",
+				(long)document.recoverySession.revision);
+		return 1;
+	}
+
+	// 3. An external change blocks a save and leaves the external bytes alone.
+	NSData *externalBytes = [NSData dataWithContentsOfFile: probePath];
+	NSMutableData *changedBytes = [externalBytes mutableCopy];
+	const uint8_t sentinel = 0x00;
+	[changedBytes appendBytes: &sentinel length: 1];
+	[changedBytes writeToFile: probePath atomically: YES];
+	NSString *externalDigest = MADSmokeDigestAtPath(probePath);
+	NSError *saveError = nil;
+	BOOL saved = [document writeToURL: [NSURL fileURLWithPath: probePath]
+							   ofType: @"com.everydayapps.mad"
+					 forSaveOperation: NSSaveOperation
+				  originalContentsURL: nil
+								error: &saveError];
+	if (saved || saveError.code != 17 || ![MADSmokeDigestAtPath(probePath) isEqualToString: externalDigest]) {
+		fprintf(stderr, "FAIL: a save overwrote an externally changed document (saved=%d code=%ld)\n",
+				saved, (long)saveError.code);
+		return 1;
+	}
+	[document discardRecoverySession];
+
+	// 4. An explicit save moves the working definition to the file and retires
+	// the recovery session that covered it.
+	NSString *savePath = [root stringByAppendingPathComponent: @"Save Probe.mad"];
+	[fm copyItemAtPath: fixture toPath: savePath error: NULL];
+	NSString *saveOriginalDigest = MADSmokeDigestAtPath(savePath);
+	MADMacDocument *saveDocument = [[MADMacDocument alloc] initWithContentsOfURL: [NSURL fileURLWithPath: savePath]
+																		 ofType: @"com.everydayapps.mad"
+																		  error: &error];
+	if (saveDocument == nil) return 1;
+	[saveDocument renameQuery: saveDocument.reportQuery to: @"Saved Heading"];
+	MADSmokePump(6.5);
+	NSString *oldSessionID = saveDocument.recoverySession.sessionID;
+	if (![saveDocument writeToURL: [NSURL fileURLWithPath: savePath]
+						   ofType: @"com.everydayapps.mad"
+				 forSaveOperation: NSSaveOperation
+			  originalContentsURL: nil
+							error: &error]) {
+		fprintf(stderr, "FAIL: the explicit save failed: %s\n", error.localizedDescription.UTF8String);
+		return 1;
+	}
+	if ([MADSmokeDigestAtPath(savePath) isEqualToString: saveOriginalDigest] ||
+		[saveDocument.recoverySession.sessionID isEqualToString: oldSessionID]) {
+		fprintf(stderr, "FAIL: the explicit save did not write the file or retire the session\n");
+		return 1;
+	}
+	MADMacDocument *reopened = [[MADMacDocument alloc] initWithContentsOfURL: [NSURL fileURLWithPath: savePath]
+																	 ofType: @"com.everydayapps.mad"
+																	  error: &error];
+	if (reopened == nil || ![reopened.reportQuery.name isEqualToString: @"Saved Heading"]) {
+		fprintf(stderr, "FAIL: the saved heading did not survive reopen\n");
+		return 1;
+	}
+	[reopened discardRecoverySession];
+	[saveDocument discardRecoverySession];
+
+	// The explicit automatic-save preference is off by default; when enabled it
+	// saves a named, writable document after the idle checkpoint, and only then.
+	NSString *autoPath = [root stringByAppendingPathComponent: @"Auto Save Probe.mad"];
+	[fm copyItemAtPath: fixture toPath: autoPath error: NULL];
+	NSString *autoOriginalDigest = MADSmokeDigestAtPath(autoPath);
+	MADMacDocument *autoDocument = [[MADMacDocument alloc] initWithContentsOfURL: [NSURL fileURLWithPath: autoPath]
+																		ofType: @"com.everydayapps.mad"
+																		 error: &error];
+	if (autoDocument == nil) {
+		fprintf(stderr, "FAIL: automatic save probe did not open\n");
+		return 1;
+	}
+	[[NSUserDefaults standardUserDefaults] setBool: NO forKey: MADMacDocumentAutomaticSavePreferenceKey];
+	[autoDocument renameQuery: autoDocument.reportQuery to: @"Automatic Save Off"];
+	MADSmokePump(6.5);
+	if (![MADSmokeDigestAtPath(autoPath) isEqualToString: autoOriginalDigest]) {
+		fprintf(stderr, "FAIL: automatic saving wrote the file with the preference off\n");
+		return 1;
+	}
+	[[NSUserDefaults standardUserDefaults] setBool: YES forKey: MADMacDocumentAutomaticSavePreferenceKey];
+	[autoDocument renameQuery: autoDocument.reportQuery to: @"Automatic Save On"];
+	// The repeating timer keeps its five-second cadence; an edit just after a
+	// fire is checkpointed on the next one, and only then automatically saved.
+	MADSmokePump(13.0);
+	[[NSUserDefaults standardUserDefaults] setBool: NO forKey: MADMacDocumentAutomaticSavePreferenceKey];
+	if ([MADSmokeDigestAtPath(autoPath) isEqualToString: autoOriginalDigest] || autoDocument.isDocumentEdited) {
+		fprintf(stderr, "FAIL: the enabled automatic-save preference did not save a named document\n");
+		return 1;
+	}
+	[autoDocument discardRecoverySession];
+
+	// 5. A killed editor is abandoned, recoverable once, and never rewrites the
+	// original.  Its lease is ten minutes old but its process is alive, which is
+	// the liveness rule under test.
+	NSString *crashPath = [root stringByAppendingPathComponent: @"Crash Probe.mad"];
+	[fm copyItemAtPath: fixture toPath: crashPath error: NULL];
+	NSString *crashDigest = MADSmokeDigestAtPath(crashPath);
+	NSString *markerPath = [root stringByAppendingPathComponent: @"writer-marker.json"];
+	NSTask *writer = [[NSTask alloc] init];
+	writer.launchPath = [NSProcessInfo processInfo].arguments.firstObject;
+	writer.arguments = @[ @"--recovery-writer", crashPath, recoveryDirectory, markerPath ];
+	[writer launch];
+	BOOL markerAppeared = MADSmokePumpUntil(^BOOL{
+		return [[NSFileManager defaultManager] fileExistsAtPath: markerPath];
+	}, 20.0);
+	if (!markerAppeared) {
+		[writer terminate];
+		[writer waitUntilExit];
+		fprintf(stderr, "FAIL: the recovery writer did not checkpoint\n");
+		return 1;
+	}
+	NSDictionary *marker = [NSJSONSerialization JSONObjectWithData: [NSData dataWithContentsOfFile: markerPath]
+														   options: 0 error: NULL];
+	NSString *crashedSessionID = marker[@"session"];
+	MADDocumentRecoveryStore *store = [MADDocumentRecoveryStore defaultStore];
+	MADRecoverySession *liveSession = nil;
+	for (MADRecoverySession *candidate in [store sessionsWithError: NULL]) {
+		if ([candidate.sessionID isEqualToString: crashedSessionID]) liveSession = candidate;
+	}
+	if (liveSession == nil || !liveSession.live) {
+		kill(writer.processIdentifier, SIGKILL);
+		[writer waitUntilExit];
+		fprintf(stderr, "FAIL: a live editor with an aged lease was listed as abandoned\n");
+		return 1;
+	}
+	kill(writer.processIdentifier, SIGKILL);
+	[writer waitUntilExit];
+	MADRecoverySession *abandoned = nil;
+	for (MADRecoverySession *candidate in [store sessionsWithError: NULL]) {
+		if ([candidate.sessionID isEqualToString: crashedSessionID]) abandoned = candidate;
+	}
+	if (abandoned == nil || abandoned.live || abandoned.checkpointURL == nil) {
+		fprintf(stderr, "FAIL: the killed editor's checkpoint was not offered for recovery\n");
+		return 1;
+	}
+	MADMacDocument *recovered = [[MADMacDocument alloc] initWithContentsOfURL: abandoned.checkpointURL
+																	  ofType: @"com.everydayapps.mad"
+																	   error: &error];
+	if (recovered == nil || ![recovered adoptRecoveredSession: abandoned store: store error: &error]) {
+		fprintf(stderr, "FAIL: the killed editor's checkpoint was not claimable: %s\n",
+				error.localizedDescription.UTF8String);
+		return 1;
+	}
+	if (![recovered.reportQuery.name isEqualToString: @"Recovered From Crash"]) {
+		fprintf(stderr, "FAIL: the recovered definition lost the edit\n");
+		return 1;
+	}
+	if (![MADSmokeDigestAtPath(crashPath) isEqualToString: crashDigest]) {
+		fprintf(stderr, "FAIL: recovery changed the original document\n");
+		return 1;
+	}
+	[recovered discardRecoverySession];
+
+	printf("PASS: AppKit recovery: idle checkpoint after a flushed edit, unchanged revision not rewritten, external edit refused, explicit save retired the session, killed editor recovered once (lease age ignored while the process lived), original bytes unchanged\n");
+	[fm removeItemAtPath: root error: NULL];
+	return 0;
+}
+
 int main(int argc, const char * argv[]) {
 	sRetainedPanels = [[NSMutableArray alloc] init];
 	@autoreleasepool {
+		if (argc >= 3 && strcmp(argv[1], "--recovery-writer") == 0) {
+			if (argc < 5) return 2;
+			return MADSmokeRecoveryWriter([NSString stringWithUTF8String: argv[2]],
+										  [NSString stringWithUTF8String: argv[3]],
+										  [NSString stringWithUTF8String: argv[4]]);
+		}
+		// Every document opened below starts a recovery session.  Isolate the
+		// smoke suite from the user's real application-support recovery store.
+		NSString *smokeRecoveryRoot = [NSTemporaryDirectory() stringByAppendingPathComponent:
+			[NSString stringWithFormat: @"mad-smoke-recovery-%@", NSUUID.UUID.UUIDString]];
+		[[NSFileManager defaultManager] createDirectoryAtPath: smokeRecoveryRoot
+								  withIntermediateDirectories: YES attributes: nil error: NULL];
+		setenv("MAD_RECOVERY_DIR", smokeRecoveryRoot.fileSystemRepresentation, 1);
+		[[NSUserDefaults standardUserDefaults] setBool: NO forKey: MADMacDocumentAutomaticSavePreferenceKey];
 		if (argc >= 3 && strcmp(argv[1], "--write-node-fixture") == 0) {
 			return MADSmokeWriteNodeFixture([NSString stringWithUTF8String:argv[2]]);
 		}
@@ -2857,6 +3439,37 @@ int main(int argc, const char * argv[]) {
 			fprintf(stderr, "FAIL: Could not open grouped composed .mad: %s\n", err.localizedDescription.UTF8String);
 			return 141;
 		}
+		// A visible authored heading gives the locale catalog something to translate.
+		MADMacDesignerViewController *groupedDesigner =
+			[[MADMacDesignerViewController alloc] initWithDocument: groupedDoc];
+		[groupedDesigner reloadFromDocument];
+		RptqDocumentSection *groupedHeader = nil;
+		for (RptqDocumentSection *section in [groupedDoc orderedSections]) {
+			if ((MADDocumentSectionType)section.type == MADDocumentSectionTypeReportHeader) {
+				groupedHeader = section;
+				break;
+			}
+		}
+		if (groupedHeader == nil) {
+			fprintf(stderr, "FAIL: Grouped composed report has no report header\n");
+			return 141;
+		}
+		RptqDocumentElementLabel *groupedHeading =
+			[groupedDesigner addStaticLabelInSection: groupedHeader atPoint: NSMakePoint(12.0, 6.0)];
+		groupedHeading.text = @"Composed Sales";
+		groupedHeading.fontsize = 14;
+		[groupedDoc notifyDocumentMutated];
+		[groupedDesigner reloadFromDocument];
+		if (![groupedDoc writeToURL: [NSURL fileURLWithPath: groupedMadPath]
+							ofType: @"com.thomason.mad"
+				  forSaveOperation: NSSaveOperation
+			   originalContentsURL: nil
+							 error: &err]) {
+			fprintf(stderr, "FAIL: Grouped composed report could not save its heading: %s\n",
+					err.localizedDescription.UTF8String);
+			return 141;
+		}
+		[groupedDoc updateChangeCount: NSChangeCleared];
 		MADMacViewerViewController *groupedViewer = [[MADMacViewerViewController alloc] initWithDocument:groupedDoc];
 		(void)groupedViewer.view;
 		[groupedViewer refreshReportAction:nil];
@@ -2910,8 +3523,76 @@ int main(int argc, const char * argv[]) {
 			return 146;
 		}
 
+		// The same pinned generation rendered in two report locales.  The
+		// catalog translates the authored headings; the rows, NULLs and totals
+		// must be identical because the generation is pinned.
+		NSString *groupedMad = [appPath stringByAppendingPathComponent: @"Contents/MacOS/mad"];
+		NSString *groupedMessages = [appPath stringByAppendingPathComponent: @"Contents/Resources/Messages.json"];
+		NSString *labelsPath = [groupedDir stringByAppendingPathComponent: @"labels-de.json"];
+		NSString *dePath = [groupedDir stringByAppendingPathComponent: @"grouped-de.html"];
+		NSString *enPath = [groupedDir stringByAppendingPathComponent: @"grouped-en.html"];
+		NSString *refreshLog = [groupedDir stringByAppendingPathComponent: @"refresh.log"];
+		if (MADSmokeRunMad(groupedMad, @[@"refresh", groupedMadPath, @"--json"],
+						   groupedDir, @"refresh.log", groupedMessages) != 0) {
+			fprintf(stderr, "FAIL: Grouped report: the pinned refresh failed\n");
+			return 147;
+		}
+		NSDictionary *refreshJSON = [NSJSONSerialization JSONObjectWithData: [NSData dataWithContentsOfFile: refreshLog]
+																	options: 0 error: NULL];
+		NSString *generation = refreshJSON[@"available"][@"generation"];
+		if (![generation isKindOfClass: [NSString class]] || generation.length == 0 ||
+			MADSmokeRunMad(groupedMad, @[@"labels", @"extract", groupedMadPath,
+										@"--report-locale", @"de-DE", @"--out", labelsPath, @"--json"],
+						   groupedDir, @"labels-extract.log", groupedMessages) != 0) {
+			fprintf(stderr, "FAIL: Grouped report: labels extract failed\n");
+			return 147;
+		}
+		NSData *labelsData = [NSData dataWithContentsOfFile: labelsPath];
+		NSMutableDictionary *labels = [[NSJSONSerialization JSONObjectWithData: labelsData options: 0 error: NULL] mutableCopy];
+		NSMutableArray *entries = [NSMutableArray array];
+		for (NSDictionary *entry in labels[@"entries"]) {
+			NSMutableDictionary *mutableEntry = [entry mutableCopy];
+			NSString *source = mutableEntry[@"source"];
+			if ([source isKindOfClass: [NSString class]]) {
+				mutableEntry[@"target"] = [@"DE: " stringByAppendingString: source];
+			}
+			[entries addObject: mutableEntry];
+		}
+		labels[@"entries"] = entries;
+		[[NSJSONSerialization dataWithJSONObject: labels options: 0 error: NULL] writeToFile: labelsPath atomically: YES];
+		NSString *labelsENPath = [groupedDir stringByAppendingPathComponent: @"labels-en.json"];
+		NSMutableArray *entriesEN = [NSMutableArray array];
+		for (NSDictionary *entry in labels[@"entries"]) {
+			NSMutableDictionary *mutableEntry = [entry mutableCopy];
+			mutableEntry[@"target"] = [@"EN: " stringByAppendingString: mutableEntry[@"source"]];
+			[entriesEN addObject: mutableEntry];
+		}
+		NSMutableDictionary *labelsEN = [labels mutableCopy];
+		labelsEN[@"entries"] = entriesEN;
+		labelsEN[@"reportLocale"] = @"en-US";
+		[[NSJSONSerialization dataWithJSONObject: labelsEN options: 0 error: NULL] writeToFile: labelsENPath atomically: YES];
+		if (MADSmokeRunMad(groupedMad, @[@"labels", @"check", labelsPath, @"--against", groupedMadPath,
+										@"--strict", @"--json"], groupedDir, @"labels-check.log", groupedMessages) != 0 ||
+			MADSmokeRunMad(groupedMad, @[@"export", groupedMadPath, @"--generation", generation,
+										@"--format", @"html", @"--report-locale", @"de-DE",
+										@"--labels", labelsPath, @"--out", dePath, @"--json"],
+						   groupedDir, @"export-de.log", groupedMessages) != 0 ||
+			MADSmokeRunMad(groupedMad, @[@"export", groupedMadPath, @"--generation", generation,
+										@"--format", @"html", @"--report-locale", @"en-US",
+										@"--labels", labelsENPath, @"--out", enPath, @"--json"],
+						   groupedDir, @"export-en.log", groupedMessages) != 0) {
+			fprintf(stderr, "FAIL: Grouped report: the pinned two-locale export failed\n");
+			return 148;
+		}
+		NSString *deHTML = [NSString stringWithContentsOfFile: dePath encoding: NSUTF8StringEncoding error: NULL];
+		NSString *enHTML = [NSString stringWithContentsOfFile: enPath encoding: NSUTF8StringEncoding error: NULL];
+		if (![deHTML containsString: @"DE: "] || ![enHTML containsString: @"EN: "] ||
+			![deHTML containsString: @"140"] || ![enHTML containsString: @"140"]) {
+			fprintf(stderr, "FAIL: Grouped report: localized headings or shared values are missing from the pinned exports\n");
+			return 149;
+		}
 		[fm removeItemAtPath:groupedDir error:NULL];
-		printf("PASS: Grouped composed report (%lu rows, %lu pages, 2 groups) rendered group breaks and crossed a page boundary\n",
+		printf("PASS: Grouped composed report (%lu rows, %lu pages, 2 groups) rendered group breaks and crossed a page boundary; the same generation exported in en-US and de-DE with translated headings and shared values\n",
 			   (unsigned long)[groupedTable numberOfRows], (unsigned long)groupedPages);
 
 		// 12. Composed authoring: build the invoices/payments report from scratch through
@@ -4109,6 +4790,16 @@ int main(int argc, const char * argv[]) {
 			printf("PASS: UI audit: Query/Designer/Viewer switcher, one complete Insert menu, a complete element context menu, tooltips and first-run tips, the Viewer bottom bar, the complete menu bar, rename, and Open Recent\n");
 		}
 
+		NSString *recoveryRepoRoot = argc >= 3 ? [NSString stringWithUTF8String: argv[2]] : nil;
+		if (recoveryRepoRoot.length == 0) {
+			recoveryRepoRoot = [[[NSProcessInfo processInfo] environment] objectForKey: @"MAD_REPO_ROOT"] ?: @"..";
+		}
+		int recoveryResult = MADSmokeRecoverySuite(recoveryRepoRoot);
+		if (recoveryResult != 0) return recoveryResult;
+
+		NSString *salesAppPath = argc >= 2 ? [NSString stringWithUTF8String: argv[1]] : nil;
+		int salesResult = MADSmokeSalesFirstReport(salesAppPath, recoveryRepoRoot);
+		if (salesResult != 0) return salesResult;
 
 	return 0;
 }

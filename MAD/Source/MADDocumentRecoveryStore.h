@@ -28,6 +28,12 @@ NS_ASSUME_NONNULL_BEGIN
 /// Serializes the working definition as a checkpoint.  It must not clear the
 /// pending changes or touch the file the document was read from.
 - (BOOL)writeCheckpointToURL:(NSURL *)url error:(NSError * _Nullable __autoreleasing *)error;
+
+@optional
+/// Reopens a staged checkpoint and proves it is a complete MAD archive.  The
+/// store calls this before publishing the checkpoint; a conformer that cannot
+/// check its own archive leaves the store's byte check in place.
+- (BOOL)validateCheckpointAtURL:(NSURL *)url error:(NSError * _Nullable __autoreleasing *)error;
 @end
 
 FOUNDATION_EXPORT NSString * const MADDocumentRecoveryErrorDomain;
@@ -37,6 +43,7 @@ typedef NS_ENUM(NSInteger, MADDocumentRecoveryErrorCode) {
 	MADDocumentRecoveryErrorWriteFailed,
 	MADDocumentRecoveryErrorLeaseFailed,
 	MADDocumentRecoveryErrorReadFailed,
+	MADDocumentRecoveryErrorConflict,
 };
 
 @interface MADRecoverySession : NSObject
@@ -90,7 +97,16 @@ typedef NS_ENUM(NSInteger, MADDocumentRecoveryErrorCode) {
 /// session directory is skipped rather than deleted.
 - (NSArray<MADRecoverySession *> *)sessionsWithError:(NSError * _Nullable * _Nullable)error;
 
-/// Refreshes the owner lease without writing a checkpoint.
+/// Takes exclusive ownership of an abandoned or same-process session.  A
+/// session owned by another live process is refused with
+/// MADDocumentRecoveryErrorConflict.  Recovery and adoption call this before
+/// opening the checkpoint, so two clients racing for one session have one
+/// winner.
+- (nullable MADRecoverySession *)claimSessionWithIdentifier:(NSString *)sessionID
+													  error:(NSError * _Nullable * _Nullable)error;
+
+/// Refreshes the owner lease without writing a checkpoint.  The session must be
+/// owned by this process or abandoned; a live foreign owner is a conflict.
 - (BOOL)touchSession:(MADRecoverySession *)session error:(NSError * _Nullable * _Nullable)error;
 
 /// Removes the session's checkpoints and metadata.  Used after an explicit
