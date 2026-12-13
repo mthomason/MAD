@@ -88,6 +88,22 @@ static BOOL MADRecoveryWriteLease(NSURL *sessionDirectory, NSNumber *pid, NSStri
 }
 @end
 
+@interface MADRecoveryFailingStore : MADDocumentRecoveryStore
+@end
+
+@implementation MADRecoveryFailingStore
+- (MADRecoverySession *)beginSessionForDocumentURL:(NSURL *)__unused sourceURL
+											  name:(NSString *)__unused name
+										baseDigest:(NSString *)__unused baseDigest
+											 error:(NSError *__autoreleasing *)error {
+	if (error != NULL) {
+		*error = [NSError errorWithDomain: @"MADRecoveryTest" code: 3 userInfo: @{
+			NSLocalizedDescriptionKey: @"injected seeded-session failure" }];
+	}
+	return nil;
+}
+@end
+
 static NSURL *MADRecoveryTestDirectory(void) {
 	return [[NSURL fileURLWithPath: NSTemporaryDirectory()]
 			URLByAppendingPathComponent: [NSString stringWithFormat: @"mad-recovery-%@", [[NSUUID UUID] UUIDString]]
@@ -684,6 +700,47 @@ static void testFailedReplacementAndUntitledRecovery(void) {
 	MADRecoveryTestRemove(directory);
 }
 
+/// A failed replacement releases the recovered claim: the source checkpoint is
+/// still present and another handle can claim it rather than inheriting a token
+/// the failed caller never received.
+static void testFailedReplacementLeavesTheSourceClaimable(void) {
+	NSData *archive = MADRecoveryFixtureBytes();
+	MAD_NEED(archive.length > 0, @"CLI/Fixtures/London.portable.mad is missing (it is checked in)");
+	if (archive.length == 0) return;
+	NSFileManager *manager = [NSFileManager defaultManager];
+	NSURL *directory = MADRecoveryTestDirectory();
+	MADDocumentRecoveryStore *store = [[[MADDocumentRecoveryStore alloc] initWithDirectory: directory] autorelease];
+	MADRecoverySession *session = [store beginSessionForDocumentURL: nil name: @"Failed Seed" baseDigest: nil error: NULL];
+	MADRecoveryTestDocument *document = [[[MADRecoveryTestDocument alloc] init] autorelease];
+	document.bytes = archive;
+	MAD_PASS([store checkpointDocument: document session: session revision: 9 dirty: YES error: NULL],
+			 "the source checkpoint is written");
+	NSURL *sessionDirectory = [directory URLByAppendingPathComponent: session.sessionID isDirectory: YES];
+	MAD_PASS(MADRecoveryWriteLease(sessionDirectory, @2147483647, @"2020-01-01T00:00:00Z"),
+			 "the source owner is killed");
+	MADRecoverySession *listed = [store sessionsWithError: NULL].firstObject;
+	MAD_PASS(listed != nil, "the source is offered for recovery");
+
+	MADRecoveryFailingStore *failing =
+		[[[MADRecoveryFailingStore alloc] initWithDirectory: directory] autorelease];
+	NSError *seedError = nil;
+	MAD_PASS([failing beginRecoveredSessionFromSession: listed name: @"Failed Seed" error: &seedError] == nil &&
+			 seedError != nil,
+			 "an injected seeded-session failure is reported");
+	MAD_PASS([[NSFileManager defaultManager] fileExistsAtPath: listed.checkpointURL.path],
+			 "the failed replacement leaves the source checkpoint present");
+	MAD_PASS(![[NSFileManager defaultManager] fileExistsAtPath:
+			   [sessionDirectory URLByAppendingPathComponent: @"owner.json"].path],
+			 "the failed replacement releases the claim lease");
+	NSError *claimError = nil;
+	MADRecoverySession *reclaimed = [store claimSessionWithIdentifier: session.sessionID
+														  ownerToken: [[NSUUID UUID] UUIDString]
+															   error: &claimError];
+	MAD_PASS(reclaimed != nil, "another handle can claim the source after the failed replacement");
+	MAD_PASS([store discardSession: reclaimed error: NULL], "the reclaimed source can be discarded");
+	MADRecoveryTestRemove(directory);
+}
+
 MAD_TEST_MAIN("MADDocumentRecoveryStoreTests",
 	MAD_TEST(testCheckpointRetentionAndListing),
 	MAD_TEST(testOnlyCompleteCheckpointsAreOffered),
@@ -698,4 +755,5 @@ MAD_TEST_MAIN("MADDocumentRecoveryStoreTests",
 	MAD_TEST(testClaimAndDiscardAreMutuallyExclusive),
 	MAD_TEST(testSimultaneousClaimsHaveOneWinner),
 	MAD_TEST(testInterruptedReplacementOffersOneSession),
-	MAD_TEST(testFailedReplacementAndUntitledRecovery));
+	MAD_TEST(testFailedReplacementAndUntitledRecovery),
+	MAD_TEST(testFailedReplacementLeavesTheSourceClaimable));

@@ -398,6 +398,7 @@ static NSDate *MADRecoveryDate(NSString *text) {
 - (nullable NSURL *)newestValidCheckpointAtDirectory:(NSURL *)directory sequence:(NSUInteger *)sequence;
 - (NSUInteger)nextSequenceForDirectory:(NSURL *)directory session:(MADRecoverySession *)session;
 - (BOOL)markSessionDiscarded:(NSURL *)directory;
+- (void)releaseLeaseAtDirectory:(NSURL *)directory;
 - (nullable MADRecoverySession *)claimSessionWithIdentifier:(NSString *)sessionID
 												 ownerToken:(nullable NSString *)ownerToken
 													  error:(NSError **)error;
@@ -728,6 +729,13 @@ static NSDate *MADRecoveryDate(NSString *text) {
 	return MADRecoveryWriteTombstone(directory);
 }
 
+- (void)releaseLeaseAtDirectory:(NSURL *)directory {
+	// A failed recovery must not leave an abandoned source owned by a handle
+	// token the caller never received.  The checkpoint bytes are untouched.
+	[[NSFileManager defaultManager] removeItemAtURL:
+		[directory URLByAppendingPathComponent: @"owner.json"] error: NULL];
+}
+
 - (MADRecoverySession *)claimSessionWithIdentifier:(NSString *)sessionID error:(NSError **)error {
 	return [self claimSessionWithIdentifier: sessionID ownerToken: nil error: error];
 }
@@ -802,6 +810,7 @@ static NSDate *MADRecoveryDate(NSString *text) {
 		if (error) *error = MADRecoveryError(MADDocumentRecoveryErrorInvalidSession, @"No recovery session was supplied.");
 		return nil;
 	}
+	BOOL claimedForRecovery = session.ownerToken.length == 0;
 	MADRecoverySession *claimed = session;
 	if (claimed.ownerToken.length == 0) {
 		claimed = [self claimSessionWithIdentifier: session.sessionID error: error];
@@ -823,6 +832,7 @@ static NSDate *MADRecoveryDate(NSString *text) {
 	NSUInteger oldSequence = 0;
 	NSURL *oldCheckpoint = [self newestValidCheckpointAtDirectory: oldDirectory sequence: &oldSequence];
 	if (oldCheckpoint == nil) {
+		if (claimedForRecovery) [self releaseLeaseAtDirectory: oldDirectory];
 		MADRecoveryUnlockSession(lock);
 		MADRecoveryCloseSessionLock(lock);
 		if (error) *error = MADRecoveryError(MADDocumentRecoveryErrorReadFailed,
@@ -831,6 +841,7 @@ static NSDate *MADRecoveryDate(NSString *text) {
 	}
 	NSData *seedBytes = [NSData dataWithContentsOfURL: oldCheckpoint options: 0 error: NULL];
 	if (seedBytes.length == 0) {
+		if (claimedForRecovery) [self releaseLeaseAtDirectory: oldDirectory];
 		MADRecoveryUnlockSession(lock);
 		MADRecoveryCloseSessionLock(lock);
 		if (error) *error = MADRecoveryError(MADDocumentRecoveryErrorReadFailed,
@@ -844,6 +855,7 @@ static NSDate *MADRecoveryDate(NSString *text) {
 		probe = nil;
 	}
 	if (probe == nil) {
+		if (claimedForRecovery) [self releaseLeaseAtDirectory: oldDirectory];
 		MADRecoveryUnlockSession(lock);
 		MADRecoveryCloseSessionLock(lock);
 		if (error) *error = MADRecoveryError(MADDocumentRecoveryErrorReadFailed,
@@ -859,6 +871,7 @@ static NSDate *MADRecoveryDate(NSString *text) {
 													   baseDigest: claimed.baseDigest
 															error: error];
 	if (working == nil) {
+		if (claimedForRecovery) [self releaseLeaseAtDirectory: oldDirectory];
 		MADRecoveryUnlockSession(lock);
 		MADRecoveryCloseSessionLock(lock);
 		return nil;
@@ -894,6 +907,7 @@ static NSDate *MADRecoveryDate(NSString *text) {
 	}
 	if (!seeded) {
 		[[NSFileManager defaultManager] removeItemAtURL: workingDirectory error: NULL];
+		if (claimedForRecovery) [self releaseLeaseAtDirectory: oldDirectory];
 		MADRecoveryUnlockSession(lock);
 		MADRecoveryCloseSessionLock(lock);
 		if (error) *error = writeError ?: MADRecoveryError(MADDocumentRecoveryErrorWriteFailed,
