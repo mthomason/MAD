@@ -69,7 +69,9 @@ public sealed class DocumentViewModelTests
             await viewModel.Designer.AddElementAsync("label", body.Id, 16, 16);
             await viewModel.RefreshStateAsync();
             Assert.True(viewModel.IsDirty);
+            Assert.True(viewModel.IsResultStale);
             Assert.Contains(Localizer.Get("Document.State.Dirty"), viewModel.ResultStateText);
+            Assert.Contains(Localizer.Get("Document.State.Stale"), viewModel.ResultStateText);
 
             RecoveryCheckpointResult? checkpoint = await viewModel.CheckpointAsync();
             Assert.NotNull(checkpoint);

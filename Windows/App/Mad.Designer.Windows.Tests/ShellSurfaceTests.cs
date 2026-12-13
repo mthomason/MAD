@@ -160,7 +160,7 @@ public sealed class ShellSurfaceTests
                     block.GetBindingExpression(TextBlock.TextProperty)?.ParentBinding.Path.Path ==
                     "Document.ResultStateText");
                 Assert.NotNull(badge);
-                Assert.Equal(string.Empty, badge.Text); // no document yet: no state
+                Assert.Equal(Localizer.Get("Document.State.NeverRefreshed"), badge.Text);
 
                 window.Close();
             }

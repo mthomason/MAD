@@ -792,6 +792,9 @@ def main():
                                  if s.get("session") == crash_session), None)
             check(other_listed is not None and other_listed.get("live") is True,
                   "a second process sees another editor's session live")
+            live_discard = client.request("recovery-discard", {"session": crash_session})
+            check(not ok(live_discard) and "in use" in error_message(live_discard),
+                  "a live session is not discarded out from under its editor")
 
             crashed_client.proc.kill()
             crashed_client.proc.wait(timeout=10)

@@ -92,10 +92,16 @@ make('payments.sqlite3', '''
 CREATE TABLE payments(id INTEGER, amount NUMERIC(10,2));
 INSERT INTO payments VALUES (1, 10.00), (1, 15.00), (3, 0.00);
 ''')
+make('nonfinite.sqlite3', '''
+CREATE TABLE measurement(v REAL);
+INSERT INTO measurement VALUES (1e999);
+''')
 json.dump({"invoices": {"driver": "sqlite3", "file": "invoices.sqlite3"}},
           open(os.path.join(work, 'invoices-bindings.json'), 'w'))
 json.dump({"payments": {"driver": "sqlite3", "file": "payments.sqlite3"}},
           open(os.path.join(work, 'payments-bindings.json'), 'w'))
+json.dump({"nonfinite": {"driver": "sqlite3", "file": "nonfinite.sqlite3"}},
+          open(os.path.join(work, 'nonfinite-bindings.json'), 'w'))
 PY
 
 cat >"${WORK}/invoices.madql" <<'EOF'
@@ -112,8 +118,24 @@ QUERY payments ON payments AS
   SELECT p.id, p.amount FROM payments AS p ORDER BY p.id ASC;
 ROOT payments;
 EOF
+cat >"${WORK}/nonfinite.madql" <<'EOF'
+MADQL 1;
+SOURCE nonfinite;
+QUERY nonfinite ON nonfinite AS
+  SELECT m.v FROM measurement AS m;
+ROOT nonfinite;
+EOF
 
 cd "${WORK}"
+
+# ----------------------------------------------------------------- create ---
+expect_exit create-empty 0 "${MAD}" create empty.mad --empty --json
+expect_exit validate-empty 0 "${MAD}" validate empty.mad --json
+expect_exit create-source 0 "${MAD}" create created.mad --driver sqlite3 \
+	--file invoices.sqlite3 --json
+expect_exit schema-created 0 "${MAD}" schema created.mad --json
+expect_contains created-schema '"invoices"' schema-created.out
+expect_exit create-existing 7 "${MAD}" create created.mad --empty --json
 
 # --------------------------------------------------------------- capture ---
 expect_exit capture-invoices 0 "${MAD}" sources capture --bindings invoices-bindings.json \
@@ -158,10 +180,30 @@ expect_exit result-scale 0 "${MAD}" result invoices.mad --json
 expect_contains result-decimal '"40.00"' result-scale.out
 expect_contains result-null 'null' result-scale.out
 
+# A non-finite source value is refused, not published and not turned into NULL.
+expect_exit nonfinite-capture 0 "${MAD}" sources capture --bindings nonfinite-bindings.json \
+	--source nonfinite --out nonfinite.schema.json --json
+expect_exit nonfinite-save 0 "${MAD}" madql save nonfinite.madql --bindings nonfinite-bindings.json \
+	--snapshot nonfinite.schema.json --out nonfinite.mad --json
+expect_exit nonfinite-refresh 6 "${MAD}" refresh nonfinite.mad --json
+expect_contains nonfinite-code 'E_UNREPRESENTABLE' nonfinite-refresh.out
+expect_contains nonfinite-not-published '"published":false' nonfinite-refresh.out
+expect_exit nonfinite-no-result 4 "${MAD}" result nonfinite.mad --json
+
 # --------------------------------------------------------- emit and apply ---
 expect_exit emit 0 "${MAD}" madql emit invoices.mad --out emitted.madql
 expect_exit emit-run 0 "${MAD}" run emitted.madql --bindings invoices-bindings.json --json
+expect_exit layout-before 0 "${MAD}" layout emit invoices.mad --out before-id.json --json
 expect_exit apply-noop 0 "${MAD}" madql apply emitted.madql --against invoices.mad --out applied.mad --json
+expect_exit layout-after 0 "${MAD}" layout emit applied.mad --out after-id.json --json
+python3 -I - "${WORK}/before-id.json" "${WORK}/after-id.json" <<'PYID'
+import json, sys
+before, after = json.load(open(sys.argv[1])), json.load(open(sys.argv[2]))
+def ids(doc):
+    return ([s["id"] for s in doc["sections"]], [e["id"] for e in doc["elements"]])
+assert ids(before) == ids(after), (ids(before), ids(after))
+PYID
+if [[ $? -eq 0 ]]; then pass noop-preserves-identities; else fail noop-preserves-identities "layout ids changed"; fi
 expect_exit diff-noop 0 "${MAD}" diff invoices.mad applied.mad --scope all --exit-code
 expect_contains diff-identical 'identical' diff-noop.out
 
