@@ -142,6 +142,29 @@ else
 	fail run-stdin "$(cat "${WORK}/stdin.err")"
 fi
 
+# An ordinary program file is complete without standard input: a closed
+# descriptor and a redirected one must both leave the operation unchanged.
+"${MAD}" run "${WORK}/trial/balance.madql" --bindings "${WORK}/trial/sources.json" --json \
+	0<&- >"${WORK}/closed-stdin.out" 2>"${WORK}/closed-stdin.err"
+if [[ $? -eq 0 ]] && grep -q '"rowCount":3' "${WORK}/closed-stdin.out"; then
+	pass run-closed-stdin
+else
+	fail run-closed-stdin "$(cat "${WORK}/closed-stdin.err")"
+fi
+"${MAD}" run "${WORK}/trial/balance.madql" --bindings "${WORK}/trial/sources.json" --json \
+	</dev/null >"${WORK}/redirected-stdin.out" 2>"${WORK}/redirected-stdin.err"
+if [[ $? -eq 0 ]] && grep -q '"rowCount":3' "${WORK}/redirected-stdin.out"; then
+	pass run-redirected-stdin
+else
+	fail run-redirected-stdin "$(cat "${WORK}/redirected-stdin.err")"
+fi
+
+# A non-ASCII directory name is an ordinary path component.
+run demo-unicode 0 demo --out "${WORK}/données 演示"
+run run-unicode 0 run "${WORK}/données 演示/balance.madql" \
+	--bindings "${WORK}/données 演示/sources.json"
+contains run-unicode-rows "${WORK}/last.out" "invoice_id"
+
 run run-demo 0 run "${WORK}/trial/balance.madql" --bindings "${WORK}/trial/sources.json"
 contains run-rows "${WORK}/last.out" "invoice_id"
 contains run-null "${WORK}/last.out" "NULL"
