@@ -228,11 +228,15 @@ iOS-Simulator app document's engine source (the native builds do).
   stored endpoint and pins the one-use credential to the overridden endpoint's
   digest.  Result: `MADVERIFY 52 passed, 0 failed`.
 * **Windows native live databases.** The live suite runs natively against the
-  Windows containers from the source-built `mad.exe`.  Docker Desktop must be
-  started; over a network logon the credential helper cannot pull an image
-  (1312), so a disposable server reuses the running container's own
-  digest-pinned image.  Git Bash paths are converted for the native binary, and
-  the bundle reads use MSYS-safe container paths.
+  Windows containers from the source-built `mad.exe`: 30 checks pass, 1 skips
+  (the disposable PostgreSQL server cannot start because Docker Desktop exposes
+  the bind-mounted private key as mode 0644).  Docker Desktop must be started;
+  over a network logon the credential helper cannot pull an image (1312), so a
+  disposable server reuses the running container's own digest-pinned image.
+  Git Bash paths are converted for the native binary, and the bundle reads use
+  MSYS-safe container paths.  `build.ps1` now recompiles objects when any
+  header is newer, so a header-only property addition cannot leave a stale
+  binary with an unrecognized selector.
 * **Windows Credential Manager.** The wrapper, isolated `MAD_CONFIG_HOME`, the
   single synthetic profile and its cleanup were validated; over SSH the add
   fails with the documented `store_denied` 1312 and leaves no profile.  The
