@@ -21,6 +21,7 @@
 #import <MADAPI/MADDatabaseConnection.h>
 
 #import <mysql.h>
+#import <errmsg.h>
 #import <ma_pvio.h>
 #import <stdlib.h>
 #import <string.h>
@@ -51,6 +52,20 @@ static int MADMySQLAcceptAnyCertificate(void *tls, unsigned int flags __unused) 
 	if (view != NULL && view->pvio != NULL && view->pvio->mysql != NULL) {
 		view->pvio->mysql->net.tls_verify_status = 0;
 	}
+	return 0;
+}
+
+// `verify-ca` promises chain verification, not identity.  MariaDB couples
+// hostname verification to certificate verification for a non-loopback target,
+// so this callback judges every recorded failure except the hostname bit and
+// then accepts the handshake.  A chain, period or revocation failure still
+// rejects the connection.
+static int MADMySQLVerifyCertificateChain(void *tls, unsigned int flags __unused) {
+	MADMySQLTLSView *view = (MADMySQLTLSView *)tls;
+	if (view == NULL || view->pvio == NULL || view->pvio->mysql == NULL) return 1;
+	unsigned int status = view->pvio->mysql->net.tls_verify_status;
+	if ((status & ~(unsigned int)MARIADB_TLS_VERIFY_HOST) != 0) return 1;
+	view->pvio->mysql->net.tls_verify_status = 0;
 	return 0;
 }
 
@@ -192,6 +207,11 @@ static int MADMySQLAcceptAnyCertificate(void *tls, unsigned int flags __unused) 
 		mysql_options(_mysqlHandle, MYSQL_OPT_SSL_ENFORCE, &enforce);
 		mysql_options(_mysqlHandle, MYSQL_OPT_SSL_VERIFY_SERVER_CERT, &verify);
 		mysql_options(_mysqlHandle, MYSQL_OPT_SSL_CA, caPath.UTF8String);
+		if ([mode isEqualToString: @"verify-ca"]) {
+			// Chain-only verification.  Without this callback the connector would
+			// also require the certificate name to match a non-loopback host.
+			mysql_optionsv(_mysqlHandle, MARIADB_OPT_TLS_VERIFICATION_CALLBACK, MADMySQLVerifyCertificateChain);
+		}
 	} else if ([mode isEqualToString: @"require"]) {
 		// VERIFY_SERVER_CERT enables the connector's pre-authentication check
 		// that the server advertises TLS; the callback above then declines to
@@ -209,8 +229,14 @@ static int MADMySQLAcceptAnyCertificate(void *tls, unsigned int flags __unused) 
 		mysql_options(_mysqlHandle, MYSQL_OPT_SSL_ENFORCE, &enforce);
 		mysql_options(_mysqlHandle, MYSQL_OPT_SSL_VERIFY_SERVER_CERT, &verify);
 	} else {
+		// allow / disable / plaintext stay in cleartext.  MariaDB is built with
+		// DEFAULT_SSL_VERIFY_SERVER_CERT, which forces TLS on unless peer
+		// verification is explicitly disabled; both options together are what
+		// keep the connector from starting a handshake it was not asked for.
 		my_bool enforce = 0;
+		my_bool verify = 0;
 		mysql_options(_mysqlHandle, MYSQL_OPT_SSL_ENFORCE, &enforce);
+		mysql_options(_mysqlHandle, MYSQL_OPT_SSL_VERIFY_SERVER_CERT, &verify);
 	}
 
 	MYSQL *handle = mysql_real_connect(_mysqlHandle,
@@ -231,7 +257,7 @@ static int MADMySQLAcceptAnyCertificate(void *tls, unsigned int flags __unused) 
 	const char *cipher = mysql_get_ssl_cipher(handle);
 	if (MADDatabaseTransportModeEncrypts(mode) && (cipher == NULL || cipher[0] == '\0')) {
 		self.transportFailureMessage =
-			@"The MySQL server did not establish the required encrypted session.";
+			@"The MySQL server did not establish the required encrypted session: no SSL cipher was negotiated.";
 		self.transportFailureIsUnsupported = NO;
 #ifdef CR_SSL_CONNECTION_ERROR
 		self.transportFailureCode = CR_SSL_CONNECTION_ERROR;

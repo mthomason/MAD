@@ -34,10 +34,15 @@ TDS_PASSWORD="${MAD_TDS_TEST_PASSWORD:-Root1@Root2}"
 WORK="$(mktemp -d "${TMPDIR:-/tmp}/mad-live-tests.XXXXXX")"
 LIVE_EXTRA_CONTAINERS=""
 MYSQL_MODE_ORIG=""
+MYSQL_REQUIRE_TLS_SET=""
 cleanup() {
 	if [[ -n "${MYSQL_MODE_ORIG}" ]] && command -v docker >/dev/null 2>&1; then
 		docker exec mad-mysql mysql -uroot -proot -e \
 			"SET GLOBAL sql_mode='${MYSQL_MODE_ORIG}'" >/dev/null 2>&1 || true
+	fi
+	if [[ -n "${MYSQL_REQUIRE_TLS_SET}" ]] && command -v docker >/dev/null 2>&1; then
+		docker exec mad-mysql mysql -uroot -proot -e \
+			"SET GLOBAL require_secure_transport=OFF" >/dev/null 2>&1 || true
 	fi
 	for container in ${LIVE_EXTRA_CONTAINERS}; do
 		docker rm -f "${container}" >/dev/null 2>&1 || true
@@ -287,15 +292,26 @@ EOF
 			fail "a different CA has a different endpoint identity"
 		fi
 
-		# Session-aware literals: one source, two leaves.  The second leaf's SQL
-		# is built after the first leaf's session has run; under
-		# NO_BACKSLASH_ESCAPES only that session can escape the backslash.
-		if command -v docker >/dev/null 2>&1 && [[ "${MYSQL_USER}" == "root" && "${MYSQL_PASSWORD}" == "root" ]] && \
-			docker exec mad-mysql mysql -uroot -proot employees -e \
-				"DROP TABLE IF EXISTS mad_escape; CREATE TABLE mad_escape (id INT, label VARCHAR(64)); INSERT INTO mad_escape VALUES (1,'O''Brien'),(1,'C:\\\\temp'),(1,'plain');" >/dev/null 2>&1; then
-			MYSQL_MODE_ORIG="$(docker exec mad-mysql mysql -uroot -proot -N -e 'SELECT @@GLOBAL.sql_mode' 2>/dev/null)"
-			docker exec mad-mysql mysql -uroot -proot -e \
-				"SET GLOBAL sql_mode=CONCAT(@@GLOBAL.sql_mode, ',NO_BACKSLASH_ESCAPES')" >/dev/null 2>&1
+	else
+		skip "MySQL verified transport (no CA; set MAD_MYSQL_TEST_CA or run the mad-mysql container)"
+	fi
+
+	# Session-aware literals: one source, two leaves.  The second leaf's SQL is
+	# built before either leaf runs; under NO_BACKSLASH_ESCAPES only the leaf's
+	# own session can escape its backslash.  The mode must actually be in force,
+	# or both spellings would agree and prove nothing.
+	if command -v docker >/dev/null 2>&1 && [[ "${MYSQL_USER}" == "root" && "${MYSQL_PASSWORD}" == "root" ]] && \
+		docker exec mad-mysql mysql -uroot -proot employees -e \
+			"DROP TABLE IF EXISTS mad_escape; CREATE TABLE mad_escape (id INT, label VARCHAR(64)); INSERT INTO mad_escape VALUES (1,'O''Brien'),(1,'C:\\\\temp'),(1,'plain');" >/dev/null 2>&1; then
+		MYSQL_MODE_ORIG="$(docker exec mad-mysql mysql -uroot -proot -N -e 'SELECT @@GLOBAL.sql_mode' 2>/dev/null)"
+		docker exec mad-mysql mysql -uroot -proot -e \
+			"SET GLOBAL sql_mode=CONCAT(@@GLOBAL.sql_mode, ',NO_BACKSLASH_ESCAPES')" >/dev/null 2>&1
+		if ! docker exec mad-mysql mysql -uroot -proot -N -e 'SELECT @@GLOBAL.sql_mode' 2>/dev/null \
+			| grep -q 'NO_BACKSLASH_ESCAPES'; then
+			fail "MySQL multi-leaf session-aware literals" "the server did not enter NO_BACKSLASH_ESCAPES"
+			docker exec mad-mysql mysql -uroot -proot -e "SET GLOBAL sql_mode='${MYSQL_MODE_ORIG}'" >/dev/null 2>&1
+			MYSQL_MODE_ORIG=""
+		else
 			cat > "${WORK}/mysql/escape.madql" <<'EOF'
 MADQL 1;
 SOURCE employees;
@@ -327,11 +343,99 @@ EOF
 			else
 				fail "MySQL multi-leaf session-aware literals" "$(cat "${WORK}/mysql/escape2.err" 2>/dev/null)"
 			fi
-		else
-			skip "MySQL multi-leaf session-aware literals (needs the mad-mysql container)"
 		fi
 	else
-		skip "MySQL verified transport (no CA; set MAD_MYSQL_TEST_CA or run the mad-mysql container)"
+		skip "MySQL multi-leaf session-aware literals (needs the mad-mysql container)"
+	fi
+
+	# A server with TLS disabled must refuse a required-encryption request before
+	# authentication.  A disposable container proves the pre-authentication path,
+	# which the TLS-capable container cannot exercise.
+	docker rm -f mad-mysql-notls >/dev/null 2>&1 || true
+	if command -v docker >/dev/null 2>&1 && \
+		docker run -d --name mad-mysql-notls -e MYSQL_ROOT_PASSWORD=root -e MYSQL_DATABASE=employees \
+			-p 127.0.0.1:13307:3306 mysql:8.4 --tls-version='' >/dev/null 2>&1; then
+		LIVE_EXTRA_CONTAINERS="mad-mysql-notls"
+		NOTLS_READY=0
+		for i in $(seq 1 45); do
+			if docker exec mad-mysql-notls mysqladmin -uroot -proot ping >/dev/null 2>&1; then
+				NOTLS_READY=1
+				break
+			fi
+			sleep 2
+		done
+		if [[ "${NOTLS_READY}" -eq 1 ]]; then
+			cat > "${WORK}/mysql/notls.json" <<EOF
+{"employees":{"driver":"mysql","host":"127.0.0.1","port":13307,"database":"employees","transport":"require"}}
+EOF
+			provision "${WORK}/mysql/notls.json" "${WORK}/mysql/notls-map.json" \
+				"${WORK}/mysql/notls-secrets" "employees:root:root"
+			if "${MAD}" run "${WORK}/mysql/q.madql" --bindings "${WORK}/mysql/notls.json" \
+				--credential-map "${WORK}/mysql/notls-map.json" \
+				--credential-dir "${WORK}/mysql/notls-secrets" --json \
+				>"${WORK}/mysql/notls-out.json" 2>/dev/null; then
+				fail "MySQL required encryption is refused before auth"
+			elif grep -q '"reason":"transport"' "${WORK}/mysql/notls-out.json"; then
+				pass "MySQL required encryption is refused before auth"
+			else
+				fail "MySQL required encryption is refused before auth" "$(cat "${WORK}/mysql/notls-out.json")"
+			fi
+			docker rm -f mad-mysql-notls >/dev/null 2>&1 || true
+			LIVE_EXTRA_CONTAINERS=""
+		else
+			skip "MySQL required encryption is refused before auth (the disposable server did not start)"
+			docker rm -f mad-mysql-notls >/dev/null 2>&1 || true
+			LIVE_EXTRA_CONTAINERS=""
+		fi
+	else
+		skip "MySQL required encryption is refused before auth (could not start a disposable no-TLS server)"
+	fi
+
+	# Plaintext modes must not negotiate TLS.  A server that requires secure
+	# transport distinguishes the two: `require` still connects, while a
+	# transport that really is plaintext is refused by the server.  Before the
+	# server requires it, the plaintext binding must connect normally.
+	if command -v docker >/dev/null 2>&1 && [[ "${MYSQL_USER}" == "root" && "${MYSQL_PASSWORD}" == "root" ]] && \
+		docker exec mad-mysql mysql -uroot -proot -e "SET GLOBAL require_secure_transport=OFF" >/dev/null 2>&1; then
+		cat > "${WORK}/mysql/plain.json" <<EOF
+{"employees":{"driver":"mysql","host":"${MYSQL_HOST}","port":${MYSQL_PORT},"database":"employees","transport":"disable"}}
+EOF
+		provision "${WORK}/mysql/plain.json" "${WORK}/mysql/plain-map.json" \
+			"${WORK}/mysql/plain-secrets" "employees:${MYSQL_USER}:${MYSQL_PASSWORD}"
+		run_plain() {
+			"${MAD}" run "${WORK}/mysql/q.madql" --bindings "${WORK}/mysql/plain.json" \
+				--credential-map "${WORK}/mysql/plain-map.json" \
+				--credential-dir "${WORK}/mysql/plain-secrets" --json "$@"
+		}
+		if run_plain >"${WORK}/mysql/plain-out.json" 2>"${WORK}/mysql/plain-err"; then
+			pass "MySQL plaintext transport connects"
+		else
+			fail "MySQL plaintext transport connects" "$(cat "${WORK}/mysql/plain-err")"
+		fi
+		MYSQL_REQUIRE_TLS_SET=1
+		docker exec mad-mysql mysql -uroot -proot -e "SET GLOBAL require_secure_transport=ON" >/dev/null 2>&1
+		cat > "${WORK}/mysql/tls-required.json" <<EOF
+{"employees":{"driver":"mysql","host":"${MYSQL_HOST}","port":${MYSQL_PORT},"database":"employees","transport":"require"}}
+EOF
+		provision "${WORK}/mysql/tls-required.json" "${WORK}/mysql/tls-required-map.json" \
+			"${WORK}/mysql/tls-required-secrets" "employees:${MYSQL_USER}:${MYSQL_PASSWORD}"
+		if "${MAD}" run "${WORK}/mysql/q.madql" --bindings "${WORK}/mysql/tls-required.json" \
+			--credential-map "${WORK}/mysql/tls-required-map.json" \
+			--credential-dir "${WORK}/mysql/tls-required-secrets" --json \
+			>"${WORK}/mysql/tls-required-out.json" 2>"${WORK}/mysql/tls-required-err"; then
+			pass "MySQL required encryption negotiates TLS"
+		else
+			fail "MySQL required encryption negotiates TLS" "$(cat "${WORK}/mysql/tls-required-err")"
+		fi
+		if run_plain >"${WORK}/mysql/plain-refused.json" 2>/dev/null; then
+			fail "MySQL plaintext mode does not negotiate TLS"
+		else
+			pass "MySQL plaintext mode does not negotiate TLS"
+		fi
+		docker exec mad-mysql mysql -uroot -proot -e "SET GLOBAL require_secure_transport=OFF" >/dev/null 2>&1
+		MYSQL_REQUIRE_TLS_SET=""
+	else
+		skip "MySQL plaintext transport proof (needs the mad-mysql container)"
 	fi
 else
 	skip "MySQL (no server on ${MYSQL_HOST}:${MYSQL_PORT})"
