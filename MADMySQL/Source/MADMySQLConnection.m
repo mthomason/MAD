@@ -218,6 +218,9 @@ static int MADMySQLVerifyCertificateChain(void *tls, unsigned int flags __unused
 				@"The TLS certificate authority bundle could not be verified for the connection.";
 			self.transportFailureIsUnsupported = NO;
 			self.transportFailureCode = CR_SSL_CONNECTION_ERROR;
+			// A closed handle makes -connectionFailureError report the transport
+			// code instead of reading an unconnected handle's errno.
+			[self closeHandle];
 			return NO;
 		}
 		self.verifiedCAPath = verifiedPath;

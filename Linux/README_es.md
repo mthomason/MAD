@@ -20,6 +20,7 @@ imagen de ejecución de la Fase F la ejecuta como entregable («La imagen de eje
 	./Linux/build.sh --test       run the tests in the existing image
 	./Linux/build.sh --runtime    build the runtime image (mad-cli:latest)
 	./Linux/build.sh --verify     build the runtime image, then verify the CLI in it
+	./Linux/build.sh --live       --verify, plus the three live database refreshes
 	./Linux/build.sh --probe      run only the toolchain probe, with its report
 	./Linux/build.sh --info       print clang and gnustep-config from the image
 	./Linux/build.sh --shell      interactive shell in the build image
@@ -570,12 +571,14 @@ Cada verbo se ejecuta de la misma manera:
 		mad refresh /docs/MySQL.employees.mad --credentials-stdin \
 		--expect-endpoint "$ENDPOINT" --rows 50
 
-Las fixtures en vivo nombran el servidor `mac` (`CLI/Fixtures/README.md`); desde el
-contenedor eso se resuelve al Mac a través de Docker Desktop. La caché de actualización
-se escribe en `/root/GNUstep/Library/Caches` dentro del contenedor, así que
-no sobrevive a `--rm`; `export` actualiza el documento en sí, así que eso no es
-un problema. Añada un volumen si una caché debe persistir entre ejecuciones. La imagen
-se ejecuta como root; una ejecución con `--user` necesita la base de datos de muestra (y cualquier documento) en
+Las fixtures en vivo nombran el servidor `mac` (`CLI/Fixtures/README.md`). Un contenedor
+no resuelve ese nombre de estación de trabajo, así que una ejecución en vivo manual
+anula el extremo con `--host`, `--port` y `--database`; la comprobación en vivo de
+abajo lo hace por usted. La caché de actualización se escribe en
+`/root/GNUstep/Library/Caches` dentro del contenedor, así que no sobrevive a
+`--rm`; `export` actualiza el documento mismo, así que eso no es un problema. Añada
+un volumen si una caché debe persistir entre ejecuciones. La imagen se ejecuta como root; una
+ejecución con `--user` necesita la base de datos de muestra (y cualquier documento) en
 el directorio Application Support propio de ese usuario.
 
 **`--verify` es la comprobación repetible.** Reconstruye la imagen de ejecución y ejecuta
@@ -591,15 +594,33 @@ instalado). El script termina con un código distinto de cero en cualquier fallo
 	MADVERIFY 47 passed, 0 failed
 
 `--live` añade las actualizaciones de MySQL, TDS y PostgreSQL (50, 20 y 25 filas), cada una
-con credenciales de un solo uso fijadas al extremo anulado; inicie
-primero los tres contenedores de prueba (`docs/project/build/DEVELOPER.md` tiene sus scripts
+con credenciales de un solo uso fijadas al extremo anulado, además de dos comprobaciones
+de que una base de datos mala y un host inalcanzable llegan a la conexión. Inicie primero
+los tres contenedores de prueba (`docs/project/build/DEVELOPER.md` tiene sus scripts
 y credenciales):
 
 	MADMySQL/TestDatabase/mysql-test-db.sh up
 	MADTdsClient/TestDatabase/sqlserver-test-db.sh up
 	MADPostgres/TestDatabase/postgres-test-db.sh up
-	docker run --rm -v "$PWD":/repo:ro mad-cli:latest \
-		bash /repo/Linux/verify-cli.sh --live
+
+Luego ejecútelo:
+
+	./Linux/build.sh --live
+	...
+	MADVERIFY 52 passed, 0 failed
+
+`--live` compila la imagen de ejecución, crea la red Docker definida por el usuario
+`mad-live` (o la reutiliza), conecta `mad-mysql`, `mad-postgres` y `mad-mssql`
+a ella, y ejecuta el script de verificación en un contenedor de ejecución en esa red. Los
+contenedores responden por nombre en sus propios puertos (`mad-mysql:3306`,
+`mad-postgres:5432`, `mad-mssql:1433`), así que nada depende del nombre de host de una
+estación de trabajo ni de puertos publicados en el host. Cada comprobación anula el
+extremo almacenado del documento y fija la credencial al digest del extremo anulado;
+los documentos guardados quedan intactos. Los nombres de contenedor, hosts, puertos, nombres
+de base de datos y credenciales sintéticas pueden anularse con `MAD_LIVE_MYSQL_*`,
+`MAD_LIVE_PG_*` y `MAD_LIVE_TDS_*` (y `MAD_LIVE_NETWORK`); el script
+interno también acepta los nombres habituales `MAD_MYSQL_TEST_*`, `MAD_PG_TEST_*` y
+`MAD_TDS_TEST_*` si se ejecuta a mano.
 
 **Publicada, con CI (2026-10-26, revirtiendo la decisión del 2026-10-17).**
 `.github/workflows/publish-image.yml` publica la etapa de ejecución en

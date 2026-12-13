@@ -159,7 +159,7 @@ $ mad write report.mad --out copy.mad --reproducible
 
 **传输。** 网络源默认使用 `verify-full`；不存在隐式降级。`--transport` 接受 `verify-full`、`verify-ca`、`require`、`prefer`、`allow` 或 `disable`；`--server-name` 指定证书身份，`--trust system` 是唯一被接受的信任策略，`--ca PATH` 提供 CA 证书包。MySQL 和 PostgreSQL 对 `verify-full` 强制证书链和服务器名称验证，对 `verify-ca` 强制证书链验证，对 `require` 强制加密。MySQL 在认证之前建立所需的加密：没有 TLS 的服务器会在发送密码之前被拒绝，连接后的密码套件检查保留作为验证。捆绑的 MariaDB 客户端无法验证回环主机名，因此在 `localhost`、`127.0.0.1` 或 `::1` 上使用 MySQL `verify-full` 会返回 `E_UNSUPPORTED`；`prefer` 请求 TLS 并接受无法提供 TLS 的服务器，而 `allow` 和 `disable` 保持明文。FreeTDS db-lib 无法要求加密或验证证书链或名称，因此 SQL Server 的 `require`、`verify-full` 和 `verify-ca` 会在发送密码之前返回 `E_UNSUPPORTED`；只有显式的非托管模式 `prefer`、`allow` 和 `disable` 会连接。为未托管测试容器选择的 `--transport` 值在创建托管绑定时也必须使用，因为它是端点摘要的一部分；之后使用不同值刷新会以 `endpoint_mismatch` 失败，而不是削弱已存储的配置。
 
-通过 `--ca`（或绑定文件中的 `ca`）提供的 CA 按内容而不是按路径成为端点身份的一部分。`sources show`、绑定和秘密信封都比较 `MAD-ENDPOINT-V2` 摘要，其中包含 CA 证书包的 SHA-256；位于另一个路径的同一证书包是同一个端点，而不同的证书包是不同的端点。现有的系统信任指纹保留其精确的 `MAD-ENDPOINT-V1` 值，因此在此更改之前写入的记录仍然有效。`--expect-endpoint` 也会固定 CA，因此可以与 `--ca` 组合使用。
+通过 `--ca`（或绑定文件中的 `ca`）提供的 CA 按内容而不是按路径成为端点身份的一部分。`sources show`、绑定和秘密信封都比较 `MAD-ENDPOINT-V2` 摘要，其中包含 CA 证书包的 SHA-256；位于另一个路径的同一证书包是同一个端点，而不同的证书包是不同的端点。现有的系统信任指纹保留其精确的 `MAD-ENDPOINT-V1` 值，因此在此更改之前写入的记录仍然有效。`--expect-endpoint` 也会固定 CA，因此可以与 `--ca` 组合使用。连接时，MySQL 和 PostgreSQL 驱动会再次读取该证书包，若其内容不再与授权它的身份匹配就拒绝它，并把已验证字节的一份仅所有者可访问的私有副本交给各自的 TLS 层；因此，被替换的文件无法替换成另一个信任锚。
 
 刷新从不保存工作定义。带有未保存编辑的会话，或使用仅限会话的端点的刷新，会把行暂存在私有缓存中，并保持已保存文档的发布不变；结果中的 `published` 成员说明发生了哪一种情况。没有覆盖的干净文档会正常发布。原生 `serve` 会话遵循同样的规则：对脏工作定义的刷新是预览，显式 `write` 是唯一的保存。
 

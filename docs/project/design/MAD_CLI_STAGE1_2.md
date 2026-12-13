@@ -213,8 +213,41 @@ and their dispositions:
 * **The V2 endpoint digest had no exact vector.** The test pins the digest for
   the documented V2 encoding.
 
-Remaining documented limits: the CA bundle is hashed when the credential is
-released and read by path again at connect (a swap inside that window is not
-detected); a session preview is not promoted by Save; the WPF connection editor
-persists through Save; and Save As does not rebind a non-headless iOS-Simulator
-app document's engine source (the native builds do).
+Remaining documented limits: a session preview is not promoted by Save; the
+WPF connection editor persists through Save; the WPF does not yet display the
+protocol's preview/stale flags; and Save As does not rebind a non-headless
+iOS-Simulator app document's engine source (the native builds do).
+
+## 9. Focused completion pass
+
+* **Linux live databases.** `Linux/build.sh --live` creates (or reuses) the
+  user-defined network `mad-live`, attaches `mad-mysql`, `mad-postgres` and
+  `mad-mssql`, and runs the verify script in a runtime container on it.  The
+  containers answer by name on their own ports, so nothing depends on the
+  workstation hostname or host-published ports.  Each refresh overrides the
+  stored endpoint and pins the one-use credential to the overridden endpoint's
+  digest.  Result: `MADVERIFY 52 passed, 0 failed`.
+* **Windows native live databases.** The live suite runs natively against the
+  Windows containers from the source-built `mad.exe`.  Docker Desktop must be
+  started; over a network logon the credential helper cannot pull an image
+  (1312), so a disposable server reuses the running container's own
+  digest-pinned image.  Git Bash paths are converted for the native binary, and
+  the bundle reads use MSYS-safe container paths.
+* **Windows Credential Manager.** The wrapper, isolated `MAD_CONFIG_HOME`, the
+  single synthetic profile and its cleanup were validated; over SSH the add
+  fails with the documented `store_denied` 1312 and leaves no profile.  The
+  interactive command is in `CLI_STAGE1_WINDOWS_HANDOFF.md` §4.
+* **Trust consistency.** A transport source carries the CA content digest it
+  authorized (`transportCAContentSha256`); the descriptor caches one hash and
+  the endpoint identity uses it.  MySQL and PostgreSQL re-read the bundle before
+  connecting, refuse a mismatch, and hand the TLS layer a private owner-only
+  copy of the verified bytes, so the handshake uses exactly the authorized
+  content.  Without an authorized digest the driver keeps its path behavior.
+* **Serve transport policy.** A serve transport is a session-only client
+  policy: it is never persisted and a refresh that uses it is a preview.  Serve
+  does not read a service map or native store, so it has no managed secret to
+  release; the managed CLI paths compare the effective endpoint (transport
+  mode, server name, CA content) to the binding before releasing a credential.
+  The process suite provisions a service map for `verify-full` plus a CA and
+  proves that rewriting the same bindings file weaker is `endpoint_mismatch`
+  before release.

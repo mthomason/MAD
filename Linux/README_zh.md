@@ -10,6 +10,7 @@
 	./Linux/build.sh --test       run the tests in the existing image
 	./Linux/build.sh --runtime    build the runtime image (mad-cli:latest)
 	./Linux/build.sh --verify     build the runtime image, then verify the CLI in it
+	./Linux/build.sh --live       --verify, plus the three live database refreshes
 	./Linux/build.sh --probe      run only the toolchain probe, with its report
 	./Linux/build.sh --info       print clang and gnustep-config from the image
 	./Linux/build.sh --shell      interactive shell in the build image
@@ -268,7 +269,7 @@ Linux 构建在不改动框架源码的前提下提供 GNUstep 所缺的功能�
 		mad refresh /docs/MySQL.employees.mad --credentials-stdin \
 		--expect-endpoint "$ENDPOINT" --rows 50
 
-实时测试夹具将服务器命名为 `mac`（`CLI/Fixtures/README.md`）；从容器中，该名称会通过 Docker Desktop 解析到这台 Mac。刷新缓存写入容器内的 `/root/GNUstep/Library/Caches`，因此不会在 `--rm` 之后保留；`export` 会刷新文档本身，所以这不是问题。如果缓存需要在多次运行之间持久保留，请添加数据卷。镜像以 root 运行；以 `--user` 运行时，需要将示例数据库（以及任何文档）放在该用户自己的 Application Support 目录中。
+实时测试夹具将服务器命名为 `mac`（`CLI/Fixtures/README.md`）。容器不会解析该工作站名称，因此手动实时运行会用 `--host`、`--port` 和 `--database` 覆盖端点；下面的实时检查会替你完成这件事。刷新缓存写入容器内的 `/root/GNUstep/Library/Caches`，因此不会在 `--rm` 之后保留；`export` 会刷新文档本身，所以这不是问题。如果缓存需要在多次运行之间持久保留，请添加数据卷。镜像以 root 运行；以 `--user` 运行时，需要将示例数据库（以及任何文档）放在该用户自己的 Application Support 目录中。
 
 **`--verify` 是可重复的检查。** 它会重新构建运行时镜像，并在其中以只读方式挂载仓库来运行 `Linux/verify-cli.sh`：报表动词、每个导出格式对照其固定摘要、`pdf` 的结构检查、`--reproducible` 写入器的字节、退出码、镜像自身的形态（没有 clang、cmake、git 或构建树），以及 Stage 1 命令接口面套件（`CLI/Tests/run-cli-tests.sh`，使用安装后的 `mad` 和安装后的消息目录运行）。任何失败都会使脚本以非零状态退出。
 
@@ -276,13 +277,19 @@ Linux 构建在不改动框架源码的前提下提供 GNUstep 所缺的功能�
 	...
 	MADVERIFY 47 passed, 0 failed
 
-`--live` 会增加 MySQL、TDS 和 PostgreSQL 的刷新（分别为 50、20 和 25 行），每次刷新都使用固定到被覆盖端点的一次性凭据；请先启动三个测试容器（`docs/project/build/DEVELOPER.md` 中有它们的脚本和登录信息）：
+`--live` 会增加 MySQL、TDS 和 PostgreSQL 的刷新（分别为 50、20 和 25 行），每次刷新都使用固定到被覆盖端点的一次性凭据，另加两项检查：一个坏数据库和一个不可达主机会到达连接。请先启动三个测试容器（`docs/project/build/DEVELOPER.md` 中有它们的脚本和登录信息）：
 
 	MADMySQL/TestDatabase/mysql-test-db.sh up
 	MADTdsClient/TestDatabase/sqlserver-test-db.sh up
 	MADPostgres/TestDatabase/postgres-test-db.sh up
-	docker run --rm -v "$PWD":/repo:ro mad-cli:latest \
-		bash /repo/Linux/verify-cli.sh --live
+
+然后运行它：
+
+	./Linux/build.sh --live
+	...
+	MADVERIFY 52 passed, 0 failed
+
+`--live` 会构建运行时镜像，创建用户定义的 Docker 网络 `mad-live`（或复用它），把 `mad-mysql`、`mad-postgres` 和 `mad-mssql` 接入该网络，并在该网络上的运行时容器中运行验证脚本。容器以自己的名称和自己的端口应答（`mad-mysql:3306`、`mad-postgres:5432`、`mad-mssql:1433`），因此不依赖工作站的主机名，也不依赖宿主机发布的端口。每项检查都会覆盖文档存储的端点，并把凭据固定到被覆盖端点的摘要；已保存的文档不受影响。容器名、主机、端口、数据库名和合成登录信息可用 `MAD_LIVE_MYSQL_*`、`MAD_LIVE_PG_*` 和 `MAD_LIVE_TDS_*`（以及 `MAD_LIVE_NETWORK`）覆盖；如果手动运行，内部脚本也接受通常的 `MAD_MYSQL_TEST_*`、`MAD_PG_TEST_*` 和 `MAD_TDS_TEST_*` 名称。
 
 **已由 CI 发布（2026-10-26，推翻了 2026-10-17 的决定）。** `.github/workflows/publish-image.yml` 在每次推送到 master 时将运行时阶段推送到 `ghcr.io/mthomason/mad`，标记为 `latest` 和 `<short-sha>`，此外还可以从 Actions 选项卡手动触发（`workflow_dispatch`）；本地 `./Linux/build.sh --runtime` 构建保持不变。已发布的标签是 CI 构建的 amd64；Mac 的本地构建是 arm64。
 

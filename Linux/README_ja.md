@@ -11,6 +11,7 @@
 	./Linux/build.sh --test       run the tests in the existing image
 	./Linux/build.sh --runtime    build the runtime image (mad-cli:latest)
 	./Linux/build.sh --verify     build the runtime image, then verify the CLI in it
+	./Linux/build.sh --live       --verify, plus the three live database refreshes
 	./Linux/build.sh --probe      run only the toolchain probe, with its report
 	./Linux/build.sh --info       print clang and gnustep-config from the image
 	./Linux/build.sh --shell      interactive shell in the build image
@@ -251,19 +252,27 @@ LondonフィクスチャにおけるMacとの比較実測値：
 		mad refresh /docs/MySQL.employees.mad --credentials-stdin \
 		--expect-endpoint "$ENDPOINT" --rows 50
 
+ライブフィクスチャはサーバー`mac`を名指します（`CLI/Fixtures/README.md`）。コンテナはそのワークステーション名を解決しないため、手動のライブ実行では`--host`、`--port`、`--database`でエンドポイントを上書きします。下記のライブチェックはこれを自動で行います。更新キャッシュはコンテナ内の`/root/GNUstep/Library/Caches`の下に書かれるため、`--rm`では残りません。`export`はドキュメント自体を更新するので問題ありません。実行間でキャッシュを永続化したい場合はボリュームを追加してください。イメージはrootとして実行されます。`--user`で実行する場合、サンプルデータベース（および任意のドキュメント）がそのユーザー自身のApplication Supportディレクトリにある必要があります。
+
 **`--verify`による反復検証。** ランタイムイメージを再ビルドし、リポジトリを読み取り専用マウントして`Linux/verify-cli.sh`を実行します。レポート動詞、各エクスポートフォーマットの固定ダイジェスト、`pdf`の構造チェック、`--reproducible`ライターの出力バイト列、終了コード、イメージ自体の構成（clang、cmake、git、ビルドツリーが含まれていないこと）、およびステージ1のコマンド表面スイート（`CLI/Tests/run-cli-tests.sh`、インストール済みの`mad`とインストール済みメッセージカタログで実行）をチェックし、1つでも失敗すれば非ゼロで終了します：
 
 	./Linux/build.sh --verify
 	...
 	MADVERIFY 47 passed, 0 failed
 
-`--live`を付けるとMySQL、TDS、PostgreSQLの更新チェック（50行、20行、25行）が追加されます。各更新は上書きされたエンドポイントに固定された1回使用の認証情報を使います。先に`docs/project/build/DEVELOPER.md`の3つのテストコンテナを起動してください：
+`--live`を付けるとMySQL、TDS、PostgreSQLの更新チェック（50行、20行、25行）が追加されます。各更新は上書きされたエンドポイントに固定された1回使用の認証情報を使います。さらに、不正なデータベースと到達不能なホストが接続に到達することを確認する2つのチェックも追加されます。先に3つのテストコンテナを起動してください（`docs/project/build/DEVELOPER.md`にスクリプトとログイン情報があります）：
 
 	MADMySQL/TestDatabase/mysql-test-db.sh up
 	MADTdsClient/TestDatabase/sqlserver-test-db.sh up
 	MADPostgres/TestDatabase/postgres-test-db.sh up
-	docker run --rm -v "$PWD":/repo:ro mad-cli:latest \
-		bash /repo/Linux/verify-cli.sh --live
+
+次に実行します：
+
+	./Linux/build.sh --live
+	...
+	MADVERIFY 52 passed, 0 failed
+
+`--live`はランタイムイメージをビルドし、ユーザー定義のDockerネットワーク`mad-live`を作成し（または再利用し）、`mad-mysql`、`mad-postgres`、`mad-mssql`をそれに接続し、そのネットワーク上のランタイムコンテナで検証スクリプトを実行します。コンテナは独自のポートで名前によって応答するため（`mad-mysql:3306`、`mad-postgres:5432`、`mad-mssql:1433`）、ワークステーションのホスト名やホスト公開ポートに依存するものはありません。すべてのチェックはドキュメントの保存済みエンドポイントを上書きし、認証情報を上書き後のエンドポイントのダイジェストに固定します。保存済みドキュメントは変更されません。コンテナ名、ホスト、ポート、データベース名、および合成ログイン情報は`MAD_LIVE_MYSQL_*`、`MAD_LIVE_PG_*`、`MAD_LIVE_TDS_*`（および`MAD_LIVE_NETWORK`）で上書きできます。内部のスクリプトは、手動で実行する場合、通常の`MAD_MYSQL_TEST_*`、`MAD_PG_TEST_*`、`MAD_TDS_TEST_*`名も受け付けます。
 
 **Dockerfileの注意点。** `runtime`ステージがDockerfileの最終ステージであるため、`--target`を指定せずに`docker build`を実行するとランタイムイメージが生成されます。`build.sh`はビルドイメージ用に`--target build`、ツールチェーンキャッシュ用に`--target toolchain`を渡しています。手動でビルドする場合も同様にしてください。
 

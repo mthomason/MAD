@@ -23,6 +23,7 @@ Runtime-Image“ unten).
 	./Linux/build.sh --test       run the tests in the existing image
 	./Linux/build.sh --runtime    build the runtime image (mad-cli:latest)
 	./Linux/build.sh --verify     build the runtime image, then verify the CLI in it
+	./Linux/build.sh --live       --verify, plus the three live database refreshes
 	./Linux/build.sh --probe      run only the toolchain probe, with its report
 	./Linux/build.sh --info       print clang and gnustep-config from the image
 	./Linux/build.sh --shell      interactive shell in the build image
@@ -630,9 +631,11 @@ Jedes Verb läuft auf dieselbe Weise:
 		mad refresh /docs/MySQL.employees.mad --credentials-stdin \
 		--expect-endpoint "$ENDPOINT" --rows 50
 
-Die Live-Fixtures nennen den Server `mac` (`CLI/Fixtures/README.md`); vom Container
-aus löst das über Docker Desktop zum Mac auf. Der Refresh-Cache wird im Container
-unter `/root/GNUstep/Library/Caches` geschrieben, überlebt `--rm` also nicht;
+Die Live-Fixtures nennen den Server `mac` (`CLI/Fixtures/README.md`). Ein Container
+löst diesen Workstation-Namen nicht auf, daher überschreibt ein manueller Live-Lauf
+den Endpunkt mit `--host`, `--port` und `--database`; die Live-Prüfung unten erledigt
+das für Sie. Der Refresh-Cache wird im Container unter
+`/root/GNUstep/Library/Caches` geschrieben, überlebt `--rm` also nicht;
 `export` aktualisiert das Dokument selbst, das ist also kein Problem. Fügen Sie
 ein Volume hinzu, wenn ein Cache zwischen Läufen bestehen bleiben soll. Das Image
 läuft als root; ein Lauf mit `--user` braucht die Beispieldatenbank (und jedes
@@ -652,15 +655,34 @@ Das Skript endet bei jedem Fehler mit einem Wert ungleich null.
 	MADVERIFY 47 passed, 0 failed
 
 `--live` ergänzt die Refreshes für MySQL, TDS und PostgreSQL (50, 20 und 25
-Zeilen), jeweils mit Einmal-Zugangsdaten, an den überschriebenen Endpunkt gepinnt;
-starten Sie zuerst die drei Testcontainer (`docs/project/build/DEVELOPER.md`
-hat ihre Skripte und Logins):
+Zeilen), jeweils mit Einmal-Zugangsdaten, an den überschriebenen Endpunkt gepinnt,
+plus zwei Prüfungen dafür, dass eine schlechte Datenbank und ein nicht erreichbarer
+Host die Verbindung erreichen. Starten Sie zuerst die drei Testcontainer
+(`docs/project/build/DEVELOPER.md` hat ihre Skripte und Logins):
 
 	MADMySQL/TestDatabase/mysql-test-db.sh up
 	MADTdsClient/TestDatabase/sqlserver-test-db.sh up
 	MADPostgres/TestDatabase/postgres-test-db.sh up
-	docker run --rm -v "$PWD":/repo:ro mad-cli:latest \
-		bash /repo/Linux/verify-cli.sh --live
+
+Dann führen Sie ihn aus:
+
+	./Linux/build.sh --live
+	...
+	MADVERIFY 52 passed, 0 failed
+
+`--live` baut das Runtime-Image, erstellt das benutzerdefinierte Docker-Netzwerk
+`mad-live` (oder verwendet es wieder), hängt `mad-mysql`, `mad-postgres` und
+`mad-mssql` daran an und führt das Prüfskript in einem Runtime-Container in diesem
+Netzwerk aus. Die Container antworten unter ihrem Namen auf ihren eigenen Ports
+(`mad-mysql:3306`, `mad-postgres:5432`, `mad-mssql:1433`), sodass nichts von einem
+Workstation-Hostnamen oder von host-veröffentlichten Ports abhängt. Jede Prüfung
+überschreibt den gespeicherten Endpunkt des Dokuments und pinnt die Anmeldeinformation
+an den Digest des überschriebenen Endpunkts; die gespeicherten Dokumente bleiben
+unberührt. Die Containernamen, Hosts, Ports, Datenbanknamen und synthetischen Logins
+können mit `MAD_LIVE_MYSQL_*`, `MAD_LIVE_PG_*` und `MAD_LIVE_TDS_*` (sowie
+`MAD_LIVE_NETWORK`) überschrieben werden; das Skript im Inneren akzeptiert auch die
+üblichen Namen `MAD_MYSQL_TEST_*`, `MAD_PG_TEST_*` und `MAD_TDS_TEST_*`, wenn es von
+Hand ausgeführt wird.
 
 **Veröffentlicht, mit CI (2026-10-26, womit die Entscheidung vom 2026-10-17
 umgekehrt wurde).** `.github/workflows/publish-image.yml` pusht die Runtime-Stufe

@@ -20,6 +20,7 @@ a imagem de runtime da Fase F a executa como artefato final ("A imagem de runtim
 	./Linux/build.sh --test       run the tests in the existing image
 	./Linux/build.sh --runtime    build the runtime image (mad-cli:latest)
 	./Linux/build.sh --verify     build the runtime image, then verify the CLI in it
+	./Linux/build.sh --live       --verify, plus the three live database refreshes
 	./Linux/build.sh --probe      run only the toolchain probe, with its report
 	./Linux/build.sh --info       print clang and gnustep-config from the image
 	./Linux/build.sh --shell      interactive shell in the build image
@@ -321,6 +322,16 @@ Cada verbo roda da mesma forma:
 		mad refresh /docs/MySQL.employees.mad --credentials-stdin \
 		--expect-endpoint "$ENDPOINT" --rows 50
 
+As fixtures ativas nomeiam o servidor `mac` (`CLI/Fixtures/README.md`). Um contêiner
+não resolve esse nome de estação de trabalho, então uma execução ativa manual substitui o
+endpoint com `--host`, `--port` e `--database`; a verificação ativa abaixo faz isso por
+você. O cache de atualização é gravado em
+`/root/GNUstep/Library/Caches` dentro do contêiner, então ele não sobrevive a
+`--rm`; `export` atualiza o próprio documento, então isso não é um problema. Adicione
+um volume se um cache precisar persistir entre execuções. A imagem executa como root; uma
+execução com `--user` precisa do banco de dados de exemplo (e de qualquer documento) no
+diretório Application Support do próprio usuário.
+
 **`--verify` é a verificação repetível.** Ela reconstrói a imagem de runtime e executa `Linux/verify-cli.sh` nela com o repositório montado somente para leitura: os verbos de relatório, cada formato de exportação contra seu digest fixado, a verificação estrutural do `pdf`, os bytes do gravador `--reproducible`, os códigos de saída, a própria forma da imagem (sem clang, cmake, git ou árvore de compilação) e a suíte da superfície de comandos da Etapa 1 (`CLI/Tests/run-cli-tests.sh`, executada com o `mad` instalado e o catálogo de mensagens instalado). O script sai com código diferente de zero em qualquer falha.
 
 	./Linux/build.sh --verify
@@ -328,15 +339,32 @@ Cada verbo roda da mesma forma:
 	MADVERIFY 47 passed, 0 failed
 
 `--live` adiciona as atualizações do MySQL, TDS e PostgreSQL (50, 20 e 25 linhas), cada
-uma com credenciais de uso único fixadas ao endpoint substituído; inicie
+uma com credenciais de uso único fixadas ao endpoint substituído, além de duas verificações
+de que um banco de dados inválido e um host inalcançável chegam à conexão. Inicie
 primeiro os três contêineres de teste (`docs/project/build/DEVELOPER.md` tem seus scripts
 e logins):
 
 	MADMySQL/TestDatabase/mysql-test-db.sh up
 	MADTdsClient/TestDatabase/sqlserver-test-db.sh up
 	MADPostgres/TestDatabase/postgres-test-db.sh up
-	docker run --rm -v "$PWD":/repo:ro mad-cli:latest \
-		bash /repo/Linux/verify-cli.sh --live
+
+Depois execute:
+
+	./Linux/build.sh --live
+	...
+	MADVERIFY 52 passed, 0 failed
+
+`--live` compila a imagem de runtime, cria a rede Docker definida pelo usuário `mad-live`
+(ou a reutiliza), conecta `mad-mysql`, `mad-postgres` e `mad-mssql` a ela, e executa o
+script de verificação em um contêiner de runtime nessa rede. Os contêineres respondem
+por nome em suas próprias portas (`mad-mysql:3306`, `mad-postgres:5432`,
+`mad-mssql:1433`), então nada depende do hostname de uma estação de trabalho nem de
+portas publicadas no host. Cada verificação substitui o endpoint armazenado do documento
+e fixa a credencial ao digest do endpoint substituído; os documentos salvos ficam
+intactos. Os nomes dos contêineres, hosts, portas, nomes de banco de dados e logins
+sintéticos podem ser substituídos com `MAD_LIVE_MYSQL_*`, `MAD_LIVE_PG_*` e
+`MAD_LIVE_TDS_*` (e `MAD_LIVE_NETWORK`); o script interno também aceita os nomes usuais
+`MAD_MYSQL_TEST_*`, `MAD_PG_TEST_*` e `MAD_TDS_TEST_*` se for executado manualmente.
 
 ## O que ainda não é feito aqui
 

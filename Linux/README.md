@@ -21,6 +21,7 @@ Phase F's runtime image runs it as a deliverable ("The runtime image" below).
 	./Linux/build.sh --test       run the tests in the existing image
 	./Linux/build.sh --runtime    build the runtime image (mad-cli:latest)
 	./Linux/build.sh --verify     build the runtime image, then verify the CLI in it
+	./Linux/build.sh --live       --verify, plus the three live database refreshes
 	./Linux/build.sh --probe      run only the toolchain probe, with its report
 	./Linux/build.sh --info       print clang and gnustep-config from the image
 	./Linux/build.sh --shell      interactive shell in the build image
@@ -596,13 +597,15 @@ Every verb runs the same way:
 		mad refresh /docs/MySQL.employees.mad --credentials-stdin \
 		--expect-endpoint "$ENDPOINT" --rows 50
 
-The live fixtures name the server `mac` (`CLI/Fixtures/README.md`); from the
-container that resolves to the Mac through Docker Desktop. The refresh cache
-is written under `/root/GNUstep/Library/Caches` inside the container, so it
-does not survive `--rm`; `export` refreshes the document itself, so that is
-not a problem. Add a volume if a cache should persist between runs. The image
-runs as root; a `--user` run needs the sample database (and any document) in
-that user's own Application Support directory.
+The live fixtures name the server `mac` (`CLI/Fixtures/README.md`). A container
+does not resolve that workstation name, so a manual live run overrides the
+endpoint with `--host`, `--port` and `--database`; the live check below does
+this for you. The refresh cache is written under
+`/root/GNUstep/Library/Caches` inside the container, so it does not survive
+`--rm`; `export` refreshes the document itself, so that is not a problem. Add
+a volume if a cache should persist between runs. The image runs as root; a
+`--user` run needs the sample database (and any document) in that user's own
+Application Support directory.
 
 **`--verify` is the repeatable check.** It rebuilds the runtime image and runs
 `Linux/verify-cli.sh` in it with the repository mounted read-only: the report
@@ -617,15 +620,33 @@ message catalog). The script exits non-zero on any failure.
 	MADVERIFY 47 passed, 0 failed
 
 `--live` adds the MySQL, TDS and PostgreSQL refreshes (50, 20 and 25 rows), each
-with one-use credentials pinned to the overridden endpoint; start
-the three test containers first (`docs/project/build/DEVELOPER.md` has their scripts
+with one-use credentials pinned to the overridden endpoint, plus two checks
+that a bad database and an unreachable host reach the connection. Start the
+three test containers first (`docs/project/build/DEVELOPER.md` has their scripts
 and logins):
 
 	MADMySQL/TestDatabase/mysql-test-db.sh up
 	MADTdsClient/TestDatabase/sqlserver-test-db.sh up
 	MADPostgres/TestDatabase/postgres-test-db.sh up
-	docker run --rm -v "$PWD":/repo:ro mad-cli:latest \
-		bash /repo/Linux/verify-cli.sh --live
+
+Then run it:
+
+	./Linux/build.sh --live
+	...
+	MADVERIFY 52 passed, 0 failed
+
+`--live` builds the runtime image, creates the user-defined Docker network
+`mad-live` (or reuses it), attaches `mad-mysql`, `mad-postgres` and `mad-mssql`
+to it, and runs the verify script in a runtime container on that network. The
+containers answer by name on their own ports (`mad-mysql:3306`,
+`mad-postgres:5432`, `mad-mssql:1433`), so nothing depends on a workstation's
+hostname or on host-published ports. Every check overrides the document's
+stored endpoint and pins the credential to the overridden endpoint's digest;
+the saved documents are untouched. The container names, hosts, ports, database
+names and synthetic logins can be overridden with `MAD_LIVE_MYSQL_*`,
+`MAD_LIVE_PG_*` and `MAD_LIVE_TDS_*` (and `MAD_LIVE_NETWORK`); the script
+inside also accepts the usual `MAD_MYSQL_TEST_*`, `MAD_PG_TEST_*` and
+`MAD_TDS_TEST_*` names if it is run by hand.
 
 **Published, with CI (2026-10-26, reversing the 2026-10-17 decision).**
 `.github/workflows/publish-image.yml` pushes the runtime stage to
