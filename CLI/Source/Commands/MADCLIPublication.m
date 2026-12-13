@@ -211,7 +211,7 @@ static BOOL MADCLIStableUnchanged(NSURL *stableURL, NSData *snapshot, BOOL exist
 
 static BOOL MADCLIStableReferencesGeneration(NSURL *stableURL, NSString *generation) {
 	if (generation.length == 0) return NO;
-	NSDictionary *map = [NSDictionary dictionaryWithContentsOfURL: stableURL];
+	NSDictionary *map = MADCLIColumnMapAtURL(stableURL);
 	NSString *row = map[@"urlFastCache"];
 	return [row isKindOfClass: [NSString class]] && [row isEqualToString:
 		[generation stringByAppendingPathExtension: @"maddb"]];

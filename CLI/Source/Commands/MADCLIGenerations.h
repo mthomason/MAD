@@ -26,6 +26,11 @@ FOUNDATION_EXPORT BOOL MADCLIWriteGenerationManifest(id<MADDocumentDataProtocol>
 													 NSString * _Nullable definitionFingerprint,
 													 NSError * _Nullable * _Nullable error);
 
+/// The column map at `url`, read through NSPropertyListSerialization.  The map
+/// is written in the binary plist format, which GNUstep's
+/// -dictionaryWithContentsOfURL: does not read.
+FOUNDATION_EXPORT NSDictionary<NSString *, id> * _Nullable MADCLIColumnMapAtURL(NSURL *url);
+
 /// The manifest, or nil when none exists.  A malformed manifest fills `error`.
 FOUNDATION_EXPORT NSDictionary * _Nullable
 MADCLIReadGenerationManifest(id<MADDocumentDataProtocol> document,

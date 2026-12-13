@@ -22,6 +22,8 @@
 #import <MADFoundation/MADDataType.h>
 #import <MADFoundation/MADSHA256.h>
 
+#import <Foundation/NSPropertyList.h>
+
 #include <stdlib.h>
 
 #if defined(_WIN32)
@@ -32,6 +34,17 @@
 #endif
 
 static NSString *const MADCLIManifestFileName = @"generation.json";
+
+NSDictionary<NSString *, id> *MADCLIColumnMapAtURL(NSURL *url) {
+	if (url == nil) return nil;
+	NSData *data = [NSData dataWithContentsOfURL: url options: 0 error: NULL];
+	if (data == nil) return nil;
+	id plist = [NSPropertyListSerialization propertyListWithData: data
+														 options: NSPropertyListImmutable
+														  format: NULL
+														   error: NULL];
+	return [plist isKindOfClass: [NSDictionary class]] ? plist : nil;
+}
 
 /// A receipt is the commit point; make it durable before the refresh reports
 /// success.  The rename that installed it is atomic, and these syncs cover the
@@ -219,7 +232,7 @@ static BOOL MADCLICopyRetainedMap(MADDataResult *result, NSURL *cacheDirectory, 
 		return YES;
 	}
 
-	NSDictionary *plist = [NSDictionary dictionaryWithContentsOfURL: stable];
+	NSDictionary *plist = MADCLIColumnMapAtURL(stable);
 	if (![plist isKindOfClass: [NSDictionary class]]) {
 		if (error) *error = MADQLErrorMake(MADQLErrorOutput, @"E_OUTPUT",
 										   @"The published column map could not be read.", @"refresh", nil, nil);
@@ -406,7 +419,7 @@ static BOOL MADCLIValidateReceiptEntry(NSDictionary *manifest,
 	}
 	NSURL *mapURL = [cacheDirectory URLByAppendingPathComponent: mapFile];
 	NSURL *rowURL = [cacheDirectory URLByAppendingPathComponent: rowFile];
-	NSDictionary *map = [NSDictionary dictionaryWithContentsOfURL: mapURL];
+	NSDictionary *map = MADCLIColumnMapAtURL(mapURL);
 	if (![map isKindOfClass: [NSDictionary class]]) {
 		if (error) *error = MADCLIReceiptError([NSString stringWithFormat:
 			@"The generation receipt's column map '%@' is missing or unreadable.", mapFile]);
