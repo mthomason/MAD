@@ -107,6 +107,10 @@ BOOL MADCLIPreflightExportDestination(NSURL *outURL, NSURL *documentURL, NSError
 	return YES;
 }
 
+@protocol MADCLIPublicationFileURLProvider <NSObject>
+- (NSURL *)fileURL;
+@end
+
 NSString * const MADCLIPublicationCommittedGenerationErrorKey = @"MADCLIPublicationCommittedGeneration";
 NSString * const MADCLIPublicationPreviousGenerationErrorKey = @"MADCLIPublicationPreviousGeneration";
 NSString * const MADCLIPublicationRollbackFailedErrorKey = @"MADCLIPublicationRollbackFailed";
@@ -263,7 +267,7 @@ BOOL MADCLIRefreshWithReceipt(id<MADDocumentDataProtocol> document,
 	NSString *previousGeneration = document.currentResult.identifier;
 	NSError *fingerprintError = nil;
 	NSURL *definitionURL = [document respondsToSelector: @selector(fileURL)]
-		? [(id)document fileURL] : nil;
+		? [(id<MADCLIPublicationFileURLProvider>)document fileURL] : nil;
 	NSString *definitionFingerprint = MADCLIDocumentFingerprint(definitionURL, &fingerprintError);
 	if (definitionFingerprint == nil) {
 		MADCLIUnlockPublication(lockDescriptor);
