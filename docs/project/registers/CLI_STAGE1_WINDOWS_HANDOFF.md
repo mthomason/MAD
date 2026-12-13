@@ -128,18 +128,26 @@ left behind.  The provider does not fall back or write a plaintext copy.
 Nothing else about the Windows CLI is blocked by this.
 
 To complete the verification, run the staged wrapper from an interactive
-console session on the workstation (it creates one synthetic profile in an
-isolated `MAD_CONFIG_HOME`, exercises add/list/check/remove/delete and cleans
-up):
+console session on the workstation.  The Stage 1.2 wrapper
+(`C:\Users\Michael\win-cred-lifecycle-stage12.sh`) runs the final revision's
+test against its source-built `mad.exe`; the test creates one synthetic
+profile in an isolated `MAD_CONFIG_HOME`, exercises add/list/check/remove/delete
+and cleans up:
 
 ```text
-C:\Program Files\Git\bin\bash.exe -lc "/c/Users/Michael/win-cred-lifecycle.sh"
+C:\Program Files\Git\bin\bash.exe -lc "/c/Users/Michael/win-cred-lifecycle-stage12.sh"
 type C:\Users\Michael\cred-lifecycle.out
 ```
 
 The expected last line is `ok: windows-credential stored, read, checked and
 deleted one synthetic profile`.  Do not run it as a scheduled or unattended
 task; it needs the interactive user's Credential Manager.
+
+The wrapper was re-validated over SSH at the final revision: it reached
+`credentials add`, failed with `store_denied`/1312 exactly as above, wrote
+`EXIT=1`, and left the isolated index at `"profiles":0`.  Its syntax, its use
+of a temporary `MAD_CONFIG_HOME`, the single synthetic profile and the cleanup
+trap were inspected; the only missing step is the interactive token.
 
 ## 5. Acceptance criteria
 
