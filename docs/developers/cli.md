@@ -84,8 +84,8 @@ $ mad demo --out trial
 
 - `help [TOPIC...]` prints the general help or one command's usage, options and examples.
 - `version` prints the application identity, engine version and revision, commit and command-contract line; `--json` prints `protocolVersion`, `engineVersion`, `engineRevision`, `sourceCommit`, `sourceCommitShort`, `sourceDirty`, `appVersion`, `commandContractVersion`, `madqlVersions` and `capabilities`.
-- `capabilities` lists the commands, driver tokens (with their stored identifiers), document exporters, row formats, limits, MADQL versions, grammar profiles, locales and aliases; `--json` is the machine form.
-- `contract [COMMAND...]` prints a JSON Schema for each command's input, success envelope and failure envelope.
+- `capabilities` lists the commands with their effects, options and required options, driver tokens (with their stored identifiers), document exporters, row formats, limits, MADQL versions, grammar profiles, locales, aliases and the transport modes each driver enforces; `--json` is the machine form.
+- `contract [COMMAND...]` prints a JSON Schema for each command's input, success envelope and failure envelope. The input names operands by meaning (`doc`, `program`, `shell`, ...), gives each option its JSON type and closed enum, lists required operands and options, marks mutually exclusive groups and includes the global options. The success schema requires the members that command always emits; the failure schema types the command-specific body fields that a failure still carries. `python3 CLI/Tests/contract-conformance.py` validates live envelopes against these schemas and checks that the parser enforces the declared requirements.
 - `completion bash|zsh|fish|powershell` prints a completion script generated from the registry.
 - `doctor [DOC]` checks the build identity, cache directory, linked drivers, exporters and message catalog; with a document it also checks that document's readiness.
 - `formats list|show` distinguishes the document exporters from the row formats.
@@ -152,7 +152,9 @@ $ mad write report.mad --out copy.mad --reproducible
 {"ok":true,"command":"refresh","commandContractVersion":1,"attempt":{"status":"ok","rowCount":275,"elapsed":0.06},"available":{"generation":"G2","rowCount":275,"publishedAt":"2026-12-12T21:53:28Z"}}
 ```
 
-**Endpoint overrides.** `mad refresh` also accepts `--source ID`, `--host H`, `--port N` (1-65535) and `--database D` for one disposable connection. `--source` is a query identifier or a leaf source name and must accompany at least one endpoint flag; a document with one leaf source may omit it, and a document with several leaf sources must name one. The override never edits the document and never rewrites a credential binding: a saved profile or service-map binding still pins its stored endpoint, so it fails closed with `endpoint_mismatch`. Pair an override with `--prompt`, `--credentials-stdin`/`--password-stdin` plus `--expect-endpoint`, or re-provision the service map for the new endpoint. A SQLite source rejects `--host`, `--port` and `--database` with `E_USAGE`.
+**Endpoint overrides.** `mad refresh` also accepts `--source ID`, `--host H`, `--port N` (1-65535) and `--database D` for one disposable connection. `--source` is a query identifier or a leaf source name and must accompany an endpoint or transport flag; a document with one leaf source may omit it, and a document with several leaf sources must name one. The override never edits the document and never rewrites a credential binding: a saved profile or service-map binding still pins its stored endpoint, so it fails closed with `endpoint_mismatch`. Pair an override with `--prompt`, `--credentials-stdin`/`--password-stdin` plus `--expect-endpoint`, or re-provision the service map for the new endpoint. A SQLite source rejects `--host`, `--port`, `--database` and the transport flags with `E_USAGE`.
+
+**Transport.** A network source defaults to `verify-full`; there is no implicit downgrade. `--transport` accepts `verify-full`, `verify-ca`, `require`, `prefer`, `allow` or `disable`; `--server-name` names the certificate identity, `--trust system` selects the system trust store, and `--ca PATH` supplies a CA bundle. MySQL and PostgreSQL enforce chain and server-name verification for `verify-full`, chain verification for `verify-ca`, and encryption for `require`. FreeTDS encrypts for `require` but cannot verify a chain or name, so `verify-full` and `verify-ca` return `E_UNSUPPORTED` before a password is sent. A `--transport` value chosen for an unmanaged test container must also be used when creating the managed binding, because it is part of the endpoint digest; a later refresh with a different value fails as `endpoint_mismatch` rather than weakening the stored profile.
 
 The legacy-shaped `mad refresh DOC --host ...` (no other Stage 1 option) stays on the legacy path, which is where the old global overrides live; add `--json` or another Stage 1 option to reach the per-source semantics.
 
@@ -160,7 +162,11 @@ A zero-row success publishes a new generation with zero rows and exits 0. A fail
 
 `result` reads the published cache without connecting. `--summary` returns metadata and columns but no rows; `--limit`, `--offset`, `--columns`, `--format`, `--out` and `--vertical` work as on a run. An unrefreshed document is `E_NO_RESULT` with exit 4.
 
-**Generations.** A refresh writes a receipt, `generation.json`, beside the row cache. The receipt names the root and each non-root node generation, its publication time, the document definition fingerprint and the retained column map. `--generation TOKEN` reads that exact publication and fails with `E_GENERATION` rather than substituting a newer one; the token must belong to the selected node, and a document whose definition changed after the publication is `E_STALE`. `--cached` reads the latest compatible generation and connects to nothing. `--cached` and `--generation` are mutually exclusive.
+**Generations.** A refresh is a publication transaction. It holds a per-document lock, snapshots the previous stable map and receipt, refreshes into staged files, copies each retained map, writes and validates `generation.json`, flushes it, and only then reports success. The receipt names the root and each non-root node generation, its publication time, the document definition fingerprint, the retained column maps and row files, and the column and source tables. A receipt that is missing, malformed, unsupported, incomplete or inconsistent fails as `E_GENERATION`; only a cache with neither a receipt nor retained generation files is treated as the legacy latest-only form.
+
+If the receipt cannot be committed after the engine has written rows, the previous stable map and receipt are restored and the unreferenced generation files are removed. If that rollback itself fails, the error reports the generation that may have committed and whether rollback failed instead of claiming the refresh did not happen. Concurrent publishers serialize on the lock. A reader installs the receipt's immutable retained map, so a publish that starts after the read cannot mix its metadata with the reader's rows.
+
+`--generation TOKEN` reads that exact publication and fails with `E_GENERATION` rather than substituting a newer one; the token must belong to the selected node, and a document whose definition changed after the publication is `E_STALE`. Retention of a generation after it leaves the current receipt is optional: a pin whose generation is no longer available fails closed. `--cached` reads the latest compatible generation and connects to nothing. `--cached` and `--generation` are mutually exclusive.
 
 On `result`, and on `export --cached` or `export --generation`, `--max-age-seconds N` compares the current time with the receipt's publication time only -- not with the row fetch time or a file modification time -- and fails with `E_STALE` when the publication is older than N seconds. A missing receipt, or a publication time more than five minutes in the future, also fails. A cache written before the receipt existed is readable as the latest generation; a pinned read over one fails and asks for a refresh under this build.
 
@@ -194,7 +200,9 @@ One credential mode is selected per command, and only one. `--store user` select
 | Service map | `--credential-map` | read-only secret-envelope files in the credential directory |
 | No native store | `--store user` on Linux | unavailable, reported with the stable reason `libsecret_absent` |
 
-The native profile records the normalized endpoint and a secret version; a binding records the store scope, kind, canonical path, source key and expected endpoint. A credential is released only when the effective endpoint still matches the binding and the profile. `sources show` prints the endpoint fingerprint, and `--expect-endpoint` on redirected one-use input requires that SHA-256 digest. The digest is an aid to comparison; the protected binding is the authority. This build records a server source's transport policy as `prefer`; it does not yet enforce a verified TLS policy.
+The native profile records the normalized endpoint, its transport mode and server name, and a secret version; a binding records the store scope, kind, canonical path, source key and expected endpoint. A credential is released only when the effective endpoint still matches the binding and the profile. `sources show` prints the endpoint fingerprint, and `--expect-endpoint` on redirected one-use input requires that SHA-256 digest. The digest is an aid to comparison; the protected binding is the authority.
+
+Managed network access requires chain and server-name verification: the profile's transport fields come from trusted configuration, and a portable source cannot weaken them. A driver that cannot enforce a requested mode returns `E_UNSUPPORTED`; there is no fallback to a weaker policy. Service-map secret files are opened once with no symlink following, then checked on the open descriptor for regular-file type, a single hard link, owner, private permissions and bounded size; the same handle is read. On Windows the directory and file are opened without following reparse points and their DACLs must allow reads only to the current user, SYSTEM or Administrators.
 
 `--credentials USER:PASS` remains on the legacy shape of `refresh` and `export`, the shipped commands that connect. It is excluded from new help, examples and capabilities, redacted from parse errors, and rejected by every Stage 1 command. The Windows build has no interactive prompt; use a service map or one-use input. Linux has no native user store; service maps and one-use input work with no desktop session.
 
@@ -218,6 +226,8 @@ $ mad result report.mad --vertical --limit 1
 The table and text formats never ask the terminal for its size: the default width is 120 cells and `--width` sets another. Cells are measured in display cells, so CJK, combining marks and emoji stay aligned; an over-wide cell is truncated at a grapheme boundary with an ellipsis. NULL is the marker `NULL`, an empty string is `""`, and zero and false are `0` and `false`. A table or text page displays 25 rows unless `--limit` says otherwise; an explicit `--limit 0` shows columns only. The closing line reports the total and whether rows were shown or are available. `--vertical` writes one `key: value` block per record.
 
 CSV, JSON and NDJSON are data formats: they carry every row in the result page and their values are invariant (exact decimals and unsafe integers as strings, binary as base64, instants as RFC 3339, NULL as null). `--format json` writes the bare result object; `--json` writes the command envelope. On `run` and `result`, combining `--json` with a non-JSON `--format` is a usage error; `export --json` writes the envelope only when the artifact has its own `--out`. Output is UTF-8, never colored unless `--color always` is given, and identical when piped.
+
+Decimal SUM, AVG, MIN and MAX are evaluated as exact decimal arithmetic, not binary floating point. An input with more than 38 significant digits, a non-numeric value in a numeric aggregate, a result that cannot be represented exactly, or an overflow fails with `E_UNREPRESENTABLE`; a NULL input is ignored and an all-NULL group returns NULL. AVG rounds to six decimal places. Decimal ordering uses numeric comparison, so `10` sorts after `9`. PostgreSQL date, time and timestamp values are carried as the server printed them, including fractional seconds and any UTC offset; they are not converted to a calendar component or to local time.
 
 ### 3.6 JSON envelope and exit codes
 
@@ -253,7 +263,7 @@ A legacy-shaped invocation of a shipped command keeps its shipped 0-5 meanings a
 
 ### 3.7 Export formats and `write`
 
-`mad export` refreshes the document unless `--cached` or `--generation` selects the published result. It then writes through the exporter registry (§5.3): each format is a class registered with `MADReportExporterRegistry`, and the usage text names whatever the build has.
+`mad export` refreshes the document unless `--cached` or `--generation` selects the published result. Before that refresh it resolves the format, checks availability and required options, refuses a destination that is the document or a hard link to it, creates the parent directory and verifies it accepts a file. A destination failure therefore leaves the prior generation untouched. It then writes through the exporter registry (§5.3): each format is a class registered with `MADReportExporterRegistry`, and the usage text names whatever the build has.
 
 | Format | Writes | Where it runs |
 |---|---|---|
@@ -311,10 +321,10 @@ The seven shipped commands (`inspect`, `schema`, `query`, `refresh`, `export`, `
 - No document creation or editing: `create`, `madql save`, `madql emit`, `madql apply`, `layout`, `compose`, `labels`, `diff` and `sources capture/compare/apply` are Stages 2 and 3.
 - No jobs, interactive shell or agent host: `job`, `shell` and `mcp` are not implemented.
 - No parameters: `--param` and `--params` are rejected with `E_UNSUPPORTED`.
-- No enforced TLS verification yet: a server source records the transport policy `prefer`, and drivers connect as they are configured.
+- SQL Server cannot verify a certificate chain or server name through FreeTDS; managed `verify-full` and `verify-ca` return `E_UNSUPPORTED`. `require` encrypts without identity verification.
 - A non-root node result requires the generation receipt written by this build; without one, only the root's latest cache is readable.
 - Report-scoped localization (`--report-locale`, `--labels`, `--time-zone`) and label translation are not implemented.
-- CLI help headings and command summaries are translated; individual option descriptions and uncatalogued diagnostics fall back to English, pending native-speaker review.
+- CLI help headings, command summaries and catalogued option descriptions are translated; an uncatalogued diagnostic falls back to invariant English.
 - A refresh endpoint override is refused when its leaf shares one database definition with another leaf, because rewriting that row would redirect the sibling's connection while its binding still pins the old endpoint. MySQL has no `FULL JOIN`; that join is rejected rather than emulated.
 
 ---
