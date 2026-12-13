@@ -343,6 +343,22 @@ else
 	fail concurrent-receipt-agrees "result generation does not match the receipt"
 fi
 
+# A reader racing a publisher either sees one complete generation or fails
+# closed; it never reports another generation's row count.
+( for i in 1 2 3; do "${MAD}" refresh "${WORK}/chinook.mad" >/dev/null 2>&1; done ) & PUBLISHER=$!
+MIXED=0
+for i in 1 2 3 4 5 6 7 8; do
+	"${MAD}" result "${WORK}/chinook.mad" --limit 1 --json >"${WORK}/race.out" 2>/dev/null
+	status=$?
+	if [[ "${status}" -eq 0 ]]; then
+		grep -q '"rowCount":275' "${WORK}/race.out" || MIXED=1
+	else
+		grep -q '"code":"E_GENERATION"' "${WORK}/race.out" || MIXED=1
+	fi
+done
+wait "${PUBLISHER}"
+if [[ "${MIXED}" -eq 0 ]]; then pass concurrent-reader; else fail concurrent-reader "a racing reader mixed generations"; fi
+
 # Composition nodes get their own retained generations in the same receipt.
 cp "${REPO_ROOT}/Samples/Reports/Chinook-Composition.mad" "${WORK}/composition.mad"
 if [[ -f "${REPO_ROOT}/Samples/Reports/chinook.sqlite3" ]]; then
