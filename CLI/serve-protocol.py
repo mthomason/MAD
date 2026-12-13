@@ -23,6 +23,7 @@ import hashlib
 import json
 import os
 import shutil
+import sqlite3
 import subprocess
 import sys
 import tempfile
@@ -154,6 +155,13 @@ def main():
     # recovery store.
     env = dict(env)
     env["MAD_RECOVERY_DIR"] = os.path.join(workdir, "recovery")
+
+    def run_mad(arguments):
+        """Run one one-shot command with the same binary the server uses."""
+        command = list(argv[:-1]) + list(arguments)
+        return subprocess.run(command, env=env, cwd=workdir,
+                              capture_output=True, text=True)
+
     client = ServeClient(argv, env)
     try:
         # --- engine-info advertises the node-scoped members -------------------------
@@ -433,6 +441,210 @@ def main():
         as_rows = client.request("node-result", {"handle": result(as_reader).get("handle")})
         check(ok(as_rows) and result(as_rows).get("rowCount", 0) > 0,
               "save as: another session reads the new file's publication")
+
+        # --- preview promotion on an explicit Save --------------------------------
+        # v6: a complete preview of the working definition may become the saved
+        # bytes' publication, but only when every identity is proven equal.  The
+        # source is renamed away before the Save, so a promotion that queried it
+        # would fail instead of passing by reading the database again.
+        sales_db = os.path.join(workdir, "sales.sqlite3")
+        sales_connection = sqlite3.connect(sales_db)
+        sales_connection.executescript("""
+            CREATE TABLE sales(id INTEGER PRIMARY KEY, label TEXT, amount NUMERIC(10,2));
+            INSERT INTO sales VALUES (1, 'Café', 40.00), (2, NULL, 60.00), (3, '日本', 1234.50);
+        """)
+        sales_connection.commit()
+        sales_connection.close()
+        sales_bindings = os.path.join(workdir, "sales-bindings.json")
+        with open(sales_bindings, "w", encoding="utf-8") as handle_out:
+            json.dump({"sales": {"driver": "sqlite3", "file": sales_db}}, handle_out)
+        sales_schema = os.path.join(workdir, "sales.schema.json")
+        sales_program = os.path.join(workdir, "sales.madql")
+        with open(sales_program, "w", encoding="utf-8") as handle_out:
+            handle_out.write(
+                "MADQL 1;\nSOURCE sales;\nQUERY sales ON sales AS\n"
+                "  SELECT s.id, s.label, s.amount FROM sales AS s ORDER BY s.id ASC;\n"
+                "ROOT sales;\n")
+        sales_document = os.path.join(workdir, "sales.mad")
+        captured = run_mad(["sources", "capture", "--bindings", sales_bindings,
+                            "--source", "sales", "--out", sales_schema, "--json"])
+        check(captured.returncode == 0, "promotion: capture the Sales schema")
+        saved = run_mad(["madql", "save", sales_program, "--bindings", sales_bindings,
+                         "--snapshot", sales_schema, "--out", sales_document, "--json"])
+        check(saved.returncode == 0 and os.path.exists(sales_document),
+              "promotion: save the Sales report")
+        sales_open = client.request("open", {"path": sales_document})
+        sales_handle = result(sales_open).get("handle") if ok(sales_open) else None
+        check(ok(sales_open), "promotion: open the Sales report")
+        sales_clean = client.request("refresh", {"handle": sales_handle})
+        check(ok(sales_clean) and result(sales_clean).get("published") is True,
+              "promotion: the first refresh publishes")
+        sales_layout = result(client.request("layout-model", {"handle": sales_handle}))
+        sales_detail = next(s["id"] for s in sales_layout.get("sections", [])
+                            if s.get("title") == "Report Detail")
+        client.request("set-section", {"handle": sales_handle,
+                                       "section": sales_detail, "height": 155})
+        sales_preview = client.request("refresh", {"handle": sales_handle})
+        check(ok(sales_preview) and result(sales_preview).get("published") is False,
+              "promotion: a dirty refresh is a preview")
+        sales_info = result(client.request("document-info", {"handle": sales_handle}))
+        check(sales_info.get("sessionResult") is True,
+              "promotion: document-info reports the session result")
+        away_db = sales_db + ".away"
+        os.rename(sales_db, away_db)
+        promoted_save = client.request("write", {"handle": sales_handle, "out": sales_document})
+        check(ok(promoted_save) and result(promoted_save).get("promoted") is True,
+              "promotion: Save promotes the complete preview without a source read")
+        promoted_info = result(client.request("document-info", {"handle": sales_handle}))
+        check(promoted_info.get("sessionResult") is False and
+              promoted_info.get("resultStale") is False,
+              "promotion: the session now reports the published generation")
+        promoted_rows = client.request("node-result", {"handle": sales_handle})
+        check(ok(promoted_rows) and result(promoted_rows).get("rowCount") == 3,
+              "promotion: the promoted rows are readable")
+        promoted_reader = client.request("open", {"path": sales_document})
+        promoted_reader_rows = client.request("node-result",
+                                             {"handle": result(promoted_reader).get("handle")})
+        check(ok(promoted_reader_rows) and result(promoted_reader_rows).get("rowCount") == 3,
+              "promotion: another session reads the saved publication")
+        os.rename(away_db, sales_db)
+
+        # Save As with an absolute source can promote; a relative source may not
+        # because the destination directory changes where the source resolves.
+        client.request("set-section", {"handle": sales_handle,
+                                       "section": sales_detail, "height": 165})
+        client.request("refresh", {"handle": sales_handle})
+        sales_copy = os.path.join(workdir, "sales-copy.mad")
+        promoted_as = client.request("write", {"handle": sales_handle, "out": sales_copy})
+        check(ok(promoted_as) and result(promoted_as).get("promoted") is True,
+              "promotion: Save As with an absolute source promotes")
+        sales_copy_reader = client.request("open", {"path": sales_copy})
+        sales_copy_rows = client.request("node-result",
+                                         {"handle": result(sales_copy_reader).get("handle")})
+        check(ok(sales_copy_rows) and result(sales_copy_rows).get("rowCount") == 3,
+              "promotion: the Save As publication is readable")
+
+        relative_promote = os.path.join(workdir, "relative-promote.mad")
+        relative_copy = os.path.join(workdir, "relative-promote-copy.mad")
+        shutil.copy(fixture, relative_promote)
+        relative_open = client.request("open", {"path": relative_promote})
+        relative_handle = result(relative_open).get("handle")
+        client.request("refresh", {"handle": relative_handle})
+        relative_layout = result(client.request("layout-model", {"handle": relative_handle}))
+        relative_detail = next(s["id"] for s in relative_layout.get("sections", [])
+                               if s.get("title") == "Report Detail")
+        client.request("set-section", {"handle": relative_handle,
+                                       "section": relative_detail, "height": 170})
+        client.request("refresh", {"handle": relative_handle})
+        relative_save = client.request("write", {"handle": relative_handle, "out": relative_copy})
+        check(ok(relative_save) and result(relative_save).get("promoted") is False,
+              "promotion: a relative source is not promoted across directories")
+
+        # A capped preview is never promoted, even when the definition is saved.
+        capped_path = os.path.join(workdir, "capped-promote.mad")
+        shutil.copy(fixture, capped_path)
+        capped_open = client.request("open", {"path": capped_path})
+        capped_handle = result(capped_open).get("handle")
+        capped_layout = result(client.request("layout-model", {"handle": capped_handle}))
+        capped_detail = next(s["id"] for s in capped_layout.get("sections", [])
+                             if s.get("title") == "Report Detail")
+        client.request("set-section", {"handle": capped_handle,
+                                       "section": capped_detail, "height": 175})
+        capped_preview = client.request("refresh", {"handle": capped_handle, "rows": 2})
+        check(ok(capped_preview) and result(capped_preview).get("published") is False,
+              "promotion: a capped refresh is a preview")
+        capped_save = client.request("write", {"handle": capped_handle, "out": capped_path})
+        check(ok(capped_save) and result(capped_save).get("promoted") is False,
+              "promotion: a capped preview is never promoted")
+
+        # A temporary transport override is session-only and never promoted.
+        override_path = os.path.join(workdir, "override-promote.mad")
+        shutil.copy(fixture, override_path)
+        override_open = client.request("open", {"path": override_path, "transport": "prefer"})
+        override_handle = result(override_open).get("handle")
+        override_layout = result(client.request("layout-model", {"handle": override_handle}))
+        override_detail = next(s["id"] for s in override_layout.get("sections", [])
+                               if s.get("title") == "Report Detail")
+        client.request("set-section", {"handle": override_handle,
+                                       "section": override_detail, "height": 180})
+        client.request("refresh", {"handle": override_handle})
+        override_save = client.request("write", {"handle": override_handle, "out": override_path})
+        check(ok(override_save) and result(override_save).get("promoted") is False,
+              "promotion: a transport-overridden preview is never promoted")
+
+        # --- the session's trusted transport policy cannot be weakened -----------
+        policy_path = os.path.join(workdir, "policy.mad")
+        shutil.copy(fixture, policy_path)
+        policy_ca = os.path.join(workdir, "policy-ca.pem")
+        other_ca = os.path.join(workdir, "other-ca.pem")
+        with open(policy_ca, "w", encoding="utf-8") as handle_out:
+            handle_out.write("test certificate authority one\n")
+        with open(other_ca, "w", encoding="utf-8") as handle_out:
+            handle_out.write("test certificate authority two\n")
+        policy_open = client.request("open", {"path": policy_path, "transport": "verify-ca",
+                                              "serverName": "trusted.example",
+                                              "ca": policy_ca})
+        policy_handle = result(policy_open).get("handle")
+        weaker = client.request("refresh", {"handle": policy_handle, "transport": "prefer"})
+        check(not ok(weaker) and "weaker" in error_message(weaker),
+              "transport policy: a weaker refresh is refused")
+        changed_name = client.request("refresh", {"handle": policy_handle,
+                                                  "transport": "verify-ca",
+                                                  "serverName": "other.example",
+                                                  "ca": policy_ca})
+        check(not ok(changed_name) and "server name" in error_message(changed_name),
+              "transport policy: a changed server name is refused")
+        equal = client.request("refresh", {"handle": policy_handle,
+                                           "transport": "verify-ca",
+                                           "serverName": "trusted.example",
+                                           "ca": policy_ca})
+        check(ok(equal), "transport policy: an equal refresh is accepted")
+        stronger = client.request("refresh", {"handle": policy_handle,
+                                              "transport": "verify-full",
+                                              "serverName": "trusted.example",
+                                              "ca": policy_ca})
+        check(ok(stronger), "transport policy: a stronger refresh is accepted")
+        omitted = client.request("refresh", {"handle": policy_handle})
+        check(ok(omitted), "transport policy: an omitted request reuses the session policy")
+        changed_ca = client.request("refresh", {"handle": policy_handle,
+                                                "transport": "verify-full",
+                                                "serverName": "trusted.example",
+                                                "ca": other_ca})
+        check(not ok(changed_ca) and "certificate authority" in error_message(changed_ca),
+              "transport policy: changed trust material is refused")
+
+        # A save that succeeds while its publication fails must keep the
+        # preview readable and must not claim a generation.  The failure is
+        # injected in a separate server process because the receipt hook is
+        # read when that process builds the manifest.
+        fail_env = dict(env)
+        fail_env["MAD_CLI_TEST_FAIL_RECEIPT"] = "1"
+        fail_client = ServeClient(argv, fail_env)
+        try:
+            fail_path = os.path.join(workdir, "failed-promotion.mad")
+            shutil.copy(sales_document, fail_path)
+            fail_open = fail_client.request("open", {"path": fail_path})
+            fail_handle = result(fail_open).get("handle")
+            fail_layout = result(fail_client.request("layout-model", {"handle": fail_handle}))
+            fail_detail = next(s["id"] for s in fail_layout.get("sections", [])
+                               if s.get("title") == "Report Detail")
+            fail_client.request("set-section", {"handle": fail_handle,
+                                                "section": fail_detail, "height": 190})
+            fail_preview = fail_client.request("refresh", {"handle": fail_handle})
+            check(ok(fail_preview) and result(fail_preview).get("published") is False,
+                  "promotion failure: the refresh is a preview")
+            fail_save = fail_client.request("write", {"handle": fail_handle, "out": fail_path})
+            check(ok(fail_save) and result(fail_save).get("promoted") is False and
+                  "receipt" in result(fail_save).get("promotionError", ""),
+                  "promotion failure: the save succeeds but the publication does not")
+            fail_info = result(fail_client.request("document-info", {"handle": fail_handle}))
+            check(fail_info.get("sessionResult") is True,
+                  "promotion failure: the preview remains readable")
+            fail_rows = fail_client.request("node-result", {"handle": fail_handle})
+            check(ok(fail_rows) and result(fail_rows).get("rowCount") == 3,
+                  "promotion failure: the preview rows are intact")
+        finally:
+            fail_client.close()
 
         converted = client.request("convert", {"handle": handle, "childName": "invoices"})
         check(ok(converted), "convert to a composition")

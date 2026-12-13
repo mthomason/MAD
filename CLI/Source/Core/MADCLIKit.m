@@ -601,3 +601,24 @@ NSDictionary *MADCLIExtendedVersionInfo(void) {
 	info[@"capabilities"] = capabilities;
 	return info;
 }
+
+void MADCLITestTraceEvent(NSString *event, NSString *sourceName) {
+	NSString *path = [NSProcessInfo processInfo].environment[@"MAD_CLI_TEST_TRACE"];
+	if (path.length == 0) return;
+	NSString *line = [NSString stringWithFormat: @"%@\t%@\n", event ?: @"", sourceName ?: @""];
+	NSData *data = [line dataUsingEncoding: NSUTF8StringEncoding];
+	NSFileManager *fileManager = [NSFileManager defaultManager];
+	if (![fileManager fileExistsAtPath: path]) {
+		[fileManager createFileAtPath: path contents: nil attributes: nil];
+	}
+	NSFileHandle *handle = [NSFileHandle fileHandleForWritingAtPath: path];
+	if (handle == nil) return;
+	@try {
+		[handle seekToEndOfFile];
+		[handle writeData: data];
+	} @catch (__unused NSException *exception) {
+		// The observation hook must never change the operation it observes.
+	} @finally {
+		[handle closeFile];
+	}
+}

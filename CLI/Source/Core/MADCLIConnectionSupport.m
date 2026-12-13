@@ -6,6 +6,7 @@
 //
 
 #import "MADCLIConnectionSupport.h"
+#import "MADCLIKit.h"
 
 #import <MAD/MADQLError.h>
 #import <MADAPI/MADDatabaseConnection.h>
@@ -28,6 +29,7 @@ MADDatabaseConnection *MADCLIConfigureTransport(MADDatabaseConnection *connectio
 }
 
 MADDatabaseConnection *MADCLIConnectionForSource(MADQLSourceDescriptor *source, NSError **error) {
+	MADCLITestTraceEvent(@"source-open", source.logicalName);
 	if (source.isSQLite) {
 		NSFileManager *fileManager = [NSFileManager defaultManager];
 		BOOL directory = NO;

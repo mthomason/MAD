@@ -228,6 +228,11 @@ FOUNDATION_EXPORT NSData * _Nullable MADCLIJSONData(id object, NSError * _Nullab
 FOUNDATION_EXPORT NSDictionary *MADCLIExtendedVersionInfo(void);
 
 /// The canonical usage error.
+/// Test-only observation hook: when MAD_CLI_TEST_TRACE names a file, the
+/// named event and source are appended to it.  It has no effect in an ordinary
+/// invocation and never changes an operation's behavior.
+FOUNDATION_EXPORT void MADCLITestTraceEvent(NSString *event, NSString * _Nullable sourceName);
+
 FOUNDATION_EXPORT NSError *MADCLIUsageError(NSString *message);
 
 /// A usage error whose human text is a localized catalog entry.  `fallback` is

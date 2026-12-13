@@ -7,6 +7,7 @@
 
 #import "MADCLICredentialSupport.h"
 #import "MADCLIGenerations.h"
+#import "MADCLIKit.h"
 
 #import <MAD/MADQLError.h>
 #import <MADFoundation/MADCredentialIndex.h>
@@ -306,6 +307,7 @@ static NSDictionary<NSString *, MADCredential *> *MADCLIResolveFromIndex(MADCLIC
 			return nil;
 		}
 		NSError *providerError = nil;
+		MADCLITestTraceEvent(@"secret-acquire", sourceName);
 		MADCredentialSecret *secret = [provider secretForProfile: profile error: &providerError];
 		if (secret == nil) {
 			if (error) *error = providerError ?: MADCLICredentialError(@"missing",
