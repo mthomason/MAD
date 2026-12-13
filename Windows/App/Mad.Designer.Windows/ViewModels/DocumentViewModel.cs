@@ -785,14 +785,19 @@ public sealed class DocumentViewModel : ObservableObject
         }
     }
 
-    /// <summary>Adopts a recovered checkpoint as a dirty working document bound to its
-    /// original path.  Saving then writes the recovered work to the original only through the
-    /// ordinary explicit Save (or Save As for an untitled document).</summary>
-    public void AdoptRecovered(RecoverySessionInfo session)
+    /// <summary>Adopts a recovered checkpoint through the engine.  The checkpoint must
+    /// already be the open document; the engine then binds it to the original path and
+    /// marks the working definition dirty, so a later explicit Save writes the original
+    /// and the state poll keeps reporting the unsaved copy.</summary>
+    public async Task AdoptRecoveredAsync(RecoverySessionInfo session)
     {
+        if (!HasDocument) return;
+        await _engine.RecoveryAdoptAsync(_handle, session.Session);
         FilePath = session.SourcePath;
         RecoverySessionId = session.Session;
+        await RefreshStateAsync();
         IsDirty = true;
+        if (IsPublished || HasSessionResult) IsResultStale = true;
         StatusText = Localizer.Format("Document.Recovered", session.Name);
         StartStatePolling();
     }

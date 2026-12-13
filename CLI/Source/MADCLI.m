@@ -68,7 +68,7 @@ NSDictionary * MADCLIEngineInfoDictionary(void) {
 							@"write", @"query-model", @"layout-model", @"sql-entry",
 							@"node-result", @"engine-info", MADDocumentCapabilityQueryComposition,
 							@"recovery-list", @"recovery-checkpoint", @"recovery-recover",
-							@"recovery-discard", @"recovery-close" ],
+							@"recovery-adopt", @"recovery-discard", @"recovery-close" ],
 	};
 }
 

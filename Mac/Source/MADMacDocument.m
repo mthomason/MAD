@@ -1241,6 +1241,13 @@ static NSString *MADMacDocumentDigest(NSURL *url) {
 						store:(MADDocumentRecoveryStore *)store {
 	self.recoveryStore = store;
 	self.recoverySession = session;
+	// The checkpoint is the unsaved working copy of the saved document, not a new
+	// document that lives in the recovery directory.  A later save must write the
+	// original (or prompt Save As for an untitled session), never overwrite and
+	// then delete its own checkpoint.
+	self.fileURL = session.sourceURL;
+	[_headlessDocument adoptWorkingSourceURL: session.sourceURL];
+	[self.managedObjectContext markAllLoadedObjectsChanged];
 	[self updateChangeCount: NSChangeDone];
 	[self scheduleRecoveryCheckpoint];
 }

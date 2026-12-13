@@ -18,9 +18,7 @@
 @end
 
 @implementation MADRecoveryTestDocument
-- (BOOL)writeToURL:(NSURL *)url
-	  reproducible:(BOOL)__unused reproducible
-			 error:(NSError *__autoreleasing *)__unused error {
+- (BOOL)writeCheckpointToURL:(NSURL *)url error:(NSError *__autoreleasing *)__unused error {
 	return [self.bytes writeToURL:url atomically:NO];
 }
 - (void)dealloc {

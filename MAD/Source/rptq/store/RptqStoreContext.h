@@ -79,6 +79,16 @@ FOUNDATION_EXPORT NSString * const RptqStoreContextDeletedObjectsKey;
 /// revision-3 schema and version in the same transaction as the rows.
 - (BOOL)saveComposed:(NSError * __autoreleasing *)error;
 
+/// Writes the pending rows to the working store without clearing the pending
+/// change set.  A recovery checkpoint uses this: the archived working copy is
+/// written, while the editing session remains dirty relative to the saved file.
+- (BOOL)checkpointComposed:(BOOL)composed error:(NSError * __autoreleasing *)error;
+
+/// Marks every loaded object changed.  Adopting a recovered checkpoint uses this
+/// so the working copy is dirty relative to the original document, not clean
+/// because the checkpoint store happened to match its in-memory rows.
+- (void)markAllLoadedObjectsChanged;
+
 - (BOOL)deleteObject:(RptqObject *)object error:(NSError * __autoreleasing *)error;
 
 #pragma mark Importing a query graph

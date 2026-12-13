@@ -163,7 +163,7 @@ def main():
         check("node-result" in capabilities, "engine-info advertises node-result")
         check(all(method in capabilities for method in
                   ("recovery-list", "recovery-checkpoint", "recovery-recover",
-                   "recovery-discard", "recovery-close")),
+                   "recovery-adopt", "recovery-discard", "recovery-close")),
               "engine-info advertises the recovery lifecycle")
 
         # --- open the fixture -------------------------------------------------------
@@ -809,8 +809,25 @@ def main():
             recovered_crash = client.request("recovery-recover", {"session": crash_session})
             check(ok(recovered_crash) and os.path.exists(result(recovered_crash).get("checkpoint", "")),
                   "the abandoned checkpoint can be recovered")
+
+            adopt_open = client.request("open", {"path": result(recovered_crash).get("checkpoint", "")})
+            check(ok(adopt_open), "the checkpoint opens as a working document")
+            adopt_handle = result(adopt_open).get("handle")
+            adopt_before = client.request("document-info", {"handle": adopt_handle})
+            check(ok(adopt_before) and result(adopt_before).get("dirty") is False,
+                  "a freshly opened checkpoint is not yet a dirty working copy")
+            adopted = client.request("recovery-adopt",
+                                     {"handle": adopt_handle, "session": crash_session})
+            check(ok(adopted) and result(adopted).get("dirty") is True,
+                  "recovery-adopt binds the working copy to the original")
+            adopt_info = client.request("document-info", {"handle": adopt_handle})
+            check(ok(adopt_info) and result(adopt_info).get("dirty") is True,
+                  "the adopted working copy stays dirty")
+            check(result(adopt_info).get("recovery", {}).get("session") == crash_session,
+                  "document-info reports the adopted recovery session")
+
             check(ok(client.request("recovery-discard", {"session": crash_session})),
-                  "the abandoned session can be discarded")
+                  "the adopted session can be discarded")
         finally:
             if crashed_client.proc.poll() is None:
                 crashed_client.proc.kill()

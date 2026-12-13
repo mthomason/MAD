@@ -321,10 +321,15 @@ public partial class MainWindow : Window
                 try
                 {
                     RecoveryRecoverResult recovered = await _engine.RecoveryRecoverAsync(session.Session);
-                    await OpenPathAsync(recovered.Checkpoint);
+                    // Open the checkpoint as a working document without recording the
+                    // checkpoint itself as a recent file.
+                    await _viewModel.Document.OpenAsync(recovered.Checkpoint);
                     if (!_viewModel.Document.HasDocument) continue;
                     var adopted = session with { SourcePath = recovered.SourcePath, Checkpoint = recovered.Checkpoint };
-                    _viewModel.Document.AdoptRecovered(adopted);
+                    await _viewModel.Document.AdoptRecoveredAsync(adopted);
+                    if (!string.IsNullOrEmpty(recovered.SourcePath)) _viewModel.AddRecent(recovered.SourcePath);
+                    _viewModel.SelectedWorkspace = _viewModel.Document.IsComposed
+                        ? Workspace.Query : Workspace.Designer;
                     openedAny = true;
                 }
                 catch (Exception exception)

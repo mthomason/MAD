@@ -86,6 +86,12 @@ static NSURL *MADHeadlessDocumentGutsURL(NSURL *documentURL) {
 	return [temporaryDirectory URLByAppendingPathComponent: name isDirectory: YES];
 }
 
+@interface MADHeadlessDocument ()
+- (BOOL)workingDefinitionIsComposed;
+- (BOOL)archiveWorkingStoreToURL:(NSURL *)url reproducible:(BOOL)reproducible
+						  composed:(BOOL)composed error:(NSError * _Nullable __autoreleasing *)error;
+@end
+
 @implementation MADHeadlessDocument {
 	RptqStoreContext *_storeContext;
 	RptqDocument *_activeDocumentModel;
@@ -286,7 +292,6 @@ static NSURL *MADHeadlessDocumentGutsURL(NSURL *documentURL) {
 #pragma mark - Writing
 
 - (BOOL)writeToURL:(NSURL *)url reproducible:(BOOL)reproducible error:(NSError * __autoreleasing *)outError {
-
 	RptqStoreContext *context = self.storeContext;
 	if (context == nil) {
 		if (outError != NULL) {
@@ -302,8 +307,7 @@ static NSURL *MADHeadlessDocumentGutsURL(NSURL *documentURL) {
 	// document (one with an explicit root) saves at store revision 3.  Check the
 	// document row directly rather than through -activeDocumentModel, which
 	// asserts when the document has not been inserted yet.
-	NSArray *documents = [context objectsForEntity:@"RptqDocument"];
-	BOOL composed = (documents.count > 0 && [documents.lastObject valueForKey:@"rootQuery"] != nil);
+	BOOL composed = [self workingDefinitionIsComposed];
 	NSError *storeError = nil;
 	if (!(composed ? [context saveComposed: &storeError] : [context save: &storeError])) {
 		if (outError != NULL) {
@@ -311,7 +315,41 @@ static NSURL *MADHeadlessDocumentGutsURL(NSURL *documentURL) {
 		}
 		return NO;
 	}
+	return [self archiveWorkingStoreToURL: url reproducible: reproducible composed: composed error: outError];
+}
 
+- (BOOL)writeCheckpointToURL:(NSURL *)url error:(NSError * __autoreleasing *)outError {
+	RptqStoreContext *context = self.storeContext;
+	if (context == nil) {
+		if (outError != NULL) {
+			*outError = [NSError errorWithDomain: @"MADHeadlessDocument"
+											code: 3
+										userInfo: @{ NSLocalizedDescriptionKey: NSLocalizedString(@"The document is not open; nothing to write.", @"Error when saving a closed headless document.") }];
+		}
+		return NO;
+	}
+	BOOL composed = [self workingDefinitionIsComposed];
+	NSError *storeError = nil;
+	// The checkpoint is a copy of unsaved work, not a save.  Write the pending
+	// rows without clearing them, so the editing session stays dirty relative to
+	// the saved file (serve, the Save prompt and the preview rule all depend on
+	// that).
+	if (![context checkpointComposed: composed error: &storeError]) {
+		if (outError != NULL) *outError = storeError;
+		return NO;
+	}
+	return [self archiveWorkingStoreToURL: url reproducible: NO composed: composed error: outError];
+}
+
+- (BOOL)workingDefinitionIsComposed {
+	RptqStoreContext *context = self.storeContext;
+	if (context == nil) return NO;
+	NSArray *documents = [context objectsForEntity:@"RptqDocument"];
+	return documents.count > 0 && [documents.lastObject valueForKey:@"rootQuery"] != nil;
+}
+
+- (BOOL)archiveWorkingStoreToURL:(NSURL *)url reproducible:(BOOL)reproducible composed:(BOOL)composed
+						   error:(NSError * __autoreleasing *)outError {
 	// The portable store runs journal_mode = DELETE (MADStore.m), so its guts carry no
 	// WAL and the checkpoint flag is honestly 1; a guts that does carry one -- nothing
 	// writes one today -- gets a real checkpoint attempt and records what happened.
@@ -337,6 +375,13 @@ static NSURL *MADHeadlessDocumentGutsURL(NSURL *documentURL) {
 		return NO;
 	}
 	return YES;
+}
+
+- (void)adoptWorkingSourceURL:(NSURL *)url {
+	// A recovered checkpoint was read from the recovery directory, but it is the
+	// unsaved working copy of `url`: relative sources and a later save resolve
+	// against the original, while the store keeps working from its private guts.
+	_fileURL = [url copy];
 }
 
 #pragma mark - The definition

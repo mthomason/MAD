@@ -543,6 +543,18 @@ public sealed class EngineService : IAsyncDisposable
         await CallAsync("recovery-discard", new Dictionary<string, object?> { ["session"] = session }).ConfigureAwait(false);
     }
 
+    /// <summary>Binds an opened checkpoint to the saved document it belongs to and marks
+    /// the working definition dirty.  The engine owns this state, so the five-second
+    /// poll cannot erase it.</summary>
+    public async Task RecoveryAdoptAsync(int handle, string session)
+    {
+        await CallAsync("recovery-adopt", new Dictionary<string, object?>
+        {
+            ["handle"] = handle,
+            ["session"] = session,
+        }).ConfigureAwait(false);
+    }
+
     /// <summary>Resolves a checkpoint path for a recovery session.</summary>
     public async Task<RecoveryRecoverResult> RecoveryRecoverAsync(string session)
     {

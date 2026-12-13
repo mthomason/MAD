@@ -299,6 +299,29 @@ static NSArray<NSNumber *> *MADStoreIdentifiersOfValue(id value) {
 	return YES;
 }
 
+- (BOOL)checkpointComposed:(BOOL)composed error:(NSError **)error {
+	if (!self.hasChanges && !composed) return YES;
+	NSArray<MADStoreObject *> *dirty = [self dirtyBackingObjects];
+	NSArray<MADStoreObject *> *deleted = self.deletedObjects.copy;
+	if (![self.store writeObjects:dirty deletingObjects:deleted composed:composed error:error]) {
+		return NO;
+	}
+	// Deliberately keep dirtyObjects and deletedObjects: the caller is writing a
+	// checkpoint of a working definition that is still unsaved.  Re-key the
+	// registry because the write may have assigned surrogate identifiers.
+	[self rekeyRegistry];
+	return YES;
+}
+
+- (void)markAllLoadedObjectsChanged {
+	for (NSString *entity in self.registry.allKeys) {
+		NSDictionary<NSNumber *, RptqObject *> *objects = self.registry[entity];
+		for (RptqObject *object in objects.allValues) {
+			[self markDirtyObject: object];
+		}
+	}
+}
+
 - (NSArray<MADStoreObject *> *)dirtyBackingObjects {
 	NSMutableArray<MADStoreObject *> *rows = [NSMutableArray arrayWithCapacity:self.dirtyObjects.count];
 	for (RptqObject *object in self.dirtyObjects) {

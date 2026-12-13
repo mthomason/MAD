@@ -25,7 +25,9 @@ NS_ASSUME_NONNULL_BEGIN
 /// document writes its private store; it never touches the file it was read
 /// from.
 @protocol MADRecoveryWritableDocument <NSObject>
-- (BOOL)writeToURL:(NSURL *)url reproducible:(BOOL)reproducible error:(NSError * _Nullable __autoreleasing *)error;
+/// Serializes the working definition as a checkpoint.  It must not clear the
+/// pending changes or touch the file the document was read from.
+- (BOOL)writeCheckpointToURL:(NSURL *)url error:(NSError * _Nullable __autoreleasing *)error;
 @end
 
 FOUNDATION_EXPORT NSString * const MADDocumentRecoveryErrorDomain;

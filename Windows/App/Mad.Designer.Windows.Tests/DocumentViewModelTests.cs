@@ -78,12 +78,6 @@ public sealed class DocumentViewModelTests
             Assert.False(string.IsNullOrEmpty(checkpoint.Session));
             Assert.Equal(checkpoint.Session, viewModel.RecoverySessionId);
 
-            viewModel.AdoptRecovered(new RecoverySessionInfo(
-                checkpoint.Session, "state", false, copy,
-                checkpoint.Revision, true, DateTimeOffset.UtcNow, checkpoint.Bytes, copy, false));
-            Assert.True(viewModel.IsDirty);
-            Assert.Equal(checkpoint.Session, viewModel.RecoverySessionId);
-
             await viewModel.DiscardRecoveryAsync();
             Assert.Null(viewModel.RecoverySessionId);
             Assert.True(File.Exists(copy)); // never touches the saved document

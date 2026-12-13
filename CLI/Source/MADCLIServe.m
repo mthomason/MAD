@@ -171,6 +171,7 @@ static NSString * const MADCLIServeMethodRecoveryCheckpoint	= @"recovery-checkpo
 static NSString * const MADCLIServeMethodRecoveryDiscard	= @"recovery-discard";
 static NSString * const MADCLIServeMethodRecoveryClose		= @"recovery-close";
 static NSString * const MADCLIServeMethodRecoveryRecover	= @"recovery-recover";
+static NSString * const MADCLIServeMethodRecoveryAdopt		= @"recovery-adopt";
 
 #pragma mark - Session state
 
@@ -2275,7 +2276,9 @@ static void MADCLIServeRecoveryCheckpoint(NSDictionary *params, NSMutableDiction
 	id <MADDocumentDataProtocol> document = entry.document.document;
 	NSUInteger revision = document.storeContext.changeRevision;
 	BOOL dirty = document.storeContext.hasChanges;
-	if (!dirty && entry.recoverySession.checkpointURL != nil &&
+	// The revision names the working definition; a checkpoint at that revision is
+	// current even while the definition remains unsaved (dirty).
+	if (entry.recoverySession.checkpointURL != nil &&
 		entry.recoverySession.revision == (NSInteger)revision) {
 		MADCLIServeWriteResult(requestID, @{ @"unchanged": @YES,
 											 @"session": entry.recoverySession.sessionID,
@@ -2377,6 +2380,49 @@ static void MADCLIServeRecoveryRecover(NSDictionary *params, id requestID) {
 		return;
 	}
 	MADCLIServeWriteError(requestID, MADCLIExitBadDocument, @"No such recovery session.");
+}
+
+static void MADCLIServeRecoveryAdopt(NSDictionary *params, NSMutableDictionary <NSNumber *, MADCLIServeDocument *> *documents, id requestID) {
+	MADCLIServeDocument *entry = MADCLIServeLookup(params, documents, requestID);
+	if (entry == nil) return;
+	NSString *sessionID = [params[@"session"] isKindOfClass: [NSString class]] ? params[@"session"] : nil;
+	if (sessionID.length == 0) {
+		MADCLIServeWriteError(requestID, MADCLIExitUsage, @"recovery-adopt needs a session id.");
+		return;
+	}
+	if (![entry.document.document isKindOfClass: [MADHeadlessDocument class]]) {
+		MADCLIServeWriteError(requestID, MADCLIExitUsage, @"This document cannot adopt a recovery session.");
+		return;
+	}
+	MADDocumentRecoveryStore *store = [MADDocumentRecoveryStore defaultStore];
+	MADRecoverySession *session = nil;
+	for (MADRecoverySession *candidate in [store sessionsWithError: NULL]) {
+		if ([candidate.sessionID isEqualToString: sessionID]) { session = candidate; break; }
+	}
+	if (session == nil || session.checkpointURL == nil) {
+		MADCLIServeWriteError(requestID, MADCLIExitBadDocument, @"No such recovery session.");
+		return;
+	}
+	if (![entry.sourceURL.path isEqualToString: session.checkpointURL.path]) {
+		MADCLIServeWriteError(requestID, MADCLIExitUsage,
+			@"Open the session's checkpoint before adopting it.");
+		return;
+	}
+	MADHeadlessDocument *document = (MADHeadlessDocument *)entry.document.document;
+	[document adoptWorkingSourceURL: session.sourceURL];
+	[document.storeContext markAllLoadedObjectsChanged];
+	entry.sourceURL = session.sourceURL;
+	entry.sourceDigest = session.baseDigest;
+	entry.recoveryStore = store;
+	entry.recoverySession = session;
+	entry.recoveryError = nil;
+	MADCLIServeWriteResult(requestID, @{
+		@"session": session.sessionID,
+		@"sourcePath": session.sourceURL.path ?: [NSNull null],
+		@"checkpoint": session.checkpointURL.path,
+		@"revision": @(session.revision),
+		@"dirty": @YES,
+	});
 }
 
 static void MADCLIServeCreateEmpty(NSDictionary *params, NSMutableDictionary <NSNumber *, MADCLIServeDocument *> *documents, id requestID) {
@@ -3769,6 +3815,8 @@ static BOOL MADCLIServeDispatch(NSDictionary *request, NSMutableDictionary <NSNu
 			MADCLIServeRecoveryDiscard(params, documents, requestID);
 		} else if ([method isEqualToString: MADCLIServeMethodRecoveryRecover]) {
 			MADCLIServeRecoveryRecover(params, requestID);
+		} else if ([method isEqualToString: MADCLIServeMethodRecoveryAdopt]) {
+			MADCLIServeRecoveryAdopt(params, documents, requestID);
 		} else if ([method isEqualToString: MADCLIServeMethodTestConnection]) {
 			MADCLIServeTestConnection(params, documents, requestID);
 		} else if ([method isEqualToString: MADCLIServeMethodConnection]) {

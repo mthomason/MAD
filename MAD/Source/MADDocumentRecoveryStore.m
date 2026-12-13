@@ -360,7 +360,7 @@ static NSDate *MADRecoveryDate(NSString *text) {
 	NSURL *temporary = [directory URLByAppendingPathComponent:
 		[NSString stringWithFormat: @".checkpoint-%@.mad", [[NSUUID UUID] UUIDString]]];
 	NSError *writeError = nil;
-	if (![document writeToURL: temporary reproducible: NO error: &writeError]) {
+	if (![document writeCheckpointToURL: temporary error: &writeError]) {
 		[[NSFileManager defaultManager] removeItemAtURL: temporary error: NULL];
 		if (error) *error = writeError ?: MADRecoveryError(MADDocumentRecoveryErrorWriteFailed,
 			@"The working document could not be checkpointed.");
