@@ -251,7 +251,9 @@ static NSString *MADPostgresCanonicalTemporalString(const char *cStr) {
 		case MADDataTypeDecimal:
 		case MADDataTypeNumber: {
 			if (strcasecmp(cStr, "NaN") == 0 || strcasecmp(cStr, "Infinity") == 0 || strcasecmp(cStr, "-Infinity") == 0) {
-				return [NSNull null];
+				// Keep the server's token so the result layer can refuse it as
+				// unrepresentable instead of silently turning it into NULL.
+				return [[NSString alloc] initWithUTF8String:cStr] ?: [NSNull null];
 			}
 			NSString *str = [[NSString alloc] initWithUTF8String:cStr];
 			if (str == nil || str.length == 0) return [NSNull null];

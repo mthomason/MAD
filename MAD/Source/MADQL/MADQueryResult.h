@@ -40,12 +40,21 @@ FOUNDATION_EXPORT NSString *MADQueryValueEncodingName(MADQueryValueKind kind);
 - (instancetype)initWithKey:(NSString *)key
 					   name:(NSString *)name
 					   kind:(MADQueryValueKind)kind NS_DESIGNATED_INITIALIZER;
+/// The same, carrying the source's declared decimal scale.  A Number column
+/// with a positive scale renders exact decimal strings at that scale.
+- (instancetype)initWithKey:(NSString *)key
+					   name:(NSString *)name
+					   kind:(MADQueryValueKind)kind
+					  scale:(int16_t)scale;
 - (instancetype)init NS_UNAVAILABLE;
 + (instancetype)new NS_UNAVAILABLE;
 
 @property (readonly, copy, nonatomic) NSString *key;
 @property (readonly, copy, nonatomic) NSString *name;
 @property (readonly, nonatomic) MADQueryValueKind kind;
+
+/// The source's declared decimal scale, or 0 when it declares none.
+@property (readonly, nonatomic) int16_t scale;
 
 /// The invariant machine type name: Integer, Number, String, Boolean, Date,
 /// Time, Timestamp, Binary, Unknown.

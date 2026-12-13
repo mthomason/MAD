@@ -19,6 +19,8 @@
 #import "MADCLIDocument.h"
 #import "MADCLIContainer.h"
 #import "MADCLI.h"
+#import "MADCLILabelsCommands.h"
+#import "MADCLIAuthoringSupport.h"
 
 #import <MADAPI/MADDatabaseConnection.h>
 #import <MAD/MADDocumentDataProtocol.h>
@@ -42,6 +44,7 @@
 #import <MAD/RptqQuery+Extras.h>
 #import <MAD/RptqQueryField.h>
 #import <MAD/RptqQueryTable.h>
+#import <MAD/RptqQueryTable+Extras.h>
 #import <MAD/RptqQueryGroup.h>
 #import <MAD/RptqDocumentSection.h>
 #import <MAD/RptqDocumentSectionRows.h>
@@ -1038,6 +1041,10 @@ static MADCLICommandError *MADCLIRefreshError(NSError * _Nullable error,
 			typed.reason = @"transport";
 			if (unsupported) typed.code = @"E_UNSUPPORTED";
 		}
+		if ([error.userInfo[@"code"] isKindOfClass: [NSString class]]) {
+			typed.code = error.userInfo[@"code"];
+			if ([typed.code isEqualToString: @"E_UNREPRESENTABLE"]) typed.reason = @"non_finite";
+		}
 		if (typed.sourceName.length == 0 && sources.leaves.count == 1) {
 			RptqQuery *leaf = sources.leaves.firstObject;
 			NSString *name = sources.nameForQuery[@(leaf.identifier)] ?: leaf.name;
@@ -1156,14 +1163,46 @@ static NSString *MADCLIEndpointSummary(MADEndpointDescriptor * _Nullable endpoin
 
 #pragma mark - Result construction
 
+static NSDictionary<NSString *, NSNumber *> *MADCLIDecimalScalesForDocument(id <MADDocumentDataProtocol> document) {
+	NSMutableDictionary<NSString *, NSNumber *> *scales = [NSMutableDictionary dictionary];
+	RptqDocument *model = document.activeDocumentModel;
+	if (model == nil) return scales;
+	NSMutableArray<RptqQuery *> *queries = [NSMutableArray array];
+	NSMutableSet<NSNumber *> *seen = [NSMutableSet set];
+	for (RptqDatabase *database in model.hasDatabaseSchemas) {
+		for (RptqQuery *query in database.hasQueries) {
+			if ([seen containsObject: @(query.identifier)]) continue;
+			[seen addObject: @(query.identifier)];
+			[queries addObject: query];
+		}
+	}
+	if (model.rootQuery != nil && ![seen containsObject: @(model.rootQuery.identifier)]) [queries addObject: model.rootQuery];
+	for (RptqQuery *query in queries) {
+		for (RptqQueryTable *table in query.hasQueryTables) {
+			NSString *alias = [table queryAlias];
+			for (RptqQueryField *field in table.hasQueryFields) {
+				if (field.databaseSchemaField.decimals <= 0) continue;
+				NSNumber *scale = @(field.databaseSchemaField.decimals);
+				if (field.outputKey.length > 0) scales[field.outputKey] = scale;
+				scales[[NSString stringWithFormat: @"\"%@\".\"%@\"", alias,
+						field.databaseSchemaField.name ?: @""]] = scale;
+			}
+		}
+	}
+	return scales;
+}
+
 static MADQueryResult *MADCLIResultFromSource(MADReportExportSource *source) {
 	NSMutableArray<MADQueryColumn *> *columns =
 		[NSMutableArray arrayWithCapacity: source.columnKeys.count];
+	NSDictionary<NSString *, NSNumber *> *scales = MADCLIDecimalScalesForDocument(source.document);
 	for (NSString *key in source.columnKeys) {
 		MADQueryValueKind kind = MADQueryValueKindForTypeName([source columnType: key]);
+		int16_t scale = kind == MADQueryValueKindNumber ? scales[key].shortValue : 0;
 		[columns addObject: [[MADQueryColumn alloc] initWithKey: key
 														 name: [source columnName: key]
-														 kind: kind]];
+														 kind: kind
+														scale: scale]];
 	}
 
 	NSMutableArray<NSArray *> *rows = [NSMutableArray array];
@@ -1173,7 +1212,7 @@ static MADQueryResult *MADCLIResultFromSource(MADReportExportSource *source) {
 		NSMutableArray *values = [NSMutableArray arrayWithCapacity: columns.count];
 		for (MADQueryColumn *column in columns) {
 			id value = row[column.key];
-			[values addObject: value ?: [NSNull null]];
+			[values addObject: [column machineValueForValue: value] ?: [NSNull null]];
 		}
 		[rows addObject: values];
 	}
@@ -2670,6 +2709,31 @@ static MADCLIOutcome *MADCLIExportCommand(MADCLIContext *context, NSError **erro
 		}
 	}
 
+	// Report presentation is applied to the working store after any refresh or
+	// pinned read, and is never saved.  A time zone this build cannot apply is
+	// refused rather than silently ignored.
+	NSString *labelsPath = [context.options stringForOptionNamed: @"labels"];
+	NSString *reportLocale = [context.options stringForOptionNamed: @"report-locale"];
+	NSString *timeZone = [context.options stringForOptionNamed: @"time-zone"];
+	if (timeZone.length > 0 && ![timeZone isEqualToString: @"UTC"] && ![timeZone isEqualToString: @"Etc/UTC"]) {
+		return MADCLIUsageFailure(@"This build applies only UTC as --time-zone for report data.");
+	}
+	if (labelsPath.length > 0) {
+		NSError *labelError = nil;
+		NSDictionary *catalog = MADCLIStrictJSONObjectFromFile([context resolvePath: labelsPath], &labelError);
+		if (catalog == nil) return MADCLIOutcomeForFailure(labelError, @"E_INPUT", @"labels");
+		if (reportLocale.length > 0 && ![catalog[@"reportLocale"] isEqual: reportLocale]) {
+			return MADCLIUsageFailure([NSString stringWithFormat:
+				@"The label catalog targets '%@', not --report-locale '%@'.",
+				catalog[@"reportLocale"] ?: @"?", reportLocale]);
+		}
+		if (!MADCLIApplyLabelCatalog(document, catalog, &labelError)) {
+			return MADCLIOutcomeForFailure(labelError, @"E_LAYOUT", @"labels");
+		}
+	} else if (reportLocale.length > 0) {
+		return MADCLIUsageFailure(@"--report-locale needs --labels FILE; the report has no translated text otherwise.");
+	}
+
 	if (outURL != nil) {
 		NSError *directoryError = nil;
 		if (![[NSFileManager defaultManager] createDirectoryAtURL: [outURL URLByDeletingLastPathComponent]
@@ -2939,6 +3003,9 @@ void MADCLIRegisterReportCommands(MADCLICommandRegistry *registry) {
 	[exportOptions addObject: [MADCLIOptionSpec flag: @"no-clobber" summary: @"Fail if --out already exists"]];
 	[exportOptions addObject: [MADCLIOptionSpec value: @"generation" summary: @"Render one retained generation by token"]];
 	[exportOptions addObject: [MADCLIOptionSpec value: @"max-age-seconds" summary: @"Reject a generation older than N seconds"]];
+	[exportOptions addObject: [MADCLIOptionSpec value: @"report-locale" summary: @"The report language for an approved label catalog"]];
+	[exportOptions addObject: [MADCLIOptionSpec value: @"labels" summary: @"A checked label catalog applied at render time"]];
+	[exportOptions addObject: [MADCLIOptionSpec value: @"time-zone" summary: @"The presentation time zone (UTC only in this build)"]];
 	[exportOptions addObjectsFromArray: MADCLISelectionOptions()];
 	[exportOptions addObject: [MADCLIOptionSpec value: @"source" summary: @"Name the source whose endpoint this export overrides"]];
 	[exportOptions addObject: [MADCLIOptionSpec value: @"host" summary: @"Connect to this host for this export only"]];

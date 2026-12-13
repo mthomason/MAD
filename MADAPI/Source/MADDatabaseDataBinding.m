@@ -227,7 +227,11 @@ static NSDate *MADDateFromTemporalString(NSString *text, MADDataType declaredTyp
 	}
 
 	NSCalendar *calendar = [[NSCalendar alloc] initWithCalendarIdentifier: NSCalendarIdentifierGregorian];
-	if (hasOffset) calendar.timeZone = [NSTimeZone timeZoneForSecondsFromGMT: offsetSeconds];
+	// An offsetless timestamp is a wall-clock value.  It is anchored in UTC, not
+	// in the host's zone, so the same database row means the same clock time on
+	// every machine and two process time zones produce identical output.
+	calendar.timeZone = hasOffset ? [NSTimeZone timeZoneForSecondsFromGMT: offsetSeconds]
+								  : [NSTimeZone timeZoneWithAbbreviation: @"UTC"];
 	return [calendar dateFromComponents: components];
 }
 

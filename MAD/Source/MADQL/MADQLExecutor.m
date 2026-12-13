@@ -53,13 +53,29 @@ static NSString *MADQLStringForOperatorSQL(MADQLPredicateOperator op) {
 }
 
 static NSString *MADQLISODateString(NSDate *date, BOOL dateOnly, BOOL timeOnly) {
-	NSDateFormatter *formatter = [[NSDateFormatter alloc] init];
-	formatter.locale = [NSLocale localeWithLocaleIdentifier: @"en_US_POSIX"];
-	formatter.timeZone = [NSTimeZone timeZoneWithName: @"UTC"];
-	if (dateOnly) formatter.dateFormat = @"yyyy-MM-dd";
-	else if (timeOnly) formatter.dateFormat = @"HH:mm:ss";
-	else formatter.dateFormat = @"yyyy-MM-dd'T'HH:mm:ss'Z'";
-	return [formatter stringFromDate: date];
+	NSCalendar *calendar = [[NSCalendar alloc] initWithCalendarIdentifier: NSCalendarIdentifierGregorian];
+	calendar.timeZone = [NSTimeZone timeZoneWithName: @"UTC"];
+	NSDateComponents *components = [calendar components:
+		NSCalendarUnitYear | NSCalendarUnitMonth | NSCalendarUnitDay |
+		NSCalendarUnitHour | NSCalendarUnitMinute | NSCalendarUnitSecond | NSCalendarUnitNanosecond
+											   fromDate: date];
+	if (dateOnly) {
+		return [NSString stringWithFormat: @"%04ld-%02ld-%02ld",
+				(long)components.year, (long)components.month, (long)components.day];
+	}
+	if (timeOnly) {
+		return [NSString stringWithFormat: @"%02ld:%02ld:%02ld",
+				(long)components.hour, (long)components.minute, (long)components.second];
+	}
+	NSString *fraction = @"";
+	if (components.nanosecond > 0) {
+		NSMutableString *digits = [NSMutableString stringWithFormat: @"%09ld", (long)components.nanosecond];
+		while (digits.length > 1 && [digits hasSuffix: @"0"]) [digits deleteCharactersInRange: NSMakeRange(digits.length - 1, 1)];
+		fraction = [NSString stringWithFormat: @".%@", digits];
+	}
+	return [NSString stringWithFormat: @"%04ld-%02ld-%02ldT%02ld:%02ld:%02ld%@Z",
+			(long)components.year, (long)components.month, (long)components.day,
+			(long)components.hour, (long)components.minute, (long)components.second, fraction];
 }
 
 static NSString *MADQLStringFromDateComponents(NSDateComponents *components, BOOL dateOnly, BOOL timeOnly) {
@@ -183,8 +199,33 @@ static id MADQLNormalizedValue(id value, MADQueryValueKind kind, NSString * _Nul
 			return @YES;
 		}
 		case MADQueryValueKindNumber: {
-			if ([value isKindOfClass: [NSNumber class]]) return [(NSNumber *)value stringValue];
-			if ([value isKindOfClass: [NSDecimalNumber class]]) return [(NSDecimalNumber *)value stringValue];
+			if ([value isKindOfClass: [NSNumber class]]) {
+				double number = [(NSNumber *)value doubleValue];
+				if (!isfinite(number)) {
+					if (failure != NULL) *failure = [NSString stringWithFormat:
+						@"the non-finite value '%@'", [(NSNumber *)value stringValue]];
+					return nil;
+				}
+				return [(NSNumber *)value stringValue];
+			}
+			if ([value isKindOfClass: [NSDecimalNumber class]]) {
+				NSDecimalNumber *decimal = value;
+				if ([decimal isEqualToNumber: [NSDecimalNumber notANumber]]) {
+					if (failure != NULL) *failure = @"the non-finite value 'NaN'";
+					return nil;
+				}
+				return [decimal stringValue];
+			}
+			if ([value isKindOfClass: [NSString class]]) {
+				NSString *lower = [(NSString *)value lowercaseString];
+				if ([lower isEqualToString: @"nan"] || [lower isEqualToString: @"inf"] ||
+					[lower isEqualToString: @"-inf"] || [lower isEqualToString: @"infinity"] ||
+					[lower isEqualToString: @"-infinity"]) {
+					if (failure != NULL) *failure = [NSString stringWithFormat:
+						@"the non-finite value '%@'", value];
+					return nil;
+				}
+			}
 			return [value description];
 		}
 		case MADQueryValueKindBinary: {
