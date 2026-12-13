@@ -69,8 +69,11 @@ public sealed record QueryInfo(long Id, string Name, bool IsRoot, bool IsComposi
             ? QueryConnection.Parse(connection) : null);
 }
 
-/// <summary>One handle's recovery state, from `document-info`.</summary>
-public sealed record DocumentRecoveryInfo(string? Session, long Revision, string? Checkpoint, long Bytes, string? Error);
+/// <summary>One handle's recovery state, from `document-info`. <see cref="RecoveredFrom"/>
+/// is the abandoned session this working session was adopted from, when the engine
+/// reports that lineage.</summary>
+public sealed record DocumentRecoveryInfo(string? Session, long Revision, string? Checkpoint, long Bytes,
+    string? Error, string? RecoveredFrom = null);
 
 /// <summary>The document's type, its queries and its live publication/recovery state, from
 /// the engine's <c>document-info</c>. <see cref="Composed"/> distinguishes a Composition
@@ -107,7 +110,9 @@ public sealed record DocumentInfo(bool Composed, long RootQuery, IReadOnlyList<Q
                 ? bytesElement.GetInt64() : 0;
             string? error = recoveryElement.TryGetProperty("error", out var errorElement) && errorElement.ValueKind == JsonValueKind.String
                 ? errorElement.GetString() : null;
-            recovery = new DocumentRecoveryInfo(session, revision, checkpoint, bytes, error);
+            string? recoveredFrom = recoveryElement.TryGetProperty("recoveredFrom", out var fromElement) && fromElement.ValueKind == JsonValueKind.String
+                ? fromElement.GetString() : null;
+            recovery = new DocumentRecoveryInfo(session, revision, checkpoint, bytes, error, recoveredFrom);
         }
         return new DocumentInfo(composed, rootQuery, queries, dirty, sessionResult, stale, recovery);
     }

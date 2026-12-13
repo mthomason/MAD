@@ -498,6 +498,8 @@ public sealed class EngineService : IAsyncDisposable
                 ? checkpointElement.GetString() : null;
             long revision = e.TryGetProperty("revision", out var revisionElement) && revisionElement.ValueKind == System.Text.Json.JsonValueKind.Number
                 ? revisionElement.GetInt64() : 0;
+            long sequence = e.TryGetProperty("sequence", out var sequenceElement) && sequenceElement.ValueKind == System.Text.Json.JsonValueKind.Number
+                ? sequenceElement.GetInt64() : 0;
             long bytes = e.TryGetProperty("bytes", out var bytesElement) && bytesElement.ValueKind == System.Text.Json.JsonValueKind.Number
                 ? bytesElement.GetInt64() : 0;
             bool dirty = e.TryGetProperty("dirty", out var dirtyElement)
@@ -515,7 +517,7 @@ public sealed class EngineService : IAsyncDisposable
                 DateTimeOffset.TryParse(updatedElement.GetString(), out updated);
             }
             sessions.Add(new RecoverySessionInfo(session, name, untitled, sourcePath, revision, dirty,
-                updated, bytes, checkpoint, live));
+                updated, bytes, checkpoint, live, sequence));
         }
         return sessions;
     }
@@ -530,11 +532,13 @@ public sealed class EngineService : IAsyncDisposable
             ? revisionElement.GetInt64() : 0;
         long bytes = result.TryGetProperty("bytes", out var bytesElement) && bytesElement.ValueKind == System.Text.Json.JsonValueKind.Number
             ? bytesElement.GetInt64() : 0;
+        long sequence = result.TryGetProperty("sequence", out var sequenceElement) && sequenceElement.ValueKind == System.Text.Json.JsonValueKind.Number
+            ? sequenceElement.GetInt64() : 0;
         string? checkpoint = result.TryGetProperty("checkpoint", out var checkpointElement) && checkpointElement.ValueKind == System.Text.Json.JsonValueKind.String
             ? checkpointElement.GetString() : null;
         bool unchanged = result.TryGetProperty("unchanged", out var unchangedElement)
             && unchangedElement.ValueKind == System.Text.Json.JsonValueKind.True;
-        return new RecoveryCheckpointResult(session, revision, bytes, checkpoint, unchanged);
+        return new RecoveryCheckpointResult(session, revision, bytes, checkpoint, unchanged, sequence);
     }
 
     /// <summary>Removes one recovery session's checkpoints.</summary>
@@ -544,15 +548,37 @@ public sealed class EngineService : IAsyncDisposable
     }
 
     /// <summary>Binds an opened checkpoint to the saved document it belongs to and marks
-    /// the working definition dirty.  The engine owns this state, so the five-second
+    /// the working definition dirty.  The engine creates a distinct working session and
+    /// returns it; the caller must bind that identity immediately rather than keep the
+    /// source session it asked to adopt.  The engine owns this state, so the five-second
     /// poll cannot erase it.</summary>
-    public async Task RecoveryAdoptAsync(int handle, string session)
+    public async Task<RecoveryAdoptResult> RecoveryAdoptAsync(int handle, string session)
     {
-        await CallAsync("recovery-adopt", new Dictionary<string, object?>
+        var result = await CallAsync("recovery-adopt", new Dictionary<string, object?>
         {
             ["handle"] = handle,
             ["session"] = session,
         }).ConfigureAwait(false);
+        string adopted = result.TryGetProperty("session", out var sessionElement) && sessionElement.ValueKind == System.Text.Json.JsonValueKind.String
+            ? sessionElement.GetString() ?? "" : "";
+        if (adopted.Length == 0)
+        {
+            throw new InvalidOperationException("recovery-adopt did not name the working session.");
+        }
+        string? recoveredFrom = result.TryGetProperty("recoveredFrom", out var fromElement) && fromElement.ValueKind == System.Text.Json.JsonValueKind.String
+            ? fromElement.GetString() : null;
+        string? sourcePath = result.TryGetProperty("sourcePath", out var sourceElement) && sourceElement.ValueKind == System.Text.Json.JsonValueKind.String
+            ? sourceElement.GetString() : null;
+        string? checkpoint = result.TryGetProperty("checkpoint", out var checkpointElement) && checkpointElement.ValueKind == System.Text.Json.JsonValueKind.String
+            ? checkpointElement.GetString() : null;
+        long revision = result.TryGetProperty("revision", out var revisionElement) && revisionElement.ValueKind == System.Text.Json.JsonValueKind.Number
+            ? revisionElement.GetInt64() : 0;
+        long sequence = result.TryGetProperty("sequence", out var sequenceElement) && sequenceElement.ValueKind == System.Text.Json.JsonValueKind.Number
+            ? sequenceElement.GetInt64() : 0;
+        bool dirty = result.TryGetProperty("dirty", out var dirtyElement)
+            && (dirtyElement.ValueKind == System.Text.Json.JsonValueKind.True
+                || (dirtyElement.ValueKind == System.Text.Json.JsonValueKind.Number && dirtyElement.GetInt32() != 0));
+        return new RecoveryAdoptResult(adopted, recoveredFrom, sourcePath, checkpoint, revision, sequence, dirty);
     }
 
     /// <summary>Resolves a checkpoint path for a recovery session.</summary>

@@ -99,8 +99,10 @@ public sealed class ProtocolParsingTests
               "recovery": {
                 "session": "3B0D1A52-0000-0000-0000-000000000001",
                 "revision": 4,
+                "sequence": 2,
                 "checkpoint": "/tmp/recovery/3B0D1A52/checkpoint-4.mad",
                 "bytes": 16261,
+                "recoveredFrom": "0A1B2C3D-0000-0000-0000-000000000009",
                 "error": null
               }
             }
@@ -116,6 +118,7 @@ public sealed class ProtocolParsingTests
         Assert.Equal("3B0D1A52-0000-0000-0000-000000000001", info.Recovery!.Session);
         Assert.Equal(4, info.Recovery.Revision);
         Assert.Equal(16261, info.Recovery.Bytes);
+        Assert.Equal("0A1B2C3D-0000-0000-0000-000000000009", info.Recovery.RecoveredFrom);
         Assert.Null(info.Recovery.Error);
     }
 
