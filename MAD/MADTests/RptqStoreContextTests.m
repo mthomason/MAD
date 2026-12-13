@@ -523,6 +523,24 @@
 	XCTAssertFalse(context.hasChanges, @"a save clears the change set");
 }
 
+- (void)testChangeRevisionTracksEditsAndSurvivesSave {
+	RptqStoreContext *context = [self openContextAtPath:@"revision.sqlite"];
+	XCTAssertTrue([context loadAllWithError:NULL]);
+	NSUInteger start = context.changeRevision;
+
+	RptqObject *database = [context insertObjectForEntity:@"RptqDatabase" identifier:10];
+	NSUInteger afterInsert = context.changeRevision;
+	XCTAssertGreaterThan(afterInsert, start, @"an insert advances the working revision");
+
+	XCTAssertTrue([context save:NULL]);
+	XCTAssertEqual(context.changeRevision, afterInsert,
+				   @"a save does not rewind the working revision");
+
+	[database setValue:@"Changed driver" forKey:@"databaseDriverType"];
+	XCTAssertGreaterThan(context.changeRevision, afterInsert,
+						 @"an attribute set advances the working revision");
+}
+
 - (void)testSettingTheSameValueDoesNotDirtyTheRow {
 	RptqStoreContext *context = [self savedContextAtPath:@"same-value.sqlite"];
 	RptqObject *customers = [context objectForEntity:@"RptqDatabaseSchemaTable" identifier:11];

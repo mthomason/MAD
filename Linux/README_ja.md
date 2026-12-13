@@ -3,7 +3,7 @@
 # Linux — ヘッドレスエンジンのビルド
 
 `docs/developers/build/linux.md` §9：フェーズBではツールチェーン（clang + libobjc2 + GNUstep Baseをソースからビルドし、MADFoundationのサブセットをコンパイルするDockerfile）を実証しました。フェーズCは§4のシム（shim）一覧であり、このディレクトリがその実装場所です。
-現在、このビルドは**12個すべてのヘッドレスフレームワーク**——`docs/developers/build/linux.md` §3の表にあるすべてのフレームワークに`MADPostgres`を加え、UI専用のもの（`MADExplorer`、`MADBarcodes`、およびアプリ本体）を除いたもの——をコンパイルし、コンテナ内でそれらのテストスイートを実行します（130スイート、1,313件のテスト、記録された`NEED` 7件）。2026-10-10にmasterへマージされたテストカバレッジ（約100個のXcodeテストファイル）がスイート単位ですべて移植されています。ここにあるものはアプリ本体には同梱されません。フェーズDのチェックポイントであるCLIもここでビルド・実行され（後述の「CLIの実行 — フェーズD」を参照）、フェーズFのランタイムイメージが成果物としてそれを実行します（後述の「ランタイムイメージ — CLI成果物（フェーズF）」を参照）。
+現在、このビルドは**12個すべてのヘッドレスフレームワーク**——`docs/developers/build/linux.md` §3の表にあるすべてのフレームワークに`MADPostgres`を加え、UI専用のもの（`MADExplorer`、`MADBarcodes`、およびアプリ本体）を除いたもの——をコンパイルし、コンテナ内でそれらのテストスイートを実行します（131スイート、1,403件のテスト、記録された`NEED` 7件）。2026-10-10にmasterへマージされたテストカバレッジ（約100個のXcodeテストファイル）がスイート単位ですべて移植されています。ここにあるものはアプリ本体には同梱されません。フェーズDのチェックポイントであるCLIもここでビルド・実行され（後述の「CLIの実行 — フェーズD」を参照）、フェーズFのランタイムイメージが成果物としてそれを実行します（後述の「ランタイムイメージ — CLI成果物（フェーズF）」を参照）。
 
 ## 実行方法
 
@@ -11,6 +11,7 @@
 	./Linux/build.sh --test       run the tests in the existing image
 	./Linux/build.sh --runtime    build the runtime image (mad-cli:latest)
 	./Linux/build.sh --verify     build the runtime image, then verify the CLI in it
+	./Linux/build.sh --live       --verify, plus the three live database refreshes
 	./Linux/build.sh --probe      run only the toolchain probe, with its report
 	./Linux/build.sh --info       print clang and gnustep-config from the image
 	./Linux/build.sh --shell      interactive shell in the build image
@@ -146,7 +147,12 @@ Appleプラットフォームでは、ホスト（アプリやCLI）がMADMySQL�
 	/build/mad inspect <document.mad>
 	/build/mad schema  <document.mad>
 	/build/mad query   <document.mad>
-	/build/mad refresh --credentials user:pass <document.mad>
+	printf '{"user":"USER","password":"PASS"}' | \
+		/build/mad refresh --credentials-stdin --expect-endpoint "$ENDPOINT" <document.mad>
+
+**ステージ1のコマンドもここで実行されます（2026-12-12）。** 同じバイナリがレジストリベースの表面を運びます：`run`／`check`／`plan`（および`madql`エイリアス）、`sources list|show|test|schema`、`demo`、`inspect`／`describe`／`query`／`validate`／`refresh`／`result`／`export`／`write`、`credentials`ファミリ、およびディスカバリコマンド（`help`、`version --json`、`capabilities`、`contract`、`completion`、`doctor`、`formats list|show`、`locales list`）。`mad run`はドキュメントをまったく必要としません。バインディングファイルからソース名をバインドし、MADQLプログラムを実行します。
+
+ヘッドレスの認証情報ストーリーはサービスマップと1回使用入力です。イメージにはネイティブユーザーストアがないため、`--store user`は安定した理由`libsecret_absent`を報告します。スクリプトは保存されたサービス秘密用に`--credential-map`／`--credential-dir`（またはsystemdの`CREDENTIALS_DIRECTORY`）を、1回使用の認証情報用に`--credentials-stdin`／`--password-stdin`と`--expect-endpoint`を供給します。ヘッドレスコンテナにプロンプトはなく、ステージ1コマンドではargvに秘密を受け付けません。
 
 当初はPDFが`UIPrintPageRenderer`によるCore Graphicsコンテキスト描画であったため`export`のみが含まれていませんでしたが（`docs/developers/build/linux.md` §5.2）、**フェーズE（2026-10-16）でFoundationおよびレンダー系の全エクスポートフォーマットが実装されました。** エクスポートインターフェース（`MADReportExporting` + `MADReportExporterRegistry`、`docs/developers/cli.md` §5.3）が`mad`に組み込まれ、`text`、`csv`、`json`、およびレンダー系の`html`、`html-flow`、`json-report`がイメージ内で動作し、Mac版ツールとバイト単位で同一の出力を生成します（`pdf`のみ、Linux上で実行できない理由を返して明示的に拒否します）。
 
@@ -167,13 +173,13 @@ Londonフィクスチャ（`CLI/Fixtures/London.portable.mad`、事前に更新�
 | 実行内容 | 結果 |
 |---|---|
 | `London.mad`（レガシーサンプル）に対する`mad inspect` | v0、6メンバ、store + WAL + SHMを報告 |
-| `London.portable.mad`に対する`mad inspect` | v1、4メンバ、`StoreContent/store.sqlite (portable)`、41セクション／25要素 |
+| `London.portable.mad`に対する`mad inspect` | v1、4メンバ、`StoreContent/store.sqlite (portable)`、15セクション／18要素 |
 | 2つのポータブルフィクスチャに対する`mad schema` | Macの出力とバイト単位で完全一致 |
 | 同じフィクスチャに対する`mad query` | Macと同一のフィールドセット（順序については下記参照） |
 | `London.portable.mad`に対する`mad refresh` | 76行。行キャッシュはMacと同一（名前順で21カラム、76行、すべての値が一致） |
-| `MySQL.employees.mad`に対する`mad refresh --rows 50 --credentials root:root` | ライブMySQL 8.4から50行取得（プリペアドステートメントフェッチ、データベース`employees`） |
-| `TDS.AdventureWorksLT2022.mad`に対する`mad refresh --rows 20 --credentials sa:Root1@Root2` | ライブSQL Server 2022から20行取得（freetds、`AdventureWorksLT2022`） |
-| `Postgres.chinook.mad`に対する`mad refresh --rows 25 --credentials mad:mad_test_pw` | ライブPostgreSQL 17から25行取得（libpq、`chinook`） |
+| エンドポイントに固定された1回使用の`root`認証情報を使う`MySQL.employees.mad`に対する`mad refresh --rows 50` | ライブMySQL 8.4から50行取得（プリペアドステートメントフェッチ、データベース`employees`） |
+| エンドポイントに固定された1回使用の`sa`認証情報を使う`TDS.AdventureWorksLT2022.mad`に対する`mad refresh --rows 20` | ライブSQL Server 2022から20行取得（freetds、`AdventureWorksLT2022`） |
+| エンドポイントに固定された1回使用の`mad`認証情報を使う`Postgres.chinook.mad`に対する`mad refresh --rows 25` | ライブPostgreSQL 17から25行取得（libpq、`chinook`） |
 
 **ここで発見され解決されたSELECTリスト順序の差異。** 以前、SELECTリストのカラム順序は`NSSet`の列挙順序（`MADQueryActiveQueryFields`が`NSSet`に蓄積していたため）になっており、同じドキュメントでもAppleとGNUstepでカラム順およびハッシュ由来の`c<hash>`カラム名が異なっていました。**2026-10-16に解決（`docs/developers/build/linux.md` §10.1）：** 両方のSQLビルダにおいて、カラムエイリアスを`-compare:`でソートした順序として明確に定義したため、生成されるSQL、行キャッシュ、およびすべてのエクスポートが両プラットフォームで完全に一致するようになりました（`Linux/Tests/MADQuerySelectExpressionTests.m`でテスト固定済み）。
 
@@ -231,6 +237,7 @@ LondonフィクスチャにおけるMacとの比較実測値：
 
 * `/usr/local/bin/mad`（CMakeのインストールルールによる固定パス）
 * バイナリがリンクする共有オブジェクト（GNUstep Base、libobjc2、libdispatch、libBlocksRuntime）およびGNUstepのランタイムディレクトリと設定ファイル。その他のCライブラリ（sqlite3、freetds、openssl、zlib、bzip2、libarchive、mariadb、postgres）は静的リンクされバイナリ内に組み込まれています。
+* `/usr/local/share/mad/messages/Messages.json`、6言語（`en`、`zh-Hans`、`ja`、`pt-BR`、`de`、`es`）を持つCLIメッセージレジストリ。バイナリは`../share/mad/messages`を通じてそれを見つけます。
 * `/root/GNUstep/Library/ApplicationSupport/`配下の`chinook.sqlite3`。Sqlite3ドキュメントのベース名のみのデータベース参照がここで解決されるため、コミット済みのLondonおよびMusicフィクスチャを追加設定なしで更新できます。
 
 コンパイラ、cmake、git、ソースコード、126個のテストバイナリ、および静的アーカイブとヘッダーはすべて除外されており、最終ステージは`ubuntu:24.04`とaptのランタイムライブラリのみで構成されます。サイズは**ディスク上で283 MB（圧縮時66.5 MB）**です（ビルドイメージは6.65 GB）。
@@ -240,22 +247,32 @@ LondonフィクスチャにおけるMacとの比較実測値：
 	docker run --rm -v "$PWD/docs":/docs mad-cli:latest mad schema /docs/x.mad
 	docker run --rm -v "$PWD/docs":/docs -v "$PWD/out":/out mad-cli:latest \
 		mad export /docs/x.mad --format html --out /out/x.html
-	docker run --rm -v "$PWD/CLI/Fixtures":/docs:ro mad-cli:latest \
-		mad refresh /docs/MySQL.employees.mad --credentials root:root --rows 50
+	printf '{"user":"root","password":"root"}' | docker run --rm -i \
+		-v "$PWD/CLI/Fixtures":/docs:ro mad-cli:latest \
+		mad refresh /docs/MySQL.employees.mad --credentials-stdin \
+		--expect-endpoint "$ENDPOINT" --rows 50
 
-**`--verify`による反復検証。** ランタイムイメージを再ビルドし、リポジトリを読み取り専用マウントして`Linux/verify-cli.sh`を実行します。6つのサブコマンド、固定ダイジェストに対する全エクスポートフォーマット、`pdf`の拒否動作、`--reproducible`ライターの出力バイト列、終了コード、およびイメージ自体の構成（clang、cmake、git、ビルドツリーが含まれていないこと）の計41項目をチェックし、1つでも失敗すれば非ゼロで終了します：
+ライブフィクスチャはサーバー`mac`を名指します（`CLI/Fixtures/README.md`）。コンテナはそのワークステーション名を解決しないため、手動のライブ実行では`--host`、`--port`、`--database`でエンドポイントを上書きします。下記のライブチェックはこれを自動で行います。更新キャッシュはコンテナ内の`/root/GNUstep/Library/Caches`の下に書かれるため、`--rm`では残りません。`export`はドキュメント自体を更新するので問題ありません。実行間でキャッシュを永続化したい場合はボリュームを追加してください。イメージはrootとして実行されます。`--user`で実行する場合、サンプルデータベース（および任意のドキュメント）がそのユーザー自身のApplication Supportディレクトリにある必要があります。
+
+**`--verify`による反復検証。** ランタイムイメージを再ビルドし、リポジトリを読み取り専用マウントして`Linux/verify-cli.sh`を実行します。レポート動詞、各エクスポートフォーマットの固定ダイジェスト、`pdf`の構造チェック、`--reproducible`ライターの出力バイト列、終了コード、イメージ自体の構成（clang、cmake、git、ビルドツリーが含まれていないこと）、およびステージ1のコマンド表面スイート（`CLI/Tests/run-cli-tests.sh`、インストール済みの`mad`とインストール済みメッセージカタログで実行）をチェックし、1つでも失敗すれば非ゼロで終了します：
 
 	./Linux/build.sh --verify
 	...
-	MADVERIFY 41 passed, 0 failed
+	MADVERIFY 47 passed, 0 failed
 
-`--live`を付けるとMySQL、TDS、PostgreSQLの更新チェック（50行、20行、25行）が追加されます（先に`docs/project/build/DEVELOPER.md`の3つのテストコンテナを起動してください）：
+`--live`を付けるとMySQL、TDS、PostgreSQLの更新チェック（50行、20行、25行）が追加されます。各更新は上書きされたエンドポイントに固定された1回使用の認証情報を使います。さらに、不正なデータベースと到達不能なホストが接続に到達することを確認する2つのチェックも追加されます。先に3つのテストコンテナを起動してください（`docs/project/build/DEVELOPER.md`にスクリプトとログイン情報があります）：
 
 	MADMySQL/TestDatabase/mysql-test-db.sh up
 	MADTdsClient/TestDatabase/sqlserver-test-db.sh up
 	MADPostgres/TestDatabase/postgres-test-db.sh up
-	docker run --rm -v "$PWD":/repo:ro mad-cli:latest \
-		bash /repo/Linux/verify-cli.sh --live
+
+次に実行します：
+
+	./Linux/build.sh --live
+	...
+	MADVERIFY 52 passed, 0 failed
+
+`--live`はランタイムイメージをビルドし、ユーザー定義のDockerネットワーク`mad-live`を作成し（または再利用し）、`mad-mysql`、`mad-postgres`、`mad-mssql`をそれに接続し、そのネットワーク上のランタイムコンテナで検証スクリプトを実行します。コンテナは独自のポートで名前によって応答するため（`mad-mysql:3306`、`mad-postgres:5432`、`mad-mssql:1433`）、ワークステーションのホスト名やホスト公開ポートに依存するものはありません。すべてのチェックはドキュメントの保存済みエンドポイントを上書きし、認証情報を上書き後のエンドポイントのダイジェストに固定します。保存済みドキュメントは変更されません。コンテナ名、ホスト、ポート、データベース名、および合成ログイン情報は`MAD_LIVE_MYSQL_*`、`MAD_LIVE_PG_*`、`MAD_LIVE_TDS_*`（および`MAD_LIVE_NETWORK`）で上書きできます。内部のスクリプトは、手動で実行する場合、通常の`MAD_MYSQL_TEST_*`、`MAD_PG_TEST_*`、`MAD_TDS_TEST_*`名も受け付けます。
 
 **Dockerfileの注意点。** `runtime`ステージがDockerfileの最終ステージであるため、`--target`を指定せずに`docker build`を実行するとランタイムイメージが生成されます。`build.sh`はビルドイメージ用に`--target build`、ツールチェーンキャッシュ用に`--target toolchain`を渡しています。手動でビルドする場合も同様にしてください。
 

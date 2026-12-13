@@ -15,7 +15,7 @@ MADは、アドホッククエリ、レポーティング、レポート設計�
 
 ソースコードは[github.com/mthomason/MAD](https://github.com/mthomason/MAD)にてMITライセンスで公開されています。なお、名称およびアプリケーションのアートワークは同ライセンスの対象外です（[NOTICE](https://github.com/mthomason/MAD/blob/master/NOTICE)を参照）。
 
-**プラットフォーム。** アプリはmacOS、Windows、iOSで動作します（iOSはリリース間の期間にあり、2027年初頭に復帰します）。ヘッドレスエンジンと`mad` CLIはLinuxとWindowsでサポートされています。macOS CLIはiOSシミュレータ経由で実行する開発者向けビルド（`CLI/build.sh`と`xcrun simctl spawn booted`）であり、ネイティブmacOSバイナリではありません。
+**プラットフォーム。** アプリはmacOS、Windows、iOSで動作します（iOSはリリース間の期間にあり、2027年初頭に復帰します）。ヘッドレスエンジンと`mad` CLIはLinuxとWindowsでサポートされています。macOSでは、`./Mac/build.sh --cli`がネイティブ`mad`（macOS 12以降、arm64）を`Mac/build/mad-cli`にビルドし、パッケージ済みアプリは同じバイナリを`MAD Designer.app/Contents/MacOS/mad`に運びます。以前のiOSシミュレータ開発者ビルド（`CLI/build.sh`）は依存関係のテスト用に残っています。
 
 ## 1分で試す
 
@@ -74,7 +74,7 @@ MAD Designer for macOS：クエリデザイナとレポートデザイナ。サ�
 
 ## エンジンで構築する
 
-エンジンは組み込み用のサーフェスです：`MAD`フレームワーク、データベースドライバ（`MADMySQL`、`MADPostgres`、`MADTdsClient`、または組み込みのSQLiteドライバ）、およびローカル行キャッシュ用の`MADSqlite3`をリンクしたアプリケーションは、サーバーを介さずにリレーショナルレポーティングを利用できます。`mad` CLIはそのエンジンにコマンドラインを被せたものです——`inspect`、`schema`、`query`、`refresh`、`export`、`write`、および`serve` JSONプロトコル。ドライバとエクスポートフォーマットは自己登録方式（`MADDatabaseDriverRegistry`、`MADReportExporterRegistry`）であるため、データソースや出力フォーマットの追加はフォークではなくサブクラス化です。コンポジションドキュメントは`MADOperationRefreshComposed`を通じて更新され、これはアプリが使うのと同じ経路です。13個のフレームワークのうち12個はUIKitに依存せずヘッドレスでビルドでき、Linuxスイートは130スイート、1,313テストを実行します。
+エンジンは組み込み用のサーフェスです：`MAD`フレームワーク、データベースドライバ（`MADMySQL`、`MADPostgres`、`MADTdsClient`、または組み込みのSQLiteドライバ）、およびローカル行キャッシュ用の`MADSqlite3`をリンクしたアプリケーションは、サーバーを介さずにリレーショナルレポーティングを利用できます。`mad` CLIはそのエンジンにコマンドラインを被せたものです——`inspect`、`schema`、`query`、`refresh`、`export`、`write`、および`serve` JSONプロトコル。ドライバとエクスポートフォーマットは自己登録方式（`MADDatabaseDriverRegistry`、`MADReportExporterRegistry`）であるため、データソースや出力フォーマットの追加はフォークではなくサブクラス化です。コンポジションドキュメントは`MADOperationRefreshComposed`を通じて更新され、これはアプリが使うのと同じ経路です。13個のフレームワークのうち12個はUIKitに依存せずヘッドレスでビルドでき、Linuxスイートは131スイート、1,403テストを実行します。
 
 [開発者ハブ](developers/)から始め、埋め込みサーフェスと[ビルドと検証](developers/)コマンドを確認し、次に[CLIガイド](developers/cli.html)、[ドライバ作成チュートリアル](tutorials/driver-authoring.html)、[データオブジェクト設計](developers/data-object.html)をお読みください。リポジトリの[README](https://github.com/mthomason/MAD/blob/master/translations/README_ja.md)には1分クイックスタートがあり、[`mad-action`](https://github.com/mthomason/mad-action)はGitHub Actionsでコミット済みの`.mad`を実行します。
 
@@ -97,7 +97,7 @@ AIエージェントは[AGENTS.md](https://github.com/mthomason/MAD/blob/master/
 
 * **契約による相互運用性。** 1つの`.mad`ファイルがスキーマ契約、クエリAST、プレゼンテーションレイアウトを、検査可能でdiff可能な1つのアーティファクトにパッケージ化し、Apple、Windows、Linux間でバイト単位で同一のSQLとエクスポートを生成します。
 * **寄せ集めではなく、一からの自社実装。** SQL生成、SQLパーサー、データテーブルエンジン、ストア、レイアウトモデル、レンダラーは、13個のフレームワークにわたるファーストパーティのObjective-Cです。サードパーティ製コードは通信層のワイヤライブラリ（MariaDB Connector/C、FreeTDS、`libpq`、SQLite）と、アーカイブ用の`libarchive`/`bzip2`およびバーコード用の`zint`のみに限定されています。
-* **モバイルファーストで、組み込み可能かつポータブル。** 更新時には結果セットを一度だけSQLite行キャッシュ（`MADDataTableFast`）に読み込み、そこからグループ化と集計を計算するため、スマートフォンでもページ分割レンダリングが高速です。13個のフレームワークのうち12個はUIKitに依存せず、Docker上のLinuxで1,313テストに合格しています。
+* **モバイルファーストで、組み込み可能かつポータブル。** 更新時には結果セットを一度だけSQLite行キャッシュ（`MADDataTableFast`）に読み込み、そこからグループ化と集計を計算するため、スマートフォンでもページ分割レンダリングが高速です。13個のフレームワークのうち12個はUIKitに依存せず、Docker上のLinuxで1,403テストに合格しています。
 
 ## `.mad`フォーマット
 

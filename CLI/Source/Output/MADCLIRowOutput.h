@@ -1,0 +1,129 @@
+//  Copyright © 2012-2026 Michael Thomason. SPDX-License-Identifier: MIT
+
+//
+//  MADCLIRowOutput.h
+//  MAD Designer
+//
+//  The CLI's row output layer: one typed MADQueryResult, five presentations.
+//  Table and text are for a terminal and take a display page; CSV, JSON and
+//  NDJSON are data formats and carry every row the result holds.  The writer
+//  never asks the terminal for its size: widths come from MADCLIRowOptions.
+//
+
+#ifndef MAD_MADCLIRowOutput_h
+#define MAD_MADCLIRowOutput_h
+
+#import <Foundation/Foundation.h>
+#include <stdio.h>
+
+#import <MADQL/MADQueryResult.h>
+
+NS_ASSUME_NONNULL_BEGIN
+
+/// The row presentations.  `text` is the same fixed-width layout as `table`
+/// without ANSI color, for a pipe or a file.
+typedef NS_ENUM(NSInteger, MADCLIRowFormat) {
+	MADCLIRowFormatTable = 0,
+	MADCLIRowFormatText,
+	MADCLIRowFormatCSV,
+	MADCLIRowFormatJSON,
+	MADCLIRowFormatNDJSON,
+};
+
+/// One error domain for the output surface.
+FOUNDATION_EXPORT NSString * const MADCLIOutputErrorDomain;
+
+typedef NS_ENUM(NSInteger, MADCLIOutputErrorCode) {
+	MADCLIOutputErrorUnknownColumn = 1,
+	MADCLIOutputErrorWrite,
+	MADCLIOutputErrorSerialization,
+};
+
+/// The offending column key in an unknown-column error's userInfo.
+FOUNDATION_EXPORT NSString * const MADCLIOutputColumnKeyErrorKey;
+
+/// How a result is written.  A nil options object means the defaults.
+@interface MADCLIRowOptions : NSObject
+
+/// The presentation.  Table by default.
+@property (nonatomic, assign) MADCLIRowFormat format;
+
+/// How many rows a table or text page displays.  0 means the default of 25
+/// unless `displayLimitIsExplicit` is YES; a negative value means no limit.
+@property (nonatomic, assign) NSInteger displayLimit;
+
+/// Distinguishes an explicit `--limit 0` (columns only) from the default 0.
+@property (nonatomic, assign) BOOL displayLimitIsExplicit;
+
+/// Rows skipped before a table or text page.  Data formats ignore it.
+@property (nonatomic, assign) NSUInteger offset;
+
+/// Column keys in output order; nil or empty keeps the result's order.  The
+/// selection is a projection and applies to every format.
+@property (nonatomic, copy, nullable) NSArray<NSString *> *selectedColumnKeys;
+
+/// The table width in terminal cells.  0 means 120.  Never read from the tty.
+@property (nonatomic, assign) NSUInteger width;
+
+/// One `key: value` block per record instead of a table.
+@property (nonatomic, assign, getter=isVertical) BOOL vertical;
+
+/// Allow ANSI color on the header rule and the NULL marker only.
+@property (nonatomic, assign) BOOL color;
+
+/// When YES and the format is table or text, write the JSON object instead
+/// (the `--json` presentation).  Explicit data formats keep their format.
+@property (nonatomic, assign) BOOL machineJSON;
+
+/// Wrap the JSON object as {"ok":true,"result":{...}}.  Ignored by NDJSON,
+/// whose records carry their own type and ok members.
+@property (nonatomic, assign) BOOL includeEnvelope;
+
+@end
+
+@interface MADCLIRowWriter : NSObject
+
+/// The canonical name for a format token (table, text, csv, json, ndjson),
+/// case-insensitively; nil for an unknown token.
++ (nullable NSString *)formatNameForToken:(NSString *)token;
+
+/// Write `result` in `options.format`; returns nil on success.  Table and text
+/// apply `selectedColumnKeys`, `offset` and the display limit.  CSV, JSON and
+/// NDJSON are data formats: they ignore `offset` and the display limit and
+/// always contain every row the result holds, so page the result before
+/// calling when a data page is wanted.  `selectedColumnKeys` applies to every
+/// format because it changes the projection, not the row set.
+///
+/// Table and text headings use the author-facing column name; vertical mode
+/// labels a value with its key; CSV writes its header from the keys.
++ (nullable NSError *)writeResult:(MADQueryResult *)result
+						  options:(nullable MADCLIRowOptions *)options
+						   toFile:(FILE *)file;
+
+/// The JSON object: columns (key, name, type, encoding), rows of machine
+/// values (binary as base64, exact decimals and unsafe integers as strings,
+/// NULL as null), rowCount, returned and truncated.  All rows and columns.
++ (NSDictionary *)JSONObjectForResult:(MADQueryResult *)result;
+
+/// Newline-delimited JSON: a schema record, one row record per row, then an
+/// end record.  On a write error the writer attempts a terminal error record
+/// and returns the error.
++ (nullable NSError *)writeNDJSONForResult:(MADQueryResult *)result toFile:(FILE *)file;
+
+@end
+
+/// The result's columns in `selectedColumnKeys` order, or all columns when the
+/// list is nil or empty.  Returns nil and fills `error` (unknown column, with
+/// MADCLIOutputColumnKeyErrorKey) for a key the result does not have.
+FOUNDATION_EXPORT NSArray<MADQueryColumn *> * _Nullable
+MADCLIColumnsForResult(MADQueryResult *result,
+					   NSArray<NSString *> * _Nullable selectedColumnKeys,
+					   NSError * _Nullable * _Nullable error);
+
+/// Write a UTF-8 string and flush, so a buffered failure is reported.  Returns
+/// nil on success.  The caller owns `file`.
+FOUNDATION_EXPORT NSError * _Nullable MADCLIWriteStringToFile(NSString *string, FILE *file);
+
+NS_ASSUME_NONNULL_END
+
+#endif

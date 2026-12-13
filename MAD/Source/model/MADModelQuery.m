@@ -22,6 +22,7 @@
 #import <Foundation/NSSet.h>
 #import <Foundation/NSString.h>
 #import <Foundation/NSURL.h>
+#import <Foundation/NSThread.h>
 
 
 #import <MADFoundation/MADStringUtilities.h>
@@ -75,6 +76,16 @@ static NSDictionary *MADStoreProjectionForQueryLink(RptqQueryLinks *link) {
 		MADKeyQueryLinkRightTableID: @(link.hasRightField.inQueryTable.identifier),
 		MADKeyQueryLinkRightFieldID: @(link.hasRightField.identifier),
 	};
+}
+
+static void MADModelQueryPostOnMain(NSString *name, id object, NSDictionary *userInfo) {
+	if ([NSThread isMainThread]) {
+		[[NSNotificationCenter defaultCenter] postNotificationName: name object: object userInfo: userInfo];
+		return;
+	}
+	[[NSOperationQueue mainQueue] addOperationWithBlock:^{
+		[[NSNotificationCenter defaultCenter] postNotificationName: name object: object userInfo: userInfo];
+	}];
 }
 
 @implementation MADModelQuery {
@@ -358,11 +369,7 @@ static NSDictionary *MADStoreProjectionForQueryLink(RptqQueryLinks *link) {
 	[_links setObject:modelQueryLink forKey:queryLinkID];
 	
 	NSDictionary *userInfo = [[NSDictionary alloc] initWithObjectsAndKeys:modelQueryLink, queryLinkID, nil];
-	[[NSOperationQueue mainQueue] addOperationWithBlock:^{
-		[[NSNotificationCenter defaultCenter] postNotificationName: MADNotificationQueryLinkInsert
-															object: self
-														  userInfo: userInfo];
-	}];
+	MADModelQueryPostOnMain(MADNotificationQueryLinkInsert, self, userInfo);
 }
 
 - (void)insertQueryTable:(RptqQueryTable *)queryTable {
@@ -374,11 +381,7 @@ static NSDictionary *MADStoreProjectionForQueryLink(RptqQueryLinks *link) {
 	if (table == nil) return;
 
 	NSDictionary *userInfo = @{ queryTableID: table };
-	[[NSOperationQueue mainQueue] addOperationWithBlock:^{
-		[[NSNotificationCenter defaultCenter] postNotificationName: MADNotificationQueryTableInsert
-															object: self
-														  userInfo: userInfo];
-	}];
+	MADModelQueryPostOnMain(MADNotificationQueryTableInsert, self, userInfo);
 }
 
 - (void)insertTableRptqQueryTable:(RptqQueryTable *)queryTable {
@@ -414,11 +417,7 @@ static NSDictionary *MADStoreProjectionForQueryLink(RptqQueryLinks *link) {
 	if (table == nil) return;
 
 	NSDictionary *userInfo = @{ queryTableID: table };
-	[[NSOperationQueue mainQueue] addOperationWithBlock:^{
-		[[NSNotificationCenter defaultCenter] postNotificationName: MADNotificationQueryTableInsert
-															object: self
-														  userInfo: userInfo];
-	}];
+	MADModelQueryPostOnMain(MADNotificationQueryTableInsert, self, userInfo);
 }
 
 - (void)insertQueryTableID:(NSNumber *)queryTableID {
@@ -438,11 +437,7 @@ static NSDictionary *MADStoreProjectionForQueryLink(RptqQueryLinks *link) {
 	if (link == nil) return;
 
 	NSDictionary *userInfo = @{ queryLinkID: link };
-	[[NSOperationQueue mainQueue] addOperationWithBlock:^{
-		[[NSNotificationCenter defaultCenter] postNotificationName: MADNotificationQueryLinkInsert
-															object: self
-														  userInfo: userInfo];
-	}];
+	MADModelQueryPostOnMain(MADNotificationQueryLinkInsert, self, userInfo);
 }
 
 /// FIXME: Predicate is broken... maybe more... unused, but I think it's needed.
@@ -461,11 +456,7 @@ static NSDictionary *MADStoreProjectionForQueryLink(RptqQueryLinks *link) {
 	if (link == nil) return;
 
 	NSDictionary *userInfo = @{ queryLinkID: link };
-	[[NSOperationQueue mainQueue] addOperationWithBlock:^{
-		[[NSNotificationCenter defaultCenter] postNotificationName: MADNotificationQueryLinkInsert
-															object: self
-														  userInfo: userInfo];
-	}];
+	MADModelQueryPostOnMain(MADNotificationQueryLinkInsert, self, userInfo);
 }
 
 - (void)insertQueryLinkID:(NSNumber *)queryLinkID {
@@ -481,11 +472,7 @@ static NSDictionary *MADStoreProjectionForQueryLink(RptqQueryLinks *link) {
 
 	NSDictionary *userInfo;
 	userInfo = [[NSDictionary alloc] initWithObjectsAndKeys:link, queryLink, nil];
-	[[NSOperationQueue mainQueue] addOperationWithBlock:^{
-		[[NSNotificationCenter defaultCenter] postNotificationName: MADNotificationQueryLinkDelete
-															object: self
-														  userInfo: userInfo];
-	}];
+	MADModelQueryPostOnMain(MADNotificationQueryLinkDelete, self, userInfo);
 	[_queryLinkIDs removeObject:queryLink];
 	[_links removeObjectForKey:queryLink];
 }
@@ -496,11 +483,7 @@ static NSDictionary *MADStoreProjectionForQueryLink(RptqQueryLinks *link) {
 
 	NSDictionary *userInfo;
 	userInfo = [[NSDictionary alloc] initWithObjectsAndKeys:table, queryTable, nil];
-	[[NSOperationQueue mainQueue] addOperationWithBlock:^{
-		[[NSNotificationCenter defaultCenter] postNotificationName: MADNotificationQueryTableDelete
-															object: self
-														  userInfo: userInfo];
-	}];
+	MADModelQueryPostOnMain(MADNotificationQueryTableDelete, self, userInfo);
 	[_queryTableIDs removeObject:queryTable];
 	[_tables removeObjectForKey:queryTable];
 }

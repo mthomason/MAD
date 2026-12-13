@@ -90,14 +90,17 @@ es la prueba.
 
 ## Controla la CLI
 
-[La herramienta de línea de comandos `mad`](cli.html) es el mismo motor con verbos: `inspect`,
-`schema`, `query`, `refresh`, `export`, `write` y el protocolo JSON `serve`.
-La CLI se ejecuta en Linux y Windows; la imagen de contenedor publicada es
-`linux/amd64`. En macOS es una compilación de desarrollador que se ejecuta a través del
-Simulador de iOS (`CLI/build.sh` y `xcrun simctl spawn booted`); no es un binario
-nativo de macOS.
+[La herramienta de línea de comandos `mad`](cli.html) es el mismo motor con verbos: `run`,
+`check`, `plan` y los alias `madql`; `sources`, `demo`; `inspect`, `schema`,
+`describe`, `query`, `validate`, `refresh`, `result`, `export` y `write`; la
+familia `credentials`; el descubrimiento; y el protocolo JSON `serve`. La CLI se compila
+de forma nativa en macOS (`./Mac/build.sh --cli`), Linux (la imagen de ejecución) y Windows
+(`mad.exe`). [El tutorial de primera ejecución](../tutorials/cli-first-run.html) recorre desde
+`mad demo` hasta una unión de dos orígenes, una actualización de informe, una exportación fijada y un
+mapa de servicio.
 
-El contrato futuro — los comandos de una sola ejecución propuestos, la vinculación de credenciales y la matriz de plataformas — está en [la interfaz de comandos `mad` (borrador)](cli-spec.html).
+El contrato futuro — los comandos de una sola ejecución restantes, la vinculación de credenciales
+y la matriz de plataformas — está en [la interfaz de comandos `mad` (borrador)](cli-spec.html).
 
 ## Añade un controlador
 
@@ -146,7 +149,7 @@ xcodebuild test -workspace Reports.xcworkspace -scheme MADFoundation \
 El motor sin interfaz gráfica tiene sus propias compilaciones:
 
 * [Compilar el motor en Linux](build/linux.html) — `./Linux/build.sh`, la imagen de Docker,
-  los doce frameworks sin interfaz gráfica y sus suites (130 suites, 1 313 pruebas).
+  los doce frameworks sin interfaz gráfica y sus suites (131 suites, 1 403 pruebas).
 * [Compilar el motor en Windows](build/windows.html) — la cadena de herramientas fijada de Clang y
   GNUstep y `Windows/Engine/build.ps1`.
 * [Portabilidad y la aplicación nativa de macOS](build/macos.html) — la auditoría de
@@ -174,7 +177,9 @@ El motor sin interfaz gráfica tiene sus propias compilaciones:
   cómo lo lee cada controlador y de dónde vienen las credenciales.
 * [Pegar SQL en el diseñador de consultas](sql-entry.html) — el subconjunto admitido,
   el analizador y la ruta de aplicación.
-* [MADQL (borrador)](madql-spec.html) — el texto propuesto de definición de consultas, sus reglas de representabilidad y su corpus de ida y vuelta.
+* [MADQL (subconjunto implementado de la Etapa 1)](madql-spec.html) — el texto de consulta
+  independiente distribuido y su gramática, más el perfil propuesto de edición de documentos
+  existentes y su corpus de ida y vuelta.
 * [La arquitectura de MADDataTable](architecture/data-table.html) — el
   clúster de clases de tabla de datos a través de los frameworks.
 * [La capa MADModel](architecture/model-layer.html) — el modelo de lectura del documento

@@ -113,11 +113,11 @@ static void testNewSafeQueryFieldQualifiesAndQuotes(void) {
 				   @"`employees`.`emp_no`", "the table and field are backticked");
 }
 
-static void testNewSafeQueryFieldQuotesEmbeddedBackticksLiterally(void) {
-	// The helper quotes but does not escape; a name containing a backtick yields
-	// a doubled backtick run. Pin the behaviour so a future escaping change is visible.
-	MAD_PASS_EQUAL([MADDatabaseMySQL newSafeQueryField:@"a`b" andTable:@"t"], @"`t`.`a`b`",
-				   "an embedded backtick is passed through");
+static void testNewSafeQueryFieldEscapesEmbeddedBackticks(void) {
+	// A backtick inside a name is escaped by doubling it, or the quoted name
+	// would end early and the rest would be read as SQL.
+	MAD_PASS_EQUAL([MADDatabaseMySQL newSafeQueryField:@"a`b" andTable:@"t"], @"`t`.`a``b`",
+				   "an embedded backtick is doubled");
 }
 
 static void testNewSafeIdentifierQuotesBareName(void) {
@@ -143,14 +143,14 @@ static void testInstanceNewSafeIdentifierQuotesName(void) {
 #pragma mark - Literal quoting
 
 // The complete escape needs the live session (see -newSafeLiteral:), and the live
-// suite covers that. This pins the path taken when there is none: the base's ANSI
-// quoting, which is what a preview that never connects gets. A backslash is NOT
-// escaped on that path, and this test says so out loud rather than leaving it implied.
-static void testNewSafeLiteralWithoutASessionFallsBackToAnsiQuoting(void) {
+// suite covers that. This pins the path taken when there is none: MySQL's default
+// string rules, where a backslash escapes the next byte. Doubling it keeps a later
+// query from reading C:\temp as C:<TAB>emp after the session is gone.
+static void testNewSafeLiteralWithoutASessionUsesMySQLDefaultEscapes(void) {
 	MADDatabaseMySQL *db = [[MADDatabaseMySQL alloc] init];
 	MAD_PASS_EQUAL([db newSafeLiteral:@"London"], @"'London'", "a plain value is single-quoted");
 	MAD_PASS_EQUAL([db newSafeLiteral:@"O'Brien"], @"'O''Brien'", "an apostrophe is doubled");
-	MAD_PASS_EQUAL([db newSafeLiteral:@"C:\\temp"], @"'C:\\temp'", "a backslash is left alone without a session");
+	MAD_PASS_EQUAL([db newSafeLiteral:@"C:\\temp"], @"'C:\\\\temp'", "a backslash is doubled without a session");
 	MAD_PASS_EQUAL([db newSafeLiteral:nil], @"NULL", "nil literalises as NULL");
 }
 
@@ -408,11 +408,11 @@ MAD_TEST_MAIN("MADMySQLTests",
 	MAD_TEST(testDataTypeForNativeTypeMapsNullToNumber),
 	MAD_TEST(testDataTypeForNativeTypeDefaultsToUnknownNativeCodesAreStrings),
 	MAD_TEST(testNewSafeQueryFieldQualifiesAndQuotes),
-	MAD_TEST(testNewSafeQueryFieldQuotesEmbeddedBackticksLiterally),
+	MAD_TEST(testNewSafeQueryFieldEscapesEmbeddedBackticks),
 	MAD_TEST(testNewSafeIdentifierQuotesBareName),
 	MAD_TEST(testQueryKeyTableMatchesSafeQueryField),
 	MAD_TEST(testInstanceNewSafeIdentifierQuotesName),
-	MAD_TEST(testNewSafeLiteralWithoutASessionFallsBackToAnsiQuoting),
+	MAD_TEST(testNewSafeLiteralWithoutASessionUsesMySQLDefaultEscapes),
 	MAD_TEST(testDriverMetadata),
 	MAD_TEST(testDomainIsClassName),
 	MAD_TEST(testErrorCouldNotGetCredientalsShape),

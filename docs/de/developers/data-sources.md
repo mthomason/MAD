@@ -54,7 +54,7 @@ MAD rekonstruiert die aktive Verbindung aus `driverID`, `host`, `port`, `server`
 
 „Beide Schreiber“ bedeutet `-[RptqDocument storeDatabaseConnectionDefination:forManagedObjectContext:]` (`MAD/Source/rptq/RptqDocument+Extras.m:376`) und `-[MADHeadlessDocument applyDatabaseConnection:toDatabase:]` (`MAD/Source/MADHeadlessDocument.m:462`). Der Ersteller-Schreiber setzt `databaseDriverType` aus der Treiberklasse; der Wiederverbindungs-Schreiber aktualisiert `driverID` und die Enum, lässt das Textfeld aber veraltet. Deshalb ist das Textfeld nur zur Anzeige da, und `driverID` ist der Vertrag.
 
-Diese Kategorien sind nicht austauschbar. Ein UI-Feld ist ein Steuerelement im Verbindungsblatt; es wird erst serialisiert, wenn ein Schreiber es in die obigen Zeilen kopiert. Eine In-Memory-Eigenschaft ist ein Wert auf einer `MADDatabaseConnection`, die für einen Lauf gebaut wurde. Ein Laufzeitargument ist ein Flag oder eine Zuordnung pro Quelle, die der Engine übergeben wird (`--host`, `--credentials`, `sourceCredentials`). Ein Eintrag im Betriebssystem-Anmeldeinformationsspeicher ist ein Keychain- oder Anmeldeinformationsverwaltungs-Element, geschlüsselt nach der serialisierten Verbindung, und nie Teil der `.mad`. Die Tabelle erfasst nur die serialisierte Spalte; die Laufzeitumgebungen in §2.7 erfassen den Rest.
+Diese Kategorien sind nicht austauschbar. Ein UI-Feld ist ein Steuerelement im Verbindungsblatt; es wird erst serialisiert, wenn ein Schreiber es in die obigen Zeilen kopiert. Eine In-Memory-Eigenschaft ist ein Wert auf einer `MADDatabaseConnection`, die für einen Lauf gebaut wurde. Ein Laufzeitargument ist ein Flag oder eine Zuordnung pro Quelle, die der Engine übergeben wird (`--host`, `--credentials-stdin`, `--password-stdin`, `sourceCredentials`). Ein Eintrag im Betriebssystem-Anmeldeinformationsspeicher ist ein Keychain- oder Anmeldeinformationsverwaltungs-Element, geschlüsselt nach der serialisierten Verbindung, und nie Teil der `.mad`. Die Tabelle erfasst nur die serialisierte Spalte; die Laufzeitumgebungen in §2.7 erfassen den Rest.
 
 ### 2.3 Treiberidentität
 
@@ -119,10 +119,15 @@ Die Engine hat keinen eigenen Anmeldeinformationsspeicher. Die Anwendung löst e
 | --- | --- | --- | --- |
 | macOS- und iOS-App | Apple Keychain, generisches Passwort; Dienst `u:<key>` für den Benutzernamen und `p:<key>` für das Passwort; Konto `Client Database Username` oder `Client Database Password` | `connectionString`; macOS versucht außerdem den gespeicherten `key` und die Treiberkennung | iOS fragt nach; macOS meldet den Fehler und fragt nach |
 | Windows-App | Windows-Anmeldeinformationsverwaltung, generische Anmeldeinformation; Ziel `MAD/<driver>:<host>:<port>/<database>` | Dieses Ziel, zum Beispiel `MAD/mysql:127.0.0.1:13306/employees` | Die App fragt für eine Kompositionsquelle nach; das Verbindungsfenster liefert die Anmeldeinformation eines Standardberichts |
-| `mad` und `mad serve` unter Linux oder Windows | Keiner | Nicht zutreffend | Der Aufrufer muss das Geheimnis liefern; die Aktualisierung schlägt fehl |
+| `mad`-CLI (Stage 1) | Nativ: Apple Keychain unter macOS, Windows-Anmeldeinformationsverwaltung unter Windows; kein nativer Speicher unter Linux. Service-Map: schreibgeschützte Envelope-Dateien. | Nativ: Profil-ID und Version aus dem Index. Service-Map: das `secretRef` des Profils. | Wird nur freigegeben, wenn der effektive Endpunkt zur Bindung und zum Profil passt; andernfalls schlägt die Aktualisierung vor dem Verbinden fehl. |
+| `mad serve` | Keiner; der Aufrufer liefert das Geheimnis pro Anfrage. | Nicht zutreffend. | Die Aktualisierung schlägt fehl und nennt die Quelle. |
 | Die Sitzung eines Dokuments | Im Arbeitsspeicher befindliche `MADCredential`, nach Verbindungszeichenfolge oder Abfragekennung geschlüsselt | Nicht gespeichert | Nicht zutreffend |
 
-Die Keychain-Namen sind `MADKeyChainUsernameAccountDesc` und `MADKeyChainPasswordAccountDesc`, und der Dienst ist `MADFoundation/Source/MADKeyChain.m:30` (Präfixe `u:` und `p:`). Der Windows-Speicher ist `WindowsCredentialStore` (`Windows/App/Mad.Designer.Windows/Infrastructure/WindowsCredentialStore.cs:10`), der `CredRead`, `CredWrite` und `CredDelete` mit einer generischen Anmeldeinformation aufruft, deren Ziel mit `MAD/` beginnt. Das Windows-Ziel verwendet das Wire-Token von `serve` (`mysql`, `sqlserver`, `postgres`), nicht die gespeicherte `driverID` (`MySQL`, `TDS`, `PostgreSQL`). Das aktuelle Windows-Ziel lässt die SQL-Server-Instanz (`server`) weg; der Apple-`connectionString` enthält sie. Die beiden Namen sind nicht austauschbar, und keiner ist Teil des `.mad`-Formats.
+Die Stage-1-CLI führt keine Klartext-Passwortdatenbank. Ein natives Profil speichert den normalisierten Endpunkt und eine Geheimnisversion; eine Bindung speichert den Speicherbereich, die Art, den kanonischen Pfad, den Quellschlüssel und den erwarteten Endpunkt. Der Geheimnis-Envelope liegt im Keychain oder in der Anmeldeinformationsverwaltung, nie im Index. Linux kompiliert keinen nativen Provider (`--store user` meldet `libsecret_absent`), daher sind Service-Maps und Einmal-Eingabe die Headless-Pfade. Eine gespeicherte Anmeldeinformation wird nur freigegeben, wenn der effektive Endpunkt noch zur Bindung und zum Profil passt. `--credentials USER:PASS` wurde mit dem Legacy-Dispatcher entfernt; ein Passwort wird nie in argv akzeptiert.
+
+Die nativen Provider der CLI verwenden eigene Namensräume: den Keychain-Dienst `com.everydayapps.mad.cli` mit Konto `<profileId>/<versionId>` und Ziele der Anmeldeinformationsverwaltung `MAD/v2/<profile>/<version>`. Die unten beschriebenen App-Speicher sind getrennt.
+
+Die Keychain-Namen der App sind `MADKeyChainUsernameAccountDesc` und `MADKeyChainPasswordAccountDesc`, und ihr Dienst ist `MADFoundation/Source/MADKeyChain.m:30` (Präfixe `u:` und `p:`). Der Windows-Speicher der App ist `WindowsCredentialStore` (`Windows/App/Mad.Designer.Windows/Infrastructure/WindowsCredentialStore.cs:10`), der `CredRead`, `CredWrite` und `CredDelete` mit einer generischen Anmeldeinformation aufruft, deren Ziel mit `MAD/` beginnt. Das Windows-Ziel verwendet das Wire-Token von `serve` (`mysql`, `sqlserver`, `postgres`), nicht die gespeicherte `driverID` (`MySQL`, `TDS`, `PostgreSQL`). Das aktuelle Windows-Ziel lässt die SQL-Server-Instanz (`server`) weg; der Apple-`connectionString` enthält sie. Die beiden Namen sind nicht austauschbar, und keiner ist Teil des `.mad`-Formats.
 
 `RptqDatabaseCredentals.domain` ist die einzige Kontoinformation, die das Dokument tragen darf. Sie ist ein nicht geheimer Benutzernamenshinweis: Die Beispieldokumente speichern dort `root`, `mad` und `sa`, `document-info` gibt sie als `usernameHint` aus, und das Windows-Verbindungsblatt belegt sie vor. Sie ist nie ein Passwort und nie ein Suchschlüssel.
 
@@ -211,66 +216,34 @@ Das `.mad`-Format hat keine Dokument-UUID: `RptqDocument` hat nur `identifier` u
 
 Die Garantie ist genau pfadbasiert: Ein anderer kanonischer Pfad kann den Eintrag nicht auswählen. Ein Ersatzbericht, der unter demselben Pfad mit derselben Abfragekennung und demselben Endpunkt geschrieben wird, kann ihn auswählen, weil die Bindung keine Dokument-UUID trägt. Einen neuen Bericht über den alten unter demselben Pfad zu legen, verwendet die Bindung daher bewusst wieder; wenn seine Abfrage 2 auf denselben Endpunkt zeigt, erbt er die Anmeldeinformation. Ist das nicht gewünscht, richte den neuen Bericht unter einem neuen Pfad ein oder entferne die Bindung vor der Bereitstellung. Wenn ortsstabile oder inhaltsidentitätsbasierte Bindungen erforderlich sind, ist das Hinzufügen einer Dokument-UUID zur `.mad` der genaue Grund, eine Formatänderung zu erwägen; dieser Vertrag verlangt sie nicht.
 
-**Nächste Version:** Die Einmal-CLI erhält einen Bereitstellungsbefehl und eine Anmeldeinformationsdatei. Der Befehl liest die gespeicherten Felder der Quelle, normalisiert den Endpunkt nach den Regeln des Treibers und schreibt die Bindung. Die Datei zeichnet den normalisierten Endpunkt auf; sie speichert nie nur eine Abfragekennung.
-
-```json
-{
-  "reports": {
-    "/srv/reports/ledger.mad": {
-      "2": {
-        "endpoint": {
-          "driver": "mysql",
-          "host": "accounting-prod.example.com",
-          "port": 3306,
-          "database": "ledger"
-        },
-        "credential": "report_reader:s3cret-one"
-      },
-      "3": {
-        "endpoint": {
-          "driver": "postgres",
-          "host": "warehouse.example.com",
-          "port": 5432,
-          "database": "analytics"
-        },
-        "credential": "warehouse_reader:s3cret-two"
-      },
-      "4": {
-        "endpoint": {
-          "driver": "mysql",
-          "host": "accounting-prod.example.com",
-          "port": 3306,
-          "database": "ledger"
-        },
-        "credential": "auditor:s3cret-three"
-      }
-    }
-  }
-}
-```
+**In Stage 1 implementiert.** Die Einmal-CLI richtet eine Service-Map und ein Verzeichnis von Geheimnis-Envelopes ein und löst die Map auf, bevor sie eine Verbindung öffnet. `mad credentials template --bindings SOURCES.json --out MAP.json` schreibt die deaktivierten Profile, Bindungen und Endpunkt-Digests; der Betreiber füllt die Envelopes in `--credential-dir` und aktiviert die Profile. Die Map enthält nie ein Geheimnis. `mad credentials list` und `mad credentials check` zeigen den Bindungsstatus, ohne ihn zu entsperren, und `mad credentials add` erzeugt ein natives Profil im OS-Speicher.
 
 ```sh
-mad credentials add --file /etc/mad/credentials.json /srv/reports/ledger.mad --source 2 --credentials report_reader:s3cret-one
-mad credentials add --file /etc/mad/credentials.json /srv/reports/ledger.mad --source 3 --credentials warehouse_reader:s3cret-two
-mad credentials add --file /etc/mad/credentials.json /srv/reports/ledger.mad --source 4 --credentials auditor:s3cret-three
-mad refresh --credentials-file /etc/mad/credentials.json /srv/reports/ledger.mad
+mad credentials template --bindings sources.json --out credentials.json --json
+mad run balance.madql --bindings sources.json \
+    --credential-map credentials.json --credential-dir /run/secrets
 ```
 
-Die Datei trägt Geheimnisse: Sie **MUST** Modus 0600 haben und dem Konto gehören, das die Aktualisierung ausführt.
+Für einen einzelnen manuell begleiteten Lauf liest `--prompt` den Benutzernamen und das verborgene Passwort vom steuernden Terminal. Für die Automatisierung braucht umgeleitete Einmal-Eingabe außerdem einen Endpunkt-Pin:
+
+```sh
+printf '%s' "$PASSWORD" | mad refresh report.mad --user report_reader \
+    --password-stdin --expect-endpoint "$ENDPOINT_SHA256"
+```
+
+Der Digest des wirksamen Endpunkts umfasst Treiber, Host, Port, Datenbank, Instanz, Authentifizierungsart, Transportmodus, Servernamen, Vertrauensrichtlinie und (wenn eine genannt ist) den Inhalt des CA-Bundles. Das Geheimnis-Envelope wiederholt den Digest; ein geänderter Endpunkt oder Vertrauensanker schlägt geschlossen fehl, bevor das Geheimnis freigegeben wird.
 
 Bei der Aktualisierung, für jede Blattquelle, die Anmeldeinformationen benötigt:
 
 1. Berechne den kanonischen absoluten Pfad des Berichts und die Abfragekennung der Quelle.
 2. Suche die Bindung. Existiert keine, schlage vor dem Verbinden fehl und nenne die Quelle.
-3. Wende Laufzeitüberschreibungen (`--host`, `--port`, `--database`) auf die Quellfelder an und normalisiere dann den wirksamen Endpunkt nach den Regeln des Treibers: Host trimmen, einen DNS- oder Instanznamen kleinschreiben, Port 0 auf den Treiberstandard auflösen, die Datenbankzeichenfolge bewahren und die SQL-Server-Instanz einschließen.
+3. Wende Laufzeitüberschreibungen (`--host`, `--port`, `--database`) auf die Quellfelder an und normalisiere dann den wirksamen Endpunkt nach den Regeln des Treibers: Host trimmen, einen DNS- oder Instanznamen kleinschreiben, Port 0 auf den Treiberstandard auflösen, die Datenbankzeichenfolge bewahren, die SQL-Server-Instanz einschließen und den CA-Bundle-Digest einschließen, wenn einer genannt ist.
 4. Vergleiche den wirksamen Endpunkt mit dem gespeicherten Endpunkt der Bindung. Weicht ein Feld ab, schlage vor dem Verbinden fehl, nenne die Quelle und beide Endpunkte und gib die Anmeldeinformation nicht frei.
 5. Stimmen sie überein, gib die Anmeldeinformation für diese Quelle frei. Zwei Quellen am selben Endpunkt können unterschiedliche Konten halten, weil jede ihre eigene Bericht/Abfrage-Bindung hat.
 
-Das Rotieren eines Passworts bearbeitet die Anmeldeinformation in einer bestehenden Bindung; der erwartete Endpunkt ändert sich nicht. Eine erneute Bereitstellung nach einer Endpunktänderung erfasst den neuen Endpunkt und das neue Geheimnis.
+Das Rotieren eines Passworts bearbeitet die Anmeldeinformation in einer bestehenden Bindung; der erwartete Endpunkt ändert sich nicht. Eine erneute Bereitstellung nach einer Endpunkt- oder Vertrauensankeränderung erfasst den neuen Endpunkt und das neue Geheimnis.
 
-`sourceCredentials` von `mad serve` bleibt eine Anfragezuordnung nach Abfragekennung. Sie wird nicht persistiert und von der Engine nicht an den Endpunkt gebunden; ein Aufrufer, der sie verwendet, ist dafür verantwortlich, das richtige Geheimnis an den richtigen Endpunkt zu senden. Die persistente Anmeldeinformationsdatei ist eine Funktion der Einmal-CLI und wird in dieser Version von `mad serve` nicht konsultiert. Desktop-Clients verwenden ihren eigenen Betriebssystem-Speicher; die hier beschriebene Datei ist der Mechanismus der Einmal-CLI.
-
-Ein Linux-Secret-Service-Anbieter ist **nächste Version** und optional. Er ist für die unbeaufsichtigte Aktualisierung nicht erforderlich, und die Engine hält in beiden Fällen keinen Speicher.
+`sourceCredentials` von `mad serve` bleibt eine Anfragezuordnung nach Abfragekennung. Sie wird nicht persistiert und von der Engine nicht an den Endpunkt gebunden; ein Aufrufer, der sie verwendet, ist dafür verantwortlich, das richtige Geheimnis an den richtigen Endpunkt zu senden. Die native WPF-App liest ihre eigenen Einträge in der Anmeldeinformationsverwaltung; die Service-Map ist der Mechanismus der Einmal-CLI. Ein Linux-Secret-Service-Anbieter ist optional und für die unbeaufsichtigte Aktualisierung nicht erforderlich.
 
 ### 3.6 Ein Web-API-Treiber als Erweiterungsbeispiel
 

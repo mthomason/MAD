@@ -134,6 +134,9 @@ COPY --from=build /usr/local/bin/mad /usr/local/bin/mad
 # The generated identity `mad version` reports; without it the release image
 # answers null for the engine version, revision, and source commit.
 COPY --from=build /usr/local/bin/MADBuildInfo.plist /usr/local/bin/MADBuildInfo.plist
+# The CLI message registry; the tool searches ../share/mad/messages from its
+# executable directory.
+COPY --from=build /usr/local/share/mad/messages /usr/local/share/mad/messages
 
 # A Sqlite3 document stores a bare database name, and the engine resolves it
 # against the per-user Application Support directory -- $HOME/GNUstep/Library/

@@ -17,6 +17,10 @@
 # when the pinned asset predates the protocol the app calls, so a stale engine
 # cannot turn this check green.
 #
+# The bundle is a release asset, not the revision under test; the job warns on
+# the run when the asset's source commit differs from the checkout so a green
+# result is not mistaken for native verification of this branch's engine.
+#
 # The bundle is extracted to Windows/Engine/build, the path MadPathResolver and
 # MadPathResolverTests expect, and the DLLs sit beside mad.exe, so no GNUstep
 # install is needed and GNUSTEP_BIN must stay unset: MadPathResolverTests pins
@@ -118,6 +122,14 @@ jobs:
             throw "the downloaded engine (source $($info.sourceCommitShort)) does not advertise query-composition; the engine asset is stale"
           }
           Write-Host "engine $($info.engineVersion) ($($info.engineRevision)), source $($info.sourceCommitShort)"
+          # This asset is a release build, not the revision under test.  Say so
+          # on the run, so a green .NET check is never read as native
+          # verification of this branch's engine sources.
+          if ($info.sourceCommit -and $env:GITHUB_SHA -and $info.sourceCommit -ne $env:GITHUB_SHA) {
+            $note = "The engine asset was built from $($info.sourceCommit), not the revision under test ($env:GITHUB_SHA). This job verifies the WPF client against the pinned asset; native Windows engine verification is the workstation handoff in docs/project/registers/CLI_STAGE1_WINDOWS_HANDOFF.md."
+            Write-Warning $note
+            Add-Content -Path $env:GITHUB_STEP_SUMMARY -Value "> **Engine asset:** $note"
+          }
 
       # The London and Music fixtures name a bare `chinook.sqlite3`.  The engine
       # resolves it beside the document first, then in Application Support -- a

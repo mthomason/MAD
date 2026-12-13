@@ -1,0 +1,1 @@
+{"capabilities":["open","describe","query","refresh","export","write","query-model","layout-model","sql-entry","node-result","engine-info","query-composition"],"protocolVersion":1,"sourceDirty":true,"engineVersion":"9.1","engineRevision":"r5268","sourceCommit":"b27065abe59d987c1fe5bf3b5ef7552ecffec65a","sourceCommitShort":"b27065ab"}

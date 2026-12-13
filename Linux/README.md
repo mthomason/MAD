@@ -8,7 +8,7 @@ subset); Phase C is the §4 shim list, and this directory is where it lands.
 The build now compiles **all twelve headless frameworks** — every framework in
 docs/developers/build/linux.md §3's table plus `MADPostgres`, except the UI-only ones (`MADExplorer`,
 the app) — and runs their suites inside the
-container: 130 suites, 1,313 tests (plus the 19-check toolchain probe; 131 ctest
+container: 131 suites, 1,403 tests (plus the 19-check toolchain probe; 132 ctest
 entries), 7 recorded needs. The test
 coverage master merged on 2026-10-10 (~100 Xcode test files) is ported in
 full, suite for suite. Nothing here ships in the app; the CLI — Phase D's
@@ -21,6 +21,7 @@ Phase F's runtime image runs it as a deliverable ("The runtime image" below).
 	./Linux/build.sh --test       run the tests in the existing image
 	./Linux/build.sh --runtime    build the runtime image (mad-cli:latest)
 	./Linux/build.sh --verify     build the runtime image, then verify the CLI in it
+	./Linux/build.sh --live       --verify, plus the three live database refreshes
 	./Linux/build.sh --probe      run only the toolchain probe, with its report
 	./Linux/build.sh --info       print clang and gnustep-config from the image
 	./Linux/build.sh --shell      interactive shell in the build image
@@ -363,7 +364,22 @@ whole-archive, and runs in the image:
 	/build/mad inspect <document.mad>
 	/build/mad schema  <document.mad>
 	/build/mad query   <document.mad>
-	/build/mad refresh --credentials user:pass <document.mad>
+	printf '{"user":"USER","password":"PASS"}' | \
+		/build/mad refresh --credentials-stdin --expect-endpoint "$ENDPOINT" <document.mad>
+
+**Stage 1 commands run here too (2026-12-12).** The same binary carries the registry-based
+surface: `run`/`check`/`plan` (and the `madql` aliases), `sources list|show|test|schema`,
+`demo`, `inspect`/`describe`/`query`/`validate`/`refresh`/`result`/`export`/`write`, the
+`credentials` family, and the discovery commands (`help`, `version --json`, `capabilities`,
+`contract`, `completion`, `doctor`, `formats list|show`, `locales list`). `mad run` needs no
+document at all: it binds source names from a bindings file and executes a MADQL program.
+
+The headless credential story is the service map and one-use input. The image has no native
+user store, so `--store user` reports the stable reason `libsecret_absent`; a script supplies
+`--credential-map`/`--credential-dir` (or a systemd `CREDENTIALS_DIRECTORY`) for stored
+service secrets, or `--credentials-stdin`/`--password-stdin` with `--expect-endpoint` for a
+one-use credential. There is no prompt in a headless container, and no secret is accepted in
+argv on a Stage 1 command.
 
 **`export` grew its Foundation formats here (Phase E, 2026-10-16).** The export seam
 (`MADReportExporting` + `MADReportExporterRegistry`, `docs/developers/cli.md` §5.3) is in `mad`, so
@@ -418,13 +434,13 @@ in Compat and over splitting `MADocument` itself.
 | Run | Result |
 |---|---|
 | `mad inspect` on `London.mad` (the legacy sample) | v0, 6 members, store + WAL + SHM reported |
-| `mad inspect` on `London.portable.mad` | v1, 4 members, `StoreContent/store.sqlite (portable)`, 41 sections / 25 elements |
+| `mad inspect` on `London.portable.mad` | v1, 4 members, `StoreContent/store.sqlite (portable)`, 15 sections / 18 elements |
 | `mad schema` on the two portable fixtures | identical to the Mac's output, byte for byte |
 | `mad query` on the same | the same field set as the Mac; the *order* differs (below) |
 | `mad refresh` on `London.portable.mad` | 76 rows, and the row cache is identical to the Mac's (21 columns by name, 76 rows, every value equal) |
-| `mad refresh --rows 50 --credentials root:root` on `MySQL.employees.mad` | 50 rows from live MySQL 8.4 (prepared-statement fetch, database `employees`) |
-| `mad refresh --rows 20 --credentials sa:Root1@Root2` on `TDS.AdventureWorksLT2022.mad` | 20 rows from live SQL Server 2022 (freetds, `AdventureWorksLT2022`) |
-| `mad refresh --rows 25 --credentials mad:mad_test_pw` on `Postgres.chinook.mad` | 25 rows from live PostgreSQL 17 (libpq, `chinook`) |
+| `mad refresh --rows 50` with one-use `root` credentials pinned to the endpoint on `MySQL.employees.mad` | 50 rows from live MySQL 8.4 (prepared-statement fetch, database `employees`) |
+| `mad refresh --rows 20` with one-use `sa` credentials pinned to the endpoint on `TDS.AdventureWorksLT2022.mad` | 20 rows from live SQL Server 2022 (freetds, `AdventureWorksLT2022`) |
+| `mad refresh --rows 25` with one-use `mad` credentials pinned to the endpoint on `Postgres.chinook.mad` | 25 rows from live PostgreSQL 17 (libpq, `chinook`) |
 
 The live suites agree: `MADMySQLLiveTests` 44/44, `MADTdsClientLiveTests` 29/29
 and `MADPostgresLiveTests` 14/14 from the same image. `Linux/Tests/MADHeadlessDocumentTests.m` is the same
@@ -556,6 +572,9 @@ The image carries:
   already inside the binary;
 * `/usr/local/share/mad/fonts`, the twelve Liberation faces (Sans, Serif,
   Mono) the PDF writer shapes with, and their OFL text;
+* `/usr/local/share/mad/messages/Messages.json`, the CLI message registry with
+  the six languages (`en`, `zh-Hans`, `ja`, `pt-BR`, `de`, `es`), which the
+  binary finds through `../share/mad/messages`;
 * none of mysqlclient's share data: Connector/C embeds its client error
   messages and installs no `share/` files;
 * `chinook.sqlite3` at `/root/GNUstep/Library/ApplicationSupport/`, where a
@@ -573,36 +592,61 @@ Every verb runs the same way:
 	docker run --rm -v "$PWD/docs":/docs mad-cli:latest mad schema /docs/x.mad
 	docker run --rm -v "$PWD/docs":/docs -v "$PWD/out":/out mad-cli:latest \
 		mad export /docs/x.mad --format html --out /out/x.html
-	docker run --rm -v "$PWD/CLI/Fixtures":/docs:ro mad-cli:latest \
-		mad refresh /docs/MySQL.employees.mad --credentials root:root --rows 50
+	printf '{"user":"root","password":"root"}' | docker run --rm -i \
+		-v "$PWD/CLI/Fixtures":/docs:ro mad-cli:latest \
+		mad refresh /docs/MySQL.employees.mad --credentials-stdin \
+		--expect-endpoint "$ENDPOINT" --rows 50
 
-The live fixtures name the server `mac` (`CLI/Fixtures/README.md`); from the
-container that resolves to the Mac through Docker Desktop. The refresh cache
-is written under `/root/GNUstep/Library/Caches` inside the container, so it
-does not survive `--rm`; `export` refreshes the document itself, so that is
-not a problem. Add a volume if a cache should persist between runs. The image
-runs as root; a `--user` run needs the sample database (and any document) in
-that user's own Application Support directory.
+The live fixtures name the server `mac` (`CLI/Fixtures/README.md`). A container
+does not resolve that workstation name, so a manual live run overrides the
+endpoint with `--host`, `--port` and `--database`; the live check below does
+this for you. The refresh cache is written under
+`/root/GNUstep/Library/Caches` inside the container, so it does not survive
+`--rm`; `export` refreshes the document itself, so that is not a problem. Add
+a volume if a cache should persist between runs. The image runs as root; a
+`--user` run needs the sample database (and any document) in that user's own
+Application Support directory.
 
 **`--verify` is the repeatable check.** It rebuilds the runtime image and runs
-`Linux/verify-cli.sh` in it with the repository mounted read-only: the six
-verbs, every export format against its pinned digest, `pdf`'s refusal, the
-`--reproducible` writer's bytes, the exit codes, and the image's own shape (no
-clang, cmake, git or build tree). 41 checks; it exits non-zero on any failure.
+`Linux/verify-cli.sh` in it with the repository mounted read-only: the report
+verbs, every export format against its pinned digest, `pdf`'s structural check, the
+`--reproducible` writer's bytes, the exit codes, the image's own shape (no
+clang, cmake, git or build tree), and the Stage 1 command-surface suite
+(`CLI/Tests/run-cli-tests.sh`, run with the installed `mad` and the installed
+message catalog). The script exits non-zero on any failure.
 
 	./Linux/build.sh --verify
 	...
-	MADVERIFY 41 passed, 0 failed
+	MADVERIFY 47 passed, 0 failed
 
-`--live` adds the MySQL, TDS and PostgreSQL refreshes (50, 20 and 25 rows); start
-the three test containers first (`docs/project/build/DEVELOPER.md` has their scripts
+`--live` adds the MySQL, TDS and PostgreSQL refreshes (50, 20 and 25 rows), each
+with one-use credentials pinned to the overridden endpoint, plus two checks
+that a bad database and an unreachable host reach the connection. Start the
+three test containers first (`docs/project/build/DEVELOPER.md` has their scripts
 and logins):
 
 	MADMySQL/TestDatabase/mysql-test-db.sh up
 	MADTdsClient/TestDatabase/sqlserver-test-db.sh up
 	MADPostgres/TestDatabase/postgres-test-db.sh up
-	docker run --rm -v "$PWD":/repo:ro mad-cli:latest \
-		bash /repo/Linux/verify-cli.sh --live
+
+Then run it:
+
+	./Linux/build.sh --live
+	...
+	MADVERIFY 52 passed, 0 failed
+
+`--live` builds the runtime image, creates the user-defined Docker network
+`mad-live` (or reuses it), attaches `mad-mysql`, `mad-postgres` and `mad-mssql`
+to it, and runs the verify script in a runtime container on that network. The
+containers answer by name on their own ports (`mad-mysql:3306`,
+`mad-postgres:5432`, `mad-mssql:1433`), so nothing depends on a workstation's
+hostname or on host-published ports. Every check overrides the document's
+stored endpoint and pins the credential to the overridden endpoint's digest;
+the saved documents are untouched. The container names, hosts, ports, database
+names and synthetic logins can be overridden with `MAD_LIVE_MYSQL_*`,
+`MAD_LIVE_PG_*` and `MAD_LIVE_TDS_*` (and `MAD_LIVE_NETWORK`); the script
+inside also accepts the usual `MAD_MYSQL_TEST_*`, `MAD_PG_TEST_*` and
+`MAD_TDS_TEST_*` names if it is run by hand.
 
 **Published, with CI (2026-10-26, reversing the 2026-10-17 decision).**
 `.github/workflows/publish-image.yml` pushes the runtime stage to

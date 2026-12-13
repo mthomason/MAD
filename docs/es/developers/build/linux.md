@@ -467,6 +467,24 @@ freetds). Las suites en vivo están de acuerdo — `MADMySQLLiveTests` 44/44 y
 `MADTdsClientLiveTests` 29/29 en la misma imagen — y la ejecución de ctest es 117
 ejecutables, 1153 pruebas, 6 necesidades, todo en verde.
 
+**Credenciales de composición por origen (2026-11-27).** El motor headless no tiene
+pregunta ni almacén de contraseñas: las credenciales de una composición son del llamador. El
+`refresh` de `mad serve` acepta `sourceCredentials`, un objeto con clave por el identificador
+decimal de consulta (`{ "2": "user:password" }`), y la CLI entrega ese mapa a
+`MADOperationRefreshComposed.credentialsByQueryIdentifier`. El mapa de cadenas de conexión
+sigue siendo el siguiente respaldo, luego una única `credentials`, así que los llamadores anteriores y un
+informe estándar no cambian. Un origen que falla responde `error.source` con su
+nombre, identificador de consulta y cadena de conexión. `document-info` expone la conexión de cada
+**hoja no raíz y no componedora** (`driver`, `file` o `host`/`port`/`database`
+[/`server`], `requiresCredentials`, `usernameHint`, `connectionString`); un script de Linux,
+un cliente de `mad-action` u otro llamador headless lo lee y suministra las
+contraseñas por sí mismo. Las aplicaciones de macOS y Windows son las que preguntan; la imagen headless
+no incluye ni una pregunta ni el Llavero de Apple, así que la entrada estándar de un solo uso, un mapa de servicio o un
+mapa de credenciales explícito es el único modo de credenciales allí. `Linux/verify-cli.sh --live` actualiza la muestra entre bases de datos a través de
+`mad serve` cuando los tres contenedores son alcanzables y las contraseñas de muestra están en
+`MAD_MYSQL_SAMPLE_PASSWORD`, `MAD_PG_SAMPLE_PASSWORD` y
+`MAD_TDS_SAMPLE_PASSWORD`; de lo contrario, esa comprobación imprime SKIP.
+
 Hubo que resolver dos cosas para llegar allí, ambas registradas en `Linux/README.md`:
 
 1. **La cuestión del documento (§5.1, §9 Fase D).** `MADocument` es un `UIDocument`,
@@ -619,10 +637,10 @@ de mensajes y juegos de caracteres de mysqlclient, y `chinook.sqlite3` en la rut
 atrás el compilador, fuentes, pruebas, encabezados y archivos estáticos. Es
 283 MB en disco (66.5 MB comprimidos) frente a la imagen de compilación de 6.65 GB.
 `./Linux/build.sh --runtime` la compila, y `--verify` ejecuta
-`Linux/verify-cli.sh` dentro de ella: 30 comprobaciones — los seis verbos, el digest fijado de cada formato
-sin conexión, la negativa de `pdf`, los bytes del escritor reproducible, los
-códigos de salida, y la propia forma de la imagen (sin clang, cmake, git ni árbol de compilación).
-Verde el 2026-10-17; `--live` añade las actualizaciones de MySQL y TDS (32/32). La suite
+`Linux/verify-cli.sh` dentro de ella: los seis verbos heredados, el digest fijado de cada formato
+sin conexión, la comprobación estructural de `pdf`, los bytes del escritor reproducible, los
+códigos de salida, la propia forma de la imagen (sin clang, cmake, git ni árbol de compilación)
+y la suite de la superficie de comandos de la Etapa 1. `--live` añade las actualizaciones de MySQL y TDS. La suite
 también ganó un `RESOURCE_LOCK` entre los dos binarios de prueba que comparten el
 fixture London y la base de datos de muestra — el paralelismo de ctest había hecho que ese par
 fallara de forma intermitente (35 ejecuciones paralelas verdes consecutivas después del bloqueo).
@@ -633,6 +651,31 @@ la comprobación) y **sin publicación** (nada se extrae de un registro, así qu
 cuestión de GPL se queda donde la dejó §10.3). El controlador Linux de Compressor es la
 única parte de la Fase F no hecha, y no es necesaria para la CLI: la imagen compila
 las bibliotecas C de forma nativa.
+
+**CLI de la Etapa 1 (2026-12-12).** `Linux/CMakeLists.txt` ahora instala el registro de mensajes
+con el binario: `CLI/Resources/Messages.json` va a
+`share/mad/messages/Messages.json`, que es
+`/usr/local/share/mad/messages/Messages.json` en la imagen de ejecución. El binario
+lo encuentra mediante `../share/mad/messages`, así que `--locale` y `locales list` funcionan
+en el contenedor sin una variable de entorno.
+
+El binario instalado lleva la superficie basada en el registro: `run`/`check`/`plan`
+(y los alias `madql`), `sources list|show|test|schema`, `demo`,
+`inspect`/`describe`/`query`/`validate`/`refresh`/`result`/`export`/`write`,
+la familia `credentials`, y los comandos de descubrimiento (`help`, `version --json`,
+`capabilities`, `contract`, `completion`, `doctor`, `formats list|show`,
+`locales list`). `mad run` no necesita ningún documento: un archivo de vinculaciones aporta los
+extremos no secretos y un programa MADQL aporta la consulta.
+
+La historia de credenciales sin interfaz es el mapa de servicio y la entrada de un solo uso; la imagen no tiene
+almacén de usuario nativo, así que `--store user` informa `libsecret_absent`. Un mapa de servicio
+(`--credential-map` más `--credential-dir`, o un `CREDENTIALS_DIRECTORY` de systemd)
+lee sobres de secreto aprovisionados por el operador, y
+`--credentials-stdin`/`--password-stdin` con `--expect-endpoint` suministra una
+credencial de un solo uso. `Linux/verify-cli.sh` ejecuta la suite de procesos de la Etapa 1
+(`CLI/Tests/run-cli-tests.sh`) contra el `mad` instalado, con
+`MAD_CLI_MESSAGES` apuntando al catálogo instalado, después de sus comprobaciones existentes de digest,
+escritor y códigos de salida.
 
 ## 10. Decisiones para el usuario
 

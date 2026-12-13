@@ -30,7 +30,7 @@ Un **Informe de composición** combina otros informes en un solo documento. Cada
 
 Abre `Samples/Reports/Chinook-Standard.mad` en MAD Designer y pulsa **Refresh**. La muestra SQLite no necesita servidor de base de datos ni credenciales. La descarga publicada es app 0.8.0 / motor 9.1 (r5164).
 
-**Plataformas.** Las apps se ejecutan en macOS, Windows e iOS (iOS está entre versiones y vuelve a principios de 2027). El motor sin interfaz gráfica y la CLI `mad` son compatibles con Linux y Windows. La CLI de macOS es una compilación de desarrollador que se ejecuta a través del Simulador de iOS (`CLI/build.sh` y `xcrun simctl spawn booted`); no es un binario nativo de macOS.
+**Plataformas.** Las apps se ejecutan en macOS, Windows e iOS (iOS está entre versiones y vuelve a principios de 2027). El motor sin interfaz gráfica y la CLI `mad` son compatibles con Linux y Windows. En macOS, `./Mac/build.sh --cli` compila un `mad` nativo (macOS 12+, arm64) en `Mac/build/mad-cli`, y la app empaquetada lleva el mismo binario en `MAD Designer.app/Contents/MacOS/mad`; la compilación de desarrollador anterior para el Simulador de iOS (`CLI/build.sh`) sigue disponible para probar dependencias.
 
 ## Míralo en acción
 

@@ -21,6 +21,7 @@
 	 MADDatabaseConnectionsProperties,
 	 MADConnectionsPropertiesProtocol,
 	 MADDatabaseDriver,
+	 MADDatabaseTransportConfiguration,
 	 NSCopying>
 
 - (instancetype)initWithHost:(NSString *)host
@@ -41,6 +42,12 @@
 - (instancetype)initWithHost:(NSString *)host
 				 andDatabase:(NSString *)database;
 
+
+@property (copy, nonatomic, nullable) NSString *transportMode;
+@property (copy, nonatomic, nullable) NSString *transportServerName;
+@property (copy, nonatomic, nullable) NSString *transportTrustPolicy;
+@property (copy, nonatomic, nullable) NSString *transportCAPath;
+@property (copy, nonatomic, nullable) NSString *transportCAContentSha256;
 @end
 
 #endif /* MADDatabaseConnectionPostgres_h */

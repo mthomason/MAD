@@ -7,6 +7,29 @@ description: "Ein Arbeitsentwurf des vorgeschlagenen Headless-Kommandovertrags: 
 
 # Die `mad`-Kommandozeilenschnittstelle (Entwurf)
 
+**Status (2026-12-12).** Stage 1 liefert eine Teilmenge dieses Entwurfs aus. Die folgende
+Tabelle hält den Meilenstein-Status fest; der danach folgende Vorschlagstext bleibt als
+Design-Aufzeichnung erhalten. Die ausgelieferte Kommandooberfläche, die Optionen und die
+Ausgabe sind in [`cli.md`](cli.html) dokumentiert.
+
+| Meilenstein | Status | Was ausgeliefert wird |
+|---|---|---|
+| M1a Discovery und Betrieb | **Ausgeliefert** | Ergänzungen an `version`, `inspect`/`describe`/`query`/`refresh`/`result`-JSON, Zugangsdaten, `result` und Generations-Pins |
+| M1b eigenständiges MADQL | **Ausgeliefert** | `run`/`check`/`plan` (`madql`-Aliase), `sources list/show/test/schema`, `demo` |
+| M1b Abfragetext für vorhandene Dokumente | Vorgeschlagen | `madql emit`, `madql apply`, `madql save` |
+| M2 Authoring per Text | Vorgeschlagen | `create`, `layout check/apply`, Kompositionsverben |
+| M3 native macOS-CLI | **Ausgeliefert** | `Mac/build.sh --cli`, `--install-cli DIR`, die Binärdatei in `MAD Designer.app` |
+| M3 iOS-Adapter | Vorgeschlagen | App-Intent-/Shortcuts-Dokumentaktion |
+| Zugangsdaten | **Ausgeliefert** | Profile, Bindungen, Keychain, Credential Manager, Service-Maps, Einmal-Eingabe, Endpunkt-Pinning |
+| Generationen | **Ausgeliefert** | `generation.json`-Beleg, `--generation`, `--cached`, `--max-age-seconds` |
+| Endpunktüberschreibungen bei der Aktualisierung | **Ausgeliefert** | `--source`/`--host`/`--port`/`--database` beschreiben eine einmalige Verbindung; gespeicherte Zugangsdaten schlagen bei Endpunktabweichung weiterhin geschlossen fehl |
+| Layout, Komposition, Jobs, Shell, MCP | Vorgeschlagen | `layout`, `compose`, `job`, `shell`, `mcp` |
+
+Die Messungen in §1, §8 und §12 beschreiben die Basislinie vor Stage 1 (`a84df882f`); wo sie
+sagen, dass keine native macOS-CLI oder kein eigenständiger MADQL-Lauf existiert, haben die
+Status-Tabelle oben und [`cli.md`](cli.html) Vorrang. Der Vorschlagstext wird nicht
+umgeschrieben.
+
 **Entwurf — nicht ausgeliefert.** Dies ist ein Arbeitsentwurf des Designs, keine Beschreibung
 einer ausgelieferten Binärdatei. Er begleitet [`madql-spec.md`](madql-spec.html); diese Datei
 besitzt die Kommandooberfläche, den Prozessvertrag, die Zugangsdaten, die Ausgabe-Umschläge

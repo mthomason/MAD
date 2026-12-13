@@ -1124,7 +1124,7 @@ function New-Shim([string]$framework, [string]$sourceDir) {
 		New-Item -ItemType Directory -Force -Path $link | Out-Null
 		foreach ($d in @("$sourceDir", "$sourceDir\model", "$sourceDir\rptq",
 						 "$sourceDir\rptq\autogen", "$sourceDir\rptq\store",
-						 "$sourceDir\sql", "$sourceDir\paper")) {
+						 "$sourceDir\sql", "$sourceDir\paper", "$sourceDir\MADQL")) {
 			if (Test-Path $d) {
 				Get-ChildItem -Path $d -Filter *.h -File | ForEach-Object {
 					Copy-Item $_.FullName (Join-Path $link $_.Name) -Force
@@ -1165,8 +1165,14 @@ function Get-SourceFiles([string]$cmakeList) {
 # Compile one file; returns the object path via the caller.  A source that is
 # older than its object is skipped (fast iteration; -Clean forces a full pass).
 function Compile-One([string]$src, [string]$obj, [string[]]$extra) {
-	if ((Test-Path $obj) -and ((Get-Item $src).LastWriteTime -le (Get-Item $obj).LastWriteTime)) {
-		return
+	# A header-only change (a new property in a class's header, a new protocol
+	# member) must recompile every object that could include it.  The source
+	# timestamp alone misses that; compare the newest header as well.
+	if (Test-Path $obj) {
+		$objTime = (Get-Item $obj).LastWriteTime
+		if ((Get-Item $src).LastWriteTime -le $objTime -and $script:newestHeader -le $objTime) {
+			return
+		}
 	}
 	& clang @commonFlags @extra -c $src -o $obj 2>&1 | ForEach-Object { Write-Host $_ }
 	if ($LASTEXITCODE -ne 0) { throw "compile failed: $src" }
@@ -1204,6 +1210,22 @@ $mysqlSource = Join-Path $RepoRoot "MADMySQL\Source"
 $tdsSource = Join-Path $RepoRoot "MADTds\MADTds"
 $tdsClientSource = Join-Path $RepoRoot "MADTdsClient\Source"
 $pgSource = Join-Path $RepoRoot "MADPostgres\Source"
+
+# The newest header over every compiled source tree.  Objects older than it are
+# stale even when their .m is unchanged (a header-only property or protocol
+# member); Compile-One compares against this.
+$script:newestHeader = [datetime]::MinValue
+foreach ($headerRoot in @($dsSource, $fdSource, $apiSource, $sqlite3Source, $cocoSource,
+		$fmSource, $barcodeSource, $madSource, $mysqlSource, $tdsSource, $tdsClientSource,
+		$pgSource, (Join-Path $RepoRoot "CLI\Source"), (Join-Path $PSScriptRoot "Compat"))) {
+	if (-not (Test-Path $headerRoot)) { continue }
+	$latest = Get-ChildItem -Path $headerRoot -Recurse -Filter *.h -ErrorAction SilentlyContinue |
+		Measure-Object -Property LastWriteTime -Maximum
+	if ($latest.Maximum -and $latest.Maximum -gt $script:newestHeader) {
+		$script:newestHeader = $latest.Maximum
+	}
+}
+if ($script:newestHeader -eq [datetime]::MinValue) { $script:newestHeader = Get-Date "2000-01-01" }
 
 $dsFlags = {
 	param($f)
@@ -1286,7 +1308,7 @@ Compile-FrameworkSources "MADBarcodes" "bc_" $barcodeSource (Join-Path $EngineDi
 # is on the path too (the Linux build's -I/usr/local/include).
 $madIncludeDirs = @("$madSource", "$madSource\model", "$madSource\rptq",
 					"$madSource\rptq\autogen", "$madSource\rptq\store",
-					"$madSource\sql", "$madSource\paper", $LibArchiveInclude,
+					"$madSource\sql", "$madSource\paper", "$madSource\MADQL", $LibArchiveInclude,
 					(Join-Path $GsInclude "libxml2"), $Sqlite3Dir) +
 					$cairoIncludeDirs + $freetypeIncludeDirs + $pixmanIncludeDirs
 $madFlags = {
@@ -1417,6 +1439,7 @@ $testNames = @(
 	"MADLegacyStoreConversionTests", "MADModelQueryFieldTests", "MADModelQueryTableTests",
 	"MADNotificationAndOperationTests", "MADOperationHoldsProtocolsTests",
 	"MADPageOptionsTests", "MADQueryCacheAggregateFunctionTests", "MADQueryDefinitionTests",
+	"MADQLTests",
 	"MADSQLParserTests", "MADSQLQueryCompilerTests",
 	"MADQueryPredicateTests", "MADQuerySampleDataTests", "MADQuerySelectExpressionTests",
 	"MADQueryTestTests", "MADQueryFullTests", "MADQueryMaxFieldLengthTests",
@@ -1466,15 +1489,23 @@ if ($LASTEXITCODE -ne 0) { throw "link failed" }
 # ---------------------------------------------------------------------------
 Write-Host "### CLI (mad.exe)"
 $cliSourceDir = Join-Path $RepoRoot "CLI\Source"
-$cliFlags = @("-fobjc-arc", "-I$cliSourceDir", "-I$Sqlite3Dir")
+$cliFlags = @("-fobjc-arc", "-I$cliSourceDir", "-I$Sqlite3Dir", "-I$madSource")
+foreach ($d in @("Core", "Commands", "Output", "Credentials")) {
+	$cliFlags += "-I$(Join-Path $cliSourceDir $d)"
+}
 foreach ($d in $driverIncludeDirs) { $cliFlags += "-I$d" }
 $cliObjects = New-Object System.Collections.Generic.List[string]
-foreach ($f in (Get-ChildItem -Path $cliSourceDir -Filter *.m -File | Sort-Object Name)) {
+foreach ($f in (Get-ChildItem -Path $cliSourceDir -Filter *.m -File -Recurse | Sort-Object FullName)) {
 	$obj = Join-Path $ObjDir ("cli_" + $f.BaseName + ".obj")
 	Compile-One $f.FullName $obj $cliFlags
 	$cliObjects.Add($obj)
 }
 $madExe = Join-Path $BuildDir "mad.exe"
+# The human message catalog sits beside the binary; the CLI searches Resources.
+$cliResources = Join-Path $BuildDir "Resources"
+New-Item -ItemType Directory -Force -Path $cliResources | Out-Null
+Copy-Item (Join-Path $RepoRoot "CLI\Resources\Messages.json") `
+	(Join-Path $cliResources "Messages.json") -Force
 Write-Host "### linking mad.exe"
 & clang "-fuse-ld=lld" "-fexceptions" "-fobjc-runtime=gnustep-2.2" "-fblocks" "-m64" `
 	"-L$GsLib" @allObjects @cliObjects @archiveLibs @linkLibs `

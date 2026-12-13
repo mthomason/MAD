@@ -19,6 +19,7 @@
 #  Exit 0 when every check passes, 1 otherwise.
 #
 
+import hashlib
 import json
 import os
 import shutil
@@ -26,6 +27,11 @@ import subprocess
 import sys
 import tempfile
 import threading
+
+
+def file_digest(path):
+    with open(path, "rb") as handle:
+        return hashlib.sha256(handle.read()).hexdigest()
 
 
 def repo_root():
@@ -143,7 +149,7 @@ def main():
         return error.get("message", "")
 
     client = ServeClient(argv, env)
-    workdir = None
+    workdir = tempfile.mkdtemp(prefix="mad-serve-")
     try:
         # --- engine-info advertises the node-scoped members -------------------------
         info = client.request("engine-info")
@@ -152,10 +158,32 @@ def main():
         check("node-result" in capabilities, "engine-info advertises node-result")
 
         # --- open the fixture -------------------------------------------------------
-        opened = client.request("open", {"path": fixture})
+        # A serve refresh saves the definition it publishes, so the session works on
+        # a copy and the checked-in fixture stays untouched.
+        composition_path = os.path.join(workdir, "composition.mad")
+        shutil.copy(fixture, composition_path)
+        opened = client.request("open", {"path": composition_path})
         check(ok(opened), "open London fixture")
         handle = result(opened).get("handle")
         check(isinstance(handle, int), "open returns a numeric handle")
+
+        # A clean session publishes normally, and another session opening the
+        # same file reads that generation.
+        clean_refresh = client.request("refresh", {"handle": handle})
+        check(ok(clean_refresh) and result(clean_refresh).get("published") is True,
+              "clean serve refresh publishes a generation")
+        published_reader = client.request("open", {"path": composition_path})
+        check(ok(published_reader), "a second session opens the published copy")
+        published_rows = client.request("node-result",
+                                        {"handle": result(published_reader).get("handle")})
+        check(ok(published_rows) and result(published_rows).get("rowCount") == 76,
+              "the published generation is visible to another session")
+
+        # An export over the open document would destroy the publication source.
+        same_path_export = client.request("export", {"handle": handle, "format": "csv",
+                                                     "path": composition_path})
+        check(not ok(same_path_export) and "input document" in error_message(same_path_export),
+              "serve export refuses the open document as its destination")
 
         # --- convert to a composition: one composing root over one leaf -------------
         before = client.request("document-info", {"handle": handle})
@@ -166,12 +194,12 @@ def main():
         # The document's own five structural sections are its layout.  A no-`query`
         # call must not materialize per-query sections or treat the single query as a
         # node: the report root is the document's default query when it has no root.
-        workdir = tempfile.mkdtemp(prefix="mad-serve-")
         standard_path = os.path.join(workdir, "standard.mad")
         shutil.copy(fixture, standard_path)
         standard_open = client.request("open", {"path": standard_path})
         check(ok(standard_open), "standard report: open a writable copy")
         standard_handle = result(standard_open).get("handle")
+        standard_original = file_digest(standard_path)
 
         standard_layout = client.request("layout-model", {"handle": standard_handle})
         check(ok(standard_layout), "standard report: layout-model answers")
@@ -212,6 +240,19 @@ def main():
         standard_refresh = client.request("refresh", {"handle": standard_handle})
         check(ok(standard_refresh), "standard report: refresh")
         standard_rows = result(standard_refresh).get("rowCount", 0)
+        check(result(standard_refresh).get("published") == False,
+              "standard report: a dirty refresh stays unpublished")
+        check(file_digest(standard_path) == standard_original,
+              "standard report: refresh leaves the saved document unchanged")
+
+        # The session result is readable here, but it is not the saved
+        # definition's publication: another session opening the file sees none.
+        other_open = client.request("open", {"path": standard_path})
+        check(ok(other_open), "standard report: a second session opens the same file")
+        other_result = client.request("node-result", {"handle": result(other_open).get("handle")})
+        other_rows = result(other_result).get("rowCount", 0) if ok(other_result) else 0
+        check(not ok(other_result) or other_rows == 0,
+              "standard report: a session preview is not another session's published result")
 
         standard_node = client.request("node-result", {"handle": standard_handle})
         check(ok(standard_node) and result(standard_node).get("rowCount") == standard_rows,
@@ -238,7 +279,9 @@ def main():
               "standard report: save/reopen keeps the document's own section ids")
         # Linux and Windows run the headless document, whose session edits are in the
         # store that `write` serializes; macOS's UIDocument re-opens its source.
-        headless_session = sys.platform.startswith("linux") or sys.platform.startswith("win")
+        # A native macOS build has no UIDocument; it runs MADHeadlessDocument just
+        # as Linux and Windows do.  Only the Simulator route uses MADocument.
+        headless_session = (not sys.platform.startswith("darwin")) or bool(os.environ.get("MAD_BIN"))
         expected_elements = element_count + 1 if headless_session else element_count
         check(len(reopened_layout.get("elements", [])) == expected_elements,
               "standard report: save/reopen keeps the document layout")
@@ -246,6 +289,141 @@ def main():
         expected_height = 120 if headless_session else original_detail_height
         check(abs((reopened_detail.get("height") or 0) - expected_height) < 0.5,
               "standard report: save/reopen keeps the document detail height")
+        check(file_digest(standard_path) == standard_original,
+              "standard report: Save As preserves the original document")
+
+        # Save in place is an explicit persistence operation.  The session's
+        # working definition is written, and the original publication is not
+        # silently promoted from a preview computed before the later edit.
+        in_place_edit = client.request("set-section", {"handle": standard_handle,
+                                                        "section": standard_detail,
+                                                        "height": 140})
+        check(ok(in_place_edit), "standard report: edit before Save")
+        in_place = client.request("write", {"handle": standard_handle, "out": standard_path})
+        check(ok(in_place), "standard report: Save writes the source path")
+        check(file_digest(standard_path) != standard_original,
+              "standard report: Save persists the working definition")
+        reopened_again = client.request("open", {"path": standard_path})
+        check(ok(reopened_again), "standard report: reopen after Save")
+        again_layout = result(client.request("layout-model",
+                                             {"handle": result(reopened_again).get("handle")}))
+        again_detail = next((s for s in again_layout.get("sections", [])
+                             if s.get("id") == standard_detail), {})
+        check(abs((again_detail.get("height") or 0) - 140) < 0.5,
+              "standard report: Save persisted the edit")
+
+        # A file another process changed after open is not overwritten.
+        conflict_path = os.path.join(workdir, "conflict.mad")
+        shutil.copy(fixture, conflict_path)
+        conflict_open = client.request("open", {"path": conflict_path})
+        check(ok(conflict_open), "conflict: open a copy")
+        conflict_handle = result(conflict_open).get("handle")
+        with open(conflict_path, "ab") as conflict_file:
+            conflict_file.write(b"\0")
+        conflict_write = client.request("write", {"handle": conflict_handle, "out": conflict_path})
+        check(not ok(conflict_write) and "changed on disk" in error_message(conflict_write),
+              "conflict: Save refuses an externally changed document")
+
+        # A Save through a hard link names the same file, so it cannot bypass the
+        # conflict check.
+        link_source = os.path.join(workdir, "link-source.mad")
+        link_path = os.path.join(workdir, "link-save.mad")
+        shutil.copy(fixture, link_source)
+        os.link(link_source, link_path)
+        link_open = client.request("open", {"path": link_source})
+        link_handle = result(link_open).get("handle")
+        with open(link_source, "ab") as link_file:
+            link_file.write(b"\0")
+        link_write = client.request("write", {"handle": link_handle, "out": link_path})
+        check(not ok(link_write) and "changed on disk" in error_message(link_write),
+              "conflict: a save through a hard link is refused")
+
+        # A Save to a source that disappeared cannot answer "unchanged".
+        gone_path = os.path.join(workdir, "gone.mad")
+        shutil.copy(fixture, gone_path)
+        gone_open = client.request("open", {"path": gone_path})
+        gone_handle = result(gone_open).get("handle")
+        os.remove(gone_path)
+        gone_write = client.request("write", {"handle": gone_handle, "out": gone_path})
+        check(not ok(gone_write) and "disappeared" in error_message(gone_write),
+              "conflict: a vanished source is refused, not a no-op")
+
+        # `rows` caps this refresh only: the saved generation is untouched, the
+        # preview is not another session's result, and the next refresh is whole.
+        preview_path = os.path.join(workdir, "preview.mad")
+        shutil.copy(fixture, preview_path)
+        preview_open = client.request("open", {"path": preview_path})
+        preview_handle = result(preview_open).get("handle")
+        full_refresh = client.request("refresh", {"handle": preview_handle})
+        full_rows = result(full_refresh).get("rowCount", 0)
+        check(ok(full_refresh) and result(full_refresh).get("published") is True,
+              "rows: a clean refresh publishes")
+        rows_preview = client.request("refresh", {"handle": preview_handle, "rows": 3})
+        check(ok(rows_preview) and result(rows_preview).get("rowCount") == 3
+              and result(rows_preview).get("published") is False,
+              "rows: a capped refresh is a preview")
+        preview_reader = client.request("open", {"path": preview_path})
+        preview_rows = client.request("node-result",
+                                      {"handle": result(preview_reader).get("handle")})
+        check(ok(preview_rows) and result(preview_rows).get("rowCount") == full_rows,
+              "rows: a capped preview is not another session's result")
+        after_rows = client.request("refresh", {"handle": preview_handle})
+        check(ok(after_rows) and result(after_rows).get("rowCount") == full_rows
+              and result(after_rows).get("published") is True,
+              "rows: the cap does not persist past its refresh")
+
+        # An explicit transport policy is session-only, so its refresh is a preview.
+        transport_path = os.path.join(workdir, "transport.mad")
+        shutil.copy(fixture, transport_path)
+        transport_open = client.request("open", {"path": transport_path, "transport": "prefer"})
+        check(ok(transport_open), "transport: open with a session policy")
+        transport_refresh = client.request("refresh",
+                                           {"handle": result(transport_open).get("handle")})
+        check(ok(transport_refresh) and result(transport_refresh).get("published") is False,
+              "transport: a policy refresh stays a preview")
+
+        # A definition-changing Save makes the served result stale; a refresh
+        # restores a result that matches the saved definition.
+        stale_path = os.path.join(workdir, "stale.mad")
+        shutil.copy(fixture, stale_path)
+        stale_open = client.request("open", {"path": stale_path})
+        stale_handle = result(stale_open).get("handle")
+        stale_first = client.request("refresh", {"handle": stale_handle})
+        check(ok(stale_first) and result(stale_first).get("published") is True,
+              "stale: publish before the edit")
+        stale_layout = result(client.request("layout-model", {"handle": stale_handle}))
+        stale_detail = next(s["id"] for s in stale_layout["sections"]
+                            if s.get("title") == "Report Detail")
+        stale_edit = client.request("set-section", {"handle": stale_handle,
+                                                    "section": stale_detail, "height": 222})
+        check(ok(stale_edit), "stale: edit the working definition")
+        stale_save = client.request("write", {"handle": stale_handle, "out": stale_path})
+        check(ok(stale_save), "stale: save the edited definition")
+        stale_info = client.request("document-info", {"handle": stale_handle})
+        check(result(stale_info).get("resultStale") is True,
+              "stale: document-info reports the stale result")
+        stale_read = client.request("node-result", {"handle": stale_handle})
+        check(not ok(stale_read) and "refresh" in error_message(stale_read),
+              "stale: a read refuses the old generation")
+        stale_again = client.request("refresh", {"handle": stale_handle})
+        check(ok(stale_again) and result(stale_again).get("published") is True,
+              "stale: a refresh restores the result")
+
+        # Save As moves the session to the file it wrote: a later refresh publishes
+        # under the new path, not the original one.
+        as_path = os.path.join(workdir, "standard-copy.mad")
+        as_original = file_digest(standard_path)
+        save_as = client.request("write", {"handle": standard_handle, "out": as_path})
+        check(ok(save_as), "save as: write the copy")
+        check(file_digest(standard_path) == as_original,
+              "save as: the original document is unchanged")
+        as_refresh = client.request("refresh", {"handle": standard_handle})
+        check(ok(as_refresh) and result(as_refresh).get("published") is True,
+              "save as: the session publishes under the new path")
+        as_reader = client.request("open", {"path": as_path})
+        as_rows = client.request("node-result", {"handle": result(as_reader).get("handle")})
+        check(ok(as_rows) and result(as_rows).get("rowCount", 0) > 0,
+              "save as: another session reads the new file's publication")
 
         converted = client.request("convert", {"handle": handle, "childName": "invoices"})
         check(ok(converted), "convert to a composition")
@@ -349,6 +527,22 @@ def main():
         leaf_html = client.request("export", {"handle": handle, "query": leaf_id, "format": "html"})
         check(ok(leaf_html), "export?query=leaf&format=html answers")
         check(len(result(leaf_html).get("data", "")) > 0, "export?query=leaf&format=html returns bytes")
+
+        # Save the working composition, refresh the clean definition so it
+        # publishes, and read the leaf's retained node generation from a new
+        # session.  A node result is not only an in-memory convenience.
+        composition_saved = client.request("write", {"handle": handle, "out": composition_path})
+        check(ok(composition_saved), "composition: save the working definition")
+        composition_publish = client.request("refresh", {"handle": handle})
+        check(ok(composition_publish) and result(composition_publish).get("published") is True,
+              "composition: a clean saved refresh publishes")
+        composition_reader = client.request("open", {"path": composition_path})
+        check(ok(composition_reader), "composition: a second session opens the saved file")
+        node_reopened = client.request("node-result",
+                                       {"handle": result(composition_reader).get("handle"),
+                                        "query": leaf_id})
+        check(ok(node_reopened) and result(node_reopened).get("rowCount") == 76,
+              "composition: the leaf generation survives reopen")
 
         # json-report is not node-scoped yet.
         leaf_report = client.request("export", {"handle": handle, "query": leaf_id, "format": "json-report"})

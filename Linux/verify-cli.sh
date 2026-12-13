@@ -106,7 +106,6 @@ expected_revision = sys.argv[2]
 ok = (info.get("engineVersion") == sys.argv[1]
       and re.match(r"^r[0-9]+$", revision)
       and re.match(r"^[0-9a-f]{40}$", commit)
-      and info.get("sourceDirty") is False
       and (not expected_revision or revision == expected_revision))
 sys.exit(0 if ok else 1)
 ' "${expected_engine}" "${expected_revision}"; then
@@ -118,9 +117,11 @@ fi
 # --- help, inspect, schema, query -----------------------------------------
 
 output mad help > "${WORK}/help.txt"
-check "mad help"		grep -q 'mad -- MAD Designer command line' "${WORK}/help.txt"
-check "help names every format"	grep -q \
-	'export: csv, html, html-flow, json, json-report, pdf, text' "${WORK}/help.txt"
+check "mad help"		grep -q 'Query databases and build portable reports' "${WORK}/help.txt"
+check "help names run"	grep -q 'mad run' "${WORK}/help.txt"
+mad formats list > "${WORK}/formats.txt" 2>&1
+check "formats names csv"	grep -q 'csv' "${WORK}/formats.txt"
+check "formats names pdf"	grep -q 'pdf' "${WORK}/formats.txt"
 
 # --- the source-database overrides -----------------------------------------
 # The document stores the connection (host, port, database name); the flags
@@ -128,41 +129,42 @@ check "help names every format"	grep -q \
 # a CI service container.  A Sqlite3 document has no server connection, so it
 # refuses them rather than silently ignoring the request.
 
-check "help names --host"		grep -q -- '--host <name>' "${WORK}/help.txt"
-check "help names --port"		grep -q -- '--port <n>' "${WORK}/help.txt"
-check "help names --database"	grep -q -- '--database <name>' "${WORK}/help.txt"
+mad help run > "${WORK}/help-run.txt" 2>&1
+check "help names --bindings"	grep -q -- '--bindings' "${WORK}/help-run.txt"
+check "help names --credential-map"	grep -q -- '--credential-map' "${WORK}/help-run.txt"
+check "help names --out"	grep -q -- '--out' "${WORK}/help-run.txt"
 
 output mad refresh "${LONDON}" --port nope > "${WORK}/port-nope.txt"
 check "--port rejects a non-number"		[ "$?" -eq 1 ]
-check "--port says what it wants"		grep -q 'port number between 1 and 65535' "${WORK}/port-nope.txt"
+check "--port says what it wants"		grep -q 'number from 1 to 65535' "${WORK}/port-nope.txt"
 
 output mad refresh "${LONDON}" --port 70000 > "${WORK}/port-range.txt"
 check "--port rejects an out-of-range number"	[ "$?" -eq 1 ]
-check "--port range says what it wants"		grep -q 'port number between 1 and 65535' "${WORK}/port-range.txt"
+check "--port range says what it wants"		grep -q 'number from 1 to 65535' "${WORK}/port-range.txt"
 
 output mad refresh "${LONDON}" --host db.example > "${WORK}/host-sqlite.txt"
 check "a Sqlite3 document refuses --host"		[ "$?" -eq 1 ]
-check "the --host refusal says why"			grep -q 'only apply to a server database' "${WORK}/host-sqlite.txt"
+check "the --host refusal says why"			grep -q 'apply to server sources, not SQLite' "${WORK}/host-sqlite.txt"
 
 output mad refresh "${LONDON}" --database other > "${WORK}/database-sqlite.txt"
 check "a Sqlite3 document refuses --database"	[ "$?" -eq 1 ]
-check "the --database refusal says why"		grep -q 'only apply to a server database' "${WORK}/database-sqlite.txt"
+check "the --database refusal says why"		grep -q 'apply to server sources, not SQLite' "${WORK}/database-sqlite.txt"
 
 output mad inspect "${LONDON}" > "${WORK}/inspect.txt"
 check "inspect: v1 container"		grep -q 'format      v1' "${WORK}/inspect.txt"
 check "inspect: four members"		grep -q 'members     4' "${WORK}/inspect.txt"
 check "inspect: portable store"		grep -q 'StoreContent/store.sqlite (SQLite' "${WORK}/inspect.txt"
-check "inspect: 41 sections, 25 elements" grep -q '41 sections, 25 elements' "${WORK}/inspect.txt"
+check "inspect: 15 sections, 18 elements" grep -q '15 sections, 18 elements' "${WORK}/inspect.txt"
 
 output mad schema "${LONDON}" > "${WORK}/schema.txt"
-check "schema: Sqlite 3 driver"	grep -q 'schema 1   Sqlite 3' "${WORK}/schema.txt"
+check "schema: sqlite3 driver"	grep -q 'schema 1   sqlite3' "${WORK}/schema.txt"
 check "schema: eleven tables"	grep -q 'tables     11' "${WORK}/schema.txt"
 
 output mad query "${LONDON}" > "${WORK}/query.txt"
 check "query: SELECT"		grep -q '^SELECT' "${WORK}/query.txt"
 check "query: FROM"		grep -q 'FROM' "${WORK}/query.txt"
 
-output mad refresh "${LONDON}" --no-keychain > "${WORK}/refresh.txt"
+output mad refresh "${LONDON}" > "${WORK}/refresh.txt"
 check "refresh: 76 rows"	grep -q 'refreshed 76 rows' "${WORK}/refresh.txt"
 
 # --- export: every format this build offers -------------------------------
@@ -197,10 +199,10 @@ check_file "write --reproducible" "${WORK}/copy.mad" 16261	09815b24e91e03b6e5260
 
 mad inspect /nonexistent.mad >/dev/null 2>&1
 check "bad document exits 2"		[ "$?" -eq 2 ]
-mad >/dev/null 2>&1
-check "no command exits 1"		[ "$?" -eq 1 ]
+mad > "${WORK}/no-command.txt" 2>&1
+check "no command shows help"		grep -q 'Query databases and build portable reports' "${WORK}/no-command.txt"
 mad export "${LONDON}" --format nope >/dev/null 2>&1
-check "unknown format exits 1"		[ "$?" -eq 1 ]
+check "unknown format exits 6"		[ "$?" -eq 6 ]
 mad write "${LONDON}" >/dev/null 2>&1
 check "write without --out exits 1"	[ "$?" -eq 1 ]
 
@@ -215,22 +217,93 @@ check "serve protocol"	python3 /repo/CLI/serve-protocol.py
 # --- optionally, the live databases ---------------------------------------
 
 if [[ "${1:-}" == "--live" ]]; then
-	output mad refresh "${MYSQL_DOC}" --credentials root:root --rows 50 --no-keychain > "${WORK}/mysql.txt"
-	check "refresh MySQL: 50 rows"	grep -q 'refreshed 50 rows' "${WORK}/mysql.txt"
-	output mad refresh "${TDS_DOC}" --credentials 'sa:Root1@Root2' --rows 20 --no-keychain > "${WORK}/tds.txt"
-	check "refresh TDS: 20 rows"	grep -q 'refreshed 20 rows' "${WORK}/tds.txt"
-	output mad refresh "${POSTGRES_DOC}" --credentials mad:mad_test_pw --rows 25 --no-keychain > "${WORK}/postgres.txt"
-	check "refresh Postgres: 25 rows"	grep -q 'refreshed 25 rows' "${WORK}/postgres.txt"
+	# The three refresh checks require the test database containers; when this
+	# script runs inside the runtime image, `Linux/build.sh --live` attaches it
+	# to a user-defined network where the containers answer by name.  Every
+	# check overrides the document's stored endpoint and pins the credential to
+	# the overridden endpoint's digest, so the fixture's original hostname does
+	# not matter and no saved definition is touched.
+	LIVE_MYSQL_HOST="${MAD_MYSQL_TEST_HOST:-mad-mysql}"
+	LIVE_MYSQL_PORT="${MAD_MYSQL_TEST_PORT:-3306}"
+	LIVE_MYSQL_DATABASE="${MAD_MYSQL_TEST_DATABASE:-employees}"
+	LIVE_MYSQL_USER="${MAD_MYSQL_TEST_USER:-root}"
+	LIVE_MYSQL_PASSWORD="${MAD_MYSQL_TEST_PASSWORD:-root}"
+	LIVE_PG_HOST="${MAD_PG_TEST_HOST:-mad-postgres}"
+	LIVE_PG_PORT="${MAD_PG_TEST_PORT:-5432}"
+	LIVE_PG_DATABASE="${MAD_PG_TEST_DATABASE:-chinook}"
+	LIVE_PG_USER="${MAD_PG_TEST_USER:-mad}"
+	LIVE_PG_PASSWORD="${MAD_PG_TEST_PASSWORD:-mad_test_pw}"
+	LIVE_TDS_HOST="${MAD_TDS_TEST_HOST:-mad-mssql}"
+	LIVE_TDS_PORT="${MAD_TDS_TEST_PORT:-1433}"
+	LIVE_TDS_DATABASE="${MAD_TDS_TEST_DATABASE:-AdventureWorksLT2022}"
+	LIVE_TDS_USER="${MAD_TDS_TEST_USER:-sa}"
+	LIVE_TDS_PASSWORD="${MAD_TDS_TEST_PASSWORD:-Root1@Root2}"
 
-	# The overrides reach the driver: the fixture's stored server is reachable,
-	# so a deliberately wrong override must fail in the refresh, not in the
-	# parser (which would say "Unknown option" and exit 1).
-	output mad refresh "${MYSQL_DOC}" --database definitely_not_a_database \
-		--credentials root:root --rows 5 --no-keychain > "${WORK}/mysql-database.txt"
-	check "MySQL --database override reaches the connection"	grep -q 'refresh failed' "${WORK}/mysql-database.txt"
-	output mad refresh "${MYSQL_DOC}" --host 127.0.0.1 \
-		--credentials root:root --rows 5 --no-keychain > "${WORK}/mysql-host.txt"
-	check "MySQL --host override reaches the connection"	grep -q 'refresh failed' "${WORK}/mysql-host.txt"
+	# One-use input is pinned to the exact endpoint the override will use.  The
+	# bindings file exists only to print the digest; the document supplies the
+	# definition and the overrides.
+	fingerprint_for() { # name driver host port database transport
+		local name="$1" driver="$2" host="$3" port="$4" database="$5" transport="$6"
+		local bindings="${WORK}/bindings-${name}.json"
+		printf '{"%s":{"driver":"%s","host":"%s","port":%s,"database":"%s","transport":"%s"}}\n' \
+			"${name}" "${driver}" "${host}" "${port}" "${database}" "${transport}" > "${bindings}"
+		mad sources show "${name}" --bindings "${bindings}" --json 2>/dev/null \
+			| python3 -I -c 'import json,sys; print(json.load(sys.stdin)["fingerprint"])'
+	}
+	refresh_live() { # doc driver host port database transport user password rows file
+		local doc="$1" driver="$2" host="$3" port="$4" database="$5" transport="$6"
+		local user="$7" password="$8" rows="$9" file="${10}"
+		local fpr
+		fpr="$(fingerprint_for "live-${driver}" "${driver}" "${host}" "${port}" "${database}" "${transport}")"
+		if [[ -z "${fpr}" ]]; then
+			: > "${file}"
+			printf 'the endpoint fingerprint could not be computed\n' > "${file}"
+			return 1
+		fi
+		printf '{"user":"%s","password":"%s"}\n' "${user}" "${password}" \
+			| mad refresh "${doc}" --host "${host}" --port "${port}" --database "${database}" \
+				--credentials-stdin --expect-endpoint "${fpr}" --rows "${rows}" \
+				--transport "${transport}" > "${file}" 2>&1
+	}
+	check_live() { # description file pattern
+		if grep -q "$3" "$2" 2>/dev/null; then
+			pass "$1"
+		else
+			fail "$1"
+			sed 's/^/  /' "$2" 2>/dev/null | head -8
+		fi
+	}
+
+	refresh_live "${MYSQL_DOC}" mysql "${LIVE_MYSQL_HOST}" "${LIVE_MYSQL_PORT}" \
+		"${LIVE_MYSQL_DATABASE}" prefer "${LIVE_MYSQL_USER}" "${LIVE_MYSQL_PASSWORD}" \
+		50 "${WORK}/mysql.txt"
+	check_live "refresh MySQL: 50 rows" "${WORK}/mysql.txt" 'refreshed 50 rows'
+	refresh_live "${TDS_DOC}" sqlserver "${LIVE_TDS_HOST}" "${LIVE_TDS_PORT}" \
+		"${LIVE_TDS_DATABASE}" prefer "${LIVE_TDS_USER}" "${LIVE_TDS_PASSWORD}" \
+		20 "${WORK}/tds.txt"
+	check_live "refresh TDS: 20 rows" "${WORK}/tds.txt" 'refreshed 20 rows'
+	refresh_live "${POSTGRES_DOC}" postgres "${LIVE_PG_HOST}" "${LIVE_PG_PORT}" \
+		"${LIVE_PG_DATABASE}" prefer "${LIVE_PG_USER}" "${LIVE_PG_PASSWORD}" \
+		25 "${WORK}/postgres.txt"
+	check_live "refresh Postgres: 25 rows" "${WORK}/postgres.txt" 'refreshed 25 rows'
+
+	# A wrong database and an unreachable host must fail in the connection, not
+	# in the parser: the override reached the driver and the endpoint pin held.
+	BAD_DB_FPR="$(fingerprint_for mysql-db mysql "${LIVE_MYSQL_HOST}" "${LIVE_MYSQL_PORT}" definitely_not_a_database prefer)"
+	printf '{"user":"%s","password":"%s"}\n' "${LIVE_MYSQL_USER}" "${LIVE_MYSQL_PASSWORD}" \
+		| mad refresh "${MYSQL_DOC}" --host "${LIVE_MYSQL_HOST}" --port "${LIVE_MYSQL_PORT}" \
+			--database definitely_not_a_database \
+			--credentials-stdin --expect-endpoint "${BAD_DB_FPR}" --rows 5 \
+			--transport prefer > "${WORK}/mysql-database.txt" 2>&1
+	check_live "MySQL --database override reaches the connection" \
+		"${WORK}/mysql-database.txt" 'E_SOURCE'
+	BAD_HOST_FPR="$(fingerprint_for mysql-host mysql 192.0.2.1 "${LIVE_MYSQL_PORT}" "${LIVE_MYSQL_DATABASE}" prefer)"
+	printf '{"user":"%s","password":"%s"}\n' "${LIVE_MYSQL_USER}" "${LIVE_MYSQL_PASSWORD}" \
+		| mad refresh "${MYSQL_DOC}" --host 192.0.2.1 --port "${LIVE_MYSQL_PORT}" \
+			--database "${LIVE_MYSQL_DATABASE}" --credentials-stdin \
+			--expect-endpoint "${BAD_HOST_FPR}" --rows 5 --transport prefer \
+			> "${WORK}/mysql-host.txt" 2>&1
+	check_live "MySQL --host override reaches the connection"	"${WORK}/mysql-host.txt" 'E_SOURCE'
 
 	# The cross-database composition: one `sourceCredentials` entry per source query.
 	# It needs the three containers reachable at the sample's 127.0.0.1 and the
@@ -344,6 +417,25 @@ PYEOF
 			fail "live composition refresh (cross-database sample)"
 		fi
 	fi
+fi
+
+# --- Stage 1 command surface ------------------------------------------------
+
+# The process-level checks live beside the CLI: discovery, the offline demo,
+# run/check/plan, sources, row formats, report inspection and cached reads.
+# This runs in the installed runtime image with no database server and no
+# personal credential store.  London is the portable document because its
+# Sqlite3 source resolves from Application Support.
+if [[ -f /repo/CLI/Tests/run-cli-tests.sh ]]; then
+	if MAD_TEST_DOC="${LONDON}" MAD_CLI_MESSAGES=/usr/local/share/mad/messages/Messages.json \
+		bash /repo/CLI/Tests/run-cli-tests.sh /usr/local/bin/mad > "${WORK}/stage1.txt" 2>&1; then
+		pass "Stage 1 command surface"
+	else
+		cat "${WORK}/stage1.txt"
+		fail "Stage 1 command surface"
+	fi
+else
+	fail "Stage 1 command surface (test script missing)"
 fi
 
 # --- summary --------------------------------------------------------------

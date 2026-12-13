@@ -111,9 +111,20 @@ static int MADHexNibble(char c) {
 	return [MADDatabasePostgres newSafeIdentifier:fieldOrTableName];
 }
 
++ (MADSafeQueryField *)newSafeFieldIdentifier:(NSString *)fieldName {
+	if (fieldName.length == 0) return @"";
+	return MADQuotePostgresComponent(fieldName);
+}
+
+- (MADSafeQueryField *)newSafeFieldIdentifier:(NSString *)fieldName {
+	return [MADDatabasePostgres newSafeFieldIdentifier: fieldName];
+}
+
 + (MADSafeQueryField *)newSafeQueryField:(NSString *)fieldName andTable:(NSString *)tableName {
 	NSString *safeTable = [self newSafeIdentifier:tableName];
-	NSString *safeField = [self newSafeIdentifier:fieldName];
+	// The field is one component; a dot inside it is part of its name, not a
+	// schema separator.
+	NSString *safeField = [self newSafeFieldIdentifier:fieldName];
 	if (safeTable.length == 0) return safeField;
 	return [[NSString alloc] initWithFormat:@"%@.%@", safeTable, safeField];
 }
@@ -127,8 +138,13 @@ static int MADHexNibble(char c) {
 }
 
 - (NSString *)newSafeLiteral:(NSString *)value {
+	return [self newSafeLiteral: value onConnection: nil];
+}
+
+- (NSString *)newSafeLiteral:(NSString *)value onConnection:(id)session {
 	if (value == nil) return @"NULL";
-	MADPostgresConnection *connection = self.liveConnection;
+	MADPostgresConnection *connection = [session isKindOfClass: [MADPostgresConnection class]]
+		? (MADPostgresConnection *)session : self.liveConnection;
 	if (connection != nil && connection.isConnected) {
 		NSString *escaped = [connection escapeLiteral:value];
 		if (escaped != nil) {
@@ -157,6 +173,40 @@ static int MADHexNibble(char c) {
 }
 
 #pragma mark - Cell parsing
+
+static NSString *MADPostgresCanonicalTemporalString(const char *cStr) {
+	if (cStr == NULL) return nil;
+	NSString *text = [[NSString alloc] initWithUTF8String: cStr];
+	if (text == nil) return nil;
+	text = [text stringByTrimmingCharactersInSet: [NSCharacterSet whitespaceAndNewlineCharacterSet]];
+	if (text.length == 0) return text;
+	// PostgreSQL prints a space between date and time.  Keep the fraction and
+	// the offset it supplies; never convert a zone-bearing value to local time.
+	NSRange space = [text rangeOfString: @" "];
+	if (space.location != NSNotFound) {
+		text = [text stringByReplacingCharactersInRange: space withString: @"T"];
+	}
+	// Normalize a two-digit offset to the ISO 8601 form, preserving a seconds
+	// component when the server supplied one.
+	NSRange t = [text rangeOfString: @"T"];
+	BOOL hasClock = t.location != NSNotFound || [text rangeOfString: @":"].location != NSNotFound;
+	if (hasClock) {
+		NSUInteger start = t.location != NSNotFound ? t.location + 1 : 0;
+		NSRange plus = [text rangeOfString: @"+" options: 0 range: NSMakeRange(start, text.length - start)];
+		NSRange minus = [text rangeOfString: @"-" options: 0 range: NSMakeRange(start, text.length - start)];
+		NSRange sign = plus.location != NSNotFound ? plus : minus;
+		if (sign.location != NSNotFound) {
+			NSString *suffix = [text substringFromIndex: sign.location];
+			NSString *clock = [text substringToIndex: sign.location];
+			if (suffix.length == 3) suffix = [suffix stringByAppendingString: @":00"];
+			else if (suffix.length == 5 && [suffix rangeOfString: @":"].location == NSNotFound) {
+				suffix = [NSString stringWithFormat: @"%@:%@", [suffix substringToIndex: 3], [suffix substringFromIndex: 3]];
+			}
+			text = [clock stringByAppendingString: suffix];
+		}
+	}
+	return text;
+}
 
 + (id)objectValueForCString:(const char *)cStr
 					 isNull:(BOOL)isNull
@@ -212,51 +262,15 @@ static int MADHexNibble(char c) {
 			return decimal;
 		}
 
-		case MADDataTypeDate: {
-			int year = 0, month = 0, day = 0;
-			if (sscanf(cStr, "%d-%d-%d", &year, &month, &day) == 3) {
-				NSDateComponents *comps = [[NSDateComponents alloc] init];
-				comps.year = year;
-				comps.month = month;
-				comps.day = day;
-				return comps;
-			}
-			NSString *str = [[NSString alloc] initWithUTF8String:cStr];
-			return str ?: [NSNull null];
-		}
-
-		case MADDataTypeTime: {
-			int hour = 0, minute = 0, second = 0;
-			if (sscanf(cStr, "%d:%d:%d", &hour, &minute, &second) >= 2) {
-				NSDateComponents *comps = [[NSDateComponents alloc] init];
-				comps.hour = hour;
-				comps.minute = minute;
-				comps.second = second;
-				return comps;
-			}
-			NSString *str = [[NSString alloc] initWithUTF8String:cStr];
-			return str ?: [NSNull null];
-		}
-
+		case MADDataTypeDate:
+		case MADDataTypeTime:
 		case MADDataTypeDateTime:
 		case MADDataTypeTimeStamp: {
-			int year = 0, month = 0, day = 0, hour = 0, minute = 0, second = 0;
-			int matched = sscanf(cStr, "%d-%d-%d %d:%d:%d", &year, &month, &day, &hour, &minute, &second);
-			if (matched < 3) {
-				matched = sscanf(cStr, "%d-%d-%dT%d:%d:%d", &year, &month, &day, &hour, &minute, &second);
-			}
-			if (matched >= 3) {
-				NSDateComponents *comps = [[NSDateComponents alloc] init];
-				comps.year = year;
-				comps.month = month;
-				comps.day = day;
-				comps.hour = hour;
-				comps.minute = minute;
-				comps.second = second;
-				return comps;
-			}
-			NSString *str = [[NSString alloc] initWithUTF8String:cStr];
-			return str ?: [NSNull null];
+			// Keep the server's own temporal precision and offset.  A timestamp
+			// without a zone stays zone-naive; a zone-bearing value keeps its
+			// offset rather than being silently converted to the client's zone.
+			NSString *text = MADPostgresCanonicalTemporalString(cStr);
+			return text ?: (id)[NSNull null];
 		}
 
 		case MADDataTypeBlob:
@@ -325,12 +339,40 @@ static int MADHexNibble(char c) {
 
 	MADPostgresConnection *pgConn = [[MADPostgresConnection alloc] init];
 	NSError *connError = nil;
-	BOOL ok = [pgConn connectWithHost:[connection server]
-								 port:(int32_t)connection.port
-								 user:credentals.username
-							 password:credentals.password
-							 database:connection.database
-								error:&connError];
+	NSString *transportMode = nil, *transportCA = nil, *transportName = nil, *transportCASha = nil;
+	if ([connection conformsToProtocol: @protocol(MADDatabaseTransportConfiguration)]) {
+		id <MADDatabaseTransportConfiguration> transport = (id)connection;
+		transportMode = transport.transportMode;
+		transportCA = transport.transportCAPath;
+		transportName = transport.transportServerName;
+		transportCASha = transport.transportCAContentSha256;
+	}
+	// When the caller authorized the bundle by content, libpq reads a private
+	// copy of exactly those bytes rather than reopening the caller's path; a
+	// file replaced after authorization is refused here.
+	NSError *trustError = nil;
+	NSString *trustPath = transportCA.length > 0
+		? MADDatabaseVerifiedTrustCAPath(transportCA, transportCASha, &trustError) : nil;
+	BOOL ok = NO;
+	if (transportCA.length > 0 && trustPath == nil) {
+		connError = trustError ?: [NSError errorWithDomain: [self domain]
+													  code: 1002
+												  userInfo: @{
+			NSLocalizedDescriptionKey: NSLocalizedString(@"The TLS certificate authority bundle could not be verified for the connection.",
+														@"PostgreSQL connect failure when the authorized CA bundle cannot be staged."),
+		}];
+	} else {
+		ok = [pgConn connectWithHost:[connection server]
+								port:(int32_t)connection.port
+								user:credentals.username
+							password:credentals.password
+							database:connection.database
+							 sslMode:transportMode
+						  sslRootCert:trustPath
+						  serverName:transportName
+							   error:&connError];
+		MADDatabaseRemoveVerifiedTrustCA(trustPath);
+	}
 	self.liveConnection = ok ? pgConn : nil;
 	if (!ok) {
 		if (error != NULL) {

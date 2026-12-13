@@ -45,6 +45,11 @@
 @synthesize server = _server;
 @synthesize host = _host;
 @synthesize port = _port;
+@synthesize transportMode = _transportMode;
+@synthesize transportServerName = _transportServerName;
+@synthesize transportTrustPolicy = _transportTrustPolicy;
+@synthesize transportCAPath = _transportCAPath;
+@synthesize transportCAContentSha256 = _transportCAContentSha256;
 
 @dynamic identifier;
 
@@ -92,9 +97,15 @@
 }
 
 - (instancetype)copyWithZone:(NSZone *)zone {
-	return [[[self class] allocWithZone:zone] initWithHost:_host
-												  database:_database
-												   andPort:_port];
+	MADDatabaseConnectionPostgres *copy = [[[self class] allocWithZone:zone] initWithHost:_host
+																				 database:_database
+																				  andPort:_port];
+	copy.transportMode = _transportMode;
+	copy.transportServerName = _transportServerName;
+	copy.transportTrustPolicy = _transportTrustPolicy;
+	copy.transportCAPath = _transportCAPath;
+	copy.transportCAContentSha256 = _transportCAContentSha256;
+	return copy;
 }
 
 - (void)encodeWithCoder:(NSCoder *)coder {
@@ -102,6 +113,11 @@
 	[coder encodeObject:_host forKey:NSStringFromSelector(@selector(host))];
 	[coder encodeObject:_database forKey:NSStringFromSelector(@selector(database))];
 	[coder encodeInteger:_port forKey:NSStringFromSelector(@selector(port))];
+	[coder encodeObject:_transportMode forKey:@"transportMode"];
+	[coder encodeObject:_transportServerName forKey:@"transportServerName"];
+	[coder encodeObject:_transportTrustPolicy forKey:@"transportTrustPolicy"];
+	[coder encodeObject:_transportCAPath forKey:@"transportCAPath"];
+	[coder encodeObject:_transportCAContentSha256 forKey:@"transportCAContentSha256"];
 }
 
 - (instancetype)initWithCoder:(NSCoder *)decoder {
@@ -113,6 +129,11 @@
 		NSInteger decodedPort = [decoder decodeIntegerForKey:NSStringFromSelector(@selector(port))];
 		_port = (decodedPort <= 0) ? DEFAULT_POSTGRES_PORT : decodedPort;
 		_server = [_host stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+		_transportMode = [decoder decodeObjectOfClass:[NSString class] forKey:@"transportMode"];
+		_transportServerName = [decoder decodeObjectOfClass:[NSString class] forKey:@"transportServerName"];
+		_transportTrustPolicy = [decoder decodeObjectOfClass:[NSString class] forKey:@"transportTrustPolicy"];
+		_transportCAPath = [decoder decodeObjectOfClass:[NSString class] forKey:@"transportCAPath"];
+		_transportCAContentSha256 = [decoder decodeObjectOfClass:[NSString class] forKey:@"transportCAContentSha256"];
 		_databaseType = MADDatabaseTypePostgres;
 		_requiresCredentials = YES;
 		_identifier = [[self class] Identifier];

@@ -27,12 +27,12 @@ The translation suffix keeps its case: `translations/README_pt-BR.md`, not
 
 ## The canonical public set
 
-Six languages × 44 documents. A new public page must be added to every language at the
+Six languages × 45 documents. A new public page must be added to every language at the
 same time. A page that is missing from a language is not an error the switcher reports:
 the per-page counterpart lookup falls back to that language's landing page, so the reader
 silently lands somewhere else. Add the page rather than accept the fallback.
 
-### Website pages (34, under `docs/`)
+### Website pages (35, under `docs/`)
 
 | English source | Served URL |
 | --- | --- |
@@ -53,6 +53,7 @@ silently lands somewhere else. Add the page rather than accept the fallback.
 | `docs/vision.md` | `/vision.html` |
 | `docs/privacy.md` | `/privacy.html` |
 | `docs/tutorials/driver-authoring.md` | `/tutorials/driver-authoring.html` |
+| `docs/tutorials/cli-first-run.md` | `/tutorials/cli-first-run.html` |
 | `docs/developers/index.md` | `/developers/` |
 | `docs/developers/cli.md` | `/developers/cli.html` |
 | `docs/developers/cli-spec.md` | `/developers/cli-spec.html` |

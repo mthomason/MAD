@@ -19,8 +19,10 @@
 
 + (MADSafeQueryField *)newSafeQueryField:(NSString *)fieldName andTable:(NSString *)tableName;
 + (MADSafeQueryField *)newSafeIdentifier:(NSString *)fieldOrTableName;
++ (MADSafeQueryField *)newSafeFieldIdentifier:(NSString *)fieldName;
 - (NSString *)queryKey:(NSString *)fieldName table:(NSString *)tableName;
 - (MADSafeQueryField *)newSafeIdentifier:(NSString *)fieldOrTableName;
+- (MADSafeQueryField *)newSafeFieldIdentifier:(NSString *)fieldName;
 - (NSString *)identifier;
 
 + (id)objectValueForCString:(const char *)cStr

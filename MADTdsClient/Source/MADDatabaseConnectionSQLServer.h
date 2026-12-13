@@ -13,13 +13,19 @@
 #import <MADAPI/MADDatabaseDriverRegistry.h>
 #import <MADAPI/MADConnectionsPropertiesProtocol.h>
 
-@interface MADDatabaseConnectionSQLServer : MADDatabaseConnection <MADDatabaseConnectionConstructors, MADDatabaseConnectionsProperties, MADConnectionsPropertiesProtocol, MADDatabaseDriver, NSCopying>
+@interface MADDatabaseConnectionSQLServer : MADDatabaseConnection <MADDatabaseConnectionConstructors, MADDatabaseConnectionsProperties, MADConnectionsPropertiesProtocol, MADDatabaseDriver, MADDatabaseTransportConfiguration, NSCopying>
 	
 	- (instancetype)initWithHost:(NSString *)host
 						  server:(NSString *)server
 						database:(NSString *)database
 						 andPort:(NSInteger)port;
 
+
+@property (copy, nonatomic, nullable) NSString *transportMode;
+@property (copy, nonatomic, nullable) NSString *transportServerName;
+@property (copy, nonatomic, nullable) NSString *transportTrustPolicy;
+@property (copy, nonatomic, nullable) NSString *transportCAPath;
+@property (copy, nonatomic, nullable) NSString *transportCAContentSha256;
 @end
 
 #endif

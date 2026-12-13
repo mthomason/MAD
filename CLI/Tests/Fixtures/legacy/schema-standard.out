@@ -1,0 +1,78 @@
+Chinook-Standard.mad
+  schema 1   Sqlite 3
+  tables     11
+    Album (3 fields)
+      AlbumId  Integer  pk
+      Title  String
+      ArtistId  Integer
+    Artist (2 fields)
+      ArtistId  Integer  pk
+      Name  String
+    Customer (13 fields)
+      CustomerId  Integer  pk
+      FirstName  String
+      LastName  String
+      Company  String
+      Address  String
+      City  String
+      State  String
+      Country  String
+      PostalCode  String
+      Phone  String
+      Fax  String
+      Email  String
+      SupportRepId  Integer
+    Employee (15 fields)
+      EmployeeId  Integer  pk
+      LastName  String
+      FirstName  String
+      Title  String
+      ReportsTo  Integer
+      BirthDate  Number
+      HireDate  Number
+      Address  String
+      City  String
+      State  String
+      Country  String
+      PostalCode  String
+      Phone  String
+      Fax  String
+      Email  String
+    Genre (2 fields)
+      GenreId  Integer  pk
+      Name  String
+    Invoice (9 fields)
+      InvoiceId  Integer  pk
+      CustomerId  Integer
+      InvoiceDate  Number
+      BillingAddress  String
+      BillingCity  String
+      BillingState  String
+      BillingCountry  String
+      BillingPostalCode  String
+      Total  Number
+    InvoiceLine (5 fields)
+      InvoiceLineId  Integer  pk
+      InvoiceId  Integer
+      TrackId  Integer
+      UnitPrice  Number
+      Quantity  Integer
+    MediaType (2 fields)
+      MediaTypeId  Integer  pk
+      Name  String
+    Playlist (2 fields)
+      PlaylistId  Integer  pk
+      Name  String
+    PlaylistTrack (2 fields)
+      PlaylistId  Integer  pk
+      TrackId  Integer  pk
+    Track (9 fields)
+      TrackId  Integer  pk
+      Name  String
+      AlbumId  Integer
+      MediaTypeId  Integer
+      GenreId  Integer
+      Composer  String
+      Milliseconds  Integer
+      Bytes  Integer
+      UnitPrice  Number

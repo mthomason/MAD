@@ -90,14 +90,16 @@ is the test.
 
 ## Drive the CLI
 
-[The `mad` command-line tool](cli.html) is the same engine with verbs: `inspect`,
-`schema`, `query`, `refresh`, `export`, `write`, and the `serve` JSON protocol.
-The CLI runs on Linux and Windows; the published container image is
-`linux/amd64`. On macOS it is a developer build that runs through the iOS
-Simulator (`CLI/build.sh` and `xcrun simctl spawn booted`); it is not a native
-macOS binary.
+[The `mad` command-line tool](cli.html) is the same engine with verbs: `run`,
+`check`, `plan` and the `madql` aliases; `sources`, `demo`; `inspect`, `schema`,
+`describe`, `query`, `validate`, `refresh`, `result`, `export` and `write`; the
+`credentials` family; discovery; and the `serve` JSON protocol. The CLI builds
+natively on macOS (`./Mac/build.sh --cli`), Linux (the runtime image) and Windows
+(`mad.exe`). [The first-run tutorial](../tutorials/cli-first-run.html) walks from
+`mad demo` through a two-source join, a report refresh, a pinned export and a
+service map.
 
-The forward contract — the proposed one-shot commands, the credential binding,
+The forward contract — the remaining one-shot commands, the credential binding,
 and the platform matrix — is [the `mad` command interface (draft)](cli-spec.html).
 
 ## Add a driver
@@ -147,7 +149,7 @@ xcodebuild test -workspace Reports.xcworkspace -scheme MADFoundation \
 The headless engine has its own builds:
 
 * [Building the engine on Linux](build/linux.html) — `./Linux/build.sh`, the Docker
-  image, the twelve headless frameworks, and their suites (130 suites, 1,313 tests).
+  image, the twelve headless frameworks, and their suites (131 suites, 1,403 tests).
 * [Building the engine on Windows](build/windows.html) — the pinned Clang and
   GNUstep toolchain and `Windows/Engine/build.ps1`.
 * [Portability and the native macOS application](build/macos.html) — the
@@ -176,8 +178,9 @@ The headless engine has its own builds:
   stores, how each driver reads it, and where credentials come from.
 * [Pasting SQL into the query designer](sql-entry.html) — the supported subset,
   the parser, and the apply path.
-* [MADQL (draft)](madql-spec.html) — the proposed query-definition text, its
-  representability rules, and its round-trip corpus.
+* [MADQL (implemented Stage 1 subset)](madql-spec.html) — the shipped standalone
+  query text and its grammar, plus the proposed existing-document editing profile
+  and its round-trip corpus.
 * [The MADDataTable architecture](architecture/data-table.html) — the data-table
   class cluster across the frameworks.
 * [The MADModel layer](architecture/model-layer.html) — the document read-model

@@ -1,122 +1,180 @@
 ---
 layout: default
-title: "MADQL (draft)"
-description: "A working draft of the proposed query-definition text: grammar, semantics, canonical form, and document preservation."
+title: "MADQL (implemented Stage 1 subset)"
+description: "The shipped standalone query text, its grammar, semantics, and the proposed existing-document editing profile."
 ---
 
-# MADQL (draft)
+# MADQL (implemented Stage 1 subset)
 
-**Draft — not shipped.** This is a candidate core for design review, not a released
-language, and no shipped binary parses it. `MUST` and `MUST NOT` are requirements for a host
-that claims the proposed core; `SHOULD` marks a recommendation whose violation the
-implementation must document. The baseline is `master` at `a84df882f` (engine 9.1, build
-`r5260`). The companion [`cli-spec.md`](cli-spec.html) owns the commands, the process
-contract, credentials, output envelopes, and platform adapters; this file owns the program,
-its grammar, its static semantics, its canonical text, and its mapping onto the document's
-query graph. No part of MADQL is shipped: §0 is the clarified target contract, §2 records
-shipped engine facts that constrain the existing-document editing profile, and every grammar
-and behaviour rule outside those facts is proposed. The acceptance examples are
-specifications for future tests, not evidence about a released binary.
+**Implemented Stage 1 subset, plus a proposed editing profile.** A shipped `mad`
+binary parses and executes the standalone language in §0.1 and §0.1.1 against
+caller-bound sources. The existing-document profile in §1.1 and §2-§6 -- `madql
+emit`, `madql apply` and saving a program to a `.mad` -- remains proposed and is
+not implemented by any stage. `MUST` and `MUST NOT` are requirements for a host
+that claims the implemented core; `SHOULD` marks a recommendation whose violation
+the implementation must document. The Stage 1 implementation record lives in the
+internal design tree; the companion [`cli-spec.md`](cli-spec.html) owns the
+commands, the process contract, credentials, output envelopes, and platform
+adapters; this file owns the program, its grammar, its static semantics, its
+canonical text, and its mapping onto the document's query graph. The acceptance
+examples for the editing profile are specifications for future work; the examples
+in §0.1 are executed by the Stage 1 process tests.
 
 ---
 
-## 0. The target contract
+## 0. The implemented standalone contract
 
-MADQL is intended to be a standalone relational query language over named, configured data
-sources. Given source bindings and authorization, an author can reference accessible
-relations, define new joins and intermediate queries, and execute the program to obtain a
-tabular result. A `.mad` document, a pre-existing report graph, and a report layout are all
-optional for this use case: none is required to write or run a MADQL program.
+MADQL is a standalone relational query language over named, configured data sources. Given
+source bindings and authorization, an author can reference accessible relations, define new
+joins and intermediate queries, and execute the program to obtain a tabular result. A `.mad`
+document, a pre-existing report graph, and a report layout are all optional: none is required
+to write or run a MADQL program.
 
 The program names its sources; the caller binds each name to a configured data source and
 supplies authorization. Credentials never appear in the program. The program's explicit
 outputs, not a report layout, determine the result columns. A `.mad` may optionally supply
-source bindings, when the caller has a document whose sources match, or receive the saved
-definition; neither is required to run.
+source bindings through `mad run --against DOC`; it is not required to run.
 
-### 0.1 Worked example: two database systems, no report
+### 0.1 Worked example: two database systems, no report (implemented)
 
-The following is **illustrative target syntax**, not a released grammar and not the core-1
-editing grammar of §4:
+The following program is the one `mad demo` writes, and the Stage 1 process tests execute
+it. `billing` and `ledger` are SQLite files here, so the example runs offline; the same
+program binds to MySQL, PostgreSQL or SQL Server by changing `sources.json`:
 
 ```
 MADQL 1;
-SOURCE billing;          -- a logical source name
+SOURCE billing;
 SOURCE ledger;
 
 QUERY invoices ON billing AS
-  SELECT InvoiceId AS invoice_id, CustomerId AS customer_id, Total AS total
+  SELECT Invoice.InvoiceId AS invoice_id, Invoice.Total AS total
   FROM Invoice;
 
 QUERY payments ON ledger AS
-  SELECT InvoiceId AS invoice_id, Amount AS amount
+  SELECT Payment.InvoiceId AS invoice_id, Payment.Amount AS amount
   FROM Payment;
 
 QUERY balance AS
-  SELECT i.invoice_id, i.customer_id, i.total, p.amount
+  SELECT i.invoice_id, i.total, p.amount
   FROM invoices AS i
-  LEFT JOIN payments AS p ON i.invoice_id = p.invoice_id;
+  LEFT JOIN payments AS p ON i.invoice_id = p.invoice_id
+  ORDER BY i.invoice_id;
 
 ROOT balance;
 ```
 
-`billing` is a MySQL source and `ledger` a PostgreSQL source. Neither table has ever
-appeared in a `.mad` report; there is no layout. The caller binds the names:
+Each leaf has an explicit output list; the composing query reads the leaves' output keys.
+The caller binds the names:
 
 ```json
-{"billing":{"driver":"mysql","host":"billing.example.com","port":3306,"database":"billing"},
- "ledger":{"driver":"postgres","host":"ledger.example.com","port":5432,"database":"ledger"}}
+{"billing":{"driver":"sqlite3","file":"billing.sqlite3"},
+ "ledger":{"driver":"sqlite3","file":"ledger.sqlite3"}}
 ```
 
 and runs:
 
 ```sh
-mad madql run balance.madql --bindings sources.json \
-    --credentials-file credentials.json --format json
+mad run balance.madql --bindings sources.json --format json
 ```
 
-The leaf `SELECT` lists determine each leaf's output columns and order; the root `SELECT`
-determines the result. With Invoice rows `(1,100,40)` and `(2,200,60)` and Payment rows
-`(1,10)`, `(1,15)`, `(3,0)`, the caller receives the ordered columns `invoice_id`,
-`customer_id`, `total`, `amount` and the rows `(1,100,40,10)`, `(1,100,40,15)`,
-`(2,200,60,NULL)`:
+With Invoice rows `(1, 40)`, `(2, 60)` and Payment rows `(1, 10)`, `(1, 15)`, the ordered
+columns are `invoice_id`, `total`, `amount` and the rows are `(1, "40.00", "10.00")`,
+`(1, "40.00", "15.00")`, `(2, "60.00", NULL)`:
 
 ```json
-{"ok":true,"command":"madql run",
- "columns":[{"name":"invoice_id","type":"Integer"},
-            {"name":"customer_id","type":"Integer"},
-            {"name":"total","type":"Number"},
-            {"name":"amount","type":"Number"}],
- "rows":[[1,100,40,10],[1,100,40,15],[2,200,60,null]],
+{"ok":true,"command":"run","commandContractVersion":2,
+ "columns":[{"key":"invoice_id","type":"Integer"},
+            {"key":"total","type":"String"},
+            {"key":"amount","type":"String"}],
+ "rows":[[1,"40.00","10.00"],[1,"40.00","15.00"],[2,"60.00",null]],
  "rowCount":3}
 ```
 
-The result shape and the source-binding format are illustrative; the CLI draft owns the
-command contract. What is not illustrative is the contract: source names are bound outside
-the text, credentials are outside the text, and the program's outputs determine the columns.
+The CLI owns the result envelope and the command contract ([`cli-spec.md`](cli-spec.html)).
+What the language fixes is the contract: source names are bound outside the text,
+credentials are outside the text, and the program's outputs determine the columns.
 
-Until the target grammar is written, these are the only target rules this example relies on:
-a `SOURCE` declares a logical name the caller must bind; a leaf `SELECT` projects only its
-listed fields, under the aliases, in order; `FROM`/`JOIN` follow the same one-equality and
-left-to-right rules as §5.4; a composing `SELECT` projects its inputs' output columns; `ROOT`
-is the returned node; a missing binding is `E_SOURCE`; a source connection or authorization
-failure is a query failure. Other spellings in the example are illustrative.
+### 0.1.1 The implemented grammar
 
-### 0.2 Layout-independent projection is a target requirement
+The Stage 1 parser accepts this grammar; a construct outside it is a diagnostic, not a
+silent approximation.
 
-The target requires that the query, not a report layout, determines what it exposes. The
-program declares outputs; a source query with explicit outputs exposes exactly those columns,
-and a composing query exposes its ordered outputs. Fields needed only for joins, filters, or
-grouping may be retrieved internally but are not part of the public result. `SELECT *` may be
-allowed as a shorthand for all declared fields in a defined order, but it must not mean "the
-layout decides."
+```ebnf
+program    = "MADQL", "1", ";", {source}, query, {query}, "ROOT", name, ";" ;
+source     = "SOURCE", name, ";" ;
+query      = "QUERY", name, ["ON", name], "AS", "SELECT", output, {",", output},
+             "FROM", input, {join}, ["WHERE", predicate, {"AND", predicate}],
+             ["GROUP", "BY", field, {",", field}],
+             ["ORDER", "BY", ordering, {",", ordering}], ";" ;
+output     = field | aggregate, ["AS", name] ;
+aggregate  = ("COUNT", "(", ("*" | field), ")")
+           | ("SUM" | "MIN" | "MAX" | "AVG"), "(", field, ")" ;
+input      = name, ["AS", name] ;
+join       = ("INNER" | "LEFT" | "RIGHT" | "FULL"), ["OUTER"], "JOIN", input, "ON", field, "=", field ;
+predicate  = field, ("=" | "<>" | ">" | ">=" | "<" | "<="), (field | string | number) ;
+ordering   = field, ["ASC" | "DESC"] ;
+field      = name, ".", name ;
+name       = bare | quoted ;
+```
 
-The implementation, storage representation, and migration path remain design decisions:
-whether explicit outputs reuse `outputKey`/`outputIndex`, a new projection entity, or a
-per-query mode; whether hidden join keys are allowed; how a legacy `.mad` opts in; and how a
-standalone program, if saved, is represented. §2.2.5 gives the target designs and §8 the open
-choices. The existing-document editing profile (§1.1, §2–§6) still derives a leaf's fields
-from the document's layout and is the first deliverable, not the target contract.
+Rules:
+
+- UTF-8, no BOM. Space, tab, CR, LF and a line comment from `--` through end of line
+  separate tokens.
+- Keywords are ASCII, case-insensitive and reserved: `MADQL`, `SOURCE`, `QUERY`, `ON`,
+  `AS`, `SELECT`, `FROM`, `INNER`, `LEFT`, `RIGHT`, `FULL`, `OUTER`, `JOIN`, `WHERE`,
+  `AND`, `GROUP`, `BY`, `ORDER`, `ASC`, `DESC`, `ROOT`, `COUNT`, `SUM`, `MIN`, `MAX`,
+  `AVG`. A reserved word used as a name is double-quoted.
+- `bare` matches `[A-Za-z_][A-Za-z_0-9]*`. A double-quoted name doubles an embedded
+  quote and denotes the exact decoded scalar sequence; comparison is case-sensitive.
+- A `string` is single-quoted and doubles an embedded quote. A `number` is an optional
+  `-` and ASCII digits, with no exponent.
+- A query with `ON` is a leaf: its inputs are physical tables of that source, and
+  `field` names a table alias and a schema field. A query without `ON` is composing:
+  its inputs are query symbols, and `field` names a child output key.
+- An output's key is its explicit `AS` name, or the field name when `AS` is omitted.
+  An output is a field or one of the five aggregates; an arbitrary expression is not
+  an output.
+- A leaf may join several tables of its source; a composing query joins materialized
+  child outputs. Each join has exactly one equality, evaluated left to right.
+- Predicates are AND-ed and compare a field with a field, string or number.
+- A query that mixes aggregate and non-aggregate outputs must group every non-aggregate
+  output; `GROUP BY` without an aggregate is an error. `ORDER BY` names a field in
+  scope; in an aggregate query it must be grouped or be an output.
+- `ROOT` names the returned query. Every declared query is checked, including nodes
+  outside the root's closure.
+- `SELECT *`, arbitrary expressions, `OR`, `IN`, `LIKE`, `BETWEEN`, `DISTINCT`,
+  `LIMIT`, parameters and subqueries are not in the grammar.
+
+`COUNT(*)` counts rows. `SUM` and `AVG` return exact decimals, `MIN` and `MAX` keep the
+operand's kind, and `COUNT` returns an integer. Aggregation and grouping are evaluated
+locally with exact decimal arithmetic after the inputs are materialized.
+
+**Local comparison semantics.** A composing join or predicate compares materialized SQLite
+values. Text equality is exact Unicode code-point equality (SQLite `BINARY`), independent
+of source collations. Both operands must be integer/boolean or both must be
+text/date/time/timestamp; an exact decimal or floating-point operand is `E_TYPE` because
+SQLite cannot compare it without loss, and incompatible kinds are `E_TYPE` as well. A leaf
+join or predicate follows its source driver's comparison instead.
+
+The language diagnostics use `E_SYNTAX`, `E_VERSION`, `E_DUPLICATE`, `E_REFERENCE`,
+`E_FIELD`, `E_TYPE`, `E_CYCLE`, `E_ROOT`, `E_BINDING`, `E_SOURCE`, `E_CREDENTIAL`,
+`E_UNREPRESENTABLE`, `E_UNSUPPORTED` and `E_LIMIT`; input and output failures use
+`E_INPUT` and `E_OUTPUT`. A syntax or semantic diagnostic carries a zero-based,
+end-exclusive UTF-8 span where one is known.
+
+### 0.2 Layout-independent projection is implemented for standalone programs
+
+The standalone profile implements layout-independent projection: a query's explicit output
+list, not a report layout, determines what it exposes. A leaf exposes exactly its listed
+fields, under their output keys, in order; a composing query exposes its ordered outputs.
+Fields needed only for joins, filters or grouping are read internally but are not part of
+the public result. `SELECT *` is not accepted.
+
+The existing-document editing profile (§1.1, §2-§6) still derives a leaf's fields from the
+document's layout, and its projection representation -- whether explicit outputs reuse
+`outputKey`/`outputIndex`, a new projection entity, or a per-query mode -- remains a design
+decision. §2.2.5 gives the designs and §8 the open choices.
 
 ### 0.3 Design intent and history
 
@@ -124,38 +182,37 @@ The first proposal, before the engine review, began with a clean relational mode
 query — leaf or composing — had a named, ordered output schema; a leaf was a `SELECT` with
 explicit projections and aliases; a composing query read the outputs of other nodes. The
 shipped engine does not store that for a leaf. The rewrite kept the graph-edit and
-preservation intent and moved leaf projection into the target profile. The clarified product
-decision now makes that target explicit: a standalone query over configured sources, with
+preservation intent and moved leaf projection into the target profile. Stage 1 implements
+that target for standalone programs: a query over configured sources, with
 layout-independent projection.
 
-| Capability | Status in this draft | Why |
+| Capability | Status | Why |
 | --- | --- | --- |
-| Explicit leaf projection and aliases | **Target requirement**; implementation open | The target output schema must not depend on a layout |
-| Ordered output schema on every query | **Target requirement**; composing works today | `outputKey`/`outputIndex` are honored only by the composing compiler today |
-| Standalone source binding | **Target requirement**; binding format open | A program names sources; the caller binds them to configured sources |
-| Predicates | Included | The predicate model supports flat AND comparisons |
-| Groups and ordering | Preserved in the edit profile; target grouping future | Groups also own report sections; layout coupling |
+| Explicit leaf projection and aliases | **Implemented** for standalone programs; the editing profile remains open | The result schema comes from the program, not a layout |
+| Ordered output schema on every query | **Implemented** for standalone leaves and composing queries | The output list is the result schema |
+| Standalone source binding | **Implemented** (`--bindings`/`--against`) | A program names sources; the caller binds them to configured sources |
+| Predicates | **Implemented** (flat AND comparisons) | The predicate model supports flat AND comparisons |
+| Groups and ordering | **Implemented** in standalone programs; the editing profile preserves groups | Groups also own report sections; layout coupling remains for edits |
 | Creation and id allocation | Standalone text names queries; saving to a `.mad` deferred | The edit profile requires store ids; the target does not |
 | Native SQL-entry text | Not a semantic input; provenance preserved | The compiled graph is the query; `sqlSourceText` is provenance |
-| Nodes outside the root's closure | Included | Every node in a composition is a report |
+| Nodes outside the root's closure | **Implemented** in standalone programs | Every node in a composition is a report |
 | Layout interchange | Separate (CLI spec §7) | Layout is not query text |
 
 The long-term goal is unchanged: define a multi-source query that can be understood and used
-without a report layout. The clarified target makes it a requirement; §1.1 and decision 1
-carry the delivery and design choices.
+without a report layout. Stage 1 delivers it for the standalone profile; §1.1 and decision 1
+carry the remaining editing-profile choices.
 
 ---
 
 ## 1. What MADQL is, and what it is not
 
-MADQL has two operating profiles. In the **target** (§0), it is a standalone relational
-query language: a program defines its own queries, source names are bound by the caller to
-configured data sources, and explicit outputs determine the result; no `.mad`, report graph,
-or layout is required. In the **existing-document editing profile** (§1.1, §2–§6), a program
-is a textual projection of the query graph a `.mad` already stores: it edits that graph,
-keeps the document's query membership and root, resolves store identifiers, and preserves the
-layout and surrounding state. The editing profile is the first deliverable, not the target
-contract.
+MADQL has two operating profiles. The **standalone profile** (§0) is implemented: a program
+defines its own queries, source names are bound by the caller to configured data sources, and
+explicit outputs determine the result; no `.mad`, report graph, or layout is required. The
+**existing-document editing profile** (§1.1, §2–§6) is proposed: a program would be a textual
+projection of the query graph a `.mad` already stores, editing that graph, keeping the
+document's query membership and root, resolving store identifiers, and preserving the layout
+and surrounding state. No Stage 1 command implements `emit`, `apply` or `save`.
 
 | Concern | Owner |
 | --- | --- |
@@ -173,10 +230,10 @@ Three rules hold in both profiles:
    program never carries a host, port, database, username, password, or connection string.
 2. **No layout is in the program.** The target has none. The editing profile preserves the
    document's layout and does not express it; layout interchange is the CLI spec's §7.
-3. **Outputs are the program's business.** The target requires explicit outputs, and they
-   determine the columns. The editing profile derives a leaf's fields from the document's
-   layout, links, groups, and consumers; that is the behavior the first deliverable must
-   preserve.
+3. **Outputs are the program's business.** The standalone profile requires explicit outputs,
+   and they determine the columns. The proposed editing profile would derive a leaf's fields
+   from the document's layout, links, groups, and consumers; a future implementation must
+   preserve that behavior.
 
 The editing profile additionally fixes query membership and root identity, uses store
 identifiers, and preserves layouts, groups, sources, and metadata. Those rules apply to that
@@ -184,24 +241,23 @@ profile only; they do not constrain the target.
 
 ### 1.1 Two profiles
 
-| Capability | Target profile: standalone query | Initial profile: edit an existing document |
+| Capability | Standalone profile (implemented) | Editing profile (proposed) |
 | --- | --- | --- |
 | Base document | Optional; none required | Required; query membership and root are the base's |
 | Source binding | Caller binds logical names to configured sources | `SOURCE ... ID` binds existing `RptqDatabase` rows |
 | Authorization | Caller supplies credentials outside the text | Caller supplies credentials at refresh; no secret in the document |
 | Store identifiers | None in the program | Query, source, and field store ids are the identity |
-| Leaf projection | Explicit, ordered outputs (**target requirement**) | Layout-driven active fields; written `SELECT *` |
+| Leaf projection | Explicit, ordered outputs (**implemented**) | Layout-driven active fields; written `SELECT *` |
 | Composing outputs | Explicit, ordered outputs | Explicit `field AS key` |
-| Groups and aggregation | Target grammar extension; future | Preserved, not expressed |
+| Groups and aggregation | `GROUP BY` and aggregates (**implemented**) | Preserved, not expressed |
 | Layout | None required | Preserved; not expressed |
 | Result schema | Defined by the program | Depends on layout, links, groups, and consumers |
 | Public schema | Outputs only; private fields not addressable | The whole active-plus-required result |
 | Join keys | Outputs, or a declared hidden key (open design) | Any schema field a parent requires |
 | Persistence | Text; saving to a `.mad` is a future capability | Edits the existing `.mad` |
 
-The target profile is the clarified goal. Layout-independent projection is a requirement;
-the implementation, storage representation, and migration path remain decisions (§0.2, §8).
-The initial profile is core 1 and the first deliverable.
+The standalone profile is implemented in Stage 1. The editing profile, including its
+projection representation and migration path, remains proposed (§0.2, §8).
 
 The existing SQL-entry compiler is reused for the `SELECT` body in the editing profile, but
 not for its replace-the-query policy. SQL entry deletes and recreates the query and can
@@ -213,10 +269,9 @@ compiler may share the body parser, but its output and source-binding semantics 
 
 ## 2. What the existing-document profile can represent
 
-This section records the shipped store and compiler that the editing profile must preserve.
-The target standalone profile may reuse the same engine primitives, but its source binding,
-persistence, and projection representation are open (§0.2). Nothing in this section is a
-constraint on the target language.
+This section records the shipped store and compiler that the proposed editing profile must
+preserve. The implemented standalone profile reuses the same engine primitives but does not
+use this document model. Nothing in this section is a constraint on the standalone language.
 
 ### 2.1 The query graph
 
@@ -275,9 +330,10 @@ Therefore:
 - A composing query is written with explicit `field AS key` outputs; the order is the output
   order. An output key must be non-empty and unique.
 
-If the product needs a text-defined leaf projection, that is a compiler and store-write
-change: make the leaf compiler honor the existing `outputKey`/`outputIndex` on every
-`RptqQueryField`. The target requires it (decision 1 in §8); the editing profile does not assume it.
+If the editing product needs a text-defined leaf projection, that is a compiler and
+store-write change: make the leaf compiler honor the existing `outputKey`/`outputIndex` on
+every `RptqQueryField`. The standalone profile already uses explicit outputs; the editing
+profile does not.
 
 #### 2.2.1 What `SELECT *` means
 
@@ -291,12 +347,9 @@ using only active fields." The all-fields form is a designer preview, not the re
 result. A leaf with no layout fields and no link, group, or downstream-consumer references
 therefore cannot produce a result, rather than returning every schema column.
 
-Under the target, explicit-projection profile, `SELECT *` must be given a different meaning
-or disallowed. If retained, it means all fields of all declared inputs in an order the target
-profile defines; that order must be specified before the mode ships (for example, input order
-then schema order, or explicit output indices). If the order is not defined, `*` is
-disallowed and the program lists every output explicitly. The first is closer to SQL; the
-second is unambiguous. This is part of decision 1.
+The implemented standalone profile disallows `SELECT *`: every output is listed explicitly,
+so the result order is the written order and never depends on metadata. The editing profile
+keeps the layout-driven meaning above.
 
 Spellings that mislead a SQL reader:
 
@@ -461,11 +514,11 @@ any finite depth. The graph must be acyclic.
 
 ---
 
-## 3. The existing-document program
+## 3. The existing-document program (proposed)
 
-Everything in this section describes the editing profile. The target example is §0.1; the
-target's grammar and result contract are the subject of the target work, not this editing
-form.
+**Not implemented in Stage 1.** Everything in this section describes the proposed editing
+profile. The implemented standalone example is §0.1; `emit`, `apply` and `save` are future
+commands, so no shipped binary reads this form.
 
 ### 3.1 Example
 
@@ -540,9 +593,9 @@ Out of scope in core 1, and the reason:
 | --- | --- | --- |
 | Creating or deleting a query | `E_REFERENCE` | Query membership is the base's; allocation is a later profile |
 | A leaf projection or alias in core 1 | `E_UNREPRESENTABLE` | The leaf compiler has no stored projection to honor |
-| Layout-independent leaf projection | Out of profile | **Target requirement**; implementation and storage open |
+| Layout-independent leaf projection | Out of the editing profile | **Implemented** in the standalone profile; the editing profile's storage is open |
 | A free table alias (`Invoice AS i`) | `E_UNREPRESENTABLE` | Aliases are computed |
-| `GROUP BY`, `ORDER BY`, aggregation | `E_SYNTAX` | Groups own report sections; a later profile |
+| `GROUP BY`, `ORDER BY`, aggregation | `E_SYNTAX` for an editing program | **Implemented** in the standalone profile; the editing profile preserves groups |
 | `NATURAL`, `CROSS`, `EQUI` joins | `E_UNREPRESENTABLE` in a document; `E_SYNTAX` in a program | The generator's one-pair shape does not fit |
 | `OR`, `IN`, `LIKE`, `BETWEEN`, functions, subqueries, `NOT` | `E_SYNTAX` | Not representable in the predicate model |
 | `DISTINCT`, `LIMIT` | `E_SYNTAX` | Not stored; the app owns its result limit |
@@ -551,12 +604,11 @@ Out of scope in core 1, and the reason:
 
 ---
 
-## 4. Concrete syntax for the editing profile
+## 4. Concrete syntax for the editing profile (proposed)
 
 EBNF convention: quoted terminals; comma for sequence; `|` for choice; `{}` zero or more;
 `[]` optional. The start symbol consumes the entire input. Lexical tokens below are atomic.
-This is the core-1 editing grammar; the target's illustrative syntax is §0.1 and its final
-grammar is a future deliverable.
+This is the core-1 editing grammar; the implemented standalone grammar is §0.1.1.
 
 ```ebnf
 program    = "MADQL", version, ";", {source}, query, {query}, "ROOT", symbol, ";" ;
@@ -612,11 +664,11 @@ omits it when it would repeat the table name. A different alias is `E_UNREPRESEN
 
 ---
 
-## 5. Static semantics of the editing profile
+## 5. Static semantics of the editing profile (proposed)
 
 The membership rule, store identifiers, layout-derived fields, and binding rules in this
-section belong to the editing profile. The target's semantics share the relational intent
-but not these document-identity rules.
+section belong to the proposed editing profile. The implemented standalone semantics share
+the relational intent but not these document-identity rules.
 
 ### 5.1 Namespaces and identity
 
@@ -722,11 +774,12 @@ but not these document-identity rules.
 
 ---
 
-## 6. Serialization, apply, and preservation (editing profile)
+## 6. Serialization, apply, and preservation (editing profile, proposed)
 
-`emit` and `apply` are the editing profile's operations. The target standalone run does not
-use them: its program is the source text, and running it produces a result rather than
-editing a report. The preservation rules below are what the first deliverable must keep.
+`emit` and `apply` are the proposed editing profile's operations, and no Stage 1 command
+implements them. The standalone run does not use them: its program is the source text, and
+running it produces a result rather than editing a report. The preservation rules below are
+what a future editing implementation must keep.
 
 ### 6.1 Canonical text
 
@@ -888,9 +941,10 @@ directory."
 
 ## 7. Acceptance corpus
 
-The L and C cases are existing-document editing-profile tests. `L01`–`L12` revise the
-original corpus; `L13`–`L23` add the cases the review found missing. The T cases are target
-standalone requirements; they are illustrative and unimplemented.
+The L and C cases are proposed existing-document editing-profile tests. `L01`–`L12` revise
+the original corpus; `L13`–`L23` add the cases the review found missing. The T cases are
+standalone requirements: T01 is implemented by the Stage 1 process tests, and the editing
+cases are not implemented by any shipped command.
 
 **Basis.** The L rows are proposed acceptance tests; L12, L16–L18, and L21–L22 also assert
 behavior the current engine already has (and, for most, tests pin it). The C rows say
@@ -927,7 +981,7 @@ explicitly whether the expected behavior is current or proposed. Existing eviden
 | L20 | Omit a base query, add a new query, or renumber one | `E_REFERENCE`; membership is exact |
 | L21 | A non-root leaf that the root does not consume | Legal; emit declares it, apply preserves it and its layout |
 | L22 | A leaf with no active fields under the initial profile | `emit` writes `SELECT *`; refresh fails with "Empty query while using only active fields"; no columns are invented |
-| L23 | A target-profile leaf with explicit ordered outputs | Core 1 rejects it as outside the profile; it is the first test of the target requirement (decision 1 covers implementation) |
+| L23 | An editing-profile leaf with explicit ordered outputs | The standalone profile accepts it; the proposed editing profile rejects it as outside that profile; the first test of the editing-profile projection decision |
 
 The §2.2.2 leaf example, stated as cases with a current/proposed basis:
 
@@ -951,10 +1005,10 @@ The target's illustrative cases:
 
 | ID | Case | Basis | Observable result |
 | --- | --- | --- | --- |
-| T01 | The §0.1 two-system program with both names bound | Proposed target | The ordered columns and three rows in §0.1; no `.mad`, report graph, or layout exists |
-| T02 | Omit the `ledger` binding | Proposed target | `E_SOURCE` before connecting; the diagnostic names `ledger`; no partial result |
-| T03 | Omit or reject the `billing` credential | Proposed target | `E_CREDENTIAL`/`E_SOURCE` before connecting; no secret appears in output |
-| T04 | Run the same program with an optional document whose sources match | Proposed target | Names resolve to the document's sources; the program text is unchanged |
+| T01 | The §0.1 two-system program with both names bound | **Implemented** (Stage 1) | The ordered columns and three rows in §0.1; no `.mad`, report graph, or layout exists |
+| T02 | Omit the `ledger` binding | **Implemented** (Stage 1) | `E_SOURCE` before connecting; the diagnostic names `ledger`; no partial result |
+| T03 | Omit or reject the `billing` credential | **Implemented** (Stage 1) | `E_CREDENTIAL`/`E_SOURCE` before connecting; no secret appears in output |
+| T04 | Run the same program with an optional document whose sources match | **Implemented** (`--against`) | Names resolve to the document's sources; the program text is unchanged |
 | T05 | Save the program into a `.mad` | Future | A document carries the definition; a layout is optional; running it does not require `emit`/`apply` |
 
 The editing corpus runs on the same engine revision on Linux, Windows, native macOS, and the
@@ -967,40 +1021,39 @@ checks are in [`cli-spec.md`](cli-spec.html) §8.3.
 
 ## 8. Decisions before calling the language 1.0
 
-These are design decisions and open implementation choices. The clarified target fixes the
-outcome (a standalone relational language with layout-independent projection); the
-implementation, storage representation, migration, source-binding format, and document-free
-execution remain decisions. The decisions an implementation depends on most directly:
+These are design decisions and open implementation choices. Stage 1 implements the standalone
+relational language with layout-independent projection, source binding and a document-free
+executor. The editing-profile representation, migration and saving to a `.mad` remain
+decisions. The decisions an implementation depends on most directly:
 
 | Decision | Recommended direction | Why it matters | Depends on |
 | --- | --- | --- | --- |
-| 1. Leaf projection | **Target requirement:** explicit ordered outputs; representation open | The result schema must come from the program, not a layout | Target compiler, public/private resolution, migration |
+| 1. Leaf projection | **Implemented** for standalone outputs; editing-profile representation open | The result schema must come from the program, not a layout | Target compiler, public/private resolution, migration |
 | 2. Creation and ids | Editing profile: separate creation; target: program-defined queries; save deferred | Empty-directory authoring needs a query identity that is not a store id | Store insert for saving, layout-optional nodes |
-| 3. Grouping | Editing profile preserves; target grouping future | Existing groups must remain expressible; target grouping is relational | Section creation/removal; target grammar |
+| 3. Grouping | **Implemented** in standalone programs; the editing profile preserves groups | Existing groups must remain expressible; target grouping is relational | Section creation/removal; target grammar |
 | 5. SQL-entry provenance | Clear `sqlSourceText` when the graph changes | Keeps "As entered" honest | Apply differ, editor UI |
 | 11. Public schema surface | Report outputs only for an explicit leaf | A caller must know what is public | `describe`, `node-result`, export |
 | 12. Projection-mode opt-in | Per-query mode flag at the next store revision | Legacy documents must keep behavior; opting in must be deliberate | Store revision/migration, GUI/serve output editor, apply |
-| 13. Source binding | Bindings file with non-secret fields plus a separate credentials file | Names must bind outside the text and credentials must stay out | CLI `run`, source verification |
-| 14. Document-free execution | Execute the program over the drivers; materialize nodes; return schema and rows | The target cannot depend on a `.mad` or a layout | Engine executor, result contract, T01 |
+| 13. Source binding | **Implemented:** bindings file with non-secret fields plus separate credential modes | Names must bind outside the text and credentials must stay out | CLI `run`, source verification |
+| 14. Document-free execution | **Implemented:** execute over the drivers, materialize nodes, return schema and rows | The target cannot depend on a `.mad` or a layout | Engine executor, result contract, T01 |
 | 15. Saving to `.mad` | Save the standalone definition into a document with no layout | A `.mad` may receive the definition; layout remains optional | Store write/id allocation, layout-optional report |
 
-1. **Leaf projection (target requirement).** The target requires that the program, not the
-   layout, determines its outputs. Explicit, ordered leaf outputs are the mechanism; this is
-   no longer an open product question. Open implementation choices: reuse
-   `outputKey`/`outputIndex`, introduce a projection entity, or use a per-query mode;
+1. **Leaf projection (implemented for standalone).** A standalone program, not a layout,
+   determines its outputs: each query has explicit, ordered outputs. The editing profile
+   keeps the layout-driven SELECT and `SELECT *` and remains proposed. Open editing choices:
+   reuse `outputKey`/`outputIndex`, introduce a projection entity, or use a per-query mode;
    public/private resolution; hidden join keys; migration of legacy documents. **Recommended
    direction:** explicit ordered outputs, with unique keys and a total, duplicate-free index
-   order (§2.2.5); choose the storage representation before implementation. The existing-
-   document editing profile keeps the layout-driven SELECT and `SELECT *` and is the first
-   deliverable.
-2. **Creation and id allocation.** Core 1 forbids new queries and new sources. Adding a
-   node requires a query id, a default layout, and possibly a source. **Recommendation:** a
-   separate creation profile that adds queries only; sources remain a CLI/`serve` operation
-   because they require a live connection and schema import.
-3. **Grouping and presentation groups.** Core 1 preserves groups. A later profile can add
-   `GROUP BY`/`ORDER BY`, mapping to `RptqQueryGroup` and creating group sections as the
-   SQL-entry compiler does. **Recommendation:** add it after the apply path can create and
-   remove sections without orphaning elements.
+   order (§2.2.5) for the editing profile too.
+2. **Creation and id allocation.** The proposed editing profile forbids new queries and new
+   sources. Adding a node requires a query id, a default layout, and possibly a source.
+   **Recommendation:** a separate creation profile that adds queries only; sources remain a
+   CLI/`serve` operation because they require a live connection and schema import.
+3. **Grouping and presentation groups.** The standalone profile implements `GROUP BY` and
+   `ORDER BY`. The editing profile preserves `RptqQueryGroup` rows; a later editing profile
+   can map `GROUP BY`/`ORDER BY` onto them and create group sections as the SQL-entry
+   compiler does. **Recommendation:** add it after the apply path can create and remove
+   sections without orphaning elements.
 4. **Join types.** Core 1 supports `INNER`, `LEFT`, `RIGHT`, `FULL`. `NATURAL`, `CROSS`, and
    `EQUI` exist in the store but not in the generator's one-pair shape. **Recommendation:**
    leave them out; a document containing one is `E_UNREPRESENTABLE` rather than approximated.
@@ -1045,54 +1098,51 @@ execution remain decisions. The decisions an implementation depends on most dire
     in the GUI today. **Why it matters:** existing documents must keep their behavior; an
     author must be able to choose the stable schema without a flag day. **Depends on:** store
     revision and migration, a GUI/`serve` leaf-output editor, and the MADQL apply path.
-13. **Source binding and authorization.** A program names its sources; the caller binds each
-    name to a configured source and supplies credentials. Candidates: a bindings file with
-    non-secret endpoint fields plus a separate credentials file; CLI `--source NAME=...`
-    flags; a named-source catalog; or an optional `.mad` whose sources match. **Recommended
-    direction:** a bindings file for non-secret fields and a credentials file keyed by source
-    name or normalized endpoint, with no secret in the program or the bindings; `--against`
-    may optionally resolve names from a document. **Why it matters:** the target cannot run
-    without a binding and authorization story, and a document must not be required.
-    **Depends on:** CLI `madql run`, source verification, the credential contract.
-14. **Document-free execution and the result contract.** The target executes a program over
-    the drivers, materializes intermediate queries as needed, and returns a tabular result.
-    Candidates: materialize every node as today and return the root; stream the root; or
-    return a temporary local table handle. **Recommended direction:** reuse the engine's
-    materialization model without a document, and return ordered columns, typed rows, and a
-    row count; streaming is an optimization. **Why it matters:** the target is a query
-    language, not a report, and its result is the caller's contract. **Depends on:** a
-    document-free executor, the query compiler, the CLI result envelope, T01/T02.
-15. **Saving a standalone program to a `.mad`.** A `.mad` may receive the saved definition.
-    Candidates: a new `mad madql save` that writes a document with the program's graph and
-    source bindings and no layout; or an extension of `apply` that creates a new document.
-    **Recommended direction:** `save` after the standalone run and target projection exist;
-    the saved node is viewable as rows and may receive a layout later. **Why it matters:** it
-    is the bridge from a standalone query to a report without making a document mandatory.
-    **Depends on:** store write and id allocation, layout-optional nodes, target projection,
+13. **Source binding and authorization (implemented).** A program names its sources; the
+    caller binds each name to a configured source and supplies credentials. Stage 1 implements
+    a bindings file with non-secret endpoint fields (`--bindings`) or a document's sources
+    (`--against`), plus separate credential modes: `--store user`, a service map, or one-use
+    input. No secret is in the program or the bindings. **Why it matters:** the language
+    cannot run without a binding and authorization story, and a document must not be required.
+    **Depends on:** CLI `run`, source verification, the credential contract.
+14. **Document-free execution and the result contract (implemented).** The executor runs a
+    program over the drivers, materializes intermediate queries in an isolated local SQLite
+    database, and returns the root as ordered columns, typed rows and a row count
+    (`MADQueryResult`). Streaming remains an optimization. **Why it matters:** the language is
+    a query language, not a report, and its result is the caller's contract. **Depends on:**
+    the document-free executor, the query compiler, the CLI result envelope, T01/T02.
+15. **Saving a standalone program to a `.mad` (future).** A `.mad` may receive the saved
+    definition. Candidates: a new `mad madql save` that writes a document with the program's
+    graph and source bindings and no layout; or an extension of `apply` that creates a new
+    document. **Recommended direction:** `save` after the editing profile exists; the saved
+    node is viewable as rows and may receive a layout later. **Why it matters:** it is the
+    bridge from a standalone query to a report without making a document mandatory.
+    **Depends on:** store write and id allocation, layout-optional nodes, the editing profile,
     CLI `save`.
 
 ---
 
 ## 9. Handoff summary
 
-- **What data does this query expose?** In the target, the program's explicit ordered outputs;
-  the caller receives those columns, typed rows, and a row count, with no document or layout
-  involved. In the editing profile, the effective columns are the leaf's active-plus-required
-  result, which depends on the layout, links, groups, and parent requirements; `node-result`
-  (or a node export) is the authoritative read, not `describe` or the program text.
-- **What survives an edit and reapply?** In the target, a run leaves no document state to
-  preserve; the program text is the definition, and saving it to a `.mad` is a future
-  capability. In the editing profile, query ids, surviving tables and fields, output keys and
+- **What data does this query expose?** In the implemented standalone profile, the program's
+  explicit ordered outputs; the caller receives those columns, typed rows, and a row count,
+  with no document or layout involved. In the proposed editing profile, the effective columns
+  would be the leaf's active-plus-required result, which depends on the layout, links, groups,
+  and parent requirements; `node-result` (or a node export) is the authoritative read, not
+  `describe` or the program text.
+- **What survives an edit and reapply?** In the standalone profile, a run leaves no document
+  state to preserve; the program text is the definition, and saving it to a `.mad` is a future
+  capability. In the proposed editing profile, query ids, surviving tables and fields, output keys and
   order, layouts and their field bindings, groups, sources, endpoints, credentials, paper, and
   document metadata survive. A removed or renamed output that a downstream consumer or a
   same-node layout uses is `E_BINDING`; a removed field/table that any retained reference uses
   is also `E_BINDING`. Predicates and links are replaced per edited query; `sqlSourceText` is
   cleared on a changed query and preserved on a no-op.
-- **What more would MAD need before authoring from an empty directory?** For the target:
-  implement layout-independent projection, source binding and authorization, a document-free
-  executor, and the result contract. Saving the program to a `.mad` additionally needs store
-  write, id allocation, and layout-optional nodes. The existing-document editing profile is
-  the first deliverable and does not depend on those target pieces.
+- **What more would MAD need before authoring from an empty directory?** The standalone
+  profile implements layout-independent projection, source binding and authorization, a
+  document-free executor, and the result contract. Saving the program to a `.mad` additionally
+  needs store write, id allocation, and layout-optional nodes. The existing-document editing
+  profile remains proposed and does not depend on those standalone pieces.
 
 ---
 

@@ -41,7 +41,7 @@
 
 NS_ASSUME_NONNULL_BEGIN
 
-@interface MADHeadlessDocument : NSObject <MADDocumentDataProtocol, MADDocumentRenderProtocol, MADDataProtocol, MADCacheProtocol, MADDatabaseResultsProtocol, MADSQLQueryDocument>
+@interface MADHeadlessDocument : NSObject <MADDocumentDataProtocol, MADDocumentRenderProtocol, MADDataProtocol, MADCacheProtocol, MADDatabaseResultsProtocol, MADSQLQueryDocument, MADDocumentTransportConfiguration, MADDocumentSessionConnectionConfiguration, MADDocumentSessionCacheConfiguration>
 
 /// Opens `url`: unarchives the container, opens the portable store inside it
 /// (converting a legacy store when that is all the document has) and leaves the
@@ -112,6 +112,20 @@ NS_ASSUME_NONNULL_BEGIN
 - (BOOL)writePublishedColumnMapData:(NSData *)data
 							  toURL:(NSURL *)url
 							  error:(NSError * _Nullable __autoreleasing *)error;
+
+/// Loads a retained generation's column map into a fresh table and returns its
+/// result.  This is how `result --generation` and a pinned export read one
+/// reviewed publication without touching the latest one.
+- (nullable MADDataResult *)loadResultFromColumnMapURL:(NSURL *)columnMapURL
+												 error:(NSError * _Nullable __autoreleasing *)error;
+
+/// Makes `result` the document's current generation for a pinned read.  The
+/// root replaces `currentResult`; a non-root node is installed in
+/// `nodeResults`, which is what the exporters read for a selected node.
+- (BOOL)installResult:(MADDataResult *)result
+   forQueryIdentifier:(int64_t)queryIdentifier
+			   isRoot:(BOOL)isRoot
+				error:(NSError * _Nullable __autoreleasing *)error;
 
 @end
 

@@ -68,12 +68,15 @@ store format changes, and a diff in them is a real one to look at.
 
 ## The host name in the live fixtures
 
-All three name the server as `mac` — this Mac's hostname, which resolves to its LAN
-address here and inside the Docker containers. One name, then, for the Mac's
-MySQL (published on the loopback *and* the LAN by the fixture container below) and
-for the SQL Server and PostgreSQL containers (published on all interfaces), so the same document
-can be refreshed from the Mac and from the Linux image. `host.docker.internal`
-would work only inside a container; `127.0.0.1` only on the Mac.
+All three name the server as `mac` — this Mac's hostname, which resolves to its
+LAN address here. One name, then, for the Mac's MySQL (published on the loopback
+*and* the LAN by the fixture container below) and for the SQL Server and
+PostgreSQL containers (published on all interfaces), so the same document can be
+refreshed from the Mac. A Linux container may not resolve that workstation name;
+the live verification therefore overrides the endpoint with the containers'
+names (`Linux/build.sh --live`, which pins the credential to the overridden
+endpoint's digest). `host.docker.internal` works only inside a container and
+only where the host publishes the port; `127.0.0.1` only on the Mac.
 
 All three live fixtures were created against the canonical test containers, which
 `docs/project/build/DEVELOPER.md` documents and whose scripts create them from pinned images and
@@ -84,7 +87,8 @@ checksum-verified datasets:
 	MADPostgres/TestDatabase/postgres-test-db.sh up    # mad-postgres on 5432
 
 All three publish on every interface, so the documents' `mac` host name resolves
-from the Mac and from inside the Linux image. The MySQL container is on 13306,
+from the Mac. Inside the Linux image the live check uses the containers' names
+on a shared Docker network instead. The MySQL container is on 13306,
 not 3306, because the Oracle MySQL installer's launchd service may own 3306.
 `down` stops a server (the volumes keep the data); `reset` removes it and the
 next `up` rebuilds it.

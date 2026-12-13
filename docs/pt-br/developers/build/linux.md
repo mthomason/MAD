@@ -469,6 +469,10 @@ freetds). As suítes ativas concordam — `MADMySQLLiveTests` 44/44 e
 `MADTdsClientLiveTests` 29/29 na mesma imagem — e a execução do ctest tem 117
 executáveis, 1153 testes, 6 necessidades, todos verdes.
 
+Os aplicativos para macOS e Windows são os que perguntam; a imagem headless não traz nem
+um prompt nem o Keychain da Apple, então entrada padrão de uso único, um mapa de serviços ou
+um mapa de credenciais explícito é o único modo de credencial ali.
+
 Duas coisas tiveram de ser resolvidas para chegar lá, ambas registradas em `Linux/README.md`:
 
 1. **A questão do documento (§5.1, §9 Fase D).** `MADocument` é um `UIDocument`,
@@ -621,10 +625,10 @@ do mysqlclient e `chinook.sqlite3` no caminho de suporte ao aplicativo; ele
 deixa para trás o compilador, fontes, testes, cabeçalhos e arquivos estáticos. Tem
 283 MB em disco (66,5 MB comprimidos) contra a imagem de compilação de 6,65 GB.
 `./Linux/build.sh --runtime` a compila, e `--verify` executa
-`Linux/verify-cli.sh` dentro dela: 30 verificações — os seis verbos, o digest fixado de cada formato
-offline, a recusa do `pdf`, os bytes do escritor reproduzível, os
-códigos de saída e a própria forma da imagem (sem clang, cmake, git ou árvore de compilação).
-Verde em 2026-10-17; `--live` adiciona as atualizações MySQL e TDS (32/32). A suíte
+`Linux/verify-cli.sh` dentro dela: os seis verbos legados, o digest fixado de cada formato
+offline, a verificação estrutural do `pdf`, os bytes do escritor reproduzível, os
+códigos de saída, a própria forma da imagem (sem clang, cmake, git ou árvore de compilação)
+e a suíte da superfície de comandos da Etapa 1. `--live` adiciona as atualizações MySQL e TDS. A suíte
 também ganhou um `RESOURCE_LOCK` entre os dois binários de teste que compartilham o
 fixture London e o banco de dados de exemplo — o paralelismo do ctest tinha feito esse par
 falhar intermitentemente (35 execuções paralelas verdes consecutivas após o bloqueio).
@@ -635,6 +639,31 @@ a verificação) e **sem publicação** (nada é puxado de um registro, então a
 questão GPL permanece onde a §10.3 a deixou). O driver Linux do Compressor é a
 única parte da Fase F não feita, e não é necessária para a CLI: a imagem compila
 as bibliotecas C nativamente.
+
+**CLI da Etapa 1 (2026-12-12).** O `Linux/CMakeLists.txt` agora instala o registro de mensagens
+com o binário: `CLI/Resources/Messages.json` vai para
+`share/mad/messages/Messages.json`, que é
+`/usr/local/share/mad/messages/Messages.json` na imagem de runtime. O binário
+o encontra por meio de `../share/mad/messages`, então `--locale` e `locales list` funcionam
+no contêiner sem uma variável de ambiente.
+
+O binário instalado carrega a superfície baseada em registro: `run`/`check`/`plan`
+(e os aliases `madql`), `sources list|show|test|schema`, `demo`,
+`inspect`/`describe`/`query`/`validate`/`refresh`/`result`/`export`/`write`,
+a família `credentials` e os comandos de descoberta (`help`, `version --json`,
+`capabilities`, `contract`, `completion`, `doctor`, `formats list|show`,
+`locales list`). O `mad run` não precisa de documento: um arquivo de vinculações fornece os
+endpoints não secretos e um programa MADQL fornece a consulta.
+
+O modelo de credenciais headless é o mapa de serviços e a entrada de uso único; a imagem não
+tem armazenamento de usuário nativo, então `--store user` relata `libsecret_absent`. Um mapa de
+serviços (`--credential-map` mais `--credential-dir`, ou um
+`CREDENTIALS_DIRECTORY` do systemd) lê envelopes de segredo provisionados pelo operador, e
+`--credentials-stdin`/`--password-stdin` com `--expect-endpoint` fornece uma
+credencial de uso único. O `Linux/verify-cli.sh` executa a suíte de processos da Etapa 1
+(`CLI/Tests/run-cli-tests.sh`) contra o `mad` instalado, com
+`MAD_CLI_MESSAGES` definido para o catálogo instalado, depois de suas verificações existentes de
+digest, gravador e código de saída.
 
 ## 10. Decisões para o usuário
 

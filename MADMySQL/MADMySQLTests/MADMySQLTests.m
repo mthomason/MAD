@@ -114,10 +114,10 @@
 						  @"`employees`.`emp_no`");
 }
 
-- (void)testNewSafeQueryFieldQuotesEmbeddedBackticksLiterally {
-	// The helper quotes but does not escape; a name containing a backtick yields
-	// a doubled backtick run. Pin the behaviour so a future escaping change is visible.
-	XCTAssertEqualObjects([MADDatabaseMySQL newSafeQueryField:@"a`b" andTable:@"t"], @"`t`.`a`b`");
+- (void)testNewSafeQueryFieldEscapesEmbeddedBackticks {
+	// A backtick inside a name is escaped by doubling it, or the quoted name
+	// would end early and the rest would be read as SQL.
+	XCTAssertEqualObjects([MADDatabaseMySQL newSafeQueryField:@"a`b" andTable:@"t"], @"`t`.`a``b`");
 }
 
 - (void)testNewSafeIdentifierQuotesBareName {
@@ -132,6 +132,7 @@
 	XCTAssertEqualObjects([db queryKey:@"salary" table:@"salaries"],
 						  [MADDatabaseMySQL newSafeQueryField:@"salary" andTable:@"salaries"]);
 	XCTAssertEqualObjects([db queryKey:@"salary" table:@"salaries"], @"`salaries`.`salary`");
+	XCTAssertEqualObjects([db queryKey:@"a`b" table:@"salaries"], @"`salaries`.`a``b`");
 }
 
 - (void)testInstanceNewSafeIdentifierQuotesName {
@@ -142,14 +143,14 @@
 #pragma mark - Literal quoting
 
 // The complete escape needs the live session (see -newSafeLiteral:), and the live
-// suite covers that. This pins the path taken when there is none: the base's ANSI
-// quoting, which is what a preview that never connects gets. A backslash is NOT
-// escaped on that path, and this test says so out loud rather than leaving it implied.
-- (void)testNewSafeLiteralWithoutASessionFallsBackToAnsiQuoting {
+// suite covers that. This pins the path taken when there is none: MySQL's default
+// string rules, where backslash escapes the next byte. Doubling it keeps a later
+// query from silently reading C:\temp as C:<TAB>emp after the session is gone.
+- (void)testNewSafeLiteralWithoutASessionUsesMySQLDefaultEscapes {
 	MADDatabaseMySQL *db = [[MADDatabaseMySQL alloc] init];
 	XCTAssertEqualObjects([db newSafeLiteral:@"London"], @"'London'");
 	XCTAssertEqualObjects([db newSafeLiteral:@"O'Brien"], @"'O''Brien'");
-	XCTAssertEqualObjects([db newSafeLiteral:@"C:\\temp"], @"'C:\\temp'");
+	XCTAssertEqualObjects([db newSafeLiteral:@"C:\\temp"], @"'C:\\\\temp'");
 	XCTAssertEqualObjects([db newSafeLiteral:nil], @"NULL");
 }
 

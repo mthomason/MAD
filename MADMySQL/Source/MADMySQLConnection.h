@@ -23,6 +23,7 @@
 
 	@property(nonatomic, readonly) BOOL transactionsEnabled;
 	@property(nonatomic, readonly) MADMySQLServer *server;
+	@property(nonatomic, copy, nullable) NSString *transportFailureMessage;
 
 	- (unsigned int)errorNumber;
 	- (const char *)errorText NS_RETURNS_INNER_POINTER;

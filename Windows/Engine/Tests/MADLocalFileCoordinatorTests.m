@@ -199,16 +199,22 @@ static void testInitTargetsTheGroupDocumentsDirectory(void) {
 	MADCoordinatorEndTest();
 }
 
-static void testDocumentsDirectoryHasNoSetter(void) {
+static void testDocumentsDirectorySetterIsAnOverride(void) {
 	MADCoordinatorBeginTest();
-	// The protocol declares documentsDirectory readwrite, but the class
-	// declares it @dynamic and only -documentsDirectory is implemented.
+	// The protocol declares documentsDirectory readwrite; a set value is an
+	// explicit override, while the getter otherwise derives the group directory.
 	MADLocalFileCoordinator *coordinator = MADCoordinator();
+	NSURL *original = coordinator.documentsDirectory;
+	NSURL *override = [NSURL fileURLWithPath:@"/tmp/mad-coordinator-override"];
 
-	MAD_PASS(![coordinator respondsToSelector:@selector(setDocumentsDirectory:)],
-			 "there is no setter");
-	MAD_THROWS_NAMED([coordinator setDocumentsDirectory:coordinator.documentsDirectory],
-					 NSInvalidArgumentException, "setting documentsDirectory raises");
+	MAD_PASS([coordinator respondsToSelector:@selector(setDocumentsDirectory:)],
+			 "the readwrite property has a setter");
+	coordinator.documentsDirectory = override;
+	MAD_PASS_EQUAL(coordinator.documentsDirectory, override,
+				   "the setter installs the override");
+	coordinator.documentsDirectory = original;
+	MAD_PASS_EQUAL(coordinator.documentsDirectory, original,
+				   "setting the derived directory restores it");
 
 	MADCoordinatorEndTest();
 }
@@ -345,7 +351,7 @@ static void testRefreshIsSilentWhenTheLastMatchingFileIsGone(void) {
 
 #pragma mark - remove / duplicate / rename
 
-static void testRemoveReportsTheURLAsUpdatedNotRemoved(void) {
+static void testRemoveReportsTheURLAsRemoved(void) {
 	MADCoordinatorBeginTest();
 	MADLocalFileCoordinator *coordinator = MADCoordinator();
 	MADRecordingFileCoordinatorDelegate *delegate = [[MADRecordingFileCoordinatorDelegate alloc] init];
@@ -357,10 +363,10 @@ static void testRemoveReportsTheURLAsUpdatedNotRemoved(void) {
 	[coordinator removeFileAtURL:URL];
 	MAD_PASS([delegate waitForRecordWithTimeout:5.0], "the remove is reported");
 
-	// The success branch hands the arrays over swapped.  The file is deleted,
-	// but the delegate is told the URL was updated.
-	MAD_PASS_EQUAL(delegate.lastUpdatedURLs, @[URL], "the URL is reported as updated");
-	MAD_PASS_EQUAL(delegate.lastRemovedURLs, @[], "nothing is reported as removed");
+	// The remove success branch reports the URL in the removed list, not as an
+	// update.
+	MAD_PASS_EQUAL(delegate.lastUpdatedURLs, @[], "no URL is reported as updated");
+	MAD_PASS_EQUAL(delegate.lastRemovedURLs, @[URL], "the URL is reported as removed");
 	MAD_PASS_EQUAL(delegate.lastInsertedURLs, @[], "nothing is inserted");
 	MAD_PASS(![[NSFileManager defaultManager] fileExistsAtPath:(URL.path ?: @"")], "the file is gone");
 
@@ -378,18 +384,9 @@ static void testRemoveOfAMissingFileReportsAFailure(void) {
 	[coordinator removeFileAtURL:URL];
 	MAD_PASS([delegate waitForRecordWithTimeout:5.0], "the remove is reported");
 
-#if defined(_WIN32)
-	// GNUstep's win32 NSFileManager -removeItemAtURL: treats a missing file as a
-	// successful delete (no error), where POSIX/Linux reports a failure.  The
-	// coordinator therefore reports the URL as updated, not as a failed remove.
-	MAD_PASS(delegate.failureCount == (NSUInteger)0, "no failure is reported");
-	MAD_PASS(delegate.lastFailureError == nil, "no error is carried");
-	MAD_PASS(delegate.updateCount == (NSUInteger)1, "the remove is reported as an update");
-#else
 	MAD_PASS(delegate.failureCount == (NSUInteger)1, "the failure is counted");
 	MAD_PASS(delegate.lastFailureError != nil, "the failure carries an error");
 	MAD_PASS(delegate.updateCount == (NSUInteger)0, "no update is reported");
-#endif
 
 	MADCoordinatorEndTest();
 }
@@ -438,14 +435,14 @@ static void testRenameReportsTheOldURLRemovedAndTheNewURLInserted(void) {
 
 MAD_TEST_MAIN("MADLocalFileCoordinatorTests",
 	MAD_TEST(testInitTargetsTheGroupDocumentsDirectory),
-	MAD_TEST(testDocumentsDirectoryHasNoSetter),
+	MAD_TEST(testDocumentsDirectorySetterIsAnOverride),
 	MAD_TEST(testDebugQuickLookObjectListsTheGroupAndContents),
 	MAD_TEST(testAnEmptyNameCannotBeCreated),
 	MAD_TEST(testAFreshNameCanBeCreatedAndAnExistingOneCannot),
 	MAD_TEST(testRefreshReportsANewFileAsInsertedAndRunsTheFirstQueryHandler),
 	MAD_TEST(testRefreshReportsARemovedFileWhenFilesRemain),
 	MAD_TEST(testRefreshIsSilentWhenTheLastMatchingFileIsGone),
-	MAD_TEST(testRemoveReportsTheURLAsUpdatedNotRemoved),
+	MAD_TEST(testRemoveReportsTheURLAsRemoved),
 	MAD_TEST(testRemoveOfAMissingFileReportsAFailure),
 	MAD_TEST(testDuplicateReportsTheCopyAsInserted),
 	MAD_TEST(testRenameReportsTheOldURLRemovedAndTheNewURLInserted));

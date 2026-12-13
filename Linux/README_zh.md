@@ -2,7 +2,7 @@
 
 # Linux —— 无头引擎的构建
 
-`docs/developers/build/linux.md` §9：阶段 B 验证了工具链（一个从源码构建 clang + libobjc2 + GNUstep Base 并编译了 MADFoundation 子集的 Dockerfile）；阶段 C 是 §4 的垫片清单，而本目录就是它的落地之处。现在的构建会编译**全部十二个无头框架**——docs/developers/build/linux.md §3 表格中的每个框架加上 `MADPostgres`，除去仅限 UI 的那些（`MADExplorer`、`MADBarcodes`、应用本身）——并在容器内运行它们的测试套件：130 个测试套件、1,313 个测试、7 个已记录的 need。2026-10-10 合入 master 的测试覆盖（约 100 个 Xcode 测试文件）已逐套件完整移植。这里的内容不会随应用发布；CLI——阶段 D 的检查点——也在这里构建和运行（见下文“CLI 在此运行”），阶段 F 的运行时镜像则把它作为交付物来运行（见下文“运行时镜像”）。
+`docs/developers/build/linux.md` §9：阶段 B 验证了工具链（一个从源码构建 clang + libobjc2 + GNUstep Base 并编译了 MADFoundation 子集的 Dockerfile）；阶段 C 是 §4 的垫片清单，而本目录就是它的落地之处。现在的构建会编译**全部十二个无头框架**——docs/developers/build/linux.md §3 表格中的每个框架加上 `MADPostgres`，除去仅限 UI 的那些（`MADExplorer`、`MADBarcodes`、应用本身）——并在容器内运行它们的测试套件：131 个测试套件、1,403 个测试、7 个已记录的 need。2026-10-10 合入 master 的测试覆盖（约 100 个 Xcode 测试文件）已逐套件完整移植。这里的内容不会随应用发布；CLI——阶段 D 的检查点——也在这里构建和运行（见下文“CLI 在此运行”），阶段 F 的运行时镜像则把它作为交付物来运行（见下文“运行时镜像”）。
 
 ## 运行
 
@@ -10,6 +10,7 @@
 	./Linux/build.sh --test       run the tests in the existing image
 	./Linux/build.sh --runtime    build the runtime image (mad-cli:latest)
 	./Linux/build.sh --verify     build the runtime image, then verify the CLI in it
+	./Linux/build.sh --live       --verify, plus the three live database refreshes
 	./Linux/build.sh --probe      run only the toolchain probe, with its report
 	./Linux/build.sh --info       print clang and gnustep-config from the image
 	./Linux/build.sh --shell      interactive shell in the build image
@@ -145,7 +146,21 @@ Linux 构建在不改动框架源码的前提下提供 GNUstep 所缺的功能�
 	/build/mad inspect <document.mad>
 	/build/mad schema  <document.mad>
 	/build/mad query   <document.mad>
-	/build/mad refresh --credentials user:pass <document.mad>
+	printf '{"user":"USER","password":"PASS"}' | \
+		/build/mad refresh --credentials-stdin --expect-endpoint "$ENDPOINT" <document.mad>
+
+**Stage 1 命令也在此运行（2026-12-12）。** 同一个二进制携带基于注册表的
+接口面：`run`/`check`/`plan`（以及 `madql` 别名）、`sources list|show|test|schema`、
+`demo`、`inspect`/`describe`/`query`/`validate`/`refresh`/`result`/`export`/`write`、
+`credentials` 家族，以及发现命令（`help`、`version --json`、`capabilities`、
+`contract`、`completion`、`doctor`、`formats list|show`、`locales list`）。`mad run`
+完全不需要文档：它从绑定文件绑定源名称，并执行一个 MADQL 程序。
+
+无头凭据方案是服务映射和一次性输入。镜像没有本机用户存储，因此 `--store user`
+报告稳定原因 `libsecret_absent`；脚本为存储的服务机密提供
+`--credential-map`/`--credential-dir`（或 systemd 的 `CREDENTIALS_DIRECTORY`），
+或为一次性凭据提供 `--credentials-stdin`/`--password-stdin` 配合
+`--expect-endpoint`。无头容器中没有提示，且 Stage 1 命令的 argv 中不接受任何机密。
 
 `export` 是唯一不在此处的动词：PDF 是由 `UIPrintPageRenderer` 绘制的 Core Graphics 上下文，因此它留在 Apple 上，并会说明这一点（`docs/developers/build/linux.md` §5.2；渲染器决策属于阶段 E）。
 
@@ -166,13 +181,13 @@ Linux 构建在不改动框架源码的前提下提供 GNUstep 所缺的功能�
 | 运行 | 结果 |
 |---|---|
 | 对 `London.mad` 运行 `mad inspect`（旧式示例） | v0，6 个成员，报告 store + WAL + SHM |
-| 对 `London.portable.mad` 运行 `mad inspect` | v1，4 个成员，`StoreContent/store.sqlite (portable)`，41 个节区 / 25 个元素 |
+| 对 `London.portable.mad` 运行 `mad inspect` | v1，4 个成员，`StoreContent/store.sqlite (portable)`，15 个节区 / 18 个元素 |
 | 对两个可移植测试夹具运行 `mad schema` | 与 Mac 的输出逐字节相同 |
 | 对同样两个夹具运行 `mad query` | 与 Mac 相同的字段集；*顺序*不同（见下文） |
 | 对 `London.portable.mad` 运行 `mad refresh` | 76 行，行缓存与 Mac 的相同（按名称 21 列、76 行，每个值都相等） |
-| 对 `MySQL.employees.mad` 运行 `mad refresh --rows 50 --credentials root:root` | 50 行，来自实时 MySQL 8.4（预编译语句提取，数据库 `employees`） |
-| 对 `TDS.AdventureWorksLT2022.mad` 运行 `mad refresh --rows 20 --credentials sa:Root1@Root2` | 20 行，来自实时 SQL Server 2022（freetds，`AdventureWorksLT2022`） |
-| 对 `Postgres.chinook.mad` 运行 `mad refresh --rows 25 --credentials mad:mad_test_pw` | 25 行，来自实时 PostgreSQL 17（libpq，`chinook`） |
+| 对 `MySQL.employees.mad` 运行 `mad refresh --rows 50`，使用固定到端点的一次性 `root` 凭据 | 50 行，来自实时 MySQL 8.4（预编译语句提取，数据库 `employees`） |
+| 对 `TDS.AdventureWorksLT2022.mad` 运行 `mad refresh --rows 20`，使用固定到端点的一次性 `sa` 凭据 | 20 行，来自实时 SQL Server 2022（freetds，`AdventureWorksLT2022`） |
+| 对 `Postgres.chinook.mad` 运行 `mad refresh --rows 25`，使用固定到端点的一次性 `mad` 凭据 | 25 行，来自实时 PostgreSQL 17（libpq，`chinook`） |
 
 实时套件的结果一致：来自同一镜像的 `MADMySQLLiveTests` 44/44、`MADTdsClientLiveTests` 29/29 和 `MADPostgresLiveTests` 14/14。`Linux/Tests/MADHeadlessDocumentTests.m` 是同一检查点的测试形式——打开、架构、查询、驱动解析、刷新、76 行——因此它会在 CI 中失败，而不是在手工运行中失败。
 
@@ -236,6 +251,9 @@ Linux 构建在不改动框架源码的前提下提供 GNUstep 所缺的功能�
 
 * `/usr/local/bin/mad`，CMake 安装规则的稳定路径（该二进制不再只能通过 `Linux/build/mad` 访问）；
 * 该二进制所链接的共享对象——GNUstep Base、libobjc2、libdispatch 和 libBlocksRuntime——加上 GNUstep 的运行时目录和配置。其他 C 库（sqlite3、freetds、openssl、zlib、bzip2、libarchive、mariadb、postgres）是静态的，已经在二进制内部；
+* `/usr/local/share/mad/messages/Messages.json`，CLI 消息注册表，含六种语言
+  （`en`、`zh-Hans`、`ja`、`pt-BR`、`de`、`es`），二进制通过
+  `../share/mad/messages` 找到它；
 * 没有任何 mysqlclient 的 share 数据：Connector/C 内嵌其客户端错误消息，不安装 `share/` 文件；
 * 位于 `/root/GNUstep/Library/ApplicationSupport/` 的 `chinook.sqlite3`，Sqlite3 文档的裸数据库名在此解析。文档存储的是名称而不是路径，因此正是这一个文件让已检入的 London 和 Music 测试夹具无需额外设置即可刷新。
 
@@ -246,24 +264,32 @@ Linux 构建在不改动框架源码的前提下提供 GNUstep 所缺的功能�
 	docker run --rm -v "$PWD/docs":/docs mad-cli:latest mad schema /docs/x.mad
 	docker run --rm -v "$PWD/docs":/docs -v "$PWD/out":/out mad-cli:latest \
 		mad export /docs/x.mad --format html --out /out/x.html
-	docker run --rm -v "$PWD/CLI/Fixtures":/docs:ro mad-cli:latest \
-		mad refresh /docs/MySQL.employees.mad --credentials root:root --rows 50
+	printf '{"user":"root","password":"root"}' | docker run --rm -i \
+		-v "$PWD/CLI/Fixtures":/docs:ro mad-cli:latest \
+		mad refresh /docs/MySQL.employees.mad --credentials-stdin \
+		--expect-endpoint "$ENDPOINT" --rows 50
 
-实时测试夹具将服务器命名为 `mac`（`CLI/Fixtures/README.md`）；从容器中，该名称会通过 Docker Desktop 解析到这台 Mac。刷新缓存写入容器内的 `/root/GNUstep/Library/Caches`，因此不会在 `--rm` 之后保留；`export` 会刷新文档本身，所以这不是问题。如果缓存需要在多次运行之间持久保留，请添加数据卷。镜像以 root 运行；以 `--user` 运行时，需要将示例数据库（以及任何文档）放在该用户自己的 Application Support 目录中。
+实时测试夹具将服务器命名为 `mac`（`CLI/Fixtures/README.md`）。容器不会解析该工作站名称，因此手动实时运行会用 `--host`、`--port` 和 `--database` 覆盖端点；下面的实时检查会替你完成这件事。刷新缓存写入容器内的 `/root/GNUstep/Library/Caches`，因此不会在 `--rm` 之后保留；`export` 会刷新文档本身，所以这不是问题。如果缓存需要在多次运行之间持久保留，请添加数据卷。镜像以 root 运行；以 `--user` 运行时，需要将示例数据库（以及任何文档）放在该用户自己的 Application Support 目录中。
 
-**`--verify` 是可重复的检查。** 它会重新构建运行时镜像，并在其中以只读方式挂载仓库来运行 `Linux/verify-cli.sh`：六个动词、每个导出格式对照其固定摘要、`pdf` 的拒绝、`--reproducible` 写入器的字节、退出码，以及镜像自身的形态（没有 clang、cmake、git 或构建树）。共 41 项检查；任何失败都会使其以非零状态退出。
+**`--verify` 是可重复的检查。** 它会重新构建运行时镜像，并在其中以只读方式挂载仓库来运行 `Linux/verify-cli.sh`：报表动词、每个导出格式对照其固定摘要、`pdf` 的结构检查、`--reproducible` 写入器的字节、退出码、镜像自身的形态（没有 clang、cmake、git 或构建树），以及 Stage 1 命令接口面套件（`CLI/Tests/run-cli-tests.sh`，使用安装后的 `mad` 和安装后的消息目录运行）。任何失败都会使脚本以非零状态退出。
 
 	./Linux/build.sh --verify
 	...
-	MADVERIFY 41 passed, 0 failed
+	MADVERIFY 47 passed, 0 failed
 
-`--live` 会增加 MySQL、TDS 和 PostgreSQL 的刷新（分别为 50、20 和 25 行）；请先启动三个测试容器（`docs/project/build/DEVELOPER.md` 中有它们的脚本和登录信息）：
+`--live` 会增加 MySQL、TDS 和 PostgreSQL 的刷新（分别为 50、20 和 25 行），每次刷新都使用固定到被覆盖端点的一次性凭据，另加两项检查：一个坏数据库和一个不可达主机会到达连接。请先启动三个测试容器（`docs/project/build/DEVELOPER.md` 中有它们的脚本和登录信息）：
 
 	MADMySQL/TestDatabase/mysql-test-db.sh up
 	MADTdsClient/TestDatabase/sqlserver-test-db.sh up
 	MADPostgres/TestDatabase/postgres-test-db.sh up
-	docker run --rm -v "$PWD":/repo:ro mad-cli:latest \
-		bash /repo/Linux/verify-cli.sh --live
+
+然后运行它：
+
+	./Linux/build.sh --live
+	...
+	MADVERIFY 52 passed, 0 failed
+
+`--live` 会构建运行时镜像，创建用户定义的 Docker 网络 `mad-live`（或复用它），把 `mad-mysql`、`mad-postgres` 和 `mad-mssql` 接入该网络，并在该网络上的运行时容器中运行验证脚本。容器以自己的名称和自己的端口应答（`mad-mysql:3306`、`mad-postgres:5432`、`mad-mssql:1433`），因此不依赖工作站的主机名，也不依赖宿主机发布的端口。每项检查都会覆盖文档存储的端点，并把凭据固定到被覆盖端点的摘要；已保存的文档不受影响。容器名、主机、端口、数据库名和合成登录信息可用 `MAD_LIVE_MYSQL_*`、`MAD_LIVE_PG_*` 和 `MAD_LIVE_TDS_*`（以及 `MAD_LIVE_NETWORK`）覆盖；如果手动运行，内部脚本也接受通常的 `MAD_MYSQL_TEST_*`、`MAD_PG_TEST_*` 和 `MAD_TDS_TEST_*` 名称。
 
 **已由 CI 发布（2026-10-26，推翻了 2026-10-17 的决定）。** `.github/workflows/publish-image.yml` 在每次推送到 master 时将运行时阶段推送到 `ghcr.io/mthomason/mad`，标记为 `latest` 和 `<short-sha>`，此外还可以从 Actions 选项卡手动触发（`workflow_dispatch`）；本地 `./Linux/build.sh --runtime` 构建保持不变。已发布的标签是 CI 构建的 amd64；Mac 的本地构建是 arm64。
 

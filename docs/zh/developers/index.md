@@ -82,14 +82,16 @@ id <MADReportExporting> exporter = [[(Class)exporterClass alloc] init];
 
 ## 驱动 CLI
 
-[`mad` 命令行工具](cli.html)是带动词的同一引擎：`inspect`、
-`schema`、`query`、`refresh`、`export`、`write`，以及 `serve` JSON 协议。
-CLI 运行于 Linux 和 Windows；已发布的容器镜像是
-`linux/amd64`。在 macOS 上，它是一个通过 iOS 模拟器运行的开发者构建
-（`CLI/build.sh` 和 `xcrun simctl spawn booted`）；它不是原生
-macOS 二进制文件。
+[`mad` 命令行工具](cli.html)是带动词的同一引擎：`run`、
+`check`、`plan` 和 `madql` 别名；`sources`、`demo`；`inspect`、`schema`、
+`describe`、`query`、`validate`、`refresh`、`result`、`export` 和 `write`；
+`credentials` 家族；发现命令；以及 `serve` JSON 协议。CLI 在 macOS
+（`./Mac/build.sh --cli`）、Linux（运行时镜像）和 Windows（`mad.exe`）上原生
+构建。[首次运行教程](../tutorials/cli-first-run.html)从 `mad demo` 走过双源联接、
+报表刷新、固定导出和服务映射。
 
-这份向前兼容的契约——拟议的一次性命令、凭据绑定和平台矩阵——见[`mad` 命令接口（草稿）](cli-spec.html)。
+这份向前兼容的契约——剩余的一次性命令、凭据绑定和平台矩阵——见
+[`mad` 命令接口（草稿）](cli-spec.html)。
 
 ## 添加驱动
 
@@ -136,7 +138,7 @@ xcodebuild test -workspace Reports.xcworkspace -scheme MADFoundation \
 无头引擎有自己的构建：
 
 * [在 Linux 上构建引擎](build/linux.html)——`./Linux/build.sh`、Docker
-  镜像、十二个无头框架及其套件（130 个套件，1,313 个测试）。
+  镜像、十二个无头框架及其套件（131 个套件，1,403 个测试）。
 * [在 Windows 上构建引擎](build/windows.html)——锁定版本的 Clang 和
   GNUstep 工具链以及 `Windows/Engine/build.ps1`。
 * [可移植性与原生 macOS 应用](build/macos.html)——框架审计和
@@ -162,7 +164,7 @@ xcodebuild test -workspace Reports.xcworkspace -scheme MADFoundation \
   每个驱动如何读取它，以及凭据来自哪里。
 * [将 SQL 粘贴到查询设计器](sql-entry.html)——支持的子集、
   解析器和应用路径。
-* [MADQL（草稿）](madql-spec.html)——拟议的查询定义文本、其可表示性规则和往返语料。
+* [MADQL（已实现的 Stage 1 子集）](madql-spec.html)——已发布的独立查询文本及其语法，外加拟议的现有文档编辑配置及其往返语料。
 * [MADDataTable 架构](architecture/data-table.html)——横跨各框架的数据表
   类簇。
 * [MADModel 层](architecture/model-layer.html)——基于 `Rptq` 实体的文档读模型。

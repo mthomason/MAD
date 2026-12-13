@@ -390,7 +390,7 @@ include(cmake/MADSources.cmake)
 file(MAKE_DIRECTORY "${SHIM_DIR}/MAD")
 file(GLOB _mad_headers "${SOURCE_DIR}/*.h" "${SOURCE_DIR}/model/*.h"
 	"${SOURCE_DIR}/rptq/*.h" "${SOURCE_DIR}/rptq/autogen/*.h" "${SOURCE_DIR}/rptq/store/*.h"
-	"${SOURCE_DIR}/sql/*.h" "${SOURCE_DIR}/paper/*.h")
+	"${SOURCE_DIR}/sql/*.h" "${SOURCE_DIR}/paper/*.h" "${SOURCE_DIR}/MADQL/*.h")
 foreach (_mad_header IN LISTS _mad_headers)
 	get_filename_component(_mad_header_name "${_mad_header}" NAME)
 	file(CREATE_LINK "${_mad_header}" "${SHIM_DIR}/MAD/${_mad_header_name}" SYMBOLIC)
@@ -418,6 +418,7 @@ mad_add_framework(mad MAD_SOURCES
 	MADQueryCacheAggregateFunctionTests
 	MADQueryDefinitionTests
 	MADQueryFullTests
+	MADQLTests
 	MADSQLParserTests
 	MADSQLQueryCompilerTests
 	MADQueryPredicateTests
@@ -517,27 +518,26 @@ add_test(NAME ToolchainProbe COMMAND ToolchainProbe)
 # binary is mad, the same name CLI/build.sh writes on the Mac.
 # ---------------------------------------------------------------------------
 set(CLI_SOURCE_DIR "${REPO_ROOT}/CLI/Source")
-add_executable(mad-cli
-	"${CLI_SOURCE_DIR}/main.m"
-	"${CLI_SOURCE_DIR}/MADCLI.m"
-	"${CLI_SOURCE_DIR}/MADCLIContainer.m"
-	"${CLI_SOURCE_DIR}/MADCLIDocument.m"
-	"${CLI_SOURCE_DIR}/MADCLIInspect.m"
-	"${CLI_SOURCE_DIR}/MADCLIQuery.m"
-	"${CLI_SOURCE_DIR}/MADCLIRefresh.m"
-	"${CLI_SOURCE_DIR}/MADCLISchema.m"
-	"${CLI_SOURCE_DIR}/MADCLIExport.m"
-	"${CLI_SOURCE_DIR}/MADCLIWrite.m"
-	"${CLI_SOURCE_DIR}/MADCLIServe.m")
+file(GLOB_RECURSE CLI_SOURCES CONFIGURE_DEPENDS
+	"${CLI_SOURCE_DIR}/*.m")
+add_executable(mad-cli ${CLI_SOURCES})
 set_target_properties(mad-cli PROPERTIES OUTPUT_NAME mad)
 # The binary's stable path: the runtime stage copies /usr/local/bin/mad, so the
 # CLI is not a build-tree resident.  `cmake --install` writes it (Linux/Dockerfile).
 install(TARGETS mad-cli RUNTIME DESTINATION bin)
+# The human message catalog; the CLI searches ../share/mad/messages and
+# <exe>/Resources, so this path works from /usr/local/bin/mad.
+install(FILES "${REPO_ROOT}/CLI/Resources/Messages.json"
+	DESTINATION share/mad/messages)
 # The framework library is whole-archived for the same reason the tests do it:
 # categories (MADQuery+Sqlite3, the Rptq +Extras families) are reached by message
 # send, so the linker would otherwise drop their archive members.  It also carries
 # MADDriverLinkage, which is what registers the drivers.
-target_include_directories(mad-cli PRIVATE "${SHIM_DIR}" "${MAD_COMPAT_DIR}")
+target_include_directories(mad-cli PRIVATE
+	"${SHIM_DIR}" "${MAD_COMPAT_DIR}"
+	"${CLI_SOURCE_DIR}" "${CLI_SOURCE_DIR}/Core" "${CLI_SOURCE_DIR}/Commands"
+	"${CLI_SOURCE_DIR}/Output" "${CLI_SOURCE_DIR}/Credentials"
+	"${REPO_ROOT}/MAD/Source" "${REPO_ROOT}/MAD/Source/MADQL")
 target_compile_options(mad-cli PRIVATE
 	-Wall
 	$<$<COMPILE_LANGUAGE:OBJC>:-fobjc-arc>

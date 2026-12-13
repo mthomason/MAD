@@ -7,15 +7,27 @@ lang: es-419
 
 # La interfaz del comando `mad` (borrador)
 
-**Borrador — no distribuido.** Este es un borrador de diseño en curso, no una descripción de
-un binario publicado. Es el complemento de [`madql-spec.md`](madql-spec.html); este archivo es
-responsable de la superficie de comandos, el contrato del proceso, las credenciales, las
-envolturas de salida y los adaptadores de plataforma, y MADQL es responsable del texto de
-definición de consultas. La línea base es `master` en
-`a84df882f` (motor 9.1, compilación `r5260`). El comportamiento distribuido de la §1 se volvió a comprobar
-compilando y ejecutando la CLI desde ese commit; la §12 registra qué se ejecutó y qué se
-leyó del código fuente. Las conclusiones sobre Linux y Windows provienen de los registros de
-compilación y del código fuente versionados, no de una ejecución en esta revisión.
+**Estado (2026-12-12).** La Etapa 1 distribuye un subconjunto de este borrador. La tabla siguiente
+registra el estado de los hitos; el texto de propuesta que sigue se conserva como registro de
+diseño. La superficie de comandos, las opciones y la salida distribuidas se documentan en
+[`cli.md`](cli.html).
+
+| Hito | Estado | Qué se distribuye |
+|---|---|---|
+| M1a descubrimiento y operación | **Distribuido** | adiciones de `version`, JSON de `inspect`/`describe`/`query`/`refresh`/`result`, credenciales, fijaciones de `result` y generación |
+| M1b MADQL independiente | **Distribuido** | `run`/`check`/`plan` (alias `madql`), `sources list/show/test/schema`, `demo` |
+| M1b texto de consulta de documentos existentes | Propuesto | `madql emit`, `madql apply`, `madql save` |
+| M2 autoría por texto | Propuesto | `create`, `layout check/apply`, verbos de composición |
+| M3 CLI nativa de macOS | **Distribuido** | `Mac/build.sh --cli`, `--install-cli DIR`, el binario en `MAD Designer.app` |
+| M3 adaptador de iOS | Propuesto | acción de documento de App Intent / Atajos |
+| Credenciales | **Distribuido** | perfiles, vinculaciones, Llavero, Administrador de credenciales, mapas de servicio, entrada de un solo uso, fijación de extremo |
+| Generaciones | **Distribuido** | recibo `generation.json`, `--generation`, `--cached`, `--max-age-seconds` |
+| Anulaciones de extremo en la actualización | **Distribuido** | `--source`/`--host`/`--port`/`--database` describen una conexión desechable; las credenciales guardadas siguen fallando cerrado ante una divergencia de extremo |
+| Diseño, composición, trabajos, shell, MCP | Propuesto | `layout`, `compose`, `job`, `shell`, `mcp` |
+
+Las mediciones de §1, §8 y §12 describen la línea base anterior a la Etapa 1 (`a84df882f`); donde
+dicen que no existe una CLI nativa de macOS ni una ejecución MADQL independiente, la tabla de estado anterior
+y [`cli.md`](cli.html) las sustituyen. El texto de la propuesta no se reescribe.
 
 Cada afirmación a continuación está marcada como **Distribuido**, **Propuesto** o **Abierto**.
 

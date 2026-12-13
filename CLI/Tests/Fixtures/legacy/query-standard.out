@@ -1,0 +1,5 @@
+SELECT
+	"Artist0"."ArtistId",
+	"Artist0"."Name"
+FROM
+	"Artist" "Artist0"

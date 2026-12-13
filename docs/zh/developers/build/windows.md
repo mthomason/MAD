@@ -297,6 +297,33 @@ Phase 3a 构建其余无头框架、`.mad` 容器的 C
   文档格式常量，使只链接 Sqlite3 的进程仍能把存储的 `driverID`
   映射为类型。（Phase 3b 移除了该守卫——见 §6c。）
 
+### 6b.3 Stage 1 CLI（2026-12-12）
+
+`build.ps1` 递归遍历 `CLI/Source`（`Core/`、`Commands/`、`Credentials/`、
+`Output/`），把每个 `.m` 编译进 `mad.exe`，因此该二进制携带整个
+基于注册表的接口面：`run`/`check`/`plan` 和 `madql` 别名、`sources
+list|show|test|schema`、`demo`、报表操作、`credentials` 家族，
+以及发现命令。构建会把 `CLI/Resources/Messages.json` 复制到
+`mad.exe` 旁的 `Resources/Messages.json`；CLI 的默认搜索会在那里找到它，
+因此 `--locale`、`locales list` 和翻译后的帮助无需环境变量即可工作。
+
+凭据提供者是 `MADWindowsCredentialProvider`，构建于 Win32
+Credential Manager（`CredReadW`/`CredWriteW`/`CredDeleteW`）：每个配置版本
+是一个名为 `MAD/v2/<profile>/<version>` 的 `CRED_TYPE_GENERIC` 项，
+机密信封位于 blob 中，并对编码后的信封做 2,560 字节检查。`--store user`
+选择它。`--credential-map` 加 `--credential-dir` 选择只读的
+服务映射，而 `--credentials-stdin`/`--password-stdin` 配合 `--expect-endpoint`
+提供一次性凭据。此构建未实现交互式 `--prompt`，并会报告应使用服务映射。
+
+**验证交接。** Stage 1 的原生 Windows 验证仍需要工作站：
+`Windows/Engine/build.ps1` 构建框架和 `mad.exe` 并运行移植的套件和
+冒烟测试，CLI 进程套件必须作为同一交接的一部分针对该二进制运行。托管的
+`.github/workflows/windows.yml` 不构建此修订：它针对附加在
+`v0.8.0` 发布上的预构建 `mad-windows-x64.zip` 资产测试 .NET
+客户端和应用，该版本早于 Stage 1，其能力闸门只检查
+`query-composition`。不要把托管的绿色运行解读为 Stage 1 Windows
+验证。
+
 ## 6c. Phase 3b——驱动、BDHost 与实时 fixture
 
 Phase 3b 增加四个数据库驱动及其链接的 C 库：
@@ -321,7 +348,7 @@ Phase 3b 增加四个数据库驱动及其链接的 C 库：
   `err_handler` 与 `MADDatabaseSQLServer.m` 的冲突）。Phase 3a 的
   `+Identifier:` 守卫被移除——注册表查找在四个驱动全部链接时工作，
   由 `MADDatabaseDriverDispatchTests` 锁定（9/9）。
-* **测试清单**——**130 个套件，1,313 个测试（含冒烟测试），6 个需求，5 个跳过
+* **测试清单**——**131 个套件，1,400 个测试（含冒烟测试），6 个需求，5 个跳过
   （实时容器未运行时 48 个），0 个失败**（条形码增量
   增加 `MADBarcodesTests` 和 `MADBarcodeExportTests`；镜像收尾增加
   `MADImageElementTests` 和 `MADImageExportTests`）。针对本地
@@ -330,7 +357,7 @@ Phase 3b 增加四个数据库驱动及其链接的 C 库：
 
 ## 6d. Phase 4——stdio JSON 进程契约
 
-Phase 4 增加 `mad serve`，即 WPF shell 将使用的长驻进程边界。它
+Phase 4 增加 `mad serve`，即 WPF shell 将使用的长驻进程边界。协议版本 2 增加了刷新的 `published` 成员，以及刷新从不保存的规则；脏的或使用覆盖的会话是预览。它
 在标准输入上读取换行分隔的 JSON，并在标准输出上为每个请求写一个换行分隔的 JSON
 响应；诊断留在标准错误，因此
 两者永不混淆。线格式复用项目既有的 JSON 契约，而非
@@ -354,7 +381,7 @@ error:     { "id": <id|null>, "ok": false, "error": { "code": <int>, "message": 
 
 | 方法 | 参数 | 结果 |
 |---|---|---|
-| `open` | `path`，可选 `host`/`port`/`database` | `handle`、`filename`、`driver` |
+| `open` | `path`，可选 `host`/`port`/`database` 以及 `transport`/`serverName`/`trust`/`ca` | `handle`、`filename`、`driver` |
 | `create` | `path`、`driver` + 连接字段，可选 `credentials` | `handle`、`filename`、`driver`（创建的文档） |
 | `test-connection` | `driver` + 连接字段，可选 `credentials` | `tableCount` |
 | `describe` | `handle` | `driver`、`columns`（键/名称/表/类型）、`tables`（名称 + 字段） |
@@ -374,10 +401,12 @@ error:     { "id": <id|null>, "ok": false, "error": { "code": <int>, "message": 
 | `remove-group` | `handle`、`group` | 完整的 `query-model` |
 | `validate-sql` | `handle`、`sql` | `tables`、`links`、`predicates`、`groups`（计划的计数） |
 | `apply-sql` | `handle`、`sql` | `tables`、`links`、`predicates`、`groups` |
-| `refresh` | `handle`，可选 `rows`/`credentials` | `rowCount`、`elapsed` |
+| `refresh` | `handle`，可选 `rows`/`credentials`/`sourceCredentials` 以及 `transport`/`serverName`/`trust`/`ca` | `rowCount`、`elapsed`、`published` |
 | `export` | `handle`、`format`，可选 `path`/`deterministic` | `format` + `data`（导出器的字节）或 `path` + `bytes` |
 | `write` | `handle`、`out`，可选 `reproducible` | `path`、`bytes`——序列化活动文档 |
 | `shutdown` | — | `{}`，然后进程退出 0 |
+
+刷新从不保存工作定义。带有未保存编辑的会话、以 `rows` 封顶的刷新，或使用仅限会话的端点或传输覆盖打开的会话，会把行暂存在私有的会话缓存中，并报告 `published: false`；已保存文档的代不受影响。`rows` 上限只应用于那一次刷新。只有没有覆盖的干净定义才会发布。`write` 是显式保存：它拒绝覆盖磁盘上已被另一个进程更改的文件，在保存内容未变化时报告保存而不重写归档，并在 Save As 时把会话移动到新文件。可选的传输字段为该会话指定一种策略；未提供时，应用驱动文档化的默认值（prefer）。
 
 连接方法（`create`、`test-connection`、`connection`、`apply-connection`）
 取一个 `driver` token——`sqlite3` | `mysql` | `sqlserver` | `postgres`——以及

@@ -54,7 +54,7 @@ MAD は `driverID`、`host`、`port`、`server`、`dbname` からアクティブ
 
 「両方のライター」とは `-[RptqDocument storeDatabaseConnectionDefination:forManagedObjectContext:]`（`MAD/Source/rptq/RptqDocument+Extras.m:376`）と `-[MADHeadlessDocument applyDatabaseConnection:toDatabase:]`（`MAD/Source/MADHeadlessDocument.m:462`）です。作成ライターはドライバークラスから `databaseDriverType` を設定します。再接続ライターは `driverID` と列挙型を更新しますが、テキストフィールドは古いまま残します。だからテキストフィールドは表示専用であり、`driverID` が契約です。
 
-これらのカテゴリは交換できません。UI フィールドは接続シートのコントロールであり、ライターが上の行にコピーしたときに初めてシリアライズされます。メモリ内プロパティは、1 回の実行のために構築された `MADDatabaseConnection` 上の値です。実行時引数は、エンジンに渡されるフラグまたはソースごとのマップです（`--host`、`--credentials`、`sourceCredentials`）。オペレーティングシステムの認証情報ストアのエントリは、シリアライズされた接続でキー付けされたキーチェーンまたは資格情報マネージャーの項目であり、`.mad` の一部になることはありません。表はシリアライズされた列だけを記録し、§2.7 のランタイムが残りを記録します。
+これらのカテゴリは交換できません。UI フィールドは接続シートのコントロールであり、ライターが上の行にコピーしたときに初めてシリアライズされます。メモリ内プロパティは、1 回の実行のために構築された `MADDatabaseConnection` 上の値です。実行時引数は、エンジンに渡されるフラグまたはソースごとのマップです（`--host`、`--credentials-stdin`、`--password-stdin`、`sourceCredentials`）。オペレーティングシステムの認証情報ストアのエントリは、シリアライズされた接続でキー付けされたキーチェーンまたは資格情報マネージャーの項目であり、`.mad` の一部になることはありません。表はシリアライズされた列だけを記録し、§2.7 のランタイムが残りを記録します。
 
 ### 2.3 ドライバーの同一性
 
@@ -119,10 +119,15 @@ SQLite はサーバーではなくファイルです。ドライバーが消費�
 | --- | --- | --- | --- |
 | macOS と iOS のアプリ | Apple キーチェーンの汎用パスワード。ユーザー名は `u:<key>`、パスワードは `p:<key>` というサービス。アカウントは `Client Database Username` または `Client Database Password` | `connectionString`。macOS は保存された `key` とドライバー識別子も試す | iOS は入力を求める。macOS はエラーを報告して入力を求める |
 | Windows アプリ | Windows 資格情報マネージャーの汎用資格情報。ターゲットは `MAD/<driver>:<host>:<port>/<database>` | そのターゲット。たとえば `MAD/mysql:127.0.0.1:13306/employees` | アプリはコンポジションのソースについて入力を求め、接続ウィンドウが通常のレポートの認証情報を提供する |
-| Linux または Windows の `mad` と `mad serve` | なし | 該当なし | 呼び出し元が秘密を提供する必要がある。更新は失敗する |
+| `mad` CLI（ステージ1） | ネイティブ: macOSではAppleキーチェーン、WindowsではWindows資格情報マネージャー。Linuxではネイティブストアなし。サービスマップ: 読み取り専用のエンベロープファイル。 | ネイティブ: インデックスのプロファイルIDとバージョン。サービスマップ: プロファイルの`secretRef`。 | 有効なエンドポイントがバインディングとプロファイルに一致する場合のみ解放される。それ以外は接続前に更新が失敗する。 |
+| `mad serve` | なし。呼び出し元がリクエストごとに秘密を提供する。 | 該当なし。 | 更新は失敗し、ソースを名指す。 |
 | ドキュメント自身のセッション | メモリ内の `MADCredential`。接続文字列またはクエリ識別子でキー付け | 永続化されない | 該当なし |
 
-キーチェーンの名前は `MADKeyChainUsernameAccountDesc` と `MADKeyChainPasswordAccountDesc` で、サービスは `MADFoundation/Source/MADKeyChain.m:30` にあります（`u:` と `p:` の接頭辞）。Windows のストアは `WindowsCredentialStore`（`Windows/App/Mad.Designer.Windows/Infrastructure/WindowsCredentialStore.cs:10`）で、ターゲットが `MAD/` で始まる汎用資格情報に対して `CredRead`、`CredWrite`、`CredDelete` を呼びます。Windows のターゲットは `serve` のワイヤトークン（`mysql`、`sqlserver`、`postgres`）を使い、保存された `driverID`（`MySQL`、`TDS`、`PostgreSQL`）は使いません。現在の Windows ターゲットは SQL Server インスタンス（`server`）を省略していますが、Apple の `connectionString` はそれを含みます。二つの名前は交換できず、どちらも `.mad` 形式の一部ではありません。
+ステージ1のCLIは平文のパスワードデータベースを持ちません。ネイティブプロファイルは正規化されたエンドポイントと秘密のバージョンを記録し、バインディングはストアスコープ、種類、正規パス、ソースキー、期待エンドポイントを記録します。秘密のエンベロープはキーチェーンまたは資格情報マネージャーにあり、インデックスにはありません。Linuxはネイティブプロバイダーをコンパイルしないため（`--store user`は`libsecret_absent`を報告）、ヘッドレスではサービスマップと1回使用入力を使います。保存済みの資格情報は、有効なエンドポイントがバインディングとプロファイルに一致する場合にのみ解放されます。`--credentials USER:PASS`はレガシーディスパッチャーとともに削除されました。パスワードは決してargvで受け付けられません。
+
+CLIのネイティブプロバイダーは独自の名前空間を使います。キーチェーンのサービス`com.everydayapps.mad.cli`とアカウント`<profileId>/<versionId>`、資格情報マネージャーのターゲット`MAD/v2/<profile>/<version>`です。以下に説明するアプリのストアは別です。
+
+アプリのキーチェーン名は `MADKeyChainUsernameAccountDesc` と `MADKeyChainPasswordAccountDesc` で、そのサービスは `MADFoundation/Source/MADKeyChain.m:30` にあります（`u:` と `p:` の接頭辞）。アプリのWindowsストアは `WindowsCredentialStore`（`Windows/App/Mad.Designer.Windows/Infrastructure/WindowsCredentialStore.cs:10`）で、ターゲットが `MAD/` で始まる汎用資格情報に対して `CredRead`、`CredWrite`、`CredDelete` を呼びます。Windows のターゲットは `serve` のワイヤトークン（`mysql`、`sqlserver`、`postgres`）を使い、保存された `driverID`（`MySQL`、`TDS`、`PostgreSQL`）は使いません。現在の Windows ターゲットは SQL Server インスタンス（`server`）を省略していますが、Apple の `connectionString` はそれを含みます。二つの名前は交換できず、どちらも `.mad` 形式の一部ではありません。
 
 `RptqDatabaseCredentals.domain` は、ドキュメントが持つことのできる唯一のアカウント情報です。秘密でないユーザー名のヒントであり、サンプルドキュメントはそこに `root`、`mad`、`sa` を保存し、`document-info` はそれを `usernameHint` として公開し、Windows の接続シートはそれを事前入力します。パスワードでも検索キーでもありません。
 
@@ -211,66 +216,34 @@ SQLite はサーバーではなくファイルです。ドライバーが消費�
 
 保証はまさにパスベースです。異なる正規パスはエントリを選択できません。同じパスに同じクエリ識別子と同じエンドポイントで書かれた置換レポートは、バインディングがドキュメント UUID を持たないため、それを選択できます。同じパスで古いレポートの上に新しいレポートを配備すると、バインディングは意図的に再利用されます。そのクエリ 2 が同じエンドポイントを指す場合、認証情報を継承します。それが望ましくない場合は、新しいレポートを別のパスでプロビジョニングするか、配備前にバインディングを削除してください。移動に対して安定したバインディングや内容同一性によるバインディングが必要な場合、`.mad` にドキュメント UUID を追加することが形式変更を検討する正確な理由です。この契約はそれを要求しません。
 
-**次のバージョン:** 単発 CLI はプロビジョニングコマンドと認証情報ファイルを取得します。コマンドはソースの保存済みフィールドを読み、ドライバーの規則でエンドポイントを正規化し、バインディングを書き込みます。ファイルは正規化されたエンドポイントを記録し、クエリ識別子だけを保存することはありません。
-
-```json
-{
-  "reports": {
-    "/srv/reports/ledger.mad": {
-      "2": {
-        "endpoint": {
-          "driver": "mysql",
-          "host": "accounting-prod.example.com",
-          "port": 3306,
-          "database": "ledger"
-        },
-        "credential": "report_reader:s3cret-one"
-      },
-      "3": {
-        "endpoint": {
-          "driver": "postgres",
-          "host": "warehouse.example.com",
-          "port": 5432,
-          "database": "analytics"
-        },
-        "credential": "warehouse_reader:s3cret-two"
-      },
-      "4": {
-        "endpoint": {
-          "driver": "mysql",
-          "host": "accounting-prod.example.com",
-          "port": 3306,
-          "database": "ledger"
-        },
-        "credential": "auditor:s3cret-three"
-      }
-    }
-  }
-}
-```
+**ステージ1で実装済み。** 単発 CLI はサービスマップと秘密のエンベロープのディレクトリをプロビジョニングし、接続を開く前にマップを解決します。`mad credentials template --bindings SOURCES.json --out MAP.json`は無効化されたプロファイル、バインディング、エンドポイントダイジェストを書き出します。運用者は`--credential-dir`内のエンベロープを埋め、プロファイルを有効化します。マップは決して秘密を含みません。`mad credentials list`と`mad credentials check`はロックを解除せずにバインディング状態を示し、`mad credentials add`はOSストアにネイティブプロファイルを作成します。
 
 ```sh
-mad credentials add --file /etc/mad/credentials.json /srv/reports/ledger.mad --source 2 --credentials report_reader:s3cret-one
-mad credentials add --file /etc/mad/credentials.json /srv/reports/ledger.mad --source 3 --credentials warehouse_reader:s3cret-two
-mad credentials add --file /etc/mad/credentials.json /srv/reports/ledger.mad --source 4 --credentials auditor:s3cret-three
-mad refresh --credentials-file /etc/mad/credentials.json /srv/reports/ledger.mad
+mad credentials template --bindings sources.json --out credentials.json --json
+mad run balance.madql --bindings sources.json \
+    --credential-map credentials.json --credential-dir /run/secrets
 ```
 
-ファイルは秘密を運ぶため、モード 0600 で、更新を実行するアカウントが所有 **MUST**。
+手動で人が立ち会う1回の実行では、`--prompt`が制御端末からユーザー名と非表示のパスワードを読みます。自動化では、リダイレクトされた1回使用入力にもエンドポイント固定が必要です：
+
+```sh
+printf '%s' "$PASSWORD" | mad refresh report.mad --user report_reader \
+    --password-stdin --expect-endpoint "$ENDPOINT_SHA256"
+```
+
+有効なエンドポイントのダイジェストは、ドライバー、ホスト、ポート、データベース、インスタンス、認証種別、トランスポートモード、サーバー名、信頼ポリシー、および（名指された場合は）CAバンドルの内容を対象にします。秘密のエンベロープはダイジェストを繰り返します。変更されたエンドポイントまたは信頼アンカーは、秘密が解放される前にフェイルクローズします。
 
 更新時、認証情報を必要とする各リーフソースについて:
 
 1. レポートの正規の絶対パスとソースのクエリ識別子を計算する。
 2. バインディングを探す。存在しない場合、接続前に失敗し、ソースを名付ける。
-3. 実行時の上書き（`--host`、`--port`、`--database`）をソースフィールドに適用し、ドライバーの規則で実効エンドポイントを正規化する。ホストをトリムし、DNS 名またはインスタンス名を小文字にし、ポート 0 をドライバーの既定値に解決し、データベース文字列を保持し、SQL Server インスタンスを含める。
+3. 実行時の上書き（`--host`、`--port`、`--database`）をソースフィールドに適用し、ドライバーの規則で実効エンドポイントを正規化する。ホストをトリムし、DNS 名またはインスタンス名を小文字にし、ポート 0 をドライバーの既定値に解決し、データベース文字列を保持し、SQL Server インスタンスを含め、CA バンドルが名指された場合はそのダイジェストを含める。
 4. 実効エンドポイントをバインディングの保存済みエンドポイントと比較する。いずれかのフィールドが異なる場合、接続前に失敗し、ソースと両方のエンドポイントを名付け、認証情報を解放しない。
 5. 一致する場合、そのソースの認証情報を解放する。同じエンドポイント上の二つのソースは、それぞれ独自のレポート/クエリバインディングを持つため、異なるアカウントを持てます。
 
-パスワードのローテーションは既存のバインディングの認証情報を編集します。期待エンドポイントは変わりません。エンドポイント変更後の再プロビジョニングは、新しいエンドポイントと新しい秘密を取得します。
+パスワードのローテーションは既存のバインディングの認証情報を編集します。期待エンドポイントは変わりません。エンドポイントまたは信頼アンカーの変更後の再プロビジョニングは、新しいエンドポイントと新しい秘密を取得します。
 
-`mad serve` の `sourceCredentials` は、クエリ識別子でキー付けされたリクエストごとのマップのままです。永続化されず、エンジンによってエンドポイントにバインドされません。それを使う呼び出し元は、正しい秘密を正しいエンドポイントに送る責任があります。永続認証情報ファイルは単発 CLI の機能であり、このバージョンでは `mad serve` から参照されません。デスクトップクライアントは自身のオペレーティングシステムストアを使います。ここで説明するファイルは単発 CLI のメカニズムです。
-
-Linux の Secret Service プロバイダーは**次のバージョン**で任意です。無人更新には不要で、どちらの場合もエンジンはストアを持ちません。
+`mad serve` の `sourceCredentials` は、クエリ識別子でキー付けされたリクエストごとのマップのままです。永続化されず、エンジンによってエンドポイントにバインドされません。それを使う呼び出し元は、正しい秘密を正しいエンドポイントに送る責任があります。ネイティブ WPF アプリは自身の Windows 資格情報マネージャーエントリを読みます。サービスマップは単発 CLI のメカニズムです。LinuxのSecret Serviceプロバイダーは任意であり、無人更新には不要です。
 
 ### 3.6 Web API ドライバーの拡張例
 

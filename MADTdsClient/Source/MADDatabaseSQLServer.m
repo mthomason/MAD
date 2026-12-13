@@ -1693,6 +1693,23 @@ int err_handler(DBPROCESS *__unused dbproc, int severity, int dberr, int oserr, 
 	NSError * __autoreleasing *err = (error != NULL) ? error : &localError;
 	*err = nil;
 
+	NSString *transportMode = nil;
+	if ([self.databaseConnection conformsToProtocol: @protocol(MADDatabaseTransportConfiguration)]) {
+		transportMode = ((id <MADDatabaseTransportConfiguration>)self.databaseConnection).transportMode.lowercaseString;
+	}
+	if ([transportMode isEqualToString: @"verify-full"] ||
+		[transportMode isEqualToString: @"verify-ca"] ||
+		[transportMode isEqualToString: @"require"]) {
+		// FreeTDS db-lib's DBSETLENCRYPT is unimplemented, so it cannot require
+		// encryption, and it exposes no CA or server-name verification.  Do not
+		// send a managed login over a channel weaker than the requested policy.
+		*err = [NSError errorWithDomain:MADDomainTDS code:3 userInfo:@{
+			NSLocalizedDescriptionKey : NSLocalizedString(@"SQL Server transport verification is unsupported.", @"Error when FreeTDS cannot enforce a verified TLS policy."),
+			NSLocalizedFailureReasonErrorKey : NSLocalizedString(@"This FreeTDS build cannot require encryption or verify a SQL Server certificate chain and name.", @"Transport failure when FreeTDS cannot enforce the requested policy."),
+			MADDatabaseTransportUnsupportedErrorKey : @YES }];
+		return NULL;
+	}
+
 	LOGINREC *login;
 	char hostname[30];
 	size_t max_len = 30;
@@ -1726,7 +1743,9 @@ int err_handler(DBPROCESS *__unused dbproc, int severity, int dberr, int oserr, 
 			DBSETLPWD(login, p);
 			DBSETLAPP(login, a);
 			DBSETLDBNAME(login, n);
-			
+			// FreeTDS has no encryption control in db-lib; require and the
+			// verified modes were refused above.
+
 			if (gethostname(hostname, max_len) == 0) {
 				DBSETLHOST(login, hostname);
 			}
@@ -1814,8 +1833,8 @@ int err_handler(DBPROCESS *__unused dbproc, int severity, int dberr, int oserr, 
 	// [schema].[table], not one bracket pair containing a dot -- T-SQL would read the
 	// latter as a table literally named "schema.table".  Dot-free aliases are unaffected.
 	NSString *safeTable = [self newSafeIdentifier:tableName];
-	NSString *safeQueryField = [[NSString alloc] initWithFormat:@"%@.[%@]", safeTable, fieldName];
-	return safeQueryField;
+	NSString *safeField = [self newSafeFieldIdentifier:fieldName];
+	return [[NSString alloc] initWithFormat:@"%@.%@", safeTable, safeField];
 }
 - (NSString *)queryKey:(NSString *)fieldName table:(NSString *)tableName {
 	return [MADDatabaseSQLServer newSafeQueryField:fieldName andTable:tableName];
@@ -1823,14 +1842,25 @@ int err_handler(DBPROCESS *__unused dbproc, int severity, int dberr, int oserr, 
 
 + (NSString *)newSafeIdentifier:(NSString *)fieldOrTableName {
 	if ([fieldOrTableName rangeOfString:@"."].location == NSNotFound) {
-		return [NSString stringWithFormat:@"[%@]", fieldOrTableName];
+		NSString *escaped = [fieldOrTableName stringByReplacingOccurrencesOfString: @"]" withString: @"]]"];
+		return [NSString stringWithFormat:@"[%@]", escaped];
 	}
-	
+
 	return [self bracketedIdentifierFromName:fieldOrTableName];
 }
 
 - (NSString *)newSafeIdentifier:(NSString *)fieldOrTableName {
 	return [MADDatabaseSQLServer newSafeIdentifier:fieldOrTableName];
+}
+
++ (NSString *)newSafeFieldIdentifier:(NSString *)fieldName {
+	if (fieldName.length == 0) return @"";
+	NSString *escaped = [fieldName stringByReplacingOccurrencesOfString: @"]" withString: @"]]"];
+	return [NSString stringWithFormat:@"[%@]", escaped];
+}
+
+- (NSString *)newSafeFieldIdentifier:(NSString *)fieldName {
+	return [MADDatabaseSQLServer newSafeFieldIdentifier: fieldName];
 }
 
 // Overrides the base only for the N prefix.  A T-SQL literal without it is varchar, and the
@@ -1849,7 +1879,8 @@ int err_handler(DBPROCESS *__unused dbproc, int severity, int dberr, int oserr, 
 	
 	for (NSString *part in components) {
 		if (part.length > 0) {
-			NSString *wrapped = [NSString stringWithFormat:@"[%@]", part];
+			NSString *escaped = [part stringByReplacingOccurrencesOfString: @"]" withString: @"]]"];
+			NSString *wrapped = [NSString stringWithFormat:@"[%@]", escaped];
 			[wrappedComponents addObject:wrapped];
 		}
 	}

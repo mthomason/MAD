@@ -156,6 +156,14 @@ Die zusätzlichen Windows-`Compat`-Shims sind `unistd.h`, `dirent.h`, `libgen.h`
 * `MADArchiveManager.m`, `MADStore.m` und `MADCLIInspect.m` verwenden `NSString -UTF8String`, wo sie `-fileSystemRepresentation` nahmen (GNUsteps NSString-Schreibweise liefert unter Windows UTF-16).
 * Das `+Identifier:` von `MADDatabaseConnection+Constructor.m` gibt die vier Dokumentformat-Konstanten direkt zurück, sodass ein Prozess, der nur Sqlite3 linkt, eine gespeicherte `driverID` trotzdem auf einen Typ abbilden kann. (Phase 3b entfernte diesen Guard — siehe §6c.)
 
+### 6b.3 Die Stage-1-CLI (2026-12-12)
+
+`build.ps1` durchläuft `CLI/Source` rekursiv (`Core/`, `Commands/`, `Credentials/`, `Output/`) und kompiliert jede `.m` in `mad.exe`, sodass die Binärdatei die ganze registerbasierte Oberfläche trägt: `run`/`check`/`plan` und die `madql`-Aliase, `sources list|show|test|schema`, `demo`, die Berichtsoperationen, die `credentials`-Familie und die Discovery-Kommandos. Der Build kopiert `CLI/Resources/Messages.json` nach `Resources/Messages.json` neben `mad.exe`; die Standardsuche der CLI findet sie dort, sodass `--locale`, `locales list` und die übersetzte Hilfe ohne eine Umgebungsvariable funktionieren.
+
+Der Zugangsdaten-Provider ist `MADWindowsCredentialProvider`, gebaut auf dem Win32 Credential Manager (`CredReadW`/`CredWriteW`/`CredDeleteW`): jede Profilversion ist ein `CRED_TYPE_GENERIC`-Element namens `MAD/v2/<profile>/<version>`, mit dem Geheimnis-Envelope im Blob und einer 2.560-Byte-Prüfung auf dem kodierten Envelope. `--store user` wählt ihn. `--credential-map` plus `--credential-dir` wählt die schreibgeschützte Service-Map, und `--credentials-stdin`/`--password-stdin` mit `--expect-endpoint` liefert ein Einmal-Zugangsdatum. Das interaktive `--prompt` ist in diesem Build nicht implementiert und meldet, dass eine Service-Map verwendet werden sollte.
+
+**Verifikationsübergabe.** Die native Windows-Verifikation von Stage 1 braucht noch die Workstation: `Windows/Engine/build.ps1` baut die Frameworks und `mad.exe` und führt die portierten Suiten plus den Smoke-Test aus, und die CLI-Prozesssuite muss gegen diese Binärdatei als Teil derselben Übergabe laufen. Das gehostete `.github/workflows/windows.yml` baut diese Revision nicht: es testet den .NET-Client und die App gegen das vorgebaute `mad-windows-x64.zip`-Asset, das am `v0.8.0`-Release hängt und Stage 1 vorausgeht, und sein Fähigkeits-Gate prüft nur `query-composition`. Lesen Sie einen grünen gehosteten Lauf nicht als Stage-1-Windows-Verifikation.
+
 ## 6c. Phase 3b — die Treiber, BDHost und die Live-Fixtures
 
 Phase 3b fügt die vier Datenbanktreiber und die C-Bibliotheken hinzu, die sie linken:
@@ -163,11 +171,11 @@ Phase 3b fügt die vier Datenbanktreiber und die C-Bibliotheken hinzu, die sie l
 * **C-Bibliotheken** (`Windows/Engine/libraries.conf`, `build.ps1` §3c): OpenSSL 3.5.9 (Strawberry Perl + `VC-WIN64A` + `nmake`, statisch), FreeTDS 1.4.27 (CMake `db-lib`, `ENABLE_MSDBLIB`, `sybdb.h`-BOOL-Bearbeitung), MariaDB Connector/C 3.4.11 (CMake `mariadbclient`, Auth-Plugins statisch), libpq 17.11 (**Meson + MSVC `cl.exe`**, `libpq_st` + `libpgcommon_shlib` + `libpgport_shlib` zu einem COFF-`libpq.lib` verschmolzen). PostgreSQL 17 ließ den MSVC-Build fallen, also ist Meson sein Windows-Pfad; `cl.exe` (nicht `clang-cl`) wird verwendet, weil PostgreSQLs Meson `cc.get_id() == 'msvc'` prüft und `clang-cl` `clang-cl` meldet, wodurch `win32gettimeofday.c`/`dirent.c` und das Include-Verzeichnis `win32_msvc` still wegfallen. Meson und Strawberry Perl sind dokumentierte Voraussetzungen.
 * **BDHost** — `MADFoundation/Source/BDHost.m` erhält einen `#elif defined(_WIN32)`-Zweig über `winsock2.h`/`ws2tcpip.h` (`WSAStartup` einmal, `getaddrinfo`/`getnameinfo`, nur IPv4); `+ipAddresses`/`+ethernetAddresses` werden unter Windows auskompiliert. `BDHostTests` besteht 3/3.
 * **Treiber** — vier Listen `cmake/*Sources.cmake` (18/1/3/4 Dateien) und Header-Shims für `<MADTds/sybdb.h>`, `<MADTdsClient/MADTdsClient.h>` und `<MADPostgres/libpq-fe.h>` usw. `MADTdsDb.m` wird normal gelinkt (sein globales `err_handler` kollidiert mit dem von `MADDatabaseSQLServer.m`). Der `+Identifier:`-Guard aus Phase 3a wird entfernt — die Registratur-Suche funktioniert mit allen vier gelinkten Treibern, festgelegt durch `MADDatabaseDriverDispatchTests` (9/9).
-* **Testinventar** — **130 Suiten, 1,313 Tests (einschließlich des Smoke-Tests), 6 Bedarfe, 5 Übersprünge (48, wenn die Live-Container nicht laufen), 0 Fehlschläge** (das Barcode-Inkrement fügte `MADBarcodesTests` und `MADBarcodeExportTests` hinzu; die Image-Schließung fügte `MADImageElementTests` und `MADImageExportTests` hinzu). Live-Suiten gegen die lokalen `127.0.0.1`-Container: `MADMySQLLiveTests` 44/44, `MADTdsClientLiveTests` 29/29, `MADPostgresLiveTests` 14/14. CLI `mad refresh` liefert 50 MySQL / 20 TDS / 25 PostgreSQL-Zeilen.
+* **Testinventar** — **131 Suiten, 1,400 Tests (einschließlich des Smoke-Tests), 6 Bedarfe, 5 Übersprünge (48, wenn die Live-Container nicht laufen), 0 Fehlschläge** (das Barcode-Inkrement fügte `MADBarcodesTests` und `MADBarcodeExportTests` hinzu; die Image-Schließung fügte `MADImageElementTests` und `MADImageExportTests` hinzu). Live-Suiten gegen die lokalen `127.0.0.1`-Container: `MADMySQLLiveTests` 44/44, `MADTdsClientLiveTests` 29/29, `MADPostgresLiveTests` 14/14. CLI `mad refresh` liefert 50 MySQL / 20 TDS / 25 PostgreSQL-Zeilen.
 
 ## 6d. Phase 4 — der stdio-JSON-Prozessvertrag
 
-Phase 4 fügt `mad serve` hinzu, die langlebige Prozessgrenze, die die WPF-Shell verwenden wird. Er liest zeilengetrenntes JSON auf der Standardeingabe und schreibt pro Anfrage eine zeilengetrennte JSON-Antwort auf der Standardausgabe; Diagnosen bleiben auf der Standardfehlerausgabe, sodass sich die beiden nie vermischen. Die Wire-Form verwendet den vorhandenen JSON-Vertrag des Projekts wieder, statt einen parallelen zu erfinden.
+Phase 4 fügt `mad serve` hinzu, die langlebige Prozessgrenze, die die WPF-Shell verwenden wird. Protokollversion 2 ergänzt das `published`-Mitglied der Aktualisierung und die Regel, dass eine Aktualisierung nie speichert; eine geänderte oder überschriebene Sitzung ist eine Vorschau. Er liest zeilengetrenntes JSON auf der Standardeingabe und schreibt pro Anfrage eine zeilengetrennte JSON-Antwort auf der Standardausgabe; Diagnosen bleiben auf der Standardfehlerausgabe, sodass sich die beiden nie vermischen. Die Wire-Form verwendet den vorhandenen JSON-Vertrag des Projekts wieder, statt einen parallelen zu erfinden.
 
 **Anfrage / Antwort** — ein JSON-Wert pro Zeile, UTF-8, `\n`-terminiert:
 
@@ -183,7 +191,7 @@ error:     { "id": <id|null>, "ok": false, "error": { "code": <int>, "message": 
 
 | Methode | Parameter | Ergebnis |
 |---|---|---|
-| `open` | `path`, optional `host`/`port`/`database` | `handle`, `filename`, `driver` |
+| `open` | `path`, optional `host`/`port`/`database` und `transport`/`serverName`/`trust`/`ca` | `handle`, `filename`, `driver` |
 | `create` | `path`, `driver` + Verbindungsfelder, optional `credentials` | `handle`, `filename`, `driver` (das erzeugte Dokument) |
 | `test-connection` | `driver` + Verbindungsfelder, optional `credentials` | `tableCount` |
 | `describe` | `handle` | `driver`, `columns` (key/name/table/type), `tables` (Name + Felder) |
@@ -203,10 +211,12 @@ error:     { "id": <id|null>, "ok": false, "error": { "code": <int>, "message": 
 | `remove-group` | `handle`, `group` | das vollständige `query-model` |
 | `validate-sql` | `handle`, `sql` | `tables`, `links`, `predicates`, `groups` (die Zählungen des Plans) |
 | `apply-sql` | `handle`, `sql` | `tables`, `links`, `predicates`, `groups` |
-| `refresh` | `handle`, optional `rows`/`credentials` | `rowCount`, `elapsed` |
+| `refresh` | `handle`, optional `rows`/`credentials`/`sourceCredentials` und `transport`/`serverName`/`trust`/`ca` | `rowCount`, `elapsed`, `published` |
 | `export` | `handle`, `format`, optional `path`/`deterministic` | `format` + `data` (die Bytes des Exporters) oder `path` + `bytes` |
 | `write` | `handle`, `out`, optional `reproducible` | `path`, `bytes` — serialisiert das lebende Dokument |
 | `shutdown` | — | `{}`, dann beendet sich der Prozess mit 0 |
+
+Eine Aktualisierung speichert nie die Arbeitsdefinition. Eine Sitzung mit ungespeicherten Änderungen, eine mit `rows` begrenzte Aktualisierung oder eine Sitzung, die mit einer nur für die Sitzung geltenden Endpunkt- oder Transportüberschreibung geöffnet wurde, legt ihre Zeilen in einem privaten Sitzungs-Cache ab und meldet `published: false`; die Generation des gespeicherten Dokuments bleibt unberührt. Eine `rows`-Begrenzung gilt nur für diese eine Aktualisierung. Nur eine saubere Definition ohne Überschreibung veröffentlicht. `write` ist die ausdrückliche Speicherung: Sie weigert sich, eine Datei zu überschreiben, die ein anderer Prozess auf der Festplatte geändert hat, meldet eine unveränderte Speicherung ohne erneutes Schreiben des Archivs und verschiebt die Sitzung bei „Speichern unter“ auf die neue Datei. Die optionalen Transportfelder benennen eine Richtlinie für diese Sitzung; ohne eine solche gilt der dokumentierte Standard des Treibers (prefer).
 
 Die Verbindungsmethoden (`create`, `test-connection`, `connection`, `apply-connection`) nehmen ein `driver`-Token — `sqlite3` | `mysql` | `sqlserver` | `postgres` — und treiberspezifische Felder: SQLite nimmt `file`; die Server-Treiber nehmen `host`/`port`/`database` (SQL Server nimmt zudem eine optionale `server`-Instanz), plus den vorhandenen `credentials`-String (`user:password`). Sie verwenden `createDocumentAtURL:`, `MADDatabase` (connect/getTables/close) und `applyDatabaseConnection:` der Engine wieder — dieselben Aufrufe, die das Verbindungsfenster des Macs macht.
 

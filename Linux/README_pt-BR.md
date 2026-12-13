@@ -8,7 +8,7 @@ do MADFoundation); a Fase C corresponde à lista de shims da §4, e este diretó
 O build agora compila **todos os doze frameworks headless** — cada framework da tabela
 da §3 de `docs/developers/build/linux.md` mais `MADPostgres`, exceto os exclusivos de interface gráfica (`MADExplorer`, `MADBarcodes`
 e o aplicativo) — e executa suas suítes de teste dentro do
-contêiner: 130 suítes, 1.313 testes e 7 `NEED`s registrados. A cobertura
+contêiner: 131 suítes, 1.313 testes e 7 `NEED`s registrados. A cobertura
 de testes mesclada na `master` em 2026-10-10 (~100 arquivos de teste do Xcode) foi portada na
 íntegra, suíte por suíte. Nada daqui é embarcado no aplicativo iOS/macOS; a CLI — marco da
 Fase D — também compila e roda aqui (veja "A CLI roda aqui — Fase D" abaixo), e
@@ -20,6 +20,7 @@ a imagem de runtime da Fase F a executa como artefato final ("A imagem de runtim
 	./Linux/build.sh --test       run the tests in the existing image
 	./Linux/build.sh --runtime    build the runtime image (mad-cli:latest)
 	./Linux/build.sh --verify     build the runtime image, then verify the CLI in it
+	./Linux/build.sh --live       --verify, plus the three live database refreshes
 	./Linux/build.sh --probe      run only the toolchain probe, with its report
 	./Linux/build.sh --info       print clang and gnustep-config from the image
 	./Linux/build.sh --shell      interactive shell in the build image
@@ -229,7 +230,23 @@ O binário `mad` é compilado por este `CMakeLists.txt` a partir de `CLI/Source`
 	/build/mad inspect <document.mad>
 	/build/mad schema  <document.mad>
 	/build/mad query   <document.mad>
-	/build/mad refresh --credentials user:pass <document.mad>
+	printf '{"user":"USER","password":"PASS"}' | \
+		/build/mad refresh --credentials-stdin --expect-endpoint "$ENDPOINT" <document.mad>
+
+**Os comandos da Etapa 1 também rodam aqui (2026-12-12).** O mesmo binário carrega a
+superfície baseada em registro: `run`/`check`/`plan` (e os aliases `madql`), `sources
+list|show|test|schema`, `demo`, `inspect`/`describe`/`query`/`validate`/`refresh`/`result`/`export`/`write`,
+a família `credentials` e os comandos de descoberta (`help`, `version --json`, `capabilities`,
+`contract`, `completion`, `doctor`, `formats list|show`, `locales list`). O `mad run` não precisa de
+documento algum: ele vincula nomes de origem a partir de um arquivo de vinculações e executa um
+programa MADQL.
+
+O modelo de credenciais headless é o mapa de serviços e a entrada de uso único. A imagem não tem
+armazenamento de usuário nativo, então `--store user` relata o motivo estável `libsecret_absent`;
+um script fornece `--credential-map`/`--credential-dir` (ou um `CREDENTIALS_DIRECTORY` do systemd)
+para segredos de serviço armazenados, ou `--credentials-stdin`/`--password-stdin` com
+`--expect-endpoint` para uma credencial de uso único. Não há prompt em um contêiner headless, e
+nenhum segredo é aceito em argv em um comando da Etapa 1.
 
 **`export` recebeu seus formatos baseados em Foundation e renderização na Fase E (2026-10-16).** A interface de exportação (`MADReportExporting` + `MADReportExporterRegistry`, `docs/developers/cli.md` §5.3) está integrada ao `mad`, de modo que `text`, `csv`, `json`, `html`, `html-flow` e `json-report` rodam na imagem Linux e geram exatamente os mesmos bytes que a ferramenta no Mac (enquanto `pdf` informa explicitamente por que não está disponível no Linux).
 
@@ -250,13 +267,13 @@ Comparação dos formatos de dados na fixture London (`CLI/Fixtures/London.porta
 | Execução | Resultado |
 |---|---|
 | `mad inspect` em `London.mad` (exemplo legado) | v0, 6 membros, store + WAL + SHM reportados |
-| `mad inspect` em `London.portable.mad` | v1, 4 membros, `StoreContent/store.sqlite (portable)`, 41 seções / 25 elementos |
+| `mad inspect` em `London.portable.mad` | v1, 4 membros, `StoreContent/store.sqlite (portable)`, 15 seções / 18 elementos |
 | `mad schema` nas duas fixtures portáveis | idêntico à saída do Mac, byte a byte |
 | `mad query` nas mesmas fixtures | mesmo conjunto e ordem de campos do Mac |
 | `mad refresh` em `London.portable.mad` | 76 linhas, cache de linhas idêntico ao do Mac (21 colunas por nome, 76 linhas, todos os valores iguais) |
-| `mad refresh --rows 50 --credentials root:root` em `MySQL.employees.mad` | 50 linhas do MySQL 8.4 ativo (prepared statement, banco `employees`) |
-| `mad refresh --rows 20 --credentials sa:Root1@Root2` em `TDS.AdventureWorksLT2022.mad` | 20 linhas do SQL Server 2022 ativo (freetds, `AdventureWorksLT2022`) |
-| `mad refresh --rows 25 --credentials mad:mad_test_pw` em `Postgres.chinook.mad` | 25 linhas do PostgreSQL 17 ativo (libpq, `chinook`) |
+| `mad refresh --rows 50` com credenciais de uso único `root` fixadas ao endpoint em `MySQL.employees.mad` | 50 linhas do MySQL 8.4 ativo (prepared statement, banco `employees`) |
+| `mad refresh --rows 20` com credenciais de uso único `sa` fixadas ao endpoint em `TDS.AdventureWorksLT2022.mad` | 20 linhas do SQL Server 2022 ativo (freetds, `AdventureWorksLT2022`) |
+| `mad refresh --rows 25` com credenciais de uso único `mad` fixadas ao endpoint em `Postgres.chinook.mad` | 25 linhas do PostgreSQL 17 ativo (libpq, `chinook`) |
 
 **Ordem determinística de colunas no SELECT (resolvido em 2026-10-16, `docs/developers/build/linux.md` §10.1):** a ordem das colunas agora é definida pelo alias da coluna ordenado com `-compare:` em ambos os geradores de SQL, garantindo que o SQL gerado, o cache de linhas e todas as exportações coincidam em ambas as plataformas (`Linux/Tests/MADQuerySelectExpressionTests.m`).
 
@@ -293,13 +310,61 @@ A imagem é publicada automaticamente pelo CI (`.github/workflows/publish-image.
 	docker run --rm --platform linux/amd64 -v "$PWD/CLI/Fixtures":/docs:ro \
 		ghcr.io/mthomason/mad mad inspect /docs/London.portable.mad
 
-A imagem de runtime inclui `/usr/local/bin/mad`, as bibliotecas compartilhadas necessárias (GNUstep Base, libobjc2, libdispatch e libBlocksRuntime; as demais bibliotecas C estão vinculadas estaticamente no binário) e o banco de exemplo `chinook.sqlite3` em `/root/GNUstep/Library/ApplicationSupport/`.
+A imagem de runtime inclui `/usr/local/bin/mad`, as bibliotecas compartilhadas necessárias (GNUstep Base, libobjc2, libdispatch e libBlocksRuntime; as demais bibliotecas C estão vinculadas estaticamente no binário), o catálogo de mensagens em `/usr/local/share/mad/messages/Messages.json` (o registro de mensagens da CLI com os seis idiomas `en`, `zh-Hans`, `ja`, `pt-BR`, `de` e `es`, que o binário encontra por meio de `../share/mad/messages`) e o banco de exemplo `chinook.sqlite3` em `/root/GNUstep/Library/ApplicationSupport/`.
 
-**`--verify` é a verificação automatizada completa:** reconstrói a imagem de runtime e executa `Linux/verify-cli.sh` montando o repositório em modo somente leitura, validando 41 verificações ponta a ponta:
+Cada verbo roda da mesma forma:
+
+	docker run --rm -v "$PWD/docs":/docs mad-cli:latest mad schema /docs/x.mad
+	docker run --rm -v "$PWD/docs":/docs -v "$PWD/out":/out mad-cli:latest \
+		mad export /docs/x.mad --format html --out /out/x.html
+	printf '{"user":"root","password":"root"}' | docker run --rm -i \
+		-v "$PWD/CLI/Fixtures":/docs:ro mad-cli:latest \
+		mad refresh /docs/MySQL.employees.mad --credentials-stdin \
+		--expect-endpoint "$ENDPOINT" --rows 50
+
+As fixtures ativas nomeiam o servidor `mac` (`CLI/Fixtures/README.md`). Um contêiner
+não resolve esse nome de estação de trabalho, então uma execução ativa manual substitui o
+endpoint com `--host`, `--port` e `--database`; a verificação ativa abaixo faz isso por
+você. O cache de atualização é gravado em
+`/root/GNUstep/Library/Caches` dentro do contêiner, então ele não sobrevive a
+`--rm`; `export` atualiza o próprio documento, então isso não é um problema. Adicione
+um volume se um cache precisar persistir entre execuções. A imagem executa como root; uma
+execução com `--user` precisa do banco de dados de exemplo (e de qualquer documento) no
+diretório Application Support do próprio usuário.
+
+**`--verify` é a verificação repetível.** Ela reconstrói a imagem de runtime e executa `Linux/verify-cli.sh` nela com o repositório montado somente para leitura: os verbos de relatório, cada formato de exportação contra seu digest fixado, a verificação estrutural do `pdf`, os bytes do gravador `--reproducible`, os códigos de saída, a própria forma da imagem (sem clang, cmake, git ou árvore de compilação) e a suíte da superfície de comandos da Etapa 1 (`CLI/Tests/run-cli-tests.sh`, executada com o `mad` instalado e o catálogo de mensagens instalado). O script sai com código diferente de zero em qualquer falha.
 
 	./Linux/build.sh --verify
 	...
-	MADVERIFY 41 passed, 0 failed
+	MADVERIFY 47 passed, 0 failed
+
+`--live` adiciona as atualizações do MySQL, TDS e PostgreSQL (50, 20 e 25 linhas), cada
+uma com credenciais de uso único fixadas ao endpoint substituído, além de duas verificações
+de que um banco de dados inválido e um host inalcançável chegam à conexão. Inicie
+primeiro os três contêineres de teste (`docs/project/build/DEVELOPER.md` tem seus scripts
+e logins):
+
+	MADMySQL/TestDatabase/mysql-test-db.sh up
+	MADTdsClient/TestDatabase/sqlserver-test-db.sh up
+	MADPostgres/TestDatabase/postgres-test-db.sh up
+
+Depois execute:
+
+	./Linux/build.sh --live
+	...
+	MADVERIFY 52 passed, 0 failed
+
+`--live` compila a imagem de runtime, cria a rede Docker definida pelo usuário `mad-live`
+(ou a reutiliza), conecta `mad-mysql`, `mad-postgres` e `mad-mssql` a ela, e executa o
+script de verificação em um contêiner de runtime nessa rede. Os contêineres respondem
+por nome em suas próprias portas (`mad-mysql:3306`, `mad-postgres:5432`,
+`mad-mssql:1433`), então nada depende do hostname de uma estação de trabalho nem de
+portas publicadas no host. Cada verificação substitui o endpoint armazenado do documento
+e fixa a credencial ao digest do endpoint substituído; os documentos salvos ficam
+intactos. Os nomes dos contêineres, hosts, portas, nomes de banco de dados e logins
+sintéticos podem ser substituídos com `MAD_LIVE_MYSQL_*`, `MAD_LIVE_PG_*` e
+`MAD_LIVE_TDS_*` (e `MAD_LIVE_NETWORK`); o script interno também aceita os nomes usuais
+`MAD_MYSQL_TEST_*`, `MAD_PG_TEST_*` e `MAD_TDS_TEST_*` se for executado manualmente.
 
 ## O que ainda não é feito aqui
 

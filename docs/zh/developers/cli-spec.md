@@ -7,12 +7,26 @@ lang: zh-CN
 
 # `mad` 命令接口（草稿）
 
-**草稿——尚未发布。** 这是一份工作设计草稿，不是对已发布二进制的描述。它是
-[`madql-spec.md`](madql-spec.html) 的配套文件；本文件负责命令接口面、进程契约、凭据、
-输出封装和平台适配器，MADQL 负责查询定义文本。基线是 `a84df882f` 处的 `master`
-（引擎 9.1，构建 `r5260`）。§1 中的已实现行为是通过从该提交构建并运行 CLI
-重新核对的；§12 记录了执行了什么、从源码读取了什么。Linux 和 Windows 的结论
-来自签入的构建记录和源码，而非本次评审中的运行。
+**状态（2026-12-12）。** Stage 1 发布了本草稿的一个子集。下表记录里程碑状态；
+后续的提案文本作为设计记录保留。已发布的命令接口面、选项和输出记录在
+[`cli.md`](cli.html) 中。
+
+| 里程碑 | 状态 | 交付内容 |
+|---|---|---|
+| M1a 发现与操作 | **已发布** | `version` 新增内容，`inspect`/`describe`/`query`/`refresh`/`result` JSON，凭据，`result` 和代固定 |
+| M1b 独立 MADQL | **已发布** | `run`/`check`/`plan`（`madql` 别名）、`sources list/show/test/schema`、`demo` |
+| M1b 现有文档查询文本 | 提议 | `madql emit`、`madql apply`、`madql save` |
+| M2 以文本创作 | 提议 | `create`、`layout check/apply`、组合动词 |
+| M3 原生 macOS CLI | **已发布** | `Mac/build.sh --cli`、`--install-cli DIR`、`MAD Designer.app` 中的二进制 |
+| M3 iOS 适配器 | 提议 | App Intent / Shortcuts 文档操作 |
+| 凭据 | **已发布** | 配置、绑定、Keychain、Credential Manager、服务映射、一次性输入、端点固定 |
+| 代 | **已发布** | `generation.json` 收据、`--generation`、`--cached`、`--max-age-seconds` |
+| 刷新端点覆盖 | **已发布** | `--source`/`--host`/`--port`/`--database` 描述一次一次性连接；已保存的凭据在端点不匹配时仍会失败关闭 |
+| 布局、组合、作业、shell、MCP | 提议 | `layout`、`compose`、`job`、`shell`、`mcp` |
+
+§1、§8 和 §12 中的度量描述的是 Stage 1 之前的基线（`a84df882f`）；当它们说
+不存在原生 macOS CLI 或不存在独立 MADQL 运行时，上表和 [`cli.md`](cli.html)
+取代它们。提案文本未被重写。
 
 下文每一项主张都标记为**已实现**、**提议**或**待定**。
 

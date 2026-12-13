@@ -35,13 +35,18 @@ static NSString * const MADDocumentStoreFileName			= @"store.sqlite";
 
 @implementation MADDocumentStore
 
-+ (instancetype)storeForDocumentURL:(NSURL *)documentURL {
++ (instancetype)storeForDocumentURL:(NSURL *)documentURL gutsURL:(NSURL *)gutsURL {
 	MADDocumentStore *store = [[self alloc] init];
 	store.documentURL = documentURL;
-	store.gutsURL = [MADURLFactory newURLDocumentArchiveForFileURL: documentURL
-														 extension: MADFileExtentionMobleApplicationDocumentArchive];
-	store.metadataURL = [store.gutsURL URLByAppendingPathComponent: @"meta.plist"];
+	store.gutsURL = gutsURL;
+	store.metadataURL = [gutsURL URLByAppendingPathComponent: @"meta.plist"];
 	return store;
+}
+
++ (instancetype)storeForDocumentURL:(NSURL *)documentURL {
+	return [self storeForDocumentURL: documentURL
+							 gutsURL: [MADURLFactory newURLDocumentArchiveForFileURL: documentURL
+																		 extension: MADFileExtentionMobleApplicationDocumentArchive]];
 }
 
 - (NSURL *)portableStoreURL {

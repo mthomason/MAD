@@ -110,9 +110,22 @@ public sealed class CompositionNodeReportsTests
             await document.AdoptAsync(created, mad);
             Assert.True(await document.RefreshAsync(), document.ErrorText);
 
+            // The engine's own answer for the leaf, before the viewer presents it.
+            var direct = await engine.NodeResultAsync(created.Handle, child);
+            Assert.Equal(3, direct.RowCount);
+
+            // Materializing the leaf's bands and setting the paper are the two calls
+            // the viewer makes before it reads the node; neither may stale the result.
+            await engine.LayoutModelAsync(created.Handle, child);
+            var afterLayout = await engine.NodeResultAsync(created.Handle, child);
+            Assert.Equal(3, afterLayout.RowCount);
+            await engine.SetPaperSizeAsync(created.Handle, (int)PaperSize.Letter);
+            var afterPaper = await engine.NodeResultAsync(created.Handle, child);
+            Assert.Equal(3, afterPaper.RowCount);
+
             await document.SelectQueryAsync(child);
 
-            Assert.True(document.Viewer.IsRowGrid);
+            Assert.True(document.Viewer.IsRowGrid, document.Viewer.StatusText);
             Assert.Null(document.Viewer.PreviewHtml);
             Assert.NotNull(document.Viewer.NodeRows);
             Assert.Equal(3, document.Viewer.NodeRows!.Count);
@@ -121,7 +134,7 @@ public sealed class CompositionNodeReportsTests
 
             // The Result, also layout-less after a convert from a layout-less report, grids too.
             await document.SelectQueryAsync(root);
-            Assert.True(document.Viewer.IsRowGrid);
+            Assert.True(document.Viewer.IsRowGrid, document.Viewer.StatusText);
             Assert.Equal(3, document.Viewer.NodeRows!.Count);
         }
         finally

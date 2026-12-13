@@ -480,8 +480,8 @@ non-composing leaf's** connection (`driver`, `file` or `host`/`port`/`database`
 [/`server`], `requiresCredentials`, `usernameHint`, `connectionString`); a Linux
 script, `mad-action` client or other headless caller reads that and supplies the
 passwords itself. The macOS and Windows apps are the prompters; the headless image
-ships neither a prompt nor Apple's Keychain, and the CLI's `--no-keychain` is the
-default. `Linux/verify-cli.sh --live` refreshes the cross-database sample through
+ships neither a prompt nor Apple's Keychain, so one-use stdin, a service map or an
+explicit credential map is the only credential mode there. `Linux/verify-cli.sh --live` refreshes the cross-database sample through
 `mad serve` when the three containers are reachable and the sample passwords are in
 `MAD_MYSQL_SAMPLE_PASSWORD`, `MAD_PG_SAMPLE_PASSWORD` and
 `MAD_TDS_SAMPLE_PASSWORD`; otherwise that check prints SKIP.
@@ -638,11 +638,11 @@ message and charset files, and `chinook.sqlite3` at the app-support path; it
 leaves the compiler, sources, tests, headers and static archives behind. It is
 283 MB on disk (66.5 MB compressed) against the 6.65 GB build image.
 `./Linux/build.sh --runtime` builds it, and `--verify` runs
-`Linux/verify-cli.sh` inside it: 30 checks — the six verbs, every offline
-format's pinned digest, `pdf`'s refusal, the reproducible writer's bytes, the
-exit codes, and the image's own shape (no clang, cmake, git or build tree).
-Green 2026-10-17; `--live` adds the MySQL and TDS refreshes (32/32). The suite
-also gained a `RESOURCE_LOCK` between the two test binaries that share the
+`Linux/verify-cli.sh` inside it: the six legacy verbs, every offline format's
+pinned digest, `pdf`'s structural check, the reproducible writer's bytes, the
+exit codes, the image's own shape (no clang, cmake, git or build tree), and the
+Stage 1 command-surface suite. `--live` adds the MySQL and TDS refreshes. The
+suite also gained a `RESOURCE_LOCK` between the two test binaries that share the
 London fixture and sample database — ctest's parallelism had made that pair
 fail intermittently (35 consecutive green parallel runs after the lock).
 
@@ -659,6 +659,31 @@ the commit, commit count, and dirty flag the host passes as Docker build args
 (the context excludes `.git`). `mad version` therefore reports the engine
 version, revision, and source commit instead of null, and `Linux/verify-cli.sh`
 asserts it so a release image cannot regress to "unknown".
+
+**Stage 1 CLI (2026-12-12).** `Linux/CMakeLists.txt` now installs the message
+registry with the binary: `CLI/Resources/Messages.json` goes to
+`share/mad/messages/Messages.json`, which is
+`/usr/local/share/mad/messages/Messages.json` in the runtime image. The binary
+finds it through `../share/mad/messages`, so `--locale` and `locales list` work
+in the container without an environment variable.
+
+The installed binary carries the registry-based surface: `run`/`check`/`plan`
+(and the `madql` aliases), `sources list|show|test|schema`, `demo`,
+`inspect`/`describe`/`query`/`validate`/`refresh`/`result`/`export`/`write`,
+the `credentials` family, and the discovery commands (`help`, `version --json`,
+`capabilities`, `contract`, `completion`, `doctor`, `formats list|show`,
+`locales list`). `mad run` needs no document: a bindings file supplies the
+non-secret endpoints and a MADQL program supplies the query.
+
+The headless credential story is the service map and one-use input; the image has
+no native user store, so `--store user` reports `libsecret_absent`. A service map
+(`--credential-map` plus `--credential-dir`, or a systemd
+`CREDENTIALS_DIRECTORY`) reads operator-provisioned secret envelopes, and
+`--credentials-stdin`/`--password-stdin` with `--expect-endpoint` supplies a
+one-use credential. `Linux/verify-cli.sh` runs the Stage 1 process suite
+(`CLI/Tests/run-cli-tests.sh`) against the installed `mad`, with
+`MAD_CLI_MESSAGES` set to the installed catalog, after its existing digest,
+writer and exit-code checks.
 
 ## 10. Decisions for the user
 

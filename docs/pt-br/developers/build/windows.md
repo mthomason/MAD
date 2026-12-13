@@ -306,6 +306,35 @@ ou neutras em bytes no Linux; a CI Linux e as suítes Apple são os portões):
   constantes de formato de documento diretamente, para que um processo que vincule apenas Sqlite3 ainda possa
   mapear um `driverID` armazenado para um tipo. (A Fase 3b removeu essa proteção — veja §6c.)
 
+### 6b.3 A CLI da Etapa 1 (2026-12-12)
+
+O `build.ps1` percorre `CLI/Source` recursivamente (`Core/`, `Commands/`, `Credentials/`,
+`Output/`) e compila cada `.m` em `mad.exe`, então o binário carrega toda a
+superfície baseada em registro: `run`/`check`/`plan` e os aliases `madql`, `sources
+list|show|test|schema`, `demo`, as operações de relatório, a família `credentials`
+e os comandos de descoberta. A compilação copia `CLI/Resources/Messages.json` para
+`Resources/Messages.json` ao lado de `mad.exe`; a busca padrão da CLI o encontra
+ali, então `--locale`, `locales list` e a ajuda traduzida funcionam sem uma
+variável de ambiente.
+
+O provedor de credenciais é `MADWindowsCredentialProvider`, construído sobre o Gerenciador de
+Credenciais do Win32 (`CredReadW`/`CredWriteW`/`CredDeleteW`): cada versão de perfil
+é um item `CRED_TYPE_GENERIC` chamado `MAD/v2/<profile>/<version>`, com o envelope
+de segredo no blob e uma verificação de 2.560 bytes no envelope codificado. `--store user`
+o seleciona. `--credential-map` mais `--credential-dir` seleciona o mapa de serviços
+somente leitura, e `--credentials-stdin`/`--password-stdin` com `--expect-endpoint` fornece
+uma credencial de uso único. O `--prompt` interativo não está implementado nesta compilação e
+relata que um mapa de serviços deve ser usado.
+
+**Entrega de verificação.** A verificação nativa no Windows da Etapa 1 ainda precisa da
+estação de trabalho: `Windows/Engine/build.ps1` compila os frameworks e o `mad.exe` e executa
+as suítes portadas mais o teste rápido, e a suíte de processos da CLI precisa ser executada
+contra esse binário como parte da mesma entrega. O `.github/workflows/windows.yml` hospedado
+não compila esta revisão: ele testa o cliente .NET e o aplicativo contra o ativo pré-compilado
+`mad-windows-x64.zip` anexado à versão `v0.8.0`, que antecede a Etapa 1, e seu portão de
+capacidades verifica apenas `query-composition`. Não leia uma execução hospedada verde como uma
+verificação da Etapa 1 no Windows.
+
 ## 6c. Fase 3b — os drivers, o BDHost e os fixtures ativos
 
 A Fase 3b adiciona os quatro drivers de banco de dados e as bibliotecas C que eles vinculam:
@@ -330,7 +359,7 @@ A Fase 3b adiciona os quatro drivers de banco de dados e as bibliotecas C que el
   `err_handler` global colide com o de `MADDatabaseSQLServer.m`). A proteção `+Identifier:` da Fase 3a
   é removida — a busca no registro funciona com os quatro drivers vinculados,
   fixada por `MADDatabaseDriverDispatchTests` (9/9).
-* **Inventário de testes** — **130 suítes, 1,313 testes (incluindo o teste rápido), 6 necessidades, 5 ignorados
+* **Inventário de testes** — **131 suítes, 1,400 testes (incluindo o teste rápido), 6 necessidades, 5 ignorados
   (48 quando os contêineres ativos não estão em execução), 0 falhas** (o incremento de código de barras
   adicionou `MADBarcodesTests` e `MADBarcodeExportTests`; o fechamento de imagem adicionou
   `MADImageElementTests` e `MADImageExportTests`). Suítes ativas contra os contêineres locais
@@ -339,7 +368,9 @@ A Fase 3b adiciona os quatro drivers de banco de dados e as bibliotecas C que el
 
 ## 6d. Fase 4 — o contrato de processo JSON por stdio
 
-A Fase 4 adiciona `mad serve`, a fronteira de processo de longa duração que o shell WPF usará. Ele
+A Fase 4 adiciona `mad serve`, a fronteira de processo de longa duração que o shell WPF usará.
+A versão 2 do protocolo adiciona o membro `published` da atualização e a regra de que uma atualização
+nunca salva; uma sessão com edições não salvas ou substituída é uma pré-visualização. Ele
 lê JSON delimitado por novas linhas na entrada padrão e grava uma resposta JSON delimitada por nova linha
 por requisição na saída padrão; os diagnósticos ficam na saída de erro padrão, para que os dois nunca se misturem. A forma de transmissão reutiliza o contrato JSON existente do projeto em vez de
 inventar um paralelo.
@@ -362,7 +393,7 @@ método desconhecido, um parâmetro ausente e uma exceção inesperada da engine
 
 | método | params | resultado |
 |---|---|---|
-| `open` | `path`, `host`/`port`/`database` opcionais | `handle`, `filename`, `driver` |
+| `open` | `path`, `host`/`port`/`database` opcionais e `transport`/`serverName`/`trust`/`ca` | `handle`, `filename`, `driver` |
 | `create` | `path`, `driver` + campos de conexão, `credentials` opcionais | `handle`, `filename`, `driver` (o documento criado) |
 | `test-connection` | `driver` + campos de conexão, `credentials` opcionais | `tableCount` |
 | `describe` | `handle` | `driver`, `columns` (chave/nome/tabela/tipo), `tables` (nome + campos) |
@@ -382,10 +413,12 @@ método desconhecido, um parâmetro ausente e uma exceção inesperada da engine
 | `remove-group` | `handle`, `group` | o `query-model` completo |
 | `validate-sql` | `handle`, `sql` | `tables`, `links`, `predicates`, `groups` (as contagens do plano) |
 | `apply-sql` | `handle`, `sql` | `tables`, `links`, `predicates`, `groups` |
-| `refresh` | `handle`, `rows`/`credentials` opcionais | `rowCount`, `elapsed` |
+| `refresh` | `handle`, `rows`/`credentials`/`sourceCredentials` opcionais e `transport`/`serverName`/`trust`/`ca` | `rowCount`, `elapsed`, `published` |
 | `export` | `handle`, `format`, `path`/`deterministic` opcionais | `format` + `data` (os bytes do exportador) ou `path` + `bytes` |
 | `write` | `handle`, `out`, `reproducible` opcionais | `path`, `bytes` — serializa o documento ativo |
 | `shutdown` | — | `{}`, depois o processo sai com 0 |
+
+Uma atualização nunca salva a definição de trabalho. Uma sessão com edições não salvas, uma atualização limitada com `rows`, ou uma aberta com uma substituição de endpoint ou de transporte somente da sessão, prepara suas linhas em um cache de sessão privado e relata `published: false`; a geração do documento salvo fica intacta. Um limite de `rows` se aplica somente àquela atualização. Só uma definição limpa, sem substituição, publica. `write` é a gravação explícita: ele recusa sobrescrever um arquivo que outro processo alterou no disco, relata uma gravação inalterada sem regravar o arquivo, e move a sessão para o novo arquivo em Save As. Os campos de transporte opcionais nomeiam uma política para esta sessão; sem um, o padrão documentado do driver (prefer) se aplica.
 
 Os métodos de conexão (`create`, `test-connection`, `connection`, `apply-connection`)
 recebem um token `driver` — `sqlite3` | `mysql` | `sqlserver` | `postgres` — e

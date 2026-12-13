@@ -172,6 +172,8 @@
 	XCTAssertEqualObjects([db newSafeIdentifier:@"sales.orders"], @"\"sales\".\"orders\"");
 	XCTAssertEqualObjects([MADDatabasePostgres newSafeIdentifier:@"sales..orders"], @"\"sales\".\"orders\"");
 	XCTAssertEqualObjects([MADDatabasePostgres newSafeIdentifier:@""], @"");
+	XCTAssertEqualObjects([MADDatabasePostgres newSafeFieldIdentifier:@"order.total"], @"\"order.total\"");
+	XCTAssertEqualObjects([db newSafeFieldIdentifier:@"order.total"], @"\"order.total\"");
 	XCTAssertEqualObjects([MADDatabasePostgres newSafeIdentifier:nil], @"");
 }
 
@@ -186,6 +188,8 @@
 						  @"\"sales\".\"orders\".\"total\"");
 	XCTAssertEqualObjects([db queryKey:@"total" table:@"sales.orders"],
 						  @"\"sales\".\"orders\".\"total\"");
+	XCTAssertEqualObjects([db queryKey:@"a.b" table:@"Artist"],
+						  @"\"Artist\".\"a.b\"");
 }
 
 - (void)testSafeLiteralQuotingOffline {
@@ -290,26 +294,22 @@
 	XCTAssertEqualObjects([MADDatabasePostgres objectValueForCString:"NaN" isNull:NO dataType:MADDataTypeDecimal],
 						  [NSNull null]);
 
-	NSDateComponents *dateVal = [MADDatabasePostgres objectValueForCString:"2026-10-28" isNull:NO dataType:MADDataTypeDate];
-	XCTAssertTrue([dateVal isKindOfClass:[NSDateComponents class]]);
-	XCTAssertEqual(dateVal.year, 2026);
-	XCTAssertEqual(dateVal.month, 10);
-	XCTAssertEqual(dateVal.day, 28);
-
-	NSDateComponents *timeVal = [MADDatabasePostgres objectValueForCString:"14:35:20" isNull:NO dataType:MADDataTypeTime];
-	XCTAssertTrue([timeVal isKindOfClass:[NSDateComponents class]]);
-	XCTAssertEqual(timeVal.hour, 14);
-	XCTAssertEqual(timeVal.minute, 35);
-	XCTAssertEqual(timeVal.second, 20);
-
-	NSDateComponents *tsVal = [MADDatabasePostgres objectValueForCString:"2026-10-28 14:35:20" isNull:NO dataType:MADDataTypeDateTime];
-	XCTAssertTrue([tsVal isKindOfClass:[NSDateComponents class]]);
-	XCTAssertEqual(tsVal.year, 2026);
-	XCTAssertEqual(tsVal.month, 10);
-	XCTAssertEqual(tsVal.day, 28);
-	XCTAssertEqual(tsVal.hour, 14);
-	XCTAssertEqual(tsVal.minute, 35);
-	XCTAssertEqual(tsVal.second, 20);
+	// Temporal values stay as the server printed them: a calendar component
+	// cannot carry fractional seconds or a UTC offset without losing one.
+	XCTAssertEqualObjects([MADDatabasePostgres objectValueForCString:"2026-10-28" isNull:NO dataType:MADDataTypeDate],
+						  @"2026-10-28");
+	XCTAssertEqualObjects([MADDatabasePostgres objectValueForCString:"14:35:20.123456" isNull:NO dataType:MADDataTypeTime],
+						  @"14:35:20.123456");
+	XCTAssertEqualObjects([MADDatabasePostgres objectValueForCString:"14:35:20.123456+05:30" isNull:NO dataType:MADDataTypeTime],
+						  @"14:35:20.123456+05:30");
+	XCTAssertEqualObjects([MADDatabasePostgres objectValueForCString:"14:35:20+05" isNull:NO dataType:MADDataTypeTime],
+						  @"14:35:20+05:00");
+	XCTAssertEqualObjects([MADDatabasePostgres objectValueForCString:"2026-10-28 14:35:20.123456" isNull:NO dataType:MADDataTypeDateTime],
+						  @"2026-10-28T14:35:20.123456");
+	XCTAssertEqualObjects([MADDatabasePostgres objectValueForCString:"2026-10-28 14:35:20.123456+00" isNull:NO dataType:MADDataTypeDateTime],
+						  @"2026-10-28T14:35:20.123456+00:00");
+	XCTAssertEqualObjects([MADDatabasePostgres objectValueForCString:"2026-10-28 14:35:20.123456-0530" isNull:NO dataType:MADDataTypeDateTime],
+						  @"2026-10-28T14:35:20.123456-05:30");
 
 	NSData *blobVal = [MADDatabasePostgres objectValueForCString:"\\x48656c6c6f" isNull:NO dataType:MADDataTypeBlob];
 	XCTAssertEqualObjects(blobVal, [@"Hello" dataUsingEncoding:NSUTF8StringEncoding]);

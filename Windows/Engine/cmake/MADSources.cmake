@@ -1,9 +1,9 @@
 # Copyright © 2012-2026 Michael Thomason. SPDX-License-Identifier: MIT
 
-# The MAD subset the Linux build compiles (docs/developers/build/linux.md §9): 172 of the 200
+# The MAD subset the Linux build compiles (docs/developers/build/linux.md §9): 188 of the 214
 # implementation files under MAD/Source -- the data, model, store, query and
 # archive side, and since Phase E the render half (the formatter, the page walk,
-# the element family and the shared render reads).  The 28 that stay on Apple
+# the element family and the shared render reads).  The 26 that stay on Apple
 # fall in four groups, each named below.  Keep this list in step with
 # docs/developers/build/linux.md §4 and §5.2.
 #
@@ -97,6 +97,13 @@ set(MAD_SOURCES
 	"${SOURCE_DIR}/MADQueryDefinitionSort.m"
 	"${SOURCE_DIR}/MADQueryDefinitionTable.m"
 	"${SOURCE_DIR}/MADQueryFull.m"
+	"${SOURCE_DIR}/MADQL/MADQLProgram.m"
+	"${SOURCE_DIR}/MADQL/MADQLError.m"
+	"${SOURCE_DIR}/MADQL/MADQLSource.m"
+	"${SOURCE_DIR}/MADQL/MADQLCheck.m"
+	"${SOURCE_DIR}/MADQL/MADQLPlan.m"
+	"${SOURCE_DIR}/MADQL/MADQLExecutor.m"
+	"${SOURCE_DIR}/MADQL/MADQueryResult.m"
 	"${SOURCE_DIR}/MADQueryFullTableEnumerator.m"
 	"${SOURCE_DIR}/MADQueryMaxFieldLength.m"
 	"${SOURCE_DIR}/MADQueryPredicate.m"

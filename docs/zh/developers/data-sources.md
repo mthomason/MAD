@@ -54,7 +54,7 @@ MAD 从 `driverID`、`host`、`port`、`server` 和 `dbname` 重建活动连接�
 
 “两个写入器”指 `-[RptqDocument storeDatabaseConnectionDefination:forManagedObjectContext:]`（`MAD/Source/rptq/RptqDocument+Extras.m:376`）和 `-[MADHeadlessDocument applyDatabaseConnection:toDatabase:]`（`MAD/Source/MADHeadlessDocument.m:462`）。创建写入器从驱动类设置 `databaseDriverType`；重连写入器更新 `driverID` 和枚举，但保留过时的文本字段。因此文本字段仅用于显示，`driverID` 才是契约。
 
-这些类别不可互换。界面字段是连接表上的控件；只有当写入器将其复制到上面的行中时，它才会被序列化。内存属性是为一次运行构建的 `MADDatabaseConnection` 上的值。运行时参数是传递给引擎的标志或每源映射（`--host`、`--credentials`、`sourceCredentials`）。操作系统凭据存储条目是钥匙串或凭据管理器中的项目，以序列化连接为键，从不属于 `.mad`。表只记录序列化的列；§2.7 中的运行时记录其余部分。
+这些类别不可互换。界面字段是连接表上的控件；只有当写入器将其复制到上面的行中时，它才会被序列化。内存属性是为一次运行构建的 `MADDatabaseConnection` 上的值。运行时参数是传递给引擎的标志或每源映射（`--host`、`--credentials-stdin`、`--password-stdin`、`sourceCredentials`）。操作系统凭据存储条目是钥匙串或凭据管理器中的项目，以序列化连接为键，从不属于 `.mad`。表只记录序列化的列；§2.7 中的运行时记录其余部分。
 
 ### 2.3 驱动标识
 
@@ -119,10 +119,15 @@ SQLite 是文件，不是服务器。驱动只消费一个值：解析后的文�
 | --- | --- | --- | --- |
 | macOS 和 iOS 应用 | Apple 钥匙串通用密码；用户名为服务 `u:<key>`，密码为服务 `p:<key>`；账户为 `Client Database Username` 或 `Client Database Password` | `connectionString`；macOS 还会尝试存储的 `key` 和驱动标识符 | iOS 提示输入；macOS 报告错误并提示 |
 | Windows 应用 | Windows 凭据管理器通用凭据；目标为 `MAD/<driver>:<host>:<port>/<database>` | 该目标，例如 `MAD/mysql:127.0.0.1:13306/employees` | 应用会为组合源提示输入；连接窗口提供普通报表的凭据 |
-| Linux 或 Windows 上的 `mad` 和 `mad serve` | 无 | 不适用 | 调用方必须提供秘密；刷新失败 |
+| `mad` CLI（Stage 1） | 原生：macOS 使用 Apple 钥匙串，Windows 使用 Windows 凭据管理器；Linux 没有原生存储。服务映射：只读信封文件。 | 原生：索引中的配置文件 ID 和版本。服务映射：配置文件的 `secretRef`。 | 仅当有效端点与绑定和配置文件匹配时才释放；否则刷新在连接前失败。 |
+| `mad serve` | 无；调用方按请求提供秘密。 | 不适用。 | 刷新失败并指明源。 |
 | 文档自身的会话 | 内存中的 `MADCredential`，按连接字符串或查询标识符键控 | 不持久化 | 不适用 |
 
-钥匙串名称是 `MADKeyChainUsernameAccountDesc` 和 `MADKeyChainPasswordAccountDesc`，服务位于 `MADFoundation/Source/MADKeyChain.m:30`（`u:` 和 `p:` 前缀）。Windows 存储是 `WindowsCredentialStore`（`Windows/App/Mad.Designer.Windows/Infrastructure/WindowsCredentialStore.cs:10`），它对目标以 `MAD/` 开头的通用凭据调用 `CredRead`、`CredWrite` 和 `CredDelete`。Windows 目标使用 `serve` 的线协议标记（`mysql`、`sqlserver`、`postgres`），而不是存储的 `driverID`（`MySQL`、`TDS`、`PostgreSQL`）。当前的 Windows 目标省略了 SQL Server 实例（`server`）；Apple 的 `connectionString` 包含它。这两个名称不可互换，也都不属于 `.mad` 格式。
+Stage 1 CLI 不保存明文密码数据库。原生配置文件记录规范化端点和秘密版本；绑定记录存储作用域、类型、规范路径、源键和预期端点。秘密信封保存在钥匙串或凭据管理器中，绝不在索引中。Linux 不编译原生提供程序（`--store user` 报告 `libsecret_absent`），因此无头路径是服务映射和一次性输入。已保存的凭据仅在有效端点仍与绑定和配置文件匹配时才释放。`--credentials USER:PASS` 已随旧版分发器移除；密码从不在 argv 中被接受。
+
+CLI 的原生提供程序使用自己的命名空间：钥匙串服务 `com.everydayapps.mad.cli`，账户 `<profileId>/<versionId>`；凭据管理器目标 `MAD/v2/<profile>/<version>`。下面描述的应用存储是独立的。
+
+应用的钥匙串名称是 `MADKeyChainUsernameAccountDesc` 和 `MADKeyChainPasswordAccountDesc`，其服务位于 `MADFoundation/Source/MADKeyChain.m:30`（`u:` 和 `p:` 前缀）。应用的 Windows 存储是 `WindowsCredentialStore`（`Windows/App/Mad.Designer.Windows/Infrastructure/WindowsCredentialStore.cs:10`），它对目标以 `MAD/` 开头的通用凭据调用 `CredRead`、`CredWrite` 和 `CredDelete`。Windows 目标使用 `serve` 的线协议标记（`mysql`、`sqlserver`、`postgres`），而不是存储的 `driverID`（`MySQL`、`TDS`、`PostgreSQL`）。当前的 Windows 目标省略了 SQL Server 实例（`server`）；Apple 的 `connectionString` 包含它。这两个名称不可互换，也都不属于 `.mad` 格式。
 
 `RptqDatabaseCredentals.domain` 是文档可以携带的唯一账户信息。它是非秘密用户名提示：示例文档在那里存储 `root`、`mad` 和 `sa`，`document-info` 将其公开为 `usernameHint`，Windows 连接表会预填它。它从不是密码，也从不作为查找键。
 
@@ -211,66 +216,34 @@ SQLite 是文件，不是服务器。驱动只消费一个值：解析后的文�
 
 保证正是基于路径的：不同的规范路径无法选中同一条目。写入同一路径、具有相同查询标识符和相同端点的替换报表可以选中它，因为绑定不携带文档 UUID。在同一路径上用新报表覆盖旧报表会有意复用绑定；如果其查询 2 指向同一端点，它会继承该凭据。如果不希望如此，请在新路径下配置新报表，或在部署前删除绑定。如果需要在移动时保持稳定或按内容标识绑定，向 `.mad` 添加文档 UUID 是考虑格式更改的确切原因；本契约不要求这样做。
 
-**下一版本：** 单次 CLI 获得一个配置命令和一个凭据文件。该命令读取源的存储字段，按驱动规则规范化端点，并写入绑定。文件记录规范化后的端点；它从不只保存查询标识符。
-
-```json
-{
-  "reports": {
-    "/srv/reports/ledger.mad": {
-      "2": {
-        "endpoint": {
-          "driver": "mysql",
-          "host": "accounting-prod.example.com",
-          "port": 3306,
-          "database": "ledger"
-        },
-        "credential": "report_reader:s3cret-one"
-      },
-      "3": {
-        "endpoint": {
-          "driver": "postgres",
-          "host": "warehouse.example.com",
-          "port": 5432,
-          "database": "analytics"
-        },
-        "credential": "warehouse_reader:s3cret-two"
-      },
-      "4": {
-        "endpoint": {
-          "driver": "mysql",
-          "host": "accounting-prod.example.com",
-          "port": 3306,
-          "database": "ledger"
-        },
-        "credential": "auditor:s3cret-three"
-      }
-    }
-  }
-}
-```
+**已于 Stage 1 实现。** 单次 CLI 配置一个服务映射和一个秘密信封目录，并在打开连接之前解析该映射。`mad credentials template --bindings SOURCES.json --out MAP.json` 写出禁用的配置、绑定和端点摘要；操作者在 `--credential-dir` 中填写信封并启用这些配置。该映射从不包含秘密。`mad credentials list` 和 `mad credentials check` 在不解锁的情况下显示绑定状态，`mad credentials add` 在操作系统存储中创建一个本机配置。
 
 ```sh
-mad credentials add --file /etc/mad/credentials.json /srv/reports/ledger.mad --source 2 --credentials report_reader:s3cret-one
-mad credentials add --file /etc/mad/credentials.json /srv/reports/ledger.mad --source 3 --credentials warehouse_reader:s3cret-two
-mad credentials add --file /etc/mad/credentials.json /srv/reports/ledger.mad --source 4 --credentials auditor:s3cret-three
-mad refresh --credentials-file /etc/mad/credentials.json /srv/reports/ledger.mad
+mad credentials template --bindings sources.json --out credentials.json --json
+mad run balance.madql --bindings sources.json \
+    --credential-map credentials.json --credential-dir /run/secrets
 ```
 
-该文件携带秘密：**MUST** 为 0600 模式，并由运行刷新的账户拥有。
+对于单个有人值守的运行，`--prompt` 从控制终端读取用户名和隐藏密码。对于自动化，重定向的一次性输入还需要端点固定：
+
+```sh
+printf '%s' "$PASSWORD" | mad refresh report.mad --user report_reader \
+    --password-stdin --expect-endpoint "$ENDPOINT_SHA256"
+```
+
+有效端点的摘要覆盖驱动、主机、端口、数据库、实例、认证类型、传输模式、服务器名称、信任策略，以及（当指定时）CA 证书包的内容。秘密信封重复该摘要；端点或信任锚发生变化时，会在释放秘密之前失败关闭。
 
 刷新时，对每个需要凭据的叶源：
 
 1. 计算报表的规范绝对路径和源的查询标识符。
 2. 查找绑定。如果不存在，在连接前失败并命名源。
-3. 对源字段应用运行时覆盖（`--host`、`--port`、`--database`），然后按驱动规则规范化有效端点：修剪主机，将 DNS 名称或实例名称转为小写，将端口 0 解析为驱动默认值，保留数据库字符串，并包含 SQL Server 实例。
+3. 对源字段应用运行时覆盖（`--host`、`--port`、`--database`），然后按驱动规则规范化有效端点：修剪主机，将 DNS 名称或实例名称转为小写，将端口 0 解析为驱动默认值，保留数据库字符串，包含 SQL Server 实例，并在指定时包含 CA 证书包摘要。
 4. 将有效端点与绑定的存储端点比较。如果任何字段不同，在连接前失败，命名源和两个端点，并且不释放凭据。
 5. 如果匹配，释放该源的凭据。同一端点上的两个源可以持有不同账户，因为每个都有自己的报表/查询绑定。
 
-轮换密码会编辑现有绑定中的凭据；预期端点不变。端点更改后重新配置会捕获新端点和新的秘密。
+轮换密码会编辑现有绑定中的凭据；预期端点不变。端点或信任锚更改后重新配置会捕获新端点和新的秘密。
 
-`mad serve` 的 `sourceCredentials` 仍然是按查询标识符键控的每请求映射。它不被持久化，也不由引擎绑定到端点；使用它的调用方负责将正确的秘密发送到正确的端点。持久凭据文件是单次 CLI 的功能，在此版本中 `mad serve` 不会查阅它。桌面客户端使用自己的操作系统存储；此处描述的文件是单次 CLI 的机制。
-
-Linux Secret Service 提供程序是**下一版本**且可选的。它不是无人值守刷新所必需的，无论哪种情况引擎都不保留存储。
+`mad serve` 的 `sourceCredentials` 仍然是按查询标识符键控的每请求映射。它不被持久化，也不由引擎绑定到端点；使用它的调用方负责将正确的秘密发送到正确的端点。原生 WPF 应用读取自己的凭据管理器条目；服务映射是单次 CLI 的机制。Linux Secret Service 提供程序是可选的，不是无人值守刷新所必需的。
 
 ### 3.6 Web API 驱动的扩展示例
 

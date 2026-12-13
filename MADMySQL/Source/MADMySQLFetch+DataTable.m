@@ -28,8 +28,22 @@
 #import <Foundation/NSData.h>
 #import <Foundation/NSDateFormatter.h>
 #import <Foundation/NSCalendar.h>
+#import <Foundation/NSTimeZone.h>
+#import <dispatch/dispatch.h>
 #import <string.h>
 #import <MADFoundation/madlog.h>
+
+/// MySQL sends DATETIME and TIME without a zone.  Build and format them in UTC,
+/// so the same row yields the same machine value on every client host.
+static NSCalendar *MADMySQLUTCCalendar(void) {
+	static NSCalendar *calendar;
+	static dispatch_once_t once;
+	dispatch_once(&once, ^{
+		calendar = [[NSCalendar alloc] initWithCalendarIdentifier: NSCalendarIdentifierGregorian];
+		calendar.timeZone = [NSTimeZone timeZoneWithName: @"UTC"];
+	});
+	return calendar;
+}
 
 #ifndef __OBJC_GC__
 #define BLOB_DEFAULT_SIZE 10000
@@ -308,6 +322,14 @@ char *mySqlTypeForBindingAtPosition(MYSQL_BIND *bindings, int position);
 						} break;
 
 
+						case MYSQL_TYPE_BIT: {
+							const unsigned char *bytes = (const unsigned char *)bindings[x].buffer;
+							unsigned long long value = 0;
+							unsigned long length = *(bindings[x].length);
+							for (unsigned long i = 0; i < length; i++) value = (value << 8) | bytes[i];
+							dict[key] = @(value);
+						} break;
+
 						case MYSQL_TYPE_STRING:
 						case MYSQL_TYPE_VARCHAR:
 						case MYSQL_TYPE_VAR_STRING:
@@ -315,7 +337,6 @@ char *mySqlTypeForBindingAtPosition(MYSQL_BIND *bindings, int position);
 						case MYSQL_TYPE_SET:
 						case MYSQL_TYPE_YEAR:
 						case MYSQL_TYPE_GEOMETRY:
-						case MYSQL_TYPE_BIT:
 						{
 							// TODO - the encoding type should really be read from mysql
 							NSString * theString = [[NSString alloc] initWithBytes: bindings[x].buffer
@@ -350,6 +371,7 @@ char *mySqlTypeForBindingAtPosition(MYSQL_BIND *bindings, int position);
 						case MYSQL_TYPE_TIMESTAMP: {
 							NSString *f=[[NSString alloc] initWithBytes:bindings[x].buffer length:*(bindings[x].length) encoding:NSUTF8StringEncoding];
 							NSDateFormatter * __autoreleasing sqlFmt = [[NSDateFormatter alloc] init];
+							sqlFmt.timeZone = [NSTimeZone timeZoneWithName: @"UTC"];
 							sqlFmt.dateFormat = @"yyyy-MM-dd HH:mm:ss";
 							NSDate *date = [sqlFmt dateFromString:f];
 							dict[key] = date;
@@ -392,7 +414,7 @@ char *mySqlTypeForBindingAtPosition(MYSQL_BIND *bindings, int position);
 							comps.hour      = (NSInteger)aValue->hour;
 							comps.minute    = (NSInteger)aValue->minute;
 							comps.second    = (NSInteger)aValue->second;
-							NSDate *date = [[NSCalendar currentCalendar] dateFromComponents:comps];
+							NSDate *date = [MADMySQLUTCCalendar() dateFromComponents: comps];
 							if (date) {
 								dict[key] = date;
 							}
@@ -406,7 +428,7 @@ char *mySqlTypeForBindingAtPosition(MYSQL_BIND *bindings, int position);
 							comps.hour =    (NSInteger)aValue->hour;
 							comps.minute =  (NSInteger)aValue->minute;
 							comps.second = (NSInteger)aValue->second;
-							NSDate *date = [[NSCalendar currentCalendar] dateFromComponents:comps];
+							NSDate *date = [MADMySQLUTCCalendar() dateFromComponents: comps];
 							if (date) {
 								dict[key] = date;
 							}

@@ -71,6 +71,21 @@
 #import <Foundation/NSBundle.h>
 #import <Foundation/NSURL.h>
 
+// A headless document is opened by one process at a time, and two processes may
+// read the same document at once.  A guts directory named by the document alone
+// would make them extract into -- and delete -- one another's working tree; on
+// Windows an unlink of the other reader's open store is an error, not the POSIX
+// no-op.  One private directory per instance keeps the reads independent.
+static NSURL *MADHeadlessDocumentGutsURL(NSURL *documentURL) {
+	NSString *key = documentURL.standardizedURL.path ?: documentURL.absoluteString;
+	NSString *name = [NSString stringWithFormat: @"mad-headless-%lu-%@.%@",
+					  (unsigned long)key.hash,
+					  NSUUID.UUID.UUIDString,
+					  MADFileExtentionMobleApplicationDocumentArchive];
+	NSURL *temporaryDirectory = [NSURL fileURLWithPath: NSTemporaryDirectory() isDirectory: YES];
+	return [temporaryDirectory URLByAppendingPathComponent: name isDirectory: YES];
+}
+
 @implementation MADHeadlessDocument {
 	RptqStoreContext *_storeContext;
 	RptqDocument *_activeDocumentModel;
@@ -82,6 +97,9 @@
 	NSDictionary<NSNumber *, MADDataResult *> *_nodeResults;
 	int64_t _renderQueryIdentifier;
 	BOOL _refreshed;
+	NSMutableDictionary<NSNumber *, NSDictionary<NSString *, id> *> *_transportConfigurations;
+	NSMutableDictionary<NSNumber *, MADDatabaseConnection *> *_sessionConnections;
+	NSURL *_sessionCacheDirectory;
 	BOOL _limitResultsDesignMode;
 	MADReportFormatter *_reportFormatter;
 	MADDocumentRenderDataSource *_renderDataSource;
@@ -216,13 +234,19 @@
 - (instancetype)initWithFileURL:(NSURL *)url {
 	if (self = [super init]) {
 		_fileURL = [url copy];
-		_documentStore = [MADDocumentStore storeForDocumentURL: url];
+		_documentStore = [MADDocumentStore storeForDocumentURL: url
+													   gutsURL: MADHeadlessDocumentGutsURL(url)];
 
 		MADDataTableFast *dataTable = [[MADDataTableFast alloc] initWithId: self.documentStore.cacheNamespaceHash];
 		dataTable.cacheDelegate = self;
 		_dataTable = dataTable;
 	}
 	return self;
+}
+
+- (void)dealloc {
+	[_documentStore close];
+	[[NSFileManager defaultManager] removeItemAtURL: _documentStore.gutsURL error: NULL];
 }
 
 - (NSString *)filename {
@@ -369,7 +393,9 @@
 }
 
 - (NSURL *)cachedFilesDirectory {
-	return self.documentStore.cacheDirectory;
+	// A session refresh stages its files in the caller's private directory, so a
+	// preview of unsaved work cannot replace the saved definition's publication.
+	return _sessionCacheDirectory ?: self.documentStore.cacheDirectory;
 }
 
 #pragma mark - The source database
@@ -380,16 +406,68 @@
 		// An empty document -- a composition before any child is imported -- has
 		// no database, so there is no source to build a connection for.
 		if (database == nil) return nil;
-		// The credential row conforms through its category
-		// (RptqDatabaseCredentals+MADDatabaseConnection.h), which the compiler
-		// cannot see from the class alone -- the same cast the app makes.
-		NSObject <MADConnectionsPropertiesProtocol> *user = (NSObject <MADConnectionsPropertiesProtocol> *)database.ownedByUser;
-		MADDatabaseConnection *connection = [MADDatabaseConnection newDatabaseConnection: user documentURL: self.fileURL];
+		MADDatabaseConnection *connection = [self sessionConnectionForQueryIdentifier: 0];
+		if (connection == nil) {
+			RptqQuery *defaultQuery = self.activeDocumentModel.defaultDatabase.defaultQuery;
+			if (defaultQuery != nil) {
+				connection = [self sessionConnectionForQueryIdentifier: defaultQuery.identifier];
+			}
+		}
+		if (connection == nil) {
+			// The credential row conforms through its category
+			// (RptqDatabaseCredentals+MADDatabaseConnection.h), which the compiler
+			// cannot see from the class alone -- the same cast the app makes.
+			NSObject <MADConnectionsPropertiesProtocol> *user = (NSObject <MADConnectionsPropertiesProtocol> *)database.ownedByUser;
+			connection = [MADDatabaseConnection newDatabaseConnection: user documentURL: self.fileURL];
+		}
 		MADDatabase *db = [MADDatabase newDatabaseWithConnection: connection];
 		db.delegate = self;
 		self.database = db;
 	}
 	return _database;
+}
+
+#pragma mark - Session overrides
+
+- (void)setSessionConnection:(MADDatabaseConnection *)connection
+		  forQueryIdentifier:(int64_t)queryIdentifier {
+	if (_sessionConnections == nil) _sessionConnections = [NSMutableDictionary dictionary];
+	NSNumber *key = @(queryIdentifier);
+	if (connection == nil) {
+		[_sessionConnections removeObjectForKey: key];
+	} else {
+		_sessionConnections[key] = connection;
+	}
+	// Rebuild the document-level database lazily so the next compile and refresh
+	// use the session connection.  The definition itself is untouched.
+	_database = nil;
+	self.mainQuery.database = nil;
+}
+
+- (MADDatabaseConnection *)sessionConnectionForQueryIdentifier:(int64_t)queryIdentifier {
+	return _sessionConnections[@(queryIdentifier)];
+}
+
+- (BOOL)hasSessionConnectionOverrides {
+	return _sessionConnections.count > 0;
+}
+
+- (NSURL *)sessionCacheDirectory {
+	return _sessionCacheDirectory;
+}
+
+- (void)setSessionCacheDirectory:(NSURL *)sessionCacheDirectory {
+	BOOL changed = (_sessionCacheDirectory != sessionCacheDirectory) &&
+		![_sessionCacheDirectory.path isEqualToString: sessionCacheDirectory.path];
+	_sessionCacheDirectory = [sessionCacheDirectory copy];
+	if (changed) {
+		// A new location invalidates the loaded table so the next read resolves
+		// its files from the new directory.  The shared publication is not read
+		// into a session; a failed session refresh must not present it as the
+		// result of the working definition.
+		_refreshed = NO;
+		[self resetCache];
+	}
 }
 
 - (void)setDatabase:(MADDatabase *)database {
@@ -520,6 +598,16 @@
 	return _dataTable;
 }
 
+- (void)setTransportConfiguration:(NSDictionary<NSString *, id> *)configuration
+			   forQueryIdentifier:(int64_t)queryIdentifier {
+	if (_transportConfigurations == nil) _transportConfigurations = [NSMutableDictionary dictionary];
+	_transportConfigurations[@(queryIdentifier)] = [configuration copy] ?: @{};
+}
+
+- (NSDictionary<NSString *, id> *)transportConfigurationForQueryIdentifier:(int64_t)queryIdentifier {
+	return _transportConfigurations[@(queryIdentifier)];
+}
+
 - (void)resetCache {
 	MADDataTableFast *dataTable = [[MADDataTableFast alloc] initWithId: self.documentStore.cacheNamespaceHash];
 	dataTable.cacheDelegate = self;
@@ -540,6 +628,39 @@
 
 - (MADDataResult *)currentResult {
 	return _currentResult;
+}
+
+- (MADDataResult *)loadResultFromColumnMapURL:(NSURL *)columnMapURL error:(NSError **)error {
+	if (columnMapURL == nil) {
+		if (error) *error = [NSError errorWithDomain: @"MADHeadlessDocument" code: 17 userInfo: @{
+			NSLocalizedDescriptionKey: NSLocalizedString(@"No generation column map was supplied.", @"Error when a pinned generation read is asked for without a column map.") }];
+		return nil;
+	}
+	MADDataTableFast *table = [[MADDataTableFast alloc] initWithId: self.documentStore.cacheNamespaceHash];
+	table.cacheDelegate = self;
+	if (![table loadFromCacheWithUrl: columnMapURL error: error]) return nil;
+	return [MADDataResult resultWithDataTable: table columnMapURL: columnMapURL];
+}
+
+- (BOOL)installResult:(MADDataResult *)result
+   forQueryIdentifier:(int64_t)queryIdentifier
+			   isRoot:(BOOL)isRoot
+				error:(NSError **)error {
+	if (result == nil) {
+		if (error) *error = [NSError errorWithDomain: @"MADHeadlessDocument" code: 18 userInfo: @{
+			NSLocalizedDescriptionKey: NSLocalizedString(@"No result generation was supplied.", @"Error when a pinned result is installed without one.") }];
+		return NO;
+	}
+	if (isRoot) {
+		_dataTable = result.dataTable;
+		_currentResult = result;
+		return YES;
+	}
+	NSMutableDictionary<NSNumber *, MADDataResult *> *nodes =
+		[_nodeResults mutableCopy] ?: [NSMutableDictionary dictionary];
+	nodes[@(queryIdentifier)] = result;
+	_nodeResults = nodes;
+	return YES;
 }
 
 - (MADDataResult *)pendingResult {

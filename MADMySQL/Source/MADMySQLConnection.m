@@ -16,8 +16,13 @@
 #import <Foundation/NSArray.h>
 #import <Foundation/NSDictionary.h>
 #import <Foundation/NSError.h>
+#import <Foundation/NSFileManager.h>
+
+#import <MADAPI/MADDatabaseConnection.h>
 
 #import <mysql.h>
+#import <errmsg.h>
+#import <ma_pvio.h>
 #import <stdlib.h>
 #import <string.h>
 
@@ -26,12 +31,55 @@ static NSString *const MADMySQLErrorNumberKey = @"MySQLErrorNumberKey";
 static NSString *const MADMySQLHostnameKey = @"MySQLHostnameKey";
 static NSString *const MADMySQLSchemaKey = @"MySQLSchemaKey";
 
+// `require` promises encryption, not identity.  MariaDB's pre-authentication
+// "SSL is required, but the server does not support it" check only runs when
+// certificate verification is enabled, so require enables it and installs this
+// callback: the handshake must be encrypted, but no certificate is judged.
+// Without it, a server without TLS would be authenticated in cleartext and the
+// post-connect cipher check would only notice after the password was sent.
+//
+// The connector records certificate errors in tls_verify_status and later
+// refuses a caching_sha2 login when it is nonzero.  Clearing it here is what
+// makes "do not judge the certificate" true; the struct prefix is the pinned
+// 3.4.11 layout, and the pre-authentication TLS check has already run.
+typedef struct {
+	void *data;
+	MARIADB_PVIO *pvio;
+} MADMySQLTLSView;
+
+static int MADMySQLAcceptAnyCertificate(void *tls, unsigned int flags __unused) {
+	MADMySQLTLSView *view = (MADMySQLTLSView *)tls;
+	if (view != NULL && view->pvio != NULL && view->pvio->mysql != NULL) {
+		view->pvio->mysql->net.tls_verify_status = 0;
+	}
+	return 0;
+}
+
+// `verify-ca` promises chain verification, not identity.  MariaDB couples
+// hostname verification to certificate verification for a non-loopback target,
+// so this callback judges every recorded failure except the hostname bit and
+// then accepts the handshake.  A chain, period or revocation failure still
+// rejects the connection.
+static int MADMySQLVerifyCertificateChain(void *tls, unsigned int flags __unused) {
+	MADMySQLTLSView *view = (MADMySQLTLSView *)tls;
+	if (view == NULL || view->pvio == NULL || view->pvio->mysql == NULL) return 1;
+	unsigned int status = view->pvio->mysql->net.tls_verify_status;
+	if ((status & ~(unsigned int)MARIADB_TLS_VERIFY_HOST) != 0) return 1;
+	view->pvio->mysql->net.tls_verify_status = 0;
+	return 0;
+}
+
 @interface MADMySQLConnection ()
 
 	@property(nonatomic, assign, readwrite) BOOL transactionsEnabled;
 	@property(nonatomic, assign, readwrite) BOOL handleClosed;
+	@property(nonatomic, assign, readwrite) unsigned int transportFailureCode;
+	@property(nonatomic, assign, readwrite) BOOL transportFailureIsUnsupported;
 	@property(nonatomic, readonly) BOOL connected;
 	@property(nonatomic, readonly) MYSQL *mysqlHandle;
+	/// The private copy of the verified CA bundle this connection's TLS handshake
+	/// reads.  Removed when the handle closes.
+	@property(nonatomic, copy, nullable) NSString *verifiedCAPath;
 
 @end
 
@@ -100,6 +148,8 @@ static NSString *const MADMySQLSchemaKey = @"MySQLSchemaKey";
 	}
 	mysql_close(_mysqlHandle);
 	_handleClosed = YES;
+	MADDatabaseRemoveVerifiedTrustCA(self.verifiedCAPath);
+	self.verifiedCAPath = nil;
 }
 
 - (NSString *)description {
@@ -118,6 +168,99 @@ static NSString *const MADMySQLSchemaKey = @"MySQLSchemaKey";
 		mysql_options(_mysqlHandle, MYSQL_OPT_CONNECT_TIMEOUT, &timeout);
 	}
 
+	NSString *mode = server.transportMode.lowercaseString ?: @"prefer";
+	if ([mode isEqualToString: @"verify-full"] || [mode isEqualToString: @"verify-ca"]) {
+		NSString *loopback = server.host.lowercaseString;
+		BOOL localTarget = [loopback isEqualToString: @"127.0.0.1"] ||
+			[loopback isEqualToString: @"::1"] || [loopback isEqualToString: @"localhost"];
+		if (localTarget && [mode isEqualToString: @"verify-full"]) {
+			// MariaDB's bundled auth plugin skips hostname verification for
+			// loopback TCP targets, so this mode would verify less than its name
+			// promises.  Refuse it instead of silently weakening the policy.
+			self.transportFailureMessage = @"The MySQL client cannot verify a certificate server name on a loopback target.";
+			self.transportFailureIsUnsupported = YES;
+			return NO;
+		}
+		NSString *expected = server.transportServerName.length > 0 ? server.transportServerName : server.host;
+		if (expected.length > 0 && ![expected.lowercaseString isEqualToString: server.host.lowercaseString]) {
+			// This client has no SNI/server-name override; silently verifying the
+			// endpoint host would not authorize the name the caller required.
+			self.transportFailureMessage = @"The MySQL client cannot verify a server name that differs from the connection host.";
+			self.transportFailureIsUnsupported = YES;
+			return NO;
+		}
+		NSString *caPath = server.transportCAPath;
+		if (caPath.length == 0) {
+			// The bundled MariaDB client does not read the system trust store
+			// implicitly; name the platform bundle explicitly or fail closed.
+			for (NSString *candidate in @[ @"/etc/ssl/cert.pem",
+										   @"/etc/ssl/certs/ca-certificates.crt",
+										   @"/etc/pki/tls/certs/ca-bundle.crt" ]) {
+				if ([[NSFileManager defaultManager] fileExistsAtPath: candidate]) {
+					caPath = candidate;
+					break;
+				}
+			}
+		}
+		if (caPath.length == 0) {
+			self.transportFailureMessage = @"The MySQL client has no CA bundle for the required certificate verification.";
+			self.transportFailureIsUnsupported = YES;
+			return NO;
+		}
+		// The caller may have authorized this bundle by content.  Read it once,
+		// refuse a mismatch, and give the connector a private copy of the same
+		// bytes, so the file cannot be replaced between authorization and the
+		// handshake.
+		NSError *trustError = nil;
+		NSString *verifiedPath = MADDatabaseVerifiedTrustCAPath(caPath, server.transportCAContentSha256, &trustError);
+		if (verifiedPath == nil) {
+			self.transportFailureMessage = trustError.localizedDescription ?:
+				@"The TLS certificate authority bundle could not be verified for the connection.";
+			self.transportFailureIsUnsupported = NO;
+			self.transportFailureCode = CR_SSL_CONNECTION_ERROR;
+			// A closed handle makes -connectionFailureError report the transport
+			// code instead of reading an unconnected handle's errno.
+			[self closeHandle];
+			return NO;
+		}
+		self.verifiedCAPath = verifiedPath;
+		my_bool enforce = 1;
+		my_bool verify = 1;
+		mysql_options(_mysqlHandle, MYSQL_OPT_SSL_ENFORCE, &enforce);
+		mysql_options(_mysqlHandle, MYSQL_OPT_SSL_VERIFY_SERVER_CERT, &verify);
+		mysql_options(_mysqlHandle, MYSQL_OPT_SSL_CA, verifiedPath.UTF8String);
+		if ([mode isEqualToString: @"verify-ca"]) {
+			// Chain-only verification.  Without this callback the connector would
+			// also require the certificate name to match a non-loopback host.
+			mysql_optionsv(_mysqlHandle, MARIADB_OPT_TLS_VERIFICATION_CALLBACK, MADMySQLVerifyCertificateChain);
+		}
+	} else if ([mode isEqualToString: @"require"]) {
+		// VERIFY_SERVER_CERT enables the connector's pre-authentication check
+		// that the server advertises TLS; the callback above then declines to
+		// judge the certificate, which is what require promises.
+		my_bool enforce = 1;
+		my_bool verify = 1;
+		mysql_options(_mysqlHandle, MYSQL_OPT_SSL_ENFORCE, &enforce);
+		mysql_options(_mysqlHandle, MYSQL_OPT_SSL_VERIFY_SERVER_CERT, &verify);
+		mysql_optionsv(_mysqlHandle, MARIADB_OPT_TLS_VERIFICATION_CALLBACK, MADMySQLAcceptAnyCertificate);
+	} else if ([mode isEqualToString: @"prefer"]) {
+		// Prefer asks for TLS and accepts a server that cannot provide it; an
+		// invalid certificate may be tolerated because no identity was promised.
+		my_bool enforce = 1;
+		my_bool verify = 0;
+		mysql_options(_mysqlHandle, MYSQL_OPT_SSL_ENFORCE, &enforce);
+		mysql_options(_mysqlHandle, MYSQL_OPT_SSL_VERIFY_SERVER_CERT, &verify);
+	} else {
+		// allow / disable / plaintext stay in cleartext.  MariaDB is built with
+		// DEFAULT_SSL_VERIFY_SERVER_CERT, which forces TLS on unless peer
+		// verification is explicitly disabled; both options together are what
+		// keep the connector from starting a handshake it was not asked for.
+		my_bool enforce = 0;
+		my_bool verify = 0;
+		mysql_options(_mysqlHandle, MYSQL_OPT_SSL_ENFORCE, &enforce);
+		mysql_options(_mysqlHandle, MYSQL_OPT_SSL_VERIFY_SERVER_CERT, &verify);
+	}
+
 	MYSQL *handle = mysql_real_connect(_mysqlHandle,
 									   server.host.UTF8String,
 									   server.user.UTF8String,
@@ -129,19 +272,48 @@ static NSString *const MADMySQLSchemaKey = @"MySQLSchemaKey";
 	if (handle == NULL) {
 		return NO;
 	}
+	// MariaDB's VERIFY_SERVER_CERT=0 suppresses the "SSL is required" error and
+	// then clears CLIENT_SSL when the server does not advertise it, so a
+	// successful connect is not by itself proof of encryption.  require,
+	// verify-ca and verify-full must all see a negotiated cipher.
+	const char *cipher = mysql_get_ssl_cipher(handle);
+	if (MADDatabaseTransportModeEncrypts(mode) && (cipher == NULL || cipher[0] == '\0')) {
+		self.transportFailureMessage =
+			@"The MySQL server did not establish the required encrypted session: no SSL cipher was negotiated.";
+		self.transportFailureIsUnsupported = NO;
+#ifdef CR_SSL_CONNECTION_ERROR
+		self.transportFailureCode = CR_SSL_CONNECTION_ERROR;
+#endif
+		_connected = NO;
+		[self closeHandle];
+		return NO;
+	}
 	_connected = YES;
 	return YES;
 }
 
 - (NSError *)connectionFailureError {
-	unsigned int code = mysql_errno(_mysqlHandle);
-	const char *message = mysql_error(_mysqlHandle);
-	NSDictionary *userInfo = @{
+	// A failed post-connect transport check closes the handle first, so neither
+	// mysql_errno nor mysql_error may be read in that case.
+	unsigned int code = self.handleClosed ? self.transportFailureCode : mysql_errno(_mysqlHandle);
+	const char *message = self.handleClosed ? NULL : mysql_error(_mysqlHandle);
+	NSString *description = self.transportFailureMessage;
+	if (description.length == 0) {
+		description = message != NULL ? [[NSString alloc] initWithUTF8String: message]
+									  : @"MySQL connection failed.";
+	}
+	NSMutableDictionary *userInfo = [@{
 		MADMySQLErrorNumberKey: @(code),
 		MADMySQLHostnameKey: self.server.host ?: @"",
 		MADMySQLSchemaKey: self.server.schema ?: @"",
-		NSLocalizedDescriptionKey: [[NSString alloc] initWithUTF8String:message],
-	};
+		NSLocalizedDescriptionKey: description,
+	} mutableCopy];
+	if (self.transportFailureMessage.length > 0) {
+		if (self.transportFailureIsUnsupported) {
+			userInfo[MADDatabaseTransportUnsupportedErrorKey] = @YES;
+		}
+		userInfo[NSLocalizedFailureReasonErrorKey] = self.transportFailureMessage;
+	}
 	return [NSError errorWithDomain:MADMySQLConnectErrorDomain code:(NSInteger)code userInfo:userInfo];
 }
 

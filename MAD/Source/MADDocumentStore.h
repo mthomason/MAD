@@ -28,6 +28,11 @@ NS_ASSUME_NONNULL_BEGIN
 /// The layout of `documentURL`; nothing is read or created until -openWithError:.
 + (instancetype)storeForDocumentURL:(NSURL *)documentURL;
 
+/// The layout of `documentURL` with an explicit guts directory.  A headless
+/// document passes a private directory: two processes reading the same document
+/// must not unpack into, or delete, one another's extraction.
++ (instancetype)storeForDocumentURL:(NSURL *)documentURL gutsURL:(NSURL *)gutsURL;
+
 @property (readonly, nonatomic, copy) NSURL *documentURL;
 
 /// The directory the container unpacks into: a document's guts, on disk.

@@ -307,6 +307,36 @@ or byte-neutral on Linux; the Linux CI and Apple suites are the gates):
   document-format constants directly, so a process linking only Sqlite3 can still
   map a stored `driverID` to a type. (Phase 3b removed this guard — see §6c.)
 
+### 6b.3 The Stage 1 CLI (2026-12-12)
+
+`build.ps1` walks `CLI/Source` recursively (`Core/`, `Commands/`, `Credentials/`,
+`Output/`) and compiles every `.m` into `mad.exe`, so the binary carries the whole
+registry-based surface: `run`/`check`/`plan` and the `madql` aliases, `sources
+list|show|test|schema`, `demo`, the report operations, the `credentials` family,
+and the discovery commands. The build copies `CLI/Resources/Messages.json` to
+`Resources/Messages.json` beside `mad.exe`; the CLI's default search finds it
+there, so `--locale`, `locales list` and the translated help work without an
+environment variable.
+
+The credential provider is `MADWindowsCredentialProvider`, built on Win32
+Credential Manager (`CredReadW`/`CredWriteW`/`CredDeleteW`): each profile version
+is a `CRED_TYPE_GENERIC` item named `MAD/v2/<profile>/<version>`, with the secret
+envelope in the blob and a 2,560-byte check on the encoded envelope. `--store user`
+selects it. `--credential-map` plus `--credential-dir` selects the read-only service
+map, and `--credentials-stdin`/`--password-stdin` with `--expect-endpoint` supplies
+a one-use credential. Interactive `--prompt` is not implemented in this build and
+reports that a service map should be used.
+
+**Verification handoff.** The native Windows verification of Stage 1 still needs the
+workstation: `Windows/Engine/build.ps1` builds the frameworks and `mad.exe` and runs
+the ported suites plus the smoke test, and the CLI process suite has to be run
+against that binary as part of the same handoff. The hosted
+`.github/workflows/windows.yml` does not build this revision: it tests the .NET
+client and app against the prebuilt `mad-windows-x64.zip` asset attached to the
+`v0.8.0` release, which predates Stage 1, and its capability gate only checks
+`query-composition`. Do not read a green hosted run as a Stage 1 Windows
+verification.
+
 ## 6c. Phase 3b — the drivers, BDHost and the live fixtures
 
 Phase 3b adds the four database drivers and the C libraries they link:
@@ -331,7 +361,7 @@ Phase 3b adds the four database drivers and the C libraries they link:
   `err_handler` collides with `MADDatabaseSQLServer.m`'s). The Phase 3a
   `+Identifier:` guard is removed — the registry lookup works with all four drivers
   linked, pinned by `MADDatabaseDriverDispatchTests` (9/9).
-* **Test inventory** — **130 suites, 1,313 tests (including the smoke test), 6 needs, 5 skips
+* **Test inventory** — **131 suites, 1,400 tests (including the smoke test), 6 needs, 5 skips
   (48 when the live containers are not running), 0 failures** (the barcode increment
   added `MADBarcodesTests` and `MADBarcodeExportTests`; the image closure added
   `MADImageElementTests` and `MADImageExportTests`). Live suites against the local
@@ -340,7 +370,9 @@ Phase 3b adds the four database drivers and the C libraries they link:
 
 ## 6d. Phase 4 — the stdio JSON process contract
 
-Phase 4 adds `mad serve`, the long-lived process boundary the WPF shell will use. It
+Phase 4 adds `mad serve`, the long-lived process boundary the WPF shell will use.
+Protocol version 2 adds the refresh `published` member and the rule that a refresh
+never saves; a dirty or overridden session is a preview. It
 reads newline-delimited JSON on standard input and writes one newline-delimited JSON
 response per request on standard output; diagnostics stay on standard error, so the
 two never mix. The wire shape reuses the project's existing JSON contract rather than
@@ -364,7 +396,7 @@ unknown method, a missing parameter and an unexpected engine exception all answe
 
 | method | params | result |
 |---|---|---|
-| `open` | `path`, optional `host`/`port`/`database` | `handle`, `filename`, `driver` |
+| `open` | `path`, optional `host`/`port`/`database` and `transport`/`serverName`/`trust`/`ca` | `handle`, `filename`, `driver` |
 | `create` | `path`, `driver` + connection fields, optional `credentials` | `handle`, `filename`, `driver` (the created document) |
 | `test-connection` | `driver` + connection fields, optional `credentials` | `tableCount` |
 | `describe` | `handle` | `driver`, `columns` (key/name/table/type), `tables` (name + fields) |
@@ -384,10 +416,12 @@ unknown method, a missing parameter and an unexpected engine exception all answe
 | `remove-group` | `handle`, `group` | the full `query-model` |
 | `validate-sql` | `handle`, `sql` | `tables`, `links`, `predicates`, `groups` (the plan's counts) |
 | `apply-sql` | `handle`, `sql` | `tables`, `links`, `predicates`, `groups` |
-| `refresh` | `handle`, optional `rows`/`credentials`/`sourceCredentials` | `rowCount`, `elapsed` |
+| `refresh` | `handle`, optional `rows`/`credentials`/`sourceCredentials` and `transport`/`serverName`/`trust`/`ca` | `rowCount`, `elapsed`, `published` |
 | `export` | `handle`, `format`, optional `path`/`deterministic` | `format` + `data` (the exporter's bytes) or `path` + `bytes` |
 | `write` | `handle`, `out`, optional `reproducible` | `path`, `bytes` — serializes the live document |
 | `shutdown` | — | `{}`, then the process exits 0 |
+
+A refresh never saves the working definition. A session with unsaved edits, a refresh capped with `rows`, or one opened with a session-only endpoint or transport override, stages its rows in a private session cache and reports `published: false`; the saved document's generation is untouched. A `rows` cap applies to that one refresh only. Only a clean definition with no override publishes. `write` is the explicit save: it refuses to overwrite a file another process changed on disk, reports an unchanged save without rewriting the archive, and moves the session to the new file on Save As. The optional transport fields name a policy for this session; without one the driver's documented default (prefer) applies.
 
 The connection methods (`create`, `test-connection`, `connection`, `apply-connection`)
 take a `driver` token — `sqlite3` | `mysql` | `sqlserver` | `postgres` — and

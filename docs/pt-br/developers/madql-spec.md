@@ -1,125 +1,181 @@
 ---
 layout: default
-title: "MADQL (rascunho)"
-description: "Um rascunho de trabalho do texto proposto de definição de consulta: gramática, semântica, forma canônica e preservação do documento."
+title: "MADQL (subconjunto implementado da Etapa 1)"
+description: "O texto de consulta autônomo entregue, sua gramática, semântica e o perfil proposto de edição de documentos existentes."
 lang: pt-BR
 ---
 
-# MADQL (rascunho)
+# MADQL (subconjunto implementado da Etapa 1)
 
-**Rascunho — não entregue.** Este é um núcleo candidato para revisão de design, não uma
-linguagem lançada, e nenhum binário entregue o analisa. `MUST` e `MUST NOT` são requisitos para um
-host que reivindica o núcleo proposto; `SHOULD` marca uma recomendação cuja violação a
-implementação deve documentar. A linha de base é o `master` em `a84df882f` (engine 9.1, build
-`r5260`). O companheiro [`cli-spec.md`](cli-spec.html) cuida dos comandos, do contrato de processo,
-das credenciais, dos envelopes de saída e dos adaptadores de plataforma; este arquivo cuida do
-programa, de sua gramática, de sua semântica estática, de seu texto canônico e de seu mapeamento
-para o grafo de consulta do documento. Nenhuma parte do MADQL está entregue: a §2 registra fatos
-da engine entregue que restringem a linguagem, e toda regra de gramática e comportamento fora da
-§2 é proposta. Os exemplos de aceitação são especificações para testes futuros, não evidência
-sobre um binário lançado.
+**Subconjunto implementado da Etapa 1, mais um perfil de edição proposto.** Um binário `mad`
+entregue analisa e executa a linguagem autônoma da §0.1 e da §0.1.1 contra origens vinculadas
+pelo chamador. O perfil de documento existente na §1.1 e nas §2-§6 -- `madql emit`, `madql apply`
+e salvar um programa em um `.mad` -- continua proposto e não é implementado por nenhuma etapa.
+`MUST` e `MUST NOT` são requisitos para um host que reivindica o núcleo implementado; `SHOULD`
+marca uma recomendação cuja violação a implementação deve documentar. O registro de implementação
+da Etapa 1 vive na árvore de design interno; o companheiro [`cli-spec.md`](cli-spec.html) cuida
+dos comandos, do contrato de processo, das credenciais, dos envelopes de saída e dos adaptadores
+de plataforma; este arquivo cuida do programa, de sua gramática, de sua semântica estática, de
+seu texto canônico e de seu mapeamento para o grafo de consulta do documento. Os exemplos de
+aceitação do perfil de edição são especificações para trabalho futuro; os exemplos da §0.1 são
+executados pelos testes de processo da Etapa 1.
 
 ---
 
-## 0. O contrato alvo
+## 0. O contrato autônomo implementado
 
-O MADQL deve ser uma linguagem de consulta relacional autônoma sobre origens de dados nomeadas e
+O MADQL é uma linguagem de consulta relacional autônoma sobre origens de dados nomeadas e
 configuradas. Dadas as vinculações de origem e a autorização, um autor pode referenciar relações
 acessíveis, definir novas junções e consultas intermediárias, e executar o programa para obter um
 resultado tabular. Um documento `.mad`, um grafo de relatório preexistente e um layout de
-relatório são todos opcionais para este caso de uso: nenhum é necessário para escrever ou executar
-um programa MADQL.
+relatório são todos opcionais: nenhum é necessário para escrever ou executar um programa MADQL.
 
 O programa nomeia suas origens; o chamador vincula cada nome a uma origem de dados configurada e
 fornece a autorização. As credenciais nunca aparecem no programa. As saídas explícitas do
 programa, não um layout de relatório, determinam as colunas do resultado. Um `.mad` pode
-opcionalmente fornecer vinculações de origem, quando o chamador tem um documento cujas origens
-coincidem, ou receber a definição salva; nenhum dos dois é necessário para executar.
+opcionalmente fornecer vinculações de origem por meio de `mad run --against DOC`; ele não é
+necessário para executar.
 
-### 0.1 Exemplo trabalhado: dois sistemas de banco de dados, sem relatório
+### 0.1 Exemplo trabalhado: dois sistemas de banco de dados, sem relatório (implementado)
 
-O seguinte é **sintaxe alvo ilustrativa**, não uma gramática lançada e não a gramática de edição
-do core 1 da §4:
+O programa a seguir é o que o `mad demo` grava, e os testes de processo da Etapa 1 o executam.
+`billing` e `ledger` são arquivos SQLite aqui, então o exemplo executa offline; o mesmo programa
+se vincula a MySQL, PostgreSQL ou SQL Server alterando `sources.json`:
 
 ```
 MADQL 1;
-SOURCE billing;          -- a logical source name
+SOURCE billing;
 SOURCE ledger;
 
 QUERY invoices ON billing AS
-  SELECT InvoiceId AS invoice_id, CustomerId AS customer_id, Total AS total
+  SELECT Invoice.InvoiceId AS invoice_id, Invoice.Total AS total
   FROM Invoice;
 
 QUERY payments ON ledger AS
-  SELECT InvoiceId AS invoice_id, Amount AS amount
+  SELECT Payment.InvoiceId AS invoice_id, Payment.Amount AS amount
   FROM Payment;
 
 QUERY balance AS
-  SELECT i.invoice_id, i.customer_id, i.total, p.amount
+  SELECT i.invoice_id, i.total, p.amount
   FROM invoices AS i
-  LEFT JOIN payments AS p ON i.invoice_id = p.invoice_id;
+  LEFT JOIN payments AS p ON i.invoice_id = p.invoice_id
+  ORDER BY i.invoice_id;
 
 ROOT balance;
 ```
 
-`billing` é uma origem MySQL e `ledger` uma origem PostgreSQL. Nenhuma tabela jamais apareceu em
-um relatório `.mad`; não há layout. O chamador vincula os nomes:
+Cada folha tem uma lista de saída explícita; a consulta de composição lê as chaves de saída das
+folhas. O chamador vincula os nomes:
 
 ```json
-{"billing":{"driver":"mysql","host":"billing.example.com","port":3306,"database":"billing"},
- "ledger":{"driver":"postgres","host":"ledger.example.com","port":5432,"database":"ledger"}}
+{"billing":{"driver":"sqlite3","file":"billing.sqlite3"},
+ "ledger":{"driver":"sqlite3","file":"ledger.sqlite3"}}
 ```
 
 e executa:
 
 ```sh
-mad madql run balance.madql --bindings sources.json \
-    --credentials-file credentials.json --format json
+mad run balance.madql --bindings sources.json --format json
 ```
 
-As listas `SELECT` das folhas determinam as colunas de saída e a ordem de cada folha; o `SELECT`
-da raiz determina o resultado. Com linhas Invoice `(1,100,40)` e `(2,200,60)` e linhas Payment
-`(1,10)`, `(1,15)`, `(3,0)`, o chamador recebe as colunas ordenadas `invoice_id`, `customer_id`,
-`total`, `amount` e as linhas `(1,100,40,10)`, `(1,100,40,15)`, `(2,200,60,NULL)`:
+Com linhas Invoice `(1, 40)`, `(2, 60)` e linhas Payment `(1, 10)`, `(1, 15)`, as colunas
+ordenadas são `invoice_id`, `total`, `amount` e as linhas são `(1, "40.00", "10.00")`,
+`(1, "40.00", "15.00")`, `(2, "60.00", NULL)`:
 
 ```json
-{"ok":true,"command":"madql run",
- "columns":[{"name":"invoice_id","type":"Integer"},
-            {"name":"customer_id","type":"Integer"},
-            {"name":"total","type":"Number"},
-            {"name":"amount","type":"Number"}],
- "rows":[[1,100,40,10],[1,100,40,15],[2,200,60,null]],
+{"ok":true,"command":"run","commandContractVersion":2,
+ "columns":[{"key":"invoice_id","type":"Integer"},
+            {"key":"total","type":"String"},
+            {"key":"amount","type":"String"}],
+ "rows":[[1,"40.00","10.00"],[1,"40.00","15.00"],[2,"60.00",null]],
  "rowCount":3}
 ```
 
-A forma do resultado e o formato de vinculação de origem são ilustrativos; o rascunho da CLI é o
-dono do contrato de comando. O que não é ilustrativo é o contrato: os nomes de origem são
-vinculados fora do texto, as credenciais ficam fora do texto, e as saídas do programa determinam
-as colunas.
+A CLI é dona do envelope de resultado e do contrato de comando ([`cli-spec.md`](cli-spec.html)).
+O que a linguagem fixa é o contrato: os nomes de origem são vinculados fora do texto, as
+credenciais ficam fora do texto, e as saídas do programa determinam as colunas.
 
-Até que a gramática alvo seja escrita, estas são as únicas regras alvo em que este exemplo
-se apoia: `SOURCE` declara um nome lógico que o chamador deve vincular; um `SELECT` de folha
-projeta apenas os campos listados, sob os aliases, em ordem; `FROM`/`JOIN` seguem as mesmas
-regras de uma igualdade e da esquerda para a direita do §5.4; um `SELECT` componedor projeta
-as colunas de saída de suas entradas; `ROOT` é o nó retornado; uma vinculação ausente é
-`E_SOURCE`; uma falha de conexão ou autorização da origem é uma falha de consulta. Outras
-grafias no exemplo são ilustrativas.
+### 0.1.1 A gramática implementada
 
-### 0.2 A projeção independente de layout é um requisito alvo
+O analisador da Etapa 1 aceita esta gramática; uma construção fora dela é um diagnóstico, não
+uma aproximação silenciosa.
 
-O alvo exige que a consulta, e não um layout de relatório, determine o que ela expõe. O programa
-declara saídas; uma consulta de origem com saídas explícitas expõe exatamente aquelas colunas, e
-uma consulta de composição expõe suas saídas ordenadas. Campos necessários apenas para junções,
-filtros ou agrupamento podem ser recuperados internamente, mas não fazem parte do resultado
-público. `SELECT *` pode ser permitido como abreviação de todos os campos declarados em uma ordem
-definida, mas não deve significar "o layout decide".
+```ebnf
+program    = "MADQL", "1", ";", {source}, query, {query}, "ROOT", name, ";" ;
+source     = "SOURCE", name, ";" ;
+query      = "QUERY", name, ["ON", name], "AS", "SELECT", output, {",", output},
+             "FROM", input, {join}, ["WHERE", predicate, {"AND", predicate}],
+             ["GROUP", "BY", field, {",", field}],
+             ["ORDER", "BY", ordering, {",", ordering}], ";" ;
+output     = field | aggregate, ["AS", name] ;
+aggregate  = ("COUNT", "(", ("*" | field), ")")
+           | ("SUM" | "MIN" | "MAX" | "AVG"), "(", field, ")" ;
+input      = name, ["AS", name] ;
+join       = ("INNER" | "LEFT" | "RIGHT" | "FULL"), ["OUTER"], "JOIN", input, "ON", field, "=", field ;
+predicate  = field, ("=" | "<>" | ">" | ">=" | "<" | "<="), (field | string | number) ;
+ordering   = field, ["ASC" | "DESC"] ;
+field      = name, ".", name ;
+name       = bare | quoted ;
+```
 
-A implementação, a representação de armazenamento e o caminho de migração continuam decisões de
-design: se as saídas explícitas reutilizam `outputKey`/`outputIndex`, uma nova entidade de projeção
-ou um modo por consulta; se chaves de junção ocultas são permitidas; como um `.mad` legado opta por
-entrar; e como um programa autônomo, se salvo, é representado. A §2.2.5 apresenta os designs alvo
-e a §8 as escolhas em aberto. O perfil de edição de documento existente (§1.1, §2–§6) ainda deriva
-os campos de uma folha do layout do documento e é a primeira entrega, não o contrato alvo.
+Regras:
+
+- UTF-8, sem BOM. Espaço, tabulação, CR, LF e um comentário de linha de `--` até o fim da linha
+  separam tokens.
+- As palavras-chave são ASCII, sem diferenciação de maiúsculas e minúsculas, e reservadas: `MADQL`, `SOURCE`, `QUERY`, `ON`,
+  `AS`, `SELECT`, `FROM`, `INNER`, `LEFT`, `RIGHT`, `FULL`, `OUTER`, `JOIN`, `WHERE`,
+  `AND`, `GROUP`, `BY`, `ORDER`, `ASC`, `DESC`, `ROOT`, `COUNT`, `SUM`, `MIN`, `MAX`,
+  `AVG`. Uma palavra reservada usada como nome é colocada entre aspas duplas.
+- `bare` corresponde a `[A-Za-z_][A-Za-z_0-9]*`. Um nome entre aspas duplas dobra uma aspa
+  embutida e denota a sequência escalar decodificada exata; a comparação diferencia maiúsculas de minúsculas.
+- Uma `string` é colocada entre aspas simples e dobra uma aspa embutida. Um `number` é um `-`
+  opcional e dígitos ASCII, sem expoente.
+- Uma consulta com `ON` é uma folha: suas entradas são tabelas físicas daquela origem, e
+  `field` nomeia um alias de tabela e um campo do esquema. Uma consulta sem `ON` é de composição:
+  suas entradas são símbolos de consulta, e `field` nomeia uma chave de saída filha.
+- A chave de uma saída é o nome explícito de `AS` ou, quando `AS` é omitido, o nome do
+  campo. Uma saída é um campo ou um dos cinco agregados; uma expressão arbitrária não é
+  uma saída.
+- Uma folha pode juntar várias tabelas de sua origem; uma consulta de composição junta saídas
+  filhas materializadas. Cada junção tem exatamente uma igualdade, avaliada da esquerda para a direita.
+- Os predicados são combinados com AND e comparam um campo com um campo, string ou número.
+- Uma consulta que mistura saídas agregadas e não agregadas deve agrupar toda saída não agregada;
+  `GROUP BY` sem um agregado é um erro. `ORDER BY` nomeia um campo no escopo; em uma consulta
+  agregada, ele deve estar agrupado ou ser uma saída.
+- `ROOT` nomeia a consulta retornada. Toda consulta declarada é verificada, incluindo nós fora
+  do fecho da raiz.
+- `SELECT *`, expressões arbitrárias, `OR`, `IN`, `LIKE`, `BETWEEN`, `DISTINCT`, `LIMIT`,
+  parâmetros e subconsultas não estão na gramática.
+
+`COUNT(*)` conta linhas. `SUM` e `AVG` retornam decimais exatos, `MIN` e `MAX` mantêm o tipo do
+operando, e `COUNT` retorna um inteiro. A agregação e o agrupamento são avaliados localmente com
+aritmética decimal exata depois que as entradas são materializadas.
+
+**Semântica de comparação local.** Uma junção ou predicado de composição compara valores SQLite
+materializados. A igualdade de texto é a igualdade exata de pontos de código Unicode (SQLite
+`BINARY`), independente das ordenações da origem. Ambos os operandos devem ser inteiro/booleano
+ou ambos devem ser texto/data/hora/timestamp; um operando decimal exato ou de ponto flutuante é
+`E_TYPE` porque o SQLite não consegue compará-lo sem perda, e tipos incompatíveis também são
+`E_TYPE`. Uma junção ou predicado de folha segue a comparação do driver de sua origem.
+
+Os diagnósticos da linguagem usam `E_SYNTAX`, `E_VERSION`, `E_DUPLICATE`, `E_REFERENCE`,
+`E_FIELD`, `E_TYPE`, `E_CYCLE`, `E_ROOT`, `E_BINDING`, `E_SOURCE`, `E_CREDENTIAL`,
+`E_UNREPRESENTABLE`, `E_UNSUPPORTED` e `E_LIMIT`; falhas de entrada e de saída usam
+`E_INPUT` e `E_OUTPUT`. Um diagnóstico de sintaxe ou semântica carrega um span UTF-8 baseado em
+zero e com fim exclusivo quando ele é conhecido.
+
+### 0.2 A projeção independente de layout está implementada para programas autônomos
+
+O perfil autônomo implementa a projeção independente de layout: a lista de saída explícita de uma
+consulta, não um layout de relatório, determina o que ela expõe. Uma folha expõe exatamente os
+campos listados, sob suas chaves de saída, em ordem; uma consulta de composição expõe suas saídas
+ordenadas. Campos necessários apenas para junções, filtros ou agrupamento são lidos internamente,
+mas não fazem parte do resultado público. `SELECT *` não é aceito.
+
+O perfil de edição de documento existente (§1.1, §2-§6) ainda deriva os campos de uma folha do
+layout do documento, e sua representação de projeção -- se as saídas explícitas reutilizam
+`outputKey`/`outputIndex`, uma nova entidade de projeção ou um modo por consulta -- continua uma
+decisão de design. A §2.2.5 apresenta os designs e a §8 as escolhas em aberto.
 
 ### 0.3 Intenção de design e histórico
 
@@ -127,38 +183,38 @@ A primeira proposta, antes da revisão da engine, começava com um modelo relaci
 consulta — folha ou de composição — tinha um esquema de saída nomeado e ordenado; uma folha era um
 `SELECT` com projeções e aliases explícitos; uma consulta de composição lia as saídas de outros
 nós. A engine entregue não armazena isso para uma folha. A reescrita manteve a intenção de edição
-de grafo e de preservação e moveu a projeção de folha para o perfil alvo. A decisão de produto
-esclarecida agora torna esse alvo explícito: uma consulta autônoma sobre origens configuradas, com
-projeção independente de layout.
+de grafo e de preservação e moveu a projeção de folha para o perfil alvo. A Etapa 1 implementa
+esse alvo para programas autônomos: uma consulta sobre origens configuradas, com projeção
+independente de layout.
 
-| Capacidade | Status neste rascunho | Por quê |
+| Capacidade | Status | Por quê |
 | --- | --- | --- |
-| Projeção e aliases de folha explícitos | **Requisito alvo**; implementação em aberto | O esquema de saída alvo não deve depender de um layout |
-| Esquema de saída ordenado em toda consulta | **Requisito alvo**; composição funciona hoje | `outputKey`/`outputIndex` são respeitados apenas pelo compilador de composição hoje |
-| Vinculação de origem autônoma | **Requisito alvo**; formato de vinculação em aberto | Um programa nomeia origens; o chamador as vincula a origens configuradas |
-| Predicados | Incluídos | O modelo de predicados suporta comparações AND planas |
-| Agrupamentos e ordenação | Preservados no perfil de edição; agrupamento alvo futuro | Agrupamentos também possuem seções do relatório; acoplamento ao layout |
+| Projeção e aliases de folha explícitos | **Implementado** para programas autônomos; o perfil de edição permanece em aberto | O esquema do resultado vem do programa, não de um layout |
+| Esquema de saída ordenado em toda consulta | **Implementado** para folhas autônomas e consultas de composição | A lista de saída é o esquema do resultado |
+| Vinculação de origem autônoma | **Implementado** (`--bindings`/`--against`) | Um programa nomeia origens; o chamador as vincula a origens configuradas |
+| Predicados | **Implementado** (comparações AND planas) | O modelo de predicados suporta comparações AND planas |
+| Agrupamentos e ordenação | **Implementado** em programas autônomos; o perfil de edição preserva agrupamentos | Agrupamentos também possuem seções do relatório; o acoplamento ao layout permanece para edições |
 | Criação e alocação de ids | O texto autônomo nomeia consultas; salvar em um `.mad` é adiado | O perfil de edição exige ids de store; o alvo não |
 | Texto de entrada SQL nativo | Não é uma entrada semântica; proveniência preservada | O grafo compilado é a consulta; `sqlSourceText` é proveniência |
-| Nós fora do fecho da raiz | Incluídos | Todo nó em uma composição é um relatório |
+| Nós fora do fecho da raiz | **Implementado** em programas autônomos | Todo nó em uma composição é um relatório |
 | Intercâmbio de layout | Separado (especificação da CLI §7) | Layout não é texto de consulta |
 
 O objetivo de longo prazo não mudou: definir uma consulta com várias origens que possa ser
-entendida e usada sem um layout de relatório. O alvo esclarecido o torna um requisito; a §1.1 e a
-decisão 1 carregam as escolhas de entrega e design.
+entendida e usada sem um layout de relatório. A Etapa 1 o entrega para o perfil autônomo; a §1.1 e
+a decisão 1 carregam as escolhas restantes do perfil de edição.
 
 ---
 
 ## 1. O que o MADQL é, e o que ele não é
 
-O MADQL tem dois perfis de operação. No **alvo** (§0), ele é uma linguagem de consulta relacional
-autônoma: um programa define suas próprias consultas, os nomes de origem são vinculados pelo
-chamador a origens de dados configuradas, e saídas explícitas determinam o resultado; nenhum
-`.mad`, grafo de relatório ou layout é necessário. No **perfil de edição de documento existente**
-(§1.1, §2–§6), um programa é uma projeção textual do grafo de consulta que um `.mad` já armazena:
-ele edita esse grafo, mantém a participação de consultas e a raiz do documento, resolve
-identificadores de store, e preserva o layout e o estado ao redor. O perfil de edição é a primeira
-entrega, não o contrato alvo.
+O MADQL tem dois perfis de operação. O **perfil autônomo** (§0) está implementado: um programa
+define suas próprias consultas, os nomes de origem são vinculados pelo chamador a origens de dados
+configuradas, e saídas explícitas determinam o resultado; nenhum `.mad`, grafo de relatório ou
+layout é necessário. O **perfil de edição de documento existente** (§1.1, §2–§6) é proposto: um
+programa seria uma projeção textual do grafo de consulta que um `.mad` já armazena, editando esse
+grafo, mantendo a participação de consultas e a raiz do documento, resolvendo identificadores de
+store, e preservando o layout e o estado ao redor. Nenhum comando da Etapa 1 implementa `emit`,
+`apply` ou `save`.
 
 | Preocupação | Responsável |
 | --- | --- |
@@ -177,10 +233,10 @@ Três regras valem em ambos os perfis:
    conexão.
 2. **Nenhum layout está no programa.** O alvo não tem nenhum. O perfil de edição preserva o
    layout do documento e não o expressa; o intercâmbio de layout é a §7 da especificação da CLI.
-3. **As saídas são assunto do programa.** O alvo exige saídas explícitas, e elas determinam as
-   colunas. O perfil de edição deriva os campos de uma folha do layout, dos links, dos
-   agrupamentos e dos consumidores do documento; esse é o comportamento que a primeira entrega
-   deve preservar.
+3. **As saídas são assunto do programa.** O perfil autônomo exige saídas explícitas, e elas
+   determinam as colunas. O perfil de edição proposto derivaria os campos de uma folha do layout,
+   dos links, dos agrupamentos e dos consumidores do documento; uma implementação futura deve
+   preservar esse comportamento.
 
 O perfil de edição também fixa a participação de consultas e a identidade da raiz, usa
 identificadores de store e preserva layouts, agrupamentos, origens e metadados. Essas regras se
@@ -188,24 +244,23 @@ aplicam somente a esse perfil; elas não restringem o alvo.
 
 ### 1.1 Dois perfis
 
-| Capacidade | Perfil alvo: consulta autônoma | Perfil inicial: editar um documento existente |
+| Capacidade | Perfil autônomo (implementado) | Perfil de edição (proposto) |
 | --- | --- | --- |
 | Documento base | Opcional; nenhum necessário | Obrigatório; a participação de consultas e a raiz são da base |
 | Vinculação de origem | O chamador vincula nomes lógicos a origens configuradas | `SOURCE ... ID` vincula linhas `RptqDatabase` existentes |
 | Autorização | O chamador fornece credenciais fora do texto | O chamador fornece credenciais na atualização; nenhum segredo no documento |
 | Identificadores de store | Nenhum no programa | Ids de store de consulta, origem e campo são a identidade |
-| Projeção de folha | Saídas explícitas e ordenadas (**requisito alvo**) | Campos ativos orientados pelo layout; escrito `SELECT *` |
+| Projeção de folha | Saídas explícitas e ordenadas (**implementado**) | Campos ativos orientados pelo layout; escrito `SELECT *` |
 | Saídas de composição | Saídas explícitas e ordenadas | `field AS key` explícito |
-| Agrupamentos e agregação | Extensão da gramática alvo; futura | Preservados, não expressos |
+| Agrupamentos e agregação | `GROUP BY` e agregados (**implementado**) | Preservados, não expressos |
 | Layout | Nenhum necessário | Preservado; não expresso |
 | Esquema de resultado | Definido pelo programa | Depende do layout, links, agrupamentos e consumidores |
 | Esquema público | Somente saídas; campos privados não são endereçáveis | Todo o resultado ativo-mais-requerido |
 | Chaves de junção | Saídas, ou uma chave oculta declarada (design em aberto) | Qualquer campo de esquema que um pai exija |
 | Persistência | Texto; salvar em um `.mad` é um recurso futuro | Edita o `.mad` existente |
 
-O perfil alvo é o objetivo esclarecido. A projeção independente de layout é um requisito; a
-implementação, a representação de armazenamento e o caminho de migração continuam decisões
-(§0.2, §8). O perfil inicial é o core 1 e a primeira entrega.
+O perfil autônomo está implementado na Etapa 1. O perfil de edição, incluindo sua representação
+de projeção e caminho de migração, permanece proposto (§0.2, §8).
 
 O compilador de entrada SQL existente é reutilizado para o corpo `SELECT` no perfil de edição, mas
 não para sua política de substituir a consulta. A entrada SQL exclui e recria a consulta e pode
@@ -218,10 +273,9 @@ origem são próprias.
 
 ## 2. O que o perfil de documento existente consegue representar
 
-Esta seção registra o store e o compilador entregues que o perfil de edição deve preservar. O
-perfil autônomo alvo pode reutilizar as mesmas primitivas da engine, mas sua vinculação de origem,
-persistência e representação de projeção estão em aberto (§0.2). Nada nesta seção é uma restrição
-à linguagem alvo.
+Esta seção registra o store e o compilador entregues que o perfil de edição proposto deve
+preservar. O perfil autônomo implementado reutiliza as mesmas primitivas da engine, mas não usa
+este modelo de documento. Nada nesta seção é uma restrição à linguagem autônoma.
 
 ### 2.1 O grafo de consulta
 
@@ -281,10 +335,10 @@ Portanto:
 - Uma consulta de composição é escrita com saídas explícitas `field AS key`; a ordem é a ordem de
   saída. Uma chave de saída deve ser não vazia e única.
 
-Se o produto precisar de uma projeção de folha definida por texto, isso é uma mudança no
-compilador e na gravação do store: fazer o compilador da folha respeitar o
-`outputKey`/`outputIndex` existente em cada `RptqQueryField`. O alvo exige isso (decisão 1 na §8);
-o perfil de edição não assume isso.
+Se o produto de edição precisar de uma projeção de folha definida por texto, isso é uma mudança
+no compilador e na gravação do store: fazer o compilador da folha respeitar o
+`outputKey`/`outputIndex` existente em cada `RptqQueryField`. O perfil autônomo já usa saídas
+explícitas; o perfil de edição não.
 
 #### 2.2.1 O que `SELECT *` significa
 
@@ -297,12 +351,9 @@ query while using only active fields". A forma com todos os campos é uma prévi
 o resultado da atualização. Uma folha sem campos de layout e sem referências de link, grupo ou consumidor downstream, portanto, não consegue produzir um
 resultado, em vez de retornar todas as colunas de esquema.
 
-No perfil alvo, de projeção explícita, `SELECT *` deve receber um significado diferente ou ser
-proibido. Se for mantido, significa todos os campos de todas as entradas declaradas em uma ordem
-definida pelo perfil alvo; essa ordem deve ser especificada antes de o modo ser entregue
-(por exemplo, ordem de entrada e depois de esquema, ou índices de saída explícitos). Se a
-ordem não for definida, `*` é proibido e o programa lista cada saída explicitamente.
-O primeiro é mais próximo do SQL; o segundo é inequívoco. Isso faz parte da decisão 1.
+O perfil autônomo implementado proíbe `SELECT *`: toda saída é listada explicitamente, então a
+ordem do resultado é a ordem escrita e nunca depende de metadados. O perfil de edição mantém o
+significado orientado pelo layout acima.
 
 Grafias que enganam um leitor de SQL:
 
@@ -469,10 +520,11 @@ qualquer profundidade finita. O grafo deve ser acíclico.
 
 ---
 
-## 3. O programa de documento existente
+## 3. O programa de documento existente (proposto)
 
-Tudo nesta seção descreve o perfil de edição. O exemplo alvo é a §0.1; a gramática e o contrato de
-resultado do alvo são o assunto do trabalho alvo, não esta forma de edição.
+**Não implementado na Etapa 1.** Tudo nesta seção descreve o perfil de edição proposto. O exemplo
+autônomo implementado é a §0.1; `emit`, `apply` e `save` são comandos futuros, então nenhum
+binário entregue lê esta forma.
 
 ### 3.1 Exemplo
 
@@ -547,9 +599,9 @@ Fora do escopo no core 1, e o motivo:
 | --- | --- | --- |
 | Criar ou excluir uma consulta | `E_REFERENCE` | A participação de consultas é da base; a alocação é um perfil posterior |
 | Uma projeção ou alias de folha no core 1 | `E_UNREPRESENTABLE` | O compilador da folha não tem projeção armazenada a respeitar |
-| Projeção de folha independente de layout | Fora do perfil | **Requisito alvo**; implementação e armazenamento em aberto |
+| Projeção de folha independente de layout | Fora do perfil de edição | **Implementado** no perfil autônomo; o armazenamento do perfil de edição está em aberto |
 | Um alias de tabela livre (`Invoice AS i`) | `E_UNREPRESENTABLE` | Os aliases são computados |
-| `GROUP BY`, `ORDER BY`, agregação | `E_SYNTAX` | Agrupamentos possuem seções do relatório; um perfil posterior |
+| `GROUP BY`, `ORDER BY`, agregação | `E_SYNTAX` para um programa de edição | **Implementado** no perfil autônomo; o perfil de edição preserva agrupamentos |
 | Junções `NATURAL`, `CROSS`, `EQUI` | `E_UNREPRESENTABLE` em um documento; `E_SYNTAX` em um programa | A forma de um par do gerador não se encaixa |
 | `OR`, `IN`, `LIKE`, `BETWEEN`, funções, subconsultas, `NOT` | `E_SYNTAX` | Não representável no modelo de predicados |
 | `DISTINCT`, `LIMIT` | `E_SYNTAX` | Não armazenados; o aplicativo possui seu limite de resultados |
@@ -558,12 +610,11 @@ Fora do escopo no core 1, e o motivo:
 
 ---
 
-## 4. Sintaxe concreta para o perfil de edição
+## 4. Sintaxe concreta para o perfil de edição (proposto)
 
 Convenção EBNF: terminais entre aspas; vírgula para sequência; `|` para escolha; `{}` zero ou
 mais; `[]` opcional. O símbolo inicial consome toda a entrada. Os tokens léxicos abaixo são
-atômicos. Esta é a gramática de edição do core 1; a sintaxe ilustrativa do alvo é a §0.1 e sua
-gramática final é uma entrega futura.
+atômicos. Esta é a gramática de edição do core 1; a gramática autônoma implementada é a §0.1.1.
 
 ```ebnf
 program    = "MADQL", version, ";", {source}, query, {query}, "ROOT", symbol, ";" ;
@@ -619,11 +670,11 @@ o omite quando ele repetiria o nome da tabela. Um alias diferente é `E_UNREPRES
 
 ---
 
-## 5. Semântica estática do perfil de edição
+## 5. Semântica estática do perfil de edição (proposto)
 
 A regra de participação, os identificadores de store, os campos derivados do layout e as regras de
-vinculação nesta seção pertencem ao perfil de edição. As semânticas do alvo compartilham a
-intenção relacional, mas não estas regras de identidade de documento.
+vinculação nesta seção pertencem ao perfil de edição proposto. As semânticas autônomas
+implementadas compartilham a intenção relacional, mas não estas regras de identidade de documento.
 
 ### 5.1 Namespaces e identidade
 
@@ -734,11 +785,12 @@ intenção relacional, mas não estas regras de identidade de documento.
 
 ---
 
-## 6. Serialização, aplicação e preservação (perfil de edição)
+## 6. Serialização, aplicação e preservação (perfil de edição, proposto)
 
-`emit` e `apply` são as operações do perfil de edição. A execução autônoma alvo não as usa: seu
-programa é o texto-fonte, e executá-lo produz um resultado em vez de editar um relatório. As regras
-de preservação abaixo são o que a primeira entrega deve manter.
+`emit` e `apply` são as operações do perfil de edição proposto, e nenhum comando da Etapa 1 as
+implementa. A execução autônoma não as usa: seu programa é o texto-fonte, e executá-lo produz um
+resultado em vez de editar um relatório. As regras de preservação abaixo são o que uma
+implementação futura de edição deve manter.
 
 ### 6.1 Texto canônico
 
@@ -903,9 +955,10 @@ partir de um diretório vazio".
 
 ## 7. Corpus de aceitação
 
-Os casos L e C são testes do perfil de edição de documento existente. `L01`–`L12` revisam o corpus
-original; `L13`–`L23` adicionam os casos que a revisão considerou ausentes. Os casos T são
-requisitos autônomos alvo; eles são ilustrativos e não implementados.
+Os casos L e C são testes propostos do perfil de edição de documento existente. `L01`–`L12`
+revisam o corpus original; `L13`–`L23` adicionam os casos que a revisão considerou ausentes. Os
+casos T são requisitos autônomos: T01 é implementado pelos testes de processo da Etapa 1, e os
+casos de edição não são implementados por nenhum comando entregue.
 
 **Base.** As linhas L são testes de aceitação propostos; L12, L16–L18 e L21–L22 também afirmam
 comportamento fixado por testes existentes. As linhas C dizem explicitamente se o comportamento
@@ -942,7 +995,7 @@ esperado é atual ou proposto. Evidência existente:
 | L20 | Omitir uma consulta da base, adicionar uma nova consulta ou renumerar uma | `E_REFERENCE`; a participação é exata |
 | L21 | Uma folha que não é raiz e que a raiz não consome | Legal; emit a declara, apply a preserva e ao seu layout |
 | L22 | Uma folha sem campos ativos no perfil inicial | `emit` escreve `SELECT *`; a atualização falha com "Empty query while using only active fields"; nenhuma coluna é inventada |
-| L23 | Uma folha do perfil alvo com saídas explícitas e ordenadas | O core 1 a rejeita por estar fora do perfil; é o primeiro teste do requisito alvo (a decisão 1 cobre a implementação) |
+| L23 | Uma folha do perfil de edição com saídas explícitas e ordenadas | O perfil autônomo a aceita; o perfil de edição proposto a rejeita por estar fora daquele perfil; o primeiro teste da decisão de projeção do perfil de edição |
 
 O exemplo de folha da §2.2.2, declarado como casos com uma base atual/proposta:
 
@@ -966,10 +1019,10 @@ Os casos ilustrativos do alvo:
 
 | ID | Caso | Base | Resultado observável |
 | --- | --- | --- | --- |
-| T01 | O programa de dois sistemas da §0.1 com ambos os nomes vinculados | Alvo proposto | As colunas ordenadas e as três linhas da §0.1; nenhum `.mad`, grafo de relatório ou layout existe |
-| T02 | Omitir a vinculação `ledger` | Alvo proposto | `E_SOURCE` antes de conectar; o diagnóstico nomeia `ledger`; nenhum resultado parcial |
-| T03 | Omitir ou rejeitar a credencial `billing` | Alvo proposto | `E_CREDENTIAL`/`E_SOURCE` antes de conectar; nenhum segredo aparece na saída |
-| T04 | Executar o mesmo programa com um documento opcional cujas origens coincidem | Alvo proposto | Os nomes resolvem para as origens do documento; o texto do programa fica inalterado |
+| T01 | O programa de dois sistemas da §0.1 com ambos os nomes vinculados | **Implementado** (Etapa 1) | As colunas ordenadas e as três linhas da §0.1; nenhum `.mad`, grafo de relatório ou layout existe |
+| T02 | Omitir a vinculação `ledger` | **Implementado** (Etapa 1) | `E_SOURCE` antes de conectar; o diagnóstico nomeia `ledger`; nenhum resultado parcial |
+| T03 | Omitir ou rejeitar a credencial `billing` | **Implementado** (Etapa 1) | `E_CREDENTIAL`/`E_SOURCE` antes de conectar; nenhum segredo aparece na saída |
+| T04 | Executar o mesmo programa com um documento opcional cujas origens coincidem | **Implementado** (`--against`) | Os nomes resolvem para as origens do documento; o texto do programa fica inalterado |
 | T05 | Salvar o programa em um `.mad` | Futuro | Um documento carrega a definição; um layout é opcional; executá-lo não exige `emit`/`apply` |
 
 O corpus de edição executa na mesma revisão da engine no Linux, Windows, macOS nativo e na ação do
@@ -982,40 +1035,40 @@ binário instalado estão em [`cli-spec.md`](cli-spec.html) §8.3.
 
 ## 8. Decisões antes de chamar a linguagem de 1.0
 
-Estas são decisões de design e escolhas de implementação em aberto. O alvo esclarecido fixa o
-resultado (uma linguagem relacional autônoma com projeção independente de layout); a implementação,
-a representação de armazenamento, a migração, o formato de vinculação de origem e a execução sem
-documento continuam decisões. As decisões das quais uma implementação depende mais diretamente:
+Estas são decisões de design e escolhas de implementação em aberto. A Etapa 1 implementa a
+linguagem relacional autônoma com projeção independente de layout, vinculação de origem e um
+executor sem documento. A representação, a migração e o salvamento em um `.mad` do perfil de
+edição continuam decisões. As decisões das quais uma implementação depende mais diretamente:
 
 | Decisão | Direção recomendada | Por que importa | Depende de |
 | --- | --- | --- | --- |
-| 1. Projeção de folha | **Requisito alvo:** saídas ordenadas explícitas; representação em aberto | O esquema de resultado deve vir do programa, não de um layout | Compilador alvo, resolução público/privado, migração |
+| 1. Projeção de folha | **Implementado** para saídas autônomas; representação do perfil de edição em aberto | O esquema do resultado deve vir do programa, não de um layout | Compilador alvo, resolução público/privado, migração |
 | 2. Criação e ids | Perfil de edição: criação separada; alvo: consultas definidas pelo programa; salvamento adiado | A autoria a partir de um diretório vazio precisa de uma identidade de consulta que não seja um id de store | Inserção no store para salvar, nós com layout opcional |
-| 3. Agrupamento | O perfil de edição preserva; agrupamento alvo futuro | Agrupamentos existentes devem continuar expressáveis; o agrupamento alvo é relacional | Criação/remoção de seção; gramática alvo |
+| 3. Agrupamento | **Implementado** em programas autônomos; o perfil de edição preserva agrupamentos | Agrupamentos existentes devem continuar expressáveis; o agrupamento alvo é relacional | Criação/remoção de seção; gramática alvo |
 | 5. Proveniência de entrada SQL | Limpar `sqlSourceText` quando o grafo muda | Mantém "As entered" honesto | Diferencial de apply, UI do editor |
 | 11. Superfície do esquema público | Somente saídas de relatório para uma folha explícita | Um chamador precisa saber o que é público | `describe`, `node-result`, export |
 | 12. Opt-in do modo de projeção | Sinalizador de modo por consulta na próxima revisão do store | Documentos legados devem manter o comportamento; optar por entrar deve ser deliberado | Revisão/migração do store, editor de saída GUI/serve, apply |
-| 13. Vinculação de origem | Arquivo de vinculações com campos não secretos mais um arquivo de credenciais separado | Os nomes devem ser vinculados fora do texto e as credenciais devem ficar de fora | `run` da CLI, verificação de origem |
-| 14. Execução sem documento | Executar o programa sobre os drivers; materializar nós; retornar esquema e linhas | O alvo não pode depender de um `.mad` nem de um layout | Executor da engine, contrato de resultado, T01 |
+| 13. Vinculação de origem | **Implementado:** arquivo de vinculações com campos não secretos mais modos de credencial separados | Os nomes devem ser vinculados fora do texto e as credenciais devem ficar de fora | `run` da CLI, verificação de origem |
+| 14. Execução sem documento | **Implementado:** executar sobre os drivers, materializar nós, retornar esquema e linhas | O alvo não pode depender de um `.mad` nem de um layout | Executor da engine, contrato de resultado, T01 |
 | 15. Salvamento em `.mad` | Salvar a definição autônoma em um documento sem layout | Um `.mad` pode receber a definição; o layout continua opcional | Gravação no store/alocação de id, relatório com layout opcional |
 
-1. **Projeção de folha (requisito alvo).** O alvo exige que o programa, e não o layout, determine
-   suas saídas. Saídas de folha explícitas e ordenadas são o mecanismo; esta não é mais uma questão
-   de produto em aberto. Escolhas de implementação em aberto: reutilizar
-   `outputKey`/`outputIndex`, introduzir uma entidade de projeção ou usar um modo por consulta;
-   resolução público/privado; chaves de junção ocultas; migração de documentos legados. **Direção
-   recomendada:** saídas ordenadas explícitas, com chaves únicas e uma ordem de índice total e sem
-   duplicatas (§2.2.5); escolher a representação de armazenamento antes da implementação. O
-   perfil de edição de documento existente mantém o SELECT orientado pelo layout e `SELECT *` e é
-   a primeira entrega.
-2. **Criação e alocação de ids.** O core 1 proíbe novas consultas e novas origens. Adicionar um nó
-   exige um id de consulta, um layout padrão e possivelmente uma origem. **Recomendação:** um
-   perfil de criação separado que adiciona somente consultas; as origens continuam sendo uma
-   operação da CLI/`serve` porque exigem uma conexão ativa e importação de esquema.
-3. **Agrupamento e grupos de apresentação.** O core 1 preserva agrupamentos. Um perfil posterior
-   pode adicionar `GROUP BY`/`ORDER BY`, mapeando para `RptqQueryGroup` e criando seções de
-   agrupamento como o compilador de entrada SQL faz. **Recomendação:** adicioná-lo depois que o
-   caminho de apply puder criar e remover seções sem orfanar elementos.
+1. **Projeção de folha (implementada para programas autônomos).** Um programa autônomo, e não o
+   layout, determina suas saídas: cada consulta tem saídas explícitas e ordenadas. O perfil de
+   edição mantém o SELECT orientado pelo layout e `SELECT *` e permanece proposto. Escolhas de
+   edição em aberto: reutilizar `outputKey`/`outputIndex`, introduzir uma entidade de projeção ou
+   usar um modo por consulta; resolução público/privado; chaves de junção ocultas; migração de
+   documentos legados. **Direção recomendada:** saídas ordenadas explícitas, com chaves únicas e
+   uma ordem de índice total e sem duplicatas (§2.2.5) também para o perfil de edição.
+2. **Criação e alocação de ids.** O perfil de edição proposto proíbe novas consultas e novas
+   origens. Adicionar um nó exige um id de consulta, um layout padrão e possivelmente uma origem.
+   **Recomendação:** um perfil de criação separado que adiciona somente consultas; as origens
+   continuam sendo uma operação da CLI/`serve` porque exigem uma conexão ativa e importação de
+   esquema.
+3. **Agrupamento e grupos de apresentação.** O perfil autônomo implementa `GROUP BY` e `ORDER BY`.
+   O perfil de edição preserva linhas `RptqQueryGroup`; um perfil de edição posterior pode mapear
+   `GROUP BY`/`ORDER BY` para elas e criar seções de agrupamento como o compilador de entrada SQL
+   faz. **Recomendação:** adicioná-lo depois que o caminho de apply puder criar e remover seções
+   sem orfanar elementos.
 4. **Tipos de junção.** O core 1 suporta `INNER`, `LEFT`, `RIGHT`, `FULL`. `NATURAL`, `CROSS` e
    `EQUI` existem no store mas não na forma de um par do gerador. **Recomendação:** deixá-los de
    fora; um documento contendo um é `E_UNREPRESENTABLE` em vez de aproximado.
@@ -1061,57 +1114,53 @@ documento continuam decisões. As decisões das quais uma implementação depend
     existentes devem manter seu comportamento; um autor deve poder escolher o esquema estável sem
     um dia de mudança. **Depende de:** revisão e migração do store, um editor de saída de folha
     GUI/`serve`, e o caminho de apply do MADQL.
-13. **Vinculação de origem e autorização.** Um programa nomeia suas origens; o chamador vincula
-    cada nome a uma origem configurada e fornece credenciais. Candidatos: um arquivo de vinculações
-    com campos de endpoint não secretos mais um arquivo de credenciais separado; sinalizadores
-    `--source NAME=...` da CLI; um catálogo de origens nomeadas; ou um `.mad` opcional cujas
-    origens coincidem. **Direção recomendada:** um arquivo de vinculações para campos não secretos
-    e um arquivo de credenciais com chave por nome de origem ou endpoint normalizado, sem segredo
-    no programa nem nas vinculações; `--against` pode opcionalmente resolver nomes a partir de um
-    documento. **Por que importa:** o alvo não pode executar sem uma história de vinculação e
-    autorização, e um documento não deve ser obrigatório. **Depende de:** `madql run` da CLI,
-    verificação de origem, o contrato de credenciais.
-14. **Execução sem documento e o contrato de resultado.** O alvo executa um programa sobre os
-    drivers, materializa consultas intermediárias conforme necessário e retorna um resultado
-    tabular. Candidatos: materializar cada nó como hoje e retornar a raiz; transmitir a raiz em
-    fluxo; ou retornar um identificador de tabela local temporária. **Direção recomendada:**
-    reutilizar o modelo de materialização da engine sem um documento, e retornar colunas
-    ordenadas, linhas tipadas e uma contagem de linhas; o fluxo é uma otimização. **Por que
-    importa:** o alvo é uma linguagem de consulta, não um relatório, e seu resultado é o contrato
-    do chamador. **Depende de:** um executor sem documento, o compilador de consulta, o envelope
-    de resultado da CLI, T01/T02.
-15. **Salvar um programa autônomo em um `.mad`.** Um `.mad` pode receber a definição salva.
-    Candidatos: um novo `mad madql save` que grava um documento com o grafo do programa e as
-    vinculações de origem e nenhum layout; ou uma extensão de `apply` que cria um novo documento.
-    **Direção recomendada:** `save` depois que a execução autônoma e a projeção alvo existirem; o
-    nó salvo é visualizável como linhas e pode receber um layout depois. **Por que importa:** é a
-    ponte de uma consulta autônoma para um relatório sem tornar um documento obrigatório.
-    **Depende de:** gravação no store e alocação de id, nós com layout opcional, projeção alvo,
-    `save` da CLI.
+13. **Vinculação de origem e autorização (implementada).** Um programa nomeia suas origens; o
+    chamador vincula cada nome a uma origem configurada e fornece credenciais. A Etapa 1 implementa
+    um arquivo de vinculações com campos de endpoint não secretos (`--bindings`) ou as origens de
+    um documento (`--against`), mais modos de credencial separados: `--store user`, um mapa de
+    serviços ou entrada de uso único. Nenhum segredo está no programa nem nas vinculações. **Por
+    que importa:** a linguagem não pode executar sem uma história de vinculação e autorização, e
+    um documento não deve ser obrigatório. **Depende de:** `run` da CLI, verificação de origem, o
+    contrato de credenciais.
+14. **Execução sem documento e o contrato de resultado (implementada).** O executor executa um
+    programa sobre os drivers, materializa consultas intermediárias em um banco de dados SQLite
+    local isolado e retorna a raiz como colunas ordenadas, linhas tipadas e uma contagem de linhas
+    (`MADQueryResult`). O fluxo continua uma otimização. **Por que importa:** a linguagem é uma
+    linguagem de consulta, não um relatório, e seu resultado é o contrato do chamador. **Depende
+    de:** o executor sem documento, o compilador de consulta, o envelope de resultado da CLI,
+    T01/T02.
+15. **Salvar um programa autônomo em um `.mad` (futuro).** Um `.mad` pode receber a definição
+    salva. Candidatos: um novo `mad madql save` que grava um documento com o grafo do programa e
+    as vinculações de origem e nenhum layout; ou uma extensão de `apply` que cria um novo
+    documento. **Direção recomendada:** `save` depois que o perfil de edição existir; o nó salvo é
+    visualizável como linhas e pode receber um layout depois. **Por que importa:** é a ponte de
+    uma consulta autônoma para um relatório sem tornar um documento obrigatório. **Depende de:**
+    gravação no store e alocação de id, nós com layout opcional, o perfil de edição, `save` da
+    CLI.
 
 ---
 
 ## 9. Resumo de entrega
 
-- **Quais dados esta consulta expõe?** No alvo, as saídas ordenadas explícitas do programa; o
-  chamador recebe aquelas colunas, linhas tipadas e uma contagem de linhas, sem documento nem
-  layout envolvidos. No perfil de edição, as colunas efetivas são o resultado ativo-mais-requerido
-  da folha, que depende do layout, dos links, dos agrupamentos e dos requisitos do pai;
-  `node-result` (ou um export de nó) é a leitura autoritativa, não `describe` ou o texto do
-  programa.
-- **O que sobrevive a uma edição e reaplicação?** No alvo, uma execução não deixa estado de
-  documento a preservar; o texto do programa é a definição, e salvá-lo em um `.mad` é um recurso
-  futuro. No perfil de edição, sobrevivem ids de consulta, tabelas e campos sobreviventes, chaves e
-  ordem de saída, layouts e suas vinculações de campo, agrupamentos, origens, endpoints,
+- **Quais dados esta consulta expõe?** No perfil autônomo implementado, as saídas ordenadas
+  explícitas do programa; o chamador recebe aquelas colunas, linhas tipadas e uma contagem de
+  linhas, sem documento nem layout envolvidos. No perfil de edição proposto, as colunas efetivas
+  seriam o resultado ativo-mais-requerido da folha, que depende do layout, dos links, dos
+  agrupamentos e dos requisitos do pai; `node-result` (ou um export de nó) é a leitura autoritativa,
+  não `describe` ou o texto do programa.
+- **O que sobrevive a uma edição e reaplicação?** No perfil autônomo, uma execução não deixa estado
+  de documento a preservar; o texto do programa é a definição, e salvá-lo em um `.mad` é um recurso
+  futuro. No perfil de edição proposto, sobrevivem ids de consulta, tabelas e campos sobreviventes,
+  chaves e ordem de saída, layouts e suas vinculações de campo, agrupamentos, origens, endpoints,
   credenciais, papel e metadados do documento. Uma saída removida ou renomeada que um consumidor
   downstream ou um layout no mesmo nó usa é `E_BINDING`; um campo/tabela removido que qualquer
   referência retida usa também é `E_BINDING`. Predicados e links são substituídos por consulta
   editada; `sqlSourceText` é limpo em uma consulta alterada e preservado em um no-op.
-- **O que mais o MAD precisaria antes de criar a partir de um diretório vazio?** Para o alvo:
-  implementar a projeção independente de layout, a vinculação de origem e autorização, um executor
+- **O que mais o MAD precisaria antes de criar a partir de um diretório vazio?** O perfil autônomo
+  implementa a projeção independente de layout, a vinculação de origem e autorização, um executor
   sem documento e o contrato de resultado. Salvar o programa em um `.mad` adicionalmente precisa de
   gravação no store, alocação de id e nós com layout opcional. O perfil de edição de documento
-  existente é a primeira entrega e não depende dessas peças do alvo.
+  existente permanece proposto e não depende dessas peças autônomas.
 
 ---
 

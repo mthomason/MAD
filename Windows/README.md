@@ -13,7 +13,7 @@ This increment builds all twelve headless frameworks — **MADDataStructures**,
 pinned SQLite, zlib, bzip2, libarchive, libpng, zint, pixman, FreeType, cairo,
 OpenSSL, FreeTDS, MariaDB Connector/C and libpq libraries, and builds **`mad.exe`** from `CLI/Source`. It
 runs the ported Linux test suites (GNUstep `Testing.h` + `MADTestSupport.h`) plus
-a smoke test: 130 suites, 1,313 tests, 6 needs, 5 skips (48 without the live
+a smoke test: 131 suites, 1,400 tests, 6 needs, 5 skips (48 without the live
 containers), 0 failures, including the live MySQL/SQL Server/PostgreSQL suites
 against the local `127.0.0.1` containers.
 `mad.exe` runs `inspect`, `schema`, `query`, `refresh` (76 rows on the London
@@ -209,6 +209,32 @@ writes the same 16261-byte document the Mac and Linux write
 exports in the same user work (the `.mdcache` rename issue is fixed — see
 `Engine/Compat/NSPropertyListSerialization+Stream.m`).
 
+**The Stage 1 command surface is in the same `mad.exe`.** `build.ps1` compiles
+`CLI/Source` recursively — `Core/`, `Commands/`, `Credentials/` and `Output/` — and
+links it whole against the frameworks. The installed binary carries `run`/`check`/`plan`
+(and the `madql` aliases), `sources list|show|test|schema`, `demo`, the report
+operations (`inspect`, `schema`, `describe`, `query`, `validate`, `refresh`, `result`,
+`export`, `write`), the `credentials` family, and discovery (`help`, `version --json`,
+`capabilities`, `contract`, `completion`, `doctor`, `formats list|show`, `locales
+list`). The build copies `CLI/Resources/Messages.json` to `Resources/Messages.json`
+beside `mad.exe`, which is where the CLI searches for its human message catalog.
+
+The credential provider is built on Windows Credential Manager:
+`MADWindowsCredentialProvider` stores each profile version as a
+`CRED_TYPE_GENERIC` item named `MAD/v2/<profile>/<version>`. `--store user` selects
+it; `--credential-map`/`--credential-dir` selects a read-only service map, and
+`--credentials-stdin`/`--password-stdin` supply a one-use credential. The native
+build has no interactive `--prompt`; the command reports that and asks for a service
+map instead.
+
+**Verification.** `mad.exe` and the Stage 1 commands are built on the Windows
+workstation with `Windows/Engine/build.ps1` (the ported suites plus the smoke test);
+running the CLI process suite against that binary belongs to the same handoff,
+which is still required before claiming native Windows verification of Stage 1.
+The hosted `.github/workflows/windows.yml` runs the .NET client and app suites
+against the prebuilt `mad-windows-x64.zip` engine asset attached to the release,
+so it verifies that released engine rather than the current `CLI/Source` revision.
+
 ## The stdio client (`mad serve`)
 
 `mad serve` is the long-lived process boundary the WPF shell uses: it reads
@@ -400,8 +426,10 @@ $env:MAD_PG_TEST_DATABASE = "chinook"
 
 ## Known gaps
 
-* `MADKeyChain` (Security.framework) remains excluded; the CLI takes
-  `--credentials` and the refresh path never reads the keychain. `BDHost` is now
+* `MADKeyChain` (Security.framework) remains excluded from the headless build. The
+  CLI's Stage 1 commands use Windows Credential Manager through `--store user`, a
+  service map, or one-use stdin; legacy-shaped shipped invocations still accept
+  `--credentials`. The refresh path never reads the Apple keychain. `BDHost` is now
   ported (Winsock2) and `BDHostTests` registered.
 * The four MAD suites that needed the drivers (`MADDatabaseDriverDispatchTests`,
   `MADQueryFullTests`, `MADSQLParserTests`, `MADQueryMaxFieldLengthTests`) are

@@ -44,6 +44,12 @@ FOUNDATION_EXPORT NSString * const RptqStoreContextDeletedObjectsKey;
 /// Any unsaved insert, attribute set, relationship set, or deletion.
 @property (nonatomic, assign, readonly) BOOL hasChanges;
 
+/// Monotonic in-memory edit counter.  It changes on every insert, attribute
+/// set, relationship set and deletion, and does not reset on save.  A session
+/// uses it to tell whether the definition it previewed is still the definition
+/// the user is looking at, without needing a second definition engine.
+@property (nonatomic, assign, readonly) NSUInteger changeRevision;
+
 #pragma mark Loading
 
 /// Loads the whole document definition.  Part loads are the app's normal shape; the

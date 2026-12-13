@@ -1,14 +1,19 @@
 # Copyright © 2012-2026 Michael Thomason. SPDX-License-Identifier: MIT
 
 # The MADFoundation subset the Windows build compiles (docs/developers/build/windows.md
-# §4): the Linux list (27 of the framework's 28 implementation files plus
-# madlib.c) minus one file, for Windows.
+# §4): the Linux list (38 of the framework's 41 implementation files plus
+# madlib.c), unchanged.
 #
-# Excluded, and why (the same exclusion the Linux build makes):
-#   MADKeyChain.m        Security.framework SecItem*; the refresh path never
-#                        reads the keychain, the credential comes from an
-#                        operation dependency, and the CLI takes --credentials
-#                        (excluded on Linux too)
+# Excluded, and why (the same exclusions the Linux build makes):
+#   MADKeyChain.m                    Security.framework SecItem*; the refresh
+#                                    path never reads the keychain, the
+#                                    credential comes from an operation
+#                                    dependency, and the CLI takes --credentials
+#                                    (excluded on Linux too)
+#   MADKeychainCredentialProvider.m  the Apple Keychain credential provider;
+#                                    Apple target only
+#   (MADWindowsCredentialProvider.m is included below: the CLI's --store user
+#    selects it under _WIN32, and mad.exe links advapi32.)
 #
 # BDHost.m is back in: its reverse-DNS lookups now carry a Winsock2 branch
 # behind #if defined(_WIN32) (getaddrinfo/getnameinfo, WSAStartup once), so it
@@ -37,6 +42,19 @@ set(MADFOUNDATION_SOURCES
 	"${SOURCE_DIR}/MADApplication.m"
 	"${SOURCE_DIR}/MADURLFactory.m"
 	"${SOURCE_DIR}/madlib.c"
+
+	# credential engine (all Foundation-only; no native store lives here)
+	"${SOURCE_DIR}/MADSHA256.m"
+	"${SOURCE_DIR}/MADEndpointDescriptor.m"
+	"${SOURCE_DIR}/MADCredentialProfile.m"
+	"${SOURCE_DIR}/MADCredentialBinding.m"
+	"${SOURCE_DIR}/MADCredentialSecret.m"
+	"${SOURCE_DIR}/MADCredentialIndex.m"
+	"${SOURCE_DIR}/MADCredentialIndexStore.m"
+	"${SOURCE_DIR}/MADCredentialProvider.m"
+	"${SOURCE_DIR}/MADCredentialMapProvider.m"
+	"${SOURCE_DIR}/MADUnavailableCredentialProvider.m"
+	"${SOURCE_DIR}/MADWindowsCredentialProvider.m"
 
 	# need the madlog/os_log shim
 	"${SOURCE_DIR}/madlog.m"

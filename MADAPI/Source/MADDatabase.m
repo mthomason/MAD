@@ -208,6 +208,10 @@ NSString * const MADSqlTextFromPart = @"\nFROM\n";
 	return result;
 }
 
+- (MADSafeQueryField *)newSafeFieldIdentifier:(NSString *)fieldName {
+	return [self newSafeIdentifier: fieldName];
+}
+
 // The ANSI form: single quotes, with an interior quote doubled.  Every dialect this
 // framework ships accepts it, so it is the default rather than a fallback.
 //
@@ -223,6 +227,11 @@ NSString * const MADSqlTextFromPart = @"\nFROM\n";
 	if (value == nil) return @"NULL";
 	NSString *escaped = [value stringByReplacingOccurrencesOfString:@"'" withString:@"''"];
 	return [[NSString alloc] initWithFormat:@"'%@'", escaped];
+}
+
+- (NSString *)newSafeLiteral:(NSString *)value onConnection:(id)connection {
+	(void)connection;
+	return [self newSafeLiteral: value];
 }
 
 - (NSString *)selectPart { return @"SELECT\n"; }

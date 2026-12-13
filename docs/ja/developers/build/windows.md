@@ -157,6 +157,14 @@ Phase 3aは残りのヘッドレスフレームワーク、`.mad`コンテナの
 * `MADArchiveManager.m`、`MADStore.m`、`MADCLIInspect.m`が`-fileSystemRepresentation`を使っていたところで`NSString -UTF8String`を使う（GNUstepのNSStringの綴りはWindowsでUTF-16を返す）。
 * `MADDatabaseConnection+Constructor.m`の`+Identifier:`が4つのドキュメントフォーマット定数を直接返すため、Sqlite3だけをリンクするプロセスでも保存された`driverID`を型にマップできます。（Phase 3bがこのガードを除去——§6c参照。）
 
+### 6b.3 ステージ1 CLI（2026-12-12）
+
+`build.ps1`は`CLI/Source`を再帰的に（`Core/`、`Commands/`、`Credentials/`、`Output/`）走査し、すべての`.m`を`mad.exe`へコンパイルします。そのためバイナリはレジストリベースの表面全体を運びます：`run`／`check`／`plan`と`madql`エイリアス、`sources list|show|test|schema`、`demo`、レポート操作、`credentials`ファミリ、ディスカバリコマンド。ビルドは`CLI/Resources/Messages.json`を`mad.exe`の隣の`Resources/Messages.json`へコピーし、CLIのデフォルト検索がそこでそれを見つけるため、`--locale`、`locales list`、翻訳されたヘルプが環境変数なしで動作します。
+
+認証情報プロバイダは`MADWindowsCredentialProvider`で、Win32 Credential Manager（`CredReadW`／`CredWriteW`／`CredDeleteW`）上に構築されます。各プロファイルバージョンは`MAD/v2/<profile>/<version>`という名前の`CRED_TYPE_GENERIC`項目で、秘密エンベロープがblob内にあり、エンコードされたエンベロープに2,560バイトのチェックがあります。`--store user`がそれを選択します。`--credential-map`と`--credential-dir`は読み取り専用のサービスマップを選択し、`--credentials-stdin`／`--password-stdin`と`--expect-endpoint`が1回使用の認証情報を供給します。対話型`--prompt`はこのビルドでは実装されておらず、サービスマップを使うべきだと報告します。
+
+**検証の引き継ぎ。** ステージ1のネイティブWindows検証には依然としてワークステーションが必要です。`Windows/Engine/build.ps1`がフレームワークと`mad.exe`をビルドし、移植済みスイートとスモークテストを実行しますが、CLIプロセススイートは同じ引き継ぎの一部としてそのバイナリに対して実行しなければなりません。ホストされた`.github/workflows/windows.yml`はこのリビジョンをビルドしません。`v0.8.0`リリースに添付されたビルド済み`mad-windows-x64.zip`アセットに対して.NETクライアントとアプリをテストしており、それはステージ1より前で、そのケイパビリティゲートは`query-composition`だけをチェックします。ホストされたグリーンの実行をステージ1のWindows検証と読まないでください。
+
 ## 6c. Phase 3b — ドライバ、BDHost、およびライブフィクスチャ
 
 Phase 3bは4つのデータベースドライバと、それらがリンクするCライブラリを追加します。
@@ -164,11 +172,11 @@ Phase 3bは4つのデータベースドライバと、それらがリンクす�
 * **Cライブラリ**（`Windows/Engine/libraries.conf`、`build.ps1` §3c）: OpenSSL 3.5.9（Strawberry Perl + `VC-WIN64A` + `nmake`、静的）、FreeTDS 1.4.27（CMake `db-lib`、`ENABLE_MSDBLIB`、`sybdb.h` BOOL編集）、MariaDB Connector/C 3.4.11（CMake `mariadbclient`、認証プラグイン静的）、libpq 17.11（**Meson + MSVC `cl.exe`**、`libpq_st` + `libpgcommon_shlib` + `libpgport_shlib`を1つのCOFF `libpq.lib`にマージ）。PostgreSQL 17はMSVCビルドを落としたため、MesonがそのWindowsパスです。`cl.exe`（`clang-cl`ではなく）を使うのは、PostgreSQLのMesonが`cc.get_id() == 'msvc'`をチェックし、`clang-cl`が`clang-cl`と報告するためで、`win32gettimeofday.c`/`dirent.c`と`win32_msvc`インクルードディレクトリが静かに落ちます。MesonとStrawberry Perlがドキュメント化された前提条件です。
 * **BDHost** — `MADFoundation/Source/BDHost.m`が`winsock2.h`/`ws2tcpip.h`上の`#elif defined(_WIN32)`分岐を得ます（`WSAStartup`を一度、`getaddrinfo`/`getnameinfo`、IPv4のみ）。`+ipAddresses`/`+ethernetAddresses`はWindowsでコンパイルアウトされます。`BDHostTests`は3/3で通ります。
 * **ドライバ** — 4つの`cmake/*Sources.cmake`リスト（18/1/3/4ファイル）と`<MADTds/sybdb.h>`、`<MADTdsClient/MADTdsClient.h>`、`<MADPostgres/libpq-fe.h>`などのヘッダーシム。`MADTdsDb.m`は通常どおりリンクされます（そのグローバル`err_handler`は`MADDatabaseSQLServer.m`のものと衝突します）。Phase 3aの`+Identifier:`ガードは除去され、4つのドライバすべてをリンクした状態でレジストリルックアップが機能し、`MADDatabaseDriverDispatchTests`（9/9）で固定されます。
-* **テストインベントリ** — **130スイート、1,313テスト（スモークテストを含む）、6ニーズ、5スキップ（ライブコンテナが動いていないときは48）、0失敗**（バーコード増分が`MADBarcodesTests`と`MADBarcodeExportTests`を追加し、イメージクロージャが`MADImageElementTests`と`MADImageExportTests`を追加）。ローカル`127.0.0.1`コンテナに対するライブスイート: `MADMySQLLiveTests` 44/44、`MADTdsClientLiveTests` 29/29、`MADPostgresLiveTests` 14/14。CLIの`mad refresh`はMySQL 50行 / TDS 20行 / PostgreSQL 25行を返します。
+* **テストインベントリ** — **131スイート、1,400テスト（スモークテストを含む）、6ニーズ、5スキップ（ライブコンテナが動いていないときは48）、0失敗**（バーコード増分が`MADBarcodesTests`と`MADBarcodeExportTests`を追加し、イメージクロージャが`MADImageElementTests`と`MADImageExportTests`を追加）。ローカル`127.0.0.1`コンテナに対するライブスイート: `MADMySQLLiveTests` 44/44、`MADTdsClientLiveTests` 29/29、`MADPostgresLiveTests` 14/14。CLIの`mad refresh`はMySQL 50行 / TDS 20行 / PostgreSQL 25行を返します。
 
 ## 6d. Phase 4 — stdio JSONプロセス契約
 
-Phase 4は`mad serve`を追加します。WPFシェルが使う長命プロセス境界です。標準入力で改行区切りJSONを読み、リクエストごとに1つの改行区切りJSONレスポンスを標準出力に書きます。診断は標準エラーに留まるため、2つは決して混ざりません。ワイヤ形状は並行するものを発明するのではなく、プロジェクトの既存JSON契約を再利用します。
+Phase 4は`mad serve`を追加します。WPFシェルが使う長命プロセス境界です。プロトコルバージョン2は、更新の`published`メンバーと、更新が決して保存しないという規則を追加します。ダーティまたは上書きされたセッションはプレビューです。標準入力で改行区切りJSONを読み、リクエストごとに1つの改行区切りJSONレスポンスを標準出力に書きます。診断は標準エラーに留まるため、2つは決して混ざりません。ワイヤ形状は並行するものを発明するのではなく、プロジェクトの既存JSON契約を再利用します。
 
 **リクエスト／レスポンス** — 行ごとに1つのJSON値、UTF-8、`\n`終端:
 
@@ -185,7 +193,7 @@ error:     { "id": <id|null>, "ok": false, "error": { "code": <int>, "message": 
 
 | メソッド | パラメータ | 結果 |
 |---|---|---|
-| `open` | `path`、任意の`host`/`port`/`database` | `handle`、`filename`、`driver` |
+| `open` | `path`、任意の`host`/`port`/`database`および`transport`/`serverName`/`trust`/`ca` | `handle`、`filename`、`driver` |
 | `create` | `path`、`driver` + 接続フィールド、任意の`credentials` | `handle`、`filename`、`driver`（作成されたドキュメント） |
 | `test-connection` | `driver` + 接続フィールド、任意の`credentials` | `tableCount` |
 | `describe` | `handle` | `driver`、`columns`（key/name/table/type）、`tables`（名前+フィールド） |
@@ -205,10 +213,12 @@ error:     { "id": <id|null>, "ok": false, "error": { "code": <int>, "message": 
 | `remove-group` | `handle`、`group` | 完全な`query-model` |
 | `validate-sql` | `handle`、`sql` | `tables`、`links`、`predicates`、`groups`（プランのカウント） |
 | `apply-sql` | `handle`、`sql` | `tables`、`links`、`predicates`、`groups` |
-| `refresh` | `handle`、任意の`rows`/`credentials` | `rowCount`、`elapsed` |
+| `refresh` | `handle`、任意の`rows`/`credentials`/`sourceCredentials`および`transport`/`serverName`/`trust`/`ca` | `rowCount`、`elapsed`、`published` |
 | `export` | `handle`、`format`、任意の`path`/`deterministic` | `format` + `data`（エクスポーターのバイト）または`path` + `bytes` |
 | `write` | `handle`、`out`、任意の`reproducible` | `path`、`bytes`——ライブドキュメントをシリアライズ |
 | `shutdown` | — | `{}`、その後プロセスは0で終了 |
+
+更新は作業定義を決して保存しません。未保存の編集があるセッション、`rows`で上限を設定した更新、またはセッション限りのエンドポイントやトランスポートの上書きで開かれたセッションは、行を専用のセッションキャッシュにステージングし、`published: false`を報告します。保存済みドキュメントの世代は変更されません。`rows`の上限はその1回の更新にのみ適用されます。上書きのないクリーンな定義だけが公開します。`write`が明示的な保存です。ディスク上で別のプロセスが変更したファイルの上書きを拒否し、変更のない保存はアーカイブを書き直さずに報告し、名前を付けて保存ではセッションを新しいファイルへ移動します。任意のトランスポートフィールドはこのセッションのポリシーを名指します。供給されない場合、ドライバーの文書化された既定値（prefer）が適用されます。
 
 接続メソッド（`create`、`test-connection`、`connection`、`apply-connection`）は`driver`トークン——`sqlite3` | `mysql` | `sqlserver` | `postgres`——とドライバ固有フィールドを取ります。SQLiteは`file`を、サーバードライバは`host`/`port`/`database`（SQL Serverは任意の`server`インスタンスも）を取り、加えて既存の`credentials`（`user:password`）文字列を取ります。それらはエンジンの`createDocumentAtURL:`、`MADDatabase`（connect/getTables/close）、`applyDatabaseConnection:`を再利用します——Macの接続ウィンドウが呼ぶのと同じ呼び出しです。
 

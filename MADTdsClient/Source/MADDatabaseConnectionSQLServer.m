@@ -49,6 +49,11 @@
 @synthesize server = _server;
 @synthesize host = _host;
 @synthesize port = _port;
+@synthesize transportMode = _transportMode;
+@synthesize transportServerName = _transportServerName;
+@synthesize transportTrustPolicy = _transportTrustPolicy;
+@synthesize transportCAPath = _transportCAPath;
+@synthesize transportCAContentSha256 = _transportCAContentSha256;
 
 @dynamic identifier;
 
@@ -77,8 +82,13 @@
 }
 
 - (instancetype)copyWithZone:(NSZone *)zone {
-	id copy = [[[self class] allocWithZone:zone] initWithHost:self.host server:self.server
-													 database:self.database andPort:self.port];
+	MADDatabaseConnectionSQLServer *copy = [[[self class] allocWithZone:zone] initWithHost:self.host server:self.server
+																				 database:self.database andPort:self.port];
+	copy.transportMode = _transportMode;
+	copy.transportServerName = _transportServerName;
+	copy.transportTrustPolicy = _transportTrustPolicy;
+	copy.transportCAPath = _transportCAPath;
+	copy.transportCAContentSha256 = _transportCAContentSha256;
 	return copy;
 }
 
@@ -88,6 +98,11 @@
 	[coder encodeObject:_server forKey:NSStringFromSelector(@selector(server))];
 	[coder encodeObject:_database forKey:NSStringFromSelector(@selector(database))];
 	[coder encodeInteger:_port forKey:NSStringFromSelector(@selector(port))];
+	[coder encodeObject:_transportMode forKey:@"transportMode"];
+	[coder encodeObject:_transportServerName forKey:@"transportServerName"];
+	[coder encodeObject:_transportTrustPolicy forKey:@"transportTrustPolicy"];
+	[coder encodeObject:_transportCAPath forKey:@"transportCAPath"];
+	[coder encodeObject:_transportCAContentSha256 forKey:@"transportCAContentSha256"];
 }
 
 - (instancetype)initWithCoder:(NSCoder *)decoder {
@@ -99,6 +114,11 @@
 		_database = [decoder decodeObjectOfClass:[NSString class]
 										  forKey:NSStringFromSelector(@selector(database))];
 		_port = [decoder decodeIntegerForKey:NSStringFromSelector(@selector(port))];
+		_transportMode = [decoder decodeObjectOfClass:[NSString class] forKey:@"transportMode"];
+		_transportServerName = [decoder decodeObjectOfClass:[NSString class] forKey:@"transportServerName"];
+		_transportTrustPolicy = [decoder decodeObjectOfClass:[NSString class] forKey:@"transportTrustPolicy"];
+		_transportCAPath = [decoder decodeObjectOfClass:[NSString class] forKey:@"transportCAPath"];
+		_transportCAContentSha256 = [decoder decodeObjectOfClass:[NSString class] forKey:@"transportCAContentSha256"];
 	}
 	return self;
 }

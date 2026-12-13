@@ -1,0 +1,12 @@
+Chinook-Standard.mad
+  format      v1 (MADFILE header, 1 flags)
+  members     2
+                StoreContent
+                StoreContent/store.sqlite
+  generator   (none)
+  version     (none)
+  store       StoreContent/store.sqlite (SQLite 3.53.3, 81 pages, 8192-byte pages, portable)
+  wal         none
+  thumbnail   none
+  elements    5 sections, 8 elements
+  cache       11239356305452720185 (0 files, 0 bytes)

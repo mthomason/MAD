@@ -64,7 +64,9 @@
 + (NSString *)driverName { return @"MySQL Native Client"; }
 
 + (MADSafeQueryField *)newSafeQueryField:(NSString *)fieldName andTable:(NSString *)tableName {
-	return [[NSString alloc] initWithFormat:@"`%@`.`%@`", tableName, fieldName];
+	NSString *safeTable = [tableName stringByReplacingOccurrencesOfString: @"`" withString: @"``"];
+	NSString *safeField = [fieldName stringByReplacingOccurrencesOfString: @"`" withString: @"``"];
+	return [[NSString alloc] initWithFormat:@"`%@`.`%@`", safeTable, safeField];
 }
 
 + (NSString *)identifierQuoteCharacters { return @"``"; }
@@ -84,17 +86,30 @@
 // base, which is what this driver emitted before; it is no worse for such a value than
 // it ever was.
 - (NSString *)newSafeLiteral:(NSString *)value {
+	return [self newSafeLiteral: value onConnection: nil];
+}
+
+- (NSString *)newSafeLiteral:(NSString *)value onConnection:(id)connection {
 	if (value == nil) return @"NULL";
-	MADMySQLConnection *connection = self.liveConnection;
-	if (connection != nil) {
-		NSString *escaped = [connection mysqlEscapeString: value];
+	// The caller's live session is authoritative when it has one: the executor
+	// holds one connection across several leaves, and only that session knows
+	// whether a backslash is an escape character for it.
+	MADMySQLConnection *session = [connection isKindOfClass: [MADMySQLConnection class]]
+		? (MADMySQLConnection *)connection : self.liveConnection;
+	if (session != nil) {
+		NSString *escaped = [session mysqlEscapeString: value];
 		if (escaped != nil) {
 			return [[NSString alloc] initWithFormat:@"'%@'", escaped];
 		}
 		MADLogError("MADDatabaseMySQL: the session would not escape a literal; falling back to ANSI quoting.");
 	}
-	MADLogDebug("MADDatabaseMySQL: no live connection; quoting a literal without the session's escapes.");
-	return [super newSafeLiteral: value];
+	MADLogDebug("MADDatabaseMySQL: no live connection; quoting with MySQL's default escapes.");
+	// Without the session, use MySQL's default string rules: backslash escapes
+	// the next byte, and a quote is doubled.  This keeps later queries from
+	// silently turning a backslash into an escape or a syntax error.
+	NSString *escaped = [value stringByReplacingOccurrencesOfString: @"\\" withString: @"\\\\"];
+	escaped = [escaped stringByReplacingOccurrencesOfString: @"'" withString: @"''"];
+	return [[NSString alloc] initWithFormat: @"'%@'", escaped];
 }
 
 + (NSError *)errorCouldNotGetCredientals {
@@ -294,6 +309,13 @@
 		serv.port = (unsigned int)connection.port;
 		serv.user = credentals.username.copy;
 		serv.password = credentals.password.copy;
+		if ([connection conformsToProtocol: @protocol(MADDatabaseTransportConfiguration)]) {
+			id <MADDatabaseTransportConfiguration> transport = (id)connection;
+			serv.transportMode = transport.transportMode;
+			serv.transportServerName = transport.transportServerName;
+			serv.transportCAPath = transport.transportCAPath;
+			serv.transportCAContentSha256 = transport.transportCAContentSha256;
+		}
 		
 		conn = [MADMySQLConnection connectToServer:serv error:&connError];
 		
@@ -333,6 +355,7 @@
 	// -newSafeLiteral: is no longer needed -- and this driver keeps no idle connection.
 	if (dbconn == self.liveConnection) self.liveConnection = nil;
 
+	if (fetchError != nil && error != NULL) *error = fetchError;
 	return fetchError == nil;
 }
 
@@ -418,11 +441,14 @@
 }
 
 - (MADSafeQueryField *)safeIdentifierForTable:(NSString *)tableName andField:(NSString *)fieldName {
-	return [[NSString alloc] initWithFormat:@"`%@`.`%@`", tableName, fieldName];
+	NSString *safeTable = [tableName stringByReplacingOccurrencesOfString: @"`" withString: @"``"];
+	NSString *safeField = [fieldName stringByReplacingOccurrencesOfString: @"`" withString: @"``"];
+	return [[NSString alloc] initWithFormat:@"`%@`.`%@`", safeTable, safeField];
 }
 
 - (MADSafeQueryField *)newSafeIdentifier:(NSString *)fieldOrTableName {
-	return [[NSString alloc] initWithFormat:@"`%@`", fieldOrTableName];
+	NSString *escaped = [fieldOrTableName stringByReplacingOccurrencesOfString: @"`" withString: @"``"];
+	return [[NSString alloc] initWithFormat:@"`%@`", escaped];
 }
 
 #pragma mark - MADDatabase

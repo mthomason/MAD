@@ -17,6 +17,7 @@
 #import <MADAPI/MADNotificationDidReadRows.h>
 #import <MADAPI/MADDatabaseConnection.h>
 #import <MADFoundation/MADCredential.h>
+#import <MADFoundation/MADSHA256.h>
 
 // -newDatabaseWithConnection: is implemented on the base class but declared nowhere
 // public; this test-only category is the deliberate bridge.
@@ -82,6 +83,19 @@
 		_didRunInit = YES;
 	}
 	return self;
+}
+@end
+
+// Records the session a literal was built for, so the connection-aware seam is
+// exercised the way the MADQL executor uses it.
+@interface MADTestSessionLiteralDatabase : MADDatabase
+@property (nonatomic, strong) id seenConnection;
+@end
+
+@implementation MADTestSessionLiteralDatabase
+- (NSString *)newSafeLiteral:(NSString *)value onConnection:(id)connection {
+	self.seenConnection = connection;
+	return [super newSafeLiteral:value onConnection:connection];
 }
 @end
 
@@ -415,6 +429,77 @@
 	MADDatabase *db = [[MADDatabase alloc] init];
 	XCTAssertEqualObjects([db newSafeLiteral:@"a\\b"], @"'a\\b'");
 	XCTAssertEqualObjects([db newSafeLiteral:@"a\\'b"], @"'a\\''b'");
+}
+
+- (void)testConnectionAwareLiteralReceivesTheSession {
+	MADTestSessionLiteralDatabase *db = [[MADTestSessionLiteralDatabase alloc] init];
+	NSObject *session = [[NSObject alloc] init];
+	XCTAssertEqualObjects([db newSafeLiteral:@"a\\'b" onConnection:session], @"'a\\''b'");
+	XCTAssertEqual(db.seenConnection, session);
+	XCTAssertEqualObjects([db newSafeLiteral:@"a\\'b" onConnection:nil], @"'a\\''b'");
+	XCTAssertNil(db.seenConnection);
+}
+
+#pragma mark - Authorized trust material
+
+static NSData *MADTrustTestBundle(void) {
+	return [@"-----BEGIN CERTIFICATE-----\nMAD-TRUST-TEST\n-----END CERTIFICATE-----\n"
+			dataUsingEncoding: NSUTF8StringEncoding];
+}
+
+- (void)testVerifiedTrustBundleSnapshotsAuthorizedContent {
+	NSFileManager *manager = [NSFileManager defaultManager];
+	NSString *original = [NSTemporaryDirectory() stringByAppendingPathComponent:
+						  [@"mad-trust-" stringByAppendingString: NSUUID.UUID.UUIDString]];
+	NSData *content = MADTrustTestBundle();
+	XCTAssertTrue([content writeToFile: original options: 0 error: NULL]);
+	NSString *digest = [MADSHA256 hexStringForDigest: [MADSHA256 digestOfData: content]];
+	NSError *error = nil;
+	NSString *staged = MADDatabaseVerifiedTrustCAPath(original, digest, &error);
+	XCTAssertNotNil(staged, @"stage error: %@", error);
+	XCTAssertNotEqualObjects(staged, original);
+	XCTAssertEqualObjects([NSData dataWithContentsOfFile: staged], content);
+	NSDictionary *attributes = [manager attributesOfItemAtPath: staged error: NULL];
+	XCTAssertEqual([attributes[NSFilePosixPermissions] unsignedShortValue], 0600);
+	MADDatabaseRemoveVerifiedTrustCA(staged);
+	XCTAssertFalse([manager fileExistsAtPath: staged]);
+	XCTAssertTrue([manager fileExistsAtPath: original]);
+	[manager removeItemAtPath: original error: NULL];
+}
+
+- (void)testVerifiedTrustBundleRefusesAChangedBundle {
+	NSFileManager *manager = [NSFileManager defaultManager];
+	NSString *original = [NSTemporaryDirectory() stringByAppendingPathComponent:
+						  [@"mad-trust-" stringByAppendingString: NSUUID.UUID.UUIDString]];
+	XCTAssertTrue([MADTrustTestBundle() writeToFile: original options: 0 error: NULL]);
+	NSString *otherDigest = [MADSHA256 hexStringForDigest:
+							 [MADSHA256 digestOfData: [@"another bundle" dataUsingEncoding: NSUTF8StringEncoding]]];
+	NSError *error = nil;
+	NSString *staged = MADDatabaseVerifiedTrustCAPath(original, otherDigest, &error);
+	XCTAssertNil(staged);
+	XCTAssertNotNil(error);
+	XCTAssertNotEqual([error.localizedDescription rangeOfString: @"changed"].location, NSNotFound);
+	[manager removeItemAtPath: original error: NULL];
+}
+
+- (void)testVerifiedTrustBundleWithoutADigestUsesThePath {
+	NSFileManager *manager = [NSFileManager defaultManager];
+	NSString *original = [NSTemporaryDirectory() stringByAppendingPathComponent:
+						  [@"mad-trust-" stringByAppendingString: NSUUID.UUID.UUIDString]];
+	XCTAssertTrue([MADTrustTestBundle() writeToFile: original options: 0 error: NULL]);
+	NSString *staged = MADDatabaseVerifiedTrustCAPath(original, nil, NULL);
+	XCTAssertEqualObjects(staged, original);
+	MADDatabaseRemoveVerifiedTrustCA(staged);
+	XCTAssertTrue([manager fileExistsAtPath: original]);
+	[manager removeItemAtPath: original error: NULL];
+}
+
+- (void)testVerifiedTrustBundleWithoutAReadableFileFails {
+	NSString *missing = [NSTemporaryDirectory() stringByAppendingPathComponent:
+						 [@"mad-trust-missing-" stringByAppendingString: NSUUID.UUID.UUIDString]];
+	NSError *error = nil;
+	XCTAssertNil(MADDatabaseVerifiedTrustCAPath(missing, @"00", &error));
+	XCTAssertNotNil(error);
 }
 
 @end

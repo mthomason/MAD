@@ -1,0 +1,1427 @@
+//  Copyright © 2012-2026 Michael Thomason. SPDX-License-Identifier: MIT
+
+//
+//  MADCLIQueryCommands.m
+//  mad
+//
+//  run, check, plan, sources and demo.  Each one builds the same executor and
+//  the same credential request; only the presentation differs.
+//
+
+#import "MADCLIQueryCommands.h"
+#include <limits.h>
+#import "MADCLICredentialSupport.h"
+#import "MADCLIRowOutput.h"
+#import "MADCLITableWriter.h"
+#import "MADCLIDocument.h"
+
+#import <MAD/MADQLProgram.h>
+#import <MAD/MADQLError.h>
+#import <MAD/MADQLSource.h>
+#import <MAD/MADQLCheck.h>
+#import <MAD/MADQLPlan.h>
+#import <MAD/MADQLExecutor.h>
+#import <MAD/MADQueryResult.h>
+#import <MAD/MADDatabase+Constructor.h>
+#import <MAD/RptqDocument.h>
+#import <MAD/RptqDatabase.h>
+#import <MAD/RptqQuery.h>
+
+#import <MADAPI/MADDatabase.h>
+#import <MADAPI/MADDatabaseType.h>
+#import <MADAPI/MADDatabaseProtocol.h>
+#import <MADAPI/MADDatabaseTable.h>
+#import <MADAPI/MADDatabaseField.h>
+#import <MADAPI/MADConnectionsPropertiesProtocol.h>
+#import <MADFoundation/MADDataColumn.h>
+#import <MADFoundation/MADDataType.h>
+
+#import <MADSqlite3/MADDatabaseConnectionSqlite3.h>
+#import <MADMySQL/MADDatabaseConnectionMySql.h>
+#import <MADPostgres/MADDatabaseConnectionPostgres.h>
+#import <MADTdsClient/MADDatabaseConnectionSQLServer.h>
+
+#import <sqlite3.h>
+#import <dispatch/dispatch.h>
+#include <signal.h>
+
+#pragma mark - Bindings
+
+@interface MADCLIBindings : NSObject
+@property (copy, nonatomic) NSString *path;
+@property (copy, nonatomic) NSDictionary<NSString *, MADQLSourceDescriptor *> *sources;
+@end
+
+@implementation MADCLIBindings
+
++ (nullable instancetype)bindingsWithPath:(NSString *)path error:(NSError **)error {
+	NSString *resolved = [path isAbsolutePath] ? path : [[NSFileManager defaultManager].currentDirectoryPath stringByAppendingPathComponent: path];
+	resolved = resolved.stringByStandardizingPath;
+	NSData *data = [NSData dataWithContentsOfFile: resolved];
+	if (data == nil && error != NULL && *error == NULL) {
+		*error = MADQLErrorMake(MADQLErrorInput, @"E_INPUT",
+								[NSString stringWithFormat: @"The bindings file '%@' could not be read.", path],
+								@"bind", nil, nil);
+	}
+	if (data == nil) {
+		if (error && *error == nil) {
+			*error = MADQLErrorMake(MADQLErrorInput, @"E_INPUT",
+									[NSString stringWithFormat: @"The bindings file '%@' could not be read.", path],
+									@"bind", nil, nil);
+		}
+		return nil;
+	}
+	NSError *jsonError = nil;
+	id object = [NSJSONSerialization JSONObjectWithData: data options: 0 error: &jsonError];
+	if (![object isKindOfClass: [NSDictionary class]]) {
+		if (error) *error = MADQLErrorMake(MADQLErrorBinding, @"E_BINDING",
+										   @"A bindings file must contain one JSON object.",
+										   @"bind", nil, nil);
+		return nil;
+	}
+	NSDictionary *dictionary = object;
+	NSError *validationError = nil;
+	if (!MADQLValidateBindingsDictionary(dictionary, &validationError)) {
+		if (error) *error = MADQLErrorMake(MADQLErrorBinding, @"E_BINDING",
+										   validationError.localizedDescription ?: @"The bindings file is malformed.",
+										   @"bind", nil, nil);
+		return nil;
+	}
+	NSURL *baseURL = [NSURL fileURLWithPath: resolved];
+	NSMutableDictionary<NSString *, MADQLSourceDescriptor *> *sources = [NSMutableDictionary dictionary];
+	for (NSString *name in dictionary) {
+		NSError *descriptorError = nil;
+		MADQLSourceDescriptor *descriptor =
+			[MADQLSourceDescriptor descriptorWithLogicalName: name
+												  dictionary: dictionary[name]
+													 baseURL: baseURL
+													   error: &descriptorError];
+		if (descriptor == nil) {
+			if (error) *error = descriptorError;
+			return nil;
+		}
+		sources[name] = descriptor;
+	}
+	MADCLIBindings *bindings = [[MADCLIBindings alloc] init];
+	bindings.path = MADCLICanonicalExistingPath(resolved);
+	bindings.sources = sources;
+	return bindings;
+}
+
+@end
+
+@interface MADCLIDocumentBindings : NSObject
+@property (copy, nonatomic) NSString *path;
+@property (strong, nonatomic) MADCLIDocument *document;
+@property (copy, nonatomic) NSDictionary<NSString *, MADQLSourceDescriptor *> *sources;
+@property (copy, nonatomic) NSDictionary<NSString *, NSNumber *> *queryIdentifiers;
+@end
+
+@implementation MADCLIDocumentBindings
+
++ (nullable instancetype)bindingsWithPath:(NSString *)path error:(NSError **)error {
+	NSString *resolved = [path isAbsolutePath] ? path : [[NSFileManager defaultManager].currentDirectoryPath stringByAppendingPathComponent: path];
+	resolved = resolved.stringByStandardizingPath;
+	MADCLIDocument *document = [MADCLIDocument documentWithURL: [NSURL fileURLWithPath: resolved] error: error];
+	if (document == nil) {
+		if (error && *error == nil) {
+			*error = MADQLErrorMake(MADQLErrorInput, @"E_INPUT",
+									[NSString stringWithFormat: @"The document '%@' could not be read.", path],
+									@"bind", nil, nil);
+		}
+		return nil;
+	}
+	RptqDocument *model = document.document.activeDocumentModel;
+	NSURL *documentURL = [NSURL fileURLWithPath: resolved];
+	 NSMutableDictionary<NSString *, MADQLSourceDescriptor *> *sources = [NSMutableDictionary dictionary];
+	NSMutableDictionary<NSString *, NSNumber *> *identifiers = [NSMutableDictionary dictionary];
+
+	for (RptqDatabase *database in model.hasDatabaseSchemas) {
+		NSObject <MADConnectionsPropertiesProtocol> *stored =
+			(NSObject <MADConnectionsPropertiesProtocol> *)database.ownedByUser;
+		if (stored == nil) continue;
+		for (RptqQuery *query in database.hasQueries) {
+			NSString *name = query.name;
+			if (name.length == 0) name = documentURL.lastPathComponent.stringByDeletingPathExtension;
+			if (sources[name] != nil) {
+				if (error) *error = MADQLErrorMake(MADQLErrorBinding, @"E_BINDING",
+												   [NSString stringWithFormat: @"The document names more than one source '%@'.", name],
+												   @"bind", name, nil);
+				return nil;
+			}
+			NSString *driver = [MADQLSourceDescriptor canonicalDriverTokenForToken: stored.databaseType == MADDatabaseTypeSqlite3 ? @"sqlite3" : [self tokenForStoredDriver: stored]];
+			MADQLSourceDescriptor *descriptor = nil;
+			if ([driver isEqualToString: @"sqlite3"]) {
+				NSURL *fileURL = [MADDatabaseConnectionSqlite3 resolvedDatabaseURLForCredentials: stored
+																					documentURL: documentURL];
+				if (fileURL == nil) {
+					if (error) *error = MADQLErrorMake(MADQLErrorSource, @"E_SOURCE",
+													   [NSString stringWithFormat: @"The SQLite source '%@' could not be resolved.", name],
+													   @"bind", name, nil);
+					return nil;
+				}
+				descriptor = [[MADQLSourceDescriptor alloc] initWithLogicalName: name
+																	driverToken: @"sqlite3"
+																		   host: nil
+																		   port: 0
+																	   database: nil
+																	   instance: nil
+																	   filePath: fileURL.path];
+			} else {
+				NSInteger port = stored.port;
+				if (port <= 0) port = [MADQLSourceDescriptor defaultPortForDriverToken: driver];
+				NSString *instance = [driver isEqualToString: @"sqlserver"] ? stored.server : nil;
+				if (instance.length > 0 && [instance isEqualToString: stored.host]) instance = nil;
+				descriptor = [[MADQLSourceDescriptor alloc] initWithLogicalName: name
+																	driverToken: driver
+																		   host: stored.host
+																		   port: port
+																	   database: stored.database
+																	   instance: instance
+																	   filePath: nil];
+			}
+			if (descriptor == nil) {
+				if (error) *error = MADQLErrorMake(MADQLErrorBinding, @"E_BINDING",
+												   [NSString stringWithFormat: @"The document source '%@' is not representable.", name],
+												   @"bind", name, nil);
+				return nil;
+			}
+			sources[name] = descriptor;
+			identifiers[name] = @(query.identifier);
+		}
+	}
+	if (sources.count == 0) {
+		if (error) *error = MADQLErrorMake(MADQLErrorSource, @"E_SOURCE",
+										   @"The document has no source to bind.", @"bind", nil, nil);
+		return nil;
+	}
+	MADCLIDocumentBindings *bindings = [[MADCLIDocumentBindings alloc] init];
+	bindings.path = MADCLICanonicalExistingPath(resolved);
+	bindings.document = document;
+	bindings.sources = sources;
+	bindings.queryIdentifiers = identifiers;
+	return bindings;
+}
+
++ (NSString *)tokenForStoredDriver:(NSObject <MADConnectionsPropertiesProtocol> *)stored {
+	switch (stored.databaseType) {
+		case MADDatabaseTypeSqlite3:	return @"sqlite3";
+		case MADDatabaseTypeMySQL:		return @"mysql";
+		case MADDatabaseTypePostgres:	return @"postgres";
+		case MADDatabaseTypeTDS:		return @"sqlserver";
+		default:						return @"unknown";
+	}
+}
+
+@end
+
+#pragma mark - Connection factory and provider
+
+static MADDatabaseConnection *MADCLIConfigureTransport(MADDatabaseConnection *connection,
+												   MADQLSourceDescriptor *source) {
+	if (connection != nil && [connection conformsToProtocol: @protocol(MADDatabaseTransportConfiguration)]) {
+		id <MADDatabaseTransportConfiguration> transport = (id)connection;
+		transport.transportMode = source.transportMode;
+		transport.transportServerName = source.transportServerName;
+		transport.transportTrustPolicy = source.transportTrustPolicy;
+		transport.transportCAPath = source.transportCAPath;
+		transport.transportCAContentSha256 = source.transportCAAnchorSha256;
+	}
+	return connection;
+}
+
+static MADDatabaseConnection *MADCLIConnectionForSource(MADQLSourceDescriptor *source, NSError **error) {
+	if (source.isSQLite) {
+		NSFileManager *fileManager = [NSFileManager defaultManager];
+		BOOL directory = NO;
+		if (![fileManager fileExistsAtPath: source.filePath isDirectory: &directory] || directory) {
+			if (error) *error = MADQLErrorMake(MADQLErrorSource, @"E_SOURCE",
+											   [NSString stringWithFormat: @"The SQLite file '%@' does not exist.", source.filePath],
+											   @"connect", source.logicalName, nil);
+			return nil;
+		}
+		return [[MADDatabaseConnectionSqlite3 alloc] initWithUrl: [NSURL fileURLWithPath: source.filePath]];
+	}
+	if ([source.driverToken isEqualToString: @"mysql"]) {
+		return MADCLIConfigureTransport([[MADDatabaseConnectionMySql alloc] initWithHost: source.host
+																				database: source.database
+																				andPort: source.port], source);
+	}
+	if ([source.driverToken isEqualToString: @"postgres"]) {
+		return MADCLIConfigureTransport([[MADDatabaseConnectionPostgres alloc] initWithHost: source.host
+																				   database: source.database
+																					andPort: source.port], source);
+	}
+	if ([source.driverToken isEqualToString: @"sqlserver"]) {
+		return MADCLIConfigureTransport([[MADDatabaseConnectionSQLServer alloc] initWithHost: source.host
+																					 server: source.instance ?: source.host
+																				   database: source.database
+																					andPort: source.port], source);
+	}
+	if (error) *error = MADQLErrorMake(MADQLErrorUnsupported, @"E_UNSUPPORTED",
+									   [NSString stringWithFormat: @"The driver '%@' is not available.", source.driverToken],
+									   @"connect", source.logicalName, nil);
+	return nil;
+}
+
+@interface MADCLIQueryProvider : NSObject <MADQLSourceConnectionProvider, MADQLSourceCatalog>
+@property (copy, nonatomic) NSDictionary<NSString *, MADQLSourceDescriptor *> *sources;
+@property (copy, nonatomic) NSDictionary<NSString *, MADCredential *> *credentials;
+@property (nonatomic, strong) NSMutableDictionary<NSString *, MADDatabase *> *databases;
+@property (nonatomic, strong) NSMutableDictionary<NSString *, id> *connections;
+@end
+
+@implementation MADCLIQueryProvider
+
+- (instancetype)init {
+	if (self = [super init]) {
+		_databases = [NSMutableDictionary dictionary];
+		_connections = [NSMutableDictionary dictionary];
+	}
+	return self;
+}
+
+- (MADDatabaseConnection *)connectionForSource:(MADQLSourceDescriptor *)source error:(NSError **)error {
+	return MADCLIConnectionForSource(source, error);
+}
+
+- (MADCredential *)credentialForSource:(MADQLSourceDescriptor *)source error:(NSError **)error {
+	if (!source.requiresCredentials) return nil;
+	return self.credentials[source.logicalName];
+}
+
+- (MADDatabase *)databaseForSource:(MADQLSourceDescriptor *)source error:(NSError **)error {
+	MADDatabase *database = self.databases[source.logicalName];
+	if (database != nil) return database;
+	MADDatabaseConnection *connection = MADCLIConnectionForSource(source, error);
+	if (connection == nil) return nil;
+	database = [MADDatabase newDatabaseWithConnection: connection];
+	if (database == nil) {
+		if (error) *error = MADQLErrorMake(MADQLErrorUnsupported, @"E_UNSUPPORTED",
+										   [NSString stringWithFormat: @"This build has no %@ driver.", source.driverToken],
+										   @"connect", source.logicalName, nil);
+		return nil;
+	}
+	NSError *connectError = nil;
+	id dbconn = [database connectWithConnection: connection
+									 credentals: self.credentials[source.logicalName]
+								connectionError: &connectError];
+	if (dbconn == nil) {
+		if (error) *error = MADQLErrorWithConnectionFailure(connectError, source.logicalName);
+		return nil;
+	}
+	self.databases[source.logicalName] = database;
+	self.connections[source.logicalName] = dbconn;
+	return database;
+}
+
+- (NSArray<MADQLTableInfo *> *)tablesForSourceNamed:(NSString *)name error:(NSError **)error {
+	MADQLSourceDescriptor *source = self.sources[name];
+	if (source == nil) {
+		if (error) *error = MADQLErrorMake(MADQLErrorSource, @"E_SOURCE",
+										   [NSString stringWithFormat: @"The source '%@' has no binding.", name],
+										   @"schema", name, nil);
+		return nil;
+	}
+	MADDatabase *database = [self databaseForSource: source error: error];
+	if (database == nil) return nil;
+	id dbconn = self.connections[name];
+	NSArray<MADDatabaseTable *> *tables = [database getTablesFromConnection: dbconn error: error];
+	if (tables == nil) return nil;
+	NSMutableArray<MADQLTableInfo *> *result = [NSMutableArray array];
+	for (MADDatabaseTable *table in tables) {
+		NSArray<MADDatabaseField *> *fields = [database fieldsForTable: table.name connection: dbconn error: error];
+		if (fields == nil) return nil;
+		NSMutableArray<MADQLFieldInfo *> *fieldInfos = [NSMutableArray array];
+		for (MADDatabaseField *field in fields) {
+			NSString *typeName = NSStringFromMADDataType(field.fieldType);
+			static NSString * const prefix = @"MADDataType";
+			if ([typeName hasPrefix: prefix]) typeName = [typeName substringFromIndex: prefix.length];
+			[fieldInfos addObject: [[MADQLFieldInfo alloc] initWithName: field.name
+															   typeName: typeName
+																   kind: MADQueryValueKindForTypeName(typeName)]];
+		}
+		[result addObject: [[MADQLTableInfo alloc] initWithName: table.name fields: fieldInfos]];
+	}
+	return result;
+}
+
+- (void)closeAll {
+	for (NSString *name in self.databases) {
+		MADDatabase *database = self.databases[name];
+		if ([database respondsToSelector: @selector(closeConnection:)]) {
+			[database closeConnection: self.connections[name]];
+		}
+	}
+	[self.databases removeAllObjects];
+	[self.connections removeAllObjects];
+}
+
+@end
+
+#pragma mark - Shared loading
+
+static NSString *MADCLIReadProgramText(NSString *path, NSError **error) {
+	if ([path isEqualToString: @"-"]) {
+		NSMutableData *data = [NSMutableData data];
+		uint8_t buffer[4096];
+		for (;;) {
+			size_t count = fread(buffer, 1, sizeof(buffer), stdin);
+			if (count > 0) [data appendBytes: buffer length: count];
+			if (count < sizeof(buffer)) break;
+		}
+		NSString *text = [[NSString alloc] initWithData: data encoding: NSUTF8StringEncoding];
+		if (text == nil && error) *error = MADQLErrorMake(MADQLErrorInput, @"E_INPUT",
+														  @"The program on standard input is not valid UTF-8.",
+														  @"parse", nil, nil);
+		return text;
+	}
+	NSError *readError = nil;
+	NSString *text = [NSString stringWithContentsOfFile: path encoding: NSUTF8StringEncoding error: &readError];
+	if (text == nil && error) {
+		*error = MADQLErrorMake(MADQLErrorInput, @"E_INPUT",
+								[NSString stringWithFormat: @"The program '%@' could not be read: %@",
+								 path, readError.localizedDescription ?: @"unknown error"],
+								@"parse", nil, nil);
+	}
+	return text;
+}
+
+static MADQLParseResult *MADCLIParseProgramAtPath(NSString *path, NSError **error) {
+	NSString *text = MADCLIReadProgramText(path, error);
+	if (text == nil) return nil;
+	MADQLParseResult *result = MADQLParseProgram(text);
+	if (!result.succeeded) {
+		if (error) *error = MADQLErrorWithDiagnostics(result.diagnostics, @"parse");
+	}
+	return result;
+}
+
+static BOOL MADCLIResolveBindings(MADCLIContext *context,
+								  NSString *programPath,
+								  NSDictionary<NSString *, MADQLSourceDescriptor *> **outSources,
+								  NSString **outCanonicalPath,
+								  MADCLICredentialContextKind *outKind,
+								  NSDictionary<NSString *, NSNumber *> **outQueryIDs,
+								  NSError **error) {
+	NSString *bindingsPath = [context.options stringForOptionNamed: @"bindings"];
+	NSString *againstPath = [context.options stringForOptionNamed: @"against"];
+	if (bindingsPath.length > 0 && againstPath.length > 0) {
+		if (error) *error = MADCLIUsageError(@"--bindings and --against are mutually exclusive.");
+		return NO;
+	}
+	if (bindingsPath.length == 0 && againstPath.length == 0 && programPath.length > 0 &&
+		![programPath isEqualToString: @"-"]) {
+		NSString *adjacent = MADCLIAdjacentBindingsPath(programPath);
+		if (adjacent != nil) bindingsPath = adjacent;
+	}
+	if (bindingsPath.length > 0) {
+		MADCLIBindings *bindings = [MADCLIBindings bindingsWithPath: bindingsPath error: error];
+		if (bindings == nil) return NO;
+		*outSources = bindings.sources;
+		*outCanonicalPath = bindings.path;
+		*outKind = MADCLICredentialContextKindSourcesFile;
+		if (outQueryIDs) *outQueryIDs = @{};
+		return YES;
+	}
+	if (againstPath.length > 0) {
+		MADCLIDocumentBindings *bindings = [MADCLIDocumentBindings bindingsWithPath: againstPath error: error];
+		if (bindings == nil) return NO;
+		*outSources = bindings.sources;
+		*outCanonicalPath = bindings.path;
+		*outKind = MADCLICredentialContextKindDocument;
+		if (outQueryIDs) *outQueryIDs = bindings.queryIdentifiers;
+		return YES;
+	}
+	*outSources = @{};
+	*outCanonicalPath = @"";
+	*outKind = MADCLICredentialContextKindSourcesFile;
+	if (outQueryIDs) *outQueryIDs = @{};
+	return YES;
+}
+
+NSString *MADCLIAdjacentBindingsPath(NSString *programPath) {
+	if (programPath.length == 0 || [programPath isEqualToString: @"-"]) return nil;
+	NSString *directory = programPath.stringByDeletingLastPathComponent;
+	NSString *candidate = [directory stringByAppendingPathComponent: @"sources.json"];
+	BOOL directoryFlag = NO;
+	if ([[NSFileManager defaultManager] fileExistsAtPath: candidate isDirectory: &directoryFlag] && !directoryFlag) {
+		return candidate;
+	}
+	return nil;
+}
+
+static NSDictionary<NSString *, MADQLSourceDescriptor *> *MADCLICredentialSources(NSDictionary *sources,
+																				 MADQLProgram * _Nullable program) {
+	NSMutableSet<NSString *> *declared = nil;
+	if (program != nil) {
+		declared = [NSMutableSet set];
+		for (MADQLSourceDeclaration *source in program.sources) {
+			if (source.symbol.length > 0) [declared addObject: source.symbol];
+		}
+	}
+	NSMutableDictionary *result = [NSMutableDictionary dictionary];
+	for (NSString *name in sources) {
+		if (declared != nil && ![declared containsObject: name]) continue;
+		if ([sources[name] requiresCredentials]) result[name] = sources[name];
+	}
+	return result;
+}
+
+static MADQLExecutionOptions *MADCLIExecutionOptionsFromContext(MADCLIContext *context, NSError **error) {
+	MADQLExecutionOptions *options = [[MADQLExecutionOptions alloc] init];
+	NSNumber *timeout = [context.options integerForOptionNamed: @"timeout-ms" minimum: 1 maximum: 86400000 error: error];
+	if (timeout != nil) options.timeout = timeout.doubleValue / 1000.0;
+	NSNumber *maxRows = [context.options integerForOptionNamed: @"max-rows" minimum: 1 maximum: NSIntegerMax error: error];
+	if (maxRows != nil) options.maximumRows = (NSUInteger)maxRows.unsignedLongLongValue;
+	NSNumber *maxBytes = [context.options integerForOptionNamed: @"max-bytes" minimum: 1 maximum: NSIntegerMax error: error];
+	if (maxBytes != nil) options.maximumBytes = (unsigned long long)maxBytes.longLongValue;
+	NSNumber *maxTemp = [context.options integerForOptionNamed: @"max-temp-bytes" minimum: 1 maximum: NSIntegerMax error: error];
+	if (maxTemp != nil) options.maximumTemporaryBytes = (unsigned long long)maxTemp.longLongValue;
+	return (error == NULL || *error == nil) ? options : nil;
+}
+
+static MADQueryResult *MADCLIPageRows(MADQueryResult *result,
+									  NSArray<NSString *> *columns,
+									  NSUInteger offset,
+									  NSUInteger limit,
+									  BOOL limitExplicit,
+									  NSError **error) {
+	NSArray<MADQueryColumn *> *selected = MADCLIColumnsForResult(result, columns, error);
+	if (selected == nil) return nil;
+	NSMutableArray<NSArray *> *rows = [NSMutableArray array];
+	NSUInteger total = result.rows.count;
+	if (offset > total) offset = total;
+	NSUInteger end = total;
+	if (limitExplicit) end = MIN(total, offset + limit);
+	for (NSUInteger r = offset; r < end; r++) {
+		NSArray *row = result.rows[r];
+		NSMutableArray *values = [NSMutableArray arrayWithCapacity: selected.count];
+		for (MADQueryColumn *column in selected) {
+			NSUInteger index = [result indexOfColumnWithKey: column.key];
+			[values addObject: index < row.count ? row[index] : [NSNull null]];
+		}
+		[rows addObject: values];
+	}
+	MADQueryResult *paged = [[MADQueryResult alloc] initWithColumns: selected
+															   rows: rows
+														   rowCount: total
+														  truncated: (offset > 0 || end < total)];
+	return paged;
+}
+
+static BOOL MADCLIValidateDisplayOptions(MADCLIContext *context, NSString *format, NSError **error) {
+	BOOL table = [format isEqualToString: @"table"] || [format isEqualToString: @"text"];
+	if (!table) {
+		if ([context.options hasOptionNamed: @"vertical"] || [context.options hasOptionNamed: @"width"]) {
+			if (error) *error = MADCLIUsageError(@"--vertical and --width apply only to the table and text formats.");
+			return NO;
+		}
+	}
+	return YES;
+}
+
+static MADCLIOutcome *MADCLIWriteQueryResult(MADCLIContext *context,
+											 MADQueryResult *result,
+											 NSString *format,
+											 NSError **error) {
+	NSString *outPath = [context.options stringForOptionNamed: @"out"];
+	BOOL noClobber = [context.options hasOptionNamed: @"no-clobber"];
+	NSString *resolvedOut = outPath.length > 0 ? [context resolvePath: outPath] : nil;
+	if (!context.jsonRequested && [format isEqualToString: @"json"] &&
+		[resolvedOut isEqualToString: @"-"]) {
+		if (error) *error = MADCLIUsageError(@"--format json is not streamable; use ndjson for --out -.");
+		return nil;
+	}
+	if (resolvedOut.length > 0 && ![resolvedOut isEqualToString: @"-"] &&
+		noClobber && [[NSFileManager defaultManager] fileExistsAtPath: resolvedOut]) {
+		if (error) *error = MADQLErrorMake(MADQLErrorOutput, @"E_CONFLICT",
+										   [NSString stringWithFormat: @"The destination '%@' already exists.", resolvedOut],
+										   @"output", nil, nil);
+		return nil;
+	}
+	if (context.jsonRequested) {
+		NSDictionary *object = [MADCLIRowWriter JSONObjectForResult: result];
+		if (resolvedOut.length > 0 && ![resolvedOut isEqualToString: @"-"]) {
+			NSData *data = MADCLIJSONData(object, error);
+			if (data == nil) return nil;
+			if (![data writeToFile: resolvedOut options: NSDataWritingAtomic error: error]) return nil;
+			return [MADCLIOutcome successWithBody: @{ @"path": resolvedOut,
+													  @"format": @"json",
+													  @"bytes": @(data.length),
+													  @"rowCount": @(result.rowCount),
+													  @"returned": @(result.returned) }];
+		}
+		return [MADCLIOutcome successWithBody: object];
+	}
+
+	FILE *file = stdout;
+	if (resolvedOut.length > 0 && ![resolvedOut isEqualToString: @"-"]) {
+		file = MADCLIOpenBinaryFile(resolvedOut);
+		if (file == NULL) {
+			if (error) *error = MADQLErrorMake(MADQLErrorOutput, @"E_OUTPUT",
+											   [NSString stringWithFormat: @"The destination '%@' could not be written.", resolvedOut],
+											   @"output", nil, nil);
+			return nil;
+		}
+	}
+	NSError *writeError = nil;
+	if ([format isEqualToString: @"json"]) {
+		NSData *data = MADCLIJSONData([MADCLIRowWriter JSONObjectForResult: result], &writeError);
+		if (data != nil) fwrite(data.bytes, 1, data.length, file);
+	} else if ([format isEqualToString: @"ndjson"]) {
+		writeError = [MADCLIRowWriter writeNDJSONForResult: result toFile: file];
+	} else {
+		MADCLIRowOptions *options = [[MADCLIRowOptions alloc] init];
+		options.format = [format isEqualToString: @"csv"] ? MADCLIRowFormatCSV :
+						 [format isEqualToString: @"text"] ? MADCLIRowFormatText : MADCLIRowFormatTable;
+		NSNumber *limit = nil;
+		BOOL explicitLimit = [context.options hasOptionNamed: @"limit"];
+		if (explicitLimit) {
+			NSError *limitError = nil;
+			limit = [context.options integerForOptionNamed: @"limit" minimum: 0 maximum: NSIntegerMax error: &limitError];
+			if (limit == nil) { if (file != stdout) fclose(file); if (error) *error = limitError; return nil; }
+			options.displayLimit = limit.integerValue;
+		}
+		options.displayLimitIsExplicit = explicitLimit;
+		NSError *offsetError = nil;
+		NSNumber *offset = [context.options integerForOptionNamed: @"offset" minimum: 0 maximum: NSIntegerMax error: &offsetError];
+		if (offsetError != nil) { if (file != stdout) fclose(file); if (error) *error = offsetError; return nil; }
+		options.offset = offset.unsignedIntegerValue;
+		options.selectedColumnKeys = [context.options stringForOptionNamed: @"columns"] ?
+			[[context.options stringForOptionNamed: @"columns"] componentsSeparatedByString: @","] : nil;
+		NSError *widthError = nil;
+		NSNumber *width = [context.options integerForOptionNamed: @"width" minimum: 1 maximum: 4096 error: &widthError];
+		if (widthError != nil) { if (file != stdout) fclose(file); if (error) *error = widthError; return nil; }
+		options.width = width.unsignedIntegerValue;
+		options.vertical = [context.options hasOptionNamed: @"vertical"];
+		options.color = context.color && ([format isEqualToString: @"table"]);
+		writeError = [MADCLIRowWriter writeResult: result options: options toFile: file];
+	}
+	if (file != stdout) {
+		if (fclose(file) != 0 && writeError == nil) {
+			writeError = [NSError errorWithDomain: MADCLIOutputErrorDomain code: MADCLIOutputErrorWrite userInfo: @{
+				NSLocalizedDescriptionKey: @"The destination could not be flushed." }];
+		}
+	}
+	if (writeError != nil) {
+		if (error) *error = writeError;
+		return nil;
+	}
+	if (resolvedOut.length > 0 && ![resolvedOut isEqualToString: @"-"]) {
+		NSDictionary *attributes = [[NSFileManager defaultManager] attributesOfItemAtPath: resolvedOut error: NULL];
+		return [MADCLIOutcome successWithBody: @{ @"path": resolvedOut,
+												  @"format": format,
+												  @"bytes": attributes[NSFileSize] ?: @0,
+												  @"rowCount": @(result.rowCount),
+												  @"returned": @(result.returned) }];
+	}
+	return [MADCLIOutcome success];
+}
+
+static NSString *MADCLIOutputFormatFromContext(MADCLIContext *context, NSError **error) {
+	NSString *token = [context.options stringForOptionNamed: @"format"];
+	if (token.length == 0) return context.jsonRequested ? @"json" : @"table";
+	NSString *canonical = [MADCLIRowWriter formatNameForToken: token];
+	if (canonical == nil) {
+		if (error) *error = MADQLErrorMake(MADQLErrorUnsupported, @"E_UNSUPPORTED",
+										   [NSString stringWithFormat: @"'%@' is not a row format; use table, text, csv, json or ndjson.", token],
+										   @"parse", nil, nil);
+		return nil;
+	}
+	if (context.jsonRequested && ![canonical isEqualToString: @"json"]) {
+		if (error) *error = MADCLIUsageError(@"--json and a non-JSON --format cannot share stdout.");
+		return nil;
+	}
+	return canonical;
+}
+
+#pragma mark - run
+
+static BOOL MADCLIRejectParameters(MADCLIContext *context, NSError **error) {
+	if ([context.options hasOptionNamed: @"param"] || [context.options hasOptionNamed: @"params"]) {
+		if (error) *error = MADQLErrorMake(MADQLErrorUnsupported, @"E_UNSUPPORTED",
+										   @"MADQL 1 has no declared parameter slots; --param and --params are not supported in this build.",
+										   @"parse", nil, nil);
+		return NO;
+	}
+	return YES;
+}
+
+static MADCLIOutcome *MADCLIRunCommand(MADCLIContext *context, NSError **error) {
+	if (!MADCLIRejectParameters(context, error)) return nil;
+	NSString *programPath = context.operands.firstObject;
+	BOOL programFromStdin = [programPath isEqualToString: @"-"];
+	if (programFromStdin && ([context.options hasOptionNamed: @"credentials-stdin"] ||
+							 [context.options hasOptionNamed: @"password-stdin"])) {
+		if (error) *error = MADCLIUsageError(@"The program and a credential input cannot share standard input.");
+		return nil;
+	}
+	NSString *resolvedProgram = [context resolvePath: programPath];
+	MADQLParseResult *parsed = MADCLIParseProgramAtPath(resolvedProgram, error);
+	if (parsed == nil) return nil;
+
+	NSString *format = MADCLIOutputFormatFromContext(context, error);
+	if (format == nil) return nil;
+	if (!MADCLIValidateDisplayOptions(context, format, error)) return nil;
+
+	NSDictionary<NSString *, MADQLSourceDescriptor *> *sources = nil;
+	NSString *canonicalPath = nil;
+	MADCLICredentialContextKind kind = MADCLICredentialContextKindSourcesFile;
+	NSDictionary<NSString *, NSNumber *> *queryIDs = nil;
+	if (!MADCLIResolveBindings(context, resolvedProgram, &sources, &canonicalPath, &kind, &queryIDs, error)) {
+		return nil;
+	}
+
+	MADQLCheckedProgram *checked = [MADQLChecker checkProgram: parsed.program bindings: sources catalog: nil];
+	if (!checked.succeeded) {
+		NSError *diagnostics = MADQLErrorWithDiagnostics(checked.diagnostics, @"check");
+		if (error) *error = diagnostics;
+		return nil;
+	}
+
+	MADCLICredentialRequest *request = [[MADCLICredentialRequest alloc] init];
+	request.sources = MADCLICredentialSources(sources, parsed.program);
+	request.kind = kind;
+	request.canonicalPath = canonicalPath;
+	request.queryIdentifiers = queryIDs ?: @{};
+	if (!MADCLIApplyAuthOptions(context, request, error)) return nil;
+	NSDictionary<NSString *, MADCredential *> *credentials = MADCLIResolveSourceCredentials(context, request, error);
+	if (credentials == nil) return nil;
+
+	MADQLExecutionOptions *options = MADCLIExecutionOptionsFromContext(context, error);
+	if (options == nil) return nil;
+	MADCLIQueryProvider *provider = [[MADCLIQueryProvider alloc] init];
+	provider.sources = sources;
+	provider.credentials = credentials;
+	MADQLExecutor *executor = [[MADQLExecutor alloc] initWithProgram: parsed.program
+															  bindings: sources
+															  provider: provider
+															   options: options];
+	MADQueryResult *result = nil;
+	// A SIGINT cancels the executor cooperatively, so its workspace and source
+	// sessions are closed and the process returns 130 rather than dying mid-row.
+	// Windows has no POSIX signal/dispatch-source pairing; Ctrl-C terminates the
+	// process there, which is the documented platform difference.
+#if !defined(_WIN32)
+	__block dispatch_source_t interruptSource = nil;
+	sig_t previousInterrupt = signal(SIGINT, SIG_IGN);
+	if (previousInterrupt != SIG_ERR) {
+		interruptSource = dispatch_source_create(DISPATCH_SOURCE_TYPE_SIGNAL, SIGINT, 0,
+												 dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_DEFAULT, 0));
+		if (interruptSource != nil) {
+			dispatch_source_set_event_handler(interruptSource, ^{ [options cancel]; });
+			dispatch_resume(interruptSource);
+		}
+	}
+#endif
+	@try {
+		result = [executor executeWithError: error];
+	} @finally {
+#if !defined(_WIN32)
+		if (interruptSource != nil) dispatch_source_cancel(interruptSource);
+		if (previousInterrupt != SIG_ERR) signal(SIGINT, previousInterrupt);
+#endif
+		[provider closeAll];
+	}
+	if (result == nil) return nil;
+
+	BOOL limitExplicit = [context.options hasOptionNamed: @"limit"];
+	NSNumber *limit = nil;
+	if (limitExplicit) {
+		limit = [context.options integerForOptionNamed: @"limit" minimum: 0 maximum: NSIntegerMax error: error];
+		if (limit == nil) return nil;
+	}
+	NSNumber *offset = [context.options integerForOptionNamed: @"offset" minimum: 0 maximum: NSIntegerMax error: error];
+	if (offset == nil) offset = @0;
+	NSArray<NSString *> *columns = [context.options stringForOptionNamed: @"columns"] ?
+		[[context.options stringForOptionNamed: @"columns"] componentsSeparatedByString: @","] : nil;
+
+	if (offset.unsignedIntegerValue > 0) {
+		MADQLQuery *root = nil;
+		for (MADQLQuery *query in parsed.program.queries) {
+			if ([query.symbol isEqualToString: parsed.program.rootSymbol]) { root = query; break; }
+		}
+		if (root.orderings.count == 0) {
+			if (error) *error = MADQLErrorMake(MADQLErrorUnsupported, @"E_UNSUPPORTED",
+											   @"--offset needs an explicit ORDER BY in the root query.",
+											   @"parse", nil, root.symbol);
+			return nil;
+		}
+	}
+	BOOL dataFormat = [format isEqualToString: @"csv"] || [format isEqualToString: @"json"] ||
+		[format isEqualToString: @"ndjson"];
+	if (dataFormat) {
+		result = MADCLIPageRows(result, columns, offset.unsignedIntegerValue,
+								limitExplicit ? limit.unsignedIntegerValue : result.rows.count,
+								limitExplicit, error);
+		if (result == nil) return nil;
+	} else if (columns.count > 0) {
+		result = MADCLIPageRows(result, columns, 0, result.rows.count, NO, error);
+		if (result == nil) return nil;
+	}
+
+	MADCLIOutcome *outcome = MADCLIWriteQueryResult(context, result, format, error);
+	if (outcome == nil) return nil;
+	if (context.verbose && !context.quiet) {
+		[context writeErrorLine: [NSString stringWithFormat: @"executed %lu rows from %lu %@",
+								  (unsigned long)result.rowCount,
+								  (unsigned long)sources.count,
+								  sources.count == 1 ? @"source" : @"sources"]];
+	}
+	return outcome;
+}
+
+#pragma mark - check
+
+static MADCLIOutcome *MADCLICheckCommand(MADCLIContext *context, NSError **error) {
+	if (!MADCLIRejectParameters(context, error)) return nil;
+	if ([context.options hasOptionNamed: @"for-save"]) {
+		if (error) *error = MADQLErrorMake(MADQLErrorUnsupported, @"E_UNSUPPORTED",
+										   @"Saving a program to a .mad document belongs to Stage 2 and is not implemented in this build.",
+										   @"validate", nil, nil);
+		return nil;
+	}
+	if ([context.options hasOptionNamed: @"snapshot"]) {
+		if (error) *error = MADQLErrorMake(MADQLErrorUnsupported, @"E_UNSUPPORTED",
+										   @"Offline catalog snapshots are not implemented in this build.",
+										   @"validate", nil, nil);
+		return nil;
+	}
+	NSString *programPath = [context resolvePath: context.operands.firstObject];
+	MADQLParseResult *parsed = MADCLIParseProgramAtPath(programPath, error);
+	if (parsed == nil) return nil;
+	if (!parsed.succeeded) {
+		NSError *diagnosticsError = MADQLErrorWithDiagnostics(parsed.diagnostics, @"parse");
+		if (error != NULL) *error = diagnosticsError;
+		NSMutableArray *diagnostics = [NSMutableArray array];
+		for (MADQLDiagnostic *diagnostic in parsed.diagnostics) {
+			NSMutableDictionary *object = [NSMutableDictionary dictionary];
+			object[@"code"] = diagnostic.code;
+			object[@"message"] = diagnostic.message;
+			if (diagnostic.messageId.length > 0) object[@"messageId"] = diagnostic.messageId;
+			if (diagnostic.span != nil && diagnostic.span.startByte != NSNotFound) {
+				object[@"span"] = @{ @"startByte": @(diagnostic.span.startByte),
+									 @"endByte": @(diagnostic.span.endByte) };
+			}
+			[diagnostics addObject: object];
+		}
+		MADCLIOutcome *outcome = [MADCLIOutcome failure: MADCLIErrorFromNSError(diagnosticsError, @"E_SYNTAX")];
+		outcome.body = @{ @"level": @"grammar",
+						  @"diagnostics": diagnostics,
+						  @"checksPerformed": @[],
+						  @"checksPending": @[ @"symbols", @"references", @"outputs", @"physical-field", @"field-types" ] };
+		return outcome;
+	}
+
+	NSDictionary<NSString *, MADQLSourceDescriptor *> *sources = nil;
+	NSString *canonicalPath = nil;
+	MADCLICredentialContextKind kind = MADCLICredentialContextKindSourcesFile;
+	NSDictionary<NSString *, NSNumber *> *queryIDs = nil;
+	if (!MADCLIResolveBindings(context, programPath, &sources, &canonicalPath, &kind, &queryIDs, error)) return nil;
+
+	id<MADQLSourceCatalog> catalog = nil;
+	MADCLIQueryProvider *provider = nil;
+	BOOL live = [context.options hasOptionNamed: @"live"];
+	// The auth-mode exclusions are part of the command's contract; a static
+	// check rejects the same invalid combinations even when it never connects.
+	if (!live) {
+		for (NSString *authOption in @[ @"store", @"credential-map", @"credential-dir",
+										@"prompt", @"credentials-stdin", @"password-stdin",
+										@"user", @"expect-endpoint" ]) {
+			if (![context.options hasOptionNamed: authOption]) continue;
+			MADCLICredentialRequest *validation = [[MADCLICredentialRequest alloc] init];
+			if (!MADCLIApplyAuthOptions(context, validation, error)) return nil;
+			break;
+		}
+	}
+	if (live) {
+		MADCLICredentialRequest *request = [[MADCLICredentialRequest alloc] init];
+		request.sources = MADCLICredentialSources(sources, parsed.program);
+		request.kind = kind;
+		request.canonicalPath = canonicalPath;
+		request.queryIdentifiers = queryIDs ?: @{};
+		if (!MADCLIApplyAuthOptions(context, request, error)) return nil;
+		NSDictionary<NSString *, MADCredential *> *credentials = MADCLIResolveSourceCredentials(context, request, error);
+		if (credentials == nil) return nil;
+		provider = [[MADCLIQueryProvider alloc] init];
+		provider.sources = sources;
+		provider.credentials = credentials;
+		catalog = provider;
+	}
+
+	MADQLCheckedProgram *checked = nil;
+	@try {
+		checked = [MADQLChecker checkProgram: parsed.program bindings: sources catalog: catalog];
+	} @finally {
+		[provider closeAll];
+	}
+
+	NSMutableArray *diagnostics = [NSMutableArray array];
+	for (MADQLDiagnostic *diagnostic in checked.diagnostics) {
+		NSMutableDictionary *object = [NSMutableDictionary dictionary];
+		object[@"code"] = diagnostic.code;
+		object[@"message"] = diagnostic.message;
+		if (diagnostic.messageId.length > 0) object[@"messageId"] = diagnostic.messageId;
+		if (diagnostic.querySymbol.length > 0) object[@"query"] = diagnostic.querySymbol;
+		if (diagnostic.span != nil && diagnostic.span.startByte != NSNotFound) {
+			object[@"span"] = @{ @"startByte": @(diagnostic.span.startByte),
+								 @"endByte": @(diagnostic.span.endByte) };
+		}
+		[diagnostics addObject: object];
+	}
+	NSDictionary *body = @{
+		@"level": checked.catalogChecked ? @"document" : ([sources count] > 0 ? @"document" : @"graph"),
+		@"documentChecks": checked.catalogChecked ? (checked.succeeded ? @"passed" : @"failed") : @"pending",
+		@"diagnostics": diagnostics,
+		@"warnings": checked.warnings,
+		@"checksPerformed": @[ @"grammar", @"symbols", @"references", @"outputs", (sources.count > 0 ? @"bindings" : @"no-bindings") ],
+		@"checksPending": checked.catalogChecked ? @[] : @[ @"physical-field", @"field-types" ],
+	};
+	if (!checked.succeeded) {
+		MADCLICommandError *typed = MADCLIErrorFromNSError(MADQLErrorWithDiagnostics(checked.diagnostics, @"check"), @"E_SYNTAX");
+		MADCLIOutcome *outcome = [MADCLIOutcome failure: typed];
+		outcome.body = body;
+		if (!context.jsonRequested) {
+			for (MADQLDiagnostic *diagnostic in checked.diagnostics) {
+				[context writeErrorLine: [NSString stringWithFormat: @"%@: %@", diagnostic.code, diagnostic.message]];
+			}
+		}
+		return outcome;
+	}
+	if (!context.jsonRequested) {
+		[context writeLine: [NSString stringWithFormat: @"ok · %@ checks · %@",
+							 body[@"level"], checked.catalogChecked ? @"catalog" : @"structure only"]];
+		for (NSString *warning in checked.warnings) [context writeLine: [@"warning: " stringByAppendingString: warning]];
+	}
+	return [MADCLIOutcome successWithBody: body];
+}
+
+#pragma mark - plan
+
+static MADCLIOutcome *MADCLIPlanCommand(MADCLIContext *context, NSError **error) {
+	if (!MADCLIRejectParameters(context, error)) return nil;
+	NSString *inputPath = [context resolvePath: context.operands.firstObject];
+	if ([inputPath.pathExtension.lowercaseString isEqualToString: @"mad"]) {
+		MADCLIDocument *document = [MADCLIDocument documentWithURL: [NSURL fileURLWithPath: inputPath] error: error];
+		if (document == nil) return nil;
+		RptqDocument *model = document.document.activeDocumentModel;
+		NSMutableArray *sources = [NSMutableArray array];
+		for (RptqDatabase *database in model.hasDatabaseSchemas) {
+			NSObject <MADConnectionsPropertiesProtocol> *stored =
+				(NSObject <MADConnectionsPropertiesProtocol> *)database.ownedByUser;
+			[sources addObject: @{ @"driver": [MADCLIDocumentBindings tokenForStoredDriver: stored] ?: @"unknown",
+								   @"host": stored.host ?: @"",
+								   @"database": stored.database ?: @"" }];
+		}
+		NSDictionary *body = @{ @"input": @"document",
+								@"composed": model.rootQuery != nil ? @YES : @NO,
+								@"sources": sources,
+								@"warnings": @[],
+								@"checksPending": @[ @"live-metadata" ] };
+		if (context.jsonRequested) return [MADCLIOutcome successWithBody: body];
+		[context writeLine: [NSString stringWithFormat: @"document · %lu source%@%@",
+							 (unsigned long)sources.count, sources.count == 1 ? @"" : @"s",
+							 [body[@"composed"] boolValue] ? @" · composed" : @""]];
+		return [MADCLIOutcome successWithBody: body];
+	}
+
+	MADQLParseResult *parsed = MADCLIParseProgramAtPath(inputPath, error);
+	if (parsed == nil) return nil;
+	NSDictionary<NSString *, MADQLSourceDescriptor *> *sources = nil;
+	NSString *canonicalPath = nil;
+	MADCLICredentialContextKind kind = MADCLICredentialContextKindSourcesFile;
+	NSDictionary<NSString *, NSNumber *> *queryIDs = nil;
+	if (!MADCLIResolveBindings(context, inputPath, &sources, &canonicalPath, &kind, &queryIDs, error)) return nil;
+
+	id<MADQLSourceCatalog> catalog = nil;
+	MADCLIQueryProvider *provider = nil;
+	if (![context.options hasOptionNamed: @"live"]) {
+		for (NSString *authOption in @[ @"store", @"credential-map", @"credential-dir",
+										@"prompt", @"credentials-stdin", @"password-stdin",
+										@"user", @"expect-endpoint" ]) {
+			if (![context.options hasOptionNamed: authOption]) continue;
+			MADCLICredentialRequest *validation = [[MADCLICredentialRequest alloc] init];
+			if (!MADCLIApplyAuthOptions(context, validation, error)) return nil;
+			break;
+		}
+	}
+	if ([context.options hasOptionNamed: @"live"]) {
+		MADCLICredentialRequest *request = [[MADCLICredentialRequest alloc] init];
+		request.sources = MADCLICredentialSources(sources, parsed.program);
+		request.kind = kind;
+		request.canonicalPath = canonicalPath;
+		request.queryIdentifiers = queryIDs ?: @{};
+		if (!MADCLIApplyAuthOptions(context, request, error)) return nil;
+		NSDictionary<NSString *, MADCredential *> *credentials = MADCLIResolveSourceCredentials(context, request, error);
+		if (credentials == nil) return nil;
+		provider = [[MADCLIQueryProvider alloc] init];
+		provider.sources = sources;
+		provider.credentials = credentials;
+		catalog = provider;
+	}
+
+	MADQLExecutionOptions *options = MADCLIExecutionOptionsFromContext(context, error);
+	if (options == nil) return nil;
+	MADQLExecutor *executor = [[MADQLExecutor alloc] initWithProgram: parsed.program
+															  bindings: sources
+															  provider: provider ?: [[MADCLIQueryProvider alloc] init]
+															   options: options];
+	MADQLPlan *plan = nil;
+	@try {
+		plan = [executor planWithCatalog: catalog error: error];
+	} @finally {
+		[provider closeAll];
+	}
+	if (plan == nil) return nil;
+
+	NSMutableArray *stages = [NSMutableArray array];
+	for (MADQLPlanStage *stage in plan.stages) {
+		NSMutableDictionary *object = [NSMutableDictionary dictionary];
+		object[@"kind"] = MADQLStringForPlanStageKind(stage.kind);
+		object[@"query"] = stage.querySymbol ?: @"";
+		if (stage.sourceName.length > 0) object[@"source"] = stage.sourceName;
+		if (stage.driverToken.length > 0) object[@"driver"] = stage.driverToken;
+		if (stage.reads.count > 0) object[@"reads"] = stage.reads;
+		if (stage.localOperations.count > 0) object[@"operations"] = stage.localOperations;
+		if (stage.outputKeys.count > 0) object[@"outputs"] = stage.outputKeys;
+		if (stage.sql.length > 0) object[@"sql"] = stage.sql;
+		[stages addObject: object];
+	}
+	NSDictionary *body = @{
+		@"stages": stages,
+		@"warnings": plan.warnings,
+		@"checksPerformed": plan.checksPerformed,
+		@"checksPending": plan.checksPending,
+		@"sourceDrivers": plan.sourceDrivers,
+	};
+	if (context.jsonRequested) return [MADCLIOutcome successWithBody: body];
+	NSMutableString *text = [NSMutableString string];
+	for (NSDictionary *stage in stages) {
+		[text appendFormat: @"%-14s %@", [stage[@"kind"] UTF8String], stage[@"query"]];
+		if ([stage[@"source"] length] > 0) [text appendFormat: @" · %@/%@", stage[@"source"], stage[@"driver"]];
+		[text appendString: @"\n"];
+		if ([stage[@"reads"] count] > 0) [text appendFormat: @"    reads: %@\n", [stage[@"reads"] componentsJoinedByString: @", "]];
+		if ([stage[@"operations"] count] > 0) [text appendFormat: @"    local: %@\n", [stage[@"operations"] componentsJoinedByString: @", "]];
+		if ([stage[@"sql"] length] > 0) {
+			for (NSString *line in [stage[@"sql"] componentsSeparatedByString: @"\n"]) [text appendFormat: @"    %@\n", line];
+		}
+	}
+	for (NSString *warning in plan.warnings) [text appendFormat: @"warning: %@\n", warning];
+	[context writeText: text];
+	return [MADCLIOutcome successWithBody: body];
+}
+
+#pragma mark - sources
+
+static MADCLIOutcome *MADCLISourcesListCommand(MADCLIContext *context, NSError **error) {
+	NSString *path = [context.options stringForOptionNamed: @"bindings"];
+	if (path.length == 0) {
+		if (error) *error = MADCLIUsageError(@"sources list needs --bindings FILE.");
+		return nil;
+	}
+	MADCLIBindings *bindings = [MADCLIBindings bindingsWithPath: [context resolvePath: path] error: error];
+	if (bindings == nil) return nil;
+	NSMutableArray *list = [NSMutableArray array];
+	for (NSString *name in [bindings.sources.allKeys sortedArrayUsingSelector: @selector(compare:)]) {
+		MADQLSourceDescriptor *source = bindings.sources[name];
+		[list addObject: @{ @"name": name, @"driver": source.driverToken }];
+	}
+	if (context.jsonRequested) return [MADCLIOutcome successWithBody: @{ @"sources": list }];
+	for (NSDictionary *source in list) [context writeLine: [NSString stringWithFormat: @"%@ · %@", source[@"name"], source[@"driver"]]];
+	return [MADCLIOutcome successWithBody: @{ @"sources": list }];
+}
+
+static MADCLIOutcome *MADCLISourcesShowCommand(MADCLIContext *context, NSError **error) {
+	NSString *path = [context.options stringForOptionNamed: @"bindings"];
+	NSString *name = context.operands.firstObject;
+	if (path.length == 0) {
+		if (error) *error = MADCLIUsageError(@"sources show needs --bindings FILE.");
+		return nil;
+	}
+	MADCLIBindings *bindings = [MADCLIBindings bindingsWithPath: [context resolvePath: path] error: error];
+	if (bindings == nil) return nil;
+	MADQLSourceDescriptor *source = bindings.sources[name];
+	if (source == nil) {
+		if (error) *error = MADQLErrorMake(MADQLErrorSource, @"E_SOURCE",
+										   [NSString stringWithFormat: @"The bindings file has no source '%@'.", name],
+										   @"bind", name, nil);
+		return nil;
+	}
+	NSError *endpointError = nil;
+	MADEndpointDescriptor *endpoint = MADCLIEndpointForSource(source, &endpointError);
+	if (endpoint == nil) { if (error) *error = endpointError; return nil; }
+	NSDictionary *body = @{ @"name": name,
+							@"endpoint": [endpoint portableDictionary],
+							@"fingerprint": [endpoint endpointSHA256] };
+	if (context.jsonRequested) return [MADCLIOutcome successWithBody: body];
+	[context writeLine: [NSString stringWithFormat: @"%@", name]];
+	for (NSString *key in [[endpoint portableDictionary].allKeys sortedArrayUsingSelector: @selector(compare:)]) {
+		[context writeLine: [NSString stringWithFormat: @"  %-10s %@", key.UTF8String, [endpoint portableDictionary][key]]];
+	}
+	[context writeLine: [NSString stringWithFormat: @"  fingerprint %@", [endpoint endpointSHA256]]];
+	return [MADCLIOutcome successWithBody: body];
+}
+
+static MADCLIOutcome *MADCLISourcesMetadataCommand(MADCLIContext *context, BOOL schema, NSError **error) {
+	NSString *path = [context.options stringForOptionNamed: @"bindings"];
+	NSString *name = context.operands.firstObject;
+	if (path.length == 0) {
+		if (error) *error = MADCLIUsageError(@"This command needs --bindings FILE.");
+		return nil;
+	}
+	MADCLIBindings *bindings = [MADCLIBindings bindingsWithPath: [context resolvePath: path] error: error];
+	if (bindings == nil) return nil;
+	if (bindings.sources[name] == nil) {
+		if (error) *error = MADQLErrorMake(MADQLErrorSource, @"E_SOURCE",
+										   [NSString stringWithFormat: @"The bindings file has no source '%@'.", name],
+										   @"bind", name, nil);
+		return nil;
+	}
+	MADCLICredentialRequest *request = [[MADCLICredentialRequest alloc] init];
+	request.sources = MADCLICredentialSources(bindings.sources, nil);
+	request.kind = MADCLICredentialContextKindSourcesFile;
+	request.canonicalPath = bindings.path;
+	request.queryIdentifiers = @{};
+	if (!MADCLIApplyAuthOptions(context, request, error)) return nil;
+	NSDictionary<NSString *, MADCredential *> *credentials = MADCLIResolveSourceCredentials(context, request, error);
+	if (credentials == nil) return nil;
+	MADCLIQueryProvider *provider = [[MADCLIQueryProvider alloc] init];
+	provider.sources = bindings.sources;
+	provider.credentials = credentials;
+	NSArray<MADQLTableInfo *> *tables = nil;
+	@try {
+		tables = [provider tablesForSourceNamed: name error: error];
+	} @finally {
+		[provider closeAll];
+	}
+	if (tables == nil) return nil;
+
+	NSString *filter = [context.options stringForOptionNamed: @"table"];
+	NSMutableArray *tableObjects = [NSMutableArray array];
+	for (MADQLTableInfo *table in tables) {
+		if (filter.length > 0 && ![table.name isEqualToString: filter]) continue;
+		NSMutableArray *fields = [NSMutableArray array];
+		for (MADQLFieldInfo *field in table.fields) {
+			[fields addObject: @{ @"name": field.name, @"type": field.typeName }];
+		}
+		[tableObjects addObject: @{ @"name": table.name, @"fields": fields }];
+	}
+	NSDictionary *body = @{ @"source": name, @"tables": tableObjects };
+	if (context.jsonRequested) return [MADCLIOutcome successWithBody: body];
+	if (!schema) {
+		[context writeLine: [NSString stringWithFormat: @"%@ connected · %lu tables", name, (unsigned long)tableObjects.count]];
+		return [MADCLIOutcome successWithBody: body];
+	}
+	for (NSDictionary *table in tableObjects) {
+		[context writeLine: table[@"name"]];
+		for (NSDictionary *field in table[@"fields"]) {
+			[context writeLine: [NSString stringWithFormat: @"  %-30s %@", [field[@"name"] UTF8String], field[@"type"]]];
+		}
+	}
+	return [MADCLIOutcome successWithBody: body];
+}
+
+#pragma mark - demo
+
+static BOOL MADCLICreateSQLiteFile(NSString *path, NSArray<NSString *> *statements, NSError **error) {
+	sqlite3 *database = NULL;
+	if (sqlite3_open(path.UTF8String, &database) != SQLITE_OK) {
+		if (error) *error = MADQLErrorMake(MADQLErrorInternal, @"E_INTERNAL",
+										   @"The demo database could not be created.", @"demo", nil, nil);
+		if (database) sqlite3_close(database);
+		return NO;
+	}
+	for (NSString *statement in statements) {
+		char *message = NULL;
+		if (sqlite3_exec(database, statement.UTF8String, NULL, NULL, &message) != SQLITE_OK) {
+			if (error) *error = MADQLErrorMake(MADQLErrorInternal, @"E_INTERNAL",
+											   [NSString stringWithFormat: @"The demo database could not be prepared: %s",
+												message ?: "unknown error"], @"demo", nil, nil);
+			sqlite3_free(message);
+			sqlite3_close(database);
+			return NO;
+		}
+		sqlite3_free(message);
+	}
+	sqlite3_close(database);
+	return YES;
+}
+
+static NSString *MADCLIDemoProgram(void) {
+	return @"MADQL 1;\n"
+			"SOURCE billing;\n"
+			"SOURCE ledger;\n"
+			"\n"
+			"QUERY invoices ON billing AS\n"
+			"  SELECT Invoice.InvoiceId AS invoice_id, Invoice.Total AS total\n"
+			"  FROM Invoice;\n"
+			"\n"
+			"QUERY payments ON ledger AS\n"
+			"  SELECT Payment.InvoiceId AS invoice_id, Payment.Amount AS amount\n"
+			"  FROM Payment;\n"
+			"\n"
+			"QUERY balance AS\n"
+			"  SELECT i.invoice_id, i.total, p.amount\n"
+			"  FROM invoices AS i\n"
+			"  LEFT JOIN payments AS p ON i.invoice_id = p.invoice_id\n"
+			"  ORDER BY i.invoice_id;\n"
+			"\n"
+			"ROOT balance;\n";
+}
+
+static BOOL MADCLIWriteDemoFiles(NSString *directory, NSError **error) {
+	NSFileManager *fileManager = [NSFileManager defaultManager];
+	if (![fileManager createDirectoryAtPath: directory withIntermediateDirectories: YES
+								 attributes: @{ NSFilePosixPermissions: @(0700) } error: error]) {
+		return NO;
+	}
+	NSString *billingPath = [directory stringByAppendingPathComponent: @"billing.sqlite3"];
+	NSString *ledgerPath = [directory stringByAppendingPathComponent: @"ledger.sqlite3"];
+	if (!MADCLICreateSQLiteFile(billingPath, @[
+			@"CREATE TABLE Invoice (InvoiceId INTEGER PRIMARY KEY, Total TEXT NOT NULL);",
+			@"INSERT INTO Invoice VALUES (1, '40.00'), (2, '60.00');",
+		], error)) return NO;
+	if (!MADCLICreateSQLiteFile(ledgerPath, @[
+			@"CREATE TABLE Payment (InvoiceId INTEGER NOT NULL, Amount TEXT NOT NULL);",
+			@"INSERT INTO Payment VALUES (1, '10.00'), (1, '15.00'), (3, '0.00');",
+		], error)) return NO;
+	NSString *bindings = @"{\"billing\":{\"driver\":\"sqlite3\",\"file\":\"billing.sqlite3\"},\n"
+						  " \"ledger\":{\"driver\":\"sqlite3\",\"file\":\"ledger.sqlite3\"}}\n";
+	if (![bindings writeToFile: [directory stringByAppendingPathComponent: @"sources.json"]
+					atomically: YES encoding: NSUTF8StringEncoding error: error]) return NO;
+	if (![MADCLIDemoProgram() writeToFile: [directory stringByAppendingPathComponent: @"balance.madql"]
+							   atomically: YES encoding: NSUTF8StringEncoding error: error]) return NO;
+	return YES;
+}
+
+static MADCLIOutcome *MADCLIDemoCommand(MADCLIContext *context, NSError **error) {
+	NSString *outPath = [context.options stringForOptionNamed: @"out"];
+	BOOL keep = outPath.length > 0;
+	NSString *directory = keep ? [context resolvePath: outPath] :
+		[NSTemporaryDirectory() stringByAppendingPathComponent: [NSString stringWithFormat: @"mad-demo-%@", NSUUID.UUID.UUIDString]];
+	BOOL exists = [[NSFileManager defaultManager] fileExistsAtPath: directory];
+	if (keep && exists) {
+		if (error) *error = MADQLErrorMake(MADQLErrorOutput, @"E_CONFLICT",
+										   [NSString stringWithFormat: @"The directory '%@' already exists.", directory],
+										   @"demo", nil, nil);
+		return nil;
+	}
+	if (!MADCLIWriteDemoFiles(directory, error)) {
+		if (!keep) [[NSFileManager defaultManager] removeItemAtPath: directory error: NULL];
+		return nil;
+	}
+	NSString *programPath = [directory stringByAppendingPathComponent: @"balance.madql"];
+	NSString *bindingsPath = [directory stringByAppendingPathComponent: @"sources.json"];
+
+	if (keep) {
+		NSDictionary *body = @{ @"directory": directory,
+								@"program": programPath,
+								@"bindings": bindingsPath,
+								@"next": [NSString stringWithFormat: @"cd %@ && mad run balance.madql", directory] };
+		if (context.jsonRequested) return [MADCLIOutcome successWithBody: body];
+		[context writeLine: [NSString stringWithFormat: @"Created %@", directory]];
+		[context writeLine: @"  billing.sqlite3  ledger.sqlite3  sources.json  balance.madql"];
+		[context writeLine: [NSString stringWithFormat: @"Next: cd %@ && mad run balance.madql", directory]];
+		return [MADCLIOutcome successWithBody: body];
+	}
+
+	// Run it in place, then clean up.  The result is written by the same row
+	// writer a normal `mad run` uses.
+	MADCLIContext *runContext = [[MADCLIContext alloc] init];
+	runContext.commandPath = @"run";
+	runContext.operands = @[ programPath ];
+	runContext.options = [[MADCLIOptions alloc] initWithValues: @{ @"bindings": @[ bindingsPath ] }];
+	runContext.jsonRequested = context.jsonRequested;
+	runContext.quiet = context.quiet;
+	runContext.verbose = context.verbose;
+	runContext.color = context.color;
+	runContext.workingDirectory = context.workingDirectory;
+	runContext.output = context.output;
+	runContext.errorOutput = context.errorOutput;
+	MADCLIOutcome *outcome = MADCLIRunCommand(runContext, error);
+	[[NSFileManager defaultManager] removeItemAtPath: directory error: NULL];
+	return outcome;
+}
+
+#pragma mark - Registration
+
+static MADCLIOutcome *MADCLISourcesTestCommand(MADCLIContext *context, NSError **error) {
+	return MADCLISourcesMetadataCommand(context, NO, error);
+}
+
+static MADCLIOutcome *MADCLISourcesSchemaCommand(MADCLIContext *context, NSError **error) {
+	return MADCLISourcesMetadataCommand(context, YES, error);
+}
+
+static MADCLIOptionSpec *MADCLIBindingsOption(void) {
+	return [MADCLIOptionSpec value: @"bindings" summary: @"Bindings file (non-secret source endpoints)"];
+}
+static MADCLIOptionSpec *MADCLIAgainstOption(void) {
+	return [MADCLIOptionSpec value: @"against" summary: @"Resolve source names from a .mad document"];
+}
+static NSArray<MADCLIOptionSpec *> *MADCLIAuthOptions(void) {
+	return @[
+		[MADCLIOptionSpec value: @"store" summary: @"user -- the OS user credential store"],
+		[MADCLIOptionSpec value: @"credential-map" summary: @"Service credential map file"],
+		[MADCLIOptionSpec value: @"credential-dir" summary: @"Directory of service secret envelopes"],
+		[MADCLIOptionSpec flag: @"prompt" summary: @"Read a username and hidden password from the terminal"],
+		[MADCLIOptionSpec flag: @"credentials-stdin" summary: @"Read one JSON {user,password} from stdin"],
+		[MADCLIOptionSpec flag: @"password-stdin" summary: @"Read the password from redirected stdin"],
+		[MADCLIOptionSpec value: @"user" summary: @"Username for --prompt or --password-stdin"],
+		[MADCLIOptionSpec value: @"expect-endpoint" summary: @"Required SHA-256 endpoint for redirected one-use input"],
+	];
+}
+static NSArray<MADCLIOptionSpec *> *MADCLILiveOptions(void) {
+	return @[
+		[MADCLIOptionSpec value: @"timeout-ms" summary: @"Elapsed-time ceiling"],
+		[MADCLIOptionSpec value: @"max-rows" summary: @"Cumulative source-row ceiling"],
+		[MADCLIOptionSpec value: @"max-bytes" summary: @"Cumulative received-byte ceiling"],
+		[MADCLIOptionSpec value: @"max-temp-bytes" summary: @"Temporary-storage ceiling"],
+	];
+}
+static NSArray<MADCLIOptionSpec *> *MADCLIDataOptions(void) {
+	return @[
+		[MADCLIOptionSpec value: @"format" summary: @"table, text, csv, json or ndjson"],
+		[MADCLIOptionSpec value: @"out" summary: @"Write the result to a file; - is stdout"],
+		[MADCLIOptionSpec value: @"limit" summary: @"Return at most N rows (0: columns only)"],
+		[MADCLIOptionSpec value: @"offset" summary: @"Skip N rows; needs ORDER BY"],
+		[MADCLIOptionSpec value: @"columns" summary: @"Comma-separated output keys, in order"],
+		[MADCLIOptionSpec flag: @"vertical" summary: @"One record per block (table only)"],
+		[MADCLIOptionSpec value: @"width" summary: @"Table width in cells (default 120)"],
+		[MADCLIOptionSpec flag: @"no-clobber" summary: @"Fail if --out already exists"],
+	];
+}
+
+void MADCLIRegisterQueryCommands(MADCLICommandRegistry *registry) {
+	MADCLICommandSpec *spec = nil;
+	NSMutableArray<MADCLIOptionSpec *> *runOptions = [NSMutableArray array];
+	[runOptions addObject: MADCLIBindingsOption()];
+	[runOptions addObject: MADCLIAgainstOption()];
+	[runOptions addObjectsFromArray: MADCLIAuthOptions()];
+	[runOptions addObjectsFromArray: MADCLILiveOptions()];
+	[runOptions addObjectsFromArray: MADCLIDataOptions()];
+	[runOptions addObject: [MADCLIOptionSpec repeatableValue: @"param" summary: @"Declared parameter NAME=JSON"]];
+	[runOptions addObject: [MADCLIOptionSpec value: @"params" summary: @"JSON file of declared parameters"]];
+
+	spec = [[MADCLICommandSpec alloc] init];
+	spec.path = @"run"; spec.group = @"Run"; spec.summary = @"Run a MADQL program and print its rows";
+	spec.summaryId = @"cli.command.run.summary"; spec.effect = @"execute";
+	spec.usage = @"PROGRAM [options]"; spec.operandNames = @[ @"PROGRAM" ];
+	spec.minimumOperands = 1; spec.maximumOperands = 1;
+	spec.options = runOptions; spec.function = MADCLIRunCommand;
+	spec.examples = @[ @"mad run balance.madql --bindings sources.json",
+					   @"mad run balance.madql --format csv --out balance.csv",
+					   @"mad run - --bindings sources.json --json" ];
+	[registry registerSpec: spec];
+
+	MADCLICommandSpec *alias = [[MADCLICommandSpec alloc] init];
+	alias.path = @"madql run"; alias.canonicalPath = @"run"; alias.group = @"Run";
+	alias.summary = spec.summary; alias.summaryId = spec.summaryId; alias.effect = spec.effect;
+	alias.options = runOptions; alias.function = MADCLIRunCommand;
+	alias.minimumOperands = 1; alias.maximumOperands = 1; alias.operandNames = @[ @"PROGRAM" ];
+	[registry registerSpec: alias];
+
+	NSMutableArray<MADCLIOptionSpec *> *checkOptions = [NSMutableArray array];
+	[checkOptions addObject: MADCLIBindingsOption()];
+	[checkOptions addObject: MADCLIAgainstOption()];
+	[checkOptions addObjectsFromArray: MADCLIAuthOptions()];
+	[checkOptions addObjectsFromArray: MADCLILiveOptions()];
+	[checkOptions addObject: [MADCLIOptionSpec flag: @"live" summary: @"Read authorized catalog metadata"]];
+	[checkOptions addObject: [MADCLIOptionSpec flag: @"for-save" summary: @"Check that the program can be saved (Stage 2)"]];
+	[checkOptions addObject: [MADCLIOptionSpec value: @"snapshot" summary: @"Offline catalog snapshot (not yet implemented)"]];
+	[checkOptions addObject: [MADCLIOptionSpec repeatableValue: @"param" summary: @"Declared parameter NAME=JSON"]];
+	[checkOptions addObject: [MADCLIOptionSpec value: @"params" summary: @"JSON file of declared parameters"]];
+
+	spec = [[MADCLICommandSpec alloc] init];
+	spec.path = @"check"; spec.group = @"Run"; spec.summary = @"Parse and validate a MADQL program";
+	spec.summaryId = @"cli.command.check.summary"; spec.effect = @"conditional";
+	spec.usage = @"PROGRAM [options]"; spec.operandNames = @[ @"PROGRAM" ];
+	spec.minimumOperands = 1; spec.maximumOperands = 1;
+	spec.options = checkOptions; spec.function = MADCLICheckCommand;
+	[registry registerSpec: spec];
+
+	alias = [[MADCLICommandSpec alloc] init];
+	alias.path = @"madql check"; alias.canonicalPath = @"check"; alias.group = @"Run";
+	alias.summary = spec.summary; alias.summaryId = spec.summaryId; alias.effect = spec.effect;
+	alias.options = checkOptions; alias.function = MADCLICheckCommand;
+	alias.minimumOperands = 1; alias.maximumOperands = 1; alias.operandNames = @[ @"PROGRAM" ];
+	[registry registerSpec: alias];
+
+	NSMutableArray<MADCLIOptionSpec *> *planOptions = [NSMutableArray array];
+	[planOptions addObject: MADCLIBindingsOption()];
+	[planOptions addObject: MADCLIAgainstOption()];
+	[planOptions addObjectsFromArray: MADCLIAuthOptions()];
+	[planOptions addObjectsFromArray: MADCLILiveOptions()];
+	[planOptions addObject: [MADCLIOptionSpec flag: @"live" summary: @"Read authorized catalog metadata"]];
+	[planOptions addObject: [MADCLIOptionSpec repeatableValue: @"param" summary: @"Declared parameter NAME=JSON"]];
+	[planOptions addObject: [MADCLIOptionSpec value: @"params" summary: @"JSON file of declared parameters"]];
+
+	spec = [[MADCLICommandSpec alloc] init];
+	spec.path = @"plan"; spec.group = @"Run"; spec.summary = @"Show execution stages and diagnostics without reading rows";
+	spec.summaryId = @"cli.command.plan.summary"; spec.effect = @"conditional";
+	spec.usage = @"INPUT [options]"; spec.operandNames = @[ @"INPUT" ];
+	spec.minimumOperands = 1; spec.maximumOperands = 1;
+	spec.options = planOptions; spec.function = MADCLIPlanCommand;
+	[registry registerSpec: spec];
+
+	alias = [[MADCLICommandSpec alloc] init];
+	alias.path = @"madql plan"; alias.canonicalPath = @"plan"; alias.group = @"Run";
+	alias.summary = spec.summary; alias.summaryId = spec.summaryId; alias.effect = spec.effect;
+	alias.options = planOptions; alias.function = MADCLIPlanCommand;
+	alias.minimumOperands = 1; alias.maximumOperands = 1; alias.operandNames = @[ @"INPUT" ];
+	[registry registerSpec: alias];
+
+	NSMutableArray<MADCLIOptionSpec *> *versionOptions = [NSMutableArray array];
+	[versionOptions addObject: MADCLIBindingsOption()];
+
+	spec = [[MADCLICommandSpec alloc] init];
+	spec.path = @"sources list"; spec.group = @"Discover"; spec.summary = @"List logical source names and driver tokens";
+	spec.summaryId = @"cli.command.sources.list.summary"; spec.effect = @"offline";
+	spec.options = versionOptions; spec.requiredOptions = @[ @"bindings" ]; spec.maximumOperands = 0;
+	spec.function = MADCLISourcesListCommand;
+	[registry registerSpec: spec];
+
+	spec = [[MADCLICommandSpec alloc] init];
+	spec.path = @"sources show"; spec.group = @"Discover"; spec.summary = @"Show a sanitized endpoint and its fingerprint";
+	spec.summaryId = @"cli.command.sources.show.summary"; spec.effect = @"offline";
+	spec.operandNames = @[ @"NAME" ]; spec.minimumOperands = 1; spec.maximumOperands = 1;
+	spec.options = versionOptions; spec.requiredOptions = @[ @"bindings" ];
+	spec.function = MADCLISourcesShowCommand;
+	[registry registerSpec: spec];
+
+	NSMutableArray<MADCLIOptionSpec *> *sourcesLiveOptions = [NSMutableArray array];
+	[sourcesLiveOptions addObject: MADCLIBindingsOption()];
+	[sourcesLiveOptions addObjectsFromArray: MADCLIAuthOptions()];
+	[sourcesLiveOptions addObjectsFromArray: MADCLILiveOptions()];
+	[sourcesLiveOptions addObject: [MADCLIOptionSpec flag: @"live" summary: @"Connect and read metadata"]];
+
+	spec = [[MADCLICommandSpec alloc] init];
+	spec.path = @"sources test"; spec.group = @"Discover"; spec.summary = @"Test one source connection";
+	spec.summaryId = @"cli.command.sources.test.summary"; spec.effect = @"connect";
+	spec.operandNames = @[ @"NAME" ]; spec.minimumOperands = 1; spec.maximumOperands = 1;
+	spec.options = sourcesLiveOptions;
+	spec.requiredOptions = @[ @"bindings" ];
+	spec.function = MADCLISourcesTestCommand;
+	[registry registerSpec: spec];
+
+	NSMutableArray<MADCLIOptionSpec *> *schemaOptions = [NSMutableArray arrayWithArray: sourcesLiveOptions];
+	[schemaOptions addObject: [MADCLIOptionSpec value: @"table" summary: @"Show one table and its fields"]];
+
+	spec = [[MADCLICommandSpec alloc] init];
+	spec.path = @"sources schema"; spec.group = @"Discover"; spec.summary = @"Read a source's live tables, fields and types";
+	spec.summaryId = @"cli.command.sources.schema.summary"; spec.effect = @"metadata";
+	spec.operandNames = @[ @"NAME" ]; spec.minimumOperands = 1; spec.maximumOperands = 1;
+	spec.options = schemaOptions; spec.requiredOptions = @[ @"bindings" ];
+	spec.function = MADCLISourcesSchemaCommand;
+	[registry registerSpec: spec];
+
+	spec = [[MADCLICommandSpec alloc] init];
+	spec.path = @"demo"; spec.group = @"Run"; spec.summary = @"Try a local two-source join with no server";
+	spec.summaryId = @"cli.command.demo.summary"; spec.effect = @"sandbox";
+	spec.usage = @"[--out DIR]";
+	spec.options = @[ [MADCLIOptionSpec value: @"out" summary: @"Create a runnable example directory"] ];
+	spec.maximumOperands = 0; spec.function = MADCLIDemoCommand;
+	spec.examples = @[ @"mad demo", @"mad demo --out trial && cd trial && mad run balance.madql" ];
+	[registry registerSpec: spec];
+}

@@ -25,7 +25,9 @@ extern NSString * const MTDatabaseConnectionAppName;
 
 	+ (MADSafeQueryField *)newSafeQueryField:(NSString *)fieldName andTable:(NSString *)tableName;
 	- (NSString *)queryKey:(NSString *)fieldName table:(NSString *)tableName;
+	+ (MADSafeQueryField *)newSafeFieldIdentifier:(NSString *)fieldName;
 	- (MADSafeQueryField *)newSafeIdentifier:(NSString *)fieldOrTableName;
+	- (MADSafeQueryField *)newSafeFieldIdentifier:(NSString *)fieldName;
 
 @end
 

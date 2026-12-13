@@ -53,7 +53,7 @@ MAD reconstructs the active connection from `driverID`, `host`, `port`, `server`
 
 "Both writers" means `-[RptqDocument storeDatabaseConnectionDefination:forManagedObjectContext:]` (`MAD/Source/rptq/RptqDocument+Extras.m:376`) and `-[MADHeadlessDocument applyDatabaseConnection:toDatabase:]` (`MAD/Source/MADHeadlessDocument.m:462`). The creation writer sets `databaseDriverType` from the driver class; the reconnect writer updates `driverID` and the enum but leaves the text field stale. That is why the text field is display-only and `driverID` is the contract.
 
-These categories are not interchangeable. A UI field is a control on the connection sheet; it becomes serialized only when a writer copies it into the rows above. An in-memory property is a value on a `MADDatabaseConnection` built for one run. A runtime argument is a flag or a per-source map supplied to the engine (`--host`, `--credentials`, `sourceCredentials`). An operating-system credential-store entry is a Keychain or Credential Manager item, keyed by the serialized connection, and it is never part of the `.mad`. The table records only the serialized column; the runtimes in §2.7 record the rest.
+These categories are not interchangeable. A UI field is a control on the connection sheet; it becomes serialized only when a writer copies it into the rows above. An in-memory property is a value on a `MADDatabaseConnection` built for one run. A runtime argument is a flag or a per-source map supplied to the engine (`--host`, `--credentials-stdin`, `--password-stdin`, `sourceCredentials`). An operating-system credential-store entry is a Keychain or Credential Manager item, keyed by the serialized connection, and it is never part of the `.mad`. The table records only the serialized column; the runtimes in §2.7 record the rest.
 
 ### 2.3 Driver identity
 
@@ -118,10 +118,15 @@ The engine has no credential store of its own. The application resolves a creden
 | --- | --- | --- | --- |
 | macOS and iOS app | Apple Keychain generic password; service `u:<key>` for the username and `p:<key>` for the password; account `Client Database Username` or `Client Database Password` | `connectionString`; macOS also tries the stored `key` and the driver identifier | iOS prompts; macOS reports the error and prompts |
 | Windows app | Windows Credential Manager generic credential; target `MAD/<driver>:<host>:<port>/<database>` | That target, for example `MAD/mysql:127.0.0.1:13306/employees` | The app prompts for a composed source; the connection window supplies a standard report's credential |
-| `mad` and `mad serve` on Linux or Windows | None | Not applicable | The caller must supply the secret; the refresh fails |
+| `mad` CLI (Stage 1) | Native: Apple Keychain on macOS, Windows Credential Manager on Windows; no native store on Linux. Service map: read-only envelope files. | Native: profile ID and version from the index. Service map: the profile's `secretRef`. | Released only when the effective endpoint matches the binding and profile; otherwise the refresh fails before connecting. |
+| `mad serve` | None; the caller supplies the secret per request. | Not applicable. | The refresh fails and names the source. |
 | A document's own session | In-memory `MADCredential`, keyed by connection string or query identifier | Not persisted | Not applicable |
 
-The Keychain names are `MADKeyChainUsernameAccountDesc` and `MADKeyChainPasswordAccountDesc`, and the service is `MADFoundation/Source/MADKeyChain.m:30` (`u:` and `p:` prefixes). The Windows store is `WindowsCredentialStore` (`Windows/App/Mad.Designer.Windows/Infrastructure/WindowsCredentialStore.cs:10`), which calls `CredRead`, `CredWrite`, and `CredDelete` with a generic credential whose target is prefixed `MAD/`. The Windows target uses the `serve` wire token (`mysql`, `sqlserver`, `postgres`), not the stored `driverID` (`MySQL`, `TDS`, `PostgreSQL`). The current Windows target omits the SQL Server instance (`server`); the Apple `connectionString` includes it. The two names are not interchangeable, and neither is part of the `.mad` format.
+The Stage 1 CLI keeps no plaintext password database. A native profile records the normalized endpoint and a secret version; a binding records the store scope, kind, canonical path, source key and expected endpoint. The secret envelope lives in the Keychain or Credential Manager, never in the index. Linux compiles no native provider (`--store user` reports `libsecret_absent`), so service maps and one-use input are the headless paths. A saved credential is released only when the effective endpoint still matches the binding and the profile. `--credentials USER:PASS` was removed with the legacy dispatcher; a password is never accepted in argv.
+
+The CLI's native providers use their own namespaces: the Keychain service `com.everydayapps.mad.cli` with account `<profileId>/<versionId>`, and Credential Manager targets `MAD/v2/<profile>/<version>`. The app stores described below are separate.
+
+The app's Keychain names are `MADKeyChainUsernameAccountDesc` and `MADKeyChainPasswordAccountDesc`, and its service is `MADFoundation/Source/MADKeyChain.m:30` (`u:` and `p:` prefixes). The app's Windows store is `WindowsCredentialStore` (`Windows/App/Mad.Designer.Windows/Infrastructure/WindowsCredentialStore.cs:10`), which calls `CredRead`, `CredWrite`, and `CredDelete` with a generic credential whose target is prefixed `MAD/`. The Windows target uses the `serve` wire token (`mysql`, `sqlserver`, `postgres`), not the stored `driverID` (`MySQL`, `TDS`, `PostgreSQL`). The current Windows target omits the SQL Server instance (`server`); the Apple `connectionString` includes it. The two names are not interchangeable, and neither is part of the `.mad` format.
 
 `RptqDatabaseCredentals.domain` is the only account information the document may carry. It is a non-secret username hint: the sample documents store `root`, `mad`, and `sa` there, `document-info` exposes it as `usernameHint`, and the Windows connection sheet prefills it. It is never a password and never a lookup key.
 
@@ -210,66 +215,46 @@ The `.mad` format has no document UUID: `RptqDocument` has only `identifier` and
 
 The guarantee is exactly path-based: a different canonical path cannot select the entry. A replacement report written to the same path with the same query identifier and the same endpoint can select it, because the binding carries no document UUID. Deploying a new report over the old one at the same path therefore reuses the binding deliberately; if its query 2 points at the same endpoint, it inherits the credential. If that is not wanted, provision the new report under a new path, or remove the binding before deployment. If move-stable or content-identity bindings are required, adding a document UUID to the `.mad` is the exact reason to consider a format change; this contract does not require it.
 
-**Next version:** the one-shot CLI gains a provisioning command and a credentials file. The command reads the source's stored fields, normalizes the endpoint with the driver's rules, and writes the binding. The file records the normalized endpoint; it never stores only a query identifier.
-
-```json
-{
-  "reports": {
-    "/srv/reports/ledger.mad": {
-      "2": {
-        "endpoint": {
-          "driver": "mysql",
-          "host": "accounting-prod.example.com",
-          "port": 3306,
-          "database": "ledger"
-        },
-        "credential": "report_reader:s3cret-one"
-      },
-      "3": {
-        "endpoint": {
-          "driver": "postgres",
-          "host": "warehouse.example.com",
-          "port": 5432,
-          "database": "analytics"
-        },
-        "credential": "warehouse_reader:s3cret-two"
-      },
-      "4": {
-        "endpoint": {
-          "driver": "mysql",
-          "host": "accounting-prod.example.com",
-          "port": 3306,
-          "database": "ledger"
-        },
-        "credential": "auditor:s3cret-three"
-      }
-    }
-  }
-}
-```
+**Implemented in Stage 1.** The one-shot CLI provisions a service map and a
+directory of secret envelopes, and resolves the map before it opens a
+connection. `mad credentials template --bindings SOURCES.json --out MAP.json`
+writes the disabled profiles, bindings and endpoint digests; the operator fills
+the envelopes in `--credential-dir` and enables the profiles. The map never
+contains a secret. `mad credentials list` and `mad credentials check` show the
+binding status without unlocking it, and `mad credentials add` creates a native
+profile in the OS store.
 
 ```sh
-mad credentials add --file /etc/mad/credentials.json /srv/reports/ledger.mad --source 2 --credentials report_reader:s3cret-one
-mad credentials add --file /etc/mad/credentials.json /srv/reports/ledger.mad --source 3 --credentials warehouse_reader:s3cret-two
-mad credentials add --file /etc/mad/credentials.json /srv/reports/ledger.mad --source 4 --credentials auditor:s3cret-three
-mad refresh --credentials-file /etc/mad/credentials.json /srv/reports/ledger.mad
+mad credentials template --bindings sources.json --out credentials.json --json
+mad run balance.madql --bindings sources.json \
+    --credential-map credentials.json --credential-dir /run/secrets
 ```
 
-The file carries secrets: it MUST be mode 0600 and owned by the account that runs the refresh.
+For a single manually attended run, `--prompt` reads the username and hidden
+password from the controlling terminal. For automation, redirected one-use input
+also needs an endpoint pin:
+
+```sh
+printf '%s' "$PASSWORD" | mad refresh report.mad --user report_reader \
+    --password-stdin --expect-endpoint "$ENDPOINT_SHA256"
+```
+
+The effective endpoint's digest covers the driver, host, port, database,
+instance, auth kind, transport mode, server name, trust policy and (when one is
+named) the CA bundle's content. The secret envelope repeats the digest; a
+changed endpoint or trust anchor fails closed before the secret is released.
 
 At refresh, for each leaf source that requires credentials:
 
 1. Compute the report's canonical absolute path and the source's query identifier.
 2. Look up the binding. If none exists, fail before connecting and name the source.
-3. Apply runtime overrides (`--host`, `--port`, `--database`) to the source fields, then normalize the effective endpoint with the driver's rules: trim the host, lower-case a DNS name or instance name, resolve port 0 to the driver default, preserve the database string, and include the SQL Server instance.
+3. Apply runtime overrides (`--host`, `--port`, `--database`) to the source fields, then normalize the effective endpoint with the driver's rules: trim the host, lower-case a DNS name or instance name, resolve port 0 to the driver default, preserve the database string, include the SQL Server instance, and include the CA bundle digest when one is named.
 4. Compare the effective endpoint with the binding's stored endpoint. If any field differs, fail before connecting, name the source and both endpoints, and do not release the credential.
 5. If they match, release the credential for that source. Two sources on the same endpoint can hold different accounts because each has its own report/query binding.
 
-Rotating a password edits the credential in an existing binding; the expected endpoint does not change. Re-provisioning after an endpoint change captures the new endpoint and the new secret.
+Rotating a password edits the credential in an existing binding; the expected endpoint does not change. Re-provisioning after an endpoint or trust-anchor change captures the new endpoint and the new secret.
 
-`mad serve`'s `sourceCredentials` remains a per-request map keyed by query id. It is not persisted and is not endpoint-bound by the engine; a caller that uses it is responsible for sending the right secret to the right endpoint. The persistent credentials file is a one-shot CLI feature and is not consulted by `mad serve` in this version. Desktop clients use their own operating-system store; the file described here is the one-shot CLI mechanism.
-
-A Linux Secret Service provider is **next version** and optional. It is not required for unattended refresh, and the engine keeps no store in either case.
+`mad serve`'s `sourceCredentials` remains a per-request map keyed by query id. It is not persisted and is not endpoint-bound by the engine; a caller that uses it is responsible for sending the right secret to the right endpoint. The native WPF app reads its own Credential Manager entries; the service map is the one-shot CLI mechanism. A Linux Secret Service provider is optional and not required for unattended refresh.
 
 ### 3.6 A web API driver, as an extension example
 

@@ -44,38 +44,62 @@ static NSString * const MADPostgresErrorDomain = @"MADDatabasePostgres";
 			   password:(nullable NSString *)password
 			   database:(NSString *)database
 				  error:(NSError *_Nullable __autoreleasing *_Nullable)error {
+	return [self connectWithHost:host port:port user:user password:password database:database
+						sslMode:nil sslRootCert:nil serverName:nil error:error];
+}
+
+- (BOOL)connectWithHost:(NSString *)host
+				   port:(int32_t)port
+				   user:(NSString *)user
+			   password:(nullable NSString *)password
+			   database:(NSString *)database
+				sslMode:(nullable NSString *)sslMode
+			 sslRootCert:(nullable NSString *)sslRootCert
+			 serverName:(nullable NSString *)serverName
+				  error:(NSError *_Nullable __autoreleasing *_Nullable)error {
 	[self disconnect];
+
+	NSString *certificateHost = serverName.length > 0 ? serverName : host;
+	if (serverName.length > 0 && ![serverName.lowercaseString isEqualToString: host.lowercaseString]) {
+		if (error != NULL) {
+			*error = [NSError errorWithDomain:MADPostgresErrorDomain code:1003 userInfo:@{
+				NSLocalizedDescriptionKey : NSLocalizedString(@"PostgreSQL transport configuration is unsupported.", @"Error when a verified server name differs from the connection host."),
+				NSLocalizedFailureReasonErrorKey : NSLocalizedString(@"The libpq endpoint cannot verify a server name that differs from its host without a separate address.", @"Transport failure when the verified server name is not the connection host."),
+				MADDatabaseTransportUnsupportedErrorKey : @YES,
+				@"PostgresHostnameKey" : host ?: @"" }];
+		}
+		return NO;
+	}
 
 	int32_t resolvedPort = port > 0 ? port : DEFAULT_POSTGRES_PORT;
 	NSString *portString = [[NSString alloc] initWithFormat:@"%d", (int)resolvedPort];
-	const char *cHost = (host ?: @"").UTF8String;
+	NSString *mode = sslMode.lowercaseString ?: @"prefer";
+	NSString *libpqMode = mode;
+	if ([mode isEqualToString:@"plaintext"]) libpqMode = @"disable";
+	const char *cHost = (certificateHost ?: @"").UTF8String;
 	const char *cPort = portString.UTF8String;
 	const char *cUser = (user ?: @"").UTF8String;
 	const char *cPassword = (password ?: @"").UTF8String;
 	const char *cDatabase = (database ?: @"").UTF8String;
+	const char *cSSLMode = libpqMode.UTF8String;
+	const char *cRootCert = sslRootCert.length > 0 ? sslRootCert.UTF8String : NULL;
 
-	const char *keywords[] = {
-		"host",
-		"port",
-		"dbname",
-		"user",
-		"password",
-		"connect_timeout",
-		"client_encoding",
-		"application_name",
-		NULL
-	};
-	const char *values[] = {
-		cHost,
-		cPort,
-		cDatabase,
-		cUser,
-		cPassword,
-		"5",
-		"UTF8",
-		"mad",
-		NULL
-	};
+	const char *keywords[12];
+	const char *values[12];
+	NSUInteger index = 0;
+	keywords[index] = "host"; values[index++] = cHost;
+	keywords[index] = "port"; values[index++] = cPort;
+	keywords[index] = "dbname"; values[index++] = cDatabase;
+	keywords[index] = "user"; values[index++] = cUser;
+	keywords[index] = "password"; values[index++] = cPassword;
+	keywords[index] = "connect_timeout"; values[index++] = "5";
+	keywords[index] = "client_encoding"; values[index++] = "UTF8";
+	keywords[index] = "application_name"; values[index++] = "mad";
+	keywords[index] = "sslmode"; values[index++] = cSSLMode;
+	if (cRootCert != NULL) {
+		keywords[index] = "sslrootcert"; values[index++] = cRootCert;
+	}
+	keywords[index] = NULL; values[index] = NULL;
 
 	_pgConn = PQconnectdbParams(keywords, values, 0);
 	if (_pgConn == NULL || PQstatus(_pgConn) != CONNECTION_OK) {

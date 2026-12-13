@@ -72,6 +72,15 @@ readonly LEGACY_SOURCES=(
 	"${REPO_ROOT}/MADDesigner/Source/MADStoreLegacy/MADStoreLegacyConverter.m"
 )
 
+cli_sources() {
+	find "${SCRIPT_DIR}/Source" -name '*.m' -type f | sort
+}
+
+resources_dir() {
+	mkdir -p "${BUILD_DIR}/Resources"
+	cp "${SCRIPT_DIR}/Resources/Messages.json" "${BUILD_DIR}/Resources/Messages.json"
+}
+
 framework_flags() {
 	local framework
 	for framework in "${FRAMEWORKS[@]}"; do
@@ -99,7 +108,12 @@ compile_tool() {
 		-target arm64-apple-ios15.0-simulator \
 		-DNS_BLOCK_ASSERTIONS=1 \
 		-I "${SCRIPT_DIR}/Source" \
+		-I "${SCRIPT_DIR}/Source/Core" \
+		-I "${SCRIPT_DIR}/Source/Commands" \
+		-I "${SCRIPT_DIR}/Source/Output" \
+		-I "${SCRIPT_DIR}/Source/Credentials" \
 		-I "${REPO_ROOT}/MAD/Source" \
+		-I "${REPO_ROOT}/MAD/Source/MADQL" \
 		-I "${REPO_ROOT}/MADDesigner/Source" \
 		-I "${REPO_ROOT}/MADDesigner/Source/MADStoreLegacy" \
 		-I "${REPO_ROOT}/MADDesigner/Resources/MADFileDefinition" \
@@ -109,10 +123,11 @@ compile_tool() {
 		-framework CoreGraphics \
 		-framework UIKit \
 		-Wl,-rpath,"${PRODUCTS}" \
-		"${SCRIPT_DIR}"/Source/*.m \
+		$(cli_sources) \
 		"${TRANSFORMERS[@]}" \
 		"${LEGACY_SOURCES[@]}" \
 		-o "${OUTPUT}"
+	resources_dir
 
 	# UIManagedDocument finds its model with +mergedModelFromBundles:nil, which
 	# searches the main bundle.  For a plain executable the main bundle is the
@@ -155,7 +170,12 @@ compile_fixture_maker() {
 		-target arm64-apple-ios15.0-simulator \
 		-DNS_BLOCK_ASSERTIONS=1 \
 		-I "${SCRIPT_DIR}/Source" \
+		-I "${SCRIPT_DIR}/Source/Core" \
+		-I "${SCRIPT_DIR}/Source/Commands" \
+		-I "${SCRIPT_DIR}/Source/Output" \
+		-I "${SCRIPT_DIR}/Source/Credentials" \
 		-I "${REPO_ROOT}/MAD/Source" \
+		-I "${REPO_ROOT}/MAD/Source/MADQL" \
 		-I "${REPO_ROOT}/MADDesigner/Source" \
 		-I "${REPO_ROOT}/MADDesigner/Source/MADStoreLegacy" \
 		-I "${REPO_ROOT}/MADDesigner/Resources/MADFileDefinition" \
@@ -195,7 +215,9 @@ if [[ "${1:-}" == "--run" ]]; then
 	# resolve against that rather than the shell's directory.  Pass the real one
 	# through and let the tool join them; SIMCTL_CHILD_ is how simctl forwards an
 	# environment variable to the process it spawns.
-	exec env SIMCTL_CHILD_MAD_HOST_CWD="${PWD}" xcrun simctl spawn booted "${OUTPUT}" "$@"
+	exec env SIMCTL_CHILD_MAD_HOST_CWD="${PWD}" \
+		SIMCTL_CHILD_MAD_CLI_MESSAGES="${BUILD_DIR}/Resources/Messages.json" \
+		xcrun simctl spawn booted "${OUTPUT}" "$@"
 fi
 
 echo "Built ${OUTPUT}"

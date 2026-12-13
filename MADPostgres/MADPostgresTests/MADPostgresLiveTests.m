@@ -501,8 +501,8 @@
 		@"CAST(2.75 AS DOUBLE PRECISION) AS col_float8, "
 		@"CAST(19.99 AS NUMERIC(10,2)) AS col_numeric, "
 		@"DATE '2026-10-28' AS col_date, "
-		@"TIME '14:35:20' AS col_time, "
-		@"TIMESTAMP '2026-10-28 14:35:20' AS col_ts, "
+		@"TIME '14:35:20.654321' AS col_time, "
+		@"TIMESTAMP '2026-10-28 14:35:20.123456' AS col_ts, "
 		@" decode('48656c6c6f', 'hex') AS col_bytea, "
 		@"CAST('Chinook' AS VARCHAR(20)) AS col_varchar, "
 		@"CAST('PostgreSQL' AS TEXT) AS col_text, "
@@ -530,26 +530,11 @@
 	XCTAssertEqualWithAccuracy([[table objectAtRow:0 column:5] doubleValue], 2.75, 0.0001);
 	XCTAssertEqualObjects([table objectAtRow:0 column:6], [NSDecimalNumber decimalNumberWithString:@"19.99"]);
 
-	NSDateComponents *dateComp = [table objectAtRow:0 column:7];
-	XCTAssertTrue([dateComp isKindOfClass:[NSDateComponents class]]);
-	XCTAssertEqual(dateComp.year, 2026);
-	XCTAssertEqual(dateComp.month, 10);
-	XCTAssertEqual(dateComp.day, 28);
-
-	NSDateComponents *timeComp = [table objectAtRow:0 column:8];
-	XCTAssertTrue([timeComp isKindOfClass:[NSDateComponents class]]);
-	XCTAssertEqual(timeComp.hour, 14);
-	XCTAssertEqual(timeComp.minute, 35);
-	XCTAssertEqual(timeComp.second, 20);
-
-	NSDateComponents *tsComp = [table objectAtRow:0 column:9];
-	XCTAssertTrue([tsComp isKindOfClass:[NSDateComponents class]]);
-	XCTAssertEqual(tsComp.year, 2026);
-	XCTAssertEqual(tsComp.month, 10);
-	XCTAssertEqual(tsComp.day, 28);
-	XCTAssertEqual(tsComp.hour, 14);
-	XCTAssertEqual(tsComp.minute, 35);
-	XCTAssertEqual(tsComp.second, 20);
+	// A calendar component would silently drop the fraction.  These values are
+	// carried exactly as PostgreSQL printed them.
+	XCTAssertEqualObjects([table objectAtRow:0 column:7], @"2026-10-28");
+	XCTAssertEqualObjects([table objectAtRow:0 column:8], @"14:35:20.654321");
+	XCTAssertEqualObjects([table objectAtRow:0 column:9], @"2026-10-28T14:35:20.123456");
 
 	XCTAssertEqualObjects([table objectAtRow:0 column:10], [@"Hello" dataUsingEncoding:NSUTF8StringEncoding]);
 	XCTAssertEqualObjects([table objectAtRow:0 column:11], @"Chinook");

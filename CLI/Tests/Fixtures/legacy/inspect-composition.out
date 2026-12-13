@@ -1,0 +1,13 @@
+Chinook-Composition.mad
+  format      v1 (MADFILE header, 1 flags)
+  members     3
+                StoreContent
+                StoreContent/store.sqlite
+                requirements.plist
+  generator   (none)
+  version     (none)
+  store       StoreContent/store.sqlite (SQLite 3.53.3, 81 pages, 8192-byte pages, portable)
+  wal         none
+  thumbnail   none
+  elements    15 sections, 16 elements
+  cache       11728179951177682847 (0 files, 0 bytes)
