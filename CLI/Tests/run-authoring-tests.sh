@@ -284,6 +284,359 @@ expect_exit migrated-layout-check 0 "${MAD}" layout check migrated.layout.json -
 expect_exit migrated-export 0 "${MAD}" export migrated.mad --cached --format html --out migrated.html --json
 expect_contains migrated-export-rows '40.00' migrated.html
 
+# ------------------------------------------------------- grouped migration ---
+# A grouped report is the Stage 2.1 omission: group bands, a group key, and
+# group/report aggregates all bind query fields.  Rename both the grouping field
+# and the aggregated amount, then prove the same groups, bindings and totals.
+python3 -I - "${WORK}" <<'PYGROUP'
+import json, os, sqlite3, sys
+work = sys.argv[1]
+db = sqlite3.connect(os.path.join(work, "grouped-sales.sqlite3"))
+db.executescript(
+    "CREATE TABLE sales(id INTEGER PRIMARY KEY, region TEXT, amount NUMERIC(12,2));"
+    "INSERT INTO sales VALUES (1,'North',40.00),(2,'North',2.50),"
+    "(3,'South',1234.50),(4,'South',0.00);")
+db.commit(); db.close()
+json.dump({"sales": {"driver": "sqlite3", "file": "grouped-sales.sqlite3"}},
+          open(os.path.join(work, "grouped-bindings.json"), "w"))
+open(os.path.join(work, "grouped.madql"), "w").write(
+    "MADQL 1;\nSOURCE sales;\nQUERY sales ON sales AS\n"
+    "  SELECT s.id, s.region, s.amount FROM sales AS s ORDER BY s.region ASC;\n"
+    "ROOT sales;\n")
+PYGROUP
+expect_exit grouped-capture 0 "${MAD}" sources capture --bindings grouped-bindings.json \
+	--source sales --out grouped.schema.json --json
+expect_exit grouped-save 0 "${MAD}" madql save grouped.madql --bindings grouped-bindings.json \
+	--snapshot grouped.schema.json --out Grouped.mad --json
+expect_exit grouped-layout-init 0 "${MAD}" layout init Grouped.mad --style table \
+	--out grouped-table.json --json
+python3 -I - "${WORK}" <<'PYGROUP'
+import json, os, sys
+work = sys.argv[1]
+layout = json.load(open(os.path.join(work, "grouped-table.json")))
+detail = next(s["id"] for s in layout["sections"] if s["type"] == "detail")
+footer = next(s["id"] for s in layout["sections"] if s["type"] == "report-footer")
+next_element = max(e["id"] for e in layout["elements"]) + 1
+header_id = max(s["id"] for s in layout["sections"]) + 1
+footer_id = header_id + 1
+layout["groups"] = [{"index": 1, "field": "s.region",
+                     "sections": [header_id, footer_id], "sort": 0, "weight": 1}]
+layout["sections"] += [
+    {"group": 1, "groupField": "s.region", "height": 44, "id": header_id,
+     "pageBreak": False, "type": "group-header", "visible": True},
+    {"group": 1, "groupField": "s.region", "height": 44, "id": footer_id,
+     "pageBreak": False, "type": "group-footer", "visible": True}]
+layout["elements"] += [
+    {"id": next_element, "kind": "data-field", "field": "s.region",
+     "section": header_id, "frame": {"x": 8, "y": 2, "width": 200, "height": 20},
+     "style": {"bold": True, "size": 12}, "text": "[s.region]"},
+    {"id": next_element + 1, "kind": "aggregate", "section": footer_id,
+     "frame": {"x": 8, "y": 2, "width": 200, "height": 20},
+     "aggregate": {"function": "sum", "field": "s.amount", "scope": "group", "group": 1},
+     "style": {"size": 10}},
+    {"id": next_element + 2, "kind": "aggregate", "section": footer,
+     "frame": {"x": 8, "y": 2, "width": 200, "height": 20},
+     "aggregate": {"function": "sum", "field": "s.amount", "scope": "report"},
+     "style": {"size": 10}}]
+json.dump(layout, open(os.path.join(work, "grouped.layout.json"), "w"), sort_keys=True)
+PYGROUP
+expect_exit grouped-layout-check 0 "${MAD}" layout check grouped.layout.json \
+	--against Grouped.mad --json
+expect_exit grouped-layout-apply 0 "${MAD}" layout apply grouped.layout.json \
+	--against Grouped.mad --out Grouped-Layout.mad --json
+expect_exit grouped-layout-refresh 0 "${MAD}" refresh Grouped-Layout.mad --json
+expect_contains grouped-refresh-rows '"rowCount":4' grouped-layout-refresh.out
+expect_exit grouped-export 0 "${MAD}" export Grouped-Layout.mad --cached --format html \
+	--out grouped-before.html --json
+python3 -I - "${WORK}" <<'PYGROUP'
+import json, os, sys
+work = sys.argv[1]
+layout = json.load(open(os.path.join(work, "grouped.layout.json")))
+groups = layout["groups"]
+assert len(groups) == 1 and groups[0]["field"] == "s.region", groups
+sections = layout["sections"]
+headers = [s for s in sections if s["type"] == "group-header"]
+footers = [s for s in sections if s["type"] == "group-footer"]
+assert len(headers) == 1 and len(footers) == 1, sections
+assert headers[0]["group"] == 1 and footers[0]["group"] == 1
+assert headers[0]["groupField"] == "s.region" and footers[0]["groupField"] == "s.region"
+elements = layout["elements"]
+assert any(e["kind"] == "data-field" and e.get("field") == "s.region" and
+           e["section"] == headers[0]["id"] for e in elements)
+assert any(e["kind"] == "aggregate" and e["aggregate"].get("field") == "s.amount" and
+           e["aggregate"].get("scope") == "group" and e["aggregate"].get("group") == 1 and
+           e["section"] == footers[0]["id"] for e in elements)
+assert any(e["kind"] == "aggregate" and e["aggregate"].get("field") == "s.amount" and
+           e["aggregate"].get("scope") == "report" for e in elements)
+html = open(os.path.join(work, "grouped-before.html"), encoding="utf-8").read()
+assert html.count(">North<") == 3 and html.count(">South<") == 3, html.count(">North<")
+assert html.count(">40.00<") == 1 and html.count(">2.50<") == 1
+assert html.count(">1234.50<") == 2 and html.count(">0.00<") == 1
+assert html.count(">42.50<") == 1, html.count(">42.50<")
+assert html.count(">1277.00<") == 1, html.count(">1277.00<")
+PYGROUP
+if [[ $? -eq 0 ]]; then pass grouped-layout-membership-and-totals; else
+	fail grouped-layout-membership-and-totals "grouped layout/rendering mismatch"
+fi
+
+# Rename the grouped field and the aggregate input in one reviewed plan.
+python3 -I - "${WORK}" <<'PYGROUP'
+import json, os, sqlite3, sys
+work = sys.argv[1]
+db = sqlite3.connect(os.path.join(work, "grouped-new.sqlite3"))
+db.executescript(
+    "CREATE TABLE sales(id INTEGER PRIMARY KEY, territory TEXT, gross NUMERIC(12,2));"
+    "INSERT INTO sales VALUES (1,'North',40.00),(2,'North',2.50),"
+    "(3,'South',1234.50),(4,'South',0.00);")
+db.commit(); db.close()
+json.dump({"sales": {"driver": "sqlite3", "file": "grouped-new.sqlite3"}},
+          open(os.path.join(work, "grouped-new-bindings.json"), "w"))
+PYGROUP
+expect_exit grouped-target-capture 0 "${MAD}" sources capture \
+	--bindings grouped-new-bindings.json --source sales --out grouped-new.schema.json --json
+expect_exit grouped-compare 0 "${MAD}" sources compare Grouped-Layout.mad --source 1 \
+	--target sales --bindings grouped-new-bindings.json --snapshot grouped-new.schema.json \
+	--out grouped-plan.json --json
+python3 -I - "${WORK}/grouped-plan.json" <<'PYGROUP'
+import json, sys
+path = sys.argv[1]
+plan = json.load(open(path))
+fields = plan["changes"][0]["tables"][0]["fields"]
+for field in fields:
+    if field.get("from") == "amount":
+        field["decision"] = "map"; field["to"] = "gross"; field.pop("candidates", None)
+    elif field.get("from") == "region":
+        field["decision"] = "map"; field["to"] = "territory"; field.pop("candidates", None)
+plan["changes"][0]["tables"][0]["fields"] = [f for f in fields if f.get("decision") != "add"]
+json.dump(plan, open(path, "w"))
+PYGROUP
+expect_exit grouped-plan-check 0 "${MAD}" sources check grouped-plan.json \
+	--against Grouped-Layout.mad --bindings grouped-new-bindings.json \
+	--snapshot grouped-new.schema.json --json
+expect_exit grouped-plan-apply 0 "${MAD}" sources apply grouped-plan.json \
+	--against Grouped-Layout.mad --bindings grouped-new-bindings.json \
+	--snapshot grouped-new.schema.json --out Grouped-Migrated.mad --json
+expect_exit grouped-migrated-refresh 0 "${MAD}" refresh Grouped-Migrated.mad --json
+expect_contains grouped-migrated-refresh-rows '"rowCount":4' grouped-migrated-refresh.out
+expect_exit grouped-migrated-describe 0 "${MAD}" describe Grouped-Migrated.mad --json
+expect_exit grouped-migrated-layout 0 "${MAD}" layout emit Grouped-Migrated.mad \
+	--out grouped-migrated.layout.json --json
+expect_exit grouped-migrated-export 0 "${MAD}" export Grouped-Migrated.mad --cached \
+	--format html --out grouped-after.html --json
+expect_contains grouped-migrated-html-north 'North' grouped-after.html
+expect_contains grouped-migrated-html-south 'South' grouped-after.html
+expect_contains grouped-migrated-html-north-total '42.50' grouped-after.html
+expect_contains grouped-migrated-html-south-total '1234.50' grouped-after.html
+expect_contains grouped-migrated-html-report-total '1277.00' grouped-after.html
+python3 -I - "${WORK}" <<'PYGROUP'
+import json, os, sys
+work = sys.argv[1]
+described = json.load(open(os.path.join(work, "grouped-migrated-describe.out")))
+outputs = described.get("outputKeys", [])
+names = [key.split(".")[-1].strip('"') for key in outputs]
+assert names == ["gross", "id", "territory"], outputs
+assert not any(name in ("amount", "region") for key in outputs
+               for name in (key.split(".")[-1].strip('"'),))
+layout = json.load(open(os.path.join(work, "grouped-migrated.layout.json")))
+groups = layout["groups"]
+assert len(groups) == 1 and groups[0]["field"] == "s.territory", groups
+headers = [s for s in layout["sections"] if s["type"] == "group-header"]
+footers = [s for s in layout["sections"] if s["type"] == "group-footer"]
+assert len(headers) == 1 and len(footers) == 1
+assert headers[0]["group"] == 1 and footers[0]["group"] == 1
+assert headers[0]["groupField"] == "s.territory" and footers[0]["groupField"] == "s.territory"
+elements = layout["elements"]
+assert any(e["kind"] == "data-field" and e.get("field") == "s.territory" and
+           e["section"] == headers[0]["id"] for e in elements)
+assert any(e["kind"] == "data-field" and e.get("field") == "s.gross" for e in elements)
+assert any(e["kind"] == "data-field" and e.get("field") == "s.territory" and
+           e["section"] == next(s["id"] for s in layout["sections"] if s["type"] == "detail")
+           for e in elements)
+assert any(e["kind"] == "aggregate" and e["aggregate"].get("field") == "s.gross" and
+           e["aggregate"].get("scope") == "group" and e["aggregate"].get("group") == 1 and
+           e["section"] == footers[0]["id"] for e in elements)
+assert any(e["kind"] == "aggregate" and e["aggregate"].get("field") == "s.gross" and
+           e["aggregate"].get("scope") == "report" for e in elements)
+assert not any(e.get("field") in ("s.amount", "s.region") or
+               (e.get("aggregate") or {}).get("field") in ("s.amount", "s.region")
+               for e in elements)
+html = open(os.path.join(work, "grouped-after.html"), encoding="utf-8").read()
+assert html.count(">North<") == 3 and html.count(">South<") == 3
+assert html.count(">40.00<") == 1 and html.count(">2.50<") == 1
+assert html.count(">1234.50<") == 2 and html.count(">0.00<") == 1
+assert html.count(">42.50<") == 1 and html.count(">1277.00<") == 1
+PYGROUP
+if [[ $? -eq 0 ]]; then pass grouped-rename-bindings-layout-membership-totals; else
+	fail grouped-rename-bindings-layout-membership-totals "grouped migration mismatch"
+fi
+
+# Formula and label-link elements carry expressions this build cannot rewrite.
+# Build a fixture with one of each and prove apply refuses with the element id,
+# leaves the input archive unchanged, and writes no destination.
+python3 -I - "${WORK}" <<'PYGROUP'
+import bz2, io, json, os, sqlite3, sys, tarfile
+work = sys.argv[1]
+raw = open(os.path.join(work, "Grouped-Layout.mad"), "rb").read()
+header, root = raw[:16], os.path.join(work, "formula-source")
+os.makedirs(root)
+with tarfile.open(fileobj=io.BytesIO(bz2.decompress(raw[16:]))) as archive:
+    archive.extractall(root)
+store = os.path.join(root, "StoreContent", "store.sqlite")
+db = sqlite3.connect(store)
+detail_row = db.execute(
+    "select r.identifier from RptqDocumentSectionRows r "
+    "join RptqDocumentSection s on r.inSection_identifier=s.identifier "
+    "where s.type=5 order by r.identifier limit 1").fetchone()[0]
+next_id = db.execute("select coalesce(max(identifier),0)+1 from RptqDocumentElement").fetchone()[0]
+position = db.execute("select coalesce(max(position),0)+1 from RptqDocumentElement").fetchone()[0]
+db.execute(
+    "insert into RptqDocumentElement "
+    "(identifier,kind,type,dropIndex,fontsize,fontname,inSectionRow_identifier,position,name,source) "
+    "values (?,?,?,?,?,?,?,?,?,?)",
+    (next_id, "RptqDocumentElementFormula", 4, position, 10.0, "Helvetica Neue",
+     detail_row, position, "Double Amount", "s.amount * 2"))
+db.execute(
+    "insert into RptqDocumentElement "
+    "(identifier,kind,type,dropIndex,fontsize,fontname,inSectionRow_identifier,position,text,url) "
+    "values (?,?,?,?,?,?,?,?,?,?)",
+    (next_id + 1, "RptqDocumentElementLabelLink", 10, position + 1, 10.0,
+     "Helvetica Neue", detail_row, position + 1, "Open",
+     "https://example.invalid/report"))
+db.commit(); db.close()
+output = io.BytesIO()
+with tarfile.open(fileobj=output, mode="w:bz2") as archive:
+    for name in os.listdir(root):
+        archive.add(os.path.join(root, name), arcname=name)
+open(os.path.join(work, "Grouped-Formula.mad"), "wb").write(header + output.getvalue())
+open(os.path.join(work, "formula-element-id.txt"), "w").write(str(next_id))
+PYGROUP
+expect_exit grouped-formula-compare 0 "${MAD}" sources compare Grouped-Formula.mad --source 1 \
+	--target sales --bindings grouped-new-bindings.json --snapshot grouped-new.schema.json \
+	--out grouped-formula-plan.json --json
+python3 -I - "${WORK}/grouped-formula-plan.json" <<'PYGROUP'
+import json, sys
+path = sys.argv[1]
+plan = json.load(open(path))
+fields = plan["changes"][0]["tables"][0]["fields"]
+for field in fields:
+    if field.get("from") == "amount":
+        field["decision"] = "map"; field["to"] = "gross"; field.pop("candidates", None)
+    elif field.get("from") == "region":
+        field["decision"] = "map"; field["to"] = "territory"; field.pop("candidates", None)
+plan["changes"][0]["tables"][0]["fields"] = [f for f in fields if f.get("decision") != "add"]
+json.dump(plan, open(path, "w"))
+PYGROUP
+expect_exit grouped-formula-check 0 "${MAD}" sources check grouped-formula-plan.json \
+	--against Grouped-Formula.mad --bindings grouped-new-bindings.json \
+	--snapshot grouped-new.schema.json --json
+FORMULA_DIGEST="$(python3 -I - "${WORK}/Grouped-Formula.mad" <<'PYFORMULA'
+import hashlib, sys
+print(hashlib.sha256(open(sys.argv[1], "rb").read()).hexdigest())
+PYFORMULA
+)"
+expect_exit grouped-formula-apply 6 "${MAD}" sources apply grouped-formula-plan.json \
+	--against Grouped-Formula.mad --bindings grouped-new-bindings.json \
+	--snapshot grouped-new.schema.json --out Grouped-Formula-Refused.mad --json
+expect_contains grouped-formula-code 'E_UNSUPPORTED' grouped-formula-apply.out
+expect_contains grouped-formula-reason 'carries an expression or link' grouped-formula-apply.out
+expect_contains grouped-formula-location "The element $(cat formula-element-id.txt)" \
+	grouped-formula-apply.out
+if [[ ! -e "${WORK}/Grouped-Formula-Refused.mad" ]]; then
+	pass grouped-formula-no-output
+else
+	fail grouped-formula-no-output "the refused apply wrote a destination"
+fi
+CURRENT_FORMULA_DIGEST="$(python3 -I - "${WORK}/Grouped-Formula.mad" <<'PYFORMULA'
+import hashlib, sys
+print(hashlib.sha256(open(sys.argv[1], "rb").read()).hexdigest())
+PYFORMULA
+)"
+if [[ "${CURRENT_FORMULA_DIGEST}" == "${FORMULA_DIGEST}" ]]; then
+	pass grouped-formula-input-unchanged
+else
+	fail grouped-formula-input-unchanged "the refused apply changed its input"
+fi
+
+# A label link alone is refused for the same reason; it must not be accepted
+# merely because the formula check ran first.
+python3 -I - "${WORK}" <<'PYGROUP'
+import bz2, io, os, sqlite3, sys, tarfile
+work = sys.argv[1]
+raw = open(os.path.join(work, "Grouped-Layout.mad"), "rb").read()
+header, root = raw[:16], os.path.join(work, "link-source")
+os.makedirs(root)
+with tarfile.open(fileobj=io.BytesIO(bz2.decompress(raw[16:]))) as archive:
+    archive.extractall(root)
+store = os.path.join(root, "StoreContent", "store.sqlite")
+db = sqlite3.connect(store)
+detail_row = db.execute(
+    "select r.identifier from RptqDocumentSectionRows r "
+    "join RptqDocumentSection s on r.inSection_identifier=s.identifier "
+    "where s.type=5 order by r.identifier limit 1").fetchone()[0]
+next_id = db.execute("select coalesce(max(identifier),0)+1 from RptqDocumentElement").fetchone()[0]
+position = db.execute("select coalesce(max(position),0)+1 from RptqDocumentElement").fetchone()[0]
+db.execute(
+    "insert into RptqDocumentElement "
+    "(identifier,kind,type,dropIndex,fontsize,fontname,inSectionRow_identifier,position,text,url) "
+    "values (?,?,?,?,?,?,?,?,?,?)",
+    (next_id, "RptqDocumentElementLabelLink", 10, position, 10.0,
+     "Helvetica Neue", detail_row, position, "Open",
+     "https://example.invalid/report"))
+db.commit(); db.close()
+output = io.BytesIO()
+with tarfile.open(fileobj=output, mode="w:bz2") as archive:
+    for name in os.listdir(root):
+        archive.add(os.path.join(root, name), arcname=name)
+open(os.path.join(work, "Grouped-Link.mad"), "wb").write(header + output.getvalue())
+open(os.path.join(work, "link-element-id.txt"), "w").write(str(next_id))
+PYGROUP
+expect_exit grouped-link-compare 0 "${MAD}" sources compare Grouped-Link.mad --source 1 \
+	--target sales --bindings grouped-new-bindings.json --snapshot grouped-new.schema.json \
+	--out grouped-link-plan.json --json
+python3 -I - "${WORK}/grouped-link-plan.json" <<'PYGROUP'
+import json, sys
+path = sys.argv[1]
+plan = json.load(open(path))
+fields = plan["changes"][0]["tables"][0]["fields"]
+for field in fields:
+    if field.get("from") == "amount":
+        field["decision"] = "map"; field["to"] = "gross"; field.pop("candidates", None)
+    elif field.get("from") == "region":
+        field["decision"] = "map"; field["to"] = "territory"; field.pop("candidates", None)
+plan["changes"][0]["tables"][0]["fields"] = [f for f in fields if f.get("decision") != "add"]
+json.dump(plan, open(path, "w"))
+PYGROUP
+expect_exit grouped-link-check 0 "${MAD}" sources check grouped-link-plan.json \
+	--against Grouped-Link.mad --bindings grouped-new-bindings.json \
+	--snapshot grouped-new.schema.json --json
+LINK_DIGEST="$(python3 -I - "${WORK}/Grouped-Link.mad" <<'PYLINK'
+import hashlib, sys
+print(hashlib.sha256(open(sys.argv[1], "rb").read()).hexdigest())
+PYLINK
+)"
+expect_exit grouped-link-apply 6 "${MAD}" sources apply grouped-link-plan.json \
+	--against Grouped-Link.mad --bindings grouped-new-bindings.json \
+	--snapshot grouped-new.schema.json --out Grouped-Link-Refused.mad --json
+expect_contains grouped-link-code 'E_UNSUPPORTED' grouped-link-apply.out
+expect_contains grouped-link-reason 'carries an expression or link' grouped-link-apply.out
+expect_contains grouped-link-location "The element $(cat link-element-id.txt)" \
+	grouped-link-apply.out
+if [[ ! -e "${WORK}/Grouped-Link-Refused.mad" ]]; then
+	pass grouped-link-no-output
+else
+	fail grouped-link-no-output "the refused apply wrote a destination"
+fi
+CURRENT_LINK_DIGEST="$(python3 -I - "${WORK}/Grouped-Link.mad" <<'PYLINK'
+import hashlib, sys
+print(hashlib.sha256(open(sys.argv[1], "rb").read()).hexdigest())
+PYLINK
+)"
+if [[ "${CURRENT_LINK_DIGEST}" == "${LINK_DIGEST}" ]]; then
+	pass grouped-link-input-unchanged
+else
+	fail grouped-link-input-unchanged "the refused apply changed its input"
+fi
+
 # -------------------------------------------------------------- compose ---
 expect_exit compose-init 0 "${MAD}" compose init --input invoices=invoices.mad \
 	--input payments=payments.mad --out compose.json --json

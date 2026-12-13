@@ -325,8 +325,12 @@ static NSArray<RptqDocumentSection *> *MADCLIOrderedSections(MADHeadlessDocument
 					NSString *scope = @"report";
 					if (aggregate.groupType == MTAggregateGroupByTypePage) scope = @"page";
 					else if (aggregate.groupType == MTAggregateGroupByTypeSection) scope = @"group";
+					// The renderer's group level is 0-based; the layout model's group
+					// index is 1-based.
+					NSInteger groupIndex = aggregate.groupType == MTAggregateGroupByTypeSection
+						? aggregate.groupNumber + 1 : aggregate.groupNumber;
 					NSMutableDictionary *spec = [@{ @"function": function, @"scope": scope,
-													@"group": @(aggregate.groupNumber) } mutableCopy];
+													@"group": @(groupIndex) } mutableCopy];
 					if (aggregate.aggregateField != nil) {
 						spec[@"field"] = [self fieldKeyForField: aggregate.aggregateField];
 					}
@@ -343,7 +347,7 @@ static NSArray<RptqDocumentSection *> *MADCLIOrderedSections(MADHeadlessDocument
 					if (barcode.referencesField1 != nil) spec[@"field"] = [self fieldKeyForField: barcode.referencesField1];
 					object[@"barcode"] = spec;
 				} else if ([element isKindOfClass: [RptqDocumentElementGroupKey class]]) {
-					object[@"group"] = @(((RptqDocumentElementGroupKey *)element).groupNumber);
+					object[@"group"] = @(((RptqDocumentElementGroupKey *)element).groupNumber + 1);
 				} else if ([element isKindOfClass: [RptqDocumentElementImage class]]) {
 					NSData *data = (NSData *)((RptqDocumentElementImage *)element).image;
 					if ([data isKindOfClass: [NSData class]]) {
@@ -784,14 +788,10 @@ static NSArray<RptqDocumentSection *> *MADCLIOrderedSections(MADHeadlessDocument
 		RptqDocumentSection *header = [RptqDocumentSection newDocumentSectionOfType: MADDocumentSectionTypeGroupHeader
 															 forManagedObjectContext: context];
 		header.inGroup = group;
-		header.ownerQuery = query;
-		[query addHasLayoutSectionsObject: header];
 		[group addHasSectionObject: header];
 		RptqDocumentSection *footer = [RptqDocumentSection newDocumentSectionOfType: MADDocumentSectionTypeGroupFooter
 															 forManagedObjectContext: context];
 		footer.inGroup = group;
-		footer.ownerQuery = query;
-		[query addHasLayoutSectionsObject: footer];
 		[group addHasSectionObject: footer];
 		for (RptqDocumentSection *section in @[ header, footer ]) {
 			RptqDocumentSectionRows *row = [RptqDocumentSectionRows newDocumentSectionRowsForManagedObjectContext: context];
@@ -893,7 +893,11 @@ static NSArray<RptqDocumentSection *> *MADCLIOrderedSections(MADHeadlessDocument
 			aggregate.groupType = [scope isEqual: @"page"] ? MTAggregateGroupByTypePage :
 				[scope isEqual: @"group"] ? MTAggregateGroupByTypeSection : MTAggregateGroupByTypeReport;
 			if ([scope isEqual: @"group"]) {
-				aggregate.groupNumber = [spec[@"group"] isKindOfClass: [NSNumber class]] ? [spec[@"group"] intValue] : 1;
+				// The model's group index is 1-based; the renderer addresses the
+				// first group level as 0.
+				NSInteger groupIndex = [spec[@"group"] isKindOfClass: [NSNumber class]]
+					? [spec[@"group"] integerValue] : 1;
+				aggregate.groupNumber = (int32_t)MAX(0, groupIndex - 1);
 			}
 			NSString *key = spec[@"field"];
 			if ([key isKindOfClass: [NSString class]]) aggregate.aggregateField = fieldMap[key];
@@ -921,7 +925,9 @@ static NSArray<RptqDocumentSection *> *MADCLIOrderedSections(MADHeadlessDocument
 				(RptqDocumentElementGroupKey *)[context insertObjectForEntity:
 				NSStringFromClass([RptqDocumentElementGroupKey class]) identifier: 0];
 			groupKey.type = (int16_t)MADPrintPageElementTypeGroupKey;
-			groupKey.groupNumber = [element[@"group"] isKindOfClass: [NSNumber class]] ? [element[@"group"] shortValue] : 1;
+			NSInteger groupIndex = [element[@"group"] isKindOfClass: [NSNumber class]]
+				? [element[@"group"] integerValue] : 1;
+			groupKey.groupNumber = (int16_t)MAX(0, groupIndex - 1);
 			created = groupKey;
 		} else if ([kind isEqualToString: @"image"]) {
 			NSData *png = [[NSData alloc] initWithBase64EncodedString: element[@"image"] options: 0];
