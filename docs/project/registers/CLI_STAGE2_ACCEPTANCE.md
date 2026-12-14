@@ -548,3 +548,498 @@ and committing `4f184c9b1` and `75cd085a2`. Clean product build at `75cd085a2ccf
 - Overall acceptance is **not** claimed. The macOS and Linux headless work is ready for
   Windows verification; S2-03 formula/link migration and the Windows and provider gates
   remain open.
+
+## Stage 2.4A / 2.4B — baseline, archive integrity and refresh/export protection (2026-12-14)
+
+**Status:** working record, internal.  Starting head `ffe9bd0fafed1c780bea9f97e0b31b5860770450`
+(Windows product revision `1f6dcbed10ea009e43fd3f7dfa3b83d70dc5f93a`).  Stage 2.4A baseline
+measurements and the 2.4B corrections landed during this pass; overall Stage 2 remains
+**open** for Windows native verification, the Linux provider pass and the deferred
+original-iOS parity work.
+
+### 1. Original iOS provenance and baseline (2.4A)
+
+The baseline reference is the last hand-written App Store release, **`v9.0RC1`**, not the
+`v8.0` tag:
+
+| Item | Evidence |
+|---|---|
+| Tag and commit | Annotated tag `4690a0b91b5cc977b72624577fd7038216cce49f` → `8b91a1dfd1d4499d359ed08676c1d0e760817037` (2025-10-05), tag message "This version is published to the App Store."; master-lineage tree-equivalent commit `d3ed6d7a509f5c1765866da8fdc7232340720989` |
+| Metadata | `Reports/MADStack/MADDesigner/Assets/MADMeta.plist`: version 9.0, build 4433, `MADRevision` 4230, build date 2025-10-05T16:26:07Z; `MADGitDescribe v9.0-dirty` |
+| Archived build | `~/Library/Developer/Xcode/Archives/2025-10-05/MAD Designer 10-5-25, 2.10 PM.xcarchive` (filename contains a narrow no-break space); arm64 thin, Xcode 16.4/iOS 18.5 SDK, min iOS 13.0, distribution-signed, uploaded 2025-10-05T18:19:47Z; executable 4,985,472 bytes, UUID `12CEC862-1FDC-3787-9C6E-9F36406277B7` |
+| Why not `v8.0` | Annotated tag `v8.0` → `9d4bc8b454cb12e3103ddbbcde345ccc2806d9f1` (2015-07-21) still carries plist version 7.0.564; the actual 8.0 line is untagged, ending `286b0997e9` (2020-07-21, 8.0.2063, Core Data). The lingering `v8.0-…` git-describe in the 9.0 metadata is what pointed at "version 8". |
+| Architecture | Hand-written UIKit/Core Data (`MADocument : UIManagedDocument`, `MAD.xcdatamodeld` versions 1–3, bzip2 tar `.mad`, MySQL/SQL Server only, no portable store, postgres, CLI, compositions or Windows/Linux). Current HEAD is `MADocument : UIDocument` with the portable SQLite store (revision 2) and composition (container 1.1), keeping only the legacy conversion path in the app target. |
+| Closest runnable ancestor | `67007f717` (2026-09-28, parent `bd656e756`) retains the Core Data architecture while already raising deployment to 15.0 and removing iCloud/IAP debug entitlements; still needs workspace/library/test-target/build-only adaptations to build under current Xcode. |
+| Build constraints | `v9.0RC1` clean tree has absolute workspace paths (`/Users/michael/Desktop/Reports/...`), deployment 13.0 below Xcode 27.2's floor, missing old prebuilt static libraries, stale `MacOSX15.4.sdk` `.tbd` references and a broken unit-test target; `v8.0`/8.0.2063 predate modern toolchains and SDK/arch. |
+| Physical device / simulators | Physical **iPhone 14 Plus** UDID `00008110-000C34A1216A201E`, iOS 26.7.3 (`23H131`), connected, paired, Developer Mode enabled, with local development profiles for `com.everydayapps.mad.designer.local` (expire 2026-12-19). The archived 9.0 build is distribution-signed with an expired profile, no `ProvisionedDevices` and `get-task-allow=false`, so it cannot be installed as-is. Simulator iPhone 17 UDID `D84E064A-5EF8-4880-B97C-A5DD5BA8F49A` (iOS 26.0) is booted. |
+| Original-vs-current iOS comparison | **OPEN — not measured.** No identical benchmark driver can be built into the archived 9.0 binary, and the historical source cannot be rebuilt without the old third-party archives and build-only adaptations. Per the plan this evidence stays open rather than substituting a simulator or current build for the original. Current iOS simulator/unit suites were run; simulator numbers are recorded separately and never claim physical-device parity. |
+
+### 2. Repeatable benchmark workload and measurements
+
+The benchmark harness lives in `scripts/bench/` (`generate_fixtures.py`, `run_bench.py`,
+`README.md`); raw fixtures/samples remain outside git under `/tmp/mad-bench`. Fixture
+identities are pinned in `/tmp/mad-bench/fixtures/fixture_manifest.json`:
+
+| Workload | Rows / content | Compressed or fixture size | Expansion / notes |
+|---|---|---|---|
+| Sales | 4 rows, 1 NULL label, total 1334.50 | small Sales report, 4-row oracle | `amount,id,label` compiled order vs `id,label,amount` layout order |
+| Grouped | 10,000 rows, 7 regions (1,428–1,429 rows each), total 25,008,750.00 | grouped report | group header/footer totals per region |
+| Detail | 50,000 rows, 50,000 unique descriptions, total 250,003,462.00 | detail report | large detail-heavy report |
+| Composition | 4 node caches: accounts 500, payments 3000, invoices 3000, billing/root 4000 rows | composed document | totals `10000250.00` / `1499000.00`; multi-cache composition |
+| Archive | 120 rows, 40 embedded 256×256 PNGs in store | 8,048,136-byte `.mad`, 8,775,680-byte expanded tar, 8,773,632-byte SQLite store | large definition/archive memory workload |
+
+All five workloads cover cold refresh, warm refresh, cached summary/result reads and
+CSV/JSON/HTML/PDF exports (plus composition node reads).  Each timed sample uses a fresh
+work copy and `CFFIXED_USER_HOME`; outputs are independently validated before accepted.
+Paired runs alternate ABBA order with one warm-up per cell and binary, release binaries,
+default repeats (sales 5, grouped/composition/archive 4, detail 3).
+
+#### Pair A — incoming head `ffe9bd0f` vs pre-2.3.2 `f7a878eb`
+
+Environment: Apple M4 arm64, macOS 26.7.3; Release `-O2` binaries built from the same driver;
+alternating ABBA order, one warm-up per cell and binary, default repeats (Sales 5,
+Grouped/Composition/Archive 4, Detail 3).  `head` binary `/tmp/mad-rel-head/mad` SHA-256
+`fff919f8f9bfd7b19d0bc52ad46e1486aaa572b0fa53449ae1babb3d4c7a2ae2` (`sourceCommit`
+`ffe9bd0fafed1c780bea9f97e0b31b5860770450`, `sourceDirty:false`, engine r5445);
+`pre232` binary `/tmp/mad-rel-pre232/mad` SHA-256
+`c06d28a24266166fe3ae8999bf259faf09d3177b3dfe2725dbe11876898da705` (built from
+`f7a878eb445504f624d6fcec353c666bd929c8f4`, same embedded source metadata because builds
+stamp the checkout HEAD).  Fixture manifest SHA-256
+`1072548ea79470aa47dbd1dc22a853c4d8bba214c8609a6a4f7047d8ca4d9e57`; raw samples and
+summary remain outside git at `/tmp/mad-bench/results/samples.jsonl` (SHA-256
+`1f561f0cb1d298e8716f10886e5972fdf73f3740b97800d5402185398226d716`) and
+`/tmp/mad-bench/results/summary.json` (SHA-256
+`0288e3152b6a2b27635dbfadea14048d48f6bfea268f28b2cea7497a1472cbb9`).  All 520 output
+validations passed; 0 failures, 0 skipped, 0 determinism failures, 0 cross-binary
+differences.  The only material difference is the whole-archive read in `archive
+inspect`/`validate` (+7.5/+7.6 MiB peak RSS on head, matching the ~8.77 MB expanded
+payload); all other cells are within measured variation.
+
+| Workload | Operation | head median ms (spread) | pre232 median ms (spread) | pre232/head | head peak MB | pre232 peak MB | Outputs |
+|---|---|---|---|---|---|---|---|
+| sales | refresh_cold | 78.9 (76.2–80.9, MAD 0.2) | 79.1 (76.3–80.5, MAD 1.4) | 1.00 | 23.8 | 23.8 | match ok |
+| sales | refresh_warm | 79.8 (78.3–81.5, MAD 1.4) | 79.4 (77.9–84.8, MAD 1.5) | 0.99 | 23.8 | 23.9 | match ok |
+| sales | result_summary | 24.0 (22.8–24.8, MAD 0.7) | 22.0 (21.6–22.6, MAD 0.4) | 0.92 | 22.7 | 22.8 | match ok |
+| sales | result_json | 22.4 (22.2–23.8, MAD 0.2) | 22.2 (21.9–25.1, MAD 0.1) | 0.99 | 22.8 | 22.8 | match ok |
+| sales | result_csv | 22.5 (22.3–22.7, MAD 0.1) | 22.0 (21.4–25.2, MAD 0.7) | 0.98 | 22.8 | 22.8 | match ok |
+| sales | export_csv | 25.2 (22.0–43.2, MAD 2.9) | 22.5 (21.9–25.9, MAD 0.6) | 0.89 | 22.8 | 22.8 | match ok |
+| sales | export_json | 22.9 (22.2–23.6, MAD 0.6) | 22.6 (21.6–23.1, MAD 0.5) | 0.99 | 22.8 | 22.8 | match ok |
+| sales | export_html | 26.2 (25.7–28.5, MAD 0.5) | 25.8 (25.5–28.4, MAD 0.3) | 0.99 | 24.0 | 23.9 | match ok |
+| sales | export_pdf | 49.2 (47.7–58.2, MAD 1.2) | 47.1 (46.6–56.3, MAD 0.6) | 0.96 | 34.4 | 34.3 | match ok |
+| grouped | refresh_cold | 776.6 (763.7–787.2, MAD 5.6) | 773.6 (757.8–833.0, MAD 9.1) | 1.00 | 27.2 | 27.4 | match ok |
+| grouped | refresh_warm | 724.7 (711.3–775.4, MAD 9.0) | 711.6 (700.3–773.6, MAD 7.3) | 0.98 | 27.2 | 27.3 | match ok |
+| grouped | result_summary | 40.3 (39.4–42.0, MAD 0.6) | 39.8 (39.1–40.5, MAD 0.4) | 0.99 | 24.5 | 24.4 | match ok |
+| grouped | result_json | 55.9 (55.5–56.7, MAD 0.3) | 55.9 (55.3–58.1, MAD 0.6) | 1.00 | 25.3 | 25.3 | match ok |
+| grouped | result_csv | 58.7 (58.5–60.9, MAD 0.1) | 58.2 (57.5–59.9, MAD 0.3) | 0.99 | 25.8 | 25.8 | match ok |
+| grouped | export_csv | 59.1 (58.6–62.2, MAD 0.4) | 59.5 (58.8–63.7, MAD 0.6) | 1.01 | 24.1 | 24.1 | match ok |
+| grouped | export_json | 91.7 (90.2–95.4, MAD 0.8) | 91.3 (89.2–96.0, MAD 1.5) | 1.00 | 26.5 | 26.5 | match ok |
+| grouped | export_html | 1049.3 (1037.3–1059.2, MAD 7.4) | 1063.2 (1059.0–1071.7, MAD 4.0) | 1.01 | 52.0 | 52.1 | match ok |
+| grouped | export_pdf | 1339.4 (1331.5–1348.2, MAD 4.3) | 1355.3 (1341.5–1370.3, MAD 13.2) | 1.01 | 34.6 | 34.5 | match ok |
+| detail | refresh_cold | 5264.7 (5227.3–5294.9, MAD 30.1) | 5327.9 (5263.1–5337.9, MAD 10.0) | 1.01 | 39.6 | 39.7 | match ok |
+| detail | refresh_warm | 5309.3 (5228.9–5321.5, MAD 12.2) | 5304.4 (5273.6–5319.4, MAD 15.0) | 1.00 | 43.4 | 43.5 | match ok |
+| detail | result_summary | 115.7 (115.6–116.9, MAD 0.1) | 116.4 (115.7–117.4, MAD 0.7) | 1.01 | 37.4 | 37.3 | match ok |
+| detail | result_json | 221.4 (217.6–221.6, MAD 0.2) | 223.9 (218.9–230.0, MAD 4.9) | 1.01 | 48.9 | 48.8 | match ok |
+| detail | result_csv | 261.3 (255.7–265.5, MAD 4.2) | 250.6 (250.4–268.3, MAD 0.2) | 0.96 | 60.3 | 60.2 | match ok |
+| detail | export_csv | 406.6 (406.1–407.8, MAD 0.6) | 402.4 (395.3–402.9, MAD 0.5) | 0.99 | 42.7 | 42.6 | match ok |
+| detail | export_json | 558.5 (550.5–559.4, MAD 0.8) | 558.6 (549.6–564.8, MAD 6.2) | 1.00 | 73.2 | 73.2 | match ok |
+| detail | export_html | 5225.6 (5211.5–5247.3, MAD 14.2) | 5274.1 (5251.0–5360.6, MAD 23.1) | 1.01 | 255.6 | 255.6 | match ok |
+| detail | export_pdf | 8741.0 (8727.4–8754.4, MAD 13.4) | 8787.2 (8775.5–8816.7, MAD 11.7) | 1.01 | 53.2 | 53.2 | match ok |
+| composition | refresh_cold | 723.6 (709.9–729.2, MAD 5.5) | 714.7 (713.9–717.1, MAD 0.7) | 0.99 | 31.2 | 31.2 | match ok |
+| composition | refresh_warm | 707.7 (694.2–715.2, MAD 4.0) | 703.6 (684.4–715.4, MAD 10.4) | 0.99 | 31.4 | 31.3 | match ok |
+| composition | result_summary | 36.7 (35.4–40.3, MAD 0.7) | 35.5 (35.0–40.6, MAD 0.4) | 0.97 | 24.1 | 24.1 | match ok |
+| composition | result_json | 56.6 (51.1–65.0, MAD 5.3) | 50.4 (49.9–51.0, MAD 0.2) | 0.89 | 25.0 | 24.9 | match ok |
+| composition | result_csv | 54.8 (54.4–55.2, MAD 0.2) | 54.5 (53.8–64.4, MAD 0.4) | 0.99 | 25.9 | 25.9 | match ok |
+| composition | node_result_accounts | 24.6 (24.4–40.9, MAD 0.1) | 24.3 (23.7–24.9, MAD 0.3) | 0.99 | 23.3 | 23.4 | match ok |
+| composition | node_result_payments | 33.1 (32.6–33.4, MAD 0.2) | 32.7 (32.5–34.3, MAD 0.2) | 0.99 | 24.0 | 24.0 | match ok |
+| composition | node_result_invoices | 34.7 (34.6–35.7, MAD 0.1) | 34.3 (34.0–34.6, MAD 0.2) | 0.99 | 24.0 | 24.0 | match ok |
+| composition | node_result_billing | 47.9 (46.4–52.1, MAD 1.5) | 46.7 (45.7–47.2, MAD 0.3) | 0.97 | 24.4 | 24.5 | match ok |
+| composition | node_result_root | 51.1 (50.8–51.2, MAD 0.1) | 50.8 (50.0–51.5, MAD 0.7) | 1.00 | 25.0 | 24.9 | match ok |
+| composition | export_csv | 55.5 (55.2–55.9, MAD 0.1) | 54.7 (54.4–55.5, MAD 0.2) | 0.99 | 24.4 | 24.5 | match ok |
+| composition | export_json | 82.4 (81.4–83.2, MAD 0.6) | 84.2 (82.1–86.3, MAD 1.8) | 1.02 | 25.7 | 25.8 | match ok |
+| composition | export_html | 68.2 (65.9–71.3, MAD 1.9) | 66.0 (65.4–66.4, MAD 0.2) | 0.97 | 30.2 | 30.4 | match ok |
+| composition | export_pdf | 68.5 (66.5–82.4, MAD 1.6) | 68.9 (66.9–72.2, MAD 1.5) | 1.01 | 31.1 | 31.2 | match ok |
+| archive | refresh_cold | 393.2 (392.6–399.1, MAD 0.3) | 391.7 (390.3–396.4, MAD 1.0) | 1.00 | 66.2 | 66.3 | match ok |
+| archive | refresh_warm | 395.2 (394.2–411.9, MAD 0.7) | 396.0 (389.0–405.5, MAD 6.2) | 1.00 | 66.2 | 66.3 | match ok |
+| archive | inspect | 522.9 (521.9–530.2, MAD 0.8) | 522.2 (518.2–536.6, MAD 3.5) | 1.00 | 57.4 | 49.9 | match ok |
+| archive | validate | 277.7 (272.9–279.2, MAD 1.0) | 276.3 (270.5–280.3, MAD 2.0) | 1.00 | 47.8 | 40.2 | match ok |
+| archive | result_summary | 300.1 (290.9–303.0, MAD 2.9) | 291.3 (287.6–291.5, MAD 0.1) | 0.97 | 49.8 | 49.9 | match ok |
+| archive | result_json | 293.5 (291.4–295.6, MAD 2.0) | 289.5 (287.4–299.5, MAD 1.7) | 0.99 | 49.9 | 50.0 | match ok |
+| archive | result_csv | 292.4 (291.1–296.3, MAD 0.9) | 292.0 (288.0–295.0, MAD 2.7) | 1.00 | 49.8 | 50.0 | match ok |
+| archive | export_csv | 296.0 (290.0–300.5, MAD 3.6) | 302.1 (300.3–309.6, MAD 1.2) | 1.02 | 49.8 | 49.9 | match ok |
+| archive | export_json | 298.5 (290.7–313.3, MAD 5.6) | 298.9 (290.4–313.8, MAD 4.6) | 1.00 | 49.9 | 49.9 | match ok |
+| archive | export_html | 315.9 (309.7–321.4, MAD 3.1) | 309.3 (307.9–314.4, MAD 1.2) | 0.98 | 53.2 | 53.3 | match ok |
+| archive | export_pdf | 468.8 (465.7–474.3, MAD 1.6) | 473.9 (465.9–479.2, MAD 2.9) | 1.01 | 83.9 | 84.0 | match ok |
+
+Validation failures: 0; determinism failures: 0; cross-binary differences: 0; skipped: 0
+
+#### Pair B — incoming head `ffe9bd0f` vs corrected product (this pass)
+
+Environment and driver as Pair A (Apple M4 arm64, macOS 26.7.3, Release `-O2`,
+alternating ABBA, warm-up 1, default repeats, same fixture manifest SHA-256
+`1072548ea79470aa47dbd1dc22a853c4d8bba214c8609a6a4f7047d8ca4d9e57`).  `head` is the
+same `/tmp/mad-rel-head/mad` binary (SHA-256
+`fff919f8f9bfd7b19d0bc52ad46e1486aaa572b0fa53449ae1babb3d4c7a2ae2`); `corrected` is
+`/tmp/mad-rel-corrected/mad` SHA-256
+`fea0ff55b9905f96a429ee6fa68e0d077e3d77c1c2c36bfdbf0f1909ec614655` (`sourceCommit`
+`f9b023cacc9b61408bc3e8cbc5275773c7dea9a9`, `sourceDirty:false`, engine r5449).  Raw
+samples and summary remain outside git at `/tmp/mad-bench/results-corrected/samples.jsonl`
+(SHA-256 `b5c62ca8badeba1a075ec5648aec130b3e7f1c904d2ae578bf279298d23e886c`) and
+`/tmp/mad-bench/results-corrected/summary.json` (SHA-256
+`15a9c91cca1eae9dda1dd992ab1f9128c583c16afc1b0704e0da09d3c4eae3c9`).  All validations
+passed; 0 failures, 0 skipped, 0 determinism failures, 0 cross-binary differences.
+
+The archive workload shows the intended bounded-memory correction: peak RSS falls from
+66.2 to 58.7 MB on archive refresh (the full open/extract path), 57.5 to 34.4 MB on
+`inspect` (−23.1 MB), 47.7 to 32.4 MB on `validate` (−15.3 MB), and about 7.7 MB on every
+retained-cache read/export (49.9 to 42.2 MB; HTML 53.2 to 45.7 MB; PDF 84.1 to 76.5 MB).
+Archive wall times are equal or slightly lower (refresh 391.4→386.5 ms, inspect
+532.8→518.9 ms, validate 272.9→265.7 ms, PDF 470.1→459.3 ms).  Other workloads are within
+measured variation: the largest apparent median deltas are grouped `result_json`
+57.5→59.8 ms (+4%, spreads 56.0–60.5 vs 56.6–65.0, MAD 1.3 vs 2.0) and detail
+`result_summary` 114.1→119.6 ms (+5%, spreads 113.2–116.0 vs 113.2–122.1, MAD 0.8 vs 2.5),
+with overlapping ranges and no consistent direction; no reproducible non-archive wall
+regression was observed.
+
+| Workload | Operation | head median ms (spread) | corrected median ms (spread) | corrected/head | head peak MB | corrected peak MB | Outputs |
+|---|---|---|---|---|---|---|---|
+| sales | refresh_cold | 82.8 (79.1–84.6, MAD 1.8) | 83.8 (80.8–85.0, MAD 1.2) | 1.01 | 23.8 | 24.0 | match ok |
+| sales | refresh_warm | 82.8 (82.4–85.3, MAD 0.3) | 82.2 (80.3–83.7, MAD 0.4) | 0.99 | 23.8 | 23.9 | match ok |
+| sales | result_summary | 22.0 (21.7–23.2, MAD 0.3) | 22.1 (21.2–23.1, MAD 0.0) | 1.00 | 22.8 | 22.9 | match ok |
+| sales | result_json | 22.3 (21.7–22.4, MAD 0.1) | 22.4 (22.1–23.8, MAD 0.2) | 1.01 | 22.8 | 22.8 | match ok |
+| sales | result_csv | 22.4 (21.8–22.9, MAD 0.3) | 22.5 (21.9–22.9, MAD 0.1) | 1.01 | 22.7 | 22.8 | match ok |
+| sales | export_csv | 23.0 (21.5–23.2, MAD 0.2) | 22.2 (21.7–23.1, MAD 0.5) | 0.96 | 22.7 | 22.8 | match ok |
+| sales | export_json | 22.6 (22.4–22.8, MAD 0.2) | 22.9 (22.3–23.1, MAD 0.2) | 1.01 | 22.7 | 22.9 | match ok |
+| sales | export_html | 25.6 (25.3–26.8, MAD 0.2) | 25.7 (25.6–25.7, MAD 0.0) | 1.00 | 24.0 | 24.0 | match ok |
+| sales | export_pdf | 47.6 (44.7–49.2, MAD 1.6) | 46.0 (45.2–49.2, MAD 0.3) | 0.97 | 34.3 | 34.6 | match ok |
+| grouped | refresh_cold | 725.7 (724.8–726.7, MAD 0.9) | 729.5 (724.5–734.0, MAD 3.0) | 1.01 | 27.1 | 27.4 | match ok |
+| grouped | refresh_warm | 725.1 (723.3–784.2, MAD 1.6) | 723.5 (722.9–726.3, MAD 0.3) | 1.00 | 27.2 | 27.5 | match ok |
+| grouped | result_summary | 46.5 (41.7–70.0, MAD 2.9) | 40.9 (39.6–46.2, MAD 1.3) | 0.88 | 24.4 | 24.6 | match ok |
+| grouped | result_json | 57.5 (56.0–60.5, MAD 1.3) | 59.8 (56.6–65.0, MAD 2.0) | 1.04 | 25.3 | 25.6 | match ok |
+| grouped | result_csv | 58.2 (58.1–63.0, MAD 0.1) | 58.1 (56.7–59.8, MAD 1.3) | 1.00 | 25.9 | 25.9 | match ok |
+| grouped | export_csv | 59.1 (57.9–77.7, MAD 0.8) | 59.3 (58.0–63.7, MAD 0.7) | 1.00 | 24.0 | 24.1 | match ok |
+| grouped | export_json | 89.1 (88.7–91.9, MAD 0.3) | 94.8 (90.4–99.0, MAD 3.8) | 1.06 | 26.5 | 26.6 | match ok |
+| grouped | export_html | 1041.0 (1039.6–1051.9, MAD 0.8) | 1053.2 (1042.7–1064.1, MAD 5.5) | 1.01 | 52.0 | 52.2 | match ok |
+| grouped | export_pdf | 1348.3 (1337.7–1354.2, MAD 3.9) | 1343.0 (1329.1–1360.7, MAD 7.3) | 1.00 | 34.7 | 34.7 | match ok |
+| detail | refresh_cold | 5236.9 (5223.4–5247.8, MAD 10.9) | 5227.2 (5185.8–5275.7, MAD 41.4) | 1.00 | 39.5 | 39.6 | match ok |
+| detail | refresh_warm | 5224.4 (5208.5–5228.3, MAD 3.9) | 5225.0 (5193.5–5361.2, MAD 31.5) | 1.00 | 43.2 | 43.3 | match ok |
+| detail | result_summary | 114.1 (113.2–116.0, MAD 0.8) | 119.6 (113.2–122.1, MAD 2.5) | 1.05 | 37.3 | 37.3 | match ok |
+| detail | result_json | 215.3 (210.9–215.6, MAD 0.3) | 221.0 (214.6–225.9, MAD 4.9) | 1.03 | 48.9 | 48.9 | match ok |
+| detail | result_csv | 254.5 (251.4–259.3, MAD 3.1) | 250.5 (245.5–260.6, MAD 5.0) | 0.98 | 60.3 | 60.4 | match ok |
+| detail | export_csv | 405.0 (403.7–408.5, MAD 1.3) | 401.6 (401.2–403.2, MAD 0.4) | 0.99 | 42.7 | 42.7 | match ok |
+| detail | export_json | 548.2 (544.6–568.5, MAD 3.6) | 552.7 (543.5–582.2, MAD 9.2) | 1.01 | 73.2 | 73.2 | match ok |
+| detail | export_html | 5180.3 (5163.0–5244.4, MAD 17.3) | 5218.2 (5211.0–5250.6, MAD 7.2) | 1.01 | 255.6 | 255.7 | match ok |
+| detail | export_pdf | 8658.0 (8616.0–8680.9, MAD 22.8) | 8704.6 (8674.9–8745.0, MAD 29.8) | 1.01 | 53.1 | 53.2 | match ok |
+| composition | refresh_cold | 687.5 (680.5–689.7, MAD 1.3) | 682.2 (677.7–691.3, MAD 2.6) | 0.99 | 31.1 | 31.4 | match ok |
+| composition | refresh_warm | 679.9 (679.1–686.8, MAD 0.8) | 686.5 (685.0–687.9, MAD 1.2) | 1.01 | 31.3 | 31.6 | match ok |
+| composition | result_summary | 35.2 (35.1–36.6, MAD 0.1) | 34.8 (34.7–35.1, MAD 0.1) | 0.99 | 24.1 | 24.2 | match ok |
+| composition | result_json | 50.3 (49.9–50.4, MAD 0.1) | 50.0 (49.8–53.0, MAD 0.2) | 0.99 | 25.0 | 25.0 | match ok |
+| composition | result_csv | 53.9 (53.6–55.2, MAD 0.1) | 53.3 (52.6–55.8, MAD 0.4) | 0.99 | 25.9 | 25.9 | match ok |
+| composition | node_result_accounts | 23.7 (23.6–23.8, MAD 0.1) | 23.1 (23.0–23.6, MAD 0.1) | 0.98 | 23.3 | 23.5 | match ok |
+| composition | node_result_payments | 32.3 (32.1–32.8, MAD 0.1) | 32.1 (31.9–32.6, MAD 0.1) | 0.99 | 24.0 | 24.1 | match ok |
+| composition | node_result_invoices | 34.0 (34.0–34.0, MAD 0.0) | 33.8 (33.4–34.0, MAD 0.2) | 0.99 | 24.0 | 24.1 | match ok |
+| composition | node_result_billing | 45.8 (45.7–45.9, MAD 0.1) | 45.5 (45.2–45.9, MAD 0.2) | 0.99 | 24.4 | 24.6 | match ok |
+| composition | node_result_root | 50.6 (49.8–51.6, MAD 0.4) | 49.6 (49.3–49.9, MAD 0.2) | 0.98 | 25.0 | 25.0 | match ok |
+| composition | export_csv | 53.8 (53.8–54.6, MAD 0.0) | 53.9 (53.3–54.1, MAD 0.2) | 1.00 | 24.5 | 24.6 | match ok |
+| composition | export_json | 82.5 (81.6–84.3, MAD 0.6) | 82.6 (81.6–84.0, MAD 0.8) | 1.00 | 25.8 | 25.9 | match ok |
+| composition | export_html | 64.6 (64.1–65.4, MAD 0.4) | 64.3 (63.8–74.1, MAD 0.4) | 1.00 | 30.2 | 30.3 | match ok |
+| composition | export_pdf | 65.9 (65.3–66.1, MAD 0.2) | 66.6 (65.1–67.9, MAD 1.1) | 1.01 | 31.1 | 31.1 | match ok |
+| archive | refresh_cold | 391.4 (385.9–391.7, MAD 0.3) | 386.5 (382.6–388.8, MAD 1.6) | 0.99 | 66.2 | 58.7 | match ok |
+| archive | refresh_warm | 389.8 (382.7–399.9, MAD 4.2) | 389.4 (385.1–396.2, MAD 3.6) | 1.00 | 66.2 | 58.7 | match ok |
+| archive | inspect | 532.8 (526.2–552.9, MAD 3.8) | 518.9 (514.2–527.4, MAD 4.4) | 0.97 | 57.5 | 34.4 | match ok |
+| archive | validate | 272.9 (263.1–274.6, MAD 0.9) | 265.7 (261.9–272.7, MAD 3.3) | 0.97 | 47.7 | 32.4 | match ok |
+| archive | result_summary | 292.2 (286.5–313.3, MAD 5.4) | 293.9 (284.5–296.3, MAD 1.3) | 1.01 | 49.9 | 42.2 | match ok |
+| archive | result_json | 293.7 (287.7–303.4, MAD 5.3) | 285.8 (283.4–298.2, MAD 1.4) | 0.97 | 49.9 | 42.2 | match ok |
+| archive | result_csv | 296.6 (296.3–298.3, MAD 0.2) | 290.0 (285.4–298.4, MAD 4.5) | 0.98 | 49.9 | 42.2 | match ok |
+| archive | export_csv | 295.1 (288.5–297.8, MAD 2.2) | 290.1 (282.8–297.9, MAD 5.6) | 0.98 | 49.8 | 42.1 | match ok |
+| archive | export_json | 296.0 (286.3–301.9, MAD 4.2) | 288.8 (284.6–296.7, MAD 2.2) | 0.98 | 49.9 | 42.2 | match ok |
+| archive | export_html | 315.1 (314.1–315.2, MAD 0.1) | 309.9 (305.3–315.6, MAD 4.2) | 0.98 | 53.2 | 45.7 | match ok |
+| archive | export_pdf | 470.1 (465.2–474.5, MAD 3.3) | 459.3 (456.2–471.4, MAD 1.8) | 0.98 | 84.1 | 76.5 | match ok |
+
+Validation failures: 0; determinism failures: 0; cross-binary differences: 0; skipped: 0
+
+### 3. Investigations and corrections
+
+#### 3.1 Archive integrity, memory and cross-platform compatibility
+
+* The incoming Windows-integrated `madtar.m` read the **entire archive into one NSData**
+  before extraction, stripped v1 headers into a second whole-file temporary copy, made the
+  CLI create another stripped copy, deleted the destination's Core Data files *before*
+  parsing, and used backup/temp names in the process working directory with `chdir`.
+  The rewritten extractor streams through a file descriptor and `archive_read_open2`
+  with a 64 KiB buffer, accepts a header offset, and never loads the whole archive.
+* `MADArchiveManager` now extracts into a private sibling staging directory, validates
+  the optional requirements record against the **staged** wrapper before any
+  replacement, and installs by a same-parent rename swap that preserves and restores
+  the previous destination if installation fails.  No destination content is deleted
+  before the new wrapper is complete.  Failure cleans only operation-owned staging and
+  backup paths.
+* Archive extraction rejects duplicate members, absolute paths, traversal, Windows
+  drive/colon spellings, symlink/hardlink/unknown member types, file-over-directory and
+  duplicate path collisions, and unsupported legacy entry kinds.  The legacy
+  NSFileWrapper fallback is attempted only for a headerless v0 archive, validates every
+  member name and kind, refuses duplicates/links, no longer asserts on failure, and is
+  staged before commit.
+* `mad_write_archive_file` streams header+body into an exclusive sibling staging file,
+  fsyncs and atomically replaces the destination; manager saves use unique short
+  sibling names (`.madb-`/`.mads-`), clean both temp files on failure, remove a stale
+  `requirements.plist` from ordinary saves, and propagate `NSError` through the new
+  `-archive:error:` API.  The writer streams member data on Windows as well, rejects
+  symlinks/reparse points and non-regular/directory members, and checks read/write/close
+  errors.  `MADFileFormatReadHeaderAtURL` is the single bounded 16-byte header read shared
+  by manager and CLI (wide-path Unicode on Windows, `_wopen`, raw file APIs).
+* Platform correctness kept: no process-wide `chdir` anywhere in the archive path
+  (`MADStoreConverter`'s old cwd save/restore was removed); UTF-8/wide paths for Unicode;
+  relative and absolute inputs resolved once against the current directory without
+  changing it; root paths normalized through NSURL before containment checks; explicit
+  directory/file metadata restored after extraction; reproducible byte checksum and
+  container 1.1 requirements behavior preserved; legacy Core Data conversion path intact.
+* Tests added in `Linux/Tests/MADArchiveManagerTests.m` and mirrored in
+  `Windows/Engine/Tests/MADArchiveManagerTests.m`: duplicate member collision preserving
+  previous document + unrelated content + no leftover staging; successful replacement
+  removing stale members while leaving a sibling untouched; low-level file-over-
+  nonempty-directory collision rollback; symlink traversal refusal; truncated archive
+  preserving destination/no destination creation/no temp files; garbage input no assert;
+  empty-archive refusal; missing/unknown/malformed requirements refusal preserving
+  destination; writer failure preserving previous archive bytes and cleaning temporaries;
+  Unicode paths with unchanged CWD; directory-source refusal.  Linux additionally covers
+  existing archive permission preservation and symbolic-link destination refusal without
+  breaking the link or target.  Apple `MADDocumentTests` gains Save As destination
+  preservation, autosave/overwrite redirection to the saved-as target, and headerless
+  legacy wrapper fallback coverage.  `MADPDFExportTests` (Linux and Windows) gains
+  destination preservation on refusal and staging cleanup coverage.
+
+#### 3.2 Refresh, review and export correctness
+
+* **Serve stale results.** `MADCLIServeResultIsCurrent` now refuses a session result
+  marked stale, a working definition edited after the refresh, or a saved archive whose
+  fingerprint changed, and the same gate backs `document-info.resultStale`.  Previously a
+  session-cache preview ignored `sessionResultStale` and edits made after refresh until a
+  save.  `serve-protocol.py` adds unsaved-edit/second-edit/save-invalidation cases.
+* **Serve request validation and validation-before-side-effects.** Malformed `query`
+  values (0, negative, fractional, boolean, string, array, object, null) are refused
+  instead of silently falling back to the root.  Export validates format and destination
+  preflight before loading/installing a reviewed generation; `pdf` without a path is
+  refused instead of returning empty/garbled inline data; inline text output requires
+  readable UTF-8; PDF files must be written to an explicit destination and replace only
+  after a complete file is produced.  Added tests cover missing-pin destination
+  validation order, PDF inline refusal, PDF file replacement, failed PDF destination
+  preservation and no staging residue.
+* **CLI export presentation and staging.** `--time-zone`, `--labels`/`--report-locale`
+  parsing and catalog validation/application now occur before any live refresh or
+  credential acquisition; the label catalog is reapplied after the result is ready and
+  never saved.  File exports write a sibling `.mad-export-*.part` staging file and
+  atomically replace the destination only on success (preserving existing files on
+  injection/export failure); the report-refresh source-open trace hook is now exercised
+  as a positive control.  Preflight verifies a writable existing ancestor without
+  creating directories; directories are created only when the export is ready to write.
+* **PDF exporter destination safety.** Apple Core Graphics/iOS PDF exports write to a
+  private sibling `.mad-pdf-*.part`, validate `%PDF-` and non-zero size, then rename
+  atomically; a failed context no longer reports success when an old file exists.  The
+  Cairo headless exporter uses the same staged replacement (Windows `MoveFileExW` with
+  replace/write-through, POSIX `rename`), no longer deletes the destination before
+  writing, and removes only its staging file on failure.
+* **iOS Save As and archive errors.** `MADocument` write paths now archive to the
+  Save As destination instead of `self.fileURL`, track the latest save target for later
+  saves/close, and propagate archive write errors instead of returning a bare success.
+  Added iOS test proves Save As does not modify the original and the copy reopens with
+  the edited paper size.  `MADHeadlessDocument` propagates manager archive errors.
+* **AppKit freshness and Save As.** `MADMacDocument` records the query-definition
+  revision and file digest at each successful refresh (and on adopted results); layout-only
+  relationship edits do not advance the query revision, while query/database/root-query
+  edits do.  `exportToURL:format:error:` and the Viewer node export refuse when the working
+  definition changed, the document on disk changed/removed, no reviewed snapshot exists,
+  or the selected node has no result, leaving destination files untouched.  Failed
+  refreshes retain the prior snapshot so the previous usable result remains exportable.
+  Save As updates the headless document's source URL and digest, rebinds the document store
+  cache/publication namespace to the destination, drops the old in-memory result and
+  suppresses reloading an old cache at the destination until a fresh refresh publishes
+  (skeleton also applied to iOS `MADocument`); relative SQLite sources resolve against the
+  copy.  The macOS smoke walkthrough now exercises a real stale AppKit export refusal
+  preserving the destination and a Save As that preserves the original, reopens with the
+  edited heading, and does not lose the original bytes.
+
+#### 3.3 Independent review follow-up
+
+A fresh read-only review of the working diff found ten concrete defects; all were addressed in
+`f9b023cac` with regression coverage where practical:
+
+* **Headless Save As source binding.** `MADHeadlessDocument -adoptWorkingSourceURL:` now clears
+  the cached database connection, compiled query and active model, and resets `refreshed` when
+  it rebinds the identity, so a later refresh resolves relative SQLite sources against the
+  saved-as directory rather than the old connection.
+* **iOS Save As distinction.** Explicit `saveToURL:` always honors the requested destination
+  (including Save As back to the original URL); autosave is handled directly against the saved
+  target and internal overwrite writes naming the stale original are redirected. Pending refresh
+  results are discarded rather than orphaned on namespace rebind.
+* **Serve freshness before first load and missing source.** Serve captures the definition
+  fingerprint and query revision when a session opens, keeps that baseline through publication
+  load instead of adopting post-edit state, refuses pre-load edits before installing rows, and
+  treats a missing/unreadable document fingerprint as stale; `document-info` reports stale when
+  a published cache exists or rows are loaded. Added pre-load-edit and deleted-source tests.
+* **AppKit refresh snapshot race.** Query revision and source digest are captured on the main
+  thread before the refresh operations are enqueued, so edits made while a refresh is running
+  make that result stale instead of being recorded as its identity.
+* **Archive edge cases.** Requirements/install-failure cleanup restores owner access through
+  restrictive extracted directories before removing the private staging tree; pre-existing
+  directories in an existing extraction root keep their mode and modification date; legacy
+  wrapper links are rejected explicitly as unsupported content (covered by new Linux tests).
+* **Query revision edges.** `RptqDocument.rootQuery` and `hasDatabaseSchemas` now advance the
+  query revision from the document side as well as the inverse side; layout-only relationships
+  still do not. Added store-context regression coverage.
+
+### 4. Verification results
+
+Product commit: `f9b023cacc9b61408bc3e8cbc5275773c7dea9a9` (engine `r5449`, `sourceDirty:false`),
+built and tested on the Mac mini (Apple M4, arm64, macOS 26.7.3).
+
+| Suite / command | Result | Evidence |
+|---|---|---|
+| `./Linux/build.sh` | **PASS** — 133/133 ctest targets; 1,454 tests, 7 needs (4 distinct messages: GNUstep secure-coding, converted-sample fixture, document path, Core Data model fidelity), 91 skips (86 live-database provider skips — MySQL 43, PostgreSQL 14, TDS 29 — and 5 optional benchmark default-scale skips), 0 failures | `/tmp/mad-2.4-evidence/linux-build.log` |
+| `./Linux/build.sh --verify` | **PASS** — runtime image rebuilt; `MADSERVE 349 passed, 0 failed`, `MADVERIFY 49 passed, 0 failed`, Stage 1 command surface, Stage 2 authoring and first editable report green | `/tmp/mad-2.4-evidence/linux-verify.log` |
+| Native macOS CLI: `CLI/serve-protocol.py` | **PASS** — `MADSERVE 349 passed, 0 failed` (includes malformed rows `1e20`/overflow, PDF inline/path/staging, stale-preview, pre-load stale and missing-source cases) | `/tmp/mad-2.4-evidence/serve-protocol.log` |
+| `CLI/Tests/run-cli-tests.sh` | **PASS** — `232 passed, 0 failed` (includes long-component preflight refusal, generation preservation, failed-export destination preservation and no staging residue) | `/tmp/mad-2.4-evidence/run-cli-tests.log` |
+| `CLI/Tests/run-sales-first-report-tests.sh` (normal) | **PASS** — `MADQ 38 passed, 0 failed`; Sales oracle 1 Café 40.00, 2 NULL 60.00, 3 日本 1234.50, 4 Zürich 0.00, total 1334.50; positive source-open trace control and no live source access on invalid presentation requests | `/tmp/mad-2.4-evidence/sales.log` |
+| `MAD_SALES_FIXTURE_DIR=/tmp/mad-sales-handoff-24-final CLI/Tests/run-sales-first-report-tests.sh` | **PASS** — `MADQ 52 passed, 0 failed`; fresh isolated handoff directory regenerated; `handoff-rows.csv` preserves compiled `amount,id,label` order while layout uses `id,label,amount` | `/tmp/mad-2.4-evidence/sales-handoff.log`, `/tmp/mad-sales-handoff-24-final` |
+| `CLI/Tests/run-authoring-tests.sh` | **PASS** — `MADAUTHOR 121 passed, 0 failed`; grouped fixture values 42.50/1234.50 total 1277.00 | `/tmp/mad-2.4-evidence/authoring.log` |
+| `CLI/Tests/run-output-tests.sh` and `CLI/Tests/contract-conformance.py` | **PASS** — output writer tests passed; `ok 63 contracts; positive and negative conformance` | `/tmp/mad-2.4-evidence/output.log`, `/tmp/mad-2.4-evidence/contract.log` |
+| `./Mac/build.sh --smoke-test` | **PASS** — 29/29 PASS, 0 FAIL; real AppKit walkthrough covers London exports, composition, authored composition, per-node reports, UI audit, two-crash recovery with autosave off, Sales first report (4 rows matching CLI, pinned offline export, stale-export refusal preserving destination, Save As preserving original and reopening with edit) | `/tmp/mad-2.4-evidence/mac-smoke.log`, `Mac/build/smoke-evidence/` |
+| iOS Simulator `xcodebuild test -scheme MAD` (iPhone 17, iOS 26.0, id `D84E064A-5EF8-4880-B97C-A5DD5BA8F49A`) | **PASS** — `Executed 840 tests, with 0 failures`; includes headerless legacy wrapper fallback, iOS Save As preserving original, autosave redirected to the saved-as destination, explicit Save As back to the original URL, and query-revision edge coverage | `/tmp/mad-2.4-evidence/ios-mad-tests.log` |
+| Tier 0 static checks | **PASS** — source lists agree (12 frameworks, 386 files), docs links/site facts clean, localization audit no new findings, translations clean, `git diff --check` clean | `/tmp/mad-2.4-evidence/static.log`, `/tmp/mad-2.4-evidence/loc-audit.log` |
+
+Live MySQL/TDS/PostgreSQL suites were not run against live servers in this pass; their Linux
+suites report the expected provider skips.  The archived original iOS release and a
+physical-device original-vs-current comparison remain unmeasured as stated above.  Native
+Windows execution and WPF/client suites are the workstation handoff in §6.
+
+### 4.1 Reviewed-generation scenario (Sales, distinct A/B, source disconnected)
+
+The disconnected Sales generation scenario was run against the final native CLI
+(`Mac/build/mad-cli/mad`) on a fresh `/tmp/mad-2.4-scenario` copy; full transcript in
+`/tmp/mad-2.4-evidence/scenario.log`.
+
+* **A reviewed live.** `export Sales.mad --format json --out A.json` produced generation A
+  (`6BD96A90-027E-42D1-BCED-17FC6B606EC6`); `MAD_CLI_TEST_TRACE` positively recorded the
+  live `source-open` event.  The seed SQLite source was then changed from 60.00 to 600.00
+  for row 2 and `refresh` published distinct generation B
+  (`DFA0D58D-D8A3-4F56-9FF8-10372E043016`, 4 rows).
+* **Source disconnected.** `sales.sqlite3` was moved aside and verified absent before every
+  offline export; the trace stayed empty for all offline operations.
+* **Superseded A explicitly refused.** The single-process CLI retains only the current
+  publication; exporting pinned generation A after B was refused with exit 4
+  `E_GENERATION`, wrote no `A.csv`, and left the trace empty (the required explicit refusal
+  when the reviewed generation is unavailable).  In-session retention of A across a
+  competing B publication, and a receipt-backed B export after reopening, are exercised by
+  the `serve-protocol.py` competing-generation tests (`349` checks).
+* **Retained B offline.** Pinned generation B exported offline to CSV, JSON, HTML and PDF
+  with an empty source-open trace: CSV `40.00,1,Café`, `600.00,2,<NULL>`, `1234.50,3,日本`,
+  `0.00,4,Zürich` (compiled `amount,id,label` order); JSON rows
+  `40/600/1234.5/0` with `null` for row 2; HTML retained heading `Sales by Region` and the
+  Unicode/exact values; PDF had `%PDF-` header and 15,654 bytes.  A new process exported
+  pinned B from the receipt with an empty trace and byte-identical CSV.
+* **Unavailable pin and failed live access.** A fabricated generation token exited 4
+  `E_GENERATION` and preserved a sentinel destination file.  A live refresh and live export
+  with the source gone exited 4; `mad result` still returned generation B's four rows
+  (600.00 for row 2), and the failed live export preserved its existing destination.
+
+### 5. Remaining limits and unverified requirements
+
+- **Original iOS parity stays open.** The archived `v9.0RC1` app cannot be installed as-is
+  (expired distribution profile, no device UDID, `get-task-allow=false`), and the historical
+  source cannot be rebuilt without the missing old third-party static archives and
+  build-only project adaptations; no identical benchmark driver can be attached to the
+  archived binary.  Physical iPhone 14 Plus `00008110-000C34A1216A201E` (iOS 26.7.3) is
+  available with local development profiles.  Remaining procedure: rebuild `v9.0RC1`
+  (or the closest adapted `67007f717` proxy, clearly labelled) under a compatible Xcode
+  with its original libraries, sign/install both reference and current builds on the same
+  device, and run the same on-device scripted fixture refresh/export/memory workload;
+  otherwise record on-device current-only measurements separately.  Simulator results are
+  never presented as physical-device parity.
+- **Windows native verification not executed from this Mac.** Shared archive/CLI/serve/PDF
+  changes compile on Apple and were not compiled/run natively on Windows in this pass.
+  The Windows CI job remains the advisory pinned protocol-1 asset mismatch; native
+  Windows engine/WPF/client/serve/live verification is required from the Windows
+  workstation at the corrected product revision `f9b023cacc9b61408bc3e8cbc5275773c7dea9a9`.
+
+- **Save As identity reset.** An explicit Save As rebinds the document's cache/publication
+  namespace to the destination and drops the prior in-memory result so a result from the
+  old identity cannot be published under the new identity or loaded from an old cache at
+  the destination; the user refreshes and reviews again after Save As.  The destination
+  path's old derived cache is left alone (not deleted) and is ignored until a new refresh
+  publishes a fresh stable map; an explicit refresh then writes rows in the new namespace.
+  A result reviewed before Save As is therefore not retained as a verified result of the
+  copy.  iOS physical-device UI exercise was not available; iOS verification here is the
+  simulator unit suite.
+- **Archive destination link and metadata policy.** Archive replacement now refuses a
+  symbolic-link/reparse-point destination rather than replacing the link, preserves an
+  existing regular archive's permission bits, and lets a new archive respect the process
+  umask.  Atomic rename still replaces a hard-linked destination inode (aliases do not
+  follow the save), and ownership, ACLs, extended attributes and Windows NTFS metadata
+  beyond permission bits are not preserved.
+- **Cross-client publication identity is not unified.** CLI and `serve` use the generation
+  receipt/publication lock/format marker; AppKit and iOS still read/write their own cache
+  and column-map files without the receipt lock.  AppKit refuses stale/mismatched exports
+  relative to its refreshed definition, and Save As/recovery rebinds the document store
+  cache namespace and drops the prior result until refresh; iOS Save As writes the requested
+  destination and redirects later overwrite/autosave requests to it, with the same namespace
+  reset.  Neither Apple UI publishes or verifies the CLI/serve receipt contract, so a
+  retained-generation review/export across competing Apple UI/client publishers remains
+  unverified until the publication layer is shared.
+- **Archive metadata limits.** Extraction restores regular file/directory modification time
+  and POSIX permission bits; ACLs, extended attributes and other platform metadata are not
+  preserved, and the `.mad` writer does not store them.  The headerless legacy
+  NSFileWrapper fallback still uses Foundation's whole-file serialized representation API;
+  modern v0/v1 tar+bzip2 archives stream in bounded memory.  Non-UTF-8 POSIX path bytes are
+  not a supported source/path spelling.
+- **iOS share-sheet PDF path and print formatting.** The activity-provider PDF path still
+  uses a fixed temporary `preview.pdf` name outside the main document exporter; concurrent
+  share/print activity collisions and formatter parity are not certified in this pass.
+- **Not rerun here.** Linux Secret Service/provider acceptance remains the separate 2.4C
+  pass; live MySQL/TDS/PostgreSQL suites were not rerun on this Mac.  WPF issues W02/W03
+  and display scaling above 100% remain for the Windows agent, and long Windows paths
+  beyond MAX_PATH remain unsupported without a wide/`\\?\` path policy.  Two known
+  macOS test-flake entries in `BUGS.md` remain recorded unless the full run passes cleanly.
+
+### 6. Windows rebuild and WPF verification handoff
+
+1. **Rebuild the native engine** from the final product commit listed above, elevated:
+   `pwsh -File .\Windows\Engine\build.ps1` (use the documented toolchain; a clean
+   `Windows/Engine/build` is the proof for new shared sources).  Record `mad.exe` SHA-256
+   and `mad version --json` (`sourceCommit`, `sourceDirty:false`, engine 9.1).
+2. **Run the native suites** (expected to include the seven new Windows archive regression
+   cases — duplicate/nonempty collision, successful replacement, truncation, malformed/
+   missing/unknown requirements, failed save cleanup, Unicode/CWD, directory source — plus
+   the new PDF destination test; confirm actual counts):
+   - `MADArchiveManagerTests`: all existing Windows Unicode/CWD/relative tests plus new
+     duplicate/nonempty-directory collision, truncated, requirements-refusal, failed-save
+     preservation, Unicode/CWD and directory-source tests.
+   - `MADPDFExportTests`: destination replacement/refusal and no staging residue.
+   - `MADDocumentRecoveryStoreTests`, `MADHeadlessDocumentTests`, `MADStore*`,
+     `RptqStoreContextTests`, and the full `build.ps1` run (all 132+ suites, with the
+     documented needs/skips; classify any remaining needs).
+3. **Rebuild WPF/client acceptance** against the new `mad.exe`:
+   `dotnet test Windows/Client/Mad.Client.Tests` and
+   `dotnet test Windows/App/Mad.Designer.Windows.Tests`; then
+   `MAD_BIN=<mad.exe> python -I CLI/serve-protocol.py` (includes the new stale-preview,
+   malformed-query, PDF-inline/destination and preflight-order checks),
+   `bash CLI/Tests/run-cli-tests.sh <mad.exe>`,
+   `bash CLI/Tests/run-authoring-tests.sh <mad.exe>`,
+   `bash CLI/Tests/run-sales-first-report-tests.sh <mad.exe>` (plus
+   `MAD_SALES_FIXTURE_DIR` fresh-directory handoff), and live suites as configured.
+4. **Keyed WPF/W01–W06 verification at the final product SHA:**
+   - **W01** — rerun the delayed refresh/export, node/document/paper change, competing
+     publication and reviewed-generation tests in WPF; inspect actual exported CSV/JSON/
+     HTML/PDF content and preserve existing outputs on failure.
+   - **W02/W03** — Windows agent owns the document-badge visibility fix and notice
+     layout/design cleanup; verify empty/fresh/refreshed/stale/paused/failed states,
+     light/dark, keyboard, localization and high DPI screenshots after the shared engine
+     revision is adopted.  No WPF files were edited by this pass.
+   - **W04** — rerun two-crash recovery with autosave off, Unicode/deep recovery roots,
+     Save As and explicit failure reporting at the new engine; checkpoint archives now use
+     the streamed/staged manager path.  Longer-than-MAX_PATH paths remain a separate limit.
+   - **W05** — native Windows archive verification is the exit condition for this item:
+     run source-built `MADArchiveManagerTests`, exercise a large report on native Windows
+     and iOS, and report memory/Unicode/no-chdir/collision/link results.  Shared changes are
+     implemented and verified on macOS/Linux only until this run.
+   - **W06** — retest scaling above 100% with isolated settings, classify the 12 native
+     needs, and keep the pinned protocol-1 CI failure separate from protocol-2 workstation
+     results.  Do not change the release-asset pin or weaken tests.
