@@ -3421,6 +3421,10 @@
         }
       }
     },
+    "A refresh is in progress; wait for it to finish and review the new result before exporting.": {
+      "comment": "Export refusal when a refresh is still running while the save panel is open.",
+      "extractionState": "manual"
+    },
     "A source name must be a non-empty string.": {
       "comment": "Error when a bindings key is not a usable source name.",
       "extractionState": "manual"
@@ -34189,6 +34193,10 @@
           }
         }
       }
+    },
+    "The result changed while the export panel was open; review the current result before exporting.": {
+      "comment": "Export refusal when a refresh or another publisher replaced the reviewed result before the save panel completed.",
+      "extractionState": "manual"
     },
     "The selected query has no refreshed result to export.": {
       "comment": "Export refusal when the selected node has no materialized result.",

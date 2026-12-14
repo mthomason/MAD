@@ -65,6 +65,14 @@
 @property (nonatomic, readonly) MADOperationQueue *refreshQueue;
 @end
 
+@interface MADMacViewerViewController (MADSmokeReviewedExport)
+- (BOOL)exportReviewedQuery:(nullable RptqQuery *)query
+			 reviewedResult:(nullable MADDataResult *)reviewedResult
+					 format:(NSString *)formatName
+					  toURL:(NSURL *)url
+					  error:(NSError * _Nullable __autoreleasing *)error;
+@end
+
 @interface MADSmokeDesignerHost : NSObject <MADocumentDesignerProtocol>
 @property (strong, null_resettable) NSUndoManager *undoManager;
 @property (nonatomic, strong, readwrite, null_resettable) RptqStoreContext *managedObjectContext;
@@ -106,6 +114,34 @@ static BOOL MADSmokeDrainRefreshQueue(MADMacDocument *doc, NSTimeInterval timeou
 	[[NSRunLoop currentRunLoop] runMode:NSDefaultRunLoopMode
 							 beforeDate:[NSDate dateWithTimeIntervalSinceNow:0.1]];
 	return queue.operationCount == 0;
+}
+
+static BOOL MADSmokePerformDocumentRefresh(MADMacDocument *doc, BOOL *outSuccess, NSError **outError) {
+	__block BOOL completed = NO;
+	__block BOOL success = NO;
+	__block NSError *failure = nil;
+	[doc refreshDataWithPassword:nil completion:^(BOOL ok, NSError *error) {
+		success = ok;
+		failure = error;
+		completed = YES;
+	}];
+	NSDate *deadline = [NSDate dateWithTimeIntervalSinceNow:60.0];
+	while (!completed && deadline.timeIntervalSinceNow > 0) {
+		[[NSRunLoop currentRunLoop] runMode:NSDefaultRunLoopMode
+								 beforeDate:[NSDate dateWithTimeIntervalSinceNow:0.02]];
+	}
+	MADSmokeDrainRefreshQueue(doc, 10.0);
+	if (outSuccess != NULL) *outSuccess = success;
+	if (outError != NULL) *outError = failure;
+	return completed;
+}
+
+static NSUInteger MADSmokeNonEmptyLineCount(NSString *text) {
+	NSUInteger count = 0;
+	for (NSString *line in [text componentsSeparatedByString:@"\n"]) {
+		if (line.length > 0) count++;
+	}
+	return count;
 }
 
 // Refreshes a composed document through the Viewer's own action, waits for the
@@ -181,6 +217,7 @@ static BOOL RunRefreshSynchronous(MADHeadlessDocument *doc) {
 static NSMutableArray *sRetainedPanels = nil;
 
 static BOOL MADSmokeRunSQLite(NSURL *url, NSArray<NSString *> *statements);
+static BOOL MADSmokeExecuteSQLite(NSURL *url, NSArray<NSString *> *statements);
 static NSString *MADSmokeBuildComposedDocument(NSURL *invoicesURL, NSURL *paymentsURL, NSURL *madURL, BOOL grouped, NSString **outError);
 
 // Builds a composed invoices/payments fixture -- the .mad plus its two sqlite sources
@@ -209,9 +246,7 @@ static NSString *MADSmokeCreateComposedFixture(NSString *directory, NSString **o
 }
 
 // Writes one sqlite source file from the given schema + row statements.
-static BOOL MADSmokeRunSQLite(NSURL *url, NSArray<NSString *> *statements) {
-	NSFileManager *fm = [NSFileManager defaultManager];
-	[fm removeItemAtURL:url error:NULL];
+static BOOL MADSmokeExecuteSQLite(NSURL *url, NSArray<NSString *> *statements) {
 	MADDatabaseConnectionSqlite3 *connection = [[MADDatabaseConnectionSqlite3 alloc] initWithUrl:url];
 	MADDatabaseSqlite3 *database = [[MADDatabaseSqlite3 alloc] init];
 	database.databaseConnection = connection;
@@ -225,6 +260,11 @@ static BOOL MADSmokeRunSQLite(NSURL *url, NSArray<NSString *> *statements) {
 	}
 	[database closeDatabaseConnectionIfOpen];
 	return YES;
+}
+
+static BOOL MADSmokeRunSQLite(NSURL *url, NSArray<NSString *> *statements) {
+	[[NSFileManager defaultManager] removeItemAtURL:url error:NULL];
+	return MADSmokeExecuteSQLite(url, statements);
 }
 
 // Builds a composed invoices/payments .mad from two already-written sources, through the
@@ -1726,6 +1766,381 @@ static int MADSmokeSalesFirstReport(NSString *appPath, NSString *repoRoot) {
 	[reopenedController close];
 	printf("PASS: Sales first report: CLI-generated Sales.mad, AppKit heading edit, explicit save/reopen, one refresh, 4 rows matching the standalone run, pinned export without the source, Save As preserving the original; evidence %s\n",
 		   evidence.UTF8String);
+	return 0;
+}
+
+/// The reviewed-result export identity contract: a save panel exports the result
+/// and node it was opened for, refuses before touching the destination when an
+/// in-flight or completed refresh replaced that result, keeps the Mac app's cache
+/// publication separate from the CLI publication on the same document, and still
+/// exports the prior reviewed result after a failed refresh with the source gone.
+static int MADSmokeReviewedExportIdentitySuite(NSString *appPath, NSString *repoRoot) {
+	(void)repoRoot;
+	NSFileManager *fm = [NSFileManager defaultManager];
+	NSString *root = [NSTemporaryDirectory() stringByAppendingPathComponent:
+		[NSString stringWithFormat: @"mad-smoke-reviewed-export-%@", NSUUID.UUID.UUIDString]];
+	if (![fm createDirectoryAtPath:root withIntermediateDirectories:YES attributes:nil error:NULL]) {
+		fprintf(stderr, "FAIL: reviewed export: could not create the work directory\n");
+		return 1;
+	}
+	NSString *mad = [appPath stringByAppendingPathComponent:@"Contents/MacOS/mad"];
+	NSString *messages = [appPath stringByAppendingPathComponent:@"Contents/Resources/Messages.json"];
+	if (![fm isExecutableFileAtPath:mad]) {
+		fprintf(stderr, "FAIL: reviewed export: missing CLI at %s\n", mad.UTF8String);
+		return 1;
+	}
+	NSString *database = [root stringByAppendingPathComponent:@"sales.sqlite3"];
+	if (!MADSmokeRunSQLite([NSURL fileURLWithPath:database],
+						   @[@"CREATE TABLE sales(id INTEGER PRIMARY KEY, label TEXT, amount NUMERIC(12,2));",
+							 @"INSERT INTO sales VALUES (1, 'Café', 40.00);",
+							 @"INSERT INTO sales VALUES (2, NULL, 60.00);",
+							 @"INSERT INTO sales VALUES (3, '日本', 1234.50);",
+							 @"INSERT INTO sales VALUES (4, 'Zürich', 0.00);"])) {
+		fprintf(stderr, "FAIL: reviewed export: could not create the source\n");
+		return 1;
+	}
+	NSString *bindings = [root stringByAppendingPathComponent:@"sales-bindings.json"];
+	NSString *program = [root stringByAppendingPathComponent:@"sales.madql"];
+	NSString *schemaPath = [root stringByAppendingPathComponent:@"sales.schema.json"];
+	NSString *documentPath = [root stringByAppendingPathComponent:@"Sales.mad"];
+	NSDictionary *bindingsObject = @{ @"sales": @{ @"driver": @"sqlite3", @"file": @"sales.sqlite3" } };
+	[[NSJSONSerialization dataWithJSONObject:bindingsObject options:0 error:NULL] writeToFile:bindings atomically:YES];
+	[@"MADQL 1;\nSOURCE sales;\nQUERY sales ON sales AS\n"
+	  "  SELECT s.id, s.label, s.amount FROM sales AS s ORDER BY s.id ASC;\nROOT sales;\n"
+	 writeToFile:program atomically:YES encoding:NSUTF8StringEncoding error:NULL];
+	if (MADSmokeRunMad(mad, @[@"sources", @"capture", @"--bindings", bindings, @"--source", @"sales",
+							  @"--out", schemaPath, @"--json"], root, @"capture.log", messages) != 0 ||
+		MADSmokeRunMad(mad, @[@"madql", @"save", program, @"--bindings", bindings,
+							  @"--snapshot", schemaPath, @"--out", documentPath, @"--json"],
+					   root, @"save.log", messages) != 0) {
+		fprintf(stderr, "FAIL: reviewed export: the CLI did not generate Sales.mad\n");
+		return 1;
+	}
+	NSError *error = nil;
+	MADMacDocument *document = [[MADMacDocument alloc] initWithContentsOfURL:[NSURL fileURLWithPath:documentPath]
+																	  ofType:@"com.everydayapps.mad"
+																	   error:&error];
+	if (document == nil) {
+		fprintf(stderr, "FAIL: reviewed export: could not open Sales.mad: %s\n",
+				error.localizedDescription.UTF8String);
+		return 1;
+	}
+	[document makeWindowControllers];
+	MADMacWindowController *windowController = document.windowControllers.firstObject;
+	MADMacViewerViewController *viewer = windowController.viewerViewController;
+	NSURL *sharedCache = document.headlessDocument.documentStore.cacheDirectory;
+	NSURL *usedCache = [document.headlessDocument.urlDataTableCache URLByDeletingLastPathComponent];
+	if (![usedCache.path isEqualToString:sharedCache.path]) {
+		fprintf(stderr, "FAIL: reviewed export: a legacy shared cache %s was isolated before any CLI publication (%s)\n",
+				sharedCache.path.UTF8String, usedCache.path.UTF8String);
+		return 1;
+	}
+	BOOL refreshSuccess = NO;
+	if (!MADSmokePerformDocumentRefresh(document, &refreshSuccess, &error) || !refreshSuccess) {
+		fprintf(stderr, "FAIL: reviewed export: initial refresh failed: %s\n",
+				error.localizedDescription.UTF8String ?: "timed out");
+		return 1;
+	}
+	RptqQuery *query = document.selectedQuery;
+	MADDataResult *resultA = [document resultForQuery:query];
+	if (query == nil || resultA == nil || resultA.numberOfRows != 4) {
+		fprintf(stderr, "FAIL: reviewed export: the initial reviewed result is missing\n");
+		return 1;
+	}
+
+	// 1. A refresh started before the save panel completes: the in-flight export is
+	// refused, the destination is untouched, and after the refresh publishes B the
+	// captured A is refused rather than silently exporting B.
+	NSString *reviewedPath = [root stringByAppendingPathComponent:@"reviewed.csv"];
+	[@"previous destination" writeToFile:reviewedPath atomically:YES encoding:NSUTF8StringEncoding error:NULL];
+	if (!MADSmokeExecuteSQLite([NSURL fileURLWithPath:database],
+							   @[@"UPDATE sales SET amount = 600.00 WHERE id = 2;"])) {
+		fprintf(stderr, "FAIL: reviewed export: could not change the source\n");
+		return 1;
+	}
+	__block BOOL refreshCompleted = NO;
+	__block BOOL refreshOK = NO;
+	__block NSError *refreshFailure = nil;
+	[document refreshDataWithPassword:nil completion:^(BOOL ok, NSError *failure) {
+		refreshOK = ok;
+		refreshFailure = failure;
+		refreshCompleted = YES;
+	}];
+	error = nil;
+	BOOL inFlightExported = [viewer exportReviewedQuery:query
+										 reviewedResult:resultA
+												 format:@"csv"
+												  toURL:[NSURL fileURLWithPath:reviewedPath]
+												  error:&error];
+	NSString *destination = [NSString stringWithContentsOfFile:reviewedPath
+													  encoding:NSUTF8StringEncoding error:NULL];
+	if (inFlightExported || error == nil || ![destination isEqualToString:@"previous destination"]) {
+		fprintf(stderr, "FAIL: reviewed export: an in-flight refresh export was not refused cleanly\n");
+		return 1;
+	}
+	NSDate *deadline = [NSDate dateWithTimeIntervalSinceNow:60.0];
+	while (!refreshCompleted && deadline.timeIntervalSinceNow > 0) {
+		[[NSRunLoop currentRunLoop] runMode:NSDefaultRunLoopMode
+								 beforeDate:[NSDate dateWithTimeIntervalSinceNow:0.02]];
+	}
+	MADSmokeDrainRefreshQueue(document, 10.0);
+	if (!refreshCompleted || !refreshOK) {
+		fprintf(stderr, "FAIL: reviewed export: delayed refresh failed: %s\n",
+				refreshFailure.localizedDescription.UTF8String ?: "timed out");
+		return 1;
+	}
+	MADDataResult *resultB = [document resultForQuery:query];
+	if (resultB == nil || resultB == resultA || resultB.numberOfRows != 4) {
+		fprintf(stderr, "FAIL: reviewed export: the delayed refresh did not publish a new result\n");
+		return 1;
+	}
+	error = nil;
+	BOOL staleExported = [viewer exportReviewedQuery:query
+									  reviewedResult:resultA
+											  format:@"csv"
+											   toURL:[NSURL fileURLWithPath:reviewedPath]
+											   error:&error];
+	destination = [NSString stringWithContentsOfFile:reviewedPath encoding:NSUTF8StringEncoding error:NULL];
+	if (staleExported || error == nil || ![destination isEqualToString:@"previous destination"]) {
+		fprintf(stderr, "FAIL: reviewed export: the superseded A result was not refused or changed the destination\n");
+		return 1;
+	}
+	NSString *freshPath = [root stringByAppendingPathComponent:@"fresh-b.csv"];
+	error = nil;
+	if (![viewer exportReviewedQuery:query reviewedResult:resultB format:@"csv"
+							   toURL:[NSURL fileURLWithPath:freshPath] error:&error]) {
+		fprintf(stderr, "FAIL: reviewed export: the fresh B result export failed: %s\n",
+				error.localizedDescription.UTF8String);
+		return 1;
+	}
+	NSString *freshCSV = [NSString stringWithContentsOfFile:freshPath encoding:NSUTF8StringEncoding error:NULL];
+	if (![freshCSV containsString:@"600.00"] || [freshCSV containsString:@"\n60.00,"]) {
+		fprintf(stderr, "FAIL: reviewed export: the fresh B export did not contain 600.00\n");
+		return 1;
+	}
+
+	// 2. A second publisher on the same document (the CLI) publishes a different
+	// value while the AppKit reviewed result stays A/B.  The two publications share
+	// the document's cache namespace but not their files: AppKit exports its
+	// reviewed value, and the CLI's receipt and stable map remain intact after an
+	// AppKit refresh.
+	if (!MADSmokeExecuteSQLite([NSURL fileURLWithPath:database],
+							   @[@"UPDATE sales SET amount = 700.00 WHERE id = 2;"])) {
+		fprintf(stderr, "FAIL: reviewed export: could not change the source for the second publisher\n");
+		return 1;
+	}
+	NSString *sharedDocumentPath = document.headlessDocument.fileURL.path ?: documentPath;
+	if (MADSmokeRunMad(mad, @[@"refresh", sharedDocumentPath, @"--json"], root, @"cli-refresh-700.log", messages) != 0 ||
+		MADSmokeRunMad(mad, @[@"result", sharedDocumentPath, @"--json"], root, @"cli-result-700.log", messages) != 0) {
+		fprintf(stderr, "FAIL: reviewed export: the CLI publisher refresh/result failed\n");
+		return 1;
+	}
+	NSData *cliResultData = [NSData dataWithContentsOfFile:[root stringByAppendingPathComponent:@"cli-result-700.log"]];
+	NSDictionary *cliResult = cliResultData != nil
+		? [NSJSONSerialization JSONObjectWithData:cliResultData options:0 error:NULL] : nil;
+	NSDictionary *cliRows = cliResult != nil ? MADSmokeSalesRows(cliResult) : nil;
+	if (cliRows == nil || [cliRows[@"2"][@"amount"] doubleValue] != 700.0) {
+		fprintf(stderr, "FAIL: reviewed export: the CLI result did not publish 700.00\n");
+		return 1;
+	}
+	NSString *stableName = document.headlessDocument.urlDataTableCache.lastPathComponent;
+	NSURL *sharedStableURL = [sharedCache URLByAppendingPathComponent:stableName];
+	NSURL *sharedManifestURL = [sharedCache URLByAppendingPathComponent:@"generation.json"];
+	NSData *stableBefore = [NSData dataWithContentsOfURL:sharedStableURL];
+	NSData *manifestBefore = [NSData dataWithContentsOfURL:sharedManifestURL];
+	if (stableBefore == nil || manifestBefore == nil) {
+		fprintf(stderr, "FAIL: reviewed export: the CLI publication is not in the shared cache %s\n",
+				sharedCache.path.UTF8String);
+		return 1;
+	}
+	NSString *secondPath = [root stringByAppendingPathComponent:@"reviewed-before-cli.csv"];
+	error = nil;
+	if (![viewer exportReviewedQuery:query reviewedResult:resultB format:@"csv"
+							   toURL:[NSURL fileURLWithPath:secondPath] error:&error]) {
+		fprintf(stderr, "FAIL: reviewed export: exporting the reviewed AppKit result after the CLI publisher failed: %s\n",
+				error.localizedDescription.UTF8String);
+		return 1;
+	}
+	NSString *secondCSV = [NSString stringWithContentsOfFile:secondPath encoding:NSUTF8StringEncoding error:NULL];
+	if (![secondCSV containsString:@"600.00"] || [secondCSV containsString:@"700.00"]) {
+		fprintf(stderr, "FAIL: reviewed export: the reviewed AppKit result was replaced by the CLI publication\n");
+		return 1;
+	}
+	BOOL appRefreshSuccess = NO;
+	if (!MADSmokePerformDocumentRefresh(document, &appRefreshSuccess, &error) || !appRefreshSuccess) {
+		fprintf(stderr, "FAIL: reviewed export: AppKit refresh after the CLI publication failed: %s\n",
+				error.localizedDescription.UTF8String ?: "timed out");
+		return 1;
+	}
+	MADDataResult *resultC = [document resultForQuery:query];
+	if (resultC == nil || resultC == resultB) {
+		fprintf(stderr, "FAIL: reviewed export: AppKit refresh after the CLI publication produced no new result\n");
+		return 1;
+	}
+	NSURL *isolatedCache = [document.headlessDocument.urlDataTableCache URLByDeletingLastPathComponent];
+	NSString *expectedMacCache = [sharedCache.path stringByAppendingPathComponent:@"mac-designer"];
+	if (![isolatedCache.path isEqualToString:expectedMacCache]) {
+		fprintf(stderr, "FAIL: reviewed export: AppKit refresh after the CLI publication did not isolate its cache (%s, expected %s)\n",
+				isolatedCache.path.UTF8String, expectedMacCache.UTF8String);
+		return 1;
+	}
+	NSData *stableAfter = [NSData dataWithContentsOfURL:sharedStableURL];
+	NSData *manifestAfter = [NSData dataWithContentsOfURL:sharedManifestURL];
+	if (![stableAfter isEqualToData:stableBefore] || ![manifestAfter isEqualToData:manifestBefore]) {
+		fprintf(stderr, "FAIL: reviewed export: an AppKit refresh changed the CLI publication files\n");
+		return 1;
+	}
+	if (MADSmokeRunMad(mad, @[@"result", sharedDocumentPath, @"--json"], root, @"cli-result-700-after.log", messages) != 0) {
+		fprintf(stderr, "FAIL: reviewed export: the CLI result could not be read after the AppKit refresh\n");
+		return 1;
+	}
+	NSString *cliAfter = [NSString stringWithContentsOfFile:[root stringByAppendingPathComponent:@"cli-result-700-after.log"]
+												   encoding:NSUTF8StringEncoding error:NULL];
+	if (![cliAfter containsString:@"700.00"]) {
+		fprintf(stderr, "FAIL: reviewed export: the CLI publication was not preserved after the AppKit refresh\n");
+		return 1;
+	}
+	NSString *freshCPath = [root stringByAppendingPathComponent:@"fresh-c.csv"];
+	error = nil;
+	if (![viewer exportReviewedQuery:query reviewedResult:resultC format:@"csv"
+							   toURL:[NSURL fileURLWithPath:freshCPath] error:&error]) {
+		fprintf(stderr, "FAIL: reviewed export: the fresh AppKit export after the CLI publication failed: %s\n",
+				error.localizedDescription.UTF8String);
+		return 1;
+	}
+	NSString *freshC = [NSString stringWithContentsOfFile:freshCPath encoding:NSUTF8StringEncoding error:NULL];
+	if (![freshC containsString:@"700.00"]) {
+		fprintf(stderr, "FAIL: reviewed export: the fresh AppKit export did not contain 700.00\n");
+		return 1;
+	}
+
+	// 3. An unavailable source: the prior reviewed result remains exportable after
+	// a failed refresh, and the export never needs the source.
+	NSString *away = [database stringByAppendingString:@".away"];
+	if (![fm moveItemAtPath:database toPath:away error:NULL]) {
+		fprintf(stderr, "FAIL: reviewed export: could not disconnect the source\n");
+		return 1;
+	}
+	BOOL failedRefreshSuccess = YES;
+	error = nil;
+	BOOL completed = MADSmokePerformDocumentRefresh(document, &failedRefreshSuccess, &error);
+	if (!completed || failedRefreshSuccess || error == nil) {
+		[fm moveItemAtPath:away toPath:database error:NULL];
+		fprintf(stderr, "FAIL: reviewed export: a refresh with the source unavailable did not fail\n");
+		return 1;
+	}
+	MADDataResult *afterFailure = [document resultForQuery:query];
+	if (afterFailure != resultC) {
+		[fm moveItemAtPath:away toPath:database error:NULL];
+		fprintf(stderr, "FAIL: reviewed export: a failed refresh replaced the prior reviewed result\n");
+		return 1;
+	}
+	NSString *offlinePath = [root stringByAppendingPathComponent:@"offline-after-failed-refresh.csv"];
+	error = nil;
+	if (![viewer exportReviewedQuery:query reviewedResult:resultC format:@"csv"
+							   toURL:[NSURL fileURLWithPath:offlinePath] error:&error]) {
+		[fm moveItemAtPath:away toPath:database error:NULL];
+		fprintf(stderr, "FAIL: reviewed export: the prior reviewed result could not export after a failed refresh: %s\n",
+				error.localizedDescription.UTF8String);
+		return 1;
+	}
+	NSString *offlineCSV = [NSString stringWithContentsOfFile:offlinePath encoding:NSUTF8StringEncoding error:NULL];
+	if (![offlineCSV containsString:@"700.00"]) {
+		[fm moveItemAtPath:away toPath:database error:NULL];
+		fprintf(stderr, "FAIL: reviewed export: the offline export lost the reviewed values\n");
+		return 1;
+	}
+	[fm moveItemAtPath:away toPath:database error:NULL];
+
+	// 4. Root versus source selection: the panel captures the reviewed node, so a
+	// selection change while the panel is open exports the reviewed node (not the
+	// newly selected one) and a leaf export stays leaf-scoped.
+	NSString *composedDirectory = [root stringByAppendingPathComponent:@"composed"];
+	[fm createDirectoryAtPath:composedDirectory withIntermediateDirectories:YES attributes:nil error:NULL];
+	NSString *composedError = nil;
+	NSString *composedPath = MADSmokeCreateComposedFixtureWithInvoiceCount(4, composedDirectory, &composedError);
+	if (composedPath.length == 0) {
+		fprintf(stderr, "FAIL: reviewed export: could not create the composed fixture: %s\n",
+				composedError.UTF8String ?: "unknown");
+		return 1;
+	}
+	MADMacDocument *composed = [[MADMacDocument alloc] initWithContentsOfURL:[NSURL fileURLWithPath:composedPath]
+																	   ofType:@"com.everydayapps.mad"
+																		error:&error];
+	if (composed == nil) {
+		fprintf(stderr, "FAIL: reviewed export: could not open the composed fixture: %s\n",
+				error.localizedDescription.UTF8String);
+		return 1;
+	}
+	[composed makeWindowControllers];
+	MADMacWindowController *composedWindowController = composed.windowControllers.firstObject;
+	MADMacViewerViewController *composedViewer = composedWindowController.viewerViewController;
+	BOOL composedRefreshSuccess = NO;
+	if (!MADSmokePerformDocumentRefresh(composed, &composedRefreshSuccess, &error) || !composedRefreshSuccess) {
+		fprintf(stderr, "FAIL: reviewed export: the composed refresh failed: %s\n",
+				error.localizedDescription.UTF8String ?: "timed out");
+		return 1;
+	}
+	RptqQuery *rootQuery = composed.rootQuery;
+	RptqQuery *paymentsQuery = nil;
+	for (RptqQuery *candidate in [composed allQueries]) {
+		if ([candidate.name isEqualToString:@"payments"]) { paymentsQuery = candidate; break; }
+	}
+	if (rootQuery == nil || paymentsQuery == nil) {
+		fprintf(stderr, "FAIL: reviewed export: the composed fixture lacks its root or payments node\n");
+		return 1;
+	}
+	MADDataResult *rootResult = [composed resultForQuery:rootQuery];
+	MADDataResult *paymentsResult = [composed resultForQuery:paymentsQuery];
+	if (rootResult == nil || paymentsResult == nil ||
+		rootResult.numberOfRows != 5 || paymentsResult.numberOfRows != 4) {
+		fprintf(stderr, "FAIL: reviewed export: composed results differ (root=%lu payments=%lu)\n",
+				(unsigned long)rootResult.numberOfRows, (unsigned long)paymentsResult.numberOfRows);
+		return 1;
+	}
+	composed.selectedQuery = rootQuery;
+	RptqQuery *capturedRoot = composed.selectedQuery;
+	MADDataResult *capturedRootResult = [composed resultForQuery:capturedRoot];
+	composed.selectedQuery = paymentsQuery;
+	NSString *rootCSVPath = [root stringByAppendingPathComponent:@"root-captured.csv"];
+	error = nil;
+	if (![composedViewer exportReviewedQuery:capturedRoot reviewedResult:capturedRootResult
+									   format:@"csv" toURL:[NSURL fileURLWithPath:rootCSVPath] error:&error]) {
+		fprintf(stderr, "FAIL: reviewed export: the captured root export failed after selection moved to a leaf: %s\n",
+				error.localizedDescription.UTF8String);
+		return 1;
+	}
+	NSString *rootCSV = [NSString stringWithContentsOfFile:rootCSVPath encoding:NSUTF8StringEncoding error:NULL];
+	if (![rootCSV containsString:@"invoice_amount"] ||
+		MADSmokeNonEmptyLineCount(rootCSV) != 1 + rootResult.numberOfRows) {
+		fprintf(stderr, "FAIL: reviewed export: the captured root export followed the leaf selection\n");
+		return 1;
+	}
+	composed.selectedQuery = paymentsQuery;
+	RptqQuery *capturedPayments = composed.selectedQuery;
+	MADDataResult *capturedPaymentsResult = [composed resultForQuery:capturedPayments];
+	composed.selectedQuery = rootQuery;
+	NSString *paymentsCSVPath = [root stringByAppendingPathComponent:@"payments-captured.csv"];
+	error = nil;
+	if (![composedViewer exportReviewedQuery:capturedPayments reviewedResult:capturedPaymentsResult
+									   format:@"csv" toURL:[NSURL fileURLWithPath:paymentsCSVPath] error:&error]) {
+		fprintf(stderr, "FAIL: reviewed export: the captured leaf export failed after selection moved to the root: %s\n",
+				error.localizedDescription.UTF8String);
+		return 1;
+	}
+	NSString *paymentsCSV = [NSString stringWithContentsOfFile:paymentsCSVPath encoding:NSUTF8StringEncoding error:NULL];
+	if ([paymentsCSV containsString:@"invoice_amount"] ||
+		MADSmokeNonEmptyLineCount(paymentsCSV) != 1 + paymentsResult.numberOfRows) {
+		fprintf(stderr, "FAIL: reviewed export: the captured leaf export followed the root selection\n");
+		return 1;
+	}
+
+	[document updateChangeCount:NSChangeCleared];
+	[document close];
+	[composed updateChangeCount:NSChangeCleared];
+	[composed close];
+	[fm removeItemAtPath:root error:NULL];
+	printf("PASS: Reviewed export identity: in-flight and superseded results refused without touching the destination, fresh B exported, CLI and AppKit publications isolated on one document, unavailable source keeps the prior reviewed export, and root/leaf selection captured at panel open\n");
 	return 0;
 }
 
@@ -4936,6 +5351,9 @@ int main(int argc, const char * argv[]) {
 		NSString *salesAppPath = argc >= 2 ? [NSString stringWithUTF8String: argv[1]] : nil;
 		int salesResult = MADSmokeSalesFirstReport(salesAppPath, recoveryRepoRoot);
 		if (salesResult != 0) return salesResult;
+
+		int reviewedExportResult = MADSmokeReviewedExportIdentitySuite(salesAppPath, recoveryRepoRoot);
+		if (reviewedExportResult != 0) return reviewedExportResult;
 
 	return 0;
 }

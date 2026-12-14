@@ -6,6 +6,7 @@
 //
 
 #import "MADMacDocument.h"
+#import <os/log.h>
 #import <MAD/MADDocumentRecoveryStore.h>
 #import <MADFoundation/MADSHA256.h>
 #import "MADMacWindowController.h"
@@ -478,8 +479,86 @@ static BOOL MADMacDocumentURLsAreSameFile(NSURL *left, NSURL *right);
 	[self addWindowController:windowController];
 }
 
+/// The macOS app keeps its own publication in a private subdirectory of the
+/// document's cache namespace once a CLI/serve modern publication occupies the
+/// shared directory (a generation receipt, a format marker, or a retained
+/// generation map).  Without that separation an AppKit refresh would overwrite
+/// the CLI's stable map while leaving its receipt pointing at another generation
+/// (and vice versa).  A legacy shared cache with only the stable map stays in
+/// the shared directory, so `mad result` can still read an AppKit-refreshed
+/// standard report offline.  The app never reads or writes the CLI receipt files.
+static NSURL *MADMacDocumentIsolatedCacheDirectory(MADHeadlessDocument *document) {
+	if (document == nil) return nil;
+	NSURL *shared = document.documentStore.cacheDirectory;
+	if (shared == nil) return nil;
+	NSURL *directory = [shared URLByAppendingPathComponent:@"mac-designer" isDirectory:YES];
+	NSError *error = nil;
+	if (![[NSFileManager defaultManager] createDirectoryAtURL:directory
+										 withIntermediateDirectories:YES
+														  attributes:nil
+															   error:&error]) {
+		os_log_error(OS_LOG_DEFAULT, "Could not create the Mac document cache directory %@: %@",
+			directory.path, error.localizedDescription ?: @"unknown error");
+		return nil;
+	}
+	return directory;
+}
+
+static BOOL MADMacDocumentSharedCacheHasCLIPublication(MADHeadlessDocument *document) {
+	if (document == nil) return NO;
+	NSURL *shared = document.documentStore.cacheDirectory;
+	if (shared == nil) return NO;
+	NSFileManager *fileManager = [NSFileManager defaultManager];
+	for (NSString *marker in @[@"generation.json", @"publication-format.json"]) {
+		if ([fileManager fileExistsAtPath:[shared.path stringByAppendingPathComponent:marker]]) {
+			return YES;
+		}
+	}
+	NSString *stableName = [document.dataTable newFilenameMDCache];
+	NSArray<NSString *> *names = [fileManager contentsOfDirectoryAtPath:shared.path error:NULL] ?: @[];
+	for (NSString *name in names) {
+		if ([name.pathExtension isEqualToString:@"mdcache"] && ![name isEqualToString:stableName]) {
+			return YES;
+		}
+	}
+	return NO;
+}
+
+- (void)configureIsolatedCacheForDocument:(MADHeadlessDocument *)document {
+	if (document == nil) return;
+	// Preserve a result that was already materialized (for example a headless
+	// document handed to the app after a refresh); the next refresh uses the
+	// isolated directory only for fresh publications.
+	if (document.refreshed || document.currentResult != nil || document.nodeResults.count > 0) return;
+	if (!MADMacDocumentSharedCacheHasCLIPublication(document)) return;
+	NSURL *directory = MADMacDocumentIsolatedCacheDirectory(document);
+	if (directory != nil) document.sessionCacheDirectory = directory;
+}
+
+/// Before a refresh publishes, move this session to the private directory if a
+/// CLI/serve modern publication has appeared in the shared cache since the app
+/// opened the document.  The prior reviewed results stay installed so a failed
+/// refresh still leaves them readable and exportable.
+- (void)isolateCacheBeforeRefreshForDocument:(MADHeadlessDocument *)document {
+	if (document == nil) return;
+	if (document.sessionCacheDirectory != nil) return;
+	if (!MADMacDocumentSharedCacheHasCLIPublication(document)) return;
+	NSURL *directory = MADMacDocumentIsolatedCacheDirectory(document);
+	if (directory == nil) return;
+	MADDataResult *priorRoot = document.currentResult;
+	NSDictionary<NSNumber *, MADDataResult *> *priorNodes = [document.nodeResults copy];
+	document.sessionCacheDirectory = directory;
+	if (priorRoot != nil) {
+		[document installResult:priorRoot forQueryIdentifier:0 isRoot:YES error:NULL];
+	}
+	if (priorNodes.count > 0) {
+		[document setNodeResults:priorNodes];
+	}
+}
+
 - (void)adoptHeadlessDocument:(MADHeadlessDocument *)headlessDocument {
 	_headlessDocument = headlessDocument;
+	[self configureIsolatedCacheForDocument: headlessDocument];
 	_selectedQuery = nil;
 	self.hasRefreshSnapshot = NO;
 	if (headlessDocument.fileURL != nil) {
@@ -501,6 +580,7 @@ static BOOL MADMacDocumentURLsAreSameFile(NSURL *left, NSURL *right);
 		return NO;
 	}
 	_headlessDocument = doc;
+	[self configureIsolatedCacheForDocument: doc];
 	_selectedQuery = nil;
 	self.hasRefreshSnapshot = NO;
 	self.sourceDigestAtOpen = MADMacDocumentDigest(url);
@@ -559,6 +639,7 @@ originalContentsURL:(NSURL *) __unused absoluteOriginalContentsURL
 		// recovered working copy that had no original URL yet.  A same-path save is
 		// a no-op in -adoptWorkingSourceURL:.
 		[self.headlessDocument adoptWorkingSourceURL: url];
+		[self configureIsolatedCacheForDocument: self.headlessDocument];
 		if (self.hasRefreshSnapshot) {
 			self.refreshSourceDigest = savedDigest;
 		}
@@ -1045,6 +1126,7 @@ originalContentsURL:(NSURL *) __unused absoluteOriginalContentsURL
 		return;
 	}
 
+	[self isolateCacheBeforeRefreshForDocument:doc];
 	[doc invalidateQueryAndModelCaches];
 	doc.refreshed = NO;
 	NSUInteger refreshQueryRevision = doc.storeContext != nil ? doc.storeContext.queryChangeRevision : 0;
@@ -1170,6 +1252,7 @@ originalContentsURL:(NSURL *) __unused absoluteOriginalContentsURL
 
 - (void)refreshComposedDataWithDocument:(MADHeadlessDocument *)doc
 							completion:(void (^)(BOOL success, NSError * _Nullable error))completion {
+	[self isolateCacheBeforeRefreshForDocument:doc];
 	MADOperationRefreshComposed *refreshOp =
 		[[MADOperationRefreshComposed alloc] initWithDocument:doc];
 	// Each source carries its own credential; no single credential is handed to every
@@ -1264,6 +1347,38 @@ originalContentsURL:(NSURL *) __unused absoluteOriginalContentsURL
 		if (error != NULL) {
 			*error = [NSError errorWithDomain: @"MADMacDocument" code: 22 userInfo: @{
 				NSLocalizedDescriptionKey: NSLocalizedString(@"The selected query has no refreshed result to export.", @"Export refusal when the selected node has no materialized result.") }];
+		}
+		return NO;
+	}
+	return YES;
+}
+
+- (BOOL)isReviewedResult:(nullable MADDataResult *)reviewedResult
+		  currentForQuery:(nullable RptqQuery *)query
+					error:(NSError * _Nullable __autoreleasing *)error {
+	if (![self isResultCurrentForQuery: query error: error]) return NO;
+	MADHeadlessDocument *doc = self.headlessDocument;
+	RptqQuery *node = query ?: self.selectedQuery;
+	if (doc == nil || node == nil) {
+		if (error != NULL) {
+			*error = [NSError errorWithDomain: @"MADMacDocument" code: 22 userInfo: @{
+				NSLocalizedDescriptionKey: NSLocalizedString(@"There is no report result to export.", @"Export refusal when no document or query is selected.") }];
+		}
+		return NO;
+	}
+	if (doc.pendingResult != nil || self.refreshQueue.operationCount > 0) {
+		if (error != NULL) {
+			*error = [NSError errorWithDomain: @"MADMacDocument" code: 22 userInfo: @{
+				NSLocalizedDescriptionKey: NSLocalizedString(@"A refresh is in progress; wait for it to finish and review the new result before exporting.", @"Export refusal when a refresh is still running while the save panel is open.") }];
+		}
+		return NO;
+	}
+	MADDataResult *current = [self resultForQuery: node];
+	if (current == nil || reviewedResult == nil || current != reviewedResult ||
+		![current.identifier isEqualToString: reviewedResult.identifier]) {
+		if (error != NULL) {
+			*error = [NSError errorWithDomain: @"MADMacDocument" code: 22 userInfo: @{
+				NSLocalizedDescriptionKey: NSLocalizedString(@"The result changed while the export panel was open; review the current result before exporting.", @"Export refusal when a refresh or another publisher replaced the reviewed result before the save panel completed.") }];
 		}
 		return NO;
 	}
