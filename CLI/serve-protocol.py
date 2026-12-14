@@ -544,6 +544,66 @@ def main():
         check(not ok(saved_export) and not result(saved_export).get("data"),
               "unsaved stale: an export refuses the invalidated session preview")
 
+        # An edit made before the session has loaded its saved publication must
+        # not be adopted as the loaded rows' definition identity.
+        preload_path = os.path.join(workdir, "preload-stale.mad")
+        shutil.copy(fixture, preload_path)
+        preload_seed = ServeClient(argv, env)
+        try:
+            seed_open = preload_seed.request("open", {"path": preload_path})
+            seed_handle = result(seed_open).get("handle")
+            seed_refresh = preload_seed.request("refresh", {"handle": seed_handle})
+            check(ok(seed_open) and ok(seed_refresh) and result(seed_refresh).get("published") is True,
+                  "preload stale: seed a published cache")
+        finally:
+            preload_seed.close()
+        preload_client = ServeClient(argv, env)
+        try:
+            preload_open = preload_client.request("open", {"path": preload_path})
+            preload_handle = result(preload_open).get("handle")
+            preload_describe = result(preload_client.request("describe", {"handle": preload_handle}))
+            preload_model = result(preload_client.request("query-model", {"handle": preload_handle}))
+            preload_used = {t.get("name") for t in preload_model.get("tables", [])}
+            preload_spare = [t.get("name") for t in preload_describe.get("tables", [])
+                             if t.get("name") not in preload_used]
+            check(ok(preload_open) and len(preload_spare) >= 1,
+                  "preload stale: a freshly opened session still has a spare table")
+            preload_edit = preload_client.request("add-table", {"handle": preload_handle,
+                                                                 "table": preload_spare[0]})
+            preload_info = result(preload_client.request("document-info", {"handle": preload_handle}))
+            preload_read = preload_client.request("node-result", {"handle": preload_handle})
+            preload_export = preload_client.request("export", {"handle": preload_handle, "format": "csv"})
+            check(ok(preload_edit) and preload_info.get("resultStale") is True,
+                  "preload stale: an edit before the first publication load is stale")
+            check(not ok(preload_read) and "refresh" in error_message(preload_read).lower(),
+                  "preload stale: the unloaded publication is refused for the edited definition")
+            check(not ok(preload_export) and not result(preload_export).get("data"),
+                  "preload stale: an export refuses the edited unloaded publication")
+        finally:
+            preload_client.close()
+
+        # Removing the source document makes a served result stale instead of
+        # being treated as an unchanged fingerprint.
+        if os.name != "nt":
+            missing_path = os.path.join(workdir, "missing-source.mad")
+            shutil.copy(fixture, missing_path)
+            missing_client = ServeClient(argv, env)
+            try:
+                missing_open = missing_client.request("open", {"path": missing_path})
+                missing_handle = result(missing_open).get("handle")
+                missing_refresh = missing_client.request("refresh", {"handle": missing_handle})
+                missing_before = result(missing_client.request("document-info", {"handle": missing_handle}))
+                os.remove(missing_path)
+                missing_after = result(missing_client.request("document-info", {"handle": missing_handle}))
+                missing_read = missing_client.request("node-result", {"handle": missing_handle})
+                check(ok(missing_open) and ok(missing_refresh) and missing_before.get("resultStale") is False
+                      and missing_after.get("resultStale") is True,
+                      "missing source: deleting the document makes the result stale")
+                check(not ok(missing_read) and "changed" in error_message(missing_read).lower(),
+                      "missing source: a read refuses a result whose document is gone")
+            finally:
+                missing_client.close()
+
         # Save As moves the session to the file it wrote: a later refresh publishes
         # under the new path, not the original one.
         as_path = os.path.join(workdir, "standard-copy.mad")

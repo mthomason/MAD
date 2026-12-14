@@ -413,6 +413,32 @@ static void MADTestTarAppendEntry(NSMutableData *tar, NSString *name, char type,
 	}
 }
 
+static void MADTestTarAppendEntryWithMode(NSMutableData *tar, NSString *name, char type,
+										  NSData *data, NSString *link, unsigned int mode) {
+	NSMutableData *header = [MADTestTarHeader(name, type, data.length, link) mutableCopy];
+	uint8_t *bytes = header.mutableBytes;
+	snprintf((char *)bytes + 100, 8, "%07o", mode);
+	memset(bytes + 148, ' ', 8);
+	unsigned int checksum = 0;
+	for (size_t index = 0; index < 512; index++) checksum += bytes[index];
+	char checksumText[8];
+	snprintf(checksumText, sizeof(checksumText), "%06o", checksum & 0777777);
+	memcpy(bytes + 148, checksumText, 6);
+	bytes[154] = 0;
+	bytes[155] = ' ';
+	[tar appendData: header];
+	NSUInteger size = data.length;
+	if (size > 0) {
+		[tar appendData: data];
+		NSUInteger padding = (512 - (size % 512)) % 512;
+		if (padding > 0) {
+			uint8_t zeroes[512];
+			memset(zeroes, 0, sizeof(zeroes));
+			[tar appendBytes: zeroes length: padding];
+		}
+	}
+}
+
 static NSData *MADTestTarFinish(NSMutableData *tar) {
 	uint8_t zeroes[1024];
 	memset(zeroes, 0, sizeof(zeroes));
@@ -877,6 +903,60 @@ static void testSavePreservesModeAndRefusesSymlinkDestination(void) {
 	[fileManager removeItemAtURL: container error: NULL];
 }
 
+/// Restrictive directory permissions in a refused archive still clean up staging,
+/// and extracting into an existing root leaves pre-existing directory metadata alone.
+static void testRestrictiveDirectoryCleanupAndPreexistingDirectoryMetadata(void) {
+	NSFileManager *fileManager = [NSFileManager defaultManager];
+	NSURL *container = MADArchiveTemporaryURL(@"modes");
+	[fileManager createDirectoryAtURL: container withIntermediateDirectories: YES attributes: nil error: NULL];
+	NSURL *destination = [container URLByAppendingPathComponent: @"guts" isDirectory: YES];
+	[fileManager createDirectoryAtURL: destination withIntermediateDirectories: YES attributes: nil error: NULL];
+	NSData *previous = MADTestData(@"last usable document");
+	NSString *previousPath = [destination URLByAppendingPathComponent: @"meta.plist"].path;
+	[previous writeToFile: previousPath options: 0 error: NULL];
+
+	NSMutableData *restrictedTar = [NSMutableData data];
+	MADTestTarAppendEntryWithMode(restrictedTar, @"d/", '5', [NSData data], nil, 0555);
+	MADTestTarAppendEntry(restrictedTar, @"d/x", '0', MADTestData(@"value"), nil);
+	MADTestTarAppendEntry(restrictedTar, @"meta.plist", '0', MADTestData(@"replacement"), nil);
+	NSData *restrictedArchive = MADTestVersionedArchive(MADTestBzip2Compress(MADTestTarFinish(restrictedTar)), 1);
+	NSURL *restrictedURL = [container URLByAppendingPathComponent: @"restricted.mad"];
+	[restrictedArchive writeToFile: restrictedURL.path options: 0 error: NULL];
+	MADArchiveManager *restrictedReader = [[MADArchiveManager alloc] initWithFileWrapperURL: destination
+																				archiveURL: restrictedURL];
+	NSError *error = nil;
+	MAD_PASS(![restrictedReader unarchiveWithError: &error], "restrictive archive requirements refusal");
+	MAD_PASS_EQUAL([NSData dataWithContentsOfFile: previousPath], previous,
+				   "restrictive refusal preserves the previous document");
+	MAD_PASS(MADTestLeftoverSiblings(container.path).count == 0,
+			 "restrictive archive cleanup removes the staging tree");
+
+	NSURL *root = [container URLByAppendingPathComponent: @"existing-root" isDirectory: YES];
+	[fileManager createDirectoryAtPath: root.path withIntermediateDirectories: YES attributes: nil error: NULL];
+	NSURL *existingDirectory = [root URLByAppendingPathComponent: @"existing" isDirectory: YES];
+	[fileManager createDirectoryAtPath: existingDirectory.path withIntermediateDirectories: YES attributes: nil error: NULL];
+	NSDate *oldDate = [NSDate dateWithTimeIntervalSince1970: 1000000];
+	[fileManager setAttributes: @{ NSFilePosixPermissions: @(0700), NSFileModificationDate: oldDate }
+				  ofItemAtPath: existingDirectory.path error: NULL];
+	NSMutableData *existingTar = [NSMutableData data];
+	MADTestTarAppendEntryWithMode(existingTar, @"existing/", '5', [NSData data], nil, 0777);
+	NSData *existingArchive = MADTestBzip2Compress(MADTestTarFinish(existingTar));
+	NSURL *existingArchiveURL = [container URLByAppendingPathComponent: @"existing-body.bz2"];
+	[existingArchive writeToFile: existingArchiveURL.path options: 0 error: NULL];
+	char *reason = NULL;
+	int status = mad_extract_root(existingArchiveURL.path.fileSystemRepresentation,
+								  root.path.fileSystemRepresentation, 0, &reason);
+	MAD_PASS(status == 0, "extraction into an existing root succeeds");
+	free(reason);
+	NSDictionary *attributes = [fileManager attributesOfItemAtPath: existingDirectory.path error: NULL];
+	MAD_PASS((([attributes[NSFilePosixPermissions] unsignedShortValue] & 0777) == 0700),
+			 "a pre-existing directory keeps its permission bits");
+	NSInteger oldSeconds = (NSInteger)[oldDate timeIntervalSince1970];
+	NSInteger newSeconds = (NSInteger)[attributes[NSFileModificationDate] timeIntervalSince1970];
+	MAD_PASS(newSeconds == oldSeconds, "a pre-existing directory keeps its modification date");
+	[fileManager removeItemAtURL: container error: NULL];
+}
+
 /// A directory passed as the archive source is refused rather than copied.
 static void testDirectorySourceIsRefused(void) {
 	NSFileManager *fileManager = [NSFileManager defaultManager];
@@ -911,4 +991,5 @@ MAD_TEST_MAIN("MADArchiveManagerTests",
 	MAD_TEST(testFailedSavePreservesPreviousArchiveAndCleansTemporaries),
 	MAD_TEST(testUnicodePathsAndWorkingDirectoryUnchanged),
 	MAD_TEST(testSavePreservesModeAndRefusesSymlinkDestination),
+	MAD_TEST(testRestrictiveDirectoryCleanupAndPreexistingDirectoryMetadata),
 	MAD_TEST(testDirectorySourceIsRefused));

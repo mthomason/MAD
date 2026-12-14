@@ -835,6 +835,12 @@ static void MADCLIServeOpen(NSDictionary *params, NSMutableDictionary <NSNumber 
 	entry.document = cliDocument;
 	entry.sourceURL = url;
 	entry.sourceDigest = MADCLIDocumentFingerprint(url, NULL);
+	entry.definitionDigestAtRefresh = entry.sourceDigest;
+	if (cliDocument.document.storeContext != nil) {
+		entry.definitionRevisionAtRefresh = cliDocument.document.storeContext.changeRevision;
+		entry.queryRevisionAtRefresh = cliDocument.document.storeContext.queryChangeRevision;
+		entry.hasDefinitionRevisionAtRefresh = YES;
+	}
 	entry.transportConfiguration = transportConfiguration;
 	if ([cliDocument.document conformsToProtocol: @protocol(MADDocumentSessionConnectionConfiguration)]) {
 		entry.sessionConnection = [(id <MADDocumentSessionConnectionConfiguration>)cliDocument.document
@@ -1323,11 +1329,15 @@ static BOOL MADCLIServeLoadPublicationIfNeeded(MADCLIServeDocument *entry,
 	} else {
 		[document resetCache];
 	}
-	// The rows just loaded are the saved definition's.
-	entry.definitionDigestAtRefresh = MADCLIDocumentFingerprint(entry.sourceURL, NULL);
-	entry.definitionRevisionAtRefresh = document.storeContext.changeRevision;
-	entry.queryRevisionAtRefresh = document.storeContext.queryChangeRevision;
-	entry.hasDefinitionRevisionAtRefresh = YES;
+	// The rows just loaded are the saved definition's.  Keep the definition
+	// baseline captured when the session opened: an edit before the first load
+	// must not be adopted as the loaded rows' identity.
+	if (!entry.hasDefinitionRevisionAtRefresh) {
+		entry.definitionDigestAtRefresh = MADCLIDocumentFingerprint(entry.sourceURL, NULL);
+		entry.definitionRevisionAtRefresh = document.storeContext.changeRevision;
+		entry.queryRevisionAtRefresh = document.storeContext.queryChangeRevision;
+		entry.hasDefinitionRevisionAtRefresh = YES;
+	}
 	if (manifestOut != NULL) *manifestOut = manifest;
 	return YES;
 }
@@ -1338,8 +1348,6 @@ static BOOL MADCLIServeLoadPublicationIfNeeded(MADCLIServeDocument *entry,
 /// presented as the current definition's rows.
 static BOOL MADCLIServeResultIsCurrent(MADCLIServeDocument *entry, NSError **error) {
 	id <MADDocumentDataProtocol> document = entry.document.document;
-	BOOL hasRows = document.currentResult != nil || document.nodeResults.count > 0;
-	if (!hasRows) return YES;
 	if (entry.sessionResultStale) {
 		if (error) *error = MADQLErrorMake(MADQLErrorInput, @"E_STALE",
 			@"This result was invalidated by a later save or refresh; refresh it before reading or exporting.",
@@ -1356,7 +1364,7 @@ static BOOL MADCLIServeResultIsCurrent(MADCLIServeDocument *entry, NSError **err
 	}
 	if (entry.definitionDigestAtRefresh.length > 0) {
 		NSString *current = MADCLIDocumentFingerprint(entry.sourceURL, NULL);
-		if (current != nil && ![current isEqualToString: entry.definitionDigestAtRefresh]) {
+		if (current == nil || ![current isEqualToString: entry.definitionDigestAtRefresh]) {
 			if (error) *error = MADQLErrorMake(MADQLErrorInput, @"E_STALE",
 				@"The saved document changed after this result was computed; refresh it.",
 				@"result", nil, nil);
@@ -1395,6 +1403,11 @@ static void MADCLIServeNodeResult(NSDictionary *params, NSMutableDictionary <NSN
 	RptqQuery *query = MADCLIServeResolveLayoutQuery(document, params, &error);
 	if (query == nil) {
 		MADCLIServeWriteError(requestID, MADCLIExitUsage, MADCLIDescriptionForError(error));
+		return;
+	}
+	NSError *currentError = nil;
+	if (!MADCLIServeResultIsCurrent(entry, &currentError)) {
+		MADCLIServeWriteError(requestID, MADCLIExitQueryFailed, MADCLIDescriptionForError(currentError));
 		return;
 	}
 	NSDictionary *manifest = nil;
@@ -2691,9 +2704,13 @@ static void MADCLIServeDocumentInfo(NSDictionary *params, NSMutableDictionary <N
 	// later edit -- or before a save that changed the definition -- is stale;
 	// neither may be presented as the saved document's publication.
 	BOOL hasResult = document.currentResult != nil || document.nodeResults.count > 0;
+	NSURL *stableMap = [document urlDataTableCache];
+	BOOL hasPublishedCache = (stableMap.path.length > 0 &&
+		[[NSFileManager defaultManager] fileExistsAtPath: stableMap.path]) ||
+		MADCLICacheHasRetainedModernGeneration(document);
 	info[@"dirty"] = document.storeContext.hasChanges ? @YES : @NO;
 	info[@"sessionResult"] = entry.sessionCacheURL != nil ? @YES : @NO;
-	info[@"resultStale"] = (hasResult &&
+	info[@"resultStale"] = ((hasResult || hasPublishedCache) &&
 		!MADCLIServeResultIsCurrent(entry, NULL)) ? @YES : @NO;
 	info[@"recovery"] = MADCLIServeRecoveryInfo(entry);
 	MADCLIServeWriteResult(requestID, info);

@@ -671,13 +671,14 @@ static BOOL MADocumentURLsReferToSamePath(NSURL *left, NSURL *right) {
 }
 
 // UIDocument's fileURL is readonly and stays on the URL the document was opened
-// from even after a Save As.  Its autosave/overwrite machinery therefore keeps
-// naming the original URL; redirect that request to the saved-as target while
-// still honoring an explicit request for a different destination.
-- (NSURL *)resolvedSaveTargetForRequestedURL:(NSURL *)requestedURL {
+// from even after a Save As.  An internal overwrite request naming the stale
+// original URL is redirected to the saved-as target; an explicit destination
+// (including a deliberate Save As back to the original) is honored.
+- (NSURL *)resolvedSaveTargetForRequestedURL:(NSURL *)requestedURL
+								   operation:(UIDocumentSaveOperation)operation {
 	NSURL *savedTarget = self.saveTargetURL;
 	if (requestedURL == nil) return savedTarget ?: self.fileURL;
-	if (savedTarget != nil && self.fileURL != nil &&
+	if (operation == UIDocumentSaveForOverwriting && savedTarget != nil && self.fileURL != nil &&
 		!MADocumentURLsReferToSamePath(savedTarget, self.fileURL) &&
 		MADocumentURLsReferToSamePath(requestedURL, self.fileURL)) {
 		return savedTarget;
@@ -687,19 +688,19 @@ static BOOL MADocumentURLsReferToSamePath(NSURL *left, NSURL *right) {
 
 - (BOOL)writeContents:(id)__unused contents
 			  toURL:(NSURL *)absoluteURL
-	forSaveOperation:(UIDocumentSaveOperation)__unused saveOperation
+	forSaveOperation:(UIDocumentSaveOperation)saveOperation
  originalContentsURL:(NSURL *)__unused absoluteOriginalContentsURL
 			   error:(NSError * __autoreleasing *)outError {
-	NSURL *target = [self resolvedSaveTargetForRequestedURL:absoluteURL];
+	NSURL *target = [self resolvedSaveTargetForRequestedURL:absoluteURL operation:saveOperation];
 	return [self writeStoreAndArchiveToURL:target error:outError];
 }
 
 - (BOOL)writeContents:(id)__unused contents
 		andAttributes:(NSDictionary *)__unused additionalFileAttributes
 		  safelyToURL:(NSURL *)url
-	 forSaveOperation:(UIDocumentSaveOperation)__unused saveOperation
+	 forSaveOperation:(UIDocumentSaveOperation)saveOperation
 				error:(NSError * __autoreleasing *)outError {
-	NSURL *target = [self resolvedSaveTargetForRequestedURL:url];
+	NSURL *target = [self resolvedSaveTargetForRequestedURL:url operation:saveOperation];
 	return [self writeStoreAndArchiveToURL:target error:outError];
 }
 
@@ -708,7 +709,7 @@ static BOOL MADocumentURLsReferToSamePath(NSURL *left, NSURL *right) {
 - (void)saveToURL:(NSURL *)url
  forSaveOperation:(UIDocumentSaveOperation)__unused saveOperation
 completionHandler:(void (^ __nullable)(BOOL))completionHandler {
-	NSURL *target = [self resolvedSaveTargetForRequestedURL:url];
+	NSURL *target = url ?: (self.saveTargetURL ?: self.fileURL);
 	BOOL success = [self writeStoreAndArchiveToURL:target error:NULL];
 	if (success) {
 		self.saveTargetURL = target;
@@ -818,6 +819,7 @@ completionHandler:(void (^ __nullable)(BOOL))completionHandler {
 		// target on the next use.  The cache/publication namespace follows the new
 		// document identity; a result from the old identity is not published under
 		// it (and a cache at the destination may belong to the previous file there).
+		[self discardPendingResult];
 		self.database = nil;
 		[self resetMainQuery];
 		[self.dataTable closeConnections];
@@ -827,7 +829,6 @@ completionHandler:(void (^ __nullable)(BOOL))completionHandler {
 		self.urlDataTableCache = [self newUrlCacheForFilename:[datatable newFilenameMDCache]];
 		self.dataTable = datatable;
 		self.currentResult = nil;
-		self.pendingResult = nil;
 		self.nodeResults = nil;
 		self.suppressCacheLoad = YES;
 	}
@@ -901,13 +902,18 @@ completionHandler:(void (^ __nullable)(BOOL))completionHandler {
 }
 
 - (void)autosaveWithCompletionHandler:(void (^ __nullable)(BOOL success))completion {
-
-	if (self.isAutosaveEnabled) {
-		[super autosaveWithCompletionHandler:completion];
-	} else {
-		completion(NO);
+	if (!self.isAutosaveEnabled) {
+		if (completion != nil) completion(NO);
+		return;
 	}
-	
+	// UIDocument's own autosave targets its readonly fileURL, which stays on the
+	// original after Save As.  Save explicitly to the document's current target.
+	NSURL *target = self.saveTargetURL ?: self.fileURL;
+	if (target == nil) {
+		if (completion != nil) completion(NO);
+		return;
+	}
+	[self saveToURL:target forSaveOperation:UIDocumentSaveForOverwriting completionHandler:completion];
 }
 
 #pragma mark -

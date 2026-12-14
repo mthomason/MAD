@@ -419,6 +419,10 @@ static NSURL *MADHeadlessDocumentGutsURL(NSURL *documentURL) {
 	_dataTable = table;
 	_currentResult = nil;
 	_nodeResults = nil;
+	_database = nil;
+	_mainQuery = nil;
+	_activeDocumentModel = nil;
+	_refreshed = NO;
 	_suppressCacheLoad = YES;
 }
 

@@ -689,6 +689,7 @@ static int MADArchiveExtractRootBody(const char *sourceC, const char *rootC,
 		}
 
 		NSDictionary *existing = [manager attributesOfItemAtPath: targetPath error: NULL];
+		BOOL createdByExtraction = (existing == nil) || [createdDirectories containsObject: targetPath];
 		if (S_ISDIR(fileType)) {
 			if (existing != nil) {
 				NSString *type = existing[NSFileType];
@@ -703,11 +704,13 @@ static int MADArchiveExtractRootBody(const char *sourceC, const char *rootC,
 			} else if (!MADArchiveCreateDirectoriesBelow(rootPath, targetPath, createdDirectories, &failureReason)) {
 				break;
 			}
-			[directoryAttributes addObject: @{
-				@"path": targetPath,
-				@"date": MADArchiveEntryDate(entry),
-				@"permissions": @(archive_entry_perm(entry) & 0777),
-			}];
+			if (createdByExtraction) {
+				[directoryAttributes addObject: @{
+					@"path": targetPath,
+					@"date": MADArchiveEntryDate(entry),
+					@"permissions": @(archive_entry_perm(entry) & 0777),
+				}];
+			}
 		} else {
 			if (existing != nil) {
 				failureReason = [NSString stringWithFormat: @"An archive file collides with existing content: %@", targetPath];

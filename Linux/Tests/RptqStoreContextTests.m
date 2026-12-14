@@ -517,6 +517,35 @@ static void testChangeRevisionTracksEditsAndSurvivesSave(void) {
 	removeTempDirectory(directory);
 }
 
+static void testQueryChangeRevisionTracksQueryEdgesNotLayout(void) {
+	NSURL *directory = makeTempDirectory();
+	RptqStoreContext *context = openContextAtPath(directory, @"query-revision.sqlite");
+	MAD_PASS([context loadAllWithError:NULL], "the context loads");
+
+	RptqObject *document = [context insertObjectForEntity:@"RptqDocument" identifier:1];
+	RptqObject *q1 = [context insertObjectForEntity:@"RptqQuery" identifier:10];
+	RptqObject *q2 = [context insertObjectForEntity:@"RptqQuery" identifier:11];
+	RptqObject *section = [context insertObjectForEntity:@"RptqDocumentSection" identifier:20];
+	RptqObject *database = [context insertObjectForEntity:@"RptqDatabase" identifier:30];
+
+	NSUInteger beforeLayout = context.queryChangeRevision;
+	[section setValue:q1 forKey:@"ownerQuery"];
+	MAD_PASS(context.queryChangeRevision == beforeLayout,
+			 "a layout-only ownerQuery relationship does not advance the query revision");
+
+	NSUInteger beforeRoot = context.queryChangeRevision;
+	[document setValue:q2 forKey:@"rootQuery"];
+	MAD_PASS(context.queryChangeRevision > beforeRoot,
+			 "setting the document root query advances the query revision");
+
+	NSUInteger beforeDatabases = context.queryChangeRevision;
+	[document setValue:[NSSet setWithObject:database] forKey:@"hasDatabaseSchemas"];
+	MAD_PASS(context.queryChangeRevision > beforeDatabases,
+			 "setting the document database set advances the query revision");
+
+	removeTempDirectory(directory);
+}
+
 static void testSettingTheSameValueDoesNotDirtyTheRow(void) {
 	NSURL *directory = makeTempDirectory();
 	RptqStoreContext *context = savedContextAtPath(directory, @"same-value.sqlite");
@@ -1856,6 +1885,7 @@ MAD_TEST_MAIN("RptqStoreContextTests",
 	MAD_TEST(testOwnerEntityInsertStillMintsPastItsTableMaximum),
 	MAD_TEST(testHasChangesTracksInsertEditAndSave),
 	MAD_TEST(testChangeRevisionTracksEditsAndSurvivesSave),
+	MAD_TEST(testQueryChangeRevisionTracksQueryEdgesNotLayout),
 	MAD_TEST(testSettingTheSameValueDoesNotDirtyTheRow),
 	MAD_TEST(testACleanSaveLeavesTheStoreFileUntouched),
 	MAD_TEST(testOnePropertyChangeWritesOnlyThatRow),

@@ -103,6 +103,10 @@ static BOOL MADStoreEntityAffectsQueryResults(NSString *entity) {
 /// Relationships that attach layout to a query object do not change the rows the
 /// query produces; edits to them must not invalidate a materialized query result.
 static BOOL MADStoreRelationshipChangeAffectsQueryResults(NSString *ownerEntity, NSString *relationship) {
+	if ([ownerEntity isEqualToString: @"RptqDocument"]) {
+		return [relationship isEqualToString: @"rootQuery"] ||
+			[relationship isEqualToString: @"hasDatabaseSchemas"];
+	}
 	if (!MADStoreEntityAffectsQueryResults(ownerEntity)) return NO;
 	if ([ownerEntity isEqualToString: @"RptqQuery"] && [relationship isEqualToString: @"hasLayoutSections"]) return NO;
 	if ([ownerEntity isEqualToString: @"RptqQueryField"] &&

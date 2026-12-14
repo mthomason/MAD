@@ -1047,6 +1047,8 @@ originalContentsURL:(NSURL *) __unused absoluteOriginalContentsURL
 
 	[doc invalidateQueryAndModelCaches];
 	doc.refreshed = NO;
+	NSUInteger refreshQueryRevision = doc.storeContext != nil ? doc.storeContext.queryChangeRevision : 0;
+	NSString *refreshDigest = self.fileURL != nil ? MADMacDocumentDigest(self.fileURL) : nil;
 
 	// A composed document (one with an explicit root) refreshes through the engine's
 	// multi-source coordinator, and only after every credential-taking source has a
@@ -1145,8 +1147,10 @@ originalContentsURL:(NSURL *) __unused absoluteOriginalContentsURL
 										  code:3
 									  userInfo:@{ NSLocalizedDescriptionKey: NSLocalizedString(@"Could not refresh report data. Check the query and database connection settings.", @"Error: the report refresh failed with no more specific reason.") }];
 			}
-			if (ok) {
-				[strongSelf captureRefreshSnapshotForDocument: doc];
+			if (ok && doc.storeContext != nil) {
+				strongSelf.refreshQueryChangeRevision = refreshQueryRevision;
+				strongSelf.refreshSourceDigest = refreshDigest;
+				strongSelf.hasRefreshSnapshot = YES;
 			}
 			[[NSNotificationCenter defaultCenter] postNotificationName:MADMacDocumentDidRefreshNotification
 																object:strongSelf];
@@ -1174,6 +1178,8 @@ originalContentsURL:(NSURL *) __unused absoluteOriginalContentsURL
 	// carry different credentials; the connection-string map stays for older callers.
 	refreshOp.credentialsByQueryIdentifier = [self resolvedCredentialsByQueryIdentifierForSources];
 	refreshOp.credentialsByConnectionString = [self resolvedCredentialsByConnectionStringForSources];
+	NSUInteger refreshQueryRevision = doc.storeContext != nil ? doc.storeContext.queryChangeRevision : 0;
+	NSString *refreshDigest = self.fileURL != nil ? MADMacDocumentDigest(self.fileURL) : nil;
 
 	__weak typeof(self) weakSelf = self;
 	__weak MADOperationRefreshComposed *weakRefreshOp = refreshOp;
@@ -1191,8 +1197,10 @@ originalContentsURL:(NSURL *) __unused absoluteOriginalContentsURL
 										  code:3
 									  userInfo:@{ NSLocalizedDescriptionKey: NSLocalizedString(@"Could not refresh report data. Check the query and database connection settings.", @"Error: the report refresh failed with no more specific reason.") }];
 			}
-			if (ok) {
-				[strongSelf captureRefreshSnapshotForDocument: doc];
+			if (ok && doc.storeContext != nil) {
+				strongSelf.refreshQueryChangeRevision = refreshQueryRevision;
+				strongSelf.refreshSourceDigest = refreshDigest;
+				strongSelf.hasRefreshSnapshot = YES;
 			}
 			[[NSNotificationCenter defaultCenter] postNotificationName:MADMacDocumentDidRefreshNotification
 																object:strongSelf];

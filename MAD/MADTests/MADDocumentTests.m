@@ -650,18 +650,28 @@
 	XCTAssertEqualObjects([NSData dataWithContentsOfURL:originalURL], originalBytes,
 						  @"Save As must not modify the original document");
 
-	// UIDocument's own fileURL remains the original after Save As; an overwrite
-	// request naming it (as autosave does) must resolve to the saved destination.
+	// UIDocument's own fileURL remains the original after Save As; autosave must
+	// resolve to the saved destination rather than overwrite the original.
 	model.papersize = MTPaperTypeLegal;
-	__block BOOL overwrote = NO;
-	[writer saveToURL:originalURL
-	 forSaveOperation:UIDocumentSaveForOverwriting
-	completionHandler:^(BOOL success) { overwrote = success; }];
-	XCTAssertTrue(overwrote, @"the later overwrite save completed");
+	[writer updateChangeCount:UIDocumentChangeDone];
+	__block BOOL autosaved = NO;
+	[writer autosaveWithCompletionHandler:^(BOOL success) { autosaved = success; }];
+	XCTAssertTrue(autosaved, @"the later autosave completed");
 	XCTAssertEqualObjects([NSData dataWithContentsOfURL:originalURL], originalBytes,
-						  @"a later autosave must not overwrite the original document");
+						  @"autosave after Save As must not overwrite the original document");
 	NSData *destinationBytes = [NSData dataWithContentsOfURL:destinationURL];
 	XCTAssertGreaterThan(destinationBytes.length, (NSUInteger)0);
+
+	// An explicit Save As back to the original URL is honored, not redirected.
+	model.papersize = MTPaperTypeLetter;
+	__block BOOL savedBack = NO;
+	[writer saveToURL:originalURL
+	 forSaveOperation:UIDocumentSaveForCreating
+	completionHandler:^(BOOL success) { savedBack = success; }];
+	XCTAssertTrue(savedBack, @"the explicit Save As back to the original completed");
+	NSData *originalAfterSaveBack = [NSData dataWithContentsOfURL:originalURL];
+	XCTAssertFalse([originalAfterSaveBack isEqualToData:originalBytes],
+				   @"the explicit Save As wrote the requested original destination");
 	[writer closeWithCompletionHandler:nil];
 	writer = nil;
 	context = nil;
@@ -670,9 +680,17 @@
 	XCTAssertTrue([reopened readFromURL:destinationURL error:&error],
 				  @"the Save As destination reopens: %@", error);
 	XCTAssertEqual(reopened.activeDocumentModel.papersize, MTPaperTypeLegal,
-				   @"the later edit reached the saved-as destination");
+				   @"the autosaved edit reached the saved-as destination");
 	[reopened closeWithCompletionHandler:nil];
 	reopened = nil;
+
+	MADocument *reopenedOriginal = [[MADocument alloc] initWithFileURL:originalURL];
+	XCTAssertTrue([reopenedOriginal readFromURL:originalURL error:&error],
+				  @"the original reopens after an explicit Save As back to it: %@", error);
+	XCTAssertEqual(reopenedOriginal.activeDocumentModel.papersize, MTPaperTypeLetter,
+				   @"the explicit Save As back to the original wrote that destination");
+	[reopenedOriginal closeWithCompletionHandler:nil];
+	reopenedOriginal = nil;
 
 	[fileManager removeItemAtURL:directory error:NULL];
 }

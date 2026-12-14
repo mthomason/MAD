@@ -12,6 +12,7 @@
 #import <string.h>
 #import <errno.h>
 #import <locale.h>
+#include <sys/stat.h>
 #ifndef LC_CTYPE_MASK
 #define LC_CTYPE_MASK (1 << LC_CTYPE)
 #endif
@@ -362,6 +363,10 @@ static BOOL MADWriteLegacyWrapper(NSFileWrapper *wrapper, NSString *directoryPat
 				return NO;
 			}
 			if (!MADWriteLegacyWrapper(child, directoryPath, relative, seen, error)) return NO;
+		} else if (child.isSymbolicLink || !child.isRegularFile) {
+			MADArchiveAssignError(error, MADArchiveErrorUnsupportedContent,
+				[NSString stringWithFormat: @"The legacy document member '%@' is not a regular file or directory.", relative], nil);
+			return NO;
 		} else {
 			NSData *contents = child.regularFileContents;
 			if (contents == nil) {
@@ -451,6 +456,28 @@ static BOOL MADReplaceDirectory(NSString *stagingPath, NSString *destinationPath
 	return MADMovePath(stagingPath, destinationPath, error);
 }
 
+#if !defined(_WIN32)
+static void MADMakeTreeRemovable(NSString *path) {
+	NSFileManager *manager = [NSFileManager defaultManager];
+	NSDictionary *attributes = [manager attributesOfItemAtPath: path error: NULL];
+	if (attributes == nil) return;
+	chmod(path.fileSystemRepresentation, 0700);
+	if ([attributes[NSFileType] isEqualToString: NSFileTypeDirectory]) {
+		for (NSString *child in [manager contentsOfDirectoryAtPath: path error: NULL]) {
+			MADMakeTreeRemovable([path stringByAppendingPathComponent: child]);
+		}
+	}
+}
+#endif
+
+static void MADRemoveStagingTree(NSString *path) {
+	if (path == nil) return;
+#if !defined(_WIN32)
+	MADMakeTreeRemovable(path);
+#endif
+	[[NSFileManager defaultManager] removeItemAtPath: path error: NULL];
+}
+
 static BOOL MADUnarchiveIntoDestination(NSString *archivePath, long long headerOffset,
 										BOOL hasHeader, BOOL requiresRequirements,
 										NSString *destinationPath,
@@ -486,7 +513,7 @@ static BOOL MADUnarchiveIntoDestination(NSString *archivePath, long long headerO
 			@"the archive is not a readable bzip2 tar stream";
 		free(rootC);
 		rootC = NULL;
-		[manager removeItemAtPath: stagingPath error: NULL];
+		MADRemoveStagingTree(stagingPath);
 		stagingPath = nil;
 		NSError *stageError = nil;
 		if (!MADMakeStagingDirectory(parent, &stagingPath, &stageError)) {
@@ -517,7 +544,7 @@ static BOOL MADUnarchiveIntoDestination(NSString *archivePath, long long headerO
 	free(rootC);
 
 	if (!extracted) {
-		if (stagingPath != nil) [manager removeItemAtPath: stagingPath error: NULL];
+		if (stagingPath != nil) MADRemoveStagingTree(stagingPath);
 		MADRemoveCreatedDirectories(createdParents);
 		MADArchiveAssignError(error, MADArchiveErrorInvalidArchive,
 			failureMessage ?: @"The document archive could not be read.", nil);
@@ -527,7 +554,7 @@ static BOOL MADUnarchiveIntoDestination(NSString *archivePath, long long headerO
 	if (requiresRequirements) {
 		NSError *requirementsError = nil;
 		if (!MADCheckRequirementsAtPath(stagingPath, &requirementsError)) {
-			[manager removeItemAtPath: stagingPath error: NULL];
+			MADRemoveStagingTree(stagingPath);
 			MADRemoveCreatedDirectories(createdParents);
 			if (error != NULL) {
 				*error = requirementsError ?: [NSError errorWithDomain: MADFileFormatErrorDomain
@@ -541,7 +568,7 @@ static BOOL MADUnarchiveIntoDestination(NSString *archivePath, long long headerO
 
 	NSError *installError = nil;
 	if (!MADReplaceDirectory(stagingPath, destinationPath, &installError)) {
-		[manager removeItemAtPath: stagingPath error: NULL];
+		MADRemoveStagingTree(stagingPath);
 		MADRemoveCreatedDirectories(createdParents);
 		if (error != NULL) {
 			*error = installError ?: [NSError errorWithDomain: MADArchiveErrorDomain
