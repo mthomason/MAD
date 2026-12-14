@@ -305,13 +305,13 @@ public sealed class DocumentStatusPresentationTests : IDisposable
 
                         // A failed open while a document is already open must keep
                         // the prior document and recent list, and surface the failure.
-                        string preservedName = viewModel.Document.FileName;
+                        string preservedPath = viewModel.Document.FilePath!;
                         int recentBefore = viewModel.RecentFiles.Count;
                         Assert.False(await viewModel.OpenPathAsync(
                             Path.Combine(_workRoot, "missing-next-report.mad")));
                         window.UpdateLayout();
                         Assert.True(viewModel.Document.HasDocument);
-                        Assert.Equal(preservedName, viewModel.Document.FileName);
+                        Assert.Equal(preservedPath, viewModel.Document.FilePath);
                         Assert.Equal(recentBefore, viewModel.RecentFiles.Count);
                         Assert.True(viewModel.Document.HasError);
                         TextBlock failedOpenError = FindDescendants<TextBlock>(window).Single(t =>
@@ -412,7 +412,7 @@ public sealed class DocumentStatusPresentationTests : IDisposable
                         // returns the same error to the toolbar; turning it back on
                         // restores the alert and suppresses only the duplicate line.
                         enabled = false;
-                        viewModel.NotifyAutomaticSavePreferenceChanged();
+                        viewModel.Document.NotifyAutomaticSavePreferenceChanged();
                         window.UpdateLayout();
                         Assert.Equal(Visibility.Collapsed, saveAlert.Visibility);
                         Assert.True(toolbarError.IsVisible);
@@ -420,7 +420,7 @@ public sealed class DocumentStatusPresentationTests : IDisposable
                         Assert.Equal(Localizer.Get("Document.AutoSave.Off"),
                             AutomationProperties.GetItemStatus(menuSave));
                         enabled = true;
-                        viewModel.NotifyAutomaticSavePreferenceChanged();
+                        viewModel.Document.NotifyAutomaticSavePreferenceChanged();
                         window.UpdateLayout();
                         Assert.Equal(Visibility.Visible, saveAlert.Visibility);
                         Assert.False(toolbarError.IsVisible);
