@@ -298,7 +298,7 @@ dotnet run --project .\Windows\App\Mad.Designer.Windows\Mad.Designer.Windows.csp
 
 **スモークテスト。** `Windows/App/Mad.Designer.Windows.Tests/SmokeTests.cs`は`MADMacSmokeTest.m`のビューモデル／サービスレベルの対応物で、ピクセルテストではありません。
 
-1. **London。** `CLI/Fixtures/London.portable.mad`を開き、76行（5ページ）をリフレッシュし、Viewer自身のパスを通じてHTML Page、HTML Flow、CSV、JSON Data、JSON Full Report、Plain Textをエクスポートします。各ファイルのバイト数とSHA-256は`Linux/README.md`のMac/Linuxピン（`html` `285541ed…`、`html-flow` `0565204a…`、`csv` `773f6215…`、`json` `569c6ee2…`、`json-report` `9d01d0da…`、`text` `7dcee96c…`）に対してアサートされます。
+1. **London。** `CLI/Fixtures/London.portable.mad`を開き、76行（5ページ）をリフレッシュし、Viewer自身のパスを通じてHTML Page、HTML Flow、CSV、JSON Data、JSON Full Report、Plain Textをエクスポートします。各ファイルのバイト数とSHA-256は`Linux/README.md`のMac/Linuxピン（`html` `02162afe…`、`html-flow` `6fb696dc…`、`csv` `773f6215…`、`json` `569c6ee2…`、`json-report` `7f00e0f2…`、`text` `7dcee96c…`）に対してアサートされます。
 2. **新しいドキュメント。** `chinook.sqlite3`から`.mad`を作成し、MacのSQLステートメント（`SELECT Customer.FirstName, Customer.LastName, Customer.City FROM Customer WHERE Customer.Country = 'United Kingdom';`）を適用し、静的ラベル、`LastName`にバインドされたデータフィールド、レポートスコープのCOUNT集計を追加し、リフレッシュし、利用可能なすべてのフォーマットをエクスポートしてJSON行数とHTMLページ数をチェックします。
 
 Viewerは両方のテストでエンジンのパスエクスポートを通じてPDFをエクスポートし、スモークテストはテキストとして読むのではなく`%PDF-`シグネチャをチェックします。スイートはアプリの他のテストとともにヘッドレスで実行されます。`Windows/README.md`を参照してください。

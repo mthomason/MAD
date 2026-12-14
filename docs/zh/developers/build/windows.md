@@ -637,8 +637,8 @@ About Overview 以每种语言中“翻译为机器辅助且可能包含错误�
    页），然后通过 Viewer 自身路径导出 HTML Page、HTML Flow、CSV、JSON Data、JSON Full Report 和
    Plain Text。每个文件的字节数和 SHA-256
    都按 `Linux/README.md` 中的 Mac/Linux 锁定断言（`html`
-   `285541ed…`、`html-flow` `0565204a…`、`csv` `773f6215…`、`json` `569c6ee2…`、
-   `json-report` `9d01d0da…`、`text` `7dcee96c…`）。
+   `02162afe…`、`html-flow` `6fb696dc…`、`csv` `773f6215…`、`json` `569c6ee2…`、
+   `json-report` `7f00e0f2…`、`text` `7dcee96c…`）。
 2. **新文档。** 从 `chinook.sqlite3` 创建 `.mad`，应用 Mac 的
    SQL 语句（`SELECT Customer.FirstName, Customer.LastName, Customer.City
    FROM Customer WHERE Customer.Country = 'United Kingdom';`），添加一个静态

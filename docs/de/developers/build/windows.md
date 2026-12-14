@@ -295,7 +295,7 @@ Die Übersetzungen verwenden `Localizable.xcstrings` des Macs wieder, wo die eng
 
 **Der Smoke-Test.** `Windows/App/Mad.Designer.Windows.Tests/SmokeTests.cs` ist das Pendant auf View-Modell-/Service-Ebene zu `MADMacSmokeTest.m`, kein Pixeltest:
 
-1. **London.** `CLI/Fixtures/London.portable.mad` öffnen, 76 Zeilen (5 Seiten) aktualisieren und dann HTML Page, HTML Flow, CSV, JSON Data, JSON Full Report und Plain Text über den eigenen Pfad des Viewers exportieren. Die Bytezahl und SHA-256 jeder Datei werden gegen die Mac-/Linux-Pins in `Linux/README.md` geprüft (`html` `285541ed…`, `html-flow` `0565204a…`, `csv` `773f6215…`, `json` `569c6ee2…`, `json-report` `9d01d0da…`, `text` `7dcee96c…`).
+1. **London.** `CLI/Fixtures/London.portable.mad` öffnen, 76 Zeilen (5 Seiten) aktualisieren und dann HTML Page, HTML Flow, CSV, JSON Data, JSON Full Report und Plain Text über den eigenen Pfad des Viewers exportieren. Die Bytezahl und SHA-256 jeder Datei werden gegen die Mac-/Linux-Pins in `Linux/README.md` geprüft (`html` `02162afe…`, `html-flow` `6fb696dc…`, `csv` `773f6215…`, `json` `569c6ee2…`, `json-report` `7f00e0f2…`, `text` `7dcee96c…`).
 2. **Ein neues Dokument.** Ein `.mad` aus `chinook.sqlite3` erstellen, die SQL-Anweisung des Macs anwenden (`SELECT Customer.FirstName, Customer.LastName, Customer.City
    FROM Customer WHERE Customer.Country = 'United Kingdom';`), eine statische Beschriftung, ein an `LastName` gebundenes Datenfeld und ein COUNT-Aggregat auf Berichtsebene hinzufügen, aktualisieren und dann jedes verfügbare Format exportieren und die JSON-Zeilenzahl und die HTML-Seitenzahl prüfen.
 

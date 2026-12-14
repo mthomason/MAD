@@ -201,8 +201,8 @@ mad write     CLI\Fixtures\London.portable.mad --out copy.mad --reproducible
 ```
 
 The export digests are byte-identical to the Mac/Linux pins in `Linux/README.md`
-(json `569c6ee2…`, csv `773f6215…`, text `7dcee96c…`, html `285541ed…`,
-html-flow `0565204a…`, json-report `9d01d0da…`), and `write --reproducible`
+(json `569c6ee2…`, csv `773f6215…`, text `7dcee96c…`, html `02162afe…`,
+html-flow `6fb696dc…`, json-report `7f00e0f2…`), and `write --reproducible`
 writes the same 16261-byte document the Mac and Linux write
 (`09815b24e91e03b6e526008f7c2700074fed10679771b9e1ee4609e54a1192f5`).
 `export` refreshes the document itself and rewrites the row cache; repeated

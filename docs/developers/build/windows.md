@@ -710,8 +710,8 @@ test:
    pages), then export HTML Page, HTML Flow, CSV, JSON Data, JSON Full Report and
    Plain Text through the Viewer's own path. Each file's byte count and SHA-256
    are asserted against the Mac/Linux pins in `Linux/README.md` (`html`
-   `285541ed…`, `html-flow` `0565204a…`, `csv` `773f6215…`, `json` `569c6ee2…`,
-   `json-report` `9d01d0da…`, `text` `7dcee96c…`).
+   `02162afe…`, `html-flow` `6fb696dc…`, `csv` `773f6215…`, `json` `569c6ee2…`,
+   `json-report` `7f00e0f2…`, `text` `7dcee96c…`).
 2. **A new document.** Create a `.mad` from `chinook.sqlite3`, apply the Mac's
    SQL statement (`SELECT Customer.FirstName, Customer.LastName, Customer.City
    FROM Customer WHERE Customer.Country = 'United Kingdom';`), add a static

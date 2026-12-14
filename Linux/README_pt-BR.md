@@ -303,9 +303,9 @@ A camada de renderização foi desacoplada da Apple por meio do protocolo `MADDo
 
 | formato | bytes | sha256 (idêntico em ambas as plataformas) |
 |---|---|---|
-| `json-report` | 118.109 | `9d01d0daabbb5e38921c0bfbed083b288031c9340e9a4af81679d03b691ce94c` |
-| `html` | 62.007 | `285541ed59333e0e55b8c7fe5619e4b64dde7aaf8e93a24ba881b40111ab2327` |
-| `html-flow` | 54.766 | `0565204a55d02f925602b5c0bf298bb0e41c9cbe56bea6df770e828a35782382` |
+| `json-report` | 130.026 | `7f00e0f20a93ead57cc3440c855202dee2370d28e9eedf39e971a4cf1b2422c6` |
+| `html` | 73.544 | `02162afe9c16ee9c298cec4ad2dc3d9e2ec8dcc414a46df34265b17d8fd34f03` |
+| `html-flow` | 67.983 | `6fb696dc77d8f78b9d5d1fb326ba58c213ea9e8f3d8a55698b6d9beffe6db6ae` |
 | `pdf` | — | não produzido no Linux; `+isAvailable` retorna NO com o motivo |
 
 ## A imagem de runtime — o entregável da CLI (Fase F)

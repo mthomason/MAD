@@ -657,8 +657,8 @@ de píxeles:
    páginas), luego exporta HTML Page, HTML Flow, CSV, JSON Data, JSON Full Report y
    Plain Text a través de la propia ruta del Viewer. El recuento de bytes y el SHA-256 de cada archivo
    se afirman contra las fijaciones de Mac/Linux en `Linux/README.md` (`html`
-   `285541ed…`, `html-flow` `0565204a…`, `csv` `773f6215…`, `json` `569c6ee2…`,
-   `json-report` `9d01d0da…`, `text` `7dcee96c…`).
+   `02162afe…`, `html-flow` `6fb696dc…`, `csv` `773f6215…`, `json` `569c6ee2…`,
+   `json-report` `7f00e0f2…`, `text` `7dcee96c…`).
 2. **Un documento nuevo.** Crea un `.mad` a partir de `chinook.sqlite3`, aplica la sentencia SQL del Mac
    (`SELECT Customer.FirstName, Customer.LastName, Customer.City
    FROM Customer WHERE Customer.Country = 'United Kingdom';`), añade una etiqueta estática,
