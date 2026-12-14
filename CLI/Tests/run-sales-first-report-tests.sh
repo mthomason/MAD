@@ -135,6 +135,8 @@ expect_exit inspect 0 "${MAD}" inspect Sales.mad --json
 expect_exit validate 0 "${MAD}" validate Sales.mad --json
 expect_exit schema 0 "${MAD}" schema Sales.mad --json
 expect_exit describe 0 "${MAD}" describe Sales.mad --json
+expect_exit layout-emit-canonical 0 "${MAD}" layout emit Sales.mad \
+	--out Sales-canonical.layout.json --json
 expect_exit layout-init 0 "${MAD}" layout init Sales.mad --style table --out Sales.layout.json --json
 
 # Add a visible report heading to the generated table layout.
@@ -264,6 +266,28 @@ for key in outputs:
             names.append(name)
 check(names == ["amount", "id", "label"],
       "unexpected ordered outputs: %s" % outputs)
+
+def short_name(key):
+    return (key or "").split(".")[-1].strip('"')
+
+# The canonical Sales layout follows the query projection (id, label, amount)
+# in its rendered elements, while the compiled output/CSV/order remains
+# amount, id, label.  The table-style initializer is explicitly alphabetical.
+canonical_layout = json.load(open(os.path.join(work, "Sales-canonical.layout.json")))
+canonical_elements = [short_name(element.get("field") or element.get("text"))
+                      for element in canonical_layout.get("elements", [])
+                      if element.get("kind") == "data-field"]
+check(canonical_elements == ["id", "label", "amount"],
+      "canonical Sales layout element order changed: %s" % canonical_elements)
+table_layout = json.load(open(os.path.join(work, "Sales.layout.json")))
+table_fields = [short_name(field.get("key")) for field in table_layout.get("fields", [])]
+table_elements = [short_name(element.get("field") or element.get("text"))
+                  for element in table_layout.get("elements", [])
+                  if element.get("kind") == "data-field"]
+check(table_fields == ["amount", "id", "label"],
+      "table layout fields are not alphabetical: %s" % table_fields)
+check(table_elements == ["amount", "id", "label"],
+      "table layout element order is not alphabetical: %s" % table_elements)
 check(not any(term in archive for term in (b"Caf\xc3\xa9", "日本".encode(), b"A deliberately long synthetic label")),
       "synthetic or source rows were materialized into the archive")
 
