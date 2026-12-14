@@ -575,36 +575,24 @@ int restore_backup(char *origional_path, char *backup_path, char *backup_name) {
 		if (!sucessExist) success = -1;
 	}
 	if (success >= 0) {
-		// The working directory is process-wide: remember it and restore it once the
-		// extraction is done, so opening a document cannot move later relative work.
-		NSFileManager *fileManager = [NSFileManager defaultManager];
-		NSString *previousDirectory = fileManager.currentDirectoryPath;
-		BOOL changed = [fileManager changeCurrentDirectoryPath: destinationURL.path];
-		r = changed ? 0 : -1;
-		if (r != 0) {
-			os_log_error(OS_LOG_DEFAULT, "Error %d: Chdir (%s) failed.", errno, destinationURL.path.UTF8String);
-			success = -1;
-		} else {
-			char *source = 0, *dest = 0, *filename = 0;
-			// UTF8String, not -fileSystemRepresentation (GNUstep NSString returns
-			// UTF-16 on Windows); see the note at write_archive.
+		// Extraction writes absolute paths and does not change the process working
+		// directory; the directory is shared with unrelated threads and relative work.
+		char *source = 0, *dest = 0, *filename = 0;
+		// UTF8String, not -fileSystemRepresentation (GNUstep NSString returns
+		// UTF-16 on Windows); see the note at write_archive.
 #if defined(_WIN32)
-			dest = strdup(destinationURL.path.UTF8String);
-			filename = strdup(destinationLastPathComponent.UTF8String);
-			source = strdup(sourceArchive.path.UTF8String);
+		dest = strdup(destinationURL.path.UTF8String);
+		filename = strdup(destinationLastPathComponent.UTF8String);
+		source = strdup(sourceArchive.path.UTF8String);
 #else
-			dest = strdup(destinationURL.fileSystemRepresentation);
-			filename = strdup(destinationLastPathComponent.fileSystemRepresentation);
-			source = strdup(sourceArchive.fileSystemRepresentation);
+		dest = strdup(destinationURL.fileSystemRepresentation);
+		filename = strdup(destinationLastPathComponent.fileSystemRepresentation);
+		source = strdup(sourceArchive.fileSystemRepresentation);
 #endif
-			success = mad_extract(source, dest, filename);
-			if (dest != 0) free(dest);
-			if (filename != 0) free(filename);
-			if (source != 0) free(source);
-			if (previousDirectory != nil) {
-				[fileManager changeCurrentDirectoryPath: previousDirectory];
-			}
-		}
+		success = mad_extract(source, dest, filename);
+		if (dest != 0) free(dest);
+		if (filename != 0) free(filename);
+		if (source != 0) free(source);
 	}
 	return success;
 }

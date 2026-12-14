@@ -23,6 +23,12 @@
 #import <MAD/MADHeadlessDocument.h>
 #import <MAD/MADStore.h>
 
+#if defined(_WIN32)
+#import <dispatch/dispatch.h>
+#endif
+
+extern int mad_extract(const char *source, const char *dest, const char *filename);
+
 static NSString *MADArchiveFixturePath(void) {
 	// __FILE__ is absolute; the fixture is CLI/Fixtures/London.portable.mad.  The
 	// Linux tests live at Linux/Tests (two levels under the root); the Windows
@@ -400,6 +406,130 @@ static void testUnicodeArchiveAndExtractionPaths(void) {
 #endif
 }
 
+/// Extraction never changes the process working directory: independent extractions
+/// run while a relative reader/writer continuously uses the current directory.  The
+/// old Windows implementation changed the shared directory with _wchdir, so this
+/// reader would either fail or observe a different directory.
+static void testWindowsExtractionDoesNotChangeTheWorkingDirectory(void) {
+#if !defined(_WIN32)
+	MAD_SKIP(YES, @"Windows working-directory extraction");
+	return;
+#else
+	NSData *fixture = [NSData dataWithContentsOfFile: MADArchiveFixturePath()];
+	MAD_NEED(fixture.length > 0, @"CLI/Fixtures/London.portable.mad is missing (it is checked in)");
+	if (fixture.length == 0) return;
+	NSFileManager *manager = [NSFileManager defaultManager];
+	NSString *originalDirectory = manager.currentDirectoryPath;
+	NSURL *root = [[NSURL fileURLWithPath: NSTemporaryDirectory() isDirectory: YES]
+		URLByAppendingPathComponent: [NSString stringWithFormat: @"mad cwd ü 日本 %@", [[NSUUID UUID] UUIDString]]
+						isDirectory: YES];
+	[manager createDirectoryAtURL: root withIntermediateDirectories: YES attributes: nil error: NULL];
+	if (![manager changeCurrentDirectoryPath: root.path]) {
+		MAD_PASS(NO, "the test can enter its temporary directory");
+		[manager removeItemAtURL: root error: NULL];
+		return;
+	}
+
+	__block BOOL activityFailed = NO;
+	dispatch_semaphore_t start = dispatch_semaphore_create(0);
+	dispatch_group_t group = dispatch_group_create();
+	dispatch_group_async(group, dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_DEFAULT, 0), ^{
+		dispatch_semaphore_wait(start, DISPATCH_TIME_FOREVER);
+		for (NSInteger iteration = 0; iteration < 1000 && !activityFailed; iteration++) {
+			NSString *value = [NSString stringWithFormat: @"relative-%ld", (long)iteration];
+			NSString *relative = @"relative-activity.txt";
+			if (![value writeToFile: relative atomically: YES encoding: NSUTF8StringEncoding error: NULL] ||
+				![manager.currentDirectoryPath isEqualToString: root.path]) {
+				activityFailed = YES;
+				break;
+			}
+			NSString *read = [NSString stringWithContentsOfFile: relative encoding: NSUTF8StringEncoding error: NULL];
+			if (![read isEqualToString: value]) {
+				activityFailed = YES;
+				break;
+			}
+			[NSThread sleepForTimeInterval: 0.001];
+		}
+	});
+	dispatch_semaphore_signal(start);
+
+	BOOL extracted = YES;
+	for (NSInteger iteration = 0; iteration < 8; iteration++) {
+		NSURL *destination = [root URLByAppendingPathComponent:
+			[NSString stringWithFormat: @"extract %ld ü 日本", (long)iteration] isDirectory: YES];
+		MADArchiveManager *reader = [[MADArchiveManager alloc] initWithFileWrapperURL: destination
+																		   archiveURL: [NSURL fileURLWithPath: MADArchiveFixturePath()]];
+		if (![reader unarchive]) extracted = NO;
+		[reader release];
+		if (![manager.currentDirectoryPath isEqualToString: root.path]) extracted = NO;
+	}
+	dispatch_group_wait(group, DISPATCH_TIME_FOREVER);
+	BOOL sameDirectory = [manager.currentDirectoryPath isEqualToString: root.path];
+	MAD_PASS(extracted, "independent Unicode extractions all succeed");
+	MAD_PASS(!activityFailed, "relative filesystem activity keeps its directory throughout extraction");
+	MAD_PASS(sameDirectory, "extraction leaves the process working directory unchanged");
+
+	[manager changeCurrentDirectoryPath: originalDirectory];
+	[manager removeItemAtURL: root error: NULL];
+#endif
+}
+
+/// Relative source and destination paths are resolved without entering either one,
+/// and a failed extraction removes only what it created rather than reporting
+/// partial output as success.
+static void testWindowsExtractionRelativePathsAndFailureCleanup(void) {
+#if !defined(_WIN32)
+	MAD_SKIP(YES, @"Windows relative extraction paths");
+	return;
+#else
+	NSData *fixture = [NSData dataWithContentsOfFile: MADArchiveFixturePath()];
+	MAD_NEED(fixture.length > MADFileFormatHeaderLength, @"CLI/Fixtures/London.portable.mad is missing (it is checked in)");
+	if (fixture.length <= MADFileFormatHeaderLength) return;
+	NSFileManager *manager = [NSFileManager defaultManager];
+	NSString *originalDirectory = manager.currentDirectoryPath;
+	NSURL *root = [[NSURL fileURLWithPath: NSTemporaryDirectory() isDirectory: YES]
+		URLByAppendingPathComponent: [NSString stringWithFormat: @"mad relative ü 日本 %@", [[NSUUID UUID] UUIDString]]
+						isDirectory: YES];
+	[manager createDirectoryAtURL: root withIntermediateDirectories: YES attributes: nil error: NULL];
+	[manager changeCurrentDirectoryPath: root.path];
+
+	NSData *body = [fixture subdataWithRange: NSMakeRange(MADFileFormatHeaderLength,
+														 fixture.length - MADFileFormatHeaderLength)];
+	NSString *relativeArchive = @"relative body ü 日本.tar.bz2";
+	MAD_PASS([body writeToFile: relativeArchive atomically: YES],
+			 "the extraction body is written at a relative Unicode path");
+	NSString *relativeDestination = @"relative destination ü 日本";
+	int result = mad_extract([relativeArchive UTF8String], [relativeDestination UTF8String],
+							 "root ü 日本");
+	MAD_PASS(result == 0, "relative source and destination paths extract");
+	MAD_PASS([manager fileExistsAtPath:
+			  [relativeDestination stringByAppendingPathComponent: @"root ü 日本/StoreContent/store.sqlite"]],
+			 "the relative extraction wrote the portable store");
+	MAD_PASS([manager.currentDirectoryPath isEqualToString: root.path],
+			 "relative extraction still leaves the working directory unchanged");
+
+	NSString *existingDestination = @"existing destination ü 日本";
+	NSString *existingRoot = [existingDestination stringByAppendingPathComponent: @"root ü 日本"];
+	[manager createDirectoryAtPath: existingRoot withIntermediateDirectories: YES attributes: nil error: NULL];
+	NSString *sentinel = [existingRoot stringByAppendingPathComponent: @"sentinel.txt"];
+	MAD_PASS([@"keep" writeToFile: sentinel atomically: YES encoding: NSUTF8StringEncoding error: NULL],
+			 "a pre-existing destination has content to preserve");
+	NSData *truncated = [body subdataWithRange: NSMakeRange(0, MIN((NSUInteger)2048, body.length))];
+	NSString *brokenRelative = @"broken body ü 日本.tar.bz2";
+	[truncated writeToFile: brokenRelative atomically: YES];
+	int broken = mad_extract([brokenRelative UTF8String], [existingDestination UTF8String], "root ü 日本");
+	MAD_PASS(broken != 0, "a truncated archive reports extraction failure");
+	MAD_PASS([manager fileExistsAtPath: sentinel],
+			 "a failed extraction preserves pre-existing destination content");
+	MAD_PASS(![manager fileExistsAtPath:
+			   [existingRoot stringByAppendingPathComponent: @"StoreContent/store.sqlite"]],
+			 "a failed extraction leaves no partial store");
+
+	[manager changeCurrentDirectoryPath: originalDirectory];
+	[manager removeItemAtURL: root error: NULL];
+#endif
+}
+
 MAD_TEST_MAIN("MADArchiveManagerTests",
 	MAD_TEST(testUnarchiveReadsAContainer),
 	MAD_TEST(testArchiveRoundTripIsByteIdentical),
@@ -408,4 +538,6 @@ MAD_TEST_MAIN("MADArchiveManagerTests",
 	MAD_TEST(testTheHeadlessDocumentWritesACopy),
 	MAD_TEST(testComposedArchiveIsContainer11WithARequirementsRecord),
 	MAD_TEST(testComposedArchiveRequirementsAreChecked),
-	MAD_TEST(testUnicodeArchiveAndExtractionPaths));
+	MAD_TEST(testUnicodeArchiveAndExtractionPaths),
+	MAD_TEST(testWindowsExtractionDoesNotChangeTheWorkingDirectory),
+	MAD_TEST(testWindowsExtractionRelativePathsAndFailureCleanup));
