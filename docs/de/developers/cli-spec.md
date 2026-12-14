@@ -357,10 +357,11 @@ sind tatsächlich.
 // Two more data fields were added and bound to Artist.Name and Album.ArtistId;
 // the three fields plus the join make four active columns.
 {"method":"refresh","params":{"handle":0}}
-// {"elapsed":0.055,"rowCount":347}
+// {"elapsed":0.055,"rowCount":347,"published":true,"generation":"G2"}
 
 {"method":"node-result","params":{"handle":0}}
-// {"rowCount":347,"columns":[...],"rows":[[1,"For Those...",1,"AC/DC"],...]}
+// {"rowCount":347,"columns":[...],"rows":[[1,"For Those...",1,"AC/DC"],...],
+//  "generation":"G2","publishedAt":"2026-12-13T22:58:40Z"}
 
 {"method":"export","params":{"handle":0,"format":"json","path":"/tmp/out.json",
                              "deterministic":true}}

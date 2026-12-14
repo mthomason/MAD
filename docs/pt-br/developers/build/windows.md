@@ -413,8 +413,9 @@ método desconhecido, um parâmetro ausente e uma exceção inesperada da engine
 | `remove-group` | `handle`, `group` | o `query-model` completo |
 | `validate-sql` | `handle`, `sql` | `tables`, `links`, `predicates`, `groups` (as contagens do plano) |
 | `apply-sql` | `handle`, `sql` | `tables`, `links`, `predicates`, `groups` |
-| `refresh` | `handle`, `rows`/`credentials`/`sourceCredentials` opcionais e `transport`/`serverName`/`trust`/`ca` | `rowCount`, `elapsed`, `published` |
-| `export` | `handle`, `format`, `path`/`deterministic` opcionais | `format` + `data` (os bytes do exportador) ou `path` + `bytes` |
+| `refresh` | `handle`, `rows`/`credentials`/`sourceCredentials` opcionais e `transport`/`serverName`/`trust`/`ca` | `rowCount`, `elapsed`, `published`, `generation` (o resultado que o refresh mantém) |
+| `node-result` | `handle`, `query` opcional, `summary` opcional | `query`, `name`, `rowCount`, `columns`, `rows`, `generation`, `publishedAt` (`summary: true` omite `rows`) |
+| `export` | `handle`, `format`, `path`/`query`/`deterministic`/`generation` opcionais | `format` + `data` (os bytes do exportador) ou `path` + `bytes`, mais `generation`/`publishedAt` |
 | `write` | `handle`, `out`, `reproducible` opcionais | `path`, `bytes` — serializa o documento ativo |
 | `document-info` | `handle` | `composed`, `rootQuery`, `queries`, `dirty`, `sessionResult`, `resultStale`, `recovery` |
 | `recovery-list` | `path` opcional | `sessions` — `session`, `name`, `untitled`, `sourcePath`, `revision`, `sequence`, `dirty`, `updatedAt`, `bytes`, `checkpoint`, `live` |

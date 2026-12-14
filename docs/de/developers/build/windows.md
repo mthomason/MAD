@@ -211,8 +211,9 @@ error:     { "id": <id|null>, "ok": false, "error": { "code": <int>, "message": 
 | `remove-group` | `handle`, `group` | das vollständige `query-model` |
 | `validate-sql` | `handle`, `sql` | `tables`, `links`, `predicates`, `groups` (die Zählungen des Plans) |
 | `apply-sql` | `handle`, `sql` | `tables`, `links`, `predicates`, `groups` |
-| `refresh` | `handle`, optional `rows`/`credentials`/`sourceCredentials` und `transport`/`serverName`/`trust`/`ca` | `rowCount`, `elapsed`, `published` |
-| `export` | `handle`, `format`, optional `path`/`deterministic` | `format` + `data` (die Bytes des Exporters) oder `path` + `bytes` |
+| `refresh` | `handle`, optional `rows`/`credentials`/`sourceCredentials` und `transport`/`serverName`/`trust`/`ca` | `rowCount`, `elapsed`, `published`, `generation` (das Ergebnis, das der Refresh hält) |
+| `node-result` | `handle`, optional `query`, optional `summary` | `query`, `name`, `rowCount`, `columns`, `rows`, `generation`, `publishedAt` (`summary: true` lässt `rows` weg) |
+| `export` | `handle`, `format`, optional `path`/`query`/`deterministic`/`generation` | `format` + `data` (die Bytes des Exporters) oder `path` + `bytes`, plus `generation`/`publishedAt` |
 | `write` | `handle`, `out`, optional `reproducible` | `path`, `bytes` — serialisiert das lebende Dokument |
 | `document-info` | `handle` | `composed`, `rootQuery`, `queries`, `dirty`, `sessionResult`, `resultStale`, `recovery` |
 | `recovery-list` | optional `path` | `sessions` — `session`, `name`, `untitled`, `sourcePath`, `revision`, `sequence`, `dirty`, `updatedAt`, `bytes`, `checkpoint`, `live` |

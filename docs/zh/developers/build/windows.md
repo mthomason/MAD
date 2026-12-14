@@ -401,8 +401,9 @@ error:     { "id": <id|null>, "ok": false, "error": { "code": <int>, "message": 
 | `remove-group` | `handle`、`group` | 完整的 `query-model` |
 | `validate-sql` | `handle`、`sql` | `tables`、`links`、`predicates`、`groups`（计划的计数） |
 | `apply-sql` | `handle`、`sql` | `tables`、`links`、`predicates`、`groups` |
-| `refresh` | `handle`，可选 `rows`/`credentials`/`sourceCredentials` 以及 `transport`/`serverName`/`trust`/`ca` | `rowCount`、`elapsed`、`published` |
-| `export` | `handle`、`format`，可选 `path`/`deterministic` | `format` + `data`（导出器的字节）或 `path` + `bytes` |
+| `refresh` | `handle`，可选 `rows`/`credentials`/`sourceCredentials` 以及 `transport`/`serverName`/`trust`/`ca` | `rowCount`、`elapsed`、`published`、`generation`（refresh 所持有的结果） |
+| `node-result` | `handle`，可选 `query`，可选 `summary` | `query`、`name`、`rowCount`、`columns`、`rows`、`generation`、`publishedAt`（`summary: true` 省略 `rows`） |
+| `export` | `handle`、`format`，可选 `path`/`query`/`deterministic`/`generation` | `format` + `data`（导出器的字节）或 `path` + `bytes`，以及 `generation`/`publishedAt` |
 | `write` | `handle`、`out`，可选 `reproducible` | `path`、`bytes`——序列化活动文档 |
 | `document-info` | `handle` | `composed`、`rootQuery`、`queries`、`dirty`、`sessionResult`、`resultStale`、`recovery` |
 | `recovery-list` | 可选 `path` | `sessions`——`session`、`name`、`untitled`、`sourcePath`、`revision`、`sequence`、`dirty`、`updatedAt`、`bytes`、`checkpoint`、`live` |

@@ -213,8 +213,9 @@ error:     { "id": <id|null>, "ok": false, "error": { "code": <int>, "message": 
 | `remove-group` | `handle`、`group` | 完全な`query-model` |
 | `validate-sql` | `handle`、`sql` | `tables`、`links`、`predicates`、`groups`（プランのカウント） |
 | `apply-sql` | `handle`、`sql` | `tables`、`links`、`predicates`、`groups` |
-| `refresh` | `handle`、任意の`rows`/`credentials`/`sourceCredentials`および`transport`/`serverName`/`trust`/`ca` | `rowCount`、`elapsed`、`published` |
-| `export` | `handle`、`format`、任意の`path`/`deterministic` | `format` + `data`（エクスポーターのバイト）または`path` + `bytes` |
+| `refresh` | `handle`、任意の`rows`/`credentials`/`sourceCredentials`および`transport`/`serverName`/`trust`/`ca` | `rowCount`、`elapsed`、`published`、`generation`（refresh が保持する結果） |
+| `node-result` | `handle`、任意の`query`、任意の`summary` | `query`、`name`、`rowCount`、`columns`、`rows`、`generation`、`publishedAt`（`summary: true` は `rows` を省略） |
+| `export` | `handle`、`format`、任意の`path`/`query`/`deterministic`/`generation` | `format` + `data`（エクスポーターのバイト）または`path` + `bytes`、さらに`generation`/`publishedAt` |
 | `write` | `handle`、`out`、任意の`reproducible` | `path`、`bytes`——ライブドキュメントをシリアライズ |
 | `document-info` | `handle` | `composed`、`rootQuery`、`queries`、`dirty`、`sessionResult`、`resultStale`、`recovery` |
 | `recovery-list` | 任意の`path` | `sessions`——`session`、`name`、`untitled`、`sourcePath`、`revision`、`sequence`、`dirty`、`updatedAt`、`bytes`、`checkpoint`、`live` |
