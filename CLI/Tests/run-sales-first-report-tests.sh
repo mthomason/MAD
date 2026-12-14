@@ -270,22 +270,33 @@ check(names == ["amount", "id", "label"],
 def short_name(key):
     return (key or "").split(".")[-1].strip('"')
 
-# The canonical Sales layout follows the query projection (id, label, amount)
-# in its rendered elements, while the compiled output/CSV/order remains
-# amount, id, label.  The table-style initializer is explicitly alphabetical.
+# The canonical Sales layout's rendered data-field elements stay in the saved
+# projection order (id, label, amount), while its emitted fields array and the
+# compiled describe/output/CSV order are amount, id, label.  The table-style
+# initializer sorts leaf fields and their header/data elements alphabetically.
 canonical_layout = json.load(open(os.path.join(work, "Sales-canonical.layout.json")))
+canonical_fields = [short_name(field.get("key")) for field in canonical_layout.get("fields", [])]
 canonical_elements = [short_name(element.get("field") or element.get("text"))
                       for element in canonical_layout.get("elements", [])
                       if element.get("kind") == "data-field"]
+check(canonical_fields == ["amount", "id", "label"],
+      "canonical Sales field list order changed: %s" % canonical_fields)
 check(canonical_elements == ["id", "label", "amount"],
       "canonical Sales layout element order changed: %s" % canonical_elements)
 table_layout = json.load(open(os.path.join(work, "Sales.layout.json")))
+table_page_header = next(section.get("id") for section in table_layout.get("sections", [])
+                         if section.get("type") == "page-header")
 table_fields = [short_name(field.get("key")) for field in table_layout.get("fields", [])]
+table_labels = [short_name(element.get("text")) for element in table_layout.get("elements", [])
+                if element.get("kind") == "static-label" and
+                element.get("section") == table_page_header]
 table_elements = [short_name(element.get("field") or element.get("text"))
                   for element in table_layout.get("elements", [])
                   if element.get("kind") == "data-field"]
 check(table_fields == ["amount", "id", "label"],
       "table layout fields are not alphabetical: %s" % table_fields)
+check(table_labels == ["amount", "id", "label"],
+      "table layout headers are not alphabetical: %s" % table_labels)
 check(table_elements == ["amount", "id", "label"],
       "table layout element order is not alphabetical: %s" % table_elements)
 check(not any(term in archive for term in (b"Caf\xc3\xa9", "日本".encode(), b"A deliberately long synthetic label")),
