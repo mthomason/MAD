@@ -35,9 +35,15 @@
 #import <Foundation/NSBundle.h>
 #import <Foundation/NSError.h>
 #import <Foundation/NSString.h>
+#import <Foundation/NSFileManager.h>
+#import <Foundation/NSFileHandle.h>
+#import <Foundation/NSUUID.h>
 
 #if __APPLE__
 #include <TargetConditionals.h>
+#include <errno.h>
+#include <stdio.h>
+#include <string.h>
 
 #import "MADPrintPageRenderer.h"
 
@@ -130,6 +136,57 @@ static void MADReportExporterPinPDFMetadata(NSURL *url) {
 	[data writeToURL: url atomically: YES];
 }
 
+static NSURL *MADReportExporterPDFStagingURL(NSURL *destinationURL) {
+	NSFileManager *manager = [NSFileManager defaultManager];
+	NSString *parent = destinationURL.path.stringByDeletingLastPathComponent;
+	if (parent.length == 0) return nil;
+	for (int attempt = 0; attempt < 32; attempt++) {
+		NSString *name = [NSString stringWithFormat: @".mad-pdf-%@.part",
+			NSUUID.UUID.UUIDString.lowercaseString];
+		NSURL *candidate = [NSURL fileURLWithPath:
+			[parent stringByAppendingPathComponent: name] isDirectory: NO];
+		if (![manager fileExistsAtPath: candidate.path]) return candidate;
+	}
+	return nil;
+}
+
+static BOOL MADReportExporterPDFIsCompleteFile(NSURL *url) {
+	NSFileManager *manager = [NSFileManager defaultManager];
+	BOOL isDirectory = NO;
+	if (![manager fileExistsAtPath: url.path isDirectory: &isDirectory] || isDirectory) return NO;
+	NSDictionary *attributes = [manager attributesOfItemAtPath: url.path error: NULL];
+	if ([attributes[NSFileSize] longLongValue] <= 0) return NO;
+	NSFileHandle *handle = [NSFileHandle fileHandleForReadingAtPath: url.path];
+	if (handle == nil) return NO;
+	NSData *head = nil;
+	@try {
+		head = [handle readDataOfLength: 5];
+	} @catch (NSException *exception) {
+		head = nil;
+	} @finally {
+		@try { [handle closeFile]; } @catch (NSException *exception) { (void)exception; }
+	}
+	return head.length == 5 && memcmp(head.bytes, "%PDF-", 5) == 0;
+}
+
+static BOOL MADReportExporterPDFReplaceFile(NSURL *stagingURL, NSURL *destinationURL,
+											NSError * _Nullable __autoreleasing *error) {
+	if (rename(stagingURL.path.fileSystemRepresentation,
+			   destinationURL.path.fileSystemRepresentation) == 0) {
+		return YES;
+	}
+	int code = errno;
+	[[NSFileManager defaultManager] removeItemAtURL: stagingURL error: NULL];
+	if (error != NULL) {
+		*error = [NSError errorWithDomain: @"MADReportExport"
+									 code: 5
+								 userInfo: @{ NSLocalizedDescriptionKey:
+			[NSString stringWithFormat: @"The PDF could not replace %@: %s.",
+				destinationURL.path, strerror(code)] }];
+	}
+	return NO;
+}
+
 #endif
 
 @implementation MADReportExporterPDF
@@ -216,11 +273,31 @@ static void MADReportExporterPinPDFMetadata(NSURL *url) {
 		}
 		return NO;
 	}
-	if (url == nil) {
+	if (url == nil || !url.isFileURL || url.path.length == 0) {
 		if (error) {
 			*error = [NSError errorWithDomain: @"MADReportExport"
 										 code: 4
 									 userInfo: @{ NSLocalizedDescriptionKey: NSLocalizedString(@"PDF needs a file to write to.", @"Error when the PDF export has no output file.") }];
+		}
+		return NO;
+	}
+	NSFileManager *fileManager = [NSFileManager defaultManager];
+	BOOL destinationIsDirectory = NO;
+	if ([fileManager fileExistsAtPath: url.path isDirectory: &destinationIsDirectory] && destinationIsDirectory) {
+		if (error) {
+			*error = [NSError errorWithDomain: @"MADReportExport"
+										 code: 4
+									 userInfo: @{ NSLocalizedDescriptionKey:
+				[NSString stringWithFormat: @"The PDF cannot be written to %@: it is a directory.", url.path] }];
+		}
+		return NO;
+	}
+	NSURL *stagingURL = MADReportExporterPDFStagingURL(url);
+	if (stagingURL == nil) {
+		if (error) {
+			*error = [NSError errorWithDomain: @"MADReportExport"
+										 code: 5
+									 userInfo: @{ NSLocalizedDescriptionKey: NSLocalizedString(@"No PDF was written.", @"Error when the PDF export produced no file.") }];
 		}
 		return NO;
 	}
@@ -242,7 +319,7 @@ static void MADReportExporterPinPDFMetadata(NSURL *url) {
 	MADPrintPageRenderer *renderer = [[MADPrintPageRenderer alloc] initWithDataSource: renderDocument];
 
 #if TARGET_OS_OSX
-	CGContextRef pdfContext = CGPDFContextCreateWithURL((__bridge CFURLRef)url, &letterRect, (__bridge CFDictionaryRef)pdfOptions);
+	CGContextRef pdfContext = CGPDFContextCreateWithURL((__bridge CFURLRef)stagingURL, &letterRect, (__bridge CFDictionaryRef)pdfOptions);
 	if (pdfContext != NULL) {
 		CFDataRef mediaBoxData = CFDataCreate(kCFAllocatorDefault, (const UInt8 *)&letterRect, sizeof(CGRect));
 		CFDataRef trimBoxData = CFDataCreate(kCFAllocatorDefault, (const UInt8 *)&trimBox, sizeof(CGRect));
@@ -272,7 +349,7 @@ static void MADReportExporterPinPDFMetadata(NSURL *url) {
 	}
 #else
 	NSDictionary *boxInfo = @{ (__bridge NSString *)kCGPDFContextTrimBox: [NSValue valueWithCGRect: trimBox] };
-	UIGraphicsBeginPDFContextToFile(url.path, letterRect, pdfOptions);
+	UIGraphicsBeginPDFContextToFile(stagingURL.path, letterRect, pdfOptions);
 	for (NSUInteger page = 0; page < reportFormatter.numberOfPages; page++) {
 		@autoreleasepool {
 			UIGraphicsBeginPDFPageWithInfo(letterRect, boxInfo);
@@ -283,10 +360,11 @@ static void MADReportExporterPinPDFMetadata(NSURL *url) {
 #endif
 
 	if (options & MADReportExportOptionsDeterministic) {
-		MADReportExporterPinPDFMetadata(url);
+		MADReportExporterPinPDFMetadata(stagingURL);
 	}
 
-	if (![[NSFileManager defaultManager] fileExistsAtPath: url.path]) {
+	if (!MADReportExporterPDFIsCompleteFile(stagingURL)) {
+		[fileManager removeItemAtURL: stagingURL error: NULL];
 		if (error) {
 			*error = [NSError errorWithDomain: @"MADReportExport"
 										 code: 5
@@ -295,7 +373,7 @@ static void MADReportExporterPinPDFMetadata(NSURL *url) {
 		return NO;
 	}
 
-	return YES;
+	return MADReportExporterPDFReplaceFile(stagingURL, url, error);
 #endif
 }
 

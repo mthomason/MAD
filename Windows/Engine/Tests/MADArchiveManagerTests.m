@@ -18,6 +18,10 @@
 
 #import "MADTestSupport.h"
 
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
 #import <MAD/MADArchiveManager.h>
 #import <MAD/MADConstants.h>
 #import <MAD/MADHeadlessDocument.h>
@@ -530,6 +534,518 @@ static void testWindowsExtractionRelativePathsAndFailureCleanup(void) {
 #endif
 }
 
+#pragma mark - Failure preservation and crafted archives
+
+// The bzip2 compressor is part of the engine's linked libraries; declaring the
+// one entry point here avoids depending on where the header is installed.
+extern int BZ2_bzBuffToBuffCompress(char *dest, unsigned int *destLen, char *source,
+									unsigned int sourceLen, int blockSize100k,
+									int verbosity, int workFactor);
+extern int mad_extract_root(const char *source, const char *root, long long headerOffset,
+							char **outReason);
+
+static NSData *MADTestTarHeader(NSString *name, char type, NSUInteger size, NSString *link) {
+	uint8_t header[512];
+	memset(header, 0, sizeof(header));
+	const char *nameBytes = name.UTF8String ?: "";
+	size_t nameLength = strlen(nameBytes);
+	if (nameLength > 100) nameLength = 100;
+	memcpy(header, nameBytes, nameLength);
+	snprintf((char *)header + 100, 8, "%07o", 0644);
+	snprintf((char *)header + 108, 8, "%07o", 0);
+	snprintf((char *)header + 116, 8, "%07o", 0);
+	snprintf((char *)header + 124, 12, "%011llo", (unsigned long long)size);
+	snprintf((char *)header + 136, 12, "%011llo", (unsigned long long)1700000000);
+	memset(header + 148, ' ', 8);
+	header[156] = (uint8_t)type;
+	memcpy(header + 257, "ustar", 6);
+	header[263] = '0';
+	header[264] = '0';
+	if (link.length > 0) {
+		const char *linkBytes = link.UTF8String ?: "";
+		size_t linkLength = strlen(linkBytes);
+		if (linkLength > 100) linkLength = 100;
+		memcpy(header + 157, linkBytes, linkLength);
+	}
+	unsigned int checksum = 0;
+	for (size_t index = 0; index < sizeof(header); index++) checksum += header[index];
+	char checksumText[8];
+	snprintf(checksumText, sizeof(checksumText), "%06o", checksum & 0777777);
+	memcpy(header + 148, checksumText, 6);
+	header[154] = 0;
+	header[155] = ' ';
+	return [NSData dataWithBytes: header length: sizeof(header)];
+}
+
+static void MADTestTarAppendEntry(NSMutableData *tar, NSString *name, char type,
+								  NSData *data, NSString *link) {
+	NSUInteger size = data.length;
+	[tar appendData: MADTestTarHeader(name, type, size, link)];
+	if (size > 0) {
+		[tar appendData: data];
+		NSUInteger padding = (512 - (size % 512)) % 512;
+		if (padding > 0) {
+			uint8_t zeroes[512];
+			memset(zeroes, 0, sizeof(zeroes));
+			[tar appendBytes: zeroes length: padding];
+		}
+	}
+}
+
+static NSData *MADTestTarFinish(NSMutableData *tar) {
+	uint8_t zeroes[1024];
+	memset(zeroes, 0, sizeof(zeroes));
+	[tar appendBytes: zeroes length: sizeof(zeroes)];
+	return tar;
+}
+
+static NSData *MADTestBzip2Compress(NSData *input) {
+	if (input.length > 0x7ffffff0U) return nil;
+	unsigned int capacity = (unsigned int)(input.length + input.length / 100 + 1024);
+	char *buffer = malloc(capacity);
+	if (buffer == NULL) return nil;
+	unsigned int length = capacity;
+	int status = BZ2_bzBuffToBuffCompress(buffer, &length, (char *)input.bytes,
+										 (unsigned int)input.length, 9, 0, 30);
+	if (status != 0) {
+		free(buffer);
+		return nil;
+	}
+	NSData *result = [NSData dataWithBytes: buffer length: length];
+	free(buffer);
+	return result;
+}
+
+static NSData *MADTestVersionedArchive(NSData *compressedBody, uint16_t minorVersion) {
+	NSMutableData *archive = [NSMutableData data];
+	uint8_t header[16];
+	memset(header, 0, sizeof(header));
+	memcpy(header, MADFileFormatMagic, 8);
+	header[8] = (uint8_t)(MADFileFormatMajorVersion & 0xFF);
+	header[9] = (uint8_t)((MADFileFormatMajorVersion >> 8) & 0xFF);
+	header[10] = (uint8_t)(minorVersion & 0xFF);
+	header[11] = (uint8_t)((minorVersion >> 8) & 0xFF);
+	[archive appendBytes: header length: sizeof(header)];
+	[archive appendData: compressedBody];
+	return archive;
+}
+
+static char *MADTestPathC(NSString *path) {
+#if defined(_WIN32)
+	return strdup(path.UTF8String ?: "");
+#else
+	return strdup(path.fileSystemRepresentation ?: "");
+#endif
+}
+
+static NSData *MADTestData(NSString *text) {
+	return [text dataUsingEncoding: NSUTF8StringEncoding];
+}
+
+static NSArray<NSString *> *MADTestLeftoverSiblings(NSString *directory) {
+	NSMutableArray<NSString *> *leftovers = [NSMutableArray array];
+	NSArray<NSString *> *names = [[NSFileManager defaultManager] contentsOfDirectoryAtPath: directory error: NULL];
+	for (NSString *name in names) {
+		if ([name hasPrefix: @".mex-"] || [name hasPrefix: @".mbk-"] ||
+			[name hasPrefix: @".madb-"] || [name hasPrefix: @".mads-"] ||
+			[name hasPrefix: @".mad-pdf-"]) {
+			[leftovers addObject: name];
+		}
+	}
+	return leftovers;
+}
+
+/// A duplicate member is refused before the destination is replaced, and the
+/// previous usable document and any unrelated file survive byte-for-byte.
+static void testDuplicateMemberPreservesExistingDestination(void) {
+	NSFileManager *fileManager = [NSFileManager defaultManager];
+	NSURL *container = MADArchiveTemporaryURL(@"container");
+	[fileManager createDirectoryAtURL: container withIntermediateDirectories: YES attributes: nil error: NULL];
+	NSURL *destination = [container URLByAppendingPathComponent: @"guts" isDirectory: YES];
+	[fileManager createDirectoryAtURL: destination withIntermediateDirectories: YES attributes: nil error: NULL];
+	NSData *previous = MADTestData(@"last usable document bytes");
+	NSString *previousPath = [destination URLByAppendingPathComponent: @"meta.plist"].path;
+	[previous writeToFile: previousPath options: 0 error: NULL];
+	NSData *unrelated = MADTestData(@"unrelated sentinel");
+	NSString *unrelatedPath = [destination URLByAppendingPathComponent: @"unrelated.txt"].path;
+	[unrelated writeToFile: unrelatedPath options: 0 error: NULL];
+
+	NSMutableData *tar = [NSMutableData data];
+	MADTestTarAppendEntry(tar, @"new.txt", '0', MADTestData(@"new"), nil);
+	MADTestTarAppendEntry(tar, @"meta.plist", '0', MADTestData(@"first"), nil);
+	MADTestTarAppendEntry(tar, @"meta.plist", '0', MADTestData(@"second"), nil);
+	NSData *archive = MADTestVersionedArchive(MADTestBzip2Compress(MADTestTarFinish(tar)), 0);
+	NSURL *archiveURL = [container URLByAppendingPathComponent: @"duplicate.mad"];
+	MAD_PASS([archive writeToFile: archiveURL.path options: 0 error: NULL], "the crafted archive is written");
+
+	MADArchiveManager *reader = [[MADArchiveManager alloc] initWithFileWrapperURL: destination archiveURL: archiveURL];
+	NSError *error = nil;
+	MAD_PASS(![reader unarchiveWithError: &error], "a duplicate member is refused");
+	MAD_PASS(error != nil, "the refusal carries an error");
+	MAD_PASS_EQUAL([NSData dataWithContentsOfFile: previousPath], previous,
+				   "the previous document's bytes are intact");
+	MAD_PASS_EQUAL([NSData dataWithContentsOfFile: unrelatedPath], unrelated,
+				   "unrelated content is intact");
+	MAD_PASS(![fileManager fileExistsAtPath: [destination URLByAppendingPathComponent: @"new.txt"].path],
+			 "no partial new member reached the destination");
+	MAD_PASS(MADTestLeftoverSiblings(container.path).count == 0,
+			 "no staging or backup directory is left behind");
+
+	// A headerless (v0) archive with a file colliding with an existing nonempty
+	// directory is refused and the existing directory tree stays untouched.
+	NSURL *root = [container URLByAppendingPathComponent: @"lowlevel" isDirectory: YES];
+	[fileManager createDirectoryAtURL: [root URLByAppendingPathComponent: @"d" isDirectory: YES]
+			 withIntermediateDirectories: YES attributes: nil error: NULL];
+	NSData *inside = MADTestData(@"inside");
+	NSString *insidePath = [[root URLByAppendingPathComponent: @"d"]
+							URLByAppendingPathComponent: @"inside.txt"].path;
+	[inside writeToFile: insidePath options: 0 error: NULL];
+	NSMutableData *collisionTar = [NSMutableData data];
+	MADTestTarAppendEntry(collisionTar, @"newer.txt", '0', MADTestData(@"newer"), nil);
+	MADTestTarAppendEntry(collisionTar, @"d", '0', MADTestData(@"file over dir"), nil);
+	NSData *collision = MADTestBzip2Compress(MADTestTarFinish(collisionTar));
+	NSURL *collisionURL = [container URLByAppendingPathComponent: @"collision.tar.bz2"];
+	[collision writeToFile: collisionURL.path options: 0 error: NULL];
+	char *reason = NULL;
+	char *collisionC = MADTestPathC(collisionURL.path);
+	char *rootC = MADTestPathC(root.path);
+	int status = mad_extract_root(collisionC, rootC, 0, &reason);
+	free(collisionC);
+	free(rootC);
+	MAD_PASS(status != 0, "the low-level extractor refuses a file over a directory");
+	MAD_PASS(reason != NULL, "the low-level refusal carries a reason");
+	free(reason);
+	MAD_PASS_EQUAL([NSData dataWithContentsOfFile: insidePath], inside,
+				   "the existing nonempty directory's content is intact");
+	MAD_PASS(![fileManager fileExistsAtPath: [root URLByAppendingPathComponent: @"newer.txt"].path],
+			 "content created before the collision is rolled back");
+
+	// A member that traverses a symlink is rejected and writes nothing outside.
+	NSURL *linkRoot = [container URLByAppendingPathComponent: @"link-root" isDirectory: YES];
+	[fileManager createDirectoryAtURL: linkRoot withIntermediateDirectories: YES attributes: nil error: NULL];
+	NSURL *outside = [container URLByAppendingPathComponent: @"outside.txt"];
+	NSMutableData *escapeTar = [NSMutableData data];
+	MADTestTarAppendEntry(escapeTar, @"link", '2', nil, outside.path);
+	MADTestTarAppendEntry(escapeTar, @"link/escaped.txt", '0', MADTestData(@"escaped"), nil);
+	NSData *escape = MADTestBzip2Compress(MADTestTarFinish(escapeTar));
+	NSURL *escapeURL = [container URLByAppendingPathComponent: @"symlink.tar.bz2"];
+	[escape writeToFile: escapeURL.path options: 0 error: NULL];
+	char *escapeReason = NULL;
+	char *escapeC = MADTestPathC(escapeURL.path);
+	char *linkRootC = MADTestPathC(linkRoot.path);
+	status = mad_extract_root(escapeC, linkRootC, 0, &escapeReason);
+	free(escapeC);
+	free(linkRootC);
+	MAD_PASS(status != 0 && escapeReason != NULL, "symbolic-link members are refused");
+	free(escapeReason);
+	MAD_PASS(![fileManager fileExistsAtPath: outside.path],
+			 "nothing was written through the refused link");
+
+	[fileManager removeItemAtURL: container error: NULL];
+}
+
+/// A successful extraction replaces the destination wrapper as one unit: stale
+/// members of the previous wrapper disappear, while unrelated siblings remain.
+static void testSuccessfulUnarchiveReplacesOnlyTheDestination(void) {
+	NSFileManager *fileManager = [NSFileManager defaultManager];
+	NSURL *container = MADArchiveTemporaryURL(@"replace");
+	[fileManager createDirectoryAtURL: container withIntermediateDirectories: YES attributes: nil error: NULL];
+	NSURL *source = [container URLByAppendingPathComponent: @"source" isDirectory: YES];
+	[fileManager createDirectoryAtURL: source withIntermediateDirectories: YES attributes: nil error: NULL];
+	[MADTestData(@"new value") writeToFile: [source URLByAppendingPathComponent: @"meta.plist"].path
+								options: 0 error: NULL];
+	NSURL *archiveURL = [container URLByAppendingPathComponent: @"valid.mad"];
+	MADArchiveManager *writer = [[MADArchiveManager alloc] initWithFileWrapperURL: source archiveURL: archiveURL];
+	NSError *error = nil;
+	MAD_PASS([writer archive: YES error: &error], "the valid archive writes: %s",
+			 error ? [[error description] UTF8String] : "no error");
+
+	NSURL *destination = [container URLByAppendingPathComponent: @"guts" isDirectory: YES];
+	[fileManager createDirectoryAtURL: destination withIntermediateDirectories: YES attributes: nil error: NULL];
+	[MADTestData(@"old value") writeToFile: [destination URLByAppendingPathComponent: @"meta.plist"].path
+								options: 0 error: NULL];
+	[MADTestData(@"stale") writeToFile: [destination URLByAppendingPathComponent: @"stale.txt"].path
+							   options: 0 error: NULL];
+	NSData *sibling = MADTestData(@"unrelated sibling");
+	NSString *siblingPath = [container URLByAppendingPathComponent: @"unrelated.txt"].path;
+	[sibling writeToFile: siblingPath options: 0 error: NULL];
+
+	MADArchiveManager *reader = [[MADArchiveManager alloc] initWithFileWrapperURL: destination
+																	   archiveURL: archiveURL];
+	MAD_PASS([reader unarchiveWithError: &error], "the valid archive replaces the wrapper: %s",
+			 error ? [[error description] UTF8String] : "no error");
+	MAD_PASS_EQUAL([NSData dataWithContentsOfFile:
+		[destination URLByAppendingPathComponent: @"meta.plist"].path],
+				   MADTestData(@"new value"), "the extracted member has the archive's bytes");
+	MAD_PASS(![fileManager fileExistsAtPath:
+		[destination URLByAppendingPathComponent: @"stale.txt"].path],
+			 "a stale member of the previous wrapper is removed");
+	MAD_PASS_EQUAL([NSData dataWithContentsOfFile: siblingPath], sibling,
+				   "an unrelated sibling beside the destination is untouched");
+	MAD_PASS(MADTestLeftoverSiblings(container.path).count == 0,
+			 "the successful replacement leaves no backup or staging directory");
+
+	[fileManager removeItemAtURL: container error: NULL];
+}
+
+/// Truncated input fails with an error, leaves the previous document intact and
+/// does not trip an assertion in the legacy fallback.
+static void testTruncatedArchivePreservesExistingDestination(void) {
+	NSFileManager *fileManager = [NSFileManager defaultManager];
+	NSURL *container = MADArchiveTemporaryURL(@"truncated");
+	[fileManager createDirectoryAtURL: container withIntermediateDirectories: YES attributes: nil error: NULL];
+	NSURL *source = [container URLByAppendingPathComponent: @"source" isDirectory: YES];
+	[fileManager createDirectoryAtURL: source withIntermediateDirectories: YES attributes: nil error: NULL];
+	NSMutableData *large = [NSMutableData dataWithLength: 10000];
+	memset(large.mutableBytes, 'A', large.length);
+	[large writeToFile: [source URLByAppendingPathComponent: @"meta.plist"].path options: 0 error: NULL];
+	NSURL *goodArchive = [container URLByAppendingPathComponent: @"good.mad"];
+	MADArchiveManager *writer = [[MADArchiveManager alloc] initWithFileWrapperURL: source archiveURL: goodArchive];
+	MAD_PASS([writer archive: YES], "the full archive writes");
+	NSData *goodBytes = [NSData dataWithContentsOfURL: goodArchive];
+	NSData *truncatedBytes = [goodBytes subdataWithRange: NSMakeRange(0, goodBytes.length * 3 / 4)];
+	NSURL *truncatedArchive = [container URLByAppendingPathComponent: @"truncated.mad"];
+	MAD_PASS([truncatedBytes writeToFile: truncatedArchive.path options: 0 error: NULL],
+			 "the truncated archive is written");
+
+	NSURL *destination = [container URLByAppendingPathComponent: @"guts" isDirectory: YES];
+	[fileManager createDirectoryAtURL: destination withIntermediateDirectories: YES attributes: nil error: NULL];
+	NSData *previous = MADTestData(@"last usable document");
+	NSString *previousPath = [destination URLByAppendingPathComponent: @"meta.plist"].path;
+	[previous writeToFile: previousPath options: 0 error: NULL];
+
+	MADArchiveManager *reader = [[MADArchiveManager alloc] initWithFileWrapperURL: destination
+																	   archiveURL: truncatedArchive];
+	NSError *error = nil;
+	MAD_PASS(![reader unarchiveWithError: &error], "a truncated archive is refused");
+	MAD_PASS(error != nil, "the truncated refusal carries an error");
+	MAD_PASS_EQUAL([NSData dataWithContentsOfFile: previousPath], previous,
+				   "the previous document's bytes are intact");
+	MAD_PASS(MADTestLeftoverSiblings(container.path).count == 0,
+			 "no staging directory is left behind after truncation");
+
+	// A fresh destination stays absent when the archive is truncated.
+	NSURL *fresh = [container URLByAppendingPathComponent: @"fresh" isDirectory: YES];
+	MADArchiveManager *freshReader = [[MADArchiveManager alloc] initWithFileWrapperURL: fresh
+																			archiveURL: truncatedArchive];
+	MAD_PASS(![freshReader unarchiveWithError: &error], "a fresh truncated open fails");
+	MAD_PASS(![fileManager fileExistsAtPath: fresh.path], "no destination is created for a failed open");
+
+	// Garbage that is not a bzip2 tar must reach the error path, not assert.
+	NSURL *garbageArchive = [container URLByAppendingPathComponent: @"garbage.mad"];
+	[MADTestData(@"this is not an archive at all") writeToFile: garbageArchive.path options: 0 error: NULL];
+	MADArchiveManager *garbageReader = [[MADArchiveManager alloc] initWithFileWrapperURL: destination
+																			 archiveURL: garbageArchive];
+	MAD_PASS(![garbageReader unarchiveWithError: &error], "unreadable legacy input is refused");
+	MAD_PASS(error != nil, "the unreadable input carries an error");
+	MAD_PASS_EQUAL([NSData dataWithContentsOfFile: previousPath], previous,
+				   "unreadable input leaves the destination intact");
+
+	// An archive with no members must not replace the destination with an empty wrapper.
+	NSMutableData *emptyTar = [NSMutableData data];
+	NSData *emptyArchive = MADTestVersionedArchive(MADTestBzip2Compress(MADTestTarFinish(emptyTar)), 0);
+	NSURL *emptyURL = [container URLByAppendingPathComponent: @"empty.mad"];
+	[emptyArchive writeToFile: emptyURL.path options: 0 error: NULL];
+	MADArchiveManager *emptyReader = [[MADArchiveManager alloc] initWithFileWrapperURL: destination
+																			archiveURL: emptyURL];
+	MAD_PASS(![emptyReader unarchiveWithError: &error], "an empty archive is refused");
+	MAD_PASS(error != nil, "the empty archive refusal carries an error");
+	MAD_PASS_EQUAL([NSData dataWithContentsOfFile: previousPath], previous,
+				   "an empty archive preserves the previous document");
+	MAD_PASS(MADTestLeftoverSiblings(container.path).count == 0,
+			 "an empty archive leaves no staging directory");
+
+	[fileManager removeItemAtURL: container error: NULL];
+}
+
+/// A 1.1 archive whose requirements are missing or unsupported is refused before
+/// the destination is replaced.
+static void testRequirementsRefusalPreservesExistingDocument(void) {
+	NSFileManager *fileManager = [NSFileManager defaultManager];
+	NSURL *container = MADArchiveTemporaryURL(@"requirements");
+	[fileManager createDirectoryAtURL: container withIntermediateDirectories: YES attributes: nil error: NULL];
+	NSURL *destination = [container URLByAppendingPathComponent: @"guts" isDirectory: YES];
+	[fileManager createDirectoryAtURL: destination withIntermediateDirectories: YES attributes: nil error: NULL];
+	NSData *previous = MADTestData(@"last usable document");
+	NSString *previousPath = [destination URLByAppendingPathComponent: @"meta.plist"].path;
+	[previous writeToFile: previousPath options: 0 error: NULL];
+
+	NSMutableData *missingTar = [NSMutableData data];
+	MADTestTarAppendEntry(missingTar, @"meta.plist", '0', MADTestData(@"replacement"), nil);
+	NSData *missingArchive = MADTestVersionedArchive(MADTestBzip2Compress(MADTestTarFinish(missingTar)), 1);
+	NSURL *missingURL = [container URLByAppendingPathComponent: @"missing-requirements.mad"];
+	[missingArchive writeToFile: missingURL.path options: 0 error: NULL];
+	MADArchiveManager *missingReader = [[MADArchiveManager alloc] initWithFileWrapperURL: destination
+																			archiveURL: missingURL];
+	NSError *error = nil;
+	MAD_PASS(![missingReader unarchiveWithError: &error], "a missing requirements record is refused");
+	MAD_PASS(error != nil, "the missing-record refusal carries an error");
+	MAD_PASS_EQUAL([NSData dataWithContentsOfFile: previousPath], previous,
+				   "a requirements refusal preserves the previous document");
+
+	NSString *unknownPlist =
+		@"<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
+		@"<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n"
+		@"<plist version=\"1.0\"><dict><key>format</key><integer>1</integer>"
+		@"<key>requiredCapabilities</key><array><string>no-such-capability</string></array></dict></plist>";
+	NSMutableData *unknownTar = [NSMutableData data];
+	MADTestTarAppendEntry(unknownTar, @"meta.plist", '0', MADTestData(@"replacement"), nil);
+	MADTestTarAppendEntry(unknownTar, @"requirements.plist", '0', MADTestData(unknownPlist), nil);
+	NSData *unknownArchive = MADTestVersionedArchive(MADTestBzip2Compress(MADTestTarFinish(unknownTar)), 1);
+	NSURL *unknownURL = [container URLByAppendingPathComponent: @"unknown-requirements.mad"];
+	[unknownArchive writeToFile: unknownURL.path options: 0 error: NULL];
+	MADArchiveManager *unknownReader = [[MADArchiveManager alloc] initWithFileWrapperURL: destination
+																			archiveURL: unknownURL];
+	MAD_PASS(![unknownReader unarchiveWithError: &error], "an unknown required capability is refused");
+	MAD_PASS(error != nil, "the capability refusal carries an error");
+	MAD_PASS_EQUAL([NSData dataWithContentsOfFile: previousPath], previous,
+				   "a capability refusal preserves the previous document");
+	MAD_PASS(MADTestLeftoverSiblings(container.path).count == 0,
+			 "a requirements refusal leaves no staging directory");
+
+	NSString *malformedRecords[] = {
+		@"<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
+		@"<plist version=\"1.0\"><dict><key>requiredCapabilities</key>"
+		@"<array><string>query-composition</string></array></dict></plist>",
+		@"<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
+		@"<plist version=\"1.0\"><dict><key>format</key><integer>99</integer>"
+		@"<key>requiredCapabilities</key><array><string>query-composition</string></array></dict></plist>",
+		@"<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
+		@"<plist version=\"1.0\"><dict><key>format</key><integer>1</integer>"
+		@"<key>requiredCapabilities</key><array></array></dict></plist>",
+	};
+	for (size_t recordIndex = 0; recordIndex < sizeof(malformedRecords) / sizeof(malformedRecords[0]); recordIndex++) {
+		NSMutableData *malformedTar = [NSMutableData data];
+		MADTestTarAppendEntry(malformedTar, @"meta.plist", '0', MADTestData(@"replacement"), nil);
+		MADTestTarAppendEntry(malformedTar, @"requirements.plist", '0',
+			MADTestData(malformedRecords[recordIndex]), nil);
+		NSData *malformedArchive = MADTestVersionedArchive(MADTestBzip2Compress(MADTestTarFinish(malformedTar)), 1);
+		NSURL *malformedURL = [container URLByAppendingPathComponent:
+			[NSString stringWithFormat: @"malformed-requirements-%zu.mad", recordIndex]];
+		[malformedArchive writeToFile: malformedURL.path options: 0 error: NULL];
+		MADArchiveManager *malformedReader = [[MADArchiveManager alloc] initWithFileWrapperURL: destination
+																				archiveURL: malformedURL];
+		NSError *malformedError = nil;
+		MAD_PASS(![malformedReader unarchiveWithError: &malformedError],
+				 "a malformed requirements record is refused");
+		MAD_PASS(malformedError.code == 3,
+				 "the malformed-record refusal uses the format error code");
+		MAD_PASS_EQUAL([NSData dataWithContentsOfFile: previousPath], previous,
+					   "a malformed requirements record preserves the previous document");
+	}
+	MAD_PASS(MADTestLeftoverSiblings(container.path).count == 0,
+			 "malformed requirements leave no staging directory");
+
+	[fileManager removeItemAtURL: container error: NULL];
+}
+
+/// A save that fails inside the writer leaves the previous archive bytes and
+/// unrelated files intact and removes its own temporary files.
+static void testFailedSavePreservesPreviousArchiveAndCleansTemporaries(void) {
+	NSFileManager *fileManager = [NSFileManager defaultManager];
+	NSURL *container = MADArchiveTemporaryURL(@"save");
+	[fileManager createDirectoryAtURL: container withIntermediateDirectories: YES attributes: nil error: NULL];
+	NSURL *source = [container URLByAppendingPathComponent: @"guts" isDirectory: YES];
+	[fileManager createDirectoryAtURL: source withIntermediateDirectories: YES attributes: nil error: NULL];
+	[MADTestData(@"one") writeToFile: [source URLByAppendingPathComponent: @"meta.plist"].path options: 0 error: NULL];
+	NSURL *archiveURL = [container URLByAppendingPathComponent: @"report.mad"];
+	MADArchiveManager *writer = [[MADArchiveManager alloc] initWithFileWrapperURL: source archiveURL: archiveURL];
+	NSError *error = nil;
+	MAD_PASS([writer archive: YES error: &error], "the first save succeeds: %s",
+			 [[error description] UTF8String]);
+	NSData *originalArchive = [NSData dataWithContentsOfURL: archiveURL];
+	NSData *unrelated = MADTestData(@"unrelated sibling");
+	NSString *unrelatedPath = [container URLByAppendingPathComponent: @"unrelated.txt"].path;
+	[unrelated writeToFile: unrelatedPath options: 0 error: NULL];
+
+#if !defined(_WIN32)
+	NSString *linkPath = [source URLByAppendingPathComponent: @"link"].path;
+	BOOL madeLink = symlink(unrelatedPath.fileSystemRepresentation,
+							linkPath.fileSystemRepresentation) == 0;
+#else
+	BOOL madeLink = NO;
+#endif
+	if (madeLink) {
+		MADArchiveManager *failing = [[MADArchiveManager alloc] initWithFileWrapperURL: source archiveURL: archiveURL];
+		error = nil;
+		MAD_PASS(![failing archive: YES error: &error], "a save containing an unsupported member fails");
+		MAD_PASS(error != nil, "the failed save carries an error");
+		MAD_PASS_EQUAL([NSData dataWithContentsOfURL: archiveURL], originalArchive,
+					   "the previous archive's bytes are intact after a failed save");
+		MAD_PASS_EQUAL([NSData dataWithContentsOfFile: unrelatedPath], unrelated,
+					   "unrelated content beside the archive is intact");
+		MAD_PASS(MADTestLeftoverSiblings(container.path).count == 0,
+				 "the failed save leaves no body or staging temporary file");
+	} else {
+		fprintf(stderr, "NOTE: symbolic link creation is unavailable; skipped the writer symlink assertion\n");
+	}
+
+	// A save with a missing working directory also fails before touching the archive.
+	[fileManager removeItemAtURL: source error: NULL];
+	MADArchiveManager *missing = [[MADArchiveManager alloc] initWithFileWrapperURL: source archiveURL: archiveURL];
+	error = nil;
+	MAD_PASS(![missing archive: YES error: &error], "a save from a missing directory fails");
+	MAD_PASS_EQUAL([NSData dataWithContentsOfURL: archiveURL], originalArchive,
+				   "the previous archive's bytes survive a missing-directory save");
+	MAD_PASS(MADTestLeftoverSiblings(container.path).count == 0,
+			 "no temporary files survive a missing-directory save");
+
+	[fileManager removeItemAtURL: container error: NULL];
+}
+
+/// Unicode paths work and neither archiving nor unarchiving changes the
+/// process working directory.
+static void testUnicodePathsAndWorkingDirectoryUnchanged(void) {
+	NSFileManager *fileManager = [NSFileManager defaultManager];
+	NSURL *container = MADArchiveTemporaryURL(@"unicode");
+	[fileManager createDirectoryAtURL: container withIntermediateDirectories: YES attributes: nil error: NULL];
+	NSString *unicodeDirectory = [container.path stringByAppendingPathComponent: @"Café 日本"];
+	[fileManager createDirectoryAtPath: unicodeDirectory withIntermediateDirectories: YES attributes: nil error: NULL];
+	NSString *memberPath = [unicodeDirectory stringByAppendingPathComponent: @"données.txt"];
+	NSData *member = MADTestData(@"valeur");
+	[member writeToFile: memberPath options: 0 error: NULL];
+	NSURL *archiveURL = [container URLByAppendingPathComponent: @"unicode.mad"];
+	NSString *before = fileManager.currentDirectoryPath;
+	MADArchiveManager *writer = [[MADArchiveManager alloc] initWithFileWrapperURL:
+		[NSURL fileURLWithPath: unicodeDirectory isDirectory: YES] archiveURL: archiveURL];
+	NSError *error = nil;
+	MAD_PASS([writer archive: YES error: &error], "a Unicode working directory archives: %s",
+			 error ? [[error description] UTF8String] : "no error");
+	MAD_PASS([fileManager.currentDirectoryPath isEqualToString: before],
+			 "archiving does not change the working directory");
+
+	NSURL *destination = [container URLByAppendingPathComponent: @"réouverture" isDirectory: YES];
+	MADArchiveManager *reader = [[MADArchiveManager alloc] initWithFileWrapperURL: destination archiveURL: archiveURL];
+	MAD_PASS([reader unarchiveWithError: &error], "the Unicode archive unpacks: %s",
+			 error ? [[error description] UTF8String] : "no error");
+	MAD_PASS([fileManager.currentDirectoryPath isEqualToString: before],
+			 "unarchiving does not change the working directory");
+	MAD_PASS_EQUAL([NSData dataWithContentsOfFile:
+		[destination.path stringByAppendingPathComponent: @"données.txt"]], member,
+				   "the Unicode member round-trips");
+
+	[fileManager removeItemAtURL: container error: NULL];
+}
+
+/// A directory passed as the archive source is refused rather than copied.
+static void testDirectorySourceIsRefused(void) {
+	NSFileManager *fileManager = [NSFileManager defaultManager];
+	NSURL *container = MADArchiveTemporaryURL(@"dir-source");
+	[fileManager createDirectoryAtURL: container withIntermediateDirectories: YES attributes: nil error: NULL];
+	NSURL *sourceDirectory = [container URLByAppendingPathComponent: @"source" isDirectory: YES];
+	[fileManager createDirectoryAtURL: sourceDirectory withIntermediateDirectories: YES attributes: nil error: NULL];
+	[@"x" writeToFile: [sourceDirectory URLByAppendingPathComponent: @"file.txt"].path
+		   atomically: NO encoding: NSUTF8StringEncoding error: NULL];
+	NSURL *destination = [container URLByAppendingPathComponent: @"destination" isDirectory: YES];
+	MADArchiveManager *reader = [[MADArchiveManager alloc] initWithFileWrapperURL: destination
+																	   archiveURL: sourceDirectory];
+	NSError *error = nil;
+	MAD_PASS(![reader unarchiveWithError: &error], "a directory archive URL is refused");
+	MAD_PASS(error != nil, "the directory refusal carries an error");
+	MAD_PASS(![fileManager fileExistsAtPath: destination.path], "nothing is extracted from a directory");
+	[fileManager removeItemAtURL: container error: NULL];
+}
+
 MAD_TEST_MAIN("MADArchiveManagerTests",
 	MAD_TEST(testUnarchiveReadsAContainer),
 	MAD_TEST(testArchiveRoundTripIsByteIdentical),
@@ -540,4 +1056,11 @@ MAD_TEST_MAIN("MADArchiveManagerTests",
 	MAD_TEST(testComposedArchiveRequirementsAreChecked),
 	MAD_TEST(testUnicodeArchiveAndExtractionPaths),
 	MAD_TEST(testWindowsExtractionDoesNotChangeTheWorkingDirectory),
-	MAD_TEST(testWindowsExtractionRelativePathsAndFailureCleanup));
+	MAD_TEST(testWindowsExtractionRelativePathsAndFailureCleanup),
+	MAD_TEST(testDuplicateMemberPreservesExistingDestination),
+	MAD_TEST(testSuccessfulUnarchiveReplacesOnlyTheDestination),
+	MAD_TEST(testTruncatedArchivePreservesExistingDestination),
+	MAD_TEST(testRequirementsRefusalPreservesExistingDocument),
+	MAD_TEST(testFailedSavePreservesPreviousArchiveAndCleansTemporaries),
+	MAD_TEST(testUnicodePathsAndWorkingDirectoryUnchanged),
+	MAD_TEST(testDirectorySourceIsRefused));

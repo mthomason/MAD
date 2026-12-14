@@ -291,13 +291,10 @@ static BOOL MADStoreLooksLikeADocument(NSURL *url) {
 		return nil;
 	}
 
-	// The extractor chdirs into its destination and does not come back, so put the
-	// working directory back before anything else can notice.
-	NSString *workingDirectory = [NSFileManager defaultManager].currentDirectoryPath;
+	// Extraction is staged and never changes the process working directory.
 	MADArchiveManager *archive = [[MADArchiveManager alloc] initWithFileWrapperURL:directory archiveURL:documentURL];
 	NSError *archiveError = nil;
 	BOOL unarchived = [archive unarchiveWithError:&archiveError];
-	if (workingDirectory) [[NSFileManager defaultManager] changeCurrentDirectoryPath:workingDirectory];
 
 	if (!unarchived) {
 		if (error) {

@@ -87,6 +87,7 @@ static NSURL *MADHeadlessDocumentGutsURL(NSURL *documentURL) {
 }
 
 @interface MADHeadlessDocument ()
+@property (nonatomic, assign) BOOL suppressCacheLoad;
 - (BOOL)workingDefinitionIsComposed;
 - (BOOL)archiveWorkingStoreToURL:(NSURL *)url reproducible:(BOOL)reproducible
 						  composed:(BOOL)composed error:(NSError * _Nullable __autoreleasing *)error;
@@ -382,11 +383,12 @@ static NSURL *MADHeadlessDocumentGutsURL(NSURL *documentURL) {
 	archiveManager.checkpointed = checkpointed;
 	archiveManager.reproducible = reproducible;
 	archiveManager.composed = composed;
-	if (![archiveManager archive: YES]) {
+	NSError *archiveError = nil;
+	if (![archiveManager archive: YES error: &archiveError]) {
 		if (outError != NULL) {
-			*outError = [NSError errorWithDomain: @"MADHeadlessDocument"
-											code: 4
-										userInfo: @{ NSLocalizedDescriptionKey:
+			*outError = archiveError ?: [NSError errorWithDomain: @"MADHeadlessDocument"
+															code: 4
+														userInfo: @{ NSLocalizedDescriptionKey:
 						 [NSString stringWithFormat: @"Could not write %@.", url.lastPathComponent] }];
 		}
 		return NO;
@@ -398,7 +400,26 @@ static NSURL *MADHeadlessDocumentGutsURL(NSURL *documentURL) {
 	// A recovered checkpoint was read from the recovery directory, but it is the
 	// unsaved working copy of `url`: relative sources and a later save resolve
 	// against the original, while the store keeps working from its private guts.
+	NSURL *previous = _fileURL;
 	_fileURL = [url copy];
+	if (url == nil || _documentStore == nil) return;
+	if (previous != nil &&
+		[previous.path.stringByStandardizingPath isEqualToString: url.path.stringByStandardizingPath]) {
+		return;
+	}
+	// The cache/publication namespace follows the document identity.  A result
+	// materialized under the old identity must not be published under another
+	// document's namespace (and a cache left under the new identity may belong to
+	// the previous file at that path); reset to a fresh table for the new identity.
+	[self discardPendingResult];
+	[_dataTable closeConnections];
+	[self.documentStore rebindDocumentURL: url];
+	MADDataTableFast *table = [[MADDataTableFast alloc] initWithId: self.documentStore.cacheNamespaceHash];
+	table.cacheDelegate = self;
+	_dataTable = table;
+	_currentResult = nil;
+	_nodeResults = nil;
+	_suppressCacheLoad = YES;
 }
 
 #pragma mark - The definition
@@ -673,6 +694,12 @@ static NSURL *MADHeadlessDocumentGutsURL(NSURL *documentURL) {
 - (void)resetCache {
 	MADDataTableFast *dataTable = [[MADDataTableFast alloc] initWithId: self.documentStore.cacheNamespaceHash];
 	dataTable.cacheDelegate = self;
+	if (_suppressCacheLoad) {
+		_dataTable = dataTable;
+		_currentResult = nil;
+		_nodeResults = nil;
+		return;
+	}
 	NSError *error = nil;
 	BOOL loaded = [dataTable loadFromCacheWithUrl: self.urlDataTableCache error: &error];
 	// -215 is "no cache file yet", which is the normal state of a document that has
@@ -813,6 +840,7 @@ static NSURL *MADHeadlessDocumentGutsURL(NSURL *documentURL) {
 												rowDatabaseURL: pending.rowDatabaseURL
 												  columnMapURL: self.urlDataTableCache];
 	_pendingResult = nil;
+	_suppressCacheLoad = NO;
 	[[NSFileManager defaultManager] removeItemAtURL: pending.columnMapURL error: NULL];
 	return YES;
 }

@@ -14,6 +14,8 @@
 
 @class NSString;
 @class NSError;
+@class NSData;
+@class NSURL;
 
 extern NSString * const MADFileExtentionMobleApplicationDocumentArchive;
 extern NSString * const MADFileExtentionMobleApplicationDocument;
@@ -40,5 +42,11 @@ extern NSString * const MADFileFormatErrorDomain;
 extern BOOL MADFileFormatHeaderIsSupported(const uint8_t *bytes,
 										   NSUInteger length,
 										   NSError * __autoreleasing *error);
+
+/// Reads at most the first 16 bytes of the file at `url` through one bounded
+/// handle; returns nil with an error when the file cannot be opened or read.
+/// This is the one header read the archive manager and the CLI share.
+extern NSData * _Nullable MADFileFormatReadHeaderAtURL(NSURL *url,
+													   NSError * _Nullable * _Nullable error);
 
 #endif

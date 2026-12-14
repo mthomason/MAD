@@ -66,6 +66,12 @@ NS_ASSUME_NONNULL_BEGIN
 /// object graph.  Idempotent: a second call answers the first call's result.
 - (BOOL)openWithError:(NSError * _Nullable __autoreleasing *)error;
 
+/// Rebinds the document identity used for the derived-file namespace (row cache,
+/// publication directory) while leaving the private working store and guts where
+/// they are.  Used after an explicit Save As or recovery adoption so cache and
+/// publication files are never written under another document's namespace.
+- (void)rebindDocumentURL:(NSURL *)documentURL;
+
 /// Closes the store and drops the context; the next -openWithError: opens it again.
 - (void)close;
 

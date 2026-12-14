@@ -264,6 +264,35 @@
 	[fileManager removeItemAtURL: archive error: NULL];
 }
 
+// A pre-header (v0) document written as a serialized NSFileWrapper is still read
+// through the validated legacy fallback, with its member bytes intact.
+- (void)testHeaderlessLegacyWrapperArchiveUsesTheSafeFallback {
+	NSFileManager *fileManager = [NSFileManager defaultManager];
+	NSURL *directory = [NSURL fileURLWithPath: NSTemporaryDirectory() isDirectory: YES];
+	NSURL *container = [directory URLByAppendingPathComponent: NSUUID.UUID.UUIDString isDirectory: YES];
+	[fileManager createDirectoryAtURL: container withIntermediateDirectories: YES attributes: nil error: NULL];
+	NSURL *archiveURL = [container URLByAppendingPathComponent: @"legacy.mad"];
+	NSURL *destination = [container URLByAppendingPathComponent: @"extracted" isDirectory: YES];
+
+	NSFileWrapper *member = [[NSFileWrapper alloc] initRegularFileWithContents:
+		[@"legacy member" dataUsingEncoding: NSUTF8StringEncoding]];
+	member.preferredFilename = @"meta.plist";
+	NSFileWrapper *root = [[NSFileWrapper alloc] initDirectoryWithFileWrappers:
+		@{ @"meta.plist": member }];
+	NSData *serialized = root.serializedRepresentation;
+	XCTAssertGreaterThan(serialized.length, (NSUInteger)0, @"the legacy wrapper serializes");
+	XCTAssertTrue([serialized writeToURL: archiveURL atomically: YES], @"the legacy wrapper is written");
+
+	MADArchiveManager *reader = [[MADArchiveManager alloc] initWithFileWrapperURL: destination
+																	   archiveURL: archiveURL];
+	NSError *error = nil;
+	XCTAssertTrue([reader unarchiveWithError: &error], @"the legacy wrapper extracts: %@", error);
+	NSData *extracted = [NSData dataWithContentsOfURL: [destination URLByAppendingPathComponent: @"meta.plist"]];
+	XCTAssertEqualObjects(extracted, [@"legacy member" dataUsingEncoding: NSUTF8StringEncoding],
+						  @"the legacy member bytes survive the fallback");
+	[fileManager removeItemAtURL: container error: NULL];
+}
+
 // A save whose destination directory has gone must fail cleanly.  CI reached this
 // path when a document's fixture directory was removed while a save was still
 // pending: the archive writer kept writing members after its open failed, filling
@@ -533,6 +562,119 @@
 
 	[fileManager removeItemAtURL:directory error:NULL];
 	[fileManager removeItemAtURL:extracted error:NULL];
+}
+
+// Save As names a new destination: the bytes there are the saved working
+// definition, and the original document's bytes remain untouched.
+- (void)testSaveAsWritesTheDestinationAndPreservesTheOriginal {
+	NSFileManager *fileManager = [NSFileManager defaultManager];
+	NSURL *directory = [self newTestDirectory];
+	NSURL *originalURL = [directory URLByAppendingPathComponent:@"original.mad"];
+	NSURL *destinationURL = [directory URLByAppendingPathComponent:@"copy.mad"];
+
+	MADocument *writer = [[MADocument alloc] initWithFileURL:originalURL];
+	RptqStoreContext *context = writer.storeContext;
+	XCTAssertNotNil(context, @"the writer's store context did not open");
+	RptqDocument *model = [context insertObjectForEntity:@"RptqDocument" identifier:0];
+	model.papersize = MTPaperTypeLetter;
+	XCTAssertTrue([context save:NULL]);
+	NSError *error = nil;
+	XCTAssertTrue([writer writeContents:nil
+							andAttributes:nil
+							  safelyToURL:originalURL
+					 forSaveOperation:UIDocumentSaveForCreating
+									error:&error],
+				  @"the original document did not save: %@", error);
+	NSData *originalBytes = [NSData dataWithContentsOfURL:originalURL];
+	XCTAssertGreaterThan(originalBytes.length, (NSUInteger)0);
+
+	model.papersize = MTPaperTypeA4;
+	error = nil;
+	XCTAssertTrue([writer writeContents:nil
+								  toURL:destinationURL
+					  forSaveOperation:UIDocumentSaveForCreating
+				   originalContentsURL:originalURL
+								  error:&error],
+				  @"Save As did not write the destination: %@", error);
+	NSData *originalAfter = [NSData dataWithContentsOfURL:originalURL];
+	NSData *destinationBytes = [NSData dataWithContentsOfURL:destinationURL];
+	XCTAssertEqualObjects(originalAfter, originalBytes,
+						  @"Save As must not modify the original document");
+	XCTAssertGreaterThan(destinationBytes.length, (NSUInteger)0,
+						 @"Save As wrote the destination file");
+	XCTAssertFalse([destinationBytes isEqualToData:originalBytes],
+				   @"the destination carries the edited working definition");
+	[writer closeWithCompletionHandler:nil];
+	writer = nil;
+	context = nil;
+
+	MADocument *reopened = [[MADocument alloc] initWithFileURL:destinationURL];
+	XCTAssertTrue([reopened readFromURL:destinationURL error:&error],
+				  @"the Save As destination reopens: %@", error);
+	XCTAssertEqual(reopened.activeDocumentModel.papersize, MTPaperTypeA4,
+				   @"the saved edit is in the destination");
+	[reopened closeWithCompletionHandler:nil];
+	reopened = nil;
+
+	[fileManager removeItemAtURL:directory error:NULL];
+}
+
+- (void)testSaveAsRedirectsALaterOverwriteRequestToTheDestination {
+	NSFileManager *fileManager = [NSFileManager defaultManager];
+	NSURL *directory = [self newTestDirectory];
+	NSURL *originalURL = [directory URLByAppendingPathComponent:@"original-autosave.mad"];
+	NSURL *destinationURL = [directory URLByAppendingPathComponent:@"copy-autosave.mad"];
+
+	MADocument *writer = [[MADocument alloc] initWithFileURL:originalURL];
+	RptqStoreContext *context = writer.storeContext;
+	XCTAssertNotNil(context, @"the writer's store context did not open");
+	RptqDocument *model = [context insertObjectForEntity:@"RptqDocument" identifier:0];
+	model.papersize = MTPaperTypeLetter;
+	XCTAssertTrue([context save:NULL]);
+	NSError *error = nil;
+	XCTAssertTrue([writer writeContents:nil
+						  andAttributes:nil
+							safelyToURL:originalURL
+					   forSaveOperation:UIDocumentSaveForCreating
+									error:&error],
+				  @"the original document did not save: %@", error);
+	NSData *originalBytes = [NSData dataWithContentsOfURL:originalURL];
+	XCTAssertGreaterThan(originalBytes.length, (NSUInteger)0);
+
+	model.papersize = MTPaperTypeA4;
+	__block BOOL savedAs = NO;
+	[writer saveToURL:destinationURL
+	 forSaveOperation:UIDocumentSaveForCreating
+	completionHandler:^(BOOL success) { savedAs = success; }];
+	XCTAssertTrue(savedAs, @"Save As completed");
+	XCTAssertEqualObjects([NSData dataWithContentsOfURL:originalURL], originalBytes,
+						  @"Save As must not modify the original document");
+
+	// UIDocument's own fileURL remains the original after Save As; an overwrite
+	// request naming it (as autosave does) must resolve to the saved destination.
+	model.papersize = MTPaperTypeLegal;
+	__block BOOL overwrote = NO;
+	[writer saveToURL:originalURL
+	 forSaveOperation:UIDocumentSaveForOverwriting
+	completionHandler:^(BOOL success) { overwrote = success; }];
+	XCTAssertTrue(overwrote, @"the later overwrite save completed");
+	XCTAssertEqualObjects([NSData dataWithContentsOfURL:originalURL], originalBytes,
+						  @"a later autosave must not overwrite the original document");
+	NSData *destinationBytes = [NSData dataWithContentsOfURL:destinationURL];
+	XCTAssertGreaterThan(destinationBytes.length, (NSUInteger)0);
+	[writer closeWithCompletionHandler:nil];
+	writer = nil;
+	context = nil;
+
+	MADocument *reopened = [[MADocument alloc] initWithFileURL:destinationURL];
+	XCTAssertTrue([reopened readFromURL:destinationURL error:&error],
+				  @"the Save As destination reopens: %@", error);
+	XCTAssertEqual(reopened.activeDocumentModel.papersize, MTPaperTypeLegal,
+				   @"the later edit reached the saved-as destination");
+	[reopened closeWithCompletionHandler:nil];
+	reopened = nil;
+
+	[fileManager removeItemAtURL:directory error:NULL];
 }
 
 #pragma mark - The UIDocument state machine

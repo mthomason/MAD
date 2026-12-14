@@ -12,11 +12,29 @@
 #import <Foundation/NSObject.h>
 
 @class NSURL;
+@class NSError;
+@class NSString;
+
+/// Errors raised by container reading and writing.  Container version and
+/// required-capability refusals use MADFileFormatErrorDomain.
+extern NSString * const MADArchiveErrorDomain;
+
+typedef NS_ENUM(NSInteger, MADArchiveError) {
+	MADArchiveErrorInvalidInput = 1,
+	MADArchiveErrorUnreadable = 2,
+	MADArchiveErrorInvalidArchive = 3,
+	MADArchiveErrorUnsupportedContent = 4,
+	MADArchiveErrorWriteFailed = 5,
+};
 
 @interface MADArchiveManager : NSObject
 
 - (instancetype)initWithFileWrapperURL:(NSURL *)fileWrapper archiveURL:(NSURL *)archive;
 - (BOOL)archive:(BOOL)overwrite;
+
+/// Like -archive:, but reports why the document could not be written.  A failed
+/// save leaves the previous archive byte-for-byte intact.
+- (BOOL)archive:(BOOL)overwrite error:(NSError * __autoreleasing *)error;
 - (BOOL)unarchive;
 
 /// Like -unarchive, but an unsupported container version fills `error` with the

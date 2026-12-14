@@ -15,6 +15,11 @@
 #import <stdbool.h>
 #import <errno.h>
 #import <assert.h>
+#import <locale.h>
+#ifndef LC_CTYPE_MASK
+#define LC_CTYPE_MASK (1 << LC_CTYPE)
+#endif
+#import <sys/stat.h>
 #if __APPLE__
 #import <copyfile.h>
 #else
@@ -26,6 +31,7 @@
 #import <Foundation/Foundation.h>
 #if defined(_WIN32)
 #import <direct.h>
+#import <io.h>
 #import <windows.h>
 #endif
 
@@ -211,35 +217,231 @@ static BOOL MADArchiveMemberComponents(NSString *pathname, NSArray<NSString *> *
 	return YES;
 }
 
+static void MADArchiveSetReason(char **outReason, NSString *reason) {
+	if (outReason == NULL) return;
+	const char *text = reason.UTF8String ?: "The archive operation failed.";
+	*outReason = strdup(text);
+}
+
+static void MADArchiveSetReasonErrno(char **outReason, NSString *prefix, int errorNumber) {
+	NSString *reason = [NSString stringWithFormat: @"%@: %s", prefix,
+		errorNumber != 0 ? strerror(errorNumber) : "unknown error"];
+	MADArchiveSetReason(outReason, reason);
+}
+
+#if defined(_WIN32)
+static wchar_t *MADArchiveWidePath(const char *utf8) {
+	if (utf8 == NULL) return NULL;
+	int length = MultiByteToWideChar(CP_UTF8, 0, utf8, -1, NULL, 0);
+	if (length <= 0) return NULL;
+	wchar_t *wide = calloc((size_t)length, sizeof(wchar_t));
+	if (wide == NULL) return NULL;
+	if (MultiByteToWideChar(CP_UTF8, 0, utf8, -1, wide, length) <= 0) {
+		free(wide);
+		return NULL;
+	}
+	return wide;
+}
+#endif
+
+static int MADArchiveOpenReadRaw(const char *path) {
+	if (path == NULL || path[0] == '\0') return -1;
+#if defined(_WIN32)
+	wchar_t *wide = MADArchiveWidePath(path);
+	if (wide == NULL) { errno = EINVAL; return -1; }
+	int fd = _wopen(wide, _O_RDONLY | _O_BINARY);
+	free(wide);
+	return fd;
+#else
+	int fd;
+	do { fd = open(path, O_RDONLY); } while (fd < 0 && errno == EINTR);
+	return fd;
+#endif
+}
+
+static int MADArchiveOpenNewRaw(const char *path, mode_t mode) {
+	if (path == NULL || path[0] == '\0') return -1;
+#if defined(_WIN32)
+	wchar_t *wide = MADArchiveWidePath(path);
+	if (wide == NULL) { errno = EINVAL; return -1; }
+	int fd = _wopen(wide, _O_WRONLY | _O_CREAT | _O_EXCL | _O_BINARY, _S_IREAD | _S_IWRITE);
+	free(wide);
+	return fd;
+#else
+	int fd;
+	do { fd = open(path, O_WRONLY | O_CREAT | O_EXCL, mode); } while (fd < 0 && errno == EINTR);
+	return fd;
+#endif
+}
+
+#if defined(_WIN32)
+static int MADArchiveOpenReadPath(NSString *path) {
+	if (path == nil) return -1;
+	return MADArchiveOpenReadRaw(path.UTF8String);
+}
+#endif
+
+static int MADArchiveOpenNewPath(NSString *path, mode_t mode) {
+	if (path == nil) return -1;
+#if defined(_WIN32)
+	return MADArchiveOpenNewRaw(path.UTF8String, mode);
+#else
+	return MADArchiveOpenNewRaw(path.fileSystemRepresentation, mode);
+#endif
+}
+
+static int MADArchiveCloseFd(int fd) {
+	if (fd < 0) return 0;
+#if defined(_WIN32)
+	return _close(fd);
+#else
+	return close(fd);
+#endif
+}
+
+static ssize_t MADArchiveReadFd(int fd, void *buffer, size_t length) {
+#if defined(_WIN32)
+	int count = _read(fd, buffer, (unsigned int)(length > (size_t)0x7fffffff ? (size_t)0x7fffffff : length));
+	return (ssize_t)count;
+#else
+	return read(fd, buffer, length);
+#endif
+}
+
+static ssize_t MADArchiveWriteFd(int fd, const void *buffer, size_t length) {
+#if defined(_WIN32)
+	int count = _write(fd, buffer, (unsigned int)(length > (size_t)0x7fffffff ? (size_t)0x7fffffff : length));
+	return (ssize_t)count;
+#else
+	return write(fd, buffer, length);
+#endif
+}
+
+static int MADArchiveFsyncFd(int fd) {
+#if defined(_WIN32)
+	return _commit(fd);
+#else
+	return fsync(fd);
+#endif
+}
+
+static int MADArchiveUnlinkRaw(const char *path) {
+#if defined(_WIN32)
+	wchar_t *wide = MADArchiveWidePath(path);
+	if (wide == NULL) return -1;
+	int result = _wunlink(wide);
+	free(wide);
+	return result;
+#else
+	return unlink(path);
+#endif
+}
+
+static BOOL MADArchiveWriteAll(int fd, const uint8_t *bytes, size_t length, int *outError) {
+	while (length > 0) {
+		ssize_t count = MADArchiveWriteFd(fd, bytes, length);
+		if (count < 0) {
+			if (errno == EINTR) continue;
+			if (outError) *outError = errno;
+			return NO;
+		}
+		if (count == 0) {
+			if (outError) *outError = EIO;
+			return NO;
+		}
+		bytes += (size_t)count;
+		length -= (size_t)count;
+	}
+	return YES;
+}
+
+static NSDate *MADArchiveEntryDate(struct archive_entry *entry) {
+	double seconds = (double)archive_entry_mtime(entry) + (double)archive_entry_mtime_nsec(entry) / 1000000000.0;
+	return [NSDate dateWithTimeIntervalSince1970: seconds];
+}
+
 static BOOL MADArchivePathIsSymlink(NSFileManager *manager, NSString *path) {
 	NSDictionary *attributes = [manager attributesOfItemAtPath: path error: NULL];
 	return attributes != nil &&
 		[attributes[NSFileType] isEqualToString: NSFileTypeSymbolicLink];
 }
 
-/// Creates every missing directory in `path` below `root`, recording the ones this
-/// extraction created so a failure can remove them again.  An existing symbolic
-/// link in the path is refused rather than followed.
-static BOOL MADArchiveCreateDirectories(NSURL *root, NSString *path,
-										NSMutableArray<NSString *> *createdDirectories,
-										NSString **outReason) {
+/// Creates every missing directory component of `path` below `stopAt` (which
+/// already exists) and records the ones created so a failure can remove them.
+static BOOL MADArchiveCreateDirectoriesBelow(NSString *stopAt, NSString *path,
+											 NSMutableArray<NSString *> *createdDirectories,
+											 NSString **outReason) {
 	NSFileManager *manager = [NSFileManager defaultManager];
+	if (path.length == 0) return YES;
+	if ([path isEqualToString: stopAt]) return YES;
+	if (![path hasPrefix: stopAt]) {
+		if (outReason) *outReason = [NSString stringWithFormat: @"An archive path escapes the extraction root: %@", path];
+		return NO;
+	}
+	NSString *relative = [path substringFromIndex: stopAt.length];
+	while ([relative hasPrefix: @"/"]) relative = [relative substringFromIndex: 1];
+	if (relative.length == 0) return YES;
+	NSString *cursor = stopAt;
+	for (NSString *component in [relative componentsSeparatedByString: @"/"]) {
+		if (component.length == 0) continue;
+		cursor = [cursor stringByAppendingPathComponent: component];
+		NSDictionary *attributes = [manager attributesOfItemAtPath: cursor error: NULL];
+		if (attributes != nil) {
+			NSString *type = attributes[NSFileType];
+			if ([type isEqualToString: NSFileTypeSymbolicLink]) {
+				if (outReason) *outReason = [NSString stringWithFormat: @"An archive path traverses a symbolic link: %@", cursor];
+				return NO;
+			}
+			if (![type isEqualToString: NSFileTypeDirectory]) {
+				if (outReason) *outReason = [NSString stringWithFormat: @"A file blocks the archive directory: %@", cursor];
+				return NO;
+			}
+			continue;
+		}
+		NSError *error = nil;
+		if (![manager createDirectoryAtPath: cursor withIntermediateDirectories: NO attributes: nil error: &error]) {
+			if (outReason) *outReason = [NSString stringWithFormat: @"Cannot create %@: %@",
+				cursor, error.localizedDescription ?: @"directory creation failed"];
+			return NO;
+		}
+		[createdDirectories addObject: cursor];
+	}
+	return YES;
+}
+
+/// Ensures `path` exists as a directory, creating missing ancestors.  The list of
+/// created directories is returned for failure cleanup.  Used only for the root
+/// and its parents, so ancestors outside the extraction root are never removed
+/// when they already exist; symlinks in system ancestors (for example /var on
+/// macOS) are followed, as the filesystem expects.
+static BOOL MADArchiveEnsurePath(NSString *path, NSMutableArray<NSString *> *createdDirectories,
+								 NSString **outReason) {
+	NSFileManager *manager = [NSFileManager defaultManager];
+	BOOL isDirectory = NO;
+	if ([manager fileExistsAtPath: path isDirectory: &isDirectory]) {
+		if (!isDirectory) {
+			if (outReason) *outReason = [NSString stringWithFormat: @"The extraction root is not a directory: %@", path];
+			return NO;
+		}
+		return YES;
+	}
 	NSMutableArray<NSString *> *missing = [NSMutableArray array];
 	NSString *cursor = path;
-	NSString *rootPath = root.path;
-	while (cursor.length > rootPath.length && ![manager fileExistsAtPath: cursor]) {
+	while (cursor.length > 1 && ![manager fileExistsAtPath: cursor]) {
 		[missing insertObject: cursor atIndex: 0];
-		cursor = [cursor stringByDeletingLastPathComponent];
-	}
-	if (cursor.length >= rootPath.length && MADArchivePathIsSymlink(manager, cursor)) {
-		if (outReason) *outReason = [NSString stringWithFormat: @"An archive path traverses a symbolic link: %@", cursor];
-		return NO;
+		NSString *parent = [cursor stringByDeletingLastPathComponent];
+		if (parent.length == 0 || [parent isEqualToString: cursor]) break;
+		cursor = parent;
 	}
 	for (NSString *directory in missing) {
 		NSError *error = nil;
-		if (![manager createDirectoryAtPath: directory withIntermediateDirectories: NO
-								 attributes: nil error: &error]) {
-			if (outReason) *outReason = [NSString stringWithFormat: @"Cannot create %@: %@", directory, error.localizedDescription];
+		if (![manager createDirectoryAtPath: directory withIntermediateDirectories: NO attributes: nil error: &error]) {
+			if (outReason) *outReason = [NSString stringWithFormat: @"Cannot create %@: %@",
+				directory, error.localizedDescription ?: @"directory creation failed"];
+			for (NSString *createdPath in [createdDirectories reverseObjectEnumerator]) {
+				[manager removeItemAtPath: createdPath error: NULL];
+			}
+			[createdDirectories removeAllObjects];
 			return NO;
 		}
 		[createdDirectories addObject: directory];
@@ -247,230 +449,319 @@ static BOOL MADArchiveCreateDirectories(NSURL *root, NSString *path,
 	return YES;
 }
 
-static BOOL MADArchivePathTraversesSymlink(NSURL *root, NSArray<NSString *> *components,
-										   NSUInteger count, NSSet<NSString *> *createdSymlinks,
-										   NSString **outReason) {
-	NSFileManager *manager = [NSFileManager defaultManager];
-	NSURL *cursor = root;
-	for (NSUInteger index = 0; index < count; index++) {
-		cursor = [cursor URLByAppendingPathComponent: components[index]];
-		NSString *standard = [cursor.path stringByStandardizingPath];
-		if ([createdSymlinks containsObject: [standard lowercaseString]] ||
-			MADArchivePathIsSymlink(manager, cursor.path)) {
-			if (outReason) *outReason = [NSString stringWithFormat: @"An archive path traverses a symbolic link: %@", cursor.path];
-			return YES;
-		}
+static BOOL MADArchivePathIsAbsolute(NSString *path) {
+	if (path.length == 0) return NO;
+#if defined(_WIN32)
+	if (path.length >= 3) {
+		unichar drive = [path characterAtIndex: 0];
+		unichar colon = [path characterAtIndex: 1];
+		unichar slash = [path characterAtIndex: 2];
+		BOOL asciiLetter = (drive >= 'A' && drive <= 'Z') || (drive >= 'a' && drive <= 'z');
+		if (asciiLetter && colon == ':' && (slash == '/' || slash == '\\')) return YES;
 	}
-	return NO;
+	if ([path hasPrefix: @"\\\\"] || [path hasPrefix: @"//"]) return YES;
+#endif
+	return [path hasPrefix: @"/"];
 }
 
-/// Extraction writes each member through Foundation at its absolute, Unicode
-/// destination.  It never changes the process working directory and never uses
-/// libarchive's disk writer, whose relative member paths resolve against that
-/// shared directory.  Regular files and directories are supported; symlinks are
-/// created where the platform permits it, and hard links or any other member type
-/// fail explicitly rather than being silently skipped.
-static int MADFoundationExtract(const char *sourceC, const char *destC, const char *filenameC) {
-	if (sourceC == NULL || destC == NULL || filenameC == NULL) return ARCHIVE_FAILED;
-	NSString *sourcePath = [NSString stringWithUTF8String: sourceC];
-	NSString *destPath = [NSString stringWithUTF8String: destC];
-	NSString *filename = [NSString stringWithUTF8String: filenameC];
-	if (sourcePath == nil || destPath == nil || filename == nil) return ARCHIVE_FAILED;
-
-	NSFileManager *manager = [NSFileManager defaultManager];
-	BOOL sourceIsDirectory = NO;
-	if ([manager fileExistsAtPath: sourcePath isDirectory: &sourceIsDirectory] && sourceIsDirectory) {
-#if __APPLE__
-		return copyfile(sourceC, destC, NULL,
-						COPYFILE_RECURSIVE | COPYFILE_ALL | COPYFILE_COPY_DATA | COPYFILE_COPY_XATTR) == 0
-			? ARCHIVE_OK : ARCHIVE_FAILED;
-#elif defined(_WIN32)
-		return [manager copyItemAtPath: sourcePath toPath: destPath error: NULL] ? ARCHIVE_OK : ARCHIVE_FAILED;
+static BOOL MADArchivePathInsideRoot(NSString *root, NSString *target) {
+#if defined(_WIN32)
+	NSString *rootCompare = [[root stringByReplacingOccurrencesOfString: @"\\" withString: @"/"] lowercaseString];
+	NSString *targetCompare = [[target stringByReplacingOccurrencesOfString: @"\\" withString: @"/"] lowercaseString];
 #else
-		return MADCompatCopyPath(sourceC, destC) == 0 ? ARCHIVE_OK : ARCHIVE_FAILED;
+	NSString *rootCompare = root;
+	NSString *targetCompare = target;
 #endif
+	if ([targetCompare isEqualToString: rootCompare]) return YES;
+	NSString *prefix = [rootCompare hasSuffix: @"/"] ? rootCompare : [rootCompare stringByAppendingString: @"/"];
+	return targetCompare.length > prefix.length && [targetCompare hasPrefix: prefix];
+}
+
+typedef struct {
+	int fd;
+	unsigned char *buffer;
+	size_t length;
+} MADArchiveReadState;
+
+static int MADArchiveStreamOpen(struct archive *archive, void *client) {
+	(void)archive;
+	(void)client;
+	return ARCHIVE_OK;
+}
+
+static int MADArchiveStreamClose(struct archive *archive, void *client) {
+	(void)archive;
+	(void)client;
+	return ARCHIVE_OK;
+}
+
+static la_ssize_t MADArchiveStreamRead(struct archive *archive, void *client, const void **buffer) {
+	MADArchiveReadState *state = (MADArchiveReadState *)client;
+	for (;;) {
+		ssize_t count = MADArchiveReadFd(state->fd, state->buffer, state->length);
+		if (count < 0) {
+			if (errno == EINTR) continue;
+			archive_set_error(archive, errno, "Cannot read the archive");
+			return -1;
+		}
+		*buffer = state->buffer;
+		return (la_ssize_t)count;
 	}
-	NSData *bytes = [NSData dataWithContentsOfFile: sourcePath];
-	if (bytes == nil) {
-		os_log_error(OS_LOG_DEFAULT, "Cannot read the archive at %s.", sourceC);
+}
+
+/// Streams the archive into an exact root path.  Members are validated and written
+/// through private paths; existing entries are never overwritten.  Nothing here
+/// changes the process working directory.
+static int MADArchiveExtractRootBody(const char *sourceC, const char *rootC,
+									 long long headerOffset, char **outReason) {
+	if (outReason) *outReason = NULL;
+	if (sourceC == NULL || rootC == NULL || sourceC[0] == '\0' || rootC[0] == '\0' ||
+		headerOffset < 0) {
+		MADArchiveSetReason(outReason, @"The archive source or destination is invalid.");
+		return ARCHIVE_FAILED;
+	}
+	NSString *sourcePath = [NSString stringWithUTF8String: sourceC];
+	NSString *rootString = [NSString stringWithUTF8String: rootC];
+	NSFileManager *manager = [NSFileManager defaultManager];
+	if (sourcePath == nil || rootString == nil) {
+		MADArchiveSetReason(outReason, @"An archive path is not valid UTF-8.");
+		return ARCHIVE_FAILED;
+	}
+	NSString *validationSourcePath = sourcePath;
+	if (!MADArchivePathIsAbsolute(validationSourcePath) && manager.currentDirectoryPath.length > 0) {
+		validationSourcePath = [manager.currentDirectoryPath stringByAppendingPathComponent: validationSourcePath];
+	}
+	validationSourcePath = validationSourcePath.stringByStandardizingPath;
+	BOOL sourceIsDirectory = NO;
+	if (![manager fileExistsAtPath: validationSourcePath isDirectory: &sourceIsDirectory] || sourceIsDirectory) {
+		MADArchiveSetReason(outReason, [NSString stringWithFormat:
+			@"The archive '%@' is missing or is not a regular file.", sourcePath.lastPathComponent]);
+		return ARCHIVE_FAILED;
+	}
+	NSString *rootPath = rootString;
+	if (!MADArchivePathIsAbsolute(rootPath) && manager.currentDirectoryPath.length > 0) {
+		rootPath = [manager.currentDirectoryPath stringByAppendingPathComponent: rootPath];
+	}
+	NSURL *rootURL = [NSURL fileURLWithPath: rootPath isDirectory: YES];
+	rootPath = rootURL.path.stringByStandardizingPath;
+	if (MADArchivePathIsSymlink(manager, rootPath)) {
+		MADArchiveSetReason(outReason, [NSString stringWithFormat: @"The extraction root is a symbolic link: %@", rootPath]);
 		return ARCHIVE_FAILED;
 	}
 
-	NSURL *root = [[NSURL fileURLWithPath: destPath isDirectory: YES] URLByAppendingPathComponent: filename
-																				  isDirectory: YES];
-	BOOL rootIsDirectory = NO;
-	BOOL rootExisted = [manager fileExistsAtPath: root.path isDirectory: &rootIsDirectory];
-	if (rootExisted && !rootIsDirectory) {
-		os_log_error(OS_LOG_DEFAULT, "The extraction root is not a directory: %s", root.path.UTF8String);
+	int sourceFd = MADArchiveOpenReadRaw(sourceC);
+	if (sourceFd < 0) {
+		MADArchiveSetReasonErrno(outReason, [NSString stringWithFormat: @"The archive '%@' could not be opened", sourcePath.lastPathComponent], errno);
 		return ARCHIVE_FAILED;
 	}
-	if (!rootExisted && ![manager createDirectoryAtPath: root.path withIntermediateDirectories: YES
-											 attributes: nil error: NULL]) {
-		os_log_error(OS_LOG_DEFAULT, "Cannot create the extraction root: %s", root.path.UTF8String);
+	long long position = 0;
+#if defined(_WIN32)
+	position = (long long)_lseeki64(sourceFd, (long long)headerOffset, SEEK_SET);
+#else
+	position = (long long)lseek(sourceFd, (off_t)headerOffset, SEEK_SET);
+#endif
+	if (position < 0) {
+		MADArchiveSetReasonErrno(outReason, @"The archive header could not be skipped", errno);
+		MADArchiveCloseFd(sourceFd);
 		return ARCHIVE_FAILED;
 	}
 
-	NSMutableArray<NSString *> *createdFiles = [NSMutableArray array];
+	NSMutableArray<NSString *> *createdAncestors = [NSMutableArray array];
 	NSMutableArray<NSString *> *createdDirectories = [NSMutableArray array];
+	NSMutableArray<NSString *> *createdFiles = [NSMutableArray array];
 	NSMutableArray<NSDictionary *> *directoryAttributes = [NSMutableArray array];
-	NSMutableSet<NSString *> *symlinkPaths = [NSMutableSet set];
+	NSMutableSet<NSString *> *seenMembers = [NSMutableSet set];
 	NSString *failureReason = nil;
+	BOOL rootExisted = [manager fileExistsAtPath: rootPath isDirectory: NULL];
+	BOOL rootCreated = NO;
 	int result = ARCHIVE_FAILED;
 
+	if (!rootExisted) {
+		NSString *parentPath = [rootPath stringByDeletingLastPathComponent];
+		if (!MADArchiveEnsurePath(parentPath, createdAncestors, &failureReason)) {
+			MADArchiveCloseFd(sourceFd);
+			MADArchiveSetReason(outReason, failureReason);
+			return ARCHIVE_FAILED;
+		}
+		NSError *rootError = nil;
+		if (![manager createDirectoryAtPath: rootPath withIntermediateDirectories: NO attributes: nil error: &rootError]) {
+			MADArchiveSetReason(outReason, [NSString stringWithFormat: @"Cannot create the extraction root %@: %@",
+				rootPath, rootError.localizedDescription ?: @"unknown error"]);
+			MADArchiveCloseFd(sourceFd);
+			for (NSString *directory in [createdAncestors reverseObjectEnumerator]) {
+				[manager removeItemAtPath: directory error: NULL];
+			}
+			return ARCHIVE_FAILED;
+		}
+		rootCreated = YES;
+	}
+
+	MADArchiveReadState state;
+	state.fd = sourceFd;
+	state.length = 65536;
+	state.buffer = (unsigned char *)malloc(state.length);
+	if (state.buffer == NULL) {
+		MADArchiveSetReason(outReason, @"Memory for archive extraction could not be allocated.");
+		MADArchiveCloseFd(sourceFd);
+		if (rootCreated) [manager removeItemAtPath: rootPath error: NULL];
+		for (NSString *directory in [createdAncestors reverseObjectEnumerator]) {
+			[manager removeItemAtPath: directory error: NULL];
+		}
+		return ARCHIVE_FAILED;
+	}
 	struct archive *sourceArchive = archive_read_new();
 	archive_read_support_format_all(sourceArchive);
 	archive_read_support_filter_bzip2(sourceArchive);
-	int r = archive_read_open_memory(sourceArchive, bytes.bytes, bytes.length);
+	int r = archive_read_open2(sourceArchive, &state, MADArchiveStreamOpen,
+							   MADArchiveStreamRead, NULL, MADArchiveStreamClose);
 	if (r < ARCHIVE_OK) {
-		os_log_error(OS_LOG_DEFAULT, "The archive cannot be opened: %s",
-					 archive_error_string(sourceArchive) ?: "unknown error");
+		MADArchiveSetReason(outReason, [NSString stringWithFormat: @"The archive could not be opened: %s",
+			archive_error_string(sourceArchive) ?: "unknown error"]);
 		archive_read_free(sourceArchive);
-		if (!rootExisted) [manager removeItemAtPath: root.path error: NULL];
+		free(state.buffer);
+		MADArchiveCloseFd(sourceFd);
+		if (rootCreated) [manager removeItemAtPath: rootPath error: NULL];
+		for (NSString *directory in [createdAncestors reverseObjectEnumerator]) {
+			[manager removeItemAtPath: directory error: NULL];
+		}
 		return ARCHIVE_FAILED;
 	}
 
+	uint8_t buffer[65536];
 	struct archive_entry *entry = NULL;
-	while ((r = archive_read_next_header(sourceArchive, &entry)) == ARCHIVE_OK ||
-		   r == ARCHIVE_WARN) {
-		const char *entryName = archive_entry_pathname(entry);
+	size_t memberCount = 0;
+	for (;;) {
+		r = archive_read_next_header(sourceArchive, &entry);
+		if (r == ARCHIVE_EOF) break;
+		if (r != ARCHIVE_OK && r != ARCHIVE_WARN) {
+			if (failureReason == nil) {
+				failureReason = [NSString stringWithFormat: @"The archive could not be read: %s",
+					archive_error_string(sourceArchive) ?: "unknown error"];
+			}
+			break;
+		}
+		const char *entryName = archive_entry_pathname_utf8(entry);
 		NSString *pathname = entryName ? [NSString stringWithUTF8String: entryName] : nil;
 		NSArray<NSString *> *components = nil;
 		if (pathname == nil || !MADArchiveMemberComponents(pathname, &components, &failureReason)) {
+			if (pathname == nil) failureReason = @"An archive member has a name that is not valid UTF-8.";
 			break;
 		}
-		if (MADArchivePathTraversesSymlink(root, components, components.count - 1,
-										  symlinkPaths, &failureReason)) {
+		NSString *memberKey = [components componentsJoinedByString: @"/"];
+#if defined(_WIN32)
+		memberKey = memberKey.lowercaseString;
+#endif
+		if ([seenMembers containsObject: memberKey]) {
+			failureReason = [NSString stringWithFormat: @"An archive member appears more than once: %@", pathname];
 			break;
 		}
-		NSURL *target = root;
-		for (NSString *component in components) {
-			target = [target URLByAppendingPathComponent: component];
+		[seenMembers addObject: memberKey];
+		memberCount++;
+		if (archive_entry_hardlink(entry) != NULL) {
+			failureReason = [NSString stringWithFormat: @"Hard-link archive members are not supported: %@", pathname];
+			break;
 		}
-		NSString *targetPath = target.path;
-		NSString *standardTarget = [targetPath stringByStandardizingPath];
-		NSString *standardRoot = [root.path stringByStandardizingPath];
-#if defined(_WIN32)
-		BOOL inside = [standardTarget caseInsensitiveCompare: standardRoot] == NSOrderedSame;
-#else
-		BOOL inside = [standardTarget isEqualToString: standardRoot];
-#endif
-		for (NSString *separator in @[ @"\\", @"/" ]) {
-			NSString *prefix = [standardRoot stringByAppendingString: separator];
-			if (standardTarget.length > prefix.length &&
-#if defined(_WIN32)
-				[[standardTarget substringToIndex: prefix.length] caseInsensitiveCompare: prefix] == NSOrderedSame) {
-#else
-				[[standardTarget substringToIndex: prefix.length] isEqualToString: prefix]) {
-#endif
-				inside = YES;
-				break;
+		mode_t fileType = archive_entry_filetype(entry);
+		if (!S_ISREG(fileType) && !S_ISDIR(fileType)) {
+			if (S_ISLNK(fileType)) {
+				failureReason = [NSString stringWithFormat: @"Symbolic-link archive members are not supported: %@", pathname];
+			} else {
+				failureReason = [NSString stringWithFormat: @"The archive member type is not supported: %@", pathname];
 			}
-		}
-		if (!inside) {
-			failureReason = [NSString stringWithFormat: @"An archive member escapes the extraction root: %@", pathname];
-			break;
-		}
-		if (!MADArchiveCreateDirectories(root, [targetPath stringByDeletingLastPathComponent],
-										 createdDirectories, &failureReason)) {
 			break;
 		}
 
-		mode_t fileType = archive_entry_filetype(entry);
+		NSURL *targetURL = rootURL;
+		for (NSString *component in components) {
+			targetURL = [targetURL URLByAppendingPathComponent: component];
+		}
+		NSString *targetPath = targetURL.path.stringByStandardizingPath;
+		if (!MADArchivePathInsideRoot(rootPath, targetPath)) {
+			failureReason = [NSString stringWithFormat: @"An archive member escapes the extraction root: %@", pathname];
+			break;
+		}
+		NSString *parentPath = targetPath.stringByDeletingLastPathComponent;
+		if (!MADArchiveCreateDirectoriesBelow(rootPath, parentPath, createdDirectories, &failureReason)) {
+			if (failureReason == nil) {
+				failureReason = [NSString stringWithFormat: @"Cannot create the parent directory for %@.", pathname];
+			}
+			break;
+		}
+
 		NSDictionary *existing = [manager attributesOfItemAtPath: targetPath error: NULL];
-		BOOL existingIsLink = existing != nil &&
-			[existing[NSFileType] isEqualToString: NSFileTypeSymbolicLink];
 		if (S_ISDIR(fileType)) {
-			if (existingIsLink) {
-				failureReason = [NSString stringWithFormat: @"A symbolic link blocks the archive directory: %@", targetPath];
-				break;
-			}
-			if (existing != nil && ![existing[NSFileType] isEqualToString: NSFileTypeDirectory]) {
-				failureReason = [NSString stringWithFormat: @"A file blocks the archive directory: %@", targetPath];
-				break;
-			}
-			if (![manager createDirectoryAtPath: targetPath withIntermediateDirectories: YES
-									 attributes: nil error: NULL]) {
-				failureReason = [NSString stringWithFormat: @"Cannot create the archive directory: %@", targetPath];
+			if (existing != nil) {
+				NSString *type = existing[NSFileType];
+				if ([type isEqualToString: NSFileTypeSymbolicLink]) {
+					failureReason = [NSString stringWithFormat: @"A symbolic link blocks the archive directory: %@", targetPath];
+					break;
+				}
+				if (![type isEqualToString: NSFileTypeDirectory]) {
+					failureReason = [NSString stringWithFormat: @"A file blocks the archive directory: %@", targetPath];
+					break;
+				}
+			} else if (!MADArchiveCreateDirectoriesBelow(rootPath, targetPath, createdDirectories, &failureReason)) {
 				break;
 			}
 			[directoryAttributes addObject: @{
 				@"path": targetPath,
-				@"date": [NSDate dateWithTimeIntervalSince1970: archive_entry_mtime(entry)],
+				@"date": MADArchiveEntryDate(entry),
 				@"permissions": @(archive_entry_perm(entry) & 0777),
 			}];
-		} else if (S_ISREG(fileType)) {
-			if (archive_entry_hardlink(entry) != NULL) {
-				failureReason = [NSString stringWithFormat: @"A hard-link archive member is not supported on Windows: %@", pathname];
+		} else {
+			if (existing != nil) {
+				failureReason = [NSString stringWithFormat: @"An archive file collides with existing content: %@", targetPath];
 				break;
 			}
-			if (existingIsLink) {
-				[manager removeItemAtPath: targetPath error: NULL];
-			} else if (existing != nil) {
-				if ([existing[NSFileType] isEqualToString: NSFileTypeDirectory]) {
-					failureReason = [NSString stringWithFormat: @"A directory blocks the archive file: %@", targetPath];
-					break;
-				}
-				[manager removeItemAtPath: targetPath error: NULL];
-			}
-			if (![manager createFileAtPath: targetPath contents: nil attributes: nil]) {
-				failureReason = [NSString stringWithFormat: @"Cannot create an archive file: %@", targetPath];
+			int fd = MADArchiveOpenNewPath(targetPath, 0600);
+			if (fd < 0) {
+				failureReason = [NSString stringWithFormat: @"Cannot create the archive file %@: %s",
+					targetPath, strerror(errno)];
 				break;
 			}
 			[createdFiles addObject: targetPath];
-			NSFileHandle *handle = [NSFileHandle fileHandleForWritingAtPath: targetPath];
-			if (handle == nil) {
-				failureReason = [NSString stringWithFormat: @"Cannot open an archive file for writing: %@", targetPath];
-				break;
-			}
 			BOOL wrote = YES;
-			uint8_t buffer[65536];
 			la_ssize_t count = 0;
-			while ((count = archive_read_data(sourceArchive, buffer, sizeof(buffer))) > 0) {
-				@try {
-					[handle writeData: [NSData dataWithBytes: buffer length: (NSUInteger)count]];
-				} @catch (NSException *exception) {
+			while ((count = archive_read_data(sourceArchive, buffer, sizeof(buffer))) != 0) {
+				if (count < 0) {
+					failureReason = [NSString stringWithFormat: @"The archive data for %@ is truncated or corrupt: %s",
+						pathname, archive_error_string(sourceArchive) ?: "unknown error"];
 					wrote = NO;
-					failureReason = [NSString stringWithFormat: @"Cannot write %@: %@", targetPath, exception.reason];
+					break;
+				}
+				int writeError = 0;
+				if (!MADArchiveWriteAll(fd, buffer, (size_t)count, &writeError)) {
+					failureReason = [NSString stringWithFormat: @"Cannot write %@: %s",
+						targetPath, strerror(writeError)];
+					wrote = NO;
 					break;
 				}
 			}
-			[handle closeFile];
-			if (count < 0) {
+			int closeResult = MADArchiveCloseFd(fd);
+			if (wrote && closeResult != 0) {
+				failureReason = [NSString stringWithFormat: @"Cannot close %@: %s", targetPath, strerror(errno)];
 				wrote = NO;
-				failureReason = [NSString stringWithFormat: @"The archive data for %@ is truncated or corrupt.", targetPath];
 			}
 			if (!wrote) break;
 			[manager setAttributes: @{
-				NSFileModificationDate: [NSDate dateWithTimeIntervalSince1970: archive_entry_mtime(entry)],
+				NSFileModificationDate: MADArchiveEntryDate(entry),
 				NSFilePosixPermissions: @(archive_entry_perm(entry) & 0777),
 			} ofItemAtPath: targetPath error: NULL];
-		} else if (S_ISLNK(fileType)) {
-			const char *linkTarget = archive_entry_symlink(entry);
-			NSString *destination = linkTarget ? [NSString stringWithUTF8String: linkTarget] : nil;
-			if (destination == nil) {
-				failureReason = [NSString stringWithFormat: @"An archive symlink has no destination: %@", pathname];
-				break;
-			}
-			if (existing != nil) {
-				[manager removeItemAtPath: targetPath error: NULL];
-			}
-			if (![manager createSymbolicLinkAtPath: targetPath withDestinationPath: destination error: NULL]) {
-				failureReason = [NSString stringWithFormat: @"Cannot create the archive symlink: %@", targetPath];
-				break;
-			}
-			[createdFiles addObject: targetPath];
-			[symlinkPaths addObject: [targetPath lowercaseString]];
-		} else {
-			failureReason = [NSString stringWithFormat: @"The archive member type is not supported on Windows: %@", pathname];
-			break;
 		}
 	}
 
-	if (r != ARCHIVE_EOF && failureReason == nil) {
-		failureReason = [NSString stringWithFormat: @"The archive stopped before its end (status %d).", r];
+	if (r == ARCHIVE_EOF && failureReason == nil && memberCount == 0) {
+		failureReason = @"The archive contains no members.";
 	}
-	if (r == ARCHIVE_EOF) {
-		for (NSDictionary *attributes in [directoryAttributes reverseObjectEnumerator]) {
+	if (r == ARCHIVE_EOF && failureReason == nil) {
+		NSArray<NSDictionary *> *sortedDirectories = [directoryAttributes sortedArrayUsingComparator:
+			^NSComparisonResult(NSDictionary *a, NSDictionary *b) {
+			NSUInteger left = [a[@"path"] length];
+			NSUInteger right = [b[@"path"] length];
+			if (left == right) return NSOrderedSame;
+			return left > right ? NSOrderedAscending : NSOrderedDescending;
+		}];
+		for (NSDictionary *attributes in sortedDirectories) {
 			[manager setAttributes: @{
 				NSFileModificationDate: attributes[@"date"],
 				NSFilePosixPermissions: attributes[@"permissions"],
@@ -479,28 +770,215 @@ static int MADFoundationExtract(const char *sourceC, const char *destC, const ch
 		result = ARCHIVE_OK;
 	} else {
 		if (failureReason == nil) {
-			failureReason = [NSString stringWithFormat: @"The archive could not be read (status %d).", r];
+			failureReason = [NSString stringWithFormat: @"The archive stopped before its end (status %d).", r];
 		}
 		os_log_error(OS_LOG_DEFAULT, "Archive extraction failed: %s", failureReason.UTF8String);
+		MADArchiveSetReason(outReason, failureReason);
 		for (NSString *file in [createdFiles reverseObjectEnumerator]) {
 			[manager removeItemAtPath: file error: NULL];
 		}
 		for (NSString *directory in [createdDirectories reverseObjectEnumerator]) {
 			[manager removeItemAtPath: directory error: NULL];
 		}
-		if (!rootExisted) [manager removeItemAtPath: root.path error: NULL];
+		if (rootCreated) {
+			[manager removeItemAtPath: rootPath error: NULL];
+		}
+		for (NSString *directory in [createdAncestors reverseObjectEnumerator]) {
+			[manager removeItemAtPath: directory error: NULL];
+		}
 	}
 
 	archive_read_close(sourceArchive);
 	archive_read_free(sourceArchive);
+	free(state.buffer);
+	MADArchiveCloseFd(sourceFd);
 	return result;
 }
+
+/// libarchive converts member names through the current locale.  Reading a
+/// UTF-8 pax name under the C/POSIX locale fails, so extraction runs under a
+/// thread-local UTF-8 locale and restores the caller's locale afterwards.
+static int MADArchiveExtractRoot(const char *sourceC, const char *rootC,
+								 long long headerOffset, char **outReason) {
+#if defined(_WIN32)
+	int previousMode = _configthreadlocale(_ENABLE_PER_THREAD_LOCALE);
+	const char *current = setlocale(LC_CTYPE, NULL);
+	char *saved = current ? _strdup(current) : NULL;
+	BOOL changed = setlocale(LC_CTYPE, ".UTF-8") != NULL;
+	int result = MADArchiveExtractRootBody(sourceC, rootC, headerOffset, outReason);
+	if (changed && saved != NULL) setlocale(LC_CTYPE, saved);
+	free(saved);
+	if (previousMode != -1) _configthreadlocale(previousMode);
+	return result;
+#else
+	locale_t utf8Locale = newlocale(LC_CTYPE_MASK, "C.UTF-8", (locale_t)0);
+	if (utf8Locale == (locale_t)0) utf8Locale = newlocale(LC_CTYPE_MASK, "C.utf8", (locale_t)0);
+	if (utf8Locale == (locale_t)0) utf8Locale = newlocale(LC_CTYPE_MASK, "en_US.UTF-8", (locale_t)0);
+	if (utf8Locale == (locale_t)0) utf8Locale = newlocale(LC_CTYPE_MASK, "UTF-8", (locale_t)0);
+	if (utf8Locale == (locale_t)0) return MADArchiveExtractRootBody(sourceC, rootC, headerOffset, outReason);
+	locale_t previousLocale = uselocale(utf8Locale);
+	int result = MADArchiveExtractRootBody(sourceC, rootC, headerOffset, outReason);
+	if (previousLocale != (locale_t)0) uselocale(previousLocale);
+	freelocale(utf8Locale);
+	return result;
+#endif
+}
+
+int mad_archive_validate_member_path(const char *utf8Path, char **outReason) {
+	if (outReason) *outReason = NULL;
+	NSString *path = utf8Path ? [NSString stringWithUTF8String: utf8Path] : nil;
+	NSString *reason = nil;
+	if (path == nil || !MADArchiveMemberComponents(path, NULL, &reason)) {
+		MADArchiveSetReason(outReason, reason ?: @"An archive member has an invalid path.");
+		return ARCHIVE_FAILED;
+	}
+	return ARCHIVE_OK;
+}
+
+int mad_extract_root(const char *source, const char *root, long long headerOffset, char **outReason) {
+	return MADArchiveExtractRoot(source, root, headerOffset, outReason);
+}
+
 int mad_extract(const char *source, const char *dest, const char *filename) {
-	return MADFoundationExtract(source, dest, filename);
+	if (source == NULL || dest == NULL || filename == NULL) return ARCHIVE_FAILED;
+	NSString *destination = [NSString stringWithUTF8String: dest];
+	NSString *name = [NSString stringWithUTF8String: filename];
+	if (destination == nil || name == nil) return ARCHIVE_FAILED;
+	NSString *root = [destination stringByAppendingPathComponent: name];
+	return MADArchiveExtractRoot(source, root.UTF8String, 0, NULL);
+}
+
+static int MADArchiveWriteArchiveFile(const char *archiveC, const char *bodyC,
+									  const uint8_t *header, size_t headerLength,
+									  const char *stageC, char **outReason) {
+	if (outReason) *outReason = NULL;
+	if (archiveC == NULL || bodyC == NULL || stageC == NULL || header == NULL) {
+		MADArchiveSetReason(outReason, @"The archive output paths are invalid.");
+		return ARCHIVE_FAILED;
+	}
+	int bodyFd = MADArchiveOpenReadRaw(bodyC);
+	if (bodyFd < 0) {
+		MADArchiveSetReasonErrno(outReason, @"The archive body could not be opened", errno);
+		return ARCHIVE_FAILED;
+	}
+	mode_t mode = 0644;
+#if defined(_WIN32)
+	wchar_t *existingWide = MADArchiveWidePath(archiveC);
+	if (existingWide != NULL) {
+		DWORD existingAttributes = GetFileAttributesW(existingWide);
+		free(existingWide);
+		if (existingAttributes != INVALID_FILE_ATTRIBUTES) {
+			if ((existingAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0) {
+				MADArchiveSetReason(outReason, @"The archive destination is a directory.");
+				MADArchiveCloseFd(bodyFd);
+				return ARCHIVE_FAILED;
+			}
+			if ((existingAttributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0) {
+				MADArchiveSetReason(outReason, @"The archive destination is a symbolic link or reparse point; refusing to replace it.");
+				MADArchiveCloseFd(bodyFd);
+				return ARCHIVE_FAILED;
+			}
+			if ((existingAttributes & FILE_ATTRIBUTE_READONLY) != 0) {
+				MADArchiveSetReason(outReason, @"The archive destination is read-only.");
+				MADArchiveCloseFd(bodyFd);
+				return ARCHIVE_FAILED;
+			}
+		}
+	}
+#else
+	BOOL preserveExistingMode = NO;
+	struct stat existing;
+	if (lstat(archiveC, &existing) == 0) {
+		if (S_ISLNK(existing.st_mode)) {
+			MADArchiveSetReason(outReason, @"The archive destination is a symbolic link; refusing to replace it.");
+			MADArchiveCloseFd(bodyFd);
+			return ARCHIVE_FAILED;
+		}
+		if (!S_ISREG(existing.st_mode)) {
+			MADArchiveSetReason(outReason, @"The archive destination is not a regular file.");
+			MADArchiveCloseFd(bodyFd);
+			return ARCHIVE_FAILED;
+		}
+		mode = existing.st_mode & 07777;
+		preserveExistingMode = YES;
+	} else if (errno != ENOENT) {
+		MADArchiveSetReasonErrno(outReason, @"The archive destination could not be inspected", errno);
+		MADArchiveCloseFd(bodyFd);
+		return ARCHIVE_FAILED;
+	}
+#endif
+	int stageFd = MADArchiveOpenNewRaw(stageC, mode);
+	if (stageFd < 0) {
+		MADArchiveSetReasonErrno(outReason, [NSString stringWithFormat: @"The archive staging file could not be created"], errno);
+		MADArchiveCloseFd(bodyFd);
+		return ARCHIVE_FAILED;
+	}
+#if !defined(_WIN32)
+	// A new file keeps the mode open(2) produced under the process umask; an
+	// existing file keeps its permissions even across the rename.
+	if (preserveExistingMode) (void)fchmod(stageFd, mode);
+#endif
+	BOOL ok = MADArchiveWriteAll(stageFd, header, headerLength, NULL);
+	uint8_t buffer[65536];
+	while (ok) {
+		ssize_t count = MADArchiveReadFd(bodyFd, buffer, sizeof(buffer));
+		if (count < 0) {
+			if (errno == EINTR) continue;
+			MADArchiveSetReasonErrno(outReason, @"The archive body could not be read", errno);
+			ok = NO;
+			break;
+		}
+		if (count == 0) break;
+		int writeError = 0;
+		if (!MADArchiveWriteAll(stageFd, buffer, (size_t)count, &writeError)) {
+			MADArchiveSetReasonErrno(outReason, @"The archive staging file could not be written", writeError);
+			ok = NO;
+			break;
+		}
+	}
+	if (ok && MADArchiveFsyncFd(stageFd) != 0) {
+		MADArchiveSetReasonErrno(outReason, @"The archive staging file could not be flushed", errno);
+		ok = NO;
+	}
+	if (MADArchiveCloseFd(stageFd) != 0 && ok) {
+		MADArchiveSetReasonErrno(outReason, @"The archive staging file could not be closed", errno);
+		ok = NO;
+	}
+	MADArchiveCloseFd(bodyFd);
+	if (!ok) {
+		MADArchiveUnlinkRaw(stageC);
+		return ARCHIVE_FAILED;
+	}
+#if defined(_WIN32)
+	wchar_t *wideStage = MADArchiveWidePath(stageC);
+	wchar_t *wideArchive = MADArchiveWidePath(archiveC);
+	BOOL replaced = wideStage != NULL && wideArchive != NULL &&
+		MoveFileExW(wideStage, wideArchive, MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH) != 0;
+	free(wideStage);
+	free(wideArchive);
+	if (!replaced) {
+		MADArchiveSetReason(outReason, @"The archive could not replace the destination file.");
+		MADArchiveUnlinkRaw(stageC);
+		return ARCHIVE_FAILED;
+	}
+#else
+	if (rename(stageC, archiveC) != 0) {
+		MADArchiveSetReasonErrno(outReason, @"The archive could not replace the destination file", errno);
+		MADArchiveUnlinkRaw(stageC);
+		return ARCHIVE_FAILED;
+	}
+#endif
+	return ARCHIVE_OK;
+}
+
+int mad_write_archive_file(const char *archivePath, const char *bodyPath,
+						   const uint8_t *header, size_t headerLength,
+						   const char *stagePath, char **outReason) {
+	return MADArchiveWriteArchiveFile(archivePath, bodyPath, header, headerLength,
+									  stagePath, outReason);
 }
 
 void mad_archive_entry_set_attributes(struct archive_entry **e, struct stat *st, int reproducible) {
-
 	// A reproducible member carries none of what the machine put in it -- owner,
 	// group, device, links, modification time -- just its path and its bytes, so the
 	// same members make the same archive on any machine and on either platform
@@ -522,58 +1000,82 @@ void mad_archive_entry_set_attributes(struct archive_entry **e, struct stat *st,
 		archive_entry_set_mtime(*e, (*st).st_mtimespec.tv_sec, (*st).st_mtimespec.tv_nsec);
 		archive_entry_set_birthtime(*e, (*st).st_birthtimespec.tv_sec, (*st).st_birthtimespec.tv_nsec);
 #elif defined(_WIN32)
-		/* The UCRT's struct stat carries st_mtime in whole seconds and has no
-		   nanosecond field, so the sub-second part is 0. */
 		archive_entry_set_mtime(*e, (*st).st_mtime, 0);
 #else
-		/* Darwin spells the modified time st_mtimespec; POSIX st_mtim, and has no
-		   birth time to hand over. */
 		archive_entry_set_mtime(*e, (*st).st_mtim.tv_sec, (*st).st_mtim.tv_nsec);
 #endif
 	}
-	
+
 	if (S_ISREG((*st).st_mode)) {
 		archive_entry_set_filetype(*e, AE_IFREG);
 		archive_entry_set_perm(*e, 0644);
-		
 	} else if (S_ISDIR((*st).st_mode)) {
 		archive_entry_set_filetype(*e, AE_IFDIR);
 		archive_entry_set_perm(*e, 0755);
-		
 	} else if (S_ISCHR((*st).st_mode)) {
 		archive_entry_set_filetype(*e, AE_IFCHR);
 		archive_entry_set_perm(*e, 0644);
-		
 	} else if (S_ISLNK((*st).st_mode)) {
 		archive_entry_set_filetype(*e, AE_IFLNK);
 		archive_entry_set_perm(*e, 0644);
-		
 	} else if (S_ISBLK((*st).st_mode)) {
 		archive_entry_set_filetype(*e, AE_IFBLK);
 		archive_entry_set_perm(*e, 0644);
-		
 	} else {
 		archive_entry_set_filetype(*e, AE_IFREG);
 		archive_entry_set_perm(*e, 0644);
 	}
 }
 
+static int MADArchiveStreamMemberData(struct archive *archive, int fd, off_t expectedSize) {
+	uint8_t buffer[65536];
+	off_t total = 0;
+	for (;;) {
+		ssize_t count = MADArchiveReadFd(fd, buffer, sizeof(buffer));
+		if (count < 0) {
+			if (errno == EINTR) continue;
+			os_log_error(OS_LOG_DEFAULT, "Error reading archive member: %s.", strerror(errno));
+			return -1;
+		}
+		if (count == 0) break;
+		la_ssize_t written = archive_write_data(archive, buffer, (size_t)count);
+		if (written < 0 || written != (la_ssize_t)count) {
+			os_log_error(OS_LOG_DEFAULT, "Error: archive_write_data() returned %ld: %s.",
+						 (long)written, archive_error_string(archive) ?: "no error string");
+			return (int)(written < 0 ? written : -1);
+		}
+		total += (off_t)count;
+	}
+	if (total != expectedSize) {
+		os_log_error(OS_LOG_DEFAULT, "Archive member changed size while being read.");
+		return -1;
+	}
+	return ARCHIVE_OK;
+}
+
 int mad_archive_write_file(struct archive *archive, const char *filename, const char *relativePath, int reproducible) {
 #if defined(_WIN32)
-	// The narrow stat/open/read path cannot name a Unicode source directory or a
-	// Unicode member.  Foundation reads the member's metadata and bytes, and
-	// libarchive only serializes them, so the archive writer never needs a narrow
-	// filesystem call.
+	// Foundation names a Unicode source directory and member; the data is then
+	// streamed in bounded chunks so a large member is never resident in memory.
 	NSString *filePath = filename ? [NSString stringWithUTF8String: filename] : nil;
 	NSString *entryPath = relativePath ? [NSString stringWithUTF8String: relativePath] : nil;
 	if (filePath == nil || entryPath == nil) return -1;
 	entryPath = [entryPath stringByReplacingOccurrencesOfString: @"\\" withString: @"/"];
+	wchar_t *wideName = MADArchiveWidePath(filename);
+	if (wideName == NULL) return -1;
+	DWORD fileAttributes = GetFileAttributesW(wideName);
+	free(wideName);
+	if (fileAttributes == INVALID_FILE_ATTRIBUTES ||
+		(fileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0) {
+		os_log_error(OS_LOG_DEFAULT, "Unsupported or missing member for %s.", filename);
+		return -1;
+	}
 	NSDictionary *attributes = [[NSFileManager defaultManager] attributesOfItemAtPath: filePath error: NULL];
 	if (attributes == nil) {
 		os_log_error(OS_LOG_DEFAULT, "Failed to get file status for %s.", filename);
 		return -1;
 	}
-	BOOL isDirectory = [attributes[NSFileType] isEqualToString: NSFileTypeDirectory];
+	BOOL isDirectory = (fileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0;
 	struct stat st;
 	memset(&st, 0, sizeof(st));
 	st.st_mode = isDirectory ? (S_IFDIR | 0755) : (S_IFREG | 0644);
@@ -592,74 +1094,53 @@ int mad_archive_write_file(struct archive *archive, const char *filename, const 
 		return status;
 	}
 	if (!isDirectory && st.st_size > 0) {
-		NSData *bytes = [NSData dataWithContentsOfFile: filePath];
-		if (bytes == nil) {
+		int fd = MADArchiveOpenReadPath(filePath);
+		if (fd < 0) {
 			os_log_error(OS_LOG_DEFAULT, "Failed to open file %s.", filename);
 			return -1;
 		}
-		if (bytes.length > 0) {
-			la_ssize_t written = archive_write_data(archive, bytes.bytes, bytes.length);
-			if (written < 0) {
-				os_log_error(OS_LOG_DEFAULT, "Error: archive_write_data() returned %ld: %s.",
-							 written, archive_error_string(archive) ?: "no error string");
-				return (int)written;
-			}
-		}
+		status = MADArchiveStreamMemberData(archive, fd, st.st_size);
+		int closeStatus = MADArchiveCloseFd(fd);
+		if (status == ARCHIVE_OK && closeStatus != 0) status = -1;
 	}
-	return ARCHIVE_OK;
+	return status;
 #else
 	int fd = 0, status = 0;
-	ssize_t len;
-
-	char buff[BUFF_SIZE];
-	
 	struct archive_entry *entry = NULL;
 	struct stat st;
-	
-	if ((status = stat(filename, &st)) < 0) {
+	if ((status = lstat(filename, &st)) < 0) {
 		os_log_error(OS_LOG_DEFAULT, "Failed to get file status for %s.", filename);
-	} else {
-		entry = archive_entry_new2(archive);
-		archive_entry_copy_stat(entry, &st);
-		archive_entry_set_pathname(entry, relativePath);
-		mad_archive_entry_set_attributes(&entry, &st, reproducible);
-		if ((status = archive_write_header(archive, entry)) != ARCHIVE_OK) {
-			os_log_error(OS_LOG_DEFAULT, "Error: archive_write_header() returned %d: %s.",
-						 status, archive_error_string(archive) ?: "no error string");
-			// The member never entered the archive; writing its data now fails for
-			// every buffer and fills the log for nothing.
-			archive_entry_free(entry);
-			return status;
-		}
-
-		if ((fd = open(filename, O_RDONLY)) == -1) {
-			os_log_error(OS_LOG_DEFAULT, "Failed to open file %s.\n", filename);
-		} else {
-			la_ssize_t w_size = 0;
-			while ((len = read(fd, buff, BUFF_SIZE)) > 0) {
-				w_size = archive_write_data(archive, buff, (size_t)len);
-				if (w_size < 0) {
-					// The library's own words, not just the code: -30 (ARCHIVE_FATAL)
-					// arrives from the filter, and which filter said what is the whole
-					// diagnosis.
-					os_log_error(OS_LOG_DEFAULT, "Error: archive_write_data() returned %ld: %s.",
-								 w_size, archive_error_string(archive) ?: "no error string");
-					status = (int)w_size;
-					break;
-				}
-			}
-
-			if (close(fd) == -1) {
-				os_log_error(OS_LOG_DEFAULT, "Error (%d): %s.", errno, strerror(errno));
-				if (status == ARCHIVE_OK) status = -1;
-			}
-		}
+		return status;
 	}
-	
-	
-	if (entry) {
+	if (S_ISLNK(st.st_mode) || (!S_ISREG(st.st_mode) && !S_ISDIR(st.st_mode))) {
+		os_log_error(OS_LOG_DEFAULT, "Unsupported member type for %s.", filename);
+		return -1;
+	}
+	entry = archive_entry_new2(archive);
+	archive_entry_copy_stat(entry, &st);
+	archive_entry_set_pathname(entry, relativePath);
+	mad_archive_entry_set_attributes(&entry, &st, reproducible);
+	status = archive_write_header(archive, entry);
+	if (status != ARCHIVE_OK) {
+		os_log_error(OS_LOG_DEFAULT, "Error: archive_write_header() returned %d: %s.",
+					 status, archive_error_string(archive) ?: "no error string");
 		archive_entry_free(entry);
+		return status;
 	}
+	if (S_ISREG(st.st_mode) && st.st_size > 0) {
+		fd = MADArchiveOpenReadRaw(filename);
+		if (fd == -1) {
+			os_log_error(OS_LOG_DEFAULT, "Failed to open file %s: %s.", filename, strerror(errno));
+			archive_entry_free(entry);
+			return -1;
+		}
+		status = MADArchiveStreamMemberData(archive, fd, st.st_size);
+		if (close(fd) == -1) {
+			os_log_error(OS_LOG_DEFAULT, "Error (%d): %s.", errno, strerror(errno));
+			if (status == ARCHIVE_OK) status = -1;
+		}
+	}
+	archive_entry_free(entry);
 	return status;
 #endif
 }

@@ -136,6 +136,13 @@ static NSString * const MADDocumentStoreFileName			= @"store.sqlite";
 	}
 }
 
+- (void)rebindDocumentURL:(NSURL *)documentURL {
+	if (documentURL == nil) return;
+	@synchronized (self) {
+		self.documentURL = documentURL.copy;
+	}
+}
+
 - (void)close {
 	@synchronized (self) {
 		[self.context.store close];
