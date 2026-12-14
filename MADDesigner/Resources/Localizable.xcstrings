@@ -32826,6 +32826,22 @@
         }
       }
     },
+    "The document could not be installed at its destination.": {
+      "comment": "Archive error when the extracted document cannot replace the destination.",
+      "extractionState": "manual"
+    },
+    "The document could not be written.": {
+      "comment": "Save error when archiving fails without a detailed error.",
+      "extractionState": "manual"
+    },
+    "The document has no destination to save to.": {
+      "comment": "Save error when no destination URL is available.",
+      "extractionState": "manual"
+    },
+    "The document has no readable path.": {
+      "comment": "Format header error when the document URL has no path.",
+      "extractionState": "manual"
+    },
     "The document is gone.": {
       "comment": "Error when SQL validation runs after its document closed.",
       "extractionState": "manual",
@@ -32897,6 +32913,10 @@
           }
         }
       }
+    },
+    "The document on disk changed after this result was refreshed; refresh it before exporting.": {
+      "comment": "Export refusal after the saved document changed.",
+      "extractionState": "manual"
     },
     "The document's query generated no SQL.": {
       "comment": "Error when the document query produced no SQL to export.",
@@ -33698,6 +33718,10 @@
         }
       }
     },
+    "The query definition changed after this result was refreshed; refresh it before exporting.": {
+      "comment": "Export refusal after a query edit made the result stale.",
+      "extractionState": "manual"
+    },
     "The query failed": {
       "comment": "Localized UI string.",
       "extractionState": "manual",
@@ -34165,6 +34189,10 @@
           }
         }
       }
+    },
+    "The selected query has no refreshed result to export.": {
+      "comment": "Export refusal when the selected node has no materialized result.",
+      "extractionState": "manual"
     },
     "The server validated the statement.": {
       "comment": "Localized UI string.",
@@ -34638,6 +34666,10 @@
         }
       }
     },
+    "There is no report result to export.": {
+      "comment": "Export refusal when no document or query is selected.",
+      "extractionState": "manual"
+    },
     "These translations are machine-assisted and may contain errors. Report them at https://github.com/mthomason/MAD/issues.": {
       "comment": "Machine-assisted translation notice. Keep MAD and the URL verbatim.",
       "extractionState": "manual",
@@ -34890,6 +34922,10 @@
         }
       }
     },
+    "This document requires capabilities this build does not support. Upgrade MAD Designer to open it.": {
+      "comment": "Archive requirements error when checking a staged archive.",
+      "extractionState": "manual"
+    },
     "This document was written before the portable store and no legacy converter is available in this build.": {
       "comment": "Error opening a legacy document when this build has no converter.",
       "extractionState": "manual",
@@ -35141,6 +35177,10 @@
           }
         }
       }
+    },
+    "This result has no reviewed refresh identity; refresh it before exporting.": {
+      "comment": "Export refusal when the result's definition identity is unknown.",
+      "extractionState": "manual"
     },
     "This source is itself a composition. Its tables are the sources it joins.": {
       "comment": "Note in the query sidebar when a source that is itself a composition is selected.",
