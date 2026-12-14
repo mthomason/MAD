@@ -12,7 +12,9 @@
 #import <MADFoundation/madlog.h>
 
 #import <Foundation/NSString.h>
+#import <Foundation/NSDictionary.h>
 #import <Foundation/NSBundle.h>
+#import <Foundation/NSError.h>
 
 #include <TargetConditionals.h>
 #if defined(__APPLE__) && TARGET_OS_IPHONE
@@ -147,6 +149,36 @@
 	// Off Apple the picture *is* the PNG the store holds.
 	return self.image;
 #endif
+}
+
+@end
+
+@implementation MADPrintPageElementTextGroupKey
+
+- (instancetype)initWithDefinition:(MADDocumentObjectDataReferenceGroupKey *)definition {
+	if (self = [super initWithDefinition:definition]) {
+		NSString *text = @"";
+		NSString *fieldKey = definition.fieldKey;
+		NSObject <MADPrintPageRendererDataSourceProtocol> *datasource = definition.datasource;
+		if (definition == nil) {
+			os_log_error(GetMadLog(), "MADPrintPageElementTextGroupKey (self: %p): initWithDefinition: - definition object is NIL.", self);
+		} else if (fieldKey.length > 0 && datasource != nil) {
+			NSError * __autoreleasing error = nil;
+			NSDictionary *rowData = [datasource dataForRow: definition.detailRowId
+													column: fieldKey
+													 error: &error];
+			if (error != nil) {
+				os_log_error(GetMadLog(), "MADPrintPageElementTextGroupKey (self: %p): row %lu column %@: %@",
+							 self, (unsigned long)definition.detailRowId, fieldKey, error.localizedDescription);
+			}
+			id value = rowData[fieldKey];
+			if (value != nil) {
+				text = [definition formattedStringForValue: value] ?: @"";
+			}
+		}
+		self.text = [text copy];
+	}
+	return self;
 }
 
 @end

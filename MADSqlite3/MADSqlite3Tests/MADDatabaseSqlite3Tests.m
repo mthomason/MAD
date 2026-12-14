@@ -669,4 +669,29 @@
 	XCTAssertEqualObjects(binding.value, @"Alice");
 }
 
+- (void)testWhereClauseWithNullParameterUsesIsNull {
+	MADDataColumn *name = [[MADDataColumn alloc] initWithIdentifier:@"name"];
+	name.type = MADDataTypeString;
+	MADDataColumn *other = [[MADDataColumn alloc] initWithIdentifier:@"other"];
+	other.type = MADDataTypeString;
+
+	MADQuerySqlite3ColumnDouble *query = [[MADQuerySqlite3ColumnDouble alloc] init];
+	query.columns = @{@"name": name, @"other": other};
+	query.binaryBindings = [[NSMutableArray alloc] init];
+
+	NSArray *whereClause = @[
+		@{MADQueryKeyPredicateColumn: @"name", MADQueryKeyPredicateValue: [NSNull null]},
+		@{MADQueryKeyPredicateColumn: @"other", MADQueryKeyPredicateValue: @"x"}
+	];
+	NSString *sql = [query whereClauseWithParameters:whereClause];
+
+	// NULL is tested with IS NULL and does not consume a binding position, so
+	// the following predicate still binds at index zero.
+	XCTAssertEqualObjects(sql, @" WHERE name IS NULL AND other = ?");
+	XCTAssertEqual(query.binaryBindings.count, (NSUInteger)1);
+	MADDatabaseDataBinding *binding = query.binaryBindings.firstObject;
+	XCTAssertEqual(binding.datatype, MADDataTypeString);
+	XCTAssertEqualObjects(binding.value, @"x");
+}
+
 @end

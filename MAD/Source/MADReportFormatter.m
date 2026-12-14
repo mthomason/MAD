@@ -19,6 +19,7 @@
 #import "MADModelDatabase.h"
 #import "MADQueryFull.h"
 #import "RptqDocument+Extras.h"
+#import "RptqDatabase+Extras.h"
 #import "RptqDocumentSection.h"
 #import "RptqDocumentSection+Extras.h"
 #import "RptqDocumentElement.h"
@@ -654,6 +655,13 @@ static MADGroupLevelComparator MADComparisonFunctionForDataType(MADDataType data
 		if (layout != nil) {
 			MADDatabase *database = layout.database;
 			int64_t queryIdentifier = [layout respondsToSelector: @selector(renderQueryIdentifier)] ? layout.renderQueryIdentifier : 0;
+			if (queryIdentifier <= 0) {
+				// A composed document's child layouts live on their own nodes; the
+				// root's bands are the document's plus the root query's groups only.
+				RptqDocument *model = layout.activeDocumentModel;
+				RptqQuery *rootQuery = model.rootQuery ?: model.defaultDatabase.defaultQuery;
+				if (rootQuery != nil) queryIdentifier = rootQuery.identifier;
+			}
 			// The store context is the protocol's own (it used to be read through
 			// -managedObjectContext, which only MADocument spells that way).
 			_sections = [[MADSectionsLayout alloc] initWithManagedObjectContext: layout.storeContext
@@ -778,11 +786,19 @@ static MADGroupLevelComparator MADComparisonFunctionForDataType(MADDataType data
 				firstRow = NO;
 			} else {
 				NSArray *lastValues = self.lastComparsonValues;
+				// A change at an outer level ends every inner group and starts new
+				// inner groups under the new parent, even when an inner key's raw
+				// value repeats across that boundary.  Propagate the change
+				// inward so both the footer and header walks close and reopen
+				// every deeper level.
+				BOOL parentChanged = NO;
 				for (NSUInteger groupLevel = 0; groupLevel < groupLevelCount; groupLevel++) {
 					id lastValue = lastValues[groupLevel];
 					id currentValue = keyValuesForComparson[groupLevel];
 					BOOL changed;
-					if (lastValue == [NSNull null]) {
+					if (parentChanged) {
+						changed = YES;
+					} else if (lastValue == [NSNull null]) {
 						changed = currentValue != [NSNull null];
 					} else if (currentValue == [NSNull null]) {
 						changed = YES;
@@ -790,6 +806,7 @@ static MADGroupLevelComparator MADComparisonFunctionForDataType(MADDataType data
 						changed = _groupComparators[groupLevel](lastValue, currentValue, (MADDataType)groupDataTypes[groupLevel].shortValue) != NSOrderedSame;
 					}
 					_changedLevels[groupLevel] = changed;
+					parentChanged = changed;
 				}
 
 				//Display new footers if needed.
@@ -809,6 +826,7 @@ static MADGroupLevelComparator MADComparisonFunctionForDataType(MADDataType data
 			[self.pageLayoutTemporary addObject: detail];
 			NSNumber *rowIDObject = @(self.machineState.detailRowId);
 			self.pageIndexesTemporary = [self.pageIndexesTemporary arrayByAddingObject:rowIDObject];
+			[self formatDocumentAfterSection: self.sections.detail];
 			
 			self.lastComparsonValues = keyValuesForComparson;
 			
@@ -825,6 +843,7 @@ static MADGroupLevelComparator MADComparisonFunctionForDataType(MADDataType data
 		MADSectionGroupLayout *section = self.sections.groupFooters[groupLevel - 1];
 		[self formatDocumentAddHeightFromSection: section];
 		[self layoutAddGroupFooterAtLevel:groupLevel-1 withRowId:self.machineState.detailRowId];//[self layoutAddGroupFooterAtLevel:groupLevel-1];
+		[self formatDocumentAfterSection: section];
 		groupLevel--;
 	}
 }
@@ -832,11 +851,13 @@ static MADGroupLevelComparator MADComparisonFunctionForDataType(MADDataType data
 - (void)formatDocumentAddReportHeader {
 	_machineState.cumulativePageHeight = _machineState.cumulativePageHeight + self.sections.reportHeader.displayHeight;
 	[self layoutAddReportHeader];
+	[self formatDocumentAfterSection: self.sections.reportHeader];
 }
 
 - (void)formatDocumentAddPageHeader {
 	_machineState.cumulativePageHeight = _machineState.cumulativePageHeight + self.sections.pageHeader.displayHeight;
 	[self layoutAddPageHeader];
+	[self formatDocumentAfterSection: self.sections.pageHeader];
 }
 
 - (void)formatDocumentAddPageFooter {
@@ -861,6 +882,7 @@ static MADGroupLevelComparator MADComparisonFunctionForDataType(MADDataType data
 			MADSectionGroupLayout *section = self.sections.groupFooters[groupLevel - 1];
 			[self formatDocumentAddHeightFromSection: section];
 			[self layoutAddGroupFooterAtLevel:groupLevel - 1 withRowId:self.machineState.detailRowIdLast];//[self layoutAddGroupFooterAtLevel:groupLevel - 1];
+			[self formatDocumentAfterSection: section];
 		}
 	}
 }
@@ -877,18 +899,23 @@ static MADGroupLevelComparator MADComparisonFunctionForDataType(MADDataType data
 			MADSectionGroupLayout *layout = self.sections.groupHeaders[groupLevel];
 			[self formatDocumentAddHeightFromSection:layout];
 			[self layoutAddGroupHeaderLevel:groupLevel];
+			[self formatDocumentAfterSection: layout];
 		}
 	}
 }
 
 
 - (void)formatDocumentAddHeightFromSection:(__kindof MADSectionLayout *)section {
+	[self formatDocumentAddPageBreakWithNextItemHeight: section.displayHeight];
+	_machineState.cumulativePageHeight = _machineState.cumulativePageHeight + section.displayHeight;
+}
+
+// A band marked "Page Break After" ends its page once the band has been laid
+// out, so the next band opens the following page with a page header.
+- (void)formatDocumentAfterSection:(__kindof MADSectionLayout *)section {
 	if (section.producesFormFeed) {
 		[self formatDocumentForcePageBreakWithFooterHeight: self.sections.pageFooter.displayHeight];
-	} else {
-		[self formatDocumentAddPageBreakWithNextItemHeight: section.displayHeight];
 	}
-	_machineState.cumulativePageHeight = _machineState.cumulativePageHeight + section.displayHeight;
 }
 
 - (BOOL)formatDocumentAddPageBreakWithNextItemHeight:(CGFloat)nextItemHeight {

@@ -28,6 +28,7 @@
 #import "MTPaper.h"
 #import "RptqDocument.h"
 #import "RptqDocument+Extras.h"
+#import "RptqDatabase+Extras.h"
 #import "RptqDocumentElement.h"
 #import "RptqDocumentElement+Extras.h"
 #import "RptqDocumentSection.h"
@@ -124,11 +125,36 @@ static inline CGRect SectionBounds(CGRect pageRect, CGFloat sectionHeight,
 	// it -- so this is the formatter that has to be formatted.
 	[document prepareForQuery];
 
+	int64_t renderQueryIdentifier = [document respondsToSelector: @selector(renderQueryIdentifier)]
+		? document.renderQueryIdentifier : 0;
+	RptqDocument *model = document.activeDocumentModel;
+	RptqQuery *renderQuery = nil;
+	MADDataResult *renderResult = nil;
+	if (renderQueryIdentifier != 0) {
+		renderQuery = (RptqQuery *)[document.storeContext objectForEntity: NSStringFromClass([RptqQuery class])
+																identifier: renderQueryIdentifier];
+		renderResult = document.nodeResults[@(renderQueryIdentifier)];
+	}
+	if (renderQuery == nil) {
+		renderQuery = model.rootQuery ?: model.defaultDatabase.defaultQuery;
+	}
+	if (renderResult == nil && [document respondsToSelector: @selector(pinnedRenderResult)]) {
+		renderResult = document.pinnedRenderResult;
+	}
+	MADDataTableFast *renderTable = renderResult.dataTable ?: document.dataTable;
+	if (renderQuery != nil && renderTable != nil) {
+		// A node-scoped render reads the pinned node result table, whose order must
+		// be the node's own group order.  A standard report's table is sorted the
+		// same way, through its single query.  Sorting with the query's sort
+		// descriptors is what the formatter's keyed row enumerator needs to find
+		// group boundaries at all.
+		[renderTable sortUsingDescriptors: [renderQuery sortDescriptorsForDatabase: document.database]];
+	}
+
 	CGRect bounds = [self pageBoundsForDocument: document];
 	CGRect trimBox = [self pageTrimBoxForDocument: document];
 	MADReportFormatter *reportFormatter = document.reportFormatter;
-	int64_t renderQuery = [document respondsToSelector: @selector(renderQueryIdentifier)] ? document.renderQueryIdentifier : 0;
-	reportFormatter.overrideIdentifier = renderQuery != 0 ? [NSString stringWithFormat: @"madpreview-q%lld", renderQuery] : @"madpreview";
+	reportFormatter.overrideIdentifier = renderQueryIdentifier != 0 ? [NSString stringWithFormat: @"madpreview-q%lld", renderQueryIdentifier] : @"madpreview";
 	reportFormatter.didRefresh = YES;
 	reportFormatter.layoutSize = bounds.size;
 	[reportFormatter setMarginUsingPrintableRect: trimBox];

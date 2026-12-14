@@ -489,9 +489,13 @@ static NSString *MADReportExporterSHA256(NSData *data) {
 		{ [MADReportExporterText class], @"london.txt", 0x03008506CF27F6EFULL },
 		{ [MADReportExporterCSV class], @"london.csv", 0xFF1C607E7D2F3391ULL },
 		{ [MADReportExporterJSON class], @"london.json", 0xB548747AC759A4ABULL },
-		{ [MADReportExporterJSONReport class], @"london.report.json", 0x499761E44D3BDD39ULL },
-		{ [MADReportExporterHTML class], @"london.html", 0xC3B163A710CA3B6FULL },
-		{ [MADReportExporterHTMLFlow class], @"london.flow.html", 0x6310CBA068B4934FULL },
+		// The London fixture repeats the inner InvoiceLine.InvoiceId key (the
+		// invoice number) across Album.Title boundaries, so its inner footer
+		// separates on each parent transition and adds the invoice totals the
+		// older section walk dropped.
+		{ [MADReportExporterJSONReport class], @"london.report.json", 0xB42CCC8DD90086C3ULL },
+		{ [MADReportExporterHTML class], @"london.html", 0x18BF1ACFE8579AB7ULL },
+		{ [MADReportExporterHTMLFlow class], @"london.flow.html", 0xB1BE92B1994C19F1ULL },
 	};
 	for (NSUInteger index = 0; index < sizeof(formats) / sizeof(formats[0]); index++) {
 		NSString *errorDescription = nil;

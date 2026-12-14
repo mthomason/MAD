@@ -35,8 +35,11 @@
 		case MADPrintPageElementTypeLabelStatic:
 			return [[MADPrintPageElementTextStatic alloc] initWithDefinition:(MADDocumentObjectDataReferenceLabelStatic *)definition];
 			break;
+
+		case MADPrintPageElementTypeGroupKey:
+			return [[MADPrintPageElementTextGroupKey alloc] initWithDefinition:(MADDocumentObjectDataReferenceGroupKey *)definition];
+			break;
 			//case MADPrintPageElementTypeWhtiespace:
-			//case MADPrintPageElementTypeGroupKey:
 			//case MADPrintPageElementTypeChart:
 			//case MADPrintPageElementTypeFormula:
 			//case MADPrintPageElementTypeAggregateFunctionList:

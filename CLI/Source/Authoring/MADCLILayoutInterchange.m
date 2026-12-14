@@ -665,6 +665,13 @@ static NSArray<RptqDocumentSection *> *MADCLIOrderedSections(MADHeadlessDocument
 					issue(@"error", @"invalid-image", @"An image element needs base64 data.", identifier);
 				}
 			}
+			if ([kind isEqualToString: @"group-key"]) {
+				id group = element[@"group"];
+				if (![group isKindOfClass: [NSNumber class]] || ![groupIndexes containsObject: group]) {
+					issue(@"error", @"unknown-group",
+						  @"The group key names a group the model does not declare.", identifier);
+				}
+			}
 		}
 	}
 	return diagnostics;
@@ -773,17 +780,20 @@ static NSArray<RptqDocumentSection *> *MADCLIOrderedSections(MADHeadlessDocument
 		}
 	}
 
-	NSMutableDictionary<NSNumber *, NSNumber *> *groupNumberByIndex = [NSMutableDictionary dictionary];
+	NSMutableDictionary<NSNumber *, NSNumber *> *modelIndexByGroupIdentifier = [NSMutableDictionary dictionary];
 	for (NSDictionary *groupObject in model[@"groups"]) {
 		NSString *key = groupObject[@"field"];
 		RptqQueryField *field = [key isKindOfClass: [NSString class]] ? fieldMap[key] : nil;
 		RptqQueryGroup *group = [RptqQueryGroup newQueryGroupQueryWithSortOrder: 0 andManagedObjectContext: context];
 		group.sort = [groupObject[@"sort"] isKindOfClass: [NSNumber class]] ? [groupObject[@"sort"] shortValue] : 0;
+		if ([groupObject[@"weight"] isKindOfClass: [NSNumber class]]) {
+			group.weight = [groupObject[@"weight"] shortValue];
+		}
 		if (field != nil) group.hasField = field;
 		group.inQuery = query;
 		[query addHasQueryGroupsObject: group];
 		NSNumber *index = groupObject[@"index"];
-		if ([index isKindOfClass: [NSNumber class]]) groupNumberByIndex[index] = @(group.identifier);
+		if ([index isKindOfClass: [NSNumber class]]) modelIndexByGroupIdentifier[@(group.identifier)] = index;
 
 		RptqDocumentSection *header = [RptqDocumentSection newDocumentSectionOfType: MADDocumentSectionTypeGroupHeader
 															 forManagedObjectContext: context];
@@ -816,6 +826,17 @@ static NSArray<RptqDocumentSection *> *MADCLIOrderedSections(MADHeadlessDocument
 				sectionByIdentifier[identifier] = mapped;
 			}
 		}
+	}
+	// The model's group indexes (1-based) name the declared groups; the renderer
+	// addresses group levels from 0 in the weight-sorted order the formatter lays
+	// out.  Resolve each declared index to that order once, so an element's group
+	// reference maps to its section level even when the model's weights order the
+	// groups differently from the array.
+	NSMutableDictionary<NSNumber *, NSNumber *> *groupLevelByIndex = [NSMutableDictionary dictionary];
+	NSArray<RptqQueryGroup *> *sortedGroups = [query sortedQueryGroups];
+	for (NSUInteger level = 0; level < sortedGroups.count; level++) {
+		NSNumber *index = modelIndexByGroupIdentifier[@(sortedGroups[level].identifier)];
+		if (index != nil) groupLevelByIndex[index] = @(level);
 	}
 	// Group bands keep the model's own visibility, height and page break.
 	for (NSDictionary *section in model[@"sections"]) {
@@ -894,10 +915,13 @@ static NSArray<RptqDocumentSection *> *MADCLIOrderedSections(MADHeadlessDocument
 				[scope isEqual: @"group"] ? MTAggregateGroupByTypeSection : MTAggregateGroupByTypeReport;
 			if ([scope isEqual: @"group"]) {
 				// The model's group index is 1-based; the renderer addresses the
-				// first group level as 0.
-				NSInteger groupIndex = [spec[@"group"] isKindOfClass: [NSNumber class]]
-					? [spec[@"group"] integerValue] : 1;
-				aggregate.groupNumber = (int32_t)MAX(0, groupIndex - 1);
+				// first group level as 0 in weight-sorted order.
+				NSNumber *groupIndex = [spec[@"group"] isKindOfClass: [NSNumber class]]
+					? spec[@"group"] : @1;
+				NSNumber *level = groupLevelByIndex[groupIndex];
+				aggregate.groupNumber = (int32_t)(level != nil
+					? level.integerValue
+					: MAX(0, groupIndex.integerValue - 1));
 			}
 			NSString *key = spec[@"field"];
 			if ([key isKindOfClass: [NSString class]]) aggregate.aggregateField = fieldMap[key];
@@ -925,9 +949,12 @@ static NSArray<RptqDocumentSection *> *MADCLIOrderedSections(MADHeadlessDocument
 				(RptqDocumentElementGroupKey *)[context insertObjectForEntity:
 				NSStringFromClass([RptqDocumentElementGroupKey class]) identifier: 0];
 			groupKey.type = (int16_t)MADPrintPageElementTypeGroupKey;
-			NSInteger groupIndex = [element[@"group"] isKindOfClass: [NSNumber class]]
-				? [element[@"group"] integerValue] : 1;
-			groupKey.groupNumber = (int16_t)MAX(0, groupIndex - 1);
+			NSNumber *groupIndex = [element[@"group"] isKindOfClass: [NSNumber class]]
+				? element[@"group"] : @1;
+			NSNumber *level = groupLevelByIndex[groupIndex];
+			groupKey.groupNumber = (int16_t)(level != nil
+				? level.integerValue
+				: MAX(0, groupIndex.integerValue - 1));
 			created = groupKey;
 		} else if ([kind isEqualToString: @"image"]) {
 			NSData *png = [[NSData alloc] initWithBase64EncodedString: element[@"image"] options: 0];

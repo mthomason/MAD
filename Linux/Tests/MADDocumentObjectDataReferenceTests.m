@@ -23,13 +23,32 @@
 #import "MADTestSupport.h"
 
 #import <MADFoundation/MADDataType.h>
+#import <MADAPI/MADDatabase.h>
+#import <MADAPI/MADDatabaseField.h>
 
+#import "MADMock.h"
 #import <MAD/MADDocumentObjectDataReference.h>
 #import <MAD/MADPrintPageRendererDataSource.h>
 #import <MAD/MADStore.h>
 #import <MAD/RptqStoreContext.h>
 #import <MAD/RptqDocumentElement.h>
 #import <MAD/RptqDocumentElement+Extras.h>
+#import <MAD/RptqDocumentElementGroupKey.h>
+#import <MAD/MADocumentSectionType.h>
+#import <MAD/RptqDocumentSection.h>
+#import <MAD/RptqDocumentSectionRows.h>
+#import <MAD/RptqQuery.h>
+#import <MAD/RptqQueryGroup.h>
+#import <MAD/RptqQueryGroup+Extras.h>
+#import <MAD/RptqQueryTable.h>
+#import <MAD/RptqQueryTable+Extras.h>
+#import <MAD/RptqQueryField.h>
+#import <MAD/RptqQueryField+Extras.h>
+#import <MAD/RptqDatabaseSchemaField.h>
+#import <MAD/RptqDatabaseSchemaField+Extras.h>
+#import <MAD/RptqDatabaseSchemaTable.h>
+#import <MAD/RptqDatabaseSchemaTable+Extras.h>
+#import <MAD/MADSortOrder.h>
 
 // -delegate is implemented but declared only in the class extension; this test-only
 // category is the deliberate bridge.
@@ -48,6 +67,33 @@
 	return self.attributes;
 }
 
+@end
+
+// The smallest datasource the group-key reference asks questions of: `database`.
+@interface MADDataReferenceGroupKeyDatasourceDouble : NSObject <MADPrintPageRendererDataSourceProtocol>
+@property (nonatomic, strong) MADDatabase *database;
+@property (nonatomic, strong) MADDataTableFast *dataTable;
+@property (nonatomic, strong) MADReportFormatter *reportFormatter;
+@end
+
+@implementation MADDataReferenceGroupKeyDatasourceDouble
+- (NSArray<MADResult *> *)groupLevelKeys:(__unused int64_t)rowID { return @[]; }
+- (NSArray<MADResult *> *)groupKeys:(__unused int64_t)rowID groupNumber:(__unused int64_t)groupNumber { return @[]; }
+- (NSArray<NSString *> *)groupLevelKeyNames { return @[]; }
+- (NSDictionary<NSString *, MADResult *> *)dataForRow:(__unused NSUInteger)rowID error:(__unused NSError * __autoreleasing *)error { return nil; }
+- (NSDictionary *)dataForRowReportFirst { return nil; }
+- (NSDictionary *)dataForRowReportLast { return nil; }
+- (NSDictionary *)dataForRowPageFirst:(__unused NSUInteger)pageIndex { return nil; }
+- (NSDictionary *)dataForRowPageLast:(__unused NSUInteger)pageIndex { return nil; }
+- (NSDictionary *)dataForRow:(__unused NSUInteger)rowID column:(__unused NSString *)columnKey error:(__unused NSError * __autoreleasing *)error { return nil; }
+- (NSArray<__kindof NSDictionary *> *)dataForGroups:(__unused NSArray *)groupKeys groupID:(__unused int64_t)groupID { return @[]; }
+- (__kindof NSObject<NSCopying> *)dataForRows:(__unused NSArray *)rowIDs column:(__unused NSString *)columnKey groups:(__unused NSArray *)groupKeys function:(__unused MTAggregateFunctionType)function groupBy:(__unused MTAggregateGroupByType)groupBy { return nil; }
+- (NSUInteger)rowIDFirstOfReport { return 0; }
+- (NSUInteger)rowIDLastOfReport { return 0; }
+- (NSUInteger)rowIDFirstOfPage:(__unused NSUInteger)page { return 0; }
+- (NSUInteger)rowIDLastOfPage:(__unused NSUInteger)page { return 0; }
+- (NSArray<NSNumber *> *)rowIDsForPage:(__unused NSUInteger)pageIndex { return @[]; }
+- (void)updatePrintingReportFormatter { }
 @end
 
 #pragma mark - Fixture
@@ -87,6 +133,7 @@ static void testFactorySelectsConcreteClassForElementType(void) {
 	MADDocumentObjectDataReference *aggregate = referenceOfType(MADPrintPageElementTypeAggregate, context, nil, nil);
 	MADDocumentObjectDataReference *image = referenceOfType(MADPrintPageElementTypeImage, context, nil, nil);
 	MADDocumentObjectDataReference *barcode = referenceOfType(MADPrintPageElementTypeBarcode, context, nil, nil);
+	MADDocumentObjectDataReference *groupKey = referenceOfType(MADPrintPageElementTypeGroupKey, context, nil, nil);
 	MADDocumentObjectDataReference *whitespace = referenceOfType(MADPrintPageElementTypeWhtiespace, context, nil, nil);
 	MADDocumentObjectDataReference *chart = referenceOfType(MADPrintPageElementTypeChart, context, nil, nil);
 
@@ -95,9 +142,109 @@ static void testFactorySelectsConcreteClassForElementType(void) {
 	MAD_PASS_EQUAL(NSStringFromClass([aggregate class]), @"MADDocumentObjectDataReferenceAggregate", "the aggregate maps to its own reference");
 	MAD_PASS_EQUAL(NSStringFromClass([image class]), @"MADDocumentObjectDataReferenceImage", "the image maps to its own reference");
 	MAD_PASS_EQUAL(NSStringFromClass([barcode class]), @"MADDocumentObjectDataReferenceBarcode", "the barcode maps to its own reference");
+	MAD_PASS_EQUAL(NSStringFromClass([groupKey class]), @"MADDocumentObjectDataReferenceGroupKey", "the group key maps to its own reference");
 	// Whitespace (and anything the switch does not name) falls through to the base class.
 	MAD_PASS_EQUAL(NSStringFromClass([whitespace class]), @"MADDocumentObjectDataReference", "the whitespace falls through to the base reference");
 	MAD_PASS_EQUAL(NSStringFromClass([chart class]), @"MADDocumentObjectDataReference", "the chart falls through to the base reference");
+}
+
+#pragma mark - Group key
+
+static MADDocumentObjectDataReferenceGroupKey *groupKeyReference(RptqStoreContext *context,
+																   int16_t level,
+																   id <MADPrintPageRendererDataSourceProtocol> datasource,
+																   NSArray<NSString *> *outputKeys,
+																   NSArray<NSNumber *> *weights) {
+	RptqQuery *query = (RptqQuery *)[context insertObjectForEntity:NSStringFromClass([RptqQuery class]) identifier:0];
+	RptqDatabaseSchemaTable *schemaTable = [RptqDatabaseSchemaTable newDatabaseSchemaTableFactoryForManagedObjectContext:context
+																												 name:@"sales"
+																										 andQueryable:YES];
+	NSArray<NSString *> *names = @[ @"region", @"territory" ];
+	RptqDocumentSection *header = (RptqDocumentSection *)[context insertObjectForEntity:NSStringFromClass([RptqDocumentSection class]) identifier:0];
+	header.type = MADDocumentSectionTypeGroupHeader;
+	RptqDocumentSectionRows *row = (RptqDocumentSectionRows *)[context insertObjectForEntity:NSStringFromClass([RptqDocumentSectionRows class]) identifier:0];
+	row.inSection = header;
+	header.hasRows = [[NSOrderedSet alloc] initWithObject:row];
+	for (NSUInteger i = 0; i < names.count; i++) {
+		MADDatabaseField *databaseField = [[MADDatabaseField alloc] initWithName:names[i]];
+		databaseField.fieldType = MADDataTypeString;
+		RptqDatabaseSchemaField *schemaField = [RptqDatabaseSchemaField newDatabaseSchemaFieldFactoryForManagedObjectContext:context
+																													 andField:databaseField];
+		schemaField.inTable = schemaTable;
+		RptqQueryTable *queryTable = [RptqQueryTable newQueryTableForSchemaTable:schemaTable
+																		database:nil
+														  forManagedObjectContext:context];
+		RptqQueryField *field = [RptqQueryField newQueryField:context];
+		field.databaseSchemaField = schemaField;
+		field.inQueryTable = queryTable;
+		if (i < outputKeys.count) field.outputKey = outputKeys[i];
+		RptqQueryGroup *group = [RptqQueryGroup newQueryGroupQueryWithSortOrder:MADSortOrderAccending
+													  andManagedObjectContext:context];
+		group.weight = (i < weights.count) ? (int16_t)weights[i].shortValue : (int16_t)(i + 1);
+		group.hasField = field;
+		group.inQuery = query;
+		[query addHasQueryGroupsObject:group];
+		if (i == 0) header.inGroup = group;
+		RptqDocumentSection *footer = (RptqDocumentSection *)[context insertObjectForEntity:NSStringFromClass([RptqDocumentSection class]) identifier:0];
+		footer.type = MADDocumentSectionTypeGroupFooter;
+		[group addHasSectionObject:header];
+		[group addHasSectionObject:footer];
+	}
+	RptqDocumentElementGroupKey *element =
+		(RptqDocumentElementGroupKey *)[context insertObjectForEntity:NSStringFromClass([RptqDocumentElementGroupKey class]) identifier:0];
+	element.type = (int16_t)MADPrintPageElementTypeGroupKey;
+	element.groupNumber = level;
+	element.inSectionRow = row;
+	return (MADDocumentObjectDataReferenceGroupKey *)[MADDocumentObjectDataReference newDocumentObjectDataReference:datasource
+																											delegate:nil
+																												page:0
+																												item:element
+																											  itemID:1];
+}
+
+static void testGroupKeyFieldKeyBindsTheLevelsWeightSortedGroupField(void) {
+	RptqStoreContext *context = inMemoryContext();
+	MADDataReferenceGroupKeyDatasourceDouble *datasource = [[MADDataReferenceGroupKeyDatasourceDouble alloc] init];
+	datasource.database = [MADMock mockDatabase];
+	MADDocumentObjectDataReferenceGroupKey *outer = groupKeyReference(context, 0, datasource, @[], @[]);
+	MADDocumentObjectDataReferenceGroupKey *inner = groupKeyReference(context, 1, datasource, @[], @[]);
+	MAD_PASS_EQUAL(outer.fieldKey, @"sales0.region", "level 0 binds the first weight-sorted group field");
+	MAD_PASS_EQUAL(inner.fieldKey, @"sales0.territory", "level 1 binds the second weight-sorted group field");
+	MAD_PASS(outer.groupNumber == 0 && inner.groupNumber == 1, "the 0-based group numbers round-trip");
+}
+
+static void testGroupKeyFieldKeyFollowsTheWeightSortedOrder(void) {
+	RptqStoreContext *context = inMemoryContext();
+	MADDataReferenceGroupKeyDatasourceDouble *datasource = [[MADDataReferenceGroupKeyDatasourceDouble alloc] init];
+	datasource.database = [MADMock mockDatabase];
+	NSArray<NSNumber *> *weights = @[ @2, @1 ];
+	MADDocumentObjectDataReferenceGroupKey *level0 = groupKeyReference(context, 0, datasource, @[], weights);
+	MADDocumentObjectDataReferenceGroupKey *level1 = groupKeyReference(context, 1, datasource, @[], weights);
+	MAD_PASS_EQUAL(level0.fieldKey, @"sales0.territory", "level 0 follows the lower weight");
+	MAD_PASS_EQUAL(level1.fieldKey, @"sales0.region", "level 1 follows the higher weight");
+}
+
+static void testGroupKeyFieldKeyIsNilForAnUndeclaredLevel(void) {
+	RptqStoreContext *context = inMemoryContext();
+	MADDataReferenceGroupKeyDatasourceDouble *datasource = [[MADDataReferenceGroupKeyDatasourceDouble alloc] init];
+	datasource.database = [MADMock mockDatabase];
+	MADDocumentObjectDataReferenceGroupKey *reference = groupKeyReference(context, 2, datasource, @[], @[]);
+	MAD_PASS(reference.fieldKey == nil, "a group level with no query group has no field key");
+}
+
+static void testGroupKeyFieldKeyUsesTheComposedOutputKey(void) {
+	RptqStoreContext *context = inMemoryContext();
+	MADDocumentObjectDataReferenceGroupKey *reference = groupKeyReference(context, 0, nil, @[ @"region" ], @[]);
+	MAD_PASS_EQUAL(reference.fieldKey, @"region", "a composed output group field reads its output key");
+}
+
+static void testGroupKeyFormatsNullAsEmptyText(void) {
+	RptqStoreContext *context = inMemoryContext();
+	MADDataReferenceGroupKeyDatasourceDouble *datasource = [[MADDataReferenceGroupKeyDatasourceDouble alloc] init];
+	datasource.database = [MADMock mockDatabase];
+	MADDocumentObjectDataReferenceGroupKey *reference = groupKeyReference(context, 0, datasource, @[], @[]);
+	MAD_PASS_EQUAL([reference formattedStringForValue:@"North"], @"North", "a string group key formats through the schema type");
+	MAD_PASS_EQUAL([reference formattedStringForValue:[NSNull null]], @"", "a NULL group key formats as empty text");
 }
 
 #pragma mark - Wiring
@@ -202,6 +349,11 @@ static void testFontDescriptorsStartNil(void) {
 
 MAD_TEST_MAIN("MADDocumentObjectDataReferenceTests",
 	MAD_TEST(testFactorySelectsConcreteClassForElementType),
+	MAD_TEST(testGroupKeyFieldKeyBindsTheLevelsWeightSortedGroupField),
+	MAD_TEST(testGroupKeyFieldKeyFollowsTheWeightSortedOrder),
+	MAD_TEST(testGroupKeyFieldKeyIsNilForAnUndeclaredLevel),
+	MAD_TEST(testGroupKeyFieldKeyUsesTheComposedOutputKey),
+	MAD_TEST(testGroupKeyFormatsNullAsEmptyText),
 	MAD_TEST(testReferenceStoresPageItemAndIDs),
 	MAD_TEST(testItemAndDatasourceAreHeldWeakly),
 	MAD_TEST(testFormattedStringFallsThroughToTheElement),

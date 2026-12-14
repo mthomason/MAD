@@ -688,6 +688,38 @@ typedef UIFont MADElementTestFont;
 	XCTAssertEqual(source.lastDataForRowsGroupBy, MTAggregateGroupByTypeSection);
 }
 
+#pragma mark - MADPrintPageElementTextGroupKey
+
+- (void)testGroupKeyElementReadsTheRowValueForItsFieldKey {
+	MADPrintTestDataSource *source = [[MADPrintTestDataSource alloc] init];
+	source.columnValue = @"North";
+	MADPrintTestDefinition *definition = [[MADPrintTestDefinition alloc] init];
+	definition.testType = MADPrintPageElementTypeGroupKey;
+	definition.testDatasource = source;
+	definition.fieldKey = @"sales0.region";
+	definition.detailRowId = 7;
+
+	MADPrintPageElement *drawingObject = [MADPrintPageElement newDocumentObject:definition];
+
+	XCTAssertEqualObjects(NSStringFromClass([drawingObject class]), @"MADPrintPageElementTextGroupKey");
+	XCTAssertEqualObjects([(MADPrintPageElementText *)drawingObject text], @"North");
+	XCTAssertEqual(source.lastRowID, (NSUInteger)7);
+	XCTAssertEqualObjects(source.lastColumnKey, @"sales0.region");
+}
+
+- (void)testGroupKeyElementWithNoRowValueRendersEmptyText {
+	MADPrintTestDataSource *source = [[MADPrintTestDataSource alloc] init];
+	source.answerNoRowData = YES;
+	MADPrintTestDefinition *definition = [[MADPrintTestDefinition alloc] init];
+	definition.testType = MADPrintPageElementTypeGroupKey;
+	definition.testDatasource = source;
+	definition.fieldKey = @"sales0.region";
+	definition.detailRowId = 7;
+
+	MADPrintPageElement *drawingObject = [MADPrintPageElement newDocumentObject:definition];
+	XCTAssertEqualObjects([(MADPrintPageElementText *)drawingObject text], @"");
+}
+
 #pragma mark - MADPrintPageElement (Constructor)
 
 - (void)testFactoryMapsTypesToConcreteElements {
@@ -712,6 +744,10 @@ typedef UIFont MADElementTestFont;
 	definition.testType = MADPrintPageElementTypeAggregate;
 	XCTAssertEqualObjects(NSStringFromClass([[MADPrintPageElement newDocumentObject:definition] class]),
 						  @"MADPrintPageElementAggregate");
+
+	definition.testType = MADPrintPageElementTypeGroupKey;
+	XCTAssertEqualObjects(NSStringFromClass([[MADPrintPageElement newDocumentObject:definition] class]),
+						  @"MADPrintPageElementTextGroupKey");
 }
 
 - (void)testFactoryReturnsNilForUnsupportedTypes {
@@ -719,7 +755,6 @@ typedef UIFont MADElementTestFont;
 
 	NSArray <NSNumber *> *unsupported = @[ @(MADPrintPageElementTypeChart),
 										   @(MADPrintPageElementTypeFormula),
-										   @(MADPrintPageElementTypeGroupKey),
 										   @(MADPrintPageElementTypeAggregateFunctionList),
 										   @(MADPrintPageElementTypeWhtiespace),
 										   @(MADPrintPageElementTypeLabelLink),
