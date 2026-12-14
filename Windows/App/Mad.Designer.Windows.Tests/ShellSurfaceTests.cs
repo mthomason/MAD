@@ -138,7 +138,7 @@ public sealed class ShellSurfaceTests
     }
 
     [Fact]
-    public void MainWindow_RendersTheStateBadgeFromTheDocument()
+    public void MainWindow_HasNoDocumentStateOrPreferenceBadgeBeforeADocumentOpens()
     {
         Exception? failure = null;
         var thread = new Thread(() =>
@@ -156,11 +156,13 @@ public sealed class ShellSurfaceTests
                 window.Show();
                 window.UpdateLayout();
 
-                TextBlock? badge = FindDescendants<TextBlock>(window).FirstOrDefault(block =>
-                    block.GetBindingExpression(TextBlock.TextProperty)?.ParentBinding.Path.Path ==
-                    "Document.ResultStateText");
-                Assert.NotNull(badge);
-                Assert.Equal(Localizer.Get("Document.State.NeverRefreshed"), badge.Text);
+                var state = (TextBlock)window.FindName("DocumentStateText")!;
+                Assert.Equal("", state.Text);
+                Assert.Equal(Visibility.Collapsed, state.Visibility);
+                Assert.DoesNotContain(FindDescendants<TextBlock>(window),
+                    block => block.IsVisible
+                        && (block.Text == Localizer.Get("Document.State.NeverRefreshed")
+                            || block.Text == Localizer.Get("Document.AutoSave.Off")));
 
                 window.Close();
             }

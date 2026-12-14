@@ -198,11 +198,19 @@ public sealed class DocumentViewModel : ObservableObject
         get => _errorText;
         private set
         {
-            if (Set(ref _errorText, value)) OnPropertyChanged(nameof(HasError));
+            if (Set(ref _errorText, value))
+            {
+                OnPropertyChanged(nameof(HasError));
+                OnPropertyChanged(nameof(HasToolbarError));
+            }
         }
     }
 
     public bool HasError => !string.IsNullOrEmpty(_errorText);
+
+    /// <summary>The toolbar error line yields to the full-width autosave alert when
+    /// automatic saving is paused, so the same failure is not shown twice (and truncated).</summary>
+    public bool HasToolbarError => HasError && !CanResumeAutomaticSave;
     public string Driver { get => _driver; private set => Set(ref _driver, value); }
     public string FileName { get => _fileName; private set => Set(ref _fileName, value); }
     public string Sql { get => _sql; private set => Set(ref _sql, value); }
@@ -301,23 +309,25 @@ public sealed class DocumentViewModel : ObservableObject
 
     public bool CanResumeAutomaticSave => AutomaticSaveState == AutomaticSaveMode.Paused;
 
-    /// <summary>The always-visible state badge: dirty, preview, stale and published are
-    /// independent facts, so a dirty preview reads as both.</summary>
+    /// <summary>The contextual result state shown only when a document is open and has
+    /// something meaningful to say. A modified definition and a session preview are
+    /// independent facts; a stale publication reads as out of date rather than still
+    /// claiming to be current.</summary>
     public string ResultStateText
     {
         get
         {
+            if (!HasDocument) return "";
             var parts = new List<string>();
             if (IsDirty) parts.Add(Localizer.Get("Document.State.Dirty"));
             if (HasSessionResult) parts.Add(Localizer.Get("Document.State.Preview"));
             if (IsResultStale) parts.Add(Localizer.Get("Document.State.Stale"));
-            if (IsPublished) parts.Add(Localizer.Get("Document.State.Published"));
-            if (parts.Count == 0) parts.Add(Localizer.Get("Document.State.NeverRefreshed"));
+            else if (IsPublished) parts.Add(Localizer.Get("Document.State.Published"));
             return string.Join(" · ", parts);
         }
     }
 
-    public bool HasResultState => true;
+    public bool HasResultState => HasDocument && !string.IsNullOrEmpty(ResultStateText);
 
     /// <summary>True when the document is a Composition Report (it has an explicit root),
     /// false for a Standard Report.</summary>
@@ -466,7 +476,7 @@ public sealed class DocumentViewModel : ObservableObject
     public AsyncRelayCommand SaveCommand { get; }
     public AsyncRelayCommand SaveAsCommand { get; }
 
-    public async Task OpenAsync(string path)
+    public async Task<bool> OpenAsync(string path)
     {
         IsBusy = true;
         ErrorText = null;
@@ -474,11 +484,13 @@ public sealed class DocumentViewModel : ObservableObject
         {
             var open = await _engine.OpenAsync(path);
             await LoadAsync(open, path);
+            return true;
         }
         catch (Exception exception)
         {
             ErrorText = exception.Message;
             StatusText = Localizer.Get("Document.OpenFailed");
+            return false;
         }
         finally
         {
@@ -520,6 +532,12 @@ public sealed class DocumentViewModel : ObservableObject
         _checkpointCurrent = false;
         _stateTicks = 0;
         NotifyAutomaticSavePreferenceChanged();
+        // A new document starts from its own empty result state. In particular a
+        // publication in the previous document must never carry over to the next.
+        IsDirty = false;
+        HasSessionResult = false;
+        IsResultStale = false;
+        IsPublished = false;
         FileName = open.Filename;
         FilePath = path;
         RecoverySessionId = null;
@@ -527,6 +545,8 @@ public sealed class DocumentViewModel : ObservableObject
         RecoveryError = null;
         Composition.Collapse();
         OnPropertyChanged(nameof(HasDocument));
+        OnPropertyChanged(nameof(ResultStateText));
+        OnPropertyChanged(nameof(HasResultState));
 
         var describe = await _engine.DescribeAsync(_handle);
         Driver = describe.Driver;
@@ -969,6 +989,7 @@ public sealed class DocumentViewModel : ObservableObject
         OnPropertyChanged(nameof(AutomaticSaveStatusText));
         OnPropertyChanged(nameof(AutomaticSaveStatusDetail));
         OnPropertyChanged(nameof(CanResumeAutomaticSave));
+        OnPropertyChanged(nameof(HasToolbarError));
         ResumeAutomaticSaveCommand.RaiseCanExecuteChanged();
     }
 
@@ -984,6 +1005,7 @@ public sealed class DocumentViewModel : ObservableObject
         OnPropertyChanged(nameof(AutomaticSaveStatusText));
         OnPropertyChanged(nameof(AutomaticSaveStatusDetail));
         OnPropertyChanged(nameof(CanResumeAutomaticSave));
+        OnPropertyChanged(nameof(HasToolbarError));
         ResumeAutomaticSaveCommand.RaiseCanExecuteChanged();
         await ConsiderAutomaticSaveAsync();
     }
@@ -995,6 +1017,7 @@ public sealed class DocumentViewModel : ObservableObject
         OnPropertyChanged(nameof(AutomaticSaveStatusText));
         OnPropertyChanged(nameof(AutomaticSaveStatusDetail));
         OnPropertyChanged(nameof(CanResumeAutomaticSave));
+        OnPropertyChanged(nameof(HasToolbarError));
         ResumeAutomaticSaveCommand.RaiseCanExecuteChanged();
     }
 
@@ -1058,6 +1081,7 @@ public sealed class DocumentViewModel : ObservableObject
                 OnPropertyChanged(nameof(AutomaticSaveStatusText));
                 OnPropertyChanged(nameof(AutomaticSaveStatusDetail));
                 OnPropertyChanged(nameof(CanResumeAutomaticSave));
+                OnPropertyChanged(nameof(HasToolbarError));
                 ResumeAutomaticSaveCommand.RaiseCanExecuteChanged();
                 ErrorText = null;
                 StatusText = Localizer.Format("Document.Saved", path);

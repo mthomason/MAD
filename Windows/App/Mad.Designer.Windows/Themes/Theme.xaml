@@ -105,6 +105,17 @@
         <Setter Property="Foreground" Value="{StaticResource MAD.ErrorBrush}" />
     </Style>
 
+    <Style x:Key="MAD.DocumentStateText" TargetType="TextBlock" BasedOn="{StaticResource MAD.SecondaryText}">
+        <Setter Property="VerticalAlignment" Value="Center" />
+        <Setter Property="TextWrapping" Value="NoWrap" />
+        <Setter Property="TextTrimming" Value="CharacterEllipsis" />
+    </Style>
+
+    <Style x:Key="MAD.AlertText" TargetType="TextBlock" BasedOn="{StaticResource MAD.ErrorText}">
+        <Setter Property="TextWrapping" Value="Wrap" />
+        <Setter Property="TextTrimming" Value="None" />
+    </Style>
+
     <!-- ===== Surfaces ===== -->
     <Style x:Key="MAD.Card" TargetType="Border">
         <Setter Property="Background" Value="{DynamicResource CardBackgroundFillColorDefaultBrush}" />
@@ -125,6 +136,13 @@
 
     <Style x:Key="MAD.CommandBar" TargetType="Border">
         <Setter Property="Background" Value="{DynamicResource LayerFillColorDefaultBrush}" />
+        <Setter Property="BorderBrush" Value="{DynamicResource DividerStrokeColorDefaultBrush}" />
+        <Setter Property="BorderThickness" Value="0,0,0,1" />
+        <Setter Property="Padding" Value="{StaticResource MAD.Padding.CommandBar}" />
+    </Style>
+
+    <Style x:Key="MAD.AlertBar" TargetType="Border">
+        <Setter Property="Background" Value="{DynamicResource CardBackgroundFillColorDefaultBrush}" />
         <Setter Property="BorderBrush" Value="{DynamicResource DividerStrokeColorDefaultBrush}" />
         <Setter Property="BorderThickness" Value="0,0,0,1" />
         <Setter Property="Padding" Value="{StaticResource MAD.Padding.CommandBar}" />

@@ -42,8 +42,10 @@
                 <MenuItem Header="{infra:Loc Menu.File.SaveAs}" Command="{Binding Document.SaveAsCommand}" InputGestureText="Ctrl+Shift+S" />
                 <MenuItem x:Name="AutomaticSaveItem" Header="{infra:Loc Menu.File.AutomaticSave}"
                           IsCheckable="True" Click="ToggleAutomaticSave_Click"
-                          ToolTip="{infra:Loc Menu.File.AutomaticSave}"
-                          AutomationProperties.Name="{infra:Loc Menu.File.AutomaticSave}" />
+                          ToolTip="{Binding Document.AutomaticSaveStatusDetail}"
+                          AutomationProperties.Name="{infra:Loc Menu.File.AutomaticSave}"
+                          AutomationProperties.HelpText="{Binding Document.AutomaticSaveStatusDetail}"
+                          AutomationProperties.ItemStatus="{Binding Document.AutomaticSaveStatusText}" />
                 <Separator />
                 <MenuItem Header="{infra:Loc Menu.File.DatabaseConnection}" Command="{Binding EditConnectionCommand}"
                           IsEnabled="{Binding Document.HasDocument}" />
@@ -104,48 +106,13 @@
                         </Border.Style>
                         <TextBlock Text="{Binding Document.DocumentTypeText}" />
                     </Border>
-                    <Border Background="#1F2937" CornerRadius="3" Padding="6,2" Margin="6,0,0,0"
-                            VerticalAlignment="Center" ToolTip="{Binding Document.ResultStateText}">
-                        <TextBlock Text="{Binding Document.ResultStateText}" Foreground="#F9FAFB"
-                                   FontSize="11" FontWeight="SemiBold" />
-                    </Border>
-                    <Border x:Name="AutoSaveBadge" CornerRadius="3" Padding="6,2" Margin="6,0,0,0"
-                            VerticalAlignment="Center"
-                            ToolTip="{Binding Document.AutomaticSaveStatusDetail}"
-                            Visibility="{Binding Document.HasDocument, Converter={StaticResource BoolToVis}}">
-                        <Border.Style>
-                            <Style TargetType="Border">
-                                <Setter Property="Background" Value="#1F2937" />
-                                <Style.Triggers>
-                                    <DataTrigger Binding="{Binding Document.AutomaticSaveState}" Value="On">
-                                        <Setter Property="Background" Value="{DynamicResource AccentFillColorDefaultBrush}" />
-                                    </DataTrigger>
-                                    <DataTrigger Binding="{Binding Document.AutomaticSaveState}" Value="Paused">
-                                        <Setter Property="Background" Value="{DynamicResource MAD.ErrorBrush}" />
-                                    </DataTrigger>
-                                </Style.Triggers>
-                            </Style>
-                        </Border.Style>
-                        <TextBlock Text="{Binding Document.AutomaticSaveStatusText}" Foreground="#F9FAFB"
-                                   FontSize="11" FontWeight="SemiBold"
-                                   AutomationProperties.Name="{Binding Document.AutomaticSaveStatusText}" />
-                    </Border>
-                    <Button Content="{infra:Loc Document.AutoSave.Resume}"
-                            Command="{Binding Document.ResumeAutomaticSaveCommand}"
-                            Style="{StaticResource MAD.CommandButton}" Margin="6,0,0,0"
-                            VerticalAlignment="Center"
-                            ToolTip="{infra:Loc Document.AutoSave.Resume}"
-                            AutomationProperties.Name="{infra:Loc Document.AutoSave.Resume}"
-                            Visibility="{Binding Document.CanResumeAutomaticSave, Converter={StaticResource BoolToVis}}" />
-                    <Border CornerRadius="3" Padding="6,2" Margin="6,0,0,0"
-                            VerticalAlignment="Center"
-                            Background="{DynamicResource MAD.ErrorBrush}"
-                            ToolTip="{Binding Document.RecoveryStatusText}"
-                            Visibility="{Binding Document.HasRecoveryError, Converter={StaticResource BoolToVis}}">
-                        <TextBlock Text="{Binding Document.RecoveryStatusText}" Foreground="#F9FAFB"
-                                   FontSize="11" FontWeight="SemiBold" MaxWidth="420"
-                                   TextTrimming="CharacterEllipsis" />
-                    </Border>
+                    <TextBlock x:Name="DocumentStateText" Style="{StaticResource MAD.DocumentStateText}"
+                               Margin="10,0,0,0" MaxWidth="180"
+                               Text="{Binding Document.ResultStateText}"
+                               ToolTip="{Binding Document.ResultStateText}"
+                               AutomationProperties.Name="{Binding Document.ResultStateText}"
+                               AutomationProperties.LiveSetting="Polite"
+                               Visibility="{Binding Document.HasResultState, Converter={StaticResource BoolToVis}}" />
                 </StackPanel>
 
                 <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" HorizontalAlignment="Right">
@@ -153,7 +120,10 @@
                                  Visibility="{Binding Document.IsBusy, Converter={StaticResource BoolToVis}}"
                                  Margin="0,0,8,0" />
                     <TextBlock Text="{Binding Document.StatusText}" MaxWidth="300"
-                               TextTrimming="CharacterEllipsis" VerticalAlignment="Center">
+                               TextTrimming="CharacterEllipsis" VerticalAlignment="Center"
+                               ToolTip="{Binding Document.StatusText}"
+                               AutomationProperties.Name="{Binding Document.StatusText}"
+                               AutomationProperties.LiveSetting="Polite">
                         <TextBlock.Style>
                             <Style TargetType="TextBlock" BasedOn="{StaticResource MAD.StatusText}">
                                 <Style.Triggers>
@@ -165,12 +135,15 @@
                         </TextBlock.Style>
                     </TextBlock>
                     <TextBlock Text="{Binding Document.ErrorText}" MaxWidth="320"
-                               TextTrimming="CharacterEllipsis" VerticalAlignment="Center">
+                               TextTrimming="CharacterEllipsis" VerticalAlignment="Center"
+                               ToolTip="{Binding Document.ErrorText}"
+                               AutomationProperties.Name="{Binding Document.ErrorText}"
+                               AutomationProperties.LiveSetting="Assertive">
                         <TextBlock.Style>
                             <Style TargetType="TextBlock" BasedOn="{StaticResource MAD.ErrorText}">
                                 <Setter Property="Visibility" Value="Collapsed" />
                                 <Style.Triggers>
-                                    <DataTrigger Binding="{Binding Document.HasError}" Value="True">
+                                    <DataTrigger Binding="{Binding Document.HasToolbarError}" Value="True">
                                         <Setter Property="Visibility" Value="Visible" />
                                     </DataTrigger>
                                 </Style.Triggers>
@@ -188,6 +161,30 @@
                     </Button>
                 </StackPanel>
             </DockPanel>
+        </Border>
+
+        <!-- Actionable failures stay visible across every workspace without becoming
+             permanent chrome. Ordinary preference state lives in the File menu. -->
+        <Border x:Name="AutomaticSaveAlertBar" DockPanel.Dock="Top" Style="{StaticResource MAD.AlertBar}"
+                Visibility="{Binding Document.CanResumeAutomaticSave, Converter={StaticResource BoolToVis}}">
+            <DockPanel>
+                <Button DockPanel.Dock="Right" Content="{infra:Loc Document.AutoSave.Resume}"
+                        Command="{Binding Document.ResumeAutomaticSaveCommand}"
+                        Style="{StaticResource MAD.CommandButton}" VerticalAlignment="Center"
+                        ToolTip="{infra:Loc Document.AutoSave.Resume}"
+                        AutomationProperties.Name="{infra:Loc Document.AutoSave.Resume}" />
+                <TextBlock Text="{Binding Document.AutomaticSaveStatusDetail}"
+                           Style="{StaticResource MAD.AlertText}" Margin="0,0,12,0"
+                           AutomationProperties.Name="{Binding Document.AutomaticSaveStatusDetail}"
+                           AutomationProperties.LiveSetting="Assertive" />
+            </DockPanel>
+        </Border>
+        <Border x:Name="RecoveryAlertBar" DockPanel.Dock="Top" Style="{StaticResource MAD.AlertBar}"
+                Visibility="{Binding Document.HasRecoveryError, Converter={StaticResource BoolToVis}}">
+            <TextBlock Text="{Binding Document.RecoveryStatusText}"
+                       Style="{StaticResource MAD.AlertText}"
+                       AutomationProperties.Name="{Binding Document.RecoveryStatusText}"
+                       AutomationProperties.LiveSetting="Assertive" />
         </Border>
 
         <Grid>

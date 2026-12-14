@@ -161,8 +161,8 @@ public sealed class MainWindowViewModel : ObservableObject
         // discarding unsaved edits or an uncertain recovery session; a saved or
         // explicitly discarded document may be replaced directly.
         if (HasDocument && _confirmReplace != null && !await _confirmReplace()) return false;
-        await Document.OpenAsync(path);
-        if (!Document.HasDocument) return false;
+        bool opened = await Document.OpenAsync(path);
+        if (!opened || !Document.HasDocument) return false;
 
         AddRecent(path);
         SelectedWorkspace = Workspace.Query;
