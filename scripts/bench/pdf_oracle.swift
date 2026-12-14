@@ -20,7 +20,11 @@ guard let document = PDFDocument(url: url) else {
 var pages: [String] = []
 pages.reserveCapacity(document.pageCount)
 for index in 0..<document.pageCount {
-	pages.append(document.page(at: index)?.string ?? "")
+	guard let page = document.page(at: index) else {
+		fputs("pdf_oracle: page \(index) is unavailable\n", stderr)
+		exit(1)
+	}
+	pages.append(page.string ?? "")
 }
 let output: [String: Any] = ["page_count": document.pageCount, "pages": pages]
 let data = try JSONSerialization.data(withJSONObject: output, options: [])

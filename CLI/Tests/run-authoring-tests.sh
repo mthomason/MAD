@@ -222,6 +222,18 @@ expect_exit layout-refresh 0 "${MAD}" refresh relaid.mad --json
 expect_exit layout-verify 0 "${MAD}" layout verify relaid.mad --json
 expect_exit layout-kinds 0 "${MAD}" layout kinds --json
 expect_contains layout-kind-aggregate '"kind":"aggregate"' layout-kinds.out
+python3 -I - "${WORK}/layout-kinds.out" <<'PYKINDS'
+import json, sys
+data = json.load(open(sys.argv[1]))
+caps = {k["kind"]: k["capabilities"] for k in data["kinds"]}
+for supported in ("static-label", "line", "data-field", "aggregate", "barcode", "image", "group-key"):
+    assert caps[supported]["render"] is True and caps[supported]["preview"] is True, (supported, caps[supported])
+for unsupported in ("formula", "chart", "label-link"):
+    assert caps[unsupported]["render"] is False and caps[unsupported]["preview"] is False, (unsupported, caps[unsupported])
+PYKINDS
+if [[ $? -eq 0 ]]; then pass layout-kinds-render-capabilities; else
+	fail layout-kinds-render-capabilities "layout kinds advertised unsupported element rendering"
+fi
 
 cat >"${WORK}/rows.json" <<'EOF'
 {"version":1,"columns":[{"key":"id","type":"Integer"},{"key":"label","type":"String"},{"key":"total","type":"Number"}],

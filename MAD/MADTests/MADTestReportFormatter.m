@@ -25,6 +25,7 @@
 
 // Class Headers for Protocols
 #import "MADReportFormatterDataSourceProtocol.h"
+#import "MADSectionsLayout.h"
 
 // Class Headers for Implementation
 #import "MADReportFormatter.h"
@@ -629,6 +630,30 @@
 	}
 	XCTAssertEqual(footerPage, 0);
 	XCTAssertEqual(headerPage, footerPage + 1);
+}
+
+- (void)testPageBreakAfterReportHeaderEmitsOnePageHeaderOnNextPage {
+	RptqDocumentSection *header = self.testDocument.hasReportHeaderSection;
+	XCTAssertNotNil(header);
+	XCTAssertNotNil(header.inReportReportHeader);
+	header.producesFormFeed = YES;
+	XCTAssertTrue(header.producesFormFeed);
+	[self saveTestContext];
+	[self setGroupValues:@[@"A", @"B"]];
+	MADSectionsLayout *sections = [self.reportFormatter valueForKey:@"sections"];
+	XCTAssertNotNil(sections.reportHeader);
+	XCTAssertTrue(sections.reportHeader.producesFormFeed);
+	[self.reportFormatter format:CGSizeMake(800, 600)];
+	MADSectionsLayout *after = [self.reportFormatter valueForKey:@"sections"];
+	XCTAssertNotNil(after);
+	XCTAssertNotNil(after.reportHeader);
+	XCTAssertTrue(after.reportHeader.producesFormFeed);
+	XCTAssertGreaterThan(self.reportFormatter.reportLayout.count, 1);
+	NSUInteger pageHeaderCount = 0;
+	for (MADSectionRepresentation *section in self.reportFormatter.reportLayout[1]) {
+		if (section.sectionType == MADDocumentSectionTypePageHeader) pageHeaderCount++;
+	}
+	XCTAssertEqual(pageHeaderCount, (NSUInteger)1);
 }
 
 #pragma mark - Level comparator

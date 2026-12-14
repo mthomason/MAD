@@ -398,37 +398,33 @@ static BOOL MADLinuxSearch(MADLinuxOperation *operation,
 	return YES;
 }
 
-@interface MADLinuxSecretServiceCredentialProvider ()
-@property (nonatomic) BOOL availabilityProbed;
-@property (nonatomic) BOOL probeSucceeded;
-@property (nonatomic, copy, nullable) NSString *probeReason;
-@end
-
 @implementation MADLinuxSecretServiceCredentialProvider
 
 - (NSString *)providerName {
 	return @"libsecret";
 }
 
+/// Availability is a live probe, not a lifetime snapshot: a long-lived serve
+/// session or a retry observes a provider that starts or disappears after the
+/// first status check.
+- (BOOL)probeAvailabilityWithReason:(NSString **)reasonOut {
+	MADLinuxOperation operation;
+	MADLinuxOperationBegin(&operation);
+	NSString *reason = nil;
+	BOOL probe = MADLinuxProbeService(&operation, &reason, NULL);
+	MADLinuxOperationEnd(&operation);
+	if (reasonOut) *reasonOut = probe ? nil : (reason ?: @"provider_unavailable");
+	return probe;
+}
+
 - (BOOL)isAvailable {
-	@synchronized(self) {
-		if (!self.availabilityProbed) {
-			MADLinuxOperation operation;
-			MADLinuxOperationBegin(&operation);
-			NSString *reason = nil;
-			BOOL probe = MADLinuxProbeService(&operation, &reason, NULL);
-			MADLinuxOperationEnd(&operation);
-			self.availabilityProbed = YES;
-			self.probeSucceeded = probe;
-			self.probeReason = probe ? nil : (reason ?: @"provider_unavailable");
-		}
-		return self.probeSucceeded;
-	}
+	NSString *reason = nil;
+	return [self probeAvailabilityWithReason: &reason];
 }
 
 - (NSString *)unavailableReason {
-	[self isAvailable];
-	return self.probeSucceeded ? nil : self.probeReason;
+	NSString *reason = nil;
+	return [self probeAvailabilityWithReason: &reason] ? nil : reason;
 }
 
 - (NSDictionary<NSString *, id> *)capabilities {
@@ -566,9 +562,7 @@ static BOOL MADLinuxSearch(MADLinuxOperation *operation,
 		} else {
 			SecretValue *value = secret_item_get_secret(item);
 			if (value == NULL) {
-				localError = MADLinuxError(MADCredentialProviderErrorProviderFailure,
-										   @"invalid_envelope",
-										   MADLinuxMessageForReason(@"invalid_envelope"), NULL);
+				localError = MADLinuxErrorForReason(@"invalid_envelope", NULL);
 			} else {
 				gsize length = 0;
 				const gchar *bytes = secret_value_get(value, &length);

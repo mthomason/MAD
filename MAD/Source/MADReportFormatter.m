@@ -38,6 +38,8 @@
 #import <MADAPI/MADAliases.h>
 #import <MADAPI/MADDatabase.h>
 #import <MADAPI/MADDatabaseField.h>
+#import <MADAPI/MADDatabaseDriverRegistry.h>
+#import "RptqDatabase.h"
 
 #import <MADFoundation/NSData+Comparison.h>
 #import <MADFoundation/NSString+Comparison.h>
@@ -105,6 +107,10 @@ typedef NSComparisonResult (*MADGroupLevelComparator)(id value, id value2, MADDa
 //  The comparison type for each group level, resolved once per format from the
 //  row cache's column (the schema field's type as fallback).  See -groupDataTypes.
 @property (nonatomic, readwrite, strong)    NSArray <NSNumber *> *groupDataTypes;
+
+// One identifier-quoting database per resolved driver type; a composed document
+// may render a child sourced from a different dialect than the root.
+@property (nonatomic, strong) NSMutableDictionary <NSNumber *, MADDatabase *> *dialectDatabases;
 
 @end
 
@@ -204,10 +210,17 @@ typedef NSComparisonResult (*MADGroupLevelComparator)(id value, id value2, MADDa
 - (MADDataResult *)renderResult {
 	id <MADDocumentRenderProtocol> layout = self.layout;
 	// A specific node's result (a leaf or intermediate composer), when the renderer
-	// is scoped to one, before the document's own pin/current result.
+	// is scoped to one, before the document's own pin/current result.  A non-root
+	// node without a retained result must not borrow the root's result: that would
+	// render the wrong query's rows as if they were the selected node.
 	int64_t queryIdentifier = [layout respondsToSelector: @selector(renderQueryIdentifier)] ? layout.renderQueryIdentifier : 0;
 	if (queryIdentifier != 0) {
+		RptqQuery *renderQuery = (RptqQuery *)[layout.storeContext objectForEntity: NSStringFromClass([RptqQuery class])
+																		identifier: queryIdentifier];
 		MADDataResult *nodeResult = layout.nodeResults[@(queryIdentifier)];
+		if (renderQuery != nil && ![renderQuery isLayoutRootInDocument: layout.activeDocumentModel]) {
+			return nodeResult;
+		}
 		if (nodeResult != nil) return nodeResult;
 	}
 	if ([layout respondsToSelector: @selector(pinnedRenderResult)]) {
@@ -215,6 +228,27 @@ typedef NSComparisonResult (*MADGroupLevelComparator)(id value, id value2, MADDa
 		if (pinned != nil) return pinned;
 	}
 	return layout.currentResult;
+}
+
+- (nullable MADDatabase *)databaseForQuery:(nullable RptqQuery *)query {
+	if (query == nil) return self.layout.database;
+	RptqDatabase *rptqDatabase = query.inDatabase;
+	if (rptqDatabase == nil) return self.layout.database;
+	MADDatabaseType driverType = (MADDatabaseType)rptqDatabase.databaseDriverTypeEnum;
+	if (driverType <= MADDatabaseTypeUnknown || driverType == MADDatabaseTypeNone) {
+		return self.layout.database;
+	}
+	NSNumber *key = @(driverType);
+	MADDatabase *database = self.dialectDatabases[key];
+	if (database != nil) return database;
+	Class <MADDatabaseDriver> driver = [MADDatabaseDriverRegistry driverClassForType: driverType];
+	Class databaseClass = [driver databaseClass];
+	if (databaseClass == Nil) return self.layout.database;
+	database = [[databaseClass alloc] init];
+	if (database == nil) return self.layout.database;
+	if (self.dialectDatabases == nil) self.dialectDatabases = [NSMutableDictionary dictionary];
+	self.dialectDatabases[key] = database;
+	return database;
 }
 
 // The generation the page index and layout cache names are keyed by.  The index
@@ -653,15 +687,23 @@ static MADGroupLevelComparator MADComparisonFunctionForDataType(MADDataType data
 	if (_sections == nil) {
 		id <MADDocumentRenderProtocol> layout = _layout;
 		if (layout != nil) {
-			MADDatabase *database = layout.database;
 			int64_t queryIdentifier = [layout respondsToSelector: @selector(renderQueryIdentifier)] ? layout.renderQueryIdentifier : 0;
+			RptqQuery *query = nil;
+			if (queryIdentifier > 0) {
+				query = (RptqQuery *)[layout.storeContext objectForEntity: NSStringFromClass([RptqQuery class])
+																identifier: queryIdentifier];
+			}
 			if (queryIdentifier <= 0) {
 				// A composed document's child layouts live on their own nodes; the
 				// root's bands are the document's plus the root query's groups only.
 				RptqDocument *model = layout.activeDocumentModel;
 				RptqQuery *rootQuery = model.rootQuery ?: model.defaultDatabase.defaultQuery;
-				if (rootQuery != nil) queryIdentifier = rootQuery.identifier;
+				if (rootQuery != nil) {
+					query = rootQuery;
+					queryIdentifier = rootQuery.identifier;
+				}
 			}
+			MADDatabase *database = [self databaseForQuery: query] ?: layout.database;
 			// The store context is the protocol's own (it used to be read through
 			// -managedObjectContext, which only MADocument spells that way).
 			_sections = [[MADSectionsLayout alloc] initWithManagedObjectContext: layout.storeContext
@@ -689,6 +731,10 @@ static MADGroupLevelComparator MADComparisonFunctionForDataType(MADDataType data
 	self.machineState.cumulativePageHeight += self.page.margins.top;
 	
 	[self cleanupTemporaryIndexes];
+	// Clear any previously cached pages before the report header and page header
+	// are laid out; clearing inside the detail walk would discard a page already
+	// committed by a report-header page break.
+	[self clearReportLayoutContainers];
 	[self.reportIndexes beginBulkInserts];
 	[self.reportLayout beginBulkInserts];
 	
@@ -731,7 +777,6 @@ static MADGroupLevelComparator MADComparisonFunctionForDataType(MADDataType data
 //  the query has no groups, a bare row-id NSNumber from the rowid-only
 //  enumerator; `rowIdOnly` caches which form this report uses.
 - (void)formatDocumentAddDetail {
-	[self clearReportLayoutContainers];
 	_machineState.rowCounter = 0;
 	
 	BOOL firstRow = YES, rowIdOnly = YES, calculatedRowId = NO;
@@ -770,8 +815,9 @@ static MADGroupLevelComparator MADComparisonFunctionForDataType(MADDataType data
 			//Get row key values
 			keyValuesForComparson = [self newObjectArrayKeyValuesForResultRow:resultRow];
 
-			//  One comparison per level for this row, and one changed flag each;
-			//  the footer and header walks below both consume the same flags.
+			//  One changed flag per level; a level changes when its key differs from
+			//  the previous row or an outer level changed.  The footer and header
+			//  walks below both consume the same flags.
 			//  NULL stays first-class: a NULL key sorts below every real one, so
 			//  any non-equal NULL pair has changed.
 			NSUInteger groupLevelCount = keyValuesForComparson.count;
@@ -873,8 +919,8 @@ static MADGroupLevelComparator MADComparisonFunctionForDataType(MADDataType data
 
 //  Close the groups that ended at this row.  The levels are walked deepest
 //  first, so a footer is emitted inner before outer; each flag was set by the
-//  row loop's one comparison per level.  Called for every row except the first
-//  (which has no previous values).
+//  row loop (key comparison or an outer-level change).  Called for every row
+//  except the first (which has no previous values).
 - (void)formatDocumentGroupFootersForChangedLevels:(const uint8_t *)changedLevels
 											 count:(NSUInteger)levelCount {
 	for (NSUInteger groupLevel = levelCount; groupLevel > 0; groupLevel--) {
@@ -911,10 +957,14 @@ static MADGroupLevelComparator MADComparisonFunctionForDataType(MADDataType data
 }
 
 // A band marked "Page Break After" ends its page once the band has been laid
-// out, so the next band opens the following page with a page header.
+// out, so the next band opens the following page with a page header.  A report
+// header break is followed directly by formatDocumentAddPageHeader, so the
+// break itself must not add the page header twice.
 - (void)formatDocumentAfterSection:(__kindof MADSectionLayout *)section {
 	if (section.producesFormFeed) {
-		[self formatDocumentForcePageBreakWithFooterHeight: self.sections.pageFooter.displayHeight];
+		BOOL includePageHeader = section.type != MADDocumentSectionTypeReportHeader;
+		[self formatDocumentForcePageBreakWithFooterHeight: self.sections.pageFooter.displayHeight
+										includePageHeader: includePageHeader];
 	}
 }
 
@@ -932,6 +982,11 @@ static MADGroupLevelComparator MADComparisonFunctionForDataType(MADDataType data
 }
 
 - (void)formatDocumentForcePageBreakWithFooterHeight:(CGFloat)footerHeight {
+	[self formatDocumentForcePageBreakWithFooterHeight: footerHeight includePageHeader: YES];
+}
+
+- (void)formatDocumentForcePageBreakWithFooterHeight:(CGFloat)footerHeight
+								   includePageHeader:(BOOL)includePageHeader {
 	
 	_machineState.cumulativePageHeight = _machineState.cumulativePageHeight + footerHeight;
 	[self layoutAddPageFooter];
@@ -956,9 +1011,13 @@ static MADGroupLevelComparator MADComparisonFunctionForDataType(MADDataType data
 	[[MADNotificationDidFormatPage sharedObject] reportFormatter: self
 												   formattedPage: self.machineState.pageCounter];
 	
-	//Reset height of the page to zero plus the hight of the page header section
-	_machineState.cumulativePageHeight = self.sections.pageHeader.displayHeight;
-	[self layoutAddPageHeader];
+	if (includePageHeader) {
+		//Reset height of the page to zero plus the hight of the page header section
+		_machineState.cumulativePageHeight = self.sections.pageHeader.displayHeight;
+		[self layoutAddPageHeader];
+	} else {
+		_machineState.cumulativePageHeight = 0;
+	}
 }
 
 - (void)layoutAddGroupHeaderLevel:(NSUInteger)groupLevel {

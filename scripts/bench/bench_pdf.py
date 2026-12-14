@@ -572,10 +572,12 @@ def _compile_helper():
 			stderr=subprocess.PIPE,
 			timeout=240,
 		)
-	except OSError as error:
+	except (OSError, subprocess.SubprocessError) as error:
+		_cleanup_helper_directory()
 		raise PdfOracleError(f"could not run the Swift compiler for the PDF oracle: {error}") from error
 	if process.returncode != 0 or not binary.is_file():
 		detail = process.stderr.decode("utf-8", "replace").strip()
+		_cleanup_helper_directory()
 		raise PdfOracleError(f"could not compile the PDF oracle helper: {detail[:500]}")
 	_HELPER_BINARY = binary
 	return binary
@@ -603,7 +605,7 @@ def extract_pdf(path, digest=None):
 			stderr=subprocess.PIPE,
 			timeout=300,
 		)
-	except OSError as error:
+	except (OSError, subprocess.SubprocessError) as error:
 		raise PdfOracleError(f"could not execute the PDF oracle: {error}") from error
 	if process.returncode != 0:
 		detail = process.stderr.decode("utf-8", "replace").strip()

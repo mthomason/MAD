@@ -11,6 +11,9 @@
 #import "MADCLIAuthoringSources.h"
 #import "MADCLISourceSnapshot.h"
 #import "MADCLISourceMigration.h"
+
+#include <math.h>
+#include <string.h>
 #import "MADCLICredentialSupport.h"
 
 #import <MAD/MADQLError.h>
@@ -224,6 +227,18 @@ static NSMutableDictionary *MADCLISourcesTableChange(RptqQueryTable *queryTable,
 	return change;
 }
 
+static BOOL MADCLISourcesIntegerValue(id value, long long *result) {
+	if (![value isKindOfClass: [NSNumber class]]) return NO;
+	NSNumber *number = (NSNumber *)value;
+	const char *type = number.objCType;
+	if (type != NULL && (strcmp(type, @encode(BOOL)) == 0 || strcmp(type, "c") == 0 ||
+						 strcmp(type, "C") == 0 || strcmp(type, "B") == 0)) return NO;
+	double d = number.doubleValue;
+	if (!isfinite(d) || d != floor(d) || d < -9007199254740991.0 || d > 9007199254740991.0) return NO;
+	if (result) *result = number.longLongValue;
+	return YES;
+}
+
 static BOOL MADCLISourcesPlanReady(NSArray<NSDictionary *> *changes) {
 	for (NSDictionary *change in changes) {
 		if (change[@"to"] == [NSNull null] || change[@"to"] == nil) return NO;
@@ -289,10 +304,27 @@ static NSArray<NSDictionary *> *MADCLISourcesPlanDiagnostics(NSDictionary *plan,
 			issue(@"missing-tables", @"A change has no tables array.");
 			continue;
 		}
+		id changeBindings = change[@"bindingsSha256"];
+		if (changeBindings != nil && changeBindings != [NSNull null]) {
+			if (![changeBindings isKindOfClass: [NSString class]] || bindingsDigest == nil ||
+				![changeBindings isEqualToString: bindingsDigest]) {
+				issue(@"stale-bindings", @"The plan names bindings bytes that are missing or differ from the supplied --bindings file.");
+			}
+		}
+		id target = change[@"target"];
+		if (target != nil && target != [NSNull null] && ![target isKindOfClass: [NSString class]]) {
+			issue(@"invalid-target", @"A change target must be a source name or null.");
+		} else if (target != nil && target != [NSNull null] && bindingsDigest == nil) {
+			issue(@"stale-bindings", @"The plan names a target binding, but no --bindings file was supplied.");
+		}
 		NSNumber *leafID = change[@"leaf"];
-		RptqQuery *leaf = [leafID isKindOfClass: [NSNumber class]]
-			? (RptqQuery *)[model.storeContext objectForEntity: NSStringFromClass([RptqQuery class])
-													identifier: leafID.longLongValue] : nil;
+		long long leafValue = 0;
+		if (!MADCLISourcesIntegerValue(leafID, &leafValue) || leafValue <= 0) {
+			issue(@"unknown-leaf", [NSString stringWithFormat: @"The plan names an invalid leaf %@.", leafID]);
+			continue;
+		}
+		RptqQuery *leaf = (RptqQuery *)[model.storeContext objectForEntity: NSStringFromClass([RptqQuery class])
+																identifier: leafValue];
 		if (leaf == nil || [leaf isComposing]) {
 			issue(@"unknown-leaf", [NSString stringWithFormat: @"The plan names an unknown leaf %@.", leafID]);
 			continue;
@@ -310,14 +342,16 @@ static NSArray<NSDictionary *> *MADCLISourcesPlanDiagnostics(NSDictionary *plan,
 				issue(@"wrong-from", @"A table change is not an object.");
 				continue;
 			}
-			NSNumber *occurrence = tableChange[@"occurrence"];
-			if (![occurrence isKindOfClass: [NSNumber class]] || occurrence.integerValue < 1 ||
-				occurrence.unsignedIntegerValue > tables.count) {
+			id occurrenceObject = tableChange[@"occurrence"];
+			long long occurrenceValue = 0;
+			if (!MADCLISourcesIntegerValue(occurrenceObject, &occurrenceValue) ||
+				occurrenceValue < 1 || (unsigned long long)occurrenceValue > tables.count) {
 				issue(@"unknown-occurrence", @"A table occurrence is outside the leaf's inputs.");
 				continue;
 			}
+			NSNumber *occurrence = @(occurrenceValue);
 			[covered addObject: occurrence];
-			RptqQueryTable *queryTable = tables[occurrence.unsignedIntegerValue - 1];
+			RptqQueryTable *queryTable = tables[(NSUInteger)occurrenceValue - 1];
 			NSArray *from = tableChange[@"from"];
 			if (![from isKindOfClass: [NSArray class]] || from.count == 0 ||
 				![from.lastObject isEqual: queryTable.databaseSchemaTable.name]) {
@@ -659,21 +693,74 @@ MADCLIOutcome *MADCLISourcesApplyCommand(MADCLIContext *context, NSError **error
 	}
 
 	NSString *targetKey = nil;
-	MADQLSourceDescriptor *targetDescriptor = nil;
-	if (bindingsPath.length > 0 && plan[@"changes"][0][@"target"] != [NSNull null]) {
-		MADCLIBindingsSet *bindings = [MADCLIBindingsSet bindingsWithPath: [context resolvePath: bindingsPath]
-																 document: document
-																	error: &readError];
-		if (bindings == nil) return MADCLIAuthoringFailureOutcome(readError, @"E_BINDING", @"bind");
-		targetKey = plan[@"changes"][0][@"target"];
-		targetDescriptor = bindings.sources[targetKey];
-		if (targetDescriptor == nil) {
+	MADCLIBindingsSet *bindings = nil;
+	NSMutableArray *changeTargets = [NSMutableArray array];
+	NSMutableArray *changeDescriptors = [NSMutableArray array];
+	NSArray *planChanges = plan[@"changes"];
+	for (NSUInteger changeIndex = 0; changeIndex < planChanges.count; changeIndex++) {
+		NSDictionary *change = planChanges[changeIndex];
+		id target = change[@"target"];
+		if (target == nil || target == [NSNull null]) {
+			[changeTargets addObject: [NSNull null]];
+			[changeDescriptors addObject: [NSNull null]];
+			continue;
+		}
+		if (![target isKindOfClass: [NSString class]]) {
 			return MADCLIAuthoringFailureOutcome(MADCLIAuthoringError(@"E_BINDING",
-				[NSString stringWithFormat: @"The bindings file has no source '%@'.", targetKey], @"bind"),
+				@"A change target must be a source name or null.", @"bind"), @"E_BINDING", @"bind");
+		}
+		if (bindingsPath.length == 0) {
+			return MADCLIAuthoringFailureOutcome(MADCLIAuthoringError(@"E_BINDING",
+				@"The plan names a target binding; pass --bindings with the reviewed file.", @"bind"),
 				@"E_BINDING", @"bind");
 		}
+		if (bindings == nil) {
+			bindings = [MADCLIBindingsSet bindingsWithPath: [context resolvePath: bindingsPath]
+												  document: document
+													 error: &readError];
+			if (bindings == nil) return MADCLIAuthoringFailureOutcome(readError, @"E_BINDING", @"bind");
+		}
+		NSString *changeTargetKey = target;
+		MADQLSourceDescriptor *descriptor = bindings.sources[changeTargetKey];
+		if (descriptor == nil) {
+			return MADCLIAuthoringFailureOutcome(MADCLIAuthoringError(@"E_BINDING",
+				[NSString stringWithFormat: @"The bindings file has no source '%@'.", changeTargetKey], @"bind"),
+				@"E_BINDING", @"bind");
+		}
+		MADEndpointDescriptor *targetEndpoint = MADCLIEndpointForSource(descriptor, NULL);
+		if (targetEndpoint == nil || snapshot.endpointSha256 == nil ||
+			![targetEndpoint.endpointSHA256 isEqualToString: snapshot.endpointSha256]) {
+			return MADCLIAuthoringFailureOutcome(MADCLIAuthoringError(@"E_CREDENTIAL",
+				[NSString stringWithFormat:
+				 @"The snapshot was captured at %@, not at the %@ endpoint this migration targets.",
+				 snapshot.endpointSha256, changeTargetKey], @"snapshot"),
+				@"E_CREDENTIAL", @"snapshot");
+		}
+		if (targetKey == nil) targetKey = changeTargetKey;
+		[changeTargets addObject: changeTargetKey];
+		[changeDescriptors addObject: descriptor];
 	}
 	RptqStoreContext *storeContext = document.storeContext;
+	// Validate every target vendor before applying any migration, so a refused
+	// plan has not partially mutated the open document's working store.
+	for (NSUInteger changeIndex = 0; changeIndex < planChanges.count; changeIndex++) {
+		id descriptorObject = changeDescriptors[changeIndex];
+		if (![descriptorObject isKindOfClass: [MADQLSourceDescriptor class]]) continue;
+		MADQLSourceDescriptor *descriptor = (MADQLSourceDescriptor *)descriptorObject;
+		NSDictionary *change = planChanges[changeIndex];
+		NSNumber *leafID = change[@"leaf"];
+		long long leafValue = 0;
+		if (!MADCLISourcesIntegerValue(leafID, &leafValue)) continue;
+		RptqQuery *leaf = (RptqQuery *)[storeContext objectForEntity: NSStringFromClass([RptqQuery class])
+														  identifier: leafValue];
+		RptqDatabase *database = leaf.inDatabase;
+		if (database == nil) continue;
+		if (![MADCLIDriverTokenForDatabase(database) isEqualToString: descriptor.driverToken]) {
+			return MADCLIAuthoringFailureOutcome(MADCLIAuthoringError(@"E_UNSUPPORTED",
+				@"Version 1 does not change a source's database vendor.", @"apply"),
+				@"E_UNSUPPORTED", @"apply");
+		}
+	}
 	for (MADCLISourceMigration *migration in migrations) {
 		if (![migration applyToContext: storeContext error: &readError]) {
 			NSString *code = [readError.userInfo[@"code"] isKindOfClass: [NSString class]]
@@ -681,18 +768,19 @@ MADCLIOutcome *MADCLISourcesApplyCommand(MADCLIContext *context, NSError **error
 			return MADCLIAuthoringFailureOutcome(readError, code, @"apply");
 		}
 	}
-	for (NSDictionary *change in plan[@"changes"]) {
+	for (NSUInteger changeIndex = 0; changeIndex < planChanges.count; changeIndex++) {
+		id descriptorObject = changeDescriptors[changeIndex];
+		if (![descriptorObject isKindOfClass: [MADQLSourceDescriptor class]]) continue;
+		MADQLSourceDescriptor *targetDescriptor = (MADQLSourceDescriptor *)descriptorObject;
+		NSDictionary *change = planChanges[changeIndex];
 		NSNumber *leafID = change[@"leaf"];
+		long long leafValue = 0;
+		if (!MADCLISourcesIntegerValue(leafID, &leafValue)) continue;
 		RptqQuery *leaf = (RptqQuery *)[storeContext objectForEntity: NSStringFromClass([RptqQuery class])
-														  identifier: leafID.longLongValue];
-		if (leaf == nil || targetDescriptor == nil) continue;
+														  identifier: leafValue];
+		if (leaf == nil) continue;
 		RptqDatabase *database = leaf.inDatabase;
 		if (database == nil) continue;
-		if (![MADCLIDriverTokenForDatabase(database) isEqualToString: targetDescriptor.driverToken]) {
-			return MADCLIAuthoringFailureOutcome(MADCLIAuthoringError(@"E_UNSUPPORTED",
-				@"Version 1 does not change a source's database vendor.", @"apply"),
-				@"E_UNSUPPORTED", @"apply");
-		}
 		NSObject <MADConnectionsPropertiesProtocol> *stored =
 			(NSObject <MADConnectionsPropertiesProtocol> *)database.ownedByUser;
 		if (stored != nil) {

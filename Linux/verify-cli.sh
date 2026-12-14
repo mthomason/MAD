@@ -455,6 +455,24 @@ else
 	fail "Stage 2 authoring surface (test script missing)"
 fi
 
+# --- Stage 2 grouped rendering --------------------------------------------
+
+# A real group-key element, nested groups and NULL boundaries, page breaks,
+# automatic pagination, styles and two locales on one reviewed composed
+# result.  Only python3 is required; PDF text checks skip where pdftotext is
+# absent.
+if [[ -f /repo/CLI/Tests/run-grouped-rendering-tests.sh ]]; then
+	if MAD_CLI_MESSAGES=/usr/local/share/mad/messages/Messages.json \
+		bash /repo/CLI/Tests/run-grouped-rendering-tests.sh /usr/local/bin/mad > "${WORK}/grouped.txt" 2>&1; then
+		pass "Stage 2 grouped rendering"
+	else
+		cat "${WORK}/grouped.txt"
+		fail "Stage 2 grouped rendering"
+	fi
+else
+	fail "Stage 2 grouped rendering (test script missing)"
+fi
+
 # --- Stage 2 first editable report ----------------------------------------
 
 # Capture a deterministic SQLite catalog, disconnect, and check/save/inspect/

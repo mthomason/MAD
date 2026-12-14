@@ -138,22 +138,34 @@ static inline CGRect SectionBounds(CGRect pageRect, CGFloat sectionHeight,
 	if (renderQuery == nil) {
 		renderQuery = model.rootQuery ?: model.defaultDatabase.defaultQuery;
 	}
-	if (renderResult == nil && [document respondsToSelector: @selector(pinnedRenderResult)]) {
-		renderResult = document.pinnedRenderResult;
+	BOOL nodeScoped = renderQuery != nil && ![renderQuery isLayoutRootInDocument: model];
+	if (nodeScoped) {
+		// A leaf/intermediate node owns its retained result.  If it has none, do not
+		// substitute the root table (or its pin): that would silently render another
+		// query's rows under this node's layout.
+		renderResult = renderQueryIdentifier != 0 ? document.nodeResults[@(renderQueryIdentifier)] : nil;
+	} else {
+		if (renderResult == nil && [document respondsToSelector: @selector(pinnedRenderResult)]) {
+			renderResult = document.pinnedRenderResult;
+		}
 	}
-	MADDataTableFast *renderTable = renderResult.dataTable ?: document.dataTable;
+	MADDataTableFast *renderTable = renderResult.dataTable;
+	if (!nodeScoped && renderTable == nil) {
+		renderTable = document.dataTable;
+	}
+	MADReportFormatter *reportFormatter = document.reportFormatter;
 	if (renderQuery != nil && renderTable != nil) {
 		// A node-scoped render reads the pinned node result table, whose order must
 		// be the node's own group order.  A standard report's table is sorted the
 		// same way, through its single query.  Sorting with the query's sort
 		// descriptors is what the formatter's keyed row enumerator needs to find
 		// group boundaries at all.
-		[renderTable sortUsingDescriptors: [renderQuery sortDescriptorsForDatabase: document.database]];
+		MADDatabase *sortDatabase = [reportFormatter databaseForQuery: renderQuery] ?: document.database;
+		[renderTable sortUsingDescriptors: [renderQuery sortDescriptorsForDatabase: sortDatabase]];
 	}
 
 	CGRect bounds = [self pageBoundsForDocument: document];
 	CGRect trimBox = [self pageTrimBoxForDocument: document];
-	MADReportFormatter *reportFormatter = document.reportFormatter;
 	reportFormatter.overrideIdentifier = renderQueryIdentifier != 0 ? [NSString stringWithFormat: @"madpreview-q%lld", renderQueryIdentifier] : @"madpreview";
 	reportFormatter.didRefresh = YES;
 	reportFormatter.layoutSize = bounds.size;

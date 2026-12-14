@@ -158,11 +158,14 @@
 - (instancetype)initWithDefinition:(MADDocumentObjectDataReferenceGroupKey *)definition {
 	if (self = [super initWithDefinition:definition]) {
 		NSString *text = @"";
-		NSString *fieldKey = definition.fieldKey;
-		NSObject <MADPrintPageRendererDataSourceProtocol> *datasource = definition.datasource;
 		if (definition == nil) {
 			os_log_error(GetMadLog(), "MADPrintPageElementTextGroupKey (self: %p): initWithDefinition: - definition object is NIL.", self);
-		} else if (fieldKey.length > 0 && datasource != nil) {
+			self.text = text;
+			return self;
+		}
+		NSString *fieldKey = definition.fieldKey;
+		NSObject <MADPrintPageRendererDataSourceProtocol> *datasource = definition.datasource;
+		if (fieldKey.length > 0 && datasource != nil) {
 			NSError * __autoreleasing error = nil;
 			NSDictionary *rowData = [datasource dataForRow: definition.detailRowId
 													column: fieldKey

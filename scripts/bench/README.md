@@ -22,7 +22,8 @@ python3 -I scripts/bench/generate_fixtures.py \
 digests; `run_bench.py` verifies every fixture against it before measuring.
 Each workload's expected block also records the PDF content specification
 (`page_count`, headings, group captions, parsed rows/totals and forbidden
-text), measured once with the same CLI during fixture generation.
+text).  Fixture generation records `page_count` from the same CLI's export;
+the textual expectations come from the fixture's validated expected block.
 
 ## Measurements
 

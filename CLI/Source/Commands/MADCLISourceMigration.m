@@ -42,6 +42,21 @@
 #import <MADAPI/MADDatabaseField.h>
 #import <MADFoundation/MADDataType.h>
 
+#include <math.h>
+#include <string.h>
+
+static BOOL MADCLIMigIntegerValue(id value, long long *result) {
+	if (![value isKindOfClass: [NSNumber class]]) return NO;
+	NSNumber *number = (NSNumber *)value;
+	const char *type = number.objCType;
+	if (type != NULL && (strcmp(type, @encode(BOOL)) == 0 || strcmp(type, "c") == 0 ||
+						 strcmp(type, "C") == 0 || strcmp(type, "B") == 0)) return NO;
+	double d = number.doubleValue;
+	if (!isfinite(d) || d != floor(d) || d < -9007199254740991.0 || d > 9007199254740991.0) return NO;
+	if (result) *result = number.longLongValue;
+	return YES;
+}
+
 #pragma mark - Diagnostics
 
 static void MADCLIMigAddDiagnostic(NSMutableArray<NSDictionary<NSString *, id> *> *diagnostics,
@@ -205,12 +220,6 @@ static NSArray<MADCLISourceToken *> *MADCLISourceTokenize(NSString *source,
 					i++;
 					closed = YES;
 					break;
-				}
-				if (q == '\\' && quote != '`' && i + 1 < length) {
-					unichar escaped = [source characterAtIndex: i + 1];
-					[content appendFormat: @"%C", escaped];
-					i += 2;
-					continue;
 				}
 				[content appendFormat: @"%C", q];
 				i++;
@@ -379,9 +388,13 @@ static NSSet<NSString *> *MADCLISourceRejectedKeywords(void) {
 
 static NSString *MADCLISourceQuoteReplacement(NSString *newName, MADCLISourceToken *token) {
 	switch (token.kind) {
-		case MADCLISourceTokenIdentifier:
+		case MADCLISourceTokenIdentifier: {
 			if (!MADCLISourceIsBareIdentifier(newName)) return nil;
+			NSString *lowered = newName.lowercaseString;
+			if ([MADCLISourceRejectedKeywords() containsObject: lowered] ||
+				[MADCLISourceAllowedKeywords() containsObject: lowered]) return nil;
 			return newName;
+		}
 		case MADCLISourceTokenBracketQuoted:
 			return [NSString stringWithFormat: @"[%@]", [newName stringByReplacingOccurrencesOfString: @"]"
 																					withString: @"]]"]];
@@ -691,7 +704,15 @@ static NSArray<MADCLISourceFormulaField *> *MADCLISourceUniqueFields(NSArray<MAD
 @property (strong, nonatomic) NSMutableArray<NSDictionary *> *barcodeInputUpdates;
 @end
 
+@interface MADCLISourceMigration ()
+- (instancetype)initInternal;
+@end
+
 @implementation MADCLISourceMigration
+
+- (instancetype)initInternal {
+	return [super init];
+}
 
 static NSArray<RptqQueryTable *> *MADCLIMigOrderedTables(RptqQuery *leaf) {
 	return [leaf.hasQueryTables.allObjects sortedArrayUsingComparator: ^NSComparisonResult(RptqQueryTable *a,
@@ -742,7 +763,11 @@ static void MADCLIMigAddMappingForKey(NSMutableDictionary<NSNumber *, NSMutableA
 							 leaf:(RptqQuery *)leaf
 						   change:(NSDictionary<NSString *, id> *)change
 						 snapshot:(MADCLISourceSnapshot *)snapshot {
-	MADCLISourceMigration *migration = [[self alloc] init];
+	if (model == nil || leaf == nil || change == nil || snapshot == nil) {
+		[NSException raise: NSInvalidArgumentException
+					format: @"+[MADCLISourceMigration migrationForModel:leaf:change:snapshot:] received nil."];
+	}
+	MADCLISourceMigration *migration = [[self alloc] initInternal];
 	migration.model = model;
 	migration.leaf = leaf;
 	migration.snapshot = snapshot;
@@ -763,9 +788,21 @@ static void MADCLIMigAddMappingForKey(NSMutableDictionary<NSNumber *, NSMutableA
 	}
 	NSMutableSet<NSNumber *> *seenOccurrences = [NSMutableSet set];
 	for (id candidate in (NSArray *)tableChangesObject) {
-		if (![candidate isKindOfClass: [NSDictionary class]]) continue;
-		NSNumber *occurrence = candidate[@"occurrence"];
-		if (![occurrence isKindOfClass: [NSNumber class]]) continue;
+		if (![candidate isKindOfClass: [NSDictionary class]]) {
+			MADCLIMigError(diagnostics, @"malformed-occurrence",
+						   @"A table change is not an object.", nil, nil);
+			continue;
+		}
+		id occurrenceObject = candidate[@"occurrence"];
+		long long occurrenceValue = 0;
+		if (!MADCLIMigIntegerValue(occurrenceObject, &occurrenceValue) ||
+			occurrenceValue < 1 || occurrenceValue > 9007199254740991LL) {
+			MADCLIMigError(diagnostics, @"malformed-occurrence",
+						   [NSString stringWithFormat: @"A table change has an invalid occurrence %@.", occurrenceObject],
+						   nil, nil);
+			continue;
+		}
+		NSNumber *occurrence = @(occurrenceValue);
 		if ([seenOccurrences containsObject: occurrence]) {
 			MADCLIMigError(diagnostics, @"duplicate-occurrence",
 						   [NSString stringWithFormat: @"The plan names table occurrence %@ twice.", occurrence],
@@ -838,6 +875,29 @@ static void MADCLIMigAddMappingForKey(NSMutableDictionary<NSNumber *, NSMutableA
 				} else {
 					fieldChanges = @[];
 					hasFieldChanges = YES;
+				}
+			}
+			NSMutableSet<NSString *> *storedFieldNames = [NSMutableSet set];
+			for (RptqDatabaseSchemaField *storedField in storedTable.hasFields) {
+				if (storedField.name.length > 0) [storedFieldNames addObject: storedField.name];
+			}
+			for (id candidate in fieldChanges) {
+				if (![candidate isKindOfClass: [NSDictionary class]]) {
+					MADCLIMigError(diagnostics, @"malformed-field-decision",
+								   @"A field decision is not an object.", nil, nil);
+					continue;
+				}
+				id from = candidate[@"from"];
+				id decisionName = candidate[@"decision"];
+				// Compare emits an `add` decision with a null from for a captured
+				// field the stored table lacks; it is a review item, not a mapping.
+				if ((from == nil || from == [NSNull null]) &&
+					[decisionName isEqual: @"add"]) continue;
+				if (![from isKindOfClass: [NSString class]] || [(NSString *)from length] == 0 ||
+					![storedFieldNames containsObject: from]) {
+					MADCLIMigError(diagnostics, @"unknown-field-decision",
+								   [NSString stringWithFormat: @"A field decision names an unknown stored field '%@'.", from ?: @""],
+								   nil, nil);
 				}
 			}
 			NSMutableSet<NSString *> *targetNames = [NSMutableSet set];
@@ -1446,8 +1506,9 @@ static NSString *MADCLIMigQueryTableAlias(RptqQueryTable *table, NSString *fallb
 			@"The migration has unresolved diagnostics and cannot be applied.", @"apply");
 		return NO;
 	}
-	if (context == nil) {
-		if (error) *error = MADCLIAuthoringError(@"E_INPUT", @"The document store is not open.", @"apply");
+	if (context == nil || self.model == nil || context != self.model.storeContext) {
+		if (error) *error = MADCLIAuthoringError(@"E_INPUT",
+			@"The migration does not belong to this document store context.", @"apply");
 		return NO;
 	}
 	RptqQuery *leaf = self.leaf;
@@ -1500,6 +1561,10 @@ static NSString *MADCLIMigQueryTableAlias(RptqQueryTable *table, NSString *fallb
 			}
 		}
 		occurrence.materializedTable = table;
+		RptqDatabaseSchemaTable *priorTable = occurrence.queryTable.databaseSchemaTable;
+		if (priorTable != nil && priorTable != table && ![retiredTables containsObject: priorTable]) {
+			[retiredTables addObject: priorTable];
+		}
 		for (MADCLISourceFieldMapping *mapping in occurrence.mappingsByOldName.allValues) {
 			if (mapping.dropped) {
 				mapping.materializedField = nil;
@@ -1524,7 +1589,12 @@ static NSString *MADCLIMigQueryTableAlias(RptqQueryTable *table, NSString *fallb
 			if (mapping == nil) continue;
 			if (mapping.dropped) {
 				[occurrence.queryTable removeHasQueryFieldsObject: field];
-				[context deleteObject: field error: NULL];
+				NSError *deleteError = nil;
+				if (![context deleteObject: field error: &deleteError]) {
+					if (error) *error = deleteError ?: MADCLIAuthoringError(@"E_OUTPUT",
+						@"The dropped query field could not be removed.", @"apply");
+					return NO;
+				}
 				continue;
 			}
 			if (mapping.materializedField != nil) field.databaseSchemaField = mapping.materializedField;
@@ -1573,7 +1643,12 @@ static NSString *MADCLIMigQueryTableAlias(RptqQueryTable *table, NSString *fallb
 		NSValue *pointer = [NSValue valueWithPointer: (__bridge const void *)field];
 		if ([referenced containsObject: pointer]) continue;
 		if (field.inQueryField.count > 0 || field.inQuery.count > 0) continue;
-		[context deleteObject: field error: NULL];
+		NSError *deleteError = nil;
+		if (![context deleteObject: field error: &deleteError]) {
+			if (error) *error = deleteError ?: MADCLIAuthoringError(@"E_OUTPUT",
+				@"The retired schema field could not be removed.", @"apply");
+			return NO;
+		}
 	}
 	for (RptqDatabaseSchemaTable *oldTable in retiredTables) {
 		BOOL stillUsed = NO;
@@ -1602,9 +1677,19 @@ static NSString *MADCLIMigQueryTableAlias(RptqQueryTable *table, NSString *fallb
 			NSValue *pointer = [NSValue valueWithPointer: (__bridge const void *)field];
 			if ([referenced containsObject: pointer]) continue;
 			if (field.inQueryField.count > 0 || field.inQuery.count > 0) continue;
-			[context deleteObject: field error: NULL];
+			NSError *deleteError = nil;
+			if (![context deleteObject: field error: &deleteError]) {
+				if (error) *error = deleteError ?: MADCLIAuthoringError(@"E_OUTPUT",
+					@"The retired table field could not be removed.", @"apply");
+				return NO;
+			}
 		}
-		[context deleteObject: oldTable error: NULL];
+		NSError *tableError = nil;
+		if (![context deleteObject: oldTable error: &tableError]) {
+			if (error) *error = tableError ?: MADCLIAuthoringError(@"E_OUTPUT",
+				@"The retired schema table could not be removed.", @"apply");
+			return NO;
+		}
 	}
 	// Updating an element row through the store replaces its row without the
 	// ordered-collection position column; dirty the loaded graph so the save

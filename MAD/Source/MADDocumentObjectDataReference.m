@@ -48,6 +48,8 @@
 @interface MADDocumentObjectDataReference ()
 @property (readwrite, nonatomic, nullable, weak) NSObject <MADPrintPageRendererDataSourceProtocol> *datasource;
 @property (readwrite, nonatomic, nullable, weak) NSObject <MADDocumentObjectDataReferenceProtocol> *delegate;
+- (nullable MADDatabase *)databaseForQueryField:(nullable RptqQueryField *)field;
+- (nullable MADDatabase *)databaseForQuery:(nullable RptqQuery *)query;
 @end
 
 @interface MADDocumentObjectDataReferenceLabelStatic ()
@@ -174,6 +176,16 @@
 	return result != nil ? result : @"";
 }
 
+- (nullable MADDatabase *)databaseForQueryField:(nullable RptqQueryField *)field {
+	if (field == nil) return self.datasource.database;
+	RptqQuery *query = field.inQueryTable.inQuery;
+	return [self.datasource.reportFormatter databaseForQuery: query] ?: self.datasource.database;
+}
+
+- (nullable MADDatabase *)databaseForQuery:(nullable RptqQuery *)query {
+	return [self.datasource.reportFormatter databaseForQuery: query] ?: self.datasource.database;
+}
+
 @end
 
 @implementation MADDocumentObjectDataReferenceLabelStatic
@@ -204,8 +216,10 @@
 	}
 	NSString *qa = [field.inQueryTable queryAlias];
 	NSString *fieldName = field.databaseSchemaField.name;
-	NSString *fieldKey = [self.datasource.database queryKey: fieldName
-													  table: qa];
+	MADDatabase *database = [self databaseForQueryField: field];
+	if (database == nil) return nil;
+	NSString *fieldKey = [database queryKey: fieldName
+									   table: qa];
 	return fieldKey;
 }
 
@@ -278,12 +292,13 @@
 		return nil;
 	}
 	
-	if (!datasource.database) {
-		os_log_debug(logger, "MADDocumentObjectDataReferenceAggregate (self: %p, item: %p, itemID: %lld): fieldKey - self.datasource.database is NIL. PageIndex: %lu, DetailRowId: %lu, FunctionType: %@, FieldName: %@", self, aggItem, aggItem.identifier, (unsigned long)self.pageIndex, (unsigned long)self.detailRowId, NSStringFromMADAggregateFunctionType(self.functionType), fieldName);
+	MADDatabase *database = [self databaseForQueryField: aggregateField];
+	if (!database) {
+		os_log_debug(logger, "MADDocumentObjectDataReferenceAggregate (self: %p, item: %p, itemID: %lld): fieldKey - no database is available. PageIndex: %lu, DetailRowId: %lu, FunctionType: %@, FieldName: %@", self, aggItem, aggItem.identifier, (unsigned long)self.pageIndex, (unsigned long)self.detailRowId, NSStringFromMADAggregateFunctionType(self.functionType), fieldName);
 		return nil;
 	}
 	
-	return [datasource.database queryKey:fieldName table:queryAlias];
+	return [database queryKey:fieldName table:queryAlias];
 }
 
 - (NSString *)formattedStringForValue:(id)value {
@@ -320,6 +335,7 @@
 // a composed document's child node resolves its own groups; otherwise the node
 // the formatter is rendering (or the document's root/default query).
 - (nullable RptqQuery *)groupQuery {
+	if (self.item == nil) return nil;
 	RptqQuery *sectionQuery = self.item.inSectionRow.inSection.inGroup.inQuery;
 	if (sectionQuery != nil) return sectionQuery;
 	id <MADDocumentRenderProtocol> layout = self.datasource.reportFormatter.layout;
@@ -342,6 +358,7 @@
 // numbers them.  An out-of-range level resolves to no field rather than to a
 // neighbouring group's key.
 - (nullable RptqQueryField *)groupField {
+	if (self.item == nil) return nil;
 	RptqQuery *query = [self groupQuery];
 	if (query == nil) return nil;
 	NSInteger groupLevel = self.item.groupNumber;
@@ -361,18 +378,20 @@
 	RptqQueryTable *queryTable = field.inQueryTable;
 	NSString *queryAlias = [queryTable queryAlias];
 	if (fieldName.length == 0 || queryAlias.length == 0) return nil;
-	if (self.datasource.database == nil) return nil;
-	return [self.datasource.database queryKey: fieldName table: queryAlias];
+	MADDatabase *database = [self databaseForQuery: [self groupQuery]];
+	if (database == nil) return nil;
+	return [database queryKey: fieldName table: queryAlias];
 }
 
 - (NSString *)formattedStringForValue:(id)value {
+	if (self.item == nil) return @"";
 	RptqDatabaseSchemaField *schemaField = [self groupField].databaseSchemaField;
 	if (schemaField == nil) {
-		return [super formattedString: MADDataTypeString forValue: value];
+		return [super formattedString: MADDataTypeString forValue: value] ?: @"";
 	}
 	return [self.item formattedString: schemaField.dataType
 							 forValue: value
-							 decimals: schemaField.decimals];
+							 decimals: schemaField.decimals] ?: @"";
 }
 
 @end

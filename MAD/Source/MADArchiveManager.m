@@ -434,8 +434,9 @@ static NSString *MADArchiveTestReplacementFault(void) {
 /// The destination is a disposable extracted working directory (the caller
 /// regenerates it from the durable archive), never the saved `.mad` file; the
 /// archive's own save path is the separate atomic file replacement.  A reported
-/// install failure restores the previous directory; the previous directory is
-/// deleted only after the new one is in place.
+/// install failure restores the previous directory; the test-only injected
+/// interruption models abrupt termination between the renames.  The previous
+/// directory is deleted only after the new one is in place.
 static BOOL MADReplaceDirectory(NSString *stagingPath, NSString *destinationPath,
 								NSError * __autoreleasing *error) {
 	NSFileManager *manager = [NSFileManager defaultManager];

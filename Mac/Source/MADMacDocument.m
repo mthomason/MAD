@@ -481,70 +481,113 @@ static BOOL MADMacDocumentURLsAreSameFile(NSURL *left, NSURL *right);
 
 /// The macOS app keeps its own publication in a private subdirectory of the
 /// document's cache namespace once a CLI/serve modern publication occupies the
-/// shared directory (a generation receipt, a format marker, or a retained
-/// generation map).  Without that separation an AppKit refresh would overwrite
+/// shared directory (a generation receipt or format marker).  Without that separation an AppKit refresh would overwrite
 /// the CLI's stable map while leaving its receipt pointing at another generation
 /// (and vice versa).  A legacy shared cache with only the stable map stays in
 /// the shared directory, so `mad result` can still read an AppKit-refreshed
-/// standard report offline.  The app never reads or writes the CLI receipt files.
-static NSURL *MADMacDocumentIsolatedCacheDirectory(MADHeadlessDocument *document) {
+/// standard report offline.  The app only checks whether the CLI receipt/marker
+/// files exist to select its cache directory; it never parses, writes or deletes them.
+static NSURL *MADMacDocumentIsolatedCacheDirectory(MADHeadlessDocument *document, NSError **error) {
 	if (document == nil) return nil;
 	NSURL *shared = document.documentStore.cacheDirectory;
-	if (shared == nil) return nil;
-	NSURL *directory = [shared URLByAppendingPathComponent:@"mac-designer" isDirectory:YES];
-	NSError *error = nil;
-	if (![[NSFileManager defaultManager] createDirectoryAtURL:directory
-										 withIntermediateDirectories:YES
-														  attributes:nil
-															   error:&error]) {
-		os_log_error(OS_LOG_DEFAULT, "Could not create the Mac document cache directory %@: %@",
-			directory.path, error.localizedDescription ?: @"unknown error");
+	if (shared == nil) {
+		if (error) *error = [NSError errorWithDomain:@"MADMacDocument" code:23 userInfo:@{
+			NSLocalizedDescriptionKey: NSLocalizedString(@"The document cache directory is unavailable; cannot isolate the AppKit cache from a CLI publication.", @"Error when the AppKit cache namespace cannot be resolved.") }];
 		return nil;
 	}
-	return directory;
+	NSFileManager *fileManager = [NSFileManager defaultManager];
+	NSURL *directory = [shared URLByAppendingPathComponent:@"mac-designer" isDirectory:YES];
+	NSError *createError = nil;
+	if ([fileManager createDirectoryAtURL:directory withIntermediateDirectories:YES attributes:nil error:&createError]) {
+		return directory;
+	}
+	// A failed cache subdirectory must never fall back to the shared CLI cache.
+	// Use a private directory in the temporary area when the cache root cannot be
+	// written; a refresh still fails closed if that cannot be created either.
+	NSString *fallbackName = [NSString stringWithFormat:@"mad-mac-designer-%@", NSUUID.UUID.UUIDString];
+	NSURL *fallback = [[NSURL fileURLWithPath:NSTemporaryDirectory() isDirectory:YES]
+					   URLByAppendingPathComponent:fallbackName isDirectory:YES];
+	NSError *fallbackError = nil;
+	if ([fileManager createDirectoryAtURL:fallback withIntermediateDirectories:YES attributes:nil error:&fallbackError]) {
+		os_log_error(OS_LOG_DEFAULT, "Could not create the Mac document cache directory %@ (%@); using private temporary cache %@.",
+					 directory.path, createError.localizedDescription ?: @"unknown error", fallback.path);
+		return fallback;
+	}
+	if (error) {
+		NSString *detail = fallbackError.localizedDescription ?: createError.localizedDescription ?: @"unknown error";
+		*error = [NSError errorWithDomain:@"MADMacDocument" code:23 userInfo:@{
+			NSLocalizedDescriptionKey: [NSString stringWithFormat:
+				NSLocalizedString(@"The private AppKit cache directory could not be created: %@", @"Error when isolating the AppKit cache from a CLI publication fails. %@ is the system error."),
+				detail] }];
+	}
+	return nil;
 }
 
-static BOOL MADMacDocumentSharedCacheHasCLIPublication(MADHeadlessDocument *document) {
+static BOOL MADMacDocumentSharedCacheHasCLIPublication(MADHeadlessDocument *document, NSError **error) {
 	if (document == nil) return NO;
 	NSURL *shared = document.documentStore.cacheDirectory;
 	if (shared == nil) return NO;
 	NSFileManager *fileManager = [NSFileManager defaultManager];
-	for (NSString *marker in @[@"generation.json", @"publication-format.json"]) {
-		if ([fileManager fileExistsAtPath:[shared.path stringByAppendingPathComponent:marker]]) {
-			return YES;
+	BOOL isDirectory = NO;
+	if (![fileManager fileExistsAtPath:shared.path isDirectory:&isDirectory] || !isDirectory) return NO;
+	NSError *listError = nil;
+	NSArray<NSString *> *names = [fileManager contentsOfDirectoryAtPath:shared.path error:&listError];
+	if (names == nil) {
+		if (error) {
+			*error = [NSError errorWithDomain:@"MADMacDocument" code:23 userInfo:@{
+				NSLocalizedDescriptionKey: [NSString stringWithFormat:
+					NSLocalizedString(@"The document cache directory could not be inspected to protect CLI publications: %@", @"Error when the AppKit cannot inspect a document cache directory. %@ is the system error."),
+					listError.localizedDescription ?: @"unknown error"] }];
 		}
+		return NO;
 	}
-	NSString *stableName = [document.dataTable newFilenameMDCache];
-	NSArray<NSString *> *names = [fileManager contentsOfDirectoryAtPath:shared.path error:NULL] ?: @[];
-	for (NSString *name in names) {
-		if ([name.pathExtension isEqualToString:@"mdcache"] && ![name isEqualToString:stableName]) {
-			return YES;
-		}
+	// Only CLI/serve markers identify a CLI modern publication.  AppKit's own
+	// composed refresh also writes generation-named `.mdcache` node maps into the
+	// shared cache, so a bare `.mdcache` file is not evidence of a CLI publisher.
+	NSSet<NSString *> *nameSet = [NSSet setWithArray:names];
+	for (NSString *marker in @[@"generation.json", @"publication-format.json"]) {
+		if ([nameSet containsObject:marker]) return YES;
 	}
 	return NO;
 }
 
-- (void)configureIsolatedCacheForDocument:(MADHeadlessDocument *)document {
-	if (document == nil) return;
+- (BOOL)configureIsolatedCacheForDocument:(MADHeadlessDocument *)document error:(NSError **)error {
+	if (document == nil) return YES;
 	// Preserve a result that was already materialized (for example a headless
 	// document handed to the app after a refresh); the next refresh uses the
 	// isolated directory only for fresh publications.
-	if (document.refreshed || document.currentResult != nil || document.nodeResults.count > 0) return;
-	if (!MADMacDocumentSharedCacheHasCLIPublication(document)) return;
-	NSURL *directory = MADMacDocumentIsolatedCacheDirectory(document);
-	if (directory != nil) document.sessionCacheDirectory = directory;
+	if (document.refreshed || document.currentResult != nil || document.nodeResults.count > 0) return YES;
+	NSError *detectError = nil;
+	BOOL hasCLI = MADMacDocumentSharedCacheHasCLIPublication(document, &detectError);
+	if (detectError != nil) {
+		if (error) *error = detectError;
+		return NO;
+	}
+	if (!hasCLI) return YES;
+	NSURL *directory = MADMacDocumentIsolatedCacheDirectory(document, error);
+	if (directory == nil) return NO;
+	document.sessionCacheDirectory = directory;
+	return YES;
 }
 
 /// Before a refresh publishes, move this session to the private directory if a
 /// CLI/serve modern publication has appeared in the shared cache since the app
 /// opened the document.  The prior reviewed results stay installed so a failed
-/// refresh still leaves them readable and exportable.
-- (void)isolateCacheBeforeRefreshForDocument:(MADHeadlessDocument *)document {
-	if (document == nil) return;
-	if (document.sessionCacheDirectory != nil) return;
-	if (!MADMacDocumentSharedCacheHasCLIPublication(document)) return;
-	NSURL *directory = MADMacDocumentIsolatedCacheDirectory(document);
-	if (directory == nil) return;
+/// refresh still leaves them readable and exportable.  Returns NO without
+/// publishing if the CLI publication cannot be inspected or the private cache
+/// cannot be created.
+- (BOOL)isolateCacheBeforeRefreshForDocument:(MADHeadlessDocument *)document error:(NSError **)error {
+	if (document == nil) return YES;
+	if (document.sessionCacheDirectory != nil) return YES;
+	NSError *detectError = nil;
+	BOOL hasCLI = MADMacDocumentSharedCacheHasCLIPublication(document, &detectError);
+	if (detectError != nil) {
+		if (error) *error = detectError;
+		return NO;
+	}
+	if (!hasCLI) return YES;
+	NSURL *directory = MADMacDocumentIsolatedCacheDirectory(document, error);
+	if (directory == nil) return NO;
 	MADDataResult *priorRoot = document.currentResult;
 	NSDictionary<NSNumber *, MADDataResult *> *priorNodes = [document.nodeResults copy];
 	document.sessionCacheDirectory = directory;
@@ -554,11 +597,16 @@ static BOOL MADMacDocumentSharedCacheHasCLIPublication(MADHeadlessDocument *docu
 	if (priorNodes.count > 0) {
 		[document setNodeResults:priorNodes];
 	}
+	return YES;
 }
 
 - (void)adoptHeadlessDocument:(MADHeadlessDocument *)headlessDocument {
 	_headlessDocument = headlessDocument;
-	[self configureIsolatedCacheForDocument: headlessDocument];
+	NSError *cacheError = nil;
+	if (![self configureIsolatedCacheForDocument: headlessDocument error:&cacheError]) {
+		os_log_error(OS_LOG_DEFAULT, "Could not isolate the AppKit cache for the adopted document: %@",
+					 cacheError.localizedDescription ?: @"unknown error");
+	}
 	_selectedQuery = nil;
 	self.hasRefreshSnapshot = NO;
 	if (headlessDocument.fileURL != nil) {
@@ -580,7 +628,10 @@ static BOOL MADMacDocumentSharedCacheHasCLIPublication(MADHeadlessDocument *docu
 		return NO;
 	}
 	_headlessDocument = doc;
-	[self configureIsolatedCacheForDocument: doc];
+	if (![self configureIsolatedCacheForDocument: doc error:outError]) {
+		_headlessDocument = nil;
+		return NO;
+	}
 	_selectedQuery = nil;
 	self.hasRefreshSnapshot = NO;
 	self.sourceDigestAtOpen = MADMacDocumentDigest(url);
@@ -639,7 +690,14 @@ originalContentsURL:(NSURL *) __unused absoluteOriginalContentsURL
 		// recovered working copy that had no original URL yet.  A same-path save is
 		// a no-op in -adoptWorkingSourceURL:.
 		[self.headlessDocument adoptWorkingSourceURL: url];
-		[self configureIsolatedCacheForDocument: self.headlessDocument];
+		NSError *isolateError = nil;
+		if (![self configureIsolatedCacheForDocument: self.headlessDocument error:&isolateError]) {
+			// The save itself succeeded (the bytes are on disk).  Leave the cache
+			// unisolated so the next refresh fails closed rather than overwriting a
+			// shared CLI publication.
+			os_log_error(OS_LOG_DEFAULT, "Saved %@ but could not isolate the AppKit cache: %@",
+						 url.lastPathComponent, isolateError.localizedDescription ?: @"unknown error");
+		}
 		if (self.hasRefreshSnapshot) {
 			self.refreshSourceDigest = savedDigest;
 		}
@@ -1126,7 +1184,11 @@ originalContentsURL:(NSURL *) __unused absoluteOriginalContentsURL
 		return;
 	}
 
-	[self isolateCacheBeforeRefreshForDocument:doc];
+	NSError *isolationError = nil;
+	if (![self isolateCacheBeforeRefreshForDocument:doc error:&isolationError]) {
+		if (completion) completion(NO, isolationError);
+		return;
+	}
 	[doc invalidateQueryAndModelCaches];
 	doc.refreshed = NO;
 	NSUInteger refreshQueryRevision = doc.storeContext != nil ? doc.storeContext.queryChangeRevision : 0;
@@ -1252,7 +1314,11 @@ originalContentsURL:(NSURL *) __unused absoluteOriginalContentsURL
 
 - (void)refreshComposedDataWithDocument:(MADHeadlessDocument *)doc
 							completion:(void (^)(BOOL success, NSError * _Nullable error))completion {
-	[self isolateCacheBeforeRefreshForDocument:doc];
+	NSError *isolationError = nil;
+	if (![self isolateCacheBeforeRefreshForDocument:doc error:&isolationError]) {
+		if (completion) completion(NO, isolationError);
+		return;
+	}
 	MADOperationRefreshComposed *refreshOp =
 		[[MADOperationRefreshComposed alloc] initWithDocument:doc];
 	// Each source carries its own credential; no single credential is handed to every

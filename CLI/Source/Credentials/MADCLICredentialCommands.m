@@ -242,7 +242,10 @@ static NSString *MADCLIProviderFailureReason(NSError *providerError, NSString *f
 	NSArray<NSString *> *stable = @[ @"no_session_bus", @"provider_absent", @"provider_unavailable",
 									 @"libsecret_absent", @"store_locked", @"access_denied",
 									 @"cancelled", @"timeout", @"ambiguous_item",
-									 @"invalid_envelope", @"secret_too_large" ];
+									 @"invalid_envelope", @"secret_too_large", @"provider_failure",
+									 @"not_found", @"denied", @"interaction_not_allowed",
+									 @"keychain_failure", @"windows_credential_failure",
+									 @"secret_envelope_invalid" ];
 	if ([reason isKindOfClass: [NSString class]] && [stable containsObject: reason]) {
 		return reason;
 	}

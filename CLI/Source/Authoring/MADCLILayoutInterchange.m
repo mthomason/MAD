@@ -1117,37 +1117,37 @@ static NSArray<RptqDocumentSection *> *MADCLIOrderedSections(MADHeadlessDocument
 
 + (NSArray<NSDictionary *> *)kindCapabilities {
 	NSMutableArray *kinds = [NSMutableArray array];
-	void (^add)(NSString *, NSString *, BOOL, BOOL, NSDictionary *) =
-		^(NSString *name, NSString *createdBy, BOOL create, BOOL edit, NSDictionary *properties) {
+	void (^add)(NSString *, NSString *, BOOL, BOOL, BOOL, NSDictionary *) =
+		^(NSString *name, NSString *createdBy, BOOL create, BOOL edit, BOOL render, NSDictionary *properties) {
 		[kinds addObject: @{ @"kind": name,
 							 @"persistedClass": createdBy,
 							 @"capabilities": @{ @"create": @(create), @"edit": @(edit),
-												 @"emit": @YES, @"preview": @YES, @"designer": @YES,
-												 @"render": @YES },
+												 @"emit": @YES, @"preview": @(render), @"designer": @(render),
+												 @"render": @(render) },
 							 @"properties": properties }];
 	};
-	add(@"static-label", @"RptqDocumentElementLabel", YES, YES,
+	add(@"static-label", @"RptqDocumentElementLabel", YES, YES, YES,
 		@{ @"text": @"string", @"style": @"object" });
-	add(@"line", @"RptqDocumentElementLabel", YES, YES,
+	add(@"line", @"RptqDocumentElementLabel", YES, YES, YES,
 		@{ @"style.border": @"object" });
-	add(@"data-field", @"RptqDocumentElementLabelDataField", YES, YES,
+	add(@"data-field", @"RptqDocumentElementLabelDataField", YES, YES, YES,
 		@{ @"field": @"field-key", @"text": @"string", @"style": @"object" });
-	add(@"aggregate", @"RptqDocumentElementAggregate", YES, YES,
+	add(@"aggregate", @"RptqDocumentElementAggregate", YES, YES, YES,
 		@{ @"aggregate.function": @[ @"sum", @"mean", @"count", @"min", @"max", @"first", @"last" ],
 		   @"aggregate.scope": @[ @"report", @"page", @"group" ],
 		   @"aggregate.field": @"field-key?", @"aggregate.group": @"integer" });
-	add(@"barcode", @"RptqDocumentElementBarcode", YES, YES,
+	add(@"barcode", @"RptqDocumentElementBarcode", YES, YES, YES,
 		@{ @"barcode.type": @"integer", @"barcode.staticInput": @"string?",
 		   @"barcode.field": @"field-key?", @"barcode.humanReadable": @"boolean" });
-	add(@"image", @"RptqDocumentElementImage", YES, YES,
+	add(@"image", @"RptqDocumentElementImage", YES, YES, YES,
 		@{ @"image": @"base64-png" });
-	add(@"group-key", @"RptqDocumentElementGroupKey", YES, YES,
+	add(@"group-key", @"RptqDocumentElementGroupKey", YES, YES, YES,
 		@{ @"group": @"integer" });
-	add(@"formula", @"RptqDocumentElementFormula", NO, NO,
+	add(@"formula", @"RptqDocumentElementFormula", NO, NO, NO,
 		@{ @"formula.source": @"expression", @"note": @"preserved in emit; creating a formula is not supported by this build" });
-	add(@"chart", @"RptqDocumentElementChart", NO, NO,
+	add(@"chart", @"RptqDocumentElementChart", NO, NO, NO,
 		@{ @"note": @"preserved in emit only; no chart renderer is linked" });
-	add(@"label-link", @"RptqDocumentElementLabelLink", NO, NO,
+	add(@"label-link", @"RptqDocumentElementLabelLink", NO, NO, NO,
 		@{ @"text": @"string", @"url": @"string", @"note": @"preserved in emit; label-link semantics are not verified" });
 	return kinds;
 }
