@@ -20,6 +20,7 @@ import io
 import json
 import os
 import random
+import re
 import shutil
 import sqlite3
 import struct
@@ -30,6 +31,18 @@ import tempfile
 import zlib
 from decimal import Decimal
 from pathlib import Path
+
+
+def _load_bench_pdf():
+	import importlib.util
+	path = Path(__file__).resolve().with_name("bench_pdf.py")
+	spec = importlib.util.spec_from_file_location("mad_bench_pdf", path)
+	module = importlib.util.module_from_spec(spec)
+	spec.loader.exec_module(module)
+	return module
+
+
+bench_pdf = _load_bench_pdf()
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 SALES_SCRIPT = REPO_ROOT / "CLI" / "Tests" / "run-sales-first-report-tests.sh"
@@ -82,6 +95,31 @@ def sha256_file(path):
 def canonical_sha256(rows):
 	text = json.dumps(rows, ensure_ascii=False, separators=(",", ":"))
 	return sha256_bytes(text.encode("utf-8"))
+
+
+def pdf_page_count(path):
+	data = Path(path).read_bytes()
+	if not data.startswith(b"%PDF-"):
+		raise RuntimeError(f"validation export {path} is not a PDF")
+	pages = len(re.findall(rb"/Type\s*/Page\b", data))
+	if pages > 0:
+		return pages
+	counts = [int(value) for value in re.findall(rb"/Count\s+(\d+)", data)]
+	if counts:
+		return max(counts)
+	raise RuntimeError(f"could not read a page count from {path}")
+
+
+def fixture_pdf_page_count(runner, validation, doc_name):
+	output = validation / "validation.pdf"
+	runner.json(
+		["export", doc_name, "--cached", "--format", "pdf", "--deterministic",
+		 "--out", output.name, "--json"],
+		validation,
+	)
+	count = pdf_page_count(output)
+	output.unlink()
+	return count
 
 
 def sorted_canonical_rows(rows):
@@ -275,6 +313,8 @@ def generate_sales(runner, out, temp_root):
 			"html_contains": ["Café", "日本", "Zürich", "40.00", "60.00", "1234.50", "0.00"],
 		},
 	)
+	expected["pdf"] = bench_pdf.build_pdf_spec(
+		"sales", expected, fixture_pdf_page_count(runner, validation, "Sales.mad"))
 	return {
 		"category": "small",
 		"default_runs": 5,
@@ -445,6 +485,8 @@ def generate_grouped(runner, out, temp_root):
 			"html_contains": html_contains,
 		},
 	)
+	expected["pdf"] = bench_pdf.build_pdf_spec(
+		"grouped", expected, fixture_pdf_page_count(runner, validation, "Grouped.mad"))
 	return {
 		"category": "large",
 		"default_runs": 4,
@@ -574,6 +616,8 @@ def generate_detail(runner, out, temp_root):
 			"unique_descriptions": len({row[1] for row in expected_rows}),
 		},
 	)
+	expected["pdf"] = bench_pdf.build_pdf_spec(
+		"detail", expected, fixture_pdf_page_count(runner, validation, "Detail.mad"))
 	return {
 		"category": "large",
 		"default_runs": 3,
@@ -882,6 +926,9 @@ def generate_composition(runner, out, temp_root):
 		)
 		nodes[name] = node_expected
 	root_expected_block = nodes["root"]
+	root_expected_block["pdf"] = bench_pdf.build_pdf_spec(
+		"composition", root_expected_block,
+		fixture_pdf_page_count(runner, validation, "Combined.mad"))
 	# Result column order of the root is the aliases in output order; verify the
 	# root's row validation is recorded under the canonical logical order.
 	expected = {
@@ -1171,6 +1218,8 @@ def generate_archive(runner, out, temp_root):
 			},
 		},
 	)
+	expected["pdf"] = bench_pdf.build_pdf_spec(
+		"archive", expected, fixture_pdf_page_count(runner, validation, "Archive.mad"))
 	return {
 		"category": "large",
 		"default_runs": 4,

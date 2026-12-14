@@ -20,6 +20,9 @@ python3 -I scripts/bench/generate_fixtures.py \
 `--out` must be a fresh or empty directory.  The script writes a
 `fixture_manifest.json` with row counts, sizes, sample rows, totals and SHA-256
 digests; `run_bench.py` verifies every fixture against it before measuring.
+Each workload's expected block also records the PDF content specification
+(`page_count`, headings, group captions, parsed rows/totals and forbidden
+text), measured once with the same CLI during fixture generation.
 
 ## Measurements
 
@@ -50,10 +53,40 @@ Validation checks row counts, values, NULLs, ordered columns, generation
 identity and deterministic output bytes, and a failed validation aborts rather
 than producing a misleading timing.
 
+PDF validation runs outside the timed interval.  In addition to the `%PDF-`
+header and `%%EOF` trailer, a small Swift helper (`pdf_oracle.swift`) is
+compiled on demand against macOS PDFKit and extracts each page's text.  The
+oracle then verifies page count, per-page headings, group captions, data values,
+NULL/Unicode handling and totals; a structurally valid PDF from a different
+report or with different values fails validation.  Extraction is cached per
+artifact digest, so repeated deterministic samples pay for it once.  CSV
+header order is also pinned to the compiled column order (for Sales,
+`amount,id,label`), while the rendered layout order (`id,label,amount`) is
+verified in the PDF.
+
+Focused content validation of existing fixtures (no timing matrix; refresh and
+export each selected workload once, plus the Sales A/B row-2 60.00 -> 600.00
+variant) uses the same validators:
+
+```sh
+python3 -I scripts/bench/verify_fixture_outputs.py \
+  --mad /path/to/release/mad \
+  --fixtures /tmp/mad-bench/fixtures
+```
+
+The pure validation tests and the PDFKit oracle test run with:
+
+```sh
+python3 -I scripts/bench/test_bench_pdf.py
+```
+
 Useful filters while iterating:
 
 - `--runs N` overrides the per-workload repeat counts (5 small, 3–4 large by default).
 - `--workloads sales,archive` and `--operations export_pdf,refresh_cold` narrow cells.
 - `--keep-workdirs` retains per-sample scratch directories for inspection.
 
-Both scripts use only the Python standard library and run with `python3 -I`.
+The Python scripts use only the standard library and run with `python3 -I`.
+PDF content validation requires macOS PDFKit (through `swiftc`/`xcrun`); it is
+compiled on first verification, never used during the measured interval, and
+is not linked into or required by the benchmarked CLI.

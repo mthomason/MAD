@@ -35,6 +35,18 @@ import uuid
 from decimal import Decimal
 from pathlib import Path
 
+
+def _load_bench_pdf():
+	import importlib.util
+	path = Path(__file__).resolve().with_name("bench_pdf.py")
+	spec = importlib.util.spec_from_file_location("mad_bench_pdf", path)
+	module = importlib.util.module_from_spec(spec)
+	spec.loader.exec_module(module)
+	return module
+
+
+bench_pdf = _load_bench_pdf()
+
 WORKLOAD_ORDER = ["sales", "grouped", "detail", "composition", "archive"]
 COMMON_OPERATIONS = [
 	"refresh_cold", "refresh_warm", "result_summary", "result_json", "result_csv",
@@ -264,6 +276,11 @@ def validate_result_csv(path, expected):
 			raise ValidationError(
 				f"CSV header {names} does not match {expected['logical_columns']}"
 			)
+		ordered_names = [logical_name(column) for column in expected["columns"]]
+		if names != ordered_names:
+			raise ValidationError(
+				f"CSV header order {names} does not match the compiled order {ordered_names}"
+			)
 		index_by_name = {name: index for index, name in enumerate(names)}
 		rows = []
 		for line_number, row in enumerate(reader, 2):
@@ -358,7 +375,7 @@ def validate_export_html(path, expected):
 	}
 
 
-def validate_export_pdf(path, expected):
+def validate_export_pdf(path, expected, workload_name=None):
 	fingerprint = fingerprint_file(path)
 	if not fingerprint["exists"] or not fingerprint["readable"] or fingerprint["bytes"] < 512:
 		raise ValidationError("PDF artifact is missing, unreadable, or too small")
@@ -370,11 +387,20 @@ def validate_export_pdf(path, expected):
 		raise ValidationError(f"PDF artifact header is {head!r}")
 	if b"%%EOF" not in tail:
 		raise ValidationError("PDF artifact has no %%EOF trailer")
+	try:
+		pdf_spec = bench_pdf.default_pdf_spec(workload_name, expected)
+		extracted = bench_pdf.extract_pdf(path, fingerprint["sha256"])
+		content = bench_pdf.validate_pdf_content(extracted, expected, pdf_spec)
+	except bench_pdf.PdfOracleError as error:
+		raise ValidationError(f"PDF content oracle failed: {error}") from error
+	except bench_pdf.PdfContentError as error:
+		raise ValidationError(f"PDF content validation failed: {error}") from error
 	return {
 		"format": "pdf",
 		"header": head.decode("ascii", "replace"),
 		"has_eof": True,
 		"bytes": fingerprint["bytes"],
+		"pdf_content": content,
 	}
 
 
@@ -908,7 +934,7 @@ def validate_timed_operation(
 			html_obs = validate_export_html(artifact_path, expected)
 			observed.update(html_obs)
 		elif fmt == "pdf":
-			pdf_obs = validate_export_pdf(artifact_path, expected)
+			pdf_obs = validate_export_pdf(artifact_path, expected, workload_name)
 			observed.update(pdf_obs)
 	elif operation == "inspect":
 		obj = load_json_file(stdout_path)
@@ -990,7 +1016,7 @@ def validation_signature(observed):
 		"row_count", "rows_sha256", "sums", "null_counts", "columns", "format",
 		"markers_checked", "markers_missing", "header", "has_eof", "valid",
 		"diagnostics", "warnings", "type", "elements", "sections", "rootQuery",
-		"queries", "store", "post_refresh", "summary", "query",
+		"queries", "store", "post_refresh", "summary", "query", "pdf_content",
 	)
 	signature = {}
 	for key in keys:
@@ -1073,6 +1099,8 @@ def sample_expected_view(workload_name, workload, operation):
 	if "group_totals" in expected:
 		view["group_totals"] = expected.get("group_totals")
 		view["group_counts"] = expected.get("group_counts")
+	if "pdf" in expected:
+		view["pdf"] = expected.get("pdf")
 	return view
 
 
