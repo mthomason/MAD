@@ -36822,7 +36822,7 @@
       }
     },
     "Unknown export format.": {
-      "comment": "Error when no export format was selected.",
+      "comment": "Error when the export format identifier is unknown or missing.",
       "extractionState": "manual",
       "localizations": {
         "de": {
@@ -39367,6 +39367,78 @@
           "stringUnit": {
             "state": "translated",
             "value": "⇄ 交换方向"
+          }
+        }
+      }
+    },
+    "No destination was chosen for the export.": {
+      "comment": "Export refusal when no destination URL was supplied.",
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Für den Export wurde kein Ziel ausgewählt."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No se eligió ningún destino para la exportación."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "エクスポート先が選択されていません。"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Nenhum destino foi escolhido para a exportação."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "未选择导出的目标位置。"
+          }
+        }
+      }
+    },
+    "The report could not be exported.": {
+      "comment": "Fallback error when an exporter reports failure without an error object.",
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Der Bericht konnte nicht exportiert werden."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No se pudo exportar el informe."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "レポートをエクスポートできませんでした。"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Não foi possível exportar o relatório."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无法导出报告。"
           }
         }
       }

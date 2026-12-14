@@ -1928,9 +1928,11 @@ static int MADSmokeReviewedExportIdentitySuite(NSString *appPath, NSString *repo
 		return 1;
 	}
 
-	// 1b. The export-panel completion snapshot: cancellation is inert, a changed
-	// paper or document refuses before any state or destination changes, and a
-	// successful snapshot export leaves active paper, dirty state and preview alone.
+	// 1b. The export-panel completion snapshot: cancellation is inert; a changed
+	// active or rendered paper and a changed document/headless identity refuse
+	// with their documented error code before touching destination, active paper,
+	// dirty state or preview; a changed unrendered paper selection exports the
+	// reviewed snapshot without mutating active paper.
 	MADHeadlessDocument *reviewedHeadless = document.headlessDocument;
 	RptqQuery *snapshotQuery = document.selectedQuery;
 	MADDataResult *snapshotResult = [document resultForQuery:snapshotQuery];
@@ -1962,68 +1964,166 @@ static int MADSmokeReviewedExportIdentitySuite(NSString *appPath, NSString *repo
 		return 1;
 	}
 
-	[reviewedHeadless setPaperType:MTPaperTypeA4];
-	[viewer setValue:@(MTPaperTypeA4) forKey:@"renderedPaperType"];
-	[viewer setValue:[NSValue valueWithBytes:&(CGSize){595.0, 842.0} objCType:@encode(CGSize)]
-			  forKey:@"renderedPaperSize"];
+	// Accepted completion without a destination and an unknown format both
+	// refuse with their documented errors and leave all state and the sentinel
+	// destination untouched.
 	identityError = nil;
-	BOOL paperRejected = [viewer finishReviewedExportForDocument:document
-												headlessDocument:reviewedHeadless
-														   query:snapshotQuery
-												  reviewedResult:snapshotResult
-													   paperType:snapshotPaper
-														  format:@"csv"
-														   toURL:snapshotURL
-														accepted:YES
-														   error:&identityError];
-	if (paperRejected || identityError == nil ||
-		![[NSString stringWithContentsOfFile:snapshotPath encoding:NSUTF8StringEncoding error:NULL] isEqualToString:@"sentinel destination"] ||
-		reviewedHeadless.paper.paperType != MTPaperTypeA4 ||
-		viewer.renderedPaperType != MTPaperTypeA4 ||
-		reviewedHeadless.storeContext.hasChanges != dirtyBefore ||
-		viewer.pdfView.document != previewBefore) {
-		fprintf(stderr, "FAIL: reviewed export: changed paper was not refused without side effects\n");
-		return 1;
-	}
-	[reviewedHeadless setPaperType:snapshotPaper];
-	[viewer setValue:@(snapshotPaper) forKey:@"renderedPaperType"];
-	[viewer setValue:[NSValue valueWithBytes:&snapshotPaperSize objCType:@encode(CGSize)]
-			  forKey:@"renderedPaperSize"];
-
-	MADMacDocument *savedDocument = viewer.document;
-	viewer.document = nil;
-	identityError = nil;
-	BOOL documentRejected = [viewer finishReviewedExportForDocument:document
+	BOOL noDestinationExported = [viewer finishReviewedExportForDocument:document
 												   headlessDocument:reviewedHeadless
 															  query:snapshotQuery
 													 reviewedResult:snapshotResult
 														  paperType:snapshotPaper
 															 format:@"csv"
+															  toURL:nil
+														   accepted:YES
+															  error:&identityError];
+	if (noDestinationExported || identityError == nil ||
+		![identityError.domain isEqualToString:@"com.everydayapps.mad.viewer"] || identityError.code != 6 ||
+		![[NSString stringWithContentsOfFile:snapshotPath encoding:NSUTF8StringEncoding error:NULL] isEqualToString:@"sentinel destination"] ||
+		reviewedHeadless.paper.paperType != snapshotPaper ||
+		viewer.renderedPaperType != snapshotPaper ||
+		reviewedHeadless.storeContext.hasChanges != dirtyBefore ||
+		viewer.pdfView.document != previewBefore) {
+		fprintf(stderr, "FAIL: reviewed export: accepted export without a destination was not refused cleanly\n");
+		return 1;
+	}
+	identityError = nil;
+	BOOL unknownFormatExported = [viewer finishReviewedExportForDocument:document
+												   headlessDocument:reviewedHeadless
+															  query:snapshotQuery
+													 reviewedResult:snapshotResult
+														  paperType:snapshotPaper
+															 format:@"not-a-registered-format"
 															  toURL:snapshotURL
 														   accepted:YES
 															  error:&identityError];
-	viewer.document = savedDocument;
-	if (documentRejected || identityError == nil ||
+	NSString *unknownFormatDescription = identityError.localizedDescription;
+	if (unknownFormatExported || identityError == nil ||
+		![identityError.domain isEqualToString:@"com.everydayapps.mad.viewer"] || identityError.code != 2 ||
+		unknownFormatDescription == nil || ![unknownFormatDescription containsString:@"not-a-registered-format"] ||
 		![[NSString stringWithContentsOfFile:snapshotPath encoding:NSUTF8StringEncoding error:NULL] isEqualToString:@"sentinel destination"] ||
 		reviewedHeadless.paper.paperType != snapshotPaper ||
+		viewer.renderedPaperType != snapshotPaper ||
+		reviewedHeadless.storeContext.hasChanges != dirtyBefore ||
+		viewer.pdfView.document != previewBefore) {
+		fprintf(stderr, "FAIL: reviewed export: unknown format was not refused with actionable context and no side effects\n");
+		return 1;
+	}
+
+	// Active paper changed alone: the refusal must preserve the changed state.
+	[reviewedHeadless setPaperType:MTPaperTypeA4];
+	identityError = nil;
+	BOOL paperRejected = [viewer finishReviewedExportForDocument:document
+												 headlessDocument:reviewedHeadless
+															query:snapshotQuery
+												   reviewedResult:snapshotResult
+														paperType:snapshotPaper
+														   format:@"csv"
+															toURL:snapshotURL
+														 accepted:YES
+															error:&identityError];
+	if (paperRejected || identityError == nil ||
+		![identityError.domain isEqualToString:@"com.everydayapps.mad.viewer"] || identityError.code != 5 ||
+		![[NSString stringWithContentsOfFile:snapshotPath encoding:NSUTF8StringEncoding error:NULL] isEqualToString:@"sentinel destination"] ||
+		reviewedHeadless.paper.paperType != MTPaperTypeA4 ||
+		viewer.renderedPaperType != snapshotPaper ||
+		reviewedHeadless.storeContext.hasChanges != dirtyBefore ||
+		viewer.pdfView.document != previewBefore) {
+		fprintf(stderr, "FAIL: reviewed export: changed active paper was not refused without side effects\n");
+		return 1;
+	}
+	[reviewedHeadless setPaperType:snapshotPaper];
+
+	// Rendered paper changed alone: the second paper guard must also refuse.
+	[viewer setValue:@(MTPaperTypeA4) forKey:@"renderedPaperType"];
+	[viewer setValue:[NSValue valueWithBytes:&(CGSize){595.0, 842.0} objCType:@encode(CGSize)]
+			  forKey:@"renderedPaperSize"];
+	identityError = nil;
+	BOOL renderedPaperRejected = [viewer finishReviewedExportForDocument:document
+												 headlessDocument:reviewedHeadless
+															query:snapshotQuery
+												   reviewedResult:snapshotResult
+														paperType:snapshotPaper
+														   format:@"csv"
+															toURL:snapshotURL
+														 accepted:YES
+															error:&identityError];
+	if (renderedPaperRejected || identityError == nil ||
+		![identityError.domain isEqualToString:@"com.everydayapps.mad.viewer"] || identityError.code != 5 ||
+		![[NSString stringWithContentsOfFile:snapshotPath encoding:NSUTF8StringEncoding error:NULL] isEqualToString:@"sentinel destination"] ||
+		reviewedHeadless.paper.paperType != snapshotPaper ||
+		viewer.renderedPaperType != MTPaperTypeA4 ||
+		reviewedHeadless.storeContext.hasChanges != dirtyBefore ||
+		viewer.pdfView.document != previewBefore) {
+		fprintf(stderr, "FAIL: reviewed export: changed rendered paper was not refused without side effects\n");
+		return 1;
+	}
+	[viewer setValue:@(snapshotPaper) forKey:@"renderedPaperType"];
+	[viewer setValue:[NSValue valueWithBytes:&snapshotPaperSize objCType:@encode(CGSize)]
+			  forKey:@"renderedPaperSize"];
+
+	// Open document changed.
+	MADMacDocument *savedDocument = viewer.document;
+	viewer.document = nil;
+	identityError = nil;
+	BOOL documentRejected = [viewer finishReviewedExportForDocument:document
+											   headlessDocument:reviewedHeadless
+														  query:snapshotQuery
+												 reviewedResult:snapshotResult
+													  paperType:snapshotPaper
+														 format:@"csv"
+														  toURL:snapshotURL
+													   accepted:YES
+														  error:&identityError];
+	viewer.document = savedDocument;
+	if (documentRejected || identityError == nil ||
+		![identityError.domain isEqualToString:@"com.everydayapps.mad.viewer"] || identityError.code != 4 ||
+		![[NSString stringWithContentsOfFile:snapshotPath encoding:NSUTF8StringEncoding error:NULL] isEqualToString:@"sentinel destination"] ||
+		reviewedHeadless.paper.paperType != snapshotPaper ||
+		viewer.renderedPaperType != snapshotPaper ||
 		reviewedHeadless.storeContext.hasChanges != dirtyBefore ||
 		viewer.pdfView.document != previewBefore) {
 		fprintf(stderr, "FAIL: reviewed export: changed document was not refused without side effects\n");
 		return 1;
 	}
 
+	// Same document pointer but its headless document was replaced.
+	[document setValue:nil forKey:@"headlessDocument"];
+	identityError = nil;
+	BOOL headlessRejected = [viewer finishReviewedExportForDocument:document
+											   headlessDocument:reviewedHeadless
+														  query:snapshotQuery
+												 reviewedResult:snapshotResult
+													  paperType:snapshotPaper
+														 format:@"csv"
+														  toURL:snapshotURL
+													   accepted:YES
+														  error:&identityError];
+	[document setValue:reviewedHeadless forKey:@"headlessDocument"];
+	if (headlessRejected || identityError == nil ||
+		![identityError.domain isEqualToString:@"com.everydayapps.mad.viewer"] || identityError.code != 4 ||
+		![[NSString stringWithContentsOfFile:snapshotPath encoding:NSUTF8StringEncoding error:NULL] isEqualToString:@"sentinel destination"] ||
+		reviewedHeadless.paper.paperType != snapshotPaper ||
+		viewer.renderedPaperType != snapshotPaper ||
+		reviewedHeadless.storeContext.hasChanges != dirtyBefore ||
+		viewer.pdfView.document != previewBefore) {
+		fprintf(stderr, "FAIL: reviewed export: replaced headless document was not refused without side effects\n");
+		return 1;
+	}
+
 	identityError = nil;
 	BOOL snapshotExported = [viewer finishReviewedExportForDocument:document
-												   headlessDocument:reviewedHeadless
-															  query:snapshotQuery
-													 reviewedResult:snapshotResult
-														  paperType:snapshotPaper
-															 format:@"csv"
-															  toURL:snapshotURL
-														   accepted:YES
-															  error:&identityError];
+												 headlessDocument:reviewedHeadless
+															query:snapshotQuery
+												   reviewedResult:snapshotResult
+														paperType:snapshotPaper
+														   format:@"csv"
+															toURL:snapshotURL
+														 accepted:YES
+															error:&identityError];
 	NSString *snapshotCSV = [NSString stringWithContentsOfFile:snapshotPath encoding:NSUTF8StringEncoding error:NULL];
-	if (!snapshotExported || identityError != nil || ![snapshotCSV containsString:@"600.00"] ||
+	if (!snapshotExported || identityError != nil || snapshotCSV == nil ||
+		![snapshotCSV containsString:@"600.00"] ||
 		reviewedHeadless.paper.paperType != snapshotPaper ||
 		viewer.renderedPaperType != snapshotPaper ||
 		reviewedHeadless.storeContext.hasChanges != dirtyBefore ||
@@ -2031,26 +2131,31 @@ static int MADSmokeReviewedExportIdentitySuite(NSString *appPath, NSString *repo
 		fprintf(stderr, "FAIL: reviewed export: valid snapshot export failed or mutated active state\n");
 		return 1;
 	}
-	// A changed node selection is a legitimate earlier snapshot: the captured node
-	// still exports using the reviewed paper without changing the active selection.
+
+	// A changed unrendered paper selection still exports the reviewed snapshot;
+	// active and rendered paper and the unrendered selection remain untouched.
 	viewer.selectedPaperType = MTPaperTypeA4;
-	[reviewedHeadless setPaperType:snapshotPaper];
 	identityError = nil;
-	NSString *snapshotNodePath = [root stringByAppendingPathComponent:@"identity-node.csv"];
-	BOOL nodeSnapshotExported = [viewer finishReviewedExportForDocument:document
-													headlessDocument:reviewedHeadless
-															   query:snapshotQuery
-													  reviewedResult:snapshotResult
-														   paperType:snapshotPaper
-															  format:@"csv"
-															   toURL:[NSURL fileURLWithPath:snapshotNodePath]
-															accepted:YES
-															   error:&identityError];
-	if (!nodeSnapshotExported || identityError != nil ||
+	NSString *snapshotSelectionPath = [root stringByAppendingPathComponent:@"identity-selection.csv"];
+	BOOL selectionSnapshotExported = [viewer finishReviewedExportForDocument:document
+													   headlessDocument:reviewedHeadless
+																  query:snapshotQuery
+														 reviewedResult:snapshotResult
+															  paperType:snapshotPaper
+																 format:@"csv"
+																  toURL:[NSURL fileURLWithPath:snapshotSelectionPath]
+															   accepted:YES
+																  error:&identityError];
+	NSString *selectionCSV = [NSString stringWithContentsOfFile:snapshotSelectionPath
+																		encoding:NSUTF8StringEncoding error:NULL];
+	if (!selectionSnapshotExported || identityError != nil || selectionCSV == nil ||
+		![selectionCSV containsString:@"600.00"] ||
 		reviewedHeadless.paper.paperType != snapshotPaper ||
+		viewer.renderedPaperType != snapshotPaper ||
+		viewer.selectedPaperType != MTPaperTypeA4 ||
 		reviewedHeadless.storeContext.hasChanges != dirtyBefore ||
 		viewer.pdfView.document != previewBefore) {
-		fprintf(stderr, "FAIL: reviewed export: earlier snapshot with changed paper selection did not stay isolated\n");
+		fprintf(stderr, "FAIL: reviewed export: changed unrendered paper selection was not isolated\n");
 		return 1;
 	}
 	viewer.selectedPaperType = snapshotPaper;
@@ -2240,8 +2345,15 @@ static int MADSmokeReviewedExportIdentitySuite(NSString *appPath, NSString *repo
 	composed.selectedQuery = paymentsQuery;
 	NSString *rootCSVPath = [root stringByAppendingPathComponent:@"root-captured.csv"];
 	error = nil;
-	if (![composedViewer exportReviewedQuery:capturedRoot reviewedResult:capturedRootResult
-									   format:@"csv" toURL:[NSURL fileURLWithPath:rootCSVPath] error:&error]) {
+	if (![composedViewer finishReviewedExportForDocument:composed
+											  headlessDocument:composed.headlessDocument
+														 query:capturedRoot
+												reviewedResult:capturedRootResult
+													 paperType:composedViewer.renderedPaperType
+														format:@"csv"
+														 toURL:[NSURL fileURLWithPath:rootCSVPath]
+													  accepted:YES
+														 error:&error]) {
 		fprintf(stderr, "FAIL: reviewed export: the captured root export failed after selection moved to a leaf: %s\n",
 				error.localizedDescription.UTF8String);
 		return 1;
@@ -2276,7 +2388,7 @@ static int MADSmokeReviewedExportIdentitySuite(NSString *appPath, NSString *repo
 	[composed updateChangeCount:NSChangeCleared];
 	[composed close];
 	[fm removeItemAtPath:root error:NULL];
-	printf("PASS: Reviewed export identity: in-flight, superseded, changed paper and changed document results refused without touching destination, active paper, dirty state or preview; cancellation inert; earlier captured paper/node snapshot exported without persistent paper mutation; fresh B exported; CLI and AppKit publications isolated on one document; unavailable source keeps the prior reviewed export\n");
+	printf("PASS: Reviewed export identity: in-flight and superseded results refused; changed active/rendered paper and changed document/headless identity refused with viewer codes 5/4, nil destination code 6 and unknown format code 2 without touching destination, active paper, dirty state or preview; cancellation inert; changed unrendered paper selection and changed node selection export the captured snapshot without persistent paper mutation; fresh B exported; CLI and AppKit publications isolated on one document; unavailable source keeps the prior reviewed export\n");
 	return 0;
 }
 
