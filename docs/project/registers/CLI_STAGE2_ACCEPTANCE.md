@@ -404,8 +404,10 @@ and committing `4f184c9b1` and `75cd085a2`. Clean product build at `75cd085a2ccf
 
 **Status:** native Windows corrective pass executed 2026-12-14, starting from
 `f7a878eb445504f624d6fcec353c666bd929c8f4` and committing `b7dc2eb03`,
-`666098486`, `1b299bd8b` and `6432f031f`. Clean product build at `6432f031ffaa4b76077de25628754a6500c67af8`;
-`mad.exe` SHA-256 `ef1b2f2ecd094e089c1c6bd03a098ff76376178aa4eda74cc5419d66485a781d`; `sourceDirty: false`.
+`666098486`, `1b299bd8b`, `6432f031f` and `1f6dcbed1`. Clean product build at
+`1f6dcbed10ea009e43fd3f7dfa3b83d70dc5f93a`; `mad.exe` SHA-256
+`c98915e117528a1469395b0b6cf03c612a194301128cadd293d0319742ac0169`;
+`sourceDirty: false`.
 
 ### Corrections
 
@@ -418,7 +420,12 @@ and committing `4f184c9b1` and `75cd085a2`. Clean product build at `75cd085a2ccf
    destination paths work. Tests cover Unicode creation/extraction, relative
    paths, truncated-archive failure with a preserved sentinel, unchanged CWD,
    concurrent extractions with continuous relative file activity, and the
-   existing round trips.
+   existing round trips.  The first Linux CI run after the CWD change showed
+   `archive_write_disk` resolving its relative member names against the process
+   directory; extraction now uses the same absolute Foundation member writer on
+   every platform.  A local Linux image run then passed **133/133 ctest suites**,
+   including the composed round trips and the failed-composition preservation
+   case.
 2. **Strict reviewed-generation export.** A supplied generation must be a
    non-empty string; null/numbers/booleans/arrays/objects and blank strings are
    refused before path handling. The token is matched to the requested query
@@ -478,7 +485,9 @@ and committing `4f184c9b1` and `75cd085a2`. Clean product build at `75cd085a2ccf
 
 ### Evidence
 
-- Clean native build: `### BUILD OK — 133 executable(s), 0 failures`; 132 suites, **1,427 tests, 12 needs, 5 skips, 0 failures**; smoke 0 failures.
+- Clean native build: `### BUILD OK — 133 executable(s), 0 failures`; 132 suites, **1,427 tests, 12 needs, 5 skips, 0 failures**; smoke 0 failures. `mad.exe` SHA-256
+  `c98915e117528a1469395b0b6cf03c612a194301128cadd293d0319742ac0169`, engine
+  9.1 r5444, `sourceDirty:false`.
 - Live suites on the clean build: MySQL 44/44, TDS 29/29, PostgreSQL 14/14.
 - WPF suite: 215 passed, 0 failed; client suite: 25 passed, 0 failed; serve protocol: 279 passed, 0 failed.
 - Affected native suites: archive 10/10 (55 checks), recovery 18/18 (170 checks), headless
