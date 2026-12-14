@@ -1189,11 +1189,13 @@ def main():
               "recovery-discard removes the session files")
         check(not os.path.exists(checkpoint_path), "recovery-discard removes its checkpoint")
 
-        # --- recovery error lifecycle: failed checkpoint clears on success ----------
-        # A failed checkpoint exposes its error while preserving the last durable
-        # checkpoint; a subsequent success clears the obsolete error and publishes a
-        # new recoverable checkpoint.  The unchanged-revision lease-refresh path has
-        # the same error semantics.
+        # --- recovery error lifecycle: failure, committed retry and discard --------
+        # A pre-commit checkpoint failure exposes its error and preserves the last
+        # durable checkpoint; a subsequent success clears the obsolete error and
+        # publishes a new recoverable checkpoint.  A post-commit metadata/lease
+        # failure reports the committed state, and a retry uses the unchanged
+        # refresh path instead of writing a duplicate.  Successful discard clears
+        # the recovery error as well.
         lifecycle_path = os.path.join(workdir, "recovery-error-lifecycle.mad")
         shutil.copy(fixture, lifecycle_path)
         lifecycle_digest = file_digest(lifecycle_path)
@@ -1243,27 +1245,33 @@ def main():
         blocked_revision = os.path.join(
             lifecycle_dir, "checkpoint-%d.revision" % (int(lifecycle_sequence) + 1))
         os.mkdir(blocked_revision)
-        failed_checkpoint = client.request("recovery-checkpoint", {"handle": lifecycle_handle})
-        check(not ok(failed_checkpoint) and error_message(failed_checkpoint),
-              "recovery lifecycle: failed checkpoint reports an error")
-        failed_info = result(client.request(
-            "document-info", {"handle": lifecycle_handle})).get("recovery", {})
-        check(bool(failed_info.get("error")),
-              "recovery lifecycle: document-info exposes the failed checkpoint error")
-        check(failed_info.get("checkpoint") == lifecycle_checkpoint and
-              failed_info.get("revision") == lifecycle_revision,
-              "recovery lifecycle: failed checkpoint keeps the prior checkpoint identity")
-        check(os.path.exists(lifecycle_checkpoint),
-              "recovery lifecycle: last valid checkpoint remains durable")
-        last_recover = client.request("recovery-recover", {"session": lifecycle_session})
-        check(ok(last_recover) and result(last_recover).get("checkpoint") == lifecycle_checkpoint,
-              "recovery lifecycle: last valid checkpoint remains recoverable")
-        failed_again = client.request("recovery-checkpoint", {"handle": lifecycle_handle})
-        failed_again_info = result(client.request(
-            "document-info", {"handle": lifecycle_handle})).get("recovery", {})
-        check(not ok(failed_again) and bool(failed_again_info.get("error")),
-              "recovery lifecycle: repeated failure cannot clear the unresolved error")
-        os.rmdir(blocked_revision)
+        try:
+            failed_checkpoint = client.request("recovery-checkpoint", {"handle": lifecycle_handle})
+            failed_message = error_message(failed_checkpoint)
+            failed_info = result(client.request(
+                "document-info", {"handle": lifecycle_handle})).get("recovery", {})
+            check(not ok(failed_checkpoint) and "checkpoint revision" in failed_message.lower(),
+                  "recovery lifecycle: failed checkpoint reports its injected error")
+            check(bool(failed_info.get("error")) and
+                  failed_info.get("error") == failed_message,
+                  "recovery lifecycle: document-info exposes the failed checkpoint error")
+            check(failed_info.get("checkpoint") == lifecycle_checkpoint and
+                  failed_info.get("revision") == lifecycle_revision,
+                  "recovery lifecycle: failed checkpoint keeps the prior checkpoint identity")
+            check(os.path.exists(lifecycle_checkpoint),
+                  "recovery lifecycle: last valid checkpoint remains durable")
+            last_recover = client.request("recovery-recover", {"session": lifecycle_session})
+            check(ok(last_recover) and result(last_recover).get("checkpoint") == lifecycle_checkpoint,
+                  "recovery lifecycle: last valid checkpoint remains recoverable")
+            failed_again = client.request("recovery-checkpoint", {"handle": lifecycle_handle})
+            failed_again_info = result(client.request(
+                "document-info", {"handle": lifecycle_handle})).get("recovery", {})
+            check(not ok(failed_again) and bool(failed_again_info.get("error")) and
+                  failed_again_info.get("error") == error_message(failed_again),
+                  "recovery lifecycle: repeated failure cannot clear the unresolved error")
+        finally:
+            if os.path.isdir(blocked_revision):
+                os.rmdir(blocked_revision)
         second_checkpoint = client.request("recovery-checkpoint", {"handle": lifecycle_handle})
         check(ok(second_checkpoint) and
               result(second_checkpoint).get("session") == lifecycle_session,
@@ -1296,9 +1304,10 @@ def main():
                   "recovery lifecycle: new checkpoint opens in a fresh process")
             restored_layout = result(lifecycle_reader.request(
                 "layout-model", {"handle": result(opened_restored).get("handle")}))
-            check(any(item.get("text") == "RECOVERY LIFECYCLE EDIT TWO"
-                      for item in restored_layout.get("elements", [])),
-                  "recovery lifecycle: new checkpoint carries the second edit")
+            restored_texts = [item.get("text") for item in restored_layout.get("elements", [])]
+            check("RECOVERY LIFECYCLE EDIT ONE" in restored_texts and
+                  "RECOVERY LIFECYCLE EDIT TWO" in restored_texts,
+                  "recovery lifecycle: new checkpoint carries both edits")
         finally:
             if lifecycle_reader.proc.poll() is None:
                 lifecycle_reader.proc.kill()
@@ -1306,40 +1315,158 @@ def main():
         check(file_digest(lifecycle_path) == lifecycle_digest,
               "recovery lifecycle: checkpoints leave the saved source unchanged")
 
-        # Unchanged-revision lease refresh failure and recovery.  Blocking the
-        # metadata path makes touchSession fail after the lease is renewed; a
-        # successful refresh clears the error on the next unchanged checkpoint.
+        # Unchanged-revision refresh failure and recovery.  touchSession renews
+        # the owner lease and then rewrites session metadata; the blocker makes
+        # that metadata write fail while the checkpoint identity stays put.  A
+        # later successful refresh clears the error on the unchanged path.
         session_metadata = os.path.join(lifecycle_dir, "session.json")
         metadata_backup = session_metadata + ".saved"
+        before_refresh_info = result(client.request(
+            "document-info", {"handle": lifecycle_handle})).get("recovery", {})
         os.replace(session_metadata, metadata_backup)
-        os.mkdir(session_metadata)
-        lease_failure = client.request("recovery-checkpoint", {"handle": lifecycle_handle})
-        check(not ok(lease_failure) and error_message(lease_failure),
-              "recovery lifecycle: lease-refresh failure reports an error")
-        lease_failure_info = result(client.request(
+        try:
+            os.mkdir(session_metadata)
+            try:
+                refresh_failure = client.request(
+                    "recovery-checkpoint", {"handle": lifecycle_handle})
+                refresh_message = error_message(refresh_failure)
+                refresh_failure_info = result(client.request(
+                    "document-info", {"handle": lifecycle_handle})).get("recovery", {})
+                check(not ok(refresh_failure) and "session.json" in refresh_message,
+                      "recovery lifecycle: unchanged-revision refresh failure reports its error")
+                check(bool(refresh_failure_info.get("error")) and
+                      refresh_failure_info.get("error") == refresh_message,
+                      "recovery lifecycle: document-info exposes the refresh error")
+                check(refresh_failure_info.get("session") == before_refresh_info.get("session") and
+                      refresh_failure_info.get("checkpoint") == before_refresh_info.get("checkpoint") and
+                      refresh_failure_info.get("revision") == before_refresh_info.get("revision") and
+                      refresh_failure_info.get("sequence") == before_refresh_info.get("sequence"),
+                      "recovery lifecycle: refresh failure preserves session checkpoint revision and sequence")
+                check(os.path.exists(second_checkpoint_path),
+                      "recovery lifecycle: refresh failure keeps the last checkpoint")
+                refresh_failure_again = client.request(
+                    "recovery-checkpoint", {"handle": lifecycle_handle})
+                refresh_failure_again_info = result(client.request(
+                    "document-info", {"handle": lifecycle_handle})).get("recovery", {})
+                check(not ok(refresh_failure_again) and
+                      bool(refresh_failure_again_info.get("error")) and
+                      refresh_failure_again_info.get("error") == error_message(refresh_failure_again),
+                      "recovery lifecycle: repeated refresh failure cannot clear the error")
+            finally:
+                if os.path.isdir(session_metadata):
+                    os.rmdir(session_metadata)
+        finally:
+            if os.path.exists(metadata_backup):
+                os.replace(metadata_backup, session_metadata)
+        refresh_recovered = client.request("recovery-checkpoint", {"handle": lifecycle_handle})
+        check(ok(refresh_recovered) and result(refresh_recovered).get("unchanged") is True,
+              "recovery lifecycle: unchanged checkpoint after refresh recovery reports unchanged")
+        refresh_cleared_info = result(client.request(
             "document-info", {"handle": lifecycle_handle})).get("recovery", {})
-        check(bool(lease_failure_info.get("error")),
-              "recovery lifecycle: document-info exposes the lease-refresh error")
-        check(os.path.exists(second_checkpoint_path),
-              "recovery lifecycle: lease-refresh failure keeps the last checkpoint")
-        lease_failure_again = client.request(
-            "recovery-checkpoint", {"handle": lifecycle_handle})
-        lease_failure_again_info = result(client.request(
+        check(not refresh_cleared_info.get("error"),
+              "recovery lifecycle: successful refresh clears document-info error")
+        check(refresh_cleared_info.get("checkpoint") == before_refresh_info.get("checkpoint") and
+              refresh_cleared_info.get("revision") == before_refresh_info.get("revision") and
+              refresh_cleared_info.get("sequence") == before_refresh_info.get("sequence"),
+              "recovery lifecycle: successful refresh preserves the checkpoint identity")
+
+        # Post-commit failure: the checkpoint and revision sidecar are durable,
+        # but metadata publication fails.  The error must name the committed
+        # checkpoint, document-info must expose that state, and a retry must
+        # refresh rather than write a duplicate checkpoint.
+        third_add = client.request("add-element", {
+            "handle": lifecycle_handle, "section": lifecycle_detail,
+            "kind": "label", "x": 64, "y": 10})
+        third_element = max((e.get("id", 0) for e in result(third_add).get("elements", [])),
+                            default=0)
+        check(ok(third_add) and third_element > 0,
+              "recovery lifecycle: committed-failure edit added")
+        check(ok(client.request("set-element-content", {
+            "handle": lifecycle_handle, "element": third_element,
+            "content": {"text": "RECOVERY LIFECYCLE EDIT THREE"}})),
+              "recovery lifecycle: committed-failure edit content set")
+        committed_backup = session_metadata + ".committed.saved"
+        os.replace(session_metadata, committed_backup)
+        try:
+            os.mkdir(session_metadata)
+            try:
+                committed_failure = client.request(
+                    "recovery-checkpoint", {"handle": lifecycle_handle})
+                committed_message = error_message(committed_failure)
+                committed_info = result(client.request(
+                    "document-info", {"handle": lifecycle_handle})).get("recovery", {})
+                check(not ok(committed_failure) and "committed" in committed_message.lower(),
+                      "recovery lifecycle: post-commit failure reports the committed checkpoint")
+                check(bool(committed_info.get("error")) and
+                      committed_info.get("error") == committed_message,
+                      "recovery lifecycle: document-info reports the post-commit failure")
+                committed_path = committed_info.get("checkpoint", "")
+                committed_sequence = committed_info.get("sequence", 0)
+                check(committed_path and committed_path != second_checkpoint_path and
+                      os.path.exists(committed_path),
+                      "recovery lifecycle: committed checkpoint is durable despite metadata failure")
+                check(int(committed_sequence) == int(second_sequence) + 1,
+                      "recovery lifecycle: committed checkpoint advances the durable sequence")
+                check(os.path.exists(second_checkpoint_path),
+                      "recovery lifecycle: prior checkpoint survives post-commit metadata failure")
+            finally:
+                if os.path.isdir(session_metadata):
+                    os.rmdir(session_metadata)
+        finally:
+            if os.path.exists(committed_backup):
+                os.replace(committed_backup, session_metadata)
+        committed_retry = client.request("recovery-checkpoint", {"handle": lifecycle_handle})
+        check(ok(committed_retry) and result(committed_retry).get("unchanged") is True,
+              "recovery lifecycle: retry after committed failure takes unchanged-refresh path")
+        committed_cleared_info = result(client.request(
             "document-info", {"handle": lifecycle_handle})).get("recovery", {})
-        check(not ok(lease_failure_again) and bool(lease_failure_again_info.get("error")),
-              "recovery lifecycle: repeated lease failure cannot clear the error")
-        os.rmdir(session_metadata)
-        os.replace(metadata_backup, session_metadata)
-        lease_recovered = client.request("recovery-checkpoint", {"handle": lifecycle_handle})
-        check(ok(lease_recovered) and result(lease_recovered).get("unchanged") is True,
-              "recovery lifecycle: unchanged checkpoint after lease recovery reports unchanged")
-        lease_cleared_info = result(client.request(
+        check(not committed_cleared_info.get("error") and
+              committed_cleared_info.get("checkpoint") == committed_path and
+              committed_cleared_info.get("sequence") == committed_sequence,
+              "recovery lifecycle: successful retry clears the post-commit error")
+        duplicate_checkpoint = os.path.join(
+            lifecycle_dir, "checkpoint-%d.mad" % (int(committed_sequence) + 1))
+        check(not os.path.exists(duplicate_checkpoint),
+              "recovery lifecycle: committed retry does not write a duplicate checkpoint")
+        check(result(client.request(
+            "recovery-recover", {"session": lifecycle_session})).get("checkpoint") == committed_path,
+              "recovery lifecycle: committed checkpoint is the recoverable offer")
+
+        # Successful discard clears an unresolved recovery error and session state.
+        fourth_add = client.request("add-element", {
+            "handle": lifecycle_handle, "section": lifecycle_detail,
+            "kind": "label", "x": 88, "y": 10})
+        fourth_element = max((e.get("id", 0) for e in result(fourth_add).get("elements", [])),
+                             default=0)
+        check(ok(fourth_add) and fourth_element > 0,
+              "recovery lifecycle: discard-failure edit added")
+        check(ok(client.request("set-element-content", {
+            "handle": lifecycle_handle, "element": fourth_element,
+            "content": {"text": "RECOVERY LIFECYCLE EDIT FOUR"}})),
+              "recovery lifecycle: discard-failure edit content set")
+        discard_blocked_revision = os.path.join(
+            lifecycle_dir, "checkpoint-%d.revision" % (int(committed_sequence) + 1))
+        os.mkdir(discard_blocked_revision)
+        try:
+            before_discard_failure = client.request(
+                "recovery-checkpoint", {"handle": lifecycle_handle})
+            check(not ok(before_discard_failure),
+                  "recovery lifecycle: failure before discard is raised")
+        finally:
+            if os.path.isdir(discard_blocked_revision):
+                os.rmdir(discard_blocked_revision)
+        before_discard_info = result(client.request(
             "document-info", {"handle": lifecycle_handle})).get("recovery", {})
-        check(not lease_cleared_info.get("error"),
-              "recovery lifecycle: successful lease refresh clears document-info error")
+        check(bool(before_discard_info.get("error")),
+              "recovery lifecycle: recovery error is unresolved before discard")
         check(result(client.request("recovery-discard",
                                     {"session": lifecycle_session})).get("discarded") is True,
               "recovery lifecycle: session discarded")
+        after_discard_info = result(client.request(
+            "document-info", {"handle": lifecycle_handle})).get("recovery", {})
+        check(not after_discard_info.get("error") and
+              after_discard_info.get("session") is None,
+              "recovery lifecycle: successful discard clears the obsolete recovery error")
 
         # --- a second process sees a live lease; a killed one leaves it abandoned --
         # The owner lease is what lets one editor distinguish another active window

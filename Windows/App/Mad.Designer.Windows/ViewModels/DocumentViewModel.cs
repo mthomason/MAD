@@ -112,9 +112,10 @@ public sealed class DocumentViewModel : ObservableObject
         };
 
         // Unify feedback: a failed Query or Designer mutation is surfaced on the document
-        // toolbar, the one place that stays visible in every workspace, so it is never missed
-        // behind a workspace status line. A workspace clears the toolbar error only when it was
-        // the one that set it, so a successful edit never hides an unrelated document failure.
+        // toolbar, which stays visible in every workspace, unless an autosave pause alert is
+        // already showing that exact reason, so a failure is never missed behind a workspace
+        // status line. A workspace clears the toolbar error only when it was the one that set
+        // it, so a successful edit never hides an unrelated document failure.
         Query.PropertyChanged += (_, args) =>
         {
             if (args.PropertyName == nameof(QueryViewModel.ErrorText)) ForwardWorkspaceError(Query.ErrorText, ref _queryError);
@@ -208,9 +209,12 @@ public sealed class DocumentViewModel : ObservableObject
 
     public bool HasError => !string.IsNullOrEmpty(_errorText);
 
-    /// <summary>The toolbar error line yields to the full-width autosave alert when
-    /// automatic saving is paused, so the same failure is not shown twice (and truncated).</summary>
-    public bool HasToolbarError => HasError && !CanResumeAutomaticSave;
+    /// <summary>The toolbar error line yields only when it repeats the autosave
+    /// pause reason already shown in the full-width alert, so that failure is not
+    /// shown twice while any different error remains visible in the toolbar.</summary>
+    public bool HasToolbarError => HasError &&
+        !(CanResumeAutomaticSave &&
+          string.Equals(_errorText, _automaticSavePauseReason, StringComparison.Ordinal));
     public string Driver { get => _driver; private set => Set(ref _driver, value); }
     public string FileName { get => _fileName; private set => Set(ref _fileName, value); }
     public string Sql { get => _sql; private set => Set(ref _sql, value); }
@@ -1010,7 +1014,7 @@ public sealed class DocumentViewModel : ObservableObject
         await ConsiderAutomaticSaveAsync();
     }
 
-    /// <summary>The menu toggled the preference; the badge and resume action follow it.</summary>
+    /// <summary>The menu toggled the preference; the menu state, alert bar and resume action follow it.</summary>
     public void NotifyAutomaticSavePreferenceChanged()
     {
         OnPropertyChanged(nameof(AutomaticSaveState));
@@ -1033,10 +1037,6 @@ public sealed class DocumentViewModel : ObservableObject
         // the superseded session identity when it returns.
         if (handle != _handle || epoch != _recoveryEpoch || !HasDocument) return result;
         if (!string.IsNullOrEmpty(result.Session)) RecoverySessionId = result.Session;
-        // A successful checkpoint is the engine's authoritative recovery-success
-        // signal; clear an obsolete failure immediately rather than waiting for
-        // the next document-info poll to confirm the same state.
-        RecoveryError = null;
         return result;
     }
 
@@ -1179,7 +1179,7 @@ public sealed class DocumentViewModel : ObservableObject
         string? session = RecoverySessionId;
         if (session == null) return;
         int handle = _handle;
-        int epoch = _recoveryEpoch;
+        int epoch = ++_recoveryEpoch;
         try
         {
             await _engine.RecoveryDiscardAsync(session);
@@ -1187,6 +1187,7 @@ public sealed class DocumentViewModel : ObservableObject
             {
                 RecoverySessionId = null;
                 RecoveredFrom = null;
+                RecoveryError = null;
             }
         }
         catch (Exception exception)

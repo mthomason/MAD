@@ -15,9 +15,9 @@ namespace Mad.Designer.Windows.Tests;
 
 /// <summary>The document toolbar's restrained status presentation: the document-type pill
 /// stays, ordinary autosave preference state lives in the File menu, result state is quiet
-/// contextual text with no closed-document fallback, and actionable failures surface an
-/// accessible inline alert only when they exist. The runtime checks drive the actual XAML
-/// bindings and visibility on an STA thread against the source-built engine.</summary>
+/// contextual text with no closed-document fallback, and paused automatic saving or recovery
+/// failures get full-width alert bars with accessible properties.  The runtime checks drive
+/// the actual XAML bindings and visibility on an STA thread against the source-built engine.</summary>
 [Collection("Engine")]
 public sealed class DocumentStatusPresentationTests : IDisposable
 {
@@ -108,7 +108,7 @@ public sealed class DocumentStatusPresentationTests : IDisposable
     }
 
     [Fact]
-    public void MainWindow_ShowsActionableSaveAndRecoveryAlertsOnlyForRealFailures()
+    public void MainWindow_BindsPausedSaveAndRecoveryAlertBars()
     {
         XElement saveAlert = Named(Window, "AutomaticSaveAlertBar");
         Assert.Equal(P + "Border", saveAlert.Name);
@@ -201,8 +201,10 @@ public sealed class DocumentStatusPresentationTests : IDisposable
         Assert.True(await viewModel.RefreshAsync(), viewModel.ErrorText);
         Assert.True(viewModel.HasSessionResult);
         Assert.False(viewModel.IsPublished);
+        Assert.False(viewModel.IsResultStale);
         Assert.Contains(Localizer.Get("Document.State.Dirty"), viewModel.ResultStateText);
         Assert.Contains(Localizer.Get("Document.State.Preview"), viewModel.ResultStateText);
+        Assert.DoesNotContain(Localizer.Get("Document.State.Stale"), viewModel.ResultStateText);
         Assert.DoesNotContain(Localizer.Get("Document.State.Published"), viewModel.ResultStateText);
 
         await viewModel.DiscardRecoveryAsync();
@@ -300,6 +302,23 @@ public sealed class DocumentStatusPresentationTests : IDisposable
                         Assert.False(viewModel.Document.IsDirty);
                         Assert.Equal(Visibility.Collapsed, state.Visibility);
                         Assert.Equal(Visibility.Visible, typeBadge.Visibility);
+
+                        // A failed open while a document is already open must keep
+                        // the prior document and recent list, and surface the failure.
+                        string preservedName = viewModel.Document.FileName;
+                        int recentBefore = viewModel.RecentFiles.Count;
+                        Assert.False(await viewModel.OpenPathAsync(
+                            Path.Combine(_workRoot, "missing-next-report.mad")));
+                        window.UpdateLayout();
+                        Assert.True(viewModel.Document.HasDocument);
+                        Assert.Equal(preservedName, viewModel.Document.FileName);
+                        Assert.Equal(recentBefore, viewModel.RecentFiles.Count);
+                        Assert.True(viewModel.Document.HasError);
+                        TextBlock failedOpenError = FindDescendants<TextBlock>(window).Single(t =>
+                            t.GetBindingExpression(TextBlock.TextProperty)?.ParentBinding.Path.Path ==
+                            "Document.ErrorText");
+                        Assert.True(failedOpenError.IsVisible);
+                        Assert.False(string.IsNullOrWhiteSpace(failedOpenError.Text));
                     }
                     finally
                     {
@@ -389,9 +408,33 @@ public sealed class DocumentStatusPresentationTests : IDisposable
                             AutomationProperties.GetItemStatus(menuSave));
                         Assert.Equal(reason.Text, AutomationProperties.GetHelpText(menuSave));
 
-                        // Stop the test engine: the next live-state poll is a genuine
-                        // failure the alert bar must show in full, not hide or truncate.
+                        // Turning the preference off collapses the paused alert and
+                        // returns the same error to the toolbar; turning it back on
+                        // restores the alert and suppresses only the duplicate line.
+                        enabled = false;
+                        viewModel.NotifyAutomaticSavePreferenceChanged();
+                        window.UpdateLayout();
+                        Assert.Equal(Visibility.Collapsed, saveAlert.Visibility);
+                        Assert.True(toolbarError.IsVisible);
+                        Assert.False(string.IsNullOrWhiteSpace(toolbarError.Text));
+                        Assert.Equal(Localizer.Get("Document.AutoSave.Off"),
+                            AutomationProperties.GetItemStatus(menuSave));
+                        enabled = true;
+                        viewModel.NotifyAutomaticSavePreferenceChanged();
+                        window.UpdateLayout();
+                        Assert.Equal(Visibility.Visible, saveAlert.Visibility);
+                        Assert.False(toolbarError.IsVisible);
+
+                        // Stop the test engine: an unrelated failed manual save must
+                        // remain visible while the old pause alert still shows, and the
+                        // next live-state poll is a recovery failure shown in full.
                         await engine.ShutdownAsync();
+                        await viewModel.Document.SaveAsync();
+                        window.UpdateLayout();
+                        Assert.True(toolbarError.IsVisible);
+                        Assert.False(string.IsNullOrWhiteSpace(toolbarError.Text));
+                        Assert.NotEqual(reason.Text, toolbarError.Text);
+                        Assert.Equal(Visibility.Visible, saveAlert.Visibility);
                         await viewModel.Document.RefreshStateAsync();
                         window.UpdateLayout();
                         var recoveryAlert = (Border)window.FindName("RecoveryAlertBar")!;
@@ -477,7 +520,11 @@ public sealed class DocumentStatusPresentationTests : IDisposable
                     Directory.CreateDirectory(blocker);
                     try
                     {
-                        await Assert.ThrowsAnyAsync<Exception>(() => doc.CheckpointAsync());
+                        Mad.Client.MadEngineException firstFailure =
+                            await Assert.ThrowsAsync<Mad.Client.MadEngineException>(
+                                () => doc.CheckpointAsync());
+                        Assert.Contains("checkpoint revision", firstFailure.Message,
+                            StringComparison.OrdinalIgnoreCase);
                         await doc.RefreshStateAsync();
                         Assert.True(doc.HasRecoveryError);
                         Assert.False(string.IsNullOrEmpty(doc.RecoveryError));
@@ -488,7 +535,11 @@ public sealed class DocumentStatusPresentationTests : IDisposable
 
                         // Another unsuccessful checkpoint while the blocker remains
                         // must not clear the unresolved recovery error.
-                        await Assert.ThrowsAnyAsync<Exception>(() => doc.CheckpointAsync());
+                        Mad.Client.MadEngineException secondFailure =
+                            await Assert.ThrowsAsync<Mad.Client.MadEngineException>(
+                                () => doc.CheckpointAsync());
+                        Assert.Contains("checkpoint revision", secondFailure.Message,
+                            StringComparison.OrdinalIgnoreCase);
                         await doc.RefreshStateAsync();
                         Assert.True(doc.HasRecoveryError);
                         window.UpdateLayout();
@@ -504,8 +555,11 @@ public sealed class DocumentStatusPresentationTests : IDisposable
                     Assert.False(second!.Unchanged);
                     Assert.NotEqual(first.Checkpoint, second.Checkpoint);
                     Assert.True(File.Exists(second.Checkpoint));
-                    // The engine's document-info must have cleared the obsolete error;
-                    // refreshing re-applies that authoritative snapshot to the alert.
+                    // The obstacle is gone, but the client keeps the last known error
+                    // until the engine's document-info reports the corrected state.
+                    Assert.True(doc.HasRecoveryError);
+                    window.UpdateLayout();
+                    Assert.Equal(Visibility.Visible, alert.Visibility);
                     await doc.RefreshStateAsync();
                     Assert.False(doc.HasRecoveryError);
                     Assert.Equal("", doc.RecoveryStatusText);

@@ -2789,14 +2789,14 @@ static void MADCLIServeRecoveryCheckpoint(NSDictionary *params, NSMutableDiction
 	// current even while the definition remains unsaved (dirty).
 	if (entry.recoverySession.checkpointURL != nil &&
 		revision == entry.recoveryCheckpointRevision) {
-		// An idle editor keeps its lease current even when there is no new
-		// revision to write, so another client never reads it as abandoned.  A
-		// failed lease refresh is a recovery failure like any other; a successful
-		// refresh clears an obsolete error from an earlier failure.
+		// An idle editor refreshes the session lease and metadata even when there
+		// is no new revision to write, so another client never reads it as
+		// abandoned.  A failed refresh is a recovery failure like any other; a
+		// successful refresh clears an obsolete error from an earlier failure.
 		NSError *touchError = nil;
 		if (![entry.recoveryStore touchSession: entry.recoverySession error: &touchError]) {
 			entry.recoveryError = touchError.localizedDescription ?:
-				@"The recovery session lease could not be renewed.";
+				@"The recovery session could not be refreshed.";
 			MADCLIServeWriteError(requestID, MADCLIExitDatabaseUnreachable,
 								  entry.recoveryError);
 			return;
@@ -2807,14 +2807,33 @@ static void MADCLIServeRecoveryCheckpoint(NSDictionary *params, NSMutableDiction
 											 @"revision": @(revision) });
 		return;
 	}
+	NSUInteger previousSequence = entry.recoverySession.sequence;
+	NSString *previousCheckpointPath = entry.recoverySession.checkpointURL.path;
 	NSError *error = nil;
 	if (![entry.recoveryStore checkpointDocument: (id<MADRecoveryWritableDocument>)document
 										 session: entry.recoverySession
 										revision: (NSInteger)revision
 										   dirty: dirty
 										   error: &error]) {
-		entry.recoveryError = error.localizedDescription ?:
-			@"The checkpoint could not be written.";
+		// The store commits the checkpoint archive and revision sidecar before
+		// publishing metadata and renewing the lease; a later publication failure
+		// returns NO after advancing the session.  Report that committed state
+		// explicitly and retain the covered revision so a retry takes the
+		// unchanged-refresh path instead of writing a duplicate checkpoint.
+		BOOL committed = entry.recoverySession.sequence != previousSequence ||
+			(entry.recoverySession.checkpointURL.path != nil &&
+			 ![entry.recoverySession.checkpointURL.path isEqualToString:
+				previousCheckpointPath ?: @""]);
+		if (committed) {
+			entry.recoveryCheckpointRevision = revision;
+			NSString *detail = error.localizedDescription ?: @"unknown error";
+			entry.recoveryError = [NSString stringWithFormat:
+				@"The checkpoint '%@' was committed, but its recovery metadata or lease could not be updated: %@",
+				entry.recoverySession.checkpointURL.lastPathComponent ?: @"checkpoint", detail];
+		} else {
+			entry.recoveryError = error.localizedDescription ?:
+				@"The checkpoint could not be written.";
+		}
 		MADCLIServeWriteError(requestID, MADCLIExitDatabaseUnreachable,
 							  entry.recoveryError);
 		return;
@@ -2882,6 +2901,9 @@ static void MADCLIServeRecoveryDiscard(NSDictionary *params, NSMutableDictionary
 	}
 	if ([entry.recoverySession.sessionID isEqualToString: sessionID]) {
 		entry.recoverySession = nil;
+		entry.recoveryError = nil;
+		entry.recoveryCheckpointRevision = 0;
+		entry.recoveredFromSessionID = nil;
 	}
 	MADCLIServeWriteResult(requestID, @{ @"discarded": @YES, @"session": sessionID });
 }
