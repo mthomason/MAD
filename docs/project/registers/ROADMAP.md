@@ -11,6 +11,21 @@ plan for the portable store, which is its own track (§4.2 / `TASKS.md` §9). Wo
 Written 2026-10-01 against `master` at `073bb2e24`; reordered the same day against `master` at
 `c6e5cab0f`, once the user settled what the core task is.
 
+> **Status note (2026-12-14):** This is a historical plan; it is kept for context
+> and is not current status or a task queue. Statements below that the `mad` CLI
+> does not ship, that plaintext `--credentials user:pass` may be accepted, or that
+> the unimplemented CLI surface is two verbs are superseded: the CLI is part of
+> the 0.8.0 release and current master, Stage 1/1.2 established the registry and
+> credential surface, and the narrow Stage 2 authoring profile (`check --for-save`,
+> `madql save|emit|apply`, `layout`, `compose`, `sources`, `labels`, `diff`) is
+> implemented on master (PR #111; public stable release remains 0.8.0). Current
+> docs are [`docs/developers/cli.md`](../../developers/cli.md) and
+> [`docs/developers/madql-spec.md`](../../developers/madql-spec.md); the Stage
+> records are [MAD_CLI_STAGE1.md](../design/MAD_CLI_STAGE1.md),
+> [MAD_CLI_STAGE1_2.md](../design/MAD_CLI_STAGE1_2.md), and
+> [CLI_STAGE2_ACCEPTANCE.md](CLI_STAGE2_ACCEPTANCE.md). The engineering queue is
+> `TASKS.md` and the defect register is `BUGS.md`.
+
 ---
 
 ## The core task
@@ -305,6 +320,11 @@ artifacts. One commit per item, with the matrix diff in the message as evidence.
 That settles `MAD_CLI.md` §8.1 — it is a developer tool — and with it several questions that
 were only hard because shipping was assumed: no signing, no notarisation, no installer, and
 `--credentials user:pass` may take a plaintext argument.
+
+> **Superseded (2026-12-14):** The CLI now runs on macOS, Linux and Windows and is
+> part of the 0.8.0 release; `--credentials user:pass` was removed in Stage 1.2
+> (passwords are never accepted in argv). See the status note at the top and
+> [`docs/developers/cli.md`](../../developers/cli.md).
 
 **Why it comes first anyway.** It is the only way to see the document with the app out of the
 way. `mad inspect` already reads the container and the store as raw SQLite — no Core Data, no

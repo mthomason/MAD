@@ -622,6 +622,8 @@ MADQL 程序提供查询。
 
 当找到 `libsecret-1` 时会编译 Linux 凭据适配器（`-DMAD_WITH_LIBSECRET=OFF` 构建无 libsecret 的形态并报告 `libsecret_absent`）。它在会话总线上探测 `org.freedesktop.secrets`，不会自动启动提供程序，并为每个操作设置截止时间；非交互读取绝不会解锁已锁定的集合，并报告稳定原因（`no_session_bus`、`provider_absent`、`store_locked`、`access_denied`、`cancelled`、`timeout`、`ambiguous_item`）。运行镜像包含 `libsecret-1-0`，但不包含桌面钥匙串守护程序。服务映射（`--credential-map` 加 `--credential-dir`，或 systemd 的 `CREDENTIALS_DIRECTORY`）读取操作者提供的机密信封，而 `--credentials-stdin`/`--password-stdin` 配合 `--expect-endpoint` 在没有会话总线时提供一次性凭据。`CLI/Tests/run-secret-service-tests.sh` 在带一次性 gnome-keyring 集合的私有 D-Bus 会话中驱动提供程序；`CLI/Tests/run-credential-offline-tests.sh` 覆盖没有总线的路径。`Linux/verify-cli.sh` 在现有的摘要、写出器和退出码检查之后，针对安装后的 `mad` 运行 Stage 1 进程套件（`CLI/Tests/run-cli-tests.sh`），并将 `MAD_CLI_MESSAGES` 设为安装后的目录。
 
+**当前状态（2026-12-14）。** 上文的 Phase F 决定是带日期的历史：CI 和已发布镜像现在都已存在。`.github/workflows/linux.yml` 在推送到 `master`、拉取请求和手动派发时运行 `Linux verification`；在推送到 `master` 时，其 `publish-image` 作业仅在 `Linux verification` 作业成功后运行，并调用可复用的 `.github/workflows/publish-image.yml`。该工作流为 `linux/amd64` 将 `ghcr.io/mthomason/mad` 发布为 `latest` 和提交 SHA 的前 8 个十六进制字符（如果 `master` 已越过已验证的提交，`require_tip` 会跳过运行）；拉取请求从不发布，也可手动 `workflow_dispatch` `publish-image.yml`，此时 `require_tip` 默认关闭。当前 `master` 分支还包含 Stage 2 CLI 编写接口面（`madql save|emit|apply`、`layout`、源码迁移、`labels`、`compose`、`diff`）；它尚未发布，最新稳定版本 v0.8.0（2026-11-28）早于 Stage 1 和 Stage 2。`Linux/verify-cli.sh` 现在运行 Stage 1 和 Stage 2 进程套件（`run-cli-tests.sh` 和 `run-authoring-tests.sh`）。
+
 ## 10. 留给用户的决策
 
 1. **JSON 导出形态**（`MAD_CLI.md` §8.3、`MAD_FUTURE.md` §10.5）——这是

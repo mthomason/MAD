@@ -11,14 +11,14 @@ Diese Seite erklärt, wie die GitHub Action `mad-action` und das Container-Image
 
 Ein Satellit ist ein Repository außerhalb von `mthomason/MAD`, das etwas veröffentlicht, was aus MAD gebaut wird: heute die GitHub Action `mad-action`, daneben das Container-Image auf GHCR. Satelliten sind **Veröffentlichungsziele, keine Forks**. MAD ist die Quelle der Wahrheit; ein Satellit wird aus einem Verzeichnis hier erzeugt, und über die Grenze wandern nur das veröffentlichte Artefakt und die Dateien unter `satellites/<name>/`.
 
-Das ist dasselbe Modell wie beim Image: `Linux/` ist die Quelle, `.github/workflows/publish-image.yml` veröffentlicht `ghcr.io/mthomason/mad` bei jedem Push auf `master`, und nichts kopiert den Quellcode der Engine irgendwohin sonst. Ein Nutzer der Action erhält eine neue Engine, weil der Image-Tag weitergeschoben wurde, nicht weil das Satelliten-Repository einen Commit erhalten hat.
+Das ist dasselbe Modell wie beim Image: `Linux/` ist die Quelle, und nichts kopiert den Quellcode der Engine irgendwohin sonst. Bei einem Push auf `master` führt `.github/workflows/linux.yml` seinen Job `publish-image` nur aus, nachdem der Job `Linux verification` erfolgreich war; dieser Job ruft den wiederverwendbaren Workflow `.github/workflows/publish-image.yml` auf, der `latest` und den kurzen SHA des Commits (die ersten 8 Hex-Zeichen) für `linux/amd64` veröffentlicht und überspringt, wenn `master` fortgeschritten ist (`require_tip`). Pull Requests veröffentlichen nie. Ein manueller `workflow_dispatch` von `linux.yml` führt nur die Verifikation aus; eine Veröffentlichung von Hand erfolgt über einen `workflow_dispatch` des wiederverwendbaren `publish-image.yml`, dessen Option `require_tip` standardmäßig false ist (true überspringt, wenn der Commit nicht mehr die Spitze von `master` ist). Ein Nutzer der Action erhält eine neue Engine, weil der Image-Tag weitergeschoben wurde, nicht weil das Satelliten-Repository einen Commit erhalten hat.
 
 ## Register
 
 | Satellit | Quelle | Veröffentlicht durch | Verweise | Versions-Tag |
 |---|---|---|---|---|
 | [mthomason/mad-action](https://github.com/mthomason/mad-action) | `satellites/mad-action/` | `.github/workflows/publish-mad-action.yml` | `ghcr.io/mthomason/mad:latest` | `v1` (wandernd; `satellites/mad-action/VERSION`) |
-| `ghcr.io/mthomason/mad` (Image, kein Repository) | `Linux/` | `.github/workflows/publish-image.yml` | — | `latest`, `<short-sha>` |
+| `ghcr.io/mthomason/mad` (Image, kein Repository) | `Linux/` | `.github/workflows/linux.yml` → `.github/workflows/publish-image.yml` | — | `latest`, `<short-sha>` |
 
 `mthomason/mad-action` wird erzeugt. Bearbeiten Sie es nicht direkt: eine Änderung geht in `satellites/mad-action/` hier, durch das normale PR-Gate, und der Veröffentlichungs-Workflow trägt sie hinüber. Issues und Pull Requests für die Action gehören in `mthomason/MAD`.
 
@@ -26,7 +26,7 @@ Das ist dasselbe Modell wie beim Image: `Linux/` ist die Quelle, `.github/workfl
 
 | Änderung in MAD | Aktualisierung des Satelliten |
 |---|---|
-| Engine- oder App-Code | Keine — der nächste Master-Push veröffentlicht `:latest` neu, und die Action führt es aus |
+| Engine- oder App-Code | Keine — der nächste Master-Push, der `Linux verification` besteht, veröffentlicht `:latest` neu, und die Action führt es aus |
 | Dokumentation | Keine — die README der Action verweist auf MAD |
 | CLI-Verben, Flags, Eingabe von Zugangsdaten oder Exportformate | `satellites/mad-action/action.yml`, `README.md`, wenn sich die Eingabezuordnung oder die Dokumentation ändert |
 | Image-Name oder Tag-Richtlinie | `satellites/mad-action/action.yml`, `README.md`, die Workflows |

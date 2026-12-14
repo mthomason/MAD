@@ -7,7 +7,7 @@ lang: zh-CN
 
 # `mad`——MAD Designer 命令行界面
 
-本页介绍已发布的 Stage 2 `mad` 命令行工具：引擎的嵌入接口，也是无需应用即可查询数据库、编写或编辑 `.mad` 文档或试用报表的最快方式。如果你对容器和存储还不熟悉，请先阅读格式规范。
+本页介绍当前 `master` 分支上的 Stage 2 `mad` 命令行工具（尚未进入带标签的发布版本；最新发布版本 v0.8.0 早于它）：引擎的嵌入接口，也是无需应用即可查询数据库、编写或编辑 `.mad` 文档或试用报表的最快方式。如果你对容器和存储还不熟悉，请先阅读格式规范。
 
 同一个 `CLI/Source` 源码树构建原生 macOS 二进制（`./Mac/build.sh --cli`）、Linux 运行时镜像和 Windows `mad.exe`。数据路径——打开文档、运行查询、填充缓存、渲染报表——几乎完全摆脱了 UIKit，这正是 CLI 具备可移植性的原因。该二进制也捆绑在 `MAD Designer.app/Contents/MacOS/mad` 中。
 
@@ -15,7 +15,7 @@ lang: zh-CN
 
 ## 1. 范围
 
-**Stage 2 已发布。** 一个二进制文件 `mad`，带有一个由注册表支持的命令接口：
+**`master` 上的 Stage 2。** 一个二进制文件 `mad`，带有一个由注册表支持的命令接口：
 
 - 发现与自动化：`help`、`version`、`capabilities`、`contract`、`completion`、`doctor`、`formats list|show`、`locales list`；
 - 独立 MADQL：`run`（`madql run`）、`check`（`madql check`）、`plan`（`madql plan`）、`sources list|show|test|schema`，以及离线 `demo`；
@@ -27,7 +27,7 @@ lang: zh-CN
 
 **刻意推迟。** 作业与投递（`job check|run|status|retry`）、交互式 `shell` 以及 `mcp` 属于 Stage 3。它们尚未实现，也不会被 `capabilities` 或 `contract` 公布。
 
-**仍然发布。** `mad serve` 保留其换行分隔的 JSON 协议，这是 Windows 外壳使用的机器契约（见 §3.9）。它不属于基于注册表的接口面，因此没有 `capabilities` 条目或 `contract` 架构。
+**也属于注册表。** `mad serve` 保留其换行分隔的 JSON 协议，这是 Windows 外壳使用的机器契约（见 §3.9）。它是普通的注册表命令（效果 `session`），因此 `help`、`capabilities`、`contract` 和 `completion` 都包含它；`contract serve` 的成功架构是协议描述符（`x-envelope: false`），而不是命令封装，因为协议拥有标准输出；`serve --json` 会在读取任何请求之前作为用法错误失败。
 
 ---
 
@@ -122,7 +122,7 @@ $ mad run balance.madql --format csv --out balance.csv
 
 `check PROGRAM` 执行语法、符号、引用和输出检查，以及在提供绑定或 `--against` 时的绑定检查。`plan PROGRAM` 打印执行阶段和生成的源 SQL，不读取行。两者都接受 `--live`，它会读取已授权的目录元数据以检查物理字段和类型；除非给出 `--live`，否则两者都不连接。
 
-不支持的 Stage 1 选项会失败，而不是做某种近似：`--for-save` 是 Stage 2 的保存检查，`--snapshot` 未实现，而 `--param`/`--params` 会被拒绝，因为 MADQL 1 没有声明的参数槽位。每一项都是 `E_UNSUPPORTED`，退出状态为 6。
+`check` 还接受 `--for-save` 和可重复的 `--snapshot FILE`（用于离线检查的已捕获目录快照）；两者都需要显式的 `--bindings FILE`，并且 `--snapshot` 与 `--live` 互斥。使用快照时，`--for-save` 会报告 `saveable` 和 `saveDiagnostics`，当程序无法被精确保存时以 `E_UNREPRESENTABLE`（退出状态 6）失败。参数仍不受支持：由于 MADQL 1 没有声明的参数槽位，`--param` 和 `--params` 会被拒绝，返回 `E_UNSUPPORTED` 和退出状态 6。
 
 资源限制是 `--timeout-ms`、`--max-rows`、`--max-bytes` 和 `--max-temp-bytes`；越过其中一项会取消读取并失败，不返回成功记录。`capabilities` 报告构建的默认值。`--limit` 和 `--offset` 对返回的行分页，`--columns` 选择输出键并排序。对于 CSV、JSON 和 NDJSON 数据格式，偏移量需要根查询中有显式的 `ORDER BY`；要在每种格式中获得稳定的分页，请使用它。
 
@@ -344,7 +344,7 @@ $ mad diff before.mad after.mad --scope all --exit-code
 ```
 
 - `create` 写入空文档，或从实时数据源捕获架构的文档；`--empty` 跳过快照捕获。
-- `madql save` 将已检查的 MADQL 程序降为带查询图、架构、分区和表格布局的文档。`madql emit` 为可编辑文档写出规范程序；`madql apply` 在保留布局、字段身份和无关编辑的前提下替换筛选和排序；对表、别名、连接或输出绑定的更改会以 `E_UNSUPPORTED` 拒绝。
+- `madql save` 将已检查的 MADQL 程序降为带查询图、架构、分区和表格布局的文档。`madql emit` 为可编辑文档写出规范程序；`madql apply` 将已检查程序应用到现有查询图，并写出保留布局、字段身份和无关编辑的新文档：它替换筛选谓词和排序。编辑配置之外的程序会以 `E_UNREPRESENTABLE` 拒绝，结构性更改（叶子的表、别名、连接、字段或输出键，或组合查询的输入、连接或输出绑定）会以 `E_UNSUPPORTED` 拒绝，未知的查询或字段引用会以 `E_BINDING` 拒绝，均在写出任何输出之前。
 - `layout emit|init` 写出带版本的布局模型；`layout check` 根据文档验证模型；`layout apply` 替换布局；`layout verify` 遍历一次发布并报告越界或空元素；`layout kinds` 列出元素类型以及编写可编辑的类型；`layout preview` 将类型化合成行渲染为带标记的 HTML 预览，不连接数据源。
 - `sources capture` 将实时目录记录为带版本的快照；`sources compare` 写出可审核的更改计划；`sources check` 离线验证该计划；`sources apply` 在新文档中重新绑定已重命名的表和字段。
 - `labels extract` 以稳定的元素身份收集可翻译的静态标签文本和标签链接文本；`labels check` 验证翻译目录；`--strict` 将缺失翻译视为错误。
@@ -501,7 +501,7 @@ PATH 上的 CLI、它链接的共享库、Sqlite3 样本数据库，以及位于
 		printf '%s' "$PASSWORD" | mad refresh /docs/MySQL.employees.mad \
 			--user root --password-stdin --expect-endpoint "$ENDPOINT_SHA256" --rows 50
 
-Stage 1 命令在同一镜像中运行：`mad demo`、`mad run --bindings`、
+Stage 1 和 Stage 2 命令在同一镜像中运行：`mad demo`、`mad run --bindings`、
 `mad check`、`mad plan`、`sources list`、`result` 以及 §3 的其余部分。运行时镜像带有
 链接 libsecret 的提供程序，但不包含桌面钥匙串守护程序：没有会话总线时 `--store user`
 报告 `no_session_bus`，而使用 `-DMAD_WITH_LIBSECRET=OFF` 构建时报告 `libsecret_absent`。
@@ -509,9 +509,14 @@ Stage 1 命令在同一镜像中运行：`mad demo`、`mad run --bindings`、
 
 该镜像已发布（2026-10-26，推翻了早先不发布的
 决定），名称为 `ghcr.io/mthomason/mad`，标签为 `latest` 和提交的短
-SHA，由 `.github/workflows/publish-image.yml` 在每次推送到 master 时推送
-（外加 `workflow_dispatch`）。已发布的标签是 **linux/amd64**，由
-CI 在 ubuntu-latest 上构建；Mac 本地的 `mad-cli:latest` 是 arm64，在
+SHA（前 8 个十六进制字符），发布发生在推送到 `master` 且其 `Linux
+verification` 运行成功之后：`.github/workflows/linux.yml` 仅在
+`Linux verification` 作业通过后才运行其 `publish-image` 作业，而该作业调用
+可复用的 `.github/workflows/publish-image.yml`。如果 `master` 已越过已验证的提交，
+发布会跳过（`require_tip`），因此 `:latest` 只会为已验证的顶端向前移动；拉取请求
+从不发布，也可手动 `workflow_dispatch` `publish-image.yml`，此时 `require_tip`
+默认关闭。已发布的标签是 **linux/amd64**，由
+CI 在 ubuntu-24.04 上构建；Mac 本地的 `mad-cli:latest` 是 arm64，在
 Apple silicon 上使用已发布标签需要 `--platform linux/amd64`（在
 模拟下运行；不加该标志拉取会失败并提示 `no matching manifest`）。
 通过已发布镜像执行同样的动词：
@@ -531,8 +536,8 @@ Application Support 目录解析其存储的数据库名，在镜像中该目录
 
 `Linux/build.sh --verify` 重建镜像并运行可重复检查：对 fixture 执行全部
 六个动词、每个格式的锁定摘要、`pdf` 的结构检查、写出器的字节
-和退出码，外加 Stage 1 进程套件（`CLI/Tests/run-cli-tests.sh`；
-`--live` 增加三个实时数据库）。
+和退出码，外加 Stage 1 和 Stage 2 进程套件（`CLI/Tests/run-cli-tests.sh` 和
+`CLI/Tests/run-authoring-tests.sh`；`--live` 增加三个实时数据库）。
 
 ---
 

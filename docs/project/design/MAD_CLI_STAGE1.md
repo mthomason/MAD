@@ -5,6 +5,19 @@
 `b27065abe` and engine 9.1. The intake documents are references, not repository
 content.
 
+> **Update (2026-12-14):** Historical Stage 1 architecture record. Stage 1 and
+> 1.2 have merged, and the narrow Stage 2 authoring profile (`check --for-save`,
+> `madql save|emit|apply`, `layout`, `compose`, `sources`, `labels`, `diff`) is
+> implemented on master via PR #111; the public stable release remains 0.8.0.
+> The Stage 1 boundary below (including the deferred list and "not advertised"
+> statements) is preserved as the Stage 1 scope; it is superseded where it says
+> those authoring commands are not implemented. See [public CLI
+> documentation](../../developers/cli.md), [Stage 1.2
+> record](MAD_CLI_STAGE1_2.md), and [Stage 2 acceptance
+> ledger](../registers/CLI_STAGE2_ACCEPTANCE.md). Hosted Windows CI and its
+> pinned engine asset were repaired by the 2026-12-14 maintenance update; the
+> platform note in §9 is historical.
+
 This record fixes the architecture and the Stage 1 boundary. It is the durable state
 for an engagement that spans several contexts. The requirement-by-requirement status
 lives in [`../registers/CLI_STAGE1_COVERAGE.md`](../registers/CLI_STAGE1_COVERAGE.md).
@@ -33,6 +46,13 @@ report-execution tool. It delivers:
 `diff`), jobs and delivery (`job`), the interactive `shell`, `mcp`, and report
 label translation (`labels`) belong to Stages 2 and 3. They are enumerated in the
 coverage record and are **not** advertised by `capabilities` or `contract`.
+
+> **Superseded (2026-12-14):** On master, `create`, `madql save|emit|apply`,
+> `layout`, `compose`, `sources capture|compare|check|apply`, `labels`, and
+> `diff` are implemented and advertised within the narrow editing profile;
+> `check --for-save` is implemented. `job`, `shell`, and `mcp` remain
+> unimplemented and unadvertised. See [public CLI
+> documentation](../../developers/cli.md) §3.10 and §3.12.
 
 ## 2. Layering
 
@@ -263,3 +283,9 @@ dependency testing.
 | Exporters | Byte/structural fixtures for all seven formats, plus a linked test eighth exporter discovered and invoked with no command edits |
 | Localization | Every catalogued message ID present in all six catalogs; placeholder parity; `--locale` matrix over help/errors/table; uncatalogued diagnostics remain invariant English |
 | Platforms | macOS native (run), Linux (CI `--test` and `--verify`), Windows native engine/CLI on the workstation; hosted Windows CI exercises the pinned release asset, not the source build |
+
+> **Platform note (2026-12-14):** The hosted Windows CI pinned-asset behavior
+> described in the row above is historical; Windows CI and its engine asset pin
+> were repaired by the 2026-12-14 maintenance update (see
+> `.github/workflows/windows.yml` and `docs/project/build/DEVELOPER.md`
+> §"The Windows engine asset"). Native Windows verification remains source-built.

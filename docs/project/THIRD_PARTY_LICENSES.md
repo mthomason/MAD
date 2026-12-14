@@ -614,7 +614,13 @@ lost:
 
 Published 2026-10-26 as `ghcr.io/mthomason/mad` (the `mad` CLI's Linux
 runtime, built by `.github/workflows/publish-image.yml`; `Linux/README.md`
-"The runtime image"). Distributing the image adds components the app does not
+"The runtime image"). Since 2026-11-29 publication is automatic: on a successful
+`master` push, the `publish-image` job in `.github/workflows/linux.yml` runs
+only after Linux verification succeeds and only if the commit is still the
+master tip, pushing `ghcr.io/mthomason/mad:latest` and `:<short-sha>` for
+`linux/amd64`. Manual `workflow_dispatch` of `.github/workflows/publish-image.yml`
+publishes the selected commit per its `require_tip` option (default `false`);
+pull requests never publish. Distributing the image adds components the app does not
 ship, so they are registered here rather than in §1's app table.
 
 | Component | Version | License | Where it is | What it requires |

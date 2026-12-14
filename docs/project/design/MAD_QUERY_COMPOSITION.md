@@ -5,6 +5,14 @@
 
 Baseline: [mthomason/MAD master at 2d87f220](https://github.com/mthomason/MAD/tree/2d87f220b972397a325a9d225df8b4ee9acb6d6d). Audited 2026-11-23 against `feat/query-composition` at `5dba230eb`, which already carries the versioning and build-identity work; the revisions below are what that audit and the SQLite spike changed.
 
+> **Historical status note (2026-12-14):** This is the implementation plan and
+> progress record for composition, which shipped in 0.8.0. The statements in §0
+> and the 2026-11-23 review checkpoint about the hosted Windows job fetching the
+> v0.7.0 engine asset are historical. Windows CI and its pinned engine asset were
+> repaired by the 2026-12-14 maintenance update; the current pin and workflow
+> instructions live in `.github/workflows/windows.yml` and
+> `docs/project/build/DEVELOPER.md` §"The Windows engine asset".
+
 ## Target behavior
 
 One .mad document contains source queries and one explicit report root. For example, a SQL Server query returns invoices, a PostgreSQL query returns payments, and the root joins their materialized tables in local SQLite. **Every node is a full report:** it has an editable definition, an output schema, its own layout, and its own Viewer/print/export. The root is the document's default report and default output; it is not the only node that can be designed or viewed. The .mad file contains the definitions, layouts, and connection references. Rows and page caches stay in companion storage, and credential secrets stay in the platform credential store or runtime inputs.

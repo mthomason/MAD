@@ -1395,7 +1395,13 @@ bundle's header search path.
 ## CLI
 
 ### `mad refresh` and `mad export` cannot carry per-source credentials for a composition
-- **Status:** Open (confirmed by inspection; no test yet)
+- **Status:** Superseded (2026-12-14) — historical legacy-CLI entry; pending archive review. This entry describes the pre-Stage-1 legacy CLI.
+  The legacy dispatcher and `--credentials` option were removed in Stage 1.2;
+  the registry CLI resolves credentials per source through bindings, profiles,
+  the user store, or a service map (`--credential-map`/`--credential-dir`), and
+  a one-use credential is refused for a multiple-source composition
+  (`CLI/Source/Credentials/MADCLICredentialSupport.m`). The original entry is
+  preserved below and is not an active CLI defect.
 - **Where:** `CLI/Source/MADCLIRefresh.m:19-29,55` and
   `CLI/Source/MADCLIExport.m:45-59` parse one `--credentials user:pass` and call
   `-refreshWithCredentials:error:`; that overload forwards to the source-map overload

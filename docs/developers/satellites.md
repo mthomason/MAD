@@ -15,10 +15,17 @@ source of truth; a satellite is generated from a directory here, and the only
 things that cross the boundary are the published artifact and the files under
 `satellites/<name>/`.
 
-This is the same model as the image: `Linux/` is the source,
-`.github/workflows/publish-image.yml` publishes `ghcr.io/mthomason/mad` on
-every push to `master`, and nothing copies the engine's source anywhere else.
-An action user gets a new engine because the image tag moved, not because the
+This is the same model as the image: `Linux/` is the source, and nothing
+copies the engine's source anywhere else. On a push to `master`,
+`.github/workflows/linux.yml` runs its `publish-image` job only after the
+`Linux verification` job succeeds; that job calls the reusable
+`.github/workflows/publish-image.yml`, which publishes `latest` and the
+commit's short SHA (the first 8 hex characters) for `linux/amd64` and skips if
+`master` has moved (`require_tip`). Pull requests never publish. A manual
+`workflow_dispatch` of `linux.yml` runs verification only; publication by hand
+is a `workflow_dispatch` of the reusable `publish-image.yml`, whose `require_tip`
+option defaults to false (true skips unless the commit is the master tip). An
+action user gets a new engine because the image tag moved, not because the
 satellite repository received a commit.
 
 ## Register
@@ -26,7 +33,7 @@ satellite repository received a commit.
 | Satellite | Source | Published by | References | Version tag |
 |---|---|---|---|---|
 | [mthomason/mad-action](https://github.com/mthomason/mad-action) | `satellites/mad-action/` | `.github/workflows/publish-mad-action.yml` | `ghcr.io/mthomason/mad:latest` | `v1` (moving; `satellites/mad-action/VERSION`) |
-| `ghcr.io/mthomason/mad` (image, not a repo) | `Linux/` | `.github/workflows/publish-image.yml` | — | `latest`, `<short-sha>` |
+| `ghcr.io/mthomason/mad` (image, not a repo) | `Linux/` | `.github/workflows/linux.yml` → `.github/workflows/publish-image.yml` | — | `latest`, `<short-sha>` |
 
 `mthomason/mad-action` is generated. Do not edit it directly: a change goes
 to `satellites/mad-action/` here, through the normal PR gate, and the publish
@@ -37,7 +44,7 @@ workflow carries it over. Issues and pull requests for the action belong in
 
 | Change in MAD | Satellite update |
 |---|---|
-| Engine or app code | None — the next master push republishes `:latest`, and the action runs it |
+| Engine or app code | None — the next master push that passes `Linux verification` republishes `:latest`, and the action runs it |
 | Docs | None — the action README links to MAD |
 | CLI verbs, flags, credential input, or export formats | `satellites/mad-action/action.yml`, `README.md` if the input mapping or docs change |
 | Image name or tag policy | `satellites/mad-action/action.yml`, `README.md`, the workflows |

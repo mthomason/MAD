@@ -7,7 +7,9 @@ lang: de-DE
 
 # Ihr erster Lauf mit der `mad`-Kommandozeile
 
-Dieses Tutorial führt die ausgelieferte Stage-1-Binärdatei `mad` von einem Build zu einer
+Dieses Tutorial verwendet die Stage-1-Oberfläche der Binärdatei `mad` auf dem aktuellen Branch `master`
+(auch die Stage-2-Verfassungsoberfläche ist auf `master` implementiert, aber unveröffentlicht; das jüngste
+stabile Release v0.8.0 liegt vor beiden) und führt von einem Build zu einer
 funktionierenden Abfrage, einem aktualisierten Bericht und einem gepinnten Export. Es
 verwendet die Offline-Demonstration für die Abfragehälfte und das eingecheckte Beispiel
 `Chinook-Standard.mad` für die Berichtshälfte; kein Datenbankserver ist erforderlich. Der
@@ -305,12 +307,13 @@ Sie es einmal aus. Ein zweiter Lauf scheitert an `--no-clobber`, statt das gepr�
 - [Die MADQL-Spezifikation](../developers/madql-spec.html) gibt die Grammatik und die
   lokale Vergleichs- und Aggregationssemantik.
 - [Der Entwurf der CLI-Schnittstelle](../developers/cli-spec.html) ist der zukünftige Vertrag
-  für die zurückgestellten Stufen: Layout, Komposition, Jobs, die Shell und MCP.
+  für die zurückgestellten Stage-3-Oberflächen: Jobs, die Shell und MCP.
 
-Stage 1 bearbeitet keine Dokumente, wendet keine Layouts an, komponiert keine Berichte,
-führt keine Jobs aus und speichert kein MADQL-Programm in ein `.mad`; das sind Stages 2 und
-3. Parameter (`--param`) werden zurückgewiesen. Verwaltete Netzwerkquellen verwenden
-standardmäßig `verify-full`, und jede Aktualisierung und jeder Export verwendet dieselbe
-verwaltete Richtlinie. Eine Aktualisierung nicht gespeicherter oder vorübergehend
-überschriebener Arbeit ist eine Sitzungsvorschau: Sie speichert das Dokument nicht und
-ersetzt sein veröffentlichtes Ergebnis nicht.
+Der aktuelle Branch `master` implementiert Stage 1 und die schmale Stage-2-Verfassung — `madql
+save`, `emit` und `apply`, `layout`, Quellenmigration, `labels`, `compose` und `diff` —, aber
+kein getaggtes Release enthält sie: Das jüngste stabile Release v0.8.0 liegt vor beiden Stages.
+Jobs, die interaktive Shell und MCP bleiben Stage 3. Parameter (`--param`) werden
+zurückgewiesen. Verwaltete Netzwerkquellen verwenden standardmäßig `verify-full`, und jede
+Aktualisierung und jeder Export verwendet dieselbe verwaltete Richtlinie. Eine Aktualisierung
+nicht gespeicherter oder vorübergehend überschriebener Arbeit ist eine Sitzungsvorschau: Sie
+speichert das Dokument nicht und ersetzt sein veröffentlichtes Ergebnis nicht.

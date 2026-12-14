@@ -5,21 +5,28 @@
 # MSYS2 at C:\msys64, NASM, Strawberry Perl, Meson, Python, Clang 20.1.8 and a
 # GNUstep built from source.  The engine is therefore built on the workstation
 # and packed as mad-windows-x64.zip — mad.exe, its GNUstep/ObjC/VC runtime
-# DLLs, and the Liberation fonts the PDF writer loads — and attached to the
-# v0.8.0 release.  This workflow downloads that asset and runs both .NET
-# suites against it.
+# DLLs, and the Liberation fonts the PDF writer loads — and attached to a
+# dedicated CI-only prerelease (the tag pinned below), not to a product
+# release.  The latest stable release remains v0.8.0.  This workflow downloads
+# that CI asset and runs both .NET suites against it.
 #
 # The tag and the SHA-256 are pinned on purpose: a run is reproducible against
-# one engine build, and a replaced or stale asset fails the download step
-# rather than being silently used.  Both move together when a release carries
-# a new engine; the procedure is "The Windows engine asset" in
-# docs/project/build/DEVELOPER.md.  The capability gate below fails the job
-# when the pinned asset predates the protocol the app calls, so a stale engine
-# cannot turn this check green.
+# one engine build; a replaced asset fails the checksum at the download step,
+# and an incompatible or stale asset fails the compatibility gate before any
+# suite runs.  Both move together when the engine contract or the package
+# changes; the procedure is "The Windows engine asset" in
+# docs/project/build/DEVELOPER.md.  The compatibility gate below drives the
+# engine's actual `mad.exe serve` interface, compares its protocol with
+# Versions.yml's serve_protocol_version, and requires the composition and
+# recovery capabilities before any .NET suite runs.  An incompatible asset
+# therefore fails early with an actionable diagnostic.
 #
-# The bundle is a release asset, not the revision under test; the job warns on
-# the run when the asset's source commit differs from the checkout so a green
-# result is not mistaken for native verification of this branch's engine.
+# The bundle is a packaged engine, not the revision under test; the job warns
+# on the run when the asset's source commit differs from the checkout so a
+# green result is not mistaken for native verification of this branch's
+# engine sources.  A green hosted run verifies the .NET client and WPF app
+# against the pinned packaged engine; native Windows engine verification is
+# the workstation source build described in docs/developers/build/windows.md.
 #
 # The bundle is extracted to Windows/Engine/build, the path MadPathResolver and
 # MadPathResolverTests expect, and the DLLs sit beside mad.exe, so no GNUstep
@@ -57,10 +64,11 @@ jobs:
     timeout-minutes: 45
 
     env:
-      # The engine asset pin.  Both values move together when a release carries a
-      # new engine; see docs/project/build/DEVELOPER.md, "The Windows engine asset".
-      MAD_ENGINE_TAG: v0.8.0
-      MAD_ENGINE_SHA256: 07aee54851c475c436741a90c993c91446159a0b6bee6f1d56ea9f7f7a8ea29a
+      # The CI-only Windows engine asset pin.  Both values move together when
+      # the engine contract or package changes; see
+      # docs/project/build/DEVELOPER.md, "The Windows engine asset".
+      MAD_ENGINE_TAG: ci-windows-engine-c24a3114
+      MAD_ENGINE_SHA256: e4fcbc4f8a1d9cad33ab403bb41cca51c8c4e3be47fc017c8cd3e31b3ff0a3d7
 
     steps:
       - uses: actions/checkout@v7
@@ -103,32 +111,265 @@ jobs:
           & 'Windows/Engine/build/mad.exe' inspect 'CLI/Fixtures/London.portable.mad'
           if ($LASTEXITCODE -ne 0) { throw "mad.exe inspect exited $LASTEXITCODE" }
 
-      # The pinned asset must be an engine this branch can drive.  The v0.7.0
-      # asset predates the composition protocol -- it cannot answer
-      # `version --json` or `engine-info`, and the composition acceptance tests
-      # fail with "unknown method".  The pinned v0.8.0 asset advertises
-      # query-composition; an asset that does not is a stale download and must
-      # fail here, not be skipped downstream.
+      # The pinned asset must answer the protocol this branch's client speaks.
+      # Check it through the real serve interface using the protocol declared
+      # in Versions.yml (no duplicated protocol literal), and require the
+      # composition and recovery methods the client calls.  A protocol-1
+      # release asset fails here with an actionable message instead of a
+      # cascade of "unknown method" failures in the suites.
       - name: Verify the engine matches this branch
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
-          $json = & 'Windows/Engine/build/mad.exe' version --json
-          if ($LASTEXITCODE -ne 0) {
-            throw "mad.exe version --json exited $LASTEXITCODE; the pinned engine predates the version protocol"
+          Set-StrictMode -Version Latest
+
+          $engineExe = 'Windows/Engine/build/mad.exe'
+          $protocolLine = Get-Content -LiteralPath 'Versions.yml' |
+            Where-Object { $_ -match '^\s*serve_protocol_version\s*:' } |
+            Select-Object -First 1
+          if (-not $protocolLine) { throw 'Versions.yml has no serve_protocol_version entry' }
+          $protocolValue = ($protocolLine -split ':', 2)[1].Split('#', 2)[0].Trim().Trim('"')
+          $expectedProtocol = 0
+          if (-not [int]::TryParse($protocolValue, [ref]$expectedProtocol)) {
+            throw "Versions.yml serve_protocol_version is not an integer: '$protocolValue'"
           }
-          $info = $json | ConvertFrom-Json
-          if ($info.capabilities -notcontains 'query-composition') {
-            throw "the downloaded engine (source $($info.sourceCommitShort)) does not advertise query-composition; the engine asset is stale"
+          $requiredCapabilities = @(
+            'engine-info',
+            'query-composition',
+            'node-result',
+            'recovery-list',
+            'recovery-checkpoint',
+            'recovery-recover',
+            'recovery-adopt',
+            'recovery-discard'
+          )
+          $tagLabel = if ($env:MAD_ENGINE_TAG) { $env:MAD_ENGINE_TAG } else { '(unset tag)' }
+          $pinGuidance = "Update MAD_ENGINE_TAG and MAD_ENGINE_SHA256 together in .github/workflows/windows.yml to a compatible Windows engine asset built from this repository; see docs/project/build/DEVELOPER.md, 'The Windows engine asset'."
+          function New-AssetFailure([string]$Detail) {
+            return "The Windows engine asset '$tagLabel' $Detail. $pinGuidance"
           }
-          Write-Host "engine $($info.engineVersion) ($($info.engineRevision)), source $($info.sourceCommitShort)"
-          # This asset is a release build, not the revision under test.  Say so
+          function Get-PropValue($Object, [string]$Name) {
+            if ($null -eq $Object) { return $null }
+            $property = $Object.PSObject.Properties[$Name]
+            if ($null -eq $property) { return $null }
+            return $property.Value
+          }
+
+          $recoveryDir = Join-Path ([System.IO.Path]::GetTempPath()) ('mad-ci-engine-check-' + [guid]::NewGuid().ToString('N'))
+          New-Item -ItemType Directory -Path $recoveryDir | Out-Null
+          $previousRecoveryDir = $env:MAD_RECOVERY_DIR
+          $env:MAD_RECOVERY_DIR = $recoveryDir
+          $process = $null
+          $stdinError = $null
+          $stdout = ''
+          $stderr = ''
+          $exitCode = -1
+          try {
+            $requests = @(
+              '{"id":1,"method":"engine-info","params":{}}',
+              '{"id":2,"method":"recovery-list","params":{}}'
+            ) -join "`n"
+            $start = New-Object System.Diagnostics.ProcessStartInfo
+            $start.FileName = (Resolve-Path -LiteralPath $engineExe).Path
+            $start.Arguments = 'serve'
+            $start.WorkingDirectory = (Get-Location).Path
+            $start.UseShellExecute = $false
+            $start.RedirectStandardInput = $true
+            $start.RedirectStandardOutput = $true
+            $start.RedirectStandardError = $true
+            $start.CreateNoWindow = $true
+            try {
+              $process = [System.Diagnostics.Process]::Start($start)
+            } catch {
+              throw (New-AssetFailure "could not be started ($($_.Exception.Message)); verify the archive contents and runtime dependencies")
+            }
+            $stdoutTask = $process.StandardOutput.ReadToEndAsync()
+            $stderrTask = $process.StandardError.ReadToEndAsync()
+            try {
+              $process.StandardInput.Write($requests + "`n")
+              $process.StandardInput.Close()
+            } catch {
+              $stdinError = $_.Exception.Message
+            }
+            if (-not $process.WaitForExit(30000)) {
+              $killError = $null
+              try { $process.Kill($true) } catch { $killError = $_.Exception.Message }
+              $timeoutDetail = 'did not exit within 30 seconds while answering the serve protocol check'
+              if ($killError) { $timeoutDetail += " (could not terminate the process: $killError)" }
+              throw (New-AssetFailure $timeoutDetail)
+            }
+            try {
+              $stdout = $stdoutTask.GetAwaiter().GetResult()
+              $stderr = $stderrTask.GetAwaiter().GetResult()
+            } catch {
+              throw (New-AssetFailure "could not read the serve response ($($_.Exception.Message))")
+            }
+            $exitCode = $process.ExitCode
+          } finally {
+            if ($process -ne $null) { $process.Dispose() }
+            if ($null -eq $previousRecoveryDir) {
+              Remove-Item Env:MAD_RECOVERY_DIR -ErrorAction SilentlyContinue
+            } else {
+              $env:MAD_RECOVERY_DIR = $previousRecoveryDir
+            }
+            try {
+              Remove-Item -LiteralPath $recoveryDir -Recurse -Force -ErrorAction Stop
+            } catch {
+              Write-Warning "Could not remove temporary recovery directory '$recoveryDir': $($_.Exception.Message)"
+            }
+          }
+
+          $stderrText = ([string]$stderr).Trim()
+          if ($stdinError) {
+            $stderrText = ($stderrText + " (standard input error: $stdinError)").Trim()
+          }
+          if ($exitCode -ne 0) {
+            $stderrDetail = if ($stderrText) { "stderr: $stderrText" } else { 'no stderr output' }
+            throw (New-AssetFailure "could not answer the serve protocol check (exit $exitCode; $stderrDetail)")
+          }
+
+          $responses = @{}
+          foreach ($line in ($stdout -split "`r?`n")) {
+            if ([string]::IsNullOrWhiteSpace($line)) { continue }
+            try {
+              $message = ConvertFrom-Json -InputObject $line -ErrorAction Stop
+            } catch {
+              throw (New-AssetFailure "printed output that is not valid JSON ($($_.Exception.Message)): $line")
+            }
+            if ($null -eq $message -or $message -isnot [pscustomobject]) {
+              throw (New-AssetFailure "printed a non-object JSON value on the serve protocol: $line")
+            }
+            $messageId = Get-PropValue $message 'id'
+            if ($null -ne $messageId) { $responses[[string]$messageId] = $message }
+          }
+          if (-not $responses.ContainsKey('1')) {
+            $stderrDetail = if ($stderrText) { "stderr: $stderrText" } else { 'no stderr output' }
+            throw (New-AssetFailure "did not answer engine-info over mad.exe serve ($stderrDetail); the asset predates the protocol this client expects (protocol $expectedProtocol)")
+          }
+          $infoResponse = $responses['1']
+          $infoOkRaw = Get-PropValue $infoResponse 'ok'
+          if (-not ($infoOkRaw -is [bool] -and $infoOkRaw -eq $true)) {
+            $reason = 'unknown error'
+            $errObj = Get-PropValue $infoResponse 'error'
+            if ($null -ne $errObj) {
+              $errMessage = Get-PropValue $errObj 'message'
+              if ($errMessage -is [string] -and $errMessage) { $reason = $errMessage }
+              $errCode = Get-PropValue $errObj 'code'
+              if ($null -ne $errCode) { $reason = "code ${errCode}: $reason" }
+            }
+            throw (New-AssetFailure "failed engine-info over mad.exe serve ($reason)")
+          }
+          $info = Get-PropValue $infoResponse 'result'
+          if ($null -eq $info -or $info -isnot [pscustomobject]) {
+            throw (New-AssetFailure "returned a malformed engine-info result (missing or non-object 'result')")
+          }
+
+          $protocolRaw = Get-PropValue $info 'protocolVersion'
+          $actualProtocol = $null
+          $protocolIsInteger = $false
+          foreach ($integerType in @([byte], [sbyte], [int16], [uint16], [int32], [uint32], [int64], [uint64])) {
+            if ($null -ne $protocolRaw -and $protocolRaw -is $integerType) { $protocolIsInteger = $true; break }
+          }
+          if ($protocolIsInteger) {
+            try {
+              if ($protocolRaw -ge 0 -and $protocolRaw -le [int]::MaxValue) { $actualProtocol = [int]$protocolRaw }
+            } catch {
+              $actualProtocol = $null
+            }
+          }
+          $capabilityRaw = Get-PropValue $info 'capabilities'
+          $caps = @()
+          $capabilitiesMalformed = $true
+          if ($capabilityRaw -is [System.Array]) {
+            $capabilitiesMalformed = $false
+            foreach ($cap in $capabilityRaw) {
+              if ($cap -isnot [string]) { $capabilitiesMalformed = $true; break }
+              $caps += $cap
+            }
+          }
+          function Get-InfoString([string]$Name, [string]$Default) {
+            $value = Get-PropValue $info $Name
+            if ($value -is [string] -and $value.Length -gt 0) { return $value }
+            return $Default
+          }
+          $engineVersion = Get-InfoString 'engineVersion' 'unknown'
+          $engineRevision = Get-InfoString 'engineRevision' 'unknown'
+          $sourceCommitRaw = Get-PropValue $info 'sourceCommit'
+          $sourceCommit = if ($sourceCommitRaw -is [string]) { $sourceCommitRaw } else { '' }
+          $sourceShort = Get-InfoString 'sourceCommitShort' 'unknown'
+          $sourceDirtyRaw = Get-PropValue $info 'sourceDirty'
+          $engineLabel = "$engineVersion ($engineRevision), source $sourceShort"
+          $problems = @()
+          $runtimeProblems = @()
+          if ($null -eq $actualProtocol) {
+            $problems += "reports invalid protocolVersion (expected JSON integer $expectedProtocol)"
+          } elseif ($actualProtocol -ne $expectedProtocol) {
+            $problems += "reports serve protocol $actualProtocol but this branch's client expects protocol $expectedProtocol"
+          }
+          if ($capabilitiesMalformed) {
+            $problems += 'reports malformed capabilities (expected a JSON array of strings)'
+          } else {
+            $missing = @($requiredCapabilities | Where-Object { $caps -notcontains $_ })
+            if ($missing.Count -gt 0) {
+              $problems += "does not advertise required capabilities: $($missing -join ', ')"
+            }
+          }
+          if ($sourceDirtyRaw -isnot [bool]) {
+            $problems += 'reports no boolean sourceDirty (expected sourceDirty=false for a clean checkout)'
+          } elseif ($sourceDirtyRaw -eq $true) {
+            $problems += 'reports sourceDirty=true (a CI engine asset must be built from a clean checkout)'
+          }
+          if ([string]::IsNullOrWhiteSpace($sourceCommit)) {
+            $problems += 'reports no sourceCommit'
+          }
+          if (-not $responses.ContainsKey('2')) {
+            $problems += 'did not answer recovery-list'
+          } else {
+            $recovery = $responses['2']
+            $recoveryOkRaw = Get-PropValue $recovery 'ok'
+            if (-not ($recoveryOkRaw -is [bool] -and $recoveryOkRaw -eq $true)) {
+              $reason = 'unknown error'
+              $errorCode = $null
+              $errObj = Get-PropValue $recovery 'error'
+              if ($null -ne $errObj) {
+                $errMessage = Get-PropValue $errObj 'message'
+                if ($errMessage -is [string] -and $errMessage) { $reason = $errMessage }
+                $errorCode = Get-PropValue $errObj 'code'
+              }
+              $codeText = if ($null -ne $errorCode) { " (code $errorCode)" } else { '' }
+              $runtimeProblems += "recovery-list failed${codeText}: $($reason.TrimEnd('.'))"
+            } else {
+              $recoveryResult = Get-PropValue $recovery 'result'
+              $sessionsProperty = $null
+              if ($null -ne $recoveryResult -and $recoveryResult -is [pscustomobject]) {
+                $sessionsProperty = $recoveryResult.PSObject.Properties['sessions']
+              }
+              $hasSessions = $null -ne $sessionsProperty -and $sessionsProperty.Value -is [System.Array]
+              if (-not $hasSessions) { $problems += 'recovery-list returned no sessions array' }
+            }
+          }
+          if ($problems.Count -gt 0) {
+            $runtimeDetail = if ($runtimeProblems.Count -gt 0) { '; ' + ($runtimeProblems -join '; ') } else { '' }
+            throw (New-AssetFailure ("[engine $engineLabel] is incompatible with this branch's client: " + ($problems -join '; ') + $runtimeDetail))
+          }
+          if ($runtimeProblems.Count -gt 0) {
+            throw ("The Windows engine asset '$tagLabel' [engine $engineLabel] passed the protocol and capability checks but failed the recovery-list runtime check: " +
+              ($runtimeProblems -join '; ') + ". Check the runner's temporary directory permissions for MAD_RECOVERY_DIR and re-run; if the asset itself is faulty, $pinGuidance")
+          }
+          Write-Host "engine ${engineLabel}: serve protocol $actualProtocol verified; composition and recovery capabilities present"
+          # This asset is a packaged engine, not the revision under test.  Say so
           # on the run, so a green .NET check is never read as native
           # verification of this branch's engine sources.
-          if ($info.sourceCommit -and $env:GITHUB_SHA -and $info.sourceCommit -ne $env:GITHUB_SHA) {
-            $note = "The engine asset was built from $($info.sourceCommit), not the revision under test ($env:GITHUB_SHA). This job verifies the WPF client against the pinned asset; native Windows engine verification is the workstation handoff in docs/project/registers/CLI_STAGE1_WINDOWS_HANDOFF.md."
+          if ($sourceCommit -and $env:GITHUB_SHA -and $sourceCommit -ne $env:GITHUB_SHA) {
+            $note = "The engine asset was built from $sourceCommit, not the revision under test ($env:GITHUB_SHA). This job verifies the WPF client and client library against the pinned packaged engine; it is not native source verification of this commit. Native Windows engine verification is the workstation build described in docs/developers/build/windows.md."
             Write-Warning $note
-            Add-Content -Path $env:GITHUB_STEP_SUMMARY -Value "> **Engine asset:** $note"
+            if ($env:GITHUB_STEP_SUMMARY) {
+              try {
+                Add-Content -Path $env:GITHUB_STEP_SUMMARY -Value "> **Engine asset:** $note" -ErrorAction Stop
+              } catch {
+                Write-Warning "Could not write the step summary: $($_.Exception.Message)"
+              }
+            }
           }
 
       # The London and Music fixtures name a bare `chinook.sqlite3`.  The engine

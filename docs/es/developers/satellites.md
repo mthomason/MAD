@@ -16,10 +16,16 @@ fuente de verdad; un satélite se genera a partir de un directorio aquí, y lo �
 que cruza la frontera es el artefacto publicado y los archivos bajo
 `satellites/<name>/`.
 
-Este es el mismo modelo que el de la imagen: `Linux/` es la fuente,
-`.github/workflows/publish-image.yml` publica `ghcr.io/mthomason/mad` en
-cada push a `master`, y nada copia el código fuente del motor a ningún otro lado.
-Un usuario de la acción obtiene un motor nuevo porque la etiqueta de la imagen se movió, no porque el
+Este es el mismo modelo que el de la imagen: `Linux/` es la fuente, y nada copia el
+código fuente del motor a ningún otro lado. En un push a `master`,
+`.github/workflows/linux.yml` ejecuta su trabajo `publish-image` solo después de que el
+trabajo `Linux verification` tiene éxito; ese trabajo llama al flujo de trabajo reutilizable
+`.github/workflows/publish-image.yml`, que publica `latest` y el SHA corto del commit (los
+primeros 8 caracteres hexadecimales) para `linux/amd64` y se omite si `master` ha avanzado
+(`require_tip`). Los pull requests nunca publican. Un `workflow_dispatch` manual de `linux.yml` solo ejecuta
+la verificación; la publicación manual es un `workflow_dispatch` del flujo de trabajo reutilizable `publish-image.yml`,
+cuya opción `require_tip` está en falso de forma predeterminada (true omite la publicación si el commit ya no es la
+punta de `master`). Un usuario de la acción obtiene un motor nuevo porque la etiqueta de la imagen se movió, no porque el
 repositorio satélite recibiera un commit.
 
 ## Registro
@@ -27,7 +33,7 @@ repositorio satélite recibiera un commit.
 | Satélite | Fuente | Publicado por | Referencias | Etiqueta de versión |
 |---|---|---|---|---|
 | [mthomason/mad-action](https://github.com/mthomason/mad-action) | `satellites/mad-action/` | `.github/workflows/publish-mad-action.yml` | `ghcr.io/mthomason/mad:latest` | `v1` (móvil; `satellites/mad-action/VERSION`) |
-| `ghcr.io/mthomason/mad` (imagen, no un repo) | `Linux/` | `.github/workflows/publish-image.yml` | — | `latest`, `<short-sha>` |
+| `ghcr.io/mthomason/mad` (imagen, no un repo) | `Linux/` | `.github/workflows/linux.yml` → `.github/workflows/publish-image.yml` | — | `latest`, `<short-sha>` |
 
 `mthomason/mad-action` se genera. No lo edites directamente: un cambio va
 a `satellites/mad-action/` aquí, a través de la compuerta normal de PR, y el flujo de trabajo de publicación
@@ -38,7 +44,7 @@ lo traslada. Los issues y pull requests de la acción pertenecen a
 
 | Cambio en MAD | Actualización del satélite |
 |---|---|
-| Código del motor o de la aplicación | Ninguna — el siguiente push a master republica `:latest`, y la acción lo ejecuta |
+| Código del motor o de la aplicación | Ninguna — el siguiente push a master que supera `Linux verification` republica `:latest`, y la acción lo ejecuta |
 | Documentación | Ninguna — el README de la acción enlaza a MAD |
 | Verbos de la CLI, opciones, entrada de credenciales o formatos de exportación | `satellites/mad-action/action.yml`, `README.md` si cambian la asignación de entradas o la documentación |
 | Política de nombre o etiqueta de imagen | `satellites/mad-action/action.yml`, `README.md`, los flujos de trabajo |

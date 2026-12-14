@@ -7,7 +7,7 @@ lang: pt-BR
 
 # `mad` -- a Interface de Linha de Comando do MAD Designer
 
-Esta página descreve a ferramenta de linha de comando `mad` entregue na Etapa 2: a superfície de incorporação da engine, e a maneira mais rápida de consultar um banco de dados, criar ou editar um documento `.mad` ou exercitar um relatório sem o aplicativo. Leia primeiro a especificação do formato se o contêiner e o armazenamento forem novidades para você.
+Esta página descreve a ferramenta de linha de comando `mad` da Etapa 2 no branch `master` atual (ainda sem versão com tag; a versão mais recente, v0.8.0, é anterior): a superfície de incorporação da engine, e a maneira mais rápida de consultar um banco de dados, criar ou editar um documento `.mad` ou exercitar um relatório sem o aplicativo. Leia primeiro a especificação do formato se o contêiner e o armazenamento forem novidades para você.
 
 A mesma árvore `CLI/Source` compila um binário nativo para macOS (`./Mac/build.sh --cli`), a imagem de runtime do Linux e o `mad.exe` do Windows. O caminho de dados -- abrir o documento, executar a consulta, preencher o cache, renderizar o relatório -- está quase inteiramente livre de UIKit, e é isso que torna a CLI portátil. O binário também é incluído em `MAD Designer.app/Contents/MacOS/mad`.
 
@@ -15,7 +15,7 @@ A mesma árvore `CLI/Source` compila um binário nativo para macOS (`./Mac/build
 
 ## 1. Escopo
 
-**Entregue na Etapa 2.** Um único binário, `mad`, com uma superfície de comandos baseada em registro:
+**Etapa 2 em `master`.** Um único binário, `mad`, com uma superfície de comandos baseada em registro:
 
 - descoberta e automação: `help`, `version`, `capabilities`, `contract`, `completion`, `doctor`, `formats list|show`, `locales list`;
 - MADQL autônomo: `run` (`madql run`), `check` (`madql check`), `plan` (`madql plan`), `sources list|show|test|schema`, e o `demo` offline;
@@ -27,7 +27,7 @@ Os comandos são entradas de um único registro (`MADCLICommandRegistry`), e `he
 
 **Adiado, deliberadamente.** Jobs e entrega (`job check|run|status|retry`), o `shell` interativo e `mcp` pertencem à Etapa 3. Eles não estão implementados e não são anunciados por `capabilities` ou `contract`.
 
-**Ainda entregue.** O `mad serve` mantém seu protocolo JSON delimitado por linhas, que é o contrato de máquina que o shell do Windows usa (veja §3.9). Ele não faz parte da superfície baseada em registro, então não tem entrada em `capabilities` nem esquema em `contract`.
+**Também no registro.** O `mad serve` mantém seu protocolo JSON delimitado por linhas, que é o contrato de máquina que o shell do Windows usa (veja §3.9). Ele é um comando comum do registro (efeito `session`), então `help`, `capabilities`, `contract` e `completion` o incluem; o esquema de sucesso de `contract serve` é um descritor de protocolo (`x-envelope: false`) em vez de um envelope de comando porque o protocolo é dono da saída padrão, e `serve --json` é um erro de uso antes de qualquer requisição ser lida.
 
 ---
 
@@ -124,7 +124,7 @@ $ mad run balance.madql --format csv --out balance.csv
 
 `check PROGRAM` executa as verificações de gramática, símbolos, referências e saída, além das verificações de vinculação quando vinculações ou `--against` são fornecidos. `plan PROGRAM` imprime os estágios de execução e o SQL de origem gerado sem ler linhas. Ambos aceitam `--live`, que lê metadados de catálogo autorizados para verificar campos e tipos físicos; nenhum se conecta, a menos que `--live` seja fornecido.
 
-Opções não suportadas da Etapa 1 falham em vez de fazer algo aproximado: `--for-save` é uma verificação de gravação da Etapa 2, `--snapshot` não está implementado, e `--param`/`--params` são rejeitados porque o MADQL 1 não tem slots de parâmetro declarados. Cada um é `E_UNSUPPORTED` com status de saída 6.
+O `check` também aceita `--for-save` e `--snapshot FILE` repetível (um snapshot de catálogo capturado para uma verificação offline); ambos exigem um `--bindings FILE` explícito, e `--snapshot` é mutuamente exclusivo com `--live`. Com um snapshot, `--for-save` relata `saveable` e `saveDiagnostics` e falha com `E_UNREPRESENTABLE` (status de saída 6) quando o programa não pode ser salvo exatamente. Parâmetros continuam sem suporte: `--param` e `--params` são rejeitados porque o MADQL 1 não tem slots de parâmetro declarados, com `E_UNSUPPORTED` e status de saída 6.
 
 Os limites de recurso são `--timeout-ms`, `--max-rows`, `--max-bytes` e `--max-temp-bytes`; ultrapassar um deles cancela a leitura e falha sem retornar um registro de sucesso. `capabilities` relata os padrões da compilação. `--limit` e `--offset` paginam as linhas retornadas, e `--columns` seleciona e ordena as chaves de saída. Para os formatos de dados CSV, JSON e NDJSON, um offset precisa de um `ORDER BY` explícito na consulta raiz; use um para uma página estável em todos os formatos.
 
@@ -380,7 +380,7 @@ $ mad diff before.mad after.mad --scope all --exit-code
 ```
 
 - `create` grava um documento vazio, ou um cujo esquema é capturado de uma fonte ativa; `--empty` pula a captura.
-- `madql save` reduz um programa MADQL verificado a um documento com o grafo de consulta, esquema, seções e um layout de tabela. `madql emit` grava o programa canônico de um documento editável; `madql apply` substitui filtros e ordenação preservando o layout, as identidades dos campos e as edições não relacionadas; uma mudança de tabela, alias, junção ou vinculação de saída é recusada com `E_UNSUPPORTED`.
+- `madql save` reduz um programa MADQL verificado a um documento com o grafo de consulta, esquema, seções e um layout de tabela. `madql emit` grava o programa canônico de um documento editável; `madql apply` aplica um programa verificado ao grafo de consulta existente e grava um novo documento que preserva o layout, as identidades dos campos e as edições não relacionadas: substitui predicados e ordenação. Um programa fora do perfil de edição é recusado com `E_UNREPRESENTABLE`, uma mudança estrutural (tabela, alias, junções, campos ou chaves de saída de uma folha, ou entradas, junções ou vinculações de saída de uma consulta de composição) com `E_UNSUPPORTED`, e uma referência a consulta ou campo desconhecida com `E_BINDING`, antes de qualquer saída ser gravada.
 - `layout emit|init` grava o modelo de layout versionado; `layout check` valida um modelo contra o documento; `layout apply` substitui o layout; `layout verify` percorre uma publicação e relata elementos fora da página ou vazios; `layout kinds` lista os tipos de elemento e quais a criação pode editar; `layout preview` renderiza linhas sintéticas tipadas em uma prévia HTML marcada sem se conectar a uma fonte.
 - `sources capture` registra o catálogo ativo em um instantâneo versionado; `sources compare` grava um plano de alteração revisável; `sources check` valida o plano offline; `sources apply` vincula novamente tabelas e campos renomeados em um novo documento.
 - `labels extract` coleta texto de rótulos estáticos e de links de rótulo elegíveis, com identidades de elemento estáveis; `labels check` verifica um catálogo de tradução; `--strict` trata uma tradução ausente como erro.
@@ -541,7 +541,7 @@ conteúdo). Um documento é montado, não armazenado:
 		printf '%s' "$PASSWORD" | mad refresh /docs/MySQL.employees.mad \
 			--user root --password-stdin --expect-endpoint "$ENDPOINT_SHA256" --rows 50
 
-Os comandos da Etapa 1 executam na mesma imagem: `mad demo`, `mad run --bindings`,
+Os comandos da Etapa 1 e Etapa 2 executam na mesma imagem: `mad demo`, `mad run --bindings`,
 `mad check`, `mad plan`, `sources list`, `result`, e o resto da §3. A imagem de runtime
 carrega o provedor vinculado ao libsecret, mas nenhum daemon de chaveiro de desktop:
 `--store user` relata `no_session_bus` sem barramento de sessão, enquanto uma compilação com
@@ -549,10 +549,16 @@ carrega o provedor vinculado ao libsecret, mas nenhum daemon de chaveiro de desk
 credenciais com `--credential-map`/`--credential-dir` ou entrada de uso único sem barramento.
 
 A imagem é publicada (2026-10-26, revertendo a decisão anterior de não publicar)
-como `ghcr.io/mthomason/mad`, marcada com `latest` e o SHA curto do commit,
-enviada por `.github/workflows/publish-image.yml` em cada push para master
-(mais `workflow_dispatch`). As tags publicadas são **linux/amd64**, compiladas pela
-CI em ubuntu-latest; o `mad-cli:latest` local do Mac é arm64, e em
+como `ghcr.io/mthomason/mad`, marcada com `latest` e o SHA curto do commit (os primeiros
+8 caracteres hexadecimais), após um push para `master` cuja execução de `Linux
+verification` tem sucesso: `.github/workflows/linux.yml` executa seu job `publish-image`
+somente depois que o job `Linux verification` passa, e esse job chama o workflow
+reutilizável `.github/workflows/publish-image.yml`. A publicação é ignorada quando
+`master` avançou além do commit verificado (`require_tip`), então `:latest` só avança
+para uma ponta verificada; pull requests nunca publicam, e um `workflow_dispatch` manual
+de `publish-image.yml` fica disponível com `require_tip` desativado por padrão. As tags
+publicadas são **linux/amd64**, compiladas pela
+CI em ubuntu-24.04; o `mad-cli:latest` local do Mac é arm64, e em
 Apple silicon a tag publicada precisa de `--platform linux/amd64` (executar sob
 emulação; sem a flag, o pull falha com `no matching manifest`).
 Os mesmos verbos sobre a imagem publicada:
@@ -572,8 +578,8 @@ na imagem publicada obrigam ofertas de relink; a oferta escrita em
 
 `Linux/build.sh --verify` recompila a imagem e executa a verificação repetível: todos
 os seis verbos nos fixtures, o digest fixado de cada formato, a verificação estrutural do `pdf`, os
-bytes do gravador e os códigos de saída, mais a suíte de processos da Etapa 1
-(`CLI/Tests/run-cli-tests.sh`; `--live` adiciona os três bancos de dados ativos).
+bytes do gravador e os códigos de saída, mais as suítes de processos da Etapa 1 e da Etapa 2
+(`CLI/Tests/run-cli-tests.sh` e `CLI/Tests/run-authoring-tests.sh`; `--live` adiciona os três bancos de dados ativos).
 
 ---
 

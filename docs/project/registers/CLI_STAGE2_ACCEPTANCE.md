@@ -6,6 +6,26 @@ is PASS only for a subcheck actually executed on the named environment. An unexe
 required subcheck is BLOCKED, never inherited as a pass; a refusal that was proved is
 PASS even when the unsupported transformation itself remains open.
 
+> **Status update (2026-12-14):** PR #111 merged to master as `c24a3114e`; the
+> narrow Stage 2 authoring profile is implemented on master while the public
+> stable release remains 0.8.0. This ledger is preserved as the Stage 2
+> acceptance evidence. Later sections supersede earlier outcome tables where
+> they cover the same checks (for example, the Linux provider pass marked open
+> in the Stage 2.2 outcome table is executed in the Stage 2.4C/2.5 section, and
+> the latest limits are in §8.4). The pinned protocol-1 Windows CI statements
+> below are historical evidence, not current instructions: Windows CI and its
+> engine asset pin were repaired by the 2026-12-14 maintenance update (see
+> `.github/workflows/windows.yml` and `docs/project/build/DEVELOPER.md`
+> §"The Windows engine asset").
+
+> **CI maintenance update (2026-12-14):** Windows CI was restored with the CI-only
+> protocol-2 engine asset `ci-windows-engine-c24a3114`, built from clean commit
+> `c24a3114e08192dd17fe9800e45f9c5584ab4607` (engine 9.1 r5487). The new workflow
+> compatibility gate rejects the old protocol-1 v0.8.0 asset early with an
+> actionable diagnostic; the published package passed isolated `Mad.Client.Tests`
+> 25/25 and `Mad.Designer.Windows.Tests` 224/224. That is packaged-client
+> verification, not a rerun of the native source acceptance below.
+
 ## Baseline
 
 | Item | Value |
