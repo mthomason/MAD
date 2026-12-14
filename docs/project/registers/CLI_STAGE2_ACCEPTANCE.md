@@ -6,6 +6,18 @@ is PASS only for a subcheck actually executed on the named environment. An unexe
 required subcheck is BLOCKED, never inherited as a pass; a refusal that was proved is
 PASS even when the unsupported transformation itself remains open.
 
+> **Status update (2026-12-14):** PR #111 merged to master as `c24a3114e`; the
+> narrow Stage 2 authoring profile is implemented on master while the public
+> stable release remains 0.8.0. This ledger is preserved as the Stage 2
+> acceptance evidence. Later sections supersede earlier outcome tables where
+> they cover the same checks (for example, the Linux provider pass marked open
+> in the Stage 2.2 outcome table is executed in the Stage 2.4C/2.5 section, and
+> the latest limits are in §8.4). The pinned protocol-1 Windows CI statements
+> below are historical evidence, not current instructions: Windows CI and its
+> engine asset pin were repaired by the 2026-12-14 maintenance update (see
+> `.github/workflows/windows.yml` and `docs/project/build/DEVELOPER.md`
+> §"The Windows engine asset").
+
 ## Baseline
 
 | Item | Value |

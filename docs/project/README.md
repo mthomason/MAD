@@ -16,6 +16,12 @@ frozen snapshot and is not maintained against these files.
 * [TASKS.md](registers/TASKS.md) — the engineering task queue.
 * [TODO.md](registers/TODO.md) — the author's product wishlist.
 * [ROADMAP.md](registers/ROADMAP.md) — the order the tracks are picked up in.
+* [CLI_STAGE1_COVERAGE.md](registers/CLI_STAGE1_COVERAGE.md) — the historical
+  Stage 1 CLI coverage snapshot.
+* [CLI_STAGE1_WINDOWS_HANDOFF.md](registers/CLI_STAGE1_WINDOWS_HANDOFF.md) —
+  the historical Stage 1 Windows workstation handoff.
+* [CLI_STAGE2_ACCEPTANCE.md](registers/CLI_STAGE2_ACCEPTANCE.md) — the Stage 2
+  acceptance evidence and limits ledger.
 * [FUTURE_FEATURES.md](registers/FUTURE_FEATURES.md) — the indexed register of
   vision-required features.
 
@@ -35,6 +41,17 @@ gitignored local-only scratch; they are not in version control.
   migration plan.
 * [MAD_STORE_PHASE_C.md](design/MAD_STORE_PHASE_C.md) — the Phase C mechanism.
 * [MIGRATION_KICKOFF.md](design/MIGRATION_KICKOFF.md) — the migration handoff.
+* [MAD_CLI_STAGE1.md](design/MAD_CLI_STAGE1.md) — the Stage 1 CLI architecture
+  and historical boundary record.
+* [MAD_CLI_STAGE1_2.md](design/MAD_CLI_STAGE1_2.md) — the Stage 1.2 canonical
+  CLI interface and lifecycle record.
+* [MAD_DOCUMENT_LIFECYCLE.md](design/MAD_DOCUMENT_LIFECYCLE.md) — document,
+  working-session, recovery and publication boundaries.
+* [MAD_QUERY_COMPOSITION.md](design/MAD_QUERY_COMPOSITION.md) — the composition
+  implementation plan and progress record.
+* [MADQL_IMPLEMENTATION_MAP.md](design/MADQL_IMPLEMENTATION_MAP.md) — the
+  current experimental MADQL implementation map and invariants for the
+  forthcoming language redesign.
 
 ## Build
 

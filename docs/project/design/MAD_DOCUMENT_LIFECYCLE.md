@@ -4,6 +4,17 @@
 Internal; not published. This record describes boundaries and current
 guarantees; it does **not** introduce the complete recovery feature.
 
+> **Update (2026-12-14):** Recovery checkpoints described below as future or
+> proposed (§§1, 6 and 7) have since landed on master in Stage 2 (PR #111):
+> durable checkpoints, retention, exclusive ownership, adopt/discard and opt-in
+> automatic save are implemented for macOS/AppKit, Windows/WPF and `serve`, and
+> save promotion of an identity-equal complete preview is implemented; the
+> public stable release remains 0.8.0. See [the public CLI
+> documentation](../../developers/cli.md) §3.11 and [the Stage 2 acceptance
+> ledger](../registers/CLI_STAGE2_ACCEPTANCE.md). The original design text in
+> §§6–7 is preserved as historical design input; the current guarantees in
+> §§2–5 and 8 still apply.
+
 ---
 
 ## 1. The five things
@@ -140,6 +151,11 @@ endpoints, parameters, schema) is proven equal.
 
 ## 6. Recovery: proposed boundaries
 
+> **Historical design input (2026-12-14):** The recovery system now exists on
+> master; this proposal is retained as the design that led to it. Current
+> behavior and limits are in the public CLI documentation §3.11 and the Stage 2
+> acceptance ledger (see the update note at the top).
+
 The complete recovery system is deferred. The current model is compatible with
 it because it already provides stable session identities and a private working
 store. The proposed division is:
@@ -177,6 +193,10 @@ store. The proposed division is:
 | Recovery checkpoints | recoverable, bounded | application recovery store, never the original document |
 
 ## 7. Recovery invariants for the future implementation
+
+> **Historical design input (2026-12-14):** These invariants were implemented
+> in Stage 2 and are preserved as requirements; see the update note at the top,
+> public CLI documentation §3.11, and the Stage 2 acceptance ledger.
 
 The following are requirements on the recovery milestone, not implemented here:
 

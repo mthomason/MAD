@@ -13,6 +13,16 @@ available logon is an SSH network logon and `CredWriteW` answers
 interactive console session.  Hosted `Windows verification` still tests the
 pinned release asset, not this source revision.
 
+> **Historical record (2026-12-14):** Stage 1/1.2 have merged; this handoff is
+> preserved as evidence. Hosted `Windows verification` and its pinned engine
+> asset were repaired by the 2026-12-14 maintenance update (see
+> `.github/workflows/windows.yml` and `docs/project/build/DEVELOPER.md`
+> §"The Windows engine asset");
+> §7 below describes the Stage 1 hosted workflow and is not current
+> instructions. The Credential Manager lifecycle blocked in §4 was later
+> completed interactively in Stage 2 — see [the Stage 2 acceptance
+> ledger](CLI_STAGE2_ACCEPTANCE.md).
+
 **Branch:** `feat/cli-query-platform`
 **Integration point:** the final code and test revision tested here is
 `3b2bcc051` (the binary is `5c8b5bca7` plus the fixture-independent test
@@ -176,6 +186,11 @@ verification.  If a fix changes shared code, re-run `./Linux/build.sh` and the
 macOS CLI checks before pushing.
 
 ## 7. Hosted workflow today
+
+> **Historical (2026-12-14):** The hosted workflow and asset pin described in
+> this section were updated by the 2026-12-14 maintenance change; see the
+> update note at the top. Preserved
+> below as Stage 1 evidence.
 
 `.github/workflows/windows.yml` downloads `mad-windows-x64.zip` from the pinned
 `v0.8.0` release and tests the WPF client against it.  That is compatibility

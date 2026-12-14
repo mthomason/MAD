@@ -318,6 +318,24 @@ concept and a regression harness, not a release. See `ROADMAP.md` Track 3.
 is a developer instrument. That removes signing, notarisation and an installer from scope, and
 it means `--credentials user:pass` may take a plaintext argument.
 
+> **Update (2026-12-14) — superseded status.** Stage 1 and 1.2 landed after this
+> entry; the CLI is part of the 0.8.0 release and current master, and the narrow
+> Stage 2 authoring profile (`check --for-save`, `madql save|emit|apply`,
+> `layout`, `compose`, `sources`, `labels`, `diff`) is implemented on master
+> (PR #111; public stable release remains 0.8.0). Plaintext `--credentials
+> user:pass` was removed in Stage 1.2; passwords are never accepted in argv. The
+> Linux runtime image is published automatically by CI: on a successful `master`
+> push, the `publish-image` job in `.github/workflows/linux.yml` runs only after
+> Linux verification succeeds and only if the commit is still the master tip,
+> pushing `ghcr.io/mthomason/mad:latest` and `:<short-sha>` for `linux/amd64`;
+> manual `workflow_dispatch` of `.github/workflows/publish-image.yml` publishes
+> per its `require_tip` option (default false; §21.1).
+> `refresh --rows N` became a session preview that does not replace the
+> published cache (Stage 1.2). See [public CLI documentation](../../developers/cli.md),
+> [CLI Stage 1 architecture](../design/MAD_CLI_STAGE1.md),
+> [Stage 1.2 record](../design/MAD_CLI_STAGE1_2.md), and
+> [Stage 2 acceptance ledger](CLI_STAGE2_ACCEPTANCE.md).
+
 **Why it is the next thing.** It is the only way to read the document with the app out of the
 way. `mad inspect` reads the container and the store as raw SQLite — no Core Data, no UI — which
 is the reader `MAD_FORMAT.md` §7 asks a second platform to be able to write.
@@ -570,6 +588,11 @@ the app. The runtime image (Phase F, `Linux/Dockerfile`'s `runtime` stage) was
 built and run locally and not published (user decision, 2026-10-17); the GHCR
 publish prompt reversed that decision, and the image is published as
 `ghcr.io/mthomason/mad` (CI-built amd64, `.github/workflows/publish-image.yml`).
+Since 2026-11-29 the publish job runs inside `.github/workflows/linux.yml` only
+after Linux verification succeeds on a `master` push and only if the commit is
+still the master tip; it pushes `:latest` and `:<short-sha>` for `linux/amd64`,
+and manual `workflow_dispatch` of `.github/workflows/publish-image.yml`
+publishes per its `require_tip` option (§21.1).
 The obligation the flag named is now discharged: the relink offer in
 `ThirdParty/Licenses/README.md` names the image (GNUstep Base and the two
 statically linked LGPL libraries — mariadb and freetds — with the public pins
@@ -1171,6 +1194,14 @@ Open items carried out of prompt 3: the CI badge placeholder in `README.md`
 to update if the default branch is renamed, and the runtime image's registry
 publication (README says it is built locally for now).
 
+> **Update (2026-12-14):** The registry-publication item is closed: on a
+> successful `master` push, the Linux verification workflow's `publish-image`
+> job automatically publishes `ghcr.io/mthomason/mad:latest` and `:<short-sha>`
+> (`linux/amd64`) only after Linux verification succeeds and only if the commit
+> is still the master tip; manual `workflow_dispatch` of
+> `.github/workflows/publish-image.yml` publishes per its `require_tip` option
+> (default false). The badge and branch-name items stand as recorded.
+
 ---
 
 ## 18. The post-launch steps — prompts 01–04
@@ -1182,6 +1213,13 @@ prompts are in `~/Desktop/MADOpenSource-PostSteps/`.
   pushes `ghcr.io/mthomason/mad:latest` and `:<short-sha>` on every push to
   `master`; the package is public (2026-10-26). The licence position is
   `Linux/README.md` "Licences" and `THIRD_PARTY_LICENSES.md` §9.
+  **Update (2026-12-14):** the "on every push to master" wording above is
+  superseded by §21.1: publication is automatic only from the `publish-image`
+  job in `.github/workflows/linux.yml` after Linux verification succeeds on a
+  `master` push and only if the commit is still the master tip; it pushes
+  `:latest` and `:<short-sha>` for `linux/amd64`, and manual `workflow_dispatch`
+  of `.github/workflows/publish-image.yml` publishes per its `require_tip`
+  option (default false). Pull requests never publish.
 * **02 — the terminal demo.** The CLI demo GIF, the app preview, and the
   exported London report are in `docs/assets/` and on
   `docs.everydayapps.com` (PR #5, `db57127b1`).
@@ -1462,7 +1500,11 @@ and two quick pushes can publish out of order. **Approved and implemented 2026-1
 `linux.yml` that `needs: linux` and runs only for master pushes; it keeps manual
 dispatch, has a serialized `publish-image` concurrency group, and skips when the commit
 is no longer the master tip. `linux.yml` gained `concurrency: linux-${{ github.ref }}`
-with `cancel-in-progress: true`.
+with `cancel-in-progress: true`. The published tags are
+`ghcr.io/mthomason/mad:latest` and `:<short-sha>` for `linux/amd64`. Manual
+`workflow_dispatch` of `.github/workflows/publish-image.yml` publishes the
+selected commit according to its `require_tip` input (default `false`; set `true`
+to skip unless the commit is still the master tip). Pull requests never publish.
 
 **Files:** `.github/workflows/publish-image.yml`, `.github/workflows/linux.yml`.
 
@@ -1497,6 +1539,13 @@ and the refresh procedure (rebuild on the workstation, attach the asset, update 
 and hash) is written down as "The Windows engine asset" in
 [`DEVELOPER.md`](../build/DEVELOPER.md).
 
+> **Update (2026-12-14):** Windows CI and its pinned engine asset were repaired
+> by the maintenance update; the asset packaging/pin and the
+> `DEVELOPER.md` "The Windows engine asset" section were updated there. The
+> paragraph above describes the 2026-11-29
+> state; current pin values live in `.github/workflows/windows.yml` and
+> `DEVELOPER.md` once that update lands.
+
 ### 21.5 Smaller hardening
 
 The Compressor cache key now includes the runner's Xcode version (and no longer has an
@@ -1504,7 +1553,8 @@ OS-wide restore key); `docs checks` builds the Jekyll site so a Liquid or templa
 fails the PR rather than the post-merge Pages build; the `linux.yml` concurrency group
 landed with 21.1. Runner images stay on `macos-latest`/`windows-latest`; the
 Xcode-keyed cache makes an image change rebuild rather than silently reuse, and the
-Windows asset is pinned by tag and hash. The cadence is event-driven: each job log
+Windows asset is pinned by tag and hash (see the 2026-12-14 update in §21.4; the pin was
+updated by that maintenance change). The cadence is event-driven: each job log
 names its image (`Image: ...`), so a `-latest` move is identified from the log when a
 gate changes behaviour, and the gate is re-run with the new toolchain rather than
 pinned to an image GitHub will retire.

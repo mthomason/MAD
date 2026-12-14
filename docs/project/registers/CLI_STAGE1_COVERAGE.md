@@ -5,6 +5,20 @@
 catalog, plus the repository's `docs/developers/cli.md`, `cli-spec.md`,
 `madql-spec.md` and `data-sources.md`.
 
+> **Update (2026-12-14):** This is the historical Stage 1 coverage snapshot
+> (2026-12-12/13). On current master (PR #111 merged) the narrow Stage 2
+> authoring profile is implemented, including `check --for-save` and
+> `madql save|emit|apply`, along with `create`, `layout`, `compose`, `sources`,
+> `labels` and `diff`; the public stable release remains 0.8.0. Rows, `pending`
+> cells, the "Later engagements" table and the "Not implemented" list below
+> describe the Stage 1 snapshot and are superseded where they say Stage 2
+> authoring is not implemented. See [the Stage 2 acceptance
+> ledger](CLI_STAGE2_ACCEPTANCE.md), [public CLI
+> documentation](../../developers/cli.md), and [MADQL
+> specification](../../developers/madql-spec.md). Hosted Windows CI and its
+> pinned engine asset were repaired by the 2026-12-14 maintenance update; the
+> Windows notes below are historical.
+
 Status values:
 
 - **Existing** — shipped before this engagement; preserved.
@@ -182,6 +196,14 @@ Update the row when evidence changes; a claim without a test is `pending`.
 
 ## 11. Later engagements (not Stage 1)
 
+> **Superseded (2026-12-14):** This table records Stage 1's stage assignment.
+> The Stage 2 document, query, layout, composition and source-migration commands
+> listed here are now implemented on master (PR #111, narrow editing profile;
+> public stable release remains 0.8.0). Jobs, interactive shell, completion
+> packaging, agent host (`mcp`) and report translation workflow remain later
+> work/Stage 3 where still unimplemented; see [public CLI
+> documentation](../../developers/cli.md) §3.10 and §3.12.
+
 | Area | Commands | Stage |
 |---|---|---|
 | Document creation | `create`, `madql save` | 2 |
@@ -217,6 +239,13 @@ removed the second dispatcher and the legacy credential/transport paths; see
 Not implemented and not advertised: `create`, `madql save|emit|apply`, `diff`,
 `layout *`, `compose *`, `sources capture|compare|check|apply`, `labels *`,
 `job *`, `shell`, `mcp`.
+
+**Superseded (2026-12-14):** On master, `create`, `madql save|emit|apply`,
+`layout *` (`emit|init|check|apply|verify|preview|kinds`), `compose *`, `diff`,
+`sources capture|compare|check|apply` and `labels extract|check` are implemented
+and advertised within the narrow editing profile; `check --for-save` is
+implemented. `job *`, `shell` and `mcp` remain unimplemented and unadvertised.
+See [public CLI documentation](../../developers/cli.md) §3.10 and §3.12.
 
 ### Test evidence
 
@@ -280,6 +309,13 @@ Not implemented and not advertised: `create`, `madql save|emit|apply`, `diff`,
    differs from the checkout and states that the run verifies the WPF client,
    not the native engine.  Native verification is the workstation handoff in
    `CLI_STAGE1_WINDOWS_HANDOFF.md`.
+
+   **Update (2026-12-14):** This is the Stage 1 state. Hosted Windows CI and its
+   pinned engine asset were repaired by the 2026-12-14 maintenance update (see
+   `.github/workflows/windows.yml` and `docs/project/build/DEVELOPER.md`
+   §"The Windows engine asset").
+   Native Windows Stage 2 verification is recorded in [the Stage 2
+   ledger](CLI_STAGE2_ACCEPTANCE.md).
 
 ## Stage 1.1 corrective pass (2026-12-13)
 

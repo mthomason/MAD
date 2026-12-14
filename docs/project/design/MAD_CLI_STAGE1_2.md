@@ -6,6 +6,17 @@ and revision 5 of the CLI design. The owner approved the architectural changes,
 the removal of the legacy dispatcher, the associated test migrations and the
 documentation changes described here.
 
+> **Update (2026-12-14):** Historical Stage 1.2 implementation record. Stage 1
+> and 1.2 have merged; the narrow Stage 2 authoring profile (`check --for-save`,
+> `madql save|emit|apply`, `layout`, `compose`, `sources`, `labels`, `diff`) and
+> recovery checkpoints landed on master via PR #111, while the public stable
+> release remains 0.8.0. The guarantees in this record still apply, with later
+> stages extending them; the remaining-limits list in §8 describes Stage 1.2
+> and some items were closed later. See [public CLI
+> documentation](../../developers/cli.md), [Stage 1
+> architecture](MAD_CLI_STAGE1.md), and [Stage 2 acceptance
+> ledger](../registers/CLI_STAGE2_ACCEPTANCE.md).
+
 This record is the migration inventory and the acceptance index. The durable
 architecture continues in [`MAD_CLI_STAGE1.md`](MAD_CLI_STAGE1.md); the
 document and recovery boundaries are in
