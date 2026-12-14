@@ -2777,8 +2777,9 @@ static void MADCLIServeRecoveryCheckpoint(NSDictionary *params, NSMutableDiction
 	if (entry == nil) return;
 	if (entry.recoverySession == nil) MADCLIServeBeginRecovery(entry);
 	if (entry.recoverySession == nil) {
+		entry.recoveryError = entry.recoveryError ?: @"The recovery session could not be opened.";
 		MADCLIServeWriteError(requestID, MADCLIExitDatabaseUnreachable,
-							  entry.recoveryError ?: @"The recovery session could not be opened.");
+							  entry.recoveryError);
 		return;
 	}
 	id <MADDocumentDataProtocol> document = entry.document.document;
@@ -2789,8 +2790,18 @@ static void MADCLIServeRecoveryCheckpoint(NSDictionary *params, NSMutableDiction
 	if (entry.recoverySession.checkpointURL != nil &&
 		revision == entry.recoveryCheckpointRevision) {
 		// An idle editor keeps its lease current even when there is no new
-		// revision to write, so another client never reads it as abandoned.
-		[entry.recoveryStore touchSession: entry.recoverySession error: NULL];
+		// revision to write, so another client never reads it as abandoned.  A
+		// failed lease refresh is a recovery failure like any other; a successful
+		// refresh clears an obsolete error from an earlier failure.
+		NSError *touchError = nil;
+		if (![entry.recoveryStore touchSession: entry.recoverySession error: &touchError]) {
+			entry.recoveryError = touchError.localizedDescription ?:
+				@"The recovery session lease could not be renewed.";
+			MADCLIServeWriteError(requestID, MADCLIExitDatabaseUnreachable,
+								  entry.recoveryError);
+			return;
+		}
+		entry.recoveryError = nil;
 		MADCLIServeWriteResult(requestID, @{ @"unchanged": @YES,
 											 @"session": entry.recoverySession.sessionID,
 											 @"revision": @(revision) });
@@ -2802,12 +2813,14 @@ static void MADCLIServeRecoveryCheckpoint(NSDictionary *params, NSMutableDiction
 										revision: (NSInteger)revision
 										   dirty: dirty
 										   error: &error]) {
-		entry.recoveryError = error.localizedDescription;
+		entry.recoveryError = error.localizedDescription ?:
+			@"The checkpoint could not be written.";
 		MADCLIServeWriteError(requestID, MADCLIExitDatabaseUnreachable,
-							  error.localizedDescription ?: @"The checkpoint could not be written.");
+							  entry.recoveryError);
 		return;
 	}
 	entry.recoveryCheckpointRevision = revision;
+	entry.recoveryError = nil;
 	MADCLIServeWriteResult(requestID, @{ @"session": entry.recoverySession.sessionID,
 										 @"revision": @(revision),
 										 @"sequence": @(entry.recoverySession.sequence),

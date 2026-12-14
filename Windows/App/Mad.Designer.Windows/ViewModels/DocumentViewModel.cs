@@ -1033,6 +1033,10 @@ public sealed class DocumentViewModel : ObservableObject
         // the superseded session identity when it returns.
         if (handle != _handle || epoch != _recoveryEpoch || !HasDocument) return result;
         if (!string.IsNullOrEmpty(result.Session)) RecoverySessionId = result.Session;
+        // A successful checkpoint is the engine's authoritative recovery-success
+        // signal; clear an obsolete failure immediately rather than waiting for
+        // the next document-info poll to confirm the same state.
+        RecoveryError = null;
         return result;
     }
 

@@ -425,6 +425,119 @@ public sealed class DocumentStatusPresentationTests : IDisposable
         Assert.Null(failure);
     }
 
+    [Fact]
+    public void RecoveryAlert_ClearsAfterCheckpointSuccessAndRefreshesDocumentInfo()
+    {
+        Exception? failure = null;
+        var thread = new Thread(() =>
+        {
+            Dispatcher? dispatcher = null;
+            dispatcher = Dispatcher.CurrentDispatcher;
+            SynchronizationContext.SetSynchronizationContext(new DispatcherSynchronizationContext(dispatcher));
+            dispatcher.InvokeAsync(async () =>
+            {
+                MainWindow? window = null;
+                try
+                {
+                    await using var engine = new EngineService();
+                    var viewModel = new MainWindowViewModel(engine, automaticSave: () => false);
+                    window = new MainWindow(offerRecoveryOnRender: false)
+                    {
+                        WindowStartupLocation = WindowStartupLocation.Manual,
+                        Left = 0,
+                        Top = 0,
+                        Width = 1200,
+                        Height = 760,
+                        DataContext = viewModel,
+                    };
+                    window.Show();
+                    window.UpdateLayout();
+                    string document = CopyFixture();
+                    Assert.True(await viewModel.OpenPathAsync(document), viewModel.Document.ErrorText);
+                    var doc = viewModel.Document;
+                    LayoutSection body = doc.Designer.Sections.First(s => s.Type == SectionType.Body);
+                    await doc.Designer.AddElementAsync("label", body.Id, 16, 16);
+                    await doc.RefreshStateAsync();
+                    RecoveryCheckpointResult? first = await doc.CheckpointAsync();
+                    Assert.NotNull(first);
+                    Assert.False(string.IsNullOrEmpty(first!.Session));
+                    Assert.False(string.IsNullOrEmpty(first.Checkpoint));
+                    await doc.RefreshStateAsync();
+                    Assert.False(doc.HasRecoveryError);
+                    var alert = (Border)window.FindName("RecoveryAlertBar")!;
+                    Assert.Equal(Visibility.Collapsed, alert.Visibility);
+
+                    // Make the next revision's checkpoint fail deterministically by
+                    // occupying its revision sidecar path with a directory.
+                    await doc.Designer.AddElementAsync("label", body.Id, 40, 16);
+                    await doc.RefreshStateAsync();
+                    string sessionDirectory = Path.GetDirectoryName(first.Checkpoint!)!;
+                    string blocker = Path.Combine(sessionDirectory,
+                        $"checkpoint-{first.Sequence + 1}.revision");
+                    Directory.CreateDirectory(blocker);
+                    try
+                    {
+                        await Assert.ThrowsAnyAsync<Exception>(() => doc.CheckpointAsync());
+                        await doc.RefreshStateAsync();
+                        Assert.True(doc.HasRecoveryError);
+                        Assert.False(string.IsNullOrEmpty(doc.RecoveryError));
+                        Assert.StartsWith(Localizer.Get("Document.Recovery.Failed").Split('{')[0].Trim(),
+                            doc.RecoveryStatusText);
+                        window.UpdateLayout();
+                        Assert.Equal(Visibility.Visible, alert.Visibility);
+
+                        // Another unsuccessful checkpoint while the blocker remains
+                        // must not clear the unresolved recovery error.
+                        await Assert.ThrowsAnyAsync<Exception>(() => doc.CheckpointAsync());
+                        await doc.RefreshStateAsync();
+                        Assert.True(doc.HasRecoveryError);
+                        window.UpdateLayout();
+                        Assert.Equal(Visibility.Visible, alert.Visibility);
+                    }
+                    finally
+                    {
+                        if (Directory.Exists(blocker)) Directory.Delete(blocker);
+                    }
+
+                    RecoveryCheckpointResult? second = await doc.CheckpointAsync();
+                    Assert.NotNull(second);
+                    Assert.False(second!.Unchanged);
+                    Assert.NotEqual(first.Checkpoint, second.Checkpoint);
+                    Assert.True(File.Exists(second.Checkpoint));
+                    // The engine's document-info must have cleared the obsolete error;
+                    // refreshing re-applies that authoritative snapshot to the alert.
+                    await doc.RefreshStateAsync();
+                    Assert.False(doc.HasRecoveryError);
+                    Assert.Equal("", doc.RecoveryStatusText);
+                    window.UpdateLayout();
+                    Assert.Equal(Visibility.Collapsed, alert.Visibility);
+                    RecoverySessionInfo? listed = (await engine.RecoveryListAsync())
+                        .FirstOrDefault(s => s.Session == first.Session);
+                    Assert.NotNull(listed);
+                    Assert.Equal(second.Checkpoint, listed!.Checkpoint);
+                    RecoveryRecoverResult recovered = await engine.RecoveryRecoverAsync(first.Session);
+                    Assert.Equal(second.Checkpoint, recovered.Checkpoint);
+                    Assert.True(File.Exists(recovered.Checkpoint));
+                    await doc.DiscardRecoveryAsync();
+                }
+                catch (Exception exception)
+                {
+                    failure = exception;
+                }
+                finally
+                {
+                    window?.Close();
+                    dispatcher.InvokeShutdown();
+                }
+            });
+            Dispatcher.Run();
+        });
+        thread.SetApartmentState(ApartmentState.STA);
+        thread.Start();
+        thread.Join();
+        Assert.Null(failure);
+    }
+
     private static IEnumerable<T> FindDescendants<T>(DependencyObject root) where T : DependencyObject
     {
         for (int i = 0; i < System.Windows.Media.VisualTreeHelper.GetChildrenCount(root); i++)
