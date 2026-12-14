@@ -71,6 +71,15 @@
 					 format:(NSString *)formatName
 					  toURL:(NSURL *)url
 					  error:(NSError * _Nullable __autoreleasing *)error;
+- (BOOL)finishReviewedExportForDocument:(nullable MADMacDocument *)reviewedDocument
+                       headlessDocument:(nullable MADHeadlessDocument *)reviewedHeadlessDocument
+                                  query:(nullable RptqQuery *)reviewedQuery
+                         reviewedResult:(nullable MADDataResult *)reviewedResult
+                              paperType:(MTPaperType)reviewedPaperType
+                                 format:(nullable NSString *)formatName
+                                  toURL:(nullable NSURL *)url
+                               accepted:(BOOL)accepted
+                                  error:(NSError * _Nullable __autoreleasing *)error;
 @end
 
 @interface MADSmokeDesignerHost : NSObject <MADocumentDesignerProtocol>
@@ -1919,6 +1928,133 @@ static int MADSmokeReviewedExportIdentitySuite(NSString *appPath, NSString *repo
 		return 1;
 	}
 
+	// 1b. The export-panel completion snapshot: cancellation is inert, a changed
+	// paper or document refuses before any state or destination changes, and a
+	// successful snapshot export leaves active paper, dirty state and preview alone.
+	MADHeadlessDocument *reviewedHeadless = document.headlessDocument;
+	RptqQuery *snapshotQuery = document.selectedQuery;
+	MADDataResult *snapshotResult = [document resultForQuery:snapshotQuery];
+	MTPaperType snapshotPaper = viewer.renderedPaperType;
+	CGSize snapshotPaperSize = viewer.renderedPaperSize;
+	NSString *snapshotPath = [root stringByAppendingPathComponent:@"identity.csv"];
+	[@"sentinel destination" writeToFile:snapshotPath atomically:YES encoding:NSUTF8StringEncoding error:NULL];
+	NSURL *snapshotURL = [NSURL fileURLWithPath:snapshotPath];
+	BOOL dirtyBefore = reviewedHeadless.storeContext.hasChanges;
+	PDFDocument *previewBefore = viewer.pdfView.document;
+	MTPaperType activePaperBefore = reviewedHeadless.paper.paperType;
+	NSError *identityError = nil;
+	BOOL cancelledExport = [viewer finishReviewedExportForDocument:document
+												   headlessDocument:reviewedHeadless
+															  query:snapshotQuery
+													 reviewedResult:snapshotResult
+														  paperType:snapshotPaper
+															 format:@"csv"
+															  toURL:snapshotURL
+														   accepted:NO
+															  error:&identityError];
+	if (!cancelledExport || identityError != nil ||
+		![[NSString stringWithContentsOfFile:snapshotPath encoding:NSUTF8StringEncoding error:NULL] isEqualToString:@"sentinel destination"] ||
+		document.headlessDocument.paper.paperType != activePaperBefore ||
+		reviewedHeadless.storeContext.hasChanges != dirtyBefore ||
+		viewer.pdfView.document != previewBefore ||
+		viewer.renderedPaperType != snapshotPaper) {
+		fprintf(stderr, "FAIL: reviewed export: cancellation mutated state or destination\n");
+		return 1;
+	}
+
+	[reviewedHeadless setPaperType:MTPaperTypeA4];
+	[viewer setValue:@(MTPaperTypeA4) forKey:@"renderedPaperType"];
+	[viewer setValue:[NSValue valueWithBytes:&(CGSize){595.0, 842.0} objCType:@encode(CGSize)]
+			  forKey:@"renderedPaperSize"];
+	identityError = nil;
+	BOOL paperRejected = [viewer finishReviewedExportForDocument:document
+												headlessDocument:reviewedHeadless
+														   query:snapshotQuery
+												  reviewedResult:snapshotResult
+													   paperType:snapshotPaper
+														  format:@"csv"
+														   toURL:snapshotURL
+														accepted:YES
+														   error:&identityError];
+	if (paperRejected || identityError == nil ||
+		![[NSString stringWithContentsOfFile:snapshotPath encoding:NSUTF8StringEncoding error:NULL] isEqualToString:@"sentinel destination"] ||
+		reviewedHeadless.paper.paperType != MTPaperTypeA4 ||
+		viewer.renderedPaperType != MTPaperTypeA4 ||
+		reviewedHeadless.storeContext.hasChanges != dirtyBefore ||
+		viewer.pdfView.document != previewBefore) {
+		fprintf(stderr, "FAIL: reviewed export: changed paper was not refused without side effects\n");
+		return 1;
+	}
+	[reviewedHeadless setPaperType:snapshotPaper];
+	[viewer setValue:@(snapshotPaper) forKey:@"renderedPaperType"];
+	[viewer setValue:[NSValue valueWithBytes:&snapshotPaperSize objCType:@encode(CGSize)]
+			  forKey:@"renderedPaperSize"];
+
+	MADMacDocument *savedDocument = viewer.document;
+	viewer.document = nil;
+	identityError = nil;
+	BOOL documentRejected = [viewer finishReviewedExportForDocument:document
+												   headlessDocument:reviewedHeadless
+															  query:snapshotQuery
+													 reviewedResult:snapshotResult
+														  paperType:snapshotPaper
+															 format:@"csv"
+															  toURL:snapshotURL
+														   accepted:YES
+															  error:&identityError];
+	viewer.document = savedDocument;
+	if (documentRejected || identityError == nil ||
+		![[NSString stringWithContentsOfFile:snapshotPath encoding:NSUTF8StringEncoding error:NULL] isEqualToString:@"sentinel destination"] ||
+		reviewedHeadless.paper.paperType != snapshotPaper ||
+		reviewedHeadless.storeContext.hasChanges != dirtyBefore ||
+		viewer.pdfView.document != previewBefore) {
+		fprintf(stderr, "FAIL: reviewed export: changed document was not refused without side effects\n");
+		return 1;
+	}
+
+	identityError = nil;
+	BOOL snapshotExported = [viewer finishReviewedExportForDocument:document
+												   headlessDocument:reviewedHeadless
+															  query:snapshotQuery
+													 reviewedResult:snapshotResult
+														  paperType:snapshotPaper
+															 format:@"csv"
+															  toURL:snapshotURL
+														   accepted:YES
+															  error:&identityError];
+	NSString *snapshotCSV = [NSString stringWithContentsOfFile:snapshotPath encoding:NSUTF8StringEncoding error:NULL];
+	if (!snapshotExported || identityError != nil || ![snapshotCSV containsString:@"600.00"] ||
+		reviewedHeadless.paper.paperType != snapshotPaper ||
+		viewer.renderedPaperType != snapshotPaper ||
+		reviewedHeadless.storeContext.hasChanges != dirtyBefore ||
+		viewer.pdfView.document != previewBefore) {
+		fprintf(stderr, "FAIL: reviewed export: valid snapshot export failed or mutated active state\n");
+		return 1;
+	}
+	// A changed node selection is a legitimate earlier snapshot: the captured node
+	// still exports using the reviewed paper without changing the active selection.
+	viewer.selectedPaperType = MTPaperTypeA4;
+	[reviewedHeadless setPaperType:snapshotPaper];
+	identityError = nil;
+	NSString *snapshotNodePath = [root stringByAppendingPathComponent:@"identity-node.csv"];
+	BOOL nodeSnapshotExported = [viewer finishReviewedExportForDocument:document
+													headlessDocument:reviewedHeadless
+															   query:snapshotQuery
+													  reviewedResult:snapshotResult
+														   paperType:snapshotPaper
+															  format:@"csv"
+															   toURL:[NSURL fileURLWithPath:snapshotNodePath]
+															accepted:YES
+															   error:&identityError];
+	if (!nodeSnapshotExported || identityError != nil ||
+		reviewedHeadless.paper.paperType != snapshotPaper ||
+		reviewedHeadless.storeContext.hasChanges != dirtyBefore ||
+		viewer.pdfView.document != previewBefore) {
+		fprintf(stderr, "FAIL: reviewed export: earlier snapshot with changed paper selection did not stay isolated\n");
+		return 1;
+	}
+	viewer.selectedPaperType = snapshotPaper;
+
 	// 2. A second publisher on the same document (the CLI) publishes a different
 	// value while the AppKit reviewed result stays A/B.  The two publications share
 	// the document's cache namespace but not their files: AppKit exports its
@@ -2140,7 +2276,7 @@ static int MADSmokeReviewedExportIdentitySuite(NSString *appPath, NSString *repo
 	[composed updateChangeCount:NSChangeCleared];
 	[composed close];
 	[fm removeItemAtPath:root error:NULL];
-	printf("PASS: Reviewed export identity: in-flight and superseded results refused without touching the destination, fresh B exported, CLI and AppKit publications isolated on one document, unavailable source keeps the prior reviewed export, and root/leaf selection captured at panel open\n");
+	printf("PASS: Reviewed export identity: in-flight, superseded, changed paper and changed document results refused without touching destination, active paper, dirty state or preview; cancellation inert; earlier captured paper/node snapshot exported without persistent paper mutation; fresh B exported; CLI and AppKit publications isolated on one document; unavailable source keeps the prior reviewed export\n");
 	return 0;
 }
 

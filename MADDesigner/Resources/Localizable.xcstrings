@@ -33222,6 +33222,42 @@
         }
       }
     },
+    "The document changed while the export panel was open; reopen it and review the result before exporting.": {
+      "comment": "Export refusal after the open document changed while the save panel was open.",
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Das Dokument wurde geändert, während der Exportbereich geöffnet war; öffnen Sie es erneut und prüfen Sie das Ergebnis vor dem Export."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "El documento cambió mientras el panel de exportación estaba abierto; vuelva a abrirlo y revise el resultado antes de exportar."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "書き出しパネルが開いている間にドキュメントが変更されました。再度開いて結果を確認してから書き出してください。"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "O documento mudou enquanto o painel de exportação estava aberto; reabra-o e revise o resultado antes de exportar."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "导出面板打开期间文档已更改；请重新打开并在导出前查看结果。"
+          }
+        }
+      }
+    },
     "The document could not be installed at its destination.": {
       "comment": "Archive error when the extracted document cannot replace the destination.",
       "extractionState": "manual",
@@ -34046,6 +34082,42 @@
           "stringUnit": {
             "state": "translated",
             "value": "节点 '%@' 尚未刷新；请先刷新文档。"
+          }
+        }
+      }
+    },
+    "The paper size changed while the export panel was open; refresh and review the result before exporting.": {
+      "comment": "Export refusal after the paper size changed while the save panel was open.",
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Das Papierformat wurde geändert, während der Exportbereich geöffnet war; aktualisieren und prüfen Sie das Ergebnis vor dem Export."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "El tamaño de papel cambió mientras el panel de exportación estaba abierto; actualice y revise el resultado antes de exportar."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "書き出しパネルが開いている間に用紙サイズが変更されました。更新して結果を確認してから書き出してください。"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "O tamanho do papel mudou enquanto o painel de exportação estava aberto; atualize e revise o resultado antes de exportar."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "导出面板打开期间纸张大小已更改；请刷新并在导出前查看结果。"
           }
         }
       }
@@ -36745,6 +36817,42 @@
           "stringUnit": {
             "state": "translated",
             "value": "未知的导出格式 '%@'。"
+          }
+        }
+      }
+    },
+    "Unknown export format.": {
+      "comment": "Error when no export format was selected.",
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Unbekanntes Exportformat."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Formato de exportación desconocido."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "不明な書き出し形式です。"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Formato de exportação desconhecido."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "未知的导出格式。"
           }
         }
       }

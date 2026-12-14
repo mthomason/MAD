@@ -72,6 +72,16 @@ static NSImage *MADViewerSymbolImage(NSString *name, NSString * _Nullable descri
 @property (nonatomic, weak, nullable) NSSavePanel *activeExportSavePanel;
 @property (nonatomic, copy) NSArray<Class<MADReportExporting>> *exporterClasses;
 
+- (BOOL)finishReviewedExportForDocument:(nullable MADMacDocument *)reviewedDocument
+                       headlessDocument:(nullable MADHeadlessDocument *)reviewedHeadlessDocument
+                                  query:(nullable RptqQuery *)reviewedQuery
+                         reviewedResult:(nullable MADDataResult *)reviewedResult
+                              paperType:(MTPaperType)reviewedPaperType
+                                 format:(nullable NSString *)formatName
+                                  toURL:(nullable NSURL *)url
+                               accepted:(BOOL)accepted
+                                  error:(NSError * _Nullable __autoreleasing *)error;
+
 @end
 
 @implementation MADMacViewerViewController
@@ -1006,6 +1016,67 @@ static NSImage *MADViewerSymbolImage(NSString *name, NSString * _Nullable descri
 	return [self exportQuery:query format:formatName toURL:url error:error];
 }
 
+/// Completes the export panel for the document, node, result and paper captured
+/// when the panel opened.  Identity is validated before any paper state or
+/// destination is touched: a changed document, paper, result, refresh or query
+/// definition refuses with no side effects; cancellation is a no-op.  A different
+/// current node selection still exports the captured node snapshot, and the
+/// active paper is never persistently mutated by an export.
+- (BOOL)finishReviewedExportForDocument:(nullable MADMacDocument *)reviewedDocument
+                       headlessDocument:(nullable MADHeadlessDocument *)reviewedHeadlessDocument
+                                  query:(nullable RptqQuery *)reviewedQuery
+                         reviewedResult:(nullable MADDataResult *)reviewedResult
+                              paperType:(MTPaperType)reviewedPaperType
+                                 format:(nullable NSString *)formatName
+                                  toURL:(nullable NSURL *)url
+                               accepted:(BOOL)accepted
+                                  error:(NSError * _Nullable __autoreleasing *)error {
+	if (!accepted || url == nil) return YES;
+	if (reviewedDocument == nil || self.document != reviewedDocument ||
+		reviewedHeadlessDocument == nil ||
+		reviewedDocument.headlessDocument != reviewedHeadlessDocument) {
+		if (error != NULL) {
+			*error = [NSError errorWithDomain:@"MADMacViewer" code:4 userInfo:@{
+				NSLocalizedDescriptionKey: NSLocalizedString(@"The document changed while the export panel was open; reopen it and review the result before exporting.", @"Export refusal after the open document changed while the save panel was open.") }];
+		}
+		return NO;
+	}
+	MTPaper *activePaper = reviewedHeadlessDocument.paper;
+	if (self.renderedPaperType != reviewedPaperType ||
+		activePaper == nil || activePaper.paperType != reviewedPaperType) {
+		if (error != NULL) {
+			*error = [NSError errorWithDomain:@"MADMacViewer" code:5 userInfo:@{
+				NSLocalizedDescriptionKey: NSLocalizedString(@"The paper size changed while the export panel was open; refresh and review the result before exporting.", @"Export refusal after the paper size changed while the save panel was open.") }];
+		}
+		return NO;
+	}
+	NSError *freshnessError = nil;
+	if (![reviewedDocument isReviewedResult:reviewedResult currentForQuery:reviewedQuery error:&freshnessError]) {
+		if (error != NULL) *error = freshnessError;
+		return NO;
+	}
+	// The export runs with the reviewed paper snapshot.  If a caller ever needs
+	// an earlier paper snapshot, scope that override to this export and restore
+	// the active paper afterwards rather than leaking it into document state.
+	MTPaperType priorPaperType = activePaper.paperType;
+	BOOL switchedPaper = priorPaperType != reviewedPaperType;
+	if (switchedPaper) [reviewedHeadlessDocument setPaperType:reviewedPaperType];
+	BOOL exported = NO;
+	@try {
+		if (formatName == nil) {
+			if (error != NULL) {
+				*error = [NSError errorWithDomain:@"MADMacViewer" code:2 userInfo:@{
+					NSLocalizedDescriptionKey: NSLocalizedString(@"Unknown export format.", @"Error when no export format was selected.") }];
+			}
+		} else {
+			exported = [self exportQuery:reviewedQuery format:formatName toURL:url error:error];
+		}
+	} @finally {
+		if (switchedPaper) [reviewedHeadlessDocument setPaperType:priorPaperType];
+	}
+	return exported;
+}
+
 /// Exports the result the save panel was opened for.  A refresh that started while
 /// the panel was open, or a publication that replaced the reviewed result, refuses
 /// before the destination is touched; a different selection does not redirect it.
@@ -1014,12 +1085,15 @@ static NSImage *MADViewerSymbolImage(NSString *name, NSString * _Nullable descri
 					 format:(NSString *)formatName
 					  toURL:(NSURL *)url
 					  error:(NSError * _Nullable __autoreleasing *)error {
-	NSError *freshnessError = nil;
-	if (![_document isReviewedResult:reviewedResult currentForQuery:query error:&freshnessError]) {
-		if (error != NULL) *error = freshnessError;
-		return NO;
-	}
-	return [self exportQuery:query format:formatName toURL:url error:error];
+	return [self finishReviewedExportForDocument:self.document
+								headlessDocument:self.document.headlessDocument
+										   query:query
+								  reviewedResult:reviewedResult
+									   paperType:self.renderedPaperType
+										  format:formatName
+										   toURL:url
+										accepted:YES
+										   error:error];
 }
 
 #pragma mark - Row Grid Data Source
@@ -1139,6 +1213,7 @@ static NSImage *MADViewerSymbolImage(NSString *name, NSString * _Nullable descri
 	// selected query, result or sheet can change while the panel is open; the
 	// completion handler must export what was reviewed or explicitly refuse.
 	MADMacDocument *reviewedDocument = self.document;
+	MADHeadlessDocument *reviewedHeadlessDocument = reviewedDocument.headlessDocument;
 	RptqQuery *reviewedQuery = reviewedDocument.selectedQuery;
 	MADDataResult *reviewedResult = reviewedQuery != nil
 		? [reviewedDocument resultForQuery:reviewedQuery] : nil;
@@ -1150,19 +1225,37 @@ static NSImage *MADViewerSymbolImage(NSString *name, NSString * _Nullable descri
 		__strong typeof(weakSelf) strongSelf = weakSelf;
 		if (!strongSelf) return;
 		strongSelf.activeExportSavePanel = nil;
-		if (response != NSModalResponseOK || panel.URL == nil) return;
-
-		NSString *formatName = strongSelf.exportFormatPopup.selectedItem.representedObject ?: @"pdf";
-		Class<MADReportExporting> cls = [MADReportExporterRegistry exporterClassForFormat:formatName];
-		if (cls == Nil) return;
-
-		[strongSelf.document.headlessDocument setPaperType:reviewedPaperType];
+		BOOL accepted = (response == NSModalResponseOK && panel.URL != nil);
+		NSString *formatName = nil;
 		NSError *err = nil;
-		if (![strongSelf exportReviewedQuery:reviewedQuery
-							  reviewedResult:reviewedResult
-									  format:formatName
-									   toURL:panel.URL
-									   error:&err]) {
+		if (accepted) {
+			formatName = strongSelf.exportFormatPopup.selectedItem.representedObject ?: @"pdf";
+			Class<MADReportExporting> cls = [MADReportExporterRegistry exporterClassForFormat:formatName];
+			if (cls == Nil) {
+				(void)[strongSelf finishReviewedExportForDocument:reviewedDocument
+												headlessDocument:reviewedHeadlessDocument
+														   query:reviewedQuery
+												  reviewedResult:reviewedResult
+													   paperType:reviewedPaperType
+														  format:nil
+														   toURL:panel.URL
+														accepted:YES
+														   error:&err];
+				if (err) [NSApp presentError:err];
+				return;
+			}
+		}
+		BOOL exported = [strongSelf finishReviewedExportForDocument:reviewedDocument
+												   headlessDocument:reviewedHeadlessDocument
+															  query:reviewedQuery
+													 reviewedResult:reviewedResult
+														  paperType:reviewedPaperType
+															 format:formatName
+															  toURL:(accepted ? panel.URL : nil)
+														   accepted:accepted
+															  error:&err];
+		if (!accepted) return;
+		if (!exported) {
 			if (err) [NSApp presentError:err];
 		} else {
 			strongSelf.statusLabel.stringValue = [[NSString alloc] initWithFormat:NSLocalizedString(@"Exported %1$@ to %2$@", @"Viewer status line after a successful export. %1$@ is the format, %2$@ the file name."),
