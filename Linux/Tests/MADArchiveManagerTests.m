@@ -623,13 +623,55 @@ static void testSuccessfulUnarchiveReplacesOnlyTheDestination(void) {
 }
 
 
+// Compiled only into debug/test builds (see MADArchiveManager.m); the seam is
+// the only way to enable the replacement fault, never the environment.
+extern void MADArchiveManagerSetTestReplacementFault(NSString * _Nullable fault);
+
 static void MADArchiveTestSetReplaceFault(const char *value) {
+	MADArchiveManagerSetTestReplacementFault(value != NULL ? [NSString stringWithUTF8String:value] : nil);
+}
+
+static void MADArchiveTestSetEnvironmentFault(const char *value) {
 #if defined(_WIN32)
 	_putenv_s("MAD_ARCHIVE_TEST_REPLACE_FAULT", value != NULL ? value : "");
 #else
 	if (value != NULL) setenv("MAD_ARCHIVE_TEST_REPLACE_FAULT", value, 1);
 	else unsetenv("MAD_ARCHIVE_TEST_REPLACE_FAULT");
 #endif
+}
+
+/// Shipping behavior is not reachable from the environment: even a stale or
+/// hostile MAD_ARCHIVE_TEST_REPLACE_FAULT value cannot inject a fault.
+static void testEnvironmentDoesNotInjectReplacementFault(void) {
+	NSFileManager *fileManager = [NSFileManager defaultManager];
+	NSURL *container = MADArchiveTemporaryURL(@"replace-env");
+	[fileManager createDirectoryAtURL: container withIntermediateDirectories: YES attributes: nil error: NULL];
+	NSURL *source = [container URLByAppendingPathComponent: @"source" isDirectory: YES];
+	[fileManager createDirectoryAtURL: source withIntermediateDirectories: YES attributes: nil error: NULL];
+	NSString *sourceMeta = [source URLByAppendingPathComponent: @"meta.plist"].path;
+	[MADTestData(@"from archive") writeToFile: sourceMeta options: 0 error: NULL];
+	NSURL *archiveURL = [container URLByAppendingPathComponent: @"valid.mad"];
+	MADArchiveManager *writer = [[MADArchiveManager alloc] initWithFileWrapperURL: source archiveURL: archiveURL];
+	NSError *error = nil;
+	MAD_PASS([writer archive: YES error: &error], "the environment-fault archive writes: %s",
+			 error ? [[error description] UTF8String] : "no error");
+	NSURL *destination = [container URLByAppendingPathComponent: @"guts" isDirectory: YES];
+	[fileManager createDirectoryAtURL: destination withIntermediateDirectories: YES attributes: nil error: NULL];
+	[MADTestData(@"previous extraction") writeToFile:
+		[destination URLByAppendingPathComponent: @"meta.plist"].path options: 0 error: NULL];
+	MADArchiveTestSetEnvironmentFault("interrupt-between-moves");
+	MADArchiveManager *reader = [[MADArchiveManager alloc] initWithFileWrapperURL: destination archiveURL: archiveURL];
+	error = nil;
+	BOOL installed = [reader unarchiveWithError: &error];
+	MADArchiveTestSetEnvironmentFault(NULL);
+	MAD_PASS(installed, "the environment cannot inject the archive replacement fault: %s",
+			 error ? [[error description] UTF8String] : "no error");
+	MAD_PASS_EQUAL([NSData dataWithContentsOfFile:
+		[destination URLByAppendingPathComponent: @"meta.plist"].path],
+				   MADTestData(@"from archive"), "the normal replacement installs the archive bytes");
+	MAD_PASS(MADTestLeftoverSiblings(container.path).count == 0,
+			 "the environment-inert replacement leaves no backup or staging sibling");
+	[fileManager removeItemAtURL: container error: NULL];
 }
 
 /// A failed install restores the previous disposable extraction, and an
@@ -1084,6 +1126,7 @@ MAD_TEST_MAIN("MADArchiveManagerTests",
 	MAD_TEST(testDuplicateMemberPreservesExistingDestination),
 	MAD_TEST(testSuccessfulUnarchiveReplacesOnlyTheDestination),
 	MAD_TEST(testReplacementRollbackAndInterruptionRecovery),
+	MAD_TEST(testEnvironmentDoesNotInjectReplacementFault),
 	MAD_TEST(testTruncatedArchivePreservesExistingDestination),
 	MAD_TEST(testRequirementsRefusalPreservesExistingDocument),
 	MAD_TEST(testFailedSavePreservesPreviousArchiveAndCleansTemporaries),

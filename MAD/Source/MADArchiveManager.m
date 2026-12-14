@@ -417,13 +417,25 @@ static BOOL MADWriteLegacyArchive(NSString *archivePath, NSString *stagingPath,
 
 #pragma mark - Destination replacement
 
+#if defined(DEBUG) && DEBUG
 /// Test-only fault injection for the window between the two replacement moves.
-/// Production never sets MAD_ARCHIVE_TEST_REPLACE_FAULT.
-static NSString *MADArchiveTestReplacementFault(void) {
-	const char *value = getenv("MAD_ARCHIVE_TEST_REPLACE_FAULT");
-	if (value == NULL || value[0] == '\0') return nil;
-	return [NSString stringWithUTF8String: value];
+/// The seam is compiled only into debug/test builds, is set only by the test
+/// harness through MADArchiveManagerSetTestReplacementFault, and never reads
+/// the environment or any process configuration.
+static NSString *MADArchiveInjectedReplacementFault;
+
+void MADArchiveManagerSetTestReplacementFault(NSString * _Nullable fault) {
+	MADArchiveInjectedReplacementFault = [fault copy];
 }
+
+static NSString *MADArchiveTestReplacementFault(void) {
+	return MADArchiveInjectedReplacementFault;
+}
+#else
+static NSString *MADArchiveTestReplacementFault(void) {
+	return nil;
+}
+#endif
 
 /// Installs `stagingPath` at `destinationPath` by moving an existing destination
 /// aside and then moving the staged directory into place.  These are two ordinary
