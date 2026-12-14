@@ -744,8 +744,9 @@ static void testDuplicateMemberPreservesExistingDestination(void) {
 	[fileManager removeItemAtURL: container error: NULL];
 }
 
-/// A successful extraction replaces the destination wrapper as one unit: stale
-/// members of the previous wrapper disappear, while unrelated siblings remain.
+/// A successful extraction replaces the destination wrapper through the
+/// two-rename staged swap (not one atomic directory exchange): stale members
+/// of the previous wrapper disappear, while unrelated siblings remain.
 static void testSuccessfulUnarchiveReplacesOnlyTheDestination(void) {
 	NSFileManager *fileManager = [NSFileManager defaultManager];
 	NSURL *container = MADArchiveTemporaryURL(@"replace");
@@ -785,6 +786,102 @@ static void testSuccessfulUnarchiveReplacesOnlyTheDestination(void) {
 	MAD_PASS(MADTestLeftoverSiblings(container.path).count == 0,
 			 "the successful replacement leaves no backup or staging directory");
 
+	[fileManager removeItemAtURL: container error: NULL];
+}
+
+
+static void MADArchiveTestSetReplaceFault(const char *value) {
+#if defined(_WIN32)
+	_putenv_s("MAD_ARCHIVE_TEST_REPLACE_FAULT", value != NULL ? value : "");
+#else
+	if (value != NULL) setenv("MAD_ARCHIVE_TEST_REPLACE_FAULT", value, 1);
+	else unsetenv("MAD_ARCHIVE_TEST_REPLACE_FAULT");
+#endif
+}
+
+/// A failed install restores the previous disposable extraction, and an
+/// interruption between the two renames leaves the durable archive untouched
+/// and recoverable by a fresh extraction into the destination.
+static void testReplacementRollbackAndInterruptionRecovery(void) {
+	NSFileManager *fileManager = [NSFileManager defaultManager];
+	NSURL *container = MADArchiveTemporaryURL(@"replace-fault");
+	[fileManager createDirectoryAtURL: container withIntermediateDirectories: YES attributes: nil error: NULL];
+	NSURL *source = [container URLByAppendingPathComponent: @"source" isDirectory: YES];
+	[fileManager createDirectoryAtURL: source withIntermediateDirectories: YES attributes: nil error: NULL];
+	NSData *newValue = MADTestData(@"new value");
+	NSString *sourceMeta = [source URLByAppendingPathComponent: @"meta.plist"].path;
+	[newValue writeToFile: sourceMeta options: 0 error: NULL];
+	NSURL *archiveURL = [container URLByAppendingPathComponent: @"valid.mad"];
+	MADArchiveManager *writer = [[MADArchiveManager alloc] initWithFileWrapperURL: source archiveURL: archiveURL];
+	NSError *error = nil;
+	MAD_PASS([writer archive: YES error: &error], "the valid archive writes: %s",
+			 error ? [[error description] UTF8String] : "no error");
+	NSData *archiveBytes = [NSData dataWithContentsOfURL: archiveURL];
+
+	NSURL *destination = [container URLByAppendingPathComponent: @"guts" isDirectory: YES];
+	[fileManager createDirectoryAtURL: destination withIntermediateDirectories: YES attributes: nil error: NULL];
+	NSData *oldValue = MADTestData(@"old value");
+	NSString *destinationMeta = [destination URLByAppendingPathComponent: @"meta.plist"].path;
+	[oldValue writeToFile: destinationMeta options: 0 error: NULL];
+	NSString *stalePath = [destination URLByAppendingPathComponent: @"stale.txt"].path;
+	[MADTestData(@"stale") writeToFile: stalePath options: 0 error: NULL];
+	NSData *sibling = MADTestData(@"unrelated sibling");
+	NSString *siblingPath = [container URLByAppendingPathComponent: @"unrelated.txt"].path;
+	[sibling writeToFile: siblingPath options: 0 error: NULL];
+
+	MADArchiveTestSetReplaceFault("fail-install");
+	MADArchiveManager *rollbackReader = [[MADArchiveManager alloc] initWithFileWrapperURL: destination
+																				archiveURL: archiveURL];
+	error = nil;
+	BOOL installed = [rollbackReader unarchiveWithError: &error];
+	MADArchiveTestSetReplaceFault(NULL);
+	MAD_PASS(!installed, "an injected staging move failure is reported");
+	MAD_PASS(error != nil, "the injected install failure carries an error");
+	MAD_PASS_EQUAL([NSData dataWithContentsOfFile: destinationMeta], oldValue,
+				   "rollback restores the previous extraction's bytes");
+	MAD_PASS([fileManager fileExistsAtPath: stalePath],
+			 "rollback restores the whole previous directory");
+	MAD_PASS_EQUAL([NSData dataWithContentsOfFile: siblingPath], sibling,
+				   "an unrelated sibling is untouched by rollback");
+	MAD_PASS(MADTestLeftoverSiblings(container.path).count == 0,
+			 "rollback leaves no staging or backup sibling");
+
+	MADArchiveTestSetReplaceFault("interrupt-between-moves");
+	MADArchiveManager *interruptedReader = [[MADArchiveManager alloc] initWithFileWrapperURL: destination
+																				   archiveURL: archiveURL];
+	error = nil;
+	BOOL interrupted = [interruptedReader unarchiveWithError: &error];
+	MADArchiveTestSetReplaceFault(NULL);
+	MAD_PASS(!interrupted, "an injected interruption between moves stops installation");
+	MAD_PASS(error != nil, "the injected interruption carries an error");
+	MAD_PASS(![fileManager fileExistsAtPath: destination.path],
+			 "an interruption between the moves leaves the destination absent");
+	MAD_PASS_EQUAL([NSData dataWithContentsOfURL: archiveURL], archiveBytes,
+				   "the durable archive is unchanged by an interrupted replacement");
+	NSString *backupName = nil;
+	for (NSString *name in MADTestLeftoverSiblings(container.path)) {
+		if ([name hasPrefix: @".mbk-"]) { backupName = name; break; }
+	}
+	MAD_PASS(backupName != nil, "the moved-aside extraction remains at a backup sibling");
+	if (backupName != nil) {
+		NSString *backupMeta = [[container.path stringByAppendingPathComponent: backupName]
+								stringByAppendingPathComponent: @"meta.plist"];
+		MAD_PASS_EQUAL([NSData dataWithContentsOfFile: backupMeta], oldValue,
+					   "the backup holds the disposable previous extraction");
+	}
+
+	MADArchiveManager *recoveryReader = [[MADArchiveManager alloc] initWithFileWrapperURL: destination
+																			   archiveURL: archiveURL];
+	error = nil;
+	MAD_PASS([recoveryReader unarchiveWithError: &error],
+			 "a fresh extraction recovers after the interruption: %s",
+			 error ? [[error description] UTF8String] : "no error");
+	MAD_PASS_EQUAL([NSData dataWithContentsOfFile: destinationMeta], newValue,
+				   "recovery installs the archive's content");
+	MAD_PASS(![fileManager fileExistsAtPath: stalePath],
+			 "recovery leaves no stale member of the previous extraction");
+	MAD_PASS_EQUAL([NSData dataWithContentsOfURL: archiveURL], archiveBytes,
+				   "the durable archive is still unchanged after recovery");
 	[fileManager removeItemAtURL: container error: NULL];
 }
 
@@ -1059,6 +1156,7 @@ MAD_TEST_MAIN("MADArchiveManagerTests",
 	MAD_TEST(testWindowsExtractionRelativePathsAndFailureCleanup),
 	MAD_TEST(testDuplicateMemberPreservesExistingDestination),
 	MAD_TEST(testSuccessfulUnarchiveReplacesOnlyTheDestination),
+	MAD_TEST(testReplacementRollbackAndInterruptionRecovery),
 	MAD_TEST(testTruncatedArchivePreservesExistingDestination),
 	MAD_TEST(testRequirementsRefusalPreservesExistingDocument),
 	MAD_TEST(testFailedSavePreservesPreviousArchiveAndCleansTemporaries),

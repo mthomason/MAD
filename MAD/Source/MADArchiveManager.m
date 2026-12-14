@@ -145,7 +145,9 @@ static wchar_t *MADCopyWidePath(NSString *path) {
 }
 #endif
 
-/// Renames a file or directory without replacing a concurrently created target.
+/// Renames a file or directory.  POSIX rename replaces an existing file or empty
+/// directory target; Windows MoveFileExW without MOVEFILE_REPLACE_EXISTING refuses
+/// an existing target.  Callers only move to paths they have checked or reserved.
 static BOOL MADMovePath(NSString *fromPath, NSString *toPath, NSError * __autoreleasing *error) {
 #if defined(_WIN32)
 	wchar_t *from = MADCopyWidePath(fromPath);
@@ -417,9 +419,23 @@ static BOOL MADWriteLegacyArchive(NSString *archivePath, NSString *stagingPath,
 
 #pragma mark - Destination replacement
 
-/// Installs `stagingPath` at `destinationPath`.  An existing destination is moved
-/// aside first and restored if the install fails; the previous directory is only
-/// deleted after the new one is in place.
+/// Test-only fault injection for the window between the two replacement moves.
+/// Production never sets MAD_ARCHIVE_TEST_REPLACE_FAULT.
+static NSString *MADArchiveTestReplacementFault(void) {
+	const char *value = getenv("MAD_ARCHIVE_TEST_REPLACE_FAULT");
+	if (value == NULL || value[0] == '\0') return nil;
+	return [NSString stringWithUTF8String: value];
+}
+
+/// Installs `stagingPath` at `destinationPath` by moving an existing destination
+/// aside and then moving the staged directory into place.  These are two ordinary
+/// renames, not one atomic directory exchange: an interruption between them can
+/// leave the old directory at a `.mbk-*` sibling and the destination absent.
+/// The destination is a disposable extracted working directory (the caller
+/// regenerates it from the durable archive), never the saved `.mad` file; the
+/// archive's own save path is the separate atomic file replacement.  A reported
+/// install failure restores the previous directory; the previous directory is
+/// deleted only after the new one is in place.
 static BOOL MADReplaceDirectory(NSString *stagingPath, NSString *destinationPath,
 								NSError * __autoreleasing *error) {
 	NSFileManager *manager = [NSFileManager defaultManager];
@@ -432,8 +448,21 @@ static BOOL MADReplaceDirectory(NSString *stagingPath, NSString *destinationPath
 			return NO;
 		}
 		if (!MADMovePath(destinationPath, backupPath, error)) return NO;
+		NSString *fault = MADArchiveTestReplacementFault();
+		if ([fault isEqualToString: @"interrupt-between-moves"]) {
+			// Simulate sudden termination after the destination was moved aside:
+			// leave the backup in place and do not restore or install staging.
+			MADArchiveAssignError(error, MADArchiveErrorWriteFailed,
+				@"Injected interruption between archive replacement moves.", nil);
+			return NO;
+		}
 		NSError *installError = nil;
-		if (!MADMovePath(stagingPath, destinationPath, &installError)) {
+		BOOL installFailed = [fault isEqualToString: @"fail-install"];
+		if (installFailed || !MADMovePath(stagingPath, destinationPath, &installError)) {
+			if (installFailed) {
+				MADArchiveAssignError(&installError, MADArchiveErrorWriteFailed,
+					@"Injected staging move failure.", nil);
+			}
 			NSError *restoreError = nil;
 			if (!MADMovePath(backupPath, destinationPath, &restoreError)) {
 				os_log_error(OS_LOG_DEFAULT, "Archive install failed and the previous document could not be restored: %s",

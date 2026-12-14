@@ -39,6 +39,14 @@ typedef NS_ENUM(NSInteger, MADArchiveError) {
 
 /// Like -unarchive, but an unsupported container version fills `error` with the
 /// upgrade message instead of looking like an unreadable archive.
+///
+/// Extraction stages into a private sibling directory and installs it by moving
+/// an existing destination aside and then moving the staged directory into place.
+/// That is a two-rename replacement, not a single atomic directory exchange: an
+/// interruption between the moves can leave the destination absent and the old
+/// directory at a `.mbk-*` sibling.  The destination is a disposable extracted
+/// working copy (recreated from the durable archive), not the user's `.mad` file;
+/// the archive's own save path is the separate atomic file replacement.
 - (BOOL)unarchiveWithError:(NSError * __autoreleasing *)error;
 
 /// Whether the store was checkpointed before archiving, recorded as bit 0 of the v1
