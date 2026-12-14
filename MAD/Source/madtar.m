@@ -23,8 +23,8 @@
 
 #import <MADFoundation/madlog.h>
 
-#if defined(_WIN32)
 #import <Foundation/Foundation.h>
+#if defined(_WIN32)
 #import <direct.h>
 #import <windows.h>
 #endif
@@ -165,20 +165,26 @@ void strip_trailing_slashes(char **path) {
 		(*path)[last--] = '\0';
 }
 
-#if defined(_WIN32)
 /// Splits an archive member into safe path components.  Members are opaque UTF-8
 /// strings from the archive, so validation is done before Foundation sees them:
 /// absolute paths, drive/UNC spellings, `..` and Windows-illegal colons are refused.
 /// Repeated separators and `.` components normalize away.
-static BOOL MADWindowsMemberComponents(NSString *pathname, NSArray<NSString *> **outComponents,
+static BOOL MADArchiveMemberComponents(NSString *pathname, NSArray<NSString *> **outComponents,
 									   NSString **outReason) {
 	if (pathname.length == 0) {
 		if (outReason) *outReason = @"An archive member has an empty name.";
 		return NO;
 	}
+#if defined(_WIN32)
 	NSString *normalized = [pathname stringByReplacingOccurrencesOfString: @"\\" withString: @"/"];
+#else
+	NSString *normalized = pathname;
+#endif
 	if ([normalized hasPrefix: @"/"] || [normalized hasPrefix: @"//"] ||
-		(normalized.length >= 2 && [normalized characterAtIndex: 1] == ':')) {
+#if defined(_WIN32)
+		(normalized.length >= 2 && [normalized characterAtIndex: 1] == ':') ||
+#endif
+		NO) {
 		if (outReason) *outReason = [NSString stringWithFormat: @"An archive member has an absolute path: %@", pathname];
 		return NO;
 	}
@@ -189,10 +195,12 @@ static BOOL MADWindowsMemberComponents(NSString *pathname, NSArray<NSString *> *
 			if (outReason) *outReason = [NSString stringWithFormat: @"An archive member escapes the extraction root: %@", pathname];
 			return NO;
 		}
+#if defined(_WIN32)
 		if ([component rangeOfString: @":"].location != NSNotFound) {
 			if (outReason) *outReason = [NSString stringWithFormat: @"An archive member has an illegal Windows name: %@", pathname];
 			return NO;
 		}
+#endif
 		[components addObject: component];
 	}
 	if (components.count == 0) {
@@ -203,7 +211,7 @@ static BOOL MADWindowsMemberComponents(NSString *pathname, NSArray<NSString *> *
 	return YES;
 }
 
-static BOOL MADWindowsPathIsSymlink(NSFileManager *manager, NSString *path) {
+static BOOL MADArchivePathIsSymlink(NSFileManager *manager, NSString *path) {
 	NSDictionary *attributes = [manager attributesOfItemAtPath: path error: NULL];
 	return attributes != nil &&
 		[attributes[NSFileType] isEqualToString: NSFileTypeSymbolicLink];
@@ -212,7 +220,7 @@ static BOOL MADWindowsPathIsSymlink(NSFileManager *manager, NSString *path) {
 /// Creates every missing directory in `path` below `root`, recording the ones this
 /// extraction created so a failure can remove them again.  An existing symbolic
 /// link in the path is refused rather than followed.
-static BOOL MADWindowsCreateDirectories(NSURL *root, NSString *path,
+static BOOL MADArchiveCreateDirectories(NSURL *root, NSString *path,
 										NSMutableArray<NSString *> *createdDirectories,
 										NSString **outReason) {
 	NSFileManager *manager = [NSFileManager defaultManager];
@@ -223,7 +231,7 @@ static BOOL MADWindowsCreateDirectories(NSURL *root, NSString *path,
 		[missing insertObject: cursor atIndex: 0];
 		cursor = [cursor stringByDeletingLastPathComponent];
 	}
-	if (cursor.length >= rootPath.length && MADWindowsPathIsSymlink(manager, cursor)) {
+	if (cursor.length >= rootPath.length && MADArchivePathIsSymlink(manager, cursor)) {
 		if (outReason) *outReason = [NSString stringWithFormat: @"An archive path traverses a symbolic link: %@", cursor];
 		return NO;
 	}
@@ -239,7 +247,7 @@ static BOOL MADWindowsCreateDirectories(NSURL *root, NSString *path,
 	return YES;
 }
 
-static BOOL MADWindowsPathTraversesSymlink(NSURL *root, NSArray<NSString *> *components,
+static BOOL MADArchivePathTraversesSymlink(NSURL *root, NSArray<NSString *> *components,
 										   NSUInteger count, NSSet<NSString *> *createdSymlinks,
 										   NSString **outReason) {
 	NSFileManager *manager = [NSFileManager defaultManager];
@@ -248,7 +256,7 @@ static BOOL MADWindowsPathTraversesSymlink(NSURL *root, NSArray<NSString *> *com
 		cursor = [cursor URLByAppendingPathComponent: components[index]];
 		NSString *standard = [cursor.path stringByStandardizingPath];
 		if ([createdSymlinks containsObject: [standard lowercaseString]] ||
-			MADWindowsPathIsSymlink(manager, cursor.path)) {
+			MADArchivePathIsSymlink(manager, cursor.path)) {
 			if (outReason) *outReason = [NSString stringWithFormat: @"An archive path traverses a symbolic link: %@", cursor.path];
 			return YES;
 		}
@@ -256,12 +264,13 @@ static BOOL MADWindowsPathTraversesSymlink(NSURL *root, NSArray<NSString *> *com
 	return NO;
 }
 
-/// Extraction on Windows writes each member through Foundation at its absolute,
-/// Unicode destination.  It never changes the process working directory and never
-/// uses libarchive's narrow disk writer.  Regular files and directories are
-/// supported; symlinks are created when Windows permits it, and hard links or any
-/// other member type fail explicitly rather than being silently skipped.
-static int MADWindowsExtract(const char *sourceC, const char *destC, const char *filenameC) {
+/// Extraction writes each member through Foundation at its absolute, Unicode
+/// destination.  It never changes the process working directory and never uses
+/// libarchive's disk writer, whose relative member paths resolve against that
+/// shared directory.  Regular files and directories are supported; symlinks are
+/// created where the platform permits it, and hard links or any other member type
+/// fail explicitly rather than being silently skipped.
+static int MADFoundationExtract(const char *sourceC, const char *destC, const char *filenameC) {
 	if (sourceC == NULL || destC == NULL || filenameC == NULL) return ARCHIVE_FAILED;
 	NSString *sourcePath = [NSString stringWithUTF8String: sourceC];
 	NSString *destPath = [NSString stringWithUTF8String: destC];
@@ -271,7 +280,15 @@ static int MADWindowsExtract(const char *sourceC, const char *destC, const char 
 	NSFileManager *manager = [NSFileManager defaultManager];
 	BOOL sourceIsDirectory = NO;
 	if ([manager fileExistsAtPath: sourcePath isDirectory: &sourceIsDirectory] && sourceIsDirectory) {
+#if __APPLE__
+		return copyfile(sourceC, destC, NULL,
+						COPYFILE_RECURSIVE | COPYFILE_ALL | COPYFILE_COPY_DATA | COPYFILE_COPY_XATTR) == 0
+			? ARCHIVE_OK : ARCHIVE_FAILED;
+#elif defined(_WIN32)
 		return [manager copyItemAtPath: sourcePath toPath: destPath error: NULL] ? ARCHIVE_OK : ARCHIVE_FAILED;
+#else
+		return MADCompatCopyPath(sourceC, destC) == 0 ? ARCHIVE_OK : ARCHIVE_FAILED;
+#endif
 	}
 	NSData *bytes = [NSData dataWithContentsOfFile: sourcePath];
 	if (bytes == nil) {
@@ -318,10 +335,10 @@ static int MADWindowsExtract(const char *sourceC, const char *destC, const char 
 		const char *entryName = archive_entry_pathname(entry);
 		NSString *pathname = entryName ? [NSString stringWithUTF8String: entryName] : nil;
 		NSArray<NSString *> *components = nil;
-		if (pathname == nil || !MADWindowsMemberComponents(pathname, &components, &failureReason)) {
+		if (pathname == nil || !MADArchiveMemberComponents(pathname, &components, &failureReason)) {
 			break;
 		}
-		if (MADWindowsPathTraversesSymlink(root, components, components.count - 1,
+		if (MADArchivePathTraversesSymlink(root, components, components.count - 1,
 										  symlinkPaths, &failureReason)) {
 			break;
 		}
@@ -332,11 +349,19 @@ static int MADWindowsExtract(const char *sourceC, const char *destC, const char 
 		NSString *targetPath = target.path;
 		NSString *standardTarget = [targetPath stringByStandardizingPath];
 		NSString *standardRoot = [root.path stringByStandardizingPath];
+#if defined(_WIN32)
 		BOOL inside = [standardTarget caseInsensitiveCompare: standardRoot] == NSOrderedSame;
+#else
+		BOOL inside = [standardTarget isEqualToString: standardRoot];
+#endif
 		for (NSString *separator in @[ @"\\", @"/" ]) {
 			NSString *prefix = [standardRoot stringByAppendingString: separator];
 			if (standardTarget.length > prefix.length &&
+#if defined(_WIN32)
 				[[standardTarget substringToIndex: prefix.length] caseInsensitiveCompare: prefix] == NSOrderedSame) {
+#else
+				[[standardTarget substringToIndex: prefix.length] isEqualToString: prefix]) {
+#endif
 				inside = YES;
 				break;
 			}
@@ -345,7 +370,7 @@ static int MADWindowsExtract(const char *sourceC, const char *destC, const char 
 			failureReason = [NSString stringWithFormat: @"An archive member escapes the extraction root: %@", pathname];
 			break;
 		}
-		if (!MADWindowsCreateDirectories(root, [targetPath stringByDeletingLastPathComponent],
+		if (!MADArchiveCreateDirectories(root, [targetPath stringByDeletingLastPathComponent],
 										 createdDirectories, &failureReason)) {
 			break;
 		}
@@ -470,168 +495,8 @@ static int MADWindowsExtract(const char *sourceC, const char *destC, const char 
 	archive_read_free(sourceArchive);
 	return result;
 }
-#endif
-
 int mad_extract(const char *source, const char *dest, const char *filename) {
-#if defined(_WIN32)
-	return MADWindowsExtract(source, dest, filename);
-#else
-	struct stat source_status;
-	stat(source, &source_status);
-
-	switch (source_status.st_mode) {
-		case S_IFDIR: {
-			os_log_debug(OS_LOG_DEFAULT, "Source file is a directory.  Going to try to copy it.");
-#if __APPLE__
-			if (copyfile(source, dest, NULL,
-						 COPYFILE_RECURSIVE | COPYFILE_ALL | COPYFILE_COPY_DATA | COPYFILE_COPY_XATTR) < 0) {
-#else
-			if (MADCompatCopyPath(source, dest) < 0) {
-#endif
-				os_log_debug(OS_LOG_DEFAULT, "Error (%d): %s\n\tFailed to copy directory %s to %s.", errno, strerror(errno), source, dest);
-				return ARCHIVE_FAILED;
-			} else {
-				return ARCHIVE_OK;
-			}
-			break;
-		}
-
-		case S_IFREG:
-			os_log_debug(OS_LOG_DEFAULT, "Source file is a regular file.  Going to try to unarchive it.");
-			break;
-
-		default:
-			//assert(source_status.st_mode);
-			break;
-	}
-	
-	struct archive *source_archive, *dest_archive;
-	struct archive_entry *source_archive_entry;
-	
-	char *dest_root = 0;
-	int flags, r, ar;
-	bool mkdirstatus = 0;
-	
-	os_log_debug(OS_LOG_DEFAULT, "Unpacking archiver.");
-	// Does dest exist?
-	if (!path_exist(dest)) {
-		os_log_debug(OS_LOG_DEFAULT, "Destination doesn't exist.  Going to create path.");
-		mkdirstatus = mad_mkdir(dest);
-		assert(mkdirstatus);
-	}
-	
-	flags = ARCHIVE_EXTRACT_TIME |
-	ARCHIVE_EXTRACT_PERM |
-	ARCHIVE_EXTRACT_ACL |
-	ARCHIVE_EXTRACT_FFLAGS;
-	
-	os_log_debug(OS_LOG_DEFAULT, "Enable unarchiver.");
-	
-	source_archive = archive_read_new();
-	ar = archive_read_support_format_all(source_archive);
-	archive_function_result_handler(ar, "Archive enabled format all.");
-	
-	os_log_debug(OS_LOG_DEFAULT, "Enabled support for bzip2.");
-	
-	ar = archive_read_support_filter_bzip2(source_archive);
-	archive_function_result_handler(ar, "Archive enbled format bzip2.");
-	
-	os_log_debug(OS_LOG_DEFAULT, "Set disk options.");
-	
-	dest_archive = archive_write_disk_new();
-	ar = archive_write_disk_set_options(dest_archive, flags);
-	archive_function_result_handler(ar, "Archive correctly set disk options.");
-	
-	os_log_debug(OS_LOG_DEFAULT, "Archive set standard lookup.");
-	
-	ar = archive_write_disk_set_standard_lookup(dest_archive);
-	archive_function_result_handler(ar, "Archive correctly set standard lookup.");
-	
-	r = archive_read_open_filename(source_archive, source, 10240);
-	if (r < 0) {
-		if (r == ARCHIVE_FATAL) {
-			os_log_debug(OS_LOG_DEFAULT, "archive_read_open_filename returned %d.  Probably opening an old file.  Not an error.", r);
-		} else {
-			os_log_debug(OS_LOG_DEFAULT, "Error: archiver failed with %d", r);
-			os_log_debug(OS_LOG_DEFAULT, "Probably not an archive, but an older format.");
-			os_log_debug(OS_LOG_DEFAULT, "Aborting extraction.");
-		}
-		goto EXTRACT_MAD_FAIL;
-		assert(r);
-	}
-	
-	//size_t dest_root_len = (strlen(dest) + strlen(filename) + 1 + 1);
-	dest_root = (char *)malloc((strlen(dest) + strlen(filename) + 1 + 1) * sizeof(char));
-	dest_root[0] = '\0';
-	strlcpy(dest_root, dest, strlen(dest_root) + strlen(dest) + 1);
-	strlcat(dest_root, "/", strlen(dest_root) + 2);
-	strlcat(dest_root, filename, strlen(dest_root) + strlen(filename) + 1);
-	assert(strlen(dest_root) > strlen(dest));
-
-	if (!path_exist(dest_root)) {
-		mad_mkdir(dest_root);
-	}
-	
-	while ((r = archive_read_next_header(source_archive, &source_archive_entry)) >= ARCHIVE_WARN &&
-		   r != ARCHIVE_EOF) {
-		const char *entry_pathname = archive_entry_pathname(source_archive_entry);
-		char *location = (char *)malloc((strlen(entry_pathname) + strlen(filename) + 1 + 1) * sizeof(char));
-		location[0] = '\0';
-		strlcpy(location, filename, strlen(location) + strlen(filename) + 1);
-		strlcat(location, "/", strlen(location) + 2);
-		strlcat(location, entry_pathname, strlen(location) + strlen(entry_pathname) + 1);
-
-		char *path = (char *)malloc((strlen(dest) + strlen(location) + 1 + 1) * sizeof(char));
-		path[0] = '\0';
-		strlcpy(path, dest, strlen(path) + strlen(dest) + 1);
-		strlcat(path, "/", strlen(path) + 2);
-		strlcat(path, location, strlen(path) + strlen(location) + 1);
-		
-		mode_t file_mode = archive_entry_filetype(source_archive_entry);
-		bool file_is_directory = S_ISDIR(file_mode);
-		if (file_is_directory) {
-			if (!directory_exist(path)) {
-				mad_mkdir(path);
-			}
-		}
-
-		archive_entry_set_pathname(source_archive_entry, location);
-		
-		if (!file_is_directory) {
-			r = archive_write_header(dest_archive, source_archive_entry);
-		}
-		if (r >= ARCHIVE_OK && archive_entry_size(source_archive_entry) > 0) {
-			r = mad_copy_data(source_archive, dest_archive);
-			if (r < ARCHIVE_WARN) {
-				os_log_debug(OS_LOG_DEFAULT, "Error (%d): mad_copy_data", r);
-				free(path); free(location);
-				goto EXTRACT_MAD_FAIL;
-			}
-		} else {
-			const char *error = archive_error_string(dest_archive);
-			os_log_debug(OS_LOG_DEFAULT, "%s", error);
-		}
-		
-		archive_write_finish_entry(dest_archive);
-		free(path); free(location);
-	}
-	goto EXTRACT_MAD_FINISH;
-	
-	EXTRACT_MAD_FAIL:;
-	EXTRACT_MAD_FINISH:;
-
-	free(dest_root);
-	
-	archive_read_close(source_archive);
-	archive_read_free(source_archive);
-	archive_write_close(dest_archive);
-	archive_write_free(dest_archive);
-	
-	if (r == ARCHIVE_EOF)
-		r = ARCHIVE_OK;
-	
-	return r;
-#endif
+	return MADFoundationExtract(source, dest, filename);
 }
 
 void mad_archive_entry_set_attributes(struct archive_entry **e, struct stat *st, int reproducible) {
