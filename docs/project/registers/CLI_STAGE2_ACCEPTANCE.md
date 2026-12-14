@@ -1046,16 +1046,15 @@ The disconnected Sales generation scenario was run against the final native CLI
 
 ## Stage 2.4C / 2.5 — Linux provider acceptance, source migration, grouped rendering and focused follow-up (2026-12-14)
 
-**Status:** working record, internal. Overall Stage 2 remains **OPEN / BLOCKED** for the
-desktop-only Windows UI work (W02/W03), interactive desktop recovery/display checks
-(W04/W06), large-report Windows memory profiling (W05), the original-iOS physical
-comparison, and the real non-interactive credential denial/prompt-cancellation states
-(the provider deadline is now exercised against a suspended real gnome-keyring daemon for
-check, rotate, store and delete).  Windows automated native/protocol-2 verification passed
-cleanly at the pre-corrective base `adecafb3c`; the focused corrective commits after that
-base are verified locally on macOS/Linux and still require the final native Windows recheck
-(and WPF handoff when delivered), recorded in §7.  The macOS, Linux, iOS-simulator and
-protocol gates are recorded below as executed.
+**Status:** working record, internal. The Windows WPF handoff commit is integrated and the
+shared recovery/layout corrections are in place; final integrated verification is recorded
+in §8.  Remaining open states are W05 large-report Windows memory profiling, W06 >100%
+display scaling, the original-iOS physical comparison, and real non-interactive credential
+denial/user-prompt cancellation (the provider deadline is exercised against a suspended
+real gnome-keyring daemon for check, rotate, store and delete).  All automated native
+protocol-2, WPF, client, serve, authoring, grouped, Sales and recovery checks pass at the
+integrated product tree; the pinned protocol-1 Windows CI job remains a separate
+release-asset mismatch.
 
 ### Baseline and commits
 
@@ -1065,23 +1064,24 @@ protocol gates are recorded below as executed.
 | Starting head | `19b2f35cfdc3ca2b6c15b1bbfa2a7a53d9f36de7` |
 | Functional commits | `8b7770e0b` typed-field/formula/composed migration; `646c454d9` migration tests; `e5804dd40` PDFKit content oracle; `4b94a0e75` archive two-rename semantics; `b16070a8f` reviewed export/cache isolation; `d9a0990d4` Linux Secret Service acceptance; `b188a6269` Linux credential docs; `4ed7c02c9` grouped rendering fixes; `82462de0a` grouped/pagination/localization tests; `0ab8a0db281c5d9429112f748a2949592fec8f70` integrated review fixes |
 | Documentation/identity commits | `d5943670a3f0a7271a1644c8a584bed1cd179b45` translations; `754525cebb6a607916f457ba348b7867f4ff8031` catalog translations; `4876a5ff0fb3b3807e08f86183068c6b03c1759c` London export pins |
-| Clean macOS test binary | `Mac/build/mad-cli/mad` and app bundle built from the current working head for the focused pass (`smoke6` log §7); prior baseline at `754525ceb` was engine 9.1 `r5463`, contract 2, protocol 2 |
-| Linux functional image | Current focused source built as `mad-linux:integration-local` (§7); prior baseline `mad-linux:stage25-final2` / runtime `mad-cli:stage25-final` at `754525ceb`; source inventories agree (12 frameworks, 386 files) |
-| Local evidence | `/tmp/mad-2.4c-evidence-final/` plus unchanged prior evidence in `/tmp/mad-2.4c-evidence/`, `/tmp/mad-2.4c-mac-clean.log`, `/tmp/mad-2.4c-linux-final-build2.log`, `/tmp/mad-2.4c-secret-final.log`, `/tmp/mad-2.4c-secret-live-final.log`, `/tmp/mad-2.4c-credential-offline-final.log`, `/tmp/mad-2.4c-linux-verify-script.log` |
+| Focused corrective, WPF and recovery commits | `67aadd3ca` label-status; `8fd0dfcd9` export identity; `34f1f0774` archive seam; `202c704aa` negative query ids; `8f13c294e` CLI tests; `a517518be` London asset; `dbf25d0ab` interim ledger; `3ef9b9d36` export hardening; `d1da0bb61` archive seam guards; `404668915` required child query ids; `31bb6c20b` deadline/coverage; `6f678220b16ae0cb25de00eaf6c24a083e08f916` integrated WPF handoff; `029571976` recovery error clearing; `30c873c83`/`a7e41f658` Sales order coverage; `181de57a0` PR-review corrections; `b426eda30` deterministic canonical layout order; `2a34cf31d0a553b8b086cbac20b36e2c48c0c34a` WPF test call-site fix |
+| Clean macOS test binary | Current final source built and smoke-tested (engine 9.1 `r5484`, contract 2, protocol 2, source commit at product tree `b426eda30`/final `2a34cf31d`; logs in `integration/final/`) |
+| Linux functional image | Final source built as `mad-linux:integration-final3`; runtime `mad-cli:integration-final3` verified `MADVERIFY 50/0`; source inventories agree (12 frameworks, 386 files) |
+| Local evidence | `/Users/michael/Projects/Reports-Evidence/stage24c-2.5/integration/final/` (final logs), `/Users/michael/Projects/Reports-Evidence/windows-handoff-8f974cc6/Evidence/` (Windows WPF report, screenshots, logs), plus prior `/tmp/mad-2.4c-evidence-final/` and `stage24c-2.5/{final,windows-clean}/` |
 
 ### Outcome table — S2-01 to S2-09
 
 | Requirement | Status | Environment, command, fixture | Expected | Observed |
 |---|---|---|---|---|
-| S2-01 baseline, build and command surface | **PASS** (local focused pass; Windows baseline separate) | Clean Mac build + smoke; Linux image rebuild; focused iOS simulator suite; static checks | Applicable surfaces stay green at the integrated revision | Mac smoke 30 PASS; Linux ctest 133/133 (7 needs, 91 skips: 86 live-provider + 5 benchmark scale); CLI 232/0; authoring **250/0** (baseline 231/0); contract 63/0; output writer pass; `MADStatusLabelRefreshTests` 4/4; iOS MAD 851/0 baseline; docs/links/site facts/localization/source-list checks clean (1,027 literal keys) |
-| S2-02 first editable Sales report and handoff | **PASS** (macOS/Linux and clean Windows baseline `adecafb3c`; post-base native recheck pending) | `run-sales-first-report-tests.sh` normal and `MAD_SALES_FIXTURE_DIR` fresh handoff; Mac smoke; Windows clean suite | Exact rows, NULL, Unicode, totals; offline authoring; fresh handoff; layout vs compiled order | Normal `MADQ 38 passed, 0 failed`; handoff `MADQ 52 passed, 0 failed` on macOS and Windows; rows 40.00 / 60.00 / 1234.50 / 0.00, total 1334.50, NULL row 2; `amount,id,label` compiled vs `id,label,amount` layout |
-| S2-03 source repair, formula and label-link migration | **PASS supported; limits/open states recorded** | `run-authoring-tests.sh` (250/0 focused; 231/0 baseline) | typed-field identity migration through occurrences, joins, predicates, sort, groups, aggregates, formulas, labels, links, parent projections; no global replacement; refusal on unsupported/dangling/stale/ambiguous; no partial output | Typed fields, formulas and composed projections migrate by identity; aliases/repeated names/label text matching a field name do not substitute; label-link opaque text/URL is preserved with a warning; root formulas preserved; unsupported render paths and refusals are named per element with inputs/destinations intact. Formula/label-link **rendering** remains unsupported, and conditional formatting has no current model representation (**OPEN** / documented limit) |
-| S2-04 composition, grouped rendering and localized reports | **PASS** (local) | `run-grouped-rendering-tests.sh` (89/0); Mac smoke grouped composed; authoring; serve 349/0 | Group keys bind to values and levels (0-based model vs 1-based layout); nested boundaries and footers; NULL keys; detail retention; pagination; totals; two locales on one reviewed result, including composed root/child; existing fixture remains 42.50 / 1234.50 / total 1277.00 | Grouped rendering 89/0; existing grouped authoring fixture preserved; nested groups, NULLs, detail retention, page breaks, totals and localized captions pass; composed grouped smoke renders 46 rows, 2 groups, 2 pages and en-US/de-DE export differences without changing shared values; per-query dialect quoting, node result isolation and report-header page-break fixes pass (MAD iOS 851/0) |
-| S2-05 lifecycle, Save As, recovery and export identity | **PASS** (automated; interactive prior-product evidence kept distinct) | Mac smoke; Windows baseline WPF recovery suites at `adecafb3c`; `/Users/michael/Projects/Reports-Evidence/stage24c-2.5/interactive-recovery/` | Reviewed result exported or explicitly refused; A→B race, refresh-in-flight, node/document/paper changes, unavailable source; Save As preserves original; two crashes with autosave off recover second edit; conflict refused; rejection/cancellation has no target, paper, dirty-state or preview side effects | Focused smoke: reviewed export identity validates before mutation; changed active paper, changed rendered paper, changed document and replaced headless document refuse with viewer codes 5/4 without touching destination, active paper, dirty state or preview; accepted nil destination refuses code 6; unknown format refuses code 2 with the identifier; cancellation is inert; changed unrendered paper selection and changed node selection export captured snapshots without persistent paper mutation; fresh B exports, CLI/AppKit publications isolated, offline prior result preserved. AppKit recovery with autosave off recovers two killed editors in sequence, refuses external edit, retires on explicit save, original bytes unchanged; Sales Save As preserves original. Windows baseline `adecafb3c` RecoverySessionTests/ViewerAcceptanceTests passed (15/15 recovery suite, 215/215 WPF); final WPF/native rerun pending. Interactive launch-selection evidence (Recover / Discard / Decide Later, test-owned document, prior product `f9b023ca/r5449`) is retained separately; it is not presented as a final-binary manual rerun |
-| S2-06 Windows native/WPF/W01–W06 | **PASS at baseline `adecafb3c`**; post-base corrective native recheck and WPF handoff pending; **PARTIAL/OPEN** desktop-only UI and interactive W02/W03/W04/W05/W06 | Baseline clean source build at `adecafb3c` in `C:\dev\MAD-wt-stage25`; `build.ps1 -SkipToolchain`; Git Bash CLI/protocol/live; dotnet tests; clean logs in `C:\dev\MAD-wt-stage25-evidence` and `Reports-Evidence/stage24c-2.5/windows-clean/` | Native source-built protocol-2 engine, client/WPF suites, live suites and W01–W06 at the final revision | Baseline clean `mad.exe` SHA-256 `F18E5F1572F292FAF7523F6D86B90F832AD1455A034F73305772CAFD7F7FDB12`, `sourceCommit=adecafb3c…`, `sourceDirty=false`, r5466, protocol 2; BUILD OK 133 executables; native 132 suites/1,437 tests/12 needs/5 skips/0 failures; Archive 18/18 pre-seam, PDF 6/6, Recovery 18/18, SQLite 50/50, ReportExporter 30/30, live MySQL 44/44, TDS 29/29, PostgreSQL 14/14; CLI 232/0, authoring 231/0, grouped 89/0, Sales 38/0 + handoff 52/0, serve 347/0 Windows (2 OS-skipped missing-source checks), contract 63, live 31/0/0; .NET client 25/25, WPF 215/215 with updated grouped London pins.  The post-base corrective commits add `EngineService` negative/required query-id rejection and tests, the archive env-immunity test/seam (19 Windows archive tests), and authoring checks (250) that are **not yet compiled/run natively on Windows**.  W02/W03 visual UI, W04 desktop interactive two-crash/Save As, W05 large-report native memory profiling, and W06 >100% DPI/window scaling remain open; `run-credential-tests.sh` not run and Credential Manager untouched; no WPF presentation/XAML edits by this pass |
+| S2-01 baseline, build and command surface | **PASS** (macOS, Linux and Windows final) | Clean Mac build + smoke; Linux image rebuild/verify; Windows final native build; focused iOS simulator suite; static checks | Applicable surfaces stay green at the integrated revision | Mac smoke 30/30; Linux ctest 133/133 and runtime verify 50/0; CLI 232/0 on macOS and Windows; authoring **250/0** on macOS and Windows; grouped 89/0; Sales normal 39/0 and handoff 53/0; serve 398/0 macOS, 396/0 Windows; contract 63; `MADStatusLabelRefreshTests` 4/4 (CI pending); iOS MAD 851/0 baseline; static checks clean (1,027 literal keys) |
+| S2-02 first editable Sales report and handoff | **PASS** (macOS, Linux and Windows final) | `run-sales-first-report-tests.sh` normal and `MAD_SALES_FIXTURE_DIR` fresh handoff; Mac smoke; Windows final suite | Exact rows, NULL, Unicode, totals; offline authoring; fresh handoff; layout vs compiled order | Normal `MADQ 39/0`; handoff `MADQ 53/0` on macOS and Windows; rows 40.00 / 60.00 / 1234.50 / 0.00, total 1334.50, NULL row 2; canonical emitted fields/compiled describe/result CSV `amount,id,label` vs canonical layout elements `id,label,amount`; table-style leaf init alphabetical `amount,id,label`; deterministic canonical layout field ordering fixed (`b426eda30`) |
+| S2-03 source repair, formula and label-link migration | **PASS supported; limits/open states recorded** | `run-authoring-tests.sh` (250/0 macOS and Windows) | typed-field identity migration through occurrences, joins, predicates, sort, groups, aggregates, formulas, labels, links, parent projections; no global replacement; refusal on unsupported/dangling/stale/ambiguous; no partial output | Typed fields, formulas and composed projections migrate by identity; aliases/repeated names/label text matching a field name do not substitute; label-link opaque text/URL is preserved with a warning; root formulas preserved; unsupported render paths and refusals are named per element with inputs/destinations intact. Formula/label-link **rendering** remains unsupported, and conditional formatting has no current model representation (**OPEN** / documented limit) |
+| S2-04 composition, grouped rendering and localized reports | **PASS** (macOS, Linux and Windows final) | `run-grouped-rendering-tests.sh` (89/0 macOS and Windows); Mac smoke grouped composed; authoring; serve 398/0 macOS, 396/0 Windows | Group keys bind to values and levels (0-based model vs 1-based layout); nested boundaries and footers; NULL keys; detail retention; pagination; totals; two locales on one reviewed result, including composed root/child; existing fixture remains 42.50 / 1234.50 / total 1277.00 | Grouped rendering 89/0; existing grouped authoring fixture preserved; nested groups, NULLs, detail retention, page breaks, totals and localized captions pass; composed grouped smoke renders 46 rows, 2 groups, 2 pages and en-US/de-DE export differences without changing shared values; per-query dialect quoting, node result isolation and report-header page-break fixes pass (MAD iOS 851/0) |
+| S2-05 lifecycle, Save As, recovery and export identity | **PASS** (automated + inspected Windows interactive evidence; prior-product interactive kept distinct) | Mac smoke; Windows final WPF/Recovery suites; `/Users/michael/Projects/Reports-Evidence/stage24c-2.5/interactive-recovery/`; `/Users/michael/Projects/Reports-Evidence/windows-handoff-8f974cc6/Evidence/` | Reviewed result exported or explicitly refused; A→B race, refresh-in-flight, node/document/paper changes, unavailable source; Save As preserves original; two crashes with autosave off recover second edit; conflict refused; rejection/cancellation has no target, paper, dirty-state or preview side effects | Focused smoke: reviewed export identity validates before mutation; changed active paper, changed rendered paper, changed document and replaced headless document refuse with viewer codes 5/4 without touching destination, active paper, dirty state or preview; accepted nil destination refuses code 6; unknown format refuses code 2 with the identifier; cancellation is inert; changed unrendered paper selection and changed node selection export captured snapshots without persistent paper mutation; fresh B exports, CLI/AppKit publications isolated, offline prior result preserved. AppKit recovery with autosave off recovers two killed editors in sequence, refuses external edit, retires on explicit save, original bytes unchanged; Sales Save As preserves original. Windows final WPF **224/224** (including recovery alert clearing, recovery epoch/discard fix, W01 reviewed-generation and W04 Unicode two-crash/Save As/conflict coverage) and native `MADDocumentRecoveryStoreTests` **18/18**, `MADArchiveManagerTests` **19/19**; Windows-agent W01/W04 before/after screenshots and report inspected. Interactive launch-selection evidence (Recover / Discard / Decide Later, test-owned document, prior product `f9b023ca/r5449`) is retained separately; it is not presented as a final-binary manual rerun |
+| S2-06 Windows native/WPF/W01–W06 | **PASS** automated native protocol-2 + integrated WPF/W01–W04; **PARTIAL/OPEN** W05 large-report Windows memory profiling and W06 >100% display scaling | Final isolated worktree `C:\dev\MAD-wt-final-30c873c` at product commit `2a34cf31d`; `build.ps1 -SkipToolchain`; WPF/client dotnet tests; Git Bash CLI/authoring/grouped/Sales/serve; logs in `Reports-Evidence/stage24c-2.5/integration/final/windows-*` | Native source-built protocol-2 engine, WPF/client suites, authoring/grouped/Sales/serve and W01–W04 evidence at the final revision | Clean native build **BUILD OK — 133 executable(s), 0 failures**; `mad.exe` SHA-256 `B4B249D903B2BA33172ECF461A50F8A704D37331DC9BE877EE08E0009978BA12`, `sourceCommit=b426eda30…`, `sourceDirty=false`, engine 9.1 `r5484`, protocol 2 (final `2a34cf31d` differs only in the WPF test source file); **132 suites / 1,438 tests / 12 needs / 91 skips / 0 failures** (43 MySQL/29 TDS/14 PostgreSQL live-provider skips because test DB servers were not running in this final run, plus 5 benchmark; prior unchanged live-provider baseline at `adecafb3c` was 44/44, 29/29, 14/14); Archive **19/19**, RecoveryStore **18/18**, PDF **6/6**, SQLite 50/50, ReportExporter 30/30; WPF **224/224**, client **25/25**; Windows CLI 232/0, authoring 250/0, grouped 89/0, Sales 39/0 + fresh handoff 53/0, serve 396/0 (2 OS-skipped missing-source checks vs macOS 398/0), contract 63; Windows-agent W01/W02/W03/W04 screenshots/report inspected; W05 large-report memory profiling and W06 >100% DPI scaling remain open; `run-credential-tests.sh` not run and Credential Manager untouched |
 | S2-07 Linux credential provider acceptance (2.4C) | **PASS** for implemented real states (including real locked collection and real suspended-provider deadline); **OPEN** for real denial/user-prompt cancellation | Isolated `HOME`/XDG, private D-Bus, disposable gnome-keyring collection, synthetic data; `run-secret-service-tests.sh`, `run-credential-offline-tests.sh`, no-libsecret build | Add/lookup through protected operation/link/rotate/disable/enable/remove/delete across processes; old credentials stop working; unrelated items survive; endpoint/query/document binding; changed endpoint; ambiguity; serve isolation; SQLite/offline output/one-use/service-map without bus; distinguish no-bus, absent provider on live bus, locked collection, denial, cancellation, ambiguity and deadlines; no prompt/unlock/hang; no keyring bootstrap; no leaked secrets; actionable status; teardown | `MADSECRET 231 passed, 0 failed` local with the extended real suspended-gnome-keyring deadline section (no live vars; 1 expected live skip): `credentials check`, `rotate`, `add`/store and unbound-profile `delete` each return bounded `timeout` (3,000–7,500 ms assertion) against the suspended real daemon; resume is confirmed by a successful real `check`, `provider.available`, store revision unchanged after all failed mutations, and same-revision delete succeeding; synthetic timeout secrets absent from logs/artifacts/config/tmp; `SIGSTOP` cleanup guarded and owner PID verified; prior live synthetic MySQL protected operation + serve isolation run remains `MADSECRET 235 passed, 0 failed` with the prior script (provider code unchanged); `MADOFFLINE 30/0` (`no_session_bus`) and `MADOFFLINE 30/0` (`MAD_WITH_LIBSECRET=OFF` `libsecret_absent`) unchanged; fake-D-Bus denial/cancellation/timeout remain explicitly simulated; real gnome-keyring access denial and user-prompt cancellation remain unverified/not reachable in the non-interactive contract and are not claimed |
-| S2-08 fidelity, trust, PDF content and archive semantics | **PASS** (macOS/Linux; clean Windows baseline `adecafb3c`; post-seam Windows native recheck pending) | `run-live-tests.sh` 31/0/0; `test_bench_pdf.py` 7 OK; `verify_fixture_outputs.py` evidence; archive suite Linux focused and Windows baseline; smoke | Exact numeric scale, NULL, ordering, transport/trust refusals; PDF content oracle outside timed measurements; wrong report rejected; Sales A/B row 2 60→600 totals 1334.50/1874.50; NULL/Unicode; CSV/layout order; two-rename archive documentation and interruption coverage; no atomic-exchange overclaim; fault injection unreachable from environment | Live 31 passed, 0 failed, 0 skipped on macOS and Windows baseline; PDF oracle validates page count/headings/captions/rows/totals/NULL/Unicode and rejects wrong report/cross-workload PDF (Sales A 1334.50, B 1874.50); bench README distinguishes observations from thresholds; Linux focused archive suite **18/0** (Debug, includes env-immunity test); Windows baseline `adecafb3c` **18/18** predates the env-immunity test and HEAD registers 19 Windows archive tests awaiting final native run; environment never arms the fault; explicit debug-compiled setter `MADArchiveManagerSetTestReplacementFault` is present in repository Linux/Windows Debug developer builds (which define `DEBUG=1`) and omitted from Release builds; replacement remains documented as two renames with backup/rollback |
-| S2-09 cross-platform evidence and overall acceptance | **BLOCKED / OPEN** (desktop/device/security states and post-base Windows recheck) | Clean Windows native automated baseline at `adecafb3c`; macOS/Linux focused gates recorded in §7; Windows UI handoff tracked below | Every platform gate and remote Windows requirement | Automated protocol-2 native validation passed at baseline `adecafb3c` and on focused macOS/Linux; post-base Windows changes still need native recheck; real locked collection and real suspended-provider deadline for check/rotate/store/delete pass; open: W02/W03 visual UI, W04 desktop interactive recovery/Save As, W05 large-report Windows memory profiling, W06 display scaling/DPI, real non-interactive credential denial/prompt-cancellation, conditional formatting absence, and original `v9.0RC1` build 4433 physical comparison. Pinned protocol-1 Windows CI failure remains separate. No historic reconstruction was attempted |
+| S2-08 fidelity, trust, PDF content and archive semantics | **PASS** (macOS/Linux/Windows final; live-provider baseline reused) | `run-live-tests.sh` 31/0/0 baseline; `test_bench_pdf.py` 7 OK; `verify_fixture_outputs.py` evidence; archive suites Linux/Windows final; smoke | Exact numeric scale, NULL, ordering, transport/trust refusals; PDF content oracle outside timed measurements; wrong report rejected; Sales A/B row 2 60→600 totals 1334.50/1874.50; NULL/Unicode; CSV/layout order; two-rename archive documentation and interruption coverage; no atomic-exchange overclaim; fault injection unreachable from environment | Baseline live 31/0/0 and unchanged provider live suites retained (final Windows live script skipped 4 with no DB servers); PDF oracle validates page count/headings/captions/rows/totals/NULL/Unicode and rejects wrong report/cross-workload PDF (Sales A 1334.50, B 1874.50); bench README distinguishes observations from thresholds; Linux final archive **18/0** Debug and Windows final **19/0** (includes env-immunity test); environment never arms the fault; explicit debug-compiled setter `MADArchiveManagerSetTestReplacementFault` is present in repository Linux/Windows Debug developer builds (which define `DEBUG=1`) and omitted from Release builds; replacement documented as two renames with backup/rollback |
+| S2-09 cross-platform evidence and overall acceptance | **BLOCKED / OPEN** for W05/W06, original-iOS comparison and real denial/prompt-cancellation; automated integration PASS | Final macOS/Linux/Windows verification recorded in §8.3 | Every platform gate and remote Windows requirement | Automated protocol-2 native validation passes at the integrated product tree on macOS/Linux/Windows, including WPF 224/224, client 25/25, archive 19/19, serve 398/396, authoring 250, grouped 89 and Sales 39/53; real locked collection and real suspended-provider deadline for check/rotate/store/delete pass; open: W05 large-report Windows memory profiling, W06 >100% display scaling, real non-interactive credential denial/prompt-cancellation, conditional formatting absence, formula/label-link rendering, and original `v9.0RC1` build 4433 physical comparison. Pinned protocol-1 Windows CI failure remains separate. No historic reconstruction was attempted |
 
 ### 1. Stage 2.4C Linux provider acceptance detail
 
@@ -1212,11 +1212,13 @@ python3 -I scripts/docs/check_links.py; check_site_facts.py ...; localization ch
 
 ### 5. Remaining limits and Windows handoff
 
-- **Windows native verification passed cleanly at baseline `adecafb3c`; post-base native
-  recheck and desktop-only work remain open.**  The focused corrective commits after
-  `adecafb3c` add transport validation/tests, the archive seam/env-immunity test and CLI
-  authoring checks; they are not covered by the baseline run and require the final native
-  Windows rerun.  Baseline clean `mad.exe` (SHA-256 `F18E5F1572F292FAF7523F6D86B90F832AD1455A034F73305772CAFD7F7FDB12`,
+- **Windows final integrated native verification passed; W05/W06 remain open.**  See
+  §8.3 for the final product-tree run (`b426eda30` native build, WPF compiled/tested at
+  `2a34cf31d` with only a WPF test-file difference; `BUILD OK 133 executable(s), 0
+  failures`; 132 suites/1,438 tests/0 failures; WPF 224/224; client 25/25; serve 396/0;
+  authoring 250/0; grouped 89/0; Sales 39/0 and fresh handoff 53/0).  The historical
+  baseline at `adecafb3c` remains recorded below for unchanged
+  live-provider evidence and provenance.  Baseline clean `mad.exe` (SHA-256 `F18E5F1572F292FAF7523F6D86B90F832AD1455A034F73305772CAFD7F7FDB12`,
   `sourceCommit=adecafb3c…`, `sourceDirty=false`, r5466, protocol 2) built without junction
   or object overrides; BUILD OK 133 executables, native 132 suites/1,437 tests/12 needs/
   5 skips/0 failures, CLI 232/0, authoring 231/0, grouped 89/0, Sales 38/52, serve 347/0,
@@ -1407,3 +1409,159 @@ bundle and evidence were not present at `C:\dev\MAD-Intake\WPF-adecafb3.bundle` 
 `C:\dev\MAD-Intake\Evidence` when the local work completed, so no Windows WPF commits
 were integrated and no push was made separately; the branch remains local with signed
 commits ready for bundle verification/cherry-pick and final native Windows verification.
+
+### 8. Windows WPF integration, recovery lifecycle correction and final integrated verification (2026-12-14)
+
+#### 8.1 Windows handoff verification and integration
+
+The Windows handoff bundle was retrieved with `scp` into the private local directory
+`/Users/michael/Projects/Reports-Evidence/windows-handoff-8f974cc6/`; its local SHA-256
+matched the fresh remote `Get-FileHash`:
+`A277D3A167D0A60E5409C6E235B13B77D16BFE629681C6FE7202FD3A5565B552`.
+`git bundle verify` passed, the bundle declared prerequisite/base
+`adecafb3c62648191f2ec15de5380b2444e5dfcb` and contained HEAD
+`8f974cc65c5bc8e2e37c0b0f376640a55070028a` — one linear commit, authored and committed
+by Michael Thomason with a `Signed-off-by` trailer.  Its six files are WPF presentation
+and associated tests only: `MainWindow.xaml`, `Theme.xaml`, `DocumentViewModel.cs`,
+`MainWindowViewModel.cs`, `DocumentStatusPresentationTests.cs`, `ShellSurfaceTests.cs`;
+it does not overlap the local `EngineService` transport changes.
+
+The commit was cherry-picked onto the integration branch in order with sign-off as
+`6f678220b16ae0cb25de00eaf6c24a083e08f916`, preserving authorship and message.  The
+evidence report, logs, before/after screenshots and `w01`/`w04` artifacts are preserved
+outside git under
+`/Users/michael/Projects/Reports-Evidence/windows-handoff-8f974cc6/Evidence/`; the
+before/after screenshots were inspected.  They show the removed persistent result/autosave
+pills, the retained document-type badge, quiet contextual result text, the File-menu
+autosave preference, full paused-save conflict and recovery-failure alert bars, light/dark
+presentation, German narrow 1024x700 layout, the Sales reviewed-generation export, the
+two-crash Unicode recovery and the conflict refusal.  No raw machine evidence or
+screenshots were committed.
+
+Windows-agent-reported automated runs at the handoff tip: WPF 221/221 (six new tests),
+client 25/25, Sales fresh handoff 52/52, plus the interactive W01/W04 scenarios and
+restored settings recorded in `report.md`.  The newly integrated WPF test suite adds one
+more recovery-alert regression test and review-driven error-visibility/failed-open/preview
+assertions; final counts are in §8.3.  W05 large-report Windows memory profiling and W06
+>100% display scaling remain unexecuted; 100% DPI and the 1024x700 narrow layout were
+verified.
+
+#### 8.2 Shared recovery error lifecycle correction and field-order verification
+
+`MADCLIServeRecoveryCheckpoint` now clears `entry.recoveryError` after a successful
+checkpoint.  The unchanged-revision branch propagates and records `touchSession` failures
+(a successful refresh clears the error), and when the recovery store commits the
+checkpoint/revision sidecar but returns failure because metadata or lease publication
+failed, the handler reports the committed checkpoint explicitly, updates the covered
+revision, and a retry takes the unchanged-refresh path instead of writing a duplicate
+checkpoint.  Successful discard clears the owned session's recovery error, covered
+revision and recovered-from lineage.  In WPF, `DocumentViewModel` keeps `document-info`
+authoritative for recovery errors, clears its error on successful discard, advances the
+recovery epoch on discard so an in-flight checkpoint cannot restore a deleted session,
+and only suppresses a toolbar error when it exactly duplicates the autosave pause reason
+already shown in the alert bar.
+
+Deterministic regression coverage (`CLI/serve-protocol.py`, run on macOS/Linux/Windows
+where available) establishes: a failed checkpoint exposes its error while preserving the
+last valid durable checkpoint and its recoverable identity; a subsequent successful
+checkpoint clears the obsolete document-info error, advances the durable sequence and
+produces a new checkpoint recoverable in a fresh process with both edits; repeated
+failures cannot clear an unresolved error; blocking `session.json` makes the unchanged
+revision `touchSession` refresh fail while preserving checkpoint identity and clears on
+successful refresh; blocking metadata publication after checkpoint commit reports the
+committed state, and retry refreshes without a duplicate checkpoint; successful discard
+clears the unresolved recovery error and session state; the saved source bytes remain
+unchanged throughout.  WPF `DocumentStatusPresentationTests` adds a real-window STA test
+showing the recovery alert, repeated failure, engine document-info clear after success,
+fresh recoverable checkpoint and alert hide; it also covers unrelated toolbar errors
+while autosave is paused, preference toggle visibility, failed open while a document is
+open, and stale-preview clearing.
+
+Sales field-order contract verified without changing projection ordering: the canonical
+`Sales.mad` emitted `fields` array and compiled `describe`/result/CSV order are
+`amount,id,label`, while its rendered data-field elements are `id,label,amount`; the
+`layout init --style table` leaf initializer sorts fields, page-header labels and
+data-field elements alphabetically to `amount,id,label`.  `run-sales-first-report-tests.sh`
+now pins all of these distinctions.  The new assertion also exposed a cross-platform
+determinism defect: default layout generation ordered fields through the
+`fieldsByOutputKey.allValues` dictionary, whose equal zero `outputIndex` values left
+single-leaf reports in hash order (`label,id,amount` on Linux versus
+`id,label,amount` on macOS/Windows).  `b426eda30` derives the layout field list from the
+program's explicit output order; compiled result ordering is unchanged.
+
+#### 8.3 Final integrated verification
+
+The final product source tree before this ledger-only commit is
+`2a34cf31d0a553b8b086cbac20b36e2c48c0c34a` (previous local commits preserved above plus
+`6f678220b` WPF, `029571976` recovery clearing, `30c873c83`/`a7e41f658` Sales order
+coverage, `181de57a0` review corrections, `b426eda30` deterministic canonical layout
+field ordering and `2a34cf31d` WPF test call-site correction).  The native Windows engine
+was built at `b426eda30`; the only source difference to `2a34cf31d` is that WPF test file.
+
+- **macOS (final product tree):** Mac smoke **30/30 PASS**; focused
+  `MADStatusLabelRefreshTests` **4/4** (target test 0.002 s); `CLI/serve-protocol.py`
+  **MADSERVE 398 passed, 0 failed**; authoring **MADAUTHOR 250/0**; grouped
+  **MADGROUPED 89/0**; Sales normal **MADQ 39/0** and fresh handoff **MADQ 53/0**; CLI
+  **232/0**; contract **63**; static docs/site/localization/source-list checks clean.
+  `docs/assets/london.html` remains the regenerated 73,544-byte grouped output with
+  SHA-256 `02162afe9c16ee9c298cec4ad2dc3d9e2ec8dcc414a46df34265b17d8fd34f03`.
+- **Linux (final product tree):** rebuild/ctest **133/133** passed (7 needs, 91 skips),
+  archive **18/18** Debug; runtime verify **MADVERIFY 50 passed, 0 failed**, including
+  `serve protocol`, `Stage 2 authoring surface`, `Stage 2 grouped rendering` and
+  `Stage 2 first editable report` (`integration/final/linux-verify.log`).
+- **Windows native (final product tree):** clean build in `C:\dev\MAD-wt-final-30c873c`
+  with pinned C libraries reused unchanged: **BUILD OK — 133 executable(s), 0 failures**;
+  `mad.exe` SHA-256
+  `B4B249D903B2BA33172ECF461A50F8A704D37331DC9BE877EE08E0009978BA12`,
+  `sourceCommit=b426eda30b4715045f84f33287ba055e4bc597d9`, `sourceDirty=false`, engine
+  9.1 `r5484`, protocol 2; native **132 suites / 1,438 tests / 12 needs / 91 skips / 0
+  failures** (43 MySQL + 29 TDS + 14 PostgreSQL provider-live skips because test DB
+  servers were not running, plus 5 benchmark; unchanged provider-live evidence retained
+  from baseline `adecafb3c` 44/44, 29/29, 14/14); `MADArchiveManagerTests` **19/19**,
+  `MADDocumentRecoveryStoreTests` **18/18**, `MADPDFExportTests` 6/6,
+  `MADDatabaseSqlite3Tests` 50/50, `MADReportExporterTests` 30/30
+  (`windows-native-build-utf8.log`).
+- **Windows .NET (final product tree):** compiled and run at `2a34cf31d`; WPF **224/224
+  passed, 0 failed** (215 baseline + 6 WPF presentation + 2 transport + 1 recovery alert;
+  filtered new recovery test passed), client **25/25** (`windows-dotnet-wpf.log`,
+  `windows-dotnet-client.log`).
+- **Windows CLI/protocol (final product tree):** `MADSERVE 396 passed, 0 failed` (2
+  OS-skipped missing-source checks compared to macOS 398); `MADAUTHOR 250/0`;
+  `MADGROUPED 89/0`; Sales normal `MADQ 39/0` and fresh handoff `MADQ 53/0`; CLI
+  `232/0`; contract `63`; `run-live-tests.sh` skipped 4 with no database servers running
+  (baseline 31/0/0 retained for unchanged components).
+- **Windows cleanup:** inspected `%APPDATA%\MAD\preferences.json`: test-created
+  `{"AutomaticSave":false}`, SHA-256
+  `594E47510017758CF448A789B5ABFAA7E1A0D3B21DF3797767E4C8899117E9B7`, creation
+  15:10:36, last write 15:31:34 unchanged across final verification, no MAD processes;
+  restored original absence by removing only that file.  `recent.json` (297 bytes,
+  user's three entries) preserved untouched.
+- **PR review:** four PR-review-toolkit aspects reviewed the integrated WPF/recovery
+  diff; substantive findings were corrected in `181de57a0`/`a7e41f658` and the Linux
+  layout-order verification defect in `b426eda30`: unrelated errors
+  hidden while autosave paused, stale recovery error after discard, post-commit
+  checkpoint state/duplicate retry, client-side clearing of unrelated recovery errors,
+  blocker cleanup on exception paths, exact error assertions, failed-open and preview
+  state coverage, and Sales field/header order assertions.  Remaining lower-priority
+  items are recorded under limits below.
+
+#### 8.4 Remaining limits and recommendation
+
+- **Actual product limits (not failures of this pass):** W05 large-report Windows memory
+  profiling remains unmeasured; W06 >100% DPI/window scaling was not exercised (100% DPI
+  and 1024x700 narrow layout were); real non-interactive gnome-keyring denial and user
+  prompt cancellation remain unverified (fake-service states remain labelled simulated);
+  the original iOS `v9.0RC1` physical comparison remains unexecuted; conditional
+  formatting has no model representation and formula/label-link rendering remains
+  unsupported (migration is implemented); archive ownership/ACL/extended-attribute limits
+  and WPF >MAX_PATH paths remain as previously recorded; WPF live-region announcements
+  are configured with `LiveSetting`/automation names but were not verified with a real
+  screen reader, and two obsolete string keys remain in the Windows dictionaries.
+- **Environmental/optional gaps:** the pinned protocol-1 Windows CI job still fails on
+  its stale v0.8.0 release asset and was not repinned; native protocol-2 Windows
+  verification is source-built and separate.  The repository Linux/Windows developer
+  builds define `DEBUG=1`, so Debug-config engine binaries contain the explicitly callable
+  archive test setter (never environment-triggered); Release builds omit it.
+- **Recommendation:** keep PR #111 open through final CI; merge after required checks are
+  green and this verification is accepted.  Do not begin MADQL implementation in this
+  engagement.
