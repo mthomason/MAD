@@ -25,6 +25,19 @@ public sealed class EngineService : IAsyncDisposable
         _gnustepBin = gnustepBin;
     }
 
+    /// <summary>Adds the optional `query` scope for a transport request.  A zero id
+    /// is the WPF root/default sentinel and is omitted so the engine resolves the
+    /// report root; a negative id is invalid and fails locally instead of silently
+    /// redirecting a leaf request to the root.</summary>
+    internal static void AddQueryParameter(Dictionary<string, object?> parameters, long? query)
+    {
+        if (query is not long queryId) return;
+        if (queryId < 0)
+            throw new ArgumentOutOfRangeException(nameof(query), queryId,
+                "A query identifier must be zero (the report root sentinel) or a positive id.");
+        if (queryId > 0) parameters["query"] = queryId;
+    }
+
     public bool IsRunning => _client?.IsRunning ?? false;
 
     public int Pid => _client?.Pid ?? -1;
@@ -70,7 +83,7 @@ public sealed class EngineService : IAsyncDisposable
     public async Task<DescribeResult> DescribeAsync(int handle, long? query = null)
     {
         var parameters = new Dictionary<string, object?> { ["handle"] = handle };
-        if (query is long queryId && queryId > 0) parameters["query"] = queryId;
+        AddQueryParameter(parameters, query);
         var result = await CallAsync("describe", parameters).ConfigureAwait(false);
 
         var columns = new List<ReportColumn>();
@@ -112,7 +125,7 @@ public sealed class EngineService : IAsyncDisposable
     public async Task<QueryModel> QueryModelAsync(int handle, long? query = null)
     {
         var parameters = new Dictionary<string, object?> { ["handle"] = handle };
-        if (query is long queryId && queryId > 0) parameters["query"] = queryId;
+        AddQueryParameter(parameters, query);
         var result = await CallAsync("query-model", parameters).ConfigureAwait(false);
         return QueryModel.Parse(result);
     }
@@ -120,7 +133,7 @@ public sealed class EngineService : IAsyncDisposable
     public async Task<QueryModel> AddTableAsync(int handle, string table, long? query = null)
     {
         var parameters = new Dictionary<string, object?> { ["handle"] = handle, ["table"] = table };
-        if (query is long queryId && queryId > 0) parameters["query"] = queryId;
+        AddQueryParameter(parameters, query);
         var result = await CallAsync("add-table", parameters).ConfigureAwait(false);
         return QueryModel.Parse(result);
     }
@@ -128,7 +141,7 @@ public sealed class EngineService : IAsyncDisposable
     public async Task<QueryModel> RemoveTableAsync(int handle, long table, long? query = null)
     {
         var parameters = new Dictionary<string, object?> { ["handle"] = handle, ["table"] = table };
-        if (query is long queryId && queryId > 0) parameters["query"] = queryId;
+        AddQueryParameter(parameters, query);
         var result = await CallAsync("remove-table", parameters).ConfigureAwait(false);
         return QueryModel.Parse(result);
     }
@@ -136,7 +149,7 @@ public sealed class EngineService : IAsyncDisposable
     public async Task<QueryModel> AddLinkAsync(int handle, long leftField, long rightField, long? query = null)
     {
         var parameters = new Dictionary<string, object?> { ["handle"] = handle, ["leftField"] = leftField, ["rightField"] = rightField };
-        if (query is long queryId && queryId > 0) parameters["query"] = queryId;
+        AddQueryParameter(parameters, query);
         var result = await CallAsync("add-link", parameters).ConfigureAwait(false);
         return QueryModel.Parse(result);
     }
@@ -144,7 +157,7 @@ public sealed class EngineService : IAsyncDisposable
     public async Task<QueryModel> SetLinkTypeAsync(int handle, long link, int type, long? query = null)
     {
         var parameters = new Dictionary<string, object?> { ["handle"] = handle, ["link"] = link, ["type"] = type };
-        if (query is long queryId && queryId > 0) parameters["query"] = queryId;
+        AddQueryParameter(parameters, query);
         var result = await CallAsync("set-link-type", parameters).ConfigureAwait(false);
         return QueryModel.Parse(result);
     }
@@ -152,7 +165,7 @@ public sealed class EngineService : IAsyncDisposable
     public async Task<QueryModel> SwapLinkAsync(int handle, long link, long? query = null)
     {
         var parameters = new Dictionary<string, object?> { ["handle"] = handle, ["link"] = link };
-        if (query is long queryId && queryId > 0) parameters["query"] = queryId;
+        AddQueryParameter(parameters, query);
         var result = await CallAsync("swap-link", parameters).ConfigureAwait(false);
         return QueryModel.Parse(result);
     }
@@ -160,7 +173,7 @@ public sealed class EngineService : IAsyncDisposable
     public async Task<QueryModel> DeleteLinkAsync(int handle, long link, long? query = null)
     {
         var parameters = new Dictionary<string, object?> { ["handle"] = handle, ["link"] = link };
-        if (query is long queryId && queryId > 0) parameters["query"] = queryId;
+        AddQueryParameter(parameters, query);
         var result = await CallAsync("delete-link", parameters).ConfigureAwait(false);
         return QueryModel.Parse(result);
     }
@@ -168,7 +181,7 @@ public sealed class EngineService : IAsyncDisposable
     public async Task<QueryModel> AddPredicateAsync(int handle, long leftField, int op, string value, long? query = null)
     {
         var parameters = new Dictionary<string, object?> { ["handle"] = handle, ["leftField"] = leftField, ["operator"] = op, ["value"] = value };
-        if (query is long queryId && queryId > 0) parameters["query"] = queryId;
+        AddQueryParameter(parameters, query);
         var result = await CallAsync("add-predicate", parameters).ConfigureAwait(false);
         return QueryModel.Parse(result);
     }
@@ -176,7 +189,7 @@ public sealed class EngineService : IAsyncDisposable
     public async Task<QueryModel> RemovePredicateAsync(int handle, long predicate, long? query = null)
     {
         var parameters = new Dictionary<string, object?> { ["handle"] = handle, ["predicate"] = predicate };
-        if (query is long queryId && queryId > 0) parameters["query"] = queryId;
+        AddQueryParameter(parameters, query);
         var result = await CallAsync("remove-predicate", parameters).ConfigureAwait(false);
         return QueryModel.Parse(result);
     }
@@ -184,7 +197,7 @@ public sealed class EngineService : IAsyncDisposable
     public async Task<QueryModel> AddGroupAsync(int handle, long field, int sort, long? query = null)
     {
         var parameters = new Dictionary<string, object?> { ["handle"] = handle, ["field"] = field, ["sort"] = sort };
-        if (query is long queryId && queryId > 0) parameters["query"] = queryId;
+        AddQueryParameter(parameters, query);
         var result = await CallAsync("add-group", parameters).ConfigureAwait(false);
         return QueryModel.Parse(result);
     }
@@ -192,7 +205,7 @@ public sealed class EngineService : IAsyncDisposable
     public async Task<QueryModel> RemoveGroupAsync(int handle, long group, long? query = null)
     {
         var parameters = new Dictionary<string, object?> { ["handle"] = handle, ["group"] = group };
-        if (query is long queryId && queryId > 0) parameters["query"] = queryId;
+        AddQueryParameter(parameters, query);
         var result = await CallAsync("remove-group", parameters).ConfigureAwait(false);
         return QueryModel.Parse(result);
     }
@@ -200,7 +213,7 @@ public sealed class EngineService : IAsyncDisposable
     public async Task<SqlCompileResult> ValidateSqlAsync(int handle, string sql, long? query = null)
     {
         var parameters = new Dictionary<string, object?> { ["handle"] = handle, ["sql"] = sql };
-        if (query is long queryId && queryId > 0) parameters["query"] = queryId;
+        AddQueryParameter(parameters, query);
         var result = await CallAsync("validate-sql", parameters).ConfigureAwait(false);
         return SqlCompileResult.Parse(result);
     }
@@ -208,7 +221,7 @@ public sealed class EngineService : IAsyncDisposable
     public async Task<SqlCompileResult> ApplySqlAsync(int handle, string sql, long? query = null)
     {
         var parameters = new Dictionary<string, object?> { ["handle"] = handle, ["sql"] = sql };
-        if (query is long queryId && queryId > 0) parameters["query"] = queryId;
+        AddQueryParameter(parameters, query);
         var result = await CallAsync("apply-sql", parameters).ConfigureAwait(false);
         return SqlCompileResult.Parse(result);
     }
@@ -285,7 +298,7 @@ public sealed class EngineService : IAsyncDisposable
     public async Task<LayoutModel> LayoutModelAsync(int handle, long? query = null)
     {
         var parameters = new Dictionary<string, object?> { ["handle"] = handle };
-        if (query is long queryId && queryId > 0) parameters["query"] = queryId;
+        AddQueryParameter(parameters, query);
         var result = await CallAsync("layout-model", parameters).ConfigureAwait(false);
         return LayoutModel.Parse(result);
     }
@@ -293,7 +306,7 @@ public sealed class EngineService : IAsyncDisposable
     public async Task<LayoutModel> AddElementAsync(int handle, string kind, long section, double x, double y, long? query = null)
     {
         var parameters = new Dictionary<string, object?> { ["handle"] = handle, ["kind"] = kind, ["section"] = section, ["x"] = x, ["y"] = y };
-        if (query is long queryId && queryId > 0) parameters["query"] = queryId;
+        AddQueryParameter(parameters, query);
         var result = await CallAsync("add-element", parameters).ConfigureAwait(false);
         return LayoutModel.Parse(result);
     }
@@ -301,7 +314,7 @@ public sealed class EngineService : IAsyncDisposable
     public async Task<LayoutModel> RemoveElementsAsync(int handle, IReadOnlyList<long> elements, long? query = null)
     {
         var parameters = new Dictionary<string, object?> { ["handle"] = handle, ["elements"] = elements.ToArray() };
-        if (query is long queryId && queryId > 0) parameters["query"] = queryId;
+        AddQueryParameter(parameters, query);
         var result = await CallAsync("remove-elements", parameters).ConfigureAwait(false);
         return LayoutModel.Parse(result);
     }
@@ -309,7 +322,7 @@ public sealed class EngineService : IAsyncDisposable
     public async Task<LayoutModel> DuplicateElementsAsync(int handle, IReadOnlyList<long> elements, long? query = null)
     {
         var parameters = new Dictionary<string, object?> { ["handle"] = handle, ["elements"] = elements.ToArray() };
-        if (query is long queryId && queryId > 0) parameters["query"] = queryId;
+        AddQueryParameter(parameters, query);
         var result = await CallAsync("duplicate-elements", parameters).ConfigureAwait(false);
         return LayoutModel.Parse(result);
     }
@@ -317,7 +330,7 @@ public sealed class EngineService : IAsyncDisposable
     public async Task<LayoutModel> MoveElementsAsync(int handle, IReadOnlyList<long> elements, long section, long? query = null)
     {
         var parameters = new Dictionary<string, object?> { ["handle"] = handle, ["elements"] = elements.ToArray(), ["section"] = section };
-        if (query is long queryId && queryId > 0) parameters["query"] = queryId;
+        AddQueryParameter(parameters, query);
         var result = await CallAsync("move-elements", parameters).ConfigureAwait(false);
         return LayoutModel.Parse(result);
     }
@@ -329,7 +342,7 @@ public sealed class EngineService : IAsyncDisposable
             ["id"] = e.Id, ["x"] = e.X, ["y"] = e.Y, ["w"] = e.W, ["h"] = e.H,
         }).ToArray();
         var parameters = new Dictionary<string, object?> { ["handle"] = handle, ["elements"] = array };
-        if (query is long queryId && queryId > 0) parameters["query"] = queryId;
+        AddQueryParameter(parameters, query);
         var result = await CallAsync("set-element-geometry", parameters).ConfigureAwait(false);
         return LayoutModel.Parse(result);
     }
@@ -347,7 +360,7 @@ public sealed class EngineService : IAsyncDisposable
         if (content.BorderStyle != null) contentParams["borderStyle"] = content.BorderStyle;
         if (content.Data != null) contentParams["data"] = content.Data;
         var parameters = new Dictionary<string, object?> { ["handle"] = handle, ["element"] = element, ["content"] = contentParams };
-        if (query is long queryId && queryId > 0) parameters["query"] = queryId;
+        AddQueryParameter(parameters, query);
         var result = await CallAsync("set-element-content", parameters).ConfigureAwait(false);
         return LayoutModel.Parse(result);
     }
@@ -376,7 +389,7 @@ public sealed class EngineService : IAsyncDisposable
         if (style.Strikethrough != null) parameters["strikethrough"] = style.Strikethrough;
         if (style.HAlign != null) parameters["hAlign"] = style.HAlign;
         if (style.VAlign != null) parameters["vAlign"] = style.VAlign;
-        if (query is long queryId && queryId > 0) parameters["query"] = queryId;
+        AddQueryParameter(parameters, query);
         var result = await CallAsync("set-element-typography", parameters).ConfigureAwait(false);
         return LayoutModel.Parse(result);
     }
@@ -390,7 +403,7 @@ public sealed class EngineService : IAsyncDisposable
         if (box.BorderRight != null) parameters["borderRight"] = box.BorderRight;
         if (box.Padding != null) parameters["padding"] = box.Padding;
         if (box.Margin != null) parameters["margin"] = box.Margin;
-        if (query is long queryId && queryId > 0) parameters["query"] = queryId;
+        AddQueryParameter(parameters, query);
         var result = await CallAsync("set-element-box-model", parameters).ConfigureAwait(false);
         return LayoutModel.Parse(result);
     }
@@ -401,7 +414,7 @@ public sealed class EngineService : IAsyncDisposable
         if (height != null) parameters["height"] = height;
         if (visible != null) parameters["visible"] = visible;
         if (pageBreak != null) parameters["pageBreak"] = pageBreak;
-        if (query is long queryId && queryId > 0) parameters["query"] = queryId;
+        AddQueryParameter(parameters, query);
         var result = await CallAsync("set-section", parameters).ConfigureAwait(false);
         return LayoutModel.Parse(result);
     }
@@ -446,7 +459,7 @@ public sealed class EngineService : IAsyncDisposable
     public async Task<string> ExportAsync(int handle, string format, long? query = null, string? generation = null)
     {
         var parameters = new Dictionary<string, object?> { ["handle"] = handle, ["format"] = format };
-        if (query is long queryId && queryId > 0) parameters["query"] = queryId;
+        AddQueryParameter(parameters, query);
         if (!string.IsNullOrEmpty(generation)) parameters["generation"] = generation;
         var result = await CallAsync("export", parameters).ConfigureAwait(false);
         return result.GetProperty("data").GetString() ?? "";
@@ -464,7 +477,7 @@ public sealed class EngineService : IAsyncDisposable
             ["format"] = format,
             ["path"] = path,
         };
-        if (query is long queryId && queryId > 0) parameters["query"] = queryId;
+        AddQueryParameter(parameters, query);
         if (!string.IsNullOrEmpty(generation)) parameters["generation"] = generation;
         var result = await CallAsync("export", parameters).ConfigureAwait(false);
         return result.GetProperty("bytes").GetInt64();
@@ -476,7 +489,7 @@ public sealed class EngineService : IAsyncDisposable
     public async Task<NodeResult> NodeResultAsync(int handle, long? query = null, bool summary = false)
     {
         var parameters = new Dictionary<string, object?> { ["handle"] = handle };
-        if (query is long queryId && queryId > 0) parameters["query"] = queryId;
+        AddQueryParameter(parameters, query);
         if (summary) parameters["summary"] = true;
         var result = await CallAsync("node-result", parameters).ConfigureAwait(false);
         return NodeResult.Parse(result);
@@ -647,7 +660,7 @@ public sealed class EngineService : IAsyncDisposable
     {
         var parameters = ConnectionParams(spec);
         parameters["handle"] = handle;
-        if (query is long queryId && queryId > 0) parameters["query"] = queryId;
+        AddQueryParameter(parameters, query);
         await CallAsync("apply-connection", parameters).ConfigureAwait(false);
     }
 

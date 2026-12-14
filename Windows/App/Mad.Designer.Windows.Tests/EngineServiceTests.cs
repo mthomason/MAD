@@ -18,6 +18,31 @@ namespace Mad.Designer.Windows.Tests;
 public sealed class EngineServiceTests
 {
     [Fact]
+    public void QueryParameter_ZeroIsRootSentinel_AndNegativeIdsAreRejected()
+    {
+        var parameters = new Dictionary<string, object?>();
+        EngineService.AddQueryParameter(parameters, 0);
+        Assert.False(parameters.ContainsKey("query"));
+
+        EngineService.AddQueryParameter(parameters, 7);
+        Assert.Equal(7L, parameters["query"]);
+
+        parameters.Clear();
+        Assert.Throws<ArgumentOutOfRangeException>(() => EngineService.AddQueryParameter(parameters, -1));
+        Assert.False(parameters.ContainsKey("query"));
+        Assert.Throws<ArgumentOutOfRangeException>(() => EngineService.AddQueryParameter(parameters, long.MinValue));
+        Assert.False(parameters.ContainsKey("query"));
+    }
+
+    [Fact]
+    public async Task Describe_WithNegativeQueryId_RejectsBeforeStartingEngine()
+    {
+        await using var service = new EngineService();
+        await Assert.ThrowsAsync<ArgumentOutOfRangeException>(() => service.DescribeAsync(0, -1));
+        Assert.False(service.IsRunning);
+    }
+
+    [Fact]
     public async Task LondonFlow_OpenDescribeQueryRefreshExport_Completes()
     {
         await using var service = new EngineService();
