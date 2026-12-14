@@ -19,7 +19,9 @@ MAD 是事实来源；卫星由本仓库中的一个目录生成，跨越边界�
 作业成功后运行其 `publish-image` 作业；该作业调用可复用的
 `.github/workflows/publish-image.yml`，后者为 `linux/amd64` 发布 `latest` 和
 提交的短 SHA（前 8 个十六进制字符），如果 `master` 已前进则跳过（`require_tip`）。
-拉取请求从不发布，`workflow_dispatch` 仍可手动使用。Action 用户能得到
+拉取请求从不发布。手动 `workflow_dispatch` `linux.yml` 只运行验证；手动发布则是对
+可复用的 `publish-image.yml` 执行 `workflow_dispatch`，其 `require_tip` 选项默认为关闭
+（设为 true 时，如果该提交不再是 `master` 的顶端则跳过）。Action 用户能得到
 新引擎，是因为镜像标签移动了，而不是因为卫星仓库收到了提交。
 
 ## 登记表

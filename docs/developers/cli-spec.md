@@ -213,7 +213,10 @@ current master status:
   `generation-pin`.
 - **Baseline:** only `version` honoured `--json`; other commands accepted the flag and
   ignored it. **Superseded on master:** every command honours `--json` with the envelope in
-  §5.3 except `help`, which writes text and rejects `--json` with a usage error.
+  §5.3 except `help`, `completion` and `serve`, which reject `--json` with `E_USAGE`
+  (`help` writes text, `completion` writes a script, and `serve` owns stdout for its session
+  protocol), and `version`, which writes its bare identity object rather than an envelope
+  (see §5.3).
 - **Baseline:** `inspect` reported container counts, not the query graph, source list,
   outputs or layout. **Superseded on master:** `inspect --json` reports document type, root,
   each query with flags/name/driver/leaf endpoint/`endpointSHA256`/composing inputs/output
@@ -304,8 +307,9 @@ engine or the document format. `madqlVersions` names the program versions this b
 parse; `madql-core-1` advertises that the mandatory MADQL checks and edits pass the corpus
 in `madql-spec.md` §7. The version token in a program is the language's, not the engine's.
 
-**Open — resolved on master.** The existing capability array carries language tokens
-(`madql-standalone-1`, `madql-core-1`) alongside `madqlVersions` and `grammarProfiles`; the
+**Open — resolved on master.** In `version --json`, the existing capability array carries
+language tokens (`madql-standalone-1`, `madql-core-1`) alongside `madqlVersions`;
+`grammarProfiles` is emitted by `mad capabilities --json`, not by `version --json`. The
 baseline recommendation to keep the array and add `madql-core-1` there, rather than
 introducing a separate `languages` object, is what shipped.
 
@@ -929,7 +933,8 @@ planning record; the milestone sequence in §10 is otherwise unchanged.
 parser ([`CLI/Source/Core/MADCLIParser.m`](https://github.com/mthomason/MAD/blob/master/CLI/Source/Core/MADCLIParser.m))
 for every command, including the seven original report verbs; the exception is the
 compatibility note in §2 (the old permissive rules were not preserved on master). `help`
-writes text and rejects `--json` with a usage error. The stable `v0.8.0` release predates
+writes text, `completion` writes a script, and `serve` owns stdout for its session protocol;
+all three reject `--json` with `E_USAGE`. The stable `v0.8.0` release predates
 this parser.
 
 **Proposed.** The grammar is `mad <command> [<subcommand>] [options] [operands]`.
@@ -996,7 +1001,8 @@ envelope merges the command's body fields:
 error: `{"ok":false,"command":"...","commandContractVersion":2,"error":{"code":"E_...",
 "message":"...","..."}}`. The parser also emits that failure envelope for parse failures
 when `--json` appears before any `--`; only the human stderr lines are written alongside.
-`help` writes text and rejects `--json` with a usage error. Error objects may include
+`help` writes text, `completion` writes a script, and `serve` owns stdout for its session
+protocol; all three reject `--json` with `E_USAGE`. Error objects may include
 `code`, `reason`, `phase`, `message`, `messageId`, `arguments`, `retryable`, `queryId`,
 `source`, `field`, `publication`, and a zero-based, end-exclusive UTF-8 span
 (`startByte`/`endByte`). Secrets never appear in any output. The original proposal allowed
@@ -1010,9 +1016,12 @@ shipped identity object and adds `appVersion`, `commandContractVersion` 2, `madq
 **`check --json` (implemented on master).** `check` writes an envelope with `level`,
 `documentChecks`, `diagnostics`, `warnings`, `checksPerformed` and `checksPending`; with
 `--for-save` (which requires `--snapshot FILE` or `--live`, and an explicit `--bindings
-FILE`) it adds `saveable`, `saveDiagnostics` and `save-profile` to `checksPerformed`. An
-unrepresentable program exits 6 with `E_UNREPRESENTABLE` and `saveable: false`. The
-original proposal's example was:
+FILE`) it adds `saveable`, `saveDiagnostics` and `save-profile` to `checksPerformed`. The
+save-profile representability check is evaluated only with `--snapshot` (or repeated
+snapshot capture); with `--live` and no snapshot, `--for-save` does not perform it and a
+partial-projection program reports `saveable: true`. When the check runs, an unrepresentable
+program exits 6 with `E_UNREPRESENTABLE` and `saveable: false`. The original proposal's
+example was:
 
 ```json
 {"ok":true,"level":"graph","documentChecks":"pending","diagnostics":[]}
@@ -1216,7 +1225,7 @@ native macOS CLI and all Stage 1/2 CLI additions and MADQL.
 | Platform | One-shot executable | `serve` | Authoring through the engine | Credentials | Evidence and status |
 | --- | --- | --- | --- | --- | --- |
 | Linux | Native `mad` on PATH in the runtime image ([`Linux/README.md`](https://github.com/mthomason/MAD/blob/master/Linux/README.md), `Linux/verify-cli.sh`) | Yes | Yes: the same `MADCLIServe` and Stage 2 sources compile | Secret Service (`--store user` with libsecret-1), service maps and one-use input; no store in the document | Shipped on master; Stage 2 process suites run in `Linux/verify-cli.sh`; see [`cli.md`](cli.html) §4.2 |
-| Windows | Native `mad.exe` ([`docs/developers/build/windows.md`](build/windows.html) §6b, §6d) | Yes; the WPF shell uses it | Yes; the packaged app bundles `mad.exe` and the Stage 2 CLI builds | Windows Credential Manager (`--store user`), service maps and one-use input | Shipped on master; see [`cli.md`](cli.html) §3.4 and §4.3 |
+| Windows | Native `mad.exe` ([`docs/developers/build/windows.md`](build/windows.html) §6b, §6d) | Yes; the WPF shell uses it | Yes; the packaged app bundles `mad.exe` and the Stage 2 CLI builds | Windows Credential Manager (`--store user`), service maps and one-use input | Shipped on master; see [`cli.md`](cli.html) §3.4 and [`docs/developers/build/windows.md`](build/windows.html) §6b, §6d |
 | macOS | Native `mad` on macOS (`./Mac/build.sh --cli`, `--install-cli DIR`, bundled in `MAD Designer.app`; uses `MADHeadlessDocument`) | Yes | Yes: same `MADHeadlessDocument` path as Linux/Windows | Keychain (`--store user`), service maps and one-use input | Shipped on master (M3); stable `v0.8.0` predates it; see [`cli.md`](cli.html) §4.2 |
 | iOS | No process; the sandbox has no `exec` | Not meaningful as a long-lived process | In-process engine only | Keychain prompt / in-app | No physical-device test; proposed product work (App Intent / Shortcuts adapter, Stage 3 or later) |
 

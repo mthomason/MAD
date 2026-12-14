@@ -434,16 +434,24 @@ esquema.
 
 | Superficie | Qué informa | ¿Es el esquema efectivo? |
 | --- | --- | --- |
-| `describe --query N` | Los campos declarados de una hoja (cada campo de cada tabla de consulta); las salidas de un nodo de composición | No para una hoja; es el conjunto candidato, no el seleccionado |
+| `mad describe --query N` de una vez | Las columnas/claves de salida activas compiladas de una hoja desde `MADQueryFull` (claves generadas del alias de consulta como `"Customer0"."City"`; `table` lleva el nombre de tabla de esquema almacenado, más tablas de esquema capturadas); las salidas ordenadas de un nodo de composición | No; es la proyección compilada/activa (hoja) o las salidas declaradas (composición), no el conjunto candidato neutral ni el esquema de resultado retenido |
+| `serve` `describe` con `query` | Cada campo por tabla de una hoja bajo claves del alias almacenado (`<alias>.<field>`; `table` lleva el alias almacenado), o las salidas ordenadas de un nodo de composición; funciona antes de cualquier actualización | No para una hoja; es la lista de campos candidatos, no la selección activa de actualización ni las columnas del resultado |
 | `layout-model --query N` | Secciones, elementos, vinculaciones de campo | No; muestra qué campos selecciona el diseño, no las columnas del resultado |
 | `node-result --query N` | Las `columns` y `rows` reales del resultado retenido | Sí, tras una actualización; autoritativo para una hoja y un nodo |
 | `export --query N --format json` | Las columnas y filas reales del nodo | Sí; `json-report` es solo para la raíz |
 | `mad query --query N` de una vez | SQL de campos activos para una hoja | El SQL, no un esquema; puede estar vacío |
 | `serve` `query` | Primero SQL de todos los campos, luego SQL activo de respaldo | No; el respaldo es una vista previa, no la consulta de actualización |
 
-El SQL generado usa el alias de consulta (`Customer0`); `describe` informa el alias almacenado
-(`Customer`). La lectura que devuelve claves y orden reales de columnas es `node-result` o un
-export de nodo.
+El `mad describe --query N` de una vez deriva las columnas de una hoja de la consulta
+compilada de campos activos (`MADQueryFull -copySQLWithManagedObjectContext:`) e informa
+claves generadas del alias de consulta como `"Customer0"."City"`; el campo `table` de la
+columna lleva el nombre de tabla de esquema almacenado, no esa clave. `serve` `describe` con
+`query` informa en cambio cada campo de las tablas de consulta de la hoja usando claves del
+alias almacenado como `Customer.City`, y su campo `table` lleva el alias almacenado; un nodo
+de composición informa salidas ordenadas en ambas superficies (el campo `table` es el nombre
+de la consulta ascendente en `serve`). Ninguna superficie es el esquema de resultado efectivo
+o retenido. La lectura que devuelve claves y orden reales de columnas de resultado es
+`node-result` o un export de nodo.
 
 #### 2.2.5 El objetivo de esquema público (diseño futuro)
 
@@ -689,8 +697,10 @@ Los diagnósticos del perfil de edición provienen de `MADCLIEditingProfile`. Us
 diagnóstico con `code`, `message`, `query` opcional, `field` opcional y `span`
 (`startByte`/`endByte`, bytes UTF-8 o `null`). `check`/`run`/`plan` independientes usan
 `MADQLChecker` y sus códigos `E_DUPLICATE`, `E_REFERENCE`, `E_FIELD`, `E_TYPE`, `E_CYCLE` y
-`E_ROOT` cuando corresponde. `check --for-save` ejecuta tanto el comprobador independiente
-como el perfil de edición.
+`E_ROOT` cuando corresponde. `check --for-save` ejecuta el comprobador independiente; sus
+diagnósticos de perfil de edición del perfil de guardado se evalúan solo cuando se suministra
+`--snapshot`. Con `--live` y sin instantánea, la representabilidad no se evalúa y el resultado
+informa `saveable: true` con `saveDiagnostics` vacío.
 
 ### 5.1 Espacios de nombres, identidad y pertenencia
 
@@ -711,12 +721,15 @@ como el perfil de edición.
    consultas no nombradas se preservan. `ROOT` debe nombrar una consulta declarada en el
    programa.
 3. El símbolo de origen de una declaración debe nombrar un origen que el comando pueda
-   resolver: `save`/`check --for-save` requieren una vinculación y un esquema capturado para
-   cada origen declarado (de archivos `--snapshot` o captura en vivo); `apply` requiere que el
-   documento tenga un origen con ese nombre (derivado del nombre del archivo para un informe
-   de una hoja, o de los nombres de consulta de hoja en una composición). Un origen desconocido
-   es `E_BINDING`; una instantánea ausente, incompleta o no coincidente es `E_SNAPSHOT` (o
-   `E_INPUT` para un archivo de instantánea ilegible).
+   resolver: `save` requiere una vinculación y un esquema capturado para cada origen declarado
+   (de archivos `--snapshot` o captura en vivo); `check --for-save` requiere `--bindings` más
+   `--live` o `--snapshot`, pero evalúa los diagnósticos de representabilidad del perfil de
+   edición solo con `--snapshot` (`--live` comprueba la ruta independiente/catálogo y no
+   evalúa representabilidad); `apply` requiere que el documento tenga un origen con ese nombre
+   (derivado del nombre del archivo para un informe de una hoja, o de los nombres de consulta
+   de hoja en una composición). Un origen desconocido es `E_BINDING`; una instantánea ausente,
+   incompleta o no coincidente es `E_SNAPSHOT` (o `E_INPUT` para un archivo de instantánea
+   ilegible).
 4. Un símbolo no es un nombre de documento. `QUERY q21` no lee ni escribe `RptqQuery.name`;
    `save` escribe los símbolos de consulta del programa como nombres almacenados para
    documentos de varias consultas y deja sin nombre la consulta de hoja de un informe único.
@@ -825,21 +838,24 @@ como el perfil de edición.
 | Comando | Lee | Escribe | Comprobaciones y conexiones |
 | --- | --- | --- | --- |
 | `run` / `madql run` | programa, vinculaciones o documento | filas o archivo | gramática, símbolos, referencias, salidas, campos/tipos en vivo, credenciales; conecta |
-| `check` / `madql check` | programa, vinculaciones/documento opcionales | nada | comprobaciones de grafo; `--live` o instantánea agrega comprobaciones de documento/catálogo; `--for-save` necesita `--bindings` más `--live` o `--snapshot` |
+| `check` / `madql check` | programa, vinculaciones/documento opcionales | nada | comprobaciones de grafo; `--live` o instantánea agrega comprobaciones de documento/catálogo; `--for-save` necesita `--bindings` más `--live` o `--snapshot`, y evalúa la representabilidad del perfil de guardado solo con `--snapshot` |
 | `plan` / `madql plan` | programa, vinculaciones o documento | nada | etapas de ejecución y SQL; sin filas; `--live` opcional |
 | `madql save` | programa, vinculaciones, instantáneas o metadatos en vivo | `.mad` nuevo | análisis, vinculaciones, esquema capturado, diagnósticos del perfil de edición, diseño generado; la captura en vivo conecta para orígenes con contraseña |
 | `madql emit` | `.mad` | texto a stdout o `--out` | sin conexión; perfil/forma y autoparse canónico; sin credenciales |
 | `madql apply` | programa, `.mad` base | `.mad` nuevo | sin conexión; esquema suministrado por el documento, diagnósticos del perfil de edición, comprobaciones estructurales, `--if-match` opcional; sin credenciales ni vinculaciones |
 
 `check --for-save` informa `saveable` y `saveDiagnostics` y agrega `save-profile` a
-`checksPerformed`. Sin `--bindings` ni `--against`, `check` informa `level: "graph"`; con
-vinculaciones pero sin catálogo informa `documentChecks: "pending"`. El modo instantánea es
-sin conexión y rechaza opciones de autenticación, `--live` y TLS; `--live` y `--snapshot` son
-mutuamente excluyentes. Las instantáneas deben estar completas y su `logicalName` debe
-coincidir con un origen declarado; una instantánea de un solo origen sin `logicalName` hereda
-el único símbolo de origen del programa. `apply` realiza las mismas comprobaciones de perfil
-contra el documento y no tiene modo forzado. `--param` y `--params` se rechazan con
-`E_UNSUPPORTED`.
+`checksPerformed`. Sus diagnósticos de representabilidad del perfil de guardado se evalúan
+solo cuando se suministra `--snapshot`; con `--live` y sin instantánea, `check --for-save`
+ejecuta las comprobaciones independientes/catálogo, no evalúa representabilidad e informa
+`saveable: true` con `saveDiagnostics` vacío (un programa de proyección parcial sale con 0).
+Sin `--bindings` ni `--against`, `check` informa `level: "graph"`; con vinculaciones pero sin
+catálogo informa `documentChecks: "pending"`. El modo instantánea es sin conexión y rechaza
+opciones de autenticación, `--live` y TLS; `--live` y `--snapshot` son mutuamente excluyentes.
+Las instantáneas deben estar completas y su `logicalName` debe coincidir con un origen
+declarado; una instantánea de un solo origen sin `logicalName` hereda el único símbolo de
+origen del programa. `apply` realiza las mismas comprobaciones de perfil contra el documento y
+no tiene modo forzado. `--param` y `--params` se rechazan con `E_UNSUPPORTED`.
 
 ---
 
@@ -959,7 +975,7 @@ preserva los ids de elementos de diseño, y `diff --scope all --exit-code` infor
 
 | Condición | Código | Superficie y comportamiento |
 | --- | --- | --- |
-| La hoja lee no exactamente una tabla, o tiene una unión | `E_UNREPRESENTABLE` | Validación de `save`/`check --for-save`/`apply`; `emit` también rechaza |
+| La hoja lee no exactamente una tabla, o tiene una unión | `E_UNREPRESENTABLE` | Validación de `save`/`apply`; `check --for-save` con `--snapshot`; `emit` también rechaza |
 | La hoja omite un campo capturado o repite uno | `E_UNREPRESENTABLE` | Campos faltantes listados en orden; no se escribe salida |
 | La consulta tiene una salida agregada | `E_UNREPRESENTABLE` | Usar elementos de agregado del diseño |
 | La consulta tiene `GROUP BY` | `E_UNREPRESENTABLE` | Usar bandas de grupo del diseño |
@@ -982,10 +998,10 @@ preserva los ids de elementos de diseño, y `diff --scope all --exit-code` infor
 
 Otras limitaciones actuales de implementación:
 
-- Un alias `AS` de salida de hoja lo aceptan `check --for-save` y `save` (la comprobación
-  informa `saveable: true`) pero `save` no lo almacena, emite ni preserva: la hoja almacenada
-  usa nombres de campo del esquema. `apply` ve entonces un conjunto diferente de claves de
-  salida y lo rechaza con `E_UNSUPPORTED`.
+- Un alias `AS` de salida de hoja lo aceptan `check --for-save` con `--snapshot` y `save`
+  (esa comprobación con instantánea informa `saveable: true`), pero `save` no lo almacena,
+  emite ni preserva: la hoja almacenada usa nombres de campo del esquema. `apply` ve entonces
+  un conjunto diferente de claves de salida y lo rechaza con `E_UNSUPPORTED`.
 - Un documento con un tipo de enlace almacenado `EQUI`, `NATURAL` o `CROSS` queda fuera del
   perfil previsto; el `emit` actual emite silenciosamente `INNER JOIN` para él.
 - El orden de consulta almacenado se preserva y se emite; el orden visible de filas de la ruta
@@ -1027,8 +1043,8 @@ mad madql apply emitted.madql --against sales.mad --out applied.mad --json
 ```
 
 Comportamiento esperado: `sources capture` sale con 0 y `complete: true`; `check --for-save`
-sale con 0, `saveable: true` y `saveDiagnostics` vacío; `save` sale con 0, `layout: true`,
-`liveValidation: "pending"` y `outputs: ["amount", "id", "region"]` (nombres de campo de
+(con el `--snapshot` mostrado) sale con 0, `saveable: true` y `saveDiagnostics` vacío; `save`
+sale con 0, `layout: true`, `liveValidation: "pending"` y `outputs: ["amount", "id", "region"]` (nombres de campo de
 esquema ordenados; los campos de datos del diseño generado permanecen en orden de programa
 `id`, `region`, `amount`); `emitted.madql` contiene:
 
@@ -1081,12 +1097,13 @@ QUERY sales ON sales AS
 ROOT sales;
 ```
 
-Para este programa en un archivo `bad.madql`, `check --for-save` y `madql save` salen ambos
-con 6, con `saveable: false` en `check`, `code: "E_UNREPRESENTABLE"`, mensaje
-`The query 'sales' does not select every field of 'sales'; missing: region. A
-stored leaf projects all fields, so a layout element can bind to any of them.`,
-y `saveDiagnostics` con `query: "sales"`, `field: "region"` y bytes de span 29-34;
-`bad.mad` no se crea.
+Para este programa en un archivo `bad.madql`, `check --for-save --bindings sources.json --snapshot
+sales.schema.json` y `madql save` salen ambos con 6, con `saveable: false` en `check`,
+`code: "E_UNREPRESENTABLE"`, mensaje `The query 'sales' does not select every field of
+'sales'; missing: region. A stored leaf projects all fields, so a layout element can bind to
+any of them.`, y `saveDiagnostics` con `query: "sales"`, `field: "region"` y bytes de span
+29-34; `bad.mad` no se crea. `check --for-save --bindings sources.json --live` no evalúa los diagnósticos del perfil
+de guardado y sale con 0, `saveable: true` y `saveDiagnostics` vacío.
 
 Un rechazo de edición estructural verificado usa una clave de salida cambiada:
 
@@ -1120,25 +1137,29 @@ el diseño de un documento existente o alterar su esquema no es una operación d
 
 ## 7. Corpus de aceptación
 
-Las filas de cobertura implementada siguientes las ejercitan las pruebas registradas nombradas
-o el binario `mad` construido; las filas futuras son objetivos de diseño, no carencias
-actuales.
+Las filas `Checked-in test` las ejercitan las pruebas registradas nombradas. Las filas
+`Built mad binary` se verificaron manualmente contra el binario `mad` construido en el maestro
+actual y todavía no tienen aserciones de proceso registradas dedicadas. Las filas
+`Future design` son objetivos de diseño, no carencias actuales.
 
 | Caso | Cobertura | Base |
 | --- | --- | --- |
-| Programa demostrativo de dos orígenes, columnas y filas exactas, envoltura JSON | `CLI/Tests/run-cli-tests.sh` | Implementado |
-| Diagnósticos de analizador/comprobador: `E_VERSION`, `E_UNSUPPORTED` para `SELECT *`, `E_DUPLICATE`, `E_CYCLE`, `E_ROOT`, `E_FIELD`, agrupación `E_SYNTAX`, spans UTF-8 | `MAD/MADTests/MADQLTests.m` | Implementado |
-| `SUM`/`AVG`/`MIN`/`MAX` decimales exactos, escala declarada, `E_UNREPRESENTABLE` de 38 dígitos/desbordamiento/no finito/no entero, agregados NULL | `MAD/MADTests/MADQLTests.m` | Implementado |
-| Comparación local `E_TYPE`, advertencia de unicidad de unión, advertencia de orígenes independientes, techo de filas `E_LIMIT`, paginación | `MAD/MADTests/MADQLTests.m` | Implementado |
-| Vinculación ausente `E_SOURCE`, sintaxis mala `E_SYNTAX`, `--param` `E_UNSUPPORTED`, offset sin `ORDER BY` raíz `E_UNSUPPORTED` | `CLI/Tests/run-cli-tests.sh` | Implementado |
-| Proyección parcial de hoja rechazada por `check --for-save`/`save` con `E_UNREPRESENTABLE` y sin archivo | `CLI/Tests/run-authoring-tests.sh` | Implementado |
-| Save, emit, run y apply sin cambios preservan ids de diseño; `diff` informa idéntico | `CLI/Tests/run-authoring-tests.sh` | Implementado |
-| `--if-match` obsoleto y destino existente son `E_CONFLICT` sin salida | `CLI/Tests/run-authoring-tests.sh` | Implementado |
-| Save/emit de composición; cambio estructural de tipo de unión rechazado con `E_UNSUPPORTED` y sin salida | `CLI/Tests/run-authoring-tests.sh` | Implementado |
-| Agregado, `GROUP BY`, varios órdenes, hoja multi-tabla rechazados con `E_UNREPRESENTABLE` | `MADCLIEditingProfile.m` y CLI verificado | Implementado |
-| Predicado editado por `apply`, actualización filtra filas, ids de diseño preservados | CLI verificado | Implementado |
-| Emit de documento con predicado falla `E_INTERNAL`; alias de salida de hoja no preservado; apply de composición con subconjunto falla `E_UNSUPPORTED` | CLI verificado | Limitación actual |
-| Alias de hoja, alias de entrada libre, preservación de identidad de diseño/campo, preservación de extremo de origen | CLI verificado | Implementado |
+| Programa demostrativo de dos orígenes, columnas y filas exactas, envoltura JSON | `CLI/Tests/run-cli-tests.sh` (comprobaciones de subcadenas) y binario `mad` construido (envoltura completa) | Prueba registrada + verificación manual |
+| Diagnósticos de analizador/comprobador: `E_VERSION`, `E_UNSUPPORTED` para `SELECT *`, `E_DUPLICATE`, `E_CYCLE`, `E_ROOT`, `E_FIELD`, agrupación `E_SYNTAX`, spans UTF-8 | `MAD/MADTests/MADQLTests.m` | Prueba registrada |
+| `SUM`/`AVG`/`MIN`/`MAX` decimales exactos, escala declarada, `E_UNREPRESENTABLE` de 38 dígitos/desbordamiento/no finito/no entero, agregados NULL | `MAD/MADTests/MADQLTests.m` | Prueba registrada |
+| Comparación local `E_TYPE`, advertencia de unicidad de unión, advertencia de orígenes independientes, techo de filas `E_LIMIT`, paginación | `MAD/MADTests/MADQLTests.m` (techo de filas, paginación, advertencias no vacías) y binario `mad` construido (`E_TYPE`, texto de advertencia) | Prueba registrada + verificación manual |
+| Vinculación ausente `E_SOURCE`, sintaxis mala `E_SYNTAX`, offset sin `ORDER BY` raíz `E_UNSUPPORTED` | `CLI/Tests/run-cli-tests.sh` | Prueba registrada |
+| `--param`/`--params` `E_UNSUPPORTED` | binario `mad` construido | Verificación manual |
+| Proyección parcial de hoja rechazada por `save`/`check --for-save --snapshot` con `E_UNREPRESENTABLE` y sin archivo | `CLI/Tests/run-authoring-tests.sh` (`save`) y binario `mad` construido (`check --for-save --snapshot`) | Prueba registrada + verificación manual |
+| Los diagnósticos del perfil de guardado de `check --for-save` requieren `--snapshot`; `--live` no evalúa representabilidad (programa parcial informa `saveable: true`, `saveDiagnostics` vacío) | binario `mad` construido | Verificación manual (sin prueba registrada dedicada) |
+| Columnas activas compiladas de `mad describe --query N` de una vez vs. columnas por tabla con alias almacenado de `serve` `describe` | binario `mad` construido | Verificación manual (sin prueba registrada dedicada) |
+| Save, emit, run y apply sin cambios preservan ids de diseño; `diff` informa idéntico | `CLI/Tests/run-authoring-tests.sh` | Prueba registrada |
+| `--if-match` obsoleto y destino existente son `E_CONFLICT` sin salida | `CLI/Tests/run-authoring-tests.sh` (apply obsoleto, destino save existente) y binario `mad` construido (destino apply existente) | Prueba registrada + verificación manual |
+| Emit de composición (de `compose build`) y cambio estructural de tipo de unión rechazado con `E_UNSUPPORTED` y sin salida | `CLI/Tests/run-authoring-tests.sh` | Prueba registrada |
+| Agregado, `GROUP BY`, varios órdenes, hoja multi-tabla rechazados con `E_UNREPRESENTABLE` | binario `mad` construido | Verificación manual |
+| Predicado editado por `apply`, actualización filtra filas, ids de diseño preservados | binario `mad` construido | Verificación manual |
+| Emit de documento con predicado falla `E_INTERNAL`; alias de salida de hoja no preservado; reaplicar una composición emitida cuya consulta de composición proyecta solo un subconjunto de salidas hijas falla `E_UNSUPPORTED` | binario `mad` construido | Verificación manual (limitación actual) |
+| Alias de hoja, alias de entrada libre, preservación de identidad de diseño/campo, preservación de extremo de origen | binario `mad` construido | Verificación manual |
 | Creación/eliminación de consulta mediante el perfil de edición | Diseño futuro | §8 decisión 2 |
 | Lista explícita de salida de hoja almacenada y opt-in de modo de proyección | Diseño futuro | §8 decisiones 1 y 12 |
 | Asignación de `GROUP BY`/`ORDER BY` a grupos y secciones de diseño | Diseño futuro | §8 decisión 3 |

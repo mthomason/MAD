@@ -55,8 +55,7 @@ requests never publish. Manual `workflow_dispatch` of
 `require_tip` option (default `false`). The build compiles the twelve headless
 frameworks against GNUstep, runs ported versions of their tests plus a toolchain
 probe, and builds the `mad` CLI beside them. The CLI's report, Stage 1 and Stage 2
-commands run inside the image; `export --format pdf` refuses with its reason (the
-Linux PDF writer is deferred).
+commands run inside the image; PDF export is implemented through the Cairo writer.
 The GNUstep divergences it found are listed in `Linux/README.md`, which also
 carries the checkpoint's runs and the fixtures they use (`CLI/Fixtures/`).
 
@@ -142,8 +141,8 @@ Do not present a CI prerelease as the public product or change site/project
 release metadata to point at it; product downloads stay on the stable release.
 
 **Follow-up option (source-built Windows CI).** The hosted job currently tests
-a packaged engine; native source verification remains the workstation build
-above. A future source-built Windows CI would need a reproducible Windows
+a packaged engine; native source verification remains the workstation source
+build (`Windows/Engine/build.ps1`). A future source-built Windows CI would need a reproducible Windows
 runner recipe (or a dedicated disposable build runner) for the pinned Clang/
 GNUstep/C-library toolchain. Do not configure a persistent self-hosted runner
 on a developer workstation; record any future runner choice separately.

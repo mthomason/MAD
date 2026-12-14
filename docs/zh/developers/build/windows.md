@@ -357,7 +357,7 @@ Phase 3b 增加四个数据库驱动及其链接的 C 库：
   `err_handler` 与 `MADDatabaseSQLServer.m` 的冲突）。Phase 3a 的
   `+Identifier:` 守卫被移除——注册表查找在四个驱动全部链接时工作，
   由 `MADDatabaseDriverDispatchTests` 锁定（9/9）。
-* **测试清单**——**131 个套件，1,400 个测试（含冒烟测试），6 个需求，5 个跳过
+* **测试清单（Phase 3b）**——**131 个套件，1,400 个测试（含冒烟测试），6 个需求，5 个跳过
   （实时容器未运行时 48 个），0 个失败**（条形码增量
   增加 `MADBarcodesTests` 和 `MADBarcodeExportTests`；镜像收尾增加
   `MADImageElementTests` 和 `MADImageExportTests`）。针对本地
@@ -438,8 +438,7 @@ error:     { "id": <id|null>, "ok": false, "error": { "code": <int>, "message": 
 `export` 是导出接缝（`MADReportExporting` / `MADReportExporterRegistry`），不是
 新架构：`format: "json"` 返回 `mad export
 --format json` 所写的确切 `mad.report/1` 字节（`MADReportExporterJSON`——`columns` 和 `rows`），而 `format:
-"csv"` 返回 RFC 4180 字节。此构建无法产出的格式（例如非
-Apple 上的 `pdf`）以导出器的原因回答 `error.code` 5。`describe` 的 `columns` 是
+"csv"` 返回 RFC 4180 字节。此构建无法产出的格式（例如未链接到该构建中的导出器）以导出器的原因回答 `error.code` 5。`describe` 的 `columns` 是
 那些同样的 `mad.report/1` 列（`MADReportExportSource`），其 `tables` 是
 `mad schema` 打印的存储数据库架构。`open` 以一次性动词的方式应用 `host`/`port`/`database`，
 因此一份签入的文档可以在会话中针对不同服务器

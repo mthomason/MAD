@@ -130,7 +130,7 @@ M1b 增加 MADQL 查询编辑。M2 增加单次创建、布局应用和组合便
 以下条目记录基线限制（`a84df882f` / `v0.8.0`）；每条都以当前 master 状态结尾：
 
 - **基线：** `version --json` 没有命令契约或语言版本。**master 已取代：** `version --json` 报告 `commandContractVersion` 2、`madqlVersions` `[1]`、`appVersion` 以及包括 `madql-standalone-1`、`madql-core-1`、`inspect-json`、`result`、`credentials-v2`、`row-output`、`localization` 和 `generation-pin` 在内的能力标记。
-- **基线：** 只有 `version` 遵循 `--json`；其他命令接受该标志但忽略它。**master 已取代：** 每条命令都遵循 `--json` 并输出 §5.3 的信封，只有 `help` 例外：它写文本并以用法错误拒绝 `--json`。
+- **基线：** 只有 `version` 遵循 `--json`；其他命令接受该标志但忽略它。**master 已取代：** 每条命令都遵循 `--json` 并输出 §5.3 的信封，但 `help`、`completion` 和 `serve` 例外：它们以 `E_USAGE` 拒绝 `--json`（`help` 写文本，`completion` 写脚本，`serve` 拥有标准输出用于其会话协议）；`version` 也是例外：它写出裸身份对象，而不是信封（见 §5.3）。
 - **基线：** `inspect` 报告容器计数，而不是查询图、源列表、输出或布局。**master 已取代：** `inspect --json` 报告文档类型、根、每个查询的标志/名称/驱动/叶端点/`endpointSHA256`/组合输入/输出键、带区/元素计数和缓存可用性；布局通过 `describe`/`layout emit` 读取。
 - **基线：** `schema` 打印源架构，但不打印哪个查询使用哪个源。**master 已取代：** `schema --json` 报告捕获的架构，`describe --json` 报告节点的驱动、表、字段、列、输出键和查询元数据；`inspect --json` 列出查询归属。
 - **基线：** 在组合文档上，`query` 打印第一个源查询的 SQL（已在 `Samples/Reports/Chinook-Composition.mad` 上验证）；`serve` 的 `query` 对组合根回答 `""`，两者都不报告根的定义。**master 已取代：** `query` 接受节点（`NODE`、`--query` 或 `--root`），打印组合节点的 `inputs` 和 `graph`（其 `sql` 为空），并报告 `mode`（`refresh` 或 `preview`，后者使用 `--preview`）。
@@ -180,7 +180,7 @@ CLI“不设计文档”。即使在基线上，这对 `mad serve` 也已经错�
 必需的 MADQL 检查和编辑通过 `madql-spec.md` §7 中的语料库。程序中的版本标记是
 语言的版本，不是引擎的版本。
 
-**待定——master 已解决。** 现有能力数组携带语言标记（`madql-standalone-1`、`madql-core-1`），同时有 `madqlVersions` 和 `grammarProfiles`；基线建议是保留该数组并在其中加入 `madql-core-1`，而不是引入单独的 `languages` 对象，这也是已交付的做法。
+**待定——master 已解决。** 在 `version --json` 中，现有能力数组携带语言标记（`madql-standalone-1`、`madql-core-1`），同时有 `madqlVersions`；`grammarProfiles` 由 `mad capabilities --json` 输出，而不是 `version --json`。基线建议是保留该数组并在其中加入 `madql-core-1`，而不是引入单独的 `languages` 对象，这也是已交付的做法。
 
 **非目标。** 本草稿不增加第二查询语言（MADQL 在配套文件中）、第二 SQL 编译器
 （复用现有 `MADSQLParser` 路径）、第二布局模型（`layout-model` 就是模型）、
@@ -606,7 +606,7 @@ mad madql run balance.madql --bindings sources.json \
 
 ### 5.1 调用
 
-**master 状态。** 下面的调用规则由基于注册表的解析器（[`CLI/Source/Core/MADCLIParser.m`](https://github.com/mthomason/MAD/blob/master/CLI/Source/Core/MADCLIParser.m)）对每条命令执行，包括七个原始报表动词；例外是 §2 的兼容性说明（旧的宽松规则在 master 上没有保留）。`help` 写文本并以用法错误拒绝 `--json`。稳定版本 `v0.8.0` 早于该解析器。
+**master 状态。** 下面的调用规则由基于注册表的解析器（[`CLI/Source/Core/MADCLIParser.m`](https://github.com/mthomason/MAD/blob/master/CLI/Source/Core/MADCLIParser.m)）对每条命令执行，包括七个原始报表动词；例外是 §2 的兼容性说明（旧的宽松规则在 master 上没有保留）。`help` 写文本，`completion` 写脚本，`serve` 拥有标准输出用于其会话协议；三者都以 `E_USAGE` 拒绝 `--json`。稳定版本 `v0.8.0` 早于该解析器。
 
 **提议。** 语法是 `mad <command> [<subcommand>] [options] [operands]`。
 
@@ -647,11 +647,11 @@ mad madql run balance.madql --bindings sources.json \
 
 ### 5.3 JSON 输出
 
-**master 已交付。** 使用 `--json` 时，命令恰好向标准输出写一个 UTF-8 JSON 对象，后跟一个 LF，除此之外什么都没有；诊断留在标准错误。成功信封合并命令的正文成员：`{"ok":true,"command":"...","commandContractVersion":2,"..."}`；失败添加类型化错误：`{"ok":false,"command":"...","commandContractVersion":2,"error":{"code":"E_...","message":"...","..."}}`。当 `--json` 出现在任何 `--` 之前时，解析器也会为解析失败发出该失败信封；只伴随写出人类可读的标准错误行。`help` 写文本并以用法错误拒绝 `--json`。错误对象可包含 `code`、`reason`、`phase`、`message`、`messageId`、`arguments`、`retryable`、`queryId`、`source`、`field`、`publication` 以及从零开始、结束位置不包含的 UTF-8 span（`startByte`/`endByte`）。机密绝不出现于任何输出。原提案允许命令前失败只写标准错误；只要请求了 `--json`，已交付解析器就提供 JSON 失败信封。
+**master 已交付。** 使用 `--json` 时，命令恰好向标准输出写一个 UTF-8 JSON 对象，后跟一个 LF，除此之外什么都没有；诊断留在标准错误。成功信封合并命令的正文成员：`{"ok":true,"command":"...","commandContractVersion":2,"..."}`；失败添加类型化错误：`{"ok":false,"command":"...","commandContractVersion":2,"error":{"code":"E_...","message":"...","..."}}`。当 `--json` 出现在任何 `--` 之前时，解析器也会为解析失败发出该失败信封；只伴随写出人类可读的标准错误行。`help` 写文本，`completion` 写脚本，`serve` 拥有标准输出用于其会话协议；三者都以 `E_USAGE` 拒绝 `--json`。错误对象可包含 `code`、`reason`、`phase`、`message`、`messageId`、`arguments`、`retryable`、`queryId`、`source`、`field`、`publication` 以及从零开始、结束位置不包含的 UTF-8 span（`startByte`/`endByte`）。机密绝不出现于任何输出。原提案允许命令前失败只写标准错误；只要请求了 `--json`，已交付解析器就提供 JSON 失败信封。
 
 `version --json` 是唯一 JSON 不是 `ok` 封装的命令：它保留已交付的标识对象，并增加 `appVersion`、`commandContractVersion` 2、`madqlVersions` `[1]`、`capabilities` 以及 Stage 1/2 标记。
 
-**`check --json`（master 已实现）。** `check` 写出包含 `level`、`documentChecks`、`diagnostics`、`warnings`、`checksPerformed` 和 `checksPending` 的信封；使用 `--for-save`（要求 `--snapshot FILE` 或 `--live`，以及显式 `--bindings FILE`）时，它增加 `saveable`、`saveDiagnostics` 和 `checksPerformed` 中的 `save-profile`。不可表示程序以 6、`E_UNREPRESENTABLE` 和 `saveable: false` 退出。原提案示例为：
+**`check --json`（master 已实现）。** `check` 写出包含 `level`、`documentChecks`、`diagnostics`、`warnings`、`checksPerformed` 和 `checksPending` 的信封；使用 `--for-save`（要求 `--snapshot FILE` 或 `--live`，以及显式 `--bindings FILE`）时，它增加 `saveable`、`saveDiagnostics` 和 `checksPerformed` 中的 `save-profile`。保存配置的可表示性检查仅在提供 `--snapshot`（或可重复快照捕获）时评估；使用 `--live` 且无快照时，`--for-save` 不执行该检查，部分投影程序报告 `saveable: true`。执行该检查时，不可表示程序以 6、`E_UNREPRESENTABLE` 和 `saveable: false` 退出。原提案示例为：
 
 ```json
 {"ok":true,"level":"graph","documentChecks":"pending","diagnostics":[]}
@@ -751,7 +751,7 @@ serve 契约，变更在
 | 平台 | 单次可执行文件 | `serve` | 通过引擎编辑 | 凭据 | 证据与状态 |
 | --- | --- | --- | --- | --- | --- |
 | Linux | 运行时镜像中 PATH 上的原生 `mad`（[`Linux/README.md`](https://github.com/mthomason/MAD/blob/master/Linux/README.md)、`Linux/verify-cli.sh`） | 是 | 是：相同的 `MADCLIServe` 和 Stage 2 源码可编译 | Secret Service（带 libsecret-1 的 `--store user`）、服务映射和一次性输入；文档内无存储 | master 已交付；`Linux/verify-cli.sh` 运行 Stage 2 进程测试套件；见 [`cli.md`](cli.html) §4.2 |
-| Windows | 原生 `mad.exe`（[`docs/developers/build/windows.md`](build/windows.html) §6b、§6d） | 是；WPF 外壳使用它 | 是；打包的应用捆绑 `mad.exe`，且 Stage 2 CLI 可构建 | Windows 凭据管理器（`--store user`）、服务映射和一次性输入 | master 已交付；见 [`cli.md`](cli.html) §3.4 和 §4.3 |
+| Windows | 原生 `mad.exe`（[`docs/developers/build/windows.md`](build/windows.html) §6b、§6d） | 是；WPF 外壳使用它 | 是；打包的应用捆绑 `mad.exe`，且 Stage 2 CLI 可构建 | Windows 凭据管理器（`--store user`）、服务映射和一次性输入 | master 已交付；见 [`cli.md`](cli.html) §3.4 和 [`docs/developers/build/windows.md`](build/windows.html) §6b、§6d |
 | macOS | macOS 上的原生 `mad`（`./Mac/build.sh --cli`、`--install-cli DIR`，捆绑在 `MAD Designer.app` 中；使用 `MADHeadlessDocument`） | 是 | 是：与 Linux/Windows 相同的 `MADHeadlessDocument` 路径 | 钥匙串（`--store user`）、服务映射和一次性输入 | master 已交付（M3）；稳定版本 `v0.8.0` 早于它；见 [`cli.md`](cli.html) §4.2 |
 | iOS | 无进程；沙箱没有 `exec` | 作为长期进程没有意义 | 仅进程内引擎 | 钥匙串提示 / 应用内 | 未做物理设备测试；提议的产品工作（App Intent / 快捷指令适配器，Stage 3 或更晚） |
 

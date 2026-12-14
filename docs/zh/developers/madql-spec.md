@@ -355,15 +355,21 @@ MADQL 1 不接受 `SELECT *`：解析器以 `E_UNSUPPORTED` 拒绝。编辑配�
 
 | 界面 | 报告内容 | 是否为有效架构 |
 | --- | --- | --- |
-| `describe --query N` | 叶的声明字段（每个查询表的每个字段）；组合节点的输出 | 对叶为否；它是候选集合，不是选中集合 |
+| 一次性 `mad describe --query N` | 叶的编译后活跃字段列/输出键，来自 `MADQueryFull`（生成的查询别名键，如 `"Customer0"."City"`；`table` 携带存储的架构表名，并附捕获的架构表）；组合节点的有序输出 | 否；它是编译后/活跃投影（叶）或声明输出（组合），不是中立候选集合或保留的结果架构 |
+| 带 `query` 的 `serve` `describe` | 叶按存储别名键（`<alias>.<field>`；`table` 携带存储别名）的每个逐表字段，或组合节点的有序输出；刷新前即可用 | 对叶为否；它是候选字段列表，不是活跃刷新选择或结果列 |
 | `layout-model --query N` | 节、元素、字段绑定 | 否；显示布局选择哪些字段，而不是结果列 |
 | `node-result --query N` | 保留结果的实际 `columns` 和 `rows` | 是，刷新后；对叶和节点为权威 |
 | `export --query N --format json` | 节点的实际列和行 | 是；`json-report` 仅限根 |
 | 一次性 `mad query --query N` | 叶的活跃字段 SQL | SQL，不是架构；可能为空 |
 | `serve` `query` | 先全字段 SQL，再活跃 SQL 回退 | 否；回退是预览，不是刷新查询 |
 
-生成的 SQL 使用查询别名（`Customer0`）；`describe` 报告存储别名（`Customer`）。
-返回实际列键和顺序的读取是 `node-result` 或节点导出。
+一次性 `mad describe --query N` 从编译后的活跃字段查询
+（`MADQueryFull -copySQLWithManagedObjectContext:`）推导叶的列，并报告生成的查询别名键，
+如 `"Customer0"."City"`；列的 `table` 字段携带存储的架构表名，而不是该键。带 `query` 的
+`serve` `describe` 则使用存储别名键如 `Customer.City` 报告叶查询表的每个字段，其 `table`
+字段携带存储别名；组合节点在两种界面都报告有序输出（在 `serve` 中 `table` 字段是上游
+查询名）。两种界面都不是有效或保留的结果架构。返回实际结果列键和顺序的读取是
+`node-result` 或节点导出。
 
 #### 2.2.5 公共架构目标（未来设计）
 
@@ -572,8 +578,9 @@ detail 数据字段。`save` 总是写 `"layout": true`；不创建无布局报�
 `E_SYNTAX` 和 `E_SNAPSHOT`，并携带诊断对象，包含 `code`、`message`、可选 `query`、
 可选 `field` 和 `span`（`startByte`/`endByte`，UTF-8 字节或 `null`）。独立
 `check`/`run`/`plan` 使用 `MADQLChecker` 及其 `E_DUPLICATE`、`E_REFERENCE`、`E_FIELD`、
-`E_TYPE`、`E_CYCLE`、`E_ROOT` 代码（适用时）。`check --for-save` 同时运行独立检查器
-和编辑配置。
+`E_TYPE`、`E_CYCLE`、`E_ROOT` 代码（适用时）。`check --for-save` 运行独立检查器；
+其保存配置的编辑配置诊断仅在提供 `--snapshot` 时求值。使用 `--live` 且无快照时，
+不求值可表示性，结果报告 `saveable: true` 和空的 `saveDiagnostics`。
 
 ### 5.1 命名空间、标识与成员关系
 
@@ -586,10 +593,12 @@ detail 数据字段。`save` 总是写 `"layout": true`；不创建无布局报�
    查询匹配；唯一叶查询无名的标准报表按位置匹配。匹配不到现有查询的程序查询为
    `E_BINDING`；`apply` 从不创建或删除查询。它可以命名组合查询的子集；未命名的
    查询被保留。`ROOT` 必须命名程序中声明的查询。
-3. 声明的源符号必须命名命令能解析的源：`save`/`check --for-save` 要求每个声明的
-   源有绑定和捕获架构（来自 `--snapshot` 文件或实时捕获）；`apply` 要求文档有该名
-   的源（单叶报表从文件名主干推导，组合从叶查询名推导）。未知源为 `E_BINDING`；
-   缺失、不完整或不匹配的快照为 `E_SNAPSHOT`（无法读取的快照文件为 `E_INPUT`）。
+3. 声明的源符号必须命名命令能解析的源：`save` 要求每个声明的源有绑定和捕获架构
+   （来自 `--snapshot` 文件或实时捕获）；`check --for-save` 需要 `--bindings` 加
+   `--live` 或 `--snapshot`，但仅在提供 `--snapshot` 时求值编辑配置的可表示性诊断
+   （`--live` 检查独立/目录路径，不求值可表示性）；`apply` 要求文档有该名的源（单叶
+   报表从文件名主干推导，组合从叶查询名推导）。未知源为 `E_BINDING`；缺失、不完整或
+   不匹配的快照为 `E_SNAPSHOT`（无法读取的快照文件为 `E_INPUT`）。
 4. 符号不是文档名。`QUERY q21` 不读写 `RptqQuery.name`；`save` 对多查询文档把程序
    查询符号写为存储名，并让单一报表的叶查询保持无名。
 5. 查询之间的前向引用合法；查询按依赖顺序处理。编辑配置中循环为 `E_SYNTAX`，独立
@@ -670,19 +679,21 @@ detail 数据字段。`save` 总是写 `"layout": true`；不创建无布局报�
 | 命令 | 读取 | 写入 | 检查与连接 |
 | --- | --- | --- | --- |
 | `run` / `madql run` | 程序、绑定或文档 | 行或文件 | 语法、符号、引用、输出、实时字段/类型、凭据；连接 |
-| `check` / `madql check` | 程序、可选绑定/文档 | 无 | 图检查；`--live` 或快照增加文档/目录检查；`--for-save` 需要 `--bindings` 加 `--live` 或 `--snapshot` |
+| `check` / `madql check` | 程序、可选绑定/文档 | 无 | 图检查；`--live` 或快照增加文档/目录检查；`--for-save` 需要 `--bindings` 加 `--live` 或 `--snapshot`，并仅在 `--snapshot` 时求值保存配置可表示性 |
 | `plan` / `madql plan` | 程序、绑定或文档 | 无 | 执行阶段与 SQL；不读行；`--live` 可选 |
 | `madql save` | 程序、绑定、快照或实时元数据 | 新 `.mad` | 解析、绑定、捕获架构、编辑配置诊断、生成布局；实时捕获为密码源连接 |
 | `madql emit` | `.mad` | 文本到 stdout 或 `--out` | 离线；配置/形状和规范自解析；无凭据 |
 | `madql apply` | 程序、基础 `.mad` | 新 `.mad` | 离线；文档提供的架构、编辑配置诊断、结构检查、可选 `--if-match`；无凭据或绑定 |
 
 `check --for-save` 报告 `saveable` 和 `saveDiagnostics`，并在 `checksPerformed` 中
-加入 `save-profile`。没有 `--bindings` 或 `--against` 时，`check` 报告
-`level: "graph"`；有绑定但无目录时报告 `documentChecks: "pending"`。快照模式离线，
-拒绝认证、`--live` 和 TLS 选项；`--live` 与 `--snapshot` 互斥。快照必须完整，其
-`logicalName` 必须匹配已声明源；无 `logicalName` 的单源快照继承程序的唯一源符号。
-`apply` 对文档执行相同的配置检查，没有强制模式。`--param` 和 `--params` 以
-`E_UNSUPPORTED` 拒绝。
+加入 `save-profile`。其保存配置可表示性诊断仅在提供 `--snapshot` 时求值；使用 `--live`
+且无快照时，`check --for-save` 运行独立/目录检查，不求值可表示性，并报告
+`saveable: true` 和空的 `saveDiagnostics`（部分投影程序退出 0）。没有 `--bindings` 或
+`--against` 时，`check` 报告 `level: "graph"`；有绑定但无目录时报告
+`documentChecks: "pending"`。快照模式离线，拒绝认证、`--live` 和 TLS 选项；`--live` 与
+`--snapshot` 互斥。快照必须完整，其 `logicalName` 必须匹配已声明源；无 `logicalName` 的
+单源快照继承程序的唯一源符号。`apply` 对文档执行相同的配置检查，没有强制模式。`--param`
+和 `--params` 以 `E_UNSUPPORTED` 拒绝。
 
 ---
 
@@ -776,7 +787,7 @@ BOM。`--out PATH` 原子写出文件并替换现有路径；无 `--out` 或 `--
 
 | 条件 | 代码 | 界面与行为 |
 | --- | --- | --- |
-| 叶读取不是恰好一个表，或有联接 | `E_UNREPRESENTABLE` | `save`/`check --for-save`/`apply` 验证；`emit` 也拒绝 |
+| 叶读取不是恰好一个表，或有联接 | `E_UNREPRESENTABLE` | `save`/`apply` 验证；带 `--snapshot` 的 `check --for-save`；`emit` 也拒绝 |
 | 叶遗漏或重复捕获字段 | `E_UNREPRESENTABLE` | 缺失字段按排序列出；不写输出 |
 | 查询有聚合输出 | `E_UNREPRESENTABLE` | 使用布局聚合元素 |
 | 查询有 `GROUP BY` | `E_UNREPRESENTABLE` | 使用布局分组带 |
@@ -799,9 +810,9 @@ BOM。`--out PATH` 原子写出文件并替换现有路径；无 `--out` 或 `--
 
 其他当前实现限制：
 
-- 叶输出 `AS` 别名被 `check --for-save` 和 `save` 接受（检查报告 `saveable: true`），
-  但 `save` 不存储、发射或保留它：存储叶使用架构字段名。之后 `apply` 看到不同的
-  输出键集合并以 `E_UNSUPPORTED` 拒绝。
+- 叶输出 `AS` 别名被带 `--snapshot` 的 `check --for-save` 和 `save` 接受（这种快照检查
+  报告 `saveable: true`），但 `save` 不存储、发射或保留它：存储叶使用架构字段名。之后
+  `apply` 看到不同的输出键集合并以 `E_UNSUPPORTED` 拒绝。
 - 具有存储链接类型 `EQUI`、`NATURAL` 或 `CROSS` 的文档在预期配置之外；当前 `emit`
   会静默地将其发射为 `INNER JOIN`。
 - 存储查询排序被保留和发射；文档刷新路径的可见行顺序不受本规范保证。
@@ -840,8 +851,9 @@ mad madql emit sales.mad --out emitted.madql
 mad madql apply emitted.madql --against sales.mad --out applied.mad --json
 ```
 
-预期行为：`sources capture` 退出 0 且 `complete: true`；`check --for-save` 退出 0、
-`saveable: true`、`saveDiagnostics` 为空；`save` 退出 0、`layout: true`、
+预期行为：`sources capture` 退出 0 且 `complete: true`；`check --for-save`（使用所示的
+`--snapshot`）退出 0、`saveable: true`、`saveDiagnostics` 为空；`save` 退出 0、
+`layout: true`、
 `liveValidation: "pending"`、`outputs: ["amount", "id", "region"]`（排序的架构字段名；
 生成布局的数据字段保持程序顺序 `id`、`region`、`amount`）；`emitted.madql` 包含：
 
@@ -894,12 +906,13 @@ QUERY sales ON sales AS
 ROOT sales;
 ```
 
-对于文件 `bad.madql` 中的该程序，`check --for-save` 和 `madql save` 都以 6 退出，
-`check` 中 `saveable: false`、`code: "E_UNREPRESENTABLE"`、消息
-`The query 'sales' does not select every field of 'sales'; missing: region. A
+对于文件 `bad.madql` 中的该程序，`check --for-save --bindings sources.json --snapshot sales.schema.json` 和
+`madql save` 都以 6 退出，`check` 中 `saveable: false`、`code: "E_UNREPRESENTABLE"`、
+消息 `The query 'sales' does not select every field of 'sales'; missing: region. A
 stored leaf projects all fields, so a layout element can bind to any of them.`，
 `saveDiagnostics` 命名 `query: "sales"`、`field: "region"` 以及 span 字节 29–34；
-不创建 `bad.mad`。
+不创建 `bad.mad`。`check --for-save --bindings sources.json --live` 不求值保存配置诊断，退出 0、`saveable: true`
+和空的 `saveDiagnostics`。
 
 已验证的结构编辑拒绝使用更改后的输出键：
 
@@ -930,24 +943,28 @@ new report instead.`，且不写 `changed.mad`。叶表或别名更改、组合�
 
 ## 7. 验收语料库
 
-以下已实现覆盖行由命名的已检入测试或构建后的 `mad` 二进制执行；未来行是设计目标，
-不是当前缺口。
+`Checked-in test` 行由命名的已检入测试执行。`Built mad binary` 行是在当前 master 上
+对构建后的 `mad` 二进制手动验证的，尚无专用的已检入进程断言。`Future design` 行是
+设计目标，不是当前缺口。
 
 | 用例 | 覆盖 | 依据 |
 | --- | --- | --- |
-| 双源演示程序、精确列与行、JSON 封装 | `CLI/Tests/run-cli-tests.sh` | 已实现 |
-| 解析器/检查器诊断：`E_VERSION`、`SELECT *` 的 `E_UNSUPPORTED`、`E_DUPLICATE`、`E_CYCLE`、`E_ROOT`、`E_FIELD`、分组 `E_SYNTAX`、UTF-8 span | `MAD/MADTests/MADQLTests.m` | 已实现 |
-| 精确小数 `SUM`/`AVG`/`MIN`/`MAX`、声明标度、38 位/溢出/非有限/非整数 `E_UNREPRESENTABLE`、NULL 聚合 | `MAD/MADTests/MADQLTests.m` | 已实现 |
-| 本地比较 `E_TYPE`、联接唯一性警告、独立源警告、行上限 `E_LIMIT`、分页 | `MAD/MADTests/MADQLTests.m` | 已实现 |
-| 缺失绑定 `E_SOURCE`、错误语法 `E_SYNTAX`、`--param` `E_UNSUPPORTED`、无根 `ORDER BY` 的 offset `E_UNSUPPORTED` | `CLI/Tests/run-cli-tests.sh` | 已实现 |
-| `check --for-save`/`save` 以 `E_UNREPRESENTABLE` 拒绝部分叶投影且无文件 | `CLI/Tests/run-authoring-tests.sh` | 已实现 |
-| save、emit、run 和无更改 apply 保留布局 ID；`diff` 报告相同 | `CLI/Tests/run-authoring-tests.sh` | 已实现 |
-| 过期 `--if-match` 和已存在目标为 `E_CONFLICT` 且无输出 | `CLI/Tests/run-authoring-tests.sh` | 已实现 |
-| 组合 save/emit；结构联接类型更改以 `E_UNSUPPORTED` 拒绝且无输出 | `CLI/Tests/run-authoring-tests.sh` | 已实现 |
-| 聚合、`GROUP BY`、多个排序、多表叶以 `E_UNREPRESENTABLE` 拒绝 | `MADCLIEditingProfile.m` 和已验证 CLI | 已实现 |
-| `apply` 编辑谓词、刷新过滤行、布局 ID 保留 | 已验证 CLI | 已实现 |
-| 带谓词文档的 emit 失败 `E_INTERNAL`；叶输出别名不保留；子集组合 apply 失败 `E_UNSUPPORTED` | 已验证 CLI | 当前限制 |
-| 叶别名、自由输入别名、布局/字段标识保留、源端点保留 | 已验证 CLI | 已实现 |
+| 双源演示程序、精确列与行、JSON 封装 | `CLI/Tests/run-cli-tests.sh`（子串检查）和构建后的 `mad` 二进制（完整封装） | 已检入测试 + 手动验证 |
+| 解析器/检查器诊断：`E_VERSION`、`SELECT *` 的 `E_UNSUPPORTED`、`E_DUPLICATE`、`E_CYCLE`、`E_ROOT`、`E_FIELD`、分组 `E_SYNTAX`、UTF-8 span | `MAD/MADTests/MADQLTests.m` | 已检入测试 |
+| 精确小数 `SUM`/`AVG`/`MIN`/`MAX`、声明标度、38 位/溢出/非有限/非整数 `E_UNREPRESENTABLE`、NULL 聚合 | `MAD/MADTests/MADQLTests.m` | 已检入测试 |
+| 本地比较 `E_TYPE`、联接唯一性警告、独立源警告、行上限 `E_LIMIT`、分页 | `MAD/MADTests/MADQLTests.m`（行上限、分页、非空警告）和构建后的 `mad` 二进制（`E_TYPE`、警告文本） | 已检入测试 + 手动验证 |
+| 缺失绑定 `E_SOURCE`、错误语法 `E_SYNTAX`、无根 `ORDER BY` 的 offset `E_UNSUPPORTED` | `CLI/Tests/run-cli-tests.sh` | 已检入测试 |
+| `--param`/`--params` `E_UNSUPPORTED` | 构建后的 `mad` 二进制 | 手动验证 |
+| `save`/`check --for-save --snapshot` 以 `E_UNREPRESENTABLE` 拒绝部分叶投影且无文件 | `CLI/Tests/run-authoring-tests.sh`（`save`）和构建后的 `mad` 二进制（`check --for-save --snapshot`） | 已检入测试 + 手动验证 |
+| `check --for-save` 保存配置诊断需要 `--snapshot`；`--live` 不求值可表示性（部分程序报告 `saveable: true`、空 `saveDiagnostics`） | 构建后的 `mad` 二进制 | 手动验证（无专用已检入测试） |
+| 一次性 `mad describe --query N` 活跃编译列 vs. `serve` `describe` 按存储别名的逐表列 | 构建后的 `mad` 二进制 | 手动验证（无专用已检入测试） |
+| save、emit、run 和无更改 apply 保留布局 ID；`diff` 报告相同 | `CLI/Tests/run-authoring-tests.sh` | 已检入测试 |
+| 过期 `--if-match` 和已存在目标为 `E_CONFLICT` 且无输出 | `CLI/Tests/run-authoring-tests.sh`（过期 apply、已存在 save 目标）和构建后的 `mad` 二进制（已存在 apply 目标） | 已检入测试 + 手动验证 |
+| 组合 emit（来自 `compose build`）和结构联接类型更改以 `E_UNSUPPORTED` 拒绝且无输出 | `CLI/Tests/run-authoring-tests.sh` | 已检入测试 |
+| 聚合、`GROUP BY`、多个排序、多表叶以 `E_UNREPRESENTABLE` 拒绝 | 构建后的 `mad` 二进制 | 手动验证 |
+| `apply` 编辑谓词、刷新过滤行、布局 ID 保留 | 构建后的 `mad` 二进制 | 手动验证 |
+| 带谓词文档的 emit 失败 `E_INTERNAL`；叶输出别名不保留；重新应用其组合查询只投影部分子输出的已发射组合失败 `E_UNSUPPORTED` | 构建后的 `mad` 二进制 | 手动验证（当前限制） |
+| 叶别名、自由输入别名、布局/字段标识保留、源端点保留 | 构建后的 `mad` 二进制 | 手动验证 |
 | 通过编辑配置创建/删除查询 | 未来设计 | §8 决定 2 |
 | 存储显式叶输出列表和投影模式选择加入 | 未来设计 | §8 决定 1 和 12 |
 | `GROUP BY`/`ORDER BY` 映射到布局分组和节 | 未来设计 | §8 决定 3 |

@@ -389,7 +389,7 @@ Phase 3b adds the four database drivers and the C libraries they link:
   `err_handler` collides with `MADDatabaseSQLServer.m`'s). The Phase 3a
   `+Identifier:` guard is removed — the registry lookup works with all four drivers
   linked, pinned by `MADDatabaseDriverDispatchTests` (9/9).
-* **Test inventory** — **131 suites, 1,400 tests (including the smoke test), 6 needs, 5 skips
+* **Test inventory (Phase 3b)** — **131 suites, 1,400 tests (including the smoke test), 6 needs, 5 skips
   (48 when the live containers are not running), 0 failures** (the barcode increment
   added `MADBarcodesTests` and `MADBarcodeExportTests`; the image closure added
   `MADImageElementTests` and `MADImageExportTests`). Live suites against the local
@@ -508,8 +508,8 @@ per-leaf `connection` from `document-info` when it needs the source's identity.
 `export` is the export seam (`MADReportExporting` / `MADReportExporterRegistry`), not a
 new schema: `format: "json"` returns the exact `mad.report/1` bytes `mad export
 --format json` writes (`MADReportExporterJSON` — `columns` and `rows`), and `format:
-"csv"` the RFC 4180 bytes. A format this build cannot produce (for example `pdf` off
-Apple) answers `error.code` 5 with the exporter's reason. `describe`'s `columns` are
+"csv"` the RFC 4180 bytes. A format this build cannot produce (for example an exporter
+not linked into that build) answers `error.code` 5 with the exporter's reason. `describe`'s `columns` are
 those same `mad.report/1` columns (`MADReportExportSource`), and its `tables` is the
 stored database schema `mad schema` prints. `open` applies `host`/`port`/`database` the
 way the one-shot verbs do, so a checked-in document can run against a different server

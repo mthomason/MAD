@@ -18,6 +18,14 @@ PASS even when the unsupported transformation itself remains open.
 > `.github/workflows/windows.yml` and `docs/project/build/DEVELOPER.md`
 > §"The Windows engine asset").
 
+> **CI maintenance update (2026-12-14):** Windows CI was restored with the CI-only
+> protocol-2 engine asset `ci-windows-engine-c24a3114`, built from clean commit
+> `c24a3114e08192dd17fe9800e45f9c5584ab4607` (engine 9.1 r5487). The new workflow
+> compatibility gate rejects the old protocol-1 v0.8.0 asset early with an
+> actionable diagnostic; the published package passed isolated `Mad.Client.Tests`
+> 25/25 and `Mad.Designer.Windows.Tests` 224/224. That is packaged-client
+> verification, not a rerun of the native source acceptance below.
+
 ## Baseline
 
 | Item | Value |

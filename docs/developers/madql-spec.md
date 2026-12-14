@@ -433,15 +433,23 @@ links, groups, and the parent's required fields. Program text is not a schema.
 
 | Surface | What it reports | Is it the effective schema? |
 | --- | --- | --- |
-| `describe --query N` | A leaf's declared fields (every field of every query table); a composing node's outputs | No for a leaf; it is the candidate set, not the selected set |
+| one-shot `mad describe --query N` | A leaf's compiled active-field columns/output keys from `MADQueryFull` (generated query-alias keys such as `"Customer0"."City"`; `table` carries the stored schema table name, plus captured schema tables); a composing node's ordered outputs | No; it is the compiled/active projection (leaf) or declared outputs (composing), not the neutral candidate set or the retained result schema |
+| `serve` `describe` with `query` | Every per-table field of a leaf under stored-alias keys (`<alias>.<field>`; `table` carries the stored alias), or a composing node's ordered outputs; works before refresh | No for a leaf; it is the candidate field list, not the active refresh selection or result columns |
 | `layout-model --query N` | Sections, elements, field bindings | No; it shows which fields the layout selects, not the result columns |
 | `node-result --query N` | The retained result's actual `columns` and `rows` | Yes, after a refresh; authoritative for a leaf and a node |
 | `export --query N --format json` | The node's actual columns and rows | Yes; `json-report` is root-only |
 | one-shot `mad query --query N` | Active-field SQL for a leaf | The SQL, not a schema; it can be empty |
 | `serve` `query` | All-fields SQL first, active SQL fallback | No; the fallback is a preview, not the refresh query |
 
-The generated SQL uses the query alias (`Customer0`); `describe` reports the
-stored alias (`Customer`). The read that returns actual column keys and order is
+One-shot `mad describe --query N` derives a leaf's columns from the compiled
+active-field query (`MADQueryFull -copySQLWithManagedObjectContext:`) and reports
+generated query-alias keys such as `"Customer0"."City"`; the column's `table`
+field carries the stored schema table name, not that key. `serve` `describe` with
+`query` instead reports every field of the leaf's query tables using stored-alias
+keys such as `Customer.City`, and its `table` field carries the stored alias; a
+composing node reports ordered outputs on both surfaces (the `table` field is the
+upstream query name on `serve`). Neither surface is the effective or retained
+result schema. The read that returns actual result column keys and order is
 `node-result` or a node export.
 
 #### 2.2.5 The public-schema target (future design)
@@ -691,7 +699,10 @@ diagnostic object with `code`, `message`, optional `query`, optional `field`, an
 `span` (`startByte`/`endByte`, UTF-8 bytes, or `null`). Standalone `check`/
 `run`/`plan` use `MADQLChecker` and its `E_DUPLICATE`, `E_REFERENCE`, `E_FIELD`,
 `E_TYPE`, `E_CYCLE`, and `E_ROOT` codes where applicable. `check --for-save`
-runs both the standalone checker and the editing profile.
+runs the standalone checker; its save-profile editing-profile diagnostics are
+evaluated only when `--snapshot` is supplied. With `--live` and no snapshot,
+representability is not evaluated and the result reports `saveable: true` with
+empty `saveDiagnostics`.
 
 ### 5.1 Namespaces, identity, and membership
 
@@ -710,12 +721,16 @@ runs both the standalone checker and the editing profile.
    query. It may name a subset of a composition's queries; queries not named are
    preserved. `ROOT` must name a query declared in the program.
 3. A declaration's source symbol must name a source the command can resolve:
-   `save`/`check --for-save` require a binding and a captured schema for every
-   declared source (from `--snapshot` files or live capture); `apply` requires the
-   document to have a source with that name (derived from the document filename
-   stem for a single-leaf report, or from leaf query names in a composition). An
-   unknown source is `E_BINDING`; a missing, incomplete, or mismatched snapshot is
-   `E_SNAPSHOT` (or `E_INPUT` for an unreadable snapshot file).
+   `save` requires a binding and a captured schema for every declared source
+   (from `--snapshot` files or live capture); `check --for-save` requires
+   `--bindings` plus `--live` or `--snapshot`, but evaluates the editing-profile
+   representability diagnostics only with `--snapshot` (`--live` checks the
+   standalone/catalog path and does not evaluate representability); `apply`
+   requires the document to have a source with that name (derived from the
+   document filename stem for a single-leaf report, or from leaf query names in a
+   composition). An unknown source is `E_BINDING`; a missing, incomplete, or
+   mismatched snapshot is `E_SNAPSHOT` (or `E_INPUT` for an unreadable snapshot
+   file).
 4. A symbol is not a document name. `QUERY q21` does not read or write
    `RptqQuery.name`; `save` writes the program query symbols as stored names for
    multi-query documents and leaves a single report's leaf query unnamed.
@@ -827,21 +842,25 @@ runs both the standalone checker and the editing profile.
 | Command | Reads | Writes | Checks and connections |
 | --- | --- | --- | --- |
 | `run` / `madql run` | program, bindings or document | rows or file | grammar, symbols, references, outputs, live fields/types, credentials; connects |
-| `check` / `madql check` | program, optional bindings/document | nothing | graph checks; `--live` or snapshot adds document/catalog checks; `--for-save` needs `--bindings` plus `--live` or `--snapshot` |
+| `check` / `madql check` | program, optional bindings/document | nothing | graph checks; `--live` or snapshot adds document/catalog checks; `--for-save` needs `--bindings` plus `--live` or `--snapshot`, and evaluates save-profile representability only with `--snapshot` |
 | `plan` / `madql plan` | program, bindings or document | nothing | execution stages and SQL; no rows; `--live` optional |
 | `madql save` | program, bindings, snapshots or live metadata | new `.mad` | parsing, bindings, captured schema, editing-profile diagnostics, generated layout; live capture connects for password sources |
 | `madql emit` | `.mad` | text to stdout or `--out` | offline; profile/shape and canonical self-parse; no credentials |
 | `madql apply` | program, base `.mad` | new `.mad` | offline; document-supplied schema, editing-profile diagnostics, structural checks, optional `--if-match`; no credentials or bindings |
 
 `check --for-save` reports `saveable` and `saveDiagnostics` and adds
-`save-profile` to `checksPerformed`. Without `--bindings` or `--against`, `check`
-reports `level: "graph"`; with bindings but no catalog it reports
-`documentChecks: "pending"`. Snapshot mode is offline and rejects auth, `--live`,
-and TLS options; `--live` and `--snapshot` are mutually exclusive. Snapshots must
-be complete and their `logicalName` must match a declared source; a single-source
-snapshot without `logicalName` inherits the program's sole source symbol. `apply`
-performs the same profile checks against the document and has no force mode.
-`--param` and `--params` are rejected with `E_UNSUPPORTED`.
+`save-profile` to `checksPerformed`. Its save-profile representability
+diagnostics are evaluated only when `--snapshot` is supplied; with `--live` and
+no snapshot, `check --for-save` runs the standalone/catalog checks, does not
+evaluate representability, and reports `saveable: true` with empty
+`saveDiagnostics` (a partial-projection program exits 0). Without `--bindings` or
+`--against`, `check` reports `level: "graph"`; with bindings but no catalog it
+reports `documentChecks: "pending"`. Snapshot mode is offline and rejects auth,
+`--live`, and TLS options; `--live` and `--snapshot` are mutually exclusive.
+Snapshots must be complete and their `logicalName` must match a declared source; a
+single-source snapshot without `logicalName` inherits the program's sole source
+symbol. `apply` performs the same profile checks against the document and has no
+force mode. `--param` and `--params` are rejected with `E_UNSUPPORTED`.
 
 ---
 
@@ -959,7 +978,7 @@ element ids and `diff --scope all --exit-code` reports `identical`.
 
 | Condition | Code | Surface and behavior |
 | --- | --- | --- |
-| Leaf reads not exactly one table, or has a join | `E_UNREPRESENTABLE` | `save`/`check --for-save`/`apply` validation; `emit` also refuses |
+| Leaf reads not exactly one table, or has a join | `E_UNREPRESENTABLE` | `save`/`apply` validation; `check --for-save` with `--snapshot`; `emit` also refuses |
 | Leaf omits a captured field or repeats one | `E_UNREPRESENTABLE` | Missing fields listed in sorted order; no output written |
 | Query has an aggregate output | `E_UNREPRESENTABLE` | Use layout aggregate elements |
 | Query has `GROUP BY` | `E_UNREPRESENTABLE` | Use layout group bands |
@@ -982,10 +1001,11 @@ element ids and `diff --scope all --exit-code` reports `identical`.
 
 Further current implementation limits:
 
-- A leaf output `AS` alias is accepted by `check --for-save` and `save` (the
-  check reports `saveable: true`) but is not stored, emitted, or preserved by
-  `save`: the stored leaf uses schema field names. `apply` then sees a different
-  output-key set and refuses it with `E_UNSUPPORTED`.
+- A leaf output `AS` alias is accepted by `check --for-save` with `--snapshot`
+  and by `save` (such a snapshot check reports `saveable: true`), but is not
+  stored, emitted, or preserved by `save`: the stored leaf uses schema field
+  names. `apply` then sees a different output-key set and refuses it with
+  `E_UNSUPPORTED`.
 - A document with a stored link type `EQUI`, `NATURAL`, or `CROSS` is outside the
   intended profile; current `emit` silently emits `INNER JOIN` for it.
 - Stored query sort is preserved and emitted; the document refresh path's visible
@@ -1028,8 +1048,8 @@ mad madql apply emitted.madql --against sales.mad --out applied.mad --json
 ```
 
 Expected behavior: `sources capture` exits 0 with `complete: true`; `check
---for-save` exits 0 with `saveable: true` and empty `saveDiagnostics`; `save`
-exits 0 with `layout: true`, `liveValidation: "pending"`, and
+--for-save` (with the `--snapshot` shown) exits 0 with `saveable: true` and empty
+`saveDiagnostics`; `save` exits 0 with `layout: true`, `liveValidation: "pending"`, and
 `outputs: ["amount", "id", "region"]` (sorted schema field names; the generated
 layout's data fields stay in program order `id`, `region`, `amount`); `emitted.madql`
 contains:
@@ -1084,12 +1104,14 @@ QUERY sales ON sales AS
 ROOT sales;
 ```
 
-For this program in a file `bad.madql`, `check --for-save` and `madql save` both
-exit 6 with `saveable: false` for `check`, `code: "E_UNREPRESENTABLE"`, message
-`The query 'sales' does not select every field of 'sales'; missing: region. A
-stored leaf projects all fields, so a layout element can bind to any of them.`,
-and `saveDiagnostics` naming `query: "sales"`, `field: "region"`, and span bytes
-29-34; `bad.mad` is not created.
+For this program in a file `bad.madql`, `check --for-save --bindings sources.json --snapshot
+sales.schema.json` and `madql save` both exit 6 with `saveable: false` for
+`check`, `code: "E_UNREPRESENTABLE"`, message `The query 'sales' does not select
+every field of 'sales'; missing: region. A stored leaf projects all fields, so a
+layout element can bind to any of them.`, and `saveDiagnostics` naming `query:
+"sales"`, `field: "region"`, and span bytes 29-34; `bad.mad` is not created.
+`check --for-save --bindings sources.json --live` does not evaluate the save-profile diagnostics and
+exits 0 with `saveable: true` and empty `saveDiagnostics`.
 
 A verified structural-edit refusal uses a changed output key:
 
@@ -1124,24 +1146,29 @@ operation.
 
 ## 7. Acceptance corpus
 
-The implemented-coverage rows below are exercised by the named checked-in tests or
-by the built `mad` binary; the future rows are design targets, not current gaps.
+The `Checked-in test` rows are exercised by the named checked-in tests. The `Built mad
+binary` rows were verified manually against the built `mad` binary on current master and do
+not yet have dedicated checked-in process assertions. `Future design` rows are design
+targets, not current gaps.
 
 | Case | Coverage | Basis |
 | --- | --- | --- |
-| Two-source demo program, exact columns and rows, JSON envelope | `CLI/Tests/run-cli-tests.sh` | Implemented |
-| Parser/checker diagnostics: `E_VERSION`, `E_UNSUPPORTED` for `SELECT *`, `E_DUPLICATE`, `E_CYCLE`, `E_ROOT`, `E_FIELD`, grouping `E_SYNTAX`, UTF-8 spans | `MAD/MADTests/MADQLTests.m` | Implemented |
-| Exact decimal `SUM`/`AVG`/`MIN`/`MAX`, declared scale, 38-digit/overflow/non-finite/non-integral `E_UNREPRESENTABLE`, NULL aggregates | `MAD/MADTests/MADQLTests.m` | Implemented |
-| Local comparison `E_TYPE`, join-uniqueness warning, independent-source warning, row ceiling `E_LIMIT`, paging | `MAD/MADTests/MADQLTests.m` | Implemented |
-| Missing binding `E_SOURCE`, bad syntax `E_SYNTAX`, `--param` `E_UNSUPPORTED`, offset without root `ORDER BY` `E_UNSUPPORTED` | `CLI/Tests/run-cli-tests.sh` | Implemented |
-| Partial leaf projection refused by `check --for-save`/`save` with `E_UNREPRESENTABLE` and no file | `CLI/Tests/run-authoring-tests.sh` | Implemented |
-| Save, emit, run, and unchanged apply preserve layout ids; `diff` reports identical | `CLI/Tests/run-authoring-tests.sh` | Implemented |
-| Stale `--if-match` and existing destination are `E_CONFLICT` with no output | `CLI/Tests/run-authoring-tests.sh` | Implemented |
-| Composition save/emit; structural join-kind change refused with `E_UNSUPPORTED` and no output | `CLI/Tests/run-authoring-tests.sh` | Implemented |
-| Aggregate, `GROUP BY`, multiple orderings, multi-table leaf refused with `E_UNREPRESENTABLE` | `MADCLIEditingProfile.m` and verified CLI | Implemented |
-| Predicate edited by `apply`, refresh filters rows, layout ids preserved | verified CLI | Implemented |
-| Emit of a document with a predicate fails `E_INTERNAL`; leaf output alias not preserved; subset composition apply fails `E_UNSUPPORTED` | verified CLI | Current limitation |
-| Leaf alias, free input alias, layout/field identity preservation, source endpoint preservation | verified CLI | Implemented |
+| Two-source demo program, exact columns and rows, JSON envelope | `CLI/Tests/run-cli-tests.sh` (substring checks) and built `mad` binary (full envelope) | Checked-in test + manual verification |
+| Parser/checker diagnostics: `E_VERSION`, `E_UNSUPPORTED` for `SELECT *`, `E_DUPLICATE`, `E_CYCLE`, `E_ROOT`, `E_FIELD`, grouping `E_SYNTAX`, UTF-8 spans | `MAD/MADTests/MADQLTests.m` | Checked-in test |
+| Exact decimal `SUM`/`AVG`/`MIN`/`MAX`, declared scale, 38-digit/overflow/non-finite/non-integral `E_UNREPRESENTABLE`, NULL aggregates | `MAD/MADTests/MADQLTests.m` | Checked-in test |
+| Local comparison `E_TYPE`, join-uniqueness warning, independent-source warning, row ceiling `E_LIMIT`, paging | `MAD/MADTests/MADQLTests.m` (row ceiling, paging, nonzero warnings) and built `mad` binary (`E_TYPE`, warning text) | Checked-in test + manual verification |
+| Missing binding `E_SOURCE`, bad syntax `E_SYNTAX`, offset without root `ORDER BY` `E_UNSUPPORTED` | `CLI/Tests/run-cli-tests.sh` | Checked-in test |
+| `--param`/`--params` `E_UNSUPPORTED` | built `mad` binary | Manual verification |
+| Partial leaf projection refused by `save`/`check --for-save --snapshot` with `E_UNREPRESENTABLE` and no file | `CLI/Tests/run-authoring-tests.sh` (`save`) and built `mad` binary (`check --for-save --snapshot`) | Checked-in test + manual verification |
+| `check --for-save` save-profile diagnostics require `--snapshot`; `--live` does not evaluate representability (partial program reports `saveable: true`, empty `saveDiagnostics`) | built `mad` binary | Manual verification (no dedicated checked-in test) |
+| One-shot `mad describe --query N` active compiled columns vs `serve` `describe` per-table stored-alias columns | built `mad` binary | Manual verification (no dedicated checked-in test) |
+| Save, emit, run, and unchanged apply preserve layout ids; `diff` reports identical | `CLI/Tests/run-authoring-tests.sh` | Checked-in test |
+| Stale `--if-match` and existing destination are `E_CONFLICT` with no output | `CLI/Tests/run-authoring-tests.sh` (stale apply, existing save destination) and built `mad` binary (existing apply destination) | Checked-in test + manual verification |
+| Composition emit (from `compose build`) and structural join-kind change refused with `E_UNSUPPORTED` and no output | `CLI/Tests/run-authoring-tests.sh` | Checked-in test |
+| Aggregate, `GROUP BY`, multiple orderings, multi-table leaf refused with `E_UNREPRESENTABLE` | built `mad` binary | Manual verification |
+| Predicate edited by `apply`, refresh filters rows, layout ids preserved | built `mad` binary | Manual verification |
+| Emit of a document with a predicate fails `E_INTERNAL`; leaf output alias not preserved; re-applying an emitted composition whose composing query projects only a subset of child outputs fails `E_UNSUPPORTED` | built `mad` binary | Manual verification (current limitation) |
+| Leaf alias, free input alias, layout/field identity preservation, source endpoint preservation | built `mad` binary | Manual verification |
 | Query creation/deletion through the editing profile | Future design | §8 decision 2 |
 | Stored explicit leaf output list and projection-mode opt-in | Future design | §8 decisions 1 and 12 |
 | `GROUP BY`/`ORDER BY` mapping to layout groups and sections | Future design | §8 decision 3 |

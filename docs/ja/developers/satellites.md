@@ -11,7 +11,7 @@ lang: ja-JP
 
 サテライトとは、`mthomason/MAD`の外にあるリポジトリで、MADから構築された何かを公開するものです。今日では`mad-action` GitHub Actionが、GHCR上のコンテナイメージと並んで該当します。サテライトは**公開ターゲットであり、フォークではありません**。MADが真実の源であり、サテライトはここのディレクトリから生成され、境界を越えるのは公開成果物と`satellites/<name>/`の下のファイルだけです。
 
-これはイメージと同じモデルです。`Linux/`がソースで、エンジンのソースをどこか別の場所にコピーするものはありません。`master`へのプッシュ時、`.github/workflows/linux.yml`は`Linux verification`ジョブが成功した後にのみ`publish-image`ジョブを実行し、そのジョブが再利用可能な`.github/workflows/publish-image.yml`を呼び出します。後者は`linux/amd64`向けに`latest`とコミットの短いSHA（先頭8桁の16進文字）を公開し、`master`が進んでいる場合はスキップします（`require_tip`）。プルリクエストは決して公開せず、`workflow_dispatch`は手動で引き続き利用できます。アクションのユーザーが新しいエンジンを得るのは、サテライトリポジトリがコミットを受け取ったからではなく、イメージタグが動いたからです。
+これはイメージと同じモデルです。`Linux/`がソースで、エンジンのソースをどこか別の場所にコピーするものはありません。`master`へのプッシュ時、`.github/workflows/linux.yml`は`Linux verification`ジョブが成功した後にのみ`publish-image`ジョブを実行し、そのジョブが再利用可能な`.github/workflows/publish-image.yml`を呼び出します。後者は`linux/amd64`向けに`latest`とコミットの短いSHA（先頭8桁の16進文字）を公開し、`master`が進んでいる場合はスキップします（`require_tip`）。プルリクエストは決して公開しません。`linux.yml`の手動`workflow_dispatch`は検証のみを実行します。手動での公開は再利用可能な`publish-image.yml`の`workflow_dispatch`で行い、その`require_tip`オプションは既定でfalseです（trueにするとコミットが`master`の先端でない場合にスキップします）。アクションのユーザーが新しいエンジンを得るのは、サテライトリポジトリがコミットを受け取ったからではなく、イメージタグが動いたからです。
 
 ## レジスタ
 

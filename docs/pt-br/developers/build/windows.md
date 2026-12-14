@@ -370,7 +370,7 @@ A Fase 3b adiciona os quatro drivers de banco de dados e as bibliotecas C que el
   `err_handler` global colide com o de `MADDatabaseSQLServer.m`). A proteção `+Identifier:` da Fase 3a
   é removida — a busca no registro funciona com os quatro drivers vinculados,
   fixada por `MADDatabaseDriverDispatchTests` (9/9).
-* **Inventário de testes** — **131 suítes, 1,400 testes (incluindo o teste rápido), 6 necessidades, 5 ignorados
+* **Inventário de testes (Fase 3b)** — **131 suítes, 1,400 testes (incluindo o teste rápido), 6 necessidades, 5 ignorados
   (48 quando os contêineres ativos não estão em execução), 0 falhas** (o incremento de código de barras
   adicionou `MADBarcodesTests` e `MADBarcodeExportTests`; o fechamento de imagem adicionou
   `MADImageElementTests` e `MADImageExportTests`). Suítes ativas contra os contêineres locais
@@ -452,8 +452,8 @@ string `credentials` (`user:password`) existente. Eles reutilizam o
 `export` é a costura de exportação (`MADReportExporting` / `MADReportExporterRegistry`), não um
 novo esquema: `format: "json"` retorna os bytes exatos `mad.report/1` que `mad export
 --format json` grava (`MADReportExporterJSON` — `columns` e `rows`), e `format:
-"csv"` os bytes RFC 4180. Um formato que esta compilação não consegue produzir (por exemplo `pdf` fora
-da Apple) responde com `error.code` 5 e o motivo do exportador. As `columns` de `describe` são
+"csv"` os bytes RFC 4180. Um formato que esta compilação não consegue produzir (por exemplo, um exportador não
+vinculado nessa compilação) responde com `error.code` 5 e o motivo do exportador. As `columns` de `describe` são
 essas mesmas colunas `mad.report/1` (`MADReportExportSource`), e seu `tables` é o
 esquema de banco de dados armazenado que `mad schema` imprime. `open` aplica `host`/`port`/`database`
 como os verbos de execução única, para que um documento versionado possa executar contra um servidor diferente

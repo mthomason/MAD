@@ -181,7 +181,9 @@ status do master atual:
   `inspect-json`, `result`, `credentials-v2`, `row-output`, `localization` e `generation-pin`.
 - **Linha de base:** somente `version` honrava `--json`; outros comandos aceitavam a flag e a
   ignoravam. **Superado no master:** todo comando honra `--json` com o envelope da §5.3 exceto
-  `help`, que escreve texto e rejeita `--json` com um erro de uso.
+  `help`, `completion` e `serve`, que rejeitam `--json` com `E_USAGE` (`help` escreve texto,
+  `completion` escreve um script e `serve` é dono da saída padrão para seu protocolo de sessão),
+  e `version`, que escreve seu objeto de identidade direto em vez de um envelope (veja §5.3).
 - **Linha de base:** `inspect` informava contagens do contêiner, não o grafo de consulta, a
   lista de origens, as saídas ou o layout. **Superado no master:** `inspect --json` informa tipo
   de documento, raiz, cada consulta com flags/nome/driver/endpoint de folha/`endpointSHA256`/
@@ -269,9 +271,10 @@ formato do documento. `madqlVersions` nomeia as versões de programa que esta bu
 analisar; `madql-core-1` anuncia que as verificações e edições obrigatórias do MADQL passam o
 corpus em `madql-spec.md` §7. O token de versão em um programa é o da linguagem, não o da engine.
 
-**Em aberto — resolvido no master.** O array de capacidades existente carrega tokens de
-linguagem (`madql-standalone-1`, `madql-core-1`) junto com `madqlVersions` e `grammarProfiles`;
-a recomendação da linha de base de manter o array e adicionar `madql-core-1` nele, em vez de
+**Em aberto — resolvido no master.** Em `version --json`, o array de capacidades existente
+carrega tokens de linguagem (`madql-standalone-1`, `madql-core-1`) junto com `madqlVersions`;
+`grammarProfiles` é emitido por `mad capabilities --json`, não por `version --json`. A
+recomendação da linha de base de manter o array e adicionar `madql-core-1` nele, em vez de
 introduzir um objeto `languages` separado, é o que foi entregue.
 
 **Não objetivos.** Este rascunho não adiciona uma segunda linguagem de consulta (o MADQL está no
@@ -907,7 +910,8 @@ em registro
 ([`CLI/Source/Core/MADCLIParser.m`](https://github.com/mthomason/MAD/blob/master/CLI/Source/Core/MADCLIParser.m))
 para todos os comandos, incluindo os sete verbos de relatório originais; a exceção é a nota de
 compatibilidade da §2 (as antigas regras permissivas não foram mantidas no master). `help`
-escreve texto e rejeita `--json` com um erro de uso. A versão estável `v0.8.0` antecede este
+escreve texto, `completion` escreve um script e `serve` é dono da saída padrão para seu protocolo
+de sessão; os três rejeitam `--json` com `E_USAGE`. A versão estável `v0.8.0` antecede este
 analisador.
 
 **Proposto.** A gramática é `mad <command> [<subcommand>] [options] [operands]`.
@@ -975,7 +979,8 @@ mescla os campos de corpo do comando:
 tipado: `{"ok":false,"command":"...","commandContractVersion":2,"error":{"code":"E_...",
 "message":"...","..."}}`. O analisador também emite esse envelope de falha para erros de análise
 quando `--json` aparece antes de qualquer `--`; apenas as linhas humanas de stderr são escritas
-junto. `help` escreve texto e rejeita `--json` com um erro de uso. Objetos de erro podem incluir
+junto. `help` escreve texto, `completion` escreve um script e `serve` é dono da saída padrão
+para seu protocolo de sessão; os três rejeitam `--json` com `E_USAGE`. Objetos de erro podem incluir
 `code`, `reason`, `phase`, `message`, `messageId`, `arguments`, `retryable`, `queryId`, `source`,
 `field`, `publication` e um span UTF-8 de base zero com fim exclusivo (`startByte`/`endByte`).
 Segredos nunca aparecem em nenhuma saída. A proposta original permitia que uma falha anterior ao
@@ -989,8 +994,11 @@ identidade entregue e adiciona `appVersion`, `commandContractVersion` 2, `madqlV
 **`check --json` (implementado no master).** `check` escreve um envelope com `level`,
 `documentChecks`, `diagnostics`, `warnings`, `checksPerformed` e `checksPending`; com
 `--for-save` (que exige `--snapshot FILE` ou `--live`, e um `--bindings FILE` explícito) adiciona
-`saveable`, `saveDiagnostics` e `save-profile` a `checksPerformed`. Um programa não representável
-sai com 6, `E_UNREPRESENTABLE` e `saveable: false`. O exemplo da proposta original era:
+`saveable`, `saveDiagnostics` e `save-profile` a `checksPerformed`. A verificação de
+representabilidade do perfil de salvamento só é avaliada com `--snapshot` (ou captura repetida de
+instantâneos); com `--live` e sem instantâneo, `--for-save` não a realiza e um programa com
+projeção parcial informa `saveable: true`. Quando avaliada, um programa não representável sai com
+6, `E_UNREPRESENTABLE` e `saveable: false`. O exemplo da proposta original era:
 
 ```json
 {"ok":true,"level":"graph","documentChecks":"pending","diagnostics":[]}
@@ -1191,7 +1199,7 @@ antecede a CLI nativa para macOS e todas as adições de CLI das Etapas 1/2 e MA
 | Plataforma | Executável de execução única | `serve` | Autoria através da engine | Credenciais | Evidência e status |
 | --- | --- | --- | --- | --- | --- |
 | Linux | `mad` nativo no PATH na imagem de runtime ([`Linux/README.md`](https://github.com/mthomason/MAD/blob/master/Linux/README.md), `Linux/verify-cli.sh`) | Sim | Sim: as mesmas fontes `MADCLIServe` e da Etapa 2 compilam | Secret Service (`--store user` com libsecret-1), mapas de serviços e entrada de uso único; sem armazenamento no documento | Entregue no master; as suítes de processo da Etapa 2 executam em `Linux/verify-cli.sh`; veja [`cli.md`](cli.html) §4.2 |
-| Windows | `mad.exe` nativo ([`docs/developers/build/windows.md`](build/windows.html) §6b, §6d) | Sim; o shell WPF o usa | Sim; o aplicativo empacotado inclui `mad.exe` e a CLI da Etapa 2 compila | Gerenciador de Credenciais do Windows (`--store user`), mapas de serviços e entrada de uso único | Entregue no master; veja [`cli.md`](cli.html) §3.4 e §4.3 |
+| Windows | `mad.exe` nativo ([`docs/developers/build/windows.md`](build/windows.html) §6b, §6d) | Sim; o shell WPF o usa | Sim; o aplicativo empacotado inclui `mad.exe` e a CLI da Etapa 2 compila | Gerenciador de Credenciais do Windows (`--store user`), mapas de serviços e entrada de uso único | Entregue no master; veja [`cli.md`](cli.html) §3.4 e [`docs/developers/build/windows.md`](build/windows.html) §6b, §6d |
 | macOS | `mad` nativo no macOS (`./Mac/build.sh --cli`, `--install-cli DIR`, incluído em `MAD Designer.app`; usa `MADHeadlessDocument`) | Sim | Sim: o mesmo caminho `MADHeadlessDocument` que Linux/Windows | Keychain (`--store user`), mapas de serviços e entrada de uso único | Entregue no master (M3); a versão estável `v0.8.0` antecede; veja [`cli.md`](cli.html) §4.2 |
 | iOS | Sem processo; o sandbox não tem `exec` | Não faz sentido como processo de longa duração | Somente engine em processo | Prompt do Keychain / no aplicativo | Nenhum teste em dispositivo físico; trabalho de produto proposto (adaptador App Intent / Atalhos, Etapa 3 ou posterior) |
 

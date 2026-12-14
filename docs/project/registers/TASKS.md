@@ -1544,7 +1544,7 @@ and hash) is written down as "The Windows engine asset" in
 > `DEVELOPER.md` "The Windows engine asset" section were updated there. The
 > paragraph above describes the 2026-11-29
 > state; current pin values live in `.github/workflows/windows.yml` and
-> `DEVELOPER.md` once that update lands.
+> `DEVELOPER.md`.
 
 ### 21.5 Smaller hardening
 

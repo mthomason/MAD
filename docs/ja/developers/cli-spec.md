@@ -95,7 +95,7 @@ lang: ja-JP
 各項目は基準の限界（`a84df882f` / `v0.8.0`）を記録し、現在のmaster状態で閉じます。
 
 - **基準：** `version --json`にはコマンド契約または言語のバージョンがありませんでした。**masterで取って代わられた：** `version --json`は`commandContractVersion` 2、`madqlVersions` `[1]`、`appVersion`、および`madql-standalone-1`、`madql-core-1`、`inspect-json`、`result`、`credentials-v2`、`row-output`、`localization`、`generation-pin`を含むケイパビリティトークンを報告します。
-- **基準：** `--json`を尊重するのは`version`だけでした。他のコマンドはフラグを受け付けて無視しました。**masterで取って代わられた：** すべてのコマンドが§5.3のエンベロープで`--json`を尊重します。ただし`help`はテキストを書き、`--json`を使用法エラーで拒否します。
+- **基準：** `--json`を尊重するのは`version`だけでした。他のコマンドはフラグを受け付けて無視しました。**masterで取って代わられた：** すべてのコマンドが§5.3のエンベロープで`--json`を尊重します。ただし`help`、`completion`、`serve`は`--json`を`E_USAGE`で拒否します（`help`はテキストを書き、`completion`はスクリプトを書き、`serve`はセッションプロトコルのためにstdoutを所有します）。また`version`も例外で、エンベロープではなく裸の識別オブジェクトを書きます（§5.3参照）。
 - **基準：** `inspect`はコンテナの件数を報告しましたが、クエリグラフ、ソース一覧、出力、レイアウトは報告しませんでした。**masterで取って代わられた：** `inspect --json`はドキュメント種別、ルート、フラグ／名前／ドライバ／リーフエンドポイント／`endpointSHA256`／コンポジション入力／出力キーを持つ各クエリ、セクション／要素数、キャッシュ利用可能性を報告します。レイアウト自体は`describe`/`layout emit`で読みます。
 - **基準：** `schema`はソーススキーマを出力しましたが、どのクエリがどのソースを使うかは出力しませんでした。**masterで取って代わられた：** `schema --json`は取り込み済みスキーマを報告し、`describe --json`はノードのドライバ、テーブル、フィールド、列、出力キー、クエリメタデータを報告し、`inspect --json`はクエリの所属を列挙します。
 - **基準：** コンポジションに対する`query`は最初のソースクエリのSQLを出力しました（`Samples/Reports/Chinook-Composition.mad`で検証済み）。`serve`の`query`はコンポジションルートに対して`""`を返し、どちらもルートの定義を報告しませんでした。**masterで取って代わられた：** `query`はノード（`NODE`、`--query`、`--root`）を受け付け、コンポジションノードの`inputs`と`graph`を出力し（`sql`は空）、`mode`（`refresh`、または`--preview`で`preview`）を報告します。
@@ -137,7 +137,7 @@ lang: ja-JP
 
 `commandContractVersion`はこのファイルのコマンドと出力の契約をバージョン管理し、エンジンやドキュメントフォーマットではありません。`madqlVersions`はこのビルドが解析できるプログラムのバージョンを名指しします。`madql-core-1`は、必須のMADQLチェックと編集が`madql-spec.md`§7のコーパスに合格することを広告します。プログラム内のバージョントークンはエンジンのものではなく言語のものです。
 
-**未解決——masterで解決済み。** 既存のケイパビリティ配列は`madqlVersions`や`grammarProfiles`と並んで言語トークン（`madql-standalone-1`、`madql-core-1`）を運びます。別個の`languages`オブジェクトを導入するのではなく、配列を保ってそこへ`madql-core-1`を追加するという基準の推奨が出荷されました。
+**未解決——masterで解決済み。** `version --json`では、既存のケイパビリティ配列が`madqlVersions`と並んで言語トークン（`madql-standalone-1`、`madql-core-1`）を運びます。`grammarProfiles`は`version --json`ではなく`mad capabilities --json`が出力します。別個の`languages`オブジェクトを導入するのではなく、配列を保ってそこへ`madql-core-1`を追加するという基準の推奨が出荷されました。
 
 **非目標。** このドラフトは、2つ目のクエリ言語（MADQLは対になるファイルにあります）、2つ目のSQLコンパイラ（既存の`MADSQLParser`経路を再利用します）、2つ目のレイアウトモデル（`layout-model`がモデルです）、エンジン内の認証情報ストア、フェデレーションエンジンを追加しません。`.mad`フォーマットやストアリビジョンも変更しません。
 
@@ -498,7 +498,7 @@ mad madql run balance.madql --bindings sources.json \
 
 ### 5.1 呼び出し
 
-**masterの状態。** 以下の呼び出し規則は、7つの元のレポート動詞を含むすべてのコマンドについて、レジストリベースのパーサー（[`CLI/Source/Core/MADCLIParser.m`](https://github.com/mthomason/MAD/blob/master/CLI/Source/Core/MADCLIParser.m)）によって実装されています。例外は§2の互換性注記です（古い寛容規則はmasterで保たれていません）。`help`はテキストを書き、`--json`を使用法エラーで拒否します。安定`v0.8.0`リリースはこのパーサーより前です。
+**masterの状態。** 以下の呼び出し規則は、7つの元のレポート動詞を含むすべてのコマンドについて、レジストリベースのパーサー（[`CLI/Source/Core/MADCLIParser.m`](https://github.com/mthomason/MAD/blob/master/CLI/Source/Core/MADCLIParser.m)）によって実装されています。例外は§2の互換性注記です（古い寛容規則はmasterで保たれていません）。`help`はテキストを書き、`completion`はスクリプトを書き、`serve`はセッションプロトコルのためにstdoutを所有します。これら3つは`--json`を`E_USAGE`で拒否します。安定`v0.8.0`リリースはこのパーサーより前です。
 
 **提案。** 文法は`mad <command> [<subcommand>] [options] [operands]`です。
 
@@ -533,11 +533,11 @@ mad madql run balance.madql --bindings sources.json \
 
 ### 5.3 JSON出力
 
-**masterで出荷済み。** `--json`では、コマンドは正確に1つのUTF-8 JSONオブジェクトとそれに続く単一のLFをstdoutへ書き、それ以外は書きません。診断はstderrに残ります。成功エンベロープはコマンドの本文フィールドをマージします：`{"ok":true,"command":"...","commandContractVersion":2,"..."}`。失敗は型付きエラーを追加します：`{"ok":false,"command":"...","commandContractVersion":2,"error":{"code":"E_...","message":"...","..."}}`。パーサーは`--json`が任意の`--`より前にある場合、解析失敗にもその失敗エンベロープを出力します。人間向けstderr行だけが並んで書かれます。`help`はテキストを書き、`--json`を使用法エラーで拒否します。エラーオブジェクトは`code`、`reason`、`phase`、`message`、`messageId`、`arguments`、`retryable`、`queryId`、`source`、`field`、`publication`、および0起点・終端排他のUTF-8 span（`startByte`/`endByte`）を含められます。秘密はどの出力にも現れません。元の提案はコマンド前の失敗がstderrのみを書くことを許しましたが、`--json`が要求された場合は常に出荷済みパーサーがJSON失敗エンベロープを提供します。
+**masterで出荷済み。** `--json`では、コマンドは正確に1つのUTF-8 JSONオブジェクトとそれに続く単一のLFをstdoutへ書き、それ以外は書きません。診断はstderrに残ります。成功エンベロープはコマンドの本文フィールドをマージします：`{"ok":true,"command":"...","commandContractVersion":2,"..."}`。失敗は型付きエラーを追加します：`{"ok":false,"command":"...","commandContractVersion":2,"error":{"code":"E_...","message":"...","..."}}`。パーサーは`--json`が任意の`--`より前にある場合、解析失敗にもその失敗エンベロープを出力します。人間向けstderr行だけが並んで書かれます。`help`はテキストを書き、`completion`はスクリプトを書き、`serve`はセッションプロトコルのためにstdoutを所有します。これら3つは`--json`を`E_USAGE`で拒否します。エラーオブジェクトは`code`、`reason`、`phase`、`message`、`messageId`、`arguments`、`retryable`、`queryId`、`source`、`field`、`publication`、および0起点・終端排他のUTF-8 span（`startByte`/`endByte`）を含められます。秘密はどの出力にも現れません。元の提案はコマンド前の失敗がstderrのみを書くことを許しましたが、`--json`が要求された場合は常に出荷済みパーサーがJSON失敗エンベロープを提供します。
 
 `version --json`はJSONが`ok`エンベロープでない唯一のコマンドです：出荷済みの識別オブジェクトを保ち、`appVersion`、`commandContractVersion` 2、`madqlVersions` `[1]`、`capabilities`、ステージ1／2トークンを追加します。
 
-**`check --json`（masterで実装）。** `check`は`level`、`documentChecks`、`diagnostics`、`warnings`、`checksPerformed`、`checksPending`を持つエンベロープを書きます。`--for-save`（`--snapshot FILE`または`--live`、および明示的な`--bindings FILE`を要求）では`saveable`、`saveDiagnostics`、`checksPerformed`への`save-profile`を追加します。表現不可能なプログラムは終了6、`E_UNREPRESENTABLE`、`saveable: false`で終了します。元の提案の例は次のとおりでした。
+**`check --json`（masterで実装）。** `check`は`level`、`documentChecks`、`diagnostics`、`warnings`、`checksPerformed`、`checksPending`を持つエンベロープを書きます。`--for-save`（`--snapshot FILE`または`--live`、および明示的な`--bindings FILE`を要求）では`saveable`、`saveDiagnostics`、`checksPerformed`への`save-profile`を追加します。保存プロファイルの表現可能性チェックは`--snapshot`（または繰り返しのスナップショット取得）がある場合にのみ評価されます。`--live`でスナップショットがなければ`--for-save`はそれを実行せず、部分射影のプログラムは`saveable: true`を報告します。チェックが実行される場合、表現不可能なプログラムは終了6、`E_UNREPRESENTABLE`、`saveable: false`で終了します。元の提案の例は次のとおりでした。
 
 ```json
 {"ok":true,"level":"graph","documentChecks":"pending","diagnostics":[]}
@@ -625,7 +625,7 @@ mad madql run balance.madql --bindings sources.json \
 | プラットフォーム | 単発実行ファイル | `serve` | エンジンを通じたオーサリング | 認証情報 | 根拠と状態 |
 | --- | --- | --- | --- | --- | --- |
 | Linux | あり：ランタイムイメージのPATHにあるネイティブ`mad`（[`Linux/README.md`](https://github.com/mthomason/MAD/blob/master/Linux/README.md)、`Linux/verify-cli.sh`） | あり | あり：同じ`MADCLIServe`とステージ2ソースがコンパイルされる | Secret Service（libsecret-1付き`--store user`）、サービスマップ、1回使用入力。ドキュメント内にストアなし | masterで出荷済み。`Linux/verify-cli.sh`がステージ2プロセススイートを実行。見て[`cli.md`](cli.html)§4.2 |
-| Windows | あり：ネイティブ`mad.exe`（[`docs/developers/build/windows.md`](build/windows.html)§6b、§6d） | あり。WPFシェルが使う | あり。パッケージ済みアプリは`mad.exe`を同梱し、ステージ2 CLIもビルドされる | Windows Credential Manager（`--store user`）、サービスマップ、1回使用入力 | masterで出荷済み。見て[`cli.md`](cli.html)§3.4と§4.3 |
+| Windows | あり：ネイティブ`mad.exe`（[`docs/developers/build/windows.md`](build/windows.html)§6b、§6d） | あり。WPFシェルが使う | あり。パッケージ済みアプリは`mad.exe`を同梱し、ステージ2 CLIもビルドされる | Windows Credential Manager（`--store user`）、サービスマップ、1回使用入力 | masterで出荷済み。見て[`cli.md`](cli.html)§3.4と[`docs/developers/build/windows.md`](build/windows.html)§6b、§6d |
 | macOS | あり：macOS上のネイティブ`mad`（`./Mac/build.sh --cli`、`--install-cli DIR`、`MAD Designer.app`に同梱。`MADHeadlessDocument`を使う） | あり | あり：Linux／Windowsと同じ`MADHeadlessDocument`経路 | Keychain（`--store user`）、サービスマップ、1回使用入力 | masterで出荷済み（M3）。安定`v0.8.0`はそれより前。見て[`cli.md`](cli.html)§4.2 |
 | iOS | プロセスなし。サンドボックスに`exec`はない | 長時間実行プロセスとしては意味がない | インプロセスエンジンのみ | Keychainプロンプト／アプリ内 | 物理デバイスのテストなし。提案の製品作業（App Intent／Shortcutsアダプタ、ステージ3以降） |
 

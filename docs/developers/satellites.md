@@ -21,10 +21,12 @@ copies the engine's source anywhere else. On a push to `master`,
 `Linux verification` job succeeds; that job calls the reusable
 `.github/workflows/publish-image.yml`, which publishes `latest` and the
 commit's short SHA (the first 8 hex characters) for `linux/amd64` and skips if
-`master` has moved (`require_tip`). Pull requests never publish, and
-`workflow_dispatch` remains available by hand. An action user gets a new
-engine because the image tag moved, not because the satellite repository
-received a commit.
+`master` has moved (`require_tip`). Pull requests never publish. A manual
+`workflow_dispatch` of `linux.yml` runs verification only; publication by hand
+is a `workflow_dispatch` of the reusable `publish-image.yml`, whose `require_tip`
+option defaults to false (true skips unless the commit is the master tip). An
+action user gets a new engine because the image tag moved, not because the
+satellite repository received a commit.
 
 ## Register
 

@@ -22,7 +22,10 @@ executa seu job `publish-image` somente depois que o job `Linux verification` te
 esse job chama o workflow reutilizável `.github/workflows/publish-image.yml`, que publica
 `latest` e o SHA curto do commit (os primeiros 8 caracteres hexadecimais) para
 `linux/amd64` e é ignorado se `master` avançou (`require_tip`). Pull requests nunca
-publicam, e `workflow_dispatch` continua disponível manualmente.
+publicam. Um `workflow_dispatch` manual do `linux.yml` executa apenas a verificação; a
+publicação manual é um `workflow_dispatch` do workflow reutilizável `publish-image.yml`,
+cuja opção `require_tip` vem desativada por padrão (true ignora a publicação se o commit
+não for mais a ponta do `master`).
 Um usuário da action recebe uma nova engine porque a tag da imagem mudou, não porque
 o repositório satélite recebeu um commit.
 

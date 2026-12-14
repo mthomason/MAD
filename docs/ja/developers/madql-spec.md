@@ -407,16 +407,23 @@ SQL読者を誤解させる表記：
 
 | サーフェス | 報告内容 | 実効スキーマか |
 | --- | --- | --- |
-| `describe --query N` | リーフの宣言フィールド（各クエリテーブルの全フィールド）；コンポジションノードの出力 | リーフにはいいえ；候補集合で選択集合ではない |
+| 一括`mad describe --query N` | `MADQueryFull`からコンパイルされたリーフのアクティブフィールド列/出力キー（`"Customer0"."City"`のような生成クエリアリアスキー；`table`は保存スキーマテーブル名を持ち、捕捉スキーマテーブルも含む）；コンポジションノードの順序付き出力 | いいえ；コンパイル済み/アクティブ射影（リーフ）または宣言出力（コンポジション）であり、中立な候補集合や保持結果スキーマではない |
+| `query`付き`serve` `describe` | 保存エイリアスキー（`<alias>.<field>`；`table`は保存エイリアスを持つ）の下のリーフの各テーブルフィールド、またはコンポジションノードの順序付き出力；更新前でも動作 | リーフにはいいえ；候補フィールドリストであり、アクティブな更新選択や結果カラムではない |
 | `layout-model --query N` | セクション、要素、フィールドバインド | いいえ；レイアウトが選ぶフィールドを示すが結果カラムではない |
 | `node-result --query N` | 保持結果の実際の`columns`と`rows` | はい、更新後；リーフとノードの権威 |
 | `export --query N --format json` | ノードの実際のカラムと行 | はい；`json-report`はルート専用 |
 | 一括`mad query --query N` | リーフのアクティブフィールドSQL | SQLでありスキーマではない；空になり得る |
 | `serve`の`query` | まず全フィールドSQL、次にアクティブSQLフォールバック | いいえ；フォールバックはプレビューで更新クエリではない |
 
-生成SQLはクエリアエイリアス（`Customer0`）を使い、`describe`は保存エイリアス
-（`Customer`）を報告します。実際のカラムキーと順序を返す読み取りは`node-result`または
-ノードエクスポートです。
+一括`mad describe --query N`はリーフのカラムをコンパイル済みアクティブフィールドクエリ
+（`MADQueryFull -copySQLWithManagedObjectContext:`）から導き、`"Customer0"."City"`のような
+生成クエリアリアスキーを報告します。カラムの`table`フィールドはそのキーではなく保存
+スキーマテーブル名を持ちます。`query`付き`serve` `describe`は代わりに、保存エイリアス
+キー`Customer.City`のような形でリーフのクエリテーブルの全フィールドを報告し、その
+`table`フィールドは保存エイリアスを持ちます。コンポジションノードは両サーフェスで順序付き
+出力を報告します（`serve`では`table`フィールドは上流クエリ名です）。どちらのサーフェスも
+実効または保持結果スキーマではありません。実際の結果カラムキーと順序を返す読み取りは
+`node-result`またはノードエクスポートです。
 
 #### 2.2.5 公開スキーマの目標（将来の設計）
 
@@ -649,7 +656,10 @@ ROOT joined;
 `field`、`span`（`startByte`/`endByte`、UTF-8バイトまたは`null`）を持つ診断オブジェクト
 を持ちます。スタンドアロンの`check`/`run`/`plan`は`MADQLChecker`と、該当する場合は
 `E_DUPLICATE`、`E_REFERENCE`、`E_FIELD`、`E_TYPE`、`E_CYCLE`、`E_ROOT`を使います。
-`check --for-save`はスタンドアロンチェッカーと編集プロファイルの両方を実行します。
+`check --for-save`はスタンドアロンチェッカーを実行します。その保存プロファイルの編集
+プロファイル診断は`--snapshot`が供給された場合にのみ評価されます。`--live`でスナップ
+ショットなしの場合、表現可能性は評価されず、結果は`saveable: true`と空の
+`saveDiagnostics`を報告します。
 
 ### 5.1 名前空間、同一性、メンバーシップ
 
@@ -667,10 +677,13 @@ ROOT joined;
    部分集合を名指しでき、名指しされないクエリは保持されます。`ROOT`はプログラムで宣言
    されたクエリを名指しする必要があります。
 3. 宣言のソースシンボルは、コマンドが解決できるソースを名指しする必要があります。
-   `save`/`check --for-save`は各宣言ソースにバインディングと捕捉スキーマ（`--snapshot`
-   ファイルまたはライブ捕捉から）を要求し、`apply`はドキュメントがその名前のソースを持つ
-   ことを要求します（単一リーフレポートではファイル名ステム、コンポジションではリーフ
-   クエリ名から導出）。不明なソースは`E_BINDING`、欠落・不完全・不一致のスナップショットは
+   `save`は各宣言ソースにバインディングと捕捉スキーマ（`--snapshot`ファイルまたは
+   ライブ捕捉から）を要求します。`check --for-save`は`--bindings`と`--live`または
+   `--snapshot`を要求しますが、編集プロファイルの表現可能性診断は`--snapshot`がある
+   場合のみ評価します（`--live`はスタンドアロン/カタログ経路を検査し、表現可能性を
+   評価しません）。`apply`はドキュメントがその名前のソースを持つことを要求します
+   （単一リーフレポートではファイル名ステム、コンポジションではリーフクエリ名から
+   導出）。不明なソースは`E_BINDING`、欠落・不完全・不一致のスナップショットは
    `E_SNAPSHOT`（読めないスナップショットファイルは`E_INPUT`）です。
 4. シンボルはドキュメント名ではありません。`QUERY q21`は`RptqQuery.name`を読み書き
    しません。`save`は複数クエリドキュメントではプログラムクエリシンボルを保存名として
@@ -771,20 +784,24 @@ ROOT joined;
 | コマンド | 読み取り | 書き込み | チェックと接続 |
 | --- | --- | --- | --- |
 | `run` / `madql run` | プログラム、バインディングまたはドキュメント | 行またはファイル | 文法、シンボル、参照、出力、ライブフィールド/型、認証情報；接続する |
-| `check` / `madql check` | プログラム、任意のバインディング/ドキュメント | なし | グラフ検査；`--live`またはスナップショットでドキュメント/カタログ検査追加；`--for-save`は`--bindings`と`--live`または`--snapshot`が必要 |
+| `check` / `madql check` | プログラム、任意のバインディング/ドキュメント | なし | グラフ検査；`--live`またはスナップショットでドキュメント/カタログ検査追加；`--for-save`は`--bindings`と`--live`または`--snapshot`が必要で、保存プロファイルの表現可能性は`--snapshot`の場合のみ評価 |
 | `plan` / `madql plan` | プログラム、バインディングまたはドキュメント | なし | 実行ステージとSQL；行なし；`--live`任意 |
 | `madql save` | プログラム、バインディング、スナップショットまたはライブメタデータ | 新しい`.mad` | 解析、バインディング、捕捉スキーマ、編集プロファイル診断、生成レイアウト；ライブ捕捉はパスワードソース用に接続 |
 | `madql emit` | `.mad` | stdoutまたは`--out`へテキスト | オフライン；プロファイル/形状と正規自己解析；認証情報なし |
 | `madql apply` | プログラム、ベース`.mad` | 新しい`.mad` | オフライン；ドキュメント提供スキーマ、編集プロファイル診断、構造検査、任意の`--if-match`；認証情報もバインディングもなし |
 
 `check --for-save`は`saveable`と`saveDiagnostics`を報告し、`checksPerformed`に
-`save-profile`を追加します。`--bindings`も`--against`もない`check`は`level: "graph"`を
-報告し、バインディングはあるがカタログがない場合は`documentChecks: "pending"`を報告します。
-スナップショットモードはオフラインで、認証、`--live`、TLSオプションを拒否します。
-`--live`と`--snapshot`は相互排他です。スナップショットは完全で、その`logicalName`が宣言
-ソースと一致する必要があります。`logicalName`のない単一ソーススナップショットはプログラムの
-唯一のソースシンボルを継承します。`apply`はドキュメントに対して同じプロファイル検査を
-行い、強制モードはありません。`--param`と`--params`は`E_UNSUPPORTED`で拒否されます。
+`save-profile`を追加します。その保存プロファイルの表現可能性診断は`--snapshot`が供給
+された場合のみ評価されます。`--live`でスナップショットなしの場合、`check --for-save`は
+スタンドアロン/カタログ検査を実行し、表現可能性を評価せず、`saveable: true`と空の
+`saveDiagnostics`を報告します（部分射影プログラムは0で終了します）。`--bindings`も
+`--against`もない`check`は`level: "graph"`を報告し、バインディングはあるがカタログが
+ない場合は`documentChecks: "pending"`を報告します。スナップショットモードはオフラインで、
+認証、`--live`、TLSオプションを拒否します。`--live`と`--snapshot`は相互排他です。
+スナップショットは完全で、その`logicalName`が宣言ソースと一致する必要があります。
+`logicalName`のない単一ソーススナップショットはプログラムの唯一のソースシンボルを継承
+します。`apply`はドキュメントに対して同じプロファイル検査を行い、強制モードはありません。
+`--param`と`--params`は`E_UNSUPPORTED`で拒否されます。
 
 ---
 
@@ -895,7 +912,7 @@ ROOT joined;
 
 | 条件 | コード | サーフェスと動作 |
 | --- | --- | --- |
-| リーフがちょうど1つのテーブルを読まない、または結合を持つ | `E_UNREPRESENTABLE` | `save`/`check --for-save`/`apply`検証；`emit`も拒否 |
+| リーフがちょうど1つのテーブルを読まない、または結合を持つ | `E_UNREPRESENTABLE` | `save`/`apply`検証；`check --for-save`は`--snapshot`時；`emit`も拒否 |
 | リーフが捕捉フィールドを省略または重複 | `E_UNREPRESENTABLE` | 欠落フィールドをソート順で列挙；出力を書かない |
 | クエリに集約出力 | `E_UNREPRESENTABLE` | レイアウト集約要素を使用 |
 | クエリに`GROUP BY` | `E_UNREPRESENTABLE` | レイアウトグループバンドを使用 |
@@ -918,10 +935,10 @@ ROOT joined;
 
 その他の現在の実装制限：
 
-- リーフ出力の`AS`エイリアスは`check --for-save`と`save`に受け付けられます（チェックは
-  `saveable: true`を報告）が、`save`はそれを保存・emit・保持しません。保存リーフはスキーマ
-  フィールド名を使います。その後`apply`は異なる出力キー集合を見て`E_UNSUPPORTED`で拒否
-  します。
+- リーフ出力の`AS`エイリアスは`check --for-save`の`--snapshot`と`save`に受け付けられ
+  ます（そのスナップショットチェックは`saveable: true`を報告）が、`save`はそれを保存・
+  emit・保持しません。保存リーフはスキーマフィールド名を使います。その後`apply`は異なる
+  出力キー集合を見て`E_UNSUPPORTED`で拒否します。
 - 保存リンク型`EQUI`、`NATURAL`、`CROSS`を持つドキュメントは意図されたプロファイル外です。
   現在の`emit`はそれを黙って`INNER JOIN`としてemitします。
 - 保存クエリのソートは保持・emitされますが、ドキュメント更新経路の表示行順はこの仕様で
@@ -962,9 +979,9 @@ mad madql emit sales.mad --out emitted.madql
 mad madql apply emitted.madql --against sales.mad --out applied.mad --json
 ```
 
-期待される動作：`sources capture`は0で終了し`complete: true`。`check --for-save`は0で終了し
-`saveable: true`と空の`saveDiagnostics`。`save`は0で終了し`layout: true`、
-`liveValidation: "pending"`、`outputs: ["amount", "id", "region"]`（ソートされたスキーマ
+期待される動作：`sources capture`は0で終了し`complete: true`。`check --for-save`（示された
+`--snapshot`付き）は0で終了し`saveable: true`と空の`saveDiagnostics`。`save`は0で終了し
+`layout: true`、`liveValidation: "pending"`、`outputs: ["amount", "id", "region"]`（ソートされたスキーマ
 フィールド名；生成レイアウトのデータフィールドはプログラム順`id`、`region`、`amount`の
 まま）。`emitted.madql`は以下を含みます：
 
@@ -1017,12 +1034,13 @@ QUERY sales ON sales AS
 ROOT sales;
 ```
 
-ファイル`bad.madql`のこのプログラムに対し、`check --for-save`と`madql save`はどちらも6で
-終了します。`check`は`saveable: false`、`code: "E_UNREPRESENTABLE"`、メッセージ
-`The query 'sales' does not select every field of 'sales'; missing: region. A
-stored leaf projects all fields, so a layout element can bind to any of them.`、
-`saveDiagnostics`は`query: "sales"`、`field: "region"`、スパンバイト29–34を持ちます。
-`bad.mad`は作成されません。
+ファイル`bad.madql`のこのプログラムに対し、`check --for-save --bindings sources.json --snapshot sales.schema.json`
+と`madql save`はどちらも6で終了します。`check`は`saveable: false`、
+`code: "E_UNREPRESENTABLE"`、メッセージ`The query 'sales' does not select every field of
+'sales'; missing: region. A stored leaf projects all fields, so a layout element can bind to
+any of them.`、`saveDiagnostics`は`query: "sales"`、`field: "region"`、スパンバイト29–34を
+持ちます。`bad.mad`は作成されません。`check --for-save --bindings sources.json --live`は保存プロファイル診断を
+評価せず、0で終了し`saveable: true`と空の`saveDiagnostics`を報告します。
 
 検証済みの構造編集拒否は変更された出力キーを使います：
 
@@ -1056,24 +1074,29 @@ new report instead.`、`changed.mad`を書きません。リーフのテーブ�
 
 ## 7. 受け入れコーパス
 
-以下の実装済みカバレッジの行は、名指しされたチェックイン済みテストまたはビルド済み`mad`
-バイナリが実行します。将来の行は設計目標で、現在の不足ではありません。
+`Checked-in test`の行は名指しされたチェックイン済みテストが実行します。`Built mad
+binary`の行は現在のマスターでビルド済み`mad`バイナリに対して手動検証されたもので、
+専用のチェックイン済みプロセスアサーションはまだありません。`Future design`の行は設計
+目標で、現在の不足ではありません。
 
 | ケース | カバレッジ | 根拠 |
 | --- | --- | --- |
-| 2ソースデモプログラム、正確な列と行、JSONエンベロープ | `CLI/Tests/run-cli-tests.sh` | 実装済み |
-| パーサー/チェッカー診断：`E_VERSION`、`SELECT *`の`E_UNSUPPORTED`、`E_DUPLICATE`、`E_CYCLE`、`E_ROOT`、`E_FIELD`、グループ化`E_SYNTAX`、UTF-8スパン | `MAD/MADTests/MADQLTests.m` | 実装済み |
-| 正確な小数`SUM`/`AVG`/`MIN`/`MAX`、宣言スケール、38桁/オーバーフロー/非有限/非整数`E_UNREPRESENTABLE`、NULL集約 | `MAD/MADTests/MADQLTests.m` | 実装済み |
-| ローカル比較`E_TYPE`、結合一意性警告、独立ソース警告、行上限`E_LIMIT`、ページング | `MAD/MADTests/MADQLTests.m` | 実装済み |
-| バインディング欠落`E_SOURCE`、不正構文`E_SYNTAX`、`--param` `E_UNSUPPORTED`、ルート`ORDER BY`なしのオフセット`E_UNSUPPORTED` | `CLI/Tests/run-cli-tests.sh` | 実装済み |
-| 部分リーフ射影を`check --for-save`/`save`が`E_UNREPRESENTABLE`で拒否しファイルなし | `CLI/Tests/run-authoring-tests.sh` | 実装済み |
-| save、emit、run、無変更applyがレイアウトIDを保持し、`diff`が同一を報告 | `CLI/Tests/run-authoring-tests.sh` | 実装済み |
-| 古い`--if-match`と既存宛先が`E_CONFLICT`で出力なし | `CLI/Tests/run-authoring-tests.sh` | 実装済み |
-| コンポジションのsave/emit；構造的な結合型変更を`E_UNSUPPORTED`で拒否し出力なし | `CLI/Tests/run-authoring-tests.sh` | 実装済み |
-| 集約、`GROUP BY`、複数順序、複数テーブルリーフを`E_UNREPRESENTABLE`で拒否 | `MADCLIEditingProfile.m`と検証済みCLI | 実装済み |
-| `apply`で述語を編集、更新が行をフィルタ、レイアウトIDは保持 | 検証済みCLI | 実装済み |
-| 述語を持つドキュメントのemitが`E_INTERNAL`で失敗；リーフ出力エイリアス不保持；部分集合コンポジションapplyが`E_UNSUPPORTED`で失敗 | 検証済みCLI | 現在の制限 |
-| リーフエイリアス、自由入力エイリアス、レイアウト/フィールド同一性保持、ソースエンドポイント保持 | 検証済みCLI | 実装済み |
+| 2ソースデモプログラム、正確な列と行、JSONエンベロープ | `CLI/Tests/run-cli-tests.sh`（部分文字列チェック）とビルド済み`mad`バイナリ（完全なエンベロープ） | チェックイン済みテスト + 手動検証 |
+| パーサー/チェッカー診断：`E_VERSION`、`SELECT *`の`E_UNSUPPORTED`、`E_DUPLICATE`、`E_CYCLE`、`E_ROOT`、`E_FIELD`、グループ化`E_SYNTAX`、UTF-8スパン | `MAD/MADTests/MADQLTests.m` | チェックイン済みテスト |
+| 正確な小数`SUM`/`AVG`/`MIN`/`MAX`、宣言スケール、38桁/オーバーフロー/非有限/非整数`E_UNREPRESENTABLE`、NULL集約 | `MAD/MADTests/MADQLTests.m` | チェックイン済みテスト |
+| ローカル比較`E_TYPE`、結合一意性警告、独立ソース警告、行上限`E_LIMIT`、ページング | `MAD/MADTests/MADQLTests.m`（行上限、ページング、空でない警告）とビルド済み`mad`バイナリ（`E_TYPE`、警告テキスト） | チェックイン済みテスト + 手動検証 |
+| バインディング欠落`E_SOURCE`、不正構文`E_SYNTAX`、ルート`ORDER BY`なしのオフセット`E_UNSUPPORTED` | `CLI/Tests/run-cli-tests.sh` | チェックイン済みテスト |
+| `--param`/`--params` `E_UNSUPPORTED` | ビルド済み`mad`バイナリ | 手動検証 |
+| 部分リーフ射影を`save`/`check --for-save --snapshot`が`E_UNREPRESENTABLE`で拒否しファイルなし | `CLI/Tests/run-authoring-tests.sh`（`save`）とビルド済み`mad`バイナリ（`check --for-save --snapshot`） | チェックイン済みテスト + 手動検証 |
+| `check --for-save`の保存プロファイル診断は`--snapshot`が必要；`--live`は表現可能性を評価しない（部分プログラムは`saveable: true`、空の`saveDiagnostics`を報告） | ビルド済み`mad`バイナリ | 手動検証（専用のチェックイン済みテストなし） |
+| 一括`mad describe --query N`のアクティブなコンパイル列 vs. `serve` `describe`の保存エイリアス別テーブル列 | ビルド済み`mad`バイナリ | 手動検証（専用のチェックイン済みテストなし） |
+| save、emit、run、無変更applyがレイアウトIDを保持し、`diff`が同一を報告 | `CLI/Tests/run-authoring-tests.sh` | チェックイン済みテスト |
+| 古い`--if-match`と既存宛先が`E_CONFLICT`で出力なし | `CLI/Tests/run-authoring-tests.sh`（古いapply、既存save宛先）とビルド済み`mad`バイナリ（既存apply宛先） | チェックイン済みテスト + 手動検証 |
+| コンポジションemit（`compose build`から）と構造的な結合型変更を`E_UNSUPPORTED`で拒否し出力なし | `CLI/Tests/run-authoring-tests.sh` | チェックイン済みテスト |
+| 集約、`GROUP BY`、複数順序、複数テーブルリーフを`E_UNREPRESENTABLE`で拒否 | ビルド済み`mad`バイナリ | 手動検証 |
+| `apply`で述語を編集、更新が行をフィルタ、レイアウトIDは保持 | ビルド済み`mad`バイナリ | 手動検証 |
+| 述語を持つドキュメントのemitが`E_INTERNAL`で失敗；リーフ出力エイリアス不保持；子出力の部分集合だけを射影するコンポジションクエリを持つemit済みコンポジションを再適用すると`E_UNSUPPORTED`で失敗 | ビルド済み`mad`バイナリ | 手動検証（現在の制限） |
+| リーフエイリアス、自由入力エイリアス、レイアウト/フィールド同一性保持、ソースエンドポイント保持 | ビルド済み`mad`バイナリ | 手動検証 |
 | 編集プロファイルによるクエリ作成/削除 | 将来の設計 | §8決定2 |
 | 保存された明示的リーフ出力リストと射影モードのオプトイン | 将来の設計 | §8決定1と12 |
 | `GROUP BY`/`ORDER BY`のレイアウトグループとセクションへのマッピング | 将来の設計 | §8決定3 |

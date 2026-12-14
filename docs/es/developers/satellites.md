@@ -22,8 +22,10 @@ código fuente del motor a ningún otro lado. En un push a `master`,
 trabajo `Linux verification` tiene éxito; ese trabajo llama al flujo de trabajo reutilizable
 `.github/workflows/publish-image.yml`, que publica `latest` y el SHA corto del commit (los
 primeros 8 caracteres hexadecimales) para `linux/amd64` y se omite si `master` ha avanzado
-(`require_tip`). Los pull requests nunca publican, y `workflow_dispatch` sigue disponible
-manualmente. Un usuario de la acción obtiene un motor nuevo porque la etiqueta de la imagen se movió, no porque el
+(`require_tip`). Los pull requests nunca publican. Un `workflow_dispatch` manual de `linux.yml` solo ejecuta
+la verificación; la publicación manual es un `workflow_dispatch` del flujo de trabajo reutilizable `publish-image.yml`,
+cuya opción `require_tip` está en falso de forma predeterminada (true omite la publicación si el commit ya no es la
+punta de `master`). Un usuario de la acción obtiene un motor nuevo porque la etiqueta de la imagen se movió, no porque el
 repositorio satélite recibiera un commit.
 
 ## Registro
