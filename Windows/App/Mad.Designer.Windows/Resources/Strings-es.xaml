@@ -52,6 +52,7 @@
   <sys:String x:Key="Viewer.ExportStatus">Se exportó {0} a {1}</sys:String>
   <sys:String x:Key="Viewer.ExportStatusBytes">Se exportó {0} a {1} ({2} bytes)</sys:String>
   <sys:String x:Key="Viewer.Exporting">Exportando {0}…</sys:String>
+  <sys:String x:Key="Viewer.ExportCancelled">El informe seleccionado cambió antes de terminar la exportación; se canceló la exportación.</sys:String>
   <sys:String x:Key="Viewer.Generation">Generación {0}</sys:String>
   <sys:String x:Key="Viewer.GenerationPublished">Generación {0} · publicada {1}</sys:String>
   <sys:String x:Key="Viewer.PaperStatus">Tamaño de página generado: {0}</sys:String>

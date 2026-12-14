@@ -153,6 +153,10 @@ public sealed class MainWindowViewModel : ObservableObject
     /// Result or a source.</summary>
     public async Task<bool> OpenPathAsync(string path)
     {
+        // Do not replace a document while a refresh/save is using its shared view model
+        // and engine handle; the tail of the old operation would otherwise clear the new
+        // document's busy state or apply old results to it.
+        if (Document.IsBusy || Document.Viewer.IsExporting) return false;
         // Opening another report replaces the current working document.  Ask before
         // discarding unsaved edits or an uncertain recovery session; a saved or
         // explicitly discarded document may be replaced directly.

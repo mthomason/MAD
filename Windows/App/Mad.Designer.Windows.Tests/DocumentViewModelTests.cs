@@ -147,6 +147,7 @@ public sealed class DocumentViewModelTests
 
             Assert.True(File.Exists(target));
             Assert.Equal(target, viewModel.FilePath);
+            Assert.Equal(Path.GetFileName(target), viewModel.FileName);
         }
         finally
         {

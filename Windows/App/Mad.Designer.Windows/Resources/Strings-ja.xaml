@@ -52,6 +52,7 @@
   <sys:String x:Key="Viewer.ExportStatus">{0} を {1} に書き出しました</sys:String>
   <sys:String x:Key="Viewer.ExportStatusBytes">{0} を {1} に書き出しました（{2} バイト）</sys:String>
   <sys:String x:Key="Viewer.Exporting">{0} を書き出しています…</sys:String>
+  <sys:String x:Key="Viewer.ExportCancelled">エクスポートが完了する前に選択したレポートが変わったため、エクスポートを中止しました。</sys:String>
   <sys:String x:Key="Viewer.Generation">世代 {0}</sys:String>
   <sys:String x:Key="Viewer.GenerationPublished">世代 {0} · 公開 {1}</sys:String>
   <sys:String x:Key="Viewer.PaperStatus">レンダリングされたページサイズ: {0}</sys:String>

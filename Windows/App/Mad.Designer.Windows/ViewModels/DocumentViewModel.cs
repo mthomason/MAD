@@ -583,20 +583,27 @@ public sealed class DocumentViewModel : ObservableObject
     public async Task<bool> RefreshAsync()
     {
         if (!HasDocument) return false;
+        int handle = _handle;
+        int epoch = _recoveryEpoch;
+        bool Current() => handle == _handle && epoch == _recoveryEpoch;
 
         IsBusy = true;
         ErrorText = null;
         Viewer.BeginRefresh();
         try
         {
-            bool refreshed = IsComposed ? await RefreshComposedAsync() : await RefreshStandardAsync();
-            if (!refreshed) return false;
+            bool refreshed = IsComposed
+                ? await RefreshComposedAsync(handle, epoch)
+                : await RefreshStandardAsync(handle, epoch);
+            if (!refreshed || !Current()) return false;
             await RefreshStateAsync();
+            if (!Current()) return false;
 
             // The refresh proved each prompted credential works, so it may be saved now.
             _sourceCredentials.CommitPendingSaves();
 
-            string json = await _engine.ExportAsync(_handle, "json");
+            string json = await _engine.ExportAsync(handle, "json");
+            if (!Current()) return false;
             DataView = MadReport.Parse(json).ToDataTable().DefaultView;
 
             // A pending selection must finish loading before the Viewer decides whether the
@@ -605,10 +612,12 @@ public sealed class DocumentViewModel : ObservableObject
             {
                 try { await _nodeReloadTask; } catch { /* surfaced on the workspace's own line */ }
             }
+            if (!Current()) return false;
 
             // Render the selected node for the Viewer's paper: its HTML report, or a row grid
             // when it has no elements. Failures land on the Viewer's status line, not here.
             await Viewer.RenderAsync(Designer.Elements.Count > 0);
+            if (!Current()) return false;
             _hasRefreshed = true;
 
             StatusText = Localizer.Format("Document.RenderedRows", RowCount);
@@ -617,6 +626,7 @@ public sealed class DocumentViewModel : ObservableObject
         catch (Exception exception)
         {
             _sourceCredentials.DiscardPendingSaves();
+            if (!Current()) return false;
             ErrorText = exception.Message;
             StatusText = Localizer.Get("Document.RefreshFailed");
             Viewer.ReportRefreshFailed(exception.Message);
@@ -629,9 +639,11 @@ public sealed class DocumentViewModel : ObservableObject
     }
 
     /// <summary>The ordinary report: the one credential the document connection resolves.</summary>
-    private async Task<bool> RefreshStandardAsync()
+    private async Task<bool> RefreshStandardAsync(int handle, int epoch)
     {
-        var refresh = await _engine.RefreshAsync(_handle, credentials: ResolveCredentials(_connection, _credentials));
+        if (handle != _handle || epoch != _recoveryEpoch) return false;
+        var refresh = await _engine.RefreshAsync(handle, credentials: ResolveCredentials(_connection, _credentials));
+        if (handle != _handle || epoch != _recoveryEpoch) return false;
         RowCount = refresh.RowCount;
         IsPublished = refresh.Published;
         HasSessionResult = !refresh.Published;
@@ -643,8 +655,9 @@ public sealed class DocumentViewModel : ObservableObject
     /// session or Credential Manager, prompting for each missing one before the engine
     /// runs. A refresh the engine fails on a named source (a rejected password) asks for
     /// that source and retries once. Answers false when the user cancels a sheet.</summary>
-    private async Task<bool> RefreshComposedAsync()
+    private async Task<bool> RefreshComposedAsync(int handle, int epoch)
     {
+        if (handle != _handle || epoch != _recoveryEpoch) return false;
         Dictionary<long, string>? credentials = await _sourceCredentials.CollectAsync(Queries);
         if (credentials == null)
         {
@@ -654,7 +667,8 @@ public sealed class DocumentViewModel : ObservableObject
 
         try
         {
-            var refresh = await _engine.RefreshAsync(_handle, sourceCredentials: credentials);
+            var refresh = await _engine.RefreshAsync(handle, sourceCredentials: credentials);
+            if (handle != _handle || epoch != _recoveryEpoch) return false;
             RowCount = refresh.RowCount;
             IsPublished = refresh.Published;
             HasSessionResult = !refresh.Published;
@@ -670,7 +684,8 @@ public sealed class DocumentViewModel : ObservableObject
             if (credential == null) throw;
             credentials[query.Id] = credential;
 
-            var refresh = await _engine.RefreshAsync(_handle, sourceCredentials: credentials);
+            var refresh = await _engine.RefreshAsync(handle, sourceCredentials: credentials);
+            if (handle != _handle || epoch != _recoveryEpoch) return false;
             RowCount = refresh.RowCount;
             IsPublished = refresh.Published;
             HasSessionResult = !refresh.Published;
@@ -1220,6 +1235,7 @@ public sealed class DocumentViewModel : ObservableObject
         {
             await _engine.WriteAsync(_handle, path);
             FilePath = path;
+            FileName = Path.GetFileName(path);
             _automaticSavePaused = false;
             _automaticSaveBlockedByRecovery = false;
             _automaticSavePauseReason = null;

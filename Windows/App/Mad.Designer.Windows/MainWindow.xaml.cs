@@ -169,6 +169,7 @@ public partial class MainWindow : Window
     /// then opens it in the Query workspace so the author can add sources and join them.</summary>
     private async void NewComposition()
     {
+        if (_viewModel.Document.IsBusy || _viewModel.Document.Viewer.IsExporting) return;
         if (!await ConfirmReplaceAsync()) return;
         var dialog = new Microsoft.Win32.SaveFileDialog
         {
@@ -205,6 +206,7 @@ public partial class MainWindow : Window
     /// (Database Connection…), and adopts the result back into the open document.</summary>
     private async void OpenConnectionWindow(bool isEdit)
     {
+        if (!isEdit && (_viewModel.Document.IsBusy || _viewModel.Document.Viewer.IsExporting)) return;
         if (!isEdit && !await ConfirmReplaceAsync()) return;
         try
         {
