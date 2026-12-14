@@ -888,9 +888,10 @@ static BOOL MADReportPDFIsCompleteFile(NSString *path) {
 		head = [handle readDataOfLength: 5];
 	} @catch (NSException *exception) {
 		head = nil;
-	} @finally {
-		MADReportPDFCloseFile(handle);
 	}
+	// Close after the catch rather than in @finally: Windows Clang 20.1.8 crashes
+	// in IR generation for a @try/@catch/@finally in a static C function.
+	MADReportPDFCloseFile(handle);
 	return head.length == 5 && memcmp(head.bytes, "%PDF-", 5) == 0;
 }
 

@@ -1221,3 +1221,33 @@ python3 -I scripts/docs/check_links.py; check_site_facts.py ...; localization ch
   Archive ownership/ACL/extended-attribute metadata limits and the legacy whole-file
   fallback remain as previously recorded.  WPF W06 display scaling above 100% and >MAX_PATH
   Windows paths remain separate limits.
+
+### 6. Windows workstation diagnostic follow-up (2026-12-14, final-head recheck pending)
+
+The remote Windows diagnostic at `6c4f15771` found defects that required source
+corrections before a clean native verification could be claimed; the fixes are in the
+follow-up commit immediately after this ledger:
+
+- **Clang 20.1.8 Windows codegen crash in `MADReportPDFIsCompleteFile`.**  Removing the
+  `@finally` (closing the handle after `@catch`) avoids the static-C-function exception
+  tripwire and keeps the close on both success and failure paths.
+- **`@encode(BOOL)` is `"i"` on Windows GNUstep**, colliding with integer `NSNumber`.
+  Added shared `MADNumberIsBoolean` in `MADFoundation/MADDataType` (type plus
+  `NSBoolNumber`/`__NSCFBoolean` class check when the encoding collides) and used it in
+  archive requirements, CLI source-plan/migration integer validation, serve `rows`/`query`
+  validation and MADQL port validation.  This fixes archive/Rptq/exporter and plan-leaf
+  failures without weakening boolean rejection.
+- **Windows destination preflight** now recognizes GNUstep's three-character drive-root
+  `pathComponents` entry (`C:/`) instead of rejecting every absolute export path.
+- **WPF query `0`** is omitted by `EngineService` when sending layout/describe/result
+  requests, matching the serve contract's refusal of explicit `0` and defaulting to the
+  report query.  **Document-info `resultStale`** now also reports a layout/paper definition
+  change relative to the last refresh (`changeRevision` vs the refresh baseline), while
+  query-result reads/exports retain query-revision/materialized-result semantics; this
+  preserves the serve-protocol layout-authoring export contract and WPF's dirty/stale
+  state contract.
+- **Windows test/smoke links** now use clang response files (the documented long-worktree
+  command-line limit).
+
+Windows native clean rebuild and rerun after this follow-up commit remain required before
+closing S2-06/S2-09; the temporary object workarounds used for diagnostics are discarded.

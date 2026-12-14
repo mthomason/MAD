@@ -85,6 +85,8 @@ static BOOL MADCLIDestinationPathComponentsAreValid(NSString *path, NSError **er
 		if (component.length == 0 || [component isEqualToString: @"/"]) continue;
 #if defined(_WIN32)
 		if (component.length == 2 && [component characterAtIndex: 1] == ':') continue;
+		if (component.length == 3 && [component characterAtIndex: 1] == ':' &&
+			([component characterAtIndex: 2] == '/' || [component characterAtIndex: 2] == '\\')) continue;
 		if (component.length > 255) {
 			if (error) *error = MADQLErrorMake(MADQLErrorOutput, @"E_OUTPUT",
 				[NSString stringWithFormat: @"The destination path component '%@' is too long.", component],

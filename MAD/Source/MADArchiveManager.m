@@ -20,6 +20,7 @@
 #import <windows.h>
 #endif
 #import <MADFoundation/madlog.h>
+#import <MADFoundation/MADDataType.h>
 
 #import <Foundation/NSURL.h>
 #import <Foundation/NSFileManager.h>
@@ -271,10 +272,7 @@ static BOOL MADCheckRequirementsAtPath(NSString *wrapperPath, NSError * __autore
 	NSArray *required = dictionary[@"requiredCapabilities"];
 	BOOL formatValid = NO;
 	if ([format isKindOfClass:[NSNumber class]] && ![format isKindOfClass:[NSString class]]) {
-		const char *type = [(NSNumber *)format objCType];
-		BOOL isBoolean = type != NULL &&
-			(strcmp(type, @encode(BOOL)) == 0 || strcmp(type, "c") == 0 ||
-			 strcmp(type, "C") == 0 || strcmp(type, "B") == 0);
+		BOOL isBoolean = MADNumberIsBoolean((NSNumber *)format);
 		formatValid = !isBoolean && [(NSNumber *)format longLongValue] == 1 &&
 			(double)[(NSNumber *)format longLongValue] == [(NSNumber *)format doubleValue];
 	}

@@ -44,6 +44,7 @@
 #import <MADFoundation/MADCredential.h>
 #import <MADFoundation/MADEndpointDescriptor.h>
 #import <MADFoundation/MADSHA256.h>
+#import <MADFoundation/MADDataType.h>
 
 #pragma mark - Selection
 
@@ -230,9 +231,7 @@ static NSMutableDictionary *MADCLISourcesTableChange(RptqQueryTable *queryTable,
 static BOOL MADCLISourcesIntegerValue(id value, long long *result) {
 	if (![value isKindOfClass: [NSNumber class]]) return NO;
 	NSNumber *number = (NSNumber *)value;
-	const char *type = number.objCType;
-	if (type != NULL && (strcmp(type, @encode(BOOL)) == 0 || strcmp(type, "c") == 0 ||
-						 strcmp(type, "C") == 0 || strcmp(type, "B") == 0)) return NO;
+	if (MADNumberIsBoolean(number)) return NO;
 	double d = number.doubleValue;
 	if (!isfinite(d) || d != floor(d) || d < -9007199254740991.0 || d > 9007199254740991.0) return NO;
 	if (result) *result = number.longLongValue;

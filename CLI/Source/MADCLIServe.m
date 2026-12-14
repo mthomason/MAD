@@ -1165,9 +1165,7 @@ static void MADCLIServeRefresh(NSDictionary *params, NSMutableDictionary <NSNumb
 		BOOL malformedRows = ![rawRows isKindOfClass: [NSNumber class]];
 		if (!malformedRows) {
 			NSNumber *number = (NSNumber *)rawRows;
-			const char *type = number.objCType;
-			if (type != NULL && (strcmp(type, @encode(BOOL)) == 0 || strcmp(type, "c") == 0 ||
-								 strcmp(type, "C") == 0 || strcmp(type, "B") == 0)) {
+			if (MADNumberIsBoolean(number)) {
 				malformedRows = YES;
 			} else {
 				double value = number.doubleValue;
@@ -2078,9 +2076,7 @@ static RptqQuery *MADCLIServeResolveLayoutQuery(id <MADDocumentDataProtocol> doc
 		BOOL malformed = ![rawQuery isKindOfClass: [NSNumber class]];
 		if (!malformed) {
 			NSNumber *number = (NSNumber *)rawQuery;
-			const char *type = number.objCType;
-			if (type != NULL && (strcmp(type, @encode(BOOL)) == 0 || strcmp(type, "c") == 0 ||
-							 strcmp(type, "C") == 0 || strcmp(type, "B") == 0)) {
+			if (MADNumberIsBoolean(number)) {
 				malformed = YES;
 			} else {
 				double value = number.doubleValue;
@@ -2710,8 +2706,19 @@ static void MADCLIServeDocumentInfo(NSDictionary *params, NSMutableDictionary <N
 		MADCLICacheHasRetainedModernGeneration(document);
 	info[@"dirty"] = document.storeContext.hasChanges ? @YES : @NO;
 	info[@"sessionResult"] = entry.sessionCacheURL != nil ? @YES : @NO;
-	info[@"resultStale"] = ((hasResult || hasPublishedCache) &&
-		!MADCLIServeResultIsCurrent(entry, NULL)) ? @YES : @NO;
+	BOOL resultStale = NO;
+	if (hasResult || hasPublishedCache) {
+		if (!MADCLIServeResultIsCurrent(entry, NULL)) {
+			resultStale = YES;
+		} else if (entry.hasDefinitionRevisionAtRefresh &&
+				   document.storeContext.changeRevision != entry.definitionRevisionAtRefresh) {
+			// Layout/paper edits do not stale query rows (reads and exports keep
+			// using MADCLIServeResultIsCurrent), but document-info still reports
+			// that the working definition moved after the last refresh.
+			resultStale = YES;
+		}
+	}
+	info[@"resultStale"] = @(resultStale);
 	info[@"recovery"] = MADCLIServeRecoveryInfo(entry);
 	MADCLIServeWriteResult(requestID, info);
 }
