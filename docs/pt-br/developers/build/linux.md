@@ -470,8 +470,7 @@ freetds). As suítes ativas concordam — `MADMySQLLiveTests` 44/44 e
 executáveis, 1153 testes, 6 necessidades, todos verdes.
 
 Os aplicativos para macOS e Windows são os que perguntam; a imagem headless não traz nem
-um prompt nem o Keychain da Apple, então entrada padrão de uso único, um mapa de serviços ou
-um mapa de credenciais explícito é o único modo de credencial ali.
+um prompt nem o Keychain da Apple. As credenciais ali vêm do provedor opcional de Secret Service de sessão (Linux compilado com `libsecret-1` e um provedor presente), da entrada padrão de uso único, de um mapa de serviços ou de um mapa de credenciais explícito.
 
 Duas coisas tiveram de ser resolvidas para chegar lá, ambas registradas em `Linux/README.md`:
 

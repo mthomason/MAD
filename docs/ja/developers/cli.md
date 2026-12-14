@@ -206,7 +206,7 @@ $ printf '%s' "$PASSWORD" | mad run balance.madql --bindings sources.json \
 | Secret Service (Linux) | libsecret-1付きでビルドしたLinuxでの`--store user` | ランダムなプロファイル／バージョンIDでキー付けされた`com.everydayapps.mad.credential`項目、汎用ラベル`MAD credential` |
 | ネイティブストアなし | libsecret-1なしでビルドした場合の`--store user` | 利用不可。安定した理由`libsecret_absent`で報告 |
 
-Linuxでは`libsecret-1`が利用可能なときにSecret Serviceプロバイダーがビルドされます。`-DMAD_WITH_LIBSECRET=OFF`で省略します。可用性とすべての操作はプロバイダーを自動起動せずに`org.freedesktop.secrets`をプローブし、期限を持ちます。非対話の読み取りはコレクションのロックを解除しません。`status`、`doctor`、`capabilities`は`no_session_bus`、`provider_absent`、`store_locked`、`access_denied`、`cancelled`、`timeout`、`ambiguous_item`、`invalid_envelope`などの安定した理由を報告します。一致する項目が複数ある場合は`ambiguous_item`であり、テスト、チェック、ルックアップは1つを選ばずフェイルクローズします。
+Linuxでは`libsecret-1`が利用可能なときにSecret Serviceプロバイダーがビルドされます。`-DMAD_WITH_LIBSECRET=OFF`で省略します。可用性とすべての操作はプロバイダーを自動起動せずに`org.freedesktop.secrets`をプローブし、期限を持ちます。非対話の読み取りはコレクションのロックを解除しません。`status`、`doctor`、`capabilities`はプロバイダーの可用性理由（`no_session_bus`、`provider_absent`、`timeout`、`access_denied`、`cancelled`、またはプロバイダーなしのビルドでは`libsecret_absent`）を報告します。`credentials list`／`check`と保護された操作は`store_locked`、`ambiguous_item`、`invalid_envelope`、`secret_too_large`および同じ可用性理由を報告します。一致する項目が複数ある場合は`ambiguous_item`であり、テスト、チェック、ルックアップは1つを選ばずフェイルクローズします。
 
 ネイティブプロファイルは正規化されたエンドポイント、そのトランスポートモード、サーバー名、信頼されたCAのダイジェスト、および秘密バージョンを記録し、バインディングはストアスコープ、種別、正規パス、ソースキー、期待されるエンドポイントを記録します。認証情報は、有効なエンドポイントが依然としてバインディングとプロファイルに一致する場合にのみ解放されます。`sources show`はエンドポイントのフィンガープリントを出力し、リダイレクトされた1回使用入力での`--expect-endpoint`はそのSHA-256ダイジェストを要求します。ダイジェストは比較の補助であり、保護されたバインディングが権威です。
 
@@ -356,7 +356,7 @@ macOS アプリと `serve` プロセスは、未保存の作業を、保存済�
 
 ### 3.12 現在の制限
 
-- オーサリングは宣言された編集プロファイル内で動作します。集計、`GROUP BY`、複数の順序、複数テーブルのリーフは近似せず拒否されます。`layout apply` はセクション、要素、スタイル、グループを編集します。数式、グラフ、ラベルリンクは出力・検査されますが、まだ編集できません。`sources apply` はスキーマフィールドを再バインドし、フィールド参照が編集をまたぐ数式とラベルリンクを拒否します。また、`drop` の決定と、合成ルートに供給するリーフも拒否します。
+- オーサリングは宣言された編集プロファイル内で動作します。集計、`GROUP BY`、複数の順序、複数テーブルのリーフは近似せず拒否されます。`layout apply` はセクション、要素、スタイル、グループを編集します。数式、グラフ、ラベルリンクは出力・検査されますが、まだ編集できません。`sources apply` はスキーマフィールド、結合、述語、グループ、集計、ラベル、バーコード、合成プロジェクション、および型付きクエリフィールド ID によって一意に解決される数式ソーストークンを再バインドします。ラベルリンクには型付きフィールドバインディングがないため、制限の警告付きで変更されずに保持されます。古い計画、未対応の式、曖昧またはぶら下がった参照、参照されたフィールドのドロップは、出力前に拒否されます。
 - ジョブ、対話型シェル、エージェントホストはありません：`job check|run|status|retry`、`shell`、`mcp`は実装されていません。
 - パラメータはありません：`--param`と`--params`は`E_UNSUPPORTED`で拒否されます。
 - iOS シミュレータ開発ビルド（`CLI/build.sh`）は `MADocument` を使用し、トランスポートポリシーも隔離されたセッションキャッシュも設定できません。ネットワーク文書の更新は `E_UNSUPPORTED` を返し、`serve`は未保存の変更を持つインメモリアプリドキュメントを保存できません。ネイティブ macOS CLI と Linux/Windows ヘッドレスエンジンは `MADHeadlessDocument` を使用してポリシーを強制します。

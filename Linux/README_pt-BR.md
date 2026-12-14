@@ -244,9 +244,12 @@ programa MADQL.
 O adaptador de credenciais do Linux é o Secret Service da sessão via `libsecret-1`. A imagem
 vincula `libsecret-1-0`, mas não inclui um daemon de chaveiro de desktop: quando há um barramento
 de sessão e `org.freedesktop.secrets`, `--store user` armazena um envelope versionado com rótulo
-genérico (`MAD credential`) e atributos de busca de perfil/versão aleatórios; caso contrário,
-`status`, `doctor` e `capabilities` relatam motivos estáveis como `no_session_bus`,
-`provider_absent`, `store_locked`, `access_denied`, `cancelled`, `timeout` e `ambiguous_item`.
+genérico (`MAD credential`) e atributos de busca de perfil/versão aleatórios.
+`status`, `doctor` e `capabilities` relatam o motivo de disponibilidade do provedor
+(`no_session_bus`, `provider_absent`, `timeout`, `access_denied`, `cancelled`, ou
+`libsecret_absent` para uma compilação sem o adaptador); `credentials list`/`check` e
+operações protegidas também relatam `store_locked`, `ambiguous_item`, `invalid_envelope`
+e `secret_too_large`.
 Uma sondagem nunca inicia automaticamente um chaveiro de desktop, e uma leitura não interativa
 nunca desbloqueia uma coleção. Compile com `-DMAD_WITH_LIBSECRET=OFF` para omitir o adaptador;
 ali `--store user` relata `libsecret_absent`. Um script fornece `--credential-map`/`--credential-dir`

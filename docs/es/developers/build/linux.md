@@ -479,8 +479,7 @@ nombre, identificador de consulta y cadena de conexión. `document-info` expone 
 [/`server`], `requiresCredentials`, `usernameHint`, `connectionString`); un script de Linux,
 un cliente de `mad-action` u otro llamador headless lo lee y suministra las
 contraseñas por sí mismo. Las aplicaciones de macOS y Windows son las que preguntan; la imagen headless
-no incluye ni una pregunta ni el Llavero de Apple, así que la entrada estándar de un solo uso, un mapa de servicio o un
-mapa de credenciales explícito es el único modo de credenciales allí. `Linux/verify-cli.sh --live` actualiza la muestra entre bases de datos a través de
+no incluye ni una pregunta ni el Llavero de Apple. Las credenciales proceden allí del proveedor opcional de Secret Service de sesión (Linux compilado con `libsecret-1` y un proveedor presente), de la entrada estándar de un solo uso, de un mapa de servicio o de un mapa de credenciales explícito. `Linux/verify-cli.sh --live` actualiza la muestra entre bases de datos a través de
 `mad serve` cuando los tres contenedores son alcanzables y las contraseñas de muestra están en
 `MAD_MYSQL_SAMPLE_PASSWORD`, `MAD_PG_SAMPLE_PASSWORD` y
 `MAD_TDS_SAMPLE_PASSWORD`; de lo contrario, esa comprobación imprime SKIP.

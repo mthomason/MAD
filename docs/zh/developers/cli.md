@@ -206,7 +206,7 @@ $ printf '%s' "$PASSWORD" | mad run balance.madql --bindings sources.json \
 | Secret Service（Linux） | 使用 libsecret-1 构建的 Linux 上的 `--store user` | 以随机配置文件/版本 ID 为键的 `com.everydayapps.mad.credential` 项，通用标签 `MAD credential` |
 | 无本机存储 | 未使用 libsecret-1 构建的 `--store user` | 不可用，以稳定原因 `libsecret_absent` 报告 |
 
-在 Linux 上，当 `libsecret-1` 可用时会编译 Secret Service 提供程序；`-DMAD_WITH_LIBSECRET=OFF` 会将其省略。可用性和每个操作都会探测 `org.freedesktop.secrets`，不会自动启动提供程序，并带有截止时间。非交互读取绝不会解锁集合；`status`、`doctor` 和 `capabilities` 报告稳定原因，包括 `no_session_bus`、`provider_absent`、`store_locked`、`access_denied`、`cancelled`、`timeout`、`ambiguous_item` 和 `invalid_envelope`。匹配多个项时为 `ambiguous_item`，测试、检查或查找会失败关闭而不是选择一个。
+在 Linux 上，当 `libsecret-1` 可用时会编译 Secret Service 提供程序；`-DMAD_WITH_LIBSECRET=OFF` 会将其省略。可用性和每个操作都会探测 `org.freedesktop.secrets`，不会自动启动提供程序，并带有截止时间。非交互读取绝不会解锁集合。`status`、`doctor` 和 `capabilities` 报告提供程序的可用性原因（`no_session_bus`、`provider_absent`、`timeout`、`access_denied`、`cancelled`，或没有提供程序的构建中的 `libsecret_absent`）；`credentials list`/`check` 和受保护操作报告 `store_locked`、`ambiguous_item`、`invalid_envelope`、`secret_too_large` 以及相同的可用性原因。匹配多个项时为 `ambiguous_item`，测试、检查或查找会失败关闭而不是选择一个。
 
 本机配置记录规范化端点、其传输模式、服务器名称和受信任 CA 摘要，以及机密版本；绑定记录存储作用域、种类、规范路径、源键和预期端点。只有当有效端点仍与绑定和配置匹配时，凭据才会被释放。`sources show` 打印端点指纹，重定向的一次性输入上的 `--expect-endpoint` 要求该 SHA-256 摘要。该摘要是比较的辅助；受保护的绑定才是权威。托管网络访问要求证书链和服务器名称验证：配置的传输字段来自受信任配置，可移植源无法削弱它们。受管理的配置可以指定 CA；其 SHA-256 是配置端点身份的一部分，因此使用配置时必须提供同一个 CA，否则端点比较会失败关闭。可移植源指定了绑定未授权的 CA 时是 `endpoint_mismatch`，而不是信任扩展。MySQL 和 PostgreSQL 会强制所请求的策略，FreeTDS 对无法验证的 verify-full/verify-ca 返回 `E_UNSUPPORTED`，不会静默降级。网络源默认使用 `verify-full`。
 
@@ -363,7 +363,7 @@ macOS 应用和 `serve` 进程将未保存的工作保存在由编辑会话而�
 
 ### 3.12 当前限制
 
-- 编写在声明的编辑配置内工作：聚合、`GROUP BY`、多重排序和多表叶节点会被拒绝而不是近似处理。`layout apply` 编辑分区、元素、样式和分组；公式、图表和标签链接会发出并检查，但尚不可编辑。`sources apply` 重新绑定架构字段，并拒绝其字段引用跨越编辑的公式和标签链接；它还会拒绝 `drop` 决策以及馈送给组合根的叶节点。
+- 编写在声明的编辑配置内工作：聚合、`GROUP BY`、多重排序和多表叶节点会被拒绝而不是近似处理。`layout apply` 编辑分区、元素、样式和分组；公式、图表和标签链接会发出并检查，但尚不可编辑。`sources apply` 重新绑定架构字段、连接、谓词、分组、聚合、标签、条码、组合投影，以及按类型化查询字段标识可无歧义解析的公式源令牌；标签链接没有类型化字段绑定，因此原样保留并给出限制警告。过期计划、不支持的表达式、有歧义或悬空的引用，以及对被引用字段的弃用，都会在产生任何输出前被拒绝。
 - 无作业、交互式 shell 或智能体宿主：`job check|run|status|retry`、`shell` 和 `mcp` 未实现。
 - 无参数：`--param` 和 `--params` 以 `E_UNSUPPORTED` 拒绝。
 - iOS 模拟器开发者构建（`CLI/build.sh`）使用 `MADocument`，无法安装传输策略或隔离的会话缓存；其中的网络文档刷新返回 `E_UNSUPPORTED`，且 `serve` 无法保存带未保存更改的内存应用文档。原生 macOS CLI 和 Linux/Windows 无头引擎使用 `MADHeadlessDocument` 并强制该策略。

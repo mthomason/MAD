@@ -399,9 +399,12 @@ MADQL-Programm aus.
 Die Linux-Zugangsdatenanpassung ist der Secret Service der Sitzung über `libsecret-1`. Das Image
 bindet `libsecret-1-0` ein, enthält aber keinen Desktop-Keyring-Daemon: Wenn ein Sitzungsbus und
 `org.freedesktop.secrets` vorhanden sind, speichert `--store user` einen versionierten Envelope
-mit generischem Label (`MAD credential`) und zufälligen Profil-/Versions-Lookup-Attributen;
-andernfalls melden `status`, `doctor` und `capabilities` stabile Gründe wie `no_session_bus`,
-`provider_absent`, `store_locked`, `access_denied`, `cancelled`, `timeout` und `ambiguous_item`.
+mit generischem Label (`MAD credential`) und zufälligen Profil-/Versions-Lookup-Attributen.
+`status`, `doctor` und `capabilities` melden den Verfügbarkeitsgrund des Providers
+(`no_session_bus`, `provider_absent`, `timeout`, `access_denied`, `cancelled` oder
+`libsecret_absent` für einen Build ohne den Adapter); `credentials list`/`check` und
+geschützte Vorgänge melden zusätzlich `store_locked`, `ambiguous_item`, `invalid_envelope`
+und `secret_too_large`.
 Eine Probe startet nie automatisch einen Desktop-Keyring, und ein nicht-interaktiver Lesevorgang
 entsperrt keine Sammlung. Bauen Sie mit `-DMAD_WITH_LIBSECRET=OFF`, um den Adapter auszulassen;
 dort meldet `--store user` `libsecret_absent`. Ein Skript liefert

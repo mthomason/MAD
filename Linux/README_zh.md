@@ -158,9 +158,11 @@ Linux 构建在不改动框架源码的前提下提供 GNUstep 所缺的功能�
 
 Linux 凭据适配器是通过 `libsecret-1` 使用的会话 Secret Service。镜像链接 `libsecret-1-0`，
 但不包含桌面钥匙串守护程序：当存在会话总线和 `org.freedesktop.secrets` 时，`--store user`
-存储带通用标签（`MAD credential`）和随机配置文件/版本查找属性的版本化信封；否则
-`status`、`doctor` 和 `capabilities` 报告稳定原因，例如 `no_session_bus`、`provider_absent`、
-`store_locked`、`access_denied`、`cancelled`、`timeout` 和 `ambiguous_item`。探测绝不会自动启动
+存储带通用标签（`MAD credential`）和随机配置文件/版本查找属性的版本化信封。
+`status`、`doctor` 和 `capabilities` 报告提供程序的可用性原因
+（`no_session_bus`、`provider_absent`、`timeout`、`access_denied`、`cancelled`，或
+没有适配器的构建中的 `libsecret_absent`）；`credentials list`/`check` 和受保护操作还报告
+`store_locked`、`ambiguous_item`、`invalid_envelope` 和 `secret_too_large`。探测绝不会自动启动
 桌面钥匙串，非交互读取绝不会解锁集合。使用 `-DMAD_WITH_LIBSECRET=OFF` 构建可省略适配器；
 此时 `--store user` 报告 `libsecret_absent`。脚本为存储的服务机密提供
 `--credential-map`/`--credential-dir`（或 systemd 的 `CREDENTIALS_DIRECTORY`），或为一次性凭据

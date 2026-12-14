@@ -302,7 +302,7 @@ The store's compatibility rules are the version ladder in `MADStoreSchema` and t
 
 1. **Legacy credential lookup (settled).** The current macOS resolver tries the current `connectionString`, then `RptqDatabaseCredentals.key`, then the bare driver identifier (`MADMacDocument.m:790`); §2.8 records that observed behavior. For the next version, §3.3 retires the last two: a credential is released only for a verified canonical endpoint, and a user with no verified match is prompted once and saved under that endpoint. No maintainer decision remains.
 2. **A nickname for ordinary reports (deferred).** The `RptqQuery.name` column exists only at store revision 3, and ordinary reports are written at revision 2. If a nickname is required for a single-source report, the writer must apply the composition migration or add a new revision; this contract does not require it.
-3. **A Linux persistent provider (deferred).** The credentials file is the recommended unattended mechanism. A Secret Service provider for interactive use is optional next-version work; it must not become a requirement for headless refresh.
+3. **A Linux persistent provider (settled).** The Secret Service provider ships as an optional build-time component (`libsecret-1`, omitted with `-DMAD_WITH_LIBSECRET=OFF`) and is never required for headless refresh. The credentials file remains the recommended unattended mechanism.
 4. **Move-stable bindings (deferred).** Path scoping fails closed when a report moves. A document UUID in the `.mad` would make bindings move-stable, but it is a document-format change; this contract does not require it. The exact reason to revisit is a deployment that cannot keep the report path stable.
 
 ## 6. Evidence

@@ -363,9 +363,12 @@ ningún documento: vincula los nombres de origen desde un archivo de vinculacion
 El adaptador de credenciales de Linux es el Secret Service de la sesión mediante `libsecret-1`. La
 imagen enlaza `libsecret-1-0` pero no incluye un demonio de llavero de escritorio: cuando hay un bus
 de sesión y `org.freedesktop.secrets`, `--store user` almacena un sobre versionado con etiqueta
-genérica (`MAD credential`) y atributos de búsqueda de perfil/versión aleatorios; en caso contrario,
-`status`, `doctor` y `capabilities` informan motivos estables como `no_session_bus`,
-`provider_absent`, `store_locked`, `access_denied`, `cancelled`, `timeout` y `ambiguous_item`.
+genérica (`MAD credential`) y atributos de búsqueda de perfil/versión aleatorios.
+`status`, `doctor` y `capabilities` informan el motivo de disponibilidad del proveedor
+(`no_session_bus`, `provider_absent`, `timeout`, `access_denied`, `cancelled`, o
+`libsecret_absent` para una compilación sin el adaptador); `credentials list`/`check` y
+las operaciones protegidas informan además `store_locked`, `ambiguous_item`, `invalid_envelope`
+y `secret_too_large`.
 Una sonda nunca inicia automáticamente un llavero de escritorio, y una lectura no interactiva nunca
 desbloquea una colección. Compile con `-DMAD_WITH_LIBSECRET=OFF` para omitir el adaptador; ahí
 `--store user` informa `libsecret_absent`. Un script suministra `--credential-map`/`--credential-dir`
