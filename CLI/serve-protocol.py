@@ -1214,6 +1214,189 @@ def main():
                                                 "generation": "99999999-0000-0000-0000-000000000000"})
             check(not ok(stale) and not result(stale).get("data"),
                   "generation: an unavailable pin is refused, never substituted")
+
+            # --- strict reviewed-generation identity ----------------------------------
+            # The first session keeps its reviewed generation in memory; the source and a
+            # second publication change under it.  Its pinned bytes must not move.
+            export_a_data = result(export_a).get("data", "")
+            source_changed = sqlite3.connect(sales_db)
+            source_changed.execute("UPDATE sales SET amount = 600.00 WHERE id = 2")
+            source_changed.commit()
+            source_changed.close()
+            refresh_b2 = reader_b.request("refresh", {"handle": handle_b})
+            generation_b2 = result(refresh_b2).get("generation")
+            check(ok(refresh_b2) and isinstance(generation_b2, str) and generation_b2
+                  and generation_b2 != generation_b,
+                  "generation strict: the competing session publishes changed data")
+            pinned_a2 = reader_a.request("export", {"handle": handle_a, "format": "csv",
+                                                    "generation": generation_a})
+            pinned_a2_data = result(pinned_a2).get("data", "")
+            check(ok(pinned_a2) and "60.00" in pinned_a2_data and "600.00" not in pinned_a2_data,
+                  "generation strict: the first session exports its reviewed bytes, not the change")
+            pinned_b2 = reader_b.request("export", {"handle": handle_b, "format": "csv",
+                                                    "generation": generation_b2})
+            pinned_b2_data = result(pinned_b2).get("data", "")
+            check(ok(pinned_b2) and "600.00" in pinned_b2_data,
+                  "generation strict: the competing session exports its changed bytes")
+            ordinary_a = reader_a.request("export", {"handle": handle_a, "format": "csv"})
+            check(ok(ordinary_a) and "600.00" not in result(ordinary_a).get("data", ""),
+                  "generation strict: an omitted generation keeps the session's ordinary result")
+
+            malformed = [
+                ("empty-string", ""),
+                ("whitespace", "   \t "),
+                ("null", None),
+                ("number", 7),
+                ("boolean", True),
+                ("array", []),
+                ("object", {"token": generation_a}),
+            ]
+            for name, value in malformed:
+                inline = reader_a.request("export", {"handle": handle_a, "format": "csv",
+                                                     "generation": value})
+                check(not ok(inline) and not result(inline).get("data"),
+                      "generation strict: %s generation is refused inline" % name)
+                target = os.path.join(workdir, "malformed-%s.csv" % name)
+                with open(target, "w", encoding="utf-8") as handle_out:
+                    handle_out.write("keep %s" % name)
+                file_export = reader_a.request("export", {"handle": handle_a, "format": "csv",
+                                                           "generation": value, "path": target})
+                check(not ok(file_export), "generation strict: %s generation is refused for a file" % name)
+                with open(target, encoding="utf-8") as handle_in:
+                    check(handle_in.read() == "keep %s" % name,
+                          "generation strict: %s failure preserves the destination" % name)
+
+            unavailable_target = os.path.join(workdir, "unavailable.csv")
+            with open(unavailable_target, "w", encoding="utf-8") as handle_out:
+                handle_out.write("keep unavailable")
+            unavailable_inline = reader_a.request(
+                "export", {"handle": handle_a, "format": "csv",
+                           "generation": "99999999-0000-0000-0000-000000000000"})
+            check(not ok(unavailable_inline) and not result(unavailable_inline).get("data"),
+                  "generation strict: an unavailable generation returns no data")
+            unavailable_file = reader_a.request(
+                "export", {"handle": handle_a, "format": "csv",
+                           "generation": "99999999-0000-0000-0000-000000000000",
+                           "path": unavailable_target})
+            check(not ok(unavailable_file), "generation strict: an unavailable file export fails")
+            with open(unavailable_target, encoding="utf-8") as handle_in:
+                check(handle_in.read() == "keep unavailable",
+                      "generation strict: an unavailable file export preserves the destination")
+
+            # Composed reports: a two-source composition has distinct root and leaf
+            # results.  A token belonging to the other node must fail before it is
+            # installed, and a correct leaf token must export the leaf's bytes to both
+            # the inline and file forms.
+            # A fresh one-child composition has distinct, in-memory root and leaf
+            # generations.  A token belonging to the other node must fail before it is
+            # installed, and the correct leaf token must export the leaf's bytes to both
+            # the inline and file forms.
+            strict_path = os.path.join(workdir, "strict-composition.mad")
+            shutil.copyfile(fixture, strict_path)
+            composed_reader = ServeClient(argv, env)
+            try:
+                composed_open = composed_reader.request("open", {"path": strict_path})
+                composed_handle = result(composed_open).get("handle")
+                composed_convert = composed_reader.request(
+                    "convert", {"handle": composed_handle, "childName": "invoices"})
+                composed_queries = result(composed_convert).get("queries", [])
+                composed_leaf = next((q.get("id") for q in composed_queries
+                                      if not q.get("isRoot")), 0)
+                composed_refresh = composed_reader.request(
+                    "refresh", {"handle": composed_handle})
+                root_node = composed_reader.request("node-result",
+                                                    {"handle": composed_handle})
+                leaf_node = composed_reader.request("node-result",
+                                                    {"handle": composed_handle,
+                                                     "query": composed_leaf})
+                root_generation = result(root_node).get("generation")
+                leaf_generation = result(leaf_node).get("generation")
+                check(ok(composed_open) and ok(composed_convert) and ok(composed_refresh)
+                      and composed_leaf > 0 and ok(root_node) and ok(leaf_node)
+                      and isinstance(root_generation, str)
+                      and isinstance(leaf_generation, str)
+                      and root_generation != leaf_generation,
+                      "generation strict: the composed root and leaf have distinct generations")
+                wrong_target = os.path.join(workdir, "wrong-node.csv")
+                with open(wrong_target, "w", encoding="utf-8") as handle_out:
+                    handle_out.write("keep wrong node")
+                wrong_leaf = composed_reader.request(
+                    "export", {"handle": composed_handle, "query": composed_leaf,
+                               "format": "csv", "generation": root_generation})
+                check(not ok(wrong_leaf) and not result(wrong_leaf).get("data"),
+                      "generation strict: the root token cannot export the leaf")
+                wrong_root = composed_reader.request(
+                    "export", {"handle": composed_handle, "format": "csv",
+                               "generation": leaf_generation})
+                check(not ok(wrong_root) and not result(wrong_root).get("data"),
+                      "generation strict: the leaf token cannot export the root")
+                wrong_file = composed_reader.request(
+                    "export", {"handle": composed_handle, "query": composed_leaf,
+                               "format": "csv", "generation": root_generation,
+                               "path": wrong_target})
+                check(not ok(wrong_file),
+                      "generation strict: a wrong-node file export fails")
+                with open(wrong_target, encoding="utf-8") as handle_in:
+                    check(handle_in.read() == "keep wrong node",
+                          "generation strict: a wrong-node failure preserves the destination")
+                root_after = composed_reader.request("node-result",
+                                                     {"handle": composed_handle})
+                leaf_after = composed_reader.request("node-result",
+                                                     {"handle": composed_handle,
+                                                      "query": composed_leaf})
+                check(result(root_after).get("generation") == root_generation and
+                      result(leaf_after).get("generation") == leaf_generation,
+                      "generation strict: wrong-node attempts do not replace the reviewed results")
+
+                leaf_inline = composed_reader.request(
+                    "export", {"handle": composed_handle, "query": composed_leaf,
+                               "format": "csv", "generation": leaf_generation})
+                leaf_data = result(leaf_inline).get("data", "")
+                leaf_target = os.path.join(workdir, "leaf-pinned.csv")
+                leaf_file = composed_reader.request(
+                    "export", {"handle": composed_handle, "query": composed_leaf,
+                               "format": "csv", "generation": leaf_generation,
+                               "path": leaf_target})
+                check(ok(leaf_inline) and leaf_data and ok(leaf_file) and
+                      result(leaf_file).get("generation") == leaf_generation,
+                      "generation strict: the composed leaf exports its reviewed generation inline and to a file")
+                with open(leaf_target, encoding="utf-8", newline="") as handle_in:
+                    leaf_file_data = handle_in.read()
+                    check(leaf_file_data == leaf_data,
+                          "generation strict: the composed leaf's file bytes equal its inline bytes")
+            finally:
+                composed_reader.close()
+
+            # A receipt-backed generation that is not in a fresh session's memory follows
+            # the same identity rules and exports the published bytes.
+            receipt_reader = ServeClient(argv, env)
+            try:
+                receipt_open = receipt_reader.request("open", {"path": sales_document})
+                receipt_handle = result(receipt_open).get("handle")
+                receipt_inline = receipt_reader.request(
+                    "export", {"handle": receipt_handle, "format": "csv",
+                               "generation": generation_b2})
+                receipt_data = result(receipt_inline).get("data", "")
+                check(ok(receipt_inline) and "600.00" in receipt_data and
+                      result(receipt_inline).get("generation") == generation_b2,
+                      "generation strict: a receipt-backed generation exports after reopen")
+                receipt_target = os.path.join(workdir, "receipt-backed.csv")
+                receipt_file = receipt_reader.request(
+                    "export", {"handle": receipt_handle, "format": "csv",
+                               "generation": generation_b2, "path": receipt_target})
+                check(ok(receipt_file) and result(receipt_file).get("generation") == generation_b2,
+                      "generation strict: the receipt-backed file export succeeds")
+                with open(receipt_target, encoding="utf-8", newline="") as handle_in:
+                    receipt_file_data = handle_in.read()
+                    check(receipt_file_data == receipt_data,
+                          "generation strict: the receipt-backed file bytes equal the inline bytes")
+            finally:
+                receipt_reader.close()
+
+            restore_source = sqlite3.connect(sales_db)
+            restore_source.execute("UPDATE sales SET amount = 60.00 WHERE id = 2")
+            restore_source.commit()
+            restore_source.close()
         finally:
             reader_a.close()
             reader_b.close()

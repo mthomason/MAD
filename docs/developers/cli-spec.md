@@ -64,6 +64,16 @@ argument; the second is the document. Options are accepted before or after the c
 | `serve` | The newline-delimited JSON process described in §1.3. It is the only shipped authoring surface. | One JSON response per request on stdout. |
 | `version` | Prints the engine identity; `--json` prints `protocolVersion`, `engineVersion`, `engineRevision`, `sourceCommit`, `sourceCommitShort`, `sourceDirty`, and `capabilities`. | JSON with `--json`. |
 
+**Data order versus rendered order.** A data result — `node-result`, CSV, JSON, and the
+`mad result` read — is in the query's compiled column-alias order
+(`MADQuerySelectExpressionActiveFields.m`), because that same order is the generated SQL
+and the row-cache schema. A rendered report follows the layout's element order instead. The
+two are independent and need not agree: the Sales fixture's data rows are
+`amount, id, label` while its rendered table is `id, label, amount`. This is the shipped
+contract, recorded in `CLI/Tests/run-sales-first-report-tests.sh`; a future MADQL projection
+with explicit ordered outputs is the place to make a saved leaf's public order follow its
+written projection, not an export-only reordering.
+
 The existing exit codes are [`MADCLI.h:13-20`](https://github.com/mthomason/MAD/blob/master/CLI/Source/MADCLI.h): 0 success,
 1 usage, 2 unreadable document, 3 database unreachable (serve's connection methods only),
 4 one-shot refresh/query failure, 5 export or write failure. The one-shot `refresh` reports
@@ -103,6 +113,13 @@ methods fall into five groups:
 | Layout | `layout-model`, `add-element`, `remove-elements`, `duplicate-elements`, `move-elements`, `set-element-geometry`, `set-element-content`, `set-element-typography`, `set-element-box-model`, `set-section`, `set-paper-size`, `barcode-types` |
 | Composition | `add-root`, `add-source`, `add-upstream`, `import-child`, `convert`, `set-root-outputs` |
 | Data and output | `refresh` (optional `rows`, `credentials`, `sourceCredentials`), `node-result` (optional `query`, `summary`), `export` (optional `path`, `query`, `generation`), `write` |
+
+`export` treats a supplied `generation` as a reviewed identity, not a hint: it must be a
+non-empty string naming the requested node's generation, and an unavailable or wrong-node
+token fails without data or a destination change. An omitted key keeps ordinary export
+semantics. File exports are staged beside the destination and moved into place only on
+success.
+
 
 The method constants are at [`MADCLIServe.m:119-164`](https://github.com/mthomason/MAD/blob/master/CLI/Source/MADCLIServe.m) and
 the dispatcher at `MADCLIServe.m:3084-3180`. The operations behind them are the same

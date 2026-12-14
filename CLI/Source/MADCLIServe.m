@@ -58,6 +58,10 @@
 #import <MAD/RptqDatabaseSchemaField.h>
 
 #import <MADFoundation/MADCredential.h>
+
+#include <errno.h>
+#include <stdio.h>
+#include <string.h>
 #import <MADFoundation/MADDataType.h>
 
 #import <MAD/MADDatabase+Constructor.h>
@@ -118,6 +122,7 @@
 #if defined(_WIN32)
 #include <io.h>
 #include <fcntl.h>
+#include <windows.h>
 #endif
 
 static NSString * const MADCLIServeMethodOpen		= @"open";
@@ -1425,54 +1430,123 @@ static void MADCLIServeNodeResult(NSDictionary *params, NSMutableDictionary <NSN
 	});
 }
 
-/// Whether a generation this session already computed is still held in memory.
-/// Such a result is retained by its MADDataResult exactly as reviewed, even if a
-/// competing session has since published another generation.
-static BOOL MADCLIServeHasGenerationInMemory(id <MADDocumentDataProtocol> document, NSString *generation) {
-	if (generation.length == 0) return NO;
-	if ([document.currentResult.identifier isEqualToString: generation]) return YES;
-	for (NSNumber *key in document.nodeResults) {
-		if ([document.nodeResults[key].identifier isEqualToString: generation]) return YES;
+/// Reads the optional reviewed generation.  An omitted key keeps ordinary export
+/// semantics; a supplied value must be a non-empty string.  JSON null, numbers,
+/// booleans, arrays and objects are refused rather than silently treated as an
+/// ordinary export.
+static BOOL MADCLIServeReviewedGeneration(NSDictionary *params, NSString **out, NSError **error) {
+	if (out != NULL) *out = nil;
+	id raw = params[@"generation"];
+	if (raw == nil) return YES;
+	if (![raw isKindOfClass: [NSString class]]) {
+		if (error) *error = MADCLIServeUsageError(@"generation must be a string.");
+		return NO;
 	}
+	NSString *value = (NSString *)raw;
+	NSString *trimmed = [value stringByTrimmingCharactersInSet:
+		[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+	if (trimmed.length == 0) {
+		if (error) *error = MADCLIServeUsageError(@"generation must not be empty.");
+		return NO;
+	}
+	if (out != NULL) *out = value;
+	return YES;
+}
+
+/// Publishes a fully written export beside its destination.  The exporter never
+/// writes the destination directly, so a failure leaves an existing file intact.
+static BOOL MADCLIServePublishExportFile(NSURL *staged, NSURL *destination, NSError **error) {
+#if defined(_WIN32)
+	wchar_t wideStaged[32768], wideDestination[32768];
+	if (MultiByteToWideChar(CP_UTF8, 0, staged.path.UTF8String, -1, wideStaged, 32768) <= 0 ||
+		MultiByteToWideChar(CP_UTF8, 0, destination.path.UTF8String, -1, wideDestination, 32768) <= 0) {
+		if (error) *error = MADCLIServeUsageError(@"export: the destination path cannot be represented on Windows.");
+		return NO;
+	}
+	if (MoveFileExW(wideStaged, wideDestination,
+					MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
+		return YES;
+	}
+	if (error) *error = MADCLIServeUsageError(
+		[NSString stringWithFormat: @"export: cannot replace %@.", destination.path]);
 	return NO;
+#else
+	if (rename(staged.path.fileSystemRepresentation, destination.path.fileSystemRepresentation) == 0) {
+		return YES;
+	}
+	if (error) *error = MADCLIServeUsageError(
+		[NSString stringWithFormat: @"export: cannot replace %@: %s.", destination.path, strerror(errno)]);
+	return NO;
+#endif
 }
 
 static void MADCLIServeExport(NSDictionary *params, NSMutableDictionary <NSNumber *, MADCLIServeDocument *> *documents, id requestID) {
 	MADCLIServeDocument *entry = MADCLIServeLookup(params, documents, requestID);
 	if (entry == nil) return;
 
-	id <MADDocumentDataProtocol> exportDocument = entry.document.document;
-	NSString *requestedGeneration = [params[@"generation"] isKindOfClass: [NSString class]]
-		? params[@"generation"] : nil;
-	NSError *cacheError = nil;
+	id <MADDocumentDataProtocol> document = entry.document.document;
+	NSError *error = nil;
+	NSString *requestedGeneration = nil;
+	if (!MADCLIServeReviewedGeneration(params, &requestedGeneration, &error)) {
+		MADCLIServeWriteError(requestID, MADCLIExitUsage, MADCLIDescriptionForError(error));
+		return;
+	}
+
+	RptqQuery *query = MADCLIServeResolveLayoutQuery(document, params, &error);
+	if (query == nil) {
+		MADCLIServeWriteError(requestID, MADCLIExitUsage, MADCLIDescriptionForError(error));
+		return;
+	}
+	BOOL rootNode = query.rootOfDocument != nil || query == MADCLIServeReportQuery(document);
 	NSDictionary *exportManifest = nil;
-	if (requestedGeneration.length > 0) {
+	NSError *cacheError = nil;
+	if (requestedGeneration != nil) {
 		// A reviewed generation is exported as reviewed.  The in-memory result is
-		// retained; a generation no longer in memory must be verified and installed
-		// from the receipt, or the request fails explicitly.
-		if (!MADCLIServeHasGenerationInMemory(exportDocument, requestedGeneration)) {
+		// retained; a generation no longer in memory must be verified against the
+		// receipt and must belong to this query before anything is installed.
+		MADDataResult *reviewed = rootNode
+			? document.currentResult : document.nodeResults[@(query.identifier)];
+		if (![reviewed.identifier isEqualToString: requestedGeneration]) {
 			NSDictionary *manifest = nil;
 			NSError *receiptError = nil;
-			MADCLIReceiptState state = MADCLIReadReceipt(exportDocument, &manifest, &receiptError);
+			MADCLIReceiptState state = MADCLIReadReceipt(document, &manifest, &receiptError);
 			if (state != MADCLIReceiptStateValid ||
-				!MADCLIVerifyGeneration(manifest, exportDocument, requestedGeneration, &receiptError) ||
-				!MADCLIInstallGeneration(exportDocument, manifest, requestedGeneration, &receiptError)) {
+				!MADCLIVerifyGeneration(manifest, document, requestedGeneration, &receiptError)) {
 				MADCLIServeWriteError(requestID, MADCLIExitQueryFailed,
 					receiptError.localizedDescription ?: @"The reviewed generation is no longer available.");
 				return;
 			}
+			int64_t tokenQuery = MADCLIQueryIdentifierForGeneration(manifest, requestedGeneration);
+			int64_t expectedQuery = rootNode ? 0 : query.identifier;
+			if (tokenQuery != expectedQuery) {
+				MADCLIServeWriteError(requestID, MADCLIExitQueryFailed,
+					@"The reviewed generation belongs to a different query; refresh and review this node again.");
+				return;
+			}
+			if (!MADCLIInstallGeneration(document, manifest, requestedGeneration, &receiptError)) {
+				MADCLIServeWriteError(requestID, MADCLIExitQueryFailed,
+					receiptError.localizedDescription ?: @"The reviewed generation is no longer available.");
+				return;
+			}
+			reviewed = rootNode ? document.currentResult : document.nodeResults[@(query.identifier)];
+			if (![reviewed.identifier isEqualToString: requestedGeneration]) {
+				MADCLIServeWriteError(requestID, MADCLIExitQueryFailed,
+					@"The reviewed generation could not be installed for this query.");
+				return;
+			}
 			exportManifest = manifest;
 		}
-	} else if (!MADCLIServeLoadPublicationIfNeeded(entry, &exportManifest, &cacheError)) {
-		MADCLIServeWriteError(requestID, MADCLIExitQueryFailed, MADCLIDescriptionForError(cacheError));
-		return;
+	} else {
+		if (!MADCLIServeLoadPublicationIfNeeded(entry, &exportManifest, &cacheError)) {
+			MADCLIServeWriteError(requestID, MADCLIExitQueryFailed, MADCLIDescriptionForError(cacheError));
+			return;
+		}
+		MADCLIServeInstallNodeGeneration(document, query, document.activeDocumentModel, exportManifest);
 	}
 	if (!MADCLIServeResultIsCurrent(entry, &cacheError)) {
 		MADCLIServeWriteError(requestID, MADCLIExitQueryFailed, MADCLIDescriptionForError(cacheError));
 		return;
 	}
-
-	NSError *error = nil;
 	NSString *format = MADCLIServeStringParam(params, @"format", &error);
 	if (format == nil) {
 		MADCLIServeWriteError(requestID, MADCLIExitUsage, MADCLIDescriptionForError(error));
@@ -1497,10 +1571,14 @@ static void MADCLIServeExport(NSDictionary *params, NSMutableDictionary <NSNumbe
 	// The exporter writes to a URL or to standard output.  Standard output is the
 	// protocol channel here, so a run without a path writes to a private temporary
 	// file and the bytes are returned in `data` -- still the exporter's own bytes,
-	// identical to `mad export --format <format>`.
+	// identical to `mad export --format <format>`.  A file destination is never
+	// opened by the exporter: it writes a sibling staging file that replaces the
+	// destination only after the export succeeds, so a failure preserves the file.
 	NSString *path = [params[@"path"] isKindOfClass: [NSString class]] ? params[@"path"] : nil;
 	NSURL *outURL = nil;
 	NSURL *temporaryURL = nil;
+	NSURL *stagedURL = nil;
+	NSURL *destinationURL = nil;
 	BOOL capture = path.length == 0;
 	if (capture) {
 		temporaryURL = [NSURL fileURLWithPath:
@@ -1508,52 +1586,34 @@ static void MADCLIServeExport(NSDictionary *params, NSMutableDictionary <NSNumbe
 				[@"mad-serve-" stringByAppendingString: NSUUID.UUID.UUIDString]]];
 		outURL = temporaryURL;
 	} else {
-		outURL = [NSURL fileURLWithPath: MADCLIResolveArgumentPath(path)];
+		destinationURL = [NSURL fileURLWithPath: MADCLIResolveArgumentPath(path)];
 		// The serve surface writes through the same exporters; a destination that
 		// is the document (or a hard link, a directory, or under a blocked parent)
 		// is refused before it can destroy the publication's source.
 		NSError *preflightError = nil;
-		if (!MADCLIPreflightExportDestination(outURL, entry.sourceURL, &preflightError)) {
+		if (!MADCLIPreflightExportDestination(destinationURL, entry.sourceURL, &preflightError)) {
 			MADCLIServeWriteError(requestID, MADCLIExitUsage,
 				[NSString stringWithFormat: @"export: %@", MADCLIDescriptionForError(preflightError)]);
 			return;
 		}
 		NSError *directoryError = nil;
-		if (![[NSFileManager defaultManager] createDirectoryAtURL: [outURL URLByDeletingLastPathComponent]
+		if (![[NSFileManager defaultManager] createDirectoryAtURL: [destinationURL URLByDeletingLastPathComponent]
 									  withIntermediateDirectories: YES
-														attributes: nil
-															 error: &directoryError]) {
+												attributes: nil
+													 error: &directoryError]) {
 			MADCLIServeWriteError(requestID, MADCLIExitUsage,
 				[NSString stringWithFormat: @"export: cannot create %@: %@",
-					[outURL URLByDeletingLastPathComponent].path, directoryError.localizedDescription]);
+					[destinationURL URLByDeletingLastPathComponent].path, directoryError.localizedDescription]);
 			return;
 		}
+		stagedURL = [[destinationURL URLByDeletingLastPathComponent] URLByAppendingPathComponent:
+			[NSString stringWithFormat: @".mad-export-%@.part", NSUUID.UUID.UUIDString]];
+		outURL = stagedURL;
 	}
 
 	BOOL deterministic = [params[@"deterministic"] isKindOfClass: [NSNumber class]] && [params[@"deterministic"] boolValue];
-	id <MADDocumentDataProtocol> document = entry.document.document;
-	RptqQuery *query = MADCLIServeResolveLayoutQuery(document, params, &error);
-	if (query == nil) {
-		MADCLIServeWriteError(requestID, MADCLIExitUsage, MADCLIDescriptionForError(error));
-		return;
-	}
-	MADCLIServeInstallNodeGeneration(document, query, document.activeDocumentModel, exportManifest);
-
 	id <MADReportExporting> exporter = [[(Class)exporterClass alloc] init];
 	MADReportExportOptions exportOptions = deterministic ? MADReportExportOptionsDeterministic : MADReportExportOptionsNone;
-	BOOL rootNode = query.rootOfDocument != nil || query == MADCLIServeReportQuery(document);
-	if (requestedGeneration.length > 0) {
-		// The requested token must be this node's own reviewed result.  A token from
-		// another node, or one the receipt could not restore for this node, fails
-		// explicitly rather than exporting whatever result happens to be current.
-		MADDataResult *reviewed = rootNode ? document.currentResult : document.nodeResults[@(query.identifier)];
-		if (![reviewed.identifier isEqualToString: requestedGeneration]) {
-			if (temporaryURL) [[NSFileManager defaultManager] removeItemAtURL: temporaryURL error: NULL];
-			MADCLIServeWriteError(requestID, MADCLIExitQueryFailed,
-				@"The reviewed generation is no longer available for this node; refresh and review the publication again.");
-			return;
-		}
-	}
 	BOOL ok = NO;
 	if ([exporter respondsToSelector: @selector(exportDocument:query:toURL:options:error:)]) {
 		ok = [exporter exportDocument: document query: query toURL: outURL options: exportOptions error: &error];
@@ -1561,6 +1621,7 @@ static void MADCLIServeExport(NSDictionary *params, NSMutableDictionary <NSNumbe
 		// A format that has not learned to render a specific node must not silently
 		// render the root for a non-root query.
 		if (temporaryURL) [[NSFileManager defaultManager] removeItemAtURL: temporaryURL error: NULL];
+		if (stagedURL) [[NSFileManager defaultManager] removeItemAtURL: stagedURL error: NULL];
 		MADCLIServeWriteError(requestID, MADCLIExitUsage,
 			[NSString stringWithFormat: @"--format %@ cannot export a specific node.", format]);
 		return;
@@ -1569,12 +1630,33 @@ static void MADCLIServeExport(NSDictionary *params, NSMutableDictionary <NSNumbe
 	}
 	if (!ok) {
 		if (temporaryURL) [[NSFileManager defaultManager] removeItemAtURL: temporaryURL error: NULL];
+		if (stagedURL) [[NSFileManager defaultManager] removeItemAtURL: stagedURL error: NULL];
 		MADCLIServeWriteError(requestID, MADCLIExitExportFailed, MADCLIDescriptionForError(error));
 		return;
 	}
 
 	MADDataResult *exportedResult = rootNode ? document.currentResult : document.nodeResults[@(query.identifier)];
 	id exportedGeneration = exportedResult.identifier ?: [NSNull null];
+	if (requestedGeneration != nil &&
+		(![exportedGeneration isKindOfClass: [NSString class]] ||
+		 ![exportedGeneration isEqualToString: requestedGeneration])) {
+		if (temporaryURL) [[NSFileManager defaultManager] removeItemAtURL: temporaryURL error: NULL];
+		if (stagedURL) [[NSFileManager defaultManager] removeItemAtURL: stagedURL error: NULL];
+		MADCLIServeWriteError(requestID, MADCLIExitQueryFailed,
+			@"The reviewed generation changed while the export ran; export again.");
+		return;
+	}
+	if (stagedURL != nil) {
+		NSError *publishError = nil;
+		if (!MADCLIServePublishExportFile(stagedURL, destinationURL, &publishError)) {
+			[[NSFileManager defaultManager] removeItemAtURL: stagedURL error: NULL];
+			MADCLIServeWriteError(requestID, MADCLIExitExportFailed,
+				MADCLIDescriptionForError(publishError));
+			return;
+		}
+		stagedURL = nil;
+	}
+
 	id publishedAt = exportManifest[@"publishedAt"];
 	if (![publishedAt isKindOfClass: [NSString class]]) publishedAt = [NSNull null];
 	if (capture) {
@@ -1585,7 +1667,7 @@ static void MADCLIServeExport(NSDictionary *params, NSMutableDictionary <NSNumbe
 											@"generation": exportedGeneration,
 											@"publishedAt": publishedAt });
 	} else {
-		NSDictionary *attributes = [[NSFileManager defaultManager] attributesOfItemAtPath: outURL.path error: NULL];
+		NSDictionary *attributes = [[NSFileManager defaultManager] attributesOfItemAtPath: destinationURL.path error: NULL];
 		MADCLIServeWriteResult(requestID, @{
 			@"format": format,
 			@"path": path,
