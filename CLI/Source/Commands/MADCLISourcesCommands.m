@@ -10,6 +10,7 @@
 #import "MADCLIAuthoringSupport.h"
 #import "MADCLIAuthoringSources.h"
 #import "MADCLISourceSnapshot.h"
+#import "MADCLISourceMigration.h"
 #import "MADCLICredentialSupport.h"
 
 #import <MAD/MADQLError.h>
@@ -235,12 +236,28 @@ static BOOL MADCLISourcesPlanReady(NSArray<NSDictionary *> *changes) {
 	return YES;
 }
 
+static BOOL MADCLISourcesDiagnosticIsUnsupported(NSDictionary *diagnostic) {
+	NSString *code = diagnostic[@"code"];
+	if (![code isKindOfClass: [NSString class]]) return NO;
+	return [code hasPrefix: @"unsupported"] || [code hasPrefix: @"dangling"] ||
+		[code hasPrefix: @"ambiguous-reference"];
+}
+
+static NSString *MADCLISourcesDiagnosticErrorCode(NSArray<NSDictionary *> *diagnostics) {
+	for (NSDictionary *diagnostic in diagnostics) {
+		if (![diagnostic[@"severity"] isEqual: @"error"]) continue;
+		return MADCLISourcesDiagnosticIsUnsupported(diagnostic) ? @"E_UNSUPPORTED" : @"E_BINDING";
+	}
+	return @"E_BINDING";
+}
+
 static NSArray<NSDictionary *> *MADCLISourcesPlanDiagnostics(NSDictionary *plan,
 															 MADCLISourceSnapshot *snapshot,
 															 RptqDocument *model,
 															 NSString *documentDigest,
 															 NSString *snapshotDigest,
-															 NSString *bindingsDigest) {
+															 NSString *bindingsDigest,
+															 NSMutableArray<MADCLISourceMigration *> * _Nullable migrationsOut) {
 	NSMutableArray<NSDictionary *> *diagnostics = [NSMutableArray array];
 	void (^issue)(NSString *, NSString *) = ^(NSString *code, NSString *message) {
 		[diagnostics addObject: @{ @"severity": @"error", @"code": code, @"message": message }];
@@ -268,6 +285,10 @@ static NSArray<NSDictionary *> *MADCLISourcesPlanDiagnostics(NSDictionary *plan,
 		return diagnostics;
 	}
 	for (NSDictionary *change in changes) {
+		if (![change isKindOfClass: [NSDictionary class]]) {
+			issue(@"missing-tables", @"A change has no tables array.");
+			continue;
+		}
 		NSNumber *leafID = change[@"leaf"];
 		RptqQuery *leaf = [leafID isKindOfClass: [NSNumber class]]
 			? (RptqQuery *)[model.storeContext objectForEntity: NSStringFromClass([RptqQuery class])
@@ -282,8 +303,13 @@ static NSArray<NSDictionary *> *MADCLISourcesPlanDiagnostics(NSDictionary *plan,
 			issue(@"missing-tables", @"A change has no tables array.");
 			continue;
 		}
+		NSUInteger errorsBefore = diagnostics.count;
 		NSMutableSet<NSNumber *> *covered = [NSMutableSet set];
 		for (NSDictionary *tableChange in tableChanges) {
+			if (![tableChange isKindOfClass: [NSDictionary class]]) {
+				issue(@"wrong-from", @"A table change is not an object.");
+				continue;
+			}
 			NSNumber *occurrence = tableChange[@"occurrence"];
 			if (![occurrence isKindOfClass: [NSNumber class]] || occurrence.integerValue < 1 ||
 				occurrence.unsignedIntegerValue > tables.count) {
@@ -308,40 +334,6 @@ static NSArray<NSDictionary *> *MADCLISourcesPlanDiagnostics(NSDictionary *plan,
 										 [to componentsJoinedByString: @"."]]);
 				continue;
 			}
-			NSMutableSet<NSString *> *targets = [NSMutableSet set];
-			for (RptqDatabaseSchemaField *field in queryTable.databaseSchemaTable.hasFields) {
-				NSDictionary *decision = nil;
-				for (NSDictionary *candidate in tableChange[@"fields"] ?: @[]) {
-					if ([candidate[@"from"] isEqual: field.name]) { decision = candidate; break; }
-				}
-				NSString *decisionName = decision[@"decision"];
-				if ([decisionName isEqual: @"unresolved"] || decisionName == nil) {
-					if (decisionName == nil && [target fieldNamed: field.name] == nil) {
-						issue(@"unresolved-field", [NSString stringWithFormat:
-							@"The field '%@' has no target mapping.", field.name]);
-					} else if ([decisionName isEqual: @"unresolved"]) {
-						issue(@"unresolved-field", [NSString stringWithFormat:
-							@"The field '%@' is still unresolved.", field.name]);
-					}
-					continue;
-				}
-				if ([decisionName isEqual: @"map"] || [decisionName isEqual: @"keep"]) {
-					NSString *toName = decision[@"to"];
-					if (![toName isKindOfClass: [NSString class]] || [target fieldNamed: toName] == nil) {
-						issue(@"unknown-field", [NSString stringWithFormat:
-							@"The mapping for '%@' names a field the snapshot lacks.", field.name]);
-						continue;
-					}
-					if ([targets containsObject: toName]) {
-						issue(@"ambiguous-mapping", [NSString stringWithFormat:
-							@"Two stored fields map to '%@'.", toName]);
-					}
-					[targets addObject: toName];
-				} else if (![decisionName isEqual: @"drop"]) {
-					issue(@"unknown-decision", [NSString stringWithFormat:
-						@"The field '%@' has an unknown decision '%@'.", field.name, decisionName]);
-				}
-			}
 		}
 		// A renamed table with two occurrences must be reviewed twice.
 		NSMutableDictionary<NSString *, NSNumber *> *occurrencesByTable = [NSMutableDictionary dictionary];
@@ -353,7 +345,7 @@ static NSArray<NSDictionary *> *MADCLISourcesPlanDiagnostics(NSDictionary *plan,
 			if (occurrencesByTable[name].integerValue > 1) {
 				NSUInteger coveredCount = 0;
 				for (NSDictionary *tableChange in tableChanges) {
-					NSArray *from = tableChange[@"from"];
+					NSArray *from = [tableChange isKindOfClass: [NSDictionary class]] ? tableChange[@"from"] : nil;
 					if ([from isKindOfClass: [NSArray class]] && [from.lastObject isEqual: name]) coveredCount++;
 				}
 				if (coveredCount < occurrencesByTable[name].integerValue) {
@@ -363,6 +355,13 @@ static NSArray<NSDictionary *> *MADCLISourcesPlanDiagnostics(NSDictionary *plan,
 				}
 			}
 		}
+		if (diagnostics.count > errorsBefore) continue;
+		MADCLISourceMigration *migration = [MADCLISourceMigration migrationForModel: model
+																			  leaf: leaf
+																			change: change
+																		  snapshot: snapshot];
+		if (migrationsOut != nil) [migrationsOut addObject: migration];
+		[diagnostics addObjectsFromArray: migration.diagnostics];
 	}
 	return diagnostics;
 }
@@ -505,17 +504,26 @@ MADCLIOutcome *MADCLISourcesCompareCommand(MADCLIContext *context, NSError **err
 	}
 	NSString *documentDigest = MADCLIFileDigest([NSURL fileURLWithPath: documentPath]);
 	NSString *snapshotDigest = MADCLIFileDigest([NSURL fileURLWithPath: snapshotPath]);
+	NSMutableDictionary *changeObject = [@{
+		@"leaf": @(selection.leaf.identifier),
+		@"target": targetKey.length > 0 ? targetKey : [NSNull null],
+		@"bindingsSha256": bindingsDigest ?: [NSNull null],
+		@"snapshotSha256": snapshotDigest ?: @"",
+		@"tables": tableChanges,
+	} mutableCopy];
+	MADCLISourceMigration *preflight = [MADCLISourceMigration migrationForModel: model
+																		  leaf: selection.leaf
+																		change: changeObject
+																	  snapshot: snapshot];
 	NSMutableDictionary *plan = [@{
 		@"version": @1,
 		@"documentSha256": documentDigest ?: @"",
 		@"snapshotSha256": snapshotDigest ?: @"",
-		@"changes": @[ @{ @"leaf": @(selection.leaf.identifier),
-						  @"target": targetKey.length > 0 ? targetKey : [NSNull null],
-						  @"bindingsSha256": bindingsDigest ?: [NSNull null],
-						  @"snapshotSha256": snapshotDigest ?: @"",
-						  @"tables": tableChanges } ],
+		@"changes": @[ changeObject ],
 	} mutableCopy];
-	plan[@"ready"] = @(MADCLISourcesPlanReady(tableChanges));
+	BOOL planReady = MADCLISourcesPlanReady(tableChanges) && !preflight.hasErrors;
+	plan[@"ready"] = planReady ? @YES : @NO;
+	if (preflight.diagnostics.count > 0) plan[@"diagnostics"] = preflight.diagnostics;
 	NSError *writeError = nil;
 	NSData *data = MADCLIJSONLine(plan, &writeError);
 	if (data == nil) return MADCLIAuthoringFailureOutcome(writeError, @"E_OUTPUT", @"output");
@@ -534,6 +542,7 @@ MADCLIOutcome *MADCLISourcesCompareCommand(MADCLIContext *context, NSError **err
 									@"ready": plan[@"ready"], @"changes": @(tableChanges.count),
 									@"unresolved": @(unresolved),
 									@"source": selection.logicalName } mutableCopy];
+	if (preflight.diagnostics.count > 0) body[@"diagnostics"] = preflight.diagnostics;
 	if (!context.jsonRequested) {
 		[context writeLine: [NSString stringWithFormat: @"%@ · %lu table change%@ · %lu unresolved",
 							 [plan[@"ready"] boolValue] ? @"ready" : @"review needed",
@@ -574,57 +583,29 @@ MADCLIOutcome *MADCLISourcesCheckCommand(MADCLIContext *context, NSError **error
 	NSString *snapshotDigest = MADCLIFileDigest([NSURL fileURLWithPath: [context resolvePath: snapshotOption]]);
 	NSString *documentDigest = MADCLIFileDigest([NSURL fileURLWithPath: documentPath]);
 	NSArray<NSDictionary *> *diagnostics = MADCLISourcesPlanDiagnostics(plan, snapshot, model,
-																	   documentDigest, snapshotDigest, bindingsDigest);
+																	   documentDigest, snapshotDigest, bindingsDigest, nil);
 	BOOL valid = YES;
+	NSDictionary *firstError = nil;
 	for (NSDictionary *diagnostic in diagnostics) {
-		if ([diagnostic[@"severity"] isEqual: @"error"]) valid = NO;
+		if ([diagnostic[@"severity"] isEqual: @"error"]) {
+			valid = NO;
+			if (firstError == nil) firstError = diagnostic;
+		}
 	}
 	MADCLIOutcome *outcome = [MADCLIOutcome successWithBody: @{ @"valid": @(valid),
 																@"diagnostics": diagnostics }];
 	if (!valid) {
+		NSString *code = MADCLISourcesDiagnosticErrorCode(diagnostics);
 		outcome.status = MADCLIExitStatusValidation;
-		outcome.error = [MADCLICommandError errorWithCode: @"E_BINDING"
-											  reason: @"unresolved_plan"
-											 message: diagnostics.firstObject[@"message"] ?: @"The plan is not ready."
+		outcome.error = [MADCLICommandError errorWithCode: code
+											  reason: [code isEqualToString: @"E_UNSUPPORTED"] ? nil : @"unresolved_plan"
+											 message: firstError[@"message"] ?: @"The plan is not ready."
 											   phase: @"check"];
 	}
 	return outcome;
 }
 
 #pragma mark - apply
-
-static RptqDatabaseSchemaTable *MADCLISourcesSchemaTable(RptqDatabase *database, MADCLISnapshotTable *snapshotTable,
-														  RptqStoreContext *context) {
-	NSString *name = MADCLISourcesTableName(snapshotTable);
-	RptqDatabaseSchemaTable *table = [database getTableWithName: name];
-	if (table == nil) {
-		table = [RptqDatabaseSchemaTable newDatabaseSchemaTableFactoryForManagedObjectContext: context
-																						name: name
-																				andQueryable: YES];
-		[database addHasTablesObject: table];
-	}
-	NSMutableArray<RptqDatabaseSchemaField *> *fields =
-		[table.hasFields.array mutableCopy] ?: [NSMutableArray array];
-	for (MADCLISnapshotField *snapshotField in snapshotTable.fields) {
-		RptqDatabaseSchemaField *field = nil;
-		for (RptqDatabaseSchemaField *candidate in fields) {
-			if ([candidate.name isEqualToString: snapshotField.name]) { field = candidate; break; }
-		}
-		if (field == nil) {
-			MADDatabaseField *definition = [[MADDatabaseField alloc] initWithName: snapshotField.name];
-			field = [RptqDatabaseSchemaField newDatabaseSchemaFieldFactoryForManagedObjectContext: context
-																						  andField: definition];
-			[fields addObject: field];
-		}
-		field.dataType = snapshotField.dataType;
-		field.dataTypeNative = snapshotField.nativeType;
-		field.width = snapshotField.width;
-		field.decimals = snapshotField.scale;
-		field.primaryKey = snapshotField.primaryKey;
-	}
-	table.hasFields = [NSOrderedSet orderedSetWithArray: fields];
-	return table;
-}
 
 MADCLIOutcome *MADCLISourcesApplyCommand(MADCLIContext *context, NSError **error) {
 	if (context.operands.count != 1) return MADCLIAuthoringUsageOutcome(@"sources apply needs PLAN.");
@@ -660,17 +641,21 @@ MADCLIOutcome *MADCLISourcesApplyCommand(MADCLIContext *context, NSError **error
 		? MADCLIFileDigest([NSURL fileURLWithPath: [context resolvePath: bindingsPath]]) : nil;
 	NSString *snapshotDigest = MADCLIFileDigest([NSURL fileURLWithPath: snapshotPath]);
 	NSString *documentDigest = MADCLIFileDigest([NSURL fileURLWithPath: documentPath]);
+	NSMutableArray<MADCLISourceMigration *> *migrations = [NSMutableArray array];
 	NSArray<NSDictionary *> *diagnostics = MADCLISourcesPlanDiagnostics(plan, snapshot, model,
-																	   documentDigest, snapshotDigest, bindingsDigest);
+																	   documentDigest, snapshotDigest, bindingsDigest, migrations);
+	NSDictionary *firstError = nil;
 	for (NSDictionary *diagnostic in diagnostics) {
-		if ([diagnostic[@"severity"] isEqual: @"error"]) {
-			MADCLIOutcome *outcome = [MADCLIOutcome failure: [MADCLICommandError errorWithCode: @"E_BINDING"
-																				   reason: @"unresolved_plan"
-																				  message: diagnostic[@"message"]
-																					phase: @"check"]];
-			outcome.body = @{ @"diagnostics": diagnostics };
-			return outcome;
-		}
+		if ([diagnostic[@"severity"] isEqual: @"error"]) { firstError = diagnostic; break; }
+	}
+	if (firstError != nil) {
+		NSString *code = MADCLISourcesDiagnosticErrorCode(diagnostics);
+		MADCLIOutcome *outcome = [MADCLIOutcome failure: [MADCLICommandError errorWithCode: code
+																			   reason: [code isEqualToString: @"E_UNSUPPORTED"] ? nil : @"unresolved_plan"
+																			  message: firstError[@"message"]
+																				phase: [code isEqualToString: @"E_UNSUPPORTED"] ? @"apply" : @"check"]];
+		outcome.body = @{ @"diagnostics": diagnostics };
+		return outcome;
 	}
 
 	NSString *targetKey = nil;
@@ -689,96 +674,46 @@ MADCLIOutcome *MADCLISourcesApplyCommand(MADCLIContext *context, NSError **error
 		}
 	}
 	RptqStoreContext *storeContext = document.storeContext;
+	for (MADCLISourceMigration *migration in migrations) {
+		if (![migration applyToContext: storeContext error: &readError]) {
+			NSString *code = [readError.userInfo[@"code"] isKindOfClass: [NSString class]]
+				? readError.userInfo[@"code"] : @"E_UNSUPPORTED";
+			return MADCLIAuthoringFailureOutcome(readError, code, @"apply");
+		}
+	}
 	for (NSDictionary *change in plan[@"changes"]) {
 		NSNumber *leafID = change[@"leaf"];
 		RptqQuery *leaf = (RptqQuery *)[storeContext objectForEntity: NSStringFromClass([RptqQuery class])
 														  identifier: leafID.longLongValue];
-		if (leaf == nil) continue;
-		if (leaf.upstreamOfTable.count > 0) {
-			return MADCLIAuthoringFailureOutcome(MADCLIAuthoringError(@"E_UNSUPPORTED",
-				@"This leaf feeds a composed root; rebuild or re-compose the report after migrating a standard report.",
-				@"apply"), @"E_UNSUPPORTED", @"apply");
-		}
+		if (leaf == nil || targetDescriptor == nil) continue;
 		RptqDatabase *database = leaf.inDatabase;
-		// A formula or label link may carry an opaque expression that we cannot
-		// rewrite from metadata alone; refuse rather than guess.
-		for (RptqDocumentSection *section in [leaf orderedLayoutSectionsForDocument: model]) {
-			for (RptqDocumentSectionRows *row in section.hasRows) {
-				for (RptqDocumentElement *element in row.hasObjects) {
-					if ([element isKindOfClass: [RptqDocumentElementFormula class]] ||
-						[element isKindOfClass: [RptqDocumentElementLabelLink class]]) {
-						return MADCLIAuthoringFailureOutcome(MADCLIAuthoringError(@"E_UNSUPPORTED",
-							[NSString stringWithFormat:
-							 @"The element %lld carries an expression or link that this migration cannot rewrite safely; repair it in the designer.",
-							 (long long)element.identifier], @"apply"),
-							@"E_UNSUPPORTED", @"apply");
-					}
-				}
-			}
+		if (database == nil) continue;
+		if (![MADCLIDriverTokenForDatabase(database) isEqualToString: targetDescriptor.driverToken]) {
+			return MADCLIAuthoringFailureOutcome(MADCLIAuthoringError(@"E_UNSUPPORTED",
+				@"Version 1 does not change a source's database vendor.", @"apply"),
+				@"E_UNSUPPORTED", @"apply");
 		}
-		NSArray<RptqQueryTable *> *queryTables = MADCLISourcesOrderedTables(leaf);
-		for (NSDictionary *tableChange in change[@"tables"]) {
-			NSNumber *occurrence = tableChange[@"occurrence"];
-			RptqQueryTable *queryTable = queryTables[occurrence.unsignedIntegerValue - 1];
-			NSArray *to = tableChange[@"to"];
-			MADCLISnapshotTable *targetTable = [snapshot tableNamed: to];
-			if (targetTable == nil) continue;
-			RptqDatabaseSchemaTable *schemaTable = MADCLISourcesSchemaTable(database, targetTable, storeContext);
-			queryTable.databaseSchemaTable = schemaTable;
-			for (RptqQueryField *field in queryTable.hasQueryFields) {
-				NSString *oldName = field.databaseSchemaField.name;
-				NSString *toName = nil;
-				for (NSDictionary *decision in tableChange[@"fields"] ?: @[]) {
-					if (![decision[@"from"] isEqual: oldName]) continue;
-					if ([decision[@"decision"] isEqual: @"drop"]) {
-						return MADCLIAuthoringFailureOutcome(MADCLIAuthoringError(@"E_UNSUPPORTED",
-							[NSString stringWithFormat: @"The migration drops '%@.%@'; a report layout may still bind it. Map it to a field instead.",
-							 tableChange[@"from"], oldName], @"apply"), @"E_UNSUPPORTED", @"apply");
-					}
-					if ([decision[@"decision"] isEqual: @"map"] || [decision[@"decision"] isEqual: @"keep"]) {
-						toName = decision[@"to"];
-					}
-					break;
-				}
-				if (toName == nil && [schemaTable.hasFields.array count] > 0) {
-					for (RptqDatabaseSchemaField *candidate in schemaTable.hasFields) {
-						if ([candidate.name isEqual: oldName]) { toName = oldName; break; }
-					}
-				}
-				if (toName == nil) continue;
-				for (RptqDatabaseSchemaField *candidate in schemaTable.hasFields) {
-					if ([candidate.name isEqual: toName]) {
-						field.databaseSchemaField = candidate;
-						break;
-					}
-				}
-			}
-		}
-		if (targetDescriptor != nil) {
-			if (![MADCLIDriverTokenForDatabase(database) isEqualToString: targetDescriptor.driverToken]) {
-				return MADCLIAuthoringFailureOutcome(MADCLIAuthoringError(@"E_UNSUPPORTED",
-					@"Version 1 does not change a source's database vendor.", @"apply"),
-					@"E_UNSUPPORTED", @"apply");
-			}
-			NSObject <MADConnectionsPropertiesProtocol> *stored =
-				(NSObject <MADConnectionsPropertiesProtocol> *)database.ownedByUser;
-			if (stored != nil) {
-				RptqDatabaseCredentals *row = database.ownedByUser;
-				row.host = targetDescriptor.host;
-				row.port = targetDescriptor.port;
-				row.server = targetDescriptor.instance ?: targetDescriptor.host;
-				row.dbname = targetDescriptor.database ?: targetDescriptor.filePath.lastPathComponent;
-				row.key = targetDescriptor.isSQLite
-					? [NSString stringWithFormat: @"sqlite3://%@", targetDescriptor.filePath ?: @""]
-					: [NSString stringWithFormat: @"%@://%@:%ld/%@", targetDescriptor.driverToken,
-					   targetDescriptor.host ?: @"", (long)targetDescriptor.port, targetDescriptor.database ?: @""];
-			}
+		NSObject <MADConnectionsPropertiesProtocol> *stored =
+			(NSObject <MADConnectionsPropertiesProtocol> *)database.ownedByUser;
+		if (stored != nil) {
+			RptqDatabaseCredentals *row = database.ownedByUser;
+			row.host = targetDescriptor.isSQLite
+				? (targetDescriptor.filePath ?: targetDescriptor.host)
+				: targetDescriptor.host;
+			row.port = targetDescriptor.port;
+			row.server = targetDescriptor.instance ?: targetDescriptor.host;
+			row.dbname = targetDescriptor.database ?: targetDescriptor.filePath.lastPathComponent;
+			row.key = targetDescriptor.isSQLite
+				? [NSString stringWithFormat: @"sqlite3://%@", targetDescriptor.filePath ?: @""]
+				: [NSString stringWithFormat: @"%@://%@:%ld/%@", targetDescriptor.driverToken,
+				   targetDescriptor.host ?: @"", (long)targetDescriptor.port, targetDescriptor.database ?: @""];
 		}
 	}
 	NSString *temporary = [out.stringByDeletingLastPathComponent stringByAppendingPathComponent:
 		[NSString stringWithFormat: @".mad-sources-%@.mad", [[NSUUID UUID] UUIDString]]];
 	NSURL *temporaryURL = [NSURL fileURLWithPath: temporary];
 	if (![document writeToURL: temporaryURL reproducible: NO error: &readError]) {
+		[[NSFileManager defaultManager] removeItemAtURL: temporaryURL error: NULL];
 		return MADCLIAuthoringFailureOutcome(readError, @"E_OUTPUT", @"output");
 	}
 	NSData *bytes = [NSData dataWithContentsOfURL: temporaryURL options: 0 error: NULL];
@@ -787,6 +722,16 @@ MADCLIOutcome *MADCLISourcesApplyCommand(MADCLIContext *context, NSError **error
 		return MADCLIAuthoringFailureOutcome(readError ?: MADCLIAuthoringError(@"E_OUTPUT",
 			@"The migrated document could not be written.", @"output"), @"E_OUTPUT", @"output");
 	}
+	NSMutableArray<NSDictionary *> *warnings = [NSMutableArray array];
+	for (NSDictionary *diagnostic in diagnostics) {
+		if ([diagnostic[@"severity"] isEqual: @"warning"]) [warnings addObject: diagnostic];
+	}
+	NSMutableArray<NSDictionary *> *formulas = [NSMutableArray array];
+	for (MADCLISourceMigration *migration in migrations) {
+		[formulas addObjectsFromArray: migration.formulaRewrites];
+	}
 	return [MADCLIOutcome successWithBody: @{ @"path": out, @"bytes": @(bytes.length),
-											  @"target": targetKey ?: [NSNull null] }];
+											  @"target": targetKey ?: [NSNull null],
+											  @"formulas": formulas,
+											  @"warnings": warnings }];
 }
