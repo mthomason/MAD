@@ -13,7 +13,7 @@
 //      -> -updateFormattingPage:                                            (app, hop to main)
 //      -> MADViewerController -operation:didFormatPage:                     (app, protocol)
 //      -> MADLabelStatus -updateRecordsReadStatusWithNumberOfPagesFormatted:
-//      -> -updateStatusWithFormattingPage:                                  (hop to main)
+//      -> -updateStatusWithFormattingPage:                                  (inline on main; hop from background)
 //      -> -updateDisplay
 //
 //  with -operationDidBeginFormatting: announcing the phase before the first post, and at
@@ -319,11 +319,16 @@
 - (void)testFormattingPageMessageReachesTheLabel {
 	MADRecordingLabelStatus *label = [[MADRecordingLabelStatus alloc] initWithFrame:CGRectMake(0, 0, 230, 44)];
 
+	XCTAssertTrue([NSThread isMainThread], @"the label contract is exercised from the main thread");
 	[label updateRefreshStarted];
+	XCTAssertTrue([self history:label.displayHistory containsSubstring:@"Refreshing…"],
+				  @"a main-thread refresh update was deferred instead of reaching the label");
 	XCTAssertTrue([self waitForLabel:label containsSubstring:@"Refreshing…" timeout:2.0],
 				  @"the label never displayed the refresh phase");
 
 	[label updateRecordsReadStatusWithNumberOfPagesFormatted:@7];
+	XCTAssertTrue([self history:label.displayHistory containsSubstring:@"Formatting page 7."],
+				  @"a main-thread formatting update was deferred instead of reaching the label");
 	XCTAssertTrue([self waitForLabel:label containsSubstring:@"Formatting page 7." timeout:2.0],
 				  @"the label never displayed the formatting page message");
 

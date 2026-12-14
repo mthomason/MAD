@@ -35,8 +35,11 @@ WORK="$(mktemp -d "${TMPDIR:-/tmp}/mad-authoring.XXXXXX")"
 if command -v cygpath >/dev/null 2>&1; then
 	WORK="$(cygpath -m "${WORK}")"
 fi
-cleanup() { rm -rf "${WORK}"; }
-trap cleanup EXIT
+cleanup() {
+	trap - EXIT INT TERM
+	rm -rf "${WORK}"
+}
+trap cleanup EXIT INT TERM
 
 PASS=0
 FAIL=0
@@ -821,13 +824,24 @@ else
 	fail stale-plan-no-output-input-unchanged "stale apply changed input or wrote output"
 fi
 
-# A plan naming different bindings bytes is stale; an apply writes nothing.
+# A plan naming different bindings bytes is stale; an apply writes nothing and
+# leaves both the input document and bindings bytes untouched.
 python3 -I - "${WORK}/grouped-plan.json" "${WORK}/grouped-stale-bindings.json" <<'PYBIND'
 import json, sys
 plan = json.load(open(sys.argv[1]))
 plan["bindingsSha256"] = "0" * 64
 json.dump(plan, open(sys.argv[2], "w"))
 PYBIND
+BIND_LAYOUT_BEFORE="$(python3 -I - "${WORK}/Grouped-Layout.mad" <<'PYDIG'
+import hashlib, sys
+print(hashlib.sha256(open(sys.argv[1], "rb").read()).hexdigest())
+PYDIG
+)"
+BIND_BYTES_BEFORE="$(python3 -I - "${WORK}/grouped-new-bindings.json" <<'PYDIG'
+import hashlib, sys
+print(hashlib.sha256(open(sys.argv[1], "rb").read()).hexdigest())
+PYDIG
+)"
 expect_exit stale-bindings-check 6 "${MAD}" sources check grouped-stale-bindings.json \
 	--against Grouped-Layout.mad --bindings grouped-new-bindings.json \
 	--snapshot grouped-new.schema.json --json
@@ -835,31 +849,88 @@ expect_contains stale-bindings-diagnostic 'stale-bindings' stale-bindings-check.
 expect_exit stale-bindings-apply 6 "${MAD}" sources apply grouped-stale-bindings.json \
 	--against Grouped-Layout.mad --bindings grouped-new-bindings.json \
 	--snapshot grouped-new.schema.json --out Grouped-Bindings-Out.mad --json
-if [[ ! -e "${WORK}/Grouped-Bindings-Out.mad" ]]; then
-	pass stale-bindings-no-output
+expect_contains stale-bindings-apply-message 'stale-bindings' stale-bindings-apply.out
+BIND_LAYOUT_AFTER="$(python3 -I - "${WORK}/Grouped-Layout.mad" <<'PYDIG'
+import hashlib, sys
+print(hashlib.sha256(open(sys.argv[1], "rb").read()).hexdigest())
+PYDIG
+)"
+BIND_BYTES_AFTER="$(python3 -I - "${WORK}/grouped-new-bindings.json" <<'PYDIG'
+import hashlib, sys
+print(hashlib.sha256(open(sys.argv[1], "rb").read()).hexdigest())
+PYDIG
+)"
+if [[ "${BIND_LAYOUT_BEFORE}" == "${BIND_LAYOUT_AFTER}" && \
+	"${BIND_BYTES_BEFORE}" == "${BIND_BYTES_AFTER}" && \
+	! -e "${WORK}/Grouped-Bindings-Out.mad" ]]; then
+	pass stale-bindings-no-output-input-unchanged
 else
-	fail stale-bindings-no-output "stale-bindings apply wrote output"
+	fail stale-bindings-no-output-input-unchanged "stale-bindings apply changed input or wrote output"
 fi
 
-# Boolean JSON values are not valid leaf or occurrence identifiers.
-python3 -I - "${WORK}/grouped-plan.json" "${WORK}/grouped-boolean-plan.json" <<'PYBOOL'
+# The per-change bindings digest and a target binding without --bindings are
+# refused by the same stale-bindings rule before any output.
+python3 -I - "${WORK}/grouped-plan.json" "${WORK}/grouped-per-change-bindings.json" <<'PYBIND2'
+import json, sys
+plan = json.load(open(sys.argv[1]))
+plan["changes"][0]["bindingsSha256"] = "0" * 64
+json.dump(plan, open(sys.argv[2], "w"))
+PYBIND2
+expect_exit per-change-bindings-check 6 "${MAD}" sources check grouped-per-change-bindings.json \
+	--against Grouped-Layout.mad --bindings grouped-new-bindings.json \
+	--snapshot grouped-new.schema.json --json
+expect_contains per-change-bindings-diagnostic 'stale-bindings' per-change-bindings-check.out
+python3 -I - "${WORK}/grouped-plan.json" "${WORK}/grouped-target-no-bindings.json" <<'PYBIND3'
+import json, sys
+plan = json.load(open(sys.argv[1]))
+plan["changes"][0]["target"] = "synthetic-source"
+json.dump(plan, open(sys.argv[2], "w"))
+PYBIND3
+expect_exit target-without-bindings-check 6 "${MAD}" sources check grouped-target-no-bindings.json \
+	--against Grouped-Layout.mad --snapshot grouped-new.schema.json --json
+expect_contains target-without-bindings-diagnostic 'stale-bindings' target-without-bindings-check.out
+
+# Boolean JSON values are not valid leaf identifiers.
+python3 -I - "${WORK}/grouped-plan.json" "${WORK}/grouped-boolean-leaf-plan.json" <<'PYBOOL'
 import json, sys
 plan = json.load(open(sys.argv[1]))
 plan["changes"][0]["leaf"] = True
-plan["changes"][0]["tables"][0]["occurrence"] = True
 json.dump(plan, open(sys.argv[2], "w"))
 PYBOOL
-expect_exit boolean-id-check 6 "${MAD}" sources check grouped-boolean-plan.json \
+expect_exit boolean-leaf-check 6 "${MAD}" sources check grouped-boolean-leaf-plan.json \
 	--against Grouped-Layout.mad --bindings grouped-new-bindings.json \
 	--snapshot grouped-new.schema.json --json
-expect_contains boolean-id-diagnostic 'unknown-leaf' boolean-id-check.out
-expect_exit boolean-id-apply 6 "${MAD}" sources apply grouped-boolean-plan.json \
+expect_contains boolean-leaf-diagnostic 'unknown-leaf' boolean-leaf-check.out
+expect_exit boolean-leaf-apply 6 "${MAD}" sources apply grouped-boolean-leaf-plan.json \
 	--against Grouped-Layout.mad --bindings grouped-new-bindings.json \
-	--snapshot grouped-new.schema.json --out Grouped-Boolean-Out.mad --json
-if [[ ! -e "${WORK}/Grouped-Boolean-Out.mad" ]]; then
-	pass boolean-id-no-output
+	--snapshot grouped-new.schema.json --out Grouped-Boolean-Leaf-Out.mad --json
+expect_contains boolean-leaf-apply-diagnostic 'unknown-leaf' boolean-leaf-apply.out
+if [[ ! -e "${WORK}/Grouped-Boolean-Leaf-Out.mad" ]]; then
+	pass boolean-leaf-no-output
 else
-	fail boolean-id-no-output "boolean-id apply wrote output"
+	fail boolean-leaf-no-output "boolean-leaf apply wrote output"
+fi
+
+# With a valid leaf, a boolean occurrence must reach and fail the occurrence
+# rule rather than being coerced to occurrence 1.
+python3 -I - "${WORK}/grouped-plan.json" "${WORK}/grouped-boolean-occurrence-plan.json" <<'PYBOOL2'
+import json, sys
+plan = json.load(open(sys.argv[1]))
+plan["changes"][0]["tables"][0]["occurrence"] = True
+json.dump(plan, open(sys.argv[2], "w"))
+PYBOOL2
+expect_exit boolean-occurrence-check 6 "${MAD}" sources check grouped-boolean-occurrence-plan.json \
+	--against Grouped-Layout.mad --bindings grouped-new-bindings.json \
+	--snapshot grouped-new.schema.json --json
+expect_contains boolean-occurrence-diagnostic 'unknown-occurrence' boolean-occurrence-check.out
+expect_exit boolean-occurrence-apply 6 "${MAD}" sources apply grouped-boolean-occurrence-plan.json \
+	--against Grouped-Layout.mad --bindings grouped-new-bindings.json \
+	--snapshot grouped-new.schema.json --out Grouped-Boolean-Occurrence-Out.mad --json
+expect_contains boolean-occurrence-apply-diagnostic 'unknown-occurrence' boolean-occurrence-apply.out
+if [[ ! -e "${WORK}/Grouped-Boolean-Occurrence-Out.mad" ]]; then
+	pass boolean-occurrence-no-output
+else
+	fail boolean-occurrence-no-output "boolean-occurrence apply wrote output"
 fi
 
 # Ambiguous plan mappings are refused before output.

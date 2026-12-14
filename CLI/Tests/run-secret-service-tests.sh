@@ -13,8 +13,9 @@
 #  private temporary directories.
 #
 #  The real-provider section also suspends the disposable gnome-keyring daemon
-#  (SIGSTOP) to exercise the provider's bounded deadline against an unresponsive
-#  real service, then resumes and verifies it.  The fake-service scenarios are
+#  (SIGSTOP) to exercise the provider's bounded deadline for check/rotate/store/
+#  delete against an unresponsive real service, then resumes and verifies the
+#  daemon is responsive and store state is unchanged.  The fake-service scenarios are
 #  labelled "simulated": they drive the real libsecret/GIO error path against a
 #  test-owned D-Bus service rather than gnome-keyring.  Real gnome-keyring
 #  denial and user-prompt cancellation remain unverified in a headless test.
@@ -124,6 +125,7 @@ PASS=0
 FAIL=0
 SKIP=0
 KEYRING_PID=""
+SUSPENDED_KEYRING_PID=""
 HELPER_PID=""
 HELPER=""
 HELPER_READY="${WORK}/helper-ready"
@@ -264,6 +266,20 @@ wait_for_secret_owner() { # <expected-pid-or-empty>
 	return 1
 }
 
+terminate_keyring_pid() { # <pid>
+	local pid="$1"
+	kill -CONT "${pid}" 2>/dev/null || true
+	kill "${pid}" 2>/dev/null || true
+	for _ in $(seq 1 100); do
+		kill -0 "${pid}" 2>/dev/null || break
+		sleep 0.05
+	done
+	if kill -0 "${pid}" 2>/dev/null; then
+		kill -9 "${pid}" 2>/dev/null || true
+	fi
+	wait "${pid}" 2>/dev/null || true
+}
+
 start_keyring() { # <keyring-password>
 	local password="$1"
 	printf '%s' "${password}" | gnome-keyring-daemon --unlock --foreground --components=secrets \
@@ -271,12 +287,32 @@ start_keyring() { # <keyring-password>
 	KEYRING_PID=$!
 	local owner
 	if ! owner="$(wait_for_secret_owner "${KEYRING_PID}")"; then
+		local failed_pid="${KEYRING_PID}"
 		KEYRING_PID=""
+		terminate_keyring_pid "${failed_pid}"
 		return 1
 	fi
 	local exe
 	exe="$(readlink "/proc/${KEYRING_PID}/exe" 2>/dev/null || true)"
 	if [[ "${exe##*/}" != "gnome-keyring-daemon" ]]; then
+		local failed_pid="${KEYRING_PID}"
+		KEYRING_PID=""
+		terminate_keyring_pid "${failed_pid}"
+		return 1
+	fi
+	return 0
+}
+
+resume_suspended_keyring() {
+	if [[ -z "${SUSPENDED_KEYRING_PID:-}" ]]; then
+		return 0
+	fi
+	local pid="${SUSPENDED_KEYRING_PID}"
+	SUSPENDED_KEYRING_PID=""
+	if kill -CONT "${pid}" 2>/dev/null; then
+		return 0
+	fi
+	if kill -0 "${pid}" 2>/dev/null; then
 		return 1
 	fi
 	return 0
@@ -286,20 +322,14 @@ stop_keyring() {
 	if [[ -n "${KEYRING_PID:-}" ]]; then
 		local pid="${KEYRING_PID}"
 		KEYRING_PID=""
+		kill -CONT "${pid}" 2>/dev/null || true
 		local exe
 		exe="$(readlink "/proc/${pid}/exe" 2>/dev/null || true)"
 		if [[ "${exe##*/}" == "gnome-keyring-daemon" ]]; then
-			kill -CONT "${pid}" 2>/dev/null || true
-			kill "${pid}" 2>/dev/null || true
-			for _ in $(seq 1 100); do
-				kill -0 "${pid}" 2>/dev/null || break
-				sleep 0.05
-			done
-			if kill -0 "${pid}" 2>/dev/null; then
-				kill -9 "${pid}" 2>/dev/null || true
-			fi
+			terminate_keyring_pid "${pid}"
+		else
+			wait "${pid}" 2>/dev/null || true
 		fi
-		wait "${pid}" 2>/dev/null || true
 	fi
 }
 
@@ -350,6 +380,7 @@ start_fake_service() { # <deny|timeout|cancel>
 
 cleanup() {
 	trap - EXIT INT TERM
+	resume_suspended_keyring || true
 	stop_helper_service
 	stop_keyring
 	if [[ -n "${WORK:-}" && -d "${WORK}" ]]; then
@@ -1083,36 +1114,93 @@ BIND_TIMEOUT="${WORK}/bindings-timeout.json"
 write_bindings "${BIND_TIMEOUT}" timeout 127.0.0.1 1 billing prefer
 TIMEOUT_FPR="$("${MAD}" sources show timeout --bindings "${BIND_TIMEOUT}" --json 2>/dev/null \
 	| python3 -I -c 'import json,sys;print(json.load(sys.stdin)["fingerprint"])')"
+BIND_TIMEOUT_STORE="${WORK}/bindings-timeout-store.json"
+write_bindings "${BIND_TIMEOUT_STORE}" timeout2 127.0.0.1 1 billing prefer
+TIMEOUT_STORE_FPR="$("${MAD}" sources show timeout2 --bindings "${BIND_TIMEOUT_STORE}" --json 2>/dev/null \
+	| python3 -I -c 'import json,sys;print(json.load(sys.stdin)["fingerprint"])')"
 SECRET_TIMEOUT="$(random_hex)"
+SECRET_TIMEOUT_STORE="$(random_hex)"
 PROFILE_TIMEOUT="timeout-synthetic"
+PROFILE_TIMEOUT_STORE="timeout-unsaved"
 run_stdin timeout-profile-add 0 \
 	"{\"user\":\"${SYNTH_USER}\",\"password\":\"${SECRET_TIMEOUT}\"}" \
 	"${MAD}" credentials add --bindings "${BIND_TIMEOUT}" --source timeout --credentials-stdin \
 	--expect-endpoint "${TIMEOUT_FPR}" --label "${PROFILE_TIMEOUT}" --json
 py_assert timeout-profile-added "${LAST_OUT}" 'd["ok"] is True and d["profile"]["label"] == args[0]' "${PROFILE_TIMEOUT}"
-TIMEOUT_PID="${KEYRING_PID:-$(bus_owner_pid)}"
-if [[ -n "${TIMEOUT_PID}" ]] && kill -0 "${TIMEOUT_PID}" 2>/dev/null; then
-	kill -STOP "${TIMEOUT_PID}" 2>/dev/null || true
-	TIMEOUT_START="$(date +%s)"
-	run_cmd real-provider-timeout-check 4 timeout 12 "${MAD}" credentials check --bindings "${BIND_TIMEOUT}" --json
-	TIMEOUT_END="$(date +%s)"
-	kill -CONT "${TIMEOUT_PID}" 2>/dev/null || true
-	py_assert real-provider-timeout-reason "${LAST_OUT}" 'd["error"]["reason"] == "timeout" and d["sources"][0]["reason"] == "timeout"'
-	TIMEOUT_SECONDS=$((TIMEOUT_END - TIMEOUT_START))
-	if [[ ${TIMEOUT_SECONDS} -ge 1 && ${TIMEOUT_SECONDS} -le 10 ]]; then
-		pass real-provider-timeout-bounded
+run_cmd timeout-status-before 0 timeout 10 "${MAD}" credentials status --json
+TIMEOUT_REV="$(python3 -I -c 'import json,sys; print(json.load(open(sys.argv[1]))["store"]["revision"])' "${LAST_OUT}")"
+TIMEOUT_PID="${KEYRING_PID:-}"
+if [[ -n "${TIMEOUT_PID}" ]] && kill -0 "${TIMEOUT_PID}" 2>/dev/null && \
+	[[ "$(readlink "/proc/${TIMEOUT_PID}/exe" 2>/dev/null)" == */gnome-keyring-daemon ]]; then
+	SUSPENDED_KEYRING_PID="${TIMEOUT_PID}"
+	if kill -STOP "${TIMEOUT_PID}" 2>/dev/null; then
+		pass real-provider-timeout-stop
+		TIMEOUT_START_MS="$(python3 -I -c 'import time; print(int(time.time()*1000))')"
+		run_cmd real-provider-timeout-check 4 timeout 12 "${MAD}" credentials check --bindings "${BIND_TIMEOUT}" --json
+		TIMEOUT_END_MS="$(python3 -I -c 'import time; print(int(time.time()*1000))')"
+		py_assert real-provider-timeout-reason "${LAST_OUT}" 'd["error"]["reason"] == "timeout" and d["sources"][0]["reason"] == "timeout"'
+		TIMEOUT_MS=$((TIMEOUT_END_MS - TIMEOUT_START_MS))
+		if [[ ${TIMEOUT_MS} -ge 3000 && ${TIMEOUT_MS} -le 7500 ]]; then
+			pass real-provider-timeout-bounded
+		else
+			fail real-provider-timeout-bounded "deadline took ${TIMEOUT_MS}ms (expected 3000..7500ms)"
+		fi
+		TIMEOUT_ROTATED="$(random_hex)"
+		run_stdin real-provider-timeout-rotate 4 "${TIMEOUT_ROTATED}" timeout 12 \
+			"${MAD}" credentials rotate --profile "${PROFILE_TIMEOUT}" --password-stdin \
+			--if-revision "${TIMEOUT_REV}" --json
+		py_assert real-provider-timeout-rotate-reason "${LAST_OUT}" 'd["error"]["reason"] == "timeout"'
+		run_stdin real-provider-timeout-store 4 \
+			"{\"user\":\"${SYNTH_USER}\",\"password\":\"${SECRET_TIMEOUT_STORE}\"}" \
+			timeout 12 "${MAD}" credentials add --bindings "${BIND_TIMEOUT_STORE}" --source timeout2 \
+			--credentials-stdin --expect-endpoint "${TIMEOUT_STORE_FPR}" \
+			--label "${PROFILE_TIMEOUT_STORE}" --json
+		py_assert real-provider-timeout-store-reason "${LAST_OUT}" 'd["error"]["reason"] == "timeout"'
+		if kill -CONT "${TIMEOUT_PID}" 2>/dev/null; then
+			SUSPENDED_KEYRING_PID=""
+			pass real-provider-timeout-resume
+		else
+			fail real-provider-timeout-resume "could not resume the disposable gnome-keyring daemon"
+		fi
+		run_cmd real-provider-timeout-resumed-check 0 timeout 10 "${MAD}" credentials check --bindings "${BIND_TIMEOUT}" --json
+		py_assert real-provider-timeout-resumed-check-bound "${LAST_OUT}" 'd["ok"] is True and d["sources"][0]["status"] == "bound"'
+		run_cmd real-provider-timeout-resumed-status 0 timeout 10 "${MAD}" credentials status --json
+		py_assert real-provider-timeout-resumed-available "${LAST_OUT}" 'd["provider"]["available"] is True'
+		py_assert real-provider-timeout-store-unchanged "${LAST_OUT}" 'd["store"]["revision"] == int(args[0])' "${TIMEOUT_REV}"
+		assert_no_secret real-provider-timeout-secret-absent "${SECRET_TIMEOUT}" \
+			"${WORK}/logs" "${WORK}/artifacts" "${MAD_CONFIG_HOME}" "${WORK}/tmp"
+		assert_no_secret real-provider-timeout-rotate-secret-absent "${TIMEOUT_ROTATED}" \
+			"${WORK}/logs" "${WORK}/artifacts" "${MAD_CONFIG_HOME}" "${WORK}/tmp"
+		assert_no_secret real-provider-timeout-store-secret-absent "${SECRET_TIMEOUT_STORE}" \
+			"${WORK}/logs" "${WORK}/artifacts" "${MAD_CONFIG_HOME}" "${WORK}/tmp"
+		run_cmd timeout-remove 0 "${MAD}" credentials remove --bindings "${BIND_TIMEOUT}" --source timeout --json
+		run_cmd timeout-delete-status 0 "${MAD}" credentials status --json
+		TIMEOUT_DELETE_REV="$(python3 -I -c 'import json,sys; print(json.load(open(sys.argv[1]))["store"]["revision"])' "${LAST_OUT}")"
+		SUSPENDED_KEYRING_PID="${TIMEOUT_PID}"
+		if kill -STOP "${TIMEOUT_PID}" 2>/dev/null; then
+			pass real-provider-timeout-delete-stop
+			run_cmd real-provider-timeout-delete 4 timeout 12 "${MAD}" credentials delete \
+				--profile "${PROFILE_TIMEOUT}" --if-revision "${TIMEOUT_DELETE_REV}" --json
+			py_assert real-provider-timeout-delete-reason "${LAST_OUT}" 'd["error"]["reason"] == "timeout"'
+			if kill -CONT "${TIMEOUT_PID}" 2>/dev/null; then
+				SUSPENDED_KEYRING_PID=""
+				pass real-provider-timeout-delete-resume
+			else
+				fail real-provider-timeout-delete-resume "could not resume the disposable gnome-keyring daemon"
+			fi
+			run_cmd timeout-delete 0 timeout 10 "${MAD}" credentials delete \
+				--profile "${PROFILE_TIMEOUT}" --if-revision "${TIMEOUT_DELETE_REV}" --json
+			py_assert timeout-delete-ok "${LAST_OUT}" 'd["deleted"] == args[0]' "${PROFILE_TIMEOUT}"
+		else
+			SUSPENDED_KEYRING_PID=""
+			fail real-provider-timeout-delete-stop "could not SIGSTOP the disposable gnome-keyring daemon"
+		fi
 	else
-		fail real-provider-timeout-bounded "deadline took ${TIMEOUT_SECONDS}s (expected 1..10s)"
+		SUSPENDED_KEYRING_PID=""
+		fail real-provider-timeout-stop "could not SIGSTOP the disposable gnome-keyring daemon"
 	fi
-	run_cmd real-provider-timeout-resumed 0 timeout 10 "${MAD}" credentials status --json
-	py_assert real-provider-timeout-resumed-available "${LAST_OUT}" 'd["provider"]["available"] is True'
-	run_cmd timeout-remove 0 "${MAD}" credentials remove --bindings "${BIND_TIMEOUT}" --source timeout --json
-	TIMEOUT_REV="$(python3 -I -c 'import json,sys; print(json.load(open(sys.argv[1]))["store"]["revision"])' \
-		<("${MAD}" credentials status --json))"
-	run_cmd timeout-delete 0 "${MAD}" credentials delete --profile "${PROFILE_TIMEOUT}" --if-revision "${TIMEOUT_REV}" --json
-	py_assert timeout-delete-ok "${LAST_OUT}" 'd["deleted"] == args[0]' "${PROFILE_TIMEOUT}"
 else
-	skip real-provider-timeout "no disposable gnome-keyring daemon is running"
+	skip real-provider-timeout "no verified disposable gnome-keyring daemon is running"
 fi
 
 # --- Teardown and leak check ------------------------------------------------
