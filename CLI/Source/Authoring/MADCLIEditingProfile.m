@@ -930,13 +930,20 @@ static MADQLQuery * _Nullable MADCLIQueryNamed(MADQLProgram *program, NSString *
 		}
 	}
 
+	// The layout's left-to-right field order follows the program's explicit
+	// output list.  Deriving it from the by-key dictionary's allValues leaves
+	// equal outputIndex values in hash order, which is not deterministic across
+	// platforms (a single-leaf report does not store outputIndex at revision 2).
+	// The compiled result order is a separate contract and is not changed here.
+	NSMutableArray<RptqQueryField *> *layoutFields = [NSMutableArray array];
+	for (MADQLOutput *output in rootPlan.programQuery.outputs) {
+		RptqQueryField *field = rootPlan.fieldsByOutputKey[MADCLIOutputKey(output)];
+		if (field != nil) [layoutFields addObject: field];
+	}
 	NSError *layoutError = nil;
 	if (![self generateTableLayoutForDocument: document model: model query: rootPlan.query
 										title: url.lastPathComponent.stringByDeletingPathExtension
-								 outputFields: [rootPlan.fieldsByOutputKey.allValues sortedArrayUsingComparator:
-									^NSComparisonResult(RptqQueryField *a, RptqQueryField *b) {
-			return [@(a.outputIndex) compare: @(b.outputIndex)];
-		}] error: &layoutError]) {
+								 outputFields: layoutFields error: &layoutError]) {
 		if (error) *error = layoutError;
 		return nil;
 	}
