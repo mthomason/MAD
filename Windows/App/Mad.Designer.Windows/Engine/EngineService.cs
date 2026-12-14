@@ -265,6 +265,9 @@ public sealed class EngineService : IAsyncDisposable
     /// <summary>Adds a child query as a new input of the composed root.</summary>
     public async Task<QueryModel> AddUpstreamAsync(int handle, long childQueryId)
     {
+        if (childQueryId <= 0)
+            throw new ArgumentOutOfRangeException(nameof(childQueryId), childQueryId,
+                "A child query identifier must be positive.");
         var result = await CallAsync("add-upstream", new Dictionary<string, object?> { ["handle"] = handle, ["query"] = childQueryId }).ConfigureAwait(false);
         return QueryModel.Parse(result);
     }

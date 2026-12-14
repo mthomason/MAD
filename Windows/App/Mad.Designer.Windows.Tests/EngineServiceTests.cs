@@ -35,10 +35,28 @@ public sealed class EngineServiceTests
     }
 
     [Fact]
-    public async Task Describe_WithNegativeQueryId_RejectsBeforeStartingEngine()
+    public async Task OptionalQueryMethods_WithNegativeQueryId_RejectBeforeStartingEngine()
     {
         await using var service = new EngineService();
-        await Assert.ThrowsAsync<ArgumentOutOfRangeException>(() => service.DescribeAsync(0, -1));
+        var spec = new ConnectionSpec(ConnectionDriver.Sqlite3, "/tmp/probe.sqlite3", null, null, null, null, null, null);
+        var operations = new Func<Task>[]
+        {
+            () => service.DescribeAsync(0, -1),
+            () => service.QueryModelAsync(0, -1),
+            () => service.AddTableAsync(0, "t", -1),
+            () => service.AddLinkAsync(0, 1, 2, -1),
+            () => service.LayoutModelAsync(0, -1),
+            () => service.AddElementAsync(0, "text", 0, 0, 0, -1),
+            () => service.SetElementGeometryAsync(0, Array.Empty<ElementGeometry>(), -1),
+            () => service.ExportAsync(0, "csv", -1),
+            () => service.ExportToPathAsync(0, "csv", "/tmp/probe.csv", -1),
+            () => service.NodeResultAsync(0, -1),
+            () => service.ApplyConnectionAsync(0, spec, -1),
+            () => service.AddUpstreamAsync(0, -1),
+        };
+        foreach (var operation in operations)
+            await Assert.ThrowsAsync<ArgumentOutOfRangeException>(operation);
+        await Assert.ThrowsAsync<ArgumentOutOfRangeException>(() => service.AddUpstreamAsync(0, 0));
         Assert.False(service.IsRunning);
     }
 
