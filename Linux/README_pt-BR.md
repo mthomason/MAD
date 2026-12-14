@@ -241,12 +241,19 @@ a família `credentials` e os comandos de descoberta (`help`, `version --json`, 
 documento algum: ele vincula nomes de origem a partir de um arquivo de vinculações e executa um
 programa MADQL.
 
-O modelo de credenciais headless é o mapa de serviços e a entrada de uso único. A imagem não tem
-armazenamento de usuário nativo, então `--store user` relata o motivo estável `libsecret_absent`;
-um script fornece `--credential-map`/`--credential-dir` (ou um `CREDENTIALS_DIRECTORY` do systemd)
-para segredos de serviço armazenados, ou `--credentials-stdin`/`--password-stdin` com
-`--expect-endpoint` para uma credencial de uso único. Não há prompt em um contêiner headless, e
-nenhum segredo é aceito em argv em um comando da Etapa 1.
+O adaptador de credenciais do Linux é o Secret Service da sessão via `libsecret-1`. A imagem
+vincula `libsecret-1-0`, mas não inclui um daemon de chaveiro de desktop: quando há um barramento
+de sessão e `org.freedesktop.secrets`, `--store user` armazena um envelope versionado com rótulo
+genérico (`MAD credential`) e atributos de busca de perfil/versão aleatórios; caso contrário,
+`status`, `doctor` e `capabilities` relatam motivos estáveis como `no_session_bus`,
+`provider_absent`, `store_locked`, `access_denied`, `cancelled`, `timeout` e `ambiguous_item`.
+Uma sondagem nunca inicia automaticamente um chaveiro de desktop, e uma leitura não interativa
+nunca desbloqueia uma coleção. Compile com `-DMAD_WITH_LIBSECRET=OFF` para omitir o adaptador;
+ali `--store user` relata `libsecret_absent`. Um script fornece `--credential-map`/`--credential-dir`
+(ou um `CREDENTIALS_DIRECTORY` do systemd) para segredos de serviço armazenados, ou
+`--credentials-stdin`/`--password-stdin` com `--expect-endpoint` para uma credencial de uso único;
+ambos funcionam sem barramento de sessão. Não há prompt em um contêiner headless, e nenhum segredo
+é aceito em argv em um comando da Etapa 1.
 
 **`export` recebeu seus formatos baseados em Foundation e renderização na Fase E (2026-10-16).** A interface de exportação (`MADReportExporting` + `MADReportExporterRegistry`, `docs/developers/cli.md` §5.3) está integrada ao `mad`, de modo que `text`, `csv`, `json`, `html`, `html-flow` e `json-report` rodam na imagem Linux e geram exatamente os mesmos bytes que a ferramenta no Mac (enquanto `pdf` informa explicitamente por que não está disponível no Linux).
 

@@ -118,12 +118,27 @@ jobs:
 
       # The desktop credential adapter is compiled into the build image; this
       # drives it against a disposable Secret Service collection in a private
-      # D-Bus session.  The runtime image carries no keyring, which the same
-      # script checks as the headless `no_session_bus` path.
+      # D-Bus session, including redacted metadata, endpoint/document bindings,
+      # ambiguity, a locked collection, stable failure reasons, and teardown.
+      # The runtime image carries no keyring, which the same script checks as
+      # the headless `provider_absent`/`no_session_bus` paths.
       - name: Run the Secret Service lifecycle
         run: |
           docker run --rm mad-linux:phase-b \
             dbus-run-session -- bash /src/CLI/Tests/run-secret-service-tests.sh /usr/local/bin/mad
+
+      # The libsecret adapter is optional.  Build the no-libsecret shape and
+      # prove it reports the stable `libsecret_absent` reason while SQLite,
+      # service maps and one-use credentials still work with no session bus.
+      - name: Build and check the CLI without libsecret
+        run: |
+          docker run --rm mad-linux:phase-b bash -c '
+            set -eu
+            cmake -S /src/Linux -B /tmp/mad-nosecret -DCMAKE_BUILD_TYPE=Debug -DMAD_WITH_LIBSECRET=OFF
+            cmake --build /tmp/mad-nosecret --target mad-cli -j"$(nproc)"
+            env -u DBUS_SESSION_BUS_ADDRESS -u DBUS_STARTER_ADDRESS -u DBUS_STARTER_PID \
+              bash /src/CLI/Tests/run-credential-offline-tests.sh /tmp/mad-nosecret/mad libsecret_absent
+          '
 
       - name: Verify the runtime image end to end
         run: ./Linux/build.sh --verify

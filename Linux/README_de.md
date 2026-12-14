@@ -396,13 +396,20 @@ list|show|test|schema`, `demo`, `inspect`/`describe`/`query`/`validate`/`refresh
 überhaupt kein Dokument: es bindet Quellennamen aus einer Bindungsdatei und führt ein
 MADQL-Programm aus.
 
-Die headless Zugangsdaten-Geschichte ist die Service-Map und die Einmal-Eingabe. Das Image hat
-keinen nativen Benutzerspeicher, also meldet `--store user` den stabilen Grund
-`libsecret_absent`; ein Skript liefert `--credential-map`/`--credential-dir` (oder ein
-systemd-`CREDENTIALS_DIRECTORY`) für gespeicherte Dienst-Geheimnisse oder
-`--credentials-stdin`/`--password-stdin` mit `--expect-endpoint` für ein
-Einmal-Zugangsdatum. In einem headless Container gibt es keine Eingabeaufforderung, und auf
-einem Stage-1-Kommando wird kein Geheimnis in argv akzeptiert.
+Die Linux-Zugangsdatenanpassung ist der Secret Service der Sitzung über `libsecret-1`. Das Image
+bindet `libsecret-1-0` ein, enthält aber keinen Desktop-Keyring-Daemon: Wenn ein Sitzungsbus und
+`org.freedesktop.secrets` vorhanden sind, speichert `--store user` einen versionierten Envelope
+mit generischem Label (`MAD credential`) und zufälligen Profil-/Versions-Lookup-Attributen;
+andernfalls melden `status`, `doctor` und `capabilities` stabile Gründe wie `no_session_bus`,
+`provider_absent`, `store_locked`, `access_denied`, `cancelled`, `timeout` und `ambiguous_item`.
+Eine Probe startet nie automatisch einen Desktop-Keyring, und ein nicht-interaktiver Lesevorgang
+entsperrt keine Sammlung. Bauen Sie mit `-DMAD_WITH_LIBSECRET=OFF`, um den Adapter auszulassen;
+dort meldet `--store user` `libsecret_absent`. Ein Skript liefert
+`--credential-map`/`--credential-dir` (oder ein systemd-`CREDENTIALS_DIRECTORY`) für
+gespeicherte Dienst-Geheimnisse oder `--credentials-stdin`/`--password-stdin` mit
+`--expect-endpoint` für ein Einmal-Zugangsdatum; diese funktionieren ohne Sitzungsbus. In einem
+headless Container gibt es keine Eingabeaufforderung, und auf einem Stage-1-Kommando wird kein
+Geheimnis in argv akzeptiert.
 
 `export` ist das eine Verb, das hier nicht vorkommt: PDF ist ein
 Core-Graphics-Kontext, gezeichnet von einem `UIPrintPageRenderer`, also bleibt es

@@ -203,11 +203,14 @@ $ printf '%s' "$PASSWORD" | mad run balance.madql --bindings sources.json \
 | Apple Keychain | macOS 上的 `--store user` | 通用密码项，仅设备，不同步 |
 | Windows Credential Manager | Windows 上的 `--store user` | `MAD/v2/<profile>/<version>` 下的 `CRED_TYPE_GENERIC` |
 | 服务映射 | `--credential-map` | 凭据目录中的只读机密信封文件 |
-| 无本机存储 | Linux 上的 `--store user` | 不可用，以稳定原因 `libsecret_absent` 报告 |
+| Secret Service（Linux） | 使用 libsecret-1 构建的 Linux 上的 `--store user` | 以随机配置文件/版本 ID 为键的 `com.everydayapps.mad.credential` 项，通用标签 `MAD credential` |
+| 无本机存储 | 未使用 libsecret-1 构建的 `--store user` | 不可用，以稳定原因 `libsecret_absent` 报告 |
+
+在 Linux 上，当 `libsecret-1` 可用时会编译 Secret Service 提供程序；`-DMAD_WITH_LIBSECRET=OFF` 会将其省略。可用性和每个操作都会探测 `org.freedesktop.secrets`，不会自动启动提供程序，并带有截止时间。非交互读取绝不会解锁集合；`status`、`doctor` 和 `capabilities` 报告稳定原因，包括 `no_session_bus`、`provider_absent`、`store_locked`、`access_denied`、`cancelled`、`timeout`、`ambiguous_item` 和 `invalid_envelope`。匹配多个项时为 `ambiguous_item`，测试、检查或查找会失败关闭而不是选择一个。
 
 本机配置记录规范化端点、其传输模式、服务器名称和受信任 CA 摘要，以及机密版本；绑定记录存储作用域、种类、规范路径、源键和预期端点。只有当有效端点仍与绑定和配置匹配时，凭据才会被释放。`sources show` 打印端点指纹，重定向的一次性输入上的 `--expect-endpoint` 要求该 SHA-256 摘要。该摘要是比较的辅助；受保护的绑定才是权威。托管网络访问要求证书链和服务器名称验证：配置的传输字段来自受信任配置，可移植源无法削弱它们。受管理的配置可以指定 CA；其 SHA-256 是配置端点身份的一部分，因此使用配置时必须提供同一个 CA，否则端点比较会失败关闭。可移植源指定了绑定未授权的 CA 时是 `endpoint_mismatch`，而不是信任扩展。MySQL 和 PostgreSQL 会强制所请求的策略，FreeTDS 对无法验证的 verify-full/verify-ca 返回 `E_UNSUPPORTED`，不会静默降级。网络源默认使用 `verify-full`。
 
-密码从不在 argv 中被接受。`--credentials USER:PASS` 已随旧版分发器移除；请使用 `--credentials-stdin`、`--password-stdin`、`--prompt`、`--store user` 或 `--credential-map`。Windows 构建没有交互式提示；请使用服务映射或一次性输入。Linux 没有本机用户存储；服务映射和一次性输入在没有桌面会话时也能工作。安全与精度保证：刷新是一次包含锁、快照、分阶段发布和持久化已验证回执的事务；提交前失败会恢复先前的发布，读取方绝不会把元数据与其他发布的行混合。存在但格式错误或不一致的回执是 `E_GENERATION`；完全没有回执的缓存只有在真正的旧发行版缓存时才可读取。精确小数支持 38 位有效数字；无法表示的值以 `E_UNREPRESENTABLE` 失败；`AVG` 返回六位小数。PostgreSQL 时间戳保留小数秒和偏移。服务映射只打开一次，并拒绝符号链接、额外硬链接、非所有者、非私有权限、超大文件以及 Windows 重解析点/DACL。
+密码从不在 argv 中被接受。`--credentials USER:PASS` 已随旧版分发器移除；请使用 `--credentials-stdin`、`--password-stdin`、`--prompt`、`--store user` 或 `--credential-map`。Windows 构建没有交互式提示；请使用服务映射或一次性输入。Linux 使用 `libsecret-1` 构建时使用会话 Secret Service（没有它的构建报告 `libsecret_absent`，没有总线的会话报告 `no_session_bus`）；服务映射和一次性输入在没有桌面会话时也能工作。安全与精度保证：刷新是一次包含锁、快照、分阶段发布和持久化已验证回执的事务；提交前失败会恢复先前的发布，读取方绝不会把元数据与其他发布的行混合。存在但格式错误或不一致的回执是 `E_GENERATION`；完全没有回执的缓存只有在真正的旧发行版缓存时才可读取。精确小数支持 38 位有效数字；无法表示的值以 `E_UNREPRESENTABLE` 失败；`AVG` 返回六位小数。PostgreSQL 时间戳保留小数秒和偏移。服务映射只打开一次，并拒绝符号链接、额外硬链接、非所有者、非私有权限、超大文件以及 Windows 重解析点/DACL。
 
 ### 3.5 终端上的行
 
@@ -481,8 +484,8 @@ CLI 是它们旁边的一个目标。§4.1 交给 `MAD`
 Stage 1 模型在 §3.4：只选择一种模式，配置和绑定位于平台存储或服务映射中，自动化
 使用一次性输入，并在释放机密之前固定端点。CLI 从不把密码放入 argv。旧版 `--credentials` 选项已随
 旧版分发器移除；仍提供它的调用方会收到一个用法错误，该错误会点明该选项，但绝不回显其值。
-macOS 和 Windows 应用保留自己的凭据 UI；CLI 的本机存储是 Keychain 或
-Credential Manager，而不是应用的钥匙串架构，Linux 构建没有本机存储。
+macOS 和 Windows 应用保留自己的凭据 UI；CLI 的本机存储是 Keychain 或 Credential Manager（或使用 `libsecret-1` 构建的 Linux 上的会话 Secret Service），而不是应用的钥匙串架构；
+没有 `libsecret-1` 的 Linux 构建报告 `libsecret_absent`。
 
 ### 5.5 运行它：Linux 镜像
 
@@ -499,9 +502,10 @@ PATH 上的 CLI、它链接的共享库、Sqlite3 样本数据库，以及位于
 			--user root --password-stdin --expect-endpoint "$ENDPOINT_SHA256" --rows 50
 
 Stage 1 命令在同一镜像中运行：`mad demo`、`mad run --bindings`、
-`mad check`、`mad plan`、`sources list`、`result` 以及 §3 的其余部分。无头
-调用者通过 `--credential-map`/`--credential-dir` 或一次性输入提供凭据；
-镜像中没有本机用户存储。
+`mad check`、`mad plan`、`sources list`、`result` 以及 §3 的其余部分。运行时镜像带有
+链接 libsecret 的提供程序，但不包含桌面钥匙串守护程序：没有会话总线时 `--store user`
+报告 `no_session_bus`，而使用 `-DMAD_WITH_LIBSECRET=OFF` 构建时报告 `libsecret_absent`。
+无头调用者可在没有总线时通过 `--credential-map`/`--credential-dir` 或一次性输入提供凭据。
 
 该镜像已发布（2026-10-26，推翻了早先不发布的
 决定），名称为 `ghcr.io/mthomason/mad`，标签为 `latest` 和提交的短

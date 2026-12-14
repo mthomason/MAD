@@ -655,15 +655,7 @@ a família `credentials` e os comandos de descoberta (`help`, `version --json`,
 `locales list`). O `mad run` não precisa de documento: um arquivo de vinculações fornece os
 endpoints não secretos e um programa MADQL fornece a consulta.
 
-O modelo de credenciais headless é o mapa de serviços e a entrada de uso único; a imagem não
-tem armazenamento de usuário nativo, então `--store user` relata `libsecret_absent`. Um mapa de
-serviços (`--credential-map` mais `--credential-dir`, ou um
-`CREDENTIALS_DIRECTORY` do systemd) lê envelopes de segredo provisionados pelo operador, e
-`--credentials-stdin`/`--password-stdin` com `--expect-endpoint` fornece uma
-credencial de uso único. O `Linux/verify-cli.sh` executa a suíte de processos da Etapa 1
-(`CLI/Tests/run-cli-tests.sh`) contra o `mad` instalado, com
-`MAD_CLI_MESSAGES` definido para o catálogo instalado, depois de suas verificações existentes de
-digest, gravador e código de saída.
+O adaptador de credenciais do Linux é compilado quando `libsecret-1` é encontrado (`-DMAD_WITH_LIBSECRET=OFF` compila a forma sem libsecret e relata `libsecret_absent`). Ele sonda `org.freedesktop.secrets` no barramento de sessão sem iniciar automaticamente um provedor e limita cada operação com um prazo; leituras não interativas nunca desbloqueiam uma coleção bloqueada e relatam motivos estáveis (`no_session_bus`, `provider_absent`, `store_locked`, `access_denied`, `cancelled`, `timeout`, `ambiguous_item`). A imagem de runtime carrega `libsecret-1-0`, mas nenhum daemon de chaveiro de desktop. Um mapa de serviços (`--credential-map` mais `--credential-dir`, ou um `CREDENTIALS_DIRECTORY` do systemd) lê envelopes de segredo provisionados pelo operador, e `--credentials-stdin`/`--password-stdin` com `--expect-endpoint` fornece uma credencial de uso único sem barramento de sessão. O `CLI/Tests/run-secret-service-tests.sh` exercita o provedor em uma sessão D-Bus privada com uma coleção gnome-keyring descartável; `CLI/Tests/run-credential-offline-tests.sh` cobre os caminhos sem barramento. O `Linux/verify-cli.sh` executa a suíte de processos da Etapa 1 (`CLI/Tests/run-cli-tests.sh`) contra o `mad` instalado, com `MAD_CLI_MESSAGES` definido para o catálogo instalado, depois de suas verificações existentes de digest, gravador e código de saída.
 
 ## 10. Decisões para o usuário
 

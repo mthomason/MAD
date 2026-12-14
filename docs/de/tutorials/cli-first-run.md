@@ -268,8 +268,9 @@ printf '%s' "$PASSWORD" | mad run balance.madql --bindings sources.json \
 
 Passwörter werden nie in argv akzeptiert. `--credentials USER:PASS` wurde mit dem
 Legacy-Dispatcher entfernt; verwenden Sie Einmal-Eingabe, eine Service-Map oder den nativen
-Speicher. Linux hat keinen nativen Benutzerspeicher, also meldet `--store user`
-`libsecret_absent`; die Service-Map und die Einmal-Eingabe funktionieren weiterhin ohne
+Speicher. Linux verwendet den Secret Service der Sitzung, wenn es mit `libsecret-1` gebaut
+wurde; ein Build ohne ihn meldet `libsecret_absent`, und eine Sitzung ohne Bus meldet
+`no_session_bus`. Die Service-Map und die Einmal-Eingabe funktionieren weiterhin ohne
 Desktop-Sitzung.
 
 ---

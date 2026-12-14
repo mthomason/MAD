@@ -667,15 +667,7 @@ la familia `credentials`, y los comandos de descubrimiento (`help`, `version --j
 `locales list`). `mad run` no necesita ningún documento: un archivo de vinculaciones aporta los
 extremos no secretos y un programa MADQL aporta la consulta.
 
-La historia de credenciales sin interfaz es el mapa de servicio y la entrada de un solo uso; la imagen no tiene
-almacén de usuario nativo, así que `--store user` informa `libsecret_absent`. Un mapa de servicio
-(`--credential-map` más `--credential-dir`, o un `CREDENTIALS_DIRECTORY` de systemd)
-lee sobres de secreto aprovisionados por el operador, y
-`--credentials-stdin`/`--password-stdin` con `--expect-endpoint` suministra una
-credencial de un solo uso. `Linux/verify-cli.sh` ejecuta la suite de procesos de la Etapa 1
-(`CLI/Tests/run-cli-tests.sh`) contra el `mad` instalado, con
-`MAD_CLI_MESSAGES` apuntando al catálogo instalado, después de sus comprobaciones existentes de digest,
-escritor y códigos de salida.
+El adaptador de credenciales de Linux se compila cuando se encuentra `libsecret-1` (`-DMAD_WITH_LIBSECRET=OFF` construye la variante sin libsecret e informa `libsecret_absent`). Sondea `org.freedesktop.secrets` en el bus de sesión sin iniciar automáticamente un proveedor y limita cada operación con una fecha límite; las lecturas no interactivas nunca desbloquean una colección bloqueada e informan motivos estables (`no_session_bus`, `provider_absent`, `store_locked`, `access_denied`, `cancelled`, `timeout`, `ambiguous_item`). La imagen de tiempo de ejecución incluye `libsecret-1-0` pero ningún demonio de llavero de escritorio. Un mapa de servicio (`--credential-map` más `--credential-dir`, o un `CREDENTIALS_DIRECTORY` de systemd) lee sobres de secreto aprovisionados por el operador, y `--credentials-stdin`/`--password-stdin` con `--expect-endpoint` suministra una credencial de un solo uso sin bus de sesión. `CLI/Tests/run-secret-service-tests.sh` ejercita el proveedor en una sesión D-Bus privada con una colección gnome-keyring desechable; `CLI/Tests/run-credential-offline-tests.sh` cubre los caminos sin bus. `Linux/verify-cli.sh` ejecuta la suite de procesos de la Etapa 1 (`CLI/Tests/run-cli-tests.sh`) contra el `mad` instalado, con `MAD_CLI_MESSAGES` apuntando al catálogo instalado, después de sus comprobaciones existentes de digest, escritor y códigos de salida.
 
 ## 10. Decisiones para el usuario
 

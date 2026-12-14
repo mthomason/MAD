@@ -12,6 +12,7 @@
 
 #import <MAD/MADQLError.h>
 #import <MAD/MADHeadlessDocument.h>
+#import <MAD/MADDatabaseConnection+Constructor.h>
 #import <MAD/MADDocumentStore.h>
 #import <MAD/RptqStoreContext.h>
 #import <MAD/RptqDocument.h>
@@ -673,9 +674,15 @@ static MADQLQuery * _Nullable MADCLIQueryNamed(MADQLProgram *program, NSString *
 	RptqDatabase *database = [RptqDatabase newDatabaseFactoryForManagedObjectContext: context
 																		  driverType: descriptor.driverToken
 																		connectionId: index];
-	database.databaseDriverTypeEnum = (int16_t)[self databaseTypeForToken: descriptor.driverToken];
+	MADDatabaseType databaseType = [self databaseTypeForToken: descriptor.driverToken];
+	database.databaseDriverTypeEnum = (int16_t)databaseType;
 	RptqDatabaseCredentals *credentials = [RptqDatabaseCredentals newDatabaseCredental: context];
-	credentials.driverID = descriptor.driverToken;
+	// The store records the driver's display identifier ("MySQL"), not the CLI's
+	// lower-case token ("mysql"); reading a token back falls into the SQLite
+	// fallback in -[RptqDatabaseCredentals databaseType].
+	credentials.driverID = databaseType == MADDatabaseTypeNone
+		? descriptor.driverToken
+		: [MADDatabaseConnection Identifier: databaseType];
 	credentials.port = descriptor.port;
 	credentials.server = descriptor.instance ?: descriptor.host;
 	credentials.host = descriptor.isSQLite ? descriptor.filePath : descriptor.host;

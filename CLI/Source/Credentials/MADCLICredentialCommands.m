@@ -235,6 +235,20 @@ static NSString *MADCLINewIdentifier(void) {
 	return NSUUID.UUID.UUIDString.lowercaseString;
 }
 
+/// Keeps a stable, actionable provider reason rather than collapsing every
+/// write or delete failure into one generic reason.
+static NSString *MADCLIProviderFailureReason(NSError *providerError, NSString *fallback) {
+	id reason = providerError.userInfo[MADCredentialProviderReasonErrorKey];
+	NSArray<NSString *> *stable = @[ @"no_session_bus", @"provider_absent", @"provider_unavailable",
+									 @"libsecret_absent", @"store_locked", @"access_denied",
+									 @"cancelled", @"timeout", @"ambiguous_item",
+									 @"invalid_envelope", @"secret_too_large" ];
+	if ([reason isKindOfClass: [NSString class]] && [stable containsObject: reason]) {
+		return reason;
+	}
+	return fallback;
+}
+
 static MADQLSourceDescriptor *MADCLUSourceFromEndpoint(MADEndpointDescriptor *endpoint, NSString *name, NSString *caPath) {
 	// The endpoint's transport mode, server name and trust-anchor content are
 	// part of its digest; a rotate that rebuilt them from the defaults could
@@ -294,6 +308,8 @@ static MADCLIOutcome *MADCLIStatusCommand(MADCLIContext *context, NSError **erro
 
 static NSDictionary *MADCLISourceStatus(MADCredentialIndex *index,
 										id<MADCredentialProvider> provider,
+										BOOL providerAvailable,
+										NSString *providerReason,
 										MADCLICredentialTarget *target,
 										NSString *name,
 										MADQLSourceDescriptor *source,
@@ -337,6 +353,12 @@ static NSDictionary *MADCLISourceStatus(MADCredentialIndex *index,
 		// this process was given no envelope directory to inspect.
 		object[@"status"] = @"bound";
 		object[@"secretState"] = @"unchecked";
+		return object;
+	}
+	if (!providerAvailable) {
+		object[@"status"] = @"unavailable";
+		object[@"secretState"] = @"unchecked";
+		object[@"reason"] = providerReason ?: @"provider_unavailable";
 		return object;
 	}
 	NSError *existsError = nil;
@@ -387,10 +409,13 @@ static MADCLIOutcome *MADCLIListOrCheckCommand(MADCLIContext *context, BOOL chec
 	}
 	NSArray<NSString *> *required = [target passwordSourceNames];
 	NSMutableArray *sources = [NSMutableArray array];
-	BOOL failed = provider != nil && ![provider isAvailable];
+	BOOL providerAvailable = provider != nil && provider.isAvailable;
+	NSString *providerReason = providerAvailable ? nil : (provider.unavailableReason ?: @"provider_unavailable");
+	BOOL failed = required.count > 0 && provider != nil && !providerAvailable;
 	for (NSString *name in required) {
 		NSError *statusError = nil;
-		NSDictionary *status = MADCLISourceStatus(index, provider, target, name, target.sources[name], &statusError);
+		NSDictionary *status = MADCLISourceStatus(index, provider, providerAvailable, providerReason,
+												  target, name, target.sources[name], &statusError);
 		[sources addObject: status];
 		if (![status[@"status"] isEqualToString: @"bound"]) failed = YES;
 		if (statusError != nil) failed = YES;
@@ -398,13 +423,30 @@ static MADCLIOutcome *MADCLIListOrCheckCommand(MADCLIContext *context, BOOL chec
 	NSMutableDictionary *body = [@{ @"revision": @(index.revision),
 									@"scope": mapPath.length > 0 ? @"service" : @"user",
 									@"sources": sources } mutableCopy];
-	if (provider != nil && ![provider isAvailable]) {
+	if (provider != nil && !providerAvailable) {
 		body[@"provider"] = @{ @"status": @"unavailable",
-							   @"reason": provider.unavailableReason ?: @"unavailable" };
+							   @"reason": providerReason };
 	}
 	if (check && failed) {
+		NSString *failureReason = @"missing";
+		for (NSDictionary *status in sources) {
+			if ([status[@"status"] isEqualToString: @"bound"]) continue;
+			id reason = status[@"reason"];
+			if ([reason isKindOfClass: [NSString class]] && [reason length] > 0) {
+				failureReason = reason;
+				break;
+			}
+			id state = status[@"status"];
+			if ([state isKindOfClass: [NSString class]] && [state length] > 0) {
+				failureReason = state;
+				break;
+			}
+		}
+		if (provider != nil && !providerAvailable && [failureReason isEqualToString: @"missing"]) {
+			failureReason = providerReason;
+		}
 		MADCLIOutcome *outcome = [MADCLIOutcome failure: [MADCLICommandError errorWithCode: @"E_CREDENTIAL"
-																			reason: @"missing"
+																			reason: failureReason
 																		   message: @"One or more required credential bindings are not usable."
 																			 phase: @"check"]];
 		outcome.body = body;
@@ -592,7 +634,8 @@ static MADCLIOutcome *MADCLIAddCommand(MADCLIContext *context, NSError **error) 
 	if (secret == nil) { if (error) *error = secretError; return nil; }
 	NSError *storeSecretError = nil;
 	if (![provider storeSecret: secret forProfile: profile error: &storeSecretError]) {
-		if (error) *error = MADCLICredentialFailure(@"store_denied",
+		if (error) *error = MADCLICredentialFailure(
+			MADCLIProviderFailureReason(storeSecretError, @"store_denied"),
 			[NSString stringWithFormat: @"The secret could not be stored: %@", storeSecretError.localizedDescription],
 			source.logicalName, @"credential");
 		return nil;
@@ -818,7 +861,8 @@ static MADCLIOutcome *MADCLIRotateCommand(MADCLIContext *context, NSError **erro
 	if (secret == nil) { if (error) *error = secretError; return nil; }
 	NSError *storeSecretError = nil;
 	if (![provider storeSecret: secret forProfile: newProfile error: &storeSecretError]) {
-		if (error) *error = MADCLICredentialFailure(@"store_denied",
+		if (error) *error = MADCLICredentialFailure(
+			MADCLIProviderFailureReason(storeSecretError, @"store_denied"),
 			[NSString stringWithFormat: @"The new secret could not be stored: %@", storeSecretError.localizedDescription],
 			profile.label, @"credential");
 		return nil;
@@ -916,15 +960,25 @@ static MADCLIOutcome *MADCLIDeleteCommand(MADCLIContext *context, NSError **erro
 	}
 	NSError *providerError = nil;
 	id<MADCredentialProvider> provider = MADCLICredentialProviderForIndex(index, nil, nil, &providerError);
-	if (provider != nil && provider.isAvailable) {
-		NSError *deleteSecretError = nil;
-		if (![provider deleteSecretForProfile: profile error: &deleteSecretError]) {
-			if (error) *error = MADCLICredentialFailure(@"delete_failed",
-				[NSString stringWithFormat: @"The stored secret could not be deleted: %@",
-				 deleteSecretError.localizedDescription ?: @"unknown error"],
-				profile.label, @"credential");
-			return nil;
-		}
+	if (provider == nil) {
+		if (error) *error = providerError ?: MADCLICredentialFailure(@"provider_unavailable",
+			@"No credential provider is available to delete the stored secret.", profile.label, @"credential");
+		return nil;
+	}
+	if (!provider.isAvailable) {
+		if (error) *error = MADCLICredentialFailure(provider.unavailableReason ?: @"provider_unavailable",
+			@"The stored secret cannot be deleted while the credential provider is unavailable.",
+			profile.label, @"credential");
+		return nil;
+	}
+	NSError *deleteSecretError = nil;
+	if (![provider deleteSecretForProfile: profile error: &deleteSecretError]) {
+		if (error) *error = MADCLICredentialFailure(
+			MADCLIProviderFailureReason(deleteSecretError, @"delete_failed"),
+			[NSString stringWithFormat: @"The stored secret could not be deleted: %@",
+			 deleteSecretError.localizedDescription ?: @"unknown error"],
+			profile.label, @"credential");
+		return nil;
 	}
 	MADCredentialIndex *newIndex = [index indexByDeletingProfileWithIdentifier: profile.identifier error: error];
 	if (newIndex == nil) return nil;

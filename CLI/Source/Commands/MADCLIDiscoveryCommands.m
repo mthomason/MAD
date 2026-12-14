@@ -14,6 +14,7 @@
 #import "MADCLIHelp.h"
 #import "MADCLILocalization.h"
 #import "MADCLIDocument.h"
+#import "MADCLICredentialSupport.h"
 
 #import <MAD/RptqDocument.h>
 #import <MAD/RptqDatabase.h>
@@ -48,14 +49,14 @@ static NSArray<NSDictionary *> *MADCLICredentialProviderObjects(void) {
 	NSMutableArray *providers = [NSMutableArray array];
 	// The service map is always compiled and needs no desktop service.
 	[providers addObject: @{ @"name": @"service-map", @"available": @YES, @"scope": @"service" }];
-#if __APPLE__
-	[providers addObject: @{ @"name": @"keychain", @"available": @YES, @"scope": @"user" }];
-#elif defined(_WIN32)
-	[providers addObject: @{ @"name": @"windows-credential", @"available": @YES, @"scope": @"user" }];
-#else
-	[providers addObject: @{ @"name": @"unavailable", @"available": @NO,
-							  @"reason": @"libsecret_absent", @"scope": @"user" }];
-#endif
+	id<MADCredentialProvider> provider = MADCLINativeUserCredentialProvider();
+	NSMutableDictionary *user = [NSMutableDictionary dictionary];
+	user[@"name"] = provider.providerName;
+	user[@"available"] = provider.isAvailable ? @YES : @NO;
+	id scope = provider.capabilities[MADCredentialProviderCapabilityScope];
+	user[@"scope"] = [scope isKindOfClass: [NSString class]] ? scope : @"user";
+	if (!provider.isAvailable) user[@"reason"] = provider.unavailableReason ?: @"provider_unavailable";
+	[providers addObject: user];
 	return providers;
 }
 
@@ -928,6 +929,15 @@ static MADCLIOutcome *MADCLIDoctorCommand(MADCLIContext *context, NSError **erro
 	NSArray *installed = [MADCLILocalization sharedLocalization].availableLocaleIdentifiers;
 	[checks addObject: @{ @"id": @"messages", @"status": installed.count > 0 ? @"ok" : @"warn",
 						  @"detail": installed.count > 0 ? [installed componentsJoinedByString: @", "] : @"no message catalog found; English fallbacks are in use" }];
+	id<MADCredentialProvider> credentialProvider = MADCLINativeUserCredentialProvider();
+	BOOL credentialProviderAvailable = credentialProvider.isAvailable;
+	NSString *credentialDetail = credentialProviderAvailable
+		? [NSString stringWithFormat: @"%@ available", credentialProvider.providerName]
+		: [NSString stringWithFormat: @"%@ unavailable: %@", credentialProvider.providerName,
+		   credentialProvider.unavailableReason ?: @"provider_unavailable"];
+	[checks addObject: @{ @"id": @"credentials",
+						  @"status": credentialProviderAvailable ? @"ok" : @"warn",
+						  @"detail": credentialDetail }];
 
 	NSMutableDictionary *body = [NSMutableDictionary dictionary];
 	body[@"checks"] = checks;

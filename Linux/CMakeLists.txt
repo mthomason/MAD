@@ -226,13 +226,22 @@ mad_add_framework(madfilemanager MADFILEMANAGER_SOURCES
 # The Linux desktop credential adapter is optional at build time: when
 # libsecret is installed, the provider is compiled and advertised; a base CLI
 # without it keeps service maps, one-use input and SQLite fully functional.
-find_package(PkgConfig QUIET)
-if (PkgConfig_FOUND)
-	pkg_check_modules(LIBSECRET IMPORTED_TARGET libsecret-1)
-endif()
-if (LIBSECRET_FOUND)
-	add_compile_definitions(MAD_HAVE_LIBSECRET)
-	target_link_libraries(madfoundation PUBLIC PkgConfig::LIBSECRET)
+# -DMAD_WITH_LIBSECRET=OFF builds that headless shape explicitly even when
+# libsecret-1 is installed.
+option(MAD_WITH_LIBSECRET "Build the Linux Secret Service credential provider with libsecret-1 when available" ON)
+if (MAD_WITH_LIBSECRET)
+	find_package(PkgConfig QUIET)
+	if (PkgConfig_FOUND)
+		pkg_check_modules(LIBSECRET IMPORTED_TARGET libsecret-1)
+	endif()
+	if (LIBSECRET_FOUND)
+		add_compile_definitions(MAD_HAVE_LIBSECRET)
+		target_link_libraries(madfoundation PUBLIC PkgConfig::LIBSECRET)
+	else()
+		message(STATUS "libsecret-1 not found: building without the Linux Secret Service credential provider")
+	endif()
+else()
+	message(STATUS "MAD_WITH_LIBSECRET=OFF: building without the Linux Secret Service credential provider")
 endif()
 
 # MADFileManager sits on MADFoundation (MADURLFactory, madlog), as it does on

@@ -119,11 +119,11 @@ SQLite 是文件，不是服务器。驱动只消费一个值：解析后的文�
 | --- | --- | --- | --- |
 | macOS 和 iOS 应用 | Apple 钥匙串通用密码；用户名为服务 `u:<key>`，密码为服务 `p:<key>`；账户为 `Client Database Username` 或 `Client Database Password` | `connectionString`；macOS 还会尝试存储的 `key` 和驱动标识符 | iOS 提示输入；macOS 报告错误并提示 |
 | Windows 应用 | Windows 凭据管理器通用凭据；目标为 `MAD/<driver>:<host>:<port>/<database>` | 该目标，例如 `MAD/mysql:127.0.0.1:13306/employees` | 应用会为组合源提示输入；连接窗口提供普通报表的凭据 |
-| `mad` CLI（Stage 1） | 原生：macOS 使用 Apple 钥匙串，Windows 使用 Windows 凭据管理器；Linux 没有原生存储。服务映射：只读信封文件。 | 原生：索引中的配置文件 ID 和版本。服务映射：配置文件的 `secretRef`。 | 仅当有效端点与绑定和配置文件匹配时才释放；否则刷新在连接前失败。 |
+| `mad` CLI（Stage 1） | 原生：macOS 使用 Apple 钥匙串，Windows 使用 Windows 凭据管理器，使用 `libsecret-1` 构建时 Linux 使用 Secret Service。服务映射：只读信封文件。 | 原生：索引中的配置文件 ID 和版本。服务映射：配置文件的 `secretRef`。 | 仅当有效端点与绑定和配置文件匹配时才释放；否则刷新在连接前失败。 |
 | `mad serve` | 无；调用方按请求提供秘密。 | 不适用。 | 刷新失败并指明源。 |
 | 文档自身的会话 | 内存中的 `MADCredential`，按连接字符串或查询标识符键控 | 不持久化 | 不适用 |
 
-Stage 1 CLI 不保存明文密码数据库。原生配置文件记录规范化端点和秘密版本；绑定记录存储作用域、类型、规范路径、源键和预期端点。秘密信封保存在钥匙串或凭据管理器中，绝不在索引中。Linux 不编译原生提供程序（`--store user` 报告 `libsecret_absent`），因此无头路径是服务映射和一次性输入。已保存的凭据仅在有效端点仍与绑定和配置文件匹配时才释放。`--credentials USER:PASS` 已随旧版分发器移除；密码从不在 argv 中被接受。
+Stage 1 CLI 不保存明文密码数据库。原生配置文件记录规范化端点和秘密版本；绑定记录存储作用域、类型、规范路径、源键和预期端点。秘密信封保存在钥匙串、凭据管理器或 Linux Secret Service 中，绝不在索引中。当存在 `libsecret-1` 时 Linux 编译 Secret Service 提供程序（`-DMAD_WITH_LIBSECRET=OFF` 将其省略）；没有它的构建报告 `libsecret_absent`，没有总线的会话报告 `no_session_bus`。服务映射和一次性输入在没有桌面会话时也能工作。已保存的凭据仅在有效端点仍与绑定和配置文件匹配时才释放。`--credentials USER:PASS` 已随旧版分发器移除；密码从不在 argv 中被接受。
 
 CLI 的原生提供程序使用自己的命名空间：钥匙串服务 `com.everydayapps.mad.cli`，账户 `<profileId>/<versionId>`；凭据管理器目标 `MAD/v2/<profile>/<version>`。下面描述的应用存储是独立的。
 

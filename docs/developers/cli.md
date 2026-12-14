@@ -204,13 +204,16 @@ One credential mode is selected per command, and only one. `--store user` select
 | Apple Keychain | `--store user` on macOS | generic-password items, device-only, non-synchronizing |
 | Windows Credential Manager | `--store user` on Windows | `CRED_TYPE_GENERIC` under `MAD/v2/<profile>/<version>` |
 | Service map | `--credential-map` | read-only secret-envelope files in the credential directory |
-| No native store | `--store user` on Linux | unavailable, reported with the stable reason `libsecret_absent` |
+| Secret Service (Linux) | `--store user` on Linux built with libsecret-1 | `com.everydayapps.mad.credential` items keyed by random profile/version IDs, generic label `MAD credential` |
+| No native store | `--store user` on a build without libsecret-1 | unavailable, reported with the stable reason `libsecret_absent` |
+
+On Linux the Secret Service provider is built when `libsecret-1` is available; `-DMAD_WITH_LIBSECRET=OFF` omits it. Availability and every operation probe `org.freedesktop.secrets` without auto-starting a provider and carry a deadline. Non-interactive reads never unlock a collection; `status`, `doctor` and `capabilities` report stable reasons including `no_session_bus`, `provider_absent`, `store_locked`, `access_denied`, `cancelled`, `timeout`, `ambiguous_item` and `invalid_envelope`. More than one matching item is `ambiguous_item`, and a test, check or lookup fails closed rather than selecting one.
 
 The native profile records the normalized endpoint, its transport mode, server name and trusted-CA digest, and a secret version; a binding records the store scope, kind, canonical path, source key and expected endpoint. A credential is released only when the effective endpoint still matches the binding and the profile. `sources show` prints the endpoint fingerprint, and `--expect-endpoint` on redirected one-use input requires that SHA-256 digest. The digest is an aid to comparison; the protected binding is the authority.
 
 Managed network access requires chain and server-name verification: the profile's transport fields come from trusted configuration, and a portable source cannot weaken them. A managed profile may name a CA; its SHA-256 is part of the profile's endpoint identity, so the same CA must be presented when the profile is used or the endpoint comparison fails closed. A portable source that names a CA the binding did not authorize is an `endpoint_mismatch`, not a trust extension. A driver that cannot enforce a requested mode returns `E_UNSUPPORTED`; there is no fallback to a weaker policy. Service-map secret files are opened once with no symlink following, then checked on the open descriptor for regular-file type, a single hard link, owner, private permissions and bounded size; the same handle is read. On Windows the directory and file are opened without following reparse points and their DACLs must allow reads only to the current user, SYSTEM or Administrators.
 
-Passwords are never accepted in argv. `--credentials USER:PASS` was removed with the legacy dispatcher; use `--credentials-stdin`, `--password-stdin`, `--prompt`, `--store user` or `--credential-map`. The Windows build has no interactive prompt; use a service map or one-use input. Linux has no native user store; service maps and one-use input work with no desktop session.
+Passwords are never accepted in argv. `--credentials USER:PASS` was removed with the legacy dispatcher; use `--credentials-stdin`, `--password-stdin`, `--prompt`, `--store user` or `--credential-map`. The Windows build has no interactive prompt; use a service map or one-use input. Linux uses the session Secret Service when built with `libsecret-1` (a build without it reports `libsecret_absent`; a session with no bus reports `no_session_bus`); service maps and one-use input work with no desktop session.
 
 ### 3.5 Rows on the terminal
 
@@ -489,8 +492,9 @@ store or a service map, one-use input for automation, and endpoint pinning befor
 secret is released. The CLI never puts a password in argv. The legacy `--credentials` option was removed
 with the legacy dispatcher; a caller that still supplies it gets a usage error that
 names the option but never echoes its value. The macOS and Windows applications keep their own credential UI; the
-CLI's native store is the Keychain or Credential Manager, not the app's keychain
-schema, and the Linux build has no native store.
+CLI's native store is the Keychain or Credential Manager (or the session Secret
+Service on Linux when built with `libsecret-1`), not the app's keychain schema;
+a Linux build without `libsecret-1` reports `libsecret_absent`.
 
 ### 5.5 Running it: the Linux image
 
@@ -507,9 +511,12 @@ document is mounted, not stored:
 			--user root --password-stdin --expect-endpoint "$ENDPOINT_SHA256" --rows 50
 
 Stage 1 commands run in the same image: `mad demo`, `mad run --bindings`,
-`mad check`, `mad plan`, `sources list`, `result`, and the rest of §3. A headless
-caller supplies credentials with `--credential-map`/`--credential-dir` or one-use
-input; there is no native user store in the image.
+`mad check`, `mad plan`, `sources list`, `result`, and the rest of §3. The
+runtime image carries the libsecret-linked provider but no desktop keyring
+daemon: `--store user` reports `no_session_bus` without a session bus, while a
+build with `-DMAD_WITH_LIBSECRET=OFF` reports `libsecret_absent`. A headless
+caller supplies credentials with `--credential-map`/`--credential-dir` or
+one-use input without a bus.
 
 The image is published (2026-10-26, reversing the earlier not-published
 decision) as `ghcr.io/mthomason/mad`, tagged `latest` and the commit's short
@@ -569,7 +576,10 @@ table and row writers; `run-localization-tests.sh` pins locale selection and the
 registry; `run-authoring-tests.sh` drives create, MADQL save/emit/apply, layout
 init/check/apply/verify/preview, labels, sources migration, compose and diff, including
 the no-output failure and `--if-match` conflict paths. `run-secret-service-tests.sh`
-exercises the Linux credential provider over a private D-Bus session.
+exercises the Linux credential provider over a private D-Bus session, including
+metadata redaction, locked collections, ambiguity and the stable failure reasons;
+`run-credential-offline-tests.sh` covers the no-bus SQLite, service-map and
+one-use paths for both the libsecret and the no-libsecret builds.
 `CLI/serve-protocol.py` pins the serve protocol, including the recovery lifecycle. On
 macOS the process suites run against `Mac/build/mad-cli/mad`; in the Linux image they run
 inside `Linux/verify-cli.sh`.

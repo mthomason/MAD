@@ -374,12 +374,19 @@ surface: `run`/`check`/`plan` (and the `madql` aliases), `sources list|show|test
 `contract`, `completion`, `doctor`, `formats list|show`, `locales list`). `mad run` needs no
 document at all: it binds source names from a bindings file and executes a MADQL program.
 
-The headless credential story is the service map and one-use input. The image has no native
-user store, so `--store user` reports the stable reason `libsecret_absent`; a script supplies
-`--credential-map`/`--credential-dir` (or a systemd `CREDENTIALS_DIRECTORY`) for stored
-service secrets, or `--credentials-stdin`/`--password-stdin` with `--expect-endpoint` for a
-one-use credential. There is no prompt in a headless container, and no secret is accepted in
-argv on a Stage 1 command.
+The Linux credential adapter is the session Secret Service through `libsecret-1`. The image
+links `libsecret-1-0` but carries no desktop keyring daemon: when a session bus and
+`org.freedesktop.secrets` are present, `--store user` stores a versioned envelope with a
+generic label (`MAD credential`) and random profile/version lookup attributes; otherwise
+`status`, `doctor` and `capabilities` report stable reasons such as `no_session_bus`,
+`provider_absent`, `store_locked`, `access_denied`, `cancelled`, `timeout` and
+`ambiguous_item`. A probe never auto-starts a desktop keyring, and a non-interactive read
+never unlocks a collection. Build with `-DMAD_WITH_LIBSECRET=OFF` to omit the adapter; there
+`--store user` reports `libsecret_absent`. A script supplies `--credential-map`/`--credential-dir`
+(or a systemd `CREDENTIALS_DIRECTORY`) for stored service secrets, or
+`--credentials-stdin`/`--password-stdin` with `--expect-endpoint` for a one-use credential;
+those work without a session bus. There is no prompt in a headless container, and no secret
+is accepted in argv on a Stage 1 command.
 
 **`export` grew its Foundation formats here (Phase E, 2026-10-16).** The export seam
 (`MADReportExporting` + `MADReportExporterRegistry`, `docs/developers/cli.md` §5.3) is in `mad`, so

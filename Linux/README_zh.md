@@ -156,11 +156,16 @@ Linux 构建在不改动框架源码的前提下提供 GNUstep 所缺的功能�
 `contract`、`completion`、`doctor`、`formats list|show`、`locales list`）。`mad run`
 完全不需要文档：它从绑定文件绑定源名称，并执行一个 MADQL 程序。
 
-无头凭据方案是服务映射和一次性输入。镜像没有本机用户存储，因此 `--store user`
-报告稳定原因 `libsecret_absent`；脚本为存储的服务机密提供
-`--credential-map`/`--credential-dir`（或 systemd 的 `CREDENTIALS_DIRECTORY`），
-或为一次性凭据提供 `--credentials-stdin`/`--password-stdin` 配合
-`--expect-endpoint`。无头容器中没有提示，且 Stage 1 命令的 argv 中不接受任何机密。
+Linux 凭据适配器是通过 `libsecret-1` 使用的会话 Secret Service。镜像链接 `libsecret-1-0`，
+但不包含桌面钥匙串守护程序：当存在会话总线和 `org.freedesktop.secrets` 时，`--store user`
+存储带通用标签（`MAD credential`）和随机配置文件/版本查找属性的版本化信封；否则
+`status`、`doctor` 和 `capabilities` 报告稳定原因，例如 `no_session_bus`、`provider_absent`、
+`store_locked`、`access_denied`、`cancelled`、`timeout` 和 `ambiguous_item`。探测绝不会自动启动
+桌面钥匙串，非交互读取绝不会解锁集合。使用 `-DMAD_WITH_LIBSECRET=OFF` 构建可省略适配器；
+此时 `--store user` 报告 `libsecret_absent`。脚本为存储的服务机密提供
+`--credential-map`/`--credential-dir`（或 systemd 的 `CREDENTIALS_DIRECTORY`），或为一次性凭据
+提供 `--credentials-stdin`/`--password-stdin` 配合 `--expect-endpoint`；这些在没有会话总线时也能工作。
+无头容器中没有提示，且 Stage 1 命令的 argv 中不接受任何机密。
 
 `export` 是唯一不在此处的动词：PDF 是由 `UIPrintPageRenderer` 绘制的 Core Graphics 上下文，因此它留在 Apple 上，并会说明这一点（`docs/developers/build/linux.md` §5.2；渲染器决策属于阶段 E）。
 

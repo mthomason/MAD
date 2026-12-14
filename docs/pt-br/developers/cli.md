@@ -203,11 +203,14 @@ Um modo de credencial é selecionado por comando, e apenas um. `--store user` se
 | Keychain da Apple | `--store user` no macOS | itens de senha genérica, somente no dispositivo, sem sincronização |
 | Gerenciador de Credenciais do Windows | `--store user` no Windows | `CRED_TYPE_GENERIC` sob `MAD/v2/<profile>/<version>` |
 | Mapa de serviços | `--credential-map` | arquivos de envelope de segredo somente leitura no diretório de credenciais |
-| Sem armazenamento nativo | `--store user` no Linux | indisponível, relatado com o motivo estável `libsecret_absent` |
+| Secret Service (Linux) | `--store user` no Linux compilado com libsecret-1 | itens `com.everydayapps.mad.credential` com IDs aleatórios de perfil/versão, rótulo genérico `MAD credential` |
+| Sem armazenamento nativo | `--store user` em uma compilação sem libsecret-1 | indisponível, relatado com o motivo estável `libsecret_absent` |
+
+No Linux, o provedor do Secret Service é compilado quando `libsecret-1` está disponível; `-DMAD_WITH_LIBSECRET=OFF` o omite. A disponibilidade e cada operação sondam `org.freedesktop.secrets` sem iniciar automaticamente um provedor e têm um prazo. Leituras não interativas nunca desbloqueiam uma coleção; `status`, `doctor` e `capabilities` relatam motivos estáveis, incluindo `no_session_bus`, `provider_absent`, `store_locked`, `access_denied`, `cancelled`, `timeout`, `ambiguous_item` e `invalid_envelope`. Mais de um item correspondente é `ambiguous_item`, e um teste, verificação ou busca falha fechado em vez de selecionar um.
 
 O perfil nativo registra o endpoint normalizado, seu modo de transporte, o nome do servidor e o digest da CA confiável, e uma versão do segredo; uma vinculação registra o escopo do armazenamento, o tipo, o caminho canônico, a chave de origem e o endpoint esperado. Uma credencial só é liberada quando o endpoint efetivo ainda corresponde à vinculação e ao perfil. `sources show` imprime a impressão digital do endpoint, e `--expect-endpoint` na entrada de uso único redirecionada exige esse digest SHA-256. O digest é um auxílio à comparação; a vinculação protegida é a autoridade. Esta compilação exige verificação da cadeia de certificados e do nome do servidor para acesso de rede gerenciado; MySQL e PostgreSQL aplicam a política solicitada. O MySQL estabelece a criptografia exigida antes da autenticação: um servidor sem TLS é recusado antes de a senha ser enviada, e a verificação de cifra após a conexão permanece como verificação. O FreeTDS retorna `E_UNSUPPORTED` para verify-full/verify-ca que não consegue verificar, e não há downgrade silencioso. Origens de rede usam `verify-full` por padrão; `prefer` pede TLS e aceita um servidor que não o ofereça, enquanto `allow` e `disable` permanecem em texto claro.
 
-Senhas nunca são aceitas em argv. `--credentials USER:PASS` foi removido com o despachante legado; use `--credentials-stdin`, `--password-stdin`, `--prompt`, `--store user` ou `--credential-map`. A compilação do Windows não tem prompt interativo; use um mapa de serviços ou entrada de uso único. O Linux não tem armazenamento de usuário nativo; mapas de serviços e entrada de uso único funcionam sem sessão de desktop. Garantias de segurança e precisão: uma atualização é uma transação com bloqueio, instantâneo, publicação preparada e um recibo durável e validado; uma falha antes do commit restaura a publicação anterior, e um leitor nunca mistura metadados com linhas de outra publicação. Decimais exatos aceitam 38 dígitos significativos; valores não representáveis falham com `E_UNREPRESENTABLE`; `AVG` retorna seis casas decimais. Timestamps do PostgreSQL preservam frações e deslocamentos. Um perfil gerenciado pode nomear uma CA; seu SHA-256 faz parte da identidade de endpoint do perfil, então a mesma CA precisa ser apresentada quando o perfil é usado, ou a comparação de endpoint falha fechado. Uma origem portátil que nomeia uma CA não autorizada pela vinculação é `endpoint_mismatch`, não uma extensão de confiança. Mapas de serviço são abertos uma vez e recusam symlink, hard link extra, proprietário, permissões privadas, tamanho e reparse/DACL do Windows.
+Senhas nunca são aceitas em argv. `--credentials USER:PASS` foi removido com o despachante legado; use `--credentials-stdin`, `--password-stdin`, `--prompt`, `--store user` ou `--credential-map`. A compilação do Windows não tem prompt interativo; use um mapa de serviços ou entrada de uso único. O Linux usa o Secret Service da sessão quando compilado com `libsecret-1` (uma compilação sem ele relata `libsecret_absent`; uma sessão sem barramento relata `no_session_bus`); mapas de serviços e entrada de uso único funcionam sem sessão de desktop. Garantias de segurança e precisão: uma atualização é uma transação com bloqueio, instantâneo, publicação preparada e um recibo durável e validado; uma falha antes do commit restaura a publicação anterior, e um leitor nunca mistura metadados com linhas de outra publicação. Decimais exatos aceitam 38 dígitos significativos; valores não representáveis falham com `E_UNREPRESENTABLE`; `AVG` retorna seis casas decimais. Timestamps do PostgreSQL preservam frações e deslocamentos. Um perfil gerenciado pode nomear uma CA; seu SHA-256 faz parte da identidade de endpoint do perfil, então a mesma CA precisa ser apresentada quando o perfil é usado, ou a comparação de endpoint falha fechado. Uma origem portátil que nomeia uma CA não autorizada pela vinculação é `endpoint_mismatch`, não uma extensão de confiança. Mapas de serviço são abertos uma vez e recusam symlink, hard link extra, proprietário, permissões privadas, tamanho e reparse/DACL do Windows.
 
 ### 3.5 Linhas no terminal
 
@@ -521,8 +524,8 @@ da plataforma ou em um mapa de serviços, entrada de uso único para automação
 segredo ser liberado. A CLI nunca coloca uma senha em argv. A opção legada `--credentials` foi removida
 com o despachante legado; um chamador que ainda a forneça recebe um erro de uso que
 nomeia a opção mas nunca ecoa seu valor. Os aplicativos para macOS e Windows mantêm sua própria interface de credenciais; o
-armazenamento nativo da CLI é o Keychain ou o Gerenciador de Credenciais, não o esquema de keychain do aplicativo,
-e a compilação para Linux não tem armazenamento nativo.
+armazenamento nativo da CLI é o Keychain ou o Gerenciador de Credenciais (ou o Secret Service da sessão no Linux quando compilado com `libsecret-1`), não o esquema de keychain do aplicativo;
+uma compilação Linux sem `libsecret-1` relata `libsecret_absent`.
 
 ### 5.5 Executá-la: a imagem Linux
 
@@ -539,9 +542,11 @@ conteúdo). Um documento é montado, não armazenado:
 			--user root --password-stdin --expect-endpoint "$ENDPOINT_SHA256" --rows 50
 
 Os comandos da Etapa 1 executam na mesma imagem: `mad demo`, `mad run --bindings`,
-`mad check`, `mad plan`, `sources list`, `result`, e o resto da §3. Um chamador
-headless fornece credenciais com `--credential-map`/`--credential-dir` ou entrada de uso
-único; não há armazenamento de usuário nativo na imagem.
+`mad check`, `mad plan`, `sources list`, `result`, e o resto da §3. A imagem de runtime
+carrega o provedor vinculado ao libsecret, mas nenhum daemon de chaveiro de desktop:
+`--store user` relata `no_session_bus` sem barramento de sessão, enquanto uma compilação com
+`-DMAD_WITH_LIBSECRET=OFF` relata `libsecret_absent`. Um chamador headless fornece
+credenciais com `--credential-map`/`--credential-dir` ou entrada de uso único sem barramento.
 
 A imagem é publicada (2026-10-26, revertendo a decisão anterior de não publicar)
 como `ghcr.io/mthomason/mad`, marcada com `latest` e o SHA curto do commit,

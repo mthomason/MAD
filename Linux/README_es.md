@@ -360,12 +360,19 @@ familia `credentials`, y los comandos de descubrimiento (`help`, `version --json
 `contract`, `completion`, `doctor`, `formats list|show`, `locales list`). `mad run` no necesita
 ningún documento: vincula los nombres de origen desde un archivo de vinculaciones y ejecuta un programa MADQL.
 
-La historia de credenciales sin interfaz es el mapa de servicio y la entrada de un solo uso. La imagen no tiene
-almacén de usuario nativo, así que `--store user` informa el motivo estable `libsecret_absent`; un script suministra
-`--credential-map`/`--credential-dir` (o un `CREDENTIALS_DIRECTORY` de systemd) para secretos de servicio
-almacenados, o `--credentials-stdin`/`--password-stdin` con `--expect-endpoint` para una
-credencial de un solo uso. No hay solicitud interactiva en un contenedor sin interfaz, y ningún secreto se acepta en
-argv en un comando de la Etapa 1.
+El adaptador de credenciales de Linux es el Secret Service de la sesión mediante `libsecret-1`. La
+imagen enlaza `libsecret-1-0` pero no incluye un demonio de llavero de escritorio: cuando hay un bus
+de sesión y `org.freedesktop.secrets`, `--store user` almacena un sobre versionado con etiqueta
+genérica (`MAD credential`) y atributos de búsqueda de perfil/versión aleatorios; en caso contrario,
+`status`, `doctor` y `capabilities` informan motivos estables como `no_session_bus`,
+`provider_absent`, `store_locked`, `access_denied`, `cancelled`, `timeout` y `ambiguous_item`.
+Una sonda nunca inicia automáticamente un llavero de escritorio, y una lectura no interactiva nunca
+desbloquea una colección. Compile con `-DMAD_WITH_LIBSECRET=OFF` para omitir el adaptador; ahí
+`--store user` informa `libsecret_absent`. Un script suministra `--credential-map`/`--credential-dir`
+(o un `CREDENTIALS_DIRECTORY` de systemd) para secretos de servicio almacenados, o
+`--credentials-stdin`/`--password-stdin` con `--expect-endpoint` para una credencial de un solo uso;
+ambos funcionan sin bus de sesión. No hay solicitud interactiva en un contenedor sin interfaz, y
+ningún secreto se acepta en argv en un comando de la Etapa 1.
 
 `export` es el único verbo que no está aquí: el PDF es un contexto de Core Graphics dibujado por
 un `UIPrintPageRenderer`, así que se queda en Apple y lo dice (`docs/developers/build/linux.md` §5.2;

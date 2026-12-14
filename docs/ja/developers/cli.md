@@ -203,13 +203,16 @@ $ printf '%s' "$PASSWORD" | mad run balance.madql --bindings sources.json \
 | Apple Keychain | macOSでの`--store user` | generic-password項目、デバイス専用、同期されない |
 | Windows Credential Manager | Windowsでの`--store user` | `MAD/v2/<profile>/<version>`の下の`CRED_TYPE_GENERIC` |
 | サービスマップ | `--credential-map` | 認証情報ディレクトリ内の読み取り専用の秘密エンベロープファイル |
-| ネイティブストアなし | Linuxでの`--store user` | 利用不可。安定した理由`libsecret_absent`で報告 |
+| Secret Service (Linux) | libsecret-1付きでビルドしたLinuxでの`--store user` | ランダムなプロファイル／バージョンIDでキー付けされた`com.everydayapps.mad.credential`項目、汎用ラベル`MAD credential` |
+| ネイティブストアなし | libsecret-1なしでビルドした場合の`--store user` | 利用不可。安定した理由`libsecret_absent`で報告 |
+
+Linuxでは`libsecret-1`が利用可能なときにSecret Serviceプロバイダーがビルドされます。`-DMAD_WITH_LIBSECRET=OFF`で省略します。可用性とすべての操作はプロバイダーを自動起動せずに`org.freedesktop.secrets`をプローブし、期限を持ちます。非対話の読み取りはコレクションのロックを解除しません。`status`、`doctor`、`capabilities`は`no_session_bus`、`provider_absent`、`store_locked`、`access_denied`、`cancelled`、`timeout`、`ambiguous_item`、`invalid_envelope`などの安定した理由を報告します。一致する項目が複数ある場合は`ambiguous_item`であり、テスト、チェック、ルックアップは1つを選ばずフェイルクローズします。
 
 ネイティブプロファイルは正規化されたエンドポイント、そのトランスポートモード、サーバー名、信頼されたCAのダイジェスト、および秘密バージョンを記録し、バインディングはストアスコープ、種別、正規パス、ソースキー、期待されるエンドポイントを記録します。認証情報は、有効なエンドポイントが依然としてバインディングとプロファイルに一致する場合にのみ解放されます。`sources show`はエンドポイントのフィンガープリントを出力し、リダイレクトされた1回使用入力での`--expect-endpoint`はそのSHA-256ダイジェストを要求します。ダイジェストは比較の補助であり、保護されたバインディングが権威です。
 
 管理されたネットワークアクセスにはチェーンとサーバー名の検証が必要です。プロファイルのトランスポートフィールドは信頼された設定から来ており、ポータブルソースはそれらを弱めることはできません。管理対象プロファイルはCAを名指すことができます。そのSHA-256はプロファイルのエンドポイント同一性の一部であるため、プロファイルが使われるときに同じCAを提示しなければならず、そうでなければエンドポイント比較はフェイルクローズします。バインディングが許可しなかったCAを名指すポータブルソースは、信頼の拡張ではなく`endpoint_mismatch`です。要求されたモードを強制できないドライバーは`E_UNSUPPORTED`を返します。より弱いポリシーへのフォールバックはありません。サービスマップの秘密ファイルは一度だけ開かれ、シンボリックリンクは追跡されず、開いているディスクリプタで通常ファイル種別、単一のハードリンク、所有者、非公開パーミッション、境界のあるサイズが検査されます。同じハンドルが読まれます。Windowsではディレクトリとファイルはリパースポイントを追跡せずに開かれ、そのDACLは現在のユーザー、SYSTEM、Administratorsのみに読み取りを許可しなければなりません。
 
-パスワードは決してargvで受け付けられません。`--credentials USER:PASS`はレガシーディスパッチャーとともに削除されました。`--credentials-stdin`、`--password-stdin`、`--prompt`、`--store user`、または`--credential-map`を使用してください。Windowsビルドには対話型プロンプトがありません。サービスマップか1回使用入力を使ってください。Linuxにはネイティブユーザーストアがありません。サービスマップと1回使用入力はデスクトップセッションなしで動作します。
+パスワードは決してargvで受け付けられません。`--credentials USER:PASS`はレガシーディスパッチャーとともに削除されました。`--credentials-stdin`、`--password-stdin`、`--prompt`、`--store user`、または`--credential-map`を使用してください。Windowsビルドには対話型プロンプトがありません。サービスマップか1回使用入力を使ってください。Linuxは`libsecret-1`付きでビルドした場合、セッションSecret Serviceを使用します（それなしのビルドは`libsecret_absent`を、バスのないセッションは`no_session_bus`を報告します）。サービスマップと1回使用入力はデスクトップセッションなしで動作します。
 
 安全と精度の保証：更新はロック、スナップショット、段階的公開、永続化された検証済みレシートからなるトランザクションです。コミット前の失敗は以前の公開を復元し、読み手がメタデータと他者の行を混在させることはありません。正確な小数は38桁の有効数字をサポートし、表現できない値は`E_UNREPRESENTABLE`で失敗します。`AVG`は小数点以下6桁を返します。PostgreSQLのタイムスタンプは小数秒とオフセットを保持します。
 
@@ -431,7 +434,7 @@ UIKitなしでコンパイルされる`MADFoundation`、`MADAPI`、`MAD`のビ�
 
 ### 5.4 認証情報
 
-ステージ1のモデルは§3.4にあります。1つの選択されたモード、プラットフォームストアまたはサービスマップ内のプロファイルとバインディング、自動化のための1回使用入力、秘密が解放される前のエンドポイント固定です。CLIはパスワードを決してargvに置きません。レガシーの`--credentials`オプションはレガシーディスパッチャーとともに削除されました。それを依然として供給する呼び出し元は、オプションを名指すが値を決してエコーしない使用法エラーを受け取ります。macOSとWindowsのアプリケーションは独自の認証情報UIを保ちます。CLIのネイティブストアはKeychainまたはCredential Managerであり、アプリのキーチェーンスキーマではなく、Linuxビルドにはネイティブストアがありません。
+ステージ1のモデルは§3.4にあります。1つの選択されたモード、プラットフォームストアまたはサービスマップ内のプロファイルとバインディング、自動化のための1回使用入力、秘密が解放される前のエンドポイント固定です。CLIはパスワードを決してargvに置きません。レガシーの`--credentials`オプションはレガシーディスパッチャーとともに削除されました。それを依然として供給する呼び出し元は、オプションを名指すが値を決してエコーしない使用法エラーを受け取ります。macOSとWindowsのアプリケーションは独自の認証情報UIを保ちます。CLIのネイティブストアはKeychainまたはCredential Manager（または`libsecret-1`付きでビルドしたLinuxではセッションSecret Service）であり、アプリのキーチェーンスキーマではありません。Linuxビルドで`libsecret-1`がなければ`libsecret_absent`を報告します。
 
 ### 5.5 実行する: Linuxイメージ
 
@@ -443,7 +446,7 @@ UIKitなしでコンパイルされる`MADFoundation`、`MADAPI`、`MAD`のビ�
 		printf '%s' "$PASSWORD" | mad refresh /docs/MySQL.employees.mad \
 			--user root --password-stdin --expect-endpoint "$ENDPOINT_SHA256" --rows 50
 
-ステージ1のコマンドは同じイメージで実行されます。`mad demo`、`mad run --bindings`、`mad check`、`mad plan`、`sources list`、`result`、その他§3のものです。ヘッドレス呼び出し元は`--credential-map`/`--credential-dir`または1回使用入力で認証情報を供給します。イメージにはネイティブユーザーストアがありません。
+ステージ1のコマンドは同じイメージで実行されます。`mad demo`、`mad run --bindings`、`mad check`、`mad plan`、`sources list`、`result`、その他§3のものです。ランタイムイメージはlibsecretにリンクされたプロバイダーを含みますが、デスクトップキーリングデーモンはありません。`--store user`はセッションバスなしで`no_session_bus`を報告し、`-DMAD_WITH_LIBSECRET=OFF`でビルドした場合は`libsecret_absent`を報告します。ヘッドレス呼び出し元はバスなしで`--credential-map`/`--credential-dir`または1回使用入力で認証情報を供給します。
 
 イメージは（2026-10-26、以前の未公開決定を覆して）`ghcr.io/mthomason/mad`として公開され、`latest`とコミットの短いSHAでタグ付けされ、masterへのプッシュごとに（および`workflow_dispatch`で）`.github/workflows/publish-image.yml`によってプッシュされます。公開タグは**linux/amd64**で、CIがubuntu-latest上でビルドします。Macのローカル`mad-cli:latest`はarm64であり、Appleシリコンでは公開タグに`--platform linux/amd64`が必要です（エミュレーション下で実行。フラグなしではプルが`no matching manifest`で失敗します）。公開イメージに対する同じ動詞:
 

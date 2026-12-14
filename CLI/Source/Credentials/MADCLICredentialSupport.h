@@ -101,6 +101,11 @@ MADCLICredentialProviderForIndex(MADCredentialIndex *index,
 								 NSString * _Nullable credentialDirectory,
 								 NSError * _Nullable * _Nullable error);
 
+/// The compiled native user-store provider for this platform (libsecret on
+/// Linux, Keychain on Apple, Credential Manager on Windows, or the explicit
+/// unavailable provider on a build without libsecret).
+FOUNDATION_EXPORT id<MADCredentialProvider> MADCLINativeUserCredentialProvider(void);
+
 /// Reads the AUTH selector from options into `request`.  Returns NO with an
 /// `E_USAGE`/`E_CREDENTIAL` error when more than one selector is present or
 /// when --non-interactive meets --prompt.  Passwords are never accepted in
