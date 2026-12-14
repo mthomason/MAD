@@ -400,6 +400,127 @@ and committing `4f184c9b1` and `75cd085a2`. Clean product build at `75cd085a2ccf
 - macOS/Linux must rerun the shared serve and archive suites (Linux CI is the gate;
   macOS is advisory).
 
+## Windows final correctness and hardening (Stage 2.3.2)
+
+**Status:** native Windows corrective pass executed 2026-12-14, starting from
+`f7a878eb445504f624d6fcec353c666bd929c8f4` and committing `b7dc2eb03`,
+`666098486`, `1b299bd8b` and `6432f031f`. Clean product build at `6432f031ffaa4b76077de25628754a6500c67af8`;
+`mad.exe` SHA-256 `ef1b2f2ecd094e089c1c6bd03a098ff76376178aa4eda74cc5419d66485a781d`; `sourceDirty: false`.
+
+### Corrections
+
+1. **Extraction no longer changes the process working directory.** Windows now
+   writes members through Foundation at validated absolute Unicode destinations;
+   no `_wgetcwd`/`_wchdir` and no directory change in `MADArchiveManager`.
+   Components that escape the root, traverse a symlink, or use drive/UNC forms
+   are refused; hard links and unknown member types fail explicitly; a failure
+   removes only what that extraction created. Relative and absolute source and
+   destination paths work. Tests cover Unicode creation/extraction, relative
+   paths, truncated-archive failure with a preserved sentinel, unchanged CWD,
+   concurrent extractions with continuous relative file activity, and the
+   existing round trips.
+2. **Strict reviewed-generation export.** A supplied generation must be a
+   non-empty string; null/numbers/booleans/arrays/objects and blank strings are
+   refused before path handling. The token is matched to the requested query
+   before any install; an in-memory result is exported as reviewed, a retained
+   result is receipt-verified and installed only after the query identity
+   matches. Wrong-node, unavailable or changed tokens return no data and leave
+   reviewed results/publications untouched. Every file format is staged beside
+   the destination and published only on success, preserving an existing file
+   on failure. Serve tests compare CSV bytes, cover inline and file forms,
+   malformed values, wrong-node, competing changed data, fresh receipt-backed
+   export and a composed leaf.
+3. **Viewer/export identity.** Render and export capture the document handle,
+   query, render epoch, generation, paper and format before awaiting; every
+   post-await path re-checks the identity. Stale renders cannot repaint a newly
+   selected node; stale exports are cancelled explicitly without touching the
+   target. A reviewed generation never takes the refresh-first path. All text
+   formats stage and replace; only successful exports replace the destination.
+   Document refreshes abort their tail after a document switch; replacement is
+   blocked while a refresh/export owns the view model. Save As updates both
+   `FilePath` and `FileName`, so the title and subsequent saves follow the copy.
+   Tests use delayed delegates/hooks, a real-engine stale read, a preserved
+   non-PDF target, reviewed-no-preview no-refresh, and Save As identity.
+4. **Deep recovery roots.** The revision sidecar's full-UUID atomic temp was the
+   longest generated name and could exceed MAX_PATH. A short unique temp keeps
+   the durable sequence writable under deep Unicode roots, with checked wide
+   conversions. A deep-root test writes two checkpoints and sidecars, advances a
+   repeated checkpoint, seeds an abandoned session and cleans up. Interactive
+   WPF then performed two crashes/recoveries and a Save As under a 158-character
+   Unicode recovery root.
+5. **Skips reconciled.** Stage 2.3's 48 = 43 `MADMySQLLiveTests` (no live
+   container) + 5 `MADDataTableFastBenchmarkTests` (requires `MAD_BENCH_ROWS`).
+   Stage 2.3.1's 91 added 29 TDS + 14 PostgreSQL live tests when those
+   containers were stopped; no test or expectation changed. With all three
+   containers and the documented environment, those suites pass 44/44, 29/29
+   and 14/14, restoring the 43 missing executions. The only expected remaining
+   skips are the five optional benchmark tests; the clean build reports exactly those five, with 0 failures.
+6. **Sales order contract.** `amount,id,label` is the compiled column-alias
+   order of the data result/cache/CSV/JSON, while `id,label,amount` is the
+   layout element order of the rendered report. The existing
+   `run-sales-first-report-tests.sh` asserts both; the CLI reference now states
+   the distinction; a future explicit MADQL projection is the place to change a
+   saved leaf's public order, not an export-only reorder.
+7. **Interactive Save As.** Edited and recovered reports were saved to Unicode
+   destinations; the copies reopened, the originals' hashes stayed unchanged,
+   subsequent Ctrl+S wrote the copy, the window title followed the new name,
+   external replacement of the copy refused the save and preserved the external
+   bytes, and the recovery store was empty after close. See the interactive section below.
+
+### Commands
+
+- Clean engine: `pwsh -File Windows/Engine/build.ps1 -SkipToolchain` with the
+  MySQL/TDS/PostgreSQL environment from `docs/project/build/DEVELOPER.md`.
+- WPF: `dotnet test Windows/App/Mad.Designer.Windows.Tests`.
+- Client: `dotnet test Windows/Client/Mad.Client.Tests`.
+- Serve: `MAD_BIN=<mad.exe> python -I CLI/serve-protocol.py`.
+- Live suites: the three `*LiveTests.exe` binaries with the same environment.
+
+### Evidence
+
+- Clean native build: `### BUILD OK — 133 executable(s), 0 failures`; 132 suites, **1,427 tests, 12 needs, 5 skips, 0 failures**; smoke 0 failures.
+- Live suites on the clean build: MySQL 44/44, TDS 29/29, PostgreSQL 14/14.
+- WPF suite: 215 passed, 0 failed; client suite: 25 passed, 0 failed; serve protocol: 279 passed, 0 failed.
+- Affected native suites: archive 10/10 (55 checks), recovery 18/18 (170 checks), headless
+  7/7 with 6 fixture needs.
+- Interactive evidence under
+  `%TEMP%\mad-s23-evidence\stage232\interactive\` (screenshots/logs) and the
+  Stage 2.3.1 evidence for the earlier walkthroughs.
+
+### Limits
+
+- The shortened temp makes the deep-root failure path work; a recovery root
+  whose longest durable path still exceeds 260 characters remains unsupported
+  without a `\\?\` long-path prefix (Foundation reads and Win32 calls would both
+  need it). The tested root is documented above.
+- Display scaling above 100% was not changed (machine-wide setting); the
+  earlier 100% DPI and 1024×700 resize evidence stands as an unverified visual
+  check at higher scaling.
+- The Windows CI job still downloads the pinned protocol-1 engine asset, so its
+  advisory failure is an asset mismatch, not a branch defect; the pin was not
+  changed.
+
+### Interactive acceptance details
+
+- Existing report: a heading edit was saved with Save As to
+  `...\Exports ü 日本\Save As ü 日本.mad`; the copy reopened with the edit, the
+  original hash stayed `a0a3533e…`, a later Ctrl+S changed only the copy, and an
+  external replacement of the copy made Ctrl+S fail with “The document changed
+  on disk…” while leaving the external bytes intact. Closing discarded the
+  working session and left the recovery store empty.
+- Recovered report: an abandoned checkpoint was recovered, its title and
+  content verified, and Save As created `Second Copy ü 日本.mad`. The window
+  title changed to the copy, the source hash stayed unchanged, a subsequent
+  Ctrl+S wrote the copy, and the recovery store was empty after close.
+- Deep recovery: with a 158-character Unicode recovery root (the shape that
+  previously failed at the revision temp), a first checkpoint, real
+  termination, recovery of `Deep Crash One`, a second checkpoint, a second
+  termination, and recovery of `Deep Crash Two` all succeeded. Save As produced
+  `Deep Copy ü 日本.mad`, the window identity followed it, and the deep recovery
+  root was empty after close.
+- Display scaling above 100% was not changed; 100% DPI and the earlier
+  1024×700 resize are the retained visual checks.
+
 ## Linux follow-up
 
 - The shared headless build is green at the product revision: 133/133 ctest and 49/49
