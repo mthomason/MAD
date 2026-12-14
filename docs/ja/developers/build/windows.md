@@ -213,12 +213,22 @@ error:     { "id": <id|null>, "ok": false, "error": { "code": <int>, "message": 
 | `remove-group` | `handle`、`group` | 完全な`query-model` |
 | `validate-sql` | `handle`、`sql` | `tables`、`links`、`predicates`、`groups`（プランのカウント） |
 | `apply-sql` | `handle`、`sql` | `tables`、`links`、`predicates`、`groups` |
-| `refresh` | `handle`、任意の`rows`/`credentials`/`sourceCredentials`および`transport`/`serverName`/`trust`/`ca` | `rowCount`、`elapsed`、`published` |
-| `export` | `handle`、`format`、任意の`path`/`deterministic` | `format` + `data`（エクスポーターのバイト）または`path` + `bytes` |
+| `refresh` | `handle`、任意の`rows`/`credentials`/`sourceCredentials`および`transport`/`serverName`/`trust`/`ca` | `rowCount`、`elapsed`、`published`、`generation`（refresh が保持する結果） |
+| `node-result` | `handle`、任意の`query`、任意の`summary` | `query`、`name`、`rowCount`、`columns`、`rows`、`generation`、`publishedAt`（`summary: true` は `rows` を省略） |
+| `export` | `handle`、`format`、任意の`path`/`query`/`deterministic`/`generation` | `format` + `data`（エクスポーターのバイト）または`path` + `bytes`、さらに`generation`/`publishedAt` |
 | `write` | `handle`、`out`、任意の`reproducible` | `path`、`bytes`——ライブドキュメントをシリアライズ |
+| `document-info` | `handle` | `composed`、`rootQuery`、`queries`、`dirty`、`sessionResult`、`resultStale`、`recovery` |
+| `recovery-list` | 任意の`path` | `sessions`——`session`、`name`、`untitled`、`sourcePath`、`revision`、`sequence`、`dirty`、`updatedAt`、`bytes`、`checkpoint`、`live` |
+| `recovery-checkpoint` | `handle` | `session`、`revision`、`sequence`、`bytes`、`checkpoint`。または`unchanged: true` |
+| `recovery-recover` | `session` | `session`、`name`、`sourcePath`、`checkpoint`、`revision`、`bytes` |
+| `recovery-discard` | `session`、任意の`handle` | `discarded`、`session` |
+| `recovery-adopt` | `handle`、`session` | `session`（新しい作業セッション）、`recoveredFrom`、`sourcePath`、`checkpoint`、`revision`、`sequence`、`dirty` |
+| `recovery-close` | `handle`（`recovery-discard`の別名） | `discarded`、`session` |
 | `shutdown` | — | `{}`、その後プロセスは0で終了 |
 
 更新は作業定義を決して保存しません。未保存の編集があるセッション、`rows`で上限を設定した更新、またはセッション限りのエンドポイントやトランスポートの上書きで開かれたセッションは、行を専用のセッションキャッシュにステージングし、`published: false`を報告します。保存済みドキュメントの世代は変更されません。`rows`の上限はその1回の更新にのみ適用されます。上書きのないクリーンな定義だけが公開します。`write`が明示的な保存です。ディスク上で別のプロセスが変更したファイルの上書きを拒否し、変更のない保存はアーカイブを書き直さずに報告し、名前を付けて保存ではセッションを新しいファイルへ移動します。任意のトランスポートフィールドはこのセッションのポリシーを名指します。供給されない場合、ドライバーの文書化された既定値（prefer）が適用されます。
+
+**作業セッションとリカバリ。** `document-info` は WPF シェルが表示する作業状態を報告します。`dirty`（未保存のストア変更）、`sessionResult`（利用可能な行が公開ではなくプレビュー由来）、`resultStale`（利用可能な結果が現在の定義より古い）、`recovery`（`session`、`revision`、`sequence`、`recoveredFrom`、`checkpoint`、`bytes`、およびチェックポイント失敗時の `error`）です。リカバリセッションは、保存済みドキュメントではなく編集セッションが所有する永続アプリケーションストレージです。`recovery-list` は完了したチェックポイントのみを返し、別プロセスの最近のリースまたはこのプロセス自身のセッションでは `live` が true になります。`recovery-checkpoint` は完全なアトミックチェックポイントを書き込み、保存済みファイルには触れません。`recovery-recover` はセッションを読み取り可能なチェックポイントパスに解決します。`recovery-adopt` は開いたチェックポイントから別の作業セッションを作成し、`session` として、元のソースを `recoveredFrom` として報告し、エンジンの作業定義を未保存としてマークするため、ポーリングでクリーンと報告されることはありません。元のセッションは、シードされた作業チェックポイントが永続化されるまで保持されます。`recovery-discard` とその別名 `recovery-close` はセッションディレクトリを削除します。破棄と要求は直列化され、破棄されたセッションを採用することはできません。`recovery-discard` は未知のセッションを拒否します。保存は、置き換えられる作業セッションを退役させ、新しいファイルでクリーンなセッションを開始します。`MAD_RECOVERY_DIR` はテストと埋め込み用にストアを分離します。
 
 接続メソッド（`create`、`test-connection`、`connection`、`apply-connection`）は`driver`トークン——`sqlite3` | `mysql` | `sqlserver` | `postgres`——とドライバ固有フィールドを取ります。SQLiteは`file`を、サーバードライバは`host`/`port`/`database`（SQL Serverは任意の`server`インスタンスも）を取り、加えて既存の`credentials`（`user:password`）文字列を取ります。それらはエンジンの`createDocumentAtURL:`、`MADDatabase`（connect/getTables/close）、`applyDatabaseConnection:`を再利用します——Macの接続ウィンドウが呼ぶのと同じ呼び出しです。
 
@@ -288,7 +298,7 @@ dotnet run --project .\Windows\App\Mad.Designer.Windows\Mad.Designer.Windows.csp
 
 **スモークテスト。** `Windows/App/Mad.Designer.Windows.Tests/SmokeTests.cs`は`MADMacSmokeTest.m`のビューモデル／サービスレベルの対応物で、ピクセルテストではありません。
 
-1. **London。** `CLI/Fixtures/London.portable.mad`を開き、76行（5ページ）をリフレッシュし、Viewer自身のパスを通じてHTML Page、HTML Flow、CSV、JSON Data、JSON Full Report、Plain Textをエクスポートします。各ファイルのバイト数とSHA-256は`Linux/README.md`のMac/Linuxピン（`html` `285541ed…`、`html-flow` `0565204a…`、`csv` `773f6215…`、`json` `569c6ee2…`、`json-report` `9d01d0da…`、`text` `7dcee96c…`）に対してアサートされます。
+1. **London。** `CLI/Fixtures/London.portable.mad`を開き、76行（5ページ）をリフレッシュし、Viewer自身のパスを通じてHTML Page、HTML Flow、CSV、JSON Data、JSON Full Report、Plain Textをエクスポートします。各ファイルのバイト数とSHA-256は`Linux/README.md`のMac/Linuxピン（`html` `02162afe…`、`html-flow` `6fb696dc…`、`csv` `773f6215…`、`json` `569c6ee2…`、`json-report` `7f00e0f2…`、`text` `7dcee96c…`）に対してアサートされます。
 2. **新しいドキュメント。** `chinook.sqlite3`から`.mad`を作成し、MacのSQLステートメント（`SELECT Customer.FirstName, Customer.LastName, Customer.City FROM Customer WHERE Customer.Country = 'United Kingdom';`）を適用し、静的ラベル、`LastName`にバインドされたデータフィールド、レポートスコープのCOUNT集計を追加し、リフレッシュし、利用可能なすべてのフォーマットをエクスポートしてJSON行数とHTMLページ数をチェックします。
 
 Viewerは両方のテストでエンジンのパスエクスポートを通じてPDFをエクスポートし、スモークテストはテキストとして読むのではなく`%PDF-`シグネチャをチェックします。スイートはアプリの他のテストとともにヘッドレスで実行されます。`Windows/README.md`を参照してください。

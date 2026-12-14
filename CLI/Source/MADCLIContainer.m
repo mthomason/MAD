@@ -20,8 +20,6 @@ static NSString * const MADCLIStoreName			= @"analyitics";	// misspelled on disk
 static NSString * const MADCLIPortableStoreName	= @"store.sqlite";	// MAD_DocumentStore's name for it
 static NSString * const MADCLIAdditionalContent	= @"AdditionalContent";
 
-static const char MADCLIMagic[8] = { 'M', 'A', 'D', 'F', 'I', 'L', 'E', '\0' };
-
 static NSError *MADCLIContainerError(NSInteger code, NSString *message) {
 	return [NSError errorWithDomain: @"MADCLI" code: code
 						   userInfo: @{ NSLocalizedDescriptionKey: message }];
@@ -56,7 +54,6 @@ NSString *MADCLISQLiteVersionString(uint32_t versionNumber) {
 @property (nonatomic) MADCLIFormatVersion formatVersion;
 @property (nonatomic) uint32_t formatFlags;
 @property (nonatomic, copy) NSDictionary *meta;
-@property (nonatomic, copy) NSURL *strippedURL;	// the headerless copy, for a v1 document
 @end
 
 @implementation MADCLIContainer
@@ -64,9 +61,6 @@ NSString *MADCLISQLiteVersionString(uint32_t versionNumber) {
 - (void)discard {
 	if (self.gutsURL) {
 		[[NSFileManager defaultManager] removeItemAtURL: self.gutsURL error: NULL];
-	}
-	if (self.strippedURL) {
-		[[NSFileManager defaultManager] removeItemAtURL: self.strippedURL error: NULL];
 	}
 }
 
@@ -80,10 +74,15 @@ NSString *MADCLISQLiteVersionString(uint32_t versionNumber) {
 		return nil;
 	}
 
-	NSData *header = [NSData dataWithContentsOfURL: url
-										   options: NSDataReadingMappedIfSafe
-											 error: error];
-	if (header.length < 16) {
+	NSError *headerError = nil;
+	NSData *header = MADFileFormatReadHeaderAtURL(url, &headerError);
+	if (header == nil) {
+		if (error) *error = MADCLIContainerError(MADCLIExitBadDocument,
+												 headerError.localizedDescription ?:
+												 [NSString stringWithFormat: @"No such document: %@", url.path]);
+		return nil;
+	}
+	if (header.length < MADFileFormatHeaderLength) {
 		if (error) *error = MADCLIContainerError(MADCLIExitBadDocument,
 												 [NSString stringWithFormat: @"%@ is too short to be a .mad document.", url.lastPathComponent]);
 		return nil;
@@ -93,7 +92,7 @@ NSString *MADCLISQLiteVersionString(uint32_t versionNumber) {
 	container.archiveURL = url;
 
 	const uint8_t *bytes = header.bytes;
-	if (memcmp(bytes, MADCLIMagic, sizeof(MADCLIMagic)) == 0) {
+	if (memcmp(bytes, MADFileFormatMagic, 8) == 0) {
 		NSError *formatError = nil;
 		if (!MADFileFormatHeaderIsSupported(bytes, header.length, &formatError)) {
 			if (error) *error = MADCLIContainerError(MADCLIExitBadDocument,
@@ -115,24 +114,15 @@ NSString *MADCLISQLiteVersionString(uint32_t versionNumber) {
 	NSURL *temporaryDirectory = [NSURL fileURLWithPath: NSTemporaryDirectory() isDirectory: YES];
 	container.gutsURL = [temporaryDirectory URLByAppendingPathComponent: gutsName isDirectory: YES];
 
-	NSURL *archiveToUnpack = url;
-	if (container.formatVersion != MADCLIFormatVersion0) {
-		// A header is 16 bytes the archiver does not know about, so hand it a copy
-		// with the header taken off rather than teaching libarchive to seek.
-		NSData *stream = [header subdataWithRange: NSMakeRange(16, header.length - 16)];
-		container.strippedURL = [temporaryDirectory URLByAppendingPathComponent:
-								 [gutsName stringByAppendingPathExtension: @"tar.bz2"]];
-		if (![stream writeToURL: container.strippedURL options: NSDataWritingAtomic error: error]) {
-			return nil;
-		}
-		archiveToUnpack = container.strippedURL;
-	}
-
 	MADArchiveManager *manager = [[MADArchiveManager alloc] initWithFileWrapperURL: container.gutsURL
-																	   archiveURL: archiveToUnpack];
-	if (![manager unarchive]) {
+																	   archiveURL: url];
+	NSError *unarchiveError = nil;
+	if (![manager unarchiveWithError: &unarchiveError]) {
 		if (error) *error = MADCLIContainerError(MADCLIExitBadDocument,
-												 [NSString stringWithFormat: @"Could not unpack %@.", url.lastPathComponent]);
+												 [NSString stringWithFormat: @"Could not unpack %@%@",
+												  url.lastPathComponent,
+												  unarchiveError.localizedDescription.length > 0
+												  ? [@": " stringByAppendingString: unarchiveError.localizedDescription] : @"."]);
 		[container discard];
 		return nil;
 	}

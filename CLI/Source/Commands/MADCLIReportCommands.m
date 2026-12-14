@@ -19,6 +19,8 @@
 #import "MADCLIDocument.h"
 #import "MADCLIContainer.h"
 #import "MADCLI.h"
+#import "MADCLILabelsCommands.h"
+#import "MADCLIAuthoringSupport.h"
 
 #import <MADAPI/MADDatabaseConnection.h>
 #import <MAD/MADDocumentDataProtocol.h>
@@ -42,6 +44,7 @@
 #import <MAD/RptqQuery+Extras.h>
 #import <MAD/RptqQueryField.h>
 #import <MAD/RptqQueryTable.h>
+#import <MAD/RptqQueryTable+Extras.h>
 #import <MAD/RptqQueryGroup.h>
 #import <MAD/RptqDocumentSection.h>
 #import <MAD/RptqDocumentSectionRows.h>
@@ -65,6 +68,11 @@
 #include <limits.h>
 #include <math.h>
 #include <stdlib.h>
+#include <errno.h>
+#include <string.h>
+#if defined(_WIN32)
+#include <windows.h>
+#endif
 
 NS_ASSUME_NONNULL_BEGIN
 
@@ -1038,6 +1046,10 @@ static MADCLICommandError *MADCLIRefreshError(NSError * _Nullable error,
 			typed.reason = @"transport";
 			if (unsupported) typed.code = @"E_UNSUPPORTED";
 		}
+		if ([error.userInfo[@"code"] isKindOfClass: [NSString class]]) {
+			typed.code = error.userInfo[@"code"];
+			if ([typed.code isEqualToString: @"E_UNREPRESENTABLE"]) typed.reason = @"non_finite";
+		}
 		if (typed.sourceName.length == 0 && sources.leaves.count == 1) {
 			RptqQuery *leaf = sources.leaves.firstObject;
 			NSString *name = sources.nameForQuery[@(leaf.identifier)] ?: leaf.name;
@@ -1156,14 +1168,46 @@ static NSString *MADCLIEndpointSummary(MADEndpointDescriptor * _Nullable endpoin
 
 #pragma mark - Result construction
 
+static NSDictionary<NSString *, NSNumber *> *MADCLIDecimalScalesForDocument(id <MADDocumentDataProtocol> document) {
+	NSMutableDictionary<NSString *, NSNumber *> *scales = [NSMutableDictionary dictionary];
+	RptqDocument *model = document.activeDocumentModel;
+	if (model == nil) return scales;
+	NSMutableArray<RptqQuery *> *queries = [NSMutableArray array];
+	NSMutableSet<NSNumber *> *seen = [NSMutableSet set];
+	for (RptqDatabase *database in model.hasDatabaseSchemas) {
+		for (RptqQuery *query in database.hasQueries) {
+			if ([seen containsObject: @(query.identifier)]) continue;
+			[seen addObject: @(query.identifier)];
+			[queries addObject: query];
+		}
+	}
+	if (model.rootQuery != nil && ![seen containsObject: @(model.rootQuery.identifier)]) [queries addObject: model.rootQuery];
+	for (RptqQuery *query in queries) {
+		for (RptqQueryTable *table in query.hasQueryTables) {
+			NSString *alias = [table queryAlias];
+			for (RptqQueryField *field in table.hasQueryFields) {
+				if (field.databaseSchemaField.decimals <= 0) continue;
+				NSNumber *scale = @(field.databaseSchemaField.decimals);
+				if (field.outputKey.length > 0) scales[field.outputKey] = scale;
+				scales[[NSString stringWithFormat: @"\"%@\".\"%@\"", alias,
+						field.databaseSchemaField.name ?: @""]] = scale;
+			}
+		}
+	}
+	return scales;
+}
+
 static MADQueryResult *MADCLIResultFromSource(MADReportExportSource *source) {
 	NSMutableArray<MADQueryColumn *> *columns =
 		[NSMutableArray arrayWithCapacity: source.columnKeys.count];
+	NSDictionary<NSString *, NSNumber *> *scales = MADCLIDecimalScalesForDocument(source.document);
 	for (NSString *key in source.columnKeys) {
 		MADQueryValueKind kind = MADQueryValueKindForTypeName([source columnType: key]);
+		int16_t scale = kind == MADQueryValueKindNumber ? scales[key].shortValue : 0;
 		[columns addObject: [[MADQueryColumn alloc] initWithKey: key
 														 name: [source columnName: key]
-														 kind: kind]];
+														 kind: kind
+														scale: scale]];
 	}
 
 	NSMutableArray<NSArray *> *rows = [NSMutableArray array];
@@ -1173,7 +1217,7 @@ static MADQueryResult *MADCLIResultFromSource(MADReportExportSource *source) {
 		NSMutableArray *values = [NSMutableArray arrayWithCapacity: columns.count];
 		for (MADQueryColumn *column in columns) {
 			id value = row[column.key];
-			[values addObject: value ?: [NSNull null]];
+			[values addObject: [column machineValueForValue: value] ?: [NSNull null]];
 		}
 		[rows addObject: values];
 	}
@@ -2182,7 +2226,9 @@ static MADCLIOutcome *MADCLIRefreshCommand(MADCLIContext *context, NSError **err
 	};
 	MADDataResult *reported = sessionExecution ? available : selectedResult;
 	body[@"available"] = reported != nil ? MADCLIGenerationObject(reported) : [NSNull null];
-	BOOL published = !sessionExecution && MADCLIDocumentSupportsGenerationReceipts(document);
+	// `published` describes this attempt, not the definition's eligibility: a
+	// failed refresh reported a publication it did not make.
+	BOOL published = succeeded && !sessionExecution && MADCLIDocumentSupportsGenerationReceipts(document);
 	body[@"published"] = published ? @YES : @NO;
 
 	if (succeeded) {
@@ -2461,6 +2507,13 @@ static MADCLIOutcome *MADCLIResultCommand(MADCLIContext *context, NSError **erro
 																			@"The destination '%@' already exists.", resolvedOut]
 																	phase: @"output"]];
 			}
+			NSError *directoryError = nil;
+			if (![[NSFileManager defaultManager] createDirectoryAtURL: [NSURL fileURLWithPath: resolvedOut].URLByDeletingLastPathComponent
+										 withIntermediateDirectories: YES
+														  attributes: nil
+															   error: &directoryError]) {
+				return MADCLIOutcomeForFailure(directoryError, @"E_OUTPUT", @"output");
+			}
 			NSData *data = MADCLIJSONData(summaryObject, error);
 			if (data == nil) return MADCLIOutcomeForFailure(error ? *error : nil, @"E_OUTPUT", @"output");
 			if (![data writeToFile: resolvedOut options: NSDataWritingAtomic error: error]) {
@@ -2543,6 +2596,58 @@ static MADCLIOutcome *MADCLIResultCommand(MADCLIContext *context, NSError **erro
 
 #pragma mark - export and write
 
+#if defined(_WIN32)
+static wchar_t *MADCLICopyWideExportPath(NSString *path) {
+	const char *utf8 = path.UTF8String;
+	if (utf8 == NULL) return NULL;
+	int length = MultiByteToWideChar(CP_UTF8, 0, utf8, -1, NULL, 0);
+	if (length <= 0) return NULL;
+	wchar_t *wide = calloc((size_t)length, sizeof(wchar_t));
+	if (wide == NULL) return NULL;
+	if (MultiByteToWideChar(CP_UTF8, 0, utf8, -1, wide, length) <= 0) {
+		free(wide);
+		return NULL;
+	}
+	return wide;
+}
+#endif
+
+/// Replaces the destination with the completed export without ever exposing a
+/// partially written file.  On failure the previous destination is untouched.
+static BOOL MADCLIReplaceExportFile(NSURL *stagedURL, NSURL *destinationURL, NSError **error) {
+	if (stagedURL == nil || destinationURL == nil) {
+		if (error) *error = [NSError errorWithDomain: MADCLIOutputErrorDomain code: MADCLIOutputErrorWrite
+											 userInfo: @{ NSLocalizedDescriptionKey: @"The export staging path is missing." }];
+		return NO;
+	}
+#if defined(_WIN32)
+	wchar_t *staged = MADCLICopyWideExportPath(stagedURL.path);
+	wchar_t *destination = MADCLICopyWideExportPath(destinationURL.path);
+	BOOL replaced = staged != NULL && destination != NULL &&
+		MoveFileExW(staged, destination, MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH) != 0;
+	DWORD code = replaced ? 0 : GetLastError();
+	free(staged);
+	free(destination);
+	if (!replaced) {
+		if (error) *error = [NSError errorWithDomain: MADCLIOutputErrorDomain code: MADCLIOutputErrorWrite
+											 userInfo: @{ NSLocalizedDescriptionKey:
+			[NSString stringWithFormat: @"The export could not replace '%@' (Windows error %lu).",
+				destinationURL.path, (unsigned long)code] }];
+		return NO;
+	}
+	return YES;
+#else
+	if (rename(stagedURL.path.fileSystemRepresentation, destinationURL.path.fileSystemRepresentation) != 0) {
+		if (error) *error = [NSError errorWithDomain: MADCLIOutputErrorDomain code: MADCLIOutputErrorWrite
+											 userInfo: @{ NSLocalizedDescriptionKey:
+			[NSString stringWithFormat: @"The export could not replace '%@': %s.",
+				destinationURL.path, strerror(errno)] }];
+		return NO;
+	}
+	return YES;
+#endif
+}
+
 /// Everything that can be known to fail before a live refresh is checked here:
 /// the destination is not the document, not a hard link to it, and its parent
 /// directory exists and accepts a file.  A failed export must not leave a new
@@ -2601,6 +2706,31 @@ static MADCLIOutcome *MADCLIExportCommand(MADCLIContext *context, NSError **erro
 
 	RptqQuery *node = MADCLIResolveQuerySelection(context, model, &failure);
 	if (node == nil) return failure;
+
+	// Presentation options are validated before a live refresh or credential
+	// acquisition so a request that cannot be rendered never touches a source.
+	NSString *labelsPath = [context.options stringForOptionNamed: @"labels"];
+	NSString *reportLocale = [context.options stringForOptionNamed: @"report-locale"];
+	NSString *timeZone = [context.options stringForOptionNamed: @"time-zone"];
+	if (timeZone.length > 0 && ![timeZone isEqualToString: @"UTC"] && ![timeZone isEqualToString: @"Etc/UTC"]) {
+		return MADCLIUsageFailure(@"This build applies only UTC as --time-zone for report data.");
+	}
+	NSDictionary *labelCatalog = nil;
+	if (labelsPath.length > 0) {
+		NSError *labelError = nil;
+		labelCatalog = MADCLIStrictJSONObjectFromFile([context resolvePath: labelsPath], &labelError);
+		if (labelCatalog == nil) return MADCLIOutcomeForFailure(labelError, @"E_INPUT", @"labels");
+		if (reportLocale.length > 0 && ![labelCatalog[@"reportLocale"] isEqual: reportLocale]) {
+			return MADCLIUsageFailure([NSString stringWithFormat:
+				@"The label catalog targets '%@', not --report-locale '%@'.",
+				labelCatalog[@"reportLocale"] ?: @"?", reportLocale]);
+		}
+		if (!MADCLIApplyLabelCatalog(document, labelCatalog, &labelError)) {
+			return MADCLIOutcomeForFailure(labelError, @"E_LAYOUT", @"labels");
+		}
+	} else if (reportLocale.length > 0) {
+		return MADCLIUsageFailure(@"--report-locale needs --labels FILE; the report has no translated text otherwise.");
+	}
 
 	BOOL cached = [context.options hasOptionNamed: @"cached"];
 	BOOL hasGeneration = [context.options hasOptionNamed: @"generation"];
@@ -2670,6 +2800,16 @@ static MADCLIOutcome *MADCLIExportCommand(MADCLIContext *context, NSError **erro
 		}
 	}
 
+	// Report presentation was validated and applied to the working store before
+	// any live access; reapply after the result is ready in case the refresh
+	// rebuilt the model.  It is never saved.
+	if (labelCatalog != nil) {
+		NSError *labelError = nil;
+		if (!MADCLIApplyLabelCatalog(document, labelCatalog, &labelError)) {
+			return MADCLIOutcomeForFailure(labelError, @"E_LAYOUT", @"labels");
+		}
+	}
+
 	if (outURL != nil) {
 		NSError *directoryError = nil;
 		if (![[NSFileManager defaultManager] createDirectoryAtURL: [outURL URLByDeletingLastPathComponent]
@@ -2683,6 +2823,13 @@ static MADCLIOutcome *MADCLIExportCommand(MADCLIContext *context, NSError **erro
 	id <MADReportExporting> exporter = [[(Class)exporterClass alloc] init];
 	MADReportExportOptions options = [context.options hasOptionNamed: @"deterministic"]
 		? MADReportExportOptionsDeterministic : MADReportExportOptionsNone;
+	NSURL *stagedURL = nil;
+	NSURL *deliveryURL = outURL;
+	if (outURL != nil) {
+		stagedURL = [[outURL URLByDeletingLastPathComponent] URLByAppendingPathComponent:
+			[NSString stringWithFormat: @".mad-export-%@.part", NSUUID.UUID.UUIDString]];
+		deliveryURL = stagedURL;
+	}
 	RptqQuery *exportQuery = [node isLayoutRootInDocument: model] ? nil : node;
 	NSString *publishedGeneration =
 		node && ![node isLayoutRootInDocument: model]
@@ -2697,11 +2844,21 @@ static MADCLIOutcome *MADCLIExportCommand(MADCLIContext *context, NSError **erro
 		[exporter respondsToSelector: @selector(exportDocument:query:toURL:options:error:)]) {
 		exported = [exporter exportDocument: document
 									  query: exportQuery
-									  toURL: outURL
+									  toURL: deliveryURL
 									options: options
 									  error: &exportError];
 	} else {
-		exported = [exporter exportDocument: document toURL: outURL options: options error: &exportError];
+		exported = [exporter exportDocument: document toURL: deliveryURL options: options error: &exportError];
+	}
+	if (exported && stagedURL != nil) {
+		NSError *publishError = nil;
+		if (!MADCLIReplaceExportFile(stagedURL, outURL, &publishError)) {
+			[[NSFileManager defaultManager] removeItemAtURL: stagedURL error: NULL];
+			exported = NO;
+			exportError = publishError;
+		}
+	} else if (!exported && stagedURL != nil) {
+		[[NSFileManager defaultManager] removeItemAtURL: stagedURL error: NULL];
 	}
 	if (!exported) {
 		// A live refresh may already have committed.  Keep the generation in the
@@ -2939,6 +3096,9 @@ void MADCLIRegisterReportCommands(MADCLICommandRegistry *registry) {
 	[exportOptions addObject: [MADCLIOptionSpec flag: @"no-clobber" summary: @"Fail if --out already exists"]];
 	[exportOptions addObject: [MADCLIOptionSpec value: @"generation" summary: @"Render one retained generation by token"]];
 	[exportOptions addObject: [MADCLIOptionSpec value: @"max-age-seconds" summary: @"Reject a generation older than N seconds"]];
+	[exportOptions addObject: [MADCLIOptionSpec value: @"report-locale" summary: @"The report language for an approved label catalog"]];
+	[exportOptions addObject: [MADCLIOptionSpec value: @"labels" summary: @"A checked label catalog applied at render time"]];
+	[exportOptions addObject: [MADCLIOptionSpec value: @"time-zone" summary: @"The presentation time zone (UTC only in this build)"]];
 	[exportOptions addObjectsFromArray: MADCLISelectionOptions()];
 	[exportOptions addObject: [MADCLIOptionSpec value: @"source" summary: @"Name the source whose endpoint this export overrides"]];
 	[exportOptions addObject: [MADCLIOptionSpec value: @"host" summary: @"Connect to this host for this export only"]];

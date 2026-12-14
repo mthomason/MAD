@@ -184,6 +184,7 @@ assemble_app_bundle() {
 		-I "${REPO_ROOT}/CLI/Source/Commands" \
 		-I "${REPO_ROOT}/CLI/Source/Output" \
 		-I "${REPO_ROOT}/CLI/Source/Credentials" \
+		-I "${REPO_ROOT}/CLI/Source/Authoring" \
 		-I "${REPO_ROOT}/MAD/Source" \
 		-I "${REPO_ROOT}/MAD/Source/MADQL" \
 		-I "${REPO_ROOT}/MADDesigner/Source" \
@@ -316,6 +317,7 @@ assemble_cli() {
 		-I "${REPO_ROOT}/CLI/Source/Commands" \
 		-I "${REPO_ROOT}/CLI/Source/Output" \
 		-I "${REPO_ROOT}/CLI/Source/Credentials" \
+		-I "${REPO_ROOT}/CLI/Source/Authoring" \
 		-I "${REPO_ROOT}/MAD/Source" \
 		-I "${REPO_ROOT}/MAD/Source/MADQL" \
 		-I "${REPO_ROOT}/MADDesigner/Source" \

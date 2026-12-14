@@ -85,6 +85,64 @@ public sealed class ProtocolParsingTests
         Assert.Equal("mysql:127.0.0.1:3306/db", leaf.ToSpec().CredentialKey);
     }
 
+    [Fact]
+    public void DocumentInfo_ReadsDirtyPreviewAndRecoveryState()
+    {
+        string json = """
+            {
+              "composed": false,
+              "rootQuery": 1,
+              "queries": [ { "id": 1, "name": "Result", "isRoot": true } ],
+              "dirty": true,
+              "sessionResult": 1,
+              "resultStale": true,
+              "recovery": {
+                "session": "3B0D1A52-0000-0000-0000-000000000001",
+                "revision": 4,
+                "sequence": 2,
+                "checkpoint": "/tmp/recovery/3B0D1A52/checkpoint-4.mad",
+                "bytes": 16261,
+                "recoveredFrom": "0A1B2C3D-0000-0000-0000-000000000009",
+                "error": null
+              }
+            }
+            """;
+
+        using JsonDocument document = JsonDocument.Parse(json);
+        DocumentInfo info = DocumentInfo.Parse(document.RootElement);
+
+        Assert.True(info.Dirty);
+        Assert.True(info.SessionResult);
+        Assert.True(info.ResultStale);
+        Assert.NotNull(info.Recovery);
+        Assert.Equal("3B0D1A52-0000-0000-0000-000000000001", info.Recovery!.Session);
+        Assert.Equal(4, info.Recovery.Revision);
+        Assert.Equal(16261, info.Recovery.Bytes);
+        Assert.Equal("0A1B2C3D-0000-0000-0000-000000000009", info.Recovery.RecoveredFrom);
+        Assert.Null(info.Recovery.Error);
+    }
+
+    [Fact]
+    public void DocumentInfo_WithNoRecoveryObjectReportsNoSession()
+    {
+        string json = """
+            {
+              "composed": false,
+              "rootQuery": 1,
+              "queries": [ { "id": 1, "name": "Result", "isRoot": true } ],
+              "dirty": false
+            }
+            """;
+
+        using JsonDocument document = JsonDocument.Parse(json);
+        DocumentInfo info = DocumentInfo.Parse(document.RootElement);
+
+        Assert.False(info.Dirty);
+        Assert.False(info.SessionResult);
+        Assert.False(info.ResultStale);
+        Assert.Null(info.Recovery);
+    }
+
     [Theory]
     [InlineData("true", true)]
     [InlineData("1", true)]
@@ -101,5 +159,27 @@ public sealed class ProtocolParsingTests
 
         using JsonDocument document = JsonDocument.Parse(json);
         Assert.Equal(expected, DocumentInfo.Parse(document.RootElement).Queries[0].IsRoot);
+    }
+
+    [Fact]
+    public void NodeResult_ReadsTheGenerationAndPublicationTime()
+    {
+        string json = """
+            {
+              "query": 1,
+              "name": "Result",
+              "rowCount": 4,
+              "columns": [ { "key": "s.id", "name": "id", "table": "s", "type": "Integer" } ],
+              "rows": [],
+              "generation": "82B760F2-080E-FE0E-5AB3-A6B23B26A315",
+              "publishedAt": "2026-12-13T22:58:40Z"
+            }
+            """;
+
+        using JsonDocument document = JsonDocument.Parse(json);
+        NodeResult result = NodeResult.Parse(document.RootElement);
+
+        Assert.Equal("82B760F2-080E-FE0E-5AB3-A6B23B26A315", result.Generation);
+        Assert.Equal("2026-12-13T22:58:40Z", result.PublishedAt);
     }
 }

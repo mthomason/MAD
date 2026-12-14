@@ -451,7 +451,10 @@ static void testTheJSONReportAddsTheRenderedReport(void) {
 	// The render side's bytes are the Mac's, like text/csv/json: the money in the
 	// report is formatted from the document's own locale and precision, not the
 	// machine's, so the same document writes the same report here (docs/project/registers/BUGS.md).
-	MAD_PASS_EQUAL(@(MADExporterChecksum(data)), @(0x499761E44D3BDD39ULL),
+	// The London fixture repeats its inner InvoiceLine.InvoiceId key across
+	// Album.Title boundaries, so the fixed group walk emits the inner footer for
+	// each parent transition.
+	MAD_PASS_EQUAL(@(MADExporterChecksum(data)), @(0xB42CCC8DD90086C3ULL),
 				   "the report member's bytes are the ones the Mac writes");
 }
 
@@ -477,7 +480,7 @@ static void testTheHTMExportIsAFacsimileOfThePages(void) {
 	MAD_PASS([html rangeOfString: @"white-space: pre; overflow: hidden; text-overflow: ellipsis"].location != NSNotFound,
 			 "one line, clipped with an ellipsis: the renderer's own line-break rule");
 	MAD_PASS([html hasSuffix: @"</body>\n</html>\n"], "and it closes");
-	MAD_PASS_EQUAL(@(MADExporterChecksum(data)), @(0xC3B163A710CA3B6FULL),
+	MAD_PASS_EQUAL(@(MADExporterChecksum(data)), @(0x18BF1ACFE8579AB7ULL),
 				   "the facsimile's bytes are the ones the Mac writes");
 }
 
@@ -502,7 +505,7 @@ static void testTheHTMLFlowExportIsTheSectionsAndRows(void) {
 	MAD_PASS([html rangeOfString: @".s1 { font-family:"].location != NSNotFound, "the styles are a class table");
 	MAD_PASS([html rangeOfString: @"<section data-type=\"GroupFooter\" data-group-level=\"0\" data-visible=\"false\">"].location != NSNotFound,
 			 "an invisible section is named and left empty");
-	MAD_PASS_EQUAL(@(MADExporterChecksum(data)), @(0x6310CBA068B4934FULL),
+	MAD_PASS_EQUAL(@(MADExporterChecksum(data)), @(0xB1BE92B1994C19F1ULL),
 				   "the reflowable file's bytes are the ones the Mac writes");
 }
 

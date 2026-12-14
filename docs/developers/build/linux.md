@@ -480,8 +480,9 @@ non-composing leaf's** connection (`driver`, `file` or `host`/`port`/`database`
 [/`server`], `requiresCredentials`, `usernameHint`, `connectionString`); a Linux
 script, `mad-action` client or other headless caller reads that and supplies the
 passwords itself. The macOS and Windows apps are the prompters; the headless image
-ships neither a prompt nor Apple's Keychain, so one-use stdin, a service map or an
-explicit credential map is the only credential mode there. `Linux/verify-cli.sh --live` refreshes the cross-database sample through
+ships neither a prompt nor Apple's Keychain. Credentials there come from the optional
+session Secret Service provider (Linux built with `libsecret-1` and a provider
+present), one-use stdin, a service map or an explicit credential map. `Linux/verify-cli.sh --live` refreshes the cross-database sample through
 `mad serve` when the three containers are reachable and the sample passwords are in
 `MAD_MYSQL_SAMPLE_PASSWORD`, `MAD_PG_SAMPLE_PASSWORD` and
 `MAD_TDS_SAMPLE_PASSWORD`; otherwise that check prints SKIP.
@@ -675,12 +676,20 @@ the `credentials` family, and the discovery commands (`help`, `version --json`,
 `locales list`). `mad run` needs no document: a bindings file supplies the
 non-secret endpoints and a MADQL program supplies the query.
 
-The headless credential story is the service map and one-use input; the image has
-no native user store, so `--store user` reports `libsecret_absent`. A service map
-(`--credential-map` plus `--credential-dir`, or a systemd
+The Linux credential adapter is compiled when `libsecret-1` is found
+(`-DMAD_WITH_LIBSECRET=OFF` builds the no-libsecret shape and reports
+`libsecret_absent`). It probes `org.freedesktop.secrets` on the session bus without
+auto-starting a provider and bounds every operation with a deadline; non-interactive
+reads never unlock a locked collection and report stable reasons (`no_session_bus`,
+`provider_absent`, `store_locked`, `access_denied`, `cancelled`, `timeout`,
+`ambiguous_item`). The runtime image carries `libsecret-1-0` but no desktop keyring
+daemon. A service map (`--credential-map` plus `--credential-dir`, or a systemd
 `CREDENTIALS_DIRECTORY`) reads operator-provisioned secret envelopes, and
 `--credentials-stdin`/`--password-stdin` with `--expect-endpoint` supplies a
-one-use credential. `Linux/verify-cli.sh` runs the Stage 1 process suite
+one-use credential without a session bus. `CLI/Tests/run-secret-service-tests.sh`
+drives the provider in a private D-Bus session with a disposable gnome-keyring
+collection; `CLI/Tests/run-credential-offline-tests.sh` covers the no-bus paths.
+`Linux/verify-cli.sh` runs the Stage 1 process suite
 (`CLI/Tests/run-cli-tests.sh`) against the installed `mad`, with
 `MAD_CLI_MESSAGES` set to the installed catalog, after its existing digest,
 writer and exit-code checks.

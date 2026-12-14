@@ -12,15 +12,41 @@
 #import <Foundation/NSObject.h>
 
 @class NSURL;
+@class NSError;
+@class NSString;
+
+/// Errors raised by container reading and writing.  Container version and
+/// required-capability refusals use MADFileFormatErrorDomain.
+extern NSString * const MADArchiveErrorDomain;
+
+typedef NS_ENUM(NSInteger, MADArchiveError) {
+	MADArchiveErrorInvalidInput = 1,
+	MADArchiveErrorUnreadable = 2,
+	MADArchiveErrorInvalidArchive = 3,
+	MADArchiveErrorUnsupportedContent = 4,
+	MADArchiveErrorWriteFailed = 5,
+};
 
 @interface MADArchiveManager : NSObject
 
 - (instancetype)initWithFileWrapperURL:(NSURL *)fileWrapper archiveURL:(NSURL *)archive;
 - (BOOL)archive:(BOOL)overwrite;
+
+/// Like -archive:, but reports why the document could not be written.  A failed
+/// save leaves the previous archive byte-for-byte intact.
+- (BOOL)archive:(BOOL)overwrite error:(NSError * __autoreleasing *)error;
 - (BOOL)unarchive;
 
 /// Like -unarchive, but an unsupported container version fills `error` with the
 /// upgrade message instead of looking like an unreadable archive.
+///
+/// Extraction stages into a private sibling directory and installs it by moving
+/// an existing destination aside and then moving the staged directory into place.
+/// That is a two-rename replacement, not a single atomic directory exchange: an
+/// interruption between the moves can leave the destination absent and the old
+/// directory at a `.mbk-*` sibling.  The destination is a disposable extracted
+/// working copy (recreated from the durable archive), not the user's `.mad` file;
+/// the archive's own save path is the separate atomic file replacement.
 - (BOOL)unarchiveWithError:(NSError * __autoreleasing *)error;
 
 /// Whether the store was checkpointed before archiving, recorded as bit 0 of the v1

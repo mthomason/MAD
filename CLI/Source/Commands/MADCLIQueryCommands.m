@@ -11,6 +11,10 @@
 #import "MADCLIQueryCommands.h"
 #include <limits.h>
 #import "MADCLICredentialSupport.h"
+#import "MADCLIConnectionSupport.h"
+#import "MADCLIAuthoringCommands.h"
+#import "MADCLIEditingProfile.h"
+#import "MADCLISourceSnapshot.h"
 #import "MADCLIRowOutput.h"
 #import "MADCLITableWriter.h"
 #import "MADCLIDocument.h"
@@ -217,52 +221,6 @@
 
 #pragma mark - Connection factory and provider
 
-static MADDatabaseConnection *MADCLIConfigureTransport(MADDatabaseConnection *connection,
-												   MADQLSourceDescriptor *source) {
-	if (connection != nil && [connection conformsToProtocol: @protocol(MADDatabaseTransportConfiguration)]) {
-		id <MADDatabaseTransportConfiguration> transport = (id)connection;
-		transport.transportMode = source.transportMode;
-		transport.transportServerName = source.transportServerName;
-		transport.transportTrustPolicy = source.transportTrustPolicy;
-		transport.transportCAPath = source.transportCAPath;
-		transport.transportCAContentSha256 = source.transportCAAnchorSha256;
-	}
-	return connection;
-}
-
-static MADDatabaseConnection *MADCLIConnectionForSource(MADQLSourceDescriptor *source, NSError **error) {
-	if (source.isSQLite) {
-		NSFileManager *fileManager = [NSFileManager defaultManager];
-		BOOL directory = NO;
-		if (![fileManager fileExistsAtPath: source.filePath isDirectory: &directory] || directory) {
-			if (error) *error = MADQLErrorMake(MADQLErrorSource, @"E_SOURCE",
-											   [NSString stringWithFormat: @"The SQLite file '%@' does not exist.", source.filePath],
-											   @"connect", source.logicalName, nil);
-			return nil;
-		}
-		return [[MADDatabaseConnectionSqlite3 alloc] initWithUrl: [NSURL fileURLWithPath: source.filePath]];
-	}
-	if ([source.driverToken isEqualToString: @"mysql"]) {
-		return MADCLIConfigureTransport([[MADDatabaseConnectionMySql alloc] initWithHost: source.host
-																				database: source.database
-																				andPort: source.port], source);
-	}
-	if ([source.driverToken isEqualToString: @"postgres"]) {
-		return MADCLIConfigureTransport([[MADDatabaseConnectionPostgres alloc] initWithHost: source.host
-																				   database: source.database
-																					andPort: source.port], source);
-	}
-	if ([source.driverToken isEqualToString: @"sqlserver"]) {
-		return MADCLIConfigureTransport([[MADDatabaseConnectionSQLServer alloc] initWithHost: source.host
-																					 server: source.instance ?: source.host
-																				   database: source.database
-																					andPort: source.port], source);
-	}
-	if (error) *error = MADQLErrorMake(MADQLErrorUnsupported, @"E_UNSUPPORTED",
-									   [NSString stringWithFormat: @"The driver '%@' is not available.", source.driverToken],
-									   @"connect", source.logicalName, nil);
-	return nil;
-}
 
 @interface MADCLIQueryProvider : NSObject <MADQLSourceConnectionProvider, MADQLSourceCatalog>
 @property (copy, nonatomic) NSDictionary<NSString *, MADQLSourceDescriptor *> *sources;
@@ -772,19 +730,63 @@ static MADCLIOutcome *MADCLIRunCommand(MADCLIContext *context, NSError **error) 
 	return outcome;
 }
 
+
+#pragma mark - Snapshot catalog
+
+@interface MADCLISnapshotCatalog : NSObject <MADQLSourceCatalog>
+@property (copy, nonatomic) NSDictionary<NSString *, MADCLISourceSnapshot *> *snapshots;
+- (instancetype)initWithSnapshots:(NSDictionary<NSString *, MADCLISourceSnapshot *> *)snapshots;
+@end
+
+@implementation MADCLISnapshotCatalog
+- (instancetype)initWithSnapshots:(NSDictionary<NSString *, MADCLISourceSnapshot *> *)snapshots {
+	if (self = [super init]) _snapshots = snapshots;
+	return self;
+}
+- (NSArray<MADQLTableInfo *> *)tablesForSourceNamed:(NSString *)name error:(NSError **)error {
+	MADCLISourceSnapshot *snapshot = self.snapshots[name];
+	if (snapshot == nil) {
+		if (error) *error = MADQLErrorMake(MADQLErrorSource, @"E_SOURCE",
+			[NSString stringWithFormat: @"The source '%@' has no captured schema.", name], @"snapshot", name, nil);
+		return nil;
+	}
+	NSMutableArray<MADQLTableInfo *> *tables = [NSMutableArray array];
+	for (MADCLISnapshotTable *table in snapshot.tables) {
+		NSMutableArray<MADQLFieldInfo *> *fields = [NSMutableArray array];
+		for (MADCLISnapshotField *field in table.fields) {
+			[fields addObject: [[MADQLFieldInfo alloc] initWithName: field.name
+															 typeName: field.typeName
+																 kind: MADQueryValueKindForTypeName(field.typeName)]];
+		}
+		[tables addObject: [[MADQLTableInfo alloc] initWithName: table.name.lastObject ?: table.displayName
+														fields: fields]];
+	}
+	return tables;
+}
+@end
+
 #pragma mark - check
 
 static MADCLIOutcome *MADCLICheckCommand(MADCLIContext *context, NSError **error) {
 	if (!MADCLIRejectParameters(context, error)) return nil;
-	if ([context.options hasOptionNamed: @"for-save"]) {
-		if (error) *error = MADQLErrorMake(MADQLErrorUnsupported, @"E_UNSUPPORTED",
-										   @"Saving a program to a .mad document belongs to Stage 2 and is not implemented in this build.",
+	BOOL forSave = [context.options hasOptionNamed: @"for-save"];
+	BOOL liveRequested = [context.options hasOptionNamed: @"live"];
+	NSArray<NSString *> *snapshotPaths = [context.options stringsForOptionNamed: @"snapshot"];
+	if (snapshotPaths.count > 0 && liveRequested) {
+		if (error) *error = MADQLErrorMake(MADQLErrorInput, @"E_USAGE",
+										   @"--live and --snapshot are mutually exclusive.",
 										   @"validate", nil, nil);
 		return nil;
 	}
-	if ([context.options hasOptionNamed: @"snapshot"]) {
-		if (error) *error = MADQLErrorMake(MADQLErrorUnsupported, @"E_UNSUPPORTED",
-										   @"Offline catalog snapshots are not implemented in this build.",
+	if (forSave && snapshotPaths.count == 0 && !liveRequested) {
+		if (error) *error = MADQLErrorMake(MADQLErrorInput, @"E_USAGE",
+										   @"--for-save needs --live or --snapshot FILE.",
+										   @"validate", nil, nil);
+		return nil;
+	}
+	if ((forSave || snapshotPaths.count > 0) && ![context.options hasOptionNamed: @"bindings"]) {
+		if (error) *error = MADQLErrorMake(MADQLErrorInput, @"E_USAGE",
+										   @"A save check or a snapshot check needs an explicit --bindings FILE.",
 										   @"validate", nil, nil);
 		return nil;
 	}
@@ -822,7 +824,25 @@ static MADCLIOutcome *MADCLICheckCommand(MADCLIContext *context, NSError **error
 
 	id<MADQLSourceCatalog> catalog = nil;
 	MADCLIQueryProvider *provider = nil;
-	BOOL live = [context.options hasOptionNamed: @"live"];
+	BOOL live = liveRequested;
+	NSDictionary<NSString *, MADCLISourceSnapshot *> *snapshots = nil;
+	if (snapshotPaths.count > 0) {
+		BOOL liveValidation = NO;
+		MADCLIOutcome *schemaFailure = nil;
+		snapshots = MADCLIAuthoringSchemasForProgram(context, parsed.program, sources ?: @{},
+													 canonicalPath, &liveValidation, &schemaFailure);
+		if (snapshots == nil) {
+			if (error) {
+				*error = [NSError errorWithDomain: MADQLErrorDomain
+											 code: MADQLErrorInput
+										 userInfo: @{ NSLocalizedDescriptionKey:
+														  schemaFailure.error.message ?: @"The snapshot could not be read." }];
+			}
+			return schemaFailure;
+		}
+		catalog = [[MADCLISnapshotCatalog alloc] initWithSnapshots: snapshots];
+	}
+
 	// The auth-mode exclusions are part of the command's contract; a static
 	// check rejects the same invalid combinations even when it never connects.
 	if (!live) {
@@ -870,14 +890,48 @@ static MADCLIOutcome *MADCLICheckCommand(MADCLIContext *context, NSError **error
 		}
 		[diagnostics addObject: object];
 	}
-	NSDictionary *body = @{
+	NSMutableArray<MADCLIEditingDiagnostic *> *editingDiagnostics = [NSMutableArray array];
+	NSMutableArray *savedDiagnostics = [NSMutableArray array];
+	BOOL saveable = YES;
+	if (forSave && snapshots != nil) {
+		[editingDiagnostics addObjectsFromArray:
+			[MADCLIEditingProfile diagnosticsForProgram: parsed.program sources: sources ?: @{} schemas: snapshots]];
+		for (MADCLIEditingDiagnostic *diagnostic in editingDiagnostics) {
+			[savedDiagnostics addObject: diagnostic.JSONObject];
+		}
+		saveable = editingDiagnostics.count == 0;
+	}
+	NSMutableDictionary *body = [@{
 		@"level": checked.catalogChecked ? @"document" : ([sources count] > 0 ? @"document" : @"graph"),
 		@"documentChecks": checked.catalogChecked ? (checked.succeeded ? @"passed" : @"failed") : @"pending",
 		@"diagnostics": diagnostics,
 		@"warnings": checked.warnings,
 		@"checksPerformed": @[ @"grammar", @"symbols", @"references", @"outputs", (sources.count > 0 ? @"bindings" : @"no-bindings") ],
 		@"checksPending": checked.catalogChecked ? @[] : @[ @"physical-field", @"field-types" ],
-	};
+	} mutableCopy];
+	if (forSave) {
+		body[@"saveable"] = @(saveable);
+		body[@"saveDiagnostics"] = savedDiagnostics;
+		body[@"checksPerformed"] = [body[@"checksPerformed"] arrayByAddingObject: @"save-profile"];
+	}
+	if (forSave && !saveable && checked.succeeded) {
+		MADCLICommandError *typed = [MADCLICommandError errorWithCode: @"E_UNREPRESENTABLE"
+														   reason: @"not_representable"
+														  message: savedDiagnostics.firstObject[@"message"] ?: @"The program cannot be stored without changing its semantics."
+															phase: @"validate"];
+		MADCLIOutcome *outcome = [MADCLIOutcome failure: typed];
+		outcome.body = body;
+		return outcome;
+	}
+	if (forSave && !saveable && checked.succeeded) {
+		MADCLICommandError *typed = [MADCLICommandError errorWithCode: @"E_UNREPRESENTABLE"
+														   reason: @"not_representable"
+														  message: savedDiagnostics.firstObject[@"message"] ?: @"The program cannot be stored without changing its semantics."
+															phase: @"validate"];
+		MADCLIOutcome *outcome = [MADCLIOutcome failure: typed];
+		outcome.body = body;
+		return outcome;
+	}
 	if (!checked.succeeded) {
 		MADCLICommandError *typed = MADCLIErrorFromNSError(MADQLErrorWithDiagnostics(checked.diagnostics, @"check"), @"E_SYNTAX");
 		MADCLIOutcome *outcome = [MADCLIOutcome failure: typed];
@@ -1328,8 +1382,8 @@ void MADCLIRegisterQueryCommands(MADCLICommandRegistry *registry) {
 	[checkOptions addObjectsFromArray: MADCLIAuthOptions()];
 	[checkOptions addObjectsFromArray: MADCLILiveOptions()];
 	[checkOptions addObject: [MADCLIOptionSpec flag: @"live" summary: @"Read authorized catalog metadata"]];
-	[checkOptions addObject: [MADCLIOptionSpec flag: @"for-save" summary: @"Check that the program can be saved (Stage 2)"]];
-	[checkOptions addObject: [MADCLIOptionSpec value: @"snapshot" summary: @"Offline catalog snapshot (not yet implemented)"]];
+	[checkOptions addObject: [MADCLIOptionSpec flag: @"for-save" summary: @"Check that the program can be saved exactly"]];
+	[checkOptions addObject: [MADCLIOptionSpec repeatableValue: @"snapshot" summary: @"A captured catalog snapshot (offline mode)"]];
 	[checkOptions addObject: [MADCLIOptionSpec repeatableValue: @"param" summary: @"Declared parameter NAME=JSON"]];
 	[checkOptions addObject: [MADCLIOptionSpec value: @"params" summary: @"JSON file of declared parameters"]];
 

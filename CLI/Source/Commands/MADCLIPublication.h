@@ -55,6 +55,16 @@ FOUNDATION_EXPORT BOOL MADCLIRefreshWithReceipt(id<MADDocumentDataProtocol> docu
 											   BOOL (^refreshBlock)(NSError * _Nullable * _Nullable error),
 											   NSError * _Nullable * _Nullable error);
 
+/// Publishes the result already installed on `document` through the same
+/// snapshot, receipt and format-marker transaction as a refresh, without
+/// running the refresh block or reading a source.  `document` must point at
+/// the shared cache (a nil session cache) and its currentResult/nodeResults
+/// must name the staged rows; the receipt's maps are copied into the shared
+/// cache.  Used to promote a complete session preview after an explicit save.
+FOUNDATION_EXPORT BOOL MADCLIPublishExistingResultWithReceipt(id<MADDocumentDataProtocol> document,
+															 NSString * _Nullable definitionFingerprint,
+															 NSError * _Nullable * _Nullable error);
+
 /// Creates a private session cache directory and installs it on `document`.
 /// The caller owns the returned directory and removes it when the session ends.
 FOUNDATION_EXPORT NSURL * _Nullable MADCLICreateSessionCache(id<MADDocumentDataProtocol> document,

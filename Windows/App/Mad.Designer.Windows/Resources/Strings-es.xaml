@@ -14,6 +14,7 @@
   <sys:String x:Key="Menu.File.Open">_Abrir…</sys:String>
   <sys:String x:Key="Menu.File.Save">_Guardar</sys:String>
   <sys:String x:Key="Menu.File.SaveAs">_Guardar como…</sys:String>
+  <sys:String x:Key="Menu.File.AutomaticSave">Guardar automáticamente los documentos con nombre</sys:String>
   <sys:String x:Key="Menu.File.DatabaseConnection">_Conexión de base de datos…</sys:String>
   <sys:String x:Key="Menu.File.RecentFiles">_Archivos recientes</sys:String>
   <sys:String x:Key="Menu.Help">_Ayuda</sys:String>
@@ -51,6 +52,9 @@
   <sys:String x:Key="Viewer.ExportStatus">Se exportó {0} a {1}</sys:String>
   <sys:String x:Key="Viewer.ExportStatusBytes">Se exportó {0} a {1} ({2} bytes)</sys:String>
   <sys:String x:Key="Viewer.Exporting">Exportando {0}…</sys:String>
+  <sys:String x:Key="Viewer.ExportCancelled">El informe seleccionado cambió antes de terminar la exportación; se canceló la exportación.</sys:String>
+  <sys:String x:Key="Viewer.Generation">Generación {0}</sys:String>
+  <sys:String x:Key="Viewer.GenerationPublished">Generación {0} · publicada {1}</sys:String>
   <sys:String x:Key="Viewer.PaperStatus">Tamaño de página generado: {0}</sys:String>
   <sys:String x:Key="Viewer.PageLabel">Página {0} de {1}</sys:String>
   <sys:String x:Key="Viewer.PageZero">Página 0 de 0</sys:String>
@@ -317,6 +321,14 @@
   <sys:String x:Key="Document.RefreshFailed">La actualización falló.</sys:String>
   <sys:String x:Key="Document.NoDocument">No hay ningún documento abierto.</sys:String>
   <sys:String x:Key="Document.NoFile">Este documento no tiene ningún archivo donde guardarse.</sys:String>
+  <sys:String x:Key="Document.AutoSave.Off">Guardado automático desactivado</sys:String>
+  <sys:String x:Key="Document.AutoSave.On">Guardado automático activado</sys:String>
+  <sys:String x:Key="Document.AutoSave.Paused">Guardado automático en pausa</sys:String>
+  <sys:String x:Key="Document.AutoSave.Resume">Reanudar</sys:String>
+  <sys:String x:Key="Document.AutoSave.Paused.Tooltip">El guardado automático está en pausa: {0}</sys:String>
+  <sys:String x:Key="Document.AutoSave.Recovered">Este informe se recuperó en una sesión nueva. Use «Guardar como» para activar el guardado automático.</sys:String>
+  <sys:String x:Key="Document.Discard.Failed">No se pudo descartar la sesión de recuperación; el informe permanece abierto.</sys:String>
+  <sys:String x:Key="Document.Recovery.Failed">Error al guardar el punto de recuperación: {0}</sys:String>
   <sys:String x:Key="Document.SaveFailed">Error al guardar.</sys:String>
   <sys:String x:Key="Document.Saved">{0} guardado</sys:String>
   <sys:String x:Key="Document.ReconnectFailed">Error al reconectar.</sys:String>
@@ -430,4 +442,21 @@
   <sys:String x:Key="Composition.EditConnection">Conexión…</sys:String>
   <sys:String x:Key="Composition.EditConnection.Tooltip">Editar la conexión de base de datos de la fuente seleccionada.</sys:String>
   <sys:String x:Key="Composition.EditConnection.Name">Editar la conexión de la fuente</sys:String>
+  <sys:String x:Key="Document.State.Dirty">Modificado</sys:String>
+  <sys:String x:Key="Document.State.Preview">Vista previa (sesión)</sys:String>
+  <sys:String x:Key="Document.State.Stale">Desactualizado</sys:String>
+  <sys:String x:Key="Document.State.Published">Publicado</sys:String>
+  <sys:String x:Key="Document.State.NeverRefreshed">Sin actualizar</sys:String>
+  <sys:String x:Key="Document.Recovered">{0} recuperado</sys:String>
+  <sys:String x:Key="Recovery.Title">¿Recuperar informes sin guardar?</sys:String>
+  <sys:String x:Key="Recovery.Message">Se pueden recuperar {0} informe(s) sin guardar. Los documentos originales no se modificaron.</sys:String>
+  <sys:String x:Key="Recovery.Recover">Recuperar</sys:String>
+  <sys:String x:Key="Recovery.Discard">Descartar</sys:String>
+  <sys:String x:Key="Recovery.Later">Decidir más tarde</sys:String>
+  <sys:String x:Key="Recovery.OpenSelected">Abrir el informe seleccionado</sys:String>
+  <sys:String x:Key="Document.Close.Title">¿Guardar los cambios antes de cerrar?</sys:String>
+  <sys:String x:Key="Document.Close.Message">El informe "{0}" tiene cambios sin guardar.</sys:String>
+  <sys:String x:Key="Document.Close.Save">Guardar</sys:String>
+  <sys:String x:Key="Document.Close.Discard">Descartar</sys:String>
+  <sys:String x:Key="Document.Close.Cancel">Cancelar</sys:String>
 </ResourceDictionary>

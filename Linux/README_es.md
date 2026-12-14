@@ -360,12 +360,22 @@ familia `credentials`, y los comandos de descubrimiento (`help`, `version --json
 `contract`, `completion`, `doctor`, `formats list|show`, `locales list`). `mad run` no necesita
 ningún documento: vincula los nombres de origen desde un archivo de vinculaciones y ejecuta un programa MADQL.
 
-La historia de credenciales sin interfaz es el mapa de servicio y la entrada de un solo uso. La imagen no tiene
-almacén de usuario nativo, así que `--store user` informa el motivo estable `libsecret_absent`; un script suministra
-`--credential-map`/`--credential-dir` (o un `CREDENTIALS_DIRECTORY` de systemd) para secretos de servicio
-almacenados, o `--credentials-stdin`/`--password-stdin` con `--expect-endpoint` para una
-credencial de un solo uso. No hay solicitud interactiva en un contenedor sin interfaz, y ningún secreto se acepta en
-argv en un comando de la Etapa 1.
+El adaptador de credenciales de Linux es el Secret Service de la sesión mediante `libsecret-1`. La
+imagen enlaza `libsecret-1-0` pero no incluye un demonio de llavero de escritorio: cuando hay un bus
+de sesión y `org.freedesktop.secrets`, `--store user` almacena un sobre versionado con etiqueta
+genérica (`MAD credential`) y atributos de búsqueda de perfil/versión aleatorios.
+`status`, `doctor` y `capabilities` informan el motivo de disponibilidad del proveedor
+(`no_session_bus`, `provider_absent`, `timeout`, `access_denied`, `cancelled`, o
+`libsecret_absent` para una compilación sin el adaptador); `credentials list`/`check` y
+las operaciones protegidas informan además `store_locked`, `ambiguous_item`, `invalid_envelope`
+y `secret_too_large`.
+Una sonda nunca inicia automáticamente un llavero de escritorio, y una lectura no interactiva nunca
+desbloquea una colección. Compile con `-DMAD_WITH_LIBSECRET=OFF` para omitir el adaptador; ahí
+`--store user` informa `libsecret_absent`. Un script suministra `--credential-map`/`--credential-dir`
+(o un `CREDENTIALS_DIRECTORY` de systemd) para secretos de servicio almacenados, o
+`--credentials-stdin`/`--password-stdin` con `--expect-endpoint` para una credencial de un solo uso;
+ambos funcionan sin bus de sesión. No hay solicitud interactiva en un contenedor sin interfaz, y
+ningún secreto se acepta en argv en un comando de la Etapa 1.
 
 `export` es el único verbo que no está aquí: el PDF es un contexto de Core Graphics dibujado por
 un `UIPrintPageRenderer`, así que se queda en Apple y lo dice (`docs/developers/build/linux.md` §5.2;
@@ -502,9 +512,9 @@ la fixture London:
 
 | formato | bytes | sha256 (idéntico en ambas plataformas) |
 |---|---|---|
-| `json-report` | 118,109 | `9d01d0daabbb5e38921c0bfbed083b288031c9340e9a4af81679d03b691ce94c` |
-| `html` | 62,007 | `285541ed59333e0e55b8c7fe5619e4b64dde7aaf8e93a24ba881b40111ab2327` |
-| `html-flow` | 54,766 | `0565204a55d02f925602b5c0bf298bb0e41c9cbe56bea6df770e828a35782382` |
+| `json-report` | 130,026 | `7f00e0f20a93ead57cc3440c855202dee2370d28e9eedf39e971a4cf1b2422c6` |
+| `html` | 73,544 | `02162afe9c16ee9c298cec4ad2dc3d9e2ec8dcc414a46df34265b17d8fd34f03` |
+| `html-flow` | 67,983 | `6fb696dc77d8f78b9d5d1fb326ba58c213ea9e8f3d8a55698b6d9beffe6db6ae` |
 | `pdf` | — | no se produce aquí; `+isAvailable` NO con el motivo |
 
 Los formatos del lado del renderizado son idénticos byte a byte entre las plataformas, como los de datos:

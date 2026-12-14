@@ -12,7 +12,7 @@
 #import <Foundation/NSObject.h>
 #import <CoreGraphics/CGGeometry.h>
 
-@class MADDocumentObjectDataReference, MADDocumentObjectDataReferenceLabelStatic, MADDocumentObjectDataReferenceLabelDynamic, MADDocumentObjectDataReferenceAggregate, MADDocumentObjectDataReferenceImage, NSData;
+@class MADDocumentObjectDataReference, MADDocumentObjectDataReferenceLabelStatic, MADDocumentObjectDataReferenceLabelDynamic, MADDocumentObjectDataReferenceAggregate, MADDocumentObjectDataReferenceImage, MADDocumentObjectDataReferenceGroupKey, NSData;
 
 @interface MADPrintPageElement : NSObject
 - (instancetype)initWithDefinition:(__kindof MADDocumentObjectDataReference *)definition;
@@ -42,6 +42,10 @@
 
 @interface MADPrintPageElementAggregate : MADPrintPageElementText
 - (instancetype)initWithDefinition:(MADDocumentObjectDataReferenceAggregate *)definition;
+@end
+
+@interface MADPrintPageElementTextGroupKey : MADPrintPageElementText
+- (instancetype)initWithDefinition:(MADDocumentObjectDataReferenceGroupKey *)definition;
 @end
 
 #endif

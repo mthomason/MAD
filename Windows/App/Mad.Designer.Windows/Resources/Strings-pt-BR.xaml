@@ -14,6 +14,7 @@
   <sys:String x:Key="Menu.File.Open">_Abrir…</sys:String>
   <sys:String x:Key="Menu.File.Save">_Salvar</sys:String>
   <sys:String x:Key="Menu.File.SaveAs">_Salvar Como…</sys:String>
+  <sys:String x:Key="Menu.File.AutomaticSave">Salvar automaticamente documentos nomeados</sys:String>
   <sys:String x:Key="Menu.File.DatabaseConnection">_Conexão com o Banco de Dados…</sys:String>
   <sys:String x:Key="Menu.File.RecentFiles">_Arquivos Recentes</sys:String>
   <sys:String x:Key="Menu.Help">_Ajuda</sys:String>
@@ -51,6 +52,9 @@
   <sys:String x:Key="Viewer.ExportStatus">Exportado {0} para {1}</sys:String>
   <sys:String x:Key="Viewer.ExportStatusBytes">Exportado {0} para {1} ({2} bytes)</sys:String>
   <sys:String x:Key="Viewer.Exporting">Exportando {0}…</sys:String>
+  <sys:String x:Key="Viewer.ExportCancelled">O relatório selecionado mudou antes de a exportação terminar; a exportação foi cancelada.</sys:String>
+  <sys:String x:Key="Viewer.Generation">Geração {0}</sys:String>
+  <sys:String x:Key="Viewer.GenerationPublished">Geração {0} · publicada {1}</sys:String>
   <sys:String x:Key="Viewer.PaperStatus">Tamanho da Página Renderizada: {0}</sys:String>
   <sys:String x:Key="Viewer.PageLabel">Página {0} de {1}</sys:String>
   <sys:String x:Key="Viewer.PageZero">Página 0 de 0</sys:String>
@@ -317,6 +321,14 @@
   <sys:String x:Key="Document.RefreshFailed">A atualização falhou.</sys:String>
   <sys:String x:Key="Document.NoDocument">Nenhum documento está aberto.</sys:String>
   <sys:String x:Key="Document.NoFile">Este documento não tem um arquivo para salvar.</sys:String>
+  <sys:String x:Key="Document.AutoSave.Off">Salvamento automático desativado</sys:String>
+  <sys:String x:Key="Document.AutoSave.On">Salvamento automático ativado</sys:String>
+  <sys:String x:Key="Document.AutoSave.Paused">Salvamento automático pausado</sys:String>
+  <sys:String x:Key="Document.AutoSave.Resume">Retomar</sys:String>
+  <sys:String x:Key="Document.AutoSave.Paused.Tooltip">O salvamento automático está pausado: {0}</sys:String>
+  <sys:String x:Key="Document.AutoSave.Recovered">Este relatório foi recuperado em uma nova sessão. Use «Salvar como» para ativar o salvamento automático.</sys:String>
+  <sys:String x:Key="Document.Discard.Failed">Não foi possível descartar a sessão de recuperação; o relatório permanece aberto.</sys:String>
+  <sys:String x:Key="Document.Recovery.Failed">Falha ao salvar o ponto de recuperação: {0}</sys:String>
   <sys:String x:Key="Document.SaveFailed">Falha ao salvar.</sys:String>
   <sys:String x:Key="Document.Saved">{0} salvo</sys:String>
   <sys:String x:Key="Document.ReconnectFailed">Falha ao reconectar.</sys:String>
@@ -430,4 +442,21 @@
   <sys:String x:Key="Composition.EditConnection">Conexão…</sys:String>
   <sys:String x:Key="Composition.EditConnection.Tooltip">Editar a conexão de banco de dados da fonte selecionada.</sys:String>
   <sys:String x:Key="Composition.EditConnection.Name">Editar a conexão da fonte</sys:String>
+  <sys:String x:Key="Document.State.Dirty">Modificado</sys:String>
+  <sys:String x:Key="Document.State.Preview">Prévia (sessão)</sys:String>
+  <sys:String x:Key="Document.State.Stale">Desatualizado</sys:String>
+  <sys:String x:Key="Document.State.Published">Publicado</sys:String>
+  <sys:String x:Key="Document.State.NeverRefreshed">Não atualizado</sys:String>
+  <sys:String x:Key="Document.Recovered">{0} recuperado</sys:String>
+  <sys:String x:Key="Recovery.Title">Recuperar relatórios não salvos?</sys:String>
+  <sys:String x:Key="Recovery.Message">{0} relatório(s) não salvo(s) podem ser recuperados. Os documentos originais não foram modificados.</sys:String>
+  <sys:String x:Key="Recovery.Recover">Recuperar</sys:String>
+  <sys:String x:Key="Recovery.Discard">Descartar</sys:String>
+  <sys:String x:Key="Recovery.Later">Decidir depois</sys:String>
+  <sys:String x:Key="Recovery.OpenSelected">Abrir relatório selecionado</sys:String>
+  <sys:String x:Key="Document.Close.Title">Salvar alterações antes de fechar?</sys:String>
+  <sys:String x:Key="Document.Close.Message">O relatório "{0}" tem alterações não salvas.</sys:String>
+  <sys:String x:Key="Document.Close.Save">Salvar</sys:String>
+  <sys:String x:Key="Document.Close.Discard">Descartar</sys:String>
+  <sys:String x:Key="Document.Close.Cancel">Cancelar</sys:String>
 </ResourceDictionary>

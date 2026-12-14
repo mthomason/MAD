@@ -24,6 +24,7 @@
 #import "RptqQueryField.h"
 #import "RptqQueryTable.h"
 #import "RptqDatabaseSchemaField.h"
+#import "RptqDatabaseSchemaTable.h"
 #import "MADSectionLayout.h"
 #import "MADSectionGroupLayout.h"
 #import "NSPredicate+Creators.h"
@@ -82,7 +83,11 @@ static void MADAddSectionHeight(NSMutableDictionary<NSNumber *, NSNumber *> *hei
                 dictionary[[RptqDocumentSection keyPathInGroupWeight]] = @(group.weight);
                 if (field) {
                     dictionary[[RptqDocumentSection keyPathInGroupHasFieldDatabaseSchemaFieldName]] = field.databaseSchemaField.name;
-                    dictionary[[RptqDocumentSection keyPathInGroupHasFieldInQueryTableAlias]] = field.inQueryTable.alias;
+                    // The group key is the result column's key.  An ordinary query's
+                    // result columns carry the database-safe alias derived from the
+                    // schema table name and drop index, not the MADQL input alias.
+                    NSString *groupTableName = field.inQueryTable.databaseSchemaTable.name ?: field.inQueryTable.alias;
+                    dictionary[[RptqDocumentSection keyPathInGroupHasFieldInQueryTableAlias]] = groupTableName;
                     dictionary[[RptqDocumentSection keyPathInGroupHasFieldInQueryTableDropIndex]] = @(field.inQueryTable.dropIndex);
                     dictionary[[RptqDocumentSection keyPathInGroupHasFieldDatabaseSchemaFieldDataType]] = @(field.databaseSchemaField.dataType);
                     dictionary[[RptqDocumentSection keyPathInGroupHasFieldOutputKey]] = field.outputKey;
@@ -241,7 +246,8 @@ static void MADAddSectionHeight(NSMutableDictionary<NSNumber *, NSNumber *> *hei
 				dictionary[[RptqDocumentSection keyPathInGroupWeight]] = @(group.weight);
 				if (field) {
 					dictionary[[RptqDocumentSection keyPathInGroupHasFieldDatabaseSchemaFieldName]] = field.databaseSchemaField.name;
-					dictionary[[RptqDocumentSection keyPathInGroupHasFieldInQueryTableAlias]] = field.inQueryTable.alias;
+					NSString *groupTableName = field.inQueryTable.databaseSchemaTable.name ?: field.inQueryTable.alias;
+					dictionary[[RptqDocumentSection keyPathInGroupHasFieldInQueryTableAlias]] = groupTableName;
 					dictionary[[RptqDocumentSection keyPathInGroupHasFieldInQueryTableDropIndex]] = @(field.inQueryTable.dropIndex);
 					dictionary[[RptqDocumentSection keyPathInGroupHasFieldDatabaseSchemaFieldDataType]] = @(field.databaseSchemaField.dataType);
 					dictionary[[RptqDocumentSection keyPathInGroupHasFieldOutputKey]] = field.outputKey;

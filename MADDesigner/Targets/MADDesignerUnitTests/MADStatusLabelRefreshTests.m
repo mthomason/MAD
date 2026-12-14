@@ -13,7 +13,7 @@
 //      -> -updateFormattingPage:                                            (app, hop to main)
 //      -> MADViewerController -operation:didFormatPage:                     (app, protocol)
 //      -> MADLabelStatus -updateRecordsReadStatusWithNumberOfPagesFormatted:
-//      -> -updateStatusWithFormattingPage:                                  (hop to main)
+//      -> -updateStatusWithFormattingPage:                                  (inline on main; hop from background)
 //      -> -updateDisplay
 //
 //  with -operationDidBeginFormatting: announcing the phase before the first post, and at
@@ -288,6 +288,18 @@
 	return NO;
 }
 
+- (BOOL)waitForLabel:(MADRecordingLabelStatus *)label
+   containsSubstring:(NSString *)substring
+			 timeout:(NSTimeInterval)timeout {
+	NSDate *deadline = [NSDate dateWithTimeIntervalSinceNow:timeout];
+	while (deadline.timeIntervalSinceNow > 0) {
+		if ([self history:label.displayHistory containsSubstring:substring]) return YES;
+		[[NSRunLoop currentRunLoop] runMode:NSDefaultRunLoopMode
+								 beforeDate:[NSDate dateWithTimeIntervalSinceNow:0.01]];
+	}
+	return [self history:label.displayHistory containsSubstring:substring];
+}
+
 - (NSString *)transcriptForLabel:(MADRecordingLabelStatus *)label
 			  formattedPageCount:(NSUInteger)formattedPageCount {
 	NSMutableString *report = [[NSMutableString alloc] init];
@@ -307,13 +319,18 @@
 - (void)testFormattingPageMessageReachesTheLabel {
 	MADRecordingLabelStatus *label = [[MADRecordingLabelStatus alloc] initWithFrame:CGRectMake(0, 0, 230, 44)];
 
+	XCTAssertTrue([NSThread isMainThread], @"the label contract is exercised from the main thread");
 	[label updateRefreshStarted];
-	[self runMainLoopFor:0.25];
 	XCTAssertTrue([self history:label.displayHistory containsSubstring:@"Refreshing…"],
+				  @"a main-thread refresh update was deferred instead of reaching the label");
+	XCTAssertTrue([self waitForLabel:label containsSubstring:@"Refreshing…" timeout:2.0],
 				  @"the label never displayed the refresh phase");
 
 	[label updateRecordsReadStatusWithNumberOfPagesFormatted:@7];
-	[self runMainLoopFor:0.25];
+	XCTAssertTrue([self history:label.displayHistory containsSubstring:@"Formatting page 7."],
+				  @"a main-thread formatting update was deferred instead of reaching the label");
+	XCTAssertTrue([self waitForLabel:label containsSubstring:@"Formatting page 7." timeout:2.0],
+				  @"the label never displayed the formatting page message");
 
 	NSLog(@"%@", [self transcriptForLabel:label formattedPageCount:1]);
 

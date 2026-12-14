@@ -1120,10 +1120,59 @@ static void testAnOrdinaryExportStillWritesAPDF(void) {
 	[text release];
 }
 
+/// A PDF export replaces an existing destination atomically and leaves no
+/// staging file; a destination directory fails without touching its contents.
+static void testPDFExportPreservesDestinationOnRefusal(void) {
+	MAD_NEED(MADPDFExportDocument() != nil, @"could not open the London fixture");
+	MADHeadlessDocument *document = MADPDFExportDocument();
+	Class <MADReportExporting> exporterClass = [MADReportExporterRegistry exporterClassForFormat: @"pdf"];
+	MAD_NEED(exporterClass != Nil, @"pdf exporter is missing");
+	NSFileManager *fileManager = [NSFileManager defaultManager];
+	NSString *directory = [NSTemporaryDirectory() stringByAppendingPathComponent: [NSUUID UUID].UUIDString];
+	[fileManager createDirectoryAtPath: directory withIntermediateDirectories: YES attributes: NULL error: NULL];
+
+	NSString *destination = [directory stringByAppendingPathComponent: @"existing.pdf"];
+	NSData *previous = [@"previous destination bytes" dataUsingEncoding: NSUTF8StringEncoding];
+	[previous writeToFile: destination atomically: YES];
+	id <MADReportExporting> exporter = [[(Class)exporterClass alloc] init];
+	NSError *error = nil;
+	BOOL ok = [exporter exportDocument: document
+								 toURL: [NSURL fileURLWithPath: destination]
+							   options: MADReportExportOptionsDeterministic
+								 error: &error];
+	NSData *written = [NSData dataWithContentsOfFile: destination];
+	MAD_PASS(ok && written.length >= 5 && memcmp(written.bytes, "%PDF-", 5) == 0,
+			 "the export replaces the existing destination with a complete PDF");
+	[exporter release];
+
+	NSArray<NSString *> *siblings = [fileManager contentsOfDirectoryAtPath: directory error: NULL];
+	BOOL stagingLeft = NO;
+	for (NSString *name in siblings) {
+		if ([name hasPrefix: @".mad-pdf-"]) stagingLeft = YES;
+	}
+	MAD_PASS(!stagingLeft, "no PDF staging file remains after the export");
+
+	NSString *unwritable = [directory stringByAppendingPathComponent: @"folder.pdf"];
+	[fileManager createDirectoryAtPath: unwritable withIntermediateDirectories: NO attributes: NULL error: NULL];
+	NSString *sentinel = [unwritable stringByAppendingPathComponent: @"keep.txt"];
+	[@"keep" writeToFile: sentinel atomically: YES encoding: NSUTF8StringEncoding error: NULL];
+	exporter = [[(Class)exporterClass alloc] init];
+	error = nil;
+	BOOL refused = [exporter exportDocument: document
+									 toURL: [NSURL fileURLWithPath: unwritable]
+								   options: MADReportExportOptionsNone
+									 error: &error];
+	MAD_PASS(!refused && error != nil, "a directory destination is refused with an error");
+	MAD_PASS([fileManager fileExistsAtPath: sentinel], "a refused PDF leaves the destination directory intact");
+	[exporter release];
+	[fileManager removeItemAtPath: directory error: NULL];
+}
+
 MAD_TEST_MAIN("MADPDFExportTests",
 	MAD_TEST(testThePDFExporterIsAvailable),
 	MAD_TEST(testThePDFIsTheWalkedPagesAndTheirText),
 	MAD_TEST(testThePDFCarriesTheBarcodeAndThePictureAsImages),
 	MAD_TEST(testTheDeterministicExportIsTheSameBytes),
 	MAD_TEST(testAnOrdinaryExportStillWritesAPDF),
+	MAD_TEST(testPDFExportPreservesDestinationOnRefusal),
 )

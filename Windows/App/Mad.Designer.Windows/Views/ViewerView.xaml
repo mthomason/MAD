@@ -143,6 +143,11 @@
                     <Border Style="{StaticResource MAD.Divider}" />
                     <TextBlock x:Name="PaperStatusText" Text="{Binding Document.Viewer.PaperStatusText}"
                                Style="{StaticResource MAD.StatusText}" Margin="2,0,0,0" />
+                    <Border Style="{StaticResource MAD.Divider}"
+                            Visibility="{Binding Document.Viewer.HasGeneration, Converter={StaticResource BoolToVis}}" />
+                    <TextBlock x:Name="GenerationText" Text="{Binding Document.Viewer.GenerationText}"
+                               Style="{StaticResource MAD.StatusText}" Margin="2,0,0,0"
+                               MaxWidth="420" TextTrimming="CharacterEllipsis" />
                 </StackPanel>
             </Grid>
         </Border>

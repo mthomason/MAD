@@ -204,7 +204,7 @@ printf '%s' "$PASSWORD" | mad run balance.madql --bindings sources.json \
     --user report_reader --password-stdin --expect-endpoint "$ENDPOINT_SHA256"
 ```
 
-パスワードは決してargvで受け付けられません。`--credentials USER:PASS`はレガシーディスパッチャーとともに削除されました。1回使用入力、サービスマップ、またはネイティブストアを使用してください。Linuxにはネイティブユーザーストアがないため、`--store user`は`libsecret_absent`を報告します。サービスマップと1回使用入力はデスクトップセッションなしでも動作します。
+パスワードは決してargvで受け付けられません。`--credentials USER:PASS`はレガシーディスパッチャーとともに削除されました。1回使用入力、サービスマップ、またはネイティブストアを使用してください。Linuxは`libsecret-1`付きでビルドした場合、セッションSecret Serviceを使用します。それなしのビルドは`libsecret_absent`を報告し、バスのないセッションは`no_session_bus`を報告します。サービスマップと1回使用入力はデスクトップセッションなしでも動作します。
 
 ---
 

@@ -1183,6 +1183,16 @@ $allObjects = New-Object System.Collections.Generic.List[string]
 # Compile one framework's source list.  $flagsFor maps a file name to the
 # per-file flags (dialect + ARC/MRC); the same per-file knowledge the Linux
 # build carries in set_source_files_properties beside each mad_add_framework.
+function Write-ClangResponseFile([string]$path, [string[]]$arguments) {
+	# clang's response-file parser treats a backslash as an escape; Windows
+	# accepts forward slashes in every path form used here.
+	$lines = foreach ($arg in $arguments) {
+		$text = ([string]$arg).Replace('\', '/')
+		if ($text -match '\s') { '"' + $text.Replace('"', '\"') + '"' } else { $text }
+	}
+	Set-Content -Path $path -Value $lines -Encoding ascii
+}
+
 function Compile-FrameworkSources([string]$name, [string]$prefix, [string]$sourceDir, [string]$cmakeList, [scriptblock]$flagsFor) {
 	Write-Host "### $name"
 	New-Shim $name $sourceDir
@@ -1431,7 +1441,7 @@ $testNames = @(
 	# MAD.  The four suites that need the drivers are wired with them.
 	"MADArchiveManagerTests", "MADCoreLogicTests",
 	"MADDatabaseDriverDispatchTests",
-	"MADHeadlessDocumentTests", "MADDataTableRegressionTests",
+	"MADHeadlessDocumentTests", "MADDataTableRegressionTests", "MADDocumentRecoveryStoreTests",
 	"MADDesignerQueryTests", "MADDesignerViewerTests",
 	"MADDocumentObjectDataReferenceTests", "MADDocumentObjectDataReferenceAggregateTests",
 	"MADDocumentObjectDataReferenceImageTests", "MADDocumentObjectDataReferenceLabelDynamicTests",
@@ -1463,9 +1473,10 @@ foreach ($name in $testNames) {
 	Write-Host "### test $name"
 	Compile-One $src $obj $testCompileFlags
 	Write-Host "  linking $name.exe"
-	& clang "-fuse-ld=lld" "-fexceptions" "-fobjc-runtime=gnustep-2.2" "-fblocks" "-m64" `
-		"-L$GsLib" @allObjects $obj @archiveLibs @linkLibs `
-		"-o" $exe 2>&1 | ForEach-Object { Write-Host $_ }
+	$testRsp = Join-Path $BuildDir ("link-" + $name + ".rsp")
+	Write-ClangResponseFile $testRsp (@("-fuse-ld=lld", "-fexceptions", "-fobjc-runtime=gnustep-2.2",
+		"-fblocks", "-m64", "-L$GsLib") + $allObjects + @($obj) + $archiveLibs + $linkLibs + @("-o", $exe))
+	& clang "@$testRsp" 2>&1 | ForEach-Object { Write-Host $_ }
 	if ($LASTEXITCODE -ne 0) { throw "link failed: $name" }
 	$testExes.Add($exe)
 }
@@ -1477,9 +1488,10 @@ $smokeExe = Join-Path $BuildDir "smoke.exe"
 Write-Host "### smoke test"
 Compile-One $smokeSrc $smokeObj @("-fobjc-arc")
 Write-Host "### linking smoke.exe"
-& clang "-fuse-ld=lld" "-fexceptions" "-fobjc-runtime=gnustep-2.2" "-fblocks" "-m64" `
-	"-L$GsLib" @allObjects $smokeObj @archiveLibs @linkLibs `
-	"-o" $smokeExe 2>&1 | ForEach-Object { Write-Host $_ }
+$smokeRsp = Join-Path $BuildDir "link-smoke.rsp"
+Write-ClangResponseFile $smokeRsp (@("-fuse-ld=lld", "-fexceptions", "-fobjc-runtime=gnustep-2.2",
+	"-fblocks", "-m64", "-L$GsLib") + $allObjects + @($smokeObj) + $archiveLibs + $linkLibs + @("-o", $smokeExe))
+& clang "@$smokeRsp" 2>&1 | ForEach-Object { Write-Host $_ }
 if ($LASTEXITCODE -ne 0) { throw "link failed" }
 
 # ---------------------------------------------------------------------------
@@ -1490,7 +1502,7 @@ if ($LASTEXITCODE -ne 0) { throw "link failed" }
 Write-Host "### CLI (mad.exe)"
 $cliSourceDir = Join-Path $RepoRoot "CLI\Source"
 $cliFlags = @("-fobjc-arc", "-I$cliSourceDir", "-I$Sqlite3Dir", "-I$madSource")
-foreach ($d in @("Core", "Commands", "Output", "Credentials")) {
+foreach ($d in @("Core", "Commands", "Output", "Credentials", "Authoring")) {
 	$cliFlags += "-I$(Join-Path $cliSourceDir $d)"
 }
 foreach ($d in $driverIncludeDirs) { $cliFlags += "-I$d" }
@@ -1507,9 +1519,20 @@ New-Item -ItemType Directory -Force -Path $cliResources | Out-Null
 Copy-Item (Join-Path $RepoRoot "CLI\Resources\Messages.json") `
 	(Join-Path $cliResources "Messages.json") -Force
 Write-Host "### linking mad.exe"
-& clang "-fuse-ld=lld" "-fexceptions" "-fobjc-runtime=gnustep-2.2" "-fblocks" "-m64" `
-	"-L$GsLib" @allObjects @cliObjects @archiveLibs @linkLibs `
-	"-o" $madExe 2>&1 | ForEach-Object { Write-Host $_ }
+# The CLI now has more objects than a Windows command line can name (~32 KB).
+# clang's response-file form carries the same arguments without the limit.
+$cliLinkArgs = @("-fuse-ld=lld", "-fexceptions", "-fobjc-runtime=gnustep-2.2",
+	"-fblocks", "-m64", "-L$GsLib") + $allObjects + $cliObjects + $archiveLibs +
+	$linkLibs + @("-o", $madExe)
+$cliLinkRsp = Join-Path $BuildDir "mad-cli-link.rsp"
+$cliLinkLines = foreach ($arg in $cliLinkArgs) {
+	# clang's response-file parser treats a backslash as an escape; Windows
+	# accepts forward slashes in every path form used here.
+	$text = ([string]$arg).Replace('\', '/')
+	if ($text -match '\s') { '"' + $text.Replace('"', '\"') + '"' } else { $text }
+}
+Set-Content -Path $cliLinkRsp -Value $cliLinkLines -Encoding ascii
+& clang "@$cliLinkRsp" 2>&1 | ForEach-Object { Write-Host $_ }
 if ($LASTEXITCODE -ne 0) { throw "link failed: mad.exe" }
 
 # ---------------------------------------------------------------------------

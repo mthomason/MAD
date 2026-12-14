@@ -17,16 +17,26 @@
 #import "RptqDocumentElementImage.h"
 #import "RptqDocumentElementLabel.h"
 #import "RptqDocumentElementLabelDataField.h"
+#import "RptqDocumentElementGroupKey.h"
 #import "RptqQueryField+Extras.h"
 #import "RptqQueryTable+Extras.h"
 #import "RptqDatabaseSchemaField+Extras.h"
 #import "RptqDocumentElement+Extras.h"
 #import "RptqDocumentElementBarcode+Extras.h"
+#import "RptqDocumentSection.h"
+#import "RptqDocumentSectionRows.h"
+#import "RptqDocument.h"
+#import "RptqDocument+Extras.h"
+#import "RptqDatabase+Extras.h"
+#import "RptqQuery.h"
+#import "RptqQuery+Extras.h"
+#import "RptqQueryGroup.h"
 #import "MADElementStylizedText.h"
 #import "MADAggregateFunctionGroupByType.h"
 #import "MADAggregateFunctionType.h"
 #import "MADDocumentObjectType.h"
 #import "MADPrintPageRendererDataSource.h"
+#import "MADReportFormatter.h"
 #import "MADDocumentObjectDataReferenceBarcode.h"
 #import <MADFoundation/madlog.h>
 
@@ -38,6 +48,8 @@
 @interface MADDocumentObjectDataReference ()
 @property (readwrite, nonatomic, nullable, weak) NSObject <MADPrintPageRendererDataSourceProtocol> *datasource;
 @property (readwrite, nonatomic, nullable, weak) NSObject <MADDocumentObjectDataReferenceProtocol> *delegate;
+- (nullable MADDatabase *)databaseForQueryField:(nullable RptqQueryField *)field;
+- (nullable MADDatabase *)databaseForQuery:(nullable RptqQuery *)query;
 @end
 
 @interface MADDocumentObjectDataReferenceLabelStatic ()
@@ -54,6 +66,10 @@
 
 @interface MADDocumentObjectDataReferenceImage ()
 @property (nonatomic, readonly) RptqDocumentElementImage *item;
+@end
+
+@interface MADDocumentObjectDataReferenceGroupKey ()
+@property (nonatomic, readonly) RptqDocumentElementGroupKey *item;
 @end
 
 @implementation MADDocumentObjectDataReference
@@ -92,6 +108,13 @@
 																					  page:page
 																					  item:element
 																					itemID:itemID];
+			break;
+		case MADPrintPageElementTypeGroupKey:
+			result = [[MADDocumentObjectDataReferenceGroupKey alloc] initWithDataSource:datasource
+																				delegate:delegate
+																					page:page
+																					item:element
+																				  itemID:itemID];
 			break;
 		case MADPrintPageElementTypeBarcode:
 			result = [[MADDocumentObjectDataReferenceBarcode alloc] initWithDataSource:datasource
@@ -153,6 +176,16 @@
 	return result != nil ? result : @"";
 }
 
+- (nullable MADDatabase *)databaseForQueryField:(nullable RptqQueryField *)field {
+	if (field == nil) return self.datasource.database;
+	RptqQuery *query = field.inQueryTable.inQuery;
+	return [self.datasource.reportFormatter databaseForQuery: query] ?: self.datasource.database;
+}
+
+- (nullable MADDatabase *)databaseForQuery:(nullable RptqQuery *)query {
+	return [self.datasource.reportFormatter databaseForQuery: query] ?: self.datasource.database;
+}
+
 @end
 
 @implementation MADDocumentObjectDataReferenceLabelStatic
@@ -183,8 +216,10 @@
 	}
 	NSString *qa = [field.inQueryTable queryAlias];
 	NSString *fieldName = field.databaseSchemaField.name;
-	NSString *fieldKey = [self.datasource.database queryKey: fieldName
-													  table: qa];
+	MADDatabase *database = [self databaseForQueryField: field];
+	if (database == nil) return nil;
+	NSString *fieldKey = [database queryKey: fieldName
+									   table: qa];
 	return fieldKey;
 }
 
@@ -225,7 +260,14 @@
 		os_log_error(logger, "MADDocumentObjectDataReferenceAggregate (self: %p, item: %p, itemID: %lld): fieldKey - self.item.aggregateField is NIL. PageIndex: %lu, DetailRowId: %lu, FunctionType: %@", self, aggItem, aggItem.identifier, (unsigned long)self.pageIndex, (unsigned long)self.detailRowId, NSStringFromMADAggregateFunctionType(self.functionType));
 		return nil;
 	}
-	
+	// A composed root's output field addresses the composed result table by its
+	// persisted output key, just as a data label and a group key do; the upstream
+	// table alias is not a column of the composed result.
+	NSString *outputKey = aggregateField.outputKey;
+	if (outputKey.length > 0) {
+		return outputKey;
+	}
+
 	RptqDatabaseSchemaField *dbSchemaField = aggregateField.databaseSchemaField;
 	if (!dbSchemaField) {
 		os_log_error(logger, "MADDocumentObjectDataReferenceAggregate (self: %p, item: %p, itemID: %lld): fieldKey - self.item.aggregateField.databaseSchemaField is NIL. PageIndex: %lu, DetailRowId: %lu, FunctionType: %@", self, aggItem, aggItem.identifier, (unsigned long)self.pageIndex, (unsigned long)self.detailRowId, NSStringFromMADAggregateFunctionType(self.functionType));
@@ -250,12 +292,13 @@
 		return nil;
 	}
 	
-	if (!datasource.database) {
-		os_log_debug(logger, "MADDocumentObjectDataReferenceAggregate (self: %p, item: %p, itemID: %lld): fieldKey - self.datasource.database is NIL. PageIndex: %lu, DetailRowId: %lu, FunctionType: %@, FieldName: %@", self, aggItem, aggItem.identifier, (unsigned long)self.pageIndex, (unsigned long)self.detailRowId, NSStringFromMADAggregateFunctionType(self.functionType), fieldName);
+	MADDatabase *database = [self databaseForQueryField: aggregateField];
+	if (!database) {
+		os_log_debug(logger, "MADDocumentObjectDataReferenceAggregate (self: %p, item: %p, itemID: %lld): fieldKey - no database is available. PageIndex: %lu, DetailRowId: %lu, FunctionType: %@, FieldName: %@", self, aggItem, aggItem.identifier, (unsigned long)self.pageIndex, (unsigned long)self.detailRowId, NSStringFromMADAggregateFunctionType(self.functionType), fieldName);
 		return nil;
 	}
 	
-	return [datasource.database queryKey:fieldName table:queryAlias];
+	return [database queryKey:fieldName table:queryAlias];
 }
 
 - (NSString *)formattedStringForValue:(id)value {
@@ -274,6 +317,81 @@
 
 - (MADReferenceImage *)image {
 	return self.item.image;
+}
+
+@end
+
+@implementation MADDocumentObjectDataReferenceGroupKey
+
+@dynamic item;
+@dynamic groupNumber;
+@dynamic fieldKey;
+
+- (int16_t)groupNumber {
+	return self.item.groupNumber;
+}
+
+// The query whose layout owns this element: a group band's own query first, so
+// a composed document's child node resolves its own groups; otherwise the node
+// the formatter is rendering (or the document's root/default query).
+- (nullable RptqQuery *)groupQuery {
+	if (self.item == nil) return nil;
+	RptqQuery *sectionQuery = self.item.inSectionRow.inSection.inGroup.inQuery;
+	if (sectionQuery != nil) return sectionQuery;
+	id <MADDocumentRenderProtocol> layout = self.datasource.reportFormatter.layout;
+	if (layout == nil) return nil;
+	int64_t queryIdentifier = [layout respondsToSelector: @selector(renderQueryIdentifier)]
+		? layout.renderQueryIdentifier : 0;
+	if (queryIdentifier != 0) {
+		RptqQuery *node = (RptqQuery *)[layout.storeContext objectForEntity: NSStringFromClass([RptqQuery class])
+																 identifier: queryIdentifier];
+		if (node != nil) return node;
+	}
+	RptqDocument *document = layout.activeDocumentModel;
+	RptqQuery *root = document.rootQuery;
+	if (root != nil) return root;
+	return document.defaultDatabase.defaultQuery;
+}
+
+// The group level is 0-based in the query's weight-sorted group order -- the
+// same order MADSectionsLayout sorts the group bands into and the formatter
+// numbers them.  An out-of-range level resolves to no field rather than to a
+// neighbouring group's key.
+- (nullable RptqQueryField *)groupField {
+	if (self.item == nil) return nil;
+	RptqQuery *query = [self groupQuery];
+	if (query == nil) return nil;
+	NSInteger groupLevel = self.item.groupNumber;
+	if (groupLevel < 0) return nil;
+	NSArray <RptqQueryGroup *> *groups = [query sortedQueryGroups];
+	if ((NSUInteger)groupLevel >= groups.count) return nil;
+	return groups[(NSUInteger)groupLevel].hasField;
+}
+
+- (NSString *)fieldKey {
+	RptqQueryField *field = [self groupField];
+	if (field == nil) return nil;
+	NSString *outputKey = field.outputKey;
+	if (outputKey.length > 0) return outputKey;
+	RptqDatabaseSchemaField *schemaField = field.databaseSchemaField;
+	NSString *fieldName = schemaField.name;
+	RptqQueryTable *queryTable = field.inQueryTable;
+	NSString *queryAlias = [queryTable queryAlias];
+	if (fieldName.length == 0 || queryAlias.length == 0) return nil;
+	MADDatabase *database = [self databaseForQuery: [self groupQuery]];
+	if (database == nil) return nil;
+	return [database queryKey: fieldName table: queryAlias];
+}
+
+- (NSString *)formattedStringForValue:(id)value {
+	if (self.item == nil) return @"";
+	RptqDatabaseSchemaField *schemaField = [self groupField].databaseSchemaField;
+	if (schemaField == nil) {
+		return [super formattedString: MADDataTypeString forValue: value] ?: @"";
+	}
+	return [self.item formattedString: schemaField.dataType
+							 forValue: value
+							 decimals: schemaField.decimals] ?: @"";
 }
 
 @end

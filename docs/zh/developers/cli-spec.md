@@ -7,7 +7,7 @@ lang: zh-CN
 
 # `mad` 命令接口（草稿）
 
-**状态（2026-12-12）。** Stage 1 发布了本草稿的一个子集。下表记录里程碑状态；
+**状态（2026-12-13）。** Stage 2 发布了本草稿提出的编写接口；作业、shell 和 MCP 仍属于 Stage 3。下表记录里程碑状态；
 后续的提案文本作为设计记录保留。已发布的命令接口面、选项和输出记录在
 [`cli.md`](cli.html) 中。
 
@@ -15,14 +15,14 @@ lang: zh-CN
 |---|---|---|
 | M1a 发现与操作 | **已发布** | `version` 新增内容，`inspect`/`describe`/`query`/`refresh`/`result` JSON，凭据，`result` 和代固定 |
 | M1b 独立 MADQL | **已发布** | `run`/`check`/`plan`（`madql` 别名）、`sources list/show/test/schema`、`demo` |
-| M1b 现有文档查询文本 | 提议 | `madql emit`、`madql apply`、`madql save` |
-| M2 以文本创作 | 提议 | `create`、`layout check/apply`、组合动词 |
+| M1b 现有文档查询文本 | **已发布** | `madql emit`、`madql apply`、`madql save` |
+| M2 以文本创作 | **已发布** | `create`、`layout check/apply`、组合动词 |
 | M3 原生 macOS CLI | **已发布** | `Mac/build.sh --cli`、`--install-cli DIR`、`MAD Designer.app` 中的二进制 |
 | M3 iOS 适配器 | 提议 | App Intent / Shortcuts 文档操作 |
 | 凭据 | **已发布** | 配置、绑定、Keychain、Credential Manager、服务映射、一次性输入、端点固定 |
 | 代 | **已发布** | `generation.json` 收据、`--generation`、`--cached`、`--max-age-seconds` |
 | 刷新端点覆盖 | **已发布** | `--source`/`--host`/`--port`/`--database` 描述一次一次性连接；已保存的凭据在端点不匹配时仍会失败关闭 |
-| 布局、组合、作业、shell、MCP | 提议 | `layout`、`compose`、`job`、`shell`、`mcp` |
+| 布局、组合、作业、shell、MCP | **部分发布** | `layout`、`compose`、`labels`、`sources` 和 `diff` 已发布；`job`、`shell` 和 `mcp` 属于 Stage 3 |
 
 §1、§8 和 §12 中的度量描述的是 Stage 1 之前的基线（`a84df882f`）；当它们说
 不存在原生 macOS CLI 或不存在独立 MADQL 运行时，上表和 [`cli.md`](cli.html)
@@ -310,10 +310,11 @@ iOS 适配器。
 // Two more data fields were added and bound to Artist.Name and Album.ArtistId;
 // the three fields plus the join make four active columns.
 {"method":"refresh","params":{"handle":0}}
-// {"elapsed":0.055,"rowCount":347}
+// {"elapsed":0.055,"rowCount":347,"published":true,"generation":"G2"}
 
 {"method":"node-result","params":{"handle":0}}
-// {"rowCount":347,"columns":[...],"rows":[[1,"For Those...",1,"AC/DC"],...]}
+// {"rowCount":347,"columns":[...],"rows":[[1,"For Those...",1,"AC/DC"],...],
+//  "generation":"G2","publishedAt":"2026-12-13T22:58:40Z"}
 
 {"method":"export","params":{"handle":0,"format":"json","path":"/tmp/out.json",
                              "deterministic":true}}
@@ -1014,3 +1015,8 @@ Linux/Windows 二进制。
   方法；[`CLI/serve-protocol.py`](https://github.com/mthomason/MAD/blob/master/CLI/serve-protocol.py)——端到端检查。
 - [`madql-spec.md`](madql-spec.html)——查询定义语言及其可表示性
   规则。
+
+## Stage 2.1 更正
+
+当刷新后定义未被编辑、预览没有行数上限或覆盖，并且“存储为”不会改变相对 SQLite 源的解析位置时，显式存储完整预览会通过代次收据事务将其提升。存储响应增加 `"promoted": true|false`；发布失败时保留预览并报告 `promotionError`。serve 刷新可以重复或加强会话打开时的传输策略，但较弱的模式、不同的服务器名称或不同的 CA 内容会在连接前以 `E_DENIED` 失败。声明的 SQLite 十进制小数位在执行以及 CSV/文本导出中保持不变。
+

@@ -479,8 +479,7 @@ nombre, identificador de consulta y cadena de conexión. `document-info` expone 
 [/`server`], `requiresCredentials`, `usernameHint`, `connectionString`); un script de Linux,
 un cliente de `mad-action` u otro llamador headless lo lee y suministra las
 contraseñas por sí mismo. Las aplicaciones de macOS y Windows son las que preguntan; la imagen headless
-no incluye ni una pregunta ni el Llavero de Apple, así que la entrada estándar de un solo uso, un mapa de servicio o un
-mapa de credenciales explícito es el único modo de credenciales allí. `Linux/verify-cli.sh --live` actualiza la muestra entre bases de datos a través de
+no incluye ni una pregunta ni el Llavero de Apple. Las credenciales proceden allí del proveedor opcional de Secret Service de sesión (Linux compilado con `libsecret-1` y un proveedor presente), de la entrada estándar de un solo uso, de un mapa de servicio o de un mapa de credenciales explícito. `Linux/verify-cli.sh --live` actualiza la muestra entre bases de datos a través de
 `mad serve` cuando los tres contenedores son alcanzables y las contraseñas de muestra están en
 `MAD_MYSQL_SAMPLE_PASSWORD`, `MAD_PG_SAMPLE_PASSWORD` y
 `MAD_TDS_SAMPLE_PASSWORD`; de lo contrario, esa comprobación imprime SKIP.
@@ -667,15 +666,7 @@ la familia `credentials`, y los comandos de descubrimiento (`help`, `version --j
 `locales list`). `mad run` no necesita ningún documento: un archivo de vinculaciones aporta los
 extremos no secretos y un programa MADQL aporta la consulta.
 
-La historia de credenciales sin interfaz es el mapa de servicio y la entrada de un solo uso; la imagen no tiene
-almacén de usuario nativo, así que `--store user` informa `libsecret_absent`. Un mapa de servicio
-(`--credential-map` más `--credential-dir`, o un `CREDENTIALS_DIRECTORY` de systemd)
-lee sobres de secreto aprovisionados por el operador, y
-`--credentials-stdin`/`--password-stdin` con `--expect-endpoint` suministra una
-credencial de un solo uso. `Linux/verify-cli.sh` ejecuta la suite de procesos de la Etapa 1
-(`CLI/Tests/run-cli-tests.sh`) contra el `mad` instalado, con
-`MAD_CLI_MESSAGES` apuntando al catálogo instalado, después de sus comprobaciones existentes de digest,
-escritor y códigos de salida.
+El adaptador de credenciales de Linux se compila cuando se encuentra `libsecret-1` (`-DMAD_WITH_LIBSECRET=OFF` construye la variante sin libsecret e informa `libsecret_absent`). Sondea `org.freedesktop.secrets` en el bus de sesión sin iniciar automáticamente un proveedor y limita cada operación con una fecha límite; las lecturas no interactivas nunca desbloquean una colección bloqueada e informan motivos estables (`no_session_bus`, `provider_absent`, `store_locked`, `access_denied`, `cancelled`, `timeout`, `ambiguous_item`). La imagen de tiempo de ejecución incluye `libsecret-1-0` pero ningún demonio de llavero de escritorio. Un mapa de servicio (`--credential-map` más `--credential-dir`, o un `CREDENTIALS_DIRECTORY` de systemd) lee sobres de secreto aprovisionados por el operador, y `--credentials-stdin`/`--password-stdin` con `--expect-endpoint` suministra una credencial de un solo uso sin bus de sesión. `CLI/Tests/run-secret-service-tests.sh` ejercita el proveedor en una sesión D-Bus privada con una colección gnome-keyring desechable; `CLI/Tests/run-credential-offline-tests.sh` cubre los caminos sin bus. `Linux/verify-cli.sh` ejecuta la suite de procesos de la Etapa 1 (`CLI/Tests/run-cli-tests.sh`) contra el `mad` instalado, con `MAD_CLI_MESSAGES` apuntando al catálogo instalado, después de sus comprobaciones existentes de digest, escritor y códigos de salida.
 
 ## 10. Decisiones para el usuario
 

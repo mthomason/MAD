@@ -262,9 +262,10 @@ printf '%s' "$PASSWORD" | mad run balance.madql --bindings sources.json \
 ```
 
 Passwords are never accepted in argv. `--credentials USER:PASS` was removed with the
-legacy dispatcher; use one-use input, a service map, or the native store. Linux has
-no native user store, so `--store user` reports `libsecret_absent`; the service map and
-one-use input still work with no desktop session.
+legacy dispatcher; use one-use input, a service map, or the native store. Linux uses the
+session Secret Service when built with `libsecret-1`; a build without it reports
+`libsecret_absent`, and a session with no bus reports `no_session_bus`. The service map
+and one-use input still work with no desktop session.
 
 ---
 

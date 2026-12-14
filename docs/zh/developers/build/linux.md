@@ -445,7 +445,7 @@ UIDocument，以及 `MADReportFormatter` 等待 Phase D，那既是平台的问�
 `MADMySQLLiveTests` 44/44 和 `MADTdsClientLiveTests` 29/29 在同一镜像中——且 ctest 运行是 117 个
 可执行文件、1153 个测试、6 个需求，全部通过。
 
-macOS 和 Windows 应用负责提示；无头镜像既不带提示，也不带 Apple 的 Keychain，因此一次性标准输入、服务映射或显式凭据映射是那里唯一的凭据模式。
+macOS 和 Windows 应用负责提示；无头镜像既不带提示，也不带 Apple 的 Keychain。那里的凭据来自可选的会话 Secret Service 提供程序（使用 `libsecret-1` 构建且存在提供程序的 Linux）、一次性标准输入、服务映射或显式凭据映射。
 
 到达那里必须解决两件事，均记录在 `Linux/README.md`：
 
@@ -620,15 +620,7 @@ Phase F 唯一未完成的部分，且 CLI 不需要它：镜像
 `locales list`）。`mad run` 不需要文档：绑定文件提供非机密端点，
 MADQL 程序提供查询。
 
-无头凭据方案是服务映射和一次性输入；镜像没有本机用户存储，因此
-`--store user` 报告 `libsecret_absent`。服务映射
-（`--credential-map` 加 `--credential-dir`，或 systemd 的
-`CREDENTIALS_DIRECTORY`）读取操作者提供的机密信封，而
-`--credentials-stdin`/`--password-stdin` 配合 `--expect-endpoint` 提供
-一次性凭据。`Linux/verify-cli.sh` 在现有的摘要、
-写出器和退出码检查之后，针对安装后的 `mad` 运行 Stage 1 进程套件
-（`CLI/Tests/run-cli-tests.sh`），并将
-`MAD_CLI_MESSAGES` 设为安装后的目录。
+当找到 `libsecret-1` 时会编译 Linux 凭据适配器（`-DMAD_WITH_LIBSECRET=OFF` 构建无 libsecret 的形态并报告 `libsecret_absent`）。它在会话总线上探测 `org.freedesktop.secrets`，不会自动启动提供程序，并为每个操作设置截止时间；非交互读取绝不会解锁已锁定的集合，并报告稳定原因（`no_session_bus`、`provider_absent`、`store_locked`、`access_denied`、`cancelled`、`timeout`、`ambiguous_item`）。运行镜像包含 `libsecret-1-0`，但不包含桌面钥匙串守护程序。服务映射（`--credential-map` 加 `--credential-dir`，或 systemd 的 `CREDENTIALS_DIRECTORY`）读取操作者提供的机密信封，而 `--credentials-stdin`/`--password-stdin` 配合 `--expect-endpoint` 在没有会话总线时提供一次性凭据。`CLI/Tests/run-secret-service-tests.sh` 在带一次性 gnome-keyring 集合的私有 D-Bus 会话中驱动提供程序；`CLI/Tests/run-credential-offline-tests.sh` 覆盖没有总线的路径。`Linux/verify-cli.sh` 在现有的摘要、写出器和退出码检查之后，针对安装后的 `mad` 运行 Stage 1 进程套件（`CLI/Tests/run-cli-tests.sh`），并将 `MAD_CLI_MESSAGES` 设为安装后的目录。
 
 ## 10. 留给用户的决策
 

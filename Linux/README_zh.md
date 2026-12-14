@@ -2,7 +2,7 @@
 
 # Linux —— 无头引擎的构建
 
-`docs/developers/build/linux.md` §9：阶段 B 验证了工具链（一个从源码构建 clang + libobjc2 + GNUstep Base 并编译了 MADFoundation 子集的 Dockerfile）；阶段 C 是 §4 的垫片清单，而本目录就是它的落地之处。现在的构建会编译**全部十二个无头框架**——docs/developers/build/linux.md §3 表格中的每个框架加上 `MADPostgres`，除去仅限 UI 的那些（`MADExplorer`、`MADBarcodes`、应用本身）——并在容器内运行它们的测试套件：131 个测试套件、1,403 个测试、7 个已记录的 need。2026-10-10 合入 master 的测试覆盖（约 100 个 Xcode 测试文件）已逐套件完整移植。这里的内容不会随应用发布；CLI——阶段 D 的检查点——也在这里构建和运行（见下文“CLI 在此运行”），阶段 F 的运行时镜像则把它作为交付物来运行（见下文“运行时镜像”）。
+`docs/developers/build/linux.md` §9：阶段 B 验证了工具链（一个从源码构建 clang + libobjc2 + GNUstep Base 并编译了 MADFoundation 子集的 Dockerfile）；阶段 C 是 §4 的垫片清单，而本目录就是它的落地之处。现在的构建会编译**全部十二个无头框架**——docs/developers/build/linux.md §3 表格中的每个框架加上 `MADPostgres`，除去仅限 UI 的那些（`MADExplorer`、`MADBarcodes`、应用本身）——并在容器内运行它们的测试套件：132 个测试套件、1,414 个测试、7 个已记录的 need（测量于 2026-12-13）。2026-10-10 合入 master 的测试覆盖（约 100 个 Xcode 测试文件）已逐套件完整移植。这里的内容不会随应用发布；CLI——阶段 D 的检查点——也在这里构建和运行（见下文“CLI 在此运行”），阶段 F 的运行时镜像则把它作为交付物来运行（见下文“运行时镜像”）。
 
 ## 运行
 
@@ -156,11 +156,18 @@ Linux 构建在不改动框架源码的前提下提供 GNUstep 所缺的功能�
 `contract`、`completion`、`doctor`、`formats list|show`、`locales list`）。`mad run`
 完全不需要文档：它从绑定文件绑定源名称，并执行一个 MADQL 程序。
 
-无头凭据方案是服务映射和一次性输入。镜像没有本机用户存储，因此 `--store user`
-报告稳定原因 `libsecret_absent`；脚本为存储的服务机密提供
-`--credential-map`/`--credential-dir`（或 systemd 的 `CREDENTIALS_DIRECTORY`），
-或为一次性凭据提供 `--credentials-stdin`/`--password-stdin` 配合
-`--expect-endpoint`。无头容器中没有提示，且 Stage 1 命令的 argv 中不接受任何机密。
+Linux 凭据适配器是通过 `libsecret-1` 使用的会话 Secret Service。镜像链接 `libsecret-1-0`，
+但不包含桌面钥匙串守护程序：当存在会话总线和 `org.freedesktop.secrets` 时，`--store user`
+存储带通用标签（`MAD credential`）和随机配置文件/版本查找属性的版本化信封。
+`status`、`doctor` 和 `capabilities` 报告提供程序的可用性原因
+（`no_session_bus`、`provider_absent`、`timeout`、`access_denied`、`cancelled`，或
+没有适配器的构建中的 `libsecret_absent`）；`credentials list`/`check` 和受保护操作还报告
+`store_locked`、`ambiguous_item`、`invalid_envelope` 和 `secret_too_large`。探测绝不会自动启动
+桌面钥匙串，非交互读取绝不会解锁集合。使用 `-DMAD_WITH_LIBSECRET=OFF` 构建可省略适配器；
+此时 `--store user` 报告 `libsecret_absent`。脚本为存储的服务机密提供
+`--credential-map`/`--credential-dir`（或 systemd 的 `CREDENTIALS_DIRECTORY`），或为一次性凭据
+提供 `--credentials-stdin`/`--password-stdin` 配合 `--expect-endpoint`；这些在没有会话总线时也能工作。
+无头容器中没有提示，且 Stage 1 命令的 argv 中不接受任何机密。
 
 `export` 是唯一不在此处的动词：PDF 是由 `UIPrintPageRenderer` 绘制的 Core Graphics 上下文，因此它留在 Apple 上，并会说明这一点（`docs/developers/build/linux.md` §5.2；渲染器决策属于阶段 E）。
 
@@ -226,9 +233,9 @@ Linux 构建在不改动框架源码的前提下提供 GNUstep 所缺的功能�
 
 | 格式 | 字节 | sha256（两个平台一致） |
 |---|---|---|
-| `json-report` | 118,109 | `9d01d0daabbb5e38921c0bfbed083b288031c9340e9a4af81679d03b691ce94c` |
-| `html` | 62,007 | `285541ed59333e0e55b8c7fe5619e4b64dde7aaf8e93a24ba881b40111ab2327` |
-| `html-flow` | 54,766 | `0565204a55d02f925602b5c0bf298bb0e41c9cbe56bea6df770e828a35782382` |
+| `json-report` | 130,026 | `7f00e0f20a93ead57cc3440c855202dee2370d28e9eedf39e971a4cf1b2422c6` |
+| `html` | 73,544 | `02162afe9c16ee9c298cec4ad2dc3d9e2ec8dcc414a46df34265b17d8fd34f03` |
+| `html-flow` | 67,983 | `6fb696dc77d8f78b9d5d1fb326ba58c213ea9e8f3d8a55698b6d9beffe6db6ae` |
 | `pdf` | — | 在此未生成；`+isAvailable` 为 NO 并给出原因 |
 
 渲染侧格式在各平台之间逐字节一致，与数据格式一样：每个 frame、字体、字号、特性、对齐、文本段和页面框，以及金额（使它们产生差异的发现及其修复见上文和 `docs/project/registers/BUGS.md`）。`Linux/Tests/MADReportExporterTests.m` 固定了这三个校验和。

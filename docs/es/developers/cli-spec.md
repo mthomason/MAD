@@ -7,7 +7,7 @@ lang: es-419
 
 # La interfaz del comando `mad` (borrador)
 
-**Estado (2026-12-12).** La Etapa 1 distribuye un subconjunto de este borrador. La tabla siguiente
+**Estado (2026-12-13).** La Etapa 2 distribuye la superficie de autoría que propone este borrador; los trabajos, el shell y MCP siguen en la Etapa 3. La tabla siguiente
 registra el estado de los hitos; el texto de propuesta que sigue se conserva como registro de
 diseño. La superficie de comandos, las opciones y la salida distribuidas se documentan en
 [`cli.md`](cli.html).
@@ -16,14 +16,14 @@ diseño. La superficie de comandos, las opciones y la salida distribuidas se doc
 |---|---|---|
 | M1a descubrimiento y operación | **Distribuido** | adiciones de `version`, JSON de `inspect`/`describe`/`query`/`refresh`/`result`, credenciales, fijaciones de `result` y generación |
 | M1b MADQL independiente | **Distribuido** | `run`/`check`/`plan` (alias `madql`), `sources list/show/test/schema`, `demo` |
-| M1b texto de consulta de documentos existentes | Propuesto | `madql emit`, `madql apply`, `madql save` |
-| M2 autoría por texto | Propuesto | `create`, `layout check/apply`, verbos de composición |
+| M1b texto de consulta de documentos existentes | **Distribuido** | `madql emit`, `madql apply`, `madql save` |
+| M2 autoría por texto | **Distribuido** | `create`, `layout check/apply`, verbos de composición |
 | M3 CLI nativa de macOS | **Distribuido** | `Mac/build.sh --cli`, `--install-cli DIR`, el binario en `MAD Designer.app` |
 | M3 adaptador de iOS | Propuesto | acción de documento de App Intent / Atajos |
 | Credenciales | **Distribuido** | perfiles, vinculaciones, Llavero, Administrador de credenciales, mapas de servicio, entrada de un solo uso, fijación de extremo |
 | Generaciones | **Distribuido** | recibo `generation.json`, `--generation`, `--cached`, `--max-age-seconds` |
 | Anulaciones de extremo en la actualización | **Distribuido** | `--source`/`--host`/`--port`/`--database` describen una conexión desechable; las credenciales guardadas siguen fallando cerrado ante una divergencia de extremo |
-| Diseño, composición, trabajos, shell, MCP | Propuesto | `layout`, `compose`, `job`, `shell`, `mcp` |
+| Diseño, composición, trabajos, shell, MCP | **Parcialmente distribuido** | `layout`, `compose`, `labels`, `sources` y `diff` se distribuyen; `job`, `shell` y `mcp` son de la Etapa 3 |
 
 Las mediciones de §1, §8 y §12 describen la línea base anterior a la Etapa 1 (`a84df882f`); donde
 dicen que no existe una CLI nativa de macOS ni una ejecución MADQL independiente, la tabla de estado anterior
@@ -326,10 +326,11 @@ ejecución contra `Samples/Reports/chinook.sqlite3`; los resultados entre corche
 // Two more data fields were added and bound to Artist.Name and Album.ArtistId;
 // the three fields plus the join make four active columns.
 {"method":"refresh","params":{"handle":0}}
-// {"elapsed":0.055,"rowCount":347}
+// {"elapsed":0.055,"rowCount":347,"published":true,"generation":"G2"}
 
 {"method":"node-result","params":{"handle":0}}
-// {"rowCount":347,"columns":[...],"rows":[[1,"For Those...",1,"AC/DC"],...]}
+// {"rowCount":347,"columns":[...],"rows":[[1,"For Those...",1,"AC/DC"],...],
+//  "generation":"G2","publishedAt":"2026-12-13T22:58:40Z"}
 
 {"method":"export","params":{"handle":0,"format":"json","path":"/tmp/out.json",
                              "deterministic":true}}
@@ -1076,3 +1077,8 @@ las comprobaciones de §8.1.
   distribuidos; [`CLI/serve-protocol.py`](https://github.com/mthomason/MAD/blob/master/CLI/serve-protocol.py) — la comprobación de extremo a extremo.
 - [`madql-spec.md`](madql-spec.html) — el lenguaje de definición de consultas y sus reglas de
   representabilidad.
+
+## Correcciones de la etapa 2.1
+
+Un guardado explícito de una vista previa completa la promociona mediante la transacción de recibo de generación cuando la definición no se editó después de la actualización, la vista previa no estaba limitada ni anulada, y «Guardar como» no cambia dónde se resuelve una fuente SQLite relativa. La respuesta del guardado añade `"promoted": true|false`; una publicación fallida conserva la vista previa e informa `promotionError`. Una actualización de serve puede repetir o reforzar la política de transporte con la que se abrió la sesión, pero un modo más débil, otro nombre de servidor u otro contenido de CA falla con `E_DENIED` antes de conectar. La escala decimal declarada de SQLite se conserva durante la ejecución y en las exportaciones CSV/texto.
+

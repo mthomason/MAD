@@ -16,6 +16,7 @@
 #import "MADStoreLegacyConverter.h"
 
 #import <MAD/MAD.h>
+#import <MAD/MADDocumentRecoveryStore.h>
 #import <MADFoundation/MADApplication.h>
 #import <MADFoundation/MADURLFactory.h>
 #import <MADAPI/MADDatabaseDriverRegistry.h>
@@ -30,6 +31,8 @@
 @property (nonatomic, strong, readwrite) MADMacAboutWindowController *aboutWindowController;
 @property (nonatomic, strong, nullable) NSMenu *openRecentMenu;
 @property (nonatomic, strong, nullable) NSMenuItem *openRecentMenuItem;
+
+- (BOOL)offerRecoveryIfNeeded;
 
 @end
 
@@ -47,6 +50,84 @@ static NSMenuItem *MADAddMenuItem(NSMenu *menu, NSString *title, SEL action, NSS
 }
 
 @implementation MADMacAppDelegate
+
+#pragma mark - Recovery
+
+- (BOOL)offerRecoveryIfNeeded {
+	MADDocumentRecoveryStore *store = [MADDocumentRecoveryStore defaultStore];
+	NSArray<MADRecoverySession *> *all = [store sessionsWithError: NULL];
+	NSMutableArray<MADRecoverySession *> *sessions = [NSMutableArray array];
+	for (MADRecoverySession *session in all) {
+		if (!session.live && session.checkpointURL != nil) [sessions addObject: session];
+	}
+	if (sessions.count == 0) return NO;
+
+	NSAlert *alert = [[NSAlert alloc] init];
+	alert.messageText = NSLocalizedString(@"Recover unsaved reports?", @"Recovery prompt title.");
+	NSMutableString *detail = [NSMutableString stringWithFormat:
+		NSLocalizedString(@"%lu unsaved report(s) can be recovered. The original documents were not modified.",
+						  @"Recovery prompt detail: number of recoverable reports."),
+		(unsigned long)sessions.count];
+	NSByteCountFormatter *bytes = [[NSByteCountFormatter alloc] init];
+	bytes.countStyle = NSByteCountFormatterCountStyleFile;
+	NSUInteger listed = 0;
+	for (MADRecoverySession *session in sessions) {
+		if (listed >= 5) break;
+		[detail appendFormat: @"\n• %@ — %@ — %@",
+			session.displayName ?: NSLocalizedString(@"Untitled", @"An unnamed report."),
+			[NSDateFormatter localizedStringFromDate: session.updatedAt
+										   dateStyle: NSDateFormatterMediumStyle
+										   timeStyle: NSDateFormatterShortStyle],
+			[bytes stringFromByteCount: (long long)session.byteCount]];
+		listed++;
+	}
+	alert.informativeText = detail;
+	[alert addButtonWithTitle: NSLocalizedString(@"Recover", @"Recovery prompt: recover the checkpoints.")];
+	[alert addButtonWithTitle: NSLocalizedString(@"Discard", @"Recovery prompt: discard the checkpoints.")];
+	[alert addButtonWithTitle: NSLocalizedString(@"Decide Later", @"Recovery prompt: leave the checkpoints for later.")];
+	NSModalResponse response = [alert runModal];
+	if (response == NSAlertSecondButtonReturn) {
+		NSError *discardError = nil;
+		for (MADRecoverySession *session in sessions) {
+			if (![store discardSession: session error: &discardError]) break;
+		}
+		if (discardError != nil) [NSApp presentError: discardError];
+		return NO;
+	}
+	if (response != NSAlertFirstButtonReturn) return NO;
+
+	NSDocumentController *controller = [NSDocumentController sharedDocumentController];
+	BOOL openedAny = NO;
+	for (MADRecoverySession *session in sessions) {
+		NSError *error = nil;
+		MADMacDocument *document = [[MADMacDocument alloc] initWithContentsOfURL: session.checkpointURL
+																		  ofType: @"com.everydayapps.mad"
+																		   error: &error];
+		if (document == nil) {
+			NSLog(@"Recovery: %@ could not be opened: %@", session.displayName, error.localizedDescription);
+			continue;
+		}
+		if (![document adoptRecoveredSession: session store: store error: &error]) {
+			// Another live editor claimed the session between the listing and the
+			// click.  Leave its checkpoint alone.
+			NSLog(@"Recovery: %@ could not be claimed: %@", session.displayName, error.localizedDescription);
+			continue;
+		}
+		[controller addDocument: document];
+		[document makeWindowControllers];
+		[document showWindows];
+		openedAny = YES;
+	}
+	return openedAny;
+}
+
+- (void)toggleAutomaticSave:(NSMenuItem *)sender {
+	NSUserDefaults *defaults = [NSUserDefaults standardUserDefaults];
+	BOOL enabled = ![defaults boolForKey: MADMacDocumentAutomaticSavePreferenceKey];
+	[defaults setBool: enabled forKey: MADMacDocumentAutomaticSavePreferenceKey];
+	sender.state = enabled ? NSControlStateValueOn : NSControlStateValueOff;
+}
+
 
 - (void)applicationWillFinishLaunching:(NSNotification *) __unused notification {
 	(void)[[MADMacDocumentController alloc] init];
@@ -66,7 +147,8 @@ static NSMenuItem *MADAddMenuItem(NSMenu *menu, NSString *title, SEL action, NSS
 	// this app ships an icon-bearing one, so drop the stock duplicate.
 	[self removeStockOpenRecentMenu];
 	[NSApp activateIgnoringOtherApps:YES];
-	if ([NSDocumentController sharedDocumentController].documents.count == 0) {
+	BOOL recovered = [self offerRecoveryIfNeeded];
+	if (!recovered && [NSDocumentController sharedDocumentController].documents.count == 0) {
 		[[NSDocumentController sharedDocumentController] openDocument:nil];
 	}
 }
@@ -130,6 +212,12 @@ static NSMenuItem *MADAddMenuItem(NSMenu *menu, NSString *title, SEL action, NSS
 	MADSetMenuSymbol(saveItem, @"square.and.arrow.down");
 	MADAddMenuItem(fileMenu, NSLocalizedString(@"Save As…", @"File menu item that saves the report under a new name."), @selector(saveDocumentAs:), @"S", nil);
 	MADAddMenuItem(fileMenu, NSLocalizedString(@"Rename…", @"File menu item that renames the report's file."), @selector(renameDocument:), @"", nil);
+	NSMenuItem *automaticSaveItem = MADAddMenuItem(fileMenu,
+		NSLocalizedString(@"Save Named Documents Automatically", @"File menu item that opts into automatic saving of named reports."),
+		@selector(toggleAutomaticSave:), @"", self);
+	automaticSaveItem.state = [[NSUserDefaults standardUserDefaults] boolForKey: MADMacDocumentAutomaticSavePreferenceKey]
+		? NSControlStateValueOn : NSControlStateValueOff;
+	MADSetMenuSymbol(automaticSaveItem, @"checkmark.circle");
 	[fileMenu addItem:[NSMenuItem separatorItem]];
 	MADAddMenuItem(fileMenu, NSLocalizedString(@"Convert to Composition…", @"File menu item that converts the current standard report into a one-child composition."), @selector(convertCurrentDocumentToComposition:), @"", self);
 	[fileMenu addItem:[NSMenuItem separatorItem]];

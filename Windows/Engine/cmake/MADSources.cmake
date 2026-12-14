@@ -54,6 +54,7 @@ set(MAD_SOURCES
 	"${SOURCE_DIR}/MADDataFormatter.m"
 	"${SOURCE_DIR}/MADDataTable+Constructor.m"
 	"${SOURCE_DIR}/MADDocumentStore.m"
+	"${SOURCE_DIR}/MADDocumentRecoveryStore.m"
 	"${SOURCE_DIR}/MADHeadlessDocument.m"
 	"${SOURCE_DIR}/MADDatabase+Constructor.m"
 	"${SOURCE_DIR}/MADDatabaseConnection+Constructor.m"

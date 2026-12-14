@@ -87,6 +87,11 @@ NS_ASSUME_NONNULL_BEGIN
 /// table and the JSON exporter's strings all go through this, so they agree.
 - (NSString *)stringForValue:(nullable id)value;
 
+/// The same spelling, with the column's declared decimal scale applied.  A
+/// NUMERIC(12,2) value stored as 40 or 1234.5 is "40.00" or "1234.50" in a
+/// data export, never a shortened form that changes the declared precision.
+- (NSString *)stringForValue:(nullable id)value columnKey:(NSString *)columnKey;
+
 /// The canonical spelling of a number in every format: an integer without a fraction,
 /// a real in a locale-independent round-trip form (15 significant digits when they
 /// round-trip, 17 when they do not) -- the same string on Apple and on GNUstep.

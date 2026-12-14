@@ -18,6 +18,49 @@ namespace Mad.Designer.Windows.Tests;
 public sealed class EngineServiceTests
 {
     [Fact]
+    public void QueryParameter_ZeroIsRootSentinel_AndNegativeIdsAreRejected()
+    {
+        var parameters = new Dictionary<string, object?>();
+        EngineService.AddQueryParameter(parameters, 0);
+        Assert.False(parameters.ContainsKey("query"));
+
+        EngineService.AddQueryParameter(parameters, 7);
+        Assert.Equal(7L, parameters["query"]);
+
+        parameters.Clear();
+        Assert.Throws<ArgumentOutOfRangeException>(() => EngineService.AddQueryParameter(parameters, -1));
+        Assert.False(parameters.ContainsKey("query"));
+        Assert.Throws<ArgumentOutOfRangeException>(() => EngineService.AddQueryParameter(parameters, long.MinValue));
+        Assert.False(parameters.ContainsKey("query"));
+    }
+
+    [Fact]
+    public async Task OptionalQueryMethods_WithNegativeQueryId_RejectBeforeStartingEngine()
+    {
+        await using var service = new EngineService();
+        var spec = new ConnectionSpec(ConnectionDriver.Sqlite3, "/tmp/probe.sqlite3", null, null, null, null, null, null);
+        var operations = new Func<Task>[]
+        {
+            () => service.DescribeAsync(0, -1),
+            () => service.QueryModelAsync(0, -1),
+            () => service.AddTableAsync(0, "t", -1),
+            () => service.AddLinkAsync(0, 1, 2, -1),
+            () => service.LayoutModelAsync(0, -1),
+            () => service.AddElementAsync(0, "text", 0, 0, 0, -1),
+            () => service.SetElementGeometryAsync(0, Array.Empty<ElementGeometry>(), -1),
+            () => service.ExportAsync(0, "csv", -1),
+            () => service.ExportToPathAsync(0, "csv", "/tmp/probe.csv", -1),
+            () => service.NodeResultAsync(0, -1),
+            () => service.ApplyConnectionAsync(0, spec, -1),
+            () => service.AddUpstreamAsync(0, -1),
+        };
+        foreach (var operation in operations)
+            await Assert.ThrowsAsync<ArgumentOutOfRangeException>(operation);
+        await Assert.ThrowsAsync<ArgumentOutOfRangeException>(() => service.AddUpstreamAsync(0, 0));
+        Assert.False(service.IsRunning);
+    }
+
+    [Fact]
     public async Task LondonFlow_OpenDescribeQueryRefreshExport_Completes()
     {
         await using var service = new EngineService();

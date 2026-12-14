@@ -261,7 +261,8 @@ printf '%s' "$PASSWORD" | mad run balance.madql --bindings sources.json \
 
 Las contraseñas nunca se aceptan en argv. `--credentials USER:PASS` se eliminó con el
 despachador heredado; use la entrada de un solo uso, un mapa de servicio o el almacén nativo. Linux
-no tiene almacén de usuario nativo, así que `--store user` informa `libsecret_absent`; el mapa de servicio y
+usa el Secret Service de la sesión cuando se compila con `libsecret-1`; una compilación sin él
+informa `libsecret_absent`, y una sesión sin bus informa `no_session_bus`. El mapa de servicio y
 la entrada de un solo uso siguen funcionando sin sesión de escritorio.
 
 ---

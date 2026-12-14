@@ -179,9 +179,18 @@ start_postgres() {
 		docker run -d --name "${name}" \
 			-e POSTGRES_PASSWORD=mad_test_pw -e POSTGRES_DB=chinook \
 			-p "127.0.0.1:${port}:5432" -v "${certdir}:/certs:ro" \
-			"${PG_IMAGE}" -c ssl=on \
-			-c ssl_cert_file=/certs/server.crt -c ssl_key_file=/certs/server.key \
-			>/dev/null 2>&1 || return 1
+			--tmpfs /run/mad-tls:rw,noexec,nosuid,nodev,mode=0755 \
+			--entrypoint /bin/sh "${PG_IMAGE}" -ec '
+				# Docker Desktop may expose a Windows bind-mounted key as 0644.
+				# Keep /certs read-only and stage a private Linux copy instead.
+				umask 077
+				cp /certs/server.key /run/mad-tls/server.key
+				chmod 0600 /run/mad-tls/server.key
+				chown postgres:postgres /run/mad-tls/server.key
+				exec docker-entrypoint.sh postgres -c ssl=on \
+					-c ssl_cert_file=/certs/server.crt \
+					-c ssl_key_file=/run/mad-tls/server.key
+			' >/dev/null 2>&1 || return 1
 	else
 		docker run -d --name "${name}" \
 			-e POSTGRES_PASSWORD=mad_test_pw -e POSTGRES_DB=chinook \

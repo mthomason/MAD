@@ -10,18 +10,17 @@
 
 #import <stdlib.h>
 #import <string.h>
-#import <stdio.h>
-#if __APPLE__
-#import <copyfile.h>
-#else
-#import <MADCompatFileCopy.h>
-#endif
-#import <unistd.h>
-#import <fcntl.h>
 #import <errno.h>
-#import <libgen.h>
+#import <locale.h>
+#include <sys/stat.h>
+#ifndef LC_CTYPE_MASK
+#define LC_CTYPE_MASK (1 << LC_CTYPE)
+#endif
+#if defined(_WIN32)
+#import <windows.h>
+#endif
 #import <MADFoundation/madlog.h>
-#import <stdlib.h>
+#import <MADFoundation/MADDataType.h>
 
 #import <Foundation/NSURL.h>
 #import <Foundation/NSFileManager.h>
@@ -32,24 +31,88 @@
 #import <Foundation/NSError.h>
 #import <Foundation/NSBundle.h>
 
-#import <MADFileManager/MADFileUtilities.h>
 #import "MADConstants.h"
-#import "MADPathUtilities.h"
 #import "madtar.h"
 
-size_t m_malloc(char **str, size_t len);
-int backup_file(char *, char *);
-int write_archive(char *, NSURL *, int);
-int restore_backup(char *, char *, char *);
-int mad_file_remove_if_exist(char *);
-// Left over from an earlier path-handling pass: nothing calls these two, so they are
-// parked as static and marked rather than left bare or deleted outright.
-static int mad_path_is_absolute(const char *) __attribute__((unused));
-static int mad_path_is_relative(const char *) __attribute__((unused));
+NSString * const MADArchiveErrorDomain = @"com.everydayapps.mad.archive";
 
-int mad_file_remove_if_exist(char *path) { return (access(path, F_OK) == 0) ? remove(path) : -1; }
-static int mad_path_is_absolute(const char *path) { return strlen(path) > 1 && path[0] == '/' ? 1 : 0; }
-static int mad_path_is_relative(const char *path) { return mad_path_is_absolute(path) ? 0 : 1; }
+static NSString * const MADRequirementsRecordName = @"requirements.plist";
+
+/// Whether this build supports a required capability, keyed to the requirements
+/// record names and consistent with `engine-info`.
+static BOOL MADEngineSupportsCapability(NSString *capability) {
+	return [capability isEqualToString: MADDocumentCapabilityQueryComposition];
+}
+
+static void MADArchiveAssignError(NSError * __autoreleasing *error, NSInteger code,
+								  NSString *description, NSError *underlying) {
+	if (error == NULL) return;
+	NSMutableDictionary *info = [NSMutableDictionary dictionary];
+	info[NSLocalizedDescriptionKey] = description ?: @"The archive operation failed.";
+	if (underlying != nil) info[NSUnderlyingErrorKey] = underlying;
+	*error = [NSError errorWithDomain: MADArchiveErrorDomain code: code userInfo: info];
+}
+
+static BOOL MADIsAbsolutePath(NSString *path) {
+	if (path.length == 0) return NO;
+#if defined(_WIN32)
+	if (path.length >= 3) {
+		unichar drive = [path characterAtIndex: 0];
+		unichar colon = [path characterAtIndex: 1];
+		unichar slash = [path characterAtIndex: 2];
+		BOOL asciiLetter = (drive >= 'A' && drive <= 'Z') || (drive >= 'a' && drive <= 'z');
+		if (asciiLetter && colon == ':' && (slash == '/' || slash == '\\')) return YES;
+	}
+	if ([path hasPrefix: @"\\\\"] || [path hasPrefix: @"//"]) return YES;
+#endif
+	return [path hasPrefix: @"/"];
+}
+
+/// Resolves a possibly relative path against the current working directory once,
+/// without changing that directory.
+static NSString *MADResolvePath(NSString *path) {
+	if (path.length == 0) return nil;
+	NSString *resolved = path;
+	if (!MADIsAbsolutePath(resolved)) {
+		NSString *cwd = [[NSFileManager defaultManager] currentDirectoryPath];
+		if (cwd.length == 0) return nil;
+		resolved = [cwd stringByAppendingPathComponent: resolved];
+	}
+	return resolved.stringByStandardizingPath;
+}
+
+/// UTF-8 on Windows (GNUstep's fileSystemRepresentation is not UTF-8 there), the
+/// filesystem representation elsewhere.  Caller frees.
+static char *MADCopySourcePath(NSString *path) {
+	if (path == nil) return NULL;
+#if defined(_WIN32)
+	return strdup(path.UTF8String ?: "");
+#else
+	return strdup(path.fileSystemRepresentation ?: "");
+#endif
+}
+
+static NSString *MADTakeReason(char **reason) {
+	if (reason == NULL || *reason == NULL) return nil;
+	NSString *text = [NSString stringWithUTF8String: *reason];
+	free(*reason);
+	*reason = NULL;
+	return text;
+}
+
+static NSString *MADUniqueSiblingPath(NSString *directory, NSString *prefix) {
+	NSFileManager *manager = [NSFileManager defaultManager];
+	for (int attempt = 0; attempt < 32; attempt++) {
+		NSString *token = [[NSUUID UUID].UUIDString stringByReplacingOccurrencesOfString: @"-"
+																				withString: @""];
+		if (token.length < 12) continue;
+		NSString *name = [NSString stringWithFormat: @"%@%@", prefix,
+			[[token substringToIndex: 12] lowercaseString]];
+		NSString *candidate = [directory stringByAppendingPathComponent: name];
+		if (![manager fileExistsAtPath: candidate]) return candidate;
+	}
+	return nil;
+}
 
 // The v1 document header, per docs/project/MAD_FORMAT.md section 7.1: 8 magic bytes, two
 // little-endian version words, then four flags bytes (bit 0 records whether the store
@@ -67,84 +130,516 @@ static NSData *MADFileFormatHeader(BOOL checkpointed, uint16_t minorVersion) {
 	return [NSData dataWithBytes: bytes length: sizeof(bytes)];
 }
 
-// Write the header, then the archive body, into `archivePath`.
-static BOOL MADComposeV1Archive(const char *archivePath, const char *bodyPath, BOOL checkpointed, uint16_t minorVersion) {
-	NSString *bodyFile = [NSString stringWithUTF8String: bodyPath];
-	NSData *body = bodyFile ? [NSData dataWithContentsOfFile: bodyFile] : nil;
-	if (body == nil) return NO;
-
-	NSMutableData *composed = [NSMutableData dataWithData: MADFileFormatHeader(checkpointed, minorVersion)];
-	[composed appendData: body];
-
-	NSString *archiveFile = [NSString stringWithUTF8String: archivePath];
-	return archiveFile ? [composed writeToFile: archiveFile atomically: NO] : NO;
-}
-
-// The versioned requirements record a composed document carries beside meta.plist,
-// and the capabilities this build declares it supports.
-static NSString * const MADRequirementsRecordName = @"requirements.plist";
-
-/// Whether this build supports a required capability, keyed to the requirements
-/// record names and consistent with `engine-info`.
-static BOOL MADEngineSupportsCapability(NSString *capability) {
-	return [capability isEqualToString: MADDocumentCapabilityQueryComposition];
-}
-
-size_t m_malloc(char **str, size_t len) {
-	size_t result = len * sizeof(char);
-	*str = (char *)malloc(result);
-	if (*str == NULL && len > 0) {
-		fprintf(stderr, "failed to allocate memory.\n");
-		result = 0;
+#if defined(_WIN32)
+static wchar_t *MADCopyWidePath(NSString *path) {
+	const char *utf8 = path.UTF8String;
+	if (utf8 == NULL) return NULL;
+	int length = MultiByteToWideChar(CP_UTF8, 0, utf8, -1, NULL, 0);
+	if (length <= 0) return NULL;
+	wchar_t *wide = calloc((size_t)length, sizeof(wchar_t));
+	if (wide == NULL) return NULL;
+	if (MultiByteToWideChar(CP_UTF8, 0, utf8, -1, wide, length) <= 0) {
+		free(wide);
+		return NULL;
 	}
-	return result;
+	return wide;
 }
-
-// Backup a file.
-// 1. Change directory to the origional directory.
-// 1. Does a previous backup exist exist?
-// 2. If a previous backup exist, delete it.
-// 3. Copy file to backup location... that is, create the backup.
-int backup_file(char *path_origin, char *path_destination) {
-
-	int r;
-	// dirname(3) and basename(3) may modify their argument, and glibc's do: the
-	// caller's path is used again after this returns, and a path truncated at its last
-	// slash made the composed document write over its own directory -- measured on
-	// Linux as "Open (/tmp/out) failed - Is a directory", and it cost a write that
-	// Apple's implementations, which leave the buffer alone, never noticed (docs/project/registers/BUGS.md,
-	// the .mad byte-identity entry).
-	char *directory_copy = strdup(path_origin);
-	char *name_copy = strdup(path_origin);
-	char *path_origin_dirname = dirname(directory_copy);
-	char *path_origin_basename = basename(name_copy);
-	if ((r = chdir(path_origin_dirname)) < 0) {
-		os_log_error(OS_LOG_DEFAULT, "Error: Change directory returned %d. Error (%d): %s", r, errno, strerror(errno));
-	} else {
-		// 1. Does a previous backup exist exist?
-		if (access(path_destination, F_OK) < 0)
-			os_log_info(OS_LOG_DEFAULT, "No backup file to delete (%d): %s\n\t%s)", errno, strerror(errno), path_destination);
-		else
-			// 2. If a previous backup exist, delete it.
-			if (remove(path_destination) < 0)
-				os_log_error(OS_LOG_DEFAULT, "Error removing file: %s\n\t%d: %s)", path_destination, errno, strerror(errno));
-		
-		// 3. Copy file to backup location... that is, create the backup.
-#if __APPLE__
-		if (copyfile(path_origin_basename, path_destination, NULL,
-						  COPYFILE_SECURITY | COPYFILE_ALL | COPYFILE_COPY_DATA |
-						  COPYFILE_COPY_XATTR) < 0)
-#else
-		// POSIX copyfile, single file (Compat/MADCompatFileCopy.h).
-		if (MADCompatCopyFile(path_origin_basename, path_destination) < 0)
 #endif
-			os_log_error(OS_LOG_DEFAULT, "Error: Copyfile %s.\n\tGot %d: %s.\n\t\n\tStore is migration directory?", path_origin, errno, strerror(errno));
+
+/// Renames a file or directory.  POSIX rename replaces an existing file or empty
+/// directory target; Windows MoveFileExW without MOVEFILE_REPLACE_EXISTING refuses
+/// an existing target.  Callers only move to paths they have checked or reserved.
+static BOOL MADMovePath(NSString *fromPath, NSString *toPath, NSError * __autoreleasing *error) {
+#if defined(_WIN32)
+	wchar_t *from = MADCopyWidePath(fromPath);
+	wchar_t *to = MADCopyWidePath(toPath);
+	BOOL moved = from != NULL && to != NULL && MoveFileExW(from, to, 0) != 0;
+	DWORD code = moved ? 0 : GetLastError();
+	free(from);
+	free(to);
+	if (!moved) {
+		MADArchiveAssignError(error, MADArchiveErrorWriteFailed,
+			[NSString stringWithFormat: @"Could not move '%@' to '%@' (Windows error %lu).",
+				fromPath.lastPathComponent, toPath.lastPathComponent, (unsigned long)code], nil);
+		return NO;
+	}
+	return YES;
+#else
+	if (rename(fromPath.fileSystemRepresentation, toPath.fileSystemRepresentation) != 0) {
+		MADArchiveAssignError(error, MADArchiveErrorWriteFailed,
+			[NSString stringWithFormat: @"Could not move '%@' to '%@': %s.",
+				fromPath.lastPathComponent, toPath.lastPathComponent, strerror(errno)], nil);
+		return NO;
+	}
+	return YES;
+#endif
+}
+
+/// Creates `directory` and any missing ancestors, recording what was created so a
+/// failed operation can remove only those directories.
+static BOOL MADPrepareDirectory(NSString *directory, NSMutableArray<NSString *> *created,
+								NSError * __autoreleasing *error) {
+	NSFileManager *manager = [NSFileManager defaultManager];
+	if (directory.length == 0) {
+		MADArchiveAssignError(error, MADArchiveErrorInvalidInput, @"The directory path is empty.", nil);
+		return NO;
+	}
+	BOOL isDirectory = NO;
+	if ([manager fileExistsAtPath: directory isDirectory: &isDirectory]) {
+		if (!isDirectory) {
+			MADArchiveAssignError(error, MADArchiveErrorInvalidInput,
+				[NSString stringWithFormat: @"'%@' is not a directory.", directory], nil);
+			return NO;
+		}
+		return YES;
+	}
+	NSMutableArray<NSString *> *missing = [NSMutableArray array];
+	NSString *cursor = directory;
+	while (cursor.length > 1 && ![manager fileExistsAtPath: cursor]) {
+		[missing insertObject: cursor atIndex: 0];
+		NSString *parent = cursor.stringByDeletingLastPathComponent;
+		if (parent.length == 0 || [parent isEqualToString: cursor]) break;
+		cursor = parent;
+	}
+	for (NSString *path in missing) {
+		NSError *createError = nil;
+		if (![manager createDirectoryAtPath: path withIntermediateDirectories: NO
+								 attributes: nil error: &createError]) {
+			MADArchiveAssignError(error, MADArchiveErrorWriteFailed,
+				[NSString stringWithFormat: @"Could not create '%@': %@", path,
+					createError.localizedDescription ?: @"unknown error"], createError);
+			for (NSString *createdPath in created.reverseObjectEnumerator) {
+				[manager removeItemAtPath: createdPath error: NULL];
+			}
+			[created removeAllObjects];
+			return NO;
+		}
+		[created addObject: path];
+	}
+	return YES;
+}
+
+static void MADRemoveCreatedDirectories(NSMutableArray<NSString *> *created) {
+	NSFileManager *manager = [NSFileManager defaultManager];
+	for (NSString *path in created.reverseObjectEnumerator) {
+		[manager removeItemAtPath: path error: NULL];
+	}
+	[created removeAllObjects];
+}
+
+static BOOL MADMakeStagingDirectory(NSString *parent, NSString **outPath,
+									NSError * __autoreleasing *error) {
+	NSFileManager *manager = [NSFileManager defaultManager];
+	for (int attempt = 0; attempt < 32; attempt++) {
+		NSString *path = MADUniqueSiblingPath(parent, @".mex-");
+		if (path == nil) break;
+		NSError *createError = nil;
+		if ([manager createDirectoryAtPath: path withIntermediateDirectories: NO
+								attributes: nil error: &createError]) {
+			if (outPath) *outPath = path;
+			return YES;
+		}
+		if (![manager fileExistsAtPath: path]) {
+			MADArchiveAssignError(error, MADArchiveErrorWriteFailed,
+				[NSString stringWithFormat: @"Could not create the private staging directory in '%@': %@",
+					parent, createError.localizedDescription ?: @"unknown error"], createError);
+			return NO;
+		}
+	}
+	MADArchiveAssignError(error, MADArchiveErrorWriteFailed,
+		@"Could not reserve a private staging directory.", nil);
+	return NO;
+}
+
+#pragma mark - Requirements
+
+/// Reads the requirements record in the extracted wrapper at `wrapperPath` and
+/// checks every required capability against this build.
+static BOOL MADCheckRequirementsAtPath(NSString *wrapperPath, NSError * __autoreleasing *error) {
+	NSURL *url = [NSURL fileURLWithPath:
+		[wrapperPath stringByAppendingPathComponent: MADRequirementsRecordName] isDirectory: NO];
+	NSDictionary *record = [NSDictionary dictionaryWithContentsOfURL: url];
+	if (record == nil) {
+		if (error != NULL) {
+			*error = [NSError errorWithDomain: MADFileFormatErrorDomain code: 2 userInfo: @{
+				NSLocalizedDescriptionKey:
+					NSLocalizedString(@"This document requires capabilities this build cannot read (its requirements record is missing). Upgrade MAD Designer to open it.", @"Requirements record missing error.") }];
+		}
+		return NO;
+	}
+	NSDictionary *dictionary = [record isKindOfClass:[NSDictionary class]] ? (NSDictionary *)record : nil;
+	id format = dictionary[@"format"];
+	NSArray *required = dictionary[@"requiredCapabilities"];
+	BOOL formatValid = NO;
+	if ([format isKindOfClass:[NSNumber class]] && ![format isKindOfClass:[NSString class]]) {
+		BOOL isBoolean = MADNumberIsBoolean((NSNumber *)format);
+		formatValid = !isBoolean && [(NSNumber *)format longLongValue] == 1 &&
+			(double)[(NSNumber *)format longLongValue] == [(NSNumber *)format doubleValue];
+	}
+	BOOL capabilitiesValid = [required isKindOfClass:[NSArray class]] && required.count > 0;
+	if (!formatValid || !capabilitiesValid) {
+		if (error != NULL) {
+			*error = [NSError errorWithDomain: MADFileFormatErrorDomain code: 3 userInfo: @{
+				NSLocalizedDescriptionKey:
+					NSLocalizedString(@"This document's requirements record is malformed. Upgrade MAD Designer to open it.", @"Requirements record malformed error.") }];
+		}
+		return NO;
+	}
+	for (id capability in required) {
+		if (![capability isKindOfClass:[NSString class]]) {
+			if (error != NULL) {
+				*error = [NSError errorWithDomain: MADFileFormatErrorDomain code: 3 userInfo: @{
+					NSLocalizedDescriptionKey:
+						NSLocalizedString(@"This document's requirements record is malformed. Upgrade MAD Designer to open it.", @"Requirements record malformed error.") }];
+			}
+			return NO;
+		}
+		if (!MADEngineSupportsCapability(capability)) {
+			if (error != NULL) {
+				*error = [NSError errorWithDomain: MADFileFormatErrorDomain code: 4 userInfo: @{
+					NSLocalizedDescriptionKey: [[NSString alloc] initWithFormat:
+						@"This document requires the %@ capability, which this version of MAD Designer does not support. Upgrade MAD Designer to open it.", capability] }];
+			}
+			return NO;
+		}
+	}
+	return YES;
+}
+
+#pragma mark - Legacy NSFileWrapper fallback
+
+/// Writes the children of a legacy serialized NSFileWrapper into the private
+/// staging directory.  Names are validated, links and unknown entry kinds are
+/// refused, and duplicates collide before anything reaches the destination.
+static BOOL MADWriteLegacyWrapper(NSFileWrapper *wrapper, NSString *directoryPath,
+								  NSString *relativePrefix,
+								  NSMutableSet<NSString *> *seen,
+								  NSError * __autoreleasing *error) {
+	NSFileManager *manager = [NSFileManager defaultManager];
+	NSDictionary *children = wrapper.fileWrappers;
+	NSArray<NSString *> *keys = [[children allKeys] sortedArrayUsingSelector: @selector(compare:)];
+	for (NSString *key in keys) {
+		NSFileWrapper *child = children[key];
+		NSString *name = child.preferredFilename ?: key;
+		if (name.length == 0 || [name isEqualToString: @"."] || [name isEqualToString: @".."] ||
+			[name rangeOfString: @"/"].location != NSNotFound ||
+			[name rangeOfString: @"\\"].location != NSNotFound) {
+			MADArchiveAssignError(error, MADArchiveErrorUnsupportedContent,
+				[NSString stringWithFormat: @"The legacy document contains an invalid member name: %@.", name], nil);
+			return NO;
+		}
+		NSString *relative = relativePrefix.length > 0
+			? [relativePrefix stringByAppendingPathComponent: name] : name;
+		char *reason = NULL;
+		if (mad_archive_validate_member_path(relative.UTF8String, &reason) != ARCHIVE_OK) {
+			NSString *text = MADTakeReason(&reason) ?: @"invalid member path";
+			MADArchiveAssignError(error, MADArchiveErrorUnsupportedContent, text, nil);
+			return NO;
+		}
+#if defined(_WIN32)
+		NSString *seenKey = relative.lowercaseString;
+#else
+		NSString *seenKey = relative;
+#endif
+		if ([seen containsObject: seenKey]) {
+			MADArchiveAssignError(error, MADArchiveErrorInvalidArchive,
+				[NSString stringWithFormat: @"The legacy document contains the member '%@' twice.", relative], nil);
+			return NO;
+		}
+		[seen addObject: seenKey];
+		NSString *targetPath = [directoryPath stringByAppendingPathComponent: relative];
+		if ([manager fileExistsAtPath: targetPath]) {
+			MADArchiveAssignError(error, MADArchiveErrorInvalidArchive,
+				[NSString stringWithFormat: @"The legacy member '%@' collides with existing content.", relative], nil);
+			return NO;
+		}
+		if (child.isDirectory) {
+			NSError *createError = nil;
+			if (![manager createDirectoryAtPath: targetPath withIntermediateDirectories: NO
+									 attributes: nil error: &createError]) {
+				MADArchiveAssignError(error, MADArchiveErrorWriteFailed,
+					[NSString stringWithFormat: @"Could not create '%@': %@", targetPath,
+						createError.localizedDescription ?: @"unknown error"], createError);
+				return NO;
+			}
+			if (!MADWriteLegacyWrapper(child, directoryPath, relative, seen, error)) return NO;
+		} else if (child.isSymbolicLink || !child.isRegularFile) {
+			MADArchiveAssignError(error, MADArchiveErrorUnsupportedContent,
+				[NSString stringWithFormat: @"The legacy document member '%@' is not a regular file or directory.", relative], nil);
+			return NO;
+		} else {
+			NSData *contents = child.regularFileContents;
+			if (contents == nil) {
+				MADArchiveAssignError(error, MADArchiveErrorUnsupportedContent,
+					[NSString stringWithFormat: @"The legacy document member '%@' is not a regular file or directory.", relative], nil);
+				return NO;
+			}
+			NSError *writeError = nil;
+			if (![contents writeToFile: targetPath options: 0 error: &writeError]) {
+				MADArchiveAssignError(error, MADArchiveErrorWriteFailed,
+					[NSString stringWithFormat: @"Could not write '%@': %@", targetPath,
+						writeError.localizedDescription ?: @"unknown error"], writeError);
+				return NO;
+			}
+		}
+	}
+	return YES;
+}
+
+static BOOL MADWriteLegacyArchive(NSString *archivePath, NSString *stagingPath,
+								  NSError * __autoreleasing *error) {
+	NSData *data = [NSData dataWithContentsOfFile: archivePath];
+	if (data == nil) {
+		MADArchiveAssignError(error, MADArchiveErrorInvalidArchive,
+			[NSString stringWithFormat: @"The legacy document '%@' could not be read.",
+				archivePath.lastPathComponent], nil);
+		return NO;
+	}
+	BOOL success = NO;
+	@try {
+		NSFileWrapper *wrapper = [[NSFileWrapper alloc] initWithSerializedRepresentation: data];
+		if (wrapper == nil || !wrapper.isDirectory || wrapper.fileWrappers.count == 0) {
+			MADArchiveAssignError(error, MADArchiveErrorInvalidArchive,
+				[NSString stringWithFormat: @"'%@' is not a readable MAD document archive.",
+					archivePath.lastPathComponent], nil);
+			return NO;
+		}
+		NSMutableSet<NSString *> *seen = [NSMutableSet set];
+		success = MADWriteLegacyWrapper(wrapper, stagingPath, @"", seen, error);
+	} @catch (NSException *exception) {
+		MADArchiveAssignError(error, MADArchiveErrorInvalidArchive,
+			[NSString stringWithFormat: @"The legacy document '%@' is malformed: %@",
+				archivePath.lastPathComponent, exception.reason ?: @"parse failed"], nil);
+		success = NO;
+	}
+	return success;
+}
+
+#pragma mark - Destination replacement
+
+#if defined(DEBUG) && DEBUG
+/// Test-only fault injection for the window between the two replacement moves.
+/// The seam is compiled only when DEBUG is enabled (the Apple Debug test build,
+/// and the repository's Linux/Windows developer builds); Release builds omit it.
+/// It is armed only by an explicit MADArchiveManagerSetTestReplacementFault call
+/// from a test harness and never reads the environment or process configuration.
+static NSString *MADArchiveInjectedReplacementFault;
+
+void MADArchiveManagerSetTestReplacementFault(NSString * _Nullable fault);
+
+void MADArchiveManagerSetTestReplacementFault(NSString * _Nullable fault) {
+	MADArchiveInjectedReplacementFault = [fault copy];
+}
+
+static NSString *MADArchiveTestReplacementFault(void) {
+	return MADArchiveInjectedReplacementFault;
+}
+#else
+static NSString *MADArchiveTestReplacementFault(void) {
+	return nil;
+}
+#endif
+
+/// Installs `stagingPath` at `destinationPath` by moving an existing destination
+/// aside and then moving the staged directory into place.  These are two ordinary
+/// renames, not one atomic directory exchange: an interruption between them can
+/// leave the old directory at a `.mbk-*` sibling and the destination absent.
+/// The destination is a disposable extracted working directory (the caller
+/// regenerates it from the durable archive), never the saved `.mad` file; the
+/// archive's own save path is the separate atomic file replacement.  A reported
+/// install failure restores the previous directory; the test-only injected
+/// interruption models abrupt termination between the renames.  The previous
+/// directory is deleted only after the new one is in place.
+static BOOL MADReplaceDirectory(NSString *stagingPath, NSString *destinationPath,
+								NSError * __autoreleasing *error) {
+	NSFileManager *manager = [NSFileManager defaultManager];
+	if ([manager fileExistsAtPath: destinationPath]) {
+		NSString *parent = destinationPath.stringByDeletingLastPathComponent;
+		NSString *backupPath = MADUniqueSiblingPath(parent, @".mbk-");
+		if (backupPath == nil) {
+			MADArchiveAssignError(error, MADArchiveErrorWriteFailed,
+				@"Could not reserve a backup name for the existing document.", nil);
+			return NO;
+		}
+		if (!MADMovePath(destinationPath, backupPath, error)) return NO;
+		NSString *fault = MADArchiveTestReplacementFault();
+		if ([fault isEqualToString: @"interrupt-between-moves"]) {
+			// Simulate sudden termination after the destination was moved aside:
+			// leave the backup in place and do not restore or install staging.
+			MADArchiveAssignError(error, MADArchiveErrorWriteFailed,
+				@"Injected interruption between archive replacement moves.", nil);
+			return NO;
+		}
+		NSError *installError = nil;
+		BOOL installFailed = [fault isEqualToString: @"fail-install"];
+		if (installFailed || !MADMovePath(stagingPath, destinationPath, &installError)) {
+			if (installFailed) {
+				MADArchiveAssignError(&installError, MADArchiveErrorWriteFailed,
+					@"Injected staging move failure.", nil);
+			}
+			NSError *restoreError = nil;
+			if (!MADMovePath(backupPath, destinationPath, &restoreError)) {
+				os_log_error(OS_LOG_DEFAULT, "Archive install failed and the previous document could not be restored: %s",
+					(restoreError.localizedDescription ?: @"unknown error").UTF8String);
+				MADArchiveAssignError(error, MADArchiveErrorWriteFailed,
+					[NSString stringWithFormat: @"The new document could not be installed (%@) and the previous document remains at '%@'.",
+						installError.localizedDescription ?: @"unknown error", backupPath], restoreError);
+			} else if (error != NULL && installError != nil) {
+				*error = installError;
+			}
+			return NO;
+		}
+		NSError *removeError = nil;
+		if (![manager removeItemAtPath: backupPath error: &removeError]) {
+			os_log_error(OS_LOG_DEFAULT, "The new document was installed, but its previous copy at %s could not be removed: %s",
+				backupPath.UTF8String, (removeError.localizedDescription ?: @"unknown error").UTF8String);
+		}
+		return YES;
+	}
+	return MADMovePath(stagingPath, destinationPath, error);
+}
+
+#if !defined(_WIN32)
+static void MADMakeTreeRemovable(NSString *path) {
+	NSFileManager *manager = [NSFileManager defaultManager];
+	NSDictionary *attributes = [manager attributesOfItemAtPath: path error: NULL];
+	if (attributes == nil) return;
+	chmod(path.fileSystemRepresentation, 0700);
+	if ([attributes[NSFileType] isEqualToString: NSFileTypeDirectory]) {
+		for (NSString *child in [manager contentsOfDirectoryAtPath: path error: NULL]) {
+			MADMakeTreeRemovable([path stringByAppendingPathComponent: child]);
+		}
+	}
+}
+#endif
+
+static void MADRemoveStagingTree(NSString *path) {
+	if (path == nil) return;
+#if !defined(_WIN32)
+	MADMakeTreeRemovable(path);
+#endif
+	[[NSFileManager defaultManager] removeItemAtPath: path error: NULL];
+}
+
+static BOOL MADUnarchiveIntoDestination(NSString *archivePath, long long headerOffset,
+										BOOL hasHeader, BOOL requiresRequirements,
+										NSString *destinationPath,
+										NSError * __autoreleasing *error) {
+	NSFileManager *manager = [NSFileManager defaultManager];
+	NSString *parent = destinationPath.stringByDeletingLastPathComponent;
+	NSMutableArray<NSString *> *createdParents = [NSMutableArray array];
+	if (!MADPrepareDirectory(parent, createdParents, error)) return NO;
+
+	NSString *stagingPath = nil;
+	if (!MADMakeStagingDirectory(parent, &stagingPath, error)) {
+		MADRemoveCreatedDirectories(createdParents);
+		return NO;
 	}
 
-	free(directory_copy);
-	free(name_copy);
+	char *sourceC = MADCopySourcePath(archivePath);
+	char *rootC = MADCopySourcePath(stagingPath);
+	char *reason = NULL;
+	BOOL extracted = NO;
+	NSString *failureMessage = nil;
+	if (sourceC == NULL || rootC == NULL) {
+		failureMessage = @"Memory for the archive paths could not be allocated.";
+	} else {
+		int status = mad_extract_root(sourceC, rootC, headerOffset, &reason);
+		extracted = (status == ARCHIVE_OK);
+		if (extracted) {
+			free(reason);
+			reason = NULL;
+		}
+	}
+	if (!extracted && !hasHeader && sourceC != NULL) {
+		NSString *modernReason = MADTakeReason(&reason) ?:
+			@"the archive is not a readable bzip2 tar stream";
+		free(rootC);
+		rootC = NULL;
+		MADRemoveStagingTree(stagingPath);
+		stagingPath = nil;
+		NSError *stageError = nil;
+		if (!MADMakeStagingDirectory(parent, &stagingPath, &stageError)) {
+			free(sourceC);
+			MADRemoveCreatedDirectories(createdParents);
+			if (error != NULL) *error = stageError;
+			return NO;
+		}
+		rootC = MADCopySourcePath(stagingPath);
+		NSError *legacyError = nil;
+		if (rootC != NULL && MADWriteLegacyArchive(archivePath, stagingPath, &legacyError)) {
+			extracted = YES;
+		} else {
+			extracted = NO;
+			failureMessage = [NSString stringWithFormat:
+				@"'%@' is not a readable MAD document archive (%@; legacy format: %@).",
+				archivePath.lastPathComponent, modernReason,
+				legacyError.localizedDescription ?: failureMessage ?: @"unreadable"];
+		}
+	} else if (!extracted) {
+		NSString *modernReason = MADTakeReason(&reason) ?:
+			@"the archive is truncated, corrupt or uses an unsupported entry type";
+		failureMessage = [NSString stringWithFormat:
+			@"'%@' could not be read: %@", archivePath.lastPathComponent, modernReason];
+	}
+	free(reason);
+	free(sourceC);
+	free(rootC);
 
-	return r;
+	if (!extracted) {
+		if (stagingPath != nil) MADRemoveStagingTree(stagingPath);
+		MADRemoveCreatedDirectories(createdParents);
+		MADArchiveAssignError(error, MADArchiveErrorInvalidArchive,
+			failureMessage ?: @"The document archive could not be read.", nil);
+		return NO;
+	}
+
+	if (requiresRequirements) {
+		NSError *requirementsError = nil;
+		if (!MADCheckRequirementsAtPath(stagingPath, &requirementsError)) {
+			MADRemoveStagingTree(stagingPath);
+			MADRemoveCreatedDirectories(createdParents);
+			if (error != NULL) {
+				*error = requirementsError ?: [NSError errorWithDomain: MADFileFormatErrorDomain
+																   code: 4
+															   userInfo: @{ NSLocalizedDescriptionKey:
+					NSLocalizedString(@"This document requires capabilities this build does not support. Upgrade MAD Designer to open it.", @"Archive requirements error when checking a staged archive.") }];
+			}
+			return NO;
+		}
+	}
+
+	NSError *installError = nil;
+	if (!MADReplaceDirectory(stagingPath, destinationPath, &installError)) {
+		MADRemoveStagingTree(stagingPath);
+		MADRemoveCreatedDirectories(createdParents);
+		if (error != NULL) {
+			*error = installError ?: [NSError errorWithDomain: MADArchiveErrorDomain
+														  code: MADArchiveErrorWriteFailed
+													  userInfo: @{ NSLocalizedDescriptionKey:
+				NSLocalizedString(@"The document could not be installed at its destination.", @"Archive error when the extracted document cannot replace the destination.") }];
+		}
+		return NO;
+	}
+	return YES;
+}
+
+#pragma mark - Writing
+
+/// Opens the archive's output file with the platform's widest path API.
+/// libarchive's narrow form converts the name through the current code page on
+/// Windows, so a Unicode document path fails there; the wide form takes the
+/// UTF-8 path converted explicitly.
+static int MADArchiveOpenOutput(struct archive *archive, NSURL *url) {
+#if defined(_WIN32)
+	wchar_t wide[32768];
+	if (MultiByteToWideChar(CP_UTF8, 0, url.path.UTF8String, -1, wide, 32768) <= 0) {
+		return ARCHIVE_FATAL;
+	}
+	return archive_write_open_filename_w(archive, wide);
+#else
+	return archive_write_open_filename(archive, url.path.fileSystemRepresentation);
+#endif
 }
 
 // The old walk skipped hidden members (NSDirectoryEnumerationSkipsHiddenFiles) and
@@ -158,9 +653,10 @@ static int mad_path_is_hidden(NSString *relativePath) {
 	return 0;
 }
 
-int write_archive(char *outname, NSURL *filewrapper, int reproducible) {
+static int MADWriteArchiveBody(NSURL *outURL, NSURL *filewrapper, int reproducible) {
 	int r = 0;
 	struct archive *archive = archive_write_new();
+	if (archive == NULL) return ARCHIVE_FATAL;
 
 	if ((r = archive_write_set_format_pax_restricted(archive)) != ARCHIVE_OK) {
 		os_log_error(OS_LOG_DEFAULT, "Error: archive_write_set_format_pax_restricted() returned %d: %s.",
@@ -180,7 +676,7 @@ int write_archive(char *outname, NSURL *filewrapper, int reproducible) {
 	// member into that state and fails every time; on Apple that error storm has
 	// taken the caller down (a document save whose directory was removed while the
 	// save was still pending).  Stop here and report the failure instead.
-	if ((r = archive_write_open_filename(archive, outname)) != ARCHIVE_OK) {
+	if ((r = MADArchiveOpenOutput(archive, outURL)) != ARCHIVE_OK) {
 		os_log_error(OS_LOG_DEFAULT, "Error: archive_write_open_filename() returned %d: %s.",
 					 r, archive_error_string(archive) ?: "no error string");
 		archive_write_free(archive);
@@ -207,6 +703,7 @@ int write_archive(char *outname, NSURL *filewrapper, int reproducible) {
 	}
 
 	int archive_status;
+	BOOL failed = NO;
 	for (NSString *relativePath in relativePaths) {
 		NSString *absolutePath = [basePath stringByAppendingPathComponent: relativePath];
 
@@ -220,43 +717,59 @@ int write_archive(char *outname, NSURL *filewrapper, int reproducible) {
 		char *source_filepath_fsr = strdup(absolutePath.fileSystemRepresentation);
 		char *source_path_relative_fsr = strdup(relativePath.fileSystemRepresentation);
 #endif
-
-		if ((archive_status = mad_archive_write_file(archive, source_filepath_fsr,
-													 source_path_relative_fsr, reproducible)) < 0) {
+		if (source_filepath_fsr == NULL || source_path_relative_fsr == NULL) {
+			r = ARCHIVE_FATAL;
+			failed = YES;
+		} else if ((archive_status = mad_archive_write_file(archive, source_filepath_fsr,
+														 source_path_relative_fsr, reproducible)) < 0) {
 			os_log_error(OS_LOG_DEFAULT, "Error %d in archive.", archive_status);
 			r = archive_status;
-			free(source_path_relative_fsr); free(source_filepath_fsr);
-			break;
+			failed = YES;
 		}
 		free(source_path_relative_fsr); free(source_filepath_fsr);
+		if (failed) break;
 	}
-	
-	archive_write_close(archive);
-	archive_write_free(archive);
+
+	int closeStatus = archive_write_close(archive);
+	if (!failed && closeStatus != ARCHIVE_OK) {
+		os_log_error(OS_LOG_DEFAULT, "Error closing archive (%d): %s", closeStatus,
+					 archive_error_string(archive) ?: "no error string");
+		r = closeStatus;
+		failed = YES;
+	}
+	int freeStatus = archive_write_free(archive);
+	if (!failed && freeStatus != ARCHIVE_OK) {
+		r = freeStatus;
+	}
 	return r;
 }
 
-int restore_backup(char *origional_path, char *backup_path, char *backup_name) {
-	int r = 0;
-	if ((r = chdir(origional_path)) < 0) {
-		os_log_error(OS_LOG_DEFAULT, "Error: Change directory returned %d. Error (%d): %s", r, errno, strerror(errno));
-	} else {
-		if ((r = access(backup_path, F_OK)) < 0) {
-			os_log_error(OS_LOG_DEFAULT, "Can't access file that we want to backup.\n\t%s", backup_path);
-		} else {
-#if __APPLE__
-			if ((r = copyfile(backup_path, backup_name, NULL,
-							  COPYFILE_SECURITY | COPYFILE_ALL | COPYFILE_COPY_DATA |
-							  COPYFILE_COPY_XATTR | COPYFILE_DATA)) < 0)
+/// libarchive's pax writer converts pathnames through the current locale.
+/// Under the C/POSIX locale a UTF-8 member name fails or aborts, so the write
+/// runs under a thread-local UTF-8 locale and the caller's locale is restored.
+int write_archive(NSURL *outURL, NSURL *filewrapper, int reproducible) {
+#if defined(_WIN32)
+	int previousMode = _configthreadlocale(_ENABLE_PER_THREAD_LOCALE);
+	const char *current = setlocale(LC_CTYPE, NULL);
+	char *saved = current ? _strdup(current) : NULL;
+	BOOL changed = setlocale(LC_CTYPE, ".UTF-8") != NULL;
+	int result = MADWriteArchiveBody(outURL, filewrapper, reproducible);
+	if (changed && saved != NULL) setlocale(LC_CTYPE, saved);
+	free(saved);
+	if (previousMode != -1) _configthreadlocale(previousMode);
+	return result;
 #else
-			if ((r = MADCompatCopyFile(backup_path, backup_name)) < 0)
+	locale_t utf8Locale = newlocale(LC_CTYPE_MASK, "C.UTF-8", (locale_t)0);
+	if (utf8Locale == (locale_t)0) utf8Locale = newlocale(LC_CTYPE_MASK, "C.utf8", (locale_t)0);
+	if (utf8Locale == (locale_t)0) utf8Locale = newlocale(LC_CTYPE_MASK, "en_US.UTF-8", (locale_t)0);
+	if (utf8Locale == (locale_t)0) utf8Locale = newlocale(LC_CTYPE_MASK, "UTF-8", (locale_t)0);
+	if (utf8Locale == (locale_t)0) return MADWriteArchiveBody(outURL, filewrapper, reproducible);
+	locale_t previousLocale = uselocale(utf8Locale);
+	int result = MADWriteArchiveBody(outURL, filewrapper, reproducible);
+	if (previousLocale != (locale_t)0) uselocale(previousLocale);
+	freelocale(utf8Locale);
+	return result;
 #endif
-				os_log_error(OS_LOG_DEFAULT, "Copyfile %s error %d - %s", backup_name, errno, strerror(errno));
-			
-		}
-	}
-
-	return r;
 }
 
 @interface MADArchiveManager ()
@@ -281,19 +794,31 @@ int restore_backup(char *origional_path, char *backup_path, char *backup_name) {
 /// Writes the versioned requirements record into the guts directory, so the
 /// archive walk carries it like any other member.
 - (BOOL)writeRequirementsRecordWithError:(NSError * __autoreleasing *)error {
+	NSString *wrapperPath = MADResolvePath(self.filewrapper.path);
+	if (wrapperPath.length == 0) {
+		MADArchiveAssignError(error, MADArchiveErrorInvalidInput,
+			@"The document working directory has no readable path.", nil);
+		return NO;
+	}
 	NSDictionary *record = @{ @"format": @1,
 							  @"requiredCapabilities": @[ MADDocumentCapabilityQueryComposition ] };
-	NSURL *url = [self.filewrapper URLByAppendingPathComponent: MADRequirementsRecordName isDirectory: NO];
-	return [record writeToURL: url atomically: YES];
+	NSURL *url = [NSURL fileURLWithPath:
+		[wrapperPath stringByAppendingPathComponent: MADRequirementsRecordName] isDirectory: NO];
+	if (![record writeToURL: url atomically: YES]) {
+		MADArchiveAssignError(error, MADArchiveErrorWriteFailed,
+			@"The document's requirements record could not be written.", nil);
+		return NO;
+	}
+	return YES;
 }
 
-/// Reads the requirements record a 1.1 container carries and checks every
-/// required capability against this build.  A missing or malformed record, or an
-/// unknown required capability, fills `error` with an actionable message.
+/// Reads the requirements record in the (already-extracted) file wrapper and
+/// checks every required capability against this build.  A missing or malformed
+/// record, or an unknown required capability, fills `error`.  Called by
+/// -unarchiveWithError: for a 1.1 container.
 - (BOOL)checkRequirementsWithError:(NSError * __autoreleasing *)error {
-	NSURL *url = [self.filewrapper URLByAppendingPathComponent: MADRequirementsRecordName isDirectory: NO];
-	NSDictionary *record = [NSDictionary dictionaryWithContentsOfURL: url];
-	if (record == nil) {
+	NSString *wrapperPath = MADResolvePath(self.filewrapper.path);
+	if (wrapperPath.length == 0) {
 		if (error != NULL) {
 			*error = [NSError errorWithDomain: MADFileFormatErrorDomain code: 2 userInfo: @{
 				NSLocalizedDescriptionKey:
@@ -301,104 +826,106 @@ int restore_backup(char *origional_path, char *backup_path, char *backup_name) {
 		}
 		return NO;
 	}
-	NSArray *required = record[@"requiredCapabilities"];
-	if (![required isKindOfClass:[NSArray class]]) {
-		if (error != NULL) {
-			*error = [NSError errorWithDomain: MADFileFormatErrorDomain code: 3 userInfo: @{
-				NSLocalizedDescriptionKey:
-					NSLocalizedString(@"This document's requirements record is malformed. Upgrade MAD Designer to open it.", @"Requirements record malformed error.") }];
-		}
-		return NO;
-	}
-	for (id capability in required) {
-		if (![capability isKindOfClass:[NSString class]] ||
-			!MADEngineSupportsCapability(capability)) {
-			if (error != NULL) {
-				*error = [NSError errorWithDomain: MADFileFormatErrorDomain code: 4 userInfo: @{
-					NSLocalizedDescriptionKey: [[NSString alloc] initWithFormat:
-						@"This document requires the %@ capability, which this version of MAD Designer does not support. Upgrade MAD Designer to open it.", capability] }];
-			}
-			return NO;
-		}
-	}
-	return YES;
+	return MADCheckRequirementsAtPath(wrapperPath, error);
 }
 
-///
-/// 1. Remove Backup
-/// 2. Copy archive to backup location
-/// 3. Restore backup on failure.
-///
-
 - (BOOL)archive:(BOOL)overwrite {
+	return [self archive: overwrite error: NULL];
+}
 
-	BOOL success = NO;
-	int r;
+- (BOOL)archive:(BOOL)overwrite error:(NSError * __autoreleasing *)error {
+	(void)overwrite;
+	if (error != NULL) *error = nil;
 
-	//Change directory to the location to archive.
-	char *origin_path = strdup(self.filewrapper.fileSystemRepresentation);
-	char *archive_path = strdup(self.archive.fileSystemRepresentation);
-	char *backup_path;
-	size_t backup_size = m_malloc(&backup_path, strlen(archive_path) + 2);
-	backup_path[0] = '\n';
-	strlcpy(backup_path, archive_path, backup_size);
-	strlcat(backup_path, "~", backup_size);
-	
-	// 1. Back up the current archive before overwriting it.  backup_file drops any
-	// stale backup, then copies the archive beside it with a "~" suffix; a first save
-	// has nothing to copy, so the backup simply does not exist yet.
-	if ((r = backup_file(archive_path, backup_path)) < 0) {
-		os_log_error(OS_LOG_DEFAULT, "Failed to backup file with %d.", r);
+	NSFileManager *manager = [NSFileManager defaultManager];
+	NSString *wrapperPath = MADResolvePath(self.filewrapper.path);
+	NSString *archivePath = MADResolvePath(self.archive.path);
+	if (wrapperPath.length == 0 || archivePath.length == 0) {
+		MADArchiveAssignError(error, MADArchiveErrorInvalidInput,
+			@"The document working or archive path is empty.", nil);
+		return NO;
+	}
+	BOOL isDirectory = NO;
+	if (![manager fileExistsAtPath: wrapperPath isDirectory: &isDirectory] || !isDirectory) {
+		MADArchiveAssignError(error, MADArchiveErrorWriteFailed,
+			[NSString stringWithFormat: @"The document working directory '%@' is missing.",
+				wrapperPath.lastPathComponent], nil);
+		return NO;
+	}
+	NSString *parent = archivePath.stringByDeletingLastPathComponent;
+	BOOL parentIsDirectory = NO;
+	if (parent.length == 0 || ![manager fileExistsAtPath: parent isDirectory: &parentIsDirectory] ||
+		!parentIsDirectory) {
+		MADArchiveAssignError(error, MADArchiveErrorWriteFailed,
+			[NSString stringWithFormat: @"The directory for '%@' is missing.",
+				archivePath.lastPathComponent], nil);
+		return NO;
 	}
 
 	// A composed document carries a requirements record and a 1.1 header; an
-	// ordinary one is 1.0 with no record.  The record is a regular member of the
-	// guts directory, so write it before the archive walk.  A failure here must
-	// abort the save -- not fall through to the archive walk, which would overwrite
-	// `r` and hide it.
-	BOOL requirementsWritten = !self.composed || [self writeRequirementsRecordWithError: NULL];
-	if (!requirementsWritten) {
-		r = -1;
-		os_log_error(OS_LOG_DEFAULT, "Failed to write the requirements record.");
-	} else {
-		// 2. Write the archive body to a sibling temp file, then compose the v1 header
-		// and the body into the document URL.  libarchive opens its own output, so the
-		// header cannot simply be written first and have libarchive append to it.
-		char *body_path;
-		size_t body_size = m_malloc(&body_path, strlen(archive_path) + 5);
-		strlcpy(body_path, archive_path, body_size);
-		strlcat(body_path, ".tmp", body_size);
-
-		uint16_t minorVersion = self.composed ? MADFileFormatCompositionMinorVersion : MADFileFormatMinorVersion;
-		if ((r = write_archive(body_path, self.filewrapper, self.reproducible)) < 0) {
-			os_log_error(OS_LOG_DEFAULT, "Failed to archive file with %d.", r);
-		} else if (!MADComposeV1Archive(archive_path, body_path, self.checkpointed, minorVersion)) {
-			r = -1;
-			os_log_error(OS_LOG_DEFAULT, "Failed to write the document header.");
+	// ordinary one is 1.0 and must not carry a stale record left from an earlier
+	// composed save.
+	NSString *requirementsPath = [wrapperPath stringByAppendingPathComponent: MADRequirementsRecordName];
+	if (self.composed) {
+		NSError *requirementsError = nil;
+		if (![self writeRequirementsRecordWithError: &requirementsError]) {
+			if (error != NULL) *error = requirementsError;
+			return NO;
 		}
-		mad_file_remove_if_exist(body_path);
-		free(body_path);
-	}
-
-	success = r == ARCHIVE_OK;
-
-	// 3. Put the previous archive back on failure.  access() answers 0 when the file
-	// is present, which is what guards the restore -- a first save has no backup, and
-	// a stale backup must not be restored.  On success the backup is dropped instead.
-	if (!success && access(backup_path, F_OK) == 0) {
-		if (restore_backup(origin_path, backup_path, archive_path) < 0) {
-			os_log_error(OS_LOG_DEFAULT, "Error in restore_backup.");
+	} else if ([manager fileExistsAtPath: requirementsPath]) {
+		NSError *removeError = nil;
+		if (![manager removeItemAtPath: requirementsPath error: &removeError]) {
+			MADArchiveAssignError(error, MADArchiveErrorWriteFailed,
+				[NSString stringWithFormat: @"A stale requirements record could not be removed: %@",
+					removeError.localizedDescription ?: @"unknown error"], removeError);
+			return NO;
 		}
 	}
-	mad_file_remove_if_exist(backup_path);
 
-	free(archive_path);
-	free(origin_path);
-	free(backup_path);
+	NSString *bodyPath = MADUniqueSiblingPath(parent, @".madb-");
+	NSString *stagePath = MADUniqueSiblingPath(parent, @".mads-");
+	if (bodyPath == nil || stagePath == nil) {
+		MADArchiveAssignError(error, MADArchiveErrorWriteFailed,
+			@"Could not reserve temporary archive names.", nil);
+		return NO;
+	}
+	NSURL *wrapperURL = [NSURL fileURLWithPath: wrapperPath isDirectory: YES];
+	NSURL *bodyURL = [NSURL fileURLWithPath: bodyPath isDirectory: NO];
+	int status = write_archive(bodyURL, wrapperURL, self.reproducible);
+	if (status != ARCHIVE_OK) {
+		[manager removeItemAtPath: bodyPath error: NULL];
+		[manager removeItemAtPath: stagePath error: NULL];
+		MADArchiveAssignError(error, MADArchiveErrorWriteFailed,
+			[NSString stringWithFormat: @"Could not write the document archive body (status %d).", status], nil);
+		return NO;
+	}
 
-	if (!success) os_log_error(OS_LOG_DEFAULT, "Failed to write archive.");
-
-	return success;
+	uint16_t minorVersion = self.composed
+		? MADFileFormatCompositionMinorVersion : MADFileFormatMinorVersion;
+	NSData *header = MADFileFormatHeader(self.checkpointed, minorVersion);
+	char *archiveC = MADCopySourcePath(archivePath);
+	char *bodyC = MADCopySourcePath(bodyPath);
+	char *stageC = MADCopySourcePath(stagePath);
+	char *reason = NULL;
+	int writeStatus = ARCHIVE_FAILED;
+	if (archiveC != NULL && bodyC != NULL && stageC != NULL) {
+		writeStatus = mad_write_archive_file(archiveC, bodyC, header.bytes, header.length,
+											 stageC, &reason);
+	}
+	NSString *reasonText = MADTakeReason(&reason);
+	free(archiveC);
+	free(bodyC);
+	free(stageC);
+	[manager removeItemAtPath: bodyPath error: NULL];
+	if (writeStatus != ARCHIVE_OK) {
+		[manager removeItemAtPath: stagePath error: NULL];
+		MADArchiveAssignError(error, MADArchiveErrorWriteFailed,
+			[NSString stringWithFormat: @"Could not write the document '%@'%@.",
+				archivePath.lastPathComponent,
+				reasonText.length > 0 ? [@" — " stringByAppendingString: reasonText] : @""], nil);
+		return NO;
+	}
+	return YES;
 }
 
 - (BOOL)unarchive {
@@ -406,155 +933,71 @@ int restore_backup(char *origional_path, char *backup_path, char *backup_name) {
 }
 
 - (BOOL)unarchiveWithError:(NSError * __autoreleasing *)error {
-	// Refuse a newer container before any extraction.  A v0 document has no
-	// header and is accepted; a 1.x newer than this build is not.
-	NSData *header = [NSData dataWithContentsOfURL: self.archive
-										   options: NSDataReadingMappedIfSafe
-											 error: NULL];
-	if (header != nil && !MADFileFormatHeaderIsSupported(header.bytes, header.length, error)) {
+	if (error != NULL) *error = nil;
+
+	NSFileManager *manager = [NSFileManager defaultManager];
+	NSString *archivePath = MADResolvePath(self.archive.path);
+	if (archivePath.length == 0) {
+		MADArchiveAssignError(error, MADArchiveErrorInvalidInput,
+			@"The document archive path is empty.", nil);
+		return NO;
+	}
+	BOOL isDirectory = NO;
+	if (![manager fileExistsAtPath: archivePath isDirectory: &isDirectory] || isDirectory) {
+		MADArchiveAssignError(error, MADArchiveErrorUnreadable,
+			[NSString stringWithFormat: @"The document '%@' is missing or is not a file.",
+				archivePath.lastPathComponent], nil);
 		return NO;
 	}
 
-	// A v1 document carries the 16-byte header ahead of the bzip2 stream; libarchive
-	// does not know about it, so hand the extractors a headerless copy when one is
-	// present.  A v0 document has no header and is extracted as-is.
-	NSURL *stripped = [self strippedArchiveURL];
-	NSURL *source = stripped ?: self.archive;
-
-	int success = 0;
-	@autoreleasepool {
-		success = [self unarchiveV8FromURL: source];
+	// Refuse a newer container before any extraction.  A v0 document has no
+	// header and is accepted; a 1.x newer than this build is not.
+	NSURL *archiveURL = [NSURL fileURLWithPath: archivePath isDirectory: NO];
+	NSError *headerError = nil;
+	NSData *header = MADFileFormatReadHeaderAtURL(archiveURL, &headerError);
+	if (header == nil) {
+		if (error != NULL) {
+			*error = headerError ?: [NSError errorWithDomain: MADArchiveErrorDomain
+													   code: MADArchiveErrorUnreadable
+												   userInfo: @{ NSLocalizedDescriptionKey:
+				[NSString stringWithFormat: @"The document '%@' could not be opened.",
+					archivePath.lastPathComponent] }];
+		}
+		return NO;
 	}
+	if (!MADFileFormatHeaderIsSupported(header.bytes, header.length, error)) return NO;
 
-	if (success != 0) {
-		@autoreleasepool {
-			success = [self unarchiveLegacyFromURL: source];
+	const uint8_t *bytes = header.bytes;
+	BOOL hasHeader = header.length >= MADFileFormatHeaderLength &&
+		memcmp(bytes, MADFileFormatMagic, 8) == 0;
+	uint16_t minorVersion = hasHeader
+		? (uint16_t)(bytes[10] | (((uint16_t)bytes[11]) << 8)) : 0;
+	long long headerOffset = hasHeader ? (long long)MADFileFormatHeaderLength : 0;
+	BOOL requiresRequirements = hasHeader &&
+		minorVersion == MADFileFormatCompositionMinorVersion;
+
+	NSString *destinationPath = MADResolvePath(self.filewrapper.path);
+	NSString *destinationParent = destinationPath.stringByDeletingLastPathComponent;
+	if (destinationPath.length == 0 || [destinationPath isEqualToString: @"/"] ||
+		[destinationParent isEqualToString: destinationPath]) {
+		MADArchiveAssignError(error, MADArchiveErrorInvalidInput,
+			@"The document destination directory is invalid.", nil);
+		return NO;
+	}
+	NSDictionary *destinationAttributes = [manager attributesOfItemAtPath: destinationPath error: NULL];
+	if (destinationAttributes != nil) {
+		NSString *type = destinationAttributes[NSFileType];
+		if ([type isEqualToString: NSFileTypeSymbolicLink] ||
+			! [type isEqualToString: NSFileTypeDirectory]) {
+			MADArchiveAssignError(error, MADArchiveErrorInvalidInput,
+				[NSString stringWithFormat: @"The document destination '%@' is not a directory.",
+					destinationPath.lastPathComponent], nil);
+			return NO;
 		}
 	}
 
-	if (stripped) {
-		[[NSFileManager defaultManager] removeItemAtURL: stripped error: NULL];
-	}
-	if (success != 0) return NO;
-
-	// A 1.1 container is composed and must declare its required capabilities; check
-	// them before the store is opened, so an unsupported document is refused with the
-	// file untouched.
-	if ([self containerMinorVersion] == MADFileFormatCompositionMinorVersion) {
-		return [self checkRequirementsWithError: error];
-	}
-	return YES;
-}
-
-/// The header's minor version word, or 0 for a v0 / headerless document.
-- (uint16_t)containerMinorVersion {
-	NSData *data = [NSData dataWithContentsOfURL: self.archive
-										 options: NSDataReadingMappedIfSafe
-										   error: NULL];
-	if (data.length < MADFileFormatHeaderLength) return 0;
-	if (memcmp(data.bytes, MADFileFormatMagic, 8) != 0) return 0;
-	return (uint16_t)(((const uint8_t *)data.bytes)[10] | (((const uint8_t *)data.bytes)[11] << 8));
-}
-
-// Returns nil for a v0 document (no header), or a temporary headerless copy for a
-// v1 document, so the extractor sees a plain bzip2 tar.
-- (NSURL *)strippedArchiveURL {
-	NSData *data = [NSData dataWithContentsOfURL: self.archive
-										options: NSDataReadingMappedIfSafe
-										  error: NULL];
-	if (data.length < MADFileFormatHeaderLength) return nil;
-	if (memcmp(data.bytes, MADFileFormatMagic, 8) != 0) return nil;
-
-	NSData *body = [data subdataWithRange: NSMakeRange(MADFileFormatHeaderLength, data.length - MADFileFormatHeaderLength)];
-	NSURL *stripped = [NSURL fileURLWithPath:
-		[NSTemporaryDirectory() stringByAppendingPathComponent:
-			[NSString stringWithFormat: @"mad-stripped-%@.tar.bz2", NSUUID.UUID.UUIDString]]];
-	if (![body writeToURL: stripped atomically: YES]) return nil;
-	return stripped;
-}
-
-- (int)unarchiveV8FromURL:(NSURL *)sourceArchive {
-	__block int success = 0;
-	int r;
-	BOOL isDirectory, fileExist;
-
-	NSString *destinationPath = _filewrapper.path;
-	NSString *destinationLastPathComponent = _filewrapper.lastPathComponent;
-	NSURL *destinationURL = _filewrapper.URLByDeletingLastPathComponent.copy;
-
-	NSError * __autoreleasing errorCreate = nil;
-	[MADFileUtilities deleteCoreDataFilesAtDirectory: _filewrapper withCoordinator:NO];
-	
-	fileExist = [[NSFileManager defaultManager] fileExistsAtPath: destinationPath
-													 isDirectory: &isDirectory];
-
-	if (!fileExist || !isDirectory) {
-		BOOL successCreate, sucessExist;
-		successCreate = [[NSFileManager defaultManager] createDirectoryAtPath: destinationPath
-												  withIntermediateDirectories: YES
-																   attributes: nil
-																		error: &errorCreate];
-		if (successCreate) {
-			sucessExist = [[NSFileManager defaultManager] fileExistsAtPath: destinationPath
-															   isDirectory: &isDirectory];
-		} else {
-			sucessExist = NO;
-		}
-		
-		if (!sucessExist) success = -1;
-	}
-	if (success >= 0) {
-		
-		if (((r = chdir(destinationURL.fileSystemRepresentation))) != 0) {
-			os_log_error(OS_LOG_DEFAULT, "Error %d: %s. Chdir (%s) failed.", errno, strerror(errno), destinationURL.fileSystemRepresentation);
-			success = -1;
-		} else {
-			char *source = 0, *dest = 0, *filename = 0;
-			dest = strdup(destinationURL.fileSystemRepresentation);
-			// UTF8String, not -fileSystemRepresentation (GNUstep NSString returns
-			// UTF-16 on Windows); see the note at write_archive.
-#if defined(_WIN32)
-			filename = strdup(destinationLastPathComponent.UTF8String);
-#else
-			filename = strdup(destinationLastPathComponent.fileSystemRepresentation);
-#endif
-			source = strdup(sourceArchive.fileSystemRepresentation);
-			success = mad_extract(source, dest, filename);
-			if (dest != 0) free(dest);
-			if (filename != 0) free(filename);
-			if (source != 0) free(source);
-		}
-	}
-	return success;
-}
-
-- (int)unarchiveLegacyFromURL:(NSURL *)sourceArchive {
-	int success = 0;
-	//Test to see if it's it's not a compressed  archive
-	NSError * __autoreleasing errorReading = NULL;
-	NSData *data = [[NSData alloc] initWithContentsOfURL: sourceArchive
-												 options: NSDataReadingUncached
-												   error: &errorReading];
-	if (errorReading != nil) {
-		os_log_error(OS_LOG_DEFAULT, "Error: %s.", errorReading.localizedDescription.UTF8String);
-		success = -2;
-	}
-	
-	if (success == 0) {
-		NSFileWrapper *fileWrapper = [[NSFileWrapper alloc] initWithSerializedRepresentation:data];
-		
-		NSError *errorWriting = NULL;
-		success = [fileWrapper writeToURL: _filewrapper
-								  options: NSFileWrapperWritingAtomic
-					  originalContentsURL: _archive
-									error: &errorWriting] ? 0 : -1;
-		
-		if (success < 0 && errorWriting != nil) {
-			os_log_error(OS_LOG_DEFAULT, "Error: %s.", errorWriting.localizedDescription.UTF8String);
-		}
-		NSAssert(success >= 0, @"Failed to write at %s.", __PRETTY_FUNCTION__);
-	}
-	return success;
+	return MADUnarchiveIntoDestination(archivePath, headerOffset, hasHeader,
+									  requiresRequirements, destinationPath, error);
 }
 
 @end

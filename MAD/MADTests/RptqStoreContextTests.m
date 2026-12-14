@@ -541,6 +541,32 @@
 						 @"an attribute set advances the working revision");
 }
 
+- (void)testQueryChangeRevisionTracksQueryEdgesNotLayout {
+	RptqStoreContext *context = [self openContextAtPath:@"query-revision.sqlite"];
+	XCTAssertTrue([context loadAllWithError:NULL]);
+
+	RptqObject *document = [context insertObjectForEntity:@"RptqDocument" identifier:1];
+	RptqObject *q1 = [context insertObjectForEntity:@"RptqQuery" identifier:10];
+	RptqObject *q2 = [context insertObjectForEntity:@"RptqQuery" identifier:11];
+	RptqObject *section = [context insertObjectForEntity:@"RptqDocumentSection" identifier:20];
+	RptqObject *database = [context insertObjectForEntity:@"RptqDatabase" identifier:30];
+
+	NSUInteger beforeLayout = context.queryChangeRevision;
+	[section setValue:q1 forKey:@"ownerQuery"];
+	XCTAssertEqual(context.queryChangeRevision, beforeLayout,
+				   @"a layout-only ownerQuery relationship does not advance the query revision");
+
+	NSUInteger beforeRoot = context.queryChangeRevision;
+	[document setValue:q2 forKey:@"rootQuery"];
+	XCTAssertGreaterThan(context.queryChangeRevision, beforeRoot,
+						 @"setting the document root query advances the query revision");
+
+	NSUInteger beforeDatabases = context.queryChangeRevision;
+	[document setValue:[NSSet setWithObject:database] forKey:@"hasDatabaseSchemas"];
+	XCTAssertGreaterThan(context.queryChangeRevision, beforeDatabases,
+						 @"setting the document database set advances the query revision");
+}
+
 - (void)testSettingTheSameValueDoesNotDirtyTheRow {
 	RptqStoreContext *context = [self savedContextAtPath:@"same-value.sqlite"];
 	RptqObject *customers = [context objectForEntity:@"RptqDatabaseSchemaTable" identifier:11];

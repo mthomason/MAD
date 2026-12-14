@@ -220,6 +220,18 @@ static void testFieldKeyIsNilWithoutADatasource(void) {
 	MAD_PASS(reference.fieldKey == nil, "without a datasource there is no field key");
 }
 
+static void testFieldKeyUsesTheComposedOutputKey(void) {
+	RptqStoreContext *context = inMemoryContext();
+	RptqDocument *document = [RptqDocument newDocumentForManagedObjectContext:context];
+	RptqQueryField *field = queryFieldNamed(@"amount", @"sales", context, document);
+	field.outputKey = @"amount";
+	RptqDocumentElementAggregate *element = aggregateElementInContext(context, field);
+
+	MADDocumentObjectDataReferenceAggregate *reference = referenceForElement(element, nil);
+
+	MAD_PASS_EQUAL(reference.fieldKey, @"amount", "a composed output aggregate field reads its output key");
+}
+
 static void testFormattedStringUsesTheAggregateFieldType(void) {
 	RptqStoreContext *context = inMemoryContext();
 	RptqDocument *document = [RptqDocument newDocumentForManagedObjectContext:context];
@@ -238,4 +250,5 @@ MAD_TEST_MAIN("MADDocumentObjectDataReferenceAggregateTests",
 	MAD_TEST(testFieldKeyQualifiesTheAggregateFieldWithTheTableAlias),
 	MAD_TEST(testFieldKeyIsNilWithoutAnAggregateField),
 	MAD_TEST(testFieldKeyIsNilWithoutADatasource),
+	MAD_TEST(testFieldKeyUsesTheComposedOutputKey),
 	MAD_TEST(testFormattedStringUsesTheAggregateFieldType));

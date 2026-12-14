@@ -179,9 +179,9 @@ export_format json-report	"${WORK}/out.report.json"
 check_file "export text"	"${WORK}/out.text"		40441	7dcee96c45951fac0e0057094a6a142c90a88d6d88a1c03278b273f5140c6e49
 check_file "export csv"		"${WORK}/out.csv"		12538	773f6215a5447f72d499282d337a5916b11f0f3b06cb4c5aec134db6f493cb21
 check_file "export json"	"${WORK}/out.json"		64595	569c6ee25223c51ecffd15923dd897e75c8362d72f4ece72f8dbeee3e9c8cdbc
-check_file "export html"	"${WORK}/out.html"		62007	285541ed59333e0e55b8c7fe5619e4b64dde7aaf8e93a24ba881b40111ab2327
-check_file "export html-flow"	"${WORK}/out.flow.html"		54766	0565204a55d02f925602b5c0bf298bb0e41c9cbe56bea6df770e828a35782382
-check_file "export json-report"	"${WORK}/out.report.json"	118109	9d01d0daabbb5e38921c0bfbed083b288031c9340e9a4af81679d03b691ce94c
+check_file "export html"	"${WORK}/out.html"		73544	02162afe9c16ee9c298cec4ad2dc3d9e2ec8dcc414a46df34265b17d8fd34f03
+check_file "export html-flow"	"${WORK}/out.flow.html"		67983	6fb696dc77d8f78b9d5d1fb326ba58c213ea9e8f3d8a55698b6d9beffe6db6ae
+check_file "export json-report"	"${WORK}/out.report.json"	130026	7f00e0f20a93ead57cc3440c855202dee2370d28e9eedf39e971a4cf1b2422c6
 
 # The PDF is structurally compared, not byte-pinned: Core Graphics cannot be
 # reproduced, so the target is the walk's pages (docs/developers/build/pdf.md).
@@ -436,6 +436,58 @@ if [[ -f /repo/CLI/Tests/run-cli-tests.sh ]]; then
 	fi
 else
 	fail "Stage 1 command surface (test script missing)"
+fi
+
+# --- Stage 2 authoring surface ---------------------------------------------
+
+# create, MADQL save/emit/apply, layout, labels, sources migration, compose and
+# diff, all offline against a generated SQLite fixture.  It needs only python3
+# and its own temporary directory, like the Stage 1 suite.
+if [[ -f /repo/CLI/Tests/run-authoring-tests.sh ]]; then
+	if MAD_CLI_MESSAGES=/usr/local/share/mad/messages/Messages.json \
+		bash /repo/CLI/Tests/run-authoring-tests.sh /usr/local/bin/mad > "${WORK}/stage2.txt" 2>&1; then
+		pass "Stage 2 authoring surface"
+	else
+		cat "${WORK}/stage2.txt"
+		fail "Stage 2 authoring surface"
+	fi
+else
+	fail "Stage 2 authoring surface (test script missing)"
+fi
+
+# --- Stage 2 grouped rendering --------------------------------------------
+
+# A real group-key element, nested groups and NULL boundaries, page breaks,
+# automatic pagination, styles and two locales on one reviewed composed
+# result.  Only python3 is required; PDF text checks skip where pdftotext is
+# absent.
+if [[ -f /repo/CLI/Tests/run-grouped-rendering-tests.sh ]]; then
+	if MAD_CLI_MESSAGES=/usr/local/share/mad/messages/Messages.json \
+		bash /repo/CLI/Tests/run-grouped-rendering-tests.sh /usr/local/bin/mad > "${WORK}/grouped.txt" 2>&1; then
+		pass "Stage 2 grouped rendering"
+	else
+		cat "${WORK}/grouped.txt"
+		fail "Stage 2 grouped rendering"
+	fi
+else
+	fail "Stage 2 grouped rendering (test script missing)"
+fi
+
+# --- Stage 2 first editable report ----------------------------------------
+
+# Capture a deterministic SQLite catalog, disconnect, and check/save/inspect/
+# validate/edit/preview Sales.mad with a zero source-open and secret-acquisition
+# trace.  The same script emits the Windows handoff fixture.
+if [[ -f /repo/CLI/Tests/run-sales-first-report-tests.sh ]]; then
+	if MAD_CLI_MESSAGES=/usr/local/share/mad/messages/Messages.json \
+		bash /repo/CLI/Tests/run-sales-first-report-tests.sh /usr/local/bin/mad > "${WORK}/sales.txt" 2>&1; then
+		pass "Stage 2 first editable report"
+	else
+		cat "${WORK}/sales.txt"
+		fail "Stage 2 first editable report"
+	fi
+else
+	fail "Stage 2 first editable report (test script missing)"
 fi
 
 # --- summary --------------------------------------------------------------

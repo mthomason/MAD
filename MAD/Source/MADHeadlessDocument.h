@@ -90,6 +90,22 @@ NS_ASSUME_NONNULL_BEGIN
 	  reproducible:(BOOL)reproducible
 			 error:(NSError * _Nullable __autoreleasing *)error;
 
+/// Writes a checkpoint of the working definition without clearing its pending
+/// changes.  The archived bytes are a complete `.mad` working copy; the editing
+/// session remains dirty relative to the file it was read from.
+- (BOOL)writeCheckpointToURL:(NSURL *)url
+					   error:(NSError * _Nullable __autoreleasing *)error;
+
+/// Proves a staged checkpoint is a complete, reopenable MAD archive.  The
+/// recovery store calls this before publishing the checkpoint.
+- (BOOL)validateCheckpointAtURL:(NSURL *)url
+						  error:(NSError * _Nullable __autoreleasing *)error;
+
+/// Rebinds the working definition to the saved document a recovered checkpoint
+/// belongs to.  Relative source paths and an explicit save resolve against the
+/// original; the private working store is unchanged.
+- (void)adoptWorkingSourceURL:(NSURL * _Nullable)url;
+
 /// Resets cached query and paper objects after query or layout edits so the next
 /// refresh or render reflects the updated store state.
 - (void)invalidateQueryAndModelCaches;

@@ -86,6 +86,13 @@ static NSURL *MADHeadlessDocumentGutsURL(NSURL *documentURL) {
 	return [temporaryDirectory URLByAppendingPathComponent: name isDirectory: YES];
 }
 
+@interface MADHeadlessDocument ()
+@property (nonatomic, assign) BOOL suppressCacheLoad;
+- (BOOL)workingDefinitionIsComposed;
+- (BOOL)archiveWorkingStoreToURL:(NSURL *)url reproducible:(BOOL)reproducible
+						  composed:(BOOL)composed error:(NSError * _Nullable __autoreleasing *)error;
+@end
+
 @implementation MADHeadlessDocument {
 	RptqStoreContext *_storeContext;
 	RptqDocument *_activeDocumentModel;
@@ -286,7 +293,6 @@ static NSURL *MADHeadlessDocumentGutsURL(NSURL *documentURL) {
 #pragma mark - Writing
 
 - (BOOL)writeToURL:(NSURL *)url reproducible:(BOOL)reproducible error:(NSError * __autoreleasing *)outError {
-
 	RptqStoreContext *context = self.storeContext;
 	if (context == nil) {
 		if (outError != NULL) {
@@ -302,8 +308,7 @@ static NSURL *MADHeadlessDocumentGutsURL(NSURL *documentURL) {
 	// document (one with an explicit root) saves at store revision 3.  Check the
 	// document row directly rather than through -activeDocumentModel, which
 	// asserts when the document has not been inserted yet.
-	NSArray *documents = [context objectsForEntity:@"RptqDocument"];
-	BOOL composed = (documents.count > 0 && [documents.lastObject valueForKey:@"rootQuery"] != nil);
+	BOOL composed = [self workingDefinitionIsComposed];
 	NSError *storeError = nil;
 	if (!(composed ? [context saveComposed: &storeError] : [context save: &storeError])) {
 		if (outError != NULL) {
@@ -311,7 +316,58 @@ static NSURL *MADHeadlessDocumentGutsURL(NSURL *documentURL) {
 		}
 		return NO;
 	}
+	return [self archiveWorkingStoreToURL: url reproducible: reproducible composed: composed error: outError];
+}
 
+- (BOOL)writeCheckpointToURL:(NSURL *)url error:(NSError * __autoreleasing *)outError {
+	RptqStoreContext *context = self.storeContext;
+	if (context == nil) {
+		if (outError != NULL) {
+			*outError = [NSError errorWithDomain: @"MADHeadlessDocument"
+											code: 3
+										userInfo: @{ NSLocalizedDescriptionKey: NSLocalizedString(@"The document is not open; nothing to write.", @"Error when saving a closed headless document.") }];
+		}
+		return NO;
+	}
+	BOOL composed = [self workingDefinitionIsComposed];
+	NSError *storeError = nil;
+	// The checkpoint is a copy of unsaved work, not a save.  Write the pending
+	// rows without clearing them, so the editing session stays dirty relative to
+	// the saved file (serve, the Save prompt and the preview rule all depend on
+	// that).
+	if (![context checkpointComposed: composed error: &storeError]) {
+		if (outError != NULL) *outError = storeError;
+		return NO;
+	}
+	return [self archiveWorkingStoreToURL: url reproducible: NO composed: composed error: outError];
+}
+
+- (BOOL)validateCheckpointAtURL:(NSURL *)url error:(NSError **)outError {
+	MADHeadlessDocument *probe = nil;
+	@try {
+		probe = [MADHeadlessDocument documentWithContentsOfURL: url error: outError];
+	} @catch (NSException *exception) {
+		if (outError != NULL) {
+			*outError = [NSError errorWithDomain: @"MADHeadlessDocument" code: 19 userInfo: @{
+				NSLocalizedDescriptionKey: exception.reason ?: @"The checkpoint is not a readable MAD archive." }];
+		}
+		probe = nil;
+	}
+	if (probe == nil) return NO;
+	// Opening loaded the archive's portable store.  Release it now; the store
+	// removes its private extraction directory on deallocation.
+	return YES;
+}
+
+- (BOOL)workingDefinitionIsComposed {
+	RptqStoreContext *context = self.storeContext;
+	if (context == nil) return NO;
+	NSArray *documents = [context objectsForEntity:@"RptqDocument"];
+	return documents.count > 0 && [documents.lastObject valueForKey:@"rootQuery"] != nil;
+}
+
+- (BOOL)archiveWorkingStoreToURL:(NSURL *)url reproducible:(BOOL)reproducible composed:(BOOL)composed
+						   error:(NSError * __autoreleasing *)outError {
 	// The portable store runs journal_mode = DELETE (MADStore.m), so its guts carry no
 	// WAL and the checkpoint flag is honestly 1; a guts that does carry one -- nothing
 	// writes one today -- gets a real checkpoint attempt and records what happened.
@@ -327,16 +383,48 @@ static NSURL *MADHeadlessDocumentGutsURL(NSURL *documentURL) {
 	archiveManager.checkpointed = checkpointed;
 	archiveManager.reproducible = reproducible;
 	archiveManager.composed = composed;
-	if (![archiveManager archive: YES]) {
+	NSError *archiveError = nil;
+	if (![archiveManager archive: YES error: &archiveError]) {
 		if (outError != NULL) {
-			*outError = [NSError errorWithDomain: @"MADHeadlessDocument"
-											code: 4
-										userInfo: @{ NSLocalizedDescriptionKey:
+			*outError = archiveError ?: [NSError errorWithDomain: @"MADHeadlessDocument"
+															code: 4
+														userInfo: @{ NSLocalizedDescriptionKey:
 						 [NSString stringWithFormat: @"Could not write %@.", url.lastPathComponent] }];
 		}
 		return NO;
 	}
 	return YES;
+}
+
+- (void)adoptWorkingSourceURL:(NSURL *)url {
+	// A recovered checkpoint was read from the recovery directory, but it is the
+	// unsaved working copy of `url`: relative sources and a later save resolve
+	// against the original, while the store keeps working from its private guts.
+	NSURL *previous = _fileURL;
+	_fileURL = [url copy];
+	if (url == nil || _documentStore == nil) return;
+	if (previous != nil &&
+		[previous.path.stringByStandardizingPath isEqualToString: url.path.stringByStandardizingPath]) {
+		return;
+	}
+	// The cache/publication namespace follows the document identity.  A result
+	// materialized under the old identity must not be published under another
+	// document's namespace (and a cache left under the new identity may belong to
+	// the previous file at that path); reset to a fresh table for the new identity.
+	[self discardPendingResult];
+	[_dataTable closeConnections];
+	[self.documentStore rebindDocumentURL: url];
+	MADDataTableFast *table = [[MADDataTableFast alloc] initWithId: self.documentStore.cacheNamespaceHash];
+	table.cacheDelegate = self;
+	_dataTable = table;
+	_currentResult = nil;
+	_nodeResults = nil;
+	_sessionCacheDirectory = nil;
+	_database = nil;
+	_mainQuery = nil;
+	_activeDocumentModel = nil;
+	_refreshed = NO;
+	_suppressCacheLoad = YES;
 }
 
 #pragma mark - The definition
@@ -611,6 +699,12 @@ static NSURL *MADHeadlessDocumentGutsURL(NSURL *documentURL) {
 - (void)resetCache {
 	MADDataTableFast *dataTable = [[MADDataTableFast alloc] initWithId: self.documentStore.cacheNamespaceHash];
 	dataTable.cacheDelegate = self;
+	if (_suppressCacheLoad) {
+		_dataTable = dataTable;
+		_currentResult = nil;
+		_nodeResults = nil;
+		return;
+	}
 	NSError *error = nil;
 	BOOL loaded = [dataTable loadFromCacheWithUrl: self.urlDataTableCache error: &error];
 	// -215 is "no cache file yet", which is the normal state of a document that has
@@ -751,6 +845,7 @@ static NSURL *MADHeadlessDocumentGutsURL(NSURL *documentURL) {
 												rowDatabaseURL: pending.rowDatabaseURL
 												  columnMapURL: self.urlDataTableCache];
 	_pendingResult = nil;
+	_suppressCacheLoad = NO;
 	[[NSFileManager defaultManager] removeItemAtURL: pending.columnMapURL error: NULL];
 	return YES;
 }

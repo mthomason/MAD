@@ -42,8 +42,16 @@
 #import <MAD/MADPredicateOperator.h>
 #import <MAD/RptqDocumentElementLabelDataField.h>
 #import <MAD/RptqDocumentElementLabel.h>
+#import <MAD/RptqDocumentElementGroupKey.h>
+#import <MAD/RptqDocumentElementAggregate.h>
 #import <MAD/RptqDocumentElement+Extras.h>
+#import <MAD/RptqDocumentSection.h>
 #import <MAD/RptqDocumentSection+Extras.h>
+#import <MAD/RptqDocumentSectionRows.h>
+#import <MAD/RptqDocumentSectionRows+Extras.h>
+#import <MAD/RptqQueryGroup.h>
+#import <MAD/RptqQueryGroup+Extras.h>
+#import <MAD/MADSortOrder.h>
 #import <MAD/MADDocumentObjectType.h>
 #import <MAD/RptqDatabaseSchemaTable.h>
 #import <MAD/RptqQueryField+Extras.h>
@@ -451,7 +459,10 @@ static void testTheJSONReportAddsTheRenderedReport(void) {
 	// The render side's bytes are the Mac's, like text/csv/json: the money in the
 	// report is formatted from the document's own locale and precision, not the
 	// machine's, so the same document writes the same report here (docs/project/registers/BUGS.md).
-	MAD_PASS_EQUAL(@(MADExporterChecksum(data)), @(0x499761E44D3BDD39ULL),
+	// The London fixture repeats its inner InvoiceLine.InvoiceId key across
+	// Album.Title boundaries, so the fixed group walk emits the inner footer for
+	// each parent transition.
+	MAD_PASS_EQUAL(@(MADExporterChecksum(data)), @(0xB42CCC8DD90086C3ULL),
 				   "the report member's bytes are the ones the Mac writes");
 }
 
@@ -477,7 +488,7 @@ static void testTheHTMExportIsAFacsimileOfThePages(void) {
 	MAD_PASS([html rangeOfString: @"white-space: pre; overflow: hidden; text-overflow: ellipsis"].location != NSNotFound,
 			 "one line, clipped with an ellipsis: the renderer's own line-break rule");
 	MAD_PASS([html hasSuffix: @"</body>\n</html>\n"], "and it closes");
-	MAD_PASS_EQUAL(@(MADExporterChecksum(data)), @(0xC3B163A710CA3B6FULL),
+	MAD_PASS_EQUAL(@(MADExporterChecksum(data)), @(0x18BF1ACFE8579AB7ULL),
 				   "the facsimile's bytes are the ones the Mac writes");
 }
 
@@ -502,7 +513,7 @@ static void testTheHTMLFlowExportIsTheSectionsAndRows(void) {
 	MAD_PASS([html rangeOfString: @".s1 { font-family:"].location != NSNotFound, "the styles are a class table");
 	MAD_PASS([html rangeOfString: @"<section data-type=\"GroupFooter\" data-group-level=\"0\" data-visible=\"false\">"].location != NSNotFound,
 			 "an invisible section is named and left empty");
-	MAD_PASS_EQUAL(@(MADExporterChecksum(data)), @(0x6310CBA068B4934FULL),
+	MAD_PASS_EQUAL(@(MADExporterChecksum(data)), @(0xB1BE92B1994C19F1ULL),
 				   "the reflowable file's bytes are the ones the Mac writes");
 }
 
@@ -963,6 +974,187 @@ static void testCompositionAttachmentLimitAndSQLiteVersion(void) {
 
 // The root's join key lives only on the payments side and is not otherwise
 // projected; the composer must still project it as a required field.
+
+#pragma mark - Grouped rendering
+
+static RptqQueryField *MADGroupedFieldNamed(RptqQuery *query, NSString *schemaName) {
+	for (RptqQueryTable *table in query.hasQueryTables) {
+		for (RptqQueryField *field in table.hasQueryFields) {
+			if ([field.databaseSchemaField.name isEqualToString:schemaName]) return field;
+		}
+	}
+	return nil;
+}
+
+static RptqQueryGroup *MADGroupedAddGroup(RptqStoreContext *context, RptqQuery *query, RptqQueryField *field) {
+	RptqQueryGroup *group = [RptqQueryGroup newQueryGroupQueryWithSortOrder:MADSortOrderAccending
+												   andManagedObjectContext:context];
+	group.hasField = field;
+	group.inQuery = query;
+	[query addHasQueryGroupsObject:group];
+	return group;
+}
+
+static RptqDocumentSection *MADGroupedAddBand(RptqStoreContext *context, RptqQueryGroup *group,
+											  MADDocumentSectionType type) {
+	RptqDocumentSection *section = [RptqDocumentSection newDocumentSectionOfType:type
+													  forManagedObjectContext:context];
+	section.inGroup = group;
+	RptqDocumentSectionRows *row = [RptqDocumentSectionRows newDocumentSectionRowsForManagedObjectContext:context];
+	row.inSection = section;
+	[section addHasRowsFixed:row];
+	[group addHasSectionObject:section];
+	[section setInterfaceHeight:30.0];
+	return section;
+}
+
+static void MADGroupedAddElement(RptqStoreContext *context, RptqDocumentSection *section,
+								 RptqDocumentElement *element, CGFloat x, CGFloat y) {
+	[element setSizeWidth:140.0f height:18.0f];
+	[section addDocumentObject:element withDropPoint:CGPointMake(x, y) managedObjectContext:context];
+	[element setOriginPoint:CGPointMake(x, y)];
+	element.inSectionRow = section.hasRows.firstObject;
+}
+
+static RptqDocumentElementAggregate *MADGroupedAggregate(RptqStoreContext *context, RptqQueryField *field,
+														MTAggregateFunctionType function,
+														MTAggregateGroupByType groupType, int32_t groupNumber) {
+	RptqDocumentElementAggregate *aggregate =
+		(RptqDocumentElementAggregate *)[context insertObjectForEntity:
+			NSStringFromClass([RptqDocumentElementAggregate class]) identifier:0];
+	aggregate.type = MADPrintPageElementTypeAggregate;
+	aggregate.aggregateField = field;
+	aggregate.functionType = function;
+	aggregate.groupType = groupType;
+	aggregate.groupNumber = groupNumber;
+	return aggregate;
+}
+
+// A real RptqDocumentElementGroupKey in nested group headers, NULL group keys and
+// group boundaries, a repeated inner key across an outer boundary, group/report
+// totals and detail retention, rendered through the headless engine.
+static void testGroupedRenderingGroupKeyNestedNullsAndTotals(void) {
+	NSString *directory = [NSTemporaryDirectory() stringByAppendingPathComponent: [[NSUUID UUID] UUIDString]];
+	[[NSFileManager defaultManager] createDirectoryAtPath: directory withIntermediateDirectories: YES attributes: NULL error: NULL];
+	NSURL *sourceURL = [NSURL fileURLWithPath: [directory stringByAppendingPathComponent: @"sales.sqlite"]];
+	MAD_PASS(MADCompositionCreateSource(sourceURL, @[
+		@"CREATE TABLE sales (id INTEGER, region TEXT, territory TEXT, amount NUMERIC(12,2));",
+		@"INSERT INTO sales VALUES (1,'North','East',40.00);",
+		@"INSERT INTO sales VALUES (2,'North','West',2.50);",
+		@"INSERT INTO sales VALUES (3,'South','West',1234.50);",
+		@"INSERT INTO sales VALUES (4,'South','West',0.00);",
+		@"INSERT INTO sales VALUES (5,NULL,NULL,5.00);"]),
+		"the grouped source is written");
+	NSString *errorDescription = nil;
+	MADHeadlessDocument *document = MADCompositionDocument(@"Grouped.mad", sourceURL, @"sales",
+														   @[@"region", @"territory", @"amount"],
+														   &errorDescription);
+	MAD_NEED(document != nil, @"the grouped document opened");
+	if (document == nil) return;
+
+	RptqStoreContext *context = document.storeContext;
+	RptqDocument *model = [RptqDocument newDocumentReadFromManagedObjectContext: context];
+	RptqQuery *query = model.mainQuery;
+	RptqQueryField *region = query ? MADGroupedFieldNamed(query, @"region") : nil;
+	RptqQueryField *territory = query ? MADGroupedFieldNamed(query, @"territory") : nil;
+	RptqQueryField *amount = query ? MADGroupedFieldNamed(query, @"amount") : nil;
+	MAD_NEED(region != nil && territory != nil && amount != nil, @"the grouped query fields are present");
+	if (region == nil || territory == nil || amount == nil) return;
+
+	RptqQueryGroup *outer = MADGroupedAddGroup(context, query, region);
+	RptqQueryGroup *inner = MADGroupedAddGroup(context, query, territory);
+	RptqDocumentSection *outerHeader = MADGroupedAddBand(context, outer, MADDocumentSectionTypeGroupHeader);
+	RptqDocumentSection *outerFooter = MADGroupedAddBand(context, outer, MADDocumentSectionTypeGroupFooter);
+	RptqDocumentSection *innerHeader = MADGroupedAddBand(context, inner, MADDocumentSectionTypeGroupHeader);
+	RptqDocumentSection *innerFooter = MADGroupedAddBand(context, inner, MADDocumentSectionTypeGroupFooter);
+
+	RptqDocumentElementGroupKey *outerKey =
+		(RptqDocumentElementGroupKey *)[context insertObjectForEntity:
+			NSStringFromClass([RptqDocumentElementGroupKey class]) identifier:0];
+	outerKey.type = MADPrintPageElementTypeGroupKey;
+	outerKey.groupNumber = 0;
+	MADGroupedAddElement(context, outerHeader, outerKey, 8, 2);
+	RptqDocumentElementGroupKey *innerKey =
+		(RptqDocumentElementGroupKey *)[context insertObjectForEntity:
+			NSStringFromClass([RptqDocumentElementGroupKey class]) identifier:0];
+	innerKey.type = MADPrintPageElementTypeGroupKey;
+	innerKey.groupNumber = 1;
+	MADGroupedAddElement(context, innerHeader, innerKey, 24, 2);
+	MADGroupedAddElement(context, innerFooter,
+		MADGroupedAggregate(context, amount, MTAggregateFunctionTypeSum, MTAggregateGroupByTypeSection, 1), 24, 2);
+	MADGroupedAddElement(context, outerFooter,
+		MADGroupedAggregate(context, amount, MTAggregateFunctionTypeSum, MTAggregateGroupByTypeSection, 0), 8, 2);
+	MADGroupedAddElement(context, model.hasReportFooterSection,
+		MADGroupedAggregate(context, amount, MTAggregateFunctionTypeSum, MTAggregateGroupByTypeReport, 0), 8, 2);
+	RptqDocumentElementLabelDataField *detailField =
+		(RptqDocumentElementLabelDataField *)[context insertObjectForEntity:
+			NSStringFromClass([RptqDocumentElementLabelDataField class]) identifier:0];
+	detailField.type = MADPrintPageElementTypeLabelDynamic;
+	detailField.referencesQueryField = amount;
+	MADGroupedAddElement(context, model.hasDetailSection, detailField, 8, 2);
+
+	NSError *error = nil;
+	MAD_PASS([context save:&error], "the grouped layout saved: %s", [[error description] UTF8String]);
+	[document invalidateQueryAndModelCaches];
+	MAD_PASS(MADExporterRefreshDocument(document, &error), "the grouped document refreshed: %s", [[error description] UTF8String]);
+	MAD_PASS(document.currentResult.numberOfRows == (NSUInteger)5, "all five rows are retained");
+
+	NSURL *url = MADExporterOutputURL(@"grouped.report.json");
+	MADReportExporterJSONReport *exporter = [[MADReportExporterJSONReport alloc] init];
+	error = nil;
+	MAD_PASS([exporter exportDocument: document toURL: url options: MADReportExportOptionsNone error: &error],
+			 "the grouped json-report exports: %s", [[error description] UTF8String]);
+	NSData *data = [NSData dataWithContentsOfURL: url];
+	NSDictionary *root = data != nil ? [NSJSONSerialization JSONObjectWithData: data options: 0 error: NULL] : nil;
+	MAD_NEED([root isKindOfClass: [NSDictionary class]], @"the grouped report is JSON");
+	if (![root isKindOfClass: [NSDictionary class]]) return;
+
+	NSMutableArray<NSString *> *outerKeys = [NSMutableArray array];
+	NSMutableArray<NSString *> *innerKeys = [NSMutableArray array];
+	NSMutableArray<NSString *> *aggregates = [NSMutableArray array];
+	NSMutableArray<NSString *> *details = [NSMutableArray array];
+	BOOL nullPrinted = NO;
+	for (NSDictionary *page in root[@"report"][@"pages"]) {
+		for (NSDictionary *section in page[@"sections"]) {
+			NSString *type = section[@"type"];
+			NSNumber *level = section[@"groupLevel"];
+			for (NSDictionary *row in section[@"rows"]) {
+				for (NSDictionary *line in row[@"lines"]) {
+					NSString *kind = line[@"kind"];
+					id text = line[@"text"];
+					if (text == [NSNull null]) text = nil;
+					if ([text isKindOfClass: [NSString class]] &&
+						[text rangeOfString: @"<null>"].location != NSNotFound) nullPrinted = YES;
+					if ([kind isEqualToString: @"GroupKey"] && [type isEqualToString: @"GroupHeader"]) {
+						NSString *value = [text isKindOfClass: [NSString class]] ? text : @"";
+						if ([level integerValue] == 0) [outerKeys addObject: value];
+						else if ([level integerValue] == 1) [innerKeys addObject: value];
+					} else if ([kind isEqualToString: @"Aggregate"]) {
+						if ([text isKindOfClass: [NSString class]]) [aggregates addObject: text];
+					} else if ([kind isEqualToString: @"LabelDynamic"] && [type isEqualToString: @"Body"]) {
+						if ([text isKindOfClass: [NSString class]]) [details addObject: text];
+					}
+				}
+			}
+		}
+	}
+	MAD_PASS(!nullPrinted, "a NULL group key never renders as <null>");
+	MAD_PASS_EQUAL(outerKeys, (@[ @"", @"North", @"South" ]), "the outer group-key level renders NULL, North and South");
+	MAD_PASS_EQUAL(innerKeys, (@[ @"", @"East", @"West", @"West" ]),
+				   "the inner group-key level reopens West across the outer boundary");
+	MAD_PASS_EQUAL(details, (@[ @"5.00", @"40.00", @"2.50", @"1234.50", @"0.00" ]),
+				   "the detail rows are retained in grouped order");
+
+	NSArray<NSNumber *> *expectedTotals = @[ @5.0, @5.0, @40.0, @2.5, @42.5, @1234.5, @1234.5, @1282.0 ];
+	MAD_PASS(aggregates.count == expectedTotals.count, "all nested group and report totals are present (%lu)",
+			 (unsigned long)aggregates.count);
+	if (aggregates.count == expectedTotals.count) {
+		for (NSUInteger index = 0; index < aggregates.count; index++) {
+			MAD_PASS(fabs(aggregates[index].doubleValue - expectedTotals[index].doubleValue) < 0.0001,
+					 "aggregate %lu is %s", (unsigned long)index, aggregates[index].UTF8String);
+		}
+	}
+}
 
 // A zero-row refresh over a typed column must still expose the column's declared
 // type, not the String fallback for an untyped empty expression.
@@ -1627,6 +1819,7 @@ MAD_TEST_MAIN("MADReportExporterTests",
 	MAD_TEST(testComposedThreeLeafRootJoinsAllThree),
 	MAD_TEST(testComposedNestedComposerRunsChildrenBeforeParents),
 	MAD_TEST(testComposedSharedChildRunsOnce),
+	MAD_TEST(testGroupedRenderingGroupKeyNestedNullsAndTotals),
 	MAD_TEST(testComposedRootWithMoreThanTenChildrenIsRejected),
 	MAD_TEST(testComposedMixedNodeIsRejected),
 	MAD_TEST(testComposedCredentialMapPrefersQueryIdentifier),

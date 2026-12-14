@@ -118,10 +118,12 @@ An explicit save is separate:
   disappeared -- a vanished source is a conflict, not a successful no-op;
 * it does nothing when the working definition has no changes, which keeps a
   valid receipt valid (for every document class, headless or app);
-* it never promotes a session result. A preview may have been computed from an
-  earlier working definition, and publishing it under the saved definition
-  would associate rows with a definition that did not produce them. The next
-  refresh under the saved definition publishes;
+* it promotes a session result only when the preview is a complete execution of
+  exactly the saved definition: no edit after the refresh, no row cap, no
+  endpoint or transport override, and a Save As does not move a relative SQLite
+  source. The rows and column map move through the receipt transaction and the
+  new receipt is bound to the saved bytes; a capped or overridden preview is
+  never promoted, and the next refresh publishes it;
 * Save As moves the session to the file it wrote: the source URL, conflict
   digest and cache namespace follow the save, and session-only settings are
   re-applied, so a later refresh cannot publish under the original path.
@@ -200,13 +202,16 @@ The following are requirements on the recovery milestone, not implemented here:
 
 ## 8. Current deliberate limits
 
-* There is no checkpoint and no recovery UI yet; closing a session without a
-  save discards its edits, which is the shipped behavior.
-* `serve` has no document-close request; a session ends at `shutdown` or EOF,
-  and its session cache is removed then.
+* Checkpoints are validated as reopenable MAD archives before commit; a live
+  process remains the owner while it exists, not merely while its lease is
+  recent. Claim, checkpoint and discard are serialized and refuse a live foreign
+  owner.
+* `serve` exposes `recovery-close` for an explicit per-handle close; EOF or loss
+  of the client is never consent to discard.
 * The iOS Simulator developer build cannot save a dirty app document through
   `serve`; it fails explicitly. The native builds use the headless working
   representation.
-* A save does not promote a preview; the next refresh publishes.
+* A save promotes only a complete, identity-equal preview; otherwise the next
+  refresh publishes.
 * External-modification detection is a digest comparison at save time, not a
   file-watcher or a live conflict UI.

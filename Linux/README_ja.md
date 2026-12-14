@@ -3,7 +3,7 @@
 # Linux — ヘッドレスエンジンのビルド
 
 `docs/developers/build/linux.md` §9：フェーズBではツールチェーン（clang + libobjc2 + GNUstep Baseをソースからビルドし、MADFoundationのサブセットをコンパイルするDockerfile）を実証しました。フェーズCは§4のシム（shim）一覧であり、このディレクトリがその実装場所です。
-現在、このビルドは**12個すべてのヘッドレスフレームワーク**——`docs/developers/build/linux.md` §3の表にあるすべてのフレームワークに`MADPostgres`を加え、UI専用のもの（`MADExplorer`、`MADBarcodes`、およびアプリ本体）を除いたもの——をコンパイルし、コンテナ内でそれらのテストスイートを実行します（131スイート、1,403件のテスト、記録された`NEED` 7件）。2026-10-10にmasterへマージされたテストカバレッジ（約100個のXcodeテストファイル）がスイート単位ですべて移植されています。ここにあるものはアプリ本体には同梱されません。フェーズDのチェックポイントであるCLIもここでビルド・実行され（後述の「CLIの実行 — フェーズD」を参照）、フェーズFのランタイムイメージが成果物としてそれを実行します（後述の「ランタイムイメージ — CLI成果物（フェーズF）」を参照）。
+現在、このビルドは**12個すべてのヘッドレスフレームワーク**——`docs/developers/build/linux.md` §3の表にあるすべてのフレームワークに`MADPostgres`を加え、UI専用のもの（`MADExplorer`、`MADBarcodes`、およびアプリ本体）を除いたもの——をコンパイルし、コンテナ内でそれらのテストスイートを実行します（132スイート、1,414件のテスト、記録された`NEED` 7件、2026-12-13測定）。2026-10-10にmasterへマージされたテストカバレッジ（約100個のXcodeテストファイル）がスイート単位ですべて移植されています。ここにあるものはアプリ本体には同梱されません。フェーズDのチェックポイントであるCLIもここでビルド・実行され（後述の「CLIの実行 — フェーズD」を参照）、フェーズFのランタイムイメージが成果物としてそれを実行します（後述の「ランタイムイメージ — CLI成果物（フェーズF）」を参照）。
 
 ## 実行方法
 
@@ -152,7 +152,7 @@ Appleプラットフォームでは、ホスト（アプリやCLI）がMADMySQL�
 
 **ステージ1のコマンドもここで実行されます（2026-12-12）。** 同じバイナリがレジストリベースの表面を運びます：`run`／`check`／`plan`（および`madql`エイリアス）、`sources list|show|test|schema`、`demo`、`inspect`／`describe`／`query`／`validate`／`refresh`／`result`／`export`／`write`、`credentials`ファミリ、およびディスカバリコマンド（`help`、`version --json`、`capabilities`、`contract`、`completion`、`doctor`、`formats list|show`、`locales list`）。`mad run`はドキュメントをまったく必要としません。バインディングファイルからソース名をバインドし、MADQLプログラムを実行します。
 
-ヘッドレスの認証情報ストーリーはサービスマップと1回使用入力です。イメージにはネイティブユーザーストアがないため、`--store user`は安定した理由`libsecret_absent`を報告します。スクリプトは保存されたサービス秘密用に`--credential-map`／`--credential-dir`（またはsystemdの`CREDENTIALS_DIRECTORY`）を、1回使用の認証情報用に`--credentials-stdin`／`--password-stdin`と`--expect-endpoint`を供給します。ヘッドレスコンテナにプロンプトはなく、ステージ1コマンドではargvに秘密を受け付けません。
+Linuxの認証情報アダプターは`libsecret-1`経由のセッションSecret Serviceです。イメージは`libsecret-1-0`をリンクしますがデスクトップキーリングデーモンは含みません。セッションバスと`org.freedesktop.secrets`が存在する場合、`--store user`は汎用ラベル（`MAD credential`）とランダムなプロファイル／バージョンの検索属性を持つバージョン付きエンベロープを保存します。`status`、`doctor`、`capabilities`はプロバイダーの可用性理由（`no_session_bus`、`provider_absent`、`timeout`、`access_denied`、`cancelled`、またはアダプターなしのビルドでは`libsecret_absent`）を報告します。`credentials list`／`check`と保護された操作はさらに`store_locked`、`ambiguous_item`、`invalid_envelope`、`secret_too_large`を報告します。プローブはデスクトップキーリングを自動起動せず、非対話の読み取りはコレクションのロックを解除しません。アダプターを省くには`-DMAD_WITH_LIBSECRET=OFF`でビルドします。その場合`--store user`は`libsecret_absent`を報告します。スクリプトは保存されたサービス秘密用に`--credential-map`／`--credential-dir`（またはsystemdの`CREDENTIALS_DIRECTORY`）を、1回使用の認証情報用に`--credentials-stdin`／`--password-stdin`と`--expect-endpoint`を供給します。これらはセッションバスなしで動作します。ヘッドレスコンテナにプロンプトはなく、ステージ1コマンドではargvに秘密を受け付けません。
 
 当初はPDFが`UIPrintPageRenderer`によるCore Graphicsコンテキスト描画であったため`export`のみが含まれていませんでしたが（`docs/developers/build/linux.md` §5.2）、**フェーズE（2026-10-16）でFoundationおよびレンダー系の全エクスポートフォーマットが実装されました。** エクスポートインターフェース（`MADReportExporting` + `MADReportExporterRegistry`、`docs/developers/cli.md` §5.3）が`mad`に組み込まれ、`text`、`csv`、`json`、およびレンダー系の`html`、`html-flow`、`json-report`がイメージ内で動作し、Mac版ツールとバイト単位で同一の出力を生成します（`pdf`のみ、Linux上で実行できない理由を返して明示的に拒否します）。
 
@@ -214,9 +214,9 @@ LondonフィクスチャにおけるMacとの比較実測値：
 
 | フォーマット | バイト数 | sha256（両プラットフォームで完全一致） |
 |---|---|---|
-| `json-report` | 118,109 | `9d01d0daabbb5e38921c0bfbed083b288031c9340e9a4af81679d03b691ce94c` |
-| `html` | 62,007 | `285541ed59333e0e55b8c7fe5619e4b64dde7aaf8e93a24ba881b40111ab2327` |
-| `html-flow` | 54,766 | `0565204a55d02f925602b5c0bf298bb0e41c9cbe56bea6df770e828a35782382` |
+| `json-report` | 130,026 | `7f00e0f20a93ead57cc3440c855202dee2370d28e9eedf39e971a4cf1b2422c6` |
+| `html` | 73,544 | `02162afe9c16ee9c298cec4ad2dc3d9e2ec8dcc414a46df34265b17d8fd34f03` |
+| `html-flow` | 67,983 | `6fb696dc77d8f78b9d5d1fb326ba58c213ea9e8f3d8a55698b6d9beffe6db6ae` |
 | `pdf` | — | Linuxでは生成せず、`+isAvailable`が理由とともにNOを返す |
 
 すべてのフレーム、フォント、フォントサイズ、スタイル特性、整列、テキストラン、ページボックス、および通貨フォーマットに至るまで、プラットフォーム間でバイト単位で完全に一致します。`Linux/Tests/MADReportExporterTests.m`がこれら3つのチェックサムを固定しています。

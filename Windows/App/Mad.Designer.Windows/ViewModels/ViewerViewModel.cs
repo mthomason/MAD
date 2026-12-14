@@ -88,7 +88,24 @@ public sealed class ViewerViewModel : ObservableObject
     private bool _isRowGrid;
     private string _statusText = NotYetRefreshedText;
     private ViewerStatusKind _statusKind = ViewerStatusKind.Neutral;
+    private string? _generation;
+    private string? _publishedAt;
     private bool _isExporting;
+    private long _renderEpoch;
+
+    /// <summary>Test seam: awaited after a node's result is read and before it is
+    /// applied, so a test can change the selection at a deterministic point.</summary>
+    internal Func<Task>? AfterNodeResultForTesting { get; set; }
+
+    /// <summary>Test seam: awaited after the reviewed identity is re-checked and
+    /// before the engine export call.</summary>
+    internal Func<Task>? BeforeExportForTesting { get; set; }
+
+    /// <summary>The identity an export was initiated for.  Every engine call and the
+    /// final publish use these captured values, never the mutable selection fields.</summary>
+    private readonly record struct ExportIdentity(
+        int Handle, long QueryId, long Epoch, int RenderedPaper, string? Generation,
+        bool IsReportRoot, ViewerExportFormat Format);
 
     public ViewerViewModel(EngineService engine, Func<string, string?>? exportPath = null)
     {
@@ -129,10 +146,12 @@ public sealed class ViewerViewModel : ObservableObject
     /// line to its neutral waiting text. Called when the selected node changes.</summary>
     public void ClearRendered()
     {
+        _renderEpoch++;
         PreviewHtml = null;
         PageCount = 0;
         CurrentPage = 0;
         SetNodeRows(null);
+        SetGeneration(null, null);
         SetStatus(NotYetRefreshedText, ViewerStatusKind.Neutral);
     }
 
@@ -175,6 +194,30 @@ public sealed class ViewerViewModel : ObservableObject
     }
 
     public string PaperStatusText => Localizer.Format("Viewer.PaperStatus", OptionForType(_renderedPaperType).ShortName);
+
+    /// <summary>The selected node's result generation, and its publication time when the
+    /// result is a shared publication rather than a session preview.  The line changes with
+    /// the selected node, so it can never describe a different node's rows.</summary>
+    public bool HasGeneration => !string.IsNullOrEmpty(_generation);
+    public string GenerationText
+    {
+        get
+        {
+            if (string.IsNullOrEmpty(_generation)) return "";
+            return string.IsNullOrEmpty(_publishedAt)
+                ? Localizer.Format("Viewer.Generation", _generation)
+                : Localizer.Format("Viewer.GenerationPublished", _generation, _publishedAt);
+        }
+    }
+
+    public void SetGeneration(string? generation, string? publishedAt)
+    {
+        if (_generation == generation && _publishedAt == publishedAt) return;
+        _generation = generation;
+        _publishedAt = publishedAt;
+        OnPropertyChanged(nameof(HasGeneration));
+        OnPropertyChanged(nameof(GenerationText));
+    }
 
     private static PaperOption OptionForType(int type)
         => PaperOptions.FirstOrDefault(option => option.Type == type) ?? PaperOptions[0];
@@ -304,6 +347,7 @@ public sealed class ViewerViewModel : ObservableObject
     /// the paper through its own path (so the Designer's snapshot stays in step).</summary>
     public Task LoadAsync(int handle, long queryId, Func<Task<bool>> refresh, Func<int, Task>? setPaperSize = null)
     {
+        _renderEpoch++;
         _handle = handle;
         _queryId = queryId;
         _refresh = refresh;
@@ -317,6 +361,7 @@ public sealed class ViewerViewModel : ObservableObject
         RowCount = 0;
         PreviewHtml = null;
         SetNodeRows(null);
+        SetGeneration(null, null);
         SetStatus(NotYetRefreshedText, ViewerStatusKind.Neutral);
 
         OnPropertyChanged(nameof(HasDocument));
@@ -364,8 +409,12 @@ public sealed class ViewerViewModel : ObservableObject
     public async Task RenderAsync(bool hasLayout)
     {
         if (!HasDocument) return;
-
+        int handle = _handle;
+        long queryId = _queryId;
+        long epoch = _renderEpoch;
         int paper = SelectedPaperType;
+
+        bool Current() => IsCurrent(handle, queryId, epoch);
         try
         {
             if (_setPaperSize != null)
@@ -374,32 +423,41 @@ public sealed class ViewerViewModel : ObservableObject
             }
             else
             {
-                await _engine.SetPaperSizeAsync(_handle, paper);
+                await _engine.SetPaperSizeAsync(handle, paper);
             }
+            if (!Current()) return;
             RenderedPaperType = paper;
 
             NodeResult node;
             try
             {
-                node = await _engine.NodeResultAsync(_handle, _queryId);
+                node = await _engine.NodeResultAsync(handle, queryId);
+                if (AfterNodeResultForTesting != null) await AfterNodeResultForTesting();
             }
             catch (Exception)
             {
                 // A node has no retained result until the document has been refreshed, and a
                 // failed refresh leaves every node's previous result untouched. Say so plainly
                 // rather than surfacing the transport error.
+                if (!Current()) return;
                 RenderedPaperType = paper;
                 PreviewHtml = null;
                 SetNodeRows(null);
+                SetGeneration(null, null);
                 PageCount = 0;
                 CurrentPage = 0;
                 SetStatus(Localizer.Get("Viewer.NodeNotRefreshed"), ViewerStatusKind.Neutral);
                 return;
             }
+            if (!Current()) return;
 
+            SetGeneration(node.Generation, node.PublishedAt);
             if (hasLayout)
             {
-                string html = await _engine.ExportAsync(_handle, "html", _queryId);
+                // Export the exact node and generation read above; a later selection or
+                // refresh must not redirect this render to another result.
+                string html = await _engine.ExportAsync(handle, "html", queryId, node.Generation);
+                if (!Current()) return;
                 SetRenderedHtml(html, node.RowCount);
             }
             else
@@ -409,6 +467,7 @@ public sealed class ViewerViewModel : ObservableObject
         }
         catch (Exception exception)
         {
+            if (!Current()) return;
             RenderedPaperType = paper;
             PreviewHtml = null;
             SetNodeRows(null);
@@ -417,6 +476,9 @@ public sealed class ViewerViewModel : ObservableObject
             SetStatus(exception.Message, ViewerStatusKind.Error);
         }
     }
+
+    private bool IsCurrent(int handle, long queryId, long epoch)
+        => _renderEpoch == epoch && _handle == handle && _queryId == queryId;
 
     /// <summary>Shows the in-flight status line while a refresh runs.</summary>
     public void BeginRefresh()
@@ -431,20 +493,35 @@ public sealed class ViewerViewModel : ObservableObject
     }
 
     /// <summary>Exports the rendered report in the selected format to <paramref name="outPath"/>.
-    /// If nothing is rendered yet the report is refreshed first, as the Mac's Export does.
-    /// PDF goes through the engine's path export so the binary bytes are never round-tripped
-    /// through the serve protocol's UTF-8 <c>data</c> field; the text formats keep the read-back
-    /// path. Progress is indeterminate on purpose: `serve` streams no export progress and the
-    /// whole operation is one request.</summary>
-    public async Task ExportAsync(string outPath)
+    /// The document handle, node, generation, rendered paper and format are captured
+    /// at the moment Export is invoked; a later selection cannot redirect the file.
+    /// If nothing is rendered and no reviewed generation exists the report is refreshed
+    /// once, as the Mac's Export does.  Every format writes a sibling staging file that
+    /// replaces the destination only after success, so a failure preserves an existing
+    /// file.  PDF keeps the engine path export so binary bytes never cross the UTF-8
+    /// <c>data</c> field.</summary>
+    public Task ExportAsync(string outPath)
     {
-        if (!HasDocument) return;
+        ExportIdentity? identity = CaptureExportIdentity();
+        return identity is null ? Task.CompletedTask : ExportCoreAsync(outPath, identity.Value);
+    }
 
-        // Capture the selection before the first await: the selector stays usable while the
-        // export runs, and re-reading it would let the file's extension, its bytes and the
-        // success line disagree.
-        ViewerExportFormat format = SelectedFormat;
-        if (format.Format == "json-report" && !_isNodeReportRoot)
+    private ExportIdentity? CaptureExportIdentity()
+    {
+        if (!HasDocument) return null;
+        return new ExportIdentity(_handle, _queryId, _renderEpoch, RenderedPaperType,
+                                  _generation, _isNodeReportRoot, SelectedFormat);
+    }
+
+    private async Task ExportCoreAsync(string outPath, ExportIdentity identity)
+    {
+        if (!IsCurrent(identity.Handle, identity.QueryId, identity.Epoch))
+        {
+            ReportStaleExport();
+            return;
+        }
+        ViewerExportFormat format = identity.Format;
+        if (format.Format == "json-report" && !identity.IsReportRoot)
         {
             // The export list already hides it for a source; this is the direct-call guard,
             // which surfaces the reason instead of letting the engine's error bubble up.
@@ -452,31 +529,71 @@ public sealed class ViewerViewModel : ObservableObject
             return;
         }
         string? stagedPath = null;
-        bool targetExisted = File.Exists(outPath);
-        bool succeeded = false;
         IsExporting = true;
         SetStatus(Localizer.Format("Viewer.Exporting", format.Format.ToUpperInvariant()), ViewerStatusKind.Neutral);
         try
         {
-            if (_pageCount == 0 && _refresh != null && !await _refresh())
+            string? generation = identity.Generation;
+            // A reviewed generation must never be replaced by a refresh.  Only an
+            // export with no reviewed result and no rows triggers the documented
+            // refresh-first path.
+            if (_pageCount == 0 && _nodeRows == null && string.IsNullOrEmpty(generation) && _refresh != null)
             {
-                return; // the failed refresh already put its error on the status line
+                if (!await _refresh())
+                {
+                    return; // the failed refresh already put its error on the status line
+                }
+                if (!IsCurrent(identity.Handle, identity.QueryId, identity.Epoch))
+                {
+                    ReportStaleExport();
+                    return;
+                }
+                generation = _generation; // this refresh is the result being exported
             }
 
-            // The report may have been rendered before something else (the Designer's own
-            // paper selector) changed the engine's layout. The Mac re-applies the rendered
-            // paper before every export; so does this, so the file matches the preview.
-            await ApplyRenderedPaperAsync();
+            await ApplyRenderedPaperAsync(identity.Handle, identity.RenderedPaper);
+            if (!IsCurrent(identity.Handle, identity.QueryId, identity.Epoch))
+            {
+                ReportStaleExport();
+                return;
+            }
+            if (BeforeExportForTesting != null)
+            {
+                await BeforeExportForTesting();
+                if (!IsCurrent(identity.Handle, identity.QueryId, identity.Epoch))
+                {
+                    ReportStaleExport();
+                    return;
+                }
+            }
 
+            // Stage beside the target for every format.  The engine writes PDF bytes
+            // itself; the text formats are written here.  The destination is untouched
+            // until the complete staged file is moved into place.
+            stagedPath = $"{outPath}.{Guid.NewGuid():N}.part";
+            long bytes = 0;
             if (format.Format == "pdf")
             {
-                // The engine writes the bytes itself. Stage beside the target and move on
-                // success, so a failure can never delete a file the user already had.
-                stagedPath = $"{outPath}.{Guid.NewGuid():N}.part";
-                long bytes = await _engine.ExportToPathAsync(_handle, format.Format, stagedPath, _queryId);
-                File.Move(stagedPath, outPath, overwrite: true);
+                bytes = await _engine.ExportToPathAsync(identity.Handle, format.Format,
+                                                        stagedPath, identity.QueryId, generation);
+            }
+            else
+            {
+                string data = await _engine.ExportAsync(identity.Handle, format.Format,
+                                                        identity.QueryId, generation);
+                await File.WriteAllTextAsync(stagedPath, data);
+            }
+            if (!IsCurrent(identity.Handle, identity.QueryId, identity.Epoch))
+            {
+                TryDelete(stagedPath);
                 stagedPath = null;
-                succeeded = true;
+                ReportStaleExport();
+                return;
+            }
+            File.Move(stagedPath, outPath, overwrite: true);
+            stagedPath = null;
+            if (format.Format == "pdf")
+            {
                 SetStatus(Localizer.Format("Viewer.ExportStatusBytes",
                         format.Format.ToUpperInvariant(), Path.GetFileName(outPath),
                         bytes.ToString("N0")),
@@ -484,9 +601,6 @@ public sealed class ViewerViewModel : ObservableObject
             }
             else
             {
-                string data = await _engine.ExportAsync(_handle, format.Format, _queryId);
-                await File.WriteAllTextAsync(outPath, data);
-                succeeded = true;
                 SetStatus(Localizer.Format("Viewer.ExportStatus",
                         format.Format.ToUpperInvariant(), Path.GetFileName(outPath)),
                     ViewerStatusKind.Success);
@@ -494,15 +608,9 @@ public sealed class ViewerViewModel : ObservableObject
         }
         catch (Exception exception)
         {
-            // The engine may have left a partial file. Delete the staged PDF, or a text
-            // file this export created; never a file that was already there before it.
             if (stagedPath != null)
             {
                 TryDelete(stagedPath);
-            }
-            else if (!succeeded && !targetExisted)
-            {
-                TryDelete(outPath);
             }
             SetStatus(exception.Message, ViewerStatusKind.Error);
         }
@@ -511,6 +619,9 @@ public sealed class ViewerViewModel : ObservableObject
             IsExporting = false;
         }
     }
+
+    private void ReportStaleExport()
+        => SetStatus(Localizer.Get("Viewer.ExportCancelled"), ViewerStatusKind.Error);
 
     private static void TryDelete(string path)
     {
@@ -528,13 +639,16 @@ public sealed class ViewerViewModel : ObservableObject
 
     private async Task ExportToChosenPathAsync()
     {
-        string? path = _exportPath?.Invoke(SelectedFormat.Format);
+        ExportIdentity? identity = CaptureExportIdentity();
+        if (identity is null) return;
+        ViewerExportFormat format = identity.Value.Format;
+        string? path = _exportPath?.Invoke(format.Format);
         if (_exportPath != null && string.IsNullOrEmpty(path))
         {
             return; // the user cancelled the save dialog
         }
-        path ??= Path.Combine(Path.GetTempPath(), $"mad-export-{Guid.NewGuid():N}.{SelectedFormat.Extension}");
-        await ExportAsync(path);
+        path ??= Path.Combine(Path.GetTempPath(), $"mad-export-{Guid.NewGuid():N}.{format.Extension}");
+        await ExportCoreAsync(path, identity.Value);
     }
 
     private Task RefreshCoreAsync() => _refresh?.Invoke() ?? Task.FromResult(false);
@@ -542,26 +656,33 @@ public sealed class ViewerViewModel : ObservableObject
     /// <summary>Re-applies the paper the preview was rendered with. The engine's layout is
     /// shared with the Designer, whose paper selector writes it directly, so an export has to
     /// restore the Viewer's paper first (as the Mac's export panel does).</summary>
-    private async Task ApplyRenderedPaperAsync()
+    private async Task ApplyRenderedPaperAsync(int handle, int paper)
     {
         if (_setPaperSize != null)
         {
-            await _setPaperSize(RenderedPaperType);
+            await _setPaperSize(paper);
         }
         else
         {
-            await _engine.SetPaperSizeAsync(_handle, RenderedPaperType);
+            await _engine.SetPaperSizeAsync(handle, paper);
         }
     }
 
     private async Task PrintAsync()
     {
         if (!HasDocument) return;
-        if (_pageCount == 0 && _refresh != null && !await _refresh())
+        int handle = _handle;
+        long queryId = _queryId;
+        long epoch = _renderEpoch;
+        if (_pageCount == 0 && _refresh != null)
         {
-            return; // the failed refresh already put its error on the status line
+            if (!await _refresh())
+            {
+                return; // the failed refresh already put its error on the status line
+            }
+            if (!IsCurrent(handle, queryId, epoch)) return;
         }
-        if (_pageCount > 0)
+        if (_pageCount > 0 && IsCurrent(handle, queryId, epoch))
         {
             PrintRequested?.Invoke(this, EventArgs.Empty);
         }

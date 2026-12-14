@@ -17,12 +17,16 @@ NS_ASSUME_NONNULL_BEGIN
 extern NSNotificationName const MADMacDocumentDidMutateNotification;
 extern NSNotificationName const MADMacDocumentDidRefreshNotification;
 
+/// The explicit opt-in for automatic saving of named, writable documents.  The
+/// default is NO: recovery checkpoints do not change the original file.
+extern NSString * const MADMacDocumentAutomaticSavePreferenceKey;
+
 /// Posted when `selectedQuery` changes.  Selection does not change the active workspace.
 /// Selecting a legacy leaf for the first time materializes its five structural bands --
 /// a real store mutation that is saved; selection itself has no other side effect.
 extern NSNotificationName const MADMacDocumentDidSelectQueryNotification;
 
-@class MADCredential, MADDatabaseConnection;
+@class MADCredential, MADDatabaseConnection, MADRecoverySession, MADDocumentRecoveryStore;
 
 @interface MADMacDocument : NSDocument <MADocumentDesignerProtocol>
 
@@ -121,6 +125,24 @@ extern NSNotificationName const MADMacDocumentDidSelectQueryNotification;
 /// In-memory session credentials for the active document (used before or in addition to Keychain lookup).
 @property (nonatomic, strong, nullable) MADCredential *sessionCredentials;
 
+/// The durable recovery session covering this document's unsaved work.  It is
+/// separate from the saved file: checkpoints go to the application recovery
+/// directory, and an explicit save retires the session.
+@property (nonatomic, strong, nullable) MADRecoverySession *recoverySession;
+
+/// Claims a recovered session and adopts it.  Returns NO with an error when
+/// another live process owns the session; the checkpoint is left untouched.
+- (BOOL)adoptRecoveredSession:(MADRecoverySession *)session
+						store:(MADDocumentRecoveryStore *)store
+						error:(NSError * _Nullable __autoreleasing *)error;
+
+/// Writes a checkpoint now when the working definition is dirty.
+- (BOOL)checkpointRecoveryNow:(NSError * _Nullable __autoreleasing *)error;
+
+/// The last recovery failure, or nil after a successful checkpoint.  A failed
+/// checkpoint retains the dirty state and is retried.
+@property (nonatomic, strong, readonly, nullable) NSError *recoveryError;
+
 /// Adopts an already-created MADHeadlessDocument (e.g., from MADMacConnectionWindowController).
 - (void)adoptHeadlessDocument:(MADHeadlessDocument *)headlessDocument;
 
@@ -184,6 +206,12 @@ extern NSNotificationName const MADMacDocumentDidSelectQueryNotification;
 - (BOOL)exportToURL:(NSURL *)url
 			 format:(NSString *)format
 			  error:(NSError * _Nullable __autoreleasing *)error;
+
+/// YES when the selected query's result still corresponds to the working
+/// definition and the document bytes on disk.  An edited definition, a changed
+/// or removed source file, or a missing result is refused before export.
+- (BOOL)isResultCurrentForQuery:(nullable RptqQuery *)query
+						  error:(NSError * _Nullable __autoreleasing *)error;
 
 @end
 

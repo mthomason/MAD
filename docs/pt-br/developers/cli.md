@@ -7,7 +7,7 @@ lang: pt-BR
 
 # `mad` -- a Interface de Linha de Comando do MAD Designer
 
-Esta página descreve a ferramenta de linha de comando `mad` entregue na Etapa 1: a superfície de incorporação da engine, e a maneira mais rápida de consultar um banco de dados ou exercitar um documento `.mad` sem o aplicativo. Leia primeiro a especificação do formato se o contêiner e o armazenamento forem novidades para você.
+Esta página descreve a ferramenta de linha de comando `mad` entregue na Etapa 2: a superfície de incorporação da engine, e a maneira mais rápida de consultar um banco de dados, criar ou editar um documento `.mad` ou exercitar um relatório sem o aplicativo. Leia primeiro a especificação do formato se o contêiner e o armazenamento forem novidades para você.
 
 A mesma árvore `CLI/Source` compila um binário nativo para macOS (`./Mac/build.sh --cli`), a imagem de runtime do Linux e o `mad.exe` do Windows. O caminho de dados -- abrir o documento, executar a consulta, preencher o cache, renderizar o relatório -- está quase inteiramente livre de UIKit, e é isso que torna a CLI portátil. O binário também é incluído em `MAD Designer.app/Contents/MacOS/mad`.
 
@@ -15,16 +15,17 @@ A mesma árvore `CLI/Source` compila um binário nativo para macOS (`./Mac/build
 
 ## 1. Escopo
 
-**Entregue na Etapa 1.** Um único binário, `mad`, com uma superfície de comandos baseada em registro:
+**Entregue na Etapa 2.** Um único binário, `mad`, com uma superfície de comandos baseada em registro:
 
 - descoberta e automação: `help`, `version`, `capabilities`, `contract`, `completion`, `doctor`, `formats list|show`, `locales list`;
 - MADQL autônomo: `run` (`madql run`), `check` (`madql check`), `plan` (`madql plan`), `sources list|show|test|schema`, e o `demo` offline;
 - relatórios existentes: `inspect`, `schema`, `describe`, `query`, `validate`, `refresh`, `result`, `export`, `write`;
+- criação: `create`, `madql save|emit|apply`, `layout emit|init|check|apply|verify|preview|kinds`, `labels extract|check`, `sources capture|compare|check|apply`, `diff`, `compose init|check|build`;
 - credenciais: `credentials status|add|list|check|remove|link|uses|rotate|enable|disable|delete|template`.
 
 Os comandos são entradas de um único registro (`MADCLICommandRegistry`), e `help`, `capabilities`, `contract` e `completion` são gerados a partir dele. Um comando que não está no registro não pode ser executado.
 
-**Adiado, deliberadamente.** A criação e a edição de documentos (`create`, `madql save`, `madql emit`, `madql apply`, `layout`, `compose`, `labels`), jobs e entrega (`job`), o `shell` interativo e `mcp` pertencem às Etapas 2 e 3. Eles não estão implementados e não são anunciados por `capabilities` ou `contract`.
+**Adiado, deliberadamente.** Jobs e entrega (`job check|run|status|retry`), o `shell` interativo e `mcp` pertencem à Etapa 3. Eles não estão implementados e não são anunciados por `capabilities` ou `contract`.
 
 **Ainda entregue.** O `mad serve` mantém seu protocolo JSON delimitado por linhas, que é o contrato de máquina que o shell do Windows usa (veja §3.9). Ele não faz parte da superfície baseada em registro, então não tem entrada em `capabilities` nem esquema em `contract`.
 
@@ -202,11 +203,14 @@ Um modo de credencial é selecionado por comando, e apenas um. `--store user` se
 | Keychain da Apple | `--store user` no macOS | itens de senha genérica, somente no dispositivo, sem sincronização |
 | Gerenciador de Credenciais do Windows | `--store user` no Windows | `CRED_TYPE_GENERIC` sob `MAD/v2/<profile>/<version>` |
 | Mapa de serviços | `--credential-map` | arquivos de envelope de segredo somente leitura no diretório de credenciais |
-| Sem armazenamento nativo | `--store user` no Linux | indisponível, relatado com o motivo estável `libsecret_absent` |
+| Secret Service (Linux) | `--store user` no Linux compilado com libsecret-1 | itens `com.everydayapps.mad.credential` com IDs aleatórios de perfil/versão, rótulo genérico `MAD credential` |
+| Sem armazenamento nativo | `--store user` em uma compilação sem libsecret-1 | indisponível, relatado com o motivo estável `libsecret_absent` |
+
+No Linux, o provedor do Secret Service é compilado quando `libsecret-1` está disponível; `-DMAD_WITH_LIBSECRET=OFF` o omite. A disponibilidade e cada operação sondam `org.freedesktop.secrets` sem iniciar automaticamente um provedor e têm um prazo. Leituras não interativas nunca desbloqueiam uma coleção. `status`, `doctor` e `capabilities` relatam o motivo de disponibilidade do provedor (`no_session_bus`, `provider_absent`, `timeout`, `access_denied`, `cancelled`, ou `libsecret_absent` para uma compilação sem o provedor); `credentials list`/`check` e operações protegidas relatam `store_locked`, `ambiguous_item`, `invalid_envelope`, `secret_too_large` e os mesmos motivos de disponibilidade. Mais de um item correspondente é `ambiguous_item`, e um teste, verificação ou busca falha fechado em vez de selecionar um.
 
 O perfil nativo registra o endpoint normalizado, seu modo de transporte, o nome do servidor e o digest da CA confiável, e uma versão do segredo; uma vinculação registra o escopo do armazenamento, o tipo, o caminho canônico, a chave de origem e o endpoint esperado. Uma credencial só é liberada quando o endpoint efetivo ainda corresponde à vinculação e ao perfil. `sources show` imprime a impressão digital do endpoint, e `--expect-endpoint` na entrada de uso único redirecionada exige esse digest SHA-256. O digest é um auxílio à comparação; a vinculação protegida é a autoridade. Esta compilação exige verificação da cadeia de certificados e do nome do servidor para acesso de rede gerenciado; MySQL e PostgreSQL aplicam a política solicitada. O MySQL estabelece a criptografia exigida antes da autenticação: um servidor sem TLS é recusado antes de a senha ser enviada, e a verificação de cifra após a conexão permanece como verificação. O FreeTDS retorna `E_UNSUPPORTED` para verify-full/verify-ca que não consegue verificar, e não há downgrade silencioso. Origens de rede usam `verify-full` por padrão; `prefer` pede TLS e aceita um servidor que não o ofereça, enquanto `allow` e `disable` permanecem em texto claro.
 
-Senhas nunca são aceitas em argv. `--credentials USER:PASS` foi removido com o despachante legado; use `--credentials-stdin`, `--password-stdin`, `--prompt`, `--store user` ou `--credential-map`. A compilação do Windows não tem prompt interativo; use um mapa de serviços ou entrada de uso único. O Linux não tem armazenamento de usuário nativo; mapas de serviços e entrada de uso único funcionam sem sessão de desktop. Garantias de segurança e precisão: uma atualização é uma transação com bloqueio, instantâneo, publicação preparada e um recibo durável e validado; uma falha antes do commit restaura a publicação anterior, e um leitor nunca mistura metadados com linhas de outra publicação. Decimais exatos aceitam 38 dígitos significativos; valores não representáveis falham com `E_UNREPRESENTABLE`; `AVG` retorna seis casas decimais. Timestamps do PostgreSQL preservam frações e deslocamentos. Um perfil gerenciado pode nomear uma CA; seu SHA-256 faz parte da identidade de endpoint do perfil, então a mesma CA precisa ser apresentada quando o perfil é usado, ou a comparação de endpoint falha fechado. Uma origem portátil que nomeia uma CA não autorizada pela vinculação é `endpoint_mismatch`, não uma extensão de confiança. Mapas de serviço são abertos uma vez e recusam symlink, hard link extra, proprietário, permissões privadas, tamanho e reparse/DACL do Windows.
+Senhas nunca são aceitas em argv. `--credentials USER:PASS` foi removido com o despachante legado; use `--credentials-stdin`, `--password-stdin`, `--prompt`, `--store user` ou `--credential-map`. A compilação do Windows não tem prompt interativo; use um mapa de serviços ou entrada de uso único. O Linux usa o Secret Service da sessão quando compilado com `libsecret-1` (uma compilação sem ele relata `libsecret_absent`; uma sessão sem barramento relata `no_session_bus`); mapas de serviços e entrada de uso único funcionam sem sessão de desktop. Garantias de segurança e precisão: uma atualização é uma transação com bloqueio, instantâneo, publicação preparada e um recibo durável e validado; uma falha antes do commit restaura a publicação anterior, e um leitor nunca mistura metadados com linhas de outra publicação. Decimais exatos aceitam 38 dígitos significativos; valores não representáveis falham com `E_UNREPRESENTABLE`; `AVG` retorna seis casas decimais. Timestamps do PostgreSQL preservam frações e deslocamentos. Um perfil gerenciado pode nomear uma CA; seu SHA-256 faz parte da identidade de endpoint do perfil, então a mesma CA precisa ser apresentada quando o perfil é usado, ou a comparação de endpoint falha fechado. Uma origem portátil que nomeia uma CA não autorizada pela vinculação é `endpoint_mismatch`, não uma extensão de confiança. Mapas de serviço são abertos uma vez e recusam symlink, hard link extra, proprietário, permissões privadas, tamanho e reparse/DACL do Windows.
 
 ### 3.5 Linhas no terminal
 
@@ -345,7 +349,7 @@ o mesmo documento grava os mesmos bytes ali (16.261 bytes no fixture London,
 
 ### 3.8 Localização
 
-A CLI entrega um registro de mensagens, `CLI/Resources/Messages.json`, com um ID, texto em inglês, nota do tradutor e variantes por idioma para cada string catalogada voltada ao ser humano. Detalhes de diagnóstico sem entrada no catálogo voltam ao inglês; as máquinas os identificam pelo código de erro estável e pelo `messageId`. `--locale` vence `MAD_LOCALE`, que vence a preferência da plataforma, depois `en`; uma tag exata recorre apenas a um pai suportado. Um catálogo é carregado de `MAD_CLI_MESSAGES`, do diretório `Resources` do executável, de `../share/mad/messages` ou da árvore de compilação, e o texto do registro em inglês é o último recurso. Uma tag explicitamente não suportada falha antes do trabalho. `locales list` relata o que está instalado. As flags de apresentação do relatório (`--report-locale`, `--labels`, `--time-zone`) não fazem parte da Etapa 1.
+A CLI entrega um registro de mensagens, `CLI/Resources/Messages.json`, com um ID, texto em inglês, nota do tradutor e variantes por idioma para cada string catalogada voltada ao ser humano. Detalhes de diagnóstico sem entrada no catálogo voltam ao inglês; as máquinas os identificam pelo código de erro estável e pelo `messageId`. `--locale` vence `MAD_LOCALE`, que vence a preferência da plataforma, depois `en`; uma tag exata recorre apenas a um pai suportado. Um catálogo é carregado de `MAD_CLI_MESSAGES`, do diretório `Resources` do executável, de `../share/mad/messages` ou da árvore de compilação, e o texto do registro em inglês é o último recurso. Uma tag explicitamente não suportada falha antes do trabalho. `locales list` relata o que está instalado. As flags de apresentação do relatório (`--report-locale`, `--labels`, `--time-zone`) selecionam o idioma do relatório, um catálogo de rótulos verificado e o fuso horário de apresentação; `export` as aplica à geração fixada que renderiza.
 
 ### 3.9 Um único despachante e `serve`
 
@@ -353,18 +357,58 @@ Todo comando, incluindo os sete verbos de relatório entregues, é analisado e v
 
 `version --json` mantém seu objeto de identidade entregue e ganha membros. `serve` é um comando comum do registro: ele lê uma requisição JSON por linha e grava uma resposta por linha, e é a fronteira de processo que o shell WPF do Windows usa. Ele é dono da saída padrão durante toda a execução, então `--json` é um erro de uso. Suas requisições `open` e `refresh` aceitam `transport`, `serverName`, `trust` e `ca` opcionais; quando fornecidos, a política se aplica a cada origem de rede da sessão, e um documento que não consegue aplicá-la é recusado. Sem eles, o padrão documentado do driver (prefer) se aplica e o aplicativo nativo é dono da escolha; a superfície de execução única `refresh`/`export` usa `verify-full` por padrão. Ele está documentado em [o registro de build do Windows](build/windows.html) §6d.
 
-### 3.10 Limites atuais
+### 3.10 Criação, edição e composição
 
-- Sem criação ou edição de documentos: `create`, `madql save`, `madql emit`, `madql apply`, `layout`, `compose`, `labels`, `diff` e `sources capture/compare/apply` são as Etapas 2 e 3.
-- Sem jobs, shell interativo ou host de agente: `job`, `shell` e `mcp` não estão implementados.
+```
+$ mad create report.mad --driver sqlite3 --file data.sqlite3
+$ mad create empty.mad --empty
+$ mad madql save program.madql --out report.mad --bindings sources.json
+$ mad madql emit report.mad
+$ mad layout init report.mad --style table --out layout.json
+$ mad layout check layout.json --against report.mad --json
+$ mad layout apply layout.json --against report.mad --out edited.mad --if-match SHA256
+$ mad layout preview report.mad --fixture rows.json --out preview.html
+$ mad sources capture --bindings sources.json --source report --out catalog.json
+$ mad sources compare report.mad --source report --bindings sources.json --snapshot catalog.json --out plan.json
+$ mad sources check plan.json --against report.mad --bindings sources.json --snapshot catalog.json
+$ mad sources apply plan.json --against report.mad --bindings sources.json --snapshot catalog.json --out migrated.mad
+$ mad labels extract report.mad --report-locale de-DE --out labels.json
+$ mad labels check labels.json --against report.mad --strict
+$ mad compose init --input invoices=invoices.mad --input customers=customers.mad --out composition.json
+$ mad compose build composition.json --out composed.mad
+$ mad diff before.mad after.mad --scope all --exit-code
+```
+
+- `create` grava um documento vazio, ou um cujo esquema é capturado de uma fonte ativa; `--empty` pula a captura.
+- `madql save` reduz um programa MADQL verificado a um documento com o grafo de consulta, esquema, seções e um layout de tabela. `madql emit` grava o programa canônico de um documento editável; `madql apply` substitui filtros e ordenação preservando o layout, as identidades dos campos e as edições não relacionadas; uma mudança de tabela, alias, junção ou vinculação de saída é recusada com `E_UNSUPPORTED`.
+- `layout emit|init` grava o modelo de layout versionado; `layout check` valida um modelo contra o documento; `layout apply` substitui o layout; `layout verify` percorre uma publicação e relata elementos fora da página ou vazios; `layout kinds` lista os tipos de elemento e quais a criação pode editar; `layout preview` renderiza linhas sintéticas tipadas em uma prévia HTML marcada sem se conectar a uma fonte.
+- `sources capture` registra o catálogo ativo em um instantâneo versionado; `sources compare` grava um plano de alteração revisável; `sources check` valida o plano offline; `sources apply` vincula novamente tabelas e campos renomeados em um novo documento.
+- `labels extract` coleta texto de rótulos estáticos e de links de rótulo elegíveis, com identidades de elemento estáveis; `labels check` verifica um catálogo de tradução; `--strict` trata uma tradução ausente como erro.
+- `compose init` grava um manifesto com chaves de junção candidatas para cada entrada; `compose check` valida importações, junções, tipos e saídas; `compose build` importa documentos salvos e grava um documento de composição offline.
+- `diff` compara dois documentos por significado, ignorando identificadores e carimbos de data/hora; `--scope` limita a comparação a `query`, `layout` ou `sources`; `--exit-code` sai com 10 quando diferem.
+
+**O perfil de edição é exato.** A criação aceita o que consegue representar sem aproximação. Um grafo de consulta é editável quando cada folha lê uma tabela com todos os campos e no máximo uma ordenação. Uma composição é editável quando suas folhas são essas consultas e sua raiz as une com predicados de igualdade cujas entradas têm saídas nomeadas. Agregações, `GROUP BY`, múltiplas ordenações, folhas com várias tabelas e outras construções são recusadas com `E_UNREPRESENTABLE`, uma localização e um motivo antes de qualquer saída ser gravada. Um comando recusado não grava arquivo parcial, e um `emit`/`apply` sem alterações não muda nada.
+
+**O documento de entrada nunca é editado no lugar.** Todo comando de criação que altera um documento grava um novo arquivo; `--if-match` fixa o digest esperado da entrada, e um plano obsoleto ou uma entrada alterada concorrentemente falha como `E_CONFLICT` antes da saída. Os arquivos de troca são JSON versionado estrito: chaves duplicadas, dados finais, BOM e campos desconhecidos são recusados.
+
+### 3.11 Recuperação e a sessão de trabalho
+
+O aplicativo macOS e o processo `serve` mantêm o trabalho não salvo em uma sessão de recuperação durável pertencente à sessão de edição, não ao documento salvo. Um checkpoint é gravado após cinco segundos de edições ociosas ou a cada sessenta segundos de edições contínuas; os dois checkpoints mais recentes são mantidos dentro de um orçamento de 64 MiB. O salvamento automático no arquivo original está desligado por padrão e é uma preferência separada do menu Arquivo, opcional, para documentos nomeados e graváveis; fora isso, salvar é explícito e a recuperação nunca sobrescreve o arquivo salvo: após um término inesperado, o aplicativo oferece Recuperar, Descartar ou Decidir Depois, e adotar um checkpoint marca o documento como não salvo em vez de salvá-lo.
+
+Uma sessão carrega um lease de proprietário (processo, host, hora de atualização e um token de proprietário por handle), para que uma listagem distinga um editor ativo de uma sessão abandonada. Neste host, um processo que ainda existe é o proprietário ativo independentemente da idade do lease ou do sono da máquina; apenas um processo morto é abandonado. Um checkpoint é validado como arquivo MAD reabrível antes de ser confirmado, e sua ordem de arquivo é alocada pelo armazenamento, não tomada de um contador de edição local ao processo. Recuperar um checkpoint inicia uma sessão de trabalho distinta; a sessão de origem é mantida até que o checkpoint substituto seja durável e então removida atomicamente do conjunto requisitável. Metadados danificados são reconstruídos a partir do checkpoint válido mais recente, e um checkpoint válido anterior sobrevive a um mais recente corrompido. Requisição e descarte são serializados sob o bloqueio da sessão: um descarte grava um tombstone antes de remover o diretório, portanto um requisitante concorrente ou ganha uma sessão ativa ou é recusado, nunca ambos. O `serve` expõe o ciclo de vida por `recovery-list`, `recovery-checkpoint`, `recovery-recover`, `recovery-adopt`, `recovery-discard` e `recovery-close`, e `document-info` relata a sessão, sua revisão, sua sequência durável, sua linhagem de origem e qualquer falha. Um salvamento explícito aposenta a sessão que ele substitui e inicia uma sessão limpa que segue o novo arquivo. `MAD_RECOVERY_DIR` isola o armazenamento para testes e incorporadores; o padrão é o armazenamento de aplicativos do usuário, nunca um cache descartável.
+
+### 3.12 Limites atuais
+
+- A criação trabalha dentro do perfil de edição declarado: agregações, `GROUP BY`, múltiplas ordenações e folhas com várias tabelas são recusadas em vez de aproximadas. `layout apply` edita seções, elementos, estilos e grupos; fórmulas, gráficos e links de rótulo são emitidos e verificados, mas ainda não editados. `sources apply` vincula novamente campos do esquema, junções, predicados, grupos, agregações, rótulos, códigos de barras, projeções compostas e tokens de origem de fórmula que se resolvem de forma inequívoca pela identidade tipada do campo de consulta; os links de rótulo não têm vínculo tipado de campo e são preservados sem alteração com um aviso de limitação. Planos obsoletos, expressões não suportadas, referências ambíguas ou pendentes e descartes de campos referenciados são recusados antes de qualquer saída.
+- Sem jobs, shell interativo ou host de agente: `job check|run|status|retry`, `shell` e `mcp` não estão implementados.
 - Sem parâmetros: `--param` e `--params` são rejeitados com `E_UNSUPPORTED`.
 - A compilação de desenvolvimento para o Simulador iOS (`CLI/build.sh`) usa `MADocument`, que não consegue instalar uma política de transporte nem um cache de sessão isolado; uma atualização de documento de rede ali retorna `E_UNSUPPORTED`, e o `serve` não consegue salvar um documento de aplicativo em memória com alterações não salvas. A CLI nativa do macOS e o motor headless Linux/Windows usam `MADHeadlessDocument` e aplicam a política.
 - O SQL Server não consegue exigir criptografia nem verificar a cadeia de certificados ou o nome do servidor com o FreeTDS; require, verify-full e verify-ca gerenciados retornam E_UNSUPPORTED. O verify-full do MySQL também recusa nomes de loopback porque o cliente incluído ignora a verificação do nome ali; use um nome não-loopback com um certificado confiável.
 - Um resultado de nó não raiz exige o recibo de geração gravado por esta compilação; sem um, somente o cache mais recente da raiz é legível.
-- A localização com escopo de relatório (`--report-locale`, `--labels`, `--time-zone`) e a tradução de rótulos não estão implementadas.
+- A apresentação do relatório (`--report-locale`, `--labels`, `--time-zone`) é aplicada na exportação; o fuso horário de apresentação aceita apenas UTC no momento, e um catálogo de rótulos deve ser o verificado contra o documento.
 - Os títulos de ajuda e os resumos de comando da CLI estão traduzidos; as descrições individuais das opções e os diagnósticos não catalogados voltam ao inglês, pendentes de revisão por falantes nativos.
 - Uma substituição de endpoint num refresh é recusada quando a folha compartilha uma definição de banco de dados com outra folha, pois redirecionar essa linha também redirecionaria a conexão irmã enquanto sua vinculação ainda fixa o endpoint antigo. O MySQL não tem `FULL JOIN`; essa junção é recusada em vez de emulada.
-- Uma pré-visualização de sessão não é promovida a publicação por uma gravação explícita; a próxima atualização sob a definição salva a publica. Isso é deliberado: a pré-visualização pode ter sido calculada a partir de uma definição de trabalho anterior.
+- Um salvamento explícito promove uma prévia completa quando todas as identidades são comprovadamente iguais (ver §9); uma prévia limitada, substituída ou editada após a atualização não é promovida, e a próxima atualização sob a definição salva a publica.
 
 ---
 
@@ -480,8 +524,8 @@ da plataforma ou em um mapa de serviços, entrada de uso único para automação
 segredo ser liberado. A CLI nunca coloca uma senha em argv. A opção legada `--credentials` foi removida
 com o despachante legado; um chamador que ainda a forneça recebe um erro de uso que
 nomeia a opção mas nunca ecoa seu valor. Os aplicativos para macOS e Windows mantêm sua própria interface de credenciais; o
-armazenamento nativo da CLI é o Keychain ou o Gerenciador de Credenciais, não o esquema de keychain do aplicativo,
-e a compilação para Linux não tem armazenamento nativo.
+armazenamento nativo da CLI é o Keychain ou o Gerenciador de Credenciais (ou o Secret Service da sessão no Linux quando compilado com `libsecret-1`), não o esquema de keychain do aplicativo;
+uma compilação Linux sem `libsecret-1` relata `libsecret_absent`.
 
 ### 5.5 Executá-la: a imagem Linux
 
@@ -498,9 +542,11 @@ conteúdo). Um documento é montado, não armazenado:
 			--user root --password-stdin --expect-endpoint "$ENDPOINT_SHA256" --rows 50
 
 Os comandos da Etapa 1 executam na mesma imagem: `mad demo`, `mad run --bindings`,
-`mad check`, `mad plan`, `sources list`, `result`, e o resto da §3. Um chamador
-headless fornece credenciais com `--credential-map`/`--credential-dir` ou entrada de uso
-único; não há armazenamento de usuário nativo na imagem.
+`mad check`, `mad plan`, `sources list`, `result`, e o resto da §3. A imagem de runtime
+carrega o provedor vinculado ao libsecret, mas nenhum daemon de chaveiro de desktop:
+`--store user` relata `no_session_bus` sem barramento de sessão, enquanto uma compilação com
+`-DMAD_WITH_LIBSECRET=OFF` relata `libsecret_absent`. Um chamador headless fornece
+credenciais com `--credential-map`/`--credential-dir` ou entrada de uso único sem barramento.
 
 A imagem é publicada (2026-10-26, revertendo a decisão anterior de não publicar)
 como `ghcr.io/mthomason/mad`, marcada com `latest` e o SHA curto do commit,
@@ -553,12 +599,18 @@ O formato e a CLI são fixados por **fixtures de ida e volta**, não por prosa:
 5. **Códigos de saída.** Cobertura para as classes de saída documentadas, conduzida por entradas
    deliberadamente quebradas.
 
-A Etapa 1 adiciona suítes em nível de processo ao lado da CLI: `CLI/Tests/run-cli-tests.sh` exercita
-a descoberta, o demo offline, run/check/plan, sources, os formatos de linha, a inspeção de
-relatório e uma leitura em cache contra o binário compilado; `run-output-tests.sh` fixa os
-gravadores de tabela e de linha; `run-localization-tests.sh` fixa a seleção de locale e o registro
-de mensagens. No macOS, a primeira executa contra `Mac/build/mad-cli/mad`; na imagem
-Linux, ela executa dentro de `Linux/verify-cli.sh`.
+Suítes em nível de processo ficam ao lado da CLI: `CLI/Tests/run-cli-tests.sh` exercita a
+descoberta, o demo offline, run/check/plan, sources, os formatos de linha, a inspeção de relatório
+e uma leitura em cache contra o binário compilado; `run-output-tests.sh` fixa os gravadores de
+tabela e de linha; `run-localization-tests.sh` fixa a seleção de locale e o registro de mensagens;
+`run-authoring-tests.sh` exercita create, MADQL save/emit/apply, layout init/check/apply/verify/preview,
+labels, migração de sources, compose e diff, incluindo os caminhos de falha sem saída e conflito
+com `--if-match`. `run-secret-service-tests.sh` exercita o provedor de credenciais do Linux em uma
+sessão D-Bus privada, incluindo redação de metadados, coleções bloqueadas, ambiguidade e os
+motivos de falha estáveis; `run-credential-offline-tests.sh` cobre os caminhos de SQLite, mapa de
+serviços e uso único sem barramento para compilações com e sem libsecret. `CLI/serve-protocol.py` fixa o protocolo serve, incluindo o ciclo de vida de
+recuperação. No macOS, as suítes de processo executam contra `Mac/build/mad-cli/mad`; na imagem
+Linux, elas executam dentro de `Linux/verify-cli.sh`.
 
 Os fixtures ficam ao lado das amostras que testam. Os testes que precisam de um servidor MySQL, SQL Server
 ou PostgreSQL ativo **são ignorados** quando nenhum está acessível, seguindo a convenção existente
@@ -604,3 +656,14 @@ compilação nativa para macOS) é sobreposta às mesmas fases e não muda o for
    SELECT define -- o alias da coluna, ordenado (`BUGS.md`, a entrada da lista SELECT) --
    e um valor mantém seu tipo JSON: números são números, NULL é `null`, datas são
    ISO 8601 e binário é base64.
+
+## 9. Correções da etapa 2.1
+
+Um salvamento explícito pode promover uma prévia completa quando todas as identidades são comprovadamente iguais: a definição de trabalho não foi editada após a atualização, não houve limite de linhas nem substituição de endpoint ou transporte, e “Salvar como” não move uma fonte SQLite relativa para outro diretório. As linhas e o mapa de colunas são copiados para o cache compartilhado pela mesma transação de recibo, sem uma segunda leitura da fonte; o resultado do salvamento informa `"promoted": true`. Caso contrário, o salvamento tem sucesso, `"promoted"` é false, a prévia continua sendo um resultado de sessão e é necessário atualizar para publicar. Uma prévia limitada ou substituída nunca é promovida.
+
+A política de transporte aceita ao abrir uma sessão serve é o mínimo confiável. Uma atualização posterior pode repeti-la ou reforçá-la; um modo mais fraco, outro nome de servidor ou outro conteúdo de CA é recusado com `E_DENIED` antes de qualquer conexão ou liberação de credenciais. Quando a solicitação omite a política, a política da sessão se aplica.
+
+A escala decimal declarada de uma coluna SQLite faz parte do valor. Uma coluna `NUMERIC(12,2)` retorna `"40.00"` e `"1234.50"` independentemente de o SQLite ter armazenado o valor como inteiro ou real, e `run`, o JSON de resultado e as exportações CSV/texto mantêm essas strings exatas. Valores não finitos continuam sendo recusados com `E_UNREPRESENTABLE`.
+
+Os checkpoints de recuperação são validados como arquivos MAD reabríveis antes de serem confirmados. Um processo vivo permanece o proprietário enquanto existir, independentemente da idade da concessão ou de quanto a máquina dormiu; apenas um processo morto é abandonado. A recuperação e a adoção reivindicam uma sessão de forma exclusiva, metadados danificados são reconstruídos a partir do checkpoint válido mais recente, e um checkpoint válido anterior sobrevive a um mais recente corrompido. No app do macOS, o timer de inatividade acompanha a revisão de trabalho independentemente do estado `hasChanges` já esvaziado, então uma edição normal agora cria um checkpoint; o app também cria ao dormir e ao ser desativado. O salvamento automático no arquivo original continua desativado por padrão e é uma preferência separada do menu Arquivo, limitada a documentos nomeados e graváveis, e pausada em uma mudança externa ou falha de salvamento.
+

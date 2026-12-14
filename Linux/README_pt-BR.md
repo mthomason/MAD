@@ -8,7 +8,7 @@ do MADFoundation); a Fase C corresponde à lista de shims da §4, e este diretó
 O build agora compila **todos os doze frameworks headless** — cada framework da tabela
 da §3 de `docs/developers/build/linux.md` mais `MADPostgres`, exceto os exclusivos de interface gráfica (`MADExplorer`, `MADBarcodes`
 e o aplicativo) — e executa suas suítes de teste dentro do
-contêiner: 131 suítes, 1.313 testes e 7 `NEED`s registrados. A cobertura
+contêiner: 132 suítes, 1.414 testes e 7 `NEED`s registrados (medido em 2026-12-13). A cobertura
 de testes mesclada na `master` em 2026-10-10 (~100 arquivos de teste do Xcode) foi portada na
 íntegra, suíte por suíte. Nada daqui é embarcado no aplicativo iOS/macOS; a CLI — marco da
 Fase D — também compila e roda aqui (veja "A CLI roda aqui — Fase D" abaixo), e
@@ -241,12 +241,22 @@ a família `credentials` e os comandos de descoberta (`help`, `version --json`, 
 documento algum: ele vincula nomes de origem a partir de um arquivo de vinculações e executa um
 programa MADQL.
 
-O modelo de credenciais headless é o mapa de serviços e a entrada de uso único. A imagem não tem
-armazenamento de usuário nativo, então `--store user` relata o motivo estável `libsecret_absent`;
-um script fornece `--credential-map`/`--credential-dir` (ou um `CREDENTIALS_DIRECTORY` do systemd)
-para segredos de serviço armazenados, ou `--credentials-stdin`/`--password-stdin` com
-`--expect-endpoint` para uma credencial de uso único. Não há prompt em um contêiner headless, e
-nenhum segredo é aceito em argv em um comando da Etapa 1.
+O adaptador de credenciais do Linux é o Secret Service da sessão via `libsecret-1`. A imagem
+vincula `libsecret-1-0`, mas não inclui um daemon de chaveiro de desktop: quando há um barramento
+de sessão e `org.freedesktop.secrets`, `--store user` armazena um envelope versionado com rótulo
+genérico (`MAD credential`) e atributos de busca de perfil/versão aleatórios.
+`status`, `doctor` e `capabilities` relatam o motivo de disponibilidade do provedor
+(`no_session_bus`, `provider_absent`, `timeout`, `access_denied`, `cancelled`, ou
+`libsecret_absent` para uma compilação sem o adaptador); `credentials list`/`check` e
+operações protegidas também relatam `store_locked`, `ambiguous_item`, `invalid_envelope`
+e `secret_too_large`.
+Uma sondagem nunca inicia automaticamente um chaveiro de desktop, e uma leitura não interativa
+nunca desbloqueia uma coleção. Compile com `-DMAD_WITH_LIBSECRET=OFF` para omitir o adaptador;
+ali `--store user` relata `libsecret_absent`. Um script fornece `--credential-map`/`--credential-dir`
+(ou um `CREDENTIALS_DIRECTORY` do systemd) para segredos de serviço armazenados, ou
+`--credentials-stdin`/`--password-stdin` com `--expect-endpoint` para uma credencial de uso único;
+ambos funcionam sem barramento de sessão. Não há prompt em um contêiner headless, e nenhum segredo
+é aceito em argv em um comando da Etapa 1.
 
 **`export` recebeu seus formatos baseados em Foundation e renderização na Fase E (2026-10-16).** A interface de exportação (`MADReportExporting` + `MADReportExporterRegistry`, `docs/developers/cli.md` §5.3) está integrada ao `mad`, de modo que `text`, `csv`, `json`, `html`, `html-flow` e `json-report` rodam na imagem Linux e geram exatamente os mesmos bytes que a ferramenta no Mac (enquanto `pdf` informa explicitamente por que não está disponível no Linux).
 
@@ -293,9 +303,9 @@ A camada de renderização foi desacoplada da Apple por meio do protocolo `MADDo
 
 | formato | bytes | sha256 (idêntico em ambas as plataformas) |
 |---|---|---|
-| `json-report` | 118.109 | `9d01d0daabbb5e38921c0bfbed083b288031c9340e9a4af81679d03b691ce94c` |
-| `html` | 62.007 | `285541ed59333e0e55b8c7fe5619e4b64dde7aaf8e93a24ba881b40111ab2327` |
-| `html-flow` | 54.766 | `0565204a55d02f925602b5c0bf298bb0e41c9cbe56bea6df770e828a35782382` |
+| `json-report` | 130.026 | `7f00e0f20a93ead57cc3440c855202dee2370d28e9eedf39e971a4cf1b2422c6` |
+| `html` | 73.544 | `02162afe9c16ee9c298cec4ad2dc3d9e2ec8dcc414a46df34265b17d8fd34f03` |
+| `html-flow` | 67.983 | `6fb696dc77d8f78b9d5d1fb326ba58c213ea9e8f3d8a55698b6d9beffe6db6ae` |
 | `pdf` | — | não produzido no Linux; `+isAvailable` retorna NO com o motivo |
 
 ## A imagem de runtime — o entregável da CLI (Fase F)

@@ -223,6 +223,27 @@ mad_add_framework(madfilemanager MADFILEMANAGER_SOURCES
 	MADMetaDataTests
 	MADStorageStateTests
 )
+# The Linux desktop credential adapter is optional at build time: when
+# libsecret is installed, the provider is compiled and advertised; a base CLI
+# without it keeps service maps, one-use input and SQLite fully functional.
+# -DMAD_WITH_LIBSECRET=OFF builds that headless shape explicitly even when
+# libsecret-1 is installed.
+option(MAD_WITH_LIBSECRET "Build the Linux Secret Service credential provider with libsecret-1 when available" ON)
+if (MAD_WITH_LIBSECRET)
+	find_package(PkgConfig QUIET)
+	if (PkgConfig_FOUND)
+		pkg_check_modules(LIBSECRET IMPORTED_TARGET libsecret-1)
+	endif()
+	if (LIBSECRET_FOUND)
+		add_compile_definitions(MAD_HAVE_LIBSECRET)
+		target_link_libraries(madfoundation PUBLIC PkgConfig::LIBSECRET)
+	else()
+		message(STATUS "libsecret-1 not found: building without the Linux Secret Service credential provider")
+	endif()
+else()
+	message(STATUS "MAD_WITH_LIBSECRET=OFF: building without the Linux Secret Service credential provider")
+endif()
+
 # MADFileManager sits on MADFoundation (MADURLFactory, madlog), as it does on
 # Apple; the framework's tests reach MADFoundation's objects through this link.
 target_link_libraries(madfilemanager PUBLIC madfoundation)
@@ -401,6 +422,7 @@ mad_add_framework(mad MAD_SOURCES
 	MADDatabaseDriverDispatchTests
 	MADHeadlessDocumentTests
 	MADDataTableRegressionTests
+	MADDocumentRecoveryStoreTests
 	MADDesignerQueryTests
 	MADDesignerViewerTests
 	MADDocumentObjectDataReferenceTests
@@ -536,7 +558,7 @@ install(FILES "${REPO_ROOT}/CLI/Resources/Messages.json"
 target_include_directories(mad-cli PRIVATE
 	"${SHIM_DIR}" "${MAD_COMPAT_DIR}"
 	"${CLI_SOURCE_DIR}" "${CLI_SOURCE_DIR}/Core" "${CLI_SOURCE_DIR}/Commands"
-	"${CLI_SOURCE_DIR}/Output" "${CLI_SOURCE_DIR}/Credentials"
+	"${CLI_SOURCE_DIR}/Output" "${CLI_SOURCE_DIR}/Credentials" "${CLI_SOURCE_DIR}/Authoring"
 	"${REPO_ROOT}/MAD/Source" "${REPO_ROOT}/MAD/Source/MADQL")
 target_compile_options(mad-cli PRIVATE
 	-Wall

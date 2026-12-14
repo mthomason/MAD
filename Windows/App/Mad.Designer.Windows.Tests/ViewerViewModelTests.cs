@@ -2,6 +2,7 @@
 
 using System.IO;
 using Mad.Designer.Windows.Engine;
+using Mad.Designer.Windows.Infrastructure;
 using Mad.Designer.Windows.Models;
 using Mad.Designer.Windows.ViewModels;
 
@@ -202,6 +203,92 @@ public sealed class ViewerViewModelTests
         {
             if (File.Exists(existing)) File.Delete(existing);
             if (File.Exists(fresh)) File.Delete(fresh);
+        }
+    }
+
+    [Fact]
+    public async Task Export_SelectionChangeWhileFinishing_CancelsAndPreservesTheTarget()
+    {
+        var vm = new ViewerViewModel(new EngineService());
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        await vm.LoadAsync(0, 1, () => Task.FromResult(true),
+            async _ => { entered.TrySetResult(); await release.Task; });
+        vm.SetRenderedHtml(BuildHtml(1), rowCount: 1);
+        vm.SetGeneration("reviewed-generation", null);
+        vm.SelectedFormatIndex = 1; // HTML, a text export path
+        string target = Path.Combine(Path.GetTempPath(), $"mad-viewer-stale-{Guid.NewGuid():N}.html");
+        await File.WriteAllTextAsync(target, "keep me");
+        try
+        {
+            Task export = vm.ExportAsync(target);
+            await entered.Task;
+            vm.QueryId = 2; // the user selects another node while the export is in flight
+            release.SetResult();
+            await export;
+
+            Assert.Equal("keep me", await File.ReadAllTextAsync(target));
+            Assert.Equal(ViewerStatusKind.Error, vm.StatusKind);
+            Assert.Equal(Localizer.Get("Viewer.ExportCancelled"), vm.StatusText);
+            Assert.False(vm.IsExporting);
+            Assert.Empty(Directory.GetFiles(Path.GetDirectoryName(target)!,
+                                            Path.GetFileName(target) + ".*.part"));
+        }
+        finally
+        {
+            if (File.Exists(target)) File.Delete(target);
+        }
+    }
+
+    [Fact]
+    public async Task Export_ReviewedGenerationWithoutPreview_DoesNotRefresh()
+    {
+        string missing = Path.Combine(Path.GetTempPath(), $"mad-missing-{Guid.NewGuid():N}.exe");
+        var vm = new ViewerViewModel(new EngineService(madExe: missing));
+        int refreshes = 0;
+        await vm.LoadAsync(0, 0, () => { refreshes++; return Task.FromResult(true); },
+                           _ => Task.CompletedTask);
+        vm.SetGeneration("reviewed-generation", null); // reviewed, but no preview/rows loaded
+        vm.SelectedFormatIndex = 3; // CSV
+        string target = Path.Combine(Path.GetTempPath(), $"mad-viewer-reviewed-{Guid.NewGuid():N}.csv");
+        await File.WriteAllTextAsync(target, "existing data");
+        try
+        {
+            await vm.ExportAsync(target);
+
+            Assert.Equal(0, refreshes);
+            Assert.Equal("existing data", await File.ReadAllTextAsync(target));
+            Assert.Equal(ViewerStatusKind.Error, vm.StatusKind);
+        }
+        finally
+        {
+            if (File.Exists(target)) File.Delete(target);
+        }
+    }
+
+    [Fact]
+    public async Task Export_NonPdfFailure_PreservesAnExistingTarget()
+    {
+        string missing = Path.Combine(Path.GetTempPath(), $"mad-missing-{Guid.NewGuid():N}.exe");
+        var vm = new ViewerViewModel(new EngineService(madExe: missing));
+        await vm.LoadAsync(0, 0, () => Task.FromResult(true), _ => Task.CompletedTask);
+        vm.SetRenderedHtml(BuildHtml(1), rowCount: 1);
+        vm.SelectedFormatIndex = 3; // CSV (a directly written text format)
+        string target = Path.Combine(Path.GetTempPath(), $"mad-viewer-nonpdf-{Guid.NewGuid():N}.csv");
+        await File.WriteAllTextAsync(target, "existing csv");
+        try
+        {
+            await vm.ExportAsync(target);
+
+            Assert.Equal("existing csv", await File.ReadAllTextAsync(target));
+            Assert.Equal(ViewerStatusKind.Error, vm.StatusKind);
+            Assert.False(vm.IsExporting);
+            Assert.Empty(Directory.GetFiles(Path.GetDirectoryName(target)!,
+                                            Path.GetFileName(target) + ".*.part"));
+        }
+        finally
+        {
+            if (File.Exists(target)) File.Delete(target);
         }
     }
 

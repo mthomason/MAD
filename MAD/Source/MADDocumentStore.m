@@ -63,6 +63,14 @@ static NSString * const MADDocumentStoreFileName			= @"store.sqlite";
 // simply not found and is disposable -- a refresh regenerates it.
 - (NSString *)cacheNamespace {
 	NSString *path = self.documentURL.standardizedURL.path;
+#if defined(_WIN32)
+	// Windows accepts both separators and compares paths case-insensitively.  The
+	// same file reached as `C:/Reports/Sales.mad`, `C:\Reports\Sales.mad` or with
+	// a different case must name one cache and one publication; otherwise a
+	// refresh through one spelling is invisible to a read through another.
+	path = [path stringByReplacingOccurrencesOfString: @"/" withString: @"\\"];
+	path = path.lowercaseString;
+#endif
 	return path.length > 0 ? path : (self.documentURL.absoluteString ?: @"");
 }
 
@@ -125,6 +133,13 @@ static NSString * const MADDocumentStoreFileName			= @"store.sqlite";
 
 		self.context = context;
 		return YES;
+	}
+}
+
+- (void)rebindDocumentURL:(NSURL *)documentURL {
+	if (documentURL == nil) return;
+	@synchronized (self) {
+		self.documentURL = documentURL.copy;
 	}
 }
 

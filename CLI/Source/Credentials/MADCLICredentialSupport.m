@@ -7,6 +7,7 @@
 
 #import "MADCLICredentialSupport.h"
 #import "MADCLIGenerations.h"
+#import "MADCLIKit.h"
 
 #import <MAD/MADQLError.h>
 #import <MADFoundation/MADCredentialIndex.h>
@@ -18,6 +19,8 @@
 #import <MADFoundation/MADKeychainCredentialProvider.h>
 #elif defined(_WIN32)
 #import <MADFoundation/MADWindowsCredentialProvider.h>
+#elif defined(__linux__) && defined(MAD_HAVE_LIBSECRET)
+#import <MADFoundation/MADLinuxSecretServiceCredentialProvider.h>
 #endif
 
 @implementation MADCLICredentialRequest
@@ -169,6 +172,18 @@ MADEndpointDescriptor *MADCLIEndpointForSource(MADQLSourceDescriptor *source, NS
 												 error: error];
 }
 
+id<MADCredentialProvider> MADCLINativeUserCredentialProvider(void) {
+#if __APPLE__
+	return [[MADKeychainCredentialProvider alloc] init];
+#elif defined(_WIN32)
+	return [[MADWindowsCredentialProvider alloc] init];
+#elif defined(__linux__) && defined(MAD_HAVE_LIBSECRET)
+	return [[MADLinuxSecretServiceCredentialProvider alloc] init];
+#else
+	return [[MADUnavailableCredentialProvider alloc] init];
+#endif
+}
+
 id<MADCredentialProvider> MADCLICredentialProviderForIndex(MADCredentialIndex *index,
 														   NSString *mapPath,
 														   NSString *credentialDirectory,
@@ -184,13 +199,7 @@ id<MADCredentialProvider> MADCLICredentialProviderForIndex(MADCredentialIndex *i
 		}
 		return [[MADCredentialMapProvider alloc] initWithIndex: index credentialDirectory: directory];
 	}
-#if __APPLE__
-	return [[MADKeychainCredentialProvider alloc] init];
-#elif defined(_WIN32)
-	return [[MADWindowsCredentialProvider alloc] init];
-#else
-	return [[MADUnavailableCredentialProvider alloc] init];
-#endif
+	return MADCLINativeUserCredentialProvider();
 }
 
 MADCredentialIndexStore *MADCLICredentialIndexStoreForMapPath(NSString *mapPath, NSError **error) {
@@ -302,6 +311,7 @@ static NSDictionary<NSString *, MADCredential *> *MADCLIResolveFromIndex(MADCLIC
 			return nil;
 		}
 		NSError *providerError = nil;
+		MADCLITestTraceEvent(@"secret-acquire", sourceName);
 		MADCredentialSecret *secret = [provider secretForProfile: profile error: &providerError];
 		if (secret == nil) {
 			if (error) *error = providerError ?: MADCLICredentialError(@"missing",

@@ -7,20 +7,20 @@ lang: ja-JP
 
 # `mad`コマンドインターフェース（ドラフト）
 
-**ステータス（2026-12-12）。** ステージ1はこのドラフトのサブセットを出荷します。以下の表がマイルストーンの状態を記録し、続く提案テキストは設計記録として保持されます。出荷済みのコマンド表面、オプション、出力は[`cli.md`](cli.html)に文書化されています。
+**ステータス（2026-12-13）。** ステージ2はこのドラフトが提案するオーサリング表面を出荷します。ジョブ、シェル、MCPはステージ3のままです。以下の表がマイルストーンの状態を記録し、続く提案テキストは設計記録として保持されます。出荷済みのコマンド表面、オプション、出力は[`cli.md`](cli.html)に文書化されています。
 
 | マイルストーン | 状態 | 出荷されるもの |
 |---|---|---|
 | M1a ディスカバリと操作 | **出荷済み** | `version`の追加、`inspect`／`describe`／`query`／`refresh`／`result`のJSON、認証情報、`result`と世代固定 |
 | M1b スタンドアロンMADQL | **出荷済み** | `run`／`check`／`plan`（`madql`エイリアス）、`sources list/show/test/schema`、`demo` |
-| M1b 既存ドキュメントのクエリテキスト | 提案 | `madql emit`、`madql apply`、`madql save` |
-| M2 テキストによるオーサリング | 提案 | `create`、`layout check/apply`、コンポジション動詞 |
+| M1b 既存ドキュメントのクエリテキスト | **出荷済み** | `madql emit`、`madql apply`、`madql save` |
+| M2 テキストによるオーサリング | **出荷済み** | `create`、`layout check/apply`、コンポジション動詞 |
 | M3 ネイティブmacOS CLI | **出荷済み** | `Mac/build.sh --cli`、`--install-cli DIR`、`MAD Designer.app`内のバイナリ |
 | M3 iOSアダプタ | 提案 | App Intent／Shortcutsのドキュメントアクション |
 | 認証情報 | **出荷済み** | プロファイル、バインディング、Keychain、Credential Manager、サービスマップ、1回使用入力、エンドポイント固定 |
 | 世代 | **出荷済み** | `generation.json`レシート、`--generation`、`--cached`、`--max-age-seconds` |
 | 更新のエンドポイント上書き | **出荷済み** | `--source`/`--host`/`--port`/`--database`は1回限りの接続を記述する。保存済みの資格情報はエンドポイント不一致で引き続きフェイルクローズする |
-| レイアウト、コンポジション、ジョブ、シェル、MCP | 提案 | `layout`、`compose`、`job`、`shell`、`mcp` |
+| レイアウト、コンポジション、ジョブ、シェル、MCP | **一部出荷済み** | `layout`、`compose`、`labels`、`sources`、`diff`を出荷。`job`、`shell`、`mcp`はステージ3 |
 
 §1、§8、§12の測定値はステージ1以前の基準（`a84df882f`）を記述しています。ネイティブmacOS CLIやスタンドアロンMADQL実行が存在しないと述べている箇所では、上の状態表と[`cli.md`](cli.html)がそれらに取って代わります。提案テキストは書き換えられていません。
 
@@ -235,10 +235,11 @@ mad version  [--json]                                           # extended
 // Two more data fields were added and bound to Artist.Name and Album.ArtistId;
 // the three fields plus the join make four active columns.
 {"method":"refresh","params":{"handle":0}}
-// {"elapsed":0.055,"rowCount":347}
+// {"elapsed":0.055,"rowCount":347,"published":true,"generation":"G2"}
 
 {"method":"node-result","params":{"handle":0}}
-// {"rowCount":347,"columns":[...],"rows":[[1,"For Those...",1,"AC/DC"],...]}
+// {"rowCount":347,"columns":[...],"rows":[[1,"For Those...",1,"AC/DC"],...],
+//  "generation":"G2","publishedAt":"2026-12-13T22:58:40Z"}
 
 {"method":"export","params":{"handle":0,"format":"json","path":"/tmp/out.json",
                              "deterministic":true}}
@@ -696,3 +697,8 @@ M1a／M1bは意図的にレイアウトとコンポジションのオーサリ�
 - [コンポジションレポート](../composition.html) — ノード単位のモデル。クエリスコープのレイアウト、describe、node-result、エクスポート契約は内部記録`docs/project/design/MAD_COMPOSITION_NODE_VIEW.md`§3.3-3.4bにあります。
 - [`CLI/Source/MADCLIServe.m`](https://github.com/mthomason/MAD/blob/master/CLI/Source/MADCLIServe.m) — 出荷済みオーサリングメソッド。[`CLI/serve-protocol.py`](https://github.com/mthomason/MAD/blob/master/CLI/serve-protocol.py) — 端から端までのチェック。
 - [`madql-spec.md`](madql-spec.html) — クエリ定義言語とその表現可能性規則。
+
+## Stage 2.1 の修正
+
+完全なプレビューの明示的な保存は、更新後に定義が編集されておらず、プレビューに上限や上書きがなく、「別名で保存」が相対 SQLite ソースの解決先を変えない場合、世代レシート取引を通じてプレビューを昇格します。保存の応答には `"promoted": true|false` が加わり、公開に失敗した場合はプレビューを保持して `promotionError` を報告します。serve の更新は、セッションを開いたときのトランスポートポリシーを繰り返すか強化できますが、弱いモード、異なるサーバー名、異なる CA 内容は接続前に `E_DENIED` で失敗します。宣言された SQLite の小数位は実行と CSV/テキスト出力を通じて保持されます。
+

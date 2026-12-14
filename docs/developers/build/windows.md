@@ -298,6 +298,23 @@ or byte-neutral on Linux; the Linux CI and Apple suites are the gates):
 
 * `MADReportSectionRepresentation.m` drops an empty `@finally` (clang 20.1.8's
   GNUstep-2.2 + ARC codegen crashed on it).
+* `CLI/Source/Core/MADCLIKit.m` closes its trace file after the `@try/@catch`
+  instead of in a third `@finally` clause.  The crash is the same codegen defect
+  and is not limited to an empty block: a minimal C function whose only body is
+  `@try{} @catch{} @finally{}` reproduces it under the Windows flags, while
+  either pair without the third clause compiles.  Closing after the handler runs
+  on the same paths the `@finally` covered, so the change is behaviour-neutral
+  on Apple and Linux.  Found in the Stage 2.3 Windows pass; the trace hook had
+  never before been compiled on this platform.
+* `MAD/Source/MADArchiveManager.m` and `MAD/Source/madtar.m` use the wide
+  libarchive open on Windows, and the archive backup/remove/restore paths use
+  Foundation's Unicode-aware file operations.  libarchive's narrow
+  `archive_write_open_filename`/`archive_read_open_filename` convert the name
+  through the ANSI code page, so a document at a Unicode path failed to save or
+  reopen; the wide write open and a memory read (Foundation reads the bytes)
+  remove that limit.  The non-Windows branches are unchanged.  Pinned by the
+  Windows recovery store's Unicode and spaced path case and by `mad write`
+  round-tripping an archive under such a directory.
 * `madtar.m` gains a `_WIN32` mtime branch (the UCRT `struct stat` has `st_mtime`,
   no `st_mtim`).
 * `MADArchiveManager.m`, `MADStore.m` and `MADCLIInspect.m` use
@@ -416,12 +433,24 @@ unknown method, a missing parameter and an unexpected engine exception all answe
 | `remove-group` | `handle`, `group` | the full `query-model` |
 | `validate-sql` | `handle`, `sql` | `tables`, `links`, `predicates`, `groups` (the plan's counts) |
 | `apply-sql` | `handle`, `sql` | `tables`, `links`, `predicates`, `groups` |
-| `refresh` | `handle`, optional `rows`/`credentials`/`sourceCredentials` and `transport`/`serverName`/`trust`/`ca` | `rowCount`, `elapsed`, `published` |
-| `export` | `handle`, `format`, optional `path`/`deterministic` | `format` + `data` (the exporter's bytes) or `path` + `bytes` |
+| `refresh` | `handle`, optional `rows`/`credentials`/`sourceCredentials` and `transport`/`serverName`/`trust`/`ca` | `rowCount`, `elapsed`, `published`, `generation` (the result the refresh holds) |
+| `node-result` | `handle`, optional `query`, optional `summary` | `query`, `name`, `rowCount`, `columns`, `rows`, `generation`, `publishedAt` (`summary: true` omits `rows`) |
+| `export` | `handle`, `format`, optional `path`/`query`/`deterministic`/`generation` | `format` + `data` (the exporter's bytes) or `path` + `bytes`, plus `generation`/`publishedAt` |
 | `write` | `handle`, `out`, optional `reproducible` | `path`, `bytes` — serializes the live document |
+| `document-info` | `handle` | `composed`, `rootQuery`, `queries`, `dirty`, `sessionResult`, `resultStale`, `recovery` |
+| `recovery-list` | optional `path` | `sessions` — `session`, `name`, `untitled`, `sourcePath`, `revision`, `sequence`, `dirty`, `updatedAt`, `bytes`, `checkpoint`, `live` |
+| `recovery-checkpoint` | `handle` | `session`, `revision`, `sequence`, `bytes`, `checkpoint`; or `unchanged: true` |
+| `recovery-recover` | `session` | `session`, `name`, `sourcePath`, `checkpoint`, `revision`, `bytes` |
+| `recovery-discard` | `session`, optional `handle` | `discarded`, `session` |
+| `recovery-adopt` | `handle`, `session` | `session` (the new working session), `recoveredFrom`, `sourcePath`, `checkpoint`, `revision`, `sequence`, `dirty` |
+| `recovery-close` | `handle` (alias of `recovery-discard`) | `discarded`, `session` |
 | `shutdown` | — | `{}`, then the process exits 0 |
 
-A refresh never saves the working definition. A session with unsaved edits, a refresh capped with `rows`, or one opened with a session-only endpoint or transport override, stages its rows in a private session cache and reports `published: false`; the saved document's generation is untouched. A `rows` cap applies to that one refresh only. Only a clean definition with no override publishes. `write` is the explicit save: it refuses to overwrite a file another process changed on disk, reports an unchanged save without rewriting the archive, and moves the session to the new file on Save As. The optional transport fields name a policy for this session; without one the driver's documented default (prefer) applies.
+A refresh never saves the working definition. A session with unsaved edits, a refresh capped with `rows`, or one opened with a session-only endpoint or transport override, stages its rows in a private session cache and reports `published: false`; the saved document's generation is untouched. A `rows` cap applies to that one refresh only. Only a clean definition with no override publishes. `refresh` and `node-result` report the generation of the result they returned, so the shell can show the selected node's identity rather than the document's latest one.
+
+**Reviewed-generation export.** `export` accepts the `generation` a caller reviewed. A result still held in the session is exported from memory exactly as reviewed, even when another session has since published a different generation to the same cache. A result no longer in memory is restored only after the on-disk receipt verifies that token and names it for the requested query; the response names the generation it exported. A token that belongs to another node, is unavailable, or cannot be verified fails with an error and no data — the engine never substitutes the newest publication for the reviewed one. An omitted `generation` keeps the ordinary export path; a supplied value must be a non-empty string — JSON null, numbers, booleans, arrays and objects are refused rather than degraded to an ordinary export. File exports are written to a sibling staging path and replace the destination only after the exporter succeeds, so a generation or exporter failure never creates or truncates the requested file. `set-paper-size` assigns only when the paper actually changes, so re-applying the document's current paper during a Viewer render does not mark a saved report dirty. `write` is the explicit save: it refuses to overwrite a file another process changed on disk, reports an unchanged save without rewriting the archive, and moves the session to the new file on Save As. The optional transport fields name a policy for this session; without one the driver's documented default (prefer) applies.
+
+**Working sessions and recovery.** `document-info` reports the working state the WPF shell renders: `dirty` (unsaved store changes), `sessionResult` (the available rows came from a preview, not a publication), `resultStale` (the available result predates the current definition) and `recovery` (`session`, `revision`, `sequence`, `recoveredFrom`, `checkpoint`, `bytes`, and `error` when a checkpoint failed). A recovery session is durable application storage owned by the editing session, never by the saved document: `recovery-list` returns completed checkpoints only, with `live` true for another process's recent lease or this process's own session; `recovery-checkpoint` writes a complete atomic checkpoint and leaves the saved file untouched; `recovery-recover` resolves a session to a readable checkpoint path; `recovery-adopt` creates a distinct working session seeded from the opened checkpoint, reports it as `session` with the source named by `recoveredFrom`, and marks the engine's working definition dirty, so a poll cannot report it clean. The source session remains until the seeded working checkpoint is durable. `recovery-discard` and its `recovery-close` alias delete a session directory; discard and claim are serialized, and a discarded session cannot be adopted. `recovery-discard` refuses an unknown session. A save retires the working session it supersedes and starts a clean session on the new file. `MAD_RECOVERY_DIR` isolates the store for tests and embedders.
 
 The connection methods (`create`, `test-connection`, `connection`, `apply-connection`)
 take a `driver` token — `sqlite3` | `mysql` | `sqlserver` | `postgres` — and
@@ -681,8 +710,8 @@ test:
    pages), then export HTML Page, HTML Flow, CSV, JSON Data, JSON Full Report and
    Plain Text through the Viewer's own path. Each file's byte count and SHA-256
    are asserted against the Mac/Linux pins in `Linux/README.md` (`html`
-   `285541ed…`, `html-flow` `0565204a…`, `csv` `773f6215…`, `json` `569c6ee2…`,
-   `json-report` `9d01d0da…`, `text` `7dcee96c…`).
+   `02162afe…`, `html-flow` `6fb696dc…`, `csv` `773f6215…`, `json` `569c6ee2…`,
+   `json-report` `7f00e0f2…`, `text` `7dcee96c…`).
 2. **A new document.** Create a `.mad` from `chinook.sqlite3`, apply the Mac's
    SQL statement (`SELECT Customer.FirstName, Customer.LastName, Customer.City
    FROM Customer WHERE Customer.Country = 'United Kingdom';`), add a static

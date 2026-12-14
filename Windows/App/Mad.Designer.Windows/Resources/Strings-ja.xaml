@@ -14,6 +14,7 @@
   <sys:String x:Key="Menu.File.Open">_開く…</sys:String>
   <sys:String x:Key="Menu.File.Save">_保存</sys:String>
   <sys:String x:Key="Menu.File.SaveAs">_別名で保存…</sys:String>
+  <sys:String x:Key="Menu.File.AutomaticSave">名前付きドキュメントを自動保存</sys:String>
   <sys:String x:Key="Menu.File.DatabaseConnection">_データベース接続…</sys:String>
   <sys:String x:Key="Menu.File.RecentFiles">_最近使ったファイル</sys:String>
   <sys:String x:Key="Menu.Help">_ヘルプ</sys:String>
@@ -51,6 +52,9 @@
   <sys:String x:Key="Viewer.ExportStatus">{0} を {1} に書き出しました</sys:String>
   <sys:String x:Key="Viewer.ExportStatusBytes">{0} を {1} に書き出しました（{2} バイト）</sys:String>
   <sys:String x:Key="Viewer.Exporting">{0} を書き出しています…</sys:String>
+  <sys:String x:Key="Viewer.ExportCancelled">エクスポートが完了する前に選択したレポートが変わったため、エクスポートを中止しました。</sys:String>
+  <sys:String x:Key="Viewer.Generation">世代 {0}</sys:String>
+  <sys:String x:Key="Viewer.GenerationPublished">世代 {0} · 公開 {1}</sys:String>
   <sys:String x:Key="Viewer.PaperStatus">レンダリングされたページサイズ: {0}</sys:String>
   <sys:String x:Key="Viewer.PageLabel">{0} / {1} ページ</sys:String>
   <sys:String x:Key="Viewer.PageZero">0 / 0 ページ</sys:String>
@@ -317,6 +321,14 @@
   <sys:String x:Key="Document.RefreshFailed">更新に失敗しました。</sys:String>
   <sys:String x:Key="Document.NoDocument">ドキュメントが開かれていません。</sys:String>
   <sys:String x:Key="Document.NoFile">このドキュメントには保存先のファイルがありません。</sys:String>
+  <sys:String x:Key="Document.AutoSave.Off">自動保存オフ</sys:String>
+  <sys:String x:Key="Document.AutoSave.On">自動保存オン</sys:String>
+  <sys:String x:Key="Document.AutoSave.Paused">自動保存一時停止</sys:String>
+  <sys:String x:Key="Document.AutoSave.Resume">再開</sys:String>
+  <sys:String x:Key="Document.AutoSave.Paused.Tooltip">自動保存は一時停止しています: {0}</sys:String>
+  <sys:String x:Key="Document.AutoSave.Recovered">このレポートは新しいセッションに復元されました。自動保存を有効にするには「名前を付けて保存」を使用してください。</sys:String>
+  <sys:String x:Key="Document.Discard.Failed">復元セッションを破棄できませんでした。レポートは開いたままです。</sys:String>
+  <sys:String x:Key="Document.Recovery.Failed">復元チェックポイントの保存に失敗しました: {0}</sys:String>
   <sys:String x:Key="Document.SaveFailed">保存に失敗しました。</sys:String>
   <sys:String x:Key="Document.Saved">{0} を保存しました</sys:String>
   <sys:String x:Key="Document.ReconnectFailed">再接続に失敗しました。</sys:String>
@@ -430,4 +442,21 @@
   <sys:String x:Key="Composition.EditConnection">接続…</sys:String>
   <sys:String x:Key="Composition.EditConnection.Tooltip">選択したソースのデータベース接続を編集します。</sys:String>
   <sys:String x:Key="Composition.EditConnection.Name">ソース接続の編集</sys:String>
+  <sys:String x:Key="Document.State.Dirty">変更済み</sys:String>
+  <sys:String x:Key="Document.State.Preview">プレビュー（セッション）</sys:String>
+  <sys:String x:Key="Document.State.Stale">古い</sys:String>
+  <sys:String x:Key="Document.State.Published">公開済み</sys:String>
+  <sys:String x:Key="Document.State.NeverRefreshed">未更新</sys:String>
+  <sys:String x:Key="Document.Recovered">{0} を復元しました</sys:String>
+  <sys:String x:Key="Recovery.Title">未保存のレポートを復元しますか？</sys:String>
+  <sys:String x:Key="Recovery.Message">未保存のレポートが {0} 件あります。元のドキュメントは変更されていません。</sys:String>
+  <sys:String x:Key="Recovery.Recover">復元</sys:String>
+  <sys:String x:Key="Recovery.Discard">破棄</sys:String>
+  <sys:String x:Key="Recovery.Later">後で決める</sys:String>
+  <sys:String x:Key="Recovery.OpenSelected">選択したレポートを開く</sys:String>
+  <sys:String x:Key="Document.Close.Title">閉じる前に変更を保存しますか？</sys:String>
+  <sys:String x:Key="Document.Close.Message">レポート「{0}」には未保存の変更があります。</sys:String>
+  <sys:String x:Key="Document.Close.Save">保存</sys:String>
+  <sys:String x:Key="Document.Close.Discard">破棄</sys:String>
+  <sys:String x:Key="Document.Close.Cancel">キャンセル</sys:String>
 </ResourceDictionary>

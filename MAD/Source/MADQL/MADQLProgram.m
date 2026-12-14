@@ -10,6 +10,7 @@
 //
 
 #import "MADQLProgram.h"
+#import <MADFoundation/MADDataType.h>
 
 NSString *MADQLStringForJoinKind(MADQLJoinKind kind) {
 	switch (kind) {
@@ -1016,8 +1017,7 @@ BOOL MADQLValidateBindingsDictionary(NSDictionary *dictionary, NSError **error) 
 			}
 			id port = descriptor[@"port"];
 			if (port != nil) {
-				const char *numberType = [port isKindOfClass: [NSNumber class]] ? [port objCType] : NULL;
-				BOOL boolean = numberType != NULL && (numberType[0] == 'c' || numberType[0] == 'B');
+				BOOL boolean = [port isKindOfClass: [NSNumber class]] && MADNumberIsBoolean((NSNumber *)port);
 				if (![port isKindOfClass: [NSNumber class]] || boolean ||
 					[port integerValue] < 1 || [port integerValue] > 65535 ||
 					([port doubleValue] != [port integerValue])) {

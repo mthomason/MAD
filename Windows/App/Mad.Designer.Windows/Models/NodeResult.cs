@@ -19,13 +19,17 @@ public sealed record NodeResult(
     string Name,
     int RowCount,
     IReadOnlyList<NodeResultColumn> Columns,
-    IReadOnlyList<IReadOnlyList<object?>> Rows)
+    IReadOnlyList<IReadOnlyList<object?>> Rows,
+    string? Generation = null,
+    string? PublishedAt = null)
 {
     public static NodeResult Parse(JsonElement root)
     {
         long query = root.TryGetProperty("query", out var q) && q.ValueKind == JsonValueKind.Number ? q.GetInt64() : 0;
         string name = root.TryGetProperty("name", out var n) && n.ValueKind == JsonValueKind.String ? n.GetString() ?? "" : "";
         int rowCount = root.TryGetProperty("rowCount", out var rc) && rc.ValueKind == JsonValueKind.Number ? rc.GetInt32() : 0;
+        string? generation = root.TryGetProperty("generation", out var g) && g.ValueKind == JsonValueKind.String ? g.GetString() : null;
+        string? publishedAt = root.TryGetProperty("publishedAt", out var p) && p.ValueKind == JsonValueKind.String ? p.GetString() : null;
 
         var columns = new List<NodeResultColumn>();
         if (root.TryGetProperty("columns", out var columnsEl) && columnsEl.ValueKind == JsonValueKind.Array)
@@ -51,7 +55,7 @@ public sealed record NodeResult(
             }
         }
 
-        return new NodeResult(query, name, rowCount, columns, rows);
+        return new NodeResult(query, name, rowCount, columns, rows, generation, publishedAt);
     }
 
     public DataTable ToDataTable()

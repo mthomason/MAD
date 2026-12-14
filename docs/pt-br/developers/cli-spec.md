@@ -7,7 +7,7 @@ lang: pt-BR
 
 # A interface do comando `mad` (rascunho)
 
-**Status (2026-12-12).** A Etapa 1 entrega um subconjunto deste rascunho. A tabela abaixo registra
+**Status (2026-12-13).** A Etapa 2 entrega a superfície de criação que este rascunho propõe; jobs, o shell e MCP permanecem na Etapa 3. A tabela abaixo registra
 o status dos marcos; o texto de proposta que se segue é mantido como o registro de design. A
 superfície de comando, as opções e a saída entregues estão documentadas em [`cli.md`](cli.html).
 
@@ -15,14 +15,14 @@ superfície de comando, as opções e a saída entregues estão documentadas em 
 |---|---|---|
 | M1a descoberta e operação | **Entregue** | adições de `version`, JSON de `inspect`/`describe`/`query`/`refresh`/`result`, credenciais, `result` e fixações de geração |
 | M1b MADQL autônomo | **Entregue** | `run`/`check`/`plan` (aliases `madql`), `sources list/show/test/schema`, `demo` |
-| M1b texto de consulta de documento existente | Proposto | `madql emit`, `madql apply`, `madql save` |
-| M2 autoria por texto | Proposto | `create`, `layout check/apply`, verbos de composição |
+| M1b texto de consulta de documento existente | **Entregue** | `madql emit`, `madql apply`, `madql save` |
+| M2 autoria por texto | **Entregue** | `create`, `layout check/apply`, verbos de composição |
 | M3 CLI nativa para macOS | **Entregue** | `Mac/build.sh --cli`, `--install-cli DIR`, o binário em `MAD Designer.app` |
 | M3 adaptador iOS | Proposto | ação de documento App Intent / Shortcuts |
 | Credenciais | **Entregue** | perfis, vinculações, Keychain, Gerenciador de Credenciais, mapas de serviços, entrada de uso único, fixação de endpoint |
 | Gerações | **Entregue** | recibo `generation.json`, `--generation`, `--cached`, `--max-age-seconds` |
 | Substituições de endpoint na atualização | **Entregue** | `--source`/`--host`/`--port`/`--database` descrevem uma conexão descartável; credenciais salvas continuam falhando fechado em uma divergência de endpoint |
-| Layout, composição, jobs, shell, MCP | Proposto | `layout`, `compose`, `job`, `shell`, `mcp` |
+| Layout, composição, jobs, shell, MCP | **Parcialmente entregue** | `layout`, `compose`, `labels`, `sources` e `diff` são entregues; `job`, `shell` e `mcp` são da Etapa 3 |
 
 As medições nas §1, §8 e §12 descrevem a linha de base anterior à Etapa 1 (`a84df882f`); onde
 elas dizem que não existe CLI nativa para macOS nem execução MADQL autônoma, a tabela de status
@@ -332,10 +332,11 @@ execução contra `Samples/Reports/chinook.sqlite3`; os resultados entre colchet
 // Two more data fields were added and bound to Artist.Name and Album.ArtistId;
 // the three fields plus the join make four active columns.
 {"method":"refresh","params":{"handle":0}}
-// {"elapsed":0.055,"rowCount":347}
+// {"elapsed":0.055,"rowCount":347,"published":true,"generation":"G2"}
 
 {"method":"node-result","params":{"handle":0}}
-// {"rowCount":347,"columns":[...],"rows":[[1,"For Those...",1,"AC/DC"],...]}
+// {"rowCount":347,"columns":[...],"rows":[[1,"For Those...",1,"AC/DC"],...],
+//  "generation":"G2","publishedAt":"2026-12-13T22:58:40Z"}
 
 {"method":"export","params":{"handle":0,"format":"json","path":"/tmp/out.json",
                              "deterministic":true}}
@@ -1101,3 +1102,8 @@ macOS não é estimado até que as verificações da §8.1 sejam feitas.
   entregues; [`CLI/serve-protocol.py`](https://github.com/mthomason/MAD/blob/master/CLI/serve-protocol.py) — a verificação de ponta a ponta.
 - [`madql-spec.md`](madql-spec.html) — a linguagem de definição de consulta e suas regras de
   representabilidade.
+
+## Correções da etapa 2.1
+
+Um salvamento explícito de uma prévia completa a promove pela transação de recibo de geração quando a definição não foi editada após a atualização, a prévia não foi limitada nem substituída, e “Salvar como” não altera onde uma fonte SQLite relativa é resolvida. A resposta do salvamento ganha `"promoted": true|false`; uma publicação com falha mantém a prévia e informa `promotionError`. Uma atualização do serve pode repetir ou reforçar a política de transporte com que a sessão foi aberta, mas um modo mais fraco, outro nome de servidor ou outro conteúdo de CA falha com `E_DENIED` antes de conectar. A escala decimal declarada do SQLite é preservada na execução e nas exportações CSV/texto.
+

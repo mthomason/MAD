@@ -6,6 +6,9 @@
 //
 
 #import "MADMacDocument.h"
+#import <os/log.h>
+#import <MAD/MADDocumentRecoveryStore.h>
+#import <MADFoundation/MADSHA256.h>
 #import "MADMacWindowController.h"
 
 #import <MADFoundation/MADCredential.h>
@@ -23,6 +26,7 @@
 NSNotificationName const MADMacDocumentDidMutateNotification = @"MADMacDocumentDidMutateNotification";
 NSNotificationName const MADMacDocumentDidRefreshNotification = @"MADMacDocumentDidRefreshNotification";
 NSNotificationName const MADMacDocumentDidSelectQueryNotification = @"MADMacDocumentDidSelectQueryNotification";
+NSString * const MADMacDocumentAutomaticSavePreferenceKey = @"MADMacAutomaticSaveNamedDocuments";
 
 @interface MADMacCredentialsOperation : MADOperation <MADOperationHoldsCredentialsProtocol>
 @property (nonatomic, strong, nullable) MADCredential *credentials;
@@ -48,6 +52,9 @@ NSNotificationName const MADMacDocumentDidSelectQueryNotification = @"MADMacDocu
 
 @end
 
+static NSString *MADMacDocumentDigest(NSURL *url);
+static BOOL MADMacDocumentURLsAreSameFile(NSURL *left, NSURL *right);
+
 @interface MADMacDocument () {
 	RptqQuery *_selectedQuery;
 	NSUInteger _selectionVersion;
@@ -61,14 +68,42 @@ NSNotificationName const MADMacDocumentDidSelectQueryNotification = @"MADMacDocu
 /// string.  Kept apart from `sessionCredentials` so one source's password is never
 /// offered to another source.
 @property (nonatomic, strong) NSMutableDictionary<NSString *, MADCredential *> *sourceSessionCredentials;
+@property (nonatomic, strong) MADDocumentRecoveryStore *recoveryStore;
+@property (nonatomic, strong, nullable) NSTimer *recoveryTimer;
+@property (nonatomic, strong, nullable) NSDate *lastMutatedAt;
+@property (nonatomic, strong, nullable) NSDate *dirtySince;
+/// The working-store revision the recovery directory already covers.  It is
+/// independent of -hasChanges: the in-memory flush clears that on every edit.
+@property (nonatomic) NSUInteger lastCheckpointRevision;
+@property (nonatomic) BOOL checkpointInFlight;
+@property (nonatomic, strong, readwrite, nullable) NSError *recoveryError;
+/// The saved digest at open (or the recovered session's base digest).  A save
+/// to this file is refused when the file changed underneath the session.
+@property (nonatomic, copy, nullable) NSString *sourceDigestAtOpen;
+@property (nonatomic) BOOL recoveredWorkingCopy;
+@property (nonatomic) BOOL automaticSavePaused;
+/// The query-definition revision and file digest the current result corresponds to.
+@property (nonatomic) BOOL hasRefreshSnapshot;
+@property (nonatomic) NSUInteger refreshQueryChangeRevision;
+@property (nonatomic, copy, nullable) NSString *refreshSourceDigest;
 
 - (void)refreshComposedDataWithDocument:(MADHeadlessDocument *)document
 							completion:(void (^)(BOOL success, NSError * _Nullable error))completion;
+- (void)captureRefreshSnapshotForDocument:(MADHeadlessDocument *)document;
 
 - (void)prepareSelectedQueryLayout;
 - (void)persistAfterLayoutCreation;
 - (void)noteRecentDocumentURL:(nullable NSURL *)url;
 - (void)updateWindowRepresentations;
+- (void)beginRecoverySession;
+- (void)scheduleRecoveryCheckpoint;
+- (void)recoveryTimerFired:(NSTimer *)timer;
+- (BOOL)writeRecoveryCheckpoint:(NSError * _Nullable __autoreleasing *)error;
+- (void)discardRecoverySession;
+- (void)beginRecoverySessionForURL:(nullable NSURL *)url;
+- (void)applicationWillSleep:(NSNotification *)notification;
+- (void)applicationDidResignActive:(NSNotification *)notification;
+- (void)considerAutomaticSave;
 
 @end
 
@@ -81,8 +116,26 @@ NSNotificationName const MADMacDocumentDidSelectQueryNotification = @"MADMacDocu
 		_refreshQueue = [[MADOperationQueue alloc] init];
 		_refreshQueue.maxConcurrentOperationCount = 1;
 		_sourceSessionCredentials = [NSMutableDictionary dictionary];
+		[[NSUserDefaults standardUserDefaults] registerDefaults:@{ MADMacDocumentAutomaticSavePreferenceKey: @NO }];
+		// Recovery is on by default.  A checkpoint on sleep or deactivation
+		// protects the last few seconds of work even when the idle timer has not
+		// fired yet.
+		[[NSNotificationCenter defaultCenter] addObserver: self
+												 selector: @selector(applicationDidResignActive:)
+													 name: NSApplicationDidResignActiveNotification
+												   object: nil];
+		[[[NSWorkspace sharedWorkspace] notificationCenter] addObserver: self
+															   selector: @selector(applicationWillSleep:)
+																   name: NSWorkspaceWillSleepNotification
+																 object: nil];
 	}
 	return self;
+}
+
+- (void)dealloc {
+	[[NSNotificationCenter defaultCenter] removeObserver: self];
+	[[[NSWorkspace sharedWorkspace] notificationCenter] removeObserver: self];
+	[_recoveryTimer invalidate];
 }
 
 + (BOOL)autosavesInPlace {
@@ -227,6 +280,7 @@ NSNotificationName const MADMacDocumentDidSelectQueryNotification = @"MADMacDocu
 
 - (void)persistAfterLayoutCreation {
 	[self updateChangeCount:NSChangeDone];
+	[self scheduleRecoveryCheckpoint];
 	[_headlessDocument invalidateQueryAndModelCaches];
 	NSError *saveError = nil;
 	if ([self requiresComposedStore]) {
@@ -425,15 +479,147 @@ NSNotificationName const MADMacDocumentDidSelectQueryNotification = @"MADMacDocu
 	[self addWindowController:windowController];
 }
 
+/// The macOS app keeps its own publication in a private subdirectory of the
+/// document's cache namespace once a CLI/serve modern publication occupies the
+/// shared directory (a generation receipt or format marker).  Without that separation an AppKit refresh would overwrite
+/// the CLI's stable map while leaving its receipt pointing at another generation
+/// (and vice versa).  A legacy shared cache with only the stable map stays in
+/// the shared directory, so `mad result` can still read an AppKit-refreshed
+/// standard report offline.  The app only checks whether the CLI receipt/marker
+/// files exist to select its cache directory; it never parses, writes or deletes them.
+static NSURL *MADMacDocumentIsolatedCacheDirectory(MADHeadlessDocument *document, NSError **error) {
+	if (document == nil) return nil;
+	NSURL *shared = document.documentStore.cacheDirectory;
+	if (shared == nil) {
+		if (error) *error = [NSError errorWithDomain:@"MADMacDocument" code:23 userInfo:@{
+			NSLocalizedDescriptionKey: NSLocalizedString(@"The document cache directory is unavailable; cannot isolate the AppKit cache from a CLI publication.", @"Error when the AppKit cache namespace cannot be resolved.") }];
+		return nil;
+	}
+	NSFileManager *fileManager = [NSFileManager defaultManager];
+	NSURL *directory = [shared URLByAppendingPathComponent:@"mac-designer" isDirectory:YES];
+	NSError *createError = nil;
+	if ([fileManager createDirectoryAtURL:directory withIntermediateDirectories:YES attributes:nil error:&createError]) {
+		return directory;
+	}
+	// A failed cache subdirectory must never fall back to the shared CLI cache.
+	// Use a private directory in the temporary area when the cache root cannot be
+	// written; a refresh still fails closed if that cannot be created either.
+	NSString *fallbackName = [NSString stringWithFormat:@"mad-mac-designer-%@", NSUUID.UUID.UUIDString];
+	NSURL *fallback = [[NSURL fileURLWithPath:NSTemporaryDirectory() isDirectory:YES]
+					   URLByAppendingPathComponent:fallbackName isDirectory:YES];
+	NSError *fallbackError = nil;
+	if ([fileManager createDirectoryAtURL:fallback withIntermediateDirectories:YES attributes:nil error:&fallbackError]) {
+		os_log_error(OS_LOG_DEFAULT, "Could not create the Mac document cache directory %@ (%@); using private temporary cache %@.",
+					 directory.path, createError.localizedDescription ?: @"unknown error", fallback.path);
+		return fallback;
+	}
+	if (error) {
+		NSString *detail = fallbackError.localizedDescription ?: createError.localizedDescription ?: @"unknown error";
+		*error = [NSError errorWithDomain:@"MADMacDocument" code:23 userInfo:@{
+			NSLocalizedDescriptionKey: [NSString stringWithFormat:
+				NSLocalizedString(@"The private AppKit cache directory could not be created: %@", @"Error when isolating the AppKit cache from a CLI publication fails. %@ is the system error."),
+				detail] }];
+	}
+	return nil;
+}
+
+static BOOL MADMacDocumentSharedCacheHasCLIPublication(MADHeadlessDocument *document, NSError **error) {
+	if (document == nil) return NO;
+	NSURL *shared = document.documentStore.cacheDirectory;
+	if (shared == nil) return NO;
+	NSFileManager *fileManager = [NSFileManager defaultManager];
+	BOOL isDirectory = NO;
+	if (![fileManager fileExistsAtPath:shared.path isDirectory:&isDirectory] || !isDirectory) return NO;
+	NSError *listError = nil;
+	NSArray<NSString *> *names = [fileManager contentsOfDirectoryAtPath:shared.path error:&listError];
+	if (names == nil) {
+		if (error) {
+			*error = [NSError errorWithDomain:@"MADMacDocument" code:23 userInfo:@{
+				NSLocalizedDescriptionKey: [NSString stringWithFormat:
+					NSLocalizedString(@"The document cache directory could not be inspected to protect CLI publications: %@", @"Error when the AppKit cannot inspect a document cache directory. %@ is the system error."),
+					listError.localizedDescription ?: @"unknown error"] }];
+		}
+		return NO;
+	}
+	// Only CLI/serve markers identify a CLI modern publication.  AppKit's own
+	// composed refresh also writes generation-named `.mdcache` node maps into the
+	// shared cache, so a bare `.mdcache` file is not evidence of a CLI publisher.
+	NSSet<NSString *> *nameSet = [NSSet setWithArray:names];
+	for (NSString *marker in @[@"generation.json", @"publication-format.json"]) {
+		if ([nameSet containsObject:marker]) return YES;
+	}
+	return NO;
+}
+
+- (BOOL)configureIsolatedCacheForDocument:(MADHeadlessDocument *)document error:(NSError **)error {
+	if (document == nil) return YES;
+	// Preserve a result that was already materialized (for example a headless
+	// document handed to the app after a refresh); the next refresh uses the
+	// isolated directory only for fresh publications.
+	if (document.refreshed || document.currentResult != nil || document.nodeResults.count > 0) return YES;
+	NSError *detectError = nil;
+	BOOL hasCLI = MADMacDocumentSharedCacheHasCLIPublication(document, &detectError);
+	if (detectError != nil) {
+		if (error) *error = detectError;
+		return NO;
+	}
+	if (!hasCLI) return YES;
+	NSURL *directory = MADMacDocumentIsolatedCacheDirectory(document, error);
+	if (directory == nil) return NO;
+	document.sessionCacheDirectory = directory;
+	return YES;
+}
+
+/// Before a refresh publishes, move this session to the private directory if a
+/// CLI/serve modern publication has appeared in the shared cache since the app
+/// opened the document.  The prior reviewed results stay installed so a failed
+/// refresh still leaves them readable and exportable.  Returns NO without
+/// publishing if the CLI publication cannot be inspected or the private cache
+/// cannot be created.
+- (BOOL)isolateCacheBeforeRefreshForDocument:(MADHeadlessDocument *)document error:(NSError **)error {
+	if (document == nil) return YES;
+	if (document.sessionCacheDirectory != nil) return YES;
+	NSError *detectError = nil;
+	BOOL hasCLI = MADMacDocumentSharedCacheHasCLIPublication(document, &detectError);
+	if (detectError != nil) {
+		if (error) *error = detectError;
+		return NO;
+	}
+	if (!hasCLI) return YES;
+	NSURL *directory = MADMacDocumentIsolatedCacheDirectory(document, error);
+	if (directory == nil) return NO;
+	MADDataResult *priorRoot = document.currentResult;
+	NSDictionary<NSNumber *, MADDataResult *> *priorNodes = [document.nodeResults copy];
+	document.sessionCacheDirectory = directory;
+	if (priorRoot != nil) {
+		[document installResult:priorRoot forQueryIdentifier:0 isRoot:YES error:NULL];
+	}
+	if (priorNodes.count > 0) {
+		[document setNodeResults:priorNodes];
+	}
+	return YES;
+}
+
 - (void)adoptHeadlessDocument:(MADHeadlessDocument *)headlessDocument {
 	_headlessDocument = headlessDocument;
+	NSError *cacheError = nil;
+	if (![self configureIsolatedCacheForDocument: headlessDocument error:&cacheError]) {
+		os_log_error(OS_LOG_DEFAULT, "Could not isolate the AppKit cache for the adopted document: %@",
+					 cacheError.localizedDescription ?: @"unknown error");
+	}
 	_selectedQuery = nil;
+	self.hasRefreshSnapshot = NO;
 	if (headlessDocument.fileURL != nil) {
 		self.fileURL = headlessDocument.fileURL;
 		[self noteRecentDocumentURL:headlessDocument.fileURL];
 	}
+	if (headlessDocument.refreshed &&
+		(headlessDocument.currentResult != nil || headlessDocument.nodeResults.count > 0)) {
+		[self captureRefreshSnapshotForDocument: headlessDocument];
+	}
 	[self rebuildSectionsLayout];
 	[self updateWindowRepresentations];
+	[self beginRecoverySession];
 }
 
 - (BOOL)readFromURL:(NSURL *)url ofType:(NSString *) __unused typeName error:(NSError * __autoreleasing *)outError {
@@ -442,10 +628,21 @@ NSNotificationName const MADMacDocumentDidSelectQueryNotification = @"MADMacDocu
 		return NO;
 	}
 	_headlessDocument = doc;
+	if (![self configureIsolatedCacheForDocument: doc error:outError]) {
+		_headlessDocument = nil;
+		return NO;
+	}
 	_selectedQuery = nil;
+	self.hasRefreshSnapshot = NO;
+	self.sourceDigestAtOpen = MADMacDocumentDigest(url);
+	self.recoveredWorkingCopy = NO;
+	self.automaticSavePaused = NO;
 	[self rebuildSectionsLayout];
 	[self noteRecentDocumentURL:url];
 	[self updateWindowRepresentations];
+	if (![url.path containsString:@"/Recovery/"]) {
+		[self beginRecoverySession];
+	}
 	return YES;
 }
 
@@ -462,10 +659,53 @@ originalContentsURL:(NSURL *) __unused absoluteOriginalContentsURL
 		}
 		return NO;
 	}
+	// Writing the file the session was opened from must not discard an edit made
+	// by another process.  File identity (inode or file number), not spelling,
+	// decides whether this is the source.
+	BOOL writingSource = self.fileURL != nil &&
+		([url.path.stringByStandardizingPath isEqualToString: self.fileURL.path.stringByStandardizingPath] ||
+		 MADMacDocumentURLsAreSameFile(url, self.fileURL));
+	if (writingSource && self.sourceDigestAtOpen.length > 0) {
+		NSString *current = MADMacDocumentDigest(self.fileURL);
+		if (current == nil || ![current isEqualToString: self.sourceDigestAtOpen]) {
+			if (outError != NULL) {
+				*outError = [NSError errorWithDomain:@"MADMacDocument"
+												code:17
+											userInfo:@{ NSLocalizedDescriptionKey:
+															NSLocalizedString(@"The report changed on disk since it was opened. Save a copy or reopen it before saving.",
+																			  @"Error: an explicit save found the source document changed or removed.") }];
+			}
+			return NO;
+		}
+	}
 	[_headlessDocument invalidateQueryAndModelCaches];
 	BOOL wrote = [_headlessDocument writeToURL:url reproducible:NO error:outError];
 	if (wrote) {
 		[self noteRecentDocumentURL:url];
+		NSString *savedDigest = MADMacDocumentDigest(url);
+		self.sourceDigestAtOpen = savedDigest;
+		self.recoveredWorkingCopy = NO;
+		self.automaticSavePaused = NO;
+		// Rebind the headless store/cache identity to the destination, including a
+		// recovered working copy that had no original URL yet.  A same-path save is
+		// a no-op in -adoptWorkingSourceURL:.
+		[self.headlessDocument adoptWorkingSourceURL: url];
+		NSError *isolateError = nil;
+		if (![self configureIsolatedCacheForDocument: self.headlessDocument error:&isolateError]) {
+			// The save itself succeeded (the bytes are on disk).  Leave the cache
+			// unisolated so the next refresh fails closed rather than overwriting a
+			// shared CLI publication.
+			os_log_error(OS_LOG_DEFAULT, "Saved %@ but could not isolate the AppKit cache: %@",
+						 url.lastPathComponent, isolateError.localizedDescription ?: @"unknown error");
+		}
+		if (self.hasRefreshSnapshot) {
+			self.refreshSourceDigest = savedDigest;
+		}
+		// The explicit save owns the new bytes; the session covering the
+		// unsaved work is retired only after a clean session for the destination
+		// exists.  A Save As must bind the checkpoint to the file it wrote, not
+		// to the old fileURL.
+		[self beginRecoverySessionForURL:url];
 	}
 	return wrote;
 }
@@ -482,6 +722,14 @@ originalContentsURL:(NSURL *) __unused absoluteOriginalContentsURL
 - (void)updateWindowRepresentations {
 	NSURL * _Nullable url = self.fileURL;
 	NSString *title = self.displayName;
+	NSString *subtitle = @"";
+	if (self.recoveryError != nil) {
+		subtitle = [NSString stringWithFormat:
+			NSLocalizedString(@"Recovery unavailable: %@", @"Window subtitle when a recovery checkpoint failed. %@ is the error."),
+			self.recoveryError.localizedDescription ?: @""];
+	} else if (self.recoveredWorkingCopy) {
+		subtitle = NSLocalizedString(@"Recovered unsaved work", @"Window subtitle for a working copy adopted from recovery.");
+	}
 	for (NSWindowController *controller in self.windowControllers) {
 		NSWindow *window = controller.window;
 		if (window == nil) continue;
@@ -490,6 +738,9 @@ originalContentsURL:(NSURL *) __unused absoluteOriginalContentsURL
 		}
 		if (title.length > 0) {
 			window.title = title;
+		}
+		if (@available(macOS 11.0, *)) {
+			window.subtitle = subtitle;
 		}
 	}
 }
@@ -602,6 +853,7 @@ originalContentsURL:(NSURL *) __unused absoluteOriginalContentsURL
 
 - (void)notifyDocumentMutated {
 	[self updateChangeCount:NSChangeDone];
+	[self scheduleRecoveryCheckpoint];
 	[_headlessDocument invalidateQueryAndModelCaches];
 	[self rebuildSectionsLayout];
 	NSError *saveError = nil;
@@ -932,8 +1184,15 @@ originalContentsURL:(NSURL *) __unused absoluteOriginalContentsURL
 		return;
 	}
 
+	NSError *isolationError = nil;
+	if (![self isolateCacheBeforeRefreshForDocument:doc error:&isolationError]) {
+		if (completion) completion(NO, isolationError);
+		return;
+	}
 	[doc invalidateQueryAndModelCaches];
 	doc.refreshed = NO;
+	NSUInteger refreshQueryRevision = doc.storeContext != nil ? doc.storeContext.queryChangeRevision : 0;
+	NSString *refreshDigest = self.fileURL != nil ? MADMacDocumentDigest(self.fileURL) : nil;
 
 	// A composed document (one with an explicit root) refreshes through the engine's
 	// multi-source coordinator, and only after every credential-taking source has a
@@ -1032,6 +1291,11 @@ originalContentsURL:(NSURL *) __unused absoluteOriginalContentsURL
 										  code:3
 									  userInfo:@{ NSLocalizedDescriptionKey: NSLocalizedString(@"Could not refresh report data. Check the query and database connection settings.", @"Error: the report refresh failed with no more specific reason.") }];
 			}
+			if (ok && doc.storeContext != nil) {
+				strongSelf.refreshQueryChangeRevision = refreshQueryRevision;
+				strongSelf.refreshSourceDigest = refreshDigest;
+				strongSelf.hasRefreshSnapshot = YES;
+			}
 			[[NSNotificationCenter defaultCenter] postNotificationName:MADMacDocumentDidRefreshNotification
 																object:strongSelf];
 			if (completion) {
@@ -1050,6 +1314,11 @@ originalContentsURL:(NSURL *) __unused absoluteOriginalContentsURL
 
 - (void)refreshComposedDataWithDocument:(MADHeadlessDocument *)doc
 							completion:(void (^)(BOOL success, NSError * _Nullable error))completion {
+	NSError *isolationError = nil;
+	if (![self isolateCacheBeforeRefreshForDocument:doc error:&isolationError]) {
+		if (completion) completion(NO, isolationError);
+		return;
+	}
 	MADOperationRefreshComposed *refreshOp =
 		[[MADOperationRefreshComposed alloc] initWithDocument:doc];
 	// Each source carries its own credential; no single credential is handed to every
@@ -1058,6 +1327,8 @@ originalContentsURL:(NSURL *) __unused absoluteOriginalContentsURL
 	// carry different credentials; the connection-string map stays for older callers.
 	refreshOp.credentialsByQueryIdentifier = [self resolvedCredentialsByQueryIdentifierForSources];
 	refreshOp.credentialsByConnectionString = [self resolvedCredentialsByConnectionStringForSources];
+	NSUInteger refreshQueryRevision = doc.storeContext != nil ? doc.storeContext.queryChangeRevision : 0;
+	NSString *refreshDigest = self.fileURL != nil ? MADMacDocumentDigest(self.fileURL) : nil;
 
 	__weak typeof(self) weakSelf = self;
 	__weak MADOperationRefreshComposed *weakRefreshOp = refreshOp;
@@ -1075,6 +1346,11 @@ originalContentsURL:(NSURL *) __unused absoluteOriginalContentsURL
 										  code:3
 									  userInfo:@{ NSLocalizedDescriptionKey: NSLocalizedString(@"Could not refresh report data. Check the query and database connection settings.", @"Error: the report refresh failed with no more specific reason.") }];
 			}
+			if (ok && doc.storeContext != nil) {
+				strongSelf.refreshQueryChangeRevision = refreshQueryRevision;
+				strongSelf.refreshSourceDigest = refreshDigest;
+				strongSelf.hasRefreshSnapshot = YES;
+			}
 			[[NSNotificationCenter defaultCenter] postNotificationName:MADMacDocumentDidRefreshNotification
 																object:strongSelf];
 			if (completion) {
@@ -1086,9 +1362,103 @@ originalContentsURL:(NSURL *) __unused absoluteOriginalContentsURL
 	[_refreshQueue addOperation:refreshOp];
 }
 
+- (void)captureRefreshSnapshotForDocument:(MADHeadlessDocument *)document {
+	if (document == nil || document.storeContext == nil) {
+		self.hasRefreshSnapshot = NO;
+		return;
+	}
+	self.refreshQueryChangeRevision = document.storeContext.queryChangeRevision;
+	self.refreshSourceDigest = self.fileURL != nil ? MADMacDocumentDigest(self.fileURL) : nil;
+	self.hasRefreshSnapshot = YES;
+}
+
+- (BOOL)isResultCurrentForQuery:(nullable RptqQuery *)query
+						  error:(NSError * _Nullable __autoreleasing *)error {
+	MADHeadlessDocument *doc = self.headlessDocument;
+	RptqQuery *node = query ?: self.selectedQuery;
+	if (doc == nil || node == nil) {
+		if (error != NULL) {
+			*error = [NSError errorWithDomain: @"MADMacDocument" code: 22 userInfo: @{
+				NSLocalizedDescriptionKey: NSLocalizedString(@"There is no report result to export.", @"Export refusal when no document or query is selected.") }];
+		}
+		return NO;
+	}
+	if (!self.hasRefreshSnapshot) {
+		if (error != NULL) {
+			*error = [NSError errorWithDomain: @"MADMacDocument" code: 22 userInfo: @{
+				NSLocalizedDescriptionKey: NSLocalizedString(@"This result has no reviewed refresh identity; refresh it before exporting.", @"Export refusal when the result's definition identity is unknown.") }];
+		}
+		return NO;
+	}
+	RptqStoreContext *context = doc.storeContext;
+	if (context == nil || context.queryChangeRevision != self.refreshQueryChangeRevision) {
+		if (error != NULL) {
+			*error = [NSError errorWithDomain: @"MADMacDocument" code: 22 userInfo: @{
+				NSLocalizedDescriptionKey: NSLocalizedString(@"The query definition changed after this result was refreshed; refresh it before exporting.", @"Export refusal after a query edit made the result stale.") }];
+		}
+		return NO;
+	}
+	if (self.refreshSourceDigest.length > 0 && self.fileURL != nil) {
+		NSString *current = MADMacDocumentDigest(self.fileURL);
+		if (current == nil || ![current isEqualToString: self.refreshSourceDigest]) {
+			if (error != NULL) {
+				*error = [NSError errorWithDomain: @"MADMacDocument" code: 22 userInfo: @{
+					NSLocalizedDescriptionKey: NSLocalizedString(@"The document on disk changed after this result was refreshed; refresh it before exporting.", @"Export refusal after the saved document changed.") }];
+			}
+			return NO;
+		}
+	}
+	MADDataResult *result = [self resultForQuery: node];
+	if (result == nil) {
+		if (error != NULL) {
+			*error = [NSError errorWithDomain: @"MADMacDocument" code: 22 userInfo: @{
+				NSLocalizedDescriptionKey: NSLocalizedString(@"The selected query has no refreshed result to export.", @"Export refusal when the selected node has no materialized result.") }];
+		}
+		return NO;
+	}
+	return YES;
+}
+
+- (BOOL)isReviewedResult:(nullable MADDataResult *)reviewedResult
+		  currentForQuery:(nullable RptqQuery *)query
+					error:(NSError * _Nullable __autoreleasing *)error {
+	if (![self isResultCurrentForQuery: query error: error]) return NO;
+	MADHeadlessDocument *doc = self.headlessDocument;
+	RptqQuery *node = query ?: self.selectedQuery;
+	if (doc == nil || node == nil) {
+		if (error != NULL) {
+			*error = [NSError errorWithDomain: @"MADMacDocument" code: 22 userInfo: @{
+				NSLocalizedDescriptionKey: NSLocalizedString(@"There is no report result to export.", @"Export refusal when no document or query is selected.") }];
+		}
+		return NO;
+	}
+	if (doc.pendingResult != nil || self.refreshQueue.operationCount > 0) {
+		if (error != NULL) {
+			*error = [NSError errorWithDomain: @"MADMacDocument" code: 22 userInfo: @{
+				NSLocalizedDescriptionKey: NSLocalizedString(@"A refresh is in progress; wait for it to finish and review the new result before exporting.", @"Export refusal when a refresh is still running while the save panel is open.") }];
+		}
+		return NO;
+	}
+	MADDataResult *current = [self resultForQuery: node];
+	if (current == nil || reviewedResult == nil || current != reviewedResult ||
+		![current.identifier isEqualToString: reviewedResult.identifier]) {
+		if (error != NULL) {
+			*error = [NSError errorWithDomain: @"MADMacDocument" code: 22 userInfo: @{
+				NSLocalizedDescriptionKey: NSLocalizedString(@"The result changed while the export panel was open; review the current result before exporting.", @"Export refusal when a refresh or another publisher replaced the reviewed result before the save panel completed.") }];
+		}
+		return NO;
+	}
+	return YES;
+}
+
 - (BOOL)exportToURL:(NSURL *)url
 			 format:(NSString *)format
 			  error:(NSError * _Nullable __autoreleasing *)error {
+	NSError *freshnessError = nil;
+	if (![self isResultCurrentForQuery: self.selectedQuery error: &freshnessError]) {
+		if (error != NULL) *error = freshnessError;
+		return NO;
+	}
 	if (_headlessDocument == nil) {
 		if (error != NULL) {
 			*error = [NSError errorWithDomain:@"MADMacDocument"
@@ -1119,6 +1489,258 @@ originalContentsURL:(NSURL *) __unused absoluteOriginalContentsURL
 							  toURL:url
 							options:MADReportExportOptionsNone
 							  error:error];
+}
+
+#pragma mark - Recovery
+
+static NSString *MADMacDocumentDigest(NSURL *url) {
+	NSData *data = url != nil ? [NSData dataWithContentsOfURL: url options: 0 error: NULL] : nil;
+	return data != nil ? [MADSHA256 hexStringForDigest: [MADSHA256 digestOfData: data]] : nil;
+}
+
+static BOOL MADMacDocumentURLsAreSameFile(NSURL *left, NSURL *right) {
+	if (left == nil || right == nil) return NO;
+	NSDictionary *leftAttributes = [[NSFileManager defaultManager] attributesOfItemAtPath: left.path error: NULL];
+	NSDictionary *rightAttributes = [[NSFileManager defaultManager] attributesOfItemAtPath: right.path error: NULL];
+	return leftAttributes != nil && rightAttributes != nil &&
+		[leftAttributes[NSFileSystemFileNumber] isEqual: rightAttributes[NSFileSystemFileNumber]] &&
+		[leftAttributes[NSFileSystemNumber] isEqual: rightAttributes[NSFileSystemNumber]];
+}
+
+- (void)beginRecoverySession {
+	[self beginRecoverySessionForURL: self.fileURL];
+}
+
+- (void)beginRecoverySessionForURL:(nullable NSURL *)url {
+	if (_headlessDocument == nil) return;
+	if (self.recoveryStore == nil) self.recoveryStore = [MADDocumentRecoveryStore defaultStore];
+	MADDocumentRecoveryStore *store = self.recoveryStore;
+	MADRecoverySession *previous = self.recoverySession;
+	NSString *name = url.lastPathComponent.stringByDeletingPathExtension;
+	if (name.length == 0) name = NSLocalizedString(@"Untitled", @"An unnamed report.");
+	NSString *digest = url != nil ? (self.sourceDigestAtOpen ?: MADMacDocumentDigest(url)) : nil;
+	MADRecoverySession *session = [store beginSessionForDocumentURL: url
+															   name: name
+														 baseDigest: digest
+															  error: NULL];
+	if (session == nil) {
+		self.recoveryError = [NSError errorWithDomain: MADDocumentRecoveryErrorDomain
+												 code: MADDocumentRecoveryErrorWriteFailed
+											 userInfo: @{ NSLocalizedDescriptionKey:
+															 NSLocalizedString(@"The recovery session could not be opened.",
+																				@"Error: recovery storage is unavailable.") }];
+		return;
+	}
+	self.recoverySession = session;
+	self.lastCheckpointRevision = self.managedObjectContext.changeRevision;
+	self.lastMutatedAt = nil;
+	self.dirtySince = nil;
+	self.recoveryError = nil;
+	// The new session exists before the old one is retired, so a failed begin
+	// never removes the only recoverable copy of the unsaved work.
+	if (previous != nil && ![previous.sessionID isEqualToString: session.sessionID]) {
+		[store discardSession: previous error: NULL];
+	}
+	if (self.managedObjectContext.hasChanges) [self scheduleRecoveryCheckpoint];
+	[self updateWindowRepresentations];
+}
+
+- (void)scheduleRecoveryCheckpoint {
+	if (self.recoverySession == nil) [self beginRecoverySession];
+	NSDate *now = [NSDate date];
+	self.lastMutatedAt = now;
+	if (self.dirtySince == nil) self.dirtySince = now;
+	// One repeating timer covers both policies: five seconds without an edit,
+	// or sixty seconds of continuous editing since the last checkpoint.  It is
+	// not restarted per edit, or continuous work would never reach the second.
+	if (self.recoveryTimer != nil) return;
+	self.recoveryTimer = [NSTimer scheduledTimerWithTimeInterval: 5.0
+														  target: self
+														selector: @selector(recoveryTimerFired:)
+														userInfo: nil
+														 repeats: YES];
+}
+
+- (void)recoveryTimerFired:(NSTimer *)timer {
+	RptqStoreContext *context = self.managedObjectContext;
+	if (context == nil) {
+		[timer invalidate];
+		self.recoveryTimer = nil;
+		self.dirtySince = nil;
+		return;
+	}
+	NSUInteger revision = context.changeRevision;
+	BOOL covered = self.recoverySession.checkpointURL != nil &&
+		revision == self.lastCheckpointRevision;
+	if (covered) {
+		// The checkpoint already holds this revision.  Refresh the lease so an
+		// idle editor is not mistaken for an abandoned one, then stop the timer;
+		// the next mutation restarts it.
+		if (self.recoverySession != nil) {
+			[self.recoveryStore touchSession: self.recoverySession error: NULL];
+		}
+		[timer invalidate];
+		self.recoveryTimer = nil;
+		self.dirtySince = nil;
+		[self considerAutomaticSave];
+		return;
+	}
+	NSDate *now = [NSDate date];
+	NSTimeInterval idle = now.timeIntervalSince1970 - self.lastMutatedAt.timeIntervalSince1970;
+	NSTimeInterval dirtyFor = now.timeIntervalSince1970 - self.dirtySince.timeIntervalSince1970;
+	if (idle >= 5.0 || dirtyFor >= 60.0) {
+		[self writeRecoveryCheckpoint: NULL];
+		self.lastMutatedAt = now;
+		self.dirtySince = now;
+	}
+}
+
+- (BOOL)writeRecoveryCheckpoint:(NSError **)error {
+	if (self.recoverySession == nil) [self beginRecoverySession];
+	if (self.recoverySession == nil || _headlessDocument == nil) {
+		if (error) *error = [NSError errorWithDomain: MADDocumentRecoveryErrorDomain
+												code: MADDocumentRecoveryErrorInvalidSession
+											userInfo: @{ NSLocalizedDescriptionKey:
+															 NSLocalizedString(@"No recovery session is open.",
+																@"Error: a recovery checkpoint was requested with no session.") }];
+		return NO;
+	}
+	RptqStoreContext *context = self.managedObjectContext;
+	NSUInteger revision = context.changeRevision;
+	if (self.recoverySession.checkpointURL != nil &&
+		revision == self.lastCheckpointRevision) {
+		[self.recoveryStore touchSession: self.recoverySession error: NULL];
+		return YES;
+	}
+	// A clean document that has never been edited has no unsaved work to keep.
+	if (self.recoverySession.checkpointURL == nil && revision == self.lastCheckpointRevision &&
+		!context.hasChanges && !self.isDocumentEdited) {
+		return YES;
+	}
+	if (self.checkpointInFlight) return YES;
+	self.checkpointInFlight = YES;
+	NSError *checkpointError = nil;
+	BOOL ok = [self.recoveryStore checkpointDocument: (id<MADRecoveryWritableDocument>)_headlessDocument
+											 session: self.recoverySession
+											revision: (NSInteger)revision
+											   dirty: self.isDocumentEdited || context.hasChanges
+											   error: &checkpointError];
+	self.checkpointInFlight = NO;
+	if (ok) {
+		self.lastCheckpointRevision = revision;
+		self.recoveryError = nil;
+		[self updateWindowRepresentations];
+		[self considerAutomaticSave];
+		return YES;
+	}
+	self.recoveryError = checkpointError;
+	// A live foreign owner is not a transient write failure; retrying would
+	// fight the other editor.  Other failures keep the timer alive and retry.
+	if (checkpointError.code == MADDocumentRecoveryErrorConflict) {
+		[self.recoveryTimer invalidate];
+		self.recoveryTimer = nil;
+	}
+	[self updateWindowRepresentations];
+	if (error) *error = checkpointError;
+	return NO;
+}
+
+- (BOOL)checkpointRecoveryNow:(NSError **)error {
+	return [self writeRecoveryCheckpoint: error];
+}
+
+- (void)discardRecoverySession {
+	[self.recoveryTimer invalidate];
+	self.recoveryTimer = nil;
+	if (self.recoverySession != nil && self.recoveryStore != nil) {
+		[self.recoveryStore discardSession: self.recoverySession error: NULL];
+	}
+	self.recoverySession = nil;
+	self.lastMutatedAt = nil;
+	self.dirtySince = nil;
+}
+
+- (BOOL)adoptRecoveredSession:(MADRecoverySession *)session
+						store:(MADDocumentRecoveryStore *)store
+						error:(NSError **)error {
+	MADRecoverySession *working = [store beginRecoveredSessionFromSession: session
+																	name: session.displayName
+																   error: error];
+	if (working == nil) return NO;
+	if (self.recoverySession != nil &&
+		![self.recoverySession.sessionID isEqualToString: working.sessionID]) {
+		[self.recoveryStore discardSession: self.recoverySession error: NULL];
+	}
+	self.recoveryStore = store;
+	self.recoverySession = working;
+	// The checkpoint is the unsaved working copy of the saved document, not a new
+	// document that lives in the recovery directory.  A later save must write the
+	// original (or prompt Save As for an untitled session), never overwrite and
+	// then delete its own checkpoint.
+	self.fileURL = working.sourceURL;
+	self.sourceDigestAtOpen = working.baseDigest;
+	self.recoveredWorkingCopy = YES;
+	self.automaticSavePaused = NO;
+	[_headlessDocument adoptWorkingSourceURL: working.sourceURL];
+	[self.managedObjectContext markAllLoadedObjectsChanged];
+	[self updateChangeCount: NSChangeDone];
+	// The claimed checkpoint already contains the recovered state; further
+	// checkpoints wait for the next edit.
+	self.lastCheckpointRevision = self.managedObjectContext.changeRevision;
+	self.lastMutatedAt = [NSDate date];
+	self.dirtySince = [NSDate date];
+	self.recoveryError = nil;
+	[self scheduleRecoveryCheckpoint];
+	[self updateWindowRepresentations];
+	return YES;
+}
+
+- (void)applicationWillSleep:(NSNotification *)__unused notification {
+	if (self.recoverySession != nil &&
+		self.managedObjectContext.changeRevision != self.lastCheckpointRevision) {
+		[self writeRecoveryCheckpoint: NULL];
+	}
+}
+
+- (void)applicationDidResignActive:(NSNotification *)__unused notification {
+	if (self.recoverySession != nil &&
+		self.managedObjectContext.changeRevision != self.lastCheckpointRevision) {
+		[self writeRecoveryCheckpoint: NULL];
+	}
+}
+
+- (void)considerAutomaticSave {
+	if (![[NSUserDefaults standardUserDefaults] boolForKey: MADMacDocumentAutomaticSavePreferenceKey]) return;
+	if (self.automaticSavePaused || self.recoveredWorkingCopy) return;
+	if (self.fileURL == nil || !self.isDocumentEdited) return;
+	NSString *current = MADMacDocumentDigest(self.fileURL);
+	if (self.sourceDigestAtOpen.length > 0 &&
+		(current == nil || ![current isEqualToString: self.sourceDigestAtOpen])) {
+		// The file changed underneath the session.  Automatic saving must pause
+		// and leave the choice to the user; it never overwrites an external edit.
+		self.automaticSavePaused = YES;
+		self.recoveryError = [NSError errorWithDomain: @"MADMacDocument"
+												 code: 17
+											 userInfo: @{ NSLocalizedDescriptionKey:
+															 NSLocalizedString(@"The report changed on disk. Automatic saving is paused; save a copy or reopen the report.",
+																				@"Error: an automatic save found the document changed by another application.") }];
+		[self updateWindowRepresentations];
+		return;
+	}
+	if (![[NSFileManager defaultManager] isWritableFileAtPath: self.fileURL.path]) {
+		self.automaticSavePaused = YES;
+		return;
+	}
+	// The save path discards the recovery session only after writeToURL succeeds.
+	[self saveDocument: nil];
+	if (self.isDocumentEdited) {
+		self.automaticSavePaused = YES;
+	}
+}
+
+- (void)close {
+	[self discardRecoverySession];
+	[super close];
 }
 
 @end

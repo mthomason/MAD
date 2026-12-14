@@ -7,7 +7,7 @@ description: "Ein Arbeitsentwurf des vorgeschlagenen Headless-Kommandovertrags: 
 
 # Die `mad`-Kommandozeilenschnittstelle (Entwurf)
 
-**Status (2026-12-12).** Stage 1 liefert eine Teilmenge dieses Entwurfs aus. Die folgende
+**Status (2026-12-13).** Stage 2 liefert die in diesem Entwurf vorgeschlagene Verfassungsoberfläche aus; Jobs, Shell und MCP bleiben Stage 3. Die folgende
 Tabelle hält den Meilenstein-Status fest; der danach folgende Vorschlagstext bleibt als
 Design-Aufzeichnung erhalten. Die ausgelieferte Kommandooberfläche, die Optionen und die
 Ausgabe sind in [`cli.md`](cli.html) dokumentiert.
@@ -16,14 +16,14 @@ Ausgabe sind in [`cli.md`](cli.html) dokumentiert.
 |---|---|---|
 | M1a Discovery und Betrieb | **Ausgeliefert** | Ergänzungen an `version`, `inspect`/`describe`/`query`/`refresh`/`result`-JSON, Zugangsdaten, `result` und Generations-Pins |
 | M1b eigenständiges MADQL | **Ausgeliefert** | `run`/`check`/`plan` (`madql`-Aliase), `sources list/show/test/schema`, `demo` |
-| M1b Abfragetext für vorhandene Dokumente | Vorgeschlagen | `madql emit`, `madql apply`, `madql save` |
-| M2 Authoring per Text | Vorgeschlagen | `create`, `layout check/apply`, Kompositionsverben |
+| M1b Abfragetext für vorhandene Dokumente | **Ausgeliefert** | `madql emit`, `madql apply`, `madql save` |
+| M2 Authoring per Text | **Ausgeliefert** | `create`, `layout check/apply`, Kompositionsverben |
 | M3 native macOS-CLI | **Ausgeliefert** | `Mac/build.sh --cli`, `--install-cli DIR`, die Binärdatei in `MAD Designer.app` |
 | M3 iOS-Adapter | Vorgeschlagen | App-Intent-/Shortcuts-Dokumentaktion |
 | Zugangsdaten | **Ausgeliefert** | Profile, Bindungen, Keychain, Credential Manager, Service-Maps, Einmal-Eingabe, Endpunkt-Pinning |
 | Generationen | **Ausgeliefert** | `generation.json`-Beleg, `--generation`, `--cached`, `--max-age-seconds` |
 | Endpunktüberschreibungen bei der Aktualisierung | **Ausgeliefert** | `--source`/`--host`/`--port`/`--database` beschreiben eine einmalige Verbindung; gespeicherte Zugangsdaten schlagen bei Endpunktabweichung weiterhin geschlossen fehl |
-| Layout, Komposition, Jobs, Shell, MCP | Vorgeschlagen | `layout`, `compose`, `job`, `shell`, `mcp` |
+| Layout, Komposition, Jobs, Shell, MCP | **Teilweise ausgeliefert** | `layout`, `compose`, `labels`, `sources` und `diff` sind ausgeliefert; `job`, `shell` und `mcp` sind Stage 3 |
 
 Die Messungen in §1, §8 und §12 beschreiben die Basislinie vor Stage 1 (`a84df882f`); wo sie
 sagen, dass keine native macOS-CLI oder kein eigenständiger MADQL-Lauf existiert, haben die
@@ -357,10 +357,11 @@ sind tatsächlich.
 // Two more data fields were added and bound to Artist.Name and Album.ArtistId;
 // the three fields plus the join make four active columns.
 {"method":"refresh","params":{"handle":0}}
-// {"elapsed":0.055,"rowCount":347}
+// {"elapsed":0.055,"rowCount":347,"published":true,"generation":"G2"}
 
 {"method":"node-result","params":{"handle":0}}
-// {"rowCount":347,"columns":[...],"rows":[[1,"For Those...",1,"AC/DC"],...]}
+// {"rowCount":347,"columns":[...],"rows":[[1,"For Those...",1,"AC/DC"],...],
+//  "generation":"G2","publishedAt":"2026-12-13T22:58:40Z"}
 
 {"method":"export","params":{"handle":0,"format":"json","path":"/tmp/out.json",
                              "deterministic":true}}
@@ -1166,3 +1167,8 @@ macOS-Ports ist ungeschätzt, bis die Prüfungen in §8.1 erfolgt sind.
   Methoden; [`CLI/serve-protocol.py`](https://github.com/mthomason/MAD/blob/master/CLI/serve-protocol.py) — die Ende-zu-Ende-Prüfung.
 - [`madql-spec.md`](madql-spec.html) — die Abfragedefinitionssprache und ihre
   Repräsentierbarkeitsregeln.
+
+## Korrekturen in Stage 2.1
+
+Ein ausdrückliches Sichern einer vollständigen Vorschau übernimmt sie über die Belegtransaktion der Generation, wenn die Definition nach der Aktualisierung nicht bearbeitet wurde, die Vorschau weder begrenzt noch überschrieben wurde und ein „Sichern unter“ nicht ändert, wo eine relative SQLite-Quelle aufgelöst wird. Die Antwort des Sicherns erhält `"promoted": true|false`; eine fehlgeschlagene Veröffentlichung behält die Vorschau und meldet `promotionError`. Eine serve-Aktualisierung darf die Transportrichtlinie der Sitzung wiederholen oder verstärken; ein schwächerer Modus, ein anderer Servername oder andere CA-Inhalte scheitern vor dem Verbinden mit `E_DENIED`. Die deklarierte SQLite-Dezimalstelle bleibt durch Ausführung und CSV-/Text-Export erhalten.
+

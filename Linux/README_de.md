@@ -9,8 +9,8 @@ in diesem Verzeichnis wird sie umgesetzt. Der Build kompiliert inzwischen **alle
 zwölf headless Frameworks** — jedes Framework aus der Tabelle in
 docs/developers/build/linux.md §3 plus `MADPostgres`, außer den reinen UI-Frameworks
 (`MADExplorer`, `MADBarcodes`, die App) — und führt
-ihre Suites im Container aus: 131 Suiten, 1.313 Tests, 7 festgehaltene
-Needs. Die Testabdeckung, die am 2026-10-10 in master zusammengeführt wurde
+ihre Suites im Container aus: 132 Suiten, 1.414 Tests, 7 festgehaltene
+Needs (gemessen am 2026-12-13). Die Testabdeckung, die am 2026-10-10 in master zusammengeführt wurde
 (~100 Xcode-Testdateien), ist vollständig portiert, Suite für Suite. Nichts davon
 wird in der App ausgeliefert; auch die CLI — der Checkpoint von Phase D — wird
 hier gebaut und ausgeführt (siehe „Die CLI läuft hier“ unten), und das
@@ -396,13 +396,23 @@ list|show|test|schema`, `demo`, `inspect`/`describe`/`query`/`validate`/`refresh
 überhaupt kein Dokument: es bindet Quellennamen aus einer Bindungsdatei und führt ein
 MADQL-Programm aus.
 
-Die headless Zugangsdaten-Geschichte ist die Service-Map und die Einmal-Eingabe. Das Image hat
-keinen nativen Benutzerspeicher, also meldet `--store user` den stabilen Grund
-`libsecret_absent`; ein Skript liefert `--credential-map`/`--credential-dir` (oder ein
-systemd-`CREDENTIALS_DIRECTORY`) für gespeicherte Dienst-Geheimnisse oder
-`--credentials-stdin`/`--password-stdin` mit `--expect-endpoint` für ein
-Einmal-Zugangsdatum. In einem headless Container gibt es keine Eingabeaufforderung, und auf
-einem Stage-1-Kommando wird kein Geheimnis in argv akzeptiert.
+Die Linux-Zugangsdatenanpassung ist der Secret Service der Sitzung über `libsecret-1`. Das Image
+bindet `libsecret-1-0` ein, enthält aber keinen Desktop-Keyring-Daemon: Wenn ein Sitzungsbus und
+`org.freedesktop.secrets` vorhanden sind, speichert `--store user` einen versionierten Envelope
+mit generischem Label (`MAD credential`) und zufälligen Profil-/Versions-Lookup-Attributen.
+`status`, `doctor` und `capabilities` melden den Verfügbarkeitsgrund des Providers
+(`no_session_bus`, `provider_absent`, `timeout`, `access_denied`, `cancelled` oder
+`libsecret_absent` für einen Build ohne den Adapter); `credentials list`/`check` und
+geschützte Vorgänge melden zusätzlich `store_locked`, `ambiguous_item`, `invalid_envelope`
+und `secret_too_large`.
+Eine Probe startet nie automatisch einen Desktop-Keyring, und ein nicht-interaktiver Lesevorgang
+entsperrt keine Sammlung. Bauen Sie mit `-DMAD_WITH_LIBSECRET=OFF`, um den Adapter auszulassen;
+dort meldet `--store user` `libsecret_absent`. Ein Skript liefert
+`--credential-map`/`--credential-dir` (oder ein systemd-`CREDENTIALS_DIRECTORY`) für
+gespeicherte Dienst-Geheimnisse oder `--credentials-stdin`/`--password-stdin` mit
+`--expect-endpoint` für ein Einmal-Zugangsdatum; diese funktionieren ohne Sitzungsbus. In einem
+headless Container gibt es keine Eingabeaufforderung, und auf einem Stage-1-Kommando wird kein
+Geheimnis in argv akzeptiert.
 
 `export` ist das eine Verb, das hier nicht vorkommt: PDF ist ein
 Core-Graphics-Kontext, gezeichnet von einem `UIPrintPageRenderer`, also bleibt es
@@ -560,9 +570,9 @@ Graphics). Gegen den Mac am London-Fixture gemessen:
 
 | Format | Bytes | sha256 (auf beiden Plattformen identisch) |
 |---|---|---|
-| `json-report` | 118,109 | `9d01d0daabbb5e38921c0bfbed083b288031c9340e9a4af81679d03b691ce94c` |
-| `html` | 62,007 | `285541ed59333e0e55b8c7fe5619e4b64dde7aaf8e93a24ba881b40111ab2327` |
-| `html-flow` | 54,766 | `0565204a55d02f925602b5c0bf298bb0e41c9cbe56bea6df770e828a35782382` |
+| `json-report` | 130,026 | `7f00e0f20a93ead57cc3440c855202dee2370d28e9eedf39e971a4cf1b2422c6` |
+| `html` | 73,544 | `02162afe9c16ee9c298cec4ad2dc3d9e2ec8dcc414a46df34265b17d8fd34f03` |
+| `html-flow` | 67,983 | `6fb696dc77d8f78b9d5d1fb326ba58c213ea9e8f3d8a55698b6d9beffe6db6ae` |
 | `pdf` | — | hier nicht erzeugt; `+isAvailable` NO mit Begründung |
 
 Die renderseitigen Formate sind plattformübergreifend byte-identisch, wie die

@@ -373,6 +373,37 @@ public sealed class ViewerAcceptanceTests
         Assert.Equal(0, process.ExitCode);
     }
 
+    [Fact]
+    public async Task Render_SelectionChangeAfterNodeRead_DoesNotOverwriteTheNewSelection()
+    {
+        await using var engine = new EngineService();
+        var document = new DocumentViewModel(engine);
+        await document.OpenAsync(MadPathResolver.DefaultDocument());
+        await document.RefreshAsync();
+        ViewerViewModel viewer = document.Viewer;
+        long original = viewer.QueryId;
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        viewer.AfterNodeResultForTesting = async () =>
+        {
+            entered.TrySetResult();
+            await release.Task;
+        };
+
+        Task render = viewer.RenderAsync(hasLayout: true);
+        await entered.Task;
+        viewer.QueryId = original + 1000; // a new selection clears the old preview
+        release.SetResult();
+        await render;
+
+        Assert.Null(viewer.PreviewHtml);
+        Assert.Equal(0, viewer.PageCount);
+        Assert.Equal(ViewerStatusKind.Neutral, viewer.StatusKind);
+        Assert.Equal(ViewerViewModel.NotYetRefreshedText, viewer.StatusText);
+        Assert.False(viewer.HasGeneration);
+        await engine.ShutdownAsync();
+    }
+
     private static void AssertPageSize(string html, double width, double height)
     {
         Match match = PageSize.Match(html);

@@ -49,6 +49,55 @@ public sealed class DocumentViewModelTests
     }
 
     [Fact]
+    public async Task OpenedCopy_RendersPublishedThenDirtyThenRecoveredStates()
+    {
+        // The fixture names a bare chinook.sqlite3, resolved beside the document
+        // first.  A copy in the temp directory needs that database beside it;
+        // a clean runner has no Application Support copy to fall back to.
+        string directory = Path.Combine(Path.GetTempPath(), $"mad-vm-state-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(directory);
+        string copy = Path.Combine(directory, "London.portable.mad");
+        File.Copy(MadPathResolver.DefaultDocument(), copy);
+        File.Copy(Path.Combine(MadPathResolver.RepoRoot(),
+                               "MADDesigner", "Resources", "Assets", "Samples.xcassets",
+                               "Data", "chinook.dataset", "chinook.sqlite3"),
+                  Path.Combine(directory, "chinook.sqlite3"));
+        try
+        {
+            await using var engine = new EngineService();
+            var viewModel = new DocumentViewModel(engine);
+
+            await viewModel.OpenAsync(copy);
+            Assert.True(viewModel.HasDocument);
+
+            Assert.True(await viewModel.RefreshAsync(), viewModel.ErrorText);
+            Assert.True(viewModel.IsPublished);
+            Assert.Contains(Localizer.Get("Document.State.Published"), viewModel.ResultStateText);
+
+            LayoutSection body = viewModel.Designer.Sections.First(s => s.Type == SectionType.Body);
+            await viewModel.Designer.AddElementAsync("label", body.Id, 16, 16);
+            await viewModel.RefreshStateAsync();
+            Assert.True(viewModel.IsDirty);
+            Assert.True(viewModel.IsResultStale);
+            Assert.Contains(Localizer.Get("Document.State.Dirty"), viewModel.ResultStateText);
+            Assert.Contains(Localizer.Get("Document.State.Stale"), viewModel.ResultStateText);
+
+            RecoveryCheckpointResult? checkpoint = await viewModel.CheckpointAsync();
+            Assert.NotNull(checkpoint);
+            Assert.False(string.IsNullOrEmpty(checkpoint.Session));
+            Assert.Equal(checkpoint.Session, viewModel.RecoverySessionId);
+
+            await viewModel.DiscardRecoveryAsync();
+            Assert.True(viewModel.RecoverySessionId == null, viewModel.RecoveryError);
+            Assert.True(File.Exists(copy)); // never touches the saved document
+        }
+        finally
+        {
+            if (Directory.Exists(directory)) Directory.Delete(directory, recursive: true);
+        }
+    }
+
+    [Fact]
     public async Task Open_BadDocument_SetsErrorAndStaysUsable()
     {
         await using var engine = new EngineService();
@@ -98,6 +147,7 @@ public sealed class DocumentViewModelTests
 
             Assert.True(File.Exists(target));
             Assert.Equal(target, viewModel.FilePath);
+            Assert.Equal(Path.GetFileName(target), viewModel.FileName);
         }
         finally
         {

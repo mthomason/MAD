@@ -6,7 +6,7 @@ description: "A working draft of the proposed headless command contract: discove
 
 # The `mad` command interface (draft)
 
-**Status (2026-12-12).** Stage 1 ships a subset of this draft. The table below records the
+**Status (2026-12-13).** Stage 2 ships the authoring surface this draft proposes; jobs, the shell and MCP remain Stage 3. The table below records the
 milestone status; the proposal text that follows is retained as the design record. The
 shipped command surface, options and output are documented in [`cli.md`](cli.html).
 
@@ -14,14 +14,14 @@ shipped command surface, options and output are documented in [`cli.md`](cli.htm
 |---|---|---|
 | M1a discovery and operation | **Shipped** | `version` additions, `inspect`/`describe`/`query`/`refresh`/`result` JSON, credentials, `result` and generation pins |
 | M1b standalone MADQL | **Shipped** | `run`/`check`/`plan` (`madql` aliases), `sources list/show/test/schema`, `demo` |
-| M1b existing-document query text | Proposed | `madql emit`, `madql apply`, `madql save` |
-| M2 authoring by text | Proposed | `create`, `layout check/apply`, composition verbs |
+| M1b existing-document query text | **Shipped** | `madql emit`, `madql apply`, `madql save` |
+| M2 authoring by text | **Shipped** | `create`, `layout check/apply`, composition verbs |
 | M3 native macOS CLI | **Shipped** | `Mac/build.sh --cli`, `--install-cli DIR`, the binary in `MAD Designer.app` |
 | M3 iOS adapter | Proposed | App Intent / Shortcuts document action |
 | Credentials | **Shipped** | profiles, bindings, Keychain, Credential Manager, service maps, one-use input, endpoint pinning |
 | Generations | **Shipped** | `generation.json` receipt, `--generation`, `--cached`, `--max-age-seconds` |
 | Refresh endpoint overrides | **Shipped** | `--source`/`--host`/`--port`/`--database` describe one disposable connection; saved credentials still fail closed on an endpoint mismatch |
-| Layout, composition, jobs, shell, MCP | Proposed | `layout`, `compose`, `job`, `shell`, `mcp` |
+| Layout, composition, jobs, shell, MCP | **Partly shipped** | `layout`, `compose`, `labels`, `sources` and `diff` ship; `job`, `shell` and `mcp` are Stage 3 |
 
 The measurements in §1, §8 and §12 describe the pre-Stage-1 baseline (`a84df882f`); where
 they say that no native macOS CLI or no standalone MADQL run exists, the status table above
@@ -64,6 +64,16 @@ argument; the second is the document. Options are accepted before or after the c
 | `serve` | The newline-delimited JSON process described in §1.3. It is the only shipped authoring surface. | One JSON response per request on stdout. |
 | `version` | Prints the engine identity; `--json` prints `protocolVersion`, `engineVersion`, `engineRevision`, `sourceCommit`, `sourceCommitShort`, `sourceDirty`, and `capabilities`. | JSON with `--json`. |
 
+**Data order versus rendered order.** A data result — `node-result`, CSV, JSON, and the
+`mad result` read — is in the query's compiled column-alias order
+(`MADQuerySelectExpressionActiveFields.m`), because that same order is the generated SQL
+and the row-cache schema. A rendered report follows the layout's element order instead. The
+two are independent and need not agree: the Sales fixture's data rows are
+`amount, id, label` while its rendered table is `id, label, amount`. This is the shipped
+contract, recorded in `CLI/Tests/run-sales-first-report-tests.sh`; a future MADQL projection
+with explicit ordered outputs is the place to make a saved leaf's public order follow its
+written projection, not an export-only reordering.
+
 The existing exit codes are [`MADCLI.h:13-20`](https://github.com/mthomason/MAD/blob/master/CLI/Source/MADCLI.h): 0 success,
 1 usage, 2 unreadable document, 3 database unreachable (serve's connection methods only),
 4 one-shot refresh/query failure, 5 export or write failure. The one-shot `refresh` reports
@@ -102,7 +112,14 @@ methods fall into five groups:
 | Query definition | `query`, `query-model`, `add-table`, `remove-table`, `add-link`, `set-link-type`, `swap-link`, `delete-link`, `add-predicate`, `remove-predicate`, `add-group`, `remove-group`, `validate-sql`, `apply-sql` |
 | Layout | `layout-model`, `add-element`, `remove-elements`, `duplicate-elements`, `move-elements`, `set-element-geometry`, `set-element-content`, `set-element-typography`, `set-element-box-model`, `set-section`, `set-paper-size`, `barcode-types` |
 | Composition | `add-root`, `add-source`, `add-upstream`, `import-child`, `convert`, `set-root-outputs` |
-| Data and output | `refresh` (optional `rows`, `credentials`, `sourceCredentials`), `node-result` (optional `query`), `export` (optional `path`, `query`), `write` |
+| Data and output | `refresh` (optional `rows`, `credentials`, `sourceCredentials`), `node-result` (optional `query`, `summary`), `export` (optional `path`, `query`, `generation`), `write` |
+
+`export` treats a supplied `generation` as a reviewed identity, not a hint: it must be a
+non-empty string naming the requested node's generation, and an unavailable or wrong-node
+token fails without data or a destination change. An omitted key keeps ordinary export
+semantics. File exports are staged beside the destination and moved into place only on
+success.
+
 
 The method constants are at [`MADCLIServe.m:119-164`](https://github.com/mthomason/MAD/blob/master/CLI/Source/MADCLIServe.m) and
 the dispatcher at `MADCLIServe.m:3084-3180`. The operations behind them are the same
@@ -325,10 +342,11 @@ run against `Samples/Reports/chinook.sqlite3`; the results in brackets are actua
 // Two more data fields were added and bound to Artist.Name and Album.ArtistId;
 // the three fields plus the join make four active columns.
 {"method":"refresh","params":{"handle":0}}
-// {"elapsed":0.055,"rowCount":347}
+// {"elapsed":0.055,"rowCount":347,"published":true,"generation":"G2"}
 
 {"method":"node-result","params":{"handle":0}}
-// {"rowCount":347,"columns":[...],"rows":[[1,"For Those...",1,"AC/DC"],...]}
+// {"rowCount":347,"columns":[...],"rows":[[1,"For Those...",1,"AC/DC"],...],
+//  "generation":"G2","publishedAt":"2026-12-13T22:58:40Z"}
 
 {"method":"export","params":{"handle":0,"format":"json","path":"/tmp/out.json",
                              "deterministic":true}}
@@ -1077,3 +1095,8 @@ checks in §8.1 are made.
   methods; [`CLI/serve-protocol.py`](https://github.com/mthomason/MAD/blob/master/CLI/serve-protocol.py) — the end-to-end check.
 - [`madql-spec.md`](madql-spec.html) — the query-definition language and its representability
   rules.
+
+## Stage 2.1 corrections
+
+An explicit save of a complete preview promotes it through the generation receipt transaction when the definition was not edited after the refresh, the preview was not capped or overridden, and a Save As does not change where a relative SQLite source resolves. The save answer gains `"promoted": true|false`; a failed publication keeps the preview and reports `promotionError`. A serve refresh may repeat or strengthen the transport policy the session opened with, but a weaker mode, a different server name or different CA content fails with `E_DENIED` before connecting. Declared SQLite decimal scale is preserved through execution and CSV/text export.
+

@@ -138,6 +138,57 @@ public sealed class ShellSurfaceTests
     }
 
     [Fact]
+    public void MainWindow_HasNoDocumentStateOrPreferenceBadgeBeforeADocumentOpens()
+    {
+        Exception? failure = null;
+        var thread = new Thread(() =>
+        {
+            try
+            {
+                var window = new MainWindow
+                {
+                    WindowStartupLocation = WindowStartupLocation.Manual,
+                    Left = 0,
+                    Top = 0,
+                    Width = 1200,
+                    Height = 760,
+                };
+                window.Show();
+                window.UpdateLayout();
+
+                var state = (TextBlock)window.FindName("DocumentStateText")!;
+                Assert.Equal("", state.Text);
+                Assert.Equal(Visibility.Collapsed, state.Visibility);
+                Assert.DoesNotContain(FindDescendants<TextBlock>(window),
+                    block => block.IsVisible
+                        && (block.Text == Localizer.Get("Document.State.NeverRefreshed")
+                            || block.Text == Localizer.Get("Document.AutoSave.Off")));
+
+                window.Close();
+            }
+            catch (Exception exception)
+            {
+                failure = exception;
+            }
+        });
+        thread.SetApartmentState(ApartmentState.STA);
+        thread.Start();
+        thread.Join();
+
+        Assert.Null(failure);
+    }
+
+    private static IEnumerable<T> FindDescendants<T>(DependencyObject root) where T : DependencyObject
+    {
+        for (int i = 0; i < VisualTreeHelper.GetChildrenCount(root); i++)
+        {
+            DependencyObject child = VisualTreeHelper.GetChild(root, i);
+            if (child is T match) yield return match;
+            foreach (T descendant in FindDescendants<T>(child)) yield return descendant;
+        }
+    }
+
+    [Fact]
     public async Task CreatedReportOpensInTheDesigner_ExistingReportInTheQueryWorkspace()
     {
         string sqlite = CopyChinookToTemp();

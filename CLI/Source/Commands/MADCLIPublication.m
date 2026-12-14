@@ -4,6 +4,7 @@
 #import "MADCLIGenerations.h"
 
 #import <MAD/MADQLError.h>
+#import <MADSqlite3/MADDatabaseSqlite3.h>
 
 #import <Foundation/NSData.h>
 #import <Foundation/NSDictionary.h>
@@ -13,7 +14,9 @@
 
 #include <errno.h>
 #include <fcntl.h>
+#include <limits.h>
 #include <stdlib.h>
+#include <string.h>
 
 #if defined(_WIN32)
 #include <io.h>
@@ -69,6 +72,75 @@ BOOL MADCLIPathIsSameFile(NSString *left, NSString *right) {
 #endif
 }
 
+static BOOL MADCLIDestinationPathComponentsAreValid(NSString *path, NSError **error) {
+#if defined(_WIN32)
+	static const char * const reservedNames[] = {
+		"CON", "PRN", "AUX", "NUL",
+		"COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8", "COM9",
+		"LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9",
+	};
+#endif
+	NSArray<NSString *> *components = path.pathComponents;
+	for (NSString *component in components) {
+		if (component.length == 0 || [component isEqualToString: @"/"]) continue;
+#if defined(_WIN32)
+		if (component.length == 2 && [component characterAtIndex: 1] == ':') continue;
+		if (component.length == 3 && [component characterAtIndex: 1] == ':' &&
+			([component characterAtIndex: 2] == '/' || [component characterAtIndex: 2] == '\\')) continue;
+		if (component.length > 255) {
+			if (error) *error = MADQLErrorMake(MADQLErrorOutput, @"E_OUTPUT",
+				[NSString stringWithFormat: @"The destination path component '%@' is too long.", component],
+				@"output", nil, nil);
+			return NO;
+		}
+		if ([component hasSuffix: @" "] || [component hasSuffix: @"."]) {
+			if (error) *error = MADQLErrorMake(MADQLErrorOutput, @"E_OUTPUT",
+				[NSString stringWithFormat: @"The destination path component '%@' cannot be created on Windows.", component],
+				@"output", nil, nil);
+			return NO;
+		}
+		for (NSUInteger index = 0; index < component.length; index++) {
+			unichar character = [component characterAtIndex: index];
+			if (character < 32 || character == '<' || character == '>' || character == ':' ||
+				character == '"' || character == '|' || character == '?' || character == '*') {
+				if (error) *error = MADQLErrorMake(MADQLErrorOutput, @"E_OUTPUT",
+					[NSString stringWithFormat: @"The destination path component '%@' contains a character Windows does not allow.", component],
+					@"output", nil, nil);
+				return NO;
+			}
+		}
+		NSString *stem = component;
+		NSRange dot = [stem rangeOfString: @"."];
+		if (dot.location != NSNotFound) stem = [stem substringToIndex: dot.location];
+		const char *stemC = stem.uppercaseString.UTF8String ?: "";
+		for (size_t i = 0; i < sizeof(reservedNames) / sizeof(reservedNames[0]); i++) {
+			if (strcmp(stemC, reservedNames[i]) == 0) {
+				if (error) *error = MADQLErrorMake(MADQLErrorOutput, @"E_OUTPUT",
+					[NSString stringWithFormat: @"The destination path component '%@' is a reserved Windows device name.", component],
+					@"output", nil, nil);
+				return NO;
+			}
+		}
+#else
+		if ([component lengthOfBytesUsingEncoding: NSUTF8StringEncoding] > NAME_MAX) {
+			if (error) *error = MADQLErrorMake(MADQLErrorOutput, @"E_OUTPUT",
+				[NSString stringWithFormat: @"The destination path component '%@' is too long.", component],
+				@"output", nil, nil);
+			return NO;
+		}
+#endif
+	}
+#if !defined(_WIN32)
+	const char *fs = path.fileSystemRepresentation;
+	if (fs == NULL || strlen(fs) >= PATH_MAX) {
+		if (error) *error = MADQLErrorMake(MADQLErrorOutput, @"E_OUTPUT",
+			@"The destination path is too long.", @"output", nil, nil);
+		return NO;
+	}
+#endif
+	return YES;
+}
+
 BOOL MADCLIPreflightExportDestination(NSURL *outURL, NSURL *documentURL, NSError **error) {
 	if (outURL == nil) return YES;
 	NSString *outPath = outURL.path.stringByStandardizingPath;
@@ -98,21 +170,50 @@ BOOL MADCLIPreflightExportDestination(NSURL *outURL, NSURL *documentURL, NSError
 										   @"output", nil, nil);
 		return NO;
 	}
-	NSError *directoryError = nil;
-	if (![[NSFileManager defaultManager] createDirectoryAtURL: [outURL URLByDeletingLastPathComponent]
-								 withIntermediateDirectories: YES
-												  attributes: nil
-													   error: &directoryError]) {
-		if (error) *error = directoryError;
+	if (!MADCLIDestinationPathComponentsAreValid(outPath, error)) return NO;
+	NSFileManager *fileManager = [NSFileManager defaultManager];
+	NSDictionary *destinationAttributes = [fileManager attributesOfItemAtPath: outPath error: NULL];
+	if (destinationAttributes != nil) {
+		if ([destinationAttributes[NSFileImmutable] boolValue]
+#if defined(_WIN32)
+			|| ![fileManager isWritableFileAtPath: outPath]
+#endif
+			) {
+			if (error) *error = MADQLErrorMake(MADQLErrorOutput, @"E_OUTPUT",
+				[NSString stringWithFormat: @"The destination '%@' cannot be replaced.", outPath],
+				@"output", nil, nil);
+			return NO;
+		}
+	}
+	// Check that the nearest existing ancestor is a writable directory without
+	// creating anything: a later validation or refresh refusal must not leave new
+	// directories behind.  The caller creates the destination directory only when
+	// the export is ready to write.
+	NSString *directory = outPath.stringByDeletingLastPathComponent;
+	if (directory.length == 0) directory = @"/";
+	NSString *ancestor = directory;
+	BOOL ancestorIsDirectory = NO;
+	while (ancestor.length > 0 && ![fileManager fileExistsAtPath: ancestor]) {
+		NSString *parent = ancestor.stringByDeletingLastPathComponent;
+		if (parent.length == 0 || [parent isEqualToString: ancestor]) break;
+		ancestor = parent;
+	}
+	if (ancestor.length == 0 ||
+		![fileManager fileExistsAtPath: ancestor isDirectory: &ancestorIsDirectory] ||
+		!ancestorIsDirectory) {
+		if (error) *error = MADQLErrorMake(MADQLErrorOutput, @"E_OUTPUT",
+										   [NSString stringWithFormat: @"The destination directory '%@' cannot be created.",
+											directory], @"output", nil, nil);
 		return NO;
 	}
-	NSURL *probe = [[outURL URLByDeletingLastPathComponent] URLByAppendingPathComponent:
+	NSURL *probe = [[NSURL fileURLWithPath: ancestor isDirectory: YES] URLByAppendingPathComponent:
 					 [NSString stringWithFormat: @".mad-export-probe-%@", NSUUID.UUID.UUIDString]];
-	if (![[NSData data] writeToURL: probe options: NSDataWritingAtomic error: &directoryError]) {
-		if (error) *error = directoryError;
+	NSError *probeError = nil;
+	if (![[NSData data] writeToURL: probe options: NSDataWritingAtomic error: &probeError]) {
+		if (error) *error = probeError;
 		return NO;
 	}
-	[[NSFileManager defaultManager] removeItemAtURL: probe error: NULL];
+	[fileManager removeItemAtURL: probe error: NULL];
 	return YES;
 }
 
@@ -283,6 +384,188 @@ void MADCLIRemoveSessionCache(NSURL *directory) {
 		[MADCLISessionCleanupPaths removeObject: directory.path];
 	}
 	[[NSFileManager defaultManager] removeItemAtURL: directory error: NULL];
+}
+
+/// Stages a result that was computed in a session cache into the shared cache
+/// under its generation name.  The row database is checkpointed and both files
+/// are copied before the receipt transaction starts; the receipt names the
+/// cached copy, never the soon-to-be-removed session directory.
+static BOOL MADCLIStageExistingResultFiles(MADDataResult *result,
+										   NSURL *cacheDirectory,
+										   NSError **error) {
+	if (result == nil || result.identifier.length == 0) return YES;
+	NSURL *sourceRow = result.rowDatabaseURL;
+	NSURL *sourceMap = result.columnMapURL;
+	if (sourceRow == nil || sourceMap == nil) {
+		if (error) *error = MADQLErrorMake(MADQLErrorOutput, @"E_GENERATION",
+										   @"The session result has no row database or column map.",
+										   @"refresh", nil, nil);
+		return NO;
+	}
+	[MADDatabaseSqlite3 checkpointStoreAtURL: sourceRow];
+	NSFileManager *fileManager = [NSFileManager defaultManager];
+	NSURL *destinationRow = [cacheDirectory URLByAppendingPathComponent:
+		[result.identifier stringByAppendingPathExtension: @"maddb"]];
+	NSURL *destinationMap = [cacheDirectory URLByAppendingPathComponent:
+		[result.identifier stringByAppendingPathExtension: @"mdcache"]];
+	if (![sourceRow.path isEqualToString: destinationRow.path] &&
+		![fileManager fileExistsAtPath: destinationRow.path]) {
+		if (![fileManager copyItemAtURL: sourceRow toURL: destinationRow error: error]) return NO;
+	}
+	if (![sourceMap.path isEqualToString: destinationMap.path] &&
+		![fileManager fileExistsAtPath: destinationMap.path]) {
+		if (![fileManager copyItemAtURL: sourceMap toURL: destinationMap error: error]) return NO;
+	}
+	return [fileManager fileExistsAtPath: destinationRow.path] &&
+		[fileManager fileExistsAtPath: destinationMap.path];
+}
+
+BOOL MADCLIPublishExistingResultWithReceipt(id<MADDocumentDataProtocol> document,
+											NSString *definitionFingerprint,
+											NSError **error) {
+	if (document == nil) {
+		if (error) *error = MADCLIPublicationError(@"The publication has no document.", nil, nil, nil, NO);
+		return NO;
+	}
+	if (!MADCLIDocumentSupportsGenerationReceipts(document)) {
+		if (error) *error = MADQLErrorMake(MADQLErrorUnsupported, @"E_UNSUPPORTED",
+										   @"This document cannot retain a generation receipt.", @"refresh", nil, nil);
+		return NO;
+	}
+	if ([document conformsToProtocol: @protocol(MADDocumentSessionCacheConfiguration)] &&
+		[(id <MADDocumentSessionCacheConfiguration>)document sessionCacheDirectory] != nil) {
+		if (error) *error = MADQLErrorMake(MADQLErrorInternal, @"E_INTERNAL",
+										   @"Promotion was asked to publish with a session cache installed.",
+										   @"refresh", nil, nil);
+		return NO;
+	}
+	MADDataResult *root = document.currentResult;
+	if (root == nil || root.identifier.length == 0) {
+		if (error) *error = MADCLIPublicationError(@"The session result has no generation to promote.", nil, nil, nil, NO);
+		return NO;
+	}
+	NSURL *stableURL = document.urlDataTableCache;
+	if (stableURL == nil) {
+		if (error) *error = MADCLIPublicationError(@"The document has no cache location.", nil, nil, nil, NO);
+		return NO;
+	}
+	NSURL *cacheDirectory = [stableURL URLByDeletingLastPathComponent];
+	NSURL *manifestURL = [cacheDirectory URLByAppendingPathComponent: @"generation.json"];
+	if (![[NSFileManager defaultManager] createDirectoryAtURL: cacheDirectory
+								  withIntermediateDirectories: YES
+												   attributes: @{ NSFilePosixPermissions: @(0700) }
+														error: error]) {
+		return NO;
+	}
+	int lockDescriptor = MADCLIOpenPublicationLock(cacheDirectory.path);
+	if (lockDescriptor < 0 || !MADCLILockPublication(lockDescriptor)) {
+		if (lockDescriptor >= 0) MADCLICloseDescriptor(lockDescriptor);
+		if (error) *error = MADCLIPublicationError(@"The document publication lock could not be acquired.", nil, nil, nil, NO);
+		return NO;
+	}
+	NSFileManager *fileManager = [NSFileManager defaultManager];
+	BOOL hadStable = [fileManager fileExistsAtPath: stableURL.path];
+	BOOL hadManifest = [fileManager fileExistsAtPath: manifestURL.path];
+	NSURL *markerURL = [cacheDirectory URLByAppendingPathComponent: @"publication-format.json"];
+	BOOL hadMarker = [fileManager fileExistsAtPath: markerURL.path];
+	NSData *stableSnapshot = hadStable ? [NSData dataWithContentsOfURL: stableURL options: 0 error: NULL] : nil;
+	NSData *manifestSnapshot = hadManifest ? [NSData dataWithContentsOfURL: manifestURL options: 0 error: NULL] : nil;
+	NSData *markerSnapshot = hadMarker ? [NSData dataWithContentsOfURL: markerURL options: 0 error: NULL] : nil;
+	if ((hadStable && stableSnapshot == nil) || (hadManifest && manifestSnapshot == nil) ||
+		(hadMarker && markerSnapshot == nil)) {
+		MADCLIUnlockPublication(lockDescriptor);
+		MADCLICloseDescriptor(lockDescriptor);
+		if (error) *error = MADCLIPublicationError(@"The previous publication could not be snapshotted; nothing was promoted.",
+												   nil, nil, nil, NO);
+		return NO;
+	}
+	NSMutableArray<NSString *> *attemptedGenerations = [NSMutableArray array];
+	[attemptedGenerations addObject: root.identifier];
+	for (NSNumber *identifier in document.nodeResults) {
+		MADDataResult *node = document.nodeResults[identifier];
+		if (node.identifier.length > 0) [attemptedGenerations addObject: node.identifier];
+	}
+	// The session result's rows live in the session cache.  Copy them under the
+	// generation names the receipt will validate before the commit marker is
+	// written.  Any failure here leaves the previous publication untouched.
+	NSError *stageError = nil;
+	BOOL staged = MADCLIStageExistingResultFiles(root, cacheDirectory, &stageError);
+	for (NSNumber *identifier in document.nodeResults) {
+		if (!staged) break;
+		staged = MADCLIStageExistingResultFiles(document.nodeResults[identifier], cacheDirectory, &stageError);
+	}
+	if (!staged) {
+		MADCLIRemoveGenerationFiles(cacheDirectory, attemptedGenerations);
+		MADCLIUnlockPublication(lockDescriptor);
+		MADCLICloseDescriptor(lockDescriptor);
+		if (error) *error = MADCLIPublicationError(@"The session result could not be staged for publication.",
+												   nil, nil, stageError, NO);
+		return NO;
+	}
+	NSString *previousGeneration = document.currentResult.identifier;
+	NSString *fingerprint = definitionFingerprint;
+	if (fingerprint == nil) {
+		NSURL *definitionURL = [document respondsToSelector: @selector(fileURL)]
+			? [(id<MADCLIPublicationFileURLProvider>)document fileURL] : nil;
+		fingerprint = MADCLIDocumentFingerprint(definitionURL, error);
+	}
+	if (fingerprint == nil) {
+		MADCLIUnlockPublication(lockDescriptor);
+		MADCLICloseDescriptor(lockDescriptor);
+		return NO;
+	}
+	BOOL retainedModern = MADCLICacheHasRetainedModernGeneration(document);
+	NSString *previousFormat = (hadManifest || retainedModern) ? @"modern" : (hadStable ? @"legacy" : @"none");
+	NSError *markerError = nil;
+	if (!MADCLIWritePublicationFormatMarker(document, @"pending", previousFormat,
+											hadStable ? MADCLIFileSHA256(stableURL) : nil, &markerError)) {
+		MADCLIRemoveGenerationFiles(cacheDirectory, attemptedGenerations);
+		MADCLIUnlockPublication(lockDescriptor);
+		MADCLICloseDescriptor(lockDescriptor);
+		if (error) *error = MADCLIPublicationError(@"The publication-format marker could not be written; nothing was promoted.",
+												   nil, previousGeneration, markerError, NO);
+		return NO;
+	}
+	NSError *receiptError = nil;
+	BOOL receiptWritten = MADCLIWriteGenerationManifest(document, fingerprint, &receiptError);
+	if (receiptWritten) {
+		NSDictionary *receipt = nil;
+		MADCLIReceiptState state = MADCLIReadReceipt(document, &receipt, &receiptError);
+		receiptWritten = state == MADCLIReceiptStateValid;
+	}
+	if (receiptWritten) {
+		if (!MADCLIWritePublicationFormatMarker(document, @"committed", nil, nil, &receiptError)) {
+			receiptWritten = NO;
+		}
+	}
+	if (receiptWritten) {
+		MADCLIUnlockPublication(lockDescriptor);
+		MADCLICloseDescriptor(lockDescriptor);
+		return YES;
+	}
+	NSError *stableRestoreError = nil;
+	NSError *manifestRestoreError = nil;
+	NSError *markerRestoreError = nil;
+	BOOL stableRestored = MADCLIRestoreData(stableURL, stableSnapshot, hadStable, &stableRestoreError);
+	BOOL manifestRestored = MADCLIRestoreData(manifestURL, manifestSnapshot, hadManifest, &manifestRestoreError);
+	BOOL markerRestored = MADCLIRestoreData(markerURL, markerSnapshot, hadMarker, &markerRestoreError);
+	BOOL rollbackFailed = !stableRestored || !manifestRestored || !markerRestored;
+	if (!rollbackFailed) {
+		MADCLIRemoveGenerationFiles(cacheDirectory, attemptedGenerations);
+	}
+	MADCLIUnlockPublication(lockDescriptor);
+	MADCLICloseDescriptor(lockDescriptor);
+	NSString *message = rollbackFailed
+		? [NSString stringWithFormat: @"The promoted result's receipt failed (%@) and the previous publication could not be restored; generation %@ may be committed.",
+		   receiptError.localizedDescription ?: @"unknown error", root.identifier ?: @"?"]
+		: [NSString stringWithFormat: @"The promoted result's receipt could not be committed (%@); the previous publication was restored.",
+		   receiptError.localizedDescription ?: @"unknown error"];
+	if (error) *error = MADCLIPublicationError(message,
+											   rollbackFailed ? root.identifier : nil,
+											   previousGeneration,
+											   receiptError,
+											   rollbackFailed);
+	return NO;
 }
 
 BOOL MADCLIRefreshWithReceipt(id<MADDocumentDataProtocol> document,

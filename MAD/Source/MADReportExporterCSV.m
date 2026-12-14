@@ -113,7 +113,8 @@ static NSString *MADReportExporterCSVField(NSString *value) {
 		column = 0;
 		for (NSString *columnKey in columnKeys) {
 			if (column > 0) [out appendString: @","];
-			[out appendString: MADReportExporterCSVField([source stringForValue: row[columnKey]])];
+			[out appendString: MADReportExporterCSVField([source stringForValue: row[columnKey]
+																   columnKey: columnKey])];
 			column++;
 		}
 		[out appendString: MADReportExporterCSVLineEnding];

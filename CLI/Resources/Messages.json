@@ -1634,6 +1634,348 @@
 			"pt-BR": "Mostra a ajuda deste comando.",
 			"de": "Die Hilfe dieses Befehls anzeigen.",
 			"es": "Muestra la ayuda de este comando."
+		},
+		"cli.command.create.summary": {
+			"comment": "Create an empty workspace or capture a source schema",
+			"en": "Create an empty workspace or capture a source schema",
+			"zh-Hans": "创建空工作区或捕获源架构",
+			"ja": "空のワークスペースを作成するか、ソーススキーマを取得します",
+			"pt-BR": "Criar um espaço vazio ou capturar o esquema de uma fonte",
+			"de": "Leeren Arbeitsbereich erstellen oder Quellschema erfassen",
+			"es": "Crear un espacio vacío o capturar el esquema de un origen"
+		},
+		"cli.command.madql.save.summary": {
+			"comment": "Save a MADQL program as an editable report",
+			"en": "Save a MADQL program as an editable report",
+			"zh-Hans": "将 MADQL 程序保存为可编辑报表",
+			"ja": "MADQL プログラムを編集可能なレポートとして保存",
+			"pt-BR": "Salvar um programa MADQL como relatório editável",
+			"de": "MADQL-Programm als bearbeitbaren Bericht speichern",
+			"es": "Guardar un programa MADQL como informe editable"
+		},
+		"cli.command.madql.emit.summary": {
+			"comment": "Write the canonical editing-profile MADQL",
+			"en": "Write the canonical editing-profile MADQL",
+			"zh-Hans": "写出规范编辑配置文件 MADQL",
+			"ja": "正規の編集プロファイル MADQL を書き出します",
+			"pt-BR": "Gravar o MADQL canônico do perfil de edição",
+			"de": "Kanonisches MADQL des Bearbeitungsprofils schreiben",
+			"es": "Escribir el MADQL canónico del perfil de edición"
+		},
+		"cli.command.madql.apply.summary": {
+			"comment": "Replace a query graph while preserving layout",
+			"en": "Replace a query graph while preserving layout",
+			"zh-Hans": "替换查询图并保留布局",
+			"ja": "レイアウトを保持したままクエリグラフを置換",
+			"pt-BR": "Substituir o grafo de consulta preservando o layout",
+			"de": "Abfragegraph ersetzen und Layout beibehalten",
+			"es": "Sustituir el grafo de consulta conservando el diseño"
+		},
+		"cli.command.layout.emit.summary": {
+			"comment": "Write the versioned layout model",
+			"en": "Write the versioned layout model",
+			"zh-Hans": "写出带版本的布局模型",
+			"ja": "バージョン付きレイアウトモデルを書き出します",
+			"pt-BR": "Gravar o modelo de layout versionado",
+			"de": "Versioniertes Layoutmodell schreiben",
+			"es": "Escribir el modelo de diseño versionado"
+		},
+		"cli.command.layout.init.summary": {
+			"comment": "Generate a table layout model",
+			"en": "Generate a table layout model from output keys",
+			"zh-Hans": "根据输出键生成表格布局模型",
+			"ja": "出力キーから表レイアウトモデルを生成",
+			"pt-BR": "Gerar um modelo de layout de tabela a partir das chaves de saída",
+			"de": "Tabellenlayoutmodell aus Ausgabeschlüsseln erzeugen",
+			"es": "Generar un modelo de diseño de tabla a partir de las claves de salida"
+		},
+		"cli.command.layout.check.summary": {
+			"comment": "Validate a layout model",
+			"en": "Validate a layout model against a document",
+			"zh-Hans": "根据文档验证布局模型",
+			"ja": "ドキュメントに対してレイアウトモデルを検証",
+			"pt-BR": "Validar um modelo de layout em relação a um documento",
+			"de": "Layoutmodell gegen ein Dokument prüfen",
+			"es": "Validar un modelo de diseño con un documento"
+		},
+		"cli.command.layout.apply.summary": {
+			"comment": "Replace a document layout",
+			"en": "Replace a document layout from a model",
+			"zh-Hans": "根据模型替换文档布局",
+			"ja": "モデルからドキュメントのレイアウトを置換",
+			"pt-BR": "Substituir o layout de um documento a partir de um modelo",
+			"de": "Dokumentlayout aus einem Modell ersetzen",
+			"es": "Sustituir el diseño de un documento desde un modelo"
+		},
+		"cli.command.layout.verify.summary": {
+			"comment": "Walk pages and report defects",
+			"en": "Walk a published generation and report rendering defects",
+			"zh-Hans": "遍历已发布代次并报告渲染缺陷",
+			"ja": "公開された世代を走査して描画の欠陥を報告",
+			"pt-BR": "Percorrer uma geração publicada e relatar defeitos de renderização",
+			"de": "Veröffentlichte Generation durchlaufen und Darstellungsfehler melden",
+			"es": "Recorrer una generación publicada e informar defectos de representación"
+		},
+		"cli.command.labels.extract.summary": {
+			"comment": "Extract report text",
+			"en": "Extract eligible report text for translation",
+			"zh-Hans": "提取可翻译的报表文本",
+			"ja": "翻訳対象のレポートテキストを抽出",
+			"pt-BR": "Extrair texto elegível do relatório para tradução",
+			"de": "Übersetzbaren Berichtstext extrahieren",
+			"es": "Extraer el texto traducible del informe"
+		},
+		"cli.command.labels.check.summary": {
+			"comment": "Check a label catalog",
+			"en": "Check a label catalog against its document",
+			"zh-Hans": "根据文档检查标签目录",
+			"ja": "ドキュメントに対してラベルカタログを検査",
+			"pt-BR": "Verificar um catálogo de rótulos em relação ao documento",
+			"de": "Labelkatalog gegen sein Dokument prüfen",
+			"es": "Comprobar un catálogo de etiquetas con su documento"
+		},
+		"cli.command.sources.capture.summary": {
+			"comment": "Capture a catalog snapshot",
+			"en": "Capture a versioned catalog snapshot",
+			"zh-Hans": "捕获带版本的目录快照",
+			"ja": "バージョン付きカタログスナップショットを取得",
+			"pt-BR": "Capturar um instantâneo versionado do catálogo",
+			"de": "Versionierten Katalog-Snapshot erfassen",
+			"es": "Capturar una instantánea versionada del catálogo"
+		},
+		"cli.command.sources.compare.summary": {
+			"comment": "Generate a change plan",
+			"en": "Generate a reviewable source change plan",
+			"zh-Hans": "生成可审核的源更改计划",
+			"ja": "レビュー可能なソース変更計画を生成",
+			"pt-BR": "Gerar um plano de alteração de fonte revisável",
+			"de": "Prüfbaren Quellenänderungsplan erzeugen",
+			"es": "Generar un plan de cambio de origen revisable"
+		},
+		"cli.command.sources.check.summary": {
+			"comment": "Validate a change plan",
+			"en": "Validate a source change plan offline",
+			"zh-Hans": "离线验证源更改计划",
+			"ja": "ソース変更計画をオフラインで検証",
+			"pt-BR": "Validar um plano de alteração de fonte offline",
+			"de": "Quellenänderungsplan offline prüfen",
+			"es": "Validar un plan de cambio de origen sin conexión"
+		},
+		"cli.command.sources.apply.summary": {
+			"comment": "Apply a reviewed migration",
+			"en": "Apply a reviewed source migration to a new report",
+			"zh-Hans": "将已审核迁移应用到新报表",
+			"ja": "レビュー済み移行を新しいレポートに適用",
+			"pt-BR": "Aplicar uma migração revisada a um novo relatório",
+			"de": "Geprüfte Migration auf einen neuen Bericht anwenden",
+			"es": "Aplicar una migración revisada a un informe nuevo"
+		},
+		"cli.command.diff.summary": {
+			"comment": "Compare documents semantically",
+			"en": "Compare two documents semantically",
+			"zh-Hans": "语义比较两个文档",
+			"ja": "2 つのドキュメントを意味的に比較",
+			"pt-BR": "Comparar dois documentos semanticamente",
+			"de": "Zwei Dokumente semantisch vergleichen",
+			"es": "Comparar dos documentos semánticamente"
+		},
+		"cli.command.compose.init.summary": {
+			"comment": "Generate a manifest",
+			"en": "Generate a composition manifest with candidate keys",
+			"zh-Hans": "生成包含候选键的合成清单",
+			"ja": "候補キーを含む合成マニフェストを生成",
+			"pt-BR": "Gerar um manifesto de composição com chaves candidatas",
+			"de": "Kompositionsmanifest mit Kandidatenschlüsseln erzeugen",
+			"es": "Generar un manifiesto de composición con claves candidatas"
+		},
+		"cli.command.compose.check.summary": {
+			"comment": "Validate a manifest",
+			"en": "Validate imports, joins and outputs",
+			"zh-Hans": "验证导入、连接和输出",
+			"ja": "インポート、結合、出力を検証",
+			"pt-BR": "Validar importações, junções e saídas",
+			"de": "Importe, Verknüpfungen und Ausgaben prüfen",
+			"es": "Validar importaciones, uniones y salidas"
+		},
+		"cli.command.compose.build.summary": {
+			"comment": "Build a composition",
+			"en": "Import and join saved documents offline",
+			"zh-Hans": "离线导入并连接已保存文档",
+			"ja": "保存済みドキュメントをオフラインでインポートして結合",
+			"pt-BR": "Importar e unir documentos salvos offline",
+			"de": "Gespeicherte Dokumente offline importieren und verknüpfen",
+			"es": "Importar y unir documentos guardados sin conexión"
+		},
+		"cli.command.layout.preview.summary": {
+			"comment": "Preview synthetic rows",
+			"en": "Render synthetic rows to a marked HTML preview",
+			"zh-Hans": "将合成行渲染为带标记的 HTML 预览",
+			"ja": "合成行をマーク付き HTML プレビューに描画",
+			"pt-BR": "Renderizar linhas sintéticas em uma prévia HTML marcada",
+			"de": "Synthetische Zeilen als markierte HTML-Vorschau darstellen",
+			"es": "Representar filas sintéticas en una vista previa HTML marcada"
+		},
+		"cli.command.layout.kinds.summary": {
+			"comment": "List element kinds",
+			"en": "List element kinds and authoring capabilities",
+			"zh-Hans": "列出元素类型和编辑能力",
+			"ja": "要素の種類と編集機能を一覧表示",
+			"pt-BR": "Listar tipos de elemento e recursos de edição",
+			"de": "Elementarten und Bearbeitungsfunktionen auflisten",
+			"es": "Listar tipos de elemento y capacidades de edición"
+		},
+		"cli.option.driver": {
+			"comment": "Driver token",
+			"en": "Driver token",
+			"zh-Hans": "驱动令牌",
+			"ja": "ドライバートークン",
+			"pt-BR": "Token do driver",
+			"de": "Treibertoken",
+			"es": "Token de controlador"
+		},
+		"cli.option.empty": {
+			"comment": "Create an empty document",
+			"en": "Create an empty document",
+			"zh-Hans": "创建空文档",
+			"ja": "空のドキュメントを作成",
+			"pt-BR": "Criar um documento vazio",
+			"de": "Leeres Dokument erstellen",
+			"es": "Crear un documento vacío"
+		},
+		"cli.option.exitCode": {
+			"comment": "Exit 10 when the scope differs",
+			"en": "Exit 10 when the scope differs",
+			"zh-Hans": "范围不同时以 10 退出",
+			"ja": "スコープが異なる場合は 10 で終了",
+			"pt-BR": "Sair com 10 quando o escopo diferir",
+			"de": "Bei abweichendem Bereich mit 10 beenden",
+			"es": "Salir con 10 cuando el ámbito difiera"
+		},
+		"cli.option.file": {
+			"comment": "A SQLite file",
+			"en": "A SQLite file",
+			"zh-Hans": "SQLite 文件",
+			"ja": "SQLite ファイル",
+			"pt-BR": "Um arquivo SQLite",
+			"de": "Eine SQLite-Datei",
+			"es": "Un archivo SQLite"
+		},
+		"cli.option.fixture": {
+			"comment": "A synthetic rows file",
+			"en": "A typed synthetic rows JSON file",
+			"zh-Hans": "带类型的合成行 JSON 文件",
+			"ja": "型付き合成行 JSON ファイル",
+			"pt-BR": "Um arquivo JSON de linhas sintéticas tipadas",
+			"de": "Eine typisierte JSON-Datei synthetischer Zeilen",
+			"es": "Un archivo JSON de filas sintéticas tipadas"
+		},
+		"cli.option.ifMatch": {
+			"comment": "Expected input digest",
+			"en": "Expected SHA-256 of the input bytes",
+			"zh-Hans": "输入字节的预期 SHA-256",
+			"ja": "入力バイトの期待 SHA-256",
+			"pt-BR": "SHA-256 esperado dos bytes de entrada",
+			"de": "Erwarteter SHA-256 der Eingabebytes",
+			"es": "SHA-256 esperado de los bytes de entrada"
+		},
+		"cli.option.input": {
+			"comment": "An imported report",
+			"en": "NAME=DOC for one imported report",
+			"zh-Hans": "一个导入报表的 NAME=DOC",
+			"ja": "インポートするレポートの NAME=DOC",
+			"pt-BR": "NAME=DOC para um relatório importado",
+			"de": "NAME=DOC für einen importierten Bericht",
+			"es": "NAME=DOC para un informe importado"
+		},
+		"cli.option.kind": {
+			"comment": "An element kind",
+			"en": "Describe one element kind",
+			"zh-Hans": "描述一种元素类型",
+			"ja": "1 つの要素の種類を説明",
+			"pt-BR": "Descrever um tipo de elemento",
+			"de": "Eine Elementart beschreiben",
+			"es": "Describir un tipo de elemento"
+		},
+		"cli.option.labels": {
+			"comment": "A label catalog",
+			"en": "A checked label catalog",
+			"zh-Hans": "已检查的标签目录",
+			"ja": "検査済みラベルカタログ",
+			"pt-BR": "Um catálogo de rótulos verificado",
+			"de": "Ein geprüfter Labelkatalog",
+			"es": "Un catálogo de etiquetas comprobado"
+		},
+		"cli.option.reportLocale": {
+			"comment": "The report language",
+			"en": "The report language tag",
+			"zh-Hans": "报表语言标签",
+			"ja": "レポート言語タグ",
+			"pt-BR": "A tag de idioma do relatório",
+			"de": "Das Sprach-Tag des Berichts",
+			"es": "La etiqueta de idioma del informe"
+		},
+		"cli.option.rows": {
+			"comment": "A preview row cap",
+			"en": "A preview row cap",
+			"zh-Hans": "预览行数上限",
+			"ja": "プレビュー行数の上限",
+			"pt-BR": "Um limite de linhas de prévia",
+			"de": "Ein Vorschauzeilenlimit",
+			"es": "Un límite de filas de vista previa"
+		},
+		"cli.option.scope": {
+			"comment": "A comparison scope",
+			"en": "all, query, layout or sources",
+			"zh-Hans": "all、query、layout 或 sources",
+			"ja": "all、query、layout、sources",
+			"pt-BR": "all, query, layout ou sources",
+			"de": "all, query, layout oder sources",
+			"es": "all, query, layout o sources"
+		},
+		"cli.option.server": {
+			"comment": "A SQL Server instance",
+			"en": "The SQL Server instance",
+			"zh-Hans": "SQL Server 实例",
+			"ja": "SQL Server インスタンス",
+			"pt-BR": "A instância do SQL Server",
+			"de": "Die SQL-Server-Instanz",
+			"es": "La instancia de SQL Server"
+		},
+		"cli.option.strict": {
+			"comment": "Strict label checking",
+			"en": "Treat missing translations as errors",
+			"zh-Hans": "将缺失翻译视为错误",
+			"ja": "翻訳の欠落をエラーとして扱う",
+			"pt-BR": "Tratar traduções ausentes como erros",
+			"de": "Fehlende Übersetzungen als Fehler behandeln",
+			"es": "Tratar las traducciones ausentes como errores"
+		},
+		"cli.option.style": {
+			"comment": "A layout style",
+			"en": "table",
+			"zh-Hans": "table",
+			"ja": "table",
+			"pt-BR": "table",
+			"de": "table",
+			"es": "table"
+		},
+		"cli.option.target": {
+			"comment": "A destination source",
+			"en": "The destination bindings source name",
+			"zh-Hans": "目标绑定源名称",
+			"ja": "移行先バインディングのソース名",
+			"pt-BR": "O nome da fonte de destino nos bindings",
+			"de": "Der Zielquellenname in den Bindings",
+			"es": "El nombre del origen de destino en los bindings"
+		},
+		"cli.option.timeZone": {
+			"comment": "A presentation zone",
+			"en": "The presentation time zone",
+			"zh-Hans": "显示时区",
+			"ja": "表示タイムゾーン",
+			"pt-BR": "O fuso horário de apresentação",
+			"de": "Die Darstellungszeitzone",
+			"es": "La zona horaria de presentación"
 		}
 	}
 }

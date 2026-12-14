@@ -413,12 +413,22 @@ método desconhecido, um parâmetro ausente e uma exceção inesperada da engine
 | `remove-group` | `handle`, `group` | o `query-model` completo |
 | `validate-sql` | `handle`, `sql` | `tables`, `links`, `predicates`, `groups` (as contagens do plano) |
 | `apply-sql` | `handle`, `sql` | `tables`, `links`, `predicates`, `groups` |
-| `refresh` | `handle`, `rows`/`credentials`/`sourceCredentials` opcionais e `transport`/`serverName`/`trust`/`ca` | `rowCount`, `elapsed`, `published` |
-| `export` | `handle`, `format`, `path`/`deterministic` opcionais | `format` + `data` (os bytes do exportador) ou `path` + `bytes` |
+| `refresh` | `handle`, `rows`/`credentials`/`sourceCredentials` opcionais e `transport`/`serverName`/`trust`/`ca` | `rowCount`, `elapsed`, `published`, `generation` (o resultado que o refresh mantém) |
+| `node-result` | `handle`, `query` opcional, `summary` opcional | `query`, `name`, `rowCount`, `columns`, `rows`, `generation`, `publishedAt` (`summary: true` omite `rows`) |
+| `export` | `handle`, `format`, `path`/`query`/`deterministic`/`generation` opcionais | `format` + `data` (os bytes do exportador) ou `path` + `bytes`, mais `generation`/`publishedAt` |
 | `write` | `handle`, `out`, `reproducible` opcionais | `path`, `bytes` — serializa o documento ativo |
+| `document-info` | `handle` | `composed`, `rootQuery`, `queries`, `dirty`, `sessionResult`, `resultStale`, `recovery` |
+| `recovery-list` | `path` opcional | `sessions` — `session`, `name`, `untitled`, `sourcePath`, `revision`, `sequence`, `dirty`, `updatedAt`, `bytes`, `checkpoint`, `live` |
+| `recovery-checkpoint` | `handle` | `session`, `revision`, `sequence`, `bytes`, `checkpoint`; ou `unchanged: true` |
+| `recovery-recover` | `session` | `session`, `name`, `sourcePath`, `checkpoint`, `revision`, `bytes` |
+| `recovery-discard` | `session`, `handle` opcional | `discarded`, `session` |
+| `recovery-adopt` | `handle`, `session` | `session` (a nova sessão de trabalho), `recoveredFrom`, `sourcePath`, `checkpoint`, `revision`, `sequence`, `dirty` |
+| `recovery-close` | `handle` (alias de `recovery-discard`) | `discarded`, `session` |
 | `shutdown` | — | `{}`, depois o processo sai com 0 |
 
 Uma atualização nunca salva a definição de trabalho. Uma sessão com edições não salvas, uma atualização limitada com `rows`, ou uma aberta com uma substituição de endpoint ou de transporte somente da sessão, prepara suas linhas em um cache de sessão privado e relata `published: false`; a geração do documento salvo fica intacta. Um limite de `rows` se aplica somente àquela atualização. Só uma definição limpa, sem substituição, publica. `write` é a gravação explícita: ele recusa sobrescrever um arquivo que outro processo alterou no disco, relata uma gravação inalterada sem regravar o arquivo, e move a sessão para o novo arquivo em Save As. Os campos de transporte opcionais nomeiam uma política para esta sessão; sem um, o padrão documentado do driver (prefer) se aplica.
+
+**Sessões de trabalho e recuperação.** O `document-info` relata o estado de trabalho que o shell WPF renderiza: `dirty` (alterações de armazenamento não salvas), `sessionResult` (as linhas disponíveis vieram de uma prévia, não de uma publicação), `resultStale` (o resultado disponível é anterior à definição atual) e `recovery` (`session`, `revision`, `sequence`, `recoveredFrom`, `checkpoint`, `bytes` e `error` quando um checkpoint falhou). Uma sessão de recuperação é armazenamento de aplicativo durável pertencente à sessão de edição, nunca ao documento salvo: `recovery-list` retorna apenas checkpoints completos, com `live` verdadeiro para o lease recente de outro processo ou para a sessão deste processo; `recovery-checkpoint` grava um checkpoint atômico completo e deixa o arquivo salvo intacto; `recovery-recover` resolve uma sessão em um caminho de checkpoint legível; `recovery-adopt` cria uma sessão de trabalho distinta semeada do checkpoint aberto, a relata como `session` e a origem como `recoveredFrom`, e marca a definição de trabalho da engine como não salva, para que a consulta periódica não a reporte limpa. A sessão de origem é mantida até que o checkpoint de trabalho semeado seja durável. `recovery-discard` e seu alias `recovery-close` removem o diretório da sessão; descarte e requisição são serializados, e uma sessão descartada não pode ser adotada. `recovery-discard` recusa uma sessão desconhecida. Um salvamento aposenta a sessão de trabalho que ele substitui e inicia uma sessão limpa no novo arquivo. `MAD_RECOVERY_DIR` isola o armazenamento para testes e incorporadores.
 
 Os métodos de conexão (`create`, `test-connection`, `connection`, `apply-connection`)
 recebem um token `driver` — `sqlite3` | `mysql` | `sqlserver` | `postgres` — e
@@ -644,8 +654,8 @@ de pixels:
    páginas), depois exporte HTML Page, HTML Flow, CSV, JSON Data, JSON Full Report e
    Plain Text pelo próprio caminho do Viewer. A contagem de bytes e o SHA-256 de cada arquivo
    são verificados contra os pins Mac/Linux em `Linux/README.md` (`html`
-   `285541ed…`, `html-flow` `0565204a…`, `csv` `773f6215…`, `json` `569c6ee2…`,
-   `json-report` `9d01d0da…`, `text` `7dcee96c…`).
+   `02162afe…`, `html-flow` `6fb696dc…`, `csv` `773f6215…`, `json` `569c6ee2…`,
+   `json-report` `7f00e0f2…`, `text` `7dcee96c…`).
 2. **Um novo documento.** Crie um `.mad` a partir de `chinook.sqlite3`, aplique a
    instrução SQL do Mac (`SELECT Customer.FirstName, Customer.LastName, Customer.City
    FROM Customer WHERE Customer.Country = 'United Kingdom';`), adicione um rótulo

@@ -160,6 +160,52 @@ static void MADApplyDocumentTransport(id<MADDocumentDataProtocol> document,
 	transport.transportCAContentSha256 = configuration[@"caSha256"];
 }
 
+
+/// A report may not silently turn a non-finite source value into NULL or a
+/// numeric string.  Scan the staged table before publication; the first such
+/// value fails the whole refresh with E_UNREPRESENTABLE.
+static BOOL MADRefreshTableHasNonFiniteValue(MADDataTable *table, NSString **detail) {
+	NSUInteger rows = [table numberOfRows];
+	if (rows == 0) return NO;
+	for (NSUInteger r = 0; r < rows; r++) {
+		for (NSUInteger index = 0; index < table.columnKeys.count; index++) {
+			NSString *physicalKey = table.columnKeys[index];
+			MADDataColumn *column = table.columns[physicalKey];
+			if (column == nil) continue;
+			switch (column.type) {
+				case MADDataTypeFloat:
+				case MADDataTypeDouble:
+				case MADDataTypeNumber:
+				case MADDataTypeDecimal:
+					break;
+				default:
+					continue;
+			}
+			id value = [table objectAtRow: r column: index];
+			BOOL bad = NO;
+			NSString *shown = nil;
+			if ([value isKindOfClass: [NSNumber class]]) {
+				double number = [(NSNumber *)value doubleValue];
+				if (!isfinite(number)) { bad = YES; shown = [(NSNumber *)value stringValue]; }
+			} else if ([value isKindOfClass: [NSString class]]) {
+				NSString *lower = [(NSString *)value lowercaseString];
+				bad = [lower isEqualToString: @"nan"] || [lower isEqualToString: @"inf"] ||
+					[lower isEqualToString: @"-inf"] || [lower isEqualToString: @"infinity"] ||
+					[lower isEqualToString: @"-infinity"];
+				shown = value;
+			}
+			if (bad) {
+				if (detail != NULL) {
+					*detail = [NSString stringWithFormat: @"the %@ column '%@' returned '%@'",
+							   column.identifier ?: @"numeric", column.caption ?: column.identifier ?: @"", shown ?: @""];
+				}
+				return YES;
+			}
+		}
+	}
+	return NO;
+}
+
 @implementation MADOperationRefresh
 
 + (BOOL)documentUsesComposedRefresh:(id <MADDocumentDataProtocol>)document {
@@ -295,6 +341,19 @@ static void MADApplyDocumentTransport(id<MADDocumentDataProtocol> document,
 		}
 		[document discardPendingResult];
 		[self finishWithError:error];
+		return;
+	}
+
+	NSString *nonFiniteDetail = nil;
+	if (MADRefreshTableHasNonFiniteValue((MADDataTable *)resultTable, &nonFiniteDetail)) {
+		[document discardPendingResult];
+		[self finishWithError: [NSError errorWithDomain: MADOperationRefreshErrorDomain
+												   code: errExecute
+											   userInfo: @{
+			NSLocalizedDescriptionKey: NSLocalizedString(@"The report contains a non-finite number.", @"Non-finite refresh value."),
+			NSLocalizedFailureReasonErrorKey: [NSString stringWithFormat:
+				NSLocalizedString(@"%@; a report cannot represent NaN or infinity.", @"Non-finite value detail."), nonFiniteDetail ?: @""],
+			@"code": @"E_UNREPRESENTABLE" }]];
 		return;
 	}
 
@@ -743,6 +802,18 @@ static void MADApplyDocumentTransport(id<MADDocumentDataProtocol> document,
 		return nil;
 	}
 
+	NSString *nonFiniteDetail = nil;
+	if (MADRefreshTableHasNonFiniteValue((MADDataTable *)table, &nonFiniteDetail)) {
+		[table closeConnections];
+		[self finishWithError: [NSError errorWithDomain: MADOperationRefreshErrorDomain
+												   code: errExecute
+											   userInfo: @{
+			NSLocalizedDescriptionKey: NSLocalizedString(@"The source contains a non-finite number.", @"Non-finite composed source value."),
+			NSLocalizedFailureReasonErrorKey: [NSString stringWithFormat:
+				NSLocalizedString(@"%@; a report cannot represent NaN or infinity.", @"Non-finite value detail."), nonFiniteDetail ?: @""],
+			@"code": @"E_UNREPRESENTABLE" }]];
+		return nil;
+	}
 	NSURL *columnMap = [cacheDirectory URLByAppendingPathComponent: [identifier stringByAppendingPathExtension: @"mdcache"]];
 	[table cacheWithUrl: columnMap error: NULL];
 	return [[MADDataResult alloc] initWithIdentifier: identifier
@@ -828,6 +899,17 @@ static void MADApplyDocumentTransport(id<MADDocumentDataProtocol> document,
 	if (!success) {
 		[self finishWithError: executeError ?: [NSError errorWithDomain: MADOperationRefreshErrorDomain code: errExecute userInfo: @{
 			NSLocalizedDescriptionKey: NSLocalizedString(@"The composition join failed.", @"Composition join failure.") }]];
+		return NO;
+	}
+	NSString *nonFiniteDetail = nil;
+	if (MADRefreshTableHasNonFiniteValue((MADDataTable *)intoTable, &nonFiniteDetail)) {
+		[self finishWithError: [NSError errorWithDomain: MADOperationRefreshErrorDomain
+												   code: errExecute
+											   userInfo: @{
+			NSLocalizedDescriptionKey: NSLocalizedString(@"The composed result contains a non-finite number.", @"Non-finite composed result."),
+			NSLocalizedFailureReasonErrorKey: [NSString stringWithFormat:
+				NSLocalizedString(@"%@; a report cannot represent NaN or infinity.", @"Non-finite value detail."), nonFiniteDetail ?: @""],
+			@"code": @"E_UNREPRESENTABLE" }]];
 		return NO;
 	}
 	return YES;

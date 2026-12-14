@@ -41,6 +41,7 @@
 #import <MAD/MADDocumentDataProtocol.h>
 #import <MAD/MADDocumentRenderProtocol.h>
 #import <MAD/MADHeadlessDocument.h>
+#import <MAD/MADDocumentRecoveryStore.h>
 #import <MAD/MADQLError.h>
 #import <MAD/MADOperationRefresh.h>
 #import <MAD/MADQueryFull.h>
@@ -57,6 +58,11 @@
 #import <MAD/RptqDatabaseSchemaField.h>
 
 #import <MADFoundation/MADCredential.h>
+
+#include <errno.h>
+#include <math.h>
+#include <stdio.h>
+#include <string.h>
 #import <MADFoundation/MADDataType.h>
 
 #import <MAD/MADDatabase+Constructor.h>
@@ -117,6 +123,7 @@
 #if defined(_WIN32)
 #include <io.h>
 #include <fcntl.h>
+#include <windows.h>
 #endif
 
 static NSString * const MADCLIServeMethodOpen		= @"open";
@@ -165,6 +172,12 @@ static NSString * const MADCLIServeMethodImportChild	= @"import-child";
 static NSString * const MADCLIServeMethodConvert		= @"convert";
 static NSString * const MADCLIServeMethodSetRootOutputs	= @"set-root-outputs";
 static NSString * const MADCLIServeMethodCreateEmpty	= @"create-empty";
+static NSString * const MADCLIServeMethodRecoveryList		= @"recovery-list";
+static NSString * const MADCLIServeMethodRecoveryCheckpoint	= @"recovery-checkpoint";
+static NSString * const MADCLIServeMethodRecoveryDiscard	= @"recovery-discard";
+static NSString * const MADCLIServeMethodRecoveryClose		= @"recovery-close";
+static NSString * const MADCLIServeMethodRecoveryRecover	= @"recovery-recover";
+static NSString * const MADCLIServeMethodRecoveryAdopt		= @"recovery-adopt";
 
 #pragma mark - Session state
 
@@ -189,17 +202,74 @@ static NSString * const MADCLIServeMethodCreateEmpty	= @"create-empty";
 /// The saved archive's fingerprint when those rows were computed.  A published
 /// result is stale when the file on disk no longer has this fingerprint.
 @property (nonatomic, copy, nullable) NSString *definitionDigestAtRefresh;
+@property (nonatomic) NSUInteger definitionRevisionAtRefresh;
+@property (nonatomic) NSUInteger queryRevisionAtRefresh;
+@property (nonatomic) BOOL hasDefinitionRevisionAtRefresh;
 @property (nonatomic) BOOL sessionResultStale;
+/// The preview was computed from a complete execution of the working
+/// definition alone: no row cap, endpoint override or transport override.
+/// Only such a preview may be promoted after an explicit save.
+@property (nonatomic) BOOL sessionResultPromotable;
+/// A relative SQLite source resolves against the document's directory, so a
+/// Save As to another directory cannot prove the preview's effective endpoint.
+@property (nonatomic) BOOL sessionResultUsesRelativeSQLite;
 /// An explicit transport policy for this session, when the client supplied one.
 /// nil leaves the driver's documented default (prefer) in place.
 @property (nonatomic, copy, nullable) NSDictionary<NSString *, id> *transportConfiguration;
 /// The session-only endpoint override installed at open, when there is one.
 /// It follows the session across an explicit Save As.
 @property (nonatomic, strong, nullable) MADDatabaseConnection *sessionConnection;
+/// The durable recovery session for this handle.  A checkpoint is the working
+/// store archived to the recovery directory; it is never the saved document.
+@property (nonatomic, strong, nullable) MADRecoverySession *recoverySession;
+@property (nonatomic, strong) MADDocumentRecoveryStore *recoveryStore;
+@property (nonatomic, copy, nullable) NSString *recoveryError;
+/// The session the current working session was recovered from, so a repeated
+/// recovery-adopt is idempotent rather than creating a second working session.
+@property (nonatomic, copy, nullable) NSString *recoveredFromSessionID;
+/// The local revision covered by the last successful checkpoint.  It is
+/// process-local on purpose: a recovered context's changeRevision is not
+/// comparable with the previous process's counter.
+@property (nonatomic) NSUInteger recoveryCheckpointRevision;
 @end
 
 @implementation MADCLIServeDocument
 @end
+
+static void MADCLIServeBeginRecovery(MADCLIServeDocument *entry) {
+	if (entry.recoveryStore == nil) entry.recoveryStore = [MADDocumentRecoveryStore defaultStore];
+	NSError *error = nil;
+	NSString *name = entry.sourceURL.lastPathComponent.stringByDeletingPathExtension ?: @"Untitled";
+	entry.recoverySession = [entry.recoveryStore beginSessionForDocumentURL: entry.sourceURL
+																	 name: name
+															   baseDigest: entry.sourceDigest
+																	error: &error];
+	entry.recoveryError = error.localizedDescription;
+	entry.recoveryCheckpointRevision = entry.document.document.storeContext.changeRevision;
+	entry.recoveredFromSessionID = nil;
+}
+
+static void MADCLIServeRestartRecovery(MADCLIServeDocument *entry) {
+	if (entry.recoverySession != nil && entry.recoveryStore != nil) {
+		[entry.recoveryStore discardSession: entry.recoverySession error: NULL];
+	}
+	entry.recoverySession = nil;
+	entry.recoveryError = nil;
+	entry.recoveredFromSessionID = nil;
+	entry.recoveryCheckpointRevision = 0;
+}
+
+static NSDictionary *MADCLIServeRecoveryInfo(MADCLIServeDocument *entry) {
+	NSMutableDictionary *info = [NSMutableDictionary dictionary];
+	info[@"session"] = entry.recoverySession.sessionID ?: [NSNull null];
+	info[@"revision"] = @(entry.recoverySession.revision);
+	info[@"sequence"] = @(entry.recoverySession.sequence);
+	info[@"checkpoint"] = entry.recoverySession.checkpointURL.path ?: [NSNull null];
+	info[@"bytes"] = @(entry.recoverySession.byteCount);
+	if (entry.recoveredFromSessionID.length > 0) info[@"recoveredFrom"] = entry.recoveredFromSessionID;
+	if (entry.recoveryError.length > 0) info[@"error"] = entry.recoveryError;
+	return info;
+}
 
 #pragma mark - Line and JSON plumbing
 
@@ -569,6 +639,51 @@ static NSDictionary<NSString *, id> *MADCLIServeTransportFromParams(NSDictionary
 	return configuration;
 }
 
+static NSInteger MADCLIServeTransportRank(NSString *mode) {
+	NSString *value = mode.lowercaseString;
+	if ([value isEqualToString: @"verify-full"]) return 5;
+	if ([value isEqualToString: @"verify-ca"]) return 4;
+	if ([value isEqualToString: @"require"]) return 3;
+	if ([value isEqualToString: @"prefer"]) return 2;
+	if ([value isEqualToString: @"allow"]) return 1;
+	if ([value isEqualToString: @"disable"] || [value isEqualToString: @"plaintext"]) return 0;
+	return -1;
+}
+
+/// A refresh request may strengthen the session's trusted transport policy but
+/// may not weaken it or substitute different trust material.  The session
+/// policy is the one the client accepted after verifying the endpoint; a later
+/// request is untrusted input relative to it.
+static BOOL MADCLIServeTransportRequestMeetsTrustedPolicy(NSDictionary<NSString *, id> *request,
+														  NSDictionary<NSString *, id> *trusted,
+														  NSError **error) {
+	NSString *trustedMode = [trusted[@"mode"] isKindOfClass: [NSString class]] ? trusted[@"mode"] : @"verify-full";
+	NSString *requestMode = [request[@"mode"] isKindOfClass: [NSString class]] ? request[@"mode"] : @"verify-full";
+	if (MADCLIServeTransportRank(requestMode) < MADCLIServeTransportRank(trustedMode)) {
+		if (error) *error = MADQLErrorMake(MADQLErrorInput, @"E_DENIED",
+			@"The refresh transport is weaker than the session's trusted transport policy.",
+			@"bind", nil, nil);
+		return NO;
+	}
+	NSString *trustedName = [trusted[@"serverName"] isKindOfClass: [NSString class]] ? trusted[@"serverName"] : nil;
+	NSString *requestName = [request[@"serverName"] isKindOfClass: [NSString class]] ? request[@"serverName"] : nil;
+	if (trustedName.length > 0 && ![requestName isEqualToString: trustedName]) {
+		if (error) *error = MADQLErrorMake(MADQLErrorInput, @"E_DENIED",
+			@"The refresh transport changes the server name the session trusted.",
+			@"bind", nil, nil);
+		return NO;
+	}
+	NSString *trustedCA = [trusted[@"caSha256"] isKindOfClass: [NSString class]] ? trusted[@"caSha256"] : nil;
+	NSString *requestCA = [request[@"caSha256"] isKindOfClass: [NSString class]] ? request[@"caSha256"] : nil;
+	if (trustedCA.length > 0 && ![requestCA isEqualToString: trustedCA]) {
+		if (error) *error = MADQLErrorMake(MADQLErrorInput, @"E_DENIED",
+			@"The refresh transport changes the certificate authority the session trusted.",
+			@"bind", nil, nil);
+		return NO;
+	}
+	return YES;
+}
+
 /// Installs the request's transport policy on every source this document can
 /// reach.  A policy is a security guarantee: a document that cannot enforce one
 /// on a network source is refused rather than connected with a weaker default.
@@ -720,6 +835,12 @@ static void MADCLIServeOpen(NSDictionary *params, NSMutableDictionary <NSNumber 
 	entry.document = cliDocument;
 	entry.sourceURL = url;
 	entry.sourceDigest = MADCLIDocumentFingerprint(url, NULL);
+	entry.definitionDigestAtRefresh = entry.sourceDigest;
+	if (cliDocument.document.storeContext != nil) {
+		entry.definitionRevisionAtRefresh = cliDocument.document.storeContext.changeRevision;
+		entry.queryRevisionAtRefresh = cliDocument.document.storeContext.queryChangeRevision;
+		entry.hasDefinitionRevisionAtRefresh = YES;
+	}
 	entry.transportConfiguration = transportConfiguration;
 	if ([cliDocument.document conformsToProtocol: @protocol(MADDocumentSessionConnectionConfiguration)]) {
 		entry.sessionConnection = [(id <MADDocumentSessionConnectionConfiguration>)cliDocument.document
@@ -1039,8 +1160,29 @@ static void MADCLIServeRefresh(NSDictionary *params, NSMutableDictionary <NSNumb
 	// rather than silently continuing to truncate.
 	BOOL rowsPreview = NO;
 	NSUInteger rowsLimit = 0;
-	if ([params[@"rows"] isKindOfClass: [NSNumber class]]) {
-		NSInteger rows = [params[@"rows"] integerValue];
+	id rawRows = params[@"rows"];
+	if (rawRows != nil) {
+		BOOL malformedRows = ![rawRows isKindOfClass: [NSNumber class]];
+		if (!malformedRows) {
+			NSNumber *number = (NSNumber *)rawRows;
+			if (MADNumberIsBoolean(number)) {
+				malformedRows = YES;
+			} else {
+				double value = number.doubleValue;
+				if (!isfinite(value) || value < 1.0 || value != floor(value) ||
+					value > 9007199254740991.0) {
+					malformedRows = YES;
+				} else if (number.longLongValue <= 0 || (double)number.longLongValue != value) {
+					malformedRows = YES;
+				}
+			}
+		}
+		if (malformedRows) {
+			MADCLIServeWriteError(requestID, MADCLIExitUsage,
+				@"rows must be a positive integer.");
+			return;
+		}
+		NSInteger rows = [(NSNumber *)rawRows longLongValue];
 		if (rows > 0) {
 			RptqDocument *model = document.activeDocumentModel;
 			if (model.rootQuery != nil) {
@@ -1069,12 +1211,20 @@ static void MADCLIServeRefresh(NSDictionary *params, NSMutableDictionary <NSNumb
 		return;
 	}
 
-	NSDictionary<NSString *, id> *transportConfiguration = MADCLIServeTransportFromParams(params, &error);
+	NSDictionary<NSString *, id> *requestedTransport = MADCLIServeTransportFromParams(params, &error);
 	if (error != nil) {
 		MADCLIServeWriteError(requestID, MADCLIExitUsage, MADCLIDescriptionForError(error));
 		return;
 	}
-	if (transportConfiguration == nil) transportConfiguration = entry.transportConfiguration;
+	// The session's policy was accepted when the client verified the endpoint.
+	// A later request may repeat it or strengthen it; it may never weaken the
+	// mode or replace the server name or CA content the session trusted.
+	if (requestedTransport != nil && entry.transportConfiguration != nil &&
+		!MADCLIServeTransportRequestMeetsTrustedPolicy(requestedTransport, entry.transportConfiguration, &error)) {
+		MADCLIServeWriteError(requestID, MADCLIExitQueryFailed, MADCLIDescriptionForError(error));
+		return;
+	}
+	NSDictionary<NSString *, id> *transportConfiguration = requestedTransport ?: entry.transportConfiguration;
 	if (!MADCLIServeApplyTransport(document, transportConfiguration, &error)) {
 		MADCLIServeWriteError(requestID, MADCLIExitUsage, MADCLIDescriptionForError(error));
 		return;
@@ -1084,13 +1234,11 @@ static void MADCLIServeRefresh(NSDictionary *params, NSMutableDictionary <NSNumb
 	// changes, a row cap, or a session-only endpoint or transport override is
 	// previewed in a private cache and the saved document's publication is left
 	// exactly as it was.  Only a clean session with no override publishes.
-	BOOL sessionOnly = document.storeContext.hasChanges;
-	if ([document respondsToSelector: @selector(hasSessionConnectionOverrides)]) {
-		sessionOnly = sessionOnly ||
-			[(id <MADDocumentSessionConnectionConfiguration>)document hasSessionConnectionOverrides];
-	}
-	if (transportConfiguration != nil) sessionOnly = YES;
-	if (rowsPreview) sessionOnly = YES;
+	BOOL definitionDirty = document.storeContext.hasChanges;
+	BOOL endpointOverride = [document respondsToSelector: @selector(hasSessionConnectionOverrides)] &&
+		[(id <MADDocumentSessionConnectionConfiguration>)document hasSessionConnectionOverrides];
+	BOOL transportOverride = transportConfiguration != nil;
+	BOOL sessionOnly = definitionDirty || endpointOverride || transportOverride || rowsPreview;
 	if (sessionOnly && entry.sessionCacheURL == nil) {
 		NSError *cacheError = nil;
 		NSURL *cache = MADCLICreateSessionCache(document, &cacheError);
@@ -1129,13 +1277,23 @@ static void MADCLIServeRefresh(NSDictionary *params, NSMutableDictionary <NSNumb
 	}
 	NSTimeInterval elapsed = -[started timeIntervalSinceNow];
 	entry.definitionDigestAtRefresh = MADCLIDocumentFingerprint(entry.sourceURL, NULL);
+	entry.definitionRevisionAtRefresh = document.storeContext.changeRevision;
+	entry.queryRevisionAtRefresh = document.storeContext.queryChangeRevision;
+	entry.hasDefinitionRevisionAtRefresh = YES;
 	entry.sessionResultStale = NO;
+	// A complete preview of the working definition is the only preview safe to
+	// promote after a save.  A capped, endpoint-overridden or transport-
+	// overridden result remains a private session result by construction.
+	entry.sessionResultPromotable = sessionOnly && definitionDirty && !endpointOverride &&
+		!transportOverride && !rowsPreview && entry.sessionCacheURL != nil &&
+		MADCLIDocumentSupportsGenerationReceipts(document);
 
 	BOOL published = !sessionOnly && MADCLIDocumentSupportsGenerationReceipts(document);
 	MADCLIServeWriteResult(requestID, @{
 		@"rowCount": @(document.numberOfResults),
 		@"elapsed": @(elapsed),
 		@"published": published ? @YES : @NO,
+		@"generation": document.currentResult.identifier ?: [NSNull null],
 	});
 }
 
@@ -1169,8 +1327,15 @@ static BOOL MADCLIServeLoadPublicationIfNeeded(MADCLIServeDocument *entry,
 	} else {
 		[document resetCache];
 	}
-	// The rows just loaded are the saved definition's.
-	entry.definitionDigestAtRefresh = MADCLIDocumentFingerprint(entry.sourceURL, NULL);
+	// The rows just loaded are the saved definition's.  Keep the definition
+	// baseline captured when the session opened: an edit before the first load
+	// must not be adopted as the loaded rows' identity.
+	if (!entry.hasDefinitionRevisionAtRefresh) {
+		entry.definitionDigestAtRefresh = MADCLIDocumentFingerprint(entry.sourceURL, NULL);
+		entry.definitionRevisionAtRefresh = document.storeContext.changeRevision;
+		entry.queryRevisionAtRefresh = document.storeContext.queryChangeRevision;
+		entry.hasDefinitionRevisionAtRefresh = YES;
+	}
 	if (manifestOut != NULL) *manifestOut = manifest;
 	return YES;
 }
@@ -1181,11 +1346,23 @@ static BOOL MADCLIServeLoadPublicationIfNeeded(MADCLIServeDocument *entry,
 /// presented as the current definition's rows.
 static BOOL MADCLIServeResultIsCurrent(MADCLIServeDocument *entry, NSError **error) {
 	id <MADDocumentDataProtocol> document = entry.document.document;
-	BOOL hasRows = document.currentResult != nil || document.nodeResults.count > 0;
-	if (!hasRows) return YES;
-	if (entry.sessionCacheURL == nil && entry.definitionDigestAtRefresh.length > 0) {
+	if (entry.sessionResultStale) {
+		if (error) *error = MADQLErrorMake(MADQLErrorInput, @"E_STALE",
+			@"This result was invalidated by a later save or refresh; refresh it before reading or exporting.",
+			@"result", nil, nil);
+		return NO;
+	}
+	BOOL definitionChanged = entry.hasDefinitionRevisionAtRefresh &&
+		document.storeContext.queryChangeRevision != entry.queryRevisionAtRefresh;
+	if (definitionChanged) {
+		if (error) *error = MADQLErrorMake(MADQLErrorInput, @"E_STALE",
+			@"The query definition was edited after this result was computed; refresh it.",
+			@"result", nil, nil);
+		return NO;
+	}
+	if (entry.definitionDigestAtRefresh.length > 0) {
 		NSString *current = MADCLIDocumentFingerprint(entry.sourceURL, NULL);
-		if (current != nil && ![current isEqualToString: entry.definitionDigestAtRefresh]) {
+		if (current == nil || ![current isEqualToString: entry.definitionDigestAtRefresh]) {
 			if (error) *error = MADQLErrorMake(MADQLErrorInput, @"E_STALE",
 				@"The saved document changed after this result was computed; refresh it.",
 				@"result", nil, nil);
@@ -1221,14 +1398,19 @@ static void MADCLIServeNodeResult(NSDictionary *params, NSMutableDictionary <NSN
 
 	id <MADDocumentDataProtocol> document = entry.document.document;
 	NSError *error = nil;
-	NSDictionary *manifest = nil;
-	if (!MADCLIServeLoadPublicationIfNeeded(entry, &manifest, &error)) {
-		MADCLIServeWriteError(requestID, MADCLIExitQueryFailed, MADCLIDescriptionForError(error));
-		return;
-	}
 	RptqQuery *query = MADCLIServeResolveLayoutQuery(document, params, &error);
 	if (query == nil) {
 		MADCLIServeWriteError(requestID, MADCLIExitUsage, MADCLIDescriptionForError(error));
+		return;
+	}
+	NSError *currentError = nil;
+	if (!MADCLIServeResultIsCurrent(entry, &currentError)) {
+		MADCLIServeWriteError(requestID, MADCLIExitQueryFailed, MADCLIDescriptionForError(currentError));
+		return;
+	}
+	NSDictionary *manifest = nil;
+	if (!MADCLIServeLoadPublicationIfNeeded(entry, &manifest, &error)) {
+		MADCLIServeWriteError(requestID, MADCLIExitQueryFailed, MADCLIDescriptionForError(error));
 		return;
 	}
 	MADCLIServeInstallNodeGeneration(document, query, document.activeDocumentModel, manifest);
@@ -1254,41 +1436,125 @@ static void MADCLIServeNodeResult(NSDictionary *params, NSMutableDictionary <NSN
 	}
 
 	NSMutableArray <NSArray *> *rows = [NSMutableArray array];
-	for (NSDictionary <NSString *, id> *row in [source rowEnumerator]) {
-		NSMutableArray *values = [NSMutableArray arrayWithCapacity: source.columnKeys.count];
-		for (NSString *key in source.columnKeys) {
-			id value = row[key];
-			[values addObject: value != nil ? value : [NSNull null]];
+	BOOL summary = [params[@"summary"] isKindOfClass: [NSNumber class]] &&
+		[params[@"summary"] boolValue];
+	if (!summary) {
+		for (NSDictionary <NSString *, id> *row in [source rowEnumerator]) {
+			NSMutableArray *values = [NSMutableArray arrayWithCapacity: source.columnKeys.count];
+			for (NSString *key in source.columnKeys) {
+				id value = row[key];
+				[values addObject: value != nil ? value : [NSNull null]];
+			}
+			[rows addObject: values];
 		}
-		[rows addObject: values];
 	}
 
+	BOOL rootNode = query.rootOfDocument != nil || query == MADCLIServeReportQuery(document);
+	MADDataResult *resultForQuery = rootNode ? document.currentResult : document.nodeResults[@(query.identifier)];
+	// The publication time belongs only to a result the receipt names.  A fresh open
+	// already loaded the manifest; a session that refreshed has its result in memory,
+	// so read the receipt for metadata and match it to this node before reporting a
+	// publication time.  A preview or a competing generation reports none.
+	NSDictionary *publication = manifest;
+	if (publication == nil) {
+		NSDictionary *receipt = nil;
+		if (MADCLIReadReceipt(document, &receipt, NULL) == MADCLIReceiptStateValid) publication = receipt;
+	}
+	id publishedAt = [NSNull null];
+	if (resultForQuery.identifier.length > 0 && publication != nil) {
+		NSString *publishedGeneration = rootNode
+			? publication[@"generation"]
+			: publication[@"nodes"][@(query.identifier).stringValue][@"generation"];
+		if ([publishedGeneration isKindOfClass: [NSString class]] &&
+			[publishedGeneration isEqualToString: resultForQuery.identifier] &&
+			[publication[@"publishedAt"] isKindOfClass: [NSString class]]) {
+			publishedAt = publication[@"publishedAt"];
+		}
+	}
 	MADCLIServeWriteResult(requestID, @{
 		@"query": @(query.identifier),
 		@"name": query.name ?: @"",
 		@"rowCount": @(source.numberOfRows),
 		@"columns": columns,
 		@"rows": rows,
+		@"generation": resultForQuery.identifier ?: [NSNull null],
+		@"publishedAt": publishedAt,
 	});
+}
+
+/// Reads the optional reviewed generation.  An omitted key keeps ordinary export
+/// semantics; a supplied value must be a non-empty string.  JSON null, numbers,
+/// booleans, arrays and objects are refused rather than silently treated as an
+/// ordinary export.
+static BOOL MADCLIServeReviewedGeneration(NSDictionary *params, NSString **out, NSError **error) {
+	if (out != NULL) *out = nil;
+	id raw = params[@"generation"];
+	if (raw == nil) return YES;
+	if (![raw isKindOfClass: [NSString class]]) {
+		if (error) *error = MADCLIServeUsageError(@"generation must be a string.");
+		return NO;
+	}
+	NSString *value = (NSString *)raw;
+	NSString *trimmed = [value stringByTrimmingCharactersInSet:
+		[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+	if (trimmed.length == 0) {
+		if (error) *error = MADCLIServeUsageError(@"generation must not be empty.");
+		return NO;
+	}
+	if (out != NULL) *out = value;
+	return YES;
+}
+
+/// Publishes a fully written export beside its destination.  The exporter never
+/// writes the destination directly, so a failure leaves an existing file intact.
+static BOOL MADCLIServePublishExportFile(NSURL *staged, NSURL *destination, NSError **error) {
+#if defined(_WIN32)
+	wchar_t wideStaged[32768], wideDestination[32768];
+	if (MultiByteToWideChar(CP_UTF8, 0, staged.path.UTF8String, -1, wideStaged, 32768) <= 0 ||
+		MultiByteToWideChar(CP_UTF8, 0, destination.path.UTF8String, -1, wideDestination, 32768) <= 0) {
+		if (error) *error = MADCLIServeUsageError(@"export: the destination path cannot be represented on Windows.");
+		return NO;
+	}
+	if (MoveFileExW(wideStaged, wideDestination,
+					MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
+		return YES;
+	}
+	if (error) *error = MADCLIServeUsageError(
+		[NSString stringWithFormat: @"export: cannot replace %@.", destination.path]);
+	return NO;
+#else
+	if (rename(staged.path.fileSystemRepresentation, destination.path.fileSystemRepresentation) == 0) {
+		return YES;
+	}
+	if (error) *error = MADCLIServeUsageError(
+		[NSString stringWithFormat: @"export: cannot replace %@: %s.", destination.path, strerror(errno)]);
+	return NO;
+#endif
 }
 
 static void MADCLIServeExport(NSDictionary *params, NSMutableDictionary <NSNumber *, MADCLIServeDocument *> *documents, id requestID) {
 	MADCLIServeDocument *entry = MADCLIServeLookup(params, documents, requestID);
 	if (entry == nil) return;
 
-	id <MADDocumentDataProtocol> exportDocument = entry.document.document;
-	NSError *cacheError = nil;
-	NSDictionary *exportManifest = nil;
-	if (!MADCLIServeLoadPublicationIfNeeded(entry, &exportManifest, &cacheError)) {
-		MADCLIServeWriteError(requestID, MADCLIExitQueryFailed, MADCLIDescriptionForError(cacheError));
-		return;
-	}
-	if (!MADCLIServeResultIsCurrent(entry, &cacheError)) {
-		MADCLIServeWriteError(requestID, MADCLIExitQueryFailed, MADCLIDescriptionForError(cacheError));
+	id <MADDocumentDataProtocol> document = entry.document.document;
+	NSError *error = nil;
+	NSString *requestedGeneration = nil;
+	if (!MADCLIServeReviewedGeneration(params, &requestedGeneration, &error)) {
+		MADCLIServeWriteError(requestID, MADCLIExitUsage, MADCLIDescriptionForError(error));
 		return;
 	}
 
-	NSError *error = nil;
+	RptqQuery *query = MADCLIServeResolveLayoutQuery(document, params, &error);
+	if (query == nil) {
+		MADCLIServeWriteError(requestID, MADCLIExitUsage, MADCLIDescriptionForError(error));
+		return;
+	}
+	BOOL rootNode = query.rootOfDocument != nil || query == MADCLIServeReportQuery(document);
+
+	// Validate the format and the output destination before loading a reviewed
+	// generation or installing a retained result.  A malformed request must not
+	// touch the document's result state, and a destination that cannot be written
+	// must fail before the export runs.
 	NSString *format = MADCLIServeStringParam(params, @"format", &error);
 	if (format == nil) {
 		MADCLIServeWriteError(requestID, MADCLIExitUsage, MADCLIDescriptionForError(error));
@@ -1313,51 +1579,121 @@ static void MADCLIServeExport(NSDictionary *params, NSMutableDictionary <NSNumbe
 	// The exporter writes to a URL or to standard output.  Standard output is the
 	// protocol channel here, so a run without a path writes to a private temporary
 	// file and the bytes are returned in `data` -- still the exporter's own bytes,
-	// identical to `mad export --format <format>`.
-	NSString *path = [params[@"path"] isKindOfClass: [NSString class]] ? params[@"path"] : nil;
+	// identical to `mad export --format <format>`.  A file destination is never
+	// opened by the exporter: it writes a sibling staging file that replaces the
+	// destination only after the export succeeds, so a failure preserves the file.
+	// A format whose exporter requires a path (PDF) cannot be captured inline.
+	id rawPath = params[@"path"];
+	if (rawPath != nil && ![rawPath isKindOfClass: [NSString class]]) {
+		MADCLIServeWriteError(requestID, MADCLIExitUsage, @"export path must be a string.");
+		return;
+	}
+	NSString *path = (NSString *)rawPath;
 	NSURL *outURL = nil;
 	NSURL *temporaryURL = nil;
+	NSURL *stagedURL = nil;
+	NSURL *destinationURL = nil;
 	BOOL capture = path.length == 0;
+	if (capture && [exporterClass requiresOutputPath]) {
+		MADCLIServeWriteError(requestID, MADCLIExitUsage,
+			[NSString stringWithFormat: @"--format %@ needs a path; it cannot be returned inline.", format]);
+		return;
+	}
+	if (!capture) {
+		destinationURL = [NSURL fileURLWithPath: MADCLIResolveArgumentPath(path)];
+		// The serve surface writes through the same exporters; a destination that
+		// is the document (or a hard link, a directory, or under a blocked parent)
+		// is refused before it can destroy the publication's source.
+		NSError *preflightError = nil;
+		if (!MADCLIPreflightExportDestination(destinationURL, entry.sourceURL, &preflightError)) {
+			MADCLIServeWriteError(requestID, MADCLIExitUsage,
+				[NSString stringWithFormat: @"export: %@", MADCLIDescriptionForError(preflightError)]);
+			return;
+		}
+		stagedURL = [[destinationURL URLByDeletingLastPathComponent] URLByAppendingPathComponent:
+			[NSString stringWithFormat: @".mad-export-%@.part", NSUUID.UUID.UUIDString]];
+		outURL = stagedURL;
+	}
+
+	// A stale working definition is refused before any publication or reviewed
+	// generation is loaded into the session; checking after installation would
+	// mutate session result state for a request that cannot succeed.
+	NSError *currentError = nil;
+	if (!MADCLIServeResultIsCurrent(entry, &currentError)) {
+		MADCLIServeWriteError(requestID, MADCLIExitQueryFailed, MADCLIDescriptionForError(currentError));
+		return;
+	}
+
+	NSDictionary *exportManifest = nil;
+	NSError *cacheError = nil;
+	if (requestedGeneration != nil) {
+		// A reviewed generation is exported as reviewed.  The in-memory result is
+		// retained; a generation no longer in memory must be verified against the
+		// receipt and must belong to this query before anything is installed.
+		MADDataResult *reviewed = rootNode
+			? document.currentResult : document.nodeResults[@(query.identifier)];
+		if (![reviewed.identifier isEqualToString: requestedGeneration]) {
+			NSDictionary *manifest = nil;
+			NSError *receiptError = nil;
+			MADCLIReceiptState state = MADCLIReadReceipt(document, &manifest, &receiptError);
+			if (state != MADCLIReceiptStateValid ||
+				!MADCLIVerifyGeneration(manifest, document, requestedGeneration, &receiptError)) {
+				MADCLIServeWriteError(requestID, MADCLIExitQueryFailed,
+					receiptError.localizedDescription ?: @"The reviewed generation is no longer available.");
+				return;
+			}
+			int64_t tokenQuery = MADCLIQueryIdentifierForGeneration(manifest, requestedGeneration);
+			int64_t expectedQuery = rootNode ? 0 : query.identifier;
+			if (tokenQuery != expectedQuery) {
+				MADCLIServeWriteError(requestID, MADCLIExitQueryFailed,
+					@"The reviewed generation belongs to a different query; refresh and review this node again.");
+				return;
+			}
+			if (!MADCLIInstallGeneration(document, manifest, requestedGeneration, &receiptError)) {
+				MADCLIServeWriteError(requestID, MADCLIExitQueryFailed,
+					receiptError.localizedDescription ?: @"The reviewed generation is no longer available.");
+				return;
+			}
+			reviewed = rootNode ? document.currentResult : document.nodeResults[@(query.identifier)];
+			if (![reviewed.identifier isEqualToString: requestedGeneration]) {
+				MADCLIServeWriteError(requestID, MADCLIExitQueryFailed,
+					@"The reviewed generation could not be installed for this query.");
+				return;
+			}
+			exportManifest = manifest;
+		}
+	} else {
+		if (!MADCLIServeLoadPublicationIfNeeded(entry, &exportManifest, &cacheError)) {
+			MADCLIServeWriteError(requestID, MADCLIExitQueryFailed, MADCLIDescriptionForError(cacheError));
+			return;
+		}
+		MADCLIServeInstallNodeGeneration(document, query, document.activeDocumentModel, exportManifest);
+	}
+	if (!MADCLIServeResultIsCurrent(entry, &cacheError)) {
+		MADCLIServeWriteError(requestID, MADCLIExitQueryFailed, MADCLIDescriptionForError(cacheError));
+		return;
+	}
 	if (capture) {
 		temporaryURL = [NSURL fileURLWithPath:
 			[NSTemporaryDirectory() stringByAppendingPathComponent:
 				[@"mad-serve-" stringByAppendingString: NSUUID.UUID.UUIDString]]];
 		outURL = temporaryURL;
-	} else {
-		outURL = [NSURL fileURLWithPath: MADCLIResolveArgumentPath(path)];
-		// The serve surface writes through the same exporters; a destination that
-		// is the document (or a hard link, a directory, or under a blocked parent)
-		// is refused before it can destroy the publication's source.
-		NSError *preflightError = nil;
-		if (!MADCLIPreflightExportDestination(outURL, entry.sourceURL, &preflightError)) {
-			MADCLIServeWriteError(requestID, MADCLIExitUsage,
-				[NSString stringWithFormat: @"export: %@", MADCLIDescriptionForError(preflightError)]);
-			return;
-		}
+	} else if (destinationURL != nil) {
 		NSError *directoryError = nil;
-		if (![[NSFileManager defaultManager] createDirectoryAtURL: [outURL URLByDeletingLastPathComponent]
+		if (![[NSFileManager defaultManager] createDirectoryAtURL: destinationURL.URLByDeletingLastPathComponent
 									  withIntermediateDirectories: YES
 														attributes: nil
 															 error: &directoryError]) {
 			MADCLIServeWriteError(requestID, MADCLIExitUsage,
 				[NSString stringWithFormat: @"export: cannot create %@: %@",
-					[outURL URLByDeletingLastPathComponent].path, directoryError.localizedDescription]);
+					destinationURL.URLByDeletingLastPathComponent.path, directoryError.localizedDescription]);
 			return;
 		}
 	}
 
 	BOOL deterministic = [params[@"deterministic"] isKindOfClass: [NSNumber class]] && [params[@"deterministic"] boolValue];
-	id <MADDocumentDataProtocol> document = entry.document.document;
-	RptqQuery *query = MADCLIServeResolveLayoutQuery(document, params, &error);
-	if (query == nil) {
-		MADCLIServeWriteError(requestID, MADCLIExitUsage, MADCLIDescriptionForError(error));
-		return;
-	}
-	MADCLIServeInstallNodeGeneration(document, query, document.activeDocumentModel, exportManifest);
-
 	id <MADReportExporting> exporter = [[(Class)exporterClass alloc] init];
 	MADReportExportOptions exportOptions = deterministic ? MADReportExportOptionsDeterministic : MADReportExportOptionsNone;
-	BOOL rootNode = query.rootOfDocument != nil || query == MADCLIServeReportQuery(document);
 	BOOL ok = NO;
 	if ([exporter respondsToSelector: @selector(exportDocument:query:toURL:options:error:)]) {
 		ok = [exporter exportDocument: document query: query toURL: outURL options: exportOptions error: &error];
@@ -1365,6 +1701,7 @@ static void MADCLIServeExport(NSDictionary *params, NSMutableDictionary <NSNumbe
 		// A format that has not learned to render a specific node must not silently
 		// render the root for a non-root query.
 		if (temporaryURL) [[NSFileManager defaultManager] removeItemAtURL: temporaryURL error: NULL];
+		if (stagedURL) [[NSFileManager defaultManager] removeItemAtURL: stagedURL error: NULL];
 		MADCLIServeWriteError(requestID, MADCLIExitUsage,
 			[NSString stringWithFormat: @"--format %@ cannot export a specific node.", format]);
 		return;
@@ -1373,23 +1710,114 @@ static void MADCLIServeExport(NSDictionary *params, NSMutableDictionary <NSNumbe
 	}
 	if (!ok) {
 		if (temporaryURL) [[NSFileManager defaultManager] removeItemAtURL: temporaryURL error: NULL];
+		if (stagedURL) [[NSFileManager defaultManager] removeItemAtURL: stagedURL error: NULL];
 		MADCLIServeWriteError(requestID, MADCLIExitExportFailed, MADCLIDescriptionForError(error));
 		return;
 	}
 
+	MADDataResult *exportedResult = rootNode ? document.currentResult : document.nodeResults[@(query.identifier)];
+	id exportedGeneration = exportedResult.identifier ?: [NSNull null];
+	if (requestedGeneration != nil &&
+		(![exportedGeneration isKindOfClass: [NSString class]] ||
+		 ![exportedGeneration isEqualToString: requestedGeneration])) {
+		if (temporaryURL) [[NSFileManager defaultManager] removeItemAtURL: temporaryURL error: NULL];
+		if (stagedURL) [[NSFileManager defaultManager] removeItemAtURL: stagedURL error: NULL];
+		MADCLIServeWriteError(requestID, MADCLIExitQueryFailed,
+			@"The reviewed generation changed while the export ran; export again.");
+		return;
+	}
+	if (stagedURL != nil) {
+		NSError *publishError = nil;
+		if (!MADCLIServePublishExportFile(stagedURL, destinationURL, &publishError)) {
+			[[NSFileManager defaultManager] removeItemAtURL: stagedURL error: NULL];
+			MADCLIServeWriteError(requestID, MADCLIExitExportFailed,
+				MADCLIDescriptionForError(publishError));
+			return;
+		}
+		stagedURL = nil;
+	}
+
+	id publishedAt = exportManifest[@"publishedAt"];
+	if (![publishedAt isKindOfClass: [NSString class]]) publishedAt = [NSNull null];
 	if (capture) {
 		NSData *bytes = [NSData dataWithContentsOfURL: temporaryURL];
-		NSString *data = [[NSString alloc] initWithData: bytes encoding: NSUTF8StringEncoding];
 		[[NSFileManager defaultManager] removeItemAtURL: temporaryURL error: NULL];
-		MADCLIServeWriteResult(requestID, @{ @"format": format, @"data": data ?: @"" });
+		NSString *data = bytes.length > 0
+			? [[NSString alloc] initWithData: bytes encoding: NSUTF8StringEncoding] : @"";
+		if (bytes == nil || data == nil) {
+			MADCLIServeWriteError(requestID, MADCLIExitExportFailed,
+				[NSString stringWithFormat: @"export: --format %@ did not produce readable text output.", format]);
+			return;
+		}
+		MADCLIServeWriteResult(requestID, @{ @"format": format, @"data": data,
+											@"generation": exportedGeneration,
+											@"publishedAt": publishedAt });
 	} else {
-		NSDictionary *attributes = [[NSFileManager defaultManager] attributesOfItemAtPath: outURL.path error: NULL];
+		NSDictionary *attributes = [[NSFileManager defaultManager] attributesOfItemAtPath: destinationURL.path error: NULL];
 		MADCLIServeWriteResult(requestID, @{
 			@"format": format,
 			@"path": path,
 			@"bytes": attributes[NSFileSize] ?: @0,
+			@"generation": exportedGeneration,
+			@"publishedAt": publishedAt,
 		});
 	}
+}
+
+static BOOL MADCLIServePathIsAbsolute(NSString *path) {
+	if (path.length == 0) return NO;
+#if defined(_WIN32)
+	if (path.length >= 3) {
+		unichar letter = [path characterAtIndex: 0];
+		unichar colon = [path characterAtIndex: 1];
+		unichar slash = [path characterAtIndex: 2];
+		BOOL asciiLetter = (letter >= 'A' && letter <= 'Z') || (letter >= 'a' && letter <= 'z');
+		if (asciiLetter && colon == ':' && (slash == '/' || slash == '\\')) return YES;
+	}
+	if ([path hasPrefix: @"\\\\"]) return YES;
+#endif
+	return [path hasPrefix: @"/"];
+}
+
+/// A relative SQLite source resolves against the document's directory.  A Save
+/// As to another directory changes its effective endpoint even when the stored
+/// fields are identical, so the preview cannot be promoted there.
+static BOOL MADCLIServeDocumentUsesRelativeSQLitePaths(id<MADDocumentDataProtocol> document) {
+	for (RptqDatabase *database in document.activeDocumentModel.hasDatabaseSchemas) {
+		if (database.databaseDriverTypeEnum != MADDatabaseTypeSqlite3) continue;
+		RptqDatabaseCredentals *credential = database.ownedByUser;
+		NSString *host = credential.host ?: @"";
+		NSString *name = credential.dbname ?: @"";
+		if (host.length == 0 && name.length == 0) continue;
+		if (!MADCLIServePathIsAbsolute(host) && !MADCLIServePathIsAbsolute(name)) return YES;
+	}
+	return NO;
+}
+
+static BOOL MADCLIServeInstallCapturedResults(MADDataResult *root,
+											  NSDictionary<NSNumber *, MADDataResult *> *nodes,
+											  id<MADDocumentDataProtocol> destination,
+											  NSError **error) {
+	if (![destination respondsToSelector: @selector(installResult:forQueryIdentifier:isRoot:error:)]) return NO;
+	if (root == nil) return NO;
+	if (![(id)destination installResult: root forQueryIdentifier: 0 isRoot: YES error: error]) return NO;
+	for (NSNumber *queryIdentifier in nodes) {
+		MADDataResult *node = nodes[queryIdentifier];
+		if (node == nil) continue;
+		if (![(id)destination installResult: node
+						 forQueryIdentifier: queryIdentifier.longLongValue
+									 isRoot: NO
+									  error: error]) {
+			return NO;
+		}
+	}
+	return YES;
+}
+
+static BOOL MADCLIServeInstallResults(id<MADDocumentDataProtocol> source,
+									  id<MADDocumentDataProtocol> destination,
+									  NSError **error) {
+	return MADCLIServeInstallCapturedResults(source.currentResult, source.nodeResults, destination, error);
 }
 
 static void MADCLIServeWriteCopy(NSDictionary *params, NSMutableDictionary <NSNumber *, MADCLIServeDocument *> *documents, id requestID) {
@@ -1450,6 +1878,7 @@ static void MADCLIServeWriteCopy(NSDictionary *params, NSMutableDictionary <NSNu
 	// This holds for every document class, not only the headless one.
 	if (writingSource && !protocolDocument.storeContext.hasChanges) {
 		NSDictionary *attributes = [[NSFileManager defaultManager] attributesOfItemAtPath: outURL.path error: NULL];
+		MADCLIServeRestartRecovery(entry);
 		MADCLIServeWriteResult(requestID, @{
 			@"path": outPath,
 			@"bytes": attributes[NSFileSize] ?: @0,
@@ -1469,6 +1898,20 @@ static void MADCLIServeWriteCopy(NSDictionary *params, NSMutableDictionary <NSNu
 		return;
 	}
 
+	// A preview may be promoted only when it is a complete execution of exactly
+	// the definition being written: no cap, no endpoint or transport override,
+	// and no edit after the refresh.  A Save As to another directory changes
+	// where a relative SQLite source resolves, so it cannot prove equivalence.
+	NSUInteger revisionBeforeWrite = protocolDocument.storeContext.changeRevision;
+	BOOL previewEligible = entry.sessionResultPromotable && entry.sessionCacheURL != nil &&
+		!entry.sessionResultStale && entry.hasDefinitionRevisionAtRefresh &&
+		revisionBeforeWrite == entry.definitionRevisionAtRefresh;
+	if (!writingSource && previewEligible && MADCLIServeDocumentUsesRelativeSQLitePaths(document)) {
+		previewEligible = NO;
+	}
+	BOOL promoted = NO;
+	NSString *promotionFailure = nil;
+
 	BOOL reproducible = [params[@"reproducible"] isKindOfClass: [NSNumber class]] && [params[@"reproducible"] boolValue];
 	if (![document writeToURL: outURL reproducible: reproducible error: &error]) {
 		MADCLIServeWriteError(requestID, MADCLIExitExportFailed, MADCLIDescriptionForError(error));
@@ -1476,13 +1919,55 @@ static void MADCLIServeWriteCopy(NSDictionary *params, NSMutableDictionary <NSNu
 	}
 
 	if (writingSource) {
-		// The archive changed, so any result computed from the previous definition
-		// is stale; it is not promoted.  A read now answers E_STALE until the next
-		// refresh.  A read failure after the write disables conflict detection
-		// rather than leaving the pre-save digest, which would make the next
-		// ordinary save look like a foreign modification.
 		entry.sourceDigest = MADCLIDocumentFingerprint(entry.sourceURL, NULL);
-		entry.sessionResultStale = entry.sessionCacheURL != nil;
+		if (previewEligible) {
+			// Clearing the session cache resets the document's loaded result, so
+			// keep the captured result and reinstall it around the move.
+			MADDataResult *previewRoot = document.currentResult;
+			NSDictionary<NSNumber *, MADDataResult *> *previewNodes = document.nodeResults;
+			previewEligible = previewRoot != nil && previewRoot.identifier.length > 0;
+			NSString *savedFingerprint = entry.sourceDigest;
+			if (previewEligible) {
+				if ([document conformsToProtocol: @protocol(MADDocumentSessionCacheConfiguration)]) {
+					[(id <MADDocumentSessionCacheConfiguration>)document setSessionCacheDirectory: nil];
+				}
+				MADCLIServeInstallCapturedResults(previewRoot, previewNodes, document, NULL);
+				NSError *promotionError = nil;
+				promoted = MADCLIPublishExistingResultWithReceipt(document, savedFingerprint, &promotionError);
+				if (promoted) {
+					MADCLIRemoveSessionCache(entry.sessionCacheURL);
+					entry.sessionCacheURL = nil;
+					[document resetCache];
+					MADCLIServeLoadPublicationIfNeeded(entry, NULL, NULL);
+					entry.definitionDigestAtRefresh = savedFingerprint;
+					entry.definitionRevisionAtRefresh = document.storeContext.changeRevision;
+					entry.queryRevisionAtRefresh = document.storeContext.queryChangeRevision;
+					entry.hasDefinitionRevisionAtRefresh = YES;
+					entry.sessionResultStale = NO;
+				} else {
+					// The save succeeded; keep the preview readable under the session
+					// cache rather than claiming a publication that did not commit.
+					promotionFailure = promotionError.localizedDescription;
+					if ([document conformsToProtocol: @protocol(MADDocumentSessionCacheConfiguration)]) {
+						[(id <MADDocumentSessionCacheConfiguration>)document setSessionCacheDirectory: entry.sessionCacheURL];
+					}
+					MADCLIServeInstallCapturedResults(previewRoot, previewNodes, document, NULL);
+					entry.definitionDigestAtRefresh = savedFingerprint;
+					entry.definitionRevisionAtRefresh = document.storeContext.changeRevision;
+					entry.queryRevisionAtRefresh = document.storeContext.queryChangeRevision;
+					entry.hasDefinitionRevisionAtRefresh = YES;
+					entry.sessionResultStale = NO;
+				}
+			} else {
+				entry.sessionResultStale = entry.sessionCacheURL != nil;
+			}
+		} else {
+			// The archive changed, so a result that is not a proven complete
+			// execution of the new bytes is stale; a read answers E_STALE until
+			// the next refresh.
+			entry.sessionResultStale = entry.sessionCacheURL != nil;
+		}
+		entry.sessionResultPromotable = NO;
 	} else {
 		// Save As moves the session to the file it just wrote.  Continuing to
 		// publish under the original path would attribute the new definition's
@@ -1496,18 +1981,39 @@ static void MADCLIServeWriteCopy(NSDictionary *params, NSMutableDictionary <NSNu
 					outPath, MADCLIDescriptionForError(rebindError)]);
 			return;
 		}
-		if (entry.sessionCacheURL != nil) {
-			if ([protocolDocument conformsToProtocol: @protocol(MADDocumentSessionCacheConfiguration)]) {
-				[(id <MADDocumentSessionCacheConfiguration>)protocolDocument setSessionCacheDirectory: nil];
-			}
-			MADCLIRemoveSessionCache(entry.sessionCacheURL);
-			entry.sessionCacheURL = nil;
+		BOOL installed = previewEligible && MADCLIServeInstallResults(protocolDocument, rebound.document, NULL);
+		NSString *savedFingerprint = MADCLIDocumentFingerprint(outURL, NULL);
+		if (installed) {
+			NSError *promotionError = nil;
+			promoted = MADCLIPublishExistingResultWithReceipt(rebound.document, savedFingerprint, &promotionError);
+			if (!promoted) promotionFailure = promotionError.localizedDescription;
 		}
 		entry.document = rebound;
 		entry.sourceURL = outURL;
-		entry.sourceDigest = MADCLIDocumentFingerprint(outURL, NULL);
-			entry.definitionDigestAtRefresh = entry.sourceDigest;
+		entry.sourceDigest = savedFingerprint;
+		entry.definitionDigestAtRefresh = savedFingerprint;
+		entry.definitionRevisionAtRefresh = rebound.document.storeContext.changeRevision;
+		entry.queryRevisionAtRefresh = rebound.document.storeContext.queryChangeRevision;
+		entry.hasDefinitionRevisionAtRefresh = YES;
 		entry.sessionResultStale = NO;
+		if (promoted) {
+			MADCLIRemoveSessionCache(entry.sessionCacheURL);
+			entry.sessionCacheURL = nil;
+			[(id)rebound.document resetCache];
+			MADCLIServeLoadPublicationIfNeeded(entry, NULL, NULL);
+		} else if (installed) {
+			// The preview is complete and still readable; only its publication
+			// failed.  Keep it in the session and require a refresh to publish.
+			if ([rebound.document conformsToProtocol: @protocol(MADDocumentSessionCacheConfiguration)]) {
+				[(id <MADDocumentSessionCacheConfiguration>)rebound.document setSessionCacheDirectory: entry.sessionCacheURL];
+			}
+		} else if (entry.sessionCacheURL != nil) {
+			// An ineligible preview cannot be associated with the file under its
+			// new path; the next refresh publishes the saved definition.
+			MADCLIRemoveSessionCache(entry.sessionCacheURL);
+			entry.sessionCacheURL = nil;
+		}
+		entry.sessionResultPromotable = NO;
 		// Session-only settings follow the session across an explicit Save As.
 		if (entry.transportConfiguration != nil) {
 			MADCLIServeApplyTransport(rebound.document, entry.transportConfiguration, NULL);
@@ -1519,8 +2025,15 @@ static void MADCLIServeWriteCopy(NSDictionary *params, NSMutableDictionary <NSNu
 		}
 	}
 
-	NSDictionary *attributes = [[NSFileManager defaultManager] attributesOfItemAtPath: outURL.path error: NULL];
-	MADCLIServeWriteResult(requestID, @{ @"path": outPath, @"bytes": attributes[NSFileSize] ?: @0 });
+	// The save is the explicit persistence: the recovery session that covered
+	// the unsaved work is retired, and a clean session follows the new file.
+	MADCLIServeRestartRecovery(entry);
+	NSDictionary *attributes = [[NSFileManager defaultManager] attributesOfItemAtPath: outURL.path error: NULL] ?: @{};
+	NSMutableDictionary *response = [@{ @"path": outPath,
+										@"bytes": attributes[NSFileSize] ?: @0,
+										@"promoted": @(promoted) } mutableCopy];
+	if (promotionFailure.length > 0) response[@"promotionError"] = promotionFailure;
+	MADCLIServeWriteResult(requestID, response);
 }
 
 #pragma mark - Query model (Phase 6b)
@@ -1558,8 +2071,27 @@ static RptqQuery *MADCLIServeResolveQuery(id <MADDocumentDataProtocol> document,
 static RptqQuery *MADCLIServeResolveLayoutQuery(id <MADDocumentDataProtocol> document,
 												NSDictionary *params,
 												NSError **outError) {
-	int64_t queryID = [params[@"query"] isKindOfClass: [NSNumber class]] ? [params[@"query"] longLongValue] : 0;
-	if (queryID > 0) {
+	id rawQuery = params[@"query"];
+	if (rawQuery != nil) {
+		BOOL malformed = ![rawQuery isKindOfClass: [NSNumber class]];
+		if (!malformed) {
+			NSNumber *number = (NSNumber *)rawQuery;
+			if (MADNumberIsBoolean(number)) {
+				malformed = YES;
+			} else {
+				double value = number.doubleValue;
+				if (!(value >= 1.0) || value != floor(value) || value > 9223372036854775807.0) {
+					malformed = YES;
+				}
+			}
+		}
+		if (malformed) {
+			if (outError != NULL) {
+				*outError = MADCLIServeUsageError(@"query must be a positive query identifier.");
+			}
+			return nil;
+		}
+		int64_t queryID = [(NSNumber *)rawQuery longLongValue];
 		RptqQuery *query = (RptqQuery *)[document.storeContext objectForEntity: NSStringFromClass([RptqQuery class])
 																	 identifier: queryID];
 		if (query == nil && outError != NULL) {
@@ -1567,7 +2099,11 @@ static RptqQuery *MADCLIServeResolveLayoutQuery(id <MADDocumentDataProtocol> doc
 		}
 		return query;
 	}
-	return MADCLIServeReportQuery(document);
+	RptqQuery *query = MADCLIServeReportQuery(document);
+	if (query == nil && outError != NULL) {
+		*outError = MADCLIServeUsageError(@"this document has no query.");
+	}
+	return query;
 }
 
 /// The document cast to the query-editing protocol (group/delete helpers) both the Mac and
@@ -2164,10 +2700,315 @@ static void MADCLIServeDocumentInfo(NSDictionary *params, NSMutableDictionary <N
 	// later edit -- or before a save that changed the definition -- is stale;
 	// neither may be presented as the saved document's publication.
 	BOOL hasResult = document.currentResult != nil || document.nodeResults.count > 0;
+	NSURL *stableMap = [document urlDataTableCache];
+	BOOL hasPublishedCache = (stableMap.path.length > 0 &&
+		[[NSFileManager defaultManager] fileExistsAtPath: stableMap.path]) ||
+		MADCLICacheHasRetainedModernGeneration(document);
 	info[@"dirty"] = document.storeContext.hasChanges ? @YES : @NO;
 	info[@"sessionResult"] = entry.sessionCacheURL != nil ? @YES : @NO;
-	info[@"resultStale"] = (hasResult && !MADCLIServeResultIsCurrent(entry, NULL)) ? @YES : @NO;
+	BOOL resultStale = NO;
+	if (hasResult || hasPublishedCache) {
+		if (!MADCLIServeResultIsCurrent(entry, NULL)) {
+			resultStale = YES;
+		} else if (entry.hasDefinitionRevisionAtRefresh &&
+				   document.storeContext.changeRevision != entry.definitionRevisionAtRefresh) {
+			// Layout/paper edits do not stale query rows (reads and exports keep
+			// using MADCLIServeResultIsCurrent), but document-info still reports
+			// that the working definition moved after the last refresh.
+			resultStale = YES;
+		}
+	}
+	info[@"resultStale"] = @(resultStale);
+	info[@"recovery"] = MADCLIServeRecoveryInfo(entry);
 	MADCLIServeWriteResult(requestID, info);
+}
+
+static NSString *MADCLIServeRecoveryTimestamp(NSDate *date) {
+#if defined(__APPLE__)
+	return [[NSISO8601DateFormatter new] stringFromDate: date ?: [NSDate date]];
+#else
+	// GNUstep Base does not ship NSISO8601DateFormatter.  The machine field keeps
+	// the same UTC ISO 8601 shape.
+	static NSDateFormatter *formatter;
+	static dispatch_once_t once;
+	dispatch_once(&once, ^{
+		formatter = [[NSDateFormatter alloc] init];
+		formatter.locale = [NSLocale localeWithLocaleIdentifier: @"en_US_POSIX"];
+		formatter.timeZone = [NSTimeZone timeZoneForSecondsFromGMT: 0];
+		formatter.dateFormat = @"yyyy-MM-dd'T'HH:mm:ss'Z'";
+	});
+	return [formatter stringFromDate: date ?: [NSDate date]];
+#endif
+}
+
+static void MADCLIServeRecoveryList(NSDictionary *params, id requestID) {
+	MADDocumentRecoveryStore *store = [MADDocumentRecoveryStore defaultStore];
+	NSError *error = nil;
+	NSArray<MADRecoverySession *> *sessions = [store sessionsWithError: &error];
+	if (sessions == nil) {
+		MADCLIServeWriteError(requestID, MADCLIExitDatabaseUnreachable,
+							  error.localizedDescription ?: @"The recovery directory could not be read.");
+		return;
+	}
+	NSString *pathFilter = [params[@"path"] isKindOfClass: [NSString class]]
+		? MADCLIResolveArgumentPath(params[@"path"]) : nil;
+	NSMutableArray *objects = [NSMutableArray array];
+	for (MADRecoverySession *session in sessions) {
+		if (pathFilter.length > 0 && ![session.sourceURL.path isEqualToString: pathFilter]) continue;
+		[objects addObject: @{
+			@"session": session.sessionID,
+			@"name": session.displayName ?: @"Untitled",
+			@"untitled": @(session.sourceURL == nil),
+			@"sourcePath": session.sourceURL.path ?: [NSNull null],
+			@"revision": @(session.revision),
+			@"sequence": @(session.sequence),
+			@"dirty": @(session.dirty),
+			@"updatedAt": MADCLIServeRecoveryTimestamp(session.updatedAt) ?: [NSNull null],
+			@"bytes": @(session.byteCount),
+			@"checkpoint": session.checkpointURL.path ?: [NSNull null],
+			@"live": @(session.live),
+		}];
+	}
+	MADCLIServeWriteResult(requestID, @{ @"sessions": objects });
+}
+
+static void MADCLIServeRecoveryCheckpoint(NSDictionary *params, NSMutableDictionary <NSNumber *, MADCLIServeDocument *> *documents, id requestID) {
+	MADCLIServeDocument *entry = MADCLIServeLookup(params, documents, requestID);
+	if (entry == nil) return;
+	if (entry.recoverySession == nil) MADCLIServeBeginRecovery(entry);
+	if (entry.recoverySession == nil) {
+		entry.recoveryError = entry.recoveryError ?: @"The recovery session could not be opened.";
+		MADCLIServeWriteError(requestID, MADCLIExitDatabaseUnreachable,
+							  entry.recoveryError);
+		return;
+	}
+	id <MADDocumentDataProtocol> document = entry.document.document;
+	NSUInteger revision = document.storeContext.changeRevision;
+	BOOL dirty = document.storeContext.hasChanges;
+	// The revision names the working definition; a checkpoint at that revision is
+	// current even while the definition remains unsaved (dirty).
+	if (entry.recoverySession.checkpointURL != nil &&
+		revision == entry.recoveryCheckpointRevision) {
+		// An idle editor refreshes the session lease and metadata even when there
+		// is no new revision to write, so another client never reads it as
+		// abandoned.  A failed refresh is a recovery failure like any other; a
+		// successful refresh clears an obsolete error from an earlier failure.
+		NSError *touchError = nil;
+		if (![entry.recoveryStore touchSession: entry.recoverySession error: &touchError]) {
+			entry.recoveryError = touchError.localizedDescription ?:
+				@"The recovery session could not be refreshed.";
+			MADCLIServeWriteError(requestID, MADCLIExitDatabaseUnreachable,
+								  entry.recoveryError);
+			return;
+		}
+		entry.recoveryError = nil;
+		MADCLIServeWriteResult(requestID, @{ @"unchanged": @YES,
+											 @"session": entry.recoverySession.sessionID,
+											 @"revision": @(revision) });
+		return;
+	}
+	NSUInteger previousSequence = entry.recoverySession.sequence;
+	NSString *previousCheckpointPath = entry.recoverySession.checkpointURL.path;
+	NSError *error = nil;
+	if (![entry.recoveryStore checkpointDocument: (id<MADRecoveryWritableDocument>)document
+										 session: entry.recoverySession
+										revision: (NSInteger)revision
+										   dirty: dirty
+										   error: &error]) {
+		// The store commits the checkpoint archive and revision sidecar before
+		// publishing metadata and renewing the lease; a later publication failure
+		// returns NO after advancing the session.  Report that committed state
+		// explicitly and retain the covered revision so a retry takes the
+		// unchanged-refresh path instead of writing a duplicate checkpoint.
+		BOOL committed = entry.recoverySession.sequence != previousSequence ||
+			(entry.recoverySession.checkpointURL.path != nil &&
+			 ![entry.recoverySession.checkpointURL.path isEqualToString:
+				previousCheckpointPath ?: @""]);
+		if (committed) {
+			entry.recoveryCheckpointRevision = revision;
+			NSString *detail = error.localizedDescription ?: @"unknown error";
+			entry.recoveryError = [NSString stringWithFormat:
+				@"The checkpoint '%@' was committed, but its recovery metadata or lease could not be updated: %@",
+				entry.recoverySession.checkpointURL.lastPathComponent ?: @"checkpoint", detail];
+		} else {
+			entry.recoveryError = error.localizedDescription ?:
+				@"The checkpoint could not be written.";
+		}
+		MADCLIServeWriteError(requestID, MADCLIExitDatabaseUnreachable,
+							  entry.recoveryError);
+		return;
+	}
+	entry.recoveryCheckpointRevision = revision;
+	entry.recoveryError = nil;
+	MADCLIServeWriteResult(requestID, @{ @"session": entry.recoverySession.sessionID,
+										 @"revision": @(revision),
+										 @"sequence": @(entry.recoverySession.sequence),
+										 @"bytes": @(entry.recoverySession.byteCount),
+										 @"checkpoint": entry.recoverySession.checkpointURL.path ?: @"" });
+}
+
+static void MADCLIServeRecoveryDiscard(NSDictionary *params, NSMutableDictionary <NSNumber *, MADCLIServeDocument *> *documents, id requestID) {
+	MADDocumentRecoveryStore *store = [MADDocumentRecoveryStore defaultStore];
+	NSString *sessionID = [params[@"session"] isKindOfClass: [NSString class]] ? params[@"session"] : nil;
+	MADCLIServeDocument *entry = nil;
+	if (sessionID.length == 0) {
+		entry = MADCLIServeLookup(params, documents, requestID);
+		if (entry == nil) return;
+		sessionID = entry.recoverySession.sessionID;
+	} else if ([params[@"handle"] isKindOfClass: [NSNumber class]]) {
+		entry = documents[params[@"handle"]];
+	} else {
+		// A session id alone is enough to close a session this process owns;
+		// another process's session is refused below.
+		for (NSNumber *key in documents) {
+			MADCLIServeDocument *candidate = documents[key];
+			if ([candidate.recoverySession.sessionID isEqualToString: sessionID]) {
+				entry = candidate;
+				break;
+			}
+		}
+	}
+	if (sessionID.length == 0) {
+		MADCLIServeWriteError(requestID, MADCLIExitUsage, @"recovery-discard needs a session id.");
+		return;
+	}
+	NSError *error = nil;
+	NSArray<MADRecoverySession *> *sessions = [store sessionsWithError: NULL];
+	MADRecoverySession *target = nil;
+	for (MADRecoverySession *session in sessions) {
+		if ([session.sessionID isEqualToString: sessionID]) { target = session; break; }
+	}
+	if (target == nil) {
+		MADCLIServeWriteError(requestID, MADCLIExitBadDocument, @"No such recovery session.");
+		return;
+	}
+	// A live lease belongs to an editor that may still be writing.  Only the
+	// session this serve process owns may be discarded while live.
+	if (target.live && ![entry.recoverySession.sessionID isEqualToString: sessionID]) {
+		MADCLIServeWriteError(requestID, MADCLIExitUsage,
+							  @"The recovery session is in use by another process.");
+		return;
+	}
+	MADRecoverySession *ownedTarget = target;
+	if (entry != nil && entry.recoverySession != nil &&
+		[entry.recoverySession.sessionID isEqualToString: sessionID]) {
+		ownedTarget = entry.recoverySession;
+	}
+	if (![store discardSession: ownedTarget error: &error]) {
+		MADCLIServeWriteError(requestID, MADCLIExitDatabaseUnreachable,
+							  error.localizedDescription ?: @"The recovery session could not be discarded.");
+		return;
+	}
+	if ([entry.recoverySession.sessionID isEqualToString: sessionID]) {
+		entry.recoverySession = nil;
+		entry.recoveryError = nil;
+		entry.recoveryCheckpointRevision = 0;
+		entry.recoveredFromSessionID = nil;
+	}
+	MADCLIServeWriteResult(requestID, @{ @"discarded": @YES, @"session": sessionID });
+}
+
+static void MADCLIServeRecoveryRecover(NSDictionary *params, id requestID) {
+	NSString *sessionID = [params[@"session"] isKindOfClass: [NSString class]] ? params[@"session"] : nil;
+	if (sessionID.length == 0) {
+		MADCLIServeWriteError(requestID, MADCLIExitUsage, @"recovery-recover needs a session id.");
+		return;
+	}
+	MADDocumentRecoveryStore *store = [MADDocumentRecoveryStore defaultStore];
+	NSArray<MADRecoverySession *> *sessions = [store sessionsWithError: NULL];
+	for (MADRecoverySession *session in sessions) {
+		if (![session.sessionID isEqualToString: sessionID]) continue;
+		if (session.checkpointURL == nil) {
+			MADCLIServeWriteError(requestID, MADCLIExitBadDocument, @"The session has no readable checkpoint.");
+			return;
+		}
+		MADCLIServeWriteResult(requestID, @{
+			@"session": session.sessionID,
+			@"name": session.displayName,
+			@"sourcePath": session.sourceURL.path ?: [NSNull null],
+			@"checkpoint": session.checkpointURL.path,
+			@"revision": @(session.revision),
+			@"bytes": @(session.byteCount),
+		});
+		return;
+	}
+	MADCLIServeWriteError(requestID, MADCLIExitBadDocument, @"No such recovery session.");
+}
+
+static void MADCLIServeRecoveryAdopt(NSDictionary *params, NSMutableDictionary <NSNumber *, MADCLIServeDocument *> *documents, id requestID) {
+	MADCLIServeDocument *entry = MADCLIServeLookup(params, documents, requestID);
+	if (entry == nil) return;
+	NSString *sessionID = [params[@"session"] isKindOfClass: [NSString class]] ? params[@"session"] : nil;
+	if (sessionID.length == 0) {
+		MADCLIServeWriteError(requestID, MADCLIExitUsage, @"recovery-adopt needs a session id.");
+		return;
+	}
+	if (![entry.document.document isKindOfClass: [MADHeadlessDocument class]]) {
+		MADCLIServeWriteError(requestID, MADCLIExitUsage, @"This document cannot adopt a recovery session.");
+		return;
+	}
+	MADDocumentRecoveryStore *store = [MADDocumentRecoveryStore defaultStore];
+	MADRecoverySession *listed = nil;
+	for (MADRecoverySession *candidate in [store sessionsWithError: NULL]) {
+		if ([candidate.sessionID isEqualToString: sessionID]) { listed = candidate; break; }
+	}
+	if (listed == nil || listed.checkpointURL == nil) {
+		MADCLIServeWriteError(requestID, MADCLIExitBadDocument, @"No such recovery session.");
+		return;
+	}
+	// A repeated adopt of the same source is a legitimate retry, not a second
+	// working session.
+	if (entry.recoverySession != nil && [entry.recoveredFromSessionID isEqualToString: sessionID]) {
+		MADCLIServeWriteResult(requestID, @{
+			@"session": entry.recoverySession.sessionID,
+			@"recoveredFrom": sessionID,
+			@"sourcePath": entry.sourceURL.path ?: [NSNull null],
+			@"checkpoint": entry.recoverySession.checkpointURL.path ?: @"",
+			@"revision": @(entry.recoverySession.revision),
+			@"sequence": @(entry.recoverySession.sequence),
+			@"dirty": @YES,
+		});
+		return;
+	}
+	if (![entry.sourceURL.path isEqualToString: listed.checkpointURL.path]) {
+		MADCLIServeWriteError(requestID, MADCLIExitUsage,
+			@"Open the session's checkpoint before adopting it.");
+		return;
+	}
+	// Adoption creates a separate working session seeded from the validated
+	// checkpoint; the source session stays until that seed is durable.
+	NSError *claimError = nil;
+	MADRecoverySession *session = [store beginRecoveredSessionFromSession: listed
+																	name: listed.displayName
+																   error: &claimError];
+	if (session == nil) {
+		MADCLIServeWriteError(requestID, MADCLIExitUsage,
+			claimError.localizedDescription ?: @"The recovery session could not be adopted.");
+		return;
+	}
+	MADHeadlessDocument *document = (MADHeadlessDocument *)entry.document.document;
+	if (entry.recoverySession != nil &&
+		![entry.recoverySession.sessionID isEqualToString: session.sessionID]) {
+		[store discardSession: entry.recoverySession error: NULL];
+	}
+	[document adoptWorkingSourceURL: session.sourceURL];
+	[document.storeContext markAllLoadedObjectsChanged];
+	entry.sourceURL = session.sourceURL;
+	entry.sourceDigest = session.baseDigest;
+	entry.recoveryStore = store;
+	entry.recoverySession = session;
+	entry.recoveredFromSessionID = sessionID;
+	entry.recoveryCheckpointRevision = document.storeContext.changeRevision;
+	entry.recoveryError = nil;
+	MADCLIServeWriteResult(requestID, @{
+		@"session": session.sessionID,
+		@"recoveredFrom": sessionID,
+		@"sourcePath": session.sourceURL.path ?: [NSNull null],
+		@"checkpoint": session.checkpointURL.path,
+		@"revision": @(session.revision),
+		@"sequence": @(session.sequence),
+		@"dirty": @YES,
+	});
 }
 
 static void MADCLIServeCreateEmpty(NSDictionary *params, NSMutableDictionary <NSNumber *, MADCLIServeDocument *> *documents, id requestID) {
@@ -2966,7 +3807,11 @@ static void MADCLIServeAddElement(NSDictionary *params, NSMutableDictionary <NSN
 		agg.functionType = MTAggregateFunctionTypeSum;
 		if (section.type == MADDocumentSectionTypeGroupHeader || section.type == MADDocumentSectionTypeGroupFooter) {
 			agg.groupType = MTAggregateGroupByTypeSection;
-			agg.groupNumber = 1;
+			// The renderer addresses group levels from zero; a group section knows
+			// its group, and the sorted order is the level order.
+			NSArray<RptqQueryGroup *> *groups = [query sortedQueryGroups];
+			NSUInteger level = section.inGroup != nil ? [groups indexOfObject: section.inGroup] : NSNotFound;
+			agg.groupNumber = level == NSNotFound ? 0 : (int32_t)level;
 		} else if (section.type == MADDocumentSectionTypePageHeader || section.type == MADDocumentSectionTypePageFooter) {
 			agg.groupType = MTAggregateGroupByTypePage;
 		} else {
@@ -3373,7 +4218,13 @@ static void MADCLIServeSetPaperSize(NSDictionary *params, NSMutableDictionary <N
 
 	id <MADDocumentDataProtocol> document = entry.document.document;
 	RptqDocument *doc = [RptqDocument newDocumentReadFromManagedObjectContext: document.storeContext];
-	doc.papersize = (int16_t)[params[@"paperSize"] integerValue];
+	int16_t paperSize = (int16_t)[params[@"paperSize"] integerValue];
+	// Selecting the paper a report already uses is not an edit.  Assigning the same
+	// value would mark the store changed and make a saved report dirty on every
+	// Viewer render.  A stored 0 means no paper was chosen and renders as US Letter,
+	// so choosing US Letter for it is also not a definition change.
+	BOOL implicitLetter = doc.papersize == 0 && paperSize == MTPaperTypeLetter;
+	if (!implicitLetter && doc.papersize != paperSize) doc.papersize = paperSize;
 
 	// The layout model lives in the store, but a render document caches its MTPaper the
 	// first time it lays a page out.  Set the paper on the render document too -- the call
@@ -3551,6 +4402,17 @@ static BOOL MADCLIServeDispatch(NSDictionary *request, NSMutableDictionary <NSNu
 			MADCLIServeCreate(params, documents, requestID);
 		} else if ([method isEqualToString: MADCLIServeMethodCreateEmpty]) {
 			MADCLIServeCreateEmpty(params, documents, requestID);
+		} else if ([method isEqualToString: MADCLIServeMethodRecoveryList]) {
+			MADCLIServeRecoveryList(params, requestID);
+		} else if ([method isEqualToString: MADCLIServeMethodRecoveryCheckpoint]) {
+			MADCLIServeRecoveryCheckpoint(params, documents, requestID);
+		} else if ([method isEqualToString: MADCLIServeMethodRecoveryDiscard] ||
+				   [method isEqualToString: MADCLIServeMethodRecoveryClose]) {
+			MADCLIServeRecoveryDiscard(params, documents, requestID);
+		} else if ([method isEqualToString: MADCLIServeMethodRecoveryRecover]) {
+			MADCLIServeRecoveryRecover(params, requestID);
+		} else if ([method isEqualToString: MADCLIServeMethodRecoveryAdopt]) {
+			MADCLIServeRecoveryAdopt(params, documents, requestID);
 		} else if ([method isEqualToString: MADCLIServeMethodTestConnection]) {
 			MADCLIServeTestConnection(params, documents, requestID);
 		} else if ([method isEqualToString: MADCLIServeMethodConnection]) {

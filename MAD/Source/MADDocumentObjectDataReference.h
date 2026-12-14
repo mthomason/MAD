@@ -97,6 +97,20 @@ typedef NSData MADReferenceImage;
 
 @end
 
+@interface MADDocumentObjectDataReferenceGroupKey : MADDocumentObjectDataReference
+
+/// The group level the element displays, 0-based in the query's weight-sorted
+/// group order -- the same order the formatter lays group sections out in.
+@property (nonatomic, assign, readonly) int16_t groupNumber;
+/// The result column key of the level's grouping field; nil when the element,
+/// its query group, or the field for the level cannot be resolved.  A composed
+/// field's explicit output key resolves without a datasource; an alias-qualified
+/// key also requires the datasource's database.
+@property (nonatomic, copy, readonly, nullable) NSString *fieldKey;
+- (NSString *)formattedStringForValue:(nullable id)value;
+
+@end
+
 NS_ASSUME_NONNULL_END
 
 #endif

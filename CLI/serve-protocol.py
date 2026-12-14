@@ -23,6 +23,7 @@ import hashlib
 import json
 import os
 import shutil
+import sqlite3
 import subprocess
 import sys
 import tempfile
@@ -148,14 +149,46 @@ def main():
         error = response.get("error", {})
         return error.get("message", "")
 
-    client = ServeClient(argv, env)
     workdir = tempfile.mkdtemp(prefix="mad-serve-")
+    # Recovery sessions are durable application storage.  Point them at this run's
+    # temporary directory so the test never reads or writes the user's real
+    # recovery store.
+    env = dict(env)
+    env["MAD_RECOVERY_DIR"] = os.path.join(workdir, "recovery")
+    # The trace records every source open and secret acquisition the engine
+    # performs.  The promotion checks below use it to prove a Save did no source
+    # read: Windows refuses to rename a SQLite file the server still holds open,
+    # so the older rename-away proof cannot be used there.
+    trace_path = os.path.join(workdir, "test-trace.log")
+    env["MAD_CLI_TEST_TRACE"] = trace_path
+
+    def trace_size():
+        return os.path.getsize(trace_path) if os.path.exists(trace_path) else 0
+
+    def trace_events_since(offset):
+        if not os.path.exists(trace_path):
+            return []
+        with open(trace_path, "rb") as handle:
+            handle.seek(offset)
+            return handle.read().decode("utf-8", "replace").splitlines()
+
+    def run_mad(arguments):
+        """Run one one-shot command with the same binary the server uses."""
+        command = list(argv[:-1]) + list(arguments)
+        return subprocess.run(command, env=env, cwd=workdir,
+                              capture_output=True, text=True)
+
+    client = ServeClient(argv, env)
     try:
         # --- engine-info advertises the node-scoped members -------------------------
         info = client.request("engine-info")
         capabilities = result(info).get("capabilities", [])
         check(ok(info), "engine-info answers")
         check("node-result" in capabilities, "engine-info advertises node-result")
+        check(all(method in capabilities for method in
+                  ("recovery-list", "recovery-checkpoint", "recovery-recover",
+                   "recovery-adopt", "recovery-discard", "recovery-close")),
+              "engine-info advertises the recovery lifecycle")
 
         # --- open the fixture -------------------------------------------------------
         # A serve refresh saves the definition it publishes, so the session works on
@@ -166,6 +199,22 @@ def main():
         check(ok(opened), "open London fixture")
         handle = result(opened).get("handle")
         check(isinstance(handle, int), "open returns a numeric handle")
+
+        # Selecting the paper size a saved report already uses is not an edit.
+        layout_clean = result(client.request("layout-model", {"handle": handle}))
+        current_paper = layout_clean.get("paperSize", 0)
+        before_paper = result(client.request("document-info", {"handle": handle})).get("dirty")
+        check(before_paper is False, "a freshly opened saved report is clean")
+        paper_set = client.request("set-paper-size", {"handle": handle, "paperSize": current_paper})
+        check(ok(paper_set), "setting the current paper size succeeds")
+        after_paper = result(client.request("document-info", {"handle": handle})).get("dirty")
+        check(after_paper is False, "setting the current paper size leaves the report clean")
+        if current_paper == 0:
+            letter = client.request("set-paper-size", {"handle": handle, "paperSize": 2})
+            check(ok(letter), "choosing US Letter for an unset paper succeeds")
+            after_letter = result(client.request("document-info", {"handle": handle})).get("dirty")
+            check(after_letter is False,
+                  "choosing US Letter for an unset paper leaves the report clean")
 
         # A clean session publishes normally, and another session opening the
         # same file reads that generation.
@@ -184,6 +233,37 @@ def main():
                                                      "path": composition_path})
         check(not ok(same_path_export) and "input document" in error_message(same_path_export),
               "serve export refuses the open document as its destination")
+        missing_pin_same_path = client.request("export", {
+            "handle": handle, "format": "csv", "path": composition_path,
+            "generation": "99999999-0000-0000-0000-000000000000"})
+        check(not ok(missing_pin_same_path) and
+              "input document" in error_message(missing_pin_same_path),
+              "serve export validates the destination before installing a generation")
+        pdf_inline = client.request("export", {"handle": handle, "format": "pdf"})
+        check(not ok(pdf_inline) and "path" in error_message(pdf_inline).lower()
+              and not result(pdf_inline).get("data"),
+              "serve export refuses to capture a PDF inline")
+        pdf_target = os.path.join(workdir, "serve-export.pdf")
+        with open(pdf_target, "wb") as pdf_out:
+            pdf_out.write(b"previous pdf bytes")
+        pdf_export = client.request("export", {"handle": handle, "format": "pdf",
+                                               "path": pdf_target})
+        check(ok(pdf_export), "serve export writes a PDF to an explicit path")
+        with open(pdf_target, "rb") as pdf_in:
+            pdf_bytes = pdf_in.read()
+        check(pdf_bytes.startswith(b"%PDF-") and b"previous pdf bytes" not in pdf_bytes,
+              "the PDF destination contains a complete PDF")
+        check(not any(name.startswith(".mad-export-") for name in os.listdir(workdir)),
+              "no export staging file remains after a PDF export")
+        with open(pdf_target, "wb") as pdf_out:
+            pdf_out.write(b"previous pdf bytes")
+        pdf_refused = client.request("export", {
+            "handle": handle, "format": "pdf", "path": pdf_target,
+            "generation": "99999999-0000-0000-0000-000000000000"})
+        with open(pdf_target, "rb") as pdf_in:
+            pdf_preserved = pdf_in.read()
+        check(not ok(pdf_refused) and pdf_preserved == b"previous pdf bytes",
+              "a refused PDF export preserves the existing destination")
 
         # --- convert to a composition: one composing root over one leaf -------------
         before = client.request("document-info", {"handle": handle})
@@ -409,6 +489,121 @@ def main():
         check(ok(stale_again) and result(stale_again).get("published") is True,
               "stale: a refresh restores the result")
 
+        # An unsaved edit after a refresh makes the result stale immediately,
+        # even before any Save.  A refresh then previews the edited definition;
+        # a later edit makes that preview stale in turn.
+        unsaved_path = os.path.join(workdir, "unsaved-stale.mad")
+        shutil.copy(fixture, unsaved_path)
+        unsaved_open = client.request("open", {"path": unsaved_path})
+        check(ok(unsaved_open), "unsaved stale: open a copy")
+        unsaved_handle = result(unsaved_open).get("handle")
+        unsaved_refresh = client.request("refresh", {"handle": unsaved_handle})
+        check(ok(unsaved_refresh) and result(unsaved_refresh).get("published") is True,
+              "unsaved stale: publish before the edit")
+        unsaved_describe = result(client.request("describe", {"handle": unsaved_handle}))
+        unsaved_model = result(client.request("query-model", {"handle": unsaved_handle}))
+        used_query_tables = {t.get("name") for t in unsaved_model.get("tables", [])}
+        unused_schema_tables = [t.get("name") for t in unsaved_describe.get("tables", [])
+                                if t.get("name") not in used_query_tables]
+        check(len(unused_schema_tables) >= 2,
+              "unsaved stale: the fixture has spare schema tables for query edits")
+        unsaved_edit = client.request("add-table", {"handle": unsaved_handle,
+                                                     "table": unused_schema_tables[0]})
+        check(ok(unsaved_edit), "unsaved stale: edit the query definition without saving")
+        unsaved_info = result(client.request("document-info", {"handle": unsaved_handle}))
+        check(unsaved_info.get("resultStale") is True and unsaved_info.get("dirty") is True,
+              "unsaved stale: document-info reports the edited result stale")
+        unsaved_read = client.request("node-result", {"handle": unsaved_handle})
+        check(not ok(unsaved_read) and "refresh" in error_message(unsaved_read).lower(),
+              "unsaved stale: a read refuses the edited result")
+        unsaved_export = client.request("export", {"handle": unsaved_handle, "format": "csv"})
+        check(not ok(unsaved_export) and not result(unsaved_export).get("data"),
+              "unsaved stale: an export refuses the edited result")
+        unsaved_preview = client.request("refresh", {"handle": unsaved_handle})
+        check(ok(unsaved_preview) and result(unsaved_preview).get("published") is False,
+              "unsaved stale: a refresh previews the edited definition")
+        unsaved_preview_rows = client.request("node-result", {"handle": unsaved_handle})
+        check(ok(unsaved_preview_rows) and result(unsaved_preview_rows).get("rowCount", 0) > 0,
+              "unsaved stale: the fresh preview is readable")
+        unsaved_edit2 = client.request("add-table", {"handle": unsaved_handle,
+                                                      "table": unused_schema_tables[1]})
+        check(ok(unsaved_edit2), "unsaved stale: edit the query again after the preview")
+        unsaved_info2 = result(client.request("document-info", {"handle": unsaved_handle}))
+        check(unsaved_info2.get("resultStale") is True,
+              "unsaved stale: the preview is stale after a later edit")
+        unsaved_save = client.request("write", {"handle": unsaved_handle,
+                                                "out": unsaved_path})
+        check(ok(unsaved_save), "unsaved stale: Save writes the edited definition")
+        saved_info = result(client.request("document-info", {"handle": unsaved_handle}))
+        check(saved_info.get("resultStale") is True,
+              "unsaved stale: Save invalidates the old preview")
+        saved_read = client.request("node-result", {"handle": unsaved_handle})
+        check(not ok(saved_read) and "refresh" in error_message(saved_read).lower(),
+              "unsaved stale: a read refuses the invalidated session preview")
+        saved_export = client.request("export", {"handle": unsaved_handle, "format": "csv"})
+        check(not ok(saved_export) and not result(saved_export).get("data"),
+              "unsaved stale: an export refuses the invalidated session preview")
+
+        # An edit made before the session has loaded its saved publication must
+        # not be adopted as the loaded rows' definition identity.
+        preload_path = os.path.join(workdir, "preload-stale.mad")
+        shutil.copy(fixture, preload_path)
+        preload_seed = ServeClient(argv, env)
+        try:
+            seed_open = preload_seed.request("open", {"path": preload_path})
+            seed_handle = result(seed_open).get("handle")
+            seed_refresh = preload_seed.request("refresh", {"handle": seed_handle})
+            check(ok(seed_open) and ok(seed_refresh) and result(seed_refresh).get("published") is True,
+                  "preload stale: seed a published cache")
+        finally:
+            preload_seed.close()
+        preload_client = ServeClient(argv, env)
+        try:
+            preload_open = preload_client.request("open", {"path": preload_path})
+            preload_handle = result(preload_open).get("handle")
+            preload_describe = result(preload_client.request("describe", {"handle": preload_handle}))
+            preload_model = result(preload_client.request("query-model", {"handle": preload_handle}))
+            preload_used = {t.get("name") for t in preload_model.get("tables", [])}
+            preload_spare = [t.get("name") for t in preload_describe.get("tables", [])
+                             if t.get("name") not in preload_used]
+            check(ok(preload_open) and len(preload_spare) >= 1,
+                  "preload stale: a freshly opened session still has a spare table")
+            preload_edit = preload_client.request("add-table", {"handle": preload_handle,
+                                                                 "table": preload_spare[0]})
+            preload_info = result(preload_client.request("document-info", {"handle": preload_handle}))
+            preload_read = preload_client.request("node-result", {"handle": preload_handle})
+            preload_export = preload_client.request("export", {"handle": preload_handle, "format": "csv"})
+            check(ok(preload_edit) and preload_info.get("resultStale") is True,
+                  "preload stale: an edit before the first publication load is stale")
+            check(not ok(preload_read) and "refresh" in error_message(preload_read).lower(),
+                  "preload stale: the unloaded publication is refused for the edited definition")
+            check(not ok(preload_export) and not result(preload_export).get("data"),
+                  "preload stale: an export refuses the edited unloaded publication")
+        finally:
+            preload_client.close()
+
+        # Removing the source document makes a served result stale instead of
+        # being treated as an unchanged fingerprint.
+        if os.name != "nt":
+            missing_path = os.path.join(workdir, "missing-source.mad")
+            shutil.copy(fixture, missing_path)
+            missing_client = ServeClient(argv, env)
+            try:
+                missing_open = missing_client.request("open", {"path": missing_path})
+                missing_handle = result(missing_open).get("handle")
+                missing_refresh = missing_client.request("refresh", {"handle": missing_handle})
+                missing_before = result(missing_client.request("document-info", {"handle": missing_handle}))
+                os.remove(missing_path)
+                missing_after = result(missing_client.request("document-info", {"handle": missing_handle}))
+                missing_read = missing_client.request("node-result", {"handle": missing_handle})
+                check(ok(missing_open) and ok(missing_refresh) and missing_before.get("resultStale") is False
+                      and missing_after.get("resultStale") is True,
+                      "missing source: deleting the document makes the result stale")
+                check(not ok(missing_read) and "changed" in error_message(missing_read).lower(),
+                      "missing source: a read refuses a result whose document is gone")
+            finally:
+                missing_client.close()
+
         # Save As moves the session to the file it wrote: a later refresh publishes
         # under the new path, not the original one.
         as_path = os.path.join(workdir, "standard-copy.mad")
@@ -424,6 +619,217 @@ def main():
         as_rows = client.request("node-result", {"handle": result(as_reader).get("handle")})
         check(ok(as_rows) and result(as_rows).get("rowCount", 0) > 0,
               "save as: another session reads the new file's publication")
+
+        # --- preview promotion on an explicit Save --------------------------------
+        # v6: a complete preview of the working definition may become the saved
+        # bytes' publication, but only when every identity is proven equal.  The
+        # source is renamed away before the Save, so a promotion that queried it
+        # would fail instead of passing by reading the database again.
+        sales_db = os.path.join(workdir, "sales.sqlite3")
+        sales_connection = sqlite3.connect(sales_db)
+        sales_connection.executescript("""
+            CREATE TABLE sales(id INTEGER PRIMARY KEY, label TEXT, amount NUMERIC(10,2));
+            INSERT INTO sales VALUES (1, 'Café', 40.00), (2, NULL, 60.00), (3, '日本', 1234.50);
+        """)
+        sales_connection.commit()
+        sales_connection.close()
+        sales_bindings = os.path.join(workdir, "sales-bindings.json")
+        with open(sales_bindings, "w", encoding="utf-8") as handle_out:
+            json.dump({"sales": {"driver": "sqlite3", "file": sales_db}}, handle_out)
+        sales_schema = os.path.join(workdir, "sales.schema.json")
+        sales_program = os.path.join(workdir, "sales.madql")
+        with open(sales_program, "w", encoding="utf-8") as handle_out:
+            handle_out.write(
+                "MADQL 1;\nSOURCE sales;\nQUERY sales ON sales AS\n"
+                "  SELECT s.id, s.label, s.amount FROM sales AS s ORDER BY s.id ASC;\n"
+                "ROOT sales;\n")
+        sales_document = os.path.join(workdir, "sales.mad")
+        captured = run_mad(["sources", "capture", "--bindings", sales_bindings,
+                            "--source", "sales", "--out", sales_schema, "--json"])
+        check(captured.returncode == 0, "promotion: capture the Sales schema")
+        saved = run_mad(["madql", "save", sales_program, "--bindings", sales_bindings,
+                         "--snapshot", sales_schema, "--out", sales_document, "--json"])
+        check(saved.returncode == 0 and os.path.exists(sales_document),
+              "promotion: save the Sales report")
+        sales_open = client.request("open", {"path": sales_document})
+        sales_handle = result(sales_open).get("handle") if ok(sales_open) else None
+        check(ok(sales_open), "promotion: open the Sales report")
+        sales_clean = client.request("refresh", {"handle": sales_handle})
+        check(ok(sales_clean) and result(sales_clean).get("published") is True,
+              "promotion: the first refresh publishes")
+        sales_layout = result(client.request("layout-model", {"handle": sales_handle}))
+        sales_detail = next(s["id"] for s in sales_layout.get("sections", [])
+                            if s.get("title") == "Report Detail")
+        client.request("set-section", {"handle": sales_handle,
+                                       "section": sales_detail, "height": 155})
+        sales_preview = client.request("refresh", {"handle": sales_handle})
+        check(ok(sales_preview) and result(sales_preview).get("published") is False,
+              "promotion: a dirty refresh is a preview")
+        sales_info = result(client.request("document-info", {"handle": sales_handle}))
+        check(sales_info.get("sessionResult") is True,
+              "promotion: document-info reports the session result")
+        trace_offset = trace_size()
+        promoted_save = client.request("write", {"handle": sales_handle, "out": sales_document})
+        promotion_events = trace_events_since(trace_offset)
+        check(ok(promoted_save) and result(promoted_save).get("promoted") is True,
+              "promotion: Save promotes the complete preview")
+        check(not any(event.startswith("source-open\t") for event in promotion_events),
+              "promotion: Save made no source read")
+        check(not any(event.startswith("secret-acquire\t") for event in promotion_events),
+              "promotion: Save acquired no secret")
+        promoted_info = result(client.request("document-info", {"handle": sales_handle}))
+        check(promoted_info.get("sessionResult") is False and
+              promoted_info.get("resultStale") is False,
+              "promotion: the session now reports the published generation")
+        promoted_rows = client.request("node-result", {"handle": sales_handle})
+        check(ok(promoted_rows) and result(promoted_rows).get("rowCount") == 3,
+              "promotion: the promoted rows are readable")
+        promoted_reader = client.request("open", {"path": sales_document})
+        promoted_reader_rows = client.request("node-result",
+                                             {"handle": result(promoted_reader).get("handle")})
+        check(ok(promoted_reader_rows) and result(promoted_reader_rows).get("rowCount") == 3,
+              "promotion: another session reads the saved publication")
+
+        # Save As with an absolute source can promote; a relative source may not
+        # because the destination directory changes where the source resolves.
+        client.request("set-section", {"handle": sales_handle,
+                                       "section": sales_detail, "height": 165})
+        client.request("refresh", {"handle": sales_handle})
+        sales_copy = os.path.join(workdir, "sales-copy.mad")
+        trace_offset = trace_size()
+        promoted_as = client.request("write", {"handle": sales_handle, "out": sales_copy})
+        promotion_events = trace_events_since(trace_offset)
+        check(ok(promoted_as) and result(promoted_as).get("promoted") is True,
+              "promotion: Save As with an absolute source promotes")
+        check(not any(event.startswith("source-open\t") for event in promotion_events),
+              "promotion: Save As made no source read")
+        sales_copy_reader = client.request("open", {"path": sales_copy})
+        sales_copy_rows = client.request("node-result",
+                                         {"handle": result(sales_copy_reader).get("handle")})
+        check(ok(sales_copy_rows) and result(sales_copy_rows).get("rowCount") == 3,
+              "promotion: the Save As publication is readable")
+
+        relative_promote = os.path.join(workdir, "relative-promote.mad")
+        relative_copy = os.path.join(workdir, "relative-promote-copy.mad")
+        shutil.copy(fixture, relative_promote)
+        relative_open = client.request("open", {"path": relative_promote})
+        relative_handle = result(relative_open).get("handle")
+        client.request("refresh", {"handle": relative_handle})
+        relative_layout = result(client.request("layout-model", {"handle": relative_handle}))
+        relative_detail = next(s["id"] for s in relative_layout.get("sections", [])
+                               if s.get("title") == "Report Detail")
+        client.request("set-section", {"handle": relative_handle,
+                                       "section": relative_detail, "height": 170})
+        client.request("refresh", {"handle": relative_handle})
+        relative_save = client.request("write", {"handle": relative_handle, "out": relative_copy})
+        check(ok(relative_save) and result(relative_save).get("promoted") is False,
+              "promotion: a relative source is not promoted across directories")
+
+        # A capped preview is never promoted, even when the definition is saved.
+        capped_path = os.path.join(workdir, "capped-promote.mad")
+        shutil.copy(fixture, capped_path)
+        capped_open = client.request("open", {"path": capped_path})
+        capped_handle = result(capped_open).get("handle")
+        capped_layout = result(client.request("layout-model", {"handle": capped_handle}))
+        capped_detail = next(s["id"] for s in capped_layout.get("sections", [])
+                             if s.get("title") == "Report Detail")
+        client.request("set-section", {"handle": capped_handle,
+                                       "section": capped_detail, "height": 175})
+        capped_preview = client.request("refresh", {"handle": capped_handle, "rows": 2})
+        check(ok(capped_preview) and result(capped_preview).get("published") is False,
+              "promotion: a capped refresh is a preview")
+        capped_save = client.request("write", {"handle": capped_handle, "out": capped_path})
+        check(ok(capped_save) and result(capped_save).get("promoted") is False,
+              "promotion: a capped preview is never promoted")
+
+        # A temporary transport override is session-only and never promoted.
+        override_path = os.path.join(workdir, "override-promote.mad")
+        shutil.copy(fixture, override_path)
+        override_open = client.request("open", {"path": override_path, "transport": "prefer"})
+        override_handle = result(override_open).get("handle")
+        override_layout = result(client.request("layout-model", {"handle": override_handle}))
+        override_detail = next(s["id"] for s in override_layout.get("sections", [])
+                               if s.get("title") == "Report Detail")
+        client.request("set-section", {"handle": override_handle,
+                                       "section": override_detail, "height": 180})
+        client.request("refresh", {"handle": override_handle})
+        override_save = client.request("write", {"handle": override_handle, "out": override_path})
+        check(ok(override_save) and result(override_save).get("promoted") is False,
+              "promotion: a transport-overridden preview is never promoted")
+
+        # --- the session's trusted transport policy cannot be weakened -----------
+        policy_path = os.path.join(workdir, "policy.mad")
+        shutil.copy(fixture, policy_path)
+        policy_ca = os.path.join(workdir, "policy-ca.pem")
+        other_ca = os.path.join(workdir, "other-ca.pem")
+        with open(policy_ca, "w", encoding="utf-8") as handle_out:
+            handle_out.write("test certificate authority one\n")
+        with open(other_ca, "w", encoding="utf-8") as handle_out:
+            handle_out.write("test certificate authority two\n")
+        policy_open = client.request("open", {"path": policy_path, "transport": "verify-ca",
+                                              "serverName": "trusted.example",
+                                              "ca": policy_ca})
+        policy_handle = result(policy_open).get("handle")
+        weaker = client.request("refresh", {"handle": policy_handle, "transport": "prefer"})
+        check(not ok(weaker) and "weaker" in error_message(weaker),
+              "transport policy: a weaker refresh is refused")
+        changed_name = client.request("refresh", {"handle": policy_handle,
+                                                  "transport": "verify-ca",
+                                                  "serverName": "other.example",
+                                                  "ca": policy_ca})
+        check(not ok(changed_name) and "server name" in error_message(changed_name),
+              "transport policy: a changed server name is refused")
+        equal = client.request("refresh", {"handle": policy_handle,
+                                           "transport": "verify-ca",
+                                           "serverName": "trusted.example",
+                                           "ca": policy_ca})
+        check(ok(equal), "transport policy: an equal refresh is accepted")
+        stronger = client.request("refresh", {"handle": policy_handle,
+                                              "transport": "verify-full",
+                                              "serverName": "trusted.example",
+                                              "ca": policy_ca})
+        check(ok(stronger), "transport policy: a stronger refresh is accepted")
+        omitted = client.request("refresh", {"handle": policy_handle})
+        check(ok(omitted), "transport policy: an omitted request reuses the session policy")
+        changed_ca = client.request("refresh", {"handle": policy_handle,
+                                                "transport": "verify-full",
+                                                "serverName": "trusted.example",
+                                                "ca": other_ca})
+        check(not ok(changed_ca) and "certificate authority" in error_message(changed_ca),
+              "transport policy: changed trust material is refused")
+
+        # A save that succeeds while its publication fails must keep the
+        # preview readable and must not claim a generation.  The failure is
+        # injected in a separate server process because the receipt hook is
+        # read when that process builds the manifest.
+        fail_env = dict(env)
+        fail_env["MAD_CLI_TEST_FAIL_RECEIPT"] = "1"
+        fail_client = ServeClient(argv, fail_env)
+        try:
+            fail_path = os.path.join(workdir, "failed-promotion.mad")
+            shutil.copy(sales_document, fail_path)
+            fail_open = fail_client.request("open", {"path": fail_path})
+            fail_handle = result(fail_open).get("handle")
+            fail_layout = result(fail_client.request("layout-model", {"handle": fail_handle}))
+            fail_detail = next(s["id"] for s in fail_layout.get("sections", [])
+                               if s.get("title") == "Report Detail")
+            fail_client.request("set-section", {"handle": fail_handle,
+                                                "section": fail_detail, "height": 190})
+            fail_preview = fail_client.request("refresh", {"handle": fail_handle})
+            check(ok(fail_preview) and result(fail_preview).get("published") is False,
+                  "promotion failure: the refresh is a preview")
+            fail_save = fail_client.request("write", {"handle": fail_handle, "out": fail_path})
+            check(ok(fail_save) and result(fail_save).get("promoted") is False and
+                  "receipt" in result(fail_save).get("promotionError", ""),
+                  "promotion failure: the save succeeds but the publication does not")
+            fail_info = result(fail_client.request("document-info", {"handle": fail_handle}))
+            check(fail_info.get("sessionResult") is True,
+                  "promotion failure: the preview remains readable")
+            fail_rows = fail_client.request("node-result", {"handle": fail_handle})
+            check(ok(fail_rows) and result(fail_rows).get("rowCount") == 3,
+                  "promotion failure: the preview rows are intact")
+        finally:
+            fail_client.close()
 
         converted = client.request("convert", {"handle": handle, "childName": "invoices"})
         check(ok(converted), "convert to a composition")
@@ -689,13 +1095,760 @@ def main():
             check(source.get("queryId") == b_query, "two-source: the error carries the query id")
             check("b.sqlite3" in source.get("connectionString", ""),
                   "two-source: the error carries the source connection string")
+
+            # A trusted minimum applies to every network source of a multi-source
+            # document, not merely to the first one.
+            two_saved = os.path.join(workdir, "two-source-saved.mad")
+            check(ok(client.request("write", {"handle": two_handle, "out": two_saved})),
+                  "two-source: save the composition")
+            two_policy = client.request("open", {"path": two_saved, "transport": "verify-full",
+                                                 "serverName": "trusted.example"})
+            two_policy_handle = result(two_policy).get("handle")
+            check(ok(two_policy), "two-source: reopen with a session transport policy")
+            two_weaker = client.request("refresh", {"handle": two_policy_handle,
+                                                    "sourceCredentials": credentials,
+                                                    "transport": "prefer"})
+            check(not ok(two_weaker) and "weaker" in error_message(two_weaker),
+                  "two-source: a weaker refresh is refused for all sources")
         else:
             print("SKIP two-source credentials (chinook sample database not found)")
+
+        # --- recovery: checkpoint, list, recover, discard --------------------------
+        # `handle` carries unsaved layout edits at this point (the leaf label added
+        # after the last publish), so a checkpoint must be dirty and must exist as
+        # a readable working copy without touching the saved document.
+        saved_before = file_digest(composition_path)
+        checkpoint = client.request("recovery-checkpoint", {"handle": handle})
+        check(ok(checkpoint), "recovery-checkpoint answers")
+        recovery_session = result(checkpoint).get("session", "")
+        checkpoint_path = result(checkpoint).get("checkpoint", "")
+        check(isinstance(recovery_session, str) and len(recovery_session) > 0,
+              "recovery-checkpoint names a session")
+        check(os.path.exists(checkpoint_path), "recovery-checkpoint writes a readable file")
+        check(result(checkpoint).get("bytes", 0) > 0, "recovery-checkpoint reports its bytes")
+        check(file_digest(composition_path) == saved_before,
+              "recovery-checkpoint leaves the saved document unchanged")
+
+        unchanged = client.request("recovery-checkpoint", {"handle": handle})
+        check(ok(unchanged) and result(unchanged).get("unchanged") is True,
+              "recovery-checkpoint without edits reports unchanged")
+
+        info = client.request("document-info", {"handle": handle})
+        recovery_info = result(info).get("recovery", {})
+        check(recovery_info.get("session") == recovery_session,
+              "document-info reports the recovery session")
+        check(result(info).get("dirty") is True,
+              "a checkpoint leaves the working definition dirty")
+        check(recovery_info.get("checkpoint") == checkpoint_path,
+              "document-info reports the checkpoint path")
+
+        listing = client.request("recovery-list", {})
+        sessions = result(listing).get("sessions", [])
+        listed = next((s for s in sessions if s.get("session") == recovery_session), None)
+        check(ok(listing) and listed is not None, "recovery-list lists the session")
+        check(listed.get("live") is True, "recovery-list marks an open session live")
+        check(listed.get("dirty") is True, "recovery-list records the unsaved state")
+        check(listed.get("name", "") == "composition",
+              "recovery-list names the document")
+
+        filtered = client.request("recovery-list", {"path": composition_path})
+        filtered_sessions = result(filtered).get("sessions", [])
+        check(ok(filtered) and any(s.get("session") == recovery_session for s in filtered_sessions),
+              "recovery-list filters by the source path")
+        other_filter = client.request("recovery-list", {"path": os.path.join(workdir, "absent.mad")})
+        check(ok(other_filter) and result(other_filter).get("sessions") == [],
+              "recovery-list filters out other paths")
+
+        recovered = client.request("recovery-recover", {"session": recovery_session})
+        check(ok(recovered), "recovery-recover answers for an existing session")
+        check(result(recovered).get("checkpoint") == checkpoint_path,
+              "recovery-recover returns the checkpoint")
+        check(os.path.getsize(checkpoint_path) == result(recovered).get("bytes"),
+              "recovery-recover reports the checkpoint size")
+
+        missing = client.request("recovery-recover", {"session": "00000000-0000-0000-0000-000000000000"})
+        check(not ok(missing) and "No such recovery session" in error_message(missing),
+              "recovery-recover refuses an unknown session")
+        missing_discard = client.request("recovery-discard",
+                                         {"session": "00000000-0000-0000-0000-000000000000"})
+        check(not ok(missing_discard) and "No such recovery session" in error_message(missing_discard),
+              "recovery-discard refuses an unknown session")
+
+        discarded = client.request("recovery-discard", {"session": recovery_session})
+        check(ok(discarded) and result(discarded).get("discarded") is True,
+              "recovery-discard removes the session")
+        after = client.request("recovery-list", {})
+        check(all(s.get("session") != recovery_session for s in result(after).get("sessions", [])),
+              "recovery-list no longer lists a discarded session")
+        # Windows may keep an emptied directory locked until the process exits;
+        # the session is gone when no metadata, lease or checkpoint remains, and
+        # a later process's listing reclaims the empty directory.
+        session_dir = os.path.dirname(checkpoint_path)
+        check(not os.path.exists(os.path.join(session_dir, "session.json")) and
+              not os.path.exists(os.path.join(session_dir, "owner.json")),
+              "recovery-discard removes the session files")
+        check(not os.path.exists(checkpoint_path), "recovery-discard removes its checkpoint")
+
+        # --- recovery error lifecycle: failure, committed retry and discard --------
+        # A pre-commit checkpoint failure exposes its error and preserves the last
+        # durable checkpoint; a subsequent success clears the obsolete error and
+        # publishes a new recoverable checkpoint.  A post-commit metadata/lease
+        # failure reports the committed state, and a retry uses the unchanged
+        # refresh path instead of writing a duplicate.  Successful discard clears
+        # the recovery error as well.
+        lifecycle_path = os.path.join(workdir, "recovery-error-lifecycle.mad")
+        shutil.copy(fixture, lifecycle_path)
+        lifecycle_digest = file_digest(lifecycle_path)
+        lifecycle_open = client.request("open", {"path": lifecycle_path})
+        check(ok(lifecycle_open), "recovery lifecycle: open a copy")
+        lifecycle_handle = result(lifecycle_open).get("handle")
+        lifecycle_sections = result(client.request(
+            "layout-model", {"handle": lifecycle_handle})).get("sections", [])
+        lifecycle_detail = next((section.get("id", 0) for section in lifecycle_sections
+                                 if section.get("type") == 5), 0)
+        check(lifecycle_detail > 0, "recovery lifecycle: detail band exists")
+        first_add = client.request("add-element", {
+            "handle": lifecycle_handle, "section": lifecycle_detail,
+            "kind": "label", "x": 16, "y": 10})
+        first_element = max((e.get("id", 0) for e in result(first_add).get("elements", [])),
+                            default=0)
+        check(ok(first_add) and first_element > 0, "recovery lifecycle: first edit added")
+        check(ok(client.request("set-element-content", {
+            "handle": lifecycle_handle, "element": first_element,
+            "content": {"text": "RECOVERY LIFECYCLE EDIT ONE"}})),
+              "recovery lifecycle: first edit content set")
+        first_checkpoint = client.request("recovery-checkpoint", {"handle": lifecycle_handle})
+        check(ok(first_checkpoint), "recovery lifecycle: first checkpoint succeeds")
+        lifecycle_session = result(first_checkpoint).get("session", "")
+        lifecycle_checkpoint = result(first_checkpoint).get("checkpoint", "")
+        lifecycle_sequence = result(first_checkpoint).get("sequence", 0)
+        lifecycle_revision = result(first_checkpoint).get("revision")
+        check(isinstance(lifecycle_session, str) and lifecycle_session and
+              os.path.exists(lifecycle_checkpoint),
+              "recovery lifecycle: first checkpoint is durable")
+        lifecycle_info = result(client.request(
+            "document-info", {"handle": lifecycle_handle})).get("recovery", {})
+        check(not lifecycle_info.get("error"),
+              "recovery lifecycle: first checkpoint exposes no error")
+
+        second_add = client.request("add-element", {
+            "handle": lifecycle_handle, "section": lifecycle_detail,
+            "kind": "label", "x": 40, "y": 10})
+        second_element = max((e.get("id", 0) for e in result(second_add).get("elements", [])),
+                             default=0)
+        check(ok(second_add) and second_element > 0, "recovery lifecycle: second edit added")
+        check(ok(client.request("set-element-content", {
+            "handle": lifecycle_handle, "element": second_element,
+            "content": {"text": "RECOVERY LIFECYCLE EDIT TWO"}})),
+              "recovery lifecycle: second edit content set")
+        lifecycle_dir = os.path.dirname(lifecycle_checkpoint)
+        blocked_revision = os.path.join(
+            lifecycle_dir, "checkpoint-%d.revision" % (int(lifecycle_sequence) + 1))
+        os.mkdir(blocked_revision)
+        try:
+            failed_checkpoint = client.request("recovery-checkpoint", {"handle": lifecycle_handle})
+            failed_message = error_message(failed_checkpoint)
+            failed_info = result(client.request(
+                "document-info", {"handle": lifecycle_handle})).get("recovery", {})
+            check(not ok(failed_checkpoint) and "checkpoint revision" in failed_message.lower(),
+                  "recovery lifecycle: failed checkpoint reports its injected error")
+            check(bool(failed_info.get("error")) and
+                  failed_info.get("error") == failed_message,
+                  "recovery lifecycle: document-info exposes the failed checkpoint error")
+            check(failed_info.get("checkpoint") == lifecycle_checkpoint and
+                  failed_info.get("revision") == lifecycle_revision,
+                  "recovery lifecycle: failed checkpoint keeps the prior checkpoint identity")
+            check(os.path.exists(lifecycle_checkpoint),
+                  "recovery lifecycle: last valid checkpoint remains durable")
+            last_recover = client.request("recovery-recover", {"session": lifecycle_session})
+            check(ok(last_recover) and result(last_recover).get("checkpoint") == lifecycle_checkpoint,
+                  "recovery lifecycle: last valid checkpoint remains recoverable")
+            failed_again = client.request("recovery-checkpoint", {"handle": lifecycle_handle})
+            failed_again_info = result(client.request(
+                "document-info", {"handle": lifecycle_handle})).get("recovery", {})
+            check(not ok(failed_again) and bool(failed_again_info.get("error")) and
+                  failed_again_info.get("error") == error_message(failed_again),
+                  "recovery lifecycle: repeated failure cannot clear the unresolved error")
+        finally:
+            if os.path.isdir(blocked_revision):
+                os.rmdir(blocked_revision)
+        second_checkpoint = client.request("recovery-checkpoint", {"handle": lifecycle_handle})
+        check(ok(second_checkpoint) and
+              result(second_checkpoint).get("session") == lifecycle_session,
+              "recovery lifecycle: subsequent checkpoint succeeds")
+        second_checkpoint_path = result(second_checkpoint).get("checkpoint", "")
+        second_sequence = result(second_checkpoint).get("sequence", 0)
+        check(int(second_sequence) == int(lifecycle_sequence) + 1 and
+              os.path.exists(second_checkpoint_path),
+              "recovery lifecycle: new checkpoint is durable at the next sequence")
+        check(os.path.getsize(second_checkpoint_path) == result(second_checkpoint).get("bytes"),
+              "recovery lifecycle: new checkpoint reports its durable bytes")
+        cleared_info = result(client.request(
+            "document-info", {"handle": lifecycle_handle})).get("recovery", {})
+        check(not cleared_info.get("error"),
+              "recovery lifecycle: successful checkpoint clears document-info error")
+        check(cleared_info.get("checkpoint") == second_checkpoint_path and
+              cleared_info.get("revision") == result(second_checkpoint).get("revision") and
+              cleared_info.get("sequence") == second_sequence,
+              "recovery lifecycle: document-info reports the new checkpoint state")
+        recovered_new = client.request("recovery-recover", {"session": lifecycle_session})
+        check(ok(recovered_new) and
+              result(recovered_new).get("checkpoint") == second_checkpoint_path,
+              "recovery lifecycle: new checkpoint is the recoverable offer")
+        restored_copy = os.path.join(workdir, "recovery-lifecycle-restored.mad")
+        shutil.copyfile(second_checkpoint_path, restored_copy)
+        lifecycle_reader = ServeClient(argv, env)
+        try:
+            opened_restored = lifecycle_reader.request("open", {"path": restored_copy})
+            check(ok(opened_restored),
+                  "recovery lifecycle: new checkpoint opens in a fresh process")
+            restored_layout = result(lifecycle_reader.request(
+                "layout-model", {"handle": result(opened_restored).get("handle")}))
+            restored_texts = [item.get("text") for item in restored_layout.get("elements", [])]
+            check("RECOVERY LIFECYCLE EDIT ONE" in restored_texts and
+                  "RECOVERY LIFECYCLE EDIT TWO" in restored_texts,
+                  "recovery lifecycle: new checkpoint carries both edits")
+        finally:
+            if lifecycle_reader.proc.poll() is None:
+                lifecycle_reader.proc.kill()
+                lifecycle_reader.proc.wait(timeout=10)
+        check(file_digest(lifecycle_path) == lifecycle_digest,
+              "recovery lifecycle: checkpoints leave the saved source unchanged")
+
+        # Unchanged-revision refresh failure and recovery.  touchSession renews
+        # the owner lease and then rewrites session metadata; the blocker makes
+        # that metadata write fail while the checkpoint identity stays put.  A
+        # later successful refresh clears the error on the unchanged path.
+        session_metadata = os.path.join(lifecycle_dir, "session.json")
+        metadata_backup = session_metadata + ".saved"
+        before_refresh_info = result(client.request(
+            "document-info", {"handle": lifecycle_handle})).get("recovery", {})
+        os.replace(session_metadata, metadata_backup)
+        try:
+            os.mkdir(session_metadata)
+            try:
+                refresh_failure = client.request(
+                    "recovery-checkpoint", {"handle": lifecycle_handle})
+                refresh_message = error_message(refresh_failure)
+                refresh_failure_info = result(client.request(
+                    "document-info", {"handle": lifecycle_handle})).get("recovery", {})
+                check(not ok(refresh_failure) and "session.json" in refresh_message,
+                      "recovery lifecycle: unchanged-revision refresh failure reports its error")
+                check(bool(refresh_failure_info.get("error")) and
+                      refresh_failure_info.get("error") == refresh_message,
+                      "recovery lifecycle: document-info exposes the refresh error")
+                check(refresh_failure_info.get("session") == before_refresh_info.get("session") and
+                      refresh_failure_info.get("checkpoint") == before_refresh_info.get("checkpoint") and
+                      refresh_failure_info.get("revision") == before_refresh_info.get("revision") and
+                      refresh_failure_info.get("sequence") == before_refresh_info.get("sequence"),
+                      "recovery lifecycle: refresh failure preserves session checkpoint revision and sequence")
+                check(os.path.exists(second_checkpoint_path),
+                      "recovery lifecycle: refresh failure keeps the last checkpoint")
+                refresh_failure_again = client.request(
+                    "recovery-checkpoint", {"handle": lifecycle_handle})
+                refresh_failure_again_info = result(client.request(
+                    "document-info", {"handle": lifecycle_handle})).get("recovery", {})
+                check(not ok(refresh_failure_again) and
+                      bool(refresh_failure_again_info.get("error")) and
+                      refresh_failure_again_info.get("error") == error_message(refresh_failure_again),
+                      "recovery lifecycle: repeated refresh failure cannot clear the error")
+            finally:
+                if os.path.isdir(session_metadata):
+                    os.rmdir(session_metadata)
+        finally:
+            if os.path.exists(metadata_backup):
+                os.replace(metadata_backup, session_metadata)
+        refresh_recovered = client.request("recovery-checkpoint", {"handle": lifecycle_handle})
+        check(ok(refresh_recovered) and result(refresh_recovered).get("unchanged") is True,
+              "recovery lifecycle: unchanged checkpoint after refresh recovery reports unchanged")
+        refresh_cleared_info = result(client.request(
+            "document-info", {"handle": lifecycle_handle})).get("recovery", {})
+        check(not refresh_cleared_info.get("error"),
+              "recovery lifecycle: successful refresh clears document-info error")
+        check(refresh_cleared_info.get("checkpoint") == before_refresh_info.get("checkpoint") and
+              refresh_cleared_info.get("revision") == before_refresh_info.get("revision") and
+              refresh_cleared_info.get("sequence") == before_refresh_info.get("sequence"),
+              "recovery lifecycle: successful refresh preserves the checkpoint identity")
+
+        # Post-commit failure: the checkpoint and revision sidecar are durable,
+        # but metadata publication fails.  The error must name the committed
+        # checkpoint, document-info must expose that state, and a retry must
+        # refresh rather than write a duplicate checkpoint.
+        third_add = client.request("add-element", {
+            "handle": lifecycle_handle, "section": lifecycle_detail,
+            "kind": "label", "x": 64, "y": 10})
+        third_element = max((e.get("id", 0) for e in result(third_add).get("elements", [])),
+                            default=0)
+        check(ok(third_add) and third_element > 0,
+              "recovery lifecycle: committed-failure edit added")
+        check(ok(client.request("set-element-content", {
+            "handle": lifecycle_handle, "element": third_element,
+            "content": {"text": "RECOVERY LIFECYCLE EDIT THREE"}})),
+              "recovery lifecycle: committed-failure edit content set")
+        committed_backup = session_metadata + ".committed.saved"
+        os.replace(session_metadata, committed_backup)
+        try:
+            os.mkdir(session_metadata)
+            try:
+                committed_failure = client.request(
+                    "recovery-checkpoint", {"handle": lifecycle_handle})
+                committed_message = error_message(committed_failure)
+                committed_info = result(client.request(
+                    "document-info", {"handle": lifecycle_handle})).get("recovery", {})
+                check(not ok(committed_failure) and "committed" in committed_message.lower(),
+                      "recovery lifecycle: post-commit failure reports the committed checkpoint")
+                check(bool(committed_info.get("error")) and
+                      committed_info.get("error") == committed_message,
+                      "recovery lifecycle: document-info reports the post-commit failure")
+                committed_path = committed_info.get("checkpoint", "")
+                committed_sequence = committed_info.get("sequence", 0)
+                check(committed_path and committed_path != second_checkpoint_path and
+                      os.path.exists(committed_path),
+                      "recovery lifecycle: committed checkpoint is durable despite metadata failure")
+                check(int(committed_sequence) == int(second_sequence) + 1,
+                      "recovery lifecycle: committed checkpoint advances the durable sequence")
+                check(os.path.exists(second_checkpoint_path),
+                      "recovery lifecycle: prior checkpoint survives post-commit metadata failure")
+            finally:
+                if os.path.isdir(session_metadata):
+                    os.rmdir(session_metadata)
+        finally:
+            if os.path.exists(committed_backup):
+                os.replace(committed_backup, session_metadata)
+        committed_retry = client.request("recovery-checkpoint", {"handle": lifecycle_handle})
+        check(ok(committed_retry) and result(committed_retry).get("unchanged") is True,
+              "recovery lifecycle: retry after committed failure takes unchanged-refresh path")
+        committed_cleared_info = result(client.request(
+            "document-info", {"handle": lifecycle_handle})).get("recovery", {})
+        check(not committed_cleared_info.get("error") and
+              committed_cleared_info.get("checkpoint") == committed_path and
+              committed_cleared_info.get("sequence") == committed_sequence,
+              "recovery lifecycle: successful retry clears the post-commit error")
+        duplicate_checkpoint = os.path.join(
+            lifecycle_dir, "checkpoint-%d.mad" % (int(committed_sequence) + 1))
+        check(not os.path.exists(duplicate_checkpoint),
+              "recovery lifecycle: committed retry does not write a duplicate checkpoint")
+        check(result(client.request(
+            "recovery-recover", {"session": lifecycle_session})).get("checkpoint") == committed_path,
+              "recovery lifecycle: committed checkpoint is the recoverable offer")
+
+        # Successful discard clears an unresolved recovery error and session state.
+        fourth_add = client.request("add-element", {
+            "handle": lifecycle_handle, "section": lifecycle_detail,
+            "kind": "label", "x": 88, "y": 10})
+        fourth_element = max((e.get("id", 0) for e in result(fourth_add).get("elements", [])),
+                             default=0)
+        check(ok(fourth_add) and fourth_element > 0,
+              "recovery lifecycle: discard-failure edit added")
+        check(ok(client.request("set-element-content", {
+            "handle": lifecycle_handle, "element": fourth_element,
+            "content": {"text": "RECOVERY LIFECYCLE EDIT FOUR"}})),
+              "recovery lifecycle: discard-failure edit content set")
+        discard_blocked_revision = os.path.join(
+            lifecycle_dir, "checkpoint-%d.revision" % (int(committed_sequence) + 1))
+        os.mkdir(discard_blocked_revision)
+        try:
+            before_discard_failure = client.request(
+                "recovery-checkpoint", {"handle": lifecycle_handle})
+            check(not ok(before_discard_failure),
+                  "recovery lifecycle: failure before discard is raised")
+        finally:
+            if os.path.isdir(discard_blocked_revision):
+                os.rmdir(discard_blocked_revision)
+        before_discard_info = result(client.request(
+            "document-info", {"handle": lifecycle_handle})).get("recovery", {})
+        check(bool(before_discard_info.get("error")),
+              "recovery lifecycle: recovery error is unresolved before discard")
+        check(result(client.request("recovery-discard",
+                                    {"session": lifecycle_session})).get("discarded") is True,
+              "recovery lifecycle: session discarded")
+        after_discard_info = result(client.request(
+            "document-info", {"handle": lifecycle_handle})).get("recovery", {})
+        check(not after_discard_info.get("error") and
+              after_discard_info.get("session") is None,
+              "recovery lifecycle: successful discard clears the obsolete recovery error")
+
+        # --- a second process sees a live lease; a killed one leaves it abandoned --
+        # The owner lease is what lets one editor distinguish another active window
+        # from work left behind by an unexpected termination.
+        crashed_path = os.path.join(workdir, "crashed.mad")
+        shutil.copy(fixture, crashed_path)
+        crashed_client = ServeClient(argv, env)
+        try:
+            crashed_open = crashed_client.request("open", {"path": crashed_path})
+            check(ok(crashed_open), "crash session: open a copy")
+            crashed_handle = result(crashed_open).get("handle")
+            crashed_checkpoint = crashed_client.request("recovery-checkpoint", {"handle": crashed_handle})
+            check(ok(crashed_checkpoint), "crash session: write a checkpoint")
+            crash_session = result(crashed_checkpoint).get("session", "")
+            check(isinstance(crash_session, str) and len(crash_session) > 0,
+                  "crash session: names the session")
+            crashed_digest = file_digest(crashed_path)
+
+            other_listing = client.request("recovery-list", {"path": crashed_path})
+            other_listed = next((s for s in result(other_listing).get("sessions", [])
+                                 if s.get("session") == crash_session), None)
+            check(other_listed is not None and other_listed.get("live") is True,
+                  "a second process sees another editor's session live")
+            live_discard = client.request("recovery-discard", {"session": crash_session})
+            check(not ok(live_discard) and "in use" in error_message(live_discard),
+                  "a live session is not discarded out from under its editor")
+
+            crashed_client.proc.kill()
+            crashed_client.proc.wait(timeout=10)
+            abandoned = client.request("recovery-list", {"path": crashed_path})
+            abandoned_session = next((s for s in result(abandoned).get("sessions", [])
+                                      if s.get("session") == crash_session), None)
+            check(abandoned_session is not None and abandoned_session.get("live") is False,
+                  "a killed process leaves an abandoned session")
+            check(file_digest(crashed_path) == crashed_digest,
+                  "the abandoned checkpoint never rewrote the saved document")
+
+            recovered_crash = client.request("recovery-recover", {"session": crash_session})
+            check(ok(recovered_crash) and os.path.exists(result(recovered_crash).get("checkpoint", "")),
+                  "the abandoned checkpoint can be recovered")
+
+            # A dedicated editor process recovers the killed checkpoint, edits,
+            # checkpoints again, and is killed in turn.  The relaunch below must
+            # offer the second edit under a distinct working identity.
+            recovery_client = ServeClient(argv, env)
+            try:
+                adopt_open = recovery_client.request(
+                    "open", {"path": result(recovered_crash).get("checkpoint", "")})
+                check(ok(adopt_open), "the checkpoint opens as a working document")
+                adopt_handle = result(adopt_open).get("handle")
+                adopt_before = recovery_client.request("document-info", {"handle": adopt_handle})
+                check(ok(adopt_before) and result(adopt_before).get("dirty") is False,
+                      "a freshly opened checkpoint is not yet a dirty working copy")
+                adopted = recovery_client.request("recovery-adopt",
+                                                  {"handle": adopt_handle, "session": crash_session})
+                working_session = result(adopted).get("session", "")
+                check(ok(adopted) and result(adopted).get("dirty") is True,
+                      "recovery-adopt binds the working copy to the original")
+                check(isinstance(working_session, str) and working_session not in ("", crash_session),
+                      "adoption creates a distinct working session")
+                check(result(adopted).get("recoveredFrom") == crash_session,
+                      "adoption records the source session")
+                check(result(adopted).get("sequence") == 1,
+                      "the seeded working checkpoint starts at sequence 1")
+                adopt_info = recovery_client.request("document-info", {"handle": adopt_handle})
+                adopt_recovery = result(adopt_info).get("recovery", {})
+                check(ok(adopt_info) and result(adopt_info).get("dirty") is True,
+                      "the adopted working copy stays dirty")
+                check(adopt_recovery.get("session") == working_session and
+                      adopt_recovery.get("recoveredFrom") == crash_session,
+                      "document-info reports the adopted working session and its source")
+
+                # Author one static label in the recovered root layout, then
+                # checkpoint under the new session and die without saving.
+                root_layout = result(recovery_client.request(
+                    "layout-model", {"handle": adopt_handle})).get("sections", [])
+                detail = next((section.get("id", 0) for section in root_layout
+                               if section.get("type") == 5), 0)
+                check(detail > 0, "the recovered layout has a detail band")
+                added = recovery_client.request("add-element",
+                                                {"handle": adopt_handle, "section": detail,
+                                                 "kind": "label", "x": 16, "y": 10})
+                element = max((item.get("id", 0) for item in result(added).get("elements", [])),
+                              default=0)
+                check(ok(added) and element > 0, "the second editor adds a label")
+                check(ok(recovery_client.request(
+                    "set-element-content",
+                    {"handle": adopt_handle, "element": element,
+                     "content": {"text": "SECOND CRASH EDIT"}})),
+                      "the second editor changes the label text")
+                second_checkpoint = recovery_client.request(
+                    "recovery-checkpoint", {"handle": adopt_handle})
+                check(ok(second_checkpoint) and result(second_checkpoint).get("session") == working_session,
+                      "the second editor checkpoints under its working session")
+                check(result(second_checkpoint).get("sequence") == 2,
+                      "the second checkpoint advances the durable sequence")
+                second_checkpoint_path = result(second_checkpoint).get("checkpoint", "")
+                check(os.path.basename(second_checkpoint_path) == "checkpoint-2.mad",
+                      "the second checkpoint does not reuse the old revision as a file name")
+            finally:
+                if recovery_client.proc.poll() is None:
+                    recovery_client.proc.kill()
+                    recovery_client.proc.wait(timeout=10)
+
+            after_second = result(client.request("recovery-list", {"path": crashed_path})).get("sessions", [])
+            second_listed = next((s for s in after_second if s.get("session") == working_session), None)
+            check(second_listed is not None and second_listed.get("live") is False,
+                  "the killed second editor leaves its working session recoverable")
+            check(second_listed.get("sequence") == 2 and
+                  second_listed.get("checkpoint") == second_checkpoint_path,
+                  "the listing reports the second edit's durable checkpoint")
+            check(all(s.get("session") != crash_session for s in after_second),
+                  "the recovered source session is not offered a second time")
+            check(file_digest(crashed_path) == crashed_digest,
+                  "neither crash rewrote the saved document")
+
+            relaunch_open = client.request("open", {"path": second_checkpoint_path})
+            check(ok(relaunch_open), "the second edit's checkpoint opens after relaunch")
+            relaunch_handle = result(relaunch_open).get("handle")
+            relaunched = client.request("recovery-adopt",
+                                        {"handle": relaunch_handle, "session": working_session})
+            check(ok(relaunched) and result(relaunched).get("recoveredFrom") == working_session,
+                  "the second crash is adopted from its working session")
+            resumed_session = result(relaunched).get("session", "")
+            relaunch_layout = result(client.request("layout-model",
+                                                    {"handle": relaunch_handle})).get("elements", [])
+            check(any(item.get("text") == "SECOND CRASH EDIT" for item in relaunch_layout),
+                  "the second edit survives the second crash and relaunch")
+            check(ok(client.request("recovery-discard", {"session": resumed_session})),
+                  "the resumed working session can be discarded")
+        finally:
+            if crashed_client.proc.poll() is None:
+                crashed_client.proc.kill()
+                crashed_client.proc.wait(timeout=10)
+
+        # --- competing publication identities -------------------------------------
+        # Two sessions review the same saved report.  The first must export the
+        # generation it reviewed even after the second publishes a later one; a
+        # token that is unavailable must fail rather than fall back to the latest.
+        reader_a = ServeClient(argv, env)
+        reader_b = ServeClient(argv, env)
+        try:
+            open_a = reader_a.request("open", {"path": sales_document})
+            open_b = reader_b.request("open", {"path": sales_document})
+            check(ok(open_a) and ok(open_b),
+                  "generation: two sessions open the saved report")
+            handle_a = result(open_a).get("handle")
+            handle_b = result(open_b).get("handle")
+            refresh_a = reader_a.request("refresh", {"handle": handle_a})
+            generation_a = result(refresh_a).get("generation")
+            check(ok(refresh_a) and isinstance(generation_a, str) and generation_a,
+                  "generation: the first session publishes a named generation")
+            refresh_b = reader_b.request("refresh", {"handle": handle_b})
+            generation_b = result(refresh_b).get("generation")
+            check(ok(refresh_b) and isinstance(generation_b, str) and generation_b
+                  and generation_b != generation_a,
+                  "generation: a second session publishes a different generation")
+            node_a = reader_a.request("node-result", {"handle": handle_a})
+            check(result(node_a).get("generation") == generation_a,
+                  "generation: the first session's reviewed node keeps its generation")
+            export_a = reader_a.request("export", {"handle": handle_a, "format": "csv",
+                                                   "generation": generation_a})
+            check(ok(export_a) and result(export_a).get("generation") == generation_a,
+                  "generation: a pinned export returns the reviewed generation")
+            export_b = reader_b.request("export", {"handle": handle_b, "format": "csv",
+                                                   "generation": generation_b})
+            check(ok(export_b) and result(export_b).get("generation") == generation_b,
+                  "generation: the competing session exports its own generation")
+            stale = reader_a.request("export", {"handle": handle_a, "format": "csv",
+                                                "generation": "99999999-0000-0000-0000-000000000000"})
+            check(not ok(stale) and not result(stale).get("data"),
+                  "generation: an unavailable pin is refused, never substituted")
+
+            # --- strict reviewed-generation identity ----------------------------------
+            # The first session keeps its reviewed generation in memory; the source and a
+            # second publication change under it.  Its pinned bytes must not move.
+            export_a_data = result(export_a).get("data", "")
+            source_changed = sqlite3.connect(sales_db)
+            source_changed.execute("UPDATE sales SET amount = 600.00 WHERE id = 2")
+            source_changed.commit()
+            source_changed.close()
+            refresh_b2 = reader_b.request("refresh", {"handle": handle_b})
+            generation_b2 = result(refresh_b2).get("generation")
+            check(ok(refresh_b2) and isinstance(generation_b2, str) and generation_b2
+                  and generation_b2 != generation_b,
+                  "generation strict: the competing session publishes changed data")
+            pinned_a2 = reader_a.request("export", {"handle": handle_a, "format": "csv",
+                                                    "generation": generation_a})
+            pinned_a2_data = result(pinned_a2).get("data", "")
+            check(ok(pinned_a2) and "60.00" in pinned_a2_data and "600.00" not in pinned_a2_data,
+                  "generation strict: the first session exports its reviewed bytes, not the change")
+            pinned_b2 = reader_b.request("export", {"handle": handle_b, "format": "csv",
+                                                    "generation": generation_b2})
+            pinned_b2_data = result(pinned_b2).get("data", "")
+            check(ok(pinned_b2) and "600.00" in pinned_b2_data,
+                  "generation strict: the competing session exports its changed bytes")
+            ordinary_a = reader_a.request("export", {"handle": handle_a, "format": "csv"})
+            check(ok(ordinary_a) and "600.00" not in result(ordinary_a).get("data", ""),
+                  "generation strict: an omitted generation keeps the session's ordinary result")
+
+            malformed = [
+                ("empty-string", ""),
+                ("whitespace", "   \t "),
+                ("null", None),
+                ("number", 7),
+                ("boolean", True),
+                ("array", []),
+                ("object", {"token": generation_a}),
+            ]
+            for name, value in malformed:
+                inline = reader_a.request("export", {"handle": handle_a, "format": "csv",
+                                                     "generation": value})
+                check(not ok(inline) and not result(inline).get("data"),
+                      "generation strict: %s generation is refused inline" % name)
+                target = os.path.join(workdir, "malformed-%s.csv" % name)
+                with open(target, "w", encoding="utf-8") as handle_out:
+                    handle_out.write("keep %s" % name)
+                file_export = reader_a.request("export", {"handle": handle_a, "format": "csv",
+                                                           "generation": value, "path": target})
+                check(not ok(file_export), "generation strict: %s generation is refused for a file" % name)
+                with open(target, encoding="utf-8") as handle_in:
+                    check(handle_in.read() == "keep %s" % name,
+                          "generation strict: %s failure preserves the destination" % name)
+
+            unavailable_target = os.path.join(workdir, "unavailable.csv")
+            with open(unavailable_target, "w", encoding="utf-8") as handle_out:
+                handle_out.write("keep unavailable")
+            unavailable_inline = reader_a.request(
+                "export", {"handle": handle_a, "format": "csv",
+                           "generation": "99999999-0000-0000-0000-000000000000"})
+            check(not ok(unavailable_inline) and not result(unavailable_inline).get("data"),
+                  "generation strict: an unavailable generation returns no data")
+            unavailable_file = reader_a.request(
+                "export", {"handle": handle_a, "format": "csv",
+                           "generation": "99999999-0000-0000-0000-000000000000",
+                           "path": unavailable_target})
+            check(not ok(unavailable_file), "generation strict: an unavailable file export fails")
+            with open(unavailable_target, encoding="utf-8") as handle_in:
+                check(handle_in.read() == "keep unavailable",
+                      "generation strict: an unavailable file export preserves the destination")
+
+            # Composed reports: a two-source composition has distinct root and leaf
+            # results.  A token belonging to the other node must fail before it is
+            # installed, and a correct leaf token must export the leaf's bytes to both
+            # the inline and file forms.
+            # A fresh one-child composition has distinct, in-memory root and leaf
+            # generations.  A token belonging to the other node must fail before it is
+            # installed, and the correct leaf token must export the leaf's bytes to both
+            # the inline and file forms.
+            strict_path = os.path.join(workdir, "strict-composition.mad")
+            shutil.copyfile(fixture, strict_path)
+            composed_reader = ServeClient(argv, env)
+            try:
+                composed_open = composed_reader.request("open", {"path": strict_path})
+                composed_handle = result(composed_open).get("handle")
+                composed_convert = composed_reader.request(
+                    "convert", {"handle": composed_handle, "childName": "invoices"})
+                composed_queries = result(composed_convert).get("queries", [])
+                composed_leaf = next((q.get("id") for q in composed_queries
+                                      if not q.get("isRoot")), 0)
+                composed_refresh = composed_reader.request(
+                    "refresh", {"handle": composed_handle})
+                root_node = composed_reader.request("node-result",
+                                                    {"handle": composed_handle})
+                leaf_node = composed_reader.request("node-result",
+                                                    {"handle": composed_handle,
+                                                     "query": composed_leaf})
+                root_generation = result(root_node).get("generation")
+                leaf_generation = result(leaf_node).get("generation")
+                check(ok(composed_open) and ok(composed_convert) and ok(composed_refresh)
+                      and composed_leaf > 0 and ok(root_node) and ok(leaf_node)
+                      and isinstance(root_generation, str)
+                      and isinstance(leaf_generation, str)
+                      and root_generation != leaf_generation,
+                      "generation strict: the composed root and leaf have distinct generations")
+                wrong_target = os.path.join(workdir, "wrong-node.csv")
+                with open(wrong_target, "w", encoding="utf-8") as handle_out:
+                    handle_out.write("keep wrong node")
+                wrong_leaf = composed_reader.request(
+                    "export", {"handle": composed_handle, "query": composed_leaf,
+                               "format": "csv", "generation": root_generation})
+                check(not ok(wrong_leaf) and not result(wrong_leaf).get("data"),
+                      "generation strict: the root token cannot export the leaf")
+                wrong_root = composed_reader.request(
+                    "export", {"handle": composed_handle, "format": "csv",
+                               "generation": leaf_generation})
+                check(not ok(wrong_root) and not result(wrong_root).get("data"),
+                      "generation strict: the leaf token cannot export the root")
+                wrong_file = composed_reader.request(
+                    "export", {"handle": composed_handle, "query": composed_leaf,
+                               "format": "csv", "generation": root_generation,
+                               "path": wrong_target})
+                check(not ok(wrong_file),
+                      "generation strict: a wrong-node file export fails")
+                with open(wrong_target, encoding="utf-8") as handle_in:
+                    check(handle_in.read() == "keep wrong node",
+                          "generation strict: a wrong-node failure preserves the destination")
+                root_after = composed_reader.request("node-result",
+                                                     {"handle": composed_handle})
+                leaf_after = composed_reader.request("node-result",
+                                                     {"handle": composed_handle,
+                                                      "query": composed_leaf})
+                check(result(root_after).get("generation") == root_generation and
+                      result(leaf_after).get("generation") == leaf_generation,
+                      "generation strict: wrong-node attempts do not replace the reviewed results")
+
+                leaf_inline = composed_reader.request(
+                    "export", {"handle": composed_handle, "query": composed_leaf,
+                               "format": "csv", "generation": leaf_generation})
+                leaf_data = result(leaf_inline).get("data", "")
+                leaf_target = os.path.join(workdir, "leaf-pinned.csv")
+                leaf_file = composed_reader.request(
+                    "export", {"handle": composed_handle, "query": composed_leaf,
+                               "format": "csv", "generation": leaf_generation,
+                               "path": leaf_target})
+                check(ok(leaf_inline) and leaf_data and ok(leaf_file) and
+                      result(leaf_file).get("generation") == leaf_generation,
+                      "generation strict: the composed leaf exports its reviewed generation inline and to a file")
+                with open(leaf_target, encoding="utf-8", newline="") as handle_in:
+                    leaf_file_data = handle_in.read()
+                    check(leaf_file_data == leaf_data,
+                          "generation strict: the composed leaf's file bytes equal its inline bytes")
+            finally:
+                composed_reader.close()
+
+            # A receipt-backed generation that is not in a fresh session's memory follows
+            # the same identity rules and exports the published bytes.
+            receipt_reader = ServeClient(argv, env)
+            try:
+                receipt_open = receipt_reader.request("open", {"path": sales_document})
+                receipt_handle = result(receipt_open).get("handle")
+                receipt_inline = receipt_reader.request(
+                    "export", {"handle": receipt_handle, "format": "csv",
+                               "generation": generation_b2})
+                receipt_data = result(receipt_inline).get("data", "")
+                check(ok(receipt_inline) and "600.00" in receipt_data and
+                      result(receipt_inline).get("generation") == generation_b2,
+                      "generation strict: a receipt-backed generation exports after reopen")
+                receipt_target = os.path.join(workdir, "receipt-backed.csv")
+                receipt_file = receipt_reader.request(
+                    "export", {"handle": receipt_handle, "format": "csv",
+                               "generation": generation_b2, "path": receipt_target})
+                check(ok(receipt_file) and result(receipt_file).get("generation") == generation_b2,
+                      "generation strict: the receipt-backed file export succeeds")
+                with open(receipt_target, encoding="utf-8", newline="") as handle_in:
+                    receipt_file_data = handle_in.read()
+                    check(receipt_file_data == receipt_data,
+                          "generation strict: the receipt-backed file bytes equal the inline bytes")
+            finally:
+                receipt_reader.close()
+
+            restore_source = sqlite3.connect(sales_db)
+            restore_source.execute("UPDATE sales SET amount = 60.00 WHERE id = 2")
+            restore_source.commit()
+            restore_source.close()
+        finally:
+            reader_a.close()
+            reader_b.close()
 
         # --- unknown query ---------------------------------------------------------
         unknown = client.request("layout-model", {"handle": handle, "query": 987654321})
         check(not ok(unknown), "layout-model?query=unknown is refused")
         check("no query 987654321" in error_message(unknown), "the unknown query error names the id")
+        for malformed_query in (0, -1, True, False, "1", 1.5, [], {}, None):
+            for method, extra in (("describe", {}), ("node-result", {}),
+                                  ("export", {"format": "csv"})):
+                params = {"handle": handle, "query": malformed_query}
+                params.update(extra)
+                refused = client.request(method, params)
+                check(not ok(refused) and not result(refused).get("data"),
+                      "%s: malformed query %r is refused" % (method, malformed_query))
+        for malformed_rows in (0, -1, True, "3", 1.5, 1e20, 9007199254740993, [], {}, None):
+            refused_rows = client.request("refresh", {"handle": handle,
+                                                      "rows": malformed_rows})
+            check(not ok(refused_rows),
+                  "refresh: malformed rows %r is refused" % (malformed_rows,))
+        for malformed_path in (7, True, [], {}, None):
+            refused_path = client.request("export", {"handle": handle,
+                                                     "format": "csv",
+                                                     "path": malformed_path})
+            check(not ok(refused_path) and not result(refused_path).get("data"),
+                  "export: malformed path %r is refused" % (malformed_path,))
 
         # --- shutdown --------------------------------------------------------------
         client.request("shutdown")

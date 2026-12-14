@@ -838,17 +838,25 @@ static void MADSqlite3LogBindViolation(MADDataType datatype, Class valueClass) {
 					   columnNumber:(int)columnNumber
 						  fieldName:(NSString *)fieldName
 						 knownTypes:(NSDictionary<NSString *, NSNumber *> *)knownTypes {
-	int runtimeAffinity = sqlite3_column_type(statement, columnNumber);
-	if (runtimeAffinity != SQLITE_NULL) {
-		return [MADDatabaseSqlite3 dataTypeForAffentyType:runtimeAffinity];
-	}
-
+	// The declared type is the schema contract and outranks the first row's
+	// storage class.  SQLite stores 40.00 in a NUMERIC(12,2) column as integer
+	// 40 and 1234.50 as real 1234.5; judging by the first value would call the
+	// column INTEGER and reject the later real.  It would also erase a declared
+	// INTEGER behind a NULL first value or a stale cached projection.
 	const char *declared = sqlite3_column_decltype(statement, columnNumber);
 	if (declared != NULL) {
 		NSString *nativeType = [[NSString alloc] initWithCString:declared encoding:NSUTF8StringEncoding];
 		if (nativeType.length > 0) {
-			return [MADDatabaseSqlite3 dataTypeForNativeType:nativeType];
+			MADDataType declaredType = [MADDatabaseSqlite3 dataTypeForNativeType:nativeType];
+			if (declaredType != MADDataTypeUnknown) return declaredType;
 		}
+	}
+
+	// An expression has no declared type; its runtime affinity is the only
+	// evidence when a row exists.
+	int runtimeAffinity = sqlite3_column_type(statement, columnNumber);
+	if (runtimeAffinity != SQLITE_NULL) {
+		return [MADDatabaseSqlite3 dataTypeForAffentyType:runtimeAffinity];
 	}
 
 	NSNumber *known = knownTypes[fieldName];
@@ -909,6 +917,18 @@ static void MADSqlite3LogBindViolation(MADDataType datatype, Class valueClass) {
 										columnNumber:columnCounter
 										   fieldName:fieldName
 										  knownTypes:knownTypes];
+		const char *declaredType = sqlite3_column_decltype(statement, columnCounter);
+		if (declaredType != NULL) {
+			NSString *nativeType = [[NSString alloc] initWithCString:declaredType encoding:NSUTF8StringEncoding];
+			int64_t declaredWidth = 0;
+			int16_t declaredScale = 0;
+			MADDatabaseSqlite3ParseTypeWidthScale(nativeType, &declaredWidth, &declaredScale);
+			if (dataColumn.type == MADDataTypeNumber || dataColumn.type == MADDataTypeDecimal) {
+				// The column's dataPercision field carries the declared scale in this
+				// codebase; the authoring preview and MySQL fetcher use the same field.
+				dataColumn.dataPercision = declaredScale;
+			}
+		}
 		// Keep the metadata the driver has always written; the zero-row work is
 		// about the type, not the flags.
 		dataColumn.primaryKey = pPrimaryKey ? NO : pPrimaryKey;

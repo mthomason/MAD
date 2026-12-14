@@ -10,6 +10,24 @@
 #import <MADFoundation/NSData+Comparison.h>
 #import <MADFoundation/NSString+Comparison.h>
 #import <Foundation/NSString.h>
+#import <Foundation/NSValue.h>
+#include <string.h>
+
+BOOL MADNumberIsBoolean(NSNumber *number) {
+	if (![number isKindOfClass: [NSNumber class]]) return NO;
+	const char *type = number.objCType;
+	if (type == NULL) return NO;
+	if (strcmp(type, "c") == 0 || strcmp(type, "C") == 0 || strcmp(type, "B") == 0) {
+		return YES;
+	}
+	if (strcmp(type, @encode(BOOL)) == 0) {
+		NSString *className = NSStringFromClass([number class]);
+		return [className isEqualToString: @"NSBoolNumber"] ||
+			   [className isEqualToString: @"__NSCFBoolean"] ||
+			   [className isEqualToString: @"GSBoolNumber"];
+	}
+	return NO;
+}
 
 //  The comparison selector for a sort or group level.  The cache's sort
 //  descriptors carry it and the in-memory tables sort by it; the report

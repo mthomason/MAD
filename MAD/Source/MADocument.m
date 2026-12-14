@@ -136,6 +136,7 @@ void madwarn(char *__unused err,  const char *__unused err2) { }
 @property (nonatomic, readwrite, strong) UIImage *thumbnail;
 
 @property (nonatomic, readwrite, strong) MADDataTableFast *dataTable;
+@property (nonatomic, assign) BOOL suppressCacheLoad;
 @property (nonatomic, readwrite, strong, nullable) MADDataResult *currentResult;
 @property (nonatomic, readwrite, strong, nullable) MADDataResult *pendingResult;
 @property (nonatomic, readwrite, copy) NSDictionary<NSNumber *, MADDataResult *> *nodeResults;
@@ -150,6 +151,10 @@ void madwarn(char *__unused err,  const char *__unused err2) { }
 @property (nonatomic, readwrite, assign) MTPaperType explicitPaperType;
 
 @property (nonatomic, readwrite, copy) NSURL *urlDataTableCache;
+// The latest explicitly saved destination.  UIDocument's fileURL is readonly and
+// this document owns its own writing, so Save As records its target here for a
+// later save or close.
+@property (nonatomic, readwrite, copy, nullable) NSURL *saveTargetURL;
 // Where this document's files are (the guts, the store inside them, the cache): the
 // same layout MADHeadlessDocument uses, stated once in MADDocumentStore.
 @property (nonatomic, readwrite, strong) MADDocumentStore *documentStore;
@@ -221,6 +226,12 @@ void madwarn(char *__unused err,  const char *__unused err2) { }
 - (void)resetCache {
 	MADDataTableFast *datatable = [[MADDataTableFast alloc] initWithId:self.documentStore.cacheNamespaceHash];
 	datatable.cacheDelegate = self;
+	if (self.suppressCacheLoad) {
+		self.dataTable = datatable;
+		self.currentResult = nil;
+		self.nodeResults = nil;
+		return;
+	}
 	NSError *error = nil;
 	BOOL loaded = [datatable loadFromCacheWithUrl:self.urlDataTableCache error:&error];
 	if (error != nil && error.code != -215) {
@@ -302,6 +313,7 @@ void madwarn(char *__unused err,  const char *__unused err2) { }
 													rowDatabaseURL: pending.rowDatabaseURL
 													  columnMapURL: self.urlDataTableCache];
 	self.pendingResult = nil;
+	self.suppressCacheLoad = NO;
 	[[NSFileManager defaultManager] removeItemAtURL: pending.columnMapURL error: NULL];
 	return YES;
 }
@@ -383,6 +395,7 @@ void madwarn(char *__unused err,  const char *__unused err2) { }
 	if (self = [super initWithFileURL:url]) {
 		
 		_autosaveEnabled = YES;
+		_saveTargetURL = url.copy;
 		_documentStore = [MADDocumentStore storeForDocumentURL: url];
 		
 		NSUInteger dataTableIdHash = self.documentStore.cacheNamespaceHash;
@@ -652,29 +665,54 @@ void madwarn(char *__unused err,  const char *__unused err2) { }
 // directory.  `contents` is the file-wrapper contents UIDocument's machinery would
 // carry, which the portable store does not have; it is ignored, and the store write
 // below is the save.
+static BOOL MADocumentURLsReferToSamePath(NSURL *left, NSURL *right) {
+	if (left == nil || right == nil) return NO;
+	return [left.path.stringByStandardizingPath isEqualToString: right.path.stringByStandardizingPath];
+}
+
+// UIDocument's fileURL is readonly and stays on the URL the document was opened
+// from even after a Save As.  An internal overwrite request naming the stale
+// original URL is redirected to the saved-as target; an explicit destination
+// (including a deliberate Save As back to the original) is honored.
+- (NSURL *)resolvedSaveTargetForRequestedURL:(NSURL *)requestedURL
+								   operation:(UIDocumentSaveOperation)operation {
+	NSURL *savedTarget = self.saveTargetURL;
+	if (requestedURL == nil) return savedTarget ?: self.fileURL;
+	if (operation == UIDocumentSaveForOverwriting && savedTarget != nil && self.fileURL != nil &&
+		!MADocumentURLsReferToSamePath(savedTarget, self.fileURL) &&
+		MADocumentURLsReferToSamePath(requestedURL, self.fileURL)) {
+		return savedTarget;
+	}
+	return requestedURL;
+}
+
 - (BOOL)writeContents:(id)__unused contents
 			  toURL:(NSURL *)absoluteURL
-	forSaveOperation:(UIDocumentSaveOperation)__unused saveOperation
+	forSaveOperation:(UIDocumentSaveOperation)saveOperation
  originalContentsURL:(NSURL *)__unused absoluteOriginalContentsURL
 			   error:(NSError * __autoreleasing *)outError {
-	return [self writeStoreAndArchiveWithError:outError];
+	NSURL *target = [self resolvedSaveTargetForRequestedURL:absoluteURL operation:saveOperation];
+	return [self writeStoreAndArchiveToURL:target error:outError];
 }
 
 - (BOOL)writeContents:(id)__unused contents
 		andAttributes:(NSDictionary *)__unused additionalFileAttributes
-		  safelyToURL:(NSURL *)__unused url
-	 forSaveOperation:(UIDocumentSaveOperation)__unused saveOperation
+		  safelyToURL:(NSURL *)url
+	 forSaveOperation:(UIDocumentSaveOperation)saveOperation
 				error:(NSError * __autoreleasing *)outError {
-	return [self writeStoreAndArchiveWithError:outError];
+	NSURL *target = [self resolvedSaveTargetForRequestedURL:url operation:saveOperation];
+	return [self writeStoreAndArchiveToURL:target error:outError];
 }
 
 // UIDocument's save machinery is built around the file-wrapper model; the document's
 // persistence is the portable store plus the archive, so the save is that, directly.
-- (void)saveToURL:(NSURL *)__unused url
+- (void)saveToURL:(NSURL *)url
  forSaveOperation:(UIDocumentSaveOperation)__unused saveOperation
 completionHandler:(void (^ __nullable)(BOOL))completionHandler {
-	BOOL success = [self writeStoreAndArchiveWithError:NULL];
+	NSURL *target = url ?: (self.saveTargetURL ?: self.fileURL);
+	BOOL success = [self writeStoreAndArchiveToURL:target error:NULL];
 	if (success) {
+		self.saveTargetURL = target;
 		// UIDocument's own save machinery records the write this way; without the
 		// modification date the document state stays Closed and the close flow
 		// treats it as already closed, skipping its save.
@@ -693,7 +731,7 @@ completionHandler:(void (^ __nullable)(BOOL))completionHandler {
 	BOOL success = YES;
 	if (self.hasUnsavedChanges) {
 		NSError *error = nil;
-		success = [self writeStoreAndArchiveWithError:&error];
+		success = [self writeStoreAndArchiveToURL:(self.saveTargetURL ?: self.fileURL) error:&error];
 		if (!success) {
 			os_log_error(GetMadLog(), "Error saving before close: %s", (error.localizedDescription ?: @"unknown error").UTF8String);
 		} else {
@@ -718,10 +756,12 @@ completionHandler:(void (^ __nullable)(BOOL))completionHandler {
 }
 
 /// The document's one write: save the store context, write the metadata plist, and
-/// archive the guts directory over the document file.  A composed document (one
-/// with an explicit root) saves at store revision 3 and archives as container 1.1,
-/// the same as the headless writer.
-- (BOOL)writeStoreAndArchiveWithError:(NSError * __autoreleasing *)outError {
+/// archive the guts directory to the requested destination.  A composed document
+/// (one with an explicit root) saves at store revision 3 and archives as container
+/// 1.1, the same as the headless writer.  Save As names a different URL; the
+/// previous document is never written by it.
+- (BOOL)writeStoreAndArchiveToURL:(NSURL *)destinationURL
+							error:(NSError * __autoreleasing *)outError {
 	// A composed document has an explicit root query.  Check the document row
 	// directly rather than through -activeDocumentModel, which asserts when the
 	// document has not been inserted yet (the create flow saves before it does).
@@ -736,13 +776,63 @@ completionHandler:(void (^ __nullable)(BOOL))completionHandler {
 		return NO;
 	}
 
+	NSError *directoryError = nil;
+	if (![[NSFileManager defaultManager] createDirectoryAtURL: self.urlGuts
+											withIntermediateDirectories: YES
+															 attributes: nil
+																  error: &directoryError]) {
+		if (outError != nil) { *outError = directoryError; }
+		return NO;
+	}
 	[self writeDocumentMetadata];
 
+	NSURL *target = destinationURL ?: (self.saveTargetURL ?: self.fileURL);
+	if (target == nil) {
+		if (outError != nil) {
+			*outError = [NSError errorWithDomain: NSStringFromClass([self class])
+											code: 20
+										userInfo: @{ NSLocalizedDescriptionKey:
+				NSLocalizedString(@"The document has no destination to save to.", @"Save error when no destination URL is available.") }];
+		}
+		return NO;
+	}
 	MADArchiveManager *archiveManager = [[MADArchiveManager alloc] initWithFileWrapperURL:self.urlGuts
-																		   archiveURL:self.fileURL];
+																		   archiveURL:target];
 	archiveManager.checkpointed = YES;
 	archiveManager.composed = composed;
-	return [archiveManager archive:YES];
+	NSError *archiveError = nil;
+	if (![archiveManager archive:YES error:&archiveError]) {
+		if (outError != nil) {
+			*outError = archiveError ?: [NSError errorWithDomain: NSStringFromClass([self class])
+															code: 21
+														userInfo: @{ NSLocalizedDescriptionKey:
+				NSLocalizedString(@"The document could not be written.", @"Save error when archiving fails without a detailed error.") }];
+		}
+		return NO;
+	}
+	BOOL targetChanged = self.saveTargetURL != nil &&
+		!MADocumentURLsReferToSamePath(self.saveTargetURL, target);
+	self.saveTargetURL = target;
+	if (targetChanged) {
+		// Relative sources resolve against the saved document's directory, so a
+		// Save As to another location must rebuild the connection from the new
+		// target on the next use.  The cache/publication namespace follows the new
+		// document identity; a result from the old identity is not published under
+		// it (and a cache at the destination may belong to the previous file there).
+		[self discardPendingResult];
+		self.database = nil;
+		[self resetMainQuery];
+		[self.dataTable closeConnections];
+		[self.documentStore rebindDocumentURL: target];
+		MADDataTableFast *datatable = [[MADDataTableFast alloc] initWithId:self.documentStore.cacheNamespaceHash];
+		datatable.cacheDelegate = self;
+		self.urlDataTableCache = [self newUrlCacheForFilename:[datatable newFilenameMDCache]];
+		self.dataTable = datatable;
+		self.currentResult = nil;
+		self.nodeResults = nil;
+		self.suppressCacheLoad = YES;
+	}
+	return YES;
 }
 
 /// The version/generator plist that lives beside the store in the guts directory.
@@ -812,13 +902,18 @@ completionHandler:(void (^ __nullable)(BOOL))completionHandler {
 }
 
 - (void)autosaveWithCompletionHandler:(void (^ __nullable)(BOOL success))completion {
-
-	if (self.isAutosaveEnabled) {
-		[super autosaveWithCompletionHandler:completion];
-	} else {
-		completion(NO);
+	if (!self.isAutosaveEnabled) {
+		if (completion != nil) completion(NO);
+		return;
 	}
-	
+	// UIDocument's own autosave targets its readonly fileURL, which stays on the
+	// original after Save As.  Save explicitly to the document's current target.
+	NSURL *target = self.saveTargetURL ?: self.fileURL;
+	if (target == nil) {
+		if (completion != nil) completion(NO);
+		return;
+	}
+	[self saveToURL:target forSaveOperation:UIDocumentSaveForOverwriting completionHandler:completion];
 }
 
 #pragma mark -
@@ -1417,7 +1512,7 @@ completionHandler:(void (^ __nullable)(BOOL))completionHandler {
 
 - (void)initializeMainDatabase:(RptqDocument *)document {
 	RptqDatabase *database = document.hasDatabaseSchemas.anyObject;
-	MADDatabaseConnection *connection = [MADDatabaseConnection newDatabaseConnection: database.ownedByUser documentURL: self.fileURL];
+	MADDatabaseConnection *connection = [MADDatabaseConnection newDatabaseConnection: database.ownedByUser documentURL: (self.saveTargetURL ?: self.fileURL)];
 	MADDatabase *db = [MADDatabase newDatabaseWithConnection:connection];
 	db.delegate = self;
 	self.database = db;

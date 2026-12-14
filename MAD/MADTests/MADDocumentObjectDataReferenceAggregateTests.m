@@ -220,6 +220,18 @@
 	XCTAssertNil(reference.fieldKey);
 }
 
+- (void)testFieldKeyUsesTheComposedOutputKey {
+	RptqStoreContext *context = [self inMemoryContext];
+	RptqDocument *document = [RptqDocument newDocumentForManagedObjectContext:context];
+	RptqQueryField *field = [self queryFieldNamed:@"amount" tableName:@"sales" context:context document:document];
+	field.outputKey = @"amount";
+	RptqDocumentElementAggregate *element = [self aggregateElementInContext:context field:field];
+
+	MADDocumentObjectDataReferenceAggregate *reference = [self referenceForElement:element datasource:nil];
+
+	XCTAssertEqualObjects(reference.fieldKey, @"amount");
+}
+
 - (void)testFormattedStringUsesTheAggregateFieldType {
 	RptqStoreContext *context = [self inMemoryContext];
 	RptqDocument *document = [RptqDocument newDocumentForManagedObjectContext:context];

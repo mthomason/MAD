@@ -59,19 +59,19 @@
 		for (NSDictionary *condition in whereClause) {
 			[sql appendString: (counter == 0) ? @" WHERE " : @" AND "];
 			NSString *columnHandle = condition[@"c"];
-			NSString *columnValue = condition[@"v"];
-			
-			
-			MADDatabaseDataBinding *databinding;
-			if ([[NSNull null] isEqual: columnValue]) {
-				databinding = [[MADDatabaseDataBinding alloc] initWithDataType: MADDataTypeNull
-																	fieldIndex: counterBinings
-																		 value: columnValue];
-			} else {
-				databinding = [[MADDatabaseDataBinding alloc] initWithDataType: [self columnTypeForColumnHandle:columnHandle]
-																	fieldIndex: counterBinings
-																		 value: columnValue];
+			id columnValue = condition[@"v"];
+			// SQL equality against NULL is never true, so a NULL group key (or
+			// NULL predicate operand) must be tested with IS NULL instead of
+			// binding the value to "= ?".
+			if (columnValue == nil || columnValue == [NSNull null]) {
+				[sql appendFormat:@"%@ IS NULL", columnHandle];
+				counter++;
+				continue;
 			}
+			MADDatabaseDataBinding *databinding =
+				[[MADDatabaseDataBinding alloc] initWithDataType: [self columnTypeForColumnHandle:columnHandle]
+													fieldIndex: counterBinings
+														 value: columnValue];
 			if ([self conformsToProtocol:@protocol(MADQueryDataBindingProtocol)]) {
 				[((MADQuery <MADQueryDataBindingProtocol> *)self).binaryBindings addObject:databinding];
 			}

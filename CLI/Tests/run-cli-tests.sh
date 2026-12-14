@@ -742,6 +742,23 @@ else
 	fail export-directory-destination-generation "a directory destination changed the generation"
 fi
 
+# A path component that cannot be created is refused before the live refresh
+# commits a generation, and no destination directory is created.
+LONG_COMPONENT="$(printf '%0.sa' {1..300})"
+run export-long-component 5 export "${WORK}/chinook.mad" --format csv \
+	--out "${WORK}/export-long/${LONG_COMPONENT}/rows.csv" --json
+contains export-long-component-code "${WORK}/last.out" '"code":"E_OUTPUT"'
+if [[ "$(generation_of "${WORK}/chinook.mad")" == "${GEN_BEFORE_EXPORT}" ]]; then
+	pass export-long-component-generation
+else
+	fail export-long-component-generation "an uncreatable destination changed the generation"
+fi
+if [[ ! -e "${WORK}/export-long" ]]; then
+	pass export-long-component-no-directory
+else
+	fail export-long-component-no-directory "a refused export created the destination directory"
+fi
+
 # A render failure after a successful live refresh reports the committed
 # generation rather than pretending the refresh failed too.  The exporter is
 # made to fail at its own seam, after the refresh has committed.
@@ -763,6 +780,41 @@ if [[ ! -e "${WORK}/render-failure.csv" ]]; then
 	pass export-render-failure-no-file
 else
 	fail export-render-failure-no-file "the failed export wrote a file"
+fi
+
+# A failed export to an existing destination leaves its bytes and any sibling
+# files untouched, and removes the staging file it created.
+printf 'previous export bytes\n' >"${WORK}/render-existing.csv"
+if MAD_CLI_TEST_FAIL_EXPORT=1 "${MAD}" export "${WORK}/chinook.mad" --format csv \
+	--out "${WORK}/render-existing.csv" --json >"${WORK}/last.out" 2>"${WORK}/last.err"; then
+	fail export-render-existing "the injected render failure succeeded"
+else
+	status=$?
+fi
+if [[ "${status}" -eq 5 ]] && [[ "$(cat "${WORK}/render-existing.csv")" == "previous export bytes" ]]; then
+	pass export-render-existing-preserved
+else
+	fail export-render-existing-preserved "existing destination changed or wrong exit ${status}"
+fi
+if [[ -z "$(find "${WORK}" -maxdepth 1 -name '.mad-export-*' -print -quit)" ]]; then
+	pass export-render-existing-no-staging
+else
+	fail export-render-existing-no-staging "a staging file was left behind"
+fi
+
+# A successful export to an existing destination replaces it atomically and
+# leaves no staging file behind.
+printf 'destination to replace\n' >"${WORK}/overwrite.csv"
+run export-overwrite 0 export "${WORK}/chinook.mad" --format csv --out "${WORK}/overwrite.csv" --json
+if [[ -s "${WORK}/overwrite.csv" ]] && ! grep -q 'destination to replace' "${WORK}/overwrite.csv"; then
+	pass export-overwrite-replaced
+else
+	fail export-overwrite-replaced "the destination was not replaced"
+fi
+if [[ -z "$(find "${WORK}" -maxdepth 1 -name '.mad-export-*' -print -quit)" ]]; then
+	pass export-overwrite-no-staging
+else
+	fail export-overwrite-no-staging "a staging file was left behind"
 fi
 
 # --- Transport capability refusals ----------------------------------------

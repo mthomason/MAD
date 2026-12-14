@@ -25,6 +25,19 @@ public sealed class EngineService : IAsyncDisposable
         _gnustepBin = gnustepBin;
     }
 
+    /// <summary>Adds the optional `query` scope for a transport request.  A zero id
+    /// is the WPF root/default sentinel and is omitted so the engine resolves the
+    /// report root; a negative id is invalid and fails locally instead of silently
+    /// redirecting a leaf request to the root.</summary>
+    internal static void AddQueryParameter(Dictionary<string, object?> parameters, long? query)
+    {
+        if (query is not long queryId) return;
+        if (queryId < 0)
+            throw new ArgumentOutOfRangeException(nameof(query), queryId,
+                "A query identifier must be zero (the report root sentinel) or a positive id.");
+        if (queryId > 0) parameters["query"] = queryId;
+    }
+
     public bool IsRunning => _client?.IsRunning ?? false;
 
     public int Pid => _client?.Pid ?? -1;
@@ -70,7 +83,7 @@ public sealed class EngineService : IAsyncDisposable
     public async Task<DescribeResult> DescribeAsync(int handle, long? query = null)
     {
         var parameters = new Dictionary<string, object?> { ["handle"] = handle };
-        if (query is long queryId) parameters["query"] = queryId;
+        AddQueryParameter(parameters, query);
         var result = await CallAsync("describe", parameters).ConfigureAwait(false);
 
         var columns = new List<ReportColumn>();
@@ -112,7 +125,7 @@ public sealed class EngineService : IAsyncDisposable
     public async Task<QueryModel> QueryModelAsync(int handle, long? query = null)
     {
         var parameters = new Dictionary<string, object?> { ["handle"] = handle };
-        if (query is long queryId) parameters["query"] = queryId;
+        AddQueryParameter(parameters, query);
         var result = await CallAsync("query-model", parameters).ConfigureAwait(false);
         return QueryModel.Parse(result);
     }
@@ -120,7 +133,7 @@ public sealed class EngineService : IAsyncDisposable
     public async Task<QueryModel> AddTableAsync(int handle, string table, long? query = null)
     {
         var parameters = new Dictionary<string, object?> { ["handle"] = handle, ["table"] = table };
-        if (query is long queryId) parameters["query"] = queryId;
+        AddQueryParameter(parameters, query);
         var result = await CallAsync("add-table", parameters).ConfigureAwait(false);
         return QueryModel.Parse(result);
     }
@@ -128,7 +141,7 @@ public sealed class EngineService : IAsyncDisposable
     public async Task<QueryModel> RemoveTableAsync(int handle, long table, long? query = null)
     {
         var parameters = new Dictionary<string, object?> { ["handle"] = handle, ["table"] = table };
-        if (query is long queryId) parameters["query"] = queryId;
+        AddQueryParameter(parameters, query);
         var result = await CallAsync("remove-table", parameters).ConfigureAwait(false);
         return QueryModel.Parse(result);
     }
@@ -136,7 +149,7 @@ public sealed class EngineService : IAsyncDisposable
     public async Task<QueryModel> AddLinkAsync(int handle, long leftField, long rightField, long? query = null)
     {
         var parameters = new Dictionary<string, object?> { ["handle"] = handle, ["leftField"] = leftField, ["rightField"] = rightField };
-        if (query is long queryId) parameters["query"] = queryId;
+        AddQueryParameter(parameters, query);
         var result = await CallAsync("add-link", parameters).ConfigureAwait(false);
         return QueryModel.Parse(result);
     }
@@ -144,7 +157,7 @@ public sealed class EngineService : IAsyncDisposable
     public async Task<QueryModel> SetLinkTypeAsync(int handle, long link, int type, long? query = null)
     {
         var parameters = new Dictionary<string, object?> { ["handle"] = handle, ["link"] = link, ["type"] = type };
-        if (query is long queryId) parameters["query"] = queryId;
+        AddQueryParameter(parameters, query);
         var result = await CallAsync("set-link-type", parameters).ConfigureAwait(false);
         return QueryModel.Parse(result);
     }
@@ -152,7 +165,7 @@ public sealed class EngineService : IAsyncDisposable
     public async Task<QueryModel> SwapLinkAsync(int handle, long link, long? query = null)
     {
         var parameters = new Dictionary<string, object?> { ["handle"] = handle, ["link"] = link };
-        if (query is long queryId) parameters["query"] = queryId;
+        AddQueryParameter(parameters, query);
         var result = await CallAsync("swap-link", parameters).ConfigureAwait(false);
         return QueryModel.Parse(result);
     }
@@ -160,7 +173,7 @@ public sealed class EngineService : IAsyncDisposable
     public async Task<QueryModel> DeleteLinkAsync(int handle, long link, long? query = null)
     {
         var parameters = new Dictionary<string, object?> { ["handle"] = handle, ["link"] = link };
-        if (query is long queryId) parameters["query"] = queryId;
+        AddQueryParameter(parameters, query);
         var result = await CallAsync("delete-link", parameters).ConfigureAwait(false);
         return QueryModel.Parse(result);
     }
@@ -168,7 +181,7 @@ public sealed class EngineService : IAsyncDisposable
     public async Task<QueryModel> AddPredicateAsync(int handle, long leftField, int op, string value, long? query = null)
     {
         var parameters = new Dictionary<string, object?> { ["handle"] = handle, ["leftField"] = leftField, ["operator"] = op, ["value"] = value };
-        if (query is long queryId) parameters["query"] = queryId;
+        AddQueryParameter(parameters, query);
         var result = await CallAsync("add-predicate", parameters).ConfigureAwait(false);
         return QueryModel.Parse(result);
     }
@@ -176,7 +189,7 @@ public sealed class EngineService : IAsyncDisposable
     public async Task<QueryModel> RemovePredicateAsync(int handle, long predicate, long? query = null)
     {
         var parameters = new Dictionary<string, object?> { ["handle"] = handle, ["predicate"] = predicate };
-        if (query is long queryId) parameters["query"] = queryId;
+        AddQueryParameter(parameters, query);
         var result = await CallAsync("remove-predicate", parameters).ConfigureAwait(false);
         return QueryModel.Parse(result);
     }
@@ -184,7 +197,7 @@ public sealed class EngineService : IAsyncDisposable
     public async Task<QueryModel> AddGroupAsync(int handle, long field, int sort, long? query = null)
     {
         var parameters = new Dictionary<string, object?> { ["handle"] = handle, ["field"] = field, ["sort"] = sort };
-        if (query is long queryId) parameters["query"] = queryId;
+        AddQueryParameter(parameters, query);
         var result = await CallAsync("add-group", parameters).ConfigureAwait(false);
         return QueryModel.Parse(result);
     }
@@ -192,7 +205,7 @@ public sealed class EngineService : IAsyncDisposable
     public async Task<QueryModel> RemoveGroupAsync(int handle, long group, long? query = null)
     {
         var parameters = new Dictionary<string, object?> { ["handle"] = handle, ["group"] = group };
-        if (query is long queryId) parameters["query"] = queryId;
+        AddQueryParameter(parameters, query);
         var result = await CallAsync("remove-group", parameters).ConfigureAwait(false);
         return QueryModel.Parse(result);
     }
@@ -200,7 +213,7 @@ public sealed class EngineService : IAsyncDisposable
     public async Task<SqlCompileResult> ValidateSqlAsync(int handle, string sql, long? query = null)
     {
         var parameters = new Dictionary<string, object?> { ["handle"] = handle, ["sql"] = sql };
-        if (query is long queryId) parameters["query"] = queryId;
+        AddQueryParameter(parameters, query);
         var result = await CallAsync("validate-sql", parameters).ConfigureAwait(false);
         return SqlCompileResult.Parse(result);
     }
@@ -208,7 +221,7 @@ public sealed class EngineService : IAsyncDisposable
     public async Task<SqlCompileResult> ApplySqlAsync(int handle, string sql, long? query = null)
     {
         var parameters = new Dictionary<string, object?> { ["handle"] = handle, ["sql"] = sql };
-        if (query is long queryId) parameters["query"] = queryId;
+        AddQueryParameter(parameters, query);
         var result = await CallAsync("apply-sql", parameters).ConfigureAwait(false);
         return SqlCompileResult.Parse(result);
     }
@@ -252,6 +265,9 @@ public sealed class EngineService : IAsyncDisposable
     /// <summary>Adds a child query as a new input of the composed root.</summary>
     public async Task<QueryModel> AddUpstreamAsync(int handle, long childQueryId)
     {
+        if (childQueryId <= 0)
+            throw new ArgumentOutOfRangeException(nameof(childQueryId), childQueryId,
+                "A child query identifier must be positive.");
         var result = await CallAsync("add-upstream", new Dictionary<string, object?> { ["handle"] = handle, ["query"] = childQueryId }).ConfigureAwait(false);
         return QueryModel.Parse(result);
     }
@@ -285,7 +301,7 @@ public sealed class EngineService : IAsyncDisposable
     public async Task<LayoutModel> LayoutModelAsync(int handle, long? query = null)
     {
         var parameters = new Dictionary<string, object?> { ["handle"] = handle };
-        if (query is long queryId) parameters["query"] = queryId;
+        AddQueryParameter(parameters, query);
         var result = await CallAsync("layout-model", parameters).ConfigureAwait(false);
         return LayoutModel.Parse(result);
     }
@@ -293,7 +309,7 @@ public sealed class EngineService : IAsyncDisposable
     public async Task<LayoutModel> AddElementAsync(int handle, string kind, long section, double x, double y, long? query = null)
     {
         var parameters = new Dictionary<string, object?> { ["handle"] = handle, ["kind"] = kind, ["section"] = section, ["x"] = x, ["y"] = y };
-        if (query is long queryId) parameters["query"] = queryId;
+        AddQueryParameter(parameters, query);
         var result = await CallAsync("add-element", parameters).ConfigureAwait(false);
         return LayoutModel.Parse(result);
     }
@@ -301,7 +317,7 @@ public sealed class EngineService : IAsyncDisposable
     public async Task<LayoutModel> RemoveElementsAsync(int handle, IReadOnlyList<long> elements, long? query = null)
     {
         var parameters = new Dictionary<string, object?> { ["handle"] = handle, ["elements"] = elements.ToArray() };
-        if (query is long queryId) parameters["query"] = queryId;
+        AddQueryParameter(parameters, query);
         var result = await CallAsync("remove-elements", parameters).ConfigureAwait(false);
         return LayoutModel.Parse(result);
     }
@@ -309,7 +325,7 @@ public sealed class EngineService : IAsyncDisposable
     public async Task<LayoutModel> DuplicateElementsAsync(int handle, IReadOnlyList<long> elements, long? query = null)
     {
         var parameters = new Dictionary<string, object?> { ["handle"] = handle, ["elements"] = elements.ToArray() };
-        if (query is long queryId) parameters["query"] = queryId;
+        AddQueryParameter(parameters, query);
         var result = await CallAsync("duplicate-elements", parameters).ConfigureAwait(false);
         return LayoutModel.Parse(result);
     }
@@ -317,7 +333,7 @@ public sealed class EngineService : IAsyncDisposable
     public async Task<LayoutModel> MoveElementsAsync(int handle, IReadOnlyList<long> elements, long section, long? query = null)
     {
         var parameters = new Dictionary<string, object?> { ["handle"] = handle, ["elements"] = elements.ToArray(), ["section"] = section };
-        if (query is long queryId) parameters["query"] = queryId;
+        AddQueryParameter(parameters, query);
         var result = await CallAsync("move-elements", parameters).ConfigureAwait(false);
         return LayoutModel.Parse(result);
     }
@@ -329,7 +345,7 @@ public sealed class EngineService : IAsyncDisposable
             ["id"] = e.Id, ["x"] = e.X, ["y"] = e.Y, ["w"] = e.W, ["h"] = e.H,
         }).ToArray();
         var parameters = new Dictionary<string, object?> { ["handle"] = handle, ["elements"] = array };
-        if (query is long queryId) parameters["query"] = queryId;
+        AddQueryParameter(parameters, query);
         var result = await CallAsync("set-element-geometry", parameters).ConfigureAwait(false);
         return LayoutModel.Parse(result);
     }
@@ -347,7 +363,7 @@ public sealed class EngineService : IAsyncDisposable
         if (content.BorderStyle != null) contentParams["borderStyle"] = content.BorderStyle;
         if (content.Data != null) contentParams["data"] = content.Data;
         var parameters = new Dictionary<string, object?> { ["handle"] = handle, ["element"] = element, ["content"] = contentParams };
-        if (query is long queryId) parameters["query"] = queryId;
+        AddQueryParameter(parameters, query);
         var result = await CallAsync("set-element-content", parameters).ConfigureAwait(false);
         return LayoutModel.Parse(result);
     }
@@ -376,7 +392,7 @@ public sealed class EngineService : IAsyncDisposable
         if (style.Strikethrough != null) parameters["strikethrough"] = style.Strikethrough;
         if (style.HAlign != null) parameters["hAlign"] = style.HAlign;
         if (style.VAlign != null) parameters["vAlign"] = style.VAlign;
-        if (query is long queryId) parameters["query"] = queryId;
+        AddQueryParameter(parameters, query);
         var result = await CallAsync("set-element-typography", parameters).ConfigureAwait(false);
         return LayoutModel.Parse(result);
     }
@@ -390,7 +406,7 @@ public sealed class EngineService : IAsyncDisposable
         if (box.BorderRight != null) parameters["borderRight"] = box.BorderRight;
         if (box.Padding != null) parameters["padding"] = box.Padding;
         if (box.Margin != null) parameters["margin"] = box.Margin;
-        if (query is long queryId) parameters["query"] = queryId;
+        AddQueryParameter(parameters, query);
         var result = await CallAsync("set-element-box-model", parameters).ConfigureAwait(false);
         return LayoutModel.Parse(result);
     }
@@ -401,7 +417,7 @@ public sealed class EngineService : IAsyncDisposable
         if (height != null) parameters["height"] = height;
         if (visible != null) parameters["visible"] = visible;
         if (pageBreak != null) parameters["pageBreak"] = pageBreak;
-        if (query is long queryId) parameters["query"] = queryId;
+        AddQueryParameter(parameters, query);
         var result = await CallAsync("set-section", parameters).ConfigureAwait(false);
         return LayoutModel.Parse(result);
     }
@@ -430,15 +446,24 @@ public sealed class EngineService : IAsyncDisposable
         }
 
         var result = await CallAsync("refresh", parameters).ConfigureAwait(false);
+        bool published = result.TryGetProperty("published", out var publishedElement)
+            && (publishedElement.ValueKind == System.Text.Json.JsonValueKind.True
+                || (publishedElement.ValueKind == System.Text.Json.JsonValueKind.Number && publishedElement.GetInt32() != 0));
+        string? generation = result.TryGetProperty("generation", out var generationElement)
+            && generationElement.ValueKind == System.Text.Json.JsonValueKind.String
+            ? generationElement.GetString() : null;
         return new RefreshResult(
             result.GetProperty("rowCount").GetInt32(),
-            result.GetProperty("elapsed").GetDouble());
+            result.GetProperty("elapsed").GetDouble(),
+            published,
+            generation);
     }
 
-    public async Task<string> ExportAsync(int handle, string format, long? query = null)
+    public async Task<string> ExportAsync(int handle, string format, long? query = null, string? generation = null)
     {
         var parameters = new Dictionary<string, object?> { ["handle"] = handle, ["format"] = format };
-        if (query is long queryId) parameters["query"] = queryId;
+        AddQueryParameter(parameters, query);
+        if (!string.IsNullOrEmpty(generation)) parameters["generation"] = generation;
         var result = await CallAsync("export", parameters).ConfigureAwait(false);
         return result.GetProperty("data").GetString() ?? "";
     }
@@ -447,7 +472,7 @@ public sealed class EngineService : IAsyncDisposable
     /// The response's <c>data</c> member is text (the serve handler decodes the exporter's
     /// bytes as UTF-8), so it cannot carry a binary PDF; passing <c>path</c> makes the engine
     /// write the exporter's bytes to that file instead.</summary>
-    public async Task<long> ExportToPathAsync(int handle, string format, string path, long? query = null)
+    public async Task<long> ExportToPathAsync(int handle, string format, string path, long? query = null, string? generation = null)
     {
         var parameters = new Dictionary<string, object?>
         {
@@ -455,19 +480,145 @@ public sealed class EngineService : IAsyncDisposable
             ["format"] = format,
             ["path"] = path,
         };
-        if (query is long queryId) parameters["query"] = queryId;
+        AddQueryParameter(parameters, query);
+        if (!string.IsNullOrEmpty(generation)) parameters["generation"] = generation;
         var result = await CallAsync("export", parameters).ConfigureAwait(false);
         return result.GetProperty("bytes").GetInt64();
     }
 
     /// <summary>Reads one node's materialized rows — the query-scoped result read. Omitted,
-    /// it reads the report root's published result.</summary>
-    public async Task<NodeResult> NodeResultAsync(int handle, long? query = null)
+    /// it reads the report root's published result. <paramref name="summary"/> asks only for
+    /// the metadata and generation, without materializing the rows.</summary>
+    public async Task<NodeResult> NodeResultAsync(int handle, long? query = null, bool summary = false)
     {
         var parameters = new Dictionary<string, object?> { ["handle"] = handle };
-        if (query is long queryId) parameters["query"] = queryId;
+        AddQueryParameter(parameters, query);
+        if (summary) parameters["summary"] = true;
         var result = await CallAsync("node-result", parameters).ConfigureAwait(false);
         return NodeResult.Parse(result);
+    }
+
+    /// <summary>Lists durable recovery sessions.  A null path lists them all.</summary>
+    public async Task<IReadOnlyList<RecoverySessionInfo>> RecoveryListAsync(string? path = null)
+    {
+        var parameters = new Dictionary<string, object?>();
+        if (!string.IsNullOrEmpty(path)) parameters["path"] = path;
+        var result = await CallAsync("recovery-list", parameters).ConfigureAwait(false);
+        var sessions = new List<RecoverySessionInfo>();
+        if (!result.TryGetProperty("sessions", out var list) || list.ValueKind != System.Text.Json.JsonValueKind.Array)
+        {
+            return sessions;
+        }
+        foreach (var e in list.EnumerateArray())
+        {
+            string session = e.TryGetProperty("session", out var sessionElement) && sessionElement.ValueKind == System.Text.Json.JsonValueKind.String
+                ? sessionElement.GetString() ?? "" : "";
+            if (session.Length == 0) continue;
+            string name = e.TryGetProperty("name", out var nameElement) && nameElement.ValueKind == System.Text.Json.JsonValueKind.String
+                ? nameElement.GetString() ?? "" : "";
+            string? sourcePath = e.TryGetProperty("sourcePath", out var sourceElement) && sourceElement.ValueKind == System.Text.Json.JsonValueKind.String
+                ? sourceElement.GetString() : null;
+            string? checkpoint = e.TryGetProperty("checkpoint", out var checkpointElement) && checkpointElement.ValueKind == System.Text.Json.JsonValueKind.String
+                ? checkpointElement.GetString() : null;
+            long revision = e.TryGetProperty("revision", out var revisionElement) && revisionElement.ValueKind == System.Text.Json.JsonValueKind.Number
+                ? revisionElement.GetInt64() : 0;
+            long sequence = e.TryGetProperty("sequence", out var sequenceElement) && sequenceElement.ValueKind == System.Text.Json.JsonValueKind.Number
+                ? sequenceElement.GetInt64() : 0;
+            long bytes = e.TryGetProperty("bytes", out var bytesElement) && bytesElement.ValueKind == System.Text.Json.JsonValueKind.Number
+                ? bytesElement.GetInt64() : 0;
+            bool dirty = e.TryGetProperty("dirty", out var dirtyElement)
+                && (dirtyElement.ValueKind == System.Text.Json.JsonValueKind.True
+                    || (dirtyElement.ValueKind == System.Text.Json.JsonValueKind.Number && dirtyElement.GetInt32() != 0));
+            bool live = e.TryGetProperty("live", out var liveElement)
+                && (liveElement.ValueKind == System.Text.Json.JsonValueKind.True
+                    || (liveElement.ValueKind == System.Text.Json.JsonValueKind.Number && liveElement.GetInt32() != 0));
+            bool untitled = e.TryGetProperty("untitled", out var untitledElement)
+                && (untitledElement.ValueKind == System.Text.Json.JsonValueKind.True
+                    || (untitledElement.ValueKind == System.Text.Json.JsonValueKind.Number && untitledElement.GetInt32() != 0));
+            DateTimeOffset updated = DateTimeOffset.MinValue;
+            if (e.TryGetProperty("updatedAt", out var updatedElement) && updatedElement.ValueKind == System.Text.Json.JsonValueKind.String)
+            {
+                DateTimeOffset.TryParse(updatedElement.GetString(), out updated);
+            }
+            sessions.Add(new RecoverySessionInfo(session, name, untitled, sourcePath, revision, dirty,
+                updated, bytes, checkpoint, live, sequence));
+        }
+        return sessions;
+    }
+
+    /// <summary>Writes a checkpoint of the working definition for a handle.</summary>
+    public async Task<RecoveryCheckpointResult> RecoveryCheckpointAsync(int handle)
+    {
+        var result = await CallAsync("recovery-checkpoint", new Dictionary<string, object?> { ["handle"] = handle }).ConfigureAwait(false);
+        string session = result.TryGetProperty("session", out var sessionElement) && sessionElement.ValueKind == System.Text.Json.JsonValueKind.String
+            ? sessionElement.GetString() ?? "" : "";
+        long revision = result.TryGetProperty("revision", out var revisionElement) && revisionElement.ValueKind == System.Text.Json.JsonValueKind.Number
+            ? revisionElement.GetInt64() : 0;
+        long bytes = result.TryGetProperty("bytes", out var bytesElement) && bytesElement.ValueKind == System.Text.Json.JsonValueKind.Number
+            ? bytesElement.GetInt64() : 0;
+        long sequence = result.TryGetProperty("sequence", out var sequenceElement) && sequenceElement.ValueKind == System.Text.Json.JsonValueKind.Number
+            ? sequenceElement.GetInt64() : 0;
+        string? checkpoint = result.TryGetProperty("checkpoint", out var checkpointElement) && checkpointElement.ValueKind == System.Text.Json.JsonValueKind.String
+            ? checkpointElement.GetString() : null;
+        bool unchanged = result.TryGetProperty("unchanged", out var unchangedElement)
+            && unchangedElement.ValueKind == System.Text.Json.JsonValueKind.True;
+        return new RecoveryCheckpointResult(session, revision, bytes, checkpoint, unchanged, sequence);
+    }
+
+    /// <summary>Removes one recovery session's checkpoints.</summary>
+    public async Task RecoveryDiscardAsync(string session)
+    {
+        await CallAsync("recovery-discard", new Dictionary<string, object?> { ["session"] = session }).ConfigureAwait(false);
+    }
+
+    /// <summary>Binds an opened checkpoint to the saved document it belongs to and marks
+    /// the working definition dirty.  The engine creates a distinct working session and
+    /// returns it; the caller must bind that identity immediately rather than keep the
+    /// source session it asked to adopt.  The engine owns this state, so the five-second
+    /// poll cannot erase it.</summary>
+    public async Task<RecoveryAdoptResult> RecoveryAdoptAsync(int handle, string session)
+    {
+        var result = await CallAsync("recovery-adopt", new Dictionary<string, object?>
+        {
+            ["handle"] = handle,
+            ["session"] = session,
+        }).ConfigureAwait(false);
+        string adopted = result.TryGetProperty("session", out var sessionElement) && sessionElement.ValueKind == System.Text.Json.JsonValueKind.String
+            ? sessionElement.GetString() ?? "" : "";
+        if (adopted.Length == 0)
+        {
+            throw new InvalidOperationException("recovery-adopt did not name the working session.");
+        }
+        string? recoveredFrom = result.TryGetProperty("recoveredFrom", out var fromElement) && fromElement.ValueKind == System.Text.Json.JsonValueKind.String
+            ? fromElement.GetString() : null;
+        string? sourcePath = result.TryGetProperty("sourcePath", out var sourceElement) && sourceElement.ValueKind == System.Text.Json.JsonValueKind.String
+            ? sourceElement.GetString() : null;
+        string? checkpoint = result.TryGetProperty("checkpoint", out var checkpointElement) && checkpointElement.ValueKind == System.Text.Json.JsonValueKind.String
+            ? checkpointElement.GetString() : null;
+        long revision = result.TryGetProperty("revision", out var revisionElement) && revisionElement.ValueKind == System.Text.Json.JsonValueKind.Number
+            ? revisionElement.GetInt64() : 0;
+        long sequence = result.TryGetProperty("sequence", out var sequenceElement) && sequenceElement.ValueKind == System.Text.Json.JsonValueKind.Number
+            ? sequenceElement.GetInt64() : 0;
+        bool dirty = result.TryGetProperty("dirty", out var dirtyElement)
+            && (dirtyElement.ValueKind == System.Text.Json.JsonValueKind.True
+                || (dirtyElement.ValueKind == System.Text.Json.JsonValueKind.Number && dirtyElement.GetInt32() != 0));
+        return new RecoveryAdoptResult(adopted, recoveredFrom, sourcePath, checkpoint, revision, sequence, dirty);
+    }
+
+    /// <summary>Resolves a checkpoint path for a recovery session.</summary>
+    public async Task<RecoveryRecoverResult> RecoveryRecoverAsync(string session)
+    {
+        var result = await CallAsync("recovery-recover", new Dictionary<string, object?> { ["session"] = session }).ConfigureAwait(false);
+        string checkpoint = result.GetProperty("checkpoint").GetString() ?? "";
+        string name = result.TryGetProperty("name", out var nameElement) && nameElement.ValueKind == System.Text.Json.JsonValueKind.String
+            ? nameElement.GetString() ?? "" : "";
+        string? sourcePath = result.TryGetProperty("sourcePath", out var sourceElement) && sourceElement.ValueKind == System.Text.Json.JsonValueKind.String
+            ? sourceElement.GetString() : null;
+        long revision = result.TryGetProperty("revision", out var revisionElement) && revisionElement.ValueKind == System.Text.Json.JsonValueKind.Number
+            ? revisionElement.GetInt64() : 0;
+        long bytes = result.TryGetProperty("bytes", out var bytesElement) && bytesElement.ValueKind == System.Text.Json.JsonValueKind.Number
+            ? bytesElement.GetInt64() : 0;
+        return new RecoveryRecoverResult(session, name, sourcePath, checkpoint, revision, bytes);
     }
 
     public async Task<int> TestConnectionAsync(ConnectionSpec spec)
@@ -512,7 +663,7 @@ public sealed class EngineService : IAsyncDisposable
     {
         var parameters = ConnectionParams(spec);
         parameters["handle"] = handle;
-        if (query is long queryId) parameters["query"] = queryId;
+        AddQueryParameter(parameters, query);
         await CallAsync("apply-connection", parameters).ConfigureAwait(false);
     }
 

@@ -7,7 +7,7 @@ lang: zh-CN
 
 # `mad`——MAD Designer 命令行界面
 
-本页介绍已发布的 Stage 1 `mad` 命令行工具：引擎的嵌入接口，也是无需应用即可查询数据库或使用 `.mad` 文档的最快方式。如果你对容器和存储还不熟悉，请先阅读格式规范。
+本页介绍已发布的 Stage 2 `mad` 命令行工具：引擎的嵌入接口，也是无需应用即可查询数据库、编写或编辑 `.mad` 文档或试用报表的最快方式。如果你对容器和存储还不熟悉，请先阅读格式规范。
 
 同一个 `CLI/Source` 源码树构建原生 macOS 二进制（`./Mac/build.sh --cli`）、Linux 运行时镜像和 Windows `mad.exe`。数据路径——打开文档、运行查询、填充缓存、渲染报表——几乎完全摆脱了 UIKit，这正是 CLI 具备可移植性的原因。该二进制也捆绑在 `MAD Designer.app/Contents/MacOS/mad` 中。
 
@@ -15,16 +15,17 @@ lang: zh-CN
 
 ## 1. 范围
 
-**Stage 1 已发布。** 一个二进制文件 `mad`，带有一个由注册表支持的命令接口：
+**Stage 2 已发布。** 一个二进制文件 `mad`，带有一个由注册表支持的命令接口：
 
 - 发现与自动化：`help`、`version`、`capabilities`、`contract`、`completion`、`doctor`、`formats list|show`、`locales list`；
 - 独立 MADQL：`run`（`madql run`）、`check`（`madql check`）、`plan`（`madql plan`）、`sources list|show|test|schema`，以及离线 `demo`；
 - 现有报表：`inspect`、`schema`、`describe`、`query`、`validate`、`refresh`、`result`、`export`、`write`；
+- 编写：`create`、`madql save|emit|apply`、`layout emit|init|check|apply|verify|preview|kinds`、`labels extract|check`、`sources capture|compare|check|apply`、`diff`、`compose init|check|build`；
 - 凭据：`credentials status|add|list|check|remove|link|uses|rotate|enable|disable|delete|template`。
 
 这些命令是一个注册表（`MADCLICommandRegistry`）中的条目，`help`、`capabilities`、`contract` 和 `completion` 都从它生成。不在注册表中的命令无法运行。
 
-**刻意推迟。** 文档创建和编辑（`create`、`madql save`、`madql emit`、`madql apply`、`layout`、`compose`、`labels`）、作业与投递（`job`）、交互式 `shell` 以及 `mcp` 属于 Stage 2 和 Stage 3。它们尚未实现，也不会被 `capabilities` 或 `contract` 公布。
+**刻意推迟。** 作业与投递（`job check|run|status|retry`）、交互式 `shell` 以及 `mcp` 属于 Stage 3。它们尚未实现，也不会被 `capabilities` 或 `contract` 公布。
 
 **仍然发布。** `mad serve` 保留其换行分隔的 JSON 协议，这是 Windows 外壳使用的机器契约（见 §3.9）。它不属于基于注册表的接口面，因此没有 `capabilities` 条目或 `contract` 架构。
 
@@ -202,11 +203,14 @@ $ printf '%s' "$PASSWORD" | mad run balance.madql --bindings sources.json \
 | Apple Keychain | macOS 上的 `--store user` | 通用密码项，仅设备，不同步 |
 | Windows Credential Manager | Windows 上的 `--store user` | `MAD/v2/<profile>/<version>` 下的 `CRED_TYPE_GENERIC` |
 | 服务映射 | `--credential-map` | 凭据目录中的只读机密信封文件 |
-| 无本机存储 | Linux 上的 `--store user` | 不可用，以稳定原因 `libsecret_absent` 报告 |
+| Secret Service（Linux） | 使用 libsecret-1 构建的 Linux 上的 `--store user` | 以随机配置文件/版本 ID 为键的 `com.everydayapps.mad.credential` 项，通用标签 `MAD credential` |
+| 无本机存储 | 未使用 libsecret-1 构建的 `--store user` | 不可用，以稳定原因 `libsecret_absent` 报告 |
+
+在 Linux 上，当 `libsecret-1` 可用时会编译 Secret Service 提供程序；`-DMAD_WITH_LIBSECRET=OFF` 会将其省略。可用性和每个操作都会探测 `org.freedesktop.secrets`，不会自动启动提供程序，并带有截止时间。非交互读取绝不会解锁集合。`status`、`doctor` 和 `capabilities` 报告提供程序的可用性原因（`no_session_bus`、`provider_absent`、`timeout`、`access_denied`、`cancelled`，或没有提供程序的构建中的 `libsecret_absent`）；`credentials list`/`check` 和受保护操作报告 `store_locked`、`ambiguous_item`、`invalid_envelope`、`secret_too_large` 以及相同的可用性原因。匹配多个项时为 `ambiguous_item`，测试、检查或查找会失败关闭而不是选择一个。
 
 本机配置记录规范化端点、其传输模式、服务器名称和受信任 CA 摘要，以及机密版本；绑定记录存储作用域、种类、规范路径、源键和预期端点。只有当有效端点仍与绑定和配置匹配时，凭据才会被释放。`sources show` 打印端点指纹，重定向的一次性输入上的 `--expect-endpoint` 要求该 SHA-256 摘要。该摘要是比较的辅助；受保护的绑定才是权威。托管网络访问要求证书链和服务器名称验证：配置的传输字段来自受信任配置，可移植源无法削弱它们。受管理的配置可以指定 CA；其 SHA-256 是配置端点身份的一部分，因此使用配置时必须提供同一个 CA，否则端点比较会失败关闭。可移植源指定了绑定未授权的 CA 时是 `endpoint_mismatch`，而不是信任扩展。MySQL 和 PostgreSQL 会强制所请求的策略，FreeTDS 对无法验证的 verify-full/verify-ca 返回 `E_UNSUPPORTED`，不会静默降级。网络源默认使用 `verify-full`。
 
-密码从不在 argv 中被接受。`--credentials USER:PASS` 已随旧版分发器移除；请使用 `--credentials-stdin`、`--password-stdin`、`--prompt`、`--store user` 或 `--credential-map`。Windows 构建没有交互式提示；请使用服务映射或一次性输入。Linux 没有本机用户存储；服务映射和一次性输入在没有桌面会话时也能工作。安全与精度保证：刷新是一次包含锁、快照、分阶段发布和持久化已验证回执的事务；提交前失败会恢复先前的发布，读取方绝不会把元数据与其他发布的行混合。存在但格式错误或不一致的回执是 `E_GENERATION`；完全没有回执的缓存只有在真正的旧发行版缓存时才可读取。精确小数支持 38 位有效数字；无法表示的值以 `E_UNREPRESENTABLE` 失败；`AVG` 返回六位小数。PostgreSQL 时间戳保留小数秒和偏移。服务映射只打开一次，并拒绝符号链接、额外硬链接、非所有者、非私有权限、超大文件以及 Windows 重解析点/DACL。
+密码从不在 argv 中被接受。`--credentials USER:PASS` 已随旧版分发器移除；请使用 `--credentials-stdin`、`--password-stdin`、`--prompt`、`--store user` 或 `--credential-map`。Windows 构建没有交互式提示；请使用服务映射或一次性输入。Linux 使用 `libsecret-1` 构建时使用会话 Secret Service（没有它的构建报告 `libsecret_absent`，没有总线的会话报告 `no_session_bus`）；服务映射和一次性输入在没有桌面会话时也能工作。安全与精度保证：刷新是一次包含锁、快照、分阶段发布和持久化已验证回执的事务；提交前失败会恢复先前的发布，读取方绝不会把元数据与其他发布的行混合。存在但格式错误或不一致的回执是 `E_GENERATION`；完全没有回执的缓存只有在真正的旧发行版缓存时才可读取。精确小数支持 38 位有效数字；无法表示的值以 `E_UNREPRESENTABLE` 失败；`AVG` 返回六位小数。PostgreSQL 时间戳保留小数秒和偏移。服务映射只打开一次，并拒绝符号链接、额外硬链接、非所有者、非私有权限、超大文件以及 Windows 重解析点/DACL。
 
 ### 3.5 终端上的行
 
@@ -309,7 +313,7 @@ wrote /tmp/copy.mad (16261 bytes, reproducible)
 
 ### 3.8 本地化
 
-CLI 附带一个消息注册表 `CLI/Resources/Messages.json`，其中为每个已编目的面向人类的字符串提供 ID、英文文本、译者注和按语言的变体。没有目录条目的诊断细节回退为英文；机器通过稳定的错误代码和 `messageId` 识别它。`--locale` 优先于 `MAD_LOCALE`，后者优先于平台偏好，然后是 `en`；精确标签只回退到受支持的父标签。目录从 `MAD_CLI_MESSAGES`、可执行文件的 `Resources` 目录、`../share/mad/messages` 或构建树加载，英文注册表文本是最后的回退。显式不受支持的标签会在工作之前失败。`locales list` 报告已安装的内容。报表呈现标志（`--report-locale`、`--labels`、`--time-zone`）不属于 Stage 1。
+CLI 附带一个消息注册表 `CLI/Resources/Messages.json`，其中为每个已编目的面向人类的字符串提供 ID、英文文本、译者注和按语言的变体。没有目录条目的诊断细节回退为英文；机器通过稳定的错误代码和 `messageId` 识别它。`--locale` 优先于 `MAD_LOCALE`，后者优先于平台偏好，然后是 `en`；精确标签只回退到受支持的父标签。目录从 `MAD_CLI_MESSAGES`、可执行文件的 `Resources` 目录、`../share/mad/messages` 或构建树加载，英文注册表文本是最后的回退。显式不受支持的标签会在工作之前失败。`locales list` 报告已安装的内容。报表呈现标志（`--report-locale`、`--labels`、`--time-zone`）选择报表语言、已检查的标签目录和呈现时区；`export` 将它们应用到所渲染的固定生成。
 
 ### 3.9 单一分发器与 `serve`
 
@@ -317,18 +321,58 @@ CLI 附带一个消息注册表 `CLI/Resources/Messages.json`，其中为每个�
 
 `version --json` 保留其已发布的标识对象并获得成员。`serve` 是普通的注册表命令：它每行读取一个 JSON 请求并每行写出一个响应，它是 Windows WPF 外壳使用的进程边界。它在整个运行期间拥有标准输出，因此 `--json` 是用法错误。它的 `open` 和 `refresh` 请求接受可选的 `transport`、`serverName`、`trust` 和 `ca`；提供时，该策略应用于会话中的每个网络源，无法强制执行它的文档会被拒绝。未提供时，应用驱动文档化的默认值（prefer），由原生应用做出选择；单次 `refresh`/`export` 接口面默认使用 `verify-full`。它在 [Windows 构建记录](build/windows.html) §6d 中有记录。
 
-### 3.10 当前限制
+### 3.10 编写、编辑与组合
 
-- 无文档创建或编辑：`create`、`madql save`、`madql emit`、`madql apply`、`layout`、`compose`、`labels`、`diff` 和 `sources capture/compare/apply` 属于 Stage 2 和 Stage 3。
-- 无作业、交互式 shell 或智能体宿主：`job`、`shell` 和 `mcp` 未实现。
+```
+$ mad create report.mad --driver sqlite3 --file data.sqlite3
+$ mad create empty.mad --empty
+$ mad madql save program.madql --out report.mad --bindings sources.json
+$ mad madql emit report.mad
+$ mad layout init report.mad --style table --out layout.json
+$ mad layout check layout.json --against report.mad --json
+$ mad layout apply layout.json --against report.mad --out edited.mad --if-match SHA256
+$ mad layout preview report.mad --fixture rows.json --out preview.html
+$ mad sources capture --bindings sources.json --source report --out catalog.json
+$ mad sources compare report.mad --source report --bindings sources.json --snapshot catalog.json --out plan.json
+$ mad sources check plan.json --against report.mad --bindings sources.json --snapshot catalog.json
+$ mad sources apply plan.json --against report.mad --bindings sources.json --snapshot catalog.json --out migrated.mad
+$ mad labels extract report.mad --report-locale de-DE --out labels.json
+$ mad labels check labels.json --against report.mad --strict
+$ mad compose init --input invoices=invoices.mad --input customers=customers.mad --out composition.json
+$ mad compose build composition.json --out composed.mad
+$ mad diff before.mad after.mad --scope all --exit-code
+```
+
+- `create` 写入空文档，或从实时数据源捕获架构的文档；`--empty` 跳过快照捕获。
+- `madql save` 将已检查的 MADQL 程序降为带查询图、架构、分区和表格布局的文档。`madql emit` 为可编辑文档写出规范程序；`madql apply` 在保留布局、字段身份和无关编辑的前提下替换筛选和排序；对表、别名、连接或输出绑定的更改会以 `E_UNSUPPORTED` 拒绝。
+- `layout emit|init` 写出带版本的布局模型；`layout check` 根据文档验证模型；`layout apply` 替换布局；`layout verify` 遍历一次发布并报告越界或空元素；`layout kinds` 列出元素类型以及编写可编辑的类型；`layout preview` 将类型化合成行渲染为带标记的 HTML 预览，不连接数据源。
+- `sources capture` 将实时目录记录为带版本的快照；`sources compare` 写出可审核的更改计划；`sources check` 离线验证该计划；`sources apply` 在新文档中重新绑定已重命名的表和字段。
+- `labels extract` 以稳定的元素身份收集可翻译的静态标签文本和标签链接文本；`labels check` 验证翻译目录；`--strict` 将缺失翻译视为错误。
+- `compose init` 为每个输入写出带候选连接键的清单；`compose check` 验证导入、连接、类型和输出；`compose build` 离线导入已保存文档并写出一个组合文档。
+- `diff` 按语义比较两个文档，忽略标识符和时间戳；`--scope` 将比较限制为 `query`、`layout` 或 `sources`；`--exit-code` 在存在差异时以 10 退出。
+
+**编辑配置是精确的。** 编写只接受能够无近似表示的构造。当每个叶节点读取一张表、包含全部字段且最多一个排序时，查询图可编辑。当叶节点是这样的查询，且根以等值谓词连接它们、其输入具有命名输出时，组合可编辑。聚合、`GROUP BY`、多重排序、多表叶节点及其他构造在任何输出写入之前以 `E_UNREPRESENTABLE`、位置和原因拒绝。被拒绝的命令不写出部分文件，无操作的 `emit`/`apply` 不改变任何内容。
+
+**输入文档绝不会被就地编辑。** 每个更改文档的编写命令都写出新文件；`--if-match` 固定预期的输入摘要，过期的计划或并发更改的输入在输出之前以 `E_CONFLICT` 失败。交换文件是严格的带版本 JSON：重复键、尾随数据、BOM 和未知字段都会被拒绝。
+
+### 3.11 恢复与工作会话
+
+macOS 应用和 `serve` 进程将未保存的工作保存在由编辑会话而非已保存文档拥有的持久恢复会话中。空闲编辑五秒后或连续编辑每六十秒写入一次检查点；在 64 MiB 预算内保留最新两个检查点。自动存储到原文件默认关闭，是“文件”菜单中针对有名称且可写文稿的单独选择加入偏好设置；除此之外，保存是显式的，恢复绝不会覆盖已保存文件：意外终止后，应用提供“恢复”“丢弃”或“稍后决定”，采纳检查点会将文档标记为已修改而不是保存它。
+
+会话携带所有者租约（进程、主机、更新时间和每个句柄的所有者令牌），因此列表可以区分活动编辑器与被放弃的会话。在此主机上，仍然存在的进程无论租约多旧或机器休眠多久都是活动所有者；只有已终止的进程才会被视为已放弃。检查点在提交前会验证为可重新打开的 MAD 归档，其文件顺序由存储分配，而不是取自进程内的编辑计数器。恢复检查点会启动一个不同的工作会话；源会话会保留到替换检查点持久化，然后以原子方式从可认领集合中移除。损坏的元数据会从最新的有效检查点重建，较旧的有效检查点在最新的检查点损坏后仍会保留。认领和丢弃在会话锁下串行化：丢弃会在删除目录前写入墓碑，因此竞争的认领者要么赢得活动会话，要么被拒绝，绝不会两者兼得。`serve` 通过 `recovery-list`、`recovery-checkpoint`、`recovery-recover`、`recovery-adopt`、`recovery-discard` 和 `recovery-close` 暴露生命周期，`document-info` 报告会话、其修订、其持久序列、其源系谱和任何失败。显式保存会退役其取代的会话，并启动跟随新文件的干净会话。`MAD_RECOVERY_DIR` 为测试和嵌入方隔离存储；默认是用户应用存储，绝不是可清除的缓存。
+
+### 3.12 当前限制
+
+- 编写在声明的编辑配置内工作：聚合、`GROUP BY`、多重排序和多表叶节点会被拒绝而不是近似处理。`layout apply` 编辑分区、元素、样式和分组；公式、图表和标签链接会发出并检查，但尚不可编辑。`sources apply` 重新绑定架构字段、连接、谓词、分组、聚合、标签、条码、组合投影，以及按类型化查询字段标识可无歧义解析的公式源令牌；标签链接没有类型化字段绑定，因此原样保留并给出限制警告。过期计划、不支持的表达式、有歧义或悬空的引用，以及对被引用字段的弃用，都会在产生任何输出前被拒绝。
+- 无作业、交互式 shell 或智能体宿主：`job check|run|status|retry`、`shell` 和 `mcp` 未实现。
 - 无参数：`--param` 和 `--params` 以 `E_UNSUPPORTED` 拒绝。
 - iOS 模拟器开发者构建（`CLI/build.sh`）使用 `MADocument`，无法安装传输策略或隔离的会话缓存；其中的网络文档刷新返回 `E_UNSUPPORTED`，且 `serve` 无法保存带未保存更改的内存应用文档。原生 macOS CLI 和 Linux/Windows 无头引擎使用 `MADHeadlessDocument` 并强制该策略。
 - SQL Server 无法通过 FreeTDS 要求加密或验证证书链或服务器名称；托管的 `require`、`verify-full` 和 `verify-ca` 返回 `E_UNSUPPORTED`。MySQL 的 `verify-full` 也会拒绝回环主机名，因为捆绑客户端在那里跳过主机名验证；请使用带可信证书的非回环名称。
 - 非根节点结果需要本构建写出的代收据；没有它，只有根的最新缓存可读。
-- 报表作用域的本地化（`--report-locale`、`--labels`、`--time-zone`）和标签翻译未实现。
+- 报表呈现（`--report-locale`、`--labels`、`--time-zone`）在导出时应用；呈现时区目前仅接受 UTC，标签目录必须是针对该文档检查过的目录。
 - CLI 帮助标题和命令摘要已翻译；个别选项说明和未编目的诊断回退为英文，等待母语者审校。
 - 当某个叶查询与另一个叶查询共享同一个数据库定义时，刷新端点覆盖会被拒绝，因为重定向该行也会重定向兄弟连接，而其绑定仍固定旧端点。MySQL 没有 `FULL JOIN`；该连接会被拒绝，而不是模拟。
-- 会话预览不会因显式保存而被提升为发布；下一次按已保存定义进行的刷新才会发布它。这是有意为之：该预览可能是根据更早的工作定义计算出来的。
+- 当所有身份都能证明相等时，显式存储会把完整预览提升为发布（见 §9）；有上限、被覆盖或在刷新后被编辑的预览不会被提升，下一次按已保存定义进行的刷新会发布它。
 
 ---
 
@@ -440,8 +484,8 @@ CLI 是它们旁边的一个目标。§4.1 交给 `MAD`
 Stage 1 模型在 §3.4：只选择一种模式，配置和绑定位于平台存储或服务映射中，自动化
 使用一次性输入，并在释放机密之前固定端点。CLI 从不把密码放入 argv。旧版 `--credentials` 选项已随
 旧版分发器移除；仍提供它的调用方会收到一个用法错误，该错误会点明该选项，但绝不回显其值。
-macOS 和 Windows 应用保留自己的凭据 UI；CLI 的本机存储是 Keychain 或
-Credential Manager，而不是应用的钥匙串架构，Linux 构建没有本机存储。
+macOS 和 Windows 应用保留自己的凭据 UI；CLI 的本机存储是 Keychain 或 Credential Manager（或使用 `libsecret-1` 构建的 Linux 上的会话 Secret Service），而不是应用的钥匙串架构；
+没有 `libsecret-1` 的 Linux 构建报告 `libsecret_absent`。
 
 ### 5.5 运行它：Linux 镜像
 
@@ -458,9 +502,10 @@ PATH 上的 CLI、它链接的共享库、Sqlite3 样本数据库，以及位于
 			--user root --password-stdin --expect-endpoint "$ENDPOINT_SHA256" --rows 50
 
 Stage 1 命令在同一镜像中运行：`mad demo`、`mad run --bindings`、
-`mad check`、`mad plan`、`sources list`、`result` 以及 §3 的其余部分。无头
-调用者通过 `--credential-map`/`--credential-dir` 或一次性输入提供凭据；
-镜像中没有本机用户存储。
+`mad check`、`mad plan`、`sources list`、`result` 以及 §3 的其余部分。运行时镜像带有
+链接 libsecret 的提供程序，但不包含桌面钥匙串守护程序：没有会话总线时 `--store user`
+报告 `no_session_bus`，而使用 `-DMAD_WITH_LIBSECRET=OFF` 构建时报告 `libsecret_absent`。
+无头调用者可在没有总线时通过 `--credential-map`/`--credential-dir` 或一次性输入提供凭据。
 
 该镜像已发布（2026-10-26，推翻了早先不发布的
 决定），名称为 `ghcr.io/mthomason/mad`，标签为 `latest` 和提交的短
@@ -513,11 +558,16 @@ Application Support 目录解析其存储的数据库名，在镜像中该目录
 5. **退出码。** 针对文档化退出类别的覆盖，由刻意破坏的
    输入驱动。
 
-Stage 1 在 CLI 旁增加了进程级套件：`CLI/Tests/run-cli-tests.sh` 针对已构建的
-二进制驱动发现、离线 demo、run/check/plan、sources、行格式、报表检查和一次
-缓存读取；`run-output-tests.sh` 固定表格和行写出器；`run-localization-tests.sh`
-固定区域设置选择和消息注册表。在 macOS 上，第一个针对
-`Mac/build/mad-cli/mad` 运行；在 Linux 镜像中，它在 `Linux/verify-cli.sh` 内运行。
+进程级套件位于 CLI 旁：`CLI/Tests/run-cli-tests.sh` 针对已构建的二进制
+驱动发现、离线 demo、run/check/plan、sources、行格式、报表检查和一次缓存读取；
+`run-output-tests.sh` 固定表格和行写出器；`run-localization-tests.sh` 固定区域设置选择
+和消息注册表；`run-authoring-tests.sh` 驱动 create、MADQL save/emit/apply、layout
+init/check/apply/verify/preview、labels、sources 迁移、compose 和 diff，包括无输出失败
+和 `--if-match` 冲突路径。`run-secret-service-tests.sh` 在私有 D-Bus 会话上练习 Linux
+凭据提供程序，包括元数据脱敏、锁定集合、歧义和稳定失败原因；`run-credential-offline-tests.sh`
+覆盖有和无 libsecret 构建在没有总线时的 SQLite、服务映射和一次性路径。`CLI/serve-protocol.py` 固定 serve 协议，包括恢复生命周期。在 macOS 上，
+进程套件针对 `Mac/build/mad-cli/mad` 运行；在 Linux 镜像中，它们在
+`Linux/verify-cli.sh` 内运行。
 
 fixture 与它们所测试的样本放在一起。需要实时 MySQL、SQL Server
 或 PostgreSQL 服务器的测试在不可达时会**跳过**，遵循
@@ -563,3 +613,14 @@ Phase 4-6 按依赖排序，而非按难度：`inspect` 只需要
    列表定义的顺序——列别名，排序后（`BUGS.md`，SELECT 列表条目）——
    而值保留其 JSON 类型：数字是数字，NULL 是 `null`，日期是
    ISO 8601，二进制是 base64。
+
+## 9. Stage 2.1 更正
+
+当所有身份都能证明相等时，显式存储可以提升完整预览：刷新后没有再次编辑工作定义，没有行数上限、端点覆盖或传输覆盖，并且“存储为”不会把相对 SQLite 源移到另一个目录。行和列映射通过同一收据事务复制到共享缓存，不会再次读取源；存储结果报告 `"promoted": true`。否则存储成功但 `"promoted"` 为 false，预览仍是会话结果，必须刷新才能发布。有上限或被覆盖的预览绝不会被提升。
+
+打开 serve 会话时接受的传输策略是可信最低值。后续刷新可以重复或加强它；较弱的模式、不同的服务器名称或不同的 CA 内容会在任何连接或凭据释放之前以 `E_DENIED` 拒绝。请求省略策略时，使用会话策略。
+
+SQLite 列声明的十进制小数位是值的一部分。无论 SQLite 将值存为整数还是实数，`NUMERIC(12,2)` 列都返回 `"40.00"` 和 `"1234.50"`，`run`、结果 JSON 以及 CSV/文本导出都保留这些精确字符串。非有限值仍以 `E_UNREPRESENTABLE` 拒绝。
+
+恢复检查点在提交前会验证为可重新打开的 MAD 归档。活动进程只要存在就一直是所有者，无论其租约多旧或机器休眠多久；只有已终止的进程才会被视为已放弃。恢复和采用会独占认领会话，损坏的会话元数据会从最新的有效检查点重建，较旧的有效检查点在最新的检查点损坏后仍会保留。macOS 应用的空闲计时器独立于已清空的 `hasChanges` 状态跟踪工作修订，因此普通编辑现在会创建检查点；应用在休眠和停用时也会创建。自动存储到原文件默认仍关闭，是“文件”菜单中的单独偏好设置，仅限有名称且可写的文稿，并在外部更改或存储失败时暂停。
+

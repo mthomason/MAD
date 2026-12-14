@@ -25,12 +25,29 @@ static const CGFloat kViewerTopToolbarHeight = 44.0;
 static const CGFloat kViewerBottomStatusBarHeight = 34.0;
 static const CGFloat kViewerTipBarHeight = 30.0;
 
+static NSString * const MADMacViewerErrorDomain = @"com.everydayapps.mad.viewer";
+typedef NS_ENUM(NSInteger, MADMacViewerErrorCode) {
+	MADMacViewerErrorNoDocument = 1,
+	MADMacViewerErrorUnknownFormat = 2,
+	MADMacViewerErrorNodeUnsupported = 3,
+	MADMacViewerErrorDocumentChanged = 4,
+	MADMacViewerErrorPaperChanged = 5,
+	MADMacViewerErrorNoDestination = 6,
+	MADMacViewerErrorExportFailed = 7,
+};
+
 /// An SF Symbol image, or an invisible placeholder so the control keeps its geometry if
 /// the symbol is unavailable.
 static NSImage *MADViewerSymbolImage(NSString *name, NSString * _Nullable description) {
 	NSImage *image = [NSImage imageWithSystemSymbolName:name accessibilityDescription:description];
 	return image ?: [[NSImage alloc] initWithSize:NSMakeSize(14.0, 14.0)];
 }
+
+@interface MADMacDocument (MADMacViewerReviewedExport)
+- (BOOL)isReviewedResult:(nullable MADDataResult *)reviewedResult
+		  currentForQuery:(nullable RptqQuery *)query
+					error:(NSError * _Nullable __autoreleasing *)error;
+@end
 
 @interface MADMacViewerViewController () <NSTableViewDataSource, NSTableViewDelegate>
 
@@ -65,6 +82,16 @@ static NSImage *MADViewerSymbolImage(NSString *name, NSString * _Nullable descri
 @property (nonatomic, assign, readwrite) CGSize renderedPaperSize;
 @property (nonatomic, weak, nullable) NSSavePanel *activeExportSavePanel;
 @property (nonatomic, copy) NSArray<Class<MADReportExporting>> *exporterClasses;
+
+- (BOOL)finishReviewedExportForDocument:(nullable MADMacDocument *)reviewedDocument
+                       headlessDocument:(nullable MADHeadlessDocument *)reviewedHeadlessDocument
+                                  query:(nullable RptqQuery *)reviewedQuery
+                         reviewedResult:(nullable MADDataResult *)reviewedResult
+                              paperType:(MTPaperType)reviewedPaperType
+                                 format:(nullable NSString *)formatName
+                                  toURL:(nullable NSURL *)url
+                               accepted:(BOOL)accepted
+                                  error:(NSError * _Nullable __autoreleasing *)error;
 
 @end
 
@@ -602,7 +629,7 @@ static NSImage *MADViewerSymbolImage(NSString *name, NSString * _Nullable descri
 								completion:(nullable void (^)(BOOL success, NSError * _Nullable error))completion {
 	if (url == nil || _document == nil) {
 		if (completion) {
-			completion(NO, [NSError errorWithDomain:@"MADMacViewer" code:1 userInfo:@{ NSLocalizedDescriptionKey: NSLocalizedString(@"No SQLite file URL selected.", @"Error: the user must choose a SQLite database file.") }]);
+			completion(NO, [NSError errorWithDomain:MADMacViewerErrorDomain code:MADMacViewerErrorNoDocument userInfo:@{ NSLocalizedDescriptionKey: NSLocalizedString(@"No SQLite file URL selected.", @"Error: the user must choose a SQLite database file.") }]);
 		}
 		return;
 	}
@@ -941,35 +968,37 @@ static NSImage *MADViewerSymbolImage(NSString *name, NSString * _Nullable descri
 	[self updateZoomAndPageControls];
 }
 
-/// Exports the selected node.  The no-query form is the report root's only; a non-root
-/// node never falls back to it (that would silently write the root's rows).
-- (BOOL)exportCurrentNodeInFormat:(NSString *)formatName
-							toURL:(NSURL *)url
-							error:(NSError * _Nullable __autoreleasing *)error {
+/// Exports `query`'s result through the registry.  The no-query form is the report
+/// root's only; a non-root node never falls back to it (that would silently write
+/// the root's rows).  The caller has already verified the reviewed result identity.
+- (BOOL)exportQuery:(nullable RptqQuery *)query
+			 format:(NSString *)formatName
+			  toURL:(NSURL *)url
+			  error:(NSError * _Nullable __autoreleasing *)error {
 	MADHeadlessDocument *doc = _document.headlessDocument;
 	if (doc == nil) {
 		if (error != NULL) {
-			*error = [NSError errorWithDomain:@"MADMacViewer" code:1 userInfo:@{
+			*error = [NSError errorWithDomain:MADMacViewerErrorDomain code:MADMacViewerErrorNoDocument userInfo:@{
 				NSLocalizedDescriptionKey: NSLocalizedString(@"No active document to export.", @"Error: an export was requested with no open report.") }];
 		}
 		return NO;
 	}
+	RptqQuery *exportQuery = query ?: _document.selectedQuery;
 	Class<MADReportExporting> cls = [MADReportExporterRegistry exporterClassForFormat:formatName];
 	if (cls == Nil) {
 		if (error != NULL) {
-			*error = [NSError errorWithDomain:@"MADMacViewer" code:2 userInfo:@{
+			*error = [NSError errorWithDomain:MADMacViewerErrorDomain code:MADMacViewerErrorUnknownFormat userInfo:@{
 				NSLocalizedDescriptionKey: [[NSString alloc] initWithFormat:
 					NSLocalizedString(@"Unknown export format '%@'.", @"Error: the export format identifier is not registered. %@ is the identifier."), formatName] }];
 		}
 		return NO;
 	}
-	RptqQuery *query = _document.selectedQuery;
-	BOOL isReportRoot = [_document queryIsReportRoot:query];
+	BOOL isReportRoot = [_document queryIsReportRoot:exportQuery];
 	Class exporterClass = (Class)cls;
 	id<MADReportExporting> exporter = [[exporterClass alloc] init];
 	if ([exporter respondsToSelector:@selector(exportDocument:query:toURL:options:error:)]) {
 		return [exporter exportDocument:doc
-								  query:query
+								  query:exportQuery
 								  toURL:url
 								options:MADReportExportOptionsNone
 								  error:error];
@@ -978,10 +1007,107 @@ static NSImage *MADViewerSymbolImage(NSString *name, NSString * _Nullable descri
 		return [exporter exportDocument:doc toURL:url options:MADReportExportOptionsNone error:error];
 	}
 	if (error != NULL) {
-		*error = [NSError errorWithDomain:@"MADMacViewer" code:3 userInfo:@{
+		*error = [NSError errorWithDomain:MADMacViewerErrorDomain code:MADMacViewerErrorNodeUnsupported userInfo:@{
 			NSLocalizedDescriptionKey: NSLocalizedString(@"This format cannot export a specific node.", @"Error when a node-scoped export format does not support selecting the node.") }];
 	}
 	return NO;
+}
+
+/// Exports the selected node for a synchronous preview.  The preview always follows
+/// the current selection; the save panel captures its reviewed selection separately.
+- (BOOL)exportCurrentNodeInFormat:(NSString *)formatName
+							toURL:(NSURL *)url
+							error:(NSError * _Nullable __autoreleasing *)error {
+	RptqQuery *query = _document.selectedQuery;
+	NSError *freshnessError = nil;
+	if (![_document isResultCurrentForQuery: query error: &freshnessError]) {
+		if (error != NULL) *error = freshnessError;
+		return NO;
+	}
+	return [self exportQuery:query format:formatName toURL:url error:error];
+}
+
+/// Completes the export panel for the document, node, result and paper captured
+/// when the panel opened.  Identity is validated before any paper state or
+/// destination is touched: a changed document, rendered/active paper, result,
+/// refresh or query definition refuses with no side effects; cancellation is a
+/// no-op.  A different current node selection still exports the captured node
+/// snapshot, and a changed unrendered paper selection never mutates active paper.
+- (BOOL)finishReviewedExportForDocument:(nullable MADMacDocument *)reviewedDocument
+                       headlessDocument:(nullable MADHeadlessDocument *)reviewedHeadlessDocument
+                                  query:(nullable RptqQuery *)reviewedQuery
+                         reviewedResult:(nullable MADDataResult *)reviewedResult
+                              paperType:(MTPaperType)reviewedPaperType
+                                 format:(nullable NSString *)formatName
+                                  toURL:(nullable NSURL *)url
+                               accepted:(BOOL)accepted
+                                  error:(NSError * _Nullable __autoreleasing *)error {
+	if (!accepted) return YES;
+	if (url == nil) {
+		if (error != NULL) {
+			*error = [NSError errorWithDomain:MADMacViewerErrorDomain code:MADMacViewerErrorNoDestination userInfo:@{
+				NSLocalizedDescriptionKey: NSLocalizedString(@"No destination was chosen for the export.", @"Export refusal when no destination URL was supplied.") }];
+		}
+		return NO;
+	}
+	if (reviewedDocument == nil || self.document != reviewedDocument ||
+		reviewedHeadlessDocument == nil ||
+		reviewedDocument.headlessDocument != reviewedHeadlessDocument) {
+		if (error != NULL) {
+			*error = [NSError errorWithDomain:MADMacViewerErrorDomain code:MADMacViewerErrorDocumentChanged userInfo:@{
+				NSLocalizedDescriptionKey: NSLocalizedString(@"The document changed while the export panel was open; reopen it and review the result before exporting.", @"Export refusal after the open document changed while the save panel was open.") }];
+		}
+		return NO;
+	}
+	MTPaper *activePaper = reviewedHeadlessDocument.paper;
+	if (self.renderedPaperType != reviewedPaperType ||
+		activePaper == nil || activePaper.paperType != reviewedPaperType) {
+		if (error != NULL) {
+			*error = [NSError errorWithDomain:MADMacViewerErrorDomain code:MADMacViewerErrorPaperChanged userInfo:@{
+				NSLocalizedDescriptionKey: NSLocalizedString(@"The paper size changed while the export panel was open; refresh and review the result before exporting.", @"Export refusal after the paper size changed while the save panel was open.") }];
+		}
+		return NO;
+	}
+	NSError *freshnessError = nil;
+	if (![reviewedDocument isReviewedResult:reviewedResult currentForQuery:reviewedQuery error:&freshnessError]) {
+		if (error != NULL) *error = freshnessError;
+		return NO;
+	}
+	// The active document and paper still match the reviewed snapshot after the
+	// checks above; export uses the captured query/result without mutating paper.
+	BOOL exported = NO;
+	if (formatName == nil) {
+		if (error != NULL) {
+			*error = [NSError errorWithDomain:MADMacViewerErrorDomain code:MADMacViewerErrorUnknownFormat userInfo:@{
+				NSLocalizedDescriptionKey: NSLocalizedString(@"Unknown export format.", @"Error when the export format identifier is unknown or missing.") }];
+		}
+	} else {
+		exported = [self exportQuery:reviewedQuery format:formatName toURL:url error:error];
+	}
+	if (!exported && error != NULL && *error == nil) {
+		*error = [NSError errorWithDomain:MADMacViewerErrorDomain code:MADMacViewerErrorExportFailed userInfo:@{
+			NSLocalizedDescriptionKey: NSLocalizedString(@"The report could not be exported.", @"Fallback error when an exporter reports failure without an error object.") }];
+	}
+	return exported;
+}
+
+/// Exports the result the save panel was opened for.  A refresh that started while
+/// the panel was open, or a publication that replaced the reviewed result, refuses
+/// before the destination is touched; a different selection does not redirect it.
+- (BOOL)exportReviewedQuery:(nullable RptqQuery *)query
+			 reviewedResult:(nullable MADDataResult *)reviewedResult
+					 format:(NSString *)formatName
+					  toURL:(NSURL *)url
+					  error:(NSError * _Nullable __autoreleasing *)error {
+	return [self finishReviewedExportForDocument:self.document
+								headlessDocument:self.document.headlessDocument
+										   query:query
+								  reviewedResult:reviewedResult
+									   paperType:self.renderedPaperType
+										  format:formatName
+										   toURL:url
+										accepted:YES
+										   error:error];
 }
 
 #pragma mark - Row Grid Data Source
@@ -1097,6 +1223,15 @@ static NSImage *MADViewerSymbolImage(NSString *name, NSString * _Nullable descri
 }
 
 - (void)presentExportPanel {
+	// Capture the reviewed selection, result and paper before the sheet runs.  The
+	// selected query, result or sheet can change while the panel is open; the
+	// completion handler must export what was reviewed or explicitly refuse.
+	MADMacDocument *reviewedDocument = self.document;
+	MADHeadlessDocument *reviewedHeadlessDocument = reviewedDocument.headlessDocument;
+	RptqQuery *reviewedQuery = reviewedDocument.selectedQuery;
+	MADDataResult *reviewedResult = reviewedQuery != nil
+		? [reviewedDocument resultForQuery:reviewedQuery] : nil;
+	MTPaperType reviewedPaperType = self.renderedPaperType;
 	NSSavePanel *panel = [self configureExportSavePanel:[NSSavePanel savePanel]];
 	NSWindow *win = self.view.window;
 	__weak typeof(self) weakSelf = self;
@@ -1104,16 +1239,26 @@ static NSImage *MADViewerSymbolImage(NSString *name, NSString * _Nullable descri
 		__strong typeof(weakSelf) strongSelf = weakSelf;
 		if (!strongSelf) return;
 		strongSelf.activeExportSavePanel = nil;
-		if (response != NSModalResponseOK || panel.URL == nil) return;
-
-		NSString *formatName = strongSelf.exportFormatPopup.selectedItem.representedObject ?: @"pdf";
-		Class<MADReportExporting> cls = [MADReportExporterRegistry exporterClassForFormat:formatName];
-		if (cls == Nil) return;
-
-		[strongSelf.document.headlessDocument setPaperType:strongSelf.renderedPaperType];
+		BOOL accepted = (response == NSModalResponseOK && panel.URL != nil);
+		NSString *formatName = accepted
+			? (strongSelf.exportFormatPopup.selectedItem.representedObject ?: @"pdf") : nil;
 		NSError *err = nil;
-		if (![strongSelf exportCurrentNodeInFormat:formatName toURL:panel.URL error:&err]) {
-			if (err) [NSApp presentError:err];
+		BOOL exported = [strongSelf finishReviewedExportForDocument:reviewedDocument
+												   headlessDocument:reviewedHeadlessDocument
+															  query:reviewedQuery
+													 reviewedResult:reviewedResult
+														  paperType:reviewedPaperType
+															 format:formatName
+															  toURL:(accepted ? panel.URL : nil)
+														   accepted:accepted
+															  error:&err];
+		if (!accepted) return;
+		if (!exported) {
+			if (err == nil) {
+				err = [NSError errorWithDomain:MADMacViewerErrorDomain code:MADMacViewerErrorExportFailed userInfo:@{
+					NSLocalizedDescriptionKey: NSLocalizedString(@"The report could not be exported.", @"Fallback error when an exporter reports failure without an error object.") }];
+			}
+			[NSApp presentError:err];
 		} else {
 			strongSelf.statusLabel.stringValue = [[NSString alloc] initWithFormat:NSLocalizedString(@"Exported %1$@ to %2$@", @"Viewer status line after a successful export. %1$@ is the format, %2$@ the file name."),
 												  formatName.uppercaseString,

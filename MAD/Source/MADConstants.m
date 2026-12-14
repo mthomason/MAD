@@ -7,7 +7,18 @@
 //
 
 #import <Foundation/Foundation.h>
+#import <Foundation/NSData.h>
+#import <Foundation/NSURL.h>
 #import <string.h>
+#import <errno.h>
+#include <fcntl.h>
+#include <stdlib.h>
+#if defined(_WIN32)
+#include <windows.h>
+#include <io.h>
+#else
+#include <unistd.h>
+#endif
 
 #import "MADConstants.h"
 
@@ -48,4 +59,72 @@ BOOL MADFileFormatHeaderIsSupported(const uint8_t *bytes, NSUInteger length,
 				@"(format %u.%u). Upgrade MAD Designer to open it.", major, minor] }];
 	}
 	return NO;
+}
+
+NSData *MADFileFormatReadHeaderAtURL(NSURL *url, NSError * __autoreleasing *error) {
+	if (url.path.length == 0) {
+		if (error) {
+			*error = [NSError errorWithDomain: MADFileFormatErrorDomain code: 5
+									 userInfo: @{ NSLocalizedDescriptionKey:
+				NSLocalizedString(@"The document has no readable path.", @"Format header error when the document URL has no path.") }];
+		}
+		return nil;
+	}
+	int descriptor = -1;
+#if defined(_WIN32)
+	const char *utf8 = url.path.UTF8String;
+	wchar_t *wide = NULL;
+	int wideLength = utf8 != NULL ? MultiByteToWideChar(CP_UTF8, 0, utf8, -1, NULL, 0) : 0;
+	if (wideLength > 0) {
+		wide = calloc((size_t)wideLength, sizeof(wchar_t));
+		if (wide != NULL &&
+			MultiByteToWideChar(CP_UTF8, 0, utf8, -1, wide, wideLength) > 0) {
+			descriptor = _wopen(wide, _O_RDONLY | _O_BINARY);
+		}
+	}
+	free(wide);
+#else
+	descriptor = open(url.path.fileSystemRepresentation, O_RDONLY);
+#endif
+	if (descriptor < 0) {
+		if (error) {
+			*error = [NSError errorWithDomain: MADFileFormatErrorDomain code: 5
+									 userInfo: @{ NSLocalizedDescriptionKey:
+				[NSString stringWithFormat: @"The document '%@' could not be opened.", url.lastPathComponent] }];
+		}
+		return nil;
+	}
+	uint8_t bytes[16];
+	size_t total = 0;
+	BOOL readFailed = NO;
+	while (total < sizeof(bytes)) {
+#if defined(_WIN32)
+		int count = _read(descriptor, bytes + total, (unsigned int)(sizeof(bytes) - total));
+#else
+		ssize_t count = read(descriptor, bytes + total, sizeof(bytes) - total);
+#endif
+		if (count < 0) {
+			if (errno == EINTR) continue;
+			readFailed = YES;
+			break;
+		}
+		if (count == 0) break;
+		total += (size_t)count;
+	}
+	int readErrorNumber = readFailed ? errno : 0;
+#if defined(_WIN32)
+	_close(descriptor);
+#else
+	close(descriptor);
+#endif
+	if (readFailed) {
+		if (error) {
+			*error = [NSError errorWithDomain: MADFileFormatErrorDomain code: 6
+									 userInfo: @{ NSLocalizedDescriptionKey:
+				[NSString stringWithFormat: @"The document '%@' could not be read: %s.",
+					url.lastPathComponent, strerror(readErrorNumber)] }];
+		}
+		return nil;
+	}
+	return [NSData dataWithBytes: bytes length: total];
 }

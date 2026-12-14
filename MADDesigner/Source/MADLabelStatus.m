@@ -21,6 +21,16 @@ static NSString * const MADTextNothingToDisplay = @"\nNothing to display.";
 static NSString * const MADTextNoCache          = @"No Cache";
 static const CGFloat ToolbarFontPointSize       = 8.0;
 
+// Main-thread callers update the label immediately instead of waiting for a
+// main-queue hop; background callers still marshal to the main queue.
+static void MADLabelStatusRunOnMain(dispatch_block_t block) {
+	if ([NSThread isMainThread]) {
+		block();
+	} else {
+		dispatch_async(dispatch_get_main_queue(), block);
+	}
+}
+
 @interface MADLabelStatus ()
 
 	@property (nonatomic, strong) NSMutableAttributedString *statusMessage1;
@@ -95,7 +105,7 @@ static const CGFloat ToolbarFontPointSize       = 8.0;
 	}
 
 	__weak MADLabelStatus *weakSelf = self;
-	dispatch_async(dispatch_get_main_queue(), ^{
+	MADLabelStatusRunOnMain(^{
 		[weakSelf updateStatusWithPageNumber:localizedPageOfPages];
 	});
 }
@@ -103,7 +113,7 @@ static const CGFloat ToolbarFontPointSize       = 8.0;
 - (void)updateRefreshStarted {
 	NSString *refreshing = NSLocalizedString(MADTextRefreshing, MADTextRefreshing);
 	__weak MADLabelStatus *weakSelf = self;
-	dispatch_async(dispatch_get_main_queue(), ^{
+	MADLabelStatusRunOnMain(^{
 		[weakSelf updateStatusWithFormattingPage:refreshing];
 	});
 }
@@ -111,7 +121,7 @@ static const CGFloat ToolbarFontPointSize       = 8.0;
 - (void)updateFormattingStarted {
 	NSString *formatting = NSLocalizedString(MADTextFormatting, MADTextFormatting);
 	__weak MADLabelStatus *weakSelf = self;
-	dispatch_async(dispatch_get_main_queue(), ^{
+	MADLabelStatusRunOnMain(^{
 		[weakSelf updateStatusWithFormattingPage:formatting];
 	});
 }
@@ -121,7 +131,7 @@ static const CGFloat ToolbarFontPointSize       = 8.0;
 	NSString *readRecords = [NSString stringWithFormat:NSLocalizedString(MADTextFormattingPage, MADTextFormattingPage), decimalString];
 
 	__weak MADLabelStatus *weakSelf = self;
-	dispatch_async(dispatch_get_main_queue(), ^{
+	MADLabelStatusRunOnMain(^{
 		// The formatting progress and the final page position share the third
 		// line: while pages format it counts up here, and the final
 		// -updatePageStatus: replaces it with the page position.  The records
@@ -138,15 +148,16 @@ static const CGFloat ToolbarFontPointSize       = 8.0;
 		(long long)numberOfRecs.unsignedLongLongValue, grouped];
 	
 	__weak MADLabelStatus *weakSelf = self;
-	dispatch_async(dispatch_get_main_queue(), ^{
+	MADLabelStatusRunOnMain(^{
 		[weakSelf updateStatusWithRecordsRead:readRecords];
 	});
 }
 
 - (void)displayNoCache {
 	__weak MADLabelStatus *weakSelf = self;
-	dispatch_async(dispatch_get_main_queue(), ^{
-		[weakSelf updateStatusWithTime:NSLocalizedString(MADTextNoCache, MADTextNoCache)];
+	NSString *noCache = NSLocalizedString(MADTextNoCache, MADTextNoCache);
+	MADLabelStatusRunOnMain(^{
+		[weakSelf updateStatusWithTime:noCache];
 	});
 }
 
@@ -184,7 +195,7 @@ static const CGFloat ToolbarFontPointSize       = 8.0;
 	// Ensure we're on main thread for all mutations
 	if (![NSThread isMainThread]) {
 		__weak MADLabelStatus *weakSelf = self;
-		dispatch_async(dispatch_get_main_queue(), ^{
+		MADLabelStatusRunOnMain(^{
 			[weakSelf safelyUpdateAttributedString:target
 									 withNewString:newString
 									   attributes:attributes];

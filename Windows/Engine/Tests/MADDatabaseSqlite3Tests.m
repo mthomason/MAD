@@ -671,6 +671,31 @@ static void testWhereClauseWithParameters(void) {
 	MAD_PASS_EQUAL(binding.value, @"Alice", "the binding carries the value");
 }
 
+static void testWhereClauseWithNullParameterUsesIsNull(void) {
+	MADDataColumn *name = [[MADDataColumn alloc] initWithIdentifier:@"name"];
+	name.type = MADDataTypeString;
+	MADDataColumn *other = [[MADDataColumn alloc] initWithIdentifier:@"other"];
+	other.type = MADDataTypeString;
+
+	MADQuerySqlite3ColumnDouble *query = [[MADQuerySqlite3ColumnDouble alloc] init];
+	query.columns = @{@"name": name, @"other": other};
+	query.binaryBindings = [[NSMutableArray alloc] init];
+
+	NSArray *whereClause = @[
+		@{MADQueryKeyPredicateColumn: @"name", MADQueryKeyPredicateValue: [NSNull null]},
+		@{MADQueryKeyPredicateColumn: @"other", MADQueryKeyPredicateValue: @"x"}
+	];
+	NSString *sql = [query whereClauseWithParameters:whereClause];
+
+	// NULL is tested with IS NULL and does not consume a binding position, so
+	// the following predicate still binds at index zero.
+	MAD_PASS_EQUAL(sql, @" WHERE name IS NULL AND other = ?", "a null parameter uses IS NULL");
+	MAD_PASS(query.binaryBindings.count == (NSUInteger)1, "the null parameter does not bind a value");
+	MADDatabaseDataBinding *binding = query.binaryBindings.firstObject;
+	MAD_PASS(binding.datatype == MADDataTypeString, "the remaining binding is a string");
+	MAD_PASS_EQUAL(binding.value, @"x", "the remaining binding carries its value");
+}
+
 MAD_TEST_MAIN("MADDatabaseSqlite3Tests",
 	MAD_TEST(testDataTypeForNativeTypeMapsIntegerAffinities),
 	MAD_TEST(testDataTypeForNativeTypeMapsTextAffinities),
@@ -720,4 +745,5 @@ MAD_TEST_MAIN("MADDatabaseSqlite3Tests",
 	MAD_TEST(testOrderByClauseWithSortDescriptors),
 	MAD_TEST(testOrderByClauseWithNoSortDescriptors),
 	MAD_TEST(testWhereClauseWithRowIds),
-	MAD_TEST(testWhereClauseWithParameters));
+	MAD_TEST(testWhereClauseWithParameters),
+	MAD_TEST(testWhereClauseWithNullParameterUsesIsNull));

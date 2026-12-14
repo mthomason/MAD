@@ -243,8 +243,9 @@ printf '%s' "$PASSWORD" | mad run balance.madql --bindings sources.json \
 ```
 
 密码从不在 argv 中被接受。`--credentials USER:PASS` 已随旧版分发器移除；请使用一次性
-输入、服务映射或本机存储。Linux 没有本机用户存储，因此 `--store user` 报告
-`libsecret_absent`；服务映射和一次性输入在没有桌面会话时仍可工作。
+输入、服务映射或本机存储。Linux 使用 `libsecret-1` 构建时使用会话 Secret Service；没有它的
+构建报告 `libsecret_absent`，没有总线的会话报告 `no_session_bus`。服务映射和一次性输入在
+没有桌面会话时仍可工作。
 
 ---
 

@@ -8,8 +8,8 @@ subset); Phase C is the §4 shim list, and this directory is where it lands.
 The build now compiles **all twelve headless frameworks** — every framework in
 docs/developers/build/linux.md §3's table plus `MADPostgres`, except the UI-only ones (`MADExplorer`,
 the app) — and runs their suites inside the
-container: 131 suites, 1,403 tests (plus the 19-check toolchain probe; 132 ctest
-entries), 7 recorded needs. The test
+container: 132 suites, 1,414 tests (plus the 19-check toolchain probe; 133 ctest
+entries), 7 recorded needs (measured 2026-12-13). The test
 coverage master merged on 2026-10-10 (~100 Xcode test files) is ported in
 full, suite for suite. Nothing here ships in the app; the CLI — Phase D's
 checkpoint — builds and runs here too (see "The CLI runs here" below), and
@@ -374,12 +374,21 @@ surface: `run`/`check`/`plan` (and the `madql` aliases), `sources list|show|test
 `contract`, `completion`, `doctor`, `formats list|show`, `locales list`). `mad run` needs no
 document at all: it binds source names from a bindings file and executes a MADQL program.
 
-The headless credential story is the service map and one-use input. The image has no native
-user store, so `--store user` reports the stable reason `libsecret_absent`; a script supplies
-`--credential-map`/`--credential-dir` (or a systemd `CREDENTIALS_DIRECTORY`) for stored
-service secrets, or `--credentials-stdin`/`--password-stdin` with `--expect-endpoint` for a
-one-use credential. There is no prompt in a headless container, and no secret is accepted in
-argv on a Stage 1 command.
+The Linux credential adapter is the session Secret Service through `libsecret-1`. The image
+links `libsecret-1-0` but carries no desktop keyring daemon: when a session bus and
+`org.freedesktop.secrets` are present, `--store user` stores a versioned envelope with a
+generic label (`MAD credential`) and random profile/version lookup attributes.
+`status`, `doctor` and `capabilities` report the provider availability reason
+(`no_session_bus`, `provider_absent`, `timeout`, `access_denied`, `cancelled`, or
+`libsecret_absent` for a build without the adapter); `credentials list`/`check` and
+protected operations also report `store_locked`, `ambiguous_item`, `invalid_envelope`
+and `secret_too_large`. A probe never auto-starts a desktop keyring, and a non-interactive read
+never unlocks a collection. Build with `-DMAD_WITH_LIBSECRET=OFF` to omit the adapter; there
+`--store user` reports `libsecret_absent`. A script supplies `--credential-map`/`--credential-dir`
+(or a systemd `CREDENTIALS_DIRECTORY`) for stored service secrets, or
+`--credentials-stdin`/`--password-stdin` with `--expect-endpoint` for a one-use credential;
+those work without a session bus. There is no prompt in a headless container, and no secret
+is accepted in argv on a Stage 1 command.
 
 **`export` grew its Foundation formats here (Phase E, 2026-10-16).** The export seam
 (`MADReportExporting` + `MADReportExporterRegistry`, `docs/developers/cli.md` §5.3) is in `mad`, so
@@ -521,9 +530,9 @@ the London fixture:
 
 | format | bytes | sha256 (identical on both platforms) |
 |---|---|---|
-| `json-report` | 118,109 | `9d01d0daabbb5e38921c0bfbed083b288031c9340e9a4af81679d03b691ce94c` |
-| `html` | 62,007 | `285541ed59333e0e55b8c7fe5619e4b64dde7aaf8e93a24ba881b40111ab2327` |
-| `html-flow` | 54,766 | `0565204a55d02f925602b5c0bf298bb0e41c9cbe56bea6df770e828a35782382` |
+| `json-report` | 130,026 | `7f00e0f20a93ead57cc3440c855202dee2370d28e9eedf39e971a4cf1b2422c6` |
+| `html` | 73,544 | `02162afe9c16ee9c298cec4ad2dc3d9e2ec8dcc414a46df34265b17d8fd34f03` |
+| `html-flow` | 67,983 | `6fb696dc77d8f78b9d5d1fb326ba58c213ea9e8f3d8a55698b6d9beffe6db6ae` |
 | `pdf` | — | not produced here; `+isAvailable` NO with the reason |
 
 The render-side formats are byte-identical across the platforms, like the data ones:

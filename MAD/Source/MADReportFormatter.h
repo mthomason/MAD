@@ -33,7 +33,7 @@ typedef NS_OPTIONS(NSUInteger, MADReportFormatterOptions) {
 // declaration that disagrees with MADArrayCaching's variance about covariance,
 // while GNUstep's clang calls the second an error (the formatter is in the Linux
 // build now).
-@class RptqDocumentSection, RptqDocument, MADPageOptions;
+@class RptqDocumentSection, RptqDocument, RptqQuery, MADDatabase, MADPageOptions;
 @class MADArrayCaching<ObjectType>;
 
 @interface MADReportFormatter : MADTableFormatter
@@ -78,6 +78,10 @@ typedef NS_OPTIONS(NSUInteger, MADReportFormatterOptions) {
 
 - (NSArray *)newObjectArrayKeyValuesForResultRow:(id)resultRow;
 - (void)layoutAddGroupFooterAtLevel:(NSUInteger)groupLevel withRowId:(NSUInteger)rowId;
+
+/// The database whose dialect quotes identifiers for @c query (its own driver type,
+/// in a composed document), or the document's database when unresolved.
+- (nullable MADDatabase *)databaseForQuery:(nullable RptqQuery *)query;
 
 //  One group-key comparison for a level whose declared type is known.  NULL is
 //  first-class: NSNull implements no comparison, so the typed path never sees

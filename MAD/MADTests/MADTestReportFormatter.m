@@ -25,6 +25,7 @@
 
 // Class Headers for Protocols
 #import "MADReportFormatterDataSourceProtocol.h"
+#import "MADSectionsLayout.h"
 
 // Class Headers for Implementation
 #import "MADReportFormatter.h"
@@ -533,6 +534,126 @@
 	}
 	XCTAssertEqual(outerHeaders, (NSUInteger)2);
 	XCTAssertEqual(innerHeaders, (NSUInteger)3);
+}
+
+// Target: an outer boundary ends and reopens every inner group even when the
+// inner key's raw value repeats across the boundary.  (A,1),(A,2),(B,2) is
+// three inner groups and two outer groups, and the walks must emit both inner
+// boundaries around the outer change.
+- (void)testRepeatedInnerKeyAcrossOuterBoundaryOpensAndClosesInnerGroups {
+	RptqQueryTable *queryTable = self.testQueryField.inQueryTable;
+	MADDatabaseField *dbField = [[MADDatabaseField alloc] initWithName:@"inner"];
+	dbField.fieldType = MADDataTypeInteger;
+	RptqDatabaseSchemaField *schemaField = [RptqDatabaseSchemaField newDatabaseSchemaFieldFactoryForManagedObjectContext:self.moc andField:dbField];
+	RptqDatabaseSchemaTable *schemaTable = self.testQueryField.databaseSchemaField.inTable;
+	schemaField.inTable = schemaTable;
+	RptqQueryField *queryField = [RptqQueryField newQueryField:self.moc];
+	queryField.databaseSchemaField = schemaField;
+	queryField.inQueryTable = queryTable;
+	RptqQueryGroup *group = [RptqQueryGroup newQueryGroupQueryWithSortOrder:MADSortOrderAccending
+												   andManagedObjectContext:self.moc];
+	group.weight = self.testGroup.weight + 1;
+	group.hasField = queryField;
+	[self.testDocument.mainQuery addHasQueryGroupsObject:group];
+	RptqDocumentSection *groupHeader = [RptqDocumentSection newDocumentSectionOfType:MADDocumentSectionTypeGroupHeader
+															   forManagedObjectContext:self.moc];
+	RptqDocumentSectionRows *headerRow = [RptqDocumentSectionRows newDocumentSectionRowsForManagedObjectContext:self.moc];
+	headerRow.inSection = groupHeader;
+	groupHeader.hasRows = [[NSOrderedSet alloc] initWithObject:headerRow];
+	RptqDocumentSection *groupFooter = [RptqDocumentSection newDocumentSectionOfType:MADDocumentSectionTypeGroupFooter
+															   forManagedObjectContext:self.moc];
+	RptqDocumentSectionRows *footerRow = [RptqDocumentSectionRows newDocumentSectionRowsForManagedObjectContext:self.moc];
+	footerRow.inSection = groupFooter;
+	groupFooter.hasRows = [[NSOrderedSet alloc] initWithObject:footerRow];
+	[group addHasSectionObject:groupHeader];
+	[group addHasSectionObject:groupFooter];
+	[self saveTestContext];
+
+	NSString *outerKey = [self groupSortKey];
+	NSString *tableAlias = [RptqQueryTable queryAliasForSchemaTableName:queryTable.alias
+																  dropIndex:queryTable.dropIndex];
+	NSString *innerKey = [[tableAlias stringByAppendingString:@"."] stringByAppendingString:@"inner"];
+	[self.testDataTable removeAllObjects];
+	NSArray *rows = @[@{outerKey: @"A", innerKey: @1, @"value": @1, MADIdentifierROWID: @1},
+					  @{outerKey: @"A", innerKey: @2, @"value": @2, MADIdentifierROWID: @2},
+					  @{outerKey: @"B", innerKey: @2, @"value": @3, MADIdentifierROWID: @3}];
+	for (NSDictionary *row in rows) {
+		[self.testDataTable addRowWithDataForFieldKeys:row];
+	}
+	[self.reportFormatter format:CGSizeMake(800, 600)];
+
+	NSMutableArray <NSString *> *sequence = [NSMutableArray array];
+	NSUInteger outerFooters = 0, innerFooters = 0;
+	for (NSUInteger page = 0; page < self.reportFormatter.reportLayout.count; page++) {
+		for (MADSectionRepresentation *section in self.reportFormatter.reportLayout[page]) {
+			if (section.sectionType == MADDocumentSectionTypeGroupHeader) {
+				[sequence addObject:[NSString stringWithFormat:@"H%lu", (unsigned long)section.groupLevel]];
+			} else if (section.sectionType == MADDocumentSectionTypeGroupFooter) {
+				[sequence addObject:[NSString stringWithFormat:@"F%lu", (unsigned long)section.groupLevel]];
+				if (section.groupLevel == 0) outerFooters++;
+				else if (section.groupLevel == 1) innerFooters++;
+			}
+		}
+	}
+	XCTAssertEqual(outerFooters, (NSUInteger)2);
+	XCTAssertEqual(innerFooters, (NSUInteger)3);
+	NSArray <NSString *> *expected = @[ @"H0", @"H1", @"F1", @"H1", @"F1", @"F0", @"H0", @"H1", @"F1", @"F0" ];
+	XCTAssertEqualObjects(sequence, expected);
+}
+
+// Target: Page Break After a group footer puts the next group's header (and its
+// detail) on the following page, leaving the footer on the page of its group.
+- (void)testPageBreakAfterGroupFooterStartsNextGroupOnNewPage {
+	RptqDocumentSection *footer = nil;
+	for (RptqDocumentSection *section in self.testGroup.hasSection) {
+		if (section.type == MADDocumentSectionTypeGroupFooter) { footer = section; break; }
+	}
+	XCTAssertNotNil(footer);
+	[footer setProducesFormFeed:YES];
+	[self saveTestContext];
+
+	[self setGroupValues:@[@"A", @"B"]];
+	[self.reportFormatter format:CGSizeMake(800, 600)];
+
+	NSInteger footerPage = -1, headerPage = -1;
+	for (NSUInteger page = 0; page < self.reportFormatter.reportLayout.count; page++) {
+		for (MADSectionRepresentation *section in self.reportFormatter.reportLayout[page]) {
+			if (section.sectionType == MADDocumentSectionTypeGroupFooter && section.groupLevel == 0 &&
+				[section detailRowId] == 1) {
+				footerPage = (NSInteger)page;
+			}
+			if (section.sectionType == MADDocumentSectionTypeGroupHeader && section.groupLevel == 0 &&
+				[section detailRowId] == 2) {
+				headerPage = (NSInteger)page;
+			}
+		}
+	}
+	XCTAssertEqual(footerPage, 0);
+	XCTAssertEqual(headerPage, footerPage + 1);
+}
+
+- (void)testPageBreakAfterReportHeaderEmitsOnePageHeaderOnNextPage {
+	RptqDocumentSection *header = self.testDocument.hasReportHeaderSection;
+	XCTAssertNotNil(header);
+	XCTAssertNotNil(header.inReportReportHeader);
+	header.producesFormFeed = YES;
+	XCTAssertTrue(header.producesFormFeed);
+	[self saveTestContext];
+	[self setGroupValues:@[@"A", @"B"]];
+	MADSectionsLayout *sections = [self.reportFormatter valueForKey:@"sections"];
+	XCTAssertNotNil(sections.reportHeader);
+	XCTAssertTrue(sections.reportHeader.producesFormFeed);
+	[self.reportFormatter format:CGSizeMake(800, 600)];
+	MADSectionsLayout *after = [self.reportFormatter valueForKey:@"sections"];
+	XCTAssertNotNil(after);
+	XCTAssertNotNil(after.reportHeader);
+	XCTAssertTrue(after.reportHeader.producesFormFeed);
+	XCTAssertGreaterThan(self.reportFormatter.reportLayout.count, 1);
+	NSUInteger pageHeaderCount = 0;
+	for (MADSectionRepresentation *section in self.reportFormatter.reportLayout[1]) {
+		if (section.sectionType == MADDocumentSectionTypePageHeader) pageHeaderCount++;
+	}
+	XCTAssertEqual(pageHeaderCount, (NSUInteger)1);
 }
 
 #pragma mark - Level comparator

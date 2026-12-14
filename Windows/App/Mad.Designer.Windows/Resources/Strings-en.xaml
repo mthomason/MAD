@@ -14,6 +14,7 @@
   <sys:String x:Key="Menu.File.Import">Import…</sys:String>
   <sys:String x:Key="Menu.File.Save">_Save</sys:String>
   <sys:String x:Key="Menu.File.SaveAs">Save _As…</sys:String>
+  <sys:String x:Key="Menu.File.AutomaticSave">Save Named Documents Automatically</sys:String>
   <sys:String x:Key="Menu.File.DatabaseConnection">_Database Connection…</sys:String>
   <sys:String x:Key="Menu.File.RecentFiles">_Recent Files</sys:String>
   <sys:String x:Key="Menu.Help">_Help</sys:String>
@@ -51,6 +52,9 @@
   <sys:String x:Key="Viewer.ExportStatus">Exported {0} to {1}</sys:String>
   <sys:String x:Key="Viewer.ExportStatusBytes">Exported {0} to {1} ({2} bytes)</sys:String>
   <sys:String x:Key="Viewer.Exporting">Exporting {0}…</sys:String>
+  <sys:String x:Key="Viewer.ExportCancelled">The selected report changed before the export finished; the export was cancelled.</sys:String>
+  <sys:String x:Key="Viewer.Generation">Generation {0}</sys:String>
+  <sys:String x:Key="Viewer.GenerationPublished">Generation {0} · published {1}</sys:String>
   <sys:String x:Key="Viewer.PaperStatus">Rendered Page Size: {0}</sys:String>
   <sys:String x:Key="Viewer.PageLabel">Page {0} of {1}</sys:String>
   <sys:String x:Key="Viewer.PageZero">Page 0 of 0</sys:String>
@@ -323,6 +327,14 @@
   <sys:String x:Key="Document.RefreshFailed">Refresh failed.</sys:String>
   <sys:String x:Key="Document.NoDocument">No document is open.</sys:String>
   <sys:String x:Key="Document.NoFile">This document has no file to save to.</sys:String>
+  <sys:String x:Key="Document.AutoSave.Off">Autosave off</sys:String>
+  <sys:String x:Key="Document.AutoSave.On">Autosave on</sys:String>
+  <sys:String x:Key="Document.AutoSave.Paused">Autosave paused</sys:String>
+  <sys:String x:Key="Document.AutoSave.Resume">Resume</sys:String>
+  <sys:String x:Key="Document.AutoSave.Paused.Tooltip">Automatic saving is paused: {0}</sys:String>
+  <sys:String x:Key="Document.AutoSave.Recovered">This report was recovered into a new session. Use Save As to enable automatic saving.</sys:String>
+  <sys:String x:Key="Document.Discard.Failed">The recovery session could not be discarded; the report stays open.</sys:String>
+  <sys:String x:Key="Document.Recovery.Failed">Recovery checkpoint failed: {0}</sys:String>
   <sys:String x:Key="Document.SaveFailed">Save failed.</sys:String>
   <sys:String x:Key="Document.Saved">Saved {0}</sys:String>
   <sys:String x:Key="Document.ReconnectFailed">Reconnect failed.</sys:String>
@@ -429,4 +441,21 @@
   <sys:String x:Key="Composition.EditConnection">Connection…</sys:String>
   <sys:String x:Key="Composition.EditConnection.Tooltip">Edit the selected source's database connection.</sys:String>
   <sys:String x:Key="Composition.EditConnection.Name">Edit source connection</sys:String>
+  <sys:String x:Key="Document.State.Dirty">Modified</sys:String>
+  <sys:String x:Key="Document.State.Preview">Preview (session)</sys:String>
+  <sys:String x:Key="Document.State.Stale">Out of date</sys:String>
+  <sys:String x:Key="Document.State.Published">Published</sys:String>
+  <sys:String x:Key="Document.State.NeverRefreshed">Not refreshed</sys:String>
+  <sys:String x:Key="Document.Recovered">Recovered {0}</sys:String>
+  <sys:String x:Key="Recovery.Title">Recover unsaved reports?</sys:String>
+  <sys:String x:Key="Recovery.Message">{0} unsaved report(s) can be recovered. The original documents were not modified.</sys:String>
+  <sys:String x:Key="Recovery.Recover">Recover</sys:String>
+  <sys:String x:Key="Recovery.Discard">Discard</sys:String>
+  <sys:String x:Key="Recovery.Later">Decide Later</sys:String>
+  <sys:String x:Key="Recovery.OpenSelected">Open selected report</sys:String>
+  <sys:String x:Key="Document.Close.Title">Save changes before closing?</sys:String>
+  <sys:String x:Key="Document.Close.Message">The report "{0}" has unsaved changes.</sys:String>
+  <sys:String x:Key="Document.Close.Save">Save</sys:String>
+  <sys:String x:Key="Document.Close.Discard">Discard</sys:String>
+  <sys:String x:Key="Document.Close.Cancel">Cancel</sys:String>
 </ResourceDictionary>
