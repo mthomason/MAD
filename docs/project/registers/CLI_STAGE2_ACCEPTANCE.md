@@ -29,18 +29,18 @@ translations. This ledger and final comment-only test cleanup follow it.
 | S2.2-1 durable ordering and a second crash | macOS AppKit | **PASS** | `./Mac/build.sh --smoke-test`; isolated `MAD_RECOVERY_DIR`; two killed child processes | Recover old checkpoints, edit under a distinct working session, checkpoint, kill without saving, relaunch and recover the second edit; original bytes unchanged | `PASS: AppKit recovery … two killed editors recovered in sequence without losing the second edit (lease age ignored while the process lived), original bytes unchanged`; smoke suite 29 PASS | `Mac/Tests/MADMacSmokeTest.m`; `Mac/build/smoke-evidence/` |
 | S2.2-1 serve second crash | macOS `serve` | **PASS** | `MAD_BIN=Mac/build/mad-cli/mad MAD_FIXTURES=CLI/Fixtures python3 -I CLI/serve-protocol.py` | Seed sequence 1, edit to sequence 2, kill the editor, list only the replacement, relaunch, see the second edit, discard | `MADSERVE 225 passed, 0 failed`; adoption reported a distinct `session`, `recoveredFrom`, `sequence: 1`; checkpoint `checkpoint-2.mad`; second edit `SECOND CRASH EDIT` survived; source session not offered again | `CLI/Tests/serve-protocol.py` |
 | S2.2-1 store ordering, collisions, corruption | Linux headless | **PASS** | `ctest -R MADDocumentRecoveryStoreTests` in the Linux image | Legacy `checkpoint-99.mad`/`checkpoint-100.mad`, recover, low revisions write sequence 2; second crash preserves it; corrupt newest falls back and pruning keeps the last valid edit | `MADTEST MADDocumentRecoveryStoreTests tests=15 needs=0 skips=0 failed=0`; `checkpoint-1.mad` seed, `checkpoint-2.mad` edit; corrupt `checkpoint-2` fallback to revision 1; pruning retained the valid edit | `Linux/Tests/MADDocumentRecoveryStoreTests.m` |
-| S2.2-1 Windows recovery | Windows | **BLOCKED** | Not executed in this pass | Same second-crash contract on the source-built Windows engine and WPF | Owned by the Windows agent; the store contract is shared | Windows handoff below |
+| S2.2-1 Windows recovery | Windows | **PASS** | Source-built `mad.exe`; two real terminations in WPF; `CLI/serve-protocol.py`; `MADDocumentRecoveryStoreTests` | Same second-crash contract on the source-built Windows engine and WPF | `Crash One` checkpoint recovered, second edit `Crash Two`, second termination and recovery kept the newest edit; serve 240/240; native store 17/17 | Stage 2.3.1 section below |
 | S2.2-2 atomic claim and discard | Linux headless | **PASS** | `ctest -R MADDocumentRecoveryStoreTests` | Claim after discard refused; discard after claim refused; simultaneous claims have one winner; stale handle cannot lose the winner's checkpoint; unrelated handle usable; injected write failure and untitled restart | All passed in the 15-test suite; eight simultaneous claims gave exactly one claim and one replacement checkpoint; tombstone, sidecar and failed-seed lease-release assertions passed | `Linux/Tests/MADDocumentRecoveryStoreTests.m` |
 | S2.2-2 handle ownership in AppKit/serve | macOS | **PASS** | AppKit smoke and serve protocol above; Linux token tests | Distinct handles in one process cannot adopt the same live checkpoint; legitimate retry with the owner token succeeds | AppKit/serve recovery flows passed; the store suite refused a distinct token and accepted the owner-token retry | `MADDocumentRecoveryStore.h/.m`; `Mac/Tests/MADMacSmokeTest.m`; `CLI/Tests/serve-protocol.py` |
-| S2.2-2 Windows file sharing | Windows | **BLOCKED** | Not executed in this pass | Discard and replacement while a Windows handle is closing | The design writes the tombstone under the lock and removes afterward; only a Windows run can prove the sharing path | Windows handoff below |
+| S2.2-2 Windows file sharing | Windows | **PASS** | `MADDocumentRecoveryStoreTests` with an open checkpoint handle; two-session recovery | Discard and replacement while a Windows handle is closing | Ordered removal keeps the tombstone until every held file is gone; 17/17 store tests, including the sharing case, passed | Stage 2.3.1 section below |
 | S2.2-3 Sales offline and trace control | macOS CLI | **PASS** | `CLI/Tests/run-sales-first-report-tests.sh Mac/build/mad-cli/mad` | Move the bound source aside, prove absence, complete offline authoring with zero trace events, restore before export; exact output order | `MADQ 30 passed, 0 failed`; the positive trace control recorded `source-open sales`; offline trace empty; source moved and restored; source digest unchanged; ordered outputs `amount, id, label` | `CLI/Tests/run-sales-first-report-tests.sh` |
 | S2.2-3 Sales handoff at the actual path | macOS, ordinary user `michael` (uid 501) | **PASS** | `MAD_SALES_FIXTURE_DIR=/tmp/mad-sales-handoff-clean3 CLI/Tests/run-sales-first-report-tests.sh Mac/build/mad-cli/mad` | Fresh directory, every copy checked, digest match, no missing/unreadable/stale artifacts, refresh, independent bindings, four rows, NULL label, exact amounts and total 1334.50, invalid destination refused | `MADQ 44 passed, 0 failed`; 9 expected artifacts copied; copied source digest matched; `rows=4 total=1334.50`; labels `Café`, empty (NULL), `日本`, `Zürich`; amounts `40.00`, `60.00`, `1234.50`, `0.00`; invalid directory destination exited 5 with no success message | `CLI/Tests/run-sales-first-report-tests.sh`; `/tmp/mad-sales-handoff-clean3` (regenerable) |
-| S2.2-3 Windows handoff execution | Windows | **BLOCKED** | Not executed in this pass | Run the verified fixture command with the source-built `mad.exe` | Fixture and expected results below; owned by the Windows agent | Windows handoff below |
+| S2.2-3 Windows handoff execution | Windows | **PASS** | WPF Sales walkthrough at a spaced path; pinned generation export after the source was made unreadable | Run the verified fixture command with the source-built `mad.exe` | Heading edited, saved and reopened; 4 rows, NULL label, amounts 40/60/1234.50/0, total 1334.50, one 612×792 pt page; a competing publication did not replace the reviewed generation | Stage 2.3.1 section below |
 | S2.2-4 grouped field rename | macOS CLI | **PASS** | `CLI/Tests/run-authoring-tests.sh Mac/build/mad-cli/mad` | Group by `region`, migrate `region→territory` and `amount→gross` through compare/check/apply, refresh and render; preserve bindings, layout, group membership and totals | `MADAUTHOR 121 passed, 0 failed`; 4 rows; group headers North/South; group totals `42.50` and `1234.50`; report total `1277.00`; emitted group field `s.territory`, header binding `s.territory`, detail `s.gross`, group aggregate `s.gross` scope group index 1, report aggregate `s.gross` | `CLI/Tests/run-authoring-tests.sh`; `CLI/Source/Authoring/MADCLILayoutInterchange.m`; `MAD/Source/MADSectionsLayout.m` |
 | S2.2-4 formula and label-link refusal | macOS CLI | **PASS** | Same authoring suite; two fixtures, each with one opaque element | Refuse with location, reason, unchanged inputs and no output | Both applies exited 6 with `E_UNSUPPORTED`, named the element id, stated the expression/link cannot be rewritten, wrote no destination, and left the archive digest unchanged | `CLI/Tests/run-authoring-tests.sh`; `MADCLISourcesCommands.m` |
 | S2.2-4 supported formula/link migration | — | **OPEN** | Required v6 migration is not implemented | Rewrite formula dependencies and label-link references by identity | Deliberately open in S2-03; the safe refusal is the implemented behavior, not a claim that migration exists | `docs/developers/cli.md` §3.12; this ledger |
 | S2.2-5 regression suites | macOS and Linux | **PASS** | Commands below | The affected native and headless suites stay green | CLI 223/223; authoring 121/121; Sales 30/30 and handoff 44/44; serve 225/225; contracts 63; iOS MAD 836/836; Linux ctest 133/133; runtime verify 49/49; docs checks 0 findings | named suites |
-| **Overall** | | **BLOCKED** | Windows and the Linux provider pass are unexecuted | Every platform gate | macOS and the Linux headless contract are verified at `4841c4c4a`; overall acceptance still waits on the Windows agent and the Linux provider pass | this ledger |
+| **Overall** | | **BLOCKED** | Windows gates pass; the Linux Secret Service/provider pass is unexecuted | Every platform gate | macOS, the Linux headless contract and the Windows Stage 2.3.1 gates are verified; overall acceptance still waits on the Linux provider pass and the macOS-owned gaps | this ledger |
 
 ## Corrections made in this pass
 
@@ -294,6 +294,111 @@ failed and none was weakened.
   was not changed.
 - No overall Stage 2 completion is claimed; the Linux Secret Service/provider
   pass and the macOS-owned gaps remain open.
+
+## Windows corrective acceptance (Stage 2.3.1)
+
+**Status:** native Windows corrective pass executed 2026-12-13 on the Windows 11
+workstation, starting from verified head `badf5b038631cdafa3373b907c26802d8af5bce1`
+and committing `4f184c9b1` and `75cd085a2`. Clean product build at `75cd085a2ccf6c0fb827c761853e1ed1644b7774`;
+`mad.exe` SHA-256 `c2405ec1ae16f019199bf9830db0817c29451ef374918ebd081f538908a1ed16`; `sourceDirty: false`.
+
+### Changes
+
+1. **Unicode archive paths, read and write.** Extraction creates its root through
+   Foundation, enters it with `_wchdir`, writes relative member paths, and restores
+   the previous directory. Document writing reads member metadata and bytes through
+   Foundation instead of narrow `stat`/`open`, which was the actual failure behind a
+   WPF save to `...\Unicode ü 日本\...` ("Could not write ..."). The archive manager
+   also restores the directory it changes.
+2. **One cache namespace per Windows file.** `MADDocumentStore` normalizes `/` to `\`
+   and lowercases the document path on Windows, so a refresh through one spelling
+   and a read through another share a publication.
+3. **Recovery cadence and visibility.** Five seconds without an edit, or at most
+   sixty seconds while edits continue; a revision already checkpointed is skipped.
+   Recovery stays on independently of automatic saving.
+4. **Automatic saving.** Localized Off/On/Paused badge, reason tooltip and Resume.
+   It runs on the same checkpoint signal as the AppKit document (five seconds idle,
+   or sixty seconds of continuous edits), so it does not write every five seconds
+   while the user is still typing. It pauses without retrying on an external
+   modification, a missing/read-only destination, or a write failure, and pauses
+   with an explanation for a recovered or untitled document. A failed discard keeps
+   the window open.
+5. **Generation identity.** `refresh` and `node-result` return the result's
+   generation; `node-result` returns `publishedAt` only when the receipt names that
+   node's generation. `export` accepts the reviewed `generation`: an in-memory
+   result is exported unchanged after another session publishes; a retained result
+   is verified against the receipt before installation; a token for another node or
+   one that cannot be verified fails with no data. The Viewer displays and exports
+   the selected node's generation and publication time.
+6. **Paper renders are clean.** `set-paper-size` assigns only on a real change, and
+   selecting US Letter for a stored 0 (unset, rendered as Letter) is not a change.
+   A Viewer refresh of a saved paper-0 report no longer shows `Modified · Out of
+   date`.
+7. **Recovery dialog close action** reads "Open selected report" when rows are
+   marked Recover (otherwise "Decide Later"), so closing does not appear to discard
+   the choice.
+8. **Opening another report** now asks to save or discard unsaved work before the
+   current document is replaced (File ▸ Open, Recent, New Document, New
+   Composition). Cancel, a failed save, or a failed discard leaves the current
+   document open.
+
+### Evidence
+
+- Clean native build: `### BUILD OK — 133 executable(s), 0 failures`; 132 suites, **1,424 tests, 12 needs, 91 skips, 0 failures**; smoke 0 failures.
+- Affected native suites on the final engine: `MADArchiveManagerTests` 8/8
+  (including the Unicode write/read round trip), `MADHeadlessDocumentTests` 7/7
+  with 6 fixture needs, `MADDocumentRecoveryStoreTests` 17/17.
+- WPF suite: 211 passed, 0 failed, including a run with a Unicode `TEMP`/`TMP`
+  root; .NET client suite 25 passed.
+- `CLI/serve-protocol.py`: 240 passed, 0 failed, including paper idempotence,
+  competing publications, pinned export, and an unavailable pin refused with no
+  data.
+- Interactive WPF:
+  - Sales heading edited, saved, closed and reopened; Refresh published generation
+    `0F55F521-D16C-EF0F-5EBE-F91A9CAFDE16` at `2026-12-13T23:22:49Z`, 4 rows/1 page.
+  - A competing session published `21FB5965-1A45-D606-6C74-A566946376FA` with a
+    changed amount; the source database was then made unreadable. The first window
+    exported its reviewed CSV (4 rows, columns amount/id/label, NULL label for row 2,
+    40/60/1234.50/0 = 1334.50) and HTML (heading, id/label/amount, one 612×792 pt
+    page) without another source read.
+  - Automatic saving: default Off; menu On; an unsaved edit was written after the
+    checkpoint cadence began; an external document replacement plus a later edit
+    showed `Autosave paused`, Resume, and the "changed on disk" reason while the
+    external bytes stayed intact; Resume after restoring wrote the edit; close/reopen
+    persisted it. Screenshot captured. A post-cadence retest saved an edit within
+    ten seconds.
+  - Two crashes: checkpoint after `Crash One`, recover, second edit `Crash Two`,
+    checkpoint-2, second termination, recover; the newest edit survived.
+  - Two abandoned sessions recovered together opened two independent windows, each
+    with its own heading, then both were discarded.
+  - Unicode lifecycle with `ü 日本` in the document, SQLite source, recovery root,
+    extraction temp root and export path: open, edit, explicit save, reopen,
+    checkpoint into the Unicode recovery store, refresh, CSV export, clean close.
+  - Composition: an unsaved root heading survived switching to the leaf and back,
+    then saved and reopened.
+  - Accessibility: 19 interactive controls all carried names; a 14-step Tab tour
+    moved through menus, workspace items, design controls and scrollbars; 100% DPI,
+    window resized to 1024×700 with every button inside the window. Display scaling
+    above 100% and manual Save As were not changed/exercised interactively (Save As
+    is covered by `SaveAs_WritesCopy_AndUpdatesFilePath`; export save dialogs were
+    exercised with Unicode paths).
+
+### Limits
+
+- Paths whose full recovery filename exceeds the Windows 260-character `MAX_PATH`
+  are not supported. A deliberately deep Unicode `TEMP`
+  (`...\stage231\interactive\Unicode ü 日本\Temp Root ü 日本`) pushed
+  `checkpoint-1.revision.tmp-<uuid>` over the limit and the checkpoint failed with
+  "The checkpoint revision could not be recorded." A shorter Unicode temp root
+  passes the whole suite. A `\\?\` long-path prefix (or a shorter session-sidecar
+  name) is the follow-up.
+- Display scaling above 100% was not changed (machine-wide setting); only 100% DPI
+  and window resizing were exercised.
+- The Windows CI job still downloads the pinned v0.8.0 protocol-1 engine asset, so
+  its advisory failure is an asset mismatch against this branch's protocol-2
+  contract; the pin was not changed.
+- macOS/Linux must rerun the shared serve and archive suites (Linux CI is the gate;
+  macOS is advisory).
 
 ## Linux follow-up
 
