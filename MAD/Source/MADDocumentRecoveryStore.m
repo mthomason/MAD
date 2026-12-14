@@ -242,11 +242,21 @@ static void MADRecoveryCloseSessionLock(int descriptor) {
 }
 
 static BOOL MADRecoveryWriteAtomic(NSData *data, NSURL *url, NSError **error) {
-	NSString *temporary = [url.path stringByAppendingFormat: @".tmp-%@", [[NSUUID UUID] UUIDString]];
+	// A short unique suffix keeps the atomic sidecar below MAX_PATH for deep
+	// recovery roots: the destination's revision sidecar is the longest generated
+	// name, and a full UUID temp could add 41 characters to it.  The session lock
+	// serializes the durable writes for one session; the 8 hex digits only have to
+	// keep unrelated same-directory publications apart.
+	NSString *token = [[[NSUUID UUID] UUIDString] substringToIndex: 8];
+	NSString *temporary = [url.path stringByAppendingFormat: @".tmp-%@", token];
 #if defined(_WIN32)
 	wchar_t wideTemporary[32768], wideDestination[32768];
-	MultiByteToWideChar(CP_UTF8, 0, temporary.UTF8String, -1, wideTemporary, 32768);
-	MultiByteToWideChar(CP_UTF8, 0, url.path.UTF8String, -1, wideDestination, 32768);
+	if (MultiByteToWideChar(CP_UTF8, 0, temporary.UTF8String, -1, wideTemporary, 32768) <= 0 ||
+		MultiByteToWideChar(CP_UTF8, 0, url.path.UTF8String, -1, wideDestination, 32768) <= 0) {
+		if (error) *error = MADRecoveryError(MADDocumentRecoveryErrorWriteFailed,
+			@"A recovery path cannot be represented on this system.");
+		return NO;
+	}
 	int descriptor = _wopen(wideTemporary, _O_WRONLY | _O_CREAT | _O_EXCL | _O_BINARY,
 							_S_IREAD | _S_IWRITE);
 	if (descriptor < 0) {

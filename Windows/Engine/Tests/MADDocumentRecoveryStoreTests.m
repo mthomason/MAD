@@ -886,6 +886,70 @@ static void testUnicodeAndSpacedRecoveryPath(void) {
 	[directory release];
 }
 
+/// A recovery root deep enough that a full-UUID atomic temp for the revision
+/// sidecar exceeded MAX_PATH.  The shortened internal temp keeps the durable
+/// sequence writable; repeated checkpoints and the recovered-session seed continue
+/// to work, and the store still reports genuine write failures.
+static void testDeepUnicodeRecoveryRoot(void) {
+#if !defined(_WIN32)
+	MAD_SKIP(YES, @"Windows long recovery paths");
+	return;
+#else
+	NSData *archive = MADRecoveryFixtureBytes();
+	MAD_NEED(archive.length > 0, @"CLI/Fixtures/London.portable.mad is missing (it is checked in)");
+	if (archive.length == 0) return;
+	NSMutableString *path = [NSMutableString stringWithString: NSTemporaryDirectory()];
+	while (path.length < 165) {
+		[path appendString: @"deep ü 日本/"];
+	}
+	NSURL *directory = [NSURL fileURLWithPath: path isDirectory: YES];
+	NSFileManager *manager = [NSFileManager defaultManager];
+	MAD_PASS([manager createDirectoryAtPath: path withIntermediateDirectories: YES attributes: nil error: NULL],
+			 "the deep Unicode recovery root is created");
+	MAD_PASS(path.length > 150, "the recovery root is deep enough to exercise MAX_PATH");
+
+	MADDocumentRecoveryStore *store = [[[MADDocumentRecoveryStore alloc] initWithDirectory: directory] autorelease];
+	MADRecoverySession *session = [store beginSessionForDocumentURL: nil name: @"Deep ü 日本" baseDigest: nil error: NULL];
+	MAD_PASS(session != nil, "a session starts under the deep Unicode root");
+	MADRecoveryTestDocument *document = [[[MADRecoveryTestDocument alloc] init] autorelease];
+	document.bytes = archive;
+	MAD_PASS([store checkpointDocument: document session: session revision: 1 dirty: YES error: NULL],
+			 "the first deep checkpoint writes");
+	MAD_PASS([store checkpointDocument: document session: session revision: 2 dirty: YES error: NULL],
+			 "the second deep checkpoint writes");
+	MADRecoverySession *listed = [store sessionsWithError: NULL].firstObject;
+	MAD_PASS(listed != nil && listed.revision == 2, "the newest deep checkpoint is listed");
+	NSURL *sessionDirectory = [directory URLByAppendingPathComponent: session.sessionID isDirectory: YES];
+	MAD_PASS([manager fileExistsAtPath:
+			  [sessionDirectory URLByAppendingPathComponent: @"checkpoint-1.revision"].path],
+			 "the deep revision sidecar is written");
+	MAD_PASS([manager fileExistsAtPath:
+			  [sessionDirectory URLByAppendingPathComponent: @"checkpoint-1.mad"].path],
+			 "the deep checkpoint archive is written");
+	MAD_PASS([store checkpointDocument: document session: session revision: 3 dirty: YES error: NULL],
+			 "a repeated checkpoint under the deep root writes");
+	MAD_PASS(listed != nil && [store sessionsWithError: NULL].firstObject.revision == 3,
+			 "the repeated deep checkpoint advances the durable revision");
+
+	MAD_PASS(MADRecoveryWriteLease(sessionDirectory, @2147483647, @"2020-01-01T00:00:00Z"),
+			 "the deep session is left as abandoned work");
+	MADRecoverySession *abandoned = [store sessionsWithError: NULL].firstObject;
+	NSError *seedError = nil;
+	MADRecoverySession *recovered = abandoned ? [store beginRecoveredSessionFromSession: abandoned name: @"Recovered Deep" error: &seedError] : nil;
+	MAD_PASS(recovered != nil && ![recovered.sessionID isEqualToString: session.sessionID],
+			 "a recovered working session seeds under the deep root: %s",
+			 seedError ? seedError.localizedDescription.UTF8String : "none");
+	if (recovered != nil) {
+		MAD_PASS([store discardSession: recovered error: NULL],
+				 "the recovered deep session is discarded");
+	}
+	MAD_PASS([store discardSession: session error: NULL], "the deep source session is discarded");
+	MAD_PASS(!MADRecoveryDirectoryHasSessionFiles(sessionDirectory),
+			 "the deep session files are cleaned up");
+	MADRecoveryTestRemove(directory);
+#endif
+}
+
 /// Windows open-file sharing: a reader of the previous checkpoint does not block
 /// the replacement, and a discard whose directory removal is blocked by that
 /// reader is still tombstoned -- it is not offered again, and a later discard
@@ -959,4 +1023,5 @@ MAD_TEST_MAIN("MADDocumentRecoveryStoreTests",
 	MAD_TEST(testFailedReplacementAndUntitledRecovery),
 	MAD_TEST(testFailedReplacementLeavesTheSourceClaimable),
 	MAD_TEST(testWindowsSharingDuringReplacementAndDiscard),
-	MAD_TEST(testUnicodeAndSpacedRecoveryPath));
+	MAD_TEST(testUnicodeAndSpacedRecoveryPath),
+	MAD_TEST(testDeepUnicodeRecoveryRoot));
