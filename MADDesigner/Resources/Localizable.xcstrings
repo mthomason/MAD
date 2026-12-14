@@ -3127,7 +3127,39 @@
     },
     "A bindings file must contain a JSON object.": {
       "comment": "Error when the bindings root is not a JSON object.",
-      "extractionState": "manual"
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Eine Bindungsdatei muss ein JSON-Objekt enthalten."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Un archivo de enlaces debe contener un objeto JSON."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "バインディングファイルには JSON オブジェクトが含まれている必要があります。"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Um arquivo de associações deve conter um objeto JSON."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "绑定文件必须包含一个 JSON 对象。"
+          }
+        }
+      }
     },
     "A composing field references an upstream query with no published result.": {
       "comment": "Missing upstream result in a composing query.",
@@ -3383,7 +3415,39 @@
     },
     "A program must not begin with a byte-order mark.": {
       "comment": "MADQL diagnostic when the program begins with a UTF-8 BOM.",
-      "extractionState": "manual"
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ein Programm darf nicht mit einem Byte-Order-Mark beginnen."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Un programa no debe comenzar con una marca de orden de bytes."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "プログラムは BOM（バイトオーダーマーク）で始まってはなりません。"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Um programa não deve começar com uma marca de ordem de bytes."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "程序不能以字节顺序标记开头。"
+          }
+        }
+      }
     },
     "A query name and a database connection are required to add a source query.": {
       "comment": "Error: a source query was added without its name or connection.",
@@ -3423,11 +3487,75 @@
     },
     "A refresh is in progress; wait for it to finish and review the new result before exporting.": {
       "comment": "Export refusal when a refresh is still running while the save panel is open.",
-      "extractionState": "manual"
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Eine Aktualisierung läuft; warten Sie, bis sie abgeschlossen ist, und prüfen Sie das neue Ergebnis vor dem Export."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Hay una actualización en curso; espere a que termine y revise el nuevo resultado antes de exportar."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "更新が進行中です。完了を待ってから、書き出す前に新しい結果を確認してください。"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Uma atualização está em andamento; aguarde-a terminar e revise o novo resultado antes de exportar."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "刷新正在进行；请等待其完成，并在导出前查看新结果。"
+          }
+        }
+      }
     },
     "A source name must be a non-empty string.": {
       "comment": "Error when a bindings key is not a usable source name.",
-      "extractionState": "manual"
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ein Quellname muss eine nicht leere Zeichenfolge sein."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Un nombre de origen debe ser una cadena no vacía."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ソース名は空でない文字列である必要があります。"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Um nome de origem deve ser uma string não vazia."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "源名称必须是非空字符串。"
+          }
+        }
+      }
     },
     "A source report is required to import a child.": {
       "comment": "Import error: no source report.",
@@ -23092,7 +23220,39 @@
     },
     "No generation column map was supplied.": {
       "comment": "Error when a pinned generation read is asked for without a column map.",
-      "extractionState": "manual"
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Keine Generationsspaltenzuordnung angegeben."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No se proporcionó una asignación de columnas de generación."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "生成列マップが指定されていません。"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Nenhum mapa de colunas de geração foi fornecido."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "未提供生成列映射。"
+          }
+        }
+      }
     },
     "No model version in MAD.momd matches the legacy store.": {
       "comment": "Error when no legacy Core Data model matches the store being converted.",
@@ -23132,7 +23292,39 @@
     },
     "No native credential store is available on this platform.": {
       "comment": "Error when a native credential provider is absent.",
-      "extractionState": "manual"
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Auf dieser Plattform ist kein nativer Anmeldedatenspeicher verfügbar."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No hay disponible un almacén nativo de credenciales en esta plataforma."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "このプラットフォームではネイティブの認証情報ストアを利用できません。"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Nenhum armazenamento nativo de credenciais está disponível nesta plataforma."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "此平台上没有可用的原生凭据存储。"
+          }
+        }
+      }
     },
     "No open report store to add a root query to.": {
       "comment": "Error: a root query was added with no open store.",
@@ -23352,7 +23544,39 @@
     },
     "No result generation was supplied.": {
       "comment": "Error when a pinned result is installed without one.",
-      "extractionState": "manual"
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Keine Ergebnisgeneration angegeben."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No se proporcionó una generación de resultado."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "結果の生成が指定されていません。"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Nenhuma geração de resultado foi fornecida."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "未提供结果生成。"
+          }
+        }
+      }
     },
     "No source database for query %lld.": {
       "comment": "Error when a query-scoped connection names an unknown or connection-less query.",
@@ -32316,7 +32540,39 @@
     },
     "The TLS certificate authority bundle could not be verified for the connection.": {
       "comment": "PostgreSQL connect failure when the authorized CA bundle cannot be staged.",
-      "extractionState": "manual"
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Das TLS-Zertifizierungsstellen-Paket konnte für die Verbindung nicht überprüft werden."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No se pudo verificar el paquete de entidades de certificación TLS para la conexión."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "接続用の TLS 認証局バンドルを確認できませんでした。"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "O pacote de autoridades de certificação TLS não pôde ser verificado para a conexão."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无法验证该连接的 TLS 证书颁发机构捆绑包。"
+          }
+        }
+      }
     },
     "The aggregate function to apply.": {
       "comment": "Tooltip for the aggregate function popup.",
@@ -32716,11 +32972,75 @@
     },
     "The credential profile does not take a password.": {
       "comment": "Error when a password secret is checked against a passwordless profile.",
-      "extractionState": "manual"
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Das Anmeldedatenprofil akzeptiert kein Passwort."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "El perfil de credenciales no acepta una contraseña."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "この認証情報プロファイルはパスワードを受け付けません。"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "O perfil de credenciais não aceita uma senha."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "此凭据配置文件不接受密码。"
+          }
+        }
+      }
     },
     "The credential secret envelope could not be encoded.": {
       "comment": "Error when a secret envelope cannot be serialized.",
-      "extractionState": "manual"
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Der geheime Anmeldedaten-Umschlag konnte nicht codiert werden."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No se pudo codificar el sobre secreto de credenciales."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "認証情報のシークレットエンベロープをエンコードできませんでした。"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "O envelope secreto de credenciais não pôde ser codificado."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无法编码凭据秘密信封。"
+          }
+        }
+      }
     },
     "The database driver reported no error.": {
       "comment": "Failure reason when the SQL validation probe fails without a driver error.",
@@ -32830,21 +33150,221 @@
         }
       }
     },
+    "The document cache directory could not be inspected to protect CLI publications: %@": {
+      "comment": "Error when the AppKit cannot inspect a document cache directory. %@ is the system error.",
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Das Dokument-Cache-Verzeichnis konnte nicht untersucht werden, um CLI-Veröffentlichungen zu schützen: %@"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No se pudo inspeccionar el directorio de caché del documento para proteger las publicaciones de la CLI: %@"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "CLI の公開を保護するためにドキュメントのキャッシュディレクトリを検査できませんでした: %@"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "O diretório de cache do documento não pôde ser inspecionado para proteger publicações da CLI: %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无法检查文档缓存目录以保护 CLI 发布内容：%@"
+          }
+        }
+      }
+    },
+    "The document cache directory is unavailable; cannot isolate the AppKit cache from a CLI publication.": {
+      "comment": "Error when the AppKit cache namespace cannot be resolved.",
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Das Dokument-Cache-Verzeichnis ist nicht verfügbar; der AppKit-Cache kann nicht von einer CLI-Veröffentlichung isoliert werden."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "El directorio de caché del documento no está disponible; no se puede aislar la caché de AppKit de una publicación de la CLI."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ドキュメントのキャッシュディレクトリを利用できないため、AppKit のキャッシュを CLI の公開から分離できません。"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "O diretório de cache do documento não está disponível; não é possível isolar o cache do AppKit de uma publicação da CLI."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "文档缓存目录不可用；无法将 AppKit 缓存与 CLI 发布内容隔离。"
+          }
+        }
+      }
+    },
     "The document could not be installed at its destination.": {
       "comment": "Archive error when the extracted document cannot replace the destination.",
-      "extractionState": "manual"
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Das Dokument konnte nicht an seinem Ziel installiert werden."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No se pudo instalar el documento en su destino."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ドキュメントをその保存先にインストールできませんでした。"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "O documento não pôde ser instalado em seu destino."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无法将文档安装到其目标位置。"
+          }
+        }
+      }
     },
     "The document could not be written.": {
       "comment": "Save error when archiving fails without a detailed error.",
-      "extractionState": "manual"
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Das Dokument konnte nicht geschrieben werden."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No se pudo escribir el documento."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ドキュメントを書き込めませんでした。"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "O documento não pôde ser escrito."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无法写入文档。"
+          }
+        }
+      }
     },
     "The document has no destination to save to.": {
       "comment": "Save error when no destination URL is available.",
-      "extractionState": "manual"
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Das Dokument hat kein Ziel, in das es gespeichert werden kann."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "El documento no tiene un destino donde guardarse."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ドキュメントには保存先がありません。"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "O documento não tem um destino para salvar."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "文档没有可供保存的目标位置。"
+          }
+        }
+      }
     },
     "The document has no readable path.": {
       "comment": "Format header error when the document URL has no path.",
-      "extractionState": "manual"
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Das Dokument hat keinen lesbaren Pfad."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "El documento no tiene una ruta legible."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ドキュメントに読み取り可能なパスがありません。"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "O documento não tem um caminho legível."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "文档没有可读路径。"
+          }
+        }
+      }
     },
     "The document is gone.": {
       "comment": "Error when SQL validation runs after its document closed.",
@@ -32920,7 +33440,39 @@
     },
     "The document on disk changed after this result was refreshed; refresh it before exporting.": {
       "comment": "Export refusal after the saved document changed.",
-      "extractionState": "manual"
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Das Dokument auf dem Datenträger wurde geändert, nachdem dieses Ergebnis aktualisiert wurde; aktualisieren Sie es vor dem Export."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "El documento en disco cambió después de actualizar este resultado; actualícelo antes de exportar."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "この結果を更新した後にディスク上のドキュメントが変更されました。書き出す前に更新してください。"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "O documento no disco mudou após este resultado ser atualizado; atualize-o antes de exportar."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "刷新此结果后，磁盘上的文档已更改；请在导出前刷新。"
+          }
+        }
+      }
     },
     "The document's query generated no SQL.": {
       "comment": "Error when the document query produced no SQL to export.",
@@ -33032,7 +33584,39 @@
     },
     "The file does not exist.": {
       "comment": "Error when a file to remove is missing.",
-      "extractionState": "manual"
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Die Datei existiert nicht."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "El archivo no existe."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ファイルが存在しません。"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "O arquivo não existe."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "文件不存在。"
+          }
+        }
+      }
     },
     "The font family for the selected elements.": {
       "comment": "Tooltip for the font family popup.",
@@ -33502,6 +34086,42 @@
         }
       }
     },
+    "The private AppKit cache directory could not be created: %@": {
+      "comment": "Error when isolating the AppKit cache from a CLI publication fails. %@ is the system error.",
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Das private AppKit-Cache-Verzeichnis konnte nicht erstellt werden: %@"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No se pudo crear el directorio de caché privado de AppKit: %@"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "AppKit のプライベートキャッシュディレクトリを作成できませんでした: %@"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "O diretório de cache privado do AppKit não pôde ser criado: %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无法创建 AppKit 私有缓存目录：%@"
+          }
+        }
+      }
+    },
     "The probe failed": {
       "comment": "Error title when the SQL validation probe fails without a driver error.",
       "extractionState": "manual",
@@ -33540,7 +34160,39 @@
     },
     "The program is not valid UTF-8.": {
       "comment": "MADQL diagnostic when the program bytes are not UTF-8.",
-      "extractionState": "manual"
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Das Programm ist kein gültiges UTF-8."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "El programa no es UTF-8 válido."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "プログラムが有効な UTF-8 ではありません。"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "O programa não é UTF-8 válido."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "程序不是有效的 UTF-8。"
+          }
+        }
+      }
     },
     "The query '%1$@' references a missing upstream query (%2$@).": {
       "comment": "Missing-upstream validation error.",
@@ -33724,7 +34376,39 @@
     },
     "The query definition changed after this result was refreshed; refresh it before exporting.": {
       "comment": "Export refusal after a query edit made the result stale.",
-      "extractionState": "manual"
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Die Abfragedefinition wurde geändert, nachdem dieses Ergebnis aktualisiert wurde; aktualisieren Sie sie vor dem Export."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "La definición de la consulta cambió después de actualizar este resultado; actualícela antes de exportar."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "この結果を更新した後にクエリ定義が変更されました。書き出す前に更新してください。"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "A definição da consulta mudou após este resultado ser atualizado; atualize-a antes de exportar."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "刷新此结果后，查询定义已更改；请在导出前刷新。"
+          }
+        }
+      }
     },
     "The query failed": {
       "comment": "Localized UI string.",
@@ -34196,11 +34880,75 @@
     },
     "The result changed while the export panel was open; review the current result before exporting.": {
       "comment": "Export refusal when a refresh or another publisher replaced the reviewed result before the save panel completed.",
-      "extractionState": "manual"
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Das Ergebnis hat sich geändert, während der Exportbereich geöffnet war; prüfen Sie das aktuelle Ergebnis vor dem Export."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "El resultado cambió mientras el panel de exportación estaba abierto; revise el resultado actual antes de exportar."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "書き出しパネルが開いている間に結果が変更されました。書き出す前に現在の結果を確認してください。"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "O resultado mudou enquanto o painel de exportação estava aberto; revise o resultado atual antes de exportar."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "导出面板打开期间结果已更改；请在导出前查看当前结果。"
+          }
+        }
+      }
     },
     "The selected query has no refreshed result to export.": {
       "comment": "Export refusal when the selected node has no materialized result.",
-      "extractionState": "manual"
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Die ausgewählte Abfrage hat kein aktualisiertes Ergebnis zum Exportieren."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "La consulta seleccionada no tiene un resultado actualizado para exportar."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "選択したクエリには書き出せる更新済みの結果がありません。"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "A consulta selecionada não tem um resultado atualizado para exportar."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "所选查询没有可导出的已刷新结果。"
+          }
+        }
+      }
     },
     "The server validated the statement.": {
       "comment": "Localized UI string.",
@@ -34492,7 +35240,39 @@
     },
     "The stored secret does not belong to this profile version.": {
       "comment": "Error when a secret fails profile, version or endpoint matching.",
-      "extractionState": "manual"
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Das gespeicherte Geheimnis gehört nicht zu dieser Profilversion."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "El secreto almacenado no pertenece a esta versión del perfil."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "保存されたシークレットはこのプロファイルバージョンに属していません。"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "O segredo armazenado não pertence a esta versão do perfil."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已存储的秘密不属于此配置文件版本。"
+          }
+        }
+      }
     },
     "The text colour of the selected elements.": {
       "comment": "Tooltip for the foreground colour well.",
@@ -34676,7 +35456,39 @@
     },
     "There is no report result to export.": {
       "comment": "Export refusal when no document or query is selected.",
-      "extractionState": "manual"
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Es gibt kein Berichtsergebnis zum Exportieren."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No hay ningún resultado de informe para exportar."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "書き出すレポート結果がありません。"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Não há resultado de relatório para exportar."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "没有可导出的报表结果。"
+          }
+        }
+      }
     },
     "These translations are machine-assisted and may contain errors. Report them at https://github.com/mthomason/MAD/issues.": {
       "comment": "Machine-assisted translation notice. Keep MAD and the URL verbatim.",
@@ -34932,7 +35744,39 @@
     },
     "This document requires capabilities this build does not support. Upgrade MAD Designer to open it.": {
       "comment": "Archive requirements error when checking a staged archive.",
-      "extractionState": "manual"
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Dieses Dokument erfordert Fähigkeiten, die diese Version nicht unterstützt. Aktualisieren Sie MAD Designer, um es zu öffnen."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Este documento requiere capacidades que esta versión no admite. Actualice MAD Designer para abrirlo."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "このドキュメントはこのビルドがサポートしていない機能を必要とします。開くには MAD Designer をアップグレードしてください。"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Este documento requer recursos que esta versão não suporta. Atualize o MAD Designer para abri-lo."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "此文档需要此版本不支持的功能。请升级 MAD Designer 以打开它。"
+          }
+        }
+      }
     },
     "This document was written before the portable store and no legacy converter is available in this build.": {
       "comment": "Error opening a legacy document when this build has no converter.",
@@ -35188,7 +36032,39 @@
     },
     "This result has no reviewed refresh identity; refresh it before exporting.": {
       "comment": "Export refusal when the result's definition identity is unknown.",
-      "extractionState": "manual"
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Dieses Ergebnis hat keine geprüfte Aktualisierungsidentität; aktualisieren Sie es vor dem Export."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Este resultado no tiene una identidad de actualización revisada; actualícelo antes de exportar."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "この結果には確認済みの更新 ID がありません。書き出す前に更新してください。"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Este resultado não tem uma identidade de atualização revisada; atualize-o antes de exportar."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "此结果没有已审核的刷新标识；请在导出前刷新。"
+          }
+        }
+      }
     },
     "This source is itself a composition. Its tables are the sources it joins.": {
       "comment": "Note in the query sidebar when a source that is itself a composition is selected.",
@@ -37988,7 +38864,39 @@
     },
     "the query could not be compiled": {
       "comment": "Query compilation failure.",
-      "extractionState": "manual"
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "die Abfrage konnte nicht kompiliert werden"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "no se pudo compilar la consulta"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "クエリをコンパイルできませんでした"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "a consulta não pôde ser compilada"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无法编译查询"
+          }
+        }
+      }
     },
     "the query reported no error": {
       "comment": "No driver error.",
