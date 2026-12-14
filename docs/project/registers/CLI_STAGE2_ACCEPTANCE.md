@@ -1046,11 +1046,13 @@ The disconnected Sales generation scenario was run against the final native CLI
 
 ## Stage 2.4C / 2.5 — Linux provider acceptance, source migration, grouped rendering and focused follow-up (2026-12-14)
 
-**Status:** working record, internal. Overall Stage 2 remains **OPEN / BLOCKED** for remote
-Windows verification and the WPF handoff, the real (non-simulated) credential denial,
-cancellation and provider-timeout states, conditional formatting (absent from the current
-model), and the original-iOS physical comparison.  The local macOS, Linux, iOS-simulator
-and protocol gates for this pass are recorded below as executed.
+**Status:** working record, internal. Overall Stage 2 remains **OPEN / BLOCKED** for the
+desktop-only Windows UI work (W02/W03), interactive desktop recovery/display checks
+(W04/W06), large-report Windows memory profiling (W05), the original-iOS physical
+comparison, and the real non-interactive credential denial/prompt-cancellation states
+(the provider deadline is now exercised against a suspended real gnome-keyring daemon).
+Windows automated native/protocol-2 verification passed cleanly at `adecafb3c`; the
+macOS, Linux, iOS-simulator and protocol gates are recorded below as executed.
 
 ### Baseline and commits
 
@@ -1069,14 +1071,14 @@ and protocol gates for this pass are recorded below as executed.
 | Requirement | Status | Environment, command, fixture | Expected | Observed |
 |---|---|---|---|---|
 | S2-01 baseline, build and command surface | **PASS** (local) | Clean Mac build + smoke; Linux image build; iOS simulator suites; static checks | Applicable surfaces stay green at the integrated revision | Mac smoke 30 PASS; Linux ctest 133/133 (7 needs, 91 skips: 86 live-provider + 5 benchmark scale); CLI 232/0; authoring 231/0; contract 63/0; output writer pass; iOS MAD 851/0; docs/links/site facts/localization/source-list checks clean |
-| S2-02 first editable Sales report and handoff | **PASS** (local CLI) | `run-sales-first-report-tests.sh` normal and `MAD_SALES_FIXTURE_DIR=/tmp/mad-sales-handoff-24d-final`; Mac smoke | Exact rows, NULL, Unicode, totals; offline authoring; fresh handoff; layout vs compiled order | Normal `MADQ 38 passed, 0 failed`; handoff `MADQ 52 passed, 0 failed`; rows 40.00 / 60.00 / 1234.50 / 0.00, total 1334.50, NULL row 2; `amount,id,label` compiled vs `id,label,amount` layout; Windows handoff execution awaits the final native engine |
+| S2-02 first editable Sales report and handoff | **PASS** (macOS/Linux and clean Windows native) | `run-sales-first-report-tests.sh` normal and `MAD_SALES_FIXTURE_DIR` fresh handoff; Mac smoke; Windows clean suite | Exact rows, NULL, Unicode, totals; offline authoring; fresh handoff; layout vs compiled order | Normal `MADQ 38 passed, 0 failed`; handoff `MADQ 52 passed, 0 failed` on macOS and Windows; rows 40.00 / 60.00 / 1234.50 / 0.00, total 1334.50, NULL row 2; `amount,id,label` compiled vs `id,label,amount` layout |
 | S2-03 source repair, formula and label-link migration | **PASS supported; limits/open states recorded** | `run-authoring-tests.sh` (231/0) | typed-field identity migration through occurrences, joins, predicates, sort, groups, aggregates, formulas, labels, links, parent projections; no global replacement; refusal on unsupported/dangling/stale/ambiguous; no partial output | Typed fields, formulas and composed projections migrate by identity; aliases/repeated names/label text matching a field name do not substitute; label-link opaque text/URL is preserved with a warning; root formulas preserved; unsupported render paths and refusals are named per element with inputs/destinations intact. Formula/label-link **rendering** remains unsupported, and conditional formatting has no current model representation (**OPEN** / documented limit) |
 | S2-04 composition, grouped rendering and localized reports | **PASS** (local) | `run-grouped-rendering-tests.sh` (89/0); Mac smoke grouped composed; authoring; serve 349/0 | Group keys bind to values and levels (0-based model vs 1-based layout); nested boundaries and footers; NULL keys; detail retention; pagination; totals; two locales on one reviewed result, including composed root/child; existing fixture remains 42.50 / 1234.50 / total 1277.00 | Grouped rendering 89/0; existing grouped authoring fixture preserved; nested groups, NULLs, detail retention, page breaks, totals and localized captions pass; composed grouped smoke renders 46 rows, 2 groups, 2 pages and en-US/de-DE export differences without changing shared values; per-query dialect quoting, node result isolation and report-header page-break fixes pass (MAD iOS 851/0) |
-| S2-05 lifecycle, Save As, recovery and export identity | **PASS** (automated final; interactive prior-product evidence kept distinct) | Mac smoke; `/Users/michael/Projects/Reports-Evidence/stage24c-2.5/interactive-recovery/` | Reviewed result exported or explicitly refused; A→B race, refresh-in-flight, node/document/paper changes, unavailable source; Save As preserves original; two crashes with autosave off recover second edit; conflict refused | Final smoke: reviewed export identity refuses in-flight/superseded results without touching destination, fresh B exports, CLI/AppKit publications isolated, unavailable source preserves prior result, root/leaf captured at panel open; AppKit recovery with autosave off recovers two killed editors in sequence, refuses external edit, retires on explicit save, original bytes unchanged; Sales Save As preserves original. Interactive launch-selection evidence (Recover / Discard / Decide Later, test-owned document, prior product `f9b023ca/r5449`) is retained separately; it is not presented as a final-binary manual rerun |
-| S2-06 Windows native/WPF/W01–W06 | **BLOCKED / PARTIAL** | SSH recon completed; isolated worktree `C:\dev\MAD-wt-stage25`; final source build handed to Windows agent at the pushed final SHA | Native source-built protocol-2 engine, client/WPF suites, live suites and W01–W06 at the final revision | Recon: Windows 11 Enterprise 26H2, PowerShell 7.7.1, Git Bash, Python 3.13.17, Docker reachable, non-interactive session 0, elevated SSH token already present; `C:\dev\MAD` left untouched; source build and final automated verification remain to be executed on the workstation. W02/W03 UI ownership stays with the Windows agent; W04/W06 remain open. WPF presentation was not modified |
-| S2-07 Linux credential provider acceptance (2.4C) | **PASS** for real implemented states; **OPEN** for unexecuted real denial/cancel/provider-timeout | Isolated `HOME`/XDG, private D-Bus, disposable gnome-keyring collection, synthetic data; `run-secret-service-tests.sh`, `run-credential-offline-tests.sh`, no-libsecret build | Add/lookup through protected operation/link/rotate/disable/enable/remove/delete across processes; old credentials stop working; unrelated items survive; endpoint/query/document binding; changed endpoint; ambiguity; serve isolation; SQLite/offline output/one-use/service-map without bus; distinguish no-bus, absent provider on live bus, locked collection, denial, cancellation, ambiguity and deadlines; no prompt/unlock/hang; no keyring bootstrap; no leaked secrets; actionable status; teardown | `MADSECRET 235 passed, 0 failed` with live synthetic MySQL protected operation and serve isolation; `MADSECRET 203 passed, 0 failed` local run with 1 expected skip when live vars unset; `MADOFFLINE 30 passed, 0 failed` for libsecret `no_session_bus`; second `MADOFFLINE 30 passed, 0 failed` for `MAD_WITH_LIBSECRET=OFF` `libsecret_absent`; simulated fake-D-Bus denial/cancellation/timeout cases labelled simulated; real gnome-keyring denial, user-cancellation and provider-timeout remain unverified and are not claimed |
-| S2-08 fidelity, trust, PDF content and archive semantics | **PASS** (local) | `run-live-tests.sh` 31/0/0; `test_bench_pdf.py` 7 OK; `verify_fixture_outputs.py` evidence; archive suite in Linux; smoke | Exact numeric scale, NULL, ordering, transport/trust refusals; PDF content oracle outside timed measurements; wrong report rejected; Sales A/B row 2 60→600 totals 1334.50/1874.50; NULL/Unicode; CSV/layout order; two-rename archive documentation and interruption coverage; no atomic-exchange overclaim | Live 31 passed, 0 failed, 0 skipped; PDF oracle validates page count/headings/captions/rows/totals/NULL/Unicode and rejects wrong report/cross-workload PDF (Sales A 1334.50, B 1874.50); bench README distinguishes observations from thresholds; archive suite passed; archive replacement documented as two renames with backup/rollback, test-only fault hook noted |
-| S2-09 cross-platform evidence and overall acceptance | **BLOCKED / OPEN** | Windows final native/WPF/client/live run pending; Linux and macOS local evidence listed here | Every platform gate and remote Windows requirement | macOS, Linux, iOS simulator, protocol and credential real-state gates recorded; Windows native/desktop verification, W02/W03/W04/W06 and real denial/cancel/provider-timeout states remain open.  Original `v9.0RC1` build 4433 physical comparison remains unexecuted; no new historic reconstruction was attempted |
+| S2-05 lifecycle, Save As, recovery and export identity | **PASS** (automated; interactive prior-product evidence kept distinct) | Mac smoke; Windows native/WPF recovery suites; `/Users/michael/Projects/Reports-Evidence/stage24c-2.5/interactive-recovery/` | Reviewed result exported or explicitly refused; A→B race, refresh-in-flight, node/document/paper changes, unavailable source; Save As preserves original; two crashes with autosave off recover second edit; conflict refused; rejection/cancellation has no target, paper, dirty-state or preview side effects | Final smoke: reviewed export identity refuses in-flight/superseded results, changed paper and changed document without touching destination, active paper, dirty state or preview; cancellation is inert; captured node/paper selection exports earlier snapshot without persistent mutation; fresh B exports, CLI/AppKit publications isolated, unavailable source preserves prior result; AppKit recovery with autosave off recovers two killed editors in sequence, refuses external edit, retires on explicit save, original bytes unchanged; Sales Save As preserves original. Windows clean RecoverySessionTests/ViewerAcceptanceTests passed (15/15 recovery suite, 215/215 WPF). Interactive launch-selection evidence (Recover / Discard / Decide Later, test-owned document, prior product `f9b023ca/r5449`) is retained separately; it is not presented as a final-binary manual rerun |
+| S2-06 Windows native/WPF/W01–W06 | **PASS** (automated native protocol 2); **PARTIAL/OPEN** desktop-only UI and interactive W02/W03/W04/W05/W06 | Clean source build at `adecafb3c` in `C:\dev\MAD-wt-stage25`; `build.ps1 -SkipToolchain`; Git Bash CLI/protocol/live; dotnet tests; clean logs in `C:\dev\MAD-wt-stage25-evidence` and `Reports-Evidence/stage24c-2.5/windows-clean/` | Native source-built protocol-2 engine, client/WPF suites, live suites and W01–W06 at the final revision | Clean `mad.exe` SHA-256 `F18E5F1572F292FAF7523F6D86B90F832AD1455A034F73305772CAFD7F7FDB12`, `sourceCommit=adecafb3c…`, `sourceDirty=false`, r5466, protocol 2; BUILD OK 133 executables; native 132 suites/1,437 tests/12 needs/5 skips/0 failures; Archive 18/18, PDF 6/6, Recovery 18/18, SQLite 50/50, ReportExporter 30/30, live MySQL 44/44, TDS 29/29, PostgreSQL 14/14; CLI 232/0, authoring 231/0, grouped 89/0, Sales 38/0 + handoff 52/0, serve 347/0 Windows (2 OS-skipped missing-source checks), contract 63, live 31/0/0; .NET client 25/25, WPF 215/215 with updated grouped London pins. W02/W03 visual UI, W04 desktop interactive two-crash/Save As, W05 large-report native memory profiling, and W06 >100% DPI/window scaling remain open; `run-credential-tests.sh` not run and Credential Manager untouched; no WPF presentation/XAML edits by this pass |
+| S2-07 Linux credential provider acceptance (2.4C) | **PASS** for implemented real states (including real locked collection and real suspended-provider deadline); **OPEN** for real denial/user-prompt cancellation | Isolated `HOME`/XDG, private D-Bus, disposable gnome-keyring collection, synthetic data; `run-secret-service-tests.sh`, `run-credential-offline-tests.sh`, no-libsecret build | Add/lookup through protected operation/link/rotate/disable/enable/remove/delete across processes; old credentials stop working; unrelated items survive; endpoint/query/document binding; changed endpoint; ambiguity; serve isolation; SQLite/offline output/one-use/service-map without bus; distinguish no-bus, absent provider on live bus, locked collection, denial, cancellation, ambiguity and deadlines; no prompt/unlock/hang; no keyring bootstrap; no leaked secrets; actionable status; teardown | `MADSECRET 213 passed, 0 failed` local with new real suspended-gnome-keyring deadline test (no live vars; 1 expected live skip); previous live synthetic MySQL protected operation + serve isolation run remains `MADSECRET 235 passed, 0 failed` (provider code unchanged); `MADOFFLINE 30 passed, 0 failed` for libsecret `no_session_bus`; second `MADOFFLINE 30 passed, 0 failed` for `MAD_WITH_LIBSECRET=OFF` `libsecret_absent`; real locked collection and real SIGSTOP provider deadline (bounded 1–10 s, resumes cleanly) pass; fake-D-Bus denial/cancellation/timeout remain explicitly simulated; real gnome-keyring access denial and user-prompt cancellation remain unverified/not reachable in the non-interactive contract and are not claimed |
+| S2-08 fidelity, trust, PDF content and archive semantics | **PASS** (macOS/Linux and clean Windows native) | `run-live-tests.sh` 31/0/0; `test_bench_pdf.py` 7 OK; `verify_fixture_outputs.py` evidence; archive suites Linux/Windows; smoke | Exact numeric scale, NULL, ordering, transport/trust refusals; PDF content oracle outside timed measurements; wrong report rejected; Sales A/B row 2 60→600 totals 1334.50/1874.50; NULL/Unicode; CSV/layout order; two-rename archive documentation and interruption coverage; no atomic-exchange overclaim; fault injection unreachable from environment | Live 31 passed, 0 failed, 0 skipped on macOS and Windows; PDF oracle validates page count/headings/captions/rows/totals/NULL/Unicode and rejects wrong report/cross-workload PDF (Sales A 1334.50, B 1874.50); bench README distinguishes observations from thresholds; archive suite Linux **18/0** and Windows **18/0** including env-immunity test and debug-only injected seam `MADArchiveManagerSetTestReplacementFault`; replacement documented as two renames with backup/rollback |
+| S2-09 cross-platform evidence and overall acceptance | **BLOCKED / OPEN** (desktop/device/security states) | Clean Windows native automated run complete at `adecafb3c`; macOS, Linux, iOS simulator, protocol and real deadline gates recorded; Windows UI handoff tracked below | Every platform gate and remote Windows requirement | Automated protocol-2 native validation now passes on macOS, Linux and clean Windows; real locked collection and real suspended-provider deadline pass; open: W02/W03 visual UI, W04 desktop interactive recovery/Save As, W05 large-report Windows memory profiling, W06 display scaling/DPI, real non-interactive credential denial/prompt-cancellation, conditional formatting absence, and original `v9.0RC1` build 4433 physical comparison. Pinned protocol-1 Windows CI failure remains separate. No historic reconstruction was attempted |
 
 ### 1. Stage 2.4C Linux provider acceptance detail
 
@@ -1123,15 +1125,19 @@ have separate expectations.
 
 ### 3. Focused follow-up detail
 
-* **Reviewed export and cache isolation (Mac).** AppKit captures the selected query,
-  reviewed result and paper at panel open and refuses stale/in-flight/superseded identity,
-  including source-unavailable and fresh-B paths, without touching the destination.  When a
-  CLI/serve modern publication marker (`generation.json` or `publication-format.json`) is
-  present in the document cache namespace, AppKit uses a private `mac-designer` directory
-  (falling back to a per-document temporary namespace on creation failure); bare `.mdcache`
-  files from AppKit's own composed node maps no longer trigger false isolation.  Save As
-  resets the headless document's isolated cache path and rebinds the store cache namespace,
-  preserving original bytes.  Smoke walkthrough proves CLI/AppKit publication isolation and
+* **Reviewed export and cache isolation (Mac).** AppKit captures the open document,
+  headless document, selected query, reviewed result and paper at panel open.  Completion
+  now validates document, paper and result identity before touching paper state or the
+  destination: changed paper, changed document, in-flight/superseded refresh and stale
+  query definitions refuse with destination, active paper, dirty state and preview intact;
+  cancellation is inert; the reviewed node/paper selection can still export an earlier
+  snapshot without persistently mutating active paper.  When a CLI/serve modern publication
+  marker (`generation.json` or `publication-format.json`) is present in the document cache
+  namespace, AppKit uses a private `mac-designer` directory (falling back to a per-document
+  temporary namespace on creation failure); bare `.mdcache` files from AppKit's own
+  composed node maps no longer trigger false isolation.  Save As resets the headless
+  document's isolated cache path and rebinds the store cache namespace, preserving original
+  bytes.  Smoke walkthrough proves the above plus CLI/AppKit publication isolation and
   future-B export.
 * **PDF content oracle and benchmark validation.** `scripts/bench/pdf_oracle.swift` and
   `bench_pdf.py` validate rendered PDFs (page count, headings, group captions, rows, totals,
@@ -1143,10 +1149,12 @@ have separate expectations.
 * **Archive replacement semantics.** `MADArchiveManager.m` and its documentation describe
   staging→destination via two ordinary renames with a `.mbk-*` backup and rollback, not an
   atomic directory exchange; extracted working-copy state is disposable and distinct from
-  the durable archive.  Interruption/failed-install behavior and `MAD_ARCHIVE_TEST_REPLACE_FAULT`
-  hatching are documented/tested on Linux and Windows suites; the env fault hook is a
-  test-only doc note and no speculative rewrite was made.  Atomic file save, streaming
-  extraction and Unicode/no-chdir behavior are preserved.
+  the durable archive.  Fault injection is now a debug/test-only seam
+  (`MADArchiveManagerSetTestReplacementFault`) compiled under `DEBUG`; the environment is
+  never read, and a regression test sets `MAD_ARCHIVE_TEST_REPLACE_FAULT` and proves normal
+  replacement still succeeds.  Interruption/failed-install behavior is tested on Linux and
+  Windows (18/18 each).  Atomic file save, streaming extraction and Unicode/no-chdir
+  behavior are preserved.
 * **Integrated review findings resolved.** Fixed migration field-decision validation for
   compare-generated add decisions, strict integral/boolean rejection for IDs and rows,
   binding digest/target/endpoint validation, multi-target descriptors, vendor-before-apply
@@ -1197,32 +1205,39 @@ python3 -I scripts/docs/check_links.py; check_site_facts.py ...; localization ch
 
 ### 5. Remaining limits and Windows handoff
 
-- **Windows native/desktop verification remains open** at final pushed commit: run the
-  source-built protocol-2 `mad.exe`, `Windows/Engine` suites (including new grouped/PDF/
-  archive/London pin expectations), .NET client/WPF suites (W01 delayed export race and
-  reviewed generation; W04 autosave-off two crashes/deep Unicode; W05 streaming/collision;
-  W06 scaling/needs), serve protocol and Cloud/CLI/authoring/Sales fresh-directory handoff
-  against the final engine.  W02/W03 visual/document-badge and shared-error/light-dark/
-  keyboard/localization/high-DPI work stays with the Windows agent; no WPF presentation
-  was changed here.  Over SSH no desktop/screenshot/RDP assumption is made; record exact
-  engine SHA/sourceDirty/binary digest and classify needs/skips honestly.
-- **Unverified real provider states.** Fake-service denial/cancellation/timeout are
-  simulated; real gnome-keyring user denial, prompt cancellation and provider timeout remain
-  unexecuted.  Provider live protected MySQL was run; live TDS/PostgreSQL live credential
-  refresh remains covered by their provider suites only as available.
+- **Windows native verification passed cleanly at `adecafb3c`; desktop-only work remains
+  open.**  Clean `mad.exe` (SHA-256 `F18E5F1572F292FAF7523F6D86B90F832AD1455A034F73305772CAFD7F7FDB12`,
+  `sourceCommit=adecafb3c…`, `sourceDirty=false`, r5466, protocol 2) built without junction
+  or object overrides; BUILD OK 133 executables, native 132 suites/1,437 tests/12 needs/
+  5 skips/0 failures, CLI 232/0, authoring 231/0, grouped 89/0, Sales 38/52, serve 347/0,
+  contract 63, live 31/0/0, .NET client 25/25, WPF 215/215.  W02/W03 visual/document-badge
+  and light/dark/keyboard/localization/high-DPI work remains Windows UI-agent ownership;
+  W04 desktop interactive two-crash/Save As, W05 large-report native Windows memory
+  profiling, and W06 >100% display scaling remain open.  The pinned protocol-1 CI Windows
+  job still fails separately on its stale release asset and was not repinned.
+- **Unverified real provider states.** Fake-service denial/cancellation/timeout remain
+  simulated; real gnome-keyring access denial and user-prompt cancellation remain
+  unexecuted and are not reachable under the non-interactive contract without forcing
+  prompts.  Real suspended-provider deadline now passes in the disposable harness
+  (`MADSECRET 213/0`, bounded 1–10 s, service resumes); locked collection and live
+  synthetic MySQL protected operation passed previously.
 - **Known absent/unsupported features.** Conditional formatting has no representation in
-  the current model and was not invented; formula/label-link rendering remains unsupported;
-  root formulas are preserved rather than migrated.  The new Apple-only formatter
-  regression test is not mirrored in Linux/Windows suites; new grouped CLI tests run on
-  macOS and Linux runtime verify, not Windows yet.
-- **Historic and stale artifacts.** The original iOS `v9.0RC1` build 4433 physical
-  comparison remains open; no historic rebuild was attempted.  `docs/assets/london.html` is
-  a pre-fix reference artifact and may show the old grouped markup; it was not regenerated.
-  Archive ownership/ACL/extended-attribute metadata limits and the legacy whole-file
-  fallback remain as previously recorded.  WPF W06 display scaling above 100% and >MAX_PATH
-  Windows paths remain separate limits.
+  the current model and was not invented; formula/label-link **rendering** remains
+  unsupported; **migration/source repair** of typed fields, formulas and composed
+  projections is implemented and tested (formula tokens rewritten by typed identity;
+  label-link text/URL preserved with warning; root formulas preserved).  The new
+  Apple-only formatter regression test is not mirrored in Linux/Windows suites; grouped
+  CLI tests run on macOS, Linux runtime verify and Windows.
+- **Historic artifacts and remaining limits.** The original iOS `v9.0RC1` build 4433
+  physical comparison remains open; no historic rebuild was attempted.
+  `docs/assets/london.html` was regenerated through the CLI export of `London.portable.mad`
+  and now matches the approved grouped output (73,544 bytes, SHA-256
+  `02162afe9c16ee9c298cec4ad2dc3d9e2ec8dcc414a46df34265b17d8fd34f03`).  Archive
+  ownership/ACL/extended-attribute metadata limits and the legacy whole-file fallback
+  remain as previously recorded.  WPF W06 display scaling above 100% and >MAX_PATH Windows
+  paths remain separate limits.
 
-### 6. Windows workstation diagnostic follow-up (2026-12-14, final-head recheck pending)
+### 6. Windows workstation diagnostic follow-up (2026-12-14, clean recheck passed)
 
 The remote Windows diagnostic at `6c4f15771` found defects that required source
 corrections before a clean native verification could be claimed; the fixes are in the
@@ -1249,5 +1264,17 @@ follow-up commit immediately after this ledger:
 - **Windows test/smoke links** now use clang response files (the documented long-worktree
   command-line limit).
 
-Windows native clean rebuild and rerun after this follow-up commit remain required before
-closing S2-06/S2-09; the temporary object workarounds used for diagnostics are discarded.
+Clean recheck at `adecafb3c` (temporary object workarounds discarded; no junction):
+`BUILD OK — 133 executable(s), 0 failures` (19m16s); native 132 suites/1,437 tests/12
+needs/5 skips/0 failures; `MADArchiveManagerTests` 18/18, `MADPDFExportTests` 6/6,
+`MADDocumentRecoveryStoreTests` 18/18, `MADHeadlessDocumentTests` 7 tests/6 needs,
+`MADDatabaseSqlite3Tests` 50/50, `MADReportExporterTests` 30/30, live MySQL 44/44, TDS
+29/29, PostgreSQL 14/14; CLI 232/0, authoring 231/0, grouped 89/0, Sales 38/0 + fresh
+handoff 52/0, serve 347/0, contract 63, live 31/0/0; .NET client 25/25, WPF 215/215
+(including both smoke scenarios and updated grouped London pins).  Needs are classified as
+DirectoryMonitor 3, Store 1, RptqStoreContext 2, HeadlessDocument 6; 5 benchmark default
+scale skips.  Clean logs are copied under
+`/Users/michael/Projects/Reports-Evidence/stage24c-2.5/windows-clean/` and remain remotely
+under `C:\dev\MAD-wt-stage25-evidence\`; `C:\dev\MAD` was untouched and test DB
+containers were stopped.  Automated native protocol-2 verification is therefore PASS;
+desktop-only W02/W03/W04/W05/W06 items remain open as listed above.
