@@ -195,6 +195,38 @@ else
 	fail "offline-source" "the source changed"
 fi
 
+# Report refresh records the source it opens: a positive control for the
+# validation trace below.
+: >"${MAD_CLI_TEST_TRACE}"
+expect_exit export-valid-trace 0 "${MAD}" export Sales-Edited.mad --format csv \
+	--out "${WORK}/valid-export.csv" --json
+if grep -q $'^source-open\t' "${MAD_CLI_TEST_TRACE}" 2>/dev/null; then
+	pass "export refresh trace: a live report export records source-open"
+else
+	fail "export-refresh-trace" "a live export recorded no source-open"
+fi
+
+# Presentation validation runs before a live source is opened: an unsupported
+# time zone or an unreadable label catalog is refused without touching source.
+: >"${MAD_CLI_TEST_TRACE}"
+expect_exit export-invalid-timezone 1 "${MAD}" export Sales-Edited.mad --format csv \
+	--out "${WORK}/uncreated-tz/tz.csv" --time-zone America/New_York --json
+expect_contains export-invalid-timezone-code '"code":"E_USAGE"' export-invalid-timezone.out
+expect_exit export-missing-labels 2 "${MAD}" export Sales-Edited.mad --format csv \
+	--out "${WORK}/labels.csv" --labels "${WORK}/missing-labels.json" \
+	--report-locale de-DE --json
+expect_contains export-missing-labels-code '"code":"E_INPUT"' export-missing-labels.out
+if [[ ! -s "${MAD_CLI_TEST_TRACE}" ]]; then
+	pass "export validation: no live source open before presentation is validated"
+else
+	fail "export-validation-trace" "source was opened: $(head -3 "${MAD_CLI_TEST_TRACE}" | tr '\n' ' ')"
+fi
+if [[ ! -e "${WORK}/uncreated-tz" && ! -e "${WORK}/labels.csv" ]]; then
+	pass "export validation: refused exports create no output or directory"
+else
+	fail "export-validation-output" "a refused export left output or a directory behind"
+fi
+
 # -------------------------------------------------------- archive checks ---
 python3 -I - "${WORK}" <<'PY'
 import bz2, io, json, os, sqlite3, sys, tarfile, tempfile

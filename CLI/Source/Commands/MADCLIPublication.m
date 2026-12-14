@@ -14,7 +14,9 @@
 
 #include <errno.h>
 #include <fcntl.h>
+#include <limits.h>
 #include <stdlib.h>
+#include <string.h>
 
 #if defined(_WIN32)
 #include <io.h>
@@ -70,6 +72,73 @@ BOOL MADCLIPathIsSameFile(NSString *left, NSString *right) {
 #endif
 }
 
+static BOOL MADCLIDestinationPathComponentsAreValid(NSString *path, NSError **error) {
+#if defined(_WIN32)
+	static const char * const reservedNames[] = {
+		"CON", "PRN", "AUX", "NUL",
+		"COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8", "COM9",
+		"LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9",
+	};
+#endif
+	NSArray<NSString *> *components = path.pathComponents;
+	for (NSString *component in components) {
+		if (component.length == 0 || [component isEqualToString: @"/"]) continue;
+#if defined(_WIN32)
+		if (component.length == 2 && [component characterAtIndex: 1] == ':') continue;
+		if (component.length > 255) {
+			if (error) *error = MADQLErrorMake(MADQLErrorOutput, @"E_OUTPUT",
+				[NSString stringWithFormat: @"The destination path component '%@' is too long.", component],
+				@"output", nil, nil);
+			return NO;
+		}
+		if ([component hasSuffix: @" "] || [component hasSuffix: @"."]) {
+			if (error) *error = MADQLErrorMake(MADQLErrorOutput, @"E_OUTPUT",
+				[NSString stringWithFormat: @"The destination path component '%@' cannot be created on Windows.", component],
+				@"output", nil, nil);
+			return NO;
+		}
+		for (NSUInteger index = 0; index < component.length; index++) {
+			unichar character = [component characterAtIndex: index];
+			if (character < 32 || character == '<' || character == '>' || character == ':' ||
+				character == '"' || character == '|' || character == '?' || character == '*') {
+				if (error) *error = MADQLErrorMake(MADQLErrorOutput, @"E_OUTPUT",
+					[NSString stringWithFormat: @"The destination path component '%@' contains a character Windows does not allow.", component],
+					@"output", nil, nil);
+				return NO;
+			}
+		}
+		NSString *stem = component;
+		NSRange dot = [stem rangeOfString: @"."];
+		if (dot.location != NSNotFound) stem = [stem substringToIndex: dot.location];
+		const char *stemC = stem.uppercaseString.UTF8String ?: "";
+		for (size_t i = 0; i < sizeof(reservedNames) / sizeof(reservedNames[0]); i++) {
+			if (strcmp(stemC, reservedNames[i]) == 0) {
+				if (error) *error = MADQLErrorMake(MADQLErrorOutput, @"E_OUTPUT",
+					[NSString stringWithFormat: @"The destination path component '%@' is a reserved Windows device name.", component],
+					@"output", nil, nil);
+				return NO;
+			}
+		}
+#else
+		if ([component lengthOfBytesUsingEncoding: NSUTF8StringEncoding] > NAME_MAX) {
+			if (error) *error = MADQLErrorMake(MADQLErrorOutput, @"E_OUTPUT",
+				[NSString stringWithFormat: @"The destination path component '%@' is too long.", component],
+				@"output", nil, nil);
+			return NO;
+		}
+#endif
+	}
+#if !defined(_WIN32)
+	const char *fs = path.fileSystemRepresentation;
+	if (fs == NULL || strlen(fs) >= PATH_MAX) {
+		if (error) *error = MADQLErrorMake(MADQLErrorOutput, @"E_OUTPUT",
+			@"The destination path is too long.", @"output", nil, nil);
+		return NO;
+	}
+#endif
+	return YES;
+}
+
 BOOL MADCLIPreflightExportDestination(NSURL *outURL, NSURL *documentURL, NSError **error) {
 	if (outURL == nil) return YES;
 	NSString *outPath = outURL.path.stringByStandardizingPath;
@@ -99,21 +168,50 @@ BOOL MADCLIPreflightExportDestination(NSURL *outURL, NSURL *documentURL, NSError
 										   @"output", nil, nil);
 		return NO;
 	}
-	NSError *directoryError = nil;
-	if (![[NSFileManager defaultManager] createDirectoryAtURL: [outURL URLByDeletingLastPathComponent]
-								 withIntermediateDirectories: YES
-												  attributes: nil
-													   error: &directoryError]) {
-		if (error) *error = directoryError;
+	if (!MADCLIDestinationPathComponentsAreValid(outPath, error)) return NO;
+	NSFileManager *fileManager = [NSFileManager defaultManager];
+	NSDictionary *destinationAttributes = [fileManager attributesOfItemAtPath: outPath error: NULL];
+	if (destinationAttributes != nil) {
+		if ([destinationAttributes[NSFileImmutable] boolValue]
+#if defined(_WIN32)
+			|| ![fileManager isWritableFileAtPath: outPath]
+#endif
+			) {
+			if (error) *error = MADQLErrorMake(MADQLErrorOutput, @"E_OUTPUT",
+				[NSString stringWithFormat: @"The destination '%@' cannot be replaced.", outPath],
+				@"output", nil, nil);
+			return NO;
+		}
+	}
+	// Check that the nearest existing ancestor is a writable directory without
+	// creating anything: a later validation or refresh refusal must not leave new
+	// directories behind.  The caller creates the destination directory only when
+	// the export is ready to write.
+	NSString *directory = outPath.stringByDeletingLastPathComponent;
+	if (directory.length == 0) directory = @"/";
+	NSString *ancestor = directory;
+	BOOL ancestorIsDirectory = NO;
+	while (ancestor.length > 0 && ![fileManager fileExistsAtPath: ancestor]) {
+		NSString *parent = ancestor.stringByDeletingLastPathComponent;
+		if (parent.length == 0 || [parent isEqualToString: ancestor]) break;
+		ancestor = parent;
+	}
+	if (ancestor.length == 0 ||
+		![fileManager fileExistsAtPath: ancestor isDirectory: &ancestorIsDirectory] ||
+		!ancestorIsDirectory) {
+		if (error) *error = MADQLErrorMake(MADQLErrorOutput, @"E_OUTPUT",
+										   [NSString stringWithFormat: @"The destination directory '%@' cannot be created.",
+											directory], @"output", nil, nil);
 		return NO;
 	}
-	NSURL *probe = [[outURL URLByDeletingLastPathComponent] URLByAppendingPathComponent:
+	NSURL *probe = [[NSURL fileURLWithPath: ancestor isDirectory: YES] URLByAppendingPathComponent:
 					 [NSString stringWithFormat: @".mad-export-probe-%@", NSUUID.UUID.UUIDString]];
-	if (![[NSData data] writeToURL: probe options: NSDataWritingAtomic error: &directoryError]) {
-		if (error) *error = directoryError;
+	NSError *probeError = nil;
+	if (![[NSData data] writeToURL: probe options: NSDataWritingAtomic error: &probeError]) {
+		if (error) *error = probeError;
 		return NO;
 	}
-	[[NSFileManager defaultManager] removeItemAtURL: probe error: NULL];
+	[fileManager removeItemAtURL: probe error: NULL];
 	return YES;
 }
 

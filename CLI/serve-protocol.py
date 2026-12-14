@@ -233,6 +233,37 @@ def main():
                                                      "path": composition_path})
         check(not ok(same_path_export) and "input document" in error_message(same_path_export),
               "serve export refuses the open document as its destination")
+        missing_pin_same_path = client.request("export", {
+            "handle": handle, "format": "csv", "path": composition_path,
+            "generation": "99999999-0000-0000-0000-000000000000"})
+        check(not ok(missing_pin_same_path) and
+              "input document" in error_message(missing_pin_same_path),
+              "serve export validates the destination before installing a generation")
+        pdf_inline = client.request("export", {"handle": handle, "format": "pdf"})
+        check(not ok(pdf_inline) and "path" in error_message(pdf_inline).lower()
+              and not result(pdf_inline).get("data"),
+              "serve export refuses to capture a PDF inline")
+        pdf_target = os.path.join(workdir, "serve-export.pdf")
+        with open(pdf_target, "wb") as pdf_out:
+            pdf_out.write(b"previous pdf bytes")
+        pdf_export = client.request("export", {"handle": handle, "format": "pdf",
+                                               "path": pdf_target})
+        check(ok(pdf_export), "serve export writes a PDF to an explicit path")
+        with open(pdf_target, "rb") as pdf_in:
+            pdf_bytes = pdf_in.read()
+        check(pdf_bytes.startswith(b"%PDF-") and b"previous pdf bytes" not in pdf_bytes,
+              "the PDF destination contains a complete PDF")
+        check(not any(name.startswith(".mad-export-") for name in os.listdir(workdir)),
+              "no export staging file remains after a PDF export")
+        with open(pdf_target, "wb") as pdf_out:
+            pdf_out.write(b"previous pdf bytes")
+        pdf_refused = client.request("export", {
+            "handle": handle, "format": "pdf", "path": pdf_target,
+            "generation": "99999999-0000-0000-0000-000000000000"})
+        with open(pdf_target, "rb") as pdf_in:
+            pdf_preserved = pdf_in.read()
+        check(not ok(pdf_refused) and pdf_preserved == b"previous pdf bytes",
+              "a refused PDF export preserves the existing destination")
 
         # --- convert to a composition: one composing root over one leaf -------------
         before = client.request("document-info", {"handle": handle})
@@ -457,6 +488,61 @@ def main():
         stale_again = client.request("refresh", {"handle": stale_handle})
         check(ok(stale_again) and result(stale_again).get("published") is True,
               "stale: a refresh restores the result")
+
+        # An unsaved edit after a refresh makes the result stale immediately,
+        # even before any Save.  A refresh then previews the edited definition;
+        # a later edit makes that preview stale in turn.
+        unsaved_path = os.path.join(workdir, "unsaved-stale.mad")
+        shutil.copy(fixture, unsaved_path)
+        unsaved_open = client.request("open", {"path": unsaved_path})
+        check(ok(unsaved_open), "unsaved stale: open a copy")
+        unsaved_handle = result(unsaved_open).get("handle")
+        unsaved_refresh = client.request("refresh", {"handle": unsaved_handle})
+        check(ok(unsaved_refresh) and result(unsaved_refresh).get("published") is True,
+              "unsaved stale: publish before the edit")
+        unsaved_describe = result(client.request("describe", {"handle": unsaved_handle}))
+        unsaved_model = result(client.request("query-model", {"handle": unsaved_handle}))
+        used_query_tables = {t.get("name") for t in unsaved_model.get("tables", [])}
+        unused_schema_tables = [t.get("name") for t in unsaved_describe.get("tables", [])
+                                if t.get("name") not in used_query_tables]
+        check(len(unused_schema_tables) >= 2,
+              "unsaved stale: the fixture has spare schema tables for query edits")
+        unsaved_edit = client.request("add-table", {"handle": unsaved_handle,
+                                                     "table": unused_schema_tables[0]})
+        check(ok(unsaved_edit), "unsaved stale: edit the query definition without saving")
+        unsaved_info = result(client.request("document-info", {"handle": unsaved_handle}))
+        check(unsaved_info.get("resultStale") is True and unsaved_info.get("dirty") is True,
+              "unsaved stale: document-info reports the edited result stale")
+        unsaved_read = client.request("node-result", {"handle": unsaved_handle})
+        check(not ok(unsaved_read) and "refresh" in error_message(unsaved_read).lower(),
+              "unsaved stale: a read refuses the edited result")
+        unsaved_export = client.request("export", {"handle": unsaved_handle, "format": "csv"})
+        check(not ok(unsaved_export) and not result(unsaved_export).get("data"),
+              "unsaved stale: an export refuses the edited result")
+        unsaved_preview = client.request("refresh", {"handle": unsaved_handle})
+        check(ok(unsaved_preview) and result(unsaved_preview).get("published") is False,
+              "unsaved stale: a refresh previews the edited definition")
+        unsaved_preview_rows = client.request("node-result", {"handle": unsaved_handle})
+        check(ok(unsaved_preview_rows) and result(unsaved_preview_rows).get("rowCount", 0) > 0,
+              "unsaved stale: the fresh preview is readable")
+        unsaved_edit2 = client.request("add-table", {"handle": unsaved_handle,
+                                                      "table": unused_schema_tables[1]})
+        check(ok(unsaved_edit2), "unsaved stale: edit the query again after the preview")
+        unsaved_info2 = result(client.request("document-info", {"handle": unsaved_handle}))
+        check(unsaved_info2.get("resultStale") is True,
+              "unsaved stale: the preview is stale after a later edit")
+        unsaved_save = client.request("write", {"handle": unsaved_handle,
+                                                "out": unsaved_path})
+        check(ok(unsaved_save), "unsaved stale: Save writes the edited definition")
+        saved_info = result(client.request("document-info", {"handle": unsaved_handle}))
+        check(saved_info.get("resultStale") is True,
+              "unsaved stale: Save invalidates the old preview")
+        saved_read = client.request("node-result", {"handle": unsaved_handle})
+        check(not ok(saved_read) and "refresh" in error_message(saved_read).lower(),
+              "unsaved stale: a read refuses the invalidated session preview")
+        saved_export = client.request("export", {"handle": unsaved_handle, "format": "csv"})
+        check(not ok(saved_export) and not result(saved_export).get("data"),
+              "unsaved stale: an export refuses the invalidated session preview")
 
         # Save As moves the session to the file it wrote: a later refresh publishes
         # under the new path, not the original one.
@@ -1405,6 +1491,25 @@ def main():
         unknown = client.request("layout-model", {"handle": handle, "query": 987654321})
         check(not ok(unknown), "layout-model?query=unknown is refused")
         check("no query 987654321" in error_message(unknown), "the unknown query error names the id")
+        for malformed_query in (0, -1, True, False, "1", 1.5, [], {}, None):
+            for method, extra in (("describe", {}), ("node-result", {}),
+                                  ("export", {"format": "csv"})):
+                params = {"handle": handle, "query": malformed_query}
+                params.update(extra)
+                refused = client.request(method, params)
+                check(not ok(refused) and not result(refused).get("data"),
+                      "%s: malformed query %r is refused" % (method, malformed_query))
+        for malformed_rows in (0, -1, True, "3", 1.5, 1e20, 9007199254740993, [], {}, None):
+            refused_rows = client.request("refresh", {"handle": handle,
+                                                      "rows": malformed_rows})
+            check(not ok(refused_rows),
+                  "refresh: malformed rows %r is refused" % (malformed_rows,))
+        for malformed_path in (7, True, [], {}, None):
+            refused_path = client.request("export", {"handle": handle,
+                                                     "format": "csv",
+                                                     "path": malformed_path})
+            check(not ok(refused_path) and not result(refused_path).get("data"),
+                  "export: malformed path %r is refused" % (malformed_path,))
 
         # --- shutdown --------------------------------------------------------------
         client.request("shutdown")

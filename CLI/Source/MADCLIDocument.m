@@ -23,6 +23,7 @@
 #import <MAD/RptqDocument.h>
 #import <MAD/RptqDocument+Extras.h>
 #import <MAD/RptqQuery.h>
+#import <MAD/RptqQuery+Extras.h>
 
 #import <MADFoundation/MADOperation.h>
 #import <MADFoundation/MADOperationQueue.h>
@@ -67,6 +68,24 @@ static NSError *MADCLIDocumentError(NSString *message) {
 @interface MADCLIDocument ()
 @property (nonatomic, strong) id <MADDocumentDataProtocol> document;
 @end
+
+static void MADCLITraceRefreshSources(id <MADDocumentDataProtocol> document) {
+	NSString *fallback = [document respondsToSelector: @selector(fileURL)]
+		? [(id)document fileURL].lastPathComponent : nil;
+	if (fallback.length == 0) fallback = @"source";
+	RptqDocument *model = document.activeDocumentModel;
+	NSMutableOrderedSet <NSString *> *names = [NSMutableOrderedSet orderedSetWithCapacity: 4];
+	for (RptqDatabase *database in model.hasDatabaseSchemas) {
+		for (RptqQuery *query in database.hasQueries) {
+			if ([query isComposing]) continue;
+			[names addObject: query.name.length > 0 ? query.name : fallback];
+		}
+	}
+	if (names.count == 0) [names addObject: fallback];
+	for (NSString *name in names) {
+		MADCLITestTraceEvent(@"source-open", name);
+	}
+}
 
 @implementation MADCLIDocument
 
@@ -130,6 +149,7 @@ static NSError *MADCLIDocumentError(NSString *message) {
 						 error:(NSError **)error {
 
 	id <MADDocumentDataProtocol> document = self.document;
+	MADCLITraceRefreshSources(document);
 	MADOperationQueue *queue = [[MADOperationQueue alloc] init];
 	queue.maxConcurrentOperationCount = 1;
 

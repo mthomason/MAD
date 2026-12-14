@@ -47,12 +47,14 @@ NSString * const RptqStoreContextDeletedObjectsKey = @"RptqStoreContextDeletedOb
 @property (nonatomic, strong) NSMutableSet<RptqObject *> *dirtyObjects;
 @property (nonatomic, strong) NSMutableArray<MADStoreObject *> *deletedObjects;
 @property (nonatomic, assign) NSUInteger changeRevision;
+@property (nonatomic, assign) NSUInteger queryChangeRevision;
 // Accumulated since the last post, so a gesture that sets many properties posts
 // one notification instead of one per setter.
 @property (nonatomic, strong) NSMutableSet<RptqObject *> *pendingInserted;
 @property (nonatomic, strong) NSMutableSet<RptqObject *> *pendingUpdated;
 @property (nonatomic, strong) NSMutableSet<RptqObject *> *pendingDeleted;
 @property (nonatomic, assign) BOOL postScheduled;
+- (void)markDirtyObject:(RptqObject *)object advancesQueryRevision:(BOOL)advancesQueryRevision;
 @end
 
 static int64_t MADStoreIdentifierOfValue(id value) {
@@ -94,11 +96,37 @@ static NSArray<NSNumber *> *MADStoreIdentifiersOfValue(id value) {
 /// Any unsaved insert, attribute set, relationship set, or deletion.
 - (BOOL)hasChanges { return self.dirtyObjects.count > 0 || self.deletedObjects.count > 0; }
 
-/// Records one edited object and advances the working-definition revision.
-- (void)markDirtyObject:(RptqObject *)object {
+static BOOL MADStoreEntityAffectsQueryResults(NSString *entity) {
+	return [entity hasPrefix: @"RptqQuery"] || [entity hasPrefix: @"RptqDatabase"];
+}
+
+/// Relationships that attach layout to a query object do not change the rows the
+/// query produces; edits to them must not invalidate a materialized query result.
+static BOOL MADStoreRelationshipChangeAffectsQueryResults(NSString *ownerEntity, NSString *relationship) {
+	if (!MADStoreEntityAffectsQueryResults(ownerEntity)) return NO;
+	if ([ownerEntity isEqualToString: @"RptqQuery"] && [relationship isEqualToString: @"hasLayoutSections"]) return NO;
+	if ([ownerEntity isEqualToString: @"RptqQueryField"] &&
+		([relationship isEqualToString: @"inAggregateObject"] ||
+		 [relationship isEqualToString: @"inBarcodeField1"] ||
+		 [relationship isEqualToString: @"inBarcodeField2"] ||
+		 [relationship isEqualToString: @"inDataObject"])) return NO;
+	if ([ownerEntity isEqualToString: @"RptqQueryGroup"] && [relationship isEqualToString: @"hasSection"]) return NO;
+	return YES;
+}
+
+- (void)markDirtyObject:(RptqObject *)object advancesQueryRevision:(BOOL)advancesQueryRevision {
 	if (object == nil) return;
 	[self.dirtyObjects addObject:object];
 	_changeRevision++;
+	if (advancesQueryRevision) {
+		_queryChangeRevision++;
+	}
+}
+
+/// Records one edited object and advances the working-definition revision.
+- (void)markDirtyObject:(RptqObject *)object {
+	if (object == nil) return;
+	[self markDirtyObject: object advancesQueryRevision: MADStoreEntityAffectsQueryResults(object.entity)];
 }
 
 #pragma mark - Change notification
@@ -352,6 +380,9 @@ static NSArray<NSNumber *> *MADStoreIdentifiersOfValue(id value) {
 	if (![self.deletedObjects containsObject:object.backingObject]) {
 		[self.deletedObjects addObject:object.backingObject];
 		_changeRevision++;
+		if (MADStoreEntityAffectsQueryResults(object.entity)) {
+			_queryChangeRevision++;
+		}
 		}
 	@synchronized (self) {
 		[self.pendingInserted removeObject:object];
@@ -375,11 +406,12 @@ static NSArray<NSNumber *> *MADStoreIdentifiersOfValue(id value) {
 
 	// Both ends of the edge change -- the reference here and the inverse elsewhere --
 	// so both rows are dirty and the next save rewrites them both.
-	[self markDirtyObject:object];
+	BOOL advancesQuery = MADStoreRelationshipChangeAffectsQueryResults(object.entity, name);
+	[self markDirtyObject:object advancesQueryRevision:advancesQuery];
 	void (^markMember)(int64_t) = ^(int64_t identifier) {
 		if (identifier == 0) return;
 		RptqObject *member = [self objectForEntity:relationship.destination identifier:identifier];
-		if (member) [self markDirtyObject:member];
+		if (member) [self markDirtyObject:member advancesQueryRevision:advancesQuery];
 	};
 
 	if (!relationship.isToMany) {
@@ -392,7 +424,8 @@ static NSArray<NSNumber *> *MADStoreIdentifiersOfValue(id value) {
 			[self unlinkInverseForObject:object
 						 relationship:relationship
 							  inverse:inverse
-					  targetIdentifier:previousIdentifier];
+					  targetIdentifier:previousIdentifier
+						  advancesQuery:advancesQuery];
 		}
 
 		if (targetIdentifier == 0) {
@@ -427,7 +460,8 @@ static NSArray<NSNumber *> *MADStoreIdentifiersOfValue(id value) {
 			[self unlinkInverseForObject:object
 						 relationship:relationship
 							  inverse:inverse
-					  targetIdentifier:previous.longLongValue];
+					  targetIdentifier:previous.longLongValue
+						  advancesQuery:advancesQuery];
 		}
 	}
 
@@ -457,7 +491,8 @@ static NSArray<NSNumber *> *MADStoreIdentifiersOfValue(id value) {
 - (void)unlinkInverseForObject:(RptqObject *)object
 				  relationship:(MADStoreRelationship *)relationship
 					   inverse:(MADStoreRelationship *)inverse
-			  targetIdentifier:(int64_t)targetIdentifier {
+			  targetIdentifier:(int64_t)targetIdentifier
+				 advancesQuery:(BOOL)advancesQuery {
 	if (!inverse || targetIdentifier == 0) return;
 	RptqObject *target = [self objectForEntity:relationship.destination identifier:targetIdentifier];
 	if (!target) return;
@@ -467,7 +502,7 @@ static NSArray<NSNumber *> *MADStoreIdentifiersOfValue(id value) {
 	} else {
 		[target.backingObject setReference:nil forName:inverse.name];
 	}
-	[self markDirtyObject:target];
+	[self markDirtyObject:target advancesQueryRevision:advancesQuery];
 }
 
 - (void)addObject:(id)member toRelationshipNamed:(NSString *)name onObject:(RptqObject *)object {
@@ -481,7 +516,8 @@ static NSArray<NSNumber *> *MADStoreIdentifiersOfValue(id value) {
 	NSMutableArray<NSNumber *> *collection = [object.backingObject collectionForName:name];
 	if ([collection containsObject:@(memberIdentifier)]) return; // Not a change.
 	[collection addObject:@(memberIdentifier)];
-	[self markDirtyObject:object];
+	BOOL advancesQuery = MADStoreRelationshipChangeAffectsQueryResults(object.entity, name);
+	[self markDirtyObject:object advancesQueryRevision:advancesQuery];
 
 	MADStoreEntity *destination = [schema entityNamed:relationship.destination];
 	MADStoreRelationship *inverse = [destination anyRelationshipNamed:relationship.inverse];
@@ -489,7 +525,7 @@ static NSArray<NSNumber *> *MADStoreIdentifiersOfValue(id value) {
 	MADStoreObject *target = [self.graph objectForEntity:relationship.destination identifier:memberIdentifier];
 	if (!target) return;
 	RptqObject *memberObject = [self objectForEntity:relationship.destination identifier:memberIdentifier];
-	if (memberObject) [self markDirtyObject:memberObject];
+	if (memberObject) [self markDirtyObject:memberObject advancesQueryRevision:advancesQuery];
 	if (inverse.isToMany) {
 		NSMutableArray<NSNumber *> *members = [target collectionForName:inverse.name];
 		if (![members containsObject:@(object.identifier)]) [members addObject:@(object.identifier)];
@@ -507,7 +543,8 @@ static NSArray<NSNumber *> *MADStoreIdentifiersOfValue(id value) {
 	int64_t memberIdentifier = MADStoreIdentifierOfValue(member);
 	NSMutableArray<NSNumber *> *collection = (NSMutableArray<NSNumber *> *)[object.backingObject existingCollectionForName:name];
 	[collection removeObject:@(memberIdentifier)];
-	[self markDirtyObject:object];
+	BOOL advancesQuery = MADStoreRelationshipChangeAffectsQueryResults(object.entity, name);
+	[self markDirtyObject:object advancesQueryRevision:advancesQuery];
 
 	MADStoreEntity *destination = [schema entityNamed:relationship.destination];
 	MADStoreRelationship *inverse = [destination anyRelationshipNamed:relationship.inverse];
@@ -515,7 +552,7 @@ static NSArray<NSNumber *> *MADStoreIdentifiersOfValue(id value) {
 	MADStoreObject *target = [self.graph objectForEntity:relationship.destination identifier:memberIdentifier];
 	if (!target) return;
 	RptqObject *memberObject = [self objectForEntity:relationship.destination identifier:memberIdentifier];
-	if (memberObject) [self markDirtyObject:memberObject];
+	if (memberObject) [self markDirtyObject:memberObject advancesQueryRevision:advancesQuery];
 	if (inverse.isToMany) {
 		NSMutableArray<NSNumber *> *members = [target collectionForName:inverse.name];
 		[members removeObject:@(object.identifier)];

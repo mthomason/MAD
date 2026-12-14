@@ -1682,10 +1682,49 @@ static int MADSmokeSalesFirstReport(NSString *appPath, NSString *repoRoot) {
 		fprintf(stderr, "FAIL: Sales first report: the pinned export lost the heading or values\n");
 		return 1;
 	}
+	// A definition edit after the refresh makes the reviewed result stale; the
+	// export must refuse rather than write rows for a different definition and
+	// must preserve an existing destination.
+	NSString *stalePath = [evidence stringByAppendingPathComponent: @"03-sales-stale.csv"];
+	[@"previous destination" writeToFile: stalePath atomically: YES encoding: NSUTF8StringEncoding error: NULL];
+	[reopened renameQuery: reopened.reportQuery to: @"Sales Heading Changed After Refresh"];
+	error = nil;
+	BOOL staleExported = [reopened exportToURL: [NSURL fileURLWithPath: stalePath] format: @"csv" error: &error];
+	NSString *staleContents = [NSString stringWithContentsOfFile: stalePath encoding: NSUTF8StringEncoding error: NULL];
+	if (staleExported || error == nil || ![staleContents isEqualToString: @"previous destination"]) {
+		fprintf(stderr, "FAIL: an AppKit export after an edit was not refused or changed the destination\n");
+		return 1;
+	}
+	// Save As writes the edited working definition to the new destination and
+	// leaves the opened original's bytes untouched; the copy reopens with the edit.
+	NSString *copyPath = [root stringByAppendingPathComponent: @"Sales-copy.mad"];
+	NSData *originalBeforeSaveAs = [NSData dataWithContentsOfFile: documentPath];
+	error = nil;
+	BOOL savedAs = [reopened writeToURL: [NSURL fileURLWithPath: copyPath]
+								 ofType: @"com.everydayapps.mad"
+					   forSaveOperation: NSSaveAsOperation
+					originalContentsURL: nil
+								  error: &error];
+	NSData *originalAfterSaveAs = [NSData dataWithContentsOfFile: documentPath];
+	if (!savedAs || originalBeforeSaveAs == nil || ![originalAfterSaveAs isEqualToData: originalBeforeSaveAs]) {
+		fprintf(stderr, "FAIL: AppKit Save As failed or modified the original: %s\n",
+				error.localizedDescription.UTF8String ?: "no error");
+		return 1;
+	}
+	MADMacDocument *copyDocument = [[MADMacDocument alloc] initWithContentsOfURL: [NSURL fileURLWithPath: copyPath]
+																		  ofType: @"com.everydayapps.mad"
+																		   error: &error];
+	if (copyDocument == nil ||
+		![copyDocument.reportQuery.name isEqualToString: @"Sales Heading Changed After Refresh"]) {
+		fprintf(stderr, "FAIL: AppKit Save As destination did not reopen with the edited heading: %s\n",
+				error.localizedDescription.UTF8String ?: "missing heading");
+		return 1;
+	}
+	[copyDocument close];
 	[reopened updateChangeCount: NSChangeCleared];
 	[reopened close];
 	[reopenedController close];
-	printf("PASS: Sales first report: CLI-generated Sales.mad, AppKit heading edit, explicit save/reopen, one refresh, 4 rows matching the standalone run, pinned export without the source; evidence %s\n",
+	printf("PASS: Sales first report: CLI-generated Sales.mad, AppKit heading edit, explicit save/reopen, one refresh, 4 rows matching the standalone run, pinned export without the source, Save As preserving the original; evidence %s\n",
 		   evidence.UTF8String);
 	return 0;
 }

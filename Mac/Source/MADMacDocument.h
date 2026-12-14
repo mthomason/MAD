@@ -207,6 +207,12 @@ extern NSNotificationName const MADMacDocumentDidSelectQueryNotification;
 			 format:(NSString *)format
 			  error:(NSError * _Nullable __autoreleasing *)error;
 
+/// YES when the selected query's result still corresponds to the working
+/// definition and the document bytes on disk.  An edited definition, a changed
+/// or removed source file, or a missing result is refused before export.
+- (BOOL)isResultCurrentForQuery:(nullable RptqQuery *)query
+						  error:(NSError * _Nullable __autoreleasing *)error;
+
 @end
 
 NS_ASSUME_NONNULL_END

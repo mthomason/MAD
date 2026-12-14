@@ -954,6 +954,11 @@ static NSImage *MADViewerSymbolImage(NSString *name, NSString * _Nullable descri
 		}
 		return NO;
 	}
+	NSError *freshnessError = nil;
+	if (![_document isResultCurrentForQuery: _document.selectedQuery error: &freshnessError]) {
+		if (error != NULL) *error = freshnessError;
+		return NO;
+	}
 	Class<MADReportExporting> cls = [MADReportExporterRegistry exporterClassForFormat:formatName];
 	if (cls == Nil) {
 		if (error != NULL) {

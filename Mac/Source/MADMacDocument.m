@@ -81,9 +81,14 @@ static BOOL MADMacDocumentURLsAreSameFile(NSURL *left, NSURL *right);
 @property (nonatomic, copy, nullable) NSString *sourceDigestAtOpen;
 @property (nonatomic) BOOL recoveredWorkingCopy;
 @property (nonatomic) BOOL automaticSavePaused;
+/// The query-definition revision and file digest the current result corresponds to.
+@property (nonatomic) BOOL hasRefreshSnapshot;
+@property (nonatomic) NSUInteger refreshQueryChangeRevision;
+@property (nonatomic, copy, nullable) NSString *refreshSourceDigest;
 
 - (void)refreshComposedDataWithDocument:(MADHeadlessDocument *)document
 							completion:(void (^)(BOOL success, NSError * _Nullable error))completion;
+- (void)captureRefreshSnapshotForDocument:(MADHeadlessDocument *)document;
 
 - (void)prepareSelectedQueryLayout;
 - (void)persistAfterLayoutCreation;
@@ -476,9 +481,14 @@ static BOOL MADMacDocumentURLsAreSameFile(NSURL *left, NSURL *right);
 - (void)adoptHeadlessDocument:(MADHeadlessDocument *)headlessDocument {
 	_headlessDocument = headlessDocument;
 	_selectedQuery = nil;
+	self.hasRefreshSnapshot = NO;
 	if (headlessDocument.fileURL != nil) {
 		self.fileURL = headlessDocument.fileURL;
 		[self noteRecentDocumentURL:headlessDocument.fileURL];
+	}
+	if (headlessDocument.refreshed &&
+		(headlessDocument.currentResult != nil || headlessDocument.nodeResults.count > 0)) {
+		[self captureRefreshSnapshotForDocument: headlessDocument];
 	}
 	[self rebuildSectionsLayout];
 	[self updateWindowRepresentations];
@@ -492,6 +502,7 @@ static BOOL MADMacDocumentURLsAreSameFile(NSURL *left, NSURL *right);
 	}
 	_headlessDocument = doc;
 	_selectedQuery = nil;
+	self.hasRefreshSnapshot = NO;
 	self.sourceDigestAtOpen = MADMacDocumentDigest(url);
 	self.recoveredWorkingCopy = NO;
 	self.automaticSavePaused = NO;
@@ -540,9 +551,17 @@ originalContentsURL:(NSURL *) __unused absoluteOriginalContentsURL
 	BOOL wrote = [_headlessDocument writeToURL:url reproducible:NO error:outError];
 	if (wrote) {
 		[self noteRecentDocumentURL:url];
-		self.sourceDigestAtOpen = MADMacDocumentDigest(url);
+		NSString *savedDigest = MADMacDocumentDigest(url);
+		self.sourceDigestAtOpen = savedDigest;
 		self.recoveredWorkingCopy = NO;
 		self.automaticSavePaused = NO;
+		// Rebind the headless store/cache identity to the destination, including a
+		// recovered working copy that had no original URL yet.  A same-path save is
+		// a no-op in -adoptWorkingSourceURL:.
+		[self.headlessDocument adoptWorkingSourceURL: url];
+		if (self.hasRefreshSnapshot) {
+			self.refreshSourceDigest = savedDigest;
+		}
 		// The explicit save owns the new bytes; the session covering the
 		// unsaved work is retired only after a clean session for the destination
 		// exists.  A Save As must bind the checkpoint to the file it wrote, not
@@ -1126,6 +1145,9 @@ originalContentsURL:(NSURL *) __unused absoluteOriginalContentsURL
 										  code:3
 									  userInfo:@{ NSLocalizedDescriptionKey: NSLocalizedString(@"Could not refresh report data. Check the query and database connection settings.", @"Error: the report refresh failed with no more specific reason.") }];
 			}
+			if (ok) {
+				[strongSelf captureRefreshSnapshotForDocument: doc];
+			}
 			[[NSNotificationCenter defaultCenter] postNotificationName:MADMacDocumentDidRefreshNotification
 																object:strongSelf];
 			if (completion) {
@@ -1169,6 +1191,9 @@ originalContentsURL:(NSURL *) __unused absoluteOriginalContentsURL
 										  code:3
 									  userInfo:@{ NSLocalizedDescriptionKey: NSLocalizedString(@"Could not refresh report data. Check the query and database connection settings.", @"Error: the report refresh failed with no more specific reason.") }];
 			}
+			if (ok) {
+				[strongSelf captureRefreshSnapshotForDocument: doc];
+			}
 			[[NSNotificationCenter defaultCenter] postNotificationName:MADMacDocumentDidRefreshNotification
 																object:strongSelf];
 			if (completion) {
@@ -1180,9 +1205,71 @@ originalContentsURL:(NSURL *) __unused absoluteOriginalContentsURL
 	[_refreshQueue addOperation:refreshOp];
 }
 
+- (void)captureRefreshSnapshotForDocument:(MADHeadlessDocument *)document {
+	if (document == nil || document.storeContext == nil) {
+		self.hasRefreshSnapshot = NO;
+		return;
+	}
+	self.refreshQueryChangeRevision = document.storeContext.queryChangeRevision;
+	self.refreshSourceDigest = self.fileURL != nil ? MADMacDocumentDigest(self.fileURL) : nil;
+	self.hasRefreshSnapshot = YES;
+}
+
+- (BOOL)isResultCurrentForQuery:(nullable RptqQuery *)query
+						  error:(NSError * _Nullable __autoreleasing *)error {
+	MADHeadlessDocument *doc = self.headlessDocument;
+	RptqQuery *node = query ?: self.selectedQuery;
+	if (doc == nil || node == nil) {
+		if (error != NULL) {
+			*error = [NSError errorWithDomain: @"MADMacDocument" code: 22 userInfo: @{
+				NSLocalizedDescriptionKey: NSLocalizedString(@"There is no report result to export.", @"Export refusal when no document or query is selected.") }];
+		}
+		return NO;
+	}
+	if (!self.hasRefreshSnapshot) {
+		if (error != NULL) {
+			*error = [NSError errorWithDomain: @"MADMacDocument" code: 22 userInfo: @{
+				NSLocalizedDescriptionKey: NSLocalizedString(@"This result has no reviewed refresh identity; refresh it before exporting.", @"Export refusal when the result's definition identity is unknown.") }];
+		}
+		return NO;
+	}
+	RptqStoreContext *context = doc.storeContext;
+	if (context == nil || context.queryChangeRevision != self.refreshQueryChangeRevision) {
+		if (error != NULL) {
+			*error = [NSError errorWithDomain: @"MADMacDocument" code: 22 userInfo: @{
+				NSLocalizedDescriptionKey: NSLocalizedString(@"The query definition changed after this result was refreshed; refresh it before exporting.", @"Export refusal after a query edit made the result stale.") }];
+		}
+		return NO;
+	}
+	if (self.refreshSourceDigest.length > 0 && self.fileURL != nil) {
+		NSString *current = MADMacDocumentDigest(self.fileURL);
+		if (current == nil || ![current isEqualToString: self.refreshSourceDigest]) {
+			if (error != NULL) {
+				*error = [NSError errorWithDomain: @"MADMacDocument" code: 22 userInfo: @{
+					NSLocalizedDescriptionKey: NSLocalizedString(@"The document on disk changed after this result was refreshed; refresh it before exporting.", @"Export refusal after the saved document changed.") }];
+			}
+			return NO;
+		}
+	}
+	MADDataResult *result = [self resultForQuery: node];
+	if (result == nil) {
+		if (error != NULL) {
+			*error = [NSError errorWithDomain: @"MADMacDocument" code: 22 userInfo: @{
+				NSLocalizedDescriptionKey: NSLocalizedString(@"The selected query has no refreshed result to export.", @"Export refusal when the selected node has no materialized result.") }];
+		}
+		return NO;
+	}
+	return YES;
+}
+
 - (BOOL)exportToURL:(NSURL *)url
 			 format:(NSString *)format
 			  error:(NSError * _Nullable __autoreleasing *)error {
+	NSError *freshnessError = nil;
+	if (![self isResultCurrentForQuery: self.selectedQuery error: &freshnessError]) {
+		if (error != NULL) *error = freshnessError;
+		return NO;
+	}
 	if (_headlessDocument == nil) {
 		if (error != NULL) {
 			*error = [NSError errorWithDomain:@"MADMacDocument"
