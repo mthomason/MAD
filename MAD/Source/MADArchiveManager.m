@@ -419,10 +419,13 @@ static BOOL MADWriteLegacyArchive(NSString *archivePath, NSString *stagingPath,
 
 #if defined(DEBUG) && DEBUG
 /// Test-only fault injection for the window between the two replacement moves.
-/// The seam is compiled only into debug/test builds, is set only by the test
-/// harness through MADArchiveManagerSetTestReplacementFault, and never reads
-/// the environment or any process configuration.
+/// The seam is compiled only when DEBUG is enabled (the Apple Debug test build,
+/// and the repository's Linux/Windows developer builds); Release builds omit it.
+/// It is armed only by an explicit MADArchiveManagerSetTestReplacementFault call
+/// from a test harness and never reads the environment or process configuration.
 static NSString *MADArchiveInjectedReplacementFault;
+
+void MADArchiveManagerSetTestReplacementFault(NSString * _Nullable fault);
 
 void MADArchiveManagerSetTestReplacementFault(NSString * _Nullable fault) {
 	MADArchiveInjectedReplacementFault = [fault copy];

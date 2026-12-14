@@ -790,13 +790,16 @@ static void testSuccessfulUnarchiveReplacesOnlyTheDestination(void) {
 }
 
 
-// Compiled only into debug/test builds (see MADArchiveManager.m); the seam is
-// the only way to enable the replacement fault, never the environment.
+// Compiled under DEBUG in MADArchiveManager.m (see the build configuration
+// notes there); the seam is the only way to enable the replacement fault, never
+// the environment.
+#if defined(DEBUG) && DEBUG
 extern void MADArchiveManagerSetTestReplacementFault(NSString * _Nullable fault);
 
 static void MADArchiveTestSetReplaceFault(const char *value) {
 	MADArchiveManagerSetTestReplacementFault(value != NULL ? [NSString stringWithUTF8String:value] : nil);
 }
+#endif
 
 static void MADArchiveTestSetEnvironmentFault(const char *value) {
 #if defined(_WIN32)
@@ -841,6 +844,7 @@ static void testEnvironmentDoesNotInjectReplacementFault(void) {
 	[fileManager removeItemAtURL: container error: NULL];
 }
 
+#if defined(DEBUG) && DEBUG
 /// A failed install restores the previous disposable extraction, and an
 /// interruption between the two renames leaves the durable archive untouched
 /// and recoverable by a fresh extraction into the destination.
@@ -926,6 +930,15 @@ static void testReplacementRollbackAndInterruptionRecovery(void) {
 				   "the durable archive is still unchanged after recovery");
 	[fileManager removeItemAtURL: container error: NULL];
 }
+
+#else
+/// A failed install restores the previous disposable extraction, and an
+/// interruption between the two renames leaves the durable archive untouched
+/// and recoverable by a fresh extraction into the destination.
+static void testReplacementRollbackAndInterruptionRecovery(void) {
+	MAD_NEED(NO, @"the archive replacement fault seam is compiled only in DEBUG builds");
+}
+#endif
 
 /// Truncated input fails with an error, leaves the previous document intact and
 /// does not trip an assertion in the legacy fallback.
