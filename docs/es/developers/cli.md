@@ -576,7 +576,9 @@ selección de idioma y el registro de mensajes; `run-authoring-tests.sh` ejercit
 save/emit/apply, layout init/check/apply/verify/preview, labels, migración de sources, compose y
 diff, incluidos los caminos de fallo sin salida y de conflicto con `--if-match`.
 `run-secret-service-tests.sh` ejercita el proveedor de credenciales de Linux sobre una sesión
-D-Bus privada. `CLI/serve-protocol.py` fija el protocolo serve, incluido el ciclo de vida de
+D-Bus privada, incluidos el redactado de metadatos, las colecciones bloqueadas, la ambigüedad y
+los motivos de fallo estables; `run-credential-offline-tests.sh` cubre los caminos de SQLite,
+mapa de servicio y un solo uso sin bus para compilaciones con y sin libsecret. `CLI/serve-protocol.py` fija el protocolo serve, incluido el ciclo de vida de
 recuperación. En macOS las suites de proceso se ejecutan contra `Mac/build/mad-cli/mad`; en la
 imagen de Linux se ejecutan dentro de `Linux/verify-cli.sh`.
 

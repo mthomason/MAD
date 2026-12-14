@@ -564,7 +564,8 @@ Application Support 目录解析其存储的数据库名，在镜像中该目录
 和消息注册表；`run-authoring-tests.sh` 驱动 create、MADQL save/emit/apply、layout
 init/check/apply/verify/preview、labels、sources 迁移、compose 和 diff，包括无输出失败
 和 `--if-match` 冲突路径。`run-secret-service-tests.sh` 在私有 D-Bus 会话上练习 Linux
-凭据提供程序。`CLI/serve-protocol.py` 固定 serve 协议，包括恢复生命周期。在 macOS 上，
+凭据提供程序，包括元数据脱敏、锁定集合、歧义和稳定失败原因；`run-credential-offline-tests.sh`
+覆盖有和无 libsecret 构建在没有总线时的 SQLite、服务映射和一次性路径。`CLI/serve-protocol.py` 固定 serve 协议，包括恢复生命周期。在 macOS 上，
 进程套件针对 `Mac/build/mad-cli/mad` 运行；在 Linux 镜像中，它们在
 `Linux/verify-cli.sh` 内运行。
 

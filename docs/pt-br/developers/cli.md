@@ -606,7 +606,9 @@ tabela e de linha; `run-localization-tests.sh` fixa a seleção de locale e o re
 `run-authoring-tests.sh` exercita create, MADQL save/emit/apply, layout init/check/apply/verify/preview,
 labels, migração de sources, compose e diff, incluindo os caminhos de falha sem saída e conflito
 com `--if-match`. `run-secret-service-tests.sh` exercita o provedor de credenciais do Linux em uma
-sessão D-Bus privada. `CLI/serve-protocol.py` fixa o protocolo serve, incluindo o ciclo de vida de
+sessão D-Bus privada, incluindo redação de metadados, coleções bloqueadas, ambiguidade e os
+motivos de falha estáveis; `run-credential-offline-tests.sh` cobre os caminhos de SQLite, mapa de
+serviços e uso único sem barramento para compilações com e sem libsecret. `CLI/serve-protocol.py` fixa o protocolo serve, incluindo o ciclo de vida de
 recuperação. No macOS, as suítes de processo executam contra `Mac/build/mad-cli/mad`; na imagem
 Linux, elas executam dentro de `Linux/verify-cli.sh`.
 

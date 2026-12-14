@@ -469,7 +469,7 @@ Sqlite3ドキュメントは、保存されたデータベース名をユーザ�
 4. **スケール。** ローカルSQLiteソースに対して`mad refresh --rows 200000`を実行し、ベンチマークが使うのと同じ上限に対してアサートします。CLIが静かに遅いパスになってはなりません。
 5. **終了コード。** 文書化された終了クラスを、意図的に壊れた入力で駆動します。
 
-プロセスレベルのスイートはCLIの隣にあります。`CLI/Tests/run-cli-tests.sh`はビルド済みバイナリに対してディスカバリ、オフラインデモ、run/check/plan、sources、行フォーマット、レポート検査、キャッシュ読み取りを駆動します。`run-output-tests.sh`はテーブルと行ライターを固定し、`run-localization-tests.sh`はロケール選択とメッセージレジストリを固定します。`run-authoring-tests.sh`はcreate、MADQL save/emit/apply、layout init/check/apply/verify/preview、labels、sources移行、compose、diffを、出力なしの失敗と`--if-match`競合の経路を含めて駆動します。`run-secret-service-tests.sh`はプライベートD-BusセッションでLinux認証情報プロバイダーを試します。`CLI/serve-protocol.py`はリカバリのライフサイクルを含むserveプロトコルを固定します。macOSではプロセススイートが`Mac/build/mad-cli/mad`に対して実行されます。Linuxイメージでは`Linux/verify-cli.sh`の内側で実行されます。
+プロセスレベルのスイートはCLIの隣にあります。`CLI/Tests/run-cli-tests.sh`はビルド済みバイナリに対してディスカバリ、オフラインデモ、run/check/plan、sources、行フォーマット、レポート検査、キャッシュ読み取りを駆動します。`run-output-tests.sh`はテーブルと行ライターを固定し、`run-localization-tests.sh`はロケール選択とメッセージレジストリを固定します。`run-authoring-tests.sh`はcreate、MADQL save/emit/apply、layout init/check/apply/verify/preview、labels、sources移行、compose、diffを、出力なしの失敗と`--if-match`競合の経路を含めて駆動します。`run-secret-service-tests.sh`はメタデータの秘匿化、ロックされたコレクション、曖昧さ、安定した失敗理由を含めてプライベートD-BusセッションでLinux認証情報プロバイダーを試します。`run-credential-offline-tests.sh`はlibsecretあり／なしのビルドでバスなしのSQLite、サービスマップ、1回使用の経路をカバーします。`CLI/serve-protocol.py`はリカバリのライフサイクルを含むserveプロトコルを固定します。macOSではプロセススイートが`Mac/build/mad-cli/mad`に対して実行されます。Linuxイメージでは`Linux/verify-cli.sh`の内側で実行されます。
 
 フィクスチャはテストするサンプルの隣にあります。ライブのMySQL、SQL Server、PostgreSQLサーバーを必要とするテストは、到達できない場合に**スキップ**します。`MADMySQLLiveTests.m`、`MADTdsClientLiveTests.m`、`MADPostgresLiveTests.m`の既存の慣習に従います。
 
