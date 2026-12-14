@@ -1,39 +1,46 @@
 ---
 layout: default
-title: "MADQL（已实现的 Stage 1 子集）"
-description: "已发布的独立查询文本、其语法、语义，以及拟议的现有文档编辑配置。"
+title: "MADQL 1（实验性实现）"
+description: "实验性 MADQL 1 的独立配置与现有文档编辑配置：语法、语义、可表示性限制、规范文本以及 save/emit/apply 行为。"
 lang: zh-CN
 ---
 
-# MADQL（已实现的 Stage 1 子集）
+# MADQL 1（实验性实现）
 
-**已实现的 Stage 1 子集，外加一个拟议的编辑配置。** 已发布的 `mad` 二进制会解析并
-执行 §0.1 和 §0.1.1 中的独立语言，作用于调用者绑定的源。§1.1 和 §2-§6 中的现有
-文档配置——`madql emit`、`madql apply` 以及把程序保存到 `.mad`——仍是拟议的，
-任何阶段都未实现。`MUST` 和 `MUST NOT` 是对声称实现该核心的主机的要求；`SHOULD`
-标记建议，实现若违反必须记录。Stage 1 的实现记录位于内部设计树中；配套文件
-[`cli-spec.md`](cli-spec.html) 负责命令、进程契约、凭据、输出封装和平台适配器；
-本文件负责程序、其语法、其静态语义、其规范文本，以及其到文档查询图的映射。
-编辑配置的验收示例是未来工作的规范；§0.1 中的示例由 Stage 1 进程测试执行。
+**当前 master 上的实验性实现。** 本文件描述当前在两个配置中实现的 MADQL 1 语法：
+**独立配置**（§0），由 `mad run`、`mad check`、`mad plan`、`madql run|check|plan`
+别名、`mad sources list|show|test|schema` 和 `mad demo` 执行；以及**现有文档编辑
+配置**（§1–§6），由 `check --for-save`、`madql save`、`madql emit` 和 `madql apply`
+实现。两个配置都是实验性的。即将推出的语言将称为 MADQL，不要求接受这里描述的
+实验性查询文本；本文件不对该文本作向后兼容承诺。
+
+**最新公开稳定版本。** 标记发行版 `v0.8.0`（MAD Designer 0.8.0，引擎 9.1 r5164）
+不包含 MADQL 或创作 CLI：其 `mad` 工具只检查、打印 SQL、刷新、导出并写入现有
+`.mad` 文档。这里描述的实现在 `v0.8.0` 之后的当前 master 上存在，尚未在任何标记
+稳定版本中发布。
+
+配套文件 [`cli.md`](cli.html) 和 [`cli-spec.md`](cli-spec.html) 负责命令、进程契约、
+凭据、输出封装和平台适配器；本文件负责程序、语法、静态语义、规范文本、到文档查询图
+的映射，以及编辑配置的可表示性和保留规则。`MUST` 和 `MUST NOT` 描述已实现配置所要
+求的行为；§8 只记录未来设计方向，不是当前缺口的列表。
 
 ---
 
-## 0. 已实现的独立契约
+## 0. 已实现的独立配置
 
-MADQL 是一种独立的关系查询语言，作用于具名、已配置的数据源。给定源
-绑定和授权，作者可以引用可访问的关系，定义新的联接和中间查询，并执行程序以
-获得一个表格结果。`.mad` 文档、预先存在的报表图和报表布局都是可选的：编写或
-运行 MADQL 程序都不需要其中任何一个。
+MADQL 是一种作用于具名、已配置数据源的独立关系查询语言。给定源绑定和授权，作者
+可以引用可访问的关系，定义联接和中间查询，并执行程序以获得表格结果。`.mad` 文档、
+预先存在的报表图和报表布局都是可选的：编写或运行独立程序不需要其中任何一个。
 
-程序为其源命名；调用者把每个名称绑定到一个已配置的数据源，并提供授权。凭据
-从不出现于程序中。程序的显式输出，而不是报表布局，决定结果列。`.mad` 可以
-通过 `mad run --against DOC` 可选地提供源绑定；它不是运行所必需的。
+程序为源命名；调用者把每个名字绑定到已配置的数据源并提供授权。凭据从不出现于
+程序中。程序的显式输出而不是报表布局决定结果列。`.mad` 可以通过
+`mad run --against DOC` 可选地提供源绑定；它不是运行所必需的。
 
-### 0.1 示例：两个数据库系统，无报表（已实现）
+### 0.1 示例：两个源，无报表
 
 下面的程序就是 `mad demo` 写出的程序，Stage 1 进程测试会执行它。这里的 `billing`
-和 `ledger` 是 SQLite 文件，因此示例可以离线运行；只要更改 `sources.json`，同一
-程序就能绑定到 MySQL、PostgreSQL 或 SQL Server：
+和 `ledger` 是 SQLite 文件，因此示例可离线运行；只要更改 `sources.json`，同一程序
+即可绑定到 MySQL、PostgreSQL 或 SQL Server：
 
 ```
 MADQL 1;
@@ -57,48 +64,51 @@ QUERY balance AS
 ROOT balance;
 ```
 
-每个叶都有一个显式输出列表；组合查询读取叶的输出键。调用者绑定这些名称：
+每个叶有显式输出列表；组合查询读取叶的输出键。调用者绑定这些名称：
 
 ```json
 {"billing":{"driver":"sqlite3","file":"billing.sqlite3"},
  "ledger":{"driver":"sqlite3","file":"ledger.sqlite3"}}
 ```
 
-然后运行：
+并创建和运行离线演示：
 
 ```sh
-mad run balance.madql --bindings sources.json --format json
+mad demo --out trial
+cd trial
+mad run balance.madql --bindings sources.json --json
 ```
 
-给定 Invoice 行 `(1, 40)`、`(2, 60)`，以及 Payment 行 `(1, 10)`、`(1, 15)`，有序列
-是 `invoice_id`、`total`、`amount`，行是 `(1, "40.00", "10.00")`、
+当 Invoice 行为 `(1, 40)`、`(2, 60)`，Payment 行为 `(1, 10)`、`(1, 15)` 时，有序
+列为 `invoice_id`、`total`、`amount`，行为 `(1, "40.00", "10.00")`、
 `(1, "40.00", "15.00")`、`(2, "60.00", NULL)`：
 
 ```json
-{"ok":true,"command":"run","commandContractVersion":2,
- "columns":[{"key":"invoice_id","type":"Integer"},
-            {"key":"total","type":"String"},
-            {"key":"amount","type":"String"}],
- "rows":[[1,"40.00","10.00"],[1,"40.00","15.00"],[2,"60.00",null]],
- "rowCount":3}
+{"ok":true,"columns":[{"key":"invoice_id","encoding":"number","name":"invoice_id","type":"Integer"},{"key":"total","encoding":"string","name":"total","type":"String"},{"key":"amount","encoding":"string","name":"amount","type":"String"}],"truncated":false,"commandContractVersion":2,"rows":[[1,"40.00","10.00"],[1,"40.00","15.00"],[2,"60.00",null]],"returned":3,"command":"run","rowCount":3}
 ```
 
-CLI 负责结果封装和命令契约（[`cli-spec.md`](cli-spec.html)）。语言固定下来的是
-契约：源名称在文本之外绑定，凭据在文本之外，而程序的输出决定列。
+CLI 负责结果封装和命令契约（[`cli-spec.md`](cli-spec.html)）。语言固定的是契约：
+源名称在文本之外绑定，凭据在文本之外，程序的输出决定列。`mad run` 接受程序路径或
+`-`、`--bindings FILE` 或 `--against DOC`（互斥；两者都没有时在程序旁查找
+`sources.json`），以及独立的凭据模式。输出格式为 `table`、`text`、`csv`、`json` 和
+`ndjson`；`--json` 写出命令封装。`--param` 和 `--params` 以 `E_UNSUPPORTED` 拒绝；
+`--offset` 要求根查询显式写出 `ORDER BY`，否则以 `E_UNSUPPORTED` 失败。`mad run`
+不读写文档结果缓存。
 
 ### 0.1.1 已实现的语法
 
-Stage 1 解析器接受以下语法；其之外的构造会产生诊断，而不是被静默近似。
+MADQL 1 的两个配置共用一套语法。语法之外的构造会产生诊断，而不是静默近似。
 
 ```ebnf
-program    = "MADQL", "1", ";", {source}, query, {query}, "ROOT", name, ";" ;
+program    = "MADQL", version, ";", {source}, query, {query}, "ROOT", name, ";" ;
+version    = "1" ;
 source     = "SOURCE", name, ";" ;
 query      = "QUERY", name, ["ON", name], "AS", "SELECT", output, {",", output},
              "FROM", input, {join}, ["WHERE", predicate, {"AND", predicate}],
              ["GROUP", "BY", field, {",", field}],
              ["ORDER", "BY", ordering, {",", ordering}], ";" ;
-output     = field | aggregate, ["AS", name] ;
-aggregate  = ("COUNT", "(", ("*" | field), ")")
+output     = (field | aggregate), ["AS", name] ;
+aggregate  = "COUNT", "(", ("*" | field), ")"
            | ("SUM" | "MIN" | "MAX" | "AVG"), "(", field, ")" ;
 input      = name, ["AS", name] ;
 join       = ("INNER" | "LEFT" | "RIGHT" | "FULL"), ["OUTER"], "JOIN", input, "ON", field, "=", field ;
@@ -110,956 +120,909 @@ name       = bare | quoted ;
 
 规则：
 
-- UTF-8，无 BOM。空格、制表符、CR、LF，以及从 `--` 到行尾的行注释分隔记号。
-- 关键字是 ASCII、大小写不敏感且保留：`MADQL`、`SOURCE`、`QUERY`、`ON`、
-  `AS`、`SELECT`、`FROM`、`INNER`、`LEFT`、`RIGHT`、`FULL`、`OUTER`、`JOIN`、`WHERE`、
-  `AND`、`GROUP`、`BY`、`ORDER`、`ASC`、`DESC`、`ROOT`、`COUNT`、`SUM`、`MIN`、`MAX`、
-  `AVG`。作为名称使用的保留字必须加双引号。
-- `bare` 匹配 `[A-Za-z_][A-Za-z_0-9]*`。双引号名称中的内嵌引号写两次，
-  表示精确解码后的标量序列；比较区分大小写。
-- `string` 是单引号，内嵌引号写两次。`number` 是可选的 `-` 加 ASCII 数字，
-  没有指数。
-- 带 `ON` 的查询是叶：其输入是该源的物理表，`field` 命名表别名和架构字段。
-  不带 `ON` 的查询是组合查询：其输入是查询符号，`field` 命名子输出键。
-- 输出的键是显式的 `AS` 名称；省略 `AS` 时则是字段名。输出是字段或五种聚合之一；
-  任意表达式不是输出。
-- 叶可以联接其源的多个表；组合查询联接物化的子输出。每个联接恰好有一个
-  等值条件，从左到右求值。
-- 谓词按 AND 连接，把字段与字段、字符串或数字比较。
-- 同时混合聚合和非聚合输出的查询必须对每个非聚合输出分组；没有聚合的
-  `GROUP BY` 是错误。`ORDER BY` 命名作用域内的字段；在聚合查询中它必须被分组
-  或是输出。
+- UTF-8，无 BOM。空格、制表符、CR、LF 以及从 `--` 到行尾的行注释分隔词法单元。
+  BOM 或无效 UTF-8 为 `E_SYNTAX`。
+- 关键字为 ASCII、大小写不敏感且保留：`MADQL`、`SOURCE`、`QUERY`、`ON`、`AS`、
+  `SELECT`、`FROM`、`INNER`、`LEFT`、`RIGHT`、`FULL`、`OUTER`、`JOIN`、`WHERE`、
+  `AND`、`GROUP`、`BY`、`ORDER`、`ASC`、`DESC`、`ROOT`、`COUNT`、`SUM`、`MIN`、
+  `MAX`、`AVG`。保留字用作名称时必须用双引号括起。
+- `bare` 匹配 `[A-Za-z_][A-Za-z_0-9]*`。双引号名称通过双写引号表示嵌入引号，并
+  表示精确解码后的标量序列；名称不得为空，也不得包含 NUL、CR 或 LF。比较区分大小写。
+- `string` 用单引号括起，通过双写引号表示嵌入引号；不得包含 NUL。`number` 是可选 `-`
+  加 ASCII 数字，无指数；除非值恰为 `0`，不得有前导零。前导零为 `E_SYNTAX`。
+- `MADQL` 后必须跟版本 `1` 和 `;`。其他版本或缺少版本号为 `E_VERSION`。
+- `SELECT *` 以 `E_UNSUPPORTED` 拒绝；每个输出必须命名一个字段（或聚合），具有显式
+  键或采用字段名。
+- 带 `ON` 的查询是叶：输入是该源的物理表，`field` 命名表别名和架构字段。不带 `ON`
+  的查询是组合查询：输入是查询符号，`field` 命名子输出键。
+- 输入接受可选 `AS` 别名。叶可以联接其源的多个表；组合查询联接物化的子输出。每个
+  联接恰有一个等值条件，从左到右求值。
+- 谓词用 AND 连接，将字段与字段、字符串或数字比较。
+- 混合聚合与非聚合输出的查询必须对每个非聚合输出分组；无聚合的 `GROUP BY` 是错误。
+  `ORDER BY` 命名作用域内字段；在聚合查询中它必须被分组或是输出。
 - `ROOT` 命名返回的查询。每个声明的查询都会被检查，包括根闭包之外的节点。
 - `SELECT *`、任意表达式、`OR`、`IN`、`LIKE`、`BETWEEN`、`DISTINCT`、`LIMIT`、
   参数和子查询不在语法中。
 
-`COUNT(*)` 统计行数。`SUM` 和 `AVG` 返回精确小数，`MIN` 和 `MAX` 保留操作数的
-种类，`COUNT` 返回整数。聚合和分组在输入物化之后用精确十进制算术在本地求值。
+`COUNT(*)` 计数行；`COUNT(field)` 计数非 NULL 输入；`SUM` 和 `AVG` 返回精确小数，
+`MIN` 和 `MAX` 保留操作数种类，`COUNT` 返回整数。聚合忽略 NULL 输入，全 NULL 组返回
+NULL。`AVG` 舍入到六位小数。聚合和分组在输入物化后以精确小数算术在本地求值：输入
+超过 38 位有效数字、数值聚合中出现非数值、结果不可表示或溢出、非有限值，或值不能
+装入其输出种类时，以 `E_UNREPRESENTABLE` 失败。SQLite 列的声明小数标度是其值的组成
+部分（`NUMERIC(12,2)` 返回 `"40.00"`）。小数排序使用数值比较，因此 `10` 排在 `9`
+之后。
 
-**本地比较语义。** 组合联接或谓词比较物化的 SQLite 值。文本相等是精确的 Unicode
-码点相等（SQLite `BINARY`），与源排序规则无关。两个操作数必须同为整数/布尔，
-或同为文本/日期/时间/时间戳；精确小数或浮点操作数是 `E_TYPE`，因为 SQLite 无法
-无损比较它，不兼容的种类同样是 `E_TYPE`。叶联接或谓词则遵循其源驱动的比较。
+**本地比较语义。** 组合查询的联接或谓词比较物化的 SQLite 值。文本相等是精确的
+Unicode 码点相等（SQLite `BINARY`），与源排序规则无关。两个操作数必须同为整数/布尔，
+或同为文本/日期/时间/时间戳；精确小数、浮点或二进制操作数为 `E_TYPE`，因为 SQLite
+无法无损失地比较，类型不兼容也为 `E_TYPE`。叶的联接或谓词则遵循其源驱动的比较。
+MySQL 没有 `FULL JOIN`；执行时以 `E_UNSUPPORTED` 拒绝。检查器警告联接键没有已证明的
+唯一性，以及多源读取相互独立而非一个事务。
 
 语言诊断使用 `E_SYNTAX`、`E_VERSION`、`E_DUPLICATE`、`E_REFERENCE`、`E_FIELD`、
 `E_TYPE`、`E_CYCLE`、`E_ROOT`、`E_BINDING`、`E_SOURCE`、`E_CREDENTIAL`、
-`E_UNREPRESENTABLE`、`E_UNSUPPORTED` 和 `E_LIMIT`；输入和输出失败使用
-`E_INPUT` 和 `E_OUTPUT`。语法或语义诊断在已知时携带一个从零开始、末端不含的
-UTF-8 跨度。
+`E_UNREPRESENTABLE`、`E_UNSUPPORTED`、`E_TIMEOUT`、`E_LIMIT`、`E_INPUT`、`E_OUTPUT`
+和 `E_CANCELLED`。语法或语义诊断在已知时携带从零开始、结束位置排他的 UTF-8 字节
+`span`。CLI 创作界面增加 `E_SNAPSHOT`、`E_CONFLICT`、`E_USAGE`、`E_LAYOUT` 和
+`E_INTERNAL`。退出码由 [`cli-spec.md`](cli-spec.html) 负责；在本文件中，验证或配置
+失败退出 6，目标或 `--if-match` 冲突退出 7，用法错误退出 1，emit 自解析失败退出 9。
 
-### 0.2 与布局无关的投影已在独立程序中实现
+### 0.2 与布局无关的投影（独立配置）
 
-独立配置实现了与布局无关的投影：查询的显式输出列表，而不是报表布局，决定它
-暴露什么。叶恰好按其输出键、按顺序暴露其列出的字段；组合查询暴露其有序输出。
-仅用于联接、筛选或分组的字段会在内部读取，但不属于公共结果。不接受
-`SELECT *`。
+独立配置实现与布局无关的投影：查询的显式输出列表而不是报表布局决定它公开什么。
+叶按顺序在其输出键下公开所列字段；组合查询公开其有序输出。仅用于联接、过滤或分组的
+字段在内部读取，但不属于公共结果。不接受 `SELECT *`；`check`/`run` 检查语法、符号、
+引用、输出和绑定（物理字段/类型仅在 `--live` 或快照时检查）。
 
-现有文档编辑配置（§1.1、§2-§6）仍从文档布局推导叶的字段，其投影表示——显式
-输出是复用 `outputKey`/`outputIndex`、引入新的投影实体，还是采用逐查询模式——
-仍是设计决定。§2.2.5 给出这些设计，§8 给出开放选择。
+现有文档编辑配置不从布局推导叶的程序文本。它要求显式列出每个捕获的架构字段，并把
+它们全部存储为文档的叶查询字段；文档的运行时列仍是 §2.2 描述的活跃加必需字段。
+显式叶输出存储的长期设计仍未确定（§2.2.5、§8）。
 
-### 0.3 设计意图与历史
+### 0.3 状态与历史
 
-第一版提案（在引擎评审之前）从一个干净的关系模型开始：每个查询——无论叶还是
-组合——都有一个具名、有序的输出架构；叶是一个带显式投影和别名的 `SELECT`；
-组合查询读取其他节点的输出。已实现的引擎不为叶存储这些。改写保留了图编辑和
-保真意图，并把叶投影移入目标配置。Stage 1 为独立程序实现了该目标：一个
-作用于已配置源的查询，带有与布局无关的投影。
+最初提案假设叶有存储的 `SELECT` 列表。已发布的存储没有：叶生成的 `SELECT` 由活跃
+字段驱动。独立配置为程序解决了结果架构问题；编辑配置要求叶程序命名每个存储字段，
+并保留文档的活跃字段运行时。Stage 2 在同一程序解析器和查询图上增加了 `madql save`、
+`madql emit`、`madql apply` 和 `check --for-save`。
 
-| 能力 | 状态 | 原因 |
+| 能力 | 当前 master | 说明 |
 | --- | --- | --- |
-| 显式的叶投影和别名 | **已实现**（针对独立程序）；编辑配置仍开放 | 结果架构来自程序，而不是布局 |
-| 每个查询都有有序输出架构 | **已实现**（针对独立叶和组合查询） | 输出列表就是结果架构 |
-| 独立源绑定 | **已实现**（`--bindings`/`--against`） | 程序为源命名；调用者把它们绑定到已配置源 |
-| 谓词 | **已实现**（扁平 AND 比较） | 谓词模型支持扁平的 AND 比较 |
-| 分组与排序 | **已实现**（在独立程序中）；编辑配置保留分组 | 分组还拥有报表带区；编辑仍存在布局耦合 |
-| 创建与 id 分配 | 独立文本为查询命名；保存到 `.mad` 推迟 | 编辑配置要求存储 id；目标不要求 |
-| 原生 SQL 录入文本 | 不是语义输入；来源记录保留 | 编译后的图就是查询；`sqlSourceText` 是来源记录 |
-| 根闭包之外的节点 | **已实现**（在独立程序中） | 组合中的每个节点都是一份报表 |
-| 布局交换 | 单独处理（CLI 规范 §7） | 布局不是查询文本 |
+| 独立解析/检查/执行 | **已实现** | `run`/`check`/`plan`、`madql` 别名、`demo` |
+| 独立源绑定与授权 | **已实现** | 绑定文件或 `--against`；独立凭据模式 |
+| 独立显式有序输出 | **已实现** | 结果架构来自程序而非布局 |
+| 独立 `GROUP BY`、聚合、`ORDER BY` | **已实现** | 精确小数；本地物化 |
+| 现有文档保存 | **已实现** | `madql save` 创建带生成表布局的文档 |
+| 现有文档 emit | **已实现，有限制** | 规范文本；§6.4 的拒绝；谓词 emit 触发 `E_INTERNAL`（§6.1） |
+| 现有文档 apply | **已实现，有限制** | 替换谓词和一个排序；结构变更 `E_UNSUPPORTED`（§6.2） |
+| 公开稳定版本 `v0.8.0` | **未包含** | 标记发行版中无 MADQL 或创作命令 |
+| 未来 MADQL 语言 | **仅设计** | 保留名称；实验性语法无兼容承诺（§8） |
 
-长期目标不变：定义一个无需报表布局就能理解和使用的多源查询。Stage 1 在独立
-配置中交付了它；§1.1 和决定 1 承载剩余的编辑配置选择。
+长期目标不变：定义无需报表布局即可理解和使用的多源查询。独立配置已经实现它；编辑
+配置在不表达布局的情况下编辑现有文档。
 
 ---
 
 ## 1. MADQL 是什么，不是什么
 
-MADQL 有两种运行配置。**独立配置**（§0）已实现：程序定义自己的查询，源名称由
-调用者绑定到已配置的数据源，显式输出决定结果；不需要 `.mad`、报表图或布局。
-**现有文档编辑配置**（§1.1、§2–§6）是拟议的：程序将是 `.mad` 已存储的查询图的
-文本投影，编辑该图，保留文档的查询成员关系和根，解析存储标识符，并保留布局
-及其周围状态。没有任何 Stage 1 命令实现 `emit`、`apply` 或 `save`。
+MADQL 有两种运行配置，均已在当前 master 实现，且均为实验性。**独立配置**（§0）
+定义自己的查询；调用者把源名称绑定到已配置数据源，显式输出决定结果；不需要 `.mad`、
+报表图或布局。**现有文档编辑配置**（§1.1、§2–§6）是 `.mad` 已存储的查询图的文本
+投影：它从程序保存新文档，把现有文档的图发射为规范文本，并应用对现有文档的编辑，
+替换谓词和一个排序，同时保留布局、分组、源行、端点、凭据和元数据。当前编辑命令为
+`madql save`、`madql emit`、`madql apply` 和 `check --for-save`。
 
-| 关注点 | 归属 |
+| 关注点 | 负责者 |
 | --- | --- |
 | 目标语法、源引用、投影、静态语义、规范文本、结果形状 | 本文件 |
-| 独立运行、源绑定、授权、凭据、输出封装、`emit`/`apply` 命令 | [`cli-spec.md`](cli-spec.html) |
-| 现有文档配置的查询图映射与保真规则 | 本文件 |
-| 把一段粘贴的 `SELECT` 转换为一个查询 | [`docs/developers/sql-entry.md`](sql-entry.html) |
-| 文档与存储格式、查询行标识、布局行 | [`.mad` 格式规范](../README.html) 与 `MAD/Source/rptq/store/MADStoreSchema.m` |
+| 独立运行、源绑定、授权、凭据、输出封装、布局交换 | [`cli.md`](cli.html) 和 [`cli-spec.md`](cli-spec.html) |
+| 现有文档配置的查询图映射和保留规则 | 本文件 |
+| 把一个粘贴的 `SELECT` 翻译成一个查询 | [`sql-entry.md`](sql-entry.html) |
+| 文档与存储格式、查询行标识、布局行 | [`.mad` 格式规范](../README.html) 和 `MAD/Source/rptq/store/MADStoreSchema.m` |
 
-三种规则在两种配置中都成立：
+两条配置都遵守三条规则：
 
-1. **程序中没有机密或端点。** 在目标中，调用者把一个逻辑源名称绑定到一个
-   已配置源，并提供授权。在编辑配置中，源声明按存储标识符绑定到已有的
-   `RptqDatabase` 行。程序从不携带主机、端口、数据库、用户名、密码或连接
-   字符串。
-2. **程序中没有布局。** 目标完全没有布局。编辑配置保留文档的布局，但不表达
-   它；布局交换是 CLI 规范的 §7。
-3. **输出是程序的事。** 独立配置要求显式输出，且它们决定列。拟议的编辑配置
-   将从文档的布局、链接、分组和消费者推导叶的字段；未来的实现必须保留该
-   行为。
+1. **程序中没有秘密或端点。** 在独立配置中，调用者把逻辑源名绑定到已配置源并提供
+   授权。在编辑配置中，源声明命名文档中已存储的源（供 `apply`）或绑定文件提供的源
+   （供 `save`）；文档记录端点，从不记录凭据。程序从不携带主机、端口、数据库、用户名、
+   密码或连接字符串。
+2. **程序中没有布局。** 独立配置没有布局。编辑配置保留文档布局但不表达它；`save`
+   生成表布局；布局交换是独立的 CLI 界面。
+3. **输出是程序的事。** 独立配置要求显式输出，它们决定列。编辑配置也要求显式输出：
+   叶列出每个捕获的架构字段，组合查询按顺序列出其输出键。未来语言可能改变叶的公共
+   投影的存储方式；那是设计决定（§8），不是当前编辑功能。
 
-编辑配置还固定查询成员关系和根标识，使用存储标识符，并保留布局、分组、源和
-元数据。那些规则只适用于该配置；它们不约束目标。
+编辑配置还保留查询标识、布局、分组、源和元数据，并使用文档派生的源名和查询名，而
+不是程序中的存储 ID。`save` 创建新文档；`apply` 写出新文件，从不原地编辑输入。
 
 ### 1.1 两种配置
 
-| 能力 | 独立配置（已实现） | 编辑配置（拟议） |
+| 能力 | 独立配置 | 现有文档编辑配置 |
 | --- | --- | --- |
-| 基础文档 | 可选；不要求 | 必需；查询成员关系和根属于基础 |
-| 源绑定 | 调用者把逻辑名称绑定到已配置源 | `SOURCE ... ID` 绑定已有的 `RptqDatabase` 行 |
-| 授权 | 调用者在文本之外提供凭据 | 调用者在刷新时提供凭据；文档中无机密 |
-| 存储标识符 | 程序中没有 | 查询、源和字段的存储 id 就是标识 |
-| 叶投影 | 显式、有序输出（**已实现**） | 布局驱动的活跃字段；写作 `SELECT *` |
-| 组合输出 | 显式、有序输出 | 显式 `field AS key` |
-| 分组与聚合 | `GROUP BY` 和聚合（**已实现**） | 保留，不表达 |
-| 布局 | 不要求 | 保留；不表达 |
-| 结果架构 | 由程序定义 | 取决于布局、链接、分组和消费者 |
-| 公共架构 | 仅输出；私有字段不可寻址 | 整个活跃加必需的结果 |
-| 联接键 | 输出，或声明的隐藏键（开放设计） | 父节点所需的任何架构字段 |
-| 持久化 | 文本；保存到 `.mad` 是未来能力 | 编辑现有 `.mad` |
+| 基础文档 | 可选；不需要 | `emit`/`apply` 需要；`save` 创建一个 |
+| 源绑定 | 调用者把逻辑名绑定到已配置源 | 程序源符号必须匹配文档源名（`apply`）或绑定/快照（`save`） |
+| 授权 | 调用者在文本外提供凭据 | 调用者仅为实时捕获提供凭据；`emit`/`apply` 离线且不存储秘密 |
+| 标识符 | 无存储 ID；符号是程序局部名 | 文本中无存储 ID；`apply` 按存储查询名匹配（或一个无名叶）；emit 推导符号 |
+| 叶投影 | 显式有序输出；键来自 `AS` 或字段名 | 每个捕获架构字段的显式列表；键默认为字段名 |
+| 组合输出 | 显式有序输出 | 按书写顺序的显式 `field AS key` 输出 |
+| 分组与聚合 | `GROUP BY`、聚合、`ORDER BY` | 程序中拒绝（`E_UNREPRESENTABLE`）；保留文档布局分组 |
+| 布局 | 不需要 | `apply` 保留；`madql emit` 忽略/不发射；`save` 生成 |
+| 结果架构 | 由程序定义 | 文档运行时活跃字段；`result`/`node-result` 为权威 |
+| 公共架构 | 仅输出；私有字段不可寻址 | 整个活跃加必需的文档结果；公共架构设计属于未来（§2.2.5） |
+| 联接键 | 输出，或未来隐藏键设计 | 父节点要求的任意捕获架构字段；组合联接使用子输出 |
+| 持久化 | 文本；`madql save` 可写 `.mad` | `emit` 读取；`apply` 写出新 `.mad` 并保留基础文档 |
 
-独立配置在 Stage 1 中实现。编辑配置，包括其投影表示和迁移路径，仍是拟议的
-（§0.2、§8）。
-
-现有 SQL 录入编译器为编辑配置中的 `SELECT` 体复用，但不复用它替换查询的策略。
-SQL 录入会删除并重建查询，可能使布局引用悬空；编辑配置必须保留字段标识，并
-拒绝会使布局、分组或父引用悬空的编辑（见 §6.3）。目标的编译器可以共享体
-解析器，但其输出和源绑定语义是它自己的。
+现有 SQL 输入编译器不被 `madql save`/`emit`/`apply` 使用：SQL 输入通过删除并重建
+查询来替换，可能使布局引用孤立。编辑配置使用查询图的工厂，保留现有字段标识，并
+拒绝结构变更（`E_UNSUPPORTED`）而不是重建查询。
 
 ---
 
 ## 2. 现有文档配置能表示什么
 
-这一节记录拟议编辑配置必须保留的已实现存储和编译器。已实现的独立配置复用
-相同的引擎原语，但不使用该文档模型。本节中的任何内容都不构成对独立语言的
-约束。
+本节记录编辑配置所保留的文档存储和编译器行为。独立配置共享引擎原语但不使用此文档
+模型；这里的内容不约束独立语言。
 
 ### 2.1 查询图
 
-文档存储由 `RptqQuery` 行组成的图。每个查询拥有：
+文档存储一组 `RptqQuery` 行。每个查询拥有：
 
-- 零个或多个 `RptqQueryTable` 行，每一行都有一个计算别名，以及一个
-  `RptqDatabaseSchemaTable`（该查询 `inDatabase` 中的物理表）或一个
-  `upstreamQuery`（另一个报表节点）；
-- 每个所包含表的每个架构字段对应一个 `RptqQueryField`；
-- 零个或多个 `RptqQueryLinks`（每个一个联接条件：左字段、右字段和一个
-  `MADLinkType`）；
-- 零个或多个 `RptqQueryPredicate` 行（左侧、比较运算符，以及一个作为字段或
-  存储值字符串的右侧；谓词扁平地按 AND 连接）；
-- 零个或多个 `RptqQueryGroup` 行（一个字段、一个排序方向、一个权重，以及
-  报表的分组页眉/页脚带区）；
-- 一个 `sqlSourceText`（最后应用的 SQL 录入文本的来源记录）、`override` 和
-  `overrideText`（今天只有调试描述会读取），以及一个 `cachedText` 槽位。
+- 零个或多个 `RptqQueryTable` 行，每行有别名和 `RptqDatabaseSchemaTable`（该查询
+  `inDatabase` 中的物理表）或 `upstreamQuery`（另一个报表节点）；
+- 每个包含表的每个架构字段对应一个 `RptqQueryField`；
+- 零个或多个 `RptqQueryLinks`（每个一个联接条件：左字段、右字段和 `MADLinkType`）；
+- 零个或多个 `RptqQueryPredicate` 行（左侧、比较运算符、右侧为字段或存储值字符串；
+  谓词用 AND 连接）；
+- 零个或多个 `RptqQueryGroup` 行（字段、排序方向、权重以及报表的分组头/尾节）；
+- `sqlSourceText`（最后应用的 SQL 输入文本的来源）、`override` 和 `overrideText`，
+  以及 `cachedText` 槽。
 
-实体和列声明在
-[`MADStoreSchema.m:494-586`](https://github.com/mthomason/MAD/blob/master/MAD/Source/rptq/store/MADStoreSchema.m)。联接
-类型见 [`MADQueryLinkType.h:12-20`](https://github.com/mthomason/MAD/blob/master/MAD/Source/MADQueryLinkType.h)；谓词
-运算符见 [`MADPredicateOperator.h:12-19`](https://github.com/mthomason/MAD/blob/master/MAD/Source/MADPredicateOperator.h)。
+实体和列在 `MAD/Source/rptq/store/MADStoreSchema.m` 中声明。联接类型在
+`MAD/Source/MADQueryLinkType.h`；谓词运算符在 `MAD/Source/MADPredicateOperator.h`。
 
-**源查询**（叶）拥有 `inDatabase` 和物理表。**组合查询**拥有查询表，其
-`upstreamQuery` 指向另一个查询。两者兼具的查询不在配置内；两者皆无的查询
-（空查询）也不在，例外是新建的根在首次输入之前——MADQL 从不会看到它。
+**源查询**（叶）有 `inDatabase`、零个或多个物理表，并在编辑配置下恰有一个表。
+**组合查询**有 `upstreamQuery` 指向其他查询的查询表、零个或多个链接和输出字段。
+同时具有源和上游输入、或两者都没有的查询不由 `madql save` 创建，且不在编辑配置内；
+`emit` 拒绝没有表、多于一个表或带链接的叶，以及没有输入、没有输出或无法归约为单一
+联接树的组合查询（§6.1）。图必须无环。标准单查询报表没有 `RptqDocument.rootQuery`；
+其默认叶查询是报表的根。组合报表有存储的根查询。
 
-### 2.2 查询的输出不是存储的 SELECT 列表
+### 2.2 叶输出、活跃字段与存储投影
 
-这是决定性的事实，而原草稿的假设正好相反。
+叶查询没有存储的 `SELECT` 列表。它生成的 `SELECT` 是报表的数据元素、聚合元素、
+条码元素、链接、分组和下游消费者所要求的字段集合——`MADQueryActiveQueryFields`——
+列名为生成的 `"<queryAlias>"."<schemaField>"` 别名，按别名排序
+（`MADQuerySelectExpressionActiveFields`）。全字段形式是设计器预览；刷新使用活跃集合。
+每个字段行都有 `outputKey`/`outputIndex` 列，但叶编译器忽略它们；没有它会遵从的
+叶输出列表。
 
-- **叶查询没有投影。** 生成的 `SELECT` 是报表的数据元素、聚合元素、条码
-  元素、链接和分组所引用的字段集——`MADQueryActiveQueryFields`——加上下游
-  消费者需要的字段
-  （[`MADQueryActiveQueryFields.m:37-97`](https://github.com/mthomason/MAD/blob/master/MAD/Source/MADQueryActiveQueryFields.m)）。
-  全字段形式是设计器预览；刷新使用活跃集。列名是生成的
-  `"<queryAlias>"."<schemaField>"` 别名——即 SQL 别名，例如
-  `Invoice0.InvoiceId`——按该别名排序
-  （[`MADQuerySelectExpressionActiveFields.m:32-56`](https://github.com/mthomason/MAD/blob/master/MAD/Source/MADQuerySelectExpressionActiveFields.m)）。
-  `outputKey`/`outputIndex` 列存在于每个字段行上，但叶编译器忽略它们；
-  没有叶投影是它遵循的。
-- **组合查询确实有输出列表。** 它的 `SELECT` 是
-  `orderedOutputFieldsWithError:`：具有非空 `outputKey` 的字段，按
-  `outputIndex` 排序，每个都在该键下发出
-  （[`MADQueryFull.m:415-480`](https://github.com/mthomason/MAD/blob/master/MAD/Source/MADQueryFull.m)）。这是程序
-  可以命名输出列的唯一位置。
+组合查询有输出列表：其 `SELECT` 是 `orderedOutputFieldsWithError:`，即具有非空
+`outputKey` 的字段按 `outputIndex` 排序，每个都在该键下发射（`MAD/Source/MADQueryFull.m`）。
 
-因此：
+因此，没有任何活跃字段（无布局、链接、分组或父节点要求）的叶编译出空 SELECT，
+刷新失败并返回代码 5774（"Empty query while using only active fields"）；它不会返回
+所有架构列。叶谓词本身不增加结果列；组合谓词要求子查询投影其操作数，因此刷新遍历
+会把它加入必需字段。
 
-- 叶查询写作 `SELECT *`。`*` 表示“叶没有要声明的投影”；它**不是**承诺运行时
-  结果拥有每个架构字段。运行时列是图*和*布局的函数。
-- 叶投影中的 `AS` 别名在核心 1 中是 `E_UNREPRESENTABLE`。没有地方存储它。
-- 组合查询用显式的 `field AS key` 输出写作；顺序就是输出顺序。输出键必须
-  非空且唯一。
+#### 2.2.1 MADQL 1 中的叶投影
 
-如果编辑产品需要文本定义的叶投影，那是编译器和存储写入变更：让叶编译器遵循每个
-`RptqQueryField` 上现有的 `outputKey`/`outputIndex`。独立配置已经使用显式输出；
-编辑配置则不使用。
-
-#### 2.2.1 `SELECT *` 是什么意思
-
-在初始的、布局驱动的配置下，`SELECT *` **不是** SQL 的“所有列”。它表示
-“该叶不声明投影；由文档决定运行时列”。文档的数据元素、聚合元素、条码元素、
-链接、分组和下游消费者提供活跃字段；叶编译器按生成的别名排序。如果它们都不
-引用某个字段，该叶就没有活跃字段：刷新会编译一个空 SELECT，并以“Empty query
-while using only active fields”失败。全字段形式是设计器预览，不是刷新结果。
-因此，没有布局字段且没有链接、分组或下游消费者引用的叶无法产生结果，而不是
-返回每个架构列。
-
-已实现的独立配置禁止 `SELECT *`：每个输出都显式列出，因此结果顺序就是书写顺序，
-绝不依赖元数据。编辑配置保留上面的布局驱动含义。
+MADQL 1 不接受 `SELECT *`：解析器以 `E_UNSUPPORTED` 拒绝。编辑配置要求叶程序以任意
+顺序恰好列出每个捕获的架构字段一次；`save` 为每个架构字段存储一个 `RptqQueryField`，
+`emit` 按规范字段名顺序写出它们。已保存文档的运行时列仍是 §2.2 的活跃加必需字段，
+而不是程序书写顺序：生成的表布局按程序输出顺序从左到右绑定输出字段，刷新选择布局、
+链接、分组和父节点所要求的字段。
 
 会误导 SQL 读者的写法：
 
 | 写法 | 它是什么 | 为什么误导 |
 | --- | --- | --- |
-| `SELECT *`（初始配置） | “没有存储的投影；由布局决定” | SQL 读者期待所有列；没有活跃字段的叶会失败，而不是返回它们 |
+| `SELECT *` | 以 `E_UNSUPPORTED` 拒绝 | SQL 读者期望所有列；MADQL 要求显式输出 |
 | `FROM q21` | 上游查询输入，不是表 | 看起来像表名 |
-| `field AS key`（组合） | 输出键绑定，不是表达式别名 | 看起来像 SQL 别名；它设置发布的列名 |
-| `WHERE n = 1` | 存储的字符串字面量，规范化为 `'1'` | SQL 读者期待数字类型 |
-| `JOIN ... ON a = b` | 图边中的一个等值条件 | SQL 读者期待任意联接谓词 |
-| 没有 `GROUP BY` | 分组被保留，不表达 | SQL 读者期待语句中的分组 |
+| `field AS key` | 输出键绑定（组合；叶别名不保留） | 看起来像 SQL 表达式别名 |
+| `WHERE n = 1` | 存储的值字符串，看起来是数字时不加引号发射 | SQL 读者期望数值类型 |
+| `JOIN ... ON a = b` | 图边中的一个等值条件 | SQL 读者期望任意联接谓词 |
+| 无 `GROUP BY` | 分组是布局状态，不是查询文本 | SQL 读者期望语句中有分组 |
 
-未来像 `SELECT BY LAYOUT`（初始）或 `SELECT OUTPUT ...`（目标）这样的写法会
-避免第一行的歧义；核心 1 保留 `SELECT *` 并在此记录它。
+#### 2.2.2 带布局、分组和父节点要求的叶
 
-#### 2.2.2 一个带布局、分组和父节点要求的叶
+取具有 `CustomerID`、`CompanyName`、`City`、`Phone` 和 `Country` 的 `Customer` 表。
+叶的布局在 Report Detail 中显示 `CompanyName`；查询按 `City` 分组；组合父节点按
+`CustomerID` 联接。
 
-取一张 `Customer` 表，包含 `CustomerID`、`CompanyName`、`City`、`Phone` 和
-`Country`。该叶的布局在 Report Detail 中显示 `CompanyName`；查询按 `City`
-分组；一个组合父节点按 `CustomerID` 联接。
+引擎选择 `CompanyName`，因为数据标签引用它；选择 `City`，因为分组引用它；选择
+`CustomerID`，因为父节点的联接字段是必需字段。`Phone` 和 `Country` 不活跃，没有
+消费者要求它们。叶 SQL 是生成的别名 `"Customer0"."City"`、`"Customer0"."CompanyName"`
+和 `"Customer0"."CustomerID"`，按完整别名排序。结果以这些键公开这三列。
 
-引擎选择 `CompanyName`，因为数据标签引用它；选择 `City`，因为分组引用它；
-选择 `CustomerID`，因为父节点的联接字段是必需字段。`Phone` 和 `Country` 不是
-活跃的，也没有消费者需要它们。叶的 SQL 是生成的别名 `"Customer0"."City"`、
-`"Customer0"."CompanyName"` 和 `"Customer0"."CustomerID"`，按完整别名排序。
-结果以这些键暴露这三列。
-
-布局决定选择哪些字段；父节点决定 `CustomerID` 也是必需的；两者都不决定顺序。
-叶编译器决定。
-
-为 `Phone` 添加一个数据标签：它加入活跃集和结果，在这个单表示例中追加在
-`CustomerID` 之后。移除 `CompanyName` 标签：只有当没有元素、链接、分组或
-父节点需要它时，`CompanyName` 才会退出；父节点的 `CustomerID` 联接不受影响。
-移除 `City` 分组：除非其他东西引用它，`City` 会退出。从父节点的联接和输出中
-移除 `CustomerID`：叶可能停止选择它，父引用也必须随之移除。
-
-完全没有布局时，分组仍使 `City` 活跃，父要求仍使 `CustomerID` 活跃；除非
-父节点需要，`CompanyName` 消失。没有布局、没有分组、没有链接、没有父要求时，
-活跃集为空：活跃字段编译器返回空 SELECT，刷新以代码 5774（“Empty query while
-using only active fields”）失败。它不返回每个架构列。
+添加 `Phone` 的数据标签：它加入活跃集合和结果，在这个单表示例中追加在 `CustomerID`
+之后。移除 `CompanyName` 标签：只有在没有元素、链接、分组或父节点要求它时，
+`CompanyName` 才消失。移除 `City` 分组：除非其他东西引用它，`City` 消失。从父节点
+联接中移除 `CustomerID`：叶可以停止选择它，父节点引用也必须随之移除。即使没有任何
+布局，分组仍使 `City` 活跃，父节点要求仍使 `CustomerID` 活跃；没有布局、分组、链接
+或父节点要求时，活跃集合为空，刷新以代码 5774 失败。
 
 #### 2.2.3 字段选择模式
 
-| 模式 | 选择什么 | 在哪里使用 | 消费者可寻址 |
+| 模式 | 选择什么 | 使用位置 | 消费者可寻址 |
 | --- | --- | --- | --- |
-| 活跃加必需（刷新） | 元素、链接、分组和下游必需字段 | `MADQueryFull` 带 `onlyActiveFields:YES`；刷新 | 今天：叶结果中的每个所选列 |
-| 所有字段 | 每个查询表的每个字段 | 设计器预览；`serve` `query` 回退；`SQLOnlyActiveFields:NO` | 否；它不是刷新结果 |
-| 显式有序输出（提议目标） | 公共输出加上用于布局、联接、分组和谓词的私有字段 | 目标编译器 | 仅输出 |
-
-叶谓词是特例：SQL 可以筛选未选择的列，因此叶谓词本身不会增加结果列。组合
-谓词不同：子节点必须投影操作数，因此刷新遍历会把它加入必需字段。
+| 活跃加必需（刷新） | 元素、链接、分组和下游必需字段 | `onlyActiveFields:YES` 的 `MADQueryFull`；刷新 | 叶结果中每个选中的列 |
+| 全字段 | 每个查询表的每个字段 | 设计器预览；`serve` 的 `query` 回退；`SQLOnlyActiveFields:NO` | 否；不是刷新结果 |
+| 显式有序输出（独立） | 公共输出；私有字段保持内部 | 独立执行器 | 仅输出 |
 
 #### 2.2.4 查找有效架构
 
-叶的有效列取决于文档上下文：其布局元素、链接、分组和父节点的必需字段。
-程序文本不能当作架构来读。
+叶的有效列依赖文档上下文：其布局元素、链接、分组和父节点的必需字段。程序文本不是
+架构。
 
-| 接口面 | 它报告什么 | 它是有效架构吗？ |
+| 界面 | 报告内容 | 是否为有效架构 |
 | --- | --- | --- |
-| `describe --query N` | 叶的已声明字段（每个查询表的每个字段）；组合节点的输出 | 对叶而言否；它是候选集，不是所选集 |
-| `layout-model --query N` | 带区、元素、字段绑定 | 否；它显示布局选择了哪些字段，不是结果列 |
-| `node-result --query N` | 保留结果的实际 `columns` 和 `rows` | 是，在刷新之后；对叶和节点具有权威性 |
-| `export --query N --format json` | 节点的实际列和行 | 是；在当前契约中 `json-report` 仅限根 |
-| 单次 `mad query --query N` | 叶的活跃字段 SQL | SQL，不是架构；它可能为空并失败 |
-| `serve` `query` | 先全字段 SQL，后活跃 SQL 回退 | 否；回退是预览，不是刷新查询 |
+| `describe --query N` | 叶的声明字段（每个查询表的每个字段）；组合节点的输出 | 对叶为否；它是候选集合，不是选中集合 |
+| `layout-model --query N` | 节、元素、字段绑定 | 否；显示布局选择哪些字段，而不是结果列 |
+| `node-result --query N` | 保留结果的实际 `columns` 和 `rows` | 是，刷新后；对叶和节点为权威 |
+| `export --query N --format json` | 节点的实际列和行 | 是；`json-report` 仅限根 |
+| 一次性 `mad query --query N` | 叶的活跃字段 SQL | SQL，不是架构；可能为空 |
+| `serve` `query` | 先全字段 SQL，再活跃 SQL 回退 | 否；回退是预览，不是刷新查询 |
 
-生成的 SQL 使用查询别名（`Customer0`）；`describe` 报告存储的别名（`Customer`）。
-跨接口面比较键的调用者必须考虑到这一点。返回实际列键和顺序的读取是
-`node-result`，或节点的 `export`。
+生成的 SQL 使用查询别名（`Customer0`）；`describe` 报告存储别名（`Customer`）。
+返回实际列键和顺序的读取是 `node-result` 或节点导出。
 
-#### 2.2.5 公共架构目标
+#### 2.2.5 公共架构目标（未来设计）
 
-今天叶没有公共/私有区分。其物化表包含活跃和必需字段，父节点可以通过把字段
-设为必需来引用其中任何一个。添加一个布局字段可能添加一个消费者可读取的列；
-移除它可能移除该列。架构是文档的函数，不是查询的。
+今天叶没有公共/私有区分：其物化表包含活跃和必需字段，父节点可以通过使字段成为必需
+来引用其中任何一个。以下三种设计记录为未来设计方向，而不是当前行为：
 
-目标配置给查询一个稳定的公共架构：其有序输出列表。结果表可能仍携带用于布局、
-联接、分组和谓词的私有字段，但消费者只解析输出。有三种设计可行：
-
-| 设计 | 公共架构 | 联接键 | 成本 |
+| 设计 | 公共架构 | 联接键 | 代价 |
 | --- | --- | --- | --- |
 | A. 仅输出 | 按 `outputIndex` 顺序的 `outputKey` 字段 | 父联接键必须是输出 | 编译器、解析器和 `describe`/`node-result` 变更；无隐藏标志 |
-| B. 输出加隐藏键 | 输出加上声明的私有键 | 私有键可被父节点引用，但不向外暴露 | 需要隐藏/投影标志和解析器规则；可能需要存储修订 |
-| C. 当前所有必需可见 | 整个活跃加必需的结果 | 任何架构字段 | 无变更；没有稳定架构 |
+| B. 输出加隐藏键 | 输出加声明的私有键 | 私有键可被父节点引用但不向外公开 | 需要隐藏/投影标志和解析规则；可能需要存储修订 |
+| C. 当前活跃加必需 | 整个活跃加必需结果 | 任意架构字段 | 无变更；无稳定公共架构 |
 
-两种设计都要求唯一的输出键，以及完整、无重复的 `outputIndex` 顺序。当前的
-`orderedOutputFieldsWithError:` 只检查非空键是否存在；目标编译器还必须拒绝重复键以及
-重复或空缺的索引。
+独立配置已经只发布其显式输出。未来编辑配置需要唯一输出键以及完整、无重复的
+`outputIndex` 顺序；`orderedOutputFieldsWithError:` 目前只检查存在非空键。现有文档
+必须保持当前行为，除非作者有意选择加入；该迁移和模式标志属于未来工作（§8）。
 
-推荐：目标用 A，只有真实报表需要隐藏联接键时才用 B。C 是初始配置。现有文档
-保持 C，除非作者选择加入 A 或 B。作者通过声明查询的有序输出（未来的 GUI 或
-`serve` 输出编辑器，以及目标 MADQL 输出列表）并设置其投影模式来选择加入；
-现有文档不会自行改变。
+### 2.3 表别名和输入名称
 
-跟踪一个输出穿过嵌套组合。叶 L 发布 `customer_id`、`company_name` 和 `city`；父节点 P
-联接 `L.customer_id` 并发布 `customer_name` 和 `customer.city`；根节点 R 消费 P 并发布
-`customer_name`。L 的私有 `Phone` 和任何仅布局字段永远不会到达 P。如果 L 移除
-`company_name`，P 的输出是 `E_BINDING`；如果 L 重命名它，P 必须更新；如果 L 在其布局中
-添加或移除 `Phone`，公共架构不变。
+`RptqQueryTable` 带有存储别名。SQL 输入计算别名（`Invoice`、`Invoice0`……）并拒绝
+自由别名；生成的 SQL 使用带索引的独立 `queryAlias`。MADQL 的编辑配置接受每个输入的
+可选 `AS` 别名，存储在查询表上并发射它；叶的输入别名默认为表名。`apply` 要求叶程序的
+表名和别名等于存储值；更改任一个为 `E_UNSUPPORTED`。组合输入由子查询符号标识，可以
+带别名；输入别名在查询内必须唯一。重复的组合输入别名为 `E_UNREPRESENTABLE`。
 
-### 2.3 表别名是计算出来的，不是声明的
-
-`RptqQueryTable` 存储的别名，对第一个副本是架构表的名称，对后续副本是名称
-加一个序号后缀（`Invoice`、`Invoice0`、……）。生成的 SQL 使用单独的
-`queryAlias`，它总是携带索引（`Invoice0`、`Invoice1`、……）；MADQL 使用存储
-的别名，编译器把它映射到 SQL 别名。SQL 录入解析器接受两种形式，并拒绝
-`Invoice AS i`
-（[`docs/developers/sql-entry.md`](sql-entry.html) §5）。MADQL 遵循同一规则：
-输入的别名是文档计算出的别名。程序可以写出别名，但不能重命名表。自由别名是
-`E_UNREPRESENTABLE`。
-
-组合输入没有可计算的架构表别名；它由其 `upstreamQuery` 标识。它的程序符号
-是子查询的符号，字段引用是 `<childSymbol>.<outputColumn>`。
+组合输入的程符号是子查询的符号，字段引用为 `<childSymbol>.<childOutputKey>`；带别名
+时程序使用 `<alias>.<childOutputKey>`，别名被存储并发射。
 
 ### 2.4 联接与谓词
 
-一个链接恰好是一个字段对，生成器为每个链接类型追加 `ON left = right`
-（[`MADQueryFull.m:366-380`](https://github.com/mthomason/MAD/blob/master/MAD/Source/MADQueryFull.m)）。存储可以
-持有 `INNER`、`EQUI`、`NATURAL`、`CROSS`、`LEFT OUTER`、`RIGHT OUTER` 和
-`FULL OUTER`；SQL 录入解析器拒绝 `NATURAL` 和 `CROSS`，因为它们的 SQL 形式
-不采用该条件。核心 1 支持 `INNER`、`LEFT`、`RIGHT` 和 `FULL`，每个都带一个
-`ON`。其他三种不在配置内：程序不得写出它们，包含它们的文档不可表示
-（`E_UNREPRESENTABLE`）。
+存储的链接恰是一个字段对，生成器为每个链接类型追加 `ON left = right`
+（`MAD/Source/MADQueryFull.m`）。存储可包含 `INNER`、`EQUI`、`NATURAL`、`CROSS`、
+`LEFT OUTER`、`RIGHT OUTER` 和 `FULL OUTER`。编辑程序只接受 `INNER`、`LEFT`、
+`RIGHT` 和 `FULL`，每个有一个 `ON` 和可选 `OUTER`；其他联接词是语法错误。编辑配置
+中的叶只读一个表，因此没有联接；组合查询用一个等值连接每个输入。其他存储链接类型
+（`EQUI`、`NATURAL`、`CROSS`）在预期配置之外；当前 `emit` 将任何非 LEFT/RIGHT/FULL
+链接降级为 `INNER JOIN` 而不是拒绝（§6.4）。
 
-谓词有一个运算符，取自 `=`、`<>`、`>`、`>=`、`<`、`<=`，以及一个作为字段的
-左侧。右侧是字段或存储值字符串。所有谓词都按 AND 连接。没有 `OR`、`IN`、
-`LIKE`、`BETWEEN`、函数、子查询或 `NOT`。值在存储中是一个字符串；驱动在
-生成时引用它。核心 1 接受带引号的字符串或数字作为糖，并把两者都规范化为
-单引号字符串，因为存储持有的就是后者。
+谓词有一个来自 `=`、`<>`、`>`、`>=`、`<`、`<=` 的运算符，左侧是字段。右侧是字段
+或存储值字符串。所有谓词用 AND 连接。没有 `OR`、`IN`、`LIKE`、`BETWEEN`、函数、
+子查询、`NOT`、`IS NULL` 或 `NULL` 字面量。值存储为字符串；程序可以写字符串或数字。
+包含反斜杠的字符串字面量在编辑配置中为 `E_UNREPRESENTABLE`。规范 `emit` 对看起来
+是数字的存储值不加引号，对其他值使用单引号。
 
-### 2.5 分组既是定义也是呈现
+### 2.5 分组既是呈现也是定义
 
-`RptqQueryGroup` 既是查询级排序键，也是报表分组页眉/页脚带区的拥有者。
-SQL 生成器从不发出 `GROUP BY`；分组和聚合是在物化 SQLite 表上计算的。
-核心 1 不在程序中表达分组。`emit` 省略它们，`apply` 保留它们，会删除分组的
-字段或表的编辑是 `E_BINDING`。后续配置可以增加 `GROUP BY`/`ORDER BY`，并
-采用 SQL 录入编译器已有的带区创建语义；那是 §8 中的决定 3。
+`RptqQueryGroup` 既是查询级排序键，又是报表分组头/尾节的拥有者。SQL 生成器从不
+发射 `GROUP BY`；分组和聚合在物化的 SQLite 表上计算。编辑配置在程序中以
+`E_UNREPRESENTABLE` 拒绝 `GROUP BY` 和聚合输出（"use layout group bands"）。`emit`
+省略分组；`apply` 保留每个分组及其节，因为它从不改变查询的表、字段或布局。未来
+配置可以把 `GROUP BY`/`ORDER BY` 映射到存储的分组和节（§8，决定 3）。
 
 ### 2.6 组合与逐节点报表
 
-组合中的每个节点都是一份完整报表，拥有自己的查询和布局；根是文档的默认
-节点，而不是唯一的报表（[组合报表](../composition.html)）。不是根的上游
-输入的非根节点仍是一份合法、可查看的报表。程序必须保留这样的节点；它不得因
-其位于根的传递闭包之外而拒绝它。这更正了原草稿的 §4.4。
-
-一个节点可以被多个查询消费。一个节点可以以任意有限深度馈送另一个组合节点。
-图必须无环。
+组合中的每个节点都是带自己的查询和布局的完整报表；根是文档的默认节点，而不是唯一
+报表（[Composition Reports](../composition.html)）。不是根的上游输入的非根节点仍是
+合法、可查看的报表。`emit` 声明文档中的每个查询，包括根闭包之外的节点。`apply` 可以
+针对程序命名的任意存储查询子集，并保持其余不变。节点可被多个查询消费，并可达到任意
+有限深度；图必须无环。
 
 ---
 
-## 3. 现有文档程序（拟议）
+## 3. 现有文档编辑配置
 
-**Stage 1 未实现。** 本节中的一切描述的都是拟议的编辑配置。已实现的独立示例
-是 §0.1；`emit`、`apply` 和 `save` 是未来的命令，因此没有已发布的二进制读取
-这种形式。
+编辑配置在当前 master 上由 `check --for-save`、`madql save`、`madql emit` 和
+`madql apply` 实现。程序文本不包含存储 ID 也不包含 `ID` 关键字：源和查询由程序局部
+符号命名。`save` 分配存储标识并写出新文档；`emit` 读取现有文档；`apply` 从基础文档
+写出新文档。
 
-### 3.1 示例
+### 3.1 程序示例
 
-示例使用规范符号（`s<sourceID>`、`q<queryID>`），因此它也是合法的 `emit`
-输出。源 7 是 SQL Server，表为 `Invoice`；源 9 是 PostgreSQL，表为 `Payment`。
-这些 id 仅用于说明。
-
-```
-MADQL 1;
-SOURCE s7 ID 7;
-SOURCE s9 ID 9;
-QUERY q21 ID 21 ON s7 AS SELECT * FROM Invoice;
-QUERY q22 ID 22 ON s9 AS SELECT * FROM Payment;
-QUERY q23 ID 23 AS SELECT q21.InvoiceId AS invoice_id, q22.Amount AS paid FROM q21 LEFT JOIN q22 ON q21.InvoiceId = q22.InvoiceId;
-ROOT q23;
-```
-
-为便于阅读，下面是带换行的同一程序；`emit` 写出 §6.1 的单行规范形式：
+保存为 `sales.mad` 的单叶程序（描述为匹配 SQLite 源 `sales`）是：
 
 ```
 MADQL 1;
-SOURCE s7 ID 7;
-SOURCE s9 ID 9;
-
-QUERY q21 ID 21 ON s7 AS
-  SELECT * FROM Invoice;
-
-QUERY q22 ID 22 ON s9 AS
-  SELECT * FROM Payment;
-
-QUERY q23 ID 23 AS
-  SELECT q21.InvoiceId AS invoice_id, q22.Amount AS paid
-  FROM q21
-  LEFT JOIN q22 ON q21.InvoiceId = q22.InvoiceId;
-
-ROOT q23;
+SOURCE sales;
+QUERY sales ON sales AS
+  SELECT s.id, s.region, s.amount FROM sales AS s ORDER BY s.id ASC;
+ROOT sales;
 ```
 
-`q21` 和 `q22` 是叶。`q23` 是组合查询：其输入是两个查询符号，其输出是两个
-具名列。`q21.InvoiceId` 按架构字段的名称命名叶的输出列（叶生成的别名是
-内部的）；`q22.Amount` 同理。如果 `q22` 是组合查询，其输出将是它的
-`outputKey`。
+`madql emit sales.mad` 写出下面的规范文本。因为标准单查询报表没有存储查询名，发射器
+合成查询符号 `main`；因为没有存储源逻辑名，发射器从文档文件名主干（`sales`）推导源
+符号。叶字段按规范字段名顺序（`amount`、`id`、`region`）发射，而不是程序顺序；生成
+布局和 `save` 的 JSON `outputs` 列表在布局方面仍反映程序的输出顺序。
 
-数据：Invoice id 为 1、2、3；Payment 行为 `(1, 10)`、`(1, 15)`、`(3, 0)`。
-结果是结果包 `(1, 10)`、`(1, 15)`、`(2, NULL)`、`(3, 0)`：两笔付款都保留，
-未付款的发票也保留，而 `paid` 列在左联接的右侧可空。这是报表分组、排序或
-分页之前的查询结果。
+```
+MADQL 1;
+SOURCE sales;
 
-叶自身的运行时列不由该程序指定：`SELECT *` 是 §2.2.1 的布局驱动形式，而不是
-SQL 的全列形式，运行时列是报表所选的字段（§2.2）。组合程序引用了其中两个，
-这使它们在每个叶生成的 `SELECT` 中成为必需；叶仍可以为其自身布局投影更多
-字段。
+QUERY main ON sales AS
+  SELECT s.amount, s.id, s.region
+  FROM sales AS s
+  ORDER BY s.id ASC;
 
-### 3.2 核心 1 范围
+ROOT main;
+```
 
-范围内：
+组合声明叶和组合根：
 
-- 源、查询 id 和符号、根、源查询与组合查询；
-- 叶中的物理表和计算别名；
-- 组合查询中的上游查询输入；
-- 带一个等值条件的 `INNER`、`LEFT`、`RIGHT` 和 `FULL` 联接；
-- 对字段和字符串/数字值的 AND 连接谓词；
-- 带名称和顺序的组合输出列；
-- 对现有文档的规范 emit 和暂存 apply；
-- 保留布局、分组、源、端点、凭据和元数据。
+```
+MADQL 1;
+SOURCE invoices;
+SOURCE payments;
+QUERY invoices ON invoices AS
+  SELECT i.id, i.label, i.total FROM invoices AS i ORDER BY i.id ASC;
+QUERY payments ON payments AS
+  SELECT p.invoice_id, p.amount FROM payments AS p;
+QUERY joined AS
+  SELECT i.id, i.label, i.total, p.invoice_id, p.amount
+  FROM invoices AS i
+  LEFT JOIN payments AS p ON i.id = p.invoice_id
+  ORDER BY i.id ASC;
+ROOT joined;
+```
 
-核心 1 范围外，以及原因：
+`madql emit` 写出：
 
-| 构造 | 状态 | 原因 |
+```
+MADQL 1;
+SOURCE invoices;
+SOURCE payments;
+
+QUERY invoices ON invoices AS
+  SELECT i.id, i.label, i.total
+  FROM invoices AS i
+  ORDER BY i.id ASC;
+
+QUERY payments ON payments AS
+  SELECT p.amount, p.invoice_id
+  FROM payments AS p;
+
+QUERY joined AS
+  SELECT i.id AS id, i.label AS label, i.total AS total, p.invoice_id AS invoice_id, p.amount AS amount
+  FROM invoices AS i
+  LEFT JOIN payments AS p ON i.id = p.invoice_id
+
+  ORDER BY i.id ASC;
+
+ROOT joined;
+```
+
+这里保存的文档存储叶查询名（`invoices`、`payments`）和根名（`joined`），因此发射的
+源符号来自叶查询名；组合输出保持书写顺序，每个叶的字段按规范名称顺序。`ORDER BY`
+前的空行是当前发射器的格式。
+
+### 3.2 范围与可表示性限制
+
+编辑配置范围：
+
+- 源声明、符号、根、叶和组合查询；
+- 读取恰好一个捕获表及所有捕获字段、带可选谓词和至多一个排序的叶；
+- 读取已声明查询符号、以等值连接每个输入、投影命名输出并带谓词和至多一个排序的
+  组合查询；
+- `check --for-save`、`save`（创建带生成表布局的文档）、`emit` 以及对现有文档的
+  `apply`。
+
+配置外或被拒绝：
+
+| 构造 | 结果 | 说明 |
 | --- | --- | --- |
-| 创建或删除查询 | `E_REFERENCE` | 查询成员关系属于基础；分配是后续配置 |
-| 核心 1 中的叶投影或别名 | `E_UNREPRESENTABLE` | 叶编译器没有可遵循的存储投影 |
-| 与布局无关的叶投影 | 编辑配置之外 | 独立配置中**已实现**；编辑配置的存储仍开放 |
-| 自由表别名（`Invoice AS i`） | `E_UNREPRESENTABLE` | 别名是计算出来的 |
-| `GROUP BY`、`ORDER BY`、聚合 | 编辑程序为 `E_SYNTAX` | 独立配置中**已实现**；编辑配置保留分组 |
-| `NATURAL`、`CROSS`、`EQUI` 联接 | 文档中为 `E_UNREPRESENTABLE`；程序中为 `E_SYNTAX` | 生成器的单对形状不适合 |
-| `OR`、`IN`、`LIKE`、`BETWEEN`、函数、子查询、`NOT` | `E_SYNTAX` | 谓词模型无法表示 |
-| `DISTINCT`、`LIMIT` | `E_SYNTAX` | 未存储；应用拥有其结果上限 |
-| 端点、凭据、连接字符串 | 不适用 | CLI 与文档状态 |
-| 布局、带区、元素 | 不适用 | CLI 规范 §7 |
+| 叶读取不是恰好一个表 | `E_UNREPRESENTABLE` | 拆分为每表一个查询并在组合查询中联接 |
+| 叶遗漏或重复捕获字段 | `E_UNREPRESENTABLE` | 缺失字段按排序命名 |
+| 查询中有聚合输出或 `GROUP BY` | `E_UNREPRESENTABLE` | 文档通过布局元素和分组带进行聚合 |
+| 多于一个排序 | `E_UNREPRESENTABLE` | 存储查询有一个排序字段 |
+| 重复输出键 | `E_SYNTAX` | 编辑配置诊断 |
+| `SELECT *` | `E_UNSUPPORTED` | 解析器拒绝；退出 6 |
+| 包含反斜杠的字符串字面量 | `E_UNREPRESENTABLE` | 便携谓词值无法安全存储 |
+| 重复组合输入别名 | `E_UNREPRESENTABLE` | 文档查询不能自联同一输入 |
+| 组合联接数不等于输入数减一 | `E_UNREPRESENTABLE` | 每个联接输入一个等值条件 |
+| 多查询的叶根，或单个组合查询 | `E_UNREPRESENTABLE` | 多个查询需要组合根 |
+| 应用结构变更 | `E_UNSUPPORTED` | 更改表、别名、字段、联接、输入或输出绑定 |
+| 应用新增或删除查询 | `E_BINDING` | `apply` 保留现有查询标识 |
+| 联接词 `NATURAL`、`CROSS`、`EQUI` | `E_SYNTAX` | 不在编辑程序语法中 |
+
+保存程序会创建源行、架构、查询图、非根节点的结构节，以及根本的生成可编辑表布局：
+report-header 中的标题标签、page-header 中的列标题，以及按根程序输出顺序排列的
+detail 数据字段。`save` 总是写 `"layout": true`；不创建无布局报表。
 
 ---
 
-## 4. 编辑配置的具体语法（拟议）
+## 4. 编辑配置的具体语法
 
-EBNF 约定：带引号的终结符；逗号表示序列；`|` 表示选择；`{}` 表示零个或多个；
-`[]` 表示可选。起始符号消费整个输入。下面的词法记号是原子的。
-这是核心 1 的编辑语法；已实现的独立语法是 §0.1.1。
+编辑配置原样使用 §0.1.1 的语法。它不增加 `ID` 关键字、存储标识符产生式、`SELECT *`
+形式，也不增加新的字面量或联接语法。以下语义规则决定解析后的程序是否可表示。
 
-```ebnf
-program    = "MADQL", version, ";", {source}, query, {query}, "ROOT", symbol, ";" ;
-source     = "SOURCE", symbol, "ID", positive, ";" ;
-query      = "QUERY", symbol, "ID", positive, ["ON", symbol], "AS", select, ";" ;
-select     = "SELECT", projection, "FROM", input, {join}, [where] ;
-projection = "*" | output, {",", output} ;
-output     = field, "AS", name ;
-input      = (tableName | symbol), ["AS", name] ;
-join       = joinType, "JOIN", input, "ON", field, "=", field ;
-joinType   = "INNER" | "LEFT" ["OUTER"] | "RIGHT" ["OUTER"] | "FULL" ["OUTER"] ;
-where      = "WHERE", predicate, {"AND", predicate} ;
-predicate  = field, operator, (field | literal) ;
-field      = name, ".", name ;
-operator   = "=" | "<>" | ">" | ">=" | "<" | "<=" ;
-literal    = string | number ;
-name       = bare | quoted ;
-tableName  = name ;
-symbol     = name ;
-version    = "1" ;
-positive   = decimal, 1..9223372036854775807, no leading zero ;
-```
-
-词法规则：
-
-- UTF-8，无 BOM。记号之间：空格、制表符、CR、LF，以及从 `--` 到行尾或文件尾
-  的行注释。
-- 扫描最长记号。相邻的单词或数字记号需要分隔符。
-- `bare` 匹配 `[A-Za-z_][A-Za-z_0-9]*`。关键字是 ASCII、大小写不敏感且保留：
-  `MADQL`、`SOURCE`、`QUERY`、`ID`、`ON`、`AS`、`SELECT`、`FROM`、`INNER`、
-  `LEFT`、`RIGHT`、`FULL`、`JOIN`、`WHERE`、`AND`、`ROOT`。
-- `quoted` 是双引号名称；双写的引号编码一个引号。解码后的名称必须非空，
-  且不得包含 NUL、CR 或 LF。裸名称和带引号名称表示精确解码后的 Unicode
-  标量值序列；比较区分大小写，不做规范化。
-- `string` 是单引号；双写的单引号编码一个引号。解码后的值可以包含除 NUL 外的
-  任何标量。`number` 是可选的 `-` 加 ASCII 数字，没有指数，也没有前导零，
-  除非值恰好是 `0`。
-- 版本不是 `1` 时为 `E_VERSION`。
-- 在带引号名称或字符串内部遇到输入结束时为 `E_SYNTAX`。
-- 作为裸关键字出现的名称必须加引号。
-
-该语法有意为两种查询共用一个 `projection` 产生式，但语义不同（§5.3）：
-`*` 仅在叶中合法；输出列表仅在组合查询中合法。写错一种是
-`E_UNREPRESENTABLE`，而不是解析错误，因为文本是格式良好的，拒绝它的是
-文档模型。
-
-当查询声明 `ON <source>` 时，`input` 是物理表名；当查询不声明时，它是查询
-符号。两个命名空间在一个查询内不重叠。
-
-输入上可选的 `AS <name>` 必须等于输入的计算别名（§2.3）。当它会重复表名时，
-`emit` 省略它。不同的别名是 `E_UNREPRESENTABLE`。
+- 版本不是 `1` 为 `E_VERSION`；畸形词法单元或缺少 `AS`、`SELECT`、`FROM`、`;`、
+  `ROOT` 为 `E_SYNTAX`。`SELECT *` 为 `E_UNSUPPORTED`。
+- `quoted` 名称用双引号括起；双写引号编码一个引号。解码后的名称必须非空且不含 NUL、
+  CR 或 LF。裸名和引号名表示精确的 Unicode 标量序列；比较区分大小写。
+- `string` 字面量用单引号括起；双写引号编码一个引号；禁止 NUL。`number` 是可选 `-`
+  加 ASCII 数字，无指数，除 `0` 外无前导零。
+- 当查询声明 `ON <source>` 时，`input` 是物理表名；否则是查询符号。可选 `AS <name>`
+  命名别名；省略时别名为输入名。两个命名空间在一个查询内不重叠。
+- `projection` 始终是非空输出列表。叶的输出必须恰好覆盖每个捕获字段一次；组合查询
+  的输出必须命名子输出键。解析器在语法上接受聚合，编辑配置随后以 `E_UNREPRESENTABLE`
+  拒绝。
+- `GROUP BY` 和多个 `ORDER BY` 项可被解析，编辑配置以 `E_UNREPRESENTABLE` 拒绝。
+  `WHERE` 谓词用 AND 连接；不接受 `NATURAL`、`CROSS`、`EQUI`、`OR`、`IN`、`LIKE`、
+  `BETWEEN`、函数、子查询、`NOT`、`IS NULL` 和 `NULL`。
 
 ---
 
-## 5. 编辑配置的静态语义（拟议）
+## 5. 编辑配置的静态语义
 
-本节中的成员规则、存储标识符、布局推导字段和绑定规则属于拟议的编辑配置。
-已实现的独立语义共享关系意图，但不共享这些文档标识规则。
+编辑配置诊断来自 `MADCLIEditingProfile`。它们使用 `E_UNREPRESENTABLE`、`E_BINDING`、
+`E_SYNTAX` 和 `E_SNAPSHOT`，并携带诊断对象，包含 `code`、`message`、可选 `query`、
+可选 `field` 和 `span`（`startByte`/`endByte`，UTF-8 字节或 `null`）。独立
+`check`/`run`/`plan` 使用 `MADQLChecker` 及其 `E_DUPLICATE`、`E_REFERENCE`、`E_FIELD`、
+`E_TYPE`、`E_CYCLE`、`E_ROOT` 代码（适用时）。`check --for-save` 同时运行独立检查器
+和编辑配置。
 
-### 5.1 命名空间与标识
+### 5.1 命名空间、标识与成员关系
 
-1. 源符号和查询符号是程序局部的。每个恰好声明一次。源符号和查询符号是
-   独立的命名空间；一个源和一个查询可以共享名称。规范符号是
-   `s<十进制源 id>` 和 `q<十进制查询 id>`。
-2. 源 `ID` 是基础中已有的 `RptqDatabase.identifier`。查询 `ID` 是已有的
-   `RptqQuery.identifier`。id 不存在、或 id 属于错误种类的声明是
-   `E_REFERENCE`。
-3. 程序必须恰好一次声明基础中的每个查询，使用相同的 id 和相同的根。缺失、
-   多余、重复或重新编号的查询是 `E_REFERENCE`。这是成员规则。它使针对性
-   编辑能够保留不相关的节点。
-4. 一个源可以被声明，并被多个叶使用。基础中没有被任何叶使用的源不声明，
-   并被保留。
-5. 符号不是文档名称。声明 `QUERY q21` 不读写 `RptqQuery.name`；它不是重命名。
-   查询的显示名称是文档元数据。
+1. 源符号和查询符号是程序局部名。每个查询符号必须唯一（编辑配置为 `E_SYNTAX`；
+   独立检查器为 `E_DUPLICATE`）。源符号和查询符号是独立命名空间。规范发射的查询
+   符号是存储查询名、单无名报表查询的 `main`，或多查询文档中无名时的 `q<queryID>`；
+   重名得到 `_2`、`_3`……后缀。规范发射的源符号在组合中是叶查询名、单叶报表中
+   是文档文件名主干，或 `s<queryID>` 回退，需要时加后缀。
+2. 程序中没有存储 ID。`apply` 按存储的 `RptqQuery.name` 把每个程序查询与现有文档
+   查询匹配；唯一叶查询无名的标准报表按位置匹配。匹配不到现有查询的程序查询为
+   `E_BINDING`；`apply` 从不创建或删除查询。它可以命名组合查询的子集；未命名的
+   查询被保留。`ROOT` 必须命名程序中声明的查询。
+3. 声明的源符号必须命名命令能解析的源：`save`/`check --for-save` 要求每个声明的
+   源有绑定和捕获架构（来自 `--snapshot` 文件或实时捕获）；`apply` 要求文档有该名
+   的源（单叶报表从文件名主干推导，组合从叶查询名推导）。未知源为 `E_BINDING`；
+   缺失、不完整或不匹配的快照为 `E_SNAPSHOT`（无法读取的快照文件为 `E_INPUT`）。
+4. 符号不是文档名。`QUERY q21` 不读写 `RptqQuery.name`；`save` 对多查询文档把程序
+   查询符号写为存储名，并让单一报表的叶查询保持无名。
+5. 查询之间的前向引用合法；查询按依赖顺序处理。编辑配置中循环为 `E_SYNTAX`，独立
+   检查器中为 `E_CYCLE`。
 
 ### 5.2 输入与别名
 
-1. 在叶中，每个输入都是查询所声明源的物理表，针对该源捕获的架构解析。表名
-   必须与捕获的拼写匹配；带引号的名称精确比较。核心 1 中没有 catalog 或
-   schema 限定：带点的名称是一个加引号的表名。
-2. 在组合查询中，每个输入都是查询符号，该查询必须存在、不得是查询本身，
-   且不得产生环。叶输入和查询输入不能共享一个 `FROM`。
-3. 输入别名必须是计算别名：第一个副本用表名，后续副本用名称加一个十进制
-   序号后缀，组合输入用子查询符号。重命名的别名是 `E_UNREPRESENTABLE`。
-4. 关系别名在一个 `FROM` 内唯一。同一张表的两个副本使用两个不同的计算别名。
-5. 每个字段引用都由输入别名限定。引用不在 `FROM` 中的别名是 `E_REFERENCE`；
-   字段不在该输入的架构上是 `E_FIELD`。
+1. 叶中唯一输入是查询声明源的物理表，针对该源的捕获架构解析。表名必须匹配捕获
+   拼写；引号名精确比较。
+2. 组合查询中每个输入是已声明查询符号，不是查询本身且不形成循环（未声明子节点为
+   `E_BINDING`，循环为 `E_SYNTAX`）。叶输入和查询输入不能共享一条 `FROM`/联接链。
+3. 输入别名默认为输入名；显式 `AS <name>` 存储在 `RptqQueryTable` 上并发射。叶的
+   表名和别名在 `apply` 中是结构性的：更改任一个为 `E_UNSUPPORTED`。组合输入别名在
+   查询内必须唯一；重复别名为 `E_UNREPRESENTABLE`。
+4. 每个字段引用由输入别名限定。引用不在查询中的别名为 `E_BINDING`（编辑配置）或
+   `E_REFERENCE`（独立检查器）；字段不在该输入的架构或输出列表中为 `E_BINDING`
+   （编辑）或 `E_FIELD`（独立）。
 
 ### 5.3 投影
 
-1. 叶的投影必须是 `*`。它声明叶没有存储的投影；运行时列遵循 §2.2。叶中任何
-   显式输出列表都是 `E_UNREPRESENTABLE`。
-2. 组合查询的投影必须是非空输出列表。每个输出是
-   `<input>.<field> AS <key>`：
-   - `<input>` 是 `FROM` 中的输入别名；
-   - `<field>` 是该输入输出架构的一个字段——叶子的架构字段名，或组合子节点的
-     `outputKey`；
-   - `<key>` 非空且在列表中唯一；重复是 `E_DUPLICATE`。
-3. 输出顺序是书写顺序，它成为对应 `RptqQueryField` 行上的
-   `outputKey`/`outputIndex` 对。只用于联接或谓词的字段不是输出；它作为
-   非输出字段留在查询中。
-4. 组合查询必须至少有一个输出。零输出的组合查询在核心 1 中没有可表示的
-   结果列；它是 `E_UNREPRESENTABLE`，而不是空列表。
+1. 叶的输出列表必须恰好包含每个捕获架构字段一次。遗漏字段为 `E_UNREPRESENTABLE`，
+   按排序命名缺失字段；多次选择字段为 `E_UNREPRESENTABLE`。聚合输出为
+   `E_UNREPRESENTABLE`。
+2. 叶输出的键是显式 `AS` 名或字段名；重复键为 `E_SYNTAX`。当前 `save` 和 `emit`
+   不保留叶输出别名：`save` 成功并把架构字段存储在其字段名之下，`emit` 写出字段名。
+   不要依赖叶 `AS` 别名往返（§6.4）。
+3. 组合查询的投影必须是非空输出列表；每个输出为 `<input>.<childOutputKey> AS <key>`
+   （显式键或子输出键）。输入别名和子输出键必须解析（`E_BINDING`）；重复键为
+   `E_SYNTAX`；聚合输出为 `E_UNREPRESENTABLE`。
+4. 输出顺序是书写顺序，并成为相应 `RptqQueryField` 行上的 `outputKey`/`outputIndex`。
+   仅用于联接或谓词的字段不是输出；它保持为非输出字段行。
+5. 规范 `emit` 按架构字段名再按查询字段标识符排序叶字段；按 `outputIndex` 排序组合
+   查询输出。`save` 生成的布局按根程序书写输出顺序排序根的数据字段。
 
 ### 5.4 联接
 
-1. 一个联接恰好有一个等值条件，`left = right`。每一侧都是字段。恰好一侧属于
-   新引入的输入；另一侧属于累积的左侧。联接从左到右求值。
-2. 联接类型是 `INNER`、`LEFT`、`RIGHT`、`FULL` 之一。`OUTER` 被接受为
-   `LEFT`、`RIGHT` 或 `FULL` 之后的可选词；`emit` 省略它。此集合之外的类型
-   在程序中是 `E_SYNTAX`，在文档中是 `E_UNREPRESENTABLE`。
-3. 联接图必须无环。回边是 `E_CYCLE`，诊断会指明环中的一个成员。
-4. 按构造，每个输入都由 `FROM`/联接链连接；语法没有逗号联接，交叉联接不在
-   核心 1 中。
+1. 编辑配置中的叶没有联接：在一个叶中联接两个表为 `E_UNREPRESENTABLE`。组合查询
+   在第一个输入之后每个输入必须有一个联接（`joins.count + 1 == inputs.count`）；
+   否则为 `E_UNREPRESENTABLE`。
+2. 联接恰有一个等值 `left = right`；两侧都是字段，且都必须解析为子输出键。联接
+   类型为 `INNER`、`LEFT`、`RIGHT`、`FULL`；`OUTER` 可在 `LEFT`、`RIGHT` 或
+   `FULL` 后接受，`emit` 省略它。程序中其他联接词为 `E_SYNTAX`。
+3. 文档中使用其他存储类型（`EQUI`、`NATURAL`、`CROSS`）的链接在预期配置之外；
+   当前 `emit` 将其降级为 `INNER JOIN`。图必须无环；循环为 `E_SYNTAX`（编辑）或
+   `E_CYCLE`（独立）。
+4. 每个输入按构造由 `FROM`/联接链连接；语法没有逗号联接或交叉联接。`apply` 拒绝
+   对组合查询输入、联接或输出绑定的任何更改（`E_UNSUPPORTED`）。
 
 ### 5.5 谓词
 
-1. 每个谓词是 `field operator (field | literal)`。字段操作数的解析方式与投影
-   字段相同。字面量是字符串或数字；其存储形式是解码后的字符串。
-2. 对不在 `FROM` 中的输入字段的谓词是 `E_REFERENCE`。操作数无法忠实比较的
-   比较是 `E_TYPE`；核心 1 不定义超出叶驱动自身比较和组合查询 SQLite 物化
-   规则之外的跨驱动强制转换。
-3. 谓词按书写顺序按 AND 连接。重复谓词不是错误；它们是冗余的，不是错误的。
-4. 字面量 `NULL` 不在核心 1 中。与 SQL NULL 的比较没有可表示的谓词；请使用
-   字段比较，或省略该筛选器。
+1. 每个谓词是 `field operator (field | literal)`。左字段和右字段针对输入别名和
+   架构字段（叶）或子输出键（组合）解析。字面量是字符串或数字；其存储形式是解码
+   后的字符串。包含反斜杠的字符串字面量在编辑配置中为 `E_UNREPRESENTABLE`。
+2. 谓词按书写顺序用 AND 连接，重复谓词是冗余而非错误。没有 `OR`、`IN`、`LIKE`、
+   `BETWEEN`、函数、子查询、`NOT`、`IS NULL` 或 `NULL` 字面量。
+3. 操作数无法忠实比较的谓词在组合查询中为 `E_TYPE`；叶谓词遵循其驱动的比较。
+   `apply` 替换每个编辑查询的所有谓词，并绑定到现有字段行。存储顺序是程序顺序。
+4. 编辑配置中 `ORDER BY` 至多接受一个排序；更多为 `E_UNREPRESENTABLE`。其字段必须
+   解析为捕获字段（叶）或子输出键（组合），否则为 `E_BINDING`。`ASC` 为默认；
+   `emit` 总是写出 `ASC` 或 `DESC`。
+5. 当前 `emit` 将每个谓词用括号括起；MADQL 解析器不接受带括号谓词。因此对带任何
+   谓词的文档，`emit` 以 `E_INTERNAL`（退出 9）失败且不写出文本（§6.1）。
 
 ### 5.6 根与可达性
 
-1. 恰好需要一个 `ROOT <query symbol>;`。该符号必须命名一个已声明的查询。
-2. 在组合中，根 id 必须等于基础存储的根 id；不同的根是 `E_ROOT`。在普通
-   报表中没有存储的 `RptqDocument.rootQuery`：其单一默认查询就是程序的报表
-   根。`emit` 命名该查询，`apply` 保留无根的存储状态；在普通报表上创建根行
-   是 `E_ROOT`，而不是兼容性修复。
-3. 不是根上游的查询仍然合法：组合可以包含根不消费的叶报表，该报表可独立
-   查看（§2.6）。程序像声明任何其他查询一样声明它。
-4. 图必须无环。一个查询可以馈送多个消费者。一个消费者可以消费多个输入。
+1. 恰需要一个 `ROOT <query symbol>;`，符号必须命名已声明查询（编辑配置为
+   `E_BINDING`；独立检查器为 `E_ROOT`）。
+2. 单查询程序必须是叶（`QUERY ... ON ...`）；单个组合查询为 `E_UNREPRESENTABLE`。
+   多查询程序必须有组合根；多查询的叶根为 `E_UNREPRESENTABLE`。
+3. 不在根上游的查询合法且可独立查看（§2.6）；`emit` 声明它，`apply` 可以像任何其他
+   查询一样针对或保留它。一个查询可以供给多个消费者。图必须无环。
+4. 标准单查询报表没有存储根行；`emit` 把默认叶查询命名为 `ROOT main;`，`apply`
+   保留无根状态。组合中保留存储根；`apply` 不更改它。试图更改根形状的程序应用会被
+   上述程序检查拒绝。
 
-### 5.7 离线检查与绑定检查
+### 5.7 离线与绑定检查
 
-1. 语法、符号命名空间、重复声明、输出名称唯一性、别名语法和依赖图无需文档
-   即可检查（`check PROGRAM`）。
-2. 计算别名匹配、源架构解析、源/查询 id 存在性、成员关系、根标识、叶可表示
-   性、输出字段存在性，以及布局/分组/父绑定保真需要基础（`check --against
-   BASE` 和 `apply`）。
-3. 两种模式都不连接源。物理字段检查使用捕获的架构，而不是实时服务器。没有
-   基础的 `check PROGRAM` 报告 `documentChecks: "pending"`。
-4. `apply` 执行与绑定 `check` 相同的检查；核心 1 中没有单独的“force”模式。
+| 命令 | 读取 | 写入 | 检查与连接 |
+| --- | --- | --- | --- |
+| `run` / `madql run` | 程序、绑定或文档 | 行或文件 | 语法、符号、引用、输出、实时字段/类型、凭据；连接 |
+| `check` / `madql check` | 程序、可选绑定/文档 | 无 | 图检查；`--live` 或快照增加文档/目录检查；`--for-save` 需要 `--bindings` 加 `--live` 或 `--snapshot` |
+| `plan` / `madql plan` | 程序、绑定或文档 | 无 | 执行阶段与 SQL；不读行；`--live` 可选 |
+| `madql save` | 程序、绑定、快照或实时元数据 | 新 `.mad` | 解析、绑定、捕获架构、编辑配置诊断、生成布局；实时捕获为密码源连接 |
+| `madql emit` | `.mad` | 文本到 stdout 或 `--out` | 离线；配置/形状和规范自解析；无凭据 |
+| `madql apply` | 程序、基础 `.mad` | 新 `.mad` | 离线；文档提供的架构、编辑配置诊断、结构检查、可选 `--if-match`；无凭据或绑定 |
+
+`check --for-save` 报告 `saveable` 和 `saveDiagnostics`，并在 `checksPerformed` 中
+加入 `save-profile`。没有 `--bindings` 或 `--against` 时，`check` 报告
+`level: "graph"`；有绑定但无目录时报告 `documentChecks: "pending"`。快照模式离线，
+拒绝认证、`--live` 和 TLS 选项；`--live` 与 `--snapshot` 互斥。快照必须完整，其
+`logicalName` 必须匹配已声明源；无 `logicalName` 的单源快照继承程序的唯一源符号。
+`apply` 对文档执行相同的配置检查，没有强制模式。`--param` 和 `--params` 以
+`E_UNSUPPORTED` 拒绝。
 
 ---
 
-## 6. 序列化、apply 与保真（编辑配置，拟议）
+## 6. 序列化、apply 与保留
 
-`emit` 和 `apply` 是拟议编辑配置的操作，没有任何 Stage 1 命令实现它们。独立
-运行不使用它们：其程序就是源文本，运行它产生一个结果，而不是编辑一份报表。
-下面的保真规则是未来的编辑实现必须保留的。
+`emit` 和 `apply` 是编辑配置的序列化操作。它们离线，不连接任何源。`save` 是逆操作：
+把已检查程序降低为带源、架构、查询图、节和生成表布局的新文档。
 
-### 6.1 规范文本
+### 6.1 规范文本与 emit
 
-`emit BASE` 写出一个 UTF-8 程序，`MADQL 1;` 在最前，末尾一个 LF，无 BOM。
-它写出：
+`madql emit DOC [--out PATH]` 写出一段 UTF-8 程序，首行为 `MADQL 1;`，末尾 LF，无
+BOM。`--out PATH` 原子写出文件并替换现有路径；无 `--out` 或 `--out -` 写到 stdout；
+`--json` 需要 `--out PATH` 并报告 `path` 和 `bytes`（否则用法 `E_USAGE`）。`emit`
+只读取文档，从不刷新也不写缓存。
 
-1. 按源 id 升序的源声明；
-2. 按查询 id 升序的查询定义；
-3. `ROOT q<id>;`。
+规范规则：
 
-格式规则：
+1. 源声明在前，按源符号去重，按依赖顺序查询中的首次使用顺序排列；如果有源则后跟
+   一个空行。
+2. 查询定义按依赖顺序（上游查询在消费者之前）跟随；根最后以 `ROOT <symbol>;` 命名。
+3. 关键字大写；`SELECT` 和 `FROM` 两空格缩进；每个查询一个声明，空行分隔；无制表符；
+   无注释。
+4. 符号和标识符若匹配 `[A-Za-z_][A-Za-z_0-9]*` 且不是关键字则裸写；否则用双引号和
+   双写引号括起。
+5. 叶为 `QUERY <symbol> ON <source> AS`，`SELECT <fields>` 按规范字段顺序，
+   `FROM <table> AS <alias>`；`AS <alias>` 总是发射。组合查询为 `QUERY <symbol> AS`，
+   输出按 `outputIndex` 排序，`FROM <child> AS <alias>`，每个联接
+   `INNER|LEFT|RIGHT|FULL JOIN <child> AS <alias> ON <left> = <right>`；省略 `OUTER`。
+6. 谓词写为 `(<left> <op> <right>)`，按存储顺序用 `AND` 连接；看起来是数字的存储值
+   不加引号，其他值用单引号并双写引号。当前 `emit` 随后对带任何谓词的文档自身解析
+   检查失败（§6.4）。
+7. 单个排序写为 `ORDER BY <alias>.<key> ASC|DESC`；没有存储排序时不写。
+8. `emit` 忽略布局节、元素、分组、源端点、凭据、`sqlSourceText` 和其他元数据：只
+   写出图。
 
-- 关键字大写；记号之间一个 ASCII 空格；逗号后跟一个空格；`.` 周围无填充；
-  无制表符；每行一个声明。
-- 规范符号是 `s<sourceID>` 和 `q<queryID>`，始终为裸形式。
-- 表、字段或输出名称在匹配 `[A-Za-z_][A-Za-z_0-9]*` 且不是关键字时为裸形式；
-  否则为双引号形式，双写引号。
-- 谓词值始终是单引号字符串，即使它看起来像数字。这是可存储形式；程序可以
-  写数字，`apply` 存储其十进制文本。
-- 叶是 `SELECT * FROM <table> [AS <computed alias>] ...`；当别名等于表名时
-  省略 `AS`。
-- 组合输入是 `FROM q<childID>`；字段是 `q<childID>.<name>`。
-- 联接是 `LEFT JOIN <input> ON <left> = <right>`。内联接写作 `INNER`；
-  省略 `OUTER`。
-- `WHERE` 子句是 `WHERE <predicate> AND <predicate> ...`，按存储顺序。
-- 输入中忽略注释，且从不发出。
-- 如果任何查询无法表示，`emit` 以 `E_UNREPRESENTABLE` 失败，且不写出部分
-  文本。
+当文档没有查询、叶不是恰有一个表或有链接、组合查询没有输入或输出、或联接图无法归约
+为单一联接树时，`emit` 以 `E_UNREPRESENTABLE` 失败且不写部分文本。当其生成的文本
+无法解析时以 `E_INTERNAL` 失败；已知情况是上面的带括号谓词。重新发射未更改的文档是
+确定性的；重新应用未更改的已发射叶程序是无操作。
 
-发出后再 `apply` 必须重现查询 id、表别名和序号后缀、链接类型和字段对、谓词
-及其存储值、输出键和顺序、根 id，以及每个不是根上游的查询。重新发出成功
-应用的程序必须逐字节相同。
+### 6.2 Apply
 
-### 6.2 Apply 是暂存的文档编辑
+`madql apply PROGRAM --against DOC --out NEW [--if-match SHA256]`：
 
-`apply PROGRAM --against BASE --out NEW`：
+1. 解析程序，离线打开 `DOC`，从文档推导源描述符和捕获架构（无 `--bindings`、凭据
+   或源连接），并运行编辑配置检查。
+2. 拒绝 `--out` 等于 `--against`（用法）、已存在的 `NEW`（`E_CONFLICT`）以及不匹配
+   输入字节的 `--if-match` SHA-256（`E_CONFLICT`）。输入从不原地修改。
+3. 按存储名称把每个程序查询匹配到现有查询（单个无名叶按位置）；未匹配查询为
+   `E_BINDING`。
+4. 写入前检查结构标识：叶的输入数、联接、表名、别名、字段集和输出键必须匹配存储
+   叶，否则 `E_UNSUPPORTED`；组合查询的输入、联接和输出绑定必须匹配，否则
+   `E_UNSUPPORTED`。
+5. 删除并重建每个目标查询的谓词和单个排序，绑定到现有 `RptqQueryField` 行。不删除
+   或重建查询、表、字段、链接、节、分组或源。
+6. 在 `NEW` 旁写出暂存临时文档，读回并以无覆盖原子重命名发布。任何失败时 `NEW`
+   不变且 `DOC` 不变。命令不刷新；新文件没有缓存（之后的 `result` 在 `mad refresh`
+   前以 4 和 `E_NO_RESULT` 退出）。
+7. 使用 `--json` 时，成功体包含 `path`、`bytes` 和 `queries`（程序的查询数）；不报告
+   差异或来源决定。
 
-1. 解析并检查程序，然后对照 `BASE` 检查它（§5.7）。
-2. 把 `BASE` 复制到目标文件系统上的暂存目录。
-3. 对暂存存储应用图编辑，使用查询设计器和 `serve` 所用的同一批工厂
-   （`newQueryTableForSchemaTable:`、`newQueryLinksWithLeftField:`、
-   `newQueryPredicateFactory…`、分组和输出辅助方法）。它不使用 SQL 录入编译器
-   的删除并重建式替换。
-4. 保存、重新打开暂存文档，并验证 id、边、输出和幸存的绑定。
-5. 用不替换的原子重命名发布 `NEW`；任何失败时，`NEW` 未受影响。
+当前 apply 限制（已验证行为）：
 
-命令契约、暂存和退出码见 [`cli-spec.md`](cli-spec.html) §5.4。`apply` 不刷新。
-新路径没有缓存，也没有凭据绑定。
+- 叶输出别名是结构不匹配：更改或添加输出键为 `E_UNSUPPORTED`。
+- 对组合查询，存储输出比较包括每个子字段行，包括非输出字段。对省略任一子输出的
+  已发射组合无更改应用会以 `E_UNSUPPORTED` 失败。当每个子输出都以其存储键存在时
+  （跨全部输出集重命名只有在所有字段仍是输出且键唯一时有效），无更改 apply 成功。
+- 对只命名组合中某些查询的程序应用对这些查询成功，并保持其余不变。
 
-### 6.3 保真
+### 6.3 保留
 
-在格式允许的地方，Apply 必须逐字节保留：
+`apply` 保留以下内容，且暂存写入从不部分更新：
 
-- 每个查询的布局带区、行、元素、排版、几何和字段绑定；
-- 每个 `RptqQueryGroup` 及其分组页眉/页脚带区；
-- 每个源的 `RptqDatabase` 和 `RptqDatabaseCredentals` 行、端点、驱动 id 和
-  用户名提示；
-- 文档行、纸张尺寸、元数据 plist、缩略图和所需能力记录；
-- 当程序不改变某查询的图时，该查询的 `sqlSourceText`；
-- 每个不是根上游的查询。
+- 每个查询的布局节、行、元素、排版、几何和字段绑定（`referencesQueryField` 标识
+  保留）；
+- 每个 `RptqQueryGroup` 及其分组头/尾节；
+- 每个源的 `RptqDatabase` 和 `RptqDatabaseCredentals` 行、端点、驱动 ID 和用户名
+  提示；凭据从不复制到程序或输出文本；
+- 文档行、纸张大小、元数据 plist、缩略图和所需能力记录；
+- 程序未针对的每个查询，以及每个查询的 ID、表别名、drop 索引、链接、字段行、
+  输出键和输出顺序；
+- 每个查询的 `sqlSourceText`；与早先提出的策略不同，`apply` 既不清理也不标记过期，
+  也不报告来源变更。
 
-字段标识是 `(query, query table, schema field)`。保留表和字段的编辑会保留
-`RptqQueryField` 行，因此布局元素的 `referencesQueryField` 保持有效。保留其
-键和字段的组合输出保留其输出行；重命名输出会在同一字段行上改变键，而解析
-共享架构字段的父节点会跟随新键。移除输出本身则不同：需要该列的消费者不再
-拥有它。
+字段标识为 `(查询, 查询表, 架构字段)`。因为 `apply` 拒绝表、字段、链接和输出绑定的
+结构变更，它不能通过程序编辑使布局元素的字段引用或分组字段孤立；谓词和排序不被布局
+引用。显示字段的布局元素在应用谓词或排序编辑后保留相同 ID 和绑定。可表示叶文档的
+无操作 `apply` 保留布局元素 ID，`diff --scope all --exit-code` 报告 `identical`。
 
-当编辑会使任何保留的引用悬空时，Apply 必须以 `E_BINDING` 拒绝整个编辑：
+### 6.4 拒绝与不可表示形状
 
-- 布局元素的 `referencesQueryField`，其表或字段将被移除；
-- 分组的字段或其带区；
-- 组合父节点对某个子字段的引用，该字段将不再是输出；
-- 同一节点上的布局元素所显示的某个输出，若该输出被移除。
+| 条件 | 代码 | 界面与行为 |
+| --- | --- | --- |
+| 叶读取不是恰好一个表，或有联接 | `E_UNREPRESENTABLE` | `save`/`check --for-save`/`apply` 验证；`emit` 也拒绝 |
+| 叶遗漏或重复捕获字段 | `E_UNREPRESENTABLE` | 缺失字段按排序列出；不写输出 |
+| 查询有聚合输出 | `E_UNREPRESENTABLE` | 使用布局聚合元素 |
+| 查询有 `GROUP BY` | `E_UNREPRESENTABLE` | 使用布局分组带 |
+| 查询有多个排序 | `E_UNREPRESENTABLE` | 存储查询有一个排序；不写输出 |
+| 重复输出键 | `E_SYNTAX` | 编辑配置诊断；退出 6 |
+| `SELECT *` | `E_UNSUPPORTED` | 解析器拒绝；退出 6 |
+| 包含 `\` 的字符串字面量 | `E_UNREPRESENTABLE` | 便携谓词值无法安全存储 |
+| 重复组合输入别名 | `E_UNREPRESENTABLE` | 每个别名一个输入表行 |
+| 组合联接 != 输入 - 1 | `E_UNREPRESENTABLE` | 每个联接输入一个等值条件 |
+| 多查询的叶根；单个组合查询 | `E_UNREPRESENTABLE` | 根形状规则（§5.6） |
+| 未知源、表、字段、查询、输入、谓词或排序字段 | `E_BINDING` | 编辑验证；独立检查器使用 `E_SOURCE`/`E_FIELD`/`E_REFERENCE`/`E_ROOT` |
+| 重复查询符号或图循环 | `E_SYNTAX` | 编辑配置；独立配置使用 `E_DUPLICATE`/`E_CYCLE` |
+| apply 结构变更 | `E_UNSUPPORTED` | 输入、联接、表、别名、字段、输出绑定；无输出 |
+| apply 未匹配查询 | `E_BINDING` | 不创建或删除查询 |
+| emit 文档无查询、多表叶、无输入/输出或不可联树 | `E_UNREPRESENTABLE` | 无部分文本 |
+| 带括号谓词 emit 自解析失败 | `E_INTERNAL` | 退出 9；无部分文本 |
+| 缺失快照、不完整快照或端点不匹配 | `E_SNAPSHOT` | `save`/`check --for-save` 快照验证 |
+| 快照逻辑名未声明 | `E_BINDING` | 快照验证 |
+| 已存在目标或过期 `--if-match` | `E_CONFLICT` | 退出 7；输入和目标不变 |
 
-不会写入任何部分内容：基础和目标均未改变。
+其他当前实现限制：
 
-`sqlSourceText` 是来源记录，不是语义。SQL 录入查询从其编译后的图发出；输入的
-文本不是程序的一部分。核心 1 应在程序改变某查询的图时清除该查询的
-`sqlSourceText`，并必须在程序不改变某查询时保留它；apply 结果必须报告发生了
-哪一种。§8 中的决定 5 记录了另一种做法（保留陈旧文本并标记为陈旧）和建议。
+- 叶输出 `AS` 别名被 `check --for-save` 和 `save` 接受（检查报告 `saveable: true`），
+  但 `save` 不存储、发射或保留它：存储叶使用架构字段名。之后 `apply` 看到不同的
+  输出键集合并以 `E_UNSUPPORTED` 拒绝。
+- 具有存储链接类型 `EQUI`、`NATURAL` 或 `CROSS` 的文档在预期配置之外；当前 `emit`
+  会静默地将其发射为 `INNER JOIN`。
+- 存储查询排序被保留和发射；文档刷新路径的可见行顺序不受本规范保证。
+- 原生 SQL 输入文本（`sqlSourceText`）和布局状态不是不可表示的：`emit` 读取编译
+  后的查询图并忽略布局；`apply` 保留两者。依赖报表的叶投影不在程序中表达。
 
-### 6.4 什么是不可表示的
+### 6.5 实际 save -> emit -> apply 与拒绝示例
 
-核心 1 无法重现的文档状态在 `emit` 时是 `E_UNREPRESENTABLE`。它不得被静默
-丢弃或近似：
+创建离线 SQLite 夹具和匹配程序：
 
-- 同时拥有源数据库和上游输入、或两者皆无的查询；
-- 联接类型为 `EQUI`、`NATURAL` 或 `CROSS` 的查询；
-- 字段引用无法解析为恰好一个架构字段的查询；
-- 具有重复或空 `outputKey`，或输出顺序不连续且无法重建的组合查询；
-- `override` 或 `overrideText` 会被未来编译器读取的查询（今天不是；今天它
-  作为元数据保留）；
-- 存储修订新于引擎可读取版本的文档，它会更早地以容器/文档错误失败。
+```
+python3 -I - <<'PY'
+import sqlite3, json
+db = sqlite3.connect('sales.sqlite3')
+db.executescript("CREATE TABLE sales(id INTEGER PRIMARY KEY, region TEXT, amount NUMERIC(12,2));"
+                 "INSERT INTO sales VALUES (1,'North',40.00),(2,'South',60.00),(3,'North',20.00);")
+db.commit(); db.close()
+json.dump({"sales": {"driver": "sqlite3", "file": "sales.sqlite3"}}, open('sources.json', 'w'))
+PY
+cat > sales.madql <<'EOF'
+MADQL 1;
+SOURCE sales;
+QUERY sales ON sales AS
+  SELECT s.id, s.region, s.amount FROM sales AS s ORDER BY s.id ASC;
+ROOT sales;
+EOF
+```
 
-原生 SQL 录入文本和依赖报表的投影**不是**不可表示的。它们分别是来源记录和
-布局；MADQL 读取的是编译后的图，布局被保留。这更正了原草稿的 L08 及其
-“原生 SQL 录入”规则。
+捕获架构并运行完整的 save -> emit -> apply 流程：
 
-### 6.5 针对组合文档的实际编辑
+```sh
+mad sources capture --bindings sources.json --source sales --out sales.schema.json --json
+mad check sales.madql --bindings sources.json --snapshot sales.schema.json --for-save --json
+mad madql save sales.madql --bindings sources.json --snapshot sales.schema.json --out sales.mad --json
+mad madql emit sales.mad --out emitted.madql
+mad madql apply emitted.madql --against sales.mad --out applied.mad --json
+```
 
-取 §3.1 示例：叶 `q21` 和 `q22`，组合根 `q23`，每个节点上有一个布局。
-`emit` 写出图，而不是布局。
+预期行为：`sources capture` 退出 0 且 `complete: true`；`check --for-save` 退出 0、
+`saveable: true`、`saveDiagnostics` 为空；`save` 退出 0、`layout: true`、
+`liveValidation: "pending"`、`outputs: ["amount", "id", "region"]`（排序的架构字段名；
+生成布局的数据字段保持程序顺序 `id`、`region`、`amount`）；`emitted.madql` 包含：
 
-**原样应用发出的文本。** 这是无操作：相同的查询 id、表、链接、谓词、输出键
-和顺序以及根；布局、分组、源、端点、凭据、纸张和元数据都不受影响；
-`sqlSourceText` 被保留，因为没有图改变。不运行刷新，因此不发布缓存。
+```
+MADQL 1;
+SOURCE sales;
 
-**编辑一个谓词。** 把 `q21` 的 `WHERE Customer.City = 'London'` 改为
-`'Paris'`。查询由 id 21 标识；谓词操作数由其输入别名和字段标识。对于被编辑
-的查询，谓词和链接被整体替换；表、字段、输出键和顺序、布局绑定、分组和源都
-保留。`q21` 的 `sqlSourceText` 因其图改变而被清除，apply 结果会报告这一点。
-缓存保持上一代，直到刷新；写入新路径的文档没有缓存。
+QUERY main ON sales AS
+  SELECT s.amount, s.id, s.region
+  FROM sales AS s
+  ORDER BY s.id ASC;
 
-**移除或重命名下游使用的输出。** 移除组合父节点消费的子输出——例如 `q23`
-联接所用的客户键——而父节点仍引用它，是 `E_BINDING`；什么都不写入。重命名
-它会保留字段行和每个布局绑定，但会改变公共键；仍引用旧键的父节点是
-`E_BINDING`，除非同一程序更新父节点。移除没人使用的输出是允许的；字段可以
-保持私有，公共架构缩小，读取旧列的外部消费者会以 MAD 无法看到的方式破坏。
-这就是为什么移除是显式的，且 apply 结果会指明公共架构变更。
+ROOT main;
+```
 
-**歧义规则。** 查询由 `RptqQuery.identifier` 标识，绝不由显示名称标识。字段
-由其查询表（别名和序号后缀）和架构字段标识；解析为两个副本的名称是
-`E_REFERENCE`，重复的输出键是 `E_DUPLICATE`。谓词和链接按被编辑查询整体
-替换，因此重复的 `(left, operator, value)` 三元组不会被混淆；两者都不被布局
-引用。同一字段上改变输出键是重命名；同一键改变字段是替换；如果无法分类下游
-引用，编辑是 `E_BINDING`。
+无更改应用该文本退出 0；`diff sales.mad applied.mad --scope all --exit-code` 打印
+`identical`，布局节和元素 ID 不变，`mad result applied.mad` 在刷新前以 4 和
+`E_NO_RESULT` 退出。
 
-删除表也会删除其链接和谓词；如果任何保留的布局、分组、父输出或父链接引用其字段之一，该编辑是 `E_BINDING`。联接本身不是命名引用，因此一致的程序可以替换它；它永远不会仅按名称保留。
+现在应用谓词编辑。更改后的程序（相同字段）为：
 
-**语言无法表达且必须保留的内容。** 布局几何、内容、排版、带区行、分组带区、
-连接字段、凭据、纸张和文档元数据不在程序中。Apply 保留它们。更改源端点或
-凭据是 CLI/运行时操作，不是 MADQL 编辑；在程序中更改源 id 是 `E_REFERENCE`。
+```
+MADQL 1;
+SOURCE sales;
 
-**编辑不是重建。** 核心 1 编辑现有 `.mad`。程序依赖基础的查询 id、捕获的
-架构、源、布局、分组和元数据。仅从 MADQL 文本重建文档还需要文档创建、源定义
-和凭据、架构捕获、查询/布局/分组/带区创建、id 分配和布局交换。MADQL 不提供
-这些；CLI 的创建、凭据和布局接口面提供。这个差距就是“MAD 在从空目录编辑
-之前还需要什么”的答案。
+QUERY main ON sales AS
+  SELECT s.amount, s.id, s.region
+  FROM sales AS s
+  WHERE s.region = 'North'
+  ORDER BY s.amount DESC;
+
+ROOT main;
+```
+
+`mad madql apply filtered.madql --against sales.mad --out filtered.mad --json` 退出 0；
+布局 ID 保留；`mad refresh filtered.mad --json` 发布两行，`mad result filtered.mad
+--json` 返回列 `"sales0"."amount"`、`"sales0"."id"`、`"sales0"."region"`，行为
+`["40.00", 1, "North"]` 和 `["20.00", 3, "North"]`。`mad madql emit filtered.mad
+--out filtered.madql` 当前被拒绝：退出 9、`E_INTERNAL`、消息
+`The emitted program does not parse: Expected a name.`，且无输出文件（§6.1 的谓词
+括号限制）。
+
+已验证的不可表示程序（缺少捕获字段 `region`）为：
+
+```
+MADQL 1;
+SOURCE sales;
+QUERY sales ON sales AS
+  SELECT s.id, s.amount FROM sales AS s;
+ROOT sales;
+```
+
+对于文件 `bad.madql` 中的该程序，`check --for-save` 和 `madql save` 都以 6 退出，
+`check` 中 `saveable: false`、`code: "E_UNREPRESENTABLE"`、消息
+`The query 'sales' does not select every field of 'sales'; missing: region. A
+stored leaf projects all fields, so a layout element can bind to any of them.`，
+`saveDiagnostics` 命名 `query: "sales"`、`field: "region"` 以及 span 字节 29–34；
+不创建 `bad.mad`。
+
+已验证的结构编辑拒绝使用更改后的输出键：
+
+```
+MADQL 1;
+SOURCE sales;
+
+QUERY main ON sales AS
+  SELECT s.id AS ident, s.region, s.amount
+  FROM sales AS s
+  ORDER BY s.id ASC;
+
+ROOT main;
+```
+
+`mad madql apply changed.madql --against sales.mad --out changed.mad --json` 退出 6、
+`E_UNSUPPORTED`、消息 `Apply cannot change the leaf 'main' fields or output keys; save a
+new report instead.`，且不写 `changed.mad`。叶表或别名更改、组合输入/联接/输出绑定
+更改、组合联接类型更改都以同样的 `E_UNSUPPORTED` 失败；不匹配的 `--if-match` 退出 7、
+`E_CONFLICT`，且不写输出。
+
+编辑不是重建。`save` 从已验证程序、绑定和捕获架构创建新文档，使用存储分配的 ID 和
+生成表布局。`apply` 编辑现有文档的谓词和排序，不更改其查询标识、布局、分组、源或
+元数据。更改源端点或凭据是 CLI/运行时操作，不是 MADQL 编辑；重建现有文档布局或
+更改架构不是程序操作。
 
 ---
 
 ## 7. 验收语料库
 
-L 和 C 用例是拟议的现有文档编辑配置测试。`L01`–`L12` 修订原语料库；`L13`–`L23`
-增加评审发现缺失的用例。T 用例是独立要求：T01 由 Stage 1 进程测试实现，而
-编辑用例尚未由任何已发布命令实现。
+以下已实现覆盖行由命名的已检入测试或构建后的 `mad` 二进制执行；未来行是设计目标，
+不是当前缺口。
 
-**依据。** L 行是提议的验收测试；L12、L16–L18 和 L21–L22 还断言当前引擎
-已有的行为（而且对大多数而言，测试已钉住它）。C 行明确说明预期行为是当前的
-还是提议的。现有证据：
-
-| 现有测试 | 它钉住什么 |
-| --- | --- |
-| `MADQuerySelectExpressionTests.m` | 元素、聚合、条码、链接和分组使字段活跃；未被引用的字段不活跃 |
-| `MADQueryFullTests.m` | 活跃与全字段 SQL；生成的别名顺序；空活跃查询契约（代码 5774） |
-| `RptqStoreContextTests.m` | `outputKey`/`outputIndex` 以及通过嵌套组合的重新绑定 |
-| `MADReportExporterTests.m` | 节点投影、窄投影和已发布列 |
-
-| ID | 变更或 fixture | 可观察结果 |
+| 用例 | 覆盖 | 依据 |
 | --- | --- | --- |
-| L01 | 在 §3.1 的行上运行 §3.1 示例 | 有序架构 `invoice_id, paid` 和四行结果包 `(1,10) (1,15) (2,NULL) (3,0)` |
-| L02 | 在 `q21`/`q22` 之前声明 `q23` | 相同的图和结果；前向引用合法 |
-| L03 | 一个添加第四个查询的程序，该查询消费 `q23` 和 `q22`，并将其设为根 | 核心 1 下为 `E_REFERENCE`（成员关系属于基础）；同一用例是 §8 中创建配置的第一个测试 |
-| L04 | 把组合 `FROM` 改为未声明的查询符号 | 该输入上为 `E_REFERENCE` |
-| L05 | 引入回边 | `E_CYCLE`；诊断指明一个环成员 |
-| L06 | 重复输出键、查询 id 或查询符号 | 第二次定义上为 `E_DUPLICATE` |
-| L07 | 拼错投影的源字段 | `E_FIELD`，带查询和字段位置 |
-| L08 | 发出一个查询通过 SQL 录入构建的文档 | 从编译后的图发出；断言 §6.3 的 `sqlSourceText` 策略；不因来源记录而报 `E_UNREPRESENTABLE` |
-| L09 | 对每个节点带布局的可表示图执行 emit/apply/emit | 相同的规范字节；每个布局、字段绑定和分组不变 |
-| L10 | 移除父节点或同一节点上的布局仍在使用的输出 | `E_BINDING`；基础和目标均未改变 |
-| L11 | 源字段命名为 `Order`、`a.b` 和 `a"b"` | 带引号名称在往返后保留 |
-| L12 | 单一 SQLite 源、一个叶、无联接、无存储的根行 | `emit` 把默认查询命名为 `ROOT`；apply 保留普通（无根）报表及其布局 |
-| L13 | 在叶上使用 `SELECT i.Id AS x` | `E_UNREPRESENTABLE`；叶没有投影 |
-| L14 | `FROM Invoice AS i`（自由别名） | `E_UNREPRESENTABLE`；别名是计算出来的 |
-| L15 | 谓词 `WHERE Invoice.City = 'London'` 以及包含引号的值 | 往返逐字节保留运算符和解码后的值 |
-| L16 | 具有 `CROSS`、`NATURAL` 或 `EQUI` 链接的文档 | `emit` 给出 `E_UNREPRESENTABLE`；写出其中之一的程序给出 `E_SYNTAX` |
-| L17 | 分组报表在不带 `GROUP BY` 的情况下发出；apply 使其分组带区不变；移除分组字段 | 规范文本省略该分组；带区保留；移除是 `E_BINDING` |
-| L18 | 应用查询编辑并重新打开 | `document-info` 显示相同的驱动、端点和用户名提示；文档中任何地方都不出现凭据 |
-| L19 | 更改根 id | `E_ROOT`；什么都不写入 |
-| L20 | 省略一个基础查询、添加新查询或重新编号一个查询 | `E_REFERENCE`；成员关系精确 |
-| L21 | 一个根不消费的非根叶 | 合法；emit 声明它，apply 保留它及其布局 |
-| L22 | 初始配置下一个没有活跃字段的叶 | `emit` 写出 `SELECT *`；刷新以“Empty query while using only active fields”失败；不发明任何列 |
-| L23 | 编辑配置下一个带显式有序输出的叶 | 独立配置接受它；拟议的编辑配置以该配置之外拒绝它；这是编辑配置投影决定的第一个测试 |
+| 双源演示程序、精确列与行、JSON 封装 | `CLI/Tests/run-cli-tests.sh` | 已实现 |
+| 解析器/检查器诊断：`E_VERSION`、`SELECT *` 的 `E_UNSUPPORTED`、`E_DUPLICATE`、`E_CYCLE`、`E_ROOT`、`E_FIELD`、分组 `E_SYNTAX`、UTF-8 span | `MAD/MADTests/MADQLTests.m` | 已实现 |
+| 精确小数 `SUM`/`AVG`/`MIN`/`MAX`、声明标度、38 位/溢出/非有限/非整数 `E_UNREPRESENTABLE`、NULL 聚合 | `MAD/MADTests/MADQLTests.m` | 已实现 |
+| 本地比较 `E_TYPE`、联接唯一性警告、独立源警告、行上限 `E_LIMIT`、分页 | `MAD/MADTests/MADQLTests.m` | 已实现 |
+| 缺失绑定 `E_SOURCE`、错误语法 `E_SYNTAX`、`--param` `E_UNSUPPORTED`、无根 `ORDER BY` 的 offset `E_UNSUPPORTED` | `CLI/Tests/run-cli-tests.sh` | 已实现 |
+| `check --for-save`/`save` 以 `E_UNREPRESENTABLE` 拒绝部分叶投影且无文件 | `CLI/Tests/run-authoring-tests.sh` | 已实现 |
+| save、emit、run 和无更改 apply 保留布局 ID；`diff` 报告相同 | `CLI/Tests/run-authoring-tests.sh` | 已实现 |
+| 过期 `--if-match` 和已存在目标为 `E_CONFLICT` 且无输出 | `CLI/Tests/run-authoring-tests.sh` | 已实现 |
+| 组合 save/emit；结构联接类型更改以 `E_UNSUPPORTED` 拒绝且无输出 | `CLI/Tests/run-authoring-tests.sh` | 已实现 |
+| 聚合、`GROUP BY`、多个排序、多表叶以 `E_UNREPRESENTABLE` 拒绝 | `MADCLIEditingProfile.m` 和已验证 CLI | 已实现 |
+| `apply` 编辑谓词、刷新过滤行、布局 ID 保留 | 已验证 CLI | 已实现 |
+| 带谓词文档的 emit 失败 `E_INTERNAL`；叶输出别名不保留；子集组合 apply 失败 `E_UNSUPPORTED` | 已验证 CLI | 当前限制 |
+| 叶别名、自由输入别名、布局/字段标识保留、源端点保留 | 已验证 CLI | 已实现 |
+| 通过编辑配置创建/删除查询 | 未来设计 | §8 决定 2 |
+| 存储显式叶输出列表和投影模式选择加入 | 未来设计 | §8 决定 1 和 12 |
+| `GROUP BY`/`ORDER BY` 映射到布局分组和节 | 未来设计 | §8 决定 3 |
+| 参数、类型化字面量、`NULL`/`IS NULL`、排序规则控制 | 未来设计 | §8 决定 6 |
+| 围绕 MADQL 的布局交换；最终统一语法 | 未来设计 | §8 决定 8 和语言方向 |
 
-§2.2.2 的叶示例，以带当前/提议依据的用例表述：
-
-| ID | 变更或 fixture | 依据 | 可观察结果 |
-| --- | --- | --- | --- |
-| C01 | 布局显示 `CompanyName`，按 `City` 分组，父节点联接 `CustomerID` | 当前 | 有效列为 `Customer0.City`、`Customer0.CompanyName`、`Customer0.CustomerID`，按该顺序；父节点读取 `CustomerID` |
-| C02 | C01 加一个 `Phone` 数据标签 | 旧版为当前；目标为提议 | 旧版添加 `Customer0.Phone`；目标公共输出不变，`Phone` 为私有 |
-| C03 | C01 去掉 `CompanyName` 标签，分别带与不带父要求 | 当前 | 没有父要求时 `CompanyName` 缺席；有父要求时它保留 |
-| C04 | C01 完全没有布局 | 当前 | `City`（分组）和 `CustomerID`（父节点）保留；`CompanyName` 缺席 |
-| C05 | 没有布局、分组、链接或父要求 | 当前 | 活跃字段 SQL 为空；刷新以代码 5774 失败；`describe` 仍列出每个字段，`serve` 全字段预览不是结果 |
-| C06 | 显式叶输出 `customer_id`、`company_name`、`city`；私有 `Phone` | 提议 | 按 `outputIndex` 顺序的公共列；`Phone` 不被父节点寻址；`describe` 和 `node-result` 仅报告输出 |
-| C07 | 嵌套：L 输出 `customer_id`/`company_name`/`city`；P 联接 `customer_id` 并输出 `customer_name`/`city`；R 消费 P | 提议 | P 只看到 L 的输出；R 只看到 P 的输出；在 L 上添加或移除私有布局字段两者都不变 |
-| C08 | 移除 L 的 `company_name` 输出，而 P 输出它 | 提议 | `E_BINDING`；什么都不写入 |
-| C09 | 把 L 的 `company_name` 重命名为 `name`，而 P 仍引用 `company_name` | 提议 | `E_BINDING`；如果同一程序更新 P，字段标识和布局保留，公共键改变 |
-| C10 | 只编辑一个谓词 | 提议 | 布局、分组、源和输出保留；该查询的 `sqlSourceText` 被清除；缓存直到刷新不变 |
-| C11 | 原样 emit 和 apply | 提议 | 无操作；重新发出的字节相同；布局、分组、源和元数据不变 |
-| C12 | 具有相同架构字段的重复表副本；重复输出键 | 歧义为当前；诊断为提议 | 按架构字段 id 的要求可能选中两个副本；程序中的非限定引用是 `E_REFERENCE`；重复输出键是 `E_DUPLICATE` |
-| C13 | 同一个 `SELECT *` 叶程序针对两个不同布局 | 当前 | 两个 `node-result` 架构不同；调用者必须读取 `node-result` 或节点导出，而不是程序文本或 `describe` |
-
-目标的说明性用例：
-
-| ID | 用例 | 依据 | 可观察结果 |
-| --- | --- | --- | --- |
-| T01 | §0.1 的双系统程序，两个名称都已绑定 | **已实现**（Stage 1） | §0.1 中的有序列和三行；不存在 `.mad`、报表图或布局 |
-| T02 | 省略 `ledger` 绑定 | **已实现**（Stage 1） | 连接前为 `E_SOURCE`；诊断指明 `ledger`；没有部分结果 |
-| T03 | 省略或拒绝 `billing` 凭据 | **已实现**（Stage 1） | 连接前为 `E_CREDENTIAL`/`E_SOURCE`；输出中不出现机密 |
-| T04 | 用可选文档运行同一程序，其源与之匹配 | **已实现**（`--against`） | 名称解析到文档的源；程序文本不变 |
-| T05 | 把程序保存到 `.mad` | 未来 | 文档携带该定义；布局可选；运行它不需要 `emit`/`apply` |
-
-编辑语料库在 Linux、Windows、原生 macOS 以及 iOS 动作存在时的同一引擎修订上
-运行。只解析的构建不一致：它必须 apply、保存、重新打开并保留布局（§6.3）。
-目标独立运行必须在没有文档的情况下，从同一引擎修订产生 §0.1 的结果。平台
-矩阵和已安装二进制检查见 [`cli-spec.md`](cli-spec.html) §8.3。
+编辑语料库在构建引擎的 Linux、Windows 和原生 macOS 上同一引擎修订运行。只解析的
+构建不符合要求：必须按 §6.3 保存、发射、应用、重新打开并保留布局。
 
 ---
 
-## 8. 在把语言称为 1.0 之前要做的决定
+## 8. 未来 MADQL 方向与未决决定
 
-这些是设计决定和开放实现选择。Stage 1 实现了带与布局无关投影、源绑定和无
-文档执行器的独立关系语言。编辑配置的表示、迁移和保存到 `.mad` 仍是决定。
-实现最直接依赖的决定：
+本节是未来设计方向，不是当前缺口的描述。本文件描述的 MADQL 1 实验性语法不是兼容
+承诺：即将推出的语言将称为 MADQL，不要求接受实验性查询文本。在新定义落地前，已实现
+代码仍是当前行为和保留保证的参考。
 
-| 决定 | 建议方向 | 为什么重要 | 依赖于 |
+| # | 决定 | 当前实验性状态 | 未来方向 |
 | --- | --- | --- | --- |
-| 1. 叶投影 | **已实现**（针对独立输出）；编辑配置表示开放 | 结果架构必须来自程序，而不是布局 | 目标编译器、公共/私有解析、迁移 |
-| 2. 创建与 id | 编辑配置：单独创建；目标：程序定义查询；保存推迟 | 空目录编辑需要一种不是存储 id 的查询标识 | 保存的存储插入、布局可选节点 |
-| 3. 分组 | **已实现**（在独立程序中）；编辑配置保留分组 | 现有分组必须仍可表达；目标分组是关系性的 | 带区创建/删除；目标语法 |
-| 5. SQL 录入来源记录 | 图改变时清除 `sqlSourceText` | 保持“As entered”诚实 | apply 差异、编辑器 UI |
-| 11. 公共架构接口面 | 显式叶仅报告输出 | 调用者必须知道什么是公共的 | `describe`、`node-result`、export |
-| 12. 投影模式选择加入 | 下一次存储修订时的逐查询模式标志 | 旧版文档必须保持行为；选择加入必须审慎 | 存储修订/迁移、GUI/serve 输出编辑器、apply |
-| 13. 源绑定 | **已实现：** 带非机密字段的绑定文件加单独的凭据模式 | 名称必须在文本之外绑定，凭据必须留在外面 | CLI `run`、源校验 |
-| 14. 无文档执行 | **已实现：** 通过驱动执行；物化节点；返回架构和行 | 目标不能依赖 `.mad` 或布局 | 引擎执行器、结果契约、T01 |
-| 15. 保存到 `.mad` | 把独立定义保存到没有布局的文档 | `.mad` 可以接收定义；布局仍可选 | 存储写入/id 分配、布局可选报表 |
-
-1. **叶投影（独立配置已实现）。** 独立程序、而不是布局，决定其输出：每个
-   查询都有显式、有序的输出。编辑配置保留布局驱动的 SELECT 和 `SELECT *`，
-   并且仍是拟议的。开放的编辑选择：复用 `outputKey`/`outputIndex`、引入投影
-   实体，或使用逐查询模式；公共/私有解析；隐藏联接键；旧版文档迁移。**建议
-   方向：** 显式有序输出，带唯一键和完整、无重复的索引顺序（§2.2.5），编辑
-   配置也如此。
-2. **创建与 id 分配。** 拟议的编辑配置禁止新查询和新源。添加节点需要查询 id、
-   默认布局，可能还需要一个源。**建议：** 单独的创建配置，只添加查询；源仍是
-   CLI/`serve` 操作，因为它们需要实时连接和架构导入。
-3. **分组与呈现分组。** 独立配置实现了 `GROUP BY` 和 `ORDER BY`。编辑配置保留
-   `RptqQueryGroup` 行；后续的编辑配置可以把 `GROUP BY`/`ORDER BY` 映射到它们
-   之上，并像 SQL 录入编译器那样创建分组带区。**建议：** 在 apply 路径能够创建
-   和删除带区而不使元素悬空之后加入它。
-4. **联接类型。** 核心 1 支持 `INNER`、`LEFT`、`RIGHT`、`FULL`。`NATURAL`、
-   `CROSS` 和 `EQUI` 存在于存储中，但不在生成器的单对形状中。**建议：** 不
-   包含它们；包含它们的文档是 `E_UNREPRESENTABLE`，而不是被近似。
-5. **SQL 录入来源记录。** 当其查询的图改变时清除 `sqlSourceText`，保留它并
-   标记为陈旧，或拒绝编辑。**建议：** 变更时清除，无操作时保留，并在 apply
-   结果中报告。另一种做法会让 UI 的“As entered”标签声称一条不再编译到图的
-   语句。
-6. **字面量类型、NULL 与排序规则。** 存储把谓词值保存为字符串，驱动引用
-   它们。核心 1 没有 `NULL`、没有 `IS NULL`、没有排序规则覆盖。**建议：**
-   保持该边界，并在声称跨驱动数据对等之前按驱动钉住类型/强制转换向量。
-7. **Schema 与 catalog 限定。** 捕获的架构有表和字段名称，没有 catalog/schema
-   层级。核心 1 把带点名称视为一个带引号名称。需要 `schema.table` 或
-   `catalog.schema.table` 的驱动必须要么把限定名称捕获为表名，要么等待
-   限定名称配置。**建议：** 捕获限定拼写；不要发明第二套名称语法。
-8. **布局交换。** 布局不在 MADQL 中。CLI 规范的 §7 提议声明式布局文档。
-   **建议：** 保持查询规范和布局规范分离；布局往返仍必须保护查询，反之亦然。
-9. **跨驱动相等。** 组合联接比较物化的 SQLite 值；叶比较遵循其驱动。当等值
-   条件无法忠实表示时，核心 1 以 `E_TYPE` 失败。**建议：** 保留该失败；不要
-   静默强制转换。
-10. **语言与文档命名。** `MADQL 1` 是程序版本；文档格式和存储修订是独立的。
-    未来的语言版本必须被 `1` 解析器以 `E_VERSION` 拒绝，并由 `madqlVersions`
-    公布（[`cli-spec.md`](cli-spec.html) §2）。不要复用引擎或格式版本号作为
-    语言版本。
-11. **公共架构接口面。** 对于显式投影查询，`describe --query` 和
-    `node-result --query` 应仅报告输出；私有字段仍可通过 `layout-model` 和
-    渲染后的报表看到。另一种做法是报告每个物化列并带 `public`/`private`
-    标记。**建议：** 默认读取仅输出，如有需要可使用选择加入的 `includePrivate`
-    诊断。**为什么重要：** 目标配置的要点是稳定的公共架构；看到私有列的
-    调用者无法分辨什么是契约性的。**依赖于：** `describe`、`node-result` 和
-    节点 `export` 变更；语料库 C06/C07。
-12. **编辑配置中的投影模式选择加入。** 旧版叶如何变为显式？(a) 叶上存在任何
-    `outputKey`；(b) 下一次存储修订时的逐查询 `projectionMode` 标志；(c)
-    文档级模式。**建议：** (b) 逐查询标志，旧版文档迁移到布局驱动，并通过
-    审慎的作者操作选择加入。(a) 很诱人，但一个游离或混合的 `outputKey` 会让
-    “显式”变得模糊，而且今天 GUI 中没有叶输出编辑器。**为什么重要：** 现有
-    文档必须保持其行为；作者必须能够选择稳定架构，而不需要一次性切换。
-    **依赖于：** 存储修订和迁移、GUI/`serve` 叶输出编辑器，以及 MADQL apply
-    路径。
-13. **源绑定与授权（已实现）。** 程序为其源命名；调用者把每个名称绑定到一个
-    已配置源，并提供凭据。Stage 1 实现了带非机密端点字段的绑定文件
-    （`--bindings`）或文档的源（`--against`），外加单独的凭据模式：
-    `--store user`、服务映射或一次性输入。程序或绑定中都不含机密。**为什么
-    重要：** 该语言若没有绑定和授权方案就无法运行，而文档不得成为必需。
-    **依赖于：** CLI `run`、源校验、凭据契约。
-14. **无文档执行与结果契约（已实现）。** 执行器通过驱动运行程序，在一个隔离
-    的本地 SQLite 数据库中物化中间查询，并把根返回为有序列、带类型的行和
-    行数（`MADQueryResult`）。流式传输仍是一种优化。**为什么重要：** 该语言
-    是一种查询语言，不是报表，其结果就是调用者的契约。**依赖于：** 无文档
-    执行器、查询编译器、CLI 结果封装、T01/T02。
-15. **把独立程序保存到 `.mad`（未来）。** `.mad` 可以接收保存的定义。候选：
-    一个新的 `mad madql save`，它写出一个带程序图和源绑定、没有布局的文档；
-    或扩展 `apply` 以创建新文档。**建议方向：** 在编辑配置存在之后再实现
-    `save`；保存的节点可以作为行查看，之后可以接收布局。**为什么重要：**
-    它是从独立查询到报表的桥梁，而不使文档成为必需。**依赖于：** 存储写入和
-    id 分配、布局可选节点、编辑配置、CLI `save`。
+| 1 | 叶投影 | 独立配置显式有序输出；编辑叶列出每个架构字段 | 定义一种存储叶投影表示、唯一键和稳定顺序 |
+| 2 | 创建与 ID | `madql save` 以存储分配 ID 创建新文档；`apply` 不能创建/删除查询 | 决定未来程序是否创建查询，还是保持现有文档编辑 |
+| 3 | 分组与呈现分组 | 独立配置 `GROUP BY`/`ORDER BY` 和聚合；编辑拒绝并保留布局分组 | 仅在节创建/删除安全后把分组映射到布局分组/节 |
+| 4 | 联接类型 | 程序支持 `INNER`、`LEFT`、`RIGHT`、`FULL`；其他存储类型 emit 时降级为 `INNER` | 决定存储的 `EQUI`/`NATURAL`/`CROSS` 是拒绝还是显式表示 |
+| 5 | SQL 输入来源 | `apply` 原样保留 `sqlSourceText` 且不报告 | 选择更改时清理、标记过期或拒绝，并在结果中报告 |
+| 6 | 字面量类型、NULL 和排序规则 | 存储将谓词值保持为字符串；无 `NULL`/`IS NULL` 或排序规则覆盖 | 在声称一致性前固定类型化字面量、NULL 和逐驱动转换规则 |
+| 7 | 架构和目录限定 | 捕获架构保存表/字段名；点名是捕获名 | 定义限定名拼写，而不是发明第二套语法 |
+| 8 | 布局交换 | 布局不在 MADQL 中；存在独立布局命令 | 保持查询与布局规范分离并保护每次往返 |
+| 9 | 跨驱动相等 | 组合比较使用本地 SQLite；不忠实比较失败 `E_TYPE` | 保持显式失败；不静默转换 |
+| 10 | 语言与文档命名 | `MADQL 1` 程序版本独立于引擎和格式版本 | 为机器可读契约版本化，并以 `E_VERSION` 拒绝未知语言版本 |
+| 11 | 公共架构界面 | 独立配置公开输出；文档公开活跃加必需列 | 定义稳定公共架构及 `describe`/`node-result`/导出的报告方式 |
+| 12 | 投影模式选择加入 | 编辑叶始终使用布局驱动的全字段查询 | 决定逐查询标志或显式声明，要求有意选择加入和迁移 |
+| 13 | 源绑定与授权 | 绑定文件或 `--against` 加独立凭据模式；秘密留在外 | 在每个界面中保持绑定和授权在程序文本之外 |
+| 14 | 无文档执行 | 执行器在隔离 SQLite 中物化中间查询并返回类型化结果 | 考虑流式处理而不改变结果语义或缓存行为 |
+| 15 | 保存到 `.mad` | `madql save` 创建带生成表布局的文档；需要绑定和架构 | 在未来语言中定义无布局或提供布局的保存 |
 
 ---
 
 ## 9. 交接摘要
 
-- **这个查询暴露什么数据？** 在已实现的独立配置中，程序的显式有序输出；
-  调用者收到那些列、带类型的行和行数，不涉及文档或布局。在拟议的编辑配置
-  中，有效列将是叶的活跃加必需结果，取决于布局、链接、分组和父要求；
-  `node-result`（或节点导出）是权威读取，而不是 `describe` 或程序文本。
-- **一次编辑和重新应用后什么保留？** 在独立配置中，一次运行不留下要保真的
-  文档状态；程序文本就是定义，把它保存到 `.mad` 是未来的能力。在拟议的编辑
-  配置中，查询 id、幸存的表和字段、输出键和顺序、布局及其字段绑定、分组、
-  源、端点、凭据、纸张和文档元数据保留。被下游消费者或同节点布局使用的
-  已移除或重命名输出是 `E_BINDING`；被任何保留引用使用的已移除字段/表也是
-  `E_BINDING`。谓词和链接按被编辑查询替换；`sqlSourceText` 在改变的查询上
-  清除，在无操作时保留。
-- **MAD 在从空目录编辑之前还需要什么？** 独立配置实现了与布局无关的投影、
-  源绑定和授权、无文档执行器和结果契约。把程序保存到 `.mad` 另外还需要存储
-  写入、id 分配和布局可选节点。现有文档编辑配置仍是拟议的，不依赖那些独立
-  部件。
+- **此查询公开哪些数据？** 在独立配置中，程序的显式有序输出；调用者无需文档或布局
+  即可获得类型化列、行和行数。在编辑配置中，叶的运行时列是文档的活跃加必需字段；
+  `node-result` 或节点导出是权威读取，而不是 `describe` 或程序文本。组合查询公开其
+  有序输出键。
+- **编辑和重新应用后保留什么？** `emit` 读取文档而不更改它。`apply` 写出新文档，
+  保留查询 ID、未针对查询、表、别名、字段标识、链接、输出键与顺序、布局元素与绑定、
+  分组与分组节、源行、端点、凭据、纸张、缩略图、元数据和 `sqlSourceText`。它替换
+  目标查询的谓词和一个排序；结构变更为 `E_UNSUPPORTED`；被拒绝的编辑不写任何内容
+  并保持输入和目标不变；新文档在刷新前没有缓存。
+- **从空目录创作需要什么？** 提供源绑定和捕获架构时，`madql save` 已能从程序创建
+  报表并生成可编辑表布局。布局创作是独立的布局命令；布局交换、无布局报表、参数和
+  最终 MADQL 语法仍是未来设计（§8）。
 
 ---
 
 ## 10. 参考资料
 
-- [`docs/developers/sql-entry.md`](sql-entry.html)——本草稿复用并扩展的解析器、
-  求解器、编译器、支持的子集和原子 apply。
-- [`docs/developers/data-object.md`](data-object.html)——定义、架构和结果集
-  契约；§3 记录活跃字段和单查询事实。
-- [组合报表](../composition.html)——每个节点都是一份报表；根是默认节点。
-  查询作用域布局、describe、node-result 和导出契约见内部记录
-  `docs/project/design/MAD_COMPOSITION_NODE_VIEW.md` §3.3-3.4b。
-- [`docs/developers/data-sources.md`](data-sources.html)——源标识、
-  端点规范化和 CLI 规范采用的无人值守凭据绑定。
-- [`cli-spec.md`](cli-spec.html)——命令、进程、输出、凭据、布局和平台契约。
-- `MAD/Source/rptq/store/MADStoreSchema.m:494-586`——查询图实体；
-  `MAD/Source/MADQueryFull.m:245-480`——叶和组合编译器；
-  `MAD/Source/MADQueryActiveQueryFields.m:37-97`——活跃字段规则；
-  `MAD/Source/MADOperationRefresh.m:384-451`——父节点对叶施加的必需字段。
-- `MAD/MADTests/MADQuerySelectExpressionTests.m`——元素/链接/分组活跃字段
-  用例；`MAD/MADTests/MADQueryFullTests.m`——生成的别名顺序和空活跃查询
-  契约；`MAD/MADTests/RptqStoreContextTests.m`——输出键和嵌套重新绑定；
-  `MAD/MADTests/MADReportExporterTests.m`——节点投影和窄投影。
+- [`docs/developers/cli.md`](cli.html) — 当前 CLI 命令、选项、示例和编辑配置限制。
+- [`docs/developers/cli-spec.md`](cli-spec.html) — 命令、进程、输出、凭据、布局和平台
+  契约。
+- [`docs/developers/sql-entry.md`](sql-entry.html) — MADQL 编辑配置不用于替换的独立
+  SQL 输入解析器/编译器。
+- [`docs/developers/data-object.md`](data-object.html) — 定义、架构和结果集契约；活跃
+  字段与单查询事实。
+- [Composition Reports](../composition.html) — 每个节点都是报表；根是默认节点。
+- [`docs/developers/data-sources.md`](data-sources.html) — 源标识、端点规范化与凭据绑定。
+- `MAD/Source/rptq/store/MADStoreSchema.m` — 查询图实体；编辑配置保留这些行。
+- `MAD/Source/MADQueryFull.m` — 叶与组合查询编译器；
+  `MAD/Source/MADQueryActiveQueryFields.m` — 活跃字段规则；
+  `MAD/Source/MADOperationRefresh.m` — 父节点对叶施加的必需字段。
+- `CLI/Source/Authoring/MADCLIEditingProfile.h` 和 `.m` — 编辑配置诊断、save 降低、
+  规范 emit 与 apply/保留。
+- `CLI/Source/Commands/MADCLIAuthoringCommands.m` 和
+  `CLI/Source/Commands/MADCLIQueryCommands.m` — `check --for-save`、`madql save|emit|apply`
+  以及独立命令注册。
+- `MAD/Source/MADQL/` — 程序解析器、检查器、执行器和结果模型；
+  `MAD/MADTests/MADQLTests.m` — 语法、检查器和执行器测试。
+- `CLI/Tests/run-cli-tests.sh` 和 `CLI/Tests/run-authoring-tests.sh` — 独立 MADQL 与
+  创作/编辑界面的进程测试。

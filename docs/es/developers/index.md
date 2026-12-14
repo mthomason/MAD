@@ -9,8 +9,8 @@ lang: es-419
 
 MAD es un motor de informes relacionales integrable: un documento `.mad` portable, un
 motor Objective-C propio, y una herramienta de línea de comandos `mad` que ejecuta el mismo
-motor de forma sin interfaz gráfica en Linux y Windows. Estas páginas están organizadas
-por lo que quieres hacer.
+motor de forma sin interfaz gráfica en Linux y Windows y de forma nativa en macOS. Estas
+páginas están organizadas por lo que quieres hacer.
 
 **¿Vas a contribuir?** Lee
 [`CONTRIBUTING.md`](https://github.com/mthomason/MAD/blob/master/CONTRIBUTING.md)
@@ -80,8 +80,8 @@ id <MADReportExporting> exporter = [[(Class)exporterClass alloc] init];
 Ese es el propio camino de la CLI:
 [`CLI/Source/MADCLIDocument.m`](https://github.com/mthomason/MAD/blob/master/CLI/Source/MADCLIDocument.m)
 construye exactamente esta cadena, y
-[`CLI/Source/MADCLIExport.m`](https://github.com/mthomason/MAD/blob/master/CLI/Source/MADCLIExport.m)
-busca el exportador por nombre en lugar de nombrar una clase. Un documento cuyo origen
+[`CLI/Source/Commands/MADCLIReportCommands.m`](https://github.com/mthomason/MAD/blob/master/CLI/Source/Commands/MADCLIReportCommands.m)
+busca el exportador por nombre en lugar de nombrar una clase (`MADCLIExportCommand`). Un documento cuyo origen
 necesita credenciales añade una operación que adopta
 `MADOperationHoldsCredentialsProtocol` como dependencia de la operación de actualización,
 del mismo modo que el `MADCLICredentialsOperation` de la CLI. Un documento compuesto toma
@@ -90,17 +90,25 @@ es la prueba.
 
 ## Controla la CLI
 
-[La herramienta de línea de comandos `mad`](cli.html) es el mismo motor con verbos: `run`,
-`check`, `plan` y los alias `madql`; `sources`, `demo`; `inspect`, `schema`,
-`describe`, `query`, `validate`, `refresh`, `result`, `export` y `write`; la
-familia `credentials`; el descubrimiento; y el protocolo JSON `serve`. La CLI se compila
-de forma nativa en macOS (`./Mac/build.sh --cli`), Linux (la imagen de ejecución) y Windows
-(`mad.exe`). [El tutorial de primera ejecución](../tutorials/cli-first-run.html) recorre desde
-`mad demo` hasta una unión de dos orígenes, una actualización de informe, una exportación fijada y un
+[La herramienta de línea de comandos `mad`](cli.html) es el mismo motor con verbos. El
+máster actual distribuye la Etapa 2: descubrimiento y automatización (`help`, `version`,
+`capabilities`, `contract`, `completion`, `doctor`, `formats`, `locales`); MADQL
+experimental (`run`/`check`/`plan` y los alias `madql`, más el perfil de edición de
+documentos existentes `madql save`/`emit`/`apply` y `check --for-save`, con sus estrechos
+límites de representabilidad); comandos de informe (`inspect`, `schema`, `describe`,
+`query`, `validate`, `refresh`, `result`, `export`, `write`); la familia `credentials`;
+autoría (`create`, `layout ...`, `labels ...`, `sources ...`, `compose ...`, `diff`);
+`demo`; y el protocolo JSON `serve`. La CLI se compila de forma nativa en macOS
+(`./Mac/build.sh --cli`), Linux (la imagen de ejecución) y Windows (`mad.exe`). [El
+tutorial de primera ejecución](../tutorials/cli-first-run.html) recorre desde `mad demo`
+hasta una unión de dos orígenes, una actualización de informe, una exportación fijada y un
 mapa de servicio.
 
-El contrato futuro — los comandos de una sola ejecución restantes, la vinculación de credenciales
-y la matriz de plataformas — está en [la interfaz de comandos `mad` (borrador)](cli-spec.html).
+La última versión estable, `v0.8.0`, es anterior a estas adiciones de CLI de las Etapas
+1/2 y a MADQL; distribuye la CLI original de ocho comandos y el protocolo de composición de
+`serve`. El registro de diseño, el estado de los hitos, el trabajo restante de la Etapa 3
+(`job`, `shell`, `mcp`) y los adaptadores de plataforma propuestos están en
+[la interfaz de comandos `mad` (registro de diseño)](cli-spec.html).
 
 ## Añade un controlador
 
@@ -149,7 +157,7 @@ xcodebuild test -workspace Reports.xcworkspace -scheme MADFoundation \
 El motor sin interfaz gráfica tiene sus propias compilaciones:
 
 * [Compilar el motor en Linux](build/linux.html) — `./Linux/build.sh`, la imagen de Docker,
-  los doce frameworks sin interfaz gráfica y sus suites (131 suites, 1 403 pruebas).
+  los doce frameworks sin interfaz gráfica y sus suites (132 suites, 1 414 pruebas).
 * [Compilar el motor en Windows](build/windows.html) — la cadena de herramientas fijada de Clang y
   GNUstep y `Windows/Engine/build.ps1`.
 * [Portabilidad y la aplicación nativa de macOS](build/macos.html) — la auditoría de
@@ -177,9 +185,11 @@ El motor sin interfaz gráfica tiene sus propias compilaciones:
   cómo lo lee cada controlador y de dónde vienen las credenciales.
 * [Pegar SQL en el diseñador de consultas](sql-entry.html) — el subconjunto admitido,
   el analizador y la ruta de aplicación.
-* [MADQL (subconjunto implementado de la Etapa 1)](madql-spec.html) — el texto de consulta
-  independiente distribuido y su gramática, más el perfil propuesto de edición de documentos
-  existentes y su corpus de ida y vuelta.
+* [MADQL (experimental)](madql-spec.html) — el lenguaje de consulta independiente
+  experimental y su gramática, además del perfil implementado de edición de documentos
+  existentes (`madql save`/`emit`/`apply`, `check --for-save`) con sus estrechos límites de
+  representabilidad y su corpus de ida y vuelta; la versión estable `v0.8.0` es anterior a
+  MADQL.
 * [La arquitectura de MADDataTable](architecture/data-table.html) — el
   clúster de clases de tabla de datos a través de los frameworks.
 * [La capa MADModel](architecture/model-layer.html) — el modelo de lectura del documento

@@ -7,7 +7,7 @@ lang: zh-CN
 
 # 开发者
 
-MAD 是一个嵌入式关系型报表引擎：一份可移植的 `.mad` 文档、一个第一方 Objective-C 引擎，以及一个在 Linux 和 Windows 上以无头方式运行同一引擎的 `mad` 命令行工具。这些页面按你想做的事情来组织。
+MAD 是一个嵌入式关系型报表引擎：一份可移植的 `.mad` 文档、一个第一方 Objective-C 引擎，以及一个在 Linux 和 Windows 上以无头方式、在 macOS 上以原生方式运行同一引擎的 `mad` 命令行工具。这些页面按你想做的事情来组织。
 
 **参与贡献？** 阅读
 [`CONTRIBUTING.md`](https://github.com/mthomason/MAD/blob/master/CONTRIBUTING.md)
@@ -73,8 +73,8 @@ id <MADReportExporting> exporter = [[(Class)exporterClass alloc] init];
 这就是 CLI 自己的路径：
 [`CLI/Source/MADCLIDocument.m`](https://github.com/mthomason/MAD/blob/master/CLI/Source/MADCLIDocument.m)
 构建了完全相同的链，而
-[`CLI/Source/MADCLIExport.m`](https://github.com/mthomason/MAD/blob/master/CLI/Source/MADCLIExport.m)
-按名称查找导出器，而不是指定某个类。源需要凭据的文档会添加一个采用
+[`CLI/Source/Commands/MADCLIReportCommands.m`](https://github.com/mthomason/MAD/blob/master/CLI/Source/Commands/MADCLIReportCommands.m)
+按名称查找导出器，而不是指定某个类（`MADCLIExportCommand`）。源需要凭据的文档会添加一个采用
 `MADOperationHoldsCredentialsProtocol` 的操作，作为刷新操作的依赖，
 就像 CLI 的 `MADCLICredentialsOperation` 那样。组合文档采用
 `MADOperationRefreshComposed`；`+[MADOperationRefresh documentUsesComposedRefresh:]`
@@ -82,16 +82,20 @@ id <MADReportExporting> exporter = [[(Class)exporterClass alloc] init];
 
 ## 驱动 CLI
 
-[`mad` 命令行工具](cli.html)是带动词的同一引擎：`run`、
-`check`、`plan` 和 `madql` 别名；`sources`、`demo`；`inspect`、`schema`、
-`describe`、`query`、`validate`、`refresh`、`result`、`export` 和 `write`；
-`credentials` 家族；发现命令；以及 `serve` JSON 协议。CLI 在 macOS
-（`./Mac/build.sh --cli`）、Linux（运行时镜像）和 Windows（`mad.exe`）上原生
-构建。[首次运行教程](../tutorials/cli-first-run.html)从 `mad demo` 走过双源联接、
-报表刷新、固定导出和服务映射。
+[`mad` 命令行工具](cli.html)是带动词的同一引擎。当前 master 交付 Stage 2：发现与
+自动化（`help`、`version`、`capabilities`、`contract`、`completion`、`doctor`、
+`formats`、`locales`）；实验性 MADQL（`run`/`check`/`plan` 与 `madql` 别名，以及具有
+狭窄可表示性限制的现有文档编辑配置 `madql save`/`emit`/`apply` 和 `check --for-save`）；
+报表命令（`inspect`、`schema`、`describe`、`query`、`validate`、`refresh`、`result`、
+`export`、`write`）；`credentials` 家族；创作命令（`create`、`layout ...`、`labels ...`、
+`sources ...`、`compose ...`、`diff`）；`demo`；以及 `serve` JSON 协议。CLI 在 macOS
+（`./Mac/build.sh --cli`）、Linux（运行时镜像）和 Windows（`mad.exe`）上原生构建。
+[首次运行教程](../tutorials/cli-first-run.html)从 `mad demo` 走过双源联接、报表刷新、
+固定导出和服务映射。
 
-这份向前兼容的契约——剩余的一次性命令、凭据绑定和平台矩阵——见
-[`mad` 命令接口（草稿）](cli-spec.html)。
+最新稳定版本 `v0.8.0` 早于这些 Stage 1/2 CLI 新增内容和 MADQL；它交付最初的八命令
+CLI 和 `serve` 组合协议。设计记录、里程碑状态、剩余的 Stage 3 工作（`job`、`shell`、
+`mcp`）以及提议的平台适配器见 [`mad` 命令接口（设计记录）](cli-spec.html)。
 
 ## 添加驱动
 
@@ -138,7 +142,7 @@ xcodebuild test -workspace Reports.xcworkspace -scheme MADFoundation \
 无头引擎有自己的构建：
 
 * [在 Linux 上构建引擎](build/linux.html)——`./Linux/build.sh`、Docker
-  镜像、十二个无头框架及其套件（131 个套件，1,403 个测试）。
+  镜像、十二个无头框架及其套件（132 个套件，1,414 个测试）。
 * [在 Windows 上构建引擎](build/windows.html)——锁定版本的 Clang 和
   GNUstep 工具链以及 `Windows/Engine/build.ps1`。
 * [可移植性与原生 macOS 应用](build/macos.html)——框架审计和
@@ -164,7 +168,7 @@ xcodebuild test -workspace Reports.xcworkspace -scheme MADFoundation \
   每个驱动如何读取它，以及凭据来自哪里。
 * [将 SQL 粘贴到查询设计器](sql-entry.html)——支持的子集、
   解析器和应用路径。
-* [MADQL（已实现的 Stage 1 子集）](madql-spec.html)——已发布的独立查询文本及其语法，外加拟议的现有文档编辑配置及其往返语料。
+* [MADQL（实验性）](madql-spec.html)——实验性独立查询语言及其语法，外加已实现的现有文档编辑配置（`madql save`/`emit`/`apply`、`check --for-save`）及其狭窄的可表示性限制和往返语料；稳定版本 `v0.8.0` 早于 MADQL。
 * [MADDataTable 架构](architecture/data-table.html)——横跨各框架的数据表
   类簇。
 * [MADModel 层](architecture/model-layer.html)——基于 `Rptq` 实体的文档读模型。

@@ -694,6 +694,21 @@ collection; `CLI/Tests/run-credential-offline-tests.sh` covers the no-bus paths.
 `MAD_CLI_MESSAGES` set to the installed catalog, after its existing digest,
 writer and exit-code checks.
 
+**Current status (2026-12-14).** The Phase F decisions above are dated history: CI
+and the published image now exist. `.github/workflows/linux.yml` runs
+`Linux verification` on pushes to `master`, pull requests and manual dispatch; on a
+push to `master`, its `publish-image` job runs only after the `Linux verification` job
+succeeds and calls the reusable `.github/workflows/publish-image.yml`. That workflow
+publishes `ghcr.io/mthomason/mad` as `latest` and the first 8 hex characters of the
+commit SHA for `linux/amd64` (with `require_tip` skipping a run if `master` has moved
+past the verified commit); pull requests never publish, and a manual `workflow_dispatch`
+of `publish-image.yml` is available with `require_tip` false by default. Current
+`master` also includes the Stage 2 CLI authoring surface (`madql save|emit|apply`,
+`layout`, sources migration, `labels`, `compose`, `diff`); it is unreleased, and the
+latest stable release, v0.8.0 (2026-11-28), predates Stage 1 and Stage 2.
+`Linux/verify-cli.sh` now runs the Stage 1 and Stage 2 process suites
+(`run-cli-tests.sh` and `run-authoring-tests.sh`).
+
 ## 10. Decisions for the user
 
 1. **The JSON export shape** (`MAD_CLI.md` §8.3, `MAD_FUTURE.md` §10.5) — this is

@@ -7,7 +7,7 @@ lang: ja-JP
 
 # 開発者
 
-MADは組み込み型のリレーショナルレポーティングエンジンです。ポータブルな`.mad`ドキュメント、ファーストパーティのObjective-Cエンジン、そしてLinuxとWindowsで同じエンジンをヘッドレスで実行する`mad`コマンドラインツールから構成されます。このページ群は、やりたいこと別に整理されています。
+MADは組み込み型のリレーショナルレポーティングエンジンです。ポータブルな`.mad`ドキュメント、ファーストパーティのObjective-Cエンジン、そしてLinuxとWindowsでヘッドレスに、macOSではネイティブに同じエンジンを実行する`mad`コマンドラインツールから構成されます。このページ群は、やりたいこと別に整理されています。
 
 **コントリビュートしますか？** 前提条件、グリーンなベースライン、最初のタスク分野については
 [`CONTRIBUTING.md`](https://github.com/mthomason/MAD/blob/master/CONTRIBUTING.md)
@@ -77,8 +77,8 @@ id <MADReportExporting> exporter = [[(Class)exporterClass alloc] init];
 これがCLI自身の経路です：
 [`CLI/Source/MADCLIDocument.m`](https://github.com/mthomason/MAD/blob/master/CLI/Source/MADCLIDocument.m)
 がまったく同じチェーンを構築し、
-[`CLI/Source/MADCLIExport.m`](https://github.com/mthomason/MAD/blob/master/CLI/Source/MADCLIExport.m)
-は特定のクラスを指定する代わりに名前でエクスポーターを検索します。ソースが認証情報を
+[`CLI/Source/Commands/MADCLIReportCommands.m`](https://github.com/mthomason/MAD/blob/master/CLI/Source/Commands/MADCLIReportCommands.m)
+は特定のクラスを指定する代わりに名前でエクスポーターを検索します（`MADCLIExportCommand`）。ソースが認証情報を
 必要とするドキュメントは、`MADOperationHoldsCredentialsProtocol`を採用する操作を
 更新操作の依存関係として追加します。CLIの`MADCLICredentialsOperation`がそうしているのと
 同じです。コンポジションドキュメントは
@@ -87,16 +87,23 @@ id <MADReportExporting> exporter = [[(Class)exporterClass alloc] init];
 
 ## CLIを操作する
 
-[`mad`コマンドラインツール](cli.html)は、動詞を備えた同じエンジンです：`run`、
-`check`、`plan`と`madql`エイリアス、`sources`、`demo`、`inspect`、`schema`、
-`describe`、`query`、`validate`、`refresh`、`result`、`export`、`write`、
-`credentials`ファミリ、ディスカバリ、および`serve` JSONプロトコル。CLIはmacOS
-（`./Mac/build.sh --cli`）、Linux（ランタイムイメージ）、Windows（`mad.exe`）で
-ネイティブにビルドします。[初回実行チュートリアル](../tutorials/cli-first-run.html)が
+[`mad`コマンドラインツール](cli.html)は、動詞を備えた同じエンジンです。現在の
+masterはステージ2を出荷しています：ディスカバリと自動化（`help`、`version`、
+`capabilities`、`contract`、`completion`、`doctor`、`formats`、`locales`）、
+実験的なMADQL（`run`/`check`/`plan`と`madql`エイリアス、および狭い表現可能性の制限を
+持つ既存ドキュメント編集プロファイル`madql save`/`emit`/`apply`と`check --for-save`）、
+レポートコマンド（`inspect`、`schema`、`describe`、`query`、`validate`、`refresh`、
+`result`、`export`、`write`）、`credentials`ファミリ、オーサリング（`create`、
+`layout ...`、`labels ...`、`sources ...`、`compose ...`、`diff`）、`demo`、および
+`serve` JSONプロトコル。CLIはmacOS（`./Mac/build.sh --cli`）、Linux（ランタイム
+イメージ）、Windows（`mad.exe`）でネイティブにビルドします。[初回実行チュートリアル](../tutorials/cli-first-run.html)が
 `mad demo`から2ソースの結合、レポートの更新、固定エクスポート、サービスマップまで
 案内します。
 
-この前方互換契約——残りのワンショットコマンド、資格情報バインディング、プラットフォームマトリクス——は[`mad`コマンドインターフェース（ドラフト）](cli-spec.html)を参照してください。
+最新の安定リリース`v0.8.0`は、これらのステージ1/2のCLI追加とMADQLより前のものです。
+同リリースは元の8コマンドのCLIと`serve`のコンポジションプロトコルを出荷しています。
+設計記録、マイルストーンの状態、残りのステージ3作業（`job`、`shell`、`mcp`）、および
+提案中のプラットフォームアダプタは[`mad`コマンドインターフェース（設計記録）](cli-spec.html)にあります。
 
 ## ドライバを追加する
 
@@ -143,7 +150,7 @@ xcodebuild test -workspace Reports.xcworkspace -scheme MADFoundation \
 ヘッドレスエンジンには独自のビルドがあります：
 
 * [Linuxでのエンジンビルド](build/linux.html)——`./Linux/build.sh`、Docker
-  イメージ、12のヘッドレスフレームワーク、およびそれらのスイート（131スイート、1,403テスト）。
+  イメージ、12のヘッドレスフレームワーク、およびそれらのスイート（132スイート、1,414テスト）。
 * [Windowsでのエンジンビルド](build/windows.html)——固定されたClangと
   GNUstepのツールチェーン、および`Windows/Engine/build.ps1`。
 * [ポータビリティとネイティブmacOSアプリケーション](build/macos.html)——フレームワーク監査と
@@ -169,7 +176,7 @@ xcodebuild test -workspace Reports.xcworkspace -scheme MADFoundation \
   各ドライバーがそれをどう読み、認証情報がどこから来るか。
 * [クエリデザイナへのSQL貼り付け](sql-entry.html)——サポートされるサブセット、
   パーサ、適用パス。
-* [MADQL（実装済みステージ1サブセット）](madql-spec.html)——出荷済みのスタンドアロンクエリテキストとその文法、ならびに提案中の既存ドキュメント編集プロファイルとそのラウンドトリップコーパス。
+* [MADQL（実験的）](madql-spec.html)——実験的なスタンドアロンクエリ言語とその文法、ならびに実装済みの既存ドキュメント編集プロファイル（`madql save`/`emit`/`apply`、`check --for-save`）とその狭い表現可能性の制限およびラウンドトリップコーパス。安定リリース`v0.8.0`はMADQLより前です。
 * [MADDataTableアーキテクチャ](architecture/data-table.html)——フレームワーク横断の
   データテーブルクラスクラスタ。
 * [MADModelレイヤー](architecture/model-layer.html)——`Rptq`エンティティ上の

@@ -7,7 +7,9 @@ lang: es-419
 
 # Tu primera ejecución con la línea de comandos `mad`
 
-Este tutorial lleva el binario `mad` distribuido de la Etapa 1 desde una compilación hasta una consulta
+Este tutorial usa la superficie de la Etapa 1 del binario `mad` en la rama actual `master` (la autoría
+de la Etapa 2 también está implementada en `master`, pero no está publicada; la última versión estable,
+v0.8.0, es anterior a ambas) para llevarte de una compilación a una consulta
 funcional, un informe actualizado y una exportación fijada. Usa la demostración sin conexión para la
 mitad de consulta y la muestra `Chinook-Standard.mad` versionada para la mitad de informe; no se
 requiere ningún servidor de base de datos. La sección del mapa de servicio describe los comandos y los
@@ -295,12 +297,14 @@ comportamiento previsto para un artefacto versionado.
   y los códigos de salida, filas y terminales, credenciales, generaciones y límites.
 - [La especificación de MADQL](../developers/madql-spec.html) da la gramática y la
   semántica local de comparación y agregación.
-- [El borrador de la interfaz de la CLI](../developers/cli-spec.html) es el contrato futuro para las
-  etapas aplazadas: diseño, composición, trabajos, el shell y MCP.
+- [El borrador de la interfaz de la CLI](../developers/cli-spec.html) es el contrato futuro para la
+  superficie diferida de la Etapa 3: trabajos, el shell y MCP.
 
-La Etapa 1 no edita documentos, no aplica diseños, no compone informes, no ejecuta trabajos ni guarda un
-programa MADQL en un `.mad`; esas son las Etapas 2 y 3. Los parámetros (`--param`) se
-rechazan. Las fuentes de red gestionadas usan `verify-full` de forma predeterminada, y cada
-actualización y exportación usa la misma política gestionada. Una actualización de trabajo sin
-guardar o anulado temporalmente es una vista previa de sesión: no guarda el documento ni reemplaza su
-resultado publicado.
+La rama actual `master` implementa la Etapa 1 y la autoría acotada de la Etapa 2 — `madql
+save`, `emit` y `apply`, `layout`, migración de `sources`, `labels`, `compose` y `diff` —
+pero ninguna versión etiquetada las incluye: la última versión estable, v0.8.0, es anterior a
+ambas etapas. Los trabajos, el shell interactivo y MCP siguen en la Etapa 3. Los parámetros
+(`--param`) se rechazan. Las fuentes de red gestionadas usan `verify-full` de forma
+predeterminada, y cada actualización y exportación usa la misma política gestionada. Una
+actualización de trabajo sin guardar o anulado temporalmente es una vista previa de sesión: no
+guarda el documento ni reemplaza su resultado publicado.

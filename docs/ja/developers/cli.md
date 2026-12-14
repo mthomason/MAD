@@ -7,7 +7,7 @@ lang: ja-JP
 
 # `mad` -- MAD Designerコマンドラインインターフェース
 
-このページでは、出荷済みのステージ2 `mad`コマンドラインツールについて説明します。エンジンの組み込み面であり、アプリなしでデータベースにクエリし、`.mad`ドキュメントを作成・編集し、レポートを試す最速の方法です。コンテナとストアに初めて触れる場合は、先にフォーマット仕様をお読みください。
+このページでは、現在の`master`ブランチ上のステージ2 `mad`コマンドラインツールについて説明します（タグ付きリリースにはまだ含まれていません。最新リリースのv0.8.0はこれより前です）：エンジンの組み込み面であり、アプリなしでデータベースにクエリし、`.mad`ドキュメントを作成・編集し、レポートを試す最速の方法です。コンテナとストアに初めて触れる場合は、先にフォーマット仕様をお読みください。
 
 同じ`CLI/Source`ツリーが、ネイティブmacOSバイナリ（`./Mac/build.sh --cli`）、Linuxランタイムイメージ、Windowsの`mad.exe`をビルドします。データパス——ドキュメントを開き、クエリを実行し、キャッシュを埋め、レポートをレンダリングする——はほぼ完全にUIKitから自由であり、それがCLIを移植可能にしています。バイナリは`MAD Designer.app/Contents/MacOS/mad`にもバンドルされています。
 
@@ -15,7 +15,7 @@ lang: ja-JP
 
 ## 1. スコープ
 
-**ステージ2で出荷済み。** レジストリに裏打ちされたコマンド表面を持つ単一のバイナリ`mad`：
+**`master`上のステージ2。** レジストリに裏打ちされたコマンド表面を持つ単一のバイナリ`mad`：
 
 - ディスカバリと自動化：`help`、`version`、`capabilities`、`contract`、`completion`、`doctor`、`formats list|show`、`locales list`；
 - スタンドアロンMADQL：`run`（`madql run`）、`check`（`madql check`）、`plan`（`madql plan`）、`sources list|show|test|schema`、およびオフラインの`demo`；
@@ -27,7 +27,7 @@ lang: ja-JP
 
 **意図的に延期。** ジョブと配信（`job check|run|status|retry`）、対話型`shell`、および`mcp`はステージ3に属します。それらは実装されておらず、`capabilities`や`contract`で広告もされません。
 
-**依然として出荷済み。** `mad serve`は改行区切りJSONプロトコルを維持します。これはWindowsシェルが使う機械契約です（§3.9参照）。レジストリベースの表面の一部ではないため、`capabilities`エントリや`contract`スキーマを持ちません。
+**レジストリにも含まれます。** `mad serve`は改行区切りJSONプロトコルを維持します。これはWindowsシェルが使う機械契約です（§3.9参照）。通常のレジストリコマンド（エフェクト`session`）であるため、`help`、`capabilities`、`contract`、`completion`に含まれます。`contract serve`の成功スキーマは、プロトコルが標準出力を所有するため、コマンドエンベロープではなくプロトコル記述子（`x-envelope: false`）であり、`serve --json`はリクエストが読み取られる前の使用法エラーです。
 
 ---
 
@@ -120,7 +120,7 @@ $ mad run balance.madql --format csv --out balance.csv
 
 `check PROGRAM`は文法、シンボル、参照、出力のチェックを実行し、バインディングまたは`--against`が供給された場合はバインディングチェックも行います。`plan PROGRAM`は実行ステージと生成されたソースSQLを、行を読まずに出力します。どちらも`--live`を受け付け、これは認可されたカタログメタデータを読んで物理フィールドと型をチェックします。`--live`が指定されない限り、どちらも接続しません。
 
-サポートされていないステージ1オプションは、何かを近似的に行うのではなく失敗します：`--for-save`はステージ2の保存チェックで、`--snapshot`は未実装で、`--param`/`--params`はMADQL 1に宣言されたパラメータスロットがないため拒否されます。それぞれ`E_UNSUPPORTED`で終了ステータス6です。
+`check`は`--for-save`と繰り返し指定可能な`--snapshot FILE`（オフラインチェック用のキャプチャ済みカタログスナップショット）も受け付けます。どちらも明示的な`--bindings FILE`を必要とし、`--snapshot`は`--live`と相互に排他的です。スナップショットを指定すると、`--for-save`は`saveable`と`saveDiagnostics`を報告し、プログラムを正確に保存できない場合は`E_UNREPRESENTABLE`（終了ステータス6）で失敗します。パラメータは依然としてサポートされません：MADQL 1に宣言されたパラメータスロットがないため、`--param`と`--params`は`E_UNSUPPORTED`と終了ステータス6で拒否されます。
 
 リソース制限は`--timeout-ms`、`--max-rows`、`--max-bytes`、`--max-temp-bytes`です。1つを超えると読み取りをキャンセルし、成功レコードを返さずに失敗します。`capabilities`はビルドのデフォルトを報告します。`--limit`と`--offset`は返される行をページングし、`--columns`は出力キーを選択して順序付けます。CSV、JSON、NDJSONデータフォーマットでは、オフセットにはルートクエリの明示的な`ORDER BY`が必要です。すべてのフォーマットで安定したページにするために、1つを使ってください。
 
@@ -337,7 +337,7 @@ $ mad diff before.mad after.mad --scope all --exit-code
 ```
 
 - `create` は空のドキュメント、または稼働中のソースからスキーマを取得したドキュメントを書き込みます。`--empty` は取得を省略します。
-- `madql save` は検査済みの MADQL プログラムを、クエリグラフ、スキーマ、セクション、表レイアウトを持つドキュメントに変換します。`madql emit` は編集可能なドキュメントの正規プログラムを書き出します。`madql apply` はレイアウト、フィールドの同一性、無関係な編集を保持したままフィルタと並べ替えを置き換えます。テーブル、別名、結合、出力バインディングの変更は `E_UNSUPPORTED` で拒否されます。
+- `madql save` は検査済みの MADQL プログラムを、クエリグラフ、スキーマ、セクション、表レイアウトを持つドキュメントに変換します。`madql emit` は編集可能なドキュメントの正規プログラムを書き出します。`madql apply` は検査済みプログラムを既存のクエリグラフに適用し、レイアウト、フィールドの同一性、無関係な編集を保持する新しいドキュメントを書き出します。述語と並べ替えを置き換えます。編集プロファイル外のプログラムは `E_UNREPRESENTABLE`、構造変更（リーフのテーブル、別名、結合、フィールドまたは出力キー、あるいは合成クエリの入力、結合、出力バインディング）は `E_UNSUPPORTED`、不明なクエリまたはフィールド参照は `E_BINDING` で、いずれも出力を書く前に拒否されます。
 - `layout emit|init` はバージョン付きレイアウトモデルを書き出します。`layout check` はドキュメントに対してモデルを検証します。`layout apply` はレイアウトを置き換えます。`layout verify` は公開済みの生成を走査し、ページ外または空の要素を報告します。`layout kinds` は要素の種類とオーサリングで編集できる種類を一覧します。`layout preview` は型付きの合成行を、ソースに接続せずマーク付き HTML プレビューに描画します。
 - `sources capture` は稼働中のカタログをバージョン付きスナップショットに記録します。`sources compare` はレビュー可能な変更計画を書き出します。`sources check` は計画をオフラインで検証します。`sources apply` は名前が変わったテーブルとフィールドを新しいドキュメントで再バインドします。
 - `labels extract` は翻訳可能な静的ラベルとラベルリンクのテキストを安定した要素 ID とともに収集します。`labels check` は翻訳カタログを検証します。`--strict` は翻訳の欠落をエラーとして扱います。
@@ -446,16 +446,16 @@ UIKitなしでコンパイルされる`MADFoundation`、`MADAPI`、`MAD`のビ�
 		printf '%s' "$PASSWORD" | mad refresh /docs/MySQL.employees.mad \
 			--user root --password-stdin --expect-endpoint "$ENDPOINT_SHA256" --rows 50
 
-ステージ1のコマンドは同じイメージで実行されます。`mad demo`、`mad run --bindings`、`mad check`、`mad plan`、`sources list`、`result`、その他§3のものです。ランタイムイメージはlibsecretにリンクされたプロバイダーを含みますが、デスクトップキーリングデーモンはありません。`--store user`はセッションバスなしで`no_session_bus`を報告し、`-DMAD_WITH_LIBSECRET=OFF`でビルドした場合は`libsecret_absent`を報告します。ヘッドレス呼び出し元はバスなしで`--credential-map`/`--credential-dir`または1回使用入力で認証情報を供給します。
+ステージ1とステージ2のコマンドは同じイメージで実行されます。`mad demo`、`mad run --bindings`、`mad check`、`mad plan`、`sources list`、`result`、その他§3のものです。ランタイムイメージはlibsecretにリンクされたプロバイダーを含みますが、デスクトップキーリングデーモンはありません。`--store user`はセッションバスなしで`no_session_bus`を報告し、`-DMAD_WITH_LIBSECRET=OFF`でビルドした場合は`libsecret_absent`を報告します。ヘッドレス呼び出し元はバスなしで`--credential-map`/`--credential-dir`または1回使用入力で認証情報を供給します。
 
-イメージは（2026-10-26、以前の未公開決定を覆して）`ghcr.io/mthomason/mad`として公開され、`latest`とコミットの短いSHAでタグ付けされ、masterへのプッシュごとに（および`workflow_dispatch`で）`.github/workflows/publish-image.yml`によってプッシュされます。公開タグは**linux/amd64**で、CIがubuntu-latest上でビルドします。Macのローカル`mad-cli:latest`はarm64であり、Appleシリコンでは公開タグに`--platform linux/amd64`が必要です（エミュレーション下で実行。フラグなしではプルが`no matching manifest`で失敗します）。公開イメージに対する同じ動詞:
+イメージは（2026-10-26、以前の未公開決定を覆して）`ghcr.io/mthomason/mad`として公開され、`latest`とコミットの短いSHA（先頭8桁の16進文字）でタグ付けされます。公開は、`master`へのプッシュ後に`Linux verification`の実行が成功した場合に行われます：`.github/workflows/linux.yml`は`Linux verification`ジョブが成功した後にのみ`publish-image`ジョブを実行し、そのジョブが再利用可能な`.github/workflows/publish-image.yml`を呼び出します。`master`が検証済みコミットより先に進んでいる場合、公開はスキップされ（`require_tip`）、`:latest`は検証済みの先端に対してのみ前に進みます。プルリクエストは決して公開せず、`publish-image.yml`の手動`workflow_dispatch`も利用可能で、`require_tip`は既定でfalseです。公開タグは**linux/amd64**で、CIがubuntu-24.04上でビルドします。Macのローカル`mad-cli:latest`はarm64であり、Appleシリコンでは公開タグに`--platform linux/amd64`が必要です（エミュレーション下で実行。フラグなしではプルが`no matching manifest`で失敗します）。公開イメージに対する同じ動詞:
 
 	docker run --rm --platform linux/amd64 -v "$PWD/CLI/Fixtures":/docs:ro \
 		ghcr.io/mthomason/mad mad inspect /docs/London.portable.mad
 
 Sqlite3ドキュメントは、保存されたデータベース名をユーザーごとのApplication Supportディレクトリで解決します。イメージでは`/root/GNUstep/Library/ApplicationSupport`であり、`chinook.sqlite3`がそこにあるため、LondonとMusicのフィクスチャはセットアップなしでリフレッシュできます。行キャッシュは同じホームの下にあり、コンテナごとです。クリーンなエクスポートはドキュメントの行を更新して公開するため、キャッシュが実行間で永続化する必要はありません。公開イメージ内のLGPLコンポーネントは再リンクの申し出を義務付けます。`ThirdParty/Licenses/README.md`の書面による申し出がイメージを名指しします（`THIRD_PARTY_LICENSES.md` §9がレジスタエントリです）。
 
-`Linux/build.sh --verify`はイメージを再ビルドし、反復可能なチェックを実行します。フィクスチャに対する6つの動詞すべて、各フォーマットの固定ダイジェスト、`pdf`の構造チェック、ライターのバイトと終了コード、そしてステージ1プロセススイート（`CLI/Tests/run-cli-tests.sh`。`--live`は3つのライブデータベースを追加します）。
+`Linux/build.sh --verify`はイメージを再ビルドし、反復可能なチェックを実行します。フィクスチャに対する6つの動詞すべて、各フォーマットの固定ダイジェスト、`pdf`の構造チェック、ライターのバイトと終了コード、そしてステージ1とステージ2のプロセススイート（`CLI/Tests/run-cli-tests.sh`と`CLI/Tests/run-authoring-tests.sh`。`--live`は3つのライブデータベースを追加します）。
 
 ---
 

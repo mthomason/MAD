@@ -6,7 +6,7 @@ description: "Query databases and inspect, refresh, and export `.mad` reports wi
 
 # `mad` -- the MAD Designer Command-Line Interface
 
-This page describes the shipped Stage 2 `mad` command-line tool: the engine's embedding surface, and the fastest way to query a database, author or edit a `.mad` document, or exercise a report without the app. Read the format specification first if the container and store are new to you.
+This page describes the Stage 2 `mad` command-line tool on the current `master` branch (unreleased; the latest release, v0.8.0, predates it): the engine's embedding surface, and the fastest way to query a database, author or edit a `.mad` document, or exercise a report without the app. Read the format specification first if the container and store are new to you.
 
 The same `CLI/Source` tree builds a native macOS binary (`./Mac/build.sh --cli`), the Linux runtime image, and Windows `mad.exe`. The data path -- open the document, run the query, fill the cache, render the report -- is almost entirely free of UIKit, which is what makes the CLI portable. The binary is also bundled in `MAD Designer.app/Contents/MacOS/mad`.
 
@@ -14,7 +14,7 @@ The same `CLI/Source` tree builds a native macOS binary (`./Mac/build.sh --cli`)
 
 ## 1. Scope
 
-**Shipped in Stage 2.** One binary, `mad`, with a registry-backed command surface:
+**Stage 2 on `master`.** One binary, `mad`, with a registry-backed command surface:
 
 - discovery and automation: `help`, `version`, `capabilities`, `contract`, `completion`, `doctor`, `formats list|show`, `locales list`;
 - standalone MADQL: `run` (`madql run`), `check` (`madql check`), `plan` (`madql plan`), `sources list|show|test|schema`, and the offline `demo`;
@@ -26,7 +26,7 @@ The commands are entries in one registry (`MADCLICommandRegistry`), and `help`, 
 
 **Deferred, deliberately.** Jobs and delivery (`job check|run|status|retry`), the interactive `shell`, and `mcp` are Stage 3. They are not implemented and are not advertised by `capabilities` or `contract`.
 
-**Still shipped.** `mad serve` keeps its newline-delimited JSON protocol, which is the machine contract the Windows shell uses (see §3.9). It is not part of the registry-based surface, so it has no `capabilities` entry or `contract` schema.
+**Also in the registry.** `mad serve` keeps its newline-delimited JSON protocol, which is the machine contract the Windows shell uses (see §3.9). It is an ordinary registry command (effect `session`), so `help`, `capabilities`, `contract` and `completion` include it; `contract serve`'s success schema is a protocol descriptor (`x-envelope: false`) rather than a command envelope because the protocol owns stdout, and `serve --json` is a usage error before any request is read.
 
 ---
 
@@ -119,7 +119,7 @@ $ mad run balance.madql --format csv --out balance.csv
 
 `check PROGRAM` performs the grammar, symbol, reference and output checks, plus binding checks when bindings or `--against` are supplied. `plan PROGRAM` prints the execution stages and generated source SQL without reading rows. Both accept `--live`, which reads authorized catalog metadata to check physical fields and types; neither connects unless `--live` is given.
 
-Unsupported Stage 1 options fail rather than doing something approximate: `--for-save` is a Stage 2 save check, `--snapshot` is not implemented, and `--param`/`--params` are rejected because MADQL 1 has no declared parameter slots. Each is `E_UNSUPPORTED` with exit status 6.
+`check` also accepts `--for-save` and repeatable `--snapshot FILE` (a captured catalog snapshot for an offline check); both need an explicit `--bindings FILE`, and `--snapshot` is mutually exclusive with `--live`. With a snapshot, `--for-save` reports `saveable` and `saveDiagnostics` and fails with `E_UNREPRESENTABLE` (exit status 6) when the program cannot be saved exactly. Parameters remain unsupported: `--param` and `--params` are rejected because MADQL 1 has no declared parameter slots, with `E_UNSUPPORTED` and exit status 6.
 
 Resource limits are `--timeout-ms`, `--max-rows`, `--max-bytes` and `--max-temp-bytes`; crossing one cancels the read and fails without returning a success record. `capabilities` reports the build's defaults. `--limit` and `--offset` page the returned rows, and `--columns` selects and orders output keys. For the CSV, JSON and NDJSON data formats an offset needs an explicit `ORDER BY` in the root query; use one for a stable page in every format.
 
@@ -348,7 +348,7 @@ $ mad diff before.mad after.mad --scope all --exit-code
 ```
 
 - `create` writes an empty document, or one whose schema is captured from a live source; `--empty` skips the capture.
-- `madql save` lowers a checked MADQL program into a document with the query graph, schema, sections and a table layout. `madql emit` writes the canonical program for an editable document; `madql apply` replaces filters and sort while preserving the layout, field identities and unrelated edits; a change to a table, alias, join or output binding is refused with `E_UNSUPPORTED`.
+- `madql save` lowers a checked MADQL program into a document with the query graph, schema, sections and a table layout. `madql emit` writes the canonical program for an editable document; `madql apply` applies a checked program to the existing query graph and writes a new document that preserves the layout, field identities and unrelated edits: it replaces predicates and sort. A program outside the editing profile is refused with `E_UNREPRESENTABLE`, a structural change (a leaf's table, alias, joins, fields or output keys, or a composing query's inputs, joins or output bindings) with `E_UNSUPPORTED`, and an unknown query or field reference with `E_BINDING`, before any output is written.
 - `layout emit|init` writes the versioned layout model; `layout check` validates a model against the document; `layout apply` replaces the layout; `layout verify` walks a publication and reports out-of-page or empty elements; `layout kinds` lists element kinds and which kinds authoring can edit; `layout preview` renders typed synthetic rows to a marked HTML preview without connecting to a source.
 - `sources capture` records the live catalog in a versioned snapshot; `sources compare` writes a reviewable change plan; `sources check` validates the plan offline; `sources apply` rebinds renamed tables and fields in a new document.
 - `labels extract` collects eligible static label text and label-link text with stable element identities; `labels check` verifies a translation catalog; `--strict` treats a missing translation as an error.
@@ -510,7 +510,7 @@ document is mounted, not stored:
 		printf '%s' "$PASSWORD" | mad refresh /docs/MySQL.employees.mad \
 			--user root --password-stdin --expect-endpoint "$ENDPOINT_SHA256" --rows 50
 
-Stage 1 commands run in the same image: `mad demo`, `mad run --bindings`,
+Stage 1 and Stage 2 commands run in the same image: `mad demo`, `mad run --bindings`,
 `mad check`, `mad plan`, `sources list`, `result`, and the rest of §3. The
 runtime image carries the libsecret-linked provider but no desktop keyring
 daemon: `--store user` reports `no_session_bus` without a session bus, while a
@@ -520,9 +520,15 @@ one-use input without a bus.
 
 The image is published (2026-10-26, reversing the earlier not-published
 decision) as `ghcr.io/mthomason/mad`, tagged `latest` and the commit's short
-SHA, pushed by `.github/workflows/publish-image.yml` on every push to master
-(plus `workflow_dispatch`). The published tags are **linux/amd64**, built by
-CI on ubuntu-latest; the Mac's local `mad-cli:latest` is arm64, and on
+SHA (the first 8 hex characters), after a push to `master` whose `Linux
+verification` run succeeds: `.github/workflows/linux.yml` runs its
+`publish-image` job only after the `Linux verification` job passes, and that
+job calls the reusable `.github/workflows/publish-image.yml`. Publication is
+skipped when `master` has moved past the verified commit (`require_tip`), so
+`:latest` only moves forward for a verified tip; pull requests never publish,
+and a manual `workflow_dispatch` of `publish-image.yml` is available with
+`require_tip` off by default. The published tags are **linux/amd64**, built
+by CI on ubuntu-24.04; the Mac's local `mad-cli:latest` is arm64, and on
 Apple silicon the published tag needs `--platform linux/amd64` (run under
 emulation; without the flag the pull fails with `no matching manifest`).
 The same verbs over the published image:
@@ -542,8 +548,9 @@ components in the published image oblige relink offers; the written offer in
 
 `Linux/build.sh --verify` rebuilds the image and runs the repeatable check: all
 six verbs on the fixtures, every format's pinned digest, `pdf`'s structural check, the
-writer's bytes and the exit codes, plus the Stage 1 process suite
-(`CLI/Tests/run-cli-tests.sh`; `--live` adds the three live databases).
+writer's bytes and the exit codes, plus the Stage 1 and Stage 2 process suites
+(`CLI/Tests/run-cli-tests.sh` and `CLI/Tests/run-authoring-tests.sh`; `--live`
+adds the three live databases).
 
 ---
 

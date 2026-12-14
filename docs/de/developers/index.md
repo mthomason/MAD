@@ -7,7 +7,7 @@ description: "Binden Sie die MAD-Engine ein, verwenden Sie die mad-CLI, fügen S
 
 # Entwickler
 
-MAD ist eine eingebettete Engine für relationales Reporting: ein portables `.mad`-Dokument, eine eigenentwickelte Objective-C-Engine und ein Kommandozeilenwerkzeug `mad`, das dieselbe Engine headless unter Linux und Windows ausführt. Diese Seiten sind danach geordnet, was Sie tun möchten.
+MAD ist eine eingebettete Engine für relationales Reporting: ein portables `.mad`-Dokument, eine eigenentwickelte Objective-C-Engine und ein Kommandozeilenwerkzeug `mad`, das dieselbe Engine headless unter Linux und Windows und nativ unter macOS ausführt. Diese Seiten sind danach geordnet, was Sie tun möchten.
 
 **Beitragen?** Lesen Sie
 [`CONTRIBUTING.md`](https://github.com/mthomason/MAD/blob/master/CONTRIBUTING.md)
@@ -78,8 +78,8 @@ id <MADReportExporting> exporter = [[(Class)exporterClass alloc] init];
 Das ist der eigene Pfad der CLI:
 [`CLI/Source/MADCLIDocument.m`](https://github.com/mthomason/MAD/blob/master/CLI/Source/MADCLIDocument.m)
 baut genau diese Kette, und
-[`CLI/Source/MADCLIExport.m`](https://github.com/mthomason/MAD/blob/master/CLI/Source/MADCLIExport.m)
-schlägt den Exporter nach Namen nach, statt eine Klasse zu benennen. Ein Dokument,
+[`CLI/Source/Commands/MADCLIReportCommands.m`](https://github.com/mthomason/MAD/blob/master/CLI/Source/Commands/MADCLIReportCommands.m)
+schlägt den Exporter nach Namen nach, statt eine Klasse zu benennen (`MADCLIExportCommand`). Ein Dokument,
 dessen Quelle Zugangsdaten braucht, fügt eine Operation hinzu, die
 `MADOperationHoldsCredentialsProtocol` adoptiert, als Abhängigkeit der Aktualisierungsoperation,
 so wie es das `MADCLICredentialsOperation` der CLI tut. Ein zusammengesetztes Dokument nimmt
@@ -88,16 +88,24 @@ ist der Test.
 
 ## Die CLI steuern
 
-[Das Kommandozeilenwerkzeug `mad`](cli.html) ist dieselbe Engine mit Verben: `run`,
-`check`, `plan` und die `madql`-Aliase; `sources`, `demo`; `inspect`, `schema`,
-`describe`, `query`, `validate`, `refresh`, `result`, `export` und `write`; die
-`credentials`-Familie; Discovery; und das JSON-Protokoll `serve`. Die CLI baut
-nativ unter macOS (`./Mac/build.sh --cli`), Linux (das Runtime-Image) und Windows
-(`mad.exe`). [Das Tutorial für den ersten Lauf](../tutorials/cli-first-run.html) führt von
-`mad demo` über einen Zwei-Quellen-Join, eine Berichtsaktualisierung, einen gepinnten Export und eine Service-Map.
+[Das Kommandozeilenwerkzeug `mad`](cli.html) ist dieselbe Engine mit Verben. Der aktuelle
+Master liefert Stage 2 aus: Discovery und Automatisierung (`help`, `version`, `capabilities`,
+`contract`, `completion`, `doctor`, `formats`, `locales`); experimentelles MADQL
+(`run`/`check`/`plan` und die `madql`-Aliase sowie das Bearbeitungsprofil `madql
+save`/`emit`/`apply` für vorhandene Dokumente und `check --for-save` mit seinen engen
+Repräsentierbarkeitsgrenzen); Berichtsbefehle (`inspect`, `schema`, `describe`, `query`,
+`validate`, `refresh`, `result`, `export`, `write`); die `credentials`-Familie; Authoring
+(`create`, `layout ...`, `labels ...`, `sources ...`, `compose ...`, `diff`); `demo`; und
+das JSON-Protokoll `serve`. Die CLI baut nativ unter macOS (`./Mac/build.sh --cli`), Linux
+(das Runtime-Image) und Windows (`mad.exe`). [Das Tutorial für den ersten Lauf](../tutorials/cli-first-run.html)
+führt von `mad demo` über einen Zwei-Quellen-Join, eine Berichtsaktualisierung, einen
+gepinnten Export und eine Service-Map.
 
-Der zukünftige Vertrag — die verbleibenden One-Shot-Befehle, die Credential-Bindung
-und die Plattformmatrix — steht in [der `mad`-Kommando-Schnittstelle (Entwurf)](cli-spec.html).
+Die neueste stabile Version `v0.8.0` stammt aus der Zeit vor diesen CLI-Ergänzungen der
+Stages 1/2 und MADQL; sie liefert die ursprünglichen acht Kommandos und das
+Kompositionsprotokoll von `serve`. Die Design-Aufzeichnung, der Meilenstein-Status, die
+verbleibende Stage-3-Arbeit (`job`, `shell`, `mcp`) und die vorgeschlagenen
+Plattformadapter stehen in [der `mad`-Kommando-Schnittstelle (Design-Aufzeichnung)](cli-spec.html).
 
 ## Einen Treiber hinzufügen
 
@@ -146,7 +154,7 @@ xcodebuild test -workspace Reports.xcworkspace -scheme MADFoundation \
 Die headless Engine hat eigene Builds:
 
 * [Die Engine unter Linux bauen](build/linux.html) — `./Linux/build.sh`, das Docker-Image,
-  die zwölf headless Frameworks und ihre Suiten (131 Suiten, 1.313 Tests).
+  die zwölf headless Frameworks und ihre Suiten (132 Suiten, 1.414 Tests).
 * [Die Engine unter Windows bauen](build/windows.html) — die festgeschriebene Clang- und
   GNUstep-Toolchain und `Windows/Engine/build.ps1`.
 * [Portabilität und die native macOS-Anwendung](build/macos.html) — das Framework-Audit und
@@ -174,9 +182,11 @@ Die headless Engine hat eigene Builds:
   speichert, wie jeder Treiber sie liest und woher die Anmeldeinformationen kommen.
 * [SQL in den Abfragedesigner einfügen](sql-entry.html) — die unterstützte Teilmenge,
   der Parser und der Apply-Pfad.
-* [MADQL (implementierte Stage-1-Teilmenge)](madql-spec.html) — der ausgelieferte eigenständige
-  Abfragetext und seine Grammatik, plus das vorgeschlagene Bearbeitungsprofil für vorhandene
-  Dokumente und seinen Round-Trip-Korpus.
+* [MADQL (experimentell)](madql-spec.html) — die experimentelle eigenständige Abfragesprache
+  und ihre Grammatik sowie das implementierte Bearbeitungsprofil für vorhandene Dokumente
+  (`madql save`/`emit`/`apply`, `check --for-save`) mit seinen engen
+  Repräsentierbarkeitsgrenzen und seinem Round-Trip-Korpus; die stabile Version `v0.8.0`
+  stammt aus der Zeit vor MADQL.
 * [Die MADDataTable-Architektur](architecture/data-table.html) — der
   Datenbanktabellen-Klassencluster über die Frameworks hinweg.
 * [Die MADModel-Schicht](architecture/model-layer.html) — das Dokument-Read-Modell

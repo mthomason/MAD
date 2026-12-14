@@ -2,7 +2,7 @@
 
 # Zu MAD beitragen
 
-Danke, dass Sie hier sind. MAD (Mobile Analytics Document) ist ein offenes Format und eine einbettbare Engine für relationales Reporting: das `.mad`-Dokument, die Engine, die es aktualisiert und rendert, die Apps MAD Designer und MAD Viewer und die `mad`-CLI. Die Apps laufen unter macOS, Windows und iOS (iOS ist zwischen Releases und kehrt Anfang 2027 zurück); die headless Engine und die CLI laufen unter Linux und Windows, und die macOS-CLI ist ein Entwickler-Build über den iOS-Simulator, kein natives Binary. Dreizehn Frameworks bilden das Repository — zwölf bauen für macOS wie für iOS, und zwölf kompilieren headless unter Linux und Windows.
+Danke, dass Sie hier sind. MAD (Mobile Analytics Document) ist ein offenes Format und eine einbettbare Engine für relationales Reporting: das `.mad`-Dokument, die Engine, die es aktualisiert und rendert, die Apps MAD Designer und MAD Viewer und die `mad`-CLI. Die Apps laufen unter macOS, Windows und iOS (iOS ist zwischen Releases und kehrt Anfang 2027 zurück); die headless Engine und die CLI laufen unter Linux und Windows, und unter macOS baut `./Mac/build.sh --cli` ein natives `mad` (der ältere Entwickler-Build über den iOS-Simulator `CLI/build.sh` bleibt für Abhängigkeitstests). Dreizehn Frameworks bilden das Repository — zwölf bauen für macOS wie für iOS, und zwölf kompilieren headless unter Linux und Windows.
 
 Es ist ein Maintainer und ein offener Entwicklungsprozess; Beiträge jeder Größe sind willkommen, das Review ist exakt, und die beste erste Änderung ist klein. Diese Seite ist der Einstieg, und [`AGENTS.md`](../AGENTS.md) ist die Karte für KI-Agenten.
 
@@ -26,7 +26,7 @@ xcodebuild test -workspace Reports.xcworkspace -scheme MADFoundation \
 # macOS — the app and its end-to-end smoke suite
 ./Mac/build.sh --smoke-test
 
-# Linux — the headless engine: 130 suites, 1,313 tests
+# Linux — the headless engine: 132 suites, 1,414 tests
 ./Linux/build.sh
 ```
 
@@ -36,7 +36,7 @@ xcodebuild test -workspace Reports.xcworkspace -scheme MADFoundation \
 
 Alles hier beginnt bei einer grünen Basislinie und einer begrenzten Änderung. Diese Bereiche sind für einen ersten Pull Request zugeschnitten:
 
-* **Eine Dokumentationskorrektur.** Ein falscher Befehl, eine veraltete Tatsache, ein defekter Link oder ein klareres Beispiel. Eine Korrektur fügt keine öffentliche Seite hinzu: Die Dokumentation umfasst sechs Sprachen und 41 öffentliche Dokumente — 31 Seiten der Website, 10 Root- und Ordnerdokumente (4 im Repository-Root) —, und eine neue Seite muss sofort in alle fünf anderen Sprachen übersetzt werden.
+* **Eine Dokumentationskorrektur.** Ein falscher Befehl, eine veraltete Tatsache, ein defekter Link oder ein klareres Beispiel. Eine Korrektur fügt keine öffentliche Seite hinzu: Die Dokumentation umfasst sechs Sprachen und 45 öffentliche Dokumente — 35 Seiten der Website, 10 Root- und Ordnerdokumente (4 im Repository-Root) —, und eine neue Seite muss sofort in alle fünf anderen Sprachen übersetzt werden.
 * **Ein Test, der einen bekannten Fehler festnagelt.** Ein offenes Issue, das einen Defekt benennt, ist ein Zeuge, der geschrieben werden will: Machen Sie den Fehlschlag reproduzierbar und beheben Sie ihn dann.
 * **Ein kleiner Exporter.** Ein neues Ausgabeformat über `MADReportExporterRegistry`; die Registry nimmt eine Unterklasse, keinen Fork.
 * **Eine begrenzte Korrektur an einem vorhandenen Treiber.** Eine Korrektur oder kleine Verbesserung am MySQL-, SQL Server-, PostgreSQL- oder SQLite-Treiber.
@@ -79,6 +79,8 @@ Arbeiten Sie auf einem Branch von `master` und öffnen Sie den Pull Request gege
 * Füllen Sie die [PR-Vorlage](../.github/PULL_REQUEST_TEMPLATE.md) aus — die Test-first-Checkliste ist für den Reviewer da, und "nicht zutreffend"-Antworten sind in Ordnung, wo sie zutreffen.
 * Zeigen Sie die Testbelege: Nennen Sie den fehlschlagenden Test, sagen Sie, was er gezeigt hat, und melden Sie die gesamte Suite grün. Ein PR, der den headless Build berührt, muss `./Linux/build.sh` auf seinem eigenen Branch grün zeigen.
 * Das Review ist exakt, und der Maintainer prüft jeden PR. Kleine, fokussierte Diffs landen am schnellsten; rechnen Sie mit Fragen zum fehlschlagenden Test und zum Umfang.
+
+**Mergen veröffentlicht.** Nach einem Merge eines PR nach `master` veröffentlicht ein erfolgreicher `Linux verification`-Lauf automatisch das Laufzeit-Image öffentlich auf `ghcr.io/mthomason/mad` als `latest` und die ersten 8 Zeichen des Commit-SHA, gebaut für `linux/amd64`; die Veröffentlichung wird übersprungen, wenn `Linux verification` scheitert oder `master` über diesen Commit hinaus fortgeschritten ist, und Pull Requests veröffentlichen nie. Das Repository ist öffentlich, daher umfasst die Merge-Entscheidung diese Veröffentlichung. Siehe [`docs/developers/cli.md`](../docs/developers/cli.md) §5.5 und [`.github/workflows/linux.yml`](../.github/workflows/linux.yml).
 
 ## Wenn Sie ein Agent sind
 

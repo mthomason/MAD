@@ -8,8 +8,8 @@ description: "Embed the MAD engine, use the mad CLI, add a driver or an export f
 
 MAD is an embedded relational reporting engine: a portable `.mad` document, a
 first-party Objective-C engine, and a `mad` command-line tool that runs the same
-engine headless on Linux and Windows. These pages are organised by what you want
-to do.
+engine headless on Linux and Windows and natively on macOS. These pages are
+organised by what you want to do.
 
 **Contributing?** Read
 [`CONTRIBUTING.md`](https://github.com/mthomason/MAD/blob/master/CONTRIBUTING.md)
@@ -80,8 +80,8 @@ id <MADReportExporting> exporter = [[(Class)exporterClass alloc] init];
 That is the CLI's own path:
 [`CLI/Source/MADCLIDocument.m`](https://github.com/mthomason/MAD/blob/master/CLI/Source/MADCLIDocument.m)
 builds exactly this chain, and
-[`CLI/Source/MADCLIExport.m`](https://github.com/mthomason/MAD/blob/master/CLI/Source/MADCLIExport.m)
-looks the exporter up by name instead of naming a class. A document whose source
+[`CLI/Source/Commands/MADCLIReportCommands.m`](https://github.com/mthomason/MAD/blob/master/CLI/Source/Commands/MADCLIReportCommands.m)
+looks the exporter up by name instead of naming a class (`MADCLIExportCommand`). A document whose source
 needs credentials adds an operation that adopts
 `MADOperationHoldsCredentialsProtocol` as a dependency of the refresh operation,
 the way the CLI's `MADCLICredentialsOperation` does. A composed document takes
@@ -90,17 +90,23 @@ is the test.
 
 ## Drive the CLI
 
-[The `mad` command-line tool](cli.html) is the same engine with verbs: `run`,
-`check`, `plan` and the `madql` aliases; `sources`, `demo`; `inspect`, `schema`,
-`describe`, `query`, `validate`, `refresh`, `result`, `export` and `write`; the
-`credentials` family; discovery; and the `serve` JSON protocol. The CLI builds
-natively on macOS (`./Mac/build.sh --cli`), Linux (the runtime image) and Windows
+[The `mad` command-line tool](cli.html) is the same engine with verbs. Current master
+ships Stage 2: discovery and automation (`help`, `version`, `capabilities`, `contract`,
+`completion`, `doctor`, `formats`, `locales`); experimental MADQL (`run`/`check`/`plan`
+and the `madql` aliases, plus the `madql save`/`emit`/`apply` existing-document editing
+profile and `check --for-save`, with its narrow representability limits); report commands
+(`inspect`, `schema`, `describe`, `query`, `validate`, `refresh`, `result`, `export`,
+`write`); the `credentials` family; authoring (`create`, `layout ...`, `labels ...`,
+`sources ...`, `compose ...`, `diff`); `demo`; and the `serve` JSON protocol. The CLI
+builds natively on macOS (`./Mac/build.sh --cli`), Linux (the runtime image) and Windows
 (`mad.exe`). [The first-run tutorial](../tutorials/cli-first-run.html) walks from
 `mad demo` through a two-source join, a report refresh, a pinned export and a
 service map.
 
-The forward contract — the remaining one-shot commands, the credential binding,
-and the platform matrix — is [the `mad` command interface (draft)](cli-spec.html).
+The latest stable release, `v0.8.0`, predates these Stage 1/2 CLI additions and MADQL;
+it ships the original eight-command CLI and the `serve` composition protocol. The design
+record, milestone status, remaining Stage 3 work (`job`, `shell`, `mcp`) and proposed
+platform adapters are in [the `mad` command interface (design record)](cli-spec.html).
 
 ## Add a driver
 
@@ -149,7 +155,7 @@ xcodebuild test -workspace Reports.xcworkspace -scheme MADFoundation \
 The headless engine has its own builds:
 
 * [Building the engine on Linux](build/linux.html) — `./Linux/build.sh`, the Docker
-  image, the twelve headless frameworks, and their suites (131 suites, 1,403 tests).
+  image, the twelve headless frameworks, and their suites (132 suites, 1,414 tests).
 * [Building the engine on Windows](build/windows.html) — the pinned Clang and
   GNUstep toolchain and `Windows/Engine/build.ps1`.
 * [Portability and the native macOS application](build/macos.html) — the
@@ -178,9 +184,10 @@ The headless engine has its own builds:
   stores, how each driver reads it, and where credentials come from.
 * [Pasting SQL into the query designer](sql-entry.html) — the supported subset,
   the parser, and the apply path.
-* [MADQL (implemented Stage 1 subset)](madql-spec.html) — the shipped standalone
-  query text and its grammar, plus the proposed existing-document editing profile
-  and its round-trip corpus.
+* [MADQL (experimental)](madql-spec.html) — the experimental standalone query language
+  and its grammar, plus the implemented existing-document editing profile (`madql
+  save`/`emit`/`apply`, `check --for-save`) with its narrow representability limits and
+  round-trip corpus; the stable `v0.8.0` release predates MADQL.
 * [The MADDataTable architecture](architecture/data-table.html) — the data-table
   class cluster across the frameworks.
 * [The MADModel layer](architecture/model-layer.html) — the document read-model

@@ -1,37 +1,45 @@
 ---
 layout: default
 lang: de-DE
-title: "MADQL (implementierte Stage-1-Teilmenge)"
-description: "Der ausgelieferte eigenständige Abfragetext, seine Grammatik, Semantik und das vorgeschlagene Bearbeitungsprofil für vorhandene Dokumente."
+title: "MADQL 1 (experimentelle Implementierung)"
+description: "Die experimentellen MADQL-1-Profile für eigenständige Abfragen und zur Bearbeitung vorhandener Dokumente: Grammatik, Semantik, Darstellungsgrenzen, kanonischer Text sowie save/emit/apply-Verhalten."
 ---
 
-# MADQL (implementierte Stage-1-Teilmenge)
+# MADQL 1 (experimentelle Implementierung)
 
-**Implementierte Stage-1-Teilmenge, plus ein vorgeschlagenes Bearbeitungsprofil.** Eine
-ausgelieferte `mad`-Binärdatei parst und führt die eigenständige Sprache in §0.1 und §0.1.1
-gegen aufrufergebundene Quellen aus. Das Profil für vorhandene Dokumente in §1.1 und §2-§6 --
-`madql emit`, `madql apply` und das Speichern eines Programms in ein `.mad` -- bleibt
-vorgeschlagen und wird von keiner Stage implementiert. `MUST` und `MUST NOT` sind
-Anforderungen an einen Host, der den implementierten Kern beansprucht; `SHOULD` markiert eine
-Empfehlung, deren Verletzung die Implementierung dokumentieren muss. Die
-Implementierungsaufzeichnung von Stage 1 liegt im internen Design-Baum; die Begleitdatei
-[`cli-spec.md`](cli-spec.html) besitzt die Kommandos, den Prozessvertrag, die Zugangsdaten,
-die Ausgabe-Umschläge und die Plattformadapter; diese Datei besitzt das Programm, seine
-Grammatik, seine statische Semantik, seinen kanonischen Text und seine Abbildung auf den
-Abfragegraphen des Dokuments. Die Abnahmebeispiele für das Bearbeitungsprofil sind
-Spezifikationen für künftige Arbeit; die Beispiele in §0.1 werden von den
-Stage-1-Prozesstests ausgeführt.
+**Experimentelle Implementierung auf dem aktuellen Master.** Dieses Dokument beschreibt die
+MADQL-1-Syntax, die derzeit in zwei Profilen implementiert ist: das **eigenständige Profil**
+(§0), ausgeführt von `mad run`, `mad check`, `mad plan`, den Aliasen `madql run|check|plan`,
+`mad sources list|show|test|schema` und `mad demo`; und das **Bearbeitungsprofil für
+vorhandene Dokumente** (§1–§6), implementiert durch `check --for-save`, `madql save`,
+`madql emit` und `madql apply`. Beide Profile sind experimentell. Die künftige Sprache wird
+MADQL heißen und muss den hier beschriebenen experimentellen Abfragetext nicht akzeptieren;
+diese Datei gibt keine Zusicherung der Rückwärtskompatibilität für diesen Text.
+
+**Letzte öffentliche stabile Veröffentlichung.** Die markierte Veröffentlichung `v0.8.0`
+(MAD Designer 0.8.0, Engine 9.1 r5164) enthält weder MADQL noch die Autoren-CLI: Ihr
+`mad`-Werkzeug prüft nur, gibt SQL aus, aktualisiert, exportiert und schreibt vorhandene
+`.mad`-Dokumente. Die hier beschriebene Implementierung befindet sich auf dem aktuellen
+Master nach `v0.8.0` und wurde in keiner markierten stabilen Veröffentlichung ausgeliefert.
+
+Die Begleitdateien [`cli.md`](cli.html) und [`cli-spec.md`](cli-spec.html) besitzen die
+Kommandos, den Prozessvertrag, die Zugangsdaten, die Ausgabe-Umschläge und die
+Plattformadapter; diese Datei besitzt das Programm, seine Grammatik, seine statische Semantik,
+seinen kanonischen Text, seine Abbildung auf den Abfragegraphen des Dokuments sowie die
+Darstellungs- und Bewahrungsregeln des Bearbeitungsprofils. `MUST` und `MUST NOT` beschreiben
+das von den implementierten Profilen verlangte Verhalten; §8 hält nur die künftige
+Gestaltungsrichtung fest und ist keine Liste aktueller Lücken.
 
 ---
 
-## 0. Der implementierte eigenständige Vertrag
+## 0. Das implementierte eigenständige Profil
 
 MADQL ist eine eigenständige relationale Abfragesprache über benannte, konfigurierte
 Datenquellen. Mit Quellenbindungen und Autorisierung kann ein Autor auf zugängliche
-Relationen verweisen, neue Joins und Zwischenabfragen definieren und das Programm ausführen,
-um ein tabellarisches Ergebnis zu erhalten. Ein `.mad`-Dokument, ein bereits vorhandener
+Relationen verweisen, Joins und Zwischenabfragen definieren und das Programm ausführen, um
+ein tabellarisches Ergebnis zu erhalten. Ein `.mad`-Dokument, ein bereits vorhandener
 Berichtsgraph und ein Berichtslayout sind alle optional: Nichts davon ist erforderlich, um
-ein MADQL-Programm zu schreiben oder auszuführen.
+ein eigenständiges Programm zu schreiben oder auszuführen.
 
 Das Programm benennt seine Quellen; der Aufrufer bindet jeden Namen an eine konfigurierte
 Datenquelle und liefert die Autorisierung. Zugangsdaten erscheinen nie im Programm. Die
@@ -39,11 +47,12 @@ expliziten Ausgaben des Programms, nicht ein Berichtslayout, bestimmen die Ergeb
 Ein `.mad` kann optional Quellenbindungen über `mad run --against DOC` liefern; es ist zum
 Ausführen nicht erforderlich.
 
-### 0.1 Ausgearbeitetes Beispiel: zwei Datenbanksysteme, kein Bericht (implementiert)
+### 0.1 Ausgearbeitetes Beispiel: zwei Quellen, kein Bericht
 
-Das folgende Programm ist das, das `mad demo` schreibt, und die Stage-1-Prozesstests führen es
-aus. `billing` und `ledger` sind hier SQLite-Dateien, also läuft das Beispiel offline; dasselbe
-Programm bindet an MySQL, PostgreSQL oder SQL Server durch Ändern von `sources.json`:
+Das folgende Programm ist das, das `mad demo` schreibt, und die Stage-1-Prozesstests führen
+es aus. `billing` und `ledger` sind hier SQLite-Dateien, also läuft das Beispiel offline;
+dasselbe Programm bindet an MySQL, PostgreSQL oder SQL Server durch Ändern von
+`sources.json`:
 
 ```
 MADQL 1;
@@ -75,43 +84,48 @@ Ausgabeschlüssel der Blätter. Der Aufrufer bindet die Namen:
  "ledger":{"driver":"sqlite3","file":"ledger.sqlite3"}}
 ```
 
-und führt aus:
+und erstellt und führt die Offline-Demonstration aus:
 
 ```sh
-mad run balance.madql --bindings sources.json --format json
+mad demo --out trial
+cd trial
+mad run balance.madql --bindings sources.json --json
 ```
 
-Mit den Invoice-Zeilen `(1, 40)`, `(2, 60)` und den Payment-Zeilen `(1, 10)`, `(1, 15)` sind
-die geordneten Spalten `invoice_id`, `total`, `amount` und die Zeilen sind
+Mit Invoice-Zeilen `(1, 40)`, `(2, 60)` und Payment-Zeilen `(1, 10)`, `(1, 15)` sind die
+geordneten Spalten `invoice_id`, `total`, `amount` und die Zeilen sind
 `(1, "40.00", "10.00")`, `(1, "40.00", "15.00")`, `(2, "60.00", NULL)`:
 
 ```json
-{"ok":true,"command":"run","commandContractVersion":2,
- "columns":[{"key":"invoice_id","type":"Integer"},
-            {"key":"total","type":"String"},
-            {"key":"amount","type":"String"}],
- "rows":[[1,"40.00","10.00"],[1,"40.00","15.00"],[2,"60.00",null]],
- "rowCount":3}
+{"ok":true,"columns":[{"key":"invoice_id","encoding":"number","name":"invoice_id","type":"Integer"},{"key":"total","encoding":"string","name":"total","type":"String"},{"key":"amount","encoding":"string","name":"amount","type":"String"}],"truncated":false,"commandContractVersion":2,"rows":[[1,"40.00","10.00"],[1,"40.00","15.00"],[2,"60.00",null]],"returned":3,"command":"run","rowCount":3}
 ```
 
-Die CLI besitzt den Ergebnisumschlag und den Kommandovertrag ([`cli-spec.md`](cli-spec.html)).
-Was die Sprache festlegt, ist der Vertrag: Quellennamen werden außerhalb des Texts gebunden,
-Zugangsdaten stehen außerhalb des Texts, und die Ausgaben des Programms bestimmen die Spalten.
+Die CLI besitzt den Ergebnisumschlag und den Kommandovertrag
+([`cli-spec.md`](cli-spec.html)). Die Sprache legt den Vertrag fest: Quellennamen werden
+außerhalb des Texts gebunden, Zugangsdaten stehen außerhalb des Texts, und die Ausgaben des
+Programms bestimmen die Spalten. `mad run` akzeptiert einen Pfad oder `-` für das Programm,
+`--bindings FILE` oder `--against DOC` (gegenseitig ausgeschlossen; ohne beide sucht es nach
+`sources.json` neben dem Programm) und getrennte Zugangsdaten-Modi. Ausgabeformate sind
+`table`, `text`, `csv`, `json` und `ndjson`; `--json` schreibt den Kommando-Umschlag.
+`--param` und `--params` werden mit `E_UNSUPPORTED` abgelehnt; `--offset` verlangt ein
+explizites `ORDER BY` in der Wurzelabfrage und schlägt sonst mit `E_UNSUPPORTED` fehl.
+`mad run` liest oder schreibt keinen Ergebniscache eines Dokuments.
 
 ### 0.1.1 Die implementierte Grammatik
 
-Der Stage-1-Parser akzeptiert diese Grammatik; ein Konstrukt außerhalb ihrer ist eine
+MADQL 1 nutzt eine Grammatik für beide Profile. Ein Konstrukt außerhalb ihrer ist eine
 Diagnose, keine stille Annäherung.
 
 ```ebnf
-program    = "MADQL", "1", ";", {source}, query, {query}, "ROOT", name, ";" ;
+program    = "MADQL", version, ";", {source}, query, {query}, "ROOT", name, ";" ;
+version    = "1" ;
 source     = "SOURCE", name, ";" ;
 query      = "QUERY", name, ["ON", name], "AS", "SELECT", output, {",", output},
              "FROM", input, {join}, ["WHERE", predicate, {"AND", predicate}],
              ["GROUP", "BY", field, {",", field}],
              ["ORDER", "BY", ordering, {",", ordering}], ";" ;
-output     = field | aggregate, ["AS", name] ;
-aggregate  = ("COUNT", "(", ("*" | field), ")")
+output     = (field | aggregate), ["AS", name] ;
+aggregate  = "COUNT", "(", ("*" | field), ")"
            | ("SUM" | "MIN" | "MAX" | "AVG"), "(", field, ")" ;
 input      = name, ["AS", name] ;
 join       = ("INNER" | "LEFT" | "RIGHT" | "FULL"), ["OUTER"], "JOIN", input, "ON", field, "=", field ;
@@ -124,1137 +138,1117 @@ name       = bare | quoted ;
 Regeln:
 
 - UTF-8, kein BOM. Leerzeichen, Tabulator, CR, LF und ein Zeilenkommentar von `--` bis zum
-  Zeilenende trennen Tokens.
-- Schlüsselwörter sind ASCII, groß-/kleinschreibungsunabhängig und reserviert: `MADQL`, `SOURCE`, `QUERY`, `ON`,
-  `AS`, `SELECT`, `FROM`, `INNER`, `LEFT`, `RIGHT`, `FULL`, `OUTER`, `JOIN`, `WHERE`,
-  `AND`, `GROUP`, `BY`, `ORDER`, `ASC`, `DESC`, `ROOT`, `COUNT`, `SUM`, `MIN`, `MAX`,
-  `AVG`. Ein reserviertes Wort, das als Name verwendet wird, wird doppelt zitiert.
+  Zeilenende trennen Tokens. Ein BOM oder ungültiges UTF-8 ist `E_SYNTAX`.
+- Schlüsselwörter sind ASCII, groß-/kleinschreibungsunabhängig und reserviert: `MADQL`,
+  `SOURCE`, `QUERY`, `ON`, `AS`, `SELECT`, `FROM`, `INNER`, `LEFT`, `RIGHT`, `FULL`,
+  `OUTER`, `JOIN`, `WHERE`, `AND`, `GROUP`, `BY`, `ORDER`, `ASC`, `DESC`, `ROOT`, `COUNT`,
+  `SUM`, `MIN`, `MAX`, `AVG`. Ein reserviertes Wort als Name wird doppelt zitiert.
 - `bare` passt auf `[A-Za-z_][A-Za-z_0-9]*`. Ein doppelt zitierter Name verdoppelt ein
-  eingebettetes Anführungszeichen und bezeichnet die exakte dekodierte Skalarfolge; der
-  Vergleich ist groß-/kleinschreibungssensitiv.
-- Ein `string` ist einfach zitiert und verdoppelt ein eingebettetes Anführungszeichen. Eine
-  `number` ist ein optionales `-` und ASCII-Ziffern, ohne Exponent.
-- Eine Abfrage mit `ON` ist ein Blatt: ihre Eingaben sind physische Tabellen dieser Quelle, und
-  `field` benennt einen Tabellenalias und ein Schemafeld. Eine Abfrage ohne `ON` ist
-  zusammensetzend: ihre Eingaben sind Abfragesymbole, und `field` benennt einen
+  eingebettetes Anführungszeichen und bezeichnet die exakte dekodierte Skalarfolge; er darf
+  nicht leer sein und kein NUL, CR oder LF enthalten. Der Vergleich ist
+  groß-/kleinschreibungssensitiv.
+- Ein `string` ist einfach zitiert und verdoppelt ein eingebettetes Anführungszeichen; er darf
+  kein NUL enthalten. Eine `number` ist ein optionales `-` und ASCII-Ziffern, ohne Exponent
+  und ohne führende Null, außer der Wert ist genau `0`. Eine führende Null ist `E_SYNTAX`.
+- Auf `MADQL` muss Version `1` und `;` folgen. Eine andere Version oder eine fehlende
+  Versionsnummer ist `E_VERSION`.
+- `SELECT *` wird mit `E_UNSUPPORTED` abgelehnt; jede Ausgabe muss ein Feld (oder Aggregat)
+  benennen und hat einen expliziten Schlüssel oder übernimmt den Feldnamen.
+- Eine Abfrage mit `ON` ist ein Blatt: Ihre Eingaben sind physische Tabellen dieser Quelle,
+  und `field` benennt einen Tabellenalias und ein Schemafeld. Eine Abfrage ohne `ON` ist
+  zusammensetzend: Ihre Eingaben sind Abfragesymbole, und `field` benennt einen
   Kind-Ausgabeschlüssel.
-- Der Schlüssel einer Ausgabe ist der explizite `AS`-Name oder, wenn `AS` fehlt, der
-  Feldname. Eine Ausgabe ist ein Feld oder eine der fünf Aggregatfunktionen; ein
-  beliebiger Ausdruck ist keine Ausgabe.
-- Ein Blatt darf mehrere Tabellen seiner Quelle verknüpfen; eine zusammensetzende Abfrage
-  verknüpft materialisierte Kind-Ausgaben. Jeder Join hat genau eine Gleichheit, von links nach
-  rechts ausgewertet.
-- Prädikate werden AND-verknüpft und vergleichen ein Feld mit einem Feld, String oder einer Zahl.
+- Eingaben akzeptieren einen optionalen `AS`-Alias. Ein Blatt darf mehrere Tabellen seiner
+  Quelle verknüpfen; eine zusammensetzende Abfrage verknüpft materialisierte Kind-Ausgaben.
+  Jeder Join hat genau eine Gleichheit, von links nach rechts ausgewertet.
+- Prädikate werden AND-verknüpft und vergleichen ein Feld mit einem Feld, String oder einer
+  Zahl.
 - Eine Abfrage, die Aggregat- und Nicht-Aggregat-Ausgaben mischt, muss jede
-  Nicht-Aggregat-Ausgabe gruppieren; `GROUP BY` ohne ein Aggregat ist ein Fehler. `ORDER BY`
-  benennt ein Feld im Gültigkeitsbereich; in einer Aggregatabfrage muss es gruppiert sein oder
-  eine Ausgabe sein.
+  Nicht-Aggregat-Ausgabe gruppieren; `GROUP BY` ohne Aggregat ist ein Fehler. `ORDER BY`
+  benennt ein Feld im Gültigkeitsbereich; in einer Aggregatabfrage muss es gruppiert sein
+  oder eine Ausgabe sein.
 - `ROOT` benennt die zurückgegebene Abfrage. Jede deklarierte Abfrage wird geprüft,
   einschließlich Knoten außerhalb der Hülle der Wurzel.
 - `SELECT *`, beliebige Ausdrücke, `OR`, `IN`, `LIKE`, `BETWEEN`, `DISTINCT`, `LIMIT`,
   Parameter und Unterabfragen sind nicht in der Grammatik.
 
-`COUNT(*)` zählt Zeilen. `SUM` und `AVG` geben exakte Dezimalzahlen zurück, `MIN` und `MAX`
-behalten die Art des Operanden, und `COUNT` gibt eine Ganzzahl zurück. Aggregation und
-Gruppierung werden lokal mit exakter Dezimalarithmetik ausgewertet, nachdem die Eingaben
-materialisiert sind.
+`COUNT(*)` zählt Zeilen; `COUNT(field)` zählt Nicht-NULL-Eingaben; `SUM` und `AVG` geben
+exakte Dezimalzahlen zurück, `MIN` und `MAX` behalten die Art des Operanden, und `COUNT`
+gibt eine Ganzzahl zurück. NULL-Eingaben werden von Aggregaten ignoriert, und eine reine
+NULL-Gruppe gibt NULL zurück. `AVG` rundet auf sechs Dezimalstellen. Aggregation und
+Gruppierung werden lokal mit exakter Dezimalarithmetik ausgewertet, nachdem Eingaben
+materialisiert sind: eine Eingabe mit mehr als 38 signifikanten Ziffern, ein nicht-numerischer
+Wert in einem numerischen Aggregat, ein nicht darstellbares Ergebnis oder Überlauf, ein
+nicht-finitiger Wert oder ein Wert, der nicht in seine Ausgabeart passt, schlägt mit
+`E_UNREPRESENTABLE` fehl. Die deklarierte Dezimalskala einer SQLite-Spalte ist Teil ihres
+Werts (`NUMERIC(12,2)` liefert `"40.00"`). Die Dezimalordnung verwendet numerischen
+Vergleich, daher sortiert `10` nach `9`.
 
 **Lokale Vergleichssemantik.** Ein zusammensetzender Join oder ein Prädikat vergleicht
 materialisierte SQLite-Werte. Textgleichheit ist exakte Unicode-Codepunktgleichheit (SQLite
 `BINARY`), unabhängig von Quellenkollationen. Beide Operanden müssen Ganzzahl/Boolean sein
-oder beide müssen Text/Datum/Zeit/Zeitstempel sein; ein exakter Dezimal- oder
-Gleitkommaoperand ist `E_TYPE`, weil SQLite ihn nicht ohne Verlust vergleichen kann, und
+oder beide müssen Text/Datum/Zeit/Zeitstempel sein; ein exakter Dezimal-, Gleitkomma- oder
+Binäroperand ist `E_TYPE`, weil SQLite ihn nicht ohne Verlust vergleichen kann, und
 inkompatible Arten sind ebenfalls `E_TYPE`. Ein Blatt-Join oder -Prädikat folgt stattdessen
-dem Vergleich seines Quelltreibers.
+dem Vergleich seines Quelltreibers. MySQL hat kein `FULL JOIN`; die Ausführung lehnt es mit
+`E_UNSUPPORTED` ab. Der Prüfer warnt, dass ein Join-Schlüssel keine bewiesene Eindeutigkeit
+hat und dass Mehrquellenlesevorgänge unabhängig und keine eine Transaktion sind.
 
 Die Sprachdiagnosen verwenden `E_SYNTAX`, `E_VERSION`, `E_DUPLICATE`, `E_REFERENCE`,
 `E_FIELD`, `E_TYPE`, `E_CYCLE`, `E_ROOT`, `E_BINDING`, `E_SOURCE`, `E_CREDENTIAL`,
-`E_UNREPRESENTABLE`, `E_UNSUPPORTED` und `E_LIMIT`; Eingabe- und Ausgabefehler verwenden
-`E_INPUT` und `E_OUTPUT`. Eine Syntax- oder Semantikdiagnose trägt einen nullbasierten,
-endexklusiven UTF-8-`span`, wo einer bekannt ist.
+`E_UNREPRESENTABLE`, `E_UNSUPPORTED`, `E_TIMEOUT`, `E_LIMIT`, `E_INPUT`, `E_OUTPUT` und
+`E_CANCELLED`. Eine Syntax- oder Semantikdiagnose trägt einen nullbasierten, endexklusiven
+UTF-8-Byte-`span`, wo einer bekannt ist. Die CLI-Autorenoberflächen ergänzen `E_SNAPSHOT`,
+`E_CONFLICT`, `E_USAGE`, `E_LAYOUT` und `E_INTERNAL`. Die Exit-Codes gehören zu
+[`cli-spec.md`](cli-spec.html); in dieser Datei beenden Validierungs- oder Profilfehler mit
+6, Ziel- oder `--if-match`-Konflikte mit 7, Nutzungsfehler mit 1 und ein interner
+Emit-Parsefehler mit 9.
 
-### 0.2 Layoutunabhängige Projektion ist für eigenständige Programme implementiert
+### 0.2 Layoutunabhängige Projektion (eigenständig)
 
-Das eigenständige Profil implementiert layoutunabhängige Projektion: die explizite
+Das eigenständige Profil implementiert layoutunabhängige Projektion: Die explizite
 Ausgabeliste einer Abfrage, nicht ein Berichtslayout, bestimmt, was sie offenlegt. Ein Blatt
-legt genau seine aufgelisteten Felder offen, unter ihren Ausgabeschlüsseln, in der
-Reihenfolge; eine zusammensetzende Abfrage legt ihre geordneten Ausgaben offen. Felder, die
-nur für Joins, Filter oder Gruppierung benötigt werden, werden intern gelesen, sind aber nicht
-Teil des öffentlichen Ergebnisses. `SELECT *` wird nicht akzeptiert.
+legt genau seine aufgelisteten Felder unter ihren Ausgabeschlüsseln in der Reihenfolge offen;
+eine zusammensetzende Abfrage legt ihre geordneten Ausgaben offen. Felder, die nur für Joins,
+Filter oder Gruppierung benötigt werden, werden intern gelesen, sind aber nicht Teil des
+öffentlichen Ergebnisses. `SELECT *` wird nicht akzeptiert; `check`/`run` prüfen Grammatik,
+Symbole, Referenzen, Ausgaben und Bindungen (physische Felder/Typen nur mit `--live` oder
+einem Snapshot).
 
-Das Bearbeitungsprofil für vorhandene Dokumente (§1.1, §2-§6) leitet die Felder eines Blatts
-weiterhin aus dem Layout des Dokuments ab, und seine Projektionsdarstellung -- ob explizite
-Ausgaben `outputKey`/`outputIndex` wiederverwenden, eine neue Projektionsentität oder einen
-Pro-Abfrage-Modus -- bleibt eine Designentscheidung. §2.2.5 gibt die Entwürfe und §8 die
-offenen Wahlen.
+Das Bearbeitungsprofil für vorhandene Dokumente leitet den Programmtext eines Blatts nicht
+vom Layout ab. Es verlangt, dass jedes erfasste Schemafeld explizit aufgeführt und als
+Blatt-Abfragefeld des Dokuments gespeichert wird; die Laufzeitspalten des Dokuments sind
+weiterhin die aktiv-plus-erforderlichen Felder aus §2.2. Das langfristige Design für die
+Speicherung expliziter Blattausgaben bleibt offen (§2.2.5, §8).
 
-### 0.3 Gestaltungsabsicht und Geschichte
+### 0.3 Stand und Geschichte
 
-Der erste Vorschlag vor der Engine-Durchsicht begann mit einem sauberen relationalen Modell:
-jede Abfrage — Blatt oder Komposition — hatte ein benanntes, geordnetes Ausgabeschema; ein
-Blatt war ein `SELECT` mit expliziten Projektionen und Aliasen; eine zusammengesetzte Abfrage
-las die Ausgaben anderer Knoten. Die ausgelieferte Engine speichert das für ein Blatt nicht.
-Die Überarbeitung behielt die Absicht der Graphbearbeitung und Bewahrung bei und verlagerte
-die Blattprojektion in das Zielprofil. Stage 1 implementiert dieses Ziel für eigenständige
-Programme: eine Abfrage über konfigurierte Quellen mit layoutunabhängiger Projektion.
+Der erste Vorschlag ging davon aus, dass ein Blatt eine gespeicherte `SELECT`-Liste hat. Der
+ausgelieferte Speicher hat sie nicht: Das erzeugte `SELECT` eines Blatts ist
+aktivfeldgesteuert. Das eigenständige Profil löste das Ergebnisschema-Problem für Programme;
+das Bearbeitungsprofil verlangt, dass ein Blattprogramm jedes gespeicherte Feld benennt, und
+behält die aktivfeldgesteuerte Laufzeit des Dokuments bei. Stage 2 fügte `madql save`,
+`madql emit`, `madql apply` und `check --for-save` auf demselben Programmparser und
+Abfragegraphen hinzu.
 
-| Fähigkeit | Status | Warum |
+| Fähigkeit | Aktueller Master | Hinweise |
 | --- | --- | --- |
-| Explizite Blattprojektion und Aliase | **Implementiert** für eigenständige Programme; das Bearbeitungsprofil bleibt offen | Das Ergebnisschema kommt aus dem Programm, nicht aus einem Layout |
-| Geordnetes Ausgabeschema an jeder Abfrage | **Implementiert** für eigenständige Blätter und zusammensetzende Abfragen | Die Ausgabeliste ist das Ergebnisschema |
-| Eigenständige Quellenbindung | **Implementiert** (`--bindings`/`--against`) | Ein Programm benennt Quellen; der Aufrufer bindet sie an konfigurierte Quellen |
-| Prädikate | **Implementiert** (flache AND-Vergleiche) | Das Prädikatmodell unterstützt flache AND-Vergleiche |
-| Gruppen und Sortierung | **Implementiert** in eigenständigen Programmen; das Bearbeitungsprofil bewahrt Gruppen | Gruppen besitzen auch Berichtsabschnitte; die Layout-Kopplung bleibt für Bearbeitungen |
-| Erstellung und ID-Zuweisung | Eigenständiger Text benennt Abfragen; Speichern in ein `.mad` zurückgestellt | Das Bearbeitungsprofil verlangt Speicher-IDs; das Ziel nicht |
-| Nativer SQL-Eingabetext | Keine semantische Eingabe; Herkunft bewahrt | Der kompilierte Graph ist die Abfrage; `sqlSourceText` ist Herkunft |
-| Knoten außerhalb der Hülle der Wurzel | **Implementiert** in eigenständigen Programmen | Jeder Knoten in einer Komposition ist ein Bericht |
-| Layout-Austausch | Getrennt (CLI-Spezifikation §7) | Layout ist kein Abfragetext |
+| Eigenständiges Parsen/Prüfen/Ausführen | **Implementiert** | `run`/`check`/`plan`, `madql`-Aliase, `demo` |
+| Eigenständige Quellenbindung und Autorisierung | **Implementiert** | Bindungsdatei oder `--against`; getrennte Zugangsdaten-Modi |
+| Eigenständige explizite geordnete Ausgaben | **Implementiert** | Ergebnisschema kommt aus dem Programm, nicht aus einem Layout |
+| Eigenständiges `GROUP BY`, Aggregate, `ORDER BY` | **Implementiert** | exakte Dezimalzahlen; lokale Materialisierung |
+| Speichern für vorhandene Dokumente | **Implementiert** | `madql save` erstellt ein Dokument mit generiertem Tabellenlayout |
+| Emit für vorhandene Dokumente | **Implementiert, mit Grenzen** | kanonischer Text; Ablehnungen in §6.4; Prädikat-Emit trifft `E_INTERNAL` (§6.1) |
+| Apply für vorhandene Dokumente | **Implementiert, mit Grenzen** | ersetzt Prädikate und einen Sortierbegriff; strukturelle Änderungen `E_UNSUPPORTED` (§6.2) |
+| Öffentliche stabile Veröffentlichung `v0.8.0` | **Nicht enthalten** | keine MADQL- oder Autorenkommandos in der markierten Veröffentlichung |
+| Künftige MADQL-Sprache | **Nur Gestaltung** | Name bleibt; experimentelle Syntax hat kein Kompatibilitätsversprechen (§8) |
 
 Das langfristige Ziel ist unverändert: eine Mehrquellenabfrage definieren, die ohne ein
-Berichtslayout verstanden und verwendet werden kann. Stage 1 liefert es für das eigenständige
-Profil; §1.1 und Entscheidung 1 tragen die verbleibenden Wahlen des Bearbeitungsprofils.
+Berichtslayout verstanden und verwendet werden kann. Das eigenständige Profil liefert es
+heute; das Bearbeitungsprofil bearbeitet ein vorhandenes Dokument, ohne sein Layout
+auszudrücken.
 
 ---
 
 ## 1. Was MADQL ist und was es nicht ist
 
-MADQL hat zwei Betriebsprofile. Das **eigenständige Profil** (§0) ist implementiert: ein
-Programm definiert seine eigenen Abfragen, Quellennamen werden vom Aufrufer an konfigurierte
-Datenquellen gebunden, und explizite Ausgaben bestimmen das Ergebnis; kein `.mad`,
-Berichtsgraph oder Layout ist erforderlich. Das **Bearbeitungsprofil für vorhandene Dokumente**
-(§1.1, §2–§6) ist vorgeschlagen: ein Programm wäre eine textuelle Projektion des
-Abfragegraphen, den ein `.mad` bereits speichert, würde diesen Graphen bearbeiten, die
-Abfragemitgliedschaft und die Wurzel des Dokuments beibehalten, Speicherbezeichner auflösen
-und das Layout und den umgebenden Zustand bewahren. Kein Stage-1-Kommando implementiert
-`emit`, `apply` oder `save`.
+MADQL hat zwei Betriebsprofile, beide auf dem aktuellen Master implementiert und beide
+experimentell. Das **eigenständige Profil** (§0) definiert seine eigenen Abfragen;
+Quellennamen werden vom Aufrufer an konfigurierte Datenquellen gebunden, und explizite
+Ausgaben bestimmen das Ergebnis; kein `.mad`, Berichtsgraph oder Layout ist erforderlich. Das
+**Bearbeitungsprofil für vorhandene Dokumente** (§1.1, §2–§6) ist eine textuelle Projektion
+des Abfragegraphen, den ein `.mad` bereits speichert: Es speichert ein neues Dokument aus
+einem Programm, emittiert den Graphen eines vorhandenen Dokuments als kanonischen Text und
+wendet eine Bearbeitung eines vorhandenen Dokuments an, die Prädikate und einen Sortierbegriff
+ersetzt, während Layout, Gruppen, Quellenzeilen, Endpunkte, Zugangsdaten und Metadaten erhalten
+bleiben. Die aktuellen Bearbeitungskommandos sind `madql save`, `madql emit`, `madql apply`
+und `check --for-save`.
 
 | Anliegen | Eigentümer |
 | --- | --- |
 | Zielgrammatik, Quellenreferenzen, Projektion, statische Semantik, kanonischer Text, Ergebnisform | diese Datei |
-| Eigenständiger Lauf, Quellenbindungen, Autorisierung, Zugangsdaten, Ausgabe-Umschläge, `emit`/`apply`-Kommandos | [`cli-spec.md`](cli-spec.html) |
+| Eigenständiger Lauf, Quellenbindungen, Autorisierung, Zugangsdaten, Ausgabe-Umschläge, Layout-Austausch | [`cli.md`](cli.html) und [`cli-spec.md`](cli-spec.html) |
 | Abfragegraph-Abbildung und Bewahrungsregeln für das Profil für vorhandene Dokumente | diese Datei |
-| Übersetzung eines eingefügten `SELECT` in eine Abfrage | [`docs/developers/sql-entry.md`](sql-entry.html) |
+| Übersetzung eines eingefügten `SELECT` in eine Abfrage | [`sql-entry.md`](sql-entry.html) |
 | Dokument- und Speicherformat, Zeilenidentität von Abfragen, Layout-Zeilen | [die `.mad`-Formatspezifikation](../README.html) und `MAD/Source/rptq/store/MADStoreSchema.m` |
 
 Drei Regeln gelten in beiden Profilen:
 
-1. **Kein Geheimnis und kein Endpunkt steht im Programm.** Im Ziel bindet der Aufrufer einen
-   logischen Quellennamen an eine konfigurierte Quelle und liefert die Autorisierung. Im
-   Bearbeitungsprofil bindet eine Quellendeklaration über ihren Speicherbezeichner an eine
-   vorhandene `RptqDatabase`-Zeile. Das Programm trägt nie einen Host, Port, keine Datenbank,
-   keinen Benutzernamen, kein Passwort und keinen Verbindungsstring.
-2. **Kein Layout steht im Programm.** Das Ziel hat keines. Das Bearbeitungsprofil bewahrt das
-   Layout des Dokuments und drückt es nicht aus; Layout-Austausch ist §7 der CLI-Spezifikation.
+1. **Kein Geheimnis und kein Endpunkt steht im Programm.** Im eigenständigen Profil bindet
+   der Aufrufer einen logischen Quellennamen an eine konfigurierte Quelle und liefert die
+   Autorisierung. Im Bearbeitungsprofil benennt eine Quellendeklaration eine Quelle, die
+   bereits im Dokument gespeichert ist (für `apply`) oder von der Bindungsdatei geliefert
+   wird (für `save`); das Dokument zeichnet Endpunkte auf, niemals Zugangsdaten. Das Programm
+   trägt nie Host, Port, Datenbank, Benutzername, Passwort oder Verbindungsstring.
+2. **Kein Layout steht im Programm.** Das eigenständige Profil hat keines. Das
+   Bearbeitungsprofil bewahrt das Layout des Dokuments und drückt es nicht aus; `save`
+   erzeugt ein Tabellenlayout; Layout-Austausch ist eine getrennte CLI-Oberfläche.
 3. **Ausgaben sind die Sache des Programms.** Das eigenständige Profil verlangt explizite
-   Ausgaben, und sie bestimmen die Spalten. Das vorgeschlagene Bearbeitungsprofil würde die
-   Felder eines Blatts aus dem Layout, den Verknüpfungen, Gruppen und Verbrauchern des Dokuments
-   ableiten; eine künftige Implementierung muss dieses Verhalten bewahren.
+   Ausgaben, und sie bestimmen die Spalten. Das Bearbeitungsprofil verlangt ebenfalls
+   explizite Ausgaben: Ein Blatt listet jedes erfasste Schemafeld auf, und eine
+   zusammensetzende Abfrage listet ihre Ausgabeschlüssel in Reihenfolge auf. Eine künftige
+   Sprache kann ändern, wie die öffentliche Projektion eines Blatts gespeichert wird; das ist
+   eine Gestaltungsentscheidung (§8), keine aktuelle Bearbeitungsfunktion.
 
-Das Bearbeitungsprofil legt zusätzlich die Abfragemitgliedschaft und die Wurzelidentität fest,
-verwendet Speicherbezeichner und bewahrt Layouts, Gruppen, Quellen und Metadaten. Diese Regeln
-gelten nur für dieses Profil; sie schränken das Ziel nicht ein.
+Das Bearbeitungsprofil bewahrt zusätzlich Abfrageidentität, Layout, Gruppen, Quellen und
+Metadaten und verwendet vom Dokument abgeleitete Quellen- und Abfragenamen statt
+Speicher-IDs im Programm. `save` erstellt ein neues Dokument; `apply` schreibt eine neue Datei
+und bearbeitet seine Eingabe nie an Ort und Stelle.
 
 ### 1.1 Zwei Profile
 
-| Fähigkeit | Eigenständiges Profil (implementiert) | Bearbeitungsprofil (vorgeschlagen) |
+| Fähigkeit | Eigenständiges Profil | Bearbeitungsprofil für vorhandene Dokumente |
 | --- | --- | --- |
-| Basisdokument | Optional; keines erforderlich | Erforderlich; Abfragemitgliedschaft und Wurzel stammen aus der Basis |
-| Quellenbindung | Aufrufer bindet logische Namen an konfigurierte Quellen | `SOURCE ... ID` bindet vorhandene `RptqDatabase`-Zeilen |
-| Autorisierung | Aufrufer liefert Zugangsdaten außerhalb des Texts | Aufrufer liefert Zugangsdaten bei der Aktualisierung; kein Geheimnis im Dokument |
-| Speicherbezeichner | Keine im Programm | Abfrage-, Quellen- und Feld-Speicher-IDs sind die Identität |
-| Blattprojektion | Explizite, geordnete Ausgaben (**implementiert**) | Layoutgetriebene aktive Felder; `SELECT *` geschrieben |
-| Kompositionsausgaben | Explizite, geordnete Ausgaben | Explizites `field AS key` |
-| Gruppen und Aggregation | `GROUP BY` und Aggregate (**implementiert**) | Bewahrt, nicht ausgedrückt |
-| Layout | Keines erforderlich | Bewahrt; nicht ausgedrückt |
-| Ergebnisschema | Durch das Programm definiert | Hängt vom Layout, den Verknüpfungen, Gruppen und Verbrauchern ab |
-| Öffentliches Schema | Nur Ausgaben; private Felder nicht adressierbar | Das gesamte aktive-plus-erforderliche Ergebnis |
-| Verknüpfungsschlüssel | Ausgaben oder ein deklarierter versteckter Schlüssel (offenes Design) | Jedes Schemafeld, das ein Elternteil verlangt |
-| Persistenz | Text; Speichern in ein `.mad` ist eine künftige Fähigkeit | Bearbeitet das vorhandene `.mad` |
+| Basisdokument | Optional; keines erforderlich | Für `emit`/`apply` erforderlich; `save` erstellt eines |
+| Quellenbindung | Aufrufer bindet logische Namen an konfigurierte Quellen | Programmsymbol der Quelle muss Dokumentquellenname sein (`apply`) oder Bindungen/Snapshots (`save`) |
+| Autorisierung | Aufrufer liefert Zugangsdaten außerhalb des Texts | Aufrufer liefert Zugangsdaten nur für Live-Erfassung; `emit`/`apply` sind offline und speichern keine Geheimnisse |
+| Bezeichner | Keine Speicher-IDs; Symbole sind programmlokale Namen | Keine Speicher-IDs im Text; `apply` gleicht gespeicherte Abfragenamen ab (oder ein unbenanntes Blatt); Emit leitet Symbole ab |
+| Blattprojektion | Explizite geordnete Ausgaben; Schlüssel aus `AS` oder Feldname | Explizite Liste jedes erfassten Schemafelds; Schlüssel standardmäßig Feldnamen |
+| Zusammensetzende Ausgaben | Explizite geordnete Ausgaben | Explizite `field AS key`-Ausgaben in geschriebener Reihenfolge |
+| Gruppen und Aggregation | `GROUP BY`, Aggregate, `ORDER BY` | Im Programm abgelehnt (`E_UNREPRESENTABLE`); Layout-Gruppen des Dokuments bewahrt |
+| Layout | Keines erforderlich | Von `apply` bewahrt; von `madql emit` ausgelassen/ignoriert; von `save` erzeugt |
+| Ergebnisschema | Vom Programm definiert | Aktive Laufzeitfelder des Dokuments; `result`/`node-result` sind maßgeblich |
+| Öffentliches Schema | Nur Ausgaben; private Felder nicht adressierbar | Gesamtes aktiv-plus-erforderliches Dokumentergebnis; öffentliches Schema ist künftiges Design (§2.2.5) |
+| Join-Schlüssel | Ausgaben oder künftiges Hidden-Key-Design | Jedes erfasste Schemafeld, das ein Elternteil verlangt; zusammensetzende Joins nutzen Kind-Ausgaben |
+| Persistenz | Text; `madql save` kann ein `.mad` schreiben | `emit` liest; `apply` schreibt ein neues `.mad` und bewahrt die Basis |
 
-Das eigenständige Profil ist in Stage 1 implementiert. Das Bearbeitungsprofil, einschließlich
-seiner Projektionsdarstellung und seines Migrationspfads, bleibt vorgeschlagen (§0.2, §8).
-
-Der vorhandene SQL-Eingabe-Compiler wird für den `SELECT`-Körper im Bearbeitungsprofil
-wiederverwendet, aber nicht für seine Ersetze-die-Abfrage-Politik. SQL-Eingabe löscht und
-erzeugt die Abfrage neu und kann Layout-Referenzen verwaisen lassen; das Bearbeitungsprofil
-muss die Feldidentität bewahren und eine Bearbeitung verweigern, die eine Layout-, Gruppen-
-oder Elternreferenz verwaisen würde (siehe §6.3). Der Compiler des Ziels darf den Körperparser
-teilen, aber seine Ausgabe- und Quellenbindungssemantik sind seine eigenen.
+Der vorhandene SQL-Eingabe-Compiler wird von `madql save`/`emit`/`apply` nicht verwendet:
+SQL-Eingabe ersetzt eine Abfrage durch Löschen und Neuerstellen und kann Layout-Referenzen
+verwaist lassen. Das Bearbeitungsprofil nutzt die Fabriken des Abfragegraphen, bewahrt die
+vorhandene Feldidentität und lehnt eine strukturelle Änderung (`E_UNSUPPORTED`) ab, statt
+eine Abfrage neu zu erstellen.
 
 ---
 
 ## 2. Was das Profil für vorhandene Dokumente darstellen kann
 
-Dieser Abschnitt hält den ausgelieferten Speicher und Compiler fest, die das vorgeschlagene
-Bearbeitungsprofil bewahren muss. Das implementierte eigenständige Profil verwendet dieselben
-Engine-Grundelemente wieder, aber nicht dieses Dokumentmodell. Nichts in diesem Abschnitt
-schränkt die eigenständige Sprache ein.
+Dieser Abschnitt hält das Dokumentenspeicher- und Compilerverhalten fest, das das
+Bearbeitungsprofil bewahrt. Das eigenständige Profil teilt die Engine-Grundprimitive, nutzt
+aber dieses Dokumentmodell nicht; nichts hier schränkt die eigenständige Sprache ein.
 
 ### 2.1 Der Abfragegraph
 
-Ein Dokument speichert einen Graphen aus `RptqQuery`-Zeilen. Jede Abfrage besitzt:
+Ein Dokument speichert einen Graphen von `RptqQuery`-Zeilen. Jede Abfrage besitzt:
 
-- null oder mehr `RptqQueryTable`-Zeilen, jede mit einem berechneten Alias und entweder einer
-  `RptqDatabaseSchemaTable` (einer physischen Tabelle in der `inDatabase` dieser Abfrage) oder
-  einer `upstreamQuery` (einem anderen Berichtsknoten);
+- null oder mehr `RptqQueryTable`-Zeilen, jede mit einem Alias und entweder einer
+  `RptqDatabaseSchemaTable` (einer physischen Tabelle in der `inDatabase` dieser Abfrage)
+  oder einer `upstreamQuery` (einem anderen Berichtsknoten);
 - ein `RptqQueryField` pro Schemafeld jeder eingeschlossenen Tabelle;
 - null oder mehr `RptqQueryLinks` (je eine Join-Bedingung: ein linkes Feld, ein rechtes Feld
   und ein `MADLinkType`);
 - null oder mehr `RptqQueryPredicate`-Zeilen (eine linke Seite, ein Vergleichsoperator und
-  eine rechte Seite, die ein Feld oder ein gespeicherter Wertestring ist; Prädikate werden
-  flach AND-verknüpft);
+  eine rechte Seite, die ein Feld oder ein gespeicherter Wert-String ist; Prädikate sind
+  AND-verknüpft);
 - null oder mehr `RptqQueryGroup`-Zeilen (ein Feld, eine Sortierrichtung, ein Gewicht und die
-  Gruppenkopf-/Fußzeilenabschnitte des Berichts);
-- ein `sqlSourceText` (Herkunft des zuletzt angewendeten SQL-Eingabetexts), `override` und
-  `overrideText` (heute nur von einer Debug-Beschreibung gelesen) und einen `cachedText`-Slot.
+  Gruppenkopf-/Fußabschnitte des Berichts);
+- einen `sqlSourceText` (Herkunft des zuletzt angewendeten SQL-Eingabetexts), `override` und
+  `overrideText` sowie einen `cachedText`-Platz.
 
-Die Entitäten und Spalten sind in
-[`MADStoreSchema.m:494-586`](https://github.com/mthomason/MAD/blob/master/MAD/Source/rptq/store/MADStoreSchema.m) deklariert. Die
-Join-Typen sind [`MADQueryLinkType.h:12-20`](https://github.com/mthomason/MAD/blob/master/MAD/Source/MADQueryLinkType.h); die
-Prädikatoperatoren sind [`MADPredicateOperator.h:12-19`](https://github.com/mthomason/MAD/blob/master/MAD/Source/MADPredicateOperator.h).
+Die Entitäten und Spalten sind in `MAD/Source/rptq/store/MADStoreSchema.m` deklariert. Die
+Join-Typen stehen in `MAD/Source/MADQueryLinkType.h`; die Prädikatoperatoren in
+`MAD/Source/MADPredicateOperator.h`.
 
-Eine **Quellabfrage** (ein Blatt) hat eine `inDatabase` und physische Tabellen. Eine
-**zusammengesetzte Abfrage** hat Abfragetabellen, deren `upstreamQuery` auf eine andere Abfrage
-zeigt. Eine Abfrage mit beidem liegt außerhalb des Profils; ebenso eine Abfrage mit keinem von
-beidem (eine leere Abfrage), außer einer neu erstellten Wurzel vor ihrer ersten Eingabe, die
-MADQL nie sieht.
+Eine **Quellabfrage** (ein Blatt) hat eine `inDatabase`, null oder mehr physische Tabellen und
+(im Bearbeitungsprofil) genau eine Tabelle. Eine **zusammensetzende Abfrage** hat
+Abfragetabellen, deren `upstreamQuery` auf andere Abfragen zeigt, null oder mehr Links und
+Ausgabefelder. Eine Abfrage mit sowohl einer Quelle als auch einer vorgelagerten Eingabe oder
+mit keinem von beiden wird von `madql save` nicht erstellt und liegt außerhalb des
+Bearbeitungsprofils; `emit` lehnt ein Blatt ohne Tabelle, mit mehr als einer Tabelle oder mit
+Links ab sowie eine zusammensetzende Abfrage ohne Eingabe, ohne Ausgabe oder mit nicht
+reduzierbarem Join-Baum (§6.1). Der Graph muss azyklisch sein. Ein üblicher Bericht mit einer
+Abfrage hat keine `RptqDocument.rootQuery`; seine Standard-Blattabfrage ist die Wurzel des
+Berichts. Eine Komposition hat eine gespeicherte Wurzelabfrage.
 
-### 2.2 Die Ausgabe der Abfrage ist keine gespeicherte SELECT-Liste
+### 2.2 Blattausgaben, aktive Felder und gespeicherte Projektionen
 
-Dies ist die entscheidende Tatsache, und der ursprüngliche Entwurf nahm das Gegenteil an.
+Eine Blattabfrage hat keine gespeicherte `SELECT`-Liste. Ihr erzeugtes `SELECT` ist die Menge
+der Felder, die die Datenelemente, Aggregat-Elemente, Barcode-Elemente, Links, Gruppen und
+nachgelagerten Verbraucher des Berichts verlangen — `MADQueryActiveQueryFields` — und die
+Spaltennamen sind erzeugte `"<queryAlias>"."<schemaField>"`-Aliase, sortiert nach dem Alias
+(`MADQuerySelectExpressionActiveFields`). Die Alle-Felder-Form ist eine Designer-Vorschau;
+Refresh nutzt die aktive Menge. Die Spalten `outputKey`/`outputIndex` existieren auf jeder
+Feldzeile, aber der Blatt-Compiler ignoriert sie; es gibt keine Blattausgabeliste, die er
+berücksichtigt.
 
-- **Eine Blattabfrage hat keine Projektion.** Das erzeugte `SELECT` ist die Menge der Felder,
-  auf die die Datenelemente, Aggregat-, Barcodeelemente, Verknüpfungen und Gruppen des Berichts
-  verweisen — `MADQueryActiveQueryFields` —, plus die Felder, die ein nachgelagerter
-  Verbraucher verlangt
-  ([`MADQueryActiveQueryFields.m:37-97`](https://github.com/mthomason/MAD/blob/master/MAD/Source/MADQueryActiveQueryFields.m)).
-  Die Alle-Felder-Form ist eine Designer-Vorschau; die Aktualisierung verwendet die aktive
-  Menge. Die Spaltennamen sind die erzeugten `"<queryAlias>"."<schemaField>"`-Aliase — der
-  SQL-Alias, zum Beispiel `Invoice0.InvoiceId` —, sortiert nach diesem Alias
-  ([`MADQuerySelectExpressionActiveFields.m:32-56`](https://github.com/mthomason/MAD/blob/master/MAD/Source/MADQuerySelectExpressionActiveFields.m)).
-  Die Spalten `outputKey`/`outputIndex` existieren an jeder Feldzeile, aber der Blatt-Compiler
-  ignoriert sie; es gibt keine Blattprojektion, die er beachtet.
-- **Eine zusammengesetzte Abfrage hat eine Ausgabeliste.** Ihr `SELECT` ist
-  `orderedOutputFieldsWithError:`: die Felder mit einem nicht leeren `outputKey`, geordnet nach
-  `outputIndex`, jedes unter diesem Schlüssel ausgegeben
-  ([`MADQueryFull.m:415-480`](https://github.com/mthomason/MAD/blob/master/MAD/Source/MADQueryFull.m)). Dies ist die eine
-  Stelle, an der ein Programm Ausgabespalten benennen kann.
+Eine zusammensetzende Abfrage hat eine Ausgabeliste: Ihr `SELECT` ist
+`orderedOutputFieldsWithError:`, die Felder mit nicht-leerem `outputKey`, geordnet nach
+`outputIndex`, jedes unter diesem Schlüssel emittiert (`MAD/Source/MADQueryFull.m`).
 
-Daher:
+Daher kompiliert ein Blatt ohne aktive Felder (kein Layout, Link, keine Gruppe oder
+Elternanforderung) ein leeres SELECT, und Refresh schlägt mit Code 5774 fehl ("Empty query
+while using only active fields"); es gibt nicht jede Schemaspalte zurück. Ein Blattprädikat
+fügt allein keine Ergebnisspalte hinzu; ein zusammensetzendes Prädikat verlangt, dass das Kind
+seinen Operanden projiziert, daher fügt der Refresh-Durchlauf ihn zu den erforderlichen
+Feldern hinzu.
 
-- Eine Blattabfrage wird als `SELECT *` geschrieben. `*` bezeichnet „das Blatt hat keine
-  Projektion zu deklarieren“; es ist **kein** Versprechen, dass das Laufzeitergebnis jedes
-  Schemafeld hat. Die Laufzeitspalten sind eine Funktion des Graphen *und* des Layouts.
-- Ein `AS`-Alias in einer Blattprojektion ist `E_UNREPRESENTABLE` in Kern 1. Es gibt keinen
-  Ort, ihn zu speichern.
-- Eine zusammengesetzte Abfrage wird mit expliziten `field AS key`-Ausgaben geschrieben; die
-  Reihenfolge ist die Ausgabereihenfolge. Ein Ausgabeschlüssel muss nicht leer und eindeutig
-  sein.
+#### 2.2.1 Blattprojektion in MADQL 1
 
-Wenn das Bearbeitungsprodukt eine textdefinierte Blattprojektion braucht, ist das eine
-Compiler- und Speicherschreibänderung: Lassen Sie den Blatt-Compiler die vorhandenen
-`outputKey`/`outputIndex` an jedem `RptqQueryField` beachten. Das eigenständige Profil
-verwendet bereits explizite Ausgaben; das Bearbeitungsprofil nicht.
-
-#### 2.2.1 Was `SELECT *` bedeutet
-
-Unter dem anfänglichen, layoutgetriebenen Profil ist `SELECT *` **nicht** SQLs „alle Spalten“.
-Es bedeutet „dieses Blatt deklariert keine Projektion; das Dokument entscheidet die
-Laufzeitspalten“. Die Datenelemente, Aggregat-, Barcodeelemente, Verknüpfungen, Gruppen und
-nachgelagerten Verbraucher des Dokuments liefern die aktiven Felder; der Blattcompiler ordnet
-sie nach dem generierten Alias. Wenn keiner davon ein Feld
-referenziert, hat das Blatt keine aktiven Felder: die Aktualisierung kompiliert ein leeres SELECT
-und scheitert mit „Empty query while using only active fields.“ Die Alle-Felder-Form ist eine
-Designer-Vorschau, nicht das Aktualisierungsergebnis. Ein Blatt ohne Layoutfelder und ohne
-Link-, Gruppen- oder nachgelagerte Verbraucherreferenzen kann daher kein
-Ergebnis erzeugen, statt jede Schemaspalte zurückzugeben.
-
-Das implementierte eigenständige Profil verbietet `SELECT *`: jede Ausgabe wird ausdrücklich
-aufgelistet, also ist die Ergebnisreihenfolge die geschriebene Reihenfolge und hängt nie von
-Metadaten ab. Das Bearbeitungsprofil behält die obige layoutgetriebene Bedeutung.
+MADQL 1 akzeptiert kein `SELECT *`: Der Parser lehnt es mit `E_UNSUPPORTED` ab. Das
+Bearbeitungsprofil verlangt, dass ein Blattprogramm jedes erfasste Schemafeld genau einmal in
+beliebiger Reihenfolge auflistet; `save` speichert ein `RptqQueryField` pro Schemafeld, und
+`emit` schreibt sie in kanonischer Feldnamenreihenfolge. Die Laufzeitspalten des gespeicherten
+Dokuments sind weiterhin die aktiv-plus-erforderlichen Felder aus §2.2, nicht die
+geschriebene Programmreihenfolge: Das erzeugte Tabellenlayout bindet die Ausgabefelder von
+links nach rechts in der Ausgabereihenfolge des Programms, und Refresh wählt die Felder, die
+Layout, Links, Gruppen und Eltern verlangen.
 
 Schreibweisen, die einen SQL-Leser irreführen:
 
-| Schreibweise | Was sie ist | Warum sie irreführt |
+| Schreibweise | Was es ist | Warum es irreführt |
 | --- | --- | --- |
-| `SELECT *` (Anfangsprofil) | „Keine gespeicherte Projektion; das Layout entscheidet“ | SQL-Leser erwarten alle Spalten; ein Blatt ohne aktive Felder scheitert, statt sie zurückzugeben |
-| `FROM q21` | Eine Upstream-Abfrageeingabe, keine Tabelle | Sieht wie ein Tabellenname aus |
-| `field AS key` (Komposition) | Eine Ausgabeschlüsselbindung, kein Ausdrucksalias | Sieht wie ein SQL-Alias aus; es setzt den veröffentlichten Spaltennamen |
-| `WHERE n = 1` | Ein gespeichertes String-Literal, zu `'1'` kanonisiert | SQL-Leser erwarten numerische Typisierung |
+| `SELECT *` | Mit `E_UNSUPPORTED` abgelehnt | SQL-Leser erwarten alle Spalten; MADQL verlangt explizite Ausgaben |
+| `FROM q21` | Eine vorgelagerte Abfrageeingabe, keine Tabelle | Sieht wie ein Tabellenname aus |
+| `field AS key` | Eine Ausgabeschlüsselbindung (zusammensetzend; Blatt-Aliase werden nicht bewahrt) | Sieht wie ein SQL-Ausdrucksalias aus |
+| `WHERE n = 1` | Ein gespeicherter Wert-String, numerisch wirkend ohne Anführungszeichen emittiert | SQL-Leser erwarten numerische Typisierung |
 | `JOIN ... ON a = b` | Eine Gleichheit in einer Graphkante | SQL-Leser erwarten beliebige Join-Prädikate |
-| Kein `GROUP BY` | Gruppen werden bewahrt, nicht ausgedrückt | SQL-Leser erwarten Gruppierung in der Anweisung |
-
-Eine künftige Schreibweise wie `SELECT BY LAYOUT` (Anfangsprofil) oder `SELECT OUTPUT ...`
-(Zielprofil) würde die Mehrdeutigkeit der ersten Zeile vermeiden; Kern 1 behält `SELECT *` und
-dokumentiert es hier.
+| Kein `GROUP BY` | Gruppen sind Layoutzustand, kein Abfragetext | SQL-Leser erwarten Gruppierung in der Anweisung |
 
 #### 2.2.2 Ein Blatt mit Layout, Gruppe und Elternanforderung
 
-Nehmen Sie eine Tabelle `Customer` mit `CustomerID`, `CompanyName`, `City`, `Phone` und
-`Country`. Das Layout des Blatts zeigt `CompanyName` im Berichtsdetail; die Abfrage gruppiert
-nach `City`; ein zusammengesetztes Elternteil verknüpft über `CustomerID`.
+Nehmen wir eine `Customer`-Tabelle mit `CustomerID`, `CompanyName`, `City`, `Phone` und
+`Country`. Das Layout des Blatts zeigt `CompanyName` im Report Detail; die Abfrage gruppiert
+nach `City`; ein zusammensetzendes Elternteil verknüpft auf `CustomerID`.
 
-Die Engine wählt `CompanyName`, weil das Datenlabel darauf verweist, `City`, weil die Gruppe
-darauf verweist, und `CustomerID`, weil das Verknüpfungsfeld des Elternteils ein
-erforderliches Feld ist. `Phone` und `Country` sind nicht aktiv, und kein Verbraucher verlangt
-sie. Das Blatt-SQL sind die erzeugten Aliase `"Customer0"."City"`, `"Customer0"."CompanyName"`
-und `"Customer0"."CustomerID"`, sortiert nach dem vollständigen Alias. Das Ergebnis legt
-diese drei Spalten unter diesen Schlüsseln offen.
+Die Engine wählt `CompanyName`, weil die Datenbeschriftung darauf verweist, `City`, weil die
+Gruppe darauf verweist, und `CustomerID`, weil das Join-Feld des Elternteils ein
+erforderliches Feld ist. `Phone` und `Country` sind nicht aktiv und kein Verbraucher verlangt
+sie. Das Blatt-SQL sind die erzeugten Aliase `"Customer0"."City"`,
+`"Customer0"."CompanyName"` und `"Customer0"."CustomerID"`, sortiert nach dem vollen Alias.
+Das Ergebnis legt diese drei Spalten unter diesen Schlüsseln offen.
 
-Das Layout entscheidet, welche Felder ausgewählt werden; das Elternteil entscheidet, dass
-`CustomerID` ebenfalls erforderlich ist; keiner von beiden entscheidet die Reihenfolge. Der
-Blatt-Compiler tut es.
-
-Fügen Sie ein Datenlabel für `Phone` hinzu: es tritt der aktiven Menge und dem Ergebnis bei,
-angehängt nach `CustomerID` in diesem Einzeltabellenbeispiel. Entfernen Sie das
-`CompanyName`-Label: `CompanyName` fällt nur heraus, wenn kein Element, keine Verknüpfung,
-keine Gruppe und kein Elternteil es verlangt; der `CustomerID`-Join des Elternteils ist
-unberührt. Entfernen Sie die `City`-Gruppe: `City` fällt heraus, es sei denn, etwas anderes
-verweist darauf. Entfernen Sie `CustomerID` aus dem Join und der Ausgabe des Elternteils: das
-Blatt wählt es möglicherweise nicht mehr aus, und die Elternreferenz muss mitgehen.
-
-Ohne Layout macht die Gruppe `City` weiterhin aktiv, und die Elternanforderung macht
-`CustomerID` weiterhin aktiv; `CompanyName` verschwindet, es sei denn, das Elternteil verlangt
-es. Ohne Layout, ohne Gruppe, ohne Verknüpfung und ohne Elternanforderung ist die aktive Menge
-leer: der Compiler für aktive Felder gibt ein leeres SELECT zurück und die Aktualisierung
-scheitert mit Code 5774 („Empty query while using only active fields“). Es werden nicht alle
-Schemaspalten zurückgegeben.
+Fügen Sie eine Datenbeschriftung für `Phone` hinzu: Sie tritt der aktiven Menge und dem
+Ergebnis bei, in diesem Ein-Tabellen-Beispiel nach `CustomerID` angehängt. Entfernen Sie die
+`CompanyName`-Beschriftung: `CompanyName` fällt nur heraus, wenn kein Element, Link, keine
+Gruppe oder kein Elternteil es verlangt. Entfernen Sie die `City`-Gruppe: `City` fällt heraus,
+sofern nichts anderes darauf verweist. Entfernen Sie `CustomerID` aus dem Join des
+Elternteils: Das Blatt kann aufhören, es auszuwählen, und die Elternreferenz muss mitgehen.
+Ohne jedes Layout macht die Gruppe `City` weiterhin aktiv und die Elternanforderung
+`CustomerID` weiterhin aktiv; ohne Layout, Gruppe, Link oder Elternanforderung ist die aktive
+Menge leer und Refresh schlägt mit Code 5774 fehl.
 
 #### 2.2.3 Die Feldauswahlmodi
 
-| Modus | Was ausgewählt wird | Wo er verwendet wird | Für einen Verbraucher adressierbar |
+| Modus | Was ausgewählt wird | Wo er genutzt wird | Für Verbraucher adressierbar |
 | --- | --- | --- | --- |
-| Aktiv plus erforderlich (Aktualisierung) | Elemente, Verknüpfungen, Gruppen und nachgelagerte erforderliche Felder | `MADQueryFull` mit `onlyActiveFields:YES`; Aktualisierung | Heute: jede ausgewählte Spalte im Blattergebnis |
-| Alle Felder | Jedes Feld jeder Abfragetabelle | Designer-Vorschau; `serve`-`query`-Rückfall; `SQLOnlyActiveFields:NO` | Nein; es ist nicht das Aktualisierungsergebnis |
-| Explizite geordnete Ausgaben (vorgeschlagenes Ziel) | Öffentliche Ausgaben plus private Felder für Layout, Joins, Gruppen und Prädikate | Ziel-Compiler | Nur die Ausgaben |
-
-Blattprädikate sind ein Sonderfall: SQL darf auf eine Spalte filtern, die nicht ausgewählt
-ist, daher fügt ein Blattprädikat nicht von selbst eine Ergebnisspalte hinzu. Ein
-Kompositionsprädikat ist anders: das Kind muss den Operanden projizieren, also fügt der
-Aktualisierungsdurchlauf ihn den erforderlichen Feldern hinzu.
+| Aktiv plus erforderlich (Refresh) | Elemente, Links, Gruppen und nachgelagerte erforderliche Felder | `MADQueryFull` mit `onlyActiveFields:YES`; Refresh | Jede ausgewählte Spalte im Blattergebnis |
+| Alle Felder | Jedes Feld jeder Abfragetabelle | Designer-Vorschau; `serve`-`query`-Rückfall; `SQLOnlyActiveFields:NO` | Nein; es ist nicht das Refreshergebnis |
+| Explizite geordnete Ausgaben (eigenständig) | Öffentliche Ausgaben; private Felder bleiben intern | Eigenständiger Ausführer | Nur die Ausgaben |
 
 #### 2.2.4 Das effektive Schema finden
 
-Die effektiven Spalten eines Blatts hängen vom Dokumentkontext ab: seinen Layoutelementen,
-Verknüpfungen, Gruppen und den erforderlichen Feldern des Elternteils. Der Programmtext kann
-nicht als Schema gelesen werden.
+Die effektiven Spalten eines Blatts hängen vom Dokumentkontext ab: seinen Layout-Elementen,
+Links, Gruppen und den erforderlichen Feldern des Elternteils. Programmtext ist kein Schema.
 
 | Oberfläche | Was sie meldet | Ist es das effektive Schema? |
 | --- | --- | --- |
-| `describe --query N` | Die deklarierten Felder eines Blatts (jedes Feld jeder Abfragetabelle); die Ausgaben eines zusammengesetzten Knotens | Nein für ein Blatt; es ist die Kandidatenmenge, nicht die ausgewählte Menge |
-| `layout-model --query N` | Abschnitte, Elemente, Feldbindungen | Nein; es zeigt, welche Felder das Layout auswählt, nicht die Ergebnisspalten |
-| `node-result --query N` | Die tatsächlichen `columns` und `rows` des behaltenen Ergebnisses | Ja, nach einer Aktualisierung; maßgeblich für ein Blatt und einen Knoten |
-| `export --query N --format json` | Die tatsächlichen Spalten und Zeilen des Knotens | Ja; `json-report` ist im aktuellen Vertrag nur für die Wurzel |
-| Einmal-`mad query --query N` | Aktivfeld-SQL für ein Blatt | Das SQL, kein Schema; es kann leer sein und scheitern |
-| `serve` `query` | Zuerst Alle-Felder-SQL, Rückfall auf aktives SQL | Nein; der Rückfall ist eine Vorschau, nicht die Aktualisierungsabfrage |
+| `describe --query N` | Die deklarierten Felder eines Blatts (jedes Feld jeder Abfragetabelle); die Ausgaben eines zusammensetzenden Knotens | Nein für ein Blatt; es ist die Kandidatenmenge, nicht die ausgewählte Menge |
+| `layout-model --query N` | Abschnitte, Elemente, Feldbindungen | Nein; sie zeigt, welche Felder das Layout auswählt, nicht die Ergebnisspalten |
+| `node-result --query N` | Die tatsächlichen `columns` und `rows` des bewahrten Ergebnisses | Ja, nach einem Refresh; maßgeblich für ein Blatt und einen Knoten |
+| `export --query N --format json` | Die tatsächlichen Spalten und Zeilen des Knotens | Ja; `json-report` ist nur für die Wurzel |
+| einmaliges `mad query --query N` | Aktivfeld-SQL für ein Blatt | Das SQL, kein Schema; es kann leer sein |
+| `serve` `query` | Zuerst Alle-Felder-SQL, dann Aktiv-SQL-Rückfall | Nein; der Rückfall ist eine Vorschau, nicht die Refresh-Abfrage |
 
-Das erzeugte SQL verwendet den Abfragealias (`Customer0`); `describe` meldet den gespeicherten
-Alias (`Customer`). Ein Aufrufer, der Schlüssel über Oberflächen hinweg vergleicht, muss das
-berücksichtigen. Der Lesezugriff, der die tatsächlichen Spaltenschlüssel und die Reihenfolge
-liefert, ist `node-result` oder ein Knoten-`export`.
+Das erzeugte SQL nutzt den Abfrage-Alias (`Customer0`); `describe` meldet den gespeicherten
+Alias (`Customer`). Die Leseoperation, die tatsächliche Spaltenschlüssel und -reihenfolge
+liefert, ist `node-result` oder ein Knotenexport.
 
-#### 2.2.5 Das Ziel des öffentlichen Schemas
+#### 2.2.5 Das öffentliche Schema als Ziel (künftiges Design)
 
-Heute hat ein Blatt keine Unterscheidung zwischen öffentlich und privat. Seine materialisierte
-Tabelle enthält die aktiven und erforderlichen Felder, und ein Elternteil kann auf jedes davon
-verweisen, indem es das Feld erforderlich macht. Ein Layoutfeld hinzuzufügen kann eine Spalte
-hinzufügen, die ein Verbraucher lesen könnte; es zu entfernen kann die Spalte entfernen. Das
-Schema ist eine Funktion des Dokuments, nicht der Abfrage.
+Heute hat ein Blatt keine Unterscheidung öffentlich/privat: Seine materialisierte Tabelle
+enthält die aktiven und erforderlichen Felder, und ein Elternteil kann auf jedes davon
+verweisen, indem es das Feld erforderlich macht. Die folgenden drei Entwürfe sind als
+künftige Gestaltungsrichtung festgehalten, nicht als aktuelles Verhalten:
 
-Das Zielprofil gibt einer Abfrage ein stabiles öffentliches Schema: ihre geordnete
-Ausgabeliste. Die Ergebnistabelle kann weiterhin private Felder für Layout, Joins, Gruppen
-und Prädikate tragen, aber Verbraucher lösen nur Ausgaben auf. Drei Designs sind tragfähig:
-
-| Design | Öffentliches Schema | Verknüpfungsschlüssel | Kosten |
+| Entwurf | Öffentliches Schema | Join-Schlüssel | Kosten |
 | --- | --- | --- | --- |
-| A. Nur Ausgaben | `outputKey`-Felder in `outputIndex`-Reihenfolge | Ein Eltern-Verknüpfungsschlüssel muss eine Ausgabe sein | Änderungen an Compiler, Resolver und `describe`/`node-result`; kein verstecktes Flag |
-| B. Ausgaben plus versteckte Schlüssel | Ausgaben plus deklarierte private Schlüssel | Auf einen privaten Schlüssel kann ein Elternteil verweisen, aber er wird nicht nach außen offengelegt | Braucht ein Versteckt-/Projektions-Flag und Resolver-Regeln; wahrscheinlich eine Speicherrevision |
-| C. Aktuell alle-erforderlich-sichtbar | Das gesamte aktive-plus-erforderliche Ergebnis | Jedes Schemafeld | Keine Änderung; kein stabiles Schema |
+| A. Nur Ausgaben | `outputKey`-Felder in `outputIndex`-Reihenfolge | Ein Eltern-Join-Schlüssel muss eine Ausgabe sein | Compiler-, Resolver- und `describe`/`node-result`-Änderungen; kein Hidden-Flag |
+| B. Ausgaben plus versteckte Schlüssel | Ausgaben plus deklarierte private Schlüssel | Ein privater Schlüssel kann von einem Elternteil referenziert, aber nicht nach außen offengelegt werden | Braucht ein Hidden-/Projektions-Flag und Resolver-Regeln; wahrscheinlich eine Speicherrevision |
+| C. Aktuell aktiv-plus-erforderlich | Das gesamte aktiv-plus-erforderliche Ergebnis | Jedes Schemafeld | Keine Änderung; kein stabiles öffentliches Schema |
 
-Beide Entwürfe verlangen eindeutige Ausgabeschlüssel und eine vollständige, duplikatfreie
-`outputIndex`-Reihenfolge. Das aktuelle `orderedOutputFieldsWithError:` prüft nur, ob ein nicht
-leerer Schlüssel existiert; ein Zielcompiler muss auch doppelte Schlüssel sowie doppelte oder
-lückenhafte Indizes zurückweisen.
+Das eigenständige Profil veröffentlicht bereits nur seine expliziten Ausgaben. Ein künftiges
+Bearbeitungsprofil bräuchte eindeutige Ausgabeschlüssel und eine vollständige,
+duplikatfreie `outputIndex`-Ordnung; `orderedOutputFieldsWithError:` prüft derzeit nur, dass
+ein nicht-leerer Schlüssel existiert. Bestehende Dokumente müssen das aktuelle Verhalten
+behalten, außer der Autor entscheidet sich ausdrücklich dafür; diese Migration und das
+Modus-Flag sind künftige Arbeit (§8).
 
-Empfehlung: A für das Ziel, mit B nur, wenn ein echter Bericht einen Verknüpfungsschlüssel
-verbergen muss. C ist das Anfangsprofil. Bestehende Dokumente behalten C, es sei denn, der
-Autor entscheidet sich für A oder B. Ein Autor entscheidet sich, indem er die geordneten
-Ausgaben der Abfrage deklariert (ein künftiger GUI- oder `serve`-Ausgabeneditor und die
-Ziel-MADQL-Ausgabeliste) und ihren Projektionsmodus setzt; kein bestehendes Dokument ändert
-sich von selbst.
+### 2.3 Tabellenaliase und Eingabenamen
 
-Verfolgen Sie eine Ausgabe durch eine verschachtelte Komposition. Blatt L veröffentlicht
-`customer_id`, `company_name` und `city`; Elternteil P verknüpft `L.customer_id` und
-veröffentlicht `customer_name` und `customer.city`; Wurzel R konsumiert P und veröffentlicht
-`customer_name`. Ls privates `Phone` und jedes reine Layoutfeld erreichen P nie. Wenn L
-`company_name` entfernt, ist Ps Ausgabe `E_BINDING`; wenn L sie umbenennt, muss P aktualisiert
-werden; wenn L `Phone` im Layout hinzufügt oder entfernt, ändert sich das öffentliche Schema
-nicht.
-
-### 2.3 Tabellenaliase werden berechnet, nicht deklariert
-
-Der gespeicherte Alias von `RptqQueryTable` ist der Name der Schematabelle für die erste Kopie
-und der Name plus ein Drop-Index für spätere Kopien (`Invoice`, `Invoice0`, …). Das erzeugte
-SQL verwendet einen separaten `queryAlias`, der immer den Index trägt (`Invoice0`, `Invoice1`,
-…); MADQL verwendet den gespeicherten Alias, und der Compiler bildet ihn auf den SQL-Alias ab.
-Der SQL-Eingabe-Parser akzeptiert beide Formen und weist `Invoice AS i` zurück
-([`docs/developers/sql-entry.md`](sql-entry.html) §5). MADQL folgt derselben
-Regel: der Alias einer Eingabe ist der berechnete Alias des Dokuments. Ein Programm darf den
-Alias schreiben, aber es kann eine Tabelle nicht umbenennen. Ein freier Alias ist
+`RptqQueryTable` trägt einen gespeicherten Alias. SQL-Eingabe berechnet Aliase (`Invoice`,
+`Invoice0`, ...) und lehnt einen freien Alias ab; das erzeugte SQL nutzt einen separaten
+`queryAlias` mit Index. Das Bearbeitungsprofil von MADQL akzeptiert einen optionalen
+`AS`-Alias an jeder Eingabe, speichert ihn auf der Abfragetabelle und emittiert ihn; der
+Eingabe-Alias eines Blatts ist standardmäßig sein Tabellenname. `apply` verlangt, dass
+Tabellenname und Alias eines Blattprogramms den gespeicherten Werten entsprechen; eine
+Änderung eines von beiden ist `E_UNSUPPORTED`. Eine zusammensetzende Eingabe wird durch ihr
+Kind-Abfragesymbol identifiziert und kann einen Alias haben; Eingabe-Aliase müssen innerhalb
+der Abfrage eindeutig sein. Ein doppelter zusammensetzender Eingabe-Alias ist
 `E_UNREPRESENTABLE`.
 
-Eine zusammengesetzte Eingabe hat keinen Schematabellen-Alias zu berechnen; sie wird durch
-ihre `upstreamQuery` identifiziert. Ihr Programmsymbol ist das Symbol der Kindabfrage, und eine
-Feldreferenz ist `<childSymbol>.<outputColumn>`.
+Das Programmsymbol einer zusammensetzenden Eingabe ist das Symbol der Kindabfrage, und eine
+Feldreferenz ist `<childSymbol>.<childOutputKey>`; mit einem Alias nutzt das Programm
+`<alias>.<childOutputKey>`, und der Alias wird gespeichert und emittiert.
 
 ### 2.4 Joins und Prädikate
 
-Eine Verknüpfung ist genau ein Feldpaar, und der Generator hängt für jeden Verknüpfungstyp
-`ON left = right` an ([`MADQueryFull.m:366-380`](https://github.com/mthomason/MAD/blob/master/MAD/Source/MADQueryFull.m)). Der
-Speicher kann `INNER`, `EQUI`, `NATURAL`, `CROSS`, `LEFT OUTER`, `RIGHT OUTER` und
-`FULL OUTER` halten; der SQL-Eingabe-Parser weist `NATURAL` und `CROSS` zurück, weil ihre
-SQL-Formen diese Bedingung nicht annehmen.
-Kern 1 unterstützt `INNER`, `LEFT`, `RIGHT` und `FULL`, jeweils mit einem `ON`. Die anderen
-drei liegen außerhalb des Profils: ein Programm darf sie nicht schreiben, und ein Dokument,
-das eine enthält, ist nicht darstellbar (`E_UNREPRESENTABLE`).
+Ein gespeicherter Link ist genau ein Feldpaar, und der Generator hängt `ON left = right` für
+jeden Link-Typ an (`MAD/Source/MADQueryFull.m`). Der Speicher kann `INNER`, `EQUI`,
+`NATURAL`, `CROSS`, `LEFT OUTER`, `RIGHT OUTER` und `FULL OUTER` halten. Das
+Bearbeitungsprogramm akzeptiert nur `INNER`, `LEFT`, `RIGHT` und `FULL`, jeweils mit einem
+`ON` und optionalem `OUTER`; andere Join-Wörter sind Syntaxfehler. Ein Blatt im
+Bearbeitungsprofil liest genau eine Tabelle, hat also keine Joins; eine zusammensetzende
+Abfrage verbindet jede Eingabe mit einer Gleichheit. Andere gespeicherte Link-Typen (`EQUI`,
+`NATURAL`, `CROSS`) liegen außerhalb des beabsichtigten Profils; aktuelles `emit` senkt jeden
+Nicht-LEFT/RIGHT/FULL-Link auf `INNER JOIN` ab, statt ihn abzulehnen (§6.4).
 
 Ein Prädikat hat einen Operator aus `=`, `<>`, `>`, `>=`, `<`, `<=` und eine linke Seite, die
-ein Feld ist. Die rechte Seite ist ein Feld oder ein gespeicherter Wertestring. Alle Prädikate
-werden AND-verknüpft. Es gibt kein `OR`, `IN`, `LIKE`, `BETWEEN`, keine Funktion, keine
-Unterabfrage und kein `NOT`. Ein Wert ist ein String im Speicher; der Treiber zitiert ihn bei
-der Generierung. Kern 1 akzeptiert einen zitierten String oder eine Zahl als Zucker und
-kanonisiert beide zu einem einfach zitierten String, weil das der Speicher hält.
+ein Feld ist. Die rechte Seite ist ein Feld oder ein gespeicherter Wert-String. Alle
+Prädikate sind AND-verknüpft. Es gibt kein `OR`, `IN`, `LIKE`, `BETWEEN`, keine Funktion,
+Unterabfrage, kein `NOT`, `IS NULL` oder `NULL`-Literal. Ein Wert wird als String gespeichert;
+ein Programm kann einen String oder eine Zahl schreiben. Ein String-Literal mit einem
+Backslash ist `E_UNREPRESENTABLE` im Bearbeitungsprofil. Kanonisches `emit` schreibt einen
+numerisch wirkenden gespeicherten Wert ohne Anführungszeichen und andere Werte einfach
+zitiert.
 
 ### 2.5 Gruppen sind Präsentation wie Definition
 
-Eine `RptqQueryGroup` ist sowohl ein Sortierschlüssel auf Abfrageebene als auch der Eigentümer
-der Gruppenkopf-/Fußzeilenabschnitte des Berichts. Der SQL-Generator gibt nie `GROUP BY` aus;
-Gruppierung und Aggregation werden über der materialisierten SQLite-Tabelle berechnet. Kern 1
-drückt Gruppen nicht im Programm aus. `emit` lässt sie weg, `apply` bewahrt sie, und eine
-Bearbeitung, die das Feld oder die Tabelle einer Gruppe entfernen würde, ist `E_BINDING`. Ein
-späteres Profil kann `GROUP BY`/`ORDER BY` mit der Abschnittserstellungssemantik hinzufügen,
-die der SQL-Eingabe-Compiler bereits hat; das ist Entscheidung 3 in §8.
+Ein `RptqQueryGroup` ist sowohl ein Sortierschlüssel auf Abfrageebene als auch der Besitzer
+der Gruppenkopf-/Fußabschnitte des Berichts. Der SQL-Generator emittiert nie `GROUP BY`;
+Gruppierung und Aggregation werden über der materialisierten SQLite-Tabelle berechnet. Das
+Bearbeitungsprofil lehnt `GROUP BY` und Aggregat-Ausgaben in einem Programm mit
+`E_UNREPRESENTABLE` ab ("use layout group bands"). `emit` lässt Gruppen aus; `apply` bewahrt
+jede Gruppe und ihre Abschnitte, weil es Tabellen, Felder und Layout der Abfrage nie ändert.
+Ein künftiges Profil kann `GROUP BY`/`ORDER BY` auf gespeicherte Gruppen und Abschnitte
+abbilden (§8, Entscheidung 3).
 
 ### 2.6 Komposition und Berichte pro Knoten
 
-Jeder Knoten in einer Komposition ist ein vollständiger Bericht mit eigener Abfrage und
-eigenem Layout; die Wurzel ist der Standardknoten des Dokuments, nicht der einzige Bericht
-([Kompositionsberichte](../composition.html)). Ein Nicht-Wurzel-Knoten, der keine
-Upstream-Eingabe der Wurzel ist, ist weiterhin ein legaler, sichtbarer Bericht. Ein Programm
-MUSS einen solchen Knoten bewahren; es DARF ihn nicht zurückweisen, weil er außerhalb der
-transitiven Hülle der Wurzel liegt. Dies korrigiert §4.4 des ursprünglichen Entwurfs.
-
-Ein Knoten kann von mehr als einer Abfrage verbraucht werden. Ein Knoten kann einen anderen
-zusammengesetzten Knoten in beliebiger endlicher Tiefe speisen. Der Graph muss azyklisch sein.
+Jeder Knoten einer Komposition ist ein vollständiger Bericht mit eigener Abfrage und eigenem
+Layout; die Wurzel ist der Standardknoten des Dokuments, nicht der einzige Bericht
+([Composition Reports](../composition.html)). Ein Nicht-Wurzelknoten, der keine vorgelagerte
+Eingabe der Wurzel ist, ist weiterhin ein gültiger, ansehbarer Bericht. `emit` deklariert jede
+Abfrage im Dokument, einschließlich Knoten außerhalb der Hülle der Wurzel. `apply` kann jede
+Teilmenge der vom Programm benannten gespeicherten Abfragen anvisieren und lässt den Rest
+unangetastet. Ein Knoten kann von mehr als einer Abfrage und bis zu beliebiger endlicher Tiefe
+konsumiert werden; der Graph muss azyklisch sein.
 
 ---
 
-## 3. Das Programm für vorhandene Dokumente (vorgeschlagen)
+## 3. Das Bearbeitungsprofil für vorhandene Dokumente
 
-**Nicht in Stage 1 implementiert.** Alles in diesem Abschnitt beschreibt das vorgeschlagene
-Bearbeitungsprofil. Das implementierte eigenständige Beispiel ist §0.1; `emit`, `apply` und
-`save` sind künftige Kommandos, also liest keine ausgelieferte Binärdatei diese Form.
+Das Bearbeitungsprofil ist auf dem aktuellen Master durch `check --for-save`, `madql save`,
+`madql emit` und `madql apply` implementiert. Programmtext enthält keine Speicher-IDs und kein
+`ID`-Schlüsselwort: Quellen und Abfragen werden durch programmlokale Symbole benannt. `save`
+vergibt Speicheridentitäten und schreibt ein neues Dokument; `emit` liest ein vorhandenes
+Dokument; `apply` schreibt ein neues Dokument aus einer Basis.
 
-### 3.1 Beispiel
+### 3.1 Programmbeispiele
 
-Das Beispiel verwendet kanonische Symbole (`s<sourceID>`, `q<queryID>`), sodass es auch eine
-gültige `emit`-Ausgabe ist. Quelle 7 ist SQL Server mit Tabelle `Invoice`; Quelle 9 ist
-PostgreSQL mit Tabelle `Payment`. Die IDs sind illustrativ.
-
-```
-MADQL 1;
-SOURCE s7 ID 7;
-SOURCE s9 ID 9;
-QUERY q21 ID 21 ON s7 AS SELECT * FROM Invoice;
-QUERY q22 ID 22 ON s9 AS SELECT * FROM Payment;
-QUERY q23 ID 23 AS SELECT q21.InvoiceId AS invoice_id, q22.Amount AS paid FROM q21 LEFT JOIN q22 ON q21.InvoiceId = q22.InvoiceId;
-ROOT q23;
-```
-
-Zur Lesbarkeit ist dies dasselbe Programm mit Zeilenumbrüchen; `emit` schreibt die
-einzeilige kanonische Form von §6.1:
+Ein Ein-Blatt-Programm, gespeichert als `sales.mad` (passend zur SQLite-Quelle `sales`), ist:
 
 ```
 MADQL 1;
-SOURCE s7 ID 7;
-SOURCE s9 ID 9;
-
-QUERY q21 ID 21 ON s7 AS
-  SELECT * FROM Invoice;
-
-QUERY q22 ID 22 ON s9 AS
-  SELECT * FROM Payment;
-
-QUERY q23 ID 23 AS
-  SELECT q21.InvoiceId AS invoice_id, q22.Amount AS paid
-  FROM q21
-  LEFT JOIN q22 ON q21.InvoiceId = q22.InvoiceId;
-
-ROOT q23;
+SOURCE sales;
+QUERY sales ON sales AS
+  SELECT s.id, s.region, s.amount FROM sales AS s ORDER BY s.id ASC;
+ROOT sales;
 ```
 
-`q21` und `q22` sind Blätter. `q23` ist zusammengesetzt: seine Eingaben sind die beiden
-Abfragesymbole, seine Ausgaben sind die beiden benannten Spalten. `q21.InvoiceId` benennt die
-Ausgabespalte des Blatts nach dem Namen des Schemafelds (der erzeugte Alias des Blatts ist
-intern); `q22.Amount` ebenso. Wäre `q22` zusammengesetzt, wären seine Ausgaben seine
-`outputKey`s.
+`madql emit sales.mad` schreibt den folgenden kanonischen Text. Da ein üblicher Bericht mit
+einer Abfrage keinen gespeicherten Abfragenamen hat, synthetisiert der Emitter das
+Abfragesymbol `main`; da er keinen gespeicherten logischen Quellennamen hat, leitet der
+Emitter das Quellensymbol vom Dateinamenstamm des Dokuments ab (`sales`). Blattfelder werden
+in kanonischer Feldnamenreihenfolge (`amount`, `id`, `region`) emittiert, nicht in
+Programmreihenfolge; das erzeugte Layout und die `outputs`-Liste von `save` im JSON spiegeln
+für das Layout weiterhin die Ausgabereihenfolge des Programms.
 
-Die Daten: Invoice-IDs 1, 2, 3; Payment-Zeilen `(1, 10)`, `(1, 15)`, `(3, 0)`. Das Ergebnis
-ist der Beutel `(1, 10)`, `(1, 15)`, `(2, NULL)`, `(3, 0)`: beide Zahlungen überleben, die
-unbezahlte Rechnung überlebt, und die Spalte `paid` ist auf der rechten Seite des Left Join
-nullable. Dies ist das Abfrageergebnis vor Berichtsgruppierung, -sortierung oder -paginierung.
+```
+MADQL 1;
+SOURCE sales;
 
-Die Laufzeitspalten der Blätter selbst werden von diesem Programm nicht spezifiziert:
-`SELECT *` ist die layoutgetriebene Form von §2.2.1, nicht SQLs Alle-Spalten, und die
-Laufzeitspalten sind die Felder, die der Bericht auswählt (§2.2). Das zusammengesetzte
-Programm referenziert zwei davon, was sie im erzeugten `SELECT` jedes Blatts erforderlich
-macht; die Blätter können für ihre eigenen Layouts immer noch mehr Felder projizieren.
+QUERY main ON sales AS
+  SELECT s.amount, s.id, s.region
+  FROM sales AS s
+  ORDER BY s.id ASC;
 
-### 3.2 Umfang von Kern 1
+ROOT main;
+```
 
-Im Umfang:
+Eine Komposition deklariert Blätter und eine zusammensetzende Wurzel:
 
-- Quellen, Abfrage-IDs und -Symbole, die Wurzel, Quellen versus zusammengesetzte Abfragen;
-- physische Tabellen und berechnete Aliase in einem Blatt;
-- Upstream-Abfrageeingaben in einer zusammengesetzten Abfrage;
-- `INNER`-, `LEFT`-, `RIGHT`- und `FULL`-Joins mit einer Gleichheit;
-- AND-verknüpfte Prädikate über Felder und String-/Zahlenwerte;
-- Ausgabespalten der Komposition mit Namen und Reihenfolge;
-- kanonisches Emit und gestagtes Apply gegen ein vorhandenes Dokument;
-- Bewahrung von Layout, Gruppen, Quellen, Endpunkten, Zugangsdaten und Metadaten.
+```
+MADQL 1;
+SOURCE invoices;
+SOURCE payments;
+QUERY invoices ON invoices AS
+  SELECT i.id, i.label, i.total FROM invoices AS i ORDER BY i.id ASC;
+QUERY payments ON payments AS
+  SELECT p.invoice_id, p.amount FROM payments AS p;
+QUERY joined AS
+  SELECT i.id, i.label, i.total, p.invoice_id, p.amount
+  FROM invoices AS i
+  LEFT JOIN payments AS p ON i.id = p.invoice_id
+  ORDER BY i.id ASC;
+ROOT joined;
+```
 
-Außerhalb des Umfangs von Kern 1 und der Grund:
+`madql emit` schreibt:
 
-| Konstrukt | Status | Warum |
+```
+MADQL 1;
+SOURCE invoices;
+SOURCE payments;
+
+QUERY invoices ON invoices AS
+  SELECT i.id, i.label, i.total
+  FROM invoices AS i
+  ORDER BY i.id ASC;
+
+QUERY payments ON payments AS
+  SELECT p.amount, p.invoice_id
+  FROM payments AS p;
+
+QUERY joined AS
+  SELECT i.id AS id, i.label AS label, i.total AS total, p.invoice_id AS invoice_id, p.amount AS amount
+  FROM invoices AS i
+  LEFT JOIN payments AS p ON i.id = p.invoice_id
+
+  ORDER BY i.id ASC;
+
+ROOT joined;
+```
+
+Hier speichert das gespeicherte Dokument die Blattabfragenamen (`invoices`, `payments`) und
+den Wurzelnamen (`joined`), daher stammen die emittierten Quellensymbole von den
+Blattabfragenamen; zusammensetzende Ausgaben bleiben in geschriebener Reihenfolge und die
+Felder jedes Blatts stehen in kanonischer Namenreihenfolge. Die Leerzeile vor `ORDER BY` ist
+die aktuelle Emitter-Formatierung.
+
+### 3.2 Umfang und Darstellungsgrenzen
+
+Im Umfang des Bearbeitungsprofils:
+
+- Quellendeklarationen, Symbole, eine Wurzel, Blätter und zusammensetzende Abfragen;
+- ein Blatt, das genau eine erfasste Tabelle mit allen erfassten Feldern, optionalen
+  Prädikaten und höchstens einer Sortierung liest;
+- eine zusammensetzende Abfrage, die deklarierte Abfragesymbole liest, jede Eingabe mit einer
+  Gleichheit verknüpft, benannte Ausgaben projiziert und Prädikate sowie höchstens eine
+  Sortierung trägt;
+- `check --for-save`, `save` (Erstellen eines Dokuments mit generiertem Tabellenlayout),
+  `emit` und `apply` gegen ein vorhandenes Dokument.
+
+Außerhalb des Profils oder abgelehnt:
+
+| Konstrukt | Ergebnis | Hinweise |
 | --- | --- | --- |
-| Eine Abfrage erstellen oder löschen | `E_REFERENCE` | Die Abfragemitgliedschaft gehört zur Basis; Zuweisung ist ein späteres Profil |
-| Eine Blattprojektion oder ein Alias in Kern 1 | `E_UNREPRESENTABLE` | Der Blatt-Compiler hat keine gespeicherte Projektion zu beachten |
-| Layoutunabhängige Blattprojektion | Außerhalb des Bearbeitungsprofils | **Implementiert** im eigenständigen Profil; die Speicherung des Bearbeitungsprofils ist offen |
-| Ein freier Tabellenalias (`Invoice AS i`) | `E_UNREPRESENTABLE` | Aliase werden berechnet |
-| `GROUP BY`, `ORDER BY`, Aggregation | `E_SYNTAX` für ein Bearbeitungsprogramm | **Implementiert** im eigenständigen Profil; das Bearbeitungsprofil bewahrt Gruppen |
-| `NATURAL`-, `CROSS`-, `EQUI`-Joins | `E_UNREPRESENTABLE` in einem Dokument; `E_SYNTAX` in einem Programm | Die Ein-Paar-Form des Generators passt nicht |
-| `OR`, `IN`, `LIKE`, `BETWEEN`, Funktionen, Unterabfragen, `NOT` | `E_SYNTAX` | Nicht im Prädikatmodell darstellbar |
-| `DISTINCT`, `LIMIT` | `E_SYNTAX` | Nicht gespeichert; die App besitzt ihr Ergebnislimit |
-| Endpunkte, Zugangsdaten, Verbindungsstrings | n/a | CLI- und Dokumentzustand |
-| Layout, Abschnitte, Elemente | n/a | CLI-Spezifikation §7 |
+| Blatt liest nicht genau eine Tabelle | `E_UNREPRESENTABLE` | In eine Abfrage pro Tabelle aufteilen und in einer zusammensetzenden Abfrage verknüpfen |
+| Blatt lässt ein erfasstes Feld aus oder wiederholt es | `E_UNREPRESENTABLE` | Fehlende Felder werden sortiert benannt |
+| Aggregat-Ausgabe oder `GROUP BY` in einer Abfrage | `E_UNREPRESENTABLE` | Dokumente aggregieren über Layout-Elemente und Gruppenbänder |
+| Mehr als eine Sortierung | `E_UNREPRESENTABLE` | Eine gespeicherte Abfrage hat ein Sortierfeld |
+| Doppelter Ausgabeschlüssel | `E_SYNTAX` | Diagnose des Bearbeitungsprofils |
+| `SELECT *` | `E_UNSUPPORTED` | Parser-Ablehnung; Exit 6 |
+| String-Literal mit Backslash | `E_UNREPRESENTABLE` | Portabler Prädikatwert kann ihn nicht sicher speichern |
+| Wiederholter zusammensetzender Eingabe-Alias | `E_UNREPRESENTABLE` | Eine Dokumentabfrage kann dieselbe Eingabe nicht selbst verknüpfen |
+| Zusammensetzende Joins ungleich Eingaben minus eins | `E_UNREPRESENTABLE` | Eine Gleichheit pro verknüpfter Eingabe |
+| Blattwurzel mit mehreren Abfragen oder eine zusammensetzende Abfrage | `E_UNREPRESENTABLE` | Mehrere Abfragen brauchen eine zusammensetzende Wurzel |
+| Anwenden einer strukturellen Änderung | `E_UNSUPPORTED` | Änderung von Tabelle, Alias, Feldern, Join, Eingabe oder Ausgabenbindung |
+| Anwenden einer neuen oder entfernten Abfrage | `E_BINDING` | `apply` bewahrt vorhandene Abfrageidentitäten |
+| Join-Wörter `NATURAL`, `CROSS`, `EQUI` | `E_SYNTAX` | Nicht in der Grammatik des Bearbeitungsprogramms |
+
+Das Speichern eines Programms erstellt die Quellenzeilen, das Schema, den Abfragegraphen,
+strukturelle Abschnitte für Nicht-Wurzelknoten und ein generiertes bearbeitbares
+Tabellenlayout für die Wurzel: eine Titellabel im Report-Header, Spaltenüberschriften im
+Page-Header und Detail-Datenfelder in der Ausgabereihenfolge des Wurzelprogramms. `save`
+schreibt immer `"layout": true`; es erstellt keinen layoutfreien Bericht.
 
 ---
 
-## 4. Konkrete Syntax für das Bearbeitungsprofil (vorgeschlagen)
+## 4. Konkrete Syntax für das Bearbeitungsprofil
 
-EBNF-Konvention: zitierte Terminals; Komma für Sequenz; `|` für Auswahl; `{}` null oder mehr;
-`[]` optional. Das Startsymbol verbraucht die gesamte Eingabe. Die lexikalischen Tokens unten
-sind atomar. Dies ist die Bearbeitungsgrammatik von Kern 1; die implementierte eigenständige
-Grammatik ist §0.1.1.
+Das Bearbeitungsprofil nutzt die Grammatik aus §0.1.1 unverändert. Es fügt kein
+`ID`-Schlüsselwort, keine Speicherbezeichner-Produktion, keine `SELECT *`-Form und keine neue
+Literal- oder Join-Syntax hinzu. Die semantischen Regeln unten entscheiden, ob ein geparstes
+Programm darstellbar ist.
 
-```ebnf
-program    = "MADQL", version, ";", {source}, query, {query}, "ROOT", symbol, ";" ;
-source     = "SOURCE", symbol, "ID", positive, ";" ;
-query      = "QUERY", symbol, "ID", positive, ["ON", symbol], "AS", select, ";" ;
-select     = "SELECT", projection, "FROM", input, {join}, [where] ;
-projection = "*" | output, {",", output} ;
-output     = field, "AS", name ;
-input      = (tableName | symbol), ["AS", name] ;
-join       = joinType, "JOIN", input, "ON", field, "=", field ;
-joinType   = "INNER" | "LEFT" ["OUTER"] | "RIGHT" ["OUTER"] | "FULL" ["OUTER"] ;
-where      = "WHERE", predicate, {"AND", predicate} ;
-predicate  = field, operator, (field | literal) ;
-field      = name, ".", name ;
-operator   = "=" | "<>" | ">" | ">=" | "<" | "<=" ;
-literal    = string | number ;
-name       = bare | quoted ;
-tableName  = name ;
-symbol     = name ;
-version    = "1" ;
-positive   = decimal, 1..9223372036854775807, no leading zero ;
-```
-
-Lexikalische Regeln:
-
-- UTF-8, kein BOM. Zwischen Tokens: Leerzeichen, Tabulator, CR, LF und ein Zeilenkommentar von
-  `--` bis zum Zeilen- oder Dateiende.
-- Scannen Sie maximale Tokens. Benachbarte Wort- oder Zahlentokens brauchen ein Trennzeichen.
-- `bare` passt auf `[A-Za-z_][A-Za-z_0-9]*`. Schlüsselwörter sind ASCII, ohne Rücksicht auf
-  Groß-/Kleinschreibung und reserviert: `MADQL`, `SOURCE`, `QUERY`, `ID`, `ON`, `AS`,
-  `SELECT`, `FROM`, `INNER`, `LEFT`, `RIGHT`, `FULL`, `JOIN`, `WHERE`, `AND`, `ROOT`.
-- `quoted` ist ein doppelt zitiertes Name; ein verdoppeltes Anführungszeichen kodiert ein
-  Anführungszeichen. Der dekodierte Name muss nicht leer sein und darf kein NUL, CR oder LF
-  enthalten. Bare und zitierte Namen bezeichnen die exakte dekodierte Sequenz von
-  Unicode-Skalarwerten; der Vergleich ist case-sensitiv, ohne Normalisierung.
-- `string` ist einfach zitiert; ein verdoppeltes einfaches Anführungszeichen kodiert ein
-  Anführungszeichen. Der dekodierte Wert darf jedes Skalar außer NUL enthalten. `number` ist
-  ein optionales `-` und ASCII-Ziffern, ohne Exponent und ohne führende Null, es sei denn, der
-  Wert ist genau `0`.
-- Eine Version außer `1` ist `E_VERSION`.
-- Das Eingabeende innerhalb eines zitierten Namens oder Strings ist `E_SYNTAX`.
-- Ein Name, der ein bares Schlüsselwort ist, muss zitiert werden.
-
-Die Grammatik hat bewusst eine `projection`-Produktion für beide Abfragearten, aber die
-Semantik unterscheidet sich (§5.3): `*` ist nur in einem Blatt legal; eine Ausgabeliste ist nur
-in einer zusammengesetzten Abfrage legal. Das falsche zu schreiben ist
-`E_UNREPRESENTABLE`, kein Parsefehler, weil der Text wohlgeformt ist und das Dokumentmodell es
-ist, was ihn zurückweist.
-
-Ein `input` ist ein physischer Tabellenname, wenn die Abfrage `ON <source>` deklariert; es ist
-ein Abfragesymbol, wenn sie es nicht tut. Die beiden Namensräume überlappen sich innerhalb
-einer Abfrage nicht.
-
-Ein optionales `AS <name>` an einer Eingabe MUSS dem berechneten Alias der Eingabe entsprechen
-(§2.3). `emit` lässt es weg, wenn es den Tabellennamen wiederholen würde. Ein anderer Alias ist
-`E_UNREPRESENTABLE`.
+- Eine andere Version als `1` ist `E_VERSION`; ein fehlerhaftes Token oder fehlendes `AS`,
+  `SELECT`, `FROM`, `;` oder `ROOT` ist `E_SYNTAX`. `SELECT *` ist `E_UNSUPPORTED`.
+- `quoted`-Namen sind doppelt zitiert; ein verdoppeltes Anführungszeichen kodiert eines. Der
+  dekodierte Name muss nicht leer sein und darf kein NUL, CR oder LF enthalten. Bare und
+  zitierte Namen bezeichnen exakte Unicode-Skalarfolgen; der Vergleich ist
+  groß-/kleinschreibungssensitiv.
+- `string`-Literale sind einfach zitiert; ein verdoppeltes Anführungszeichen kodiert eines;
+  NUL ist verboten. `number` ist ein optionales `-` und ASCII-Ziffern, ohne Exponent und ohne
+  führende Null, außer `0`.
+- Eine `input` ist ein physischer Tabellenname, wenn die Abfrage `ON <source>` deklariert, und
+  sonst ein Abfragesymbol. Ein optionales `AS <name>` benennt ihren Alias; ohne es ist der
+  Alias der Eingabenname. Die zwei Namensräume überlappen sich nicht innerhalb einer Abfrage.
+- Die `projection` ist immer eine nicht-leere Ausgabeliste. Die Ausgaben eines Blatts müssen
+  jedes erfasste Feld einmal abdecken; die Ausgaben einer zusammensetzenden Abfrage müssen
+  Kind-Ausgabeschlüssel benennen. Der Parser akzeptiert Aggregate syntaktisch, und das
+  Bearbeitungsprofil lehnt sie dann mit `E_UNREPRESENTABLE` ab.
+- `GROUP BY` und mehrere `ORDER BY`-Begriffe parsen, und das Bearbeitungsprofil lehnt sie mit
+  `E_UNREPRESENTABLE` ab. `WHERE`-Prädikate sind AND-verknüpft; `NATURAL`, `CROSS`, `EQUI`,
+  `OR`, `IN`, `LIKE`, `BETWEEN`, Funktionen, Unterabfragen, `NOT`, `IS NULL` und `NULL`
+  werden nicht akzeptiert.
 
 ---
 
-## 5. Statische Semantik des Bearbeitungsprofils (vorgeschlagen)
+## 5. Statische Semantik des Bearbeitungsprofils
 
-Die Mitgliedschaftsregel, Speicherbezeichner, layoutabgeleiteten Felder und Bindungsregeln in
-diesem Abschnitt gehören zum vorgeschlagenen Bearbeitungsprofil. Die implementierte
-eigenständige Semantik teilt die relationale Absicht, aber nicht diese Regeln der
-Dokumentidentität.
+Die Diagnosen des Bearbeitungsprofils kommen aus `MADCLIEditingProfile`. Sie verwenden
+`E_UNREPRESENTABLE`, `E_BINDING`, `E_SYNTAX` und `E_SNAPSHOT` und tragen ein Diagnoseobjekt
+mit `code`, `message`, optional `query`, optional `field` und `span` (`startByte`/`endByte`,
+UTF-8-Bytes oder `null`). Eigenständiges `check`/`run`/`plan` nutzen `MADQLChecker` und dessen
+Codes `E_DUPLICATE`, `E_REFERENCE`, `E_FIELD`, `E_TYPE`, `E_CYCLE` und `E_ROOT`, wo
+zutreffend. `check --for-save` führt sowohl den eigenständigen Prüfer als auch das
+Bearbeitungsprofil aus.
 
-### 5.1 Namensräume und Identität
+### 5.1 Namensräume, Identität und Mitgliedschaft
 
-1. Ein Quellensymbol und ein Abfragesymbol sind programmlokal. Jedes deklariert genau einmal.
-   Quellensymbole und Abfragesymbole sind getrennte Namensräume; eine Quelle und eine Abfrage
-   dürfen einen Namen teilen. Die kanonischen Symbole sind `s<decimal source id>` und
-   `q<decimal query id>`.
-2. Eine Quellen-`ID` ist eine vorhandene `RptqDatabase.identifier` in der Basis. Eine
-   Abfrage-`ID` ist eine vorhandene `RptqQuery.identifier`. Eine Deklaration, deren ID nicht
-   existiert oder deren ID zur falschen Art gehört, ist `E_REFERENCE`.
-3. Ein Programm MUSS jede Abfrage in der Basis genau einmal deklarieren, mit derselben ID und
-   derselben Wurzel. Fehlende, zusätzliche, doppelte oder umnummerierte Abfragen sind
-   `E_REFERENCE`. Dies ist die Mitgliedschaftsregel. Sie ist es, die eine gezielte Bearbeitung
-   unabhängige Knoten bewahren lässt.
-4. Eine Quelle darf deklariert und von mehreren Blättern verwendet werden. Eine Quelle in der
-   Basis, die kein Blatt verwendet, wird nicht deklariert und bleibt erhalten.
-5. Ein Symbol ist kein Dokumentname. `QUERY q21` zu deklarieren liest oder schreibt
-   `RptqQuery.name` nicht; es ist keine Umbenennung. Der Anzeigename einer Abfrage ist
-   Dokumentmetadaten.
+1. Ein Quellensymbol und ein Abfragesymbol sind programmlokale Namen. Jedes Abfragesymbol
+   muss eindeutig sein (`E_SYNTAX` im Bearbeitungsprofil; `E_DUPLICATE` im eigenständigen
+   Prüfer). Quellen- und Abfragesymbole sind getrennte Namensräume. Kanonische emittierte
+   Abfragesymbole sind der gespeicherte Abfragename, `main` für eine einzelne unbenannte
+   Berichtsabfrage oder `q<queryID>`, wenn in einem Mehr-Abfragen-Dokument unbenannt;
+   doppelte Namen erhalten Nachsilben `_2`, `_3`, .... Kanonische emittierte Quellensymbole
+   sind der Blattabfragename in einer Komposition, der Dateinamenstamm des Dokuments für
+   einen Ein-Blatt-Bericht oder `s<queryID>` als Rückfall, mit Nachsilben bei Bedarf.
+2. Es gibt keine Speicher-ID im Programm. `apply` gleicht jede Programmabfrage über den
+   gespeicherten `RptqQuery.name` mit einer vorhandenen Dokumentabfrage ab; ein üblicher
+   Bericht, dessen einziges Blattabfrage unbenannt ist, wird positionsbasiert abgeglichen.
+   Eine Programmabfrage, die keiner vorhandenen Abfrage entspricht, ist `E_BINDING`; `apply`
+   erstellt oder löscht nie eine Abfrage. Es darf eine Teilmenge der Abfragen einer
+   Komposition benennen; nicht benannte Abfragen werden bewahrt. `ROOT` muss eine im Programm
+   deklarierte Abfrage benennen.
+3. Das Quellensymbol einer Deklaration muss eine Quelle benennen, die das Kommando auflösen
+   kann: `save`/`check --for-save` verlangen eine Bindung und ein erfasstes Schema für jede
+   deklarierte Quelle (aus `--snapshot`-Dateien oder Live-Erfassung); `apply` verlangt, dass
+   das Dokument eine Quelle dieses Namens hat (abgeleitet vom Dateinamenstamm für einen
+   Ein-Blatt-Bericht oder von Blattabfragenamen in einer Komposition). Eine unbekannte Quelle
+   ist `E_BINDING`; ein fehlender, unvollständiger oder nicht passender Snapshot ist
+   `E_SNAPSHOT` (oder `E_INPUT` für eine unlesbare Snapshot-Datei).
+4. Ein Symbol ist kein Dokumentname. `QUERY q21` liest oder schreibt `RptqQuery.name` nicht;
+   `save` schreibt die Programmabfragesymbole als gespeicherte Namen für Mehr-Abfragen-
+   Dokumente und lässt das Blattabfrage eines einzelnen Berichts unbenannt.
+5. Vorwärtsreferenzen zwischen Abfragen sind zulässig; Abfragen werden in Abhängigkeitsfolge
+   verarbeitet. Ein Zyklus ist `E_SYNTAX` im Bearbeitungsprofil und `E_CYCLE` im
+   eigenständigen Prüfer.
 
 ### 5.2 Eingaben und Aliase
 
-1. In einem Blatt ist jede Eingabe eine physische Tabelle der deklarierten Quelle der Abfrage,
-   gegen das erfasste Schema dieser Quelle aufgelöst. Der Tabellenname MUSS der erfassten
-   Schreibweise entsprechen; ein zitierter Name wird exakt verglichen. Es gibt keine Katalog-
-   oder Schemaqualifikation in Kern 1: ein Name mit einem Punkt ist ein Tabellenname, zitiert.
-2. In einer zusammengesetzten Abfrage ist jede Eingabe ein Abfragesymbol, und diese Abfrage
-   MUSS existieren, DARF nicht die Abfrage selbst sein und DARF keinen Zyklus erzeugen. Eine
-   Blatteingabe und eine Abfrageeingabe können nicht ein `FROM` teilen.
-3. Ein Eingabealias MUSS der berechnete Alias sein: der Tabellenname für die erste Kopie, der
-   Name plus ein dezimaler Drop-Index für spätere Kopien, oder das Kindabfragesymbol für eine
-   zusammengesetzte Eingabe. Ein Alias, der umbenennt, ist `E_UNREPRESENTABLE`.
-4. Ein Relationsalias ist innerhalb eines `FROM` eindeutig. Zwei Kopien einer Tabelle verwenden
-   zwei verschiedene berechnete Aliase.
-5. Jede Feldreferenz ist durch einen Eingabealias qualifiziert. Eine Referenz auf einen Alias,
-   der nicht im `FROM` ist, ist `E_REFERENCE`; ein Feld, das nicht im Schema dieser Eingabe ist,
-   ist `E_FIELD`.
+1. In einem Blatt ist die einzige Eingabe eine physische Tabelle der deklarierten Quelle der
+   Abfrage, aufgelöst gegen das erfasste Schema dieser Quelle. Der Tabellenname muss der
+   erfassten Schreibweise entsprechen; ein zitierter Name wird exakt verglichen.
+2. In einer zusammensetzenden Abfrage ist jede Eingabe ein deklariertes Abfragesymbol, das
+   nicht die Abfrage selbst ist und keinen Zyklus erzeugt (`E_BINDING` für ein nicht
+   deklariertes Kind, `E_SYNTAX` für einen Zyklus). Eine Blatteingabe und eine
+   Abfrageeingabe können sich keine `FROM`-/Join-Kette teilen.
+3. Ein Eingabe-Alias ist standardmäßig der Eingabenname; ein explizites `AS <name>` wird auf
+   der `RptqQueryTable` gespeichert und emittiert. Tabellenname und Alias eines Blatts sind
+   in `apply` strukturell: Eine Änderung eines von beiden ist `E_UNSUPPORTED`. Der Alias
+   einer zusammensetzenden Eingabe muss innerhalb der Abfrage eindeutig sein; ein
+   wiederholter Alias ist `E_UNREPRESENTABLE`.
+4. Jede Feldreferenz ist durch einen Eingabe-Alias qualifiziert. Eine Referenz auf einen
+   Alias, der nicht in der Abfrage ist, ist `E_BINDING` (Bearbeitungsprofil) oder
+   `E_REFERENCE` (eigenständiger Prüfer); ein Feld, das nicht im Schema oder in der
+   Ausgabeliste dieser Eingabe ist, ist `E_BINDING` (Bearbeitung) oder `E_FIELD`
+   (eigenständig).
 
 ### 5.3 Projektion
 
-1. Die Projektion eines Blatts MUSS `*` sein. Sie deklariert, dass das Blatt keine gespeicherte
-   Projektion hat; die Laufzeitspalten folgen §2.2. Jede explizite Ausgabeliste in einem Blatt
-   ist `E_UNREPRESENTABLE`.
-2. Die Projektion einer zusammengesetzten Abfrage MUSS eine nicht leere Ausgabeliste sein.
-   Jede Ausgabe ist `<input>.<field> AS <key>`:
-   - `<input>` ist ein Eingabealias im `FROM`;
-   - `<field>` ist ein Feld des Ausgabeschemas dieser Eingabe — ein Schemafeldname eines
-     Blatt-Kindes oder ein `outputKey` eines zusammengesetzten Kindes;
-   - `<key>` ist nicht leer und eindeutig über die Liste; ein Duplikat ist `E_DUPLICATE`.
-3. Die Ausgabereihenfolge ist die geschriebene Reihenfolge, und sie wird zum
-   `outputKey`/`outputIndex`-Paar an den entsprechenden `RptqQueryField`-Zeilen. Ein Feld, das
-   nur in einem Join oder Prädikat verwendet wird, ist keine Ausgabe; es bleibt in der Abfrage
-   als Nicht-Ausgabefeld.
-4. Eine zusammengesetzte Abfrage MUSS mindestens eine Ausgabe haben. Eine zusammengesetzte
-   Abfrage mit null Ausgaben hat in Kern 1 keine darstellbaren Ergebnisspalten; sie ist
-   `E_UNREPRESENTABLE`, keine leere Liste.
+1. Die Ausgabeliste eines Blatts muss jedes erfasste Schemafeld genau einmal enthalten. Ein
+   ausgelassenes Feld ist `E_UNREPRESENTABLE` und nennt die fehlenden Felder sortiert; ein
+   mehrfach ausgewähltes Feld ist `E_UNREPRESENTABLE`. Eine Aggregat-Ausgabe ist
+   `E_UNREPRESENTABLE`.
+2. Der Schlüssel einer Blattausgabe ist ihr expliziter `AS`-Name oder der Feldname; ein
+   doppelter Schlüssel ist `E_SYNTAX`. Aktuelles `save` und `emit` bewahren einen
+   Blattausgabe-Alias nicht: `save` gelingt und speichert das Schemafeld unter seinem
+   Feldnamen, und `emit` schreibt den Feldnamen. Verlassen Sie sich nicht auf einen
+   Blatt-`AS`-Alias mit Roundtrip (§6.4).
+3. Die Projektion einer zusammensetzenden Abfrage muss eine nicht-leere Ausgabeliste sein;
+   jede Ausgabe ist `<input>.<childOutputKey> AS <key>` (der explizite Schlüssel oder der
+   Kind-Ausgabeschlüssel). Eingabe-Alias und Kind-Ausgabeschlüssel müssen auflösen
+   (`E_BINDING`); ein doppelter Schlüssel ist `E_SYNTAX`; eine Aggregat-Ausgabe ist
+   `E_UNREPRESENTABLE`.
+4. Die Ausgabereihenfolge ist die geschriebene Reihenfolge und wird zu
+   `outputKey`/`outputIndex` auf den entsprechenden `RptqQueryField`-Zeilen. Ein Feld, das
+   nur in einem Join oder Prädikat genutzt wird, ist keine Ausgabe; es bleibt eine
+   Nicht-Ausgabe-Feldzeile.
+5. Kanonisches `emit` sortiert die Felder eines Blatts nach Schemafeldname, dann
+   Abfragefeld-Bezeichner. Es ordnet die Ausgaben einer zusammensetzenden Abfrage nach
+   `outputIndex`. Das von `save` erzeugte Layout ordnet die Datenfelder der Wurzel in der
+   geschriebenen Ausgabereihenfolge des Wurzelprogramms.
 
 ### 5.4 Joins
 
-1. Ein Join hat genau eine Gleichheit, `left = right`. Jede Seite ist ein Feld. Genau eine
-   Seite gehört zur neu eingeführten Eingabe; die andere gehört zur akkumulierten linken Seite.
-   Der Join wird von links nach rechts ausgewertet.
-2. Der Join-Typ ist einer von `INNER`, `LEFT`, `RIGHT`, `FULL`. `OUTER` wird als optionales
-   Wort nach `LEFT`, `RIGHT` oder `FULL` akzeptiert; `emit` lässt es weg. Ein Typ außerhalb
-   dieser Menge ist `E_SYNTAX` in einem Programm und `E_UNREPRESENTABLE` in einem Dokument.
-3. Der Join-Graph MUSS azyklisch sein. Eine Rückkante ist `E_CYCLE`, und die Diagnose
-   identifiziert ein Mitglied des Zyklus.
-4. Jede Eingabe ist durch die `FROM`/Join-Kette konstruktionsbedingt verbunden; die Grammatik
-   hat keinen Komma-Join, und ein Cross Join ist nicht in Kern 1.
+1. Ein Blatt im Bearbeitungsprofil hat keine Joins: Zwei Tabellen in einem Blatt zu
+   verknüpfen ist `E_UNREPRESENTABLE`. Eine zusammensetzende Abfrage muss einen Join pro
+   Eingabe nach der ersten haben (`joins.count + 1 == inputs.count`); sonst ist es
+   `E_UNREPRESENTABLE`.
+2. Ein Join hat genau eine Gleichheit, `left = right`; beide Seiten sind Felder, und beide
+   müssen zu Kind-Ausgabeschlüsseln auflösen. Die Join-Arten sind `INNER`, `LEFT`, `RIGHT`
+   und `FULL`; `OUTER` wird nach `LEFT`, `RIGHT` oder `FULL` akzeptiert und von `emit`
+   ausgelassen. Andere Join-Wörter sind `E_SYNTAX` in einem Programm.
+3. Ein Link im Dokument, der einen anderen gespeicherten Typ nutzt (`EQUI`, `NATURAL`,
+   `CROSS`), liegt außerhalb des beabsichtigten Profils; aktuelles `emit` senkt ihn auf
+   `INNER JOIN` ab. Der Graph muss azyklisch sein; Zyklen sind `E_SYNTAX` (Bearbeitung) oder
+   `E_CYCLE` (eigenständig).
+4. Jede Eingabe ist durch die `FROM`-/Join-Kette konstruktiv verbunden; die Grammatik hat
+   keinen Kommajoin und keinen Cross-Join. `apply` lehnt jede Änderung an Eingaben, Joins
+   oder Ausgabenbindungen einer zusammensetzenden Abfrage ab (`E_UNSUPPORTED`).
 
 ### 5.5 Prädikate
 
-1. Jedes Prädikat ist `field operator (field | literal)`. Ein Feldoperand wird wie ein
-   Projektionsfeld aufgelöst. Ein Literal ist ein String oder eine Zahl; seine gespeicherte
-   Form ist der dekodierte String.
-2. Ein Prädikat auf ein Feld einer Eingabe, die nicht im `FROM` ist, ist `E_REFERENCE`. Ein
-   Vergleich, dessen Operanden nicht getreu verglichen werden können, ist `E_TYPE`; Kern 1
-   definiert keine treiberübergreifenden Koerzitionen jenseits des eigenen Vergleichs des
-   Blatttreibers und der SQLite-Materialisierungsregeln der zusammengesetzten Abfrage.
-3. Prädikate werden in geschriebener Reihenfolge AND-verknüpft. Doppelte Prädikate sind kein
-   Fehler; sie sind redundant, nicht falsch.
-4. Ein Literal `NULL` ist nicht in Kern 1. Ein Vergleich mit SQL NULL hat kein darstellbares
-   Prädikat; verwenden Sie einen Feldvergleich oder lassen Sie den Filter weg.
+1. Jedes Prädikat ist `field operator (field | literal)`. Das linke Feld und ein rechtes
+   Feld lösen gegen Alias und Schemafeld (Blatt) oder Kind-Ausgabeschlüssel (zusammensetzend)
+   auf. Ein Literal ist ein String oder eine Zahl; seine gespeicherte Form ist der dekodierte
+   String. Ein String-Literal mit einem Backslash ist `E_UNREPRESENTABLE` im
+   Bearbeitungsprofil.
+2. Prädikate werden in geschriebener Reihenfolge AND-verknüpft, und doppelte Prädikate sind
+   redundant, keine Fehler. Es gibt kein `OR`, `IN`, `LIKE`, `BETWEEN`, keine Funktion,
+   Unterabfrage, kein `NOT`, `IS NULL` oder `NULL`-Literal.
+3. Ein Prädikat, dessen Operanden nicht treu verglichen werden können, ist `E_TYPE` in einer
+   zusammensetzenden Abfrage; ein Blattprädikat folgt dem Vergleich seines Treibers. `apply`
+   ersetzt alle Prädikate jeder bearbeiteten Abfrage und bindet sie an die vorhandenen
+   Feldzeilen. Die gespeicherte Reihenfolge ist die Programmreihenfolge.
+4. `ORDER BY` akzeptiert im Bearbeitungsprofil höchstens eine Sortierung; mehr ist
+   `E_UNREPRESENTABLE`. Sein Feld muss zu einem erfassten Feld (Blatt) oder
+   Kind-Ausgabeschlüssel (zusammensetzend) auflösen, sonst `E_BINDING`. `ASC` ist
+   Standard; `emit` schreibt immer `ASC` oder `DESC`.
+5. Aktuelles `emit` schreibt jedes Prädikat in Klammern; der MADQL-Parser akzeptiert keine
+   geklammerten Prädikate. `emit` schlägt daher mit `E_INTERNAL` (Exit 9) fehl und schreibt
+   keinen Text für ein Dokument mit einem Prädikat (§6.1).
 
 ### 5.6 Wurzel und Erreichbarkeit
 
-1. Genau ein `ROOT <query symbol>;` ist erforderlich. Das Symbol MUSS eine deklarierte Abfrage
-   benennen.
-2. In einer Komposition MUSS die Wurzel-ID der gespeicherten Wurzel-ID der Basis entsprechen;
-   eine andere Wurzel ist `E_ROOT`. In einem gewöhnlichen Bericht gibt es keine gespeicherte
-   `RptqDocument.rootQuery`: seine einzige Standardabfrage ist die Wurzel des Berichts für das
-   Programm. `emit` benennt diese Abfrage, und `apply` bewahrt den wurzellosen
-   Speicherzustand; eine Wurzelzeile in einem gewöhnlichen Bericht zu erzeugen ist `E_ROOT`,
-   kein Kompatibilitätsfix.
-3. Eine Abfrage, die nicht upstream der Wurzel ist, ist weiterhin legal: eine Komposition darf
-   einen Blattbericht enthalten, den die Wurzel nicht verbraucht, und dieser Bericht ist
-   unabhängig sichtbar (§2.6). Das Programm deklariert ihn wie jede andere Abfrage.
-4. Der Graph MUSS azyklisch sein. Eine Abfrage darf mehrere Verbraucher speisen. Ein Verbraucher
-   darf mehrere Eingaben verbrauchen.
+1. Genau ein `ROOT <query symbol>;` ist erforderlich, und das Symbol muss eine deklarierte
+   Abfrage benennen (`E_BINDING` im Bearbeitungsprofil; `E_ROOT` im eigenständigen Prüfer).
+2. Ein Ein-Abfrage-Programm muss ein Blatt sein (`QUERY ... ON ...`); eine einzelne
+   zusammensetzende Abfrage ist `E_UNREPRESENTABLE`. Ein Programm mit mehreren Abfragen muss
+   eine zusammensetzende Wurzel haben; eine Blattwurzel mit mehreren Abfragen ist
+   `E_UNREPRESENTABLE`.
+3. Eine Abfrage, die nicht vorgelagert zur Wurzel ist, ist zulässig und unabhängig ansehbar
+   (§2.6); `emit` deklariert sie, und `apply` kann sie wie jede andere Abfrage anvisieren
+   oder bewahren. Eine Abfrage kann mehrere Verbraucher speisen. Der Graph muss azyklisch
+   sein.
+4. In einem üblichen Ein-Abfrage-Bericht gibt es keine gespeicherte Wurzelzeile; `emit`
+   benennt die Standard-Blattabfrage als `ROOT main;` und `apply` bewahrt den
+   wurzellosen Zustand. In einer Komposition wird die gespeicherte Wurzel bewahrt; `apply`
+   ändert sie nicht. Das Anwenden eines Programms, das versucht, die Wurzelform zu ändern,
+   wird durch die Programmprüfungen oben abgelehnt.
 
 ### 5.7 Offline- und gebundene Prüfungen
 
-1. Grammatik, Symbolnamensräume, doppelte Deklarationen, Eindeutigkeit von Ausgabenamen,
-   Alias-Syntax und der Abhängigkeitsgraph sind ohne Dokument prüfbar (`check PROGRAM`).
-2. Berechnete-Alias-Abgleich, Quellenschema-Auflösung, Existenz von Quellen-/Abfrage-IDs,
-   Mitgliedschaft, Wurzelidentität, Blattdarstellbarkeit, Existenz von Ausgabefeldern und
-   Bewahrung von Layout-/Gruppen-/Elternbindungen brauchen die Basis (`check --against BASE`
-   und `apply`).
-3. Keiner der Modi verbindet sich mit einer Quelle. Physische Feldprüfungen verwenden das
-   erfasste Schema, nicht den laufenden Server. Ein `check PROGRAM` ohne Basis meldet
-   `documentChecks: "pending"`.
-4. `apply` führt dieselben Prüfungen aus wie das gebundene `check`; es gibt keinen separaten
-   „force“-Modus in Kern 1.
+| Kommando | Liest | Schreibt | Prüfungen und Verbindungen |
+| --- | --- | --- | --- |
+| `run` / `madql run` | Programm, Bindungen oder Dokument | Zeilen oder Datei | Grammatik, Symbole, Referenzen, Ausgaben, Live-Felder/-Typen, Zugangsdaten; verbindet |
+| `check` / `madql check` | Programm, optionale Bindungen/Dokument | nichts | Graphprüfungen; `--live` oder Snapshot ergänzt Dokument-/Katalogprüfungen; `--for-save` braucht `--bindings` plus `--live` oder `--snapshot` |
+| `plan` / `madql plan` | Programm, Bindungen oder Dokument | nichts | Ausführungsstufen und SQL; keine Zeilen; `--live` optional |
+| `madql save` | Programm, Bindungen, Snapshots oder Live-Metadaten | neues `.mad` | Parsen, Bindungen, erfasstes Schema, Diagnosen des Bearbeitungsprofils, erzeugtes Layout; Live-Erfassung verbindet für Passwortquellen |
+| `madql emit` | `.mad` | Text nach stdout oder `--out` | offline; Profil-/Form- und kanonische Selbstprüfung; keine Zugangsdaten |
+| `madql apply` | Programm, Basis-`.mad` | neues `.mad` | offline; vom Dokument geliefertes Schema, Diagnosen des Bearbeitungsprofils, Strukturprüfungen, optionales `--if-match`; keine Zugangsdaten oder Bindungen |
+
+`check --for-save` meldet `saveable` und `saveDiagnostics` und ergänzt `save-profile` in
+`checksPerformed`. Ohne `--bindings` oder `--against` meldet `check` `level: "graph"`; mit
+Bindungen, aber ohne Katalog meldet es `documentChecks: "pending"`. Der Snapshot-Modus ist
+offline und lehnt Auth-, `--live`- und TLS-Optionen ab; `--live` und `--snapshot` schließen
+sich gegenseitig aus. Snapshots müssen vollständig sein und ihr `logicalName` muss zu einer
+deklarierten Quelle passen; ein Ein-Quellen-Snapshot ohne `logicalName` erbt das einzige
+Quellensymbol des Programms. `apply` führt dieselben Profilprüfungen gegen das Dokument aus
+und hat keinen Force-Modus. `--param` und `--params` werden mit `E_UNSUPPORTED` abgelehnt.
 
 ---
 
-## 6. Serialisierung, Apply und Bewahrung (Bearbeitungsprofil, vorgeschlagen)
+## 6. Serialisierung, Apply und Bewahrung
 
-`emit` und `apply` sind die Operationen des vorgeschlagenen Bearbeitungsprofils, und kein
-Stage-1-Kommando implementiert sie. Der eigenständige Lauf verwendet sie nicht: sein Programm
-ist der Quelltext, und ihn auszuführen erzeugt ein Ergebnis, statt einen Bericht zu bearbeiten.
-Die Bewahrungsregeln unten sind es, die eine künftige Bearbeitungsimplementierung einhalten
-muss.
+`emit` und `apply` sind die Serialisierungsoperationen des Bearbeitungsprofils. Sie sind
+offline; keines verbindet zu einer Quelle. `save` ist die umgekehrte Operation: Es senkt ein
+geprüftes Programm in ein neues Dokument mit Quellen, Schema, Abfragegraph, Abschnitten und
+einem generierten Tabellenlayout ab.
 
-### 6.1 Kanonischer Text
+### 6.1 Kanonischer Text und Emit
 
-`emit BASE` schreibt ein UTF-8-Programm, zuerst `MADQL 1;`, ein abschließendes LF und kein
-BOM. Es schreibt:
+`madql emit DOC [--out PATH]` schreibt ein UTF-8-Programm mit `MADQL 1;` zuerst, einem
+abschließenden LF und ohne BOM. `--out PATH` schreibt die Datei atomar und ersetzt einen
+vorhandenen Pfad; ohne `--out` oder mit `--out -` wird nach stdout geschrieben; `--json`
+verlangt `--out PATH` und meldet `path` und `bytes` (sonst Nutzung `E_USAGE`). `emit` liest
+nur das Dokument und aktualisiert nie oder schreibt keinen Cache.
 
-1. Quellendeklarationen in aufsteigender Quellen-ID;
-2. Abfragedefinitionen in aufsteigender Abfrage-ID;
-3. `ROOT q<id>;`.
+Kanonische Regeln:
 
-Formatierungsregeln:
+1. Quellendeklarationen kommen zuerst, dedupliziert nach Quellensymbol, in Erstnutzungsfolge
+   unter abhängigkeitsgeordneten Abfragen; dann eine Leerzeile, falls Quellen vorhanden sind.
+2. Abfragedefinitionen folgen in Abhängigkeitsfolge (vorgelagerte Abfragen vor Verbrauchern);
+   die Wurzel wird zuletzt durch `ROOT <symbol>;` benannt.
+3. Schlüsselwörter sind Großbuchstaben; zwei Leerzeichen Einrückung für `SELECT` und `FROM`;
+   eine Deklaration pro Abfrage, getrennt durch eine Leerzeile; keine Tabulatoren; keine
+   Kommentare.
+4. Symbole und Bezeichner sind bar, wenn sie auf `[A-Za-z_][A-Za-z_0-9]*` passen und keine
+   Schlüsselwörter sind; sonst sind sie doppelt zitiert mit verdoppelten Anführungszeichen.
+5. Ein Blatt ist `QUERY <symbol> ON <source> AS` mit `SELECT <fields>` in kanonischer
+   Feldreihenfolge und `FROM <table> AS <alias>`; das `AS <alias>` wird immer emittiert.
+   Eine zusammensetzende Abfrage ist `QUERY <symbol> AS` mit Ausgaben nach `outputIndex`
+   geordnet, `FROM <child> AS <alias>` und jedem Join `INNER|LEFT|RIGHT|FULL JOIN <child>
+   AS <alias> ON <left> = <right>`; `OUTER` wird ausgelassen.
+6. Ein Prädikat wird als `(<left> <op> <right>)` geschrieben, verbunden durch `AND` in
+   gespeicherter Reihenfolge; ein numerisch wirkender gespeicherter Wert steht ohne
+   Anführungszeichen, jeder andere Wert ist einfach zitiert mit verdoppelten
+   Anführungszeichen. Aktuelles `emit` schlägt dann seine eigene Parseprüfung für jedes
+   Dokument mit einem Prädikat fehl (§6.4).
+7. Eine einzelne Sortierung wird als `ORDER BY <alias>.<key> ASC|DESC` geschrieben; keine
+   Sortierung wird geschrieben, wenn keine gespeichert ist.
+8. `emit` ignoriert Layout-Abschnitte, Elemente, Gruppen, Quellen-Endpunkte, Zugangsdaten,
+   `sqlSourceText` und andere Metadaten: Es schreibt nur den Graphen.
 
-- Schlüsselwörter in Großbuchstaben; ein ASCII-Leerzeichen zwischen Tokens; ein Komma gefolgt
-  von einem Leerzeichen; kein Padding um `.`; keine Tabulatoren; eine Deklaration pro Zeile.
-- Kanonische Symbole sind `s<sourceID>` und `q<queryID>`, immer bar.
-- Ein Tabellen-, Feld- oder Ausgabenname ist bar, wenn er auf `[A-Za-z_][A-Za-z_0-9]*` passt
-  und kein Schlüsselwort ist; andernfalls ist er doppelt zitiert mit verdoppelten
-  Anführungszeichen.
-- Ein Prädikatwert ist immer ein einfach zitierter String, selbst wenn er numerisch aussieht.
-  Dies ist die speicherbare Form; ein Programm darf eine Zahl schreiben, und `apply` speichert
-  ihren Dezimaltext.
-- Ein Blatt ist `SELECT * FROM <table> [AS <computed alias>] ...`; das `AS` wird weggelassen,
-  wenn der Alias dem Tabellennamen entspricht.
-- Eine zusammengesetzte Eingabe ist `FROM q<childID>`; ein Feld ist `q<childID>.<name>`.
-- Ein Join ist `LEFT JOIN <input> ON <left> = <right>`. `INNER` wird für einen Inner Join
-  geschrieben; `OUTER` wird weggelassen.
-- Eine `WHERE`-Klausel ist `WHERE <predicate> AND <predicate> ...` in gespeicherter Reihenfolge.
-- Kommentare werden bei der Eingabe ignoriert und nie ausgegeben.
-- `emit` scheitert mit `E_UNREPRESENTABLE` und schreibt keinen Teiltext, wenn eine Abfrage
-  nicht dargestellt werden kann.
+`emit` schlägt mit `E_UNREPRESENTABLE` fehl und schreibt keinen Teiltext, wenn das Dokument
+keine Abfrage hat, ein Blatt nicht genau eine Tabelle hat oder Links hat, eine
+zusammensetzende Abfrage keine Eingabe oder keine Ausgaben hat oder der Join-Graph nicht auf
+einen Join-Baum reduziert werden kann. Es schlägt mit `E_INTERNAL` fehl, wenn der erzeugte
+Text nicht parst; der bekannte Fall ist das geklammerte Prädikat oben. Das erneute Emittieren
+eines unveränderten Dokuments ist deterministisch; das erneute Anwenden eines unveränderten
+emittierten Blattprogramms ist ein No-op.
 
-Emission gefolgt von `apply` MUSS die Abfrage-IDs, Tabellenaliase und Drop-Indizes,
-Verknüpfungstypen und Feldpaare, Prädikate und ihre gespeicherten Werte, Ausgabeschlüssel und
--reihenfolge, die Wurzel-ID und jede Abfrage, die nicht upstream der Wurzel ist, reproduzieren.
-Ein erfolgreich angewendetes Programm erneut zu emittieren MUSS byte-identisch sein.
+### 6.2 Apply
 
-### 6.2 Apply ist eine gestagte Dokumentbearbeitung
+`madql apply PROGRAM --against DOC --out NEW [--if-match SHA256]`:
 
-`apply PROGRAM --against BASE --out NEW`:
+1. Parst das Programm, öffnet `DOC` offline, leitet Quellenbeschreibungen und erfasste
+   Schemata aus dem Dokument ab (keine `--bindings`, Zugangsdaten oder Quellenverbindung)
+   und führt die Prüfungen des Bearbeitungsprofils aus.
+2. Lehnt `--out` gleich `--against` ab (Nutzung), ein vorhandenes `NEW` (`E_CONFLICT`) und
+   einen nicht passenden `--if-match`-SHA-256 der Eingabebytes (`E_CONFLICT`). Die Eingabe
+   wird nie an Ort und Stelle verändert.
+3. Gleicht jede Programmabfrage über den gespeicherten Namen mit einer vorhandenen Abfrage
+   ab (einzelnes unbenanntes Blatt positionsbasiert); eine nicht zugeordnete Abfrage ist
+   `E_BINDING`.
+4. Prüft strukturelle Identität vor dem Schreiben: Eingabezahl, Joins, Tabellenname, Alias,
+   Feldmenge und Ausgabeschlüssel eines Blatts müssen dem gespeicherten Blatt entsprechen,
+   sonst `E_UNSUPPORTED`; Eingaben, Joins und Ausgabenbindungen einer zusammensetzenden
+   Abfrage müssen entsprechen, sonst `E_UNSUPPORTED`.
+5. Löscht und erstellt die Prädikate und die eine Sortierung jeder anvisierten Abfrage neu,
+   gebunden an die vorhandenen `RptqQueryField`-Zeilen. Es löscht oder erstellt keine
+   Abfragen, Tabellen, Felder, Links, Abschnitte, Gruppen oder Quellen neu.
+6. Schreibt ein gestagtes temporäres Dokument neben `NEW`, liest es zurück und veröffentlicht
+   es mit einer atomaren Umbenennung ohne Überschreiben. Bei jedem Fehler bleibt `NEW`
+   unangetastet und `DOC` unverändert. Das Kommando aktualisiert nicht; die neue Datei hat
+   keinen Cache (ein späteres `result` endet mit 4 und `E_NO_RESULT` bis `mad refresh`).
+7. Mit `--json` enthält der Erfolgsbody `path`, `bytes` und `queries` (die Abfragezahl des
+   Programms); er meldet keinen Diff und keine Herkunftsentscheidung.
 
-1. Parst und prüft das Programm und prüft es dann gegen `BASE` (§5.7).
-2. Kopiert `BASE` in ein Staging-Verzeichnis auf dem Dateisystem des Ziels.
-3. Wendet die Graphbearbeitung auf den gestagten Speicher an, mit denselben Fabriken, die der
-   Abfragedesigner und `serve` verwenden (`newQueryTableForSchemaTable:`,
-   `newQueryLinksWithLeftField:`, `newQueryPredicateFactory…`, die Gruppen- und
-   Ausgabehelfer). Es verwendet nicht die Löschen-und-Neu-Erzeugen-Ersetzung des
-   SQL-Eingabe-Compilers.
-4. Speichert, öffnet das gestagte Dokument erneut und prüft die IDs, Kanten, Ausgaben und
-   überlebenden Bindungen.
-5. Veröffentlicht `NEW` mit einer atomaren Umbenennung ohne Ersetzen; bei jedem Fehler bleibt
-   `NEW` unberührt.
+Aktuelle Apply-Grenzen (verifiziertes Verhalten):
 
-Der Kommandovertrag, das Staging und die Exit-Codes stehen in [`cli-spec.md`](cli-spec.html)
-§5.4. `apply` aktualisiert nicht. Ein neuer Pfad hat keinen Cache und keine
-Zugangsdatenbindung.
+- Ein Blattausgabe-Alias ist ein struktureller Konflikt: Ausgabeschlüssel zu ändern oder
+  hinzuzufügen ist `E_UNSUPPORTED`.
+- Bei einer zusammensetzenden Abfrage enthält der gespeicherte Ausgabenvergleich jede
+  Kind-Feldzeile, einschließlich Nicht-Ausgabe-Feldern. Das unveränderte Anwenden einer
+  emittierten Komposition, deren zusammensetzende Abfrage eine Kind-Ausgabe auslässt,
+  schlägt mit `E_UNSUPPORTED` fehl. Wenn jede Kind-Ausgabe mit ihrem gespeicherten Schlüssel
+  vorhanden ist (Umbenennen über die volle Ausgabenmenge funktioniert nur, wenn alle Felder
+  Ausgaben bleiben und Schlüssel eindeutig sind), gelingt unverändertes Apply.
+- Das Anwenden eines Programms, das nur einige Abfragen einer Komposition benennt, gelingt
+  für diese Abfragen und lässt die anderen unverändert.
 
 ### 6.3 Bewahrung
 
-Apply MUSS bewahren, byte-für-byte, wo das Format es erlaubt:
+`apply` bewahrt, und der gestagte Schreibvorgang aktualisiert nie teilweise:
 
-- die Layoutabschnitte, Zeilen, Elemente, Typografie, Geometrie und Feldbindungen jeder Abfrage;
-- jede `RptqQueryGroup` und ihre Gruppenkopf-/Fußzeilenabschnitte;
-- die `RptqDatabase`- und `RptqDatabaseCredentals`-Zeilen, Endpunkte, Treiber-ID und den
-  Benutzernamenhinweis jeder Quelle;
-- die Dokumentzeile, Papiergröße, Metadaten-Plist, Miniaturansicht und den Datensatz der
-  erforderlichen Fähigkeiten;
-- das `sqlSourceText` jeder Abfrage, wenn das Programm den Graphen dieser Abfrage nicht ändert;
-- jede Abfrage, die nicht upstream der Wurzel ist.
+- jeden Layout-Abschnitt, jede Zeile, jedes Element, Typografie, Geometrie und Feldbindungen
+  jeder Abfrage (`referencesQueryField`-Identitäten überleben);
+- jede `RptqQueryGroup` und ihre Gruppenkopf-/Fußabschnitte;
+- jede `RptqDatabase`- und `RptqDatabaseCredentals`-Zeile jeder Quelle, Endpunkte,
+  Treiber-ID und Benutzername-Hinweis; Zugangsdaten werden nie in Programm- oder Ausgabetext
+  kopiert;
+- die Dokumentzeile, Papiergröße, Metadaten-Plist, Vorschaubild und
+  erforderlichen-Fähigkeiten-Aufzeichnung;
+- jede nicht vom Programm anvisierte Abfrage und IDs, Tabellenaliase, Drop-Indizes, Links,
+  Feldzeilen, Ausgabeschlüssel und Ausgabereihenfolge jeder Abfrage;
+- den `sqlSourceText` jeder Abfrage; anders als die früher vorgeschlagene Richtlinie löscht
+  oder markiert `apply` ihn nicht als veraltet und meldet keine Herkunftsänderung.
 
-Feldidentität ist `(query, query table, schema field)`. Eine Bearbeitung, die eine Tabelle und
-ein Feld behält, behält die `RptqQueryField`-Zeile, sodass `referencesQueryField` eines
-Layoutelements gültig bleibt. Eine zusammengesetzte Ausgabe, die ihren Schlüssel und ihr Feld
-behält, behält ihre Ausgabezeile; eine umbenannte Ausgabe ändert den Schlüssel an derselben
-Feldzeile, und ein Elternteil, der das geteilte Schemafeld auflöst, folgt dem neuen Schlüssel.
-Die Ausgabe selbst zu entfernen ist anders: ein Verbraucher, der diese Spalte brauchte, hat sie
-nicht mehr.
+Feldidentität ist `(Abfrage, Abfragetabelle, Schemafeld)`. Da `apply` strukturelle
+Änderungen an Tabellen, Feldern, Links und Ausgabenbindungen ablehnt, kann es eine
+Feldreferenz eines Layout-Elements oder ein Gruppenfeld durch eine Programmbearbeitung nicht
+verwaist lassen; Prädikate und Sortierungen werden von Layout nicht referenziert. Ein
+Layout-Element, das ein Feld anzeigt, überlebt mit derselben ID und Bindung eine angewendete
+Prädikat- oder Sortierbearbeitung. Ein No-op-`apply` eines darstellbaren Blattdokuments
+bewahrt Layout-Element-IDs, und `diff --scope all --exit-code` meldet `identical`.
 
-Apply MUSS die ganze Bearbeitung mit `E_BINDING` verweigern, wenn sie eine beibehaltene
-Referenz verwaisen würde:
+### 6.4 Ablehnungen und nicht darstellbare Formen
 
-- das `referencesQueryField` eines Layoutelements, dessen Tabelle oder Feld entfernt würde;
-- das Feld einer Gruppe oder ihre Abschnitte;
-- die Referenz eines zusammengesetzten Elternteils auf ein Kindfeld, das nicht mehr eine
-  Ausgabe wäre;
-- eine Ausgabe, die ein Layoutelement am selben Knoten anzeigt, wenn die Ausgabe entfernt wird.
+| Bedingung | Code | Oberfläche und Verhalten |
+| --- | --- | --- |
+| Blatt liest nicht genau eine Tabelle oder hat einen Join | `E_UNREPRESENTABLE` | `save`/`check --for-save`/`apply`-Validierung; `emit` lehnt ebenfalls ab |
+| Blatt lässt ein erfasstes Feld aus oder wiederholt es | `E_UNREPRESENTABLE` | Fehlende Felder sortiert aufgeführt; keine Ausgabe geschrieben |
+| Abfrage hat eine Aggregat-Ausgabe | `E_UNREPRESENTABLE` | Layout-Aggregat-Elemente verwenden |
+| Abfrage hat `GROUP BY` | `E_UNREPRESENTABLE` | Layout-Gruppenbänder verwenden |
+| Abfrage hat mehr als eine Sortierung | `E_UNREPRESENTABLE` | Gespeicherte Abfrage hat eine Sortierung; keine Ausgabe geschrieben |
+| Doppelter Ausgabeschlüssel | `E_SYNTAX` | Diagnose des Bearbeitungsprofils; Exit 6 |
+| `SELECT *` | `E_UNSUPPORTED` | Parser-Ablehnung; Exit 6 |
+| String-Literal mit `\` | `E_UNREPRESENTABLE` | Portabler Prädikatwert kann es nicht sicher speichern |
+| Wiederholter zusammensetzender Eingabe-Alias | `E_UNREPRESENTABLE` | Eine Eingabetabellenzeile pro Alias |
+| Zusammensetzende Joins != Eingaben - 1 | `E_UNREPRESENTABLE` | Eine Gleichheit pro verknüpfter Eingabe |
+| Blattwurzel mit mehreren Abfragen; eine zusammensetzende Abfrage | `E_UNREPRESENTABLE` | Wurzelformregel (§5.6) |
+| Unbekannte Quelle, Tabelle, Feld, Abfrage, Eingabe, Prädikat oder Ordnungsfeld | `E_BINDING` | Bearbeitungsvalidierung; eigenständiger Prüfer nutzt `E_SOURCE`/`E_FIELD`/`E_REFERENCE`/`E_ROOT` |
+| Doppeltes Abfragesymbol oder Graphzyklus | `E_SYNTAX` | Bearbeitungsprofil; eigenständig nutzt `E_DUPLICATE`/`E_CYCLE` |
+| Strukturelle Apply-Änderung | `E_UNSUPPORTED` | Eingaben, Joins, Tabelle, Alias, Felder, Ausgabenbindungen; keine Ausgabe |
+| Nicht zugeordnete Apply-Abfrage | `E_BINDING` | Keine Abfrageerstellung oder -entfernung |
+| Emit-Dokument ohne Abfrage, Mehr-Tabellen-Blatt, ohne Eingabe/Ausgabe oder nicht verknüpfbarem Baum | `E_UNREPRESENTABLE` | Kein Teiltext |
+| Emit-Selbstparsefehler bei geklammertem Prädikat | `E_INTERNAL` | Exit 9; kein Teiltext |
+| Fehlender Snapshot, unvollständiger Snapshot oder Endpunktabweichung | `E_SNAPSHOT` | `save`/`check --for-save`-Snapshot-Validierung |
+| Snapshot-Logikname nicht deklariert | `E_BINDING` | Snapshot-Validierung |
+| Vorhandenes Ziel oder veraltetes `--if-match` | `E_CONFLICT` | Exit 7; Eingabe und Ziel unangetastet |
 
-Nichts wird teilweise geschrieben: die Basis und das Ziel bleiben unverändert.
+Weitere aktuelle Implementierungsgrenzen:
 
-`sqlSourceText` ist Herkunft, nicht Semantik. Eine SQL-Eingabe-Abfrage emittiert aus ihrem
-kompilierten Graphen; der eingegebene Text ist nicht Teil des Programms. Kern 1 SOLLTE
-`sqlSourceText` bei einer Abfrage löschen, deren Graphen das Programm ändert, und MUSS es bei
-einer Abfrage bewahren, die das Programm nicht ändert; das Apply-Ergebnis MUSS berichten, was
-geschah. Entscheidung 5 in §8 hält die Alternative fest (den veralteten Text belassen und als
-veraltet markieren) und die Empfehlung.
+- Ein Blattausgabe-`AS`-Alias wird von `check --for-save` und `save` akzeptiert (die Prüfung
+  meldet `saveable: true`), aber von `save` nicht gespeichert, emittiert oder bewahrt: Das
+  gespeicherte Blatt nutzt Schema-Feldnamen. `apply` sieht dann eine andere
+  Ausgabeschlüsselmenge und lehnt es mit `E_UNSUPPORTED` ab.
+- Ein Dokument mit gespeichertem Link-Typ `EQUI`, `NATURAL` oder `CROSS` liegt außerhalb des
+  beabsichtigten Profils; aktuelles `emit` emittiert stillschweigend `INNER JOIN` dafür.
+- Gespeicherte Abfragesortierung wird bewahrt und emittiert; die sichtbare Zeilenreihenfolge
+  des Dokument-Refresh-Pfads ist durch diese Spezifikation nicht garantiert.
+- Nativer SQL-Eingabetext (`sqlSourceText`) und Layoutzustand sind nicht nicht darstellbar:
+  `emit` liest den kompilierten Abfragegraphen und ignoriert Layout; `apply` bewahrt beides.
+  Berichtsabhängige Blattprojektion wird im Programm nicht ausgedrückt.
 
-### 6.4 Was nicht darstellbar ist
+### 6.5 Ausgearbeitete Save -> Emit -> Apply- und Ablehnungsbeispiele
 
-Ein Dokumentzustand, den Kern 1 nicht reproduzieren kann, ist `E_UNREPRESENTABLE` bei `emit`.
-Er DARF nicht still verworfen oder angenähert werden:
+Erstellen Sie ein Offline-SQLite-Fixture und das passende Programm:
 
-- eine Abfrage mit sowohl einer Quelldatenbank als auch einer Upstream-Eingabe oder mit keinem
-  von beidem;
-- eine Abfrage, deren Join-Typ `EQUI`, `NATURAL` oder `CROSS` ist;
-- eine Abfrage mit einer Feldreferenz, die nicht genau zu einem Schemafeld auflöst;
-- eine zusammengesetzte Abfrage mit einem doppelten oder leeren `outputKey` oder einer nicht
-  zusammenhängenden Ausgabereihenfolge, die nicht rekonstruiert werden kann;
-- eine Abfrage, deren `override` oder `overrideText` von einem künftigen Compiler gelesen wird
-  (heute nicht; heute wird es als Metadaten bewahrt);
-- ein Dokument, dessen Speicherrevision neuer ist als die Engine lesen kann, was früher als
-  Container-/Dokumentfehler scheitert.
+```
+python3 -I - <<'PY'
+import sqlite3, json
+db = sqlite3.connect('sales.sqlite3')
+db.executescript("CREATE TABLE sales(id INTEGER PRIMARY KEY, region TEXT, amount NUMERIC(12,2));"
+                 "INSERT INTO sales VALUES (1,'North',40.00),(2,'South',60.00),(3,'North',20.00);")
+db.commit(); db.close()
+json.dump({"sales": {"driver": "sqlite3", "file": "sales.sqlite3"}}, open('sources.json', 'w'))
+PY
+cat > sales.madql <<'EOF'
+MADQL 1;
+SOURCE sales;
+QUERY sales ON sales AS
+  SELECT s.id, s.region, s.amount FROM sales AS s ORDER BY s.id ASC;
+ROOT sales;
+EOF
+```
 
-Nativer SQL-Eingabetext und berichtsabhängige Projektion sind **nicht** nicht darstellbar. Sie
-sind Herkunft bzw. Layout; der kompilierte Graph ist es, was MADQL liest, und das Layout wird
-bewahrt. Dies korrigiert L08 des ursprünglichen Entwurfs und seine „native SQL entry“-Regel.
+Erfassen Sie das Schema und führen Sie den vollständigen Save -> Emit -> Apply-Ablauf aus:
 
-### 6.5 Ausgearbeitete Bearbeitungen gegen ein zusammengesetztes Dokument
+```sh
+mad sources capture --bindings sources.json --source sales --out sales.schema.json --json
+mad check sales.madql --bindings sources.json --snapshot sales.schema.json --for-save --json
+mad madql save sales.madql --bindings sources.json --snapshot sales.schema.json --out sales.mad --json
+mad madql emit sales.mad --out emitted.madql
+mad madql apply emitted.madql --against sales.mad --out applied.mad --json
+```
 
-Nehmen Sie das Beispiel aus §3.1: die Blätter `q21` und `q22`, die zusammengesetzte Wurzel
-`q23` und ein Layout an jedem Knoten. `emit` schreibt den Graphen, nicht das Layout.
+Erwartetes Verhalten: `sources capture` endet mit 0 und `complete: true`; `check --for-save`
+endet mit 0, `saveable: true` und leerem `saveDiagnostics`; `save` endet mit 0, `layout: true`,
+`liveValidation: "pending"` und `outputs: ["amount", "id", "region"]` (sortierte
+Schema-Feldnamen; die Datenfelder des erzeugten Layouts bleiben in Programmreihenfolge `id`,
+`region`, `amount`); `emitted.madql` enthält:
 
-**Den emittierten Text unverändert anwenden.** Es ist ein No-op: dieselben Abfrage-IDs,
-Tabellen, Verknüpfungen, Prädikate, Ausgabeschlüssel und -reihenfolge und dieselbe Wurzel;
-Layouts, Gruppen, Quellen, Endpunkte, Zugangsdaten, Papier und Metadaten sind unberührt;
-`sqlSourceText` bleibt erhalten, weil sich kein Graph geändert hat. Es läuft keine
-Aktualisierung, also wird kein Cache veröffentlicht.
+```
+MADQL 1;
+SOURCE sales;
 
-**Ein Prädikat bearbeiten.** Ändern Sie das `WHERE Customer.City = 'London'` von `q21` zu
-`'Paris'`. Die Abfrage wird durch die ID 21 identifiziert; der Prädikatoperand durch seinen
-Eingabealias und sein Feld. Prädikate und Verknüpfungen werden für die bearbeitete Abfrage
-vollständig ersetzt; Tabellen, Felder, Ausgabeschlüssel und -reihenfolge, Layoutbindungen,
-Gruppen und Quellen überleben. `sqlSourceText` für `q21` wird gelöscht, weil sich sein Graph
-geändert hat, und das Apply-Ergebnis berichtet es. Der Cache bleibt die vorherige Generation
-bis zu einer Aktualisierung; ein an einen neuen Pfad geschriebenes Dokument hat keinen Cache.
+QUERY main ON sales AS
+  SELECT s.amount, s.id, s.region
+  FROM sales AS s
+  ORDER BY s.id ASC;
 
-**Eine nachgelagert verwendete Ausgabe entfernen oder umbenennen.** Eine Kindausgabe zu
-entfernen, die ein zusammengesetztes Elternteil verbraucht — zum Beispiel den Kundenschlüssel,
-auf den `q23` verknüpft —, während das Elternteil darauf verweist, ist `E_BINDING`; nichts
-wird geschrieben. Sie umzubenennen behält die Feldzeile und jede Layoutbindung, ändert aber
-den öffentlichen Schlüssel; ein Elternteil, der weiterhin auf den alten Schlüssel verweist,
-ist `E_BINDING`, es sei denn, dasselbe Programm aktualisiert das Elternteil. Eine Ausgabe zu
-entfernen, die niemand verwendet, ist erlaubt; das Feld kann privat bleiben, das öffentliche
-Schema schrumpft, und ein externer Verbraucher, der die alte Spalte las, bricht auf eine Weise,
-die MAD nicht sehen kann. Deshalb ist das Entfernen explizit und das Apply-Ergebnis benennt
-die Änderung am öffentlichen Schema.
+ROOT main;
+```
 
-**Mehrdeutigkeitsregeln.** Eine Abfrage wird durch `RptqQuery.identifier` identifiziert, nie
-durch den Anzeigenamen. Ein Feld wird durch seine Abfragetabelle (Alias und Drop-Index) und
-sein Schemafeld identifiziert; ein Name, der zu zwei Kopien auflöst, ist `E_REFERENCE`, und
-ein doppelter Ausgabeschlüssel ist `E_DUPLICATE`. Prädikate und Verknüpfungen werden pro
-bearbeiteter Abfrage vollständig ersetzt, sodass doppelte `(left, operator, value)`-Tripel
-nicht miteinander verwechselt werden können; keines davon wird von einem Layout referenziert.
-Ein geänderter Ausgabeschlüssel am selben Feld ist eine Umbenennung; ein geändertes Feld mit
-demselben Schlüssel ist eine Ersetzung; wenn eine nachgelagerte Referenz nicht klassifiziert
-werden kann, ist die Bearbeitung `E_BINDING`.
+Das unveränderte Anwenden dieses Texts endet mit 0; `diff sales.mad applied.mad --scope all
+--exit-code` gibt `identical` aus, Layout-Abschnitts- und Element-IDs sind unverändert, und
+`mad result applied.mad` endet mit 4 und `E_NO_RESULT` bis zu einem Refresh.
 
-Das Entfernen einer Tabelle entfernt auch ihre Links und Prädikate; wenn ein beibehaltenes Layout, eine Gruppe, eine Elternausgabe oder ein Elternlink eines ihrer Felder referenziert, ist die Bearbeitung `E_BINDING`. Eine Verknüpfung ist keine benannte Referenz für sich, daher kann ein konsistentes Programm sie ersetzen; sie wird nie allein durch den Namen bewahrt.
+Wenden Sie nun eine Prädikatbearbeitung an. Ein geändertes Programm (gleiche Felder) ist:
 
-**Was die Sprache nicht ausdrücken kann und bewahren muss.** Layoutgeometrie, Inhalt,
-Typografie, Abschnittszeilen, Gruppenabschnitte, Verbindungsfelder, Zugangsdaten, Papier und
-Dokumentmetadaten stehen nicht im Programm. Apply bewahrt sie. Einen Quellenendpunkt oder ein
-Zugangsdatum zu ändern ist eine CLI-/Laufzeitoperation, keine MADQL-Bearbeitung; eine
-Quellen-ID im Programm zu ändern ist eine `E_REFERENCE`.
+```
+MADQL 1;
+SOURCE sales;
 
-**Bearbeiten ist nicht Rekonstruieren.** Kern 1 bearbeitet ein vorhandenes `.mad`. Das
-Programm verlässt sich auf die Abfrage-IDs, erfassten Schemata, Quellen, Layouts, Gruppen und
-Metadaten der Basis. Ein Dokument allein aus MADQL-Text zu rekonstruieren bräuchte außerdem
-Dokumenterstellung, Quellendefinitionen und Zugangsdaten, Schemaerfassung, Erstellung von
-Abfrage/Layout/Gruppe/Abschnitt, ID-Zuweisung und Layout-Austausch. MADQL liefert das nicht;
-die Erstellungs-, Zugangsdaten- und Layout-Oberflächen der CLI tun es. Diese Lücke ist die
-Antwort auf „was mehr bräuchte MAD, bevor man aus einem leeren Verzeichnis verfassen kann“.
+QUERY main ON sales AS
+  SELECT s.amount, s.id, s.region
+  FROM sales AS s
+  WHERE s.region = 'North'
+  ORDER BY s.amount DESC;
+
+ROOT main;
+```
+
+`mad madql apply filtered.madql --against sales.mad --out filtered.mad --json` endet mit 0;
+Layout-IDs bleiben bewahrt; `mad refresh filtered.mad --json` veröffentlicht zwei Zeilen, und
+`mad result filtered.mad --json` liefert Spalten `"sales0"."amount"`, `"sales0"."id"`,
+`"sales0"."region"` mit Zeilen `["40.00", 1, "North"]` und `["20.00", 3, "North"]`.
+`mad madql emit filtered.mad --out filtered.madql` wird derzeit abgelehnt: Exit 9 mit
+`E_INTERNAL`, Meldung `The emitted program does not parse: Expected a name.`, und keine
+Ausgabedatei (die Prädikat-Klammer-Grenze aus §6.1).
+
+Ein verifiziertes nicht darstellbares Programm (fehlendes erfasstes Feld `region`) ist:
+
+```
+MADQL 1;
+SOURCE sales;
+QUERY sales ON sales AS
+  SELECT s.id, s.amount FROM sales AS s;
+ROOT sales;
+```
+
+Für dieses Programm in einer Datei `bad.madql` enden `check --for-save` und `madql save`
+beide mit 6, bei `check` mit `saveable: false`, `code: "E_UNREPRESENTABLE"`, Meldung
+`The query 'sales' does not select every field of 'sales'; missing: region. A
+stored leaf projects all fields, so a layout element can bind to any of them.`,
+und `saveDiagnostics` mit `query: "sales"`, `field: "region"` und Span-Bytes 29–34;
+`bad.mad` wird nicht erstellt.
+
+Eine verifizierte Ablehnung einer strukturellen Bearbeitung nutzt einen geänderten
+Ausgabeschlüssel:
+
+```
+MADQL 1;
+SOURCE sales;
+
+QUERY main ON sales AS
+  SELECT s.id AS ident, s.region, s.amount
+  FROM sales AS s
+  ORDER BY s.id ASC;
+
+ROOT main;
+```
+
+`mad madql apply changed.madql --against sales.mad --out changed.mad --json` endet mit 6,
+`E_UNSUPPORTED`, Meldung `Apply cannot change the leaf 'main' fields or output keys; save a
+new report instead.`, und schreibt kein `changed.mad`. Eine Änderung von Tabelle oder Alias
+eines Blatts, von Eingabe/Join/Ausgabenbindung einer Komposition und von Join-Typ einer
+Komposition schlagen alle auf dieselbe `E_UNSUPPORTED`-Weise fehl; ein nicht passendes
+`--if-match` endet mit 7 und `E_CONFLICT` und schreibt keine Ausgabe.
+
+Bearbeiten ist kein Rekonstruieren. `save` erstellt ein neues Dokument aus einem geprüften
+Programm, Bindungen und erfasstem Schema mit speichervergebenen IDs und generiertem
+Tabellenlayout. `apply` bearbeitet Prädikate und Sortierung eines vorhandenen Dokuments, ohne
+Abfrageidentitäten, Layout, Gruppen, Quellen oder Metadaten zu ändern. Das Ändern eines
+Quellen-Endpunkts oder Zugangsdatums ist eine CLI-/Laufzeitoperation, keine MADQL-Bearbeitung;
+das Layout eines vorhandenen Dokuments zu rekonstruieren oder sein Schema zu ändern ist keine
+Programmoperation.
 
 ---
 
 ## 7. Abnahmekorpus
 
-Die Fälle L und C sind vorgeschlagene Tests des Bearbeitungsprofils für vorhandene Dokumente.
-`L01`–`L12` überarbeiten den ursprünglichen Korpus; `L13`–`L23` fügen die Fälle hinzu, die die
-Durchsicht als fehlend erkannte. Die Fälle T sind eigenständige Anforderungen: T01 wird von
-den Stage-1-Prozesstests implementiert, und die Bearbeitungsfälle werden von keinem
-ausgelieferten Kommando implementiert.
+Die Zeilen zur implementierten Abdeckung unten werden von den genannten eingecheckten Tests
+oder dem gebauten `mad`-Binär ausgeführt; die künftigen Zeilen sind Gestaltungsziele, keine
+aktuellen Lücken.
 
-**Grundlage.** Die L-Zeilen sind vorgeschlagene Abnahmetests; L12, L16–L18 und L21–L22
-prüfen außerdem Verhalten, das bestehende Tests festnageln. Die C-Zeilen sagen ausdrücklich,
-ob das erwartete Verhalten aktuell oder vorgeschlagen ist. Vorhandene Belege:
-
-| Bestehender Test | Was er festnagelt |
-| --- | --- |
-| `MADQuerySelectExpressionTests.m` | Elemente, Aggregate, Barcodes, Verknüpfungen und Gruppen machen Felder aktiv; ein nicht referenziertes Feld nicht |
-| `MADQueryFullTests.m` | Aktiv- versus Alle-Felder-SQL; erzeugte Alias-Reihenfolge; der Vertrag zur leeren aktiven Abfrage (Code 5774) |
-| `RptqStoreContextTests.m` | `outputKey`/`outputIndex` und Neubindung durch eine verschachtelte Komposition |
-| `MADReportExporterTests.m` | Knotenprojektionen, schmale Projektionen und die veröffentlichten Spalten |
-
-| ID | Mutation oder Fixture | Beobachtbares Ergebnis |
+| Fall | Abdeckung | Basis |
 | --- | --- | --- |
-| L01 | Das Beispiel aus §3.1 über den Zeilen aus §3.1 | Geordnetes Schema `invoice_id, paid` und der Vier-Zeilen-Beutel `(1,10) (1,15) (2,NULL) (3,0)` |
-| L02 | `q23` vor `q21`/`q22` deklarieren | Derselbe Graph und dasselbe Ergebnis; Vorwärtsreferenzen sind legal |
-| L03 | Ein Programm, das eine vierte Abfrage hinzufügt, die `q23` und `q22` verbraucht, und sie als Wurzel setzt | `E_REFERENCE` unter Kern 1 (Mitgliedschaft gehört zur Basis); derselbe Fall ist der erste Test des Erstellungsprofils in §8 |
-| L04 | Ein zusammengesetztes `FROM` auf ein nicht deklariertes Abfragesymbol ändern | `E_REFERENCE` an dieser Eingabe |
-| L05 | Eine Rückkante einführen | `E_CYCLE`; die Diagnose identifiziert ein Zyklusmitglied |
-| L06 | Einen Ausgabeschlüssel, eine Abfrage-ID oder ein Abfragesymbol duplizieren | `E_DUPLICATE` an der zweiten Definition |
-| L07 | Ein projiziertes Quellenfeld falsch schreiben | `E_FIELD` mit der Abfrage und der Feldposition |
-| L08 | Ein Dokument emittieren, dessen Abfrage über SQL-Eingabe gebaut wurde | Emittiert aus dem kompilierten Graphen; die `sqlSourceText`-Politik von §6.3 wird geprüft; kein `E_UNREPRESENTABLE` allein wegen der Herkunft |
-| L09 | Emit/apply/emit eines darstellbaren Graphen mit einem Layout an jedem Knoten | Identische kanonische Bytes; jedes Layout, jede Feldbindung und jede Gruppe unverändert |
-| L10 | Eine Ausgabe entfernen, die ein Elternteil oder ein Layout am selben Knoten noch verwendet | `E_BINDING`; Basis und Ziel unverändert |
-| L11 | Quellenfelder mit den Namen `Order`, `a.b` und `a"b` | Zitierte Namen überleben den Round Trip |
-| L12 | Eine einzelne SQLite-Quelle, ein Blatt, keine Joins, keine gespeicherte Wurzelzeile | `emit` benennt die Standardabfrage als `ROOT`; apply bewahrt den gewöhnlichen (wurzellosen) Bericht und sein Layout |
-| L13 | `SELECT i.Id AS x` an einem Blatt | `E_UNREPRESENTABLE`; ein Blatt hat keine Projektion |
-| L14 | `FROM Invoice AS i` (ein freier Alias) | `E_UNREPRESENTABLE`; Aliase werden berechnet |
-| L15 | Ein Prädikat `WHERE Invoice.City = 'London'` und ein Wert, der ein Anführungszeichen enthält | Der Round Trip bewahrt Operator und dekodierten Wert byte-für-byte |
-| L16 | Ein Dokument mit einer `CROSS`-, `NATURAL`- oder `EQUI`-Verknüpfung | `emit` gibt `E_UNREPRESENTABLE`; ein Programm, das eine schreibt, gibt `E_SYNTAX` |
-| L17 | Ein gruppierter Bericht emittiert ohne `GROUP BY`; apply lässt seine Gruppenabschnitte unverändert; das Gruppenfeld entfernen | Kanonischer Text lässt die Gruppe weg; die Abschnitte überleben; das Entfernen ist `E_BINDING` |
-| L18 | Eine Abfragebearbeitung anwenden und erneut öffnen | `document-info` zeigt denselben Treiber, Endpunkt und Benutzernamenhinweis; kein Geheimnis erscheint irgendwo im Dokument |
-| L19 | Die Wurzel-ID ändern | `E_ROOT`; nichts wird geschrieben |
-| L20 | Eine Basisabfrage weglassen, eine neue Abfrage hinzufügen oder eine umnummerieren | `E_REFERENCE`; die Mitgliedschaft ist exakt |
-| L21 | Ein Nicht-Wurzel-Blatt, das die Wurzel nicht verbraucht | Legal; emit deklariert es, apply bewahrt es und sein Layout |
-| L22 | Ein Blatt ohne aktive Felder unter dem Anfangsprofil | `emit` schreibt `SELECT *`; die Aktualisierung scheitert mit „Empty query while using only active fields“; es werden keine Spalten erfunden |
-| L23 | Ein Blatt des Bearbeitungsprofils mit expliziten geordneten Ausgaben | Das eigenständige Profil akzeptiert es; das vorgeschlagene Bearbeitungsprofil weist es als außerhalb dieses Profils zurück; der erste Test der Projektionsentscheidung des Bearbeitungsprofils |
+| Zwei-Quellen-Demoprogramm, exakte Spalten und Zeilen, JSON-Umschlag | `CLI/Tests/run-cli-tests.sh` | Implementiert |
+| Parser-/Prüferdiagnosen: `E_VERSION`, `E_UNSUPPORTED` für `SELECT *`, `E_DUPLICATE`, `E_CYCLE`, `E_ROOT`, `E_FIELD`, Gruppierung `E_SYNTAX`, UTF-8-Spans | `MAD/MADTests/MADQLTests.m` | Implementiert |
+| Exaktes Dezimal-`SUM`/`AVG`/`MIN`/`MAX`, deklarierte Skala, 38-Ziffern-/Überlauf-/nicht-finit/nichtt-Ganzzahl-`E_UNREPRESENTABLE`, NULL-Aggregate | `MAD/MADTests/MADQLTests.m` | Implementiert |
+| Lokaler Vergleich `E_TYPE`, Join-Eindeutigkeitswarnung, unabhängige-Quellen-Warnung, Zeilenobergrenze `E_LIMIT`, Paging | `MAD/MADTests/MADQLTests.m` | Implementiert |
+| Fehlende Bindung `E_SOURCE`, fehlerhafte Syntax `E_SYNTAX`, `--param` `E_UNSUPPORTED`, Offset ohne Wurzel-`ORDER BY` `E_UNSUPPORTED` | `CLI/Tests/run-cli-tests.sh` | Implementiert |
+| Teilweise Blattprojektion von `check --for-save`/`save` mit `E_UNREPRESENTABLE` und keiner Datei abgelehnt | `CLI/Tests/run-authoring-tests.sh` | Implementiert |
+| Save, Emit, Run und unverändertes Apply bewahren Layout-IDs; `diff` meldet identisch | `CLI/Tests/run-authoring-tests.sh` | Implementiert |
+| Veraltetes `--if-match` und vorhandenes Ziel sind `E_CONFLICT` ohne Ausgabe | `CLI/Tests/run-authoring-tests.sh` | Implementiert |
+| Kompositions-Save/-Emit; strukturelle Join-Arten-Änderung mit `E_UNSUPPORTED` und ohne Ausgabe abgelehnt | `CLI/Tests/run-authoring-tests.sh` | Implementiert |
+| Aggregat, `GROUP BY`, mehrere Sortierungen, Mehr-Tabellen-Blatt mit `E_UNREPRESENTABLE` abgelehnt | `MADCLIEditingProfile.m` und verifizierte CLI | Implementiert |
+| Prädikat von `apply` bearbeitet, Refresh filtert Zeilen, Layout-IDs bewahrt | verifizierte CLI | Implementiert |
+| Emit eines Dokuments mit Prädikat schlägt mit `E_INTERNAL` fehl; Blattausgabe-Alias nicht bewahrt; Teilmengen-Kompositions-Apply schlägt mit `E_UNSUPPORTED` fehl | verifizierte CLI | Aktuelle Grenze |
+| Blatt-Alias, freier Eingabe-Alias, Layout-/Feldidentität-Bewahrung, Quellen-Endpunkt-Bewahrung | verifizierte CLI | Implementiert |
+| Abfrageerstellung/-löschung über das Bearbeitungsprofil | Künftiges Design | §8 Entscheidung 2 |
+| Gespeicherte explizite Blattausgabeliste und Projektionsmodus-Opt-in | Künftiges Design | §8 Entscheidungen 1 und 12 |
+| `GROUP BY`/`ORDER BY`-Abbildung auf Layout-Gruppen und -Abschnitte | Künftiges Design | §8 Entscheidung 3 |
+| Parameter, typisierte Literale, `NULL`/`IS NULL`, Kollationskontrollen | Künftiges Design | §8 Entscheidung 6 |
+| Layout-Austausch um MADQL; endgültige vereinheitlichte Grammatik | Künftiges Design | §8 Entscheidungen 8 und Sprachrichtung |
 
-Das Blattbeispiel aus §2.2.2, als Fälle mit einer aktuellen/vorgeschlagenen Grundlage:
-
-| ID | Mutation oder Fixture | Grundlage | Beobachtbares Ergebnis |
-| --- | --- | --- | --- |
-| C01 | Layout zeigt `CompanyName`, gruppiert nach `City`, Elternteil verknüpft `CustomerID` | Aktuell | Effektive Spalten `Customer0.City`, `Customer0.CompanyName`, `Customer0.CustomerID`, in dieser Reihenfolge; das Elternteil liest `CustomerID` |
-| C02 | C01 plus ein `Phone`-Datenlabel | Aktuell für Legacy; vorgeschlagen für das Ziel | Legacy fügt `Customer0.Phone` hinzu; die öffentlichen Zielausgaben sind unverändert und `Phone` ist privat |
-| C03 | C01 ohne das `CompanyName`-Label, mit und ohne Elternanforderung | Aktuell | Ohne Elternanforderung fehlt `CompanyName`; mit ihr bleibt es |
-| C04 | C01 ganz ohne Layout | Aktuell | `City` (Gruppe) und `CustomerID` (Elternteil) bleiben; `CompanyName` fehlt |
-| C05 | Kein Layout, keine Gruppe, keine Verknüpfung, keine Elternanforderung | Aktuell | Aktivfeld-SQL ist leer; die Aktualisierung scheitert mit Code 5774; `describe` listet weiterhin jedes Feld auf, und die Alle-Felder-Vorschau von `serve` ist nicht das Ergebnis |
-| C06 | Explizite Blattausgaben `customer_id`, `company_name`, `city`; privates `Phone` | Vorgeschlagen | Öffentliche Spalten in `outputIndex`-Reihenfolge; `Phone` ist für ein Elternteil nicht adressierbar; `describe` und `node-result` melden nur Ausgaben |
-| C07 | Verschachtelt: L gibt `customer_id`/`company_name`/`city` aus; P verknüpft `customer_id` und gibt `customer_name`/`city` aus; R verbraucht P | Vorgeschlagen | P sieht nur Ls Ausgaben; R sieht nur Ps Ausgaben; ein privates Layoutfeld an L hinzuzufügen oder zu entfernen ändert keines von beiden |
-| C08 | Ls `company_name`-Ausgabe entfernen, während P sie ausgibt | Vorgeschlagen | `E_BINDING`; nichts wird geschrieben |
-| C09 | Ls `company_name` zu `name` umbenennen, während P noch auf `company_name` verweist | Vorgeschlagen | `E_BINDING`; wenn dasselbe Programm P aktualisiert, überleben Feldidentität und Layout und der öffentliche Schlüssel ändert sich |
-| C10 | Nur ein Prädikat bearbeiten | Vorgeschlagen | Layout, Gruppen, Quellen und Ausgaben überleben; `sqlSourceText` für diese Abfrage wird gelöscht; der Cache ist bis zur Aktualisierung unverändert |
-| C11 | Unverändert emittieren und anwenden | Vorgeschlagen | No-op; erneut emittierte Bytes sind identisch; Layout, Gruppen, Quellen und Metadaten sind unverändert |
-| C12 | Doppelte Tabellenkopien mit demselben Schemafeld; doppelte Ausgabeschlüssel | Aktuell für die Mehrdeutigkeit; vorgeschlagen für die Diagnosen | Eine Anforderung per Schemafeld-ID kann beide Kopien auswählen; eine unqualifizierte Programreferenz ist `E_REFERENCE`; doppelte Ausgabeschlüssel sind `E_DUPLICATE` |
-| C13 | Dasselbe `SELECT *`-Blattprogramm gegen zwei verschiedene Layouts | Aktuell | Die beiden `node-result`-Schemata unterscheiden sich; der Aufrufer muss `node-result` oder einen Knotenexport lesen, nicht den Programmtext oder `describe` |
-
-Die illustrativen Fälle des Ziels:
-
-| ID | Fall | Grundlage | Beobachtbares Ergebnis |
-| --- | --- | --- | --- |
-| T01 | Das Zwei-System-Programm aus §0.1 mit beiden gebundenen Namen | **Implementiert** (Stage 1) | Die geordneten Spalten und drei Zeilen aus §0.1; kein `.mad`, Berichtsgraph oder Layout existiert |
-| T02 | Die `ledger`-Bindung weglassen | **Implementiert** (Stage 1) | `E_SOURCE` vor dem Verbinden; die Diagnose nennt `ledger`; kein Teilergebnis |
-| T03 | Die `billing`-Zugangsdaten weglassen oder zurückweisen | **Implementiert** (Stage 1) | `E_CREDENTIAL`/`E_SOURCE` vor dem Verbinden; kein Geheimnis erscheint in der Ausgabe |
-| T04 | Dasselbe Programm mit einem optionalen Dokument ausführen, dessen Quellen passen | **Implementiert** (`--against`) | Namen lösen sich zu den Quellen des Dokuments auf; der Programmtext ist unverändert |
-| T05 | Das Programm in ein `.mad` speichern | Künftig | Ein Dokument trägt die Definition; ein Layout ist optional; das Ausführen erfordert kein `emit`/`apply` |
-
-Der Bearbeitungskorpus läuft auf derselben Engine-Revision unter Linux, Windows, nativem
-macOS und der iOS-Aktion, wenn sie existiert. Ein Build, der nur parst, ist nicht konform: er
-muss anwenden, speichern, erneut öffnen und das Layout bewahren (§6.3). Ein eigenständiger
-Ziellauf muss das Ergebnis aus §0.1 auf derselben Engine-Revision ohne ein Dokument erzeugen.
-Die Plattformmatrix und die Prüfungen der installierten Binärdatei stehen in
-[`cli-spec.md`](cli-spec.html) §8.3.
+Das Bearbeitungskorpus läuft auf derselben Engine-Revision unter Linux, Windows und nativem
+macOS, wo die Engine gebaut wird. Ein Build, der nur parst, ist nicht konform: Er muss
+speichern, emittieren, anwenden, wieder öffnen und das Layout bewahren, wie §6.3 verlangt.
 
 ---
 
-## 8. Entscheidungen, bevor die Sprache 1.0 genannt wird
+## 8. Künftige MADQL-Richtung und offene Entscheidungen
 
-Dies sind Designentscheidungen und offene Implementierungswahlen. Stage 1 implementiert die
-eigenständige relationale Sprache mit layoutunabhängiger Projektion, Quellenbindung und einem
-dokumentfreien Executor. Die Darstellung, Migration und das Speichern in ein `.mad` des
-Bearbeitungsprofils bleiben Entscheidungen. Die Entscheidungen, von denen eine Implementierung
-am direktesten abhängt:
+Dieser Abschnitt ist künftige Gestaltungsrichtung, keine Beschreibung aktueller Lücken. Die
+in dieser Datei beschriebene experimentelle MADQL-1-Syntax ist keine
+Kompatibilitätszusage: Die künftige Sprache wird MADQL heißen, und sie muss den
+experimentellen Abfragetext nicht akzeptieren. Der implementierte Code bleibt die Referenz
+für aktuelles Verhalten und Bewahrungsgarantien, bis die neue Definition landet.
 
-| Entscheidung | Empfohlene Richtung | Warum sie wichtig ist | Hängt ab von |
+| # | Entscheidung | Aktueller experimenteller Stand | Künftige Richtung |
 | --- | --- | --- | --- |
-| 1. Blattprojektion | **Implementiert** für eigenständige Ausgaben; Darstellung des Bearbeitungsprofils offen | Das Ergebnisschema muss aus dem Programm kommen, nicht aus einem Layout | Zielcompiler, öffentlich/privat-Auflösung, Migration |
-| 2. Erstellung und IDs | Bearbeitungsprofil: getrennte Erstellung; Ziel: programmdefinierte Abfragen; Speichern zurückgestellt | Authoring aus einem leeren Verzeichnis braucht eine Abfrageidentität, die keine Speicher-ID ist | Speichereinfügung zum Speichern, layoutoptionale Knoten |
-| 3. Gruppierung | **Implementiert** in eigenständigen Programmen; das Bearbeitungsprofil bewahrt Gruppen | Bestehende Gruppen müssen ausdrückbar bleiben; Zielgruppierung ist relational | Abschnitterstellung/-entfernung; Zielgrammatik |
-| 5. SQL-Eingabe-Herkunft | `sqlSourceText` löschen, wenn sich der Graph ändert | Hält „As entered“ ehrlich | Apply-Differ, Editor-UI |
-| 11. Oberfläche des öffentlichen Schemas | Nur Berichtsausgaben für ein explizites Blatt | Ein Aufrufer muss wissen, was öffentlich ist | `describe`, `node-result`, Export |
-| 12. Opt-in für den Projektionsmodus | Pro-Abfrage-Modusflag bei der nächsten Speicherrevision | Legacy-Dokumente müssen ihr Verhalten behalten; das Opt-in muss bewusst sein | Speicherrevision/Migration, GUI-/`serve`-Ausgaben-Editor, Apply |
-| 13. Quellenbindung | **Implementiert:** Bindungsdatei mit nicht geheimen Feldern plus separate Zugangsdatenmodi | Namen müssen außerhalb des Texts gebunden werden und Zugangsdaten draußen bleiben | CLI `run`, Quellenprüfung |
-| 14. Dokumentfreie Ausführung | **Implementiert:** das Programm über die Treiber ausführen, Knoten materialisieren, Schema und Zeilen zurückgeben | Das Ziel darf nicht von einem `.mad` oder einem Layout abhängen | Engine-Executor, Ergebnisvertrag, T01 |
-| 15. Speichern in `.mad` | Die eigenständige Definition in ein Dokument ohne Layout speichern | Ein `.mad` kann die Definition aufnehmen; Layout bleibt optional | Speicherschreiben/ID-Zuweisung, layoutoptionaler Bericht |
-
-1. **Blattprojektion (für eigenständig implementiert).** Ein eigenständiges Programm, nicht ein
-   Layout, bestimmt seine Ausgaben: jede Abfrage hat explizite, geordnete Ausgaben. Das
-   Bearbeitungsprofil behält das layoutgetriebene SELECT und `SELECT *` und bleibt
-   vorgeschlagen. Offene Bearbeitungswahlen: `outputKey`/`outputIndex` wiederverwenden, eine
-   Projektionsentität einführen oder einen Pro-Abfrage-Modus verwenden; öffentlich/privat-
-   Auflösung; versteckte Verknüpfungsschlüssel; Migration von Legacy-Dokumenten. **Empfohlene
-   Richtung:** explizite geordnete Ausgaben mit eindeutigen Schlüsseln und einer vollständigen,
-   duplikatfreien Indexreihenfolge (§2.2.5) auch für das Bearbeitungsprofil.
-2. **Erstellung und ID-Zuweisung.** Das vorgeschlagene Bearbeitungsprofil verbietet neue
-   Abfragen und neue Quellen. Einen Knoten hinzuzufügen verlangt eine Abfrage-ID, ein
-   Standardlayout und möglicherweise eine Quelle. **Empfehlung:** ein separates
-   Erstellungsprofil, das nur Abfragen hinzufügt; Quellen bleiben eine CLI-/`serve`-Operation,
-   weil sie eine laufende Verbindung und einen Schemaimport brauchen.
-3. **Gruppierung und Präsentationsgruppen.** Das eigenständige Profil implementiert `GROUP BY`
-   und `ORDER BY`. Das Bearbeitungsprofil bewahrt `RptqQueryGroup`-Zeilen; ein späteres
-   Bearbeitungsprofil kann `GROUP BY`/`ORDER BY` darauf abbilden und Gruppenabschnitte
-   erzeugen, wie es der SQL-Eingabe-Compiler tut. **Empfehlung:** nach dem Apply-Pfad
-   hinzufügen, wenn er Abschnitte erzeugen und entfernen kann, ohne Elemente zu verwaisen.
-4. **Join-Typen.** Kern 1 unterstützt `INNER`, `LEFT`, `RIGHT`, `FULL`. `NATURAL`, `CROSS` und
-   `EQUI` existieren im Speicher, aber nicht in der Ein-Paar-Form des Generators.
-   **Empfehlung:** weglassen; ein Dokument, das eine enthält, ist `E_UNREPRESENTABLE` statt
-   angenähert.
-5. **SQL-Eingabe-Herkunft.** `sqlSourceText` löschen, wenn sich der Graph seiner Abfrage ändert,
-   belassen und als veraltet markieren oder die Bearbeitung verweigern. **Empfehlung:** bei
-   Änderung löschen, bei einem No-op bewahren und im Apply-Ergebnis berichten. Die Alternative
-   lässt den Tab „As entered“ der UI eine Anweisung behaupten, die nicht mehr zum Graphen
-   kompiliert.
-6. **Literaltypisierung, NULL und Collation.** Der Speicher hält Prädikatwerte als Strings, und
-   der Treiber zitiert sie. Kern 1 hat kein `NULL`, kein `IS NULL` und keine
-   Collation-Überschreibung. **Empfehlung:** diese Grenze beibehalten und Typ-/Koerzitionsvektoren
-   pro Treiber festnageln, bevor treiberübergreifende Datenparität beansprucht wird.
-7. **Schema- und Katalogqualifikation.** Das erfasste Schema hat Tabellen- und Feldnamen, keine
-   Katalog-/Schema-Hierarchie. Kern 1 behandelt einen Punktnamen als einen zitierten Namen. Ein
-   Treiber, der `schema.table` oder `catalog.schema.table` braucht, muss entweder den
-   qualifizierten Namen als Tabellennamen erfassen oder auf ein Profil mit qualifizierten Namen
-   warten. **Empfehlung:** die qualifizierte Schreibweise erfassen; keine zweite Namensgrammatik
-   erfinden.
-8. **Layout-Austausch.** Layout ist nicht in MADQL. §7 der CLI-Spezifikation schlägt ein
-   deklaratives Layoutdokument vor. **Empfehlung:** die Abfrage- und Layout-Spezifikationen
-   getrennt halten; ein Layout-Round-Trip muss weiterhin die Abfrage schützen und umgekehrt.
-9. **Treiberübergreifende Gleichheit.** Ein zusammengesetzter Join vergleicht materialisierte
-   SQLite-Werte; ein Blattvergleich folgt seinem Treiber. Kern 1 scheitert mit `E_TYPE`, wenn
-   eine Gleichheit nicht getreu dargestellt werden kann. **Empfehlung:** den Fehler beibehalten;
-   nicht still koerzieren.
-10. **Sprach- und Dokumentbenennung.** `MADQL 1` ist die Programmversion; das Dokumentformat und
-    die Speicherrevision sind unabhängig. Eine künftige Sprachversion muss von einem
-    `1`-Parser mit `E_VERSION` zurückgewiesen und von `madqlVersions` angekündigt werden
-    ([`cli-spec.md`](cli-spec.html) §2). Verwenden Sie die Engine- oder Formatversionsnummern
-    nicht für die Sprache.
-11. **Die Oberfläche des öffentlichen Schemas.** Für eine Abfrage mit expliziter Projektion
-    sollten `describe --query` und `node-result --query` nur die Ausgaben melden; private
-    Felder bleiben über `layout-model` und den gerenderten Bericht sichtbar. Die Alternative
-    ist, jede materialisierte Spalte mit einer `public`/`private`-Markierung zu melden.
-    **Empfehlung:** nur Ausgaben für den Standard-Lesezugriff, mit einem optionalen
-    `includePrivate`-Diagnosemodus, falls nötig. **Warum es wichtig ist:** Der Zweck des
-    Zielprofils ist ein stabiles öffentliches Schema; ein Aufrufer, der private Spalten sieht,
-    kann nicht erkennen, was vertraglich ist. **Hängt ab von:** Änderungen an `describe`,
-    `node-result` und Knoten-`export`; Korpus C06/C07.
-12. **Opt-in für den Projektionsmodus im Bearbeitungsprofil.** Wie wird ein Legacy-Blatt
-    explizit? (a) Das Vorhandensein eines beliebigen `outputKey` am Blatt; (b) ein
-    Pro-Abfrage-`projectionMode`-Flag bei der nächsten Speicherrevision; (c) ein Modus auf
-    Dokumentebene. **Empfehlung:** (b) ein Pro-Abfrage-Flag, wobei Legacy-Dokumente zu
-    layoutgetrieben migrieren und eine bewusste Autorenaktion zum Opt-in nötig ist. (a) ist
-    verlockend, aber ein verirrter oder gemischter `outputKey` macht „explizit“ mehrdeutig,
-    und es gibt heute keinen Blattausgaben-Editor in der GUI. **Warum es wichtig ist:**
-    Bestehende Dokumente müssen ihr Verhalten behalten; ein Autor muss das stabile Schema ohne
-    einen Stichtag wählen können. **Hängt ab von:** Speicherrevision und Migration, einem
-    GUI-/`serve`-Blattausgaben-Editor und dem MADQL-Apply-Pfad.
-13. **Quellenbindung und Autorisierung (implementiert).** Ein Programm benennt seine Quellen;
-    der Aufrufer bindet jeden Namen an eine konfigurierte Quelle und liefert Zugangsdaten.
-    Stage 1 implementiert eine Bindungsdatei mit nicht geheimen Endpunktfeldern (`--bindings`)
-    oder die Quellen eines Dokuments (`--against`), plus separate Zugangsdatenmodi:
-    `--store user`, eine Service-Map oder Einmal-Eingabe. Kein Geheimnis steht im Programm oder
-    in den Bindungen. **Warum es wichtig ist:** Die Sprache kann ohne eine Bindungs- und
-    Autorisierungsgeschichte nicht laufen, und ein Dokument darf nicht erforderlich sein.
-    **Hängt ab von:** CLI `run`, Quellenprüfung, Zugangsdatenvertrag.
-14. **Dokumentfreie Ausführung und der Ergebnisvertrag (implementiert).** Der Executor führt
-    ein Programm über die Treiber aus, materialisiert Zwischenabfragen in einer isolierten
-    lokalen SQLite-Datenbank und gibt die Wurzel als geordnete Spalten, typisierte Zeilen und
-    eine Zeilenzahl zurück (`MADQueryResult`). Streaming bleibt eine Optimierung. **Warum es
-    wichtig ist:** Die Sprache ist eine Abfragesprache, kein Bericht, und ihr Ergebnis ist der
-    Vertrag des Aufrufers. **Hängt ab von:** dem dokumentfreien Executor, dem Abfragecompiler,
-    dem CLI-Ergebnisumschlag, T01/T02.
-15. **Ein eigenständiges Programm in ein `.mad` speichern (künftig).** Ein `.mad` kann die
-    gespeicherte Definition aufnehmen. Kandidaten: ein neues `mad madql save`, das ein Dokument
-    mit dem Graphen und den Quellenbindungen des Programms und ohne Layout schreibt; oder eine
-    Erweiterung von `apply`, die ein neues Dokument erzeugt. **Empfohlene Richtung:** `save`
-    nach dem Bearbeitungsprofil; der gespeicherte Knoten ist als Zeilen sichtbar und kann
-    später ein Layout erhalten. **Warum es wichtig ist:** Es ist die Brücke von einer
-    eigenständigen Abfrage zu einem Bericht, ohne ein Dokument zwingend zu machen.
-    **Hängt ab von:** Speicherschreiben und ID-Zuweisung, layoutoptionale Knoten, dem
-    Bearbeitungsprofil, CLI `save`.
+| 1 | Blattprojektion | Eigenständig explizite geordnete Ausgaben; Bearbeitungsblatt listet jedes Schemafeld | Eine gespeicherte Blattprojektionsdarstellung, eindeutige Schlüssel und stabile Ordnung definieren |
+| 2 | Erstellung und IDs | `madql save` erstellt ein neues Dokument mit speichervergebenen IDs; `apply` kann Abfragen nicht erstellen/löschen | Entscheiden, ob ein künftiges Programm Abfragen erstellt oder eine Bearbeitung vorhandener Dokumente bleibt |
+| 3 | Gruppierung und Präsentationsgruppen | Eigenständig `GROUP BY`/`ORDER BY` und Aggregate; Bearbeitung lehnt sie ab und bewahrt Layout-Gruppen | Gruppierung erst dann auf Layout-Gruppen/-Abschnitte abbilden, wenn das Erstellen/Entfernen von Abschnitten sicher ist |
+| 4 | Join-Typen | Programm unterstützt `INNER`, `LEFT`, `RIGHT`, `FULL`; andere gespeicherte Typen werden bei Emit auf `INNER` gesenkt | Entscheiden, ob gespeicherte `EQUI`/`NATURAL`/`CROSS` abgelehnt oder explizit dargestellt werden |
+| 5 | SQL-Eingabe-Herkunft | `apply` bewahrt `sqlSourceText` unangetastet und meldet nichts | Bei Änderung löschen, als veraltet markieren oder ablehnen wählen und im Ergebnis melden |
+| 6 | Literaltypisierung, NULL und Kollation | Speicher hält Prädikatwerte als Strings; kein `NULL`/`IS NULL` oder Kollations-Override | Typisierte Literale, NULL und treiberbezogene Umwandlungsregeln vor Paritätsaussagen festlegen |
+| 7 | Schema- und Katalogqualifizierung | Erfasstes Schema hält Tabellen-/Feldnamen; punktierte Namen sind erfasste Namen | Qualifizierte Namensschreibweise definieren, statt eine zweite Grammatik zu erfinden |
+| 8 | Layout-Austausch | Layout ist nicht in MADQL; getrennte Layout-Kommandos existieren | Abfrage- und Layout-Spezifikationen getrennt halten und jeden Roundtrip schützen |
+| 9 | Treiberübergreifende Gleichheit | Zusammensetzende Vergleiche nutzen lokales SQLite; untreue Vergleiche schlagen mit `E_TYPE` fehl | Explizites Scheitern beibehalten; nicht still umwandeln |
+| 10 | Sprach- und Dokumentbenennung | Programmversion `MADQL 1` ist unabhängig von Engine- und Formatversionen | Maschinenlesbare Verträge versionieren und unbekannte Sprachversionen mit `E_VERSION` ablehnen |
+| 11 | Öffentliche Schema-Oberfläche | Eigenständig Ausgaben; Dokumente legen aktiv-plus-erforderliche Spalten offen | Stabiles öffentliches Schema und dessen Meldung durch `describe`/`node-result`/Export definieren |
+| 12 | Projektionsmodus-Opt-in | Bearbeitungsblätter nutzen stets layoutgesteuerte Alle-Felder-Abfragen | Pro-Abfrage-Flag oder explizite Deklaration mit bewusstem Opt-in und Migration entscheiden |
+| 13 | Quellenbindung und Autorisierung | Bindungsdatei oder `--against` plus getrennte Zugangsdaten-Modi; Geheimnisse bleiben draußen | Bindung und Autorisierung auf jeder Oberfläche außerhalb des Programmtexts halten |
+| 14 | Dokumentfreie Ausführung | Ausführer materialisiert Zwischenabfragen in isoliertem SQLite und liefert typisiertes Ergebnis | Streaming erwägen, ohne Ergebnissemantik oder Cache-Verhalten zu ändern |
+| 15 | Speichern in `.mad` | `madql save` erstellt ein Dokument mit generiertem Tabellenlayout; Bindungen und Schema erforderlich | Layout-optionales oder layoutgeliefertes Speichern in der künftigen Sprache definieren |
 
 ---
 
 ## 9. Übergabezusammenfassung
 
-- **Welche Daten legt diese Abfrage offen?** Im implementierten eigenständigen Profil die
-  expliziten geordneten Ausgaben des Programms; der Aufrufer erhält diese Spalten, typisierte
-  Zeilen und eine Zeilenzahl, ohne dass ein Dokument oder Layout beteiligt ist. Im
-  vorgeschlagenen Bearbeitungsprofil wären die effektiven Spalten das aktive-plus-erforderliche
-  Ergebnis des Blatts, das vom Layout, den Verknüpfungen, Gruppen und Elternanforderungen
-  abhängt; `node-result` (oder ein Knotenexport) ist der maßgebliche Lesezugriff, nicht
-  `describe` oder der Programmtext.
-- **Was überlebt eine Bearbeitung und erneute Anwendung?** Im eigenständigen Profil hinterlässt
-  ein Lauf keinen Dokumentzustand, der zu bewahren wäre; der Programmtext ist die Definition,
-  und ihn in ein `.mad` zu speichern ist eine künftige Fähigkeit. Im vorgeschlagenen
-  Bearbeitungsprofil überleben Abfrage-IDs, überlebende Tabellen und Felder, Ausgabeschlüssel
-  und -reihenfolge, Layouts und ihre Feldbindungen, Gruppen, Quellen, Endpunkte, Zugangsdaten,
-  Papier und Dokumentmetadaten. Eine entfernte oder umbenannte Ausgabe, die ein nachgelagerter
-  Verbraucher oder ein Layout am selben Knoten verwendet, ist `E_BINDING`; ein entferntes
-  Feld/eine Tabelle, das/die eine beibehaltene Referenz verwendet, ist ebenfalls `E_BINDING`.
-  Prädikate und Verknüpfungen werden pro bearbeiteter Abfrage ersetzt; `sqlSourceText` wird bei
-  einer geänderten Abfrage gelöscht und bei einem No-op bewahrt.
-- **Was mehr bräuchte MAD, bevor man aus einem leeren Verzeichnis verfassen kann?** Das
-  eigenständige Profil implementiert layoutunabhängige Projektion, Quellenbindung und
-  Autorisierung, einen dokumentfreien Executor und den Ergebnisvertrag. Das Speichern des
-  Programms in ein `.mad` braucht zusätzlich Speicherschreiben, ID-Zuweisung und
-  layoutoptionale Knoten. Das Bearbeitungsprofil für vorhandene Dokumente bleibt vorgeschlagen
-  und hängt nicht von diesen eigenständigen Teilen ab.
+- **Welche Daten legt diese Abfrage offen?** Im eigenständigen Profil die expliziten
+  geordneten Ausgaben des Programms; der Aufrufer erhält typisierte Spalten, Zeilen und eine
+  Zeilenzahl ohne Dokument oder Layout. Im Bearbeitungsprofil sind die Laufzeitspalten eines
+  Blatts seine aktiv-plus-erforderlichen Dokumentfelder; `node-result` oder ein Knotenexport
+  ist die maßgebliche Leseoperation, nicht `describe` oder der Programmtext. Zusammensetzende
+  Abfragen legen ihre geordneten Ausgabeschlüssel offen.
+- **Was überlebt eine Bearbeitung und erneutes Anwenden?** `emit` liest ein Dokument, ohne es
+  zu ändern. `apply` schreibt ein neues Dokument, das Abfrage-IDs, unberührte Abfragen,
+  Tabellen, Aliase, Feldidentitäten, Links, Ausgabeschlüssel und -reihenfolge,
+  Layout-Elemente und -Bindungen, Gruppen und Gruppenabschnitte, Quellenzeilen, Endpunkte,
+  Zugangsdaten, Papier, Vorschaubild, Metadaten und `sqlSourceText` bewahrt. Es ersetzt
+  Prädikate und eine Sortierung an anvisierten Abfragen; strukturelle Änderungen sind
+  `E_UNSUPPORTED`; eine abgelehnte Bearbeitung schreibt nichts und lässt Eingabe und Ziel
+  unangetastet; das neue Dokument hat keinen Cache bis zum Refresh.
+- **Was wird benötigt, bevor aus einem leeren Verzeichnis heraus erstellt werden kann?**
+  `madql save` erstellt bereits einen Bericht aus einem Programm, wenn Quellenbindungen und
+  ein erfasstes Schema geliefert werden, und erzeugt ein bearbeitbares Tabellenlayout.
+  Layout-Erstellung sind die getrennten Layout-Kommandos; Layout-Austausch, layoutoptionale
+  Berichte, Parameter und eine endgültige MADQL-Grammatik bleiben künftiges Design (§8).
 
 ---
 
 ## 10. Referenzen
 
-- [`docs/developers/sql-entry.md`](sql-entry.html) — der Parser, Resolver,
-  Compiler, die unterstützte Teilmenge und das atomare Apply, die dieser Entwurf
-  wiederverwendet und erweitert.
-- [`docs/developers/data-object.md`](data-object.html) — der Definitions-,
-  Schema- und Ergebnismengenvertrag; §3 hält die Fakten zu aktivem Feld und einzelner Abfrage
-  fest.
-- [Kompositionsberichte](../composition.html) — jeder Knoten ist ein Bericht; die Wurzel
-  ist der Standardknoten. Der abfragebezogene Layout-, Describe-, Node-Result- und
-  Exportvertrag steht im internen Datensatz `docs/project/design/MAD_COMPOSITION_NODE_VIEW.md` §3.3-3.4b.
+- [`docs/developers/cli.md`](cli.html) — aktuelle CLI-Kommandos, Optionen, Beispiele und
+  Grenzen des Bearbeitungsprofils.
+- [`docs/developers/cli-spec.md`](cli-spec.html) — Kommando-, Prozess-, Ausgabe-,
+  Zugangsdaten-, Layout- und Plattformverträge.
+- [`docs/developers/sql-entry.md`](sql-entry.html) — der unabhängige SQL-Eingabe-Parser/-
+  Compiler, den das MADQL-Bearbeitungsprofil nicht zur Ersetzung nutzt.
+- [`docs/developers/data-object.md`](data-object.html) — Definitions-, Schema- und
+  Ergebnismengenvertrag; Aktivfeld- und Einzelabfrage-Fakten.
+- [Composition Reports](../composition.html) — jeder Knoten ist ein Bericht; die Wurzel ist
+  der Standardknoten.
 - [`docs/developers/data-sources.md`](data-sources.html) — Quellenidentität,
-  Endpunktnormalisierung und die unbeaufsichtigte Zugangsdatenbindung, die die
-  CLI-Spezifikation übernimmt.
-- [`cli-spec.md`](cli-spec.html) — die Kommando-, Prozess-, Ausgabe-, Zugangsdaten-, Layout-
-  und Plattformverträge.
-- `MAD/Source/rptq/store/MADStoreSchema.m:494-586` — die Abfragegraph-Entitäten;
-  `MAD/Source/MADQueryFull.m:245-480` — die Blatt- und Kompositionscompiler;
-  `MAD/Source/MADQueryActiveQueryFields.m:37-97` — die Regel des aktiven Felds;
-  `MAD/Source/MADOperationRefresh.m:384-451` — die erforderlichen Felder, die ein Elternteil
-  einem Blatt auferlegt.
-- `MAD/MADTests/MADQuerySelectExpressionTests.m` — die Aktivfeld-Fälle für
-  Elemente/Verknüpfungen/Gruppen; `MAD/MADTests/MADQueryFullTests.m` — erzeugte
-  Alias-Reihenfolge und der Vertrag zur leeren aktiven Abfrage;
-  `MAD/MADTests/RptqStoreContextTests.m` — Ausgabeschlüssel und verschachtelte Neubindung;
-  `MAD/MADTests/MADReportExporterTests.m` — Knotenprojektionen und schmale Projektionen.
+  Endpunktnormalisierung und Zugangsdatenbindung.
+- `MAD/Source/rptq/store/MADStoreSchema.m` — Abfragegraph-Entitäten; das Bearbeitungsprofil
+  bewahrt diese Zeilen.
+- `MAD/Source/MADQueryFull.m` — Blatt- und Kompositionsabfrage-Compiler;
+  `MAD/Source/MADQueryActiveQueryFields.m` — die Aktivfeldregel;
+  `MAD/Source/MADOperationRefresh.m` — erforderliche Felder, die ein Elternteil einem Blatt
+  auferlegt.
+- `CLI/Source/Authoring/MADCLIEditingProfile.h` und `.m` — Diagnosen des Bearbeitungsprofils,
+  Save-Absenkung, kanonisches Emit und Apply/Bewahrung.
+- `CLI/Source/Commands/MADCLIAuthoringCommands.m` und
+  `CLI/Source/Commands/MADCLIQueryCommands.m` — `check --for-save`, `madql save|emit|apply`
+  und Registrierung der eigenständigen Kommandos.
+- `MAD/Source/MADQL/` — Programmparser, Prüfer, Ausführer und Ergebnismodell;
+  `MAD/MADTests/MADQLTests.m` — Grammatik-, Prüfer- und Ausführertests.
+- `CLI/Tests/run-cli-tests.sh` und `CLI/Tests/run-authoring-tests.sh` — Prozesstests für
+  eigenständiges MADQL und die Autoren-/Bearbeitungsoberfläche.

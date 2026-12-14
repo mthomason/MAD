@@ -16,9 +16,13 @@ fonte da verdade; um satélite é gerado a partir de um diretório aqui, e as ú
 coisas que cruzam a fronteira são o artefato publicado e os arquivos em
 `satellites/<name>/`.
 
-Este é o mesmo modelo da imagem: `Linux/` é a fonte,
-`.github/workflows/publish-image.yml` publica `ghcr.io/mthomason/mad` em
-cada push para `master`, e nada copia o código-fonte da engine para nenhum outro lugar.
+Este é o mesmo modelo da imagem: `Linux/` é a fonte, e nada copia o código-fonte da
+engine para nenhum outro lugar. Em um push para `master`, `.github/workflows/linux.yml`
+executa seu job `publish-image` somente depois que o job `Linux verification` tem sucesso;
+esse job chama o workflow reutilizável `.github/workflows/publish-image.yml`, que publica
+`latest` e o SHA curto do commit (os primeiros 8 caracteres hexadecimais) para
+`linux/amd64` e é ignorado se `master` avançou (`require_tip`). Pull requests nunca
+publicam, e `workflow_dispatch` continua disponível manualmente.
 Um usuário da action recebe uma nova engine porque a tag da imagem mudou, não porque
 o repositório satélite recebeu um commit.
 
@@ -27,7 +31,7 @@ o repositório satélite recebeu um commit.
 | Satélite | Fonte | Publicado por | Referências | Tag de versão |
 |---|---|---|---|---|
 | [mthomason/mad-action](https://github.com/mthomason/mad-action) | `satellites/mad-action/` | `.github/workflows/publish-mad-action.yml` | `ghcr.io/mthomason/mad:latest` | `v1` (móvel; `satellites/mad-action/VERSION`) |
-| `ghcr.io/mthomason/mad` (imagem, não um repositório) | `Linux/` | `.github/workflows/publish-image.yml` | — | `latest`, `<short-sha>` |
+| `ghcr.io/mthomason/mad` (imagem, não um repositório) | `Linux/` | `.github/workflows/linux.yml` → `.github/workflows/publish-image.yml` | — | `latest`, `<short-sha>` |
 
 `mthomason/mad-action` é gerado. Não o edite diretamente: uma alteração vai
 para `satellites/mad-action/` aqui, pelo fluxo normal de PR, e o workflow de publicação
@@ -38,7 +42,7 @@ a leva adiante. Issues e pull requests para a action pertencem a
 
 | Alteração no MAD | Atualização do satélite |
 |---|---|
-| Código da engine ou do aplicativo | Nenhuma — o próximo push para master republica `:latest`, e a action executa essa versão |
+| Código da engine ou do aplicativo | Nenhuma — o próximo push para master que passa em `Linux verification` republica `:latest`, e a action executa essa versão |
 | Documentação | Nenhuma — o README da action aponta para o MAD |
 | Verbos da CLI, flags, entrada de credenciais ou formatos de exportação | `satellites/mad-action/action.yml`, `README.md` se o mapeamento de entradas ou a documentação mudarem |
 | Nome da imagem ou política de tags | `satellites/mad-action/action.yml`, `README.md`, os workflows |

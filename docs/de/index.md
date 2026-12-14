@@ -70,7 +70,7 @@ Lesen Sie [die Kompositionsanleitung](composition.html) für das Modell, den Arb
   <a href="../assets/app-preview.mp4">App-Vorschau</a> ist eine einfache MP4-Datei.
 </video>
 
-**Dieselbe Engine headless unter Linux**: `inspect`, `schema`, `query`, `refresh` und `export` über die `mad`-CLI, ohne Datenbankserver und ohne Zugangsdaten:
+**Dieselbe Engine headless unter Linux**, hier mit `inspect`, `schema`, `query`, `refresh` und `export` über die `mad`-CLI, ohne Datenbankserver und ohne Zugangsdaten:
 
 <img src="../assets/mad-cli-demo.gif" width="640" alt="Die mad-CLI beim Inspizieren, Abfragen, Aktualisieren und Exportieren eines .mad-Dokuments">
 
@@ -78,7 +78,7 @@ Der [exportierte Bericht](../assets/london.html) der Aufzeichnung ist reines HTM
 
 ## Damit bauen
 
-Die Engine ist eine Einbettungsoberfläche: Eine Anwendung, die das Framework `MAD`, einen Datenbanktreiber (`MADMySQL`, `MADPostgres`, `MADTdsClient` oder den eingebauten SQLite-Treiber) und `MADSqlite3` für den lokalen Zeilen-Cache linkt, hat relationales Reporting ohne Server im Spiel. Die `mad`-CLI ist diese Engine in Kommandozeilengewand — `inspect`, `schema`, `query`, `refresh`, `export`, `write` und das JSON-Protokoll `serve`. Treiber und Exportformate registrieren sich selbst (`MADDatabaseDriverRegistry`, `MADReportExporterRegistry`), sodass das Hinzufügen einer Datenquelle oder eines Ausgabeformats eine Unterklasse ist, kein Fork; ein zusammengesetztes Dokument wird über `MADOperationRefreshComposed` aktualisiert, denselben Pfad, den die Apps verwenden. Zwölf der dreizehn Frameworks sind frei von UIKit und lassen sich headless bauen, und die Linux-Suite führt 131 Suiten und 1.313 Tests aus.
+Die Engine ist eine Einbettungsoberfläche: Eine Anwendung, die das Framework `MAD`, einen Datenbanktreiber (`MADMySQL`, `MADPostgres`, `MADTdsClient` oder den eingebauten SQLite-Treiber) und `MADSqlite3` für den lokalen Zeilen-Cache linkt, hat relationales Reporting ohne Server im Spiel. Die `mad`-CLI ist diese Engine in Kommandozeilengewand — `inspect`, `schema`, `query`, `refresh`, `export`, `write` und das JSON-Protokoll `serve`. Das stabile Release v0.8.0 hat die ursprünglichen acht Kommandos (`inspect`, `schema`, `query`, `refresh`, `export`, `write`, `serve`, `version`); der unveröffentlichte aktuelle Branch `master` ergänzt Discovery, experimentelles eigenständiges MADQL mit seinem schmalen Bearbeitungsprofil (`madql save|emit|apply`, `check --for-save`) und Stage-2-Verfassen (`create`, `layout`, `labels`, `sources`, `compose`, `diff`). Treiber und Exportformate registrieren sich selbst (`MADDatabaseDriverRegistry`, `MADReportExporterRegistry`), sodass das Hinzufügen einer Datenquelle oder eines Ausgabeformats eine Unterklasse ist, kein Fork; ein zusammengesetztes Dokument wird über `MADOperationRefreshComposed` aktualisiert, denselben Pfad, den die Apps verwenden. Zwölf der dreizehn Frameworks sind frei von UIKit und lassen sich headless bauen, und die Linux-Suite führt 132 Suiten und 1.414 Tests aus.
 
 Beginnen Sie beim [Entwickler-Hub](developers/) für die Einbettungsoberfläche und die Befehle zum [Bauen und Verifizieren](developers/), und lesen Sie dann die [CLI-Anleitung](developers/cli.html), das [Tutorial zum Schreiben von Treibern](tutorials/driver-authoring.html) und den [Entwurf für das Datenobjekt](developers/data-object.html). Die [README](https://github.com/mthomason/MAD/blob/master/translations/README_de.md) des Repositories enthält den Ein-Minuten-Schnellstart, und [`mad-action`](https://github.com/mthomason/mad-action) führt eine eingecheckte `.mad` in GitHub Actions aus.
 
@@ -101,7 +101,7 @@ Ein KI-Agent sollte mit [AGENTS.md](https://github.com/mthomason/MAD/blob/master
 
 * **Interoperabel durch Vertrag.** Eine `.mad`-Datei bündelt den Schema-Vertrag, den Abfrage-AST und das Präsentationslayout in einem einzigen einsehbaren, diffbaren Artefakt, das byte-identisches SQL und byte-identische Exporte auf Apple-, Windows- und Linux-Plattformen erzeugt.
 * **Geschrieben, nicht zusammengesetzt.** Die SQL-Generierung, der SQL-Parser, die Datenbanktabellen-Engine, der Speicher, das Layoutmodell und der Renderer sind eigenentwickeltes Objective-C über dreizehn Frameworks. Drittanbieter-Code beschränkt sich auf die Verbindungsebene — MariaDB Connector/C, FreeTDS, `libpq`, SQLite — plus `libarchive`/`bzip2` und `zint` für Barcodes.
-* **Mobile-first, einbettbar und portabel.** Eine Aktualisierung liest die Ergebnismenge einmal in einen SQLite-Zeilen-Cache (`MADDataTableFast`) und berechnet Gruppierungen und Aggregate von dort, sodass gerendertes Paging auf einem Telefon schnell bleibt; zwölf der dreizehn Frameworks sind frei von UIKit und bestehen 1.313 Tests unter Linux in Docker.
+* **Mobile-first, einbettbar und portabel.** Eine Aktualisierung liest die Ergebnismenge einmal in einen SQLite-Zeilen-Cache (`MADDataTableFast`) und berechnet Gruppierungen und Aggregate von dort, sodass gerendertes Paging auf einem Telefon schnell bleibt; zwölf der dreizehn Frameworks sind frei von UIKit und bestehen 1.414 Tests unter Linux in Docker.
 
 ## Das `.mad`-Format
 

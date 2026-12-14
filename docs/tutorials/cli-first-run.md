@@ -6,7 +6,9 @@ description: "Build or install `mad`, run the offline two-source demo, read and 
 
 # Your first run with the `mad` command line
 
-This tutorial takes the shipped Stage 1 `mad` binary from a build to a working query,
+This tutorial uses the Stage 1 surface of the `mad` binary on the current `master`
+branch (Stage 2 authoring is also implemented on `master` but is unreleased; the latest
+stable release, v0.8.0, predates both) to take you from a build to a working query,
 a refreshed report and a pinned export. It uses the offline demonstration for the
 query half and the checked-in `Chinook-Standard.mad` sample for the report half; no
 database server is required. The service-map section describes the commands and the
@@ -298,11 +300,13 @@ intended behaviour for a checked artifact.
 - [The MADQL specification](../developers/madql-spec.html) gives the grammar and the
   local comparison and aggregation semantics.
 - [The CLI interface draft](../developers/cli-spec.html) is the forward contract for the
-  deferred stages: layout, composition, jobs, the shell and MCP.
+  deferred Stage 3 surface: jobs, the shell and MCP.
 
-Stage 1 does not edit documents, apply layouts, compose reports, run jobs, or save a
-MADQL program into a `.mad`; those are Stages 2 and 3. Parameters (`--param`) are
-rejected. Managed network sources default to `verify-full`, and every refresh and
-export uses the same managed policy. A refresh of unsaved or temporarily overridden
-work is a session preview: it does not save the document or replace its published
-result.
+The current `master` branch implements Stage 1 and narrow Stage 2 authoring — `madql
+save`, `emit` and `apply`, `layout`, `sources` migration, `labels`, `compose` and
+`diff` — but no tagged release includes them: the latest stable release, v0.8.0,
+predates both stages. Jobs, the interactive shell and MCP remain Stage 3. Parameters
+(`--param`) are rejected. Managed network sources default to `verify-full`, and every
+refresh and export uses the same managed policy. A refresh of unsaved or temporarily
+overridden work is a session preview: it does not save the document or replace its
+published result.

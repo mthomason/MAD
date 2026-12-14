@@ -14,9 +14,12 @@ lang: zh-CN
 MAD 是事实来源；卫星由本仓库中的一个目录生成，跨越边界的只有已发布的产物
 和 `satellites/<name>/` 下的文件。
 
-这与镜像采用同一模型：`Linux/` 是来源，
-`.github/workflows/publish-image.yml` 在每次推送到 `master` 时发布
-`ghcr.io/mthomason/mad`，而引擎源码不会复制到任何别处。Action 用户能得到
+这与镜像采用同一模型：`Linux/` 是来源，而引擎源码不会复制到任何别处。
+推送到 `master` 时，`.github/workflows/linux.yml` 仅在 `Linux verification`
+作业成功后运行其 `publish-image` 作业；该作业调用可复用的
+`.github/workflows/publish-image.yml`，后者为 `linux/amd64` 发布 `latest` 和
+提交的短 SHA（前 8 个十六进制字符），如果 `master` 已前进则跳过（`require_tip`）。
+拉取请求从不发布，`workflow_dispatch` 仍可手动使用。Action 用户能得到
 新引擎，是因为镜像标签移动了，而不是因为卫星仓库收到了提交。
 
 ## 登记表
@@ -24,7 +27,7 @@ MAD 是事实来源；卫星由本仓库中的一个目录生成，跨越边界�
 | 卫星 | 来源 | 发布者 | 引用 | 版本标签 |
 |---|---|---|---|---|
 | [mthomason/mad-action](https://github.com/mthomason/mad-action) | `satellites/mad-action/` | `.github/workflows/publish-mad-action.yml` | `ghcr.io/mthomason/mad:latest` | `v1`（移动；`satellites/mad-action/VERSION`） |
-| `ghcr.io/mthomason/mad`（镜像，非仓库） | `Linux/` | `.github/workflows/publish-image.yml` | — | `latest`、`<short-sha>` |
+| `ghcr.io/mthomason/mad`（镜像，非仓库） | `Linux/` | `.github/workflows/linux.yml` → `.github/workflows/publish-image.yml` | — | `latest`、`<short-sha>` |
 
 `mthomason/mad-action` 是生成出来的。不要直接编辑它：改动应提交到本仓库的
 `satellites/mad-action/`，经过正常的 PR 门槛，由发布工作流带过去。针对该 Action 的
@@ -34,7 +37,7 @@ MAD 是事实来源；卫星由本仓库中的一个目录生成，跨越边界�
 
 | MAD 中的改动 | 卫星更新 |
 |---|---|
-| 引擎或应用代码 | 无——下一次 master 推送会重新发布 `:latest`，Action 运行它 |
+| 引擎或应用代码 | 无——下一次通过 `Linux verification` 的 master 推送会重新发布 `:latest`，Action 运行它 |
 | 文档 | 无——Action 的 README 链接到 MAD |
 | CLI 动词、标志、凭据输入或导出格式 | `satellites/mad-action/action.yml`，若输入映射或文档变化则还有 `README.md` |
 | 镜像名称或标签策略 | `satellites/mad-action/action.yml`、`README.md`、各工作流 |

@@ -71,7 +71,7 @@ MAD Viewer:
   <a href="../assets/app-preview.mp4">prévia do aplicativo</a> é um arquivo MP4 comum.
 </video>
 
-**A mesma engine rodando em modo headless no Linux**: `inspect`, `schema`, `query`, `refresh` e
+**A mesma engine rodando em modo headless no Linux**, mostrada aqui com `inspect`, `schema`, `query`, `refresh` e
 `export` através da CLI `mad`, sem servidor de banco de dados e sem credenciais:
 
 <img src="../assets/mad-cli-demo.gif" width="640" alt="A CLI mad inspecionando, consultando, atualizando e exportando um documento .mad">
@@ -81,7 +81,7 @@ qualquer navegador.
 
 ## Construa com ele
 
-A engine é uma superfície de incorporação: uma aplicação que vincule o framework `MAD`, um driver de banco de dados (`MADMySQL`, `MADPostgres`, `MADTdsClient` ou o driver SQLite embutido) e `MADSqlite3` para o cache local de linhas tem relatórios relacionais sem servidor no meio. A CLI `mad` é essa engine vestindo uma linha de comando — `inspect`, `schema`, `query`, `refresh`, `export`, `write` e o protocolo JSON `serve`. Drivers e formatos de exportação registram-se automaticamente (`MADDatabaseDriverRegistry`, `MADReportExporterRegistry`), de modo que adicionar uma fonte de dados ou um formato de saída é uma subclasse, não um fork; um documento composto é atualizado através de `MADOperationRefreshComposed`, o mesmo caminho que os aplicativos usam. Doze dos treze frameworks não dependem de UIKit e compilam em modo headless, e a suíte do Linux executa 131 suítes e 1.313 testes.
+A engine é uma superfície de incorporação: uma aplicação que vincule o framework `MAD`, um driver de banco de dados (`MADMySQL`, `MADPostgres`, `MADTdsClient` ou o driver SQLite embutido) e `MADSqlite3` para o cache local de linhas tem relatórios relacionais sem servidor no meio. A CLI `mad` é essa engine vestindo uma linha de comando — `inspect`, `schema`, `query`, `refresh`, `export`, `write` e o protocolo JSON `serve`. A versão estável v0.8.0 tem os oito comandos originais (`inspect`, `schema`, `query`, `refresh`, `export`, `write`, `serve`, `version`); o branch `master` atual, não lançado, também adiciona descoberta, MADQL independente experimental com seu perfil de edição restrito (`madql save|emit|apply`, `check --for-save`) e autoria da Etapa 2 (`create`, `layout`, `labels`, `sources`, `compose`, `diff`). Drivers e formatos de exportação registram-se automaticamente (`MADDatabaseDriverRegistry`, `MADReportExporterRegistry`), de modo que adicionar uma fonte de dados ou um formato de saída é uma subclasse, não um fork; um documento composto é atualizado através de `MADOperationRefreshComposed`, o mesmo caminho que os aplicativos usam. Doze dos treze frameworks não dependem de UIKit e compilam em modo headless, e a suíte do Linux executa 132 suítes e 1.414 testes.
 
 Comece no [hub de desenvolvedores](developers/) para a superfície de incorporação e os comandos de [compilação e verificação](developers/), depois leia o [guia da CLI](developers/cli.html), o [tutorial de criação de drivers](tutorials/driver-authoring.html) e o [design do objeto de dados](developers/data-object.html). O [README](https://github.com/mthomason/MAD/blob/master/translations/README_pt-BR.md) do repositório traz o início rápido de um minuto, e o [`mad-action`](https://github.com/mthomason/mad-action) executa um `.mad` versionado no GitHub Actions.
 
@@ -104,7 +104,7 @@ Um agente de IA deve começar pelo [AGENTS.md](https://github.com/mthomason/MAD/
 
 * **Interoperável por contrato.** Um arquivo `.mad` empacota o contrato do esquema, a AST da consulta e o layout de apresentação em um único artefato inspecionável e comparável via diff que produz SQL e exportações idênticos byte a byte entre Apple, Windows e Linux.
 * **Desenvolvido do zero, não remendado.** A geração de SQL, o parser de SQL, a engine de tabelas de dados, o armazenamento, o modelo de layout e o renderizador são Objective-C próprio em treze frameworks. O código de terceiros limita-se ao protocolo de comunicação — MariaDB Connector/C, FreeTDS, `libpq`, SQLite — além de `libarchive`/`bzip2` e `zint` para códigos de barras.
-* **Mobile-first, embarcável e portável.** Uma atualização lê o conjunto de resultados uma única vez para um cache de linhas em SQLite (`MADDataTableFast`) e calcula agrupamentos e agregações a partir dali, mantendo a renderização paginada rápida em um celular; doze dos treze frameworks não dependem de UIKit e passam em 1.313 testes no Linux em Docker.
+* **Mobile-first, embarcável e portável.** Uma atualização lê o conjunto de resultados uma única vez para um cache de linhas em SQLite (`MADDataTableFast`) e calcula agrupamentos e agregações a partir dali, mantendo a renderização paginada rápida em um celular; doze dos treze frameworks não dependem de UIKit e passam em 1.414 testes no Linux em Docker.
 
 ## O formato `.mad`
 

@@ -2,7 +2,7 @@
 
 # 为 MAD 做贡献
 
-感谢你的到来。MAD（Mobile Analytics Document，移动分析文档）是一个面向关系型报表的开放格式与可嵌入引擎：`.mad` 文档、负责刷新和渲染它的引擎、MAD Designer 和 MAD Viewer 应用，以及 `mad` CLI。应用运行于 macOS、Windows 和 iOS（iOS 正处于发布间隔期，将在 2027 年初回归）；无头引擎和 CLI 运行于 Linux 和 Windows，macOS CLI 是一个通过 iOS 模拟器运行的开发者构建，而不是原生二进制。仓库由十三个框架组成——其中十二个既为 iOS 也为 macOS 构建，十二个在 Linux 和 Windows 上无头编译。
+感谢你的到来。MAD（Mobile Analytics Document，移动分析文档）是一个面向关系型报表的开放格式与可嵌入引擎：`.mad` 文档、负责刷新和渲染它的引擎、MAD Designer 和 MAD Viewer 应用，以及 `mad` CLI。应用运行于 macOS、Windows 和 iOS（iOS 正处于发布间隔期，将在 2027 年初回归）；无头引擎和 CLI 运行于 Linux 和 Windows，在 macOS 上 `./Mac/build.sh --cli` 构建原生 `mad`（较早的 iOS 模拟器开发者构建 `CLI/build.sh` 保留用于依赖测试）。仓库由十三个框架组成——其中十二个既为 iOS 也为 macOS 构建，十二个在 Linux 和 Windows 上无头编译。
 
 这由一位维护者和一个开放的开发流程支撑；任何规模的贡献都欢迎，评审是精确的，而最好的第一个改动是小改动。本页是入门指南，[`AGENTS.md`](../AGENTS.md) 是面向 AI 智能体的地图。
 
@@ -26,7 +26,7 @@ xcodebuild test -workspace Reports.xcworkspace -scheme MADFoundation \
 # macOS — the app and its end-to-end smoke suite
 ./Mac/build.sh --smoke-test
 
-# Linux — the headless engine: 130 suites, 1,313 tests
+# Linux — the headless engine: 132 suites, 1,414 tests
 ./Linux/build.sh
 ```
 
@@ -36,7 +36,7 @@ xcodebuild test -workspace Reports.xcworkspace -scheme MADFoundation \
 
 这里的一切都从绿色基线和有边界的改动开始。以下领域适合第一个拉取请求：
 
-* **一处文档更正。** 一个错误的命令、一个过时的事实、一个失效的链接，或一个更清晰的示例。更正不会新增公共页面：文档有六种语言和 41 份公共文档——31 个站点页面，10 份根目录及文件夹文档（其中 4 份在仓库根目录）——而新增页面必须同时翻译成其他五种语言。
+* **一处文档更正。** 一个错误的命令、一个过时的事实、一个失效的链接，或一个更清晰的示例。更正不会新增公共页面：文档有六种语言和 45 份公共文档——35 个站点页面，10 份根目录及文件夹文档（其中 4 份在仓库根目录）——而新增页面必须同时翻译成其他五种语言。
 * **一个钉住已知缺陷的测试。** 一个指出缺陷的开放 issue 是等待被写下的见证：先让失败可复现，然后修复它。
 * **一个小型导出器。** 通过 `MADReportExporterRegistry` 添加一种新的输出格式；注册表接受一个子类，而不是分叉。
 * **一处有范围的现有驱动修复。** 对 MySQL、SQL Server、PostgreSQL 或 SQLite 驱动的一处更正或小幅改进。
@@ -79,6 +79,8 @@ Linux 套件把已知的平台差异记录为 `NEED` 行，而不是静默跳过
 * 填写 [PR 模板](../.github/PULL_REQUEST_TEMPLATE.md)——测试先行清单是给评审者看的，在属实时填写“不适用”是可以的。
 * 展示测试证据：指出失败的测试，说明它证明了什么，并报告整个套件为绿色。触及无头构建的 PR 必须展示其自身分支上的 `./Linux/build.sh` 为绿色。
 * 评审是精确的，维护者会评审每个 PR。小而专注的 diff 落地最快；请预期会有关于失败测试和范围的问题。
+
+**合并即发布。** PR 合并到 `master` 后，一次成功的 `Linux verification` 运行会自动将运行时镜像公开发布到 `ghcr.io/mthomason/mad`，标签为 `latest` 和提交 SHA 的前 8 个字符，针对 `linux/amd64` 构建；如果 `Linux verification` 失败或 `master` 已越过该提交，发布会跳过，拉取请求从不发布。仓库是公开的，因此合并决策涵盖该发布。参见 [`docs/developers/cli.md`](../docs/developers/cli.md) §5.5 和 [`.github/workflows/linux.yml`](../.github/workflows/linux.yml)。
 
 ## 如果你是智能体
 

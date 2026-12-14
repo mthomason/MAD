@@ -6,8 +6,9 @@ Thanks for being here. MAD (Mobile Analytics Document) is an open format and
 embeddable engine for relational reporting: the `.mad` document, the engine that
 refreshes and renders it, the MAD Designer and MAD Viewer apps, and the `mad` CLI.
 The apps run on macOS, Windows, and iOS (iOS is between releases and returns in early
-2027); the headless engine and CLI run on Linux and Windows, and the macOS CLI is a
-developer build through the iOS Simulator, not a native binary. Thirteen frameworks
+2027); the headless engine and CLI run on Linux and Windows, and on macOS
+`./Mac/build.sh --cli` builds a native `mad` (the older iOS Simulator build `CLI/build.sh`
+remains for dependency testing). Thirteen frameworks
 make up the repository — twelve build for macOS as well as iOS, and twelve compile
 headlessly on Linux and Windows.
 
@@ -37,7 +38,7 @@ xcodebuild test -workspace Reports.xcworkspace -scheme MADFoundation \
 # macOS — the app and its end-to-end smoke suite
 ./Mac/build.sh --smoke-test
 
-# Linux — the headless engine: 130 suites, 1,313 tests
+# Linux — the headless engine: 132 suites, 1,414 tests
 ./Linux/build.sh
 ```
 
@@ -51,7 +52,7 @@ sized for a first pull request:
 
 * **A docs correction.** A wrong command, a stale fact, a broken link, or a clearer
   example. A correction does not add a public page: the documentation is six languages
-  and 41 public documents — 31 site pages, 10 root and folder documents (4 at the
+  and 45 public documents — 35 site pages, 10 root and folder documents (4 at the
   repository root) — and a new page must be translated into all five other languages
   at once.
 * **A test that pins a known bug.** An open issue that names a defect is a witness
@@ -124,6 +125,14 @@ Work on a branch off `master` and open the pull request against `master`.
   `./Linux/build.sh` green on its own branch.
 * Review is exact, and the maintainer reviews every PR. Small, focused diffs land
   fastest; expect questions about the failing test and the scope.
+
+**Merging publishes.** After a PR merges to `master`, a successful `Linux verification`
+run automatically publishes the runtime image publicly to `ghcr.io/mthomason/mad` as
+`latest` and the first 8 characters of the commit's SHA, built for `linux/amd64`;
+publication is skipped if `Linux verification` fails or `master` has moved past that
+commit, and pull requests never publish. The repository is public, so the merge decision
+covers that publication. See [`docs/developers/cli.md`](docs/developers/cli.md) §5.5 and
+[`.github/workflows/linux.yml`](.github/workflows/linux.yml).
 
 ## If you are an agent
 

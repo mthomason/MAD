@@ -7,7 +7,9 @@ lang: pt-BR
 
 # Sua primeira execução com a linha de comando `mad`
 
-Este tutorial leva o binário `mad` entregue na Etapa 1 de uma compilação a uma consulta
+Este tutorial usa a superfície da Etapa 1 do binário `mad` no branch `master` atual (a autoria
+da Etapa 2 também está implementada em `master`, mas não foi lançada; a versão estável mais recente,
+v0.8.0, antecede ambas) para levar de uma compilação a uma consulta
 funcional, um relatório atualizado e uma exportação fixada. Ele usa a demonstração offline para a
 metade da consulta e a amostra versionada `Chinook-Standard.mad` para a metade do relatório;
 nenhum servidor de banco de dados é necessário. A seção do mapa de serviços descreve os comandos e
@@ -295,11 +297,13 @@ comportamento pretendido para um artefato versionado.
   e os códigos de saída, linhas e terminais, credenciais, gerações e limites.
 - [A especificação do MADQL](../developers/madql-spec.html) fornece a gramática e a
   semântica local de comparação e agregação.
-- [O rascunho da interface da CLI](../developers/cli-spec.html) é o contrato futuro para os
-  estágios adiados: layout, composição, jobs, o shell e MCP.
+- [O rascunho da interface da CLI](../developers/cli-spec.html) é o contrato futuro para a
+  superfície adiada da Etapa 3: jobs, o shell e MCP.
 
-A Etapa 1 não edita documentos, aplica layouts, compõe relatórios, executa jobs nem salva um
-programa MADQL em um `.mad`; esses são as Etapas 2 e 3. Parâmetros (`--param`) são
+O branch `master` atual implementa a Etapa 1 e a autoria restrita da Etapa 2 — `madql
+save`, `emit` e `apply`, `layout`, migração de `sources`, `labels`, `compose` e `diff` —
+mas nenhuma versão com tag os inclui: a versão estável mais recente, v0.8.0, antecede as
+duas etapas. Jobs, o shell interativo e MCP permanecem na Etapa 3. Parâmetros (`--param`) são
 rejeitados. Fontes de rede gerenciadas usam `verify-full` por padrão, e toda atualização e
 exportação usa a mesma política gerenciada. Uma atualização de trabalho não salvo, ou de trabalho
 com uma substituição temporária, é uma pré-visualização de sessão: ela não salva o documento nem substitui
