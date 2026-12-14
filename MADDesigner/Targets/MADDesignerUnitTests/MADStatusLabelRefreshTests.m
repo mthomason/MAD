@@ -288,6 +288,18 @@
 	return NO;
 }
 
+- (BOOL)waitForLabel:(MADRecordingLabelStatus *)label
+   containsSubstring:(NSString *)substring
+			 timeout:(NSTimeInterval)timeout {
+	NSDate *deadline = [NSDate dateWithTimeIntervalSinceNow:timeout];
+	while (deadline.timeIntervalSinceNow > 0) {
+		if ([self history:label.displayHistory containsSubstring:substring]) return YES;
+		[[NSRunLoop currentRunLoop] runMode:NSDefaultRunLoopMode
+								 beforeDate:[NSDate dateWithTimeIntervalSinceNow:0.01]];
+	}
+	return [self history:label.displayHistory containsSubstring:substring];
+}
+
 - (NSString *)transcriptForLabel:(MADRecordingLabelStatus *)label
 			  formattedPageCount:(NSUInteger)formattedPageCount {
 	NSMutableString *report = [[NSMutableString alloc] init];
@@ -308,12 +320,12 @@
 	MADRecordingLabelStatus *label = [[MADRecordingLabelStatus alloc] initWithFrame:CGRectMake(0, 0, 230, 44)];
 
 	[label updateRefreshStarted];
-	[self runMainLoopFor:0.25];
-	XCTAssertTrue([self history:label.displayHistory containsSubstring:@"Refreshing…"],
+	XCTAssertTrue([self waitForLabel:label containsSubstring:@"Refreshing…" timeout:2.0],
 				  @"the label never displayed the refresh phase");
 
 	[label updateRecordsReadStatusWithNumberOfPagesFormatted:@7];
-	[self runMainLoopFor:0.25];
+	XCTAssertTrue([self waitForLabel:label containsSubstring:@"Formatting page 7." timeout:2.0],
+				  @"the label never displayed the formatting page message");
 
 	NSLog(@"%@", [self transcriptForLabel:label formattedPageCount:1]);
 
