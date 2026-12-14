@@ -821,6 +821,47 @@ else
 	fail stale-plan-no-output-input-unchanged "stale apply changed input or wrote output"
 fi
 
+# A plan naming different bindings bytes is stale; an apply writes nothing.
+python3 -I - "${WORK}/grouped-plan.json" "${WORK}/grouped-stale-bindings.json" <<'PYBIND'
+import json, sys
+plan = json.load(open(sys.argv[1]))
+plan["bindingsSha256"] = "0" * 64
+json.dump(plan, open(sys.argv[2], "w"))
+PYBIND
+expect_exit stale-bindings-check 6 "${MAD}" sources check grouped-stale-bindings.json \
+	--against Grouped-Layout.mad --bindings grouped-new-bindings.json \
+	--snapshot grouped-new.schema.json --json
+expect_contains stale-bindings-diagnostic 'stale-bindings' stale-bindings-check.out
+expect_exit stale-bindings-apply 6 "${MAD}" sources apply grouped-stale-bindings.json \
+	--against Grouped-Layout.mad --bindings grouped-new-bindings.json \
+	--snapshot grouped-new.schema.json --out Grouped-Bindings-Out.mad --json
+if [[ ! -e "${WORK}/Grouped-Bindings-Out.mad" ]]; then
+	pass stale-bindings-no-output
+else
+	fail stale-bindings-no-output "stale-bindings apply wrote output"
+fi
+
+# Boolean JSON values are not valid leaf or occurrence identifiers.
+python3 -I - "${WORK}/grouped-plan.json" "${WORK}/grouped-boolean-plan.json" <<'PYBOOL'
+import json, sys
+plan = json.load(open(sys.argv[1]))
+plan["changes"][0]["leaf"] = True
+plan["changes"][0]["tables"][0]["occurrence"] = True
+json.dump(plan, open(sys.argv[2], "w"))
+PYBOOL
+expect_exit boolean-id-check 6 "${MAD}" sources check grouped-boolean-plan.json \
+	--against Grouped-Layout.mad --bindings grouped-new-bindings.json \
+	--snapshot grouped-new.schema.json --json
+expect_contains boolean-id-diagnostic 'unknown-leaf' boolean-id-check.out
+expect_exit boolean-id-apply 6 "${MAD}" sources apply grouped-boolean-plan.json \
+	--against Grouped-Layout.mad --bindings grouped-new-bindings.json \
+	--snapshot grouped-new.schema.json --out Grouped-Boolean-Out.mad --json
+if [[ ! -e "${WORK}/Grouped-Boolean-Out.mad" ]]; then
+	pass boolean-id-no-output
+else
+	fail boolean-id-no-output "boolean-id apply wrote output"
+fi
+
 # Ambiguous plan mappings are refused before output.
 python3 -I - "${WORK}/grouped-plan.json" "${WORK}/grouped-ambiguous-plan.json" <<'PYAMB'
 import json, sys

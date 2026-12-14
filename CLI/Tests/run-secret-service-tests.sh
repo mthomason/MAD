@@ -12,10 +12,12 @@
 #  touches the user's real keyring: HOME, XDG paths and MAD_CONFIG_HOME are
 #  private temporary directories.
 #
-#  The fake-service scenarios are labelled "simulated": they drive the real
-#  libsecret/GIO error path against a test-owned D-Bus service rather than
-#  gnome-keyring.  Real gnome-keyring denial and user-prompt cancellation
-#  remain unverified in a headless test.
+#  The real-provider section also suspends the disposable gnome-keyring daemon
+#  (SIGSTOP) to exercise the provider's bounded deadline against an unresponsive
+#  real service, then resumes and verifies it.  The fake-service scenarios are
+#  labelled "simulated": they drive the real libsecret/GIO error path against a
+#  test-owned D-Bus service rather than gnome-keyring.  Real gnome-keyring
+#  denial and user-prompt cancellation remain unverified in a headless test.
 #
 #  Optional live check (real protected lookup through --store user):
 #    MAD_SECRET_SERVICE_LIVE_HOST     MySQL host reachable from this process
@@ -287,6 +289,7 @@ stop_keyring() {
 		local exe
 		exe="$(readlink "/proc/${pid}/exe" 2>/dev/null || true)"
 		if [[ "${exe##*/}" == "gnome-keyring-daemon" ]]; then
+			kill -CONT "${pid}" 2>/dev/null || true
 			kill "${pid}" 2>/dev/null || true
 			for _ in $(seq 1 100); do
 				kill -0 "${pid}" 2>/dev/null || break
@@ -1072,6 +1075,44 @@ PY
 	run_cmd live-delete 0 "${MAD}" credentials delete --profile live-synthetic --if-revision "${LIVE_REV}" --json
 else
 	skip live-protected-operation "MAD_SECRET_SERVICE_LIVE_HOST/PASSWORD not set"
+fi
+
+# --- Real provider deadline: disposable gnome-keyring suspended -------------
+
+BIND_TIMEOUT="${WORK}/bindings-timeout.json"
+write_bindings "${BIND_TIMEOUT}" timeout 127.0.0.1 1 billing prefer
+TIMEOUT_FPR="$("${MAD}" sources show timeout --bindings "${BIND_TIMEOUT}" --json 2>/dev/null \
+	| python3 -I -c 'import json,sys;print(json.load(sys.stdin)["fingerprint"])')"
+SECRET_TIMEOUT="$(random_hex)"
+PROFILE_TIMEOUT="timeout-synthetic"
+run_stdin timeout-profile-add 0 \
+	"{\"user\":\"${SYNTH_USER}\",\"password\":\"${SECRET_TIMEOUT}\"}" \
+	"${MAD}" credentials add --bindings "${BIND_TIMEOUT}" --source timeout --credentials-stdin \
+	--expect-endpoint "${TIMEOUT_FPR}" --label "${PROFILE_TIMEOUT}" --json
+py_assert timeout-profile-added "${LAST_OUT}" 'd["ok"] is True and d["profile"]["label"] == args[0]' "${PROFILE_TIMEOUT}"
+TIMEOUT_PID="${KEYRING_PID:-$(bus_owner_pid)}"
+if [[ -n "${TIMEOUT_PID}" ]] && kill -0 "${TIMEOUT_PID}" 2>/dev/null; then
+	kill -STOP "${TIMEOUT_PID}" 2>/dev/null || true
+	TIMEOUT_START="$(date +%s)"
+	run_cmd real-provider-timeout-check 4 timeout 12 "${MAD}" credentials check --bindings "${BIND_TIMEOUT}" --json
+	TIMEOUT_END="$(date +%s)"
+	kill -CONT "${TIMEOUT_PID}" 2>/dev/null || true
+	py_assert real-provider-timeout-reason "${LAST_OUT}" 'd["error"]["reason"] == "timeout" and d["sources"][0]["reason"] == "timeout"'
+	TIMEOUT_SECONDS=$((TIMEOUT_END - TIMEOUT_START))
+	if [[ ${TIMEOUT_SECONDS} -ge 1 && ${TIMEOUT_SECONDS} -le 10 ]]; then
+		pass real-provider-timeout-bounded
+	else
+		fail real-provider-timeout-bounded "deadline took ${TIMEOUT_SECONDS}s (expected 1..10s)"
+	fi
+	run_cmd real-provider-timeout-resumed 0 timeout 10 "${MAD}" credentials status --json
+	py_assert real-provider-timeout-resumed-available "${LAST_OUT}" 'd["provider"]["available"] is True'
+	run_cmd timeout-remove 0 "${MAD}" credentials remove --bindings "${BIND_TIMEOUT}" --source timeout --json
+	TIMEOUT_REV="$(python3 -I -c 'import json,sys; print(json.load(open(sys.argv[1]))["store"]["revision"])' \
+		<("${MAD}" credentials status --json))"
+	run_cmd timeout-delete 0 "${MAD}" credentials delete --profile "${PROFILE_TIMEOUT}" --if-revision "${TIMEOUT_REV}" --json
+	py_assert timeout-delete-ok "${LAST_OUT}" 'd["deleted"] == args[0]' "${PROFILE_TIMEOUT}"
+else
+	skip real-provider-timeout "no disposable gnome-keyring daemon is running"
 fi
 
 # --- Teardown and leak check ------------------------------------------------
