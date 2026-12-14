@@ -227,13 +227,19 @@ it; `--credential-map`/`--credential-dir` selects a read-only service map, and
 build has no interactive `--prompt`; the command reports that and asks for a service
 map instead.
 
-**Verification.** `mad.exe` and the Stage 1 commands are built on the Windows
+**Verification.** `mad.exe` and the Stage 1/2 commands are built on the Windows
 workstation with `Windows/Engine/build.ps1` (the ported suites plus the smoke test);
-running the CLI process suite against that binary belongs to the same handoff,
-which is still required before claiming native Windows verification of Stage 1.
-The hosted `.github/workflows/windows.yml` runs the .NET client and app suites
-against the prebuilt `mad-windows-x64.zip` engine asset attached to the release,
-so it verifies that released engine rather than the current `CLI/Source` revision.
+running the CLI process suite against that binary belongs to the same handoff.
+Native Windows verification of a source revision is that workstation build and
+process suite. The hosted `.github/workflows/windows.yml` runs the .NET client and
+app suites against the prebuilt `mad-windows-x64.zip` engine asset from the
+CI-only prerelease `ci-windows-engine-c24a3114`, built from clean merged commit
+`c24a3114e08192dd17fe9800e45f9c5584ab4607` (engine 9.1 r5487, serve protocol 2).
+Before the suites, its compatibility gate drives `mad.exe serve` and requires the
+protocol from `Versions.yml`, `query-composition`, and the recovery capabilities
+the client uses. It therefore verifies the pinned packaged engine rather than the
+current `CLI/Source` revision; the stable product release remains v0.8.0 and the
+CI prerelease is not a product download.
 
 ## The stdio client (`mad serve`)
 

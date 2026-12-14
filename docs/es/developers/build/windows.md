@@ -308,13 +308,17 @@ o neutrales en bytes en Linux; la CI de Linux y las suites de Apple son las comp
   constantes del formato de documento directamente, para que un proceso que solo enlaza Sqlite3 todavía pueda
   asignar un `driverID` almacenado a un tipo. (La Fase 3b eliminó esta guarda — véase §6c.)
 
-### 6b.3 La CLI de la Etapa 1 (2026-12-12)
+### 6b.3 La CLI basada en el registro (Etapa 1 y Etapa 2)
 
 `build.ps1` recorre `CLI/Source` de forma recursiva (`Core/`, `Commands/`, `Credentials/`,
-`Output/`) y compila cada `.m` en `mad.exe`, así que el binario lleva toda la
-superficie basada en el registro: `run`/`check`/`plan` y los alias `madql`, `sources
-list|show|test|schema`, `demo`, las operaciones de informe, la familia `credentials`,
-y los comandos de descubrimiento. La compilación copia `CLI/Resources/Messages.json` a
+`Output/`, `Authoring/`) y compila cada `.m` en `mad.exe`, así que el binario lleva toda la
+superficie basada en el registro: MADQL independiente (`run`/`check`/`plan`
+y los alias `madql`), `sources list|show|test|schema`, `demo`, las operaciones de
+informe, autoría de la Etapa 2 (`create`, `madql save|emit|apply`, `layout`,
+`labels`, `sources capture|compare|check|apply`, `diff`, `compose init|check|build`),
+la familia `credentials` y los comandos de descubrimiento. Esta es la superficie
+actual de `master` (posterior a `v0.8.0`); la última versión estable `v0.8.0` es
+anterior a la Etapa 1 y a la Etapa 2. La compilación copia `CLI/Resources/Messages.json` a
 `Resources/Messages.json` junto a `mad.exe`; la búsqueda predeterminada de la CLI lo encuentra
 allí, así que `--locale`, `locales list` y la ayuda traducida funcionan sin una
 variable de entorno.
@@ -328,14 +332,22 @@ de solo lectura, y `--credentials-stdin`/`--password-stdin` con `--expect-endpoi
 una credencial de un solo uso. `--prompt` interactivo no está implementado en esta compilación e
 informa que debe usarse un mapa de servicio.
 
-**Traspaso de verificación.** La verificación nativa de Windows de la Etapa 1 aún necesita la
-estación de trabajo: `Windows/Engine/build.ps1` compila los frameworks y `mad.exe` y ejecuta
-las suites portadas más la prueba de humo, y la suite de procesos de la CLI debe ejecutarse
-contra ese binario como parte del mismo traspaso. El archivo alojado
-`.github/workflows/windows.yml` no compila esta revisión: prueba el cliente .NET
-y la aplicación contra el artefacto precompilado `mad-windows-x64.zip` adjunto a la
-versión `v0.8.0`, que es anterior a la Etapa 1, y su compuerta de capacidades solo comprueba
-`query-composition`. No leas una ejecución alojada en verde como una verificación de Windows de la Etapa 1.
+**Traspaso de verificación.** La verificación nativa de Windows de una revisión de código
+fuente es la compilación en la estación de trabajo: `Windows/Engine/build.ps1` compila los
+frameworks y `mad.exe` y ejecuta las suites portadas más la prueba de humo, y las suites de
+procesos de la CLI (`CLI/Tests/run-cli-tests.sh` y `CLI/Tests/run-authoring-tests.sh`)
+se ejecutan contra ese binario como parte del mismo traspaso. El flujo de trabajo alojado
+`.github/workflows/windows.yml` no compila el motor: descarga el `mad-windows-x64.zip`
+precompilado de la versión preliminar exclusiva de CI `ci-windows-engine-c24a3114`,
+compilada a partir del commit fusionado limpio `c24a3114e08192dd17fe9800e45f9c5584ab4607`
+(motor 9.1 r5487, protocolo de serve 2). Antes de las suites .NET, su compuerta de
+compatibilidad ejecuta `mad.exe serve`, compara el `protocolVersion` de `engine-info`
+con el `serve_protocol_version` de `Versions.yml` y exige `query-composition` más las
+capacidades de recuperación que invoca el cliente (`recovery-list`, `recovery-checkpoint`,
+`recovery-recover`, `recovery-adopt`, `recovery-discard`); también rechaza un activo
+cuyo `sourceDirty` sea true. No leas una ejecución alojada en verde como verificación de las
+fuentes del motor de esta rama y no trates la versión preliminar de CI como una descarga de
+producto: la última versión estable sigue siendo `v0.8.0`.
 
 ## 6c. Fase 3b — los controladores, BDHost y los fixtures en vivo
 
@@ -916,8 +928,19 @@ entrada de Windows del `README.md` aterrizaron con la versión sin firmar 0.7 (2
 la página está presente en los seis idiomas bajo el contrato de documentación
 (`docs/project/localization/LOCALIZATION.md`). El flujo de trabajo de verificación de Windows
 (`.github/workflows/windows.yml`) prueba las suites .NET contra el
-activo de motor `mad-windows-x64.zip` adjunto a `v0.8.0`;
-`Windows/package.ps1` ensambla tanto ese activo como el zip de versión de la aplicación.
+activo `mad-windows-x64.zip` de la versión preliminar exclusiva de CI
+`ci-windows-engine-c24a3114`, compilada a partir del commit fusionado limpio
+`c24a3114e08192dd17fe9800e45f9c5584ab4607` (motor 9.1 r5487, protocolo de serve 2).
+Su compuerta de compatibilidad ejecuta `mad.exe serve` (`engine-info` y
+`recovery-list`), compara el protocolo informado con `serve_protocol_version` de
+`Versions.yml` y exige `query-composition` más las capacidades de recuperación
+antes de que se ejecuten las suites; un activo incompatible o sucio falla pronto
+con un diagnóstico accionable. La versión preliminar es una dependencia de prueba,
+no una versión de producto, y la última versión estable sigue siendo `v0.8.0`.
+Actualiza el pin cuando cambien el contrato del motor o el motor empaquetado; la
+lista de verificación del mantenedor es «The Windows engine asset» en el registro
+interno de desarrolladores. `Windows/package.ps1` ensambla el activo del motor y el
+zip de versión de la aplicación.
 
 ## Bases de datos de prueba
 

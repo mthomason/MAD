@@ -324,13 +324,17 @@ or byte-neutral on Linux; the Linux CI and Apple suites are the gates):
   document-format constants directly, so a process linking only Sqlite3 can still
   map a stored `driverID` to a type. (Phase 3b removed this guard — see §6c.)
 
-### 6b.3 The Stage 1 CLI (2026-12-12)
+### 6b.3 The registry CLI (Stage 1 and Stage 2)
 
 `build.ps1` walks `CLI/Source` recursively (`Core/`, `Commands/`, `Credentials/`,
-`Output/`) and compiles every `.m` into `mad.exe`, so the binary carries the whole
-registry-based surface: `run`/`check`/`plan` and the `madql` aliases, `sources
-list|show|test|schema`, `demo`, the report operations, the `credentials` family,
-and the discovery commands. The build copies `CLI/Resources/Messages.json` to
+`Output/`, `Authoring/`) and compiles every `.m` into `mad.exe`, so the binary
+carries the whole registry-based surface: standalone MADQL (`run`/`check`/`plan`
+and the `madql` aliases), `sources list|show|test|schema`, `demo`, the report
+operations, Stage 2 authoring (`create`, `madql save|emit|apply`, `layout`,
+`labels`, `sources capture|compare|check|apply`, `diff`, `compose init|check|build`),
+the `credentials` family, and the discovery commands. This is the current `master`
+surface (post-`v0.8.0`); the latest stable release `v0.8.0` predates Stage 1 and
+Stage 2. The build copies `CLI/Resources/Messages.json` to
 `Resources/Messages.json` beside `mad.exe`; the CLI's default search finds it
 there, so `--locale`, `locales list` and the translated help work without an
 environment variable.
@@ -344,15 +348,22 @@ map, and `--credentials-stdin`/`--password-stdin` with `--expect-endpoint` suppl
 a one-use credential. Interactive `--prompt` is not implemented in this build and
 reports that a service map should be used.
 
-**Verification handoff.** The native Windows verification of Stage 1 still needs the
-workstation: `Windows/Engine/build.ps1` builds the frameworks and `mad.exe` and runs
-the ported suites plus the smoke test, and the CLI process suite has to be run
-against that binary as part of the same handoff. The hosted
-`.github/workflows/windows.yml` does not build this revision: it tests the .NET
-client and app against the prebuilt `mad-windows-x64.zip` asset attached to the
-`v0.8.0` release, which predates Stage 1, and its capability gate only checks
-`query-composition`. Do not read a green hosted run as a Stage 1 Windows
-verification.
+**Verification handoff.** Native Windows verification of a source revision is the
+workstation build: `Windows/Engine/build.ps1` builds the frameworks and `mad.exe`
+and runs the ported suites plus the smoke test, and the CLI process suites
+(`CLI/Tests/run-cli-tests.sh` and `CLI/Tests/run-authoring-tests.sh`) run against
+that binary as part of the same handoff. The hosted `.github/workflows/windows.yml`
+does not build the engine: it downloads the prebuilt `mad-windows-x64.zip` from
+the CI-only prerelease `ci-windows-engine-c24a3114`, built from clean merged commit
+`c24a3114e08192dd17fe9800e45f9c5584ab4607` (engine 9.1 r5487, serve protocol 2).
+Before the .NET suites, its compatibility gate drives `mad.exe serve`, compares
+`engine-info`'s `protocolVersion` with `Versions.yml`'s
+`serve_protocol_version`, and requires `query-composition` plus the recovery
+capabilities the client calls (`recovery-list`, `recovery-checkpoint`,
+`recovery-recover`, `recovery-adopt`, `recovery-discard`); it also rejects an asset
+whose `sourceDirty` is true. Do not read a green hosted run as verification of this
+branch's engine sources, and do not treat the CI prerelease as a product download:
+the latest stable release remains `v0.8.0`.
 
 ## 6c. Phase 3b — the drivers, BDHost and the live fixtures
 
@@ -969,12 +980,18 @@ Apple app links the GNUstep runtime. The public `docs/windows.md` and the
 the page is present in all six languages under the documentation contract
 (`docs/project/localization/LOCALIZATION.md`). The Windows verification workflow
 (`.github/workflows/windows.yml`) tests the .NET suites against the
-`mad-windows-x64.zip` engine asset attached to the `v0.8.0` release. The
-workflow's capability gate runs `mad.exe version --json` and fails the job when
-the asset does not advertise `query-composition`; that keeps an engine
-predating the protocol from being mistaken for a passing run. Repoint the pin
-when the next release carries its own engine asset.
-`Windows/package.ps1` assembles both that asset and the app's release zip.
+`mad-windows-x64.zip` asset from the CI-only prerelease
+`ci-windows-engine-c24a3114`, built from clean merged commit
+`c24a3114e08192dd17fe9800e45f9c5584ab4607` (engine 9.1 r5487, serve protocol 2).
+Its compatibility gate drives `mad.exe serve` (`engine-info` and
+`recovery-list`), compares the reported protocol with
+`Versions.yml`'s `serve_protocol_version`, and requires `query-composition` plus
+the recovery capabilities before the suites run; an incompatible or dirty asset
+fails early with an actionable diagnostic. The prerelease is a test dependency,
+not a product release, and the latest stable release remains `v0.8.0`. Refresh
+the pin when the engine contract or packaged engine changes; the maintainer
+checklist is "The Windows engine asset" in the internal developer record.
+`Windows/package.ps1` assembles the engine asset and the app's release zip.
 
 ## Test databases
 

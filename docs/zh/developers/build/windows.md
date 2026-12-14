@@ -297,15 +297,18 @@ Phase 3a 构建其余无头框架、`.mad` 容器的 C
   文档格式常量，使只链接 Sqlite3 的进程仍能把存储的 `driverID`
   映射为类型。（Phase 3b 移除了该守卫——见 §6c。）
 
-### 6b.3 Stage 1 CLI（2026-12-12）
+### 6b.3 基于注册表的 CLI（Stage 1 与 Stage 2）
 
 `build.ps1` 递归遍历 `CLI/Source`（`Core/`、`Commands/`、`Credentials/`、
-`Output/`），把每个 `.m` 编译进 `mad.exe`，因此该二进制携带整个
-基于注册表的接口面：`run`/`check`/`plan` 和 `madql` 别名、`sources
-list|show|test|schema`、`demo`、报表操作、`credentials` 家族，
-以及发现命令。构建会把 `CLI/Resources/Messages.json` 复制到
-`mad.exe` 旁的 `Resources/Messages.json`；CLI 的默认搜索会在那里找到它，
-因此 `--locale`、`locales list` 和翻译后的帮助无需环境变量即可工作。
+`Output/`、`Authoring/`），把每个 `.m` 编译进 `mad.exe`，因此该二进制携带整个
+基于注册表的接口面：独立 MADQL（`run`/`check`/`plan` 和 `madql` 别名）、
+`sources list|show|test|schema`、`demo`、报表操作、Stage 2 编写（`create`、
+`madql save|emit|apply`、`layout`、`labels`、`sources capture|compare|check|apply`、
+`diff`、`compose init|check|build`）、`credentials` 家族，以及发现命令。这是当前 `master`
+接口面（`v0.8.0` 之后）；最新稳定版本 `v0.8.0` 早于 Stage 1 和 Stage 2。构建会把
+`CLI/Resources/Messages.json` 复制到 `mad.exe` 旁的 `Resources/Messages.json`；
+CLI 的默认搜索会在那里找到它，因此 `--locale`、`locales list` 和翻译后的帮助无需
+环境变量即可工作。
 
 凭据提供者是 `MADWindowsCredentialProvider`，构建于 Win32
 Credential Manager（`CredReadW`/`CredWriteW`/`CredDeleteW`）：每个配置版本
@@ -315,14 +318,20 @@ Credential Manager（`CredReadW`/`CredWriteW`/`CredDeleteW`）：每个配置版
 服务映射，而 `--credentials-stdin`/`--password-stdin` 配合 `--expect-endpoint`
 提供一次性凭据。此构建未实现交互式 `--prompt`，并会报告应使用服务映射。
 
-**验证交接。** Stage 1 的原生 Windows 验证仍需要工作站：
+**验证交接。** 源码修订的原生 Windows 验证是工作站构建：
 `Windows/Engine/build.ps1` 构建框架和 `mad.exe` 并运行移植的套件和
-冒烟测试，CLI 进程套件必须作为同一交接的一部分针对该二进制运行。托管的
-`.github/workflows/windows.yml` 不构建此修订：它针对附加在
-`v0.8.0` 发布上的预构建 `mad-windows-x64.zip` 资产测试 .NET
-客户端和应用，该版本早于 Stage 1，其能力闸门只检查
-`query-composition`。不要把托管的绿色运行解读为 Stage 1 Windows
-验证。
+冒烟测试，CLI 进程套件（`CLI/Tests/run-cli-tests.sh` 和
+`CLI/Tests/run-authoring-tests.sh`）作为同一交接的一部分针对该二进制运行。托管的
+`.github/workflows/windows.yml` 不构建引擎：它从仅限 CI 的预发布
+`ci-windows-engine-c24a3114` 下载预构建的 `mad-windows-x64.zip`，该预发布由
+干净的合并提交 `c24a3114e08192dd17fe9800e45f9c5584ab4607` 构建（引擎 9.1 r5487，
+serve 协议 2）。在 .NET 套件之前，其兼容性闸门驱动 `mad.exe serve`，将
+`engine-info` 的 `protocolVersion` 与 `Versions.yml` 的 `serve_protocol_version`
+比较，并要求 `query-composition` 加上客户端调用的恢复能力
+（`recovery-list`、`recovery-checkpoint`、`recovery-recover`、`recovery-adopt`、
+`recovery-discard`）；它还会拒绝 `sourceDirty` 为 true 的资产。不要把托管的绿色
+运行解读为对此分支引擎源码的验证，也不要把 CI 预发布当作产品下载：最新稳定
+版本仍是 `v0.8.0`。
 
 ## 6c. Phase 3b——驱动、BDHost 与实时 fixture
 
@@ -883,9 +892,15 @@ WPF **关于**窗口（Phase 5 shell 证明，Phase 6e 完成；引擎/应用版
 Apple 应用链接 GNUstep 运行时。公开的 `docs/windows.md` 和
 `README.md` 的 Windows 条目随 0.7 未签名发布（2026-11-21）落地；
 该页面在文档契约（`docs/project/localization/LOCALIZATION.md`）下以全部六种语言存在。Windows 验证工作流
-（`.github/workflows/windows.yml`）针对附加到
-`v0.8.0` 的 `mad-windows-x64.zip` 引擎资产测试 .NET 套件；
-`Windows/package.ps1` 组装该资产和应用发布 zip。
+（`.github/workflows/windows.yml`）针对来自仅限 CI 预发布
+`ci-windows-engine-c24a3114` 的 `mad-windows-x64.zip` 资产测试 .NET 套件，该预发布由
+干净的合并提交 `c24a3114e08192dd17fe9800e45f9c5584ab4607` 构建（引擎 9.1 r5487，
+serve 协议 2）。其兼容性闸门驱动 `mad.exe serve`（`engine-info` 和 `recovery-list`），
+将报告的协议与 `Versions.yml` 的 `serve_protocol_version` 比较，并在套件运行前
+要求 `query-composition` 加上恢复能力；不兼容或脏的资产会以可操作的诊断提前失败。
+该预发布是测试依赖，不是产品发布，最新稳定版本仍是 `v0.8.0`。当引擎契约或打包的
+引擎发生变化时更新锁定；维护者检查清单是内部开发者记录中的
+“The Windows engine asset”。`Windows/package.ps1` 组装引擎资产和应用发布 zip。
 
 ## 测试数据库
 

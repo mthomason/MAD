@@ -306,13 +306,17 @@ ou neutras em bytes no Linux; a CI Linux e as suítes Apple são os portões):
   constantes de formato de documento diretamente, para que um processo que vincule apenas Sqlite3 ainda possa
   mapear um `driverID` armazenado para um tipo. (A Fase 3b removeu essa proteção — veja §6c.)
 
-### 6b.3 A CLI da Etapa 1 (2026-12-12)
+### 6b.3 A CLI baseada em registro (Etapa 1 e Etapa 2)
 
 O `build.ps1` percorre `CLI/Source` recursivamente (`Core/`, `Commands/`, `Credentials/`,
-`Output/`) e compila cada `.m` em `mad.exe`, então o binário carrega toda a
-superfície baseada em registro: `run`/`check`/`plan` e os aliases `madql`, `sources
-list|show|test|schema`, `demo`, as operações de relatório, a família `credentials`
-e os comandos de descoberta. A compilação copia `CLI/Resources/Messages.json` para
+`Output/`, `Authoring/`) e compila cada `.m` em `mad.exe`, então o binário carrega toda a
+superfície baseada em registro: MADQL autônomo (`run`/`check`/`plan` e os aliases
+`madql`), `sources list|show|test|schema`, `demo`, as operações de relatório,
+autoria da Etapa 2 (`create`, `madql save|emit|apply`, `layout`, `labels`,
+`sources capture|compare|check|apply`, `diff`, `compose init|check|build`), a
+família `credentials` e os comandos de descoberta. Esta é a superfície atual do
+`master` (pós-`v0.8.0`); a versão estável mais recente `v0.8.0` é anterior à
+Etapa 1 e à Etapa 2. A compilação copia `CLI/Resources/Messages.json` para
 `Resources/Messages.json` ao lado de `mad.exe`; a busca padrão da CLI o encontra
 ali, então `--locale`, `locales list` e a ajuda traduzida funcionam sem uma
 variável de ambiente.
@@ -326,14 +330,21 @@ somente leitura, e `--credentials-stdin`/`--password-stdin` com `--expect-endpoi
 uma credencial de uso único. O `--prompt` interativo não está implementado nesta compilação e
 relata que um mapa de serviços deve ser usado.
 
-**Entrega de verificação.** A verificação nativa no Windows da Etapa 1 ainda precisa da
-estação de trabalho: `Windows/Engine/build.ps1` compila os frameworks e o `mad.exe` e executa
-as suítes portadas mais o teste rápido, e a suíte de processos da CLI precisa ser executada
-contra esse binário como parte da mesma entrega. O `.github/workflows/windows.yml` hospedado
-não compila esta revisão: ele testa o cliente .NET e o aplicativo contra o ativo pré-compilado
-`mad-windows-x64.zip` anexado à versão `v0.8.0`, que antecede a Etapa 1, e seu portão de
-capacidades verifica apenas `query-composition`. Não leia uma execução hospedada verde como uma
-verificação da Etapa 1 no Windows.
+**Entrega de verificação.** A verificação nativa no Windows de uma revisão de código-fonte é
+a compilação na estação de trabalho: `Windows/Engine/build.ps1` compila os frameworks e o
+`mad.exe` e executa as suítes portadas mais o teste rápido, e as suítes de processos da CLI
+(`CLI/Tests/run-cli-tests.sh` e `CLI/Tests/run-authoring-tests.sh`) são executadas contra
+esse binário como parte da mesma entrega. O `.github/workflows/windows.yml` hospedado não
+compila a engine: ele baixa o `mad-windows-x64.zip` pré-compilado do pré-lançamento exclusivo
+da CI `ci-windows-engine-c24a3114`, construído a partir do commit mesclado limpo
+`c24a3114e08192dd17fe9800e45f9c5584ab4607` (engine 9.1 r5487, protocolo de serve 2). Antes
+das suítes .NET, seu portão de compatibilidade aciona `mad.exe serve`, compara o
+`protocolVersion` de `engine-info` com o `serve_protocol_version` de `Versions.yml` e exige
+`query-composition` mais as capacidades de recuperação que o cliente chama (`recovery-list`,
+`recovery-checkpoint`, `recovery-recover`, `recovery-adopt`, `recovery-discard`); ele também
+rejeita um ativo cujo `sourceDirty` seja true. Não leia uma execução hospedada verde como
+verificação das fontes da engine deste branch, e não trate o pré-lançamento da CI como um
+download de produto: a versão estável mais recente permanece `v0.8.0`.
 
 ## 6c. Fase 3b — os drivers, o BDHost e os fixtures ativos
 
@@ -913,8 +924,18 @@ entrada do Windows no `README.md` chegaram com a versão 0.7 não assinada (2026
 a página está presente nos seis idiomas sob o contrato de documentação
 (`docs/project/localization/LOCALIZATION.md`). O workflow de verificação do Windows
 (`.github/workflows/windows.yml`) testa as suítes .NET contra o
-ativo de engine `mad-windows-x64.zip` anexado ao `v0.8.0`;
-`Windows/package.ps1` monta tanto esse ativo quanto o zip de versão do aplicativo.
+ativo `mad-windows-x64.zip` do pré-lançamento exclusivo da CI
+`ci-windows-engine-c24a3114`, construído a partir do commit mesclado limpo
+`c24a3114e08192dd17fe9800e45f9c5584ab4607` (engine 9.1 r5487, protocolo de serve 2).
+Seu portão de compatibilidade aciona `mad.exe serve` (`engine-info` e
+`recovery-list`), compara o protocolo relatado com `serve_protocol_version` de
+`Versions.yml` e exige `query-composition` mais as capacidades de recuperação
+antes de as suítes rodarem; um ativo incompatível ou sujo falha cedo com um
+diagnóstico acionável. O pré-lançamento é uma dependência de teste, não uma versão
+de produto, e a versão estável mais recente permanece `v0.8.0`. Atualize o pin
+quando o contrato da engine ou a engine empacotada mudar; a lista de verificação
+do mantenedor é “The Windows engine asset” no registro interno de desenvolvedores.
+O `Windows/package.ps1` monta o ativo da engine e o zip de versão do aplicativo.
 
 ## Bancos de dados de teste
 

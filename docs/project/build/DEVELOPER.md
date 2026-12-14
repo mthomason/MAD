@@ -45,12 +45,20 @@ not on `PATH` by default and the script finds it.
 ./Linux/build.sh --rebuild    cold rebuild (~15-25 minutes)
 ```
 
-Nothing built there ships: it compiles the eleven headless frameworks against
-GNUstep, runs ported versions of their tests plus a toolchain probe, and builds
-the `mad` CLI beside them. All six verbs run inside the image; `export --format
-pdf` refuses with its reason (the Linux PDF writer is deferred). The GNUstep
-divergences it found are listed in `Linux/README.md`, which also carries the
-checkpoint's runs and the fixtures they use (`CLI/Fixtures/`).
+The local build and test images do not ship; the CLI runtime image is also
+published to GHCR. On a successful push to `master`, the `publish-image` job in
+`.github/workflows/linux.yml` runs only after Linux verification succeeds and
+only if the commit is still the master tip, pushing
+`ghcr.io/mthomason/mad:latest` and `:<short-sha>` for `linux/amd64`; pull
+requests never publish. Manual `workflow_dispatch` of
+`.github/workflows/publish-image.yml` publishes the selected commit per its
+`require_tip` option (default `false`). The build compiles the twelve headless
+frameworks against GNUstep, runs ported versions of their tests plus a toolchain
+probe, and builds the `mad` CLI beside them. The CLI's report, Stage 1 and Stage 2
+commands run inside the image; `export --format pdf` refuses with its reason (the
+Linux PDF writer is deferred).
+The GNUstep divergences it found are listed in `Linux/README.md`, which also
+carries the checkpoint's runs and the fixtures they use (`CLI/Fixtures/`).
 
 The iOS regression gate for the platform guards those builds required:
 
@@ -67,37 +75,78 @@ the newest one has no device of that name.)
 `.github/workflows/windows.yml` does not build the engine. The engine needs the
 elevated Windows workstation (Visual Studio, MSYS2, Clang, GNUstep from source —
 see `docs/developers/build/windows.md`), so the workflow downloads the
-`mad-windows-x64.zip` asset attached to a release and runs the .NET suites
-against it. Two values in the workflow pin that asset:
+`mad-windows-x64.zip` asset from a release and runs the .NET suites against it.
+The pinned asset is attached to a **CI-only prerelease** at
+`https://github.com/mthomason/MAD/releases/tag/ci-windows-engine-c24a3114`, not
+to a product release. It is a Windows verification dependency, not a product
+download; the latest stable release remains `v0.8.0`. The asset was built from
+clean merged commit `c24a3114e08192dd17fe9800e45f9c5584ab4607` (engine 9.1,
+revision r5487, serve protocol 2). Two values in the workflow pin that asset:
 
 ```yaml
-MAD_ENGINE_TAG: v0.8.0
-MAD_ENGINE_SHA256: 07aee54851c475c436741a90c993c91446159a0b6bee6f1d56ea9f7f7a8ea29a
+MAD_ENGINE_TAG: ci-windows-engine-c24a3114
+MAD_ENGINE_SHA256: e4fcbc4f8a1d9cad33ab403bb41cca51c8c4e3be47fc017c8cd3e31b3ff0a3d7
 ```
 
 The checksum is verified before extraction, so a replaced, truncated, or
 different asset fails the download step with the actual and expected hashes
-rather than being used. The capability gate after it (`mad.exe version --json`
-must advertise `query-composition`) catches a stale engine whose protocol is
-too old; the checksum catches everything else.
+rather than being used. Before any suite runs, the compatibility gate starts
+`mad.exe serve`, sends `engine-info` and `recovery-list`, compares the reported
+`protocolVersion` with `serve_protocol_version` in `Versions.yml`, and requires
+`query-composition` plus the recovery capabilities (`recovery-list`,
+`recovery-checkpoint`, `recovery-recover`, `recovery-adopt`,
+`recovery-discard`). It also rejects an asset reporting `sourceDirty=true`. An
+older protocol-1 asset fails there with an actionable diagnostic instead of
+producing later "unknown method" failures. The gate deliberately does not
+require the asset's source commit to equal the PR commit: the job warns on the
+run when they differ and verifies the .NET client and WPF app against the pinned
+packaged engine, not native Windows sources.
 
-Refresh the pin when a release carries a new engine. This is the checklist:
+Refresh the pin when the engine contract or packaged engine changes: a change
+to `serve`'s protocol or required methods/capabilities, document/cache/query/
+layout/export behavior exercised by the Windows client, recovery or composition
+semantics, or a runtime/compiler/library change that alters the shipped engine.
+A WPF-only or test-only change that does not alter that contract does not need a
+new asset; the source-revision warning keeps the distinction visible. This is
+the checklist:
 
-1. On the elevated workstation, from the release commit at `C:\dev\MAD`:
-   `pwsh -File .\Windows\Engine\build.ps1`, then
-   `pwsh -File .\Windows\package.ps1`. The second produces
+1. On the elevated workstation, from a clean checkout of the intended merged
+   commit (an isolated worktree is fine): if the GNUstep toolchain is already
+   built, `pwsh -File .\Windows\Engine\build.ps1 -SkipToolchain` (otherwise run
+   it without `-SkipToolchain`), then `pwsh -File .\Windows\package.ps1
+   -OutputDir <distinct-output-dir>`. The second produces
    `mad-windows-x64.zip` and its `.sha256` beside the app's release zip.
-2. Attach both files to the new release tag (`gh release upload <tag>
-   mad-windows-x64.zip mad-windows-x64.zip.sha256`).
-3. Record the hash: `(Get-FileHash -Algorithm SHA256 .\mad-windows-x64.zip).Hash`.
+2. Verify the packaged engine's `mad.exe version --json` reports the intended
+   `sourceCommit`, `sourceDirty: false`, engine version/revision, and protocol,
+   and run the Windows client and WPF tests against a clean extraction before
+   publishing it.
+3. Publish a dedicated GitHub **prerelease** for a CI dependency (non-version
+   tag, `--prerelease --latest=false`, clear CI-only title/notes); do not tag a
+   stable release or overwrite an existing tag or asset. Upload only
+   `mad-windows-x64.zip` and `mad-windows-x64.zip.sha256` (for example with
+   `gh release upload <tag> mad-windows-x64.zip mad-windows-x64.zip.sha256`),
+   then re-download and verify the published bytes. No current workflow triggers
+   on tag/release events; inspect the workflows before creating a release if
+   that changes.
+4. Record the hash: `(Get-FileHash -Algorithm SHA256 .\mad-windows-x64.zip).Hash`.
    It must equal the contents of the `.sha256` sidecar.
-4. Update `MAD_ENGINE_TAG` and `MAD_ENGINE_SHA256` in
-   `.github/workflows/windows.yml` in one commit.
-5. Open the PR. Windows verification downloads the asset, verifies the hash,
-   and the capability gate proves the engine answers this branch's protocol.
+5. Update `MAD_ENGINE_TAG` and `MAD_ENGINE_SHA256` in
+   `.github/workflows/windows.yml` in one commit, with any workflow/doc updates.
+6. Open the PR. Windows verification downloads the asset, verifies the hash,
+   passes the protocol/composition/recovery compatibility gate, and runs both
+   .NET suites.
 
 Do not copy the hashes from the preview of a replaced asset or reuse the
 previous release's values: the step's error names this section when they drift.
+Do not present a CI prerelease as the public product or change site/project
+release metadata to point at it; product downloads stay on the stable release.
+
+**Follow-up option (source-built Windows CI).** The hosted job currently tests
+a packaged engine; native source verification remains the workstation build
+above. A future source-built Windows CI would need a reproducible Windows
+runner recipe (or a dedicated disposable build runner) for the pinned Clang/
+GNUstep/C-library toolchain. Do not configure a persistent self-hosted runner
+on a developer workstation; record any future runner choice separately.
 
 ## Test Databases (Docker)
 
@@ -196,13 +245,14 @@ There is deliberately **no `MAD_TDS_TEST_PORT`**: the TDS live suite hardcodes
 
 On Windows, the local CLI fixtures are refreshed with `--host 127.0.0.1` (the
 documents store `mac`; the flag overrides it for one run without rewriting the
-document):
-
-```powershell
-mad refresh CLI\Fixtures\MySQL.employees.mad --host 127.0.0.1 --port 13306 --credentials root:root --rows 50 --no-keychain
-mad refresh CLI\Fixtures\TDS.AdventureWorksLT2022.mad --host 127.0.0.1 --port 1433 --credentials 'sa:Root1@Root2' --rows 20 --no-keychain
-mad refresh CLI\Fixtures\Postgres.chinook.mad --host 127.0.0.1 --port 5432 --credentials mad:mad_test_pw --rows 25 --no-keychain
-```
+document). Credentials use the current registry CLI flow: the legacy
+`--credentials` and `--no-keychain` options were removed in Stage 1.2. Use
+`--store user` after provisioning with `mad credentials add`, a read-only
+`--credential-map`/`--credential-dir` service map, or a one-use
+`--password-stdin`/`--credentials-stdin` with `--expect-endpoint` (see
+`docs/developers/cli.md` §3.4). For example, a service map and `--store user`
+work without a plaintext password in argv; `--rows` makes the refresh a session
+preview that does not replace the saved generation.
 
 **MySQL is on 13306, not 3306.** The Oracle MySQL installer's launchd service
 (`com.oracle.oss.mysql.mysqld`) may own 3306 on this Mac, as it did on
@@ -234,7 +284,12 @@ nothing from it survives except the images it builds:
 * `mad-linux-toolchain:1` — the toolchain cache base (1.15 GB);
 * `mad-linux:phase-b` — the build/test image (6.69 GB), whose default command
   runs ctest;
-* `mad-cli:latest` — the CLI runtime image (283 MB; `Linux/README.md`).
+* `mad-cli:latest` — the CLI runtime image (283 MB; `Linux/README.md`). The
+  published image is `ghcr.io/mthomason/mad:latest` and `:<short-sha>`
+  (`linux/amd64`), published automatically by the `publish-image` job after
+  Linux verification succeeds on a `master` push and only if the commit is still
+  the master tip; manual `workflow_dispatch` publishes per its `require_tip`
+  option, and pull requests never publish.
 
 `docker ps -a` should therefore show `mad-mysql`, `mad-mssql`, and
 `mad-postgres` (running or stopped), and nothing else from this project.
