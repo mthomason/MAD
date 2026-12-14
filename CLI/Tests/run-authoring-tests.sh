@@ -470,50 +470,94 @@ if [[ $? -eq 0 ]]; then pass grouped-rename-bindings-layout-membership-totals; e
 	fail grouped-rename-bindings-layout-membership-totals "grouped migration mismatch"
 fi
 
-# Formula and label-link elements carry expressions this build cannot rewrite.
-# Build a fixture with one of each and prove apply refuses with the element id,
-# leaves the input archive unchanged, and writes no destination.
-python3 -I - "${WORK}" <<'PYGROUP'
+# ------------------------------------------------------ formula migration ---
+# A formula's source is a string, so migration rewrites only tokens confirmed
+# against typed query-field identities.  A label-link has no typed field edge
+# (only text and url); it is preserved untouched and reported as a limitation.
+python3 -I - "${WORK}" <<'PYFORMULA'
 import bz2, io, json, os, sqlite3, sys, tarfile
 work = sys.argv[1]
-raw = open(os.path.join(work, "Grouped-Layout.mad"), "rb").read()
-header, root = raw[:16], os.path.join(work, "formula-source")
-os.makedirs(root)
-with tarfile.open(fileobj=io.BytesIO(bz2.decompress(raw[16:]))) as archive:
-    archive.extractall(root)
-store = os.path.join(root, "StoreContent", "store.sqlite")
-db = sqlite3.connect(store)
-detail_row = db.execute(
-    "select r.identifier from RptqDocumentSectionRows r "
-    "join RptqDocumentSection s on r.inSection_identifier=s.identifier "
-    "where s.type=5 order by r.identifier limit 1").fetchone()[0]
-next_id = db.execute("select coalesce(max(identifier),0)+1 from RptqDocumentElement").fetchone()[0]
-position = db.execute("select coalesce(max(position),0)+1 from RptqDocumentElement").fetchone()[0]
-db.execute(
-    "insert into RptqDocumentElement "
-    "(identifier,kind,type,dropIndex,fontsize,fontname,inSectionRow_identifier,position,name,source) "
-    "values (?,?,?,?,?,?,?,?,?,?)",
-    (next_id, "RptqDocumentElementFormula", 4, position, 10.0, "Helvetica Neue",
-     detail_row, position, "Double Amount", "s.amount * 2"))
-db.execute(
-    "insert into RptqDocumentElement "
-    "(identifier,kind,type,dropIndex,fontsize,fontname,inSectionRow_identifier,position,text,url) "
-    "values (?,?,?,?,?,?,?,?,?,?)",
-    (next_id + 1, "RptqDocumentElementLabelLink", 10, position + 1, 10.0,
-     "Helvetica Neue", detail_row, position + 1, "Open",
-     "https://example.invalid/report"))
-db.commit(); db.close()
-output = io.BytesIO()
-with tarfile.open(fileobj=output, mode="w:bz2") as archive:
-    for name in os.listdir(root):
-        archive.add(os.path.join(root, name), arcname=name)
-open(os.path.join(work, "Grouped-Formula.mad"), "wb").write(header + output.getvalue())
-open(os.path.join(work, "formula-element-id.txt"), "w").write(str(next_id))
-PYGROUP
+base = open(os.path.join(work, "Grouped-Layout.mad"), "rb").read()
+header = base[:16]
+
+def insert_elements(target_doc, elements):
+    root = os.path.join(work, "fm-" + os.urandom(4).hex())
+    os.makedirs(root)
+    with tarfile.open(fileobj=io.BytesIO(bz2.decompress(base[16:]))) as archive:
+        archive.extractall(root)
+    db = sqlite3.connect(os.path.join(root, "StoreContent", "store.sqlite"))
+    detail_row = db.execute(
+        "select r.identifier from RptqDocumentSectionRows r "
+        "join RptqDocumentSection s on r.inSection_identifier=s.identifier "
+        "where s.type=5 order by r.identifier limit 1").fetchone()[0]
+    next_id = db.execute("select coalesce(max(identifier),0)+1 from RptqDocumentElement").fetchone()[0]
+    position = db.execute("select coalesce(max(position),0)+1 from RptqDocumentElement").fetchone()[0]
+    ids = {}
+    for spec in elements:
+        kind = spec["kind"]
+        if kind == "formula":
+            db.execute(
+                "insert into RptqDocumentElement "
+                "(identifier,kind,type,dropIndex,fontsize,fontname,inSectionRow_identifier,position,name,source) "
+                "values (?,?,?,?,?,?,?,?,?,?)",
+                (next_id, "RptqDocumentElementFormula", 4, position, 10.0, "Helvetica Neue",
+                 detail_row, position, spec["name"], spec["source"]))
+        elif kind == "static-label":
+            db.execute(
+                "insert into RptqDocumentElement "
+                "(identifier,kind,type,dropIndex,fontsize,fontname,inSectionRow_identifier,position,text) "
+                "values (?,?,?,?,?,?,?,?,?)",
+                (next_id, "RptqDocumentElementLabel", 1, position, 10.0, "Helvetica Neue",
+                 detail_row, position, spec["text"]))
+        elif kind == "label-link":
+            db.execute(
+                "insert into RptqDocumentElement "
+                "(identifier,kind,type,dropIndex,fontsize,fontname,inSectionRow_identifier,position,text,url) "
+                "values (?,?,?,?,?,?,?,?,?,?)",
+                (next_id, "RptqDocumentElementLabelLink", 10, position, 10.0, "Helvetica Neue",
+                 detail_row, position, spec["text"], spec["url"]))
+        ids[spec["key"]] = next_id
+        next_id += 1
+        position += 1
+    db.commit(); db.close()
+    output = io.BytesIO()
+    with tarfile.open(fileobj=output, mode="w:bz2") as archive:
+        for name in os.listdir(root):
+            archive.add(os.path.join(root, name), arcname=name)
+    open(os.path.join(work, target_doc), "wb").write(header + output.getvalue())
+    return ids
+
+ids = insert_elements("Grouped-Formula.mad", [
+    {"key": "formula", "kind": "formula", "name": "Double Amount", "source": "s.amount * 2"},
+    {"key": "link", "kind": "label-link", "text": "Open", "url": "https://example.invalid/report"},
+])
+json.dump(ids, open(os.path.join(work, "grouped-formula-ids.json"), "w"))
+
+link_ids = insert_elements("Grouped-Link.mad", [
+    {"key": "link", "kind": "label-link", "text": "Open", "url": "https://example.invalid/report"},
+])
+json.dump(link_ids, open(os.path.join(work, "grouped-link-ids.json"), "w"))
+
+expr_ids = insert_elements("Grouped-Expressions.mad", [
+    {"key": "if", "kind": "formula", "name": "Amount Formula",
+     "source": "IF(s.amount > 0, 'amount', s.amount + 1)"},
+    {"key": "quoted", "kind": "formula", "name": "Quoted Formula",
+     "source": "ROUND([s].[amount], 2) + \"amount\""},
+    {"key": "noop", "kind": "formula", "name": "amount", "source": "1 + 1"},
+    {"key": "static_amount", "kind": "static-label", "text": "amount"},
+    {"key": "static_field", "kind": "static-label", "text": "s.amount"},
+    {"key": "link", "kind": "label-link", "text": "amount", "url": "https://example.invalid/s.amount"},
+])
+json.dump(expr_ids, open(os.path.join(work, "grouped-expr-ids.json"), "w"))
+PYFORMULA
+if [[ $? -eq 0 ]]; then pass grouped-fixtures; else fail grouped-fixtures "formula fixtures could not be built"; fi
+
+# Formula source `s.amount * 2` is rewritten to `s.gross * 2`; the label-link
+# is preserved unchanged and named as a limitation warning.
 expect_exit grouped-formula-compare 0 "${MAD}" sources compare Grouped-Formula.mad --source 1 \
 	--target sales --bindings grouped-new-bindings.json --snapshot grouped-new.schema.json \
 	--out grouped-formula-plan.json --json
-python3 -I - "${WORK}/grouped-formula-plan.json" <<'PYGROUP'
+python3 -I - "${WORK}/grouped-formula-plan.json" <<'PYPLAN'
 import json, sys
 path = sys.argv[1]
 plan = json.load(open(path))
@@ -525,27 +569,25 @@ for field in fields:
         field["decision"] = "map"; field["to"] = "territory"; field.pop("candidates", None)
 plan["changes"][0]["tables"][0]["fields"] = [f for f in fields if f.get("decision") != "add"]
 json.dump(plan, open(path, "w"))
-PYGROUP
+PYPLAN
 expect_exit grouped-formula-check 0 "${MAD}" sources check grouped-formula-plan.json \
 	--against Grouped-Formula.mad --bindings grouped-new-bindings.json \
 	--snapshot grouped-new.schema.json --json
+expect_contains grouped-formula-warning-code '"code":"label-link-not-field-bound"' grouped-formula-check.out
+FORMULA_ID="$(json_value "${WORK}/grouped-formula-ids.json" formula)"
+LINK_ID="$(json_value "${WORK}/grouped-formula-ids.json" link)"
+expect_contains grouped-formula-warning-element "\"element\":${LINK_ID}" grouped-formula-check.out
 FORMULA_DIGEST="$(python3 -I - "${WORK}/Grouped-Formula.mad" <<'PYFORMULA'
 import hashlib, sys
 print(hashlib.sha256(open(sys.argv[1], "rb").read()).hexdigest())
 PYFORMULA
 )"
-expect_exit grouped-formula-apply 6 "${MAD}" sources apply grouped-formula-plan.json \
+expect_exit grouped-formula-apply 0 "${MAD}" sources apply grouped-formula-plan.json \
 	--against Grouped-Formula.mad --bindings grouped-new-bindings.json \
-	--snapshot grouped-new.schema.json --out Grouped-Formula-Refused.mad --json
-expect_contains grouped-formula-code 'E_UNSUPPORTED' grouped-formula-apply.out
-expect_contains grouped-formula-reason 'carries an expression or link' grouped-formula-apply.out
-expect_contains grouped-formula-location "The element $(cat formula-element-id.txt)" \
-	grouped-formula-apply.out
-if [[ ! -e "${WORK}/Grouped-Formula-Refused.mad" ]]; then
-	pass grouped-formula-no-output
-else
-	fail grouped-formula-no-output "the refused apply wrote a destination"
-fi
+	--snapshot grouped-new.schema.json --out Grouped-Formula-Migrated.mad --json
+expect_contains grouped-formula-rewrite '"after":"s.gross * 2"' grouped-formula-apply.out
+expect_contains grouped-formula-rewrite-element "\"element\":${FORMULA_ID}" grouped-formula-apply.out
+expect_contains grouped-formula-warning-apply '"code":"label-link-not-field-bound"' grouped-formula-apply.out
 CURRENT_FORMULA_DIGEST="$(python3 -I - "${WORK}/Grouped-Formula.mad" <<'PYFORMULA'
 import hashlib, sys
 print(hashlib.sha256(open(sys.argv[1], "rb").read()).hexdigest())
@@ -554,46 +596,42 @@ PYFORMULA
 if [[ "${CURRENT_FORMULA_DIGEST}" == "${FORMULA_DIGEST}" ]]; then
 	pass grouped-formula-input-unchanged
 else
-	fail grouped-formula-input-unchanged "the refused apply changed its input"
+	fail grouped-formula-input-unchanged "the migration changed its input"
+fi
+expect_exit grouped-formula-refresh 0 "${MAD}" refresh Grouped-Formula-Migrated.mad --json
+expect_contains grouped-formula-refresh-rows '"rowCount":4' grouped-formula-refresh.out
+expect_exit grouped-formula-layout-emit 0 "${MAD}" layout emit Grouped-Formula-Migrated.mad \
+	--out grouped-formula-migrated.layout.json --json
+expect_exit grouped-formula-export 0 "${MAD}" export Grouped-Formula-Migrated.mad --cached \
+	--format html --out grouped-formula-migrated.html --json
+python3 -I - "${WORK}" "${FORMULA_ID}" "${LINK_ID}" <<'PYFORMULA'
+import json, os, sys
+work, formula_id, link_id = sys.argv[1], int(sys.argv[2]), int(sys.argv[3])
+layout = json.load(open(os.path.join(work, "grouped-formula-migrated.layout.json")))
+elements = {e["id"]: e for e in layout["elements"]}
+formula = elements[formula_id]
+assert formula["kind"] == "formula"
+assert formula["formula"]["source"] == "s.gross * 2", formula
+assert formula["formula"]["name"] == "Double Amount", formula
+link = elements[link_id]
+assert link["kind"] == "label-link"
+assert link["text"] == "Open" and link["url"] == "https://example.invalid/report", link
+assert any(e["kind"] == "aggregate" and e["aggregate"].get("field") == "s.gross" for e in layout["elements"])
+assert any(e["kind"] == "data-field" and e.get("field") == "s.gross" for e in layout["elements"])
+html = open(os.path.join(work, "grouped-formula-migrated.html"), encoding="utf-8").read()
+assert html.count(">North<") == 3 and html.count(">South<") == 3
+assert html.count(">42.50<") == 1 and html.count(">1234.50<") == 2 and html.count(">1277.00<") == 1
+PYFORMULA
+if [[ $? -eq 0 ]]; then pass grouped-formula-rewrite-layout-values; else
+	fail grouped-formula-rewrite-layout-values "formula migration layout/values mismatch"
 fi
 
-# A label link alone is refused for the same reason; it must not be accepted
-# merely because the formula check ran first.
-python3 -I - "${WORK}" <<'PYGROUP'
-import bz2, io, os, sqlite3, sys, tarfile
-work = sys.argv[1]
-raw = open(os.path.join(work, "Grouped-Layout.mad"), "rb").read()
-header, root = raw[:16], os.path.join(work, "link-source")
-os.makedirs(root)
-with tarfile.open(fileobj=io.BytesIO(bz2.decompress(raw[16:]))) as archive:
-    archive.extractall(root)
-store = os.path.join(root, "StoreContent", "store.sqlite")
-db = sqlite3.connect(store)
-detail_row = db.execute(
-    "select r.identifier from RptqDocumentSectionRows r "
-    "join RptqDocumentSection s on r.inSection_identifier=s.identifier "
-    "where s.type=5 order by r.identifier limit 1").fetchone()[0]
-next_id = db.execute("select coalesce(max(identifier),0)+1 from RptqDocumentElement").fetchone()[0]
-position = db.execute("select coalesce(max(position),0)+1 from RptqDocumentElement").fetchone()[0]
-db.execute(
-    "insert into RptqDocumentElement "
-    "(identifier,kind,type,dropIndex,fontsize,fontname,inSectionRow_identifier,position,text,url) "
-    "values (?,?,?,?,?,?,?,?,?,?)",
-    (next_id, "RptqDocumentElementLabelLink", 10, position, 10.0,
-     "Helvetica Neue", detail_row, position, "Open",
-     "https://example.invalid/report"))
-db.commit(); db.close()
-output = io.BytesIO()
-with tarfile.open(fileobj=output, mode="w:bz2") as archive:
-    for name in os.listdir(root):
-        archive.add(os.path.join(root, name), arcname=name)
-open(os.path.join(work, "Grouped-Link.mad"), "wb").write(header + output.getvalue())
-open(os.path.join(work, "link-element-id.txt"), "w").write(str(next_id))
-PYGROUP
+# Label-link alone is preserved untouched with the limitation warning; the rest
+# of the grouped migration still succeeds and renders the same totals.
 expect_exit grouped-link-compare 0 "${MAD}" sources compare Grouped-Link.mad --source 1 \
 	--target sales --bindings grouped-new-bindings.json --snapshot grouped-new.schema.json \
 	--out grouped-link-plan.json --json
-python3 -I - "${WORK}/grouped-link-plan.json" <<'PYGROUP'
+python3 -I - "${WORK}/grouped-link-plan.json" <<'PYPLAN'
 import json, sys
 path = sys.argv[1]
 plan = json.load(open(path))
@@ -605,27 +643,20 @@ for field in fields:
         field["decision"] = "map"; field["to"] = "territory"; field.pop("candidates", None)
 plan["changes"][0]["tables"][0]["fields"] = [f for f in fields if f.get("decision") != "add"]
 json.dump(plan, open(path, "w"))
-PYGROUP
+PYPLAN
 expect_exit grouped-link-check 0 "${MAD}" sources check grouped-link-plan.json \
 	--against Grouped-Link.mad --bindings grouped-new-bindings.json \
 	--snapshot grouped-new.schema.json --json
+expect_contains grouped-link-warning '"code":"label-link-not-field-bound"' grouped-link-check.out
 LINK_DIGEST="$(python3 -I - "${WORK}/Grouped-Link.mad" <<'PYLINK'
 import hashlib, sys
 print(hashlib.sha256(open(sys.argv[1], "rb").read()).hexdigest())
 PYLINK
 )"
-expect_exit grouped-link-apply 6 "${MAD}" sources apply grouped-link-plan.json \
+expect_exit grouped-link-apply 0 "${MAD}" sources apply grouped-link-plan.json \
 	--against Grouped-Link.mad --bindings grouped-new-bindings.json \
-	--snapshot grouped-new.schema.json --out Grouped-Link-Refused.mad --json
-expect_contains grouped-link-code 'E_UNSUPPORTED' grouped-link-apply.out
-expect_contains grouped-link-reason 'carries an expression or link' grouped-link-apply.out
-expect_contains grouped-link-location "The element $(cat link-element-id.txt)" \
-	grouped-link-apply.out
-if [[ ! -e "${WORK}/Grouped-Link-Refused.mad" ]]; then
-	pass grouped-link-no-output
-else
-	fail grouped-link-no-output "the refused apply wrote a destination"
-fi
+	--snapshot grouped-new.schema.json --out Grouped-Link-Migrated.mad --json
+expect_contains grouped-link-apply-warning '"code":"label-link-not-field-bound"' grouped-link-apply.out
 CURRENT_LINK_DIGEST="$(python3 -I - "${WORK}/Grouped-Link.mad" <<'PYLINK'
 import hashlib, sys
 print(hashlib.sha256(open(sys.argv[1], "rb").read()).hexdigest())
@@ -634,7 +665,557 @@ PYLINK
 if [[ "${CURRENT_LINK_DIGEST}" == "${LINK_DIGEST}" ]]; then
 	pass grouped-link-input-unchanged
 else
-	fail grouped-link-input-unchanged "the refused apply changed its input"
+	fail grouped-link-input-unchanged "the migration changed its input"
+fi
+expect_exit grouped-link-layout-emit 0 "${MAD}" layout emit Grouped-Link-Migrated.mad \
+	--out grouped-link-migrated.layout.json --json
+expect_exit grouped-link-refresh 0 "${MAD}" refresh Grouped-Link-Migrated.mad --json
+expect_exit grouped-link-export 0 "${MAD}" export Grouped-Link-Migrated.mad --cached \
+	--format html --out grouped-link-migrated.html --json
+python3 -I - "${WORK}" "$(json_value "${WORK}/grouped-link-ids.json" link)" <<'PYLINK'
+import json, os, sys
+work, link_id = sys.argv[1], int(sys.argv[2])
+layout = json.load(open(os.path.join(work, "grouped-link-migrated.layout.json")))
+links = [e for e in layout["elements"] if e["kind"] == "label-link"]
+assert len(links) == 1 and links[0]["id"] == link_id, links
+assert links[0]["text"] == "Open" and links[0]["url"] == "https://example.invalid/report", links
+html = open(os.path.join(work, "grouped-link-migrated.html"), encoding="utf-8").read()
+assert html.count(">42.50<") == 1 and html.count(">1234.50<") == 2 and html.count(">1277.00<") == 1
+PYLINK
+if [[ $? -eq 0 ]]; then pass grouped-link-preserved; else fail grouped-link-preserved "label-link text or url changed"; fi
+
+# Token-aware expressions: string literals, quoted identifiers, functions,
+# no-op formulas, static labels and formula names coinciding with field names.
+expect_exit grouped-expr-compare 0 "${MAD}" sources compare Grouped-Expressions.mad --source 1 \
+	--target sales --bindings grouped-new-bindings.json --snapshot grouped-new.schema.json \
+	--out grouped-expr-plan.json --json
+python3 -I - "${WORK}/grouped-expr-plan.json" <<'PYPLAN'
+import json, sys
+path = sys.argv[1]
+plan = json.load(open(path))
+fields = plan["changes"][0]["tables"][0]["fields"]
+for field in fields:
+    if field.get("from") == "amount":
+        field["decision"] = "map"; field["to"] = "gross"; field.pop("candidates", None)
+    elif field.get("from") == "region":
+        field["decision"] = "map"; field["to"] = "territory"; field.pop("candidates", None)
+plan["changes"][0]["tables"][0]["fields"] = [f for f in fields if f.get("decision") != "add"]
+json.dump(plan, open(path, "w"))
+PYPLAN
+expect_exit grouped-expr-check 0 "${MAD}" sources check grouped-expr-plan.json \
+	--against Grouped-Expressions.mad --bindings grouped-new-bindings.json \
+	--snapshot grouped-new.schema.json --json
+expect_exit grouped-expr-apply 0 "${MAD}" sources apply grouped-expr-plan.json \
+	--against Grouped-Expressions.mad --bindings grouped-new-bindings.json \
+	--snapshot grouped-new.schema.json --out Grouped-Expr-Migrated.mad --json
+expect_contains grouped-expr-apply-if '"after":"IF(s.gross > 0, '\''amount'\'', s.gross + 1)"' grouped-expr-apply.out
+expect_exit grouped-expr-refresh 0 "${MAD}" refresh Grouped-Expr-Migrated.mad --json
+expect_exit grouped-expr-layout-emit 0 "${MAD}" layout emit Grouped-Expr-Migrated.mad \
+	--out grouped-expr-migrated.layout.json --json
+python3 -I - "${WORK}" <<'PYEXPR'
+import json, os, sys
+work = sys.argv[1]
+ids = json.load(open(os.path.join(work, "grouped-expr-ids.json")))
+layout = json.load(open(os.path.join(work, "grouped-expr-migrated.layout.json")))
+elements = {e["id"]: e for e in layout["elements"]}
+assert elements[ids["if"]]["formula"] == {
+    "name": "Amount Formula", "source": "IF(s.gross > 0, 'amount', s.gross + 1)"}, elements[ids["if"]]
+assert elements[ids["quoted"]]["formula"] == {
+    "name": "Quoted Formula", "source": "ROUND([s].[gross], 2) + \"amount\""}, elements[ids["quoted"]]
+assert elements[ids["noop"]]["formula"] == {
+    "name": "amount", "source": "1 + 1"}, elements[ids["noop"]]
+assert elements[ids["static_amount"]]["text"] == "amount"
+assert elements[ids["static_field"]]["text"] == "s.amount"
+link = elements[ids["link"]]
+assert link["text"] == "amount" and link["url"] == "https://example.invalid/s.amount", link
+assert any(e["kind"] == "aggregate" and e["aggregate"].get("field") == "s.gross" for e in layout["elements"])
+PYEXPR
+if [[ $? -eq 0 ]]; then pass grouped-expr-token-aware-and-unrelated; else
+	fail grouped-expr-token-aware-and-unrelated "formula token rewrite or unrelated element changed"
+fi
+
+# No-op stability: a plan with no table changes leaves the document semantically
+# identical, keeps every layout identity and does not rewrite credential data.
+expect_exit grouped-expr-noop-compare 0 "${MAD}" sources compare Grouped-Expr-Migrated.mad \
+	--source 1 --target sales --bindings grouped-new-bindings.json \
+	--snapshot grouped-new.schema.json --out grouped-expr-noop-plan.json --json
+python3 -I - "${WORK}/grouped-expr-noop-plan.json" <<'PYNOOP'
+import json, sys
+plan = json.load(open(sys.argv[1]))
+assert plan["ready"] is True, plan
+assert plan["changes"][0]["tables"] == [], plan
+PYNOOP
+if [[ $? -eq 0 ]]; then pass grouped-noop-plan-ready; else fail grouped-noop-plan-ready "no-op plan is not empty"; fi
+expect_exit grouped-noop-check 0 "${MAD}" sources check grouped-expr-noop-plan.json \
+	--against Grouped-Expr-Migrated.mad --bindings grouped-new-bindings.json \
+	--snapshot grouped-new.schema.json --json
+NOOP_DIGEST="$(python3 -I - "${WORK}/Grouped-Expr-Migrated.mad" <<'PYNOOP'
+import hashlib, sys
+print(hashlib.sha256(open(sys.argv[1], "rb").read()).hexdigest())
+PYNOOP
+)"
+expect_exit grouped-noop-apply 0 "${MAD}" sources apply grouped-expr-noop-plan.json \
+	--against Grouped-Expr-Migrated.mad --bindings grouped-new-bindings.json \
+	--snapshot grouped-new.schema.json --out Grouped-Expr-Noop.mad --json
+expect_exit grouped-noop-diff 0 "${MAD}" diff Grouped-Expr-Migrated.mad Grouped-Expr-Noop.mad \
+	--scope all --exit-code
+expect_contains grouped-noop-identical 'identical' grouped-noop-diff.out
+NOOP_AFTER="$(python3 -I - "${WORK}/Grouped-Expr-Migrated.mad" <<'PYNOOP'
+import hashlib, sys
+print(hashlib.sha256(open(sys.argv[1], "rb").read()).hexdigest())
+PYNOOP
+)"
+if [[ "${NOOP_DIGEST}" == "${NOOP_AFTER}" ]]; then
+	pass grouped-noop-input-unchanged
+else
+	fail grouped-noop-input-unchanged "no-op apply changed its input"
+fi
+
+# Pre-existing destinations are never replaced, even by a valid plan.
+printf 'sentinel destination\n' >"${WORK}/Grouped-Existing.mad"
+expect_exit grouped-existing-destination 7 "${MAD}" sources apply grouped-plan.json \
+	--against Grouped-Layout.mad --bindings grouped-new-bindings.json \
+	--snapshot grouped-new.schema.json --out Grouped-Existing.mad --json
+expect_contains grouped-existing-code 'E_CONFLICT' grouped-existing-destination.out
+EXISTING_CONTENT="$(cat "${WORK}/Grouped-Existing.mad")"
+if [[ "${EXISTING_CONTENT}" == "sentinel destination" ]]; then
+	pass grouped-existing-preserved
+else
+	fail grouped-existing-preserved "the pre-existing destination changed"
+fi
+
+# Stale plan: the plan names Grouped-Layout.mad bytes, not Grouped-Formula.mad.
+expect_exit stale-plan-check 6 "${MAD}" sources check grouped-plan.json \
+	--against Grouped-Formula.mad --bindings grouped-new-bindings.json \
+	--snapshot grouped-new.schema.json --json
+expect_contains stale-plan-diagnostic 'stale-document' stale-plan-check.out
+STALE_DIGEST="$(python3 -I - "${WORK}/Grouped-Formula.mad" <<'PYSTALE'
+import hashlib, sys
+print(hashlib.sha256(open(sys.argv[1], "rb").read()).hexdigest())
+PYSTALE
+)"
+expect_exit stale-plan-apply 6 "${MAD}" sources apply grouped-plan.json \
+	--against Grouped-Formula.mad --bindings grouped-new-bindings.json \
+	--snapshot grouped-new.schema.json --out Grouped-Stale-Out.mad --json
+expect_contains stale-plan-message 'different document bytes' stale-plan-apply.out
+STALE_AFTER="$(python3 -I - "${WORK}/Grouped-Formula.mad" <<'PYSTALE'
+import hashlib, sys
+print(hashlib.sha256(open(sys.argv[1], "rb").read()).hexdigest())
+PYSTALE
+)"
+if [[ "${STALE_DIGEST}" == "${STALE_AFTER}" && ! -e "${WORK}/Grouped-Stale-Out.mad" ]]; then
+	pass stale-plan-no-output-input-unchanged
+else
+	fail stale-plan-no-output-input-unchanged "stale apply changed input or wrote output"
+fi
+
+# Ambiguous plan mappings are refused before output.
+python3 -I - "${WORK}/grouped-plan.json" "${WORK}/grouped-ambiguous-plan.json" <<'PYAMB'
+import json, sys
+plan = json.load(open(sys.argv[1]))
+for field in plan["changes"][0]["tables"][0]["fields"]:
+    if field.get("from") in ("amount", "region"):
+        field["decision"] = "map"; field["to"] = "gross"; field.pop("candidates", None)
+plan["changes"][0]["tables"][0]["fields"] = [
+    f for f in plan["changes"][0]["tables"][0]["fields"] if f.get("decision") != "add"]
+json.dump(plan, open(sys.argv[2], "w"))
+PYAMB
+expect_exit ambiguous-plan-check 6 "${MAD}" sources check grouped-ambiguous-plan.json \
+	--against Grouped-Layout.mad --bindings grouped-new-bindings.json \
+	--snapshot grouped-new.schema.json --json
+expect_contains ambiguous-plan-diagnostic 'ambiguous-mapping' ambiguous-plan-check.out
+expect_exit ambiguous-plan-apply 6 "${MAD}" sources apply grouped-ambiguous-plan.json \
+	--against Grouped-Layout.mad --bindings grouped-new-bindings.json \
+	--snapshot grouped-new.schema.json --out Grouped-Ambiguous-Out.mad --json
+if [[ ! -e "${WORK}/Grouped-Ambiguous-Out.mad" ]]; then
+	pass ambiguous-plan-no-output
+else
+	fail ambiguous-plan-no-output "ambiguous apply wrote output"
+fi
+
+# Dropping a field a layout still binds is a dangling reference with the element
+# named; nothing is written and the input bytes stay intact.
+python3 -I - "${WORK}/grouped-plan.json" "${WORK}/grouped-drop-plan.json" <<'PYDROP'
+import json, sys
+plan = json.load(open(sys.argv[1]))
+for field in plan["changes"][0]["tables"][0]["fields"]:
+    if field.get("from") == "amount":
+        field["decision"] = "drop"; field.pop("to", None); field.pop("candidates", None)
+    elif field.get("from") == "region":
+        field["decision"] = "map"; field["to"] = "territory"; field.pop("candidates", None)
+plan["changes"][0]["tables"][0]["fields"] = [
+    f for f in plan["changes"][0]["tables"][0]["fields"] if f.get("decision") != "add"]
+json.dump(plan, open(sys.argv[2], "w"))
+PYDROP
+expect_exit drop-referenced-check 6 "${MAD}" sources check grouped-drop-plan.json \
+	--against Grouped-Layout.mad --bindings grouped-new-bindings.json \
+	--snapshot grouped-new.schema.json --json
+expect_contains drop-referenced-diagnostic 'dangling-reference' drop-referenced-check.out
+expect_exit drop-referenced-apply 6 "${MAD}" sources apply grouped-drop-plan.json \
+	--against Grouped-Layout.mad --bindings grouped-new-bindings.json \
+	--snapshot grouped-new.schema.json --out Grouped-Drop-Out.mad --json
+expect_contains drop-referenced-message 'which the plan drops' drop-referenced-apply.out
+expect_contains drop-referenced-element '"element":' drop-referenced-apply.out
+if [[ ! -e "${WORK}/Grouped-Drop-Out.mad" ]]; then
+	pass drop-referenced-no-output
+else
+	fail drop-referenced-no-output "drop refusal wrote output"
+fi
+
+# Unsupported and dangling formula expressions are refused with the formula
+# element id, leave the input untouched, and write no partial output.
+python3 -I - "${WORK}" <<'PYBADFIX'
+import bz2, io, json, os, sqlite3, sys, tarfile
+work = sys.argv[1]
+base = open(os.path.join(work, "Grouped-Layout.mad"), "rb").read()
+header = base[:16]
+specs = {
+    "Bad-Syntax.mad": ("syntax", "(s.amount + 1", "Bad Syntax"),
+    "Bad-Dangling.mad": ("dangling", "s.amount + s.missing", "Bad Dangling"),
+    "Bad-Unknown.mad": ("unknown", "missing", "Bad Unknown"),
+    "Bad-SQL.mad": ("sql", "SELECT amount FROM sales", "Bad SQL"),
+}
+ids = {}
+for name, (key, source, title) in specs.items():
+    root = os.path.join(work, "bad-" + name.replace(".", "-"))
+    os.makedirs(root)
+    with tarfile.open(fileobj=io.BytesIO(bz2.decompress(base[16:]))) as archive:
+        archive.extractall(root)
+    db = sqlite3.connect(os.path.join(root, "StoreContent", "store.sqlite"))
+    detail_row = db.execute(
+        "select r.identifier from RptqDocumentSectionRows r "
+        "join RptqDocumentSection s on r.inSection_identifier=s.identifier "
+        "where s.type=5 order by r.identifier limit 1").fetchone()[0]
+    next_id = db.execute("select coalesce(max(identifier),0)+1 from RptqDocumentElement").fetchone()[0]
+    position = db.execute("select coalesce(max(position),0)+1 from RptqDocumentElement").fetchone()[0]
+    db.execute(
+        "insert into RptqDocumentElement "
+        "(identifier,kind,type,dropIndex,fontsize,fontname,inSectionRow_identifier,position,name,source) "
+        "values (?,?,?,?,?,?,?,?,?,?)",
+        (next_id, "RptqDocumentElementFormula", 4, position, 10.0, "Helvetica Neue",
+         detail_row, position, title, source))
+    db.commit(); db.close()
+    out = io.BytesIO()
+    with tarfile.open(fileobj=out, mode="w:bz2") as archive:
+        for member in os.listdir(root):
+            archive.add(os.path.join(root, member), arcname=member)
+    open(os.path.join(work, name), "wb").write(header + out.getvalue())
+    ids[key] = next_id
+json.dump(ids, open(os.path.join(work, "bad-formula-ids.json"), "w"))
+PYBADFIX
+if [[ $? -eq 0 ]]; then pass bad-formula-fixtures; else fail bad-formula-fixtures "fixture build failed"; fi
+
+python3 -I - "${WORK}" "${MAD}" <<'PYBADPLANS'
+import json, os, subprocess, sys
+work = sys.argv[1]
+mad = sys.argv[2]
+env = dict(os.environ)
+for name in ("Bad-Syntax", "Bad-Dangling", "Bad-Unknown", "Bad-SQL"):
+    plan = os.path.join(work, f"{name}.plan.json")
+    subprocess.run([mad, "sources", "compare", f"{name}.mad", "--source", "1",
+                    "--target", "sales", "--bindings", "grouped-new-bindings.json",
+                    "--snapshot", "grouped-new.schema.json", "--out", plan, "--json"],
+                   cwd=work, check=True, stdout=subprocess.DEVNULL, env=env)
+    data = json.load(open(plan))
+    for field in data["changes"][0]["tables"][0]["fields"]:
+        if field.get("from") == "amount":
+            field["decision"] = "map"; field["to"] = "gross"; field.pop("candidates", None)
+        elif field.get("from") == "region":
+            field["decision"] = "map"; field["to"] = "territory"; field.pop("candidates", None)
+    data["changes"][0]["tables"][0]["fields"] = [
+        f for f in data["changes"][0]["tables"][0]["fields"] if f.get("decision") != "add"]
+    json.dump(data, open(plan, "w"))
+PYBADPLANS
+if [[ $? -eq 0 ]]; then pass bad-formula-plans; else fail bad-formula-plans "plan build failed"; fi
+
+for bad in Bad-Syntax Bad-Dangling Bad-Unknown Bad-SQL; do
+	case "${bad}" in
+		Bad-Syntax)  bad_key=syntax ;;
+		Bad-Dangling) bad_key=dangling ;;
+		Bad-Unknown) bad_key=unknown ;;
+		Bad-SQL)     bad_key=sql ;;
+	esac
+	BAD_ID="$(json_value "${WORK}/bad-formula-ids.json" "${bad_key}")"
+	BAD_DIGEST="$(python3 -I - "${WORK}/${bad}.mad" <<'PYHASH'
+import hashlib, sys
+print(hashlib.sha256(open(sys.argv[1], "rb").read()).hexdigest())
+PYHASH
+)"
+	expect_exit "${bad}-check" 6 "${MAD}" sources check "${bad}.plan.json" \
+		--against "${bad}.mad" --bindings grouped-new-bindings.json \
+		--snapshot grouped-new.schema.json --json
+	expect_contains "${bad}-check-unsupported" 'E_UNSUPPORTED' "${bad}-check.out"
+	expect_contains "${bad}-check-element" "\"element\":${BAD_ID}" "${bad}-check.out"
+	expect_exit "${bad}-apply" 6 "${MAD}" sources apply "${bad}.plan.json" \
+		--against "${bad}.mad" --bindings grouped-new-bindings.json \
+		--snapshot grouped-new.schema.json --out "${bad}-Out.mad" --json
+	expect_contains "${bad}-apply-element" "element ${BAD_ID}" "${bad}-apply.out"
+	if [[ ! -e "${WORK}/${bad}-Out.mad" ]]; then
+		pass "${bad}-no-output"
+	else
+		fail "${bad}-no-output" "refused apply wrote output"
+	fi
+	BAD_AFTER="$(python3 -I - "${WORK}/${bad}.mad" <<'PYHASH'
+import hashlib, sys
+print(hashlib.sha256(open(sys.argv[1], "rb").read()).hexdigest())
+PYHASH
+)"
+	if [[ "${BAD_DIGEST}" == "${BAD_AFTER}" ]]; then
+		pass "${bad}-input-unchanged"
+	else
+		fail "${bad}-input-unchanged" "refused apply changed input"
+	fi
+done
+
+# ------------------------------------------------- multi-table migration ---
+# Two query tables with aliases o and r, a join, a predicate with a literal
+# cache, a hidden sort key, and repeated field names.  The formula uses both
+# aliases so a field-name substitution would rewrite the wrong occurrence; a
+# bare field name is ambiguous and must be refused.
+python3 -I - "${WORK}" <<'PYMULTI'
+import sqlite3, json, os, sys
+work = sys.argv[1]
+db = sqlite3.connect(os.path.join(work, "multi.sqlite3"))
+db.executescript(
+    "CREATE TABLE orders(id INTEGER, amount NUMERIC(10,2), region TEXT);"
+    "INSERT INTO orders VALUES (1,40.00,'North'),(2,2.50,'North'),(3,1234.50,'South');"
+    "CREATE TABLE refunds(id INTEGER, amount NUMERIC(10,2));"
+    "INSERT INTO refunds VALUES (1,10.00),(2,1.50),(3,500.00);")
+db.commit(); db.close()
+json.dump({"orders": {"driver": "sqlite3", "file": "multi.sqlite3"}},
+          open(os.path.join(work, "multi-bindings.json"), "w"))
+open(os.path.join(work, "multi.madql"), "w").write(
+    "MADQL 1;\nSOURCE orders;\nQUERY orders ON orders AS\n"
+    "  SELECT o.id, o.amount, o.region FROM orders AS o ORDER BY o.id ASC;\n"
+    "ROOT orders;\n")
+PYMULTI
+expect_exit multi-capture 0 "${MAD}" sources capture --bindings multi-bindings.json \
+	--source orders --out multi.schema.json --json
+expect_exit multi-save 0 "${MAD}" madql save multi.madql --bindings multi-bindings.json \
+	--snapshot multi.schema.json --out Multi-Base.mad --json
+python3 -I - "${WORK}" <<'PYMULTI'
+import io, os, bz2, tarfile, sqlite3, sys
+work = sys.argv[1]
+raw = open(os.path.join(work, "Multi-Base.mad"), "rb").read()
+header, root = raw[:16], os.path.join(work, "multi-edit")
+os.makedirs(root)
+with tarfile.open(fileobj=io.BytesIO(bz2.decompress(raw[16:]))) as archive:
+    archive.extractall(root)
+db = sqlite3.connect(os.path.join(root, "StoreContent", "store.sqlite"))
+fields = {(t, n): i for i, t, n in db.execute(
+    "select identifier,inTable_identifier,name from RptqDatabaseSchemaField")}
+orders_table = db.execute("select identifier from RptqDatabaseSchemaTable where name='orders'").fetchone()[0]
+refunds_table = db.execute("select identifier from RptqDatabaseSchemaTable where name='refunds'").fetchone()[0]
+qfs = {}
+for qfid, sfid in db.execute("select identifier,databaseSchemaField_identifier from RptqQueryField"):
+    name = db.execute("select name from RptqDatabaseSchemaField where identifier=?", (sfid,)).fetchone()[0]
+    qfs[name] = qfid
+next_table = db.execute("select coalesce(max(identifier),0)+1 from RptqQueryTable").fetchone()[0]
+next_field = db.execute("select coalesce(max(identifier),0)+1 from RptqQueryField").fetchone()[0]
+db.execute("insert into RptqQueryTable (identifier,alias,dropIndex,databaseSchemaTable_identifier,inQuery_identifier,position) "
+           "values (?,?,?,?,?,?)", (next_table, "r", 0, refunds_table, 1, 1))
+refund_id_qf = next_field
+refund_amount_qf = next_field + 1
+db.execute("insert into RptqQueryField (identifier,databaseSchemaField_identifier,inQueryTable_identifier) values (?,?,?)",
+           (refund_id_qf, fields[(refunds_table, "id")], next_table))
+db.execute("insert into RptqQueryField (identifier,databaseSchemaField_identifier,inQueryTable_identifier) values (?,?,?)",
+           (refund_amount_qf, fields[(refunds_table, "amount")], next_table))
+db.execute("insert into RptqQueryLinks (identifier,fieldLeftID,fieldRightID,tableLeftID,tableRightID,type,"
+           "hasLeftField_identifier,hasRightField_identifier,inQuery_identifier) values (1,'id','id','o','r',0,?,?,1)",
+           (qfs["id"], refund_id_qf))
+db.execute("insert into RptqQueryPredicate (identifier,comparson,leftFieldID,rigthFieldID,"
+           "hasLeftField_identifier,hasRightField_identifier,inQuery_identifier) values (1,2,'amount','0',?,NULL,1)",
+           (qfs["amount"],))
+db.commit(); db.close()
+out = io.BytesIO()
+with tarfile.open(fileobj=out, mode="w:bz2") as archive:
+    for name in os.listdir(root):
+        archive.add(os.path.join(root, name), arcname=name)
+open(os.path.join(work, "Multi.mad"), "wb").write(header + out.getvalue())
+PYMULTI
+expect_exit multi-layout-init 0 "${MAD}" layout init Multi.mad --style table --out multi.layout.json --json
+expect_exit multi-layout-apply 0 "${MAD}" layout apply multi.layout.json --against Multi.mad \
+	--out Multi-Layout.mad --json
+python3 -I - "${WORK}" <<'PYMULTI'
+import bz2, io, json, os, sqlite3, sys, tarfile
+work = sys.argv[1]
+base = open(os.path.join(work, "Multi-Layout.mad"), "rb").read()
+header = base[:16]
+
+def build(target_doc, elements):
+    root = os.path.join(work, "multi-el-" + os.urandom(4).hex())
+    os.makedirs(root)
+    with tarfile.open(fileobj=io.BytesIO(bz2.decompress(base[16:]))) as archive:
+        archive.extractall(root)
+    db = sqlite3.connect(os.path.join(root, "StoreContent", "store.sqlite"))
+    detail_row = db.execute(
+        "select r.identifier from RptqDocumentSectionRows r "
+        "join RptqDocumentSection s on r.inSection_identifier=s.identifier "
+        "where s.type=5 order by r.identifier limit 1").fetchone()[0]
+    next_id = db.execute("select coalesce(max(identifier),0)+1 from RptqDocumentElement").fetchone()[0]
+    position = db.execute("select coalesce(max(position),0)+1 from RptqDocumentElement").fetchone()[0]
+    ids = {}
+    for spec in elements:
+        if spec["kind"] == "formula":
+            db.execute(
+                "insert into RptqDocumentElement "
+                "(identifier,kind,type,dropIndex,fontsize,fontname,inSectionRow_identifier,position,name,source) "
+                "values (?,?,?,?,?,?,?,?,?,?)",
+                (next_id, "RptqDocumentElementFormula", 4, position, 10.0, "Helvetica Neue",
+                 detail_row, position, spec["name"], spec["source"]))
+        elif spec["kind"] == "static-label":
+            db.execute(
+                "insert into RptqDocumentElement "
+                "(identifier,kind,type,dropIndex,fontsize,fontname,inSectionRow_identifier,position,text) "
+                "values (?,?,?,?,?,?,?,?,?)",
+                (next_id, "RptqDocumentElementLabel", 1, position, 10.0, "Helvetica Neue",
+                 detail_row, position, spec["text"]))
+        else:
+            db.execute(
+                "insert into RptqDocumentElement "
+                "(identifier,kind,type,dropIndex,fontsize,fontname,inSectionRow_identifier,position,text,url) "
+                "values (?,?,?,?,?,?,?,?,?,?)",
+                (next_id, "RptqDocumentElementLabelLink", 10, position, 10.0, "Helvetica Neue",
+                 detail_row, position, spec["text"], spec["url"]))
+        ids[spec["key"]] = next_id
+        next_id += 1
+        position += 1
+    db.commit(); db.close()
+    out = io.BytesIO()
+    with tarfile.open(fileobj=out, mode="w:bz2") as archive:
+        for name in os.listdir(root):
+            archive.add(os.path.join(root, name), arcname=name)
+    open(os.path.join(work, target_doc), "wb").write(header + out.getvalue())
+    return ids
+
+common = [
+    {"key": "static_label", "kind": "static-label", "text": "amount"},
+    {"key": "link", "kind": "label-link", "text": "amount", "url": "https://example.invalid/o.amount"},
+]
+ids = build("Multi-Formula.mad", [
+    {"key": "formula", "kind": "formula", "name": "Net", "source": "r.amount - o.amount"},
+] + common)
+json.dump(ids, open(os.path.join(work, "multi-formula-ids.json"), "w"))
+amb = build("Multi-Ambiguous.mad", [
+    {"key": "formula", "kind": "formula", "name": "Bare", "source": "amount"},
+] + common)
+json.dump(amb, open(os.path.join(work, "multi-ambiguous-ids.json"), "w"))
+# Target database renames fields in both occurrences to different target names.
+target = os.path.join(work, "multi-new.sqlite3")
+if os.path.exists(target):
+    os.remove(target)
+db = sqlite3.connect(target)
+db.executescript(
+    "CREATE TABLE orders(order_id INTEGER, gross NUMERIC(10,2), territory TEXT);"
+    "INSERT INTO orders VALUES (1,40.00,'North'),(2,2.50,'North'),(3,1234.50,'South');"
+    "CREATE TABLE refunds(credit_id INTEGER, credit NUMERIC(10,2));"
+    "INSERT INTO refunds VALUES (1,10.00),(2,1.50),(3,500.00);")
+db.commit(); db.close()
+json.dump({"orders": {"driver": "sqlite3", "file": "multi-new.sqlite3"}},
+          open(os.path.join(work, "multi-new-bindings.json"), "w"))
+PYMULTI
+expect_exit multi-refresh-source 0 "${MAD}" refresh Multi-Formula.mad --json
+expect_exit multi-target-capture 0 "${MAD}" sources capture --bindings multi-new-bindings.json \
+	--source orders --out multi-new.schema.json --json
+python3 -I - "${WORK}" "${MAD}" <<'PYMULTILP'
+import json, os, subprocess, sys
+work = sys.argv[1]
+mad = sys.argv[2]
+env = dict(os.environ)
+for name in ("Multi-Formula", "Multi-Ambiguous"):
+    plan = os.path.join(work, f"{name}.plan.json")
+    subprocess.run([mad, "sources", "compare", f"{name}.mad", "--source", "1",
+                    "--target", "orders", "--bindings", "multi-new-bindings.json",
+                    "--snapshot", "multi-new.schema.json", "--out", plan, "--json"],
+                   cwd=work, check=True, stdout=subprocess.DEVNULL, env=env)
+    data = json.load(open(plan))
+    for change in data["changes"][0]["tables"]:
+        mapping = ({"id": "order_id", "amount": "gross", "region": "territory"}
+                   if change["from"][0] == "orders"
+                   else {"id": "credit_id", "amount": "credit"})
+        for field in change["fields"]:
+            old = field.get("from")
+            if old in mapping:
+                field["decision"] = "map"; field["to"] = mapping[old]
+                field.pop("candidates", None)
+        change["fields"] = [f for f in change["fields"] if f.get("decision") != "add"]
+    json.dump(data, open(plan, "w"))
+PYMULTILP
+# The bare formula field name matches both tables' old amount column.
+MULTI_AMB_ID="$(json_value "${WORK}/multi-ambiguous-ids.json" formula)"
+expect_exit multi-ambiguous-check 6 "${MAD}" sources check Multi-Ambiguous.plan.json \
+	--against Multi-Ambiguous.mad --bindings multi-new-bindings.json \
+	--snapshot multi-new.schema.json --json
+expect_contains multi-ambiguous-code 'E_UNSUPPORTED' multi-ambiguous-check.out
+expect_contains multi-ambiguous-element "\"element\":${MULTI_AMB_ID}" multi-ambiguous-check.out
+expect_contains multi-ambiguous-message 'matches more than one field' multi-ambiguous-check.out
+expect_exit multi-ambiguous-apply 6 "${MAD}" sources apply Multi-Ambiguous.plan.json \
+	--against Multi-Ambiguous.mad --bindings multi-new-bindings.json \
+	--snapshot multi-new.schema.json --out Multi-Ambiguous-Out.mad --json
+if [[ ! -e "${WORK}/Multi-Ambiguous-Out.mad" ]]; then
+	pass multi-ambiguous-no-output
+else
+	fail multi-ambiguous-no-output "ambiguous formula apply wrote output"
+fi
+expect_exit multi-formula-check 0 "${MAD}" sources check Multi-Formula.plan.json \
+	--against Multi-Formula.mad --bindings multi-new-bindings.json \
+	--snapshot multi-new.schema.json --json
+expect_exit multi-formula-apply 0 "${MAD}" sources apply Multi-Formula.plan.json \
+	--against Multi-Formula.mad --bindings multi-new-bindings.json \
+	--snapshot multi-new.schema.json --out Multi-Out.mad --json
+expect_contains multi-formula-rewrite '"after":"r.credit - o.gross"' multi-formula-apply.out
+expect_exit multi-out-refresh 0 "${MAD}" refresh Multi-Out.mad --json
+expect_contains multi-out-rows '"rowCount":3' multi-out-refresh.out
+expect_exit multi-out-layout 0 "${MAD}" layout emit Multi-Out.mad --out multi-out.layout.json --json
+expect_exit multi-out-export 0 "${MAD}" export Multi-Out.mad --cached --format html \
+	--out multi-out.html --json
+python3 -I - "${WORK}" "$(json_value "${WORK}/multi-formula-ids.json" formula)" \
+	"$(json_value "${WORK}/multi-formula-ids.json" link)" "$(json_value "${WORK}/multi-formula-ids.json" static_label)" <<'PYMULTI'
+import bz2, io, json, os, sqlite3, sys, tarfile
+work, formula_id, link_id, label_id = sys.argv[1], int(sys.argv[2]), int(sys.argv[3]), int(sys.argv[4])
+layout = json.load(open(os.path.join(work, "multi-out.layout.json")))
+fields = {f["key"] for f in layout["fields"]}
+assert fields == {"r.credit", "r.credit_id", "o.gross", "o.order_id", "o.territory"}, fields
+elements = {e["id"]: e for e in layout["elements"]}
+assert elements[formula_id]["formula"]["source"] == "r.credit - o.gross", elements[formula_id]
+assert elements[label_id]["text"] == "amount", elements[label_id]
+assert elements[link_id]["text"] == "amount", elements[link_id]
+assert elements[link_id]["url"] == "https://example.invalid/o.amount", elements[link_id]
+assert any(e["kind"] == "data-field" and e.get("field") == "o.gross" for e in layout["elements"])
+assert any(e["kind"] == "data-field" and e.get("field") == "r.credit" for e in layout["elements"])
+html = open(os.path.join(work, "multi-out.html"), encoding="utf-8").read()
+for needle in (">40.00<", ">2.50<", ">1234.50<", ">10.00<", ">1.50<", ">500.00<"):
+    assert needle in html, needle
+raw = open(os.path.join(work, "Multi-Out.mad"), "rb").read()
+root = os.path.join(work, "multi-out-store")
+os.makedirs(root)
+with tarfile.open(fileobj=io.BytesIO(bz2.decompress(raw[16:]))) as archive:
+    archive.extractall(root)
+db = sqlite3.connect(os.path.join(root, "StoreContent", "store.sqlite"))
+links = db.execute("select fieldLeftID,fieldRightID,tableLeftID,tableRightID,type from RptqQueryLinks").fetchall()
+assert links == [("order_id", "credit_id", "o", "r", 0)], links
+preds = db.execute("select leftFieldID,rigthFieldID,comparson from RptqQueryPredicate").fetchall()
+assert preds == [("gross", "0", 2)], preds
+sort_name = db.execute(
+    "select s.name from RptqQuerySort q join RptqQueryField f on q.hasField_identifier=f.identifier "
+    "join RptqDatabaseSchemaField s on f.databaseSchemaField_identifier=s.identifier").fetchone()[0]
+assert sort_name == "order_id", sort_name
+tables = sorted(r[0] for r in db.execute("select name from RptqDatabaseSchemaTable"))
+assert tables == ["orders", "refunds"], tables
+schema_fields = {(t, n) for t, n in db.execute(
+    "select t.name, f.name from RptqDatabaseSchemaField f join RptqDatabaseSchemaTable t on f.inTable_identifier=t.identifier")}
+assert schema_fields == {("orders", "order_id"), ("orders", "gross"), ("orders", "territory"),
+                         ("refunds", "credit_id"), ("refunds", "credit")}, schema_fields
+data_field_ids = dict(db.execute(
+    "select s.name, e.fieldID from RptqDocumentElement e "
+    "join RptqQueryField qf on e.referencesQueryField_identifier=qf.identifier "
+    "join RptqDatabaseSchemaField s on qf.databaseSchemaField_identifier=s.identifier "
+    "where e.kind='RptqDocumentElementLabelDataField'"))
+assert data_field_ids.get("gross") == "o.gross", data_field_ids
+assert data_field_ids.get("credit") == "r.credit", data_field_ids
+PYMULTI
+if [[ $? -eq 0 ]]; then pass multi-table-join-predicate-sort-formula-and-aliases; else
+	fail multi-table-join-predicate-sort-formula-and-aliases "multi-table migration mismatch"
 fi
 
 # -------------------------------------------------------------- compose ---
@@ -677,6 +1258,142 @@ expect_exit compose-structural 6 "${MAD}" madql apply changed.madql --against co
 expect_contains compose-structural-code 'E_UNSUPPORTED' compose-structural.out
 if [[ -e structural.mad ]]; then fail compose-structural-no-output "structural.mad exists"; else pass compose-structural-no-output; fi
 expect_exit compose-diff 0 "${MAD}" diff combined.mad combined.mad --exit-code
+
+# ------------------------------------------------- composed parent migration ---
+# A composed root projects each child leaf's fields and joins them.  Migrating
+# the invoices leaf must rebind the root's projections and join, preserve the
+# root's output keys and the payments child (which repeats the name `id`), and
+# keep both child layouts and the root layout intact.
+expect_exit compose-layout-init 0 "${MAD}" layout init combined.mad --style table \
+	--out compose-table.json --json
+expect_exit compose-layout-apply 0 "${MAD}" layout apply compose-table.json --against combined.mad \
+	--out Combined-Layout.mad --json
+expect_exit compose-inspect 0 "${MAD}" inspect Combined-Layout.mad --json
+python3 -I - "${WORK}/compose-inspect.out" "${WORK}/compose-query-ids.json" <<'PYCOMPOSE'
+import json, sys
+inspect = json.load(open(sys.argv[1]))
+ids = {q["name"]: q["id"] for q in inspect["document"]["queries"]}
+assert set(ids) == {"invoices", "payments", "joined"}, ids
+json.dump(ids, open(sys.argv[2], "w"))
+PYCOMPOSE
+INVOICE_QUERY="$(json_value "${WORK}/compose-query-ids.json" invoices)"
+PAYMENT_QUERY="$(json_value "${WORK}/compose-query-ids.json" payments)"
+expect_exit compose-root-layout-before 0 "${MAD}" layout emit Combined-Layout.mad \
+	--out compose-root-before.layout.json --json
+expect_exit compose-child-layout-before 0 "${MAD}" layout emit Combined-Layout.mad \
+	--query "${INVOICE_QUERY}" --out compose-child-before.layout.json --json
+expect_exit compose-payments-layout-before 0 "${MAD}" layout emit Combined-Layout.mad \
+	--query "${PAYMENT_QUERY}" --out compose-payments-before.layout.json --json
+python3 -I - "${WORK}" <<'PYCOMPOSE'
+import sqlite3, json, os, sys
+work = sys.argv[1]
+target = os.path.join(work, "invoices-comp-new.sqlite3")
+if os.path.exists(target):
+    os.remove(target)
+db = sqlite3.connect(target)
+db.executescript("CREATE TABLE invoices(invoice_key INTEGER, label TEXT, gross NUMERIC(10,2));"
+                 "INSERT INTO invoices VALUES (1,'Cafe',40.00),(2,NULL,60.00);")
+db.commit(); db.close()
+json.dump({"invoices": {"driver": "sqlite3", "file": "invoices-comp-new.sqlite3"}},
+          open(os.path.join(work, "invoices-comp-new-bindings.json"), "w"))
+PYCOMPOSE
+expect_exit compose-target-capture 0 "${MAD}" sources capture \
+	--bindings invoices-comp-new-bindings.json --source invoices \
+	--out invoices-comp-new.schema.json --json
+expect_exit compose-leaf-compare 0 "${MAD}" sources compare Combined-Layout.mad \
+	--source invoices --target invoices --bindings invoices-comp-new-bindings.json \
+	--snapshot invoices-comp-new.schema.json --out compose-leaf-plan.json --json
+python3 -I - "${WORK}/compose-leaf-plan.json" <<'PYCOMPOSE'
+import json, sys
+path = sys.argv[1]
+plan = json.load(open(path))
+fields = plan["changes"][0]["tables"][0]["fields"]
+mapping = {"id": "invoice_key", "total": "gross"}
+for field in fields:
+    if field.get("from") in mapping:
+        field["decision"] = "map"; field["to"] = mapping[field["from"]]
+        field.pop("candidates", None)
+plan["changes"][0]["tables"][0]["fields"] = [
+    f for f in fields if f.get("decision") != "add"]
+json.dump(plan, open(path, "w"))
+PYCOMPOSE
+expect_exit compose-leaf-check 0 "${MAD}" sources check compose-leaf-plan.json \
+	--against Combined-Layout.mad --bindings invoices-comp-new-bindings.json \
+	--snapshot invoices-comp-new.schema.json --json
+COMPOSE_DIGEST="$(python3 -I - "${WORK}/Combined-Layout.mad" <<'PYCOMPOSE'
+import hashlib, sys
+print(hashlib.sha256(open(sys.argv[1], "rb").read()).hexdigest())
+PYCOMPOSE
+)"
+expect_exit compose-leaf-apply 0 "${MAD}" sources apply compose-leaf-plan.json \
+	--against Combined-Layout.mad --bindings invoices-comp-new-bindings.json \
+	--snapshot invoices-comp-new.schema.json --out Combined-Out.mad --json
+COMPOSE_AFTER="$(python3 -I - "${WORK}/Combined-Layout.mad" <<'PYCOMPOSE'
+import hashlib, sys
+print(hashlib.sha256(open(sys.argv[1], "rb").read()).hexdigest())
+PYCOMPOSE
+)"
+if [[ "${COMPOSE_DIGEST}" == "${COMPOSE_AFTER}" ]]; then
+	pass compose-leaf-input-unchanged
+else
+	fail compose-leaf-input-unchanged "leaf migration changed its input"
+fi
+expect_exit compose-out-refresh 0 "${MAD}" refresh Combined-Out.mad --json
+expect_exit compose-out-result 0 "${MAD}" result Combined-Out.mad --json
+expect_exit compose-out-root-layout 0 "${MAD}" layout emit Combined-Out.mad \
+	--out compose-root-after.layout.json --json
+expect_exit compose-out-child-layout 0 "${MAD}" layout emit Combined-Out.mad \
+	--query "${INVOICE_QUERY}" --out compose-child-after.layout.json --json
+expect_exit compose-out-payments-layout 0 "${MAD}" layout emit Combined-Out.mad \
+	--query "${PAYMENT_QUERY}" --out compose-payments-after.layout.json --json
+expect_exit compose-out-export 0 "${MAD}" export Combined-Out.mad --cached --format html \
+	--out compose-out.html --json
+python3 -I - "${WORK}" <<'PYCOMPOSE'
+import json, os, sys
+work = sys.argv[1]
+result = json.load(open(os.path.join(work, "compose-out-result.out")))
+columns = {c["key"]: c for c in result["columns"]}
+assert list(columns) == ["invoice_id", "total", "amount"], result["columns"]
+assert columns["invoice_id"]["name"] == "invoice_key", columns
+assert columns["total"]["name"] == "gross", columns
+assert columns["amount"]["name"] == "amount", columns
+assert result["rowCount"] == 3, result
+assert result["rows"] == [[1, "40.00", "10.00"], [1, "40.00", "15.00"], [2, "60.00", None]], result["rows"]
+
+def ids(doc):
+    return ([s["id"] for s in doc["sections"]], [e["id"] for e in doc["elements"]])
+
+root_before = json.load(open(os.path.join(work, "compose-root-before.layout.json")))
+root_after = json.load(open(os.path.join(work, "compose-root-after.layout.json")))
+assert ids(root_before) == ids(root_after), (ids(root_before), ids(root_after))
+assert [s["id"] for s in root_before["sections"]] == [s["id"] for s in root_after["sections"]]
+
+child_before = json.load(open(os.path.join(work, "compose-child-before.layout.json")))
+child_after = json.load(open(os.path.join(work, "compose-child-after.layout.json")))
+assert ids(child_before) == ids(child_after), (ids(child_before), ids(child_after))
+before_elements = {e["id"]: e for e in child_before["elements"]}
+after_elements = {e["id"]: e for e in child_after["elements"]}
+field_changes = {eid: (before_elements[eid].get("field"), after_elements[eid].get("field"))
+                 for eid in before_elements if before_elements[eid]["kind"] == "data-field"}
+assert any(old == "i.id" and new == "i.invoice_key" for old, new in field_changes.values()), field_changes
+assert any(old == "i.total" and new == "i.gross" for old, new in field_changes.values()), field_changes
+assert any(old == "i.label" and new == "i.label" for old, new in field_changes.values()), field_changes
+for eid, element in before_elements.items():
+    if element["kind"] == "static-label":
+        assert after_elements[eid]["text"] == element["text"], (eid, element, after_elements[eid])
+        assert after_elements[eid]["frame"] == element["frame"]
+
+payments_before = json.load(open(os.path.join(work, "compose-payments-before.layout.json")))
+payments_after = json.load(open(os.path.join(work, "compose-payments-after.layout.json")))
+for key in ("sections", "groups", "fields", "elements"):
+    assert payments_before[key] == payments_after[key], ("the unrelated payments child changed", key)
+html = open(os.path.join(work, "compose-out.html"), encoding="utf-8").read()
+for needle in (">40.00<", ">60.00<", ">10.00<", ">15.00<"):
+    assert needle in html, needle
+PYCOMPOSE
+if [[ $? -eq 0 ]]; then pass compose-leaf-parent-projection-join-child-layouts; else
+	fail compose-leaf-parent-projection-join-child-layouts "composed migration mismatch"
+fi
 
 echo
 echo "MADAUTHOR $((${PASS})) passed, $((${FAIL})) failed"
