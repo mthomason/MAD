@@ -1011,6 +1011,9 @@ def main():
               "layoutless node: html export does not raise an engine exception")
         check(ok(layoutless_export) or "not been refreshed" in error_message(layoutless_export),
               "layoutless node: html export returns a result or a clear error")
+        if ok(layoutless_export):
+            check("Sales Report" not in result(layoutless_export).get("data", ""),
+                  "layoutless node: html export does not borrow the root layout")
 
         # --- per-source credentials on a two-source composition ---------------------
         # Two SQLite sources carry one credential each in `sourceCredentials`, keyed by

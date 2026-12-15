@@ -104,7 +104,8 @@ static NSError *MADPrintPageElementDataError(NSError *source,
 	if (![source.domain isEqualToString:MADReportRenderErrorDomain]) {
 		info[NSLocalizedDescriptionKey] = NSLocalizedString(@"The report element's data could not be read.",
 			@"Error when a report element's row or column value cannot be read.");
-		NSString *reason = source.localizedFailureReason ?: source.localizedDescription;
+		NSString *reason = source.localizedDescription;
+		if (reason.length == 0) reason = source.localizedFailureReason;
 		if (reason.length > 0) info[NSLocalizedFailureReasonErrorKey] = reason;
 		info[NSUnderlyingErrorKey] = source;
 		code = MADReportRenderErrorPageBuildFailed;

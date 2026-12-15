@@ -286,14 +286,18 @@ static inline CGRect SectionBounds(CGRect pageRect, CGFloat sectionHeight,
 	MADReportPageRepresentation *pageRepresentation = [[MADReportPageRepresentation alloc] initWithNumberOfSections:0];
 
 	for (MADSectionRepresentation *pageSection in layoutEnumerator) {
-		RptqDocumentSection *documentSection = nodeScoped
-			? [renderQuery layoutSectionForType: pageSection.sectionType level: pageSection.groupLevel]
-			: nil;
-		if (documentSection == nil) {
-			// The root, a Standard Report, or a node band it does not own.
+		RptqDocumentSection *documentSection = nil;
+		if (nodeScoped) {
+			// A node owns its bands.  If it has no materialized section for this
+			// band (for example a layoutless legacy leaf), render the empty band
+			// the scoped formatter laid out -- never borrow the root's elements.
+			documentSection = [renderQuery layoutSectionForType: pageSection.sectionType level: pageSection.groupLevel];
+			if (documentSection == nil) continue;
+		} else {
 			documentSection = [document documentSectionForType: pageSection.sectionType
 													  andLevel: pageSection.groupLevel];
 		}
+		if (documentSection == nil) continue;
 
 		NSNumber *sectionIdentifier = @(documentSection.identifier);
 		CGRect rect = SectionBounds(pageRect, HeightWithVisibility([reportFormatter heightSection:sectionIdentifier], documentSection.visibility), documentSection.visibility, pageSection.sectionType, reportFormatter.numberOfPages, pageIndex, originY);

@@ -59,7 +59,8 @@ static NSError *MADRenderDataError(NSString *fieldKey, NSError *underlying) {
 	info[NSLocalizedDescriptionKey] = NSLocalizedString(@"The report element's data could not be read.",
 		@"Error when a report element's row or column value cannot be read.");
 	if (underlying != nil) {
-		NSString *reason = underlying.localizedFailureReason ?: underlying.localizedDescription;
+		NSString *reason = underlying.localizedDescription;
+		if (reason.length == 0) reason = underlying.localizedFailureReason;
 		if (reason.length > 0) info[NSLocalizedFailureReasonErrorKey] = reason;
 		info[NSUnderlyingErrorKey] = underlying;
 	} else {
