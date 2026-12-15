@@ -1534,9 +1534,10 @@ static MADCredential *PSCredentialFromJSON(id object) {
 }
 
 static NSString *PSStripIdentifierQuotes(NSString *identifier) {
-	return [[[identifier stringByReplacingOccurrencesOfString:@"\"" withString:@""]
-			 stringByReplacingOccurrencesOfString:@"[" withString:@""]
-			stringByReplacingOccurrencesOfString:@"]" withString:@""];
+	return [[[[identifier stringByReplacingOccurrencesOfString:@"\"" withString:@""]
+			  stringByReplacingOccurrencesOfString:@"[" withString:@""]
+			 stringByReplacingOccurrencesOfString:@"]" withString:@""]
+			stringByReplacingOccurrencesOfString:@"`" withString:@""];
 }
 
 static NSString *PSResolveSourceColumnKey(MADReportExportSource *source, NSString *expected) {

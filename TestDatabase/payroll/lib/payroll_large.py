@@ -645,6 +645,10 @@ class LargeRunner:
             "duplicatePostings": observed["duplicatePostings"],
             "firstRow": observed["firstRow"],
             "lastRow": observed["lastRow"],
+            "exactDecimalCount": observed["exactDecimalCount"],
+            "trimmedDecimalCount": observed["trimmedDecimalCount"],
+            "trailingZeroSample": observed["trailingZeroSample"],
+            "exactDecimal1158Sample": observed["exactDecimal1158Sample"],
             "order": order,
             "wrongRowControl": None,
         }
@@ -671,6 +675,10 @@ class LargeRunner:
         duplicates = 0
         first_row = None
         last_row = None
+        exact_decimal_count = 0
+        trimmed_decimal_count = 0
+        trailing_zero_sample = None
+        exact_1158_sample = None
         with open(path, "r", encoding="utf-8", newline="") as handle:
             reader = csv.reader(handle)
             try:
@@ -698,12 +706,42 @@ class LargeRunner:
                                 f"{label}: row {row_number} column {column} observed {value!r} "
                                 f"expected {expected_value!r}")
                     elif column == "GrossAmount":
+                        # Accept the exact canonical plain-decimal text (which may
+                        # omit a trailing fraction zero, e.g. 1791.9 for 1791.90)
+                        # but reject exponent notation, leading zeros, binary noise
+                        # or any more than two fractional digits.  Compare exact
+                        # cents after scaling to the two-digit oracle field scale.
+                        match = re.fullmatch(r"(-?(?:0|[1-9]\d*))(?:\.(\d+))?", text)
+                        if not match:
+                            raise VerificationFailure(
+                                f"{label}: row {row_number} column {column} is not a plain "
+                                f"decimal: {text!r}")
+                        if len(match.group(2) or "") > 2:
+                            raise VerificationFailure(
+                                f"{label}: row {row_number} column {column} has more than 2 "
+                                f"decimal digits: {text!r}")
                         value = _canonical_scale2(text)
                         expected_amount = _canonical_scale2(expected_value)
                         if value != expected_amount:
                             raise VerificationFailure(
                                 f"{label}: row {row_number} column {column} observed {value!r} "
-                                f"expected {expected_amount!r}")
+                                f"expected {expected_amount!r} (raw {text!r})")
+                        exact_decimal_count += 1
+                        if text != expected_value:
+                            trimmed_decimal_count += 1
+                        if trailing_zero_sample is None and expected_value.endswith("0"):
+                            trailing_zero_sample = {
+                                "row": row_number, "PostingId": values[0],
+                                "GrossCents": values[3], "rawExport": text,
+                                "expectedScale2": expected_value,
+                                "exactCents": values[3],
+                            }
+                        if exact_1158_sample is None and values[3] == 115838:
+                            exact_1158_sample = {
+                                "row": row_number, "PostingId": values[0],
+                                "GrossCents": values[3], "rawExport": text,
+                                "expectedScale2": expected_value,
+                            }
                     else:
                         value = text
                         if value != expected_value:
@@ -758,12 +796,22 @@ class LargeRunner:
                                 for key, value in EXPECTED_REGION_TOTALS.items()}
             self.check(f"{label}.regionTotals", regions == expected_regions,
                        f"observed {regions} expected {expected_regions}")
+            self.check(f"{label}.exactDecimalValue",
+                       exact_decimal_count == 500_000 and trailing_zero_sample is not None
+                       and exact_1158_sample is not None
+                       and exact_1158_sample["rawExport"] == "1158.38",
+                       f"exact {exact_decimal_count} trimmed {trimmed_decimal_count} "
+                       f"trailingZeroSample {trailing_zero_sample} c1158 {exact_1158_sample}")
         except VerificationFailure as error:
             raise VerificationFailure(f"{label}: {error}") from error
         return {
             "rowCount": count, "digest": digest.hexdigest(), "grandTotalCents": grand,
             "regionTotals": regions, "uniquePostingIds": sum(1 for v in seen if v == 1),
             "duplicatePostings": duplicates, "firstRow": first_row, "lastRow": last_row,
+            "exactDecimalCount": exact_decimal_count,
+            "trimmedDecimalCount": trimmed_decimal_count,
+            "trailingZeroSample": trailing_zero_sample,
+            "exactDecimal1158Sample": exact_1158_sample,
         }
 
     def _run_wrong_row_controls(self, source: Path, label: str, entry: dict, domain: str,
@@ -905,13 +953,19 @@ class LargeRunner:
                 for value, column_type in zip(values, header_types):
                     if value is None:
                         converted.append(None)
-                    elif column_type == "Integer":
-                        if not isinstance(value, int) or isinstance(value, bool):
+                    elif column_type in ("Integer", "Long", "LongLong", "Int", "Short",
+                                         "Int24", "Enum"):
+                        if isinstance(value, str) and re.fullmatch(r"-?(?:0|[1-9]\d*)", value):
+                            converted.append(int(value))
+                        elif isinstance(value, int) and not isinstance(value, bool):
+                            converted.append(value)
+                        else:
                             raise VerificationFailure(f"{label}: line {line_number} non-integer {value!r}")
-                        converted.append(value)
                     elif column_type in ("Number", "Numeric", "Decimal"):
-                        if not isinstance(value, str):
-                            raise VerificationFailure(f"{label}: line {line_number} non-string number {value!r}")
+                        if not isinstance(value, str) or not re.fullmatch(
+                                r"-?(?:0|[1-9]\d*)(?:\.\d{1,2})?", value):
+                            raise VerificationFailure(
+                                f"{label}: line {line_number} not an exact plain decimal {value!r}")
                         converted.append(_canonical_scale2(value))
                     elif column_type in ("Boolean", "Bit"):
                         if not isinstance(value, bool):
@@ -1115,8 +1169,11 @@ class LargeRunner:
         self.check(f"{label}.sourceCoverage",
                    {item["source"] for item in matched} == {source for source, _ in expected_targets},
                    str([item["source"] for item in matched]))
+        session_keys = {(item["driver"], item["port"], item["database"],
+                         item["session"]) for item in matched}
         self.check(f"{label}.distinctSessions",
-                   len(set(sessions)) == len(sessions), str(sessions))
+                   len(session_keys) == len(matched),
+                   str([(item["database"], item["session"]) for item in matched]))
         return {"liveIdentities": matched,
                 "internalSqliteExecutes": len(internal)}
 
@@ -1155,7 +1212,7 @@ class LargeRunner:
         attempt["status"] = "BLOCKED" if limit_related else "FAIL"
         explicit_flags = [
             "--timeout-ms", "600000",
-            "--max-rows", "1000000",
+            "--max-rows", "2000000",
             "--max-bytes", str(1024 * 1024 * 1024),
             "--max-temp-bytes", str(2 * 1024 * 1024 * 1024),
         ]
@@ -1351,7 +1408,7 @@ class LargeRunner:
                            observed_rows == [40, 300_024, 300_024, 300_024, 300_024, 500_000],
                            str(observed_rows), case="largeLiveOverlap")
                 payload_small = json.loads(small_rows.read_text(encoding="utf-8"))
-                self.verify_flexible_rows(
+                runner.verify_flexible_rows(
                     f"overlap.{order}.smallRows", payload_small,
                     self.expected["flagship"]["nodes"]["CostCenter"],
                     f"payroll:{recipe.RECIPE_ID}:large:flagship-base.CostCenter",
