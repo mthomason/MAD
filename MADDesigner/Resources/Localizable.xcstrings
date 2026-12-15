@@ -10714,6 +10714,42 @@
         }
       }
     },
+    "Could not allocate a MySQL statement.": {
+      "comment": "Error when mysql_stmt_init fails.",
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Eine MySQL-Anweisung konnte nicht reserviert werden."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No se pudo asignar una instrucción de MySQL."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "MySQL ステートメントを割り当てられませんでした。"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Não foi possível alocar uma instrução do MySQL."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无法分配 MySQL 语句。"
+          }
+        }
+      }
+    },
     "Could not connect to the source": {
       "comment": "Alert title when a source connection fails.",
       "extractionState": "manual",
@@ -23692,6 +23728,42 @@
       "extractionState": "manual",
       "shouldTranslate": false
     },
+    "MySQL row fetch failed.": {
+      "comment": "Error when fetching a MySQL result row fails.",
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Abrufen einer MySQL-Zeile ist fehlgeschlagen."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Error al obtener una fila de MySQL."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "MySQL の行の取得に失敗しました。"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Falha ao obter uma linha do MySQL."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "获取 MySQL 行失败。"
+          }
+        }
+      }
+    },
     "NATURAL joins have no place in the model: a link names one field pair.": {
       "comment": "SQL statement validation message for a pasted statement.",
       "extractionState": "manual",
@@ -24888,6 +24960,42 @@
           "stringUnit": {
             "state": "translated",
             "value": "没有打开的恢复会话。"
+          }
+        }
+      }
+    },
+    "No refresh telemetry to persist.": {
+      "comment": "Error when a telemetry sidecar write is requested without telemetry.",
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Es liegen keine Aktualisierungs-Telemetriedaten zum Speichern vor."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No hay telemetría de actualización para guardar."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "保存する更新テレメトリがありません。"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Não há telemetria de atualização para persistir."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "没有可保存的刷新遥测数据。"
           }
         }
       }
@@ -28683,6 +28791,42 @@
           "stringUnit": {
             "state": "translated",
             "value": "查询工作区"
+          }
+        }
+      }
+    },
+    "Query cancelled.": {
+      "comment": "Error when a MySQL or SQL Server query is cancelled.",
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Abfrage abgebrochen."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Consulta cancelada."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "クエリはキャンセルされました。"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Consulta cancelada."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "查询已取消。"
           }
         }
       }
@@ -35658,6 +35802,42 @@
         }
       }
     },
+    "The composed result was not staged.": {
+      "comment": "No staged composed result to publish.",
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Das zusammengesetzte Ergebnis wurde nicht zwischengespeichert."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "El resultado compuesto no se preparó."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "合成結果はステージされませんでした。"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "O resultado composto não foi preparado."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "组合结果未暂存。"
+          }
+        }
+      }
+    },
     "The composed rows could not be validated.": {
       "comment": "Composed validation read failure.",
       "extractionState": "manual",
@@ -36632,6 +36812,42 @@
           "stringUnit": {
             "state": "translated",
             "value": "以点为单位的大小。"
+          }
+        }
+      }
+    },
+    "The generation token cannot name a telemetry sidecar.": {
+      "comment": "Error when a generation identifier is not a safe sidecar filename token.",
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Der Generationstoken kann keine Telemetrie-Begleitdatei benennen."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "El identificador de generación no puede nombrar un archivo auxiliar de telemetría."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "生成トークンはテレメトリのサイドカーファイル名として使用できません。"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "O token de geração não pode nomear um arquivo auxiliar de telemetria."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "该代号标记无法用作遥测辅助文件名。"
           }
         }
       }
@@ -42173,6 +42389,42 @@
           "stringUnit": {
             "state": "translated",
             "value": "`*` 表示所有列；请逐一指定列名，或使用 `alias.*`。"
+          }
+        }
+      }
+    },
+    "canceling statement due to user request": {
+      "comment": "PostgreSQL query cancellation message.",
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Anweisung wird auf Benutzeranforderung abgebrochen"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "se está cancelando la instrucción a petición del usuario"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ユーザーの要求によりステートメントをキャンセルしています"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "cancelando a instrução a pedido do usuário"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "正在根据用户请求取消语句"
           }
         }
       }
