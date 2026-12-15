@@ -16,6 +16,7 @@
 #import <Foundation/NSArray.h>
 #import <Foundation/NSDictionary.h>
 #import <Foundation/NSError.h>
+#import <Foundation/NSBundle.h>
 #import <Foundation/NSFileManager.h>
 
 #import <MADAPI/MADDatabaseConnection.h>
@@ -446,7 +447,7 @@ static int MADMySQLVerifyCertificateChain(void *tls, unsigned int flags __unused
 	if (_handleClosed || _mysqlHandle == NULL || threadIdentifier == 0) {
 		if (error != NULL) {
 			*error = [NSError errorWithDomain:MADMySQLConnectErrorDomain code:2006 userInfo:@{
-				NSLocalizedDescriptionKey : @"The cancellation connection is not usable.",
+				NSLocalizedDescriptionKey : NSLocalizedString(@"The cancellation connection is not usable.", @"Error when a MySQL cancellation connection has no usable session."),
 			}];
 		}
 		return NO;

@@ -172,7 +172,7 @@ static NSMutableDictionary *MADSQLiteDecimalAggregateState(sqlite3_context *cont
 static void MADSQLiteDecimalAggregateFail(NSMutableDictionary *state, NSString *message) {
 	if (state == nil) return;
 	if (state[@"error"] == nil) {
-		state[@"error"] = message.length > 0 ? message : @"The exact decimal aggregate is not representable.";
+		state[@"error"] = message.length > 0 ? message : NSLocalizedString(@"The exact decimal aggregate is not representable.", @"Error when an exact decimal aggregate has no representable result.");
 	}
 }
 

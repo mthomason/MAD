@@ -35610,6 +35610,42 @@
         }
       }
     },
+    "The cancellation connection is not usable.": {
+      "comment": "Error when a MySQL cancellation connection has no usable session.",
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Die Abbruchverbindung ist nicht verwendbar."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "La conexión de cancelación no es utilizable."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "キャンセル接続が使用できません。"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "A conexão de cancelamento não está utilizável."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "取消连接不可用。"
+          }
+        }
+      }
+    },
     "The composed document could not be resolved.": {
       "comment": "Composition resolution failure.",
       "extractionState": "manual",
@@ -36668,6 +36704,42 @@
           "stringUnit": {
             "state": "translated",
             "value": "文档的查询未生成 SQL。"
+          }
+        }
+      }
+    },
+    "The exact decimal aggregate is not representable.": {
+      "comment": "Error when an exact decimal aggregate has no representable result.",
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Das exakte Dezimalaggregat ist nicht darstellbar."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "El agregado decimal exacto no es representable."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "厳密な小数集計値を表現できません。"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "O agregado decimal exato não é representável."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "精确小数的聚合结果无法表示。"
           }
         }
       }
