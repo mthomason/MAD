@@ -6,7 +6,9 @@ description: "The experimental MADQL 1 standalone and existing-document editing 
 
 # MADQL 1 (experimental implementation)
 
-**Stage 3A implementation note.** The standalone `mad run`, `mad check`, `mad plan` and `madql` alias commands now accept the candidate-2 grammar defined on this page, including nested SELECT relations, scoped aliases and local composition across independently bound sources. The experimental `MADQL 1;` text described in the sections below is no longer accepted by those standalone commands; it remains temporarily accepted only by the existing-document editing commands `madql save|emit|apply` and `check --for-save` while the portable store has no exact relational representation. Execution-time parameter binding is refused cleanly in this build.
+**Stage 3A implementation note.** The standalone `mad run`, `mad check`, `mad plan` and `madql` alias commands now accept the candidate-2 grammar defined on this page, including nested SELECT relations, scoped aliases and local composition across independently bound sources. The experimental `MADQL 1;` text described in the sections below is no longer accepted by those standalone commands; it remains temporarily accepted only by the existing-document editing commands `madql save|emit|apply` and `check --for-save` while the portable store has no exact relational representation. Typed execution-time parameter binding is implemented for standalone programs (see the Stage 3B note below). SQLite declared `NUMERIC`/`DECIMAL` columns still use the legacy SQLite numeric mapping (REAL/double) in this release, so a source-local predicate compared on the driver's stored value and a wrapped/local predicate compared on the normalized materialized value can differ for values beyond double precision; the migration decision is recorded in the Stage 3B financial findings.
+
+**Stage 3B implementation note — typed parameters and budgets.** A standalone program may declare `PARAMETER name TYPE [NULL];` for `INTEGER`, `DECIMAL(p, s)`, `TEXT`, `BOOLEAN`, `DATE`, `TIME`, `TIMESTAMP` and `TIMESTAMPTZ` and reference it as `:name`. Bind values with repeatable `--param NAME=JSON` or a JSON object in `--params FILE`: integers are lossless JSON integers, decimals are invariant JSON strings at the declared scale, booleans are JSON booleans, temporal values and text are JSON strings, and explicit `NULL` requires a `NULL` declaration. Missing, unknown, duplicate, mismatched, out-of-range and non-representable values are rejected before any source connection or local workspace opens. Local SQLite steps bind values as placeholders; source pushdown renders them through the driver's verified literal quoting (never as identifiers or SQL syntax), and diagnostics, plans and execution-trace SQL omit the values. `--max-rows` and `--max-bytes` apply per source query, intermediate node and final result (not as sums across independent leaves); `--max-temp-bytes` limits the private SQLite workspace database.
 
 **Experimental implementation on current master.** This document describes the
 MADQL 1 syntax currently implemented in two profiles: the **standalone profile**
@@ -109,7 +111,8 @@ outputs determine the columns. `mad run` accepts a path or `-` for the program,
 `--bindings FILE` or `--against DOC` (mutually exclusive; with neither it looks
 for `sources.json` beside the program), and separate credential modes. Output
 formats are `table`, `text`, `csv`, `json`, and `ndjson`; `--json` writes the
-command envelope. `--param` and `--params` are rejected with `E_UNSUPPORTED`;
+command envelope. `--param NAME=JSON` (repeatable) and `--params FILE` bind
+declared typed runtime parameters, validated before any source connection;
 `--offset` requires an explicit `ORDER BY` in the root query and otherwise fails
 with `E_UNSUPPORTED`. `mad run` does not read or write a document's result cache.
 
@@ -1160,7 +1163,7 @@ targets, not current gaps.
 | Exact decimal `SUM`/`AVG`/`MIN`/`MAX`, declared scale, 38-digit/overflow/non-finite/non-integral `E_UNREPRESENTABLE`, NULL aggregates | `MAD/MADTests/MADQLTests.m` | Checked-in test |
 | Local comparison `E_TYPE`, join-uniqueness warning, independent-source warning, row ceiling `E_LIMIT`, paging | `MAD/MADTests/MADQLTests.m` (row ceiling, paging, nonzero warnings) and built `mad` binary (`E_TYPE`, warning text) | Checked-in test + manual verification |
 | Missing binding `E_SOURCE`, bad syntax `E_SYNTAX`, offset without root `ORDER BY` `E_UNSUPPORTED` | `CLI/Tests/run-cli-tests.sh` | Checked-in test |
-| `--param`/`--params` `E_UNSUPPORTED` | built `mad` binary | Manual verification |
+| Typed runtime parameters (INTEGER, DECIMAL, TEXT, BOOLEAN, DATE/TIME/TIMESTAMP/TIMESTAMPTZ, NULL), pre-connection validation, local/source binding, trace redaction | `CLI/Tests/run-madql-select-tests.sh` and `MAD/MADTests/MADQLTests.m` | Checked-in test |
 | Partial leaf projection refused by `save`/`check --for-save --snapshot` with `E_UNREPRESENTABLE` and no file | `CLI/Tests/run-authoring-tests.sh` (`save`) and built `mad` binary (`check --for-save --snapshot`) | Checked-in test + manual verification |
 | `check --for-save` save-profile diagnostics require `--snapshot`; `--live` does not evaluate representability (partial program reports `saveable: true`, empty `saveDiagnostics`) | built `mad` binary | Manual verification (no dedicated checked-in test) |
 | One-shot `mad describe --query N` active compiled columns vs `serve` `describe` per-table stored-alias columns | built `mad` binary | Manual verification (no dedicated checked-in test) |

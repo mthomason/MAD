@@ -122,7 +122,7 @@ $ mad run balance.madql --format csv --out balance.csv
 
 `check PROGRAM` 执行语法、符号、引用和输出检查，以及在提供绑定或 `--against` 时的绑定检查。`plan PROGRAM` 打印执行阶段和生成的源 SQL，不读取行。两者都接受 `--live`，它会读取已授权的目录元数据以检查物理字段和类型；除非给出 `--live`，否则两者都不连接。
 
-`check` 还接受 `--for-save` 和可重复的 `--snapshot FILE`（用于离线检查的已捕获目录快照）；两者都需要显式的 `--bindings FILE`，并且 `--snapshot` 与 `--live` 互斥。使用快照时，`--for-save` 会报告 `saveable` 和 `saveDiagnostics`，当程序无法被精确保存时以 `E_UNREPRESENTABLE`（退出状态 6）失败。参数仍不受支持：由于 MADQL 1 没有声明的参数槽位，`--param` 和 `--params` 会被拒绝，返回 `E_UNSUPPORTED` 和退出状态 6。
+`check` 还接受 `--for-save` 和可重复的 `--snapshot FILE`（用于离线检查的已捕获目录快照）；两者都需要显式的 `--bindings FILE`，并且 `--snapshot` 与 `--live` 互斥。使用快照时，`--for-save` 会报告 `saveable` 和 `saveDiagnostics`，当程序无法被精确保存时以 `E_UNREPRESENTABLE`（退出状态 6）失败。独立 MADQL 命令通过可重复的 `--param NAME=JSON` 和 `--params FILE` 接受类型化运行时参数；值会在连接任何源之前验证。编辑配置命令仍因 MADQL 1 没有声明的参数槽位而以 `E_UNSUPPORTED` 拒绝 `--param` 和 `--params`。
 
 资源限制是 `--timeout-ms`、`--max-rows`、`--max-bytes` 和 `--max-temp-bytes`；越过其中一项会取消读取并失败，不返回成功记录。`capabilities` 报告构建的默认值。`--limit` 和 `--offset` 对返回的行分页，`--columns` 选择输出键并排序。对于 CSV、JSON 和 NDJSON 数据格式，偏移量需要根查询中有显式的 `ORDER BY`；要在每种格式中获得稳定的分页，请使用它。
 
@@ -170,7 +170,7 @@ $ mad write report.mad --out copy.mad --reproducible
 
 `result` 读取已发布的缓存而不连接。`--summary` 返回元数据和列，但不返回行；`--limit`、`--offset`、`--columns`、`--format`、`--out` 和 `--vertical` 的用法与运行时相同。未刷新的文档是 `E_NO_RESULT`，退出码为 4。
 
-**代。** 刷新会在行缓存旁写一个收据 `generation.json`。该收据命名根节点和每个非根节点的代、其发布时间、文档定义指纹和保留的列映射。存在但格式错误、不受支持、不完整或不一致的回执会以 `E_GENERATION` 失败。完全没有回执的缓存只有在它是真正的旧发行版缓存时才可读取：没有 `publication-format.json` 标记，也没有保留的代映射。现代发布会在其提交点写入持久的格式标记。缺少必需回执的现代缓存、被中断的首次发布，以及稳定映射已变化但没有已提交回执的缓存，都会以 `E_GENERATION` 失败关闭；指向未发生变化的旧版稳定映射的待定标记，是唯一仍可回退到旧版仅最新形式的过渡情形。`--generation TOKEN` 读取那次确切的发布，并以 `E_GENERATION` 失败，而不是替换为更新的一次；该令牌必须属于所选节点，而定义在发布之后发生变化的文档是 `E_STALE`。`--cached` 读取最新的兼容代，不连接任何东西。`--cached` 和 `--generation` 互斥。
+**代。** 刷新会在行缓存旁写一个收据 `generation.json`。该收据命名根节点和每个非根节点的代、其发布时间、文档定义指纹和保留的列映射。存在但格式错误、不受支持、不完整或不一致的回执会以 `E_GENERATION` 失败。完全没有回执的缓存只有在它是真正的旧发行版缓存时才可读取：没有 `publication-format.json` 标记，也没有保留的代映射。现代发布会在其提交点写入持久的格式标记。缺少必需回执的现代缓存、被中断的首次发布，以及稳定映射已变化但没有已提交回执的缓存，都会以 `E_GENERATION` 失败关闭；指向未发生变化的旧版稳定映射的待定标记，是唯一仍可回退到旧版仅最新形式的过渡情形。发布提交后，当前回执或紧邻的上一回执未引用的代行、映射和遥测文件会被清理，因此缓存最多保留两次发布；对已清理代的固定读取会以 `E_GENERATION` 失败关闭。 `--generation TOKEN` 读取那次确切的发布，并以 `E_GENERATION` 失败，而不是替换为更新的一次；该令牌必须属于所选节点，而定义在发布之后发生变化的文档是 `E_STALE`。`--cached` 读取最新的兼容代，不连接任何东西。`--cached` 和 `--generation` 互斥。
 
 `--max-age-seconds N` 只把当前时间与收据的发布时间比较——不与行获取时间或文件修改时间比较——当发布早于 N 秒时以 `E_STALE` 失败。缺少收据，或发布时间比当前时间超前五分钟以上，也会失败。在收据存在之前写出的缓存可作为最新代读取；对它进行固定读取会失败，并要求在此构建下刷新。
 
@@ -231,7 +231,7 @@ $ mad result report.mad --vertical --limit 1
 
 表格和文本格式从不询问终端大小：默认宽度是 120 个单元格，`--width` 可设置另一个值。单元格以显示单元格度量，因此 CJK、组合标记和 emoji 保持对齐；过宽的单元格在字素边界处用省略号截断。NULL 是标记 `NULL`，空字符串是 `""`，零和 false 分别是 `0` 和 `false`。除非 `--limit` 另有说明，表格或文本页面显示 25 行；显式的 `--limit 0` 只显示列。结束行报告总数以及显示了行还是存在可用行。`--vertical` 为每条记录写一个 `key: value` 块。
 
-CSV、JSON 和 NDJSON 是数据格式：它们携带结果页中的每一行，其值保持不变（精确小数和不安全整数作为字符串，二进制作为 base64，时刻作为 RFC 3339，NULL 作为 null）。`--format json` 写出裸结果对象；`--json` 写出命令封装。在 `run` 和 `result` 上，把 `--json` 与非 JSON 的 `--format` 组合是用法错误；`export --json` 只在产物有自己的 `--out` 时才写出封装。输出是 UTF-8，除非给出 `--color always`，否则从不着色，并且被管道传输时也相同。
+CSV、JSON 和 NDJSON 是数据格式：它们携带结果页中的每一行，其值保持不变（精确小数和不安全整数作为字符串，二进制作为 base64，时刻作为 RFC 3339，NULL 作为 null）。Integer 列声明 `encoding: "number"`，但超出精确 JSON 整数范围的值仍以字符串输出。`--format json` 写出裸结果对象；`--json` 写出命令封装。在 `run` 和 `result` 上，把 `--json` 与非 JSON 的 `--format` 组合是用法错误；`export --json` 只在产物有自己的 `--out` 时才写出封装。输出是 UTF-8，除非给出 `--color always`，否则从不着色，并且被管道传输时也相同。
 
 ### 3.6 JSON 封装与退出码
 
@@ -365,7 +365,7 @@ macOS 应用和 `serve` 进程将未保存的工作保存在由编辑会话而�
 
 - 编写在声明的编辑配置内工作：聚合、`GROUP BY`、多重排序和多表叶节点会被拒绝而不是近似处理。`layout apply` 编辑分区、元素、样式和分组；公式、图表和标签链接会发出并检查，但尚不可编辑。`sources apply` 重新绑定架构字段、连接、谓词、分组、聚合、标签、条码、组合投影，以及按类型化查询字段标识可无歧义解析的公式源令牌；标签链接没有类型化字段绑定，因此原样保留并给出限制警告。过期计划、不支持的表达式、有歧义或悬空的引用，以及对被引用字段的弃用，都会在产生任何输出前被拒绝。
 - 无作业、交互式 shell 或智能体宿主：`job check|run|status|retry`、`shell` 和 `mcp` 未实现。
-- 无参数：`--param` 和 `--params` 以 `E_UNSUPPORTED` 拒绝。
+- 运行时参数：独立 `mad run|check|plan` 通过 `--param NAME=JSON` 和 `--params FILE` 绑定已声明的类型化参数；`madql save|emit|apply` 和 `--for-save` 仍不受支持（`E_UNSUPPORTED`）。
 - iOS 模拟器开发者构建（`CLI/build.sh`）使用 `MADocument`，无法安装传输策略或隔离的会话缓存；其中的网络文档刷新返回 `E_UNSUPPORTED`，且 `serve` 无法保存带未保存更改的内存应用文档。原生 macOS CLI 和 Linux/Windows 无头引擎使用 `MADHeadlessDocument` 并强制该策略。
 - SQL Server 无法通过 FreeTDS 要求加密或验证证书链或服务器名称；托管的 `require`、`verify-full` 和 `verify-ca` 返回 `E_UNSUPPORTED`。MySQL 的 `verify-full` 也会拒绝回环主机名，因为捆绑客户端在那里跳过主机名验证；请使用带可信证书的非回环名称。
 - 非根节点结果需要本构建写出的代收据；没有它，只有根的最新缓存可读。

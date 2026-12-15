@@ -27,6 +27,7 @@ Status key:
 - `MADDatabase` is NSCoding-only, so secure archiving rejects it
 - `MADConnectionViewController` / `MADConnectionSQLGenericViewController` `-databaseConnection` threw an NSString
 - `MADDatabaseDataBinding`: `nil` vs `[NSNull null]` handled inconsistently
+- `MADDatabaseDataBinding` turned malformed, empty or out-of-range Decimal values into SQL NULL
 - `NSStringFromMADQueryType`: "TypeCache" missing for `MADQueryTypeCacheIndexDropParameters`
 - `NSStringFromMADQueryType`: `MADQueryTypeSampleDataTableRange` unmapped
 

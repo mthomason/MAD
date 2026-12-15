@@ -1,11 +1,11 @@
 # MADQL implementation map — current master inventory
 
-**Status:** internal planning record for the forthcoming MADQL redesign. This is
-documentation only: no new grammar, parser, runtime, WPF, test or workflow change
-is proposed or made here. Internal records are excluded from the published site.
+**Status:** internal implementation inventory, maintained with the code. Internal
+records are excluded from the published site. The Stage 3B working-tree changes
+are recorded in `MADQL_STAGE3B.md`; this map describes the implemented surface.
 
-**Baseline:** master at `c24a3114e` (PR #111 merged, 2026-12-14), verified against
-the working tree.
+**Baseline:** master at `48fee6cc0` (PR #113 merged, 2026-12-15) with the Stage 3B
+feature branch (`feat/madql-stage3b`) applied.
 
 ## Scope and status
 
@@ -36,6 +36,29 @@ the working tree.
   2026-12-14 maintenance update; this map follows the code at the baseline and
   records the implementation boundaries, not a new language design.
 
+Stage 3B additions (recorded in `MADQL_STAGE3B.md`, not released in 0.8.0):
+
+- Standalone execution streams driver rows through `MADQLSourceSink` into the
+  private SQLite workspace or compact chunked root storage, returns lazy
+  `MADQueryResult` rows, and streams CSV/NDJSON/JSON envelopes from the CLI;
+  the root-result memory path no longer retains per-row dictionaries/arrays.
+- Budgets are per source/node/result (`maximumRows`, `maximumBytes`) plus actual
+  workspace storage (`maximumTemporaryBytes`) with monotonic timeout/cancel;
+  typed runtime parameters are declared with `PARAMETER` and bound with
+  `--param`/`--params` (validated before connect; local SQLite placeholders,
+  driver-verified source literals, redacted plans/traces).
+- `MADDatabaseDataBinding` rejects malformed/empty/out-of-range Decimal values
+  explicitly instead of storing SQL NULL; `MADDataTableFast` and
+  `MADDatabaseSqlite3` propagate the error. SQLite NUMERIC/DECIMAL and
+  SQL Server/PostgreSQL MONEY migrations remain recorded decisions.
+- The editing profile refuses unrepresented persistence shapes explicitly; the
+  lossless persistence design is `MADQL_PERSISTENCE.md`.
+- `Samples/Reports/Payroll/` adds four synthetic, relocatable payroll samples
+  built by the payroll generator; `payroll_madql.py`/`payroll_bench.py` cover
+  nested/WITH equivalence and performance baselines; iOS/Windows viewer error
+  visibility and the historical reporting-engine study are recorded in Stage 3B
+  evidence.
+
 ---
 
 ## 1. Experimental standalone MADQL (`MAD/Source/MADQL/`)
@@ -45,10 +68,10 @@ the working tree.
 | `MAD/Source/MADQL/MADQLProgram.h`, `MAD/Source/MADQL/MADQLProgram.m` | Single-pass UTF-8 lexer and recursive-descent parser. Defines the AST/model (`MADQLProgram`, `MADQLQuery`, `MADQLSourceDeclaration`, `MADQLInput`, `MADQLJoin`, `MADQLPredicate`, `MADQLOutput`, `MADQLOrdering`), zero-based end-exclusive UTF-8 byte spans (`MADQLSpan`), closed-code diagnostics (`MADQLDiagnostic`), `MADQLParseProgram`, and `MADQLValidateBindingsDictionary`. No I/O. Parsed `MADQLQuery.outputs` keep written order; `MADQLOutput.key` is the explicit alias or field name. |
 | `MAD/Source/MADQL/MADQLError.h`, `MAD/Source/MADQL/MADQLError.m` | One `MADQLErrorDomain` with `MADQLErrorCode`; diagnostics-to-error mapping, diagnostic/query/source/phase/reason userInfo keys, and `MADQLErrorWithConnectionFailure` classification (policy the driver cannot enforce → `E_UNSUPPORTED`; other failures preserve the underlying error). |
 | `MAD/Source/MADQL/MADQLSource.h`, `MAD/Source/MADQL/MADQLSource.m` | Non-secret `MADQLSourceDescriptor`: logical name, canonical driver token (`sqlite3`, `mysql`, `postgres`, `sqlserver`), host/port/database/instance or SQLite path, and transport mode/server name/trust policy/CA path with cached CA SHA-256. `descriptorWithLogicalName:dictionary:baseURL:error:` validates a binding, rejects unknown fields/secret fields, applies defaults and resolves relative SQLite/CA paths against the bindings file. Also defines `MADQLFieldInfo`, `MADQLTableInfo`, metadata-only `MADQLSourceCatalog`, `MADQLSourceConnectionProvider` (the only credential holder), and `MADQLExecutionOptions` (row/byte/temp limits, timeout, returned-page limit/offset/columns, cooperative cancel). |
-| `MAD/Source/MADQL/MADQueryResult.h`, `MAD/Source/MADQL/MADQueryResult.m` | Typed ordered result independent of documents/layout/exporters. `MADQueryColumn` carries unique `key`, author-facing `name`, `MADQueryValueKind`, declared decimal `scale`, `typeName`, `encoding`, and `machineValueForValue:`. `MADQueryResult` holds ordered columns/rows, `rowCount`, `returned`, `truncated`, optional cache `generation`, and key lookup. Exact decimals and unsafe integers encode as strings, instants as ISO/RFC 3339 strings, binary as `NSData`, NULL as `NSNull`. `MADQueryStringAtScale` pads trailing zeros without rounding. |
+| `MAD/Source/MADQL/MADQueryResult.h`, `MAD/Source/MADQL/MADQueryResult.m` | Typed ordered result independent of documents/layout/exporters. `MADQueryColumn` carries unique `key`, author-facing `name`, `MADQueryValueKind`, declared decimal `scale`, `typeName`, `encoding`, and `machineValueForValue:`. `MADQueryResult` holds ordered columns, a lazy row contract (`rowAtIndex:` / row source; compact chunked storage for large results), `rowCount`, `returned`, `truncated`, optional cache `generation`, and key lookup. Exact decimals and unsafe integers encode as strings, instants as ISO/RFC 3339 strings, binary as `NSData`, NULL as `NSNull`. `MADQueryStringAtScale` pads trailing zeros without rounding. |
 | `MAD/Source/MADQL/MADQLCheck.h`, `MAD/Source/MADQL/MADQLCheck.m` | Static semantics: `MADQLChecker` validates program/query structure, duplicate names, references, cycles, ROOT, outputs, aggregates/GROUP BY and order rules; with a catalog it also validates physical tables/fields and derives output kinds. Returns `MADQLCheckedProgram` (`orderedQueries`, `bindings`, `columnsByQuery`, warnings, diagnostics, `catalogChecked`). `MADQueryValueKindForTypeName` maps engine type names. |
 | `MAD/Source/MADQL/MADQLPlan.h`, `MAD/Source/MADQL/MADQLPlan.m` | Execution-plan model for `mad plan`: stages (`SourceRead`, `LocalJoin`, `LocalAggregate`, `LocalOrder`, `Return`) with source/driver, reads, local operations, output keys, source SQL and known columns; warnings and performed/pending checks. Derived without reading source rows; `--live` can supply catalog-derived types only. |
-| `MAD/Source/MADQL/MADQLExecutor.h`, `MAD/Source/MADQL/MADQLExecutor.m` | Parse-independent execution engine (takes a parsed program, bindings, provider and options). Supports `executeWithError:`, `planWithCatalog:error:`, `checkWithCatalog:`. Generates leaf source SQL with the source driver's dialect quoting and live session for literal escaping; rejects MySQL `FULL JOIN`; reads each leaf once; materializes rows locally; performs composing joins/predicates/grouping/ordering, aggregations and paging on the local workspace. Enforces maximum rows/bytes/temporary bytes/timeout/cancellation. |
+| `MAD/Source/MADQL/MADQLExecutor.h`, `MAD/Source/MADQL/MADQLExecutor.m` | Parse-independent execution engine (takes a parsed program, bindings, provider and options). Supports `executeWithError:`, `planWithCatalog:error:`, `checkWithCatalog:`, plus typed runtime parameter resolution and validation (`MADQLValidateParameterValues`). Generates leaf source SQL with the source driver's dialect quoting and live session for literal escaping; rejects MySQL `FULL JOIN`; reads each leaf once through a streaming row sink; streams local SELECT results into the private SQLite workspace or compact root result; performs composing joins/predicates/grouping/ordering, aggregations and paging on the workspace; returns lazy rows. Budgets apply per node/source/result (`maximumRows`, `maximumBytes`) and to workspace database pages (`maximumTemporaryBytes`), with a monotonic timeout and cooperative cancellation. |
 
 ### Executor workspace and local semantics
 

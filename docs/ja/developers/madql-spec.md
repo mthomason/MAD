@@ -7,7 +7,9 @@ lang: ja-JP
 
 # MADQL 1（実験的実装）
 
-**Stage 3A 実装ノート。** スタンドアロンの `mad run`、`mad check`、`mad plan` および `madql` エイリアスコマンドは、このページで定義された候補2の文法（ネストされた SELECT 関係、スコープ付きエイリアス、独立してバインドされたソース間のローカル結合を含む）を受け入れるようになりました。以下の節で説明する実験的な `MADQL 1;` テキストは、これらのスタンドアロンコマンドでは受け入れられなくなりました。ポータブルストアが正確な関係表現を持つまでの間、既存ドキュメント編集コマンド `madql save|emit|apply` と `check --for-save` によってのみ一時的に受け入れられます。実行時のパラメータ値バインドはこのビルドでは明確に拒否されます。
+**Stage 3A 実装ノート。** スタンドアロンの `mad run`、`mad check`、`mad plan` および `madql` エイリアスコマンドは、このページで定義された候補2の文法（ネストされた SELECT 関係、スコープ付きエイリアス、独立してバインドされたソース間のローカル結合を含む）を受け入れるようになりました。以下の節で説明する実験的な `MADQL 1;` テキストは、これらのスタンドアロンコマンドでは受け入れられなくなりました。ポータブルストアが正確な関係表現を持つまでの間、既存ドキュメント編集コマンド `madql save|emit|apply` と `check --for-save` によってのみ一時的に受け入れられます。スタンドアロンプログラムでは型付きの実行時パラメータバインドが実装されています（下の Stage 3B ノートを参照）。 このリリースでは SQLite の宣言された `NUMERIC`/`DECIMAL` 列は従来の SQLite 数値マッピング（REAL/double）のままであり、倍精度を超える値ではドライバー保存値に対するソースローカル述語と正規化物化値に対するラップ/ローカル述語の結果が異なる場合があります。移行判断は Stage 3B の財務調査記録にあります。
+
+**Stage 3B 実装ノート——型付きパラメータと予算。** スタンドアロンプログラムでは `PARAMETER name TYPE [NULL];` として `INTEGER`、`DECIMAL(p, s)`、`TEXT`、`BOOLEAN`、`DATE`、`TIME`、`TIMESTAMP`、`TIMESTAMPTZ` を宣言し、`:name` で参照できます。値は繰り返し指定可能な `--param NAME=JSON` または `--params FILE` の JSON オブジェクトでバインドします。整数は損失のない JSON 整数、小数は宣言スケールの不変 JSON 文字列、ブール値は JSON ブール値、時間値とテキストは JSON 文字列、明示的な `NULL` には `NULL` 宣言が必要です。欠落、未知、重複、型不一致、範囲外、表現不能な値は、源接続やローカル作業領域を開く前に拒否されます。ローカル SQLite のステップは値をプレースホルダーとしてバインドし、源へのプッシュダウンはドライバーの検証済みリテラル引用（識別子や SQL 構文としては決して扱わない）で描画し、診断・計画・実行トレース SQL には値を含めません。`--max-rows` と `--max-bytes` は各源クエリ・中間ノード・最終結果ごとに適用され（独立した葉の合計ではありません）、`--max-temp-bytes` は私有 SQLite 作業領域データベースを制限します。
 
 **現在のマスター上の実験的実装。** この文書は、現在2つのプロファイルで実装されている
 MADQL 1の構文を説明します。**スタンドアロンプロファイル**（§0）は`mad run`、`mad check`、
@@ -101,8 +103,7 @@ Invoice行`(1, 40)`、`(2, 60)`とPayment行`(1, 10)`、`(1, 15)`があるとき
 プログラムの出力が列を決めます。`mad run`はプログラムのパスまたは`-`、`--bindings FILE`
 または`--against DOC`（相互排他、どちらもない場合はプログラム隣の`sources.json`を探す）、
 および別個の認証情報モードを受け付けます。出力形式は`table`、`text`、`csv`、`json`、
-`ndjson`で、`--json`はコマンドエンベロープを書きます。`--param`と`--params`は
-`E_UNSUPPORTED`で拒否され、`--offset`はルートクエリに明示的な`ORDER BY`を要求し、なければ
+`ndjson`で、`--json`はコマンドエンベロープを書きます。繰り返し指定可能な`--param NAME=JSON`と`--params FILE`は宣言された型付き実行時パラメータをバインドし、接続前に検証されます。`--offset`はルートクエリに明示的な`ORDER BY`を要求し、なければ
 `E_UNSUPPORTED`で失敗します。`mad run`はドキュメントの結果キャッシュを読み書きしません。
 
 ### 0.1.1 実装済みの文法
@@ -1088,7 +1089,7 @@ binary`の行は現在のマスターでビルド済み`mad`バイナリに対�
 | 正確な小数`SUM`/`AVG`/`MIN`/`MAX`、宣言スケール、38桁/オーバーフロー/非有限/非整数`E_UNREPRESENTABLE`、NULL集約 | `MAD/MADTests/MADQLTests.m` | チェックイン済みテスト |
 | ローカル比較`E_TYPE`、結合一意性警告、独立ソース警告、行上限`E_LIMIT`、ページング | `MAD/MADTests/MADQLTests.m`（行上限、ページング、空でない警告）とビルド済み`mad`バイナリ（`E_TYPE`、警告テキスト） | チェックイン済みテスト + 手動検証 |
 | バインディング欠落`E_SOURCE`、不正構文`E_SYNTAX`、ルート`ORDER BY`なしのオフセット`E_UNSUPPORTED` | `CLI/Tests/run-cli-tests.sh` | チェックイン済みテスト |
-| `--param`/`--params` `E_UNSUPPORTED` | ビルド済み`mad`バイナリ | 手動検証 |
+| 型付き実行時パラメータ（INTEGER、DECIMAL、TEXT、BOOLEAN、DATE/TIME/TIMESTAMP/TIMESTAMPTZ、NULL）、接続前検証、ローカル/ソースバインディング、トレースの秘匿 | `CLI/Tests/run-madql-select-tests.sh` と `MAD/MADTests/MADQLTests.m` | チェックイン済みテスト |
 | 部分リーフ射影を`save`/`check --for-save --snapshot`が`E_UNREPRESENTABLE`で拒否しファイルなし | `CLI/Tests/run-authoring-tests.sh`（`save`）とビルド済み`mad`バイナリ（`check --for-save --snapshot`） | チェックイン済みテスト + 手動検証 |
 | `check --for-save`の保存プロファイル診断は`--snapshot`が必要；`--live`は表現可能性を評価しない（部分プログラムは`saveable: true`、空の`saveDiagnostics`を報告） | ビルド済み`mad`バイナリ | 手動検証（専用のチェックイン済みテストなし） |
 | 一括`mad describe --query N`のアクティブなコンパイル列 vs. `serve` `describe`の保存エイリアス別テーブル列 | ビルド済み`mad`バイナリ | 手動検証（専用のチェックイン済みテストなし） |

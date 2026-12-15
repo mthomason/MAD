@@ -7,7 +7,9 @@ lang: zh-CN
 
 # MADQL 1（实验性实现）
 
-**Stage 3A 实现说明。** 独立的 `mad run`、`mad check`、`mad plan` 以及 `madql` 别名命令现在接受本页定义的候选 2 语法，包括嵌套 SELECT 关系、作用域别名以及跨独立绑定源的本地组合。下文描述的实验性 `MADQL 1;` 文本不再被这些独立命令接受；在可移植存储尚未具备精确实时关系表示之前，它仅暂时仍由现有文档编辑命令 `madql save|emit|apply` 和 `check --for-save` 接受。此构建会在执行前明确拒绝参数值绑定。
+**Stage 3A 实现说明。** 独立的 `mad run`、`mad check`、`mad plan` 以及 `madql` 别名命令现在接受本页定义的候选 2 语法，包括嵌套 SELECT 关系、作用域别名以及跨独立绑定源的本地组合。下文描述的实验性 `MADQL 1;` 文本不再被这些独立命令接受；在可移植存储尚未具备精确实时关系表示之前，它仅暂时仍由现有文档编辑命令 `madql save|emit|apply` 和 `check --for-save` 接受。独立程序已实现带类型的执行时参数绑定（见下方 Stage 3B 说明）。 本版本中 SQLite 声明的 `NUMERIC`/`DECIMAL` 列仍使用旧版 SQLite 数值映射（REAL/double），因此对超出双精度范围的值，源本地谓词比较驱动存储值与包装/本地谓词比较规范化物化值可能结果不同；迁移决策记录在 Stage 3B 财务发现中。
+
+**Stage 3B 实现说明——类型化参数与预算。** 独立程序可声明 `PARAMETER name TYPE [NULL];`，类型为 `INTEGER`、`DECIMAL(p, s)`、`TEXT`、`BOOLEAN`、`DATE`、`TIME`、`TIMESTAMP` 或 `TIMESTAMPTZ`，并以 `:name` 引用。通过可重复的 `--param NAME=JSON` 或 `--params FILE` 中的 JSON 对象绑定值：整数为无损 JSON 整数，小数为声明刻度上的不变式 JSON 字符串，布尔值为 JSON 布尔值，时间和文本为 JSON 字符串，显式 `NULL` 需要 `NULL` 声明。缺失、未知、重复、类型不匹配、越界或无法表示的值会在打开任何源连接或本地工作区之前被拒绝。本地 SQLite 步骤以占位符绑定值；源下推通过驱动程序的已验证字面量引用渲染（绝不作为标识符或 SQL 语法），诊断、计划和执行跟踪 SQL 不包含这些值。`--max-rows` 与 `--max-bytes` 按每个源查询、中间节点和最终结果应用（不是跨独立叶子的总和）；`--max-temp-bytes` 限制私有 SQLite 工作区数据库。
 
 **当前 master 上的实验性实现。** 本文件描述当前在两个配置中实现的 MADQL 1 语法：
 **独立配置**（§0），由 `mad run`、`mad check`、`mad plan`、`madql run|check|plan`
@@ -93,7 +95,7 @@ CLI 负责结果封装和命令契约（[`cli-spec.md`](cli-spec.html)）。语�
 源名称在文本之外绑定，凭据在文本之外，程序的输出决定列。`mad run` 接受程序路径或
 `-`、`--bindings FILE` 或 `--against DOC`（互斥；两者都没有时在程序旁查找
 `sources.json`），以及独立的凭据模式。输出格式为 `table`、`text`、`csv`、`json` 和
-`ndjson`；`--json` 写出命令封装。`--param` 和 `--params` 以 `E_UNSUPPORTED` 拒绝；
+`ndjson`；`--json` 写出命令封装。可重复的 `--param NAME=JSON` 与 `--params FILE` 绑定已声明的类型化运行时参数，并在连接任何源之前验证；
 `--offset` 要求根查询显式写出 `ORDER BY`，否则以 `E_UNSUPPORTED` 失败。`mad run`
 不读写文档结果缓存。
 
@@ -956,7 +958,7 @@ new report instead.`，且不写 `changed.mad`。叶表或别名更改、组合�
 | 精确小数 `SUM`/`AVG`/`MIN`/`MAX`、声明标度、38 位/溢出/非有限/非整数 `E_UNREPRESENTABLE`、NULL 聚合 | `MAD/MADTests/MADQLTests.m` | 已检入测试 |
 | 本地比较 `E_TYPE`、联接唯一性警告、独立源警告、行上限 `E_LIMIT`、分页 | `MAD/MADTests/MADQLTests.m`（行上限、分页、非空警告）和构建后的 `mad` 二进制（`E_TYPE`、警告文本） | 已检入测试 + 手动验证 |
 | 缺失绑定 `E_SOURCE`、错误语法 `E_SYNTAX`、无根 `ORDER BY` 的 offset `E_UNSUPPORTED` | `CLI/Tests/run-cli-tests.sh` | 已检入测试 |
-| `--param`/`--params` `E_UNSUPPORTED` | 构建后的 `mad` 二进制 | 手动验证 |
+| 类型化运行时参数（INTEGER、DECIMAL、TEXT、BOOLEAN、DATE/TIME/TIMESTAMP/TIMESTAMPTZ、NULL）、连接前验证、本地/源绑定、跟踪脱敏 | `CLI/Tests/run-madql-select-tests.sh` 与 `MAD/MADTests/MADQLTests.m` | 签入测试 |
 | `save`/`check --for-save --snapshot` 以 `E_UNREPRESENTABLE` 拒绝部分叶投影且无文件 | `CLI/Tests/run-authoring-tests.sh`（`save`）和构建后的 `mad` 二进制（`check --for-save --snapshot`） | 已检入测试 + 手动验证 |
 | `check --for-save` 保存配置诊断需要 `--snapshot`；`--live` 不求值可表示性（部分程序报告 `saveable: true`、空 `saveDiagnostics`） | 构建后的 `mad` 二进制 | 手动验证（无专用已检入测试） |
 | 一次性 `mad describe --query N` 活跃编译列 vs. `serve` `describe` 按存储别名的逐表列 | 构建后的 `mad` 二进制 | 手动验证（无专用已检入测试） |

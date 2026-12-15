@@ -1,6 +1,9 @@
 # MADQL Stage 3A — first executable SELECT language
 
 **Status:** implemented and locally verified on branch `feat/madql-select`.
+**Later change:** Stage 3B (`MADQL_STAGE3B.md`) implemented typed runtime
+parameter binding, streaming source execution/compact results and per-node
+budgets; the Stage 3A statements below describe the state at this milestone.
 **Baseline:** `master` at `acf9464bf49200eb2f12f4982f76dbd64d7a3e62` (PR #112 merged).
 **Scope authority:** the external MADQL Stage 3A intake package
 (`START-HERE.md` and `MADQL-Specification.md`, candidate 2; not checked in).
