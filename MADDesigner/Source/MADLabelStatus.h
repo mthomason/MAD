@@ -12,6 +12,8 @@
 #import <UIKit/UILabel.h>
 #import <MADCocoaExtensions/CGGeometry+Extras.h>
 
+NS_ASSUME_NONNULL_BEGIN
+
 @interface MADLabelStatus : UILabel
 
 	- (void)updateRecordsReadStatusWithNumberOfPagesFormatted:(NSNumber *)numberOfRecs;
@@ -27,6 +29,15 @@
 	- (void)updateStatusWithPageNumber:(NSString *)message;
 	- (void)displayNoCache;
 
+	/// Replaces the status with a concise error message.  The technical detail is
+	/// exposed as the accessibility value so the visible line stays short.  Normal
+	/// progress updates are ignored until -clearErrorStatus is called.
+	- (void)displayErrorStatus:(NSString *)message detail:(nullable NSString *)detail;
+	- (void)clearErrorStatus;
+	@property (nonatomic, readonly, getter=isDisplayingErrorStatus) BOOL displayingErrorStatus;
+
 @end
+
+NS_ASSUME_NONNULL_END
 
 #endif

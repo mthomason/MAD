@@ -15,11 +15,20 @@ public sealed class ViewerViewModelTests
     [Fact]
     public void StatusMessage_PluralizesPagesAndRows()
     {
-        Assert.Equal("Rendered 0 pages from 0 cached rows.", ViewerViewModel.StatusMessage(0, 0));
-        Assert.Equal("Rendered 1 page from 1 cached row.", ViewerViewModel.StatusMessage(1, 1));
-        Assert.Equal("Rendered 3 pages from 42 cached rows.", ViewerViewModel.StatusMessage(3, 42));
-        Assert.Equal("Rendered 1 page from 76 cached rows.", ViewerViewModel.StatusMessage(1, 76));
-        Assert.Equal("Rendered 5 pages from 1 cached row.", ViewerViewModel.StatusMessage(5, 1));
+        Assert.Equal("Rendered 0 pages from 0 report rows.", ViewerViewModel.StatusMessage(0, 0));
+        Assert.Equal("Rendered 1 page from 1 report row.", ViewerViewModel.StatusMessage(1, 1));
+        Assert.Equal("Rendered 3 pages from 42 report rows.", ViewerViewModel.StatusMessage(3, 42));
+        Assert.Equal("Rendered 1 page from 76 report rows.", ViewerViewModel.StatusMessage(1, 76));
+        Assert.Equal("Rendered 5 pages from 1 report row.", ViewerViewModel.StatusMessage(5, 1));
+    }
+
+    [Fact]
+    public void StatusMessage_UsesCurrentCultureGrouping()
+    {
+        string pages = 1234.ToString("N0");
+        string rows = 1234567.ToString("N0");
+        Assert.Equal($"Rendered {pages} pages from {rows} report rows.", ViewerViewModel.StatusMessage(1234, 1234567));
+        Assert.DoesNotContain("cached", ViewerViewModel.StatusMessage(1, 76));
     }
 
     [Fact]
@@ -84,7 +93,7 @@ public sealed class ViewerViewModelTests
         Assert.Equal(1, vm.CurrentPage);
         Assert.Equal("Page 1 of 3", vm.PageLabel);
         Assert.Equal(42, vm.RowCount);
-        Assert.Equal("Rendered 3 pages from 42 cached rows.", vm.StatusText);
+        Assert.Equal("Rendered 3 pages from 42 report rows.", vm.StatusText);
         Assert.Equal(ViewerStatusKind.Success, vm.StatusKind);
         Assert.NotNull(vm.PreviewHtml);
         Assert.True(vm.CanGoNext);

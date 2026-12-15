@@ -46,8 +46,8 @@
   <sys:String x:Key="Viewer.Status">{0} を {1} からレンダリングしました。</sys:String>
   <sys:String x:Key="Viewer.Pages.One">1 ページ</sys:String>
   <sys:String x:Key="Viewer.Pages.Many">{0} ページ</sys:String>
-  <sys:String x:Key="Viewer.Rows.One">1 行をキャッシュ済み</sys:String>
-  <sys:String x:Key="Viewer.Rows.Many">{0} 行をキャッシュ済み</sys:String>
+  <sys:String x:Key="Viewer.Rows.One">1 レポート行</sys:String>
+  <sys:String x:Key="Viewer.Rows.Many">{0} レポート行</sys:String>
   <sys:String x:Key="Viewer.BeginRefresh">SQL クエリを実行し、レポートページを書式設定しています…</sys:String>
   <sys:String x:Key="Viewer.ExportStatus">{0} を {1} に書き出しました</sys:String>
   <sys:String x:Key="Viewer.ExportStatusBytes">{0} を {1} に書き出しました（{2} バイト）</sys:String>
@@ -317,7 +317,7 @@
   <sys:String x:Key="About.Overview.P4">Windows 版の MAD Designer は WPF アプリケーションであり、JSON プロセス境界を介してネイティブ Windows エンジン (mad.exe) を操作します。PDF 書き出しは Windows と Linux では延期されており、HTML、CSV、JSON、プレーンテキストの書き出しを利用できます。</sys:String>
   <sys:String x:Key="Document.OpenFailed">開くのに失敗しました。</sys:String>
   <sys:String x:Key="Document.Opened">{0} を開きました</sys:String>
-  <sys:String x:Key="Document.RenderedRows">{0} 件のキャッシュ行をレンダリングしました</sys:String>
+  <sys:String x:Key="Document.RenderedRows">{0} 件のレポート行をレンダリングしました</sys:String>
   <sys:String x:Key="Document.RefreshFailed">更新に失敗しました。</sys:String>
   <sys:String x:Key="Document.NoDocument">ドキュメントが開かれていません。</sys:String>
   <sys:String x:Key="Document.NoFile">このドキュメントには保存先のファイルがありません。</sys:String>

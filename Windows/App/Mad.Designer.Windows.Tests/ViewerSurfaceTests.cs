@@ -64,7 +64,7 @@ public sealed class ViewerSurfaceTests
                     "<div class=\"page\" data-index=\"2\"></div>", rowCount: 42);
                 view.UpdateLayout();
 
-                Assert.Equal("Rendered 3 pages from 42 cached rows.", status.Text);
+                Assert.Equal("Rendered 3 pages from 42 report rows.", status.Text);
                 Assert.Equal(Color.FromRgb(0x10, 0x7C, 0x10), ((SolidColorBrush)status.Foreground).Color);
                 Assert.Equal("Page 1 of 3", pageLabel.Text);
                 Assert.Equal(Visibility.Collapsed, placeholder.Visibility);

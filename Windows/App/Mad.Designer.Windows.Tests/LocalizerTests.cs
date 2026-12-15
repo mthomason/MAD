@@ -81,7 +81,7 @@ public sealed class LocalizerTests
         Assert.Equal("Refine", Localizer.Get("Query.Refine"));
         Assert.Equal("Text", Localizer.Get("Designer.Insert.Text"));
         Assert.Equal("Graphics", Localizer.Get("Designer.Insert.Graphics"));
-        Assert.Equal("Rendered 5 pages from 76 cached rows.", ViewerViewModel.StatusMessage(5, 76));
+        Assert.Equal("Rendered 5 pages from 76 report rows.", ViewerViewModel.StatusMessage(5, 76));
     }
 
     [Fact]

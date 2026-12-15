@@ -12,10 +12,22 @@
 
 #import "MADViewerController_Private.h"
 #import "MADViewerController+PrintingAndExport.h"
+#import <MAD/MADOperationRefresh.h>
+#import <MAD/MADPrintPageRendererDataSource.h>
 
 static NSString * const MADImageBarButtonItemMadViewer8 = @"UIBarButtonItemMadViewer8";
 static NSString * const MADStoryboardIDViewerController = @"MADIdentifierStoryboardViewerViewController";
 static const CGFloat MADBarButtonItemsMargin = 8.0;
+
+static NSLocale *MADViewerEffectiveLocale(NSLocale * _Nullable locale) {
+	return locale ?: [NSLocale currentLocale];
+}
+
+static NSString *MADViewerErrorSignature(NSError * _Nullable error) {
+	if (error == nil) return @"";
+	return [NSString stringWithFormat:@"%@|%ld|%@|%@", error.domain, (long)error.code,
+			error.localizedDescription ?: @"", error.localizedFailureReason ?: @""];
+}
 
 @implementation UIResponder (MADViewerController)
 
@@ -28,8 +40,69 @@ static const CGFloat MADBarButtonItemsMargin = 8.0;
 @dynamic tabBarController;
 @synthesize document = _document, title = _title;
 
-#pragma mark -
-#pragma mark Static helpers
++ (BOOL)isRefreshCancellationError:(nullable NSError *)error {
+	return error != nil &&
+		[error.domain isEqualToString:MADOperationRefreshErrorDomain] &&
+		error.code == MADOperationRefreshErrorCancelled;
+}
+
++ (NSString *)errorDetailForError:(nullable NSError *)error fallback:(nullable NSString *)fallback {
+	if (error == nil) return fallback ?: @"";
+	NSString *desc = error.localizedDescription;
+	if (desc.length == 0) desc = fallback ?: @"";
+	NSString *reason = error.localizedFailureReason;
+	if (reason.length > 0 && ![reason isEqualToString:desc] && ![desc containsString:reason]) {
+		return [NSString stringWithFormat:@"%@ — %@", desc, reason];
+	}
+	return desc;
+}
+
++ (NSString *)formattedRefreshDate:(nullable NSDate *)date locale:(nullable NSLocale *)locale {
+	if (date == nil) return @"";
+	NSDateFormatter *formatter = [[NSDateFormatter alloc] init];
+	formatter.locale = MADViewerEffectiveLocale(locale);
+	formatter.dateStyle = NSDateFormatterMediumStyle;
+	formatter.timeStyle = NSDateFormatterShortStyle;
+	return [formatter stringFromDate:(NSDate * _Nonnull)date] ?: @"";
+}
+
++ (NSString *)refreshFailureStatusForPreviousResult:(BOOL)hasPreviousResult
+								previousRefreshDate:(nullable NSDate *)previousRefreshDate
+											locale:(nullable NSLocale *)locale {
+	NSLocale *effective = MADViewerEffectiveLocale(locale);
+	if (!hasPreviousResult) {
+		return NSLocalizedString(@"Refresh failed.", @"Viewer status line: the refresh failed with no more specific reason.");
+	}
+	if (previousRefreshDate != nil) {
+		NSString *format = NSLocalizedString(@"Showing previous result — refresh failed · Refreshed %1$@",
+			@"Viewer status line when a refresh fails and the previous result is still shown. %1$@ is the verified refresh date and time of the previous result; the specific error is shown as the status detail and in the refresh alert.");
+		NSString *date = [self formattedRefreshDate:previousRefreshDate locale:effective];
+		return [[NSString alloc] initWithFormat:format locale:effective, date];
+	}
+	return NSLocalizedString(@"Showing previous result — refresh failed · Refresh time unavailable",
+		@"Viewer status line when a refresh fails and the previous result is still shown but its refresh time is unknown; the specific error is shown as the status detail and in the refresh alert.");
+}
+
++ (NSString *)refreshCancellationStatusForPreviousResult:(BOOL)hasPreviousResult
+									 previousRefreshDate:(nullable NSDate *)previousRefreshDate
+												 locale:(nullable NSLocale *)locale {
+	NSLocale *effective = MADViewerEffectiveLocale(locale);
+	if (!hasPreviousResult) {
+		return NSLocalizedString(@"Refresh cancelled.", @"Viewer status line when a refresh is cancelled and no previous result is available.");
+	}
+	if (previousRefreshDate != nil) {
+		NSString *format = NSLocalizedString(@"Showing previous result — refresh cancelled · Refreshed %1$@",
+			@"Viewer status line when a refresh is cancelled and the previous result is still shown. %1$@ is the verified refresh date and time of the previous result.");
+		NSString *date = [self formattedRefreshDate:previousRefreshDate locale:effective];
+		return [[NSString alloc] initWithFormat:format locale:effective, date];
+	}
+	return NSLocalizedString(@"Showing previous result — refresh cancelled · Refresh time unavailable",
+		@"Viewer status line when a refresh is cancelled and the previous result is still shown but its refresh time is unknown.");
+}
+
++ (NSString *)renderFailureStatusMessage {
+	return NSLocalizedString(@"Could not render the report.", @"Viewer status line and page message when the report could not be rendered.");
+}
 
 + (void)setNavigationBarAppearanceTinted {
 	NSArray <Class <UIAppearanceContainer>> *classes;
@@ -163,29 +236,33 @@ static const CGFloat MADBarButtonItemsMargin = 8.0;
 																					   size: document.paper.paperSize];
 	MADDocumentPageController *page = [MADDocumentPageController newDocumentPageController: document
 																			pageAttributes: pageAttributes];
-	
+
 	page.view.frame = self.view.bounds;
 	page.delegate = self;
-	
+
 	NSArray <MADDocumentPageController *> *pages = @[page];
 	[self setViewControllers: pages
 				   direction: UIPageViewControllerNavigationDirectionForward
 					animated: animated
 				  completion: nil];
-	
+
+	MADLabelStatus *labelStatus = nil;
 	NSUInteger statusLabelIndex;
 	statusLabelIndex = [self.toolbarItems indexOfObjectPassingTest:^BOOL(__kindof UIBarButtonItem * _Nonnull obj, NSUInteger __unused idx, BOOL * _Nonnull __unused stop) {
 		return [obj.customView isKindOfClass:[MADLabelStatus class]];
 	}];
-	
+
 	if (statusLabelIndex == NSNotFound) {
 		NSMutableArray <__kindof UIBarButtonItem *> *toolbarItems = self.toolbarItems.mutableCopy;
-		MADLabelStatus *labelStatus = [[MADLabelStatus alloc] initWithFrame: CGRectMake(CGPointZero.x, CGPointZero.y, 30.0, 44.0)];
-		
+		labelStatus = [[MADLabelStatus alloc] initWithFrame: CGRectMake(CGPointZero.x, CGPointZero.y, 30.0, 44.0)];
+
 		UIBarButtonItem *buttonStatus = [[UIBarButtonItem alloc] initWithCustomView:labelStatus];
 		[toolbarItems insertObject: buttonStatus atIndex: 0];
 		[self setToolbarItems: toolbarItems animated:animated];
 		self.labelStatus = labelStatus;
+	}
+	if (labelStatus == nil) {
+		labelStatus = self.labelStatus;
 	}
 
 	UIBarButtonItem *buttonRefresh = [[UIBarButtonItem alloc] initWithBarButtonSystemItem: UIBarButtonSystemItemRefresh
@@ -199,7 +276,10 @@ static const CGFloat MADBarButtonItemsMargin = 8.0;
 	[MADThemeManager applyAppearanceToBarButtonItem:buttonDone traitCollection:self.traitCollection];
 
 	[self.navigationController setToolbarHidden:NO animated:animated];
-	
+
+	self.lastRenderErrorSignature = nil;
+	[labelStatus clearErrorStatus];
+
 	[self updateTimeSinceLastRefresh:self];
 	
 	buttonRefresh.enabled = YES;
@@ -218,7 +298,6 @@ static const CGFloat MADBarButtonItemsMargin = 8.0;
 	// path through -operationDidFinish:, whose !_refreshing branch was written for this
 	// operation but never reached because nothing ever registered it.
 	buttonRefresh.enabled = NO;
-	MADLabelStatus *labelStatus = self.labelStatus;
 	[labelStatus updateRefreshStarted];
 	[reload addObserver:self];
 	[self.refreshQueue addOperation:reload];
@@ -519,7 +598,10 @@ static const CGFloat MADBarButtonItemsMargin = 8.0;
 
 		[self setDisplayInactive];
 
-		[self.labelStatus updateRefreshStarted];
+		self.lastRenderErrorSignature = nil;
+		MADLabelStatus *labelStatus = self.labelStatus;
+		[labelStatus clearErrorStatus];
+		[labelStatus updateRefreshStarted];
 		
 		MADocument *document = self.document;
 		MADOperationRefreshReload *refresh = [[MADOperationRefreshReload alloc] initWithDocument: document
@@ -667,6 +749,10 @@ static const CGFloat MADBarButtonItemsMargin = 8.0;
 
 - (void)updateTimeSinceLastRefresh:(id __unused)sender {
 	MADLabelStatus *labelStatus = self.labelStatus;
+	if (labelStatus.isDisplayingErrorStatus) {
+		[self timerDealloc];
+		return;
+	}
 	MTDateResolution resolution;
 	
 	if (_lastCacheDate == nil) {
@@ -744,41 +830,150 @@ static const CGFloat MADBarButtonItemsMargin = 8.0;
 
 - (void)operation:(MADOperation * __unused)operation didProduceOperation:(NSOperation * __unused)newOperation { }
 
+- (BOOL)hasDisplayedPreviousResult {
+	MADocument *document = self.document;
+	if (document == nil) return NO;
+	return self.lastRenderError == nil &&
+		document.currentResult != nil &&
+		self.printPageRendererReport != nil;
+}
+
+- (nullable NSDate *)previousResultRefreshDate {
+	MADocument *document = self.document;
+	MADDataResult *result = document.currentResult;
+	if (result == nil) return nil;
+	return [document refreshTelemetryForResult:result].publishedAt;
+}
+
+- (void)presentAlertWithTitle:(NSString *)title message:(nullable NSString *)message {
+	if (self.document == nil) return;
+	if (self.viewIfLoaded.window == nil) return;
+	UIViewController *presentingVC = self.presentedViewController ?: self;
+	if ([presentingVC isKindOfClass:[UIAlertController class]]) return;
+	if (presentingVC.presentedViewController != nil) return;
+	UIAlertController *alert = [UIAlertController alertControllerWithTitle:title
+																   message:message
+															preferredStyle:UIAlertControllerStyleAlert];
+	UIAlertAction *okAction = [UIAlertAction actionWithTitle:NSLocalizedString(@"OK", @"Alert button that dismisses the message.")
+													   style:UIAlertActionStyleDefault
+													 handler:nil];
+	[alert addAction:okAction];
+	[presentingVC presentViewController:alert animated:YES completion:nil];
+}
+
+- (void)showRefreshFailureWithError:(NSError *)error {
+	if (self.document == nil) return;
+	BOOL hasPrevious = [self hasDisplayedPreviousResult];
+	NSDate *previousDate = [self previousResultRefreshDate];
+	NSString *status = [self.class refreshFailureStatusForPreviousResult:hasPrevious
+													previousRefreshDate:previousDate
+																locale:nil];
+	NSString *fallback = NSLocalizedString(@"Refresh failed.", @"Viewer status line: the refresh failed with no more specific reason.");
+	NSString *detail = [self.class errorDetailForError:error fallback:fallback];
+	[self.labelStatus displayErrorStatus:status detail:detail];
+	NSString *title = NSLocalizedString(@"Could Not Refresh Report Data", @"Refresh alert title when a refresh failed.");
+	NSString *fallbackMessage = NSLocalizedString(@"Could not refresh report data. Check the query and database connection settings.", @"Error: the report refresh failed with no more specific reason.");
+	NSString *message = detail.length > 0 ? detail : fallbackMessage;
+	[self presentAlertWithTitle:title message:message];
+}
+
+- (void)showRefreshCancellation {
+	if (self.document == nil) return;
+	BOOL hasPrevious = [self hasDisplayedPreviousResult];
+	NSDate *previousDate = [self previousResultRefreshDate];
+	NSString *status = [self.class refreshCancellationStatusForPreviousResult:hasPrevious
+														 previousRefreshDate:previousDate
+																	 locale:nil];
+	[self.labelStatus displayErrorStatus:status detail:nil];
+}
+
+- (void)showRenderFailureWithError:(nullable NSError *)error alert:(BOOL)presentAlert {
+	if (self.document == nil) return;
+	NSString *message = [self.class renderFailureStatusMessage];
+	NSError *failure = error ?: [NSError errorWithDomain:MADReportRenderErrorDomain
+													code:MADReportRenderErrorPageBuildFailed
+												userInfo:@{ NSLocalizedDescriptionKey: message }];
+	NSString *detail = [self.class errorDetailForError:failure fallback:message];
+	[self.labelStatus displayErrorStatus:message detail:detail];
+	NSString *signature = MADViewerErrorSignature(failure);
+	BOOL isNewFailure = ![signature isEqualToString:(self.lastRenderErrorSignature ?: @"")];
+	self.lastRenderError = failure;
+	if (!isNewFailure) return;
+	self.lastRenderErrorSignature = signature;
+	if (!presentAlert) return;
+
+	__weak MADViewerController *weakSelf = self;
+	dispatch_async(dispatch_get_main_queue(), ^{
+		MADViewerController *strongSelf = weakSelf;
+		if (!strongSelf || strongSelf.document == nil) return;
+		if (![strongSelf.lastRenderErrorSignature isEqualToString:signature]) return;
+		NSString *alertMessage = [detail isEqualToString:message] ? nil : detail;
+		[strongSelf presentAlertWithTitle:message message:alertMessage];
+	});
+}
+
+- (void)presentOperationErrors:(NSArray<NSError *> *)errors {
+	if (self.document == nil) return;
+	NSError *cancellation = nil;
+	NSError *failure = nil;
+	for (NSError *error in errors) {
+		if ([self.class isRefreshCancellationError:error]) {
+			if (cancellation == nil) cancellation = error;
+		} else if (failure == nil) {
+			failure = error;
+		}
+	}
+	if (failure != nil) {
+		if ([failure.domain isEqualToString:MADReportRenderErrorDomain]) {
+			[self showRenderFailureWithError:failure alert:YES];
+		} else {
+			[self showRefreshFailureWithError:failure];
+		}
+		return;
+	}
+	if (cancellation != nil) {
+		[self showRefreshCancellation];
+	}
+}
+
+- (void)documentPageController:(MADDocumentPageController * __unused)pageController
+			 didFailToRenderPage:(NSUInteger)pageNumber
+						   error:(NSError *)error {
+	if (self.document == nil) return;
+	os_log_error(GetDesignerLog(), "Could not render report page %lu: %@", (unsigned long)pageNumber, error);
+	__weak MADViewerController *weakSelf = self;
+	void (^showFailure)(void) = ^{
+		MADViewerController *strongSelf = weakSelf;
+		if (strongSelf == nil) return;
+		[strongSelf showRenderFailureWithError:error alert:YES];
+	};
+	if ([NSThread isMainThread]) {
+		showFailure();
+	} else {
+		dispatch_async(dispatch_get_main_queue(), showFailure);
+	}
+}
+
 - (void)operationDidFinish:(MADOperation *)operation errors:(NSArray<NSError *> *)errors {
-	if (errors != nil && errors.count > 0) {
+	BOOL hadErrors = errors != nil && errors.count > 0;
+	if (hadErrors) {
 		for (NSError *error in errors) {
 			os_log_error(GetDesignerLog(), "Error: %@", error);
 		}
-
-		[self.labelStatus updatePageStatus: _currentLocation];
-		
-		void (^presentErrorsBlock)(void) = ^{
-			for (NSError *error in errors) {
-				NSString *message = error.localizedDescription ?: @"An unknown error occurred.";
-				NSString *reason = error.localizedFailureReason;
-				if (reason.length > 0 && ![reason isEqualToString:message] && ![message containsString:reason]) {
-					message = [NSString stringWithFormat:@"%@\n\n%@", message, reason];
-				}
-				UIAlertController *alert = [UIAlertController alertControllerWithTitle:NSLocalizedString(@"Error", @"Alert title for a refresh or load failure.")
-																			   message:message
-																		preferredStyle:UIAlertControllerStyleAlert];
-				UIAlertAction *okAction = [UIAlertAction actionWithTitle:NSLocalizedString(@"OK", @"Alert button that dismisses the message.")
-																   style:UIAlertActionStyleDefault
-																 handler:nil];
-				[alert addAction:okAction];
-				
-				UIViewController *presentingVC = self.presentedViewController ?: self;
-				[presentingVC presentViewController:alert animated:YES completion:nil];
+		__weak MADViewerController *weakSelf = self;
+		void (^handleErrors)(void) = ^{
+			MADViewerController *strongSelf = weakSelf;
+			if (strongSelf != nil) {
+				[strongSelf presentOperationErrors:errors];
 			}
 		};
-		
 		if ([NSThread isMainThread]) {
-			presentErrorsBlock();
+			handleErrors();
 		} else {
-			dispatch_async(dispatch_get_main_queue(), presentErrorsBlock);
+			dispatch_async(dispatch_get_main_queue(), handleErrors);
 		}
 	}
-	
+
 	self.pageSlider.enabled = YES;
 
 	BOOL reloadDisplayUpdate = [operation isKindOfClass:[MADOperationRefreshReload class]] ||
@@ -792,7 +987,9 @@ static const CGFloat MADBarButtonItemsMargin = 8.0;
 			__strong MADViewerController *strongSelf = weakSelf;
 			if (strongSelf) {
 				strongSelf.pageSlider.numberOfPages = strongSelf->_currentLocation.totalPages;
-				[strongSelf updateTimeSinceLastRefresh:nil];
+				if (!hadErrors) {
+					[strongSelf updateTimeSinceLastRefresh:nil];
+				}
 				[strongSelf setDisplayActive];
 			}
 		};
@@ -881,6 +1078,9 @@ static const CGFloat MADBarButtonItemsMargin = 8.0;
 - (void)setDocument:(MADocument *)document {
 	if (_document != document) {
 		_document = document;
+		self.lastRenderError = nil;
+		self.lastRenderErrorSignature = nil;
+		[self.labelStatus clearErrorStatus];
 	}
 }
 
@@ -915,24 +1115,28 @@ static const CGFloat MADBarButtonItemsMargin = 8.0;
 
 - (void)finishReload:(MADocument *)document {
 	if ([NSThread isMainThread]) {
+		if (!self.labelStatus.isDisplayingErrorStatus) {
+			self.lastRenderError = nil;
+			self.lastRenderErrorSignature = nil;
+		}
 		MADPrintPageRenderer *printPageRenderer = [[MADPrintPageRenderer alloc] initWithDataSource:document];
 		self.printPageRendererReport = printPageRenderer;
-		
+
 		MADPageViewAttributes *pageAttributes = [[MADPageViewAttributes alloc] initWithPosition: _currentLocation
 																						   size: document.paperSize];
-		
+
 		MADDocumentPageController *page = [MADDocumentPageController newDocumentPageController: document
 																				pageAttributes: pageAttributes];
 		page.view.frame = self.view.bounds;
 		page.delegate = self;
-		
+
 		NSArray *viewControllers = [[NSArray alloc] initWithObjects:page, nil];
-		
+
 		[self setViewControllers: viewControllers
 					   direction: UIPageViewControllerNavigationDirectionForward
 						animated: NO
 					  completion: nil];
-		
+
 		[self setDisplayActive];
 	} else {
 		__weak MADViewerController *weakSelf = self;
@@ -940,19 +1144,23 @@ static const CGFloat MADBarButtonItemsMargin = 8.0;
 			__strong MADViewerController *strongSelf = weakSelf;
 			if (!strongSelf) return;
 
+			if (!strongSelf.labelStatus.isDisplayingErrorStatus) {
+				strongSelf.lastRenderError = nil;
+				strongSelf.lastRenderErrorSignature = nil;
+			}
 			MADPrintPageRenderer *printPageRenderer = [[MADPrintPageRenderer alloc] initWithDataSource:document];
 			strongSelf.printPageRendererReport = printPageRenderer;
-			
+
 			MADPageViewAttributes *pageAttributes = [[MADPageViewAttributes alloc] initWithPosition: strongSelf->_currentLocation
 																							   size: document.paperSize];
-			
+
 			MADDocumentPageController *page = [MADDocumentPageController newDocumentPageController: document
 																					pageAttributes: pageAttributes];
 			page.view.frame = strongSelf.view.bounds;
 			page.delegate = strongSelf;
-			
+
 			NSArray *viewControllers = [[NSArray alloc] initWithObjects:page, nil];
-			
+
 			[strongSelf setViewControllers: viewControllers
 								 direction: UIPageViewControllerNavigationDirectionForward
 								  animated: NO

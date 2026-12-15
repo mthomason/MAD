@@ -46,8 +46,8 @@
   <sys:String x:Key="Viewer.Status">Rendered {0} from {1}.</sys:String>
   <sys:String x:Key="Viewer.Pages.One">1 page</sys:String>
   <sys:String x:Key="Viewer.Pages.Many">{0} pages</sys:String>
-  <sys:String x:Key="Viewer.Rows.One">1 cached row</sys:String>
-  <sys:String x:Key="Viewer.Rows.Many">{0} cached rows</sys:String>
+  <sys:String x:Key="Viewer.Rows.One">1 report row</sys:String>
+  <sys:String x:Key="Viewer.Rows.Many">{0} report rows</sys:String>
   <sys:String x:Key="Viewer.BeginRefresh">Executing SQL query and formatting report pages…</sys:String>
   <sys:String x:Key="Viewer.ExportStatus">Exported {0} to {1}</sys:String>
   <sys:String x:Key="Viewer.ExportStatusBytes">Exported {0} to {1} ({2} bytes)</sys:String>
@@ -323,7 +323,7 @@
   <sys:String x:Key="About.Overview.P4">On Windows, MAD Designer is a WPF application that drives the native Windows engine (mad.exe) over a JSON process boundary. PDF export is deferred on Windows and Linux; HTML, CSV, JSON, and plain-text export are available.</sys:String>
   <sys:String x:Key="Document.OpenFailed">Open failed.</sys:String>
   <sys:String x:Key="Document.Opened">Opened {0}</sys:String>
-  <sys:String x:Key="Document.RenderedRows">Rendered {0} cached rows</sys:String>
+  <sys:String x:Key="Document.RenderedRows">Rendered {0} report rows</sys:String>
   <sys:String x:Key="Document.RefreshFailed">Refresh failed.</sys:String>
   <sys:String x:Key="Document.NoDocument">No document is open.</sys:String>
   <sys:String x:Key="Document.NoFile">This document has no file to save to.</sys:String>

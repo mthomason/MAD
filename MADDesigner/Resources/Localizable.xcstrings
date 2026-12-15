@@ -10685,7 +10685,7 @@
       }
     },
     "Could Not Refresh Report Data": {
-      "comment": "Refresh alert title when there is no more specific error message.",
+      "comment": "Refresh alert title when a refresh failed.",
       "extractionState": "manual",
       "localizations": {
         "de": {
@@ -11045,7 +11045,7 @@
       }
     },
     "Could not render the report.": {
-      "comment": "Viewer status line when the PDF preview failed.",
+      "comment": "Viewer status line, alert and failed page message when the report could not be rendered.",
       "extractionState": "manual",
       "localizations": {
         "de": {
@@ -41323,7 +41323,7 @@
       }
     },
     "The report page could not be rendered.": {
-      "comment": "Error when a report page could not be built or exported.",
+      "comment": "Error or accessibility label when a report page could not be rendered.",
       "extractionState": "manual",
       "localizations": {
         "de": {
