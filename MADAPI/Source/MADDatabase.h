@@ -46,13 +46,17 @@ extern NSString * const MADSqlTextFromPart;
 - (nullable MADCredential *)credentalsWithConnection:(MADDatabaseConnection *)connection;
 
 /// Installs an optional cooperative cancellation check for a running query.
-/// A driver that can interrupt a statement in flight (SQLite) installs a
-/// monitor thread for the next statement; the monitor evaluates `check` every
-/// few milliseconds and calls sqlite3_interrupt when it returns YES, so `check`
-/// may run concurrently with the caller and must be thread-safe.  The base
-/// implementation ignores the check, so drivers without an in-flight hook
-/// (MySQL, PostgreSQL, SQL Server) stop only at statement boundaries.  Pass nil
-/// to clear a previously installed check.
+/// The check is copied and may run concurrently with the caller -- on a monitor
+/// thread for SQLite, MySQL and PostgreSQL, or on the query thread while FreeTDS
+/// polls the socket for SQL Server -- so it must be thread-safe.  Each statement
+/// owns its cancellation context and stops/joins it before returning, so a late
+/// YES cannot reach a later statement on a reused session.  SQLite calls
+/// sqlite3_interrupt; PostgreSQL sends PQcancelBlocking through a private
+/// PGcancelConn; MySQL issues KILL QUERY on a control connection (the target
+/// session stays usable); SQL Server calls dbcancel/dbsetinterrupt, which ends
+/// the per-statement DBPROCESS that the driver already owns and closes.  The
+/// base implementation has no connection to interrupt and keeps statement-
+/// boundary behaviour.  Pass nil to clear a previously installed check.
 - (void)setQueryCancellationCheck:(nullable BOOL (^)(void))check;
 
 - (void)readRow:(NSUInteger)row;

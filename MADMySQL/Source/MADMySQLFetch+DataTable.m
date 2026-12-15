@@ -9,10 +9,12 @@
 #import "MADMySQLFetch+DataTable.h"
 #import "MADDataTypeMySQL.h"
 #import "MADMySQLConnection.h"
+#import "MADMySQLServer.h"
 #import "MADMySQLFetchField.h"
 #import "MADMySQLException.h"
 
 #import <MADFoundation/MADDataColumn.h>
+#import <MADFoundation/MADDataType.h>
 #import <MADFoundation/MADDataTableType.h>
 #import <MADFoundation/MADDataTable.h>
 
@@ -27,6 +29,9 @@
 #import <Foundation/NSNull.h>
 #import <Foundation/NSData.h>
 #import <Foundation/NSDateFormatter.h>
+#import <Foundation/NSDate.h>
+#import <Foundation/NSLock.h>
+#import <Foundation/NSThread.h>
 #import <Foundation/NSCalendar.h>
 #import <Foundation/NSTimeZone.h>
 #import <dispatch/dispatch.h>
@@ -58,6 +63,148 @@ static NSCalendar *MADMySQLUTCCalendar(void) {
 
 enum enum_field_types bufferTypeForBindingAtPosition(MYSQL_BIND *bindings, int position);
 char *mySqlTypeForBindingAtPosition(MYSQL_BIND *bindings, int position);
+
+/// Polls a cancellation check on its own thread while one MySQL statement is in
+/// flight and issues KILL QUERY through a private control connection.  The monitor
+/// is started and joined inside one fetch, so a cancel cannot outlive its
+/// statement and reach a later query on a reused session.
+@interface MADMySQLConnection (MADMySQLStatementError)
+- (void)recordStatementErrorNumber:(unsigned int)number message:(const char *)message;
+@end
+
+@interface MADMySQLQueryCancellationMonitor : NSObject {
+	NSCondition *_condition;
+	MADMySQLServer *_server;
+	unsigned long _targetIdentifier;
+	BOOL (^_check)(void);
+	BOOL _stop;
+	BOOL _finished;
+	BOOL _cancelRequested;
+	BOOL _cancelSucceeded;
+	BOOL _started;
+}
+- (instancetype)initWithConnection:(MADMySQLConnection *)connection check:(BOOL (^)(void))check;
+- (void)start;
+- (void)stop;
+- (void)cancelIfNeeded;
+- (BOOL)cancelRequested;
+@end
+
+@implementation MADMySQLQueryCancellationMonitor
+
+- (instancetype)initWithConnection:(MADMySQLConnection *)connection check:(BOOL (^)(void))check {
+	if (self = [super init]) {
+		_condition = [[NSCondition alloc] init];
+		_check = [check copy];
+		_targetIdentifier = [connection connectionIdentifier];
+		_server = [connection serverSnapshot];
+		if (_server != nil) {
+			unsigned int timeout = _server.connectionTimeout;
+			_server.connectionTimeout = (timeout > 0 && timeout < 5u) ? timeout : 5u;
+		}
+	}
+	return self;
+}
+
+- (void)dealloc {
+	[self stop];
+}
+
+- (void)start {
+	if (_server == nil || _targetIdentifier == 0) return;
+	_started = YES;
+	[NSThread detachNewThreadSelector: @selector(run:) toTarget: self withObject: nil];
+}
+
+- (void)cancelIfNeeded {
+	[_condition lock];
+	if (_stop || _cancelRequested) {
+		[_condition unlock];
+		return;
+	}
+	_cancelRequested = YES;
+	[_condition unlock];
+
+	BOOL killed = NO;
+	if (_server != nil && _targetIdentifier != 0) {
+		NSError *error = nil;
+		MADMySQLConnection *control = [MADMySQLConnection connectToServer:_server error:&error];
+		if (control != nil) {
+			MADMySQLConnection *session = control;
+			killed = [session killQueryForThreadIdentifier:_targetIdentifier error:&error];
+			control = nil;
+		}
+		if (!killed && error != nil) {
+			os_log_error(OS_LOG_DEFAULT, "MADMySQL: cancellation request failed: %@", error);
+		}
+	}
+	[_condition lock];
+	if (killed) _cancelSucceeded = YES;
+	[_condition unlock];
+}
+
+- (void)run:(id)__unused unused {
+	mysql_thread_init();
+	for (;;) {
+		@autoreleasepool {
+			[_condition lock];
+			if (_stop) {
+				_finished = YES;
+				[_condition broadcast];
+				[_condition unlock];
+				break;
+			}
+			[_condition waitUntilDate: [NSDate dateWithTimeIntervalSinceNow: 0.005]];
+			BOOL stop = _stop;
+			BOOL requested = _cancelRequested;
+			[_condition unlock];
+			if (stop) continue;
+			if (requested) continue;
+			BOOL (^check)(void) = _check;
+			if (check != nil && check()) {
+				[self cancelIfNeeded];
+			}
+		}
+	}
+	mysql_thread_end();
+}
+
+- (void)stop {
+	if (!_started) {
+		[_condition lock];
+		_stop = YES;
+		[_condition unlock];
+		return;
+	}
+	[_condition lock];
+	_stop = YES;
+	[_condition broadcast];
+	while (!_finished) {
+		[_condition waitUntilDate: [NSDate dateWithTimeIntervalSinceNow: 0.05]];
+	}
+	[_condition unlock];
+	_started = NO;
+}
+
+- (BOOL)cancelRequested {
+	[_condition lock];
+	BOOL requested = _cancelRequested;
+	[_condition unlock];
+	return requested;
+}
+
+@end
+
+static NSError *MADMySQLFetchCancelledError(NSString *domain, NSString *detail) {
+	NSString *description = detail.length > 0 ? detail
+		: NSLocalizedString(@"Query cancelled.", @"Error when a MySQL query is cancelled.");
+	return [NSError errorWithDomain:domain ?: @"mad"
+							   code:4534
+						   userInfo:@{
+		NSLocalizedDescriptionKey : description,
+		NSLocalizedFailureReasonErrorKey : NSLocalizedString(@"Query cancelled.", @"Error when a MySQL query is cancelled."),
+	}];
+}
 
 @implementation MADMySQLFetch (DataTable)
 
@@ -116,8 +263,22 @@ char *mySqlTypeForBindingAtPosition(MYSQL_BIND *bindings, int position);
 	}
 
 	if (errorFetch == nil) {
+		[connection recordStatementErrorNumber:0 message:NULL];
+		BOOL (^cancellationCheck)(void) = connection.queryCancellationCheck;
+		if (cancellationCheck != nil && cancellationCheck()) {
+			errorFetch = MADMySQLFetchCancelledError([self domain], nil);
+			if (error != NULL) *error = errorFetch;
+			return (MADDataTable *)dataTable;
+		}
 
 		MYSQL_STMT *myStatement = mysql_stmt_init(connection.connection);
+		if (myStatement == NULL) {
+			errorFetch = [NSError errorWithDomain:[self domain] code:3492 userInfo:@{
+				NSLocalizedDescriptionKey : NSLocalizedString(@"Could not allocate a MySQL statement.", @"Error when mysql_stmt_init fails."),
+			}];
+			if (error != NULL) *error = errorFetch;
+			return (MADDataTable *)dataTable;
+		}
 
 		const char *cCommand = command.UTF8String;
 
@@ -130,8 +291,12 @@ char *mySqlTypeForBindingAtPosition(MYSQL_BIND *bindings, int position);
 			NSDictionary *errorInfo = [[NSDictionary alloc] initWithObjectsAndKeys:
 									   errorString, NSLocalizedDescriptionKey,
 									   @"Error", NSLocalizedFailureReasonErrorKey, nil];
+			NSString *statementErrorText = (err != NULL && err[0] != '\0')
+				? [[NSString alloc] initWithUTF8String:err] : @"";
 			errorFetch = [NSError errorWithDomain:@"mad" code:(NSInteger)code userInfo:errorInfo];
 			if (error != NULL) *error = errorFetch;
+			mysql_stmt_close(myStatement);
+			[connection recordStatementErrorNumber:code message:statementErrorText.UTF8String];
 
 		} else {
 
@@ -207,20 +372,47 @@ char *mySqlTypeForBindingAtPosition(MYSQL_BIND *bindings, int position);
 				// bind as success.
 				if (error != NULL) *error = errorFetch;
 			} else {
-
+				MADMySQLQueryCancellationMonitor *monitor = nil;
+				if (cancellationCheck != nil) {
+					monitor = [[MADMySQLQueryCancellationMonitor alloc] initWithConnection:connection
+																					 check:cancellationCheck];
+					[monitor start];
+				}
+				NSError *fetchError = nil;
 				if (mysql_stmt_execute(myStatement)) {
-					errorFetch = [MADMySQLException errorWithConnection:connection domain:[self domain] andCode:4534];
-					if (error != NULL) *error = errorFetch;
+					if (monitor != nil && [monitor cancelRequested]) {
+						errorFetch = MADMySQLFetchCancelledError([self domain], nil);
+					} else {
+						errorFetch = [MADMySQLException errorWithConnection:connection domain:[self domain] andCode:4534];
+					}
 				} else if (myStatement->field_count > 0) {
 					// Only a statement that produces a result set can be fetched.
 					// mysql_stmt_fetch on one that cannot returns an error rather than
 					// MYSQL_NO_DATA, which used to spin the row loop forever.
-					[self fetchResultsFromConnection:connection
-									   intoDataTable:dataTable
-									   withStatement:myStatement
-											   fetch:mf
-										 andBindings:bindings];
+					BOOL fetched = [self fetchResultsFromConnection:connection
+													  intoDataTable:dataTable
+													  withStatement:myStatement
+															  fetch:mf
+														andBindings:bindings
+															monitor:monitor
+															  error:&fetchError];
+					if (!fetched) {
+						errorFetch = fetchError ?: MADMySQLFetchCancelledError([self domain], nil);
+					}
 				}
+				if (monitor != nil) {
+					if (errorFetch != nil || (cancellationCheck != nil && cancellationCheck())) {
+						[monitor cancelIfNeeded];
+					}
+					[monitor stop];
+					BOOL requested = [monitor cancelRequested];
+					monitor = nil;
+					if (requested) {
+						NSString *detail = errorFetch != nil ? errorFetch.localizedDescription : nil;
+						errorFetch = MADMySQLFetchCancelledError([self domain], detail);
+					}
+				}
+				if (errorFetch != nil && error != NULL) *error = errorFetch;
 			}
 
 			// Release the bindings and the statement on every path, not just the
@@ -242,14 +434,20 @@ char *mySqlTypeForBindingAtPosition(MYSQL_BIND *bindings, int position);
 	return (MADDataTable *)dataTable;
 }
 
-- (void)fetchResultsFromConnection: (MADMySQLConnection *)connection
+- (BOOL)fetchResultsFromConnection: (MADMySQLConnection *)connection
 					 intoDataTable: (id <MADDataTableWriting>)dataTable
 					 withStatement: (MYSQL_STMT *)statement
 							 fetch: (MADMySQLFetch *)mf
-					   andBindings: (MYSQL_BIND *)bindings  {
+					   andBindings: (MYSQL_BIND *)bindings
+						   monitor: (MADMySQLQueryCancellationMonitor *)monitor
+							 error: (NSError * __autoreleasing *)outError {
 	[dataTable beginBulkInsert];
 	int fetchResults = 0;
 	NSUInteger rowCounter = 0;
+	BOOL failed = NO;
+	BOOL cancelled = NO;
+	NSError *conversionError = nil;
+	BOOL (^cancellationCheck)(void) = connection.queryCancellationCheck;
 
 	id <MADMySQLFetchProtocol> delegate = self.delegate;
 
@@ -260,6 +458,11 @@ char *mySqlTypeForBindingAtPosition(MYSQL_BIND *bindings, int position);
 	while ((fetchResults = [MADMySQLFetch fetchStatement:statement]) == 0 ||
 		   fetchResults == MYSQL_DATA_TRUNCATED) {
 
+		if (cancellationCheck != nil && cancellationCheck()) {
+			cancelled = YES;
+			if (monitor != nil) [monitor cancelIfNeeded];
+			break;
+		}
 		if (delegate != nil) {
 			[delegate didFetchRow:rowCounter];
 		}
@@ -268,6 +471,7 @@ char *mySqlTypeForBindingAtPosition(MYSQL_BIND *bindings, int position);
 
 			NSMutableDictionary *dict = [[NSMutableDictionary alloc] initWithCapacity:statement->field_count];
 			for (unsigned int x=0; x < statement->field_count;x++) {
+				if (failed) break;
 
 				MYSQL_FIELD stmtFieldName = statement->fields[x];
 				NSString *key = mf.fieldNames[x];
@@ -360,10 +564,23 @@ char *mySqlTypeForBindingAtPosition(MYSQL_BIND *bindings, int position);
 							dict[key] = @(*aValue);
 						} break;
 
-						case MYSQL_TYPE_NEWDECIMAL:  {
-							NSString *f=[[NSString alloc] initWithBytes:bindings[x].buffer length:*(bindings[x].length) encoding:NSUTF8StringEncoding];
-							NSDecimalNumber *d=[[NSDecimalNumber alloc] initWithString:f];
-							dict[key] = d;
+						case MYSQL_TYPE_NEWDECIMAL:
+						case MYSQL_TYPE_DECIMAL: {
+							NSString *f = [[NSString alloc] initWithBytes:bindings[x].buffer
+																  length:*(bindings[x].length)
+																encoding:NSUTF8StringEncoding];
+							NSDecimalNumber *d = MADDecimalNumberFromString(f);
+							if (d == nil) {
+								NSString *description = [NSString stringWithFormat:
+									@"The DECIMAL value for column '%@' is outside the supported exact decimal range.", key];
+								conversionError = [NSError errorWithDomain:[self domain] code:4534 userInfo:@{
+									NSLocalizedDescriptionKey : description,
+									NSLocalizedFailureReasonErrorKey : description,
+								}];
+								failed = YES;
+							} else {
+								dict[key] = d;
+							}
 						} break;
 
 
@@ -394,7 +611,6 @@ char *mySqlTypeForBindingAtPosition(MYSQL_BIND *bindings, int position);
 							dict[key] = v;
 						} break;
 
-						case MYSQL_TYPE_DECIMAL:
 						case MYSQL_TYPE_DOUBLE:
 						{
 							double *aValue = (double *)bindings[x].buffer;
@@ -455,12 +671,34 @@ char *mySqlTypeForBindingAtPosition(MYSQL_BIND *bindings, int position);
 				}
 
 			}
+			if (failed) break;
 
 			[dataTable addRowWithDataForFieldKeys:dict];
 		}
 		rowCounter++;
 	}
 	[dataTable endBulkInsert];
+	if (failed || cancelled) {
+		if (outError != NULL) {
+			*outError = conversionError ?: MADMySQLFetchCancelledError([self domain], nil);
+		}
+		return NO;
+	}
+	if (fetchResults != MYSQL_NO_DATA) {
+		if (outError != NULL) {
+			const char *err = mysql_stmt_error(statement);
+			unsigned int code = mysql_stmt_errno(statement);
+			NSString *description = err != NULL && err[0] != '\0'
+				? [[NSString alloc] initWithUTF8String:err]
+				: NSLocalizedString(@"MySQL row fetch failed.", @"Error when fetching a MySQL result row fails.");
+			*outError = [NSError errorWithDomain:[self domain] code:(NSInteger)code userInfo:@{
+				NSLocalizedDescriptionKey : description,
+				NSLocalizedFailureReasonErrorKey : description,
+			}];
+		}
+		return NO;
+	}
+	return YES;
 }
 
 enum enum_field_types bufferTypeForBindingAtPosition(MYSQL_BIND *bindings, int position) {
@@ -571,6 +809,7 @@ char *mySqlTypeForBindingAtPosition(MYSQL_BIND *bindings, int position) {
 			binding.error= calloc(1,sizeof(my_bool));
 			binding.is_null= calloc(1,sizeof(my_bool));
 			break;
+		case MYSQL_TYPE_DECIMAL:
 		case MYSQL_TYPE_NEWDECIMAL:
 			binding.buffer_type = MYSQL_TYPE_STRING;
 			binding.buffer_length=myStatement->fields[x].length;
@@ -605,7 +844,6 @@ char *mySqlTypeForBindingAtPosition(MYSQL_BIND *bindings, int position) {
 			binding.error= calloc(1,sizeof(my_bool));
 			binding.is_null= calloc(1,sizeof(my_bool));
 			break;
-		case MYSQL_TYPE_DECIMAL:
 		case MYSQL_TYPE_DOUBLE:
 			binding.buffer_type = MYSQL_TYPE_DOUBLE;
 			binding.buffer_length=myStatement->fields[x].length;

@@ -59,6 +59,8 @@
 #import <MADFoundation/MADCredential.h>
 
 #import <mysql.h>
+#import <Foundation/NSLock.h>
+#import <Foundation/NSThread.h>
 #import <limits.h>
 
 #pragma mark - Fixtures
@@ -1051,6 +1053,147 @@ static void testEscapeInConnectionMatchesTheConnectionHelper(void) {
 				   "the category and the helper agree");
 }
 
+#pragma mark - Exact DECIMAL and cancellation
+
+static void testFetchPreservesExactDecimalValuesAndRejectsOutOfRange(void) {
+	MAD_SKIP(!serverIsAvailable(), @"No MySQL server reachable; see docs/project/build/DEVELOPER.md for the expected test instance.");
+	MADMySQLConnection *connection = openConnection();
+	NSString *wide = @"12345678901234567890123456789012345678";
+	NSString *fraction = @"0.123456789012345678901234567891";
+	NSString *sql = [NSString stringWithFormat:
+		@"SELECT CAST('1158.38' AS DECIMAL(10,2)) AS `amount`, "
+		 "CAST('-1158.38' AS DECIMAL(10,2)) AS `negative`, "
+		 "CAST('-0.00' AS DECIMAL(10,2)) AS `zero`, "
+		 "CAST('%@' AS DECIMAL(38,0)) AS `wide`, "
+		 "CAST('%@' AS DECIMAL(38,30)) AS `fraction`;",
+		wide, fraction];
+
+	NSError *error = nil;
+	MADDataTable *table = fetch(sql, connection, &error);
+	MAD_PASS(error == nil, "exact DECIMAL query succeeds");
+	MAD_PASS([table numberOfRows] == 1u, "one row returned");
+	MAD_PASS([table numberOfColumns] == 5u, "five columns returned");
+
+	NSArray<NSString *> *expected = @[@"1158.38", @"-1158.38", @"0", wide, fraction];
+	for (NSUInteger col = 0; col < expected.count; col++) {
+		id value = [table objectAtRow:0 column:col];
+		MAD_PASS([value isKindOfClass:[NSDecimalNumber class]], "column %lu is an NSDecimalNumber",
+				 (unsigned long)col);
+		MAD_PASS_EQUAL(MADDecimalCanonicalString([(NSDecimalNumber *)value stringValue]), expected[col], "column %lu keeps its digits",
+					   (unsigned long)col);
+	}
+
+	NSArray<NSString *> *outOfRange = @[
+		@"SELECT CAST('123456789012345678901234567890123456789' AS DECIMAL(39,0)) AS `too_wide`;",
+		@"SELECT CAST('1234567890.123456789012345678901234567890' AS DECIMAL(40,30)) AS `too_precise`;",
+	];
+	for (NSString *badSQL in outOfRange) {
+		NSError *badError = nil;
+		MADDataTable *bad = fetch(badSQL, connection, &badError);
+		MAD_PASS(badError != nil, "out-of-range DECIMAL is rejected");
+		MAD_PASS(badError.code == 4534, "rejection uses the exact-decimal error code");
+		MAD_PASS([bad numberOfRows] == 0u, "rejection yields no rows");
+	}
+
+	MAD_PASS_EQUAL(scalar(@"SELECT 42 AS `answer`;", connection), @42, "the session survives rejection");
+}
+
+static void testQueryCancellationInterruptsInFlightQueryAndKeepsSessionHealthy(void) {
+	MAD_SKIP(!serverIsAvailable(), @"No MySQL server reachable; see docs/project/build/DEVELOPER.md for the expected test instance.");
+	MADMySQLConnection *session = nil;
+	MADDatabaseMySQL *database = openDatabase(&session);
+	if (database == nil) return;
+	unsigned long target = [session connectionIdentifier];
+	MAD_PASS(target != 0ul, "the connection has a server thread id");
+
+	NSLock *state = [[NSLock alloc] init];
+	__block BOOL cancelRequested = NO;
+	__block NSUInteger calls = 0;
+	__block BOOL monitorStarted = NO;
+	[database setQueryCancellationCheck:^BOOL {
+		[state lock];
+		calls++;
+		if (calls >= 2 && !monitorStarted) monitorStarted = YES;
+		BOOL result = cancelRequested;
+		[state unlock];
+		return result;
+	}];
+
+	MADDataTable *table = [[MADDataTableVirtual alloc] initWithId:1];
+	__block BOOL queryOK = YES;
+	__block NSInteger queryErrorCode = 0;
+	__block BOOL finished = NO;
+	dispatch_async(dispatch_get_global_queue(0, 0), ^{
+		@autoreleasepool {
+			NSError *queryError = nil;
+			queryOK = [database executeSQL:@"SELECT SLEEP(5) AS `s`;" fieldKeys:nil onConnection:session
+					   intoResultTable:table withError:&queryError];
+			queryErrorCode = queryError != nil ? queryError.code : 0;
+		}
+		finished = YES;
+	});
+
+	MAD_PASS(MADWaitForFlag(&monitorStarted, 1.0), "the cancellation monitor starts");
+	[NSThread sleepForTimeInterval:0.2];
+	MAD_PASS(!finished, "the SLEEP query is in flight before cancellation");
+
+	[state lock];
+	cancelRequested = YES;
+	[state unlock];
+	NSDate *cancelStart = [NSDate date];
+	BOOL completed = MADWaitForFlag(&finished, 4.0);
+	NSTimeInterval elapsed = -[cancelStart timeIntervalSinceNow];
+	MAD_PASS(completed, "the cancelled query returns before the timeout");
+	MAD_PASS(elapsed < 3.0, "cancellation interrupts the sleep promptly");
+	MAD_PASS(!queryOK, "the cancelled query fails");
+	MAD_PASS(queryErrorCode == 4534, "the cancellation error code is reported");
+	MAD_PASS(session.queryCancellationCheck == nil, "the per-statement check is cleared after the fetch");
+
+	[state lock];
+	NSUInteger callsAtReturn = calls;
+	[state unlock];
+	[NSThread sleepForTimeInterval:0.15];
+	[state lock];
+	MAD_PASS(calls == callsAtReturn, "the cancellation monitor stops before the query returns");
+	[state unlock];
+
+	[state lock];
+	cancelRequested = NO;
+	[state unlock];
+	MADDataTable *after = [[MADDataTableVirtual alloc] initWithId:3];
+	NSError *afterError = nil;
+	BOOL afterOK = [database executeSQL:@"SELECT 42 AS `answer`;" fieldKeys:nil onConnection:session
+					   intoResultTable:after withError:&afterError];
+	MAD_PASS(afterOK, "a late cancel does not affect the next query");
+	MAD_PASS(afterError == nil, "the next query reports no error");
+	MAD_PASS_EQUAL([after objectAtRow:0 column:0], @42, "the next query returns 42");
+
+	[database setQueryCancellationCheck:nil];
+	[database closeConnection:session];
+}
+
+static void testQueryCancellationBeforeStartFailsWithoutTouchingTheSession(void) {
+	MAD_SKIP(!serverIsAvailable(), @"No MySQL server reachable; see docs/project/build/DEVELOPER.md for the expected test instance.");
+	MADMySQLConnection *session = nil;
+	MADDatabaseMySQL *database = openDatabase(&session);
+	if (database == nil) return;
+	[database setQueryCancellationCheck:^BOOL { return YES; }];
+
+	MADDataTable *table = [[MADDataTableVirtual alloc] initWithId:1];
+	NSError *error = nil;
+	NSDate *start = [NSDate date];
+	BOOL ok = [database executeSQL:@"SELECT SLEEP(5) AS `s`;" fieldKeys:nil onConnection:session
+				   intoResultTable:table withError:&error];
+	NSTimeInterval elapsed = -[start timeIntervalSinceNow];
+	MAD_PASS(!ok, "a pre-cancelled query fails");
+	MAD_PASS(error != nil && error.code == 4534, "a pre-cancelled query reports cancellation");
+	MAD_PASS(elapsed < 1.0, "a pre-cancelled query returns immediately");
+
+	[database setQueryCancellationCheck:nil];
+	MAD_PASS_EQUAL(scalar(@"SELECT 1 AS `answer`;", session), @1, "the session still answers after a pre-cancel");
+	[database closeConnection:session];
+}
+
 MAD_TEST_MAIN("MADMySQLLiveTests",
 	MAD_TEST(testConnectToLocalServerSucceeds),
 	MAD_TEST(testConnectionDescriptionMentionsHostAndConnectedState),
@@ -1095,4 +1238,7 @@ MAD_TEST_MAIN("MADMySQLLiveTests",
 	MAD_TEST(testTriggerTogglesSetAndClearTheSessionFlag),
 	MAD_TEST(testErrorNumberAndErrorTextReportTheLastFailure),
 	MAD_TEST(testErrorWithConnectionDescribesTheServerState),
-	MAD_TEST(testEscapeInConnectionMatchesTheConnectionHelper));
+	MAD_TEST(testEscapeInConnectionMatchesTheConnectionHelper),
+	MAD_TEST(testFetchPreservesExactDecimalValuesAndRejectsOutOfRange),
+	MAD_TEST(testQueryCancellationInterruptsInFlightQueryAndKeepsSessionHealthy),
+	MAD_TEST(testQueryCancellationBeforeStartFailsWithoutTouchingTheSession));
