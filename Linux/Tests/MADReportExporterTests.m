@@ -18,6 +18,7 @@
 #import "MADTestSupport.h"
 #import <objc/runtime.h>
 #import <string.h>
+#include <stdlib.h>
 
 #import <MAD/MADDatabaseConnection+Constructor.h>
 #import <MAD/RptqDatabase.h>
@@ -40,6 +41,7 @@
 #import <MAD/MADReportExporterRegistry.h>
 #import <MAD/MADReportExporterText.h>
 #import <MAD/MADReportExportSource.h>
+#import <MAD/MADReportExportWriter.h>
 #import <MAD/MADReportPageBuilder.h>
 #import <MAD/MADQueryFull.h>
 #import <MAD/MADPredicateOperator.h>
@@ -83,6 +85,7 @@
 #import <MADSqlite3/MADDatabaseSqlite3.h>
 #import <MADSqlite3/MADDatabaseConnectionSqlite3.h>
 #import <MADSqlite3/MADDataTableFast.h>
+#import <MADSqlite3/MADDataTableObjectEnumerator.h>
 
 #import "sqlite3.h"
 
@@ -2582,6 +2585,276 @@ static void testDatabaseIdentityCanonicalizationAndSidecarValidation(void) {
 	MAD_PASS(!MADRefreshTelemetryWriteSidecar([unsafe telemetry], directory, NULL), "unsafe generation token refused");
 }
 
+static void testRowReaderMatchesTheFullEnumeratorOrderAndSlice(void) {
+	MAD_EXPORTER_REQUIRE_FIXTURE();
+	NSError *error = nil;
+	MADReportExportSource *source = [MADReportExportSource sourceWithDocument: MADExporterDocument() error: &error];
+	MAD_PASS(source != nil, "the export source opens");
+	if (source == nil) return;
+
+	NSMutableArray *all = [NSMutableArray array];
+	NSEnumerator *enumerator = [source rowEnumerator];
+	MAD_PASS(enumerator != nil, "the full row enumerator exists");
+	NSDictionary *row = nil;
+	while ((row = (NSDictionary *)[enumerator nextObject]) != nil) [all addObject: row];
+	MAD_PASS(source.enumerableRowCount == source.numberOfRows, "the enumerable row count matches the row count");
+	MAD_PASS(all.count == source.enumerableRowCount, "the enumerator yields every row");
+	if (all.count <= 3) return;
+
+	NSUInteger offsets[] = { 0, 1, all.count / 2, all.count - 2 };
+	NSUInteger limits[] = { 3, 2, 5, 2 };
+	for (NSUInteger index = 0; index < 4; index++) {
+		NSUInteger offset = offsets[index];
+		NSUInteger limit = limits[index];
+		NSUInteger expected = MIN(limit, all.count - offset);
+		error = nil;
+		MADReportRowReader *reader = [source rowReaderFromRow: offset limit: limit error: &error];
+		MAD_PASS(reader != nil && error == nil, "the slice reader opens at offset %lu", (unsigned long)offset);
+		if (reader == nil) continue;
+		NSMutableArray *slice = [NSMutableArray array];
+		while ((row = (NSDictionary *)[reader nextRowWithError: NULL]) != nil) [slice addObject: row];
+		MAD_PASS(slice.count == expected, "the slice returns exactly its limit");
+		MAD_PASS_EQUAL(slice, [all subarrayWithRange: NSMakeRange(offset, expected)],
+					   "the slice agrees with the full enumerator's order");
+		[reader close];
+	}
+
+	error = nil;
+	MADReportRowReader *past = [source rowReaderFromRow: all.count + 5 limit: 2 error: &error];
+	MAD_PASS(past != nil, "an offset past the end opens an empty reader");
+	MAD_PASS(error == nil, "an absent slice is not an error");
+	MAD_PASS([past nextRowWithError: NULL] == nil, "an offset past the end yields no rows");
+	[past close];
+}
+
+static void testExportWriterStagesAtomicallyAndPreservesDestination(void) {
+	NSURL *url = MADExporterOutputURL(@"writer-atomic.csv");
+	NSString *path = url.path;
+	NSString *directory = path.stringByDeletingLastPathComponent;
+	NSData *previous = [@"previous export bytes\n" dataUsingEncoding: NSUTF8StringEncoding];
+	MAD_PASS([previous writeToFile: path options: NSDataWritingAtomic error: NULL], "the previous destination is written");
+
+	NSError *error = nil;
+	MADReportExportWriter *writer = [MADReportExportWriter streamingWriterToURL: url error: &error];
+	MAD_PASS(writer != nil, "the streaming writer opens: %s", error != nil ? [error.description UTF8String] : "no error");
+	MAD_PASS([writer writeString: @"partial published bytes" error: &error], "a partial write succeeds");
+	[writer cancel];
+	MAD_PASS_EQUAL([NSData dataWithContentsOfURL: url], previous, "a cancelled stream leaves the destination unchanged");
+	for (NSString *name in [[NSFileManager defaultManager] contentsOfDirectoryAtPath: directory error: NULL]) {
+		MAD_PASS(![name hasPrefix: @".mad-export-"], "no staging file is left after cancel: %s", name.UTF8String);
+	}
+
+	MADReportExportWriter *complete = [MADReportExportWriter streamingWriterToURL: url error: &error];
+	MAD_PASS(complete != nil, "a second streaming writer opens");
+	MAD_PASS([complete writeString: @"new bytes" error: &error], "the replacement write succeeds");
+	MAD_PASS([complete finishWithError: &error], "the replacement finishes");
+	MAD_PASS_EQUAL([NSData dataWithContentsOfURL: url], [@"new bytes" dataUsingEncoding: NSUTF8StringEncoding],
+				   "a completed stream replaces the destination");
+	for (NSString *name in [[NSFileManager defaultManager] contentsOfDirectoryAtPath: directory error: NULL]) {
+		MAD_PASS(![name hasPrefix: @".mad-export-"], "no staging file is left after finish: %s", name.UTF8String);
+	}
+	[[NSFileManager defaultManager] removeItemAtPath: directory error: NULL];
+}
+
+// Test doubles for the streaming/paging paths: a query and document that need
+// no store, and a table whose slice reader records calls and can fail mid-stream.
+@interface MADTestExportQuery : MADQueryFull
+@end
+
+@implementation MADTestExportQuery
+- (NSString *)copySQLWithManagedObjectContext:(RptqStoreContext *)managedObjectContext error:(NSError **)error {
+	(void)managedObjectContext;
+	(void)error;
+	return @"SELECT 1";
+}
+@end
+
+@interface MADTestSliceEnumerator : MADDataTableObjectEnumerator
+@property (nonatomic, strong) NSArray *testRows;
+@property (nonatomic, assign) NSUInteger testIndex;
+@property (nonatomic, strong) NSError *testError;
+@property (nonatomic, assign) NSUInteger failAfter;
+@property (nonatomic, assign) BOOL testFailed;
+@end
+
+@implementation MADTestSliceEnumerator
+- (instancetype)initWithRows:(NSArray *)rows failAfter:(NSUInteger)failAfter error:(NSError *)error {
+	if (self = [super init]) {
+		_testRows = rows;
+		_failAfter = failAfter;
+		_testError = error;
+	}
+	return self;
+}
+- (id)nextObject {
+	if (self.testIndex >= self.testRows.count) return nil;
+	if (self.failAfter != NSNotFound && self.testIndex >= self.failAfter) {
+		self.testFailed = YES;
+		return nil;
+	}
+	return self.testRows[self.testIndex++];
+}
+- (NSError *)error {
+	return self.testFailed ? self.testError : nil;
+}
+- (void)close {}
+@end
+
+@interface MADTestCountingTable : MADDataTableFast
+@property (nonatomic, assign) NSUInteger fullEnumerateCalls;
+@property (nonatomic, assign) NSUInteger sliceEnumerateCalls;
+@property (nonatomic, assign) NSUInteger lastOffset;
+@property (nonatomic, assign) NSUInteger lastLimit;
+@property (nonatomic, strong) NSArray *testRows;
+@property (nonatomic, assign) NSUInteger failAfterRow;
+@property (nonatomic, strong) NSError *readError;
+@end
+
+@implementation MADTestCountingTable
+- (NSEnumerator *)objectEnumerator {
+	self.fullEnumerateCalls = self.fullEnumerateCalls + 1;
+	return [super objectEnumerator];
+}
+- (MADDataTableObjectEnumerator *)objectEnumeratorFromRow:(NSUInteger)offset
+													limit:(NSUInteger)limit
+													error:(NSError * _Nullable __autoreleasing *)error {
+	self.sliceEnumerateCalls = self.sliceEnumerateCalls + 1;
+	self.lastOffset = offset;
+	self.lastLimit = limit;
+	if (self.testRows == nil) return [super objectEnumeratorFromRow: offset limit: limit error: error];
+	return [[MADTestSliceEnumerator alloc] initWithRows: self.testRows
+											 failAfter: self.failAfterRow
+												 error: self.readError];
+}
+@end
+
+@interface MADTestExportDocument : NSObject <MADDocumentDataProtocol>
+@property (nonatomic, strong) MADDataTableFast *dataTable;
+@property (nonatomic, strong) MADQueryFull *mainQuery;
+@property (nonatomic, assign) NSUInteger numberOfResults;
+@end
+
+@implementation MADTestExportDocument
+@synthesize dataTable = _testDataTable;
+@synthesize mainQuery = _testMainQuery;
+- (RptqStoreContext *)storeContext { return nil; }
+- (RptqDocument *)activeDocumentModel { return nil; }
+- (MADDatabase *)database { return nil; }
+- (NSURL *)urlDataTableCache { return nil; }
+- (MADDataResult *)currentResult { return nil; }
+- (MADDataResult *)pendingResult { return nil; }
+- (NSDictionary<NSNumber *, MADDataResult *> *)nodeResults { return @{}; }
+- (void)setNodeResults:(NSDictionary<NSNumber *, MADDataResult *> *)results { (void)results; }
+- (MADDataResult *)beginRefreshResultWithError:(NSError **)error { (void)error; return nil; }
+- (BOOL)publishPendingResultWithError:(NSError **)error { (void)error; return NO; }
+- (void)discardPendingResult {}
+- (BOOL)didRefresh { return NO; }
+- (void)setRefreshed:(BOOL)refreshed { (void)refreshed; }
+- (BOOL)limitResultsDesignMode { return NO; }
+- (void)setLimitResultsDesignMode:(BOOL)value { (void)value; }
+- (void)updateDatabaseWithConnection:(MADDatabaseConnection *)connection { (void)connection; }
+- (void)resetCache {}
+- (void)dataTableSetDataDelegate:(id <MADDataProtocol>)delegate { (void)delegate; }
+- (void)dataTableSort:(RptqQuery *)query { (void)query; }
+- (BOOL)dataTableMakeCache { return NO; }
+@end
+
+static void testStreamingExportsUseTheSliceReaderAndFailClosed(void) {
+	NSString *directory = [NSTemporaryDirectory() stringByAppendingPathComponent: [[NSUUID UUID] UUIDString]];
+	[[NSFileManager defaultManager] createDirectoryAtPath: directory withIntermediateDirectories: YES attributes: NULL error: NULL];
+	MADTestCountingTable *table = [[MADTestCountingTable alloc] initWithId: 9911
+															cacheDirectory: [NSURL fileURLWithPath: directory]];
+	MADDataColumn *idColumn = [[MADDataColumn alloc] initWithIdentifier: @"id"];
+	idColumn.fieldName = @"id";
+	idColumn.type = MADDataTypeInteger;
+	[table addColumn: idColumn];
+	MADDataColumn *nameColumn = [[MADDataColumn alloc] initWithIdentifier: @"name"];
+	nameColumn.fieldName = @"name";
+	nameColumn.type = MADDataTypeString;
+	[table addColumn: nameColumn];
+
+	MADTestExportDocument *document = [[MADTestExportDocument alloc] init];
+	document.dataTable = table;
+	document.mainQuery = [[MADTestExportQuery alloc] init];
+	document.numberOfResults = 2;
+	table.testRows = @[ @{ @"id": @1, @"name": @"alice" }, @{ @"id": @2, @"name": @"bob" } ];
+	table.failAfterRow = NSNotFound;
+
+	NSError *error = nil;
+	NSURL *csvURL = [NSURL fileURLWithPath: [directory stringByAppendingPathComponent: @"ok.csv"]];
+	MAD_PASS([[[MADReportExporterCSV alloc] init] exportDocument: document
+															toURL: csvURL
+														  options: MADReportExportOptionsNone
+															error: &error],
+			 "the streamed CSV export succeeds");
+	MAD_PASS(table.fullEnumerateCalls == (NSUInteger)0, "the CSV export does not use the full enumerator");
+	MAD_PASS(table.sliceEnumerateCalls == (NSUInteger)1, "the CSV export uses the slice reader once");
+	MAD_PASS(table.lastOffset == (NSUInteger)0, "the CSV reader starts at row zero");
+	MAD_PASS(table.lastLimit == NSNotFound, "the CSV reader asks for every row");
+	NSString *csvText = [[NSString alloc] initWithData: [NSData dataWithContentsOfURL: csvURL]
+											  encoding: NSUTF8StringEncoding];
+	MAD_PASS_EQUAL(csvText, @"id,name\r\n1,alice\r\n2,bob\r\n", "the streamed CSV bytes equal the materialized rows");
+	[csvText release];
+
+	table.fullEnumerateCalls = 0;
+	table.sliceEnumerateCalls = 0;
+	NSURL *jsonURL = [NSURL fileURLWithPath: [directory stringByAppendingPathComponent: @"ok.json"]];
+	MAD_PASS([[[MADReportExporterJSON alloc] init] exportDocument: document
+															 toURL: jsonURL
+														   options: MADReportExportOptionsNone
+															 error: &error],
+			 "the streamed JSON export succeeds");
+	MAD_PASS(table.fullEnumerateCalls == (NSUInteger)0, "the JSON export does not use the full enumerator");
+	MAD_PASS(table.sliceEnumerateCalls == (NSUInteger)1, "the JSON export uses the slice reader once");
+	NSString *jsonText = [[NSString alloc] initWithData: [NSData dataWithContentsOfURL: jsonURL]
+											   encoding: NSUTF8StringEncoding];
+	MAD_PASS(jsonText != nil && [jsonText rangeOfString: @"\"rowCount\": 2"].location != NSNotFound,
+			 "the JSON row count is streamed");
+	MAD_PASS(jsonText != nil && [jsonText rangeOfString: @"\"id\": 1, \"name\": \"alice\""].location != NSNotFound,
+			 "the JSON carries the streamed row values");
+	[jsonText release];
+
+	// A read failure after the first row fails the export, leaves the previous
+	// destination unchanged and leaves no staging file.
+	table.failAfterRow = 1;
+	table.readError = [NSError errorWithDomain: @"MADTest" code: 7
+									  userInfo: @{ NSLocalizedDescriptionKey: @"forced read failure" }];
+	NSData *previous = [@"previous export bytes\n" dataUsingEncoding: NSUTF8StringEncoding];
+	Class formats[] = { [MADReportExporterCSV class], [MADReportExporterJSON class] };
+	for (NSUInteger index = 0; index < 2; index++) {
+		Class exporterClass = formats[index];
+		NSString *name = [NSString stringWithFormat: @"failed-%@.out", [exporterClass formatName]];
+		NSURL *url = [NSURL fileURLWithPath: [directory stringByAppendingPathComponent: name]];
+		MAD_PASS([previous writeToFile: url.path options: NSDataWritingAtomic error: NULL],
+				 "the previous %s destination is written", [[exporterClass formatName] UTF8String]);
+		error = nil;
+		id<MADReportExporting> exporter = [[(Class)exporterClass alloc] init];
+		MAD_PASS(![exporter exportDocument: document toURL: url options: MADReportExportOptionsNone error: &error],
+				 "%s fails on the slice read error", [[exporterClass formatName] UTF8String]);
+		MAD_PASS(error != nil, "%s reports the slice read error", [[exporterClass formatName] UTF8String]);
+		MAD_PASS_EQUAL([NSData dataWithContentsOfURL: url], previous,
+					   "%s leaves the previous destination unchanged", [[exporterClass formatName] UTF8String]);
+		for (NSString *file in [[NSFileManager defaultManager] contentsOfDirectoryAtPath: directory error: NULL]) {
+			MAD_PASS(![file hasPrefix: @".mad-export-"], "%s left a staging file behind: %s",
+					 [[exporterClass formatName] UTF8String], file.UTF8String);
+		}
+	}
+
+	// The source reader surfaces the same error to a direct caller.
+	error = nil;
+	MADReportExportSource *source = [MADReportExportSource sourceWithDocument: document error: &error];
+	MAD_PASS(source != nil, "the source opens for the read-error check");
+	MADReportRowReader *reader = [source rowReaderFromRow: 0 limit: NSNotFound error: &error];
+	MAD_PASS(reader != nil && error == nil, "the slice reader opens");
+	MAD_PASS([reader nextRowWithError: &error] != nil && error == nil, "the first row reads");
+	MAD_PASS([reader nextRowWithError: &error] == nil, "the failing row ends the reader");
+	MAD_PASS(error != nil && error.code == 7, "the reader surfaces the underlying read error");
+	[reader close];
+
+	[table closeConnections];
+	[[NSFileManager defaultManager] removeItemAtPath: directory error: NULL];
+}
+
 MAD_TEST_MAIN("MADReportExporterTests",
 	MAD_TEST(testTheFormatsAreRegistered),
 	MAD_TEST(testTheRenderSideFormatsRegisterHere),
@@ -2589,6 +2862,9 @@ MAD_TEST_MAIN("MADReportExporterTests",
 	MAD_TEST(testNumbersAreSpelledInOneRoundTripForm),
 	MAD_TEST(testDatesAreISO8601InUTC),
 	MAD_TEST(testTheFormatterComparesStringGroupKeysByTheDefinedOrder),
+	MAD_TEST(testRowReaderMatchesTheFullEnumeratorOrderAndSlice),
+	MAD_TEST(testExportWriterStagesAtomicallyAndPreservesDestination),
+	MAD_TEST(testStreamingExportsUseTheSliceReaderAndFailClosed),
 	MAD_TEST(testTheTextExportIsATableOfTheRows),
 	MAD_TEST(testTheCSVExportIsTheRowsAndTheColumnKeys),
 	MAD_TEST(testTheJSONExportIsTheSchemaAndTheRows),
