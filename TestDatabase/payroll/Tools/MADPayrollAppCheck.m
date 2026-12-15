@@ -20,6 +20,8 @@
 
 #import <MAD/MAD.h>
 #import <MADFoundation/MADCredential.h>
+#import "MADDatabaseConnection+Constructor.h"
+#import <MADAPI/MADDatabaseConnection.h>
 
 @interface MADMacWindowController (MADPayrollAppCheck)
 - (NSString *)nodePickerTitleForQuery:(RptqQuery *)query;
@@ -32,6 +34,12 @@
 @property (nonatomic, readonly) NSTableView *rowGridView;
 - (BOOL)isShowingRowGrid;
 - (void)refreshReportAction:(nullable id)sender;
+@end
+
+@interface MADMacDocument (MADPayrollAppCheck)
+- (BOOL)isReviewedResult:(nullable MADDataResult *)reviewedResult
+		 currentForQuery:(nullable RptqQuery *)query
+					error:(NSError * _Nullable __autoreleasing *)error;
 @end
 
 static int sFailures = 0;
@@ -375,11 +383,242 @@ static BOOL CheckSaveCopyAndReopen(NSURL *samplesDirectory, NSString *screenshot
 	return refreshed && savedOK;
 }
 
+static BOOL ViewerRefreshInFlight(MADMacViewerViewController *viewer) {
+	@try {
+		id value = [viewer valueForKey:@"activeRefreshGeneration"];
+		if ([value isKindOfClass:[NSNumber class]]) {
+			return [value unsignedIntegerValue] != 0;
+		}
+	} @catch (__unused NSException *exception) {
+	}
+	return [viewer.statusLabel.stringValue containsString:@"Executing"];
+}
+
+static NSUInteger ApplySourceSessionCredentials(MADMacDocument *document,
+												NSDictionary<NSString *, NSDictionary *> *byName) {
+	NSMutableDictionary<NSString *, MADCredential *> *session = [NSMutableDictionary dictionary];
+	for (RptqQuery *source in [document sourceQueriesRequiringCredentials]) {
+		NSDictionary *entry = byName[source.name ?: @""];
+		if (![entry isKindOfClass:[NSDictionary class]]) continue;
+		RptqDatabase *database = [document databaseForQuery:source];
+		MADDatabaseConnection *connection = database.ownedByUser != nil
+			? [MADDatabaseConnection newDatabaseConnection:database.ownedByUser
+											   documentURL:document.fileURL]
+			: nil;
+		NSString *key = connection.connectionString;
+		NSString *user = entry[@"username"];
+		NSString *password = entry[@"password"];
+		if (key.length == 0 || ![user isKindOfClass:[NSString class]] ||
+			![password isKindOfClass:[NSString class]]) continue;
+		session[key] = [[MADCredential alloc] initWithUsername:user andPassword:password];
+	}
+	[document setValue:session forKey:@"sourceSessionCredentials"];
+	return session.count;
+}
+
+static NSUInteger CSVDataRowCount(NSString *path) {
+	NSString *text = [NSString stringWithContentsOfFile:path encoding:NSUTF8StringEncoding error:NULL];
+	if (text.length == 0) return 0;
+	NSArray<NSString *> *lines = [text componentsSeparatedByString:@"\n"];
+	NSUInteger rows = 0;
+	for (NSUInteger i = 1; i < lines.count; i++) {
+		if (lines[i].length > 0) rows++;
+	}
+	return rows;
+}
+
+static BOOL RunLiveSlowChecks(NSDictionary *plan, NSString *screenshots, NSString *exports) {
+	NSString *path = [plan[@"slowDocument"] isKindOfClass:[NSString class]] ? plan[@"slowDocument"] : nil;
+	NSString *user = [plan[@"slowUsername"] isKindOfClass:[NSString class]] ? plan[@"slowUsername"] : nil;
+	NSString *password = [plan[@"slowPassword"] isKindOfClass:[NSString class]] ? plan[@"slowPassword"] : nil;
+	NSNumber *expectedRowsNumber = [plan[@"slowExpectedRows"] isKindOfClass:[NSNumber class]]
+		? plan[@"slowExpectedRows"] : nil;
+	if (path.length == 0 || user.length == 0 || password.length == 0 || expectedRowsNumber == nil) {
+		CheckFail(@"live slow plan is missing slowDocument or credentials");
+		return NO;
+	}
+	NSUInteger expectedRows = expectedRowsNumber.unsignedIntegerValue;
+	BOOL ok = YES;
+	MADMacDocument *document = OpenDocument([NSURL fileURLWithPath:path], @"live slow centers");
+	if (document == nil) return NO;
+	document.sessionCredentials = [[MADCredential alloc] initWithUsername:user andPassword:password];
+	MADMacWindowController *wc = document.windowControllers.firstObject;
+	[wc switchToWorkspaceTab:MADMacWorkspaceTabViewer];
+	MADMacViewerViewController *viewer = wc.viewerViewController;
+	[viewer setValue:nil forKey:@"lastRefreshError"];
+	[viewer refreshReportAction:nil];
+	BOOL settled = WaitFor(^BOOL{
+		MADDataResult *result = [document resultForQuery:document.selectedQuery];
+		return !ViewerRefreshInFlight(viewer) &&
+			((document.headlessDocument.didRefresh && result != nil) || viewer.lastRefreshError != nil);
+	}, 30.0);
+	MADDataResult *firstResult = [document resultForQuery:document.selectedQuery];
+	BOOL firstOK = settled && viewer.lastRefreshError == nil && firstResult != nil &&
+		firstResult.numberOfRows == expectedRows;
+	CheckVerify([NSString stringWithFormat:@"live slow viewer first refresh: rows %lu",
+				 (unsigned long)firstResult.numberOfRows], firstOK,
+				viewer.lastRefreshError.localizedDescription ?: @"refresh did not settle");
+	NSString *firstGeneration = firstResult.identifier;
+	ok = ok && firstOK;
+	WriteSnapshots(wc.window, screenshots, @"live-slow-first");
+
+	// Second refresh remains slow; observe UI cancellation and pinned-export safety.
+	[viewer setValue:nil forKey:@"lastRefreshError"];
+	[viewer refreshReportAction:nil];
+	BOOL inFlight = WaitFor(^BOOL{ return ViewerRefreshInFlight(viewer); }, 5.0);
+	CheckVerify(@"live slow second refresh is in flight", inFlight, @"active refresh never started");
+	MADDataResult *reviewed = document.headlessDocument.currentResult;
+	NSError *reviewError = nil;
+	BOOL reviewedOK = [document isReviewedResult:reviewed
+								 currentForQuery:document.selectedQuery
+											error:&reviewError];
+	CheckVerify(@"live reviewed export refused while refresh is in flight",
+				!reviewedOK && reviewError != nil,
+				reviewError.localizedDescription ?: @"reviewed result was accepted during refresh");
+	NSString *duringCSV = [exports stringByAppendingPathComponent:@"live-slow-during-refresh.csv"];
+	NSError *exportError = nil;
+	BOOL exportOK = [document exportToURL:[NSURL fileURLWithPath:duringCSV]
+								   format:@"csv"
+									error:&exportError];
+	BOOL exportStillInFlight = ViewerRefreshInFlight(viewer);
+	NSUInteger duringRows = exportOK ? CSVDataRowCount(duringCSV) : 0;
+	CheckVerify(@"live export during refresh returns pinned previous generation",
+				exportOK && duringRows == expectedRows,
+				exportError.localizedDescription ?: [NSString stringWithFormat:@"rows %lu", (unsigned long)duringRows]);
+	CheckPass(@"live export overlapped in-flight refresh: %@", exportStillInFlight ? @"yes" : @"no");
+	ok = ok && (!reviewedOK && reviewError != nil) && exportOK && duringRows == expectedRows;
+
+	[document cancelRefresh];
+	BOOL cancelled = WaitFor(^BOOL{
+		return !ViewerRefreshInFlight(viewer) && viewer.lastRefreshError != nil;
+	}, 20.0);
+	NSError *cancelError = viewer.lastRefreshError;
+	BOOL cancelErrorOK = cancelled && cancelError != nil &&
+		[cancelError.domain isEqualToString:@"com.everydayapps.operation.refresh"] &&
+		cancelError.code == 6;
+	CheckVerify(@"live viewer cancellation reports the refresh cancellation error once",
+				cancelErrorOK, cancelError.description ?: @"no cancellation error");
+	MADDataResult *afterCancel = [document resultForQuery:document.selectedQuery];
+	BOOL preserved = afterCancel != nil &&
+		[afterCancel.identifier isEqualToString:firstGeneration] &&
+		afterCancel.numberOfRows == expectedRows;
+	CheckVerify(@"live cancelled refresh preserved the previous generation", preserved,
+				[NSString stringWithFormat:@"gen %@ rows %lu", afterCancel.identifier,
+				 (unsigned long)afterCancel.numberOfRows]);
+	CheckPass(@"live cancelled status: %@", viewer.statusLabel.stringValue ?: @"");
+	WriteSnapshots(wc.window, screenshots, @"live-slow-cancelled");
+	ok = ok && cancelErrorOK && preserved;
+
+	// Retry after cancellation succeeds and publishes a new generation.
+	[viewer setValue:nil forKey:@"lastRefreshError"];
+	[viewer refreshReportAction:nil];
+	BOOL retrySettled = WaitFor(^BOOL{
+		MADDataResult *result = [document resultForQuery:document.selectedQuery];
+		return !ViewerRefreshInFlight(viewer) && viewer.lastRefreshError == nil &&
+			result != nil && ![result.identifier isEqualToString:firstGeneration] &&
+			result.numberOfRows == expectedRows;
+	}, 30.0);
+	MADDataResult *retryResult = [document resultForQuery:document.selectedQuery];
+	BOOL retryOK = retrySettled && retryResult != nil &&
+		![retryResult.identifier isEqualToString:firstGeneration] &&
+		retryResult.numberOfRows == expectedRows;
+	CheckVerify(@"live viewer retry after cancellation succeeded", retryOK,
+				viewer.lastRefreshError.localizedDescription ?: @"retry did not publish a new generation");
+	CheckPass(@"live viewer retry generation changed: %@ -> %@", firstGeneration, retryResult.identifier);
+	WriteSnapshots(wc.window, screenshots, @"live-slow-retry");
+	ok = ok && retryOK;
+
+	// Native CSV export after the successful retry remains readable.
+	NSString *afterCSV = [exports stringByAppendingPathComponent:@"live-slow-retry.csv"];
+	NSError *afterError = nil;
+	BOOL afterOK = [document exportToURL:[NSURL fileURLWithPath:afterCSV]
+								   format:@"csv"
+									error:&afterError];
+	CheckVerify(@"live viewer export after retry succeeded",
+				afterOK && CSVDataRowCount(afterCSV) == expectedRows,
+				afterError.localizedDescription ?: @"export failed");
+	ok = ok && afterOK;
+	return ok;
+}
+
+static BOOL RunLiveFlagshipCheck(NSDictionary *plan, NSString *screenshots, NSString *exports) {
+	NSString *path = [plan[@"flagshipDocument"] isKindOfClass:[NSString class]]
+		? plan[@"flagshipDocument"] : nil;
+	NSDictionary *credentials = [plan[@"flagshipCredentials"] isKindOfClass:[NSDictionary class]]
+		? plan[@"flagshipCredentials"] : nil;
+	NSNumber *expectedRowsNumber = [plan[@"flagshipExpectedRows"] isKindOfClass:[NSNumber class]]
+		? plan[@"flagshipExpectedRows"] : nil;
+	if (path.length == 0 || credentials == nil || expectedRowsNumber == nil) {
+		CheckFail(@"live flagship plan is incomplete");
+		return NO;
+	}
+	NSUInteger expectedRows = expectedRowsNumber.unsignedIntegerValue;
+	BOOL ok = YES;
+	MADMacDocument *document = OpenDocument([NSURL fileURLWithPath:path], @"live flagship");
+	if (document == nil) return NO;
+	NSUInteger applied = ApplySourceSessionCredentials(document, credentials);
+	NSUInteger required = [document sourceQueriesRequiringCredentials].count;
+	NSUInteger missing = [document sourceQueriesMissingCredentials].count;
+	CheckVerify(@"live flagship has per-source session credentials",
+				applied == required && required >= 4 && missing == 0,
+				[NSString stringWithFormat:@"applied %lu required %lu missing %lu",
+				 (unsigned long)applied, (unsigned long)required, (unsigned long)missing]);
+	if (applied != required || missing != 0) return NO;
+	MADMacWindowController *wc = document.windowControllers.firstObject;
+	[wc switchToWorkspaceTab:MADMacWorkspaceTabViewer];
+	MADMacViewerViewController *viewer = wc.viewerViewController;
+	[viewer setValue:nil forKey:@"lastRefreshError"];
+	[viewer refreshReportAction:nil];
+	BOOL settled = WaitFor(^BOOL{
+		MADDataResult *result = [document resultForQuery:document.selectedQuery];
+		return !ViewerRefreshInFlight(viewer) &&
+			((document.headlessDocument.didRefresh && result != nil) || viewer.lastRefreshError != nil);
+	}, 60.0);
+	MADDataResult *result = [document resultForQuery:document.selectedQuery];
+	BOOL refreshed = settled && viewer.lastRefreshError == nil && result != nil &&
+		result.numberOfRows == expectedRows;
+	CheckVerify([NSString stringWithFormat:@"live flagship viewer refreshed: %lu rows",
+				 (unsigned long)result.numberOfRows], refreshed,
+				viewer.lastRefreshError.localizedDescription ?: @"refresh did not settle");
+	[[NSRunLoop currentRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.4]];
+	NSUInteger pages = viewer.pdfView.document.pageCount;
+	BOOL rendered = pages >= 1 && ![viewer isShowingRowGrid];
+	CheckVerify(@"live flagship viewer rendered pages", rendered,
+				[NSString stringWithFormat:@"pages %lu grid %d", (unsigned long)pages,
+				 [viewer isShowingRowGrid]]);
+	NSUInteger nodeResults = document.headlessDocument.nodeResults.count;
+	CheckVerify(@"live flagship retained node results", nodeResults == 6,
+				[NSString stringWithFormat:@"node results %lu", (unsigned long)nodeResults]);
+	WriteSnapshots(wc.window, screenshots, @"live-flagship-viewer-root");
+	ok = refreshed && rendered && nodeResults == 6;
+	return ok;
+}
+
+static BOOL RunLiveChecks(NSString *planPath, NSString *screenshots, NSString *exports) {
+	NSData *data = [NSData dataWithContentsOfFile:planPath options:0 error:NULL];
+	NSDictionary *plan = data != nil
+		? [NSJSONSerialization JSONObjectWithData:data options:0 error:NULL] : nil;
+	if (![plan isKindOfClass:[NSDictionary class]]) {
+		CheckFail(@"live plan is missing or invalid");
+		return NO;
+	}
+	BOOL slowOK = RunLiveSlowChecks(plan, screenshots, exports);
+	BOOL flagshipOK = RunLiveFlagshipCheck(plan, screenshots, exports);
+	return slowOK && flagshipOK;
+}
+
 int main(int argc, const char *argv[]) {
 	@autoreleasepool {
 		if (argc < 4) {
-			fprintf(stderr, "usage: MADPayrollAppCheck <samples-dir> <screenshots-dir> <exports-dir>\n");
+			fprintf(stderr, "usage: MADPayrollAppCheck <samples-dir> <screenshots-dir> <exports-dir> [live-plan.json | --live-only live-plan.json]\n");
 			return 2;
+		}
+		NSString *livePlanPath = nil;
+		BOOL liveOnly = argc >= 6 && strcmp(argv[4], "--live-only") == 0;
+		if (liveOnly) {
+			livePlanPath = [NSString stringWithUTF8String:argv[5]];
+		} else if (argc >= 5 && argv[4][0] != '-') {
+			livePlanPath = [NSString stringWithUTF8String:argv[4]];
 		}
 		[NSApplication sharedApplication];
 		[NSApp setActivationPolicy:NSApplicationActivationPolicyProhibited];
@@ -391,24 +630,29 @@ int main(int argc, const char *argv[]) {
 		[fm createDirectoryAtPath:screenshots withIntermediateDirectories:YES attributes:nil error:NULL];
 		[fm createDirectoryAtPath:exports withIntermediateDirectories:YES attributes:nil error:NULL];
 
-		struct { const char *file; const char *label; const char *shortName; NSUInteger rows; NSUInteger minQueries; const char *child; } families[] = {
-			{ "Payroll Allocation by Region.mad", "Payroll Allocation by Region", "flagship", 1000, 7, "Regional staff directory" },
-			{ "Payroll Control Statement.mad", "Payroll Control Statement", "control", 1000, 8, "Payroll detail branch" },
-			{ "Payroll Exceptions.mad", "Payroll Exceptions", "exceptions", 1000, 7, "Employee payroll" },
-			{ "Regional Budget Review.mad", "Regional Budget Review", "budget", 1000, 10, "Period-labelled allocation" },
-		};
 		BOOL allOK = YES;
-		for (size_t i = 0; i < sizeof(families) / sizeof(families[0]); i++) {
-			NSURL *url = [samples URLByAppendingPathComponent:[NSString stringWithUTF8String:families[i].file]];
-			BOOL ok = CheckFamily(url,
-								  [NSString stringWithUTF8String:families[i].label],
-								  [NSString stringWithUTF8String:families[i].shortName],
-								  families[i].rows, families[i].minQueries,
-								  [NSString stringWithUTF8String:families[i].child],
-								  screenshots, exports);
-			allOK = allOK && ok;
+		if (!liveOnly) {
+			struct { const char *file; const char *label; const char *shortName; NSUInteger rows; NSUInteger minQueries; const char *child; } families[] = {
+				{ "Payroll Allocation by Region.mad", "Payroll Allocation by Region", "flagship", 1000, 7, "Regional staff directory" },
+				{ "Payroll Control Statement.mad", "Payroll Control Statement", "control", 1000, 8, "Payroll detail branch" },
+				{ "Payroll Exceptions.mad", "Payroll Exceptions", "exceptions", 1000, 7, "Employee payroll" },
+				{ "Regional Budget Review.mad", "Regional Budget Review", "budget", 1000, 10, "Period-labelled allocation" },
+			};
+			for (size_t i = 0; i < sizeof(families) / sizeof(families[0]); i++) {
+				NSURL *url = [samples URLByAppendingPathComponent:[NSString stringWithUTF8String:families[i].file]];
+				BOOL ok = CheckFamily(url,
+									  [NSString stringWithUTF8String:families[i].label],
+									  [NSString stringWithUTF8String:families[i].shortName],
+									  families[i].rows, families[i].minQueries,
+									  [NSString stringWithUTF8String:families[i].child],
+									  screenshots, exports);
+				allOK = allOK && ok;
+			}
+			allOK = CheckSaveCopyAndReopen(samples, screenshots, exports) && allOK;
 		}
-		allOK = CheckSaveCopyAndReopen(samples, screenshots, exports) && allOK;
+		if (livePlanPath != nil) {
+			allOK = RunLiveChecks(livePlanPath, screenshots, exports) && allOK;
+		}
 		NSDictionary *summary = @{ @"ok": @(allOK && sFailures == 0), @"failures": @(sFailures),
 								   @"checks": sChecks,
 								   @"date": [[NSISO8601DateFormatter new] stringFromDate:[NSDate date]] };
