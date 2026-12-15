@@ -1,0 +1,636 @@
+#!/bin/bash
+# Copyright © 2012-2026 Michael Thomason. SPDX-License-Identifier: MIT
+#
+#  run-madql-select-tests.sh -- Stage 3A MADQL candidate-2 checks.
+#
+#  Runs the built `mad` process against two independent synthetic SQLite
+#  sources: parser/spans, scoped nested SELECTs, source-local child joins,
+#  local LEFT OUTER JOIN composition, ordered typed results, exact decimal
+#  values, NULL propagation, fan-out, canonical text, plans, refusals and the
+#  offline authoring boundary.  No server or personal credential is used.
+#
+#  Usage:
+#    CLI/Tests/run-madql-select-tests.sh [path-to-mad]
+#    MAD_BIN=/path/to/mad CLI/Tests/run-madql-select-tests.sh
+
+set -u
+
+readonly SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+readonly REPO_ROOT="$(cd "${SCRIPT_DIR}/../.." && pwd)"
+readonly MAD="${1:-${MAD_BIN:-${REPO_ROOT}/Mac/build/mad-cli/mad}}"
+export MAD_CLI_MESSAGES="${MAD_CLI_MESSAGES:-${REPO_ROOT}/CLI/Resources/Messages.json}"
+
+if [[ ! -x "${MAD}" ]]; then
+	echo "ERROR: ${MAD} is not executable. Build it with ./Mac/build.sh --cli." >&2
+	exit 2
+fi
+
+WORK="$(mktemp -d "${TMPDIR:-/tmp}/mad-madql-select.XXXXXX")"
+if command -v cygpath >/dev/null 2>&1; then
+	WORK="$(cygpath -m "${WORK}")"
+fi
+cleanup() { rm -rf "${WORK}"; }
+trap cleanup EXIT
+
+PASS=0
+FAIL=0
+pass() { PASS=$((PASS + 1)); printf 'ok   %s\n' "$1"; }
+fail() { FAIL=$((FAIL + 1)); printf 'FAIL %s: %s\n' "$1" "$2"; }
+
+run_cmd() { # name expected-status args...
+	local name="$1" expected="$2"
+	shift 2
+	"${MAD}" "$@" >"${WORK}/${name}.out" 2>"${WORK}/${name}.err"
+	local status=$?
+	if [[ ${status} -eq ${expected} ]]; then
+		pass "${name}"
+		return 0
+	fi
+	fail "${name}" "exit ${status}, expected ${expected}: $(head -4 "${WORK}/${name}.err" | tr '\n' ' ')"
+	return 1
+}
+
+# ----------------------------------------------------------- synthetic data ---
+python3 -I - "${WORK}" <<'PY'
+import json, os, sqlite3, sys
+work = sys.argv[1]
+
+def make(name, sql):
+    path = os.path.join(work, name)
+    db = sqlite3.connect(path)
+    db.executescript(sql)
+    db.commit()
+    assert db.execute("pragma integrity_check").fetchone() == ("ok",)
+    db.close()
+
+make("alpha.sqlite3", """
+CREATE TABLE Orders(OrderId INTEGER PRIMARY KEY, OrderCode TEXT, OrderDay TEXT, AccountId INTEGER);
+CREATE TABLE Lines(OrderId INTEGER, Item TEXT, Qty INTEGER, LineTotal NUMERIC(12,2));
+CREATE TABLE "Order.Table"("total.amount" NUMERIC(10,2), "select" TEXT);
+CREATE TABLE EmptyLines(OrderId INTEGER, Item TEXT, Qty INTEGER, LineTotal NUMERIC(12,2));
+CREATE TABLE Collated(Id INTEGER, Code TEXT COLLATE NOCASE, N INTEGER);
+INSERT INTO Orders VALUES
+ (1,'K-1','2026-02-01',100),
+ (2,'K-2','2026-02-02',100),
+ (3,'K-3','2026-02-03',200),
+ (4,'K-4','2026-02-04',300),
+ (5,'K-5','2026-02-05',400);
+INSERT INTO Lines VALUES
+ (1,'Bolt',1,50.00),
+ (1,'Nut',2,120.00),
+ (1,'Washer',1,30.00),
+ (2,'Gasket',1,25.00),
+ (3,'Tape',1,15.00),
+ (4,'Clip',1,5.00),
+ (5,'Pin',1,7.00);
+INSERT INTO "Order.Table" VALUES (12.34,'quoted');
+INSERT INTO Collated VALUES (1,'ABC',5),(2,'abc',0),(3,'Abc',2);
+""")
+
+make("beta.sqlite3", """
+CREATE TABLE Accounts(AccountId INTEGER PRIMARY KEY, Email TEXT);
+CREATE TABLE Notes(AccountId INTEGER, Body TEXT);
+CREATE TABLE EmptyNotes(AccountId INTEGER, Body TEXT);
+INSERT INTO Accounts VALUES
+ (100,'north@example.invalid'),
+ (200,'south@example.invalid'),
+ (300,'west@example.invalid'),
+ (500,'orphan@example.invalid');
+INSERT INTO Notes VALUES
+ (100,'note-a'),
+ (100,'note-b'),
+ (100,'note-c'),
+ (300,NULL);
+""")
+
+json.dump({"alpha": {"driver": "sqlite3", "file": "alpha.sqlite3"},
+           "beta": {"driver": "sqlite3", "file": "beta.sqlite3"}},
+          open(os.path.join(work, "sources.json"), "w"))
+PY
+
+cat >"${WORK}/nested.madql" <<'EOF'
+SELECT
+    x.OrderCode,
+    x.OrderDay,
+    x.Item,
+    x.Qty,
+    x.LineTotal,
+    y.Email,
+    y.Body
+FROM
+(
+    SELECT
+        o.OrderCode,
+        o.OrderDay,
+        o.AccountId,
+        l.Item,
+        l.Qty,
+        l.LineTotal
+    FROM alpha.Orders AS o
+    INNER JOIN alpha.Lines AS l
+        ON o.OrderId = l.OrderId
+) AS x
+LEFT OUTER JOIN
+(
+    SELECT
+        a.AccountId,
+        a.Email,
+        n.Body
+    FROM beta.Accounts AS a
+    LEFT OUTER JOIN beta.Notes AS n
+        ON a.AccountId = n.AccountId
+) AS y
+    ON x.AccountId = y.AccountId
+ORDER BY
+    x.OrderCode ASC;
+EOF
+
+# The same statement with implicit aliases, JOIN, LEFT JOIN and omitted ASC.
+cat >"${WORK}/nested-short.madql" <<'EOF'
+SELECT x.OrderCode, x.OrderDay, x.Item, x.Qty, x.LineTotal, y.Email, y.Body
+FROM (
+    SELECT o.OrderCode, o.OrderDay, o.AccountId, l.Item, l.Qty, l.LineTotal
+    FROM alpha.Orders o JOIN alpha.Lines l ON o.OrderId = l.OrderId
+) x
+LEFT JOIN (
+    SELECT a.AccountId, a.Email, n.Body
+    FROM beta.Accounts a LEFT JOIN beta.Notes n ON a.AccountId = n.AccountId
+) y ON x.AccountId = y.AccountId
+ORDER BY x.OrderCode;
+EOF
+
+TRACE="${WORK}/trace.tsv"
+export MAD_CLI_TEST_TRACE="${TRACE}"
+
+# ---------------------------------------------------------- parser/planner ---
+run_cmd check-nested 0 check "${WORK}/nested.madql" --bindings "${WORK}/sources.json" --json
+run_cmd check-alias 0 madql check "${WORK}/nested-short.madql" --bindings "${WORK}/sources.json" --json
+run_cmd plan-nested 0 plan "${WORK}/nested.madql" --bindings "${WORK}/sources.json" --json
+run_cmd plan-alias 0 madql plan "${WORK}/nested-short.madql" --bindings "${WORK}/sources.json" --json
+
+python3 -I - "${WORK}" <<'PYPLAN'
+import json, os, sys
+work = sys.argv[1]
+check = json.load(open(os.path.join(work, "check-nested.out")))
+assert check["ok"] is True, check
+assert "diagnostics" in check and check["diagnostics"] == []
+canonical = check["canonical"]
+for needle in (" AS ", "INNER JOIN", "LEFT OUTER JOIN", "ORDER BY", " ASC;", "    x.OrderCode"):
+    assert needle in canonical, (needle, canonical)
+assert not canonical.rstrip().endswith(";;")
+plan = json.load(open(os.path.join(work, "plan-nested.out")))
+assert plan["ok"] is True, plan
+kinds = {stage.get("nodeName"): stage for stage in plan["stages"]}
+assert any(stage["kind"] == "source-read" for stage in plan["stages"]), plan
+assert any(stage["kind"] in ("local-join", "local-evaluate") for stage in plan["stages"]), plan
+assert any(stage["kind"] == "return" for stage in plan["stages"]), plan
+sources = {stage.get("source") for stage in plan["stages"] if stage.get("source")}
+assert sources == {"alpha", "beta"}, sources
+assert any("physical-field" in p for p in plan["checksPending"]), plan["checksPending"]
+assert plan["warnings"], plan["warnings"]
+joined = " ".join(plan["warnings"]).lower()
+assert "fanout" in joined or "multiply" in joined or "uniqueness" in joined, plan["warnings"]
+# Both source-local children and the local parent appear with dependencies.
+assert any(stage.get("dependencies") for stage in plan["stages"]), plan["stages"]
+# Offline plan/check must not open a source.
+assert not os.path.exists(os.path.join(work, "trace.tsv")) or os.path.getsize(os.path.join(work, "trace.tsv")) == 0, open(os.path.join(work, "trace.tsv")).read()
+# Canonical round-trip: reprint is byte-stable.
+open(os.path.join(work, "canonical.madql"), "w").write(canonical)
+PYPLAN
+
+run_cmd check-canonical 0 check "${WORK}/canonical.madql" --bindings "${WORK}/sources.json" --json
+python3 -I - "${WORK}" <<'PYROUND'
+import json, os, sys
+work = sys.argv[1]
+first = json.load(open(os.path.join(work, "check-nested.out")))["canonical"]
+second = json.load(open(os.path.join(work, "check-canonical.out")))["canonical"]
+assert first == second, (first, second)
+PYROUND
+
+# --------------------------------------------------------------- execution ---
+run_cmd run-nested 0 run "${WORK}/nested.madql" --bindings "${WORK}/sources.json" --json
+run_cmd run-alias 0 madql run "${WORK}/nested-short.madql" --bindings "${WORK}/sources.json" --json
+
+python3 -I - "${WORK}" <<'PYROWS'
+import collections, decimal, json, os, sys
+work = sys.argv[1]
+result = json.load(open(os.path.join(work, "run-nested.out")))
+short = json.load(open(os.path.join(work, "run-alias.out")))
+assert result["ok"] is True, result
+assert short["ok"] is True, short
+keys = [c["key"] for c in result["columns"]]
+assert keys == ["OrderCode", "OrderDay", "Item", "Qty", "LineTotal", "Email", "Body"], keys
+assert keys == [c["key"] for c in short["columns"]]
+assert result["rowCount"] == 15, result["rowCount"]
+assert short["rowCount"] == 15
+assert result["columns"] == short["columns"], (result["columns"], short["columns"])
+assert result["rows"] == short["rows"], "short and explicit forms differ"
+rows = result["rows"]
+codes = [row[0] for row in rows]
+assert codes == sorted(codes), codes
+counts = collections.Counter(codes)
+assert counts == collections.Counter({"K-1": 9, "K-2": 3, "K-3": 1, "K-4": 1, "K-5": 1}), counts
+by_code = collections.defaultdict(list)
+for row in rows: by_code[row[0]].append(row)
+for row in by_code["K-1"]:
+    assert row[1] == "2026-02-01" and row[5] == "north@example.invalid"
+    assert isinstance(row[3], int) and row[4] in ("50.00", "120.00", "30.00"), row
+    assert row[6] in ("note-a", "note-b", "note-c"), row
+assert sum(decimal.Decimal(r[4]) for r in by_code["K-1"]) == decimal.Decimal("600.00")
+assert sorted({(r[2], r[4]) for r in by_code["K-1"]}) == [("Bolt", "50.00"), ("Nut", "120.00"), ("Washer", "30.00")]
+assert by_code["K-2"][0][5] == "north@example.invalid" and by_code["K-2"][0][6] in ("note-a", "note-b", "note-c")
+assert by_code["K-3"][0][5] == "south@example.invalid" and by_code["K-3"][0][6] is None
+assert by_code["K-4"][0][5] == "west@example.invalid" and by_code["K-4"][0][6] is None
+assert by_code["K-5"][0][5] is None and by_code["K-5"][0][6] is None
+# LineTotal is an exact decimal string at declared scale (Number column).
+amount = [c for c in result["columns"] if c["key"] == "LineTotal"][0]
+assert amount["type"] == "Number" and amount["encoding"] == "decimal-string", amount
+# No hidden AccountId in the public projection.
+assert "AccountId" not in keys
+PYROWS
+
+# Child queries materialize independently and honor their own order.
+cat >"${WORK}/child-alpha.madql" <<'EOF'
+SELECT
+    o.OrderCode,
+    o.OrderDay,
+    o.AccountId,
+    l.Item,
+    l.Qty,
+    l.LineTotal
+FROM alpha.Orders AS o
+INNER JOIN alpha.Lines AS l
+    ON o.OrderId = l.OrderId
+ORDER BY o.OrderCode ASC;
+EOF
+cat >"${WORK}/child-beta.madql" <<'EOF'
+SELECT
+    a.AccountId,
+    a.Email,
+    n.Body
+FROM beta.Accounts AS a
+LEFT OUTER JOIN beta.Notes AS n
+    ON a.AccountId = n.AccountId
+ORDER BY a.AccountId ASC;
+EOF
+cat >"${WORK}/child-empty.madql" <<'EOF'
+SELECT
+    a.AccountId,
+    a.Email,
+    e.Body
+FROM beta.Accounts AS a
+LEFT OUTER JOIN beta.EmptyNotes AS e
+    ON a.AccountId = e.AccountId
+ORDER BY a.AccountId ASC;
+EOF
+run_cmd run-child-alpha 0 run "${WORK}/child-alpha.madql" --bindings "${WORK}/sources.json" --json
+run_cmd run-child-beta 0 run "${WORK}/child-beta.madql" --bindings "${WORK}/sources.json" --json
+run_cmd run-child-empty 0 run "${WORK}/child-empty.madql" --bindings "${WORK}/sources.json" --json
+python3 -I - "${WORK}" <<'PYCHILD'
+import decimal, json, os, sys
+work = sys.argv[1]
+alpha = json.load(open(os.path.join(work, "run-child-alpha.out")))
+beta = json.load(open(os.path.join(work, "run-child-beta.out")))
+empty = json.load(open(os.path.join(work, "run-child-empty.out")))
+assert alpha["rowCount"] == 7, alpha["rowCount"]
+assert [c["key"] for c in alpha["columns"]] == ["OrderCode", "OrderDay", "AccountId", "Item", "Qty", "LineTotal"]
+assert sum(decimal.Decimal(r[5]) for r in alpha["rows"] if r[0] == "K-1") == decimal.Decimal("200.00")
+assert beta["rowCount"] == 6, beta["rowCount"]
+assert [c["key"] for c in beta["columns"]] == ["AccountId", "Email", "Body"]
+by_id = {}
+for row in beta["rows"]: by_id.setdefault(row[0], []).append(row)
+assert sorted(by_id) == [100, 200, 300, 500]
+assert len(by_id[100]) == 3 and len(by_id[200]) == 1 and len(by_id[300]) == 1 and len(by_id[500]) == 1
+assert by_id[200][0][1] == "south@example.invalid" and by_id[200][0][2] is None
+assert by_id[300][0][1] == "west@example.invalid" and by_id[300][0][2] is None
+assert by_id[500][0][1] == "orphan@example.invalid" and by_id[500][0][2] is None
+assert empty["rowCount"] == 4, empty["rowCount"]
+assert all(row[2] is None for row in empty["rows"]), empty["rows"]
+PYCHILD
+
+# A third nested level and a renamed alias pair.
+cat >"${WORK}/level3.madql" <<'EOF'
+SELECT
+    z.OrderCode,
+    z.Email,
+    z.Body
+FROM
+(
+    SELECT v.OrderCode, v.Email, v.Body
+    FROM
+    (
+        SELECT s.OrderCode, w.Email, w.Body
+        FROM
+        (
+            SELECT o.OrderCode, o.AccountId
+            FROM alpha.Orders AS o
+        ) AS s
+        LEFT OUTER JOIN
+        (
+            SELECT a.AccountId, a.Email, n.Body
+            FROM beta.Accounts AS a
+            LEFT OUTER JOIN beta.Notes AS n
+                ON a.AccountId = n.AccountId
+        ) AS w
+            ON s.AccountId = w.AccountId
+    ) AS v
+    WHERE v.Email IS NOT NULL
+) AS z
+ORDER BY z.OrderCode ASC;
+EOF
+run_cmd run-level3 0 run "${WORK}/level3.madql" --bindings "${WORK}/sources.json" --json
+python3 -I - "${WORK}" <<'PYL3'
+import json, os, sys
+work = sys.argv[1]
+data = json.load(open(os.path.join(work, "run-level3.out")))
+assert data["rowCount"] == 8, data["rowCount"]
+assert [c["key"] for c in data["columns"]] == ["OrderCode", "Email", "Body"]
+assert [r[0] for r in data["rows"]] == ["K-1"] * 3 + ["K-2"] * 3 + ["K-3"] * 1 + ["K-4"] * 1, [r[0] for r in data["rows"]]
+assert data["rows"][0][2] == "note-a", data["rows"][0]
+assert data["rows"][6][2] is None, data["rows"][6]
+PYL3
+
+# A plain single-source SELECT with typed WHERE, DESC and NULL placement.
+cat >"${WORK}/plain.madql" <<'EOF'
+SELECT o.OrderCode, o.AccountId
+FROM alpha.Orders AS o
+WHERE o.AccountId >= 200
+ORDER BY o.AccountId DESC, o.OrderCode ASC;
+EOF
+run_cmd run-plain 0 run "${WORK}/plain.madql" --bindings "${WORK}/sources.json" --json
+python3 -I - "${WORK}" <<'PYPLAIN'
+import json, os, sys
+work = sys.argv[1]
+data = json.load(open(os.path.join(work, "run-plain.out")))
+assert data["rowCount"] == 3, data
+assert data["rows"] == [["K-5", 400], ["K-4", 300], ["K-3", 200]], data["rows"]
+PYPLAIN
+
+# Quoted dotted table/field names and a quoted keyword name.
+cat >"${WORK}/quoted.madql" <<'EOF'
+SELECT q."total.amount" AS amount, q."select" AS label
+FROM alpha."Order.Table" AS q;
+EOF
+run_cmd run-quoted 0 run "${WORK}/quoted.madql" --bindings "${WORK}/sources.json" --json
+python3 -I - "${WORK}" <<'PYQUOTED'
+import json, os, sys
+work = sys.argv[1]
+data = json.load(open(os.path.join(work, "run-quoted.out")))
+assert data["rowCount"] == 1, data
+assert data["rows"][0][0] == "12.34" and data["rows"][0][1] == "quoted", data["rows"]
+PYQUOTED
+
+# Fully qualified source.table.column for an unaliased input.
+cat >"${WORK}/qualified.madql" <<'EOF'
+SELECT alpha.Orders.OrderCode, alpha.Orders.OrderDay
+FROM alpha.Orders
+ORDER BY alpha.Orders.OrderCode ASC;
+EOF
+run_cmd run-qualified 0 run "${WORK}/qualified.madql" --bindings "${WORK}/sources.json" --json
+python3 -I - "${WORK}" <<'PYQUAL'
+import json, os, sys
+work = sys.argv[1]
+data = json.load(open(os.path.join(work, "run-qualified.out")))
+assert data["rowCount"] == 5, data["rowCount"]
+assert data["rows"][0] == ["K-1", "2026-02-01"], data["rows"][0]
+PYQUAL
+
+# ------------------------------------------------------- source-read evidence ---
+rm -f "${TRACE}"
+run_cmd run-nested-trace 0 run "${WORK}/nested.madql" --bindings "${WORK}/sources.json" --json
+python3 -I - "${TRACE}" <<'PYTRACE'
+import collections, sys
+events = [line.rstrip("\n").split("\t") for line in open(sys.argv[1]) if line.strip()]
+opens = collections.Counter(e[1] for e in events if e[0] == "source-open")
+assert opens == collections.Counter({"alpha": 1, "beta": 1}), opens
+PYTRACE
+
+# ------------------------------------------------ stretch: flat join, WITH ---
+cat >"${WORK}/flat.madql" <<'EOF'
+SELECT o.OrderCode, l.Item, a.Email
+FROM alpha.Orders AS o
+INNER JOIN alpha.Lines AS l
+    ON o.OrderId = l.OrderId
+INNER JOIN beta.Accounts AS a
+    ON o.AccountId = a.AccountId
+ORDER BY o.OrderCode ASC, l.Item ASC;
+EOF
+run_cmd run-flat 0 run "${WORK}/flat.madql" --bindings "${WORK}/sources.json" --json
+cat >"${WORK}/with-totals.madql" <<'EOF'
+WITH LineTotals AS
+(
+    SELECT
+        l.OrderId,
+        SUM(l.LineTotal) AS Total
+    FROM alpha.Lines AS l
+    GROUP BY l.OrderId
+)
+SELECT
+    o.OrderCode,
+    t.Total
+FROM alpha.Orders AS o
+INNER JOIN LineTotals AS t
+    ON o.OrderId = t.OrderId
+ORDER BY o.OrderCode ASC;
+EOF
+run_cmd run-with-totals 0 run "${WORK}/with-totals.madql" --bindings "${WORK}/sources.json" --json
+cat >"${WORK}/report-group.madql" <<'EOF'
+SELECT o.AccountId, o.OrderCode
+FROM alpha.Orders AS o
+REPORT GROUP BY AccountId ASC
+ORDER BY o.OrderCode ASC;
+EOF
+run_cmd run-report-group 0 run "${WORK}/report-group.madql" --bindings "${WORK}/sources.json" --json
+run_cmd check-report-group 0 check "${WORK}/report-group.madql" --bindings "${WORK}/sources.json" --json
+python3 -I - "${WORK}" <<'PYSTRETCH'
+import json, os, sys
+work = sys.argv[1]
+flat = json.load(open(os.path.join(work, "run-flat.out")))
+assert flat["rowCount"] == 6, flat
+assert flat["rows"] == [
+    ["K-1", "Bolt", "north@example.invalid"],
+    ["K-1", "Nut", "north@example.invalid"],
+    ["K-1", "Washer", "north@example.invalid"],
+    ["K-2", "Gasket", "north@example.invalid"],
+    ["K-3", "Tape", "south@example.invalid"],
+    ["K-4", "Clip", "west@example.invalid"],
+], flat["rows"]
+with_totals = json.load(open(os.path.join(work, "run-with-totals.out")))
+assert [c["key"] for c in with_totals["columns"]] == ["OrderCode", "Total"], with_totals["columns"]
+assert with_totals["rows"] == [
+    ["K-1", "200.00"], ["K-2", "25.00"], ["K-3", "15.00"],
+    ["K-4", "5.00"], ["K-5", "7.00"],
+], with_totals["rows"]
+report = json.load(open(os.path.join(work, "run-report-group.out")))
+assert report["rowCount"] == 5, report
+assert [r[1] for r in report["rows"]] == ["K-1", "K-2", "K-3", "K-4", "K-5"], report["rows"]
+check_report = json.load(open(os.path.join(work, "check-report-group.out")))
+assert "REPORT GROUP BY AccountId ASC" in check_report["canonical"], check_report["canonical"]
+PYSTRETCH
+
+# ---------------------------------------------------------- negative cases ---
+negative() { # name expected-code program-text [options...]
+	local name="$1" code="$2" text="$3"
+	shift 3
+	printf '%s\n' "${text}" >"${WORK}/${name}.madql"
+	if run_cmd "${name}" 6 run "${WORK}/${name}.madql" --bindings "${WORK}/sources.json" --json "$@"; then
+		if grep -qF "\"code\":\"${code}\"" "${WORK}/${name}.out" 2>/dev/null || \
+		   grep -qF "${code}" "${WORK}/${name}.err" 2>/dev/null; then
+			pass "${name}-code"
+		else
+			fail "${name}-code" "expected ${code}: $(cat "${WORK}/${name}.err" "${WORK}/${name}.out" | head -4)"
+		fi
+	fi
+}
+
+negative old-header E_VERSION 'MADQL 1; SELECT o.OrderCode FROM alpha.Orders AS o;'
+negative old-header-2 E_VERSION 'MADQL 2; SELECT o.OrderCode FROM alpha.Orders AS o;'
+negative multiple-statements E_SYNTAX 'SELECT o.OrderCode FROM alpha.Orders AS o; SELECT o.OrderDay FROM alpha.Orders AS o;'
+negative malformed-select E_SYNTAX 'SELECT FROM alpha.Orders AS o;'
+negative unclosed-comment E_SYNTAX 'SELECT o.OrderCode FROM alpha.Orders AS o /* open'
+negative derived-without-alias E_SYNTAX 'SELECT x.OrderCode FROM (SELECT o.OrderCode FROM alpha.Orders AS o);'
+negative comma-join E_SYNTAX 'SELECT o.OrderCode FROM alpha.Orders AS o, alpha.Lines AS l;'
+negative chained-comparison E_SYNTAX 'SELECT o.OrderCode FROM alpha.Orders AS o WHERE o.AccountId = 1 = 2;'
+negative unknown-alias E_REFERENCE 'SELECT missing.OrderCode FROM alpha.Orders AS o;'
+negative duplicate-alias E_DUPLICATE 'SELECT a.OrderCode FROM alpha.Orders AS a INNER JOIN alpha.Lines AS a ON a.OrderId = a.OrderId;'
+negative duplicate-output E_DUPLICATE 'SELECT o.OrderCode AS X, o.OrderDay AS x FROM alpha.Orders AS o;'
+negative ambiguous-bare-field E_FIELD 'SELECT OrderId FROM alpha.Orders AS o INNER JOIN alpha.Lines AS l ON o.OrderId = l.OrderId;'
+negative hidden-join-key E_FIELD 'SELECT s.OrderCode, w.Email FROM (SELECT o.OrderCode FROM alpha.Orders AS o) AS s LEFT OUTER JOIN (SELECT a.Email FROM beta.Accounts AS a) AS w ON s.AccountId = w.AccountId;'
+negative illegal-outer-reference E_REFERENCE 'SELECT x.OrderCode FROM (SELECT o.OrderCode FROM alpha.Orders AS o WHERE x.AccountId = o.AccountId) AS x;'
+negative unknown-child-output E_FIELD 'SELECT s.Nope FROM (SELECT o.OrderCode FROM alpha.Orders AS o) AS s;'
+negative report-before-order E_SYNTAX 'SELECT o.OrderCode FROM alpha.Orders AS o ORDER BY o.OrderCode REPORT GROUP BY o.OrderCode;'
+negative unknown-parameter E_REFERENCE 'SELECT o.OrderCode FROM alpha.Orders AS o WHERE o.AccountId = :missing;'
+
+# SELECT * requires catalog metadata when checked offline, but runs live.
+printf 'SELECT * FROM alpha.Collated AS c;\n' >"${WORK}/star.madql"
+run_cmd star-without-catalog 6 check "${WORK}/star.madql" --bindings "${WORK}/sources.json" --json
+grep -qF '"code":"E_UNSUPPORTED"' "${WORK}/star-without-catalog.out" \
+	&& pass star-without-catalog-code || fail star-without-catalog-code "expected E_UNSUPPORTED"
+run_cmd star-live-run 0 run "${WORK}/star.madql" --bindings "${WORK}/sources.json" --json
+python3 -I - "${WORK}" <<'PYSTAR'
+import json, os, sys
+work = sys.argv[1]
+report = json.load(open(os.path.join(work, "star-live-run.out")))
+assert report["ok"] is True, report
+assert [c["key"] for c in report["columns"]] == ["Id", "Code", "N"], report["columns"]
+assert report["rowCount"] == 3, report["rowCount"]
+PYSTAR
+
+# Program on stdin is read once.
+printf 'SELECT c.Id FROM alpha.Collated AS c;\n' | "${MAD}" check - --bindings "${WORK}/sources.json" --json >"${WORK}/check-stdin.out" 2>"${WORK}/check-stdin.err"
+if [[ $? -eq 0 ]] && grep -qF '"ok":true' "${WORK}/check-stdin.out"; then
+	pass check-stdin
+else
+	fail check-stdin "$(head -4 "${WORK}/check-stdin.err" | tr '\n' ' ')"
+fi
+
+# Catalog-independent failures and unsupported parameters occur before source access.
+printf 'SELECT o.OrderCode AS X, o.OrderDay AS x FROM alpha.Orders AS o;\n' >"${WORK}/live-dup.madql"
+rm -f "${TRACE}"
+run_cmd check-live-duplicate-real 6 check "${WORK}/live-dup.madql" --bindings "${WORK}/sources.json" --live --json
+grep -qF '"code":"E_DUPLICATE"' "${WORK}/check-live-duplicate-real.out" \
+	&& pass check-live-duplicate-code || fail check-live-duplicate-code "expected E_DUPLICATE"
+if [[ -e "${TRACE}" ]] && [[ -s "${TRACE}" ]]; then fail check-live-duplicate-offline "trace recorded"; else pass check-live-duplicate-offline; fi
+
+printf 'PARAMETER p INTEGER;\nSELECT c.Id FROM alpha.Collated AS c WHERE c.Id = :p;\n' >"${WORK}/param.madql"
+rm -f "${TRACE}"
+run_cmd parameter-run-refused 6 run "${WORK}/param.madql" --bindings "${WORK}/sources.json" --json
+grep -qF '"reason":"parameter_unavailable"' "${WORK}/parameter-run-refused.out" \
+	&& pass parameter-run-reason || fail parameter-run-reason "expected parameter_unavailable"
+if [[ -e "${TRACE}" ]] && [[ -s "${TRACE}" ]]; then fail parameter-run-offline "trace recorded"; else pass parameter-run-offline; fi
+
+# Review regression checks: temporal validation and exact decimal precision.
+printf "SELECT DATE '2026-02-30' AS d FROM alpha.Collated AS c;\n" >"${WORK}/bad-date.madql"
+run_cmd bad-date 6 run "${WORK}/bad-date.madql" --bindings "${WORK}/sources.json" --json
+grep -qF '"code":"E_TYPE"' "${WORK}/bad-date.out" && pass bad-date-code || fail bad-date-code "expected E_TYPE"
+printf "SELECT c.Id FROM alpha.Collated AS c WHERE TIMESTAMPTZ '2026-01-01T00:00:00Z' = TIMESTAMPTZ '2026-01-01T01:00:00+01:00';\n" >"${WORK}/timestamptz-compare.madql"
+run_cmd timestamptz-compare 6 run "${WORK}/timestamptz-compare.madql" --bindings "${WORK}/sources.json" --json
+grep -qF '"code":"E_UNSUPPORTED"' "${WORK}/timestamptz-compare.out" \
+	&& grep -qF '"reason":"temporal_offset_comparison"' "${WORK}/timestamptz-compare.out" \
+	&& pass timestamptz-compare-code || fail timestamptz-compare-code "expected E_UNSUPPORTED temporal_offset_comparison"
+printf 'SELECT 99999999999999999999999999999999999999 + 1 AS x FROM alpha.Collated AS c;\n' >"${WORK}/decimal-overflow.madql"
+run_cmd decimal-overflow 6 run "${WORK}/decimal-overflow.madql" --bindings "${WORK}/sources.json" --json
+grep -qF '"code":"E_UNREPRESENTABLE"' "${WORK}/decimal-overflow.out" \
+	&& pass decimal-overflow-code || fail decimal-overflow-code "expected E_UNREPRESENTABLE"
+
+# Runtime type contexts, decimal DISTINCT, and bytewise collation.
+printf 'SELECT CASE WHEN c.Id = 1 THEN c.Code ELSE c.Id END AS v FROM alpha.Collated AS c;\n' >"${WORK}/case-mixed.madql"
+run_cmd case-mixed 6 run "${WORK}/case-mixed.madql" --bindings "${WORK}/sources.json" --json
+grep -qF '"code":"E_TYPE"' "${WORK}/case-mixed.out" && pass case-mixed-code || fail case-mixed-code "expected E_TYPE"
+printf 'SELECT COALESCE(c.Code, c.N) AS v FROM alpha.Collated AS c;\n' >"${WORK}/coalesce-mixed.madql"
+run_cmd coalesce-mixed 6 run "${WORK}/coalesce-mixed.madql" --bindings "${WORK}/sources.json" --json
+grep -qF '"code":"E_TYPE"' "${WORK}/coalesce-mixed.out" && pass coalesce-mixed-code || fail coalesce-mixed-code "expected E_TYPE"
+printf 'SELECT c.Id FROM alpha.Collated AS c WHERE c.N;\n' >"${WORK}/nonbool-where.madql"
+run_cmd nonbool-where 6 run "${WORK}/nonbool-where.madql" --bindings "${WORK}/sources.json" --json
+grep -qF '"code":"E_TYPE"' "${WORK}/nonbool-where.out" && pass nonbool-where-code || fail nonbool-where-code "expected E_TYPE"
+printf 'SELECT COUNT(DISTINCT CASE WHEN c.Id = 1 THEN 1.0 ELSE 1.00 END) AS n FROM alpha.Collated AS c;\n' >"${WORK}/count-distinct-decimal.madql"
+run_cmd count-distinct-decimal 0 run "${WORK}/count-distinct-decimal.madql" --bindings "${WORK}/sources.json" --json
+grep -qF '"rows":[[1]]' "${WORK}/count-distinct-decimal.out" \
+	&& pass count-distinct-decimal-value || fail count-distinct-decimal-value "expected 1"
+printf "SELECT c.Id FROM alpha.Collated AS c WHERE c.Code = 'abc' ORDER BY c.Id;\n" >"${WORK}/bytewise-equality.madql"
+run_cmd bytewise-equality 0 run "${WORK}/bytewise-equality.madql" --bindings "${WORK}/sources.json" --json
+grep -qF '"rows":[[2]]' "${WORK}/bytewise-equality.out" \
+	&& pass bytewise-equality-value || fail bytewise-equality-value "expected only Id 2"
+printf 'SELECT c.Code FROM alpha.Collated AS c ORDER BY c.Code ASC;\n' >"${WORK}/bytewise-order.madql"
+run_cmd bytewise-order 0 run "${WORK}/bytewise-order.madql" --bindings "${WORK}/sources.json" --json
+python3 -I - "${WORK}/bytewise-order.out" <<'PYORDER'
+import json, sys
+rows = json.load(open(sys.argv[1]))["rows"]
+assert rows == [["ABC"], ["Abc"], ["abc"]], rows
+PYORDER
+
+# A local join condition type failure keeps its diagnostic instead of E_INTERNAL.
+printf "SELECT x.OrderCode FROM (SELECT o.OrderCode, o.AccountId FROM alpha.Orders AS o) AS x INNER JOIN (SELECT a.Email FROM beta.Accounts AS a) AS y ON x.AccountId = 'bad';\n" >"${WORK}/local-join-type.madql"
+run_cmd local-join-type 6 run "${WORK}/local-join-type.madql" --bindings "${WORK}/sources.json" --json
+grep -qF '"code":"E_TYPE"' "${WORK}/local-join-type.out" && pass local-join-type-code || fail local-join-type-code "expected E_TYPE"
+if grep -qF 'E_INTERNAL' "${WORK}/local-join-type.out" "${WORK}/local-join-type.err"; then fail local-join-type-not-internal "E_INTERNAL reported"; else pass local-join-type-not-internal; fi
+
+# A failed legacy save check never reports saveable:true.
+cat >"${WORK}/legacy-bad.madql" <<'EOF'
+MADQL 1;
+SOURCE alpha;
+QUERY main ON alpha AS
+  SELECT o.MissingField FROM Orders AS o;
+ROOT main;
+EOF
+
+run_cmd legacy-saveable-false 6 check "${WORK}/legacy-bad.madql" --bindings "${WORK}/sources.json" --live --for-save --json
+grep -qF '"saveable":false' "${WORK}/legacy-saveable-false.out" \
+	&& pass legacy-saveable-false-value || fail legacy-saveable-false-value "expected saveable:false"
+
+# Physical schema validation is performed offline by --live metadata only.
+printf 'SELECT o.NoSuchField FROM alpha.Orders AS o;\n' >"${WORK}/live-bad.madql"
+run_cmd check-live-bad-field 6 check "${WORK}/live-bad.madql" --bindings "${WORK}/sources.json" --live --json
+if grep -qF '"code":"E_FIELD"' "${WORK}/check-live-bad-field.out" 2>/dev/null; then
+	pass check-live-bad-field-code
+else
+	fail check-live-bad-field-code "$(head -4 "${WORK}/check-live-bad-field.out" "${WORK}/check-live-bad-field.err" | tr '\n' ' ')"
+fi
+
+# ------------------------------------------------------- offline authoring ---
+rm -f "${TRACE}"
+run_cmd save-for-save-refusal 6 check "${WORK}/nested.madql" --bindings "${WORK}/sources.json" \
+	--live --for-save --json
+grep -qF '"code":"E_UNREPRESENTABLE"' "${WORK}/save-for-save-refusal.out" \
+	&& grep -qF '"reason":"document_capability"' "${WORK}/save-for-save-refusal.out" \
+	&& pass save-for-save-code || fail save-for-save-code "$(cat "${WORK}/save-for-save-refusal.out")"
+if [[ -e "${TRACE}" ]] && [[ -s "${TRACE}" ]]; then
+	fail save-for-save-offline "trace recorded: $(head -2 "${TRACE}" | tr '\n' ' ')"
+else
+	pass save-for-save-offline
+fi
+run_cmd save-refusal 6 madql save "${WORK}/nested.madql" --bindings "${WORK}/sources.json" \
+	--live --out "${WORK}/Attempt.mad" --json
+if [[ -e "${WORK}/Attempt.mad" ]]; then
+	fail save-refusal-no-output "Attempt.mad exists"
+else
+	pass save-refusal-no-output
+fi
+if [[ -e "${TRACE}" ]] && [[ -s "${TRACE}" ]]; then
+	fail save-refusal-offline "trace recorded: $(head -2 "${TRACE}" | tr '\n' ' ')"
+else
+	pass save-refusal-offline
+fi
+
+printf '\n%d passed, %d failed\n' "${PASS}" "${FAIL}"
+if [[ ${FAIL} -ne 0 ]]; then exit 1; fi

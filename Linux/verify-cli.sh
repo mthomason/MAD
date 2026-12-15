@@ -438,6 +438,20 @@ else
 	fail "Stage 1 command surface (test script missing)"
 fi
 
+# --- Stage 3A MADQL candidate-2 select path --------------------------------
+
+if [[ -f /repo/CLI/Tests/run-madql-select-tests.sh ]]; then
+	if MAD_CLI_MESSAGES=/usr/local/share/mad/messages/Messages.json \
+		bash /repo/CLI/Tests/run-madql-select-tests.sh /usr/local/bin/mad > "${WORK}/madql-select.txt" 2>&1; then
+		pass "MADQL select path"
+	else
+		cat "${WORK}/madql-select.txt"
+		fail "MADQL select path"
+	fi
+else
+	fail "MADQL select path (test script missing)"
+fi
+
 # --- Stage 2 authoring surface ---------------------------------------------
 
 # create, MADQL save/emit/apply, layout, labels, sources migration, compose and
