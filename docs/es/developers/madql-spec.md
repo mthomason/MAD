@@ -7,6 +7,8 @@ lang: es-419
 
 # MADQL 1 (implementación experimental)
 
+**Nota de implementación de Stage 3A.** Los comandos independientes `mad run`, `mad check`, `mad plan` y los alias `madql` ahora aceptan la gramática candidate-2 definida en esta página, incluidas las relaciones SELECT anidadas, los alias con ámbito y la composición local entre fuentes vinculadas de forma independiente. El texto experimental `MADQL 1;` descrito en las secciones siguientes ya no es aceptado por esos comandos independientes; solo sigue aceptándose temporalmente por los comandos de edición de documentos existentes `madql save|emit|apply` y `check --for-save` mientras el almacenamiento portátil no tenga una representación relacional exacta. La vinculación de valores de parámetros en tiempo de ejecución se rechaza explícitamente en esta compilación.
+
 **Implementación experimental en el maestro actual.** Este documento describe la sintaxis de
 MADQL 1 implementada actualmente en dos perfiles: el **perfil independiente** (§0), ejecutado
 por `mad run`, `mad check`, `mad plan`, los alias `madql run|check|plan`,

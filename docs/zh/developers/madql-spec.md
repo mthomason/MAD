@@ -7,6 +7,8 @@ lang: zh-CN
 
 # MADQL 1（实验性实现）
 
+**Stage 3A 实现说明。** 独立的 `mad run`、`mad check`、`mad plan` 以及 `madql` 别名命令现在接受本页定义的候选 2 语法，包括嵌套 SELECT 关系、作用域别名以及跨独立绑定源的本地组合。下文描述的实验性 `MADQL 1;` 文本不再被这些独立命令接受；在可移植存储尚未具备精确实时关系表示之前，它仅暂时仍由现有文档编辑命令 `madql save|emit|apply` 和 `check --for-save` 接受。此构建会在执行前明确拒绝参数值绑定。
+
 **当前 master 上的实验性实现。** 本文件描述当前在两个配置中实现的 MADQL 1 语法：
 **独立配置**（§0），由 `mad run`、`mad check`、`mad plan`、`madql run|check|plan`
 别名、`mad sources list|show|test|schema` 和 `mad demo` 执行；以及**现有文档编辑

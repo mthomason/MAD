@@ -6,6 +6,8 @@ description: "The experimental MADQL 1 standalone and existing-document editing 
 
 # MADQL 1 (experimental implementation)
 
+**Stage 3A implementation note.** The standalone `mad run`, `mad check`, `mad plan` and `madql` alias commands now accept the candidate-2 grammar defined on this page, including nested SELECT relations, scoped aliases and local composition across independently bound sources. The experimental `MADQL 1;` text described in the sections below is no longer accepted by those standalone commands; it remains temporarily accepted only by the existing-document editing commands `madql save|emit|apply` and `check --for-save` while the portable store has no exact relational representation. Execution-time parameter binding is refused cleanly in this build.
+
 **Experimental implementation on current master.** This document describes the
 MADQL 1 syntax currently implemented in two profiles: the **standalone profile**
 (§0), executed by `mad run`, `mad check`, `mad plan`, the `madql run|check|plan`
