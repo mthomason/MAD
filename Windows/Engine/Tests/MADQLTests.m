@@ -34,6 +34,70 @@ static NSUInteger MADQLTestRefuseAfterExecuteSQLCalls = 0;
 static BOOL MADQLTestRefuseExecuteSQL = NO;
 static NSString * const MADQLTestCountingDriverErrorDomain = @"MADQLTestsCountingDriver";
 
+@interface MADQLTestOperationGate : NSObject {
+	NSCondition *_condition;
+	BOOL _started;
+	BOOL _released;
+}
+- (void)signalStarted;
+- (BOOL)waitUntilStartedWithTimeout:(NSTimeInterval)timeout;
+- (void)waitUntilReleasedWithTimeout:(NSTimeInterval)timeout;
+- (void)releaseGate;
+@end
+
+@implementation MADQLTestOperationGate
+
+- (instancetype)init {
+	if (self = [super init]) {
+		_condition = [[NSCondition alloc] init];
+	}
+	return self;
+}
+
+- (void)dealloc {
+	[_condition release];
+	[super dealloc];
+}
+
+- (void)signalStarted {
+	[_condition lock];
+	_started = YES;
+	[_condition broadcast];
+	[_condition unlock];
+}
+
+- (BOOL)waitUntilStartedWithTimeout:(NSTimeInterval)timeout {
+	BOOL started = NO;
+	NSDate *limit = [NSDate dateWithTimeIntervalSinceNow: timeout];
+	[_condition lock];
+	while (!_started) {
+		if (![_condition waitUntilDate: limit]) break;
+	}
+	started = _started;
+	[_condition unlock];
+	return started;
+}
+
+- (void)waitUntilReleasedWithTimeout:(NSTimeInterval)timeout {
+	NSDate *limit = [NSDate dateWithTimeIntervalSinceNow: timeout];
+	[_condition lock];
+	while (!_released) {
+		if (![_condition waitUntilDate: limit]) break;
+	}
+	[_condition unlock];
+}
+
+- (void)releaseGate {
+	[_condition lock];
+	_released = YES;
+	[_condition broadcast];
+	[_condition unlock];
+}
+
+@end
+
+static MADQLTestOperationGate *MADQLTestActiveOperationGate = nil;
+
 @interface MADQLTestCountingDatabase : MADDatabaseSqlite3
 @end
 
@@ -45,6 +109,11 @@ static NSString * const MADQLTestCountingDriverErrorDomain = @"MADQLTestsCountin
    intoResultTable:(id <MADDataTableWriting>)dataTable
          withError:(NSError * __autoreleasing *)error {
 	MADQLTestExecuteSQLCalls += 1;
+	MADQLTestOperationGate *gate = MADQLTestActiveOperationGate;
+	if (gate != nil) {
+		[gate signalStarted];
+		[gate waitUntilReleasedWithTimeout: 10.0];
+	}
 	if (MADQLTestRefuseExecuteSQL) {
 		if (error != NULL) {
 			*error = [NSError errorWithDomain: MADQLTestCountingDriverErrorDomain
@@ -79,15 +148,18 @@ static NSString * const MADQLTestCountingDriverErrorDomain = @"MADQLTestsCountin
 
 @interface MADQLTestCanceller : NSObject
 @property (nonatomic, strong) MADQLExecutionOptions *options;
-@property (nonatomic) NSTimeInterval delay;
+@property (nonatomic, strong) MADQLTestOperationGate *gate;
+@property (nonatomic) BOOL observedOperation;
 - (void)run:(id)__unused unused;
 @end
 
 @implementation MADQLTestCanceller
 
 - (void)run:(id)__unused unused {
-	[NSThread sleepForTimeInterval: self.delay];
-	[self.options cancel];
+	BOOL started = [self.gate waitUntilStartedWithTimeout: 10.0];
+	self.observedOperation = started;
+	if (started) [self.options cancel];
+	[self.gate releaseGate];
 }
 
 @end
@@ -1823,19 +1895,28 @@ static void testExecutorBlockingLocalQueryCancellationAndTimeout(void) {
 
 	NSDictionary<NSString *, NSURL *> *urls = MADQLBigFixture(1200, @"big-slow.sqlite3");
 
+	[MADDatabaseDriverRegistry registerDriverClass: [MADQLTestCountingConnection class]];
+	MADQLTestExecuteSQLCalls = 0;
+	MADQLTestRefuseExecuteSQL = NO;
+	MADQLTestRefuseAfterExecuteSQLCalls = 0;
 	MADQLExecutionOptions *cancelOptions = [[MADQLExecutionOptions alloc] init];
 	MADQLTestProvider *cancelProvider = [[MADQLTestProvider alloc] init];
 	cancelProvider.urls = urls;
+	cancelProvider.countingConnections = YES;
+	MADQLTestOperationGate *cancelGate = [[MADQLTestOperationGate alloc] init];
 	MADQLTestCanceller *canceller = [[MADQLTestCanceller alloc] init];
 	canceller.options = cancelOptions;
-	canceller.delay = 0.5;
+	canceller.gate = cancelGate;
+	MADQLTestActiveOperationGate = cancelGate;
 	[NSThread detachNewThreadSelector: @selector(run:) toTarget: canceller withObject: nil];
 	before = MADQLTemporaryEntryNames();
 	NSDate *start = [NSDate date];
 	error = nil;
 	MADQueryResult *cancelled = MADQLExecuteProgramText(blockingQuery, urls, cancelProvider, cancelOptions, &error);
+	MADQLTestActiveOperationGate = nil;
 	NSTimeInterval elapsed = -[start timeIntervalSinceNow];
 	after = MADQLTemporaryEntryNames();
+	MAD_PASS(canceller.observedOperation, "cancellation was driven by the source execution event");
 	MAD_PASS(cancelled == nil, "the cancelled blocking local query returns no result");
 	MAD_PASS(error != nil, "the cancelled blocking local query reports an error");
 	MAD_PASS_EQUAL(error.domain, MADQLErrorDomain, "cancellation uses MADQLErrorDomain");
@@ -1877,17 +1958,22 @@ static void testExecutorBlockingLocalQueryCancellationAndTimeout(void) {
 	MADQLExecutionOptions *sourceCancelOptions = [[MADQLExecutionOptions alloc] init];
 	MADQLTestProvider *sourceCancelProvider = [[MADQLTestProvider alloc] init];
 	sourceCancelProvider.urls = urls;
+	sourceCancelProvider.countingConnections = YES;
+	MADQLTestOperationGate *sourceCancelGate = [[MADQLTestOperationGate alloc] init];
 	MADQLTestCanceller *sourceCanceller = [[MADQLTestCanceller alloc] init];
 	sourceCanceller.options = sourceCancelOptions;
-	sourceCanceller.delay = 0.5;
+	sourceCanceller.gate = sourceCancelGate;
+	MADQLTestActiveOperationGate = sourceCancelGate;
 	[NSThread detachNewThreadSelector: @selector(run:) toTarget: sourceCanceller withObject: nil];
 	before = MADQLTemporaryEntryNames();
 	start = [NSDate date];
 	error = nil;
 	MADQueryResult *sourceCancelled = MADQLExecuteProgramText(sourceBlockingQuery, urls, sourceCancelProvider,
 															   sourceCancelOptions, &error);
+	MADQLTestActiveOperationGate = nil;
 	elapsed = -[start timeIntervalSinceNow];
 	after = MADQLTemporaryEntryNames();
+	MAD_PASS(sourceCanceller.observedOperation, "source cancellation was driven by the source execution event");
 	MAD_PASS(sourceCancelled == nil, "the cancelled blocking source query returns no result");
 	MAD_PASS(error != nil, "the cancelled blocking source query reports an error");
 	MAD_PASS_EQUAL(error.domain, MADQLErrorDomain, "source cancellation uses MADQLErrorDomain");
