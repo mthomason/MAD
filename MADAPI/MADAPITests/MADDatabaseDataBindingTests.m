@@ -245,18 +245,24 @@
 																			   value:value];
 	XCTAssertEqual(binding.datatype, MADDataTypeDecimal);
 	XCTAssertEqualObjects(binding.value, @"1158.38");
-
-	NSString *large = @"12345678901234567890123456789012345678.12345678901234567890123456789012345678";
-	MADDatabaseDataBinding *high = [[MADDatabaseDataBinding alloc] initWithDataType:MADDataTypeDecimal
-																		 fieldIndex:0
-																			  value:large];
-	// 76 total digits exceeds the supported 38-digit exact range.
-	XCTAssertEqualObjects(high.value, [NSNull null]);
+	XCTAssertNil(binding.error);
 
 	MADDatabaseDataBinding *wide = [[MADDatabaseDataBinding alloc] initWithDataType:MADDataTypeDecimal
 																		 fieldIndex:0
 																			  value:@"12345678901234567890123456789012345678"];
 	XCTAssertEqualObjects(wide.value, @"12345678901234567890123456789012345678");
+	XCTAssertNil(wide.error);
+
+	MADDatabaseDataBinding *largeFraction = [[MADDatabaseDataBinding alloc] initWithDataType:MADDataTypeDecimal
+																					fieldIndex:0
+																						 value:@"0.12345678901234567890123456789012345678"];
+	XCTAssertEqualObjects(largeFraction.value, @"0.12345678901234567890123456789012345678");
+	XCTAssertNil(largeFraction.error);
+
+	MADDatabaseDataBinding *negative = [[MADDatabaseDataBinding alloc] initWithDataType:MADDataTypeDecimal
+																			fieldIndex:0
+																				value:@"-1158.38"];
+	XCTAssertEqualObjects(negative.value, @"-1158.38");
 
 	MADDatabaseDataBinding *negativeZero = [[MADDatabaseDataBinding alloc] initWithDataType:MADDataTypeDecimal
 																				 fieldIndex:0
@@ -267,6 +273,152 @@
 																			fieldIndex:0
 																				value:@"1.25e2"];
 	XCTAssertEqualObjects(exponent.value, @"125");
+
+	NSError *error = nil;
+	MADDatabaseDataBinding *padded = [[MADDatabaseDataBinding alloc] initWithDataType:MADDataTypeDecimal
+																		   fieldIndex:0
+																				value:@"  +001158.3800 "
+																				error:&error];
+	XCTAssertNotNil(padded);
+	XCTAssertNil(error);
+	XCTAssertEqualObjects(padded.value, @"1158.38");
+	XCTAssertEqual(padded.datatype, MADDataTypeDecimal);
+}
+
+- (void)testLegitimateNullZeroAndEmptyTextAreDistinguished {
+	MADDatabaseDataBinding *nullFromNil = [[MADDatabaseDataBinding alloc] initWithDataType:MADDataTypeDecimal
+																				 fieldIndex:0
+																					  value:nil];
+	XCTAssertNil(nullFromNil.error);
+	XCTAssertEqual(nullFromNil.datatype, MADDataTypeNull);
+	XCTAssertEqualObjects(nullFromNil.value, [NSNull null]);
+
+	MADDatabaseDataBinding *nullFromNull = [[MADDatabaseDataBinding alloc] initWithDataType:MADDataTypeDecimal
+																				 fieldIndex:0
+																					  value:[NSNull null]];
+	XCTAssertNil(nullFromNull.error);
+	XCTAssertEqualObjects(nullFromNull.value, [NSNull null]);
+
+	MADDatabaseDataBinding *zero = [[MADDatabaseDataBinding alloc] initWithDataType:MADDataTypeDecimal
+																		 fieldIndex:0
+																			  value:@"0.00"];
+	XCTAssertNil(zero.error);
+	XCTAssertEqualObjects(zero.value, @"0");
+
+	MADDatabaseDataBinding *empty = [[MADDatabaseDataBinding alloc] initWithDataType:MADDataTypeDecimal
+																		  fieldIndex:0
+																			   value:@""];
+	XCTAssertNotNil(empty.error, @"empty text in a Decimal column is an explicit failure, not SQL NULL");
+	XCTAssertNil(empty.value);
+	XCTAssertEqualObjects(empty.error.domain, MADDatabaseDataBindingErrorDomain);
+	XCTAssertEqual(empty.error.code, MADDatabaseDataBindingErrorEmptyDecimal);
+
+	MADDatabaseDataBinding *whitespace = [[MADDatabaseDataBinding alloc] initWithDataType:MADDataTypeDecimal
+																				fieldIndex:0
+																					value:@"   "];
+	XCTAssertNotNil(whitespace.error);
+	XCTAssertNil(whitespace.value);
+	XCTAssertEqual(whitespace.error.code, MADDatabaseDataBindingErrorEmptyDecimal);
+
+	// A string column keeps empty text as empty text, distinct from SQL NULL.
+	MADDatabaseDataBinding *stringEmpty = [[MADDatabaseDataBinding alloc] initWithDataType:MADDataTypeString
+																				 fieldIndex:0
+																					  value:@""];
+	XCTAssertNil(stringEmpty.error);
+	XCTAssertEqualObjects(stringEmpty.value, @"");
+	XCTAssertNotEqualObjects(stringEmpty.value, [NSNull null]);
+}
+
+- (void)testMalformedAndOutOfRangeDecimalsFailExplicitlyNotAsNull {
+	NSArray<NSString *> *outOfRange = @[
+		@"123456789012345678901234567890123456789",              // 39 significant digits
+		@"0.123456789012345678901234567890123456789",            // 39 fractional digits
+		@"12345678901234567890123456789012345678.12345678901234567890123456789012345678",
+		@"1e999999",
+	];
+	for (NSString *token in outOfRange) {
+		NSError *error = nil;
+		MADDatabaseDataBinding *binding = [[MADDatabaseDataBinding alloc] initWithDataType:MADDataTypeDecimal
+																			  fieldIndex:4
+																				   value:token
+																				   error:&error];
+		XCTAssertNil(binding, @"out-of-range decimal must not create a binding: %@", token);
+		XCTAssertNotNil(error);
+		XCTAssertEqualObjects(error.domain, MADDatabaseDataBindingErrorDomain);
+		XCTAssertEqual(error.code, MADDatabaseDataBindingErrorDecimalOutOfRange);
+		XCTAssertEqualObjects(error.userInfo[MADDatabaseDataBindingFieldIndexErrorKey], @4);
+		XCTAssertEqualObjects(error.userInfo[MADDatabaseDataBindingColumnNumberErrorKey], @5);
+
+		MADDatabaseDataBinding *legacy = [[MADDatabaseDataBinding alloc] initWithDataType:MADDataTypeDecimal
+																				fieldIndex:4
+																					 value:token];
+		XCTAssertNotNil(legacy, @"legacy initializer still returns a binding object");
+		XCTAssertNil(legacy.value, @"invalid decimal is not silently stored as NULL");
+		XCTAssertNotNil(legacy.error);
+		XCTAssertEqual(legacy.error.code, MADDatabaseDataBindingErrorDecimalOutOfRange);
+		XCTAssertFalse([legacy.value isEqual:[NSNull null]]);
+	}
+
+	NSArray<NSString *> *malformed = @[
+		@"not-a-number",
+		@"12.3.4",
+		@"1,234.56",
+		@"--1",
+		@"12abc",
+		@"\0",
+	];
+	for (NSString *token in malformed) {
+		NSError *error = nil;
+		MADDatabaseDataBinding *binding = [[MADDatabaseDataBinding alloc] initWithDataType:MADDataTypeDecimal
+																			  fieldIndex:0
+																				   value:token
+																				   error:&error];
+		XCTAssertNil(binding);
+		XCTAssertNotNil(error);
+		XCTAssertEqualObjects(error.domain, MADDatabaseDataBindingErrorDomain);
+		XCTAssertEqual(error.code, MADDatabaseDataBindingErrorInvalidDecimal, @"%@", token);
+	}
+
+	NSData *data = [NSData data];
+	MADDatabaseDataBinding *unsupported = [[MADDatabaseDataBinding alloc] initWithDataType:MADDataTypeDecimal
+																				 fieldIndex:0
+																					  value:data];
+	XCTAssertNil(unsupported.value);
+	XCTAssertNotNil(unsupported.error);
+	XCTAssertEqual(unsupported.error.code, MADDatabaseDataBindingErrorUnrepresentableDecimalValue);
+
+	// The diagnostic must not expose the values it rejects.
+	NSString *sensitive = @"4111111111111111.99";
+	MADDatabaseDataBinding *rejected = [[MADDatabaseDataBinding alloc] initWithDataType:MADDataTypeDecimal
+																			 fieldIndex:0
+																				  value:[sensitive stringByAppendingString:@"x"]];
+	XCTAssertNotNil(rejected.error);
+	XCTAssertFalse([rejected.error.localizedFailureReason containsString:sensitive]);
+	XCTAssertFalse([rejected.error.localizedDescription containsString:sensitive]);
+}
+
+- (void)testNonFiniteDecimalIsPreservedForDownstreamRejection {
+	// NaN and Infinity are not malformed finite text; the binding keeps the
+	// server token as text so refresh/read paths reject it rather than storing NULL.
+	for (NSString *token in @[@"NaN", @"Infinity", @"-Infinity"]) {
+		NSError *error = nil;
+		MADDatabaseDataBinding *binding = [[MADDatabaseDataBinding alloc] initWithDataType:MADDataTypeDecimal
+																			  fieldIndex:0
+																				   value:token
+																				   error:&error];
+		XCTAssertNotNil(binding);
+		XCTAssertNil(error);
+		XCTAssertEqualObjects(binding.value, token);
+		XCTAssertEqual(binding.datatype, MADDataTypeDecimal);
+		XCTAssertNotEqualObjects(binding.value, [NSNull null]);
+	}
+
+	MADDatabaseDataBinding *nanDecimal = [[MADDatabaseDataBinding alloc] initWithDataType:MADDataTypeDecimal
+																				 fieldIndex:0
+																					  value:[NSDecimalNumber decimalNumberWithString:@"NaN"]];
+	XCTAssertNotNil(nanDecimal);
+	XCTAssertNil(nanDecimal.error);
+	XCTAssertEqualObjects(nanDecimal.value, @"NaN");
 }
 
 #pragma mark - NSCopying
@@ -280,6 +432,14 @@
 	XCTAssertEqual(copy.datatype, MADDataTypeString);
 	XCTAssertEqual(copy.fieldIndex, (NSUInteger)2);
 	XCTAssertEqual(copy.columnNumber, (NSUInteger)3);
+
+	MADDatabaseDataBinding *failed = [[MADDatabaseDataBinding alloc] initWithDataType:MADDataTypeDecimal
+																		   fieldIndex:1
+																				value:@"not-a-number"];
+	MADDatabaseDataBinding *failedCopy = [failed copy];
+	XCTAssertNotNil(failedCopy.error);
+	XCTAssertEqual(failedCopy.error.code, MADDatabaseDataBindingErrorInvalidDecimal);
+	XCTAssertNil(failedCopy.value);
 }
 
 #pragma mark - NSSecureCoding

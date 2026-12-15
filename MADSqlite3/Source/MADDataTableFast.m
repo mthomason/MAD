@@ -143,6 +143,43 @@ static NSError *MADDataTableFastColumnRepresentationError(NSString *columnIdenti
 	}];
 }
 
+static NSError *MADDataTableFastBindingError(NSError *underlying, NSString *columnIdentifier) {
+	NSMutableDictionary *info = [NSMutableDictionary dictionary];
+	info[NSLocalizedDescriptionKey] = NSLocalizedString(@"The query result could not be represented.", @"Error when a query result value cannot be converted.");
+	NSString *reason = underlying.localizedFailureReason ?: underlying.localizedDescription;
+	if (columnIdentifier.length > 0) {
+		NSString *prefix = [NSString stringWithFormat:
+			NSLocalizedString(@"The value for column '%@' could not be converted.", @"Failure reason naming the column whose group-key value could not be represented."),
+			columnIdentifier];
+		info[NSLocalizedFailureReasonErrorKey] = reason.length > 0 ? [prefix stringByAppendingFormat:@" %@", reason] : prefix;
+	} else if (reason.length > 0) {
+		info[NSLocalizedFailureReasonErrorKey] = reason;
+	}
+	if (underlying != nil) info[NSUnderlyingErrorKey] = underlying;
+	return [NSError errorWithDomain:MADDatabaseSqlite3ErrorDomain
+							   code:MADDatabaseSqlite3ErrorValueUnrepresentable
+						   userInfo:info];
+}
+
+static NSError *MADDataTableFastBindingErrorFromError(NSError *error) {
+	if (![error.domain isEqualToString:MADDatabaseSqlite3ErrorDomain] ||
+		error.code != MADDatabaseSqlite3ErrorValueUnrepresentable) {
+		return nil;
+	}
+	NSError *underlying = error.userInfo[NSUnderlyingErrorKey];
+	if ([underlying.domain isEqualToString:MADDatabaseDataBindingErrorDomain]) {
+		return underlying;
+	}
+	if ([underlying.domain isEqualToString:MADDatabaseSqlite3ErrorDomain] &&
+		underlying.code == MADDatabaseSqlite3ErrorValueUnrepresentable) {
+		NSError *nested = underlying.userInfo[NSUnderlyingErrorKey];
+		if ([nested.domain isEqualToString:MADDatabaseDataBindingErrorDomain]) {
+			return nested;
+		}
+	}
+	return nil;
+}
+
 @implementation MADDataTableFast {
 	sqlite3_stmt *_statementInsert;
 	// Prepared, parameterized select per column ("SELECT c<name> FROM t<tag> WHERE
@@ -721,6 +758,13 @@ static NSError *MADDataTableFastColumnRepresentationError(NSString *columnIdenti
 				MADDatabaseDataBinding *databinding = [[MADDatabaseDataBinding alloc] initWithDataType: column.type
 																							fieldIndex: columnCounter
 																								 value: docObject];
+				if (databinding.error != nil) {
+					result = false;
+					if (error != NULL) {
+						*error = MADDataTableFastBindingError(databinding.error, column.identifier ?: fieldName);
+					}
+					break;
+				}
 				if (![_databaseForInserts bindStatement:(void **)&_statementInsert withBindings:databinding]) {
 					result = false;
 					if (error != NULL) {
@@ -804,6 +848,19 @@ static NSError *MADDataTableFastColumnRepresentationError(NSString *columnIdenti
 			[rowData addObject:obj];
 		}
 		inserted = [self addRow:rowData error:&strongError];
+	}
+	if (!inserted && strongError != nil) {
+		NSError *bindingError = MADDataTableFastBindingErrorFromError(strongError);
+		NSNumber *columnNumber = bindingError != nil ? bindingError.userInfo[MADDatabaseDataBindingColumnNumberErrorKey] : nil;
+		NSUInteger index = columnNumber.unsignedIntegerValue;
+		if (bindingError != nil && index > 0 && index <= self.columnKeys.count) {
+			NSString *key = self.columnKeys[index - 1];
+			MADDataColumn *column = self.columns[key];
+			NSString *columnIdentifier = column.identifier ?: column.fieldName;
+			if (columnIdentifier.length > 0) {
+				strongError = MADDataTableFastBindingError(bindingError, columnIdentifier);
+			}
+		}
 	}
 	if (error != NULL) *error = strongError;
 	return inserted;
@@ -1470,7 +1527,13 @@ static NSError *MADDataTableFastColumnRepresentationError(NSString *columnIdenti
 		return nil;
 	}
 	BOOL bound = YES;
+	NSError *bindingFailure = nil;
 	for (MADDatabaseDataBinding *dataBinding in query.binaryBindings) {
+		if (dataBinding.error != nil) {
+			bound = NO;
+			bindingFailure = MADDataTableFastBindingError(dataBinding.error, nil);
+			break;
+		}
 		if (![databaseForSelects bindStatement:(void **)&statement withBindings:dataBinding]) {
 			bound = NO;
 			break;
@@ -1482,9 +1545,9 @@ static NSError *MADDataTableFastColumnRepresentationError(NSString *columnIdenti
 		sqlite3_finalize(statement);
 		sqlite3_free(queryString);
 		if (error != NULL) {
-			*error = [NSError errorWithDomain:MADDatabaseSqlite3ErrorDomain
-										 code:MADDatabaseSqlite3ErrorExecuteFailed
-									 userInfo:@{
+			*error = bindingFailure ?: [NSError errorWithDomain:MADDatabaseSqlite3ErrorDomain
+														   code:MADDatabaseSqlite3ErrorExecuteFailed
+													   userInfo:@{
 				NSLocalizedDescriptionKey: NSLocalizedString(@"The group-key query parameters could not be bound.", @"Error when a group-key lookup fails to bind its parameters."),
 				NSLocalizedFailureReasonErrorKey: reason,
 			}];
@@ -1770,7 +1833,13 @@ static NSError *MADDataTableFastColumnRepresentationError(NSString *columnIdenti
 		return nil;
 	}
 	BOOL bound = YES;
+	NSError *bindingFailure = nil;
 	for (MADDatabaseDataBinding *dataBinding in query.binaryBindings) {
+		if (dataBinding.error != nil) {
+			bound = NO;
+			bindingFailure = MADDataTableFastBindingError(dataBinding.error, nil);
+			break;
+		}
 		if (![databaseForSelects bindStatement:(void **)&statement withBindings:dataBinding]) {
 			bound = NO;
 			break;
@@ -1782,9 +1851,9 @@ static NSError *MADDataTableFastColumnRepresentationError(NSString *columnIdenti
 		sqlite3_finalize(statement);
 		sqlite3_free(queryString);
 		if (error != NULL) {
-			*error = [NSError errorWithDomain:MADDatabaseSqlite3ErrorDomain
-										 code:MADDatabaseSqlite3ErrorExecuteFailed
-									 userInfo:@{
+			*error = bindingFailure ?: [NSError errorWithDomain:MADDatabaseSqlite3ErrorDomain
+														   code:MADDatabaseSqlite3ErrorExecuteFailed
+													   userInfo:@{
 				NSLocalizedDescriptionKey: NSLocalizedString(@"The query parameters could not be bound.", @"Error when an aggregate or select query fails to bind its parameters."),
 				NSLocalizedFailureReasonErrorKey: reason,
 			}];
@@ -1981,6 +2050,143 @@ static NSError *MADDataTableFastColumnRepresentationError(NSString *columnIdenti
 	[description appendString:[self tableName]];
 	[description appendFormat:@"\nColumn keys: %@", self.columnKeys];
 	return description;
+}
+
+static BOOL MADDataTableFastAsciiEqualsCI(const unsigned char *bytes, int length, const char *token) {
+	for (int i = 0; i < length; i++) {
+		unsigned char c = bytes[i];
+		if (c >= 'A' && c <= 'Z') c = (unsigned char)(c - 'A' + 'a');
+		if (c != (unsigned char)token[i]) return NO;
+	}
+	return YES;
+}
+
+static BOOL MADDataTableFastBytesAreNonFinite(const unsigned char *bytes, int length) {
+	if (bytes == NULL || length <= 0) return NO;
+	for (int i = 0; i < length; i++) {
+		if (bytes[i] >= 0x80) {
+			NSString *text = [[NSString alloc] initWithBytes: bytes
+													  length: (NSUInteger)length
+													encoding: NSUTF8StringEncoding];
+			if (text == nil) return NO;
+			NSString *trimmed = [text stringByTrimmingCharactersInSet:
+				[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+			NSString *lower = trimmed.lowercaseString;
+			return [lower isEqualToString: @"nan"] || [lower isEqualToString: @"+nan"] ||
+				[lower isEqualToString: @"-nan"] || [lower isEqualToString: @"inf"] ||
+				[lower isEqualToString: @"+inf"] || [lower isEqualToString: @"-inf"] ||
+				[lower isEqualToString: @"infinity"] || [lower isEqualToString: @"+infinity"] ||
+				[lower isEqualToString: @"-infinity"];
+		}
+	}
+	int start = 0;
+	int end = length;
+	while (start < end && (bytes[start] == ' ' || bytes[start] == '\t' || bytes[start] == '\n' ||
+						   bytes[start] == '\r' || bytes[start] == '\v' || bytes[start] == '\f')) start++;
+	while (end > start && (bytes[end - 1] == ' ' || bytes[end - 1] == '\t' || bytes[end - 1] == '\n' ||
+						   bytes[end - 1] == '\r' || bytes[end - 1] == '\v' || bytes[end - 1] == '\f')) end--;
+	int tokenStart = start;
+	if (tokenStart < end && (bytes[tokenStart] == '+' || bytes[tokenStart] == '-')) tokenStart++;
+	int tokenLength = end - tokenStart;
+	if (tokenLength == 3) {
+		return MADDataTableFastAsciiEqualsCI(bytes + tokenStart, 3, "nan") ||
+			MADDataTableFastAsciiEqualsCI(bytes + tokenStart, 3, "inf");
+	}
+	if (tokenLength == 8) {
+		return MADDataTableFastAsciiEqualsCI(bytes + tokenStart, 8, "infinity");
+	}
+	return NO;
+}
+
+- (BOOL)containsNonFiniteNumericValueWithDetail:(NSString * _Nullable * _Nullable)detail
+									 incomplete:(BOOL * _Nullable)incomplete
+										handled:(BOOL * _Nullable)handled {
+	if (incomplete != NULL) *incomplete = NO;
+	if (handled != NULL) *handled = NO;
+	NSUInteger rows = [self numberOfRows];
+	if (rows == 0) {
+		if (handled != NULL) *handled = YES;
+		return NO;
+	}
+	NSMutableArray <MADDataColumn *> *checkedColumns = [NSMutableArray array];
+	NSMutableArray <NSString *> *checkedKeys = [NSMutableArray array];
+	for (NSString *physicalKey in self.columnKeys) {
+		MADDataColumn *column = self.columns[physicalKey];
+		if (column == nil) continue;
+		switch (column.type) {
+			case MADDataTypeFloat:
+			case MADDataTypeDouble:
+			case MADDataTypeNumber:
+			case MADDataTypeDecimal:
+				break;
+			default:
+				continue;
+		}
+		[checkedKeys addObject: physicalKey];
+		[checkedColumns addObject: column];
+	}
+	if (checkedKeys.count == 0) {
+		if (handled != NULL) *handled = YES;
+		return NO;
+	}
+	MADDatabaseSqlite3 *database = self.databaseForSelects;
+	sqlite3 *handle = database != nil ? (sqlite3 *)database->_database : NULL;
+	if (handle == NULL) return NO;
+
+	NSMutableString *sql = [[NSMutableString alloc] initWithString: @"SELECT "];
+	for (NSUInteger index = 0; index < checkedKeys.count; index++) {
+		if (index > 0) [sql appendString: @", "];
+		NSString *escaped = [checkedKeys[index] stringByReplacingOccurrencesOfString: @"\""
+																		  withString: @"\"\""];
+		[sql appendFormat: @"\"%@\"", escaped];
+	}
+	NSString *tableName = [[self tableName] stringByReplacingOccurrencesOfString: @"\""
+																	  withString: @"\"\""];
+	[sql appendFormat: @" FROM \"%@\";", tableName];
+	sqlite3_stmt *statement = NULL;
+	if (sqlite3_prepare_v2(handle, sql.UTF8String, -1, &statement, NULL) != SQLITE_OK) {
+		if (statement != NULL) sqlite3_finalize(statement);
+		return NO;
+	}
+	if (handled != NULL) *handled = YES;
+	BOOL found = NO;
+	NSUInteger seen = 0;
+	int stepResult = SQLITE_ROW;
+	while (!found && (stepResult = sqlite3_step(statement)) == SQLITE_ROW) {
+		seen++;
+		for (NSUInteger index = 0; index < checkedKeys.count; index++) {
+			int storage = sqlite3_column_type(statement, (int)index);
+			NSString *shown = nil;
+			if (storage == SQLITE_FLOAT) {
+				double number = sqlite3_column_double(statement, (int)index);
+				if (isfinite(number)) continue;
+				shown = [[NSNumber numberWithDouble: number] stringValue];
+			} else if (storage == SQLITE_TEXT) {
+				const unsigned char *bytes = sqlite3_column_text(statement, (int)index);
+				int length = sqlite3_column_bytes(statement, (int)index);
+				if (!MADDataTableFastBytesAreNonFinite(bytes, length)) continue;
+				shown = bytes != NULL
+					? [[NSString alloc] initWithBytes: bytes length: (NSUInteger)length encoding: NSUTF8StringEncoding]
+					: @"";
+			} else {
+				continue;
+			}
+			found = YES;
+			if (detail != NULL) {
+				MADDataColumn *column = checkedColumns[index];
+				*detail = [NSString stringWithFormat: @"the %@ column '%@' returned '%@'",
+						   column.identifier ?: @"numeric",
+						   column.caption ?: column.identifier ?: @"",
+						   shown ?: @""];
+			}
+			break;
+		}
+	}
+	int finalizeResult = sqlite3_finalize(statement);
+	if (!found && (stepResult != SQLITE_DONE || finalizeResult != SQLITE_OK || seen != rows)) {
+		if (incomplete != NULL) *incomplete = YES;
+	}
+	return found;
 }
 
 @end

@@ -144,14 +144,13 @@ static BOOL MADSQLiteDecimalAggregateValue(sqlite3_value *value,
 	}
 	if (MADDecimalStringIsNonFinite(text)) {
 		if (outFailure != NULL) {
-			*outFailure = [NSString stringWithFormat:@"The non-finite value '%@' is not a representable exact decimal.", text];
+			*outFailure = @"The non-finite value is not a representable exact decimal.";
 		}
 		return NO;
 	}
 	NSString *canonical = MADDecimalCanonicalString(text);
 	if (canonical == nil) {
-		if (outFailure != NULL) *outFailure = [NSString stringWithFormat:
-			@"The value '%@' is outside the supported exact decimal range.", text];
+		if (outFailure != NULL) *outFailure = @"The value is outside the supported exact decimal range.";
 		return NO;
 	}
 	if (outCanonical != NULL) *outCanonical = canonical;
@@ -974,6 +973,12 @@ static void MADSqlite3LogBindViolation(MADDataType datatype, Class valueClass) {
 //  hand-built binding that reaches here with anything else is a contract
 //  violation: asserted in debug, logged once and bound NULL in release.
 - (BOOL)bindStatement:(void ** /* sqlite3_stmt ** */)statement withBindings:(MADDatabaseDataBinding *)databinding {
+	if (databinding.error != nil) {
+		os_log_error(GetSqlite3Log(), "%s: refusing to bind an invalid value in column %lu: %@",
+					 __PRETTY_FUNCTION__, (unsigned long)databinding.columnNumber,
+					 databinding.error.localizedFailureReason ?: databinding.error.localizedDescription);
+		return NO;
+	}
 	if ([databinding.value isEqual:[NSNull null]]) {
 		int sqlite3_bind_result = sqlite3_bind_null(*statement, (int)databinding.columnNumber);
 		if (sqlite3_bind_result != SQLITE_OK) {
@@ -1188,6 +1193,18 @@ static void MADSqlite3LogBindViolation(MADDataType datatype, Class valueClass) {
 
 	if (binaryBindings.count > 0 && success) {
 		for (MADDatabaseDataBinding *databinding in binaryBindings) {
+			NSError *bindingError = databinding.error;
+			if (bindingError != nil) {
+				success = NO;
+				validationError = [NSError errorWithDomain:MADDatabaseSqlite3ErrorDomain
+													  code:MADDatabaseSqlite3ErrorValueUnrepresentable
+												  userInfo:@{
+					NSLocalizedDescriptionKey: NSLocalizedString(@"The query result is not a representable decimal.", @"Error when an exact decimal query result cannot be represented."),
+					NSLocalizedFailureReasonErrorKey: bindingError.localizedFailureReason ?: bindingError.localizedDescription ?: @"",
+					NSUnderlyingErrorKey: bindingError,
+				}];
+				break;
+			}
 			if (![self bindStatement:(void **)&statement withBindings:databinding]) {
 				success = NO;
 				validationError = [NSError errorWithDomain:NSStringFromClass([self class])
@@ -1268,8 +1285,13 @@ static void MADSqlite3LogBindViolation(MADDataType datatype, Class valueClass) {
 							NSString *reason = rowInsertError.localizedFailureReason ?: rowInsertError.localizedDescription;
 							if (reason.length > 0) info[NSLocalizedFailureReasonErrorKey] = reason;
 							if (rowInsertError != nil) info[NSUnderlyingErrorKey] = rowInsertError;
-							validationError = [NSError errorWithDomain:NSStringFromClass([self class])
-																  code:MADDatabaseSqlite3ErrorExecuteFailed
+							NSInteger errorCode = MADDatabaseSqlite3ErrorExecuteFailed;
+							if ([rowInsertError.domain isEqualToString:MADDatabaseSqlite3ErrorDomain] &&
+								rowInsertError.code == MADDatabaseSqlite3ErrorValueUnrepresentable) {
+								errorCode = MADDatabaseSqlite3ErrorValueUnrepresentable;
+							}
+							validationError = [NSError errorWithDomain:MADDatabaseSqlite3ErrorDomain
+																  code:errorCode
 															  userInfo:info];
 							break;
 						}

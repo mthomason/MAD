@@ -311,4 +311,43 @@
 	XCTAssertEqualObjects(nan, @"NaN");
 }
 
+- (void)testDecimalMalformedEmptyAndOutOfRangeBindingsFailInsteadOfStoringNull {
+	NSArray<NSDictionary *> *cases = @[
+		@{ @"value": @"", @"code": @(MADDatabaseDataBindingErrorEmptyDecimal) },
+		@{ @"value": @"not-a-number", @"code": @(MADDatabaseDataBindingErrorInvalidDecimal) },
+		@{ @"value": @"123456789012345678901234567890123456789",
+		   @"code": @(MADDatabaseDataBindingErrorDecimalOutOfRange) },
+		@{ @"value": [NSData data], @"code": @(MADDatabaseDataBindingErrorUnrepresentableDecimalValue) },
+	];
+	for (NSDictionary *testCase in cases) {
+		NSError *initError = nil;
+		MADDatabaseDataBinding *strict = [[MADDatabaseDataBinding alloc] initWithDataType:MADDataTypeDecimal
+																				fieldIndex:0
+																					 value:testCase[@"value"]
+																					 error:&initError];
+		XCTAssertNil(strict);
+		XCTAssertEqualObjects(initError.domain, MADDatabaseDataBindingErrorDomain);
+		XCTAssertEqual(initError.code, [testCase[@"code"] integerValue]);
+
+		MADDatabaseDataBinding *binding = [[MADDatabaseDataBinding alloc] initWithDataType:MADDataTypeDecimal
+																				fieldIndex:0
+																					 value:testCase[@"value"]];
+		XCTAssertNotNil(binding);
+		XCTAssertNil(binding.value, @"an invalid Decimal must never become NSNull");
+		XCTAssertNotNil(binding.error);
+		XCTAssertNotEqualObjects(binding.value, [NSNull null]);
+
+		sqlite3_stmt *statement = NULL;
+		XCTAssertEqual(sqlite3_prepare_v2(self.database, "INSERT INTO t (c) VALUES (?);", -1, &statement, NULL), SQLITE_OK);
+		XCTAssertFalse([self.sqliteDatabase bindStatement:(void **)&statement withBindings:binding],
+					   @"the binder refuses a failed binding instead of storing NULL");
+		sqlite3_finalize(statement);
+
+		XCTAssertEqual(sqlite3_prepare_v2(self.database, "SELECT COUNT(*) FROM t;", -1, &statement, NULL), SQLITE_OK);
+		XCTAssertEqual(sqlite3_step(statement), SQLITE_ROW);
+		XCTAssertEqual(sqlite3_column_int(statement, 0), 0);
+		sqlite3_finalize(statement);
+	}
+}
+
 @end

@@ -297,6 +297,12 @@
 						  @"Infinity");
 	XCTAssertEqualObjects([MADDatabasePostgres objectValueForCString:"-Infinity" isNull:NO dataType:MADDataTypeDecimal],
 						  @"-Infinity");
+	XCTAssertEqualObjects([MADDatabasePostgres objectValueForCString:"not-a-number" isNull:NO dataType:MADDataTypeDecimal],
+						  @"not-a-number", @"a malformed finite decimal keeps its token, never SQL NULL");
+	XCTAssertEqualObjects([MADDatabasePostgres objectValueForCString:"" isNull:NO dataType:MADDataTypeDecimal],
+						  @"", @"empty decimal text stays empty text, distinct from NULL");
+	XCTAssertEqualObjects([MADDatabasePostgres objectValueForCString:"123456789012345678901234567890123456789" isNull:NO dataType:MADDataTypeDecimal],
+						  @"123456789012345678901234567890123456789", @"an out-of-range finite decimal keeps its token");
 
 	// Temporal values stay as the server printed them: a calendar component
 	// cannot carry fractional seconds or a UTC offset without losing one.

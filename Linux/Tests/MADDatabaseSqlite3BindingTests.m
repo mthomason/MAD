@@ -452,6 +452,55 @@ static void testHandBuiltBindingOutsideTheContractAsserts(void) {
 	sqlite3_close(database);
 }
 
+static void testDecimalMalformedEmptyAndOutOfRangeFailExplicitly(void) {
+	sqlite3 *database = NULL;
+	sqlite3_open(":memory:", &database);
+	sqlite3_exec(database, "CREATE TABLE t (c);", NULL, NULL, NULL);
+	MADDatabaseSqlite3 *sqliteDatabase = [[MADDatabaseSqlite3 alloc] init];
+
+	NSArray<NSDictionary *> *cases = @[
+		@{ @"value": @"", @"code": @(MADDatabaseDataBindingErrorEmptyDecimal) },
+		@{ @"value": @"not-a-number", @"code": @(MADDatabaseDataBindingErrorInvalidDecimal) },
+		@{ @"value": @"123456789012345678901234567890123456789",
+		   @"code": @(MADDatabaseDataBindingErrorDecimalOutOfRange) },
+		@{ @"value": [NSData data], @"code": @(MADDatabaseDataBindingErrorUnrepresentableDecimalValue) },
+	];
+	for (NSDictionary *testCase in cases) {
+		NSError *initError = nil;
+		MADDatabaseDataBinding *strict = [[MADDatabaseDataBinding alloc] initWithDataType:MADDataTypeDecimal
+																				fieldIndex:0
+																					 value:testCase[@"value"]
+																					 error:&initError];
+		MAD_PASS(strict == nil, "an invalid decimal creates no binding");
+		MAD_PASS_EQUAL(initError.domain, MADDatabaseDataBindingErrorDomain, "invalid decimal uses the binding domain");
+		MAD_PASS(initError.code == [testCase[@"code"] integerValue], "invalid decimal carries its category code");
+
+		MADDatabaseDataBinding *binding = [[MADDatabaseDataBinding alloc] initWithDataType:MADDataTypeDecimal
+																				fieldIndex:0
+																					 value:testCase[@"value"]];
+		MAD_PASS(binding != nil, "the legacy initializer still returns a binding");
+		MAD_PASS(binding.value == nil, "an invalid Decimal never becomes NSNull");
+		MAD_PASS(binding.error != nil, "the failed binding carries an error");
+
+		sqlite3_stmt *statement = NULL;
+		MAD_PASS(sqlite3_prepare_v2(database, "INSERT INTO t (c) VALUES (?);", -1, &statement, NULL) == SQLITE_OK,
+				 "the insert prepares");
+		if (statement != NULL) {
+			MAD_PASS(![sqliteDatabase bindStatement:(void **)&statement withBindings:binding],
+					 "the binder refuses a failed binding instead of storing NULL");
+			sqlite3_finalize(statement);
+		}
+		MAD_PASS(sqlite3_prepare_v2(database, "SELECT COUNT(*) FROM t;", -1, &statement, NULL) == SQLITE_OK,
+				 "the count prepares");
+		if (statement != NULL) {
+			MAD_PASS(sqlite3_step(statement) == SQLITE_ROW, "the count has a row");
+			MAD_PASS(sqlite3_column_int(statement, 0) == 0, "no NULL row was stored");
+			sqlite3_finalize(statement);
+		}
+	}
+	sqlite3_close(database);
+}
+
 MAD_TEST_MAIN("MADDatabaseSqlite3BindingTests",
 	MAD_TEST(testNullValuesStoreNull),
 	MAD_TEST(testBlobDataStoresABlob),
@@ -474,4 +523,5 @@ MAD_TEST_MAIN("MADDatabaseSqlite3BindingTests",
 	MAD_TEST(testBitStoresAnInteger),
 	MAD_TEST(testSetYearAndGeometryStoreText),
 	MAD_TEST(testImageStoresABlob),
-	MAD_TEST(testHandBuiltBindingOutsideTheContractAsserts));
+	MAD_TEST(testHandBuiltBindingOutsideTheContractAsserts),
+	MAD_TEST(testDecimalMalformedEmptyAndOutOfRangeFailExplicitly));

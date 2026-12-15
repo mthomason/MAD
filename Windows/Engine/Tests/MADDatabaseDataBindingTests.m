@@ -213,21 +213,164 @@ static void testCanonicalDecimalPreservesExactDigits(void) {
 																			   value:value];
 	MAD_PASS(binding.datatype == MADDataTypeDecimal, "Decimal stays Decimal");
 	MAD_PASS_EQUAL(binding.value, @"1158.38", "1158.38 stays exact");
+	MAD_PASS(binding.error == nil, "a valid decimal has no error");
 
 	MADDatabaseDataBinding *wide = [[MADDatabaseDataBinding alloc] initWithDataType:MADDataTypeDecimal
 																		   fieldIndex:0
 																				value:@"12345678901234567890123456789012345678"];
-	MAD_PASS_EQUAL(wide.value, @"12345678901234567890123456789012345678", "38 digits stay exact");
+	MAD_PASS_EQUAL(wide.value, @"12345678901234567890123456789012345678", "38 significant digits stay exact");
+	MAD_PASS(wide.error == nil, "a 38-digit integer is valid");
 
-	MADDatabaseDataBinding *high = [[MADDatabaseDataBinding alloc] initWithDataType:MADDataTypeDecimal
-																		   fieldIndex:0
-																				value:@"12345678901234567890123456789012345678.12345678901234567890123456789012345678"];
-	MAD_PASS_EQUAL(high.value, [NSNull null], "beyond 38 digits stores NULL");
+	MADDatabaseDataBinding *fraction = [[MADDatabaseDataBinding alloc] initWithDataType:MADDataTypeDecimal
+																			  fieldIndex:0
+																				   value:@"0.12345678901234567890123456789012345678"];
+	MAD_PASS_EQUAL(fraction.value, @"0.12345678901234567890123456789012345678", "38 fractional digits stay exact");
+
+	MADDatabaseDataBinding *negative = [[MADDatabaseDataBinding alloc] initWithDataType:MADDataTypeDecimal
+																			 fieldIndex:0
+																				  value:@"-1158.38"];
+	MAD_PASS_EQUAL(negative.value, @"-1158.38", "negative decimals keep their sign");
 
 	MADDatabaseDataBinding *negativeZero = [[MADDatabaseDataBinding alloc] initWithDataType:MADDataTypeDecimal
 																				   fieldIndex:0
 																						value:@"-0.00"];
 	MAD_PASS_EQUAL(negativeZero.value, @"0", "negative zero canonicalises to zero");
+
+	MADDatabaseDataBinding *exponent = [[MADDatabaseDataBinding alloc] initWithDataType:MADDataTypeDecimal
+																			fieldIndex:0
+																				value:@"1.25e2"];
+	MAD_PASS_EQUAL(exponent.value, @"125", "exponent form canonicalises");
+
+	NSError *error = nil;
+	MADDatabaseDataBinding *padded = [[MADDatabaseDataBinding alloc] initWithDataType:MADDataTypeDecimal
+																		   fieldIndex:0
+																				value:@"  +001158.3800 "
+																				error:&error];
+	MAD_PASS(padded != nil, "the error-returning initializer accepts a valid decimal");
+	MAD_PASS(error == nil, "a valid decimal leaves the error nil");
+	MAD_PASS_EQUAL(padded.value, @"1158.38", "padding and leading zeros canonicalise");
+}
+
+static void testLegitimateNullZeroAndEmptyTextAreDistinguished(void) {
+	MADDatabaseDataBinding *nullFromNil = [[MADDatabaseDataBinding alloc] initWithDataType:MADDataTypeDecimal
+																				 fieldIndex:0
+																					  value:nil];
+	MAD_PASS(nullFromNil.error == nil, "a nil value is SQL NULL, not a failure");
+	MAD_PASS(nullFromNil.datatype == MADDataTypeNull, "a nil value limits to Null");
+	MAD_PASS_EQUAL(nullFromNil.value, [NSNull null], "a nil value stores NSNull");
+
+	MADDatabaseDataBinding *nullFromNull = [[MADDatabaseDataBinding alloc] initWithDataType:MADDataTypeDecimal
+																				 fieldIndex:0
+																					  value:[NSNull null]];
+	MAD_PASS(nullFromNull.error == nil, "an NSNull value is SQL NULL");
+	MAD_PASS_EQUAL(nullFromNull.value, [NSNull null], "an explicit NSNull stays NSNull");
+
+	MADDatabaseDataBinding *zero = [[MADDatabaseDataBinding alloc] initWithDataType:MADDataTypeDecimal
+																		 fieldIndex:0
+																			  value:@"0.00"];
+	MAD_PASS(zero.error == nil, "zero is a valid decimal");
+	MAD_PASS_EQUAL(zero.value, @"0", "zero canonicalises to 0");
+
+	MADDatabaseDataBinding *empty = [[MADDatabaseDataBinding alloc] initWithDataType:MADDataTypeDecimal
+																		  fieldIndex:0
+																			   value:@""];
+	MAD_PASS(empty.error != nil, "empty text in a Decimal column is an explicit failure");
+	MAD_PASS(empty.value == nil, "a failed binding has no value (never NSNull)");
+	MAD_PASS_EQUAL(empty.error.domain, MADDatabaseDataBindingErrorDomain, "empty decimal uses the binding domain");
+	MAD_PASS(empty.error.code == MADDatabaseDataBindingErrorEmptyDecimal, "empty text has the EmptyDecimal code");
+
+	MADDatabaseDataBinding *whitespace = [[MADDatabaseDataBinding alloc] initWithDataType:MADDataTypeDecimal
+																				fieldIndex:0
+																					value:@"   "];
+	MAD_PASS(whitespace.error != nil, "whitespace-only text fails");
+	MAD_PASS(whitespace.error.code == MADDatabaseDataBindingErrorEmptyDecimal, "whitespace-only is EmptyDecimal");
+
+	MADDatabaseDataBinding *stringEmpty = [[MADDatabaseDataBinding alloc] initWithDataType:MADDataTypeString
+																				 fieldIndex:0
+																					  value:@""];
+	MAD_PASS(stringEmpty.error == nil, "empty text in a String column is valid");
+	MAD_PASS_EQUAL(stringEmpty.value, @"", "empty text is preserved in a String column");
+	MAD_PASS(![stringEmpty.value isEqual:[NSNull null]], "empty text is distinct from SQL NULL");
+}
+
+static void testMalformedAndOutOfRangeDecimalsFailExplicitlyNotAsNull(void) {
+	NSArray<NSString *> *outOfRange = @[
+		@"123456789012345678901234567890123456789",
+		@"0.123456789012345678901234567890123456789",
+		@"12345678901234567890123456789012345678.12345678901234567890123456789012345678",
+		@"1e999999",
+	];
+	for (NSString *token in outOfRange) {
+		NSError *error = nil;
+		MADDatabaseDataBinding *binding = [[MADDatabaseDataBinding alloc] initWithDataType:MADDataTypeDecimal
+																			  fieldIndex:4
+																				   value:token
+																				   error:&error];
+		MAD_PASS(binding == nil, "an out-of-range decimal returns no binding");
+		MAD_PASS(error != nil, "an out-of-range decimal fills the error");
+		MAD_PASS_EQUAL(error.domain, MADDatabaseDataBindingErrorDomain, "out-of-range uses the binding domain");
+		MAD_PASS(error.code == MADDatabaseDataBindingErrorDecimalOutOfRange, "out-of-range uses DecimalOutOfRange");
+		MAD_PASS_EQUAL(error.userInfo[MADDatabaseDataBindingFieldIndexErrorKey], @4, "field index is reported");
+		MAD_PASS_EQUAL(error.userInfo[MADDatabaseDataBindingColumnNumberErrorKey], @5, "one-based column number is reported");
+
+		MADDatabaseDataBinding *legacy = [[MADDatabaseDataBinding alloc] initWithDataType:MADDataTypeDecimal
+																				fieldIndex:4
+																					 value:token];
+		MAD_PASS(legacy != nil, "legacy initializer still returns an object");
+		MAD_PASS(legacy.value == nil, "legacy initializer refuses to store NULL");
+		MAD_PASS(legacy.error != nil, "legacy initializer records the failure");
+		MAD_PASS(legacy.error.code == MADDatabaseDataBindingErrorDecimalOutOfRange, "legacy carries DecimalOutOfRange");
+		MAD_PASS(![legacy.value isEqual:[NSNull null]], "the failed value is not NSNull");
+	}
+
+	NSArray<NSString *> *malformed = @[@"not-a-number", @"12.3.4", @"1,234.56", @"--1", @"12abc"];
+	for (NSString *token in malformed) {
+		NSError *error = nil;
+		MADDatabaseDataBinding *binding = [[MADDatabaseDataBinding alloc] initWithDataType:MADDataTypeDecimal
+																			  fieldIndex:0
+																				   value:token
+																				   error:&error];
+		MAD_PASS(binding == nil, "malformed decimal returns no binding");
+		MAD_PASS(error != nil, "malformed decimal fills the error");
+		MAD_PASS(error.code == MADDatabaseDataBindingErrorInvalidDecimal, "malformed decimal uses InvalidDecimal");
+	}
+
+	NSData *data = [NSData data];
+	MADDatabaseDataBinding *unsupported = [[MADDatabaseDataBinding alloc] initWithDataType:MADDataTypeDecimal
+																				 fieldIndex:0
+																					  value:data];
+	MAD_PASS(unsupported.value == nil, "unsupported value class stores no value");
+	MAD_PASS(unsupported.error != nil, "unsupported value class reports an error");
+	MAD_PASS(unsupported.error.code == MADDatabaseDataBindingErrorUnrepresentableDecimalValue,
+			 "unsupported value class uses UnrepresentableDecimalValue");
+
+	NSString *sensitive = @"4111111111111111.99x";
+	MADDatabaseDataBinding *rejected = [[MADDatabaseDataBinding alloc] initWithDataType:MADDataTypeDecimal
+																			 fieldIndex:0
+																				  value:sensitive];
+	MAD_PASS(rejected.error != nil, "the malformed token is rejected");
+	MAD_PASS(![rejected.error.localizedFailureReason containsString:@"4111111111111111"],
+			 "the diagnostic does not include the rejected value");
+}
+
+static void testNonFiniteDecimalIsPreservedForDownstreamRejection(void) {
+	for (NSString *token in @[@"NaN", @"Infinity", @"-Infinity"]) {
+		NSError *error = nil;
+		MADDatabaseDataBinding *binding = [[MADDatabaseDataBinding alloc] initWithDataType:MADDataTypeDecimal
+																			  fieldIndex:0
+																				   value:token
+																				   error:&error];
+		MAD_PASS(binding != nil, "a non-finite token still creates a binding");
+		MAD_PASS(error == nil, "a non-finite token is not a parse failure");
+		MAD_PASS_EQUAL(binding.value, token, "the non-finite token is preserved as text");
+		MAD_PASS(binding.datatype == MADDataTypeDecimal, "the binding remains Decimal");
+		MAD_PASS(![binding.value isEqual:[NSNull null]], "a non-finite token is never turned into NULL");
+	}
+	MADDatabaseDataBinding *nanDecimal = [[MADDatabaseDataBinding alloc] initWithDataType:MADDataTypeDecimal
+																				 fieldIndex:0
+																					  value:[NSDecimalNumber decimalNumberWithString:@"NaN"]];
+	MAD_PASS(nanDecimal != nil && nanDecimal.error == nil, "NSDecimalNumber NaN is preserved");
+	MAD_PASS_EQUAL(nanDecimal.value, @"NaN", "NSDecimalNumber NaN stores the token");
 }
 
 #pragma mark - NSCopying
@@ -287,6 +430,9 @@ MAD_TEST_MAIN("MADDatabaseDataBindingTests",
 	MAD_TEST(testCanonicalRemainingFamilies),
 	MAD_TEST(testCanonicalNullColumnWithAValueStringifies),
 	MAD_TEST(testCanonicalDecimalPreservesExactDigits),
+	MAD_TEST(testLegitimateNullZeroAndEmptyTextAreDistinguished),
+	MAD_TEST(testMalformedAndOutOfRangeDecimalsFailExplicitlyNotAsNull),
+	MAD_TEST(testNonFiniteDecimalIsPreservedForDownstreamRejection),
 	MAD_TEST(testCopy),
 	MAD_TEST(testSupportsSecureCoding),
 	MAD_TEST(testNSCodingRoundTrip));

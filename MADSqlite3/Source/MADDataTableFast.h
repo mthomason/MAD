@@ -99,6 +99,15 @@ NS_ASSUME_NONNULL_BEGIN
 /// the reader otherwise stays open for the table's whole lifetime.  Idempotent.
 - (void)closeConnections;
 
+/// Fast non-finite validation for the refresh path.  Walks only the numeric
+/// columns through one raw SQLite cursor, without materializing row dictionaries
+/// or sorting, and reports the same detail text as the enumerator walk.  `handled`
+/// is NO when the table has no usable SQLite reader and the caller must fall back
+/// to its generic path; `incomplete` is YES when the scan cannot confirm every row.
+- (BOOL)containsNonFiniteNumericValueWithDetail:(NSString * _Nullable * _Nullable)detail
+                                     incomplete:(BOOL * _Nullable)incomplete
+                                        handled:(BOOL * _Nullable)handled;
+
 @end
 
 NS_ASSUME_NONNULL_END

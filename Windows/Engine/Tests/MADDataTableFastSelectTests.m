@@ -499,6 +499,42 @@ static void testRunSelectQueryErrorReportsDecimalArithmeticAndValueFailures(void
 	MADSelectRemoveTempDirectory(directory);
 }
 
+static void testNonFiniteValidationFastWalkMatchesEnumerablePath(void) {
+	NSURL *directory = MADSelectMakeTempDirectory();
+	MADDataTableFast *finite = MADSelectFastTable(directory);
+	MADDataColumn *amount = [MADDataColumn newDataColumnWithIdentifier:@"amount"];
+	amount.fieldName = amount.identifier;
+	amount.type = MADDataTypeDecimal;
+	[finite addColumn:amount];
+	[finite addRowWithDataForFieldKeys:@{@"amount": [NSDecimalNumber decimalNumberWithString:@"12.50"]}];
+	NSString *detail = nil;
+	BOOL incomplete = NO;
+	BOOL handled = NO;
+	BOOL found = [finite containsNonFiniteNumericValueWithDetail:&detail incomplete:&incomplete handled:&handled];
+	MAD_PASS(handled, "the fast scan handles a SQLite-backed table");
+	MAD_PASS(!found, "finite decimal rows pass the fast scan");
+	MAD_PASS(detail == nil, "no detail for finite rows");
+	MAD_PASS(!incomplete, "the finite scan completes");
+
+	MADDataTableFast *nonfinite = [[MADDataTableFast alloc] initWithId:8 cacheDirectory:directory];
+	MADDataColumn *nonfiniteAmount = [MADDataColumn newDataColumnWithIdentifier:@"amount"];
+	nonfiniteAmount.fieldName = nonfiniteAmount.identifier;
+	nonfiniteAmount.type = MADDataTypeDecimal;
+	[nonfinite addColumn:nonfiniteAmount];
+	[nonfinite addRowWithDataForFieldKeys:@{@"amount": [NSDecimalNumber decimalNumberWithString:@"12.50"]}];
+	[nonfinite addRowWithDataForFieldKeys:@{@"amount": [NSDecimalNumber decimalNumberWithString:@"NaN"]}];
+	detail = nil;
+	incomplete = NO;
+	handled = NO;
+	found = [nonfinite containsNonFiniteNumericValueWithDetail:&detail incomplete:&incomplete handled:&handled];
+	MAD_PASS(handled, "the fast scan handles the non-finite table");
+	MAD_PASS(found, "the fast scan rejects a non-finite decimal text value");
+	MAD_PASS(detail != nil && [detail rangeOfString:@"NaN"].location != NSNotFound, "the detail names the value");
+	MAD_PASS(detail != nil && [detail rangeOfString:@"amount"].location != NSNotFound, "the detail names the column");
+	MAD_PASS(!incomplete, "a rejected scan is complete");
+	MADSelectRemoveTempDirectory(directory);
+}
+
 MAD_TEST_MAIN("MADDataTableFastSelectTests",
 	MAD_TEST(testGroupKeysProducePositionalColumnValuePairs),
 	MAD_TEST(testEmptyGroupKeysProduceAnEmptyClause),
@@ -518,4 +554,5 @@ MAD_TEST_MAIN("MADDataTableFastSelectTests",
 	MAD_TEST(testDecimalGroupKeyEqualityUsesCanonicalValue),
 	MAD_TEST(testDecimalAggregateRejectsNonFiniteValue),
 	MAD_TEST(testRunSelectQueryErrorDistinguishesEmptyNullZeroAndFailures),
-	MAD_TEST(testRunSelectQueryErrorReportsDecimalArithmeticAndValueFailures));
+	MAD_TEST(testRunSelectQueryErrorReportsDecimalArithmeticAndValueFailures),
+	MAD_TEST(testNonFiniteValidationFastWalkMatchesEnumerablePath));

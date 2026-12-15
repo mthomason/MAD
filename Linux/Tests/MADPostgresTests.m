@@ -294,6 +294,12 @@ static void testObjectValueConversionCoversAllDataTypes(void) {
 				   @"Infinity", "Infinity decimal keeps the server token");
 	MAD_PASS_EQUAL([MADDatabasePostgres objectValueForCString:"-Infinity" isNull:NO dataType:MADDataTypeDecimal],
 				   @"-Infinity", "-Infinity decimal keeps the server token");
+	MAD_PASS_EQUAL([MADDatabasePostgres objectValueForCString:"not-a-number" isNull:NO dataType:MADDataTypeDecimal],
+				   @"not-a-number", "a malformed finite decimal keeps its token, never SQL NULL");
+	MAD_PASS_EQUAL([MADDatabasePostgres objectValueForCString:"" isNull:NO dataType:MADDataTypeDecimal],
+				   @"", "empty decimal text stays empty text, distinct from NULL");
+	MAD_PASS_EQUAL([MADDatabasePostgres objectValueForCString:"123456789012345678901234567890123456789" isNull:NO dataType:MADDataTypeDecimal],
+				   @"123456789012345678901234567890123456789", "an out-of-range finite decimal keeps its token");
 
 	MAD_PASS_EQUAL([MADDatabasePostgres objectValueForCString:"2026-10-28" isNull:NO dataType:MADDataTypeDate],
 				   @"2026-10-28", "date keeps the server calendar text");

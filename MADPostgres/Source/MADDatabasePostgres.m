@@ -390,10 +390,15 @@ static NSString *MADPostgresCanonicalTemporalString(const char *cStr) {
 				return [[NSString alloc] initWithUTF8String:cStr] ?: [NSNull null];
 			}
 			NSString *str = [[NSString alloc] initWithUTF8String:cStr];
-			if (str == nil || str.length == 0) return [NSNull null];
+			if (str == nil) return [NSNull null];
+			if (str.length == 0) return @"";
 			NSDecimalNumber *decimal = MADDecimalNumberFromString(str);
 			if (decimal == nil) {
-				return [NSNull null];
+				// Malformed or out-of-range finite decimal text: preserve the token
+				// rather than turning it into SQL NULL.  -runSQL: rejects it with an
+				// error before reaching this helper; a direct caller sees the text
+				// and can reject it too.
+				return str;
 			}
 			return decimal;
 		}
