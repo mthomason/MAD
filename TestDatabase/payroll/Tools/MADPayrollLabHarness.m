@@ -1533,14 +1533,20 @@ static MADCredential *PSCredentialFromJSON(id object) {
 	return [[MADCredential alloc] initWithUsername:username andPassword:password];
 }
 
+static NSString *PSStripIdentifierQuotes(NSString *identifier) {
+	return [[[identifier stringByReplacingOccurrencesOfString:@"\"" withString:@""]
+			 stringByReplacingOccurrencesOfString:@"[" withString:@""]
+			stringByReplacingOccurrencesOfString:@"]" withString:@""];
+}
+
 static NSString *PSResolveSourceColumnKey(MADReportExportSource *source, NSString *expected) {
 	NSArray<NSString *> *keys = source.columnKeys ?: @[];
 	NSMutableArray<NSString *> *matches = [NSMutableArray array];
 	for (NSString *key in keys) {
 		NSString *name = [source columnName:key] ?: key;
-		NSString *normalized = [name stringByReplacingOccurrencesOfString:@"\"" withString:@""];
+		NSString *normalized = PSStripIdentifierQuotes(name);
 		NSString *bare = normalized.pathExtension.length > 0 ? normalized.pathExtension : normalized;
-		NSString *keyNormalized = [key stringByReplacingOccurrencesOfString:@"\"" withString:@""];
+		NSString *keyNormalized = PSStripIdentifierQuotes(key);
 		NSString *keyBare = keyNormalized.pathExtension.length > 0 ? keyNormalized.pathExtension : keyNormalized;
 		if ([name isEqualToString:expected] || [bare isEqualToString:expected] ||
 			[key isEqualToString:expected] || [keyBare isEqualToString:expected] ||
@@ -1567,7 +1573,8 @@ static BOOL PSWriteStreamingRows(MADReportExportSource *source, NSArray *request
 		if (![requested isKindOfClass:[NSString class]]) continue;
 		NSString *sourceKey = PSResolveSourceColumnKey(source, requested);
 		if (sourceKey == nil) {
-			if (outError != NULL) *outError = [NSString stringWithFormat:@"column '%@' not found", requested];
+			if (outError != NULL) *outError = [NSString stringWithFormat:@"column '%@' not found in [%@]",
+				requested, [(source.columnKeys ?: @[]) componentsJoinedByString:@", "]];
 			return NO;
 		}
 		[sourceKeys addObject:sourceKey];
@@ -1934,6 +1941,8 @@ static void PSFinishOperation(PSRun *run, PSOpState *state) {
 			state.nodeRowsSnapshot = nodeRows;
 			fields[@"nodeRows"] = nodeRows;
 		}
+	}
+	if (state.success && document != nil) {
 		@try {
 			NSArray *exports = PSRunConfiguredExports(run, state, document);
 			state.exportResults = exports;

@@ -130,6 +130,57 @@ class LiveContext:
     targets: dict
 
 
+def provision_live_context(state: Path, cli: Path, variant: str, work_dir: Path) -> LiveContext:
+    """Builds bindings + a non-secret credential map + envelopes in ``work_dir``."""
+    bindings, target_map = bindings_template.build_live_bindings(state, variant)
+    directory = Path(work_dir) / f"live-{_safe_name(variant)}"
+    secrets = directory / "secrets"
+    secrets.mkdir(parents=True, mode=0o700, exist_ok=False)
+    os.chmod(directory, 0o700)
+    os.chmod(secrets, 0o700)
+    bindings_path = directory / "bindings.json"
+    map_path = directory / "map.json"
+    _write_json_private(bindings_path, bindings)
+    env = os.environ.copy()
+    if MESSAGES_PATH.exists():
+        env["MAD_CLI_MESSAGES"] = str(MESSAGES_PATH)
+    proc = subprocess.run(
+        [str(cli), "credentials", "template", "--bindings", str(bindings_path),
+         "--out", str(map_path), "--json"],
+        capture_output=True, text=True, env=env, timeout=60, check=False)
+    if proc.returncode != 0:
+        raise VerifyError(f"credentials template for {variant}: exit {proc.returncode}: "
+                          f"{proc.stdout[:400]} {proc.stderr[:300]}")
+    try:
+        receipt = json.loads(proc.stdout)
+    except json.JSONDecodeError as error:
+        raise VerifyError(f"credentials template for {variant} did not emit JSON: {error}") from error
+    if not isinstance(receipt, dict):
+        raise VerifyError(f"credentials template for {variant} emitted no object")
+    map_data = json.loads(map_path.read_text(encoding="utf-8"))
+    for profile in map_data.get("profiles", []):
+        profile["enabled"] = True
+    map_data["profiles"] = map_data.get("profiles", [])
+    _write_json_private(map_path, map_data)
+    version_by_id = {profile["id"]: profile.get("versionId")
+                     for profile in map_data.get("profiles", [])}
+    for entry in receipt.get("profiles", []):
+        source = entry["source"]
+        target = target_map[source]
+        version = version_by_id.get(entry["profile"])
+        envelope = {
+            "version": 1,
+            "profileId": entry["profile"],
+            "versionId": version,
+            "endpointSha256": entry["fingerprint"],
+            "user": target["username"],
+            "password": target["password"],
+        }
+        secret_path = secrets / entry["secretRef"]
+        _write_json_private(secret_path, envelope)
+    return LiveContext(variant, bindings_path, map_path, secrets, target_map)
+
+
 class Verifier:
     def __init__(self, state: Path, scale: str, cli: Path, docker: str):
         self.state = Path(state).resolve()
@@ -235,47 +286,11 @@ class Verifier:
     def provision_live(self, variant: str) -> LiveContext:
         if variant in self.live_contexts:
             return self.live_contexts[variant]
-        bindings, target_map = bindings_template.build_live_bindings(self.state, variant)
-        for target in target_map.values():
+        context = provision_live_context(self.state, self.cli, variant, self.temp_dir)
+        for target in context.targets.values():
             password = target.get("password")
             if password and password not in self.secret_values:
                 self.secret_values.append(password)
-        directory = self.temp_dir / f"live-{_safe_name(variant)}"
-        secrets = directory / "secrets"
-        secrets.mkdir(parents=True, mode=0o700, exist_ok=False)
-        os.chmod(directory, 0o700)
-        os.chmod(secrets, 0o700)
-        bindings_path = directory / "bindings.json"
-        map_path = directory / "map.json"
-        _write_json_private(bindings_path, bindings)
-        template = self.run_cli(["credentials", "template", "--bindings", str(bindings_path),
-                                 "--out", str(map_path), "--json"], timeout=60)
-        if template.returncode != 0 or not isinstance(template.parsed, dict):
-            raise VerifyError(f"credentials template for {variant}: exit {template.returncode}: "
-                              f"{template.stdout[:400]} {template.stderr[:300]}")
-        receipt = template.parsed
-        map_data = json.loads(map_path.read_text(encoding="utf-8"))
-        for profile in map_data.get("profiles", []):
-            profile["enabled"] = True
-        map_data["profiles"] = map_data.get("profiles", [])
-        _write_json_private(map_path, map_data)
-        version_by_id = {profile["id"]: profile.get("versionId")
-                         for profile in map_data.get("profiles", [])}
-        for entry in receipt.get("profiles", []):
-            source = entry["source"]
-            target = target_map[source]
-            version = version_by_id.get(entry["profile"])
-            envelope = {
-                "version": 1,
-                "profileId": entry["profile"],
-                "versionId": version,
-                "endpointSha256": entry["fingerprint"],
-                "user": target["username"],
-                "password": target["password"],
-            }
-            secret_path = secrets / entry["secretRef"]
-            _write_json_private(secret_path, envelope)
-        context = LiveContext(variant, bindings_path, map_path, secrets, target_map)
         self.live_contexts[variant] = context
         return context
 
@@ -1819,7 +1834,31 @@ def main(argv: list[str]) -> int:
     verify_parser.add_argument("--scale", choices=["small", "large"], default="small")
     verify_parser.add_argument("--docker", default=os.environ.get("MAD_PAYROLL_DOCKER", "docker"))
     verify_parser.add_argument("--cli", default=str(DEFAULT_CLI))
+    large_parser = subparsers.add_parser(
+        "large-live", help="Run the opt-in large-scale live MADQL and document checks.")
+    large_parser.add_argument("--state", default=str(DEFAULT_STATE))
+    large_parser.add_argument("--cli", default=str(DEFAULT_CLI))
+    large_parser.add_argument("--harness",
+                              default=str(LIB_DIR.parent / "build" / "mad-payroll-lab-harness"))
+    large_parser.add_argument("--docker", default=os.environ.get("MAD_PAYROLL_DOCKER", "docker"))
+    large_parser.add_argument("--out", default=None)
+    large_parser.add_argument("--skip-document", action="store_true")
+    large_parser.add_argument("--skip-madql", action="store_true")
+    large_parser.add_argument("--skip-overlap", action="store_true")
     args = parser.parse_args(argv)
+    if args.command == "large-live":
+        import payroll_large  # noqa: PLC0415
+        large_args = ["run", "--state", args.state, "--cli", args.cli,
+                      "--harness", args.harness, "--docker", args.docker]
+        if args.out:
+            large_args += ["--out", args.out]
+        if args.skip_document:
+            large_args.append("--skip-document")
+        if args.skip_madql:
+            large_args.append("--skip-madql")
+        if args.skip_overlap:
+            large_args.append("--skip-overlap")
+        return payroll_large.main(large_args)
     if args.command == "verify":
         verifier = Verifier(Path(args.state), args.scale, Path(args.cli), args.docker)
         try:

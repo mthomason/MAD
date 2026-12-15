@@ -2408,6 +2408,195 @@ class HarnessRunner:
         }
         return result
 
+    def scenario_l_live_driver_cancellation(self) -> dict:
+        slow_info = None
+        evidence = {}
+        try:
+            # PostgreSQL: lab-owned slow view over the alt_centers database.
+            pg_doc, slow_info = self.build_single_live_centers_doc(
+                "L-pg-slow", "alt_centers", "mad_payroll_slow_centers", 1.5)
+            pg_creds, pg_leaves = self.live_single_query_plan(
+                pg_doc, self.targets["alt_centers"])
+            cases = [("postgres_slow_view", pg_doc, pg_creds, pg_leaves,
+                      self.expected["flagship"]["nodes"]["CostCenter"]["rows"],
+                      True)]
+            # MySQL: employees table (300,024 rows at large scale).
+            mysql_target = self.targets["employees"]
+            mysql_source = {
+                "driver": mysql_target["driver"], "host": mysql_target["host"],
+                "port": int(mysql_target["port"]), "database": mysql_target["database"],
+                "username": mysql_target["username"], "password": mysql_target["password"],
+            }
+            mysql_doc = self.build_single_document(
+                "L-mysql", mysql_source, "EmployeeDirectory",
+                ["EmployeeId", "FirstName", "LastName", "FullName", "Gender", "HireDate"],
+                "MySQL Employees.mad", title="MySQL employees")
+            mysql_creds, mysql_leaves = self.live_single_query_plan(mysql_doc, mysql_target)
+            cases.append(("mysql_fetch", mysql_doc, mysql_creds, mysql_leaves, None, False))
+            # SQL Server: postings table (500,000 rows at large scale).
+            tds_target = self.targets["payroll"]
+            tds_source = {
+                "driver": tds_target["driver"], "host": tds_target["host"],
+                "server": tds_target["host"], "port": int(tds_target["port"]),
+                "database": tds_target["database"], "username": tds_target["username"],
+                "password": tds_target["password"],
+            }
+            tds_doc = self.build_single_document(
+                "L-tds", tds_source, "PayrollPostings",
+                ["PostingId", "EmployeeId", "PayPeriod", "GrossCents", "GrossAmount"],
+                "SQL Server Postings.mad", title="SQL Server postings")
+            tds_creds, tds_leaves = self.live_single_query_plan(tds_doc, tds_target)
+            cases.append(("sqlserver_fetch", tds_doc, tds_creds, tds_leaves, None, False))
+
+            for name, doc, creds, leaves, expected_rows, verify_rows in cases:
+                if expected_rows is None:
+                    # Read expected row count from the current scale fixture.
+                    expected_rows = (self.expected["flagship"]["nodes"][
+                        "EmployeeDirectory" if "mysql" in name else "PayrollPostings"]["rows"])
+                rows_g1 = doc.parent / f"{name}-rows-g1.json"
+                rows_retry = doc.parent / f"{name}-rows-retry.json"
+                cache_dir = doc.parent / "cache"
+                operations = [
+                    {"alias": "g1", "documentAlias": "doc",
+                     "credentialsByQueryIdentifier": creds,
+                     "stats": bool(verify_rows),
+                     "rowsPath": str(rows_g1) if verify_rows else None},
+                    {"alias": "mid_cancel", "documentAlias": "doc", "after": "g1",
+                     "credentialsByQueryIdentifier": creds, "stats": False},
+                    {"alias": "retry", "documentAlias": "doc", "after": "mid_cancel",
+                     "credentialsByQueryIdentifier": creds,
+                     "stats": bool(verify_rows),
+                     "rowsPath": str(rows_retry) if verify_rows else None},
+                ]
+                operations[0].pop("rowsPath", None) if not verify_rows else None
+                result = self.run_scenario(
+                    f"L-live-cancel-{name}",
+                    {"doc": {"path": str(doc), "cacheDirectory": str(cache_dir),
+                             "transportMode": "prefer"}},
+                    operations, identity=True, watchdog=300,
+                    triggers=[{
+                        "id": f"cancel-{name}",
+                        "when": {"event": "execute-start", "alias": "mid_cancel"},
+                        "action": "cancel", "target": "mid_cancel",
+                    }])
+                ops = result["output"]["operations"]
+                events = result["events"]
+                g1 = ops["g1"]
+                mid = ops["mid_cancel"]
+                retry = ops["retry"]
+                self.check(f"L.{name}.g1Success", g1.get("success") is True,
+                           json.dumps(g1.get("errors")), case="driverCancellation")
+                self.check(f"L.{name}.g1Rows",
+                           (g1.get("publicationAfter") or {}).get("rootRows") == expected_rows,
+                           str(g1.get("publicationAfter")), case="driverCancellation")
+                self.assert_identities(f"L.{name}.g1", events, "g1", leaves, max_identities=1)
+                g1_gen = (g1.get("publicationAfter") or {}).get("generation")
+                self.check(f"L.{name}.cancelNotSuccess", mid.get("success") is False
+                           and mid.get("cancelled") is True,
+                           f"success={mid.get('success')} cancelled={mid.get('cancelled')} "
+                           f"errors={mid.get('errors')}", case="driverCancellation")
+                self.check(f"L.{name}.cancelErrorOnce",
+                           mid.get("cancellationErrorCount") == 1
+                           and any(e.get("code") == 6 for e in mid.get("errors") or []),
+                           json.dumps(mid.get("errors")), case="driverCancellation")
+                self.check(f"L.{name}.previousPreserved",
+                           (mid.get("publicationAfter") or {}).get("generation") == g1_gen
+                           and (mid.get("publicationAfter") or {}).get("pending") is False
+                           and (mid.get("publicationAfter") or {}).get("nodeResultCount") == 0,
+                           f"before {mid.get('publicationBefore')} after {mid.get('publicationAfter')}",
+                           case="driverCancellation")
+                self._assert_cache_unchanged(f"L.{name}.cancel", mid.get("cacheBefore") or {},
+                                             mid.get("cacheAfter") or {})
+                starts = self._find_event(events, "execute-start", alias="mid_cancel")
+                cancels = self._find_event(events, "cancel-called", alias="mid_cancel")
+                executes_end = self._find_event(events, "execute-end", alias="mid_cancel")
+                ends = self._find_event(events, "operation-end", alias="mid_cancel")
+                self.check(f"L.{name}.cancelEventsPresent",
+                           len(starts) == 1 and len(cancels) == 1
+                           and len(executes_end) == 1 and len(ends) == 1,
+                           f"starts={len(starts)} cancels={len(cancels)} "
+                           f"execEnds={len(executes_end)} ends={len(ends)}",
+                           case="driverCancellation")
+                execute_ok = bool(executes_end and executes_end[0].get("success"))
+                error_text = ((executes_end[0].get("errorDescription") or "")
+                              if executes_end else "").lower()
+                interrupted_error = bool(executes_end and not execute_ok and any(
+                    token in error_text for token in
+                    ("cancel", "interrupt", "abort", "terminate", "killed", "timeout",
+                     "query execution was interrupted", "operation cancelled")))
+                latency_execute_end = round(executes_end[0]["ts"] - cancels[0]["ts"], 3) \
+                    if executes_end and cancels else None
+                latency_operation_end = round(ends[0]["ts"] - cancels[0]["ts"], 3) \
+                    if ends and cancels else None
+                g1_exec_start = self._find_event(events, "execute-start", alias="g1")
+                g1_exec_end = self._find_event(events, "execute-end", alias="g1")
+                baseline = round(g1_exec_end[0]["ts"] - g1_exec_start[0]["ts"], 3) \
+                    if g1_exec_start and g1_exec_end else None
+                if interrupted_error:
+                    behavior = "in-flight-interrupted"
+                elif execute_ok:
+                    behavior = "statement-boundary-cancelled"
+                else:
+                    behavior = "driver-error-before-cancel"
+                self.check(f"L.{name}.behaviorClassified",
+                           behavior in ("in-flight-interrupted", "statement-boundary-cancelled")
+                           or (not execute_ok and latency_operation_end is not None),
+                           f"behavior {behavior} execute_ok {execute_ok} error {error_text[:120]} "
+                           f"latency {latency_operation_end} baseline {baseline}",
+                           case="driverCancellation")
+                if behavior == "in-flight-interrupted":
+                    self.check(f"L.{name}.interruptLatencyBound",
+                               latency_execute_end is not None and latency_execute_end <= 2.0
+                               and latency_operation_end is not None and latency_operation_end <= 2.5,
+                               f"executeEnd {latency_execute_end}s operationEnd {latency_operation_end}s",
+                               case="driverCancellation")
+                self.assert_identities(f"L.{name}.retry", events, "retry", leaves, max_identities=1)
+                retry_ok = retry.get("success") is True
+                retry_gen = (retry.get("publicationAfter") or {}).get("generation")
+                self.check(f"L.{name}.retrySuccess", retry_ok, json.dumps(retry.get("errors")),
+                           case="driverCancellation")
+                self.check(f"L.{name}.retryNewGeneration",
+                           isinstance(retry_gen, str) and retry_gen and retry_gen != g1_gen,
+                           f"{g1_gen} -> {retry_gen}", case="driverCancellation")
+                self.check(f"L.{name}.retryRows",
+                           (retry.get("publicationAfter") or {}).get("rootRows") == expected_rows,
+                           str(retry.get("publicationAfter")), case="driverCancellation")
+                if verify_rows:
+                    if name == "postgres_slow_view":
+                        self._verify_centers_rows(f"L.{name}.retryRowsDigest", rows_retry)
+                    else:
+                        self._verify_ordinary_rows(f"L.{name}.retryRowsDigest", rows_retry)
+                retry_identities = self.identity_events(events, "retry")
+                g1_identities = self.identity_events(events, "g1")
+                self.check(f"L.{name}.newConnectionHealth",
+                           bool(retry_identities) and bool(g1_identities)
+                           and retry_identities[0].get("session") != g1_identities[0].get("session"),
+                           f"g1 {g1_identities[:1]} retry {retry_identities[:1]}",
+                           case="driverCancellation")
+                self.check(f"L.{name}.noLatePublish",
+                           (mid.get("publicationAfter") or {}).get("generation") == g1_gen
+                           and (retry.get("publicationAfter") or {}).get("generation") == retry_gen,
+                           "late publication detected", case="driverCancellation")
+                evidence[name] = {
+                    "behavior": behavior,
+                    "executeOk": execute_ok,
+                    "cancelError": error_text[:200],
+                    "baselineExecuteSeconds": baseline,
+                    "cancelToExecuteEndSeconds": latency_execute_end,
+                    "cancelToOperationEndSeconds": latency_operation_end,
+                    "rows": expected_rows,
+                    "g1Generation": g1_gen,
+                    "retryGeneration": retry_gen,
+                    "retrySession": (retry_identities[0].get("session")
+                                     if retry_identities else None),
+                    "inFlightSupported": behavior == "in-flight-interrupted",
+                    "statementBoundary": behavior == "statement-boundary-cancelled",
+                }
+            self.evidence["L"] = evidence
+            return {"ok": True}
+        finally:
+            self.drop_pg_slow_view(slow_info)
+
     # ------------------------------------------------------------- export race ---
 
     def _update_posting_one(self, postings_path: Path, delta_cents: int) -> None:
@@ -2729,7 +2918,7 @@ class HarnessRunner:
     # ------------------------------------------------------------------ runner ---
 
     def run(self, only: str | None = None) -> dict:
-        scenario_keys = ["A", "B", "C", "D", "E", "F", "G", "H", "I", "J", "K"]
+        scenario_keys = ["A", "B", "C", "D", "E", "F", "G", "H", "I", "J", "K", "L"]
         if only is not None and only.upper() not in scenario_keys:
             raise HarnessError(f"unknown scenario {only!r}; choose one of {', '.join(scenario_keys)}")
         scenarios = [
@@ -2744,6 +2933,7 @@ class HarnessRunner:
             ("I", self.scenario_i_ordinary_race),
             ("J", self.scenario_j_live_overlap),
             ("K", self.scenario_k_late_credential_document_switch),
+            ("L", self.scenario_l_live_driver_cancellation),
         ]
         status = {}
         for key, function in scenarios:
