@@ -244,3 +244,114 @@ this environment.
    and ordering semantics.
 4. Reconcile public documentation (`docs/developers/madql-spec.md` and CLI
    pages and their five translations) with the candidate-2 implementation.
+
+## 7. Stage 3A.3 final correctness and merge preparation (2026-12-15)
+
+- **Aggregate failures are errors end to end.** `MADDataTableFast -runSelectQuery:error:`
+  now distinguishes a legitimate SQL NULL (`NSNull`), zero, and an empty group from a
+  failed statement: prepare, bind, step, decimal conversion, arithmetic and
+  result-conversion failures return an `NSError` in `MADDatabaseSqlite3ErrorDomain`
+  (including `MADDatabaseSqlite3ErrorValueUnrepresentable`) and a nil result. The optional
+  render-data-source error methods carry those failures through
+  `MADPrintPageElementAggregate`, `MADReportPageBuilder`,
+  `MADPrintPageRenderer`, and the PDF/PDF Cairo/HTML/HTML flow/JSON report exporters as
+  `MADReportRenderErrorDomain` errors (`AggregateQueryFailed`,
+  `AggregateValueUnrepresentable`, `AggregateDefinitionInvalid`; page/context/row-add
+  failures use `PageBuildFailed`) with element, page, aggregate function display name,
+  field key and operation context where applicable, plus the underlying error for
+  query/conversion failures (definition-resolution errors carry the definition reason). A failed
+  page walk returns NO with the error before any destination is replaced; staging output
+  and temporary PDF files are removed while existing destinations stay byte-for-byte
+  unchanged. Diagnostics contain no credentials, and the older logging wrappers remain
+  for non-rendering callers. Regression coverage exercises SQL prepare/bind/step,
+  unrepresentable decimals, arithmetic overflow, NULL/zero/negative/high-precision and
+  rounding-tie positive controls, ordinary and composed reports, and every render
+  exporter; the Linux and Windows ported suites mirror the core data-table and exporter
+  checks.
+- **Cancellation and timeout failures are real and observable.** The prior macOS CI
+  failure of `testExecutorBlockingLocalQueryCancellationAndTimeout` (elapsed 14.758 s)
+  matched the full uninterrupted local triple-join work (local disabled-interrupt control
+  ~16 s; prompt interrupt ~0.055 s). The old test signalled its gate before `super
+  executeSQL:` entered SQLite, so it did not prove a source SQLite step was in flight,
+  and its 50 ms timeout could expire during setup. `MADQLSQLiteInterruptMonitor` and
+  `MADDatabaseSqlite3InterruptMonitor` now handshake that the polling thread has started
+  before the query begins and propagate startup failure as an error instead of silently
+  running without cancellation; the executor's deadline is set before the monitor thread
+  starts and remains read-only while the query runs; and source result materialization
+  checks cancellation at each `sqlite3_step` row boundary so a pre-step SQLite interrupt
+  clear cannot swallow the request. The rewritten tests cancel during a genuine source
+  SQLite custom-function probe inside a triple-join view; local cancellation and timeout
+  use the pre-step hook against a blocking local query; cleanup and an immediate
+  uncancelled retry are verified; and a test-only suppressed-interrupt positive control
+  must run long while normal local timeout interruption returns promptly. The source probe
+  test is also a positive control: an ineffective source interrupt would run the full
+  blocking join past the elapsed bound. The test-only hooks are internal methods, not
+  environment-variable injection. Linux and Windows suites carry the same deterministic
+  probe and checks.
+- **Publication reads stay on one generation.** Consumers that read a root result,
+  child result, generation or telemetry were audited: export sources, JSON report rows and
+  pages, node-scoped exports, Viewer selection/details and publish receipts capture one
+  published generation’s `MADDataResult` (the result’s rows and identity are fixed;
+  telemetry and the table object remain shared/mutable); table fallbacks use
+  `result.dataTable` whenever a result object exists, and the render data source and
+  formatter never borrow the live document table for a malformed result or an explicitly
+  nil pin. An export source for a legacy/synthetic document with no result object captures
+  the fallback table and row count once at source creation, and JSON report publishes that
+  same snapshot to the render data source, so row and page reads cannot drift apart
+  during a concurrent refresh. A stale implicit render pin is also cleared on cache
+  reset/rebind/Save As and when a root render has no current result, so a previous
+  generation cannot survive a document identity change. A deterministic regression found
+  that root render preparation sorted a stale implicit pin and could publish a new
+  generation inside `-format` after sorting the old one; the page builder now pins the
+  captured root snapshot before sorting, keeps it through the format, respects explicit
+  node pins in node-scoped renders, and demotes its pin to an implicit pin for page reads
+  so the next format re-pins. Multiple independent getters remain individually
+  synchronized rather than an atomic multi-property snapshot API.
+- **Viewer failure presentation.** Failed refresh/render status keeps a compact localized
+  primary line (`Refresh failed.`, `Showing previous result — refresh failed · Refreshed …`
+  or `Could not render the report.`). The full error detail stays in the status tooltip and
+  accessibility help; refresh-failure detail is also in `lastRefreshError` and in the
+  failure alert when alerts are presented, while render-failure detail is carried only in
+  the status detail/tooltip and accessibility help (cancellation states carry no error
+  detail). Fresh success and grouped formatting are unchanged.
+- **Independent review corrections.** The high-effort toolkit review and independent
+  subagent review findings were resolved at their causes: the `addRowWithDataForFieldKeys:error:`
+  ARC autorelease-pool out-parameter lifetime; bulk-insert prepare failure state and NULL
+  statement use; SQLite bind failure propagation; row-read missing-connection guards;
+  FIRST/LAST missing-table and missing-row failures; dynamic and group-key label row-read
+  errors through `renderError`; Windows `@finally` cleanup in the export lock and
+  node-scope paths (replaced with catch/rethrow plus normal cleanup); stale implicit pin
+  cleanup; export-source fallback snapshot; optional `unpinRenderResult` selector guards;
+  and main-thread Activity provider status update. The source-cancellation probe fixture
+  is bounded at 300 rows while keeping the in-step probe deterministic.
+- **Performance and financial regression checks.** On the final candidate, 1M composed and
+  ordinary retrieval/streaming workloads stayed at the prior bounded levels: composed
+  result slices 31.2–31.3 MiB, full CSV 31.9–32.0 MiB, cached CSV export 31.4–31.6 MiB,
+  cached JSON export 31.7–32.0 MiB (cold refresh 80.0 MiB); ordinary result slices
+  29.3–29.5 MiB, full CSV 30.6–30.8 MiB, cached CSV export 30.4–30.5 MiB, cached JSON
+  export 30.5–30.6 MiB (cold refresh 35.0 MiB). All 12 cold/warm data and export outputs
+  matched the `a632b0d4d` baseline CLI byte-for-byte. The live payroll lab passed the
+  large run (237 checks; 500,000 rows; 149,998,513,733 cents; CSV 43,781,252 bytes
+  SHA-256 `16bc924ae6aa26453fe00f626ba1e5721f9d7d44437319d1266b18060c4d0ac4`; document
+  wall 24.284 s / 146,046,976 B peak; node stream 23.105 s / 131,186,688 B peak; large
+  overlap PASS; standalone MADQL product-default remains explicitly BLOCKED with its
+  diagnostic explicit-budget path at 644–721 MiB observed across the two flagship cases
+  and prior runs, 675–744 MiB) and the restored small fixture (974 checks A–L; 1,000
+  postings; 299,450,090 cents), plus CLI/serve surfaces (39 checks) and native AppCheck.
+  The small scale and the four existing database containers were restored and verified.
+- **Known pre-existing limitation recorded for follow-up.** `MADDatabaseDataBinding`
+  still canonicalizes malformed or out-of-range Decimal tokens to SQL NULL, as its
+  existing pinning test documents; that binding policy is upstream of the Stage 3A.3
+  aggregate error propagation and is retained as a Stage 3B financial-binding follow-up
+  rather than silently changing cross-driver materialization in this PR.
+- **Deferred to later work (not part of PR #113):** standalone large MADQL query memory
+  optimization — prior large nested/WITH standalone queries needed operator-raised
+  budgets and about 675–710 MiB peak RSS, recorded as a significant Stage 3B engineering
+  concern, with no product-default ceiling changed here; standalone MADQL resource-budget
+  policy; typed runtime parameter completion; `UNION`/`UNION ALL`; multi-origin join-tree
+  expansion; new MADQL document persistence; lossless graph/document round-trip
+  architecture; broad Designer composition authoring improvements; WPF Refresh
+  Details/status parity; CLI/serve cancellation protocol expansion; SQL Server
+  MONEY/SMALLMONEY precision migration; SQLite legacy NUMERIC mapping policy; and physical
+  iOS historical performance comparison. Existing explicit refusals and supported
+  behaviors remain unchanged.
