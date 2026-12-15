@@ -132,6 +132,29 @@ deterministic wait/cancel/publication-failure controls and reports the matrix in
 * G — deterministic export race: G1 pinned CSV/JSON-report/read while G2 is
   building a changed publication; G2 then publishes a new generation; pinned G1
   is retained or refuses explicitly (never silently substituted).
+* H — composed publication race: cancellation before and inside the commit,
+  injected publish/commit failures, early leaf cancel cleanup ordering, no prior
+  generation, and stale same-document completion.
+* I — ordinary `MADOperationRefresh` publication race with the same commit,
+  failure, cleanup and stale-completion guarantees.
+* J — live overlap of a slow PostgreSQL view and the live flagship document,
+  forcing both completion orders while observing identities and exports.
+* K — late credential/document switch across distinct live documents, proving
+  the cancelled operation never touches the new visible document.
+* L — in-flight PostgreSQL/MySQL/SQL Server driver cancellation, retry health,
+  previous publication preservation, and classification of the driver behavior.
+
+`large-live` (`lib/payroll_large.py`) runs the opt-in large-scale live workload:
+the seven-node live flagship document, standalone nested-SELECT and WITH MADQL
+programs, stream verification of every posting against the independent
+generator, and large live overlap.  Product-default budget refusals are recorded
+separately from an explicitly budgeted diagnostic run.
+
+`lib/payroll_surfaces.py` records the one-shot CLI and `mad serve` surfaces
+(preview semantics, pinned exports, concurrent live refreshes, and unsupported
+cancellation methods).  `lib/payroll_appcheck.py` drives `MADPayrollAppCheck`
+over the SQLite samples and live slow-view/flagship documents for native viewer
+cancellation and pinned-export evidence.
 
 ## Benchmarks
 
@@ -153,6 +176,9 @@ Large fixtures live under `.state/bench/` and are never committed.
 * `lib/payroll_samples.py` — builds and verifies the `.mad` sample families.
 * `lib/payroll_madql.py`, `madql/` — nested/WITH MADQL programs and verifier.
 * `lib/payroll_harness.py` — credential/timing/publication acceptance matrix.
+* `lib/payroll_large.py` — opt-in large-scale live document/MADQL/overlap verifier.
+* `lib/payroll_surfaces.py` — CLI and `mad serve` surface evidence.
+* `lib/payroll_appcheck.py` — native AppKit live/SQLite check orchestrator.
 * `lib/payroll_bench.py` — performance/resource baselines.
 * `Tools/MADPayrollSampleMaker.m` — production-API document authoring tool.
 * `Tools/MADPayrollLabHarness.m` — in-process credential/timing harness.
