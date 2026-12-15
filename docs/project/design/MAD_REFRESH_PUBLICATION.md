@@ -80,8 +80,11 @@ finishing.
 successful refresh (`MADDataResult.refreshTelemetry`); the root and all
 per-node results of a composed refresh share the same object.  It is also
 written beside the derived cache as `<generation>.telemetry.json` (not in the
-portable `.mad` document) and loaded by `refreshTelemetryForResult:` when a
-generation is reopened or pinned.  A malformed or generation-mismatched
+portable `.mad` document) before the publication commit and removed if the
+publication fails, so a published generation always has its sidecar.  The
+sidecar records the publication's child generation identifiers so a reopened
+or pinned node generation recovers the producing refresh's details, and
+`refreshTelemetryForResult:` loads it.  A malformed or generation-mismatched
 sidecar is ignored; a result with no verified telemetry reports none.
 
 Collected while the refresh runs, from executed source fetches only:

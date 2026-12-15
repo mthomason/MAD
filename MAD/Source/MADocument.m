@@ -164,7 +164,7 @@ void madwarn(char *__unused err,  const char *__unused err2) { }
 @property (nonatomic, readwrite, strong) MADDesignerQuery *designerQuery;
 @property (nonatomic, readwrite, strong) MADDesignerLayout *designerLayout;
 @property (nonatomic, readwrite, strong) MADDesignerViewer *designerViewer;
-@property (nonatomic, strong) NSLock *publicationGateLock;
+@property (nonatomic, strong) NSRecursiveLock *publicationGateLock;
 @property (nonatomic, strong) NSRecursiveLock *publicationStateLock;
 
 @end
@@ -191,8 +191,22 @@ void madwarn(char *__unused err,  const char *__unused err2) { }
 	return _reportFormatter != nil ? _reportFormatter.numberOfPages : 0;
 }
 
+- (MADDataTableFast *)dataTable {
+	[_publicationStateLock lock];
+	MADDataTableFast *table = _dataTable;
+	[_publicationStateLock unlock];
+	return table;
+}
+
+- (void)setDataTable:(MADDataTableFast *)dataTable {
+	[_publicationStateLock lock];
+	_dataTable = dataTable;
+	[_publicationStateLock unlock];
+}
+
 - (NSUInteger)numberOfResults {
-	return _dataTable != nil ? _dataTable.rowCounter : 0;
+	MADDataTableFast *table = self.dataTable;
+	return table != nil ? table.rowCounter : 0;
 }
 
 // -paper, not _paper.  The ivar stays nil until the lazy -paper accessor builds it from
@@ -231,12 +245,14 @@ void madwarn(char *__unused err,  const char *__unused err2) { }
 }
 
 - (void)resetCache {
+	[_publicationGateLock lock];
 	MADDataTableFast *datatable = [[MADDataTableFast alloc] initWithId:self.documentStore.cacheNamespaceHash];
 	datatable.cacheDelegate = self;
 	if (self.suppressCacheLoad) {
 		self.dataTable = datatable;
 		self.currentResult = nil;
 		self.nodeResults = nil;
+		[_publicationGateLock unlock];
 		return;
 	}
 	NSError *error = nil;
@@ -245,7 +261,6 @@ void madwarn(char *__unused err,  const char *__unused err2) { }
 	if (error != nil && error.code != -215) {
 		os_log_error(GetMadLog(), "Error: %@", error);
 	}
-	self.dataTable = datatable;
 	MADDataResult *loadedResult = loaded ? [MADDataResult resultWithDataTable: datatable
 																columnMapURL: cacheURL] : nil;
 	if (loadedResult != nil) {
@@ -255,8 +270,10 @@ void madwarn(char *__unused err,  const char *__unused err2) { }
 			loadedResult.refreshTelemetry = telemetry;
 		}
 	}
+	self.dataTable = datatable;
 	self.currentResult = loadedResult;
 	self.nodeResults = nil;
+	[_publicationGateLock unlock];
 }
 
 #pragma mark - Publication
@@ -301,6 +318,7 @@ void madwarn(char *__unused err,  const char *__unused err2) { }
 }
 
 - (MADDataResult *)beginRefreshResultWithError:(NSError * __autoreleasing *)error {
+	[_publicationGateLock lock];
 	// Establish the last published result from the cache before staging the next
 	// one, so a failed refresh has something to leave usable.
 	if (self.currentResult == nil) {
@@ -318,7 +336,6 @@ void madwarn(char *__unused err,  const char *__unused err2) { }
 															dataTable: table
 													   rowDatabaseURL: table.rowDatabaseURL
 														 columnMapURL: columnMapURL];
-	[_publicationGateLock lock];
 	[_publicationStateLock lock];
 	_pendingResult = pending;
 	[_publicationStateLock unlock];
@@ -388,11 +405,35 @@ void madwarn(char *__unused err,  const char *__unused err2) { }
 		return NO;
 	}
 
+	NSDate *publishedAt = [NSDate date];
+	MADRefreshTelemetry *publishedTelemetry = nil;
+	NSURL *telemetryDirectory = pendingResult.columnMapURL.URLByDeletingLastPathComponent;
+	if (telemetry != nil) {
+		NSMutableArray<NSString *> *nodeIdentifiers = [NSMutableArray array];
+		NSArray<NSNumber *> *nodeKeys = [[nodeResults allKeys] sortedArrayUsingSelector: @selector(compare:)];
+		for (NSNumber *key in nodeKeys) {
+			MADDataResult *node = nodeResults[key];
+			if (node.identifier.length > 0) [nodeIdentifiers addObject: node.identifier];
+		}
+		publishedTelemetry = [[telemetry telemetryBySettingPublishedAt: publishedAt]
+			telemetryBySettingNodeGenerationIdentifiers: [nodeIdentifiers copy]];
+		NSError *telemetryError = nil;
+		if (!MADRefreshTelemetryWriteSidecar(publishedTelemetry, telemetryDirectory, &telemetryError)) {
+			if (error != NULL) {
+				*error = telemetryError ?: [NSError errorWithDomain: NSStringFromClass([self class]) code: 8 userInfo: nil];
+			}
+			return NO;
+		}
+	}
+
 	[_publicationGateLock lock];
 	[_publicationStateLock lock];
 	BOOL isStaged = (_pendingResult == pendingResult);
 	[_publicationStateLock unlock];
 	if (!isStaged) {
+		if (publishedTelemetry != nil) {
+			MADRefreshTelemetryRemoveSidecar(pendingResult.identifier, telemetryDirectory);
+		}
 		[_publicationGateLock unlock];
 		if (error != NULL) {
 			*error = [NSError errorWithDomain: NSStringFromClass([self class])
@@ -406,14 +447,14 @@ void madwarn(char *__unused err,  const char *__unused err2) { }
 	if (![self writePublishedColumnMapData: columnMap
 									toURL: self.urlDataTableCache
 									error: &writeError]) {
+		if (publishedTelemetry != nil) {
+			MADRefreshTelemetryRemoveSidecar(pendingResult.identifier, telemetryDirectory);
+		}
 		[_publicationGateLock unlock];
 		if (error != NULL) *error = writeError ?: [NSError errorWithDomain: NSStringFromClass([self class]) code: 5 userInfo: nil];
 		return NO;
 	}
 
-	NSDate *publishedAt = [NSDate date];
-	MADRefreshTelemetry *publishedTelemetry = telemetry != nil
-		? [telemetry telemetryBySettingPublishedAt: publishedAt] : nil;
 	pendingResult.refreshTelemetry = publishedTelemetry;
 	for (NSNumber *key in nodeResults) {
 		nodeResults[key].refreshTelemetry = publishedTelemetry;
@@ -436,15 +477,6 @@ void madwarn(char *__unused err,  const char *__unused err2) { }
 	[_publicationGateLock unlock];
 
 	[[NSFileManager defaultManager] removeItemAtURL: pendingResult.columnMapURL error: NULL];
-
-	if (publishedTelemetry != nil) {
-		NSURL *cacheDirectory = pendingResult.columnMapURL.URLByDeletingLastPathComponent;
-		NSError *telemetryError = nil;
-		if (!MADRefreshTelemetryWriteSidecar(publishedTelemetry, cacheDirectory, &telemetryError)) {
-			os_log_error(GetMadLog(), "Could not write refresh telemetry sidecar: %@",
-						 telemetryError.localizedDescription ?: @"unknown error");
-		}
-	}
 	return YES;
 }
 
@@ -459,15 +491,44 @@ void madwarn(char *__unused err,  const char *__unused err2) { }
 	(void)[self removeStagedResultFiles: pending];
 }
 
+- (BOOL)resultIsInstalledGenerationLocked:(MADDataResult *)candidate {
+	if (candidate == nil) return NO;
+	NSString *identifier = candidate.identifier;
+	NSString *rowPath = candidate.rowDatabaseURL.path;
+	MADDataResult *current = _currentResult;
+	if (current == candidate ||
+		(identifier.length > 0 && [current.identifier isEqualToString: identifier]) ||
+		(rowPath.length > 0 && [current.rowDatabaseURL.path isEqualToString: rowPath])) {
+		return YES;
+	}
+	for (MADDataResult *node in _nodeResults.allValues) {
+		if (node == candidate ||
+			(identifier.length > 0 && [node.identifier isEqualToString: identifier]) ||
+			(rowPath.length > 0 && [node.rowDatabaseURL.path isEqualToString: rowPath])) {
+			return YES;
+		}
+	}
+	return NO;
+}
+
 - (NSError *)discardPendingResult:(MADDataResult *)pendingResult {
 	if (pendingResult == nil) return nil;
+	BOOL wasPending = NO;
+	BOOL isInstalledGeneration = NO;
 	[_publicationGateLock lock];
 	[_publicationStateLock lock];
 	if (_pendingResult == pendingResult) {
 		_pendingResult = nil;
+		wasPending = YES;
+	} else {
+		// A superseded staging result still belongs to this cleanup path, but a
+		// result that has become the document's current generation (or a node
+		// result) must never be closed or deleted by a stale discard.
+		isInstalledGeneration = [self resultIsInstalledGenerationLocked: pendingResult];
 	}
 	[_publicationStateLock unlock];
 	[_publicationGateLock unlock];
+	if (!wasPending && isInstalledGeneration) return nil;
 	return [self removeStagedResultFiles: pendingResult];
 }
 
@@ -504,8 +565,10 @@ void madwarn(char *__unused err,  const char *__unused err2) { }
 	if (result.refreshTelemetry != nil) return result.refreshTelemetry;
 	NSURL *mapURL = result.columnMapURL;
 	NSURL *cacheDirectory = mapURL.URLByDeletingLastPathComponent ?: [self cachedFilesDirectory];
-	MADRefreshTelemetry *telemetry = MADRefreshTelemetryReadSidecar(result.identifier, cacheDirectory);
-	if (telemetry != nil && [telemetry.generationIdentifier isEqualToString: result.identifier]) {
+	MADRefreshTelemetry *telemetry = MADRefreshTelemetryReadSidecarForResult(result.identifier, cacheDirectory);
+	if (telemetry != nil &&
+		([telemetry.generationIdentifier isEqualToString: result.identifier] ||
+		 [telemetry.nodeGenerationIdentifiers containsObject: result.identifier])) {
 		result.refreshTelemetry = telemetry;
 		return telemetry;
 	}
@@ -564,7 +627,7 @@ void madwarn(char *__unused err,  const char *__unused err2) { }
 		_autosaveEnabled = YES;
 		_saveTargetURL = url.copy;
 		_documentStore = [MADDocumentStore storeForDocumentURL: url];
-		_publicationGateLock = [[NSLock alloc] init];
+		_publicationGateLock = [[NSRecursiveLock alloc] init];
 		_publicationStateLock = [[NSRecursiveLock alloc] init];
 		
 		NSUInteger dataTableIdHash = self.documentStore.cacheNamespaceHash;
@@ -991,6 +1054,7 @@ completionHandler:(void (^ __nullable)(BOOL))completionHandler {
 		!MADocumentURLsReferToSamePath(self.saveTargetURL, target);
 	self.saveTargetURL = target;
 	if (targetChanged) {
+		[_publicationGateLock lock];
 		// Relative sources resolve against the saved document's directory, so a
 		// Save As to another location must rebuild the connection from the new
 		// target on the next use.  The cache/publication namespace follows the new
@@ -999,7 +1063,8 @@ completionHandler:(void (^ __nullable)(BOOL))completionHandler {
 		[self discardPendingResult];
 		self.database = nil;
 		[self resetMainQuery];
-		[self.dataTable closeConnections];
+		MADDataTableFast *oldTable = self.dataTable;
+		[oldTable closeConnections];
 		[self.documentStore rebindDocumentURL: target];
 		MADDataTableFast *datatable = [[MADDataTableFast alloc] initWithId:self.documentStore.cacheNamespaceHash];
 		datatable.cacheDelegate = self;
@@ -1008,6 +1073,7 @@ completionHandler:(void (^ __nullable)(BOOL))completionHandler {
 		self.currentResult = nil;
 		self.nodeResults = nil;
 		self.suppressCacheLoad = YES;
+		[_publicationGateLock unlock];
 	}
 	return YES;
 }

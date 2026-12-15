@@ -3327,6 +3327,47 @@ static MADOperationRefreshComposed *MADRefreshTestRunComposedSync(MADHeadlessDoc
 	XCTAssertNotEqualObjects(document.currentResult.identifier, g1.identifier);
 }
 
+- (void)testDiscardingInstalledResultDoesNotRemovePublishedGeneration {
+	MADGatePublicationDocument *document = MADRefreshTestNewGateDocument();
+	XCTAssertNotNil(document);
+	NSError *error = nil;
+	XCTAssertTrue(MADReportExporterRefreshDocument(document, &error), @"%@", error);
+	MADDataResult *published = document.currentResult;
+	XCTAssertNotNil(published);
+	NSString *rowPath = published.rowDatabaseURL.path;
+	NSArray<NSString *> *entriesBefore = MADRefreshTestCacheEntries(document);
+	XCTAssertTrue([[NSFileManager defaultManager] fileExistsAtPath: rowPath]);
+
+	NSError *discardError = [document discardPendingResult: published];
+	XCTAssertNil(discardError, @"an installed result is not pending staging: %@", discardError);
+	XCTAssertTrue(document.currentResult == published, @"the published result remains installed");
+	XCTAssertTrue([[NSFileManager defaultManager] fileExistsAtPath: rowPath],
+				  @"discarding an installed result does not delete its row database");
+	XCTAssertEqualObjects(MADRefreshTestCacheEntries(document), entriesBefore);
+}
+
+- (void)testDiscardingInstalledNodeResultDoesNotRemovePublishedGeneration {
+	MADGatePublicationDocument *document = (MADGatePublicationDocument *)MADRefreshTestTwoLeafGraph([MADGatePublicationDocument class]);
+	XCTAssertNotNil(document);
+	if (document == nil) return;
+	MADOperationRefreshComposed *refresh = MADRefreshTestRunComposedSync(document);
+	XCTAssertEqual(refresh.errors.count, (NSUInteger)0, @"%@", refresh.errors.firstObject);
+	MADDataResult *root = document.currentResult;
+	MADDataResult *node = document.nodeResults.allValues.firstObject;
+	XCTAssertNotNil(root);
+	XCTAssertNotNil(node);
+	if (node == nil) return;
+	NSString *rootPath = root.rowDatabaseURL.path;
+	NSString *nodePath = node.rowDatabaseURL.path;
+	NSArray<NSString *> *entriesBefore = MADRefreshTestCacheEntries(document);
+	NSError *discardError = [document discardPendingResult: node];
+	XCTAssertNil(discardError);
+	XCTAssertTrue(document.currentResult == root);
+	XCTAssertTrue([[NSFileManager defaultManager] fileExistsAtPath: rootPath]);
+	XCTAssertTrue([[NSFileManager defaultManager] fileExistsAtPath: nodePath]);
+	XCTAssertEqualObjects(MADRefreshTestCacheEntries(document), entriesBefore);
+}
+
 - (void)testSupersededStagedResultRefusedWithoutTouchingNewerStaging {
 	MADGatePublicationDocument *document = MADRefreshTestNewGateDocument();
 	XCTAssertNotNil(document);
@@ -3414,8 +3455,22 @@ static MADOperationRefreshComposed *MADRefreshTestRunComposedSync(MADHeadlessDoc
 	XCTAssertEqualObjects(refresh.publishedTelemetry.generationIdentifier, root.identifier);
 
 	NSString *sidecarName = [root.identifier stringByAppendingString: @".telemetry.json"];
-	XCTAssertTrue([[NSFileManager defaultManager] fileExistsAtPath:
-		[document.cachedFilesDirectory.path stringByAppendingPathComponent: sidecarName]]);
+	NSString *sidecarPath = [document.cachedFilesDirectory.path stringByAppendingPathComponent: sidecarName];
+	XCTAssertTrue([[NSFileManager defaultManager] fileExistsAtPath: sidecarPath]);
+	NSData *sidecarData = [NSData dataWithContentsOfFile: sidecarPath];
+	NSDictionary *sidecarObject = sidecarData != nil
+		? [NSJSONSerialization JSONObjectWithData: sidecarData options: 0 error: NULL] : nil;
+	MADDataResult *node = document.nodeResults.allValues.firstObject;
+	XCTAssertNotNil(node);
+	if (node != nil) {
+		XCTAssertTrue([sidecarObject[@"nodeGenerations"] containsObject: node.identifier],
+					  @"the sidecar records its child generation identifiers");
+		NSURL *cacheDirectory = document.cachedFilesDirectory;
+		MADRefreshTelemetry *nodeTelemetry = MADRefreshTelemetryReadSidecarForResult(node.identifier, cacheDirectory);
+		XCTAssertNotNil(nodeTelemetry, @"a pinned node generation recovers the producing refresh telemetry");
+		XCTAssertEqualObjects(nodeTelemetry.generationIdentifier, root.identifier);
+		XCTAssertEqual(nodeTelemetry.rowsReceived, telemetry.rowsReceived);
+	}
 }
 
 - (void)testComposedCancelBeforeCommitPreservesNodeResultsAndCleansAllStaging {
@@ -3814,7 +3869,7 @@ static MADOperationRefreshComposed *MADRefreshTestRunComposedSync(MADHeadlessDoc
 	table.readError = [NSError errorWithDomain: @"MADTest" code: 7
 									  userInfo: @{ NSLocalizedDescriptionKey: @"forced read failure" }];
 	NSData *previous = [@"previous export bytes\n" dataUsingEncoding: NSUTF8StringEncoding];
-	NSArray<Class<MADReportExporting>> *formats = @[ [MADReportExporterCSV class], [MADReportExporterJSON class] ];
+	NSArray<Class<MADReportExporting>> *formats = @[ [MADReportExporterCSV class], [MADReportExporterJSON class], [MADReportExporterText class] ];
 	for (Class<MADReportExporting> exporterClass in formats) {
 		NSString *name = [NSString stringWithFormat: @"failed-%@.out", [exporterClass formatName]];
 		NSURL *url = [NSURL fileURLWithPath: [directory stringByAppendingPathComponent: name]];

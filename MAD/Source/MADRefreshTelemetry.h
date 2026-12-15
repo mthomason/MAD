@@ -85,10 +85,15 @@ typedef NS_ENUM(NSInteger, MADRefreshDatabaseKind) {
 @property (readonly, nonatomic) NSTimeInterval sourceExecutionSeconds;
 @property (readonly, nonatomic) NSTimeInterval localCompositionSeconds;
 @property (readonly, nonatomic) NSTimeInterval totalRefreshSeconds;
+/// Per-node result generation identifiers installed by this publication.  They
+/// share this telemetry and are recorded in its sidecar so a pinned read of a
+/// child generation can recover the producing refresh's details.
+@property (readonly, nonatomic, copy) NSArray<NSString *> *nodeGenerationIdentifiers;
 
 /// Returns a copy stamped with the verified publication time; the document's
 /// commit path uses this once the generation is committed.
 - (instancetype)telemetryBySettingPublishedAt:(NSDate *)publishedAt;
+- (instancetype)telemetryBySettingNodeGenerationIdentifiers:(NSArray<NSString *> *)identifiers;
 
 @end
 
@@ -125,6 +130,12 @@ FOUNDATION_EXPORT BOOL MADRefreshTelemetryWriteSidecar(MADRefreshTelemetry *tele
 													   NSError * _Nullable __autoreleasing * _Nullable error);
 FOUNDATION_EXPORT MADRefreshTelemetry * _Nullable
 MADRefreshTelemetryReadSidecar(NSString *generationIdentifier, NSURL *cacheDirectory);
+/// Reads the sidecar for a published generation or for a node generation that
+/// was installed by the same publication.
+FOUNDATION_EXPORT MADRefreshTelemetry * _Nullable
+MADRefreshTelemetryReadSidecarForResult(NSString *resultIdentifier, NSURL *cacheDirectory);
+FOUNDATION_EXPORT BOOL MADRefreshTelemetryRemoveSidecar(NSString *generationIdentifier,
+														NSURL *cacheDirectory);
 
 NS_ASSUME_NONNULL_END
 

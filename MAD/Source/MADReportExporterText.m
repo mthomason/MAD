@@ -126,21 +126,34 @@ static void MADReportExporterAppendSpaces(NSMutableString *out, NSUInteger count
 	}
 
 	NSMutableArray <NSArray <NSString *> *> *rows = [NSMutableArray arrayWithCapacity: source.numberOfRows];
-	NSEnumerator <NSDictionary <NSString *, id> *> *enumerator = [source rowEnumerator];
-	NSDictionary <NSString *, id> *row = nil;
-	while ((row = [enumerator nextObject]) != nil) {
-		if (![row isKindOfClass: [NSDictionary class]]) continue;
+	NSError *readFailure = nil;
+	MADReportRowReader *reader = [source rowReaderFromRow: 0 limit: NSNotFound error: &readFailure];
+	while (readFailure == nil) {
+		@autoreleasepool {
+			NSError *rowError = nil;
+			NSDictionary <NSString *, id> *row = [reader nextRowWithError: &rowError];
+			if (row == nil) {
+				if (rowError != nil) readFailure = rowError;
+				break;
+			}
+			if (![row isKindOfClass: [NSDictionary class]]) continue;
 
-		NSMutableArray <NSString *> *cells = [NSMutableArray arrayWithCapacity: columnKeys.count];
-		column = 0;
-		for (NSString *columnKey in columnKeys) {
-			NSString *cell = MADReportExporterTextCell([source stringForValue: row[columnKey]
-																  columnKey: columnKey]);
-			[cells addObject: cell];
-			widths[column] = @(MAX(widths[column].unsignedIntegerValue, cell.length));
-			column++;
+			NSMutableArray <NSString *> *cells = [NSMutableArray arrayWithCapacity: columnKeys.count];
+			column = 0;
+			for (NSString *columnKey in columnKeys) {
+				NSString *cell = MADReportExporterTextCell([source stringForValue: row[columnKey]
+																	  columnKey: columnKey]);
+				[cells addObject: cell];
+				widths[column] = @(MAX(widths[column].unsignedIntegerValue, cell.length));
+				column++;
+			}
+			[rows addObject: cells];
 		}
-		[rows addObject: cells];
+	}
+	[reader close];
+	if (readFailure != nil) {
+		if (error != NULL) *error = readFailure;
+		return NO;
 	}
 
 	NSMutableString *out = [[NSMutableString alloc] init];

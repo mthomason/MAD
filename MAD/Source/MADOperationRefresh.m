@@ -271,7 +271,9 @@ static void MADApplyDocumentTransport(id<MADDocumentDataProtocol> document,
 /// numeric string.  Scan the staged table before publication; the first such
 /// value fails the whole refresh with E_UNREPRESENTABLE.
 static BOOL MADRefreshStringIsNonFinite(NSString *value) {
-	NSString *lower = value.lowercaseString;
+	NSString *trimmed = [value stringByTrimmingCharactersInSet:
+		[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+	NSString *lower = trimmed.lowercaseString;
 	return [lower isEqualToString: @"nan"] || [lower isEqualToString: @"+nan"] ||
 		[lower isEqualToString: @"-nan"] || [lower isEqualToString: @"inf"] ||
 		[lower isEqualToString: @"+inf"] || [lower isEqualToString: @"-inf"] ||
@@ -608,7 +610,7 @@ static NSError *MADRemoveStagedLeafFiles(MADDataTableFast *table, NSURL *columnM
 	id <MADDocumentDataProtocol> document = self.document;
 
 	if (self.cancellationRequested) {
-		MADDataResult *staged = [self stagedResultFromDependency] ?: document.pendingResult;
+		MADDataResult *staged = [self stagedResultFromDependency];
 		self.stagedResult = staged;
 		[self finishCancelledWithCleanup: [self discardOwnedStaging: staged]];
 		return;
@@ -623,7 +625,6 @@ static NSError *MADRemoveStagedLeafFiles(MADDataTableFast *table, NSURL *columnM
 	}
 
 	MADDataResult *staged = [self stagedResultFromDependency];
-	if (staged == nil) staged = document.pendingResult;
 	self.stagedResult = staged;
 	// Never write into the live result: the initializer must have staged one.
 	if (staged == nil) {
@@ -695,6 +696,7 @@ static NSError *MADRemoveStagedLeafFiles(MADDataTableFast *table, NSURL *columnM
 	// back to this operation thread.
 	__block NSString *queryString = nil;
 	__block NSArray *fieldKeys = nil;
+	__block NSError *compileError = nil;
 	MADOperationRefreshRunOnMain(^{
 		RptqStoreContext *private = document.storeContext;
 		MADQueryFull *query = document.mainQuery;
@@ -704,11 +706,16 @@ static NSError *MADRemoveStagedLeafFiles(MADDataTableFast *table, NSURL *columnM
 			os_log_error(OS_LOG_DEFAULT, "Error: %@", sqlError);
 		}
 		fieldKeys = query.fieldKeys;
+		compileError = sqlError;
 	});
 	[document dataTableSetDataDelegate:document];
 
 	if (self.cancellationRequested) {
 		[self finishCancelledWithCleanup: [self discardOwnedStaging: staged]];
+		return;
+	}
+	if (compileError != nil) {
+		[self completeWithError: compileError cleanupErrors: [self discardOwnedStaging: staged]];
 		return;
 	}
 	// Stage the rows in the refresh's own table; the current result stays the
@@ -1158,8 +1165,9 @@ static NSError *MADRemoveStagedLeafFiles(MADDataTableFast *table, NSURL *columnM
 		_lastNodeCancelled = NO;
 		if (plan.composing) {
 			NSString *identifier = NSUUID.UUID.UUIDString;
-			MADDataTableFast *table = [[MADDataTableFast alloc] initWithId: identifier.hash cacheDirectory: cacheDirectory];
-			table.cacheFileIdentifier = identifier;
+			MADDataTableFast *table = [[MADDataTableFast alloc] initWithId: identifier.hash
+																		cacheFileIdentifier: identifier
+																			cacheDirectory: cacheDirectory];
 			NSURL *columnMap = [cacheDirectory URLByAppendingPathComponent: [identifier stringByAppendingString: @".mdcache"]];
 			if (![self refreshComposingNode: plan
 					   resultsByIdentifier: resultsByIdentifier
@@ -1434,12 +1442,20 @@ static NSError *MADRemoveStagedLeafFiles(MADDataTableFast *table, NSURL *columnM
 	// escape a literal through the live connection, so a filter value has to be
 	// escaped the way the session that executes it reads.  Compiling during the
 	// planning pass would use the driver's sessionless fallback for every leaf.
-	NSError *sqlError = nil;
-	MADQueryFull *compiler = [[MADQueryFull alloc] initWithQuery: plan.query andQueryLimit: NSUIntegerMax];
-	compiler.database = database;
-	compiler.requiredQueryFields = plan.requiredFields;
-	NSString *sql = [compiler copySQLWithManagedObjectContext: _document.storeContext error: &sqlError];
-	if (sql.length == 0) {
+	// The store context is main-queue-owned, so the compile runs on main.
+	__block NSString *sql = nil;
+	__block NSArray<NSString *> *leafFieldKeys = nil;
+	__block NSError *sqlError = nil;
+	MADOperationRefreshRunOnMain(^{
+		NSError *compileFailure = nil;
+		MADQueryFull *compiler = [[MADQueryFull alloc] initWithQuery: plan.query andQueryLimit: NSUIntegerMax];
+		compiler.database = database;
+		compiler.requiredQueryFields = plan.requiredFields;
+		sql = [compiler copySQLWithManagedObjectContext: _document.storeContext error: &compileFailure];
+		leafFieldKeys = compiler.fieldKeys;
+		sqlError = compileFailure;
+	});
+	if (sqlError != nil || sql.length == 0) {
 		[database closeConnection: dbconn];
 		NSMutableDictionary *userInfo = [NSMutableDictionary dictionary];
 		userInfo[NSLocalizedDescriptionKey] = [NSString stringWithFormat:
@@ -1455,11 +1471,12 @@ static NSError *MADRemoveStagedLeafFiles(MADDataTableFast *table, NSURL *columnM
 		return nil;
 	}
 	plan.sql = sql;
-	plan.fieldKeys = compiler.fieldKeys;
+	plan.fieldKeys = leafFieldKeys;
 
 	NSString *identifier = NSUUID.UUID.UUIDString;
-	MADDataTableFast *table = [[MADDataTableFast alloc] initWithId: identifier.hash cacheDirectory: cacheDirectory];
-	table.cacheFileIdentifier = identifier;
+	MADDataTableFast *table = [[MADDataTableFast alloc] initWithId: identifier.hash
+																cacheFileIdentifier: identifier
+																	cacheDirectory: cacheDirectory];
 
 	if ([database respondsToSelector: @selector(setQueryCancellationCheck:)]) {
 		__weak MADOperationRefreshComposed *weakSelf = self;
@@ -1598,6 +1615,7 @@ static NSError *MADRemoveStagedLeafFiles(MADDataTableFast *table, NSURL *columnM
 
 	__block NSString *sql = nil;
 	__block NSArray<NSString *> *fieldKeys = nil;
+	__block NSDictionary<NSString *, RptqDatabaseSchemaField *> *outputFields = nil;
 	__block NSError *compileError = nil;
 	MADOperationRefreshRunOnMain(^{
 		MADQueryFull *compiler = [[MADQueryFull alloc] initWithQuery: plan.query andQueryLimit: NSUIntegerMax];
@@ -1605,10 +1623,11 @@ static NSError *MADRemoveStagedLeafFiles(MADDataTableFast *table, NSURL *columnM
 		compiler.composingResolver = resolver;
 		sql = [compiler copySQLWithManagedObjectContext: document.storeContext error: &compileError];
 		fieldKeys = compiler.fieldKeys;
+		outputFields = [compiler.fields copy];
 	});
 
 	NSError *error = compileError;
-	if (sql.length == 0) {
+	if (compileError != nil || sql.length == 0) {
 		[composer closeDatabaseConnectionIfOpen];
 		if (![[NSFileManager defaultManager] removeItemAtURL: scratchURL error: NULL] &&
 			[[NSFileManager defaultManager] fileExistsAtPath: scratchURL.path]) {
@@ -1671,6 +1690,20 @@ static NSError *MADRemoveStagedLeafFiles(MADDataTableFast *table, NSURL *columnM
 		_lastNodeError = executeError ?: [NSError errorWithDomain: MADOperationRefreshErrorDomain code: MADOperationRefreshErrorExecute userInfo: @{
 			NSLocalizedDescriptionKey: NSLocalizedString(@"The composition join failed.", @"Composition join failure.") }];
 		return NO;
+	}
+	// SQLite cannot infer DECIMAL from an attached cache column's TEXT affinity.
+	// Restore each output column's declared MAD type and scale from the output
+	// schema so composed decimal columns stay Decimal for reads, aggregates,
+	// ordering and exports.
+	for (MADDataColumn *column in intoTable.columns.allValues) {
+		NSString *outputKey = column.identifier ?: column.fieldName;
+		RptqDatabaseSchemaField *schemaField = outputFields[outputKey];
+		if (column == nil || schemaField == nil) continue;
+		MADDataType declaredType = (MADDataType)schemaField.dataType;
+		if (declaredType != MADDataTypeUnknown && declaredType != MADDataTypeNull) {
+			column.type = declaredType;
+		}
+		if (schemaField.decimals > 0) column.dataPercision = schemaField.decimals;
 	}
 	NSString *nonFiniteDetail = nil;
 	BOOL validationIncomplete = NO;

@@ -90,6 +90,13 @@ NS_ASSUME_NONNULL_BEGIN
 /// The same value spelling into a streaming sink.
 + (void)appendValue:(nullable id)value toSink:(MADReportJSONSink *)sink source:(MADReportExportSource *)source;
 
+/// The value spelling with the column's declared scale applied to numbers, so
+/// JSON spells a declared-scale decimal the same way CSV, text and the CLI do.
++ (void)appendValue:(nullable id)value
+			 toSink:(MADReportJSONSink *)sink
+			 source:(MADReportExportSource *)source
+		  columnKey:(nullable NSString *)columnKey;
+
 @end
 
 NS_ASSUME_NONNULL_END

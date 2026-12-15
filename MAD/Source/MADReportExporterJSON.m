@@ -256,7 +256,7 @@ static const NSUInteger MADReportJSONSinkFlushThreshold = 262144;
 				for (NSString *columnKey in source.columnKeys) {
 					if (column > 0) [sink appendString: @", "];
 					[sink appendFormat: @"%@: ", [MADReportExporterJSON quotedString: columnKey]];
-					[MADReportExporterJSON appendValue: row[columnKey] toSink: sink source: source];
+					[MADReportExporterJSON appendValue: row[columnKey] toSink: sink source: source columnKey: columnKey];
 					column++;
 				}
 				[sink appendString: @" }"];
@@ -309,17 +309,31 @@ static const NSUInteger MADReportJSONSinkFlushThreshold = 262144;
 }
 
 + (void)appendValue:(nullable id)value toSink:(MADReportJSONSink *)sink source:(MADReportExportSource *)source {
+	[self appendValue: value toSink: sink source: source columnKey: nil];
+}
+
++ (void)appendValue:(nullable id)value
+			 toSink:(MADReportJSONSink *)sink
+			 source:(MADReportExportSource *)source
+		  columnKey:(nullable NSString *)columnKey {
 	if (value == nil || value == [NSNull null]) {
 		[sink appendString: @"null"];
 		return;
 	}
 	if ([value isKindOfClass: [NSNumber class]]) {
 		// Numbers stay numbers -- a JSON reader should not have to parse them back --
-		// and +stringForNumber: spells them the same on both platforms.
-		[sink appendString: [MADReportExportSource stringForNumber: (NSNumber *)value]];
+		// and the source spells them consistently with CSV/text and the CLI,
+		// including the column's declared decimal scale.
+		NSString *spelled = columnKey.length > 0
+			? [source stringForValue: value columnKey: columnKey]
+			: [MADReportExportSource stringForNumber: (NSNumber *)value];
+		[sink appendString: spelled];
 		return;
 	}
-	[sink appendString: [MADReportExporterJSON quotedString: [source stringForValue: value]]];
+	NSString *text = columnKey.length > 0
+		? [source stringForValue: value columnKey: columnKey]
+		: [source stringForValue: value];
+	[sink appendString: [MADReportExporterJSON quotedString: text]];
 }
 
 + (void)appendValue:(nullable id)value to:(NSMutableString *)json source:(MADReportExportSource *)source {

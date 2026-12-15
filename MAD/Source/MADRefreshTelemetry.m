@@ -180,6 +180,7 @@ MADRefreshDatabaseIdentity * _Nullable MADRefreshDatabaseIdentityForConnection(M
 @property (nonatomic, readwrite) NSTimeInterval sourceExecutionSeconds;
 @property (nonatomic, readwrite) NSTimeInterval localCompositionSeconds;
 @property (nonatomic, readwrite) NSTimeInterval totalRefreshSeconds;
+@property (nonatomic, readwrite, copy) NSArray<NSString *> *nodeGenerationIdentifiers;
 @end
 
 @implementation MADRefreshTelemetry
@@ -211,12 +212,19 @@ MADRefreshDatabaseIdentity * _Nullable MADRefreshDatabaseIdentityForConnection(M
 	copy.sourceExecutionSeconds = self.sourceExecutionSeconds;
 	copy.localCompositionSeconds = self.localCompositionSeconds;
 	copy.totalRefreshSeconds = self.totalRefreshSeconds;
+	copy.nodeGenerationIdentifiers = self.nodeGenerationIdentifiers ?: @[];
 	return copy;
 }
 
 - (instancetype)telemetryBySettingPublishedAt:(NSDate *)publishedAt {
 	MADRefreshTelemetry *copy = [self copy];
 	copy.publishedAt = [publishedAt copy];
+	return copy;
+}
+
+- (instancetype)telemetryBySettingNodeGenerationIdentifiers:(NSArray<NSString *> *)identifiers {
+	MADRefreshTelemetry *copy = [self copy];
+	copy.nodeGenerationIdentifiers = [identifiers copy] ?: @[];
 	return copy;
 }
 
@@ -290,6 +298,7 @@ MADRefreshDatabaseIdentity * _Nullable MADRefreshDatabaseIdentityForConnection(M
 	telemetry.sourceExecutionSeconds = _sourceSeconds;
 	telemetry.localCompositionSeconds = _compositionSeconds;
 	telemetry.totalRefreshSeconds = _totalSeconds;
+	telemetry.nodeGenerationIdentifiers = @[];
 	return telemetry;
 }
 
@@ -343,6 +352,7 @@ BOOL MADRefreshTelemetryWriteSidecar(MADRefreshTelemetry *telemetry,
 		@"sourceExecutionSeconds": @(telemetry.sourceExecutionSeconds),
 		@"localCompositionSeconds": @(telemetry.localCompositionSeconds),
 		@"totalRefreshSeconds": @(telemetry.totalRefreshSeconds),
+		@"nodeGenerations": telemetry.nodeGenerationIdentifiers ?: @[],
 	};
 	NSData *data = [NSJSONSerialization dataWithJSONObject: object options: 0 error: error];
 	if (data == nil) return NO;
@@ -420,6 +430,18 @@ MADRefreshTelemetry * _Nullable MADRefreshTelemetryReadSidecar(NSString *generat
 			databaseName: [name isKindOfClass: [NSString class]] ? name : nil
 				filePath: [filePath isKindOfClass: [NSString class]] ? filePath : nil]];
 	}
+	id nodeGenerationsValue = object[@"nodeGenerations"];
+	NSMutableArray<NSString *> *nodeGenerations = [NSMutableArray array];
+	if (nodeGenerationsValue != nil) {
+		if (![nodeGenerationsValue isKindOfClass: [NSArray class]]) return nil;
+		for (id nodeValue in nodeGenerationsValue) {
+			if (![nodeValue isKindOfClass: [NSString class]] ||
+				!MADRefreshTelemetryStringIsSafeToken((NSString *)nodeValue)) {
+				return nil;
+			}
+			[nodeGenerations addObject: (NSString *)nodeValue];
+		}
+	}
 	NSDate *publishedAt = nil;
 	id publishedValue = object[@"publishedAt"];
 	if ([publishedValue isKindOfClass: [NSString class]]) {
@@ -446,5 +468,36 @@ MADRefreshTelemetry * _Nullable MADRefreshTelemetryReadSidecar(NSString *generat
 	telemetry.sourceExecutionSeconds = sourceSeconds.doubleValue;
 	telemetry.localCompositionSeconds = compositionSeconds.doubleValue;
 	telemetry.totalRefreshSeconds = totalSeconds.doubleValue;
+	telemetry.nodeGenerationIdentifiers = [nodeGenerations copy];
 	return telemetry;
+}
+
+MADRefreshTelemetry * _Nullable MADRefreshTelemetryReadSidecarForResult(NSString *resultIdentifier, NSURL *cacheDirectory) {
+	if (!MADRefreshTelemetryStringIsSafeToken(resultIdentifier) || cacheDirectory == nil) return nil;
+	NSURL *ownURL = MADRefreshTelemetrySidecarURL(resultIdentifier, cacheDirectory);
+	if (ownURL != nil && [[NSFileManager defaultManager] fileExistsAtPath: ownURL.path]) {
+		return MADRefreshTelemetryReadSidecar(resultIdentifier, cacheDirectory);
+	}
+	NSArray<NSString *> *names = [[NSFileManager defaultManager]
+		contentsOfDirectoryAtPath: cacheDirectory.path error: NULL];
+	NSArray<NSString *> *sorted = [names sortedArrayUsingSelector: @selector(compare:)];
+	for (NSString *name in sorted) {
+		if (![name hasSuffix: @".telemetry.json"]) continue;
+		NSString *token = [name substringToIndex: name.length - @".telemetry.json".length];
+		if (!MADRefreshTelemetryStringIsSafeToken(token)) continue;
+		if ([token isEqualToString: resultIdentifier]) continue;
+		MADRefreshTelemetry *telemetry = MADRefreshTelemetryReadSidecar(token, cacheDirectory);
+		if (telemetry != nil &&
+			[telemetry.nodeGenerationIdentifiers containsObject: resultIdentifier]) {
+			return telemetry;
+		}
+	}
+	return nil;
+}
+
+BOOL MADRefreshTelemetryRemoveSidecar(NSString *generationIdentifier, NSURL *cacheDirectory) {
+	NSURL *url = MADRefreshTelemetrySidecarURL(generationIdentifier, cacheDirectory);
+	if (url == nil) return NO;
+	return [[NSFileManager defaultManager] removeItemAtURL: url error: NULL] ||
+		![[NSFileManager defaultManager] fileExistsAtPath: url.path];
 }
