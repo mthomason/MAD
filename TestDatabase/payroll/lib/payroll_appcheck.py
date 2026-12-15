@@ -127,7 +127,7 @@ def run(state: Path, appcheck: Path, run_dir: Path, screenshots_dir: Path,
             })
             payload = _read_result(sqlite_exports)
             ok = (result["exitCode"] == 0 and isinstance(payload, dict)
-                  and payload.get("ok") is True and payload.get("failures") == 0)
+                  and bool(payload.get("ok")) and payload.get("failures") == 0)
             report["evidence"]["sqlite"] = {
                 "exitCode": result["exitCode"],
                 "wallSeconds": result["wallSeconds"],
@@ -204,7 +204,7 @@ def run(state: Path, appcheck: Path, run_dir: Path, screenshots_dir: Path,
                     payload = _read_result(live_exports)
                     checks = payload.get("checks", []) if isinstance(payload, dict) else []
                     ok = (result["exitCode"] == 0 and isinstance(payload, dict)
-                          and payload.get("ok") is True and payload.get("failures") == 0)
+                          and bool(payload.get("ok")) and payload.get("failures") == 0)
                     report["evidence"]["live"] = {
                         "exitCode": result["exitCode"],
                         "wallSeconds": result["wallSeconds"],

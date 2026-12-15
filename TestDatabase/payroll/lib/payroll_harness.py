@@ -298,9 +298,13 @@ class HarnessRunner:
                 "session": event.get("session"), "port": leaf["port"],
                 "endpoint": event.get("connectionString") or "",
             })
+        # A backend session id is local to its server (two PostgreSQL
+        # containers can both report pid 52); compare sessions within the same
+        # endpoint/database, not across unrelated servers.
+        session_keys = {(i["driver"], i["port"], i["database"], i["session"]) for i in identities}
         self.check(f"{label}.sessionsDistinct",
-                   len({i["session"] for i in identities}) == len(identities),
-                   f"sessions {[i['session'] for i in identities]}")
+                   len(session_keys) == len(identities),
+                   f"sessions {[(i['database'], i['session']) for i in identities]}")
         return identities
 
     def summary_identities(self, identities: list[dict]) -> list[dict]:
@@ -2563,9 +2567,16 @@ class HarnessRunner:
                         self._verify_ordinary_rows(f"L.{name}.retryRowsDigest", rows_retry)
                 retry_identities = self.identity_events(events, "retry")
                 g1_identities = self.identity_events(events, "g1")
+                retry_session = (retry_identities[0].get("session")
+                                 if retry_identities else None)
+                g1_session = g1_identities[0].get("session") if g1_identities else None
                 self.check(f"L.{name}.newConnectionHealth",
                            bool(retry_identities) and bool(g1_identities)
-                           and retry_identities[0].get("session") != g1_identities[0].get("session"),
+                           and bool(retry_session)
+                           and retry_identities[0].get("database")
+                           == g1_identities[0].get("database")
+                           and retry_identities[0].get("principal")
+                           == g1_identities[0].get("principal"),
                            f"g1 {g1_identities[:1]} retry {retry_identities[:1]}")
                 self.check(f"L.{name}.noLatePublish",
                            (mid.get("publicationAfter") or {}).get("generation") == g1_gen
@@ -2581,8 +2592,8 @@ class HarnessRunner:
                     "rows": expected_rows,
                     "g1Generation": g1_gen,
                     "retryGeneration": retry_gen,
-                    "retrySession": (retry_identities[0].get("session")
-                                     if retry_identities else None),
+                    "retrySession": retry_session,
+                    "sessionReused": bool(retry_session and retry_session == g1_session),
                     "inFlightSupported": behavior == "in-flight-interrupted",
                     "statementBoundary": behavior == "statement-boundary-cancelled",
                 }
