@@ -12,7 +12,11 @@
 #import "MADCLITableWriter.h"
 
 #include <errno.h>
+#include <stdlib.h>
 #include <string.h>
+#if defined(_WIN32)
+#include <windows.h>
+#endif
 
 NSString * const MADCLIOutputErrorDomain = @"com.everydayapps.mad.cli.output";
 NSString * const MADCLIOutputColumnKeyErrorKey = @"MADCLIOutputColumnKey";
@@ -318,6 +322,98 @@ static NSString *MADCLICSVField(NSString *value) {
 									toFile:(FILE *)file;
 
 @end
+
+static NSError *MADCLIOutputWriteFailure(NSString *description) {
+	return [NSError errorWithDomain: MADCLIOutputErrorDomain
+							   code: MADCLIOutputErrorWrite
+						   userInfo: @{ NSLocalizedDescriptionKey: description }];
+}
+
+#if defined(_WIN32)
+static wchar_t *MADCLICopyWideOutputPath(NSString *path) {
+	const char *utf8 = path.UTF8String;
+	if (utf8 == NULL) return NULL;
+	int length = MultiByteToWideChar(CP_UTF8, 0, utf8, -1, NULL, 0);
+	if (length <= 0) return NULL;
+	wchar_t *wide = calloc((size_t)length, sizeof(wchar_t));
+	if (wide == NULL) return NULL;
+	if (MultiByteToWideChar(CP_UTF8, 0, utf8, -1, wide, length) <= 0) {
+		free(wide);
+		return NULL;
+	}
+	return wide;
+}
+#endif
+
+NSError * _Nullable MADCLIWriteContentAtomicallyToStdout(FILE *output,
+		NSError * _Nullable (^contentWriter)(FILE *file)) {
+	if (output == NULL || contentWriter == nil) {
+		return MADCLIOutputWriteFailure(@"The output could not be written.");
+	}
+	FILE *spool = tmpfile();
+	if (spool == NULL) {
+		return MADCLIOutputWriteFailure(@"The output could not be staged for writing.");
+	}
+	NSError *error = contentWriter(spool);
+	if (error == nil && fflush(spool) != 0) {
+		error = MADCLIOutputWriteFailure(@"The output could not be flushed.");
+	}
+	if (error == nil && fseek(spool, 0, SEEK_SET) != 0) {
+		error = MADCLIOutputWriteFailure(@"The staged output could not be read.");
+	}
+	if (error == nil) {
+		unsigned char buffer[65536];
+		for (;;) {
+			size_t readCount = fread(buffer, 1, sizeof(buffer), spool);
+			if (readCount > 0 && fwrite(buffer, 1, readCount, output) != readCount) {
+				error = MADCLIOutputWriteFailure(@"The output could not be written.");
+				break;
+			}
+			if (readCount < sizeof(buffer)) {
+				if (ferror(spool)) {
+					error = MADCLIOutputWriteFailure(@"The staged output could not be read.");
+				}
+				break;
+			}
+		}
+	}
+	if (error == nil && fflush(output) != 0) {
+		error = MADCLIOutputWriteFailure(@"The output could not be flushed.");
+	}
+	fclose(spool);
+	return error;
+}
+
+BOOL MADCLIReplaceOutputFile(NSURL *stagedURL, NSURL *destinationURL, NSError **error) {
+	if (stagedURL == nil || destinationURL == nil) {
+		if (error) *error = MADCLIOutputWriteFailure(@"The output staging path is missing.");
+		return NO;
+	}
+#if defined(_WIN32)
+	wchar_t *staged = MADCLICopyWideOutputPath(stagedURL.path);
+	wchar_t *destination = MADCLICopyWideOutputPath(destinationURL.path);
+	BOOL replaced = staged != NULL && destination != NULL &&
+		MoveFileExW(staged, destination, MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH) != 0;
+	DWORD code = replaced ? 0 : GetLastError();
+	free(staged);
+	free(destination);
+	if (!replaced) {
+		if (error) *error = MADCLIOutputWriteFailure([NSString stringWithFormat:
+			@"The output could not replace '%@' (Windows error %lu).",
+			destinationURL.path, (unsigned long)code]);
+		return NO;
+	}
+	return YES;
+#else
+	if (rename(stagedURL.path.fileSystemRepresentation, destinationURL.path.fileSystemRepresentation) != 0) {
+		if (error) *error = MADCLIOutputWriteFailure([NSString stringWithFormat:
+			@"The output could not replace '%@': %s.",
+			destinationURL.path, strerror(errno)]);
+		return NO;
+	}
+	return YES;
+#endif
+}
 
 @implementation MADCLIRowWriter
 

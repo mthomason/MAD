@@ -324,7 +324,7 @@ static void MADCLIPageForResult(MADQueryResult *result,
 								NSUInteger *shownOut,
 								NSUInteger *totalOut,
 								BOOL *hasMoreOut) {
-	NSUInteger available = result.rows.count;
+	NSUInteger available = result.returned;
 	NSUInteger total = MAX(result.rowCount, available);
 	NSUInteger offset = MIN(options.offset, available);
 
@@ -464,7 +464,7 @@ static NSArray<NSArray *> *MADCLIProjectedRows(MADQueryResult *result,
 											  NSUInteger shown) {
 	NSMutableArray<NSArray *> *rows = [NSMutableArray arrayWithCapacity: shown];
 	for (NSUInteger rowIndex = start; rowIndex < start + shown; rowIndex++) {
-		NSArray *row = result.rows[rowIndex];
+		NSArray *row = [result rowAtIndex: rowIndex] ?: @[];
 		NSMutableArray *values = [NSMutableArray arrayWithCapacity: columns.count];
 		for (NSUInteger column = 0; column < columns.count; column++) {
 			NSUInteger index = indexes[column].unsignedIntegerValue;

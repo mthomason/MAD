@@ -66,6 +66,18 @@ NS_ASSUME_NONNULL_BEGIN
 /// userInfo carries every diagnostic under `MADQLDiagnosticsErrorKey`.
 - (nullable MADQueryResult *)executeWithError:(NSError * _Nullable * _Nullable)error;
 
+/// Validate runtime parameter values against a parsed statement's declarations
+/// without executing anything.  `values` maps declared names to JSON-shaped
+/// Foundation values (see MADQLExecutionOptions.parameterValues).  When
+/// `requireAllDeclared` is NO, missing declarations are left pending; supplied
+/// values are still checked for unknown names, duplicates, type mismatches and
+/// numeric/temporal range.  Returns NO and fills an `MADQLErrorDomain` error on
+/// the first problem; never connects to a source.
+FOUNDATION_EXPORT BOOL MADQLValidateParameterValues(MADQLStatement *statement,
+													NSDictionary<NSString *, id> * _Nullable values,
+													BOOL requireAllDeclared,
+													NSError * _Nullable * _Nullable error);
+
 /// Build the plan without executing a data query.  `catalog` may be nil.
 - (MADQLPlan *)planWithCatalog:(nullable id<MADQLSourceCatalog>)catalog
 						 error:(NSError * _Nullable * _Nullable)error;

@@ -78,22 +78,43 @@ FOUNDATION_EXPORT NSString *MADQueryStringAtScale(NSString *text, int16_t scale)
 
 @end
 
+/// Lazy row storage behind a result.  Row indexes are zero-based and below the
+/// source's `rowCount`; each row holds values in column order.
+@protocol MADQueryResultRowSource <NSObject>
+- (NSUInteger)rowCount;
+- (nullable NSArray *)rowAtIndex:(NSUInteger)index;
+@end
+
 /// An ordered result.  `rowCount` is the total when the executor knows it and
 /// `rows.count` otherwise; `truncated` says rows were withheld by a limit.
-@interface MADQueryResult : NSObject
+@interface MADQueryResult : NSObject <MADQueryResultRowSource>
 
 - (instancetype)initWithColumns:(NSArray<MADQueryColumn *> *)columns
 						   rows:(NSArray<NSArray *> *)rows
 					   rowCount:(NSUInteger)rowCount
-					  truncated:(BOOL)truncated NS_DESIGNATED_INITIALIZER;
+					  truncated:(BOOL)truncated;
+
+/// A result backed by a row source read on demand.  The source's `rowCount`
+/// is the returned row count; `rowCount` is the full result's row count.
+- (instancetype)initWithColumns:(NSArray<MADQueryColumn *> *)columns
+					   rowCount:(NSUInteger)rowCount
+					  rowSource:(id<MADQueryResultRowSource>)rowSource
+					  truncated:(BOOL)truncated;
+
 - (instancetype)init NS_UNAVAILABLE;
 + (instancetype)new NS_UNAVAILABLE;
 
 @property (readonly, copy, nonatomic) NSArray<MADQueryColumn *> *columns;
+/// Materializes every returned row for callers that need the whole array.
+/// Callers that visit large results should use `rowAtIndex:` instead.
 @property (readonly, copy, nonatomic) NSArray<NSArray *> *rows;
 @property (readonly, nonatomic) NSUInteger rowCount;
 @property (readonly, nonatomic) NSUInteger returned;
 @property (readonly, nonatomic) BOOL truncated;
+
+/// One returned row, or nil when `index` is out of range.  Does not force a
+/// lazy result to materialize its other rows.
+- (nullable NSArray *)rowAtIndex:(NSUInteger)index;
 
 /// The published generation token when the result came from a document cache.
 @property (copy, nonatomic, nullable) NSString *generation;

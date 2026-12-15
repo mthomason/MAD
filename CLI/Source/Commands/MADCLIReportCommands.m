@@ -1199,8 +1199,6 @@ static NSDictionary<NSString *, NSNumber *> *MADCLIDecimalScalesForDocument(id <
 	return scales;
 }
 
-static BOOL MADCLIReplaceExportFile(NSURL *stagedURL, NSURL *destinationURL, NSError **error);
-
 static NSArray<MADQueryColumn *> *MADCLIColumnsFromSource(MADReportExportSource *source) {
 	NSMutableArray<MADQueryColumn *> *columns =
 		[NSMutableArray arrayWithCapacity: source.columnKeys.count];
@@ -1373,52 +1371,6 @@ typedef NSError * _Nullable (^MADCLIContentWriter)(FILE *file);
 /// sibling staging file and renamed over the destination only after the content
 /// writer and flush both succeed, so a failure leaves the previous destination
 /// unchanged and leaves no staging file behind.
-static NSError * _Nullable MADCLIWriteContentAtomicallyToStdout(FILE *output,
-		NSError * _Nullable (^ _Nonnull contentWriter)(FILE *file)) {
-	if (output == NULL || contentWriter == nil) {
-		return MADQLErrorMake(MADQLErrorOutput, @"E_OUTPUT",
-			@"The output could not be written.", @"output", nil, nil);
-	}
-	FILE *spool = tmpfile();
-	if (spool == NULL) {
-		return MADQLErrorMake(MADQLErrorOutput, @"E_OUTPUT",
-			@"The output could not be staged for writing.", @"output", nil, nil);
-	}
-	NSError *error = contentWriter(spool);
-	if (error == nil && fflush(spool) != 0) {
-		error = MADQLErrorMake(MADQLErrorOutput, @"E_OUTPUT",
-			@"The output could not be flushed.", @"output", nil, nil);
-	}
-	if (error == nil && fseek(spool, 0, SEEK_SET) != 0) {
-		error = MADQLErrorMake(MADQLErrorOutput, @"E_OUTPUT",
-			@"The staged output could not be read.", @"output", nil, nil);
-	}
-	if (error == nil) {
-		unsigned char buffer[65536];
-		for (;;) {
-			size_t readCount = fread(buffer, 1, sizeof(buffer), spool);
-			if (readCount > 0 && fwrite(buffer, 1, readCount, output) != readCount) {
-				error = MADQLErrorMake(MADQLErrorOutput, @"E_OUTPUT",
-					@"The output could not be written.", @"output", nil, nil);
-				break;
-			}
-			if (readCount < sizeof(buffer)) {
-				if (ferror(spool)) {
-					error = MADQLErrorMake(MADQLErrorOutput, @"E_OUTPUT",
-						@"The staged output could not be read.", @"output", nil, nil);
-				}
-				break;
-			}
-		}
-	}
-	if (error == nil && fflush(output) != 0) {
-		error = MADQLErrorMake(MADQLErrorOutput, @"E_OUTPUT",
-			@"The output could not be flushed.", @"output", nil, nil);
-	}
-	fclose(spool);
-	return error;
-}
-
 static MADCLIOutcome * _Nullable MADCLIDeliverContent(MADCLIContext *context,
 													   NSString *format,
 													   NSUInteger rowCount,
@@ -1508,7 +1460,7 @@ static MADCLIOutcome * _Nullable MADCLIDeliverContent(MADCLIContext *context,
 		return nil;
 	}
 	NSError *replaceError = nil;
-	if (!MADCLIReplaceExportFile([NSURL fileURLWithPath: stagedPath],
+	if (!MADCLIReplaceOutputFile([NSURL fileURLWithPath: stagedPath],
 								 [NSURL fileURLWithPath: resolvedOut],
 								 &replaceError)) {
 		[[NSFileManager defaultManager] removeItemAtPath: stagedPath error: NULL];
@@ -2875,42 +2827,6 @@ static wchar_t *MADCLICopyWideExportPath(NSString *path) {
 }
 #endif
 
-/// Replaces the destination with the completed export without ever exposing a
-/// partially written file.  On failure the previous destination is untouched.
-static BOOL MADCLIReplaceExportFile(NSURL *stagedURL, NSURL *destinationURL, NSError **error) {
-	if (stagedURL == nil || destinationURL == nil) {
-		if (error) *error = [NSError errorWithDomain: MADCLIOutputErrorDomain code: MADCLIOutputErrorWrite
-											 userInfo: @{ NSLocalizedDescriptionKey: @"The export staging path is missing." }];
-		return NO;
-	}
-#if defined(_WIN32)
-	wchar_t *staged = MADCLICopyWideExportPath(stagedURL.path);
-	wchar_t *destination = MADCLICopyWideExportPath(destinationURL.path);
-	BOOL replaced = staged != NULL && destination != NULL &&
-		MoveFileExW(staged, destination, MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH) != 0;
-	DWORD code = replaced ? 0 : GetLastError();
-	free(staged);
-	free(destination);
-	if (!replaced) {
-		if (error) *error = [NSError errorWithDomain: MADCLIOutputErrorDomain code: MADCLIOutputErrorWrite
-											 userInfo: @{ NSLocalizedDescriptionKey:
-			[NSString stringWithFormat: @"The export could not replace '%@' (Windows error %lu).",
-				destinationURL.path, (unsigned long)code] }];
-		return NO;
-	}
-	return YES;
-#else
-	if (rename(stagedURL.path.fileSystemRepresentation, destinationURL.path.fileSystemRepresentation) != 0) {
-		if (error) *error = [NSError errorWithDomain: MADCLIOutputErrorDomain code: MADCLIOutputErrorWrite
-											 userInfo: @{ NSLocalizedDescriptionKey:
-			[NSString stringWithFormat: @"The export could not replace '%@': %s.",
-				destinationURL.path, strerror(errno)] }];
-		return NO;
-	}
-	return YES;
-#endif
-}
-
 /// Everything that can be known to fail before a live refresh is checked here:
 /// the destination is not the document, not a hard link to it, and its parent
 /// directory exists and accepts a file.  A failed export must not leave a new
@@ -3115,7 +3031,7 @@ static MADCLIOutcome *MADCLIExportCommand(MADCLIContext *context, NSError **erro
 	}
 	if (exported && stagedURL != nil) {
 		NSError *publishError = nil;
-		if (!MADCLIReplaceExportFile(stagedURL, outURL, &publishError)) {
+		if (!MADCLIReplaceOutputFile(stagedURL, outURL, &publishError)) {
 			[[NSFileManager defaultManager] removeItemAtURL: stagedURL error: NULL];
 			exported = NO;
 			exportError = publishError;

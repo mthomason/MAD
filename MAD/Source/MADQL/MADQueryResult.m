@@ -61,7 +61,7 @@ NSString *MADQueryStringAtScale(NSString *text, int16_t scale) {
 
 static NSString *MADQueryISOString(NSDate *date, MADQueryValueKind kind) {
 	NSCalendar *calendar = [[NSCalendar alloc] initWithCalendarIdentifier: NSCalendarIdentifierGregorian];
-	calendar.timeZone = [NSTimeZone timeZoneWithName: @"UTC"];
+	calendar.timeZone = [NSTimeZone timeZoneWithName: @"UTC"] ?: [NSTimeZone timeZoneForSecondsFromGMT: 0];
 	NSDateComponents *c = [calendar components:
 		NSCalendarUnitYear | NSCalendarUnitMonth | NSCalendarUnitDay |
 		NSCalendarUnitHour | NSCalendarUnitMinute | NSCalendarUnitSecond | NSCalendarUnitNanosecond
@@ -155,7 +155,10 @@ static NSString *MADQueryISOString(NSDate *date, MADQueryValueKind kind) {
 
 @end
 
-@implementation MADQueryResult
+@implementation MADQueryResult {
+	NSArray<NSArray *> *_materializedRows;
+	id<MADQueryResultRowSource> _rowSource;
+}
 
 - (instancetype)initWithColumns:(NSArray<MADQueryColumn *> *)columns
 						   rows:(NSArray<NSArray *> *)rows
@@ -163,14 +166,51 @@ static NSString *MADQueryISOString(NSDate *date, MADQueryValueKind kind) {
 					  truncated:(BOOL)truncated {
 	if (self = [super init]) {
 		_columns = [columns copy];
-		_rows = [rows copy];
+		_materializedRows = [rows copy];
+		_rowSource = nil;
 		_rowCount = rowCount;
 		_truncated = truncated;
 	}
 	return self;
 }
 
-- (NSUInteger)returned { return self.rows.count; }
+- (instancetype)initWithColumns:(NSArray<MADQueryColumn *> *)columns
+					   rowCount:(NSUInteger)rowCount
+					  rowSource:(id<MADQueryResultRowSource>)rowSource
+					  truncated:(BOOL)truncated {
+	if (self = [super init]) {
+		_columns = [columns copy];
+		_materializedRows = nil;
+		_rowSource = rowSource;
+		_rowCount = rowCount;
+		_truncated = truncated;
+	}
+	return self;
+}
+
+- (NSArray<NSArray *> *)rows {
+	if (_materializedRows == nil) {
+		NSUInteger count = _rowSource != nil ? _rowSource.rowCount : 0;
+		NSMutableArray *rows = [NSMutableArray arrayWithCapacity: count];
+		for (NSUInteger index = 0; index < count; index++) {
+			NSArray *row = [_rowSource rowAtIndex: index];
+			[rows addObject: row ?: @[]];
+		}
+		_materializedRows = [rows copy];
+	}
+	return _materializedRows;
+}
+
+- (NSUInteger)returned {
+	if (_materializedRows != nil) return _materializedRows.count;
+	return _rowSource != nil ? _rowSource.rowCount : 0;
+}
+
+- (nullable NSArray *)rowAtIndex:(NSUInteger)index {
+	if (index >= self.returned) return nil;
+	if (_materializedRows != nil) return _materializedRows[index];
+	return [_rowSource rowAtIndex: index];
+}
 
 - (NSUInteger)indexOfColumnWithKey:(NSString *)key {
 	NSUInteger index = 0;

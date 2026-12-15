@@ -39,6 +39,7 @@
 @interface MADQLExecutor (MADQLTestsFaultInjection)
 - (void)setTestingSuppressLocalInterrupt:(BOOL)suppress;
 - (void)setTestingLocalSQLWillStepBlock:(void (^)(void))block;
+- (unsigned long long)testingPeakWorkspaceBytes;
 @end
 
 #pragma mark - Test doubles
@@ -1882,6 +1883,387 @@ static MADQueryResult *MADQLExecuteProgramText(NSString *text,
 	XCTAssertEqual(error.code, MADQLErrorLimit);
 	XCTAssertEqualObjects(error.userInfo[MADQLDiagnosticCodeErrorKey], @"E_LIMIT");
 }
+
+- (void)testExecutorBudgetsArePerNodeWithExactBoundaries {
+	NSDictionary<NSString *, NSURL *> *urls = MADQLFixtureSources();
+	MADQLTestProvider *provider = [[MADQLTestProvider alloc] init];
+	provider.urls = urls;
+	NSError *error = nil;
+
+	// One source of five rows: five passes, four fails.
+	MADQLExecutionOptions *exactRows = [[MADQLExecutionOptions alloc] init];
+	exactRows.maximumRows = 5;
+	MADQueryResult *exact = MADQLExecuteProgramText(
+		@"SELECT o.OrderCode FROM alpha.Orders AS o ORDER BY o.OrderCode ASC;",
+		urls, provider, exactRows, &error);
+	XCTAssertNotNil(exact, @"%@", error);
+	XCTAssertNil(error);
+	XCTAssertEqual(exact.rowCount, 5u);
+	MADQLExecutionOptions *oneOverRows = [[MADQLExecutionOptions alloc] init];
+	oneOverRows.maximumRows = 4;
+	error = nil;
+	MADQueryResult *oneOver = MADQLExecuteProgramText(
+		@"SELECT o.OrderCode FROM alpha.Orders AS o ORDER BY o.OrderCode ASC;",
+		urls, provider, oneOverRows, &error);
+	XCTAssertNil(oneOver);
+	XCTAssertEqualObjects(error.domain, MADQLErrorDomain);
+	XCTAssertEqual(error.code, MADQLErrorLimit);
+	XCTAssertEqualObjects(error.userInfo[MADQLDiagnosticCodeErrorKey], @"E_LIMIT");
+	XCTAssertEqualObjects(error.userInfo[MADQLReasonErrorKey], @"budget_exceeded");
+
+	// Two leaves with 5 + 4 source rows and a 5-row result pass a per-node
+	// ceiling of 5; the old cumulative source-row ceiling would have refused it.
+	MADQLExecutionOptions *perNodeRows = [[MADQLExecutionOptions alloc] init];
+	perNodeRows.maximumRows = 5;
+	error = nil;
+	MADQueryResult *composed = MADQLExecuteProgramText(
+		@"SELECT o.OrderCode, a.Email FROM alpha.Orders AS o "
+		@"LEFT OUTER JOIN beta.Accounts AS a ON o.AccountId = a.AccountId "
+		@"ORDER BY o.OrderCode ASC;",
+		urls, provider, perNodeRows, &error);
+	XCTAssertNotNil(composed, @"%@", error);
+	XCTAssertNil(error);
+	XCTAssertEqual(composed.rowCount, 5u);
+	NSArray *composedRows = MADQLRowStringsInOrder(composed);
+	XCTAssertEqualObjects(composedRows[0], @"K-1|north@example.invalid");
+	XCTAssertEqualObjects(composedRows[4], @"K-5|NULL");
+
+	// A local join that expands 5 x 4 rows to 20: the leaves are under the
+	// ceiling, and the root result trips it at exactly 20.
+	MADQLExecutionOptions *expandedRows = [[MADQLExecutionOptions alloc] init];
+	expandedRows.maximumRows = 20;
+	error = nil;
+	MADQueryResult *expanded = MADQLExecuteProgramText(
+		@"SELECT x.OrderCode AS OrderCode, y.Email AS Email "
+		@"FROM (SELECT o.OrderCode AS OrderCode, o.AccountId AS AccountId FROM alpha.Orders AS o) AS x "
+		@"INNER JOIN (SELECT a.AccountId AS AccountId, a.Email AS Email FROM beta.Accounts AS a) AS y "
+		@"ON x.AccountId >= 0 AND y.AccountId >= 0;",
+		urls, provider, expandedRows, &error);
+	XCTAssertNotNil(expanded, @"%@", error);
+	XCTAssertNil(error);
+	XCTAssertEqual(expanded.rowCount, 20u);
+	MADQLExecutionOptions *expandedOver = [[MADQLExecutionOptions alloc] init];
+	expandedOver.maximumRows = 19;
+	error = nil;
+	MADQueryResult *expandedRefused = MADQLExecuteProgramText(
+		@"SELECT x.OrderCode AS OrderCode, y.Email AS Email "
+		@"FROM (SELECT o.OrderCode AS OrderCode, o.AccountId AS AccountId FROM alpha.Orders AS o) AS x "
+		@"INNER JOIN (SELECT a.AccountId AS AccountId, a.Email AS Email FROM beta.Accounts AS a) AS y "
+		@"ON x.AccountId >= 0 AND y.AccountId >= 0;",
+		urls, provider, expandedOver, &error);
+	XCTAssertNil(expandedRefused);
+	XCTAssertEqual(error.code, MADQLErrorLimit);
+	XCTAssertEqualObjects(error.userInfo[MADQLDiagnosticCodeErrorKey], @"E_LIMIT");
+
+	// Value bytes: five three-byte order codes are 15 bytes; 15 passes and 14
+	// fails.
+	MADQLExecutionOptions *exactBytes = [[MADQLExecutionOptions alloc] init];
+	exactBytes.maximumBytes = 15;
+	error = nil;
+	MADQueryResult *byteExact = MADQLExecuteProgramText(
+		@"SELECT o.OrderCode FROM alpha.Orders AS o ORDER BY o.OrderCode ASC;",
+		urls, provider, exactBytes, &error);
+	XCTAssertNotNil(byteExact, @"%@", error);
+	XCTAssertNil(error);
+	MADQLExecutionOptions *oneOverBytes = [[MADQLExecutionOptions alloc] init];
+	oneOverBytes.maximumBytes = 14;
+	error = nil;
+	MADQueryResult *byteOver = MADQLExecuteProgramText(
+		@"SELECT o.OrderCode FROM alpha.Orders AS o ORDER BY o.OrderCode ASC;",
+		urls, provider, oneOverBytes, &error);
+	XCTAssertNil(byteOver);
+	XCTAssertEqual(error.code, MADQLErrorLimit);
+	XCTAssertEqualObjects(error.userInfo[MADQLDiagnosticCodeErrorKey], @"E_LIMIT");
+
+	// Workspace storage: measure the peak of one run, then the exact limit
+	// passes and one byte less fails.
+	MADQLStatement *statement = MADQLParseExpectSuccess(MADQLExplicitProgram());
+	NSDictionary<NSString *, MADQLSourceDescriptor *> *bindings = MADQLBindingsForSources(urls);
+	MADQLBoundStatement *bound = [MADQLBinder bindStatement: statement bindings: bindings catalog: nil];
+	XCTAssertTrue(bound.succeeded, @"%@", bound.diagnostics);
+	MADQLTestProvider *probeProvider = [[MADQLTestProvider alloc] init];
+	probeProvider.urls = urls;
+	MADQLExecutionOptions *probeOptions = [[MADQLExecutionOptions alloc] init];
+	probeOptions.maximumTemporaryBytes = 64ull * 1024 * 1024;
+	MADQLExecutor *probe = [[MADQLExecutor alloc] initWithBoundStatement: bound
+																bindings: bindings
+																provider: probeProvider
+																 options: probeOptions];
+	error = nil;
+	XCTAssertNotNil([probe executeWithError: &error], @"%@", error);
+	unsigned long long peak = [probe testingPeakWorkspaceBytes];
+	XCTAssertGreaterThan(peak, 0ull);
+	MADQLTestProvider *exactProvider = [[MADQLTestProvider alloc] init];
+	exactProvider.urls = urls;
+	MADQLExecutionOptions *exactTemp = [[MADQLExecutionOptions alloc] init];
+	exactTemp.maximumTemporaryBytes = peak;
+	MADQLExecutor *exactExecutor = [[MADQLExecutor alloc] initWithBoundStatement: bound
+																	   bindings: bindings
+																	   provider: exactProvider
+																		options: exactTemp];
+	error = nil;
+	XCTAssertNotNil([exactExecutor executeWithError: &error], @"%@", error);
+	MADQLTestProvider *overProvider = [[MADQLTestProvider alloc] init];
+	overProvider.urls = urls;
+	MADQLExecutionOptions *overTemp = [[MADQLExecutionOptions alloc] init];
+	overTemp.maximumTemporaryBytes = peak - 1;
+	MADQLExecutor *overExecutor = [[MADQLExecutor alloc] initWithBoundStatement: bound
+																	  bindings: bindings
+																	  provider: overProvider
+																	   options: overTemp];
+	error = nil;
+	XCTAssertNil([overExecutor executeWithError: &error]);
+	XCTAssertNotNil(error);
+	XCTAssertEqual(error.code, MADQLErrorLimit);
+	XCTAssertEqualObjects(error.userInfo[MADQLDiagnosticCodeErrorKey], @"E_LIMIT");
+}
+
+- (void)testExecutorTypedParameters {
+	NSDictionary<NSString *, NSURL *> *urls = MADQLFixtureSources();
+	NSString *typesProgram =
+		@"PARAMETER i INTEGER;\n"
+		@"PARAMETER amount DECIMAL(12, 2);\n"
+		@"PARAMETER code TEXT;\n"
+		@"PARAMETER flag BOOLEAN;\n"
+		@"PARAMETER day DATE;\n"
+		@"PARAMETER at TIME;\n"
+		@"PARAMETER ts TIMESTAMP;\n"
+		@"PARAMETER tz TIMESTAMPTZ;\n"
+		@"PARAMETER note TEXT NULL;\n"
+		@"SELECT o.OrderCode AS OrderCode, :i AS I, :amount AS Amount, :code AS Code, "
+		@":flag AS Flag, :day AS Day, :at AS At, :ts AS Ts, :tz AS Tz, :note AS Note "
+		@"FROM alpha.Orders AS o WHERE o.OrderId = :i ORDER BY o.OrderCode ASC;";
+	NSDictionary<NSString *, id> *typesValues = @{
+		@"i": @3,
+		@"amount": @"0012.5",
+		@"code": @"K-3",
+		@"flag": @YES,
+		@"day": @"2026-02-28",
+		@"at": @"23:59:59.125",
+		@"ts": @"2026-02-28T23:59:59",
+		@"tz": @"2026-02-28T23:59:59+05:30",
+		@"note": [NSNull null],
+	};
+	NSError *error = nil;
+	MADQLTestProvider *sourceProvider = [[MADQLTestProvider alloc] init];
+	sourceProvider.urls = urls;
+	MADQLExecutionOptions *sourceOptions = [[MADQLExecutionOptions alloc] init];
+	sourceOptions.parameterValues = typesValues;
+	MADQueryResult *sourceResult = MADQLExecuteProgramText(typesProgram, urls, sourceProvider, sourceOptions, &error);
+	XCTAssertNotNil(sourceResult, @"%@", error);
+	XCTAssertNil(error);
+	XCTAssertEqual(sourceResult.rowCount, 1u);
+	NSArray<MADQueryColumn *> *columns = sourceResult.columns;
+	XCTAssertEqualObjects(MADQLColumnKeys(sourceResult),
+						  (@[ @"OrderCode", @"I", @"Amount", @"Code", @"Flag", @"Day", @"At", @"Ts", @"Tz", @"Note" ]));
+	XCTAssertEqual(columns[1].kind, MADQueryValueKindInteger);
+	XCTAssertEqual(columns[2].kind, MADQueryValueKindNumber);
+	XCTAssertEqual(columns[2].scale, 2);
+	XCTAssertEqual(columns[3].kind, MADQueryValueKindText);
+	XCTAssertEqual(columns[4].kind, MADQueryValueKindBoolean);
+	XCTAssertEqual(columns[5].kind, MADQueryValueKindDate);
+	XCTAssertEqual(columns[6].kind, MADQueryValueKindTime);
+	XCTAssertEqual(columns[7].kind, MADQueryValueKindTimestamp);
+	XCTAssertEqual(columns[8].kind, MADQueryValueKindTimestamp);
+	XCTAssertEqual(columns[9].kind, MADQueryValueKindText);
+	NSArray *sourceRow = sourceResult.rows.firstObject;
+	XCTAssertEqualObjects(sourceRow[0], @"K-3");
+	XCTAssertEqualObjects(sourceRow[1], @3);
+	XCTAssertEqualObjects(sourceRow[2], @"12.50");
+	XCTAssertEqualObjects(sourceRow[3], @"K-3");
+	XCTAssertEqualObjects(sourceRow[4], @YES);
+	XCTAssertEqualObjects(sourceRow[5], @"2026-02-28");
+	XCTAssertEqualObjects(sourceRow[6], @"23:59:59.125");
+	XCTAssertEqualObjects(sourceRow[7], @"2026-02-28T23:59:59");
+	XCTAssertEqualObjects(sourceRow[8], @"2026-02-28T23:59:59+05:30");
+	XCTAssertEqualObjects(sourceRow[9], [NSNull null]);
+
+	// The same values through local SQLite execution with a nested derived relation.
+	NSString *localProgram =
+		@"PARAMETER amount DECIMAL(12, 2);\n"
+		@"PARAMETER code TEXT;\n"
+		@"PARAMETER flag BOOLEAN;\n"
+		@"PARAMETER note TEXT NULL;\n"
+		@"SELECT x.OrderCode AS OrderCode, :amount AS Amount, :code AS Code, :flag AS Flag, :note AS Note "
+		@"FROM (SELECT o.OrderId AS OrderId, o.OrderCode AS OrderCode FROM alpha.Orders AS o) AS x "
+		@"WHERE x.OrderId = 3 AND :code = x.OrderCode ORDER BY x.OrderCode ASC;";
+	MADQLTestProvider *localProvider = [[MADQLTestProvider alloc] init];
+	localProvider.urls = urls;
+	MADQLExecutionOptions *localOptions = [[MADQLExecutionOptions alloc] init];
+	localOptions.parameterValues = @{ @"amount": @"12.5", @"code": @"K-3", @"flag": @NO, @"note": [NSNull null] };
+	error = nil;
+	MADQueryResult *localResult = MADQLExecuteProgramText(localProgram, urls, localProvider, localOptions, &error);
+	XCTAssertNotNil(localResult, @"%@", error);
+	XCTAssertNil(error);
+	XCTAssertEqual(localResult.rowCount, 1u);
+	NSArray *localRow = localResult.rows.firstObject;
+	XCTAssertEqualObjects(localRow[0], @"K-3");
+	XCTAssertEqualObjects(localRow[1], @"12.50");
+	XCTAssertEqualObjects(localRow[2], @"K-3");
+	XCTAssertEqualObjects(localRow[3], @NO);
+	XCTAssertEqualObjects(localRow[4], [NSNull null]);
+
+	// Repeated references and BETWEEN over exact decimals.
+	MADQLTestProvider *rangeProvider = [[MADQLTestProvider alloc] init];
+	rangeProvider.urls = urls;
+	MADQLExecutionOptions *rangeOptions = [[MADQLExecutionOptions alloc] init];
+	rangeOptions.parameterValues = @{ @"low": @"25.0", @"high": @"50.00", @"tag": @"same" };
+	error = nil;
+	MADQueryResult *rangeResult = MADQLExecuteProgramText(
+		@"PARAMETER low DECIMAL(12, 2); PARAMETER high DECIMAL(12, 2); PARAMETER tag TEXT; "
+		@"SELECT l.Item AS Item, l.LineTotal AS LineTotal FROM alpha.Lines AS l "
+		@"WHERE l.LineTotal BETWEEN :low AND :high AND :tag = :tag ORDER BY l.Item ASC;",
+		urls, rangeProvider, rangeOptions, &error);
+	XCTAssertNotNil(rangeResult, @"%@", error);
+	XCTAssertNil(error);
+	XCTAssertEqualObjects(MADQLRowStringsInOrder(rangeResult),
+						  (@[ @"Bolt|50.00", @"Gasket|25.00", @"Washer|30.00" ]));
+
+	// Explicit NULL on a nullable declaration and IS NULL on a bound value.
+	MADQLTestProvider *nullProvider = [[MADQLTestProvider alloc] init];
+	nullProvider.urls = urls;
+	MADQLExecutionOptions *nullOptions = [[MADQLExecutionOptions alloc] init];
+	nullOptions.parameterValues = @{ @"note": [NSNull null] };
+	error = nil;
+	MADQueryResult *nullResult = MADQLExecuteProgramText(
+		@"PARAMETER note TEXT NULL; SELECT o.OrderCode AS OrderCode, :note AS Note "
+		@"FROM alpha.Orders AS o WHERE :note IS NULL ORDER BY o.OrderCode ASC;",
+		urls, nullProvider, nullOptions, &error);
+	XCTAssertNotNil(nullResult, @"%@", error);
+	XCTAssertNil(error);
+	XCTAssertEqual(nullResult.rowCount, 5u);
+	for (NSArray *row in nullResult.rows) {
+		XCTAssertEqualObjects(row[1], [NSNull null]);
+	}
+	MADQLTestProvider *noMatchProvider = [[MADQLTestProvider alloc] init];
+	noMatchProvider.urls = urls;
+	MADQLExecutionOptions *noMatchOptions = [[MADQLExecutionOptions alloc] init];
+	noMatchOptions.parameterValues = @{ @"note": @"present" };
+	error = nil;
+	MADQueryResult *noMatch = MADQLExecuteProgramText(
+		@"PARAMETER note TEXT NULL; SELECT o.OrderCode AS OrderCode FROM alpha.Orders AS o WHERE :note IS NULL;",
+		urls, noMatchProvider, noMatchOptions, &error);
+	XCTAssertNotNil(noMatch, @"%@", error);
+	XCTAssertEqual(noMatch.rowCount, 0u);
+
+	// Validation failures happen before any source connection opens.
+	NSArray<NSDictionary *> *failures = @[
+		@{ @"values": @{ @"i": @1 }, @"code": @"E_BINDING", @"reason": @"missing_parameter" },
+		@{ @"values": @{ @"i": @1, @"amount": @"1.00", @"code": @"K-1", @"flag": @YES, @"day": @"2026-01-01", @"at": @"00:00:00", @"ts": @"2026-01-01T00:00:00", @"tz": @"2026-01-01T00:00:00Z", @"note": [NSNull null], @"other": @1 }, @"code": @"E_BINDING", @"reason": @"unknown_parameter" },
+		@{ @"values": @{ @"i": @"1", @"amount": @"1.00", @"code": @"K-1", @"flag": @YES, @"day": @"2026-01-01", @"at": @"00:00:00", @"ts": @"2026-01-01T00:00:00", @"tz": @"2026-01-01T00:00:00Z", @"note": [NSNull null] }, @"code": @"E_TYPE", @"reason": @"type_mismatch" },
+		@{ @"values": @{ @"i": @1, @"amount": @"1.234", @"code": @"K-1", @"flag": @YES, @"day": @"2026-01-01", @"at": @"00:00:00", @"ts": @"2026-01-01T00:00:00", @"tz": @"2026-01-01T00:00:00Z", @"note": [NSNull null] }, @"code": @"E_UNREPRESENTABLE", @"reason": @"numeric_loss" },
+		@{ @"values": @{ @"i": @1, @"amount": @"10000000000.00", @"code": @"K-1", @"flag": @YES, @"day": @"2026-01-01", @"at": @"00:00:00", @"ts": @"2026-01-01T00:00:00", @"tz": @"2026-01-01T00:00:00Z", @"note": [NSNull null] }, @"code": @"E_UNREPRESENTABLE", @"reason": @"numeric_loss" },
+		@{ @"values": @{ @"i": @1, @"amount": [NSNull null], @"code": @"K-1", @"flag": @YES, @"day": @"2026-01-01", @"at": @"00:00:00", @"ts": @"2026-01-01T00:00:00", @"tz": @"2026-01-01T00:00:00Z", @"note": [NSNull null] }, @"code": @"E_TYPE", @"reason": @"null_not_allowed" },
+		@{ @"values": @{ @"i": @1, @"amount": @"1.00", @"code": @"K-1", @"flag": @YES, @"day": @"2026-02-30", @"at": @"00:00:00", @"ts": @"2026-01-01T00:00:00", @"tz": @"2026-01-01T00:00:00Z", @"note": [NSNull null] }, @"code": @"E_TYPE", @"reason": @"invalid_temporal_value" },
+		@{ @"values": @{ @"i": @1, @"amount": @"1.00", @"code": @"K-1", @"flag": @1, @"day": @"2026-01-01", @"at": @"00:00:00", @"ts": @"2026-01-01T00:00:00", @"tz": @"2026-01-01T00:00:00Z", @"note": [NSNull null] }, @"code": @"E_TYPE", @"reason": @"type_mismatch" },
+	];
+	for (NSDictionary *expectation in failures) {
+		MADQLTestProvider *provider = [[MADQLTestProvider alloc] init];
+		provider.urls = urls;
+		MADQLExecutionOptions *options = [[MADQLExecutionOptions alloc] init];
+		options.parameterValues = expectation[@"values"];
+		NSError *failure = nil;
+		MADQueryResult *result = MADQLExecuteProgramText(typesProgram, urls, provider, options, &failure);
+		XCTAssertNil(result);
+		XCTAssertNotNil(failure);
+		XCTAssertEqualObjects(failure.domain, MADQLErrorDomain);
+		XCTAssertEqualObjects(failure.userInfo[MADQLDiagnosticCodeErrorKey], expectation[@"code"], @"%@", expectation);
+		XCTAssertEqualObjects(failure.userInfo[MADQLReasonErrorKey], expectation[@"reason"], @"%@", expectation);
+		XCTAssertEqual(provider.connectionCalls, 0u, @"validation must precede any source connection");
+	}
+
+	// Execution trace SQL is redacted: it shows a placeholder, never the value.
+	MADQLStatement *statement = MADQLParseExpectSuccess(
+		@"PARAMETER code TEXT; SELECT o.OrderCode AS OrderCode FROM alpha.Orders AS o "
+		@"WHERE o.OrderCode = :code ORDER BY o.OrderCode ASC;");
+	NSDictionary<NSString *, MADQLSourceDescriptor *> *bindings = MADQLBindingsForSources(urls);
+	MADQLBoundStatement *bound = [MADQLBinder bindStatement: statement bindings: bindings catalog: nil];
+	XCTAssertTrue(bound.succeeded, @"%@", bound.diagnostics);
+	MADQLTestProvider *traceProvider = [[MADQLTestProvider alloc] init];
+	traceProvider.urls = urls;
+	MADQLExecutionOptions *traceOptions = [[MADQLExecutionOptions alloc] init];
+	traceOptions.parameterValues = @{ @"code": @"K-3-secret" };
+	MADQLExecutor *executor = [[MADQLExecutor alloc] initWithBoundStatement: bound
+																	bindings: bindings
+																	provider: traceProvider
+																	 options: traceOptions];
+	error = nil;
+	MADQueryResult *traceResult = [executor executeWithError: &error];
+	XCTAssertNotNil(traceResult, @"%@", error);
+	XCTAssertEqual(traceResult.rowCount, 0u);
+	// The source SQL contains the placeholder and no bound value.
+	MADQLExecutionRecord *sourceRecord = nil;
+	for (MADQLExecutionRecord *record in executor.executionTrace) {
+		if (record.sourceSQL.length > 0) { sourceRecord = record; break; }
+	}
+	XCTAssertNotNil(sourceRecord);
+	XCTAssertTrue([sourceRecord.sourceSQL rangeOfString: @"?"].location != NSNotFound);
+	XCTAssertTrue([sourceRecord.sourceSQL rangeOfString: @"K-3-secret"].location == NSNotFound);
+}
+
+- (void)testExecutorLargeStreamingAndEmptyVersusNullValues {
+	NSDictionary<NSString *, NSURL *> *urls = MADQLBigFixture(3000, @"big-stream.sqlite3");
+	MADQLTestProvider *provider = [[MADQLTestProvider alloc] init];
+	provider.urls = urls;
+	NSError *error = nil;
+	MADQueryResult *result = MADQLExecuteProgramText(
+		@"SELECT a.id AS id, a.label AS label FROM big.Big AS a ORDER BY a.id ASC;",
+		urls, provider, nil, &error);
+	XCTAssertNotNil(result, @"%@", error);
+	XCTAssertNil(error);
+	XCTAssertEqual(result.rowCount, 3000u);
+	XCTAssertEqual(result.returned, 3000u);
+	NSArray *first = [result rowAtIndex: 0];
+	XCTAssertNotNil(first);
+	XCTAssertEqualObjects(first[0], @1);
+	XCTAssertEqualObjects(first[1], @"row-1");
+	NSArray *last = [result rowAtIndex: 2999];
+	XCTAssertEqualObjects(last[0], @3000);
+	XCTAssertEqualObjects(last[1], @"row-3000");
+	XCTAssertNil([result rowAtIndex: 3000]);
+	XCTAssertEqual(result.rows.count, 3000u);
+
+	NSURL *emptyURL = MADQLCreateSQLiteFile(@"empty-null.sqlite3", @[
+		@"CREATE TABLE V(id INTEGER, txt TEXT, note TEXT);",
+		@"INSERT INTO V VALUES (1, '', 'first'), (2, NULL, 'second'), (3, '', ''), (4, 'x', NULL);",
+	]);
+	NSDictionary<NSString *, NSURL *> *emptyURLs = @{ @"alpha": emptyURL };
+	MADQLTestProvider *emptyProvider = [[MADQLTestProvider alloc] init];
+	emptyProvider.urls = emptyURLs;
+	error = nil;
+	MADQueryResult *values = MADQLExecuteProgramText(
+		@"SELECT v.id AS id, v.txt AS txt, v.note AS note FROM alpha.V AS v ORDER BY v.id ASC;",
+		emptyURLs, emptyProvider, nil, &error);
+	XCTAssertNotNil(values, @"%@", error);
+	XCTAssertNil(error);
+	XCTAssertEqual(values.rowCount, 4u);
+	XCTAssertEqualObjects(values.rows[0][1], @"");
+	XCTAssertEqualObjects(values.rows[0][2], @"first");
+	XCTAssertEqualObjects(values.rows[1][1], [NSNull null]);
+	XCTAssertEqualObjects(values.rows[1][2], @"second");
+	XCTAssertEqualObjects(values.rows[2][1], @"");
+	XCTAssertEqualObjects(values.rows[2][2], @"");
+	XCTAssertEqualObjects(values.rows[3][1], @"x");
+	XCTAssertEqualObjects(values.rows[3][2], [NSNull null]);
+	NSURL *badURL = MADQLCreateSQLiteFile(@"bad-numeric.sqlite3", @[
+		@"CREATE TABLE B(id INTEGER, amount NUMERIC(12, 2));",
+		@"INSERT INTO B VALUES (1, 'not-a-number');",
+	]);
+	NSDictionary<NSString *, NSURL *> *badURLs = @{ @"alpha": badURL };
+	MADQLTestProvider *badProvider = [[MADQLTestProvider alloc] init];
+	badProvider.urls = badURLs;
+	error = nil;
+	MADQueryResult *badResult = MADQLExecuteProgramText(
+		@"SELECT b.amount AS amount FROM alpha.B AS b ORDER BY b.id ASC;",
+		badURLs, badProvider, nil, &error);
+	XCTAssertNil(badResult, @"malformed numeric source text must not become a plausible decimal");
+	XCTAssertNotNil(error);
+	XCTAssertEqualObjects(error.domain, MADQLErrorDomain);
+	XCTAssertEqual(error.code, MADQLErrorUnrepresentable);
+	XCTAssertEqualObjects(error.userInfo[MADQLDiagnosticCodeErrorKey], @"E_UNREPRESENTABLE");
+	XCTAssertEqualObjects(error.userInfo[MADQLReasonErrorKey], @"numeric_loss");
+}
+
 
 - (void)testExecutorGroupBySumExactDecimals {
 	NSDictionary<NSString *, NSURL *> *urls = MADQLFixtureSources();

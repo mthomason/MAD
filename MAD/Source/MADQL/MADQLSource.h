@@ -132,10 +132,31 @@ typedef NS_ENUM(NSInteger, MADQLDriverFamily) {
 
 - (instancetype)init NS_DESIGNATED_INITIALIZER;
 
+/// Maximum rows produced by any single source query, intermediate node or
+/// final result (0 = the default of 1,000,000).  The ceiling applies per node
+/// and to the final result, not as a sum across independent leaves.
 @property (nonatomic) NSUInteger maximumRows;			// 0 = the configured default
+/// Maximum normalized value bytes produced by any single source query,
+/// intermediate node or final result (0 = the default of 128 MiB).
 @property (nonatomic) unsigned long long maximumBytes;	// 0 = the configured default
+/// Maximum bytes of the private SQLite workspace database holding
+/// materialized intermediate tables (0 = the default of 512 MiB).  SQLite's
+/// temporary sort/join spill files are bounded by the engine's file-backed
+/// temp store but are not included in this counter.
 @property (nonatomic) unsigned long long maximumTemporaryBytes;	// 0 = the configured default
+/// Elapsed wall-clock ceiling for the whole execution (0 = the default of 60 s).
 @property (nonatomic) NSTimeInterval timeout;			// 0 = the configured default
+
+/// Typed runtime parameter values keyed by declared parameter name (matched
+/// ASCII case-insensitively).  Values use JSON-shaped Foundation types:
+/// NSNumber for INTEGER and BOOLEAN (a boolean NSNumber, distinct from an
+/// integer), NSString for DECIMAL (invariant exact-decimal string), TEXT and
+/// DATE/TIME/TIMESTAMP/TIMESTAMPTZ (validated text), and NSNull for an explicit
+/// NULL on a declaration carrying NULL.  Values are validated before any
+/// source connection or local workspace is opened; they are bound as values
+/// and never become identifiers, operators or SQL syntax.  Parameter values
+/// are not copied into diagnostics, plans or execution-trace SQL.
+@property (copy, nonatomic, nullable) NSDictionary<NSString *, id> *parameterValues;
 
 /// Page applied to the returned result only.
 @property (nonatomic) NSUInteger pageLimit;				// 0 = no explicit page

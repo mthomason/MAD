@@ -13,6 +13,7 @@
 #import "MADCLICredentialSupport.h"
 #import "MADCLIConnectionSupport.h"
 #import "MADCLIAuthoringCommands.h"
+#import "MADCLIAuthoringSupport.h"
 #import "MADCLIEditingProfile.h"
 #import "MADCLISourceSnapshot.h"
 #import "MADCLIRowOutput.h"
@@ -50,6 +51,33 @@
 #import <sqlite3.h>
 #import <dispatch/dispatch.h>
 #include <signal.h>
+
+#pragma mark - Lazy result pages
+
+@interface MADCLIResultPageSource : NSObject <MADQueryResultRowSource>
+@property (nonatomic, strong) MADQueryResult *source;
+@property (nonatomic, copy) NSArray<NSNumber *> *indexes;
+@property (nonatomic) NSUInteger offset;
+@property (nonatomic) NSUInteger count;
+@end
+
+@implementation MADCLIResultPageSource
+
+- (NSUInteger)rowCount { return _count; }
+
+- (nullable NSArray *)rowAtIndex:(NSUInteger)index {
+	if (index >= _count) return nil;
+	NSArray *row = [_source rowAtIndex: _offset + index];
+	if (row == nil) return nil;
+	NSMutableArray *values = [NSMutableArray arrayWithCapacity: _indexes.count];
+	for (NSNumber *number in _indexes) {
+		NSUInteger column = number.unsignedIntegerValue;
+		[values addObject: column < row.count ? row[column] : [NSNull null]];
+	}
+	return values;
+}
+
+@end
 
 #pragma mark - Bindings
 
@@ -431,18 +459,6 @@ static BOOL MADCLIDiagnosticsAreCatalogResolvable(NSArray<MADQLDiagnostic *> *di
 	return YES;
 }
 
-static NSError *MADCLIParameterUnavailableError(void) {
-	MADQLDiagnostic *diagnostic = [[MADQLDiagnostic alloc]
-		initWithCode: @"E_UNSUPPORTED"
-			 message: @"Runtime parameter value binding is not supported in this build (parameter_unavailable; parameter_binding_unavailable)."
-		   messageId: nil
-				span: nil
-		   arguments: @[]];
-	diagnostic.reason = @"parameter_unavailable";
-	diagnostic.phase = @"execute";
-	diagnostic.severity = @"error";
-	return MADQLErrorWithDiagnostic(diagnostic, @"execute");
-}
 
 static BOOL MADCLIResolveBindings(MADCLIContext *context,
 								  NSString *programPath,
@@ -594,24 +610,43 @@ static MADQueryResult *MADCLIPageRows(MADQueryResult *result,
 									  NSError **error) {
 	NSArray<MADQueryColumn *> *selected = MADCLIColumnsForResult(result, columns, error);
 	if (selected == nil) return nil;
-	NSMutableArray<NSArray *> *rows = [NSMutableArray array];
-	NSUInteger total = result.rows.count;
+	NSMutableArray<NSNumber *> *indexes = [NSMutableArray arrayWithCapacity: selected.count];
+	for (MADQueryColumn *column in selected) {
+		[indexes addObject: @([result indexOfColumnWithKey: column.key])];
+	}
+	NSUInteger total = result.returned;
 	if (offset > total) offset = total;
 	NSUInteger end = total;
 	if (limitExplicit) end = MIN(total, offset + limit);
-	for (NSUInteger r = offset; r < end; r++) {
-		NSArray *row = result.rows[r];
-		NSMutableArray *values = [NSMutableArray arrayWithCapacity: selected.count];
-		for (MADQueryColumn *column in selected) {
-			NSUInteger index = [result indexOfColumnWithKey: column.key];
-			[values addObject: index < row.count ? row[index] : [NSNull null]];
+	BOOL identity = (indexes.count == result.columns.count);
+	if (identity) {
+		for (NSUInteger i = 0; i < indexes.count; i++) {
+			if (indexes[i].unsignedIntegerValue != i) {
+				identity = NO;
+				break;
+			}
 		}
-		[rows addObject: values];
 	}
-	MADQueryResult *paged = [[MADQueryResult alloc] initWithColumns: selected
-															   rows: rows
-														   rowCount: total
-														  truncated: (offset > 0 || end < total)];
+	if (identity && offset == 0 && end == total && !result.truncated) {
+		return result;
+	}
+	MADQueryResult *paged = nil;
+	if (identity && offset == 0 && end == total && result.truncated) {
+		paged = [[MADQueryResult alloc] initWithColumns: selected
+											   rowCount: result.rowCount
+											  rowSource: result
+											 truncated: YES];
+	} else {
+		MADCLIResultPageSource *page = [[MADCLIResultPageSource alloc] init];
+		page.source = result;
+		page.indexes = [indexes copy];
+		page.offset = offset;
+		page.count = end - offset;
+		paged = [[MADQueryResult alloc] initWithColumns: selected
+											   rowCount: result.rowCount
+											  rowSource: page
+											  truncated: (offset > 0 || end < total || result.truncated)];
+	}
 	return paged;
 }
 
@@ -626,6 +661,17 @@ static BOOL MADCLIValidateDisplayOptions(MADCLIContext *context, NSString *forma
 	return YES;
 }
 
+static NSString * _Nullable MADCLIStagingPathBeside(NSString *destination) {
+	NSString *parent = destination.stringByDeletingLastPathComponent;
+	if (parent.length == 0) parent = @".";
+	for (int attempt = 0; attempt < 32; attempt++) {
+		NSString *candidate = [parent stringByAppendingPathComponent:
+			[NSString stringWithFormat: @".mad-run-%@.part", NSUUID.UUID.UUIDString.lowercaseString]];
+		if (![[NSFileManager defaultManager] fileExistsAtPath: candidate]) return candidate;
+	}
+	return nil;
+}
+
 static MADCLIOutcome *MADCLIWriteQueryResult(MADCLIContext *context,
 											 MADQueryResult *result,
 											 NSString *format,
@@ -633,36 +679,117 @@ static MADCLIOutcome *MADCLIWriteQueryResult(MADCLIContext *context,
 	NSString *outPath = [context.options stringForOptionNamed: @"out"];
 	BOOL noClobber = [context.options hasOptionNamed: @"no-clobber"];
 	NSString *resolvedOut = outPath.length > 0 ? [context resolvePath: outPath] : nil;
+	BOOL toDestination = resolvedOut.length > 0 && ![resolvedOut isEqualToString: @"-"];
 	if (!context.jsonRequested && [format isEqualToString: @"json"] &&
 		[resolvedOut isEqualToString: @"-"]) {
 		if (error) *error = MADCLIUsageError(@"--format json is not streamable; use ndjson for --out -.");
 		return nil;
 	}
-	if (resolvedOut.length > 0 && ![resolvedOut isEqualToString: @"-"] &&
-		noClobber && [[NSFileManager defaultManager] fileExistsAtPath: resolvedOut]) {
+	if (toDestination && noClobber && [[NSFileManager defaultManager] fileExistsAtPath: resolvedOut]) {
 		if (error) *error = MADQLErrorMake(MADQLErrorOutput, @"E_CONFLICT",
 										   [NSString stringWithFormat: @"The destination '%@' already exists.", resolvedOut],
 										   @"output", nil, nil);
 		return nil;
 	}
+	__block NSUInteger nextRowIndex = 0;
+	NSUInteger rowCount = result.returned;
+	MADCLINextRow nextRow = ^NSArray * _Nullable(NSError * _Nullable __autoreleasing *rowError) {
+		if (nextRowIndex >= rowCount) return nil;
+		NSArray *row = [result rowAtIndex: nextRowIndex++];
+		if (row == nil) {
+			if (rowError != NULL) {
+				*rowError = [NSError errorWithDomain: MADCLIOutputErrorDomain
+												code: MADCLIOutputErrorSerialization
+											userInfo: @{ NSLocalizedDescriptionKey: @"A result row could not be read." }];
+			}
+			return nil;
+		}
+		return row;
+	};
+	NSString *rowsMarker = [NSString stringWithFormat: @"__MADCLI_ROWS_%@__", NSUUID.UUID.UUIDString];
+	NSDictionary *resultShell = [MADCLIRowWriter JSONShellObjectForColumns: result.columns
+																 rowCount: result.rowCount
+																 returned: result.returned
+																truncated: result.truncated
+															   rowsMarker: rowsMarker];
+
 	if (context.jsonRequested) {
-		NSDictionary *object = [MADCLIRowWriter JSONObjectForResult: result];
-		if (resolvedOut.length > 0 && ![resolvedOut isEqualToString: @"-"]) {
-			NSData *data = MADCLIJSONData(object, error);
-			if (data == nil) return nil;
-			if (![data writeToFile: resolvedOut options: NSDataWritingAtomic error: error]) return nil;
+		if (toDestination) {
+			NSString *stagedPath = MADCLIStagingPathBeside(resolvedOut);
+			if (stagedPath == nil) {
+				if (error) *error = MADQLErrorMake(MADQLErrorOutput, @"E_OUTPUT",
+												   [NSString stringWithFormat: @"A staging file for '%@' could not be named.", resolvedOut],
+												   @"output", nil, nil);
+				return nil;
+			}
+			FILE *file = MADCLIOpenBinaryFile(stagedPath);
+			if (file == NULL) {
+				if (error) *error = MADQLErrorMake(MADQLErrorOutput, @"E_OUTPUT",
+												   [NSString stringWithFormat: @"The destination '%@' could not be written.", resolvedOut],
+												   @"output", nil, nil);
+				return nil;
+			}
+			NSError *writeError = [MADCLIRowWriter writeJSONForColumns: result.columns
+														   shellObject: resultShell
+															rowsMarker: rowsMarker
+															   nextRow: nextRow
+																toFile: file];
+			if (fclose(file) != 0 && writeError == nil) {
+				writeError = [NSError errorWithDomain: MADCLIOutputErrorDomain
+												 code: MADCLIOutputErrorWrite
+											 userInfo: @{ NSLocalizedDescriptionKey: @"The destination could not be flushed." }];
+			}
+			if (writeError == nil) {
+				NSError *replaceError = nil;
+				if (!MADCLIReplaceOutputFile([NSURL fileURLWithPath: stagedPath],
+											 [NSURL fileURLWithPath: resolvedOut],
+											 &replaceError)) {
+					writeError = replaceError;
+				}
+			}
+			if (writeError != nil) {
+				[[NSFileManager defaultManager] removeItemAtPath: stagedPath error: NULL];
+				if (error) *error = writeError;
+				return nil;
+			}
+			NSDictionary *attributes = [[NSFileManager defaultManager] attributesOfItemAtPath: resolvedOut error: NULL];
 			return [MADCLIOutcome successWithBody: @{ @"path": resolvedOut,
 													  @"format": @"json",
-													  @"bytes": @(data.length),
+													  @"bytes": attributes[NSFileSize] ?: @0,
 													  @"rowCount": @(result.rowCount),
 													  @"returned": @(result.returned) }];
 		}
-		return [MADCLIOutcome successWithBody: object];
+		MADCLIOutcome *shellOutcome = [MADCLIOutcome successWithBody: resultShell];
+		NSDictionary *envelopeShell = [shellOutcome envelopeForCommand: context.commandPath];
+		MADCLIOutcome *outcome = [MADCLIOutcome success];
+		outcome.JSONStreamWriter = ^BOOL(FILE *output, NSError * _Nullable __autoreleasing *streamError) {
+			NSError *writeError = MADCLIWriteContentAtomicallyToStdout(output, ^NSError * _Nullable(FILE *file) {
+				return [MADCLIRowWriter writeJSONForColumns: result.columns
+												shellObject: envelopeShell
+												 rowsMarker: rowsMarker
+													nextRow: nextRow
+													 toFile: file];
+			});
+			if (writeError != nil) {
+				if (streamError != NULL) *streamError = writeError;
+				return NO;
+			}
+			return YES;
+		};
+		return outcome;
 	}
 
 	FILE *file = stdout;
-	if (resolvedOut.length > 0 && ![resolvedOut isEqualToString: @"-"]) {
-		file = MADCLIOpenBinaryFile(resolvedOut);
+	NSString *stagedPath = nil;
+	if (toDestination) {
+		stagedPath = MADCLIStagingPathBeside(resolvedOut);
+		if (stagedPath == nil) {
+			if (error) *error = MADQLErrorMake(MADQLErrorOutput, @"E_OUTPUT",
+											   [NSString stringWithFormat: @"A staging file for '%@' could not be named.", resolvedOut],
+											   @"output", nil, nil);
+			return nil;
+		}
+		file = MADCLIOpenBinaryFile(stagedPath);
 		if (file == NULL) {
 			if (error) *error = MADQLErrorMake(MADQLErrorOutput, @"E_OUTPUT",
 											   [NSString stringWithFormat: @"The destination '%@' could not be written.", resolvedOut],
@@ -672,43 +799,45 @@ static MADCLIOutcome *MADCLIWriteQueryResult(MADCLIContext *context,
 	}
 	NSError *writeError = nil;
 	if ([format isEqualToString: @"json"]) {
-		NSData *data = MADCLIJSONData([MADCLIRowWriter JSONObjectForResult: result], &writeError);
-		if (data != nil) {
-			if (data.length > 0 && fwrite(data.bytes, 1, (size_t)data.length, file) != (size_t)data.length) {
-				writeError = MADQLErrorMake(MADQLErrorOutput, @"E_OUTPUT",
-											@"The result could not be written.", @"output", nil, nil);
-			} else if (file == stdout && fflush(file) != 0) {
-				writeError = MADQLErrorMake(MADQLErrorOutput, @"E_OUTPUT",
-											@"The result could not be flushed.", @"output", nil, nil);
-			}
-		}
+		writeError = [MADCLIRowWriter writeJSONForColumns: result.columns
+											  shellObject: resultShell
+											   rowsMarker: rowsMarker
+												  nextRow: nextRow
+												   toFile: file];
 	} else if ([format isEqualToString: @"ndjson"]) {
-		writeError = [MADCLIRowWriter writeNDJSONForResult: result toFile: file];
+		writeError = [MADCLIRowWriter writeNDJSONForColumns: result.columns
+													rowCount: result.rowCount
+												   truncated: result.truncated
+													 nextRow: nextRow
+													  toFile: file];
+	} else if ([format isEqualToString: @"csv"]) {
+		writeError = [MADCLIRowWriter writeCSVForColumns: result.columns
+												 nextRow: nextRow
+												  toFile: file];
 	} else {
 		MADCLIRowOptions *options = [[MADCLIRowOptions alloc] init];
-		options.format = [format isEqualToString: @"csv"] ? MADCLIRowFormatCSV :
-						 [format isEqualToString: @"text"] ? MADCLIRowFormatText : MADCLIRowFormatTable;
+		options.format = [format isEqualToString: @"text"] ? MADCLIRowFormatText : MADCLIRowFormatTable;
 		NSNumber *limit = nil;
 		BOOL explicitLimit = [context.options hasOptionNamed: @"limit"];
 		if (explicitLimit) {
 			NSError *limitError = nil;
 			limit = [context.options integerForOptionNamed: @"limit" minimum: 0 maximum: NSIntegerMax error: &limitError];
-			if (limit == nil) { if (file != stdout) fclose(file); if (error) *error = limitError; return nil; }
+			if (limit == nil) { if (file != stdout) fclose(file); if (stagedPath != nil) [[NSFileManager defaultManager] removeItemAtPath: stagedPath error: NULL]; if (error) *error = limitError; return nil; }
 			options.displayLimit = limit.integerValue;
 		}
 		options.displayLimitIsExplicit = explicitLimit;
 		NSError *offsetError = nil;
 		NSNumber *offset = [context.options integerForOptionNamed: @"offset" minimum: 0 maximum: NSIntegerMax error: &offsetError];
-		if (offsetError != nil) { if (file != stdout) fclose(file); if (error) *error = offsetError; return nil; }
+		if (offsetError != nil) { if (file != stdout) fclose(file); if (stagedPath != nil) [[NSFileManager defaultManager] removeItemAtPath: stagedPath error: NULL]; if (error) *error = offsetError; return nil; }
 		options.offset = offset.unsignedIntegerValue;
 		options.selectedColumnKeys = [context.options stringForOptionNamed: @"columns"] ?
 			[[context.options stringForOptionNamed: @"columns"] componentsSeparatedByString: @","] : nil;
 		NSError *widthError = nil;
 		NSNumber *width = [context.options integerForOptionNamed: @"width" minimum: 1 maximum: 4096 error: &widthError];
-		if (widthError != nil) { if (file != stdout) fclose(file); if (error) *error = widthError; return nil; }
+		if (widthError != nil) { if (file != stdout) fclose(file); if (stagedPath != nil) [[NSFileManager defaultManager] removeItemAtPath: stagedPath error: NULL]; if (error) *error = widthError; return nil; }
 		options.width = width.unsignedIntegerValue;
 		options.vertical = [context.options hasOptionNamed: @"vertical"];
-		options.color = context.color && ([format isEqualToString: @"table"]);
+		options.color = context.color && [format isEqualToString: @"table"];
 		writeError = [MADCLIRowWriter writeResult: result options: options toFile: file];
 	}
 	if (file != stdout) {
@@ -717,11 +846,20 @@ static MADCLIOutcome *MADCLIWriteQueryResult(MADCLIContext *context,
 				NSLocalizedDescriptionKey: @"The destination could not be flushed." }];
 		}
 	}
+	if (writeError == nil && stagedPath != nil) {
+		NSError *replaceError = nil;
+		if (!MADCLIReplaceOutputFile([NSURL fileURLWithPath: stagedPath],
+									 [NSURL fileURLWithPath: resolvedOut],
+									 &replaceError)) {
+			writeError = replaceError;
+		}
+	}
 	if (writeError != nil) {
+		if (stagedPath != nil) [[NSFileManager defaultManager] removeItemAtPath: stagedPath error: NULL];
 		if (error) *error = writeError;
 		return nil;
 	}
-	if (resolvedOut.length > 0 && ![resolvedOut isEqualToString: @"-"]) {
+	if (toDestination) {
 		NSDictionary *attributes = [[NSFileManager defaultManager] attributesOfItemAtPath: resolvedOut error: NULL];
 		return [MADCLIOutcome successWithBody: @{ @"path": resolvedOut,
 												  @"format": format,
@@ -751,18 +889,102 @@ static NSString *MADCLIOutputFormatFromContext(MADCLIContext *context, NSError *
 
 #pragma mark - run
 
-static BOOL MADCLIRejectParameters(MADCLIContext *context, NSError **error) {
-	if ([context.options hasOptionNamed: @"param"] || [context.options hasOptionNamed: @"params"]) {
-		if (error) *error = MADQLErrorMake(MADQLErrorUnsupported, @"E_UNSUPPORTED",
-										   @"Runtime parameter value binding is not supported in this build.",
-										   @"parse", nil, nil);
-		return NO;
+static NSError *MADCLIQueryReasonError(MADQLErrorCode code, NSString *diagnostic, NSString *message,
+									   NSString *phase, NSString *reason) {
+	NSError *error = MADQLErrorMake(code, diagnostic, message, phase, nil, nil);
+	NSMutableDictionary *userInfo = [error.userInfo mutableCopy] ?: [NSMutableDictionary dictionary];
+	if (reason.length > 0) userInfo[MADQLReasonErrorKey] = reason;
+	return [NSError errorWithDomain: error.domain code: error.code userInfo: userInfo];
+}
+
+static NSDictionary<NSString *, id> * _Nullable MADCLIParseParameterOptions(MADCLIContext *context, NSError **error) {
+	NSArray<NSString *> *params = [context.options stringsForOptionNamed: @"param"];
+	NSString *paramsPath = [context.options stringForOptionNamed: @"params"];
+	if (params.count == 0 && paramsPath.length == 0) return @{};
+	NSMutableDictionary<NSString *, id> *values = [NSMutableDictionary dictionary];
+	NSMutableSet<NSString *> *folds = [NSMutableSet set];
+	NSMutableArray<NSString *> *duplicateNames = [NSMutableArray array];
+	if (paramsPath.length > 0) {
+		NSString *resolved = [context resolvePath: paramsPath];
+		NSError *readError = nil;
+		id object = MADCLIStrictJSONObjectFromFile(resolved, &readError);
+		if (![object isKindOfClass: [NSDictionary class]]) {
+			if (error) {
+				*error = MADQLErrorMake(MADQLErrorInput, @"E_INPUT",
+										readError.localizedDescription ?: @"The parameter file must contain one JSON object.",
+										@"parse", nil, nil);
+			}
+			return nil;
+		}
+		for (id key in object) {
+			if (![key isKindOfClass: [NSString class]] || [(NSString *)key length] == 0) {
+				if (error) *error = MADCLIQueryReasonError(MADQLErrorBinding, @"E_BINDING",
+														   @"A parameter binding must have a nonempty parameter name.",
+														   @"bind", @"invalid_parameter_binding");
+				return nil;
+			}
+			NSString *fold = [(NSString *)key lowercaseString];
+			if ([folds containsObject: fold]) {
+				[duplicateNames addObject: key];
+				continue;
+			}
+			[folds addObject: fold];
+			values[key] = object[key];
+		}
 	}
+	for (NSString *item in params) {
+		NSRange equals = [item rangeOfString: @"="];
+		if (equals.location == NSNotFound || equals.location == 0) {
+			if (error) *error = MADCLIUsageError(@"--param expects NAME=JSON.");
+			return nil;
+		}
+		NSString *name = [item substringToIndex: equals.location];
+		NSString *json = [item substringFromIndex: equals.location + 1];
+		NSString *wrapped = [NSString stringWithFormat: @"{\"value\":%@}", json];
+		NSData *data = [wrapped dataUsingEncoding: NSUTF8StringEncoding];
+		NSError *jsonError = nil;
+		id parsed = data != nil ? MADCLIStrictJSONObjectFromData(data, &jsonError) : nil;
+		if (![parsed isKindOfClass: [NSDictionary class]] || ((NSDictionary *)parsed)[@"value"] == nil) {
+			if (error) {
+				*error = MADQLErrorMake(MADQLErrorInput, @"E_INPUT",
+										[NSString stringWithFormat: @"--param %@ is not valid JSON.", name],
+										@"parse", nil, nil);
+			}
+			return nil;
+		}
+		NSString *fold = [name lowercaseString];
+		if ([folds containsObject: fold]) {
+			[duplicateNames addObject: name];
+			continue;
+		}
+		[folds addObject: fold];
+		values[name] = ((NSDictionary *)parsed)[@"value"];
+	}
+	if (duplicateNames.count > 0) {
+		if (error) {
+			*error = MADCLIQueryReasonError(MADQLErrorBinding, @"E_BINDING",
+											[NSString stringWithFormat: @"The parameter '%@' is bound more than once.",
+											 duplicateNames.firstObject],
+											@"bind", @"duplicate_parameter");
+		}
+		return nil;
+	}
+	return [values copy];
+}
+
+static BOOL MADCLIValidateParameterOptions(MADCLIContext *context,
+										   MADQLStatement *statement,
+										   BOOL requireAll,
+										   NSDictionary<NSString *, id> * _Nullable * _Nullable outValues,
+										   NSError **error) {
+	NSDictionary<NSString *, id> *values = MADCLIParseParameterOptions(context, error);
+	if (values == nil) return NO;
+	if (!MADQLValidateParameterValues(statement, values, requireAll, error)) return NO;
+	if (outValues != NULL) *outValues = values;
 	return YES;
 }
 
 static MADCLIOutcome *MADCLIRunCommand(MADCLIContext *context, NSError **error) {
-	if (!MADCLIRejectParameters(context, error)) return nil;
 	NSString *programPath = context.operands.firstObject;
 	BOOL programFromStdin = [programPath isEqualToString: @"-"];
 	if (programFromStdin && ([context.options hasOptionNamed: @"credentials-stdin"] ||
@@ -781,6 +1003,44 @@ static MADCLIOutcome *MADCLIRunCommand(MADCLIContext *context, NSError **error) 
 	NSString *format = MADCLIOutputFormatFromContext(context, error);
 	if (format == nil) return nil;
 	if (!MADCLIValidateDisplayOptions(context, format, error)) return nil;
+	MADQLExecutionOptions *options = MADCLIExecutionOptionsFromContext(context, error);
+	if (options == nil) return nil;
+	NSDictionary<NSString *, id> *parameterValues = nil;
+	if (!MADCLIValidateParameterOptions(context, parsed.statement, YES, &parameterValues, error)) return nil;
+	options.parameterValues = parameterValues.count > 0 ? parameterValues : nil;
+	if ([context.options hasOptionNamed: @"limit"]) {
+		NSError *limitError = nil;
+		if ([context.options integerForOptionNamed: @"limit" minimum: 0 maximum: NSIntegerMax error: &limitError] == nil) {
+			if (error) *error = limitError;
+			return nil;
+		}
+	}
+	NSError *offsetError = nil;
+	NSNumber *earlyOffset = @0;
+	if ([context.options hasOptionNamed: @"offset"]) {
+		earlyOffset = [context.options integerForOptionNamed: @"offset" minimum: 0 maximum: NSIntegerMax error: &offsetError];
+		if (earlyOffset == nil) {
+			if (error) *error = offsetError;
+			return nil;
+		}
+	}
+	if (earlyOffset.unsignedIntegerValue > 0 && parsed.statement.rootQuery.orderByKeys.count == 0) {
+		if (error) *error = MADQLErrorMake(MADQLErrorUnsupported, @"E_UNSUPPORTED",
+										   @"--offset needs an explicit ORDER BY in the root query.",
+										   @"parse", nil, nil);
+		return nil;
+	}
+	NSString *outOption = [context.options stringForOptionNamed: @"out"];
+	if (outOption.length > 0 && ![outOption isEqualToString: @"-"] &&
+		[context.options hasOptionNamed: @"no-clobber"]) {
+		NSString *resolvedOut = [context resolvePath: outOption];
+		if ([[NSFileManager defaultManager] fileExistsAtPath: resolvedOut]) {
+			if (error) *error = MADQLErrorMake(MADQLErrorOutput, @"E_CONFLICT",
+											   [NSString stringWithFormat: @"The destination '%@' already exists.", resolvedOut],
+											   @"output", nil, nil);
+			return nil;
+		}
+	}
 
 	NSDictionary<NSString *, MADQLSourceDescriptor *> *sources = nil;
 	NSString *canonicalPath = nil;
@@ -800,11 +1060,6 @@ static MADCLIOutcome *MADCLIRunCommand(MADCLIContext *context, NSError **error) 
 		}
 		needsCatalogRebind = YES;
 	}
-	if (parsed.statement.parameters.count > 0) {
-		if (error) *error = MADCLIParameterUnavailableError();
-		return nil;
-	}
-
 	MADCLICredentialRequest *request = [[MADCLICredentialRequest alloc] init];
 	request.sources = MADCLICredentialSourcesForBoundStatement(sources, bound);
 	request.kind = kind;
@@ -814,8 +1069,6 @@ static MADCLIOutcome *MADCLIRunCommand(MADCLIContext *context, NSError **error) 
 	NSDictionary<NSString *, MADCredential *> *credentials = MADCLIResolveSourceCredentials(context, request, error);
 	if (credentials == nil) return nil;
 
-	MADQLExecutionOptions *options = MADCLIExecutionOptionsFromContext(context, error);
-	if (options == nil) return nil;
 	MADCLIQueryProvider *provider = [[MADCLIQueryProvider alloc] init];
 	provider.sources = sources;
 	provider.credentials = credentials;
@@ -886,11 +1139,11 @@ static MADCLIOutcome *MADCLIRunCommand(MADCLIContext *context, NSError **error) 
 		[format isEqualToString: @"ndjson"];
 	if (dataFormat) {
 		result = MADCLIPageRows(result, columns, offset.unsignedIntegerValue,
-								limitExplicit ? limit.unsignedIntegerValue : result.rows.count,
+								limitExplicit ? limit.unsignedIntegerValue : result.returned,
 								limitExplicit, error);
 		if (result == nil) return nil;
 	} else if (columns.count > 0) {
-		result = MADCLIPageRows(result, columns, 0, result.rows.count, NO, error);
+		result = MADCLIPageRows(result, columns, 0, result.returned, NO, error);
 		if (result == nil) return nil;
 	}
 
@@ -1036,6 +1289,12 @@ static MADCLIOutcome *MADCLICheckLegacyForSaveCommand(MADCLIContext *context,
 													 BOOL liveRequested,
 													 NSArray<NSString *> *snapshotPaths,
 													 NSError **error) {
+	if ([context.options hasOptionNamed: @"param"] || [context.options hasOptionNamed: @"params"]) {
+		if (error) *error = MADQLErrorMake(MADQLErrorUnsupported, @"E_UNSUPPORTED",
+										   @"MADQL 1 programs have no parameter declarations; --param and --params apply only to standalone MADQL.",
+										   @"parse", nil, nil);
+		return nil;
+	}
 	NSString *programPath = [context resolvePath: context.operands.firstObject];
 	MADQLParseResult *parsed = MADCLIParseLegacyProgramText(text, error);
 	if (parsed == nil) return nil;
@@ -1184,6 +1443,10 @@ static MADCLIOutcome *MADCLIStandaloneCheckCommand(MADCLIContext *context,
 						  @"checksPending": @[ @"symbols", @"references", @"outputs", @"physical-field", @"field-types" ] };
 		return outcome;
 	}
+	if ([context.options hasOptionNamed: @"param"] || [context.options hasOptionNamed: @"params"]) {
+		NSDictionary<NSString *, id> *ignored = nil;
+		if (!MADCLIValidateParameterOptions(context, parsed.statement, NO, &ignored, error)) return nil;
+	}
 	if (forSave) {
 		NSDictionary *saved = @{ @"code": @"E_UNREPRESENTABLE",
 								 @"reason": @"document_capability",
@@ -1295,7 +1558,6 @@ static MADCLIOutcome *MADCLIStandaloneCheckCommand(MADCLIContext *context,
 }
 
 static MADCLIOutcome *MADCLICheckCommand(MADCLIContext *context, NSError **error) {
-	if (!MADCLIRejectParameters(context, error)) return nil;
 	BOOL forSave = [context.options hasOptionNamed: @"for-save"];
 	BOOL liveRequested = [context.options hasOptionNamed: @"live"];
 	NSArray<NSString *> *snapshotPaths = [context.options stringsForOptionNamed: @"snapshot"];
@@ -1353,9 +1615,14 @@ static MADCLIOutcome *MADCLICheckCommand(MADCLIContext *context, NSError **error
 #pragma mark - plan
 
 static MADCLIOutcome *MADCLIPlanCommand(MADCLIContext *context, NSError **error) {
-	if (!MADCLIRejectParameters(context, error)) return nil;
 	NSString *inputPath = [context resolvePath: context.operands.firstObject];
 	if ([inputPath.pathExtension.lowercaseString isEqualToString: @"mad"]) {
+		if ([context.options hasOptionNamed: @"param"] || [context.options hasOptionNamed: @"params"]) {
+			if (error) *error = MADQLErrorMake(MADQLErrorUnsupported, @"E_UNSUPPORTED",
+											   @"--param and --params apply only to standalone MADQL programs, not a document.",
+											   @"parse", nil, nil);
+			return nil;
+		}
 		MADCLIDocument *document = [MADCLIDocument documentWithURL: [NSURL fileURLWithPath: inputPath] error: error];
 		if (document == nil) return nil;
 		RptqDocument *model = document.document.activeDocumentModel;
@@ -1384,6 +1651,10 @@ static MADCLIOutcome *MADCLIPlanCommand(MADCLIContext *context, NSError **error)
 	if (!parsed.succeeded) {
 		if (error) *error = MADQLErrorWithDiagnostics(parsed.diagnostics, @"parse");
 		return nil;
+	}
+	if ([context.options hasOptionNamed: @"param"] || [context.options hasOptionNamed: @"params"]) {
+		NSDictionary<NSString *, id> *ignored = nil;
+		if (!MADCLIValidateParameterOptions(context, parsed.statement, NO, &ignored, error)) return nil;
 	}
 	NSDictionary<NSString *, MADQLSourceDescriptor *> *sources = nil;
 	NSString *canonicalPath = nil;
@@ -1761,9 +2032,9 @@ static NSArray<MADCLIOptionSpec *> *MADCLIAuthOptions(void) {
 static NSArray<MADCLIOptionSpec *> *MADCLILiveOptions(void) {
 	return @[
 		[MADCLIOptionSpec value: @"timeout-ms" summary: @"Elapsed-time ceiling"],
-		[MADCLIOptionSpec value: @"max-rows" summary: @"Cumulative source-row ceiling"],
-		[MADCLIOptionSpec value: @"max-bytes" summary: @"Cumulative received-byte ceiling"],
-		[MADCLIOptionSpec value: @"max-temp-bytes" summary: @"Temporary-storage ceiling"],
+		[MADCLIOptionSpec value: @"max-rows" summary: @"Maximum rows per node or result"],
+		[MADCLIOptionSpec value: @"max-bytes" summary: @"Maximum value bytes per node or result"],
+		[MADCLIOptionSpec value: @"max-temp-bytes" summary: @"Temporary workspace ceiling"],
 	];
 }
 static NSArray<MADCLIOptionSpec *> *MADCLIDataOptions(void) {

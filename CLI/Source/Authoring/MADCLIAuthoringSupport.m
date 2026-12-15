@@ -8,9 +8,12 @@
 #import "MADCLIAuthoringSupport.h"
 
 #import <MADFoundation/MADSHA256.h>
+#import <Foundation/NSDecimalNumber.h>
 #import <MADFoundation/MADDataType.h>
 
+#include <errno.h>
 #include <limits.h>
+#include <math.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -72,8 +75,6 @@ static void MADCLIJSONSkipSpace(MADCLIJSONScanner *scanner) {
 		else break;
 	}
 }
-
-static BOOL MADCLIJSONScanValue(MADCLIJSONScanner *scanner, NSUInteger depth);
 
 static BOOL MADCLIJSONScanHex4(MADCLIJSONScanner *scanner, uint32_t *value) {
 	if (scanner->index + 4 > scanner->length) return NO;
@@ -183,7 +184,10 @@ static NSString *MADCLIJSONScanString(MADCLIJSONScanner *scanner) {
 	return nil;
 }
 
-static BOOL MADCLIJSONScanNumber(MADCLIJSONScanner *scanner) {
+
+static id _Nullable MADCLIJSONScanValue(MADCLIJSONScanner *scanner, NSUInteger depth);
+
+static BOOL MADCLIJSONScanNumber(MADCLIJSONScanner *scanner, id *outValue) {
 	NSUInteger start = scanner->index;
 	if (scanner->index < scanner->length && scanner->bytes[scanner->index] == '-') scanner->index++;
 	if (scanner->index >= scanner->length) return NO;
@@ -196,7 +200,9 @@ static BOOL MADCLIJSONScanNumber(MADCLIJSONScanner *scanner) {
 	} else {
 		return NO;
 	}
+	BOOL fractional = NO;
 	if (scanner->index < scanner->length && scanner->bytes[scanner->index] == '.') {
+		fractional = YES;
 		scanner->index++;
 		NSUInteger digits = scanner->index;
 		while (scanner->index < scanner->length && scanner->bytes[scanner->index] >= '0' &&
@@ -205,6 +211,7 @@ static BOOL MADCLIJSONScanNumber(MADCLIJSONScanner *scanner) {
 	}
 	if (scanner->index < scanner->length &&
 		(scanner->bytes[scanner->index] == 'e' || scanner->bytes[scanner->index] == 'E')) {
+		fractional = YES;
 		scanner->index++;
 		if (scanner->index < scanner->length &&
 			(scanner->bytes[scanner->index] == '+' || scanner->bytes[scanner->index] == '-')) scanner->index++;
@@ -213,15 +220,48 @@ static BOOL MADCLIJSONScanNumber(MADCLIJSONScanner *scanner) {
 			   scanner->bytes[scanner->index] <= '9') scanner->index++;
 		if (scanner->index == digits) return NO;
 	}
-	return scanner->index > start;
+	if (scanner->index <= start) return NO;
+	if (outValue == NULL) return YES;
+	NSString *token = [[NSString alloc] initWithBytes: scanner->bytes + start
+											   length: scanner->index - start
+											 encoding: NSASCIIStringEncoding];
+	if (token == nil) return NO;
+	if (!fractional) {
+		const char *bytes = token.UTF8String;
+		char *end = NULL;
+		errno = 0;
+		long long integer = strtoll(bytes ?: "", &end, 10);
+		if (errno == 0 && end != NULL && *end == '\0') {
+			*outValue = @(integer);
+			return YES;
+		}
+		// Preserve an integer beyond int64 exactly so typed binding can report
+		// integer overflow rather than silently rounding through double.
+		NSDecimalNumber *decimal = [NSDecimalNumber decimalNumberWithString: token];
+		if (decimal != nil && ![decimal isEqualToNumber: [NSDecimalNumber notANumber]]) {
+			*outValue = decimal;
+			return YES;
+		}
+		MADCLIJSONSetError(scanner, @"A JSON number is out of range.");
+		return NO;
+	}
+	char *end = NULL;
+	double number = strtod(token.UTF8String ?: "", &end);
+	if (end == NULL || *end != '\0' || !isfinite(number)) {
+		MADCLIJSONSetError(scanner, @"A JSON number is out of range.");
+		return NO;
+	}
+	*outValue = @(number);
+	return YES;
 }
 
-static BOOL MADCLIJSONScanObject(MADCLIJSONScanner *scanner, NSUInteger depth) {
+static id _Nullable MADCLIJSONScanObject(MADCLIJSONScanner *scanner, NSUInteger depth) {
 	scanner->index++; // {
 	MADCLIJSONSkipSpace(scanner);
+	NSMutableDictionary *object = [NSMutableDictionary dictionary];
 	if (scanner->index < scanner->length && scanner->bytes[scanner->index] == '}') {
 		scanner->index++;
-		return YES;
+		return object;
 	}
 	NSMutableSet<NSString *> *keys = [NSMutableSet set];
 	for (;;) {
@@ -229,100 +269,103 @@ static BOOL MADCLIJSONScanObject(MADCLIJSONScanner *scanner, NSUInteger depth) {
 		NSString *key = MADCLIJSONScanString(scanner);
 		if (key == nil) {
 			if (scanner->error == nil) MADCLIJSONSetError(scanner, @"A JSON object key is missing.");
-			return NO;
+			return nil;
 		}
 		if ([keys containsObject: key]) {
 			MADCLIJSONSetError(scanner, [NSString stringWithFormat: @"The JSON object repeats the key '%@'.", key]);
-			return NO;
+			return nil;
 		}
 		[keys addObject: key];
 		MADCLIJSONSkipSpace(scanner);
 		if (scanner->index >= scanner->length || scanner->bytes[scanner->index] != ':') {
 			MADCLIJSONSetError(scanner, @"A JSON object key is not followed by ':'.");
-			return NO;
+			return nil;
 		}
 		scanner->index++;
-		if (!MADCLIJSONScanValue(scanner, depth + 1)) return NO;
+		id value = MADCLIJSONScanValue(scanner, depth + 1);
+		if (value == nil) return nil;
+		object[key] = value;
 		MADCLIJSONSkipSpace(scanner);
 		if (scanner->index >= scanner->length) {
 			MADCLIJSONSetError(scanner, @"A JSON object is unterminated.");
-			return NO;
+			return nil;
 		}
 		uint8_t b = scanner->bytes[scanner->index];
-		if (b == '}') { scanner->index++; return YES; }
+		if (b == '}') { scanner->index++; return object; }
 		if (b != ',') {
 			MADCLIJSONSetError(scanner, @"A JSON object member is not followed by ',' or '}'.");
-			return NO;
+			return nil;
 		}
 		scanner->index++;
 	}
 }
 
-static BOOL MADCLIJSONScanArray(MADCLIJSONScanner *scanner, NSUInteger depth) {
+static id _Nullable MADCLIJSONScanArray(MADCLIJSONScanner *scanner, NSUInteger depth) {
 	scanner->index++; // [
 	MADCLIJSONSkipSpace(scanner);
+	NSMutableArray *array = [NSMutableArray array];
 	if (scanner->index < scanner->length && scanner->bytes[scanner->index] == ']') {
 		scanner->index++;
-		return YES;
+		return array;
 	}
 	for (;;) {
-		if (!MADCLIJSONScanValue(scanner, depth + 1)) return NO;
+		id value = MADCLIJSONScanValue(scanner, depth + 1);
+		if (value == nil) return nil;
+		[array addObject: value];
 		MADCLIJSONSkipSpace(scanner);
 		if (scanner->index >= scanner->length) {
 			MADCLIJSONSetError(scanner, @"A JSON array is unterminated.");
-			return NO;
+			return nil;
 		}
 		uint8_t b = scanner->bytes[scanner->index];
-		if (b == ']') { scanner->index++; return YES; }
+		if (b == ']') { scanner->index++; return array; }
 		if (b != ',') {
 			MADCLIJSONSetError(scanner, @"A JSON array member is not followed by ',' or ']'.");
-			return NO;
+			return nil;
 		}
 		scanner->index++;
 	}
 }
 
-static BOOL MADCLIJSONScanValue(MADCLIJSONScanner *scanner, NSUInteger depth) {
+static id _Nullable MADCLIJSONScanValue(MADCLIJSONScanner *scanner, NSUInteger depth) {
 	if (depth > 256) {
 		MADCLIJSONSetError(scanner, @"The JSON nests more than 256 levels.");
-		return NO;
+		return nil;
 	}
 	MADCLIJSONSkipSpace(scanner);
 	if (scanner->index >= scanner->length) {
 		MADCLIJSONSetError(scanner, @"The JSON value is missing.");
-		return NO;
+		return nil;
 	}
 	uint8_t b = scanner->bytes[scanner->index];
 	if (b == '{') return MADCLIJSONScanObject(scanner, depth);
 	if (b == '[') return MADCLIJSONScanArray(scanner, depth);
-	if (b == '"') {
-		NSString *string = MADCLIJSONScanString(scanner);
-		return string != nil;
-	}
+	if (b == '"') return MADCLIJSONScanString(scanner);
 	if (b == '-' || (b >= '0' && b <= '9')) {
-		if (!MADCLIJSONScanNumber(scanner)) {
-			MADCLIJSONSetError(scanner, @"A JSON number is malformed.");
-			return NO;
+		id value = nil;
+		if (!MADCLIJSONScanNumber(scanner, &value)) {
+			if (scanner->error == nil) MADCLIJSONSetError(scanner, @"A JSON number is malformed.");
+			return nil;
 		}
-		return YES;
+		return value;
 	}
 	if (scanner->index + 4 <= scanner->length &&
 		memcmp(scanner->bytes + scanner->index, "true", 4) == 0) {
 		scanner->index += 4;
-		return YES;
+		return @YES;
 	}
 	if (scanner->index + 5 <= scanner->length &&
 		memcmp(scanner->bytes + scanner->index, "false", 5) == 0) {
 		scanner->index += 5;
-		return YES;
+		return @NO;
 	}
 	if (scanner->index + 4 <= scanner->length &&
 		memcmp(scanner->bytes + scanner->index, "null", 4) == 0) {
 		scanner->index += 4;
-		return YES;
+		return [NSNull null];
 	}
 	MADCLIJSONSetError(scanner, @"The JSON value is not recognized.");
-	return NO;
+	return nil;
 }
 
 id MADCLIStrictJSONObjectFromData(NSData *data, NSError **error) {
@@ -350,7 +393,8 @@ id MADCLIStrictJSONObjectFromData(NSData *data, NSError **error) {
 		if (error) *error = MADCLIAuthoringError(@"E_INPUT", @"The JSON document must be one object.", @"parse");
 		return nil;
 	}
-	if (!MADCLIJSONScanValue(&scanner, 0)) {
+	id object = MADCLIJSONScanValue(&scanner, 0);
+	if (object == nil) {
 		if (error) *error = MADCLIAuthoringError(@"E_INPUT", scanner.error ?: @"The JSON is malformed.", @"parse");
 		return nil;
 	}
@@ -359,11 +403,8 @@ id MADCLIStrictJSONObjectFromData(NSData *data, NSError **error) {
 		if (error) *error = MADCLIAuthoringError(@"E_INPUT", @"The JSON has trailing data after the object.", @"parse");
 		return nil;
 	}
-	NSError *jsonError = nil;
-	id object = [NSJSONSerialization JSONObjectWithData: data options: 0 error: &jsonError];
 	if (![object isKindOfClass: [NSDictionary class]]) {
-		if (error) *error = MADCLIAuthoringError(@"E_INPUT",
-			jsonError.localizedDescription ?: @"The JSON document must be one object.", @"parse");
+		if (error) *error = MADCLIAuthoringError(@"E_INPUT", @"The JSON document must be one object.", @"parse");
 		return nil;
 	}
 	return object;
