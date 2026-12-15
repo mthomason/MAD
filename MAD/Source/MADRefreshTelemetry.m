@@ -308,13 +308,13 @@ BOOL MADRefreshTelemetryWriteSidecar(MADRefreshTelemetry *telemetry,
 									 NSError * _Nullable __autoreleasing * _Nullable error) {
 	if (telemetry == nil) {
 		if (error) *error = [NSError errorWithDomain: @"MADRefreshTelemetry" code: 1
-											userInfo: @{ NSLocalizedDescriptionKey: @"No refresh telemetry to persist." }];
+											userInfo: @{ NSLocalizedDescriptionKey: NSLocalizedString(@"No refresh telemetry to persist.", @"Error when a telemetry sidecar write is requested without telemetry.") }];
 		return NO;
 	}
 	NSURL *url = MADRefreshTelemetrySidecarURL(telemetry.generationIdentifier, cacheDirectory);
 	if (url == nil) {
 		if (error) *error = [NSError errorWithDomain: @"MADRefreshTelemetry" code: 2
-											userInfo: @{ NSLocalizedDescriptionKey: @"The generation token cannot name a telemetry sidecar." }];
+											userInfo: @{ NSLocalizedDescriptionKey: NSLocalizedString(@"The generation token cannot name a telemetry sidecar.", @"Error when a generation identifier is not a safe sidecar filename token.") }];
 		return NO;
 	}
 	NSMutableArray *databases = [NSMutableArray arrayWithCapacity: telemetry.databasesQueried.count];
