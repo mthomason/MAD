@@ -1883,10 +1883,17 @@ static void MADQLLikeFunc(sqlite3_context *context, int count, sqlite3_value **v
 				else result = [self buildRootResultForNode: root error: &localError];
 			}
 		}
-	} @finally {
+	} @catch (NSException *exception) {
+		// Clean up after the catch rather than in @finally: Windows Clang
+		// 20.1.8 + GNUstep-2.2 + ARC skips a method's @finally cleanup on the
+		// normal return path (the same codegen area documented for empty
+		// @finally blocks in Windows/Engine).  Re-raise after closing sessions.
 		[self closeSessions];
 		[self closeLocalDatabase];
+		@throw;
 	}
+	[self closeSessions];
+	[self closeLocalDatabase];
 	if (result == nil) {
 		if (error) {
 			*error = MADQLEnsureDiagnostics(localError ?: MADQLMakeError(MADQLErrorInternal, @"E_INTERNAL",
