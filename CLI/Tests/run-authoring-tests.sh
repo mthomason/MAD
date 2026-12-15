@@ -195,7 +195,15 @@ expect_exit nonfinite-no-result 4 "${MAD}" result nonfinite.mad --json
 
 # --------------------------------------------------------- emit and apply ---
 expect_exit emit 0 "${MAD}" madql emit invoices.mad --out emitted.madql
-expect_exit emit-run 0 "${MAD}" run emitted.madql --bindings invoices-bindings.json --json
+# Standalone MADQL now reads the candidate-2 grammar.  The legacy editing
+# profile's document text remains covered by emit/apply below; exercise the
+# current standalone route with the equivalent candidate-2 program.
+cat >"${WORK}/run-current.madql" <<'EOF'
+SELECT i.id, i.label, i.total
+FROM invoices.invoices AS i
+ORDER BY i.id ASC;
+EOF
+expect_exit emit-run 0 "${MAD}" run run-current.madql --bindings invoices-bindings.json --json
 expect_exit layout-before 0 "${MAD}" layout emit invoices.mad --out before-id.json --json
 expect_exit apply-noop 0 "${MAD}" madql apply emitted.madql --against invoices.mad --out applied.mad --json
 expect_exit layout-after 0 "${MAD}" layout emit applied.mad --out after-id.json --json
@@ -1518,6 +1526,256 @@ PYCOMPOSE
 if [[ $? -eq 0 ]]; then pass compose-leaf-parent-projection-join-child-layouts; else
 	fail compose-leaf-parent-projection-join-child-layouts "composed migration mismatch"
 fi
+
+# ------------------------------------------- editing-profile safety (3A) ---
+# New standalone MADQL text must be refused as a document capability before a
+# bindings file, credential, input document or destination is touched.
+cat >"${WORK}/standalone-select.madql" <<'EOF'
+-- a comment before the query
+/* and a block comment */
+  SELECT
+    i.id
+  FROM invoices.invoices AS i;
+EOF
+expect_exit standalone-save 6 "${MAD}" madql save standalone-select.madql \
+	--bindings does-not-exist.json --snapshot invoices.schema.json --out Standalone.mad --json
+expect_contains standalone-save-code '"code":"E_UNREPRESENTABLE"' standalone-save.out
+expect_contains standalone-save-reason '"reason":"document_capability"' standalone-save.out
+if [[ -e Standalone.mad ]]; then fail standalone-save-no-output "Standalone.mad exists"; else pass standalone-save-no-output; fi
+cat >"${WORK}/standalone-with.madql" <<'EOF'
+/* leading block */ with q as (select 1 as n) select q.n from q;
+EOF
+expect_exit standalone-with-save 6 "${MAD}" madql save standalone-with.madql \
+	--bindings does-not-exist.json --out StandaloneWith.mad --json
+expect_contains standalone-with-reason '"reason":"document_capability"' standalone-with-save.out
+cp invoices.mad safe-input.mad
+SAFE_DIGEST="$(python3 -I - "${WORK}/safe-input.mad" <<'PYHASH'
+import hashlib, sys
+print(hashlib.sha256(open(sys.argv[1], "rb").read()).hexdigest())
+PYHASH
+)"
+expect_exit standalone-apply 6 "${MAD}" madql apply standalone-select.madql \
+	--against safe-input.mad --out Standalone-Applied.mad --json
+expect_contains standalone-apply-code '"code":"E_UNREPRESENTABLE"' standalone-apply.out
+expect_contains standalone-apply-reason '"reason":"document_capability"' standalone-apply.out
+if [[ -e Standalone-Applied.mad ]]; then fail standalone-apply-no-output "Standalone-Applied.mad exists"; else pass standalone-apply-no-output; fi
+SAFE_AFTER="$(python3 -I - "${WORK}/safe-input.mad" <<'PYHASH'
+import hashlib, sys
+print(hashlib.sha256(open(sys.argv[1], "rb").read()).hexdigest())
+PYHASH
+)"
+if [[ "${SAFE_DIGEST}" == "${SAFE_AFTER}" ]]; then pass standalone-apply-input-unchanged; else fail standalone-apply-input-unchanged "refused apply changed its input"; fi
+
+# A live save check runs the editing profile, never certifying saveable.
+expect_exit live-save-profile-refused 6 "${MAD}" check bad.madql --bindings invoices-bindings.json \
+	--live --for-save --json
+expect_contains live-save-profile-code '"code":"E_UNREPRESENTABLE"' live-save-profile-refused.out
+expect_contains live-save-profile-saveable '"saveable":false' live-save-profile-refused.out
+
+# A leaf cannot persist a renamed output key; refusing beats dropping the alias.
+cat >"${WORK}/leaf-alias.madql" <<'EOF'
+MADQL 1;
+SOURCE invoices;
+QUERY main ON invoices AS
+  SELECT i.id AS invoice_id, i.label, i.total FROM invoices AS i;
+ROOT main;
+EOF
+expect_exit leaf-alias-save 6 "${MAD}" madql save leaf-alias.madql --bindings invoices-bindings.json \
+	--snapshot invoices.schema.json --out LeafAlias.mad --json
+expect_contains leaf-alias-code '"code":"E_UNREPRESENTABLE"' leaf-alias-save.out
+expect_contains leaf-alias-reason '"reason":"not_representable"' leaf-alias-save.out
+if [[ -e LeafAlias.mad ]]; then fail leaf-alias-no-output "LeafAlias.mad exists"; else pass leaf-alias-no-output; fi
+expect_contains emitted-leaf-alias 'FROM invoices AS i' emitted.madql
+expect_contains emitted-leaf-order 'ORDER BY i.id ASC' emitted.madql
+
+# Predicate lowering and emission, including literal quoting and AND terms.
+cat >"${WORK}/predicates.madql" <<'EOF'
+MADQL 1;
+SOURCE invoices;
+QUERY main ON invoices AS
+  SELECT i.id, i.label, i.total FROM invoices AS i
+  WHERE i.id >= 1 AND i.label = 'Cafe'
+  ORDER BY i.id DESC;
+ROOT main;
+EOF
+expect_exit predicate-save 0 "${MAD}" madql save predicates.madql --bindings invoices-bindings.json \
+	--snapshot invoices.schema.json --out Predicates.mad --json
+expect_exit predicate-emit 0 "${MAD}" madql emit Predicates.mad --out predicates.emitted.madql --json
+expect_contains predicate-emit-where "WHERE i.id >= 1 AND i.label = 'Cafe'" predicates.emitted.madql
+expect_contains predicate-emit-order 'ORDER BY i.id DESC' predicates.emitted.madql
+expect_exit predicate-apply 0 "${MAD}" madql apply predicates.emitted.madql --against Predicates.mad \
+	--out Predicates-applied.mad --json
+expect_exit predicate-refresh 0 "${MAD}" refresh Predicates-applied.mad --json
+expect_exit predicate-result 0 "${MAD}" result Predicates-applied.mad --json
+expect_contains predicate-row-count '"rowCount":1' predicate-result.out
+expect_contains predicate-row-cafe '"Cafe"' predicate-result.out
+expect_contains predicate-row-total '"40.00"' predicate-result.out
+
+# Composed query: offsets, aliases, joins, output order and sort direction all
+# survive save/emit/apply; structural changes are refused without side effects.
+cat >"${WORK}/joined.madql" <<'EOF'
+MADQL 1;
+SOURCE invoices;
+SOURCE payments;
+QUERY inv ON invoices AS
+  SELECT i.id, i.label, i.total FROM invoices AS i;
+QUERY pay ON payments AS
+  SELECT p.id, p.amount FROM payments AS p;
+QUERY joined AS
+  SELECT a.id AS invoice_id, a.total AS total, b.amount AS amount
+  FROM inv AS a LEFT JOIN pay AS b ON a.id = b.id
+  ORDER BY a.id DESC;
+ROOT joined;
+EOF
+python3 -I - "${WORK}" <<'PYBIND'
+import json, os, sys
+work = sys.argv[1]
+merged = json.load(open(os.path.join(work, "invoices-bindings.json")))
+merged.update(json.load(open(os.path.join(work, "payments-bindings.json"))))
+json.dump(merged, open(os.path.join(work, "joined-bindings.json"), "w"))
+PYBIND
+expect_exit joined-save 0 "${MAD}" madql save joined.madql --bindings joined-bindings.json \
+	--snapshot invoices.schema.json --snapshot payments.schema.json --out Joined.mad --json
+expect_exit joined-emit 0 "${MAD}" madql emit Joined.mad --out joined.emitted.madql --json
+expect_contains joined-emit-leaf-alias 'FROM invoices AS i' joined.emitted.madql
+expect_contains joined-emit-input-alias 'FROM inv AS a' joined.emitted.madql
+expect_contains joined-emit-join-alias 'LEFT JOIN pay AS b ON a.id = b.id' joined.emitted.madql
+expect_contains joined-emit-order 'ORDER BY a.id DESC' joined.emitted.madql
+expect_contains joined-emit-output 'a.id AS invoice_id' joined.emitted.madql
+expect_exit joined-apply-noop 0 "${MAD}" madql apply joined.emitted.madql --against Joined.mad \
+	--out Joined-applied.mad --json
+expect_exit joined-noop-diff 0 "${MAD}" diff Joined.mad Joined-applied.mad --scope all --exit-code
+JOINED_DIGEST="$(python3 -I - "${WORK}/Joined.mad" <<'PYHASH'
+import hashlib, sys
+print(hashlib.sha256(open(sys.argv[1], "rb").read()).hexdigest())
+PYHASH
+)"
+cat >"${WORK}/joined-alias.madql" <<'EOF'
+MADQL 1;
+SOURCE inv;
+SOURCE pay;
+QUERY inv ON inv AS
+  SELECT i.id, i.label, i.total FROM invoices AS i;
+QUERY pay ON pay AS
+  SELECT p.id, p.amount FROM payments AS p;
+QUERY joined AS
+  SELECT z.id AS invoice_id, z.total AS total, b.amount AS amount
+  FROM inv AS z LEFT JOIN pay AS b ON z.id = b.id
+  ORDER BY z.id DESC;
+ROOT joined;
+EOF
+expect_exit joined-alias-refused 6 "${MAD}" madql apply joined-alias.madql --against Joined.mad \
+	--out Joined-Alias.mad --json
+expect_contains joined-alias-code '"code":"E_UNSUPPORTED"' joined-alias-refused.out
+if [[ -e Joined-Alias.mad ]]; then fail joined-alias-no-output "Joined-Alias.mad exists"; else pass joined-alias-no-output; fi
+python3 -I - "${WORK}/joined.emitted.madql" "${WORK}/joined-kind.madql" <<'PYJOIN'
+import sys
+text = open(sys.argv[1]).read()
+assert "LEFT JOIN" in text, text
+open(sys.argv[2], "w").write(text.replace("LEFT JOIN", "INNER JOIN", 1))
+PYJOIN
+expect_exit joined-kind-refused 6 "${MAD}" madql apply joined-kind.madql --against Joined.mad \
+	--out Joined-Kind.mad --json
+expect_contains joined-kind-code '"code":"E_UNSUPPORTED"' joined-kind-refused.out
+if [[ -e Joined-Kind.mad ]]; then fail joined-kind-no-output "Joined-Kind.mad exists"; else pass joined-kind-no-output; fi
+cat >"${WORK}/joined-subset.madql" <<'EOF'
+MADQL 1;
+SOURCE inv;
+SOURCE pay;
+QUERY inv ON inv AS
+  SELECT i.id, i.label, i.total FROM invoices AS i;
+QUERY pay ON pay AS
+  SELECT p.id, p.amount FROM payments AS p;
+QUERY joined AS
+  SELECT a.id AS invoice_id, a.total AS total
+  FROM inv AS a LEFT JOIN pay AS b ON a.id = b.id
+  ORDER BY a.id DESC;
+ROOT joined;
+EOF
+expect_exit joined-subset-refused 6 "${MAD}" madql apply joined-subset.madql --against Joined.mad \
+	--out Joined-Subset.mad --json
+expect_contains joined-subset-code '"code":"E_UNSUPPORTED"' joined-subset-refused.out
+if [[ -e Joined-Subset.mad ]]; then fail joined-subset-no-output "Joined-Subset.mad exists"; else pass joined-subset-no-output; fi
+python3 -I - "${WORK}/joined.emitted.madql" "${WORK}/joined-asc.madql" <<'PYJOIN'
+import sys
+text = open(sys.argv[1]).read()
+assert "ORDER BY a.id DESC" in text, text
+open(sys.argv[2], "w").write(text.replace("ORDER BY a.id DESC", "ORDER BY a.id ASC", 1))
+PYJOIN
+expect_exit joined-sort-apply 0 "${MAD}" madql apply joined-asc.madql --against Joined.mad \
+	--out Joined-asc.mad --json
+expect_exit joined-sort-emit 0 "${MAD}" madql emit Joined-asc.mad --out joined-asc.emitted.madql --json
+expect_contains joined-sort-direction 'ORDER BY a.id ASC' joined-asc.emitted.madql
+cat >"${WORK}/joined-multisort.madql" <<'EOF'
+MADQL 1;
+SOURCE invoices;
+SOURCE payments;
+QUERY inv ON invoices AS
+  SELECT i.id, i.label, i.total FROM invoices AS i;
+QUERY pay ON payments AS
+  SELECT p.id, p.amount FROM payments AS p;
+QUERY joined AS
+  SELECT a.id AS invoice_id, a.total AS total, b.amount AS amount
+  FROM inv AS a LEFT JOIN pay AS b ON a.id = b.id
+  ORDER BY a.id DESC, b.amount ASC;
+ROOT joined;
+EOF
+expect_exit joined-multisort-save 6 "${MAD}" madql save joined-multisort.madql \
+	--bindings joined-bindings.json --snapshot invoices.schema.json \
+	--snapshot payments.schema.json --out Joined-MultiSort.mad --json
+expect_contains joined-multisort-code '"code":"E_UNREPRESENTABLE"' joined-multisort-save.out
+if [[ -e Joined-MultiSort.mad ]]; then fail joined-multisort-no-output "Joined-MultiSort.mad exists"; else pass joined-multisort-no-output; fi
+expect_exit joined-multisort-apply 6 "${MAD}" madql apply joined-multisort.madql --against Joined.mad \
+	--out Joined-MultiSort-Applied.mad --json
+if [[ -e Joined-MultiSort-Applied.mad ]]; then fail joined-multisort-apply-no-output "output exists"; else pass joined-multisort-apply-no-output; fi
+JOINED_AFTER="$(python3 -I - "${WORK}/Joined.mad" <<'PYHASH'
+import hashlib, sys
+print(hashlib.sha256(open(sys.argv[1], "rb").read()).hexdigest())
+PYHASH
+)"
+if [[ "${JOINED_DIGEST}" == "${JOINED_AFTER}" ]]; then pass joined-refusals-input-unchanged; else fail joined-refusals-input-unchanged "refused apply changed Joined.mad"; fi
+
+# Join kind preserves in save/emit for all four supported kinds.
+python3 -I - "${WORK}" <<'PYJOINKINDS'
+import os, sys
+work = sys.argv[1]
+base = open(os.path.join(work, "joined.madql")).read()
+for keyword in ("INNER JOIN", "LEFT JOIN", "RIGHT JOIN", "FULL JOIN"):
+    name = keyword.split()[0]
+    open(os.path.join(work, f"joined-{name}.madql"), "w").write(
+        base.replace("LEFT JOIN", keyword, 1))
+PYJOINKINDS
+for kind in INNER LEFT RIGHT FULL; do
+	if [[ "${kind}" == "LEFT" ]]; then expected="LEFT JOIN"; else expected="${kind} JOIN"; fi
+	expect_exit "joined-kind-${kind}-save" 0 "${MAD}" madql save "joined-${kind}.madql" \
+		--bindings joined-bindings.json --snapshot invoices.schema.json \
+		--snapshot payments.schema.json --out "Joined-${kind}.mad" --json
+	expect_exit "joined-kind-${kind}-emit" 0 "${MAD}" madql emit "Joined-${kind}.mad" \
+		--out "joined-${kind}.emitted.madql" --json
+	expect_contains "joined-kind-${kind}-preserved" "${expected}" "joined-${kind}.emitted.madql"
+done
+
+# Reversed ON operands must not invert which side a LEFT JOIN preserves.
+cat >"${WORK}/joined-reversed.madql" <<'EOF'
+MADQL 1;
+SOURCE invoices;
+SOURCE payments;
+QUERY inv ON invoices AS
+  SELECT i.id, i.label, i.total FROM invoices AS i;
+QUERY pay ON payments AS
+  SELECT p.id, p.amount FROM payments AS p;
+QUERY joined AS
+  SELECT b.id AS payment_id, b.amount AS amount, a.total AS total
+  FROM pay AS b LEFT JOIN inv AS a ON a.id = b.id;
+ROOT joined;
+EOF
+expect_exit joined-reversed-save 0 "${MAD}" madql save joined-reversed.madql \
+	--bindings joined-bindings.json --snapshot invoices.schema.json \
+	--snapshot payments.schema.json --out Joined-Reversed.mad --json
+expect_exit joined-reversed-refresh 0 "${MAD}" refresh Joined-Reversed.mad --json
+expect_exit joined-reversed-result 0 "${MAD}" result Joined-Reversed.mad --json
+expect_contains joined-reversed-rowcount '"rowCount":3' joined-reversed-result.out
+expect_contains joined-reversed-left-row '[3,"0.00",null]' joined-reversed-result.out
 
 echo
 echo "MADAUTHOR $((${PASS})) passed, $((${FAIL})) failed"

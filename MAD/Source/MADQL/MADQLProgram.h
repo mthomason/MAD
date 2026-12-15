@@ -84,6 +84,15 @@ FOUNDATION_EXPORT NSString *MADQLStringForAggregateFunction(MADQLAggregateFuncti
 
 @property (copy, nonatomic, nullable) NSString *querySymbol;
 
+/// Structured diagnostic fields for the Stage 3 MADQL surface.  Each is
+/// optional so existing diagnostics and envelopes remain valid when absent.
+@property (copy, nonatomic, nullable) NSString *reason;
+@property (copy, nonatomic, nullable) NSString *phase;
+@property (copy, nonatomic, nullable) NSString *severity;
+@property (copy, nonatomic, nullable) NSString *nodePath;
+@property (copy, nonatomic, nullable) NSString *identifier;
+@property (strong, nonatomic, nullable) MADQLSpan *relatedSpan;
+
 /// The closed code vocabulary.
 @property (class, readonly, copy, nonatomic) NSArray<NSString *> *diagnosticCodes;
 

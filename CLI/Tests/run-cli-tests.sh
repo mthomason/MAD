@@ -220,7 +220,7 @@ contains plan-local "${WORK}/last.out" '"local-join"'
 contains plan-pending "${WORK}/last.out" '"physical-field"'
 
 # Offset needs a stable order in every output format, not just JSON/CSV.
-printf 'MADQL 1; SOURCE billing; QUERY q ON billing AS SELECT Invoice.InvoiceId AS id FROM Invoice; ROOT q;\n' \
+printf 'SELECT Invoice.InvoiceId AS id FROM billing.Invoice AS Invoice;\n' \
 	>"${WORK}/unordered.madql"
 run offset-unordered-table 6 run "${WORK}/unordered.madql" --bindings "${WORK}/trial/sources.json" \
 	--offset 1 --format table
@@ -242,13 +242,15 @@ contains sources-show-default-verify-full "${WORK}/last.out" '"transportMode":"v
 
 # --- Negative cases --------------------------------------------------------
 
-printf 'MADQL 1; SOURCE s; QUERY q ON s AS SELECT * FROM t; ROOT q;\n' >"${WORK}/bad.madql"
-run bad-syntax 6 run "${WORK}/bad.madql" --bindings "${WORK}/trial/sources.json"
+# Star expansion requires catalog metadata; offline check refuses it while a
+# live run binds the catalog from its bound sources.
+printf 'SELECT * FROM billing.Invoice;\n' >"${WORK}/bad.madql"
+run bad-syntax 6 check "${WORK}/bad.madql" --bindings "${WORK}/trial/sources.json"
 contains bad-code "${WORK}/last.err" "E_UNSUPPORTED"
 
-printf 'MADQL 1; SOURCE s; QUERY q ON s AS SELECT t.a AS x FROM t; ROOT q;\n' >"${WORK}/missing.madql"
+printf 'SELECT t.a AS x FROM s.t AS t;\n' >"${WORK}/missing.madql"
 run missing-binding 6 check "${WORK}/missing.madql"
-contains missing-source "${WORK}/last.err" "E_SOURCE"
+contains missing-source "${WORK}/last.err" "E_BINDING"
 printf 'SELECT ;\n' >"${WORK}/syntax.madql"
 run bad-syntax-check 6 check "${WORK}/syntax.madql" --json
 contains bad-syntax-check-code "${WORK}/last.out" '"code":"E_SYNTAX"'
@@ -352,11 +354,9 @@ cp "${WORK}/policy-bindings.json" "${WORK}/policy-authorized.json"
 sed 's/"verify-full"/"prefer"/' "${WORK}/policy-authorized.json" > "${WORK}/policy-weakened.json"
 sed 's#policy-ca.pem#policy-ca-other.pem#' "${WORK}/policy-authorized.json" > "${WORK}/policy-ca-swap.json"
 cat > "${WORK}/policy.madql" <<'EOF'
-MADQL 1;
-SOURCE db;
-QUERY one ON db AS
-  SELECT employees.emp_no AS id FROM employees WHERE employees.emp_no = 1;
-ROOT one;
+SELECT employees.emp_no AS id
+FROM db.employees AS employees
+WHERE employees.emp_no = 1;
 EOF
 # The binding names this bindings file.  Editing its policy in place must not
 # satisfy the binding.
@@ -822,12 +822,8 @@ fi
 # host with no database servers.
 mkdir -p "${WORK}/transport"
 cat > "${WORK}/transport/refusal.madql" <<'EOF'
-MADQL 1;
-SOURCE db;
-QUERY one ON db AS
-  SELECT "t".id AS id
-  FROM "t";
-ROOT one;
+SELECT t.id AS id
+FROM db."t" AS t;
 EOF
 transport_refusal() {
 	local name="$1" driver="$2" host="$3" port="$4" code="$5"

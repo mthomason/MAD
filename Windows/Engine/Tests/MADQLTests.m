@@ -2,20 +2,12 @@
 
 //
 //  MADQLTests.m
-//  Linux/Tests
+//  Windows/Engine/Tests
 //
-//  Ported from MAD/MADTests/MADQLTests.m: the MADQL 1 grammar, static
-//  semantics and standalone executor.  The executor tests use real SQLite
-//  files under a per-test temp directory, so the same driver and
-//  materialization path the CLI uses is exercised; nothing here needs a
-//  server.
-//
-//  Pinned here: the canonical program, predicates/grouping/aggregates, quoted
-//  names and comments, the version/syntax/unsupported diagnostics, the UTF-8
-//  span, duplicate output keys, cycles, the undeclared root, the grouping rule
-//  for non-aggregate outputs, catalog field/type checks, the two-source left
-//  join, zero rows, exact decimal aggregation, the row ceiling, paging, and
-//  the plan's stages.
+//  Ported from MAD/MADTests/MADQLTests.m: the MADQL candidate-2 tokenizer,
+//  parser, canonical printer, binder, catalog checks, plan shape and standalone
+//  executor.  The executor tests use real SQLite files under per-test temp
+//  directories; nothing here needs a server.
 //
 
 #import "MADTestSupport.h"
@@ -23,9 +15,10 @@
 #import <sqlite3.h>
 
 #import <MAD/MADQLProgram.h>
+#import <MAD/MADQLStatement.h>
+#import <MAD/MADQLBinding.h>
 #import <MAD/MADQLError.h>
 #import <MAD/MADQLSource.h>
-#import <MAD/MADQLCheck.h>
 #import <MAD/MADQLPlan.h>
 #import <MAD/MADQLExecutor.h>
 #import <MAD/MADQueryResult.h>
@@ -35,13 +28,37 @@
 
 @interface MADQLTestProvider : NSObject <MADQLSourceConnectionProvider>
 @property (nonatomic, strong) NSDictionary<NSString *, NSURL *> *urls;
+@property (nonatomic) NSUInteger connectionCalls;
+@property (nonatomic) NSUInteger maximumConnectionCalls;
+@property (nonatomic, strong) NSMutableDictionary<NSString *, NSNumber *> *callsBySource;
+- (NSUInteger)connectionCallsForSource:(NSString *)name;
 @end
 
 @implementation MADQLTestProvider
 
+- (instancetype)init {
+	if (self = [super init]) {
+		_callsBySource = [[NSMutableDictionary alloc] init];
+	}
+	return self;
+}
+
+- (NSUInteger)connectionCallsForSource:(NSString *)name {
+	return [[self.callsBySource objectForKey: name] unsignedIntegerValue];
+}
+
 - (MADDatabaseConnection *)connectionForSource:(MADQLSourceDescriptor *)source
 										 error:(NSError * __autoreleasing *)error {
-	NSURL *url = self.urls[source.logicalName];
+	self.connectionCalls += 1;
+	NSNumber *previous = [self.callsBySource objectForKey: source.logicalName];
+	if (previous == nil) previous = @0;
+	[self.callsBySource setObject: @(previous.unsignedIntegerValue + 1) forKey: source.logicalName];
+	if (self.maximumConnectionCalls > 0 && self.connectionCalls > self.maximumConnectionCalls) {
+		if (error) *error = [NSError errorWithDomain: @"MADQLTests" code: 2 userInfo: @{
+			NSLocalizedDescriptionKey: @"Test connection limit exceeded." }];
+		return nil;
+	}
+	NSURL *url = [self.urls objectForKey: source.logicalName];
 	if (url == nil) {
 		if (error) *error = [NSError errorWithDomain: @"MADQLTests" code: 1 userInfo: @{
 			NSLocalizedDescriptionKey: @"No test URL for this source." }];
@@ -64,8 +81,13 @@
 
 @implementation MADQLTestCatalog
 - (NSArray<MADQLTableInfo *> *)tablesForSourceNamed:(NSString *)name
-											  error:(__unused NSError * __autoreleasing *)error {
-	return self.tables[name];
+											  error:(NSError * __autoreleasing *)error {
+	NSArray<MADQLTableInfo *> *tables = [self.tables objectForKey: name];
+	if (tables == nil && error) {
+		*error = [NSError errorWithDomain: @"MADQLTests" code: 3 userInfo: @{
+			NSLocalizedDescriptionKey: @"No test catalog for this source." }];
+	}
+	return tables;
 }
 @end
 
@@ -104,511 +126,1592 @@ static MADQLSourceDescriptor *MADQLSQLiteSource(NSString *name, NSURL *url) {
 													 filePath: url.path];
 }
 
-static MADQLProgram *MADQLParseOrFail(NSString *text) {
-	MADQLParseResult *result = MADQLParseProgram(text);
-	MAD_PASS(result.program != nil, "the program parses: %s",
-			 [[result.diagnostics description] UTF8String] ?: "(no diagnostics)");
-	MAD_PASS(result.diagnostics.count == 0, "the program has no diagnostics: %s",
-			 [[result.diagnostics description] UTF8String] ?: "(no diagnostics)");
-	return result.program;
+static NSDictionary<NSString *, MADQLSourceDescriptor *> *MADQLBindingsForSources(NSDictionary<NSString *, NSURL *> *urls) {
+	NSMutableDictionary<NSString *, MADQLSourceDescriptor *> *bindings = [NSMutableDictionary dictionary];
+	for (NSString *name in urls) {
+		[bindings setObject: MADQLSQLiteSource(name, [urls objectForKey: name]) forKey: name];
+	}
+	return bindings;
 }
 
-static NSString *MADQLDiagnosticCode(NSString *text) {
-	MADQLParseResult *result = MADQLParseProgram(text);
-	return result.diagnostics.firstObject.code;
+static NSDictionary<NSString *, MADQLSourceDescriptor *> *MADQLDummyBindings(void) {
+	NSDictionary *bindings = @{
+		@"alpha": MADQLSQLiteSource(@"alpha", [NSURL fileURLWithPath: @"/tmp/madql-alpha.sqlite3"]),
+		@"beta": MADQLSQLiteSource(@"beta", [NSURL fileURLWithPath: @"/tmp/madql-beta.sqlite3"]),
+	};
+	return bindings;
+}
+
+static NSDictionary<NSString *, NSURL *> *MADQLFixtureSources(void) {
+	NSURL *alpha = MADQLCreateSQLiteFile(@"alpha.sqlite3", @[
+		@"CREATE TABLE Orders(OrderId INTEGER PRIMARY KEY, OrderCode TEXT, OrderDay TEXT, AccountId INTEGER);",
+		@"CREATE TABLE Lines(OrderId INTEGER, Item TEXT, Qty INTEGER, LineTotal NUMERIC(12,2));",
+		@"CREATE TABLE \"Order.Table\"(\"total.amount\" NUMERIC(10,2), \"select\" TEXT);",
+		@"INSERT INTO Orders VALUES (1,'K-1','2026-02-01',100),(2,'K-2','2026-02-02',100),(3,'K-3','2026-02-03',200),(4,'K-4','2026-02-04',300),(5,'K-5','2026-02-05',400);",
+		@"INSERT INTO Lines VALUES (1,'Bolt',1,50.00),(1,'Nut',2,120.00),(1,'Washer',1,30.00),(2,'Gasket',1,25.00),(3,'Tape',1,15.00),(4,'Clip',1,5.00),(5,'Pin',1,7.00);",
+		@"INSERT INTO \"Order.Table\" VALUES (12.50,'yes');",
+	]);
+	NSURL *beta = MADQLCreateSQLiteFile(@"beta.sqlite3", @[
+		@"CREATE TABLE Accounts(AccountId INTEGER PRIMARY KEY, Email TEXT);",
+		@"CREATE TABLE Notes(AccountId INTEGER, Body TEXT);",
+		@"CREATE TABLE EmptyNotes(AccountId INTEGER, Body TEXT);",
+		@"INSERT INTO Accounts VALUES (100,'north@example.invalid'),(200,'south@example.invalid'),(300,'west@example.invalid'),(500,'orphan@example.invalid');",
+		@"INSERT INTO Notes VALUES (100,'note-a'),(100,'note-b'),(100,'note-c'),(300,NULL);",
+	]);
+	return @{ @"alpha": alpha, @"beta": beta };
+}
+
+static MADQLFieldInfo *MADQLField(NSString *name, NSString *typeName, MADQueryValueKind kind) {
+	return [[MADQLFieldInfo alloc] initWithName: name typeName: typeName kind: kind];
+}
+
+static MADQLTableInfo *MADQLTable(NSString *name, NSArray<MADQLFieldInfo *> *fields) {
+	return [[MADQLTableInfo alloc] initWithName: name fields: fields];
+}
+
+static MADQLTestCatalog *MADQLFixtureCatalog(void) {
+	MADQLTestCatalog *catalog = [[MADQLTestCatalog alloc] init];
+	MADQLTableInfo *orders = MADQLTable(@"Orders", @[
+		MADQLField(@"OrderId", @"Integer", MADQueryValueKindInteger),
+		MADQLField(@"OrderCode", @"String", MADQueryValueKindText),
+		MADQLField(@"OrderDay", @"String", MADQueryValueKindText),
+		MADQLField(@"AccountId", @"Integer", MADQueryValueKindInteger),
+	]);
+	MADQLTableInfo *lines = MADQLTable(@"Lines", @[
+		MADQLField(@"OrderId", @"Integer", MADQueryValueKindInteger),
+		MADQLField(@"Item", @"String", MADQueryValueKindText),
+		MADQLField(@"Qty", @"Integer", MADQueryValueKindInteger),
+		MADQLField(@"LineTotal", @"Decimal", MADQueryValueKindNumber),
+	]);
+	MADQLTableInfo *orderTable = MADQLTable(@"Order.Table", @[
+		MADQLField(@"total.amount", @"Decimal", MADQueryValueKindNumber),
+		MADQLField(@"select", @"String", MADQueryValueKindText),
+	]);
+	MADQLTableInfo *accounts = MADQLTable(@"Accounts", @[
+		MADQLField(@"AccountId", @"Integer", MADQueryValueKindInteger),
+		MADQLField(@"Email", @"String", MADQueryValueKindText),
+	]);
+	MADQLTableInfo *notes = MADQLTable(@"Notes", @[
+		MADQLField(@"AccountId", @"Integer", MADQueryValueKindInteger),
+		MADQLField(@"Body", @"String", MADQueryValueKindText),
+	]);
+	catalog.tables = @{
+		@"alpha": @[ orders, lines, orderTable ],
+		@"beta": @[ accounts, notes ],
+	};
+	return catalog;
+}
+
+static NSString *MADQLExplicitProgram(void) {
+	return @"SELECT x.OrderCode, x.OrderDay, x.Item, x.Qty, x.LineTotal, y.Email, y.Body\n"
+		   @"FROM (SELECT o.OrderCode, o.OrderDay, o.AccountId, l.Item, l.Qty, l.LineTotal\n"
+		   @"      FROM alpha.Orders AS o INNER JOIN alpha.Lines AS l ON o.OrderId = l.OrderId) AS x\n"
+		   @"LEFT OUTER JOIN (SELECT a.AccountId, a.Email, n.Body\n"
+		   @"      FROM beta.Accounts AS a LEFT OUTER JOIN beta.Notes AS n ON a.AccountId = n.AccountId) AS y\n"
+		   @"    ON x.AccountId = y.AccountId\n"
+		   @"ORDER BY x.OrderCode ASC;";
+}
+
+static NSString *MADQLAbbreviatedProgram(void) {
+	return @"select x.OrderCode, x.OrderDay, x.Item, x.Qty, x.LineTotal, y.Email, y.Body\n"
+		   @"from (select o.OrderCode, o.OrderDay, o.AccountId, l.Item, l.Qty, l.LineTotal\n"
+		   @"      from alpha.Orders o join alpha.Lines l on o.OrderId = l.OrderId) x\n"
+		   @"left join (select a.AccountId, a.Email, n.Body\n"
+		   @"      from beta.Accounts a left join beta.Notes n on a.AccountId = n.AccountId) y\n"
+		   @"    on x.AccountId = y.AccountId\n"
+		   @"order by x.OrderCode";
+}
+
+static void MADQLExpectObjectsEqual(id actual, id expected, const char *label) {
+	BOOL same = (actual == expected) || [actual isEqual: expected];
+	MAD_PASS(same, "%s: got %s, expected %s", label,
+			 [[actual description] UTF8String] ?: "(nil)",
+			 [[expected description] UTF8String] ?: "(nil)");
+}
+
+static BOOL MADQLHasDiagnostic(NSArray<MADQLDiagnostic *> *diagnostics,
+							   NSArray<NSString *> *codes,
+							   NSString *reason) {
+	for (MADQLDiagnostic *diagnostic in diagnostics) {
+		if (![codes containsObject: diagnostic.code]) continue;
+		if (reason == nil || [diagnostic.reason isEqualToString: reason]) return YES;
+	}
+	return NO;
+}
+
+static void MADQLExpectDiagnostic(NSArray<MADQLDiagnostic *> *diagnostics,
+								  NSArray<NSString *> *codes,
+								  NSString *reason,
+								  const char *label) {
+	BOOL found = MADQLHasDiagnostic(diagnostics, codes, reason);
+	MAD_PASS(found, "%s: expected %s in %s", label,
+			 [[codes componentsJoinedByString: @","] UTF8String] ?: "",
+			 [[diagnostics description] UTF8String] ?: "(none)");
+}
+
+static MADQLStatement *MADQLParseExpectSuccess(NSString *text) {
+	MADQLStatementParseResult *result = MADQLParseStatement(text);
+	MAD_PASS(result.succeeded, "the statement parses: %s",
+			 [[result.diagnostics description] UTF8String] ?: "(no diagnostics)");
+	MAD_PASS(result.statement != nil, "the parse returns a statement");
+	MAD_PASS(result.diagnostics.count == 0, "the parse has no diagnostics: %s",
+			 [[result.diagnostics description] UTF8String] ?: "(no diagnostics)");
+	return result.statement;
+}
+
+static MADQLBoundStatement *MADQLBindExpectSuccess(NSString *text,
+													NSDictionary<NSString *, MADQLSourceDescriptor *> *bindings,
+													id<MADQLSourceCatalog> catalog) {
+	MADQLStatement *statement = MADQLParseExpectSuccess(text);
+	if (statement == nil) return nil;
+	MADQLBoundStatement *bound = [MADQLBinder bindStatement: statement bindings: bindings catalog: catalog];
+	MAD_PASS(bound != nil, "the binder returns a result");
+	MAD_PASS(bound.succeeded, "the statement binds: %s",
+			 [[bound.diagnostics description] UTF8String] ?: "(no diagnostics)");
+	MAD_PASS(bound.diagnostics.count == 0, "the binding has no diagnostics");
+	return bound;
+}
+
+static MADQLBoundStatement *MADQLBindExpectFailure(NSString *text,
+												   NSDictionary<NSString *, MADQLSourceDescriptor *> *bindings,
+												   id<MADQLSourceCatalog> catalog) {
+	MADQLStatement *statement = MADQLParseExpectSuccess(text);
+	if (statement == nil) return nil;
+	MADQLBoundStatement *bound = [MADQLBinder bindStatement: statement bindings: bindings catalog: catalog];
+	MAD_PASS(bound != nil, "the binder returns a result");
+	MAD_PASS(!bound.succeeded, "the statement fails binding");
+	MAD_PASS(bound.diagnostics.count > 0, "the binding failure reports diagnostics");
+	return bound;
+}
+
+static NSArray<MADQLDiagnostic *> *MADQLDiagnosticsForProgram(NSString *text,
+															  NSDictionary<NSString *, MADQLSourceDescriptor *> *bindings,
+															  id<MADQLSourceCatalog> catalog) {
+	MADQLStatementParseResult *parsed = MADQLParseStatement(text);
+	if (!parsed.succeeded) return parsed.diagnostics;
+	MADQLBoundStatement *bound = [MADQLBinder bindStatement: parsed.statement bindings: bindings catalog: catalog];
+	if (bound.succeeded) return @[];
+	return bound.diagnostics;
+}
+
+static BOOL MADQLArrayContainsToken(NSArray<NSString *> *array, NSString *token) {
+	NSString *needle = [token lowercaseString];
+	for (NSString *item in array) {
+		if (![item isKindOfClass: [NSString class]]) continue;
+		if ([[item lowercaseString] rangeOfString: needle].location != NSNotFound) return YES;
+	}
+	return NO;
+}
+
+static BOOL MADQLWarningsMentionFanout(NSArray<NSString *> *warnings) {
+	for (NSString *warning in warnings) {
+		NSString *lower = [warning lowercaseString];
+		if ([lower rangeOfString: @"fan"].location != NSNotFound ||
+			[lower rangeOfString: @"multipl"].location != NSNotFound ||
+			[lower rangeOfString: @"repeat"].location != NSNotFound ||
+			[lower rangeOfString: @"unique"].location != NSNotFound) {
+			return YES;
+		}
+	}
+	return NO;
+}
+
+static NSUInteger MADQLUTF8Offset(NSString *text, NSUInteger location) {
+	return [[text substringToIndex: location] lengthOfBytesUsingEncoding: NSUTF8StringEncoding];
+}
+
+static NSString *MADQLUTF8Slice(NSString *text, MADQLSpan *span) {
+	if (span == nil || span.startByte == NSNotFound || span.endByte < span.startByte) return nil;
+	NSData *data = [text dataUsingEncoding: NSUTF8StringEncoding];
+	if (span.endByte > data.length) return nil;
+	NSData *slice = [data subdataWithRange: NSMakeRange(span.startByte, span.endByte - span.startByte)];
+	return [[[NSString alloc] initWithData: slice encoding: NSUTF8StringEncoding] autorelease];
+}
+
+static NSString *MADQLCellString(id value) {
+	if (value == nil || [value isKindOfClass: [NSNull class]]) return @"NULL";
+	if ([value isKindOfClass: [NSString class]]) return value;
+	if ([value isKindOfClass: [NSNumber class]]) return [value stringValue];
+	return [value description];
+}
+
+static NSString *MADQLRowString(NSArray *row) {
+	NSMutableArray<NSString *> *cells = [NSMutableArray arrayWithCapacity: row.count];
+	for (id value in row) [cells addObject: MADQLCellString(value)];
+	return [cells componentsJoinedByString: @"|"];
+}
+
+static NSArray<NSString *> *MADQLRowStringsInOrder(MADQueryResult *result) {
+	NSMutableArray<NSString *> *rows = [NSMutableArray arrayWithCapacity: result.rows.count];
+	for (NSArray *row in result.rows) [rows addObject: MADQLRowString(row)];
+	return rows;
+}
+
+static NSArray<NSString *> *MADQLSortedStrings(NSArray<NSString *> *strings) {
+	return [strings sortedArrayUsingSelector: @selector(compare:)];
+}
+
+static NSArray<NSString *> *MADQLSortedRowStrings(MADQueryResult *result) {
+	return MADQLSortedStrings(MADQLRowStringsInOrder(result));
+}
+
+static NSArray<NSString *> *MADQLColumnKeys(MADQueryResult *result) {
+	NSMutableArray<NSString *> *keys = [NSMutableArray arrayWithCapacity: result.columns.count];
+	for (MADQueryColumn *column in result.columns) [keys addObject: column.key];
+	return keys;
+}
+
+static BOOL MADQLResultHasColumnKey(MADQueryResult *result, NSString *key) {
+	return [result indexOfColumnWithKey: key] != NSNotFound;
+}
+
+static NSArray<NSString *> *MADQLExpectedNestedRowsSorted(void) {
+	NSArray *rows = @[
+		@"K-1|2026-02-01|Bolt|1|50.00|north@example.invalid|note-a",
+		@"K-1|2026-02-01|Bolt|1|50.00|north@example.invalid|note-b",
+		@"K-1|2026-02-01|Bolt|1|50.00|north@example.invalid|note-c",
+		@"K-1|2026-02-01|Nut|2|120.00|north@example.invalid|note-a",
+		@"K-1|2026-02-01|Nut|2|120.00|north@example.invalid|note-b",
+		@"K-1|2026-02-01|Nut|2|120.00|north@example.invalid|note-c",
+		@"K-1|2026-02-01|Washer|1|30.00|north@example.invalid|note-a",
+		@"K-1|2026-02-01|Washer|1|30.00|north@example.invalid|note-b",
+		@"K-1|2026-02-01|Washer|1|30.00|north@example.invalid|note-c",
+		@"K-2|2026-02-02|Gasket|1|25.00|north@example.invalid|note-a",
+		@"K-2|2026-02-02|Gasket|1|25.00|north@example.invalid|note-b",
+		@"K-2|2026-02-02|Gasket|1|25.00|north@example.invalid|note-c",
+		@"K-3|2026-02-03|Tape|1|15.00|south@example.invalid|NULL",
+		@"K-4|2026-02-04|Clip|1|5.00|west@example.invalid|NULL",
+		@"K-5|2026-02-05|Pin|1|7.00|NULL|NULL",
+	];
+	return MADQLSortedStrings(rows);
+}
+
+static MADQueryResult *MADQLExecuteProgramText(NSString *text,
+											   NSDictionary<NSString *, NSURL *> *urls,
+											   MADQLTestProvider *provider,
+											   MADQLExecutionOptions *options,
+											   NSError * __autoreleasing *error) {
+	MADQLStatement *statement = MADQLParseExpectSuccess(text);
+	if (statement == nil) return nil;
+	NSDictionary<NSString *, MADQLSourceDescriptor *> *bindings = MADQLBindingsForSources(urls);
+	MADQLBoundStatement *bound = [MADQLBinder bindStatement: statement bindings: bindings catalog: nil];
+	MAD_PASS(bound.succeeded, "the statement binds: %s",
+			 [[bound.diagnostics description] UTF8String] ?: "(no diagnostics)");
+	if (!bound.succeeded) return nil;
+	MADQLExecutor *executor = [[MADQLExecutor alloc] initWithBoundStatement: bound
+															 bindings: bindings
+															 provider: provider
+															  options: options];
+	return [executor executeWithError: error];
 }
 
 #pragma mark - Parser
 
-static void testParsesCanonicalProgram(void) {
-	NSString *text =
-		@"MADQL 1;\n"
-		@"SOURCE billing;\n"
-		@"SOURCE ledger;\n"
-		@"QUERY invoices ON billing AS\n"
-		@"  SELECT Invoice.InvoiceId AS invoice_id, Invoice.Total AS total FROM Invoice;\n"
-		@"QUERY payments ON ledger AS\n"
-		@"  SELECT Payment.InvoiceId AS invoice_id, Payment.Amount AS amount FROM Payment;\n"
-		@"QUERY balance AS\n"
-		@"  SELECT i.invoice_id, i.total, p.amount\n"
-		@"  FROM invoices AS i LEFT JOIN payments AS p ON i.invoice_id = p.invoice_id\n"
-		@"  ORDER BY i.invoice_id;\n"
-		@"ROOT balance;\n";
-	MADQLProgram *program = MADQLParseOrFail(text);
-	MAD_PASS(program.version == 1, "the program version is 1");
-	MAD_PASS(program.sources.count == 2, "two sources are declared");
-	MAD_PASS(program.queries.count == 3, "three queries are declared");
-	MAD_PASS_EQUAL(program.rootSymbol, @"balance", "the root is balance");
+static void testParserAndIdentifierHelpers(void) {
+	MADQLStatement *explicit = MADQLParseExpectSuccess(MADQLExplicitProgram());
+	MAD_PASS(explicit != nil, "the explicit program returns a statement");
+	MAD_PASS(explicit.rootQuery != nil, "the statement has a root query");
+	MAD_PASS(explicit.parameters.count == 0, "the fixture has no parameters");
+	MADQLSelectQuery *root = explicit.rootQuery;
+	MAD_PASS(root.selectItems.count == 7, "the explicit root projects seven columns");
+	MAD_PASS(root.fromRelation.kind == MADQLRelationKindJoin, "the root relation is a join");
+	MAD_PASS(root.fromRelation.joinType == MADQLJoinTypeLeft, "the root join is LEFT");
+	MAD_PASS(root.fromRelation.left.kind == MADQLRelationKindDerived, "the left input is derived");
+	MAD_PASS(root.fromRelation.right.kind == MADQLRelationKindDerived, "the right input is derived");
+	MAD_PASS_EQUAL(root.fromRelation.left.alias.text, @"x", "the left derived alias is x");
+	MAD_PASS_EQUAL(root.fromRelation.right.alias.text, @"y", "the right derived alias is y");
+	MAD_PASS(root.fromRelation.left.query.fromRelation.joinType == MADQLJoinTypeInner,
+			 "the alpha child joins inner");
+	MAD_PASS(root.fromRelation.right.query.fromRelation.joinType == MADQLJoinTypeLeft,
+			 "the beta child joins left");
+	MAD_PASS(root.orderByKeys.count == 1, "the root has one order key");
+	MAD_PASS(root.orderByKeys[0].direction == MADQLOrderDirectionAscending, "the order is ascending");
+	MAD_PASS(!root.orderByKeys[0].nullsWasExplicit, "NULLS placement was not written");
 
-	MADQLQuery *balance = program.queries[2];
-	MAD_PASS(balance.isComposing, "the root query composes");
-	MAD_PASS(balance.inputs.count == 2, "the root query has two inputs");
-	MAD_PASS(balance.joins.count == 1, "the root query has one join");
-	MAD_PASS(balance.outputs.count == 3, "the root query has three outputs");
-	MAD_PASS_EQUAL(balance.outputs[0].key, @"invoice_id", "the first output keeps its key");
-	MAD_PASS(balance.orderings.count == 1, "the root query has one ordering");
-	MAD_PASS(balance.orderings[0].ascending, "the ordering is ascending");
-	MAD_PASS(balance.joins[0].kind == MADQLJoinKindLeft, "the join is a left join");
+	MADQLStatement *abbreviated = MADQLParseExpectSuccess(MADQLAbbreviatedProgram());
+	MAD_PASS(abbreviated.rootQuery.selectItems.count == 7, "the abbreviated root projects seven columns");
+	MAD_PASS(abbreviated.rootQuery.fromRelation.joinType == MADQLJoinTypeLeft, "abbreviated LEFT JOIN parses");
+	MAD_PASS(abbreviated.rootQuery.orderByKeys.count == 1, "abbreviated ORDER BY parses");
+	MAD_PASS(abbreviated.rootQuery.orderByKeys[0].direction == MADQLOrderDirectionAscending,
+			 "an omitted direction is ascending");
+	MAD_PASS(abbreviated.rootQuery.fromRelation.left.query.fromRelation.joinType == MADQLJoinTypeInner,
+			 "an abbreviated JOIN is inner");
+
+	MADQLStatement *plain = MADQLParseExpectSuccess(@"SELECT a.OrderCode FROM alpha.Orders AS a;");
+	MAD_PASS(plain.rootQuery.selectItems.count == 1, "the plain select projects one column");
+	MADQLSelectItem *item = plain.rootQuery.selectItems[0];
+	MAD_PASS(item.kind == MADQLSelectItemKindExpression, "the item is an expression");
+	MAD_PASS(item.expression.kind == MADQLExpressionKindReference, "the item is a reference");
+	MAD_PASS(item.expression.name.componentCount == 2, "the reference is dotted");
+	MAD_PASS_EQUAL(item.expression.name.components[0].text, @"a", "the reference alias is a");
+	MAD_PASS_EQUAL(item.expression.name.components[1].text, @"OrderCode", "the reference field is OrderCode");
+	MAD_PASS(item.alias == nil, "the plain select has no alias");
+	MAD_PASS(plain.rootQuery.fromRelation.kind == MADQLRelationKindTable, "the plain relation is a table");
+	MAD_PASS(plain.rootQuery.fromRelation.path.componentCount == 2, "the table path has two components");
+	MAD_PASS_EQUAL(plain.rootQuery.fromRelation.path.components[0].text, @"alpha", "the table source is alpha");
+	MAD_PASS_EQUAL(plain.rootQuery.fromRelation.path.components[1].text, @"Orders", "the table is Orders");
+	MAD_PASS(plain.rootQuery.fromRelation.aliasWasExplicit, "the table alias is explicit");
+	MAD_PASS_EQUAL(plain.rootQuery.fromRelation.alias.text, @"a", "the table alias is a");
+
+	MADQLStatement *unaliased = MADQLParseExpectSuccess(@"SELECT alpha.Orders.OrderCode FROM alpha.Orders;");
+	MAD_PASS(unaliased.rootQuery.fromRelation.alias == nil, "an unaliased table has no alias token");
+	MAD_PASS(!unaliased.rootQuery.fromRelation.aliasWasExplicit, "an unaliased table alias is implicit");
+	MAD_PASS(unaliased.rootQuery.selectItems[0].expression.name.componentCount == 3,
+			 "a fully qualified reference has three components");
+
+	MAD_PASS(MADQLIsReservedKeyword(@"SELECT"), "SELECT is reserved");
+	MAD_PASS(MADQLIsReservedKeyword(@"select"), "reserved words fold ASCII case");
+	MAD_PASS(MADQLIsReservedKeyword(@"ORDER"), "ORDER is reserved");
+	MAD_PASS(MADQLIsReservedKeyword(@"NULL"), "NULL is reserved");
+	MAD_PASS(MADQLIsReservedKeyword(@"DATE"), "DATE is reserved");
+	MAD_PASS(!MADQLIsReservedKeyword(@"OrderCode"), "OrderCode is not reserved");
+	MAD_PASS(MADQLIsReservedKeyword(@"Order"), "keyword recognition is ASCII case-insensitive");
+	MAD_PASS_EQUAL(MADQLCanonicalIdentifier(@"OrderCode", NO), @"OrderCode", "a bare identifier stays bare");
+	MAD_PASS_EQUAL(MADQLCanonicalIdentifier(@"orderCode", NO), @"orderCode", "spelling is preserved");
+	MAD_PASS_EQUAL(MADQLCanonicalIdentifier(@"select", NO), @"\"select\"", "a keyword is quoted");
+	MAD_PASS_EQUAL(MADQLCanonicalIdentifier(@"a.b", NO), @"\"a.b\"", "a dotted identifier is quoted");
+	MAD_PASS_EQUAL(MADQLCanonicalIdentifier(@"OrderCode", YES), @"\"OrderCode\"", "a quoted identifier stays quoted");
+	MAD_PASS_EQUAL(MADQLCanonicalIdentifier(@"a\"b", YES), @"\"a\"\"b\"", "quotes are doubled");
+	MAD_PASS_EQUAL(MADQLCanonicalIdentifier(@"1bad", NO), @"\"1bad\"", "a non-bare spelling is quoted");
+	MAD_PASS_EQUAL(MADQLCanonicalIdentifier(@"a b", NO), @"\"a b\"", "a spaced identifier is quoted");
+	MAD_PASS(MADQLASCIIIdentifierEqual(@"OrderCode", @"ORDERCODE"), "ASCII folding matches identifiers");
+	MAD_PASS(MADQLASCIIIdentifierEqual(@"alpha_1", @"ALPHA_1"), "ASCII folding matches underscores and digits");
+	MAD_PASS(!MADQLASCIIIdentifierEqual(@"Order", @"Orders"), "different names do not match");
+	MAD_PASS(!MADQLASCIIIdentifierEqual(@"Café", @"CAFÉ"), "ASCII folding does not fold non-ASCII letters");
+	MAD_PASS(!MADQLASCIIIdentifierEqual(@"ß", @"SS"), "ASCII folding does not expand sharp s");
+	MAD_PASS(MADQLASCIIIdentifierEqual(@"日本", @"日本"), "identical Unicode names match");
 }
 
-static void testParsesPredicatesGroupingAndAggregates(void) {
-	NSString *text =
-		@"MADQL 1; SOURCE s; "
-		@"QUERY q ON s AS SELECT Invoice.Customer AS customer, SUM(Invoice.Total) AS total, COUNT(*) AS n "
-		@"FROM Invoice WHERE Invoice.Total >= '10' AND Invoice.Customer <> 'x' "
-		@"GROUP BY Invoice.Customer ORDER BY Invoice.Customer DESC; ROOT q;";
-	MADQLProgram *program = MADQLParseOrFail(text);
-	MADQLQuery *query = program.queries.firstObject;
-	MAD_PASS(query.predicates.count == 2, "two predicates are parsed");
-	MAD_PASS(query.predicates[0].predicateOperator == MADQLPredicateOperatorGreaterOrEqual,
-			 "the first predicate is greater-or-equal");
-	MAD_PASS_EQUAL(query.predicates[0].literalValue, @"10", "the first literal is 10");
-	MAD_PASS(query.predicates[1].predicateOperator == MADQLPredicateOperatorNotEqual,
-			 "the second predicate is not-equal");
-	MAD_PASS(query.groupBy.count == 1, "one grouping key is parsed");
-	MAD_PASS(query.outputs[1].aggregate == MADQLAggregateFunctionSum, "the second output is a SUM");
-	MAD_PASS(query.outputs[2].aggregate == MADQLAggregateFunctionCount, "the third output is a COUNT");
-	MAD_PASS(query.outputs[2].aggregateStar, "the COUNT is a star");
-	MAD_PASS(!query.orderings[0].ascending, "the ordering is descending");
-}
-
-static void testParsesQuotedNamesAndComments(void) {
-	NSString *text =
-		@"MADQL 1;\n-- a line comment\n"
-		@"SOURCE \"my source\";\n"
-		@"QUERY \"q one\" ON \"my source\" AS "
-		@"SELECT \"Order\".\"a.b\" AS \"the key\" FROM \"Order\";\n"
-		@"ROOT \"q one\";\n";
-	MADQLProgram *program = MADQLParseOrFail(text);
-	MAD_PASS_EQUAL(program.sources[0].symbol, @"my source", "the quoted source name survives");
-	MAD_PASS_EQUAL(program.queries[0].outputs[0].key, @"the key", "the quoted output key survives");
-	MAD_PASS_EQUAL(program.queries[0].inputs[0].name, @"Order", "the quoted table name survives");
-}
-
-static void testRejectsUnsupportedVersion(void) {
-	NSString *text = @"MADQL 2; SOURCE s; QUERY q ON s AS SELECT a.b AS c FROM t; ROOT q;";
-	MAD_PASS_EQUAL(MADQLDiagnosticCode(text), @"E_VERSION", "the unsupported version is E_VERSION");
-}
-
-static void testRejectsSyntaxErrors(void) {
-	MAD_PASS_EQUAL(MADQLDiagnosticCode(@"MADQL 1; SOURCE s;"), @"E_SYNTAX",
-				   "a missing query is E_SYNTAX");
-	MAD_PASS_EQUAL(MADQLDiagnosticCode(@"MADQL 1; SOURCE s; QUERY q ON s AS SELECT * FROM t; ROOT q;"),
-				   @"E_UNSUPPORTED", "a star projection is E_UNSUPPORTED");
-	MAD_PASS_EQUAL(MADQLDiagnosticCode(@"MADQL 1; SOURCE s; QUERY q ON s AS SELECT a.b AS c FROM t JOIN u ON a.b = u.b; ROOT q;"),
-				   @"E_SYNTAX", "a join in a leaf query is E_SYNTAX");
-	MAD_PASS_EQUAL(MADQLDiagnosticCode(@"MADQL 1; SOURCE s; QUERY q ON s AS SELECT a.b AS c FROM t WHERE a.b = 01; ROOT q;"),
-				   @"E_SYNTAX", "a leading-zero literal is E_SYNTAX");
-}
-
-static void testSpanIsUtf8ByteRange(void) {
-	NSString *text = @"MADQL 1;\nSOURCE s;\nQUERY q ON s AS SELECT a.b AS c FROM t; ROOT q;\n";
-	MADQLProgram *program = MADQLParseOrFail(text);
-	MADQLOutput *output = program.queries[0].outputs[0];
-	MAD_PASS(output.span != nil, "the output carries a span");
-	NSData *data = [text dataUsingEncoding: NSUTF8StringEncoding];
-	NSData *slice = [data subdataWithRange: NSMakeRange(output.span.startByte, output.span.endByte - output.span.startByte)];
-	MAD_PASS(slice.length > 0, "the span is a non-empty UTF-8 byte range");
-}
-
-#pragma mark - Checker
-
-static void testCheckerRejectsDuplicateOutputKeys(void) {
-	MADQLProgram *program = MADQLParseOrFail(
-		@"MADQL 1; SOURCE s; QUERY q ON s AS SELECT a.b AS x, a.c AS x FROM t; ROOT q;");
-	MADQLCheckedProgram *checked = [MADQLChecker checkProgram: program bindings: nil catalog: nil];
-	MAD_PASS(!checked.succeeded, "the duplicate-key program fails the check");
-	MAD_PASS_EQUAL(checked.diagnostics.firstObject.code, @"E_DUPLICATE", "the diagnostic is E_DUPLICATE");
-}
-
-static void testCheckerRejectsCycle(void) {
-	MADQLProgram *program = MADQLParseOrFail(
-		@"MADQL 1; QUERY a AS SELECT b.x AS x FROM b; QUERY b AS SELECT a.x AS x FROM a; ROOT a;");
-	MADQLCheckedProgram *checked = [MADQLChecker checkProgram: program bindings: nil catalog: nil];
-	MAD_PASS(!checked.succeeded, "the cyclic program fails the check");
-	BOOL sawCycle = NO;
-	for (MADQLDiagnostic *diagnostic in checked.diagnostics) {
-		if ([diagnostic.code isEqualToString: @"E_CYCLE"]) sawCycle = YES;
+static void testParserGrammarFeatures(void) {
+	NSArray<NSString *> *accepted = @[
+		@"SELECT * FROM sales.T",
+		@"select s.* from sales.dbo.T s;",
+		@"SELECT \"a.b\".\"日本\" FROM sales.\"Order\" AS \"a.b\"",
+		@"SELECT h.a x FROM (s.h h JOIN s.b b ON h.a=b.a) LEFT JOIN w.c c ON c.a=h.a",
+		@"SELECT db.t.x FROM db.t",
+		@"SELECT a.x FROM (SELECT x FROM d.t) a WHERE a.x IS NOT NULL",
+		@"SELECT COUNT(DISTINCT a) AS n FROM d.t HAVING COUNT(*) > 1",
+		@"SELECT a FROM d.t WHERE NOT x BETWEEN 1 AND 3 OR y IN (2,3) AND z NOT LIKE 'a%'",
+		@"SELECT CASE WHEN x=2 THEN 'don''t' ELSE 'ok' END AS label FROM d.t",
+		@"/* a */ SELECT x FROM d.t -- foo\n ORDER BY x DESC NULLS FIRST;",
+		@"SELECT s.x FROM a.b s FULL OUTER JOIN c.d w ON s.x=w.x AND s.y=w.y",
+		@"PARAMETER a TEXT NULL; SELECT x FROM d.t WHERE :a IS NULL OR x = :a;",
+		@"SELECT x FROM d.t WHERE x>=DATE '2026-12-13'",
+		@"SELECT x FROM d.t REPORT GROUP BY x",
+		@"SELECT x FROM d.t RIGHT JOIN w.r ON t.x=r.x",
+		@"PARAMETER minimum DECIMAL(12, 2) NULL; WITH Detail AS (SELECT d.CustomerId, SUM(d.Amount) AS Total FROM sales.Line AS d GROUP BY d.CustomerId) SELECT d.CustomerId, d.Total FROM Detail AS d WHERE d.Total > :minimum ORDER BY d.Total DESC, d.CustomerId ASC;",
+	];
+	for (NSString *text in accepted) {
+		MADQLStatementParseResult *result = MADQLParseStatement(text);
+		MAD_PASS(result.succeeded, "accepted text parses: %s diagnostics: %s",
+				 [text UTF8String], [[result.diagnostics description] UTF8String] ?: "(none)");
+		MAD_PASS(result.statement != nil, "accepted text returns a statement");
+		MAD_PASS(result.diagnostics.count == 0, "accepted text has no diagnostics");
 	}
-	MAD_PASS(sawCycle, "a diagnostic is E_CYCLE");
+
+	MADQLStatement *structured = MADQLParseExpectSuccess(
+		@"PARAMETER minimum DECIMAL(12, 2) NULL; "
+		@"WITH Detail AS (SELECT d.CustomerId, SUM(d.Amount) AS Total FROM sales.Line AS d GROUP BY d.CustomerId) "
+		@"SELECT d.CustomerId, d.Total FROM Detail AS d WHERE d.Total > :minimum ORDER BY d.Total DESC NULLS FIRST;");
+	MAD_PASS(structured.parameters.count == 1, "one parameter declaration is parsed");
+	MADQLParameterDeclaration *parameter = structured.parameters[0];
+	MAD_PASS_EQUAL(parameter.name.text, @"minimum", "the parameter is named min");
+	MAD_PASS(!parameter.name.quoted, "the parameter name is bare");
+	MAD_PASS(parameter.typeKind == MADQLParameterTypeKindDecimal, "the parameter is DECIMAL");
+	MAD_PASS(parameter.precision == 12, "the parameter precision is 12");
+	MAD_PASS(parameter.scale == 2, "the parameter scale is 2");
+	MAD_PASS(parameter.nullable, "the parameter is nullable");
+	MAD_PASS(structured.rootQuery.withDefinitions.count == 1, "one WITH definition is parsed");
+	MAD_PASS_EQUAL(structured.rootQuery.withDefinitions[0].name.text, @"Detail", "the WITH name is Detail");
+	MAD_PASS(structured.rootQuery.withDefinitions[0].query != nil, "the WITH body is parsed");
+	MAD_PASS(structured.rootQuery.orderByKeys.count == 1, "the structured query has one order key");
+	MAD_PASS(structured.rootQuery.orderByKeys[0].direction == MADQLOrderDirectionDescending,
+			 "the structured order is descending");
+	MAD_PASS(structured.rootQuery.orderByKeys[0].nullsPlacement == MADQLNullsPlacementFirst,
+			 "the structured order places NULLS FIRST");
+	MAD_PASS(structured.rootQuery.orderByKeys[0].nullsWasExplicit, "NULLS FIRST was explicit");
+	MAD_PASS(structured.rootQuery.whereExpression.kind == MADQLExpressionKindComparison,
+			 "the WHERE is a comparison");
+	MAD_PASS(structured.rootQuery.whereExpression.operation == MADQLExpressionOperatorGreaterThan,
+			 "the WHERE compares greater-than");
+	MAD_PASS(structured.rootQuery.whereExpression.right.kind == MADQLExpressionKindParameter,
+			 "the WHERE right operand is a parameter");
+	MAD_PASS_EQUAL(structured.rootQuery.whereExpression.right.parameterName, @"minimum",
+				   "the WHERE right operand is :minimum");
+
+	MADQLStatement *expressions = MADQLParseExpectSuccess(
+		@"SELECT COUNT(DISTINCT a.OrderCode) AS n, COUNT(*) AS row_count, SUM(a.Qty) AS total, "
+		@"COALESCE(a.Qty, 0) AS q, CASE WHEN a.Qty > 1 THEN 'many' ELSE 'one' END AS label "
+		@"FROM alpha.Lines AS a WHERE a.Item NOT LIKE 'x%' AND a.OrderId BETWEEN 1 AND 3 OR NOT a.Qty IS NULL "
+		@"ORDER BY n DESC NULLS FIRST;");
+	MADQLSelectQuery *exprRoot = expressions.rootQuery;
+	MAD_PASS(exprRoot.selectItems.count == 5, "five expression items are parsed");
+	MADQLSelectItem *countDistinct = exprRoot.selectItems[0];
+	MAD_PASS(countDistinct.expression.kind == MADQLExpressionKindAggregate, "the first item is an aggregate");
+	MAD_PASS(countDistinct.expression.aggregateKind == MADQLAggregateKindCount, "the first item is COUNT");
+	MAD_PASS(countDistinct.expression.aggregateDistinct, "COUNT is DISTINCT");
+	MAD_PASS(!countDistinct.expression.aggregateStar, "COUNT(DISTINCT ...) is not a star");
+	MAD_PASS_EQUAL(countDistinct.alias.text, @"n", "the first alias is n");
+	MAD_PASS(countDistinct.aliasWasExplicitAS, "the first alias uses AS");
+	MADQLSelectItem *countStar = exprRoot.selectItems[1];
+	MAD_PASS(countStar.expression.kind == MADQLExpressionKindAggregate, "the second item is an aggregate");
+	MAD_PASS(countStar.expression.aggregateKind == MADQLAggregateKindCount, "the second item is COUNT");
+	MAD_PASS(countStar.expression.aggregateStar, "COUNT(*) is a star");
+	MAD_PASS(exprRoot.selectItems[2].expression.aggregateKind == MADQLAggregateKindSum, "the third item is SUM");
+	MADQLSelectItem *coalesce = exprRoot.selectItems[3];
+	MAD_PASS(coalesce.expression.kind == MADQLExpressionKindCoalesce, "the fourth item is COALESCE");
+	MAD_PASS(coalesce.expression.arguments.count == 2, "COALESCE has two arguments");
+	MADQLSelectItem *caseItem = exprRoot.selectItems[4];
+	MAD_PASS(caseItem.expression.kind == MADQLExpressionKindCase, "the fifth item is CASE");
+	MAD_PASS(caseItem.expression.elseExpression != nil, "CASE has an ELSE");
+	MAD_PASS(caseItem.expression.arguments.count >= 1, "CASE has WHEN/THEN operands");
+	MADQLExpression *where = exprRoot.whereExpression;
+	MAD_PASS(where.kind == MADQLExpressionKindLogical, "the WHERE root is logical");
+	MAD_PASS(where.operation == MADQLExpressionOperatorOr, "the WHERE root is OR");
+	MAD_PASS(where.left.kind == MADQLExpressionKindLogical, "the WHERE left is logical");
+	MAD_PASS(where.left.operation == MADQLExpressionOperatorAnd, "the WHERE left is AND");
+	MAD_PASS(where.left.left.kind == MADQLExpressionKindLike, "the WHERE left-left is LIKE");
+	MAD_PASS(where.left.left.operation == MADQLExpressionOperatorNotLike, "the WHERE left-left is NOT LIKE");
+	MAD_PASS(where.left.right.kind == MADQLExpressionKindBetween, "the WHERE left-right is BETWEEN");
+	MAD_PASS(where.left.right.operation == MADQLExpressionOperatorBetween, "the WHERE left-right is BETWEEN op");
+	MAD_PASS(where.right.kind == MADQLExpressionKindNot, "the WHERE right is NOT");
+	MAD_PASS(where.right.operand.kind == MADQLExpressionKindIsNull, "the NOT operand is IS NULL");
+	MAD_PASS(exprRoot.orderByKeys[0].direction == MADQLOrderDirectionDescending, "ORDER BY is DESC");
+	MAD_PASS(exprRoot.orderByKeys[0].nullsPlacement == MADQLNullsPlacementFirst, "ORDER BY is NULLS FIRST");
+	MAD_PASS(exprRoot.orderByKeys[0].nullsWasExplicit, "NULLS FIRST was explicit");
 }
 
-static void testCheckerRejectsUndeclaredRootAndQuery(void) {
-	MADQLProgram *program = MADQLParseOrFail(
-		@"MADQL 1; SOURCE s; QUERY q ON s AS SELECT t.b AS x FROM t; ROOT missing;");
-	MADQLCheckedProgram *checked = [MADQLChecker checkProgram: program bindings: nil catalog: nil];
-	MAD_PASS(!checked.succeeded, "the undeclared-root program fails the check");
-	MAD_PASS_EQUAL(checked.diagnostics.firstObject.code, @"E_ROOT", "the diagnostic is E_ROOT");
+static void testParserDiagnostics(void) {
+	MADQLStatementParseResult *v1 = MADQLParseStatement(@"MADQL 1; SELECT a.OrderCode FROM alpha.Orders AS a;");
+	MAD_PASS(!v1.succeeded, "MADQL 1 is rejected");
+	MAD_PASS(v1.statement == nil, "a version failure returns no statement");
+	MADQLExpectDiagnostic(v1.diagnostics, @[ @"E_VERSION" ], @"unsupported_version", "MADQL 1");
+
+	MADQLStatementParseResult *v2 = MADQLParseStatement(@"MADQL 2; SELECT a.OrderCode FROM alpha.Orders AS a;");
+	MAD_PASS(!v2.succeeded, "MADQL 2 is rejected");
+	MAD_PASS(v2.statement == nil, "a version failure returns no statement");
+	MADQLExpectDiagnostic(v2.diagnostics, @[ @"E_VERSION" ], @"unsupported_version", "MADQL 2");
+
+	NSArray<NSString *> *syntaxCases = @[
+		@"",
+		@"   \n\t",
+		@"SELECT a.OrderCode;",
+		@"SELECT a.OrderCode FROM;",
+		@"SELECT a.OrderCode FROM alpha.Orders AS a; SELECT a.AccountId FROM alpha.Orders AS a;",
+		@"SELECT a.OrderCode FROM alpha.Orders AS a WHERE a.AccountId = 1 = 2;",
+		@"SELECT x.OrderCode FROM (SELECT a.OrderCode FROM alpha.Orders AS a);",
+		@"SELECT a.OrderCode FROM alpha.Orders AS a, beta.Accounts AS b;",
+		@"SELECT a.OrderCode FROM alpha.Orders AS a /* unclosed comment",
+		@"SELECT a.OrderCode FROM alpha.Orders AS a WHERE a.OrderCode = 'unclosed;",
+		@"SELECT f(a.OrderCode) AS x FROM alpha.Orders AS a;",
+		@"DROP TABLE alpha.Orders;",
+	];
+	for (NSString *text in syntaxCases) {
+		MADQLStatementParseResult *result = MADQLParseStatement(text);
+		MAD_PASS(!result.succeeded, "malformed input is rejected: %s", [text UTF8String]);
+		MAD_PASS(result.statement == nil, "malformed input returns no statement: %s", [text UTF8String]);
+		MAD_PASS(result.diagnostics.count > 0, "malformed input reports a diagnostic");
+		MAD_PASS_EQUAL(result.diagnostics.firstObject.code, @"E_SYNTAX", "malformed input is E_SYNTAX");
+	}
+
+	MADQLStatementParseResult *limit = MADQLParseStatement(
+		@"SELECT a.OrderCode FROM alpha.Orders AS a LIMIT 5;");
+	MAD_PASS(!limit.succeeded, "LIMIT is rejected");
+	MAD_PASS(limit.statement == nil, "LIMIT returns no statement");
+	BOOL limitCode = [limit.diagnostics.firstObject.code isEqualToString: @"E_SYNTAX"] ||
+					 [limit.diagnostics.firstObject.code isEqualToString: @"E_UNSUPPORTED"];
+	MAD_PASS(limitCode, "LIMIT is E_SYNTAX or E_UNSUPPORTED: %s",
+			 [[limit.diagnostics description] UTF8String] ?: "(none)");
+
+	MADQLStatementParseResult *bom = MADQLParseStatement(@"\uFEFFSELECT a.OrderCode FROM alpha.Orders AS a;");
+	MAD_PASS(!bom.succeeded, "a BOM is rejected");
+	MAD_PASS(bom.statement == nil, "a BOM returns no statement");
+	MAD_PASS_EQUAL(bom.diagnostics.firstObject.code, @"E_SYNTAX", "a BOM is E_SYNTAX");
+
+	unichar nulCharacter = 0;
+	NSString *nulText = [@"SELECT a.OrderCode FROM alpha.Orders AS a;"
+						 stringByAppendingString: [NSString stringWithCharacters: &nulCharacter length: 1]];
+	MADQLStatementParseResult *nul = MADQLParseStatement(nulText);
+	MAD_PASS(!nul.succeeded, "a NUL byte is rejected");
+	MAD_PASS(nul.statement == nil, "a NUL byte returns no statement");
+	MAD_PASS_EQUAL(nul.diagnostics.firstObject.code, @"E_SYNTAX", "a NUL byte is E_SYNTAX");
 }
 
-static void testCheckerRequiresGroupingForNonAggregateOutputs(void) {
-	MADQLProgram *program = MADQLParseOrFail(
-		@"MADQL 1; SOURCE s; QUERY q ON s AS SELECT a.b AS x, SUM(a.c) AS total FROM t; ROOT q;");
-	MADQLCheckedProgram *checked = [MADQLChecker checkProgram: program bindings: nil catalog: nil];
-	MAD_PASS(!checked.succeeded, "the ungrouped aggregate program fails the check");
-	MAD_PASS_EQUAL(checked.diagnostics.firstObject.code, @"E_SYNTAX", "the diagnostic is E_SYNTAX");
+static void testParserSpansAndQuotedNames(void) {
+	NSString *text = @"SELECT \"日本\".x AS y FROM alpha.Orders AS a WHERE a.OrderCode = 'café';";
+	NSArray<MADQLDiagnostic *> *tokenDiagnostics = nil;
+	NSArray<MADQLSyntaxToken *> *tokens = MADQLTokenizeStatement(text, &tokenDiagnostics);
+	MAD_PASS(tokenDiagnostics == nil || tokenDiagnostics.count == 0, "tokenizing succeeds");
+	MAD_PASS(tokens.count > 0, "tokenizing produces tokens");
+	MADQLSyntaxToken *multibyteIdentifier = nil;
+	MADQLSyntaxToken *multibyteString = nil;
+	for (MADQLSyntaxToken *token in tokens) {
+		if (token.kind == MADQLSyntaxTokenKindIdentifier && [token.text isEqualToString: @"日本"]) multibyteIdentifier = token;
+		if (token.kind == MADQLSyntaxTokenKindString && [token.text isEqualToString: @"café"]) multibyteString = token;
+	}
+	MAD_PASS(multibyteIdentifier != nil, "the multibyte identifier token is found");
+	MAD_PASS(multibyteString != nil, "the multibyte string token is found");
+	NSRange identRange = [text rangeOfString: @"\"日本\""];
+	MAD_PASS(identRange.location != NSNotFound, "the multibyte identifier text is located");
+	NSUInteger identStart = MADQLUTF8Offset(text, identRange.location);
+	NSUInteger identEnd = identStart + [@"\"日本\"" lengthOfBytesUsingEncoding: NSUTF8StringEncoding];
+	MAD_PASS(multibyteIdentifier.startByte == identStart, "the identifier span starts at the UTF-8 byte");
+	MAD_PASS(multibyteIdentifier.endByte == identEnd, "the identifier span ends at the UTF-8 byte");
+	MAD_PASS(multibyteIdentifier.quoted, "the identifier is quoted");
+	MAD_PASS(multibyteIdentifier.line == 1, "the identifier is on line 1");
+	MAD_PASS(multibyteIdentifier.column == 8, "the identifier starts at Unicode scalar column 8");
+	NSRange stringRange = [text rangeOfString: @"'café'"];
+	MAD_PASS(stringRange.location != NSNotFound, "the multibyte string text is located");
+	NSUInteger stringStart = MADQLUTF8Offset(text, stringRange.location);
+	NSUInteger stringEnd = stringStart + [@"'café'" lengthOfBytesUsingEncoding: NSUTF8StringEncoding];
+	MAD_PASS(multibyteString.startByte == stringStart, "the string span starts at the UTF-8 byte");
+	MAD_PASS(multibyteString.endByte == stringEnd, "the string span ends at the UTF-8 byte");
+	MAD_PASS(multibyteString.quoted, "the string is quoted");
+	MAD_PASS(stringStart > stringRange.location, "UTF-8 byte offsets exceed UTF-16 locations after multibyte text");
+
+	MADQLSyntaxToken *first = tokens.firstObject;
+	MAD_PASS(first.kind == MADQLSyntaxTokenKindKeyword, "the first token is a keyword");
+	MAD_PASS_EQUAL(first.keyword, @"SELECT", "the first keyword is SELECT");
+	MAD_PASS(first.startByte == 0 && first.endByte == 6, "the first token spans bytes 0..6");
+	MAD_PASS(first.line == 1 && first.column == 1, "the first token starts at line 1 column 1");
+
+	NSString *bad = @"SELECT o.OrderCode FROM alpha.Orders AS o WHERE o.OrderCode = 'café日本' AND f(o.OrderCode);";
+	MADQLStatementParseResult *parsed = MADQLParseStatement(bad);
+	MAD_PASS(!parsed.succeeded, "a function call is rejected");
+	MADQLDiagnostic *diagnostic = parsed.diagnostics.firstObject;
+	MAD_PASS_EQUAL(diagnostic.code, @"E_SYNTAX", "the function call is E_SYNTAX");
+	MAD_PASS(diagnostic.span != nil, "the diagnostic carries a span");
+	NSRange fRange = [bad rangeOfString: @"f("];
+	MAD_PASS(fRange.location != NSNotFound, "the function token is located");
+	NSUInteger fByte = MADQLUTF8Offset(bad, fRange.location);
+	NSUInteger parenByte = fByte + 1;
+	MAD_PASS(diagnostic.span.startByte == fByte || diagnostic.span.startByte == parenByte,
+			 "the diagnostic span starts at the offending token in UTF-8 bytes");
+	MAD_PASS(diagnostic.span.endByte > diagnostic.span.startByte, "the diagnostic span is non-empty");
+	NSString *slice = MADQLUTF8Slice(bad, diagnostic.span);
+	BOOL sliceOkay = [slice isEqualToString: @"f"] || [slice isEqualToString: @"("] ||
+					 [slice isEqualToString: @"f("] || [slice isEqualToString: @"f(o.OrderCode)"];
+	MAD_PASS(sliceOkay, "the diagnostic span decodes to the offending token: %s",
+			 [slice UTF8String] ?: "(nil)");
+
+	MADQLStatement *quoted = MADQLParseExpectSuccess(
+		@"SELECT q.\"total.amount\" AS \"select\", q.\"select\" plain -- line comment\n"
+		@"FROM alpha.\"Order.Table\" AS q /* block comment */\n"
+		@"WHERE q.\"select\" <> 'it''s';");
+	MADQLSelectQuery *query = quoted.rootQuery;
+	MAD_PASS(query.selectItems.count == 2, "two quoted items parse");
+	MADQLSelectItem *firstItem = query.selectItems[0];
+	MAD_PASS(firstItem.expression.kind == MADQLExpressionKindReference, "the first item is a reference");
+	MAD_PASS(firstItem.expression.name.componentCount == 2, "the first reference is dotted");
+	MAD_PASS_EQUAL(firstItem.expression.name.components[0].text, @"q", "the alias is unquoted");
+	MAD_PASS(!firstItem.expression.name.components[0].quoted, "the alias is not quoted");
+	MAD_PASS_EQUAL(firstItem.expression.name.components[1].text, @"total.amount", "the dotted field is decoded");
+	MAD_PASS(firstItem.expression.name.components[1].quoted, "the dotted field is quoted");
+	MAD_PASS_EQUAL(firstItem.alias.text, @"select", "the keyword alias is decoded");
+	MAD_PASS(firstItem.alias.quoted, "the keyword alias is quoted");
+	MAD_PASS(firstItem.aliasWasExplicitAS, "the first alias uses AS");
+	MADQLSelectItem *secondItem = query.selectItems[1];
+	MAD_PASS_EQUAL(secondItem.expression.name.components[1].text, @"select", "the second field is decoded");
+	MAD_PASS(secondItem.expression.name.components[1].quoted, "the second field is quoted");
+	MAD_PASS_EQUAL(secondItem.alias.text, @"plain", "the implicit alias is decoded");
+	MAD_PASS(!secondItem.alias.quoted, "the implicit alias is unquoted");
+	MAD_PASS(!secondItem.aliasWasExplicitAS, "the second alias omits AS");
+	MADQLRelation *relation = query.fromRelation;
+	MAD_PASS(relation.kind == MADQLRelationKindTable, "the relation is a table");
+	MAD_PASS(relation.path.componentCount == 2, "the path has two components");
+	MAD_PASS_EQUAL(relation.path.components[0].text, @"alpha", "the source is alpha");
+	MAD_PASS_EQUAL(relation.path.components[1].text, @"Order.Table", "the quoted table keeps its dot");
+	MAD_PASS(relation.path.components[1].quoted, "the table component is quoted");
+	MAD_PASS_EQUAL(relation.alias.text, @"q", "the table alias is q");
+	MAD_PASS(relation.aliasWasExplicit, "the table alias is explicit");
+	MADQLExpression *where = query.whereExpression;
+	MAD_PASS(where.kind == MADQLExpressionKindComparison, "the WHERE is a comparison");
+	MAD_PASS(where.operation == MADQLExpressionOperatorNotEqual, "the WHERE is not-equal");
+	MAD_PASS_EQUAL(where.left.name.components[1].text, @"select", "the WHERE field is select");
+	MAD_PASS(where.left.name.components[1].quoted, "the WHERE field is quoted");
+	MAD_PASS(where.right.kind == MADQLExpressionKindLiteral, "the right operand is a literal");
+	MAD_PASS(where.right.literalKind == MADQLLiteralKindString, "the literal is a string");
+	MAD_PASS_EQUAL(where.right.literalText, @"it's", "a doubled quote is unescaped");
+
+	MADQLStatement *doubled = MADQLParseExpectSuccess(@"SELECT \"a\"\"b\" FROM d.\"t\"\"u\"");
+	MAD_PASS_EQUAL(doubled.rootQuery.selectItems[0].expression.name.components[0].text, @"a\"b",
+				   "a doubled identifier quote is decoded");
+	MAD_PASS(doubled.rootQuery.selectItems[0].expression.name.components[0].quoted,
+			 "the doubled identifier is quoted");
+	MAD_PASS_EQUAL(doubled.rootQuery.fromRelation.path.components[1].text, @"t\"u",
+				   "the doubled table quote is decoded");
+	MAD_PASS(doubled.rootQuery.fromRelation.path.components[1].quoted, "the doubled table is quoted");
 }
 
-static void testCheckerUsesCatalogForFieldsAndTypes(void) {
-	MADQLTableInfo *table = [[MADQLTableInfo alloc] initWithName: @"Invoice"
-														  fields: @[
-		[[MADQLFieldInfo alloc] initWithName: @"Id" typeName: @"Integer" kind: MADQueryValueKindInteger],
-		[[MADQLFieldInfo alloc] initWithName: @"Total" typeName: @"Decimal" kind: MADQueryValueKindNumber],
-	]];
-	MADQLTestCatalog *catalog = [[MADQLTestCatalog alloc] init];
-	catalog.tables = @{ @"s": @[ table ] };
-	MADQLSourceDescriptor *descriptor = [[MADQLSourceDescriptor alloc] initWithLogicalName: @"s"
-																			driverToken: @"sqlite3"
-																				   host: nil
-																				   port: 0
-																			   database: nil
-																			   instance: nil
-																			   filePath: @"/tmp/x.sqlite3"];
+static void testCanonicalPrinter(void) {
+	MADQLStatement *explicit = MADQLParseExpectSuccess(MADQLExplicitProgram());
+	NSString *canonical = MADQLCanonicalTextForStatement(explicit);
+	MAD_PASS(canonical != nil, "canonical text is produced");
+	MAD_PASS([canonical rangeOfString: @" AS "].location != NSNotFound, "canonical text spells AS: %s",
+			 [canonical UTF8String]);
+	MAD_PASS([canonical rangeOfString: @"INNER JOIN"].location != NSNotFound, "canonical text spells INNER JOIN");
+	MAD_PASS([canonical rangeOfString: @"LEFT OUTER JOIN"].location != NSNotFound,
+			 "canonical text spells LEFT OUTER JOIN");
+	MAD_PASS([canonical rangeOfString: @"ORDER BY"].location != NSNotFound, "canonical text spells ORDER BY");
+	MAD_PASS([canonical rangeOfString: @" ASC;"].location != NSNotFound, "canonical text spells ASC;");
+	MAD_PASS([[canonical stringByTrimmingCharactersInSet: [NSCharacterSet whitespaceAndNewlineCharacterSet]] hasSuffix: @";"], "canonical text ends with a semicolon");
+	NSUInteger semicolons = 0;
+	for (NSUInteger index = 0; index < canonical.length; index++) {
+		if ([canonical characterAtIndex: index] == ';') semicolons++;
+	}
+	MAD_PASS(semicolons == 1, "canonical text has one semicolon: %lu", (unsigned long)semicolons);
 
-	MADQLProgram *missing = MADQLParseOrFail(
-		@"MADQL 1; SOURCE s; QUERY q ON s AS SELECT Invoice.Nope AS x FROM Invoice; ROOT q;");
-	MADQLCheckedProgram *checked = [MADQLChecker checkProgram: missing bindings: @{ @"s": descriptor } catalog: catalog];
-	MAD_PASS(!checked.succeeded, "the unknown field fails the catalog check");
-	MAD_PASS_EQUAL(checked.diagnostics.firstObject.code, @"E_FIELD", "the diagnostic is E_FIELD");
+	MADQLStatement *reparsed = MADQLParseExpectSuccess(canonical);
+	NSString *reprinted = MADQLCanonicalTextForStatement(reparsed);
+	MAD_PASS_EQUAL(reprinted, canonical, "reparsing and reprinting canonical text is byte-identical");
 
-	MADQLProgram *decimalJoin = MADQLParseOrFail(
-		@"MADQL 1; SOURCE s; "
-		@"QUERY a ON s AS SELECT Invoice.Id AS id, Invoice.Total AS total FROM Invoice; "
-		@"QUERY b AS SELECT x.id AS left_id, y.id AS right_id FROM a AS x INNER JOIN a AS y ON x.id = y.id; ROOT b;");
-	MADQLCheckedProgram *checkedJoin = [MADQLChecker checkProgram: decimalJoin bindings: @{ @"s": descriptor } catalog: catalog];
-	MAD_PASS(checkedJoin.succeeded, "the decimal join checks: %s",
-			 [[checkedJoin.diagnostics description] UTF8String] ?: "(no diagnostics)");
+	MADQLStatement *abbreviated = MADQLParseExpectSuccess(MADQLAbbreviatedProgram());
+	NSString *abbreviatedCanonical = MADQLCanonicalTextForStatement(abbreviated);
+	MAD_PASS_EQUAL(abbreviatedCanonical, canonical, "abbreviated input prints the same canonical text");
+	MADQLBoundStatement *bound = MADQLBindExpectSuccess(MADQLExplicitProgram(), MADQLDummyBindings(), nil);
+	MAD_PASS_EQUAL(MADQLCanonicalTextForBoundStatement(bound), canonical,
+				   "the bound canonical text matches the explicit statement");
+	MADQLBoundStatement *abbreviatedBound = MADQLBindExpectSuccess(MADQLAbbreviatedProgram(), MADQLDummyBindings(), nil);
+	MAD_PASS_EQUAL(MADQLCanonicalTextForBoundStatement(abbreviatedBound), canonical,
+				   "the abbreviated bound canonical text matches the explicit canonical text");
+}
 
-	MADQLProgram *decimalPredicate = MADQLParseOrFail(
-		@"MADQL 1; SOURCE s; "
-		@"QUERY a ON s AS SELECT Invoice.Id AS id, Invoice.Total AS total FROM Invoice; "
-		@"QUERY b AS SELECT x.id FROM a AS x WHERE x.id > '3'; ROOT b;");
-	MADQLCheckedProgram *checkedPredicate = [MADQLChecker checkProgram: decimalPredicate bindings: @{ @"s": descriptor } catalog: catalog];
-	MAD_PASS(checkedPredicate.succeeded, "the decimal predicate checks: %s",
-			 [[checkedPredicate.diagnostics description] UTF8String] ?: "(no diagnostics)");
+#pragma mark - Binder
+
+static void testBinderFixtureOrderAndIdentity(void) {
+	NSDictionary<NSString *, MADQLSourceDescriptor *> *bindings = MADQLDummyBindings();
+	MADQLStatement *statement = MADQLParseExpectSuccess(MADQLExplicitProgram());
+	MADQLBoundStatement *bound = [MADQLBinder bindStatement: statement bindings: bindings catalog: nil];
+	MAD_PASS(bound.succeeded, "the fixture binds: %s",
+			 [[bound.diagnostics description] UTF8String] ?: "(no diagnostics)");
+	MAD_PASS(!bound.catalogChecked, "a catalog-less bind is not catalog-checked");
+	MAD_PASS(bound.rootNodeID != nil, "the root node ID is set");
+	MAD_PASS(bound.nodesByID.count == 3, "the fixture has three bound nodes");
+	MAD_PASS(bound.orderedNodes.count == 3, "three nodes are reachable");
+	MADQLBoundNode *root = [bound.nodesByID objectForKey: bound.rootNodeID];
+	MAD_PASS(root != nil, "the root node exists");
+	MAD_PASS(root.isRoot, "the root node is marked root");
+	MAD_PASS(root.reachable, "the root node is reachable");
+	MAD_PASS_EQUAL(root.name, @"root", "the root node is named root");
+	MAD_PASS_EQUAL(bound.orderedNodes.lastObject.nodeID, bound.rootNodeID, "the root is last in order");
+	MAD_PASS(root.dependencies.count == 2, "the root has two dependencies");
+	MAD_PASS(root.inputs.count == 2, "the root has two inputs");
+	MAD_PASS_EQUAL(root.inputs[0].alias, @"x", "the first input alias is x");
+	MAD_PASS_EQUAL(root.inputs[1].alias, @"y", "the second input alias is y");
+	MAD_PASS(root.inputs[0].isDerived && root.inputs[1].isDerived, "both root inputs are derived");
+	MAD_PASS(root.inputs[0].explicitAlias && root.inputs[1].explicitAlias, "both root inputs name aliases");
+	MAD_PASS(root.inputs[0].upstreamNodeID != nil && root.inputs[1].upstreamNodeID != nil,
+			 "both root inputs have upstream nodes");
+	NSSet *rootDeps = [NSSet setWithArray: root.dependencies];
+	MADQLExpectObjectsEqual(rootDeps, ([NSSet setWithObjects: root.inputs[0].upstreamNodeID,
+										root.inputs[1].upstreamNodeID, nil]),
+							"the root dependencies are its two inputs");
+
+	NSMutableSet *childNames = [NSMutableSet set];
+	NSMutableSet *childSources = [NSMutableSet set];
+	for (NSUInteger index = 0; index < 2; index++) {
+		MADQLBoundNode *child = bound.orderedNodes[index];
+		MAD_PASS(!child.isRoot, "a child is not root");
+		MAD_PASS(child.reachable, "a child is reachable");
+		MAD_PASS(child.kind == MADQLBoundNodeKindSourceLocal, "a child is source-local");
+		MAD_PASS(child.nodeID.length > 0, "a child has a stable node ID");
+		MAD_PASS(child.sourceName != nil, "a child names its source");
+		[childNames addObject: child.name];
+		[childSources addObject: child.sourceName];
+		MAD_PASS(child.dependencies.count == 0, "a source-local child has no upstream dependencies");
+		if ([child.name isEqualToString: @"x"]) {
+			MAD_PASS(child.outputs.count == 6, "the alpha child projects six columns");
+		} else {
+			MAD_PASS(child.outputs.count == 3, "the beta child projects three columns");
+		}
+	}
+	MADQLExpectObjectsEqual(childNames, ([NSSet setWithObjects: @"x", @"y", nil]), "child names are x and y");
+	MADQLExpectObjectsEqual(childSources, ([NSSet setWithObjects: @"alpha", @"beta", nil]),
+							"child sources are alpha and beta");
+
+	MADQLBoundNode *rootNode = bound.orderedNodes.lastObject;
+	NSMutableArray<NSString *> *outputKeys = [NSMutableArray array];
+	for (MADQLBoundOutput *output in rootNode.outputs) {
+		[outputKeys addObject: output.key];
+		MAD_PASS(output.identifier != nil, "a root output has an identity");
+	}
+	MADQLExpectObjectsEqual(outputKeys,
+							(@[ @"OrderCode", @"OrderDay", @"Item", @"Qty", @"LineTotal", @"Email", @"Body" ]),
+							"the root output keys keep projection order");
+	MAD_PASS(rootNode.outputs.count == 7, "the root has seven outputs");
+	for (MADQLBoundOutput *output in rootNode.outputs) {
+		MAD_PASS(output.expression != nil, "a root output has an expression");
+		MAD_PASS(output.key.length > 0, "a root output key is nonempty");
+	}
+	NSUInteger totalOutputs = 0;
+	NSMutableSet *identifiers = [NSMutableSet set];
+	for (MADQLBoundNode *node in bound.orderedNodes) {
+		NSArray<MADQueryColumn *> *columns = [bound.columnsByNodeID objectForKey: node.nodeID];
+		MAD_PASS(columns != nil, "every node has result columns");
+		NSMutableArray<NSString *> *columnKeys = [NSMutableArray array];
+		for (MADQueryColumn *column in columns) [columnKeys addObject: column.key];
+		NSMutableArray<NSString *> *nodeKeys = [NSMutableArray array];
+		for (MADQLBoundOutput *output in node.outputs) {
+			[nodeKeys addObject: output.key];
+			totalOutputs++;
+			MAD_PASS(output.identifier != nil, "every output has an identity");
+			[identifiers addObject: output.identifier];
+		}
+		MADQLExpectObjectsEqual(columnKeys, nodeKeys, "columns match output keys in order");
+	}
+	MAD_PASS(identifiers.count == totalOutputs, "output identities are unique across the statement");
+
+	MADQLStatement *statementAgain = MADQLParseExpectSuccess(MADQLExplicitProgram());
+	MADQLBoundStatement *boundAgain = [MADQLBinder bindStatement: statementAgain bindings: bindings catalog: nil];
+	MAD_PASS(boundAgain.succeeded, "the second bind succeeds");
+	NSMutableArray<NSString *> *ids = [NSMutableArray array];
+	NSMutableArray<NSString *> *idsAgain = [NSMutableArray array];
+	for (NSUInteger index = 0; index < bound.orderedNodes.count; index++) {
+		[ids addObject: bound.orderedNodes[index].nodeID];
+		[idsAgain addObject: boundAgain.orderedNodes[index].nodeID];
+	}
+	MADQLExpectObjectsEqual(ids, idsAgain, "node IDs are deterministic across binds");
+	MADQLBoundNode *rootAgain = boundAgain.orderedNodes.lastObject;
+	for (NSUInteger index = 0; index < rootNode.outputs.count; index++) {
+		MAD_PASS_EQUAL(rootNode.outputs[index].identifier, rootAgain.outputs[index].identifier,
+					   "output identities are deterministic across binds");
+		MAD_PASS_EQUAL(rootNode.outputs[index].key, rootAgain.outputs[index].key,
+					   "output keys are deterministic across binds");
+	}
+
+	MADQLBoundStatement *first = MADQLBindExpectSuccess(
+		@"SELECT o.OrderCode AS code, o.AccountId AS acct FROM alpha.Orders AS o ORDER BY acct ASC;",
+		bindings, nil);
+	MADQLBoundStatement *second = MADQLBindExpectSuccess(
+		@"SELECT ord.OrderCode AS code, ord.AccountId AS acct FROM alpha.Orders AS ord ORDER BY acct ASC;",
+		bindings, nil);
+	MAD_PASS_EQUAL(first.rootNodeID, second.rootNodeID, "an alias rename keeps the root node ID");
+	MADQLBoundNode *firstRoot = [first.nodesByID objectForKey: first.rootNodeID];
+	MADQLBoundNode *secondRoot = [second.nodesByID objectForKey: second.rootNodeID];
+	MAD_PASS(firstRoot.outputs.count == secondRoot.outputs.count, "an alias rename keeps output count");
+	NSMutableArray<NSString *> *firstKeys = [NSMutableArray array];
+	NSMutableArray<NSString *> *secondKeys = [NSMutableArray array];
+	for (NSUInteger index = 0; index < firstRoot.outputs.count; index++) {
+		MADQLBoundOutput *left = firstRoot.outputs[index];
+		MADQLBoundOutput *right = secondRoot.outputs[index];
+		MAD_PASS_EQUAL(left.identifier, right.identifier, "an alias rename keeps output identifiers");
+		MAD_PASS_EQUAL(left.key, right.key, "an alias rename keeps public keys");
+		[firstKeys addObject: left.key];
+		[secondKeys addObject: right.key];
+	}
+	MADQLExpectObjectsEqual(firstKeys, (@[ @"code", @"acct" ]), "the first output keys are code and acct");
+	MADQLExpectObjectsEqual(secondKeys, (@[ @"code", @"acct" ]), "the renamed output keys are code and acct");
+}
+
+static void testBinderScopeAndConditions(void) {
+	NSDictionary<NSString *, MADQLSourceDescriptor *> *bindings = MADQLDummyBindings();
+	MADQLBoundStatement *siblings = MADQLBindExpectSuccess(
+		@"SELECT s.OrderCode, s.AccountId, w.Email "
+		@"FROM (SELECT r.OrderCode, r.AccountId FROM alpha.Orders AS r) AS s "
+		@"LEFT OUTER JOIN (SELECT r.AccountId, r.Email FROM beta.Accounts AS r) AS w "
+		@"    ON s.AccountId = w.AccountId ORDER BY s.OrderCode ASC;",
+		bindings, nil);
+	MAD_PASS(siblings.orderedNodes.count == 3, "sibling alias reuse binds three nodes");
+	MAD_PASS(siblings.orderedNodes.lastObject.isRoot, "the sibling query root is last");
+	NSMutableSet *childNames = [NSMutableSet set];
+	for (NSUInteger index = 0; index < 2; index++) [childNames addObject: siblings.orderedNodes[index].name];
+	MADQLExpectObjectsEqual(childNames, ([NSSet setWithObjects: @"s", @"w", nil]),
+							"the sibling children are s and w");
+
+	MADQLBoundStatement *duplicateAlias = MADQLBindExpectFailure(
+		@"SELECT a.OrderCode FROM alpha.Orders AS a INNER JOIN alpha.Lines AS a ON a.OrderId = a.OrderId;",
+		bindings, nil);
+	MADQLExpectDiagnostic(duplicateAlias.diagnostics, @[ @"E_DUPLICATE" ], nil, "duplicate alias");
+
+	MADQLBoundStatement *unknownAlias = MADQLBindExpectFailure(
+		@"SELECT q.OrderCode FROM alpha.Orders AS a;", bindings, nil);
+	MADQLExpectDiagnostic(unknownAlias.diagnostics, @[ @"E_FIELD", @"E_REFERENCE" ], nil, "unknown alias");
+
+	MADQLBoundStatement *ambiguous = MADQLBindExpectFailure(
+		@"SELECT OrderId FROM alpha.Orders AS o INNER JOIN alpha.Lines AS l ON o.OrderId = l.OrderId;",
+		bindings, nil);
+	MADQLExpectDiagnostic(ambiguous.diagnostics, @[ @"E_FIELD" ], @"ambiguous_field", "ambiguous bare field");
+
+	MADQLBoundStatement *hidden = MADQLBindExpectFailure(
+		@"SELECT s.OrderCode, w.Email "
+		@"FROM (SELECT o.OrderCode FROM alpha.Orders AS o) AS s "
+		@"LEFT OUTER JOIN (SELECT a.Email FROM beta.Accounts AS a) AS w "
+		@"    ON s.AccountId = w.AccountId;",
+		bindings, nil);
+	MADQLExpectDiagnostic(hidden.diagnostics, @[ @"E_FIELD" ], @"not_projected", "hidden join key");
+
+	MADQLBoundStatement *unknownChildOutput = MADQLBindExpectFailure(
+		@"SELECT s.Missing FROM (SELECT o.OrderCode, o.AccountId FROM alpha.Orders AS o) AS s;",
+		bindings, nil);
+	MADQLExpectDiagnostic(unknownChildOutput.diagnostics, @[ @"E_FIELD" ], @"not_projected",
+						  "unknown child output");
+
+	MADQLBoundStatement *outerReference = MADQLBindExpectFailure(
+		@"SELECT s.OrderCode FROM (SELECT a.OrderCode FROM alpha.Orders AS a WHERE s.AccountId = 1) AS s;",
+		bindings, nil);
+	MADQLExpectDiagnostic(outerReference.diagnostics, @[ @"E_FIELD", @"E_REFERENCE" ], nil,
+						  "illegal outer reference");
+
+	MADQLBoundStatement *duplicateOutput = MADQLBindExpectFailure(
+		@"SELECT o.OrderCode AS Code, o.OrderDay AS code FROM alpha.Orders AS o;",
+		bindings, nil);
+	MADQLExpectDiagnostic(duplicateOutput.diagnostics, @[ @"E_DUPLICATE" ], nil,
+						  "case-insensitive duplicate output");
+}
+
+static void testBinderWithAndParameterErrors(void) {
+	NSDictionary<NSString *, MADQLSourceDescriptor *> *bindings = MADQLDummyBindings();
+	MADQLBoundStatement *forward = MADQLBindExpectFailure(
+		@"WITH A AS (SELECT b.OrderCode FROM B AS b), B AS (SELECT o.OrderCode FROM alpha.Orders AS o) "
+		@"SELECT a.OrderCode FROM A AS a ORDER BY a.OrderCode ASC;",
+		bindings, nil);
+	MADQLExpectDiagnostic(forward.diagnostics, @[ @"E_REFERENCE", @"E_CYCLE", @"E_BINDING", @"E_FIELD" ],
+						  nil, "WITH forward reference");
+
+	MADQLBoundStatement *selfReference = MADQLBindExpectFailure(
+		@"WITH A AS (SELECT a.OrderCode FROM A AS a) SELECT a.OrderCode FROM A AS a;",
+		bindings, nil);
+	MADQLExpectDiagnostic(selfReference.diagnostics, @[ @"E_REFERENCE", @"E_CYCLE", @"E_BINDING", @"E_FIELD" ],
+						  nil, "WITH self reference");
+
+	MADQLBoundStatement *unused = MADQLBindExpectSuccess(
+		@"WITH Unused AS (SELECT u.AccountId FROM alpha.Orders AS u) "
+		@"SELECT o.OrderCode FROM alpha.Orders AS o ORDER BY o.OrderCode ASC;",
+		bindings, nil);
+	MAD_PASS(unused.warnings.count > 0, "an unused WITH definition warns");
+	BOOL sawUnused = NO;
+	for (NSString *warning in unused.warnings) {
+		if ([[warning lowercaseString] rangeOfString: @"unused"].location != NSNotFound) sawUnused = YES;
+	}
+	MAD_PASS(sawUnused, "the warning names the unused definition");
+	MAD_PASS(unused.orderedNodes.count == 1, "the unused definition is not executed");
+	MAD_PASS(unused.orderedNodes.lastObject.isRoot, "the reachable node is the root");
+	for (MADQLBoundNode *node in unused.orderedNodes) {
+		MAD_PASS(![node.name isEqualToString: @"Unused"], "the unused definition is absent from ordered nodes");
+	}
+
+	MADQLBoundStatement *used = MADQLBindExpectSuccess(
+		@"WITH Detail AS (SELECT o.OrderCode, o.AccountId FROM alpha.Orders AS o) "
+		@"SELECT d.OrderCode, d.AccountId FROM Detail AS d ORDER BY d.OrderCode ASC;",
+		bindings, nil);
+	MAD_PASS(used.orderedNodes.count == 2, "a used WITH adds the definition node");
+	MADQLBoundNode *detail = used.orderedNodes[0];
+	MADQLBoundNode *usedRoot = used.orderedNodes.lastObject;
+	MAD_PASS_EQUAL(detail.name, @"Detail", "the definition node keeps its name");
+	MAD_PASS(usedRoot.isRoot, "the used WITH root is last");
+	MAD_PASS([usedRoot.dependencies containsObject: detail.nodeID], "the root depends on the definition");
+	MAD_PASS_EQUAL(usedRoot.inputs[0].upstreamNodeID, detail.nodeID, "the input reads the definition node");
+	MAD_PASS_EQUAL(usedRoot.inputs[0].withName, @"Detail", "the input names the WITH definition");
+
+	MADQLBoundStatement *missing = MADQLBindExpectFailure(
+		@"SELECT a.OrderCode FROM gamma.Orders AS a;", bindings, nil);
+	MADQLExpectDiagnostic(missing.diagnostics, @[ @"E_BINDING" ], nil, "missing source binding");
+
+	NSArray<MADQLDiagnostic *> *duplicateParameter = MADQLDiagnosticsForProgram(
+		@"PARAMETER p TEXT; PARAMETER P TEXT NULL; "
+		@"SELECT o.OrderCode FROM alpha.Orders AS o WHERE o.OrderCode = :p;",
+		bindings, nil);
+	MADQLExpectDiagnostic(duplicateParameter, @[ @"E_DUPLICATE" ], nil, "duplicate parameter declaration");
+}
+
+static void testBinderCatalogValidation(void) {
+	NSDictionary<NSString *, MADQLSourceDescriptor *> *bindings = MADQLDummyBindings();
+	MADQLTestCatalog *catalog = MADQLFixtureCatalog();
+	MADQLBoundStatement *valid = MADQLBindExpectSuccess(MADQLExplicitProgram(), bindings, catalog);
+	MAD_PASS(valid.catalogChecked, "a catalog bind is catalog-checked");
+	MAD_PASS(!MADQLArrayContainsToken(valid.checksPending, @"physical-field"),
+			 "catalog validation leaves no pending physical checks");
+	NSArray<MADQueryColumn *> *columns = [valid.columnsByNodeID objectForKey: valid.rootNodeID];
+	MAD_PASS(columns.count == 7, "the catalog bind reports seven root columns");
+	NSMutableArray<NSString *> *keys = [NSMutableArray array];
+	for (MADQueryColumn *column in columns) [keys addObject: column.key];
+	MADQLExpectObjectsEqual(keys, (@[ @"OrderCode", @"OrderDay", @"Item", @"Qty", @"LineTotal", @"Email", @"Body" ]),
+							"catalog root column keys keep order");
+	for (MADQueryColumn *column in columns) {
+		MAD_PASS(column.kind != MADQueryValueKindUnknown, "catalog root column type is known: %s",
+				 [column.key UTF8String]);
+	}
+	MAD_PASS(columns[0].kind == MADQueryValueKindText, "OrderCode is Text");
+	MAD_PASS(columns[1].kind == MADQueryValueKindText, "OrderDay is Text");
+	MAD_PASS(columns[2].kind == MADQueryValueKindText, "Item is Text");
+	MAD_PASS(columns[3].kind == MADQueryValueKindInteger, "Qty is Integer");
+	MAD_PASS(columns[4].kind == MADQueryValueKindNumber, "LineTotal is Number");
+	MAD_PASS(columns[5].kind == MADQueryValueKindText, "Email is Text");
+	MAD_PASS(columns[6].kind == MADQueryValueKindText, "Body is Text");
+
+	MADQLBoundStatement *unknownField = MADQLBindExpectFailure(
+		@"SELECT o.Nope FROM alpha.Orders AS o;", bindings, catalog);
+	MADQLExpectDiagnostic(unknownField.diagnostics, @[ @"E_FIELD" ], nil, "unknown physical field");
+
+	MADQLBoundStatement *unknownTable = MADQLBindExpectFailure(
+		@"SELECT o.OrderCode FROM alpha.Missing AS o;", bindings, catalog);
+	MADQLExpectDiagnostic(unknownTable.diagnostics, @[ @"E_BINDING", @"E_FIELD" ], nil, "unknown physical table");
+
+	MADQLBoundStatement *typeMismatch = MADQLBindExpectFailure(
+		@"SELECT o.OrderCode FROM alpha.Orders AS o WHERE o.OrderCode = o.OrderId;",
+		bindings, catalog);
+	MADQLExpectDiagnostic(typeMismatch.diagnostics, @[ @"E_TYPE" ], nil, "type mismatch");
+
+	MADQLBoundStatement *ungrouped = MADQLBindExpectFailure(
+		@"SELECT o.OrderCode, o.OrderDay, SUM(l.LineTotal) AS Total "
+		@"FROM alpha.Orders AS o INNER JOIN alpha.Lines AS l ON o.OrderId = l.OrderId "
+		@"GROUP BY o.OrderCode;",
+		bindings, catalog);
+	MADQLExpectDiagnostic(ungrouped.diagnostics, @[ @"E_TYPE" ], @"ungrouped_field", "ungrouped field");
+
+	NSArray<MADQLDiagnostic *> *aggregateWithoutAlias = MADQLDiagnosticsForProgram(
+		@"SELECT o.OrderCode, SUM(l.LineTotal) "
+		@"FROM alpha.Orders AS o INNER JOIN alpha.Lines AS l ON o.OrderId = l.OrderId "
+		@"GROUP BY o.OrderCode;",
+		bindings, catalog);
+	MADQLExpectDiagnostic(aggregateWithoutAlias, @[ @"E_SYNTAX" ], nil, "aggregate without alias");
+
+	MADQLBoundStatement *starWithoutCatalog = MADQLBindExpectFailure(
+		@"SELECT * FROM alpha.Orders AS o;", bindings, nil);
+	MADQLExpectDiagnostic(starWithoutCatalog.diagnostics, @[ @"E_UNSUPPORTED" ], nil,
+						  "star without catalog");
+
+	MADQLBoundStatement *star = MADQLBindExpectSuccess(
+		@"SELECT * FROM alpha.Orders AS o;", bindings, catalog);
+	MAD_PASS(star.catalogChecked, "star expansion is catalog-checked");
+	MADQLBoundNode *starRoot = [star.nodesByID objectForKey: star.rootNodeID];
+	NSMutableArray<NSString *> *starKeys = [NSMutableArray array];
+	for (MADQLBoundOutput *output in starRoot.outputs) [starKeys addObject: output.key];
+	MADQLExpectObjectsEqual(starKeys, (@[ @"OrderId", @"OrderCode", @"OrderDay", @"AccountId" ]),
+							"star expands in catalog order");
+	for (MADQueryColumn *column in [star.columnsByNodeID objectForKey: star.rootNodeID]) {
+		MAD_PASS(column.kind != MADQueryValueKindUnknown, "star column type is known: %s", [column.key UTF8String]);
+	}
+
+	MADQLBoundStatement *qualifiedStar = MADQLBindExpectSuccess(
+		@"SELECT o.* FROM alpha.Orders AS o;", bindings, catalog);
+	MADQLBoundNode *qualifiedRoot = [qualifiedStar.nodesByID objectForKey: qualifiedStar.rootNodeID];
+	NSMutableArray<NSString *> *qualifiedKeys = [NSMutableArray array];
+	for (MADQLBoundOutput *output in qualifiedRoot.outputs) [qualifiedKeys addObject: output.key];
+	MADQLExpectObjectsEqual(qualifiedKeys, starKeys, "qualified star expands the same projection");
+}
+
+static void testPlanShapeWithoutConnecting(void) {
+	NSDictionary<NSString *, MADQLSourceDescriptor *> *bindings = MADQLDummyBindings();
+	MADQLBoundStatement *bound = MADQLBindExpectSuccess(MADQLExplicitProgram(), bindings, nil);
+	MAD_PASS(!bound.catalogChecked, "the structural bind is not catalog-checked");
+	NSError *error = nil;
+	MADQLPlan *directPlan = MADQLPlanForBoundStatement(bound, nil, &error);
+	MAD_PASS(directPlan != nil, "the direct plan is built: %s",
+			 [[error description] UTF8String] ?: "(no error)");
+	MAD_PASS(error == nil, "the direct plan succeeds without error");
+	MAD_PASS(MADQLArrayContainsToken(directPlan.checksPending, @"physical-field"),
+			 "the direct plan leaves physical-field pending");
+	MAD_PASS(MADQLWarningsMentionFanout(directPlan.warnings), "the direct plan warns about fanout");
+	MAD_PASS(directPlan.stages.count >= 3, "the direct plan has stages for every node");
+
+	MADQLTestProvider *provider = [[MADQLTestProvider alloc] init];
+	provider.urls = @{};
+	MADQLExecutor *executor = [[MADQLExecutor alloc] initWithBoundStatement: bound
+															 bindings: bindings
+															 provider: provider
+															  options: nil];
+	MAD_PASS(provider.connectionCalls == 0, "constructing the executor connects nothing");
+	error = nil;
+	MADQLPlan *plan = [executor planWithCatalog: nil error: &error];
+	MAD_PASS(plan != nil, "the executor nil-catalog plan is built: %s",
+			 [[error description] UTF8String] ?: "(no error)");
+	MAD_PASS(error == nil, "the nil-catalog plan succeeds without error");
+	MAD_PASS(provider.connectionCalls == 0, "planWithCatalog connects no source");
+	MAD_PASS(MADQLArrayContainsToken(plan.checksPending, @"physical-field"),
+			 "the nil-catalog plan leaves physical-field pending");
+	MAD_PASS_EQUAL(plan.rootNodeID, bound.rootNodeID, "the plan root node ID matches the binder");
+	MAD_PASS(MADQLWarningsMentionFanout(plan.warnings), "the plan warnings mention fanout or uniqueness");
+	MAD_PASS_EQUAL([plan.sourceDrivers objectForKey: @"alpha"], @"sqlite3", "the alpha driver is sqlite3");
+	MAD_PASS_EQUAL([plan.sourceDrivers objectForKey: @"beta"], @"sqlite3", "the beta driver is sqlite3");
+
+	NSUInteger sourceStages = 0;
+	NSUInteger rootStages = 0;
+	BOOL sawLocalRoot = NO;
+	BOOL sawAlpha = NO;
+	BOOL sawBeta = NO;
+	for (MADQLPlanStage *stage in plan.stages) {
+		if ([stage.nodeID isEqualToString: bound.rootNodeID]) {
+			rootStages++;
+			if (stage.kind == MADQLPlanStageKindLocalJoin ||
+				stage.kind == MADQLPlanStageKindLocalOrder ||
+				stage.kind == MADQLPlanStageKindLocalAggregate ||
+				stage.kind == MADQLPlanStageKindLocalEvaluate ||
+				stage.kind == MADQLPlanStageKindReturn) {
+				sawLocalRoot = YES;
+			}
+			continue;
+		}
+		MADQLBoundNode *node = stage.nodeID != nil ? [bound.nodesByID objectForKey: stage.nodeID] : nil;
+		if (node != nil && node.kind == MADQLBoundNodeKindSourceLocal) {
+			sourceStages++;
+			MAD_PASS(stage.kind == MADQLPlanStageKindSourceRead ||
+					 stage.kind == MADQLPlanStageKindSyntheticScan,
+					 "a child stage is a source read or synthetic scan");
+			MAD_PASS_EQUAL(stage.sourceName, node.sourceName, "the stage names the child source");
+			MAD_PASS_EQUAL(stage.driverToken, @"sqlite3", "the stage names the sqlite3 driver");
+			MAD_PASS(stage.outputKeys.count > 0, "the source stage lists output keys");
+			if ([node.sourceName isEqualToString: @"alpha"]) sawAlpha = YES;
+			if ([node.sourceName isEqualToString: @"beta"]) sawBeta = YES;
+		}
+	}
+	MAD_PASS(sourceStages >= 2, "the plan has a stage for both source-local children");
+	MAD_PASS(rootStages >= 1, "the plan has a local root stage");
+	MAD_PASS(sawLocalRoot, "the root stage is local");
+	MAD_PASS(sawAlpha && sawBeta, "the plan names both child sources");
+
+	MADQLTestProvider *catalogProvider = [[MADQLTestProvider alloc] init];
+	catalogProvider.urls = @{};
+	MADQLExecutor *catalogExecutor = [[MADQLExecutor alloc] initWithBoundStatement: bound
+																	bindings: bindings
+																	provider: catalogProvider
+																	 options: nil];
+	MADQLTestCatalog *catalog = MADQLFixtureCatalog();
+	error = nil;
+	MADQLPlan *catalogPlan = [catalogExecutor planWithCatalog: catalog error: &error];
+	MAD_PASS(catalogPlan != nil, "the catalog plan is built: %s",
+			 [[error description] UTF8String] ?: "(no error)");
+	MAD_PASS(catalogProvider.connectionCalls == 0, "the catalog plan connects no source");
+	MADQLBoundStatement *checkedCatalog = [catalogExecutor checkWithCatalog: catalog];
+	MAD_PASS(checkedCatalog.succeeded, "checkWithCatalog succeeds: %s",
+			 [[checkedCatalog.diagnostics description] UTF8String] ?: "(no diagnostics)");
+	MAD_PASS(checkedCatalog.catalogChecked, "checkWithCatalog reports catalogChecked");
+	MAD_PASS(catalogProvider.connectionCalls == 0, "checkWithCatalog connects no source");
+	MADQLBoundStatement *checkedStructural = [executor checkWithCatalog: nil];
+	MAD_PASS(checkedStructural.succeeded, "checkWithCatalog:nil succeeds");
+	MAD_PASS(provider.connectionCalls == 0, "checkWithCatalog:nil connects no source");
 }
 
 #pragma mark - Executor
 
-static void testTwoSourceLeftJoin(void) {
-	NSURL *billing = MADQLCreateSQLiteFile(@"billing.sqlite3", @[
-		@"CREATE TABLE Invoice (InvoiceId INTEGER, Total TEXT);",
-		@"INSERT INTO Invoice VALUES (1, '40.00'), (2, '60.00');",
-	]);
-	NSURL *ledger = MADQLCreateSQLiteFile(@"ledger.sqlite3", @[
-		@"CREATE TABLE Payment (InvoiceId INTEGER, Amount TEXT);",
-		@"INSERT INTO Payment VALUES (1, '10.00'), (1, '15.00'), (3, '0.00');",
-	]);
-	NSString *text =
-		@"MADQL 1;\n"
-		@"SOURCE billing;\nSOURCE ledger;\n"
-		@"QUERY invoices ON billing AS SELECT Invoice.InvoiceId AS invoice_id, Invoice.Total AS total FROM Invoice;\n"
-		@"QUERY payments ON ledger AS SELECT Payment.InvoiceId AS invoice_id, Payment.Amount AS amount FROM Payment;\n"
-		@"QUERY balance AS SELECT i.invoice_id, i.total, p.amount FROM invoices AS i "
-		@"LEFT JOIN payments AS p ON i.invoice_id = p.invoice_id ORDER BY i.invoice_id;\n"
-		@"ROOT balance;\n";
-	MADQLProgram *program = MADQLParseOrFail(text);
+static void testExecutorSingleSourceAndNullPlacement(void) {
+	NSDictionary<NSString *, NSURL *> *urls = MADQLFixtureSources();
 	MADQLTestProvider *provider = [[MADQLTestProvider alloc] init];
-	provider.urls = @{ @"billing": billing, @"ledger": ledger };
-	MADQLSourceDescriptor *billingSource = MADQLSQLiteSource(@"billing", billing);
-	MADQLSourceDescriptor *ledgerSource = MADQLSQLiteSource(@"ledger", ledger);
-	MADQLExecutor *executor = [[MADQLExecutor alloc] initWithProgram: program
-															  bindings: @{ @"billing": billingSource, @"ledger": ledgerSource }
-															  provider: provider
-															   options: nil];
+	provider.urls = urls;
 	NSError *error = nil;
-	MADQueryResult *result = [executor executeWithError: &error];
-	MAD_PASS(result != nil, "the executor returns a two-source result: %s",
+	MADQueryResult *result = MADQLExecuteProgramText(
+		@"SELECT o.OrderCode, o.AccountId FROM alpha.Orders AS o "
+		@"WHERE o.AccountId >= 200 ORDER BY o.AccountId DESC, o.OrderCode ASC;",
+		urls, provider, nil, &error);
+	MAD_PASS(result != nil, "the single-source query succeeds: %s",
 			 [[error description] UTF8String] ?: "(no error)");
-	MAD_PASS(result.columns.count == 3, "the result has three columns");
-	MAD_PASS(result.rowCount == 3, "the result has three rows");
-	MAD_PASS_EQUAL(result.columns[0].key, @"invoice_id", "the first column key is invoice_id");
-	MAD_PASS_EQUAL(result.columns[1].key, @"total", "the second column key is total");
-	MAD_PASS_EQUAL(result.columns[2].key, @"amount", "the third column key is amount");
+	MAD_PASS(error == nil, "the single-source query leaves no error");
+	MAD_PASS(provider.connectionCalls == 1, "one source connection is opened");
+	MAD_PASS([provider connectionCallsForSource: @"alpha"] == 1, "alpha is connected once");
+	MADQLExpectObjectsEqual(MADQLColumnKeys(result), (@[ @"OrderCode", @"AccountId" ]),
+							"the single-source columns are OrderCode and AccountId");
+	MAD_PASS(result.columns[0].kind == MADQueryValueKindText, "OrderCode is Text");
+	MAD_PASS(result.columns[1].kind == MADQueryValueKindInteger, "AccountId is Integer");
+	MAD_PASS(result.rowCount == 3, "the filtered query returns three rows");
+	MADQLExpectObjectsEqual(MADQLRowStringsInOrder(result), (@[ @"K-5|400", @"K-4|300", @"K-3|200" ]),
+							"the filtered rows are ordered by AccountId DESC");
 
-	NSArray *first = result.rows[0];
-	MAD_PASS_EQUAL(first[0], @1, "the first invoice id is 1");
-	MAD_PASS_EQUAL(first[1], @"40.00", "the first total keeps its exact decimal");
-	MAD_PASS_EQUAL(first[2], @"10.00", "the first payment is 10.00");
-	NSArray *third = result.rows[2];
-	MAD_PASS_EQUAL(third[0], @2, "the third row is invoice 2");
-	MAD_PASS_EQUAL(third[2], [NSNull null], "the unmatched payment is NULL");
+	MADQLTestProvider *renamedProvider = [[MADQLTestProvider alloc] init];
+	renamedProvider.urls = urls;
+	error = nil;
+	MADQueryResult *renamed = MADQLExecuteProgramText(
+		@"SELECT ord.OrderCode, ord.AccountId FROM alpha.Orders AS ord "
+		@"WHERE ord.AccountId >= 200 ORDER BY ord.AccountId DESC, ord.OrderCode ASC;",
+		urls, renamedProvider, nil, &error);
+	MAD_PASS(renamed != nil, "the renamed alias query succeeds: %s",
+			 [[error description] UTF8String] ?: "(no error)");
+	MADQLExpectObjectsEqual(MADQLColumnKeys(renamed), (@[ @"OrderCode", @"AccountId" ]),
+							"an alias rename keeps column keys");
+	MADQLExpectObjectsEqual(MADQLRowStringsInOrder(renamed), (@[ @"K-5|400", @"K-4|300", @"K-3|200" ]),
+							"an alias rename keeps the result rows");
+
+	MADQLTestProvider *emptyProvider = [[MADQLTestProvider alloc] init];
+	emptyProvider.urls = urls;
+	error = nil;
+	MADQueryResult *emptyResult = MADQLExecuteProgramText(
+		@"SELECT o.OrderCode FROM alpha.Orders AS o WHERE o.AccountId = 999;",
+		urls, emptyProvider, nil, &error);
+	MAD_PASS(emptyResult != nil, "a zero-row query succeeds: %s",
+			 [[error description] UTF8String] ?: "(no error)");
+	MAD_PASS(emptyResult.rowCount == 0, "a zero-row query has zero rows");
+	MAD_PASS(emptyResult.rows.count == 0, "a zero-row query materializes no rows");
+	MADQLExpectObjectsEqual(MADQLColumnKeys(emptyResult), (@[ @"OrderCode" ]),
+							"a zero-row query keeps its column");
+
+	MADQueryResult *first = MADQLExecuteProgramText(
+		@"SELECT n.AccountId, n.Body FROM beta.Notes AS n ORDER BY n.Body DESC NULLS FIRST;",
+		urls, provider, nil, &error);
+	MAD_PASS(first != nil, "NULLS FIRST query succeeds");
+	MADQLExpectObjectsEqual(MADQLColumnKeys(first), (@[ @"AccountId", @"Body" ]), "note columns are AccountId and Body");
+	MAD_PASS(first.rowCount == 4, "the NULLS FIRST query returns four rows");
+	MADQLExpectObjectsEqual(MADQLRowStringsInOrder(first),
+							(@[ @"300|NULL", @"100|note-c", @"100|note-b", @"100|note-a" ]),
+							"DESC NULLS FIRST puts NULL first");
+
+	error = nil;
+	MADQueryResult *last = MADQLExecuteProgramText(
+		@"SELECT n.AccountId, n.Body FROM beta.Notes AS n ORDER BY n.Body DESC NULLS LAST;",
+		urls, provider, nil, &error);
+	MAD_PASS(last != nil, "NULLS LAST query succeeds");
+	MAD_PASS(last.rowCount == 4, "the NULLS LAST query returns four rows");
+	MADQLExpectObjectsEqual(MADQLRowStringsInOrder(last),
+							(@[ @"100|note-c", @"100|note-b", @"100|note-a", @"300|NULL" ]),
+							"DESC NULLS LAST puts NULL last");
+
+	error = nil;
+	MADQueryResult *byDefault = MADQLExecuteProgramText(
+		@"SELECT n.AccountId, n.Body FROM beta.Notes AS n ORDER BY n.Body DESC;",
+		urls, provider, nil, &error);
+	MAD_PASS(byDefault != nil, "default placement query succeeds");
+	MADQLExpectObjectsEqual(MADQLRowStringsInOrder(byDefault),
+							(@[ @"100|note-c", @"100|note-b", @"100|note-a", @"300|NULL" ]),
+							"the default NULL placement is NULLS LAST");
 }
 
-static void testZeroRowsIsSuccess(void) {
-	NSURL *billing = MADQLCreateSQLiteFile(@"empty.sqlite3", @[
-		@"CREATE TABLE Invoice (InvoiceId INTEGER, Total TEXT);",
-	]);
-	MADQLProgram *program = MADQLParseOrFail(
-		@"MADQL 1; SOURCE s; QUERY q ON s AS SELECT Invoice.InvoiceId AS id FROM Invoice WHERE Invoice.InvoiceId = 99; ROOT q;");
-	MADQLSourceDescriptor *source = MADQLSQLiteSource(@"s", billing);
+static void testExecutorNestedFixture(void) {
+	NSDictionary<NSString *, NSURL *> *urls = MADQLFixtureSources();
 	MADQLTestProvider *provider = [[MADQLTestProvider alloc] init];
-	provider.urls = @{ @"s": billing };
-	MADQLExecutor *executor = [[MADQLExecutor alloc] initWithProgram: program
-															  bindings: @{ @"s": source }
-															  provider: provider
-															   options: nil];
+	provider.urls = urls;
+	provider.maximumConnectionCalls = 2;
+	NSError *error = nil;
+	MADQueryResult *result = MADQLExecuteProgramText(MADQLExplicitProgram(), urls, provider, nil, &error);
+	MAD_PASS(result != nil, "the nested fixture succeeds: %s",
+			 [[error description] UTF8String] ?: "(no error)");
+	MAD_PASS(error == nil, "the nested fixture leaves no error");
+	MAD_PASS(provider.connectionCalls == 2, "the nested fixture opens exactly two source connections");
+	MAD_PASS(result.rowCount == 15, "the nested fixture returns 15 rows");
+	MAD_PASS(result.rows.count == 15, "the nested fixture returns 15 materialized rows");
+	MADQLExpectObjectsEqual(MADQLColumnKeys(result),
+							(@[ @"OrderCode", @"OrderDay", @"Item", @"Qty", @"LineTotal", @"Email", @"Body" ]),
+							"the nested fixture keeps the seven projected columns in order");
+	MAD_PASS(!MADQLResultHasColumnKey(result, @"AccountId"), "the hidden AccountId is not an output key");
+	MAD_PASS(result.columns[3].kind == MADQueryValueKindInteger, "Qty is Integer");
+	MAD_PASS(result.columns[4].kind == MADQueryValueKindNumber, "LineTotal is Number");
+	MAD_PASS(result.columns[4].scale == 2, "LineTotal carries declared scale 2");
+	MAD_PASS(result.columns[5].kind == MADQueryValueKindText, "Email is Text");
+	MAD_PASS(result.columns[6].kind == MADQueryValueKindText, "Body is Text");
+
+	NSMutableArray<NSString *> *orderCodes = [NSMutableArray array];
+	for (NSArray *row in result.rows) {
+		MAD_PASS([row[0] isKindOfClass: [NSString class]], "OrderCode is text");
+		[orderCodes addObject: row[0]];
+	}
+	NSArray<NSString *> *expectedOrder = @[
+		@"K-1", @"K-1", @"K-1", @"K-1", @"K-1", @"K-1", @"K-1", @"K-1", @"K-1",
+		@"K-2", @"K-2", @"K-2", @"K-3", @"K-4", @"K-5",
+	];
+	MADQLExpectObjectsEqual(orderCodes, expectedOrder, "rows are ordered by OrderCode ascending");
+	MADQLExpectObjectsEqual(MADQLSortedRowStrings(result), MADQLExpectedNestedRowsSorted(),
+							"the nested fixture matches the expected typed rows");
+
+	NSDecimalNumber *k1Total = [NSDecimalNumber zero];
+	NSUInteger k1Count = 0;
+	NSArray *k3 = nil;
+	NSArray *k4 = nil;
+	NSArray *k5 = nil;
+	NSArray<NSString *> *k1Values = @[ @"50.00", @"120.00", @"30.00" ];
+	for (NSArray *row in result.rows) {
+		NSString *code = row[0];
+		if ([code isEqualToString: @"K-1"]) {
+			k1Count++;
+			id cell = row[4];
+			MAD_PASS([cell isKindOfClass: [NSString class]], "K-1 LineTotal is a decimal string");
+			MAD_PASS([k1Values containsObject: cell], "K-1 LineTotal is one of the expected strings: %s",
+					 [[cell description] UTF8String] ?: "(nil)");
+			k1Total = [k1Total decimalNumberByAdding: [NSDecimalNumber decimalNumberWithString: cell]];
+		} else if ([code isEqualToString: @"K-3"]) {
+			k3 = row;
+		} else if ([code isEqualToString: @"K-4"]) {
+			k4 = row;
+		} else if ([code isEqualToString: @"K-5"]) {
+			k5 = row;
+		}
+	}
+	MAD_PASS(k1Count == 9, "K-1 fans out to nine rows");
+	MAD_PASS([k1Total isEqualToNumber: [NSDecimalNumber decimalNumberWithString: @"600.00"]],
+			 "the K-1 LineTotal sum is exactly 600.00");
+	MAD_PASS_EQUAL(MADQueryStringAtScale(k1Total.stringValue, 2), @"600.00",
+				   "the K-1 LineTotal sum formats at scale 2");
+	MAD_PASS(k3 != nil && k4 != nil && k5 != nil, "K-3, K-4 and K-5 rows are present");
+	MAD_PASS([k3[3] isKindOfClass: [NSNumber class]], "Qty is an integer number");
+	MAD_PASS([k3[3] integerValue] == 1, "K-3 Tape quantity is 1");
+	MAD_PASS_EQUAL(k3[2], @"Tape", "K-3 item is Tape");
+	MAD_PASS_EQUAL(k3[3], @1, "K-3 Qty is 1");
+	MAD_PASS_EQUAL(k3[4], @"15.00", "K-3 LineTotal is 15.00");
+	MAD_PASS_EQUAL(k3[5], @"south@example.invalid", "K-3 email is south");
+	MAD_PASS_EQUAL(k3[6], [NSNull null], "K-3 Body is NULL");
+	MAD_PASS_EQUAL(k4[2], @"Clip", "K-4 item is Clip");
+	MAD_PASS_EQUAL(k4[4], @"5.00", "K-4 LineTotal is 5.00");
+	MAD_PASS_EQUAL(k4[5], @"west@example.invalid", "K-4 email is west");
+	MAD_PASS_EQUAL(k4[6], [NSNull null], "K-4 Body is NULL");
+	MAD_PASS_EQUAL(k5[2], @"Pin", "K-5 item is Pin");
+	MAD_PASS_EQUAL(k5[4], @"7.00", "K-5 LineTotal is 7.00");
+	MAD_PASS_EQUAL(k5[5], [NSNull null], "K-5 Email is NULL");
+	MAD_PASS_EQUAL(k5[6], [NSNull null], "K-5 Body is NULL");
+
+	MADQLTestProvider *abbreviatedProvider = [[MADQLTestProvider alloc] init];
+	abbreviatedProvider.urls = urls;
+	abbreviatedProvider.maximumConnectionCalls = 2;
+	error = nil;
+	MADQueryResult *abbreviated = MADQLExecuteProgramText(MADQLAbbreviatedProgram(), urls,
+														  abbreviatedProvider, nil, &error);
+	MAD_PASS(abbreviated != nil, "the abbreviated form succeeds: %s",
+			 [[error description] UTF8String] ?: "(no error)");
+	MAD_PASS(abbreviatedProvider.connectionCalls == 2, "the abbreviated form opens two connections");
+	MAD_PASS(abbreviated.rowCount == 15, "the abbreviated form returns 15 rows");
+	MAD_PASS(abbreviated.columns.count == result.columns.count, "the abbreviated form has the same columns");
+	for (NSUInteger index = 0; index < result.columns.count; index++) {
+		MADQueryColumn *expected = result.columns[index];
+		MADQueryColumn *actual = abbreviated.columns[index];
+		MAD_PASS_EQUAL(actual.key, expected.key, "the abbreviated column key matches");
+		MAD_PASS(actual.kind == expected.kind, "the abbreviated column kind matches");
+		MAD_PASS(actual.scale == expected.scale, "the abbreviated column scale matches");
+	}
+	MADQLExpectObjectsEqual(MADQLSortedRowStrings(abbreviated), MADQLSortedRowStrings(result),
+							"the abbreviated form returns the same rows as the explicit form");
+	MADQLExpectObjectsEqual(MADQLSortedRowStrings(abbreviated), MADQLExpectedNestedRowsSorted(),
+							"the abbreviated form matches the expected fixture rows");
+	MAD_PASS(!MADQLResultHasColumnKey(abbreviated, @"AccountId"), "the abbreviated form hides AccountId");
+}
+
+static void testExecutorChildQueriesAndEmptyChild(void) {
+	NSDictionary<NSString *, NSURL *> *urls = MADQLFixtureSources();
+	MADQLTestProvider *provider = [[MADQLTestProvider alloc] init];
+	provider.urls = urls;
+	NSError *error = nil;
+	MADQueryResult *alphaChild = MADQLExecuteProgramText(
+		@"SELECT o.OrderCode, o.OrderDay, o.AccountId, l.Item, l.Qty, l.LineTotal "
+		@"FROM alpha.Orders AS o INNER JOIN alpha.Lines AS l ON o.OrderId = l.OrderId "
+		@"ORDER BY o.OrderCode ASC, l.Item ASC;",
+		urls, provider, nil, &error);
+	MAD_PASS(alphaChild != nil, "the alpha child query succeeds: %s",
+			 [[error description] UTF8String] ?: "(no error)");
+	MAD_PASS(alphaChild.rowCount == 7, "the alpha child returns seven rows");
+	MADQLExpectObjectsEqual(MADQLColumnKeys(alphaChild),
+							(@[ @"OrderCode", @"OrderDay", @"AccountId", @"Item", @"Qty", @"LineTotal" ]),
+							"the alpha child columns are ordered");
+	MAD_PASS(alphaChild.columns[5].kind == MADQueryValueKindNumber, "alpha child LineTotal is Number");
+	MAD_PASS(alphaChild.columns[5].scale == 2, "alpha child LineTotal has scale 2");
+	MADQLExpectObjectsEqual(MADQLRowStringsInOrder(alphaChild), (@[
+		@"K-1|2026-02-01|100|Bolt|1|50.00",
+		@"K-1|2026-02-01|100|Nut|2|120.00",
+		@"K-1|2026-02-01|100|Washer|1|30.00",
+		@"K-2|2026-02-02|100|Gasket|1|25.00",
+		@"K-3|2026-02-03|200|Tape|1|15.00",
+		@"K-4|2026-02-04|300|Clip|1|5.00",
+		@"K-5|2026-02-05|400|Pin|1|7.00",
+	]), "the alpha child returns the expected ordered rows");
+	NSDecimalNumber *k1Total = [NSDecimalNumber zero];
+	for (NSArray *row in alphaChild.rows) {
+		if ([row[0] isEqualToString: @"K-1"]) {
+			k1Total = [k1Total decimalNumberByAdding: [NSDecimalNumber decimalNumberWithString: row[5]]];
+		}
+	}
+	MAD_PASS_EQUAL(MADQueryStringAtScale(k1Total.stringValue, 2), @"200.00",
+				   "the alpha child K-1 LineTotal sum is 200.00");
+
+	error = nil;
+	MADQueryResult *betaChild = MADQLExecuteProgramText(
+		@"SELECT a.AccountId, a.Email, n.Body FROM beta.Accounts AS a "
+		@"LEFT OUTER JOIN beta.Notes AS n ON a.AccountId = n.AccountId "
+		@"ORDER BY a.AccountId ASC, n.Body ASC;",
+		urls, provider, nil, &error);
+	MAD_PASS(betaChild != nil, "the beta child query succeeds: %s",
+			 [[error description] UTF8String] ?: "(no error)");
+	MAD_PASS(betaChild.rowCount == 6, "the beta child returns six rows");
+	MADQLExpectObjectsEqual(MADQLColumnKeys(betaChild), (@[ @"AccountId", @"Email", @"Body" ]),
+							"the beta child columns are AccountId, Email, Body");
+	MADQLExpectObjectsEqual(MADQLRowStringsInOrder(betaChild), (@[
+		@"100|north@example.invalid|note-a",
+		@"100|north@example.invalid|note-b",
+		@"100|north@example.invalid|note-c",
+		@"200|south@example.invalid|NULL",
+		@"300|west@example.invalid|NULL",
+		@"500|orphan@example.invalid|NULL",
+	]), "the beta child returns the expected ordered rows with NULL bodies");
+
+	error = nil;
+	MADQueryResult *emptyChild = MADQLExecuteProgramText(
+		@"SELECT a.AccountId, a.Email, n.Body FROM beta.Accounts AS a "
+		@"LEFT OUTER JOIN beta.EmptyNotes AS n ON a.AccountId = n.AccountId "
+		@"ORDER BY a.AccountId ASC;",
+		urls, provider, nil, &error);
+	MAD_PASS(emptyChild != nil, "the empty-child query succeeds: %s",
+			 [[error description] UTF8String] ?: "(no error)");
+	MAD_PASS(emptyChild.rowCount == 4, "the empty-child query returns all four accounts");
+	MADQLExpectObjectsEqual(MADQLRowStringsInOrder(emptyChild), (@[
+		@"100|north@example.invalid|NULL",
+		@"200|south@example.invalid|NULL",
+		@"300|west@example.invalid|NULL",
+		@"500|orphan@example.invalid|NULL",
+	]), "the empty child produces NULL bodies for every account");
+	for (NSArray *row in emptyChild.rows) {
+		MAD_PASS_EQUAL(row[2], [NSNull null], "every empty-child Body is NULL");
+	}
+}
+
+static void testExecutorThirdNestingLevel(void) {
+	NSDictionary<NSString *, NSURL *> *urls = MADQLFixtureSources();
+	MADQLTestProvider *provider = [[MADQLTestProvider alloc] init];
+	provider.urls = urls;
+	provider.maximumConnectionCalls = 2;
+	NSString *wrapped =
+		@"SELECT z.OrderCode, z.Item, z.LineTotal, z.Email FROM ("
+		@"  SELECT x.OrderCode, x.OrderDay, x.Item, x.Qty, x.LineTotal, y.Email, y.Body "
+		@"  FROM ("
+		@"    SELECT o.OrderCode, o.OrderDay, o.AccountId, l.Item, l.Qty, l.LineTotal "
+		@"    FROM alpha.Orders AS o INNER JOIN alpha.Lines AS l ON o.OrderId = l.OrderId"
+		@"  ) AS x "
+		@"  LEFT OUTER JOIN ("
+		@"    SELECT a.AccountId, a.Email, n.Body "
+		@"    FROM beta.Accounts AS a LEFT OUTER JOIN beta.Notes AS n ON a.AccountId = n.AccountId"
+		@"  ) AS y ON x.AccountId = y.AccountId"
+		@") AS z WHERE z.OrderCode = 'K-3' ORDER BY z.Item ASC;";
+	NSError *error = nil;
+	MADQueryResult *result = MADQLExecuteProgramText(wrapped, urls, provider, nil, &error);
+	MAD_PASS(result != nil, "the third nesting level succeeds: %s",
+			 [[error description] UTF8String] ?: "(no error)");
+	MAD_PASS(error == nil, "the third nesting level leaves no error");
+	MAD_PASS(provider.connectionCalls == 2, "the third level still opens only two source connections");
+	MAD_PASS(result.rowCount == 1, "the third level returns one row");
+	MADQLExpectObjectsEqual(MADQLColumnKeys(result), (@[ @"OrderCode", @"Item", @"LineTotal", @"Email" ]),
+							"the third level projects four columns");
+	MADQLExpectObjectsEqual(MADQLRowStringsInOrder(result),
+							(@[ @"K-3|Tape|15.00|south@example.invalid" ]),
+							"the third level returns the K-3 row");
+}
+
+static void testExecutorBoundaryTraceAndPositiveControl(void) {
+	NSDictionary<NSString *, NSURL *> *urls = MADQLFixtureSources();
+	MADQLTestProvider *provider = [[MADQLTestProvider alloc] init];
+	provider.urls = urls;
+	provider.maximumConnectionCalls = 2;
+	MADQLStatement *statement = MADQLParseExpectSuccess(MADQLExplicitProgram());
+	NSDictionary<NSString *, MADQLSourceDescriptor *> *bindings = MADQLBindingsForSources(urls);
+	MADQLBoundStatement *bound = [MADQLBinder bindStatement: statement bindings: bindings catalog: nil];
+	MAD_PASS(bound.succeeded, "the fixture binds for execution: %s",
+			 [[bound.diagnostics description] UTF8String] ?: "(no diagnostics)");
+	MADQLExecutor *executor = [[MADQLExecutor alloc] initWithBoundStatement: bound
+															 bindings: bindings
+															 provider: provider
+															  options: nil];
 	NSError *error = nil;
 	MADQueryResult *result = [executor executeWithError: &error];
-	MAD_PASS(result != nil, "zero rows is success: %s", [[error description] UTF8String] ?: "(no error)");
-	MAD_PASS(result.rowCount == 0, "the result has no rows");
-	MAD_PASS(result.columns.count == 1, "the result keeps its column");
-	MAD_PASS_EQUAL(result.columns[0].key, @"id", "the column key is id");
-}
+	MAD_PASS(result != nil, "the bounded execution succeeds: %s",
+			 [[error description] UTF8String] ?: "(no error)");
+	MAD_PASS(error == nil, "the bounded execution leaves no error");
+	MAD_PASS(provider.connectionCalls == 2, "the nested query opens exactly two connections");
+	MAD_PASS([provider connectionCallsForSource: @"alpha"] == 1, "alpha is connected once");
+	MAD_PASS([provider connectionCallsForSource: @"beta"] == 1, "beta is connected once");
+	NSArray<MADQLExecutionRecord *> *trace = executor.executionTrace;
+	MAD_PASS(trace.count == 3, "the trace has one record per node");
+	MAD_PASS(executor.boundStatement != nil, "the executor retains the bound statement");
+	BOOL sawAlpha = NO;
+	BOOL sawBeta = NO;
+	NSUInteger sourceRecords = 0;
+	for (MADQLExecutionRecord *record in trace) {
+		MAD_PASS(record.executed, "the trace record is marked executed");
+		MAD_PASS(record.nodeID != nil, "the trace record has a node ID");
+		if ([record.nodeID isEqualToString: bound.rootNodeID]) continue;
+		sourceRecords++;
+		MAD_PASS(record.nodeKind != MADQLBoundNodeKindLocal, "a non-root record is not local");
+		MAD_PASS(record.sourceReads == 1, "a source node issues one source read");
+		MAD_PASS(record.rowsMaterialized > 0, "a source node materializes rows");
+		MAD_PASS(record.outputKeys.count > 0, "a source node lists output keys");
+		if ([record.sourceName isEqualToString: @"alpha"]) {
+			sawAlpha = YES;
+			MAD_PASS(record.rowsMaterialized == 7, "the alpha child materializes seven rows");
+		} else if ([record.sourceName isEqualToString: @"beta"]) {
+			sawBeta = YES;
+			MAD_PASS(record.rowsMaterialized == 6, "the beta child materializes six rows");
+		} else {
+			MAD_PASS(NO, "unexpected source record: %s", [record.sourceName UTF8String] ?: "(nil)");
+		}
+	}
+	MAD_PASS(sourceRecords == 2, "the trace contains two source nodes");
+	MAD_PASS(sawAlpha && sawBeta, "the trace contains both alpha and beta source nodes");
+	MADQLExecutionRecord *rootRecord = trace.lastObject;
+	MAD_PASS_EQUAL(rootRecord.nodeID, bound.rootNodeID, "the local root is last in the trace");
+	MAD_PASS(rootRecord.nodeKind == MADQLBoundNodeKindLocal, "the root record is local");
+	MAD_PASS(rootRecord.sourceReads == 0, "the local root issues zero source reads");
+	MAD_PASS(rootRecord.rowsMaterialized == 15, "the local root materializes 15 rows");
+	MAD_PASS(rootRecord.outputKeys.count > 0, "the local root lists output keys");
+	MAD_PASS(rootRecord.sourceName == nil || rootRecord.sourceName.length == 0,
+			 "the local root names no source");
+	MAD_PASS(provider.connectionCalls == 2, "the parent never opens another source connection");
 
-static void testExactDecimalAggregation(void) {
-	NSURL *billing = MADQLCreateSQLiteFile(@"agg.sqlite3", @[
-		@"CREATE TABLE Invoice (Customer TEXT, Total TEXT);",
-		@"INSERT INTO Invoice VALUES ('a', '40.00'), ('a', '60.00'), ('b', '1.25');",
-	]);
-	MADQLProgram *program = MADQLParseOrFail(
-		@"MADQL 1; SOURCE s; QUERY q ON s AS SELECT Invoice.Customer AS customer, SUM(Invoice.Total) AS total, COUNT(*) AS n "
-		@"FROM Invoice GROUP BY Invoice.Customer ORDER BY Invoice.Customer; ROOT q;");
-	MADQLSourceDescriptor *source = MADQLSQLiteSource(@"s", billing);
-	MADQLTestProvider *provider = [[MADQLTestProvider alloc] init];
-	provider.urls = @{ @"s": billing };
-	MADQLExecutor *executor = [[MADQLExecutor alloc] initWithProgram: program
-															  bindings: @{ @"s": source }
-															  provider: provider
+	MADQLTestProvider *missingProvider = [[MADQLTestProvider alloc] init];
+	missingProvider.urls = @{ @"alpha": [urls objectForKey: @"alpha"] };
+	MADQLExecutor *failing = [[MADQLExecutor alloc] initWithBoundStatement: bound
+															  bindings: bindings
+															  provider: missingProvider
 															   options: nil];
+	NSError *failure = nil;
+	MADQueryResult *failedResult = [failing executeWithError: &failure];
+	MAD_PASS(failedResult == nil, "a missing source fails execution");
+	MAD_PASS(failure != nil, "a missing source reports an error");
+	MAD_PASS_EQUAL(failure.domain, MADQLErrorDomain, "the failure uses MADQLErrorDomain");
+	NSString *diagnosticCode = [failure.userInfo objectForKey: MADQLDiagnosticCodeErrorKey];
+	BOOL allowed = [diagnosticCode isEqualToString: @"E_SOURCE"] || [diagnosticCode isEqualToString: @"E_BINDING"];
+	MAD_PASS(allowed, "a missing source reports E_SOURCE or E_BINDING: %s",
+			 [[failure description] UTF8String] ?: "(nil)");
+	MAD_PASS(failure.code == MADQLErrorSource || failure.code == MADQLErrorBinding,
+			 "the missing-source error code matches E_SOURCE or E_BINDING");
+}
+
+static void testExecutorLimits(void) {
+	NSDictionary<NSString *, NSURL *> *urls = MADQLFixtureSources();
 	NSError *error = nil;
-	MADQueryResult *result = [executor executeWithError: &error];
-	MAD_PASS(result != nil, "the aggregate query runs: %s", [[error description] UTF8String] ?: "(no error)");
-	MAD_PASS(result.rowCount == 2, "the result has two groups");
-	MAD_PASS_EQUAL(result.rows[0][0], @"a", "the first group key is a");
-	MAD_PASS_EQUAL(result.rows[0][1], @"100.00", "the decimal sum is exact");
-	MAD_PASS_EQUAL(result.rows[0][2], @2, "the first group counts two rows");
-	MAD_PASS_EQUAL(result.rows[1][1], @"1.25", "the second sum is exact");
+
+	MADQLExecutionOptions *rowOptions = [[MADQLExecutionOptions alloc] init];
+	rowOptions.maximumRows = 2;
+	MADQLTestProvider *rowProvider = [[MADQLTestProvider alloc] init];
+	rowProvider.urls = urls;
+	MADQueryResult *rowResult = MADQLExecuteProgramText(
+		@"SELECT o.OrderCode FROM alpha.Orders AS o ORDER BY o.OrderCode ASC;",
+		urls, rowProvider, rowOptions, &error);
+	MAD_PASS(rowResult == nil, "the row ceiling rejects a larger result");
+	MAD_PASS(error != nil, "the row ceiling reports an error");
+	MAD_PASS_EQUAL(error.domain, MADQLErrorDomain, "the row ceiling uses MADQLErrorDomain");
+	MAD_PASS(error.code == MADQLErrorLimit, "the row ceiling is MADQLErrorLimit");
+	MAD_PASS_EQUAL([error.userInfo objectForKey: MADQLDiagnosticCodeErrorKey], @"E_LIMIT",
+				   "the row ceiling diagnostic code is E_LIMIT");
+	MAD_PASS([[error.userInfo objectForKey: MADQLDiagnosticsErrorKey] count] > 0,
+			 "the row ceiling error carries diagnostics");
+
+	MADQLExecutionOptions *cancelOptions = [[MADQLExecutionOptions alloc] init];
+	[cancelOptions cancel];
+	MAD_PASS(cancelOptions.cancelled, "the options report cancellation");
+	MADQLTestProvider *cancelProvider = [[MADQLTestProvider alloc] init];
+	cancelProvider.urls = urls;
+	error = nil;
+	MADQueryResult *cancelled = MADQLExecuteProgramText(
+		@"SELECT o.OrderCode FROM alpha.Orders AS o ORDER BY o.OrderCode ASC;",
+		urls, cancelProvider, cancelOptions, &error);
+	MAD_PASS(cancelled == nil, "a cancelled execution returns no result");
+	MAD_PASS(error != nil, "a cancelled execution reports an error");
+	MAD_PASS_EQUAL(error.domain, MADQLErrorDomain, "cancellation uses MADQLErrorDomain");
+	MAD_PASS(error.code == MADQLErrorCancelled, "cancellation is MADQLErrorCancelled");
+	MAD_PASS_EQUAL([error.userInfo objectForKey: MADQLDiagnosticCodeErrorKey], @"E_CANCELLED",
+				   "the cancellation diagnostic code is E_CANCELLED");
+
+	MADQLExecutionOptions *tempOptions = [[MADQLExecutionOptions alloc] init];
+	tempOptions.maximumTemporaryBytes = 1;
+	MADQLTestProvider *tempProvider = [[MADQLTestProvider alloc] init];
+	tempProvider.urls = urls;
+	error = nil;
+	MADQueryResult *tempResult = MADQLExecuteProgramText(MADQLExplicitProgram(), urls, tempProvider, tempOptions, &error);
+	MAD_PASS(tempResult == nil, "a one-byte temporary budget fails execution");
+	MAD_PASS(error != nil, "the temporary budget reports an error");
+	MAD_PASS_EQUAL(error.domain, MADQLErrorDomain, "the temporary budget uses MADQLErrorDomain");
+	MAD_PASS(error.code == MADQLErrorLimit, "the temporary budget is MADQLErrorLimit");
+	MAD_PASS_EQUAL([error.userInfo objectForKey: MADQLDiagnosticCodeErrorKey], @"E_LIMIT",
+				   "the temporary budget diagnostic code is E_LIMIT");
 }
 
-
-static void testDecimalSumHandlesExponentsAndRealValues(void) {
-	NSURL *billing = MADQLCreateSQLiteFile(@"exponent-decimal.sqlite3", @[
-		@"CREATE TABLE Small (Amount REAL, Label TEXT);",
-		@"INSERT INTO Small VALUES (0.00001, '1e-7'), (0.00002, '2e-7');",
-	]);
-	MADQLProgram *program = MADQLParseOrFail(
-		@"MADQL 1; SOURCE s; QUERY q ON s AS SELECT SUM(Small.Amount) AS real_total, "
-		@"SUM(Small.Label) AS text_total FROM Small; ROOT q;");
-	MADQLSourceDescriptor *source = MADQLSQLiteSource(@"s", billing);
+static void testExecutorGroupByQuotedAndPaging(void) {
+	NSDictionary<NSString *, NSURL *> *urls = MADQLFixtureSources();
 	MADQLTestProvider *provider = [[MADQLTestProvider alloc] init];
-	provider.urls = @{ @"s": billing };
-	MADQLExecutor *executor = [[MADQLExecutor alloc] initWithProgram: program
-															  bindings: @{ @"s": source }
-															  provider: provider
-															   options: nil];
+	provider.urls = urls;
 	NSError *error = nil;
-	MADQueryResult *result = [executor executeWithError: &error];
-	MAD_PASS(result != nil, "the exponent sum runs: %s", [[error description] UTF8String] ?: "(no error)");
-	MAD_PASS_EQUAL(result.rows[0][0], @"0.00003", "REAL exponent sum keeps its scale");
-	MAD_PASS_EQUAL(result.rows[0][1], @"0.0000003", "text exponent sum keeps its scale");
-}
+	MADQueryResult *grouped = MADQLExecuteProgramText(
+		@"SELECT o.OrderCode, SUM(l.LineTotal) AS Total "
+		@"FROM alpha.Orders AS o INNER JOIN alpha.Lines AS l ON o.OrderId = l.OrderId "
+		@"GROUP BY o.OrderCode ORDER BY o.OrderCode ASC;",
+		urls, provider, nil, &error);
+	MAD_PASS(grouped != nil, "the grouped sum query succeeds: %s",
+			 [[error description] UTF8String] ?: "(no error)");
+	MAD_PASS(grouped.rowCount == 5, "the grouped sum returns five rows");
+	MADQLExpectObjectsEqual(MADQLColumnKeys(grouped), (@[ @"OrderCode", @"Total" ]),
+							"the grouped columns are OrderCode and Total");
+	MAD_PASS(grouped.columns[0].kind == MADQueryValueKindText, "the grouped OrderCode is Text");
+	MAD_PASS(grouped.columns[1].kind == MADQueryValueKindNumber, "the SUM output is Number");
+	MAD_PASS(grouped.columns[1].scale == 2, "the SUM output has scale 2");
+	MADQLExpectObjectsEqual(MADQLRowStringsInOrder(grouped), (@[
+		@"K-1|200.00",
+		@"K-2|25.00",
+		@"K-3|15.00",
+		@"K-4|5.00",
+		@"K-5|7.00",
+	]), "the grouped sums are exact decimal strings");
 
-static void testDecimalSumAcceptsRepresentableTrailingZeros(void) {
-	NSURL *billing = MADQLCreateSQLiteFile(@"trailing-zero.sqlite3", @[
-		@"CREATE TABLE Invoice (Total TEXT);",
-		@"INSERT INTO Invoice VALUES ('100000000000000000000000000000000000000');",
-	]);
-	MADQLProgram *program = MADQLParseOrFail(
-		@"MADQL 1; SOURCE s; QUERY q ON s AS SELECT SUM(Invoice.Total) AS total FROM Invoice; ROOT q;");
-	MADQLSourceDescriptor *source = MADQLSQLiteSource(@"s", billing);
-	MADQLTestProvider *provider = [[MADQLTestProvider alloc] init];
-	provider.urls = @{ @"s": billing };
-	MADQLExecutor *executor = [[MADQLExecutor alloc] initWithProgram: program
-															  bindings: @{ @"s": source }
-															  provider: provider
-															   options: nil];
-	NSError *error = nil;
-	MADQueryResult *result = [executor executeWithError: &error];
-	MAD_PASS(result != nil, "a representable trailing-zero value is accepted: %s", [[error description] UTF8String] ?: "(no error)");
-	MAD_PASS_EQUAL(result.rows[0][0], @"100000000000000000000000000000000000000", "the trailing-zero value is exact");
-}
+	MADQLTestProvider *qualifiedProvider = [[MADQLTestProvider alloc] init];
+	qualifiedProvider.urls = urls;
+	error = nil;
+	MADQueryResult *qualified = MADQLExecuteProgramText(
+		@"SELECT alpha.Orders.OrderCode FROM alpha.Orders ORDER BY alpha.Orders.OrderCode ASC;",
+		urls, qualifiedProvider, nil, &error);
+	MAD_PASS(qualified != nil, "the unaliased qualified query succeeds: %s",
+			 [[error description] UTF8String] ?: "(no error)");
+	MAD_PASS(qualified.columns.count == 1, "the qualified query returns one column");
+	MAD_PASS_EQUAL(qualified.columns[0].key, @"OrderCode", "the qualified column key is OrderCode");
+	MAD_PASS(qualified.columns[0].kind == MADQueryValueKindText, "the qualified column is Text");
+	MAD_PASS(qualified.rowCount == 5, "the qualified query returns five rows");
+	MADQLExpectObjectsEqual(MADQLRowStringsInOrder(qualified),
+							(@[ @"K-1", @"K-2", @"K-3", @"K-4", @"K-5" ]),
+							"the qualified query returns ordered order codes");
 
-static void testIntegerSumOverflowIsUnrepresentable(void) {
-	NSURL *billing = MADQLCreateSQLiteFile(@"integer-overflow.sqlite3", @[
-		@"CREATE TABLE Counter (Value INTEGER);",
-		@"INSERT INTO Counter VALUES (9223372036854775807), (9223372036854775807);",
-	]);
-	MADQLProgram *program = MADQLParseOrFail(
-		@"MADQL 1; SOURCE s; QUERY q ON s AS SELECT SUM(Counter.Value) AS total FROM Counter; ROOT q;");
-	MADQLSourceDescriptor *source = MADQLSQLiteSource(@"s", billing);
-	MADQLTestProvider *provider = [[MADQLTestProvider alloc] init];
-	provider.urls = @{ @"s": billing };
-	MADQLExecutor *executor = [[MADQLExecutor alloc] initWithProgram: program
-															  bindings: @{ @"s": source }
-															  provider: provider
-															   options: nil];
-	NSError *error = nil;
-	MAD_PASS([executor executeWithError: &error] == nil, "integer SUM overflow fails");
-	MAD_PASS_EQUAL(error.userInfo[MADQLDiagnosticCodeErrorKey], @"E_UNREPRESENTABLE", "integer SUM overflow is E_UNREPRESENTABLE");
-}
+	MADQLTestProvider *quotedProvider = [[MADQLTestProvider alloc] init];
+	quotedProvider.urls = urls;
+	error = nil;
+	MADQueryResult *quoted = MADQLExecuteProgramText(
+		@"SELECT q.\"total.amount\" AS amount, q.\"select\" AS \"select\" "
+		@"FROM alpha.\"Order.Table\" AS q;",
+		urls, quotedProvider, nil, &error);
+	MAD_PASS(quoted != nil, "the quoted identifier query succeeds: %s",
+			 [[error description] UTF8String] ?: "(no error)");
+	MAD_PASS(quoted.columns.count == 2, "the quoted query returns two columns");
+	MADQLExpectObjectsEqual(MADQLColumnKeys(quoted), (@[ @"amount", @"select" ]),
+							"the quoted query decodes keys");
+	MAD_PASS(quoted.columns[0].kind == MADQueryValueKindNumber, "the quoted decimal is Number");
+	MAD_PASS(quoted.columns[0].scale == 2, "the quoted decimal has scale 2");
+	MAD_PASS(quoted.columns[1].kind == MADQueryValueKindText, "the quoted keyword column is Text");
+	MAD_PASS(quoted.rowCount == 1, "the quoted query returns one row");
+	MAD_PASS([quoted.rows[0][0] isKindOfClass: [NSString class]], "the quoted decimal value is a string");
+	MAD_PASS_EQUAL(quoted.rows[0][0], @"12.50", "the quoted decimal value is 12.50");
+	MAD_PASS_EQUAL(quoted.rows[0][1], @"yes", "the quoted keyword column value is yes");
 
-static void testDecimalAggregateRejectsMalformedLiterals(void) {
-	NSURL *billing = MADQLCreateSQLiteFile(@"malformed-decimal.sqlite3", @[
-		@"CREATE TABLE Invoice (Total TEXT);",
-		@"INSERT INTO Invoice VALUES ('1..2'), ('1.2.3');",
-	]);
-	MADQLProgram *program = MADQLParseOrFail(
-		@"MADQL 1; SOURCE s; QUERY q ON s AS SELECT SUM(Invoice.Total) AS total FROM Invoice; ROOT q;");
-	MADQLSourceDescriptor *source = MADQLSQLiteSource(@"s", billing);
-	MADQLTestProvider *provider = [[MADQLTestProvider alloc] init];
-	provider.urls = @{ @"s": billing };
-	MADQLExecutor *executor = [[MADQLExecutor alloc] initWithProgram: program
-															  bindings: @{ @"s": source }
-															  provider: provider
-															   options: nil];
-	NSError *error = nil;
-	MAD_PASS([executor executeWithError: &error] == nil, "a malformed decimal literal fails");
-	MAD_PASS_EQUAL(error.userInfo[MADQLDiagnosticCodeErrorKey], @"E_UNREPRESENTABLE",
-				   "a malformed decimal literal is E_UNREPRESENTABLE");
-}
-
-static void testIntegerOutputRejectsNonIntegralValue(void) {
-	NSURL *billing = MADQLCreateSQLiteFile(@"mixed-integer.sqlite3", @[
-		@"CREATE TABLE Counter (Value INTEGER);",
-		@"INSERT INTO Counter VALUES (1), (1.5);",
-	]);
-	MADQLProgram *program = MADQLParseOrFail(
-		@"MADQL 1; SOURCE s; QUERY q ON s AS SELECT Counter.Value AS value FROM Counter; ROOT q;");
-	MADQLSourceDescriptor *source = MADQLSQLiteSource(@"s", billing);
-	MADQLTestProvider *provider = [[MADQLTestProvider alloc] init];
-	provider.urls = @{ @"s": billing };
-	MADQLExecutor *executor = [[MADQLExecutor alloc] initWithProgram: program
-															  bindings: @{ @"s": source }
-															  provider: provider
-															   options: nil];
-	NSError *error = nil;
-	MAD_PASS([executor executeWithError: &error] == nil, "a non-integral value in an integer output fails");
-	MAD_PASS_EQUAL(error.userInfo[MADQLDiagnosticCodeErrorKey], @"E_UNREPRESENTABLE",
-				   "the non-integral value is E_UNREPRESENTABLE");
-}
-
-static void testAverageReportsSixPlacesForAnExactWholeResult(void) {
-	NSURL *billing = MADQLCreateSQLiteFile(@"average-scale.sqlite3", @[
-		@"CREATE TABLE Invoice (Total TEXT);",
-		@"INSERT INTO Invoice VALUES ('2'), ('4');",
-	]);
-	MADQLProgram *program = MADQLParseOrFail(
-		@"MADQL 1; SOURCE s; QUERY q ON s AS SELECT AVG(Invoice.Total) AS average FROM Invoice; ROOT q;");
-	MADQLSourceDescriptor *source = MADQLSQLiteSource(@"s", billing);
-	MADQLTestProvider *provider = [[MADQLTestProvider alloc] init];
-	provider.urls = @{ @"s": billing };
-	MADQLExecutor *executor = [[MADQLExecutor alloc] initWithProgram: program
-															  bindings: @{ @"s": source }
-															  provider: provider
-															   options: nil];
-	NSError *error = nil;
-	MADQueryResult *result = [executor executeWithError: &error];
-	MAD_PASS(result != nil, "the average query runs: %s", [[error description] UTF8String] ?: "(no error)");
-	MAD_PASS_EQUAL(result.rows[0][0], @"3.000000", "AVG supplies the documented six decimal places");
-}
-
-static void testEnumAndSetTypeNamesAreText(void) {
-	MAD_PASS(MADQueryValueKindForTypeName(@"enum") == MADQueryValueKindText, "ENUM is a text label");
-	MAD_PASS(MADQueryValueKindForTypeName(@"set") == MADQueryValueKindText, "SET is a text label");
-}
-
-static void testRowCeilingFailsWithoutPartialSuccess(void) {
-	NSURL *billing = MADQLCreateSQLiteFile(@"limit.sqlite3", @[
-		@"CREATE TABLE Invoice (InvoiceId INTEGER);",
-		@"INSERT INTO Invoice VALUES (1), (2), (3);",
-	]);
-	MADQLProgram *program = MADQLParseOrFail(
-		@"MADQL 1; SOURCE s; QUERY q ON s AS SELECT Invoice.InvoiceId AS id FROM Invoice; ROOT q;");
-	MADQLSourceDescriptor *source = MADQLSQLiteSource(@"s", billing);
-	MADQLTestProvider *provider = [[MADQLTestProvider alloc] init];
-	provider.urls = @{ @"s": billing };
 	MADQLExecutionOptions *options = [[MADQLExecutionOptions alloc] init];
-	options.maximumRows = 2;
-	MADQLExecutor *executor = [[MADQLExecutor alloc] initWithProgram: program
-															  bindings: @{ @"s": source }
-															  provider: provider
-															   options: options];
-	NSError *error = nil;
-	MADQueryResult *result = [executor executeWithError: &error];
-	MAD_PASS(result == nil, "the row ceiling withholds the result");
-	MAD_PASS_EQUAL(error.domain, MADQLErrorDomain, "the error is in the MADQL domain");
-	MAD_PASS_EQUAL(error.userInfo[MADQLDiagnosticCodeErrorKey], @"E_LIMIT", "the diagnostic is E_LIMIT");
-}
-
-static void testPagingAppliesToReturnedRowsOnly(void) {
-	NSURL *billing = MADQLCreateSQLiteFile(@"page.sqlite3", @[
-		@"CREATE TABLE Invoice (InvoiceId INTEGER);",
-		@"INSERT INTO Invoice VALUES (1), (2), (3), (4);",
-	]);
-	MADQLProgram *program = MADQLParseOrFail(
-		@"MADQL 1; SOURCE s; QUERY q ON s AS SELECT Invoice.InvoiceId AS id FROM Invoice ORDER BY Invoice.InvoiceId; ROOT q;");
-	MADQLSourceDescriptor *source = MADQLSQLiteSource(@"s", billing);
-	MADQLTestProvider *provider = [[MADQLTestProvider alloc] init];
-	provider.urls = @{ @"s": billing };
-	MADQLExecutionOptions *options = [[MADQLExecutionOptions alloc] init];
-	options.pageLimit = 2;
 	options.pageOffset = 1;
-	MADQLExecutor *executor = [[MADQLExecutor alloc] initWithProgram: program
-															  bindings: @{ @"s": source }
-															  provider: provider
-															   options: options];
-	NSError *error = nil;
-	MADQueryResult *result = [executor executeWithError: &error];
-	MAD_PASS(result != nil, "the paged query runs: %s", [[error description] UTF8String] ?: "(no error)");
-	MAD_PASS(result.rowCount == 4, "the row count is the unpaged total");
-	MAD_PASS(result.returned == 2, "the page returns two rows");
-	MAD_PASS(result.truncated, "the result reports truncation");
-	MAD_PASS_EQUAL(result.rows[0][0], @2, "the page starts at the offset");
-	MAD_PASS_EQUAL(result.rows[1][0], @3, "the page continues in order");
-}
+	options.pageLimit = 2;
+	error = nil;
+	MADQueryResult *paged = MADQLExecuteProgramText(
+		@"SELECT o.OrderCode, o.AccountId FROM alpha.Orders AS o ORDER BY o.OrderCode ASC;",
+		urls, provider, options, &error);
+	MAD_PASS(paged != nil, "the paged query succeeds: %s",
+			 [[error description] UTF8String] ?: "(no error)");
+	MAD_PASS(paged.rowCount == 5, "paging keeps the total row count");
+	MAD_PASS(paged.returned == 2, "paging returns the requested two rows");
+	MAD_PASS(paged.rows.count == 2, "paging returns two materialized rows");
+	MADQLExpectObjectsEqual(MADQLColumnKeys(paged), (@[ @"OrderCode", @"AccountId" ]),
+							"paging keeps the columns");
+	MADQLExpectObjectsEqual(MADQLRowStringsInOrder(paged), (@[ @"K-2|100", @"K-3|200" ]),
+							"paging returns the requested ordered slice");
 
-static void testPlanShowsTwoReadsAndOneLocalJoin(void) {
-	MADQLProgram *program = MADQLParseOrFail(
-		@"MADQL 1; SOURCE a; SOURCE b; "
-		@"QUERY x ON a AS SELECT T.Id AS id FROM T; "
-		@"QUERY y ON b AS SELECT U.Id AS id FROM U; "
-		@"QUERY z AS SELECT x.id AS left_id, y.id AS right_id FROM x INNER JOIN y ON x.id = y.id; ROOT z;");
-	MADQLSourceDescriptor *sa = [[MADQLSourceDescriptor alloc] initWithLogicalName: @"a" driverToken: @"mysql"
-																			 host: @"a.example" port: 3306 database: @"d" instance: nil filePath: nil];
-	MADQLSourceDescriptor *sb = [[MADQLSourceDescriptor alloc] initWithLogicalName: @"b" driverToken: @"postgres"
-																			 host: @"b.example" port: 5432 database: @"d" instance: nil filePath: nil];
-	MADQLTestProvider *provider = [[MADQLTestProvider alloc] init];
-	provider.urls = @{};
-	MADQLExecutor *executor = [[MADQLExecutor alloc] initWithProgram: program
-															  bindings: @{ @"a": sa, @"b": sb }
-															  provider: provider
-															   options: nil];
-	NSError *error = nil;
-	MADQLPlan *plan = [executor planWithCatalog: nil error: &error];
-	MAD_PASS(plan != nil, "the plan is derived: %s", [[error description] UTF8String] ?: "(no error)");
-	MAD_PASS(plan.stages.count == 4, "the plan has four stages");
-	MAD_PASS(plan.stages[0].sql.length == 0, "a plan without a driver does not emit placeholder SQL");
-	MAD_PASS_EQUAL(plan.stages[0].driverToken, @"mysql", "the first read is MySQL");
-	MAD_PASS_EQUAL(plan.stages[1].driverToken, @"postgres", "the second read is PostgreSQL");
-	MAD_PASS(plan.stages[2].kind == MADQLPlanStageKindLocalJoin, "the third stage is the local join");
-	MAD_PASS(plan.stages[3].kind == MADQLPlanStageKindReturn, "the fourth stage returns the rows");
-	MAD_PASS(plan.checksPending.count == 2, "two checks are pending the live catalog");
-	MAD_PASS(plan.warnings.count > 0, "the plan carries a warning");
+	MADQLExecutionOptions *tailOptions = [[MADQLExecutionOptions alloc] init];
+	tailOptions.pageOffset = 4;
+	tailOptions.pageLimit = 10;
+	error = nil;
+	MADQueryResult *tail = MADQLExecuteProgramText(
+		@"SELECT o.OrderCode, o.AccountId FROM alpha.Orders AS o ORDER BY o.OrderCode ASC;",
+		urls, provider, tailOptions, &error);
+	MAD_PASS(tail != nil, "the tail page query succeeds");
+	MAD_PASS(tail.rowCount == 5, "the tail page keeps the total row count");
+	MAD_PASS(tail.rows.count == 1, "the tail page returns one row");
+	MADQLExpectObjectsEqual(MADQLRowStringsInOrder(tail), (@[ @"K-5|400" ]),
+							"the tail page returns the last row");
 }
 
 MAD_TEST_MAIN("MADQLTests",
-	MAD_TEST(testParsesCanonicalProgram),
-	MAD_TEST(testParsesPredicatesGroupingAndAggregates),
-	MAD_TEST(testParsesQuotedNamesAndComments),
-	MAD_TEST(testRejectsUnsupportedVersion),
-	MAD_TEST(testRejectsSyntaxErrors),
-	MAD_TEST(testSpanIsUtf8ByteRange),
-	MAD_TEST(testCheckerRejectsDuplicateOutputKeys),
-	MAD_TEST(testCheckerRejectsCycle),
-	MAD_TEST(testCheckerRejectsUndeclaredRootAndQuery),
-	MAD_TEST(testCheckerRequiresGroupingForNonAggregateOutputs),
-	MAD_TEST(testCheckerUsesCatalogForFieldsAndTypes),
-	MAD_TEST(testTwoSourceLeftJoin),
-	MAD_TEST(testZeroRowsIsSuccess),
-	MAD_TEST(testExactDecimalAggregation),
-	MAD_TEST(testDecimalSumHandlesExponentsAndRealValues),
-	MAD_TEST(testDecimalSumAcceptsRepresentableTrailingZeros),
-	MAD_TEST(testIntegerSumOverflowIsUnrepresentable),
-	MAD_TEST(testDecimalAggregateRejectsMalformedLiterals),
-	MAD_TEST(testIntegerOutputRejectsNonIntegralValue),
-	MAD_TEST(testAverageReportsSixPlacesForAnExactWholeResult),
-	MAD_TEST(testEnumAndSetTypeNamesAreText),
-	MAD_TEST(testRowCeilingFailsWithoutPartialSuccess),
-	MAD_TEST(testPagingAppliesToReturnedRowsOnly),
-	MAD_TEST(testPlanShowsTwoReadsAndOneLocalJoin));
+	MAD_TEST(testParserAndIdentifierHelpers),
+	MAD_TEST(testParserGrammarFeatures),
+	MAD_TEST(testParserDiagnostics),
+	MAD_TEST(testParserSpansAndQuotedNames),
+	MAD_TEST(testCanonicalPrinter),
+	MAD_TEST(testBinderFixtureOrderAndIdentity),
+	MAD_TEST(testBinderScopeAndConditions),
+	MAD_TEST(testBinderWithAndParameterErrors),
+	MAD_TEST(testBinderCatalogValidation),
+	MAD_TEST(testPlanShapeWithoutConnecting),
+	MAD_TEST(testExecutorSingleSourceAndNullPlacement),
+	MAD_TEST(testExecutorNestedFixture),
+	MAD_TEST(testExecutorChildQueriesAndEmptyChild),
+	MAD_TEST(testExecutorThirdNestingLevel),
+	MAD_TEST(testExecutorBoundaryTraceAndPositiveControl),
+	MAD_TEST(testExecutorLimits),
+	MAD_TEST(testExecutorGroupByQuotedAndPaging));

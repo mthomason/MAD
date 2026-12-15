@@ -262,12 +262,8 @@ py_assert map-list-bound "${LAST_OUT}" 'd["ok"] and d["sources"][0]["status"] ==
 # --- One-use input ---------------------------------------------------------
 
 cat >"${WORK}/probe.madql" <<'EOF'
-MADQL 1;
-SOURCE db;
-QUERY one ON db AS
-  SELECT "t"."id" AS id
-  FROM "t";
-ROOT one;
+SELECT t.id AS id
+FROM db."t" AS t;
 EOF
 cat >"${MAP_BIND}" <<'JSON'
 {"db":{"driver":"mysql","host":"127.0.0.1","port":1,"database":"synthetic_probe","transport":"prefer"}}

@@ -24,6 +24,8 @@ typedef NS_ENUM(NSInteger, MADQLPlanStageKind) {
 	MADQLPlanStageKindLocalAggregate,
 	MADQLPlanStageKindLocalOrder,
 	MADQLPlanStageKindReturn,
+	MADQLPlanStageKindLocalEvaluate,
+	MADQLPlanStageKindSyntheticScan,
 };
 
 FOUNDATION_EXPORT NSString *MADQLStringForPlanStageKind(MADQLPlanStageKind kind);
@@ -38,6 +40,21 @@ FOUNDATION_EXPORT NSString *MADQLStringForPlanStageKind(MADQLPlanStageKind kind)
 @property (copy, nonatomic) NSArray<NSString *> *outputKeys;
 @property (copy, nonatomic, nullable) NSString *sql;				// generated source SQL
 @property (copy, nonatomic) NSArray<MADQueryColumn *> *columns;		// known types, else Unknown
+
+/// Stage 3 structured plan fields (additive; existing fields above remain).
+@property (copy, nonatomic, nullable) NSString *nodeID;
+@property (copy, nonatomic, nullable) NSString *nodeName;
+/// `source` when the stage reads a source, `local` when it reads materialized inputs.
+@property (copy, nonatomic, nullable) NSString *executionSite;
+@property (copy, nonatomic, nullable) NSString *sourceTable;
+@property (copy, nonatomic) NSArray<NSString *> *dependencies;
+/// Non-public fields needed for execution but not exposed by the result.
+@property (copy, nonatomic) NSArray<MADQueryColumn *> *internalColumns;
+/// Risk notes attached to this stage (fan-out, independent reads, ...).
+@property (copy, nonatomic) NSArray<NSString *> *risks;
+@property (nonatomic) NSUInteger spanStartByte;
+@property (nonatomic) NSUInteger spanEndByte;
+@property (nonatomic) BOOL spanKnown;
 @end
 
 @interface MADQLPlan : NSObject
@@ -46,6 +63,8 @@ FOUNDATION_EXPORT NSString *MADQLStringForPlanStageKind(MADQLPlanStageKind kind)
 @property (copy, nonatomic) NSArray<NSString *> *checksPerformed;
 @property (copy, nonatomic) NSArray<NSString *> *checksPending;
 @property (copy, nonatomic) NSDictionary<NSString *, NSString *> *sourceDrivers; // name -> token
+/// The stable node ID of the root stage, when the plan was built by MADQLBinder.
+@property (copy, nonatomic, nullable) NSString *rootNodeID;
 @end
 
 NS_ASSUME_NONNULL_END

@@ -99,6 +99,8 @@ set(MAD_SOURCES
 	"${SOURCE_DIR}/MADQueryDefinitionTable.m"
 	"${SOURCE_DIR}/MADQueryFull.m"
 	"${SOURCE_DIR}/MADQL/MADQLProgram.m"
+	"${SOURCE_DIR}/MADQL/MADQLStatement.m"
+	"${SOURCE_DIR}/MADQL/MADQLBinding.m"
 	"${SOURCE_DIR}/MADQL/MADQLError.m"
 	"${SOURCE_DIR}/MADQL/MADQLSource.m"
 	"${SOURCE_DIR}/MADQL/MADQLCheck.m"

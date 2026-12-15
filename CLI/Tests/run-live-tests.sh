@@ -215,12 +215,9 @@ EOF
 	provision "${WORK}/mysql/sources.json" "${WORK}/mysql/map.json" "${WORK}/mysql/secrets" \
 		"employees:${MYSQL_USER}:${MYSQL_PASSWORD}"
 	cat > "${WORK}/mysql/q.madql" <<'EOF'
-MADQL 1;
-SOURCE employees;
-QUERY one ON employees AS
-  SELECT employees.emp_no AS id, employees.first_name AS name
-  FROM employees WHERE employees.emp_no = 10001;
-ROOT one;
+SELECT employees.emp_no AS id, employees.first_name AS name
+FROM employees.employees AS employees
+WHERE employees.emp_no = 10001;
 EOF
 	if "${MAD}" run "${WORK}/mysql/q.madql" --bindings "${WORK}/mysql/sources.json" \
 		--credential-map "${WORK}/mysql/map.json" --credential-dir "${WORK}/mysql/secrets" --json \
@@ -357,18 +354,20 @@ EOF
 			MYSQL_MODE_ORIG=""
 		else
 			cat > "${WORK}/mysql/escape.madql" <<'EOF'
-MADQL 1;
-SOURCE employees;
-QUERY first ON employees AS
-  SELECT mad_escape.id AS id, mad_escape.label AS label
-  FROM mad_escape WHERE mad_escape.label = 'O''Brien';
-QUERY second ON employees AS
-  SELECT mad_escape.id AS id, mad_escape.label AS label
-  FROM mad_escape WHERE mad_escape.label = 'C:\temp';
-QUERY joined AS
-  SELECT x.id AS id, x.label AS a_label, y.label AS b_label
-  FROM first AS x INNER JOIN second AS y ON x.id = y.id;
-ROOT joined;
+SELECT x.id AS id, x.label AS a_label, y.label AS b_label
+FROM
+(
+    SELECT mad_escape.id AS id, mad_escape.label AS label
+    FROM employees.mad_escape AS mad_escape
+    WHERE mad_escape.label = 'O''Brien'
+) AS x
+INNER JOIN
+(
+    SELECT mad_escape.id AS id, mad_escape.label AS label
+    FROM employees.mad_escape AS mad_escape
+    WHERE mad_escape.label = 'C:\temp'
+) AS y
+    ON x.id = y.id;
 EOF
 			ESCAPE_OK=1
 			for attempt in 1 2; do
@@ -494,11 +493,9 @@ EOF
 	provision "${WORK}/pg/sources.json" "${WORK}/pg/map.json" "${WORK}/pg/secrets" \
 		"pg:${PG_USER}:${PG_PASSWORD}"
 	cat > "${WORK}/pg/q.madql" <<'EOF'
-MADQL 1;
-SOURCE pg;
-QUERY one ON pg AS
-  SELECT artist.artist_id AS id, artist.name AS name FROM artist WHERE artist.artist_id = 1;
-ROOT one;
+SELECT artist.artist_id AS id, artist.name AS name
+FROM pg.artist AS artist
+WHERE artist.artist_id = 1;
 EOF
 	if "${MAD}" run "${WORK}/pg/q.madql" --bindings "${WORK}/pg/sources.json" \
 		--credential-map "${WORK}/pg/map.json" --credential-dir "${WORK}/pg/secrets" --json \
@@ -748,19 +745,20 @@ EOF
 	provision "${WORK}/join/sources.json" "${WORK}/join/map.json" "${WORK}/join/secrets" \
 		"mysql:${MYSQL_USER}:${MYSQL_PASSWORD}" "pg:${PG_USER}:${PG_PASSWORD}"
 	cat > "${WORK}/join/q.madql" <<'EOF'
-MADQL 1;
-SOURCE mysql;
-SOURCE pg;
-QUERY a ON mysql AS
-  SELECT employees.emp_no AS id, employees.first_name AS name
-  FROM employees WHERE employees.emp_no = 10001;
-QUERY b ON pg AS
-  SELECT mad_probe.id AS id, mad_probe.label AS label
-  FROM mad_probe WHERE mad_probe.id = 10001;
-QUERY joined AS
-  SELECT x.id AS id, x.name AS name, y.label AS label
-  FROM a AS x INNER JOIN b AS y ON x.id = y.id;
-ROOT joined;
+SELECT x.id AS id, x.name AS name, y.label AS label
+FROM
+(
+    SELECT employees.emp_no AS id, employees.first_name AS name
+    FROM mysql.employees AS employees
+    WHERE employees.emp_no = 10001
+) AS x
+INNER JOIN
+(
+    SELECT mad_probe.id AS id, mad_probe.label AS label
+    FROM pg.mad_probe AS mad_probe
+    WHERE mad_probe.id = 10001
+) AS y
+    ON x.id = y.id;
 EOF
 	if "${MAD}" run "${WORK}/join/q.madql" --bindings "${WORK}/join/sources.json" \
 		--credential-map "${WORK}/join/map.json" --credential-dir "${WORK}/join/secrets" --json \
@@ -795,12 +793,9 @@ EOF
 	provision "${WORK}/tds/sources.json" "${WORK}/tds/map.json" "${WORK}/tds/secrets" \
 		"aw:${TDS_USER}:${TDS_PASSWORD}"
 	cat > "${WORK}/tds/q.madql" <<'EOF'
-MADQL 1;
-SOURCE aw;
-QUERY one ON aw AS
-  SELECT "SalesLT.Product".ProductID AS id, "SalesLT.Product".Name AS name
-  FROM "SalesLT.Product" WHERE "SalesLT.Product".ProductID = 680;
-ROOT one;
+SELECT p.ProductID AS id, p.Name AS name
+FROM aw.SalesLT.Product AS p
+WHERE p.ProductID = 680;
 EOF
 	if "${MAD}" run "${WORK}/tds/q.madql" --bindings "${WORK}/tds/sources.json" \
 		--credential-map "${WORK}/tds/map.json" --credential-dir "${WORK}/tds/secrets" --json \

@@ -383,8 +383,11 @@ PY3
 				expect_contains handoff-refresh-rows '"rowCount":4' "${WORK}/handoff-refresh.out"
 				expect_exit handoff-result 0 "${MAD}" result Sales-Edited.mad --format csv \
 					--out handoff-rows.csv
-				expect_exit handoff-independent 0 "${MAD}" run sales.madql \
-					--bindings handoff-bindings.json --format csv --out handoff-baseline.csv
+				# Standalone MADQL reads candidate-2 text; run the equivalent
+				# single-source projection from stdin without adding a handoff file.
+				printf 'SELECT s.id, s.label, s.amount FROM sales.sales AS s ORDER BY s.id ASC;\n' | \
+					expect_exit handoff-independent 0 "${MAD}" run - \
+						--bindings handoff-bindings.json --format csv --out handoff-baseline.csv
 				if [[ -s handoff-rows.csv && -r handoff-rows.csv ]]; then
 					pass "handoff: the refreshed result is readable"
 				else

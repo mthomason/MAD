@@ -1542,13 +1542,18 @@ static int MADSmokeSalesFirstReport(NSString *appPath, NSString *repoRoot) {
 	}
 	NSString *bindings = [root stringByAppendingPathComponent: @"sales-bindings.json"];
 	NSString *program = [root stringByAppendingPathComponent: @"sales.madql"];
+	NSString *referenceProgram = [root stringByAppendingPathComponent: @"sales-current.madql"];
 	NSString *schemaPath = [root stringByAppendingPathComponent: @"sales.schema.json"];
 	NSString *documentPath = [root stringByAppendingPathComponent: @"Sales.mad"];
 	NSDictionary *bindingsObject = @{ @"sales": @{ @"driver": @"sqlite3", @"file": @"sales.sqlite3" } };
 	[[NSJSONSerialization dataWithJSONObject: bindingsObject options: 0 error: NULL] writeToFile: bindings atomically: YES];
+	// The editing-profile save path still accepts legacy MADQL 1 text; the
+	// standalone reference run uses the candidate-2 grammar.
 	[@"MADQL 1;\nSOURCE sales;\nQUERY sales ON sales AS\n"
 	  "  SELECT s.id, s.label, s.amount FROM sales AS s ORDER BY s.id ASC;\nROOT sales;\n"
 	 writeToFile: program atomically: YES encoding: NSUTF8StringEncoding error: NULL];
+	[@"SELECT s.id, s.label, s.amount FROM sales.sales AS s ORDER BY s.id ASC;\n"
+	 writeToFile: referenceProgram atomically: YES encoding: NSUTF8StringEncoding error: NULL];
 
 	NSString *mad = [appPath stringByAppendingPathComponent: @"Contents/MacOS/mad"];
 	NSString *messages = [appPath stringByAppendingPathComponent: @"Contents/Resources/Messages.json"];
@@ -1691,7 +1696,7 @@ static int MADSmokeSalesFirstReport(NSString *appPath, NSString *repoRoot) {
 	}
 	NSString *referencePath = [root stringByAppendingPathComponent: @"reference.json"];
 	NSString *resultPath = [root stringByAppendingPathComponent: @"result.json"];
-	if (MADSmokeRunMad(mad, @[@"run", program, @"--bindings", bindings, @"--format", @"json",
+	if (MADSmokeRunMad(mad, @[@"run", referenceProgram, @"--bindings", bindings, @"--format", @"json",
 							  @"--out", referencePath], root, @"run.log", messages) != 0 ||
 		MADSmokeRunMad(mad, @[@"result", documentPath, @"--json", @"--out", resultPath],
 					   root, @"result.log", messages) != 0) {
