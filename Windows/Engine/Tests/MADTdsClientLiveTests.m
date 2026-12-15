@@ -50,6 +50,8 @@
 #import <MADTds/sybdb.h>
 
 #import <MADFoundation/MADDataTable.h>
+#import <Foundation/NSLock.h>
+#import <Foundation/NSThread.h>
 #import <MADFoundation/MADDataTableVirtual.h>
 #import <MADFoundation/MADDataColumn.h>
 #import <MADFoundation/MADDataType.h>
@@ -797,6 +799,139 @@ static void testFieldsForTableMapsDecimalAndBinary(void) {
 	}
 }
 
+#pragma mark - Exact DECIMAL and cancellation
+
+static void testSelectPreservesExactDecimalValues(void) {
+	MAD_SKIP(!serverIsAvailable(), @"No SQL Server reachable; see docs/project/build/DEVELOPER.md for the expected test instance.");
+	NSString *wide = @"12345678901234567890123456789012345678";
+	NSString *fraction = @"0.12345678901234567890123456789012345678";
+	NSString *sql = [NSString stringWithFormat:
+		@"SELECT CAST('1158.38' AS DECIMAL(10,2)) AS amount, "
+		 "CAST('-1158.38' AS DECIMAL(10,2)) AS negative, "
+		 "CAST('-0.00' AS DECIMAL(10,2)) AS zero, "
+		 "CAST('%@' AS DECIMAL(38,0)) AS wide, "
+		 "CAST('%@' AS DECIMAL(38,38)) AS fraction",
+		wide, fraction];
+	MADDataTable *table = query(sql);
+	MAD_PASS([table numberOfRows] == 1u, "the decimal query returns one row");
+	MAD_PASS([table numberOfColumns] == 5u, "the decimal query returns five columns");
+	if ([table numberOfColumns] != 5u) return;
+
+	NSArray<NSString *> *expected = @[@"1158.38", @"-1158.38", @"0", wide, fraction];
+	for (NSUInteger col = 0; col < expected.count; col++) {
+		id value = [table objectAtRow:0 column:col];
+		MAD_PASS([value isKindOfClass:[NSDecimalNumber class]], "column %lu is an NSDecimalNumber",
+				 (unsigned long)col);
+		MAD_PASS_EQUAL(MADDecimalCanonicalString([(NSDecimalNumber *)value stringValue]), expected[col], "column %lu keeps its digits",
+					   (unsigned long)col);
+	}
+}
+
+static void testQueryCancellationInterruptsInFlightQueryAndFreshConnectionWorks(void) {
+	MAD_SKIP(!serverIsAvailable(), @"No SQL Server reachable; see docs/project/build/DEVELOPER.md for the expected test instance.");
+	MADDatabaseSQLServer *db = [[MADDatabaseSQLServer alloc] init];
+	MADDatabaseConnectionSQLServer *connection = testConnection();
+	db.databaseConnection = connection;
+	NSDictionary<NSString *, NSString *> *settings = testSettings();
+	MADCredential *credential = [[MADCredential alloc] initWithUsername:settings[@"user"]
+															andPassword:settings[@"password"]];
+	id process = [db connectWithConnection:connection credentals:credential connectionError:NULL];
+	MAD_PASS(process != nil, "the test connection opens");
+	if (process == nil) return;
+
+	NSLock *state = [[NSLock alloc] init];
+	__block BOOL cancelRequested = NO;
+	__block NSUInteger calls = 0;
+	__block BOOL inFlight = NO;
+	[db setQueryCancellationCheck:^BOOL {
+		[state lock];
+		calls++;
+		BOOL signalNow = (calls == 2 && !inFlight);
+		if (signalNow) inFlight = YES;
+		BOOL result = cancelRequested;
+		[state unlock];
+		return result;
+	}];
+
+	MADDataTable *table = [[MADDataTableVirtual alloc] initWithId:1];
+	__block BOOL queryOK = YES;
+	__block NSInteger queryErrorCode = 0;
+	__block BOOL finished = NO;
+	dispatch_async(dispatch_get_global_queue(0, 0), ^{
+		@autoreleasepool {
+			NSError *queryError = nil;
+			queryOK = [db runSQL:@"WAITFOR DELAY '00:00:05'; SELECT 1 AS a"
+					  onDataTable:table fieldKeys:nil process:process error:&queryError];
+			queryErrorCode = queryError != nil ? queryError.code : 0;
+		}
+		finished = YES;
+	});
+
+	MAD_PASS(MADWaitForFlag(&inFlight, 3.0), "the FreeTDS interrupt check runs while the query is in flight");
+	[state lock];
+	cancelRequested = YES;
+	[state unlock];
+	NSDate *cancelStart = [NSDate date];
+	BOOL completed = MADWaitForFlag(&finished, 5.0);
+	NSTimeInterval elapsed = -[cancelStart timeIntervalSinceNow];
+	MAD_PASS(completed, "the cancelled query returns before the timeout");
+	MAD_PASS(elapsed < 4.0, "cancellation interrupts WAITFOR before its five seconds");
+	MAD_PASS(!queryOK, "the cancelled query fails");
+	MAD_PASS(queryErrorCode == 87635, "the cancellation error code is reported");
+
+	[state lock];
+	NSUInteger callsAtReturn = calls;
+	[state unlock];
+	[NSThread sleepForTimeInterval:0.15];
+	[state lock];
+	MAD_PASS(calls == callsAtReturn, "the interrupt callbacks stop before the query returns");
+	[state unlock];
+
+	[state lock];
+	cancelRequested = NO;
+	[state unlock];
+	id nextProcess = [db connectWithConnection:connection credentals:credential connectionError:NULL];
+	MAD_PASS(nextProcess != nil, "a fresh process opens after cancellation");
+	if (nextProcess != nil) {
+		MADDataTable *after = [[MADDataTableVirtual alloc] initWithId:2];
+		NSError *afterError = nil;
+		BOOL afterOK = [db runSQL:@"SELECT 42 AS answer" onDataTable:after fieldKeys:nil
+						  process:nextProcess error:&afterError];
+		MAD_PASS(afterOK, "a later statement on a fresh process succeeds");
+		MAD_PASS(afterError == nil, "the later statement reports no error");
+		MAD_PASS_EQUAL([after objectAtRow:0 column:0], @42, "the later statement returns 42");
+	}
+	[db setQueryCancellationCheck:nil];
+}
+
+static void testQueryCancellationBeforeStartFailsWithoutRunningTheStatement(void) {
+	MAD_SKIP(!serverIsAvailable(), @"No SQL Server reachable; see docs/project/build/DEVELOPER.md for the expected test instance.");
+	MADDatabaseSQLServer *db = [[MADDatabaseSQLServer alloc] init];
+	MADDatabaseConnectionSQLServer *connection = testConnection();
+	db.databaseConnection = connection;
+	NSDictionary<NSString *, NSString *> *settings = testSettings();
+	MADCredential *credential = [[MADCredential alloc] initWithUsername:settings[@"user"]
+															andPassword:settings[@"password"]];
+	[db setQueryCancellationCheck:^BOOL { return YES; }];
+	id process = [db connectWithConnection:connection credentals:credential connectionError:NULL];
+	MAD_PASS(process != nil, "the test connection opens");
+	if (process == nil) return;
+
+	MADDataTable *table = [[MADDataTableVirtual alloc] initWithId:1];
+	NSError *error = nil;
+	NSDate *start = [NSDate date];
+	BOOL ok = [db runSQL:@"WAITFOR DELAY '00:00:05'; SELECT 1 AS a"
+			 onDataTable:table fieldKeys:nil process:process error:&error];
+	NSTimeInterval elapsed = -[start timeIntervalSinceNow];
+	MAD_PASS(!ok, "a pre-cancelled query fails");
+	MAD_PASS(error != nil && error.code == 87635, "a pre-cancelled query reports cancellation");
+	MAD_PASS(elapsed < 1.0, "a pre-cancelled query returns immediately");
+	MAD_PASS([table numberOfRows] == 0u, "a pre-cancelled query yields no rows");
+
+	[db setQueryCancellationCheck:nil];
+	MAD_PASS_EQUAL([query(@"SELECT 42 AS answer") objectAtRow:0 column:0], @42, "a fresh query works after pre-cancellation");
+}
+
 MAD_TEST_MAIN("MADTdsClientLiveTests",
 	MAD_TEST(testConnectToLocalServerSucceeds),
 	MAD_TEST(testConnectedSessionUsesTheRequestedDatabase),
@@ -826,4 +961,7 @@ MAD_TEST_MAIN("MADTdsClientLiveTests",
 	MAD_TEST(testGetTablesFindsShippedTables),
 	MAD_TEST(testGetTablesIsAsyncAndReportsSuccess),
 	MAD_TEST(testFieldsForTableMapsCommonTypes),
-	MAD_TEST(testFieldsForTableMapsDecimalAndBinary));
+	MAD_TEST(testFieldsForTableMapsDecimalAndBinary),
+	MAD_TEST(testSelectPreservesExactDecimalValues),
+	MAD_TEST(testQueryCancellationInterruptsInFlightQueryAndFreshConnectionWorks),
+	MAD_TEST(testQueryCancellationBeforeStartFailsWithoutRunningTheStatement));

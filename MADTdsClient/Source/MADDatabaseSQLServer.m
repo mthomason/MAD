@@ -28,6 +28,7 @@
 #import <MADFoundation/madlog.h>
 #import <MADFoundation/MADDataTable.h>
 #import <MADFoundation/MADDataColumn.h>
+#import <MADFoundation/MADDataType.h>
 #import <MADFoundation/MADCredential.h>
 
 #import <MADAPI/MADQuery.h>
@@ -73,10 +74,61 @@ static inline NSUInteger numberOfItemsOfType(int type, NSMutableDictionary <NSNu
 	return counter != nil ? counters[key].unsignedIntegerValue : 0;
 }
 
-int err_handler(DBPROCESS *__unused dbproc, int severity, int dberr, int oserr, char *dberrstr, char *oserrstr) {
+/// Per-statement cancellation state.  FreeTDS invokes the interrupt callbacks on
+/// the query thread while blocked on the socket; dbgetuserdata carries this object
+/// so the callbacks never touch a global.  The context lives for one -runSQL: call
+/// only; the process is closed by that call before returning.
+@interface MADTdsQueryCancellationContext : NSObject
+@property (nonatomic, copy, nullable) BOOL (^check)(void);
+@property (nonatomic, assign) BOOL cancelled;
+- (BOOL)shouldCancel;
+@end
+
+@implementation MADTdsQueryCancellationContext
+- (BOOL)shouldCancel {
+	if (_cancelled) return YES;
+	BOOL (^check)(void) = _check;
+	if (check != nil && check()) {
+		_cancelled = YES;
+		return YES;
+	}
+	return NO;
+}
+@end
+
+static int MADTdsInterruptCheck(void *dbproc) {
+	if (dbproc == NULL) return FALSE;
+	MADTdsQueryCancellationContext *context =
+		(__bridge MADTdsQueryCancellationContext *)(void *)dbgetuserdata((DBPROCESS *)dbproc);
+	if (context == nil) return FALSE;
+	return [context shouldCancel] ? TRUE : FALSE;
+}
+
+static int MADTdsInterruptHandle(void *__unused dbproc) {
+	return INT_CANCEL;
+}
+
+static NSError *MADTdsQueryCancelledError(void) {
+	NSString *message = NSLocalizedString(@"Query cancelled.", @"Error when a SQL Server query is cancelled.");
+	return [NSError errorWithDomain:MADDomainTDS
+							   code:87635
+						   userInfo:@{
+		NSLocalizedDescriptionKey : message,
+		NSLocalizedFailureReasonErrorKey : message,
+	}];
+}
+
+int err_handler(DBPROCESS *dbproc, int severity, int dberr, int oserr, char *dberrstr, char *oserrstr) {
 
 	int result = INT_CANCEL;
 
+	if (dbproc != NULL && dberr == SYBETIME) {
+		MADTdsQueryCancellationContext *context =
+			(__bridge MADTdsQueryCancellationContext *)(void *)dbgetuserdata(dbproc);
+		if (context != nil && context.cancelled) {
+			return INT_CANCEL;
+		}
+	}
 	
 		if (severity >= 5 || dberr == SYBEINTF) {
 			char *osstr = (oserrstr != NULL ? oserrstr : "");
@@ -104,7 +156,9 @@ int err_handler(DBPROCESS *__unused dbproc, int severity, int dberr, int oserr, 
 
 @end
 
-@implementation MADDatabaseSQLServer
+@implementation MADDatabaseSQLServer {
+	BOOL (^_queryCancellationCheck)(void);
+}
 
 @dynamic databaseConnection;
 
@@ -291,6 +345,10 @@ int err_handler(DBPROCESS *__unused dbproc, int severity, int dberr, int oserr, 
 	dbclose(dbconn);
 }
 
+- (void)setQueryCancellationCheck:(nullable BOOL (^)(void))check {
+	_queryCancellationCheck = [check copy];
+}
+
 - (void)getTables:(void (^)(BOOL success, NSError *error, NSArray <MADDatabaseTable *> *tables))completion {
 	
 	__block MADDatabaseSQLServer *blockSelf = self;
@@ -455,9 +513,28 @@ int err_handler(DBPROCESS *__unused dbproc, int severity, int dberr, int oserr, 
 		
 		DBPROCESS *dbconn = [process process];
 		if (dbconn) {
-			
+			BOOL (^cancellationCheck)(void) = _queryCancellationCheck;
+			MADTdsQueryCancellationContext *cancelContext = nil;
+			BOOL cancelledBeforeQuery = NO;
+			BOOL decimalConversionFailed = NO;
+			NSError *decimalConversionError = nil;
+			if (cancellationCheck != nil) {
+				cancelContext = [[MADTdsQueryCancellationContext alloc] init];
+				cancelContext.check = cancellationCheck;
+				if ([cancelContext shouldCancel]) {
+					cancelledBeforeQuery = YES;
+				} else {
+					dbsetuserdata(dbconn, (BYTE *)(__bridge void *)cancelContext);
+					dbsetinterrupt(dbconn, MADTdsInterruptCheck, MADTdsInterruptHandle);
+				}
+			}
+			if (!cancelledBeforeQuery) {
 			dbcmd(dbconn, [sql cStringUsingEncoding:NSUTF8StringEncoding]);
 			success = dbsqlexec(dbconn);
+			if (success == SUCCEED && cancelContext != nil && [cancelContext shouldCancel]) {
+				if (!DBDEAD(dbconn)) dbcancel(dbconn);
+				success = FAIL;
+			}
 			
 			if (success == SUCCEED) {
 				
@@ -468,11 +545,6 @@ int err_handler(DBPROCESS *__unused dbproc, int severity, int dberr, int oserr, 
 				static NSString * const MTDatabaseColumnLenId          = @"MTDatabaseColumnLenId";
 				static NSString * const MTDatabaseColumnIndexOfType    = @"MTDatabaseColumnIndexOfType";
 				static NSString * const MTDatabaseColumnPrecision      = @"MTDatabaseColumnPrecision";
-				
-				NSString *decimalSeperator = [[NSLocale currentLocale] objectForKey:NSLocaleDecimalSeparator];
-				
-				BOOL tdsDecimalSeperatorMatchesCocoaDecimalSeperator = NO;
-				BOOL tdsDecimalSeperatorMatchesCocoaDecimalSeperatorResolved = NO;
 				
 				NSUInteger numberOfColumns = (NSUInteger)dbnumcols(dbconn);
 				NSMutableArray <NSDictionary *> *colmunHolder =
@@ -583,6 +655,10 @@ int err_handler(DBPROCESS *__unused dbproc, int severity, int dberr, int oserr, 
 				[datatable beginBulkInsert];
 				
 				while (dbresults(dbconn) != NO_MORE_RESULTS) {
+					if (cancelContext != nil && [cancelContext shouldCancel]) {
+						if (!DBDEAD(dbconn)) dbcancel(dbconn);
+						break;
+					}
 					
 					//SYBREAL, SYBFLTN, and SYBFLT8
 					
@@ -953,9 +1029,17 @@ int err_handler(DBPROCESS *__unused dbproc, int severity, int dberr, int oserr, 
 							case SYBDECIMAL:
 							case SYBNUMERIC: {
 								if (sybNumericBindChar && sybNumericBindNull && (NSUInteger)columnIndexOfType < resultCountForTypeSybNumericBindChar) {
-									sybNumericBindChar[columnIndexOfType] = malloc( sizeof(char) * ( columnLengthMeta + 1 ) );
-									dbbind(dbconn, columnOffsetNumber, NTBSTRINGBIND, (DBINT)columnLengthMeta, (BYTE *)sybNumericBindChar[columnIndexOfType]);
-									dbnullbind(dbconn, columnOffsetNumber, &sybNumericBindNull[columnIndexOfType]);
+									// dbcollen reports the binary storage width for a decimal,
+									// not the converted text width; SQL Server's widest text
+									// form is 38 digits plus sign, decimal point and NUL.
+									const size_t numericTextBindLength = 64;
+									sybNumericBindChar[columnIndexOfType] = calloc(1, numericTextBindLength);
+									if (sybNumericBindChar[columnIndexOfType] != NULL) {
+										dbbind(dbconn, columnOffsetNumber, NTBSTRINGBIND,
+											   (DBINT)numericTextBindLength,
+											   (BYTE *)sybNumericBindChar[columnIndexOfType]);
+										dbnullbind(dbconn, columnOffsetNumber, &sybNumericBindNull[columnIndexOfType]);
+									}
 								}
 								break;
 							}
@@ -1031,15 +1115,15 @@ int err_handler(DBPROCESS *__unused dbproc, int severity, int dberr, int oserr, 
 					}
 					
 					/* dbnextrow will be called once per row in the query before returning NO_MORE_ROWS */
-					NSMutableArray <NSNumber *> *columnPercision = [[NSMutableArray alloc] initWithCapacity:colmunHolder.count];
-					for (NSUInteger i = 0; i<colmunHolder.count; i++) {
-						NSNumber *negOne = [NSNumber numberWithInteger: -1];
-						[columnPercision addObject: negOne];
-					}
 					
 					
 					NSUInteger rowCounter = 0;
 					while (dbnextrow(dbconn) != NO_MORE_ROWS) {
+						if (cancelContext != nil && [cancelContext shouldCancel]) {
+							if (!DBDEAD(dbconn)) dbcancel(dbconn);
+							break;
+						}
+						if (decimalConversionFailed) break;
 						/* do RowByAgonizingRow processing */
 						
 						NSMutableDictionary *resultsForRow = [[NSMutableDictionary alloc] initWithCapacity:numberOfColumns];
@@ -1058,83 +1142,46 @@ int err_handler(DBPROCESS *__unused dbproc, int severity, int dberr, int oserr, 
 									
 								case SYBDECIMAL:
 								case SYBNUMERIC: {
-									// Add robust null and bounds checks
 									if (sybNumericBindNull && (NSUInteger)indexOfType < resultCountForTypeSybNumericBindChar && sybNumericBindNull[indexOfType] != -1) {
-										
 										NSString *objectStr = [[NSString alloc] initWithCString: sybNumericBindChar[indexOfType]
 																					   encoding: NSStringEncodingConversionAllowLossy];
-										
-										// The columnPercision logic is maintained as per original intent.
-										NSInteger cp = [columnPercision[columnCounter] integerValue];
-										
-										NSString *decimalSeperatorSqlServer2 = nil;
-										if (cp == -1 && tdsDecimalSeperatorMatchesCocoaDecimalSeperatorResolved == NO) {
-
-											// Find the decimal separator: the first character that is
-											// neither a digit nor a leading sign.  Trimming the digit set
-											// off both ends (the old approach) turned "-2.5" into "-.", so
-											// the replacement below rewrote -2.5 as .5.
-											NSCharacterSet *characterSet = [NSCharacterSet decimalDigitCharacterSet];
-											NSString *seperator = @"";
+										NSString *normalized = objectStr;
+										if (objectStr.length > 0) {
+											NSCharacterSet *digits = [NSCharacterSet decimalDigitCharacterSet];
 											for (NSUInteger i = 0; i < objectStr.length; i++) {
 												unichar c = [objectStr characterAtIndex:i];
-												if ((c == '-' || c == '+') && i == 0) continue;
-												if (![characterSet characterIsMember:c]) {
-													seperator = [NSString stringWithCharacters:&c length:1];
-													break;
-												}
-											}
-											switch (seperator.length) {
-												case 0: {
-													NSNumber *zero = @0;
-													[columnPercision setObject:zero atIndexedSubscript:columnCounter];
-													
-													//  Integer case... no seperator yet.
-													tdsDecimalSeperatorMatchesCocoaDecimalSeperatorResolved = NO;
-													tdsDecimalSeperatorMatchesCocoaDecimalSeperator = YES;
-													break;
-												}
-												case 1:
-												default: {
-													NSNumber *one = @1;
-													[columnPercision setObject:one atIndexedSubscript:columnCounter];
-													
-													//Multiple decimal seperators?  This is going to end badly, lol.
-													decimalSeperatorSqlServer2 = seperator;
-													
-													if ([decimalSeperatorSqlServer2 isEqualToString:decimalSeperator]) {
-														tdsDecimalSeperatorMatchesCocoaDecimalSeperator = YES;
-													} else {
-														tdsDecimalSeperatorMatchesCocoaDecimalSeperator = NO;
+												if (i == 0 && (c == '-' || c == '+')) continue;
+												if ([digits characterIsMember:c]) continue;
+												if (c == '.' || c == ',') {
+													if (c == ',') {
+														NSString *comma = [NSString stringWithCharacters:&c length:1];
+														normalized = [objectStr stringByReplacingOccurrencesOfString:comma
+																										  withString:@"."];
 													}
-													
-													tdsDecimalSeperatorMatchesCocoaDecimalSeperatorResolved = YES;
-													
 													break;
 												}
+												if (c == 'e' || c == 'E') break;
+												normalized = nil;
+												break;
 											}
 										}
-										
-										// Default to the string as returned.  It used to stay nil unless a
-										// separator substitution happened, so every integer-valued DECIMAL
-										// and every numeric whose separator already matched the locale was
-										// fed to NSDecimalNumber as nil (NaN).
-										NSString *objectStr2 = objectStr;
-
-										if (tdsDecimalSeperatorMatchesCocoaDecimalSeperator == NO &&
-											decimalSeperatorSqlServer2.length > 0) {
-											objectStr2 = [objectStr stringByReplacingOccurrencesOfString:decimalSeperatorSqlServer2 withString:decimalSeperator];
-										}
-
-										NSDecimalNumber *decimalNumber = objectStr2 ? [[NSDecimalNumber alloc] initWithString:objectStr2] : nil;
-										if (decimalNumber) {
+										NSDecimalNumber *decimalNumber = normalized != nil
+											? MADDecimalNumberFromString(normalized) : nil;
+										if (decimalNumber != nil) {
 											resultsForRow[fieldName] = decimalNumber;
 										} else {
-											resultsForRow[fieldName] = [NSNull null]; // Use NSNull for error conversion instead of "Error" string
+											decimalConversionFailed = YES;
+											NSString *description = [NSString stringWithFormat:
+												@"The DECIMAL value for column '%@' is not a supported exact decimal.",
+												fieldName ?: @"?"];
+											decimalConversionError = [NSError errorWithDomain:MADDomainTDS
+																						 code:87635
+																					 userInfo:@{
+												NSLocalizedDescriptionKey : description,
+												NSLocalizedFailureReasonErrorKey : description,
+											}];
+											resultsForRow[fieldName] = [NSNull null];
 										}
-										
-										objectStr = nil; objectStr2 = nil;
-										
 									} else {
 										resultsForRow[fieldName] = [NSNull null]; // Numeric NULL
 									}
@@ -1525,6 +1572,7 @@ int err_handler(DBPROCESS *__unused dbproc, int severity, int dberr, int oserr, 
 							columnCounter++;
 						}
 						
+						if (decimalConversionFailed) break;
 						[datatable addRowWithDataForFieldKeys:resultsForRow];
 						[self readRow:rowCounter];
 						rowCounter++;
@@ -1628,16 +1676,47 @@ int err_handler(DBPROCESS *__unused dbproc, int severity, int dberr, int oserr, 
 					if (sybBitBindNull) free(sybBitBindNull);
 					if (sybBitNBind) free(sybBitNBind);
 					if (sybBitNBindNull) free(sybBitNBindNull);
+					if (decimalConversionFailed) break;
+					if (cancelContext != nil && cancelContext.cancelled) break;
 					
 				} // End while (dbresults(dbconn) != NO_MORE_RESULTS)
+				if (cancelContext != nil && [cancelContext shouldCancel]) {
+					if (!DBDEAD(dbconn)) dbcancel(dbconn);
+				}
 				[datatable endBulkInsert];
-				rsuccess = YES;
+				if (decimalConversionFailed) {
+					localError = decimalConversionError;
+					rsuccess = NO;
+				} else if (cancelContext != nil && cancelContext.cancelled) {
+					localError = MADTdsQueryCancelledError();
+					rsuccess = NO;
+				} else {
+					rsuccess = YES;
+				}
 				
 			} else {
-				NSString *message = @"Sql Syntax Error";
-				NSDictionary *errorInfo = @{NSLocalizedDescriptionKey : message};
-				localError = [NSError errorWithDomain:MADDomainTDS code:87635 userInfo:errorInfo]; // Assign to localError
+				if (cancelContext != nil && cancelContext.cancelled) {
+					localError = MADTdsQueryCancelledError();
+				} else {
+					NSString *message = @"Sql Syntax Error";
+					NSDictionary *errorInfo = @{NSLocalizedDescriptionKey : message};
+					localError = [NSError errorWithDomain:MADDomainTDS code:87635 userInfo:errorInfo]; // Assign to localError
+				}
 				rsuccess = NO;
+			}
+			}
+			if (cancelContext != nil) {
+				if (!cancelContext.cancelled && cancellationCheck != nil && cancellationCheck()) {
+					cancelContext.cancelled = YES;
+				}
+				dbsetinterrupt(dbconn, NULL, NULL);
+				dbsetuserdata(dbconn, NULL);
+				if (cancelContext.cancelled && rsuccess) {
+					rsuccess = NO;
+					localError = MADTdsQueryCancelledError();
+				} else if (cancelContext.cancelled && localError == nil) {
+					localError = MADTdsQueryCancelledError();
+				}
 			}
 			// Ownership contract: -runSQL: closes the process it is given.  Callers were
 			// written against this -- MADOperationRefresh.m and
