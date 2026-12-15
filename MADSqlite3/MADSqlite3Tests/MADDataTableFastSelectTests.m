@@ -17,6 +17,7 @@
 #import <MADFoundation/MADDataType.h>
 #import <MADFoundation/MADDataTable.h>
 #import <MADAPI/MADQuery.h>
+#import <MADAPI/MADDatabaseDataBinding.h>
 #import <Foundation/NSDecimalNumber.h>
 
 #import "MADDataTableFast.h"
@@ -372,6 +373,12 @@
 	NSArray<NSDictionary *> *matches = [table objectsForGroupKeys:@[[NSDecimalNumber decimalNumberWithString:@"1158.380"]]];
 	XCTAssertEqual(matches.count, (NSUInteger)1);
 	XCTAssertEqualObjects(MADDecimalCanonicalString([(NSDecimalNumber *)matches.firstObject[@"amount"] stringValue]), @"1158.38");
+
+	NSError *error = nil;
+	NSArray<NSDictionary *> *checked = [table objectsForGroupKeys:@[[NSDecimalNumber decimalNumberWithString:@"1158.380"]]
+															 error:&error];
+	XCTAssertNil(error);
+	XCTAssertEqual(checked.count, (NSUInteger)1);
 }
 
 - (void)testDecimalAggregateRejectsNonFiniteValue {
@@ -390,6 +397,173 @@
 	query.resultDataType = MADDataTypeDecimal;
 
 	XCTAssertNil([table runSelectQuery:query], @"a non-finite decimal must fail the aggregate, not produce a result");
+}
+
+
+- (void)testRunSelectQueryErrorDistinguishesEmptyNullZeroAndFailures {
+	MADDataTableFast *table = [self fastTable];
+	MADFlatSelectQuery *(^queryWithSQL)(NSString *) = ^MADFlatSelectQuery *(NSString *sql) {
+		MADFlatSelectQuery *query = [[MADFlatSelectQuery alloc] initWithObject:nil];
+		query.sql = sql;
+		query.binaryBindings = [NSMutableArray array];
+		return query;
+	};
+
+	NSError *error = nil;
+	id nullValue = [table runSelectQuery:queryWithSQL(@"SELECT NULL") error:&error];
+	XCTAssertNil(error);
+	XCTAssertEqualObjects(nullValue, [NSNull null]);
+
+	error = nil;
+	id zeroValue = [table runSelectQuery:queryWithSQL(@"SELECT 0") error:&error];
+	XCTAssertNil(error);
+	XCTAssertEqualObjects(zeroValue, @0);
+
+	error = nil;
+	id emptyValue = [table runSelectQuery:queryWithSQL(@"SELECT 1 WHERE 0") error:&error];
+	XCTAssertNil(emptyValue);
+	XCTAssertNil(error, @"no row is an empty result, not a failure");
+
+	error = nil;
+	id prepareFailure = [table runSelectQuery:queryWithSQL(@"SELECT missing_column FROM sqlite_master") error:&error];
+	XCTAssertNil(prepareFailure);
+	XCTAssertEqualObjects(error.domain, MADDatabaseSqlite3ErrorDomain);
+	XCTAssertEqual(error.code, MADDatabaseSqlite3ErrorExecuteFailed);
+	XCTAssertGreaterThan(error.localizedFailureReason.length, 0u);
+
+	MADFlatSelectQuery *bindQuery = queryWithSQL(@"SELECT ?");
+	MADDatabaseDataBinding *binding = [[MADDatabaseDataBinding alloc] initWithDataType:MADDataTypeInteger
+																		 fieldIndex:8
+																			  value:@1];
+	bindQuery.binaryBindings = [NSMutableArray arrayWithObject:binding];
+	error = nil;
+	id bindFailure = [table runSelectQuery:bindQuery error:&error];
+	XCTAssertNil(bindFailure);
+	XCTAssertEqualObjects(error.domain, MADDatabaseSqlite3ErrorDomain);
+	XCTAssertEqual(error.code, MADDatabaseSqlite3ErrorExecuteFailed);
+	XCTAssertGreaterThan(error.localizedFailureReason.length, 0u);
+
+	MADFlatSelectQuery *decimalConversion = queryWithSQL(@"SELECT 'NaN' AS v");
+	decimalConversion.resultDataType = MADDataTypeDecimal;
+	error = nil;
+	id invalidDecimal = [table runSelectQuery:decimalConversion error:&error];
+	XCTAssertNil(invalidDecimal);
+	XCTAssertEqualObjects(error.domain, MADDatabaseSqlite3ErrorDomain);
+	XCTAssertEqual(error.code, MADDatabaseSqlite3ErrorValueUnrepresentable);
+}
+
+- (void)testRunSelectQueryErrorReportsDecimalArithmeticAndValueFailures {
+	MADDataTableFast *table = [self fastTable];
+	MADDataColumn *column = [MADDataColumn newDataColumnWithIdentifier:@"amount"];
+	column.fieldName = column.identifier;
+	column.type = MADDataTypeDecimal;
+	[table addColumn:column];
+	NSString *amountKey = table.columnKeys[0];
+	NSString *tableName = table.tableName;
+	for (NSString *text in @[@"1", @"-15.25", @"-16.25"]) {
+		[table addRowWithDataForFieldKeys:@{@"amount": [NSDecimalNumber decimalNumberWithString:text]}];
+	}
+	MADFlatSelectQuery *(^queryFor)(NSString *) = ^MADFlatSelectQuery *(NSString *sql) {
+		MADFlatSelectQuery *query = [[MADFlatSelectQuery alloc] initWithObject:nil];
+		query.sql = sql;
+		query.binaryBindings = [NSMutableArray array];
+		query.resultDataType = MADDataTypeDecimal;
+		return query;
+	};
+	NSError *error = nil;
+	id negativeSum = [table runSelectQuery:queryFor([NSString stringWithFormat:@"SELECT mad_decimal_sum(%@) FROM %@", amountKey, tableName])
+									 error:&error];
+	XCTAssertNil(error);
+	XCTAssertEqualObjects(MADDecimalCanonicalString([(NSDecimalNumber *)negativeSum stringValue]), @"-30.5");
+
+	MADDataTableFast *overflowTable = [[MADDataTableFast alloc] initWithId:8 cacheDirectory:self.directory];
+	MADDataColumn *overflowColumn = [MADDataColumn newDataColumnWithIdentifier:@"amount"];
+	overflowColumn.fieldName = overflowColumn.identifier;
+	overflowColumn.type = MADDataTypeDecimal;
+	[overflowTable addColumn:overflowColumn];
+	NSString *hugeText = @"99999999999999999999999999999999999999";
+	NSString *hugeText2 = @"99999999999999999999999999999999999998";
+	[overflowTable addRowWithDataForFieldKeys:@{@"amount": [NSDecimalNumber decimalNumberWithString:hugeText]}];
+	[overflowTable addRowWithDataForFieldKeys:@{@"amount": [NSDecimalNumber decimalNumberWithString:hugeText2]}];
+	error = nil;
+	MADFlatSelectQuery *overflowQuery = queryFor([NSString stringWithFormat:@"SELECT mad_decimal_sum(%@) FROM %@",
+												 overflowTable.columnKeys[0], overflowTable.tableName]);
+	id overflow = [overflowTable runSelectQuery:overflowQuery error:&error];
+	XCTAssertNil(overflow);
+	XCTAssertNotNil(error);
+	XCTAssertEqualObjects(error.domain, MADDatabaseSqlite3ErrorDomain);
+	XCTAssertEqual(error.code, MADDatabaseSqlite3ErrorExecuteFailed);
+	XCTAssertGreaterThan(error.localizedFailureReason.length, 0u);
+
+	MADDataTableFast *nonFiniteTable = [[MADDataTableFast alloc] initWithId:9 cacheDirectory:self.directory];
+	MADDataColumn *nonFiniteColumn = [MADDataColumn newDataColumnWithIdentifier:@"amount"];
+	nonFiniteColumn.fieldName = nonFiniteColumn.identifier;
+	nonFiniteColumn.type = MADDataTypeDecimal;
+	[nonFiniteTable addColumn:nonFiniteColumn];
+	[nonFiniteTable addRowWithDataForFieldKeys:@{@"amount": [NSDecimalNumber decimalNumberWithString:@"NaN"]}];
+	error = nil;
+	MADFlatSelectQuery *nonFiniteQuery = queryFor([NSString stringWithFormat:@"SELECT mad_decimal_sum(%@) FROM %@",
+												  nonFiniteTable.columnKeys[0], nonFiniteTable.tableName]);
+	id nonFinite = [nonFiniteTable runSelectQuery:nonFiniteQuery error:&error];
+	XCTAssertNil(nonFinite);
+	XCTAssertNotNil(error);
+	XCTAssertEqualObjects(error.domain, MADDatabaseSqlite3ErrorDomain);
+	XCTAssertEqual(error.code, MADDatabaseSqlite3ErrorExecuteFailed);
+	XCTAssertGreaterThan(error.localizedFailureReason.length, 0u);
+}
+
+
+- (void)testRunSelectQueryErrorReportsNonFiniteFloatingAggregateAndUnrepresentableRow {
+	MADDataTableFast *floatTable = [[MADDataTableFast alloc] initWithId:10 cacheDirectory:self.directory];
+	MADDataColumn *valueColumn = [MADDataColumn newDataColumnWithIdentifier:@"value"];
+	valueColumn.fieldName = valueColumn.identifier;
+	valueColumn.type = MADDataTypeDouble;
+	[floatTable addColumn:valueColumn];
+	[floatTable addRowWithDataForFieldKeys:@{@"value": @1e308}];
+	[floatTable addRowWithDataForFieldKeys:@{@"value": @1.1e308}];
+	MADFlatSelectQuery *sumQuery = [[MADFlatSelectQuery alloc] initWithObject:nil];
+	sumQuery.sql = [NSString stringWithFormat:@"SELECT SUM(%@) FROM %@", floatTable.columnKeys[0], floatTable.tableName];
+	sumQuery.binaryBindings = [NSMutableArray array];
+	sumQuery.resultDataType = MADDataTypeNumber;
+	NSError *error = nil;
+	id overflow = [floatTable runSelectQuery:sumQuery error:&error];
+	XCTAssertNil(overflow, @"a non-finite floating aggregate must not be returned");
+	XCTAssertEqualObjects(error.domain, MADDatabaseSqlite3ErrorDomain);
+	XCTAssertEqual(error.code, MADDatabaseSqlite3ErrorValueUnrepresentable);
+
+	MADDataTableFast *decimalTable = [[MADDataTableFast alloc] initWithId:11 cacheDirectory:self.directory];
+	MADDataColumn *amountColumn = [MADDataColumn newDataColumnWithIdentifier:@"amount"];
+	amountColumn.fieldName = amountColumn.identifier;
+	amountColumn.type = MADDataTypeDecimal;
+	[decimalTable addColumn:amountColumn];
+	[decimalTable addRowWithDataForFieldKeys:@{@"amount": [NSDecimalNumber decimalNumberWithString:@"NaN"]}];
+	NSNumber *rowID = nil;
+	for (id candidate in [decimalTable enumeratorForAllObjectsSortedRowIdOnly]) {
+		rowID = candidate;
+		break;
+	}
+	XCTAssertNotNil(rowID);
+	error = nil;
+	NSDictionary *row = [decimalTable dataForRow:rowID.unsignedIntegerValue error:&error];
+	XCTAssertNil(row, @"an unrepresentable decimal row is an error, not a partial row");
+	XCTAssertEqualObjects(error.domain, MADDatabaseSqlite3ErrorDomain);
+	XCTAssertEqual(error.code, MADDatabaseSqlite3ErrorValueUnrepresentable);
+}
+
+
+- (void)testAddRowErrorReportsConstraintFailureWithoutCountingTheRow {
+	MADDataTableFast *table = [[MADDataTableFast alloc] initWithId:12 cacheDirectory:self.directory];
+	MADDataColumn *column = [MADDataColumn newDataColumnWithIdentifier:@"id"];
+	column.fieldName = column.identifier;
+	column.type = MADDataTypeInteger;
+	[table addColumn:column];
+	NSError *error = nil;
+	XCTAssertTrue([table addRow:@[@1] error:&error], @"the first key is inserted: %@", error);
+	XCTAssertNil(error);
+	error = nil;
+	XCTAssertFalse([table addRow:@[@1] error:&error], @"a duplicate primary key fails the insert");
+	XCTAssertNotNil(error);
+	XCTAssertEqual(table.numberOfRows, (NSUInteger)1, @"the failed row is not counted");
 }
 
 @end

@@ -252,6 +252,7 @@ void madwarn(char *__unused err,  const char *__unused err2) { }
 		self.dataTable = datatable;
 		self.currentResult = nil;
 		self.nodeResults = nil;
+		[_renderDataSource clearImplicitPin];
 		[_publicationGateLock unlock];
 		return;
 	}
@@ -273,6 +274,7 @@ void madwarn(char *__unused err,  const char *__unused err2) { }
 	self.dataTable = datatable;
 	self.currentResult = loadedResult;
 	self.nodeResults = nil;
+	[_renderDataSource clearImplicitPin];
 	[_publicationGateLock unlock];
 }
 
@@ -1072,6 +1074,7 @@ completionHandler:(void (^ __nullable)(BOOL))completionHandler {
 		self.dataTable = datatable;
 		self.currentResult = nil;
 		self.nodeResults = nil;
+		[_renderDataSource clearImplicitPin];
 		self.suppressCacheLoad = YES;
 		[_publicationGateLock unlock];
 	}
@@ -1377,6 +1380,10 @@ completionHandler:(void (^ __nullable)(BOOL))completionHandler {
 	[self.renderDataSource pinResult:nil explicitly:NO];
 }
 
+- (void)makeRenderResultPinImplicit {
+	[self.renderDataSource makePinImplicit];
+}
+
 - (MADDataResult *)pinnedRenderResult {
 	return self.renderDataSource.result;
 }
@@ -1427,6 +1434,41 @@ completionHandler:(void (^ __nullable)(BOOL))completionHandler {
 - (MADResult *)dataForRows:(NSArray *)rowIDs column:(NSString *)columnKey groups:(NSArray *)groupKeys
 				  function:(MTAggregateFunctionType)function groupBy:(MTAggregateGroupByType)groupBy {
 	return [self.renderDataSource dataForRows: rowIDs column: columnKey groups: groupKeys function: function groupBy: groupBy];
+}
+
+- (MADResult *)dataForRows:(NSArray *)rowIDs column:(NSString *)columnKey groups:(NSArray *)groupKeys
+				  function:(MTAggregateFunctionType)function groupBy:(MTAggregateGroupByType)groupBy
+					 error:(NSError * __autoreleasing *)error {
+	return [self.renderDataSource dataForRows: rowIDs column: columnKey groups: groupKeys
+									 function: function groupBy: groupBy error: error];
+}
+
+- (NSArray <__kindof NSDictionary *> *)dataForGroups:(NSArray *)groupKeys
+											 groupID:(int64_t)groupID
+											   error:(NSError * __autoreleasing *)error {
+	return [self.renderDataSource dataForGroups: groupKeys groupID: groupID error: error];
+}
+
+- (NSArray <MADResult *> *)groupKeys:(int64_t)rowID
+						 groupNumber:(int64_t)groupNumber
+							   error:(NSError * __autoreleasing *)error {
+	return [self.renderDataSource groupKeys: rowID groupNumber: groupNumber error: error];
+}
+
+- (NSDictionary *)dataForRowReportFirst:(NSError * __autoreleasing *)error {
+	return [self.renderDataSource dataForRowReportFirst: error];
+}
+
+- (NSDictionary *)dataForRowReportLast:(NSError * __autoreleasing *)error {
+	return [self.renderDataSource dataForRowReportLast: error];
+}
+
+- (NSDictionary *)dataForRowPageFirst:(NSUInteger)pageIndex error:(NSError * __autoreleasing *)error {
+	return [self.renderDataSource dataForRowPageFirst: pageIndex error: error];
+}
+
+- (NSDictionary *)dataForRowPageLast:(NSUInteger)pageIndex error:(NSError * __autoreleasing *)error {
+	return [self.renderDataSource dataForRowPageLast: pageIndex error: error];
 }
 
 - (NSUInteger)rowIDFirstOfReport { return [self.renderDataSource rowIDFirstOfReport]; }

@@ -256,4 +256,37 @@
 	XCTAssertEqualObjects([reference formattedStringForValue:@(1234.5)], @"1234.50");
 }
 
+
+- (void)testErrorMethodsReportUnresolvedDefinitionAndUnrepresentableDecimal {
+	RptqStoreContext *context = [self inMemoryContext];
+	RptqDocument *document = [RptqDocument newDocumentForManagedObjectContext:context];
+	RptqDocumentElementAggregate *missingElement = [self aggregateElementInContext:context field:nil];
+	missingElement.functionType = MTAggregateFunctionTypeSum;
+	MADDataReferenceAggregateDatasourceDouble *datasource = [[MADDataReferenceAggregateDatasourceDouble alloc] init];
+	datasource.database = [MADMock mockDatabase];
+	MADDocumentObjectDataReferenceAggregate *missing = [self referenceForElement:missingElement datasource:datasource];
+	NSError *error = nil;
+	XCTAssertNil([missing fieldKeyWithError:&error]);
+	XCTAssertEqualObjects(error.domain, MADReportRenderErrorDomain);
+	XCTAssertEqual(error.code, MADReportRenderErrorAggregateDefinitionInvalid);
+	XCTAssertEqualObjects(error.userInfo[MADReportRenderAggregateFunctionErrorKey], @"SUM");
+	XCTAssertEqualObjects(error.userInfo[MADReportRenderPageIndexErrorKey], @2);
+	XCTAssertNotNil(error.userInfo[MADReportRenderElementIdentifierErrorKey]);
+	XCTAssertEqualObjects(error.userInfo[MADReportRenderOperationErrorKey], @"aggregate");
+
+	RptqQueryField *field = [self queryFieldNamed:@"Total" tableName:@"Invoice" context:context document:document];
+	field.databaseSchemaField.dataType = MADDataTypeDecimal;
+	field.databaseSchemaField.decimals = 2;
+	RptqDocumentElementAggregate *element = [self aggregateElementInContext:context field:field];
+	element.functionType = MTAggregateFunctionTypeSum;
+	MADDocumentObjectDataReferenceAggregate *reference = [self referenceForElement:element datasource:datasource];
+	error = nil;
+	XCTAssertNil([reference formattedStringForValue:@"NaN" error:&error]);
+	XCTAssertEqualObjects(error.domain, MADReportRenderErrorDomain);
+	XCTAssertEqual(error.code, MADReportRenderErrorAggregateValueUnrepresentable);
+	XCTAssertEqualObjects(error.userInfo[MADReportRenderAggregateFunctionErrorKey], @"SUM");
+	XCTAssertEqualObjects(error.userInfo[MADReportRenderAggregateFieldErrorKey], @"Total");
+	XCTAssertGreaterThan(error.localizedFailureReason.length, 0u);
+}
+
 @end

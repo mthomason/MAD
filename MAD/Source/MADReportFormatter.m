@@ -209,6 +209,15 @@ typedef NSComparisonResult (*MADGroupLevelComparator)(id value, id value2, MADDa
 // publishes mid-pass cannot pair one generation's cache key with another's rows.
 - (MADDataResult *)renderResult {
 	id <MADDocumentRenderProtocol> layout = self.layout;
+	// An explicit pin -- an export's captured result, including an explicit nil
+	// when the document had no published result -- outranks the live node map.
+	// Without this check a concurrent refresh publishing new nodeResults could
+	// replace the pinned generation between the export's capture and page layout.
+	BOOL explicitlyPinned = [layout respondsToSelector: @selector(isRenderResultExplicitlyPinned)] &&
+							layout.isRenderResultExplicitlyPinned;
+	if (explicitlyPinned && [layout respondsToSelector: @selector(pinnedRenderResult)]) {
+		return layout.pinnedRenderResult;
+	}
 	// A specific node's result (a leaf or intermediate composer), when the renderer
 	// is scoped to one, before the document's own pin/current result.  A non-root
 	// node without a retained result must not borrow the root's result: that would
@@ -432,8 +441,16 @@ static MADGroupLevelComparator MADComparisonFunctionForDataType(MADDataType data
 		NSArray <NSSortDescriptor *> *sortDescriptors = self.sections.groupSortDescriptors;
 		NSMutableArray <NSNumber *> *dataTypes = [[NSMutableArray alloc] initWithCapacity:sortDescriptors.count];
 		// The pinned generation's columns, so a group's comparison type matches the
-		// rows this pass reads rather than a newer result's live table.
-		MADDataTableFast *dataTable = self.renderResult.dataTable ?: self.layout.dataTable;
+		// rows this pass reads rather than a newer result's live table.  An explicit
+		// nil pin means the export captured no result, so it must not read the live
+		// table either; only an unpinned legacy path falls back to it.
+		MADDataResult *renderResult = self.renderResult;
+		id <MADDocumentRenderProtocol> layout = self.layout;
+		BOOL explicitNilPin = renderResult == nil &&
+			[layout respondsToSelector: @selector(isRenderResultExplicitlyPinned)] &&
+			layout.isRenderResultExplicitlyPinned;
+		MADDataTableFast *dataTable = renderResult != nil ? renderResult.dataTable
+			: (explicitNilPin ? nil : layout.dataTable);
 		NSDictionary <NSString *, MADDataColumn *> *columns = dataTable.columns;
 		NSUInteger groupLevel = 0;
 		for (NSSortDescriptor *sortDescriptor in sortDescriptors) {

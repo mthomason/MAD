@@ -12,6 +12,7 @@
 #endif
 
 #import <MADSqlite3/MADDataTableFast.h>
+#include <math.h>
 #import <MADFoundation/madlib.h>
 #import <MADFoundation/MADApplication.h>
 #import <MADFoundation/MADApplicationProtocol.h>
@@ -19,6 +20,7 @@
 #import <MADFoundation/MADCacheProtocol.h>
 #import <MADFoundation/MADDataProtocol.h>
 #import <MADFoundation/MADDataColumn.h>
+#import <MADFoundation/MADDataType.h>
 
 #import <MADDataStructures/MADIndex.h>
 #import <Foundation/NSIndexSet.h>
@@ -119,6 +121,27 @@ static os_log_t mlog;
 - (NSURL *)cacheUrlForStoredValue:(nullable NSString *)stored;
 
 @end
+
+static BOOL MADDataTableFastValueIsUnrepresentable(MADResult *value, MADDataType dataType) {
+	if (value == nil) return YES;
+	if (dataType == MADDataTypeDecimal && [value isKindOfClass:[NSString class]]) return YES;
+	if ([value isKindOfClass:[NSNumber class]] && !MADNumberIsBoolean((NSNumber *)value)) {
+		double numeric = [(NSNumber *)value doubleValue];
+		if (!isfinite(numeric)) return YES;
+	}
+	return NO;
+}
+
+static NSError *MADDataTableFastColumnRepresentationError(NSString *columnIdentifier) {
+	return [NSError errorWithDomain:MADDatabaseSqlite3ErrorDomain
+							   code:MADDatabaseSqlite3ErrorValueUnrepresentable
+						   userInfo:@{
+		NSLocalizedDescriptionKey: NSLocalizedString(@"The query result could not be represented.", @"Error when a query result value cannot be converted."),
+		NSLocalizedFailureReasonErrorKey: [NSString stringWithFormat:
+			NSLocalizedString(@"The value for column '%@' could not be converted.", @"Failure reason naming the column whose group-key value could not be represented."),
+			columnIdentifier ?: @"?"],
+	}];
+}
 
 @implementation MADDataTableFast {
 	sqlite3_stmt *_statementInsert;
@@ -663,7 +686,6 @@ static os_log_t mlog;
 - (bool)insertRow:(NSArray<id> *)row error:(NSError * __autoreleasing *)error {
 	bool result = true;
 	_rowDataLastInserted = row;
-	self.rowCounter++;
 	
 	if (self.groupKeyIndexes == nil) {
 		[self setupGroupKeyIndexes];
@@ -673,73 +695,91 @@ static os_log_t mlog;
 	
 	if (_bulkInsertLoop) {
 		[self.bulkInsertQuery update];
-		
 		BOOL success = YES;
-		
 		if (_statementInsert == NULL) {
-
 			NSString *sql = [[NSString alloc] initWithString:[_bulkInsertQuery getSql:nil]];
 			char *csql = sqlite3_mprintf("%s", sql.UTF8String);
 			int prepare_result = sqlite3_prepare_v2(sqlite_database, csql, -1, &_statementInsert, NULL);
-			NSAssert(prepare_result == SQLITE_OK, @"ExecuteQueryWithSql failed (%s).", (char *)sqlite3_errmsg(sqlite_database));
 			success = prepare_result == SQLITE_OK;
+			if (!success) {
+				result = false;
+				if (error != NULL) {
+					*error = [NSError errorWithDomain:NSStringFromClass([self class]) code:3239 userInfo:@{
+						NSLocalizedFailureReasonErrorKey: NSLocalizedString(@"Error", @"Error"),
+						NSLocalizedDescriptionKey: [NSString stringWithCString:sqlite3_errmsg(sqlite_database) encoding:NSUTF8StringEncoding] ?: @""
+					}];
+				}
+			}
 			sqlite3_free(csql);
 			csql = NULL;
-			
 		}
-		
-		NSUInteger columnCounter = 0;
-		for (id docObject in row) {
-			NSString *fieldName = self.columnKeys[columnCounter];
-			MADDataColumn *column = self.queryColumns[fieldName];
-			
-			MADDatabaseDataBinding *databinding = [[MADDatabaseDataBinding alloc] initWithDataType: column.type
-																						fieldIndex: columnCounter
-																							 value: docObject];
-			[_databaseForInserts bindStatement:(void **)&_statementInsert withBindings:databinding];
-			columnCounter++;
+		if (result) {
+			NSUInteger columnCounter = 0;
+			for (id docObject in row) {
+				NSString *fieldName = self.columnKeys[columnCounter];
+				MADDataColumn *column = self.queryColumns[fieldName];
+				MADDatabaseDataBinding *databinding = [[MADDatabaseDataBinding alloc] initWithDataType: column.type
+																							fieldIndex: columnCounter
+																								 value: docObject];
+				if (![_databaseForInserts bindStatement:(void **)&_statementInsert withBindings:databinding]) {
+					result = false;
+					if (error != NULL) {
+						*error = [NSError errorWithDomain:NSStringFromClass([self class]) code:3239 userInfo:@{
+							NSLocalizedFailureReasonErrorKey: NSLocalizedString(@"Error", @"Error"),
+							NSLocalizedDescriptionKey: [NSString stringWithCString:sqlite3_errmsg(sqlite_database) encoding:NSUTF8StringEncoding] ?: @""
+						}];
+					}
+					break;
+				}
+				columnCounter++;
+			}
 		}
-		
-		NSAssert(success, @"ExecuteQueryWithSql failed (%s).", (char *)sqlite3_errmsg(sqlite_database));
-		
-		// Execute the statement
-		if (sqlite3_step(_statementInsert) != SQLITE_DONE) {
+		if (result && sqlite3_step(_statementInsert) != SQLITE_DONE) {
+			result = false;
 			if (error != NULL) {
 				*error = [NSError errorWithDomain:NSStringFromClass([self class]) code:3239 userInfo:@{
 					NSLocalizedFailureReasonErrorKey: NSLocalizedString(@"Error", @"Error"),
 					NSLocalizedDescriptionKey: [NSString stringWithCString:sqlite3_errmsg(sqlite_database) encoding:NSUTF8StringEncoding] ?: @""
 				}];
-				result = false;
 			}
 		}
-		
-		// Clear bindings and reset the statement
-		if (sqlite3_clear_bindings(_statementInsert) != SQLITE_OK) {
-			if (error != NULL) {
-				*error = [NSError errorWithDomain:NSStringFromClass([self class]) code:3240 userInfo:@{
-					NSLocalizedFailureReasonErrorKey: NSLocalizedString(@"Error Clear Bindings", @"Error Clear Bindings"),
-					NSLocalizedDescriptionKey: [NSString stringWithCString:sqlite3_errmsg(sqlite_database) encoding:NSUTF8StringEncoding] ?: @""
-				}];
+		if (_statementInsert != NULL) {
+			if (sqlite3_clear_bindings(_statementInsert) != SQLITE_OK) {
 				result = false;
+				if (error != NULL) {
+					*error = [NSError errorWithDomain:NSStringFromClass([self class]) code:3240 userInfo:@{
+						NSLocalizedFailureReasonErrorKey: NSLocalizedString(@"Error Clear Bindings", @"Error Clear Bindings"),
+						NSLocalizedDescriptionKey: [NSString stringWithCString:sqlite3_errmsg(sqlite_database) encoding:NSUTF8StringEncoding] ?: @""
+					}];
+				}
 			}
-		}
-		
-		if (sqlite3_reset(_statementInsert) != SQLITE_OK) {
-			if (error != NULL) {
-				*error = [NSError errorWithDomain:NSStringFromClass([self class]) code:3240 userInfo:@{
-					NSLocalizedFailureReasonErrorKey: NSLocalizedString(@"Error Reset", @"Error Reset"),
-					NSLocalizedDescriptionKey: [NSString stringWithCString:sqlite3_errmsg(sqlite_database) encoding:NSUTF8StringEncoding] ?: @""
-				}];
+			if (sqlite3_reset(_statementInsert) != SQLITE_OK) {
 				result = false;
+				if (error != NULL) {
+					*error = [NSError errorWithDomain:NSStringFromClass([self class]) code:3240 userInfo:@{
+						NSLocalizedFailureReasonErrorKey: NSLocalizedString(@"Error Reset", @"Error Reset"),
+						NSLocalizedDescriptionKey: [NSString stringWithCString:sqlite3_errmsg(sqlite_database) encoding:NSUTF8StringEncoding] ?: @""
+					}];
+				}
 			}
 		}
 	} else {
 		MADQuery *query = [[MADQueryCacheAddRow alloc] initWithObject:self];
 		NSError * __autoreleasing errorQuery = NULL;
 		
-		__unused BOOL success = [_databaseForInserts executeQuery:query withError:&errorQuery];
-		NSAssert(success, @"%s at %s", sqlite3_errmsg(sqlite_database),
-				 __PRETTY_FUNCTION__);
+		BOOL success = [_databaseForInserts executeQuery:query withError:&errorQuery];
+		if (!success || errorQuery != nil) {
+			result = false;
+			if (error != NULL) {
+				*error = errorQuery ?: [NSError errorWithDomain:NSStringFromClass([self class]) code:3239 userInfo:@{
+					NSLocalizedFailureReasonErrorKey: NSLocalizedString(@"Error", @"Error"),
+					NSLocalizedDescriptionKey: [NSString stringWithCString:sqlite3_errmsg(sqlite_database) encoding:NSUTF8StringEncoding] ?: @""
+				}];
+			}
+		}
+	}
+	if (result) {
+		self.rowCounter++;
 	}
 	return result;
 }
@@ -750,22 +790,31 @@ static os_log_t mlog;
 // about 49 MB, which is the footprint a large report gets killed for.  The pool belongs here
 // because this is the only place that knows a row has ended, and because the caller is a
 // generic row loop over a <MADDataTableWriting> with no reason to know it needs one.
-- (void)addRowWithDataForFieldKeys:(NSDictionary <NSString *, id> *)row {
+- (BOOL)addRowWithDataForFieldKeys:(NSDictionary <NSString *, id> *)row
+							 error:(NSError * __autoreleasing *)error {
+	NSError *strongError = nil;
+	BOOL inserted = NO;
 	@autoreleasepool {
-
 		NSArray <NSString *> *columnKeys = self.columnKeys;
 		NSMutableArray *rowData = [[NSMutableArray alloc] initWithCapacity:columnKeys.count];
 		for (NSString *columnDefKey in columnKeys) {
-
 			MADDataColumn *columnDef = self.columns[columnDefKey];
 			id obj = row[columnDef.fieldName];
 			if (obj == nil) obj = [NSNull null];
 			[rowData addObject:obj];
-
 		}
-		NSError * __autoreleasing error = nil;
-		[self addRow:rowData error:&error];
+		inserted = [self addRow:rowData error:&strongError];
+	}
+	if (error != NULL) *error = strongError;
+	return inserted;
+}
 
+- (void)addRowWithDataForFieldKeys:(NSDictionary <NSString *, id> *)row {
+	@autoreleasepool {
+		NSError * __autoreleasing error = nil;
+		if (![self addRowWithDataForFieldKeys:row error:&error] && error != nil) {
+			os_log_error(mlog, "[MADDataTableFast %p] row insert failed: %@", self, error);
+		}
 	}
 }
 
@@ -1018,6 +1067,15 @@ static os_log_t mlog;
 
 	NSDictionary *result = nil;
 	MADDatabaseSqlite3 *databaseForSelects = self.databaseForSelects;
+	if (databaseForSelects == nil || databaseForSelects->_database == NULL) {
+		if (error != NULL) {
+			*error = [NSError errorWithDomain:MADDatabaseSqlite3ErrorDomain
+										 code:MADDatabaseSqlite3ErrorExecuteFailed
+									 userInfo:@{ NSLocalizedDescriptionKey:
+				NSLocalizedString(@"The query could not run because the result table has no database.", @"Error when a result table has no SQLite connection for a query.") }];
+		}
+		return nil;
+	}
 	sqlite3_stmt *statement = [self selectStatementForColumn:columnName
 													database:databaseForSelects
 													   error:error];
@@ -1041,8 +1099,16 @@ static os_log_t mlog;
 		sqlite3_bind_int64(statement, 1, (sqlite3_int64)rowID);
 		stepResult = sqlite3_step(statement);
 	}
-	if (stepResult == SQLITE_ROW || stepResult == SQLITE_DONE) {
+	if (stepResult == SQLITE_ROW) {
 		result = [self newCurrentObject:statement fieldKey:columnName];
+		MADDataColumn *column = self.columns[columnName];
+		MADResult *value = column != nil ? result[column.identifier] : nil;
+		if (column != nil && MADDataTableFastValueIsUnrepresentable(value, column.type)) {
+			if (error != NULL) *error = MADDataTableFastColumnRepresentationError(column.identifier ?: columnName);
+			result = nil;
+		}
+	} else if (stepResult == SQLITE_DONE) {
+		result = nil;
 	} else {
 		if (error != NULL) {
 			*error = [NSError errorWithDomain:NSStringFromClass([self class]) code:8927 userInfo:@{
@@ -1050,7 +1116,7 @@ static os_log_t mlog;
 				NSLocalizedDescriptionKey: [NSString stringWithCString:sqlite3_errstr(stepResult) encoding:NSUTF8StringEncoding] ?: @""
 			}];
 		}
-		result = [[NSDictionary alloc] init];
+		result = nil;
 	}
 	sqlite3_reset(statement);
 	sqlite3_clear_bindings(statement);
@@ -1208,16 +1274,32 @@ static os_log_t mlog;
 	char *queryString = sqlite3_mprintf("%s", sql.UTF8String);
 
 	MADDatabaseSqlite3 *databaseForSelects = self.databaseForSelects;
+	if (databaseForSelects == nil || databaseForSelects->_database == NULL) {
+		if (outError != NULL) {
+			*outError = [NSError errorWithDomain:MADDatabaseSqlite3ErrorDomain
+											 code:MADDatabaseSqlite3ErrorExecuteFailed
+										 userInfo:@{ NSLocalizedDescriptionKey:
+				NSLocalizedString(@"The query could not run because the result table has no database.", @"Error when a result table has no SQLite connection for a query.") }];
+		}
+		sqlite3_free(queryString);
+		return nil;
+	}
 	int sqlite3_prepare = sqlite3_prepare_v2(databaseForSelects->_database, queryString, -1, &statement, NULL);
 	if (sqlite3_prepare == SQLITE_OK) {
 		int stepResult = sqlite3_step(statement);
-		if (stepResult == SQLITE_ROW || stepResult == SQLITE_DONE) {
-			result = [self newCurrentObject:statement];
-			
-			MADIndex * lastDataForCacheId = [[MADIndex alloc] initWithIndex:cacheId
-																  andObject:result];
-			self.lastDataForCacheId = lastDataForCacheId;
-			
+		if (stepResult == SQLITE_ROW) {
+			NSError *rowConversionError = nil;
+			result = [self newCurrentObject:statement error:&rowConversionError];
+			if (result == nil || rowConversionError != nil) {
+				if (outError != NULL) *outError = rowConversionError ?: MADDataTableFastColumnRepresentationError(nil);
+				result = nil;
+			} else {
+				MADIndex * lastDataForCacheId = [[MADIndex alloc] initWithIndex:cacheId
+																	  andObject:result];
+				self.lastDataForCacheId = lastDataForCacheId;
+			}
+		} else if (stepResult == SQLITE_DONE) {
+			result = nil;
 		} else {
 			const char *sqlite3message = sqlite3_errstr(stepResult);
 			[NSString stringWithCString:sqlite3message encoding:NSUTF8StringEncoding];
@@ -1229,7 +1311,7 @@ static os_log_t mlog;
 				}];
 			}
 			os_log_error(mlog, "[MADDataTableFast %p dataForRow:%lu] Error: %@", self, (unsigned long)cacheId, message);
-			result = [[NSDictionary alloc] init];
+			result = nil;
 		}
 	} else {
 		const char *sqlite3message = sqlite3_errstr(sqlite3_prepare);
@@ -1275,15 +1357,59 @@ static os_log_t mlog;
 }
 
 - (NSArray <__kindof NSDictionary *> *)objectsForGroupKeys:(NSArray *)groupKeys {
-	
+	NSError *error = nil;
+	NSArray *results = [self objectsForGroupKeys:groupKeys error:&error];
+	if (error != nil) {
+		os_log_error(mlog, "%s SQL Error: %@", __PRETTY_FUNCTION__, error);
+	}
+	// The legacy selector is declared nonnull; failure-aware callers use the
+	// error variant above.
+	return results ?: @[];
+}
+
+- (nullable NSDictionary *)newCurrentObjectForGroupLookup:(sqlite3_stmt *)statement
+													error:(NSError * __autoreleasing *)error {
+	NSMutableDictionary *currentObject = [[NSMutableDictionary alloc] initWithCapacity:self.columns.count + 1];
+	int columnCounter = 0;
+	for (NSString *key in self.columnKeys) {
+		MADDataColumn *dataColumn = self.columns[key];
+		MADResult *columnValue = [MADDatabaseSqlite3 databaseResultValue: statement
+															columnNumber: columnCounter
+																dataType: dataColumn.type];
+		if (MADDataTableFastValueIsUnrepresentable(columnValue, dataColumn.type)) {
+			if (error != NULL) {
+				*error = [NSError errorWithDomain:MADDatabaseSqlite3ErrorDomain
+											 code:MADDatabaseSqlite3ErrorValueUnrepresentable
+										 userInfo:@{
+					NSLocalizedDescriptionKey: NSLocalizedString(@"The group data could not be represented.", @"Error when a group-key row value cannot be converted."),
+					NSLocalizedFailureReasonErrorKey: [NSString stringWithFormat:
+						NSLocalizedString(@"The value for column '%@' could not be converted.", @"Failure reason naming the column whose group-key value could not be represented."),
+						dataColumn.identifier ?: key],
+				}];
+			}
+			return nil;
+		}
+		[currentObject setValue: columnValue
+						 forKey: dataColumn.identifier];
+		columnCounter++;
+	}
+	if (sqlite3_column_count(statement) >= columnCounter) {
+		NSNumber *rowid = [[NSNumber alloc] initWithInt:sqlite3_column_int(statement, columnCounter)];
+		[currentObject setValue:rowid forKey:MADIdentifierROWID];
+	}
+	return currentObject;
+}
+
+- (NSArray <__kindof NSDictionary *> *)objectsForGroupKeys:(NSArray *)groupKeys
+													 error:(NSError * __autoreleasing *)error {
 	NSArray *whereClause = [[self whereClauseForGroupKeys:groupKeys] copy];
-	
+
 	NSNumber *selectFieldKeys = [[NSNumber alloc] initWithShort: MADQuerySelectFieldKeys];
 	NSNumber *selectTableName = [[NSNumber alloc] initWithShort: MADQuerySelectTableName];
 	NSNumber *selectPredicates = [[NSNumber alloc] initWithShort: MADQuerySelectPredicates];
 	NSNumber *selectSortDescriptors = [[NSNumber alloc] initWithShort: MADQuerySelectSortDescriptors];
 	NSNumber *selectFieldDescriptors = [[NSNumber alloc] initWithShort: MADQuerySelectFieldDescriptors];
-	
+
 	NSDictionary *querySelect = [[NSDictionary alloc] initWithObjectsAndKeys:
 								 self.columnKeys,         selectFieldKeys,
 								 self.tableName,          selectTableName,
@@ -1295,33 +1421,112 @@ static os_log_t mlog;
 	MADQuery <MADQueryDataBindingProtocol> *query = [[MADQuerySelectItemsForGroup alloc] initWithObject:querySelect];
 	
 	sqlite3_stmt *statement = NULL;
-	NSError *error = nil;
-	
-	NSString *sql = [[query getSql:&error] copy];
-	if (error != nil) {
-		os_log_error(mlog, "%s SQL Error: %@", __PRETTY_FUNCTION__, error);
+	NSError *sqlError = nil;
+	NSString *sql = [[query getSql:&sqlError] copy];
+	if (sqlError != nil || sql == nil || sql.length == 0) {
+		if (error != NULL) {
+			NSMutableDictionary *info = [NSMutableDictionary dictionary];
+			info[NSLocalizedDescriptionKey] = NSLocalizedString(@"The group-key query could not be generated.", @"Error when the group-key lookup cannot produce SQL.");
+			if (sqlError != nil) info[NSUnderlyingErrorKey] = sqlError;
+			*error = [NSError errorWithDomain:MADDatabaseSqlite3ErrorDomain
+										 code:MADDatabaseSqlite3ErrorExecuteFailed
+									 userInfo:info];
+		}
+		return nil;
 	}
-	
-	char *queryString = sqlite3_mprintf("%s", sql.UTF8String);
-	
 	MADDatabaseSqlite3 *databaseForSelects = self.databaseForSelects;
-	int sqlite3_prepare = sqlite3_prepare_v2(databaseForSelects->_database, queryString, -1, &statement, NULL);
-	
-	for (MADDatabaseDataBinding *dataBinding in query.binaryBindings) {
-		[databaseForSelects bindStatement: (void **)&statement withBindings: dataBinding];
+	if (databaseForSelects == nil || databaseForSelects->_database == NULL) {
+		if (error != NULL) {
+			*error = [NSError errorWithDomain:MADDatabaseSqlite3ErrorDomain
+										 code:MADDatabaseSqlite3ErrorExecuteFailed
+									 userInfo:@{ NSLocalizedDescriptionKey:
+				NSLocalizedString(@"The group-key query could not run because the result table has no database.", @"Error when a result table has no SQLite connection for a group-key lookup.") }];
+		}
+		return nil;
 	}
-	
-	NSMutableArray <__kindof NSDictionary *> *results = [[NSMutableArray alloc] init];
-	if (sqlite3_prepare == SQLITE_OK) {
-		while (sqlite3_step(statement) == SQLITE_ROW) {
-			NSDictionary *result = [self newCurrentObject:statement];
-			[results addObject:result];
+	char *queryString = sqlite3_mprintf("%s", sql.UTF8String);
+	if (queryString == NULL) {
+		if (error != NULL) {
+			*error = [NSError errorWithDomain:MADDatabaseSqlite3ErrorDomain
+										 code:MADDatabaseSqlite3ErrorExecuteFailed
+									 userInfo:@{ NSLocalizedDescriptionKey:
+				NSLocalizedString(@"The group-key query could not be prepared.", @"Error when SQLite could not allocate group-key query text.") }];
+		}
+		return nil;
+	}
+	int prepareResult = sqlite3_prepare_v2(databaseForSelects->_database, queryString, -1, &statement, NULL);
+	if (prepareResult != SQLITE_OK) {
+		NSString *reason = [NSString stringWithUTF8String: sqlite3_errmsg(databaseForSelects->_database)] ?: @"";
+		if (statement != NULL) sqlite3_finalize(statement);
+		sqlite3_free(queryString);
+		if (error != NULL) {
+			*error = [NSError errorWithDomain:MADDatabaseSqlite3ErrorDomain
+										 code:MADDatabaseSqlite3ErrorExecuteFailed
+									 userInfo:@{
+				NSLocalizedDescriptionKey: NSLocalizedString(@"The group-key query could not be prepared.", @"Error when a group-key lookup fails to prepare."),
+				NSLocalizedFailureReasonErrorKey: reason,
+			}];
+		}
+		return nil;
+	}
+	BOOL bound = YES;
+	for (MADDatabaseDataBinding *dataBinding in query.binaryBindings) {
+		if (![databaseForSelects bindStatement:(void **)&statement withBindings:dataBinding]) {
+			bound = NO;
+			break;
 		}
 	}
-	NSAssert(sqlite3_prepare == SQLITE_OK, @"%s at %s", sqlite3_errmsg(databaseForSelects->_database), __PRETTY_FUNCTION__);
+	if (!bound) {
+		NSString *reason = [NSString stringWithUTF8String: sqlite3_errmsg(databaseForSelects->_database)] ?: @"";
+		sqlite3_clear_bindings(statement);
+		sqlite3_finalize(statement);
+		sqlite3_free(queryString);
+		if (error != NULL) {
+			*error = [NSError errorWithDomain:MADDatabaseSqlite3ErrorDomain
+										 code:MADDatabaseSqlite3ErrorExecuteFailed
+									 userInfo:@{
+				NSLocalizedDescriptionKey: NSLocalizedString(@"The group-key query parameters could not be bound.", @"Error when a group-key lookup fails to bind its parameters."),
+				NSLocalizedFailureReasonErrorKey: reason,
+			}];
+		}
+		return nil;
+	}
+	NSMutableArray <__kindof NSDictionary *> *results = [[NSMutableArray alloc] init];
+	NSError *stepError = nil;
+	int stepResult = SQLITE_ROW;
+	while ((stepResult = sqlite3_step(statement)) == SQLITE_ROW) {
+		NSDictionary *result = [self newCurrentObjectForGroupLookup:statement error:&stepError];
+		if (result == nil) {
+			break;
+		}
+		[results addObject:result];
+	}
+	if (stepError == nil && stepResult != SQLITE_DONE) {
+		NSString *reason = [NSString stringWithUTF8String: sqlite3_errmsg(databaseForSelects->_database)] ?: @"";
+		stepError = [NSError errorWithDomain:MADDatabaseSqlite3ErrorDomain
+										code:MADDatabaseSqlite3ErrorExecuteFailed
+									userInfo:@{
+			NSLocalizedDescriptionKey: NSLocalizedString(@"The group-key query could not run.", @"Error when stepping a group-key lookup fails."),
+			NSLocalizedFailureReasonErrorKey: reason,
+		}];
+	}
 	sqlite3_clear_bindings(statement);
-	sqlite3_finalize(statement);
+	int finalizeResult = sqlite3_finalize(statement);
+	if (stepError == nil && finalizeResult != SQLITE_OK) {
+		NSString *reason = [NSString stringWithUTF8String: sqlite3_errmsg(databaseForSelects->_database)] ?: @"";
+		stepError = [NSError errorWithDomain:MADDatabaseSqlite3ErrorDomain
+										code:MADDatabaseSqlite3ErrorExecuteFailed
+									userInfo:@{
+			NSLocalizedDescriptionKey: NSLocalizedString(@"The group-key query could not complete.", @"Error when finalizing a group-key lookup fails."),
+			NSLocalizedFailureReasonErrorKey: reason,
+		}];
+	}
 	sqlite3_free(queryString);
+	if (stepError != nil) {
+		if (error != NULL) *error = stepError;
+		os_log_error(mlog, "%s SQL Error: %@", __PRETTY_FUNCTION__, stepError);
+		return nil;
+	}
 	return results;
 }
 
@@ -1496,28 +1701,101 @@ static os_log_t mlog;
 }
 
 - (NSObject <NSCopying, NSSecureCoding> *)runSelectQuery:(MADQuery <MADQueryDataBindingProtocol> *)query {
-	NSObject <NSCopying, NSSecureCoding> *result = nil;
-	sqlite3_stmt *statement = NULL;
 	NSError *error = nil;
-	NSString *sql = [[query getSql:&error] copy];
+	NSObject <NSCopying, NSSecureCoding> *result = [self runSelectQuery:query error:&error];
 	if (error != nil) {
 		os_log_error(mlog, "Error: %@", error);
 	}
-	const char *sqlc = sql.UTF8String;
-	char *queryString = sqlite3_mprintf("%s", sqlc);
-	MADDatabaseSqlite3 *databaseForSelects = self.databaseForSelects;
-	
-	BOOL success = sqlite3_prepare_v2(databaseForSelects->_database,
-									  queryString, -1, &statement, NULL) == SQLITE_OK;
-	
-	NSAssert(success, @"%s", sqlite3_errmsg(databaseForSelects->_database));
-	
-	for (MADDatabaseDataBinding *dataBinding in query.binaryBindings) {
-		[databaseForSelects bindStatement:(void **)&statement withBindings:dataBinding];
+	return result;
+}
+
+- (NSObject <NSCopying, NSSecureCoding> *)runSelectQuery:(MADQuery <MADQueryDataBindingProtocol> *)query
+												   error:(NSError * __autoreleasing *)error {
+	sqlite3_stmt *statement = NULL;
+	NSError *sqlError = nil;
+	NSString *sql = [[query getSql:&sqlError] copy];
+	if (sqlError != nil || sql == nil) {
+		if (error != NULL) {
+			NSMutableDictionary *info = [NSMutableDictionary dictionary];
+			info[NSLocalizedDescriptionKey] = NSLocalizedString(@"The query could not be generated.", @"Error when an aggregate or select query could not produce SQL.");
+			if (sqlError != nil) info[NSUnderlyingErrorKey] = sqlError;
+			*error = [NSError errorWithDomain:MADDatabaseSqlite3ErrorDomain
+										 code:MADDatabaseSqlite3ErrorExecuteFailed
+									 userInfo:info];
+		}
+		return nil;
 	}
-	
-	int stepResult = success ? sqlite3_step(statement) : SQLITE_ERROR;
-	if (success && stepResult == SQLITE_ROW) {
+	if (sql.length == 0) {
+		if (error != NULL) {
+			*error = [NSError errorWithDomain:MADDatabaseSqlite3ErrorDomain
+										 code:MADDatabaseSqlite3ErrorExecuteFailed
+									 userInfo:@{ NSLocalizedDescriptionKey:
+				NSLocalizedString(@"The query produced no SQL.", @"Error when an aggregate or select query generated empty SQL.") }];
+		}
+		return nil;
+	}
+	MADDatabaseSqlite3 *databaseForSelects = self.databaseForSelects;
+	if (databaseForSelects == nil || databaseForSelects->_database == NULL) {
+		if (error != NULL) {
+			*error = [NSError errorWithDomain:MADDatabaseSqlite3ErrorDomain
+										 code:MADDatabaseSqlite3ErrorExecuteFailed
+									 userInfo:@{ NSLocalizedDescriptionKey:
+				NSLocalizedString(@"The query could not run because the result table has no database.", @"Error when a result table has no SQLite connection for a query.") }];
+		}
+		return nil;
+	}
+	char *queryString = sqlite3_mprintf("%s", sql.UTF8String);
+	if (queryString == NULL) {
+		if (error != NULL) {
+			*error = [NSError errorWithDomain:MADDatabaseSqlite3ErrorDomain
+										 code:MADDatabaseSqlite3ErrorExecuteFailed
+									 userInfo:@{ NSLocalizedDescriptionKey:
+				NSLocalizedString(@"The query could not be prepared.", @"Error when SQLite could not allocate the query text.") }];
+		}
+		return nil;
+	}
+	int prepareResult = sqlite3_prepare_v2(databaseForSelects->_database, queryString, -1, &statement, NULL);
+	if (prepareResult != SQLITE_OK) {
+		NSString *reason = [NSString stringWithUTF8String: sqlite3_errmsg(databaseForSelects->_database)] ?: @"";
+		if (statement != NULL) sqlite3_finalize(statement);
+		sqlite3_free(queryString);
+		if (error != NULL) {
+			*error = [NSError errorWithDomain:MADDatabaseSqlite3ErrorDomain
+										 code:MADDatabaseSqlite3ErrorExecuteFailed
+									 userInfo:@{
+				NSLocalizedDescriptionKey: NSLocalizedString(@"The query could not be prepared.", @"Error when an aggregate or select query fails to prepare."),
+				NSLocalizedFailureReasonErrorKey: reason,
+			}];
+		}
+		return nil;
+	}
+	BOOL bound = YES;
+	for (MADDatabaseDataBinding *dataBinding in query.binaryBindings) {
+		if (![databaseForSelects bindStatement:(void **)&statement withBindings:dataBinding]) {
+			bound = NO;
+			break;
+		}
+	}
+	if (!bound) {
+		NSString *reason = [NSString stringWithUTF8String: sqlite3_errmsg(databaseForSelects->_database)] ?: @"";
+		sqlite3_clear_bindings(statement);
+		sqlite3_finalize(statement);
+		sqlite3_free(queryString);
+		if (error != NULL) {
+			*error = [NSError errorWithDomain:MADDatabaseSqlite3ErrorDomain
+										 code:MADDatabaseSqlite3ErrorExecuteFailed
+									 userInfo:@{
+				NSLocalizedDescriptionKey: NSLocalizedString(@"The query parameters could not be bound.", @"Error when an aggregate or select query fails to bind its parameters."),
+				NSLocalizedFailureReasonErrorKey: reason,
+			}];
+		}
+		return nil;
+	}
+
+	int stepResult = sqlite3_step(statement);
+	NSObject <NSCopying, NSSecureCoding> *result = nil;
+	NSError *resultError = nil;
+	if (stepResult == SQLITE_ROW) {
 		MADDataType resultDataType = MADDataTypeUnknown;
 		if ([query conformsToProtocol: @protocol(MADQueryResultDataTypeProtocol)]) {
 			resultDataType = ((id <MADQueryResultDataTypeProtocol>)query).resultDataType;
@@ -1525,15 +1803,59 @@ static os_log_t mlog;
 		result = [MADDatabaseSqlite3 databaseResultValue: statement
 											columnNumber: 0
 												dataType: resultDataType];
-	} else if (success && stepResult != SQLITE_DONE) {
-		os_log_error(mlog, "[MADDataTableFast %p runSelectQuery] step failed: %s", self,
-					 sqlite3_errmsg(databaseForSelects->_database));
+		if (result == nil) {
+			resultError = [NSError errorWithDomain:MADDatabaseSqlite3ErrorDomain
+											   code:MADDatabaseSqlite3ErrorValueUnrepresentable
+										   userInfo:@{
+				NSLocalizedDescriptionKey: NSLocalizedString(@"The query result could not be represented.", @"Error when a query result value cannot be converted."),
+				NSLocalizedFailureReasonErrorKey: NSLocalizedString(@"The first column's value could not be converted to a result object.", @"Failure reason when SQLite returns a value that cannot be represented as a result."),
+			}];
+		} else if (resultDataType == MADDataTypeDecimal && [result isKindOfClass:[NSString class]]) {
+			result = nil;
+			resultError = [NSError errorWithDomain:MADDatabaseSqlite3ErrorDomain
+											   code:MADDatabaseSqlite3ErrorValueUnrepresentable
+										   userInfo:@{
+				NSLocalizedDescriptionKey: NSLocalizedString(@"The query result is not a representable decimal.", @"Error when an exact decimal query result cannot be represented."),
+				NSLocalizedFailureReasonErrorKey: NSLocalizedString(@"The exact decimal result could not be parsed as a finite decimal.", @"Failure reason when a query returns non-finite or unparseable decimal text."),
+			}];
+		} else if ([result isKindOfClass:[NSNumber class]] && !MADNumberIsBoolean((NSNumber *)result)) {
+			double numeric = [(NSNumber *)result doubleValue];
+			if (!isfinite(numeric)) {
+				result = nil;
+				resultError = [NSError errorWithDomain:MADDatabaseSqlite3ErrorDomain
+												   code:MADDatabaseSqlite3ErrorValueUnrepresentable
+											   userInfo:@{
+					NSLocalizedDescriptionKey: NSLocalizedString(@"The query result could not be represented.", @"Error when a query result value cannot be converted."),
+					NSLocalizedFailureReasonErrorKey: NSLocalizedString(@"The first column's value could not be converted to a result object.", @"Failure reason when SQLite returns a value that cannot be represented as a result."),
+				}];
+			}
+		}
+	} else if (stepResult != SQLITE_DONE) {
+		NSString *reason = [NSString stringWithUTF8String: sqlite3_errmsg(databaseForSelects->_database)] ?: @"";
+		resultError = [NSError errorWithDomain:MADDatabaseSqlite3ErrorDomain
+										   code:MADDatabaseSqlite3ErrorExecuteFailed
+									   userInfo:@{
+			NSLocalizedDescriptionKey: NSLocalizedString(@"The query could not run.", @"Error when an aggregate or select query fails while stepping."),
+			NSLocalizedFailureReasonErrorKey: reason,
+		}];
 	}
-	NSAssert(success, @"%s", sqlite3_errmsg(databaseForSelects->_database));
-	
-	sqlite3_clear_bindings(statement);
-	sqlite3_finalize(statement);
+	int finalizeResult = sqlite3_finalize(statement);
+	if (resultError == nil && finalizeResult != SQLITE_OK) {
+		NSString *reason = [NSString stringWithUTF8String: sqlite3_errmsg(databaseForSelects->_database)] ?: @"";
+		resultError = [NSError errorWithDomain:MADDatabaseSqlite3ErrorDomain
+										   code:MADDatabaseSqlite3ErrorExecuteFailed
+									   userInfo:@{
+			NSLocalizedDescriptionKey: NSLocalizedString(@"The query could not complete.", @"Error when finalizing a query fails."),
+			NSLocalizedFailureReasonErrorKey: reason,
+		}];
+		result = nil;
+	}
 	sqlite3_free(queryString);
+	if (resultError != nil) {
+		if (error != NULL) *error = resultError;
+		os_log_error(mlog, "[MADDataTableFast %p runSelectQuery] %@", self, resultError);
+		return nil;
+	}
 	return result;
 }
 
@@ -1571,6 +1893,29 @@ static os_log_t mlog;
 		}
 		columnCounter++;
 		//}
+	}
+	if (sqlite3_column_count(statement) >= columnCounter) {
+		NSNumber *rowid = [[NSNumber alloc] initWithInt:sqlite3_column_int(statement, columnCounter)];
+		[currentObject setValue:rowid forKey:MADIdentifierROWID];
+	}
+	return currentObject;
+}
+
+- (nullable NSDictionary <NSString *, MADResult *> *)newCurrentObject:(sqlite3_stmt *)statement
+																 error:(NSError * __autoreleasing *)error {
+	NSMutableDictionary *currentObject = [[NSMutableDictionary alloc] initWithCapacity:self.columns.count + 1];
+	int columnCounter = 0;
+	for (NSString *key in self.columnKeys) {
+		MADDataColumn *dataColumn = self.columns[key];
+		MADResult *columnValue = [MADDatabaseSqlite3 databaseResultValue: statement
+															columnNumber: columnCounter
+																dataType: dataColumn.type];
+		if (MADDataTableFastValueIsUnrepresentable(columnValue, dataColumn.type)) {
+			if (error != NULL) *error = MADDataTableFastColumnRepresentationError(dataColumn.identifier ?: key);
+			return nil;
+		}
+		[currentObject setValue: columnValue forKey: dataColumn.identifier];
+		columnCounter++;
 	}
 	if (sqlite3_column_count(statement) >= columnCounter) {
 		NSNumber *rowid = [[NSNumber alloc] initWithInt:sqlite3_column_int(statement, columnCounter)];

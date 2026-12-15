@@ -1573,7 +1573,17 @@ int err_handler(DBPROCESS *dbproc, int severity, int dberr, int oserr, char *dbe
 						}
 						
 						if (decimalConversionFailed) break;
-						[datatable addRowWithDataForFieldKeys:resultsForRow];
+						if ([datatable respondsToSelector:@selector(addRowWithDataForFieldKeys:error:)]) {
+							NSError *rowError = nil;
+							if (![datatable addRowWithDataForFieldKeys:resultsForRow error:&rowError]) {
+								decimalConversionFailed = YES;
+								decimalConversionError = rowError ?: [NSError errorWithDomain:MADDomainTDS code:1 userInfo:@{
+									NSLocalizedDescriptionKey: NSLocalizedString(@"SQL Server row fetch failed.", @"Error when storing a fetched SQL Server result row fails.") }];
+								break;
+							}
+						} else {
+							[datatable addRowWithDataForFieldKeys:resultsForRow];
+						}
 						[self readRow:rowCounter];
 						rowCounter++;
 					}

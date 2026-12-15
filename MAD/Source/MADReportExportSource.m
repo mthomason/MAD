@@ -101,6 +101,8 @@ static NSString *MADReportExportTypeName(MADDataType type) {
 @property (nonatomic, readwrite, copy) NSArray <NSString *> *columnKeys;
 @property (nonatomic, readwrite, copy) NSDictionary <NSString *, RptqDatabaseSchemaField *> *schemaFields;
 
+@property (readwrite, nonatomic, strong, nullable) MADDataTableFast *fallbackTable;
+@property (readwrite, nonatomic, assign) NSUInteger fallbackRowCount;
 @end
 
 @implementation MADReportExportSource
@@ -140,6 +142,10 @@ static NSString *MADReportExportTypeName(MADDataType type) {
 	// Pin the published generation now: a refresh that publishes while an exporter
 	// is running must not change the rows or the column map under it.
 	source.result = document.currentResult;
+	if (source.result == nil) {
+		source.fallbackTable = document.dataTable;
+		source.fallbackRowCount = document.numberOfResults;
+	}
 	source.sql = sql;
 	source.driverName = [MADReportExportSource driverNameForDocument: document];
 
@@ -153,7 +159,7 @@ static NSString *MADReportExportTypeName(MADDataType type) {
 	// builds them from the first row -- so the query's own field keys stand in, and
 	// the export still describes the shape of something empty rather than nothing
 	// (docs/developers/data-object.md section 3.6).
-	MADDataTableFast *table = source.result.dataTable ?: document.dataTable;
+	MADDataTableFast *table = source.result != nil ? source.result.dataTable : source.fallbackTable;
 	NSMutableArray <NSString *> *columnKeys = [NSMutableArray arrayWithCapacity: table.columnKeys.count];
 	for (NSString *tableColumnKey in table.columnKeys) {
 		MADDataColumn *column = table.columns[tableColumnKey];
@@ -263,12 +269,16 @@ static NSString *MADReportExportTypeName(MADDataType type) {
 	MADReportExportSource *source = [[MADReportExportSource alloc] init];
 	source.document = document;
 	source.result = document.currentResult;
+	if (source.result == nil) {
+		source.fallbackTable = document.dataTable;
+		source.fallbackRowCount = document.numberOfResults;
+	}
 	source.driverName = @"composed";
 	// The root has no single SQL statement the way an ordinary query does; a reader
 	// dispatches on the document's composition, not on this description.
 	source.sql = @"<composed root>";
 
-	MADDataTableFast *table = source.result.dataTable ?: document.dataTable;
+	MADDataTableFast *table = source.result != nil ? source.result.dataTable : source.fallbackTable;
 	NSMutableArray <NSString *> *columnKeys = [NSMutableArray arrayWithCapacity: table.columnKeys.count];
 	for (NSString *tableColumnKey in table.columnKeys) {
 		MADDataColumn *column = table.columns[tableColumnKey];
@@ -325,7 +335,7 @@ static NSString *MADReportExportTypeName(MADDataType type) {
 	}
 	// The stored column, when the document does not name the schema field: the table
 	// keys its columns by the c<hash> name, so the field key is looked up first.
-	MADDataTableFast *table = self.result.dataTable ?: self.document.dataTable;
+	MADDataTableFast *table = self.result != nil ? self.result.dataTable : self.fallbackTable;
 	NSString *tableColumnKey = [table columnKeyForColumnName: columnKey];
 	MADDataColumn *column = tableColumnKey != nil ? table.columns[tableColumnKey] : nil;
 	return column != nil ? MADReportExportTypeName(column.type) : nil;
@@ -335,24 +345,24 @@ static NSString *MADReportExportTypeName(MADDataType type) {
 
 - (NSUInteger)numberOfRows {
 	if (self.result != nil) return self.result.numberOfRows;
-	return self.document.numberOfResults;
+	return self.fallbackRowCount;
 }
 
 - (NSUInteger)enumerableRowCount {
-	MADDataTableFast *table = self.result.dataTable ?: self.document.dataTable;
+	MADDataTableFast *table = self.result != nil ? self.result.dataTable : self.fallbackTable;
 	if (table == nil || table.columns.count == 0) return 0;
 	return self.numberOfRows;
 }
 
 - (NSEnumerator <NSDictionary <NSString *, id> *> *)rowEnumerator {
-	MADDataTableFast *table = self.result.dataTable ?: self.document.dataTable;
+	MADDataTableFast *table = self.result != nil ? self.result.dataTable : self.fallbackTable;
 	return [table objectEnumerator];
 }
 
 - (nullable MADReportRowReader *)rowReaderFromRow:(NSUInteger)offset
 											limit:(NSUInteger)limit
 											error:(NSError * _Nullable __autoreleasing *)error {
-	MADDataTableFast *table = self.result.dataTable ?: self.document.dataTable;
+	MADDataTableFast *table = self.result != nil ? self.result.dataTable : self.fallbackTable;
 	if (table == nil || table.columns.count == 0) return nil;
 	MADDataTableObjectEnumerator *enumerator =
 		[table objectEnumeratorFromRow: offset limit: limit error: error];

@@ -925,7 +925,15 @@ intoResultTable:(id <MADDataTableWriting>)dataTable
 					rowDict[key] = obj ?: [NSNull null];
 				}
 				if (decimalError == nil) {
-					[dataTable addRowWithDataForFieldKeys:rowDict];
+					if ([dataTable respondsToSelector:@selector(addRowWithDataForFieldKeys:error:)]) {
+						NSError *rowError = nil;
+						if (![dataTable addRowWithDataForFieldKeys:rowDict error:&rowError]) {
+							decimalError = rowError ?: [NSError errorWithDomain:[self domain] code:4534 userInfo:@{
+								NSLocalizedDescriptionKey: NSLocalizedString(@"PostgreSQL row fetch failed.", @"Error when storing a fetched PostgreSQL result row fails.") }];
+						}
+					} else {
+						[dataTable addRowWithDataForFieldKeys:rowDict];
+					}
 				}
 			}
 			if (decimalError != nil) {

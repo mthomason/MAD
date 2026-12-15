@@ -20,6 +20,7 @@
 #import <MADFoundation/MADDataType.h>
 #import <MADFoundation/MADDataTable.h>
 #import <MADAPI/MADQuery.h>
+#import <MADAPI/MADDatabaseDataBinding.h>
 #import <Foundation/NSDecimalNumber.h>
 #import <MADSqlite3/MADDataTableFast.h>
 #import <MADSqlite3/MADDatabaseSqlite3.h>
@@ -368,6 +369,11 @@ static void testDecimalGroupKeyEqualityUsesCanonicalValue(void) {
 	if (matches.count == 1) {
 		MAD_PASS_EQUAL(MADDecimalCanonicalString([(NSDecimalNumber *)matches.firstObject[@"amount"] stringValue]), @"1158.38", "the matched decimal is exact");
 	}
+	NSError *error = nil;
+	NSArray *checked = [table objectsForGroupKeys:@[[NSDecimalNumber decimalNumberWithString:@"1158.380"]]
+											 error:&error];
+	MAD_PASS(error == nil, "the error-reporting group lookup succeeds");
+	MAD_PASS(checked.count == (NSUInteger)1, "the error-reporting group lookup returns the row");
 	MADSelectRemoveTempDirectory(directory);
 }
 
@@ -383,6 +389,113 @@ static void testDecimalAggregateRejectsNonFiniteValue(void) {
 	NSString *tableName = table.tableName;
 	id result = [table runSelectQuery:MADSelectDecimalAggregateQuery([NSString stringWithFormat:@"SELECT mad_decimal_sum(%@) FROM %@", columnKey, tableName])];
 	MAD_PASS(result == nil, "a non-finite decimal must fail the aggregate, not produce a result");
+	MADSelectRemoveTempDirectory(directory);
+}
+
+static void testRunSelectQueryErrorDistinguishesEmptyNullZeroAndFailures(void) {
+	NSURL *directory = MADSelectMakeTempDirectory();
+	MADDataTableFast *table = MADSelectFastTable(directory);
+	MADFlatSelectQuery *(^queryWithSQL)(NSString *) = ^MADFlatSelectQuery *(NSString *sql) {
+		MADFlatSelectQuery *query = [[MADFlatSelectQuery alloc] initWithObject:nil];
+		query.sql = sql;
+		query.binaryBindings = [NSMutableArray array];
+		return query;
+	};
+
+	NSError *error = nil;
+	id nullValue = [table runSelectQuery:queryWithSQL(@"SELECT NULL") error:&error];
+	MAD_PASS(error == nil, "SQL NULL is not a failure");
+	MAD_PASS_EQUAL(nullValue, [NSNull null], "SQL NULL is NSNull");
+
+	error = nil;
+	id zeroValue = [table runSelectQuery:queryWithSQL(@"SELECT 0") error:&error];
+	MAD_PASS(error == nil, "a valid zero is not a failure");
+	MAD_PASS_EQUAL(zeroValue, @0, "a valid zero is zero");
+
+	error = nil;
+	id emptyValue = [table runSelectQuery:queryWithSQL(@"SELECT 1 WHERE 0") error:&error];
+	MAD_PASS(emptyValue == nil, "no row answers nil");
+	MAD_PASS(error == nil, "no row is an empty result, not a failure");
+
+	error = nil;
+	id prepareFailure = [table runSelectQuery:queryWithSQL(@"SELECT missing_column FROM sqlite_master") error:&error];
+	MAD_PASS(prepareFailure == nil, "prepare failure answers nil");
+	MAD_PASS_EQUAL(error.domain, MADDatabaseSqlite3ErrorDomain, "prepare failure uses the sqlite domain");
+	MAD_PASS(error.code == MADDatabaseSqlite3ErrorExecuteFailed, "prepare failure uses ExecuteFailed");
+	MAD_PASS(error.localizedFailureReason.length > 0, "prepare failure has a reason");
+
+	MADFlatSelectQuery *bindQuery = queryWithSQL(@"SELECT ?");
+	MADDatabaseDataBinding *binding = [[MADDatabaseDataBinding alloc] initWithDataType:MADDataTypeInteger
+																		 fieldIndex:8
+																			  value:@1];
+	bindQuery.binaryBindings = [NSMutableArray arrayWithObject:binding];
+	error = nil;
+	id bindFailure = [table runSelectQuery:bindQuery error:&error];
+	MAD_PASS(bindFailure == nil, "bind failure answers nil");
+	MAD_PASS_EQUAL(error.domain, MADDatabaseSqlite3ErrorDomain, "bind failure uses the sqlite domain");
+	MAD_PASS(error.code == MADDatabaseSqlite3ErrorExecuteFailed, "bind failure uses ExecuteFailed");
+	MAD_PASS(error.localizedFailureReason.length > 0, "bind failure has a reason");
+
+	MADFlatSelectQuery *decimalConversion = queryWithSQL(@"SELECT 'NaN' AS v");
+	decimalConversion.resultDataType = MADDataTypeDecimal;
+	error = nil;
+	id invalidDecimal = [table runSelectQuery:decimalConversion error:&error];
+	MAD_PASS(invalidDecimal == nil, "an unrepresentable decimal answers nil");
+	MAD_PASS_EQUAL(error.domain, MADDatabaseSqlite3ErrorDomain, "unrepresentable decimal uses the sqlite domain");
+	MAD_PASS(error.code == MADDatabaseSqlite3ErrorValueUnrepresentable, "unrepresentable decimal uses ValueUnrepresentable");
+	MADSelectRemoveTempDirectory(directory);
+}
+
+static void testRunSelectQueryErrorReportsDecimalArithmeticAndValueFailures(void) {
+	NSURL *directory = MADSelectMakeTempDirectory();
+	MADDataTableFast *table = MADSelectFastTable(directory);
+	MADDataColumn *column = [MADDataColumn newDataColumnWithIdentifier:@"amount"];
+	column.fieldName = column.identifier;
+	column.type = MADDataTypeDecimal;
+	[table addColumn:column];
+	NSString *amountKey = table.columnKeys[0];
+	NSString *tableName = table.tableName;
+	for (NSString *text in @[@"1", @"-15.25", @"-16.25"]) {
+		[table addRowWithDataForFieldKeys:@{@"amount": [NSDecimalNumber decimalNumberWithString:text]}];
+	}
+	NSError *error = nil;
+	id negativeSum = [table runSelectQuery:MADSelectDecimalAggregateQuery([NSString stringWithFormat:@"SELECT mad_decimal_sum(%@) FROM %@", amountKey, tableName])
+									 error:&error];
+	MAD_PASS(error == nil, "the negative exact sum succeeds");
+	MAD_PASS_EQUAL(MADDecimalCanonicalString([(NSDecimalNumber *)negativeSum stringValue]), @"-30.5", "negative exact sum is exact");
+
+	MADDataTableFast *overflowTable = [[MADDataTableFast alloc] initWithId:8 cacheDirectory:directory];
+	MADDataColumn *overflowColumn = [MADDataColumn newDataColumnWithIdentifier:@"amount"];
+	overflowColumn.fieldName = overflowColumn.identifier;
+	overflowColumn.type = MADDataTypeDecimal;
+	[overflowTable addColumn:overflowColumn];
+	[overflowTable addRowWithDataForFieldKeys:@{@"amount": [NSDecimalNumber decimalNumberWithString:@"99999999999999999999999999999999999999"]}];
+	[overflowTable addRowWithDataForFieldKeys:@{@"amount": [NSDecimalNumber decimalNumberWithString:@"99999999999999999999999999999999999998"]}];
+	error = nil;
+	id overflow = [overflowTable runSelectQuery:MADSelectDecimalAggregateQuery([NSString stringWithFormat:@"SELECT mad_decimal_sum(%@) FROM %@",
+																				 overflowTable.columnKeys[0], overflowTable.tableName])
+										  error:&error];
+	MAD_PASS(overflow == nil, "overflow answers nil");
+	MAD_PASS(error != nil, "overflow reports an error");
+	MAD_PASS_EQUAL(error.domain, MADDatabaseSqlite3ErrorDomain, "overflow uses the sqlite domain");
+	MAD_PASS(error.code == MADDatabaseSqlite3ErrorExecuteFailed, "overflow uses ExecuteFailed");
+	MAD_PASS(error.localizedFailureReason.length > 0, "overflow has a reason");
+
+	MADDataTableFast *nonFiniteTable = [[MADDataTableFast alloc] initWithId:9 cacheDirectory:directory];
+	MADDataColumn *nonFiniteColumn = [MADDataColumn newDataColumnWithIdentifier:@"amount"];
+	nonFiniteColumn.fieldName = nonFiniteColumn.identifier;
+	nonFiniteColumn.type = MADDataTypeDecimal;
+	[nonFiniteTable addColumn:nonFiniteColumn];
+	[nonFiniteTable addRowWithDataForFieldKeys:@{@"amount": [NSDecimalNumber decimalNumberWithString:@"NaN"]}];
+	error = nil;
+	id nonFinite = [nonFiniteTable runSelectQuery:MADSelectDecimalAggregateQuery([NSString stringWithFormat:@"SELECT mad_decimal_sum(%@) FROM %@",
+																				  nonFiniteTable.columnKeys[0], nonFiniteTable.tableName])
+											error:&error];
+	MAD_PASS(nonFinite == nil, "non-finite answers nil");
+	MAD_PASS(error != nil, "non-finite reports an error");
+	MAD_PASS_EQUAL(error.domain, MADDatabaseSqlite3ErrorDomain, "non-finite uses the sqlite domain");
+	MAD_PASS(error.code == MADDatabaseSqlite3ErrorExecuteFailed, "non-finite uses ExecuteFailed");
+	MAD_PASS(error.localizedFailureReason.length > 0, "non-finite has a reason");
 	MADSelectRemoveTempDirectory(directory);
 }
 
@@ -403,4 +516,6 @@ MAD_TEST_MAIN("MADDataTableFastSelectTests",
 	MAD_TEST(testDecimalColumnSortsNumerically),
 	MAD_TEST(testDecimalAggregatesAreExact),
 	MAD_TEST(testDecimalGroupKeyEqualityUsesCanonicalValue),
-	MAD_TEST(testDecimalAggregateRejectsNonFiniteValue));
+	MAD_TEST(testDecimalAggregateRejectsNonFiniteValue),
+	MAD_TEST(testRunSelectQueryErrorDistinguishesEmptyNullZeroAndFailures),
+	MAD_TEST(testRunSelectQueryErrorReportsDecimalArithmeticAndValueFailures));

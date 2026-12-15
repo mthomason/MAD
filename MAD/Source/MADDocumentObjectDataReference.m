@@ -7,6 +7,8 @@
 //
 
 #import "MADDocumentObjectDataReference.h"
+#import <MADFoundation/MADDataType.h>
+#include <math.h>
 #import "RptqDocumentElement+Extras.h"
 #import "RptqDocumentElementAggregate.h"
 #import "RptqTextStyle.h"
@@ -246,18 +248,73 @@
 - (MTAggregateFunctionType)functionType { return self.item.functionType; }
 - (BOOL)calculateInMemory { return self.functionType == MTAggregateFunctionTypeFirst || self.functionType == MTAggregateFunctionTypeLast; }
 
+static NSString *MADAggregateRenderFunctionName(MTAggregateFunctionType functionType) {
+	switch (functionType) {
+		case MTAggregateFunctionTypeCount: return @"COUNT";
+		case MTAggregateFunctionTypeFirst: return @"FIRST";
+		case MTAggregateFunctionTypeLast: return @"LAST";
+		case MTAggregateFunctionTypeMax: return @"MAX";
+		case MTAggregateFunctionTypeMean: return @"AVG";
+		case MTAggregateFunctionTypeMin: return @"MIN";
+		case MTAggregateFunctionTypeSum: return @"SUM";
+		default: return @"aggregate";
+	}
+}
+
+static NSError *MADAggregateDefinitionErrorWithCode(MADDocumentObjectDataReferenceAggregate *reference,
+													RptqDocumentElementAggregate *item,
+													MTAggregateFunctionType functionType,
+													NSString *fieldName,
+													NSString *description,
+													NSString *reason,
+													NSInteger code) {
+	NSMutableDictionary *info = [NSMutableDictionary dictionary];
+	info[NSLocalizedDescriptionKey] = description;
+	if (reason.length > 0) info[NSLocalizedFailureReasonErrorKey] = reason;
+	if (item != nil) info[MADReportRenderElementIdentifierErrorKey] = @(item.identifier);
+	info[MADReportRenderPageIndexErrorKey] = @(reference.pageIndex);
+	info[MADReportRenderAggregateFunctionErrorKey] = MADAggregateRenderFunctionName(functionType);
+	if (fieldName.length > 0) info[MADReportRenderAggregateFieldErrorKey] = fieldName;
+	info[MADReportRenderOperationErrorKey] = @"aggregate";
+	return [NSError errorWithDomain:MADReportRenderErrorDomain
+							   code:code
+						   userInfo:info];
+}
+
+static NSError *MADAggregateDefinitionError(MADDocumentObjectDataReferenceAggregate *reference,
+											RptqDocumentElementAggregate *item,
+											MTAggregateFunctionType functionType,
+											NSString *fieldName,
+											NSString *reason) {
+	return MADAggregateDefinitionErrorWithCode(reference, item, functionType, fieldName,
+		NSLocalizedString(@"The aggregate element could not be resolved.", @"Error when an aggregate element's definition cannot be resolved."),
+		reason, MADReportRenderErrorAggregateDefinitionInvalid);
+}
+
 - (NSString *)fieldKey {
+	return [self fieldKeyWithError:NULL];
+}
+
+- (NSString *)fieldKeyWithError:(NSError * __autoreleasing *)error {
 	os_log_t logger = GetMadLog();
 	
 	RptqDocumentElementAggregate *aggItem = self.item;
 	if (!aggItem) {
 		os_log_error(logger, "MADDocumentObjectDataReferenceAggregate (self: %p): fieldKey - self.item (RptqDocumentElementAggregate) is NIL. PageIndex: %lu, DetailRowId: %lu", self, (unsigned long)self.pageIndex, (unsigned long)self.detailRowId);
+		if (error != NULL) {
+			*error = MADAggregateDefinitionError(self, nil, self.functionType, nil,
+				NSLocalizedString(@"The element is not an aggregate element.", @"Failure reason when the data reference has no aggregate element."));
+		}
 		return nil;
 	}
 	
 	RptqQueryField *aggregateField = aggItem.aggregateField;
 	if (!aggregateField) {
 		os_log_error(logger, "MADDocumentObjectDataReferenceAggregate (self: %p, item: %p, itemID: %lld): fieldKey - self.item.aggregateField is NIL. PageIndex: %lu, DetailRowId: %lu, FunctionType: %@", self, aggItem, aggItem.identifier, (unsigned long)self.pageIndex, (unsigned long)self.detailRowId, NSStringFromMADAggregateFunctionType(self.functionType));
+		if (error != NULL) {
+			*error = MADAggregateDefinitionError(self, aggItem, self.functionType, nil,
+				NSLocalizedString(@"The aggregate element does not reference a query field.", @"Failure reason when an aggregate element has no field."));
+		}
 		return nil;
 	}
 	// A composed root's output field addresses the composed result table by its
@@ -271,17 +328,30 @@
 	RptqDatabaseSchemaField *dbSchemaField = aggregateField.databaseSchemaField;
 	if (!dbSchemaField) {
 		os_log_error(logger, "MADDocumentObjectDataReferenceAggregate (self: %p, item: %p, itemID: %lld): fieldKey - self.item.aggregateField.databaseSchemaField is NIL. PageIndex: %lu, DetailRowId: %lu, FunctionType: %@", self, aggItem, aggItem.identifier, (unsigned long)self.pageIndex, (unsigned long)self.detailRowId, NSStringFromMADAggregateFunctionType(self.functionType));
+		if (error != NULL) {
+			*error = MADAggregateDefinitionError(self, aggItem, self.functionType, nil,
+				NSLocalizedString(@"The aggregate field has no schema field.", @"Failure reason when an aggregate's query field has no schema field."));
+		}
 		return nil;
 	}
 	
 	NSString *fieldName = dbSchemaField.name;
 	if (!fieldName || fieldName.length == 0) {
 		os_log_error(logger, "MADDocumentObjectDataReferenceAggregate (self: %p, item: %p, itemID: %lld): fieldKey - self.item.aggregateField.databaseSchemaField.name is NIL or empty. PageIndex: %lu, DetailRowId: %lu, FunctionType: %@", self, aggItem, aggItem.identifier, (unsigned long)self.pageIndex, (unsigned long)self.detailRowId, NSStringFromMADAggregateFunctionType(self.functionType));
+		if (error != NULL) {
+			*error = MADAggregateDefinitionError(self, aggItem, self.functionType, nil,
+				NSLocalizedString(@"The aggregate field's schema field has no name.", @"Failure reason when an aggregate's schema field name is empty."));
+		}
+		return nil;
 	}
 	
 	RptqQueryTable *queryTable = aggregateField.inQueryTable;
 	if (!queryTable) {
 		os_log_error(logger, "MADDocumentObjectDataReferenceAggregate (self: %p, item: %p, itemID: %lld): fieldKey - self.item.aggregateField.inQueryTable is NIL. PageIndex: %lu, DetailRowId: %lu, FunctionType: %@, FieldName: %@", self, aggItem, aggItem.identifier, (unsigned long)self.pageIndex, (unsigned long)self.detailRowId, NSStringFromMADAggregateFunctionType(self.functionType), fieldName);
+		if (error != NULL) {
+			*error = MADAggregateDefinitionError(self, aggItem, self.functionType, fieldName,
+				NSLocalizedString(@"The aggregate field has no query table.", @"Failure reason when an aggregate's field has no query table."));
+		}
 		return nil;
 	}
 	
@@ -289,23 +359,76 @@
 	NSObject <MADPrintPageRendererDataSourceProtocol> *datasource = self.datasource;
 	if (!datasource) {
 		os_log_debug(logger, "MADDocumentObjectDataReferenceAggregate (self: %p, item: %p, itemID: %lld): fieldKey - self.datasource is NIL. PageIndex: %lu, DetailRowId: %lu, FunctionType: %@, FieldName: %@", self, aggItem, aggItem.identifier, (unsigned long)self.pageIndex, (unsigned long)self.detailRowId, NSStringFromMADAggregateFunctionType(self.functionType), fieldName);
+		if (error != NULL) {
+			*error = MADAggregateDefinitionError(self, aggItem, self.functionType, fieldName,
+				NSLocalizedString(@"The aggregate has no data source.", @"Failure reason when the render data source is unavailable."));
+		}
 		return nil;
 	}
 	
 	MADDatabase *database = [self databaseForQueryField: aggregateField];
 	if (!database) {
 		os_log_debug(logger, "MADDocumentObjectDataReferenceAggregate (self: %p, item: %p, itemID: %lld): fieldKey - no database is available. PageIndex: %lu, DetailRowId: %lu, FunctionType: %@, FieldName: %@", self, aggItem, aggItem.identifier, (unsigned long)self.pageIndex, (unsigned long)self.detailRowId, NSStringFromMADAggregateFunctionType(self.functionType), fieldName);
+		if (error != NULL) {
+			*error = MADAggregateDefinitionError(self, aggItem, self.functionType, fieldName,
+				NSLocalizedString(@"The aggregate field's database is unavailable.", @"Failure reason when no database is available for an aggregate field."));
+		}
 		return nil;
 	}
 	
-	return [database queryKey:fieldName table:queryAlias];
+	NSString *key = [database queryKey:fieldName table:queryAlias];
+	if (key.length == 0) {
+		if (error != NULL) {
+			*error = MADAggregateDefinitionError(self, aggItem, self.functionType, fieldName,
+				NSLocalizedString(@"The aggregate field could not be mapped to a result column.", @"Failure reason when a query key cannot be derived for an aggregate field."));
+		}
+		return nil;
+	}
+	return key;
 }
 
 - (NSString *)formattedStringForValue:(id)value {
-	RptqDatabaseSchemaField *schemaField = self.item.aggregateField.databaseSchemaField;
-	return [self.item formattedString:schemaField.dataType
-							 forValue:value
-							 decimals:schemaField.decimals];
+	return [self formattedStringForValue:value error:NULL];
+}
+
+- (NSString *)formattedStringForValue:(id)value error:(NSError * __autoreleasing *)error {
+	RptqDocumentElementAggregate *aggItem = self.item;
+	RptqDatabaseSchemaField *schemaField = aggItem.aggregateField.databaseSchemaField;
+	if (!aggItem || !schemaField) {
+		if (error != NULL) {
+			*error = MADAggregateDefinitionError(self, aggItem, self.functionType,
+				aggItem.aggregateField.databaseSchemaField.name,
+				NSLocalizedString(@"The aggregate field's schema field is unavailable for formatting.", @"Failure reason when an aggregate result cannot be formatted without schema metadata."));
+		}
+		return nil;
+	}
+	if (schemaField.dataType == MADDataTypeDecimal && [value isKindOfClass:[NSString class]]) {
+		if (MADDecimalNumberFromString((NSString *)value) == nil) {
+			if (error != NULL) {
+				*error = MADAggregateDefinitionErrorWithCode(self, aggItem, self.functionType,
+					schemaField.name,
+					NSLocalizedString(@"The exact decimal aggregate is not representable.", @"Error when an exact decimal aggregate result cannot be represented."),
+					NSLocalizedString(@"The exact decimal result could not be parsed as a finite decimal.", @"Failure reason when an aggregate returns non-finite or unparseable decimal text."),
+					MADReportRenderErrorAggregateValueUnrepresentable);
+			}
+			return nil;
+		}
+	} else if ([value isKindOfClass:[NSNumber class]] && !MADNumberIsBoolean((NSNumber *)value)) {
+		double numeric = [(NSNumber *)value doubleValue];
+		if (!isfinite(numeric)) {
+			if (error != NULL) {
+				*error = MADAggregateDefinitionErrorWithCode(self, aggItem, self.functionType,
+					schemaField.name,
+					NSLocalizedString(@"The query result could not be represented.", @"Error when an aggregate result value cannot be converted."),
+					NSLocalizedString(@"The first column's value could not be converted to a result object.", @"Failure reason when SQLite returns a value that cannot be represented as a result."),
+					MADReportRenderErrorAggregateValueUnrepresentable);
+			}
+			return nil;
+		}
+	}
+	return [aggItem formattedString:schemaField.dataType
+							forValue:value
+							decimals:schemaField.decimals];
 }
 
 @end

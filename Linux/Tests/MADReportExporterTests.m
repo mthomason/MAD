@@ -175,9 +175,13 @@ static MADHeadlessDocument *MADExporterDocument(void) {
 
 #pragma mark - Publication fixtures
 
+static BOOL MADExporterRefreshDocument(MADHeadlessDocument *document, NSError **outError);
+static RptqQueryPredicate *MADExporterAddImpossiblePredicate(MADHeadlessDocument *document);
+
 // A document whose publication commit can be failed after the rows are staged.
 @interface MADFailingPublicationDocument : MADHeadlessDocument
 @property (nonatomic, assign) BOOL failPublication;
+@property (nonatomic, assign) BOOL publishOnNextFormat;
 @end
 
 @implementation MADFailingPublicationDocument
@@ -191,6 +195,16 @@ static MADHeadlessDocument *MADExporterDocument(void) {
 		return NO;
 	}
 	return [super writePublishedColumnMapData: data toURL: url error: error];
+}
+- (void)format {
+	if (self.publishOnNextFormat) {
+		self.publishOnNextFormat = NO;
+		RptqQueryPredicate *predicate = MADExporterAddImpossiblePredicate(self);
+		NSError *error = nil;
+		MADExporterRefreshDocument(self, &error);
+		MAD_PASS(predicate != nil, "the format-time publish built its predicate");
+	}
+	[super format];
 }
 @end
 
@@ -866,6 +880,29 @@ static void testRenderOperationPinsOneGeneration(void) {
 	MADExporterRemovePredicate(document, predicate);
 }
 
+static void testRootRenderPreparationPinsOneGenerationAcrossAPublish(void) {
+	MADFailingPublicationDocument *document = MADExporterNewPublicationDocument();
+	MAD_NEED(document != nil, "the London fixture could not be copied and opened");
+	if (document == nil) return;
+
+	NSError *error = nil;
+	MAD_PASS(MADExporterRefreshDocument(document, &error), "A publishes before the prepared render");
+	MAD_PASS(document.currentResult.numberOfRows == (NSUInteger)76, "A has the fixture's rows");
+	[MADReportPageBuilder prepareDocumentForRender: document];
+	NSDictionary *firstA = [document dataForRowReportFirst];
+	MAD_PASS(firstA != nil, "A's first detail row is readable");
+
+	document.publishOnNextFormat = YES;
+	[MADReportPageBuilder prepareDocumentForRender: document];
+
+	MAD_PASS(document.currentResult.numberOfRows == (NSUInteger)0, "B is published");
+	MAD_PASS(document.reportFormatter.numberOfPages > 0, "the prepared pass kept A's pages");
+	MAD_PASS_EQUAL([document dataForRowReportFirst], firstA, "the prepared pass reads A's rows, not B's");
+
+	[MADReportPageBuilder prepareDocumentForRender: document];
+	MAD_PASS([document dataForRowReportFirst] == nil, "the next render pins B");
+}
+
 static void testFailedFirstRefreshThenRetryPublishes(void) {
 	MADFailingPublicationDocument *document = MADExporterNewPublicationDocument();
 	MAD_PASS(document != nil, "the London fixture could not be copied and opened");
@@ -1077,6 +1114,90 @@ static NSString *MADCompositionLogicalKey(MADDataResult *result, NSString *field
 }
 
 /// Open a composition connection that can attach read-only URI databases.
+static RptqQueryField *MADRenderTestFieldNamed(RptqQuery *query, NSString *schemaName) {
+	for (RptqQueryTable *table in query.hasQueryTables) {
+		for (RptqQueryField *field in table.hasQueryFields) {
+			if ([field.databaseSchemaField.name isEqualToString:schemaName]) return field;
+		}
+	}
+	return nil;
+}
+
+static BOOL MADRenderTestAddAggregateForField(MADHeadlessDocument *document,
+											  RptqQueryField *field,
+											  MTAggregateFunctionType function) {
+	RptqStoreContext *context = document.storeContext;
+	RptqDocument *model = [RptqDocument newDocumentReadFromManagedObjectContext: context];
+	RptqDocumentSection *section = model.hasReportFooterSection;
+	if (field == nil || section == nil || section.hasRows.count == 0) return NO;
+	RptqDocumentElementAggregate *aggregate =
+		(RptqDocumentElementAggregate *)[context insertObjectForEntity:
+			NSStringFromClass([RptqDocumentElementAggregate class]) identifier:0];
+	aggregate.type = MADPrintPageElementTypeAggregate;
+	aggregate.aggregateField = field;
+	aggregate.functionType = function;
+	aggregate.groupType = MTAggregateGroupByTypeReport;
+	aggregate.groupNumber = 0;
+	[aggregate setSizeWidth:200.0f height:18.0f];
+	[section addDocumentObject:aggregate withDropPoint:CGPointMake(8.0, 2.0) managedObjectContext:context];
+	[aggregate setOriginPoint:CGPointMake(8.0, 2.0)];
+	aggregate.inSectionRow = section.hasRows.firstObject;
+	NSError *error = nil;
+	if (![context save:&error]) return NO;
+	[document invalidateQueryAndModelCaches];
+	return YES;
+}
+
+static BOOL MADRenderTestAddReportAggregate(MADHeadlessDocument *document,
+											 NSString *fieldName,
+											 MTAggregateFunctionType function) {
+	RptqStoreContext *context = document.storeContext;
+	RptqDocument *model = [RptqDocument newDocumentReadFromManagedObjectContext: context];
+	RptqQuery *query = model.mainQuery;
+	RptqQueryField *field = query != nil ? MADRenderTestFieldNamed(query, fieldName) : nil;
+	return MADRenderTestAddAggregateForField(document, field, function);
+}
+
+static MADHeadlessDocument *MADRenderTestAggregateDocumentWithFunction(NSArray<NSString *> *rows,
+																	  NSString *typeName,
+																	  MTAggregateFunctionType function,
+																	  NSString **outError) {
+	NSString *directory = [NSTemporaryDirectory() stringByAppendingPathComponent: [[NSUUID UUID] UUIDString]];
+	[[NSFileManager defaultManager] createDirectoryAtPath: directory withIntermediateDirectories: YES attributes: NULL error: NULL];
+	NSURL *sourceURL = [NSURL fileURLWithPath: [directory stringByAppendingPathComponent: @"sales.sqlite"]];
+	NSMutableArray<NSString *> *statements = [NSMutableArray arrayWithObject:
+		[NSString stringWithFormat: @"CREATE TABLE sales (id INTEGER, amount \"%@\");", typeName]];
+	[statements addObject: @"BEGIN;"];
+	NSUInteger identifier = 1;
+	for (NSString *amount in rows) {
+		[statements addObject: [NSString stringWithFormat: @"INSERT INTO sales VALUES (%lu, %@);",
+								(unsigned long)identifier++, amount]];
+	}
+	[statements addObject: @"COMMIT;"];
+	if (!MADCompositionCreateSource(sourceURL, statements)) {
+		if (outError) *outError = @"source";
+		return nil;
+	}
+	MADHeadlessDocument *document = MADCompositionDocument(@"Aggregate.mad", sourceURL, @"sales",
+															@[@"id", @"amount"], outError);
+	if (document == nil) return nil;
+	if (!MADRenderTestAddReportAggregate(document, @"amount", function)) {
+		if (outError) *outError = @"layout";
+		return nil;
+	}
+	NSError *error = nil;
+	if (!MADExporterRefreshDocument(document, &error)) {
+		if (outError) *outError = error.description ?: @"refresh";
+		return nil;
+	}
+	return document;
+}
+
+static MADHeadlessDocument *MADRenderTestAggregateDocument(NSArray<NSString *> *rows, NSString **outError) {
+	return MADRenderTestAggregateDocumentWithFunction(rows, @"TEXT MAD_DECIMAL(38,2)",
+													   MTAggregateFunctionTypeSum, outError);
+}
+
 static MADDatabaseSqlite3 *MADCompositionConnection(NSURL *composerURL) {
 	MADDatabaseConnectionSqlite3 *connection = [[MADDatabaseConnectionSqlite3 alloc] initWithUrl: composerURL];
 	MADDatabaseSqlite3 *database = [[MADDatabaseSqlite3 alloc] init];
@@ -2851,6 +2972,10 @@ static void testStreamingExportsUseTheSliceReaderAndFailClosed(void) {
 	error = nil;
 	MADReportExportSource *source = [MADReportExportSource sourceWithDocument: document error: &error];
 	MAD_PASS(source != nil, "the source opens for the read-error check");
+	MAD_PASS(source.result == nil, "the synthetic document has no published result");
+	MAD_PASS(source.fallbackTable == table, "the source captures the legacy table once");
+	MAD_PASS_EQUAL(@(source.fallbackRowCount), @((NSUInteger)2), "the source captures the legacy row count");
+	document.dataTable = nil;
 	MADReportRowReader *reader = [source rowReaderFromRow: 0 limit: NSNotFound error: &error];
 	MAD_PASS(reader != nil && error == nil, "the slice reader opens");
 	MAD_PASS([reader nextRowWithError: &error] != nil && error == nil, "the first row reads");
@@ -2860,6 +2985,150 @@ static void testStreamingExportsUseTheSliceReaderAndFailClosed(void) {
 
 	[table closeConnections];
 	[[NSFileManager defaultManager] removeItemAtPath: directory error: NULL];
+}
+
+static void testRenderedExportsRejectFailedAggregateAndPreserveDestination(void) {
+	NSString *errorDescription = nil;
+	MADHeadlessDocument *document = MADRenderTestAggregateDocument(@[
+		@"'99999999999999999999999999999999999999'",
+		@"'99999999999999999999999999999999999998'"], &errorDescription);
+	MAD_NEED(document != nil, @"the failing aggregate document opened");
+	if (document == nil) return;
+
+	NSArray *formats = @[@"json-report", @"html", @"html-flow", @"pdf"];
+	NSData *sentinel = [@"existing destination" dataUsingEncoding:NSUTF8StringEncoding];
+	for (NSString *format in formats) {
+		NSString *directory = [NSTemporaryDirectory() stringByAppendingPathComponent: [[NSUUID UUID] UUIDString]];
+		[[NSFileManager defaultManager] createDirectoryAtPath: directory withIntermediateDirectories: YES attributes: NULL error: NULL];
+		NSURL *url = [NSURL fileURLWithPath: [directory stringByAppendingPathComponent:
+			[NSString stringWithFormat: @"existing.%@", format]]];
+		MAD_PASS([sentinel writeToURL:url atomically:YES], "the pre-existing %s destination is written", [format UTF8String]);
+		Class <MADReportExporting> exporterClass = [MADReportExporterRegistry exporterClassForFormat: format];
+		MAD_PASS(exporterClass != Nil, "the %s exporter is registered", [format UTF8String]);
+		if (exporterClass == Nil) continue;
+		id <MADReportExporting> exporter = [[(Class)exporterClass alloc] init];
+		NSError *renderError = nil;
+		BOOL exported = [exporter exportDocument: document toURL: url options: MADReportExportOptionsNone error: &renderError];
+		MAD_PASS(!exported, "%s rejects a failed aggregate", [format UTF8String]);
+		MAD_PASS(renderError != nil, "%s reports the aggregate failure", [format UTF8String]);
+		MAD_PASS_EQUAL(renderError.domain, MADReportRenderErrorDomain, "the failure uses the render domain");
+		MAD_PASS(renderError.code == MADReportRenderErrorAggregateQueryFailed, "the failure is an aggregate query error");
+		MAD_PASS_EQUAL([renderError.userInfo objectForKey: MADReportRenderAggregateFunctionErrorKey], @"SUM", "the function is named");
+		MAD_PASS([renderError.userInfo objectForKey: MADReportRenderElementIdentifierErrorKey] != nil, "the element is identified");
+		MAD_PASS([renderError.userInfo objectForKey: MADReportRenderPageIndexErrorKey] != nil, "the page is identified");
+		NSString *field = [renderError.userInfo objectForKey: MADReportRenderAggregateFieldErrorKey];
+		MAD_PASS([field isKindOfClass:[NSString class]] && [field rangeOfString:@"amount"].location != NSNotFound,
+				 "the field is named: %s", field != nil ? [field UTF8String] : "(nil)");
+		NSError *underlying = [renderError.userInfo objectForKey: NSUnderlyingErrorKey];
+		MAD_PASS(underlying != nil, "the underlying error is preserved");
+		MAD_PASS(underlying.localizedFailureReason.length > 0, "the underlying error has a reason");
+		MAD_PASS_EQUAL([NSData dataWithContentsOfURL: url], sentinel,
+					   "%s leaves the existing destination byte-for-byte unchanged", [format UTF8String]);
+		NSArray<NSString *> *files = [[NSFileManager defaultManager] contentsOfDirectoryAtPath: directory error: NULL];
+		for (NSString *name in files) {
+			MAD_PASS(![name hasPrefix:@".mad-export-"] && ![name hasPrefix:@".mad-pdf-"],
+					 "%s left no staging file %s", [format UTF8String], [name UTF8String]);
+		}
+	}
+}
+
+static void testRenderedExportsShowValidNegativeZeroAndNullAggregates(void) {
+	NSString *errorDescription = nil;
+	MADHeadlessDocument *document = MADRenderTestAggregateDocument(@[@"0.00", @"-15.25", @"10.50"], &errorDescription);
+	MAD_NEED(document != nil, @"the valid aggregate document opened");
+	if (document == nil) return;
+	NSURL *url = MADExporterOutputURL(@"valid-aggregate.json-report");
+	MADReportExporterJSONReport *exporter = [[MADReportExporterJSONReport alloc] init];
+	NSError *error = nil;
+	MAD_PASS([exporter exportDocument: document toURL: url options: MADReportExportOptionsNone error: &error],
+			 "the valid aggregate json-report exports: %s", error != nil ? [[error description] UTF8String] : "ok");
+	NSData *data = [NSData dataWithContentsOfURL: url];
+	NSDictionary *root = data != nil ? [NSJSONSerialization JSONObjectWithData: data options: 0 error: NULL] : nil;
+	NSMutableArray<NSString *> *aggregateTexts = [NSMutableArray array];
+	for (NSDictionary *page in root[@"report"][@"pages"]) {
+		for (NSDictionary *section in page[@"sections"]) {
+			for (NSDictionary *row in section[@"rows"]) {
+				for (NSDictionary *line in row[@"lines"]) {
+					if ([line[@"kind"] isEqualToString:@"Aggregate"] && [line[@"text"] isKindOfClass:[NSString class]]) {
+						[aggregateTexts addObject: line[@"text"]];
+					}
+				}
+			}
+		}
+	}
+	MAD_PASS([aggregateTexts containsObject:@"-4.75"], "the exact sum of zero, negative and positive values renders: %s",
+			 [[aggregateTexts description] UTF8String]);
+
+	MADHeadlessDocument *precisionDocument = MADRenderTestAggregateDocument(
+		@[@"'0.10'", @"'0.20'", @"'9007199254740992.01'", @"'-0.01'"], &errorDescription);
+	MAD_NEED(precisionDocument != nil, @"the precision aggregate document opened");
+	if (precisionDocument == nil) return;
+	NSURL *precisionURL = MADExporterOutputURL(@"precision-aggregate.json-report");
+	MADReportExporterJSONReport *precisionExporter = [[MADReportExporterJSONReport alloc] init];
+	error = nil;
+	MAD_PASS([precisionExporter exportDocument: precisionDocument toURL: precisionURL options: MADReportExportOptionsNone error: &error],
+			 "the precision aggregate exports");
+	NSData *precisionData = [NSData dataWithContentsOfURL: precisionURL];
+	NSDictionary *precisionRoot = precisionData != nil ? [NSJSONSerialization JSONObjectWithData: precisionData options: 0 error: NULL] : nil;
+	NSMutableArray<NSString *> *precisionTexts = [NSMutableArray array];
+	for (NSDictionary *page in precisionRoot[@"report"][@"pages"]) {
+		for (NSDictionary *section in page[@"sections"]) {
+			for (NSDictionary *row in section[@"rows"]) {
+				for (NSDictionary *line in row[@"lines"]) {
+					if ([line[@"kind"] isEqualToString:@"Aggregate"] && [line[@"text"] isKindOfClass:[NSString class]]) {
+						[precisionTexts addObject: line[@"text"]];
+					}
+				}
+			}
+		}
+	}
+	MAD_PASS([precisionTexts containsObject:@"9007199254740992.30"], "the high-precision sum is exact: %s",
+			 [[precisionTexts description] UTF8String]);
+
+	MADHeadlessDocument *tieDocument = MADRenderTestAggregateDocumentWithFunction(
+		@[@"'0'", @"'0.000001'"], @"TEXT MAD_DECIMAL(38,6)", MTAggregateFunctionTypeMean, &errorDescription);
+	MAD_NEED(tieDocument != nil, @"the tie aggregate document opened");
+	if (tieDocument == nil) return;
+	NSURL *tieURL = MADExporterOutputURL(@"tie-aggregate.json-report");
+	MADReportExporterJSONReport *tieExporter = [[MADReportExporterJSONReport alloc] init];
+	error = nil;
+	MAD_PASS([tieExporter exportDocument: tieDocument toURL: tieURL options: MADReportExportOptionsNone error: &error],
+			 "the tie aggregate exports");
+	NSData *tieData = [NSData dataWithContentsOfURL: tieURL];
+	NSDictionary *tieRoot = tieData != nil ? [NSJSONSerialization JSONObjectWithData: tieData options: 0 error: NULL] : nil;
+	NSMutableArray<NSString *> *tieTexts = [NSMutableArray array];
+	for (NSDictionary *page in tieRoot[@"report"][@"pages"]) {
+		for (NSDictionary *section in page[@"sections"]) {
+			for (NSDictionary *row in section[@"rows"]) {
+				for (NSDictionary *line in row[@"lines"]) {
+					if ([line[@"kind"] isEqualToString:@"Aggregate"] && [line[@"text"] isKindOfClass:[NSString class]]) {
+						[tieTexts addObject: line[@"text"]];
+					}
+				}
+			}
+		}
+	}
+	MAD_PASS_EQUAL(tieTexts, (@[ @"0.000001" ]), "the half tie rounds away from zero");
+
+	MADHeadlessDocument *nullDocument = MADRenderTestAggregateDocument(@[@"NULL", @"NULL"], &errorDescription);
+	MAD_NEED(nullDocument != nil, @"the NULL aggregate document opened");
+	if (nullDocument == nil) return;
+	NSURL *nullURL = MADExporterOutputURL(@"null-aggregate.html");
+	MADReportExporterHTML *htmlExporter = [[MADReportExporterHTML alloc] init];
+	error = nil;
+	MAD_PASS([htmlExporter exportDocument: nullDocument toURL: nullURL options: MADReportExportOptionsNone error: &error],
+			 "the NULL aggregate exports: %s", error != nil ? [[error description] UTF8String] : "ok");
+	NSString *html = [NSString stringWithContentsOfURL: nullURL encoding: NSUTF8StringEncoding error: NULL];
+	MAD_PASS(html != nil, "the NULL aggregate HTML is readable");
+	MAD_PASS(![html containsString:@"<null>"], "a NULL aggregate is empty, not <null>");
+
+	MADHeadlessDocument *emptyDocument = MADRenderTestAggregateDocument(@[], &errorDescription);
+	MAD_NEED(emptyDocument != nil, @"the empty aggregate document opened");
+	if (emptyDocument == nil) return;
+	NSURL *emptyURL = MADExporterOutputURL(@"empty-aggregate.html");
+	error = nil;
+	MAD_PASS([htmlExporter exportDocument: emptyDocument toURL: emptyURL options: MADReportExportOptionsNone error: &error],
+			 "the empty dataset aggregate exports: %s", error != nil ? [[error description] UTF8String] : "ok");
 }
 
 MAD_TEST_MAIN("MADReportExporterTests",
@@ -2883,6 +3152,7 @@ MAD_TEST_MAIN("MADReportExporterTests",
 	MAD_TEST(testFailedPublicationLeavesTheLastResultUsable),
 	MAD_TEST(testFailedFirstRefreshThenRetryPublishes),
 	MAD_TEST(testRenderOperationPinsOneGeneration),
+	MAD_TEST(testRootRenderPreparationPinsOneGenerationAcrossAPublish),
 	MAD_TEST(testCompositionAttachGuards),
 	MAD_TEST(testCompositionAttachUnicodeReservedPathAndAlias),
 	MAD_TEST(testCompositionAttachmentLimitAndSQLiteVersion),
@@ -2906,4 +3176,6 @@ MAD_TEST_MAIN("MADReportExporterTests",
 	MAD_TEST(testCleanupFailureSurfacedAfterPrimaryOutcome),
 	MAD_TEST(testComposedRefreshTelemetryAndCommitment),
 	MAD_TEST(testComposedEarlyLeafCancelCleansBeforeObserversRun),
-	MAD_TEST(testDatabaseIdentityCanonicalizationAndSidecarValidation));
+	MAD_TEST(testDatabaseIdentityCanonicalizationAndSidecarValidation),
+	MAD_TEST(testRenderedExportsRejectFailedAggregateAndPreserveDestination),
+	MAD_TEST(testRenderedExportsShowValidNegativeZeroAndNullAggregates));

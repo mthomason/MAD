@@ -89,6 +89,13 @@
 /// Clear the render data source's pin, so the next format pins to the live result.
 - (void)unpinRenderResult;
 
+/// Keep the render data source's pinned result for the page reads that follow a
+/// format, but stop treating it as an export's explicit pin.  The next -format
+/// then pins to that call's current result instead of reusing a stale snapshot.
+/// A render pass that pinned its own snapshot before sorting calls this in its
+/// cleanup; an export's explicit pin is left intact until its own cleanup.
+- (void)makeRenderResultPinImplicit;
+
 /// Whether the current pin was set explicitly (an export), and so must survive a
 /// following format rather than being re-pinned to the live current result.
 - (BOOL)isRenderResultExplicitlyPinned;

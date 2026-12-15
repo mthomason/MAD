@@ -17,6 +17,37 @@
 
 @class MADDatabase, MADDataTableFast, MADReportFormatter, RptqDocumentElement, MADDocumentObjectDataReference;
 
+/// Errors raised while resolving or calculating report elements during a page walk.
+extern NSString * const MADReportRenderErrorDomain;
+
+typedef NS_ENUM(NSInteger, MADReportRenderErrorCode) {
+	/// The element's aggregate definition could not be resolved to a field key,
+	/// function, group keys, or data source.
+	MADReportRenderErrorAggregateDefinitionInvalid = 1,
+	/// An aggregate query, group-key lookup or group-row read could not be generated,
+	/// prepared, bound, or stepped.
+	MADReportRenderErrorAggregateQueryFailed = 2,
+	/// An aggregate result, group-key value or row value could not be represented as
+	/// a finite result (non-finite decimal/float, invalid decimal text, or a failed
+	/// value conversion).
+	MADReportRenderErrorAggregateValueUnrepresentable = 3,
+	/// A report page could not be built or drawn (missing drawing context, page
+	/// layout failure, or a row that could not be added).
+	MADReportRenderErrorPageBuildFailed = 4,
+};
+
+/// The affected element's store identifier (NSNumber), when one is available.
+extern NSString * const MADReportRenderElementIdentifierErrorKey;
+/// The affected page index (NSNumber).
+extern NSString * const MADReportRenderPageIndexErrorKey;
+/// The aggregate function display name, such as SUM or AVG (NSString).  A group-row
+/// read that is not tied to one function reports @"aggregate".
+extern NSString * const MADReportRenderAggregateFunctionErrorKey;
+/// The aggregate field key the element references (NSString).
+extern NSString * const MADReportRenderAggregateFieldErrorKey;
+/// The operation that failed, currently @"aggregate" (NSString).
+extern NSString * const MADReportRenderOperationErrorKey;
+
 @protocol MADPrintPageRendererDataSourceProtocol <NSObject>
 
 @property (readonly, nonatomic, strong) MADDatabase *database;
@@ -57,6 +88,31 @@
 - (void)commitReadTransaction;
 
 - (void)updatePrintingReportFormatter;
+
+@optional
+
+/// Error-reporting forms of the aggregate and row reads.  A data source that
+/// implements these reports SQL and conversion failures through @c error; the
+/// page walk prefers them and falls back to the required selectors only for test
+/// doubles or older conformers.
+- (nullable __kindof NSObject <NSCopying> *)dataForRows:(NSArray *)rowIDs
+												  column:(NSString *)columnKey
+												  groups:(NSArray *)groupKeys
+												function:(MTAggregateFunctionType)function
+												 groupBy:(MTAggregateGroupByType)groupBy
+												   error:(NSError * _Nullable __autoreleasing *)error;
+- (nullable NSArray <__kindof NSDictionary *> *)dataForGroups:(NSArray *)groupKeys
+													  groupID:(int64_t)groupID
+														error:(NSError * _Nullable __autoreleasing *)error;
+- (nullable NSArray <MADResult *> *)groupKeys:(int64_t)rowID
+								  groupNumber:(int64_t)groupNumber
+										error:(NSError * _Nullable __autoreleasing *)error;
+- (nullable NSDictionary *)dataForRowReportFirst:(NSError * _Nullable __autoreleasing *)error;
+- (nullable NSDictionary *)dataForRowReportLast:(NSError * _Nullable __autoreleasing *)error;
+- (nullable NSDictionary *)dataForRowPageFirst:(NSUInteger)pageIndex
+										 error:(NSError * _Nullable __autoreleasing *)error;
+- (nullable NSDictionary *)dataForRowPageLast:(NSUInteger)pageIndex
+										error:(NSError * _Nullable __autoreleasing *)error;
 
 @end
 

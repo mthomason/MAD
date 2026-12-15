@@ -360,11 +360,12 @@ void sqliteLog(void *foo, const char* statement) {
 	NSCondition *_condition;
 	sqlite3 *_handle;
 	BOOL (^_check)(void);
+	BOOL _started;
 	BOOL _stop;
 	BOOL _finished;
 }
 - (instancetype)initWithHandle:(sqlite3 *)handle check:(BOOL (^)(void))check;
-- (void)start;
+- (BOOL)start;
 - (void)stop;
 @end
 
@@ -379,11 +380,38 @@ void sqliteLog(void *foo, const char* statement) {
 	return self;
 }
 
-- (void)start {
+- (BOOL)start {
+	[_condition lock];
+	if (_started) {
+		[_condition unlock];
+		return YES;
+	}
 	[NSThread detachNewThreadSelector: @selector(run:) toTarget: self withObject: nil];
+	// The interrupt must be armed before the statement starts: a detached
+	// thread may not be scheduled immediately, and an unstarted monitor used to
+	// leave a long sqlite3_step running until the statement finished naturally.
+	NSDate *limit = [NSDate dateWithTimeIntervalSinceNow: 5.0];
+	while (!_started) {
+		if (![_condition waitUntilDate: limit]) break;
+	}
+	BOOL started = _started;
+	if (!started) {
+		// The caller drops the monitor and may close its handle; make a thread
+		// that starts after the timeout exit before it reads or interrupts it.
+		_stop = YES;
+		[_condition broadcast];
+	}
+	[_condition unlock];
+	return started;
 }
 
 - (void)run:(id)__unused unused {
+	@autoreleasepool {
+		[_condition lock];
+		_started = YES;
+		[_condition broadcast];
+		[_condition unlock];
+	}
 	for (;;) {
 		@autoreleasepool {
 			[_condition lock];
@@ -409,8 +437,10 @@ void sqliteLog(void *foo, const char* statement) {
 	[_condition lock];
 	_stop = YES;
 	[_condition broadcast];
-	while (!_finished) {
-		[_condition waitUntilDate: [NSDate dateWithTimeIntervalSinceNow: 0.05]];
+	if (_started) {
+		while (!_finished) {
+			[_condition waitUntilDate: [NSDate dateWithTimeIntervalSinceNow: 0.05]];
+		}
 	}
 	[_condition unlock];
 }
@@ -421,7 +451,7 @@ void sqliteLog(void *foo, const char* statement) {
 
 @property (nonatomic, strong) MADDatabaseConnection <MADDatabaseConnectionsPropertiesURL> *databaseConnection;
 - (BOOL)queryCancellationRequested;
-- (void)startQueryCancellationMonitor;
+- (BOOL)startQueryCancellationMonitor;
 - (void)stopQueryCancellationMonitor;
 
 @end
@@ -607,16 +637,20 @@ static void MADDatabaseSqlite3ParseTypeWidthScale(NSString *typeText, int64_t *o
 	return check != nil && check();
 }
 
-- (void)startQueryCancellationMonitor {
+- (BOOL)startQueryCancellationMonitor {
 	[self stopQueryCancellationMonitor];
-	if (_database == NULL || _queryCancellationCheck == nil) return;
+	if (_database == NULL || _queryCancellationCheck == nil) return YES;
 	__weak MADDatabaseSqlite3 *weakSelf = self;
 	_queryCancellationMonitor = [[MADDatabaseSqlite3InterruptMonitor alloc] initWithHandle: (sqlite3 *)_database
 																					check: ^BOOL {
 		MADDatabaseSqlite3 *strongSelf = weakSelf;
 		return strongSelf != nil && [strongSelf queryCancellationRequested];
 	}];
-	[_queryCancellationMonitor start];
+	if (![_queryCancellationMonitor start]) {
+		_queryCancellationMonitor = nil;
+		return NO;
+	}
+	return YES;
 }
 
 - (void)stopQueryCancellationMonitor {
@@ -630,7 +664,9 @@ static void MADDatabaseSqlite3ParseTypeWidthScale(NSString *typeText, int64_t *o
 	[self stopQueryCancellationMonitor];
 	_queryCancellationCheck = [check copy];
 	if (_database != NULL && _queryCancellationCheck != nil) {
-		[self startQueryCancellationMonitor];
+		if (![self startQueryCancellationMonitor]) {
+			os_log_error(GetSqlite3Log(), "Error: the query cancellation monitor could not be started.");
+		}
 	}
 }
 
@@ -694,7 +730,25 @@ static void MADDatabaseSqlite3ParseTypeWidthScale(NSString *typeText, int64_t *o
 #warning Tracing enabled
 		sqlite3_trace((struct sqlite3 *)_database, sqliteLog, NULL);
 #endif
-		[self startQueryCancellationMonitor];
+		if (![self startQueryCancellationMonitor]) {
+			if (_database != NULL) {
+				sqlite3_close_v2((struct sqlite3 *)_database);
+				_database = NULL;
+			}
+			_isOpen = NO;
+			NSError *error = [NSError errorWithDomain:MADDatabaseSqlite3ErrorDomain
+												 code:MADDatabaseSqlite3ErrorConnectFailed
+											 userInfo:@{
+				NSLocalizedDescriptionKey: NSLocalizedString(@"Connect Failed", @"Connect Failed"),
+				NSLocalizedFailureReasonErrorKey: NSLocalizedString(@"The query cancellation monitor could not be started.", @"The query cancellation monitor could not be started."),
+				NSFilePathErrorKey: pathString,
+			}];
+			os_log_error(GetSqlite3Log(), "Error: %@", error);
+			if (outError != NULL) {
+				*outError = error;
+			}
+			return NO;
+		}
 		_isOpen = YES;
 		return YES;
 	} else {
@@ -1030,14 +1084,23 @@ static void MADSqlite3LogBindViolation(MADDataType datatype, Class valueClass) {
 			success = prepare_result == SQLITE_OK;
 		}
 
-		if (queryBinaryBindings.count > 0) {
+		if (queryBinaryBindings.count > 0 && success) {
 			for (MADDatabaseDataBinding *databinding in queryBinaryBindings) {
-				[self bindStatement:(void **)&statement withBindings:databinding];
+				if (![self bindStatement:(void **)&statement withBindings:databinding]) {
+					success = NO;
+					os_log_error(GetSqlite3Log(), "%s: bind failed: %s", __PRETTY_FUNCTION__, sqlite3_errmsg(_database));
+					break;
+				}
 			}
 		}
 
 		NSAssert(success, @"ExecuteQueryWithSql failed (%s).", (char *)sqlite3_errmsg(_database));
 		
+		if (!success) {
+			if (statement != NULL) sqlite3_finalize(statement);
+			sqlite3_free(sql);
+			return;
+		}
 		int step_result = sqlite3_step(statement);
 		NSAssert(Sqlite3StepResultOK(step_result), @"sqlite3_step failed (%s).", (char *)sqlite3_errmsg(_database));
 		sqlite3_clear_bindings(statement);
@@ -1083,6 +1146,17 @@ static void MADSqlite3LogBindViolation(MADDataType datatype, Class valueClass) {
 	if (![self ensureConnectedWithError:resultError]) {
 		return NO;
 	}
+	if (_queryCancellationCheck != nil && _queryCancellationMonitor == nil) {
+		if (resultError != NULL) {
+			*resultError = [NSError errorWithDomain:MADDatabaseSqlite3ErrorDomain
+											   code:MADDatabaseSqlite3ErrorExecuteFailed
+										   userInfo:@{
+				NSLocalizedDescriptionKey: NSLocalizedString(@"Error", @"Error"),
+				NSLocalizedFailureReasonErrorKey: NSLocalizedString(@"The query cancellation monitor could not be started.", @"The query cancellation monitor could not be started."),
+			}];
+		}
+		return NO;
+	}
 	BOOL success = NO;
 	BOOL preparedThisCall = NO;
 	sqlite3_stmt *statement = partOfTransactionSet ? _bulkStatement : NULL;
@@ -1097,6 +1171,10 @@ static void MADSqlite3LogBindViolation(MADDataType datatype, Class valueClass) {
 		} else {
 			success = YES;
 		}
+	} else {
+		// A reused bulk statement is prepared: this call succeeds until a bind,
+		// step or reset reports otherwise.
+		success = YES;
 	}
 
 	// sqlite3_prepare_v2 answers SQLITE_OK with a NULL statement for empty or
@@ -1108,12 +1186,21 @@ static void MADSqlite3LogBindViolation(MADDataType datatype, Class valueClass) {
 		return YES;
 	}
 
-	if (binaryBindings.count > 0) {
+	if (binaryBindings.count > 0 && success) {
 		for (MADDatabaseDataBinding *databinding in binaryBindings) {
-			[self bindStatement:(void **)&statement withBindings:databinding];
+			if (![self bindStatement:(void **)&statement withBindings:databinding]) {
+				success = NO;
+				validationError = [NSError errorWithDomain:NSStringFromClass([self class])
+													  code:MADDatabaseSqlite3ErrorExecuteFailed
+												  userInfo:@{
+					NSLocalizedDescriptionKey: NSLocalizedString(@"The query parameters could not be bound.", @"Error when an aggregate or select query fails to bind its parameters."),
+					NSLocalizedFailureReasonErrorKey: [NSString stringWithUTF8String:sqlite3_errmsg(_database)] ?: @"",
+				}];
+				break;
+			}
 		}
 	}
-	
+
 	if (returnsResults && success) {
 		int numberOfColumns = sqlite3_column_count(statement);
 		numberOfColumns = numberOfColumns >= 0 ? numberOfColumns : 0;
@@ -1139,6 +1226,8 @@ static void MADSqlite3LogBindViolation(MADDataType datatype, Class valueClass) {
 			int stepResult = sqlite3_step(statement);
 			if (stepResult != SQLITE_ROW && stepResult != SQLITE_DONE) {
 				success = NO;
+			} else if ([self queryCancellationRequested]) {
+				success = NO;
 			} else {
 				[self prepareResultTable: dataTable
 							   statement: statement
@@ -1152,6 +1241,10 @@ static void MADSqlite3LogBindViolation(MADDataType datatype, Class valueClass) {
 
 				NSUInteger rowCounter = 0;
 				while (stepResult == SQLITE_ROW) {
+					if ([self queryCancellationRequested]) {
+						success = NO;
+						break;
+					}
 					[self readRow:rowCounter];
 
 					NSMutableDictionary *resultsForRow = [[NSMutableDictionary alloc] initWithCapacity:(NSUInteger)numberOfColumns];
@@ -1166,7 +1259,23 @@ static void MADSqlite3LogBindViolation(MADDataType datatype, Class valueClass) {
 						}
 					}
 
-					[dataTable addRowWithDataForFieldKeys:resultsForRow];
+					if ([dataTable respondsToSelector:@selector(addRowWithDataForFieldKeys:error:)]) {
+						NSError *rowInsertError = nil;
+						if (![(id <MADDataTableWriting>)dataTable addRowWithDataForFieldKeys:resultsForRow error:&rowInsertError]) {
+							success = NO;
+							NSMutableDictionary *info = [NSMutableDictionary dictionary];
+							info[NSLocalizedDescriptionKey] = NSLocalizedString(@"The query could not run.", @"Error when an aggregate or select query fails while stepping.");
+							NSString *reason = rowInsertError.localizedFailureReason ?: rowInsertError.localizedDescription;
+							if (reason.length > 0) info[NSLocalizedFailureReasonErrorKey] = reason;
+							if (rowInsertError != nil) info[NSUnderlyingErrorKey] = rowInsertError;
+							validationError = [NSError errorWithDomain:NSStringFromClass([self class])
+																  code:MADDatabaseSqlite3ErrorExecuteFailed
+															  userInfo:info];
+							break;
+						}
+					} else {
+						[dataTable addRowWithDataForFieldKeys:resultsForRow];
+					}
 					rowCounter++;
 					stepResult = sqlite3_step(statement);
 				}
@@ -1182,10 +1291,11 @@ static void MADSqlite3LogBindViolation(MADDataType datatype, Class valueClass) {
 		}
 	}
 	
-	if (!returnsResults) {
+	if (!returnsResults && success) {
 		int result = sqlite3_step(statement);
 		bool resultOK = (result == SQLITE_OK) || (result == SQLITE_ROW) || (result == SQLITE_DONE);
 		if (!resultOK) {
+			success = NO;
 			os_log_error(GetSqlite3Log(), "Error: %s", (char *)sqlite3_errmsg(_database));
 		}
 	}
@@ -1211,10 +1321,9 @@ static void MADSqlite3LogBindViolation(MADDataType datatype, Class valueClass) {
 			}
 		}
 		_bulkStatement = statement;
-		// A reused statement has no prepare this call to set success; the reset
-		// carries the step result either way.  A prepared statement keeps its
-		// prepare result, and any failure recorded above is not erased.
-		success = (preparedThisCall ? success : YES) && resetOK;
+		// Keep any prepare, bind or step failure recorded above; a clean call
+		// succeeds when the reset does.
+		success = success && resetOK;
 	}
 
 	if (!success) {

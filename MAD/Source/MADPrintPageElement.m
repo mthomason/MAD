@@ -8,6 +8,8 @@
 
 #import "MADPrintPageElement.h"
 #import "MADDocumentObjectDataReference.h"
+#import "RptqDocumentElementAggregate.h"
+#import <MADSqlite3/MADDatabaseSqlite3.h>
 #import "MADPrintPageRendererDataSource.h"
 #import <MADFoundation/madlog.h>
 
@@ -28,6 +30,10 @@
 // is a type nothing hands over (the walk passes no drawing block).
 @class UIImage;
 #endif
+
+@interface MADPrintPageElement ()
+@property (readwrite, nonatomic, strong) NSError *renderError;
+@end
 
 @interface MADPrintPageElementText()
 @property (readwrite, nonatomic, weak) MADDocumentObjectDataReference *definition;
@@ -89,6 +95,27 @@
 
 @end
 
+static NSError *MADPrintPageElementDataError(NSError *source,
+											  MADDocumentObjectDataReference *definition,
+											  NSString *fieldKey) {
+	if (source == nil) return nil;
+	NSMutableDictionary *info = [source.userInfo mutableCopy] ?: [NSMutableDictionary dictionary];
+	NSInteger code = source.code;
+	if (![source.domain isEqualToString:MADReportRenderErrorDomain]) {
+		info[NSLocalizedDescriptionKey] = NSLocalizedString(@"The report element's data could not be read.",
+			@"Error when a report element's row or column value cannot be read.");
+		NSString *reason = source.localizedFailureReason ?: source.localizedDescription;
+		if (reason.length > 0) info[NSLocalizedFailureReasonErrorKey] = reason;
+		info[NSUnderlyingErrorKey] = source;
+		code = MADReportRenderErrorPageBuildFailed;
+	}
+	if (definition.item != nil) info[MADReportRenderElementIdentifierErrorKey] = @(definition.item.identifier);
+	info[MADReportRenderPageIndexErrorKey] = @(definition.pageIndex);
+	if (fieldKey.length > 0) info[MADReportRenderAggregateFieldErrorKey] = fieldKey;
+	info[MADReportRenderOperationErrorKey] = @"data";
+	return [NSError errorWithDomain:MADReportRenderErrorDomain code:code userInfo:info];
+}
+
 @implementation MADPrintPageElementTextDynamic
 
 - (instancetype)initWithDefinition:(MADDocumentObjectDataReferenceLabelDynamic *)definition {
@@ -99,6 +126,11 @@
 		NSDictionary *rowData = [definition.datasource dataForRow: definition.detailRowId
 														   column: fieldKey
 															error: &error];
+		if (error != nil) {
+			self.renderError = MADPrintPageElementDataError(error, definition, fieldKey);
+			self.text = @"";
+			return self;
+		}
 		NSString *text = @"";
 		if (rowData != nil) {
 			id value = [rowData objectForKey:fieldKey];
@@ -173,6 +205,9 @@
 			if (error != nil) {
 				os_log_error(GetMadLog(), "MADPrintPageElementTextGroupKey (self: %p): row %lu column %@: %@",
 							 self, (unsigned long)definition.detailRowId, fieldKey, error.localizedDescription);
+				self.renderError = MADPrintPageElementDataError(error, definition, fieldKey);
+				self.text = @"";
+				return self;
 			}
 			id value = rowData[fieldKey];
 			if (value != nil) {
@@ -185,6 +220,73 @@
 }
 
 @end
+
+static NSString *MADAggregateFunctionDisplayName(MTAggregateFunctionType functionType) {
+	switch (functionType) {
+		case MTAggregateFunctionTypeCount: return @"COUNT";
+		case MTAggregateFunctionTypeFirst: return @"FIRST";
+		case MTAggregateFunctionTypeLast: return @"LAST";
+		case MTAggregateFunctionTypeMax: return @"MAX";
+		case MTAggregateFunctionTypeMean: return @"AVG";
+		case MTAggregateFunctionTypeMin: return @"MIN";
+		case MTAggregateFunctionTypeSum: return @"SUM";
+		default: return @"aggregate";
+	}
+}
+
+static NSError *MADAggregateElementError(NSInteger code,
+										 RptqDocumentElementAggregate *item,
+										 NSUInteger pageIndex,
+										 MTAggregateFunctionType functionType,
+										 NSString *fieldKey,
+										 NSString *description,
+										 NSString *reason,
+										 NSError *underlying) {
+	NSMutableDictionary *info = [NSMutableDictionary dictionary];
+	info[NSLocalizedDescriptionKey] = description;
+	if (reason.length > 0) info[NSLocalizedFailureReasonErrorKey] = reason;
+	if (item != nil) info[MADReportRenderElementIdentifierErrorKey] = @(item.identifier);
+	info[MADReportRenderPageIndexErrorKey] = @(pageIndex);
+	info[MADReportRenderAggregateFunctionErrorKey] = MADAggregateFunctionDisplayName(functionType);
+	if (fieldKey.length > 0) info[MADReportRenderAggregateFieldErrorKey] = fieldKey;
+	info[MADReportRenderOperationErrorKey] = @"aggregate";
+	if (underlying != nil) info[NSUnderlyingErrorKey] = underlying;
+	return [NSError errorWithDomain:MADReportRenderErrorDomain
+							   code:code
+						   userInfo:info];
+}
+
+static NSError *MADAggregateElementEnrichedError(NSError *source,
+												 RptqDocumentElementAggregate *item,
+												 NSUInteger pageIndex,
+												 MTAggregateFunctionType functionType,
+												 NSString *fieldKey) {
+	if (source == nil) return nil;
+	if ([source.domain isEqualToString:MADReportRenderErrorDomain] &&
+		source.userInfo[MADReportRenderElementIdentifierErrorKey] != nil &&
+		source.userInfo[MADReportRenderPageIndexErrorKey] != nil) {
+		return source;
+	}
+	NSMutableDictionary *info = [source.userInfo mutableCopy] ?: [NSMutableDictionary dictionary];
+	if (item != nil) info[MADReportRenderElementIdentifierErrorKey] = @(item.identifier);
+	info[MADReportRenderPageIndexErrorKey] = @(pageIndex);
+	info[MADReportRenderAggregateFunctionErrorKey] = MADAggregateFunctionDisplayName(functionType);
+	if (fieldKey.length > 0) info[MADReportRenderAggregateFieldErrorKey] = fieldKey;
+	info[MADReportRenderOperationErrorKey] = @"aggregate";
+	NSInteger code = source.code;
+	if (![source.domain isEqualToString:MADReportRenderErrorDomain]) {
+		info[NSUnderlyingErrorKey] = source;
+		if ([source.domain isEqualToString:MADDatabaseSqlite3ErrorDomain] &&
+			source.code == MADDatabaseSqlite3ErrorValueUnrepresentable) {
+			code = MADReportRenderErrorAggregateValueUnrepresentable;
+		} else {
+			code = MADReportRenderErrorAggregateQueryFailed;
+		}
+	}
+	return [NSError errorWithDomain:MADReportRenderErrorDomain
+							   code:code
+						   userInfo:info];
+}
 
 @implementation MADPrintPageElementAggregate
 
@@ -199,37 +301,98 @@
 	if (self = [super initWithDefinition:definition]) {
 		NSObject <MADPrintPageRendererDataSourceProtocol> *datasource = definition.datasource;
 		
-		if (!datasource) {
+		if (!definition || !datasource) {
 			os_log_error(GetMadLog(), "MADPrintPageElementAggregate (self: %p, definition: %p): Datasource is NIL in definition.", self, definition);
 			self.text = NSLocalizedString(@"Error: No Datasource", @"Placeholder text on a report element whose query has no datasource.");
+			self.renderError = MADAggregateElementError(MADReportRenderErrorAggregateDefinitionInvalid, definition.item, definition.pageIndex, definition.functionType, nil,
+				NSLocalizedString(@"The aggregate element could not be rendered because it has no data source.", @"Error when an aggregate report element has no data source."),
+				definition == nil
+					? NSLocalizedString(@"The element has no definition.", @"Failure reason when an aggregate element has no definition.")
+					: NSLocalizedString(@"The element's definition has no data source.", @"Failure reason when an aggregate element's definition has no data source."),
+				nil);
 			return self;
 		}
 		
-		NSString *fieldKey = [definition fieldKey];
-		NSArray <MADResult *> *groupKeys = [datasource groupKeys:(int64_t)definition.detailRowId
-													 groupNumber:definition.groupNumber];
+		NSString *fieldKey = nil;
+		NSError *definitionError = nil;
+		if ([definition respondsToSelector: @selector(fieldKeyWithError:)]) {
+			fieldKey = [definition fieldKeyWithError:&definitionError];
+		} else {
+			fieldKey = [definition fieldKey];
+		}
+		if (fieldKey.length == 0 || definitionError != nil) {
+			if (definitionError == nil) {
+				definitionError = MADAggregateElementError(MADReportRenderErrorAggregateDefinitionInvalid, definition.item, definition.pageIndex, definition.functionType, fieldKey,
+					NSLocalizedString(@"The aggregate element could not be rendered because its field is unavailable.", @"Error when an aggregate element's field key cannot be resolved."),
+					NSLocalizedString(@"The aggregate element does not identify a result field.", @"Failure reason when an aggregate element has no field key."),
+					nil);
+			} else {
+				definitionError = MADAggregateElementEnrichedError(definitionError, definition.item, definition.pageIndex, definition.functionType, fieldKey);
+			}
+			self.renderError = definitionError;
+			self.text = @"";
+			return self;
+		}
 		
-		//NSArray <NSString *> *groupNames = [[datasource groupLevelKeyNames] subarrayWithRange:NSMakeRange(0, groupKeys.count)];
+		NSArray <MADResult *> *groupKeys = @[];
+		NSError *groupKeyError = nil;
+		// Page and report aggregates do not read group keys; only a section
+		// aggregate needs the row's group-key values, and a missing group must be
+		// an error rather than an unfiltered whole-table aggregate.
+		if (definition.groupType == MTAggregateGroupByTypeSection) {
+			if ([datasource respondsToSelector: @selector(groupKeys:groupNumber:error:)]) {
+				groupKeys = [datasource groupKeys:(int64_t)definition.detailRowId
+									  groupNumber:definition.groupNumber
+											error:&groupKeyError];
+			} else {
+				groupKeys = [datasource groupKeys:(int64_t)definition.detailRowId
+									  groupNumber:definition.groupNumber];
+			}
+			if (groupKeyError != nil) {
+				self.renderError = MADAggregateElementEnrichedError(groupKeyError, definition.item, definition.pageIndex, definition.functionType, fieldKey);
+				self.text = @"";
+				return self;
+			}
+		}
 		
 		__kindof NSObject <NSSecureCoding, NSCopying> *aggregateResult = nil;
 		if (![definition calculateInMemory]) {
 			
 			NSArray <NSNumber *> *rowIDsForPage  = [datasource rowIDsForPage:definition.pageIndex];
-			aggregateResult = [datasource dataForRows: rowIDsForPage
-											   column: fieldKey
-											   groups: groupKeys
-											 function: definition.functionType
-											  groupBy: definition.groupType];
-			
+			NSError *aggregateError = nil;
+			if ([datasource respondsToSelector: @selector(dataForRows:column:groups:function:groupBy:error:)]) {
+				aggregateResult = [(id)datasource dataForRows: rowIDsForPage
+													   column: fieldKey
+													   groups: groupKeys
+													 function: definition.functionType
+													  groupBy: definition.groupType
+														error: &aggregateError];
+			} else {
+				aggregateResult = [datasource dataForRows: rowIDsForPage
+												   column: fieldKey
+												   groups: groupKeys
+												 function: definition.functionType
+												  groupBy: definition.groupType];
+			}
+			if (aggregateError != nil) {
+				self.renderError = MADAggregateElementEnrichedError(aggregateError, definition.item, definition.pageIndex, definition.functionType, fieldKey);
+				self.text = @"";
+				return self;
+			}
 			
 		} else {
 			NSArray <__kindof NSDictionary *> *dataForGroup = nil;
 			NSDictionary *dataOfInterest = nil;
+			NSError *aggregateError = nil;
 			switch (definition.groupType) {
 				case MTAggregateGroupByTypeSection: {
 					
-					dataForGroup = [datasource dataForGroups: groupKeys groupID: definition.groupNumber];
-					
+					if ([datasource respondsToSelector: @selector(dataForGroups:groupID:error:)]) {
+						dataForGroup = [(id)datasource dataForGroups: groupKeys groupID: definition.groupNumber error:&aggregateError];
+					} else {
+						dataForGroup = [datasource dataForGroups: groupKeys groupID: definition.groupNumber];
+					}
+					if (aggregateError == nil) {
 					switch (definition.functionType) {
 						case MTAggregateFunctionTypeFirst:
 							dataOfInterest = (dataForGroup.count >= 1) ? dataForGroup.firstObject : @{fieldKey : @""};
@@ -241,6 +404,7 @@
 							dataOfInterest = @{fieldKey : @""};
 							break;
 					}
+					}
 					break;
 				}
 				case MTAggregateGroupByTypePage: {
@@ -248,11 +412,19 @@
 					switch (definition.functionType) {
 							
 						case MTAggregateFunctionTypeFirst:
-							dataOfInterest = [datasource dataForRowPageFirst:definition.pageIndex];
+							if ([datasource respondsToSelector: @selector(dataForRowPageFirst:error:)]) {
+								dataOfInterest = [(id)datasource dataForRowPageFirst:definition.pageIndex error:&aggregateError];
+							} else {
+								dataOfInterest = [datasource dataForRowPageFirst:definition.pageIndex];
+							}
 							break;
 							
 						case MTAggregateFunctionTypeLast:
-							dataOfInterest = [datasource dataForRowPageLast:definition.pageIndex];
+							if ([datasource respondsToSelector: @selector(dataForRowPageLast:error:)]) {
+								dataOfInterest = [(id)datasource dataForRowPageLast:definition.pageIndex error:&aggregateError];
+							} else {
+								dataOfInterest = [datasource dataForRowPageLast:definition.pageIndex];
+							}
 							break;
 							
 						default:
@@ -267,11 +439,19 @@
 					switch (definition.functionType) {
 							
 						case MTAggregateFunctionTypeFirst:
-							dataOfInterest = [datasource dataForRowReportFirst];
+							if ([datasource respondsToSelector: @selector(dataForRowReportFirst:)]) {
+								dataOfInterest = [(id)datasource dataForRowReportFirst:&aggregateError];
+							} else {
+								dataOfInterest = [datasource dataForRowReportFirst];
+							}
 							break;
 							
 						case MTAggregateFunctionTypeLast:
-							dataOfInterest = [datasource dataForRowReportLast];
+							if ([datasource respondsToSelector: @selector(dataForRowReportLast:)]) {
+								dataOfInterest = [(id)datasource dataForRowReportLast:&aggregateError];
+							} else {
+								dataOfInterest = [datasource dataForRowReportLast];
+							}
 							break;
 							
 						default:
@@ -284,10 +464,26 @@
 				default:
 					break;
 			}
+			if (aggregateError != nil) {
+				self.renderError = MADAggregateElementEnrichedError(aggregateError, definition.item, definition.pageIndex, definition.functionType, fieldKey);
+				self.text = @"";
+				return self;
+			}
 			aggregateResult = dataOfInterest[fieldKey];
 		}
 		
-		NSString *formattedString = [definition formattedStringForValue: aggregateResult];
+		NSError *formatError = nil;
+		NSString *formattedString = nil;
+		if ([definition respondsToSelector: @selector(formattedStringForValue:error:)]) {
+			formattedString = [definition formattedStringForValue: aggregateResult error:&formatError];
+		} else {
+			formattedString = [definition formattedStringForValue: aggregateResult];
+		}
+		if (formatError != nil) {
+			self.renderError = MADAggregateElementEnrichedError(formatError, definition.item, definition.pageIndex, definition.functionType, fieldKey);
+			self.text = @"";
+			return self;
+		}
 		self.text = formattedString.copy;
 		
 	}

@@ -24,6 +24,7 @@ typedef NS_ENUM(NSInteger, MADDatabaseSqlite3ErrorCode) {
 	MADDatabaseSqlite3ErrorExecuteFailed = 4784,
 	MADDatabaseSqlite3ErrorConnectFailed = 4832,
 	MADDatabaseSqlite3ErrorFileNotFound  = 4833,
+	MADDatabaseSqlite3ErrorValueUnrepresentable = 4786,
 };
 
 @class MADDatabaseDataBinding;

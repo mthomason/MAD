@@ -676,7 +676,17 @@ static NSError *MADMySQLFetchCancelledError(NSString *domain, NSString *detail) 
 			}
 			if (failed) break;
 
-			[dataTable addRowWithDataForFieldKeys:dict];
+			if ([dataTable respondsToSelector:@selector(addRowWithDataForFieldKeys:error:)]) {
+				NSError *rowError = nil;
+				if (![dataTable addRowWithDataForFieldKeys:dict error:&rowError]) {
+					failed = YES;
+					conversionError = rowError ?: [NSError errorWithDomain:[self domain] code:1 userInfo:@{
+						NSLocalizedDescriptionKey: NSLocalizedString(@"MySQL row fetch failed.", @"Error when fetching a MySQL result row fails.") }];
+					break;
+				}
+			} else {
+				[dataTable addRowWithDataForFieldKeys:dict];
+			}
 		}
 		rowCounter++;
 	}

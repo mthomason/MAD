@@ -87,15 +87,18 @@ static NSString *MADReportExporterFontName(NSString *);
 	id <MADDocumentRenderProtocol> renderDocument = (id <MADDocumentRenderProtocol>)document;
 	int64_t saved = renderDocument.renderQueryIdentifier;
 	renderDocument.renderQueryIdentifier = query.identifier;
-	BOOL pinned = [renderDocument respondsToSelector: @selector(pinRenderResult:)];
+	BOOL pinned = [renderDocument respondsToSelector: @selector(pinRenderResult:)] && [renderDocument respondsToSelector: @selector(unpinRenderResult)];
 	if (pinned) [renderDocument pinRenderResult: nodeResult];
 	BOOL ok = NO;
 	@try {
 		ok = [self exportDocument: document toURL: url options: options error: error];
-	} @finally {
+	} @catch (NSException *exception) {
 		if (pinned) [renderDocument unpinRenderResult];
 		renderDocument.renderQueryIdentifier = saved;
+		@throw;
 	}
+	if (pinned) [renderDocument unpinRenderResult];
+	renderDocument.renderQueryIdentifier = saved;
 	return ok;
 }
 
@@ -143,8 +146,18 @@ static NSString *MADReportExporterFontName(NSString *);
 	NSUInteger pageIndex = 0;
 	for (pageIndex = 0; pageIndex < reportFormatter.numberOfPages; pageIndex++) {
 		MADReportPageRepresentation *page = nil;
+		NSError *pageError = nil;
 		@autoreleasepool {
-			page = [builder buildPageAtIndex: pageIndex inPageRect: trimBox draw: NULL];
+			page = [builder buildPageAtIndex: pageIndex inPageRect: trimBox draw: NULL error: &pageError];
+		}
+		if (page == nil) {
+			if (error) {
+				*error = pageError ?: [NSError errorWithDomain: @"MADReportExport"
+														  code: 5
+													  userInfo: @{ NSLocalizedDescriptionKey:
+					NSLocalizedString(@"The report page could not be rendered.", @"Error when HTML export cannot render a page.") }];
+			}
+			return NO;
 		}
 		[self appendPage: page index: pageIndex pageSize: pageBounds.size toHTML: html];
 	}

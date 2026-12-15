@@ -41,8 +41,9 @@ NS_ASSUME_NONNULL_BEGIN
 /// The generation this data source reads from.  The formatter pins it to the
 /// document's `currentResult` at the start of a render, so every row, column,
 /// group and aggregate read in that operation sees one result even if a refresh
-/// publishes another while it runs.  nil reads the document's current table, as
-/// before publication existed.
+/// publishes another while it runs.  An explicitly pinned nil means the render
+/// has no result; only an unpinned legacy read falls back to the document's
+/// current table.
 @property (nonatomic, strong, nullable) MADDataResult *result;
 
 /// YES when an export pinned `result` explicitly and a following format must keep
@@ -52,6 +53,14 @@ NS_ASSUME_NONNULL_BEGIN
 /// Pin to a specific result.  `explicitly` YES marks an export's pin; NO is the
 /// formatter's own pin-to-current.
 - (void)pinResult:(nullable MADDataResult *)result explicitly:(BOOL)explicitly;
+
+/// Turn an explicitly pinned result into an implicit render pin, keeping the
+/// result for the page reads that follow while letting the next format re-pin.
+- (void)makePinImplicit;
+
+/// Clear an implicit render pin (reset/rebind/target change).  An explicitly
+/// pinned export snapshot is left intact.
+- (void)clearImplicitPin;
 
 @end
 

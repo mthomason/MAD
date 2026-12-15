@@ -25,7 +25,7 @@ NS_ASSUME_NONNULL_BEGIN
 
 @protocol MADDocumentDataProtocol;
 
-@class MADDataResult, RptqDatabase, RptqQuery;
+@class MADDataResult, MADDataTableFast, RptqDatabase, RptqQuery;
 
 /// A forward-only reader over one slice of a source's rows.  Each call returns
 /// one row keyed by column key, or nil at the end (no error) or on a read
@@ -62,9 +62,15 @@ NS_ASSUME_NONNULL_BEGIN
 /// The published generation this source pinned when it was created.  The rows,
 /// row count and column map are read from it, so a refresh that completes while an
 /// export is running cannot change the export's result mid-stream.  nil when the
-/// document has no published result yet; the source then reads the document's
-/// current table, as it did before publication existed.
+/// document has no published result yet; the source then uses the fallback table
+/// and row count captured at creation.
 @property (readonly, nonatomic, strong, nullable) MADDataResult *result;
+
+/// The table and row count captured at source creation when there is no published
+/// result (a legacy or synthetic document).  They are fixed for this source's
+/// lifetime so a concurrent publication cannot change its rows mid-export.
+@property (readonly, nonatomic, strong, nullable) MADDataTableFast *fallbackTable;
+@property (readonly, nonatomic, assign) NSUInteger fallbackRowCount;
 
 /// The stored driver identifier -- "Sqlite 3", "MySQL", "TDS" -- which is a
 /// document-format constant (MADDatabaseDriverRegistry.h).

@@ -51,8 +51,21 @@ NS_ASSUME_NONNULL_BEGIN
 - (NSArray <NSDictionary <NSString *, MADResult *> *> *)whereClauseForGroupKeys:(NSArray <MADResult *> *)groupKeys;
 
 /// The first column's value for the query's first row, or nil when the query yields
-/// no row (or cannot run).
+/// no row (or cannot run).  Kept for callers that only need a value; the error
+/// variant distinguishes an empty result (nil, no error), SQL NULL (@c NSNull), a
+/// valid zero (@c \@0), and a prepare, bind, step or conversion failure (nil with
+/// @c error set).
 - (nullable __kindof NSObject <NSCopying, NSSecureCoding> *)runSelectQuery:(MADQuery <MADQueryDataBindingProtocol> *)query;
+
+/// Runs a select query and reports its failure through @c error.  Returns nil with
+/// no error when the query completes without a row; SQL NULL is NSNull.
+- (nullable __kindof NSObject <NSCopying, NSSecureCoding> *)runSelectQuery:(MADQuery <MADQueryDataBindingProtocol> *)query
+																	   error:(NSError * _Nullable __autoreleasing *)error;
+
+/// The group-key rows.  The error variant reports SQL generation, prepare, bind,
+/// step and conversion failures instead of returning a partial array.
+- (nullable NSArray <__kindof NSDictionary *> *)objectsForGroupKeys:(NSArray *)groupKeys
+															   error:(NSError * _Nullable __autoreleasing *)error;
 
 /// The cell's row, or nil with `error` set when the column is unknown or the read
 /// fails -- the same nil-on-failure shape as the base `-dataForRow:error:`.

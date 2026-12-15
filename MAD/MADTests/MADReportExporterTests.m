@@ -57,6 +57,8 @@
 #import <MAD/RptqDatabaseSchemaTable.h>
 #import <MAD/RptqDocumentElementLabelDataField.h>
 #import <MAD/RptqDocumentElementLabel.h>
+#import <MAD/RptqDocumentElementAggregate.h>
+#import <MAD/RptqDocumentSectionRows.h>
 #import <MAD/RptqDocumentElement+Extras.h>
 #import <MAD/MADDocumentObjectType.h>
 #import <MAD/RptqQueryField+Extras.h>
@@ -1122,6 +1124,90 @@ static NSString *MADCompositionLogicalKey(MADDataResult *result, NSString *field
 		}
 	}
 	return nil;
+}
+
+static RptqQueryField *MADRenderTestFieldNamed(RptqQuery *query, NSString *schemaName) {
+	for (RptqQueryTable *table in query.hasQueryTables) {
+		for (RptqQueryField *field in table.hasQueryFields) {
+			if ([field.databaseSchemaField.name isEqualToString:schemaName]) return field;
+		}
+	}
+	return nil;
+}
+
+static BOOL MADRenderTestAddAggregateForField(MADHeadlessDocument *document,
+											  RptqQueryField *field,
+											  MTAggregateFunctionType function) {
+	RptqStoreContext *context = document.storeContext;
+	RptqDocument *model = [RptqDocument newDocumentReadFromManagedObjectContext: context];
+	RptqDocumentSection *section = model.hasReportFooterSection;
+	if (field == nil || section == nil || section.hasRows.count == 0) return NO;
+	RptqDocumentElementAggregate *aggregate =
+		(RptqDocumentElementAggregate *)[context insertObjectForEntity:
+			NSStringFromClass([RptqDocumentElementAggregate class]) identifier:0];
+	aggregate.type = MADPrintPageElementTypeAggregate;
+	aggregate.aggregateField = field;
+	aggregate.functionType = function;
+	aggregate.groupType = MTAggregateGroupByTypeReport;
+	aggregate.groupNumber = 0;
+	[aggregate setSizeWidth:200.0f height:18.0f];
+	[section addDocumentObject:aggregate withDropPoint:CGPointMake(8.0, 2.0) managedObjectContext:context];
+	[aggregate setOriginPoint:CGPointMake(8.0, 2.0)];
+	aggregate.inSectionRow = section.hasRows.firstObject;
+	NSError *error = nil;
+	if (![context save:&error]) return NO;
+	[document invalidateQueryAndModelCaches];
+	return YES;
+}
+
+static BOOL MADRenderTestAddReportAggregate(MADHeadlessDocument *document,
+											 NSString *fieldName,
+											 MTAggregateFunctionType function) {
+	RptqStoreContext *context = document.storeContext;
+	RptqDocument *model = [RptqDocument newDocumentReadFromManagedObjectContext: context];
+	RptqQuery *query = model.mainQuery;
+	RptqQueryField *field = query != nil ? MADRenderTestFieldNamed(query, fieldName) : nil;
+	return MADRenderTestAddAggregateForField(document, field, function);
+}
+
+static MADHeadlessDocument *MADRenderTestAggregateDocumentWithFunction(NSArray<NSString *> *rows,
+																	  NSString *typeName,
+																	  MTAggregateFunctionType function,
+																	  NSString **outError) {
+	NSString *directory = [NSTemporaryDirectory() stringByAppendingPathComponent: [[NSUUID UUID] UUIDString]];
+	[[NSFileManager defaultManager] createDirectoryAtPath: directory withIntermediateDirectories: YES attributes: NULL error: NULL];
+	NSURL *sourceURL = [NSURL fileURLWithPath: [directory stringByAppendingPathComponent: @"sales.sqlite"]];
+	NSMutableArray<NSString *> *statements = [NSMutableArray arrayWithObject:
+		[NSString stringWithFormat: @"CREATE TABLE sales (id INTEGER, amount \"%@\");", typeName]];
+	[statements addObject: @"BEGIN;"];
+	NSUInteger identifier = 1;
+	for (NSString *amount in rows) {
+		[statements addObject: [NSString stringWithFormat: @"INSERT INTO sales VALUES (%lu, %@);",
+								(unsigned long)identifier++, amount]];
+	}
+	[statements addObject: @"COMMIT;"];
+	if (!MADCompositionCreateSource(sourceURL, statements)) {
+		if (outError) *outError = @"source";
+		return nil;
+	}
+	MADHeadlessDocument *document = MADCompositionDocument(@"Aggregate.mad", sourceURL, @"sales",
+															@[@"id", @"amount"], outError);
+	if (document == nil) return nil;
+	if (!MADRenderTestAddReportAggregate(document, @"amount", function)) {
+		if (outError) *outError = @"layout";
+		return nil;
+	}
+	NSError *error = nil;
+	if (!MADReportExporterRefreshDocument(document, &error)) {
+		if (outError) *outError = error.description ?: @"refresh";
+		return nil;
+	}
+	return document;
+}
+
+static MADHeadlessDocument *MADRenderTestAggregateDocument(NSArray<NSString *> *rows, NSString **outError) {
+	return MADRenderTestAggregateDocumentWithFunction(rows, @"TEXT MAD_DECIMAL(38,2)",
+													   MTAggregateFunctionTypeSum, outError);
 }
 
 static MADDatabaseSqlite3 *MADCompositionConnection(NSURL *composerURL) {
@@ -2606,6 +2692,32 @@ static MADPublishingExportDocument *MADPublishingExportNewDocument(void) {
 	XCTAssertEqualObjects(crossingData, cleanData, @"the export's rows and pages describe one generation (A)");
 }
 
+/// Preparing a root render pins and sorts one published generation before the format
+/// call.  A publish that lands inside -format must not replace that snapshot, and a
+/// later render must pick up the new current generation rather than the old pin.
+- (void)testRootRenderPreparationPinsOneGenerationAcrossAPublish {
+	MADPublishingExportDocument *document = MADPublishingExportNewDocument();
+	XCTAssertNotNil(document, @"the London fixture could not be copied and opened");
+	if (document == nil) return;
+
+	NSError *error = nil;
+	XCTAssertTrue(MADReportExporterRefreshDocument(document, &error), @"%@", error);
+	XCTAssertEqual(document.currentResult.numberOfRows, (NSUInteger)76);
+	[MADReportPageBuilder prepareDocumentForRender: document];
+	NSDictionary *firstA = [document dataForRowReportFirst];
+	XCTAssertNotNil(firstA, @"A's first detail row is readable");
+
+	document.publishOnNextFormat = YES;
+	[MADReportPageBuilder prepareDocumentForRender: document];
+
+	XCTAssertEqual(document.currentResult.numberOfRows, (NSUInteger)0, @"B is published");
+	XCTAssertGreaterThan(document.reportFormatter.numberOfPages, (NSUInteger)0, @"the prepared pass kept A's pages");
+	XCTAssertEqualObjects([document dataForRowReportFirst], firstA, @"the prepared pass reads A's rows, not B's");
+
+	[MADReportPageBuilder prepareDocumentForRender: document];
+	XCTAssertNil([document dataForRowReportFirst], @"the next render pins B");
+}
+
 #pragma mark - Staged-file cleanup (P3)
 
 - (void)testFailedRefreshLeavesNoStagedFilesAndRetrySucceeds {
@@ -3891,6 +4003,10 @@ static MADOperationRefreshComposed *MADRefreshTestRunComposedSync(MADHeadlessDoc
 	error = nil;
 	MADReportExportSource *source = [MADReportExportSource sourceWithDocument: document error: &error];
 	XCTAssertNotNil(source, @"%@", error);
+	XCTAssertNil(source.result, @"the synthetic document has no published result");
+	XCTAssertEqualObjects(source.fallbackTable, table, @"the source captures the legacy table once");
+	XCTAssertEqual(source.fallbackRowCount, (NSUInteger)2);
+	document.dataTable = nil; // prove rows still come from the captured snapshot
 	MADReportRowReader *reader = [source rowReaderFromRow: 0 limit: NSNotFound error: &error];
 	XCTAssertNotNil(reader);
 	XCTAssertNil(error);
@@ -3902,6 +4018,218 @@ static MADOperationRefreshComposed *MADRefreshTestRunComposedSync(MADHeadlessDoc
 
 	[table closeConnections];
 	[[NSFileManager defaultManager] removeItemAtPath: directory error: NULL];
+}
+
+- (void)testRenderedExportsRejectFailedAggregateAndPreserveDestination {
+	NSString *errorDescription = nil;
+	MADHeadlessDocument *document = MADRenderTestAggregateDocument(@[
+		@"'99999999999999999999999999999999999999'",
+		@"'99999999999999999999999999999999999998'"], &errorDescription);
+	XCTAssertNotNil(document, @"%@", errorDescription);
+	if (document == nil) return;
+
+	NSArray *formats = @[@"json-report", @"html", @"html-flow", @"pdf"];
+	NSData *sentinel = [@"existing destination" dataUsingEncoding:NSUTF8StringEncoding];
+	for (NSString *format in formats) {
+		NSString *directory = [NSTemporaryDirectory() stringByAppendingPathComponent: [[NSUUID UUID] UUIDString]];
+		[[NSFileManager defaultManager] createDirectoryAtPath: directory withIntermediateDirectories: YES attributes: NULL error: NULL];
+		NSURL *url = [NSURL fileURLWithPath: [directory stringByAppendingPathComponent:
+			[NSString stringWithFormat: @"existing.%@", format]]];
+		XCTAssertTrue([sentinel writeToURL:url atomically:YES]);
+		Class <MADReportExporting> exporterClass = [MADReportExporterRegistry exporterClassForFormat: format];
+		XCTAssertNotNil(exporterClass);
+		id <MADReportExporting> exporter = [[(Class)exporterClass alloc] init];
+		NSError *renderError = nil;
+		BOOL exported = [exporter exportDocument: document toURL: url options: MADReportExportOptionsNone error: &renderError];
+		XCTAssertFalse(exported, @"%@ must reject a failed aggregate", format);
+		XCTAssertNotNil(renderError, @"%@ must report the aggregate failure", format);
+		XCTAssertEqualObjects(renderError.domain, MADReportRenderErrorDomain, @"%@", format);
+		XCTAssertEqual(renderError.code, MADReportRenderErrorAggregateQueryFailed, @"%@", format);
+		XCTAssertEqualObjects(renderError.userInfo[MADReportRenderAggregateFunctionErrorKey], @"SUM", @"%@", format);
+		XCTAssertNotNil(renderError.userInfo[MADReportRenderElementIdentifierErrorKey], @"%@", format);
+		XCTAssertNotNil(renderError.userInfo[MADReportRenderPageIndexErrorKey], @"%@", format);
+		NSString *field = renderError.userInfo[MADReportRenderAggregateFieldErrorKey];
+		XCTAssertTrue([field isKindOfClass:[NSString class]] && [field containsString:@"amount"], @"%@: %@", format, field);
+		NSError *underlying = renderError.userInfo[NSUnderlyingErrorKey];
+		XCTAssertNotNil(underlying, @"%@", format);
+		XCTAssertGreaterThan(underlying.localizedFailureReason.length, 0u, @"%@", format);
+		NSData *after = [NSData dataWithContentsOfURL: url];
+		XCTAssertEqualObjects(after, sentinel, @"%@ leaves the existing destination byte-for-byte unchanged", format);
+		NSArray<NSString *> *files = [[NSFileManager defaultManager] contentsOfDirectoryAtPath: directory error: NULL];
+		for (NSString *name in files) {
+			XCTAssertFalse([name hasPrefix:@".mad-export-"] || [name hasPrefix:@".mad-pdf-"],
+						   @"%@ left no staging file %@", format, name);
+		}
+	}
+}
+
+- (void)testRenderedExportsShowValidNegativeZeroAndNullAggregates {
+	NSString *errorDescription = nil;
+	MADHeadlessDocument *document = MADRenderTestAggregateDocument(@[@"0.00", @"-15.25", @"10.50"], &errorDescription);
+	XCTAssertNotNil(document, @"%@", errorDescription);
+	if (document == nil) return;
+	NSURL *url = MADReportExporterOutputURL(@"valid-aggregate.json-report");
+	MADReportExporterJSONReport *exporter = [[MADReportExporterJSONReport alloc] init];
+	NSError *error = nil;
+	XCTAssertTrue([exporter exportDocument: document toURL: url options: MADReportExportOptionsNone error: &error], @"%@", error);
+	NSData *data = [NSData dataWithContentsOfURL: url];
+	NSDictionary *root = data != nil ? [NSJSONSerialization JSONObjectWithData: data options: 0 error: NULL] : nil;
+	NSMutableArray<NSString *> *aggregateTexts = [NSMutableArray array];
+	for (NSDictionary *page in root[@"report"][@"pages"]) {
+		for (NSDictionary *section in page[@"sections"]) {
+			for (NSDictionary *row in section[@"rows"]) {
+				for (NSDictionary *line in row[@"lines"]) {
+					if ([line[@"kind"] isEqualToString:@"Aggregate"] && [line[@"text"] isKindOfClass:[NSString class]]) {
+						[aggregateTexts addObject: line[@"text"]];
+					}
+				}
+			}
+		}
+	}
+	XCTAssertTrue([aggregateTexts containsObject:@"-4.75"], @"aggregates: %@", aggregateTexts);
+
+	MADHeadlessDocument *precisionDocument = MADRenderTestAggregateDocument(
+		@[@"'0.10'", @"'0.20'", @"'9007199254740992.01'", @"'-0.01'"], &errorDescription);
+	XCTAssertNotNil(precisionDocument, @"%@", errorDescription);
+	if (precisionDocument == nil) return;
+	NSURL *precisionURL = MADReportExporterOutputURL(@"precision-aggregate.json-report");
+	MADReportExporterJSONReport *precisionExporter = [[MADReportExporterJSONReport alloc] init];
+	error = nil;
+	XCTAssertTrue([precisionExporter exportDocument: precisionDocument toURL: precisionURL options: MADReportExportOptionsNone error: &error], @"%@", error);
+	NSData *precisionData = [NSData dataWithContentsOfURL: precisionURL];
+	NSDictionary *precisionRoot = precisionData != nil ? [NSJSONSerialization JSONObjectWithData: precisionData options: 0 error: NULL] : nil;
+	NSMutableArray<NSString *> *precisionTexts = [NSMutableArray array];
+	for (NSDictionary *page in precisionRoot[@"report"][@"pages"]) {
+		for (NSDictionary *section in page[@"sections"]) {
+			for (NSDictionary *row in section[@"rows"]) {
+				for (NSDictionary *line in row[@"lines"]) {
+					if ([line[@"kind"] isEqualToString:@"Aggregate"] && [line[@"text"] isKindOfClass:[NSString class]]) {
+						[precisionTexts addObject: line[@"text"]];
+					}
+				}
+			}
+		}
+	}
+	XCTAssertTrue([precisionTexts containsObject:@"9007199254740992.30"], @"high-precision aggregates: %@", precisionTexts);
+
+	MADHeadlessDocument *tieDocument = MADRenderTestAggregateDocumentWithFunction(
+		@[@"'0'", @"'0.000001'"], @"TEXT MAD_DECIMAL(38,6)", MTAggregateFunctionTypeMean, &errorDescription);
+	XCTAssertNotNil(tieDocument, @"%@", errorDescription);
+	if (tieDocument == nil) return;
+	NSURL *tieURL = MADReportExporterOutputURL(@"tie-aggregate.json-report");
+	MADReportExporterJSONReport *tieExporter = [[MADReportExporterJSONReport alloc] init];
+	error = nil;
+	XCTAssertTrue([tieExporter exportDocument: tieDocument toURL: tieURL options: MADReportExportOptionsNone error: &error], @"%@", error);
+	NSData *tieData = [NSData dataWithContentsOfURL: tieURL];
+	NSDictionary *tieRoot = tieData != nil ? [NSJSONSerialization JSONObjectWithData: tieData options: 0 error: NULL] : nil;
+	NSMutableArray<NSString *> *tieTexts = [NSMutableArray array];
+	for (NSDictionary *page in tieRoot[@"report"][@"pages"]) {
+		for (NSDictionary *section in page[@"sections"]) {
+			for (NSDictionary *row in section[@"rows"]) {
+				for (NSDictionary *line in row[@"lines"]) {
+					if ([line[@"kind"] isEqualToString:@"Aggregate"] && [line[@"text"] isKindOfClass:[NSString class]]) {
+						[tieTexts addObject: line[@"text"]];
+					}
+				}
+			}
+		}
+	}
+	XCTAssertEqualObjects(tieTexts, (@[ @"0.000001" ]), @"the half tie rounds away from zero");
+
+	MADHeadlessDocument *nullDocument = MADRenderTestAggregateDocument(@[@"NULL", @"NULL"], &errorDescription);
+	XCTAssertNotNil(nullDocument, @"%@", errorDescription);
+	if (nullDocument == nil) return;
+	NSURL *nullURL = MADReportExporterOutputURL(@"null-aggregate.html");
+	MADReportExporterHTML *htmlExporter = [[MADReportExporterHTML alloc] init];
+	error = nil;
+	XCTAssertTrue([htmlExporter exportDocument: nullDocument toURL: nullURL options: MADReportExportOptionsNone error: &error], @"%@", error);
+	NSString *html = [NSString stringWithContentsOfURL: nullURL encoding: NSUTF8StringEncoding error: NULL];
+	XCTAssertNotNil(html);
+	XCTAssertFalse([html containsString:@"<null>"], @"a NULL aggregate is empty, not <null>");
+
+	MADHeadlessDocument *emptyDocument = MADRenderTestAggregateDocument(@[], &errorDescription);
+	XCTAssertNotNil(emptyDocument, @"%@", errorDescription);
+	if (emptyDocument == nil) return;
+	NSURL *emptyURL = MADReportExporterOutputURL(@"empty-aggregate.html");
+	error = nil;
+	XCTAssertTrue([htmlExporter exportDocument: emptyDocument toURL: emptyURL options: MADReportExportOptionsNone error: &error], @"%@", error);
+}
+
+- (void)testComposedReportAggregateErrorsAndValidResult {
+	NSString *directory = [NSTemporaryDirectory() stringByAppendingPathComponent: [[NSUUID UUID] UUIDString]];
+	[[NSFileManager defaultManager] createDirectoryAtPath: directory withIntermediateDirectories: YES attributes: NULL error: NULL];
+	NSString *errorDescription = nil;
+	MADHeadlessDocument *valid = MADCompositionComposedDocument(directory, &errorDescription);
+	XCTAssertNotNil(valid, @"%@", errorDescription);
+	if (valid == nil) return;
+
+	RptqDocument *model = [RptqDocument newDocumentReadFromManagedObjectContext: valid.storeContext];
+	NSArray<RptqQueryField *> *outputs = [model orderedCompositionOutputsWithError:NULL];
+	RptqQueryField *invoiceId = nil;
+	for (RptqQueryField *field in outputs) {
+		if ([field.outputKey isEqualToString:@"invoice_id"]) invoiceId = field;
+	}
+	XCTAssertNotNil(invoiceId);
+	XCTAssertTrue(MADRenderTestAddAggregateForField(valid, invoiceId, MTAggregateFunctionTypeSum));
+
+	NSError *refreshError = nil;
+	MADOperationRefreshComposed *refresh = [[MADOperationRefreshComposed alloc] initWithDocument: valid];
+	MADOperationQueue *queue = [[MADOperationQueue alloc] init];
+	queue.maxConcurrentOperationCount = 1;
+	[queue addOperation: refresh];
+	NSDate *deadline = [NSDate dateWithTimeIntervalSinceNow: 60];
+	while (queue.operationCount > 0 && deadline.timeIntervalSinceNow > 0) {
+		[[NSRunLoop currentRunLoop] runMode: NSDefaultRunLoopMode beforeDate: [NSDate dateWithTimeIntervalSinceNow: 0.02]];
+	}
+	XCTAssertEqual(refresh.errors.count, (NSUInteger)0, @"%@", refresh.errors.firstObject);
+	XCTAssertNil(refreshError);
+	XCTAssertNotNil(valid.currentResult);
+
+	NSURL *validURL = MADReportExporterOutputURL(@"composed-aggregate.html");
+	MADReportExporterHTML *htmlExporter = [[MADReportExporterHTML alloc] init];
+	NSError *exportError = nil;
+	XCTAssertTrue([htmlExporter exportDocument: valid toURL: validURL options: MADReportExportOptionsNone error: &exportError], @"%@", exportError);
+	NSString *validHTML = [NSString stringWithContentsOfURL: validURL encoding: NSUTF8StringEncoding error: NULL];
+	XCTAssertTrue([validHTML containsString:@">7<"], @"the composed SUM(invoice_id) renders 7");
+
+	// A composed aggregate whose output key is absent from the composed result
+	// table must fail the page walk instead of rendering blank.
+	NSString *badDirectory = [NSTemporaryDirectory() stringByAppendingPathComponent: [[NSUUID UUID] UUIDString]];
+	[[NSFileManager defaultManager] createDirectoryAtPath: badDirectory withIntermediateDirectories: YES attributes: NULL error: NULL];
+	MADHeadlessDocument *bad = MADCompositionComposedDocument(badDirectory, &errorDescription);
+	XCTAssertNotNil(bad, @"%@", errorDescription);
+	if (bad == nil) return;
+	RptqStoreContext *badContext = bad.storeContext;
+	RptqDocument *badModel = [RptqDocument newDocumentReadFromManagedObjectContext: badContext];
+	RptqQueryField *badField = (RptqQueryField *)[badContext insertObjectForEntity: @"RptqQueryField" identifier: 0];
+	badField.outputKey = @"missing_amount";
+	XCTAssertTrue(MADRenderTestAddAggregateForField(bad, badField, MTAggregateFunctionTypeSum));
+	MADOperationRefreshComposed *badRefresh = [[MADOperationRefreshComposed alloc] initWithDocument: bad];
+	MADOperationQueue *badQueue = [[MADOperationQueue alloc] init];
+	badQueue.maxConcurrentOperationCount = 1;
+	[badQueue addOperation: badRefresh];
+	deadline = [NSDate dateWithTimeIntervalSinceNow: 60];
+	while (badQueue.operationCount > 0 && deadline.timeIntervalSinceNow > 0) {
+		[[NSRunLoop currentRunLoop] runMode: NSDefaultRunLoopMode beforeDate: [NSDate dateWithTimeIntervalSinceNow: 0.02]];
+	}
+	XCTAssertEqual(badRefresh.errors.count, (NSUInteger)0, @"%@", badRefresh.errors.firstObject);
+	NSData *sentinel = [@"composed existing" dataUsingEncoding:NSUTF8StringEncoding];
+	for (NSString *format in @[@"json-report", @"html", @"html-flow", @"pdf"]) {
+		NSURL *badURL = MADReportExporterOutputURL([@"composed-bad." stringByAppendingString: format]);
+		XCTAssertTrue([sentinel writeToURL:badURL atomically:YES]);
+		Class <MADReportExporting> exporterClass = [MADReportExporterRegistry exporterClassForFormat: format];
+		XCTAssertNotNil(exporterClass, @"%@ exporter is registered", format);
+		id <MADReportExporting> exporter = [[(Class)exporterClass alloc] init];
+		exportError = nil;
+		XCTAssertFalse([exporter exportDocument: bad toURL: badURL options: MADReportExportOptionsNone error: &exportError],
+					   @"the composed aggregate failure must fail %@", format);
+		XCTAssertEqualObjects(exportError.domain, MADReportRenderErrorDomain, @"%@", format);
+		XCTAssertEqual(exportError.code, MADReportRenderErrorAggregateDefinitionInvalid,
+					   @"%@ unexpected code %ld", format, (long)exportError.code);
+		XCTAssertNotNil(exportError.userInfo[MADReportRenderElementIdentifierErrorKey], @"%@", format);
+		XCTAssertEqualObjects(exportError.userInfo[MADReportRenderAggregateFunctionErrorKey], @"SUM", @"%@", format);
+		XCTAssertEqualObjects([NSData dataWithContentsOfURL:badURL], sentinel, @"%@ preserved destination", format);
+	}
 }
 
 @end

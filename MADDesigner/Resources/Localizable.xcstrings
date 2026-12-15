@@ -4355,6 +4355,48 @@
         }
       }
     },
+    "A section aggregate requires at least one group key so it cannot aggregate the entire report.": {
+      "comment": "Failure reason when a section aggregate has no group scope.",
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Eine Bereichsaggregation erfordert mindestens einen Gruppenschlüssel, damit sie nicht den gesamten Bericht aggregiert."
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "A section aggregate requires at least one group key so it cannot aggregate the entire report."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Una agregación de sección requiere al menos una clave de grupo para no agregar el informe completo."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "セクション集計には少なくとも 1 つのグループキーが必要です。そうでないとレポート全体を集計してしまいます。"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Uma agregação de seção requer pelo menos uma chave de grupo para não agregar o relatório inteiro."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "分区聚合至少需要一个分组键，以免聚合整个报表。"
+          }
+        }
+      }
+    },
     "A source name must be a non-empty string.": {
       "comment": "Error when a bindings key is not a usable source name.",
       "extractionState": "manual",
@@ -24928,6 +24970,48 @@
         }
       }
     },
+    "No query groups are defined for the report.": {
+      "comment": "Failure reason when no query groups exist for a section aggregate.",
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Für den Bericht sind keine Abfragegruppen definiert."
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No query groups are defined for the report."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No hay grupos de consulta definidos para el informe."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "レポートにクエリグループが定義されていません。"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Não há grupos de consulta definidos para o relatório."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "报表未定义查询分组。"
+          }
+        }
+      }
+    },
     "No recovery session is open.": {
       "comment": "Defined as a Stage 2 recovery or automatic-save string.",
       "extractionState": "manual",
@@ -25590,6 +25674,48 @@
           "stringUnit": {
             "state": "translated",
             "value": "未提供结果生成。"
+          }
+        }
+      }
+    },
+    "No result table is available for the report.": {
+      "comment": "Failure reason when a report has no result table.",
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Für den Bericht ist keine Ergebnistabelle verfügbar."
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No result table is available for the report."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No hay ninguna tabla de resultados disponible para el informe."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "レポートで使用できる結果テーブルがありません。"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Não há tabela de resultados disponível para o relatório."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "报表没有可用的结果表。"
           }
         }
       }
@@ -28107,6 +28233,48 @@
           "stringUnit": {
             "state": "translated",
             "value": "PostgreSQL 连接失败。"
+          }
+        }
+      }
+    },
+    "PostgreSQL row fetch failed.": {
+      "comment": "Error when storing a fetched PostgreSQL result row fails.",
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "PostgreSQL-Zeilenabruf fehlgeschlagen."
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "PostgreSQL row fetch failed."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Error al obtener la fila de PostgreSQL."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "PostgreSQL の行取得に失敗しました。"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Falha ao buscar a linha do PostgreSQL."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "PostgreSQL 行获取失败。"
           }
         }
       }
@@ -31386,6 +31554,48 @@
         }
       }
     },
+    "SQL Server row fetch failed.": {
+      "comment": "Error when storing a fetched SQL Server result row fails.",
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "SQL-Server-Zeilenabruf fehlgeschlagen."
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "SQL Server row fetch failed."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Error al obtener la fila de SQL Server."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "SQL Server の行取得に失敗しました。"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Falha ao buscar a linha do SQL Server."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "SQL Server 行获取失败。"
+          }
+        }
+      }
+    },
     "SQL Server transport verification is unsupported.": {
       "comment": "Error when FreeTDS cannot enforce a verified TLS policy.",
       "extractionState": "manual",
@@ -33386,6 +33596,90 @@
         }
       }
     },
+    "Showing previous result — refresh failed · Refresh time unavailable": {
+      "comment": "Viewer status line when a refresh fails and the previous result is still shown but its refresh time is unknown; the specific error is shown as the status detail and, when alerts are presented, in the refresh alert.",
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Vorheriges Ergebnis wird angezeigt – Aktualisierung fehlgeschlagen · Aktualisierungszeit nicht verfügbar"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Showing previous result — refresh failed · Refresh time unavailable"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Mostrando el resultado anterior — la actualización falló · Hora de actualización no disponible"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "前回の結果を表示しています — 更新に失敗しました · 更新日時は利用できません"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Mostrando o resultado anterior — a atualização falhou · Horário da atualização indisponível"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "正在显示上一个结果 — 刷新失败 · 刷新时间不可用"
+          }
+        }
+      }
+    },
+    "Showing previous result — refresh failed · Refreshed %1$@": {
+      "comment": "Viewer status line when a refresh fails and the previous result is still shown. %1$@ is the verified refresh date and time of the previous result; the specific error is shown as the status detail and, when alerts are presented, in the refresh alert.",
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Vorheriges Ergebnis wird angezeigt – Aktualisierung fehlgeschlagen · Aktualisiert: %1$@"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Showing previous result — refresh failed · Refreshed %1$@"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Mostrando el resultado anterior — la actualización falló · Actualizado: %1$@"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "前回の結果を表示しています — 更新に失敗しました · 更新日時: %1$@"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Mostrando o resultado anterior — a atualização falhou · Atualizado em %1$@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "正在显示上一个结果 — 刷新失败 · 刷新时间：%1$@"
+          }
+        }
+      }
+    },
     "Showing previous result — refresh failed: %1$@ · Refresh time unavailable": {
       "comment": "Viewer status line when a refresh fails and the previous result is still shown but its refresh time is unknown. %1$@ is the error message.",
       "extractionState": "manual",
@@ -35070,6 +35364,174 @@
         }
       }
     },
+    "The FIRST aggregate could not read the first row of the page.": {
+      "comment": "Error when an in-memory First aggregate cannot read the page row.",
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Die FIRST-Aggregation konnte die erste Zeile der Seite nicht lesen."
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The FIRST aggregate could not read the first row of the page."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "La agregación FIRST no pudo leer la primera fila de la página."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "FIRST 集計がページの最初の行を読み取れませんでした。"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "A agregação FIRST não pôde ler a primeira linha da página."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "FIRST 聚合无法读取页面的第一行。"
+          }
+        }
+      }
+    },
+    "The FIRST aggregate could not read the first row of the report.": {
+      "comment": "Error when an in-memory First aggregate cannot read the report row.",
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Die FIRST-Aggregation konnte die erste Zeile des Berichts nicht lesen."
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The FIRST aggregate could not read the first row of the report."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "La agregación FIRST no pudo leer la primera fila del informe."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "FIRST 集計がレポートの最初の行を読み取れませんでした。"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "A agregação FIRST não pôde ler a primeira linha do relatório."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "FIRST 聚合无法读取报表的第一行。"
+          }
+        }
+      }
+    },
+    "The LAST aggregate could not read the last row of the page.": {
+      "comment": "Error when an in-memory Last aggregate cannot read the page row.",
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Die LAST-Aggregation konnte die letzte Zeile der Seite nicht lesen."
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The LAST aggregate could not read the last row of the page."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "La agregación LAST no pudo leer la última fila de la página."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "LAST 集計がページの最後の行を読み取れませんでした。"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "A agregação LAST não pôde ler a última linha da página."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "LAST 聚合无法读取页面的最后一行。"
+          }
+        }
+      }
+    },
+    "The LAST aggregate could not read the last row of the report.": {
+      "comment": "Error when an in-memory Last aggregate cannot read the report row.",
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Die LAST-Aggregation konnte die letzte Zeile des Berichts nicht lesen."
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The LAST aggregate could not read the last row of the report."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "La agregación LAST no pudo leer la última fila del informe."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "LAST 集計がレポートの最後の行を読み取れませんでした。"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "A agregação LAST não pôde ler a última linha do relatório."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "LAST 聚合无法读取报表的最后一行。"
+          }
+        }
+      }
+    },
     "The ON condition's columns do not resolve.": {
       "comment": "SQL statement validation message for a pasted statement.",
       "extractionState": "manual",
@@ -35210,6 +35672,48 @@
           "stringUnit": {
             "state": "translated",
             "value": "无法写入 PDF：%s。"
+          }
+        }
+      }
+    },
+    "The PDF drawing context could not be created.": {
+      "comment": "Error when the PDF exporter can't create a drawing context.",
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Der PDF-Zeichenkontext konnte nicht erstellt werden."
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The PDF drawing context could not be created."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No se pudo crear el contexto de dibujo del PDF."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "PDF の描画コンテキストを作成できませんでした。"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Não foi possível criar o contexto de desenho do PDF."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无法创建 PDF 绘图上下文。"
           }
         }
       }
@@ -35430,6 +35934,1098 @@
         }
       }
     },
+    "The aggregate %1$@ field '%2$@' could not be resolved in the result table.": {
+      "comment": "Error when an aggregate references a field the result table does not contain; %1$@ is the function, %2$@ the field.",
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Die Aggregatfunktion %1$@ für das Feld '%2$@' konnte in der Ergebnistabelle nicht aufgelöst werden."
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The aggregate %1$@ field '%2$@' could not be resolved in the result table."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No se pudo resolver la función de agregación %1$@ del campo '%2$@' en la tabla de resultados."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "集計関数 %1$@ のフィールド '%2$@' を結果テーブル内で解決できませんでした。"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Não foi possível resolver a função de agregação %1$@ do campo '%2$@' na tabela de resultados."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无法在结果表中解析聚合函数 %1$@ 的字段 '%2$@'。"
+          }
+        }
+      }
+    },
+    "The aggregate %1$@ for field '%2$@' could not be calculated.": {
+      "comment": "Error when an aggregate calculation fails; %1$@ is the function name, %2$@ the field key.",
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Die Aggregatfunktion %1$@ für das Feld '%2$@' konnte nicht berechnet werden."
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The aggregate %1$@ for field '%2$@' could not be calculated."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No se pudo calcular la función de agregación %1$@ del campo '%2$@'."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "集計関数 %1$@ のフィールド '%2$@' を計算できませんでした。"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Não foi possível calcular a função de agregação %1$@ do campo '%2$@'."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无法计算聚合函数 %1$@ 的字段 '%2$@'。"
+          }
+        }
+      }
+    },
+    "The aggregate %1$@ for field '%2$@' has no page rows.": {
+      "comment": "Error when a page aggregate has no row list; %1$@ is the function, %2$@ the field key.",
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Die Aggregatfunktion %1$@ für das Feld '%2$@' hat keine Seitenzeilen."
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The aggregate %1$@ for field '%2$@' has no page rows."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "La función de agregación %1$@ del campo '%2$@' no tiene filas de página."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "集計関数 %1$@ のフィールド '%2$@' にはページ行がありません。"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "A função de agregação %1$@ do campo '%2$@' não tem linhas de página."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "聚合函数 %1$@ 的字段 '%2$@' 没有页面行。"
+          }
+        }
+      }
+    },
+    "The aggregate %1$@ for field '%2$@' has no section group keys.": {
+      "comment": "Error when a section aggregate has no group keys; %1$@ is the function, %2$@ the field key.",
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Die Aggregatfunktion %1$@ für das Feld '%2$@' hat keine Gruppenschlüssel für den Bereich."
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The aggregate %1$@ for field '%2$@' has no section group keys."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "La función de agregación %1$@ del campo '%2$@' no tiene claves de grupo de sección."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "集計関数 %1$@ のフィールド '%2$@' にはセクションのグループキーがありません。"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "A função de agregação %1$@ do campo '%2$@' não tem chaves de grupo de seção."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "聚合函数 %1$@ 的字段 '%2$@' 没有分区组键。"
+          }
+        }
+      }
+    },
+    "The aggregate %1$@ for field '%2$@' returned no row.": {
+      "comment": "Error when an aggregate query completes without a row; %1$@ is the function name, %2$@ the field key.",
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Die Aggregatfunktion %1$@ für das Feld '%2$@' hat keine Zeile zurückgegeben."
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The aggregate %1$@ for field '%2$@' returned no row."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "La función de agregación %1$@ del campo '%2$@' no devolvió ninguna fila."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "集計関数 %1$@ のフィールド '%2$@' は行を返しませんでした。"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "A função de agregação %1$@ do campo '%2$@' não retornou nenhuma linha."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "聚合函数 %1$@ 的字段 '%2$@' 未返回任何行。"
+          }
+        }
+      }
+    },
+    "The aggregate %@ could not be calculated because the report has no result table.": {
+      "comment": "Error when an aggregate is requested without a result table; %@ is the function name.",
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Die Aggregatfunktion %@ konnte nicht berechnet werden, weil der Bericht keine Ergebnistabelle hat."
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The aggregate %@ could not be calculated because the report has no result table."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No se pudo calcular la función de agregación %@ porque el informe no tiene tabla de resultados."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "レポートに結果テーブルがないため、集計関数 %@ を計算できませんでした。"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Não foi possível calcular a função de agregação %@ porque o relatório não tem tabela de resultados."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "由于报表没有结果表，无法计算聚合函数 %@。"
+          }
+        }
+      }
+    },
+    "The aggregate %@ has no field key.": {
+      "comment": "Error when an aggregate element has no field key; %@ is the function name.",
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Die Aggregatfunktion %@ hat keinen Feldschlüssel."
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The aggregate %@ has no field key."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "La función de agregación %@ no tiene clave de campo."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "集計関数 %@ にはフィールドキーがありません。"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "A função de agregação %@ não tem chave de campo."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "聚合函数 %@ 没有字段键。"
+          }
+        }
+      }
+    },
+    "The aggregate could not be calculated because the report has no result table.": {
+      "comment": "Error when an aggregate is requested without a result table.",
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Die Aggregation konnte nicht berechnet werden, weil der Bericht keine Ergebnistabelle hat."
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The aggregate could not be calculated because the report has no result table."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No se pudo calcular la agregación porque el informe no tiene tabla de resultados."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "レポートに結果テーブルがないため、集計を計算できませんでした。"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Não foi possível calcular a agregação porque o relatório não tem tabela de resultados."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "由于报表没有结果表，无法计算聚合。"
+          }
+        }
+      }
+    },
+    "The aggregate could not be calculated.": {
+      "comment": "Error when a report aggregate could not be calculated.",
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Die Aggregation konnte nicht berechnet werden."
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The aggregate could not be calculated."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No se pudo calcular la agregación."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "集計を計算できませんでした。"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Não foi possível calcular a agregação."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无法计算聚合。"
+          }
+        }
+      }
+    },
+    "The aggregate could not read its group keys because its section group is unavailable.": {
+      "comment": "Error when an aggregate references a group level that does not exist.",
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Die Aggregation konnte ihre Gruppenschlüssel nicht lesen, weil ihre Bereichsgruppe nicht verfügbar ist."
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The aggregate could not read its group keys because its section group is unavailable."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "La agregación no pudo leer sus claves de grupo porque su grupo de sección no está disponible."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "セクショングループを利用できないため、集計がグループキーを読み取れませんでした。"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "A agregação não pôde ler suas chaves de grupo porque seu grupo de seção não está disponível."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "分区组不可用，因此聚合无法读取其分组键。"
+          }
+        }
+      }
+    },
+    "The aggregate could not read its group keys because the report has no groups.": {
+      "comment": "Error when a section aggregate references group keys on a report with no query groups.",
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Die Aggregation konnte ihre Gruppenschlüssel nicht lesen, weil der Bericht keine Gruppen hat."
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The aggregate could not read its group keys because the report has no groups."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "La agregación no pudo leer sus claves de grupo porque el informe no tiene grupos."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "レポートにグループがないため、集計がグループキーを読み取れませんでした。"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "A agregação não pôde ler suas chaves de grupo porque o relatório não tem grupos."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "报表没有分组，因此聚合无法读取其分组键。"
+          }
+        }
+      }
+    },
+    "The aggregate could not read its group keys because the report has no result table.": {
+      "comment": "Error when group keys are requested without a result table.",
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Die Aggregation konnte ihre Gruppenschlüssel nicht lesen, weil der Bericht keine Ergebnistabelle hat."
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The aggregate could not read its group keys because the report has no result table."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "La agregación no pudo leer sus claves de grupo porque el informe no tiene tabla de resultados."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "レポートに結果テーブルがないため、集計がグループキーを読み取れませんでした。"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "A agregação não pôde ler suas chaves de grupo porque o relatório não tem tabela de resultados."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "由于报表没有结果表，聚合无法读取其分组键。"
+          }
+        }
+      }
+    },
+    "The aggregate could not read its group rows.": {
+      "comment": "Error when the in-memory First/Last aggregate cannot read its group rows.",
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Die Aggregation konnte ihre Gruppenzeilen nicht lesen."
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The aggregate could not read its group rows."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "La agregación no pudo leer sus filas de grupo."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "集計がグループの行を読み取れませんでした。"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "A agregação não pôde ler suas linhas de grupo."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "聚合无法读取其分组行。"
+          }
+        }
+      }
+    },
+    "The aggregate could not read the row for its group keys.": {
+      "comment": "Error when a group-key row cannot be read for an aggregate.",
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Die Aggregation konnte die Zeile für ihre Gruppenschlüssel nicht lesen."
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The aggregate could not read the row for its group keys."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "La agregación no pudo leer la fila de sus claves de grupo."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "集計がグループキーの行を読み取れませんでした。"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "A agregação não pôde ler a linha de suas chaves de grupo."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "聚合无法读取其分组键所在的行。"
+          }
+        }
+      }
+    },
+    "The aggregate element could not be rendered because it has no data source.": {
+      "comment": "Error when an aggregate report element has no data source.",
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Das Aggregationselement konnte nicht gerendert werden, weil es keine Datenquelle hat."
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The aggregate element could not be rendered because it has no data source."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No se pudo renderizar el elemento de agregación porque no tiene fuente de datos."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "データソースがないため、集計要素をレンダリングできませんでした。"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Não foi possível renderizar o elemento de agregação porque ele não tem fonte de dados."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "聚合元素没有数据源，因此无法渲染。"
+          }
+        }
+      }
+    },
+    "The aggregate element could not be rendered because its field is unavailable.": {
+      "comment": "Error when an aggregate element's field key cannot be resolved.",
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Das Aggregationselement konnte nicht gerendert werden, weil sein Feld nicht verfügbar ist."
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The aggregate element could not be rendered because its field is unavailable."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No se pudo renderizar el elemento de agregación porque su campo no está disponible."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "フィールドを利用できないため、集計要素をレンダリングできませんでした。"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Não foi possível renderizar o elemento de agregação porque seu campo não está disponível."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "聚合元素的字段不可用，因此无法渲染。"
+          }
+        }
+      }
+    },
+    "The aggregate element could not be resolved.": {
+      "comment": "Error when an aggregate element's definition cannot be resolved.",
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Das Aggregationselement konnte nicht aufgelöst werden."
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The aggregate element could not be resolved."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No se pudo resolver el elemento de agregación."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "集計要素を解決できませんでした。"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Não foi possível resolver o elemento de agregação."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无法解析聚合元素。"
+          }
+        }
+      }
+    },
+    "The aggregate element does not identify a result field.": {
+      "comment": "Failure reason when an aggregate element has no field key.",
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Das Aggregationselement bezeichnet kein Ergebnisfeld."
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The aggregate element does not identify a result field."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "El elemento de agregación no identifica ningún campo de resultado."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "集計要素が結果フィールドを指定していません。"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "O elemento de agregação não identifica um campo de resultado."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "聚合元素未标识结果字段。"
+          }
+        }
+      }
+    },
+    "The aggregate element does not reference a query field.": {
+      "comment": "Failure reason when an aggregate element has no field.",
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Das Aggregationselement verweist auf kein Abfragefeld."
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The aggregate element does not reference a query field."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "El elemento de agregación no hace referencia a ningún campo de consulta."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "集計要素がクエリフィールドを参照していません。"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "O elemento de agregação não faz referência a um campo de consulta."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "聚合元素未引用查询字段。"
+          }
+        }
+      }
+    },
+    "The aggregate field could not be mapped to a result column.": {
+      "comment": "Failure reason when a query key cannot be derived for an aggregate field.",
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Das Aggregatfeld konnte keiner Ergebnisspalte zugeordnet werden."
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The aggregate field could not be mapped to a result column."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No se pudo asignar el campo de agregación a una columna de resultados."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "集計フィールドを結果列にマッピングできませんでした。"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Não foi possível mapear o campo de agregação para uma coluna de resultado."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无法将聚合字段映射到结果列。"
+          }
+        }
+      }
+    },
+    "The aggregate field has no query table.": {
+      "comment": "Failure reason when an aggregate's field has no query table.",
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Das Aggregatfeld hat keine Abfragetabelle."
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The aggregate field has no query table."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "El campo de agregación no tiene tabla de consulta."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "集計フィールドにクエリテーブルがありません。"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "O campo de agregação não tem tabela de consulta."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "聚合字段没有查询表。"
+          }
+        }
+      }
+    },
+    "The aggregate field has no schema field.": {
+      "comment": "Failure reason when an aggregate's query field has no schema field.",
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Das Aggregatfeld hat kein Schemafeld."
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The aggregate field has no schema field."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "El campo de agregación no tiene campo de esquema."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "集計フィールドにスキーマフィールドがありません。"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "O campo de agregação não tem campo de esquema."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "聚合字段没有架构字段。"
+          }
+        }
+      }
+    },
+    "The aggregate field is not present in the result table.": {
+      "comment": "Failure reason when an aggregate field cannot be resolved.",
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Das Aggregatfeld ist in der Ergebnistabelle nicht vorhanden."
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The aggregate field is not present in the result table."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "El campo de agregación no está presente en la tabla de resultados."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "集計フィールドが結果テーブルに存在しません。"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "O campo de agregação não está presente na tabela de resultados."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "结果表中不存在聚合字段。"
+          }
+        }
+      }
+    },
+    "The aggregate field's database is unavailable.": {
+      "comment": "Failure reason when no database is available for an aggregate field.",
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Die Datenbank des Aggregatfelds ist nicht verfügbar."
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The aggregate field's database is unavailable."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "La base de datos del campo de agregación no está disponible."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "集計フィールドのデータベースを利用できません。"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "O banco de dados do campo de agregação não está disponível."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "聚合字段的数据库不可用。"
+          }
+        }
+      }
+    },
+    "The aggregate field's schema field has no name.": {
+      "comment": "Failure reason when an aggregate's schema field name is empty.",
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Das Schemafeld des Aggregatfelds hat keinen Namen."
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The aggregate field's schema field has no name."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "El campo de esquema del campo de agregación no tiene nombre."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "集計フィールドのスキーマフィールドに名前がありません。"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "O campo de esquema do campo de agregação não tem nome."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "聚合字段的架构字段没有名称。"
+          }
+        }
+      }
+    },
+    "The aggregate field's schema field is unavailable for formatting.": {
+      "comment": "Failure reason when an aggregate result cannot be formatted without schema metadata.",
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Das Schemafeld des Aggregatfelds ist für die Formatierung nicht verfügbar."
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The aggregate field's schema field is unavailable for formatting."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "El campo de esquema del campo de agregación no está disponible para el formato."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "集計フィールドのスキーマフィールドを書式設定に利用できません。"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "O campo de esquema do campo de agregação não está disponível para formatação."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "聚合字段的架构字段不可用于格式化。"
+          }
+        }
+      }
+    },
     "The aggregate function to apply.": {
       "comment": "Tooltip for the aggregate function popup.",
       "extractionState": "manual",
@@ -35462,6 +37058,132 @@
           "stringUnit": {
             "state": "translated",
             "value": "要应用的聚合函数。"
+          }
+        }
+      }
+    },
+    "The aggregate has no data source.": {
+      "comment": "Failure reason when the render data source is unavailable.",
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Die Aggregation hat keine Datenquelle."
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The aggregate has no data source."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "La agregación no tiene fuente de datos."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "集計にデータソースがありません。"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "A agregação não tem fonte de dados."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "聚合没有数据源。"
+          }
+        }
+      }
+    },
+    "The aggregate query produced no result row.": {
+      "comment": "Failure reason when an aggregate query returns no row.",
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Die Aggregationsabfrage hat keine Ergebniszeile geliefert."
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The aggregate query produced no result row."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "La consulta de agregación no produjo ninguna fila de resultado."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "集計クエリが結果行を生成しませんでした。"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "A consulta de agregação não produziu nenhuma linha de resultado."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "聚合查询未返回结果行。"
+          }
+        }
+      }
+    },
+    "The aggregate's group number is not present in the report.": {
+      "comment": "Failure reason when an aggregate's section group number is out of range.",
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Die Gruppennummer der Aggregation ist im Bericht nicht vorhanden."
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The aggregate's group number is not present in the report."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "El número de grupo de la agregación no está presente en el informe."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "集計のグループ番号がレポートに存在しません。"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "O número de grupo da agregação não está presente no relatório."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "报表中不存在聚合的分组编号。"
           }
         }
       }
@@ -36708,6 +38430,174 @@
         }
       }
     },
+    "The element does not name a result field.": {
+      "comment": "Failure reason when an aggregate definition has no field key.",
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Das Element benennt kein Ergebnisfeld."
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The element does not name a result field."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "El elemento no nombra ningún campo de resultado."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "要素が結果フィールドを指定していません。"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "O elemento não nomeia um campo de resultado."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "元素未指定结果字段。"
+          }
+        }
+      }
+    },
+    "The element has no definition.": {
+      "comment": "Failure reason when an aggregate element has no definition.",
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Das Element hat keine Definition."
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The element has no definition."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "El elemento no tiene definición."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "要素に定義がありません。"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "O elemento não tem definição."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "元素没有定义。"
+          }
+        }
+      }
+    },
+    "The element is not an aggregate element.": {
+      "comment": "Failure reason when the data reference has no aggregate element.",
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Das Element ist kein Aggregationselement."
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The element is not an aggregate element."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "El elemento no es un elemento de agregación."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "要素は集計要素ではありません。"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "O elemento não é um elemento de agregação."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "该元素不是聚合元素。"
+          }
+        }
+      }
+    },
+    "The element's definition has no data source.": {
+      "comment": "Failure reason when an aggregate element's definition has no data source.",
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Die Definition des Elements hat keine Datenquelle."
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The element's definition has no data source."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "La definición del elemento no tiene fuente de datos."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "要素の定義にデータソースがありません。"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "A definição do elemento não tem fonte de dados."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "元素的定义没有数据源。"
+          }
+        }
+      }
+    },
     "The exact decimal aggregate is not representable.": {
       "comment": "Error when an exact decimal aggregate has no representable result.",
       "extractionState": "manual",
@@ -36740,6 +38630,48 @@
           "stringUnit": {
             "state": "translated",
             "value": "精确小数的聚合结果无法表示。"
+          }
+        }
+      }
+    },
+    "The exact decimal result could not be parsed as a finite decimal.": {
+      "comment": "Failure reason when an aggregate returns non-finite or unparseable decimal text.",
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Das exakte Dezimalergebnis konnte nicht als endliche Dezimalzahl geparst werden."
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The exact decimal result could not be parsed as a finite decimal."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No se pudo analizar el resultado decimal exacto como un decimal finito."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "正確な小数の結果を有限小数として解析できませんでした。"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Não foi possível analisar o resultado decimal exato como um decimal finito."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无法将精确小数结果解析为有限小数。"
           }
         }
       }
@@ -36888,6 +38820,48 @@
         }
       }
     },
+    "The first column's value could not be converted to a result object.": {
+      "comment": "Failure reason when SQLite returns a value that cannot be represented as a result.",
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Der Wert der ersten Spalte konnte nicht in ein Ergebnisobjekt umgewandelt werden."
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The first column's value could not be converted to a result object."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No se pudo convertir el valor de la primera columna en un objeto de resultado."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "最初の列の値を結果オブジェクトに変換できませんでした。"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Não foi possível converter o valor da primeira coluna em um objeto de resultado."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无法将第一列的值转换为结果对象。"
+          }
+        }
+      }
+    },
     "The font family for the selected elements.": {
       "comment": "Tooltip for the font family popup.",
       "extractionState": "manual",
@@ -36992,6 +38966,342 @@
           "stringUnit": {
             "state": "translated",
             "value": "该代号标记无法用作遥测辅助文件名。"
+          }
+        }
+      }
+    },
+    "The group data could not be represented.": {
+      "comment": "Error when a group-key row value cannot be converted.",
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Die Gruppendaten konnten nicht dargestellt werden."
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The group data could not be represented."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No se pudieron representar los datos de grupo."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "グループデータを表現できませんでした。"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Não foi possível representar os dados do grupo."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无法表示分组数据。"
+          }
+        }
+      }
+    },
+    "The group's row identifiers are unavailable.": {
+      "comment": "Failure reason when an aggregate is requested for a group that does not exist.",
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Die Zeilenbezeichner der Gruppe sind nicht verfügbar."
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The group's row identifiers are unavailable."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Los identificadores de fila del grupo no están disponibles."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "グループの行識別子を利用できません。"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Os identificadores de linha do grupo não estão disponíveis."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "分组的行标识符不可用。"
+          }
+        }
+      }
+    },
+    "The group-key query could not be generated.": {
+      "comment": "Error when the group-key lookup cannot produce SQL.",
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Die Gruppenschlüsselabfrage konnte nicht erzeugt werden."
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The group-key query could not be generated."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No se pudo generar la consulta de claves de grupo."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "グループキークエリを生成できませんでした。"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Não foi possível gerar a consulta de chaves de grupo."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无法生成分组键查询。"
+          }
+        }
+      }
+    },
+    "The group-key query could not be prepared.": {
+      "comment": "Error when the group-key query could not be prepared.",
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Die Gruppenschlüsselabfrage konnte nicht vorbereitet werden."
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The group-key query could not be prepared."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No se pudo preparar la consulta de claves de grupo."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "グループキークエリを準備できませんでした。"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Não foi possível preparar a consulta de chaves de grupo."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无法准备分组键查询。"
+          }
+        }
+      }
+    },
+    "The group-key query could not complete.": {
+      "comment": "Error when finalizing a group-key lookup fails.",
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Die Gruppenschlüsselabfrage konnte nicht abgeschlossen werden."
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The group-key query could not complete."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No se pudo completar la consulta de claves de grupo."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "グループキークエリを完了できませんでした。"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Não foi possível concluir a consulta de chaves de grupo."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无法完成分组键查询。"
+          }
+        }
+      }
+    },
+    "The group-key query could not run because the result table has no database.": {
+      "comment": "Error when a result table has no SQLite connection for a group-key lookup.",
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Die Gruppenschlüsselabfrage konnte nicht ausgeführt werden, weil die Ergebnistabelle keine Datenbank hat."
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The group-key query could not run because the result table has no database."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No se pudo ejecutar la consulta de claves de grupo porque la tabla de resultados no tiene base de datos."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "結果テーブルにデータベースがないため、グループキークエリを実行できませんでした。"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Não foi possível executar a consulta de chaves de grupo porque a tabela de resultados não tem banco de dados."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "结果表没有数据库，因此无法运行分组键查询。"
+          }
+        }
+      }
+    },
+    "The group-key query could not run.": {
+      "comment": "Error when stepping a group-key lookup fails.",
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Die Gruppenschlüsselabfrage konnte nicht ausgeführt werden."
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The group-key query could not run."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No se pudo ejecutar la consulta de claves de grupo."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "グループキークエリを実行できませんでした。"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Não foi possível executar a consulta de chaves de grupo."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无法运行分组键查询。"
+          }
+        }
+      }
+    },
+    "The group-key query parameters could not be bound.": {
+      "comment": "Error when a group-key lookup fails to bind its parameters.",
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Die Parameter der Gruppenschlüsselabfrage konnten nicht gebunden werden."
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The group-key query parameters could not be bound."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No se pudieron enlazar los parámetros de la consulta de claves de grupo."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "グループキークエリのパラメータをバインドできませんでした。"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Não foi possível vincular os parâmetros da consulta de chaves de grupo."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无法绑定分组键查询参数。"
           }
         }
       }
@@ -37356,6 +39666,48 @@
         }
       }
     },
+    "The page's row identifiers are unavailable.": {
+      "comment": "Failure reason when page aggregate row IDs are missing.",
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Die Zeilenbezeichner der Seite sind nicht verfügbar."
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The page's row identifiers are unavailable."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Los identificadores de fila de la página no están disponibles."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ページの行識別子を利用できません。"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Os identificadores de linha da página não estão disponíveis."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "页面的行标识符不可用。"
+          }
+        }
+      }
+    },
     "The paper size changed while the export panel was open; refresh and review the result before exporting.": {
       "comment": "Export refusal after the paper size changed while the save panel was open.",
       "extractionState": "manual",
@@ -37680,6 +40032,48 @@
         }
       }
     },
+    "The query cancellation monitor could not be started.": {
+      "comment": "Localized UI string.",
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Die Überwachung zum Abbrechen von Abfragen konnte nicht gestartet werden."
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The query cancellation monitor could not be started."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No se pudo iniciar el monitor de cancelación de consultas."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "クエリキャンセルモニターを開始できませんでした。"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Não foi possível iniciar o monitor de cancelamento de consultas."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无法启动查询取消监视器。"
+          }
+        }
+      }
+    },
     "The query contains a cycle.": {
       "comment": "A query link graph with a cycle.",
       "extractionState": "manual",
@@ -37712,6 +40106,216 @@
           "stringUnit": {
             "state": "translated",
             "value": "查询中存在循环。"
+          }
+        }
+      }
+    },
+    "The query could not be generated.": {
+      "comment": "Error when an aggregate or select query could not produce SQL.",
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Die Abfrage konnte nicht erzeugt werden."
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The query could not be generated."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No se pudo generar la consulta."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "クエリを生成できませんでした。"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Não foi possível gerar a consulta."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无法生成查询。"
+          }
+        }
+      }
+    },
+    "The query could not be prepared.": {
+      "comment": "Error when the query could not be prepared.",
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Die Abfrage konnte nicht vorbereitet werden."
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The query could not be prepared."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No se pudo preparar la consulta."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "クエリを準備できませんでした。"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Não foi possível preparar a consulta."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无法准备查询。"
+          }
+        }
+      }
+    },
+    "The query could not complete.": {
+      "comment": "Error when finalizing a query fails.",
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Die Abfrage konnte nicht abgeschlossen werden."
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The query could not complete."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No se pudo completar la consulta."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "クエリを完了できませんでした。"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Não foi possível concluir a consulta."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无法完成查询。"
+          }
+        }
+      }
+    },
+    "The query could not run because the result table has no database.": {
+      "comment": "Error when a result table has no SQLite connection for a query.",
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Die Abfrage konnte nicht ausgeführt werden, weil die Ergebnistabelle keine Datenbank hat."
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The query could not run because the result table has no database."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No se pudo ejecutar la consulta porque la tabla de resultados no tiene base de datos."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "結果テーブルにデータベースがないため、クエリを実行できませんでした。"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Não foi possível executar a consulta porque a tabela de resultados não tem banco de dados."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "结果表没有数据库，因此无法运行查询。"
+          }
+        }
+      }
+    },
+    "The query could not run.": {
+      "comment": "Error when an aggregate or select query fails while stepping.",
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Die Abfrage konnte nicht ausgeführt werden."
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The query could not run."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No se pudo ejecutar la consulta."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "クエリを実行できませんでした。"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Não foi possível executar a consulta."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无法运行查询。"
           }
         }
       }
@@ -37856,6 +40460,174 @@
           "stringUnit": {
             "state": "translated",
             "value": "该查询已不在文档中。"
+          }
+        }
+      }
+    },
+    "The query parameters could not be bound.": {
+      "comment": "Error when an aggregate or select query fails to bind its parameters.",
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Die Abfrageparameter konnten nicht gebunden werden."
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The query parameters could not be bound."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No se pudieron enlazar los parámetros de la consulta."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "クエリパラメータをバインドできませんでした。"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Não foi possível vincular os parâmetros da consulta."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无法绑定查询参数。"
+          }
+        }
+      }
+    },
+    "The query produced no SQL.": {
+      "comment": "Error when an aggregate or select query generated empty SQL.",
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Die Abfrage hat kein SQL erzeugt."
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The query produced no SQL."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "La consulta no produjo SQL."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "クエリが SQL を生成しませんでした。"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "A consulta não produziu SQL."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "查询未生成 SQL。"
+          }
+        }
+      }
+    },
+    "The query result could not be represented.": {
+      "comment": "Error when a query result value cannot be converted.",
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Das Abfrageergebnis konnte nicht dargestellt werden."
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The query result could not be represented."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No se pudo representar el resultado de la consulta."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "クエリ結果を表現できませんでした。"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Não foi possível representar o resultado da consulta."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无法表示查询结果。"
+          }
+        }
+      }
+    },
+    "The query result is not a representable decimal.": {
+      "comment": "Error when an exact decimal query result cannot be represented.",
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Das Abfrageergebnis ist keine darstellbare Dezimalzahl."
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The query result is not a representable decimal."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "El resultado de la consulta no es un decimal representable."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "クエリ結果は表現可能な小数ではありません。"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "O resultado da consulta não é um decimal representável."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "查询结果不是可表示的小数。"
           }
         }
       }
@@ -38378,6 +41150,216 @@
           "stringUnit": {
             "state": "translated",
             "value": "无法导出报告。"
+          }
+        }
+      }
+    },
+    "The report could not be rendered.": {
+      "comment": "Status when a PDF export failed to render a report page.",
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Der Bericht konnte nicht gerendert werden."
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The report could not be rendered."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No se pudo renderizar el informe."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "レポートをレンダリングできませんでした。"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Não foi possível renderizar o relatório."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无法渲染报表。"
+          }
+        }
+      }
+    },
+    "The report element's data could not be read.": {
+      "comment": "Error when a report element's row or column value cannot be read.",
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Die Daten des Berichtselements konnten nicht gelesen werden."
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The report element's data could not be read."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No se pudieron leer los datos del elemento del informe."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "レポート要素のデータを読み取れませんでした。"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Não foi possível ler os dados do elemento do relatório."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无法读取报表元素的数据。"
+          }
+        }
+      }
+    },
+    "The report page could not add a row.": {
+      "comment": "Error when a built report row cannot be added to its section.",
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Die Berichtsseite konnte keine Zeile hinzufügen."
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The report page could not add a row."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "La página del informe no pudo añadir una fila."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "レポートページに行を追加できませんでした。"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "A página do relatório não pôde adicionar uma linha."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "报表页面无法添加行。"
+          }
+        }
+      }
+    },
+    "The report page could not be drawn because no drawing context is available.": {
+      "comment": "Error when page drawing has no Core Graphics context.",
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Die Berichtsseite konnte nicht gezeichnet werden, weil kein Zeichenkontext verfügbar ist."
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The report page could not be drawn because no drawing context is available."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No se pudo dibujar la página del informe porque no hay ningún contexto de dibujo disponible."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "描画コンテキストが利用できないため、レポートページを描画できませんでした。"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Não foi possível desenhar a página do relatório porque nenhum contexto de desenho está disponível."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "没有可用的绘图上下文，因此无法绘制报表页面。"
+          }
+        }
+      }
+    },
+    "The report page could not be rendered.": {
+      "comment": "Error when a report page could not be built or exported.",
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Die Berichtsseite konnte nicht gerendert werden."
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The report page could not be rendered."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No se pudo renderizar la página del informe."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "レポートページをレンダリングできませんでした。"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Não foi possível renderizar a página do relatório."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无法渲染报表页面。"
           }
         }
       }
@@ -39026,6 +42008,48 @@
           "stringUnit": {
             "state": "translated",
             "value": "已打开文档的类型：普通报表或组合子报表的报表。"
+          }
+        }
+      }
+    },
+    "The value for column '%@' could not be converted.": {
+      "comment": "Failure reason naming the column whose group-key value could not be represented.",
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Der Wert für die Spalte '%@' konnte nicht umgewandelt werden."
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The value for column '%@' could not be converted."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No se pudo convertir el valor de la columna '%@'."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "列 '%@' の値を変換できませんでした。"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Não foi possível converter o valor da coluna '%@'."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无法转换列 '%@' 的值。"
           }
         }
       }
@@ -42759,6 +45783,48 @@
           "stringUnit": {
             "state": "translated",
             "value": "json-report 无法导出特定节点。"
+          }
+        }
+      }
+    },
+    "json-report needs a document that renders.": {
+      "comment": "Error when json-report has no renderable document.",
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "json-report benötigt ein Dokument, das gerendert werden kann."
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "json-report needs a document that renders."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "json-report necesita un documento que se pueda renderizar."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "json-report にはレンダリング可能なドキュメントが必要です。"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "json-report precisa de um documento que possa ser renderizado."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "json-report 需要可渲染的文档。"
           }
         }
       }

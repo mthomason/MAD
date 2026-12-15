@@ -155,18 +155,34 @@ static BOOL MADReportExporterPDFIsCompleteFile(NSURL *url) {
 	BOOL isDirectory = NO;
 	if (![manager fileExistsAtPath: url.path isDirectory: &isDirectory] || isDirectory) return NO;
 	NSDictionary *attributes = [manager attributesOfItemAtPath: url.path error: NULL];
-	if ([attributes[NSFileSize] longLongValue] <= 0) return NO;
+	long long size = [attributes[NSFileSize] longLongValue];
+	if (size <= 0) return NO;
 	NSFileHandle *handle = [NSFileHandle fileHandleForReadingAtPath: url.path];
 	if (handle == nil) return NO;
 	NSData *head = nil;
+	NSData *tail = nil;
+	BOOL closed = NO;
 	@try {
 		head = [handle readDataOfLength: 5];
+		unsigned long long tailLength = (unsigned long long)MIN((long long)4096, size);
+		[handle seekToFileOffset: (unsigned long long)size - tailLength];
+		tail = [handle readDataOfLength: (NSUInteger)tailLength];
+		[handle closeFile];
+		closed = YES;
 	} @catch (NSException *exception) {
 		head = nil;
-	} @finally {
-		@try { [handle closeFile]; } @catch (NSException *exception) { (void)exception; }
+		tail = nil;
+		closed = NO;
+		@try { [handle closeFile]; } @catch (NSException *inner) { (void)inner; }
 	}
-	return head.length == 5 && memcmp(head.bytes, "%PDF-", 5) == 0;
+	if (!closed || head.length != 5 || memcmp(head.bytes, "%PDF-", 5) != 0) return NO;
+	if (tail.length < 5) return NO;
+	const uint8_t *bytes = tail.bytes;
+	for (NSUInteger i = 0; i + 5 <= tail.length; i++) {
+		if (bytes[i] == '%' && bytes[i + 1] == '%' && bytes[i + 2] == 'E' &&
+			bytes[i + 3] == 'O' && bytes[i + 4] == 'F') return YES;
+	}
+	return NO;
 }
 
 static BOOL MADReportExporterPDFReplaceFile(NSURL *stagingURL, NSURL *destinationURL,
@@ -238,15 +254,18 @@ static BOOL MADReportExporterPDFReplaceFile(NSURL *stagingURL, NSURL *destinatio
 	id <MADDocumentRenderProtocol> renderDocument = (id <MADDocumentRenderProtocol>)document;
 	int64_t saved = renderDocument.renderQueryIdentifier;
 	renderDocument.renderQueryIdentifier = query.identifier;
-	BOOL pinned = [renderDocument respondsToSelector: @selector(pinRenderResult:)];
+	BOOL pinned = [renderDocument respondsToSelector: @selector(pinRenderResult:)] && [renderDocument respondsToSelector: @selector(unpinRenderResult)];
 	if (pinned) [renderDocument pinRenderResult: nodeResult];
 	BOOL ok = NO;
 	@try {
 		ok = [self exportDocument: document toURL: url options: options error: error];
-	} @finally {
+	} @catch (NSException *exception) {
 		if (pinned) [renderDocument unpinRenderResult];
 		renderDocument.renderQueryIdentifier = saved;
+		@throw;
 	}
+	if (pinned) [renderDocument unpinRenderResult];
+	renderDocument.renderQueryIdentifier = saved;
 	return ok;
 }
 
@@ -318,6 +337,9 @@ static BOOL MADReportExporterPDFReplaceFile(NSURL *stagingURL, NSURL *destinatio
 	// built alongside it -- so the document's is the one the preparation formatted.
 	MADPrintPageRenderer *renderer = [[MADPrintPageRenderer alloc] initWithDataSource: renderDocument];
 
+	BOOL pageFailed = NO;
+	NSError *pageError = nil;
+
 #if TARGET_OS_OSX
 	CGContextRef pdfContext = CGPDFContextCreateWithURL((__bridge CFURLRef)stagingURL, &letterRect, (__bridge CFDictionaryRef)pdfOptions);
 	if (pdfContext != NULL) {
@@ -338,14 +360,22 @@ static BOOL MADReportExporterPDFReplaceFile(NSURL *stagingURL, NSURL *destinatio
 				[NSGraphicsContext saveGraphicsState];
 				NSGraphicsContext *nsContext = [NSGraphicsContext graphicsContextWithCGContext:pdfContext flipped:YES];
 				[NSGraphicsContext setCurrentContext:nsContext];
-				[renderer drawPageAtIndex:(NSInteger)page inRect:trimBox];
+				BOOL drew = [renderer drawPageAtIndex:(NSInteger)page inRect:trimBox error:&pageError];
 				[NSGraphicsContext restoreGraphicsState];
 				CGContextRestoreGState(pdfContext);
 				CGPDFContextEndPage(pdfContext);
+				if (!drew) {
+					pageFailed = YES;
+					break;
+				}
 			}
 		}
 		CGPDFContextClose(pdfContext);
 		CGContextRelease(pdfContext);
+	} else {
+		pageFailed = YES;
+		pageError = [NSError errorWithDomain:@"MADReportExport" code:5 userInfo:@{
+			NSLocalizedDescriptionKey: NSLocalizedString(@"The PDF drawing context could not be created.", @"Error when the PDF exporter can't create a drawing context.") }];
 	}
 #else
 	NSDictionary *boxInfo = @{ (__bridge NSString *)kCGPDFContextTrimBox: [NSValue valueWithCGRect: trimBox] };
@@ -353,11 +383,24 @@ static BOOL MADReportExporterPDFReplaceFile(NSURL *stagingURL, NSURL *destinatio
 	for (NSUInteger page = 0; page < reportFormatter.numberOfPages; page++) {
 		@autoreleasepool {
 			UIGraphicsBeginPDFPageWithInfo(letterRect, boxInfo);
-			[renderer drawPageAtIndex: (NSInteger)page inRect: trimBox];
+			BOOL drew = [renderer drawPageAtIndex: (NSInteger)page inRect: trimBox error:&pageError];
+			if (!drew) {
+				pageFailed = YES;
+				break;
+			}
 		}
 	}
 	UIGraphicsEndPDFContext();
 #endif
+
+	if (pageFailed) {
+		[fileManager removeItemAtURL: stagingURL error: NULL];
+		if (error) {
+			*error = pageError ?: [NSError errorWithDomain:@"MADReportExport" code:5 userInfo:@{
+				NSLocalizedDescriptionKey: NSLocalizedString(@"The report page could not be rendered.", @"Error when the PDF exporter cannot render a page.") }];
+		}
+		return NO;
+	}
 
 	if (options & MADReportExportOptionsDeterministic) {
 		MADReportExporterPinPDFMetadata(stagingURL);
