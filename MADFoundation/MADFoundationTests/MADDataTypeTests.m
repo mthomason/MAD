@@ -91,6 +91,12 @@
 	XCTAssertTrue(MADDecimalStringIsNonFinite(@"NaN"));
 	XCTAssertTrue(MADDecimalStringIsNonFinite(@"-Infinity"));
 	XCTAssertFalse(MADDecimalStringIsNonFinite(@"1.0"));
+	unichar nul = 0;
+	NSString *embeddedNUL = [[@"1" stringByAppendingString: [NSString stringWithCharacters: &nul length: 1]] stringByAppendingString: @"tail"];
+	XCTAssertNil(MADDecimalCanonicalString(embeddedNUL), @"text after an embedded NUL is not silently dropped");
+	XCTAssertFalse(MADDecimalStringIsNonFinite(embeddedNUL));
+	NSString *nanNUL = [[@"nan" stringByAppendingString: [NSString stringWithCharacters: &nul length: 1]] stringByAppendingString: @"x"];
+	XCTAssertFalse(MADDecimalStringIsNonFinite(nanNUL), @"non-finite spelling must consume the whole string");
 
 	NSDecimalNumber *parsed = MADDecimalNumberFromString(@"1158.380");
 	XCTAssertEqualObjects(parsed.stringValue, @"1158.38");
@@ -107,11 +113,26 @@
 	XCTAssertEqualObjects(MADDecimalStringAtScale(@"1234.5", 2), @"1234.50");
 	XCTAssertEqualObjects(MADDecimalStringAtScale(@"1e10", 2), @"10000000000.00");
 	XCTAssertEqualObjects(MADDecimalStringAtScale(@"not-a-number", 2), @"not-a-number");
+	XCTAssertEqualObjects(MADDecimalStringAtScale(@"0.05e2", 0), @"5");
+	XCTAssertEqualObjects(MADDecimalStringAtScale(@"0.05e2", 2), @"5.00");
+	XCTAssertEqualObjects(MADDecimalStringAtScale(@"-0.05e2", 0), @"-5");
+	XCTAssertEqualObjects(MADDecimalStringAtScale(@"0.0049e3", 2), @"4.90");
+	unichar nul = 0;
+	NSString *embeddedNUL = [[@"1" stringByAppendingString: [NSString stringWithCharacters: &nul length: 1]] stringByAppendingString: @"tail"];
+	XCTAssertEqualObjects(MADDecimalStringAtScale(embeddedNUL, 2), embeddedNUL, @"embedded NUL is not a decimal");
+	XCTAssertEqual(MADDecimalStringCompare(embeddedNUL, @"1"), NSOrderedDescending,
+				   @"comparison includes bytes after an embedded NUL");
 
 	XCTAssertEqual(MADDecimalStringCompare(@"-10", @"-2.5"), NSOrderedAscending);
 	XCTAssertEqual(MADDecimalStringCompare(MADDecimalCanonicalString(@"2.50"), MADDecimalCanonicalString(@"2.5")), NSOrderedSame);
 	XCTAssertEqual(MADDecimalStringCompare(@"1.10", @"1.2"), NSOrderedAscending);
 	XCTAssertEqual(MADDecimalStringCompare(@"9007199254740993", @"9007199254740992"), NSOrderedDescending);
+	// Canonical numbers order numerically and precede non-canonical text, keeping
+	// the comparison transitive for mixed legacy values.
+	XCTAssertEqual(MADDecimalStringCompare(@"9", @"10"), NSOrderedAscending);
+	XCTAssertEqual(MADDecimalStringCompare(@"10", @"1a"), NSOrderedAscending);
+	XCTAssertEqual(MADDecimalStringCompare(@"9", @"1a"), NSOrderedAscending);
+	XCTAssertEqual(MADDecimalStringCompare(@"1a", @"2a"), NSOrderedAscending);
 }
 
 @end

@@ -40,6 +40,11 @@ NS_ASSUME_NONNULL_BEGIN
 /// instead of reaching for the application delegate.  `nil` keeps the existing
 /// behaviour: the cache delegate's directory, or the app's local cache directory.
 - (instancetype)initWithId:(NSUInteger)objectId cacheDirectory:(nullable NSURL *)cacheDirectory;
+/// Sets the generation token before the first connection opens, so a caller
+/// supplying its own cache directory never creates a tag-named side file.
+- (instancetype)initWithId:(NSUInteger)objectId
+		cacheFileIdentifier:(nullable NSString *)cacheFileIdentifier
+			 cacheDirectory:(nullable NSURL *)cacheDirectory;
 
 - (NSString *)tableName;
 - (nullable NSString *)columnKeyForColumnName:(NSString *)columnName;

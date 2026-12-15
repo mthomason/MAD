@@ -105,6 +105,16 @@ static void testDecimalRoundingAndExactComparison(void) {
 	MAD_PASS_EQUAL(MADDecimalStringAtScale(@"1234.5", 2), @"1234.50", "shorter fraction is padded");
 	MAD_PASS_EQUAL(MADDecimalStringAtScale(@"1e10", 2), @"10000000000.00", "positive exponent is padded");
 	MAD_PASS_EQUAL(MADDecimalStringAtScale(@"not-a-number", 2), @"not-a-number", "non-decimal text is returned unchanged");
+	MAD_PASS_EQUAL(MADDecimalStringAtScale(@"0.05e2", 0), @"5", "leading zeros before an exponent do not leak into the result");
+	MAD_PASS_EQUAL(MADDecimalStringAtScale(@"0.05e2", 2), @"5.00", "exponent leading zeros with a scale");
+	MAD_PASS_EQUAL(MADDecimalStringAtScale(@"-0.05e2", 0), @"-5", "negative exponent leading zeros");
+	MAD_PASS_EQUAL(MADDecimalStringAtScale(@"0.0049e3", 2), @"4.90", "fractional exponent leading zeros round at scale");
+	unichar nul = 0;
+	NSString *embeddedNUL = [[@"1" stringByAppendingString: [NSString stringWithCharacters: &nul length: 1]] stringByAppendingString: @"tail"];
+	MAD_PASS(MADDecimalCanonicalString(embeddedNUL) == nil, "text after an embedded NUL is rejected");
+	MAD_PASS(!MADDecimalStringIsNonFinite(embeddedNUL), "embedded NUL is not a non-finite spelling");
+	MAD_PASS_EQUAL(MADDecimalStringAtScale(embeddedNUL, 2), embeddedNUL, "embedded NUL is not a decimal");
+	MAD_PASS(MADDecimalStringCompare(embeddedNUL, @"1") == NSOrderedDescending, "comparison includes bytes after an embedded NUL");
 
 	MAD_PASS(MADDecimalStringCompare(@"-10", @"-2.5") == NSOrderedAscending, "negative ordering");
 	MAD_PASS(MADDecimalStringCompare(MADDecimalCanonicalString(@"2.50"), MADDecimalCanonicalString(@"2.5")) == NSOrderedSame, "equivalent canonical decimal strings compare equal");

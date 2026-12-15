@@ -25,6 +25,7 @@
 #import <MADAPI/MADDatabaseSQLProtocol.h>
 #import <MADFoundation/MADCredential.h>
 #import <MADFoundation/MADDataColumn.h>
+#import <MADFoundation/MADDataType.h>
 #import <MADFoundation/MADDataTableVirtual.h>
 #import <sqlite3.h>
 
@@ -180,14 +181,39 @@ static MADQueryValueKind MADQLKindForColumnType(MADDataType type) {
 	}
 }
 
+static BOOL MADQLStrictIntegerText(const char *text, size_t length, long long *result) {
+	if (text == NULL || length == 0) return NO;
+	const char *first = text;
+	if (*first == '+' || *first == '-') first++;
+	if (*first < '0' || *first > '9') return NO;
+	char *end = NULL;
+	errno = 0;
+	long long parsed = strtoll(text, &end, 10);
+	if (errno == ERANGE || end == text || end == NULL ||
+		(size_t)(end - text) != length) {
+		return NO;
+	}
+	if (result) *result = parsed;
+	return YES;
+}
+
 static BOOL MADQLStrictInteger(id value, long long *result) {
+	if ([value isKindOfClass: [NSDecimalNumber class]]) {
+		NSString *spelled = [(NSDecimalNumber *)value stringValue];
+		NSString *canonical = spelled != nil ? MADDecimalCanonicalString(spelled) : nil;
+		if (canonical == nil || [canonical rangeOfString: @"."].location != NSNotFound) return NO;
+		NSUInteger length = [canonical lengthOfBytesUsingEncoding: NSUTF8StringEncoding];
+		const char *bytes = length > 0 ? canonical.UTF8String : NULL;
+		return MADQLStrictIntegerText(bytes, (size_t)length, result);
+	}
 	if ([value isKindOfClass: [NSNumber class]]) {
 		NSNumber *number = value;
 		const char *type = number.objCType;
 		if (type != NULL && (type[0] == 'd' || type[0] == 'f')) {
 			double numberValue = number.doubleValue;
 			if (!isfinite(numberValue) || numberValue != trunc(numberValue) ||
-				numberValue < (double)LLONG_MIN || numberValue > (double)LLONG_MAX) {
+				numberValue < -9223372036854775808.0 ||
+				numberValue >= 9223372036854775808.0) {
 				return NO;
 			}
 		}
@@ -195,17 +221,9 @@ static BOOL MADQLStrictInteger(id value, long long *result) {
 		return YES;
 	}
 	if ([value isKindOfClass: [NSString class]]) {
-		const char *text = ((NSString *)value).UTF8String;
-		if (text == NULL || text[0] == '\0') return NO;
-		const char *first = text;
-		if (*first == '+' || *first == '-') first++;
-		if (*first < '0' || *first > '9') return NO;
-		char *end = NULL;
-		errno = 0;
-		long long parsed = strtoll(text, &end, 10);
-		if (errno == ERANGE || end == text || end == NULL || *end != '\0') return NO;
-		if (result) *result = parsed;
-		return YES;
+		NSUInteger length = [(NSString *)value lengthOfBytesUsingEncoding: NSUTF8StringEncoding];
+		const char *text = length > 0 ? [(NSString *)value UTF8String] : NULL;
+		return MADQLStrictIntegerText(text, (size_t)length, result);
 	}
 	return NO;
 }
@@ -483,7 +501,7 @@ static BOOL MADQLDecimalParseString(NSString *text,
 		if (outFailure != NULL) *outFailure = @"The value is not a valid exact decimal.";
 		return NO;
 	}
-	NSUInteger length = strlen(bytes);
+	NSUInteger length = [text lengthOfBytesUsingEncoding: NSUTF8StringEncoding];
 	NSUInteger i = 0;
 	BOOL negative = NO;
 	if (bytes[i] == '+' || bytes[i] == '-') {
@@ -721,8 +739,11 @@ static BOOL MADQLDecimalOperate(NSDecimalNumber *left,
 				if (outFailure != NULL) *outFailure = @"Division by zero in exact decimal arithmetic.";
 				return NO;
 			}
-			resultScale = MAX((NSInteger)6, MAX(leftScale, rightScale));
-			mode = NSRoundBankers;
+			// The documented contract rounds division and AVG to six decimal
+			// places; the same half-away-from-zero mode is used by the cache
+			// aggregates and report formatting.
+			resultScale = 6;
+			mode = NSRoundPlain;
 			exact = NO;
 			break;
 		}
@@ -1341,6 +1362,7 @@ static void MADQLLikeFunc(sqlite3_context *context, int count, sqlite3_value **v
 @implementation MADQLExecutor {
 	MADQLStatement *_statement;
 	NSDictionary<NSString *, MADQLSourceDescriptor *> *_bindings;
+	id<MADQLSourceCatalog> _boundCatalog;
 	id<MADQLSourceConnectionProvider> _provider;
 	MADQLExecutionOptions *_options;
 	NSMutableDictionary<NSString *, MADQLSourceSession *> *_sessions;
@@ -1432,6 +1454,7 @@ static void MADQLLikeFunc(sqlite3_context *context, int count, sqlite3_value **v
 	MADQLBoundStatement *bound = [MADQLBinder bindStatement: statement bindings: _bindings catalog: catalog];
 	if (bound != nil) {
 		self.boundStatement = bound;
+		_boundCatalog = catalog;
 		if (bound.statement != nil) _statement = bound.statement;
 	}
 	return bound;
@@ -1439,12 +1462,38 @@ static void MADQLLikeFunc(sqlite3_context *context, int count, sqlite3_value **v
 
 #pragma mark - Plan
 
+- (nullable MADQLSourceDescriptor *)descriptorForSourceName:(NSString *)sourceName {
+	if (sourceName.length == 0) return nil;
+	MADQLSourceDescriptor *direct = _bindings[sourceName];
+	if (direct != nil) return direct;
+	MADQLSourceDescriptor *match = nil;
+	for (NSString *key in _bindings) {
+		MADQLSourceDescriptor *candidate = _bindings[key];
+		if (candidate == nil) continue;
+		if ([candidate.logicalName isEqualToString: sourceName] ||
+			(candidate.logicalName.length == 0 && [key isEqualToString: sourceName])) {
+			if (match != nil && match != candidate) return nil;
+			match = candidate;
+		}
+	}
+	return match;
+}
+
+- (nullable NSString *)executionNameForDescriptor:(MADQLSourceDescriptor *)descriptor {
+	if (descriptor == nil) return nil;
+	if (descriptor.logicalName.length > 0) return descriptor.logicalName;
+	for (NSString *key in _bindings) {
+		if (_bindings[key] == descriptor) return key;
+	}
+	return nil;
+}
+
 - (MADDatabase *)planDatabaseForSourceName:(NSString *)sourceName
 									 cache:(NSMutableDictionary<NSString *, id> *)cache {
 	if (sourceName.length == 0) return nil;
 	id cached = cache[sourceName];
 	if (cached != nil) return cached == [NSNull null] ? nil : cached;
-	MADQLSourceDescriptor *descriptor = _bindings[sourceName];
+	MADQLSourceDescriptor *descriptor = [self descriptorForSourceName: sourceName];
 	MADDatabase *database = nil;
 	if (descriptor != nil) {
 		MADDatabaseConnection *connection = nil;
@@ -1598,11 +1647,13 @@ static void MADQLLikeFunc(sqlite3_context *context, int count, sqlite3_value **v
 - (MADQLPlan *)planWithCatalog:(id<MADQLSourceCatalog>)catalog error:(NSError **)error {
 	MADQLStatement *statement = _statement ?: self.boundStatement.statement;
 	MADQLBoundStatement *bound = self.boundStatement;
-	if (bound == nil || (catalog != nil && !bound.catalogChecked)) {
+	BOOL catalogDiffers = (catalog != _boundCatalog);
+	if (bound == nil || ((catalog != nil) != bound.catalogChecked) || catalogDiffers) {
 		if (statement != nil) {
 			bound = [MADQLBinder bindStatement: statement bindings: _bindings catalog: catalog];
 			if (bound != nil) {
 				self.boundStatement = bound;
+				_boundCatalog = catalog;
 				if (bound.statement != nil) _statement = bound.statement;
 			}
 		}
@@ -1624,8 +1675,7 @@ static void MADQLLikeFunc(sqlite3_context *context, int count, sqlite3_value **v
 
 	NSMutableDictionary<NSString *, id> *databaseCache = [NSMutableDictionary dictionary];
 	MADQLSourceDescriptor *(^descriptorFor)(NSString *) = ^MADQLSourceDescriptor *(NSString *sourceName) {
-		if (sourceName.length == 0) return nil;
-		return _bindings[sourceName];
+		return [self descriptorForSourceName: sourceName];
 	};
 	MADDatabase *(^databaseFor)(NSString *) = ^MADDatabase *(NSString *sourceName) {
 		return [self planDatabaseForSourceName: sourceName cache: databaseCache];
@@ -1819,6 +1869,7 @@ static void MADQLLikeFunc(sqlite3_context *context, int count, sqlite3_value **v
 		bound = [MADQLBinder bindStatement: statement bindings: _bindings catalog: nil];
 		if (bound != nil) {
 			self.boundStatement = bound;
+			_boundCatalog = nil;
 			if (bound.statement != nil) _statement = bound.statement;
 		}
 	}
@@ -2018,7 +2069,8 @@ static void MADQLLikeFunc(sqlite3_context *context, int count, sqlite3_value **v
 - (MADQLSourceSession *)sessionForSource:(MADQLSourceDescriptor *)descriptor
 								  nodeID:(NSString *)nodeID
 								   error:(NSError **)error {
-	MADQLSourceSession *session = _sessions[descriptor.logicalName];
+	NSString *sourceName = [self executionNameForDescriptor: descriptor] ?: descriptor.logicalName ?: @"";
+	MADQLSourceSession *session = sourceName.length > 0 ? _sessions[sourceName] : nil;
 	if (session != nil) return session;
 	if (_provider == nil) {
 		if (error) {
@@ -2088,8 +2140,8 @@ static void MADQLLikeFunc(sqlite3_context *context, int count, sqlite3_value **v
 	session.source = descriptor;
 	session.database = database;
 	session.connection = dbconn;
-	if (![descriptor.driverToken isEqualToString: @"sqlserver"]) {
-		_sessions[descriptor.logicalName] = session;
+	if (![descriptor.driverToken isEqualToString: @"sqlserver"] && sourceName.length > 0) {
+		_sessions[sourceName] = session;
 	}
 	return session;
 }
@@ -2124,7 +2176,7 @@ static void MADQLLikeFunc(sqlite3_context *context, int count, sqlite3_value **v
 		}
 		return nil;
 	}
-	MADQLSourceDescriptor *descriptor = _bindings[sourceName];
+	MADQLSourceDescriptor *descriptor = [self descriptorForSourceName: sourceName];
 	if (descriptor == nil) {
 		if (error) {
 			*error = MADQLMakeError(MADQLErrorBinding, @"E_BINDING",
@@ -3250,8 +3302,7 @@ static void MADQLLikeFunc(sqlite3_context *context, int count, sqlite3_value **v
 			}
 			BOOL bothInteger = leftKind == MADQueryValueKindInteger && rightKind == MADQueryValueKindInteger;
 			if (expression.operation == MADQLExpressionOperatorDivide) {
-				NSInteger scale = MAX((NSInteger)6, MAX((NSInteger)leftScale, (NSInteger)rightScale));
-				if (outScale != NULL) *outScale = (int16_t)MIN(scale, (NSInteger)38);
+				if (outScale != NULL) *outScale = 6;
 				return MADQueryValueKindNumber;
 			}
 			if (bothInteger) return MADQueryValueKindInteger;
@@ -3283,11 +3334,9 @@ static void MADQLLikeFunc(sqlite3_context *context, int count, sqlite3_value **v
 				case MADQLAggregateKindSum:
 					if (outScale != NULL) *outScale = operandKind == MADQueryValueKindNumber ? operandScale : 0;
 					return MADQueryValueKindNumber;
-				case MADQLAggregateKindAverage: {
-					NSInteger scale = MAX((NSInteger)6, operandKind == MADQueryValueKindNumber ? (NSInteger)operandScale : 0);
-					if (outScale != NULL) *outScale = (int16_t)MIN(scale, (NSInteger)38);
+				case MADQLAggregateKindAverage:
+					if (outScale != NULL) *outScale = 6;
 					return MADQueryValueKindNumber;
-				}
 				case MADQLAggregateKindMin:
 				case MADQLAggregateKindMax:
 					if (outScale != NULL) *outScale = operandScale;
@@ -4701,7 +4750,9 @@ static BOOL MADQLExpressionContainsTimestamptzLiteral(MADQLExpression *expressio
 				} break;
 				default: {
 					NSString *text = [value isKindOfClass: [NSString class]] ? value : [value description];
-					sqlite3_bind_text(statement, index, text.UTF8String ?: "", -1, SQLITE_TRANSIENT);
+					NSUInteger byteLength = [text lengthOfBytesUsingEncoding: NSUTF8StringEncoding];
+					const char *bytes = byteLength > 0 ? text.UTF8String : "";
+					sqlite3_bind_text(statement, index, bytes ?: "", (int)byteLength, SQLITE_TRANSIENT);
 				} break;
 			}
 		}

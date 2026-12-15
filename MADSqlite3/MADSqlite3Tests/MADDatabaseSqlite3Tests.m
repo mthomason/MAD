@@ -132,6 +132,9 @@
 	XCTAssertEqual([MADDatabaseSqlite3 dataTypeForNativeType:@"DOUBLE PRECISION"], MADDataTypeDouble);
 	XCTAssertEqual([MADDatabaseSqlite3 dataTypeForNativeType:@"NUMERIC"], MADDataTypeNumber);
 	XCTAssertEqual([MADDatabaseSqlite3 dataTypeForNativeType:@"DECIMAL(10,5)"], MADDataTypeNumber);
+	XCTAssertEqual([MADDatabaseSqlite3 dataTypeForNativeType:@"TEXT MAD_DECIMAL"], MADDataTypeDecimal,
+				   @"the cache's decimal declaration maps back to Decimal");
+	XCTAssertEqual([MADDatabaseSqlite3 dataTypeForNativeType:@"TEXT MAD_DECIMAL COLLATE MAD_DECIMAL"], MADDataTypeDecimal);
 }
 
 - (void)testDataTypeForNativeTypeDefaultsToNumber {
@@ -193,7 +196,7 @@
 	XCTAssertEqualObjects([MADDatabaseSqlite3 sqlite3NativeType:MADDataTypeBlob], @"NONE");
 	XCTAssertEqualObjects([MADDatabaseSqlite3 sqlite3NativeType:MADDataTypeFloat], @"REAL");
 	XCTAssertEqualObjects([MADDatabaseSqlite3 sqlite3NativeType:MADDataTypeDouble], @"REAL");
-	XCTAssertEqualObjects([MADDatabaseSqlite3 sqlite3NativeType:MADDataTypeDecimal], @"TEXT COLLATE MAD_DECIMAL");
+	XCTAssertEqualObjects([MADDatabaseSqlite3 sqlite3NativeType:MADDataTypeDecimal], @"TEXT MAD_DECIMAL COLLATE MAD_DECIMAL");
 	XCTAssertEqualObjects([MADDatabaseSqlite3 sqlite3NativeType:MADDataTypeNumber], @"NUMERIC");
 	XCTAssertEqualObjects([MADDatabaseSqlite3 sqlite3NativeType:MADDataTypeUnknown], @"TEXT");
 }
@@ -205,6 +208,8 @@
 	XCTAssertEqualObjects([MADDatabaseSqlite3 sortDescriptionForColumnType:MADDataTypeInteger ascending:YES], @"ASC");
 	XCTAssertEqualObjects([MADDatabaseSqlite3 sortDescriptionForColumnType:MADDataTypeInteger ascending:NO], @"DESC");
 	XCTAssertEqualObjects([MADDatabaseSqlite3 sortDescriptionForColumnType:MADDataTypeDouble ascending:YES], @"ASC");
+	XCTAssertEqualObjects([MADDatabaseSqlite3 sortDescriptionForColumnType:MADDataTypeDecimal ascending:YES], @"COLLATE MAD_DECIMAL ASC");
+	XCTAssertEqualObjects([MADDatabaseSqlite3 sortDescriptionForColumnType:MADDataTypeDecimal ascending:NO], @"COLLATE MAD_DECIMAL DESC");
 }
 
 #pragma mark - Safe identifiers

@@ -1337,6 +1337,26 @@ static MADQueryResult *MADQLExecuteProgramText(NSString *text,
 
 #pragma mark Executor
 
+
+- (void)testExactDecimalAverageRoundsSixPlacesHalfAway {
+	NSURL *url = MADQLCreateSQLiteFile(@"avg-decimal.sqlite3", @[
+		@"CREATE TABLE D(v NUMERIC(12,7));",
+		@"INSERT INTO D VALUES (1),(1.0000002);",
+	]);
+	NSDictionary<NSString *, NSURL *> *urls = @{ @"data": url };
+	MADQLTestProvider *provider = [[MADQLTestProvider alloc] init];
+	provider.urls = urls;
+	NSError *error = nil;
+	MADQueryResult *result = MADQLExecuteProgramText(
+		@"SELECT AVG(a.v) AS AvgTotal FROM data.D AS a;", urls, provider, nil, &error);
+	XCTAssertNotNil(result, @"%@", error);
+	XCTAssertNil(error);
+	if (result == nil) return;
+	XCTAssertEqualObjects(MADQLColumnKeys(result), (@[ @"AvgTotal" ]));
+	XCTAssertEqualObjects(MADQLRowStringsInOrder(result), (@[ @"1.000000" ]),
+						  @"AVG rounds to six decimal places with half-away-from-zero");
+}
+
 - (void)testExecutorSingleSourceFilterAndOrdering {
 	NSDictionary<NSString *, NSURL *> *urls = MADQLFixtureSources();
 	MADQLTestProvider *provider = [[MADQLTestProvider alloc] init];

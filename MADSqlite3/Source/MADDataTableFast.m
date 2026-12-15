@@ -198,7 +198,14 @@ static os_log_t mlog;
 }
 
 - (instancetype)initWithId:(NSUInteger)objectId cacheDirectory:(NSURL *)cacheDirectory {
+	return [self initWithId:objectId cacheFileIdentifier:nil cacheDirectory:cacheDirectory];
+}
+
+- (instancetype)initWithId:(NSUInteger)objectId
+		cacheFileIdentifier:(NSString *)cacheFileIdentifier
+			 cacheDirectory:(NSURL *)cacheDirectory {
 	if (self = [self initWithId:objectId fromCache:YES]) {
+		_cacheFileIdentifier = [cacheFileIdentifier copy];
 		self.cacheDirectory = cacheDirectory;
 		if (cacheDirectory != nil) {
 			[self reopenDbConnection];

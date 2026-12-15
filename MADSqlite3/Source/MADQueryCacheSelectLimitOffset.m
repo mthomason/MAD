@@ -83,11 +83,11 @@
 		if (limit == NSNotFound && offset == NSNotFound) {
 
 		} else if (offset == NSNotFound) {
-			[sql appendFormat:@" LIMIT %ld ", (unsigned long)limit];
+			[sql appendFormat:@" LIMIT %llu ", (unsigned long long)limit];
 		} else if (limit == NSNotFound) {
-			[sql appendFormat:@" LIMIT -1 OFFSET %ld ", (unsigned long)offset];
+			[sql appendFormat:@" LIMIT -1 OFFSET %llu ", (unsigned long long)offset];
 		} else {
-			[sql appendFormat:@" LIMIT %ld OFFSET %ld ", (unsigned long)limit, (unsigned long)offset];
+			[sql appendFormat:@" LIMIT %llu OFFSET %llu ", (unsigned long long)limit, (unsigned long long)offset];
 		}
 		
 		self.sql = sql;

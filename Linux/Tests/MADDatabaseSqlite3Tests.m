@@ -127,6 +127,8 @@ static void testDataTypeForNativeTypeMapsRealAndNumericAffinities(void) {
 	MAD_PASS([MADDatabaseSqlite3 dataTypeForNativeType:@"DOUBLE PRECISION"] == MADDataTypeDouble, "DOUBLE PRECISION maps to Double");
 	MAD_PASS([MADDatabaseSqlite3 dataTypeForNativeType:@"NUMERIC"] == MADDataTypeNumber, "NUMERIC maps to Number");
 	MAD_PASS([MADDatabaseSqlite3 dataTypeForNativeType:@"DECIMAL(10,5)"] == MADDataTypeNumber, "DECIMAL maps to Number");
+	MAD_PASS([MADDatabaseSqlite3 dataTypeForNativeType:@"TEXT MAD_DECIMAL"] == MADDataTypeDecimal, "the cache decimal declaration maps to Decimal");
+	MAD_PASS([MADDatabaseSqlite3 dataTypeForNativeType:@"TEXT MAD_DECIMAL COLLATE MAD_DECIMAL"] == MADDataTypeDecimal, "the cache column definition maps to Decimal");
 }
 
 static void testDataTypeForNativeTypeDefaultsToNumber(void) {
@@ -190,7 +192,7 @@ static void testSqlite3NativeType(void) {
 	MAD_PASS_EQUAL([MADDatabaseSqlite3 sqlite3NativeType:MADDataTypeBlob], @"NONE", "Blob stores as NONE");
 	MAD_PASS_EQUAL([MADDatabaseSqlite3 sqlite3NativeType:MADDataTypeFloat], @"REAL", "Float stores as REAL");
 	MAD_PASS_EQUAL([MADDatabaseSqlite3 sqlite3NativeType:MADDataTypeDouble], @"REAL", "Double stores as REAL");
-	MAD_PASS_EQUAL([MADDatabaseSqlite3 sqlite3NativeType:MADDataTypeDecimal], @"TEXT COLLATE MAD_DECIMAL", "Decimal stores exact decimal text");
+	MAD_PASS_EQUAL([MADDatabaseSqlite3 sqlite3NativeType:MADDataTypeDecimal], @"TEXT MAD_DECIMAL COLLATE MAD_DECIMAL", "Decimal stores exact decimal text");
 	MAD_PASS_EQUAL([MADDatabaseSqlite3 sqlite3NativeType:MADDataTypeNumber], @"NUMERIC", "Number stores as NUMERIC");
 	MAD_PASS_EQUAL([MADDatabaseSqlite3 sqlite3NativeType:MADDataTypeUnknown], @"TEXT", "Unknown stores as TEXT");
 }
@@ -202,6 +204,8 @@ static void testSortDescriptionForColumnType(void) {
 	MAD_PASS_EQUAL([MADDatabaseSqlite3 sortDescriptionForColumnType:MADDataTypeInteger ascending:YES], @"ASC", "an integer ascends plainly");
 	MAD_PASS_EQUAL([MADDatabaseSqlite3 sortDescriptionForColumnType:MADDataTypeInteger ascending:NO], @"DESC", "an integer descends plainly");
 	MAD_PASS_EQUAL([MADDatabaseSqlite3 sortDescriptionForColumnType:MADDataTypeDouble ascending:YES], @"ASC", "a double ascends plainly");
+	MAD_PASS_EQUAL([MADDatabaseSqlite3 sortDescriptionForColumnType:MADDataTypeDecimal ascending:YES], @"COLLATE MAD_DECIMAL ASC", "decimal ascending collates exactly");
+	MAD_PASS_EQUAL([MADDatabaseSqlite3 sortDescriptionForColumnType:MADDataTypeDecimal ascending:NO], @"COLLATE MAD_DECIMAL DESC", "decimal descending collates exactly");
 }
 
 #pragma mark - Safe identifiers

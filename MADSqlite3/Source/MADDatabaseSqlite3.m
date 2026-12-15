@@ -267,7 +267,7 @@ static void MADSQLiteDecimalAvgFinal(sqlite3_context *context) {
 		sqlite3_result_null(context);
 		return;
 	}
-	NSInteger resultScale = MAX((NSInteger)6, (NSInteger)[state[@"scale"] integerValue]);
+	NSInteger resultScale = 6;
 	if (resultScale > 38) {
 		sqlite3_result_error(context, "The exact decimal AVG result is not representable.", -1);
 		return;
@@ -478,6 +478,11 @@ static void MADDatabaseSqlite3ParseTypeWidthScale(NSString *typeText, int64_t *o
 + (MADDataType)dataTypeForNativeType:(NSString *)nativeType {
 	
 	NSString *lowerCaseString = nativeType.lowercaseString;
+	// The cache declares exact decimal columns as "TEXT COLLATE MAD_DECIMAL" so
+	// SQLite keeps their text affinity; they are Decimal, not String.
+	if (lowerCaseString.length > 0 && [lowerCaseString rangeOfString:@"mad_decimal"].location != NSNotFound) {
+		return MADDataTypeDecimal;
+	}
 	
 	BOOL isInteger = [lowerCaseString rangeOfString:@"int"].location != NSNotFound;
 	BOOL isText = NO;
@@ -527,10 +532,13 @@ static void MADDatabaseSqlite3ParseTypeWidthScale(NSString *typeText, int64_t *o
 + (NSString *)sortDescriptionForColumnType:(MADDataType)columnType
 								 ascending:(BOOL)ascending {
 	NSString *nativeTypeDescription = [MADDatabaseSqlite3 sqlite3NativeType:columnType];
+	if (columnType == MADDataTypeDecimal) {
+		return ascending ? @"COLLATE MAD_DECIMAL ASC" : @"COLLATE MAD_DECIMAL DESC";
+	}
 	if ([nativeTypeDescription isEqualToString:@"TEXT"]) {
 		return ascending ? @"COLLATE LSASC ASC" : @"COLLATE LSASC DESC";
 	} else {
-		return ascending ? @"ASC" : @"DESC";;
+		return ascending ? @"ASC" : @"DESC";
 	}
 }
 
@@ -2189,7 +2197,7 @@ void mad_sqlite3Err(int rc, const char **errName, const char **errMsg) {
 			columnAffinity = @"REAL";
 			break;
 		case MADDataTypeDecimal:
-			columnAffinity = @"TEXT COLLATE MAD_DECIMAL";
+			columnAffinity = @"TEXT MAD_DECIMAL COLLATE MAD_DECIMAL";
 			break;
 		case MADDataTypeNumber:
 			columnAffinity = @"NUMERIC";

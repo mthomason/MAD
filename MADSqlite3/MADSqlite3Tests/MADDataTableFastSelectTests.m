@@ -321,6 +321,44 @@
 	XCTAssertEqualObjects(empty, [NSNull null]);
 }
 
+
+- (void)testDecimalAverageRoundsToSixPlacesHalfAwayFromZero {
+	MADDataTableFast *table = [self fastTable];
+	MADDataColumn *column = [MADDataColumn newDataColumnWithIdentifier:@"amount"];
+	column.fieldName = column.identifier;
+	column.type = MADDataTypeDecimal;
+	[table addColumn:column];
+	[table addRowWithDataForFieldKeys:@{@"amount": [NSDecimalNumber decimalNumberWithString:@"1.23456789"]}];
+	[table addRowWithDataForFieldKeys:@{@"amount": [NSDecimalNumber decimalNumberWithString:@"0"]}];
+	NSString *columnKey = table.columnKeys[0];
+	NSString *tableName = table.tableName;
+	MADFlatSelectQuery *query = [[MADFlatSelectQuery alloc] initWithObject:nil];
+	query.sql = [NSString stringWithFormat:@"SELECT mad_decimal_avg(%@) FROM %@", columnKey, tableName];
+	query.binaryBindings = [NSMutableArray array];
+	query.resultDataType = MADDataTypeDecimal;
+	id avg = [table runSelectQuery:query];
+	XCTAssertTrue([avg isKindOfClass:[NSDecimalNumber class]]);
+	XCTAssertEqualObjects(MADDecimalCanonicalString([(NSDecimalNumber *)avg stringValue]), @"0.617284",
+						  @"AVG rounds at six decimal places independent of the operand scale");
+
+	MADDataTableFast *tieTable = [[MADDataTableFast alloc] initWithId:8 cacheDirectory:self.directory];
+	MADDataColumn *tieColumn = [MADDataColumn newDataColumnWithIdentifier:@"amount"];
+	tieColumn.fieldName = tieColumn.identifier;
+	tieColumn.type = MADDataTypeDecimal;
+	[tieTable addColumn:tieColumn];
+	[tieTable addRowWithDataForFieldKeys:@{@"amount": [NSDecimalNumber decimalNumberWithString:@"0"]}];
+	[tieTable addRowWithDataForFieldKeys:@{@"amount": [NSDecimalNumber decimalNumberWithString:@"0.000001"]}];
+	MADFlatSelectQuery *tieQuery = [[MADFlatSelectQuery alloc] initWithObject:nil];
+	tieQuery.sql = [NSString stringWithFormat:@"SELECT mad_decimal_avg(%@) FROM %@",
+					tieTable.columnKeys[0], tieTable.tableName];
+	tieQuery.binaryBindings = [NSMutableArray array];
+	tieQuery.resultDataType = MADDataTypeDecimal;
+	id tieAvg = [tieTable runSelectQuery:tieQuery];
+	XCTAssertTrue([tieAvg isKindOfClass:[NSDecimalNumber class]]);
+	XCTAssertEqualObjects(MADDecimalCanonicalString([(NSDecimalNumber *)tieAvg stringValue]), @"0.000001",
+						  @"a half tie rounds away from zero");
+}
+
 - (void)testDecimalGroupKeyEqualityUsesCanonicalValue {
 	MADDataTableFast *table = [self fastTable];
 	MADDataColumn *column = [MADDataColumn newDataColumnWithIdentifier:@"amount"];
