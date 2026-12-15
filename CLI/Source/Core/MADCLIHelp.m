@@ -44,6 +44,7 @@ NSString *MADCLIGeneralHelp(MADCLIContext *context) {
 	MADCLICommandRegistry *registry = [MADCLICommandRegistry sharedRegistry];
 	NSArray<NSArray<NSString *> *> *groups = @[
 		@[ @"Run", @"cli.help.group.run", @"Run" ],
+		@[ @"Author", @"cli.help.group.author", @"Author" ],
 		@[ @"Work with reports", @"cli.help.group.reports", @"Work with reports" ],
 		@[ @"Discover", @"cli.help.group.discover", @"Discover" ],
 		@[ @"Credentials", @"cli.help.group.credentials", @"Credentials" ],

@@ -33,6 +33,7 @@ NS_ASSUME_NONNULL_BEGIN
 @interface MADCLIEditingDiagnostic : NSObject
 
 @property (copy, nonatomic) NSString *code;			// E_UNREPRESENTABLE, E_BINDING, E_INPUT
+@property (copy, nonatomic, nullable) NSString *reason;	// e.g. document_capability
 @property (copy, nonatomic) NSString *message;
 @property (copy, nonatomic, nullable) NSString *queryName;
 @property (copy, nonatomic, nullable) NSString *fieldName;
@@ -45,11 +46,29 @@ NS_ASSUME_NONNULL_BEGIN
 @interface MADCLIEditingProfile : NSObject
 
 /// The profile's diagnostics for `program`.  `sources` is keyed by logical
-/// name; `schemas` is the captured snapshot for each source.  An empty array
-/// means the program is representable; parsing diagnostics are the caller's.
+/// name; `schemas` is the captured snapshot for each source.  A nil or empty
+/// `schemas` is accepted and reports E_SNAPSHOT for every declared source, so
+/// a caller without a captured schema never certifies a program as saveable.
+/// An empty array means the program is representable; parsing diagnostics are
+/// the caller's.
 + (NSArray<MADCLIEditingDiagnostic *> *)diagnosticsForProgram:(MADQLProgram *)program
 													 sources:(NSDictionary<NSString *, MADQLSourceDescriptor *> *)sources
-													 schemas:(NSDictionary<NSString *, MADCLISourceSnapshot *> *)schemas;
+													 schemas:(nullable NSDictionary<NSString *, MADCLISourceSnapshot *> *)schemas;
+
+/// Diagnostics that require no captured schema.  The profile's structural
+/// refusals (aggregates, GROUP BY, multiple orderings, leaf aliases, repeated
+/// projections, join orientation, duplicate outputs, ...) are decided here so
+/// save, apply and check --for-save can refuse before bindings, credentials or
+/// a live connection are touched.
++ (NSArray<MADCLIEditingDiagnostic *> *)schemaIndependentDiagnosticsForProgram:(MADQLProgram *)program;
+
+/// A refusal for standalone MADQL (candidate 2) text beginning with SELECT,
+/// WITH or PARAMETER after whitespace and comments.  The shared document store
+/// cannot preserve those relational definitions yet, so save, apply and
+/// check --for-save return this E_UNREPRESENTABLE · document_capability
+/// diagnostic before parsing, binding or writing.  Legacy MADQL 1 text returns
+/// nil and continues through the existing path.
++ (nullable MADCLIEditingDiagnostic *)standaloneProgramDiagnosticForText:(NSString *)text;
 
 /// Lowers `program` into a new document at `url`.  The document contains the
 /// source rows, the ordered query graph and a generated editable table layout.
@@ -58,7 +77,7 @@ NS_ASSUME_NONNULL_BEGIN
 + (nullable MADHeadlessDocument *)buildDocumentAtURL:(NSURL *)url
 										   fromProgram:(MADQLProgram *)program
 											   sources:(NSDictionary<NSString *, MADQLSourceDescriptor *> *)sources
-											   schemas:(NSDictionary<NSString *, MADCLISourceSnapshot *> *)schemas
+											   schemas:(nullable NSDictionary<NSString *, MADCLISourceSnapshot *> *)schemas
 												 error:(NSError * _Nullable * _Nullable)error;
 
 /// Canonical editing-profile text for an existing document.  Fails with
