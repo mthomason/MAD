@@ -1787,7 +1787,6 @@ static NSArray *PSRunConfiguredExports(PSRun *run, PSOpState *state, id<MADDocum
 
 static void PSFinishOperation(PSRun *run, PSOpState *state) {
 	if (state.finished) return;
-	state.finished = YES;
 	MADOperation *op = state.operation;
 	id<MADDocumentDataProtocol> document = state.document;
 	BOOL isCLI = [state.kind isEqualToString:@"cli"];
@@ -1997,6 +1996,7 @@ static void PSFinishOperation(PSRun *run, PSOpState *state) {
 		fields[@"streamNodeRows"] = streamed;
 	}
 	[run emitEvent:@"operation-end" fields:fields];
+	state.finished = YES;
 }
 
 static void PSStartCLICommand(PSRun *run, PSOpState *state) {

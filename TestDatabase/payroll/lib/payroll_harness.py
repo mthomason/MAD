@@ -420,9 +420,9 @@ class HarnessRunner:
                     if not isinstance(value, int) or isinstance(value, bool):
                         raise HarnessError(f"column {column.get('name')} is not an Integer: {value!r}")
                     values.append(value)
-                elif kind == "Number":
+                elif kind in ("Number", "Numeric", "Decimal"):
                     if not isinstance(value, str):
-                        raise HarnessError(f"column {column.get('name')} is not a Number string: {value!r}")
+                        raise HarnessError(f"column {column.get('name')} is not a decimal string: {value!r}")
                     match = re.fullmatch(r"(-?(?:0|[1-9]\d*))(?:\.(\d+))?", value)
                     if not match:
                         raise HarnessError(f"column {column.get('name')} is not a decimal: {value!r}")
@@ -2485,26 +2485,25 @@ class HarnessRunner:
                 mid = ops["mid_cancel"]
                 retry = ops["retry"]
                 self.check(f"L.{name}.g1Success", g1.get("success") is True,
-                           json.dumps(g1.get("errors")), case="driverCancellation")
+                           json.dumps(g1.get("errors")))
                 self.check(f"L.{name}.g1Rows",
                            (g1.get("publicationAfter") or {}).get("rootRows") == expected_rows,
-                           str(g1.get("publicationAfter")), case="driverCancellation")
+                           str(g1.get("publicationAfter")))
                 self.assert_identities(f"L.{name}.g1", events, "g1", leaves, max_identities=1)
                 g1_gen = (g1.get("publicationAfter") or {}).get("generation")
                 self.check(f"L.{name}.cancelNotSuccess", mid.get("success") is False
                            and mid.get("cancelled") is True,
                            f"success={mid.get('success')} cancelled={mid.get('cancelled')} "
-                           f"errors={mid.get('errors')}", case="driverCancellation")
+                           f"errors={mid.get('errors')}")
                 self.check(f"L.{name}.cancelErrorOnce",
                            mid.get("cancellationErrorCount") == 1
                            and any(e.get("code") == 6 for e in mid.get("errors") or []),
-                           json.dumps(mid.get("errors")), case="driverCancellation")
+                           json.dumps(mid.get("errors")))
                 self.check(f"L.{name}.previousPreserved",
                            (mid.get("publicationAfter") or {}).get("generation") == g1_gen
                            and (mid.get("publicationAfter") or {}).get("pending") is False
                            and (mid.get("publicationAfter") or {}).get("nodeResultCount") == 0,
-                           f"before {mid.get('publicationBefore')} after {mid.get('publicationAfter')}",
-                           case="driverCancellation")
+                           f"before {mid.get('publicationBefore')} after {mid.get('publicationAfter')}")
                 self._assert_cache_unchanged(f"L.{name}.cancel", mid.get("cacheBefore") or {},
                                              mid.get("cacheAfter") or {})
                 starts = self._find_event(events, "execute-start", alias="mid_cancel")
@@ -2515,8 +2514,7 @@ class HarnessRunner:
                            len(starts) == 1 and len(cancels) == 1
                            and len(executes_end) == 1 and len(ends) == 1,
                            f"starts={len(starts)} cancels={len(cancels)} "
-                           f"execEnds={len(executes_end)} ends={len(ends)}",
-                           case="driverCancellation")
+                           f"execEnds={len(executes_end)} ends={len(ends)}")
                 execute_ok = bool(executes_end and executes_end[0].get("success"))
                 error_text = ((executes_end[0].get("errorDescription") or "")
                               if executes_end else "").lower()
@@ -2542,25 +2540,22 @@ class HarnessRunner:
                            behavior in ("in-flight-interrupted", "statement-boundary-cancelled")
                            or (not execute_ok and latency_operation_end is not None),
                            f"behavior {behavior} execute_ok {execute_ok} error {error_text[:120]} "
-                           f"latency {latency_operation_end} baseline {baseline}",
-                           case="driverCancellation")
+                           f"latency {latency_operation_end} baseline {baseline}")
                 if behavior == "in-flight-interrupted":
                     self.check(f"L.{name}.interruptLatencyBound",
                                latency_execute_end is not None and latency_execute_end <= 2.0
                                and latency_operation_end is not None and latency_operation_end <= 2.5,
-                               f"executeEnd {latency_execute_end}s operationEnd {latency_operation_end}s",
-                               case="driverCancellation")
+                               f"executeEnd {latency_execute_end}s operationEnd {latency_operation_end}s")
                 self.assert_identities(f"L.{name}.retry", events, "retry", leaves, max_identities=1)
                 retry_ok = retry.get("success") is True
                 retry_gen = (retry.get("publicationAfter") or {}).get("generation")
-                self.check(f"L.{name}.retrySuccess", retry_ok, json.dumps(retry.get("errors")),
-                           case="driverCancellation")
+                self.check(f"L.{name}.retrySuccess", retry_ok, json.dumps(retry.get("errors")))
                 self.check(f"L.{name}.retryNewGeneration",
                            isinstance(retry_gen, str) and retry_gen and retry_gen != g1_gen,
-                           f"{g1_gen} -> {retry_gen}", case="driverCancellation")
+                           f"{g1_gen} -> {retry_gen}")
                 self.check(f"L.{name}.retryRows",
                            (retry.get("publicationAfter") or {}).get("rootRows") == expected_rows,
-                           str(retry.get("publicationAfter")), case="driverCancellation")
+                           str(retry.get("publicationAfter")))
                 if verify_rows:
                     if name == "postgres_slow_view":
                         self._verify_centers_rows(f"L.{name}.retryRowsDigest", rows_retry)
@@ -2571,12 +2566,11 @@ class HarnessRunner:
                 self.check(f"L.{name}.newConnectionHealth",
                            bool(retry_identities) and bool(g1_identities)
                            and retry_identities[0].get("session") != g1_identities[0].get("session"),
-                           f"g1 {g1_identities[:1]} retry {retry_identities[:1]}",
-                           case="driverCancellation")
+                           f"g1 {g1_identities[:1]} retry {retry_identities[:1]}")
                 self.check(f"L.{name}.noLatePublish",
                            (mid.get("publicationAfter") or {}).get("generation") == g1_gen
                            and (retry.get("publicationAfter") or {}).get("generation") == retry_gen,
-                           "late publication detected", case="driverCancellation")
+                           "late publication detected")
                 evidence[name] = {
                     "behavior": behavior,
                     "executeOk": execute_ok,

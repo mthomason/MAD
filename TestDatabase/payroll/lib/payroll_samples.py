@@ -273,13 +273,20 @@ def _project_rows(payload, expected_columns):
                 if not isinstance(value, int) or isinstance(value, bool):
                     raise SampleError(f"column {name} is not a JSON integer: {value!r}")
                 values.append(value)
-            elif kind == "Number":
-                # The JSON contract encodes Number as a decimal string at the
-                # declared scale.  Do not normalize the observed text: extra
-                # precision or a binary artifact must fail verification.
-                if not isinstance(value, str) or not re.fullmatch(r"-?(?:0|[1-9]\d*)\.\d{2}", value):
-                    raise SampleError(f"column {name} is not a scale-2 decimal string: {value!r}")
-                values.append(value)
+            elif kind in ("Number", "Numeric", "Decimal"):
+                # Exact decimals may be canonical plain text without trailing
+                # fraction zeros ("3090.3"); accept only an exact value at two
+                # decimal places.  More than two digits (including binary
+                # artifacts such as 1158.3799999999999) must fail verification.
+                if not isinstance(value, str):
+                    raise SampleError(f"column {name} is not a decimal string: {value!r}")
+                match = re.fullmatch(r"(-?(?:0|[1-9]\d*))(?:\.(\d+))?", value)
+                if not match:
+                    raise SampleError(f"column {name} is not a decimal string: {value!r}")
+                fraction = match.group(2) or ""
+                if len(fraction) > 2:
+                    raise SampleError(f"column {name} has more than 2 decimal digits: {value!r}")
+                values.append(f"{match.group(1)}.{fraction.ljust(2, '0')}")
             else:
                 if not isinstance(value, str):
                     raise SampleError(f"column {name} is not a string: {value!r}")
