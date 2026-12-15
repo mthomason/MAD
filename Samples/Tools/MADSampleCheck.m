@@ -940,6 +940,68 @@ static BOOL CheckCrossDatabaseComposition(NSURL *url, NSString *screenshots) {
 	return YES;
 }
 
+#pragma mark - Payroll samples
+
+static BOOL CheckPayroll(NSURL *payrollDirectory, NSString *screenshots) {
+	struct { const char *file; const char *label; NSUInteger queries; } families[] = {
+		{ "Payroll Allocation by Region.mad", "Payroll Allocation by Region", 7 },
+		{ "Payroll Control Statement.mad", "Payroll Control Statement", 10 },
+		{ "Payroll Exceptions.mad", "Payroll Exceptions", 7 },
+		{ "Regional Budget Review.mad", "Regional Budget Review", 11 },
+	};
+	BOOL allOK = YES;
+	for (size_t i = 0; i < sizeof(families) / sizeof(families[0]); i++) {
+		NSString *file = [NSString stringWithUTF8String:families[i].file];
+		NSString *label = [NSString stringWithUTF8String:families[i].label];
+		NSURL *url = [payrollDirectory URLByAppendingPathComponent:file isDirectory:NO];
+		if (![[NSFileManager defaultManager] fileExistsAtPath:url.path]) {
+			SampleFail(@"%@: missing payroll sample", file);
+			allOK = NO;
+			continue;
+		}
+		MADMacDocument *document = SampleOpenDocument(url, label);
+		if (document == nil) {
+			allOK = NO;
+			continue;
+		}
+		MADMacWindowController *wc = document.windowControllers.firstObject;
+		MADMacViewerViewController *viewer = wc.viewerViewController;
+		if (!document.isComposed || [document allQueries].count != families[i].queries ||
+			document.rootQuery == nil) {
+			SampleFail(@"%@: composed=%d queries=%lu root=%@", label, document.isComposed,
+					   (unsigned long)[document allQueries].count, document.rootQuery.name);
+			allOK = NO;
+			continue;
+		}
+		[wc switchToWorkspaceTab:MADMacWorkspaceTabDesigner];
+		[[NSRunLoop currentRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.2]];
+		if (SampleElementCount(document) == 0) {
+			SampleFail(@"%@: Designer has no layout elements", label);
+			allOK = NO;
+		}
+		SampleWriteSnapshots(wc.window, screenshots,
+							 [NSString stringWithFormat:@"payroll-%zu-designer", i]);
+		[wc switchToWorkspaceTab:MADMacWorkspaceTabViewer];
+		BOOL refreshed = SampleRefresh(document, viewer, 1000, label);
+		[[NSRunLoop currentRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.3]];
+		NSUInteger pages = viewer.pdfView.document.pageCount;
+		if (!refreshed || pages < 1 || [viewer isShowingRowGrid]) {
+			SampleFail(@"%@: rendered %lu pages grid=%d", label,
+					   (unsigned long)pages, [viewer isShowingRowGrid]);
+			allOK = NO;
+			continue;
+		}
+		SamplePass(@"%@ rendered %lu pages", label, (unsigned long)pages);
+		SampleWriteSnapshots(wc.window, screenshots,
+							 [NSString stringWithFormat:@"payroll-%zu-viewer", i]);
+		if (!SampleExportReportPDF(document.headlessDocument, document.rootQuery, screenshots,
+								   [NSString stringWithFormat:@"payroll-%zu", i])) {
+			allOK = NO;
+		}
+	}
+	return allOK;
+}
+
 #pragma mark - main
 
 int main(int argc, const char *argv[]) {
@@ -967,6 +1029,13 @@ int main(int argc, const char *argv[]) {
 		CheckComposition([samples URLByAppendingPathComponent:@"Chinook-Composition.mad" isDirectory:NO],
 						 screenshots);
 		CheckCopiedAndReopened(samples, screenshots);
+
+		NSURL *payroll = [samples URLByAppendingPathComponent:@"Payroll" isDirectory:YES];
+		BOOL isDirectory = NO;
+		if ([[NSFileManager defaultManager] fileExistsAtPath:payroll.path isDirectory:&isDirectory] &&
+			isDirectory) {
+			CheckPayroll(payroll, screenshots);
+		}
 
 		NSURL *postgres = [samples URLByAppendingPathComponent:@"PostgreSQL-Chinook.mad" isDirectory:NO];
 		if ([[NSFileManager defaultManager] fileExistsAtPath:postgres.path]) {

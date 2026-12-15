@@ -25,6 +25,35 @@
         { "driver": "SQL Server", "host": "127.0.0.1", "port": 1433, "database": "AdventureWorksLT2022", "usernameHint": "sa", "password": null }
       ],
       "passwordNote": "No password is stored. Each source asks for its own password on first refresh; the username is a non-secret hint in the credential row."
+    },
+    "payroll": {
+      "folder": "Reports/Payroll",
+      "sources": [
+        "Reports/Payroll/payroll-postings.sqlite3",
+        "Reports/Payroll/payroll-employees.sqlite3",
+        "Reports/Payroll/payroll-assignments.sqlite3",
+        "Reports/Payroll/payroll-centers.sqlite3"
+      ],
+      "note": "Keep the four .mad files and four .sqlite3 files together; each document stores bare SQLite filenames resolved beside it. Synthetic deterministic sample data, no credentials and no reference or large database.",
+      "expected": {
+        "postings": 1000,
+        "employees": 1000,
+        "costCenters": 40,
+        "regions": 5,
+        "periods": ["2026-01"],
+        "grossCents": 299450090,
+        "grossUSD": "$2,994,500.90",
+        "budgetTargets": {
+          "Region 1": "$610,250.00",
+          "Region 2": "$620,500.00",
+          "Region 3": null,
+          "Region 4": "$641,000.00",
+          "Region 5": "$0.00"
+        }
+      },
+      "guide": "Reports/Payroll/README.md",
+      "regenerate": "./Samples/build.sh --payroll",
+      "verifiedBy": "TestDatabase/payroll/lib/payroll_samples.py verify-distribution"
     }
   },
   "samples": [
@@ -158,6 +187,128 @@
       "screenshots": [
         "Screenshots/postgres-connection-sheet.png",
         "Screenshots/postgres-report.png"
+      ]
+    },
+    {
+      "file": "Reports/Payroll/Payroll Allocation by Region.mad",
+      "type": "composition",
+      "driver": "SQLite",
+      "databases": [
+        "Reports/Payroll/payroll-postings.sqlite3",
+        "Reports/Payroll/payroll-employees.sqlite3",
+        "Reports/Payroll/payroll-assignments.sqlite3",
+        "Reports/Payroll/payroll-centers.sqlite3"
+      ],
+      "nodes": [
+        { "name": "Payroll postings" },
+        { "name": "Employee directory" },
+        { "name": "Assignments" },
+        { "name": "Cost centers" },
+        { "name": "Staff assignments" },
+        { "name": "Regional staff directory" },
+        { "name": "Payroll allocation" }
+      ],
+      "rows": 1000,
+      "pages": 33,
+      "checks": [
+        "opens with no stored credentials",
+        "refreshes 1,000 rows",
+        "renders 33 pages with region and cost-center groups, subtotals and grand total",
+        "grand total 299,450,090 cents / $2,994,500.90",
+        "a copy outside the repository refreshes using only relative SQLite bindings"
+      ]
+    },
+    {
+      "file": "Reports/Payroll/Payroll Control Statement.mad",
+      "type": "composition",
+      "driver": "SQLite",
+      "databases": [
+        "Reports/Payroll/payroll-postings.sqlite3",
+        "Reports/Payroll/payroll-employees.sqlite3",
+        "Reports/Payroll/payroll-assignments.sqlite3",
+        "Reports/Payroll/payroll-centers.sqlite3"
+      ],
+      "nodes": [
+        { "name": "Payroll postings" },
+        { "name": "Employee directory" },
+        { "name": "Assignments" },
+        { "name": "Cost centers" },
+        { "name": "Staff assignments" },
+        { "name": "Regional staff directory" },
+        { "name": "Payroll allocation" },
+        { "name": "Payroll detail branch" },
+        { "name": "Payroll control branch" },
+        { "name": "Payroll control statement" }
+      ],
+      "rows": 1000,
+      "pages": 31,
+      "checks": [
+        "opens with no stored credentials",
+        "refreshes 1,000 rows",
+        "renders 31 pages with 1,000 postings and period total",
+        "period total and grand total 299,450,090 cents / $2,994,500.90"
+      ]
+    },
+    {
+      "file": "Reports/Payroll/Payroll Exceptions.mad",
+      "type": "composition",
+      "driver": "SQLite",
+      "databases": [
+        "Reports/Payroll/payroll-postings.sqlite3",
+        "Reports/Payroll/payroll-employees.sqlite3",
+        "Reports/Payroll/payroll-assignments.sqlite3",
+        "Reports/Payroll/payroll-centers.sqlite3"
+      ],
+      "nodes": [
+        { "name": "Payroll postings" },
+        { "name": "Employee directory" },
+        { "name": "Assignments" },
+        { "name": "Cost centers" },
+        { "name": "Employee payroll" },
+        { "name": "Assignment centers" },
+        { "name": "Payroll exceptions" }
+      ],
+      "rows": 1000,
+      "pages": 31,
+      "checks": [
+        "opens with no stored credentials",
+        "refreshes 1,000 rows preserving LEFT-join semantics",
+        "renders 31 pages with region subtotals and grand total",
+        "grand total 299,450,090 cents / $2,994,500.90"
+      ]
+    },
+    {
+      "file": "Reports/Payroll/Regional Budget Review.mad",
+      "type": "composition",
+      "driver": "SQLite",
+      "databases": [
+        "Reports/Payroll/payroll-postings.sqlite3",
+        "Reports/Payroll/payroll-employees.sqlite3",
+        "Reports/Payroll/payroll-assignments.sqlite3",
+        "Reports/Payroll/payroll-centers.sqlite3"
+      ],
+      "nodes": [
+        { "name": "Payroll postings" },
+        { "name": "Employee directory" },
+        { "name": "Assignments" },
+        { "name": "Cost centers" },
+        { "name": "Fiscal periods" },
+        { "name": "Regional budgets" },
+        { "name": "Staff assignments" },
+        { "name": "Regional staff directory" },
+        { "name": "Payroll allocation" },
+        { "name": "Period-labelled allocation" },
+        { "name": "Regional budget review" }
+      ],
+      "rows": 1000,
+      "pages": 31,
+      "checks": [
+        "opens with no stored credentials",
+        "refreshes 1,000 rows",
+        "detail columns do not repeat the budget target",
+        "each region-period footer shows actual total and budget target once",
+        "missing budget target is blank and zero target is $0.00",
+        "grand total actual 299,450,090 cents / $2,994,500.90"
       ]
     }
   ]

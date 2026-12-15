@@ -613,10 +613,10 @@ static RptqQuery *PSBuildLeaf(PSSource *source, NSString *leafName, NSString *ta
 static void PSAuthorHeader(NSDictionary *sections, NSString *title, NSString *subtitle,
 						   NSString *leftFooter, NSString *rightFooter) {
 	RptqDocumentSection *header = sections[@"reportHeader"];
-	PSStatic(header, title, PSContentX, 10.0, PSContentWidth, 26.0, 20.0, YES, PSNavy(), nil, MADHorizontalAlignmentLeft);
-	PSStatic(header, subtitle, PSContentX, 37.0, PSContentWidth, 14.0, 9.5, NO, PSMuted(), nil, MADHorizontalAlignmentLeft);
-	PSRule(header, PSContentX, 55.0, PSContentWidth, 2.0, PSBlue());
-	PSPad(header, 64.0);
+	PSStatic(header, title, PSContentX, 8.0, PSContentWidth, 26.0, 20.0, YES, PSNavy(), nil, MADHorizontalAlignmentLeft);
+	PSStatic(header, subtitle, PSContentX, 35.0, PSContentWidth, 13.0, 9.5, NO, PSMuted(), nil, MADHorizontalAlignmentLeft);
+	PSRule(header, PSContentX, 52.0, PSContentWidth, 2.0, PSBlue());
+	PSPad(header, 62.0);
 
 	RptqDocumentSection *pageFooter = sections[@"pageFooter"];
 	PSStatic(pageFooter, leftFooter, PSContentX, 4.0, 400.0, 12.0, 8.0, NO, PSMuted(), nil, MADHorizontalAlignmentLeft);
@@ -644,23 +644,23 @@ static void PSAuthorTableColumns(NSDictionary *sections, NSArray<NSDictionary *>
 	}
 	PSRule(detail, PSContentX, 19.0, PSContentWidth, 0.6, PSRowRule());
 	PSPad(pageHeader, 25.0);
-	PSPad(detail, 21.0);
+	PSPad(detail, 22.0);
 }
 
 static void PSAuthorLeafReport(NSDictionary *sections, RptqQuery *query,
 							   NSString *title, NSString *subtitle,
 							   NSArray<NSDictionary *> *columns) {
 	PSAuthorHeader(sections, title, subtitle,
-				   [NSString stringWithFormat:@"MAD Payroll Lab · %@", title],
-				   @"Payroll lab sample");
+				   [NSString stringWithFormat:@"MAD Designer sample · %@", title],
+				   @"Sample data");
 	PSAuthorTableColumns(sections, columns);
 	RptqQueryField *countField = columns.firstObject[@"field"];
 	RptqDocumentSection *reportFooter = sections[@"reportFooter"];
-	PSRule(reportFooter, PSContentX, 6.0, PSContentWidth, 0.8, PSRuleColor());
-	PSStatic(reportFooter, @"Rows", PSContentX, 10.0, 120.0, 14.0, 9.0, YES, PSMuted(), nil, MADHorizontalAlignmentLeft);
+	PSRule(reportFooter, PSContentX, 0.5, PSContentWidth, 0.8, PSRuleColor());
+	PSStatic(reportFooter, @"Rows", PSContentX, 2.0, 120.0, 16.0, 9.0, YES, PSMuted(), nil, MADHorizontalAlignmentLeft);
 	PSAggregate(reportFooter, countField, MTAggregateFunctionTypeCount, MTAggregateGroupByTypeReport, 0,
-				PSContentX + 120.0, 10.0, 80.0, 14.0, 9.5, MADHorizontalAlignmentLeft, NO, YES, PSNavy(), nil);
-	PSPad(reportFooter, 30.0);
+				PSContentX + 120.0, 2.0, 80.0, 16.0, 9.5, MADHorizontalAlignmentLeft, NO, YES, PSNavy(), nil);
+	PSPad(reportFooter, 20.0);
 	(void)query;
 }
 
@@ -676,8 +676,8 @@ static void PSLayoutPostings(NSDictionary *sections, RptqQuery *query,
 							 RptqQueryField *postingId, RptqQueryField *employeeId,
 							 RptqQueryField *payPeriod, RptqQueryField *grossCents,
 							 RptqQueryField *grossAmount) {
-	PSAuthorLeafReport(sections, query, @"Payroll postings",
-					   @"Fact leaf · one row per payroll posting, stored in integer cents and exact decimal dollars",
+	PSAuthorLeafReport(sections, query, @"Payroll Postings",
+					   @"One row per payroll posting, with exact integer cents and US dollars",
 					   @[PSColumn(@"Posting #", postingId, 36, 60, MADHorizontalAlignmentLeft, NO),
 						 PSColumn(@"Employee #", employeeId, 110, 90, MADHorizontalAlignmentLeft, NO),
 						 PSColumn(@"Pay period", payPeriod, 220, 90, MADHorizontalAlignmentCenter, NO),
@@ -689,8 +689,8 @@ static void PSLayoutEmployees(NSDictionary *sections, RptqQuery *query,
 							  RptqQueryField *employeeId, RptqQueryField *firstName,
 							  RptqQueryField *lastName, RptqQueryField *fullName,
 							  RptqQueryField *gender, RptqQueryField *hireDate) {
-	PSAuthorLeafReport(sections, query, @"Employee directory",
-					   @"Pinned employees dataset · ordered by employee number",
+	PSAuthorLeafReport(sections, query, @"Employee Directory",
+					   @"Employee records ordered by employee number",
 					   @[PSColumn(@"Employee #", employeeId, 36, 76, MADHorizontalAlignmentLeft, NO),
 						 PSColumn(@"First name", firstName, 124, 90, MADHorizontalAlignmentLeft, NO),
 						 PSColumn(@"Last name", lastName, 224, 100, MADHorizontalAlignmentLeft, NO),
@@ -701,8 +701,8 @@ static void PSLayoutEmployees(NSDictionary *sections, RptqQuery *query,
 
 static void PSLayoutAssignments(NSDictionary *sections, RptqQuery *query,
 								RptqQueryField *employeeId, RptqQueryField *costCenterId) {
-	PSAuthorLeafReport(sections, query, @"Employee assignments",
-					   @"Current cost centre assignment per employee",
+	PSAuthorLeafReport(sections, query, @"Employee Assignments",
+					   @"Cost center assignment for each employee",
 					   @[PSColumn(@"Employee #", employeeId, 36, 110, MADHorizontalAlignmentLeft, NO),
 						 PSColumn(@"Cost center #", costCenterId, 160, 120, MADHorizontalAlignmentLeft, NO)]);
 }
@@ -710,8 +710,8 @@ static void PSLayoutAssignments(NSDictionary *sections, RptqQuery *query,
 static void PSLayoutCenters(NSDictionary *sections, RptqQuery *query,
 							RptqQueryField *costCenterId, RptqQueryField *centerName,
 							RptqQueryField *regionId, RptqQueryField *regionName) {
-	PSAuthorLeafReport(sections, query, @"Cost centers",
-					   @"Cost centre to region lookup",
+	PSAuthorLeafReport(sections, query, @"Cost Centers",
+					   @"Cost center to region lookup",
 					   @[PSColumn(@"Cost center #", costCenterId, 36, 100, MADHorizontalAlignmentLeft, NO),
 						 PSColumn(@"Center", centerName, 146, 180, MADHorizontalAlignmentLeft, NO),
 						 PSColumn(@"Region #", regionId, 336, 70, MADHorizontalAlignmentRight, NO),
@@ -720,8 +720,8 @@ static void PSLayoutCenters(NSDictionary *sections, RptqQuery *query,
 
 static void PSLayoutPeriods(NSDictionary *sections, RptqQuery *query,
 							RptqQueryField *periodCode, RptqQueryField *periodName) {
-	PSAuthorLeafReport(sections, query, @"Fiscal periods",
-					   @"Pay period code to display name lookup",
+	PSAuthorLeafReport(sections, query, @"Fiscal Periods",
+					   @"Pay period codes and display names",
 					   @[PSColumn(@"Period code", periodCode, 36, 120, MADHorizontalAlignmentLeft, NO),
 						 PSColumn(@"Period name", periodName, 170, 180, MADHorizontalAlignmentLeft, NO)]);
 }
@@ -730,8 +730,8 @@ static void PSLayoutBudgets(NSDictionary *sections, RptqQuery *query,
 							RptqQueryField *budgetId, RptqQueryField *regionId,
 							RptqQueryField *periodCode, RptqQueryField *budgetCents,
 							RptqQueryField *budgetAmount) {
-	PSAuthorLeafReport(sections, query, @"Regional budgets",
-					   @"Budget target at its own region-and-period grain",
+	PSAuthorLeafReport(sections, query, @"Regional Budgets",
+					   @"Budget targets by region and pay period",
 					   @[PSColumn(@"Budget #", budgetId, 36, 60, MADHorizontalAlignmentLeft, NO),
 						 PSColumn(@"Region #", regionId, 106, 64, MADHorizontalAlignmentRight, NO),
 						 PSColumn(@"Period", periodCode, 180, 84, MADHorizontalAlignmentCenter, NO),
@@ -743,8 +743,8 @@ static void PSLayoutBudgets(NSDictionary *sections, RptqQuery *query,
 
 static void PSAuthorStaffLayout(NSDictionary *sections, RptqQuery *query,
 								NSDictionary<NSString *, RptqQueryField *> *bySchemaName) {
-	PSAuthorLeafReport(sections, query, @"Staff assignments",
-					   @"Employee directory LEFT OUTER JOIN employee assignments on employee id",
+	PSAuthorLeafReport(sections, query, @"Staff Assignments",
+					   @"Employee directory joined with assignments",
 					   @[PSColumn(@"Employee #", bySchemaName[@"employee_id"], 36, 80, MADHorizontalAlignmentLeft, NO),
 						 PSColumn(@"Employee", bySchemaName[@"full_name"], 128, 170, MADHorizontalAlignmentLeft, NO),
 						 PSColumn(@"Hire date", bySchemaName[@"hire_date"], 308, 84, MADHorizontalAlignmentCenter, NO),
@@ -753,8 +753,8 @@ static void PSAuthorStaffLayout(NSDictionary *sections, RptqQuery *query,
 
 static void PSAuthorRegionalStaffLayout(NSDictionary *sections, RptqQuery *query,
 										NSDictionary<NSString *, RptqQueryField *> *byKey) {
-	PSAuthorLeafReport(sections, query, @"Regional staff directory",
-					   @"Staff assignments LEFT OUTER JOIN cost centers on cost center id",
+	PSAuthorLeafReport(sections, query, @"Regional Staff Directory",
+					   @"Staff assignments joined with cost centers",
 					   @[PSColumn(@"Employee #", byKey[@"employee_id"], 36, 76, MADHorizontalAlignmentLeft, NO),
 						 PSColumn(@"Employee", byKey[@"full_name"], 122, 150, MADHorizontalAlignmentLeft, NO),
 						 PSColumn(@"Cost center", byKey[@"center_name"], 282, 122, MADHorizontalAlignmentLeft, NO),
@@ -766,13 +766,13 @@ static void PSAuthorPayrollAllocationLayout(NSDictionary *sections, RptqQuery *q
 										   NSDictionary<NSString *, RptqQueryField *> *byKey,
 										   BOOL includeRegionColumn) {
 	if (includeRegionColumn) {
-		PSAuthorHeader(sections, @"Payroll allocation by region",
-					   @"One line per payroll posting · grouped by region and cost center · unmatched assignments appear as an unassigned region group",
-					   @"MAD Payroll Lab · Payroll Allocation by Region", @"Payroll lab sample");
+		PSAuthorHeader(sections, @"Payroll Allocation by Region",
+					   @"Posting detail by region and cost center, with subtotals and grand total",
+					   @"MAD Designer sample · Payroll Allocation by Region", @"Sample data");
 	} else {
-		PSAuthorHeader(sections, @"Payroll allocation by region",
-					   @"One line per payroll posting · grouped by region and cost center with exact subtotal and grand total",
-					   @"MAD Payroll Lab · Payroll Allocation by Region", @"Payroll lab sample");
+		PSAuthorHeader(sections, @"Payroll Allocation",
+					   @"Posting detail by region and cost center",
+					   @"MAD Designer sample · Payroll Allocation", @"Sample data");
 	}
 	NSArray<NSDictionary *> *columns = @[
 		PSColumn(@"Posting #", byKey[@"posting_id"], 36, 54, MADHorizontalAlignmentLeft, NO),
@@ -794,7 +794,7 @@ static void PSAuthorPayrollAllocationLayout(NSDictionary *sections, RptqQuery *q
 	PSAddGroup(query, centerField, YES, 1, YES, &centerHeader, &centerFooter);
 
 	if (regionHeader != nil) {
-		PSStatic(regionHeader, @"REGION", 36, 4, 64, 16, 8.5, YES, PSBlue(), PSGroupBg(), MADHorizontalAlignmentLeft);
+		PSStatic(regionHeader, @"Region", 36, 4, 64, 16, 8.5, YES, PSBlue(), PSGroupBg(), MADHorizontalAlignmentLeft);
 		PSGroupKey(regionHeader, 0, 100, 4, 68, 16, 11.0, YES, PSNavy(), PSGroupBg(), MADHorizontalAlignmentLeft);
 		PSStatic(regionHeader, @"", 168, 4, 408, 16, 9.0, NO, PSNavy(), PSGroupBg(), MADHorizontalAlignmentLeft);
 		PSPad(regionHeader, 25.0);
@@ -805,34 +805,34 @@ static void PSAuthorPayrollAllocationLayout(NSDictionary *sections, RptqQuery *q
 		PSPad(centerHeader, 22.0);
 	}
 	if (centerFooter != nil) {
-		PSRule(centerFooter, 36, 3, PSContentWidth, 0.5, PSRuleColor());
-		PSStatic(centerFooter, @"Cost center subtotal", 36, 6, 270, 14, 9.0, YES, PSMuted(), nil, MADHorizontalAlignmentLeft);
+		PSRule(centerFooter, 36, 2, PSContentWidth, 0.5, PSRuleColor());
+		PSStatic(centerFooter, @"Cost center subtotal", 36, 4, 270, 14, 9.0, YES, PSMuted(), nil, MADHorizontalAlignmentLeft);
 		PSAggregate(centerFooter, grossCentsField, MTAggregateFunctionTypeSum,
-					MTAggregateGroupByTypeSection, 1, 326, 6, 110, 14, 9.5, MADHorizontalAlignmentRight, NO, YES, PSInk(), nil);
+					MTAggregateGroupByTypeSection, 1, 326, 4, 110, 14, 9.5, MADHorizontalAlignmentRight, NO, YES, PSInk(), nil);
 		PSAggregate(centerFooter, grossAmountField, MTAggregateFunctionTypeSum,
-					MTAggregateGroupByTypeSection, 1, 446, 6, 130, 14, 9.5, MADHorizontalAlignmentRight, YES, YES, PSInk(), nil);
-		PSPad(centerFooter, 24.0);
+					MTAggregateGroupByTypeSection, 1, 446, 4, 130, 14, 9.5, MADHorizontalAlignmentRight, YES, YES, PSInk(), nil);
+		PSPad(centerFooter, 20.0);
 	}
 	if (regionFooter != nil) {
 		PSRule(regionFooter, 36, 2, PSContentWidth, 0.8, PSBlue());
-		PSStatic(regionFooter, @"Region subtotal", 36, 5, 270, 15, 9.5, YES, PSNavy(), PSGroupBg(), MADHorizontalAlignmentLeft);
+		PSStatic(regionFooter, @"Region subtotal", 36, 4, 270, 15, 9.5, YES, PSNavy(), PSGroupBg(), MADHorizontalAlignmentLeft);
 		PSAggregate(regionFooter, grossCentsField, MTAggregateFunctionTypeSum,
-					MTAggregateGroupByTypeSection, 0, 326, 5, 110, 15, 10.0, MADHorizontalAlignmentRight, NO, YES, PSNavy(), PSGroupBg());
+					MTAggregateGroupByTypeSection, 0, 326, 4, 110, 15, 10.0, MADHorizontalAlignmentRight, NO, YES, PSNavy(), PSGroupBg());
 		PSAggregate(regionFooter, grossAmountField, MTAggregateFunctionTypeSum,
-					MTAggregateGroupByTypeSection, 0, 446, 5, 130, 15, 10.0, MADHorizontalAlignmentRight, YES, YES, PSNavy(), PSGroupBg());
-		PSPad(regionFooter, 25.0);
+					MTAggregateGroupByTypeSection, 0, 446, 4, 130, 15, 10.0, MADHorizontalAlignmentRight, YES, YES, PSNavy(), PSGroupBg());
+		PSPad(regionFooter, 22.0);
 	}
 	RptqDocumentSection *reportFooter = sections[@"reportFooter"];
-	PSRule(reportFooter, 36, 2, PSContentWidth, 1.0, PSNavy());
-	PSStatic(reportFooter, @"Grand total", 36, 6, 260, 18, 11.0, YES, PSNavy(), nil, MADHorizontalAlignmentLeft);
+	PSRule(reportFooter, 36, 0.5, PSContentWidth, 1.0, PSNavy());
+	PSStatic(reportFooter, @"Grand total", 36, 2, 114, 16, 11.0, YES, PSNavy(), nil, MADHorizontalAlignmentLeft);
+	PSStatic(reportFooter, @"Postings", 150, 2, 60, 16, 8.0, NO, PSMuted(), nil, MADHorizontalAlignmentRight);
 	PSAggregate(reportFooter, grossCentsField, MTAggregateFunctionTypeSum,
-				MTAggregateGroupByTypeReport, 0, 326, 6, 110, 18, 11.0, MADHorizontalAlignmentRight, NO, YES, PSNavy(), nil);
+				MTAggregateGroupByTypeReport, 0, 326, 2, 110, 16, 11.0, MADHorizontalAlignmentRight, NO, YES, PSNavy(), nil);
 	PSAggregate(reportFooter, grossAmountField, MTAggregateFunctionTypeSum,
-				MTAggregateGroupByTypeReport, 0, 446, 6, 130, 18, 11.0, MADHorizontalAlignmentRight, YES, YES, PSNavy(), nil);
-	PSStatic(reportFooter, @"Postings", 246, 8, 60, 14, 8.0, NO, PSMuted(), nil, MADHorizontalAlignmentRight);
+				MTAggregateGroupByTypeReport, 0, 446, 2, 130, 16, 11.0, MADHorizontalAlignmentRight, YES, YES, PSNavy(), nil);
 	PSAggregate(reportFooter, postingField, MTAggregateFunctionTypeCount,
-				MTAggregateGroupByTypeReport, 0, 180, 7, 62, 16, 9.5, MADHorizontalAlignmentRight, NO, YES, PSNavy(), nil);
-	PSPad(reportFooter, 32.0);
+				MTAggregateGroupByTypeReport, 0, 214, 2, 40, 16, 9.5, MADHorizontalAlignmentRight, NO, YES, PSNavy(), nil);
+	PSPad(reportFooter, 20.0);
 }
 
 #pragma mark - Family 1: Payroll Allocation by Region
@@ -931,7 +931,7 @@ static RptqQuery *PSBuildFlagship(NSDictionary *config, NSURL *outputURL, NSStri
 			  @[@"posting_id", @"employee_id", @"pay_period", @"gross_cents", @"gross_amount",
 				@"employee_name", @"hire_date", @"cost_center_id", @"center_name", @"region_id", @"region_name"]);
 	NSDictionary<NSString *, RptqQueryField *> *rootKeyed = PSPublishedFields(root);
-	PSAuthorPayrollAllocationLayout(PSSectionsForQuery(root, model, ctx, YES), root, rootKeyed, NO);
+	PSAuthorPayrollAllocationLayout(PSSectionsForQuery(root, model, ctx, YES), root, rootKeyed, YES);
 
 	model.rootQuery = root;
 	PSMakeSQLiteSourcesRelative(model);
@@ -953,9 +953,9 @@ static RptqQuery *PSBuildFlagship(NSDictionary *config, NSURL *outputURL, NSStri
 
 static void PSLayoutControlDetail(NSDictionary *sections, RptqQuery *query,
 								  NSDictionary<NSString *, RptqQueryField *> *k) {
-	PSAuthorHeader(sections, @"Payroll control statement",
-				   @"Payroll detail by pay period · period totals are report-group aggregates computed once per period",
-				   @"MAD Payroll Lab · Payroll Control Statement", @"Payroll lab sample");
+	PSAuthorHeader(sections, @"Payroll Control Statement",
+				   @"Posting detail by pay period with period totals and a grand total",
+				   @"MAD Designer sample · Payroll Control Statement", @"Sample data");
 	PSAuthorTableColumns(sections, @[
 		PSColumn(@"Posting #", k[@"posting_id"], 36, 54, MADHorizontalAlignmentLeft, NO),
 		PSColumn(@"Employee", k[@"employee_name"], 94, 136, MADHorizontalAlignmentLeft, NO),
@@ -970,33 +970,34 @@ static void PSLayoutControlDetail(NSDictionary *sections, RptqQuery *query,
 	RptqDocumentSection *header = nil, *footer = nil;
 	PSAddGroup(query, periodField, YES, 0, YES, &header, &footer);
 	if (header != nil) {
-		PSStatic(header, @"PAY PERIOD", 36, 4, 80, 16, 8.5, YES, PSBlue(), PSGroupBg(), MADHorizontalAlignmentLeft);
+		PSStatic(header, @"Pay period", 36, 4, 80, 16, 8.5, YES, PSBlue(), PSGroupBg(), MADHorizontalAlignmentLeft);
 		PSGroupKey(header, 0, 124, 4, 120, 16, 11.0, YES, PSNavy(), PSGroupBg(), MADHorizontalAlignmentLeft);
 		PSStatic(header, @"", 250, 4, 326, 16, 9.0, NO, PSNavy(), PSGroupBg(), MADHorizontalAlignmentLeft);
 		PSPad(header, 25.0);
 	}
 	if (footer != nil) {
 		PSRule(footer, 36, 2, PSContentWidth, 0.8, PSBlue());
-		PSStatic(footer, @"Period total (printed once)", 36, 5, 280, 15, 9.5, YES, PSNavy(), PSGroupBg(), MADHorizontalAlignmentLeft);
-		PSAggregate(footer, centsField, MTAggregateFunctionTypeSum, MTAggregateGroupByTypeSection, 0,
-					342, 5, 100, 15, 10.0, MADHorizontalAlignmentRight, NO, YES, PSNavy(), PSGroupBg());
-		PSAggregate(footer, amountField, MTAggregateFunctionTypeSum, MTAggregateGroupByTypeSection, 0,
-					446, 5, 130, 15, 10.0, MADHorizontalAlignmentRight, YES, YES, PSNavy(), PSGroupBg());
-		PSStatic(footer, @"Postings", 248, 6, 60, 14, 8.0, NO, PSMuted(), PSGroupBg(), MADHorizontalAlignmentRight);
+		PSStatic(footer, @"Period total", 36, 4, 102, 14, 9.5, YES, PSNavy(), PSGroupBg(), MADHorizontalAlignmentLeft);
+		PSStatic(footer, @"Postings", 150, 4, 60, 14, 8.0, NO, PSMuted(), PSGroupBg(), MADHorizontalAlignmentRight);
 		PSAggregate(footer, postingField, MTAggregateFunctionTypeCount, MTAggregateGroupByTypeSection, 0,
-					180, 5, 62, 15, 9.5, MADHorizontalAlignmentRight, NO, YES, PSNavy(), PSGroupBg());
-		PSPad(footer, 25.0);
+					214, 4, 40, 14, 9.5, MADHorizontalAlignmentRight, NO, YES, PSNavy(), PSGroupBg());
+		PSAggregate(footer, centsField, MTAggregateFunctionTypeSum, MTAggregateGroupByTypeSection, 0,
+					342, 4, 100, 14, 9.5, MADHorizontalAlignmentRight, NO, YES, PSNavy(), PSGroupBg());
+		PSAggregate(footer, amountField, MTAggregateFunctionTypeSum, MTAggregateGroupByTypeSection, 0,
+					446, 4, 130, 14, 9.5, MADHorizontalAlignmentRight, YES, YES, PSNavy(), PSGroupBg());
+		PSPad(footer, 20.0);
 	}
 	RptqDocumentSection *reportFooter = sections[@"reportFooter"];
-	PSRule(reportFooter, 36, 2, PSContentWidth, 1.0, PSNavy());
-	PSStatic(reportFooter, @"Grand total", 36, 6, 240, 18, 11.0, YES, PSNavy(), nil, MADHorizontalAlignmentLeft);
+	PSRule(reportFooter, 36, 0.5, PSContentWidth, 1.0, PSNavy());
+	PSStatic(reportFooter, @"Grand total", 36, 2, 114, 16, 11.0, YES, PSNavy(), nil, MADHorizontalAlignmentLeft);
+	PSStatic(reportFooter, @"Postings", 150, 2, 60, 16, 8.0, NO, PSMuted(), nil, MADHorizontalAlignmentRight);
 	PSAggregate(reportFooter, postingField, MTAggregateFunctionTypeCount, MTAggregateGroupByTypeReport, 0,
-				180, 6, 62, 18, 10.0, MADHorizontalAlignmentRight, NO, YES, PSNavy(), nil);
+				214, 2, 40, 16, 9.5, MADHorizontalAlignmentRight, NO, YES, PSNavy(), nil);
 	PSAggregate(reportFooter, centsField, MTAggregateFunctionTypeSum, MTAggregateGroupByTypeReport, 0,
-				342, 6, 100, 18, 11.0, MADHorizontalAlignmentRight, NO, YES, PSNavy(), nil);
+				342, 2, 100, 16, 11.0, MADHorizontalAlignmentRight, NO, YES, PSNavy(), nil);
 	PSAggregate(reportFooter, amountField, MTAggregateFunctionTypeSum, MTAggregateGroupByTypeReport, 0,
-				446, 6, 130, 18, 11.0, MADHorizontalAlignmentRight, YES, YES, PSNavy(), nil);
-	PSPad(reportFooter, 32.0);
+				446, 2, 130, 16, 11.0, MADHorizontalAlignmentRight, YES, YES, PSNavy(), nil);
+	PSPad(reportFooter, 20.0);
 }
 
 static void PSLayoutBranchProjection(NSDictionary *sections, RptqQuery *query, NSString *title,
@@ -1096,7 +1097,7 @@ static RptqQuery *PSBuildControl(NSDictionary *config, NSURL *outputURL, NSStrin
 			  @[@"posting_id", @"employee_id", @"pay_period", @"gross_cents", @"gross_amount",
 				@"employee_name", @"center_name", @"region_id", @"region_name"]);
 	PSLayoutBranchProjection(PSSectionsForQuery(detailBranch, model, ctx, NO), detailBranch,
-							 @"Payroll detail branch", @"Retains individual postings from the shared payroll result",
+							 @"Payroll Detail Branch", @"Posting detail carried from the shared payroll result",
 							 @[PSColumn(@"Posting #", db.fields[@"posting_id"], 36, 70, MADHorizontalAlignmentLeft, NO),
 							   PSColumn(@"Employee", db.fields[@"employee_name"], 116, 180, MADHorizontalAlignmentLeft, NO),
 							   PSColumn(@"Pay period", db.fields[@"pay_period"], 306, 80, MADHorizontalAlignmentCenter, NO),
@@ -1109,7 +1110,7 @@ static RptqQuery *PSBuildControl(NSDictionary *config, NSURL *outputURL, NSStrin
 	PSProject(controlBranch, @[cb.fields[@"posting_id"], cb.fields[@"pay_period"], cb.fields[@"gross_cents"], cb.fields[@"gross_amount"]],
 			  @[@"posting_id", @"pay_period", @"gross_cents", @"gross_amount"]);
 	PSLayoutBranchProjection(PSSectionsForQuery(controlBranch, model, ctx, NO), controlBranch,
-							 @"Payroll control branch", @"Second consumer of the shared payroll result (one execution per refresh)",
+							 @"Payroll Control Branch", @"Control totals from the same shared payroll result",
 							 @[PSColumn(@"Posting #", cb.fields[@"posting_id"], 36, 80, MADHorizontalAlignmentLeft, NO),
 							   PSColumn(@"Pay period", cb.fields[@"pay_period"], 126, 90, MADHorizontalAlignmentCenter, NO),
 							   PSColumn(@"Gross (cents)", cb.fields[@"gross_cents"], 226, 120, MADHorizontalAlignmentRight, NO),
@@ -1203,7 +1204,7 @@ static RptqQuery *PSBuildExceptions(NSDictionary *config, NSURL *outputURL, NSSt
 			  @[@"posting_id", @"employee_id", @"pay_period", @"gross_cents", @"gross_amount",
 				@"employee_name", @"hire_date"]);
 	PSLayoutBranchProjection(PSSectionsForQuery(employeePayroll, model, ctx, NO), employeePayroll,
-							 @"Employee payroll", @"Payroll postings LEFT OUTER JOIN employee directory (unmatched postings preserved)",
+							 @"Employee Payroll", @"Posting detail joined to the employee directory; unmatched postings are preserved",
 							 @[PSColumn(@"Posting #", ep.fields[@"PostingId"], 36, 64, MADHorizontalAlignmentLeft, NO),
 							   PSColumn(@"Employee", ee.fields[@"FullName"], 110, 170, MADHorizontalAlignmentLeft, NO),
 							   PSColumn(@"Pay period", ep.fields[@"PayPeriod"], 290, 80, MADHorizontalAlignmentCenter, NO),
@@ -1219,7 +1220,7 @@ static RptqQuery *PSBuildExceptions(NSDictionary *config, NSURL *outputURL, NSSt
 								   acc.fields[@"CenterName"], acc.fields[@"RegionId"], acc.fields[@"RegionName"]],
 			  @[@"employee_id", @"cost_center_id", @"center_name", @"region_id", @"region_name"]);
 	PSLayoutBranchProjection(PSSectionsForQuery(assignmentCenters, model, ctx, NO), assignmentCenters,
-							 @"Assignment centers", @"Employee assignments LEFT OUTER JOIN cost centers",
+							 @"Assignment Centers", @"Employee assignments joined to cost centers",
 							 @[PSColumn(@"Employee #", ac.fields[@"EmployeeId"], 36, 80, MADHorizontalAlignmentLeft, NO),
 							   PSColumn(@"Cost center #", ac.fields[@"CostCenterId"], 126, 90, MADHorizontalAlignmentLeft, NO),
 							   PSColumn(@"Center", acc.fields[@"CenterName"], 226, 150, MADHorizontalAlignmentLeft, NO),
@@ -1239,9 +1240,9 @@ static RptqQuery *PSBuildExceptions(NSDictionary *config, NSURL *outputURL, NSSt
 	NSDictionary<NSString *, RptqQueryField *> *k = PSPublishedFields(root);
 
 	NSDictionary<NSString *, RptqDocumentSection *> *sections = PSSectionsForQuery(root, model, ctx, YES);
-	PSAuthorHeader(sections, @"Payroll exceptions review",
-				   @"Unmatched postings preserved with LEFT joins · rows with a missing employee, assignment, center or region appear in the blank group",
-				   @"MAD Payroll Lab · Payroll Exceptions", @"Payroll lab sample");
+	PSAuthorHeader(sections, @"Payroll Exceptions",
+				   @"Posting detail with employee, assignment, and region; unmatched rows are retained",
+				   @"MAD Designer sample · Payroll Exceptions", @"Sample data");
 	RptqDocumentSection *pageHeader = sections[@"pageHeader"];
 	RptqDocumentSection *detail = sections[@"detail"];
 	PSStatic(pageHeader, @"Posting #", 36, 4, 46, 17, 8.5, YES, PSWhite(), PSNavy(), MADHorizontalAlignmentLeft);
@@ -1260,33 +1261,34 @@ static RptqQuery *PSBuildExceptions(NSDictionary *config, NSURL *outputURL, NSSt
 	PSData(detail, k[@"gross_amount"], 500, 3, 76, 15, 8.5, MADHorizontalAlignmentRight, YES, NO, PSInk(), nil);
 	PSRule(detail, PSContentX, 19.0, PSContentWidth, 0.6, PSRuleColor());
 	PSPad(pageHeader, 25.0);
-	PSPad(detail, 21.0);
+	PSPad(detail, 22.0);
 
 	RptqDocumentSection *regionHeader = nil, *regionFooter = nil;
 	PSAddGroup(root, k[@"region_id"], YES, 0, YES, &regionHeader, &regionFooter);
 	if (regionHeader) {
-		PSStatic(regionHeader, @"REGION", 36, 4, 64, 16, 8.5, YES, PSBlue(), PSGroupBg(), MADHorizontalAlignmentLeft);
+		PSStatic(regionHeader, @"Region", 36, 4, 64, 16, 8.5, YES, PSBlue(), PSGroupBg(), MADHorizontalAlignmentLeft);
 		PSGroupKey(regionHeader, 0, 100, 4, 120, 16, 11.0, YES, PSNavy(), PSGroupBg(), MADHorizontalAlignmentLeft);
-		PSStatic(regionHeader, @"", 220, 4, 356, 16, 9.0, NO, PSNavy(), PSGroupBg(), MADHorizontalAlignmentLeft);
+		PSStatic(regionHeader, @"", 220, 4, 156, 16, 9.0, NO, PSNavy(), PSGroupBg(), MADHorizontalAlignmentLeft);
+		PSStatic(regionHeader, @"Blank region = unassigned", 376, 4, 200, 16, 8.0, NO, PSMuted(), PSGroupBg(), MADHorizontalAlignmentRight);
 		PSPad(regionHeader, 25.0);
 	}
 	if (regionFooter) {
 		PSRule(regionFooter, 36, 2, PSContentWidth, 0.8, PSBlue());
-		PSStatic(regionFooter, @"Region subtotal", 36, 5, 240, 15, 9.5, YES, PSNavy(), PSGroupBg(), MADHorizontalAlignmentLeft);
+		PSStatic(regionFooter, @"Region subtotal", 36, 4, 300, 15, 9.5, YES, PSNavy(), PSGroupBg(), MADHorizontalAlignmentLeft);
 		PSAggregate(regionFooter, k[@"gross_cents"], MTAggregateFunctionTypeSum, MTAggregateGroupByTypeSection, 0,
-					422, 5, 78, 15, 9.0, MADHorizontalAlignmentRight, NO, YES, PSNavy(), PSGroupBg());
+					422, 4, 78, 15, 9.5, MADHorizontalAlignmentRight, NO, YES, PSNavy(), PSGroupBg());
 		PSAggregate(regionFooter, k[@"gross_amount"], MTAggregateFunctionTypeSum, MTAggregateGroupByTypeSection, 0,
-					500, 5, 76, 15, 9.0, MADHorizontalAlignmentRight, YES, YES, PSNavy(), PSGroupBg());
-		PSPad(regionFooter, 25.0);
+					500, 4, 76, 15, 9.5, MADHorizontalAlignmentRight, YES, YES, PSNavy(), PSGroupBg());
+		PSPad(regionFooter, 22.0);
 	}
 	RptqDocumentSection *reportFooter = sections[@"reportFooter"];
-	PSRule(reportFooter, 36, 2, PSContentWidth, 1.0, PSNavy());
-	PSStatic(reportFooter, @"Grand total", 36, 6, 240, 18, 11.0, YES, PSNavy(), nil, MADHorizontalAlignmentLeft);
+	PSRule(reportFooter, 36, 0.5, PSContentWidth, 1.0, PSNavy());
+	PSStatic(reportFooter, @"Grand total", 36, 2, 180, 16, 11.0, YES, PSNavy(), nil, MADHorizontalAlignmentLeft);
 	PSAggregate(reportFooter, k[@"gross_cents"], MTAggregateFunctionTypeSum, MTAggregateGroupByTypeReport, 0,
-				422, 6, 78, 18, 10.5, MADHorizontalAlignmentRight, NO, YES, PSNavy(), nil);
+				422, 2, 78, 16, 10.5, MADHorizontalAlignmentRight, NO, YES, PSNavy(), nil);
 	PSAggregate(reportFooter, k[@"gross_amount"], MTAggregateFunctionTypeSum, MTAggregateGroupByTypeReport, 0,
-				500, 6, 76, 18, 10.5, MADHorizontalAlignmentRight, YES, YES, PSNavy(), nil);
-	PSPad(reportFooter, 32.0);
+				500, 2, 76, 16, 10.5, MADHorizontalAlignmentRight, YES, YES, PSNavy(), nil);
+	PSPad(reportFooter, 20.0);
 
 	model.rootQuery = root;
 	PSMakeSQLiteSourcesRelative(model);
@@ -1308,8 +1310,8 @@ static RptqQuery *PSBuildExceptions(NSDictionary *config, NSURL *outputURL, NSSt
 
 static void PSLayoutPeriodLabelled(NSDictionary *sections, RptqQuery *query,
 								   NSDictionary<NSString *, RptqQueryField *> *k) {
-	PSAuthorLeafReport(sections, query, @"Period-labelled allocation",
-					   @"Payroll allocation LEFT OUTER JOIN fiscal periods on pay period",
+	PSAuthorLeafReport(sections, query, @"Period-Labelled Allocation",
+					   @"Payroll allocation with fiscal period names",
 					   @[PSColumn(@"Posting #", k[@"posting_id"], 36, 60, MADHorizontalAlignmentLeft, NO),
 						 PSColumn(@"Employee", k[@"employee_name"], 108, 150, MADHorizontalAlignmentLeft, NO),
 						 PSColumn(@"Pay period", k[@"pay_period"], 270, 76, MADHorizontalAlignmentCenter, NO),
@@ -1449,62 +1451,62 @@ static RptqQuery *PSBuildBudget(NSDictionary *config, NSURL *outputURL, NSString
 	NSDictionary<NSString *, RptqQueryField *> *k = PSPublishedFields(root);
 
 	NSDictionary<NSString *, RptqDocumentSection *> *sections = PSSectionsForQuery(root, model, ctx, YES);
-	PSAuthorHeader(sections, @"Regional budget review",
-				   @"Actual payroll against regional period budgets · detail kept at posting grain · budget shown once per region-period group (MAX, never summed over detail rows)",
-				   @"MAD Payroll Lab · Regional Budget Review", @"Payroll lab sample");
+	PSAuthorHeader(sections, @"Regional Budget Review",
+				   @"Posting detail by region and period; budget target shown once per region-period group",
+				   @"MAD Designer sample · Regional Budget Review", @"Sample data");
 	PSAuthorTableColumns(sections, @[
 		PSColumn(@"Posting #", k[@"posting_id"], 36, 44, MADHorizontalAlignmentLeft, NO),
-		PSColumn(@"Employee", k[@"employee_name"], 84, 100, MADHorizontalAlignmentLeft, NO),
-		PSColumn(@"Cost center", k[@"center_name"], 188, 92, MADHorizontalAlignmentLeft, NO),
-		PSColumn(@"Period", k[@"period_name"], 284, 78, MADHorizontalAlignmentLeft, NO),
-		PSColumn(@"Gross (cents)", k[@"gross_cents"], 366, 72, MADHorizontalAlignmentRight, NO),
-		PSColumn(@"Gross (USD)", k[@"gross_amount"], 442, 76, MADHorizontalAlignmentRight, YES),
-		PSColumn(@"Budget (USD)", k[@"budget_amount"], 522, 54, MADHorizontalAlignmentRight, YES),
+		PSColumn(@"Employee", k[@"employee_name"], 84, 136, MADHorizontalAlignmentLeft, NO),
+		PSColumn(@"Cost center", k[@"center_name"], 224, 100, MADHorizontalAlignmentLeft, NO),
+		PSColumn(@"Period", k[@"period_name"], 328, 82, MADHorizontalAlignmentLeft, NO),
+		PSColumn(@"Gross (cents)", k[@"gross_cents"], 414, 72, MADHorizontalAlignmentRight, NO),
+		PSColumn(@"Gross (USD)", k[@"gross_amount"], 490, 86, MADHorizontalAlignmentRight, YES),
 	]);
 	RptqDocumentSection *regionHeader = nil, *regionFooter = nil;
 	RptqDocumentSection *periodHeader = nil, *periodFooter = nil;
 	PSAddGroup(root, k[@"region_id"], YES, 0, YES, &regionHeader, &regionFooter);
 	PSAddGroup(root, k[@"pay_period"], YES, 1, YES, &periodHeader, &periodFooter);
 	if (regionHeader) {
-		PSStatic(regionHeader, @"REGION", 36, 4, 64, 16, 8.5, YES, PSBlue(), PSGroupBg(), MADHorizontalAlignmentLeft);
-		PSGroupKey(regionHeader, 0, 100, 4, 80, 16, 11.0, YES, PSNavy(), PSGroupBg(), MADHorizontalAlignmentLeft);
-		PSStatic(regionHeader, @"", 184, 4, 392, 16, 9.0, NO, PSNavy(), PSGroupBg(), MADHorizontalAlignmentLeft);
+		PSStatic(regionHeader, @"Region", 36, 4, 64, 16, 8.5, YES, PSBlue(), PSGroupBg(), MADHorizontalAlignmentLeft);
+		PSGroupKey(regionHeader, 0, 100, 4, 70, 16, 11.0, YES, PSNavy(), PSGroupBg(), MADHorizontalAlignmentLeft);
+		PSStatic(regionHeader, @"", 170, 4, 156, 16, 9.0, NO, PSNavy(), PSGroupBg(), MADHorizontalAlignmentLeft);
+		PSStatic(regionHeader, @"Budget target shown per pay period", 326, 4, 250, 16, 8.0, NO, PSMuted(), PSGroupBg(), MADHorizontalAlignmentRight);
 		PSPad(regionHeader, 25.0);
 	}
 	if (periodHeader) {
-		PSStatic(periodHeader, @"Pay period", 50, 4, 74, 14, 8.5, NO, PSMuted(), nil, MADHorizontalAlignmentLeft);
-		PSGroupKey(periodHeader, 1, 128, 4, 150, 14, 9.5, YES, PSInk(), nil, MADHorizontalAlignmentLeft);
-		PSPad(periodHeader, 22.0);
+		// Each detail row already names its period, so a separate period header
+		// would only repeat a heading and can strand at a page boundary.
+		periodHeader.visibility = NO;
 	}
 	if (periodFooter) {
-		PSRule(periodFooter, 36, 2, PSContentWidth, 0.8, PSBlue());
-		PSStatic(periodFooter, @"Period actual and budget (once)", 36, 5, 300, 15, 9.0, YES, PSNavy(), PSGroupBg(), MADHorizontalAlignmentLeft);
+		PSRule(periodFooter, 36, 1, PSContentWidth, 0.8, PSBlue());
+		PSStatic(periodFooter, @"Period total actual", 36, 4, 300, 14, 9.5, YES, PSNavy(), PSGroupBg(), MADHorizontalAlignmentLeft);
 		PSAggregate(periodFooter, k[@"gross_cents"], MTAggregateFunctionTypeSum, MTAggregateGroupByTypeSection, 1,
-					366, 5, 72, 15, 9.0, MADHorizontalAlignmentRight, NO, YES, PSNavy(), PSGroupBg());
+					414, 4, 72, 14, 9.5, MADHorizontalAlignmentRight, NO, YES, PSNavy(), PSGroupBg());
 		PSAggregate(periodFooter, k[@"gross_amount"], MTAggregateFunctionTypeSum, MTAggregateGroupByTypeSection, 1,
-					442, 5, 76, 15, 9.0, MADHorizontalAlignmentRight, YES, YES, PSNavy(), PSGroupBg());
+					490, 4, 86, 14, 9.5, MADHorizontalAlignmentRight, YES, YES, PSNavy(), PSGroupBg());
+		PSStatic(periodFooter, @"Budget target (USD) for this region and period", 36, 21, 360, 14, 9.0, YES, PSNavy(), PSGroupBg(), MADHorizontalAlignmentLeft);
 		PSAggregate(periodFooter, k[@"budget_amount"], MTAggregateFunctionTypeMax, MTAggregateGroupByTypeSection, 1,
-					522, 5, 54, 15, 9.0, MADHorizontalAlignmentRight, YES, YES, PSNavy(), PSGroupBg());
-		PSPad(periodFooter, 24.0);
+					490, 21, 86, 14, 9.5, MADHorizontalAlignmentRight, YES, YES, PSNavy(), PSGroupBg());
+		PSPad(periodFooter, 38.0);
 	}
 	if (regionFooter) {
 		PSRule(regionFooter, 36, 2, PSContentWidth, 0.8, PSBlue());
-		PSStatic(regionFooter, @"Region actual (budget is per period and is not totaled)", 36, 5, 320, 15, 9.0, YES, PSNavy(), PSGroupBg(), MADHorizontalAlignmentLeft);
+		PSStatic(regionFooter, @"Region total actual (budgets are shown per period)", 36, 4, 360, 15, 9.5, YES, PSNavy(), PSGroupBg(), MADHorizontalAlignmentLeft);
 		PSAggregate(regionFooter, k[@"gross_cents"], MTAggregateFunctionTypeSum, MTAggregateGroupByTypeSection, 0,
-					366, 5, 72, 15, 9.5, MADHorizontalAlignmentRight, NO, YES, PSNavy(), PSGroupBg());
+					414, 4, 72, 15, 10.0, MADHorizontalAlignmentRight, NO, YES, PSNavy(), PSGroupBg());
 		PSAggregate(regionFooter, k[@"gross_amount"], MTAggregateFunctionTypeSum, MTAggregateGroupByTypeSection, 0,
-					442, 5, 76, 15, 9.5, MADHorizontalAlignmentRight, YES, YES, PSNavy(), PSGroupBg());
-		PSPad(regionFooter, 24.0);
+					490, 4, 86, 15, 10.0, MADHorizontalAlignmentRight, YES, YES, PSNavy(), PSGroupBg());
+		PSPad(regionFooter, 22.0);
 	}
 	RptqDocumentSection *reportFooter = sections[@"reportFooter"];
-	PSRule(reportFooter, 36, 2, PSContentWidth, 1.0, PSNavy());
-	PSStatic(reportFooter, @"Grand total actual", 36, 6, 300, 18, 11.0, YES, PSNavy(), nil, MADHorizontalAlignmentLeft);
+	PSRule(reportFooter, 36, 0.5, PSContentWidth, 1.0, PSNavy());
+	PSStatic(reportFooter, @"Grand total actual", 36, 2, 300, 16, 11.0, YES, PSNavy(), nil, MADHorizontalAlignmentLeft);
 	PSAggregate(reportFooter, k[@"gross_cents"], MTAggregateFunctionTypeSum, MTAggregateGroupByTypeReport, 0,
-				366, 6, 72, 18, 10.5, MADHorizontalAlignmentRight, NO, YES, PSNavy(), nil);
+				414, 2, 72, 16, 10.5, MADHorizontalAlignmentRight, NO, YES, PSNavy(), nil);
 	PSAggregate(reportFooter, k[@"gross_amount"], MTAggregateFunctionTypeSum, MTAggregateGroupByTypeReport, 0,
-				442, 6, 76, 18, 10.5, MADHorizontalAlignmentRight, YES, YES, PSNavy(), nil);
-	PSStatic(reportFooter, @"Budget is never totaled across detail rows", 36, 26, 360, 12, 8.0, NO, PSMuted(), nil, MADHorizontalAlignmentLeft);
-	PSPad(reportFooter, 42.0);
+				490, 2, 86, 16, 10.5, MADHorizontalAlignmentRight, YES, YES, PSNavy(), nil);
+	PSPad(reportFooter, 20.0);
 
 	model.rootQuery = root;
 	PSMakeSQLiteSourcesRelative(model);
