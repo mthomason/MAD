@@ -504,6 +504,7 @@ static NSDictionary<NSString *, MADQLSourceDescriptor *> *MADCLICredentialSource
 	NSMutableSet<NSString *> *used = [NSMutableSet set];
 	if (bound != nil) {
 		for (MADQLBoundNode *node in bound.nodesByID.allValues) {
+			if (!node.reachable) continue;
 			if (node.sourceName.length > 0) [used addObject: node.sourceName];
 		}
 	}
@@ -672,7 +673,15 @@ static MADCLIOutcome *MADCLIWriteQueryResult(MADCLIContext *context,
 	NSError *writeError = nil;
 	if ([format isEqualToString: @"json"]) {
 		NSData *data = MADCLIJSONData([MADCLIRowWriter JSONObjectForResult: result], &writeError);
-		if (data != nil) fwrite(data.bytes, 1, data.length, file);
+		if (data != nil) {
+			if (data.length > 0 && fwrite(data.bytes, 1, (size_t)data.length, file) != (size_t)data.length) {
+				writeError = MADQLErrorMake(MADQLErrorOutput, @"E_OUTPUT",
+											@"The result could not be written.", @"output", nil, nil);
+			} else if (file == stdout && fflush(file) != 0) {
+				writeError = MADQLErrorMake(MADQLErrorOutput, @"E_OUTPUT",
+											@"The result could not be flushed.", @"output", nil, nil);
+			}
+		}
 	} else if ([format isEqualToString: @"ndjson"]) {
 		writeError = [MADCLIRowWriter writeNDJSONForResult: result toFile: file];
 	} else {

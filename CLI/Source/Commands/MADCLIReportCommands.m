@@ -67,6 +67,7 @@
 #import <MADTdsClient/MADDatabaseConnectionSQLServer.h>
 
 #include <limits.h>
+#include <stdio.h>
 #include <math.h>
 #include <stdlib.h>
 #include <errno.h>
@@ -1372,6 +1373,52 @@ typedef NSError * _Nullable (^MADCLIContentWriter)(FILE *file);
 /// sibling staging file and renamed over the destination only after the content
 /// writer and flush both succeed, so a failure leaves the previous destination
 /// unchanged and leaves no staging file behind.
+static NSError * _Nullable MADCLIWriteContentAtomicallyToStdout(FILE *output,
+		NSError * _Nullable (^ _Nonnull contentWriter)(FILE *file)) {
+	if (output == NULL || contentWriter == nil) {
+		return MADQLErrorMake(MADQLErrorOutput, @"E_OUTPUT",
+			@"The output could not be written.", @"output", nil, nil);
+	}
+	FILE *spool = tmpfile();
+	if (spool == NULL) {
+		return MADQLErrorMake(MADQLErrorOutput, @"E_OUTPUT",
+			@"The output could not be staged for writing.", @"output", nil, nil);
+	}
+	NSError *error = contentWriter(spool);
+	if (error == nil && fflush(spool) != 0) {
+		error = MADQLErrorMake(MADQLErrorOutput, @"E_OUTPUT",
+			@"The output could not be flushed.", @"output", nil, nil);
+	}
+	if (error == nil && fseek(spool, 0, SEEK_SET) != 0) {
+		error = MADQLErrorMake(MADQLErrorOutput, @"E_OUTPUT",
+			@"The staged output could not be read.", @"output", nil, nil);
+	}
+	if (error == nil) {
+		unsigned char buffer[65536];
+		for (;;) {
+			size_t readCount = fread(buffer, 1, sizeof(buffer), spool);
+			if (readCount > 0 && fwrite(buffer, 1, readCount, output) != readCount) {
+				error = MADQLErrorMake(MADQLErrorOutput, @"E_OUTPUT",
+					@"The output could not be written.", @"output", nil, nil);
+				break;
+			}
+			if (readCount < sizeof(buffer)) {
+				if (ferror(spool)) {
+					error = MADQLErrorMake(MADQLErrorOutput, @"E_OUTPUT",
+						@"The staged output could not be read.", @"output", nil, nil);
+				}
+				break;
+			}
+		}
+	}
+	if (error == nil && fflush(output) != 0) {
+		error = MADQLErrorMake(MADQLErrorOutput, @"E_OUTPUT",
+			@"The output could not be flushed.", @"output", nil, nil);
+	}
+	fclose(spool);
+	return error;
+}
+
 static MADCLIOutcome * _Nullable MADCLIDeliverContent(MADCLIContext *context,
 													   NSString *format,
 													   NSUInteger rowCount,
@@ -1411,7 +1458,14 @@ static MADCLIOutcome * _Nullable MADCLIDeliverContent(MADCLIContext *context,
 	}
 
 	if (toStdout) {
-		NSError *writeError = contentWriter(stdout);
+		NSError *writeError = nil;
+		if ([format isEqualToString: @"json"]) {
+			writeError = MADCLIWriteContentAtomicallyToStdout(stdout, ^NSError * _Nullable(FILE *file) {
+				return contentWriter(file);
+			});
+		} else {
+			writeError = contentWriter(stdout);
+		}
 		if (writeError != nil) {
 			if (error != NULL) *error = writeError;
 			return nil;
@@ -2693,11 +2747,13 @@ static MADCLIOutcome *MADCLIResultCommand(MADCLIContext *context, NSError **erro
 				NSDictionary *envelopeShell = [shellOutcome envelopeForCommand: context.commandPath];
 				outcome = [MADCLIOutcome success];
 				outcome.JSONStreamWriter = ^BOOL(FILE *output, NSError * _Nullable __autoreleasing *streamError) {
-					NSError *writeError = [MADCLIRowWriter writeJSONForColumns: selectedColumns
-																shellObject: envelopeShell
-																 rowsMarker: rowsMarker
-																	nextRow: nextRow
-																	 toFile: output];
+					NSError *writeError = MADCLIWriteContentAtomicallyToStdout(output, ^NSError * _Nullable(FILE *file) {
+						return [MADCLIRowWriter writeJSONForColumns: selectedColumns
+													   shellObject: envelopeShell
+														rowsMarker: rowsMarker
+														   nextRow: nextRow
+															toFile: file];
+					});
 					[cursor close];
 					if (writeError != nil) {
 						if (streamError != NULL) *streamError = writeError;

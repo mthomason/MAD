@@ -1244,9 +1244,16 @@ static NSString *MADViewerErrorMessage(NSError * _Nullable error, NSString *fall
 	[document refreshDataWithPassword:nil completion:^(BOOL success, NSError * _Nullable error) {
 		__strong typeof(weakSelf) strongSelf = weakSelf;
 		if (!strongSelf) return;
-		if (strongSelf.document != document ||
-			strongSelf.refreshGeneration != generation ||
-			document.refreshGeneration != expectedDocumentGeneration) {
+		if (strongSelf.document != document || strongSelf.refreshGeneration != generation) {
+			return;
+		}
+		if (document.refreshGeneration != expectedDocumentGeneration) {
+			// The document replaced its headless document or closed while this
+			// refresh was running: release the Viewer's active state and deliver
+			// the stale completion instead of leaving the spinner/generation stuck.
+			strongSelf.activeRefreshGeneration = 0;
+			[strongSelf.spinner stopAnimation:nil];
+			if (completion) completion(NO, error);
 			return;
 		}
 		strongSelf.activeRefreshGeneration = 0;

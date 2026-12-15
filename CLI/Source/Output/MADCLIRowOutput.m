@@ -502,6 +502,7 @@ static NSString *MADCLICSVField(NSString *value) {
 		@"columns": columnObjects,
 	}, buffer);
 	NSUInteger written = 0;
+	NSUInteger emitted = 0;
 	BOOL done = NO;
 	while (error == nil && !done) {
 		@autoreleasepool {
@@ -516,7 +517,10 @@ static NSString *MADCLICSVField(NSString *value) {
 				if (error == nil) written++;
 			}
 		}
-		if (error == nil && buffer.length >= 262144) error = MADCLIFlushDataBuffer(buffer, file);
+		if (error == nil && buffer.length >= 262144) {
+			error = MADCLIFlushDataBuffer(buffer, file);
+			if (error == nil) emitted = written;
+		}
 	}
 	if (error == nil) {
 		error = MADCLIAppendJSONObjectLine(@{
@@ -527,16 +531,24 @@ static NSString *MADCLICSVField(NSString *value) {
 			@"truncated": @(truncated),
 		}, buffer);
 	}
-	if (error == nil) error = MADCLIFlushDataBuffer(buffer, file);
+	if (error == nil) {
+		error = MADCLIFlushDataBuffer(buffer, file);
+		if (error == nil) emitted = written;
+	}
 	if (error == nil) return nil;
 
+	// Flush any rows that were buffered before the failure so the emitted row
+	// count in the error record matches the rows the consumer actually received.
+	NSError *flushError = MADCLIFlushDataBuffer(buffer, file);
+	if (flushError == nil) emitted = written;
+	else clearerr(file);
 	clearerr(file);
 	(void)MADCLIWriteJSONObjectLine(@{
 		@"type": @"error",
 		@"ok": @NO,
 		@"code": @"E_OUTPUT",
 		@"message": error.localizedDescription ?: @"The result could not be written.",
-		@"returned": @(written),
+		@"returned": @(emitted),
 		@"rowCount": @(rowCount),
 		@"truncated": @(truncated),
 	}, file);

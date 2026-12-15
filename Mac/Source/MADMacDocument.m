@@ -635,6 +635,8 @@ static BOOL MADMacDocumentSharedCacheHasCLIPublication(MADHeadlessDocument *docu
 	[self rebuildSectionsLayout];
 	[self updateWindowRepresentations];
 	[self beginRecoverySession];
+	[[NSNotificationCenter defaultCenter] postNotificationName:@"MADMacDocumentDidReplaceHeadlessNotification"
+														object:self];
 }
 
 - (BOOL)readFromURL:(NSURL *)url ofType:(NSString *) __unused typeName error:(NSError * __autoreleasing *)outError {
@@ -659,6 +661,8 @@ static BOOL MADMacDocumentSharedCacheHasCLIPublication(MADHeadlessDocument *docu
 	if (![url.path containsString:@"/Recovery/"]) {
 		[self beginRecoverySession];
 	}
+	[[NSNotificationCenter defaultCenter] postNotificationName:@"MADMacDocumentDidReplaceHeadlessNotification"
+														object:self];
 	return YES;
 }
 

@@ -482,7 +482,11 @@ int MADCLIMain(NSArray<NSString *> *arguments) {
 					typed.message = streamError.localizedDescription ?: typed.message;
 				}
 				if (typed.phase.length == 0) typed.phase = @"output";
-				MADCLIWriteHumanFailure(context, typed);
+				if (context.jsonRequested) {
+					[context writeJSONObject: [[MADCLIOutcome failure: typed] envelopeForCommand: context.commandPath]];
+				} else {
+					MADCLIWriteHumanFailure(context, typed);
+				}
 				return typed.exitStatus;
 			}
 		} else if ([context.commandPath isEqualToString: @"version"] && outcome.error == nil) {

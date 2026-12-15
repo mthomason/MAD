@@ -2029,7 +2029,72 @@ static MADQLQuery * _Nullable MADCLIQueryNamed(MADQLProgram *program, NSString *
 				[programInputs addObject: MADCLIInputFieldKey(alias, input.name)];
 			}
 			NSMutableSet<NSDictionary<NSString *, NSString *> *> *existingJoins = [NSMutableSet set];
-			for (RptqQueryLinks *link in query.hasQueryLinks) {
+			// Canonicalize stored links the same way emitProgramTextFromDocument
+			// does: start from the first table in dropIndex order and orient each
+			// link as (joined table LEFT JOIN new table), flipping an outer kind
+			// when the stored link names the new table on its left.
+			NSMutableArray<RptqQueryLinks *> *remainingLinks = [query.hasQueryLinks.allObjects mutableCopy] ?: [NSMutableArray array];
+			NSMutableArray<NSNumber *> *joinedTables = [NSMutableArray array];
+			if (tables.count > 0) [joinedTables addObject: @(tables.firstObject.identifier)];
+			BOOL joinProgress = YES;
+			while (remainingLinks.count > 0 && joinProgress) {
+				joinProgress = NO;
+				for (RptqQueryLinks *link in [remainingLinks copy]) {
+					RptqQueryTable *left = link.hasLeftField.inQueryTable;
+					RptqQueryTable *right = link.hasRightField.inQueryTable;
+					RptqQueryTable *newTable = nil;
+					BOOL newTableIsRightEndpoint = YES;
+					if ([joinedTables containsObject: @(left.identifier)] &&
+						![joinedTables containsObject: @(right.identifier)]) {
+						newTable = right;
+						newTableIsRightEndpoint = YES;
+					} else if ([joinedTables containsObject: @(right.identifier)] &&
+							   ![joinedTables containsObject: @(left.identifier)]) {
+						newTable = left;
+						newTableIsRightEndpoint = NO;
+					}
+					if (newTable == nil) continue;
+					MADQLJoinKind storedKind = MADQLJoinKindInner;
+					if (!MADCLIJoinKindForLinkType(link.type, &storedKind)) {
+						NSString *leftAlias = MADCLIStoredTableAlias(left);
+						NSString *rightAlias = MADCLIStoredTableAlias(right);
+						NSString *leftKey = [self outputKeyForField: link.hasLeftField];
+						NSString *rightKey = [self outputKeyForField: link.hasRightField];
+						if (leftKey == nil || rightKey == nil) {
+							if (error) *error = MADCLIAuthoringError(@"E_UNREPRESENTABLE",
+								[NSString stringWithFormat: @"The composing query '%@' has ambiguous join field lineage; save a new report instead.",
+								 programQuery.symbol], @"apply");
+							return NO;
+						}
+						[existingJoins addObject: MADCLIJoinSignature(MADCLIStoredJoinKind(link.type),
+							leftAlias, leftKey, rightAlias, rightKey)];
+					} else {
+						RptqQueryField *existingField = newTableIsRightEndpoint ? link.hasLeftField : link.hasRightField;
+						RptqQueryField *newField = newTableIsRightEndpoint ? link.hasRightField : link.hasLeftField;
+						NSString *existingKey = [self outputKeyForField: existingField];
+						NSString *newKey = [self outputKeyForField: newField];
+						if (existingKey == nil || newKey == nil) {
+							if (error) *error = MADCLIAuthoringError(@"E_UNREPRESENTABLE",
+								[NSString stringWithFormat: @"The composing query '%@' has ambiguous join field lineage; save a new report instead.",
+								 programQuery.symbol], @"apply");
+							return NO;
+						}
+						RptqQueryTable *existingTable = existingField.inQueryTable;
+						RptqQueryTable *newQueryTable = newField.inQueryTable;
+						NSString *existingAlias = MADCLIQueryTableAlias(existingTable,
+							existingTable.upstreamQuery.name ?: @"");
+						NSString *newAlias = MADCLIQueryTableAlias(newQueryTable,
+							newQueryTable.upstreamQuery.name ?: @"");
+						MADQLJoinKind orientedKind = newTableIsRightEndpoint ? storedKind : MADCLIFlipJoinKind(storedKind);
+						[existingJoins addObject: MADCLIJoinSignature(MADCLIProgramJoinKind(orientedKind),
+							existingAlias, existingKey, newAlias, newKey)];
+					}
+					[joinedTables addObject: @(newTable.identifier)];
+					[remainingLinks removeObject: link];
+					joinProgress = YES;
+				}
+			}
+			for (RptqQueryLinks *link in remainingLinks) {
 				NSString *leftAlias = MADCLIStoredTableAlias(link.hasLeftField.inQueryTable);
 				NSString *rightAlias = MADCLIStoredTableAlias(link.hasRightField.inQueryTable);
 				NSString *leftKey = [self outputKeyForField: link.hasLeftField];

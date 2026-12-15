@@ -401,13 +401,16 @@ static NSError *MADMySQLFetchCancelledError(NSString *domain, NSString *detail) 
 					}
 				}
 				if (monitor != nil) {
-					if (errorFetch != nil || (cancellationCheck != nil && cancellationCheck())) {
-						[monitor cancelIfNeeded];
-					}
+					// Only an actual cancellation request may send KILL QUERY or
+					// reclassify the operation's error as cancellation.  A normal
+					// execute/fetch/DECIMAL error is surfaced unchanged and the
+					// statement is closed by the cleanup below.
+					BOOL cancellationRequested = cancellationCheck != nil && cancellationCheck();
+					if (cancellationRequested) [monitor cancelIfNeeded];
 					[monitor stop];
 					BOOL requested = [monitor cancelRequested];
 					monitor = nil;
-					if (requested) {
+					if (requested && cancellationRequested) {
 						NSString *detail = errorFetch != nil ? errorFetch.localizedDescription : nil;
 						errorFetch = MADMySQLFetchCancelledError([self domain], detail);
 					}

@@ -1439,13 +1439,28 @@ static void MADCLIServeNodeResult(NSDictionary *params, NSMutableDictionary <NSN
 	BOOL summary = [params[@"summary"] isKindOfClass: [NSNumber class]] &&
 		[params[@"summary"] boolValue];
 	if (!summary) {
-		for (NSDictionary <NSString *, id> *row in [source rowEnumerator]) {
-			NSMutableArray *values = [NSMutableArray arrayWithCapacity: source.columnKeys.count];
-			for (NSString *key in source.columnKeys) {
-				id value = row[key];
-				[values addObject: value != nil ? value : [NSNull null]];
+		NSError *rowFailure = nil;
+		MADReportRowReader *reader = [source rowReaderFromRow: 0 limit: NSNotFound error: &rowFailure];
+		while (rowFailure == nil) {
+			@autoreleasepool {
+				NSError *rowError = nil;
+				NSDictionary <NSString *, id> *row = [reader nextRowWithError: &rowError];
+				if (row == nil) {
+					if (rowError != nil) rowFailure = rowError;
+					break;
+				}
+				NSMutableArray *values = [NSMutableArray arrayWithCapacity: source.columnKeys.count];
+				for (NSString *key in source.columnKeys) {
+					id value = row[key];
+					[values addObject: value != nil ? value : [NSNull null]];
+				}
+				[rows addObject: values];
 			}
-			[rows addObject: values];
+		}
+		[reader close];
+		if (rowFailure != nil) {
+			MADCLIServeWriteError(requestID, MADCLIExitQueryFailed, MADCLIDescriptionForError(rowFailure));
+			return;
 		}
 	}
 

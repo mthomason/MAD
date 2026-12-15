@@ -1776,6 +1776,12 @@ expect_exit joined-reversed-refresh 0 "${MAD}" refresh Joined-Reversed.mad --jso
 expect_exit joined-reversed-result 0 "${MAD}" result Joined-Reversed.mad --json
 expect_contains joined-reversed-rowcount '"rowCount":3' joined-reversed-result.out
 expect_contains joined-reversed-left-row '[3,"0.00",null]' joined-reversed-result.out
+expect_exit joined-reversed-emit 0 "${MAD}" madql emit Joined-Reversed.mad \
+	--out joined-reversed.emitted.madql --json
+expect_exit joined-reversed-apply 0 "${MAD}" madql apply joined-reversed.emitted.madql \
+	--against Joined-Reversed.mad --out Joined-Reversed-applied.mad --json
+expect_exit joined-reversed-noop 0 "${MAD}" diff Joined-Reversed.mad Joined-Reversed-applied.mad \
+	--scope all --exit-code
 
 echo
 echo "MADAUTHOR $((${PASS})) passed, $((${FAIL})) failed"
