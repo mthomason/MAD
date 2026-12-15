@@ -27,6 +27,7 @@ NSNotificationName const MADMacDocumentDidMutateNotification = @"MADMacDocumentD
 NSNotificationName const MADMacDocumentDidRefreshNotification = @"MADMacDocumentDidRefreshNotification";
 NSNotificationName const MADMacDocumentDidSelectQueryNotification = @"MADMacDocumentDidSelectQueryNotification";
 NSString * const MADMacDocumentAutomaticSavePreferenceKey = @"MADMacAutomaticSaveNamedDocuments";
+NSString * const MADMacDocumentRefreshErrorKey = @"MADMacDocumentRefreshError";
 
 @interface MADMacCredentialsOperation : MADOperation <MADOperationHoldsCredentialsProtocol>
 @property (nonatomic, strong, nullable) MADCredential *credentials;
@@ -86,10 +87,23 @@ static BOOL MADMacDocumentURLsAreSameFile(NSURL *left, NSURL *right);
 @property (nonatomic) BOOL hasRefreshSnapshot;
 @property (nonatomic) NSUInteger refreshQueryChangeRevision;
 @property (nonatomic, copy, nullable) NSString *refreshSourceDigest;
+@property (nonatomic) NSUInteger refreshGeneration;
+@property (nonatomic) NSUInteger activeRefreshGeneration;
 
 - (void)refreshComposedDataWithDocument:(MADHeadlessDocument *)document
+							generation:(NSUInteger)generation
+						priorRefreshed:(BOOL)priorRefreshed
+						 hadPriorResult:(BOOL)hadPriorResult
 							completion:(void (^)(BOOL success, NSError * _Nullable error))completion;
 - (void)captureRefreshSnapshotForDocument:(MADHeadlessDocument *)document;
+- (void)invalidateRefreshForDocumentChange;
+- (NSError *)staleRefreshError;
+- (void)completeEarlyRefreshFailureForDocument:(MADHeadlessDocument *)document
+									 generation:(NSUInteger)generation
+								 priorRefreshed:(BOOL)priorRefreshed
+								  hadPriorResult:(BOOL)hadPriorResult
+										  error:(NSError *)error
+									 completion:(void (^)(BOOL success, NSError * _Nullable error))completion;
 
 - (void)prepareSelectedQueryLayout;
 - (void)persistAfterLayoutCreation;
@@ -601,6 +615,7 @@ static BOOL MADMacDocumentSharedCacheHasCLIPublication(MADHeadlessDocument *docu
 }
 
 - (void)adoptHeadlessDocument:(MADHeadlessDocument *)headlessDocument {
+	[self invalidateRefreshForDocumentChange];
 	_headlessDocument = headlessDocument;
 	NSError *cacheError = nil;
 	if (![self configureIsolatedCacheForDocument: headlessDocument error:&cacheError]) {
@@ -623,6 +638,7 @@ static BOOL MADMacDocumentSharedCacheHasCLIPublication(MADHeadlessDocument *docu
 }
 
 - (BOOL)readFromURL:(NSURL *)url ofType:(NSString *) __unused typeName error:(NSError * __autoreleasing *)outError {
+	[self invalidateRefreshForDocumentChange];
 	MADHeadlessDocument *doc = [MADHeadlessDocument documentWithContentsOfURL:url error:outError];
 	if (doc == nil) {
 		return NO;
@@ -1171,6 +1187,46 @@ originalContentsURL:(NSURL *) __unused absoluteOriginalContentsURL
 
 #pragma mark - Refresh & Export
 
+- (NSError *)staleRefreshError {
+	return [NSError errorWithDomain:MADOperationRefreshErrorDomain
+							   code:MADOperationRefreshErrorStale
+						   userInfo:@{ NSLocalizedDescriptionKey: NSLocalizedString(@"A newer refresh or document change superseded this refresh.", @"Error: a refresh completion arrived after a newer refresh or document change.") }];
+}
+
+- (void)invalidateRefreshForDocumentChange {
+	self.refreshGeneration += 1;
+	self.activeRefreshGeneration = 0;
+	if (self.refreshQueue.operationCount > 0) {
+		[self.refreshQueue cancelAllOperations];
+	}
+}
+
+- (void)cancelRefresh {
+	for (NSOperation *operation in self.refreshQueue.operations) {
+		[operation cancel];
+	}
+}
+
+- (void)completeEarlyRefreshFailureForDocument:(MADHeadlessDocument *)document
+									 generation:(NSUInteger)generation
+								 priorRefreshed:(BOOL)priorRefreshed
+								  hadPriorResult:(BOOL)hadPriorResult
+										  error:(NSError *)error
+									 completion:(void (^)(BOOL success, NSError * _Nullable error))completion {
+	__weak typeof(self) weakSelf = self;
+	dispatch_async(dispatch_get_main_queue(), ^{
+		typeof(self) strongSelf = weakSelf;
+		if (strongSelf == nil) return;
+		if (strongSelf.headlessDocument != document || strongSelf.refreshGeneration != generation) {
+			if (completion) completion(NO, [strongSelf staleRefreshError]);
+			return;
+		}
+		strongSelf.activeRefreshGeneration = 0;
+		document.refreshed = hadPriorResult ? priorRefreshed : NO;
+		if (completion) completion(NO, error);
+	});
+}
+
 - (void)refreshDataWithPassword:(nullable NSString *)passwordOverride
 					 completion:(void (^)(BOOL success, NSError * _Nullable error))completion {
 	MADHeadlessDocument *doc = _headlessDocument;
@@ -1184,8 +1240,18 @@ originalContentsURL:(NSURL *) __unused absoluteOriginalContentsURL
 		return;
 	}
 
+	if (self.refreshQueue.operationCount > 0) {
+		[self.refreshQueue cancelAllOperations];
+	}
+	self.refreshGeneration += 1;
+	NSUInteger generation = self.refreshGeneration;
+	self.activeRefreshGeneration = generation;
+	BOOL priorRefreshed = doc.refreshed;
+	BOOL hadPriorResult = (doc.currentResult != nil || doc.nodeResults.count > 0);
+
 	NSError *isolationError = nil;
 	if (![self isolateCacheBeforeRefreshForDocument:doc error:&isolationError]) {
+		self.activeRefreshGeneration = 0;
 		if (completion) completion(NO, isolationError);
 		return;
 	}
@@ -1218,12 +1284,19 @@ originalContentsURL:(NSURL *) __unused absoluteOriginalContentsURL
 			NSError *error = [NSError errorWithDomain:@"com.everydayapps.operation.refresh"
 												 code:3
 											 userInfo:userInfo];
-			dispatch_async(dispatch_get_main_queue(), ^{
-				if (completion) completion(NO, error);
-			});
+			[self completeEarlyRefreshFailureForDocument:doc
+											  generation:generation
+										  priorRefreshed:priorRefreshed
+										   hadPriorResult:hadPriorResult
+												   error:error
+											  completion:completion];
 			return;
 		}
-		[self refreshComposedDataWithDocument:doc completion:completion];
+		[self refreshComposedDataWithDocument:doc
+								   generation:generation
+							   priorRefreshed:priorRefreshed
+								hadPriorResult:hadPriorResult
+								   completion:completion];
 		return;
 	}
 
@@ -1284,22 +1357,38 @@ originalContentsURL:(NSURL *) __unused absoluteOriginalContentsURL
 		dispatch_async(dispatch_get_main_queue(), ^{
 			typeof(self) strongSelf = weakSelf;
 			if (strongSelf == nil) return;
-			BOOL ok = doc.refreshed && refreshErrors.count == 0 && firstErr == nil;
+			if (strongSelf.headlessDocument != doc || strongSelf.refreshGeneration != generation) {
+				if (strongSelf.headlessDocument == doc && strongSelf.activeRefreshGeneration != 0) {
+					doc.refreshed = NO;
+				}
+				if (completion) completion(NO, [strongSelf staleRefreshError]);
+				return;
+			}
+			strongSelf.activeRefreshGeneration = 0;
+			BOOL ok = refreshErrors.count == 0 && firstErr == nil &&
+				strongRefreshOp != nil && strongRefreshOp.publishedTelemetry != nil;
 			NSError *err = firstErr;
 			if (!ok && err == nil) {
 				err = [NSError errorWithDomain:@"MADMacDocument"
 										  code:3
 									  userInfo:@{ NSLocalizedDescriptionKey: NSLocalizedString(@"Could not refresh report data. Check the query and database connection settings.", @"Error: the report refresh failed with no more specific reason.") }];
 			}
-			if (ok && doc.storeContext != nil) {
-				strongSelf.refreshQueryChangeRevision = refreshQueryRevision;
-				strongSelf.refreshSourceDigest = refreshDigest;
-				strongSelf.hasRefreshSnapshot = YES;
+			if (ok) {
+				doc.refreshed = YES;
+				if (doc.storeContext != nil) {
+					strongSelf.refreshQueryChangeRevision = refreshQueryRevision;
+					strongSelf.refreshSourceDigest = refreshDigest;
+					strongSelf.hasRefreshSnapshot = YES;
+				}
+			} else {
+				doc.refreshed = hadPriorResult ? priorRefreshed : NO;
 			}
+			NSDictionary *userInfo = (!ok && err != nil) ? @{ MADMacDocumentRefreshErrorKey: err } : nil;
 			[[NSNotificationCenter defaultCenter] postNotificationName:MADMacDocumentDidRefreshNotification
-																object:strongSelf];
+																object:strongSelf
+															  userInfo:userInfo];
 			if (completion) {
-				completion(ok, err);
+				completion(ok, ok ? nil : err);
 			}
 		});
 	};
@@ -1313,10 +1402,18 @@ originalContentsURL:(NSURL *) __unused absoluteOriginalContentsURL
 }
 
 - (void)refreshComposedDataWithDocument:(MADHeadlessDocument *)doc
-							completion:(void (^)(BOOL success, NSError * _Nullable error))completion {
+							 generation:(NSUInteger)generation
+						 priorRefreshed:(BOOL)priorRefreshed
+						  hadPriorResult:(BOOL)hadPriorResult
+							 completion:(void (^)(BOOL success, NSError * _Nullable error))completion {
 	NSError *isolationError = nil;
 	if (![self isolateCacheBeforeRefreshForDocument:doc error:&isolationError]) {
-		if (completion) completion(NO, isolationError);
+		[self completeEarlyRefreshFailureForDocument:doc
+										  generation:generation
+									  priorRefreshed:priorRefreshed
+									   hadPriorResult:hadPriorResult
+											   error:isolationError
+										  completion:completion];
 		return;
 	}
 	MADOperationRefreshComposed *refreshOp =
@@ -1339,22 +1436,38 @@ originalContentsURL:(NSURL *) __unused absoluteOriginalContentsURL
 		dispatch_async(dispatch_get_main_queue(), ^{
 			typeof(self) strongSelf = weakSelf;
 			if (strongSelf == nil) return;
-			BOOL ok = doc.refreshed && refreshErrors.count == 0 && firstErr == nil;
+			if (strongSelf.headlessDocument != doc || strongSelf.refreshGeneration != generation) {
+				if (strongSelf.headlessDocument == doc && strongSelf.activeRefreshGeneration != 0) {
+					doc.refreshed = NO;
+				}
+				if (completion) completion(NO, [strongSelf staleRefreshError]);
+				return;
+			}
+			strongSelf.activeRefreshGeneration = 0;
+			BOOL ok = refreshErrors.count == 0 && firstErr == nil &&
+				strongRefreshOp != nil && strongRefreshOp.publishedTelemetry != nil;
 			NSError *err = firstErr;
 			if (!ok && err == nil) {
 				err = [NSError errorWithDomain:@"MADMacDocument"
 										  code:3
 									  userInfo:@{ NSLocalizedDescriptionKey: NSLocalizedString(@"Could not refresh report data. Check the query and database connection settings.", @"Error: the report refresh failed with no more specific reason.") }];
 			}
-			if (ok && doc.storeContext != nil) {
-				strongSelf.refreshQueryChangeRevision = refreshQueryRevision;
-				strongSelf.refreshSourceDigest = refreshDigest;
-				strongSelf.hasRefreshSnapshot = YES;
+			if (ok) {
+				doc.refreshed = YES;
+				if (doc.storeContext != nil) {
+					strongSelf.refreshQueryChangeRevision = refreshQueryRevision;
+					strongSelf.refreshSourceDigest = refreshDigest;
+					strongSelf.hasRefreshSnapshot = YES;
+				}
+			} else {
+				doc.refreshed = hadPriorResult ? priorRefreshed : NO;
 			}
+			NSDictionary *userInfo = (!ok && err != nil) ? @{ MADMacDocumentRefreshErrorKey: err } : nil;
 			[[NSNotificationCenter defaultCenter] postNotificationName:MADMacDocumentDidRefreshNotification
-																object:strongSelf];
+																object:strongSelf
+															  userInfo:userInfo];
 			if (completion) {
-				completion(ok, err);
+				completion(ok, ok ? nil : err);
 			}
 		});
 	};
@@ -1739,6 +1852,7 @@ static BOOL MADMacDocumentURLsAreSameFile(NSURL *left, NSURL *right) {
 }
 
 - (void)close {
+	[self invalidateRefreshForDocumentChange];
 	[self discardRecoverySession];
 	[super close];
 }

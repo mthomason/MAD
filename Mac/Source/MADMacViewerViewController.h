@@ -50,6 +50,7 @@ NS_ASSUME_NONNULL_BEGIN
 - (void)exportReportAction:(nullable id)sender;
 - (void)printReportAction:(nullable id)sender;
 - (void)editDatabaseConnectionAction:(nullable id)sender;
+- (void)showRefreshDetailsAction:(nullable id)sender;
 - (void)locateMissingSQLiteDatabaseWithURL:(NSURL *)url
 								completion:(nullable void (^)(BOOL success, NSError * _Nullable error))completion;
 
@@ -61,6 +62,12 @@ NS_ASSUME_NONNULL_BEGIN
 
 + (NSString *)statusMessageForPageCount:(NSUInteger)pageCount
 							   rowCount:(NSUInteger)rowCount;
+
+/// The same status line with an explicit locale for deterministic formatting.  A nil
+/// locale uses the user's current locale.
++ (NSString *)statusMessageForPageCount:(NSUInteger)pageCount
+							   rowCount:(NSUInteger)rowCount
+								 locale:(nullable NSLocale *)locale;
 
 @end
 

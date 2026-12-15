@@ -613,6 +613,816 @@
         }
       }
     },
+    "%1$lld pages · %2$lld report rows": {
+      "comment": "Viewer status line after rendering. Argument 1 selects singular/plural for the page count, argument 2 for the report row count; argument 3 is the grouped page count and argument 4 the grouped report row count.",
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%3$@ %#@pages@ · %4$@ %#@rows@"
+          },
+          "substitutions": {
+            "pages": {
+              "argNum": 1,
+              "formatSpecifier": "lld",
+              "variations": {
+                "plural": {
+                  "one": {
+                    "stringUnit": {
+                      "state": "translated",
+                      "value": "Seite"
+                    }
+                  },
+                  "other": {
+                    "stringUnit": {
+                      "state": "translated",
+                      "value": "Seiten"
+                    }
+                  }
+                }
+              }
+            },
+            "rows": {
+              "argNum": 2,
+              "formatSpecifier": "lld",
+              "variations": {
+                "plural": {
+                  "one": {
+                    "stringUnit": {
+                      "state": "translated",
+                      "value": "Berichtszeile"
+                    }
+                  },
+                  "other": {
+                    "stringUnit": {
+                      "state": "translated",
+                      "value": "Berichtszeilen"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%3$@ %#@pages@ · %4$@ %#@rows@"
+          },
+          "substitutions": {
+            "pages": {
+              "argNum": 1,
+              "formatSpecifier": "lld",
+              "variations": {
+                "plural": {
+                  "one": {
+                    "stringUnit": {
+                      "state": "translated",
+                      "value": "page"
+                    }
+                  },
+                  "other": {
+                    "stringUnit": {
+                      "state": "translated",
+                      "value": "pages"
+                    }
+                  }
+                }
+              }
+            },
+            "rows": {
+              "argNum": 2,
+              "formatSpecifier": "lld",
+              "variations": {
+                "plural": {
+                  "one": {
+                    "stringUnit": {
+                      "state": "translated",
+                      "value": "report row"
+                    }
+                  },
+                  "other": {
+                    "stringUnit": {
+                      "state": "translated",
+                      "value": "report rows"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%3$@ %#@pages@ · %4$@ %#@rows@"
+          },
+          "substitutions": {
+            "pages": {
+              "argNum": 1,
+              "formatSpecifier": "lld",
+              "variations": {
+                "plural": {
+                  "one": {
+                    "stringUnit": {
+                      "state": "translated",
+                      "value": "página"
+                    }
+                  },
+                  "other": {
+                    "stringUnit": {
+                      "state": "translated",
+                      "value": "páginas"
+                    }
+                  }
+                }
+              }
+            },
+            "rows": {
+              "argNum": 2,
+              "formatSpecifier": "lld",
+              "variations": {
+                "plural": {
+                  "one": {
+                    "stringUnit": {
+                      "state": "translated",
+                      "value": "fila del informe"
+                    }
+                  },
+                  "other": {
+                    "stringUnit": {
+                      "state": "translated",
+                      "value": "filas del informe"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%3$@ %#@pages@ · %4$@ %#@rows@"
+          },
+          "substitutions": {
+            "pages": {
+              "argNum": 1,
+              "formatSpecifier": "lld",
+              "variations": {
+                "plural": {
+                  "other": {
+                    "stringUnit": {
+                      "state": "translated",
+                      "value": "ページ"
+                    }
+                  }
+                }
+              }
+            },
+            "rows": {
+              "argNum": 2,
+              "formatSpecifier": "lld",
+              "variations": {
+                "plural": {
+                  "other": {
+                    "stringUnit": {
+                      "state": "translated",
+                      "value": "レポート行"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%3$@ %#@pages@ · %4$@ %#@rows@"
+          },
+          "substitutions": {
+            "pages": {
+              "argNum": 1,
+              "formatSpecifier": "lld",
+              "variations": {
+                "plural": {
+                  "one": {
+                    "stringUnit": {
+                      "state": "translated",
+                      "value": "página"
+                    }
+                  },
+                  "other": {
+                    "stringUnit": {
+                      "state": "translated",
+                      "value": "páginas"
+                    }
+                  }
+                }
+              }
+            },
+            "rows": {
+              "argNum": 2,
+              "formatSpecifier": "lld",
+              "variations": {
+                "plural": {
+                  "one": {
+                    "stringUnit": {
+                      "state": "translated",
+                      "value": "linha do relatório"
+                    }
+                  },
+                  "other": {
+                    "stringUnit": {
+                      "state": "translated",
+                      "value": "linhas do relatório"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%3$@ %#@pages@ · %4$@ %#@rows@"
+          },
+          "substitutions": {
+            "pages": {
+              "argNum": 1,
+              "formatSpecifier": "lld",
+              "variations": {
+                "plural": {
+                  "other": {
+                    "stringUnit": {
+                      "state": "translated",
+                      "value": "页"
+                    }
+                  }
+                }
+              }
+            },
+            "rows": {
+              "argNum": 2,
+              "formatSpecifier": "lld",
+              "variations": {
+                "plural": {
+                  "other": {
+                    "stringUnit": {
+                      "state": "translated",
+                      "value": "报表行"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "%1$lld pages · %2$lld report rows · Refresh time unavailable": {
+      "comment": "Viewer status line for a previously published result whose refresh time is unknown. Argument 1 selects singular/plural for the page count, argument 2 for the report row count; argument 3 is the grouped page count and argument 4 the grouped report row count.",
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%3$@ %#@pages@ · %4$@ %#@rows@ · Aktualisierungszeit nicht verfügbar"
+          },
+          "substitutions": {
+            "pages": {
+              "argNum": 1,
+              "formatSpecifier": "lld",
+              "variations": {
+                "plural": {
+                  "one": {
+                    "stringUnit": {
+                      "state": "translated",
+                      "value": "Seite"
+                    }
+                  },
+                  "other": {
+                    "stringUnit": {
+                      "state": "translated",
+                      "value": "Seiten"
+                    }
+                  }
+                }
+              }
+            },
+            "rows": {
+              "argNum": 2,
+              "formatSpecifier": "lld",
+              "variations": {
+                "plural": {
+                  "one": {
+                    "stringUnit": {
+                      "state": "translated",
+                      "value": "Berichtszeile"
+                    }
+                  },
+                  "other": {
+                    "stringUnit": {
+                      "state": "translated",
+                      "value": "Berichtszeilen"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%3$@ %#@pages@ · %4$@ %#@rows@ · Refresh time unavailable"
+          },
+          "substitutions": {
+            "pages": {
+              "argNum": 1,
+              "formatSpecifier": "lld",
+              "variations": {
+                "plural": {
+                  "one": {
+                    "stringUnit": {
+                      "state": "translated",
+                      "value": "page"
+                    }
+                  },
+                  "other": {
+                    "stringUnit": {
+                      "state": "translated",
+                      "value": "pages"
+                    }
+                  }
+                }
+              }
+            },
+            "rows": {
+              "argNum": 2,
+              "formatSpecifier": "lld",
+              "variations": {
+                "plural": {
+                  "one": {
+                    "stringUnit": {
+                      "state": "translated",
+                      "value": "report row"
+                    }
+                  },
+                  "other": {
+                    "stringUnit": {
+                      "state": "translated",
+                      "value": "report rows"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%3$@ %#@pages@ · %4$@ %#@rows@ · Hora de actualización no disponible"
+          },
+          "substitutions": {
+            "pages": {
+              "argNum": 1,
+              "formatSpecifier": "lld",
+              "variations": {
+                "plural": {
+                  "one": {
+                    "stringUnit": {
+                      "state": "translated",
+                      "value": "página"
+                    }
+                  },
+                  "other": {
+                    "stringUnit": {
+                      "state": "translated",
+                      "value": "páginas"
+                    }
+                  }
+                }
+              }
+            },
+            "rows": {
+              "argNum": 2,
+              "formatSpecifier": "lld",
+              "variations": {
+                "plural": {
+                  "one": {
+                    "stringUnit": {
+                      "state": "translated",
+                      "value": "fila del informe"
+                    }
+                  },
+                  "other": {
+                    "stringUnit": {
+                      "state": "translated",
+                      "value": "filas del informe"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%3$@ %#@pages@ · %4$@ %#@rows@ · 更新日時は利用できません"
+          },
+          "substitutions": {
+            "pages": {
+              "argNum": 1,
+              "formatSpecifier": "lld",
+              "variations": {
+                "plural": {
+                  "other": {
+                    "stringUnit": {
+                      "state": "translated",
+                      "value": "ページ"
+                    }
+                  }
+                }
+              }
+            },
+            "rows": {
+              "argNum": 2,
+              "formatSpecifier": "lld",
+              "variations": {
+                "plural": {
+                  "other": {
+                    "stringUnit": {
+                      "state": "translated",
+                      "value": "レポート行"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%3$@ %#@pages@ · %4$@ %#@rows@ · Horário da atualização indisponível"
+          },
+          "substitutions": {
+            "pages": {
+              "argNum": 1,
+              "formatSpecifier": "lld",
+              "variations": {
+                "plural": {
+                  "one": {
+                    "stringUnit": {
+                      "state": "translated",
+                      "value": "página"
+                    }
+                  },
+                  "other": {
+                    "stringUnit": {
+                      "state": "translated",
+                      "value": "páginas"
+                    }
+                  }
+                }
+              }
+            },
+            "rows": {
+              "argNum": 2,
+              "formatSpecifier": "lld",
+              "variations": {
+                "plural": {
+                  "one": {
+                    "stringUnit": {
+                      "state": "translated",
+                      "value": "linha do relatório"
+                    }
+                  },
+                  "other": {
+                    "stringUnit": {
+                      "state": "translated",
+                      "value": "linhas do relatório"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%3$@ %#@pages@ · %4$@ %#@rows@ · 刷新时间不可用"
+          },
+          "substitutions": {
+            "pages": {
+              "argNum": 1,
+              "formatSpecifier": "lld",
+              "variations": {
+                "plural": {
+                  "other": {
+                    "stringUnit": {
+                      "state": "translated",
+                      "value": "页"
+                    }
+                  }
+                }
+              }
+            },
+            "rows": {
+              "argNum": 2,
+              "formatSpecifier": "lld",
+              "variations": {
+                "plural": {
+                  "other": {
+                    "stringUnit": {
+                      "state": "translated",
+                      "value": "报表行"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "%1$lld pages · %2$lld report rows · Refreshed %5$@": {
+      "comment": "Viewer status line for a previously published result with a verified refresh time. Argument 1 selects singular/plural for the page count, argument 2 for the report row count; argument 3 is the grouped page count, argument 4 the grouped report row count, and argument 5 the localized refresh date and time.",
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%3$@ %#@pages@ · %4$@ %#@rows@ · Aktualisiert: %5$@"
+          },
+          "substitutions": {
+            "pages": {
+              "argNum": 1,
+              "formatSpecifier": "lld",
+              "variations": {
+                "plural": {
+                  "one": {
+                    "stringUnit": {
+                      "state": "translated",
+                      "value": "Seite"
+                    }
+                  },
+                  "other": {
+                    "stringUnit": {
+                      "state": "translated",
+                      "value": "Seiten"
+                    }
+                  }
+                }
+              }
+            },
+            "rows": {
+              "argNum": 2,
+              "formatSpecifier": "lld",
+              "variations": {
+                "plural": {
+                  "one": {
+                    "stringUnit": {
+                      "state": "translated",
+                      "value": "Berichtszeile"
+                    }
+                  },
+                  "other": {
+                    "stringUnit": {
+                      "state": "translated",
+                      "value": "Berichtszeilen"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%3$@ %#@pages@ · %4$@ %#@rows@ · Refreshed %5$@"
+          },
+          "substitutions": {
+            "pages": {
+              "argNum": 1,
+              "formatSpecifier": "lld",
+              "variations": {
+                "plural": {
+                  "one": {
+                    "stringUnit": {
+                      "state": "translated",
+                      "value": "page"
+                    }
+                  },
+                  "other": {
+                    "stringUnit": {
+                      "state": "translated",
+                      "value": "pages"
+                    }
+                  }
+                }
+              }
+            },
+            "rows": {
+              "argNum": 2,
+              "formatSpecifier": "lld",
+              "variations": {
+                "plural": {
+                  "one": {
+                    "stringUnit": {
+                      "state": "translated",
+                      "value": "report row"
+                    }
+                  },
+                  "other": {
+                    "stringUnit": {
+                      "state": "translated",
+                      "value": "report rows"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%3$@ %#@pages@ · %4$@ %#@rows@ · Actualizado: %5$@"
+          },
+          "substitutions": {
+            "pages": {
+              "argNum": 1,
+              "formatSpecifier": "lld",
+              "variations": {
+                "plural": {
+                  "one": {
+                    "stringUnit": {
+                      "state": "translated",
+                      "value": "página"
+                    }
+                  },
+                  "other": {
+                    "stringUnit": {
+                      "state": "translated",
+                      "value": "páginas"
+                    }
+                  }
+                }
+              }
+            },
+            "rows": {
+              "argNum": 2,
+              "formatSpecifier": "lld",
+              "variations": {
+                "plural": {
+                  "one": {
+                    "stringUnit": {
+                      "state": "translated",
+                      "value": "fila del informe"
+                    }
+                  },
+                  "other": {
+                    "stringUnit": {
+                      "state": "translated",
+                      "value": "filas del informe"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%3$@ %#@pages@ · %4$@ %#@rows@ · 更新日時: %5$@"
+          },
+          "substitutions": {
+            "pages": {
+              "argNum": 1,
+              "formatSpecifier": "lld",
+              "variations": {
+                "plural": {
+                  "other": {
+                    "stringUnit": {
+                      "state": "translated",
+                      "value": "ページ"
+                    }
+                  }
+                }
+              }
+            },
+            "rows": {
+              "argNum": 2,
+              "formatSpecifier": "lld",
+              "variations": {
+                "plural": {
+                  "other": {
+                    "stringUnit": {
+                      "state": "translated",
+                      "value": "レポート行"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%3$@ %#@pages@ · %4$@ %#@rows@ · Atualizado em %5$@"
+          },
+          "substitutions": {
+            "pages": {
+              "argNum": 1,
+              "formatSpecifier": "lld",
+              "variations": {
+                "plural": {
+                  "one": {
+                    "stringUnit": {
+                      "state": "translated",
+                      "value": "página"
+                    }
+                  },
+                  "other": {
+                    "stringUnit": {
+                      "state": "translated",
+                      "value": "páginas"
+                    }
+                  }
+                }
+              }
+            },
+            "rows": {
+              "argNum": 2,
+              "formatSpecifier": "lld",
+              "variations": {
+                "plural": {
+                  "one": {
+                    "stringUnit": {
+                      "state": "translated",
+                      "value": "linha do relatório"
+                    }
+                  },
+                  "other": {
+                    "stringUnit": {
+                      "state": "translated",
+                      "value": "linhas do relatório"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%3$@ %#@pages@ · %4$@ %#@rows@ · 刷新时间：%5$@"
+          },
+          "substitutions": {
+            "pages": {
+              "argNum": 1,
+              "formatSpecifier": "lld",
+              "variations": {
+                "plural": {
+                  "other": {
+                    "stringUnit": {
+                      "state": "translated",
+                      "value": "页"
+                    }
+                  }
+                }
+              }
+            },
+            "rows": {
+              "argNum": 2,
+              "formatSpecifier": "lld",
+              "variations": {
+                "plural": {
+                  "other": {
+                    "stringUnit": {
+                      "state": "translated",
+                      "value": "报表行"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "%1$lu Elements Selected (%2$@)": {
       "comment": "Inspector badge when several elements are selected. %1$lu is the count, %2$@ the kind.",
       "extractionState": "manual",
@@ -2287,78 +3097,6 @@
         }
       }
     },
-    "%lu cached rows": {
-      "comment": "Status line: the report cached several rows. %lu is the count.",
-      "extractionState": "manual",
-      "localizations": {
-        "de": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "%lu zwischengespeicherte Zeilen"
-          }
-        },
-        "es": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "%lu filas en caché"
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "%lu 行をキャッシュ済み"
-          }
-        },
-        "pt-BR": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "%lu linhas em cache"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "已缓存 %lu 行"
-          }
-        }
-      }
-    },
-    "%lu pages": {
-      "comment": "Status line: the rendered report has several pages. %lu is the count.",
-      "extractionState": "manual",
-      "localizations": {
-        "de": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "%lu Seiten"
-          }
-        },
-        "es": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "%lu páginas"
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "%lu ページ"
-          }
-        },
-        "pt-BR": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "%lu páginas"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "%lu 页"
-          }
-        }
-      }
-    },
     "%lu unsaved report(s) can be recovered. The original documents were not modified.": {
       "comment": "Defined as a Stage 2 recovery or automatic-save string.",
       "extractionState": "manual",
@@ -2723,78 +3461,6 @@
       "comment": "Example file path placeholder. Technical; do not translate.",
       "extractionState": "manual",
       "shouldTranslate": false
-    },
-    "1 cached row": {
-      "comment": "Status line: the report cached one row.",
-      "extractionState": "manual",
-      "localizations": {
-        "de": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "1 zwischengespeicherte Zeile"
-          }
-        },
-        "es": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "1 fila en caché"
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "1 行をキャッシュ済み"
-          }
-        },
-        "pt-BR": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "1 linha em cache"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "已缓存 1 行"
-          }
-        }
-      }
-    },
-    "1 page": {
-      "comment": "Status line: the rendered report has one page.",
-      "extractionState": "manual",
-      "localizations": {
-        "de": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "1 Seite"
-          }
-        },
-        "es": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "1 página"
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "1 ページ"
-          }
-        },
-        "pt-BR": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "1 página"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "1 页"
-          }
-        }
-      }
     },
     "1 · PAGE & SELECTED SECTION": {
       "comment": "Inspector card title. Keep the leading number.",
@@ -3161,6 +3827,48 @@
         }
       }
     },
+    "A composed input result is unavailable.": {
+      "comment": "Composed child result missing.",
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ein zusammengesetztes Eingabeergebnis ist nicht verfügbar."
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "A composed input result is unavailable."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Un resultado de entrada compuesto no está disponible."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "構成入力の結果が利用できません。"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Um resultado de entrada composto não está disponível."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "组合输入结果不可用。"
+          }
+        }
+      }
+    },
     "A composing field references an upstream query with no published result.": {
       "comment": "Missing upstream result in a composing query.",
       "extractionState": "manual",
@@ -3413,6 +4121,132 @@
         }
       }
     },
+    "A newer refresh or document change superseded this refresh.": {
+      "comment": "Error: a refresh completion arrived after a newer refresh or document change.",
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Eine neuere Aktualisierung oder eine Dokumentänderung hat diese Aktualisierung ersetzt."
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "A newer refresh or document change superseded this refresh."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Una actualización más reciente o un cambio en el documento reemplazó esta actualización."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "より新しい更新またはドキュメントの変更により、この更新は置き換えられました。"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Uma atualização mais recente ou uma alteração no documento substituiu esta atualização."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "较新的刷新或文档更改取代了此次刷新。"
+          }
+        }
+      }
+    },
+    "A newer refresh superseded the staged result; it was not published.": {
+      "comment": "Stale publication refused.",
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Eine neuere Aktualisierung hat das bereitgestellte Ergebnis ersetzt; es wurde nicht veröffentlicht."
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "A newer refresh superseded the staged result; it was not published."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Una actualización más reciente reemplazó el resultado preparado; no se publicó."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "より新しい更新がステージ済みの結果を置き換えたため、公開されませんでした。"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Uma atualização mais recente substituiu o resultado preparado; ele não foi publicado."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "较新的刷新取代了暂存结果，因此未发布。"
+          }
+        }
+      }
+    },
+    "A newer refresh superseded this refresh's staged result; it was not published.": {
+      "comment": "Stale refresh refused.",
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Eine neuere Aktualisierung hat das bereitgestellte Ergebnis dieser Aktualisierung ersetzt; es wurde nicht veröffentlicht."
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "A newer refresh superseded this refresh's staged result; it was not published."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Una actualización más reciente reemplazó el resultado preparado de esta actualización; no se publicó."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "より新しい更新がこの更新のステージ済みの結果を置き換えたため、公開されませんでした。"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Uma atualização mais recente substituiu o resultado preparado desta atualização; ele não foi publicado."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "较新的刷新取代了此次刷新的暂存结果，因此未发布。"
+          }
+        }
+      }
+    },
     "A program must not begin with a byte-order mark.": {
       "comment": "MADQL diagnostic when the program begins with a UTF-8 BOM.",
       "extractionState": "manual",
@@ -3553,6 +4387,48 @@
           "stringUnit": {
             "state": "translated",
             "value": "源名称必须是非空字符串。"
+          }
+        }
+      }
+    },
+    "A source query failed.": {
+      "comment": "Composed source failure without a detail.",
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Eine Quellabfrage ist fehlgeschlagen."
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "A source query failed."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Falló una consulta de origen."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ソースクエリが失敗しました。"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Uma consulta de origem falhou."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "数据源查询失败。"
           }
         }
       }
@@ -3954,6 +4830,48 @@
           "stringUnit": {
             "state": "translated",
             "value": "实际大小"
+          }
+        }
+      }
+    },
+    "Actual rendered PDF pages.": {
+      "comment": "Refresh details note explaining rendered pages.",
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Tatsächlich gerenderte PDF-Seiten."
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Actual rendered PDF pages."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Páginas PDF realmente renderizadas."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "実際にレンダリングされた PDF ページ数です。"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Páginas PDF realmente renderizadas."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "实际渲染的 PDF 页面数。"
           }
         }
       }
@@ -5430,6 +6348,48 @@
           "stringUnit": {
             "state": "translated",
             "value": "空白元素。"
+          }
+        }
+      }
+    },
+    "Another refresh staged a new result before this one could publish.": {
+      "comment": "Stale refresh reason.",
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Eine andere Aktualisierung hat ein neues Ergebnis bereitgestellt, bevor dieses veröffentlicht werden konnte."
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Another refresh staged a new result before this one could publish."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Otra actualización preparó un nuevo resultado antes de que esta pudiera publicarse."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "別の更新が、この更新を公開できるようになる前に新しい結果をステージしました。"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Outra atualização preparou um novo resultado antes que esta pudesse ser publicada."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "另一次刷新在此刷新发布之前暂存了新结果。"
           }
         }
       }
@@ -7476,6 +8436,48 @@
           "stringUnit": {
             "state": "translated",
             "value": "取消"
+          }
+        }
+      }
+    },
+    "Cancellation took effect before the new result was committed; the previous result was left unchanged.": {
+      "comment": "Refresh cancellation reason.",
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Der Abbruch wurde wirksam, bevor das neue Ergebnis übernommen wurde; das vorherige Ergebnis blieb unverändert."
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Cancellation took effect before the new result was committed; the previous result was left unchanged."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "La cancelación surtió efecto antes de confirmar el nuevo resultado; el resultado anterior quedó sin cambios."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "新しい結果が確定する前にキャンセルが適用されたため、前回の結果は変更されていません。"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "O cancelamento entrou em vigor antes de confirmar o novo resultado; o resultado anterior permaneceu inalterado."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "取消在新结果提交前生效；上一个结果保持不变。"
           }
         }
       }
@@ -10689,6 +11691,48 @@
         }
       }
     },
+    "Database %lu": {
+      "comment": "Refresh details identity row label. %lu is the 1-based identity number.",
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Datenbank %lu"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Database %lu"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Base de datos %lu"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "データベース %lu"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Banco de dados %lu"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "数据库 %lu"
+          }
+        }
+      }
+    },
     "Database Connection": {
       "comment": "Accessibility description for the connection window icon.",
       "extractionState": "manual",
@@ -12432,6 +13476,48 @@
         }
       }
     },
+    "Distinct external database identities queried successfully for data. Multiple roles or queries on one database count once; different databases on one server count separately.": {
+      "comment": "Refresh details explanation of the live database count.",
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Eindeutige externe Datenbankidentitäten, die erfolgreich für Daten abgefragt wurden. Mehrere Rollen oder Abfragen auf einer Datenbank zählen einmal; verschiedene Datenbanken auf einem Server werden getrennt gezählt."
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Distinct external database identities queried successfully for data. Multiple roles or queries on one database count once; different databases on one server count separately."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Identidades de bases de datos externas distintas consultadas correctamente para obtener datos. Varios roles o consultas en una base de datos cuentan una vez; bases de datos distintas en un mismo servidor se cuentan por separado."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "データ取得のために正常にクエリされた外部データベースの一意な識別子です。同じデータベースに対する複数のロールやクエリは 1 回と数え、同じサーバー上の異なるデータベースは別々に数えます。"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Identidades exclusivas de bancos de dados externos consultadas com sucesso para obter dados. Vários papéis ou consultas em um banco de dados contam uma vez; bancos de dados diferentes em um mesmo servidor são contados separadamente."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "成功查询数据的不同外部数据库标识。对同一数据库的多个角色或查询只计一次；同一服务器上的不同数据库分别计算。"
+          }
+        }
+      }
+    },
     "Do you want to store documents in iCloud or only on this device?": {
       "comment": "Localized UI string.",
       "extractionState": "manual",
@@ -13405,6 +14491,48 @@
           "stringUnit": {
             "state": "translated",
             "value": "编辑数据库连接设置。"
+          }
+        }
+      }
+    },
+    "Elapsed time for the refresh.": {
+      "comment": "Refresh details note explaining total refresh time.",
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Verstrichene Zeit für die Aktualisierung."
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Elapsed time for the refresh."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Tiempo transcurrido para la actualización."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "更新に要した経過時間です。"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Tempo decorrido da atualização."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "刷新经过的时间。"
           }
         }
       }
@@ -16772,6 +17900,48 @@
         }
       }
     },
+    "From source fetches, before local joins and filters.": {
+      "comment": "Refresh details note explaining the scope of rows received.",
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Aus Quellabfragen, vor lokalen Joins und Filtern."
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "From source fetches, before local joins and filters."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "De las consultas a las fuentes, antes de las uniones y filtros locales."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ローカル結合とフィルターの前の、ソース取得からの行数です。"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Das buscas nas fontes, antes de junções e filtros locais."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "来自数据源获取，位于本地联接和筛选之前。"
+          }
+        }
+      }
+    },
     "Full Outer Join": {
       "comment": "Localized UI string.",
       "extractionState": "manual",
@@ -16804,6 +17974,48 @@
           "stringUnit": {
             "state": "translated",
             "value": "全外联接"
+          }
+        }
+      }
+    },
+    "Full refresh (all sources)": {
+      "comment": "Refresh details value for a full document refresh.",
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Vollständige Aktualisierung (alle Quellen)"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Full refresh (all sources)"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Actualización completa (todas las fuentes)"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "完全更新（すべてのソース）"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Atualização completa (todas as fontes)"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "完全刷新（所有数据源）"
           }
         }
       }
@@ -20597,6 +21809,48 @@
         }
       }
     },
+    "Live databases queried": {
+      "comment": "Refresh details row label for distinct live databases.",
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Abfragte Live-Datenbanken"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Live databases queried"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Bases de datos activas consultadas"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "クエリされたライブデータベース"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Bancos de dados ativos consultados"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已查询的实时数据库"
+          }
+        }
+      }
+    },
     "Local": {
       "comment": "Localized UI string.",
       "extractionState": "manual",
@@ -20669,6 +21923,48 @@
         }
       }
     },
+    "Local composition time": {
+      "comment": "Refresh details row label for local composition time.",
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Lokale Kompositionszeit"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Local composition time"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Tiempo de composición local"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ローカル構成時間"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Tempo de composição local"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "本地组合时间"
+          }
+        }
+      }
+    },
     "Locate File…": {
       "comment": "Refresh alert button that opens a file chooser for the missing database.",
       "extractionState": "manual",
@@ -20737,6 +22033,48 @@
           "stringUnit": {
             "state": "translated",
             "value": "定位“%@”"
+          }
+        }
+      }
+    },
+    "Logical result rows before pagination; group headers and footers are not counted.": {
+      "comment": "Refresh details note explaining report row scope.",
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Logische Ergebniszeilen vor der Seitenaufteilung; Gruppenkopf- und -fußzeilen werden nicht gezählt."
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Logical result rows before pagination; group headers and footers are not counted."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Filas de resultado lógicas antes de la paginación; los encabezados y pies de grupo no se cuentan."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ページ分割前の論理結果行です。グループヘッダーとフッターは含まれません。"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Linhas lógicas do resultado antes da paginação; cabeçalhos e rodapés de grupo não são contados."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "分页前的逻辑结果行；不计入分组页眉和页脚。"
           }
         }
       }
@@ -22534,6 +23872,90 @@
         }
       }
     },
+    "Network database": {
+      "comment": "Refresh details note for a network database identity.",
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Netzwerkdatenbank"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Network database"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Base de datos de red"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ネットワークデータベース"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Banco de dados de rede"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "网络数据库"
+          }
+        }
+      }
+    },
+    "Network databases": {
+      "comment": "Refresh details row label for network databases queried.",
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Netzwerkdatenbanken"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Network databases"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Bases de datos de red"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ネットワークデータベース"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Bancos de dados de rede"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "网络数据库"
+          }
+        }
+      }
+    },
     "New Composition…": {
       "comment": "File menu item that starts a new composition from existing reports.",
       "extractionState": "manual",
@@ -23470,38 +24892,488 @@
         }
       }
     },
-    "No report layout; showing %lu cached rows.": {
-      "comment": "Viewer status line when a node with no elements is shown as a row grid. %lu is the row count.",
+    "No report layout; showing %1$lld report rows · Refresh time unavailable": {
+      "comment": "Viewer status line for a row grid from a previously published result whose refresh time is unknown. Argument 1 selects singular/plural; argument 2 is the grouped row count.",
       "extractionState": "manual",
       "localizations": {
         "de": {
           "stringUnit": {
             "state": "translated",
-            "value": "Kein Berichtslayout; %lu zwischengespeicherte Zeilen werden angezeigt."
+            "value": "Kein Berichtslayout; %2$@ %#@rows@ in der Tabellenansicht · Aktualisierungszeit nicht verfügbar"
+          },
+          "substitutions": {
+            "rows": {
+              "argNum": 1,
+              "formatSpecifier": "lld",
+              "variations": {
+                "plural": {
+                  "one": {
+                    "stringUnit": {
+                      "state": "translated",
+                      "value": "Berichtszeile"
+                    }
+                  },
+                  "other": {
+                    "stringUnit": {
+                      "state": "translated",
+                      "value": "Berichtszeilen"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No report layout; showing %2$@ %#@rows@ · Refresh time unavailable"
+          },
+          "substitutions": {
+            "rows": {
+              "argNum": 1,
+              "formatSpecifier": "lld",
+              "variations": {
+                "plural": {
+                  "one": {
+                    "stringUnit": {
+                      "state": "translated",
+                      "value": "report row"
+                    }
+                  },
+                  "other": {
+                    "stringUnit": {
+                      "state": "translated",
+                      "value": "report rows"
+                    }
+                  }
+                }
+              }
+            }
           }
         },
         "es": {
           "stringUnit": {
             "state": "translated",
-            "value": "Sin diseño de informe; se muestran %lu filas en caché."
+            "value": "Sin diseño de informe; mostrando %2$@ %#@rows@ · Hora de actualización no disponible"
+          },
+          "substitutions": {
+            "rows": {
+              "argNum": 1,
+              "formatSpecifier": "lld",
+              "variations": {
+                "plural": {
+                  "one": {
+                    "stringUnit": {
+                      "state": "translated",
+                      "value": "fila del informe"
+                    }
+                  },
+                  "other": {
+                    "stringUnit": {
+                      "state": "translated",
+                      "value": "filas del informe"
+                    }
+                  }
+                }
+              }
+            }
           }
         },
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "レポートレイアウトがありません。キャッシュされた %lu 行を表示しています。"
+            "value": "レポートレイアウトがありません。%2$@ %#@rows@を表示中 · 更新日時は利用できません"
+          },
+          "substitutions": {
+            "rows": {
+              "argNum": 1,
+              "formatSpecifier": "lld",
+              "variations": {
+                "plural": {
+                  "other": {
+                    "stringUnit": {
+                      "state": "translated",
+                      "value": "レポート行"
+                    }
+                  }
+                }
+              }
+            }
           }
         },
         "pt-BR": {
           "stringUnit": {
             "state": "translated",
-            "value": "Sem layout de relatório; mostrando %lu linhas em cache."
+            "value": "Sem layout de relatório; mostrando %2$@ %#@rows@ · Horário da atualização indisponível"
+          },
+          "substitutions": {
+            "rows": {
+              "argNum": 1,
+              "formatSpecifier": "lld",
+              "variations": {
+                "plural": {
+                  "one": {
+                    "stringUnit": {
+                      "state": "translated",
+                      "value": "linha do relatório"
+                    }
+                  },
+                  "other": {
+                    "stringUnit": {
+                      "state": "translated",
+                      "value": "linhas do relatório"
+                    }
+                  }
+                }
+              }
+            }
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "没有报表布局；正在显示 %lu 行缓存行。"
+            "value": "没有报表布局；正在显示 %2$@ %#@rows@ · 刷新时间不可用"
+          },
+          "substitutions": {
+            "rows": {
+              "argNum": 1,
+              "formatSpecifier": "lld",
+              "variations": {
+                "plural": {
+                  "other": {
+                    "stringUnit": {
+                      "state": "translated",
+                      "value": "报表行"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "No report layout; showing %1$lld report rows · Refreshed %3$@": {
+      "comment": "Viewer status line for a row grid from a previously published result with a verified refresh time. Argument 1 selects singular/plural, argument 2 is the grouped row count, argument 3 the localized refresh date and time.",
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Kein Berichtslayout; %2$@ %#@rows@ in der Tabellenansicht · Aktualisiert: %3$@"
+          },
+          "substitutions": {
+            "rows": {
+              "argNum": 1,
+              "formatSpecifier": "lld",
+              "variations": {
+                "plural": {
+                  "one": {
+                    "stringUnit": {
+                      "state": "translated",
+                      "value": "Berichtszeile"
+                    }
+                  },
+                  "other": {
+                    "stringUnit": {
+                      "state": "translated",
+                      "value": "Berichtszeilen"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No report layout; showing %2$@ %#@rows@ · Refreshed %3$@"
+          },
+          "substitutions": {
+            "rows": {
+              "argNum": 1,
+              "formatSpecifier": "lld",
+              "variations": {
+                "plural": {
+                  "one": {
+                    "stringUnit": {
+                      "state": "translated",
+                      "value": "report row"
+                    }
+                  },
+                  "other": {
+                    "stringUnit": {
+                      "state": "translated",
+                      "value": "report rows"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Sin diseño de informe; mostrando %2$@ %#@rows@ · Actualizado: %3$@"
+          },
+          "substitutions": {
+            "rows": {
+              "argNum": 1,
+              "formatSpecifier": "lld",
+              "variations": {
+                "plural": {
+                  "one": {
+                    "stringUnit": {
+                      "state": "translated",
+                      "value": "fila del informe"
+                    }
+                  },
+                  "other": {
+                    "stringUnit": {
+                      "state": "translated",
+                      "value": "filas del informe"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "レポートレイアウトがありません。%2$@ %#@rows@を表示中 · 更新日時: %3$@"
+          },
+          "substitutions": {
+            "rows": {
+              "argNum": 1,
+              "formatSpecifier": "lld",
+              "variations": {
+                "plural": {
+                  "other": {
+                    "stringUnit": {
+                      "state": "translated",
+                      "value": "レポート行"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Sem layout de relatório; mostrando %2$@ %#@rows@ · Atualizado em %3$@"
+          },
+          "substitutions": {
+            "rows": {
+              "argNum": 1,
+              "formatSpecifier": "lld",
+              "variations": {
+                "plural": {
+                  "one": {
+                    "stringUnit": {
+                      "state": "translated",
+                      "value": "linha do relatório"
+                    }
+                  },
+                  "other": {
+                    "stringUnit": {
+                      "state": "translated",
+                      "value": "linhas do relatório"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "没有报表布局；正在显示 %2$@ %#@rows@ · 刷新时间：%3$@"
+          },
+          "substitutions": {
+            "rows": {
+              "argNum": 1,
+              "formatSpecifier": "lld",
+              "variations": {
+                "plural": {
+                  "other": {
+                    "stringUnit": {
+                      "state": "translated",
+                      "value": "报表行"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "No report layout; showing %1$lld report rows.": {
+      "comment": "Viewer status line when a node with no layout is shown as a row grid. Argument 1 selects singular/plural; argument 2 is the grouped row count.",
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Kein Berichtslayout; %2$@ %#@rows@ in der Tabellenansicht."
+          },
+          "substitutions": {
+            "rows": {
+              "argNum": 1,
+              "formatSpecifier": "lld",
+              "variations": {
+                "plural": {
+                  "one": {
+                    "stringUnit": {
+                      "state": "translated",
+                      "value": "Berichtszeile"
+                    }
+                  },
+                  "other": {
+                    "stringUnit": {
+                      "state": "translated",
+                      "value": "Berichtszeilen"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No report layout; showing %2$@ %#@rows@."
+          },
+          "substitutions": {
+            "rows": {
+              "argNum": 1,
+              "formatSpecifier": "lld",
+              "variations": {
+                "plural": {
+                  "one": {
+                    "stringUnit": {
+                      "state": "translated",
+                      "value": "report row"
+                    }
+                  },
+                  "other": {
+                    "stringUnit": {
+                      "state": "translated",
+                      "value": "report rows"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Sin diseño de informe; mostrando %2$@ %#@rows@."
+          },
+          "substitutions": {
+            "rows": {
+              "argNum": 1,
+              "formatSpecifier": "lld",
+              "variations": {
+                "plural": {
+                  "one": {
+                    "stringUnit": {
+                      "state": "translated",
+                      "value": "fila del informe"
+                    }
+                  },
+                  "other": {
+                    "stringUnit": {
+                      "state": "translated",
+                      "value": "filas del informe"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "レポートレイアウトがありません。%2$@ %#@rows@を表示しています。"
+          },
+          "substitutions": {
+            "rows": {
+              "argNum": 1,
+              "formatSpecifier": "lld",
+              "variations": {
+                "plural": {
+                  "other": {
+                    "stringUnit": {
+                      "state": "translated",
+                      "value": "レポート行"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Sem layout de relatório; mostrando %2$@ %#@rows@."
+          },
+          "substitutions": {
+            "rows": {
+              "argNum": 1,
+              "formatSpecifier": "lld",
+              "variations": {
+                "plural": {
+                  "one": {
+                    "stringUnit": {
+                      "state": "translated",
+                      "value": "linha do relatório"
+                    }
+                  },
+                  "other": {
+                    "stringUnit": {
+                      "state": "translated",
+                      "value": "linhas do relatório"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "没有报表布局；正在显示 %2$@ %#@rows@。"
+          },
+          "substitutions": {
+            "rows": {
+              "argNum": 1,
+              "formatSpecifier": "lld",
+              "variations": {
+                "plural": {
+                  "other": {
+                    "stringUnit": {
+                      "state": "translated",
+                      "value": "报表行"
+                    }
+                  }
+                }
+              }
+            }
           }
         }
       }
@@ -23898,6 +25770,48 @@
           "stringUnit": {
             "state": "translated",
             "value": "不满足"
+          }
+        }
+      }
+    },
+    "Not rendered (no report layout)": {
+      "comment": "Refresh details value when the report has no layout and is shown as a row grid.",
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Nicht gerendert (kein Berichtslayout)"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Not rendered (no report layout)"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No renderizado (sin diseño de informe)"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "レンダリングされていません（レポートレイアウトなし）"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Não renderizado (sem layout de relatório)"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "未渲染（没有报表布局）"
           }
         }
       }
@@ -24299,6 +26213,48 @@
           "stringUnit": {
             "state": "translated",
             "value": "打开失败"
+          }
+        }
+      }
+    },
+    "Open More Report Actions and choose Refresh Details… to review refresh time, sources, rows received, and timings.": {
+      "comment": "Accessibility help for the viewer status line describing the refresh details affordance.",
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Öffnen Sie „Weitere Berichtsaktionen“ und wählen Sie „Aktualisierungsdetails…“, um Aktualisierungszeit, Quellen, empfangene Zeilen und Zeiten zu prüfen."
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Open More Report Actions and choose Refresh Details… to review refresh time, sources, rows received, and timings."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Abra Más acciones del informe y elija Detalles de la actualización… para revisar la hora de actualización, las fuentes, las filas recibidas y los tiempos."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "「レポートのその他の操作」を開き、「更新の詳細…」を選択すると、更新日時、ソース、受信した行数、所要時間を確認できます。"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Abra Mais ações do relatório e escolha Detalhes da atualização… para revisar o horário da atualização, as fontes, as linhas recebidas e os tempos."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "打开“更多报表操作”，选择“刷新详情…”以查看刷新时间、数据源、接收的行数和耗时。"
           }
         }
       }
@@ -25415,6 +27371,48 @@
           "stringUnit": {
             "state": "translated",
             "value": "页面大小："
+          }
+        }
+      }
+    },
+    "Pages rendered": {
+      "comment": "Refresh details row label for the rendered PDF page count.",
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Gerenderte Seiten"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Pages rendered"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Páginas renderizadas"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "レンダリングされたページ"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Páginas renderizadas"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已渲染页面"
           }
         }
       }
@@ -27013,6 +29011,90 @@
         }
       }
     },
+    "Refresh Details": {
+      "comment": "Title of the refresh details sheet.",
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Aktualisierungsdetails"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Refresh Details"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Detalles de la actualización"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "更新の詳細"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Detalhes da atualização"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "刷新详情"
+          }
+        }
+      }
+    },
+    "Refresh Details…": {
+      "comment": "Viewer menu item that opens the refresh details sheet.",
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Aktualisierungsdetails…"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Refresh Details…"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Detalles de la actualización…"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "更新の詳細…"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Detalhes da atualização…"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "刷新详情…"
+          }
+        }
+      }
+    },
     "Refresh Report": {
       "comment": "Accessibility description for the refresh button icon.",
       "extractionState": "manual",
@@ -27085,6 +29167,90 @@
         }
       }
     },
+    "Refresh cancelled.": {
+      "comment": "Viewer status line when a refresh is cancelled and no previous result is available.",
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Aktualisierung abgebrochen."
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Refresh cancelled."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Actualización cancelada."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "更新はキャンセルされました。"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Atualização cancelada."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "刷新已取消。"
+          }
+        }
+      }
+    },
+    "Refresh details are unavailable for this result. Refresh the report to record them.": {
+      "comment": "Refresh details message when no verified telemetry exists for the result.",
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Für dieses Ergebnis sind keine Aktualisierungsdetails verfügbar. Aktualisieren Sie den Bericht, um sie zu erfassen."
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Refresh details are unavailable for this result. Refresh the report to record them."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Los detalles de actualización no están disponibles para este resultado. Actualice el informe para registrarlos."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "この結果には更新の詳細がありません。記録するにはレポートを更新してください。"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Os detalhes da atualização não estão disponíveis para este resultado. Atualize o relatório para registrá-los."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "此结果没有可用的刷新详情。请刷新报表以记录这些信息。"
+          }
+        }
+      }
+    },
     "Refresh failed.": {
       "comment": "Viewer status line: the refresh failed with no more specific reason.",
       "extractionState": "manual",
@@ -27117,6 +29283,48 @@
           "stringUnit": {
             "state": "translated",
             "value": "刷新失败。"
+          }
+        }
+      }
+    },
+    "Refresh scope": {
+      "comment": "Refresh details row label for the refresh scope.",
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Aktualisierungsumfang"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Refresh scope"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Alcance de la actualización"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "更新範囲"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Escopo da atualização"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "刷新范围"
           }
         }
       }
@@ -27643,42 +29851,6 @@
         }
       }
     },
-    "Rendered %1$@ from %2$@.": {
-      "comment": "Status line after rendering. %1$@ is the page count phrase, %2$@ is the cached-row count phrase.",
-      "extractionState": "manual",
-      "localizations": {
-        "de": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "%1$@ aus %2$@ gerendert."
-          }
-        },
-        "es": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Se generó %1$@ a partir de %2$@."
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "%1$@ を %2$@ からレンダリングしました。"
-          }
-        },
-        "pt-BR": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Renderizado %1$@ de %2$@."
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "已渲染 %1$@，数据来自 %2$@。"
-          }
-        }
-      }
-    },
     "Rendered Page Size: %@": {
       "comment": "Viewer status line. %@ is a paper name such as A4.",
       "extractionState": "manual",
@@ -28071,6 +30243,48 @@
           "stringUnit": {
             "state": "translated",
             "value": "报表名称"
+          }
+        }
+      }
+    },
+    "Report rows": {
+      "comment": "Refresh details row label for the selected report's logical result rows.",
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Berichtszeilen"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Report rows"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Filas del informe"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "レポート行"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Linhas do relatório"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "报表行"
           }
         }
       }
@@ -28507,6 +30721,48 @@
         }
       }
     },
+    "Review refresh time, sources, rows received, and timings.": {
+      "comment": "Tooltip for the viewer refresh details menu item.",
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Aktualisierungszeit, Quellen, empfangene Zeilen und Zeiten prüfen."
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Review refresh time, sources, rows received, and timings."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Revisar la hora de actualización, las fuentes, las filas recibidas y los tiempos."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "更新日時、ソース、受信した行数、所要時間を確認します。"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Revisar o horário da atualização, as fontes, as linhas recebidas e os tempos."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "查看刷新时间、数据源、接收的行数和耗时。"
+          }
+        }
+      }
+    },
     "Right": {
       "comment": "Localized UI string.",
       "extractionState": "manual",
@@ -28647,6 +30903,48 @@
           "stringUnit": {
             "state": "translated",
             "value": "结果输出（按顺序）"
+          }
+        }
+      }
+    },
+    "Rows received": {
+      "comment": "Refresh details row label for rows received from source fetches.",
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Empfangene Zeilen"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Rows received"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Filas recibidas"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "受信した行数"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Linhas recebidas"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "接收的行数"
           }
         }
       }
@@ -29053,6 +31351,90 @@
           "stringUnit": {
             "state": "translated",
             "value": "SQLite 文件："
+          }
+        }
+      }
+    },
+    "SQLite file": {
+      "comment": "Refresh details note for an external SQLite file identity.",
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "SQLite-Datei"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "SQLite file"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Archivo SQLite"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "SQLite ファイル"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Arquivo SQLite"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "SQLite 文件"
+          }
+        }
+      }
+    },
+    "SQLite files": {
+      "comment": "Refresh details row label for external SQLite files queried.",
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "SQLite-Dateien"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "SQLite files"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Archivos SQLite"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "SQLite ファイル"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Arquivos SQLite"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "SQLite 文件"
           }
         }
       }
@@ -30106,6 +32488,90 @@
         }
       }
     },
+    "Selected report": {
+      "comment": "Refresh details row label for the selected report name.",
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ausgewählter Bericht"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Selected report"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Informe seleccionado"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "選択したレポート"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Relatório selecionado"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "所选报表"
+          }
+        }
+      }
+    },
+    "Selected report only": {
+      "comment": "Refresh details value for a selected-report refresh.",
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Nur ausgewählter Bericht"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Selected report only"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Solo el informe seleccionado"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "選択したレポートのみ"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Somente o relatório selecionado"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "仅所选报表"
+          }
+        }
+      }
+    },
     "Selects document named %@.": {
       "comment": "Localized UI string.",
       "extractionState": "manual",
@@ -30692,6 +33158,174 @@
         }
       }
     },
+    "Showing previous result — refresh cancelled · Refresh time unavailable": {
+      "comment": "Viewer status line when a refresh is cancelled and the previous result is still shown but its refresh time is unknown.",
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Vorheriges Ergebnis wird angezeigt – Aktualisierung abgebrochen · Aktualisierungszeit nicht verfügbar"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Showing previous result — refresh cancelled · Refresh time unavailable"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Mostrando el resultado anterior — actualización cancelada · Hora de actualización no disponible"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "前回の結果を表示しています — 更新はキャンセルされました · 更新日時は利用できません"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Mostrando o resultado anterior — atualização cancelada · Horário da atualização indisponível"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "正在显示上一个结果 — 刷新已取消 · 刷新时间不可用"
+          }
+        }
+      }
+    },
+    "Showing previous result — refresh cancelled · Refreshed %1$@": {
+      "comment": "Viewer status line when a refresh is cancelled and the previous result is still shown. %1$@ is the verified refresh date and time of the previous result.",
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Vorheriges Ergebnis wird angezeigt – Aktualisierung abgebrochen · Aktualisiert: %1$@"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Showing previous result — refresh cancelled · Refreshed %1$@"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Mostrando el resultado anterior — actualización cancelada · Actualizado: %1$@"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "前回の結果を表示しています — 更新はキャンセルされました · 更新日時: %1$@"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Mostrando o resultado anterior — atualização cancelada · Atualizado em %1$@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "正在显示上一个结果 — 刷新已取消 · 刷新时间：%1$@"
+          }
+        }
+      }
+    },
+    "Showing previous result — refresh failed: %1$@ · Refresh time unavailable": {
+      "comment": "Viewer status line when a refresh fails and the previous result is still shown but its refresh time is unknown. %1$@ is the error message.",
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Vorheriges Ergebnis wird angezeigt – Aktualisierung fehlgeschlagen: %1$@ · Aktualisierungszeit nicht verfügbar"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Showing previous result — refresh failed: %1$@ · Refresh time unavailable"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Mostrando el resultado anterior — la actualización falló: %1$@ · Hora de actualización no disponible"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "前回の結果を表示しています — 更新に失敗しました: %1$@ · 更新日時は利用できません"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Mostrando o resultado anterior — a atualização falhou: %1$@ · Horário da atualização indisponível"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "正在显示上一个结果 — 刷新失败：%1$@ · 刷新时间不可用"
+          }
+        }
+      }
+    },
+    "Showing previous result — refresh failed: %1$@ · Refreshed %2$@": {
+      "comment": "Viewer status line when a refresh fails and the previous result is still shown. %1$@ is the error message and %2$@ the verified refresh date and time of the previous result.",
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Vorheriges Ergebnis wird angezeigt – Aktualisierung fehlgeschlagen: %1$@ · Aktualisiert: %2$@"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Showing previous result — refresh failed: %1$@ · Refreshed %2$@"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Mostrando el resultado anterior — la actualización falló: %1$@ · Actualizado: %2$@"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "前回の結果を表示しています — 更新に失敗しました: %1$@ · 更新日時: %2$@"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Mostrando o resultado anterior — a atualização falhou: %1$@ · Atualizado em %2$@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "正在显示上一个结果 — 刷新失败：%1$@ · 刷新时间：%2$@"
+          }
+        }
+      }
+    },
     "Shows toolbox.": {
       "comment": "Localized UI string.",
       "extractionState": "manual",
@@ -31156,6 +33790,48 @@
           "stringUnit": {
             "state": "translated",
             "value": "源查询"
+          }
+        }
+      }
+    },
+    "Source execution time": {
+      "comment": "Refresh details row label for source execution time.",
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ausführungszeit der Quellen"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Source execution time"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Tiempo de ejecución de las fuentes"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ソースの実行時間"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Tempo de execução das fontes"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "数据源执行时间"
           }
         }
       }
@@ -32862,6 +35538,90 @@
         }
       }
     },
+    "The composed result could not be cached.": {
+      "comment": "Composed cache failure.",
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Das zusammengesetzte Ergebnis konnte nicht zwischengespeichert werden."
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The composed result could not be cached."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No se pudo almacenar en caché el resultado compuesto."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "構成結果をキャッシュできませんでした。"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Não foi possível armazenar em cache o resultado composto."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无法缓存组合结果。"
+          }
+        }
+      }
+    },
+    "The composed result could not be published.": {
+      "comment": "Composed refresh publication failure without a detail.",
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Das zusammengesetzte Ergebnis konnte nicht veröffentlicht werden."
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The composed result could not be published."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No se pudo publicar el resultado compuesto."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "構成結果を公開できませんでした。"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Não foi possível publicar o resultado composto."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无法发布组合结果。"
+          }
+        }
+      }
+    },
     "The composed result table could not be read completely for non-finite validation.": {
       "comment": "Composed validation read failure detail.",
       "extractionState": "manual",
@@ -33038,6 +35798,48 @@
           "stringUnit": {
             "state": "translated",
             "value": "组合连接失败。"
+          }
+        }
+      }
+    },
+    "The composition scratch file could not be removed.": {
+      "comment": "Composed scratch cleanup failure.",
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Die temporäre Datei der Komposition konnte nicht entfernt werden."
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The composition scratch file could not be removed."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No se pudo eliminar el archivo temporal de la composición."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "構成の一時ファイルを削除できませんでした。"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Não foi possível remover o arquivo temporário da composição."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无法删除组合临时文件。"
           }
         }
       }
@@ -34842,6 +37644,48 @@
         }
       }
     },
+    "The refresh result could not be published.": {
+      "comment": "Refresh publication failure without a detail.",
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Das Aktualisierungsergebnis konnte nicht veröffentlicht werden."
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The refresh result could not be published."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No se pudo publicar el resultado de la actualización."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "更新結果を公開できませんでした。"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Não foi possível publicar o resultado da atualização."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无法发布刷新结果。"
+          }
+        }
+      }
+    },
     "The refresh result was not staged.": {
       "comment": "No staged result to fill.",
       "extractionState": "manual",
@@ -34874,6 +37718,90 @@
           "stringUnit": {
             "state": "translated",
             "value": "刷新结果未暂存。"
+          }
+        }
+      }
+    },
+    "The refresh telemetry does not belong to the staged generation.": {
+      "comment": "Telemetry/generation mismatch on publication.",
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Die Aktualisierungstelemetrie gehört nicht zur bereitgestellten Generation."
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The refresh telemetry does not belong to the staged generation."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "La telemetría de actualización no pertenece a la generación preparada."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "更新テレメトリはステージ済みの世代に属していません。"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "A telemetria da atualização não pertence à geração preparada."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "刷新遥测不属于暂存的代次。"
+          }
+        }
+      }
+    },
+    "The refresh was cancelled before publication.": {
+      "comment": "Refresh cancelled before publication.",
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Die Aktualisierung wurde vor der Veröffentlichung abgebrochen."
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The refresh was cancelled before publication."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "La actualización se canceló antes de publicarse."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "更新は公開前にキャンセルされました。"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "A atualização foi cancelada antes da publicação."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "刷新在发布前已取消。"
           }
         }
       }
@@ -36508,10 +39436,178 @@
       "extractionState": "manual",
       "shouldTranslate": false
     },
+    "Time spent executing source queries, excluding connection setup.": {
+      "comment": "Refresh details note explaining source execution time.",
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Zeit für die Ausführung der Quellabfragen ohne Verbindungsaufbau."
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Time spent executing source queries, excluding connection setup."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Tiempo dedicado a ejecutar las consultas de origen, sin incluir la conexión."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "接続のセットアップを除く、ソースクエリの実行時間です。"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Tempo gasto executando as consultas de origem, sem incluir a conexão."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "执行数据源查询的时间，不含连接建立。"
+          }
+        }
+      }
+    },
+    "Time spent joining, filtering, and aggregating rows locally.": {
+      "comment": "Refresh details note explaining local composition time.",
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Zeit für lokale Joins, Filter und Aggregationen."
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Time spent joining, filtering, and aggregating rows locally."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Tiempo dedicado a unir, filtrar y agregar filas localmente."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ローカルで行の結合、フィルター、集計に費やした時間です。"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Tempo gasto juntando, filtrando e agregando linhas localmente."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "本地联接、筛选和聚合行所花的时间。"
+          }
+        }
+      }
+    },
     "TimesNewRomanPSMT": {
       "comment": "Font family name. Technical; do not translate.",
       "extractionState": "manual",
       "shouldTranslate": false
+    },
+    "Timing information is unavailable for this result.": {
+      "comment": "Refresh details note when timing information is unavailable.",
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Für dieses Ergebnis sind keine Zeitangaben verfügbar."
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Timing information is unavailable for this result."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "La información de tiempos no está disponible para este resultado."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "この結果の所要時間情報は利用できません。"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "As informações de tempo não estão disponíveis para este resultado."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "此结果没有可用的耗时信息。"
+          }
+        }
+      }
+    },
+    "Timings": {
+      "comment": "Refresh details row label when timings are unavailable.",
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Zeiten"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Timings"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Tiempos"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "所要時間"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Tempos"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "耗时"
+          }
+        }
+      }
     },
     "Tip": {
       "comment": "Accessibility description for the tip icon.",
@@ -36729,6 +39825,48 @@
         }
       }
     },
+    "Total refresh time": {
+      "comment": "Refresh details row label for total refresh time.",
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Gesamte Aktualisierungszeit"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Total refresh time"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Tiempo total de actualización"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "合計更新時間"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Tempo total da atualização"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "总刷新时间"
+          }
+        }
+      }
+    },
     "Transaction Complete": {
       "comment": "Localized UI string.",
       "extractionState": "manual",
@@ -36923,6 +40061,48 @@
       "comment": "Paper size name. Keep US Letter and the dimensions.",
       "extractionState": "manual",
       "shouldTranslate": false
+    },
+    "Unavailable": {
+      "comment": "Value shown when a refresh detail is not available.",
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Nicht verfügbar"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Unavailable"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No disponible"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "利用できません"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Indisponível"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "不可用"
+          }
+        }
+      }
     },
     "Undefined": {
       "comment": "Localized UI string.",
@@ -37653,6 +40833,48 @@
       "comment": "Number data type.",
       "extractionState": "manual",
       "shouldTranslate": false
+    },
+    "Verified refresh time": {
+      "comment": "Refresh details row label for the verified publication time.",
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Bestätigte Aktualisierungszeit"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Verified refresh time"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Hora de actualización verificada"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "確認済みの更新日時"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Horário verificado da atualização"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已验证的刷新时间"
+          }
+        }
+      }
     },
     "Verify or update the connection settings, then click Save & Refresh.": {
       "comment": "Connection window status prompt when editing an existing connection.",

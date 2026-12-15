@@ -65,6 +65,42 @@
 @property (nonatomic, readonly) MADOperationQueue *refreshQueue;
 @end
 
+@interface MADMacViewerViewController (MADSmokeRefreshStatus)
++ (NSString *)statusMessageForPageCount:(NSUInteger)pageCount
+							   rowCount:(NSUInteger)rowCount
+						 isFreshRefresh:(BOOL)isFreshRefresh
+							refreshDate:(nullable NSDate *)refreshDate
+								 locale:(nullable NSLocale *)locale
+								 bundle:(nullable NSBundle *)bundle;
++ (NSString *)gridStatusMessageForRowCount:(NSUInteger)rowCount
+							isFreshRefresh:(BOOL)isFreshRefresh
+							  refreshDate:(nullable NSDate *)refreshDate
+								   locale:(nullable NSLocale *)locale
+								   bundle:(nullable NSBundle *)bundle;
++ (NSString *)failureStatusMessageForError:(nullable NSError *)error
+						 hasPreviousResult:(BOOL)hasPreviousResult
+					   previousRefreshDate:(nullable NSDate *)previousRefreshDate
+									locale:(nullable NSLocale *)locale
+									bundle:(nullable NSBundle *)bundle;
++ (NSString *)cancellationStatusMessageWithPreviousResult:(BOOL)hasPreviousResult
+									  previousRefreshDate:(nullable NSDate *)previousRefreshDate
+												   locale:(nullable NSLocale *)locale
+												   bundle:(nullable NSBundle *)bundle;
++ (NSDictionary<NSString *, id> *)refreshDetailsDictionaryForResult:(nullable MADDataResult *)result
+														   telemetry:(nullable MADRefreshTelemetry *)telemetry
+															nodeName:(NSString *)nodeName
+														   pageCount:(NSUInteger)pageCount
+														  pagesKnown:(BOOL)pagesKnown
+															 rowGrid:(BOOL)rowGrid
+															  locale:(nullable NSLocale *)locale
+															  bundle:(nullable NSBundle *)bundle
+															timeZone:(nullable NSTimeZone *)timeZone;
+- (NSMenu *)buildOverflowMenu;
+- (NSDictionary<NSString *, id> *)currentRefreshDetailsDictionary;
+- (nullable NSViewController *)makeRefreshDetailsController;
+- (void)showRefreshDetailsAction:(nullable id)sender;
+@end
+
 @interface MADMacViewerViewController (MADSmokeReviewedExport)
 - (BOOL)exportReviewedQuery:(nullable RptqQuery *)query
 			 reviewedResult:(nullable MADDataResult *)reviewedResult
@@ -596,6 +632,154 @@ static NSString *MADSmokeBuildStandardReport(NSURL *sourceURL, NSURL *madURL, NS
 	MADArchiveManager *writer = [[MADArchiveManager alloc] initWithFileWrapperURL:store.gutsURL archiveURL:madURL];
 	writer.composed = NO;
 	if (![writer archive:YES]) { if (outError) *outError = @"archive failed"; return nil; }
+	return madURL.path;
+}
+
+static void MADSmokeInstallLocalizationResources(NSString *resourcesPath) {
+	NSFileManager *fm = [NSFileManager defaultManager];
+	NSString *mainResources = [[NSBundle mainBundle] resourcePath];
+	if (mainResources.length == 0 || [mainResources isEqualToString:resourcesPath]) return;
+	for (NSString *name in [fm contentsOfDirectoryAtPath:resourcesPath error:NULL]) {
+		if (![name.pathExtension isEqualToString:@"lproj"]) continue;
+		NSString *source = [resourcesPath stringByAppendingPathComponent:name];
+		NSString *destination = [mainResources stringByAppendingPathComponent:name];
+		[fm removeItemAtPath:destination error:NULL];
+		[fm copyItemAtPath:source toPath:destination error:NULL];
+	}
+}
+
+static void MADSmokeConfigureEnglishViewer(MADMacViewerViewController *viewer) {
+	[viewer setValue:[NSLocale localeWithLocaleIdentifier:@"en_US"] forKey:@"localizationLocale"];
+	[viewer setValue:[NSBundle mainBundle] forKey:@"localizationBundle"];
+}
+
+static NSString *MADSmokeFormattedDate(NSDate *date, NSLocale *locale) {
+	NSDateFormatter *formatter = [[NSDateFormatter alloc] init];
+	formatter.locale = locale;
+	formatter.dateStyle = NSDateFormatterMediumStyle;
+	formatter.timeStyle = NSDateFormatterShortStyle;
+	return [formatter stringFromDate:date] ?: @"";
+}
+
+static void MADSmokeCollectViews(NSView *view, NSMutableArray<NSView *> *views) {
+	if (view == nil) return;
+	[views addObject:view];
+	for (NSView *subview in view.subviews) {
+		MADSmokeCollectViews(subview, views);
+	}
+}
+
+static NSDictionary<NSString *, id> *MADSmokeDetailRow(NSDictionary<NSString *, id> *content, NSString *identifier) {
+	for (NSDictionary<NSString *, id> *row in content[@"rows"]) {
+		if ([row[@"id"] isEqualToString:identifier]) return row;
+	}
+	return nil;
+}
+
+static BOOL MADSmokeWaitForViewerRefresh(MADMacViewerViewController *viewer,
+										MADMacDocument *doc,
+										NSTimeInterval timeout) {
+	NSDate *deadline = [NSDate dateWithTimeIntervalSinceNow:timeout];
+	while (deadline.timeIntervalSinceNow > 0) {
+		NSNumber *active = [viewer valueForKey:@"activeRefreshGeneration"];
+		if (active.unsignedIntegerValue == 0 && doc.refreshQueue.operationCount == 0) {
+			[[NSRunLoop currentRunLoop] runMode:NSDefaultRunLoopMode
+									 beforeDate:[NSDate dateWithTimeIntervalSinceNow:0.01]];
+			active = [viewer valueForKey:@"activeRefreshGeneration"];
+			if (active.unsignedIntegerValue == 0 && doc.refreshQueue.operationCount == 0) return YES;
+		}
+		[[NSRunLoop currentRunLoop] runMode:NSDefaultRunLoopMode
+								 beforeDate:[NSDate dateWithTimeIntervalSinceNow:0.02]];
+	}
+	return NO;
+}
+
+// Builds a standard report over a deterministic `items` table with `rowCount` rows and,
+// when requested, a detail data field bound to `amount` so the Viewer renders pages.
+static NSString *MADSmokeBuildItemsReport(NSString *directory, NSUInteger rowCount, BOOL withLayout, NSString **outError) {
+	NSFileManager *fm = [NSFileManager defaultManager];
+	[fm createDirectoryAtPath:directory withIntermediateDirectories:YES attributes:nil error:NULL];
+	NSURL *sourceURL = [NSURL fileURLWithPath:[directory stringByAppendingPathComponent:@"items.sqlite3"]];
+	NSMutableArray<NSString *> *statements = [NSMutableArray arrayWithObject:@"CREATE TABLE items (id INTEGER, name TEXT, amount REAL);"];
+	if (rowCount > 0) {
+		[statements addObject:[NSString stringWithFormat:
+			@"INSERT INTO items (id, name, amount) WITH RECURSIVE cnt(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM cnt WHERE x < %lu) SELECT x, printf('item-%%05d', x), x * 1.5 FROM cnt;",
+			(unsigned long)rowCount]];
+	}
+	if (!MADSmokeRunSQLite(sourceURL, statements)) {
+		if (outError) *outError = @"could not write items source";
+		return nil;
+	}
+	NSURL *madURL = [NSURL fileURLWithPath:[directory stringByAppendingPathComponent:@"items.mad"]];
+	MADDocumentStore *store = [MADDocumentStore storeForDocumentURL:madURL];
+	[fm removeItemAtURL:store.gutsURL error:NULL];
+	NSError *error = nil;
+	if (![store openWithError:&error]) { if (outError) *outError = error.localizedDescription; return nil; }
+	RptqStoreContext *context = store.context;
+	[context loadAllWithError:NULL];
+	RptqDocument *document = [RptqDocument newDocumentForManagedObjectContext:context];
+
+	RptqObject *database = [context insertObjectForEntity:@"RptqDatabase" identifier:10];
+	[database setValue:@"Sqlite 3" forKey:@"databaseDriverType"];
+	RptqObject *credential = [context insertObjectForEntity:@"RptqDatabaseCredentals" identifier:0];
+	[credential setValue:sourceURL.lastPathComponent forKey:@"dbname"];
+	[credential setValue:sourceURL.path forKey:@"host"];
+	[database setValue:credential forKey:@"ownedByUser"];
+
+	NSArray<NSString *> *fieldNames = @[@"id", @"name", @"amount"];
+	RptqObject *schemaTable = [context insertObjectForEntity:@"RptqDatabaseSchemaTable" identifier:11];
+	[schemaTable setValue:@"items" forKey:@"name"];
+	NSMutableArray *schemaFields = [NSMutableArray array];
+	int64_t fieldId = 20;
+	for (NSString *fieldName in fieldNames) {
+		RptqObject *schemaField = [context insertObjectForEntity:@"RptqDatabaseSchemaField" identifier:fieldId++];
+		[schemaField setValue:fieldName forKey:@"name"];
+		[schemaFields addObject:schemaField];
+	}
+	[database setValue:@[schemaTable] forKey:@"hasTables"];
+	[schemaTable setValue:schemaFields forKey:@"hasFields"];
+
+	RptqObject *query = [context insertObjectForEntity:@"RptqQuery" identifier:100];
+	[database setValue:@[query] forKey:@"hasQueries"];
+	RptqObject *queryTable = [context insertObjectForEntity:@"RptqQueryTable" identifier:200];
+	[queryTable setValue:schemaTable forKey:@"databaseSchemaTable"];
+	[queryTable setValue:query forKey:@"inQuery"];
+	NSMutableArray *queryFields = [NSMutableArray array];
+	RptqObject *amountQueryField = nil;
+	for (RptqObject *schemaField in schemaFields) {
+		RptqObject *field = [context insertObjectForEntity:@"RptqQueryField" identifier:0];
+		[field setValue:schemaField forKey:@"databaseSchemaField"];
+		[field setValue:queryTable forKey:@"inQueryTable"];
+		[queryFields addObject:field];
+		if ([[schemaField valueForKey:@"name"] isEqualToString:@"amount"]) amountQueryField = field;
+	}
+	[queryTable setValue:queryFields forKey:@"hasQueryFields"];
+	[document setValue:@[database] forKey:@"hasDatabaseSchemas"];
+
+	if (withLayout) {
+		RptqDocumentSection *detail = document.hasDetailSection;
+		if (detail.hasRows.count == 0) {
+			RptqDocumentSectionRows *row = (RptqDocumentSectionRows *)[context insertObjectForEntity:NSStringFromClass([RptqDocumentSectionRows class]) identifier:0];
+			row.rowNumber = 0;
+			row.inSection = detail;
+			[detail addHasRowsFixed:row];
+		}
+		if (amountQueryField == nil) amountQueryField = queryFields.lastObject;
+		RptqDocumentElementLabelDataField *label = (RptqDocumentElementLabelDataField *)[context insertObjectForEntity:NSStringFromClass([RptqDocumentElementLabelDataField class]) identifier:0];
+		label.type = MADPrintPageElementTypeLabelDynamic;
+		label.referencesQueryField = (RptqQueryField *)amountQueryField;
+		label.fieldID = @"amount";
+		label.tableID = @"items";
+		label.text = @"Amount";
+		[label setSizeWidth:140.0f height:20.0f];
+		[detail addDocumentObject:label withDropPoint:CGPointMake(12.0, 6.0) managedObjectContext:context];
+	}
+
+	if (![context save:&error]) { if (outError) *outError = error.localizedDescription; [store close]; return nil; }
+	[store close];
+	MADArchiveManager *writer = [[MADArchiveManager alloc] initWithFileWrapperURL:store.gutsURL archiveURL:madURL];
+	writer.composed = NO;
+	if (![writer archive:YES]) { if (outError) *outError = @"items archive failed"; return nil; }
 	return madURL.path;
 }
 
@@ -2665,6 +2849,737 @@ static int MADSmokeRecoverySuite(NSString *repoRoot) {
 	return 0;
 }
 
+static int MADSmokeViewerStatusSuite(NSString *appPath, NSString *repoRoot) {
+	(void)appPath;
+	(void)repoRoot;
+	NSFileManager *fm = [NSFileManager defaultManager];
+	NSString *root = [NSTemporaryDirectory() stringByAppendingPathComponent:
+		[NSString stringWithFormat:@"mad-viewer-status-%@", NSUUID.UUID.UUIDString]];
+	[fm createDirectoryAtPath:root withIntermediateDirectories:YES attributes:nil error:NULL];
+	NSLocale *en = [NSLocale localeWithLocaleIdentifier:@"en_US"];
+	NSLocale *de = [NSLocale localeWithLocaleIdentifier:@"de_DE"];
+	NSLocale *ja = [NSLocale localeWithLocaleIdentifier:@"ja_JP"];
+#define VIEWER_FAIL(code, ...) do { \
+		fprintf(stderr, __VA_ARGS__); \
+		[fm removeItemAtPath:root error:NULL]; \
+		return (code); \
+	} while (0)
+
+	// 1. Localized status formatting, grouping and plural rules.
+	NSString *msg = [MADMacViewerViewController statusMessageForPageCount:0 rowCount:0 locale:en];
+	if (![msg isEqualToString:@"0 pages · 0 report rows"]) VIEWER_FAIL(401, "FAIL: en 0/0 status '%s'\n", msg.UTF8String);
+	msg = [MADMacViewerViewController statusMessageForPageCount:1 rowCount:1 locale:en];
+	if (![msg isEqualToString:@"1 page · 1 report row"]) VIEWER_FAIL(402, "FAIL: en 1/1 status '%s'\n", msg.UTF8String);
+	msg = [MADMacViewerViewController statusMessageForPageCount:32 rowCount:1000 locale:en];
+	if (![msg isEqualToString:@"32 pages · 1,000 report rows"]) VIEWER_FAIL(403, "FAIL: en 32/1000 status '%s'\n", msg.UTF8String);
+	msg = [MADMacViewerViewController statusMessageForPageCount:1 rowCount:1000000 locale:en];
+	if (![msg isEqualToString:@"1 page · 1,000,000 report rows"]) VIEWER_FAIL(404, "FAIL: en large status '%s'\n", msg.UTF8String);
+	msg = [MADMacViewerViewController statusMessageForPageCount:123456789 rowCount:1234567890ULL locale:en];
+	if (![msg isEqualToString:@"123,456,789 pages · 1,234,567,890 report rows"]) VIEWER_FAIL(405, "FAIL: en huge status '%s'\n", msg.UTF8String);
+	msg = [MADMacViewerViewController statusMessageForPageCount:32 rowCount:1000 locale:de];
+	if (![msg isEqualToString:@"32 Seiten · 1.000 Berichtszeilen"]) VIEWER_FAIL(406, "FAIL: de status '%s'\n", msg.UTF8String);
+	msg = [MADMacViewerViewController statusMessageForPageCount:1 rowCount:1 locale:de];
+	if (![msg isEqualToString:@"1 Seite · 1 Berichtszeile"]) VIEWER_FAIL(407, "FAIL: de singular status '%s'\n", msg.UTF8String);
+	msg = [MADMacViewerViewController statusMessageForPageCount:1 rowCount:1000000 locale:de];
+	if (![msg isEqualToString:@"1 Seite · 1.000.000 Berichtszeilen"]) VIEWER_FAIL(408, "FAIL: de large status '%s'\n", msg.UTF8String);
+	msg = [MADMacViewerViewController statusMessageForPageCount:32 rowCount:1000 locale:ja];
+	if (![msg isEqualToString:@"32 ページ · 1,000 レポート行"]) VIEWER_FAIL(409, "FAIL: ja status '%s'\n", msg.UTF8String);
+	msg = [MADMacViewerViewController statusMessageForPageCount:0 rowCount:0 locale:ja];
+	if (![msg isEqualToString:@"0 ページ · 0 レポート行"]) VIEWER_FAIL(410, "FAIL: ja zero status '%s'\n", msg.UTF8String);
+	NSLocale *es = [NSLocale localeWithLocaleIdentifier:@"es_ES"];
+	NSLocale *ptBR = [NSLocale localeWithLocaleIdentifier:@"pt_BR"];
+	NSLocale *zhHans = [NSLocale localeWithLocaleIdentifier:@"zh_CN"];
+	msg = [MADMacViewerViewController statusMessageForPageCount:32 rowCount:1000000 locale:es];
+	if (![msg isEqualToString:@"32 páginas · 1.000.000 filas del informe"]) VIEWER_FAIL(4101, "FAIL: es status '%s'\n", msg.UTF8String);
+	msg = [MADMacViewerViewController statusMessageForPageCount:1 rowCount:1 locale:es];
+	if (![msg isEqualToString:@"1 página · 1 fila del informe"]) VIEWER_FAIL(4102, "FAIL: es singular status '%s'\n", msg.UTF8String);
+	msg = [MADMacViewerViewController statusMessageForPageCount:32 rowCount:1000 locale:ptBR];
+	if (![msg isEqualToString:@"32 páginas · 1.000 linhas do relatório"]) VIEWER_FAIL(4103, "FAIL: pt-BR status '%s'\n", msg.UTF8String);
+	msg = [MADMacViewerViewController statusMessageForPageCount:1 rowCount:1 locale:ptBR];
+	if (![msg isEqualToString:@"1 página · 1 linha do relatório"]) VIEWER_FAIL(4104, "FAIL: pt-BR singular status '%s'\n", msg.UTF8String);
+	msg = [MADMacViewerViewController statusMessageForPageCount:32 rowCount:1000 locale:zhHans];
+	if (![msg isEqualToString:@"32 页 · 1,000 报表行"]) VIEWER_FAIL(4105, "FAIL: zh-Hans status '%s'\n", msg.UTF8String);
+	msg = [MADMacViewerViewController statusMessageForPageCount:1 rowCount:1 locale:zhHans];
+	if (![msg isEqualToString:@"1 页 · 1 报表行"]) VIEWER_FAIL(4106, "FAIL: zh-Hans singular status '%s'\n", msg.UTF8String);
+
+	msg = [MADMacViewerViewController gridStatusMessageForRowCount:1 isFreshRefresh:YES refreshDate:nil locale:en bundle:nil];
+	if (![msg isEqualToString:@"No report layout; showing 1 report row."]) VIEWER_FAIL(411, "FAIL: grid singular status '%s'\n", msg.UTF8String);
+	msg = [MADMacViewerViewController gridStatusMessageForRowCount:1000 isFreshRefresh:YES refreshDate:nil locale:en bundle:nil];
+	if (![msg isEqualToString:@"No report layout; showing 1,000 report rows."]) VIEWER_FAIL(412, "FAIL: grid grouped status '%s'\n", msg.UTF8String);
+	msg = [MADMacViewerViewController gridStatusMessageForRowCount:1000 isFreshRefresh:YES refreshDate:nil locale:de bundle:nil];
+	if (![msg isEqualToString:@"Kein Berichtslayout; 1.000 Berichtszeilen in der Tabellenansicht."]) VIEWER_FAIL(413, "FAIL: grid de status '%s'\n", msg.UTF8String);
+
+	NSDate *fixedDate = [NSDate dateWithTimeIntervalSince1970:1765841700.0];
+	NSString *dateEN = MADSmokeFormattedDate(fixedDate, en);
+	msg = [MADMacViewerViewController statusMessageForPageCount:32 rowCount:1000 isFreshRefresh:NO refreshDate:fixedDate locale:en bundle:nil];
+	NSString *expected = [NSString stringWithFormat:@"32 pages · 1,000 report rows · Refreshed %@", dateEN];
+	if (![msg isEqualToString:expected]) VIEWER_FAIL(414, "FAIL: cached status '%s' expected '%s'\n", msg.UTF8String, expected.UTF8String);
+	msg = [MADMacViewerViewController statusMessageForPageCount:32 rowCount:1000 isFreshRefresh:NO refreshDate:nil locale:en bundle:nil];
+	if (![msg isEqualToString:@"32 pages · 1,000 report rows · Refresh time unavailable"]) VIEWER_FAIL(415, "FAIL: unavailable status '%s'\n", msg.UTF8String);
+	msg = [MADMacViewerViewController gridStatusMessageForRowCount:1000 isFreshRefresh:NO refreshDate:fixedDate locale:en bundle:nil];
+	expected = [NSString stringWithFormat:@"No report layout; showing 1,000 report rows · Refreshed %@", dateEN];
+	if (![msg isEqualToString:expected]) VIEWER_FAIL(416, "FAIL: cached grid status '%s'\n", msg.UTF8String);
+	if ([msg containsString:@"cached"]) VIEWER_FAIL(417, "FAIL: status must not mention cached rows\n");
+
+	NSError *sampleError = [NSError errorWithDomain:@"MADSmoke" code:1
+										   userInfo:@{ NSLocalizedDescriptionKey: @"Database unavailable" }];
+	msg = [MADMacViewerViewController failureStatusMessageForError:sampleError hasPreviousResult:YES previousRefreshDate:fixedDate locale:en bundle:nil];
+	expected = [NSString stringWithFormat:@"Showing previous result — refresh failed: Database unavailable · Refreshed %@", dateEN];
+	if (![msg isEqualToString:expected]) VIEWER_FAIL(418, "FAIL: failure previous status '%s'\n", msg.UTF8String);
+	msg = [MADMacViewerViewController failureStatusMessageForError:sampleError hasPreviousResult:YES previousRefreshDate:nil locale:en bundle:nil];
+	if (![msg isEqualToString:@"Showing previous result — refresh failed: Database unavailable · Refresh time unavailable"]) {
+		VIEWER_FAIL(419, "FAIL: failure previous unknown time '%s'\n", msg.UTF8String);
+	}
+	msg = [MADMacViewerViewController failureStatusMessageForError:sampleError hasPreviousResult:NO previousRefreshDate:nil locale:en bundle:nil];
+	if (![msg isEqualToString:@"Database unavailable"] || [msg containsString:@"Showing previous"]) {
+		VIEWER_FAIL(420, "FAIL: failure without previous '%s'\n", msg.UTF8String);
+	}
+	msg = [MADMacViewerViewController cancellationStatusMessageWithPreviousResult:YES previousRefreshDate:fixedDate locale:en bundle:nil];
+	expected = [NSString stringWithFormat:@"Showing previous result — refresh cancelled · Refreshed %@", dateEN];
+	if (![msg isEqualToString:expected]) VIEWER_FAIL(421, "FAIL: cancel previous status '%s'\n", msg.UTF8String);
+	msg = [MADMacViewerViewController cancellationStatusMessageWithPreviousResult:YES previousRefreshDate:nil locale:en bundle:nil];
+	if (![msg isEqualToString:@"Showing previous result — refresh cancelled · Refresh time unavailable"]) {
+		VIEWER_FAIL(422, "FAIL: cancel previous unknown time '%s'\n", msg.UTF8String);
+	}
+	msg = [MADMacViewerViewController cancellationStatusMessageWithPreviousResult:NO previousRefreshDate:nil locale:en bundle:nil];
+	if (![msg isEqualToString:@"Refresh cancelled."]) VIEWER_FAIL(423, "FAIL: cancel no previous '%s'\n", msg.UTF8String);
+	msg = [MADMacViewerViewController failureStatusMessageForError:sampleError hasPreviousResult:YES previousRefreshDate:fixedDate locale:de bundle:nil];
+	if (![msg containsString:@"Vorheriges Ergebnis wird angezeigt"] || ![msg containsString:@"Aktualisierung fehlgeschlagen"]) {
+		VIEWER_FAIL(424, "FAIL: localized failure status '%s'\n", msg.UTF8String);
+	}
+
+	// 2. Real composed fixture: status, overflow menu, details sheet content and accessibility.
+	NSString *composedDir = [root stringByAppendingPathComponent:@"composed"];
+	[fm createDirectoryAtPath:composedDir withIntermediateDirectories:YES attributes:nil error:NULL];
+	NSString *composedError = nil;
+	NSString *composedPath = MADSmokeCreateComposedFixture(composedDir, &composedError);
+	if (composedPath.length == 0) VIEWER_FAIL(430, "FAIL: composed fixture: %s\n", composedError.UTF8String ?: "unknown");
+	NSError *error = nil;
+	MADMacDocument *doc = [[MADMacDocument alloc] initWithContentsOfURL:[NSURL fileURLWithPath:composedPath]
+																ofType:@"com.thomason.mad"
+																 error:&error];
+	if (doc == nil) VIEWER_FAIL(431, "FAIL: open composed fixture: %s\n", error.localizedDescription.UTF8String);
+	MADMacViewerViewController *viewer = [[MADMacViewerViewController alloc] initWithDocument:doc];
+	(void)viewer.view;
+	MADSmokeConfigureEnglishViewer(viewer);
+	[viewer reloadPreview];
+	NSMenu *beforeMenu = [viewer buildOverflowMenu];
+	NSMenuItem *detailsItem = nil;
+	for (NSMenuItem *item in beforeMenu.itemArray) {
+		if ([item.title isEqualToString:@"Refresh Details…"]) { detailsItem = item; break; }
+	}
+	if (detailsItem == nil || detailsItem.enabled) VIEWER_FAIL(432, "FAIL: Refresh Details menu item missing or enabled before a result exists\n");
+	if (![viewer.statusLabel.stringValue hasPrefix:@"Not yet refreshed"]) VIEWER_FAIL(433, "FAIL: initial status '%s'\n", viewer.statusLabel.stringValue.UTF8String);
+
+	[viewer refreshReportAction:nil];
+	if (!MADSmokeWaitForViewerRefresh(viewer, doc, 45.0)) VIEWER_FAIL(434, "FAIL: viewer refresh did not complete\n");
+	if (viewer.lastRefreshError != nil) VIEWER_FAIL(435, "FAIL: viewer refresh error: %s\n", viewer.lastRefreshError.description.UTF8String);
+	RptqQuery *rootQuery = doc.rootQuery;
+	RptqQuery *paymentsQuery = nil;
+	for (RptqQuery *query in [doc allQueries]) {
+		if ([query.name isEqualToString:@"payments"]) { paymentsQuery = query; break; }
+	}
+	MADDataResult *rootResult = [doc resultForQuery:rootQuery];
+	if (rootQuery == nil || paymentsQuery == nil || rootResult == nil || rootResult.numberOfRows != 4) {
+		VIEWER_FAIL(436, "FAIL: composed root/payments result missing or row count wrong (%lu)\n",
+					(unsigned long)rootResult.numberOfRows);
+	}
+	NSUInteger pages = viewer.pdfView.document.pageCount;
+	if (pages == 0 || [viewer isShowingRowGrid]) VIEWER_FAIL(437, "FAIL: composed root did not render pages (%lu)\n", (unsigned long)pages);
+	expected = [MADMacViewerViewController statusMessageForPageCount:pages rowCount:4 locale:en];
+	if (![viewer.statusLabel.stringValue isEqualToString:expected]) {
+		VIEWER_FAIL(438, "FAIL: ordinary status '%s' expected '%s'\n", viewer.statusLabel.stringValue.UTF8String, expected.UTF8String);
+	}
+	if (![viewer.statusLabel.textColor isEqual:[NSColor systemGreenColor]]) VIEWER_FAIL(439, "FAIL: fresh status not green\n");
+	if (![viewer.statusLabel.accessibilityValue isEqual:viewer.statusLabel.stringValue] ||
+		![viewer.statusLabel.accessibilityLabel isEqualToString:@"Report Status"] ||
+		![viewer.statusLabel.accessibilityHelp containsString:@"Refresh Details"]) {
+		VIEWER_FAIL(440, "FAIL: status accessibility label/value/help wrong\n");
+	}
+	MADRefreshTelemetry *rootTelemetry = [doc.headlessDocument refreshTelemetryForResult:rootResult];
+	if (rootTelemetry == nil || rootTelemetry.publishedAt == nil ||
+		rootTelemetry.liveDatabasesQueried != 2 || rootTelemetry.networkDatabasesQueried != 0 ||
+		rootTelemetry.sqliteFilesQueried != 2 || rootTelemetry.rowsReceived != 5 ||
+		!rootTelemetry.fullRefresh || !rootTelemetry.timingAvailable) {
+		VIEWER_FAIL(441, "FAIL: real composed telemetry unexpected (db=%lu net=%lu sqlite=%lu rows=%llu timing=%d)\n",
+					(unsigned long)rootTelemetry.liveDatabasesQueried,
+					(unsigned long)rootTelemetry.networkDatabasesQueried,
+					(unsigned long)rootTelemetry.sqliteFilesQueried,
+					rootTelemetry.rowsReceived, rootTelemetry.timingAvailable);
+	}
+	NSDate *publishedAt = rootTelemetry.publishedAt;
+	NSArray *afterMenuItems = [viewer buildOverflowMenu].itemArray;
+	detailsItem = nil;
+	for (NSMenuItem *item in afterMenuItems) {
+		if ([item.title isEqualToString:@"Refresh Details…"]) { detailsItem = item; break; }
+	}
+	if (detailsItem == nil || !detailsItem.enabled || detailsItem.target != viewer ||
+		detailsItem.action != @selector(showRefreshDetailsAction:) ||
+		detailsItem.accessibilityLabel.length == 0 || detailsItem.accessibilityHelp.length == 0) {
+		VIEWER_FAIL(442, "FAIL: Refresh Details menu item not enabled or accessible after refresh\n");
+	}
+
+	NSDictionary<NSString *, id> *content = [viewer currentRefreshDetailsDictionary];
+	if (![content[@"title"] isEqualToString:@"Refresh Details"] ||
+		![content[@"unavailableMessage"] isKindOfClass:[NSNull class]]) {
+		VIEWER_FAIL(443, "FAIL: details title/unavailable message wrong\n");
+	}
+	NSDictionary *row = MADSmokeDetailRow(content, @"verifiedRefreshTime");
+	NSString *expectedTime = MADSmokeFormattedDate(publishedAt, en);
+	if (![row[@"value"] isEqualToString:expectedTime]) {
+		VIEWER_FAIL(444, "FAIL: verified time '%s' expected '%s'\n", [row[@"value"] description].UTF8String, expectedTime.UTF8String);
+	}
+	row = MADSmokeDetailRow(content, @"refreshScope");
+	if (![row[@"value"] isEqualToString:@"Full refresh (all sources)"]) VIEWER_FAIL(445, "FAIL: scope value '%s'\n", [row[@"value"] description].UTF8String);
+	row = MADSmokeDetailRow(content, @"selectedReport");
+	if (![row[@"value"] isEqualToString:@"root"]) VIEWER_FAIL(446, "FAIL: selected report '%s'\n", [row[@"value"] description].UTF8String);
+	row = MADSmokeDetailRow(content, @"liveDatabases");
+	if (![row[@"value"] isEqualToString:@"2"] ||
+		![row[@"note"] containsString:@"Multiple roles or queries on one database count once"] ||
+		![row[@"note"] containsString:@"different databases on one server count separately"]) {
+		VIEWER_FAIL(447, "FAIL: live database row wrong: %s\n", [row description].UTF8String);
+	}
+	row = MADSmokeDetailRow(content, @"networkDatabases");
+	if (![row[@"value"] isEqualToString:@"0"]) VIEWER_FAIL(448, "FAIL: network database count '%s'\n", [row[@"value"] description].UTF8String);
+	row = MADSmokeDetailRow(content, @"sqliteFiles");
+	if (![row[@"value"] isEqualToString:@"2"]) VIEWER_FAIL(449, "FAIL: sqlite file count '%s'\n", [row[@"value"] description].UTF8String);
+	row = MADSmokeDetailRow(content, @"database.1");
+	NSString *summary1 = [row[@"value"] isKindOfClass:[NSString class]] ? row[@"value"] : @"";
+	row = MADSmokeDetailRow(content, @"database.2");
+	NSString *summary2 = [row[@"value"] isKindOfClass:[NSString class]] ? row[@"value"] : @"";
+	NSSet<NSString *> *summaries = [NSSet setWithObjects:summary1, summary2, nil];
+	if (![summaries containsObject:@"SQLite invoices.sqlite"] ||
+		![summaries containsObject:@"SQLite payments.sqlite"]) {
+		VIEWER_FAIL(450, "FAIL: database identity summaries '%s' / '%s'\n", summary1.UTF8String, summary2.UTF8String);
+	}
+	row = MADSmokeDetailRow(content, @"rowsReceived");
+	if (![row[@"value"] isEqualToString:@"5"] ||
+		![row[@"note"] containsString:@"From source fetches, before local joins and filters"]) {
+		VIEWER_FAIL(451, "FAIL: rows received row wrong: %s\n", [row description].UTF8String);
+	}
+	row = MADSmokeDetailRow(content, @"reportRows");
+	if (![row[@"value"] isEqualToString:@"4"] ||
+		![row[@"note"] containsString:@"before pagination"]) {
+		VIEWER_FAIL(452, "FAIL: report rows row wrong: %s\n", [row description].UTF8String);
+	}
+	row = MADSmokeDetailRow(content, @"pagesRendered");
+	if (![row[@"value"] isEqualToString:[NSString stringWithFormat:@"%lu", (unsigned long)pages]]) {
+		VIEWER_FAIL(453, "FAIL: pages rendered '%s'\n", [row[@"value"] description].UTF8String);
+	}
+	for (NSString *timingId in @[@"sourceExecutionTime", @"localCompositionTime", @"totalRefreshTime"]) {
+		row = MADSmokeDetailRow(content, timingId);
+		if (![row[@"value"] isKindOfClass:[NSString class]] || [row[@"value"] length] == 0 ||
+			[row[@"note"] length] == 0) {
+			VIEWER_FAIL(454, "FAIL: timing row %s missing: %s\n", timingId.UTF8String, [row description].UTF8String);
+		}
+	}
+	if (MADSmokeDetailRow(content, @"timings") != nil) VIEWER_FAIL(455, "FAIL: timings unavailable row present when timing was recorded\n");
+
+	// 3. Details accessibility: labels/values/roles and text field content.
+	NSViewController *detailsController = [viewer makeRefreshDetailsController];
+	if (detailsController == nil) VIEWER_FAIL(456, "FAIL: could not make details controller\n");
+	NSView *detailsView = detailsController.view;
+	[detailsView layoutSubtreeIfNeeded];
+	NSMutableArray<NSView *> *views = [NSMutableArray array];
+	MADSmokeCollectViews(detailsView, views);
+	NSMutableDictionary<NSString *, NSTextField *> *fields = [NSMutableDictionary dictionary];
+	NSButton *closeButton = nil;
+	for (NSView *view in views) {
+		if ([view isKindOfClass:[NSTextField class]] && ((NSTextField *)view).identifier.length > 0) {
+			fields[((NSTextField *)view).identifier] = (NSTextField *)view;
+		}
+		if ([view isKindOfClass:[NSButton class]] && [((NSButton *)view).identifier isEqualToString:@"refreshDetails.close"]) {
+			closeButton = (NSButton *)view;
+		}
+	}
+	NSTextField *titleField = fields[@"refreshDetails.title"];
+	if (titleField == nil || ![titleField.stringValue isEqualToString:@"Refresh Details"] ||
+		![titleField.accessibilityLabel isEqualToString:@"Refresh Details"] ||
+		![titleField.accessibilityRole isEqualToString:NSAccessibilityStaticTextRole]) {
+		VIEWER_FAIL(457, "FAIL: details title field accessibility wrong\n");
+	}
+	if (![detailsView.accessibilityLabel isEqualToString:@"Refresh Details"] ||
+		![detailsView.accessibilityRole isEqualToString:NSAccessibilityGroupRole]) {
+		VIEWER_FAIL(458, "FAIL: details root accessibility wrong\n");
+	}
+	for (NSDictionary *detailRow in content[@"rows"]) {
+		NSString *rowId = detailRow[@"id"];
+		NSTextField *labelField = fields[[NSString stringWithFormat:@"refreshDetails.%@.label", rowId]];
+		NSTextField *valueField = fields[[NSString stringWithFormat:@"refreshDetails.%@.value", rowId]];
+		if (labelField == nil || valueField == nil) {
+			VIEWER_FAIL(459, "FAIL: details row fields missing for %s\n", rowId.UTF8String);
+		}
+		if (![labelField.stringValue isEqualToString:detailRow[@"label"]] ||
+			![valueField.stringValue isEqualToString:detailRow[@"value"]] ||
+			![valueField.accessibilityLabel isEqualToString:detailRow[@"label"]] ||
+			![valueField.accessibilityValue isEqualToString:detailRow[@"value"]] ||
+			![valueField.accessibilityRole isEqualToString:NSAccessibilityStaticTextRole]) {
+			VIEWER_FAIL(460, "FAIL: details row accessibility wrong for %s\n", rowId.UTF8String);
+		}
+		if ([detailRow[@"note"] isKindOfClass:[NSString class]]) {
+			NSTextField *noteField = fields[[NSString stringWithFormat:@"refreshDetails.%@.note", rowId]];
+			if (noteField == nil || ![noteField.stringValue isEqualToString:detailRow[@"note"]] ||
+				![noteField.accessibilityValue isEqualToString:detailRow[@"note"]] ||
+				![noteField.accessibilityRole isEqualToString:NSAccessibilityStaticTextRole]) {
+				VIEWER_FAIL(461, "FAIL: details note accessibility wrong for %s\n", rowId.UTF8String);
+			}
+		}
+	}
+	if (closeButton == nil || ![closeButton.title isEqualToString:@"Close"] ||
+		![closeButton.accessibilityLabel isEqualToString:@"Close"] ||
+		![closeButton.accessibilityRole isEqualToString:NSAccessibilityButtonRole]) {
+		VIEWER_FAIL(462, "FAIL: details close button accessibility wrong (role=%s)\n",
+					closeButton.accessibilityRole.UTF8String ?: "nil");
+	}
+	for (NSTextField *field in fields.allValues) {
+		if ([field.stringValue containsString:@"cached"]) VIEWER_FAIL(463, "FAIL: details text mentions cached: %s\n", field.stringValue.UTF8String);
+	}
+
+	// 4. Node switches preserve the verified refresh time.
+	doc.selectedQuery = paymentsQuery;
+	MADDataResult *paymentsResult = [doc resultForQuery:paymentsQuery];
+	if (paymentsResult == nil || paymentsResult.numberOfRows != 2 || ![viewer isShowingRowGrid]) {
+		VIEWER_FAIL(464, "FAIL: payments grid state wrong\n");
+	}
+	MADRefreshTelemetry *paymentsTelemetry = [doc.headlessDocument refreshTelemetryForResult:paymentsResult];
+	if (paymentsTelemetry == nil || ![paymentsTelemetry.publishedAt isEqualToDate:publishedAt]) {
+		VIEWER_FAIL(465, "FAIL: payments node changed the verified refresh time\n");
+	}
+	expected = [MADMacViewerViewController gridStatusMessageForRowCount:2 isFreshRefresh:YES refreshDate:publishedAt locale:en bundle:nil];
+	if (![viewer.statusLabel.stringValue isEqualToString:expected] ||
+		![viewer.statusLabel.textColor isEqual:[NSColor systemGreenColor]]) {
+		VIEWER_FAIL(466, "FAIL: payments grid status '%s' expected '%s'\n",
+					viewer.statusLabel.stringValue.UTF8String, expected.UTF8String);
+	}
+	content = [viewer currentRefreshDetailsDictionary];
+	if (![MADSmokeDetailRow(content, @"selectedReport")[@"value"] isEqualToString:@"payments"] ||
+		![MADSmokeDetailRow(content, @"reportRows")[@"value"] isEqualToString:@"2"] ||
+		![MADSmokeDetailRow(content, @"pagesRendered")[@"value"] isEqualToString:@"Not rendered (no report layout)"] ||
+		![MADSmokeDetailRow(content, @"verifiedRefreshTime")[@"value"] isEqualToString:expectedTime]) {
+		VIEWER_FAIL(467, "FAIL: payments details did not preserve verified time or selected node\n");
+	}
+	doc.selectedQuery = rootQuery;
+	rootTelemetry = [doc.headlessDocument refreshTelemetryForResult:[doc resultForQuery:rootQuery]];
+	if (![rootTelemetry.publishedAt isEqualToDate:publishedAt] ||
+		![viewer.statusLabel.stringValue isEqualToString:[MADMacViewerViewController statusMessageForPageCount:pages rowCount:4 locale:en]]) {
+		VIEWER_FAIL(468, "FAIL: returning to root changed status or refresh time\n");
+	}
+
+	// 5. Failure with G1 visible: previous result wording and preserved result.
+	NSString *paymentsPath = [composedDir stringByAppendingPathComponent:@"payments.sqlite"];
+	NSString *paymentsAway = [paymentsPath stringByAppendingString:@".away"];
+	if (![fm moveItemAtPath:paymentsPath toPath:paymentsAway error:NULL]) VIEWER_FAIL(469, "FAIL: could not hide payments source\n");
+	MADDataResult *rootBeforeFailure = [doc resultForQuery:rootQuery];
+	[viewer refreshReportAction:nil];
+	if (!MADSmokeWaitForViewerRefresh(viewer, doc, 30.0)) {
+		[fm moveItemAtPath:paymentsAway toPath:paymentsPath error:NULL];
+		VIEWER_FAIL(470, "FAIL: failing refresh did not complete\n");
+	}
+	if (viewer.lastRefreshError == nil || ![viewer.lastRefreshError.localizedDescription containsString:@"payments"]) {
+		[fm moveItemAtPath:paymentsAway toPath:paymentsPath error:NULL];
+		VIEWER_FAIL(471, "FAIL: failure did not name payments: %s\n", viewer.lastRefreshError.description.UTF8String);
+	}
+	if ([doc resultForQuery:rootQuery] != rootBeforeFailure || viewer.pdfView.document.pageCount != pages) {
+		[fm moveItemAtPath:paymentsAway toPath:paymentsPath error:NULL];
+		VIEWER_FAIL(472, "FAIL: failed refresh replaced previous result or preview\n");
+	}
+	expected = [MADMacViewerViewController failureStatusMessageForError:viewer.lastRefreshError
+													hasPreviousResult:YES
+											   previousRefreshDate:publishedAt
+															locale:en bundle:nil];
+	if (![viewer.statusLabel.stringValue isEqualToString:expected] ||
+		![viewer.statusLabel.stringValue containsString:@"Showing previous result"] ||
+		![viewer.statusLabel.textColor isEqual:[NSColor systemRedColor]] ||
+		![viewer.statusLabel.accessibilityValue isEqualToString:viewer.statusLabel.stringValue]) {
+		VIEWER_FAIL(473, "FAIL: failed status '%s' expected '%s'\n",
+					viewer.statusLabel.stringValue.UTF8String, expected.UTF8String);
+	}
+	if (!doc.headlessDocument.refreshed) {
+		[fm moveItemAtPath:paymentsAway toPath:paymentsPath error:NULL];
+		VIEWER_FAIL(474, "FAIL: failed refresh did not restore the previous refreshed state\n");
+	}
+	content = [viewer currentRefreshDetailsDictionary];
+	if (![MADSmokeDetailRow(content, @"verifiedRefreshTime")[@"value"] isEqualToString:expectedTime]) {
+		[fm moveItemAtPath:paymentsAway toPath:paymentsPath error:NULL];
+		VIEWER_FAIL(475, "FAIL: failed refresh changed previous verified time in details\n");
+	}
+	[fm moveItemAtPath:paymentsAway toPath:paymentsPath error:NULL];
+	[viewer refreshReportAction:nil];
+	if (!MADSmokeWaitForViewerRefresh(viewer, doc, 30.0)) VIEWER_FAIL(476, "FAIL: recovery refresh did not complete\n");
+	if (viewer.lastRefreshError != nil) VIEWER_FAIL(477, "FAIL: recovery refresh failed: %s\n", viewer.lastRefreshError.description.UTF8String);
+	MADDataResult *rootAfterRecovery = [doc resultForQuery:rootQuery];
+	MADRefreshTelemetry *recoveredTelemetry = [doc.headlessDocument refreshTelemetryForResult:rootAfterRecovery];
+	if (rootAfterRecovery == nil || recoveredTelemetry.publishedAt == nil ||
+		![viewer.statusLabel.stringValue hasPrefix:[NSString stringWithFormat:@"%lu page", (unsigned long)viewer.pdfView.document.pageCount]]) {
+		VIEWER_FAIL(478, "FAIL: recovery status or result wrong\n");
+	}
+
+	// 6. Telemetry injection: shared identities collapse, rows received differs from report rows, timings.
+	NSDate *injectedDate = [NSDate dateWithTimeIntervalSince1970:1765849999.0];
+	MADRefreshTelemetryBuilder *builder =
+		[[MADRefreshTelemetryBuilder alloc] initWithGenerationIdentifier:rootAfterRecovery.identifier];
+	MADRefreshDatabaseIdentity *mysql = [[MADRefreshDatabaseIdentity alloc] initWithKind:MADRefreshDatabaseKindNetwork
+		driver:@"mysql" host:@"127.0.0.1" port:13306 databaseName:@"mad_payroll_people" filePath:nil];
+	MADRefreshDatabaseIdentity *postgres = [[MADRefreshDatabaseIdentity alloc] initWithKind:MADRefreshDatabaseKindNetwork
+		driver:@"postgres" host:@"127.0.0.1" port:5432 databaseName:@"mad_payroll_assignments" filePath:nil];
+	MADRefreshDatabaseIdentity *sqlite = [[MADRefreshDatabaseIdentity alloc] initWithKind:MADRefreshDatabaseKindSQLiteFile
+		driver:@"sqlite3" host:nil port:0 databaseName:nil filePath:@"/tmp/payroll-postings.sqlite3"];
+	[builder recordDatabaseQueried:mysql];
+	[builder recordDatabaseQueried:mysql];
+	[builder recordDatabaseQueried:postgres];
+	[builder recordDatabaseQueried:sqlite];
+	[builder addSourceRowsReceived:1234];
+	[builder addSourceExecutionSeconds:0.25];
+	[builder addLocalCompositionSeconds:0.5];
+	[builder setTotalRefreshSeconds:1.5];
+	MADRefreshTelemetry *injected =
+		[[builder telemetry] telemetryBySettingPublishedAt:injectedDate];
+	rootAfterRecovery.refreshTelemetry = injected;
+	[viewer reloadPreview];
+	content = [viewer currentRefreshDetailsDictionary];
+	NSString *injectedTime = MADSmokeFormattedDate(injectedDate, en);
+	if (![MADSmokeDetailRow(content, @"liveDatabases")[@"value"] isEqualToString:@"3"] ||
+		![MADSmokeDetailRow(content, @"networkDatabases")[@"value"] isEqualToString:@"2"] ||
+		![MADSmokeDetailRow(content, @"sqliteFiles")[@"value"] isEqualToString:@"1"] ||
+		![MADSmokeDetailRow(content, @"rowsReceived")[@"value"] isEqualToString:@"1,234"] ||
+		![MADSmokeDetailRow(content, @"reportRows")[@"value"] isEqualToString:@"4"] ||
+		![MADSmokeDetailRow(content, @"verifiedRefreshTime")[@"value"] isEqualToString:injectedTime]) {
+		VIEWER_FAIL(479, "FAIL: injected telemetry details wrong: %s\n", [content description].UTF8String);
+	}
+	if (![MADSmokeDetailRow(content, @"database.1")[@"value"] isEqualToString:@"MySQL 127.0.0.1:13306 / mad_payroll_people"] ||
+		![MADSmokeDetailRow(content, @"database.2")[@"value"] isEqualToString:@"PostgreSQL 127.0.0.1:5432 / mad_payroll_assignments"] ||
+		![MADSmokeDetailRow(content, @"database.3")[@"value"] isEqualToString:@"SQLite payroll-postings.sqlite3"] ||
+		![MADSmokeDetailRow(content, @"database.1")[@"note"] isEqualToString:@"Network database"] ||
+		![MADSmokeDetailRow(content, @"database.3")[@"note"] isEqualToString:@"SQLite file"]) {
+		VIEWER_FAIL(480, "FAIL: injected database identity rows wrong\n");
+	}
+	NSDictionary<NSString *, id> *germanContent = [MADMacViewerViewController refreshDetailsDictionaryForResult:rootAfterRecovery
+		telemetry:injected nodeName:@"root" pageCount:pages pagesKnown:YES rowGrid:NO
+		locale:de bundle:nil timeZone:[NSTimeZone timeZoneWithName:@"UTC"]];
+	if (![germanContent[@"title"] isEqualToString:@"Aktualisierungsdetails"] ||
+		![MADSmokeDetailRow(germanContent, @"rowsReceived")[@"value"] isEqualToString:@"1.234"] ||
+		![MADSmokeDetailRow(germanContent, @"liveDatabases")[@"label"] isEqualToString:@"Abfragte Live-Datenbanken"] ||
+		![MADSmokeDetailRow(germanContent, @"verifiedRefreshTime")[@"label"] isEqualToString:@"Bestätigte Aktualisierungszeit"]) {
+		VIEWER_FAIL(481, "FAIL: German details content wrong\n");
+	}
+	NSDictionary<NSString *, id> *japaneseContent = [MADMacViewerViewController refreshDetailsDictionaryForResult:rootAfterRecovery
+		telemetry:injected nodeName:@"root" pageCount:pages pagesKnown:YES rowGrid:NO
+		locale:ja bundle:nil timeZone:[NSTimeZone timeZoneWithName:@"UTC"]];
+	if (![japaneseContent[@"title"] isEqualToString:@"更新の詳細"] ||
+		![MADSmokeDetailRow(japaneseContent, @"rowsReceived")[@"value"] isEqualToString:@"1,234"] ||
+		![MADSmokeDetailRow(japaneseContent, @"reportRows")[@"label"] isEqualToString:@"レポート行"] ||
+		![MADSmokeDetailRow(japaneseContent, @"totalRefreshTime")[@"label"] isEqualToString:@"合計更新時間"]) {
+		VIEWER_FAIL(482, "FAIL: Japanese details content wrong\n");
+	}
+
+	// 7. Telemetry unavailable: no invented time or counts; counts known from the result stay.
+	NSString *sidecarPath = [rootAfterRecovery.columnMapURL.URLByDeletingLastPathComponent.path
+		stringByAppendingPathComponent:[rootAfterRecovery.identifier stringByAppendingString:@".telemetry.json"]];
+	[fm removeItemAtPath:sidecarPath error:NULL];
+	rootAfterRecovery.refreshTelemetry = nil;
+	doc.headlessDocument.refreshed = NO;
+	[viewer reloadPreview];
+	expected = [MADMacViewerViewController statusMessageForPageCount:viewer.pdfView.document.pageCount
+															rowCount:4 isFreshRefresh:NO refreshDate:nil locale:en bundle:nil];
+	if (![viewer.statusLabel.stringValue isEqualToString:expected] ||
+		![viewer.statusLabel.stringValue hasSuffix:@"Refresh time unavailable"] ||
+		![viewer.statusLabel.textColor isEqual:[NSColor secondaryLabelColor]]) {
+		VIEWER_FAIL(483, "FAIL: unavailable telemetry cached status '%s'\n", viewer.statusLabel.stringValue.UTF8String);
+	}
+	content = [viewer currentRefreshDetailsDictionary];
+	if (![content[@"unavailableMessage"] isEqualToString:@"Refresh details are unavailable for this result. Refresh the report to record them."] ||
+		![MADSmokeDetailRow(content, @"verifiedRefreshTime")[@"value"] isEqualToString:@"Unavailable"] ||
+		![MADSmokeDetailRow(content, @"refreshScope")[@"value"] isEqualToString:@"Unavailable"] ||
+		![MADSmokeDetailRow(content, @"liveDatabases")[@"value"] isEqualToString:@"Unavailable"] ||
+		![MADSmokeDetailRow(content, @"rowsReceived")[@"value"] isEqualToString:@"Unavailable"] ||
+		![MADSmokeDetailRow(content, @"reportRows")[@"value"] isEqualToString:@"4"] ||
+		![MADSmokeDetailRow(content, @"timings")[@"value"] isEqualToString:@"Unavailable"] ||
+		MADSmokeDetailRow(content, @"database.1") != nil) {
+		VIEWER_FAIL(484, "FAIL: unavailable telemetry details wrong: %s\n", [content description].UTF8String);
+	}
+	[doc updateChangeCount:NSChangeCleared];
+	[doc close];
+
+	// 8. Reopened/offline cached result: verified sidecar time and unavailable sidecar.
+	NSString *reopenDir = [root stringByAppendingPathComponent:@"reopen"];
+	[fm createDirectoryAtPath:reopenDir withIntermediateDirectories:YES attributes:nil error:NULL];
+	composedError = nil;
+	NSString *reopenPath = MADSmokeCreateComposedFixture(reopenDir, &composedError);
+	if (reopenPath.length == 0) VIEWER_FAIL(485, "FAIL: reopen fixture failed\n");
+	NSURL *reopenURL = [NSURL fileURLWithPath:reopenPath];
+	MADMacDocument *firstDoc = [[MADMacDocument alloc] initWithContentsOfURL:reopenURL
+																	 ofType:@"com.thomason.mad" error:&error];
+	if (firstDoc == nil) VIEWER_FAIL(486, "FAIL: open reopen fixture: %s\n", error.localizedDescription.UTF8String);
+	MADMacViewerViewController *firstViewer = [[MADMacViewerViewController alloc] initWithDocument:firstDoc];
+	(void)firstViewer.view;
+	MADSmokeConfigureEnglishViewer(firstViewer);
+	[firstViewer refreshReportAction:nil];
+	if (!MADSmokeWaitForViewerRefresh(firstViewer, firstDoc, 45.0)) VIEWER_FAIL(487, "FAIL: reopen fixture refresh failed\n");
+	MADDataResult *firstResult = [firstDoc resultForQuery:firstDoc.rootQuery];
+	MADRefreshTelemetry *firstTelemetry = [firstDoc.headlessDocument refreshTelemetryForResult:firstResult];
+	if (firstResult == nil || firstTelemetry.publishedAt == nil) VIEWER_FAIL(488, "FAIL: reopen fixture telemetry missing\n");
+	NSUInteger reopenPages = firstViewer.pdfView.document.pageCount;
+	NSDate *reopenPublishedAt = firstTelemetry.publishedAt;
+	RptqQuery *firstQuery = firstDoc.rootQuery;
+	[firstDoc updateChangeCount:NSChangeCleared];
+	[firstDoc close];
+	(void)firstQuery;
+
+	MADHeadlessDocument *reopenedHeadless = [MADHeadlessDocument documentWithContentsOfURL:reopenURL error:&error];
+	if (reopenedHeadless == nil) VIEWER_FAIL(489, "FAIL: reopen headless: %s\n", error.localizedDescription.UTF8String);
+	[reopenedHeadless resetCache];
+	if (reopenedHeadless.currentResult == nil || reopenedHeadless.refreshed) {
+		VIEWER_FAIL(490, "FAIL: cached result did not load offline (result=%p refreshed=%d)\n",
+					reopenedHeadless.currentResult, reopenedHeadless.refreshed);
+	}
+	MADRefreshTelemetry *reopenedTelemetry = [reopenedHeadless refreshTelemetryForResult:reopenedHeadless.currentResult];
+	if (reopenedTelemetry == nil || reopenedTelemetry.publishedAt == nil ||
+		fabs([reopenedTelemetry.publishedAt timeIntervalSinceDate:reopenPublishedAt]) > 1.0) {
+		VIEWER_FAIL(491, "FAIL: reopened telemetry/time missing or changed\n");
+	}
+	reopenPublishedAt = reopenedTelemetry.publishedAt;
+	MADMacDocument *reopenedDoc = [[MADMacDocument alloc] init];
+	reopenedDoc.fileURL = reopenURL;
+	[reopenedDoc adoptHeadlessDocument:reopenedHeadless];
+	MADMacViewerViewController *reopenedViewer = [[MADMacViewerViewController alloc] initWithDocument:reopenedDoc];
+	(void)reopenedViewer.view;
+	MADSmokeConfigureEnglishViewer(reopenedViewer);
+	[reopenedViewer reloadPreview];
+	NSString *reopenDate = MADSmokeFormattedDate(reopenPublishedAt, en);
+	expected = [MADMacViewerViewController statusMessageForPageCount:reopenedViewer.pdfView.document.pageCount
+															rowCount:4 isFreshRefresh:NO refreshDate:reopenPublishedAt locale:en bundle:nil];
+	if (![reopenedViewer.statusLabel.stringValue isEqualToString:expected] ||
+		![reopenedViewer.statusLabel.stringValue containsString:[NSString stringWithFormat:@"Refreshed %@", reopenDate]] ||
+		![reopenedViewer.statusLabel.textColor isEqual:[NSColor secondaryLabelColor]]) {
+		VIEWER_FAIL(492, "FAIL: reopened cached status '%s' expected '%s'\n",
+					reopenedViewer.statusLabel.stringValue.UTF8String, expected.UTF8String);
+	}
+	content = [reopenedViewer currentRefreshDetailsDictionary];
+	if (![MADSmokeDetailRow(content, @"verifiedRefreshTime")[@"value"] isEqualToString:reopenDate] ||
+		![MADSmokeDetailRow(content, @"reportRows")[@"value"] isEqualToString:@"4"] ||
+		![MADSmokeDetailRow(content, @"liveDatabases")[@"value"] isEqualToString:@"2"] ||
+		![MADSmokeDetailRow(content, @"rowsReceived")[@"value"] isEqualToString:@"5"]) {
+		VIEWER_FAIL(493, "FAIL: reopened details wrong: %s\n", [content description].UTF8String);
+	}
+	MADDataResult *reopenedResult = reopenedHeadless.currentResult;
+	NSString *reopenedSidecar = [reopenedResult.columnMapURL.URLByDeletingLastPathComponent.path
+		stringByAppendingPathComponent:[reopenedResult.identifier stringByAppendingString:@".telemetry.json"]];
+	[fm removeItemAtPath:reopenedSidecar error:NULL];
+	reopenedResult.refreshTelemetry = nil;
+	[reopenedViewer reloadPreview];
+	expected = [MADMacViewerViewController statusMessageForPageCount:reopenedViewer.pdfView.document.pageCount
+															rowCount:4 isFreshRefresh:NO refreshDate:nil locale:en bundle:nil];
+	if (![reopenedViewer.statusLabel.stringValue isEqualToString:expected]) {
+		VIEWER_FAIL(494, "FAIL: reopened unavailable status '%s' expected '%s'\n",
+					reopenedViewer.statusLabel.stringValue.UTF8String, expected.UTF8String);
+	}
+	content = [reopenedViewer currentRefreshDetailsDictionary];
+	if (![content[@"unavailableMessage"] isKindOfClass:[NSString class]] ||
+		![MADSmokeDetailRow(content, @"reportRows")[@"value"] isEqualToString:@"4"] ||
+		![MADSmokeDetailRow(content, @"verifiedRefreshTime")[@"value"] isEqualToString:@"Unavailable"]) {
+		VIEWER_FAIL(495, "FAIL: reopened unavailable details wrong\n");
+	}
+	[reopenedDoc updateChangeCount:NSChangeCleared];
+	[reopenedDoc close];
+
+	// 9. Cancellation: with a previous result and with none; slow source guarantees in-flight cancel.
+	#define SLOW_ITEMS_SQL \
+		@"DROP TABLE items;", \
+		@"CREATE TABLE nums(x INTEGER);", \
+		@"INSERT INTO nums(x) WITH RECURSIVE cnt(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM cnt WHERE x < 500) SELECT x FROM cnt;", \
+		@"CREATE VIEW items AS SELECT a.x AS id, printf('%05d', a.x) AS name, (a.x * 1.0 + b.x) AS amount FROM nums a, nums b;"
+	NSString *cancelDir = [root stringByAppendingPathComponent:@"cancel"];
+	NSString *cancelPath = MADSmokeBuildItemsReport(cancelDir, 4, YES, &composedError);
+	if (cancelPath.length == 0) VIEWER_FAIL(496, "FAIL: cancel fixture failed: %s\n", composedError.UTF8String ?: "unknown");
+	MADMacDocument *cancelDoc = [[MADMacDocument alloc] initWithContentsOfURL:[NSURL fileURLWithPath:cancelPath]
+																	  ofType:@"com.thomason.mad" error:&error];
+	if (cancelDoc == nil) VIEWER_FAIL(497, "FAIL: open cancel fixture: %s\n", error.localizedDescription.UTF8String);
+	MADMacViewerViewController *cancelViewer = [[MADMacViewerViewController alloc] initWithDocument:cancelDoc];
+	(void)cancelViewer.view;
+	MADSmokeConfigureEnglishViewer(cancelViewer);
+	[cancelViewer refreshReportAction:nil];
+	if (!MADSmokeWaitForViewerRefresh(cancelViewer, cancelDoc, 30.0)) VIEWER_FAIL(498, "FAIL: cancel fixture initial refresh failed\n");
+	RptqQuery *cancelQuery = cancelDoc.rootQuery;
+	MADDataResult *cancelPriorResult = [cancelDoc resultForQuery:cancelQuery];
+	MADRefreshTelemetry *cancelPriorTelemetry = [cancelDoc.headlessDocument refreshTelemetryForResult:cancelPriorResult];
+	NSDate *cancelPriorDate = cancelPriorTelemetry.publishedAt;
+	NSURL *cancelSource = [NSURL fileURLWithPath:[cancelDir stringByAppendingPathComponent:@"items.sqlite3"]];
+	if (!MADSmokeExecuteSQLite(cancelSource, @[SLOW_ITEMS_SQL])) VIEWER_FAIL(499, "FAIL: could not install slow view\n");
+	[cancelViewer refreshReportAction:nil];
+	[cancelDoc cancelRefresh];
+	if (!MADSmokeWaitForViewerRefresh(cancelViewer, cancelDoc, 20.0)) VIEWER_FAIL(500, "FAIL: cancelled refresh did not complete\n");
+	if (cancelViewer.lastRefreshError == nil ||
+		![cancelViewer.lastRefreshError.domain isEqualToString:MADOperationRefreshErrorDomain] ||
+		cancelViewer.lastRefreshError.code != MADOperationRefreshErrorCancelled) {
+		VIEWER_FAIL(501, "FAIL: cancellation error not surfaced: %s\n", cancelViewer.lastRefreshError.description.UTF8String);
+	}
+	if ([cancelDoc resultForQuery:cancelQuery] != cancelPriorResult || cancelViewer.pdfView.document.pageCount == 0) {
+		VIEWER_FAIL(502, "FAIL: cancelled refresh replaced prior result or preview\n");
+	}
+	expected = [MADMacViewerViewController cancellationStatusMessageWithPreviousResult:YES previousRefreshDate:cancelPriorDate locale:en bundle:nil];
+	if (![cancelViewer.statusLabel.stringValue isEqualToString:expected] ||
+		![cancelViewer.statusLabel.stringValue containsString:@"Showing previous result"]) {
+		VIEWER_FAIL(503, "FAIL: cancelled status '%s' expected '%s'\n",
+					cancelViewer.statusLabel.stringValue.UTF8String, expected.UTF8String);
+	}
+	#undef SLOW_ITEMS_SQL
+	[cancelDoc updateChangeCount:NSChangeCleared];
+	[cancelDoc close];
+
+	NSString *cancelNoDir = [root stringByAppendingPathComponent:@"cancel-none"];
+	NSString *cancelNoPath = MADSmokeBuildItemsReport(cancelNoDir, 4, YES, &composedError);
+	if (cancelNoPath.length == 0) VIEWER_FAIL(504, "FAIL: cancel-no-prior fixture failed\n");
+	NSURL *cancelNoSource = [NSURL fileURLWithPath:[cancelNoDir stringByAppendingPathComponent:@"items.sqlite3"]];
+	if (!MADSmokeExecuteSQLite(cancelNoSource, @[
+			@"DROP TABLE items;",
+			@"CREATE TABLE nums(x INTEGER);",
+			@"INSERT INTO nums(x) WITH RECURSIVE cnt(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM cnt WHERE x < 500) SELECT x FROM cnt;",
+			@"CREATE VIEW items AS SELECT a.x AS id, printf('%05d', a.x) AS name, (a.x * 1.0 + b.x) AS amount FROM nums a, nums b;"])) {
+		VIEWER_FAIL(505, "FAIL: could not install slow view for cancel-no-prior\n");
+	}
+	MADMacDocument *cancelNoDoc = [[MADMacDocument alloc] initWithContentsOfURL:[NSURL fileURLWithPath:cancelNoPath]
+																		ofType:@"com.thomason.mad" error:&error];
+	if (cancelNoDoc == nil) VIEWER_FAIL(506, "FAIL: open cancel-no-prior fixture\n");
+	MADMacViewerViewController *cancelNoViewer = [[MADMacViewerViewController alloc] initWithDocument:cancelNoDoc];
+	(void)cancelNoViewer.view;
+	MADSmokeConfigureEnglishViewer(cancelNoViewer);
+	[cancelNoViewer refreshReportAction:nil];
+	[cancelNoDoc cancelRefresh];
+	if (!MADSmokeWaitForViewerRefresh(cancelNoViewer, cancelNoDoc, 20.0)) VIEWER_FAIL(507, "FAIL: cancel-no-prior did not complete\n");
+	if (cancelNoViewer.lastRefreshError == nil ||
+		cancelNoViewer.lastRefreshError.code != MADOperationRefreshErrorCancelled ||
+		cancelNoDoc.headlessDocument.currentResult != nil ||
+		![cancelNoViewer.statusLabel.stringValue isEqualToString:@"Refresh cancelled."] ||
+		[cancelNoViewer.statusLabel.stringValue containsString:@"previous"]) {
+		VIEWER_FAIL(508, "FAIL: cancel-no-prior status '%s' err=%s\n",
+					cancelNoViewer.statusLabel.stringValue.UTF8String, cancelNoViewer.lastRefreshError.description.UTF8String);
+	}
+	[cancelNoDoc updateChangeCount:NSChangeCleared];
+	[cancelNoDoc close];
+
+	// 10. Stale document completion does not mutate the reviewed snapshot or report success.
+	NSString *staleDir = [root stringByAppendingPathComponent:@"stale"];
+	NSString *stalePath = MADSmokeBuildItemsReport(staleDir, 4, YES, &composedError);
+	if (stalePath.length == 0) VIEWER_FAIL(509, "FAIL: stale fixture failed\n");
+	MADMacDocument *staleDoc = [[MADMacDocument alloc] initWithContentsOfURL:[NSURL fileURLWithPath:stalePath]
+																	 ofType:@"com.thomason.mad" error:&error];
+	if (staleDoc == nil) VIEWER_FAIL(510, "FAIL: open stale fixture\n");
+	BOOL initialOK = NO;
+	if (!MADSmokePerformDocumentRefresh(staleDoc, &initialOK, &error) || !initialOK) {
+		VIEWER_FAIL(511, "FAIL: stale fixture initial refresh failed\n");
+	}
+	NSUInteger initialSnapshotRevision = [[staleDoc valueForKey:@"refreshQueryChangeRevision"] unsignedIntegerValue];
+	BOOL initialHasSnapshot = [[staleDoc valueForKey:@"hasRefreshSnapshot"] boolValue];
+	[staleDoc renameQuery:staleDoc.reportQuery to:@"Stale Revision One"];
+	RptqStoreContext *staleContext = staleDoc.headlessDocument.storeContext;
+	NSUInteger revisionOne = staleContext.queryChangeRevision;
+	if (revisionOne == initialSnapshotRevision) {
+		// A query edit that does not advance the revision is not useful for the check;
+		// mutate a query field's output key instead.
+		RptqQuery *q = staleDoc.reportQuery;
+		RptqQueryTable *qt = q.hasQueryTables.anyObject;
+		RptqQueryField *f = qt.hasQueryFields.anyObject;
+		f.outputKey = @"stale_output_probe";
+	}
+	revisionOne = staleContext.queryChangeRevision;
+	__block BOOL firstDone = NO;
+	__block BOOL firstOK = YES;
+	__block NSError *firstErr = nil;
+	__block NSUInteger firstSnapshotAtCompletion = 0;
+	__block BOOL firstHasSnapshotAtCompletion = NO;
+	[staleDoc refreshDataWithPassword:nil completion:^(BOOL success, NSError *failure) {
+		firstOK = success;
+		firstErr = failure;
+		firstSnapshotAtCompletion = [[staleDoc valueForKey:@"refreshQueryChangeRevision"] unsignedIntegerValue];
+		firstHasSnapshotAtCompletion = [[staleDoc valueForKey:@"hasRefreshSnapshot"] boolValue];
+		firstDone = YES;
+	}];
+	[staleDoc renameQuery:staleDoc.reportQuery to:@"Stale Revision Two"];
+	NSUInteger revisionTwo = staleContext.queryChangeRevision;
+	__block BOOL secondDone = NO;
+	__block BOOL secondOK = NO;
+	__block NSError *secondErr = nil;
+	[staleDoc refreshDataWithPassword:nil completion:^(BOOL success, NSError *failure) {
+		secondOK = success;
+		secondErr = failure;
+		secondDone = YES;
+	}];
+	NSDate *staleDeadline = [NSDate dateWithTimeIntervalSinceNow:45.0];
+	while ((!firstDone || !secondDone) && staleDeadline.timeIntervalSinceNow > 0) {
+		[[NSRunLoop currentRunLoop] runMode:NSDefaultRunLoopMode
+								 beforeDate:[NSDate dateWithTimeIntervalSinceNow:0.02]];
+	}
+	if (!firstDone || !secondDone) {
+		VIEWER_FAIL(512, "FAIL: stale refresh completions did not finish (first=%d second=%d)\n", firstDone, secondDone);
+	}
+	if (!MADSmokeDrainRefreshQueue(staleDoc, 10.0)) VIEWER_FAIL(513, "FAIL: stale refresh queue did not drain\n");
+	if (firstOK || firstErr == nil ||
+		![firstErr.domain isEqualToString:MADOperationRefreshErrorDomain] ||
+		firstErr.code != MADOperationRefreshErrorStale) {
+		VIEWER_FAIL(514, "FAIL: superseded refresh did not report stale failure (ok=%d err=%s)\n",
+					firstOK, firstErr.description.UTF8String);
+	}
+	if (!secondOK || secondErr != nil) VIEWER_FAIL(515, "FAIL: second refresh did not succeed: %s\n", secondErr.description.UTF8String);
+	if (revisionTwo == revisionOne || revisionOne == initialSnapshotRevision) {
+		fprintf(stderr, "FAIL: test setup did not advance the query change revision (%lu/%lu/%lu)\n",
+				(unsigned long)initialSnapshotRevision, (unsigned long)revisionOne, (unsigned long)revisionTwo);
+		return 518;
+	}
+	if (firstSnapshotAtCompletion == revisionOne && revisionOne != revisionTwo) {
+		VIEWER_FAIL(516, "FAIL: superseded completion mutated the reviewed snapshot to revision %lu\n",
+					(unsigned long)firstSnapshotAtCompletion);
+	}
+	if (![[staleDoc valueForKey:@"hasRefreshSnapshot"] boolValue] ||
+		[[staleDoc valueForKey:@"refreshQueryChangeRevision"] unsignedIntegerValue] != revisionTwo) {
+		VIEWER_FAIL(517, "FAIL: final reviewed snapshot does not match the newest refresh\n");
+	}
+	(void)initialHasSnapshot;
+	[staleDoc updateChangeCount:NSChangeCleared];
+	[staleDoc close];
+
+	// 11. Stale completion after switching documents / starting a new Viewer refresh.
+	NSString *viewerStaleDir = [root stringByAppendingPathComponent:@"viewer-stale"];
+	NSString *viewerStalePath = MADSmokeBuildItemsReport(viewerStaleDir, 4, YES, &composedError);
+	NSString *viewerOtherDir = [root stringByAppendingPathComponent:@"viewer-other"];
+	NSString *viewerOtherPath = MADSmokeBuildItemsReport(viewerOtherDir, 2, YES, &composedError);
+	if (viewerStalePath.length == 0 || viewerOtherPath.length == 0) VIEWER_FAIL(519, "FAIL: viewer stale fixtures failed\n");
+	MADMacDocument *docA = [[MADMacDocument alloc] initWithContentsOfURL:[NSURL fileURLWithPath:viewerStalePath]
+																  ofType:@"com.thomason.mad" error:&error];
+	MADMacDocument *docB = [[MADMacDocument alloc] initWithContentsOfURL:[NSURL fileURLWithPath:viewerOtherPath]
+																  ofType:@"com.thomason.mad" error:&error];
+	if (docA == nil || docB == nil) VIEWER_FAIL(520, "FAIL: open viewer stale documents\n");
+	MADMacViewerViewController *switchViewer = [[MADMacViewerViewController alloc] initWithDocument:docA];
+	(void)switchViewer.view;
+	MADSmokeConfigureEnglishViewer(switchViewer);
+	[switchViewer refreshReportAction:nil];
+	[switchViewer refreshReportAction:nil];
+	if (!MADSmokeWaitForViewerRefresh(switchViewer, docA, 30.0)) VIEWER_FAIL(521, "FAIL: rapid double refresh did not complete\n");
+	NSUInteger expectedRows = [docA resultForQuery:docA.rootQuery].numberOfRows;
+	if (expectedRows != 4 || switchViewer.lastRefreshError != nil ||
+		![switchViewer.statusLabel.stringValue containsString:@"4 report rows"]) {
+		VIEWER_FAIL(522, "FAIL: rapid double refresh final status/result wrong: '%s'\n", switchViewer.statusLabel.stringValue.UTF8String);
+	}
+	// Switching the viewer to a different document must ignore the old document's completion.
+	[switchViewer refreshReportAction:nil];
+	switchViewer.document = docB;
+	[switchViewer reloadPreview];
+	if (!MADSmokeDrainRefreshQueue(docA, 30.0)) VIEWER_FAIL(523, "FAIL: switched-away document refresh did not finish\n");
+	if (![switchViewer.document isEqual:docB] || switchViewer.lastRefreshError != nil ||
+		![switchViewer.statusLabel.stringValue hasPrefix:@"Not yet refreshed"] ||
+		[switchViewer.statusLabel.stringValue containsString:@"4 report rows"]) {
+		VIEWER_FAIL(524, "FAIL: switching documents left stale status '%s'\n", switchViewer.statusLabel.stringValue.UTF8String);
+	}
+	[docA updateChangeCount:NSChangeCleared];
+	[docA close];
+	[docB updateChangeCount:NSChangeCleared];
+	[docB close];
+
+#undef VIEWER_FAIL
+	[fm removeItemAtPath:root error:NULL];
+	printf("PASS: Viewer status, refresh details, telemetry, offline cache, cancellation, stale completion guards, accessibility, and localization verified\n");
+	return 0;
+}
+
 int main(int argc, const char * argv[]) {
 	sRetainedPanels = [[NSMutableArray alloc] init];
 	@autoreleasepool {
@@ -2741,6 +3656,7 @@ int main(int argc, const char * argv[]) {
 			fprintf(stderr, "FAIL: Missing test fixtures at repo root %s\n", repoRoot.UTF8String);
 			return 2;
 		}
+		MADSmokeInstallLocalizationResources(resourcesPath);
 
 		// Install chinook.sqlite3 in Application Support
 		NSURL *supportDir = [MADURLFactory newURLLocalApplicationSupportDirectoryForGroupID:[MADApplication groupIdentifier]];
@@ -3416,16 +4332,18 @@ int main(int argc, const char * argv[]) {
 		}
 
 		// 6b. Status bar pluralization for 0, 1, and >1 items and green rendered color
-		NSString *msg0 = [MADMacViewerViewController statusMessageForPageCount:0 rowCount:0];
-		NSString *msg1 = [MADMacViewerViewController statusMessageForPageCount:1 rowCount:1];
-		NSString *msgN = [MADMacViewerViewController statusMessageForPageCount:3 rowCount:42];
-		if (![msg0 isEqualToString:@"Rendered 0 pages from 0 cached rows."] ||
-			![msg1 isEqualToString:@"Rendered 1 page from 1 cached row."] ||
-			![msgN isEqualToString:@"Rendered 3 pages from 42 cached rows."]) {
+		NSLocale *enLocale = [NSLocale localeWithLocaleIdentifier:@"en_US"];
+		NSString *msg0 = [MADMacViewerViewController statusMessageForPageCount:0 rowCount:0 locale:enLocale];
+		NSString *msg1 = [MADMacViewerViewController statusMessageForPageCount:1 rowCount:1 locale:enLocale];
+		NSString *msgN = [MADMacViewerViewController statusMessageForPageCount:3 rowCount:42 locale:enLocale];
+		if (![msg0 isEqualToString:@"0 pages · 0 report rows"] ||
+			![msg1 isEqualToString:@"1 page · 1 report row"] ||
+			![msgN isEqualToString:@"3 pages · 42 report rows"]) {
 			fprintf(stderr, "FAIL: Unexpected status message pluralization: '%s' / '%s' / '%s'\n",
 					msg0.UTF8String, msg1.UTF8String, msgN.UTF8String);
 			return 54;
 		}
+		[vVC setValue:enLocale forKey:@"localizationLocale"];
 		if (![vVC.statusLabel.superview isDescendantOf:vVC.statusBarView] ||
 			![vVC.statusLabel.textColor isEqual:[NSColor systemGreenColor]]) {
 			fprintf(stderr, "FAIL: Status label not inside bottom status bar or not green after render\n");
@@ -5607,6 +6525,9 @@ int main(int argc, const char * argv[]) {
 
 		int reviewedExportResult = MADSmokeReviewedExportIdentitySuite(salesAppPath, recoveryRepoRoot);
 		if (reviewedExportResult != 0) return reviewedExportResult;
+
+		int viewerStatusResult = MADSmokeViewerStatusSuite(salesAppPath, recoveryRepoRoot);
+		if (viewerStatusResult != 0) return viewerStatusResult;
 
 	return 0;
 }
