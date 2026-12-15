@@ -488,6 +488,79 @@
 	}
 }
 
+- (void)testTwoLinksBetweenSameTablesCombineConditionsInOneJoin {
+	RptqStoreContext *context = [self inMemoryContext];
+	RptqDocument *document = [self documentWithDatabaseAndQueryInContext:context];
+	RptqDatabase *database = document.defaultDatabase;
+
+	RptqDatabaseSchemaTable *invoice = [self schemaTableNamed:@"Invoice" database:database context:context];
+	RptqDatabaseSchemaTable *customer = [self schemaTableNamed:@"Customer" database:database context:context];
+	RptqQueryField *invoiceName = [self queryFieldNamed:@"Name" type:MADDataTypeString onSchemaTable:invoice database:database context:context];
+	RptqQueryField *customerName = [self queryFieldNamed:@"Name" type:MADDataTypeString onSchemaTable:customer database:database context:context];
+	RptqQueryField *invoiceKey = [self queryFieldNamed:@"Key" type:MADDataTypeInteger onSchemaTable:invoice database:database context:context];
+	RptqQueryField *customerKey = [self queryFieldNamed:@"Key" type:MADDataTypeInteger onSchemaTable:customer database:database context:context];
+	[self addLinkOfType:MADLinkTypeInnerJoin left:invoiceName right:customerName context:context];
+	[self addLinkOfType:MADLinkTypeInnerJoin left:invoiceKey right:customerKey context:context];
+
+	MADQueryFull *query = [self queryFullForDocument:document limit:0];
+	NSError *error = nil;
+	NSString *sql = [query SQLOnlyActiveFields:NO managedObjectContext:context error:&error];
+
+	XCTAssertNil(error);
+	NSUInteger joins = [sql componentsSeparatedByString:@" JOIN "].count - 1;
+	XCTAssertEqual(joins, (NSUInteger)1, @"%@", sql);
+	XCTAssertTrue([sql containsString:@"Invoice0.Name = Customer0.Name"], @"%@", sql);
+	XCTAssertTrue([sql containsString:@"Invoice0.Key = Customer0.Key"], @"%@", sql);
+	XCTAssertTrue([sql containsString:@" AND "], @"%@", sql);
+}
+
+- (void)testConflictingJoinTypesBetweenSameTablesAreRejected {
+	RptqStoreContext *context = [self inMemoryContext];
+	RptqDocument *document = [self documentWithDatabaseAndQueryInContext:context];
+	RptqDatabase *database = document.defaultDatabase;
+	RptqDatabaseSchemaTable *invoice = [self schemaTableNamed:@"Invoice" database:database context:context];
+	RptqDatabaseSchemaTable *customer = [self schemaTableNamed:@"Customer" database:database context:context];
+	RptqQueryField *invoiceName = [self queryFieldNamed:@"Name" type:MADDataTypeString onSchemaTable:invoice database:database context:context];
+	RptqQueryField *customerName = [self queryFieldNamed:@"Name" type:MADDataTypeString onSchemaTable:customer database:database context:context];
+	RptqQueryField *invoiceKey = [self queryFieldNamed:@"Key" type:MADDataTypeInteger onSchemaTable:invoice database:database context:context];
+	RptqQueryField *customerKey = [self queryFieldNamed:@"Key" type:MADDataTypeInteger onSchemaTable:customer database:database context:context];
+	[self addLinkOfType:MADLinkTypeInnerJoin left:invoiceName right:customerName context:context];
+	[self addLinkOfType:MADLinkTypeLeftOuterJoin left:invoiceKey right:customerKey context:context];
+
+	MADQueryFull *query = [self queryFullForDocument:document limit:0];
+	NSError *error = nil;
+	NSString *sql = [query SQLOnlyActiveFields:NO managedObjectContext:context error:&error];
+
+	XCTAssertEqualObjects(sql, @"");
+	XCTAssertEqualObjects(error.domain, @"MADQuery");
+	XCTAssertEqual(error.code, (NSInteger)5778);
+	XCTAssertTrue([error.localizedDescription containsString:@"conflicting join types"]);
+}
+
+- (void)testTwoOriginsJoiningOneTableAreRejected {
+	RptqStoreContext *context = [self inMemoryContext];
+	RptqDocument *document = [self documentWithDatabaseAndQueryInContext:context];
+	RptqDatabase *database = document.defaultDatabase;
+	RptqDatabaseSchemaTable *invoice = [self schemaTableNamed:@"Invoice" database:database context:context];
+	RptqDatabaseSchemaTable *customer = [self schemaTableNamed:@"Customer" database:database context:context];
+	RptqDatabaseSchemaTable *vendor = [self schemaTableNamed:@"Vendor" database:database context:context];
+	RptqQueryField *invoiceName = [self queryFieldNamed:@"Name" type:MADDataTypeString onSchemaTable:invoice database:database context:context];
+	RptqQueryField *customerName = [self queryFieldNamed:@"Name" type:MADDataTypeString onSchemaTable:customer database:database context:context];
+	RptqQueryField *vendorFromInvoice = [self queryFieldNamed:@"Name" type:MADDataTypeString onSchemaTable:vendor database:database context:context];
+	RptqQueryField *vendorFromCustomer = [self queryFieldNamed:@"Name" type:MADDataTypeString onSchemaTable:vendor database:database context:context];
+	[self addLinkOfType:MADLinkTypeInnerJoin left:invoiceName right:vendorFromInvoice context:context];
+	[self addLinkOfType:MADLinkTypeInnerJoin left:customerName right:vendorFromCustomer context:context];
+
+	MADQueryFull *query = [self queryFullForDocument:document limit:0];
+	NSError *error = nil;
+	NSString *sql = [query SQLOnlyActiveFields:NO managedObjectContext:context error:&error];
+
+	XCTAssertEqualObjects(sql, @"");
+	XCTAssertEqualObjects(error.domain, @"MADQuery");
+	XCTAssertEqual(error.code, (NSInteger)5777);
+	XCTAssertTrue([error.localizedDescription containsString:@"more than one table"]);
+}
+
 - (void)testSelfJoinUsesTheDropIndexAlias {
 	RptqStoreContext *context = [self inMemoryContext];
 	RptqDocument *document = [self documentWithDatabaseAndQueryInContext:context];

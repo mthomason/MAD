@@ -2,7 +2,7 @@
 
 //
 //  MADQLTests.m
-//  Windows/Engine/Tests
+//  Linux/Tests
 //
 //  Ported from MAD/MADTests/MADQLTests.m: the MADQL candidate-2 tokenizer,
 //  parser, canonical printer, binder, catalog checks, plan shape and standalone
@@ -2119,6 +2119,21 @@ static void testQueryStringAtScaleRoundsBinaryArtifacts(void) {
 	MAD_PASS_EQUAL(MADQueryStringAtScale(@"40", 2), @"40.00", "integer values are padded");
 	MAD_PASS_EQUAL(MADQueryStringAtScale(@"1234.5", 2), @"1234.50", "shorter fractions are padded");
 	MAD_PASS_EQUAL(MADQueryStringAtScale(@"1E-3", 2), @"0.00", "small exponent values round to scale");
+	MAD_PASS_EQUAL(MADQueryStringAtScale(@"12345678901234567890123456789012345678.999", 2),
+				   @"12345678901234567890123456789012345679.00",
+				   "values past 38 digits round exactly");
+	MAD_PASS_EQUAL(MADQueryStringAtScale(@"123456789012345678901234567890123456789.567", 2),
+				   @"123456789012345678901234567890123456789.57",
+				   "39-digit values keep their exact integer digits");
+	MAD_PASS_EQUAL(MADQueryStringAtScale(@"1e10", 2), @"10000000000.00", "positive exponents expand");
+	MAD_PASS_EQUAL(MADQueryStringAtScale(@"1.234e-127", 2), @"0.00", "tiny negative exponents round to zero");
+	MAD_PASS_EQUAL(MADQueryStringAtScale(@"1e-128", 2), @"0.00", "very small exponents round to zero");
+	MAD_PASS_EQUAL(MADQueryStringAtScale(@"-0.004", 2), @"0.00", "negative zero is normalized");
+	MAD_PASS_EQUAL(MADQueryStringAtScale(@"-0.005", 2), @"-0.01", "negative half rounds away from zero");
+	NSMutableString *huge = [NSMutableString stringWithString:@"1"];
+	for (int i = 0; i < 128; i++) [huge appendString:@"0"];
+	[huge appendString:@".00"];
+	MAD_PASS_EQUAL(MADQueryStringAtScale(@"1e128", 2), huge, "1e128 expands to the declared scale");
 	MAD_PASS_EQUAL(MADQueryStringAtScale(@"not-a-number", 2), @"not-a-number",
 				   "non-numeric text is returned unchanged");
 }

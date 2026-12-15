@@ -2046,6 +2046,19 @@ static MADQueryResult *MADQLExecuteProgramText(NSString *text,
 		XCTAssertEqualObjects(MADQueryStringAtScale(@"40", 2), @"40.00");
 		XCTAssertEqualObjects(MADQueryStringAtScale(@"1234.5", 2), @"1234.50");
 		XCTAssertEqualObjects(MADQueryStringAtScale(@"1E-3", 2), @"0.00");
+		XCTAssertEqualObjects(MADQueryStringAtScale(@"12345678901234567890123456789012345678.999", 2),
+							  @"12345678901234567890123456789012345679.00");
+		XCTAssertEqualObjects(MADQueryStringAtScale(@"123456789012345678901234567890123456789.567", 2),
+							  @"123456789012345678901234567890123456789.57");
+		XCTAssertEqualObjects(MADQueryStringAtScale(@"1e10", 2), @"10000000000.00");
+		XCTAssertEqualObjects(MADQueryStringAtScale(@"1.234e-127", 2), @"0.00");
+		XCTAssertEqualObjects(MADQueryStringAtScale(@"1e-128", 2), @"0.00");
+		XCTAssertEqualObjects(MADQueryStringAtScale(@"-0.004", 2), @"0.00");
+		XCTAssertEqualObjects(MADQueryStringAtScale(@"-0.005", 2), @"-0.01");
+		NSMutableString *huge = [NSMutableString stringWithString:@"1"];
+		for (int i = 0; i < 128; i++) [huge appendString:@"0"];
+		[huge appendString:@".00"];
+		XCTAssertEqualObjects(MADQueryStringAtScale(@"1e128", 2), huge);
 		XCTAssertEqualObjects(MADQueryStringAtScale(@"not-a-number", 2), @"not-a-number");
 	}
 

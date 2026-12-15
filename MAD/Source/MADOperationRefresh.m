@@ -164,7 +164,17 @@ static void MADApplyDocumentTransport(id<MADDocumentDataProtocol> document,
 /// A report may not silently turn a non-finite source value into NULL or a
 /// numeric string.  Scan the staged table before publication; the first such
 /// value fails the whole refresh with E_UNREPRESENTABLE.
-static BOOL MADRefreshTableHasNonFiniteValue(MADDataTable *table, NSString **detail) {
+static BOOL MADRefreshStringIsNonFinite(NSString *value) {
+	NSString *lower = value.lowercaseString;
+	return [lower isEqualToString: @"nan"] || [lower isEqualToString: @"+nan"] ||
+		[lower isEqualToString: @"-nan"] || [lower isEqualToString: @"inf"] ||
+		[lower isEqualToString: @"+inf"] || [lower isEqualToString: @"-inf"] ||
+		[lower isEqualToString: @"infinity"] || [lower isEqualToString: @"+infinity"] ||
+		[lower isEqualToString: @"-infinity"];
+}
+
+static BOOL MADRefreshTableHasNonFiniteValue(MADDataTable *table, NSString **detail, BOOL *incomplete) {
+	if (incomplete != NULL) *incomplete = NO;
 	NSUInteger rows = [table numberOfRows];
 	if (rows == 0) return NO;
 	NSArray<NSString *> *columnKeys = table.columnKeys;
@@ -198,6 +208,7 @@ static BOOL MADRefreshTableHasNonFiniteValue(MADDataTable *table, NSString **det
 	if (enumerator != nil) {
 		BOOL sequential = YES;
 		BOOL foundBad = NO;
+		NSUInteger seen = 0;
 		NSString *badIdentifier = nil;
 		NSString *badCaption = nil;
 		NSString *badShown = nil;
@@ -221,10 +232,7 @@ static BOOL MADRefreshTableHasNonFiniteValue(MADDataTable *table, NSString **det
 						double number = [(NSNumber *)value doubleValue];
 						if (!isfinite(number)) { bad = YES; shown = [(NSNumber *)value stringValue]; }
 					} else if ([value isKindOfClass: [NSString class]]) {
-						NSString *lower = [(NSString *)value lowercaseString];
-						bad = [lower isEqualToString: @"nan"] || [lower isEqualToString: @"inf"] ||
-							[lower isEqualToString: @"-inf"] || [lower isEqualToString: @"infinity"] ||
-							[lower isEqualToString: @"-infinity"];
+						bad = MADRefreshStringIsNonFinite((NSString *)value);
 						shown = value;
 					}
 					if (bad) {
@@ -235,6 +243,7 @@ static BOOL MADRefreshTableHasNonFiniteValue(MADDataTable *table, NSString **det
 						break;
 					}
 				}
+				seen++;
 			}
 		}
 		if (sequential) {
@@ -244,6 +253,10 @@ static BOOL MADRefreshTableHasNonFiniteValue(MADDataTable *table, NSString **det
 							   badIdentifier ?: @"numeric", badCaption ?: @"", badShown ?: @""];
 				}
 				return YES;
+			}
+			if (seen != rows) {
+				if (incomplete != NULL) *incomplete = YES;
+				return NO;
 			}
 			return NO;
 		}
@@ -255,16 +268,17 @@ static BOOL MADRefreshTableHasNonFiniteValue(MADDataTable *table, NSString **det
 			NSUInteger index = [columnKeys indexOfObject:entry[@"key"]];
 			MADDataColumn *column = entry[@"column"];
 			id value = [table objectAtRow: r column: index];
+			if (value == nil) {
+				if (incomplete != NULL) *incomplete = YES;
+				return NO;
+			}
 			BOOL bad = NO;
 			NSString *shown = nil;
 			if ([value isKindOfClass: [NSNumber class]]) {
 				double number = [(NSNumber *)value doubleValue];
 				if (!isfinite(number)) { bad = YES; shown = [(NSNumber *)value stringValue]; }
 			} else if ([value isKindOfClass: [NSString class]]) {
-				NSString *lower = [(NSString *)value lowercaseString];
-				bad = [lower isEqualToString: @"nan"] || [lower isEqualToString: @"inf"] ||
-					[lower isEqualToString: @"-inf"] || [lower isEqualToString: @"infinity"] ||
-					[lower isEqualToString: @"-infinity"];
+				bad = MADRefreshStringIsNonFinite((NSString *)value);
 				shown = value;
 			}
 			if (bad) {
@@ -277,6 +291,22 @@ static BOOL MADRefreshTableHasNonFiniteValue(MADDataTable *table, NSString **det
 		}
 	}
 	return NO;
+}
+
+static void MADRemoveStagedLeafFiles(MADDataTableFast *table, NSURL *columnMapURL) {
+	if (table == nil) return;
+	NSUInteger tag = table.tag;
+	NSURL *rowURL = table.rowDatabaseURL;
+	NSURL *directory = rowURL.URLByDeletingLastPathComponent;
+	[table closeConnections];
+	NSFileManager *fileManager = [NSFileManager defaultManager];
+	if (rowURL != nil) [fileManager removeItemAtURL: rowURL error: NULL];
+	if (columnMapURL != nil) [fileManager removeItemAtURL: columnMapURL error: NULL];
+	if (directory != nil) {
+		NSURL *tagURL = [directory URLByAppendingPathComponent:
+			[[NSString stringWithFormat: @"%lu", (unsigned long)tag] stringByAppendingPathExtension: @"maddb"]];
+		[fileManager removeItemAtURL: tagURL error: NULL];
+	}
 }
 
 @implementation MADOperationRefresh
@@ -352,6 +382,11 @@ static BOOL MADRefreshTableHasNonFiniteValue(MADDataTable *table, NSString **det
 		}
 	}
 
+	if (self.cancelled) {
+		[document discardPendingResult];
+		[self finish];
+		return;
+	}
 	NSError * __autoreleasing eerror = NULL;
 	MADDatabaseConnection *connectionSettings = (document.database).databaseConnection;
 	id dbconn = [document.database connectWithConnection: connectionSettings
@@ -362,6 +397,11 @@ static BOOL MADRefreshTableHasNonFiniteValue(MADDataTable *table, NSString **det
 		NSError *error = [eerror copy];
 		[document discardPendingResult];
 		[self finishWithError:error];
+		return;
+	}
+	if (self.cancelled) {
+		[document discardPendingResult];
+		[self finish];
 		return;
 	}
 
@@ -382,15 +422,34 @@ static BOOL MADRefreshTableHasNonFiniteValue(MADDataTable *table, NSString **det
 	});
 	[document dataTableSetDataDelegate:document];
 
+	if (self.cancelled) {
+		[document discardPendingResult];
+		[self finish];
+		return;
+	}
 	// Stage the rows in the refresh's own table; the current result stays the
 	// one consumers read until -publishPendingResultWithError: succeeds.
 	MADDataTableFast *resultTable = document.pendingResult.dataTable;
+	if ([document.database respondsToSelector: @selector(setQueryCancellationCheck:)]) {
+		__weak MADOperationRefresh *weakSelf = self;
+		[document.database setQueryCancellationCheck: ^BOOL {
+			return weakSelf.cancelled;
+		}];
+	}
 	NSError *executeError = nil;
 	BOOL success = [document.database executeSQL: queryString
 									   fieldKeys: fieldKeys
 									onConnection: dbconn
 								 intoResultTable: (MADDataTable *)resultTable
 									   withError: &executeError];
+	if ([document.database respondsToSelector: @selector(setQueryCancellationCheck:)]) {
+		[document.database setQueryCancellationCheck: nil];
+	}
+	if (self.cancelled) {
+		[document discardPendingResult];
+		[self finish];
+		return;
+	}
 
 	if (executeError != nil) {
 		os_log_error(OS_LOG_DEFAULT, "Error: %@", executeError);
@@ -418,7 +477,18 @@ static BOOL MADRefreshTableHasNonFiniteValue(MADDataTable *table, NSString **det
 	}
 
 	NSString *nonFiniteDetail = nil;
-	if (MADRefreshTableHasNonFiniteValue((MADDataTable *)resultTable, &nonFiniteDetail)) {
+	BOOL validationIncomplete = NO;
+	BOOL nonFinite = MADRefreshTableHasNonFiniteValue((MADDataTable *)resultTable, &nonFiniteDetail, &validationIncomplete);
+	if (validationIncomplete) {
+		[document discardPendingResult];
+		[self finishWithError: [NSError errorWithDomain: MADOperationRefreshErrorDomain
+												   code: errExecute
+											   userInfo: @{
+			NSLocalizedDescriptionKey: NSLocalizedString(@"The result rows could not be validated.", @"Refresh validation read failure."),
+			NSLocalizedFailureReasonErrorKey: NSLocalizedString(@"The staged result table could not be read completely for non-finite validation.", @"Refresh validation read failure detail.") }]];
+		return;
+	}
+	if (nonFinite) {
 		[document discardPendingResult];
 		[self finishWithError: [NSError errorWithDomain: MADOperationRefreshErrorDomain
 												   code: errExecute
@@ -427,6 +497,11 @@ static BOOL MADRefreshTableHasNonFiniteValue(MADDataTable *table, NSString **det
 			NSLocalizedFailureReasonErrorKey: [NSString stringWithFormat:
 				NSLocalizedString(@"%@; a report cannot represent NaN or infinity.", @"Non-finite value detail."), nonFiniteDetail ?: @""],
 			@"code": @"E_UNREPRESENTABLE" }]];
+		return;
+	}
+	if (self.cancelled) {
+		[document discardPendingResult];
+		[self finish];
 		return;
 	}
 
@@ -440,6 +515,13 @@ static BOOL MADRefreshTableHasNonFiniteValue(MADDataTable *table, NSString **det
 	document.refreshed = YES;
 
 	[self finish];
+}
+
+- (void)finish:(nullable NSArray<NSError *> *)errors {
+	if (self.cancelled || errors.count > 0) {
+		[self.document discardPendingResult];
+	}
+	[super finish:errors];
 }
 
 @end
@@ -707,8 +789,8 @@ static BOOL MADRefreshTableHasNonFiniteValue(MADDataTable *table, NSString **det
 		return;
 	}
 	if (self.cancelled) {
-		// A cancelled refresh never publishes a partial or completed new
-		// generation; the previous publication stays current.
+		// Cancellation observed before publication discards the staged root; the
+		// previous publication stays current.
 		[document discardPendingResult];
 		[self discardIntermediateResults: resultsByIdentifier];
 		[self finish];
@@ -785,8 +867,8 @@ static BOOL MADRefreshTableHasNonFiniteValue(MADDataTable *table, NSString **det
 								credentials:(MADCredential *)credentials
 							 cacheDirectory:(NSURL *)cacheDirectory {
 	if (self.cancelled) {
-		// Cancellation while resolving the leaf's credential (for example a
-		// cancelled prompt) stops before opening any source session.
+		// A cancellation recorded before the leaf starts (for example after a
+		// cancelled credential wait) stops before opening any source session.
 		[self finish];
 		return nil;
 	}
@@ -841,6 +923,12 @@ static BOOL MADRefreshTableHasNonFiniteValue(MADDataTable *table, NSString **det
 		return nil;
 	}
 
+	if (self.cancelled) {
+		[database closeConnection: dbconn];
+		[self finish];
+		return nil;
+	}
+
 	// Compile the SELECT now that the session is open: MySQL and PostgreSQL
 	// escape a literal through the live connection, so a filter value has to be
 	// escaped the way the session that executes it reads.  Compiling during the
@@ -872,20 +960,34 @@ static BOOL MADRefreshTableHasNonFiniteValue(MADDataTable *table, NSString **det
 	MADDataTableFast *table = [[MADDataTableFast alloc] initWithId: identifier.hash cacheDirectory: cacheDirectory];
 	table.cacheFileIdentifier = identifier;
 
+	if ([database respondsToSelector: @selector(setQueryCancellationCheck:)]) {
+		__weak MADOperationRefreshComposed *weakSelf = self;
+		[database setQueryCancellationCheck: ^BOOL {
+			return weakSelf.cancelled;
+		}];
+	}
 	NSError *executeError = nil;
 	BOOL success = [database executeSQL: plan.sql
 							  fieldKeys: plan.fieldKeys
 						   onConnection: dbconn
 						intoResultTable: (MADDataTable *)table
 							  withError: &executeError];
+	if ([database respondsToSelector: @selector(setQueryCancellationCheck:)]) {
+		[database setQueryCancellationCheck: nil];
+	}
 	// SQL Server's -executeSQL: closes the process it was given (its -runSQL: owns
 	// the DBPROCESS); the other drivers leave the connection to the caller.  A
 	// second dbclose here frees the TDS process out from under tds_close_socket.
 	if (leafConnection.databaseType != MADDatabaseTypeTDS) {
 		[database closeConnection: dbconn];
 	}
+	if (self.cancelled) {
+		MADRemoveStagedLeafFiles(table, nil);
+		[self finish];
+		return nil;
+	}
 	if (!success || executeError != nil) {
-		[table closeConnections];
+		MADRemoveStagedLeafFiles(table, nil);
 		NSMutableDictionary *userInfo = [NSMutableDictionary dictionary];
 		userInfo[NSLocalizedDescriptionKey] = [NSString stringWithFormat:
 			NSLocalizedString(@"The source '%1$@' failed: %2$@", @"Source query failure."),
@@ -900,8 +1002,19 @@ static BOOL MADRefreshTableHasNonFiniteValue(MADDataTable *table, NSString **det
 	}
 
 	NSString *nonFiniteDetail = nil;
-	if (MADRefreshTableHasNonFiniteValue((MADDataTable *)table, &nonFiniteDetail)) {
-		[table closeConnections];
+	BOOL validationIncomplete = NO;
+	BOOL nonFinite = MADRefreshTableHasNonFiniteValue((MADDataTable *)table, &nonFiniteDetail, &validationIncomplete);
+	if (validationIncomplete) {
+		MADRemoveStagedLeafFiles(table, nil);
+		[self finishWithError: [NSError errorWithDomain: MADOperationRefreshErrorDomain
+												   code: errExecute
+											   userInfo: @{
+			NSLocalizedDescriptionKey: NSLocalizedString(@"The source rows could not be validated.", @"Composed source validation read failure."),
+			NSLocalizedFailureReasonErrorKey: NSLocalizedString(@"The source result table could not be read completely for non-finite validation.", @"Composed source validation read failure detail.") }]];
+		return nil;
+	}
+	if (nonFinite) {
+		MADRemoveStagedLeafFiles(table, nil);
 		[self finishWithError: [NSError errorWithDomain: MADOperationRefreshErrorDomain
 												   code: errExecute
 											   userInfo: @{
@@ -912,7 +1025,13 @@ static BOOL MADRefreshTableHasNonFiniteValue(MADDataTable *table, NSString **det
 		return nil;
 	}
 	NSURL *columnMap = [cacheDirectory URLByAppendingPathComponent: [identifier stringByAppendingPathExtension: @"mdcache"]];
-	[table cacheWithUrl: columnMap error: NULL];
+	NSError *cacheError = nil;
+	if (![table cacheWithUrl: columnMap error: &cacheError]) {
+		MADRemoveStagedLeafFiles(table, columnMap);
+		[self finishWithError: cacheError ?: [NSError errorWithDomain: MADOperationRefreshErrorDomain code: errCache userInfo: @{
+			NSLocalizedDescriptionKey: NSLocalizedString(@"The source result could not be cached.", @"Composed source cache failure.") }]];
+		return nil;
+	}
 	return [[MADDataResult alloc] initWithIdentifier: identifier
 										   dataTable: table
 									  rowDatabaseURL: table.rowDatabaseURL
@@ -980,6 +1099,12 @@ static BOOL MADRefreshTableHasNonFiniteValue(MADDataTable *table, NSString **det
 		}
 	}
 
+	if ([composer respondsToSelector: @selector(setQueryCancellationCheck:)]) {
+		__weak MADOperationRefreshComposed *weakSelf = self;
+		[composer setQueryCancellationCheck: ^BOOL {
+			return weakSelf.cancelled;
+		}];
+	}
 	NSError *executeError = nil;
 	BOOL success = [composer executeSQL: sql
 							 fieldKeys: fieldKeys
@@ -989,17 +1114,34 @@ static BOOL MADRefreshTableHasNonFiniteValue(MADDataTable *table, NSString **det
 						returnsResults: YES
 						binaryBindings: nil
 							 withError: &executeError];
+	if ([composer respondsToSelector: @selector(setQueryCancellationCheck:)]) {
+		[composer setQueryCancellationCheck: nil];
+	}
 
 	[composer closeDatabaseConnectionIfOpen];
 	[[NSFileManager defaultManager] removeItemAtURL: scratchURL error: NULL];
 
+	if (self.cancelled) {
+		[self finish];
+		return NO;
+	}
 	if (!success) {
 		[self finishWithError: executeError ?: [NSError errorWithDomain: MADOperationRefreshErrorDomain code: errExecute userInfo: @{
 			NSLocalizedDescriptionKey: NSLocalizedString(@"The composition join failed.", @"Composition join failure.") }]];
 		return NO;
 	}
 	NSString *nonFiniteDetail = nil;
-	if (MADRefreshTableHasNonFiniteValue((MADDataTable *)intoTable, &nonFiniteDetail)) {
+	BOOL validationIncomplete = NO;
+	BOOL nonFinite = MADRefreshTableHasNonFiniteValue((MADDataTable *)intoTable, &nonFiniteDetail, &validationIncomplete);
+	if (validationIncomplete) {
+		[self finishWithError: [NSError errorWithDomain: MADOperationRefreshErrorDomain
+												   code: errExecute
+											   userInfo: @{
+			NSLocalizedDescriptionKey: NSLocalizedString(@"The composed rows could not be validated.", @"Composed validation read failure."),
+			NSLocalizedFailureReasonErrorKey: NSLocalizedString(@"The composed result table could not be read completely for non-finite validation.", @"Composed validation read failure detail.") }]];
+		return NO;
+	}
+	if (nonFinite) {
 		[self finishWithError: [NSError errorWithDomain: MADOperationRefreshErrorDomain
 												   code: errExecute
 											   userInfo: @{

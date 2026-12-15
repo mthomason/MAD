@@ -33,7 +33,11 @@ typedef NS_ENUM(NSInteger, MADQueryValueKind) {
 FOUNDATION_EXPORT NSString *MADQueryValueTypeName(MADQueryValueKind kind);
 FOUNDATION_EXPORT NSString *MADQueryValueEncodingName(MADQueryValueKind kind);
 
-/// Pads a decimal string to the declared scale without rounding it.
+/// Formats a decimal string at the declared positive scale.  Shorter fractions
+/// gain trailing zeros; digits beyond the declared scale are rounded half away
+/// from zero (for example a binary REAL artifact 1158.3799999999999 becomes
+/// 1158.38).  Rounding is exact decimal-string arithmetic; text that is not a
+/// decimal number is returned unchanged.  A scale of zero or less is unchanged.
 FOUNDATION_EXPORT NSString *MADQueryStringAtScale(NSString *text, int16_t scale);
 
 /// One result column.  `key` is the program's output key and is unique within a

@@ -459,6 +459,81 @@ static void testEveryJoinTypeSql(void) {
 	}
 }
 
+static void testTwoLinksBetweenSameTablesCombineConditionsInOneJoin(void) {
+	RptqStoreContext *context = inMemoryContext();
+	RptqDocument *document = documentWithDatabaseAndQueryInContext(context);
+	RptqDatabase *database = document.defaultDatabase;
+
+	RptqDatabaseSchemaTable *invoice = schemaTableNamed(@"Invoice", database, context);
+	RptqDatabaseSchemaTable *customer = schemaTableNamed(@"Customer", database, context);
+	RptqQueryField *invoiceName = queryFieldNamedOnTable(@"Name", MADDataTypeString, invoice, database, context);
+	RptqQueryField *customerName = queryFieldNamedOnTable(@"Name", MADDataTypeString, customer, database, context);
+	RptqQueryField *invoiceKey = queryFieldNamedOnTable(@"Key", MADDataTypeInteger, invoice, database, context);
+	RptqQueryField *customerKey = queryFieldNamedOnTable(@"Key", MADDataTypeInteger, customer, database, context);
+	addLinkOfType(MADLinkTypeInnerJoin, invoiceName, customerName, context);
+	addLinkOfType(MADLinkTypeInnerJoin, invoiceKey, customerKey, context);
+
+	MADQueryFull *query = queryFullForDocument(document, 0);
+	NSError *error = nil;
+	NSString *sql = [query SQLOnlyActiveFields:NO managedObjectContext:context error:&error];
+
+	MAD_PASS(error == nil, "the composite-join query builds without error");
+	NSUInteger joins = [sql componentsSeparatedByString:@" JOIN "].count - 1;
+	MAD_PASS_EQUAL(@(joins), @(1), "one JOIN carries both links: %s", [sql UTF8String]);
+	MAD_PASS([sql containsString:@"Invoice0.Name = Customer0.Name"], "first condition: %s", [sql UTF8String]);
+	MAD_PASS([sql containsString:@"Invoice0.Key = Customer0.Key"], "second condition: %s", [sql UTF8String]);
+	MAD_PASS([sql containsString:@" AND "], "conditions are ANDed: %s", [sql UTF8String]);
+}
+
+static void testConflictingJoinTypesBetweenSameTablesAreRejected(void) {
+	RptqStoreContext *context = inMemoryContext();
+	RptqDocument *document = documentWithDatabaseAndQueryInContext(context);
+	RptqDatabase *database = document.defaultDatabase;
+	RptqDatabaseSchemaTable *invoice = schemaTableNamed(@"Invoice", database, context);
+	RptqDatabaseSchemaTable *customer = schemaTableNamed(@"Customer", database, context);
+	RptqQueryField *invoiceName = queryFieldNamedOnTable(@"Name", MADDataTypeString, invoice, database, context);
+	RptqQueryField *customerName = queryFieldNamedOnTable(@"Name", MADDataTypeString, customer, database, context);
+	RptqQueryField *invoiceKey = queryFieldNamedOnTable(@"Key", MADDataTypeInteger, invoice, database, context);
+	RptqQueryField *customerKey = queryFieldNamedOnTable(@"Key", MADDataTypeInteger, customer, database, context);
+	addLinkOfType(MADLinkTypeInnerJoin, invoiceName, customerName, context);
+	addLinkOfType(MADLinkTypeLeftOuterJoin, invoiceKey, customerKey, context);
+
+	MADQueryFull *query = queryFullForDocument(document, 0);
+	NSError *error = nil;
+	NSString *sql = [query SQLOnlyActiveFields:NO managedObjectContext:context error:&error];
+
+	MAD_PASS_EQUAL(sql, @"", "conflicting join types produce no SQL");
+	MAD_PASS_EQUAL(error.domain, @"MADQuery", "conflicting join types error domain");
+	MAD_PASS_EQUAL(@(error.code), @(5778), "conflicting join types error code");
+	MAD_PASS([error.localizedDescription containsString:@"conflicting join types"],
+			 "error names conflicting join types: %s", [error.localizedDescription UTF8String]);
+}
+
+static void testTwoOriginsJoiningOneTableAreRejected(void) {
+	RptqStoreContext *context = inMemoryContext();
+	RptqDocument *document = documentWithDatabaseAndQueryInContext(context);
+	RptqDatabase *database = document.defaultDatabase;
+	RptqDatabaseSchemaTable *invoice = schemaTableNamed(@"Invoice", database, context);
+	RptqDatabaseSchemaTable *customer = schemaTableNamed(@"Customer", database, context);
+	RptqDatabaseSchemaTable *vendor = schemaTableNamed(@"Vendor", database, context);
+	RptqQueryField *invoiceName = queryFieldNamedOnTable(@"Name", MADDataTypeString, invoice, database, context);
+	RptqQueryField *customerName = queryFieldNamedOnTable(@"Name", MADDataTypeString, customer, database, context);
+	RptqQueryField *vendorFromInvoice = queryFieldNamedOnTable(@"Name", MADDataTypeString, vendor, database, context);
+	RptqQueryField *vendorFromCustomer = queryFieldNamedOnTable(@"Name", MADDataTypeString, vendor, database, context);
+	addLinkOfType(MADLinkTypeInnerJoin, invoiceName, vendorFromInvoice, context);
+	addLinkOfType(MADLinkTypeInnerJoin, customerName, vendorFromCustomer, context);
+
+	MADQueryFull *query = queryFullForDocument(document, 0);
+	NSError *error = nil;
+	NSString *sql = [query SQLOnlyActiveFields:NO managedObjectContext:context error:&error];
+
+	MAD_PASS_EQUAL(sql, @"", "two origins joining one table produce no SQL");
+	MAD_PASS_EQUAL(error.domain, @"MADQuery", "two-origin error domain");
+	MAD_PASS_EQUAL(@(error.code), @(5777), "two-origin error code");
+	MAD_PASS([error.localizedDescription containsString:@"more than one table"],
+			 "error names the shared destination: %s", [error.localizedDescription UTF8String]);
+}
+
 static void testSelfJoinUsesTheDropIndexAlias(void) {
 	RptqStoreContext *context = inMemoryContext();
 	RptqDocument *document = documentWithDatabaseAndQueryInContext(context);
@@ -861,6 +936,9 @@ MAD_TEST_MAIN("MADQueryFullTests",
 	MAD_TEST(testTDSDialectSingleTableSql),
 	MAD_TEST(testPostgresDialectSingleTableSql),
 	MAD_TEST(testEveryJoinTypeSql),
+	MAD_TEST(testTwoLinksBetweenSameTablesCombineConditionsInOneJoin),
+	MAD_TEST(testConflictingJoinTypesBetweenSameTablesAreRejected),
+	MAD_TEST(testTwoOriginsJoiningOneTableAreRejected),
 	MAD_TEST(testSelfJoinUsesTheDropIndexAlias),
 	MAD_TEST(testEveryPredicateOperatorQuotesStringLiterals),
 	MAD_TEST(testTDSPredicatePrefixesStringLiterals),

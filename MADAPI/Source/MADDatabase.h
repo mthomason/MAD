@@ -34,8 +34,8 @@ extern NSString * const MADSqlTextFromPart;
 @interface MADDatabase : NSObject <MADPluginProtocol, MADDatabaseResultsProtocol, MADDatabaseDataSource, MADDatabaseSQLProtocol, NSSecureCoding, NSCopying>
 
 @property (nonatomic, weak, nullable) id <MADDatabaseResultsProtocol> delegate;
-@property (nonatomic, copy) MADDatabaseConnection *databaseConnection;
-@property (nonatomic, strong) NSMutableArray *errors;
+@property (nonatomic, copy, nullable) MADDatabaseConnection *databaseConnection;
+@property (nonatomic, strong, nullable) NSMutableArray *errors;
 @property (nonatomic, assign, readonly) BOOL isLicensedUser;
 
 + (NSString *)imageIconName;
@@ -46,19 +46,20 @@ extern NSString * const MADSqlTextFromPart;
 - (nullable MADCredential *)credentalsWithConnection:(MADDatabaseConnection *)connection;
 
 /// Installs an optional cooperative cancellation check for a running query.
-/// A driver that can interrupt a statement in flight (SQLite) evaluates `check`
-/// periodically while a statement runs and stops the statement with an
-/// interrupted error when it returns YES.  The base implementation ignores the
-/// check, so drivers without an in-flight hook (MySQL, PostgreSQL, SQL Server)
-/// stop only at statement boundaries.  Pass nil to clear a previously installed
-/// check.
+/// A driver that can interrupt a statement in flight (SQLite) installs a
+/// monitor thread for the next statement; the monitor evaluates `check` every
+/// few milliseconds and calls sqlite3_interrupt when it returns YES, so `check`
+/// may run concurrently with the caller and must be thread-safe.  The base
+/// implementation ignores the check, so drivers without an in-flight hook
+/// (MySQL, PostgreSQL, SQL Server) stop only at statement boundaries.  Pass nil
+/// to clear a previously installed check.
 - (void)setQueryCancellationCheck:(nullable BOOL (^)(void))check;
 
 - (void)readRow:(NSUInteger)row;
 
 - (void)enumerateTablesFromConnection:(id)dbconn
 						   usingBlock:(void (^)(MADDatabaseTable *obj, NSUInteger index, BOOL *stop))block
-						   completion:(void (^)(BOOL success, NSError *error, NSArray *results))completion;
+						   completion:(nullable void (^)(BOOL success, NSError * _Nullable error, NSArray * _Nullable results))completion;
 
 @end
 

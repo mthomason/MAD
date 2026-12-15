@@ -946,13 +946,6 @@ static inline CGRect MADDocObjFrameCalculated(CGFloat x, CGFloat sx, CGFloat y, 
 					NSNumberFormatter *formatter = MADCurrencyNumberFormatter(MADNumericFormatLocale(self.numericFormat),
 																			  numericFormat.decimalCount);
 					result = [formatter stringFromNumber:value];
-				} else if (dataType == MADDataTypeBit || dataType == MADDataTypeInteger ||
-						   dataType == MADDataTypeLong || dataType == MADDataTypeLongLong ||
-						   dataType == MADDataTypeInt24 || dataType == MADDataTypeEnum) {
-					// An integral column keeps its full 64-bit value: -floatValue
-					// rounds to 24 significant bits, so a financial total such as
-					// 59,922,426 printed 59,922,424.
-					result = [[NSString alloc] initWithFormat:@"%lld", [(NSNumber *)value longLongValue]];
 				} else {
 					// The numeric format's count is the author's choice; zero is the
 					// unconfigured default, so a decimal value keeps its source field's
@@ -961,11 +954,37 @@ static inline CGRect MADDocObjFrameCalculated(CGFloat x, CGFloat sx, CGFloat y, 
 					if (digits <= 0 && decimals > 0) digits = decimals;
 					if (digits < 0) digits = 0;
 					if (digits > 12) digits = 12;
-					NSMutableString *format;
-					format = [[NSMutableString alloc] initWithString:@"%."];
-					[format appendFormat:@"%ld", (long)digits];
-					[format appendString:@"f"];
-					result = [[NSString alloc] initWithFormat:format, [value doubleValue]];
+					BOOL integralType = dataType == MADDataTypeBit || dataType == MADDataTypeInteger ||
+						dataType == MADDataTypeLong || dataType == MADDataTypeLongLong ||
+						dataType == MADDataTypeInt24 || dataType == MADDataTypeEnum;
+					const char *objCType = [(NSNumber *)value objCType];
+					BOOL floatingNumber = objCType != NULL && (objCType[0] == 'f' || objCType[0] == 'd');
+					if (integralType && !floatingNumber) {
+						// Keep the full 64-bit integer exactly: -floatValue rounds to
+						// 24 significant bits and longLongValue misreads an unsigned
+						// BIT(64) value as negative.  A configured fractional count
+						// still pads with zeroes (101 at 2 places is 101.00).
+						BOOL unsignedValue = objCType != NULL &&
+							(objCType[0] == 'Q' || objCType[0] == 'L' ||
+							 objCType[0] == 'I' || objCType[0] == 'S' || objCType[0] == 'C');
+						NSString *integerText = unsignedValue
+							? [NSString stringWithFormat:@"%llu", [(NSNumber *)value unsignedLongLongValue]]
+							: [NSString stringWithFormat:@"%lld", [(NSNumber *)value longLongValue]];
+						if (digits > 0) {
+							NSMutableString *padded = [integerText mutableCopy];
+							[padded appendString:@"."];
+							for (NSInteger i = 0; i < digits; i++) [padded appendString:@"0"];
+							result = padded;
+						} else {
+							result = integerText;
+						}
+					} else {
+						NSMutableString *format;
+						format = [[NSMutableString alloc] initWithString:@"%."];
+						[format appendFormat:@"%ld", (long)digits];
+						[format appendString:@"f"];
+						result = [[NSString alloc] initWithFormat:format, [(NSNumber *)value doubleValue]];
+					}
 				}
 			} else {
 				result = [[NSString alloc] initWithFormat:@"%@", value];

@@ -1983,7 +1983,15 @@ static void MADQLLikeFunc(sqlite3_context *context, int count, sqlite3_value **v
 		_localInterruptMonitor = nil;
 	}
 	if (_sqlite != NULL) {
-		sqlite3_close_v2(_sqlite);
+		// Finalize any statement an interrupted path left behind: close_v2 keeps
+		// the connection (and its file handle) alive for unfinalized statements,
+		// which on Windows prevents the workspace directory from being removed.
+		sqlite3_stmt *statement = sqlite3_next_stmt(_sqlite, NULL);
+		while (statement != NULL) {
+			sqlite3_finalize(statement);
+			statement = sqlite3_next_stmt(_sqlite, NULL);
+		}
+		sqlite3_close(_sqlite);
 		_sqlite = NULL;
 	}
 	if (_temporaryDirectory.length > 0) {

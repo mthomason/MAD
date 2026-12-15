@@ -6,6 +6,8 @@
 //
 
 #import "MADQueryResult.h"
+#include <stdlib.h>
+#include <string.h>
 
 NSString *MADQueryValueTypeName(MADQueryValueKind kind) {
 	switch (kind) {
@@ -43,55 +45,135 @@ NSString *MADQueryValueEncodingName(MADQueryValueKind kind) {
 static const long long MADQuerySafeIntegerLimit = 9007199254740992LL;
 
 
-/// Pads a decimal string to the declared scale without changing its value.
-/// A string already carrying more fraction digits is returned unchanged: the
-/// declared scale pads exact values with trailing zeros; when a binary real
-/// carries more fractional digits than the declared scale (a float artifact
-/// such as 1158.3799999999999), it is rounded to that scale instead of being
-/// exported verbatim.
+/// Enforces a declared decimal scale on a numeric string.  Values with fewer
+/// fraction digits gain trailing zeros; values with more fraction digits than
+/// the declared scale are rounded half away from zero to that scale (for
+/// example a binary real artifact such as 1158.3799999999999 becomes 1158.38).
+/// The conversion is exact decimal-string arithmetic, so values with more
+/// digits than NSDecimalNumber's 38-digit significand, and scientific-notation
+/// inputs, keep every digit they need.  Text that is not a decimal number is
+/// returned unchanged.
 NSString *MADQueryStringAtScale(NSString *text, int16_t scale) {
 	if (scale <= 0 || text.length == 0) return text;
-	NSDictionary<NSString *, NSString *> *posix = @{ NSLocaleDecimalSeparator: @"." };
-	NSString *value = text;
-	NSRange exponent = [value rangeOfString: @"e" options: NSCaseInsensitiveSearch];
-	if (exponent.location == NSNotFound) exponent = [value rangeOfString: @"E"];
-	if (exponent.location != NSNotFound) {
-		NSDecimalNumber *decimal = [NSDecimalNumber decimalNumberWithString: value locale: posix];
-		if ([decimal isEqualToNumber: [NSDecimalNumber notANumber]]) return text;
-		value = decimal.stringValue;
+	const char *bytes = text.UTF8String;
+	if (bytes == NULL) return text;
+	size_t length = strlen(bytes);
+	char *digits = (char *)malloc(length + 1);
+	if (digits == NULL) return text;
+	BOOL negative = NO;
+	size_t i = 0;
+	if (bytes[0] == '+' || bytes[0] == '-') {
+		negative = bytes[0] == '-';
+		i = 1;
 	}
-	NSRange dot = [value rangeOfString: @"."];
-	NSUInteger fraction = dot.location == NSNotFound ? 0 : value.length - dot.location - 1;
-	if (fraction > (NSUInteger)scale) {
-		// A value whose fraction has more digits than the field declares is a
-		// binary real carrying a float artifact (a declared NUMERIC(14,2) sum
-		// arriving as 1158.3799999999999).  Round it to the declared scale so the
-		// export never publishes the artifact as if it were data.
-		NSDecimalNumber *decimal = [NSDecimalNumber decimalNumberWithString: value locale: posix];
-		if ([decimal isEqualToNumber: [NSDecimalNumber notANumber]]) return text;
-		NSDecimalNumberHandler *handler = [NSDecimalNumberHandler
-			decimalNumberHandlerWithRoundingMode: NSRoundPlain
-										   scale: (short)scale
-								raiseOnExactness: NO
-								 raiseOnOverflow: NO
-								raiseOnUnderflow: NO
-							 raiseOnDivideByZero: NO];
-		NSString *rounded = [[decimal decimalNumberByRoundingAccordingToBehavior: handler] stringValue];
-		if (rounded.length == 0) return text;
-		value = rounded;
-		dot = [value rangeOfString: @"."];
-		fraction = dot.location == NSNotFound ? 0 : value.length - dot.location - 1;
+	BOOL sawDigit = NO;
+	BOOL sawDot = NO;
+	BOOL valid = YES;
+	size_t dotPosition = 0;
+	size_t count = 0;
+	long long exponent = 0;
+	while (i < length) {
+		char c = bytes[i];
+		if (c >= '0' && c <= '9') {
+			digits[count++] = c;
+			sawDigit = YES;
+			i++;
+		} else if (c == '.' && !sawDot) {
+			sawDot = YES;
+			dotPosition = count;
+			i++;
+		} else if ((c == 'e' || c == 'E') && sawDigit) {
+			i++;
+			BOOL exponentNegative = NO;
+			if (i < length && (bytes[i] == '+' || bytes[i] == '-')) {
+				exponentNegative = bytes[i] == '-';
+				i++;
+			}
+			if (i >= length || bytes[i] < '0' || bytes[i] > '9') {
+				valid = NO;
+				break;
+			}
+			long long magnitude = 0;
+			while (i < length && bytes[i] >= '0' && bytes[i] <= '9') {
+				magnitude = magnitude * 10 + (bytes[i] - '0');
+				if (magnitude > 2000000) magnitude = 2000000;
+				i++;
+			}
+			exponent = exponentNegative ? -magnitude : magnitude;
+			break;
+		} else {
+			valid = NO;
+			break;
+		}
 	}
-	if (dot.location == NSNotFound) {
-		NSMutableString *padded = [value mutableCopy];
-		[padded appendString: @"."];
-		for (int16_t i = 0; i < scale; i++) [padded appendString: @"0"];
-		return padded;
+	if (!valid || !sawDigit || count == 0 || i != length) {
+		free(digits);
+		return text;
 	}
-	if (fraction >= (NSUInteger)scale) return value;
-	NSMutableString *padded = [value mutableCopy];
-	for (NSUInteger i = fraction; i < (NSUInteger)scale; i++) [padded appendString: @"0"];
-	return padded;
+	size_t integerDigits = sawDot ? dotPosition : count;
+	long long pointPosition = (long long)integerDigits + exponent;
+	long long keep = pointPosition + (long long)scale;
+	if (keep > 1000000) {
+		free(digits);
+		return text;
+	}
+
+	char *raw = (char *)malloc((size_t)(keep > 0 ? keep : 0) + 3);
+	if (raw == NULL) {
+		free(digits);
+		return text;
+	}
+	const char *rawBytes = raw;
+	size_t rawLength = 0;
+	if (keep <= 0) {
+		raw[0] = (keep == 0 && digits[0] >= '5') ? '1' : '0';
+		rawLength = 1;
+	} else {
+		size_t keepCount = (size_t)keep;
+		char *buffer = raw + 1;
+		size_t copied = keepCount < count ? keepCount : count;
+		memcpy(buffer, digits, copied);
+		if (keepCount > copied) memset(buffer + copied, '0', keepCount - copied);
+		BOOL roundUp = keepCount < count && digits[keepCount] >= '5';
+		BOOL carryPrefix = NO;
+		rawLength = keepCount;
+		if (roundUp) {
+			BOOL carry = YES;
+			for (size_t j = keepCount; j > 0 && carry; j--) {
+				if (buffer[j - 1] == '9') {
+					buffer[j - 1] = '0';
+				} else {
+					buffer[j - 1] = (char)(buffer[j - 1] + 1);
+					carry = NO;
+				}
+			}
+			if (carry) {
+				raw[0] = '1';
+				rawLength = keepCount + 1;
+				carryPrefix = YES;
+			}
+		}
+		if (!carryPrefix) rawBytes = buffer;
+	}
+	BOOL nonzero = NO;
+	for (size_t j = 0; j < rawLength; j++) {
+		if (rawBytes[j] != '0') { nonzero = YES; break; }
+	}
+	NSMutableString *result = [NSMutableString string];
+	if (negative && nonzero) [result appendString: @"-"];
+	if (rawLength <= (size_t)scale) {
+		[result appendString: @"0."];
+		for (size_t j = rawLength; j < (size_t)scale; j++) [result appendString: @"0"];
+		[result appendFormat: @"%.*s", (int)rawLength, rawBytes];
+	} else {
+		size_t integerLength = rawLength - (size_t)scale;
+		[result appendFormat: @"%.*s.%.*s",
+			(int)integerLength, rawBytes,
+			(int)scale, rawBytes + integerLength];
+	}
+	free(raw);
+	free(digits);
+	return result;
 }
 
 
