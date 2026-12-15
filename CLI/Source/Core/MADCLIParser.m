@@ -474,7 +474,18 @@ int MADCLIMain(NSArray<NSString *> *arguments) {
 	}
 
 	if (context.jsonRequested) {
-		if ([context.commandPath isEqualToString: @"version"] && outcome.error == nil) {
+		if (outcome.error == nil && outcome.JSONStreamWriter != nil) {
+			NSError *streamError = nil;
+			if (!outcome.JSONStreamWriter(context.output, &streamError)) {
+				MADCLICommandError *typed = MADCLIErrorFromNSError(streamError, @"E_OUTPUT");
+				if (streamError != nil && ![streamError.domain isEqualToString: MADQLErrorDomain]) {
+					typed.message = streamError.localizedDescription ?: typed.message;
+				}
+				if (typed.phase.length == 0) typed.phase = @"output";
+				MADCLIWriteHumanFailure(context, typed);
+				return typed.exitStatus;
+			}
+		} else if ([context.commandPath isEqualToString: @"version"] && outcome.error == nil) {
 			// version --json keeps its shipped identity object and gains members
 			// additively; it is the one command whose JSON is not an envelope.
 			[context writeJSONObject: outcome.body];

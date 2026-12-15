@@ -26,6 +26,15 @@ NS_ASSUME_NONNULL_BEGIN
 /// measured as a whole, so a family emoji is 2 cells, not one per scalar.
 FOUNDATION_EXPORT NSUInteger MADCLIDisplayWidth(NSString *string);
 
+/// How many rows a table or text page shows given its display-limit options and
+/// the rows available from `offset` (already clamped by the caller).  A zero
+/// display limit means 25 unless it was passed explicitly; a negative limit
+/// means every remaining row.
+FOUNDATION_EXPORT NSUInteger MADCLITablePageRowLimit(NSInteger displayLimit,
+														BOOL explicitLimit,
+														NSUInteger available,
+														NSUInteger offset);
+
 @interface MADCLITableWriter : NSObject
 
 /// Write a table (or, with `options.vertical`, one block per record) plus the
@@ -37,6 +46,18 @@ FOUNDATION_EXPORT NSUInteger MADCLIDisplayWidth(NSString *string);
 /// reads `NULL` or `""` is not quoted further, so the display cannot tell it
 /// from the marker; the data formats keep the exact distinction.
 + (nullable NSError *)writeResult:(MADQueryResult *)result
+						  options:(nullable MADCLIRowOptions *)options
+						   toFile:(FILE *)file;
+
+/// Write an already-paged table.  `columns` are the selected columns in output
+/// order and `rows` are the page's machine-value arrays in that same order;
+/// `total`, `shown` and `hasMore` are the page summary facts.  Used by the
+/// streaming cached-result path, which reads only the page's rows.
++ (nullable NSError *)writeColumns:(NSArray<MADQueryColumn *> *)columns
+							 rows:(NSArray<NSArray *> *)rows
+							total:(NSUInteger)total
+							shown:(NSUInteger)shown
+						  hasMore:(BOOL)hasMore
 						  options:(nullable MADCLIRowOptions *)options
 						   toFile:(FILE *)file;
 

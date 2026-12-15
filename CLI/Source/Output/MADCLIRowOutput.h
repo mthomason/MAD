@@ -42,6 +42,10 @@ typedef NS_ENUM(NSInteger, MADCLIOutputErrorCode) {
 /// The offending column key in an unknown-column error's userInfo.
 FOUNDATION_EXPORT NSString * const MADCLIOutputColumnKeyErrorKey;
 
+/// One lazy row of machine values in the selected columns' order: nil ends the
+/// sequence (with `error` nil at the end, or filled on a read failure).
+typedef NSArray * _Nullable (^MADCLINextRow)(NSError * _Nullable __autoreleasing * _Nullable error);
+
 /// How a result is written.  A nil options object means the defaults.
 @interface MADCLIRowOptions : NSObject
 
@@ -109,6 +113,39 @@ FOUNDATION_EXPORT NSString * const MADCLIOutputColumnKeyErrorKey;
 /// end record.  On a write error the writer attempts a terminal error record
 /// and returns the error.
 + (nullable NSError *)writeNDJSONForResult:(MADQueryResult *)result toFile:(FILE *)file;
+
+/// Stream a CSV result from a lazy row provider.  `columns` are the selected
+/// columns in output order and each row's machine values are in that order.
++ (nullable NSError *)writeCSVForColumns:(NSArray<MADQueryColumn *> *)columns
+								 nextRow:(MADCLINextRow)nextRow
+								  toFile:(FILE *)file;
+
+/// Stream newline-delimited JSON from a lazy row provider.  `rowCount` is the
+/// full result's count and `truncated` its page flag; `returned` counts the
+/// rows actually written.
++ (nullable NSError *)writeNDJSONForColumns:(NSArray<MADQueryColumn *> *)columns
+								   rowCount:(NSUInteger)rowCount
+								  truncated:(BOOL)truncated
+									nextRow:(MADCLINextRow)nextRow
+									 toFile:(FILE *)file;
+
+/// The JSON object shell for a result with its `rows` member replaced by
+/// `rowsMarker`, keeping the exact member set and insertion order of the
+/// materialized object so streaming can reproduce its bytes.
++ (NSDictionary *)JSONShellObjectForColumns:(NSArray<MADQueryColumn *> *)columns
+								   rowCount:(NSUInteger)rowCount
+								   returned:(NSUInteger)returned
+								  truncated:(BOOL)truncated
+								 rowsMarker:(NSString *)rowsMarker;
+
+/// Stream a JSON object whose `rows` member is produced lazily.  `shellObject`
+/// is a dictionary carrying `rowsMarker` in place of the rows array; the output
+/// matches NSJSONSerialization's compact bytes for the materialized object.
++ (nullable NSError *)writeJSONForColumns:(NSArray<MADQueryColumn *> *)columns
+							  shellObject:(NSDictionary *)shellObject
+							   rowsMarker:(NSString *)rowsMarker
+								  nextRow:(MADCLINextRow)nextRow
+								   toFile:(FILE *)file;
 
 @end
 

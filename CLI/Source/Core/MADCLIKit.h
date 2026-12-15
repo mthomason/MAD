@@ -64,6 +64,11 @@ FOUNDATION_EXPORT NSInteger MADCLICommandContractVersion;
 
 @end
 
+/// A writer for a command whose JSON response is streamed because its body
+/// holds too many rows to build in memory.  It writes the complete response
+/// bytes (envelope included, ending in one LF) to `output`.
+typedef BOOL (^MADCLIJSONStreamWriter)(FILE *output, NSError * _Nullable * _Nullable error);
+
 /// The result of a command: an exit status, optional typed error and optional
 /// JSON body fields merged into the success envelope.
 @interface MADCLIOutcome : NSObject
@@ -71,6 +76,9 @@ FOUNDATION_EXPORT NSInteger MADCLICommandContractVersion;
 @property (nonatomic) MADCLIExitStatus status;
 @property (strong, nonatomic, nullable) MADCLICommandError *error;
 @property (copy, nonatomic) NSDictionary<NSString *, id> *body;
+/// When set on a successful outcome, the dispatcher calls this instead of
+/// serializing -body / -envelopeForCommand:.
+@property (copy, nonatomic, nullable) MADCLIJSONStreamWriter JSONStreamWriter;
 
 + (instancetype)success;
 + (instancetype)successWithBody:(NSDictionary<NSString *, id> *)body;
