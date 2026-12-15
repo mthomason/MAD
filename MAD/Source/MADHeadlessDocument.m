@@ -995,6 +995,8 @@ static NSURL *MADHeadlessDocumentGutsURL(NSURL *documentURL) {
 	published.refreshTelemetry = publishedTelemetry;
 
 	[_publicationStateLock lock];
+	MADDataResult *previousResult = _currentResult;
+	NSDictionary<NSNumber *, MADDataResult *> *previousNodes = _nodeResults;
 	_dataTable = pendingResult.dataTable;
 	_currentResult = published;
 	if (nodeResults != nil) {
@@ -1009,6 +1011,16 @@ static NSURL *MADHeadlessDocumentGutsURL(NSURL *documentURL) {
 	// generation.  A failure to remove it is logged; the publication itself has
 	// committed and its outcome is not changed.
 	[[NSFileManager defaultManager] removeItemAtURL: pendingResult.columnMapURL error: NULL];
+	NSMutableSet<NSString *> *protectedIdentifiers = [NSMutableSet set];
+	void (^protectResult)(MADDataResult *) = ^(MADDataResult *result) {
+		if (result.identifier.length > 0) [protectedIdentifiers addObject: result.identifier];
+	};
+	protectResult(previousResult);
+	protectResult(published);
+	protectResult(self.renderDataSource.result);
+	for (MADDataResult *node in previousNodes.allValues) protectResult(node);
+	for (MADDataResult *node in self.nodeResults.allValues) protectResult(node);
+	MADRefreshPruneSupersededGenerationFiles(telemetryDirectory, [protectedIdentifiers copy]);
 	return YES;
 }
 

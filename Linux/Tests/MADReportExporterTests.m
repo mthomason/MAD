@@ -2490,6 +2490,40 @@ static void testOrdinaryLateCancelDuringCommitIsIgnored(void) {
 	MAD_PASS(document.pendingResult == nil, "no pending result remains");
 }
 
+static void testSuccessfulPublicationsPruneSupersededGenerationsKeepingPin(void) {
+	MADHeadlessDocument *document = MADExporterNewPublicationDocument();
+	MAD_NEED(document != nil, @"the publication document opened");
+	if (document == nil) return;
+	NSError *error = nil;
+	MAD_PASS(MADExporterRefreshDocument(document, &error), "G1 publishes: %s", error ? [[error description] UTF8String] : "ok");
+	MADDataResult *g1 = document.currentResult;
+	NSString *path1 = g1.rowDatabaseURL.path;
+	MAD_PASS(MADExporterRefreshDocument(document, &error), "G2 publishes: %s", error ? [[error description] UTF8String] : "ok");
+	MADDataResult *g2 = document.currentResult;
+	NSString *path2 = g2.rowDatabaseURL.path;
+	MAD_PASS([[NSFileManager defaultManager] fileExistsAtPath: path1], "the previous generation keeps its one-publication grace");
+	MAD_PASS(MADExporterRefreshDocument(document, &error), "G3 publishes: %s", error ? [[error description] UTF8String] : "ok");
+	MADDataResult *g3 = document.currentResult;
+	NSString *path3 = g3.rowDatabaseURL.path;
+	MAD_PASS(![[NSFileManager defaultManager] fileExistsAtPath: path1], "a generation older than the previous publication is pruned");
+	MAD_PASS([[NSFileManager defaultManager] fileExistsAtPath: path2], "G2 is the previous generation");
+	MAD_PASS([[NSFileManager defaultManager] fileExistsAtPath: path3], "G3 is current");
+
+	[document pinRenderResult: g2];
+	MAD_PASS(MADExporterRefreshDocument(document, &error), "G4 publishes: %s", error ? [[error description] UTF8String] : "ok");
+	MADDataResult *g4 = document.currentResult;
+	MAD_PASS([[NSFileManager defaultManager] fileExistsAtPath: path2], "an explicitly pinned generation is not pruned");
+	MAD_PASS([[NSFileManager defaultManager] fileExistsAtPath: g4.rowDatabaseURL.path], "G4 is current");
+
+	[document unpinRenderResult];
+	MAD_PASS(MADExporterRefreshDocument(document, &error), "G5 publishes: %s", error ? [[error description] UTF8String] : "ok");
+	MADDataResult *g5 = document.currentResult;
+	MAD_PASS([[NSFileManager defaultManager] fileExistsAtPath: g4.rowDatabaseURL.path], "G4 is the previous generation");
+	MAD_PASS([[NSFileManager defaultManager] fileExistsAtPath: g5.rowDatabaseURL.path], "G5 is current");
+	MAD_PASS(![[NSFileManager defaultManager] fileExistsAtPath: path2], "an unpinned older generation is pruned after it leaves the grace window");
+	MAD_PASS(![[NSFileManager defaultManager] fileExistsAtPath: path3], "older unpinned generations do not accumulate");
+}
+
 static void testOrdinaryPublicationFailurePreservesAndCleans(void) {
 	MADGatePublicationDocument *document = (MADGatePublicationDocument *)MADRefreshTestNewDocumentOfClass([MADGatePublicationDocument class]);
 	MAD_NEED(document != nil, @"the gated document opened");
@@ -3171,6 +3205,7 @@ MAD_TEST_MAIN("MADReportExporterTests",
 	MAD_TEST(testRefreshTelemetryAndSidecar),
 	MAD_TEST(testOrdinaryCancelBeforeCommitKeepsGenerationAndCleansStaging),
 	MAD_TEST(testOrdinaryLateCancelDuringCommitIsIgnored),
+	MAD_TEST(testSuccessfulPublicationsPruneSupersededGenerationsKeepingPin),
 	MAD_TEST(testOrdinaryPublicationFailurePreservesAndCleans),
 	MAD_TEST(testSupersededStagedResultRefused),
 	MAD_TEST(testCleanupFailureSurfacedAfterPrimaryOutcome),

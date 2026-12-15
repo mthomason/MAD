@@ -683,6 +683,27 @@ run refresh-again-2 0 refresh "${WORK}/chinook.mad"
 run result-pinned-stale 4 result "${WORK}/chinook.mad" --generation "${GEN_PINNED}" --limit 1 --json
 contains result-pinned-stale-code "${WORK}/last.out" '"code":"E_GENERATION"'
 
+# Repeated publications prune generations that have left the receipt and its
+# one-publication grace, so the cache does not accumulate one row database per
+# refresh.  The current generation remains readable.
+for i in 1 2 3; do
+	run "generation-retention-refresh-${i}" 0 refresh "${WORK}/chinook.mad"
+done
+GENERATION_ROWS="$(find "${CACHE_DIR}" -maxdepth 1 -type f -name '*.maddb' | wc -l | tr -d ' ')"
+if [[ "${GENERATION_ROWS}" -ge 1 && "${GENERATION_ROWS}" -le 2 ]]; then
+	pass generations-bounded
+else
+	fail generations-bounded "expected at most two generation row files, found ${GENERATION_ROWS}"
+fi
+TELEMETRY_FILES="$(find "${CACHE_DIR}" -maxdepth 1 -type f -name '*.telemetry.json' | wc -l | tr -d ' ')"
+if [[ "${TELEMETRY_FILES}" -le 2 ]]; then
+	pass telemetry-bounded
+else
+	fail telemetry-bounded "expected at most two telemetry sidecars, found ${TELEMETRY_FILES}"
+fi
+run retained-current-readable 0 result "${WORK}/chinook.mad" --limit 1 --json
+contains retained-current-ok "${WORK}/last.out" '"ok":true'
+
 # Two publishers serialize on the cache lock; whichever wins, the receipt and
 # the rows a reader sees must name the same complete generation.
 "${MAD}" refresh "${WORK}/chinook.mad" --json >"${WORK}/writer1.out" 2>"${WORK}/writer1.err" & W1=$!

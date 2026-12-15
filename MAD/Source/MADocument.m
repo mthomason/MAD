@@ -468,6 +468,8 @@ void madwarn(char *__unused err,  const char *__unused err2) { }
 	published.refreshTelemetry = publishedTelemetry;
 
 	[_publicationStateLock lock];
+	MADDataResult *previousResult = _currentResult;
+	NSDictionary<NSNumber *, MADDataResult *> *previousNodes = _nodeResults;
 	_dataTable = pendingResult.dataTable;
 	_currentResult = published;
 	if (nodeResults != nil) {
@@ -479,6 +481,16 @@ void madwarn(char *__unused err,  const char *__unused err2) { }
 	[_publicationGateLock unlock];
 
 	[[NSFileManager defaultManager] removeItemAtURL: pendingResult.columnMapURL error: NULL];
+	NSMutableSet<NSString *> *protectedIdentifiers = [NSMutableSet set];
+	void (^protectResult)(MADDataResult *) = ^(MADDataResult *result) {
+		if (result.identifier.length > 0) [protectedIdentifiers addObject: result.identifier];
+	};
+	protectResult(previousResult);
+	protectResult(published);
+	protectResult(self.renderDataSource.result);
+	for (MADDataResult *node in previousNodes.allValues) protectResult(node);
+	for (MADDataResult *node in self.nodeResults.allValues) protectResult(node);
+	MADRefreshPruneSupersededGenerationFiles(telemetryDirectory, [protectedIdentifiers copy]);
 	return YES;
 }
 

@@ -331,6 +331,71 @@ static void MADCLIRemoveGenerationFiles(NSURL *cacheDirectory, NSArray<NSString 
 	}
 }
 
+/// Adds the files a manifest names (root and nodes) to the protected set.
+static void MADCLIProtectManifestFiles(NSDictionary *manifest, NSMutableSet<NSString *> *protected) {
+	if (![manifest isKindOfClass: [NSDictionary class]]) return;
+	void (^addEntry)(NSDictionary *) = ^(NSDictionary *entry) {
+		if (![entry isKindOfClass: [NSDictionary class]]) return;
+		NSString *generation = [entry[@"generation"] isKindOfClass: [NSString class]] ? entry[@"generation"] : nil;
+		if (generation.length > 0 && [generation rangeOfString: @"/"].location == NSNotFound) {
+			[protected addObject: [generation stringByAppendingPathExtension: @"maddb"]];
+			[protected addObject: [generation stringByAppendingPathExtension: @"mdcache"]];
+			[protected addObject: [generation stringByAppendingString: @".telemetry.json"]];
+		}
+		for (NSString *key in @[@"rowFile", @"columnMapFile"]) {
+			NSString *name = [entry[key] isKindOfClass: [NSString class]] ? entry[key] : nil;
+			if (name.length > 0 && [name rangeOfString: @"/"].location == NSNotFound) {
+				[protected addObject: name];
+			}
+		}
+	};
+	addEntry(manifest);
+	NSDictionary *nodes = manifest[@"nodes"];
+	if ([nodes isKindOfClass: [NSDictionary class]]) {
+		for (NSString *key in nodes) addEntry(nodes[key]);
+	}
+}
+
+/// Drops cache generations that no publication references any longer.  The new
+/// receipt and the immediately previous receipt are kept as a one-publication
+/// grace for an in-flight reader; a generation older than both is unreachable
+/// from every receipt and its pin is required to fail closed, so its row file,
+/// retained map and telemetry sidecar are removed.  The stable map and its row
+/// file are always kept.  Failures are cleanup-only and never change the
+/// publication outcome.
+static void MADCLIPruneUnreferencedGenerationFiles(NSURL *cacheDirectory,
+												   NSData *previousManifestData,
+												   NSDictionary *currentManifest,
+												   NSURL *stableURL) {
+	NSMutableSet<NSString *> *protected = [NSMutableSet set];
+	NSString *stableName = stableURL.lastPathComponent;
+	if (stableName.length > 0) [protected addObject: stableName];
+	NSDictionary *stableMap = MADCLIColumnMapAtURL(stableURL);
+	NSString *stableRow = [stableMap[@"urlFastCache"] isKindOfClass: [NSString class]]
+		? stableMap[@"urlFastCache"] : nil;
+	if (stableRow.length > 0 && [stableRow rangeOfString: @"/"].location == NSNotFound) {
+		[protected addObject: stableRow];
+	}
+	MADCLIProtectManifestFiles(currentManifest, protected);
+	if (previousManifestData.length > 0) {
+		id previous = [NSJSONSerialization JSONObjectWithData: previousManifestData options: 0 error: NULL];
+		if ([previous isKindOfClass: [NSDictionary class]]) {
+			MADCLIProtectManifestFiles(previous, protected);
+		}
+	}
+	NSArray<NSString *> *names = [[NSFileManager defaultManager] contentsOfDirectoryAtPath: cacheDirectory.path
+																					 error: NULL];
+	NSFileManager *fileManager = [NSFileManager defaultManager];
+	for (NSString *name in names) {
+		if ([protected containsObject: name]) continue;
+		BOOL generationFile = [[name pathExtension] isEqualToString: @"maddb"] ||
+							  [[name pathExtension] isEqualToString: @"mdcache"] ||
+							  [name hasSuffix: @".telemetry.json"];
+		if (!generationFile) continue;
+		[fileManager removeItemAtURL: [cacheDirectory URLByAppendingPathComponent: name] error: NULL];
+	}
+}
+
 static NSMutableArray<NSString *> *MADCLISessionCleanupPaths;
 static NSObject *MADCLISessionLock;
 
@@ -548,6 +613,10 @@ BOOL MADCLIPublishExistingResultWithReceipt(id<MADDocumentDataProtocol> document
 		}
 	}
 	if (receiptWritten) {
+		NSDictionary *currentManifest = nil;
+		if (MADCLIReadReceipt(document, &currentManifest, NULL) == MADCLIReceiptStateValid) {
+			MADCLIPruneUnreferencedGenerationFiles(cacheDirectory, manifestSnapshot, currentManifest, stableURL);
+		}
 		MADCLIUnlockPublication(lockDescriptor);
 		MADCLICloseDescriptor(lockDescriptor);
 		return YES;
@@ -729,6 +798,10 @@ BOOL MADCLIRefreshWithReceipt(id<MADDocumentDataProtocol> document,
 		}
 	}
 	if (receiptWritten) {
+		NSDictionary *currentManifest = nil;
+		if (MADCLIReadReceipt(document, &currentManifest, NULL) == MADCLIReceiptStateValid) {
+			MADCLIPruneUnreferencedGenerationFiles(cacheDirectory, manifestSnapshot, currentManifest, stableURL);
+		}
 		MADCLIUnlockPublication(lockDescriptor);
 		MADCLICloseDescriptor(lockDescriptor);
 		return YES;

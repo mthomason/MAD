@@ -501,3 +501,48 @@ BOOL MADRefreshTelemetryRemoveSidecar(NSString *generationIdentifier, NSURL *cac
 	return [[NSFileManager defaultManager] removeItemAtURL: url error: NULL] ||
 		![[NSFileManager defaultManager] fileExistsAtPath: url.path];
 }
+
+static BOOL MADRefreshGenerationTokenIsUUID(NSString *token) {
+	if (token.length != 36) return NO;
+	const char *bytes = token.UTF8String;
+	if (bytes == NULL) return NO;
+	for (NSUInteger index = 0; index < 36; index++) {
+		char c = bytes[index];
+		if (index == 8 || index == 13 || index == 18 || index == 23) {
+			if (c != '-') return NO;
+			continue;
+		}
+		BOOL digit = c >= '0' && c <= '9';
+		BOOL upper = c >= 'A' && c <= 'F';
+		BOOL lower = c >= 'a' && c <= 'f';
+		if (!digit && !upper && !lower) return NO;
+	}
+	return YES;
+}
+
+static NSString *MADRefreshGenerationTokenForFileName(NSString *name) {
+	if ([name hasSuffix: @".telemetry.json"]) {
+		return [name substringToIndex: name.length - @".telemetry.json".length];
+	}
+	NSString *extension = name.pathExtension;
+	if ([extension isEqualToString: @"maddb"] || [extension isEqualToString: @"mdcache"]) {
+		return name.stringByDeletingPathExtension;
+	}
+	return nil;
+}
+
+void MADRefreshPruneSupersededGenerationFiles(NSURL *cacheDirectory, NSSet<NSString *> *protectedIdentifiers) {
+	if (cacheDirectory == nil) return;
+	NSFileManager *fileManager = [NSFileManager defaultManager];
+	NSArray<NSString *> *names = [fileManager contentsOfDirectoryAtPath: cacheDirectory.path error: NULL];
+	if (names == nil) return;
+	for (NSString *name in names) {
+		NSString *token = MADRefreshGenerationTokenForFileName(name);
+		if (token == nil || !MADRefreshGenerationTokenIsUUID(token)) continue;
+		if ([protectedIdentifiers containsObject: token]) continue;
+		NSString *path = [cacheDirectory.path stringByAppendingPathComponent: name];
+		BOOL isDirectory = NO;
+		if ([fileManager fileExistsAtPath: path isDirectory: &isDirectory] && isDirectory) continue;
+		[fileManager removeItemAtURL: [cacheDirectory URLByAppendingPathComponent: name] error: NULL];
+	}
+}

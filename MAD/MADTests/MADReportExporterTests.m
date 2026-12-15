@@ -3408,6 +3408,46 @@ static MADOperationRefreshComposed *MADRefreshTestRunComposedSync(MADHeadlessDoc
 	}
 }
 
+- (void)testSupersededPublicationsPruneGenerationsAndKeepPinnedResult {
+	MADHeadlessDocument *document = MADReportExporterNewPublicationDocument();
+	XCTAssertNotNil(document);
+	if (document == nil) return;
+	NSError *error = nil;
+	XCTAssertTrue(MADReportExporterRefreshDocument(document, &error), @"%@", error);
+	MADDataResult *g1 = document.currentResult;
+	NSString *path1 = g1.rowDatabaseURL.path;
+	XCTAssertTrue(MADReportExporterRefreshDocument(document, &error), @"%@", error);
+	MADDataResult *g2 = document.currentResult;
+	NSString *path2 = g2.rowDatabaseURL.path;
+	XCTAssertTrue([[NSFileManager defaultManager] fileExistsAtPath: path1],
+				  @"the immediately previous generation is kept as a one-publication grace");
+	XCTAssertTrue(MADReportExporterRefreshDocument(document, &error), @"%@", error);
+	MADDataResult *g3 = document.currentResult;
+	NSString *path3 = g3.rowDatabaseURL.path;
+	XCTAssertFalse([[NSFileManager defaultManager] fileExistsAtPath: path1],
+				   @"a generation older than the previous publication is pruned");
+	XCTAssertTrue([[NSFileManager defaultManager] fileExistsAtPath: path2]);
+	XCTAssertTrue([[NSFileManager defaultManager] fileExistsAtPath: path3]);
+
+	[document pinRenderResult: g2];
+	XCTAssertTrue(MADReportExporterRefreshDocument(document, &error), @"%@", error);
+	MADDataResult *g4 = document.currentResult;
+	NSString *path4 = g4.rowDatabaseURL.path;
+	XCTAssertTrue([[NSFileManager defaultManager] fileExistsAtPath: path2],
+				  @"an explicitly pinned generation is not pruned");
+	XCTAssertTrue([[NSFileManager defaultManager] fileExistsAtPath: path4]);
+
+	[document unpinRenderResult];
+	XCTAssertTrue(MADReportExporterRefreshDocument(document, &error), @"%@", error);
+	MADDataResult *g5 = document.currentResult;
+	XCTAssertTrue([[NSFileManager defaultManager] fileExistsAtPath: g4.rowDatabaseURL.path]);
+	XCTAssertTrue([[NSFileManager defaultManager] fileExistsAtPath: g5.rowDatabaseURL.path]);
+	XCTAssertFalse([[NSFileManager defaultManager] fileExistsAtPath: path2],
+				   @"an unpinned older generation is pruned after it leaves the grace window");
+	XCTAssertFalse([[NSFileManager defaultManager] fileExistsAtPath: path3],
+				   @"older unpinned generations do not accumulate");
+}
+
 - (void)testOrdinaryPublicationFailurePreservesGenerationAndCleansStaging {
 	MADGatePublicationDocument *document = MADRefreshTestNewGateDocument();
 	XCTAssertNotNil(document);
