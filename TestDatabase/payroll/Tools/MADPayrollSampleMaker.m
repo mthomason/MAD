@@ -1522,6 +1522,111 @@ static RptqQuery *PSBuildBudget(NSDictionary *config, NSURL *outputURL, NSString
 	return root;
 }
 
+#pragma mark - Single ordinary document
+
+/// Builds one ordinary single-query document (rootQuery nil) from a source table or view.
+/// Config keys: source (as PSSource), table, fields, optional title/subtitle/queryName.
+static RptqQuery *PSBuildSingle(NSDictionary *config, NSURL *outputURL, NSString *variant,
+								NSError **outError) {
+	NSDictionary *sourceDictionary = [config[@"source"] isKindOfClass:[NSDictionary class]] ? config[@"source"] : nil;
+	NSString *tableName = [config[@"table"] isKindOfClass:[NSString class]] ? config[@"table"] : nil;
+	NSArray<NSString *> *fieldNames = [config[@"fields"] isKindOfClass:[NSArray class]] ? config[@"fields"] : nil;
+	if (sourceDictionary == nil || tableName.length == 0 || fieldNames.count == 0) {
+		if (outError) *outError = [NSError errorWithDomain:@"MADPayrollSampleMaker" code:10
+												   userInfo:@{NSLocalizedDescriptionKey: @"single family needs source, table and fields"}];
+		return nil;
+	}
+	NSFileManager *fm = [NSFileManager defaultManager];
+	[fm removeItemAtURL:outputURL error:NULL];
+	NSString *leafFile = [NSString stringWithFormat:@".single-%@.mad", [[NSUUID UUID] UUIDString]];
+	NSURL *leafURL = [[outputURL URLByDeletingLastPathComponent] URLByAppendingPathComponent:leafFile];
+	[fm removeItemAtURL:leafURL error:NULL];
+	PSSource *source = [PSSource sourceWithDictionary:sourceDictionary key:@"single"];
+	MADDatabaseConnection *connection = [source newConnection];
+	NSError *error = nil;
+	MADHeadlessDocument *leaf = [MADHeadlessDocument createDocumentAtURL:leafURL
+												 withDatabaseConnection:connection
+														   credentials:[source credential]
+																 error:&error];
+	if (leaf == nil) {
+		[fm removeItemAtURL:leafURL error:NULL];
+		if (outError) *outError = error ?: [NSError errorWithDomain:@"MADPayrollSampleMaker" code:11
+														   userInfo:@{NSLocalizedDescriptionKey: @"could not create single document"}];
+		return nil;
+	}
+	RptqStoreContext *ctx = leaf.storeContext;
+	RptqDocument *model = [RptqDocument newDocumentReadFromManagedObjectContext:ctx];
+	RptqDatabase *database = model.defaultDatabase;
+	if (source.username.length > 0 && database.ownedByUser != nil) {
+		database.ownedByUser.domain = source.username;
+	}
+	RptqQuery *query = database.defaultQuery;
+	RptqDatabaseSchemaTable *schemaTable = PSSchemaTableNamed(database, tableName);
+	if (schemaTable == nil) {
+		[leaf.documentStore close];
+		[fm removeItemAtURL:leafURL error:NULL];
+		if (outError) *outError = [NSError errorWithDomain:@"MADPayrollSampleMaker" code:12
+												   userInfo:@{NSLocalizedDescriptionKey:
+													   [NSString stringWithFormat:@"single: source has no table '%@'", tableName]}];
+		return nil;
+	}
+	RptqQueryTable *queryTable = [RptqQueryTable newQueryTableForSchemaTable:schemaTable
+																	 query:query
+												 forManagedObjectContext:ctx];
+	NSMutableDictionary<NSString *, RptqQueryField *> *fields = [NSMutableDictionary dictionary];
+	NSMutableArray<RptqQueryField *> *ordered = [NSMutableArray array];
+	for (NSString *fieldName in fieldNames) {
+		RptqDatabaseSchemaField *schemaField = PSSchemaFieldNamed(schemaTable, fieldName);
+		if (schemaField == nil) {
+			[leaf.documentStore close];
+			[fm removeItemAtURL:leafURL error:NULL];
+			if (outError) *outError = [NSError errorWithDomain:@"MADPayrollSampleMaker" code:13
+													   userInfo:@{NSLocalizedDescriptionKey:
+														   [NSString stringWithFormat:@"single: table '%@' has no field '%@'", tableName, fieldName]}];
+			return nil;
+		}
+		RptqQueryField *field = [RptqQueryField newQueryField:ctx];
+		field.inQueryTable = queryTable;
+		field.databaseSchemaField = schemaField;
+		[queryTable addHasQueryFieldsObject:field];
+		fields[schemaField.name] = field;
+		[ordered addObject:field];
+	}
+	NSString *queryName = [config[@"queryName"] isKindOfClass:[NSString class]] ? config[@"queryName"] : tableName;
+	NSString *title = [config[@"title"] isKindOfClass:[NSString class]] ? config[@"title"] : queryName;
+	NSString *subtitle = [config[@"subtitle"] isKindOfClass:[NSString class]] ? config[@"subtitle"] : @"Single-query document";
+	NSMutableArray<NSDictionary *> *columns = [NSMutableArray array];
+	CGFloat x = 36.0;
+	CGFloat width = MAX(60.0, MIN(120.0, 540.0 / MAX((CGFloat)ordered.count, 1.0)));
+	for (NSUInteger i = 0; i < ordered.count; i++) {
+		RptqQueryField *field = ordered[i];
+		[columns addObject:PSColumn(field.databaseSchemaField.name ?: [NSString stringWithFormat:@"Column %lu", (unsigned long)(i + 1)],
+									field, x, width, MADHorizontalAlignmentLeft, NO)];
+		x += width;
+	}
+	NSDictionary<NSString *, RptqDocumentSection *> *sections =
+		PSSectionsForQuery(query, model, ctx, YES);
+	model.papersize = MTPaperTypeLetter;
+	[leaf setPaperType: MTPaperTypeLetter];
+	PSAuthorLeafReport(sections, query, title, subtitle, columns);
+	PSMakeSQLiteSourcesRelative(model);
+	PSClearCredentialHints(model);
+	[leaf invalidateQueryAndModelCaches];
+	if (![leaf writeToURL:outputURL reproducible:NO error:&error]) {
+		[leaf.documentStore close];
+		[fm removeItemAtURL:leafURL error:NULL];
+		if (outError) *outError = error ?: [NSError errorWithDomain:@"MADPayrollSampleMaker" code:14 userInfo:nil];
+		return nil;
+	}
+	[leaf.documentStore close];
+	if (![fm removeItemAtURL:leafURL error:NULL]) {
+		if (outError) *outError = [NSError errorWithDomain:@"MADPayrollSampleMaker" code:15
+												   userInfo:@{NSLocalizedDescriptionKey: @"could not remove temporary single leaf"}];
+		return nil;
+	}
+	return query;
+}
+
 #pragma mark - main
 
 int main(int argc, const char *argv[]) {
@@ -1559,11 +1664,13 @@ int main(int argc, const char *argv[]) {
 		else if ([family isEqualToString:@"control"]) fileName = @"Payroll Control Statement.mad";
 		else if ([family isEqualToString:@"exceptions"]) fileName = @"Payroll Exceptions.mad";
 		else if ([family isEqualToString:@"budget"]) fileName = @"Regional Budget Review.mad";
-		else {
+		else if ([family isEqualToString:@"single"] || [family isEqualToString:@"ordinary"]) {
+			fileName = [config[@"outputName"] isKindOfClass:[NSString class]] ? config[@"outputName"] : @"Single Query.mad";
+		} else {
 			fprintf(stderr, "unknown family %s\n", family.UTF8String);
 			return 2;
 		}
-		if (![variant isEqualToString:@"base"]) {
+		if (![variant isEqualToString:@"base"] && ![family isEqualToString:@"single"] && ![family isEqualToString:@"ordinary"]) {
 			NSString *base = fileName.stringByDeletingPathExtension;
 			fileName = [NSString stringWithFormat:@"%@ (%@).mad", base, variant];
 		}
@@ -1573,6 +1680,7 @@ int main(int argc, const char *argv[]) {
 		else if ([family isEqualToString:@"control"]) root = PSBuildControl(config, outputURL, variant, &error);
 		else if ([family isEqualToString:@"exceptions"]) root = PSBuildExceptions(config, outputURL, variant, &error);
 		else if ([family isEqualToString:@"budget"]) root = PSBuildBudget(config, outputURL, variant, &error);
+		else if ([family isEqualToString:@"single"] || [family isEqualToString:@"ordinary"]) root = PSBuildSingle(config, outputURL, variant, &error);
 		if (root == nil) {
 			fprintf(stderr, "build %s (%s) failed: %s\n", family.UTF8String, variant.UTF8String,
 					error.localizedDescription.UTF8String ?: "(no message)");

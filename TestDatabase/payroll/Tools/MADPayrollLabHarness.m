@@ -22,9 +22,16 @@
 #import <dispatch/dispatch.h>
 
 #import <MAD/MADHeadlessDocument.h>
+#import <MAD/MADOperationHoldsCredentialsProtocol.h>
 #import <MAD/MADOperationRefresh.h>
+#import <MAD/MADOperationRefreshInitialize.h>
+#import <MAD/MADOperationRefreshInitalizeMainDataTable.h>
 #import <MAD/MADDocumentDataProtocol.h>
 #import <MAD/MADReportExportSource.h>
+#import <MAD/MADRefreshTelemetry.h>
+#import <MAD/MADReportExporting.h>
+#import <MAD/MADReportExporterCSV.h>
+#import <MAD/MADReportExporterJSON.h>
 #import <MAD/RptqDocument.h>
 #import <MAD/RptqDatabase.h>
 #import <MAD/RptqQuery.h>
@@ -36,6 +43,7 @@
 
 #import <MADFoundation/MADCredential.h>
 #import <MADFoundation/MADOperationQueue.h>
+#import <MADFoundation/MADOperationObserver.h>
 #import <MADFoundation/MADDataTableVirtual.h>
 
 #import <MADMySQL/MADDatabaseMySQL.h>
@@ -43,6 +51,8 @@
 #import <MADSqlite3/MADDatabaseSqlite3.h>
 #import <MADTdsClient/MADDatabaseSQLServer.h>
 #import <MADTds/sybdb.h>
+
+#import "MADCLIParser.h"
 
 // The process wrapper is not in the public umbrella header; declaring the one
 // accessor used here lets the harness read the DBPROCESS it already opened.
@@ -140,28 +150,64 @@ static NSError *PSHarnessError(NSString *message) {
 						   userInfo:@{ NSLocalizedDescriptionKey: message }];
 }
 
-#pragma mark - Per-operation state
+#pragma mark - Gates, triggers and per-operation state
+
+@interface PSGate : NSObject
+@property (nonatomic, strong) NSDictionary *config;
+@property (nonatomic, assign) NSInteger index;
+@property (nonatomic, copy) NSString *point;
+@property (nonatomic, strong) NSNumber *queryId;
+@property (nonatomic, copy) NSString *source;
+@property (nonatomic, assign) BOOL fired;
+@property (nonatomic, assign) BOOL released;
+@property (nonatomic, assign) BOOL cancelIssued;
+@property (nonatomic, assign) double holdMilliseconds;
+@property (nonatomic, assign) BOOL cancelWhileHeld;
+@property (nonatomic, copy) NSString *cancelTargetAlias;
+@property (nonatomic, copy) NSString *releaseAfter;
+@property (nonatomic, strong) NSDictionary *releaseOnEvent;
+@property (nonatomic, copy) NSString *releaseFile;
+@property (nonatomic, copy) NSString *signalFile;
+@end
+
+@implementation PSGate
+@end
 
 @class PSRun;
+@class PSOpState;
+@class PSFinishObserver;
 
 @interface PSOpState : NSObject
 @property (nonatomic, copy) NSString *alias;
 @property (nonatomic, copy) NSString *documentAlias;
+@property (nonatomic, copy) NSString *kind;                 // composed | ordinary | cli
 @property (nonatomic, strong) NSDictionary *configuration;
 @property (nonatomic, copy) NSString *afterAlias;
+@property (nonatomic, strong) NSDictionary *startOnEvent;
 @property (nonatomic, strong) NSDictionary *hold;
+@property (nonatomic, strong) NSArray<PSGate *> *gates;
 @property (nonatomic, strong) NSDictionary<NSNumber *, MADCredential *> *credentialsByQueryIdentifier;
 @property (nonatomic, strong) NSDictionary<NSString *, MADCredential *> *credentialsByConnectionString;
 @property (nonatomic, strong) MADCredential *fallbackCredential;
 @property (nonatomic, assign) BOOL cancelBeforeStart;
 @property (nonatomic, assign) BOOL failPublish;
+@property (nonatomic, assign) BOOL failCommit;
 @property (nonatomic, assign) BOOL statsEnabled;
 @property (nonatomic, assign) BOOL identityEnabled;
 @property (nonatomic, assign) BOOL recordSql;
 @property (nonatomic, weak) id<MADDocumentDataProtocol> document;
-@property (nonatomic, strong) MADOperationRefreshComposed *operation;
+@property (nonatomic, strong) MADOperation *operation;
+@property (nonatomic, strong) NSMutableArray<MADOperation *> *auxiliaryOperations;
+@property (nonatomic, strong) NSMutableDictionary *runtime;
+@property (nonatomic, strong) PSFinishObserver *finishObserver;
 @property (nonatomic, strong) NSDictionary *publicationBefore;
 @property (nonatomic, strong) NSDictionary *publicationAfter;
+@property (nonatomic, copy) NSString *visibleDocumentAlias;
+@property (nonatomic, strong) id visibleGeneration;
+@property (nonatomic, strong) NSNumber *visibleHasResult;
+@property (nonatomic, strong) NSNumber *visibleNodeResultCount;
+@property (nonatomic, strong) NSDictionary *cacheBefore;
+@property (nonatomic, strong) NSDictionary *cacheAfter;
 @property (nonatomic, strong) NSArray *errorRecords;
 @property (nonatomic, assign) BOOL started;
 @property (nonatomic, assign) BOOL finished;
@@ -174,6 +220,16 @@ static NSError *PSHarnessError(NSString *message) {
 @property (nonatomic, strong) NSDictionary *nodeResultsSnapshot;
 @property (nonatomic, copy) NSString *statsError;
 @property (nonatomic, copy) NSString *rowsPath;
+@property (nonatomic, copy) NSString *nodeRowsDir;
+@property (nonatomic, strong) NSArray *dumpNodeNames;
+@property (nonatomic, strong) NSDictionary *nodeRowsSnapshot;
+@property (nonatomic, strong) NSDictionary *streamedNodeRows;
+@property (nonatomic, strong) NSArray *exportResults;
+@property (nonatomic, strong) NSArray<NSString *> *cliArguments;
+@property (nonatomic, strong) NSDictionary<NSString *, NSString *> *cliEnvironment;
+@property (nonatomic, assign) BOOL cliDone;
+@property (nonatomic, assign) NSInteger cliExitCode;
+@property (nonatomic, assign) BOOL cliStarted;
 @end
 
 @implementation PSOpState
@@ -194,10 +250,15 @@ static NSError *PSHarnessError(NSString *message) {
 
 @interface PSRun : NSObject
 @property (nonatomic, copy) NSString *runId;
+@property (nonatomic, copy) NSString *visibleDocumentAlias;
 @property (nonatomic, strong) NSDictionary *scenario;
 @property (nonatomic, strong) NSMutableDictionary<NSString *, PSDocumentState *> *documents;
 @property (nonatomic, strong) NSMutableDictionary<NSString *, PSOpState *> *operations;
 @property (nonatomic, strong) NSMutableArray<PSOpState *> *operationOrder;
+@property (nonatomic, strong) NSMutableArray<NSDictionary *> *eventHistory;
+@property (nonatomic, strong) NSMutableArray<NSDictionary *> *triggers;
+@property (nonatomic, strong) NSMutableArray<NSNumber *> *triggerFired;
+@property (nonatomic, strong) dispatch_queue_t controllerQueue;
 @property (nonatomic, strong) NSCondition *condition;
 @property (nonatomic, strong) NSLock *eventLock;
 @property (nonatomic, strong) NSFileHandle *eventsHandle;
@@ -213,6 +274,7 @@ static PSRun *gRun;
 static char PSOperationStateKey;
 static char PSDocumentStateKey;
 static NSString * const PSThreadLeafContextKey = @"PSPayrollLabLeafContext";
+static NSString * const PSThreadOpStateKey = @"PSPayrollLabOpState";
 
 @interface PSLeafContext : NSObject
 @property (nonatomic, weak) PSOpState *state;
@@ -226,30 +288,127 @@ static NSString * const PSThreadLeafContextKey = @"PSPayrollLabLeafContext";
 @implementation PSLeafContext
 @end
 
+static BOOL PSValueMatches(id expected, id actual) {
+	if (expected == nil || expected == [NSNull null]) return YES;
+	if (actual == nil || actual == [NSNull null]) return NO;
+	if ([expected isKindOfClass:[NSNumber class]] && [actual isKindOfClass:[NSNumber class]]) {
+		return [expected isEqual:actual] ||
+			[expected longLongValue] == [actual longLongValue];
+	}
+	if ([expected isKindOfClass:[NSString class]] && [actual isKindOfClass:[NSString class]]) {
+		return [expected isEqualToString:actual];
+	}
+	return [[expected description] isEqualToString:[actual description]];
+}
+
+static BOOL PSEventMatchesCriteria(NSDictionary *event, NSDictionary *criteria) {
+	if (criteria.count == 0) return NO;
+	for (id key in criteria) {
+		id expected = criteria[key];
+		if (expected == nil || expected == [NSNull null]) continue;
+		id actual = event[key];
+		if (!PSValueMatches(expected, actual)) return false;
+	}
+	return YES;
+}
+
 @implementation PSRun
 
+- (void)recordEvent:(NSDictionary *)record {
+	if (record == nil) return;
+	[self.condition lock];
+	[self.eventHistory addObject:record];
+	[self.condition broadcast];
+	[self.condition unlock];
+}
+
+- (BOOL)hasEventMatching:(NSDictionary *)criteria {
+	if (criteria.count == 0) return YES;
+	BOOL found = NO;
+	[self.condition lock];
+	for (NSDictionary *event in self.eventHistory) {
+		if (PSEventMatchesCriteria(event, criteria)) { found = YES; break; }
+	}
+	[self.condition unlock];
+	return found;
+}
+
 - (void)emitEvent:(NSString *)event fields:(NSDictionary *)fields {
-	if (self.eventsHandle == nil) return;
 	NSMutableDictionary *payload = [NSMutableDictionary dictionaryWithDictionary:fields ?: @{}];
 	payload[@"event"] = event;
 	payload[@"ts"] = PSMonotonicNow();
 	payload[@"runId"] = self.runId ?: @"";
 	id clean = PSSanitizeJSON(payload);
+	NSDictionary *record = [clean isKindOfClass:[NSDictionary class]] ? clean : nil;
+	if (record != nil) [self recordEvent:record];
 	NSData *data = nil;
 	@try {
-		data = [NSJSONSerialization dataWithJSONObject:clean options:0 error:NULL];
+		data = [NSJSONSerialization dataWithJSONObject:clean ?: payload options:0 error:NULL];
 	} @catch (__unused NSException *exception) {
 		data = nil;
 	}
-	if (data == nil) return;
-	[self.eventLock lock];
-	@try {
-		[self.eventsHandle writeData:data];
-		[self.eventsHandle writeData:[NSData dataWithBytes:"\n" length:1]];
-	} @catch (__unused NSException *exception) {
-		// An observation write must not alter the operation being observed.
+	if (data != nil && self.eventsHandle != nil) {
+		[self.eventLock lock];
+		@try {
+			[self.eventsHandle writeData:data];
+			[self.eventsHandle writeData:[NSData dataWithBytes:"\n" length:1]];
+			[self.eventsHandle synchronizeFile];
+		} @catch (__unused NSException *exception) {
+			// An observation write must not alter the operation being observed.
+		}
+		[self.eventLock unlock];
 	}
-	[self.eventLock unlock];
+	if (record != nil && self.triggers.count > 0 && self.controllerQueue != nil) {
+		dispatch_async(self.controllerQueue, ^{
+			[self evaluateTriggersForEvent:record];
+		});
+	}
+}
+
+- (void)evaluateTriggersForEvent:(NSDictionary *)event {
+	for (NSUInteger i = 0; i < self.triggers.count; i++) {
+		NSDictionary *trigger = self.triggers[i];
+		NSDictionary *when = [trigger[@"when"] isKindOfClass:[NSDictionary class]] ? trigger[@"when"] : @{};
+		if (!PSEventMatchesCriteria(event, when)) continue;
+		BOOL shouldRun = NO;
+		@synchronized (self) {
+			NSNumber *fired = i < self.triggerFired.count ? self.triggerFired[i] : @NO;
+			if (!fired.boolValue) {
+				while (self.triggerFired.count <= i) [self.triggerFired addObject:@NO];
+				self.triggerFired[i] = @YES;
+				shouldRun = YES;
+			}
+		}
+		if (!shouldRun) continue;
+		NSString *action = [trigger[@"action"] isKindOfClass:[NSString class]] ? trigger[@"action"] : @"cancel";
+		NSString *triggerId = [trigger[@"id"] isKindOfClass:[NSString class]] ? trigger[@"id"] : [NSString stringWithFormat:@"trigger-%lu", (unsigned long)i];
+		if ([action isEqualToString:@"cancel"]) {
+			NSString *targetAlias = [trigger[@"target"] isKindOfClass:[NSString class]] ? trigger[@"target"] : event[@"alias"];
+			PSOpState *target = nil;
+			[self.condition lock];
+			target = targetAlias != nil ? self.operations[targetAlias] : nil;
+			[self.condition unlock];
+			if (target == nil) continue;
+			MADOperation *operation = target.operation;
+			BOOL already = NO;
+			@synchronized (target) {
+				NSNumber *count = target.runtime[@"cancelCalls"] ?: @0;
+				already = count.integerValue > 0;
+				target.runtime[@"cancelCalls"] = @(count.integerValue + 1);
+				if (operation != nil && operation.isCancelled) already = YES;
+			}
+			@synchronized (target) { target.cancelledByGate = YES; }
+			if (operation != nil) [operation cancel];
+			[self emitEvent:@"cancel-called" fields:@{
+				@"alias": targetAlias ?: @"",
+				@"target": targetAlias ?: @"",
+				@"trigger": triggerId,
+				@"fromEvent": event[@"event"] ?: @"",
+				@"nodeName": event[@"nodeName"] ?: @"",
+				@"alreadyCancelled": @(already)
+			}];
+		}
+	}
 }
 
 - (void)releaseWaitersForAlias:(NSString *)alias {
@@ -261,6 +420,12 @@ static NSString * const PSThreadLeafContextKey = @"PSPayrollLabLeafContext";
 			state.released = YES;
 			changed = YES;
 		}
+		for (PSGate *gate in state.gates) {
+			if (gate.releaseAfter.length > 0 && [gate.releaseAfter isEqualToString:alias] && !gate.released) {
+				gate.released = YES;
+				changed = YES;
+			}
+		}
 	}
 	if (changed) [self.condition broadcast];
 	[self.condition unlock];
@@ -270,15 +435,101 @@ static NSString * const PSThreadLeafContextKey = @"PSPayrollLabLeafContext";
 
 #pragma mark - Document snapshot and result statistics
 
+static NSDictionary *PSTelemetrySnapshot(MADRefreshTelemetry *telemetry) {
+	if (telemetry == nil) return @{};
+	NSMutableArray *identities = [NSMutableArray arrayWithCapacity:telemetry.databasesQueried.count];
+	for (MADRefreshDatabaseIdentity *identity in telemetry.databasesQueried) {
+		[identities addObject:@{
+			@"kind": identity.kind == MADRefreshDatabaseKindSQLiteFile ? @"sqliteFile" : @"network",
+			@"driver": identity.driver ?: @"",
+			@"host": identity.host ?: [NSNull null],
+			@"port": @(identity.port),
+			@"database": identity.databaseName ?: [NSNull null],
+			@"filePath": identity.filePath ?: [NSNull null],
+			@"canonicalKey": identity.canonicalKey ?: @""
+		}];
+	}
+	return @{
+		@"generation": telemetry.generationIdentifier ?: @"",
+		@"fullRefresh": @(telemetry.fullRefresh),
+		@"liveDatabasesQueried": @(telemetry.liveDatabasesQueried),
+		@"networkDatabasesQueried": @(telemetry.networkDatabasesQueried),
+		@"sqliteFilesQueried": @(telemetry.sqliteFilesQueried),
+		@"rowsReceived": @(telemetry.rowsReceived),
+		@"timingAvailable": @(telemetry.timingAvailable),
+		@"sourceExecutionSeconds": @(telemetry.sourceExecutionSeconds),
+		@"localCompositionSeconds": @(telemetry.localCompositionSeconds),
+		@"totalRefreshSeconds": @(telemetry.totalRefreshSeconds),
+		@"publishedAt": telemetry.publishedAt != nil
+			? [[NSISO8601DateFormatter new] stringFromDate:telemetry.publishedAt] : [NSNull null],
+		@"databases": identities
+	};
+}
+
+static NSDictionary *PSFileSnapshotForDirectory(NSURL *directory) {
+	NSMutableArray *files = [NSMutableArray array];
+	unsigned long long totalBytes = 0;
+	if (directory != nil && directory.path.length > 0) {
+		NSError *listError = nil;
+		NSArray<NSString *> *names = [[NSFileManager defaultManager]
+			contentsOfDirectoryAtPath:directory.path error:&listError];
+		for (NSString *name in [names sortedArrayUsingSelector:@selector(compare:)]) {
+			NSString *path = [directory.path stringByAppendingPathComponent:name];
+			NSDictionary *attributes = [[NSFileManager defaultManager]
+				attributesOfItemAtPath:path error:NULL];
+			if (![[attributes fileType] isEqualToString:NSFileTypeRegular]) continue;
+			unsigned long long bytes = [attributes fileSize];
+			totalBytes += bytes;
+			[files addObject:@{ @"name": name, @"bytes": @(bytes) }];
+		}
+	}
+	return @{ @"directory": directory.path ?: @"",
+			  @"files": files,
+			  @"fileCount": @(files.count),
+			  @"bytes": @(totalBytes) };
+}
+
+static NSURL *PSCacheDirectoryForDocument(id<MADDocumentDataProtocol> document) {
+	if (document == nil) return nil;
+	NSURL *stable = document.urlDataTableCache;
+	return stable.URLByDeletingLastPathComponent;
+}
+
+static NSDictionary *PSCacheSnapshotForDocument(id<MADDocumentDataProtocol> document) {
+	return PSFileSnapshotForDirectory(PSCacheDirectoryForDocument(document));
+}
+
 static NSDictionary *PSPublicationSnapshot(id<MADDocumentDataProtocol> document) {
 	MADDataResult *current = document.currentResult;
+	MADDataResult *pending = document.pendingResult;
 	NSMutableDictionary *snapshot = [NSMutableDictionary dictionary];
 	snapshot[@"generation"] = current.identifier ?: [NSNull null];
 	snapshot[@"rootRows"] = @(current.numberOfRows);
 	snapshot[@"hasResult"] = @(current != nil);
-	snapshot[@"pending"] = @(document.pendingResult != nil);
+	snapshot[@"pending"] = @(pending != nil);
+	snapshot[@"pendingGeneration"] = pending.identifier ?: [NSNull null];
 	snapshot[@"didRefresh"] = @(document.didRefresh);
-	snapshot[@"nodeResultCount"] = @(document.nodeResults.count);
+	NSDictionary<NSNumber *, MADDataResult *> *nodes = document.nodeResults ?: @{};
+	NSMutableArray *nodeEntries = [NSMutableArray array];
+	for (NSNumber *key in [nodes.allKeys sortedArrayUsingSelector:@selector(compare:)]) {
+		MADDataResult *result = nodes[key];
+		[nodeEntries addObject:@{
+			@"id": key,
+			@"generation": result.identifier ?: [NSNull null],
+			@"rows": @(result.numberOfRows),
+			@"telemetryGeneration": result.refreshTelemetry.generationIdentifier ?: @""
+		}];
+	}
+	snapshot[@"nodeResultCount"] = @(nodes.count);
+	snapshot[@"nodeGenerations"] = nodeEntries;
+	if ([document respondsToSelector:@selector(renderQueryIdentifier)]) {
+		snapshot[@"selectedQueryIdentifier"] = @([(id)document renderQueryIdentifier]);
+	}
+	MADRefreshTelemetry *telemetry = current.refreshTelemetry;
+	if (telemetry == nil && [document respondsToSelector:@selector(refreshTelemetryForResult:)]) {
+		telemetry = [(id)document refreshTelemetryForResult:current];
+	}
+	snapshot[@"rootTelemetry"] = telemetry != nil ? PSTelemetrySnapshot(telemetry) : @{};
 	return snapshot;
 }
 
@@ -441,6 +692,8 @@ static NSArray *PSErrorRecords(NSArray<NSError *> *errors) {
 		record[@"description"] = error.localizedDescription ?: @"";
 		if (error.localizedFailureReason.length > 0) record[@"reason"] = error.localizedFailureReason;
 		NSDictionary *userInfo = error.userInfo;
+		id reasonCode = userInfo[@"code"];
+		if ([reasonCode isKindOfClass:[NSString class]]) record[@"errorCode"] = reasonCode;
 		NSString *sourceName = userInfo[MADOperationRefreshSourceNameKey];
 		if ([sourceName isKindOfClass:[NSString class]]) record[@"sourceName"] = sourceName;
 		id sourceQuery = userInfo[MADOperationRefreshSourceQueryIdentifierKey];
@@ -458,62 +711,296 @@ static NSArray *PSErrorRecords(NSArray<NSError *> *errors) {
 	return records;
 }
 
-#pragma mark - Gates and credential context
+#pragma mark - Gates, state lookup and observers
+
+static BOOL PSGatePointMatches(PSGate *gate, NSString *callPoint) {
+	if (![gate.point isKindOfClass:[NSString class]] || gate.point.length == 0) return NO;
+	if ([gate.point isEqualToString:callPoint]) return YES;
+	if ([callPoint isEqualToString:@"publish-before-commit"] && [gate.point isEqualToString:@"publish"]) return YES;
+	if ([callPoint isEqualToString:@"publish-commit-inside"] && [gate.point isEqualToString:@"commit"]) return YES;
+	return NO;
+}
+
+static NSArray<PSGate *> *PSGatesFromConfiguration(NSDictionary *configuration) {
+	NSMutableArray<PSGate *> *raw = [NSMutableArray array];
+	if ([configuration[@"hold"] isKindOfClass:[NSDictionary class]]) {
+		[raw addObject:configuration[@"hold"]];
+	}
+	if ([configuration[@"holds"] isKindOfClass:[NSArray class]]) {
+		for (id entry in configuration[@"holds"]) {
+			if ([entry isKindOfClass:[NSDictionary class]]) [raw addObject:entry];
+		}
+	}
+	NSMutableArray<PSGate *> *gates = [NSMutableArray arrayWithCapacity:raw.count];
+	for (NSUInteger i = 0; i < raw.count; i++) {
+		NSDictionary *dictionary = raw[i];
+		PSGate *gate = [[PSGate alloc] init];
+		gate.config = dictionary;
+		gate.index = (NSInteger)i;
+		gate.point = [dictionary[@"point"] isKindOfClass:[NSString class]] ? dictionary[@"point"] : @"";
+		id queryId = dictionary[@"queryId"];
+		if ([queryId isKindOfClass:[NSNumber class]]) gate.queryId = queryId;
+		else if ([queryId isKindOfClass:[NSString class]]) gate.queryId = @([queryId longLongValue]);
+		gate.source = [dictionary[@"source"] isKindOfClass:[NSString class]] ? dictionary[@"source"] : nil;
+		gate.holdMilliseconds = [dictionary[@"holdMilliseconds"] doubleValue];
+		gate.cancelWhileHeld = [dictionary[@"cancelWhileHeld"] boolValue];
+		gate.cancelTargetAlias = [dictionary[@"cancelTarget"] isKindOfClass:[NSString class]]
+			? dictionary[@"cancelTarget"] : nil;
+		gate.releaseAfter = [dictionary[@"releaseAfter"] isKindOfClass:[NSString class]]
+			? dictionary[@"releaseAfter"] : nil;
+		gate.releaseOnEvent = [dictionary[@"releaseOnEvent"] isKindOfClass:[NSDictionary class]]
+			? dictionary[@"releaseOnEvent"] : nil;
+		gate.releaseFile = [dictionary[@"releaseFile"] isKindOfClass:[NSString class]]
+			? dictionary[@"releaseFile"] : nil;
+		gate.signalFile = [dictionary[@"signalFile"] isKindOfClass:[NSString class]]
+			? dictionary[@"signalFile"] : nil;
+		[gates addObject:gate];
+	}
+	return gates;
+}
+
+static PSOpState *PSThreadOpState(void) {
+	return [NSThread currentThread].threadDictionary[PSThreadOpStateKey];
+}
+
+static PSOpState *PSStateForOperation(MADOperation *operation) {
+	if (operation == nil) return nil;
+	PSOpState *state = objc_getAssociatedObject(operation, &PSOperationStateKey);
+	if (state != nil) return state;
+	PSRun *run = gRun;
+	if (run == nil) return nil;
+	[run.condition lock];
+	for (PSOpState *candidate in run.operationOrder) {
+		if ([candidate.kind isEqualToString:@"cli"] && candidate.started && !candidate.finished &&
+			candidate.operation == nil) {
+			candidate.operation = operation;
+			objc_setAssociatedObject(operation, &PSOperationStateKey, candidate,
+									 OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+			state = candidate;
+			break;
+		}
+	}
+	[run.condition unlock];
+	return state;
+}
+
+static PSOpState *PSStateForDocument(id document) {
+	PSRun *run = gRun;
+	if (run == nil || document == nil) return nil;
+	PSOpState *found = nil;
+	[run.condition lock];
+	for (PSOpState *candidate in run.operationOrder) {
+		if (!candidate.finished && candidate.document == document) {
+			found = candidate;
+			break;
+		}
+	}
+	[run.condition unlock];
+	return found;
+}
+
+static void PSSignalFile(NSString *path, NSString *text) {
+	if (![path isKindOfClass:[NSString class]] || path.length == 0) return;
+	[[NSFileManager defaultManager] createDirectoryAtPath:path.stringByDeletingLastPathComponent
+							  withIntermediateDirectories:YES
+											   attributes:@{ NSFilePosixPermissions: @(0700) } error:NULL];
+	NSData *data = [text ?: @"" dataUsingEncoding:NSUTF8StringEncoding];
+	[[NSFileManager defaultManager] createFileAtPath:path contents:data
+										 attributes:@{ NSFilePosixPermissions: @(0600) }];
+}
+
+static void PSPerformCancel(PSRun *run, PSOpState *target, NSString *triggerName,
+							NSDictionary *extraFields) {
+	if (target == nil) return;
+	MADOperation *operation = target.operation;
+	BOOL already = NO;
+	@synchronized (target) {
+		NSNumber *count = target.runtime[@"cancelCalls"] ?: @0;
+		already = count.integerValue > 0;
+		target.runtime[@"cancelCalls"] = @(count.integerValue + 1);
+		if (operation != nil && operation.isCancelled) already = YES;
+		target.cancelledByGate = YES;
+	}
+	if (operation != nil) [operation cancel];
+	NSMutableDictionary *fields = [NSMutableDictionary dictionaryWithDictionary:extraFields ?: @{}];
+	fields[@"alias"] = target.alias ?: @"";
+	fields[@"target"] = target.alias ?: @"";
+	fields[@"trigger"] = triggerName ?: @"gate";
+	fields[@"alreadyCancelled"] = @(already);
+	[run emitEvent:@"cancel-called" fields:fields];
+}
 
 static void PSWaitAtGate(PSRun *run, PSOpState *state, NSString *point,
 						  int64_t nodeId, NSString *nodeName, NSString *source) {
-	if (state == nil || state.hold == nil) return;
-	NSString *holdPoint = state.hold[@"point"];
-	if (![holdPoint isKindOfClass:[NSString class]] || ![holdPoint isEqualToString:point]) return;
-	id matchQueryId = state.hold[@"queryId"];
-	if (matchQueryId != nil && [matchQueryId longLongValue] != nodeId) return;
-	NSString *matchSource = state.hold[@"source"];
-	if ([matchSource isKindOfClass:[NSString class]] && matchSource.length > 0) {
-		if (nodeName.length == 0 || [nodeName rangeOfString:matchSource options:NSCaseInsensitiveSearch].location == NSNotFound) {
-			return;
+	if (state == nil || state.gates.count == 0 || run == nil) return;
+	for (PSGate *gate in state.gates) {
+		if (!PSGatePointMatches(gate, point)) continue;
+		if (gate.queryId != nil && gate.queryId.longLongValue != nodeId) continue;
+		if (gate.source.length > 0) {
+			if (nodeName.length == 0 ||
+				[nodeName rangeOfString:gate.source options:NSCaseInsensitiveSearch].location == NSNotFound) {
+				continue;
+			}
 		}
-	}
-	if (state.gateFired) return;
-	state.gateFired = YES;
-	[run emitEvent:@"gate-enter" fields:@{ @"alias": state.alias, @"point": point,
-										   @"nodeId": @(nodeId), @"nodeName": nodeName ?: @"",
-										   @"source": source ?: @"" }];
-	if ([state.hold[@"cancelWhileHeld"] boolValue]) {
-		[state.operation cancel];
-		state.cancelledByGate = YES;
-		[run emitEvent:@"cancel-called" fields:@{ @"alias": state.alias, @"point": point,
-												  @"nodeId": @(nodeId), @"nodeName": nodeName ?: @"" }];
-	}
-	NSString *releaseAfter = state.hold[@"releaseAfter"];
-	double holdMs = [state.hold[@"holdMilliseconds"] doubleValue] / 1000.0;
-	if ([releaseAfter isKindOfClass:[NSString class]] && releaseAfter.length > 0) {
-		NSDate *deadline = [NSDate dateWithTimeIntervalSinceNow:MAX(run.watchdogSeconds, 1.0)];
-		[run.condition lock];
-		while (!state.released && !run.timedOut && [deadline timeIntervalSinceNow] > 0) {
-			[run.condition waitUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.05]];
+		@synchronized (gate) {
+			if (gate.fired) continue;
+			gate.fired = YES;
 		}
-		[run.condition unlock];
-	}
-	NSString *releaseFile = state.hold[@"releaseFile"];
-	if ([releaseFile isKindOfClass:[NSString class]] && releaseFile.length > 0) {
+		[run emitEvent:@"gate-enter" fields:@{
+			@"alias": state.alias,
+			@"point": point,
+			@"configuredPoint": gate.point ?: @"",
+			@"gateIndex": @(gate.index),
+			@"nodeId": @(nodeId),
+			@"nodeName": nodeName ?: @"",
+			@"source": source ?: @""
+		}];
+		if (gate.signalFile.length > 0) {
+			PSSignalFile(gate.signalFile, [NSString stringWithFormat:@"%@\n", point]);
+		}
+		if (gate.cancelWhileHeld) {
+			PSOpState *target = state;
+			NSString *targetAlias = gate.cancelTargetAlias.length > 0 ? gate.cancelTargetAlias : state.alias;
+			if (![targetAlias isEqualToString:state.alias]) {
+				[run.condition lock];
+				PSOpState *candidate = run.operations[targetAlias];
+				[run.condition unlock];
+				if (candidate != nil) target = candidate;
+			}
+			__weak PSRun *weakRun = run;
+			__weak PSOpState *weakTarget = target;
+			dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+				PSRun *strongRun = weakRun;
+				PSOpState *strongTarget = weakTarget;
+				if (strongRun == nil || strongTarget == nil) return;
+				PSPerformCancel(strongRun, strongTarget, @"gate", @{
+					@"point": point ?: @"",
+					@"nodeId": @(nodeId),
+					@"nodeName": nodeName ?: @""
+				});
+				@synchronized (gate) { gate.cancelIssued = YES; }
+				[strongRun.condition lock];
+				[strongRun.condition broadcast];
+				[strongRun.condition unlock];
+			});
+		}
+		BOOL hasReleaseCondition = gate.releaseAfter.length > 0 ||
+			(gate.releaseOnEvent.count > 0) || gate.releaseFile.length > 0 ||
+			gate.holdMilliseconds > 0;
 		NSDate *deadline = [NSDate dateWithTimeIntervalSinceNow:MAX(run.watchdogSeconds, 1.0)];
-		while (![[NSFileManager defaultManager] fileExistsAtPath:releaseFile] &&
-			   !run.timedOut && [deadline timeIntervalSinceNow] > 0) {
+		NSDate *holdStarted = nil;
+		while (!run.timedOut && [deadline timeIntervalSinceNow] > 0) {
+			BOOL release = YES;
+			if (gate.releaseAfter.length > 0 && release) {
+				[run.condition lock];
+				PSOpState *prior = run.operations[gate.releaseAfter];
+				release = (prior == nil) || prior.finished || prior.released || gate.released;
+				[run.condition unlock];
+			}
+			if (release && gate.releaseOnEvent.count > 0) {
+				release = [run hasEventMatching:gate.releaseOnEvent];
+			}
+			if (release && gate.releaseFile.length > 0) {
+				release = [[NSFileManager defaultManager] fileExistsAtPath:gate.releaseFile];
+			}
+			if (release && gate.holdMilliseconds > 0) {
+				NSDate *now = [NSDate date];
+				if (holdStarted == nil) holdStarted = now;
+				release = ([now timeIntervalSinceDate:holdStarted] * 1000.0 >= gate.holdMilliseconds);
+			}
+			if (gate.cancelWhileHeld && !hasReleaseCondition && release) {
+				@synchronized (gate) { release = gate.cancelIssued; }
+			}
+			if (release) break;
 			[run.condition lock];
-			[run.condition waitUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.02]];
+			[run.condition waitUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.01]];
 			[run.condition unlock];
 		}
-	}
-	if (holdMs > 0) {
-		NSDate *deadline = [NSDate dateWithTimeIntervalSinceNow:holdMs];
-		while ([deadline timeIntervalSinceNow] > 0 && !run.timedOut) {
-			[[NSRunLoop currentRunLoop] runMode:NSDefaultRunLoopMode
-									 beforeDate:[NSDate dateWithTimeIntervalSinceNow:MIN(0.02, [deadline timeIntervalSinceNow])]];
+		if (gate.cancelWhileHeld) {
+			while (!run.timedOut && [deadline timeIntervalSinceNow] > 0) {
+				BOOL issued = NO;
+				@synchronized (gate) { issued = gate.cancelIssued; }
+				if (issued) break;
+				[run.condition lock];
+				[run.condition waitUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.005]];
+				[run.condition unlock];
+			}
 		}
+		[run emitEvent:@"gate-exit" fields:@{
+			@"alias": state.alias,
+			@"point": point,
+			@"configuredPoint": gate.point ?: @"",
+			@"gateIndex": @(gate.index),
+			@"nodeId": @(nodeId),
+			@"nodeName": nodeName ?: @""
+		}];
 	}
-	[run emitEvent:@"gate-exit" fields:@{ @"alias": state.alias, @"point": point,
-										  @"nodeId": @(nodeId), @"nodeName": nodeName ?: @"" }];
 }
+
+static NSDictionary *PSFinishStateSnapshot(PSOpState *state) {
+	id<MADDocumentDataProtocol> document = state.document;
+	NSMutableDictionary *snapshot = [NSMutableDictionary dictionary];
+	if (document == nil) return snapshot;
+	NSDictionary *publication = PSPublicationSnapshot(document);
+	snapshot[@"currentGeneration"] = publication[@"generation"] ?: [NSNull null];
+	snapshot[@"hasResult"] = publication[@"hasResult"] ?: @NO;
+	snapshot[@"pending"] = publication[@"pending"] ?: @NO;
+	snapshot[@"nodeResultCount"] = publication[@"nodeResultCount"] ?: @0;
+	NSDictionary *cache = PSCacheSnapshotForDocument(document);
+	snapshot[@"cacheFiles"] = cache[@"files"] ?: @[];
+	snapshot[@"cacheFileCount"] = cache[@"fileCount"] ?: @0;
+	snapshot[@"cacheBytes"] = cache[@"bytes"] ?: @0;
+	return snapshot;
+}
+
+@interface PSHarnessCredentialsOperation : MADOperation <MADOperationHoldsCredentialsProtocol>
+@property (nonatomic, strong) MADCredential *heldCredential;
+@end
+
+@implementation PSHarnessCredentialsOperation
+- (BOOL)isAsynchronous { return YES; }
+- (void)execute { [self finish]; }
+- (MADCredential *)credentials { return self.heldCredential; }
+- (BOOL)gotCredentials { return self.heldCredential != nil; }
+- (BOOL)manuallyInputtedCredentials { return NO; }
+@end
+
+@interface PSFinishObserver : NSObject <MADOperationObserver>
+@property (nonatomic, weak) PSRun *run;
+@property (nonatomic, weak) PSOpState *state;
+@end
+
+@implementation PSFinishObserver
+- (void)operationDidStart:(MADOperation *)operation {
+	(void)operation;
+	PSRun *run = self.run;
+	PSOpState *state = self.state;
+	if (run == nil || state == nil) return;
+	[run emitEvent:@"operation-start-observer" fields:@{ @"alias": state.alias ?: @"" }];
+}
+- (void)operation:(MADOperation *)operation didProduceOperation:(NSOperation *)newOperation {
+	(void)operation;
+	(void)newOperation;
+}
+- (void)operationDidFinish:(MADOperation *)operation errors:(NSArray<NSError *> *)errors {
+	PSRun *run = self.run;
+	PSOpState *state = self.state;
+	if (run == nil || state == nil) return;
+	NSInteger count = 0;
+	@synchronized (state) {
+		NSNumber *previous = state.runtime[@"finishObserverCount"] ?: @0;
+		count = previous.integerValue + 1;
+		state.runtime[@"finishObserverCount"] = @(count);
+	}
+	NSMutableDictionary *fields = [NSMutableDictionary dictionaryWithDictionary:
+		PSFinishStateSnapshot(state)];
+	fields[@"alias"] = state.alias ?: @"";
+	fields[@"errorCount"] = @(errors.count);
+	fields[@"observerCount"] = @(count);
+	fields[@"operationCancelled"] = @(operation.isCancelled);
+	[run emitEvent:@"operation-finish-observer" fields:fields];
+}
+@end
 
 #pragma mark - Driver identity observation (swizzled only in this tool)
 
@@ -638,12 +1125,44 @@ static BOOL PSWrappedExecute(PSRun *run, PSOpState *state, PSLeafContext *leaf,
 							 id selfObj, SEL selector, NSString *sql, NSArray *fieldKeys,
 							 id dbconn, id table, NSError **error, PSExecuteIMP original,
 							 NSString *kind) {
-	if (leaf == nil || state == nil) {
+	if (run == nil) {
+		return original(selfObj, selector, sql, fieldKeys, dbconn, table, error);
+	}
+	if (state == nil) state = PSThreadOpState();
+	if (state == nil && run != nil) {
+		[run.condition lock];
+		for (PSOpState *candidate in run.operationOrder) {
+			if ([candidate.kind isEqualToString:@"cli"] && candidate.started && !candidate.finished) {
+				state = candidate;
+				break;
+			}
+		}
+		[run.condition unlock];
+	}
+	if (state == nil) {
 		NSMutableDictionary *unattributed = [NSMutableDictionary dictionaryWithDictionary:@{
 			@"driver": kind ?: @"", @"connectionString": PSConnectionStringOf(selfObj) ?: @"" }];
 		if (run.recordSql && sql.length > 0) unattributed[@"sql"] = sql;
 		[run emitEvent:@"execute-unattributed" fields:unattributed];
 		return original(selfObj, selector, sql, fieldKeys, dbconn, table, error);
+	}
+	if (leaf == nil) {
+		// MADQL and other direct driver execution have no composed leaf context;
+		// attribute the identity observation to the operation thread's state.
+		leaf = [[PSLeafContext alloc] init];
+		leaf.state = state;
+		leaf.nodeId = 0;
+		leaf.nodeName = @"";
+		leaf.connectionString = PSConnectionStringOf(selfObj) ?: @"";
+		MADCredential *expectedCredential = state.fallbackCredential;
+		if (expectedCredential == nil && state.credentialsByQueryIdentifier.count > 0) {
+			expectedCredential = state.credentialsByQueryIdentifier.allValues.firstObject;
+		}
+		if (expectedCredential == nil && state.credentialsByConnectionString.count > 0) {
+			expectedCredential = state.credentialsByConnectionString.allValues.firstObject;
+		}
+		leaf.expectedPrincipal = expectedCredential.username ?: @"";
+		leaf.driverName = kind ?: @"";
 	}
 	PSWaitAtGate(run, state, @"execute", leaf.nodeId, leaf.nodeName, leaf.nodeName);
 	NSString *identity = nil;
@@ -674,9 +1193,9 @@ static BOOL PSWrappedExecute(PSRun *run, PSOpState *state, PSLeafContext *leaf,
 											  @"sqlLength": @(sqlLength) }];
 	if (run.recordSql && sql.length > 0) startFields[@"sql"] = sql;
 	[run emitEvent:@"execute-start" fields:startFields];
-	// Deterministic in-flight cancellation: the operation's executeSQL is
-	// already running when the operation is cancelled on another thread.  A
-	// SQLite leaf's cancellation monitor interrupts the running VDBE.
+	PSWaitAtGate(run, state, @"execute-start", leaf.nodeId, leaf.nodeName, leaf.nodeName);
+	// Legacy deterministic in-flight cancellation timer; event triggers are the
+	// preferred synchronization and new scenarios do not use this field.
 	id duringValue = state.hold[@"cancelDuringExecuteMilliseconds"];
 	if ([duringValue isKindOfClass:[NSNumber class]] && [duringValue doubleValue] > 0) {
 		double milliseconds = [duringValue doubleValue];
@@ -696,6 +1215,13 @@ static BOOL PSWrappedExecute(PSRun *run, PSOpState *state, PSLeafContext *leaf,
 	NSError * __autoreleasing localError = nil;
 	BOOL ok = original(selfObj, selector, sql, fieldKeys, dbconn, table, error != NULL ? error : &localError);
 	NSError *reported = error != NULL ? *error : localError;
+	[run emitEvent:@"execute-fetch-return" fields:@{
+		@"alias": state.alias,
+		@"nodeId": @(leaf.nodeId),
+		@"nodeName": leaf.nodeName ?: @"",
+		@"success": @(ok)
+	}];
+	PSWaitAtGate(run, state, @"execute-end", leaf.nodeId, leaf.nodeName, leaf.nodeName);
 	NSMutableDictionary *endFields = [NSMutableDictionary dictionaryWithDictionary:@{
 		@"alias": state.alias,
 		@"nodeId": @(leaf.nodeId),
@@ -752,6 +1278,157 @@ static void PSInstallComposerSqlRecorder(void) {
 	method_setImplementation(method, replacement);
 }
 
+static void PSInstallRefreshExecuteSwizzle(Class operationClass) {
+	SEL selector = @selector(execute);
+	Method method = class_getInstanceMethod(operationClass, selector);
+	if (method == NULL) return;
+	void (*original)(id, SEL) = (void (*)(id, SEL))method_getImplementation(method);
+	IMP replacement = imp_implementationWithBlock(^(id selfObj) {
+		MADOperation *operation = (MADOperation *)selfObj;
+		PSRun *run = gRun;
+		PSOpState *state = PSStateForOperation(operation);
+		NSMutableDictionary *threadDictionary = [NSThread currentThread].threadDictionary;
+		id previous = threadDictionary[PSThreadOpStateKey];
+		if (state != nil) {
+			threadDictionary[PSThreadOpStateKey] = state;
+			if (state.document == nil) {
+				id document = nil;
+				@try { document = [operation valueForKey:@"document"]; } @catch (__unused NSException *exception) { }
+				if (document != nil &&
+					[document conformsToProtocol:@protocol(MADDocumentDataProtocol)]) {
+					state.document = document;
+					state.publicationBefore = PSPublicationSnapshot(document);
+					state.cacheBefore = PSCacheSnapshotForDocument(document);
+				}
+			}
+		}
+		if (run != nil) {
+			[run emitEvent:@"operation-execute-enter" fields:@{
+				@"alias": state.alias ?: @"",
+				@"kind": state.kind ?: @"",
+				@"operationClass": NSStringFromClass([selfObj class]) ?: @""
+			}];
+		}
+		original(selfObj, selector);
+		if (run != nil) {
+			[run emitEvent:@"operation-execute-exit" fields:@{
+				@"alias": state.alias ?: @"",
+				@"kind": state.kind ?: @"",
+				@"cancelled": @(operation.isCancelled)
+			}];
+		}
+		if (previous != nil) threadDictionary[PSThreadOpStateKey] = previous;
+		else [threadDictionary removeObjectForKey:PSThreadOpStateKey];
+	});
+	method_setImplementation(method, replacement);
+}
+
+static void PSInstallCommitHookSwizzle(Class operationClass) {
+	SEL selector = NSSelectorFromString(@"commitStagedPublicationWithError:");
+	Method method = class_getInstanceMethod(operationClass, selector);
+	if (method == NULL) return;
+	BOOL (*original)(id, SEL, NSError **) = (BOOL (*)(id, SEL, NSError **))method_getImplementation(method);
+	IMP replacement = imp_implementationWithBlock(^BOOL(id selfObj, NSError **error) {
+		PSRun *run = gRun;
+		PSOpState *state = PSStateForOperation((MADOperation *)selfObj);
+		if (run != nil && state != nil) {
+			[run emitEvent:@"commit-decision-enter" fields:@{ @"alias": state.alias ?: @"" }];
+			PSWaitAtGate(run, state, @"publish-before-commit", 0, @"", nil);
+		}
+		BOOL ok = original(selfObj, selector, error);
+		if (run != nil && state != nil) {
+			[run emitEvent:@"commit-decision-exit" fields:@{ @"alias": state.alias ?: @"", @"success": @(ok) }];
+		}
+		return ok;
+	});
+	method_setImplementation(method, replacement);
+}
+
+static void PSInstallPublishSelectorsSwizzle(void) {
+	SEL commitSelector = @selector(writePublishedColumnMapData:toURL:error:);
+	Method commitMethod = class_getInstanceMethod([MADHeadlessDocument class], commitSelector);
+	if (commitMethod != NULL) {
+		BOOL (*original)(id, SEL, NSData *, NSURL *, NSError **) =
+			(BOOL (*)(id, SEL, NSData *, NSURL *, NSError **))method_getImplementation(commitMethod);
+		IMP replacement = imp_implementationWithBlock(^BOOL(id docObj, NSData *data, NSURL *url, NSError **error) {
+			PSRun *run = gRun;
+			PSOpState *state = PSThreadOpState();
+			if (state == nil) state = PSStateForDocument(docObj);
+			if (run != nil && state != nil) {
+				[run emitEvent:@"publish-commit-enter" fields:@{
+					@"alias": state.alias ?: @"",
+					@"file": url.lastPathComponent ?: @""
+				}];
+				PSWaitAtGate(run, state, @"publish-commit-inside", 0, @"", nil);
+				if (state.failCommit) {
+					[run emitEvent:@"publish-commit-fail-injected" fields:@{ @"alias": state.alias ?: @"" }];
+					if (error != NULL) {
+						*error = PSHarnessError(@"Injected publication commit failure (harness control)");
+					}
+					return NO;
+				}
+			}
+			BOOL ok = original(docObj, commitSelector, data, url, error);
+			if (run != nil && state != nil) {
+				[run emitEvent:@"publish-commit-exit" fields:@{
+					@"alias": state.alias ?: @"",
+					@"success": @(ok)
+				}];
+				if (ok) PSWaitAtGate(run, state, @"publish-commit-after-write", 0, @"", nil);
+			}
+			return ok;
+		});
+		method_setImplementation(commitMethod, replacement);
+	}
+
+	SEL publishSelector = @selector(publishPendingResult:installingNodeResults:refreshTelemetry:error:);
+	Method publishMethod = class_getInstanceMethod([MADHeadlessDocument class], publishSelector);
+	if (publishMethod != NULL) {
+		BOOL (*original)(id, SEL, MADDataResult *, NSDictionary *, MADRefreshTelemetry *, NSError **) =
+			(BOOL (*)(id, SEL, MADDataResult *, NSDictionary *, MADRefreshTelemetry *, NSError **))
+				method_getImplementation(publishMethod);
+		IMP replacement = imp_implementationWithBlock(^BOOL(id docObj, MADDataResult *pending,
+														   NSDictionary *nodeResults,
+														   MADRefreshTelemetry *telemetry,
+														   NSError **error) {
+			PSRun *run = gRun;
+			PSOpState *state = PSThreadOpState();
+			if (state == nil) state = PSStateForDocument(docObj);
+			if (run != nil && state != nil) {
+				[run emitEvent:@"publish-enter" fields:@{
+					@"alias": state.alias ?: @"",
+					@"pendingGeneration": pending.identifier ?: @"",
+					@"nodeResultCount": @(nodeResults.count),
+					@"hasNodeResults": @(nodeResults != nil),
+					@"telemetryGeneration": telemetry.generationIdentifier ?: @""
+				}];
+				PSWaitAtGate(run, state, @"publish-in-document", 0, @"", nil);
+				if (state.failPublish) {
+					[run emitEvent:@"publish-fail-injected" fields:@{
+						@"alias": state.alias ?: @"",
+						@"documentAlias": state.documentAlias ?: @""
+					}];
+					if (error != NULL) {
+						*error = PSHarnessError(@"Injected publication failure (harness control)");
+					}
+					return NO;
+				}
+			}
+			BOOL ok = original(docObj, publishSelector, pending, nodeResults, telemetry, error);
+			if (run != nil && state != nil) {
+				[run emitEvent:@"publish-returned" fields:@{
+					@"alias": state.alias ?: @"",
+					@"pendingGeneration": pending.identifier ?: @"",
+					@"success": @(ok)
+				}];
+				if (ok) PSWaitAtGate(run, state, @"publish-after", 0, @"", nil);
+			}
+			return ok;
+		});
+		method_setImplementation(publishMethod, replacement);
+	}
+}
+
 static void PSInstallSwizzles(void) {
 	static dispatch_once_t onceToken;
 	dispatch_once(&onceToken, ^{
@@ -760,44 +1437,11 @@ static void PSInstallSwizzles(void) {
 		PSInstallExecuteSwizzle([MADDatabaseSqlite3 class], @"SQLite");
 		PSInstallExecuteSwizzle([MADDatabaseSQLServer class], @"SQLServer");
 		PSInstallComposerSqlRecorder();
-
-		SEL publishSelector = @selector(publishPendingResultWithError:);
-		Method publishMethod = class_getInstanceMethod([MADHeadlessDocument class], publishSelector);
-		if (publishMethod != NULL) {
-			BOOL (*origPublish)(id, SEL, NSError **) =
-				(BOOL (*)(id, SEL, NSError **))method_getImplementation(publishMethod);
-			IMP replacement = imp_implementationWithBlock(^BOOL(id docObj, NSError **error) {
-				PSDocumentState *docState = objc_getAssociatedObject(docObj, &PSDocumentStateKey);
-				PSRun *run = gRun;
-				if (docState != nil && run != nil) {
-					NSString *alias = nil;
-					PSOpState *opState = nil;
-					[run.condition lock];
-					for (PSOpState *candidate in run.operationOrder) {
-						if (!candidate.finished && candidate.document == (id)docObj) {
-							alias = candidate.alias;
-							opState = candidate;
-							break;
-						}
-					}
-					[run.condition unlock];
-					if (opState != nil) {
-						PSWaitAtGate(run, opState, @"publish", 0, @"", nil);
-						if (opState.failPublish) {
-							[run emitEvent:@"publish-fail-injected" fields:@{ @"alias": opState.alias,
-																			 @"documentAlias": docState.alias }];
-							if (error != NULL) {
-								*error = PSHarnessError(@"Injected publication failure (harness control)");
-							}
-							return NO;
-						}
-					}
-					(void)alias;
-				}
-				return origPublish(docObj, publishSelector, error);
-			});
-			method_setImplementation(publishMethod, replacement);
-		}
+		PSInstallRefreshExecuteSwizzle([MADOperationRefresh class]);
+		PSInstallRefreshExecuteSwizzle([MADOperationRefreshComposed class]);
+		PSInstallCommitHookSwizzle([MADOperationRefresh class]);
+		PSInstallCommitHookSwizzle([MADOperationRefreshComposed class]);
+		PSInstallPublishSelectorsSwizzle();
 	});
 }
 
@@ -846,6 +1490,7 @@ static void PSInstallLeafSwizzle(void) {
 											   @"driver": driverName,
 											   @"expectedPrincipal": leaf.expectedPrincipal,
 											   @"connectionString": connectionString }];
+		PSWaitAtGate(run, state, @"leaf-start", nodeId, nodeName, nodeName);
 		PSWaitAtGate(run, state, @"credential", nodeId, nodeName, nodeName);
 		id result = nil;
 		@try {
@@ -861,7 +1506,14 @@ static void PSInstallLeafSwizzle(void) {
 			@"nodeName": nodeName,
 			@"success": @(dataResult != nil),
 		}];
-		if (dataResult != nil) endFields[@"rows"] = @(dataResult.numberOfRows);
+		if (dataResult != nil) {
+			endFields[@"rows"] = @(dataResult.numberOfRows);
+			endFields[@"generation"] = dataResult.identifier ?: @"";
+			endFields[@"rowDatabase"] = dataResult.rowDatabaseURL.lastPathComponent ?: @"";
+			endFields[@"columnMap"] = dataResult.columnMapURL.lastPathComponent ?: @"";
+		}
+		[run emitEvent:@"leaf-fetch-return" fields:endFields];
+		PSWaitAtGate(run, state, @"leaf-end", nodeId, nodeName, nodeName);
 		[run emitEvent:@"leaf-end" fields:endFields];
 		return result;
 	});
@@ -879,6 +1531,125 @@ static MADCredential *PSCredentialFromJSON(id object) {
 		if (((NSString *)password).length > 0) [PSSensitiveTokens() addObject:password];
 	}
 	return [[MADCredential alloc] initWithUsername:username andPassword:password];
+}
+
+static NSString *PSResolveSourceColumnKey(MADReportExportSource *source, NSString *expected) {
+	NSArray<NSString *> *keys = source.columnKeys ?: @[];
+	NSMutableArray<NSString *> *matches = [NSMutableArray array];
+	for (NSString *key in keys) {
+		NSString *name = [source columnName:key] ?: key;
+		NSString *normalized = [name stringByReplacingOccurrencesOfString:@"\"" withString:@""];
+		NSString *bare = normalized.pathExtension.length > 0 ? normalized.pathExtension : normalized;
+		NSString *keyNormalized = [key stringByReplacingOccurrencesOfString:@"\"" withString:@""];
+		NSString *keyBare = keyNormalized.pathExtension.length > 0 ? keyNormalized.pathExtension : keyNormalized;
+		if ([name isEqualToString:expected] || [bare isEqualToString:expected] ||
+			[key isEqualToString:expected] || [keyBare isEqualToString:expected] ||
+			[normalized hasSuffix:[@"." stringByAppendingString:expected]]) {
+			[matches addObject:key];
+		}
+	}
+	if (matches.count == 0) return nil;
+	NSArray *unique = [[NSSet setWithArray:matches] allObjects];
+	return unique.count == 1 ? unique.firstObject : nil;
+}
+
+static BOOL PSWriteStreamingRows(MADReportExportSource *source, NSArray *requestedColumns,
+								 NSString *path, NSString **outError, NSUInteger *outRows,
+								 unsigned long long *outBytes) {
+	if (source == nil || path.length == 0) {
+		if (outError != NULL) *outError = @"missing source or path";
+		return NO;
+	}
+	NSMutableArray<NSString *> *sourceKeys = [NSMutableArray array];
+	NSMutableArray<NSString *> *names = [NSMutableArray array];
+	NSMutableArray<NSString *> *types = [NSMutableArray array];
+	for (id requested in requestedColumns) {
+		if (![requested isKindOfClass:[NSString class]]) continue;
+		NSString *sourceKey = PSResolveSourceColumnKey(source, requested);
+		if (sourceKey == nil) {
+			if (outError != NULL) *outError = [NSString stringWithFormat:@"column '%@' not found", requested];
+			return NO;
+		}
+		[sourceKeys addObject:sourceKey];
+		[names addObject:requested];
+		[types addObject:[source columnType:sourceKey] ?: @"String"];
+	}
+	NSFileManager *fm = [NSFileManager defaultManager];
+	NSString *directory = path.stringByDeletingLastPathComponent;
+	if (directory.length > 0) {
+		[fm createDirectoryAtPath:directory withIntermediateDirectories:YES
+					   attributes:@{ NSFilePosixPermissions: @(0700) } error:NULL];
+	}
+	if (![fm createFileAtPath:path contents:nil attributes:@{ NSFilePosixPermissions: @(0600) }]) {
+		if (outError != NULL) *outError = @"could not create stream file";
+		return NO;
+	}
+	NSFileHandle *handle = [NSFileHandle fileHandleForWritingAtPath:path];
+	if (handle == nil) {
+		if (outError != NULL) *outError = @"could not open stream file";
+		return NO;
+	}
+	NSMutableArray *headerColumns = [NSMutableArray array];
+	for (NSUInteger i = 0; i < names.count; i++) {
+		[headerColumns addObject:@{ @"name": names[i], @"type": types[i] }];
+	}
+	NSMutableData *buffer = [NSMutableData data];
+	NSData *headerData = [NSJSONSerialization dataWithJSONObject:@{ @"columns": headerColumns }
+														 options:0 error:NULL];
+	if (headerData != nil) {
+		[buffer appendData:headerData];
+		[buffer appendBytes:"\n" length:1];
+	}
+	NSUInteger rowCount = 0;
+	NSEnumerator<NSDictionary<NSString *, id> *> *enumerator = [source rowEnumerator];
+	for (NSDictionary *row in enumerator) {
+		@autoreleasepool {
+			NSMutableArray *values = [NSMutableArray arrayWithCapacity:sourceKeys.count];
+			for (NSUInteger i = 0; i < sourceKeys.count; i++) {
+				NSString *key = sourceKeys[i];
+				id raw = row[key];
+				if (raw == nil || raw == [NSNull null]) {
+					[values addObject:[NSNull null]];
+					continue;
+				}
+				NSString *string = [source stringForValue:raw columnKey:key];
+				if (string == nil) string = @"";
+				NSString *type = types[i];
+				if ([type isEqualToString:@"Integer"]) {
+					[values addObject:@([string longLongValue])];
+				} else if ([type isEqualToString:@"Boolean"] || [type isEqualToString:@"Bit"]) {
+					[values addObject:@([string boolValue])];
+				} else {
+					[values addObject:string];
+				}
+			}
+			NSData *line = [NSJSONSerialization dataWithJSONObject:values options:0 error:NULL];
+			if (line == nil) continue;
+			[buffer appendData:line];
+			[buffer appendBytes:"\n" length:1];
+			rowCount++;
+			if (buffer.length >= 512 * 1024) {
+				@try { [handle writeData:buffer]; } @catch (__unused NSException *exception) {
+					[handle closeFile];
+					if (outError != NULL) *outError = @"stream write failed";
+					return NO;
+				}
+				[buffer setLength:0];
+			}
+		}
+	}
+	if (buffer.length > 0) {
+		@try { [handle writeData:buffer]; } @catch (__unused NSException *exception) {
+			[handle closeFile];
+			if (outError != NULL) *outError = @"stream write failed";
+			return NO;
+		}
+	}
+	[handle closeFile];
+	NSDictionary *attributes = [fm attributesOfItemAtPath:path error:NULL];
+	if (outRows != NULL) *outRows = rowCount;
+	if (outBytes != NULL) *outBytes = attributes ? [attributes fileSize] : 0;
+	return YES;
 }
 
 static void PSDumpResultRows(MADReportExportSource *source, NSString *path) {
@@ -926,31 +1697,187 @@ static void PSDumpResultRows(MADReportExportSource *source, NSString *path) {
 	}
 }
 
+static NSString *PSSafeFilename(NSString *text) {
+	NSMutableString *out = [NSMutableString string];
+	for (NSUInteger i = 0; i < text.length; i++) {
+		unichar c = [text characterAtIndex:i];
+		if ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
+			(c >= '0' && c <= '9') || c == '-' || c == '_') {
+			[out appendFormat:@"%C", c];
+		} else {
+			[out appendString:@"-"];
+		}
+	}
+	return out.length > 0 ? out : @"node";
+}
+
+static RptqQuery *PSFindQueryNamed(id<MADDocumentDataProtocol> document, NSString *name) {
+	if (document == nil || name.length == 0) return nil;
+	RptqDocument *model = document.activeDocumentModel;
+	if ([model.rootQuery.name isEqualToString:name]) return model.rootQuery;
+	for (RptqDatabase *database in model.hasDatabaseSchemas) {
+		for (RptqQuery *query in database.hasQueries) {
+			if ([query.name isEqualToString:name]) return query;
+		}
+	}
+	return nil;
+}
+
+static NSArray *PSRunConfiguredExports(PSRun *run, PSOpState *state, id<MADDocumentDataProtocol> document) {
+	if (document == nil || ![state.configuration[@"exports"] isKindOfClass:[NSArray class]]) return @[];
+	NSMutableArray *results = [NSMutableArray array];
+	for (NSDictionary *request in state.configuration[@"exports"]) {
+		if (![request isKindOfClass:[NSDictionary class]]) continue;
+		NSString *format = [request[@"format"] isKindOfClass:[NSString class]] ? request[@"format"] : @"";
+		NSString *path = [request[@"path"] isKindOfClass:[NSString class]] ? request[@"path"] : @"";
+		NSString *queryName = [request[@"query"] isKindOfClass:[NSString class]] ? request[@"query"] : nil;
+		NSMutableDictionary *entry = [NSMutableDictionary dictionary];
+		entry[@"format"] = format;
+		entry[@"query"] = queryName ?: [NSNull null];
+		entry[@"path"] = path;
+		Class exporterClass = nil;
+		if ([format isEqualToString:@"csv"]) exporterClass = [MADReportExporterCSV class];
+		else if ([format isEqualToString:@"json"]) exporterClass = [MADReportExporterJSON class];
+		RptqQuery *query = nil;
+		if (queryName.length > 0) {
+			query = PSFindQueryNamed(document, queryName);
+			if (query == nil) {
+				entry[@"success"] = @NO;
+				entry[@"error"] = [NSString stringWithFormat:@"query '%@' not found", queryName];
+				[results addObject:entry];
+				continue;
+			}
+			if (query == document.activeDocumentModel.rootQuery) query = nil;
+		}
+		if (exporterClass == nil || path.length == 0) {
+			entry[@"success"] = @NO;
+			entry[@"error"] = @"unsupported export control";
+			[results addObject:entry];
+			continue;
+		}
+		id<MADReportExporting> exporter = [[exporterClass alloc] init];
+		NSError *exportError = nil;
+		BOOL ok = NO;
+		@try {
+			if ([exporter respondsToSelector:@selector(exportDocument:query:toURL:options:error:)]) {
+				ok = [exporter exportDocument:document query:query
+										 toURL:[NSURL fileURLWithPath:path]
+									   options:MADReportExportOptionsNone error:&exportError];
+			}
+		} @catch (NSException *exception) {
+			exportError = PSHarnessError(exception.reason ?: @"export exception");
+		}
+		entry[@"success"] = @(ok);
+		if (exportError != nil) entry[@"error"] = exportError.localizedDescription ?: @"export failed";
+		if (ok) {
+			NSDictionary *attributes = [[NSFileManager defaultManager] attributesOfItemAtPath:path error:NULL];
+			entry[@"bytes"] = attributes ? @([attributes fileSize]) : @0;
+		}
+		[results addObject:entry];
+	}
+	return results;
+}
+
 static void PSFinishOperation(PSRun *run, PSOpState *state) {
 	if (state.finished) return;
 	state.finished = YES;
-	MADOperationRefreshComposed *operation = state.operation;
-	state.success = operation.errors.count == 0 && !operation.isCancelled;
-	state.errorRecords = PSErrorRecords(operation.errors);
+	MADOperation *op = state.operation;
 	id<MADDocumentDataProtocol> document = state.document;
+	BOOL isCLI = [state.kind isEqualToString:@"cli"];
+	if (isCLI) {
+		state.success = (state.cliExitCode == 0);
+		if (!state.success) {
+			state.errorRecords = @[ @{ @"domain": @"PSHarnessCLI", @"code": @(state.cliExitCode),
+									   @"description": [NSString stringWithFormat:@"CLI command exited %ld", (long)state.cliExitCode] } ];
+		} else {
+			state.errorRecords = @[];
+		}
+	} else {
+		state.success = op != nil && op.errors.count == 0 && !op.isCancelled;
+		state.errorRecords = PSErrorRecords(op.errors);
+	}
 	state.publicationAfter = document != nil ? PSPublicationSnapshot(document) : @{};
+	state.cacheAfter = document != nil ? PSCacheSnapshotForDocument(document) : @{};
 
-	MADOperationRefreshComposed *op = operation;
-	NSArray<NSString *> *executed = op.executedNodeNames ?: @[];
+	NSArray<NSString *> *executed = @[];
+	if ([op respondsToSelector:@selector(executedNodeNames)]) {
+		executed = [op valueForKey:@"executedNodeNames"] ?: @[];
+	} else if (document != nil && [state.kind isEqualToString:@"ordinary"]) {
+		for (RptqDatabase *database in document.activeDocumentModel.hasDatabaseSchemas) {
+			RptqQuery *mainQuery = database.hasQueries.anyObject;
+			if (mainQuery.name.length > 0) {
+				executed = @[ mainQuery.name ];
+				break;
+			}
+		}
+	}
 	NSMutableDictionary *fields = [NSMutableDictionary dictionary];
 	fields[@"alias"] = state.alias;
 	fields[@"documentAlias"] = state.documentAlias;
+	state.visibleDocumentAlias = run.visibleDocumentAlias;
+	fields[@"visibleDocumentAlias"] = run.visibleDocumentAlias ?: [NSNull null];
+	if (run.visibleDocumentAlias.length > 0 &&
+		run.documents[run.visibleDocumentAlias].document != nil) {
+		NSDictionary *visibleSnapshot = PSPublicationSnapshot(run.documents[run.visibleDocumentAlias].document);
+		state.visibleGeneration = visibleSnapshot[@"generation"] ?: [NSNull null];
+		state.visibleHasResult = visibleSnapshot[@"hasResult"] ?: @NO;
+		state.visibleNodeResultCount = visibleSnapshot[@"nodeResultCount"] ?: @0;
+		fields[@"visibleGeneration"] = state.visibleGeneration;
+		fields[@"visibleHasResult"] = state.visibleHasResult;
+		fields[@"visibleNodeResultCount"] = state.visibleNodeResultCount;
+	}
+	fields[@"kind"] = state.kind ?: @"composed";
 	fields[@"success"] = @(state.success);
-	fields[@"cancelled"] = @(op.isCancelled);
+	BOOL cancelled = op != nil ? op.isCancelled : NO;
+	if (isCLI && !state.success) cancelled = NO;
+	fields[@"cancelled"] = @(cancelled);
 	fields[@"executedNodeNames"] = executed;
 	fields[@"publicationBefore"] = state.publicationBefore ?: @{};
 	fields[@"publicationAfter"] = state.publicationAfter ?: @{};
-	if (!state.success) {
-		fields[@"errors"] = state.errorRecords;
-		if (state.errorRecords.count > 0) {
-			fields[@"primaryError"] = state.errorRecords.firstObject;
+	fields[@"cacheBefore"] = state.cacheBefore ?: @{};
+	fields[@"cacheAfter"] = state.cacheAfter ?: @{};
+	if (isCLI) fields[@"cliExitCode"] = @(state.cliExitCode);
+	NSInteger cancellationErrors = 0;
+	for (NSDictionary *record in state.errorRecords) {
+		if ([record[@"domain"] isEqualToString:@"com.everydayapps.operation.refresh"] &&
+			[record[@"code"] isEqual:@6]) {
+			cancellationErrors++;
 		}
 	}
+	fields[@"cancellationErrorCount"] = @(cancellationErrors);
+	if (!state.success || state.errorRecords.count > 0) {
+		fields[@"errors"] = state.errorRecords;
+		if (state.errorRecords.count > 0) fields[@"primaryError"] = state.errorRecords.firstObject;
+	}
+	if (op != nil) {
+		if ([op respondsToSelector:@selector(cancelledBeforeCommit)]) {
+			fields[@"cancelledBeforeCommit"] = @([[op valueForKey:@"cancelledBeforeCommit"] boolValue]);
+		}
+		if ([op respondsToSelector:@selector(lateCancellationIgnored)]) {
+			fields[@"lateCancellationIgnored"] = @([[op valueForKey:@"lateCancellationIgnored"] boolValue]);
+		}
+		if ([op respondsToSelector:@selector(cleanupErrors)]) {
+			NSArray *cleanup = [op valueForKey:@"cleanupErrors"] ?: @[];
+			fields[@"cleanupErrors"] = PSErrorRecords(cleanup);
+		}
+		if ([op respondsToSelector:@selector(publishedTelemetry)]) {
+			MADRefreshTelemetry *telemetry = [op valueForKey:@"publishedTelemetry"];
+			if (telemetry != nil) fields[@"publishedTelemetry"] = PSTelemetrySnapshot(telemetry);
+		}
+		if ([op respondsToSelector:@selector(stagedResult)]) {
+			MADDataResult *staged = [op valueForKey:@"stagedResult"];
+			if (staged.identifier.length > 0) fields[@"stagedResultGeneration"] = staged.identifier;
+		}
+	}
+	NSInteger finishObserverCount = 0;
+	NSInteger cancelCalls = 0;
+	@synchronized (state) {
+		finishObserverCount = [state.runtime[@"finishObserverCount"] integerValue];
+		cancelCalls = [state.runtime[@"cancelCalls"] integerValue];
+	}
+	fields[@"finishObserverCount"] = @(finishObserverCount);
+	fields[@"cancelCalls"] = @(cancelCalls);
+
 	NSMutableDictionary *stats = nil;
 	if (state.statsEnabled && state.success && document != nil) {
 		@try {
@@ -982,16 +1909,144 @@ static void PSFinishOperation(PSRun *run, PSOpState *state) {
 		} @catch (NSException *exception) {
 			fields[@"nodeResultsError"] = exception.reason ?: @"node results exception";
 		}
+		if (state.nodeRowsDir.length > 0) {
+			NSMutableDictionary *nodeRows = [NSMutableDictionary dictionary];
+			for (RptqDatabase *database in document.activeDocumentModel.hasDatabaseSchemas) {
+				for (RptqQuery *query in database.hasQueries) {
+					if (state.dumpNodeNames != nil &&
+						![state.dumpNodeNames containsObject:query.name ?: @""]) continue;
+					NSError *nodeError = nil;
+					MADReportExportSource *nodeSource = [MADReportExportSource
+						sourceWithDocument:document query:query error:&nodeError];
+					if (nodeSource == nil) continue;
+					NSString *file = [NSString stringWithFormat:@"%@-%lld.json",
+						PSSafeFilename(query.name ?: @"node"), (long long)query.identifier];
+					NSString *path = [state.nodeRowsDir stringByAppendingPathComponent:file];
+					@autoreleasepool {
+						PSDumpResultRows(nodeSource, path);
+					}
+					nodeRows[query.name ?: file] = @{ @"id": @(query.identifier),
+												 @"path": path,
+												 @"rows": @(nodeSource.numberOfRows),
+												 @"generation": nodeSource.result.identifier ?: @"" };
+				}
+			}
+			state.nodeRowsSnapshot = nodeRows;
+			fields[@"nodeRows"] = nodeRows;
+		}
+		@try {
+			NSArray *exports = PSRunConfiguredExports(run, state, document);
+			state.exportResults = exports;
+			if (exports.count > 0) fields[@"exports"] = exports;
+		} @catch (NSException *exception) {
+			fields[@"exportsError"] = exception.reason ?: @"export exception";
+		}
+	}
+	if (state.success && document != nil &&
+		[state.configuration[@"streamNodeRows"] isKindOfClass:[NSArray class]]) {
+		NSMutableDictionary *streamed = [NSMutableDictionary dictionary];
+		for (NSDictionary *request in state.configuration[@"streamNodeRows"]) {
+			if (![request isKindOfClass:[NSDictionary class]]) continue;
+			NSString *queryName = [request[@"query"] isKindOfClass:[NSString class]] ? request[@"query"] : nil;
+			NSString *path = [request[@"path"] isKindOfClass:[NSString class]] ? request[@"path"] : nil;
+			NSArray *columns = [request[@"columns"] isKindOfClass:[NSArray class]] ? request[@"columns"] : @[];
+			RptqQuery *query = PSFindQueryNamed(document, queryName);
+			NSMutableDictionary *record = [NSMutableDictionary dictionary];
+			record[@"query"] = queryName ?: @"";
+			record[@"path"] = path ?: @"";
+			if (query == nil || path.length == 0) {
+				record[@"success"] = @NO;
+				record[@"error"] = query == nil ? @"query not found" : @"missing path";
+				streamed[queryName ?: @"?"] = record;
+				continue;
+			}
+			NSError *sourceError = nil;
+			MADReportExportSource *source = nil;
+			if (query == document.activeDocumentModel.rootQuery) {
+				source = [MADReportExportSource sourceWithDocument:document error:&sourceError];
+			} else {
+				source = [MADReportExportSource sourceWithDocument:document query:query error:&sourceError];
+			}
+			if (source == nil) {
+				record[@"success"] = @NO;
+				record[@"error"] = sourceError.localizedDescription ?: @"node source unavailable";
+				streamed[queryName ?: @"?"] = record;
+				continue;
+			}
+			NSString *streamError = nil;
+			NSUInteger rows = 0;
+			unsigned long long bytes = 0;
+			BOOL ok = PSWriteStreamingRows(source, columns, path, &streamError, &rows, &bytes);
+			record[@"success"] = @(ok);
+			record[@"rows"] = @(rows);
+			record[@"bytes"] = @(bytes);
+			record[@"generation"] = source.result.identifier ?: @"";
+			if (!ok && streamError.length > 0) record[@"error"] = streamError;
+			streamed[queryName ?: @"?"] = record;
+		}
+		state.streamedNodeRows = streamed;
+		fields[@"streamNodeRows"] = streamed;
 	}
 	[run emitEvent:@"operation-end" fields:fields];
+}
+
+static void PSStartCLICommand(PSRun *run, PSOpState *state) {
+	NSArray<NSString *> *arguments = state.cliArguments ?: @[];
+	NSDictionary<NSString *, NSString *> *environment = state.cliEnvironment ?: @{};
+	state.started = YES;
+	[run emitEvent:@"operation-start" fields:@{ @"alias": state.alias, @"kind": state.kind ?: @"cli" }];
+	__weak PSRun *weakRun = run;
+	dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+		for (NSString *key in environment) {
+			const char *name = key.UTF8String;
+			const char *value = [environment[key] isKindOfClass:[NSString class]] ? [environment[key] UTF8String] : "";
+			if (name != NULL) setenv(name, value ?: "", 1);
+		}
+		NSMutableDictionary *threadDictionary = [NSThread currentThread].threadDictionary;
+		id previous = threadDictionary[PSThreadOpStateKey];
+		threadDictionary[PSThreadOpStateKey] = state;
+		NSInteger code = MADCLIMain(arguments);
+		if (previous != nil) threadDictionary[PSThreadOpStateKey] = previous;
+		else [threadDictionary removeObjectForKey:PSThreadOpStateKey];
+		@synchronized (state) {
+			state.cliExitCode = code;
+			state.cliDone = YES;
+		}
+		PSRun *strongRun = weakRun;
+		if (strongRun != nil) {
+			[strongRun emitEvent:@"cli-command-end" fields:@{ @"alias": state.alias ?: @"", @"exitCode": @(code) }];
+			[strongRun.condition lock];
+			[strongRun.condition broadcast];
+			[strongRun.condition unlock];
+		}
+	});
 }
 
 static void PSStartOperation(PSRun *run, PSOpState *state, NSMutableDictionary *result,
 							 MADOperationQueue *queue) {
 	if (state.started) return;
+	if ([state.kind isEqualToString:@"cli"]) {
+		PSStartCLICommand(run, state);
+		return;
+	}
 	state.started = YES;
 	PSDocumentState *docState = run.documents[state.documentAlias];
-	[run emitEvent:@"operation-start" fields:@{ @"alias": state.alias, @"documentAlias": state.documentAlias }];
+	if ([state.configuration[@"visibleDocument"] boolValue]) {
+		NSString *previousVisible = run.visibleDocumentAlias;
+		run.visibleDocumentAlias = state.documentAlias;
+		[run emitEvent:@"document-switch" fields:@{
+			@"alias": state.alias,
+			@"from": previousVisible ?: [NSNull null],
+			@"to": state.documentAlias ?: @""
+		}];
+	}
+	if ([state.kind isEqualToString:@"auto"]) {
+		state.kind = (docState.document != nil &&
+					  [MADOperationRefresh documentUsesComposedRefresh:docState.document])
+			? @"composed" : @"ordinary";
+	}
+	[run emitEvent:@"operation-start" fields:@{ @"alias": state.alias, @"documentAlias": state.documentAlias,
+											   @"kind": state.kind ?: @"composed" }];
 	if (docState == nil || docState.document == nil) {
 		state.finished = YES;
 		state.success = NO;
@@ -1010,14 +2065,55 @@ static void PSStartOperation(PSRun *run, PSOpState *state, NSMutableDictionary *
 	id<MADDocumentDataProtocol> document = docState.document;
 	state.document = document;
 	state.publicationBefore = PSPublicationSnapshot(document);
+	state.cacheBefore = PSCacheSnapshotForDocument(document);
 	if (!state.identityEnabled) state.identityEnabled = run.identityEnabled;
-	MADOperationRefreshComposed *operation = [[MADOperationRefreshComposed alloc] initWithDocument:document];
-	operation.name = [NSString stringWithFormat:@"payroll-lab-harness-%@", state.alias];
-	operation.credentialsByQueryIdentifier = state.credentialsByQueryIdentifier;
-	operation.credentialsByConnectionString = state.credentialsByConnectionString;
+	MADOperation *operation = nil;
+	if ([state.kind isEqualToString:@"ordinary"]) {
+		MADOperationRefreshInitializeMainDataTable *initTable =
+			[[MADOperationRefreshInitializeMainDataTable alloc] initWithDocument:document];
+		MADOperationRefreshInitialize *initialize =
+			[[MADOperationRefreshInitialize alloc] initWithDocument:document];
+		[initialize addDependency:initTable];
+		MADOperationRefresh *refresh = [[MADOperationRefresh alloc] initWithDocument:document];
+		[refresh addDependency:initTable];
+		[refresh addDependency:initialize];
+		refresh.name = [NSString stringWithFormat:@"payroll-lab-harness-%@", state.alias];
+		operation = refresh;
+		state.auxiliaryOperations = [NSMutableArray arrayWithObjects:initTable, initialize, nil];
+		MADCredential *held = state.fallbackCredential;
+		if (held == nil && state.credentialsByQueryIdentifier.count > 0) {
+			held = state.credentialsByQueryIdentifier.allValues.firstObject;
+		}
+		if (held == nil && state.credentialsByConnectionString.count > 0) {
+			held = state.credentialsByConnectionString.allValues.firstObject;
+		}
+		if (held != nil) {
+			PSHarnessCredentialsOperation *holder = [[PSHarnessCredentialsOperation alloc] init];
+			holder.heldCredential = held;
+			[refresh addDependency:holder];
+			[state.auxiliaryOperations addObject:holder];
+			[queue addOperation:holder];
+		}
+		[queue addOperation:initTable];
+		[queue addOperation:initialize];
+	} else {
+		MADOperationRefreshComposed *refresh = [[MADOperationRefreshComposed alloc] initWithDocument:document];
+		refresh.name = [NSString stringWithFormat:@"payroll-lab-harness-%@", state.alias];
+		refresh.credentialsByQueryIdentifier = state.credentialsByQueryIdentifier;
+		refresh.credentialsByConnectionString = state.credentialsByConnectionString;
+		operation = refresh;
+	}
 	objc_setAssociatedObject(operation, &PSOperationStateKey, state, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
 	state.operation = operation;
-	if (state.cancelBeforeStart) [operation cancel];
+	PSFinishObserver *observer = [[PSFinishObserver alloc] init];
+	observer.run = run;
+	observer.state = state;
+	state.finishObserver = observer;
+	[operation addObserver:observer];
+	if (state.cancelBeforeStart) {
+		[operation cancel];
+		[state.auxiliaryOperations makeObjectsPerformSelector:@selector(cancel)];
+	}
 	[queue addOperation:operation];
 }
 
@@ -1057,6 +2153,17 @@ int main(int argc, const char *argv[]) {
 		run.operationOrder = [NSMutableArray array];
 		run.condition = [[NSCondition alloc] init];
 		run.eventLock = [[NSLock alloc] init];
+		run.eventHistory = [NSMutableArray array];
+		run.triggers = [NSMutableArray array];
+		run.triggerFired = [NSMutableArray array];
+		if ([scenario[@"triggers"] isKindOfClass:[NSArray class]]) {
+			for (id entry in scenario[@"triggers"]) {
+				if ([entry isKindOfClass:[NSDictionary class]]) [run.triggers addObject:entry];
+			}
+		}
+		for (NSUInteger i = 0; i < run.triggers.count; i++) [run.triggerFired addObject:@NO];
+		run.controllerQueue = dispatch_queue_create("com.everydayapps.payroll-lab.harness.controller",
+													DISPATCH_QUEUE_SERIAL);
 
 		NSString *eventsPath = scenario[@"eventsPath"];
 		if ([eventsPath isKindOfClass:[NSString class]] && eventsPath.length > 0) {
@@ -1131,11 +2238,36 @@ int main(int argc, const char *argv[]) {
 			state.documentAlias = [config[@"documentAlias"] isKindOfClass:[NSString class]] ? config[@"documentAlias"] : @"";
 			state.configuration = config;
 			state.afterAlias = [config[@"after"] isKindOfClass:[NSString class]] ? config[@"after"] : nil;
+			state.startOnEvent = [config[@"startOnEvent"] isKindOfClass:[NSDictionary class]] ? config[@"startOnEvent"] : nil;
+			state.kind = [config[@"kind"] isKindOfClass:[NSString class]] ? config[@"kind"] : @"auto";
+			if ([state.kind isEqualToString:@"single"]) state.kind = @"ordinary";
 			state.hold = [config[@"hold"] isKindOfClass:[NSDictionary class]] ? config[@"hold"] : nil;
+			state.gates = PSGatesFromConfiguration(config);
 			state.cancelBeforeStart = [config[@"cancelBeforeStart"] boolValue];
 			state.failPublish = [config[@"failPublish"] boolValue];
+			state.failCommit = [config[@"failCommit"] boolValue];
 			state.statsEnabled = config[@"stats"] != nil ? [config[@"stats"] boolValue] : YES;
 			state.rowsPath = [config[@"rowsPath"] isKindOfClass:[NSString class]] ? config[@"rowsPath"] : nil;
+			state.nodeRowsDir = [config[@"nodeRowsDir"] isKindOfClass:[NSString class]] ? config[@"nodeRowsDir"] : nil;
+			state.dumpNodeNames = [config[@"dumpNodeNames"] isKindOfClass:[NSArray class]] ? config[@"dumpNodeNames"] : nil;
+			state.runtime = [NSMutableDictionary dictionary];
+			if ([config[@"cliArguments"] isKindOfClass:[NSArray class]]) {
+				NSMutableArray<NSString *> *arguments = [NSMutableArray array];
+				for (id argument in config[@"cliArguments"]) {
+					if ([argument isKindOfClass:[NSString class]]) [arguments addObject:argument];
+				}
+				state.cliArguments = arguments;
+			}
+			if ([config[@"cliEnvironment"] isKindOfClass:[NSDictionary class]]) {
+				NSMutableDictionary<NSString *, NSString *> *environment = [NSMutableDictionary dictionary];
+				for (id key in config[@"cliEnvironment"]) {
+					id value = config[@"cliEnvironment"][key];
+					if ([key isKindOfClass:[NSString class]] && [value isKindOfClass:[NSString class]]) {
+						environment[key] = value;
+					}
+				}
+				state.cliEnvironment = environment;
+			}
 			if (config[@"identity"] != nil) state.identityEnabled = [config[@"identity"] boolValue];
 			NSMutableDictionary<NSNumber *, MADCredential *> *byQueryId = [NSMutableDictionary dictionary];
 			NSDictionary *queryCredentials = [config[@"credentialsByQueryIdentifier"] isKindOfClass:[NSDictionary class]] ? config[@"credentialsByQueryIdentifier"] : @{};
@@ -1159,7 +2291,10 @@ int main(int argc, const char *argv[]) {
 		}
 
 		MADOperationQueue *queue = [[MADOperationQueue alloc] init];
-		queue.maxConcurrentOperationCount = MAX((NSInteger)run.operationOrder.count, 1);
+		NSInteger requestedConcurrency = scenario[@"queueConcurrency"] != nil
+			? [scenario[@"queueConcurrency"] integerValue] : 0;
+		queue.maxConcurrentOperationCount = requestedConcurrency > 0
+			? requestedConcurrency : MAX((NSInteger)run.operationOrder.count, 1);
 
 		NSMutableDictionary *operationResults = [NSMutableDictionary dictionary];
 		double deadline = run.startedAt + MAX(run.watchdogSeconds, 1.0);
@@ -1176,6 +2311,9 @@ int main(int argc, const char *argv[]) {
 						PSOpState *prior = run.operations[after];
 						ready = (prior == nil || prior.finished);
 					}
+					if (ready && state.startOnEvent != nil) {
+						ready = [run hasEventMatching:state.startOnEvent];
+					}
 					if (ready) {
 						PSStartOperation(run, state, operationResults, queue);
 					} else {
@@ -1184,10 +2322,19 @@ int main(int argc, const char *argv[]) {
 				}
 				if (state.started && !state.finished) {
 					allFinished = NO;
-					MADOperationRefreshComposed *operation = state.operation;
-					if (operation == nil || operation.isFinished) {
-						PSFinishOperation(run, state);
-						[run releaseWaitersForAlias:state.alias];
+					if ([state.kind isEqualToString:@"cli"]) {
+						BOOL done = NO;
+						@synchronized (state) { done = state.cliDone; }
+						if (done) {
+							PSFinishOperation(run, state);
+							[run releaseWaitersForAlias:state.alias];
+						}
+					} else {
+						MADOperation *operation = state.operation;
+						if (operation == nil || operation.isFinished) {
+							PSFinishOperation(run, state);
+							[run releaseWaitersForAlias:state.alias];
+						}
 					}
 				}
 				if (!state.finished) allFinished = NO;
@@ -1223,14 +2370,55 @@ int main(int argc, const char *argv[]) {
 			entry[@"started"] = @(state.started);
 			entry[@"finished"] = @(state.finished);
 			if (state.finished) {
+				MADOperation *op = state.operation;
+				entry[@"kind"] = state.kind ?: @"composed";
 				entry[@"success"] = @(state.success);
-				entry[@"cancelled"] = @(state.operation.isCancelled);
+				BOOL cancelled = op != nil ? op.isCancelled : NO;
+				if ([state.kind isEqualToString:@"cli"] && !state.success) cancelled = NO;
+				entry[@"cancelled"] = @(cancelled);
 				entry[@"errors"] = state.errorRecords ?: @[];
-				entry[@"executedNodeNames"] = state.operation.executedNodeNames ?: @[];
+				NSArray *executed = @[];
+				if ([op respondsToSelector:@selector(executedNodeNames)]) {
+					executed = [op valueForKey:@"executedNodeNames"] ?: @[];
+				}
+				entry[@"executedNodeNames"] = executed;
 				entry[@"publicationBefore"] = state.publicationBefore ?: @{};
 				entry[@"publicationAfter"] = state.publicationAfter ?: @{};
+				if (state.visibleDocumentAlias != nil) {
+					entry[@"visibleDocumentAlias"] = state.visibleDocumentAlias;
+					entry[@"visibleGeneration"] = state.visibleGeneration ?: [NSNull null];
+					entry[@"visibleHasResult"] = state.visibleHasResult ?: @NO;
+					entry[@"visibleNodeResultCount"] = state.visibleNodeResultCount ?: @0;
+				}
+				entry[@"cacheBefore"] = state.cacheBefore ?: @{};
+				entry[@"cacheAfter"] = state.cacheAfter ?: @{};
+				entry[@"finishObserverCount"] = state.runtime[@"finishObserverCount"] ?: @0;
+				entry[@"cancelCalls"] = state.runtime[@"cancelCalls"] ?: @0;
+				if (op != nil && [op respondsToSelector:@selector(cancelledBeforeCommit)]) {
+					entry[@"cancelledBeforeCommit"] = @([[op valueForKey:@"cancelledBeforeCommit"] boolValue]);
+				}
+				if (op != nil && [op respondsToSelector:@selector(lateCancellationIgnored)]) {
+					entry[@"lateCancellationIgnored"] = @([[op valueForKey:@"lateCancellationIgnored"] boolValue]);
+				}
+				if (op != nil && [op respondsToSelector:@selector(cleanupErrors)]) {
+					entry[@"cleanupErrors"] = PSErrorRecords([op valueForKey:@"cleanupErrors"] ?: @[]);
+				}
+				if (op != nil && [op respondsToSelector:@selector(publishedTelemetry)]) {
+					MADRefreshTelemetry *telemetry = [op valueForKey:@"publishedTelemetry"];
+					if (telemetry != nil) entry[@"publishedTelemetry"] = PSTelemetrySnapshot(telemetry);
+				}
+				NSInteger cancellationErrors = 0;
+				for (NSDictionary *record in state.errorRecords ?: @[]) {
+					if ([record[@"domain"] isEqualToString:@"com.everydayapps.operation.refresh"] &&
+						[record[@"code"] isEqual:@6]) cancellationErrors++;
+				}
+				entry[@"cancellationErrorCount"] = @(cancellationErrors);
+				if ([state.kind isEqualToString:@"cli"]) entry[@"cliExitCode"] = @(state.cliExitCode);
 				if (state.rootStats != nil) entry[@"rootStats"] = state.rootStats;
 				if (state.nodeResultsSnapshot != nil) entry[@"nodeResults"] = state.nodeResultsSnapshot;
+				if (state.nodeRowsSnapshot != nil) entry[@"nodeRows"] = state.nodeRowsSnapshot;
+				if (state.streamedNodeRows != nil) entry[@"streamNodeRows"] = state.streamedNodeRows;
+				if (state.exportResults != nil) entry[@"exports"] = state.exportResults;
 				if (state.statsError.length > 0) entry[@"statsError"] = state.statsError;
 			}
 			operations[state.alias] = entry;

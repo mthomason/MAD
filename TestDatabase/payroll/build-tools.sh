@@ -50,15 +50,37 @@ build_maker() {
 build_harness() {
 	local output="${BUILD_DIR}/mad-payroll-lab-harness"
 	echo "Compiling mad-payroll-lab-harness..."
-	# shellcheck disable=SC2046
+	local cli_sources
+	cli_sources="$(find "${REPO_ROOT}/CLI/Source" -name '*.m' -type f ! -name 'main.m' | sort)"
+	local cli_extra=(
+		"${REPO_ROOT}/MADDesigner/Source/MADColorTransformer.m"
+		"${REPO_ROOT}/MADDesigner/Source/MADLocaleTransformer.m"
+		"${REPO_ROOT}/MADDesigner/Resources/MADFileDefinition/MADPngImageTransformer.m"
+		"${REPO_ROOT}/MADDesigner/Source/MADStoreLegacy/MADStoreConverter.m"
+		"${REPO_ROOT}/MADDesigner/Source/MADStoreLegacy/MADStoreLegacyConverter.m"
+	)
+	# shellcheck disable=SC2046,SC2086
 	xcrun --sdk macosx clang \
 		-fobjc-arc -g -O0 -target arm64-apple-macos12.0 \
+		-I "${REPO_ROOT}/CLI/Source" \
+		-I "${REPO_ROOT}/CLI/Source/Core" \
+		-I "${REPO_ROOT}/CLI/Source/Commands" \
+		-I "${REPO_ROOT}/CLI/Source/Output" \
+		-I "${REPO_ROOT}/CLI/Source/Credentials" \
+		-I "${REPO_ROOT}/CLI/Source/Authoring" \
+		-I "${REPO_ROOT}/MAD/Source" \
+		-I "${REPO_ROOT}/MAD/Source/MADQL" \
+		-I "${REPO_ROOT}/MADDesigner/Source" \
+		-I "${REPO_ROOT}/MADDesigner/Source/MADStoreLegacy" \
+		-I "${REPO_ROOT}/MADDesigner/Resources/MADFileDefinition" \
 		-F "${APP_FRAMEWORKS}" \
 		$(framework_flags) \
 		-framework Cocoa -framework CoreData -framework Quartz \
 		-framework WebKit -framework UniformTypeIdentifiers -framework Security \
 		-Wl,-rpath,"${APP_FRAMEWORKS}" \
 		"${SCRIPT_DIR}/Tools/MADPayrollLabHarness.m" \
+		${cli_sources} \
+		"${cli_extra[@]}" \
 		-o "${output}"
 	codesign --force --sign - "${output}"
 	echo "Built ${output}"

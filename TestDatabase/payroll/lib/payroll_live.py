@@ -907,7 +907,8 @@ def seed(state_dir: Path, scale: str, docker_bin: str = "docker",
         variants = (generate.VARIANTS_SMALL if scale == "small" else ["base"])
         generate.generate(state_dir, scale, variants=variants, docker_bin=docker_bin,
                           write_reference_database=(scale == "small"))
-        expected = oracle.generate_expected(scale, employees)
+        sections = None if scale == "small" else ["flagship"]
+        expected = oracle.generate_expected(scale, employees, sections=sections)
         expected_path = state_dir / f"expected-{scale}.json"
         temporary = expected_path.with_suffix(".json.tmp")
         temporary.write_text(json.dumps(expected, ensure_ascii=False, separators=(",", ":")) + "\n",
