@@ -21,14 +21,82 @@
 #import <MAD/MADQLPlan.h>
 #import <MAD/MADQLExecutor.h>
 #import <MAD/MADQueryResult.h>
+#import <MADAPI/MADDatabaseDriverRegistry.h>
+#import <MADAPI/MADDatabaseType.h>
 #import <MADSqlite3/MADDatabaseConnectionSqlite3.h>
+#import <MADSqlite3/MADDatabaseSqlite3.h>
 
 #pragma mark - Test doubles
+
+static NSUInteger MADQLTestExecuteSQLCalls = 0;
+static NSUInteger MADQLTestRefuseAfterExecuteSQLCalls = 0;
+static BOOL MADQLTestRefuseExecuteSQL = NO;
+static NSString * const MADQLTestCountingDriverErrorDomain = @"MADQLTestsCountingDriver";
+
+@interface MADQLTestCountingDatabase : MADDatabaseSqlite3
+@end
+
+@implementation MADQLTestCountingDatabase
+
+- (BOOL)executeSQL:(NSString *)sql
+         fieldKeys:(NSArray *)fieldKeys
+      onConnection:(id)dbconn
+   intoResultTable:(id <MADDataTableWriting>)dataTable
+         withError:(NSError * __autoreleasing *)error {
+	MADQLTestExecuteSQLCalls += 1;
+	if (MADQLTestRefuseExecuteSQL) {
+		if (error != NULL) {
+			*error = [NSError errorWithDomain: MADQLTestCountingDriverErrorDomain
+										 code: 4242
+									 userInfo: @{
+				NSLocalizedDescriptionKey: @"The test counting driver refused a source read." }];
+		}
+		return NO;
+	}
+	BOOL result = [super executeSQL: sql fieldKeys: fieldKeys onConnection: dbconn
+					intoResultTable: dataTable withError: error];
+	if (MADQLTestRefuseAfterExecuteSQLCalls > 0 &&
+		MADQLTestExecuteSQLCalls >= MADQLTestRefuseAfterExecuteSQLCalls) {
+		MADQLTestRefuseExecuteSQL = YES;
+	}
+	return result;
+}
+
+@end
+
+@interface MADQLTestCountingConnection : MADDatabaseConnectionSqlite3
+@end
+
+@implementation MADQLTestCountingConnection
+
++ (MADDatabaseType)databaseType { return MADDatabaseTypeSample1; }
+- (MADDatabaseType)databaseType { return MADDatabaseTypeSample1; }
++ (Class)databaseClass { return [MADQLTestCountingDatabase class]; }
++ (NSString *)Identifier { return @"MADQL Test Counting Sqlite"; }
+
+@end
+
+@interface MADQLTestCanceller : NSObject
+@property (nonatomic, strong) MADQLExecutionOptions *options;
+@property (nonatomic) NSTimeInterval delay;
+- (void)run:(id)__unused unused;
+@end
+
+@implementation MADQLTestCanceller
+
+- (void)run:(id)__unused unused {
+	[NSThread sleepForTimeInterval: self.delay];
+	[self.options cancel];
+}
+
+@end
 
 @interface MADQLTestProvider : NSObject <MADQLSourceConnectionProvider>
 @property (nonatomic, copy) NSDictionary<NSString *, NSURL *> *urls;
 @property (nonatomic) NSUInteger connectionCalls;
 @property (nonatomic) NSUInteger maximumConnectionCalls;
+@property (nonatomic) BOOL countingConnections;
+@property (nonatomic) BOOL refuseConnections;
 @property (nonatomic, strong) NSMutableDictionary<NSString *, NSNumber *> *callsBySource;
 - (NSUInteger)connectionCallsForSource:(NSString *)name;
 @end
@@ -50,6 +118,11 @@
 	self.connectionCalls += 1;
 	NSNumber *previous = self.callsBySource[source.logicalName] ?: @0;
 	self.callsBySource[source.logicalName] = @(previous.unsignedIntegerValue + 1);
+	if (self.refuseConnections) {
+		if (error) *error = [NSError errorWithDomain: @"MADQLTests" code: 4 userInfo: @{
+			NSLocalizedDescriptionKey: @"Test connection refusal." }];
+		return nil;
+	}
 	if (self.maximumConnectionCalls > 0 && self.connectionCalls > self.maximumConnectionCalls) {
 		if (error) *error = [NSError errorWithDomain: @"MADQLTests" code: 2 userInfo: @{
 			NSLocalizedDescriptionKey: @"Test connection limit exceeded." }];
@@ -61,6 +134,7 @@
 			NSLocalizedDescriptionKey: @"No test URL for this source." }];
 		return nil;
 	}
+	if (self.countingConnections) return [[MADQLTestCountingConnection alloc] initWithUrl: url];
 	return [[MADDatabaseConnectionSqlite3 alloc] initWithUrl: url];
 }
 
@@ -153,6 +227,32 @@ static NSDictionary<NSString *, NSURL *> *MADQLFixtureSources(void) {
 		@"INSERT INTO Notes VALUES (100,'note-a'),(100,'note-b'),(100,'note-c'),(300,NULL);",
 	]);
 	return @{ @"alpha": alpha, @"beta": beta };
+}
+
+static NSDictionary<NSString *, NSURL *> *MADQLBigFixture(NSUInteger rowCount, NSString *fileName) {
+	NSMutableArray<NSString *> *statements = [NSMutableArray arrayWithObject: @"CREATE TABLE Big(id INTEGER, label TEXT);"];
+	[statements addObject: @"BEGIN;"];
+	for (NSUInteger i = 1; i <= rowCount; i++) {
+		[statements addObject: [NSString stringWithFormat: @"INSERT INTO Big VALUES (%lu, 'row-%lu');",
+								(unsigned long)i, (unsigned long)i]];
+	}
+	[statements addObject: @"COMMIT;"];
+	NSURL *url = MADQLCreateSQLiteFile(fileName, statements);
+	return @{ @"big": url };
+}
+
+static NSSet<NSString *> *MADQLTemporaryEntryNames(void) {
+	NSArray<NSString *> *names = [[NSFileManager defaultManager] contentsOfDirectoryAtPath: NSTemporaryDirectory()
+																				   error: NULL];
+	return [NSSet setWithArray: names ?: @[]];
+}
+
+static NSArray<NSString *> *MADQLNewTemporaryEntryNames(NSSet<NSString *> *before, NSSet<NSString *> *after) {
+	NSMutableArray<NSString *> *added = [NSMutableArray array];
+	for (NSString *name in after) {
+		if (![before containsObject: name]) [added addObject: name];
+	}
+	return added;
 }
 
 static MADQLFieldInfo *MADQLField(NSString *name, NSString *typeName, MADQueryValueKind kind) {
@@ -1649,5 +1749,304 @@ static MADQueryResult *MADQLExecuteProgramText(NSString *text,
 	XCTAssertEqual(tail.rows.count, 1u);
 	XCTAssertEqualObjects(MADQLRowStringsInOrder(tail), (@[ @"K-5|400" ]));
 }
+
+- (void)testExecutorBlockingLocalQueryCancellationAndTimeout {
+	NSString *blockingQuery =
+		@"SELECT COUNT(*) AS Total FROM "
+		@"(SELECT id FROM big.Big) AS a "
+		@"INNER JOIN (SELECT id FROM big.Big) AS b ON a.id <= b.id "
+		@"INNER JOIN (SELECT id FROM big.Big) AS c ON b.id <= c.id;";
+
+	NSError *error = nil;
+	NSDictionary<NSString *, NSURL *> *smallURLs = MADQLBigFixture(80, @"big-small.sqlite3");
+	MADQLTestProvider *smallProvider = [[MADQLTestProvider alloc] init];
+	smallProvider.urls = smallURLs;
+	NSSet<NSString *> *before = MADQLTemporaryEntryNames();
+	MADQueryResult *smallResult = MADQLExecuteProgramText(blockingQuery, smallURLs, smallProvider, nil, &error);
+	NSSet<NSString *> *after = MADQLTemporaryEntryNames();
+	XCTAssertNotNil(smallResult, @"%@", error);
+	XCTAssertNil(error);
+	XCTAssertEqual(smallResult.rowCount, 1u);
+	XCTAssertEqualObjects(MADQLColumnKeys(smallResult), (@[ @"Total" ]));
+	XCTAssertEqualObjects(smallResult.rows[0][0], @(88560));
+	for (NSString *name in MADQLNewTemporaryEntryNames(before, after)) {
+		XCTAssertFalse([name hasPrefix: @"mad-run-"], @"the workspace directory was removed: %@", name);
+	}
+
+	NSDictionary<NSString *, NSURL *> *urls = MADQLBigFixture(1200, @"big-slow.sqlite3");
+
+	MADQLExecutionOptions *cancelOptions = [[MADQLExecutionOptions alloc] init];
+	MADQLTestProvider *cancelProvider = [[MADQLTestProvider alloc] init];
+	cancelProvider.urls = urls;
+	MADQLTestCanceller *canceller = [[MADQLTestCanceller alloc] init];
+	canceller.options = cancelOptions;
+	canceller.delay = 0.5;
+	[NSThread detachNewThreadSelector: @selector(run:) toTarget: canceller withObject: nil];
+	before = MADQLTemporaryEntryNames();
+	NSDate *start = [NSDate date];
+	error = nil;
+	MADQueryResult *cancelled = MADQLExecuteProgramText(blockingQuery, urls, cancelProvider, cancelOptions, &error);
+	NSTimeInterval elapsed = -[start timeIntervalSinceNow];
+	after = MADQLTemporaryEntryNames();
+	XCTAssertNil(cancelled, @"the cancelled blocking local query returns no result");
+	XCTAssertNotNil(error);
+	XCTAssertEqualObjects(error.domain, MADQLErrorDomain);
+	XCTAssertEqual(error.code, MADQLErrorCancelled);
+	XCTAssertEqualObjects(error.userInfo[MADQLDiagnosticCodeErrorKey], @"E_CANCELLED");
+	XCTAssertLessThan(elapsed, 5.0, @"cancellation stopped the blocking local query promptly");
+	for (NSString *name in MADQLNewTemporaryEntryNames(before, after)) {
+		XCTAssertFalse([name hasPrefix: @"mad-run-"], @"the cancelled workspace directory was removed: %@", name);
+	}
+
+	MADQLExecutionOptions *timeoutOptions = [[MADQLExecutionOptions alloc] init];
+	timeoutOptions.timeout = 0.05;
+	MADQLTestProvider *timeoutProvider = [[MADQLTestProvider alloc] init];
+	timeoutProvider.urls = urls;
+	before = MADQLTemporaryEntryNames();
+	start = [NSDate date];
+	error = nil;
+	MADQueryResult *timedOut = MADQLExecuteProgramText(blockingQuery, urls, timeoutProvider, timeoutOptions, &error);
+	elapsed = -[start timeIntervalSinceNow];
+	after = MADQLTemporaryEntryNames();
+	XCTAssertNil(timedOut, @"the timed-out blocking local query returns no result");
+	XCTAssertNotNil(error);
+	XCTAssertEqualObjects(error.domain, MADQLErrorDomain);
+	XCTAssertEqual(error.code, MADQLErrorTimeout);
+	XCTAssertEqualObjects(error.userInfo[MADQLDiagnosticCodeErrorKey], @"E_TIMEOUT");
+	XCTAssertLessThan(elapsed, 5.0, @"the timeout stopped the blocking local query promptly");
+	for (NSString *name in MADQLNewTemporaryEntryNames(before, after)) {
+		XCTAssertFalse([name hasPrefix: @"mad-run-"], @"the timed-out workspace directory was removed: %@", name);
+	}
+
+	NSString *sourceBlockingQuery =
+		@"SELECT COUNT(*) AS Total FROM big.Big AS a "
+		@"INNER JOIN big.Big AS b ON a.id <= b.id "
+		@"INNER JOIN big.Big AS c ON b.id <= c.id;";
+	MADQLExecutionOptions *sourceCancelOptions = [[MADQLExecutionOptions alloc] init];
+	MADQLTestProvider *sourceCancelProvider = [[MADQLTestProvider alloc] init];
+	sourceCancelProvider.urls = urls;
+	MADQLTestCanceller *sourceCanceller = [[MADQLTestCanceller alloc] init];
+	sourceCanceller.options = sourceCancelOptions;
+	sourceCanceller.delay = 0.5;
+	[NSThread detachNewThreadSelector: @selector(run:) toTarget: sourceCanceller withObject: nil];
+	before = MADQLTemporaryEntryNames();
+	start = [NSDate date];
+	error = nil;
+	MADQueryResult *sourceCancelled = MADQLExecuteProgramText(sourceBlockingQuery, urls, sourceCancelProvider,
+															   sourceCancelOptions, &error);
+	elapsed = -[start timeIntervalSinceNow];
+	after = MADQLTemporaryEntryNames();
+	XCTAssertNil(sourceCancelled, @"the cancelled blocking source query returns no result");
+	XCTAssertNotNil(error);
+	XCTAssertEqualObjects(error.domain, MADQLErrorDomain);
+	XCTAssertEqual(error.code, MADQLErrorCancelled);
+	XCTAssertEqualObjects(error.userInfo[MADQLDiagnosticCodeErrorKey], @"E_CANCELLED");
+	XCTAssertLessThan(elapsed, 5.0, @"cancellation stopped the blocking source query promptly");
+	for (NSString *name in MADQLNewTemporaryEntryNames(before, after)) {
+		XCTAssertFalse([name hasPrefix: @"mad-run-"], @"the source-cancelled workspace directory was removed: %@", name);
+	}
+}
+
+- (void)testExecutorMaterializedSourceCacheBoundary {
+	NSDictionary<NSString *, NSURL *> *urls = MADQLFixtureSources();
+	[MADDatabaseDriverRegistry registerDriverClass: [MADQLTestCountingConnection class]];
+	MADQLTestExecuteSQLCalls = 0;
+	MADQLTestRefuseExecuteSQL = NO;
+	MADQLTestRefuseAfterExecuteSQLCalls = 2;
+
+	MADQLTestProvider *provider = [[MADQLTestProvider alloc] init];
+	provider.urls = urls;
+	provider.countingConnections = YES;
+	provider.maximumConnectionCalls = 2;
+	MADQLStatement *statement = MADQLParseExpectSuccess(MADQLExplicitProgram());
+	NSDictionary<NSString *, MADQLSourceDescriptor *> *bindings = MADQLBindingsForSources(urls);
+	MADQLBoundStatement *bound = [MADQLBinder bindStatement: statement bindings: bindings catalog: nil];
+	XCTAssertTrue(bound.succeeded, @"%@", bound.diagnostics);
+	MADQLExecutor *executor = [[MADQLExecutor alloc] initWithBoundStatement: bound
+																 bindings: bindings
+																 provider: provider
+																  options: nil];
+	NSSet<NSString *> *before = MADQLTemporaryEntryNames();
+	NSError *error = nil;
+	MADQueryResult *result = [executor executeWithError: &error];
+	NSSet<NSString *> *after = MADQLTemporaryEntryNames();
+	XCTAssertNotNil(result, @"%@", error);
+	XCTAssertNil(error);
+	XCTAssertEqual(MADQLTestExecuteSQLCalls, 2u, @"the parent issues no further source reads");
+	XCTAssertTrue(MADQLTestRefuseExecuteSQL, @"the driver refused every further source read");
+	XCTAssertEqual(provider.connectionCalls, 2u);
+	XCTAssertEqual(result.rowCount, 15u);
+	XCTAssertEqualObjects(MADQLColumnKeys(result),
+						  (@[ @"OrderCode", @"OrderDay", @"Item", @"Qty", @"LineTotal", @"Email", @"Body" ]));
+	XCTAssertEqualObjects(MADQLSortedRowStrings(result), MADQLExpectedNestedRowsSorted());
+
+	NSArray<MADQLExecutionRecord *> *trace = executor.executionTrace;
+	XCTAssertEqual(trace.count, 3u);
+	NSUInteger sourceReadsTotal = 0;
+	for (MADQLExecutionRecord *record in trace) {
+		XCTAssertTrue(record.executed);
+		if ([record.nodeID isEqualToString: bound.rootNodeID]) {
+			XCTAssertEqual(record.nodeKind, MADQLBoundNodeKindLocal);
+			XCTAssertEqual(record.sourceReads, 0u);
+			XCTAssertEqual(record.rowsMaterialized, 15u);
+		} else {
+			XCTAssertNotEqual(record.nodeKind, MADQLBoundNodeKindLocal);
+			XCTAssertEqual(record.sourceReads, 1u);
+			XCTAssertGreaterThan(record.rowsMaterialized, 0u);
+			sourceReadsTotal += record.sourceReads;
+		}
+	}
+	XCTAssertEqual(sourceReadsTotal, 2u);
+	for (NSString *name in MADQLNewTemporaryEntryNames(before, after)) {
+		XCTAssertFalse([name hasPrefix: @"mad-run-"], @"the workspace directory was removed: %@", name);
+		NSString *extension = name.pathExtension.lowercaseString;
+		XCTAssertFalse([extension isEqualToString: @"maddb"] ||
+					   [extension isEqualToString: @"mdcache"] ||
+					   [extension isEqualToString: @"mad"],
+					   @"the standalone MADQL run published no cache file: %@", name);
+	}
+
+	// A source read after the refusal is enabled fails with a source error naming
+	// the source and the node.
+	MADQLTestExecuteSQLCalls = 0;
+	MADQLTestProvider *refusalProvider = [[MADQLTestProvider alloc] init];
+	refusalProvider.urls = urls;
+	refusalProvider.countingConnections = YES;
+	error = nil;
+	MADQueryResult *refused = MADQLExecuteProgramText(
+		@"SELECT o.OrderCode FROM alpha.Orders AS o ORDER BY o.OrderCode ASC;",
+		urls, refusalProvider, nil, &error);
+	XCTAssertNil(refused);
+	XCTAssertNotNil(error);
+	XCTAssertEqualObjects(error.domain, MADQLErrorDomain);
+	XCTAssertEqual(error.code, MADQLErrorSource);
+	XCTAssertEqualObjects(error.userInfo[MADQLDiagnosticCodeErrorKey], @"E_SOURCE");
+	XCTAssertEqualObjects(error.userInfo[MADQLSourceNameErrorKey], @"alpha");
+	XCTAssertNotNil(error.userInfo[MADQLQuerySymbolErrorKey]);
+	XCTAssertTrue([error.localizedDescription containsString: @"refused a source read"]);
+	XCTAssertEqual(MADQLTestExecuteSQLCalls, 1u);
+	XCTAssertEqual(refusalProvider.connectionCalls, 1u);
+
+	// A provider-level connection refusal is a source error naming its source too.
+	MADQLTestProvider *connectRefusal = [[MADQLTestProvider alloc] init];
+	connectRefusal.urls = urls;
+	connectRefusal.refuseConnections = YES;
+	error = nil;
+	MADQueryResult *connectRefused = MADQLExecuteProgramText(
+		@"SELECT o.OrderCode FROM alpha.Orders AS o;",
+		urls, connectRefusal, nil, &error);
+	XCTAssertNil(connectRefused);
+	XCTAssertNotNil(error);
+	XCTAssertEqualObjects(error.domain, MADQLErrorDomain);
+	XCTAssertEqual(error.code, MADQLErrorSource);
+	XCTAssertEqualObjects(error.userInfo[MADQLDiagnosticCodeErrorKey], @"E_SOURCE");
+	XCTAssertEqualObjects(error.userInfo[MADQLSourceNameErrorKey], @"alpha");
+	XCTAssertTrue([error.localizedDescription containsString: @"connection refusal"]);
+	XCTAssertEqual(connectRefusal.connectionCalls, 1u);
+
+	MADQLTestRefuseAfterExecuteSQLCalls = 0;
+	MADQLTestRefuseExecuteSQL = NO;
+	MADQLTestExecuteSQLCalls = 0;
+}
+
+- (void)testExecutorWithSharedNodeExecutesOnce {
+	NSDictionary<NSString *, NSURL *> *urls = MADQLFixtureSources();
+	NSString *sharedText =
+		@"WITH Shared AS (SELECT o.OrderCode, o.AccountId FROM alpha.Orders AS o) "
+		@"SELECT a.OrderCode AS LeftCode, b.OrderCode AS RightCode "
+		@"FROM Shared AS a INNER JOIN Shared AS b ON a.AccountId = b.AccountId "
+		@"ORDER BY a.OrderCode ASC, b.OrderCode ASC;";
+	NSArray<NSString *> *expectedRows = @[
+		@"K-1|K-1", @"K-1|K-2", @"K-2|K-1", @"K-2|K-2",
+		@"K-3|K-3", @"K-4|K-4", @"K-5|K-5",
+	];
+	MADQLTestProvider *sharedProvider = [[MADQLTestProvider alloc] init];
+	sharedProvider.urls = urls;
+	MADQLStatement *sharedStatement = MADQLParseExpectSuccess(sharedText);
+	NSDictionary<NSString *, MADQLSourceDescriptor *> *bindings = MADQLBindingsForSources(urls);
+	MADQLBoundStatement *sharedBound = [MADQLBinder bindStatement: sharedStatement bindings: bindings catalog: nil];
+	XCTAssertTrue(sharedBound.succeeded, @"%@", sharedBound.diagnostics);
+	MADQLExecutor *sharedExecutor = [[MADQLExecutor alloc] initWithBoundStatement: sharedBound
+																		bindings: bindings
+																		provider: sharedProvider
+																		 options: nil];
+	NSError *error = nil;
+	MADQueryResult *sharedResult = [sharedExecutor executeWithError: &error];
+	XCTAssertNotNil(sharedResult, @"%@", error);
+	XCTAssertNil(error);
+	XCTAssertEqualObjects(MADQLColumnKeys(sharedResult), (@[ @"LeftCode", @"RightCode" ]));
+	XCTAssertEqual(sharedResult.rowCount, 7u);
+	XCTAssertEqualObjects(MADQLRowStringsInOrder(sharedResult), expectedRows);
+	XCTAssertEqual(sharedProvider.connectionCalls, 1u);
+	NSArray<MADQLExecutionRecord *> *sharedTrace = sharedExecutor.executionTrace;
+	XCTAssertEqual(sharedTrace.count, 2u, @"one shared source node plus the local root");
+	MADQLExecutionRecord *sharedSource = nil;
+	NSUInteger sharedSourceReads = 0;
+	for (MADQLExecutionRecord *record in sharedTrace) {
+		if (record.nodeKind == MADQLBoundNodeKindLocal) continue;
+		sharedSource = record;
+		sharedSourceReads += record.sourceReads;
+	}
+	XCTAssertNotNil(sharedSource);
+	XCTAssertEqual(sharedSourceReads, 1u);
+	XCTAssertEqual(sharedSource.sourceReads, 1u);
+	XCTAssertEqual(sharedSource.rowsMaterialized, 5u);
+	XCTAssertTrue([sharedSource.nodeName caseInsensitiveCompare: @"Shared"] == NSOrderedSame,
+				  @"the source node is Shared, got %@", sharedSource.nodeName);
+	MADQLExecutionRecord *sharedRootRecord = sharedTrace.lastObject;
+	XCTAssertEqual(sharedRootRecord.nodeKind, MADQLBoundNodeKindLocal);
+	XCTAssertEqual(sharedRootRecord.sourceReads, 0u);
+	XCTAssertEqual(sharedRootRecord.rowsMaterialized, 7u);
+
+	NSString *separateText =
+		@"SELECT a.OrderCode AS LeftCode, b.OrderCode AS RightCode "
+		@"FROM (SELECT o.OrderCode, o.AccountId FROM alpha.Orders AS o) AS a "
+		@"INNER JOIN (SELECT o.OrderCode, o.AccountId FROM alpha.Orders AS o) AS b "
+		@"ON a.AccountId = b.AccountId "
+		@"ORDER BY a.OrderCode ASC, b.OrderCode ASC;";
+	MADQLTestProvider *separateProvider = [[MADQLTestProvider alloc] init];
+	separateProvider.urls = urls;
+	MADQLStatement *separateStatement = MADQLParseExpectSuccess(separateText);
+	MADQLBoundStatement *separateBound = [MADQLBinder bindStatement: separateStatement bindings: bindings catalog: nil];
+	XCTAssertTrue(separateBound.succeeded, @"%@", separateBound.diagnostics);
+	MADQLExecutor *separateExecutor = [[MADQLExecutor alloc] initWithBoundStatement: separateBound
+																		  bindings: bindings
+																		  provider: separateProvider
+																		   options: nil];
+	error = nil;
+	MADQueryResult *separateResult = [separateExecutor executeWithError: &error];
+	XCTAssertNotNil(separateResult, @"%@", error);
+	XCTAssertNil(error);
+	XCTAssertEqual(separateResult.rowCount, 7u);
+	XCTAssertEqualObjects(MADQLRowStringsInOrder(separateResult), expectedRows);
+	NSArray<MADQLExecutionRecord *> *separateTrace = separateExecutor.executionTrace;
+	XCTAssertEqual(separateTrace.count, 3u, @"two separately spelled derived subqueries plus the local root");
+	NSUInteger separateSourceNodes = 0;
+	NSUInteger separateSourceReads = 0;
+	for (MADQLExecutionRecord *record in separateTrace) {
+		if (record.nodeKind == MADQLBoundNodeKindLocal) continue;
+		separateSourceNodes++;
+		separateSourceReads += record.sourceReads;
+		XCTAssertEqual(record.sourceReads, 1u);
+		XCTAssertEqual(record.rowsMaterialized, 5u);
+	}
+	XCTAssertEqual(separateSourceNodes, 2u);
+	XCTAssertEqual(separateSourceReads, 2u);
+	MADQLExecutionRecord *separateRootRecord = separateTrace.lastObject;
+	XCTAssertEqual(separateRootRecord.nodeKind, MADQLBoundNodeKindLocal);
+	XCTAssertEqual(separateRootRecord.sourceReads, 0u);
+	XCTAssertEqual(separateRootRecord.rowsMaterialized, 7u);
+}
+
+
+	- (void)testQueryStringAtScaleRoundsBinaryArtifacts {
+		XCTAssertEqualObjects(MADQueryStringAtScale(@"1158.3799999999999", 2), @"1158.38");
+		XCTAssertEqualObjects(MADQueryStringAtScale(@"-1158.3799999999999", 2), @"-1158.38");
+		XCTAssertEqualObjects(MADQueryStringAtScale(@"1079.19", 2), @"1079.19");
+		XCTAssertEqualObjects(MADQueryStringAtScale(@"40", 2), @"40.00");
+		XCTAssertEqualObjects(MADQueryStringAtScale(@"1234.5", 2), @"1234.50");
+		XCTAssertEqualObjects(MADQueryStringAtScale(@"1E-3", 2), @"0.00");
+		XCTAssertEqualObjects(MADQueryStringAtScale(@"not-a-number", 2), @"not-a-number");
+	}
 
 @end

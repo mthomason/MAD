@@ -45,27 +45,50 @@ static const long long MADQuerySafeIntegerLimit = 9007199254740992LL;
 
 /// Pads a decimal string to the declared scale without changing its value.
 /// A string already carrying more fraction digits is returned unchanged: the
-/// declared scale is a floor for trailing zeros, never a licence to round.
+/// declared scale pads exact values with trailing zeros; when a binary real
+/// carries more fractional digits than the declared scale (a float artifact
+/// such as 1158.3799999999999), it is rounded to that scale instead of being
+/// exported verbatim.
 NSString *MADQueryStringAtScale(NSString *text, int16_t scale) {
 	if (scale <= 0 || text.length == 0) return text;
+	NSDictionary<NSString *, NSString *> *posix = @{ NSLocaleDecimalSeparator: @"." };
 	NSString *value = text;
 	NSRange exponent = [value rangeOfString: @"e" options: NSCaseInsensitiveSearch];
 	if (exponent.location == NSNotFound) exponent = [value rangeOfString: @"E"];
 	if (exponent.location != NSNotFound) {
-		NSDecimalNumber *decimal = [NSDecimalNumber decimalNumberWithString: value
-																	locale: @{ NSLocaleDecimalSeparator: @"." }];
+		NSDecimalNumber *decimal = [NSDecimalNumber decimalNumberWithString: value locale: posix];
 		if ([decimal isEqualToNumber: [NSDecimalNumber notANumber]]) return text;
 		value = decimal.stringValue;
 	}
 	NSRange dot = [value rangeOfString: @"."];
+	NSUInteger fraction = dot.location == NSNotFound ? 0 : value.length - dot.location - 1;
+	if (fraction > (NSUInteger)scale) {
+		// A value whose fraction has more digits than the field declares is a
+		// binary real carrying a float artifact (a declared NUMERIC(14,2) sum
+		// arriving as 1158.3799999999999).  Round it to the declared scale so the
+		// export never publishes the artifact as if it were data.
+		NSDecimalNumber *decimal = [NSDecimalNumber decimalNumberWithString: value locale: posix];
+		if ([decimal isEqualToNumber: [NSDecimalNumber notANumber]]) return text;
+		NSDecimalNumberHandler *handler = [NSDecimalNumberHandler
+			decimalNumberHandlerWithRoundingMode: NSRoundPlain
+										   scale: (short)scale
+								raiseOnExactness: NO
+								 raiseOnOverflow: NO
+								raiseOnUnderflow: NO
+							 raiseOnDivideByZero: NO];
+		NSString *rounded = [[decimal decimalNumberByRoundingAccordingToBehavior: handler] stringValue];
+		if (rounded.length == 0) return text;
+		value = rounded;
+		dot = [value rangeOfString: @"."];
+		fraction = dot.location == NSNotFound ? 0 : value.length - dot.location - 1;
+	}
 	if (dot.location == NSNotFound) {
 		NSMutableString *padded = [value mutableCopy];
 		[padded appendString: @"."];
 		for (int16_t i = 0; i < scale; i++) [padded appendString: @"0"];
 		return padded;
 	}
-	NSUInteger fraction = value.length - dot.location - 1;
-	if (fraction >= (NSUInteger)scale) return text;
+	if (fraction >= (NSUInteger)scale) return value;
 	NSMutableString *padded = [value mutableCopy];
 	for (NSUInteger i = fraction; i < (NSUInteger)scale; i++) [padded appendString: @"0"];
 	return padded;

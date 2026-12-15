@@ -946,6 +946,13 @@ static inline CGRect MADDocObjFrameCalculated(CGFloat x, CGFloat sx, CGFloat y, 
 					NSNumberFormatter *formatter = MADCurrencyNumberFormatter(MADNumericFormatLocale(self.numericFormat),
 																			  numericFormat.decimalCount);
 					result = [formatter stringFromNumber:value];
+				} else if (dataType == MADDataTypeBit || dataType == MADDataTypeInteger ||
+						   dataType == MADDataTypeLong || dataType == MADDataTypeLongLong ||
+						   dataType == MADDataTypeInt24 || dataType == MADDataTypeEnum) {
+					// An integral column keeps its full 64-bit value: -floatValue
+					// rounds to 24 significant bits, so a financial total such as
+					// 59,922,426 printed 59,922,424.
+					result = [[NSString alloc] initWithFormat:@"%lld", [(NSNumber *)value longLongValue]];
 				} else {
 					// The numeric format's count is the author's choice; zero is the
 					// unconfigured default, so a decimal value keeps its source field's
@@ -958,7 +965,7 @@ static inline CGRect MADDocObjFrameCalculated(CGFloat x, CGFloat sx, CGFloat y, 
 					format = [[NSMutableString alloc] initWithString:@"%."];
 					[format appendFormat:@"%ld", (long)digits];
 					[format appendString:@"f"];
-					result = [[NSString alloc] initWithFormat:format, [value floatValue]];
+					result = [[NSString alloc] initWithFormat:format, [value doubleValue]];
 				}
 			} else {
 				result = [[NSString alloc] initWithFormat:@"%@", value];

@@ -151,6 +151,10 @@ NSString * const MADSqlTextFromPart = @"\nFROM\n";
 
 - (void)readRow:(NSUInteger)row { [[MADNotificationDidReadRows sharedObject] database:self readRow:row]; }
 
+- (void)setQueryCancellationCheck:(nullable BOOL (^)(void))__unused check {}
+
+
+
 - (void)closeConnection:(id)process {}
 
 - (BOOL)executeSQL:(NSString *)sql fieldKeys:(NSArray *)fieldKeys onConnection:(id)dbconn

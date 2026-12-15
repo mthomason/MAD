@@ -167,20 +167,93 @@ static void MADApplyDocumentTransport(id<MADDocumentDataProtocol> document,
 static BOOL MADRefreshTableHasNonFiniteValue(MADDataTable *table, NSString **detail) {
 	NSUInteger rows = [table numberOfRows];
 	if (rows == 0) return NO;
-	for (NSUInteger r = 0; r < rows; r++) {
-		for (NSUInteger index = 0; index < table.columnKeys.count; index++) {
-			NSString *physicalKey = table.columnKeys[index];
-			MADDataColumn *column = table.columns[physicalKey];
-			if (column == nil) continue;
-			switch (column.type) {
-				case MADDataTypeFloat:
-				case MADDataTypeDouble:
-				case MADDataTypeNumber:
-				case MADDataTypeDecimal:
+	NSArray<NSString *> *columnKeys = table.columnKeys;
+
+	// Only numeric/decimal columns can carry NaN or infinity.  Resolve them once
+	// and read every row through one sequential cursor: the previous per-cell
+	// -objectAtRow:column: issued a fresh SELECT ... OFFSET for every value, which
+	// made a 100,000-row refresh quadratic.
+	NSMutableArray<NSDictionary *> *checked = [NSMutableArray array];
+	for (NSUInteger index = 0; index < columnKeys.count; index++) {
+		NSString *physicalKey = columnKeys[index];
+		MADDataColumn *column = table.columns[physicalKey];
+		if (column == nil) continue;
+		switch (column.type) {
+			case MADDataTypeFloat:
+			case MADDataTypeDouble:
+			case MADDataTypeNumber:
+			case MADDataTypeDecimal:
+				break;
+			default:
+				continue;
+		}
+		NSMutableDictionary *entry = [NSMutableDictionary dictionary];
+		entry[@"key"] = physicalKey;
+		entry[@"column"] = column;
+		[checked addObject:entry];
+	}
+	if (checked.count == 0) return NO;
+
+	NSEnumerator *enumerator = [table respondsToSelector:@selector(objectEnumerator)] ? [table objectEnumerator] : nil;
+	if (enumerator != nil) {
+		BOOL sequential = YES;
+		BOOL foundBad = NO;
+		NSString *badIdentifier = nil;
+		NSString *badCaption = nil;
+		NSString *badShown = nil;
+		id candidate = nil;
+		while (!foundBad && (candidate = [enumerator nextObject]) != nil) {
+			@autoreleasepool {
+				if (![candidate isKindOfClass:[NSDictionary class]]) {
+					sequential = NO;
 					break;
-				default:
-					continue;
+				}
+				NSDictionary *row = (NSDictionary *)candidate;
+				for (NSDictionary *entry in checked) {
+					NSString *physicalKey = entry[@"key"];
+					MADDataColumn *column = entry[@"column"];
+					id value = column.identifier != nil ? row[column.identifier] : nil;
+					if (value == nil) value = row[physicalKey];
+					if (value == nil) continue;
+					BOOL bad = NO;
+					NSString *shown = nil;
+					if ([value isKindOfClass: [NSNumber class]]) {
+						double number = [(NSNumber *)value doubleValue];
+						if (!isfinite(number)) { bad = YES; shown = [(NSNumber *)value stringValue]; }
+					} else if ([value isKindOfClass: [NSString class]]) {
+						NSString *lower = [(NSString *)value lowercaseString];
+						bad = [lower isEqualToString: @"nan"] || [lower isEqualToString: @"inf"] ||
+							[lower isEqualToString: @"-inf"] || [lower isEqualToString: @"infinity"] ||
+							[lower isEqualToString: @"-infinity"];
+						shown = value;
+					}
+					if (bad) {
+						foundBad = YES;
+						badIdentifier = [(column.identifier ?: @"numeric") copy];
+						badCaption = [(column.caption ?: column.identifier ?: @"") copy];
+						badShown = [shown copy];
+						break;
+					}
+				}
 			}
+		}
+		if (sequential) {
+			if (foundBad) {
+				if (detail != NULL) {
+					*detail = [NSString stringWithFormat: @"the %@ column '%@' returned '%@'",
+							   badIdentifier ?: @"numeric", badCaption ?: @"", badShown ?: @""];
+				}
+				return YES;
+			}
+			return NO;
+		}
+	}
+
+	// Fallback for a table type with no sequential enumerator.
+	for (NSUInteger r = 0; r < rows; r++) {
+		for (NSDictionary *entry in checked) {
+			NSUInteger index = [columnKeys indexOfObject:entry[@"key"]];
+			MADDataColumn *column = entry[@"column"];
 			id value = [table objectAtRow: r column: index];
 			BOOL bad = NO;
 			NSString *shown = nil;
@@ -571,6 +644,11 @@ static BOOL MADRefreshTableHasNonFiniteValue(MADDataTable *table, NSString **det
 	MADComposedNodePlan *rootPlan = orderedPlans.lastObject;
 	for (MADComposedNodePlan *plan in orderedPlans) {
 		if (plan == rootPlan) continue;
+		if (self.cancelled) {
+			[self discardIntermediateResults: resultsByIdentifier];
+			[self finish];
+			return;
+		}
 		[_executedNodeNames addObject: plan.name ?: NSLocalizedString(@"<unnamed>", @"Unnamed query in a composition error.")];
 		MADDataResult *result = nil;
 		if (plan.composing) {
@@ -603,6 +681,11 @@ static BOOL MADRefreshTableHasNonFiniteValue(MADDataTable *table, NSString **det
 		plan.result = result;
 		resultsByIdentifier[@(plan.identifier)] = result;
 	}
+	if (self.cancelled) {
+		[self discardIntermediateResults: resultsByIdentifier];
+		[self finish];
+		return;
+	}
 
 	// The root stages through the document, composes into it, then publishes.
 	[_executedNodeNames addObject: rootPlan.name ?: NSLocalizedString(@"<unnamed>", @"Unnamed query in a composition error.")];
@@ -621,6 +704,14 @@ static BOOL MADRefreshTableHasNonFiniteValue(MADDataTable *table, NSString **det
 					  cacheDirectory: cacheDirectory]) {
 		[document discardPendingResult];
 		[self discardIntermediateResults: resultsByIdentifier];
+		return;
+	}
+	if (self.cancelled) {
+		// A cancelled refresh never publishes a partial or completed new
+		// generation; the previous publication stays current.
+		[document discardPendingResult];
+		[self discardIntermediateResults: resultsByIdentifier];
+		[self finish];
 		return;
 	}
 
@@ -693,6 +784,12 @@ static BOOL MADRefreshTableHasNonFiniteValue(MADDataTable *table, NSString **det
 - (nullable MADDataResult *)refreshLeafNode:(MADComposedNodePlan *)plan
 								credentials:(MADCredential *)credentials
 							 cacheDirectory:(NSURL *)cacheDirectory {
+	if (self.cancelled) {
+		// Cancellation while resolving the leaf's credential (for example a
+		// cancelled prompt) stops before opening any source session.
+		[self finish];
+		return nil;
+	}
 	MADDatabase *database = plan.database;
 	MADDatabaseConnection *leafConnection = database.databaseConnection;
 	NSString *connectionString = leafConnection.connectionString;

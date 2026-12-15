@@ -12,6 +12,8 @@
 //
 
 #import <XCTest/XCTest.h>
+#import <objc/runtime.h>
+#import <string.h>
 
 #import <MAD/MADHeadlessDocument.h>
 #import <MAD/MADOperationRefresh.h>
@@ -711,6 +713,74 @@ static int MADCompositionDeleteFile(NSString *path) {
 	extern int unlink(const char *);
 	return unlink(path.UTF8String);
 #endif
+}
+
+typedef BOOL (*MADCompositionComposeIMP)(id, SEL, id, id, id, id, id, id);
+static MADCompositionComposeIMP MADCompositionOriginalComposeIMP = NULL;
+static char MADCompositionHookSourceA[4096];
+static char MADCompositionHookSourceB[4096];
+static BOOL MADCompositionHookFired = NO;
+
+static int MADCompositionUnlinkPath(const char *path) {
+#if defined(_WIN32)
+	extern int _unlink(const char *);
+	return _unlink(path);
+#else
+	extern int unlink(const char *);
+	return unlink(path);
+#endif
+}
+
+static BOOL MADCompositionHookedRefreshComposingNode(id self, SEL _cmd,
+													 id plan, id results, id plans,
+													 id document, id intoTable, id cacheDirectory) {
+	if (!MADCompositionHookFired) {
+		MADCompositionHookFired = YES;
+		if (MADCompositionHookSourceA[0] != '\0') MADCompositionUnlinkPath(MADCompositionHookSourceA);
+		if (MADCompositionHookSourceB[0] != '\0') MADCompositionUnlinkPath(MADCompositionHookSourceB);
+	}
+	return MADCompositionOriginalComposeIMP(self, _cmd, plan, results, plans, document, intoTable, cacheDirectory);
+}
+
+static BOOL MADCompositionInstallSourceDeleteHook(NSURL *sourceA, NSURL *sourceB) {
+	const char *pathA = sourceA.path.UTF8String ?: "";
+	const char *pathB = sourceB.path.UTF8String ?: "";
+	strncpy(MADCompositionHookSourceA, pathA, sizeof(MADCompositionHookSourceA) - 1);
+	MADCompositionHookSourceA[sizeof(MADCompositionHookSourceA) - 1] = '\0';
+	strncpy(MADCompositionHookSourceB, pathB, sizeof(MADCompositionHookSourceB) - 1);
+	MADCompositionHookSourceB[sizeof(MADCompositionHookSourceB) - 1] = '\0';
+	MADCompositionHookFired = NO;
+	Class cls = NSClassFromString(@"MADOperationRefreshComposed");
+	SEL sel = NSSelectorFromString(@"refreshComposingNode:resultsByIdentifier:plansByIdentifier:document:intoTable:cacheDirectory:");
+	Method method = (cls != Nil) ? class_getInstanceMethod(cls, sel) : NULL;
+	if (method == NULL) return NO;
+	MADCompositionOriginalComposeIMP = (MADCompositionComposeIMP)method_setImplementation(method, (IMP)MADCompositionHookedRefreshComposingNode);
+	return MADCompositionOriginalComposeIMP != NULL;
+}
+
+static void MADCompositionRemoveSourceDeleteHook(void) {
+	Class cls = NSClassFromString(@"MADOperationRefreshComposed");
+	SEL sel = NSSelectorFromString(@"refreshComposingNode:resultsByIdentifier:plansByIdentifier:document:intoTable:cacheDirectory:");
+	Method method = (cls != Nil) ? class_getInstanceMethod(cls, sel) : NULL;
+	if (method != NULL && MADCompositionOriginalComposeIMP != NULL) {
+		method_setImplementation(method, (IMP)MADCompositionOriginalComposeIMP);
+	}
+	MADCompositionOriginalComposeIMP = NULL;
+	MADCompositionHookSourceA[0] = '\0';
+	MADCompositionHookSourceB[0] = '\0';
+}
+
+static NSArray<NSString *> *MADCompositionCacheEntries(MADHeadlessDocument *document) {
+	NSArray<NSString *> *names = [[NSFileManager defaultManager] contentsOfDirectoryAtPath: document.cachedFilesDirectory.path
+																				   error: NULL];
+	return names ?: @[];
+}
+
+static BOOL MADCompositionHasComposerScratch(MADHeadlessDocument *document) {
+	for (NSString *name in MADCompositionCacheEntries(document)) {
+		if ([name rangeOfString: @"-composer.maddb"].location != NSNotFound) return YES;
+	}
+	return NO;
 }
 
 static BOOL MADCompositionCreateSource(NSURL *url, NSArray<NSString *> *statements) {
@@ -2440,6 +2510,100 @@ static MADHeadlessDocument *MADNestedCompositionRefreshedDocument(NSString **out
 	MADDataResult *aAfter = document.nodeResults[@(leafA.identifier)];
 	XCTAssertEqualObjects(aAfter, aResult, @"the prior node result is retained");
 	XCTAssertEqual(aAfter.numberOfRows, (NSUInteger)1);
+}
+
+/// Removing both leaf source files when the first composing node begins proves the
+/// parent joins the materialized child results only; a later refresh with the
+/// sources still missing fails without disturbing the published generation.
+- (void)testComposedRefreshUsesMaterializedChildrenAfterSourcesAreGone {
+	NSString *directory = [NSTemporaryDirectory() stringByAppendingPathComponent: [[NSUUID UUID] UUIDString]];
+	[[NSFileManager defaultManager] createDirectoryAtPath: directory withIntermediateDirectories: YES attributes: NULL error: NULL];
+	NSArray *leaves = @[
+		@{ @"name": @"A", @"file": @"a.sqlite", @"rows": @[ @[@1, @10], @[@2, @20] ] },
+		@{ @"name": @"B", @"file": @"b.sqlite", @"rows": @[ @[@1, @100], @[@2, @200] ] },
+	];
+	NSArray *composers = @[
+		@{ @"name": @"root", @"children": @[ @"A", @"B" ],
+		   @"links": @[ @[ @"A", @"id", @"B", @"id" ] ],
+		   @"outputs": @[ @[ @"A", @"id", @"a_id" ], @[ @"A", @"value", @"a_value" ],
+						  @[ @"B", @"value", @"b_value" ] ] },
+	];
+	NSString *errorDescription = nil;
+	MADHeadlessDocument *document = MADCompositionGraphDocument(directory, leaves, composers, @"root", &errorDescription);
+	XCTAssertNotNil(document, @"%@", errorDescription);
+	if (document == nil) return;
+
+	NSURL *aURL = [NSURL fileURLWithPath: [directory stringByAppendingPathComponent: @"a.sqlite"]];
+	NSURL *bURL = [NSURL fileURLWithPath: [directory stringByAppendingPathComponent: @"b.sqlite"]];
+	BOOL installed = MADCompositionInstallSourceDeleteHook(aURL, bURL);
+	XCTAssertTrue(installed, @"the composing-node hook installed");
+	MADOperationRefreshComposed *refresh = nil;
+	@try {
+		refresh = MADCompositionRunRefresh(document);
+	} @finally {
+		MADCompositionRemoveSourceDeleteHook();
+	}
+	XCTAssertTrue(MADCompositionHookFired, @"the hook ran when the first composing node began");
+	XCTAssertNotNil(refresh);
+	XCTAssertEqual(refresh.errors.count, (NSUInteger)0, @"%@", refresh.errors.firstObject);
+
+	XCTAssertFalse([[NSFileManager defaultManager] fileExistsAtPath: aURL.path], @"source A is gone before composing");
+	XCTAssertFalse([[NSFileManager defaultManager] fileExistsAtPath: bURL.path], @"source B is gone before composing");
+	sqlite3 *directDatabase = NULL;
+	int directOpen = sqlite3_open_v2(aURL.path.UTF8String, &directDatabase, SQLITE_OPEN_READONLY, NULL);
+	if (directDatabase != NULL) sqlite3_close(directDatabase);
+	XCTAssertNotEqual(directOpen, SQLITE_OK, @"a direct sqlite3 open of the removed source fails");
+	MADDatabaseConnectionSqlite3 *directConnection = [[MADDatabaseConnectionSqlite3 alloc] initWithUrl: aURL];
+	MADDatabaseSqlite3 *directDriver = [[MADDatabaseSqlite3 alloc] init];
+	directDriver.databaseConnection = directConnection;
+	NSError *connectError = nil;
+	id directHandle = [directDriver connectWithConnection: directConnection credentals: nil connectionError: &connectError];
+	XCTAssertNil(directHandle, @"the SQLite driver refuses the removed source");
+	XCTAssertNotNil(connectError, @"the driver reports the missing source");
+	[directDriver closeConnection: nil];
+
+	XCTAssertNotNil(document.currentResult, @"the root result is published");
+	XCTAssertEqual(document.currentResult.numberOfRows, (NSUInteger)2);
+	XCTAssertEqualObjects(document.currentResult.columnKeys, (@[ @"a_id", @"a_value", @"b_value" ]));
+	MADDataTableFast *table = document.dataTable;
+	XCTAssertEqual(MADCompositionValue(table, 1, @"a_id"), 1.0);
+	XCTAssertEqual(MADCompositionValue(table, 1, @"a_value"), 10.0);
+	XCTAssertEqual(MADCompositionValue(table, 1, @"b_value"), 100.0);
+	XCTAssertEqual(MADCompositionValue(table, 2, @"a_id"), 2.0);
+	XCTAssertEqual(MADCompositionValue(table, 2, @"a_value"), 20.0);
+	XCTAssertEqual(MADCompositionValue(table, 2, @"b_value"), 200.0);
+
+	RptqDocument *model = [RptqDocument newDocumentReadFromManagedObjectContext: document.storeContext];
+	RptqQuery *leafA = MADCompositionQueryNamed(model, @"A");
+	RptqQuery *leafB = MADCompositionQueryNamed(model, @"B");
+	XCTAssertNotNil(leafA);
+	XCTAssertNotNil(leafB);
+	XCTAssertEqual(document.nodeResults.count, (NSUInteger)2);
+	MADDataResult *aResult = document.nodeResults[@(leafA.identifier)];
+	MADDataResult *bResult = document.nodeResults[@(leafB.identifier)];
+	XCTAssertNotNil(aResult);
+	XCTAssertNotNil(bResult);
+	XCTAssertEqual(aResult.numberOfRows, (NSUInteger)2);
+	XCTAssertEqual(bResult.numberOfRows, (NSUInteger)2);
+	XCTAssertFalse(MADCompositionHasComposerScratch(document), @"the composer scratch file is removed");
+
+	NSArray<NSString *> *entriesBeforeFailure = MADCompositionCacheEntries(document);
+	NSString *rootIdentifier = document.currentResult.identifier;
+	XCTAssertTrue([[NSFileManager defaultManager] fileExistsAtPath: document.currentResult.rowDatabaseURL.path]);
+	MADOperationRefreshComposed *failed = MADCompositionRunRefresh(document);
+	XCTAssertGreaterThan(failed.errors.count, (NSUInteger)0, @"the later refresh fails with the removed sources");
+	XCTAssertEqualObjects(document.currentResult.identifier, rootIdentifier, @"the previous root generation survives");
+	XCTAssertEqual(document.currentResult.numberOfRows, (NSUInteger)2);
+	XCTAssertEqualObjects(document.currentResult.columnKeys, (@[ @"a_id", @"a_value", @"b_value" ]));
+	XCTAssertTrue(document.nodeResults[@(leafA.identifier)] == aResult, @"the previous A node result survives");
+	XCTAssertTrue(document.nodeResults[@(leafB.identifier)] == bResult, @"the previous B node result survives");
+	XCTAssertTrue([[NSFileManager defaultManager] fileExistsAtPath: aResult.rowDatabaseURL.path]);
+	XCTAssertTrue([[NSFileManager defaultManager] fileExistsAtPath: bResult.rowDatabaseURL.path]);
+	XCTAssertFalse(MADCompositionHasComposerScratch(document), @"the failed refresh leaves no composer scratch");
+	NSSet<NSString *> *beforeSet = [NSSet setWithArray: entriesBeforeFailure];
+	for (NSString *name in MADCompositionCacheEntries(document)) {
+		XCTAssertTrue([beforeSet containsObject: name], @"the failed refresh created no new cache file: %@", name);
+	}
 }
 
 /// `MADReportExportSource sourceWithDocument:query:` reads a leaf's and a composing

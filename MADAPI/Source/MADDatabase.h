@@ -18,6 +18,8 @@
 
 typedef NSString MADSafeQueryField;
 
+NS_ASSUME_NONNULL_BEGIN
+
 extern NSString * const MADSqlTextFromPart;
 
 @protocol MADDatabaseResultsProtocol, MADDatabaseConnectionsProperties;
@@ -31,7 +33,7 @@ extern NSString * const MADSqlTextFromPart;
 
 @interface MADDatabase : NSObject <MADPluginProtocol, MADDatabaseResultsProtocol, MADDatabaseDataSource, MADDatabaseSQLProtocol, NSSecureCoding, NSCopying>
 
-@property (nonatomic, weak) id <MADDatabaseResultsProtocol> delegate;
+@property (nonatomic, weak, nullable) id <MADDatabaseResultsProtocol> delegate;
 @property (nonatomic, copy) MADDatabaseConnection *databaseConnection;
 @property (nonatomic, strong) NSMutableArray *errors;
 @property (nonatomic, assign, readonly) BOOL isLicensedUser;
@@ -41,7 +43,16 @@ extern NSString * const MADSqlTextFromPart;
 - (NSString *)identifier;
 + (NSString *)identifier;
 
-- (MADCredential *)credentalsWithConnection:(MADDatabaseConnection *)connection;
+- (nullable MADCredential *)credentalsWithConnection:(MADDatabaseConnection *)connection;
+
+/// Installs an optional cooperative cancellation check for a running query.
+/// A driver that can interrupt a statement in flight (SQLite) evaluates `check`
+/// periodically while a statement runs and stops the statement with an
+/// interrupted error when it returns YES.  The base implementation ignores the
+/// check, so drivers without an in-flight hook (MySQL, PostgreSQL, SQL Server)
+/// stop only at statement boundaries.  Pass nil to clear a previously installed
+/// check.
+- (void)setQueryCancellationCheck:(nullable BOOL (^)(void))check;
 
 - (void)readRow:(NSUInteger)row;
 
@@ -50,5 +61,7 @@ extern NSString * const MADSqlTextFromPart;
 						   completion:(void (^)(BOOL success, NSError *error, NSArray *results))completion;
 
 @end
+
+NS_ASSUME_NONNULL_END
 
 #endif

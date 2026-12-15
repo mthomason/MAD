@@ -632,5 +632,192 @@ else
 	pass save-refusal-offline
 fi
 
+# ------------------------------------------------- composition regressions ---
+cat >"${WORK}/comp-shared-with.madql" <<'EOF'
+WITH LineTotals AS
+(
+    SELECT
+        l.OrderId AS OrderId,
+        SUM(l.LineTotal) AS Total
+    FROM alpha.Lines AS l
+    GROUP BY l.OrderId
+)
+SELECT
+    o.OrderCode AS OrderCode,
+    t.Total AS Total,
+    u.Total AS TotalAgain
+FROM alpha.Orders AS o
+INNER JOIN LineTotals AS t
+    ON o.OrderId = t.OrderId
+INNER JOIN LineTotals AS u
+    ON o.OrderId = u.OrderId
+ORDER BY o.OrderCode ASC;
+EOF
+run_cmd comp-shared-with 0 run "${WORK}/comp-shared-with.madql" --bindings "${WORK}/sources.json" --json
+run_cmd comp-shared-with-check 0 check "${WORK}/comp-shared-with.madql" --bindings "${WORK}/sources.json" --json
+if python3 -I - "${WORK}" <<'PYCOMP1'
+import json, os, sys
+work = sys.argv[1]
+data = json.load(open(os.path.join(work, "comp-shared-with.out")))
+assert data["ok"] is True, data
+assert [c["key"] for c in data["columns"]] == ["OrderCode", "Total", "TotalAgain"]
+assert data["rows"] == [
+    ["K-1", "200.00", "200.00"], ["K-2", "25.00", "25.00"],
+    ["K-3", "15.00", "15.00"], ["K-4", "5.00", "5.00"], ["K-5", "7.00", "7.00"],
+], data["rows"]
+check = json.load(open(os.path.join(work, "comp-shared-with-check.out")))
+canonical = check["canonical"]
+for needle in ("WITH LineTotals AS", "GROUP BY", "INNER JOIN", "ORDER BY", " ASC;"):
+    assert needle in canonical, (needle, canonical)
+open(os.path.join(work, "comp-canonical.madql"), "w").write(canonical)
+PYCOMP1
+then pass comp-shared-with-rows; else fail comp-shared-with-rows "unexpected shared WITH result"; fi
+
+cat >"${WORK}/comp-level4.madql" <<'EOF'
+SELECT
+    l.OrderCode AS OrderCode,
+    a.Email AS Email
+FROM
+(
+    SELECT
+        m.OrderCode AS OrderCode,
+        m.AccountId AS AccountId
+    FROM
+    (
+        SELECT
+            n.OrderCode AS OrderCode,
+            n.AccountId AS AccountId
+        FROM
+        (
+            SELECT
+                o.OrderCode AS OrderCode,
+                o.AccountId AS AccountId
+            FROM alpha.Orders AS o
+        ) AS n
+        WHERE n.OrderCode <> 'K-5'
+    ) AS m
+) AS l
+LEFT OUTER JOIN beta.Accounts AS a
+    ON l.AccountId = a.AccountId
+ORDER BY l.OrderCode ASC;
+EOF
+run_cmd comp-level4 0 run "${WORK}/comp-level4.madql" --bindings "${WORK}/sources.json" --json
+if python3 -I - "${WORK}" <<'PYCOMP2'
+import json, os, sys
+work = sys.argv[1]
+data = json.load(open(os.path.join(work, "comp-level4.out")))
+assert data["ok"] is True, data
+assert [c["key"] for c in data["columns"]] == ["OrderCode", "Email"]
+assert data["rows"] == [
+    ["K-1", "north@example.invalid"],
+    ["K-2", "north@example.invalid"],
+    ["K-3", "south@example.invalid"],
+    ["K-4", "west@example.invalid"],
+], data["rows"]
+PYCOMP2
+then pass comp-level4-rows; else fail comp-level4-rows "unexpected nested 4-level result"; fi
+
+cat >"${WORK}/comp-period-detail.madql" <<'EOF'
+WITH PeriodTotals AS
+(
+    SELECT
+        o.OrderDay AS OrderDay,
+        COUNT(*) AS PeriodOrderCount,
+        SUM(l.LineTotal) AS PeriodTotal
+    FROM alpha.Orders AS o
+    INNER JOIN alpha.Lines AS l
+        ON o.OrderId = l.OrderId
+    GROUP BY o.OrderDay
+)
+SELECT
+    o.OrderCode AS OrderCode,
+    o.OrderDay AS OrderDay,
+    l.Item AS Item,
+    l.LineTotal AS LineTotal,
+    t.PeriodOrderCount AS PeriodOrderCount,
+    t.PeriodTotal AS PeriodTotal
+FROM alpha.Orders AS o
+INNER JOIN alpha.Lines AS l
+    ON o.OrderId = l.OrderId
+INNER JOIN PeriodTotals AS t
+    ON o.OrderDay = t.OrderDay
+ORDER BY o.OrderCode ASC, l.Item ASC;
+EOF
+run_cmd comp-period-detail 0 run "${WORK}/comp-period-detail.madql" --bindings "${WORK}/sources.json" --json
+if python3 -I - "${WORK}" <<'PYCOMP3'
+import json, os, sys
+work = sys.argv[1]
+data = json.load(open(os.path.join(work, "comp-period-detail.out")))
+assert data["ok"] is True, data
+assert [c["key"] for c in data["columns"]] == [
+    "OrderCode", "OrderDay", "Item", "LineTotal", "PeriodOrderCount", "PeriodTotal"]
+assert data["rows"] == [
+    ["K-1", "2026-02-01", "Bolt", "50.00", 3, "200.00"],
+    ["K-1", "2026-02-01", "Nut", "120.00", 3, "200.00"],
+    ["K-1", "2026-02-01", "Washer", "30.00", 3, "200.00"],
+    ["K-2", "2026-02-02", "Gasket", "25.00", 1, "25.00"],
+    ["K-3", "2026-02-03", "Tape", "15.00", 1, "15.00"],
+    ["K-4", "2026-02-04", "Clip", "5.00", 1, "5.00"],
+    ["K-5", "2026-02-05", "Pin", "7.00", 1, "7.00"],
+], data["rows"]
+PYCOMP3
+then pass comp-period-detail-rows; else fail comp-period-detail-rows "unexpected period totals join"; fi
+
+cat >"${WORK}/comp-on-filter.madql" <<'EOF'
+SELECT
+    o.OrderCode AS OrderCode,
+    o.AccountId AS AccountId,
+    a.Email AS Email
+FROM alpha.Orders AS o
+LEFT OUTER JOIN beta.Accounts AS a
+    ON o.AccountId = a.AccountId AND a.Email = 'north@example.invalid'
+ORDER BY o.OrderCode ASC;
+EOF
+cat >"${WORK}/comp-where-filter.madql" <<'EOF'
+SELECT
+    o.OrderCode AS OrderCode,
+    o.AccountId AS AccountId,
+    a.Email AS Email
+FROM alpha.Orders AS o
+LEFT OUTER JOIN beta.Accounts AS a
+    ON o.AccountId = a.AccountId
+WHERE a.Email = 'north@example.invalid'
+ORDER BY o.OrderCode ASC;
+EOF
+run_cmd comp-on-filter 0 run "${WORK}/comp-on-filter.madql" --bindings "${WORK}/sources.json" --json
+run_cmd comp-where-filter 0 run "${WORK}/comp-where-filter.madql" --bindings "${WORK}/sources.json" --json
+if python3 -I - "${WORK}" <<'PYCOMP4'
+import json, os, sys
+work = sys.argv[1]
+on_data = json.load(open(os.path.join(work, "comp-on-filter.out")))
+where_data = json.load(open(os.path.join(work, "comp-where-filter.out")))
+assert on_data["ok"] is True and where_data["ok"] is True
+assert on_data["rowCount"] == 5 and where_data["rowCount"] == 2
+assert on_data["rows"] == [
+    ["K-1", 100, "north@example.invalid"],
+    ["K-2", 100, "north@example.invalid"],
+    ["K-3", 200, None],
+    ["K-4", 300, None],
+    ["K-5", 400, None],
+], on_data["rows"]
+assert where_data["rows"] == [
+    ["K-1", 100, "north@example.invalid"],
+    ["K-2", 100, "north@example.invalid"],
+], where_data["rows"]
+assert len(on_data["rows"]) > len(where_data["rows"])
+assert any(row[2] is None for row in on_data["rows"])
+PYCOMP4
+then pass comp-on-where-rows; else fail comp-on-where-rows "unexpected ON/WHERE filter result"; fi
+
+run_cmd comp-canonical-reparse 0 check "${WORK}/comp-canonical.madql" --bindings "${WORK}/sources.json" --json
+if python3 -I - "${WORK}" <<'PYCOMP5'
+import json, os, sys
+work = sys.argv[1]
+first = json.load(open(os.path.join(work, "comp-shared-with-check.out")))["canonical"]
+second = json.load(open(os.path.join(work, "comp-canonical-reparse.out")))["canonical"]
+assert first == second, (first, second)
+PYCOMP5
+then pass comp-canonical-stable; else fail comp-canonical-stable "canonical reparse changed"; fi
+
 printf '\n%d passed, %d failed\n' "${PASS}" "${FAIL}"
 if [[ ${FAIL} -ne 0 ]]; then exit 1; fi

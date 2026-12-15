@@ -235,8 +235,7 @@ static inline NSUInteger queryGroupIndexForSelectedIndexOfTypeFooter(NSUInteger 
 			break;
 			
 		case MADDocumentSectionTypeGroupHeader: {
-			RptqDatabase *database = self.hasDatabaseSchemas.anyObject;
-			RptqQuery *query = database.hasQueries.anyObject;
+			RptqQuery *query = self.rootQuery ?: self.defaultDatabase.defaultQuery;
 			RptqQueryGroup *group = [query queryGroupForIndex:
 									 queryGroupIndexForSelectedIndexOfTypeHeader(selectedIndex)];
 			resultSection = [RptqDocumentSection headerSectionInSections:group.hasSection];
@@ -244,8 +243,7 @@ static inline NSUInteger queryGroupIndexForSelectedIndexOfTypeFooter(NSUInteger 
 		}
 			
 		case MADDocumentSectionTypeGroupFooter: {
-			RptqDatabase *database = self.hasDatabaseSchemas.anyObject;
-			RptqQuery *query = database.hasQueries.anyObject;
+			RptqQuery *query = self.rootQuery ?: self.defaultDatabase.defaultQuery;
 			RptqQueryGroup *group = [query queryGroupForIndex:
 									 queryGroupIndexForSelectedIndexOfTypeFooter(selectedIndex,
 																				 numberOfGroups)];
@@ -287,11 +285,11 @@ static inline NSUInteger queryGroupIndexForSelectedIndexOfTypeFooter(NSUInteger 
 			
 		case MADDocumentSectionTypeGroupHeader:
 			return [RptqDocumentSection groupHeaderForLevel: level
-													  query: self.defaultDatabase.defaultQuery];
+													  query: (self.rootQuery ?: self.defaultDatabase.defaultQuery)];
 			break;
 		case MADDocumentSectionTypeGroupFooter:
 			return [RptqDocumentSection groupFooterForLevel: level
-													  query: self.defaultDatabase.defaultQuery];
+													  query: (self.rootQuery ?: self.defaultDatabase.defaultQuery)];
 			break;
 		default:
 			//NSAssert(NO, @"Unknown type: %hd at level %ld", type, level);

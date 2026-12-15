@@ -37,6 +37,10 @@ static NSString *MADQLSQLiteIdentifier(NSString *identifier) {
 
 static NSString * const MADQLDummyRowColumn = @"__madql_row";
 
+static BOOL MADQLSQLiteResultIsInterrupt(int result) {
+	return (result & 0xFF) == SQLITE_INTERRUPT;
+}
+
 static NSString *MADQLSQLiteLiteral(NSString *value) {
 	NSString *escaped = [value stringByReplacingOccurrencesOfString: @"'" withString: @"''"];
 	return [NSString stringWithFormat: @"'%@'", escaped];
@@ -1263,8 +1267,75 @@ static void MADQLLikeFunc(sqlite3_context *context, int count, sqlite3_value **v
 
 #pragma mark - Executor
 
+/// Polls a cancellation check on its own thread and interrupts the local SQLite
+/// handle.  The shipped SQLite is built with SQLITE_OMIT_PROGRESS_CALLBACK, so
+/// sqlite3_interrupt is the available in-flight hook; stop joins the thread before
+/// the workspace handle is closed.
+@interface MADQLSQLiteInterruptMonitor : NSObject {
+	NSCondition *_condition;
+	sqlite3 *_handle;
+	BOOL (^_check)(void);
+	BOOL _stop;
+	BOOL _finished;
+}
+- (instancetype)initWithHandle:(sqlite3 *)handle check:(BOOL (^)(void))check;
+- (void)start;
+- (void)stop;
+@end
+
+@implementation MADQLSQLiteInterruptMonitor
+
+- (instancetype)initWithHandle:(sqlite3 *)handle check:(BOOL (^)(void))check {
+	if (self = [super init]) {
+		_condition = [[NSCondition alloc] init];
+		_handle = handle;
+		_check = [check copy];
+	}
+	return self;
+}
+
+- (void)start {
+	[NSThread detachNewThreadSelector: @selector(run:) toTarget: self withObject: nil];
+}
+
+- (void)run:(id)__unused unused {
+	for (;;) {
+		@autoreleasepool {
+			[_condition lock];
+			if (_stop) {
+				_finished = YES;
+				[_condition broadcast];
+				[_condition unlock];
+				return;
+			}
+			[_condition waitUntilDate: [NSDate dateWithTimeIntervalSinceNow: 0.005]];
+			BOOL stop = _stop;
+			[_condition unlock];
+			if (stop) continue;
+			BOOL (^check)(void) = _check;
+			if (check != nil && check()) {
+				sqlite3_interrupt(_handle);
+			}
+		}
+	}
+}
+
+- (void)stop {
+	[_condition lock];
+	_stop = YES;
+	[_condition broadcast];
+	while (!_finished) {
+		[_condition waitUntilDate: [NSDate dateWithTimeIntervalSinceNow: 0.05]];
+	}
+	[_condition unlock];
+}
+
+@end
+
 @interface MADQLExecutor ()
 @property (readwrite, strong, nonatomic, nullable) MADQLBoundStatement *boundStatement;
+- (BOOL)operationWasCancelled;
+- (NSError *)cancellationError;
 @end
 
 @implementation MADQLExecutor {
@@ -1278,6 +1349,7 @@ static void MADQLLikeFunc(sqlite3_context *context, int count, sqlite3_value **v
 	NSArray<NSArray *> *_rootRows;
 	NSMutableArray<MADQLExecutionRecord *> *_traceRecords;
 	sqlite3 *_sqlite;
+	MADQLSQLiteInterruptMonitor *_localInterruptMonitor;
 	NSString *_temporaryDirectory;
 	NSString *_temporaryDatabasePath;
 	NSUInteger _sourceRowCount;
@@ -1853,6 +1925,13 @@ static void MADQLLikeFunc(sqlite3_context *context, int count, sqlite3_value **v
 		}
 		return NO;
 	}
+	__weak MADQLExecutor *weakSelf = self;
+	_localInterruptMonitor = [[MADQLSQLiteInterruptMonitor alloc] initWithHandle: _sqlite
+																		   check: ^BOOL {
+		MADQLExecutor *strongSelf = weakSelf;
+		return strongSelf != nil && [strongSelf operationWasCancelled];
+	}];
+	[_localInterruptMonitor start];
 	sqlite3_exec(_sqlite, "PRAGMA journal_mode=OFF; PRAGMA synchronous=OFF; PRAGMA temp_store=FILE;", NULL, NULL, NULL);
 	sqlite3_create_function(_sqlite, "mad_decimal_sum", 1, SQLITE_UTF8, NULL,
 							NULL, MADQLDecimalSumStep, MADQLDecimalSumFinal);
@@ -1899,6 +1978,10 @@ static void MADQLLikeFunc(sqlite3_context *context, int count, sqlite3_value **v
 }
 
 - (void)closeLocalDatabase {
+	if (_localInterruptMonitor != nil) {
+		[_localInterruptMonitor stop];
+		_localInterruptMonitor = nil;
+	}
 	if (_sqlite != NULL) {
 		sqlite3_close_v2(_sqlite);
 		_sqlite = NULL;
@@ -1964,6 +2047,16 @@ static void MADQLLikeFunc(sqlite3_context *context, int count, sqlite3_value **v
 									@"connect", descriptor.logicalName, nodeID, nil);
 		}
 		return nil;
+	}
+	// The SQLite driver polls this check and interrupts the running statement;
+	// drivers without an in-flight hook inherit MADDatabase's no-op and stop only
+	// at statement boundaries in the executor.
+	__weak MADQLExecutor *weakSelf = self;
+	if ([database respondsToSelector: @selector(setQueryCancellationCheck:)]) {
+		[database setQueryCancellationCheck: ^BOOL {
+			MADQLExecutor *strongSelf = weakSelf;
+			return strongSelf != nil && [strongSelf operationWasCancelled];
+		}];
 	}
 	NSError *connectFailure = nil;
 	id dbconn = [database connectWithConnection: connection credentals: credential connectionError: &connectFailure];
@@ -2150,7 +2243,11 @@ static void MADQLLikeFunc(sqlite3_context *context, int count, sqlite3_value **v
 						   intoResultTable: table
 								 withError: &executeError];
 	if (!ok) {
-		if (error) *error = MADQLSourceQueryError(executeError, descriptor.logicalName, node.nodeID);
+		if ([self operationWasCancelled]) {
+			if (error) *error = [self cancellationError];
+		} else if (error) {
+			*error = MADQLSourceQueryError(executeError, descriptor.logicalName, node.nodeID);
+		}
 		return NO;
 	}
 	if ([self operationWasCancelled]) {
@@ -4508,9 +4605,12 @@ static BOOL MADQLExpressionContainsTimestamptzLiteral(MADQLExpression *expressio
 	NSString *sql = [NSString stringWithFormat: @"CREATE TABLE %@ (%@);",
 					 MADQLSQLiteIdentifier(tableName), [definitions componentsJoinedByString: @", "]];
 	char *message = NULL;
-	if (sqlite3_exec(_sqlite, sql.UTF8String, NULL, NULL, &message) != SQLITE_OK) {
-		NSString *detail = message != NULL ? [NSString stringWithUTF8String: message] : @"unknown error";
-		if (error) {
+	int execResult = sqlite3_exec(_sqlite, sql.UTF8String, NULL, NULL, &message);
+	if (execResult != SQLITE_OK) {
+		if (MADQLSQLiteResultIsInterrupt(execResult) && [self operationWasCancelled]) {
+			if (error) *error = [self cancellationError];
+		} else if (error) {
+			NSString *detail = message != NULL ? [NSString stringWithUTF8String: message] : @"unknown error";
 			*error = MADQLMakeError(MADQLErrorInternal, @"E_INTERNAL",
 									[NSString stringWithFormat: @"Could not create the local table: %@", detail],
 									@"execute", nil, nil, nil);
@@ -4541,8 +4641,11 @@ static BOOL MADQLExpressionContainsTimestamptzLiteral(MADQLExpression *expressio
 					 [keys componentsJoinedByString: @", "],
 					 [placeholders componentsJoinedByString: @", "]];
 	sqlite3_stmt *statement = NULL;
-	if (sqlite3_prepare_v2(_sqlite, sql.UTF8String, -1, &statement, NULL) != SQLITE_OK) {
-		if (error) {
+	int prepareResult = sqlite3_prepare_v2(_sqlite, sql.UTF8String, -1, &statement, NULL);
+	if (prepareResult != SQLITE_OK) {
+		if (MADQLSQLiteResultIsInterrupt(prepareResult) && [self operationWasCancelled]) {
+			if (error) *error = [self cancellationError];
+		} else if (error) {
 			*error = MADQLMakeError(MADQLErrorInternal, @"E_INTERNAL",
 									@"Could not prepare the local insert.", @"execute", nil, nil, nil);
 		}
@@ -4582,8 +4685,11 @@ static BOOL MADQLExpressionContainsTimestamptzLiteral(MADQLExpression *expressio
 				} break;
 			}
 		}
-		if (sqlite3_step(statement) != SQLITE_DONE) {
-			if (error) {
+		int stepResult = sqlite3_step(statement);
+		if (stepResult != SQLITE_DONE) {
+			if (MADQLSQLiteResultIsInterrupt(stepResult) && [self operationWasCancelled]) {
+				if (error) *error = [self cancellationError];
+			} else if (error) {
 				*error = MADQLMakeError(MADQLErrorInternal, @"E_INTERNAL",
 										[NSString stringWithFormat: @"Could not store a local row: %s",
 										 sqlite3_errmsg(_sqlite)],
@@ -4595,8 +4701,23 @@ static BOOL MADQLExpressionContainsTimestamptzLiteral(MADQLExpression *expressio
 		sqlite3_reset(statement);
 	}
 	sqlite3_finalize(statement);
-	if (success) sqlite3_exec(_sqlite, "COMMIT;", NULL, NULL, NULL);
-	else sqlite3_exec(_sqlite, "ROLLBACK;", NULL, NULL, NULL);
+	if (success) {
+		int commitResult = sqlite3_exec(_sqlite, "COMMIT;", NULL, NULL, NULL);
+		if (commitResult != SQLITE_OK) {
+			sqlite3_exec(_sqlite, "ROLLBACK;", NULL, NULL, NULL);
+			if (MADQLSQLiteResultIsInterrupt(commitResult) && [self operationWasCancelled]) {
+				if (error) *error = [self cancellationError];
+			} else if (error) {
+				*error = MADQLMakeError(MADQLErrorInternal, @"E_INTERNAL",
+										[NSString stringWithFormat: @"Could not commit the local rows: %s",
+										 sqlite3_errmsg(_sqlite)],
+										@"execute", nil, nil, nil);
+			}
+			success = NO;
+		}
+	} else {
+		sqlite3_exec(_sqlite, "ROLLBACK;", NULL, NULL, NULL);
+	}
 	return success;
 }
 
@@ -4711,10 +4832,15 @@ static BOOL MADQLExpressionContainsTimestamptzLiteral(MADQLExpression *expressio
 					resolvedColumns:(NSArray<MADQueryColumn *> * _Nullable * _Nullable)outColumns
 							  error:(NSError **)error {
 	sqlite3_stmt *statement = NULL;
-	if (sqlite3_prepare_v2(_sqlite, sql.UTF8String, -1, &statement, NULL) != SQLITE_OK) {
-		NSString *message = [NSString stringWithUTF8String: sqlite3_errmsg(_sqlite)] ?: @"";
+	int prepareResult = sqlite3_prepare_v2(_sqlite, sql.UTF8String, -1, &statement, NULL);
+	if (prepareResult != SQLITE_OK) {
 		if (statement != NULL) sqlite3_finalize(statement);
-		if (error) *error = [self localStepErrorForMessage: message node: node];
+		if (MADQLSQLiteResultIsInterrupt(prepareResult) && [self operationWasCancelled]) {
+			if (error) *error = [self cancellationError];
+		} else {
+			NSString *message = [NSString stringWithUTF8String: sqlite3_errmsg(_sqlite)] ?: @"";
+			if (error) *error = [self localStepErrorForMessage: message node: node];
+		}
 		return nil;
 	}
 	int columnCount = sqlite3_column_count(statement);
@@ -4774,8 +4900,12 @@ static BOOL MADQLExpressionContainsTimestamptzLiteral(MADQLExpression *expressio
 		[rows addObject: values];
 	}
 	if (localError == nil && stepResult != SQLITE_DONE) {
-		NSString *message = [NSString stringWithUTF8String: sqlite3_errmsg(_sqlite)] ?: @"";
-		localError = [self localStepErrorForMessage: message node: node];
+		if (MADQLSQLiteResultIsInterrupt(stepResult) && [self operationWasCancelled]) {
+			localError = [self cancellationError];
+		} else {
+			NSString *message = [NSString stringWithUTF8String: sqlite3_errmsg(_sqlite)] ?: @"";
+			localError = [self localStepErrorForMessage: message node: node];
+		}
 	}
 	sqlite3_finalize(statement);
 	if (localError != nil) {

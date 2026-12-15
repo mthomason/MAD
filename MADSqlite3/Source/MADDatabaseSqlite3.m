@@ -35,6 +35,9 @@
 #endif
 
 #import <Foundation/NSException.h>
+#import <Foundation/NSThread.h>
+#import <Foundation/NSLock.h>
+#import <Foundation/NSDate.h>
 #import <Foundation/NSDictionary.h>
 #import <Foundation/NSArray.h>
 #import <Foundation/NSURL.h>
@@ -91,9 +94,78 @@ void sqliteLog(void *foo, const char* statement) {
 }
 #endif
 
+/// Polls a cancellation check on its own thread and interrupts the SQLite handle.
+/// The shipped SQLite is built with SQLITE_OMIT_PROGRESS_CALLBACK, so the
+/// thread-safe -sqlite3_interrupt: entry point is the available in-flight hook;
+/// sqlite3_interrupt only signals the running VDBE, and stop joins the thread
+/// before the handle is closed.
+@interface MADDatabaseSqlite3InterruptMonitor : NSObject {
+	NSCondition *_condition;
+	sqlite3 *_handle;
+	BOOL (^_check)(void);
+	BOOL _stop;
+	BOOL _finished;
+}
+- (instancetype)initWithHandle:(sqlite3 *)handle check:(BOOL (^)(void))check;
+- (void)start;
+- (void)stop;
+@end
+
+@implementation MADDatabaseSqlite3InterruptMonitor
+
+- (instancetype)initWithHandle:(sqlite3 *)handle check:(BOOL (^)(void))check {
+	if (self = [super init]) {
+		_condition = [[NSCondition alloc] init];
+		_handle = handle;
+		_check = [check copy];
+	}
+	return self;
+}
+
+- (void)start {
+	[NSThread detachNewThreadSelector: @selector(run:) toTarget: self withObject: nil];
+}
+
+- (void)run:(id)__unused unused {
+	for (;;) {
+		@autoreleasepool {
+			[_condition lock];
+			if (_stop) {
+				_finished = YES;
+				[_condition broadcast];
+				[_condition unlock];
+				return;
+			}
+			[_condition waitUntilDate: [NSDate dateWithTimeIntervalSinceNow: 0.005]];
+			BOOL stop = _stop;
+			[_condition unlock];
+			if (stop) continue;
+			BOOL (^check)(void) = _check;
+			if (check != nil && check()) {
+				sqlite3_interrupt(_handle);
+			}
+		}
+	}
+}
+
+- (void)stop {
+	[_condition lock];
+	_stop = YES;
+	[_condition broadcast];
+	while (!_finished) {
+		[_condition waitUntilDate: [NSDate dateWithTimeIntervalSinceNow: 0.05]];
+	}
+	[_condition unlock];
+}
+
+@end
+
 @interface MADDatabaseSqlite3 ()
 
 @property (nonatomic, strong) MADDatabaseConnection <MADDatabaseConnectionsPropertiesURL> *databaseConnection;
+- (BOOL)queryCancellationRequested;
+- (void)startQueryCancellationMonitor;
+- (void)stopQueryCancellationMonitor;
 
 @end
 
@@ -129,6 +201,8 @@ static void MADDatabaseSqlite3ParseTypeWidthScale(NSString *typeText, int64_t *o
 @implementation MADDatabaseSqlite3 {
 	BOOL _isOpen;
 	sqlite3_stmt *_bulkStatement;
+	BOOL (^_queryCancellationCheck)(void);
+	MADDatabaseSqlite3InterruptMonitor *_queryCancellationMonitor;
 }
 
 @dynamic databaseConnection;
@@ -263,6 +337,38 @@ static void MADDatabaseSqlite3ParseTypeWidthScale(NSString *typeText, int64_t *o
 	return self;
 }
 
+- (BOOL)queryCancellationRequested {
+	BOOL (^check)(void) = _queryCancellationCheck;
+	return check != nil && check();
+}
+
+- (void)startQueryCancellationMonitor {
+	[self stopQueryCancellationMonitor];
+	if (_database == NULL || _queryCancellationCheck == nil) return;
+	__weak MADDatabaseSqlite3 *weakSelf = self;
+	_queryCancellationMonitor = [[MADDatabaseSqlite3InterruptMonitor alloc] initWithHandle: (sqlite3 *)_database
+																					check: ^BOOL {
+		MADDatabaseSqlite3 *strongSelf = weakSelf;
+		return strongSelf != nil && [strongSelf queryCancellationRequested];
+	}];
+	[_queryCancellationMonitor start];
+}
+
+- (void)stopQueryCancellationMonitor {
+	if (_queryCancellationMonitor != nil) {
+		[_queryCancellationMonitor stop];
+		_queryCancellationMonitor = nil;
+	}
+}
+
+- (void)setQueryCancellationCheck:(nullable BOOL (^)(void))check {
+	[self stopQueryCancellationMonitor];
+	_queryCancellationCheck = [check copy];
+	if (_database != NULL && _queryCancellationCheck != nil) {
+		[self startQueryCancellationMonitor];
+	}
+}
+
 
 - (void)openDatabase {
 	[self openDatabaseWithFlags: SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE |
@@ -303,6 +409,7 @@ static void MADDatabaseSqlite3ParseTypeWidthScale(NSString *typeText, int64_t *o
 #warning Tracing enabled
 		sqlite3_trace((struct sqlite3 *)_database, sqliteLog, NULL);
 #endif
+		[self startQueryCancellationMonitor];
 		_isOpen = YES;
 		return YES;
 	} else {
@@ -339,6 +446,7 @@ static void MADDatabaseSqlite3ParseTypeWidthScale(NSString *typeText, int64_t *o
 		_bulkStatement = NULL;
 	}
 	if (_database != NULL) {
+		[self stopQueryCancellationMonitor];
 		sqlite3_close_v2((struct sqlite3 *)_database);
 		_database = NULL;
 	}
@@ -362,10 +470,14 @@ static void MADDatabaseSqlite3ParseTypeWidthScale(NSString *typeText, int64_t *o
 					sqlite3_errmsg((struct sqlite3 *)_database));
 	}
 	
-	if (_database != NULL && sqlite3_close_v2(_database) != SQLITE_OK) {
-		NSAssert(0, @"Error: failed to close database with message '%s, %s'.",
-					__PRETTY_FUNCTION__,
-					sqlite3_errmsg((struct sqlite3 *)_database));
+	if (_database != NULL) {
+		[self stopQueryCancellationMonitor];
+		if (sqlite3_close_v2(_database) != SQLITE_OK) {
+			NSAssert(0, @"Error: failed to close database with message '%s, %s'.",
+						__PRETTY_FUNCTION__,
+						sqlite3_errmsg((struct sqlite3 *)_database));
+		}
+		_database = NULL;
 	}
 
 }
@@ -1200,6 +1312,7 @@ static void MADSqlite3LogBindViolation(MADDataType datatype, Class valueClass) {
 	
 	sqlite3_finalize(_bulkStatement);
 	_bulkStatement = NULL;
+	[self stopQueryCancellationMonitor];
 	sqlite3_close_v2(_database);
 	_database = NULL;
 	_isOpen = NO;
