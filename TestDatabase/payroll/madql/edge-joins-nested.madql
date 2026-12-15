@@ -1,0 +1,47 @@
+SELECT
+    l.Id AS Id,
+    l.Code AS LeftCode,
+    r.Tag AS RightTag,
+    r.Weight AS RightWeight,
+    x.Label AS ExtraLabel,
+    x.Value AS ExtraValue,
+    COALESCE(l.Amount, 0.00) AS AmountOrZero,
+    CASE
+        WHEN r.Code IS NULL THEN 'NO_RIGHT'
+        WHEN x.Code IS NULL THEN 'NO_EXTRA'
+        ELSE 'MATCH'
+    END AS JoinState
+FROM
+(
+    SELECT
+        l0.Id AS Id,
+        l0.Code AS Code,
+        l0.Amount AS Amount
+    FROM edge_alpha.LeftKeys AS l0
+    WHERE l0.Code IS NOT NULL
+) AS l
+FULL OUTER JOIN
+(
+    SELECT
+        r0.Code AS Code,
+        r0.Tag AS Tag,
+        r0.Weight AS Weight
+    FROM edge_alpha.RightKeys AS r0
+    WHERE r0.Code IS NOT NULL
+) AS r
+    ON l.Code = r.Code
+LEFT OUTER JOIN
+(
+    SELECT
+        x0.Code AS Code,
+        x0.Label AS Label,
+        x0.Value AS Value
+    FROM edge_beta.ExtraKeys AS x0
+    WHERE x0.Label <> 'alpha2'
+) AS x
+    ON r.Code = x.Code
+ORDER BY
+    l.Id ASC NULLS LAST,
+    r.Tag ASC NULLS LAST,
+    x.Label ASC NULLS LAST,
+    r.Weight ASC NULLS LAST;

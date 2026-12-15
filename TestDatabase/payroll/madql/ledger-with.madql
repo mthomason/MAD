@@ -1,0 +1,134 @@
+WITH
+PayrollPostings AS
+(
+    SELECT
+        p.PostingId AS PostingId,
+        p.EmployeeId AS EmployeeId,
+        p.PayPeriod AS PayPeriod,
+        p.GrossCents AS GrossCents,
+        p.GrossAmount AS GrossAmount
+    FROM payroll.PayrollPostings AS p
+),
+EmployeeDirectory AS
+(
+    SELECT
+        e.EmployeeId AS EmployeeId,
+        e.FullName AS FullName,
+        e.HireDate AS HireDate
+    FROM employees.EmployeeDirectory AS e
+),
+EmployeeAssignment AS
+(
+    SELECT
+        a.EmployeeId AS EmployeeId,
+        a.CostCenterId AS CostCenterId
+    FROM assignments.EmployeeAssignment AS a
+),
+CostCenter AS
+(
+    SELECT
+        c.CostCenterId AS CostCenterId,
+        c.CenterName AS CenterName,
+        c.RegionId AS RegionId,
+        c.RegionName AS RegionName
+    FROM centers.CostCenter AS c
+),
+FiscalPeriods AS
+(
+    SELECT
+        fp.PeriodCode AS PeriodCode,
+        fp.PeriodName AS PeriodName
+    FROM periods.FiscalPeriods AS fp
+),
+RegionalBudgets AS
+(
+    SELECT
+        b.RegionId AS RegionId,
+        b.PeriodCode AS PeriodCode,
+        b.BudgetCents AS BudgetCents,
+        b.BudgetAmount AS BudgetAmount
+    FROM budgets.RegionalBudgets AS b
+),
+StaffAssignments AS
+(
+    SELECT
+        e.EmployeeId AS EmployeeId,
+        e.FullName AS FullName,
+        e.HireDate AS HireDate,
+        a.CostCenterId AS CostCenterId
+    FROM EmployeeDirectory AS e
+    LEFT OUTER JOIN EmployeeAssignment AS a
+        ON e.EmployeeId = a.EmployeeId
+),
+RegionalStaff AS
+(
+    SELECT
+        s.EmployeeId AS EmployeeId,
+        s.FullName AS FullName,
+        s.HireDate AS HireDate,
+        s.CostCenterId AS CostCenterId,
+        c.CenterName AS CenterName,
+        c.RegionId AS RegionId,
+        c.RegionName AS RegionName
+    FROM StaffAssignments AS s
+    LEFT OUTER JOIN CostCenter AS c
+        ON s.CostCenterId = c.CostCenterId
+),
+PostingAllocation AS
+(
+    SELECT
+        p.PostingId AS PostingId,
+        p.EmployeeId AS EmployeeId,
+        p.PayPeriod AS PayPeriod,
+        p.GrossCents AS GrossCents,
+        p.GrossAmount AS GrossAmount,
+        r.FullName AS FullName,
+        r.HireDate AS HireDate,
+        r.CostCenterId AS CostCenterId,
+        r.CenterName AS CenterName,
+        r.RegionId AS RegionId,
+        r.RegionName AS RegionName
+    FROM PayrollPostings AS p
+    LEFT OUTER JOIN RegionalStaff AS r
+        ON p.EmployeeId = r.EmployeeId
+),
+PeriodTotals AS
+(
+    SELECT
+        p.PayPeriod AS PayPeriod,
+        COUNT(*) AS PeriodPostingRows,
+        SUM(p.GrossCents) AS PeriodGrossCents,
+        SUM(p.GrossAmount) AS PeriodGrossAmount
+    FROM PostingAllocation AS p
+    GROUP BY p.PayPeriod
+)
+SELECT
+    pa.PostingId AS PostingId,
+    pa.EmployeeId AS EmployeeId,
+    pa.PayPeriod AS PayPeriod,
+    fp.PeriodName AS PeriodName,
+    pa.GrossCents AS GrossCents,
+    pa.GrossAmount AS GrossAmount,
+    pa.FullName AS FullName,
+    pa.HireDate AS HireDate,
+    pa.CostCenterId AS CostCenterId,
+    pa.CenterName AS CenterName,
+    pa.RegionId AS RegionId,
+    pa.RegionName AS RegionName,
+    rb.BudgetCents AS BudgetCents,
+    rb.BudgetAmount AS BudgetAmount,
+    pt.PeriodPostingRows AS PeriodPostingRows,
+    pt.PeriodGrossCents AS PeriodGrossCents,
+    pt.PeriodGrossAmount AS PeriodGrossAmount
+FROM PostingAllocation AS pa
+LEFT OUTER JOIN FiscalPeriods AS fp
+    ON pa.PayPeriod = fp.PeriodCode
+LEFT OUTER JOIN RegionalBudgets AS rb
+    ON pa.RegionId = rb.RegionId AND pa.PayPeriod = rb.PeriodCode
+LEFT OUTER JOIN PeriodTotals AS pt
+    ON pa.PayPeriod = pt.PayPeriod
+ORDER BY
+    pa.RegionId ASC NULLS LAST,
+    pa.CostCenterId ASC NULLS LAST,
+    pa.PostingId ASC,
+    pa.EmployeeId ASC;

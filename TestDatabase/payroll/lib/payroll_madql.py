@@ -5,10 +5,24 @@
 Runs the shipped payroll MADQL programs under `TestDatabase/payroll/madql/`
 against the generated SQLite fixtures and, for the small scale, when the
 disposable lab servers are reachable, against the live MySQL / PostgreSQL /
-SQL Server targets.  Every
-observed result is compared with the independent oracle in
-`expected-<scale>.json` (ordered columns, typed rows, SHA-256 digest, preview
-and summary totals).
+SQL Server targets.  Every observed result is compared with the independent
+oracle in `expected-<scale>.json` (ordered columns, typed rows, SHA-256
+digest, preview and summary totals), the direct SQLite ledger reference, or
+deterministic edge-case expectations.
+
+Additional acceptance families cover:
+
+* the six-source, four-level shared ledger graph (`ledger-nested.madql` and
+  `ledger-with.madql`) in verbose nested SELECT and WITH forms across base,
+  variant, and live targets, with plan source-access and runtime shared-node
+  evidence;
+* a deterministic synthetic fixture exercising nested/WITH equivalence for
+  NULLs, duplicate and missing matches, inner/left/right/full joins, exact
+  decimals, unsafe integers, aggregates, ordering, filtering before/after
+  composition, alias shadowing, and hidden order keys;
+* canonical re-emission round-trips, partial-leaf failure atomicity, and a
+  native-harness check that every live ledger source uses its own credential
+  identity and session.
 
 Usage:
     python3 TestDatabase/payroll/lib/payroll_madql.py verify \
@@ -25,12 +39,14 @@ import os
 import re
 import shutil
 import socket
+import sqlite3
 import subprocess
 import sys
 import tempfile
 import time
 from collections import Counter
 from dataclasses import dataclass
+from decimal import Decimal, ROUND_HALF_UP
 from pathlib import Path
 
 LIB_DIR = Path(__file__).resolve().parent
@@ -48,7 +64,11 @@ import payroll_recipe as recipe  # noqa: E402
 import payroll_oracle as oracle  # noqa: E402
 import bindings_template as bindings_template  # noqa: E402
 
-DECIMAL_COLUMNS = {"GrossAmount", "PeriodGrossAmount", "BudgetAmount"}
+DECIMAL_COLUMNS = {
+    "GrossAmount", "PeriodGrossAmount", "BudgetAmount",
+    "Amount", "CreditLimit", "Factor", "WeightedAmount", "ExtraValue",
+    "AmountOrZero", "PeriodAmount", "AverageAmount", "MinAmount", "MaxAmount",
+}
 BASE_VARIANTS = [
     "missing_assignment",
     "duplicate_assignment",
@@ -72,6 +92,102 @@ FLAGSHIP_WITH_VARIANTS = [
     "duplicate_assignment",
     "collision_b",
     "swapped_bindings",
+]
+
+LEDGER_COLUMNS = [
+    "PostingId", "EmployeeId", "PayPeriod", "PeriodName", "GrossCents",
+    "GrossAmount", "FullName", "HireDate", "CostCenterId", "CenterName",
+    "RegionId", "RegionName", "BudgetCents", "BudgetAmount",
+    "PeriodPostingRows", "PeriodGrossCents", "PeriodGrossAmount",
+]
+LEDGER_DETERMINISTIC_TOTALS = {
+    "small": 299450090,
+    "large": 149998513733,
+}
+EDGE_SAFE_INTEGER_LIMIT = 9007199254740991
+
+EDGE_ENTRIES = [
+    (1, 10, "2026-01", "100.10", 2, "a", 9007199254740993),
+    (2, 10, "2026-01", "0.05", 3, None, -9007199254740993),
+    (3, 20, "2026-02", None, 1, "b", 42),
+    (4, None, "2026-01", "50.00", None, "", 0),
+    (5, 99, "2026-02", "-10.25", 4, "B", None),
+    (6, 10, "2026-02", "0.00", 0, "a", 1),
+    (7, 30, None, "9999999999.99", 5, "c", 9223372036854775807),
+    (8, 40, "2026-03", None, 2, "Z", -1),
+]
+EDGE_ACCOUNTS = [
+    (10, "Ten", "North", "1000.00"),
+    (10, "Ten Duplicate", "North", "1000.00"),
+    (20, "Twenty", None, "50.00"),
+    (30, "Thirty", "South", None),
+    (40, "Forty", "West", "0.00"),
+    (None, "No Account", None, "7.50"),
+]
+EDGE_RATES = [
+    ("North", "1.0500"),
+    ("South", "0.9500"),
+    (None, "2.0000"),
+]
+EDGE_PERIODS = [
+    ("2026-01", "January 2026"),
+    ("2026-02", "February 2026"),
+]
+EDGE_LEFT_KEYS = [
+    (1, "A", "10.00"),
+    (2, "A", "20.00"),
+    (3, "B", None),
+    (4, None, "5.00"),
+    (5, "D", "0.00"),
+]
+EDGE_RIGHT_KEYS = [
+    ("A", "a1", 1),
+    ("A", "a2", 2),
+    ("B", None, 3),
+    ("C", "c1", None),
+    (None, "null", 9),
+]
+EDGE_EXTRA_KEYS = [
+    ("A", "alpha", "1.25"),
+    ("A", "alpha2", "1.25"),
+    ("C", "gamma", None),
+    ("D", "delta", "0.00"),
+    (None, "none", "2.50"),
+]
+EDGE_SEMANTICS_COLUMNS = [
+    ("EntryId", "Integer", "number"),
+    ("AccountId", "Integer", "number"),
+    ("Period", "String", "string"),
+    ("PeriodLabel", "String", "string"),
+    ("Amount", "Number", "decimal-string"),
+    ("Units", "Integer", "number"),
+    ("Note", "String", "string"),
+    ("AccountName", "String", "string"),
+    ("Region", "String", "string"),
+    ("CreditLimit", "Number", "decimal-string"),
+    ("Factor", "Number", "decimal-string"),
+    ("WeightedAmount", "Number", "decimal-string"),
+    ("EntryState", "String", "string"),
+    ("NoteLabel", "String", "string"),
+    ("BigCents", "Integer", "number"),
+    ("PeriodRows", "Integer", "number"),
+    ("DistinctAccounts", "Integer", "number"),
+    ("AmountCount", "Integer", "number"),
+    ("PeriodAmount", "Number", "decimal-string"),
+    ("AverageAmount", "Number", "decimal-string"),
+    ("MinAmount", "Number", "decimal-string"),
+    ("MaxAmount", "Number", "decimal-string"),
+    ("PeriodUnits", "Number", "decimal-string"),
+]
+EDGE_JOINS_COLUMNS = [
+    ("Id", "Integer", "number"),
+    ("LeftCode", "String", "string"),
+    ("RightTag", "String", "string"),
+    ("RightWeight", "Integer", "number"),
+    ("ExtraLabel", "String", "string"),
+    ("ExtraValue", "Number", "decimal-string"),
+    ("AmountOrZero", "Number", "decimal-string"),
+    ("JoinState", "String", "string"),
 ]
 
 
@@ -110,6 +226,278 @@ def _write_json_private(path: Path, data, mode: int = 0o600) -> None:
 
 def _domain(scale: str, label: str) -> str:
     return f"payroll:{recipe.RECIPE_ID}:{scale}:{label}"
+
+
+def _optional(value):
+    return (1, 0) if value is None else (0, value)
+
+
+def _fmt_decimal(value, scale: int) -> str:
+    decimal_value = value if isinstance(value, Decimal) else Decimal(str(value))
+    quantum = Decimal(1).scaleb(-scale)
+    rounded = decimal_value.quantize(quantum, rounding=ROUND_HALF_UP)
+    text = format(rounded, "f")
+    if text == "-0" or (rounded == 0 and text.startswith("-")):
+        text = text[1:]
+    return text
+
+
+def _edge_integer_value(value):
+    return None if value is None else int(value)
+
+
+def _write_edge_fixture(directory: Path) -> dict:
+    directory = Path(directory)
+    directory.mkdir(parents=True, exist_ok=True, mode=0o700)
+    alpha_path = directory / "alpha.sqlite3"
+    beta_path = directory / "beta.sqlite3"
+    for path in (alpha_path, beta_path):
+        if path.exists():
+            path.unlink()
+    alpha = sqlite3.connect(str(alpha_path))
+    alpha.executescript("""
+CREATE TABLE Entries(
+    EntryId INTEGER PRIMARY KEY,
+    AccountId INTEGER,
+    Period TEXT,
+    Amount NUMERIC(14,2),
+    Units INTEGER,
+    Note TEXT,
+    BigCents INTEGER
+);
+CREATE TABLE LeftKeys(
+    Id INTEGER PRIMARY KEY,
+    Code TEXT,
+    Amount NUMERIC(10,2)
+);
+CREATE TABLE RightKeys(
+    Code TEXT,
+    Tag TEXT,
+    Weight INTEGER
+);
+""")
+    alpha.executemany("INSERT INTO Entries VALUES (?,?,?,?,?,?,?)", EDGE_ENTRIES)
+    alpha.executemany("INSERT INTO LeftKeys VALUES (?,?,?)", EDGE_LEFT_KEYS)
+    alpha.executemany("INSERT INTO RightKeys VALUES (?,?,?)", EDGE_RIGHT_KEYS)
+    alpha.commit()
+    alpha.close()
+    beta = sqlite3.connect(str(beta_path))
+    beta.executescript("""
+CREATE TABLE Accounts(
+    AccountId INTEGER,
+    Name TEXT,
+    Region TEXT,
+    Credit NUMERIC(14,2)
+);
+CREATE TABLE Rates(
+    Region TEXT,
+    Factor NUMERIC(12,4)
+);
+CREATE TABLE Periods(
+    Code TEXT,
+    Label TEXT
+);
+CREATE TABLE ExtraKeys(
+    Code TEXT,
+    Label TEXT,
+    Value NUMERIC(10,2)
+);
+""")
+    beta.executemany("INSERT INTO Accounts VALUES (?,?,?,?)", EDGE_ACCOUNTS)
+    beta.executemany("INSERT INTO Rates VALUES (?,?)", EDGE_RATES)
+    beta.executemany("INSERT INTO Periods VALUES (?,?)", EDGE_PERIODS)
+    beta.executemany("INSERT INTO ExtraKeys VALUES (?,?,?)", EDGE_EXTRA_KEYS)
+    beta.commit()
+    beta.close()
+    return {
+        "bindingData": {
+            "edge_alpha": {"driver": "sqlite3", "file": str(alpha_path.resolve())},
+            "edge_beta": {"driver": "sqlite3", "file": str(beta_path.resolve())},
+        },
+        "alphaPath": alpha_path,
+        "betaPath": beta_path,
+    }
+
+
+def _expected_edge_columns(spec: list[tuple[str, str, str]]) -> list[dict]:
+    return [{"key": key, "name": key, "type": type_name, "encoding": encoding}
+            for key, type_name, encoding in spec]
+
+
+def _edge_semantics_expected() -> tuple[list[tuple[str, str, str]], list[list]]:
+    def parse_decimal(text):
+        return None if text is None else Decimal(text)
+
+    accounts_by_id = {}
+    for account_id, name, region, credit in EDGE_ACCOUNTS:
+        if account_id is not None:
+            accounts_by_id.setdefault(account_id, []).append((name, region, parse_decimal(credit)))
+    rates_by_region = {}
+    for region, factor in EDGE_RATES:
+        if region is not None and region not in rates_by_region:
+            rates_by_region[region] = Decimal(factor)
+    period_labels = dict(EDGE_PERIODS)
+
+    allocated = []
+    for entry_id, account_id, period, amount_text, units, note, big_cents in EDGE_ENTRIES:
+        matches = []
+        if account_id is not None:
+            matches = accounts_by_id.get(account_id, [])
+        account_rows = matches if matches else [(None, None, None)]
+        for name, region, credit in account_rows:
+            factor = rates_by_region.get(region) if region is not None else None
+            allocated.append({
+                "EntryId": entry_id,
+                "AccountId": account_id,
+                "Period": period,
+                "Amount": parse_decimal(amount_text),
+                "Units": units,
+                "Note": note,
+                "BigCents": big_cents,
+                "Name": name,
+                "Region": region,
+                "Credit": credit,
+                "Factor": factor,
+            })
+
+    summaries = {}
+    for row in allocated:
+        summaries.setdefault(row["Period"], []).append(row)
+    computed_summaries = {}
+    for period, group in summaries.items():
+        amounts = [row["Amount"] for row in group if row["Amount"] is not None]
+        distinct_accounts = len({row["AccountId"] for row in group
+                                 if row["AccountId"] is not None})
+        units_values = [row["Units"] for row in group if row["Units"] is not None]
+        total_amount = sum(amounts, Decimal("0")) if amounts else None
+        average = (total_amount / Decimal(len(amounts))) if amounts else None
+        computed_summaries[period] = {
+            "PeriodRows": len(group),
+            "DistinctAccounts": distinct_accounts,
+            "AmountCount": len(amounts),
+            "PeriodAmount": _fmt_decimal(total_amount, 2) if total_amount is not None else None,
+            "AverageAmount": _fmt_decimal(average, 6) if average is not None else None,
+            "MinAmount": _fmt_decimal(min(amounts), 2) if amounts else None,
+            "MaxAmount": _fmt_decimal(max(amounts), 2) if amounts else None,
+            "PeriodUnits": sum(units_values) if units_values else None,
+        }
+
+    rows = []
+    for row in sorted(allocated, key=lambda item: (
+            _optional(item["Region"]),
+            _optional(item["AccountId"]),
+            item["EntryId"],
+            _optional(item["Name"]))):
+        period = row["Period"]
+        summary = computed_summaries.get(period) if period is not None else None
+        amount = row["Amount"]
+        factor = row["Factor"]
+        region = row["Region"]
+        if region is None:
+            state = "UNASSIGNED"
+        elif factor is None:
+            state = "NO_RATE"
+        elif amount is None:
+            state = "NO_AMOUNT"
+        elif amount < 0:
+            state = "NEGATIVE"
+        else:
+            state = "OK"
+        weighted = _fmt_decimal(amount * factor, 6) if amount is not None and factor is not None else None
+        rows.append([
+            row["EntryId"],
+            row["AccountId"],
+            period,
+            period_labels.get(period) if period is not None else None,
+            _fmt_decimal(amount, 2) if amount is not None else None,
+            row["Units"],
+            row["Note"],
+            row["Name"],
+            region,
+            _fmt_decimal(row["Credit"], 2) if row["Credit"] is not None else None,
+            _fmt_decimal(factor, 4) if factor is not None else None,
+            weighted,
+            state,
+            row["Note"] if row["Note"] is not None else "missing",
+            _edge_integer_value(row["BigCents"]),
+            summary["PeriodRows"] if summary else None,
+            summary["DistinctAccounts"] if summary else None,
+            summary["AmountCount"] if summary else None,
+            summary["PeriodAmount"] if summary else None,
+            summary["AverageAmount"] if summary else None,
+            summary["MinAmount"] if summary else None,
+            summary["MaxAmount"] if summary else None,
+            summary["PeriodUnits"] if summary else None,
+        ])
+    return EDGE_SEMANTICS_COLUMNS, rows
+
+
+def _edge_joins_expected() -> tuple[list[tuple[str, str, str]], list[list]]:
+    left_rows = [(item_id, code, Decimal(amount) if amount is not None else None)
+                 for item_id, code, amount in EDGE_LEFT_KEYS if code is not None]
+    right_rows = [(code, tag, weight)
+                  for code, tag, weight in EDGE_RIGHT_KEYS if code is not None]
+    extra_rows = {}
+    for code, label, value in EDGE_EXTRA_KEYS:
+        if label == "alpha2":
+            continue
+        if code is not None:
+            extra_rows.setdefault(code, []).append(
+                (label, Decimal(value) if value is not None else None))
+
+    combined = []
+    matched_right = set()
+    for left in left_rows:
+        matches = [(index, right) for index, right in enumerate(right_rows)
+                   if right[0] is not None and right[0] == left[1]]
+        if matches:
+            for index, right in matches:
+                matched_right.add(index)
+                combined.append((left, right))
+        else:
+            combined.append((left, None))
+    for index, right in enumerate(right_rows):
+        if index not in matched_right:
+            combined.append((None, right))
+
+    rows = []
+    for left, right in combined:
+        right_code = right[0] if right is not None else None
+        extras = extra_rows.get(right_code, []) if right_code is not None else []
+        if not extras:
+            extras = [None]
+        for extra in extras:
+            left_id = left[0] if left is not None else None
+            left_code = left[1] if left is not None else None
+            left_amount = left[2] if left is not None else None
+            right_tag = right[1] if right is not None else None
+            right_weight = right[2] if right is not None else None
+            extra_label = extra[0] if extra is not None else None
+            extra_value = extra[1] if extra is not None else None
+            amount_or_zero = left_amount if left_amount is not None else Decimal("0.00")
+            if right is None or right_code is None:
+                join_state = "NO_RIGHT"
+            elif extra is None:
+                join_state = "NO_EXTRA"
+            else:
+                join_state = "MATCH"
+            rows.append([
+                left_id,
+                left_code,
+                right_tag,
+                right_weight,
+                extra_label,
+                _fmt_decimal(extra_value, 2) if extra_value is not None else None,
+                _fmt_decimal(amount_or_zero, 2),
+                join_state,
+            ])
+    rows.sort(key=lambda row: (
+        _optional(row[0]),
+        _optional(row[2]),
+        _optional(row[4]),
+        _optional(row[3]),
+    ))
+    return EDGE_JOINS_COLUMNS, rows
 
 
 @dataclass
@@ -204,6 +592,8 @@ class Verifier:
         self.expected: dict = {}
         self.cli_version: dict = {}
         self.report_path = self.state / f"madql-verify-{scale}.json"
+        self._ledger_reference_cache: dict[str, dict] = {}
+        self._edge_fixture_result: dict | None = None
 
     # ------------------------------------------------------------- helpers ---
 
@@ -243,7 +633,8 @@ class Verifier:
         self.variant_matrix.setdefault(family, {}).setdefault(key, {}).setdefault(variant, {})[mode] = status
 
     def run_cli(self, args: list[str], *, trace: bool = False,
-                creds: LiveContext | None = None, timeout: int = 120) -> CommandResult:
+                creds: LiveContext | None = None, timeout: int = 120,
+                extra_env: dict | None = None) -> CommandResult:
         command = [str(self.cli)] + args
         if creds is not None:
             command += ["--credential-map", str(creds.map_path),
@@ -251,6 +642,8 @@ class Verifier:
         env = os.environ.copy()
         if MESSAGES_PATH.exists():
             env["MAD_CLI_MESSAGES"] = str(MESSAGES_PATH)
+        if extra_env:
+            env.update(extra_env)
         trace_path = None
         if trace:
             trace_path = self.trace_path()
@@ -310,6 +703,1316 @@ class Verifier:
             except OSError as error:
                 return False, f"{target['driver']} {host}:{port} unreachable: {error}"
         return True, ""
+
+    # ------------------------------------------------- ledger/equivalence ---
+
+    @staticmethod
+    def expected_entry_from_rows(spec: list[tuple[str, str, str]], rows: list[list],
+                                 domain: str) -> dict:
+        columns = [item[0] for item in spec]
+        return {
+            "columns": columns,
+            "rows": len(rows),
+            "digest": recipe.rows_digest(columns, rows, domain),
+            "preview": rows[:10],
+            "rowsStored": True,
+            "data": rows,
+        }
+
+    @staticmethod
+    def assert_columns_match_spec(result: dict, spec: list[tuple[str, str, str]], label: str) -> list[dict]:
+        expected = _expected_edge_columns(spec)
+        actual = result.get("columns")
+        if actual != expected:
+            raise VerifyError(f"{label}: column metadata {actual} != expected {expected}")
+        return actual
+
+    @staticmethod
+    def assert_results_equivalent(left: dict, right: dict, label: str) -> dict:
+        left_columns = left.get("columns")
+        right_columns = right.get("columns")
+        if left_columns != right_columns:
+            raise VerifyError(f"{label}: column metadata differs")
+        for key in ("rowCount", "returned", "truncated"):
+            if left.get(key) != right.get(key):
+                raise VerifyError(f"{label}: {key} differs: {left.get(key)!r} != {right.get(key)!r}")
+        left_rows = left.get("rows")
+        right_rows = right.get("rows")
+        if not isinstance(left_rows, list) or not isinstance(right_rows, list):
+            raise VerifyError(f"{label}: result has no rows array")
+        if len(left_rows) != len(right_rows):
+            raise VerifyError(f"{label}: row arrays differ in length")
+        if left_rows != right_rows:
+            for index, (one, two) in enumerate(zip(left_rows, right_rows)):
+                if one != two:
+                    raise VerifyError(f"{label}: row {index} differs: {one!r} != {two!r}")
+            raise VerifyError(f"{label}: rows differ")
+        keys = [column.get("key") for column in left_columns or []]
+        return {
+            "columnsEqual": True,
+            "columnCount": len(keys),
+            "columnKeys": keys,
+            "columns": left_columns,
+            "rowsEqual": True,
+            "rowCount": left.get("rowCount"),
+            "rowsDigest": recipe.rows_digest(keys, left_rows, f"equivalence:{label}"),
+            "rawSha256": _sha256_text(recipe.canonical_json({"columns": left_columns, "rows": left_rows})),
+        }
+
+    @staticmethod
+    def plan_source_accesses(plan: dict) -> list[dict]:
+        return [
+            {
+                "kind": stage.get("kind"),
+                "nodeID": stage.get("nodeID"),
+                "nodeName": stage.get("nodeName"),
+                "source": stage.get("source"),
+                "reads": stage.get("reads"),
+                "dependencies": stage.get("dependencies"),
+            }
+            for stage in (plan or {}).get("stages", [])
+            if stage.get("kind") in ("source-read", "synthetic-scan")
+        ]
+
+    @staticmethod
+    def plan_dependents(plan: dict, shared_name: str) -> list[str]:
+        shared = None
+        stages = (plan or {}).get("stages", [])
+        for stage in stages:
+            if stage.get("nodeName") == shared_name:
+                shared = stage.get("nodeID")
+                break
+        dependents = []
+        for stage in stages:
+            if stage.get("nodeName") == shared_name:
+                continue
+            reads = stage.get("reads") or []
+            deps = stage.get("dependencies") or []
+            if shared_name in reads or (shared and shared in deps):
+                dependents.append(stage.get("nodeName"))
+        return sorted(dependents)
+
+    def ledger_reference(self, scale: str, variant: str) -> dict:
+        cache_key = f"{scale}:{variant}"
+        if cache_key in self._ledger_reference_cache:
+            return self._ledger_reference_cache[cache_key]
+        if scale == "large" and variant != "base":
+            raise VerifyError(f"no large ledger fixture for variant {variant!r}")
+        bindings = bindings_template.build_sqlite_bindings(
+            self.state, scale, variant, absolute=True)
+        connection = sqlite3.connect(":memory:")
+        try:
+            for source in ("payroll", "employees", "assignments", "centers", "periods", "budgets"):
+                connection.execute(f"ATTACH DATABASE ? AS {source}",
+                                   (bindings[source]["file"],))
+            allocation = """
+SELECT
+    p.PostingId AS PostingId,
+    p.EmployeeId AS EmployeeId,
+    p.PayPeriod AS PayPeriod,
+    p.GrossCents AS GrossCents,
+    r.FullName AS FullName,
+    r.HireDate AS HireDate,
+    r.CostCenterId AS CostCenterId,
+    r.CenterName AS CenterName,
+    r.RegionId AS RegionId,
+    r.RegionName AS RegionName
+FROM payroll.PayrollPostings AS p
+LEFT OUTER JOIN
+(
+    SELECT
+        s.EmployeeId AS EmployeeId,
+        s.FullName AS FullName,
+        s.HireDate AS HireDate,
+        s.CostCenterId AS CostCenterId,
+        c.CenterName AS CenterName,
+        c.RegionId AS RegionId,
+        c.RegionName AS RegionName
+    FROM
+    (
+        SELECT
+            e.EmployeeId AS EmployeeId,
+            e.FullName AS FullName,
+            e.HireDate AS HireDate,
+            a.CostCenterId AS CostCenterId
+        FROM employees.EmployeeDirectory AS e
+        LEFT OUTER JOIN assignments.EmployeeAssignment AS a
+            ON e.EmployeeId = a.EmployeeId
+    ) AS s
+    LEFT OUTER JOIN centers.CostCenter AS c
+        ON s.CostCenterId = c.CostCenterId
+) AS r
+    ON p.EmployeeId = r.EmployeeId
+"""
+            query = f"""
+SELECT
+    pa.PostingId,
+    pa.EmployeeId,
+    pa.PayPeriod,
+    fp.PeriodName,
+    pa.GrossCents,
+    pa.FullName,
+    pa.HireDate,
+    pa.CostCenterId,
+    pa.CenterName,
+    pa.RegionId,
+    pa.RegionName,
+    rb.BudgetCents,
+    pt.PeriodPostingRows,
+    pt.PeriodGrossCents
+FROM
+({allocation}) AS pa
+LEFT OUTER JOIN
+(
+    SELECT fp0.PeriodCode AS PeriodCode, fp0.PeriodName AS PeriodName
+    FROM periods.FiscalPeriods AS fp0
+) AS fp
+    ON pa.PayPeriod = fp.PeriodCode
+LEFT OUTER JOIN
+(
+    SELECT b0.RegionId AS RegionId, b0.PeriodCode AS PeriodCode, b0.BudgetCents AS BudgetCents
+    FROM budgets.RegionalBudgets AS b0
+) AS rb
+    ON pa.RegionId = rb.RegionId AND pa.PayPeriod = rb.PeriodCode
+LEFT OUTER JOIN
+(
+    SELECT
+        pa2.PayPeriod AS PayPeriod,
+        COUNT(*) AS PeriodPostingRows,
+        SUM(pa2.GrossCents) AS PeriodGrossCents
+    FROM ({allocation}) AS pa2
+    GROUP BY pa2.PayPeriod
+) AS pt
+    ON pa.PayPeriod = pt.PayPeriod
+ORDER BY
+    pa.RegionId ASC NULLS LAST,
+    pa.CostCenterId ASC NULLS LAST,
+    pa.PostingId ASC,
+    pa.EmployeeId ASC
+"""
+            domain = _domain(scale, f"ledger-{variant}.Ledger")
+            columns = LEDGER_COLUMNS
+            digest = hashlib.sha256()
+            digest.update(domain.encode("utf-8"))
+            digest.update(b"\n")
+            digest.update(recipe.canonical_json(columns).encode("utf-8"))
+            digest.update(b"\n")
+            preview: list[list] = []
+            stored: list[list] = []
+            store_rows = True
+            count = 0
+            gross_total = 0
+            unmatched_employee_rows = 0
+            unassigned_region_rows = 0
+            missing_budget_rows = 0
+            zero_budget_rows = 0
+            period_totals: dict = {}
+            posting_ids: set[int] = set()
+            duplicate_postings: list[dict] = []
+            for raw in connection.execute(query):
+                (posting_id, employee_id, pay_period, period_name, gross_cents,
+                 full_name, hire_date, cost_center_id, center_name, region_id,
+                 region_name, budget_cents, period_rows, period_gross_cents) = raw
+                canonical = [
+                    posting_id,
+                    employee_id,
+                    pay_period,
+                    period_name,
+                    gross_cents,
+                    recipe.cents_to_amount_text(gross_cents) if gross_cents is not None else None,
+                    full_name,
+                    hire_date,
+                    cost_center_id,
+                    center_name,
+                    region_id,
+                    region_name,
+                    budget_cents,
+                    recipe.cents_to_amount_text(budget_cents) if budget_cents is not None else None,
+                    period_rows,
+                    int(period_gross_cents) if period_gross_cents is not None else None,
+                    recipe.cents_to_amount_text(period_gross_cents)
+                    if period_gross_cents is not None else None,
+                ]
+                digest.update(recipe.canonical_json(canonical).encode("utf-8"))
+                digest.update(b"\n")
+                count += 1
+                if count <= 10:
+                    preview.append(canonical)
+                if store_rows:
+                    if count <= 5000:
+                        stored.append(canonical)
+                    else:
+                        store_rows = False
+                        stored = []
+                gross_total += gross_cents or 0
+                posting_ids.add(posting_id)
+                if full_name is None:
+                    unmatched_employee_rows += 1
+                if region_id is None:
+                    unassigned_region_rows += 1
+                if budget_cents is None:
+                    missing_budget_rows += 1
+                elif budget_cents == 0:
+                    zero_budget_rows += 1
+                group = period_totals.setdefault(pay_period, {"rows": 0, "grossCents": 0})
+                group["rows"] += 1
+                group["grossCents"] += gross_cents or 0
+            entry = {
+                "columns": columns,
+                "rows": count,
+                "digest": digest.hexdigest(),
+                "preview": preview,
+                "rowsStored": store_rows and count <= 5000,
+            }
+            if store_rows and count <= 5000:
+                entry["data"] = stored
+            deterministic = LEDGER_DETERMINISTIC_TOTALS.get(scale)
+            if variant == "base" and deterministic is not None and gross_total != deterministic:
+                raise VerifyError(
+                    f"ledger reference {scale} base gross total {gross_total} != {deterministic}")
+            duplicate_count = count - len(posting_ids)
+            evidence = {
+                "scale": scale,
+                "variant": variant,
+                "rowCount": count,
+                "distinctPostingIds": len(posting_ids),
+                "extraRows": duplicate_count,
+                "grossTotalCents": gross_total,
+                "deterministicTotalCents": deterministic if variant == "base" else None,
+                "deterministicTotalMatches": (
+                    deterministic is None or variant != "base" or gross_total == deterministic),
+                "periodTotals": [
+                    {"payPeriod": key,
+                     "rows": value["rows"],
+                     "grossCents": value["grossCents"],
+                     "grossAmount": recipe.cents_to_amount_text(value["grossCents"])}
+                    for key, value in sorted(period_totals.items(),
+                                             key=lambda item: _optional_sort(item[0]))
+                ],
+                "unmatchedEmployeeRows": unmatched_employee_rows,
+                "unassignedRegionRows": unassigned_region_rows,
+                "missingBudgetRows": missing_budget_rows,
+                "zeroBudgetRows": zero_budget_rows,
+                "rowsStored": entry["rowsStored"],
+                "digest": entry["digest"],
+            }
+            result = {"entry": entry, "domain": domain, "evidence": evidence}
+            self._ledger_reference_cache[cache_key] = result
+            return result
+        finally:
+            connection.close()
+
+    def run_edge_program(self, file_name: str, bindings_path: Path,
+                         expected_fn, styles: list[str], label: str) -> dict:
+        spec, rows = expected_fn()
+        domain = _domain(self.scale, f"edge-{label}")
+        entry = self.expected_entry_from_rows(spec, rows, domain)
+        outcome = self.execute_primary_program(
+            file_name, bindings_path, entry, domain, styles,
+            evidence_name=f"edge.{label}")
+        actual_columns = outcome["result"].get("columns")
+        expected_columns = _expected_edge_columns(spec)
+        if actual_columns != expected_columns:
+            raise VerifyError(f"edge.{label}: columns {actual_columns} != {expected_columns}")
+        self.assert_columns_match_spec(outcome["result"], spec, f"edge.{label}")
+        big_index = next((index for index, item in enumerate(spec) if item[0] == "BigCents"), None)
+        if big_index is not None:
+            for row_index, (raw_row, canonical_row) in enumerate(
+                    zip(outcome["result"].get("rows") or [], rows)):
+                expected_value = canonical_row[big_index]
+                raw_value = raw_row[big_index]
+                if expected_value is None:
+                    if raw_value is not None:
+                        raise VerifyError(f"edge.{label}: row {row_index} BigCents expected null")
+                elif abs(int(expected_value)) > EDGE_SAFE_INTEGER_LIMIT:
+                    if not isinstance(raw_value, str) or int(raw_value) != int(expected_value):
+                        raise VerifyError(
+                            f"edge.{label}: row {row_index} unsafe Integer not encoded as exact string: {raw_value!r}")
+                elif raw_value != expected_value:
+                    raise VerifyError(
+                        f"edge.{label}: row {row_index} BigCents {raw_value!r} != {expected_value!r}")
+        return outcome
+
+    def shared_plan_evidence(self, label: str, nested: dict, with_out: dict,
+                             shared_name: str) -> dict:
+        nested_access = self.plan_source_accesses(nested["plan"])
+        with_access = self.plan_source_accesses(with_out["plan"])
+        with_dependents = self.plan_dependents(with_out["plan"], shared_name)
+        nested_stages = (nested["plan"] or {}).get("stages", [])
+        with_stages = (with_out["plan"] or {}).get("stages", [])
+        shared_node_id = None
+        for stage in with_stages:
+            if stage.get("nodeName") == shared_name:
+                shared_node_id = stage.get("nodeID")
+                break
+        if shared_node_id is None:
+            raise VerifyError(f"{label}: WITH shared node {shared_name} not found in plan")
+        if not with_dependents:
+            raise VerifyError(f"{label}: WITH shared node {shared_name} has no dependents")
+        if len(with_access) >= len(nested_access):
+            raise VerifyError(
+                f"{label}: WITH source access count {len(with_access)} is not less than nested {len(nested_access)}")
+        nested_by_source = Counter(item.get("source") for item in nested_access)
+        with_by_source = Counter(item.get("source") for item in with_access)
+        shared_sources = {source: count for source, count in with_by_source.items()}
+        evidence = {
+            "label": label,
+            "sharedWithNode": shared_name,
+            "sharedNodeID": shared_node_id,
+            "withSourceAccessCount": len(with_access),
+            "nestedSourceAccessCount": len(nested_access),
+            "withSourceAccessBySource": shared_sources,
+            "nestedSourceAccessBySource": dict(nested_by_source),
+            "withSourceAccesses": with_access,
+            "nestedSourceAccesses": nested_access,
+            "withStageCount": len(with_stages),
+            "nestedStageCount": len(nested_stages),
+            "withDependents": with_dependents,
+            "rowsEqual": True,
+            "canonicalDiffers": nested.get("canonical") != with_out.get("canonical"),
+            "nestedCanonicalSha256": _sha256_text(nested.get("canonical") or ""),
+            "withCanonicalSha256": _sha256_text(with_out.get("canonical") or ""),
+            "runtimeExecutionCountObservedByCli": False,
+        }
+        return evidence
+
+    def _large_csv_digest(self, path: Path, columns: list[str], domain: str,
+                          int_columns: set[str], nullable_columns: set[str]) -> dict:
+        if not path.exists():
+            raise VerifyError(f"large CSV output missing: {path}")
+        import csv as csv_module
+        digest = hashlib.sha256()
+        digest.update(domain.encode("utf-8"))
+        digest.update(b"\n")
+        digest.update(recipe.canonical_json(columns).encode("utf-8"))
+        digest.update(b"\n")
+        row_count = 0
+        gross_total = 0
+        with open(path, "r", encoding="utf-8", newline="") as handle:
+            reader = csv_module.reader(handle)
+            header = next(reader)
+            if header != columns:
+                raise VerifyError(f"large CSV header {header} != expected {columns}")
+            gross_index = columns.index("GrossCents")
+            for raw_row in reader:
+                if len(raw_row) != len(columns):
+                    raise VerifyError(f"large CSV row {row_count} has {len(raw_row)} columns")
+                canonical = []
+                for name, value in zip(columns, raw_row):
+                    if value == "" and name in nullable_columns:
+                        canonical.append(None)
+                    elif name in int_columns:
+                        canonical.append(int(value))
+                    else:
+                        canonical.append(value)
+                gross_total += canonical[gross_index]
+                digest.update(recipe.canonical_json(canonical).encode("utf-8"))
+                digest.update(b"\n")
+                row_count += 1
+        return {
+            "rowCount": row_count,
+            "grossTotalCents": gross_total,
+            "digest": digest.hexdigest(),
+            "sha256": self._sha256_file(path),
+            "bytes": path.stat().st_size,
+        }
+
+    @staticmethod
+    def _sha256_file(path: Path) -> str:
+        digest = hashlib.sha256()
+        with open(path, "rb") as handle:
+            while True:
+                chunk = handle.read(1024 * 1024)
+                if not chunk:
+                    break
+                digest.update(chunk)
+        return digest.hexdigest()
+
+    def verify_large(self) -> int:
+        bindings_path = self.sqlite_bindings("base")
+        budget_flags = [
+            "--timeout-ms", "600000",
+            "--max-rows", "2000000",
+            "--max-bytes", str(1024 * 1024 * 1024),
+            "--max-temp-bytes", str(2 * 1024 * 1024 * 1024),
+        ]
+        ledger_reference = self.ledger_reference("large", "base")
+        flagship_entry = self.expected["flagship"]["nodes"]["PayrollAllocation"]
+        flagship_columns = flagship_entry["columns"]
+        flagship_domain = _domain("large", "flagship-base.PayrollAllocation")
+        flagship_ints = {"PostingId", "EmployeeId", "GrossCents", "CostCenterId", "RegionId"}
+        flagship_nullable = {"FullName", "HireDate", "CostCenterId", "CenterName",
+                             "RegionId", "RegionName"}
+        ledger_columns = LEDGER_COLUMNS
+        ledger_domain = ledger_reference["domain"]
+        ledger_ints = {"PostingId", "EmployeeId", "GrossCents", "CostCenterId",
+                       "RegionId", "BudgetCents", "PeriodPostingRows", "PeriodGrossCents"}
+        ledger_nullable = {"PeriodName", "FullName", "HireDate", "CostCenterId",
+                           "CenterName", "RegionId", "RegionName", "BudgetCents",
+                           "BudgetAmount", "PeriodGrossCents", "PeriodGrossAmount"}
+        expected_total = LEDGER_DETERMINISTIC_TOTALS["large"]
+        outcomes: dict = {}
+        evidence: dict = {"large": {}, "canonical": {}}
+
+        def run_program(label: str, program: str, styles: list[str], columns: list[str],
+                        domain: str, int_columns: set[str], nullable_columns: set[str],
+                        digest_expected: str, expected_rows: int) -> dict:
+            program_path = MADQL_DIR / program
+            check_result = self.run_cli(
+                ["check", str(program_path), "--bindings", str(bindings_path), "--json"],
+                trace=True)
+            check_body = self.assert_check_ok(check_result, f"large {label} check")
+            canonical = check_body["canonical"]
+            for needle in styles:
+                if needle not in canonical:
+                    raise VerifyError(f"large {label}: canonical text lacks {needle!r}")
+            canonical_path = self.temp_dir / f"canonical-large-{self._safe_label(label)}.madql"
+            canonical_path.write_text(canonical, encoding="utf-8")
+            recheck = self.assert_check_ok(
+                self.run_cli(["check", str(canonical_path), "--bindings",
+                              str(bindings_path), "--json"], trace=True),
+                f"large {label} canonical check")
+            if recheck["canonical"] != canonical:
+                raise VerifyError(f"large {label}: canonical reparse changed text")
+            plan_body = self.assert_plan_ok(
+                self.run_cli(["plan", str(program_path), "--bindings",
+                              str(bindings_path), "--json"], trace=True),
+                f"large {label} plan")
+            csv_path = self.temp_dir / f"large-{self._safe_label(label)}.csv"
+            csv_path.unlink(missing_ok=True)
+            result = self.run_cli(
+                ["run", str(program_path), "--bindings", str(bindings_path),
+                 "--format", "csv", "--out", str(csv_path)] + budget_flags,
+                timeout=900)
+            if result.returncode != 0:
+                raise VerifyError(
+                    f"large {label}: run exit {result.returncode}: "
+                    f"{(result.stderr or result.stdout)[:500]}")
+            stats = self._large_csv_digest(
+                csv_path, columns, domain, int_columns, nullable_columns)
+            if stats["rowCount"] != expected_rows:
+                raise VerifyError(
+                    f"large {label}: rowCount {stats['rowCount']} != {expected_rows}")
+            if stats["grossTotalCents"] != expected_total:
+                raise VerifyError(
+                    f"large {label}: gross total {stats['grossTotalCents']} != {expected_total}")
+            if stats["digest"] != digest_expected:
+                raise VerifyError(
+                    f"large {label}: digest {stats['digest']} != expected {digest_expected}")
+            csv_path.unlink(missing_ok=True)
+            evidence["canonical"][label] = {
+                "canonicalSha256": _sha256_text(canonical), "stable": True,
+            }
+            return {
+                "result": {"rows": [], "columns": [], "rowCount": stats["rowCount"]},
+                "plan": plan_body,
+                "stats": stats,
+                "canonical": canonical,
+            }
+
+        def flagship_work(form: str):
+            program = f"flagship-{form}.madql"
+            outcome = run_program(
+                f"flagship-{form}", program,
+                [" AS ", "LEFT OUTER JOIN", "ORDER BY", " ASC"],
+                flagship_columns, flagship_domain, flagship_ints, flagship_nullable,
+                flagship_entry["digest"], flagship_entry["rows"])
+            outcomes[f"flagship-{form}"] = outcome
+            return {k: outcome["stats"][k] for k in
+                    ("rowCount", "grossTotalCents", "digest", "sha256", "bytes")}
+
+        def ledger_work(form: str):
+            program = f"ledger-{form}.madql"
+            outcome = run_program(
+                f"ledger-{form}", program,
+                [" AS ", "LEFT OUTER JOIN", "GROUP BY", "ORDER BY", " ASC"],
+                ledger_columns, ledger_domain, ledger_ints, ledger_nullable,
+                ledger_reference["entry"]["digest"], ledger_reference["entry"]["rows"])
+            outcomes[f"ledger-{form}"] = outcome
+            return {k: outcome["stats"][k] for k in
+                    ("rowCount", "grossTotalCents", "digest", "sha256", "bytes")}
+
+        def flagship_equivalence():
+            nested = outcomes.get("flagship-nested")
+            with_out = outcomes.get("flagship-with")
+            if nested is None or with_out is None:
+                raise VerifyError("large flagship outcomes missing")
+            if nested["stats"]["sha256"] != with_out["stats"]["sha256"]:
+                raise VerifyError("large flagship nested and WITH CSV hashes differ")
+            if nested["canonical"] == with_out["canonical"]:
+                raise VerifyError("large flagship nested and WITH canonical texts equal")
+            return {"csvSha256Equal": True, "digest": nested["stats"]["digest"],
+                    "rowCount": nested["stats"]["rowCount"],
+                    "grossTotalCents": nested["stats"]["grossTotalCents"]}
+
+        def ledger_equivalence():
+            nested = outcomes.get("ledger-nested")
+            with_out = outcomes.get("ledger-with")
+            if nested is None or with_out is None:
+                raise VerifyError("large ledger outcomes missing")
+            if nested["stats"]["sha256"] != with_out["stats"]["sha256"]:
+                raise VerifyError("large ledger nested and WITH CSV hashes differ")
+            if nested["canonical"] == with_out["canonical"]:
+                raise VerifyError("large ledger nested and WITH canonical texts equal")
+            info = self.shared_plan_evidence(
+                "large-ledger", nested, with_out, "PostingAllocation")
+            if info["withSourceAccessCount"] != 6 or info["nestedSourceAccessCount"] != 10:
+                raise VerifyError(f"large ledger source access counts {info}")
+            info["csvSha256Equal"] = True
+            return info
+
+        for label, work in (("large.flagship-nested", lambda: flagship_work("nested")),
+                            ("large.flagship-with", lambda: flagship_work("with")),
+                            ("large.ledger-nested", lambda: ledger_work("nested")),
+                            ("large.ledger-with", lambda: ledger_work("with"))):
+            ok, info = self.record_check(label, work)
+            if ok and info is not None:
+                evidence["large"][label] = info
+        for family, work in (("flagship", flagship_equivalence),
+                             ("ledger", ledger_equivalence)):
+            ok, info = self.record_check(f"large.{family}.nested-vs-with", work)
+            if ok and info is not None:
+                evidence["large"][f"{family}.nested-vs-with"] = info
+        for family in ("flagship", "ledger"):
+            for form in ("nested", "with"):
+                passed = any(check["name"] == f"large.{family}-{form}" and check["status"] == "pass"
+                             for check in self.checks)
+                self.set_matrix(family, form, "sqlite", "PASS" if passed else "FAIL")
+                self.set_matrix(family, form, "live", "SKIP")
+        self.live_status = {"status": "skipped",
+                            "reason": "live verification is bounded to the small lab scale"}
+        self.record_skip("live.prerequisites", self.live_status["reason"])
+        self.evidence["largeReference"] = ledger_reference["evidence"]
+        self.evidence["largeSuite"] = evidence
+        return self.finish()
+
+    @staticmethod
+    def _safe_label(text: str) -> str:
+        return re.sub(r"[^A-Za-z0-9_.-]+", "-", text)
+
+    def run_ledger_sqlite(self) -> dict:
+        styles = [" AS ", "LEFT OUTER JOIN", "GROUP BY", "ORDER BY", " ASC"]
+        reference = self.ledger_reference(self.scale, "base")
+        outcomes: dict = {}
+        evidence = {
+            "reference": reference["evidence"],
+            "deterministicTotals": dict(LEDGER_DETERMINISTIC_TOTALS),
+            "variants": {},
+            "shared": {},
+            "equivalence": {},
+        }
+
+        def ledger_total_guard(rows, _result):
+            total = sum(row[4] for row in rows if row[4] is not None)
+            expected = LEDGER_DETERMINISTIC_TOTALS.get(self.scale)
+            if expected is not None and total != expected:
+                raise VerifyError(
+                    f"ledger run {self.scale} base gross total {total} != {expected}")
+            self.evidence.setdefault("ledgerTotals", {})[f"{self.scale}:base"] = total
+
+        for form in ("nested", "with"):
+            outcomes[form] = self.run_primary(
+                file_name=f"ledger-{form}.madql", entry=reference["entry"],
+                domain=reference["domain"], styles=styles, family="ledger",
+                key=form, mode="sqlite", extra=ledger_total_guard)
+        nested = outcomes.get("nested")
+        with_out = outcomes.get("with")
+        if nested is not None and with_out is not None:
+            def equivalence():
+                info = self.assert_results_equivalent(
+                    nested["result"], with_out["result"], "ledger")
+                info["nestedCanonicalSha256"] = _sha256_text(nested.get("canonical") or "")
+                info["withCanonicalSha256"] = _sha256_text(with_out.get("canonical") or "")
+                info["canonicalDiffers"] = nested.get("canonical") != with_out.get("canonical")
+                if not info["canonicalDiffers"]:
+                    raise VerifyError("ledger: nested and WITH canonical text unexpectedly equal")
+                if not (with_out.get("canonical") or "").startswith("WITH "):
+                    raise VerifyError("ledger: WITH canonical text has no WITH clause")
+                if (nested.get("canonical") or "").startswith("WITH "):
+                    raise VerifyError("ledger: nested canonical text unexpectedly has WITH clause")
+                return info
+
+            ok, info = self.record_check("ledger.base.nested-vs-with", equivalence)
+            if ok and info is not None:
+                evidence["equivalence"]["base"] = info
+
+            def shared():
+                info = self.shared_plan_evidence(
+                    "ledger-base", nested, with_out, "PostingAllocation")
+                if info["withSourceAccessCount"] != 6 or info["nestedSourceAccessCount"] != 10:
+                    raise VerifyError(
+                        f"ledger-base: unexpected source access counts {info}")
+                if set(info["withDependents"]) != {"PeriodTotals", "root"}:
+                    raise VerifyError(
+                        f"ledger-base: shared dependents {info['withDependents']}")
+                info["nestedSourceAccessBySource"] = {
+                    key: value for key, value in info["nestedSourceAccessBySource"].items()
+                    if key is not None
+                }
+                return info
+
+            ok, info = self.record_check("ledger.base.shared-with-node", shared)
+            if ok and info is not None:
+                evidence["shared"]["base"] = info
+
+        if self.scale == "small":
+            for variant in BASE_VARIANTS:
+                variant_reference = self.ledger_reference("small", variant)
+                variant_outcomes: dict = {}
+                for form in ("nested", "with"):
+                    outcome = self.run_secondary(
+                        file_name=f"ledger-{form}.madql", variant=variant,
+                        entry=variant_reference["entry"],
+                        domain=variant_reference["domain"], family="ledger",
+                        key=form, mode="sqlite")
+                    if outcome is not None:
+                        variant_outcomes[form] = outcome
+
+                def variant_equivalence(variant=variant, variant_outcomes=variant_outcomes):
+                    nested_out = variant_outcomes.get("nested")
+                    with_out = variant_outcomes.get("with")
+                    if nested_out is None or with_out is None:
+                        raise VerifyError(f"ledger variant {variant}: missing outcome")
+                    return self.assert_results_equivalent(
+                        nested_out["result"], with_out["result"],
+                        f"ledger.variant-{variant}")
+
+                ok, info = self.record_check(
+                    f"ledger.variant-{variant}.nested-vs-with", variant_equivalence)
+                summary = dict(variant_reference["evidence"])
+                if ok and info is not None:
+                    summary["nestedWithEquivalence"] = info
+                evidence["variants"][variant] = summary
+        self.evidence["ledger"] = evidence
+        return outcomes
+
+    def run_live_ledger_identity(self, context: LiveContext) -> None:
+        harness = LIB_DIR.parent / "build" / "mad-payroll-lab-harness"
+        if not harness.exists() or not os.access(harness, os.X_OK):
+            self.record_skip("live.ledger.harness-identity",
+                             f"native harness missing: {harness}")
+            return
+
+        def work():
+            directory = self.temp_dir / "harness-ledger"
+            directory.mkdir(mode=0o700, exist_ok=True)
+            events_path = directory / "events.jsonl"
+            output_path = directory / "output.json"
+            scenario_path = directory / "scenario.json"
+            out_csv = directory / "ledger.csv"
+            args = [
+                "run", str(MADQL_DIR / "ledger-with.madql"),
+                "--bindings", str(context.bindings_path),
+                "--credential-map", str(context.map_path),
+                "--credential-dir", str(context.secrets_dir),
+                "--format", "csv", "--out", str(out_csv),
+            ]
+            scenario = {
+                "runId": f"madql-ledger-identity-{os.getpid()}",
+                "eventsPath": str(events_path),
+                "outputPath": str(output_path),
+                "watchdogSeconds": 180,
+                "identity": True,
+                "documents": {},
+                "operations": [{
+                    "alias": "ledger",
+                    "kind": "cli",
+                    "cliArguments": args,
+                    "cliEnvironment": {"MAD_CLI_MESSAGES": str(MESSAGES_PATH)},
+                }],
+            }
+            _write_json_private(scenario_path, scenario)
+            proc = subprocess.run([str(harness), str(scenario_path)],
+                                  capture_output=True, text=True, timeout=210)
+            if proc.returncode != 0:
+                raise VerifyError(
+                    f"ledger harness exited {proc.returncode}: "
+                    f"{self.sanitize(proc.stderr or proc.stdout)[:400]}")
+            if not output_path.exists() or not events_path.exists():
+                raise VerifyError("ledger harness produced no output or events")
+            raw_output_text = output_path.read_text(encoding="utf-8")
+            raw_events_text = events_path.read_text(encoding="utf-8")
+            for secret in self.secret_values:
+                if secret and secret in raw_output_text + raw_events_text + proc.stdout + proc.stderr:
+                    raise VerifyError("secret leaked into ledger harness output")
+            output = json.loads(raw_output_text)
+            events = [json.loads(line) for line in raw_events_text.splitlines() if line.strip()]
+            operations = output.get("operations") or {}
+            op = operations.get("ledger")
+            if not isinstance(op, dict):
+                raise VerifyError(f"ledger harness output lacks operation: {list(operations)}")
+            if op.get("success") is not True or op.get("cliExitCode") != 0:
+                raise VerifyError(
+                    f"ledger harness CLI failed: {op.get('cliExitCode')} {op.get('errors')}")
+            if not out_csv.exists() or out_csv.stat().st_size == 0:
+                raise VerifyError("ledger harness CLI produced no CSV output")
+            csv_lines = sum(1 for _ in open(out_csv, "rb"))
+            if csv_lines != 1001:
+                raise VerifyError(f"ledger harness CSV lines {csv_lines} != expected 1001")
+
+            driver_aliases = {
+                "mysql": "mysql",
+                "postgres": "postgres",
+                "postgresql": "postgres",
+                "sqlserver": "sqlserver",
+                "sql server": "sqlserver",
+                "tds": "sqlserver",
+            }
+            matched = {}
+            identities = []
+            for event in events:
+                if event.get("event") != "identity":
+                    continue
+                if event.get("alias") != "ledger":
+                    continue
+                driver = driver_aliases.get((event.get("driver") or "").lower())
+                if driver is None:
+                    continue
+                if event.get("identityError"):
+                    raise VerifyError(f"live identity query failed: {event.get('identityError')}")
+                principal = (event.get("principal") or "").split("@")[0]
+                database = event.get("database")
+                session = event.get("session")
+                connection = event.get("connectionString") or ""
+                candidate = None
+                for source in bindings_template.SOURCE_NAMES:
+                    target = context.targets.get(source) or {}
+                    if (driver == target.get("driver")
+                            and database == target.get("database")
+                            and principal == target.get("username")):
+                        candidate = source
+                        break
+                if candidate is None:
+                    raise VerifyError(
+                        f"unexpected live identity driver={driver} principal={principal} "
+                        f"database={database}")
+                if candidate in matched:
+                    raise VerifyError(
+                        f"credential identity for source {candidate} observed more than once")
+                matched[candidate] = session
+                identities.append({
+                    "source": candidate,
+                    "driver": driver,
+                    "principal": principal,
+                    "database": database,
+                    "session": session,
+                    "port": int(context.targets[candidate]["port"]),
+                    "connectionStringPresent": bool(connection),
+                })
+            expected_sources = set(bindings_template.SOURCE_NAMES)
+            if set(matched) != expected_sources:
+                raise VerifyError(
+                    f"live ledger identities {sorted(matched)} != expected {sorted(expected_sources)}")
+            sessions = [item["session"] for item in identities]
+            if len(set(sessions)) != len(identities):
+                raise VerifyError(f"duplicate live sessions across sources: {sessions}")
+            principals = {item["principal"] for item in identities}
+            if len(principals) != len(identities):
+                raise VerifyError(f"live sources shared a principal: {sorted(principals)}")
+            evidence = {
+                "sources": sorted(matched),
+                "identities": sorted(identities, key=lambda item: item["source"]),
+                "distinctPrincipals": len(principals),
+                "distinctSessions": len(set(sessions)),
+                "csvLines": csv_lines,
+                "csvBytes": out_csv.stat().st_size,
+                "driverCount": len({item["driver"] for item in identities}),
+            }
+            self.evidence["liveLedgerIdentity"] = evidence
+            return evidence
+
+        self.record_check("live.ledger.harness-identity", work)
+
+    def run_ledger_live(self, base_ctx: LiveContext) -> None:
+        styles = [" AS ", "LEFT OUTER JOIN", "GROUP BY", "ORDER BY", " ASC"]
+        reference = self.ledger_reference("small", "base")
+        outcomes: dict = {}
+        evidence: dict = {}
+
+        def guard(rows, _result):
+            total = sum(row[4] for row in rows if row[4] is not None)
+            expected = LEDGER_DETERMINISTIC_TOTALS["small"]
+            if total != expected:
+                raise VerifyError(f"live ledger base gross total {total} != {expected}")
+
+        for form in ("nested", "with"):
+            outcomes[form] = self.run_primary(
+                file_name=f"ledger-{form}.madql", entry=reference["entry"],
+                domain=reference["domain"], styles=styles, family="ledger",
+                key=form, mode="live", creds=base_ctx, extra=guard,
+                label=f"live.base.ledger-{form}")
+        nested = outcomes.get("nested")
+        with_out = outcomes.get("with")
+        if nested is not None and with_out is not None:
+            def equivalence():
+                return self.assert_results_equivalent(
+                    nested["result"], with_out["result"], "live.ledger")
+            ok, info = self.record_check("live.ledger.base.nested-vs-with", equivalence)
+            if ok and info is not None:
+                evidence["baseNestedWithEquivalence"] = info
+        if nested is not None and with_out is not None:
+            def shared():
+                info = self.shared_plan_evidence(
+                    "live-ledger-base", nested, with_out, "PostingAllocation")
+                if info["withSourceAccessCount"] != 6 or info["nestedSourceAccessCount"] != 10:
+                    raise VerifyError(f"live ledger source access counts {info}")
+                return info
+            ok, info = self.record_check("live.ledger.base.shared-with-node", shared)
+            if ok and info is not None:
+                evidence["baseShared"] = info
+
+        for variant in BASE_VARIANTS:
+            variant_reference = self.ledger_reference("small", variant)
+            outcome = self.run_secondary(
+                file_name="ledger-nested.madql", variant=variant,
+                entry=variant_reference["entry"], domain=variant_reference["domain"],
+                family="ledger", key="nested", mode="live",
+                label=f"live.{variant}.ledger-nested")
+            if variant in FLAGSHIP_WITH_VARIANTS:
+                with_outcome = self.run_secondary(
+                    file_name="ledger-with.madql", variant=variant,
+                    entry=variant_reference["entry"], domain=variant_reference["domain"],
+                    family="ledger", key="with", mode="live",
+                    label=f"live.{variant}.ledger-with")
+                if outcome is not None and with_outcome is not None:
+                    def variant_equivalence(variant=variant, outcome=outcome,
+                                            with_outcome=with_outcome):
+                        return self.assert_results_equivalent(
+                            outcome["result"], with_outcome["result"],
+                            f"live.ledger.{variant}")
+                    ok, info = self.record_check(
+                        f"live.ledger.variant-{variant}.nested-vs-with", variant_equivalence)
+                    if ok and info is not None:
+                        evidence.setdefault("variantEquivalence", {})[variant] = info
+        evidence["identity"] = self.evidence.get("liveLedgerIdentity")
+        self.evidence.setdefault("ledger", {})["live"] = evidence
+        self.run_live_ledger_identity(base_ctx)
+
+    def _run_edge_inline(self, name: str, text: str, bindings_path: Path,
+                         spec: list[tuple[str, str, str]], rows: list[list],
+                         styles: list[str]) -> dict:
+        path = self.temp_dir / "edge" / f"{name}.madql"
+        path.write_text(text, encoding="utf-8")
+        domain = _domain(self.scale, f"edge-{name}")
+        entry = self.expected_entry_from_rows(spec, rows, domain)
+        outcome = self.execute_primary_program(
+            path, bindings_path, entry, domain, styles, evidence_name=f"edge.{name}")
+        actual = outcome["result"].get("columns")
+        expected = _expected_edge_columns(spec)
+        if actual != expected:
+            raise VerifyError(f"edge.{name}: columns {actual} != {expected}")
+        return outcome
+
+    def run_edge_checks(self) -> None:
+        fixture_dir = self.temp_dir / "edge"
+        fixture = _write_edge_fixture(fixture_dir)
+        bindings_path = fixture_dir / "bindings.json"
+        _write_json_private(bindings_path, fixture["bindingData"])
+        specs = [
+            ("edge-semantics", _edge_semantics_expected,
+             [" AS ", "LEFT OUTER JOIN", "GROUP BY", "ORDER BY", " ASC"]),
+            ("edge-joins", _edge_joins_expected,
+             [" AS ", "LEFT OUTER JOIN", "ORDER BY", " ASC"]),
+        ]
+        outcomes: dict = {}
+        for base, expected_fn, styles in specs:
+            for form in ("nested", "with"):
+                check_name = f"edge.{base}-{form}.madql"
+
+                def work(base=base, expected_fn=expected_fn, styles=styles, form=form):
+                    return self.run_edge_program(
+                        f"{base}-{form}.madql", bindings_path, expected_fn, styles,
+                        f"{base}-{form}")
+
+                ok, outcome = self.record_check(check_name, work)
+                self.set_matrix("edge", base, "sqlite", "PASS" if ok else "FAIL")
+                if ok and outcome is not None:
+                    outcomes[(base, form)] = outcome
+        evidence = {"programs": {}, "equivalence": {}, "shared": {}}
+        for base, _expected_fn, _styles in specs:
+            nested = outcomes.get((base, "nested"))
+            with_out = outcomes.get((base, "with"))
+            if nested is None or with_out is None:
+                continue
+
+            def equivalence(nested=nested, with_out=with_out, base=base):
+                info = self.assert_results_equivalent(
+                    nested["result"], with_out["result"], f"edge.{base}")
+                info["nestedCanonicalSha256"] = _sha256_text(nested.get("canonical") or "")
+                info["withCanonicalSha256"] = _sha256_text(with_out.get("canonical") or "")
+                info["canonicalDiffers"] = nested.get("canonical") != with_out.get("canonical")
+                if not info["canonicalDiffers"]:
+                    raise VerifyError(f"edge.{base}: nested and WITH canonical text unexpectedly equal")
+                return info
+
+            ok, info = self.record_check(f"edge.{base}.nested-vs-with", equivalence)
+            if ok and info is not None:
+                evidence["equivalence"][base] = info
+            evidence["programs"][base] = {
+                "columns": nested["result"].get("columns"),
+                "rowCount": nested["result"].get("rowCount"),
+                "nestedCanonicalSha256": _sha256_text(nested.get("canonical") or ""),
+                "withCanonicalSha256": _sha256_text(with_out.get("canonical") or ""),
+            }
+            if base == "edge-semantics":
+                def shared():
+                    result = self.shared_plan_evidence(
+                        "edge-semantics", nested, with_out, "Allocated")
+                    if result["withSourceAccessCount"] != 4 or result["nestedSourceAccessCount"] != 7:
+                        raise VerifyError(
+                            f"edge-semantics: unexpected source access counts {result}")
+                    if set(result["withDependents"]) != {"PeriodSummary", "root"}:
+                        raise VerifyError(
+                            f"edge-semantics: shared dependents {result['withDependents']}")
+                    return result
+                ok, info = self.record_check("edge.semantics.shared-with-node", shared)
+                if ok and info is not None:
+                    evidence["shared"]["edge-semantics"] = info
+        self._run_edge_filter_checks(bindings_path, evidence)
+        self._run_edge_alias_order_checks(bindings_path, evidence)
+        self.evidence["edge"] = evidence
+
+    def _run_edge_filter_checks(self, bindings_path: Path, evidence: dict) -> None:
+        preserved_spec = [("Id", "Integer", "number"),
+                          ("Amount", "Number", "decimal-string"),
+                          ("Tag", "String", "string")]
+        preserved_rows = [
+            [1, "10.00", "a1"], [1, "10.00", "a2"],
+            [2, "20.00", "a1"], [2, "20.00", "a2"],
+            [3, None, None],
+        ]
+        before_nested = """SELECT
+    l.Id AS Id,
+    l.Amount AS Amount,
+    r.Tag AS Tag
+FROM
+(
+    SELECT l0.Id AS Id, l0.Code AS Code, l0.Amount AS Amount
+    FROM edge_alpha.LeftKeys AS l0
+    WHERE l0.Code <> 'D'
+) AS l
+LEFT OUTER JOIN
+(
+    SELECT r0.Code AS Code, r0.Tag AS Tag
+    FROM edge_alpha.RightKeys AS r0
+) AS r
+    ON l.Code = r.Code
+ORDER BY l.Id ASC, r.Tag ASC NULLS LAST;
+"""
+        before_with = """WITH LeftFiltered AS
+(
+    SELECT l0.Id AS Id, l0.Code AS Code, l0.Amount AS Amount
+    FROM edge_alpha.LeftKeys AS l0
+    WHERE l0.Code <> 'D'
+),
+RightRows AS
+(
+    SELECT r0.Code AS Code, r0.Tag AS Tag
+    FROM edge_alpha.RightKeys AS r0
+)
+SELECT
+    l.Id AS Id,
+    l.Amount AS Amount,
+    r.Tag AS Tag
+FROM LeftFiltered AS l
+LEFT OUTER JOIN RightRows AS r
+    ON l.Code = r.Code
+ORDER BY l.Id ASC, r.Tag ASC NULLS LAST;
+"""
+        after_nested = """SELECT
+    l.Id AS Id,
+    l.Amount AS Amount,
+    r.Tag AS Tag
+FROM
+(
+    SELECT l0.Id AS Id, l0.Code AS Code, l0.Amount AS Amount
+    FROM edge_alpha.LeftKeys AS l0
+) AS l
+LEFT OUTER JOIN
+(
+    SELECT r0.Code AS Code, r0.Tag AS Tag
+    FROM edge_alpha.RightKeys AS r0
+) AS r
+    ON l.Code = r.Code
+WHERE l.Code <> 'D'
+ORDER BY l.Id ASC, r.Tag ASC NULLS LAST;
+"""
+        after_with = """WITH LeftRows AS
+(
+    SELECT l0.Id AS Id, l0.Code AS Code, l0.Amount AS Amount
+    FROM edge_alpha.LeftKeys AS l0
+),
+RightRows AS
+(
+    SELECT r0.Code AS Code, r0.Tag AS Tag
+    FROM edge_alpha.RightKeys AS r0
+)
+SELECT
+    l.Id AS Id,
+    l.Amount AS Amount,
+    r.Tag AS Tag
+FROM LeftRows AS l
+LEFT OUTER JOIN RightRows AS r
+    ON l.Code = r.Code
+WHERE l.Code <> 'D'
+ORDER BY l.Id ASC, r.Tag ASC NULLS LAST;
+"""
+        styles = [" AS ", "LEFT OUTER JOIN", "ORDER BY", " ASC"]
+        preserved_outcomes = {}
+        for name, text in (("filter-before-nested", before_nested),
+                           ("filter-before-with", before_with),
+                           ("filter-after-nested", after_nested),
+                           ("filter-after-with", after_with)):
+            def work(name=name, text=text):
+                return self._run_edge_inline(
+                    name, text, bindings_path, preserved_spec, preserved_rows, styles)
+            ok, outcome = self.record_check(f"edge.{name}", work)
+            self.set_matrix("edge", "filter-preserved", "sqlite", "PASS" if ok else "FAIL")
+            if ok and outcome is not None:
+                preserved_outcomes[name] = outcome
+
+        def preserved_equivalence():
+            names = list(preserved_outcomes)
+            if len(names) != 4:
+                raise VerifyError(f"filter preserved outcomes missing: {names}")
+            baseline = preserved_outcomes["filter-before-nested"]["result"]
+            for name in names[1:]:
+                self.assert_results_equivalent(
+                    baseline, preserved_outcomes[name]["result"],
+                    f"edge.filter-preserved.{name}")
+            return {"cases": sorted(names), "rowsEqual": True,
+                    "rowCount": baseline.get("rowCount"),
+                    "rows": baseline.get("rows")}
+        ok, info = self.record_check("edge.filter-before-after-preserved.equivalent",
+                                     preserved_equivalence)
+        if ok and info is not None:
+            evidence["filterPreserved"] = info
+
+        nullable_spec = [("Id", "Integer", "number"), ("Tag", "String", "string")]
+        nullable_before_rows = [
+            [1, "a1"], [1, "a2"], [2, "a1"], [2, "a2"],
+            [3, None], [4, None], [5, None],
+        ]
+        nullable_after_rows = [[1, "a1"], [1, "a2"], [2, "a1"], [2, "a2"]]
+        nullable_before = """SELECT l.Id AS Id, r.Tag AS Tag
+FROM
+(
+    SELECT l0.Id AS Id, l0.Code AS Code FROM edge_alpha.LeftKeys AS l0
+) AS l
+LEFT OUTER JOIN
+(
+    SELECT r0.Code AS Code, r0.Tag AS Tag
+    FROM edge_alpha.RightKeys AS r0
+    WHERE r0.Tag IS NOT NULL
+) AS r
+    ON l.Code = r.Code
+ORDER BY l.Id ASC, r.Tag ASC NULLS LAST;
+"""
+        nullable_after = """SELECT l.Id AS Id, r.Tag AS Tag
+FROM
+(
+    SELECT l0.Id AS Id, l0.Code AS Code FROM edge_alpha.LeftKeys AS l0
+) AS l
+LEFT OUTER JOIN
+(
+    SELECT r0.Code AS Code, r0.Tag AS Tag
+    FROM edge_alpha.RightKeys AS r0
+) AS r
+    ON l.Code = r.Code
+WHERE r.Tag IS NOT NULL
+ORDER BY l.Id ASC, r.Tag ASC NULLS LAST;
+"""
+        nullable_styles = [" AS ", "LEFT OUTER JOIN", "ORDER BY", " ASC"]
+        nullable_outcomes = {}
+        for name, text, rows in (
+                ("filter-nullable-before", nullable_before, nullable_before_rows),
+                ("filter-nullable-after", nullable_after, nullable_after_rows)):
+            def work(name=name, text=text, rows=rows):
+                return self._run_edge_inline(
+                    name, text, bindings_path, nullable_spec, rows, nullable_styles)
+            ok, outcome = self.record_check(f"edge.{name}", work)
+            self.set_matrix("edge", "filter-nullable", "sqlite", "PASS" if ok else "FAIL")
+            if ok and outcome is not None:
+                nullable_outcomes[name] = outcome
+
+        def nullable_difference():
+            before = nullable_outcomes.get("filter-nullable-before")
+            after = nullable_outcomes.get("filter-nullable-after")
+            if before is None or after is None:
+                raise VerifyError("nullable filter outcomes missing")
+            if before["result"].get("rows") == after["result"].get("rows"):
+                raise VerifyError("nullable-side filter before and after unexpectedly equal")
+            return {
+                "beforeRows": before["result"].get("rows"),
+                "afterRows": after["result"].get("rows"),
+                "beforeRowCount": before["result"].get("rowCount"),
+                "afterRowCount": after["result"].get("rowCount"),
+                "nullExtendedPreservedBefore": True,
+            }
+        ok, info = self.record_check("edge.filter-before-after-nullable.differ",
+                                     nullable_difference)
+        if ok and info is not None:
+            evidence["filterNullable"] = info
+
+    def _run_edge_alias_order_checks(self, bindings_path: Path, evidence: dict) -> None:
+        shadow_spec = [("Id", "Integer", "number"),
+                       ("Amount", "Number", "decimal-string")]
+        shadow_rows = [
+            [1, "10.00"], [2, "20.00"], [3, None], [4, "5.00"], [5, "0.00"],
+        ]
+        shadow_text = """SELECT x.Id AS Id, x.Amount AS Amount
+FROM
+(
+    SELECT x.Id AS Id, x.Amount AS Amount
+    FROM
+    (
+        SELECT x0.Id AS Id, x0.Amount AS Amount
+        FROM edge_alpha.LeftKeys AS x0
+    ) AS x
+) AS x
+ORDER BY x.Id ASC;
+"""
+        hidden_order_spec = [("Code", "String", "string")]
+        hidden_order_rows = [["A"], ["A"], [None], ["D"], ["B"]]
+        hidden_order_text = """SELECT t.Code AS Code
+FROM
+(
+    SELECT t0.Id AS Id, t0.Code AS Code, t0.Amount AS Amount
+    FROM edge_alpha.LeftKeys AS t0
+) AS t
+ORDER BY t.Amount DESC NULLS LAST, t.Id ASC;
+"""
+        cases = [
+            ("alias-shadowing", shadow_text, shadow_spec, shadow_rows,
+             [" AS ", "ORDER BY", " ASC"]),
+            ("hidden-order-key", hidden_order_text, hidden_order_spec, hidden_order_rows,
+             [" AS ", "ORDER BY", " DESC"]),
+        ]
+        results = {}
+        for name, text, spec, rows, styles in cases:
+            def work(name=name, text=text, spec=spec, rows=rows, styles=styles):
+                return self._run_edge_inline(name, text, bindings_path, spec, rows, styles)
+            ok, outcome = self.record_check(f"edge.{name}", work)
+            self.set_matrix("edge", name, "sqlite", "PASS" if ok else "FAIL")
+            if ok and outcome is not None:
+                results[name] = {
+                    "rowCount": outcome["result"].get("rowCount"),
+                    "rows": outcome["result"].get("rows"),
+                    "columns": outcome["result"].get("columns"),
+                }
+        if results:
+            evidence["aliasAndOrder"] = results
+
+    def run_volatile_shared_check(self) -> None:
+        directory = self.temp_dir / "volatile"
+        directory.mkdir(mode=0o700, exist_ok=True)
+        db_path = directory / "volatile.sqlite3"
+        connection = sqlite3.connect(str(db_path))
+        connection.executescript("""
+CREATE TABLE Tokens(Id INTEGER PRIMARY KEY, Label TEXT);
+INSERT INTO Tokens VALUES (1, 'a'), (2, 'b'), (3, 'c');
+CREATE VIEW Volatile AS
+    SELECT Id, Label, hex(randomblob(8)) AS Token FROM Tokens;
+""")
+        connection.commit()
+        connection.close()
+        bindings_path = directory / "bindings.json"
+        _write_json_private(bindings_path, {
+            "volatile": {"driver": "sqlite3", "file": str(db_path.resolve())},
+        })
+        with_text = """WITH Shared AS
+(
+    SELECT v.Id AS Id, v.Token AS Token
+    FROM volatile.Volatile AS v
+)
+SELECT
+    a.Id AS Id,
+    a.Token AS LeftToken,
+    b.Token AS RightToken
+FROM Shared AS a
+INNER JOIN Shared AS b
+    ON a.Id = b.Id AND a.Token = b.Token
+ORDER BY a.Id ASC;
+"""
+        nested_text = """SELECT
+    a.Id AS Id,
+    a.Token AS LeftToken,
+    b.Token AS RightToken
+FROM
+(
+    SELECT v.Id AS Id, v.Token AS Token
+    FROM volatile.Volatile AS v
+) AS a
+INNER JOIN
+(
+    SELECT v.Id AS Id, v.Token AS Token
+    FROM volatile.Volatile AS v
+) AS b
+    ON a.Id = b.Id AND a.Token = b.Token
+ORDER BY a.Id ASC;
+"""
+
+        def work():
+            with_path = directory / "shared-with.madql"
+            nested_path = directory / "shared-nested.madql"
+            with_path.write_text(with_text, encoding="utf-8")
+            nested_path.write_text(nested_text, encoding="utf-8")
+            with_check = self.run_cli(["check", str(with_path), "--bindings",
+                                       str(bindings_path), "--json"], trace=True)
+            self.assert_check_ok(with_check, "volatile with check")
+            nested_check = self.run_cli(["check", str(nested_path), "--bindings",
+                                         str(bindings_path), "--json"], trace=True)
+            self.assert_check_ok(nested_check, "volatile nested check")
+            with_canonical = self.temp_dir / "volatile" / "with-canonical.madql"
+            with_canonical.write_text(with_check.parsed["canonical"], encoding="utf-8")
+            with_recheck = self.run_cli(["check", str(with_canonical), "--bindings",
+                                         str(bindings_path), "--json"], trace=True)
+            body = self.assert_check_ok(with_recheck, "volatile with canonical check")
+            if body["canonical"] != with_check.parsed["canonical"]:
+                raise VerifyError("volatile with canonical reparse changed text")
+            with_result = self.run_once(with_path, bindings_path, None, "volatile with")
+            nested_result = self.run_once(nested_path, bindings_path, None, "volatile nested")
+            with_rows = with_result.get("rows") or []
+            nested_rows = nested_result.get("rows") or []
+            if len(with_rows) != 3:
+                raise VerifyError(f"volatile with shared node returned {len(with_rows)} rows, expected 3")
+            for row in with_rows:
+                if row[1] != row[2]:
+                    raise VerifyError(f"volatile with shared node tokens differ: {row}")
+            if len(nested_rows) != 0:
+                raise VerifyError(
+                    f"volatile nested repeated definition unexpectedly matched {len(nested_rows)} rows")
+            with_plan = self.assert_plan_ok(
+                self.run_cli(["plan", str(with_path), "--bindings", str(bindings_path), "--json"],
+                             trace=True), "volatile with plan")
+            nested_plan = self.assert_plan_ok(
+                self.run_cli(["plan", str(nested_path), "--bindings", str(bindings_path), "--json"],
+                             trace=True), "volatile nested plan")
+            with_access = self.plan_source_accesses(with_plan)
+            nested_access = self.plan_source_accesses(nested_plan)
+            if len(with_access) != 1 or len(nested_access) != 2:
+                raise VerifyError(
+                    f"volatile source accesses with={len(with_access)} nested={len(nested_access)}")
+            trace = self.run_cli(["run", str(with_path), "--bindings", str(bindings_path),
+                                  "--json"], trace=True).trace_text
+            evidence = {
+                "withSourceAccessCount": len(with_access),
+                "nestedSourceAccessCount": len(nested_access),
+                "withSourceAccesses": with_access,
+                "nestedSourceAccesses": nested_access,
+                "withMatchedRows": len(with_rows),
+                "nestedMatchedRows": len(nested_rows),
+                "withTokensEqual": all(row[1] == row[2] for row in with_rows),
+                "withCanonicalStable": True,
+                "sourceOpenTrace": trace.strip().splitlines(),
+                "runtimeProof": (
+                    "The SQLite source view evaluates randomblob(8) per read; the shared WITH "
+                    "node materializes one read so both consumers see equal tokens. Repeating "
+                    "the derived definition produces two independent reads whose tokens do not match."),
+            }
+            self.evidence["runtimeSharedExecution"] = evidence
+            return evidence
+        self.record_check("runtime.with-shared-node-single-read", work)
 
     # -------------------------------------------------------- response checks ---
 
@@ -573,7 +2276,13 @@ class Verifier:
                 return value
             raise VerifyError(f"{label}: row {row_index} {column}: Number metadata does not match {kind}")
         if observed_type == "Integer":
-            if observed_encoding != "number" or isinstance(value, bool) or not isinstance(value, int):
+            if observed_encoding != "number":
+                raise VerifyError(f"{label}: row {row_index} {column}: {value!r} is not a JSON Integer")
+            if isinstance(value, str):
+                if not re.fullmatch(r"[+-]?\d+", value) or abs(int(value)) <= EDGE_SAFE_INTEGER_LIMIT:
+                    raise VerifyError(f"{label}: row {row_index} {column}: {value!r} is not a JSON Integer")
+                value = int(value)
+            elif isinstance(value, bool) or not isinstance(value, int):
                 raise VerifyError(f"{label}: row {row_index} {column}: {value!r} is not a JSON Integer")
             if kind not in ("int", None):
                 raise VerifyError(f"{label}: row {row_index} {column}: Integer metadata does not match {kind}")
@@ -1046,6 +2755,10 @@ class Verifier:
                 "exceptionsEmptyEmployeesShapeDivergence": report["evidence"].get(
                     "exceptionsEmptyEmployeesShapeDivergence"),
                 "failureControls": report["evidence"].get("failureControls"),
+                "ledger": report["evidence"].get("ledger"),
+                "edge": report["evidence"].get("edge"),
+                "runtimeSharedExecution": report["evidence"].get("runtimeSharedExecution"),
+                "liveLedgerIdentity": report["evidence"].get("liveLedgerIdentity"),
             },
             "report": str(self.report_path),
         }
@@ -1078,6 +2791,8 @@ class Verifier:
         if manifest_path.exists():
             self._manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
         self.manifest = self._manifest if hasattr(self, "_manifest") else None
+        if self.scale == "large":
+            return self.verify_large()
 
         expected = self.expected
         styles_flagship = [" AS ", "LEFT OUTER JOIN", "ORDER BY", " ASC"]
@@ -1407,6 +3122,11 @@ class Verifier:
                         entry=dup_entry, domain=dup_domain, family="exceptions",
                         key="duplicate-assignments", mode="sqlite")
 
+        # -------------------------------------------- nested equivalence ---
+        self.run_ledger_sqlite()
+        self.run_edge_checks()
+        self.run_volatile_shared_check()
+
         # ------------------------------------------------- failure controls ---
         self.run_failure_controls()
 
@@ -1513,6 +3233,8 @@ class Verifier:
                 domain=budget_agg_domain, styles=styles_budget_agg,
                 family="budget", key="aggregated-with", mode="live", creds=base_ctx,
                 extra=agg_extra, label="live.base.budget-aggregated-with")
+
+            self.run_ledger_live(base_ctx)
 
             # collision-B dedicated program live (uses variant collision_b endpoints).
             collision_ctx = self.provision_live("collision_b")
@@ -1821,6 +3543,76 @@ class Verifier:
             "failure-control.missing-field.run-after-drop", run_after_column_drop)
         if ok:
             self.evidence.setdefault("failureControls", {})["missing-field-run"] = drop_failure
+
+        self.run_partial_leaf_failure()
+
+    def run_partial_leaf_failure(self) -> None:
+        directory = self.temp_dir / "partial-leaf"
+        directory.mkdir(mode=0o700, exist_ok=True)
+        alpha_path = directory / "alpha.sqlite3"
+        beta_path = directory / "beta.sqlite3"
+        alpha = sqlite3.connect(str(alpha_path))
+        alpha.executescript("""
+CREATE TABLE AlphaRows(Id INTEGER PRIMARY KEY, Name TEXT);
+INSERT INTO AlphaRows VALUES (1, 'one'), (2, 'two');
+""")
+        alpha.commit()
+        alpha.close()
+        beta = sqlite3.connect(str(beta_path))
+        beta.executescript("""
+CREATE TABLE BetaRows(Id INTEGER PRIMARY KEY, Label TEXT);
+INSERT INTO BetaRows VALUES (1, 'left');
+""")
+        beta.commit()
+        beta.close()
+        bindings_path = directory / "bindings.json"
+        _write_json_private(bindings_path, {
+            "alpha": {"driver": "sqlite3", "file": str(alpha_path.resolve())},
+            "beta": {"driver": "sqlite3", "file": str(beta_path.resolve())},
+        })
+        program_path = directory / "partial-leaf.madql"
+        program_path.write_text(
+            "SELECT a.Id AS Id, a.Name AS Name, b.Label AS Label FROM alpha.AlphaRows AS a "
+            "LEFT OUTER JOIN beta.MissingRows AS b ON a.Id = b.Id ORDER BY a.Id ASC;\n",
+            encoding="utf-8")
+        output_path = directory / "partial-output.csv"
+        temp_root = directory / "tmp"
+        temp_root.mkdir(mode=0o700, exist_ok=True)
+
+        def work():
+            check_result = self.run_cli(["check", str(program_path), "--bindings",
+                                         str(bindings_path), "--json"], trace=True)
+            self.assert_check_ok(check_result, "partial-leaf offline check")
+            result = self.run_cli(
+                ["run", str(program_path), "--bindings", str(bindings_path),
+                 "--format", "csv", "--out", str(output_path)],
+                trace=True, extra_env={"TMPDIR": str(temp_root)})
+            if result.returncode == 0:
+                raise VerifyError("partial-leaf run unexpectedly succeeded")
+            text = (result.stdout or "") + "\n" + (result.stderr or "")
+            if output_path.exists():
+                raise VerifyError("partial-leaf failure left a partial output file")
+            leftovers = [entry.name for entry in temp_root.iterdir()
+                         if entry.name.startswith("mad-run-")]
+            if leftovers:
+                raise VerifyError(f"partial-leaf failure left workspace files: {leftovers}")
+            if "beta" not in text:
+                raise VerifyError(f"partial-leaf error did not name failing source beta: {text[:300]}")
+            if "MissingRows" not in text and "E_SOURCE" not in text and "source" not in text.lower():
+                raise VerifyError(f"partial-leaf error lacks source detail: {text[:300]}")
+            trace_lines = result.trace_text.strip().splitlines()
+            evidence = {
+                "exitCode": result.returncode,
+                "namedFailingSource": "beta",
+                "outputAbsent": not output_path.exists(),
+                "workspaceLeftovers": leftovers,
+                "sourceOpenTrace": trace_lines,
+                "errorPreview": self.sanitize(text.strip())[:300],
+            }
+            self.evidence.setdefault("failureControls", {})["partial-leaf"] = evidence
+            return evidence
+
+        self.record_check("failure-control.partial-leaf", work)
 
 
 evaluate_result = Verifier.evaluate_result

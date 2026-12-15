@@ -73,8 +73,30 @@ generated fixtures/samples under `.state` are always kept), `--pdf-max-rows N`
 
 ## Samples
 
-`payroll_samples.py build` writes four families through the production engine
-APIs (`Tools/MADPayrollSampleMaker.m`):
+`payroll_samples.py build-distribution` writes the curated portable folder
+shipped at `Samples/Reports/Payroll/`: four `.mad` files and four local SQLite
+source files (`payroll-postings.sqlite3`, `payroll-employees.sqlite3`,
+`payroll-assignments.sqlite3`, `payroll-centers.sqlite3`), with bare-filename
+source bindings, no credentials, no `reference.sqlite3`, no variants and no
+large data.  These distributable samples use deterministic synthetic employee
+records (`payroll_recipe.synthetic_employees()`, generated in-module with the
+same employee ids and every total and digest over ids unchanged), so the
+folders contain no third-party data.  `verify-distribution` refreshes them
+offline, checks the rows against the independent oracle, checks the rendered
+headers/footers/totals, and checks the stored bindings and file inventory:
+
+```sh
+python3 TestDatabase/payroll/lib/payroll_samples.py build-distribution \
+    --out Samples/Reports/Payroll
+python3 TestDatabase/payroll/lib/payroll_samples.py verify-distribution \
+    --out Samples/Reports/Payroll --cli Mac/build/mad-cli/mad
+```
+
+See `Samples/Reports/Payroll/README.md` for the report guide, expected totals,
+composition details, MADQL links and provenance.
+
+`payroll_samples.py build` writes the lab families through the production
+engine APIs (`Tools/MADPayrollSampleMaker.m`):
 
 1. **Payroll Allocation by Region** — 4 leaves, 3 composition stages, 7 nodes;
    region + cost-center groups, subtotals and grand total.  Variants:
@@ -88,15 +110,28 @@ APIs (`Tools/MADPayrollSampleMaker.m`):
    `missing_assignment`, `duplicate_assignment`, `invalid_center`,
    `negative_adjustment`, `empty_centers`, `empty_employees`.
 4. **Regional Budget Review** — 5 composition stages, 6 leaves; budget joined at
-   region-period grain and displayed once per period (MAX in a period footer),
-   never summed over detail rows; missing and zero targets preserved.
+   region-period grain and displayed once per period footer, never summed over
+   detail rows; missing and zero targets preserved and blank/$0.00 targets
+   labelled explicitly.
 
 The all-SQLite folder under `.state/samples/sqlite/` (four `.mad` files and
-four `.sqlite3` files; no credentials) is the portable deliverable intended for
-opening in MAD Designer.  Live sample definitions are built under
+four `.sqlite3` files; no credentials) is the lab deliverable used by
+`verify-sqlite` and the native checks.  Live sample definitions are built under
 `.state/samples/live/` with non-secret endpoints and usernames only; passwords
 must be supplied per run through the native app, the CLI credential map or the
 test harness.
+
+### Data provenance and licensing
+
+The lab's small employee fixture `fixtures/employees-1000.tsv` is a 1,000-row
+subset of the standard MySQL `employees` sample database from
+`datacharmer/test_db` commit `e324b56193ca506ab7cc1ab143a9153d8c4535d7`, which
+is licensed **CC BY-SA 3.0** (original data: Fusheng Wang and Carlo Zaniolo;
+schema: Giuseppe Maxia; XML-to-relational export: Patrick Crews; copyright
+MySQL AB).  The full attribution, licence notice and changes are in
+`fixtures/README.md`.  Do not redistribute that fixture without its notice;
+the curated `Samples/Reports/Payroll/` folder does not include it and uses
+synthetic employees instead.
 
 `verify-sqlite` refreshes every SQLite document, compares complete typed rows
 to the independent Python oracle digest, and checks rendered group headers,
@@ -105,7 +140,20 @@ harness to refresh each live document with four/six independent live logins,
 checks the server principal/database/session observed on each leaf connection,
 and compares complete rows to the oracle.  `madql` runs the nested SELECT / named
 WITH acceptance suites (SQLite and live), canonical reprint round-trips,
-failure controls and shared-dependency evidence.
+failure controls and shared-dependency evidence.  `madql` also runs the
+six-source nested/WITH ledger acceptance family (`ledger-nested.madql` /
+`ledger-with.madql`), which joins payroll, employees, assignments, centers,
+periods and budgets through four levels and reuses one shared upstream node in a
+WITH form versus repeated nested definitions.  The verifier checks ordered
+columns and types, row identity/multiplicity, join and NULL semantics,
+exact-decimal aggregates, forbidden/duplicate/missing matches, explicit
+ordering, canonical re-emission round-trips, and shared node source-access
+counts.  A deterministic synthetic edge fixture (`edge-semantics-*` and
+`edge-joins-*`) additionally covers inner/left/right/full joins, filters
+before/after composition, alias shadowing, hidden order keys, unsafe integers
+and a runtime single-read proof for shared WITH nodes.  Live small runs use all
+six live source credentials and the native harness verifies each source's
+principal, database and session identity.
 
 ## Credential, timing and publication harness
 
@@ -158,23 +206,36 @@ cancellation and pinned-export evidence.
 
 ## Benchmarks
 
-`bench` runs `.state/bench-report-*.json` baselines with `/usr/bin/time -l` for
-peak RSS: cold/warm refresh, per-leaf fetch and composition/publish stage times
-from the native harness, cache disk and scratch cleanliness, pagination reads,
-CSV and PDF export (PDF is skipped above `--pdf-max-rows`, default 100000, and
-the skip is recorded explicitly).  Scales: `1k`, `10k`, `100k` (employees and
-postings), `large` (300,024 employees / 500,000 postings), and `1m` stretch.
-Large fixtures live under `.state/bench/` and are never committed.
+`bench` writes `bench-report-<scale>.json` baselines for composed and ordinary
+reports at `1k`, `10k`, `100k`, `large` (300,024 employees / 500,000 postings)
+and `1m`, covering cold/warm refresh, ordinary single-query refresh,
+first/middle/last paged reads, CSV/PDF exports, standalone MADQL nested/WITH
+programs, peak RSS (`/usr/bin/time -l` macOS, `-v` Linux), temporary storage,
+output hashes and correctness checks against direct SQLite fixture values.
+Reports also record source revision, binary SHA-256 and `mad version --json`,
+build configuration, and hardware.  Use the `madql` subcommand for a
+standalone MADQL-only report (`bench-madql-report-<scale>.json`) with
+configurable budgets: `--madql-budget-mode default|explicit|both` and
+`--madql-timeout-ms`, `--madql-max-rows`, `--madql-max-bytes`,
+`--madql-max-temp-bytes`.  Standalone MADQL has no result cache, so its runs
+are recorded as cold-only.  `selfcheck` runs a fast deterministic 1k
+correctness/schema check; neither it nor the benchmarks are part of ordinary
+PR CI.  Large fixtures live under `.state/bench/` and are never committed;
+PDF export is skipped above `--pdf-max-rows` (default 100000) and the skip is
+recorded explicitly.
 
 ## Layout
 
 * `payroll-lab.sh`, `payroll-lab.ps1` — single opt-in entry point.
-* `lib/payroll_recipe.py` — deterministic recipe constants and row generators.
-* `lib/payroll_generate.py` — SQLite fixtures and unified reference database.
+* `lib/payroll_recipe.py` — deterministic recipe constants and row generators,
+  including the synthetic employee directory for distributable samples.
+* `lib/payroll_generate.py` — SQLite fixtures, distribution source writer and
+  unified reference database.
 * `lib/payroll_oracle.py` — independent Python expected results and digests.
 * `lib/payroll_live.py` — provisioning, seeding, verification and cleanup.
-* `lib/payroll_samples.py` — builds and verifies the `.mad` sample families.
-* `lib/payroll_madql.py`, `madql/` — nested/WITH MADQL programs and verifier.
+* `lib/payroll_samples.py` — builds and verifies the `.mad` sample families
+  and the curated `Samples/Reports/Payroll/` distribution folder.
+* `lib/payroll_madql.py`, `madql/` — nested/WITH MADQL programs (flagship, six-source four-level ledger, edge semantics and edge joins), verifier and direct SQLite ledger reference.
 * `lib/payroll_harness.py` — credential/timing/publication acceptance matrix.
 * `lib/payroll_large.py` — opt-in large-scale live document/MADQL/overlap verifier.
 * `lib/payroll_surfaces.py` — CLI and `mad serve` surface evidence.
@@ -182,7 +243,8 @@ Large fixtures live under `.state/bench/` and are never committed.
 * `lib/payroll_bench.py` — performance/resource baselines.
 * `Tools/MADPayrollSampleMaker.m` — production-API document authoring tool.
 * `Tools/MADPayrollLabHarness.m` — in-process credential/timing harness.
-* `fixtures/employees-1000.tsv` — pinned 1000-employee subset (34.5 KB).
+* `fixtures/employees-1000.tsv` — pinned 1000-employee lab subset (34.5 KB);
+  attribution and CC BY-SA 3.0 notice in `fixtures/README.md`.
 * `Tools/MADPayrollAppCheck.m` — AppKit Designer/Viewer/save/reopen check.
 * `build-tools.sh` — builds all three native tools (sample maker, credential
   harness, AppKit check) against `Mac/build` frameworks.
