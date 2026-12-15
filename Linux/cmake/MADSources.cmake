@@ -78,6 +78,7 @@ set(MAD_SOURCES
 	"${SOURCE_DIR}/MADNotificationDidFormatPage.m"
 	"${SOURCE_DIR}/MADNotificationFileUpdate.m"
 	"${SOURCE_DIR}/MADOperationRefresh.m"
+	"${SOURCE_DIR}/MADRefreshTelemetry.m"
 	"${SOURCE_DIR}/MADOperationRefreshInitialize.m"
 	"${SOURCE_DIR}/MADOperationRefreshInitalizeMainDataTable.m"
 	"${SOURCE_DIR}/MADOperationUniqueUrlForFilename.m"

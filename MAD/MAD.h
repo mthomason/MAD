@@ -129,6 +129,7 @@ FOUNDATION_EXPORT const unsigned char MADVersionString[];
 #import <MAD/MADCurrencyFormatter.h>
 #import <MAD/MADDesignerLayout.h>
 #import <MAD/MADDocumentDataProtocol.h>
+#import <MAD/MADRefreshTelemetry.h>
 #import <MAD/MADDocumentObjectType.h>
 #import <MAD/MADDocumentObjectTypeDescriptor.h>
 #import <MAD/MADDocumentProtocol.h>

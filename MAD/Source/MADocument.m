@@ -12,6 +12,7 @@
 
 #include <TargetConditionals.h>
 #if TARGET_OS_IPHONE
+#import <Foundation/NSLock.h>
 #import "MADocument.h"
 #import <MAD/RptqStoreContext.h>
 #import "MADModel.h"
@@ -30,6 +31,7 @@
 #import "MADocumentDesignerProtocol.h"
 #import "MADSectionLayoutManager.h"
 #import "MADQueryFull.h"
+#import "MADRefreshTelemetry.h"
 #import "MADConstants.h"
 #import "MADocumentState.h"
 #import "MADReportFormatter.h"
@@ -162,6 +164,8 @@ void madwarn(char *__unused err,  const char *__unused err2) { }
 @property (nonatomic, readwrite, strong) MADDesignerQuery *designerQuery;
 @property (nonatomic, readwrite, strong) MADDesignerLayout *designerLayout;
 @property (nonatomic, readwrite, strong) MADDesignerViewer *designerViewer;
+@property (nonatomic, strong) NSLock *publicationGateLock;
+@property (nonatomic, strong) NSRecursiveLock *publicationStateLock;
 
 @end
 
@@ -176,6 +180,9 @@ void madwarn(char *__unused err,  const char *__unused err2) { }
 @synthesize dataTable = _dataTable;
 @synthesize reportFormatter = _reportFormatter;
 @synthesize cachedData = _cachedData;
+@synthesize currentResult = _currentResult;
+@synthesize pendingResult = _pendingResult;
+@synthesize nodeResults = _nodeResults;
 
 #pragma mark -
 #pragma mark Adjust
@@ -233,17 +240,65 @@ void madwarn(char *__unused err,  const char *__unused err2) { }
 		return;
 	}
 	NSError *error = nil;
-	BOOL loaded = [datatable loadFromCacheWithUrl:self.urlDataTableCache error:&error];
+	NSURL *cacheURL = self.urlDataTableCache;
+	BOOL loaded = [datatable loadFromCacheWithUrl:cacheURL error:&error];
 	if (error != nil && error.code != -215) {
 		os_log_error(GetMadLog(), "Error: %@", error);
 	}
 	self.dataTable = datatable;
-	self.currentResult = loaded ? [MADDataResult resultWithDataTable: datatable
-														columnMapURL: self.urlDataTableCache] : nil;
+	MADDataResult *loadedResult = loaded ? [MADDataResult resultWithDataTable: datatable
+																columnMapURL: cacheURL] : nil;
+	if (loadedResult != nil) {
+		MADRefreshTelemetry *telemetry = MADRefreshTelemetryReadSidecar(loadedResult.identifier,
+			cacheURL.URLByDeletingLastPathComponent);
+		if (telemetry != nil && [telemetry.generationIdentifier isEqualToString: loadedResult.identifier]) {
+			loadedResult.refreshTelemetry = telemetry;
+		}
+	}
+	self.currentResult = loadedResult;
 	self.nodeResults = nil;
 }
 
 #pragma mark - Publication
+
+- (MADDataResult *)currentResult {
+	[_publicationStateLock lock];
+	MADDataResult *result = _currentResult;
+	[_publicationStateLock unlock];
+	return result;
+}
+
+- (void)setCurrentResult:(MADDataResult *)result {
+	[_publicationStateLock lock];
+	_currentResult = result;
+	[_publicationStateLock unlock];
+}
+
+- (MADDataResult *)pendingResult {
+	[_publicationStateLock lock];
+	MADDataResult *result = _pendingResult;
+	[_publicationStateLock unlock];
+	return result;
+}
+
+- (void)setPendingResult:(MADDataResult *)result {
+	[_publicationStateLock lock];
+	_pendingResult = result;
+	[_publicationStateLock unlock];
+}
+
+- (NSDictionary<NSNumber *, MADDataResult *> *)nodeResults {
+	[_publicationStateLock lock];
+	NSDictionary<NSNumber *, MADDataResult *> *results = _nodeResults;
+	[_publicationStateLock unlock];
+	return results;
+}
+
+- (void)setNodeResults:(NSDictionary<NSNumber *, MADDataResult *> *)results {
+	[_publicationStateLock lock];
+	_nodeResults = [results copy];
+	[_publicationStateLock unlock];
+}
 
 - (MADDataResult *)beginRefreshResultWithError:(NSError * __autoreleasing *)error {
 	// Establish the last published result from the cache before staging the next
@@ -259,16 +314,30 @@ void madwarn(char *__unused err,  const char *__unused err2) { }
 	NSURL *columnMapURL = [self.cachedFilesDirectory URLByAppendingPathComponent:
 		[generation stringByAppendingPathExtension:@"mdcache"]];
 
-	self.pendingResult = [[MADDataResult alloc] initWithIdentifier: generation
-														 dataTable: table
-													rowDatabaseURL: table.rowDatabaseURL
-													  columnMapURL: columnMapURL];
-	return self.pendingResult;
+	MADDataResult *pending = [[MADDataResult alloc] initWithIdentifier: generation
+															dataTable: table
+													   rowDatabaseURL: table.rowDatabaseURL
+														 columnMapURL: columnMapURL];
+	[_publicationGateLock lock];
+	[_publicationStateLock lock];
+	_pendingResult = pending;
+	[_publicationStateLock unlock];
+	[_publicationGateLock unlock];
+	return pending;
 }
 
 - (BOOL)publishPendingResultWithError:(NSError * __autoreleasing *)error {
-	MADDataResult *pending = self.pendingResult;
-	if (pending == nil) {
+	return [self publishPendingResult: self.pendingResult
+				installingNodeResults: nil
+					 refreshTelemetry: nil
+								error: error];
+}
+
+- (BOOL)publishPendingResult:(MADDataResult *)pendingResult
+	   installingNodeResults:(NSDictionary<NSNumber *, MADDataResult *> *)nodeResults
+			refreshTelemetry:(MADRefreshTelemetry *)telemetry
+					   error:(NSError * __autoreleasing *)error {
+	if (pendingResult == nil) {
 		if (error != NULL) {
 			*error = [NSError errorWithDomain: NSStringFromClass([self class])
 										  code: 1
@@ -276,20 +345,29 @@ void madwarn(char *__unused err,  const char *__unused err2) { }
 		}
 		return NO;
 	}
+	if (telemetry != nil && telemetry.generationIdentifier.length > 0 &&
+		![telemetry.generationIdentifier isEqualToString: pendingResult.identifier]) {
+		if (error != NULL) {
+			*error = [NSError errorWithDomain: NSStringFromClass([self class])
+										  code: 6
+									  userInfo: @{ NSLocalizedDescriptionKey: NSLocalizedString(@"The refresh telemetry does not belong to the staged generation.", @"Telemetry/generation mismatch on publication.") }];
+		}
+		return NO;
+	}
 
 	NSError *writeError = nil;
-	if (![pending.dataTable cacheWithUrl: pending.columnMapURL error: &writeError]) {
+	if (![pendingResult.dataTable cacheWithUrl: pendingResult.columnMapURL error: &writeError]) {
 		if (error != NULL) *error = writeError ?: [NSError errorWithDomain: NSStringFromClass([self class]) code: 2 userInfo: nil];
 		return NO;
 	}
 
-	NSData *columnMap = [NSData dataWithContentsOfURL: pending.columnMapURL options: 0 error: &writeError];
+	NSData *columnMap = [NSData dataWithContentsOfURL: pendingResult.columnMapURL options: 0 error: &writeError];
 	if (columnMap == nil) {
 		if (error != NULL) *error = writeError ?: [NSError errorWithDomain: NSStringFromClass([self class]) code: 3 userInfo: nil];
 		return NO;
 	}
 
-	NSURL *rowDatabaseURL = pending.rowDatabaseURL;
+	NSURL *rowDatabaseURL = pendingResult.rowDatabaseURL;
 	if (rowDatabaseURL == nil || ![[NSFileManager defaultManager] fileExistsAtPath: rowDatabaseURL.path]) {
 		if (error != NULL) {
 			*error = [NSError errorWithDomain: NSStringFromClass([self class])
@@ -299,50 +377,128 @@ void madwarn(char *__unused err,  const char *__unused err2) { }
 		return NO;
 	}
 
+	[_publicationGateLock lock];
+	[_publicationStateLock lock];
+	BOOL isStaged = (_pendingResult == pendingResult);
+	[_publicationStateLock unlock];
+	if (!isStaged) {
+		[_publicationGateLock unlock];
+		if (error != NULL) {
+			*error = [NSError errorWithDomain: NSStringFromClass([self class])
+										  code: 7
+									  userInfo: @{ NSLocalizedDescriptionKey: NSLocalizedString(@"A newer refresh superseded the staged result; it was not published.", @"Stale publication refused.") }];
+		}
+		return NO;
+	}
+
 	// The commit point: the stable column map now points at the staged row file.
 	if (![self writePublishedColumnMapData: columnMap
 									toURL: self.urlDataTableCache
 									error: &writeError]) {
+		[_publicationGateLock unlock];
 		if (error != NULL) *error = writeError ?: [NSError errorWithDomain: NSStringFromClass([self class]) code: 5 userInfo: nil];
 		return NO;
 	}
 
-	self.dataTable = pending.dataTable;
-	self.currentResult = [[MADDataResult alloc] initWithIdentifier: pending.identifier
-														 dataTable: pending.dataTable
-													rowDatabaseURL: pending.rowDatabaseURL
-													  columnMapURL: self.urlDataTableCache];
-	self.pendingResult = nil;
-	self.suppressCacheLoad = NO;
-	[[NSFileManager defaultManager] removeItemAtURL: pending.columnMapURL error: NULL];
+	NSDate *publishedAt = [NSDate date];
+	MADRefreshTelemetry *publishedTelemetry = telemetry != nil
+		? [telemetry telemetryBySettingPublishedAt: publishedAt] : nil;
+	pendingResult.refreshTelemetry = publishedTelemetry;
+	for (NSNumber *key in nodeResults) {
+		nodeResults[key].refreshTelemetry = publishedTelemetry;
+	}
+	MADDataResult *published = [[MADDataResult alloc] initWithIdentifier: pendingResult.identifier
+																dataTable: pendingResult.dataTable
+														   rowDatabaseURL: pendingResult.rowDatabaseURL
+															 columnMapURL: self.urlDataTableCache];
+	published.refreshTelemetry = publishedTelemetry;
+
+	[_publicationStateLock lock];
+	_dataTable = pendingResult.dataTable;
+	_currentResult = published;
+	if (nodeResults != nil) {
+		_nodeResults = [nodeResults copy];
+	}
+	_pendingResult = nil;
+	_suppressCacheLoad = NO;
+	[_publicationStateLock unlock];
+	[_publicationGateLock unlock];
+
+	[[NSFileManager defaultManager] removeItemAtURL: pendingResult.columnMapURL error: NULL];
+
+	if (publishedTelemetry != nil) {
+		NSURL *cacheDirectory = pendingResult.columnMapURL.URLByDeletingLastPathComponent;
+		NSError *telemetryError = nil;
+		if (!MADRefreshTelemetryWriteSidecar(publishedTelemetry, cacheDirectory, &telemetryError)) {
+			os_log_error(GetMadLog(), "Could not write refresh telemetry sidecar: %@",
+						 telemetryError.localizedDescription ?: @"unknown error");
+		}
+	}
 	return YES;
 }
 
 - (void)discardPendingResult {
-	MADDataResult *pending = self.pendingResult;
-	self.pendingResult = nil;
-	if (pending == nil) return;
+	MADDataResult *pending = nil;
+	[_publicationGateLock lock];
+	[_publicationStateLock lock];
+	pending = _pendingResult;
+	_pendingResult = nil;
+	[_publicationStateLock unlock];
+	[_publicationGateLock unlock];
+	(void)[self removeStagedResultFiles: pending];
+}
+
+- (NSError *)discardPendingResult:(MADDataResult *)pendingResult {
+	if (pendingResult == nil) return nil;
+	[_publicationGateLock lock];
+	[_publicationStateLock lock];
+	if (_pendingResult == pendingResult) {
+		_pendingResult = nil;
+	}
+	[_publicationStateLock unlock];
+	[_publicationGateLock unlock];
+	return [self removeStagedResultFiles: pendingResult];
+}
+
+- (NSError *)removeStagedResultFiles:(MADDataResult *)pending {
+	if (pending == nil) return nil;
 	NSURL *rowDatabaseURL = pending.rowDatabaseURL;
 	NSURL *columnMapURL = pending.columnMapURL;
 	MADDataTableFast *table = pending.dataTable;
-	// Close the staged table's handles before removing its files: Windows cannot
-	// delete a file whose handle is still open, and the reader otherwise stays open
-	// for the table's whole lifetime (holding the space on Apple).
 	[table closeConnections];
 	pending = nil;
 
-	// A removal failure is observable but must not clobber the refresh's own error;
-	// the discard is a cleanup, so its result is logged, not returned.
 	NSFileManager *fileManager = [NSFileManager defaultManager];
 	NSError *removeError = nil;
-	if (![fileManager removeItemAtURL: rowDatabaseURL error: &removeError]) {
-		os_log_error(GetMadLog(), "Failed to remove the staged row file %@: %@",
-					 rowDatabaseURL.lastPathComponent, removeError.localizedDescription);
+	NSError *firstFailure = nil;
+	if (rowDatabaseURL != nil && [fileManager fileExistsAtPath: rowDatabaseURL.path]) {
+		if (![fileManager removeItemAtURL: rowDatabaseURL error: &removeError]) {
+			os_log_error(GetMadLog(), "Failed to remove the staged row file %@: %@",
+						 rowDatabaseURL.lastPathComponent, removeError.localizedDescription);
+			firstFailure = removeError;
+		}
 	}
-	if (![fileManager removeItemAtURL: columnMapURL error: &removeError]) {
-		os_log_error(GetMadLog(), "Failed to remove the staged column map %@: %@",
-					 columnMapURL.lastPathComponent, removeError.localizedDescription);
+	if (columnMapURL != nil && [fileManager fileExistsAtPath: columnMapURL.path]) {
+		if (![fileManager removeItemAtURL: columnMapURL error: &removeError]) {
+			os_log_error(GetMadLog(), "Failed to remove the staged column map %@: %@",
+						 columnMapURL.lastPathComponent, removeError.localizedDescription);
+			if (firstFailure == nil) firstFailure = removeError;
+		}
 	}
+	return firstFailure;
+}
+
+- (MADRefreshTelemetry *)refreshTelemetryForResult:(MADDataResult *)result {
+	if (result == nil) return nil;
+	if (result.refreshTelemetry != nil) return result.refreshTelemetry;
+	NSURL *mapURL = result.columnMapURL;
+	NSURL *cacheDirectory = mapURL.URLByDeletingLastPathComponent ?: [self cachedFilesDirectory];
+	MADRefreshTelemetry *telemetry = MADRefreshTelemetryReadSidecar(result.identifier, cacheDirectory);
+	if (telemetry != nil && [telemetry.generationIdentifier isEqualToString: result.identifier]) {
+		result.refreshTelemetry = telemetry;
+		return telemetry;
+	}
+	return nil;
 }
 
 - (BOOL)writePublishedColumnMapData:(NSData *)data toURL:(NSURL *)url error:(NSError * __autoreleasing *)error {
@@ -397,6 +553,8 @@ void madwarn(char *__unused err,  const char *__unused err2) { }
 		_autosaveEnabled = YES;
 		_saveTargetURL = url.copy;
 		_documentStore = [MADDocumentStore storeForDocumentURL: url];
+		_publicationGateLock = [[NSLock alloc] init];
+		_publicationStateLock = [[NSRecursiveLock alloc] init];
 		
 		NSUInteger dataTableIdHash = self.documentStore.cacheNamespaceHash;
 		
@@ -413,8 +571,16 @@ void madwarn(char *__unused err,  const char *__unused err2) { }
 			os_log_error(GetMadLog(), "Error: %@", error);
 		}
 		self.dataTable = datatable;
-		self.currentResult = loaded ? [MADDataResult resultWithDataTable: datatable
-															columnMapURL: cacheUrl] : nil;
+		MADDataResult *loadedResult = loaded ? [MADDataResult resultWithDataTable: datatable
+																	columnMapURL: cacheUrl] : nil;
+		if (loadedResult != nil) {
+			MADRefreshTelemetry *telemetry = MADRefreshTelemetryReadSidecar(loadedResult.identifier,
+				cacheUrl.URLByDeletingLastPathComponent);
+			if (telemetry != nil && [telemetry.generationIdentifier isEqualToString: loadedResult.identifier]) {
+				loadedResult.refreshTelemetry = telemetry;
+			}
+		}
+		self.currentResult = loadedResult;
 		
 		MADocumentState *documentState = [[MADocumentState alloc] init];
 		self.documentStatus = documentState;

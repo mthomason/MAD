@@ -427,6 +427,8 @@
 	4C0DB0A1000000000000F11B /* MADReportExporterPDF.h in Headers */ = {isa = PBXBuildFile; fileRef = 4C0DB0A1000000000000F01B /* MADReportExporterPDF.h */; settings = {ATTRIBUTES = (Public, ); }; };
 	4C0DB0A1000000000000F11C /* MADReportExporterPDF.m in Sources */ = {isa = PBXBuildFile; fileRef = 4C0DB0A1000000000000F01C /* MADReportExporterPDF.m */; };
 		4C0DB0A1000000000000D007 /* MADOperationRefresh.h in Headers */ = {isa = PBXBuildFile; fileRef = 4C0DB0A1000000000000D001 /* MADOperationRefresh.h */; settings = {ATTRIBUTES = (Public, ); }; };
+		4C0DB0A1000000000000D103 /* MADRefreshTelemetry.h in Headers */ = {isa = PBXBuildFile; fileRef = 4C0DB0A1000000000000D101 /* MADRefreshTelemetry.h */; settings = {ATTRIBUTES = (Public, ); }; };
+		4C0DB0A1000000000000D104 /* MADRefreshTelemetry.m in Sources */ = {isa = PBXBuildFile; fileRef = 4C0DB0A1000000000000D102 /* MADRefreshTelemetry.m */; };
 		4C0DB0A1000000000000D00A /* MADOperationRefresh.m in Sources */ = {isa = PBXBuildFile; fileRef = 4C0DB0A1000000000000D002 /* MADOperationRefresh.m */; };
 		4C0DB0A1000000000000D008 /* MADOperationRefreshInitialize.h in Headers */ = {isa = PBXBuildFile; fileRef = 4C0DB0A1000000000000D003 /* MADOperationRefreshInitialize.h */; settings = {ATTRIBUTES = (Public, ); }; };
 		4C0DB0A1000000000000D00B /* MADOperationRefreshInitialize.m in Sources */ = {isa = PBXBuildFile; fileRef = 4C0DB0A1000000000000D004 /* MADOperationRefreshInitialize.m */; };
@@ -1061,6 +1063,8 @@
 		4C0DB0A1000000000000D003 /* MADOperationRefreshInitialize.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; path = MADOperationRefreshInitialize.h; sourceTree = "<group>"; };
 		4C0DB0A1000000000000D004 /* MADOperationRefreshInitialize.m */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.objc; path = MADOperationRefreshInitialize.m; sourceTree = "<group>"; };
 		4C0DB0A1000000000000D005 /* MADOperationRefreshInitalizeMainDataTable.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; path = MADOperationRefreshInitalizeMainDataTable.h; sourceTree = "<group>"; };
+		4C0DB0A1000000000000D101 /* MADRefreshTelemetry.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; path = MADRefreshTelemetry.h; sourceTree = "<group>"; };
+		4C0DB0A1000000000000D102 /* MADRefreshTelemetry.m */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.objc; path = MADRefreshTelemetry.m; sourceTree = "<group>"; };
 		4C0DB0A1000000000000D006 /* MADOperationRefreshInitalizeMainDataTable.m */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.objc; path = MADOperationRefreshInitalizeMainDataTable.m; sourceTree = "<group>"; };
 		4CB98DB31F43F0A00043B583 /* MADOperationCreateDocumentSaveAndCloseNewDocument.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; path = MADOperationCreateDocumentSaveAndCloseNewDocument.h; sourceTree = "<group>"; };
 		4CB98DB41F43F0A00043B583 /* MADOperationCreateDocumentSaveAndCloseNewDocument.m */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.objc; path = MADOperationCreateDocumentSaveAndCloseNewDocument.m; sourceTree = "<group>"; };
@@ -1660,6 +1664,8 @@
 				4C0DB0A1000000000000D004 /* MADOperationRefreshInitialize.m */,
 				4C0DB0A1000000000000D005 /* MADOperationRefreshInitalizeMainDataTable.h */,
 				4C0DB0A1000000000000D006 /* MADOperationRefreshInitalizeMainDataTable.m */,
+				4C0DB0A1000000000000D101 /* MADRefreshTelemetry.h */,
+				4C0DB0A1000000000000D102 /* MADRefreshTelemetry.m */,
 				4CB98DB31F43F0A00043B583 /* MADOperationCreateDocumentSaveAndCloseNewDocument.h */,
 				4CB98DB41F43F0A00043B583 /* MADOperationCreateDocumentSaveAndCloseNewDocument.m */,
 				4CB98DB51F43F0A00043B583 /* MADOperationDocumentCloseDocument.h */,
@@ -2243,6 +2249,7 @@
 				4C0DB0A1000000000000F119 /* MADReportExporterHTMLFlow.h in Headers */,
 				4C0DB0A1000000000000F11B /* MADReportExporterPDF.h in Headers */,
 				4C0DB0A1000000000000D007 /* MADOperationRefresh.h in Headers */,
+				4C0DB0A1000000000000D103 /* MADRefreshTelemetry.h in Headers */,
 				4C0DB0A1000000000000D008 /* MADOperationRefreshInitialize.h in Headers */,
 				4C0DB0A1000000000000D009 /* MADOperationRefreshInitalizeMainDataTable.h in Headers */,
 				4C401DEF1BAE3BD900BAE5FC /* MADQueryMaxFieldLength.h in Headers */,
@@ -2505,6 +2512,7 @@
 				4C0DB0A1000000000000F11A /* MADReportExporterHTMLFlow.m in Sources */,
 				4C0DB0A1000000000000F11C /* MADReportExporterPDF.m in Sources */,
 				4C0DB0A1000000000000D00A /* MADOperationRefresh.m in Sources */,
+				4C0DB0A1000000000000D104 /* MADRefreshTelemetry.m in Sources */,
 				4C0DB0A1000000000000D00B /* MADOperationRefreshInitialize.m in Sources */,
 				4C0DB0A1000000000000D00C /* MADOperationRefreshInitalizeMainDataTable.m in Sources */,
 				4C7044F71E2ED880001F2C7A /* MADQueryCacheIndexCreateTemplate.m in Sources */,

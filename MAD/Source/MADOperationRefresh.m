@@ -8,6 +8,7 @@
 
 #import "MADOperationRefresh.h"
 #import "MADOperationRefreshInitialize.h"
+#import "MADOperationRefreshInitalizeMainDataTable.h"
 #import <MADFoundation/madlog.h>
 
 #import <MADAPI/MADDatabaseConnection.h>
@@ -52,23 +53,133 @@
 #import <sqlite3.h>
 
 #import <Foundation/NSFileManager.h>
+#import <Foundation/NSLock.h>
 #import <Foundation/NSUUID.h>
 
 
 // The operation's own domain.  It used to borrow @"MADCache" for a missing
 // credential, which reads as a fault in the result cache rather than in the
 // credentials the caller never supplied.
-static NSString * const MADOperationRefreshErrorDomain = @"com.everydayapps.operation.refresh";
+NSString * const MADOperationRefreshErrorDomain = @"com.everydayapps.operation.refresh";
 
 NSString * const MADOperationRefreshSourceNameKey = @"MADOperationRefreshSourceName";
 NSString * const MADOperationRefreshSourceConnectionStringKey = @"MADOperationRefreshSourceConnectionString";
 NSString * const MADOperationRefreshSourceQueryIdentifierKey = @"MADOperationRefreshSourceQueryIdentifier";
 
-static const short errCache = 2;
-static const short errMissingCredentials = 3;
-static const short errExecute = 4;
-static const short errNoPendingResult = 5;
 static const short errNoDocument = 3842;
+
+static NSError *MADOperationRefreshCancelledError(void) {
+	return [NSError errorWithDomain: MADOperationRefreshErrorDomain
+							   code: MADOperationRefreshErrorCancelled
+						   userInfo: @{
+		NSLocalizedDescriptionKey : NSLocalizedString(@"The refresh was cancelled before publication.", @"Refresh cancelled before publication."),
+		NSLocalizedFailureReasonErrorKey : NSLocalizedString(@"Cancellation took effect before the new result was committed; the previous result was left unchanged.", @"Refresh cancellation reason."),
+		@"code": @"E_CANCELLED"
+	}];
+}
+
+static BOOL MADOperationRefreshIsCancellationError(id error) {
+	return [error isKindOfClass: [NSError class]] &&
+		[((NSError *)error).domain isEqualToString: MADOperationRefreshErrorDomain] &&
+		((NSError *)error).code == MADOperationRefreshErrorCancelled;
+}
+
+static BOOL MADOperationRefreshErrorsContainCancellation(NSArray *errors) {
+	for (id error in errors) {
+		if (MADOperationRefreshIsCancellationError(error)) return YES;
+	}
+	return NO;
+}
+
+/// The one place the cancellation-versus-publication decision is made.  A
+/// cancellation requested before -enterCommitForOperation: wins; one requested
+/// once that returns YES is late and ignored, so a committed publication always
+/// reports its own success or failure.  The lock covers only the small state
+/// transition, never network calls, staging I/O or callbacks.
+@interface MADRefreshCommitGate : NSObject
+@property (nonatomic, readonly) BOOL commitReached;
+@property (nonatomic, readonly) BOOL cancelledBeforeCommit;
+@property (nonatomic, readonly) BOOL lateCancellationIgnored;
+- (BOOL)requestCancel;
+- (BOOL)cancellationRequestedForOperation:(NSOperation *)operation;
+- (BOOL)enterCommitForOperation:(NSOperation *)operation;
+- (void)close;
+@end
+
+@implementation MADRefreshCommitGate {
+	NSLock *_lock;
+	BOOL _commitReached;
+	BOOL _cancelRequested;
+	BOOL _lateCancelIgnored;
+	BOOL _closed;
+}
+
+- (instancetype)init {
+	if (self = [super init]) {
+		_lock = [[NSLock alloc] init];
+	}
+	return self;
+}
+
+- (BOOL)requestCancel {
+	[_lock lock];
+	if (_commitReached || _closed) {
+		if (_commitReached) _lateCancelIgnored = YES;
+		[_lock unlock];
+		return NO;
+	}
+	_cancelRequested = YES;
+	[_lock unlock];
+	return YES;
+}
+
+- (BOOL)cancellationRequestedForOperation:(NSOperation *)operation {
+	[_lock lock];
+	BOOL requested = _cancelRequested;
+	[_lock unlock];
+	return requested || operation.isCancelled;
+}
+
+- (BOOL)enterCommitForOperation:(NSOperation *)operation {
+	[_lock lock];
+	if (_cancelRequested || _closed || operation.isCancelled) {
+		_cancelRequested = YES;
+		[_lock unlock];
+		return NO;
+	}
+	_commitReached = YES;
+	[_lock unlock];
+	return YES;
+}
+
+- (void)close {
+	[_lock lock];
+	_closed = YES;
+	[_lock unlock];
+}
+
+- (BOOL)commitReached {
+	[_lock lock];
+	BOOL value = _commitReached;
+	[_lock unlock];
+	return value;
+}
+
+- (BOOL)cancelledBeforeCommit {
+	[_lock lock];
+	BOOL value = _cancelRequested && !_commitReached;
+	[_lock unlock];
+	return value;
+}
+
+- (BOOL)lateCancellationIgnored {
+	[_lock lock];
+	BOOL value = _lateCancelIgnored;
+	[_lock unlock];
+	return value;
+}
+
+@end
 
 // The portable store context is main-queue-owned.  Marshal store reads onto
 // the main queue (inline when already there) rather than taking a lock in
@@ -137,10 +248,6 @@ static void MADOperationRefreshRunOnMain(dispatch_block_t block) {
 
 @end
 
-@interface MADOperationRefresh ()
-@property (nonatomic, weak) id <MADDocumentDataProtocol> document;
-@end
-
 static void MADApplyDocumentTransport(id<MADDocumentDataProtocol> document,
 									  MADDatabaseConnection *connection,
 									  int64_t queryIdentifier) {
@@ -159,7 +266,6 @@ static void MADApplyDocumentTransport(id<MADDocumentDataProtocol> document,
 	transport.transportCAPath = configuration[@"ca"];
 	transport.transportCAContentSha256 = configuration[@"caSha256"];
 }
-
 
 /// A report may not silently turn a non-finite source value into NULL or a
 /// numeric string.  Scan the staged table before publication; the first such
@@ -293,21 +399,45 @@ static BOOL MADRefreshTableHasNonFiniteValue(MADDataTable *table, NSString **det
 	return NO;
 }
 
-static void MADRemoveStagedLeafFiles(MADDataTableFast *table, NSURL *columnMapURL) {
-	if (table == nil) return;
+static NSError *MADRemoveStagedLeafFiles(MADDataTableFast *table, NSURL *columnMapURL) {
+	if (table == nil) return nil;
 	NSUInteger tag = table.tag;
 	NSURL *rowURL = table.rowDatabaseURL;
 	NSURL *directory = rowURL.URLByDeletingLastPathComponent;
 	[table closeConnections];
 	NSFileManager *fileManager = [NSFileManager defaultManager];
-	if (rowURL != nil) [fileManager removeItemAtURL: rowURL error: NULL];
-	if (columnMapURL != nil) [fileManager removeItemAtURL: columnMapURL error: NULL];
+	NSError *removeError = nil;
+	NSError *firstFailure = nil;
+	if (rowURL != nil && [fileManager fileExistsAtPath: rowURL.path]) {
+		if (![fileManager removeItemAtURL: rowURL error: &removeError]) firstFailure = removeError;
+	}
+	if (columnMapURL != nil && [fileManager fileExistsAtPath: columnMapURL.path]) {
+		if (![fileManager removeItemAtURL: columnMapURL error: &removeError] && firstFailure == nil) {
+			firstFailure = removeError;
+		}
+	}
 	if (directory != nil) {
 		NSURL *tagURL = [directory URLByAppendingPathComponent:
 			[[NSString stringWithFormat: @"%lu", (unsigned long)tag] stringByAppendingPathExtension: @"maddb"]];
-		[fileManager removeItemAtURL: tagURL error: NULL];
+		if ([fileManager fileExistsAtPath: tagURL.path] &&
+			![fileManager removeItemAtURL: tagURL error: &removeError] && firstFailure == nil) {
+			firstFailure = removeError;
+		}
 	}
+	return firstFailure;
 }
+
+@interface MADOperationRefresh ()
+@property (nonatomic, weak) id <MADDocumentDataProtocol> document;
+@property (nonatomic, strong) MADRefreshCommitGate *commitGate;
+@property (nonatomic, strong) NSMutableArray<NSError *> *mutableCleanupErrors;
+@property (nonatomic, readwrite, strong, nullable) MADDataResult *stagedResult;
+@property (nonatomic, readwrite, strong, nullable) MADRefreshTelemetry *publishedTelemetry;
+@property (nonatomic, strong, nullable) MADRefreshTelemetryBuilder *telemetryBuilder;
+@property (nonatomic) NSTimeInterval startedUptime;
+@property (nonatomic) BOOL stagingDiscarded;
+@property (nonatomic) BOOL finishPrepared;
+@end
 
 @implementation MADOperationRefresh
 
@@ -318,36 +448,196 @@ static void MADRemoveStagedLeafFiles(MADDataTableFast *table, NSURL *columnMapUR
 - (instancetype)initWithDocument:(id <MADDocumentDataProtocol>)document {
 	if (self = [super init]) {
 		_document = document;
+		_commitGate = [[MADRefreshCommitGate alloc] init];
+		_mutableCleanupErrors = [NSMutableArray array];
 	}
 	return self;
 }
 
 - (BOOL)isAsynchronous { return YES; }
 
-- (void)execute {
+- (BOOL)cancelledBeforeCommit {
+	return self.commitGate.cancelledBeforeCommit;
+}
+
+- (BOOL)lateCancellationIgnored {
+	return self.commitGate.lateCancellationIgnored;
+}
+
+- (NSArray<NSError *> *)cleanupErrors {
+	return [self.mutableCleanupErrors copy];
+}
+
+- (void)cancel {
+	if (![self.commitGate requestCancel]) {
+		os_log_debug(GetMadLog(), "Refresh cancel ignored after publication commitment (%p).", self);
+		return;
+	}
+	[super cancel];
+}
+
+- (BOOL)cancellationRequested {
+	return [self.commitGate cancellationRequestedForOperation: self];
+}
+
+- (nullable MADDataResult *)stagedResultFromDependency {
+	for (NSOperation *dependency in self.dependencies) {
+		if ([dependency conformsToProtocol: @protocol(MADOperationRefreshInitializeMainDataTableProtocol)] &&
+			[dependency respondsToSelector: @selector(stagedResult)]) {
+			MADDataResult *result = ((id <MADOperationRefreshInitializeMainDataTableProtocol>)dependency).stagedResult;
+			if (result != nil) return result;
+		}
+	}
+	return nil;
+}
+
+/// Discards staging this operation owns, at most once, and reports any removal
+/// failure without changing the caller's outcome.
+- (NSArray<NSError *> *)discardOwnedStaging:(nullable MADDataResult *)staged {
+	if (staged == nil || self.stagingDiscarded) return @[];
+	self.stagingDiscarded = YES;
 	id <MADDocumentDataProtocol> document = self.document;
-	if (self.cancelled) {
-		[document discardPendingResult];
-		return [self finish];
+	if (document == nil) return @[];
+	NSError *cleanupError = [document discardPendingResult: staged];
+	if (cleanupError == nil) return @[];
+	[self.mutableCleanupErrors addObject: cleanupError];
+	return @[cleanupError];
+}
+
+- (NSArray<NSError *> *)recordCleanupErrorsFromArray:(nullable NSArray<NSError *> *)errors {
+	if (errors.count == 0) return @[];
+	NSMutableArray<NSError *> *recorded = [NSMutableArray array];
+	for (NSError *error in errors) {
+		if (error == nil) continue;
+		[self.mutableCleanupErrors addObject: error];
+		[recorded addObject: error];
+	}
+	return [recorded copy];
+}
+
+- (void)completeFinishedWithErrors:(NSArray<NSError *> *)errors {
+	if (self.finishPrepared) return;
+	self.finishPrepared = YES;
+	[self.commitGate close];
+	[super finish: errors];
+}
+
+- (void)completeWithError:(nullable NSError *)primary cleanupErrors:(nullable NSArray<NSError *> *)cleanup {
+	NSMutableArray<NSError *> *errors = [NSMutableArray array];
+	if (primary != nil) [errors addObject: primary];
+	[errors addObjectsFromArray: cleanup ?: @[]];
+	[self completeFinishedWithErrors: errors];
+}
+
+- (void)finishCancelledWithCleanup:(nullable NSArray<NSError *> *)cleanup {
+	NSMutableArray<NSError *> *errors = [NSMutableArray arrayWithObject: MADOperationRefreshCancelledError()];
+	[errors addObjectsFromArray: cleanup ?: @[]];
+	[self completeFinishedWithErrors: errors];
+}
+
+/// Override point for test-only synchronization before the commitment boundary.
+/// A test subclass or swizzle may pause at entry; a cancel requested while it is
+/// paused still wins because the boundary below has not been crossed.  Once this
+/// method's superclass implementation enters the commit, cancellation is late.
+- (BOOL)commitStagedPublicationWithError:(NSError * __autoreleasing *)error {
+	if (![self.commitGate enterCommitForOperation: self]) {
+		if (error != NULL) *error = MADOperationRefreshCancelledError();
+		return NO;
+	}
+	MADRefreshTelemetry *telemetry = nil;
+	if (self.telemetryBuilder != nil) {
+		NSTimeInterval elapsed = [NSProcessInfo processInfo].systemUptime - self.startedUptime;
+		if (elapsed < 0 || !isfinite(elapsed)) elapsed = 0;
+		[self.telemetryBuilder setTotalRefreshSeconds: elapsed];
+		telemetry = [self.telemetryBuilder telemetry];
+	}
+	NSError *publishError = nil;
+	id <MADDocumentDataProtocol> document = self.document;
+	BOOL published = [document publishPendingResult: self.stagedResult
+							  installingNodeResults: nil
+								   refreshTelemetry: telemetry
+											  error: &publishError];
+	if (!published) {
+		if (error != NULL) {
+			*error = publishError ?: [NSError errorWithDomain: MADOperationRefreshErrorDomain
+														code: MADOperationRefreshErrorCache
+													userInfo: @{ NSLocalizedDescriptionKey:
+						NSLocalizedString(@"The refresh result could not be published.", @"Refresh publication failure without a detail.") }];
+		}
+		return NO;
+	}
+	self.publishedTelemetry = self.stagedResult.refreshTelemetry ?: telemetry;
+	return YES;
+}
+
+/// Base -main calls -finish when the operation was cancelled before execution
+/// (or when conditions failed); clean up the staging owned by this refresh chain
+/// before observers are notified.
+- (void)finish:(nullable NSArray<NSError *> *)errors {
+	if (self.finishPrepared) {
+		[super finish: errors];
+		return;
+	}
+	self.finishPrepared = YES;
+	NSMutableArray<NSError *> *all = [NSMutableArray arrayWithArray: errors ?: @[]];
+	if (!self.commitGate.commitReached && (self.isCancelled || all.count > 0)) {
+		if (!self.stagingDiscarded) {
+			MADDataResult *staged = self.stagedResult ?: [self stagedResultFromDependency];
+			if (staged != nil) {
+				NSArray<NSError *> *cleanup = [self discardOwnedStaging: staged];
+				[all addObjectsFromArray: cleanup];
+			}
+		}
+	}
+	if (self.isCancelled && !self.commitGate.commitReached &&
+		!MADOperationRefreshErrorsContainCancellation(all)) {
+		[all addObject: MADOperationRefreshCancelledError()];
+	}
+	[self.commitGate close];
+	[super finish: all];
+}
+
+- (void)execute {
+	self.startedUptime = [NSProcessInfo processInfo].systemUptime;
+	id <MADDocumentDataProtocol> document = self.document;
+
+	if (self.cancellationRequested) {
+		MADDataResult *staged = [self stagedResultFromDependency] ?: document.pendingResult;
+		self.stagedResult = staged;
+		[self finishCancelledWithCleanup: [self discardOwnedStaging: staged]];
+		return;
 	}
 
 	if (!document) {
 		NSError *docNullError = [[NSError alloc] initWithDomain: MADOperationRefreshErrorDomain
 														   code: errNoDocument
 													   userInfo: nil];
-		[self finishWithError:docNullError];
+		[self completeWithError: docNullError cleanupErrors: nil];
 		return;
 	}
 
+	MADDataResult *staged = [self stagedResultFromDependency];
+	if (staged == nil) staged = document.pendingResult;
+	self.stagedResult = staged;
 	// Never write into the live result: the initializer must have staged one.
-	if (document.pendingResult == nil) {
+	if (staged == nil) {
 		NSError *error = [NSError errorWithDomain: MADOperationRefreshErrorDomain
-											code: errNoPendingResult
+											code: MADOperationRefreshErrorNoPendingResult
 										userInfo: @{
 			NSLocalizedDescriptionKey : NSLocalizedString(@"The refresh result was not staged.", @"No staged result to fill."),
 			NSLocalizedFailureReasonErrorKey : NSLocalizedString(@"The refresh's initializer did not create a pending result.", @"The refresh's initializer did not create a pending result.")
 		}];
-		[self finishWithError:error];
+		[self completeWithError: error cleanupErrors: nil];
+		return;
+	}
+	if (document.pendingResult != staged) {
+		NSError *stale = [NSError errorWithDomain: MADOperationRefreshErrorDomain
+											code: MADOperationRefreshErrorStale
+										userInfo: @{
+			NSLocalizedDescriptionKey : NSLocalizedString(@"A newer refresh superseded this refresh's staged result; it was not published.", @"Stale refresh refused."),
+			NSLocalizedFailureReasonErrorKey : NSLocalizedString(@"Another refresh staged a new result before this one could publish.", @"Stale refresh reason."),
+		}];
+		[self completeWithError: stale cleanupErrors: [self discardOwnedStaging: staged]];
 		return;
 	}
 
@@ -355,36 +645,28 @@ static void MADRemoveStagedLeafFiles(MADDataTableFast *table, NSURL *columnMapUR
 	if (document.database.delegate == nil) {
 		document.database.delegate = (id <MADDatabaseResultsProtocol>)document;
 	}
-	
+
 	if ([document.database.databaseConnection requiresCredentials]) {
-		
 		for (NSOperation *dependency in self.dependencies) {
 			if ([dependency conformsToProtocol:@protocol(MADOperationHoldsCredentialsProtocol)] &&
 				((id <MADOperationHoldsCredentialsProtocol>)dependency).gotCredentials) {
 				credientals = ((id <MADOperationHoldsCredentialsProtocol>)dependency).credentials;
 			}
 		}
-		
 		if (credientals == nil) {
-			// This is a missing credential, not a cache fault: the database wants
-			// credentials and no dependency supplied any.  It used to report domain
-			// @"MADCache" with code errCache + 1, which points the reader at the
-			// result cache.  See docs/project/registers/BUGS.md.
 			NSError *error = [NSError errorWithDomain: MADOperationRefreshErrorDomain
-												 code: errMissingCredentials
+												 code: MADOperationRefreshErrorMissingCredentials
 											 userInfo: @{
 				NSLocalizedDescriptionKey : NSLocalizedString(@"Credentials required", @"Credentials required"),
 				NSLocalizedFailureReasonErrorKey : NSLocalizedString(@"The database requires credentials and none were supplied.", @"The database requires credentials and none were supplied.")
 			}];
-			[document discardPendingResult];
-			[self finishWithError:error];
+			[self completeWithError: error cleanupErrors: [self discardOwnedStaging: staged]];
 			return;
 		}
 	}
 
-	if (self.cancelled) {
-		[document discardPendingResult];
-		[self finish];
+	if (self.cancellationRequested) {
+		[self finishCancelledWithCleanup: [self discardOwnedStaging: staged]];
 		return;
 	}
 	NSError * __autoreleasing eerror = NULL;
@@ -392,16 +674,13 @@ static void MADRemoveStagedLeafFiles(MADDataTableFast *table, NSURL *columnMapUR
 	id dbconn = [document.database connectWithConnection: connectionSettings
 											  credentals: credientals
 										 connectionError: &eerror];
-	
 	if (eerror != nil) {
 		NSError *error = [eerror copy];
-		[document discardPendingResult];
-		[self finishWithError:error];
+		[self completeWithError: error cleanupErrors: [self discardOwnedStaging: staged]];
 		return;
 	}
-	if (self.cancelled) {
-		[document discardPendingResult];
-		[self finish];
+	if (self.cancellationRequested) {
+		[self finishCancelledWithCleanup: [self discardOwnedStaging: staged]];
 		return;
 	}
 
@@ -422,32 +701,33 @@ static void MADRemoveStagedLeafFiles(MADDataTableFast *table, NSURL *columnMapUR
 	});
 	[document dataTableSetDataDelegate:document];
 
-	if (self.cancelled) {
-		[document discardPendingResult];
-		[self finish];
+	if (self.cancellationRequested) {
+		[self finishCancelledWithCleanup: [self discardOwnedStaging: staged]];
 		return;
 	}
 	// Stage the rows in the refresh's own table; the current result stays the
-	// one consumers read until -publishPendingResultWithError: succeeds.
-	MADDataTableFast *resultTable = document.pendingResult.dataTable;
+	// one consumers read until -publishPendingResult:... succeeds.
+	MADDataTableFast *resultTable = staged.dataTable;
 	if ([document.database respondsToSelector: @selector(setQueryCancellationCheck:)]) {
 		__weak MADOperationRefresh *weakSelf = self;
 		[document.database setQueryCancellationCheck: ^BOOL {
-			return weakSelf.cancelled;
+			return weakSelf != nil ? [weakSelf cancellationRequested] : YES;
 		}];
 	}
+	NSTimeInterval executeStart = [NSProcessInfo processInfo].systemUptime;
 	NSError *executeError = nil;
 	BOOL success = [document.database executeSQL: queryString
 									   fieldKeys: fieldKeys
 									onConnection: dbconn
 								 intoResultTable: (MADDataTable *)resultTable
 									   withError: &executeError];
+	NSTimeInterval executeDuration = [NSProcessInfo processInfo].systemUptime - executeStart;
+	if (executeDuration < 0 || !isfinite(executeDuration)) executeDuration = 0;
 	if ([document.database respondsToSelector: @selector(setQueryCancellationCheck:)]) {
 		[document.database setQueryCancellationCheck: nil];
 	}
-	if (self.cancelled) {
-		[document discardPendingResult];
-		[self finish];
+	if (self.cancellationRequested) {
+		[self finishCancelledWithCleanup: [self discardOwnedStaging: staged]];
 		return;
 	}
 
@@ -456,23 +736,16 @@ static void MADRemoveStagedLeafFiles(MADDataTableFast *table, NSURL *columnMapUR
 	}
 
 	if (!success) {
-		// eerror is the *connection* error, and it cannot be set here: the connection
-		// succeeded, or -connectWithConnection:credentals:connectionError: would have
-		// returned above.  Finishing with it completed the operation with an empty
-		// error list, so a query that failed was indistinguishable from one that
-		// succeeded -- and the cache still held the previous run's rows, which is
-		// what the caller saw.  executeError is what the driver reported.  See docs/project/registers/BUGS.md.
 		NSError *error = executeError;
 		if (error == nil) {
 			error = [NSError errorWithDomain: MADOperationRefreshErrorDomain
-										code: errExecute
+										code: MADOperationRefreshErrorExecute
 									userInfo: @{
 				NSLocalizedDescriptionKey : NSLocalizedString(@"The query failed", @"The query failed"),
 				NSLocalizedFailureReasonErrorKey : NSLocalizedString(@"The database driver reported no error.", @"The database driver reported no error.")
 			}];
 		}
-		[document discardPendingResult];
-		[self finishWithError:error];
+		[self completeWithError: error cleanupErrors: [self discardOwnedStaging: staged]];
 		return;
 	}
 
@@ -480,48 +753,53 @@ static void MADRemoveStagedLeafFiles(MADDataTableFast *table, NSURL *columnMapUR
 	BOOL validationIncomplete = NO;
 	BOOL nonFinite = MADRefreshTableHasNonFiniteValue((MADDataTable *)resultTable, &nonFiniteDetail, &validationIncomplete);
 	if (validationIncomplete) {
-		[document discardPendingResult];
-		[self finishWithError: [NSError errorWithDomain: MADOperationRefreshErrorDomain
-												   code: errExecute
-											   userInfo: @{
-			NSLocalizedDescriptionKey: NSLocalizedString(@"The result rows could not be validated.", @"Refresh validation read failure."),
-			NSLocalizedFailureReasonErrorKey: NSLocalizedString(@"The staged result table could not be read completely for non-finite validation.", @"Refresh validation read failure detail.") }]];
+		NSError *error = [NSError errorWithDomain: MADOperationRefreshErrorDomain
+											 code: MADOperationRefreshErrorExecute
+										 userInfo: @{
+			NSLocalizedDescriptionKey : NSLocalizedString(@"The result rows could not be validated.", @"Refresh validation read failure."),
+			NSLocalizedFailureReasonErrorKey : NSLocalizedString(@"The staged result table could not be read completely for non-finite validation.", @"Refresh validation read failure detail.") }];
+		[self completeWithError: error cleanupErrors: [self discardOwnedStaging: staged]];
 		return;
 	}
 	if (nonFinite) {
-		[document discardPendingResult];
-		[self finishWithError: [NSError errorWithDomain: MADOperationRefreshErrorDomain
-												   code: errExecute
-											   userInfo: @{
-			NSLocalizedDescriptionKey: NSLocalizedString(@"The report contains a non-finite number.", @"Non-finite refresh value."),
-			NSLocalizedFailureReasonErrorKey: [NSString stringWithFormat:
+		NSError *error = [NSError errorWithDomain: MADOperationRefreshErrorDomain
+											 code: MADOperationRefreshErrorExecute
+										 userInfo: @{
+			NSLocalizedDescriptionKey : NSLocalizedString(@"The report contains a non-finite number.", @"Non-finite refresh value."),
+			NSLocalizedFailureReasonErrorKey : [NSString stringWithFormat:
 				NSLocalizedString(@"%@; a report cannot represent NaN or infinity.", @"Non-finite value detail."), nonFiniteDetail ?: @""],
-			@"code": @"E_UNREPRESENTABLE" }]];
+			@"code": @"E_UNREPRESENTABLE" }];
+		[self completeWithError: error cleanupErrors: [self discardOwnedStaging: staged]];
 		return;
 	}
-	if (self.cancelled) {
-		[document discardPendingResult];
-		[self finish];
+	if (self.cancellationRequested) {
+		[self finishCancelledWithCleanup: [self discardOwnedStaging: staged]];
 		return;
 	}
 
-	NSError *publishError = nil;
-	if (![document publishPendingResultWithError: &publishError]) {
-		[document discardPendingResult];
-		NSError *error = publishError ?: [NSError errorWithDomain:@"MADCache" code:errCache userInfo:nil];
-		[self finishWithError:error];
+	MADRefreshTelemetryBuilder *builder =
+		[[MADRefreshTelemetryBuilder alloc] initWithGenerationIdentifier: staged.identifier];
+	if (document.database.databaseConnection != nil) {
+		MADRefreshDatabaseIdentity *identity =
+			MADRefreshDatabaseIdentityForConnection(document.database.databaseConnection);
+		if (identity != nil) [builder recordDatabaseQueried: identity];
+	}
+	[builder addSourceRowsReceived: (unsigned long long)resultTable.numberOfRows];
+	[builder addSourceExecutionSeconds: executeDuration];
+	self.telemetryBuilder = builder;
+
+	NSError *commitError = nil;
+	if (![self commitStagedPublicationWithError: &commitError]) {
+		NSArray<NSError *> *cleanup = [self discardOwnedStaging: staged];
+		if (commitError != nil && MADOperationRefreshIsCancellationError(commitError)) {
+			[self finishCancelledWithCleanup: cleanup];
+		} else {
+			[self completeWithError: commitError cleanupErrors: cleanup];
+		}
 		return;
 	}
 	document.refreshed = YES;
-
-	[self finish];
-}
-
-- (void)finish:(nullable NSArray<NSError *> *)errors {
-	if (self.cancelled || errors.count > 0) {
-		[self.document discardPendingResult];
-	}
-	[super finish:errors];
+	[self completeFinishedWithErrors: @[]];
 }
 
 @end
@@ -556,12 +834,26 @@ static void MADRemoveStagedLeafFiles(MADDataTableFast *table, NSURL *columnMapUR
 @implementation MADOperationRefreshComposed {
 	id <MADDocumentDataProtocol> _document;
 	NSMutableArray<NSString *> *_executedNodeNames;
+	MADRefreshCommitGate *_commitGate;
+	NSMutableArray<NSError *> *_mutableCleanupErrors;
+	MADRefreshTelemetryBuilder *_telemetryBuilder;
+	MADDataResult *_stagedResult;
+	NSDictionary<NSNumber *, MADDataResult *> *_stagedNodeResults;
+	MADRefreshTelemetry *_publishedTelemetry;
+	NSError *_lastNodeError;
+	NSError *_lastNodeCleanupError;
+	BOOL _lastNodeCancelled;
+	NSTimeInterval _startedUptime;
+	BOOL _finishPrepared;
+	BOOL _stagingDiscarded;
 }
 
 - (instancetype)initWithDocument:(id <MADDocumentDataProtocol>)document {
 	if (self = [super init]) {
 		_document = document;
 		_executedNodeNames = [NSMutableArray array];
+		_commitGate = [[MADRefreshCommitGate alloc] init];
+		_mutableCleanupErrors = [NSMutableArray array];
 	}
 	return self;
 }
@@ -572,18 +864,133 @@ static void MADRemoveStagedLeafFiles(MADDataTableFast *table, NSURL *columnMapUR
 
 - (BOOL)isAsynchronous { return YES; }
 
-- (void)execute {
-	id <MADDocumentDataProtocol> document = _document;
-	if (self.cancelled) {
-		[document discardPendingResult];
-		return [self finish];
-	}
-	if (document == nil) {
-		[self finishWithError:[NSError errorWithDomain: MADOperationRefreshErrorDomain
-												 code: errNoDocument
-											 userInfo: nil]];
+- (BOOL)cancelledBeforeCommit {
+	return _commitGate.cancelledBeforeCommit;
+}
+
+- (BOOL)lateCancellationIgnored {
+	return _commitGate.lateCancellationIgnored;
+}
+
+- (NSArray<NSError *> *)cleanupErrors {
+	return [_mutableCleanupErrors copy];
+}
+
+- (MADRefreshTelemetry *)publishedTelemetry {
+	return _publishedTelemetry;
+}
+
+- (MADDataResult *)stagedResult {
+	return _stagedResult;
+}
+
+- (void)cancel {
+	if (![_commitGate requestCancel]) {
+		os_log_debug(GetMadLog(), "Composed refresh cancel ignored after publication commitment (%p).", self);
 		return;
 	}
+	[super cancel];
+}
+
+- (BOOL)cancellationRequested {
+	return [_commitGate cancellationRequestedForOperation: self];
+}
+
+- (void)recordCleanupError:(nullable NSError *)error into:(NSMutableArray<NSError *> *)errors {
+	if (error == nil) return;
+	[_mutableCleanupErrors addObject: error];
+	[errors addObject: error];
+}
+
+- (NSArray<NSError *> *)registerCleanupErrors:(nullable NSArray<NSError *> *)errors {
+	if (errors.count == 0) return @[];
+	for (NSError *error in errors) {
+		if (error != nil) [_mutableCleanupErrors addObject: error];
+	}
+	return [errors copy];
+}
+
+- (void)completeFinishedWithErrors:(NSArray<NSError *> *)errors {
+	if (_finishPrepared) return;
+	_finishPrepared = YES;
+	[_commitGate close];
+	[super finish: errors];
+}
+
+- (void)completeWithError:(nullable NSError *)primary cleanupErrors:(nullable NSArray<NSError *> *)cleanup {
+	NSMutableArray<NSError *> *errors = [NSMutableArray array];
+	if (primary != nil) [errors addObject: primary];
+	[errors addObjectsFromArray: cleanup ?: @[]];
+	[self completeFinishedWithErrors: errors];
+}
+
+- (void)finishCancelledWithCleanup:(nullable NSArray<NSError *> *)cleanup {
+	NSMutableArray<NSError *> *errors = [NSMutableArray arrayWithObject: MADOperationRefreshCancelledError()];
+	[errors addObjectsFromArray: cleanup ?: @[]];
+	[self completeFinishedWithErrors: errors];
+}
+
+/// Override point for test-only synchronization before the commitment boundary
+/// (same contract as MADOperationRefresh's method of this name).
+- (BOOL)commitStagedPublicationWithError:(NSError * __autoreleasing *)error {
+	if (![_commitGate enterCommitForOperation: self]) {
+		if (error != NULL) *error = MADOperationRefreshCancelledError();
+		return NO;
+	}
+	MADRefreshTelemetry *telemetry = nil;
+	if (_telemetryBuilder != nil) {
+		NSTimeInterval elapsed = [NSProcessInfo processInfo].systemUptime - _startedUptime;
+		if (elapsed < 0 || !isfinite(elapsed)) elapsed = 0;
+		[_telemetryBuilder setTotalRefreshSeconds: elapsed];
+		telemetry = [_telemetryBuilder telemetry];
+	}
+	NSError *publishError = nil;
+	BOOL published = [_document publishPendingResult: _stagedResult
+							  installingNodeResults: _stagedNodeResults
+								   refreshTelemetry: telemetry
+											  error: &publishError];
+	if (!published) {
+		if (error != NULL) {
+			*error = publishError ?: [NSError errorWithDomain: MADOperationRefreshErrorDomain
+														code: MADOperationRefreshErrorCache
+													userInfo: @{ NSLocalizedDescriptionKey:
+						NSLocalizedString(@"The composed result could not be published.", @"Composed refresh publication failure without a detail.") }];
+		}
+		return NO;
+	}
+	_publishedTelemetry = _stagedResult.refreshTelemetry ?: telemetry;
+	return YES;
+}
+
+- (void)finish:(nullable NSArray<NSError *> *)errors {
+	if (_finishPrepared) {
+		[super finish: errors];
+		return;
+	}
+	_finishPrepared = YES;
+	NSMutableArray<NSError *> *all = [NSMutableArray arrayWithArray: errors ?: @[]];
+	if (self.isCancelled && !_commitGate.commitReached &&
+		!MADOperationRefreshErrorsContainCancellation(all)) {
+		[all addObject: MADOperationRefreshCancelledError()];
+	}
+	[_commitGate close];
+	[super finish: all];
+}
+
+- (void)execute {
+	_startedUptime = [NSProcessInfo processInfo].systemUptime;
+	id <MADDocumentDataProtocol> document = _document;
+	if ([self cancellationRequested]) {
+		[self finishCancelledWithCleanup: nil];
+		return;
+	}
+	if (document == nil) {
+		[self completeWithError: [NSError errorWithDomain: MADOperationRefreshErrorDomain
+													 code: errNoDocument
+												 userInfo: nil] cleanupErrors: nil];
+		return;
+	}
+	_telemetryBuilder = [[MADRefreshTelemetryBuilder alloc] initWithGenerationIdentifier: @""];
 
 	NSURL *documentURL = [document respondsToSelector:@selector(fileURL)] ? [(id)document fileURL] : nil;
 	NSURL *cacheDirectory = document.urlDataTableCache.URLByDeletingLastPathComponent;
@@ -704,12 +1111,12 @@ static void MADRemoveStagedLeafFiles(MADDataTableFast *table, NSURL *columnMapUR
 	});
 
 	if (resolveError != nil) {
-		[self finishWithError: resolveError];
+		[self completeWithError: resolveError cleanupErrors: nil];
 		return;
 	}
 	if (orderedPlans == nil || orderedPlans.count == 0) {
-		[self finishWithError:[NSError errorWithDomain: MADOperationRefreshErrorDomain code: errExecute userInfo: @{
-			NSLocalizedDescriptionKey: NSLocalizedString(@"The composed document could not be resolved.", @"Composition resolution failure.") }]];
+		[self completeWithError: [NSError errorWithDomain: MADOperationRefreshErrorDomain code: MADOperationRefreshErrorExecute userInfo: @{
+			NSLocalizedDescriptionKey: NSLocalizedString(@"The composed document could not be resolved.", @"Composition resolution failure.") }] cleanupErrors: nil];
 		return;
 	}
 
@@ -726,92 +1133,160 @@ static void MADRemoveStagedLeafFiles(MADDataTableFast *table, NSURL *columnMapUR
 	MADComposedNodePlan *rootPlan = orderedPlans.lastObject;
 	for (MADComposedNodePlan *plan in orderedPlans) {
 		if (plan == rootPlan) continue;
-		if (self.cancelled) {
-			[self discardIntermediateResults: resultsByIdentifier];
-			[self finish];
+		if ([self cancellationRequested]) {
+			NSArray<NSError *> *cleanup = [self registerCleanupErrors: [self discardIntermediateResults: resultsByIdentifier]];
+			[self finishCancelledWithCleanup: cleanup];
 			return;
 		}
 		[_executedNodeNames addObject: plan.name ?: NSLocalizedString(@"<unnamed>", @"Unnamed query in a composition error.")];
 		MADDataResult *result = nil;
+		_lastNodeError = nil;
+		_lastNodeCleanupError = nil;
+		_lastNodeCancelled = NO;
 		if (plan.composing) {
 			NSString *identifier = NSUUID.UUID.UUIDString;
 			MADDataTableFast *table = [[MADDataTableFast alloc] initWithId: identifier.hash cacheDirectory: cacheDirectory];
 			table.cacheFileIdentifier = identifier;
+			NSURL *columnMap = [cacheDirectory URLByAppendingPathComponent: [identifier stringByAppendingPathExtension: @"mdcache"]];
 			if (![self refreshComposingNode: plan
 					   resultsByIdentifier: resultsByIdentifier
 						  plansByIdentifier: plansByIdentifier
 								   document: document
 								  intoTable: table
 							 cacheDirectory: cacheDirectory]) {
-				[table closeConnections];
-				[self discardIntermediateResults: resultsByIdentifier];
+				NSError *tableCleanup = MADRemoveStagedLeafFiles(table, columnMap);
+				NSMutableArray<NSError *> *cleanup = [NSMutableArray arrayWithArray:
+					[self registerCleanupErrors: [self discardIntermediateResults: resultsByIdentifier]]];
+				[self recordCleanupError: tableCleanup into: cleanup];
+				[self recordCleanupError: _lastNodeCleanupError into: cleanup];
+				if (_lastNodeCancelled || [self cancellationRequested]) {
+					[self finishCancelledWithCleanup: cleanup];
+				} else {
+					[self completeWithError: _lastNodeError ?: [NSError errorWithDomain: MADOperationRefreshErrorDomain code: MADOperationRefreshErrorExecute userInfo: @{
+						NSLocalizedDescriptionKey: NSLocalizedString(@"The composition join failed.", @"Composition join failure.") }]
+							   cleanupErrors: cleanup];
+				}
 				return;
 			}
-			NSURL *columnMap = [cacheDirectory URLByAppendingPathComponent: [identifier stringByAppendingPathExtension: @"mdcache"]];
-			[table cacheWithUrl: columnMap error: NULL];
+			NSError *cacheError = nil;
+			if (![table cacheWithUrl: columnMap error: &cacheError]) {
+				NSError *tableCleanup = MADRemoveStagedLeafFiles(table, columnMap);
+				NSMutableArray<NSError *> *cleanup = [NSMutableArray arrayWithArray:
+					[self registerCleanupErrors: [self discardIntermediateResults: resultsByIdentifier]]];
+				[self recordCleanupError: tableCleanup into: cleanup];
+				[self recordCleanupError: _lastNodeCleanupError into: cleanup];
+				[self completeWithError: cacheError ?: [NSError errorWithDomain: MADOperationRefreshErrorDomain code: MADOperationRefreshErrorCache userInfo: @{
+					NSLocalizedDescriptionKey: NSLocalizedString(@"The composed result could not be cached.", @"Composed cache failure.") }]
+						   cleanupErrors: cleanup];
+				return;
+			}
 			result = [[MADDataResult alloc] initWithIdentifier: identifier
 													 dataTable: table
 												rowDatabaseURL: table.rowDatabaseURL
 												  columnMapURL: columnMap];
 		} else {
 			result = [self refreshLeafNode: plan credentials: credentials cacheDirectory: cacheDirectory];
-		}
-		if (result == nil) {
-			[self discardIntermediateResults: resultsByIdentifier];
-			return;
+			if (result == nil) {
+				NSMutableArray<NSError *> *cleanup = [NSMutableArray arrayWithArray:
+					[self registerCleanupErrors: [self discardIntermediateResults: resultsByIdentifier]]];
+				[self recordCleanupError: _lastNodeCleanupError into: cleanup];
+				if (_lastNodeCancelled || [self cancellationRequested]) {
+					[self finishCancelledWithCleanup: cleanup];
+				} else {
+					[self completeWithError: _lastNodeError ?: [NSError errorWithDomain: MADOperationRefreshErrorDomain code: MADOperationRefreshErrorExecute userInfo: @{
+						NSLocalizedDescriptionKey: NSLocalizedString(@"A source query failed.", @"Composed source failure without a detail.") }]
+							   cleanupErrors: cleanup];
+				}
+				return;
+			}
 		}
 		plan.result = result;
 		resultsByIdentifier[@(plan.identifier)] = result;
 	}
-	if (self.cancelled) {
-		[self discardIntermediateResults: resultsByIdentifier];
-		[self finish];
+	if ([self cancellationRequested]) {
+		NSArray<NSError *> *cleanup = [self registerCleanupErrors: [self discardIntermediateResults: resultsByIdentifier]];
+		[self finishCancelledWithCleanup: cleanup];
 		return;
 	}
 
 	// The root stages through the document, composes into it, then publishes.
 	[_executedNodeNames addObject: rootPlan.name ?: NSLocalizedString(@"<unnamed>", @"Unnamed query in a composition error.")];
-	MADDataResult *pending = [document beginRefreshResultWithError: nil];
+	NSError *beginError = nil;
+	MADDataResult *pending = [document beginRefreshResultWithError: &beginError];
 	if (pending == nil) {
-		[self finishWithError:[NSError errorWithDomain: MADOperationRefreshErrorDomain code: errNoPendingResult userInfo: @{
-			NSLocalizedDescriptionKey: NSLocalizedString(@"The refresh result was not staged.", @"No staged result to fill.") }]];
-		[self discardIntermediateResults: resultsByIdentifier];
+		NSArray<NSError *> *cleanup = [self registerCleanupErrors: [self discardIntermediateResults: resultsByIdentifier]];
+		[self completeWithError: beginError ?: [NSError errorWithDomain: MADOperationRefreshErrorDomain code: MADOperationRefreshErrorNoPendingResult userInfo: @{
+			NSLocalizedDescriptionKey: NSLocalizedString(@"The refresh result was not staged.", @"No staged result to fill.") }]
+				   cleanupErrors: cleanup];
 		return;
 	}
+	_stagedResult = pending;
+	[_telemetryBuilder setGenerationIdentifier: pending.identifier];
+
+	if ([self cancellationRequested]) {
+		NSError *pendingCleanup = [document discardPendingResult: pending];
+		_stagingDiscarded = YES;
+		NSMutableArray<NSError *> *cleanup = [NSMutableArray arrayWithArray:
+			[self registerCleanupErrors: [self discardIntermediateResults: resultsByIdentifier]]];
+		[self recordCleanupError: pendingCleanup into: cleanup];
+		[self finishCancelledWithCleanup: cleanup];
+		return;
+	}
+	_lastNodeError = nil;
+	_lastNodeCleanupError = nil;
+	_lastNodeCancelled = NO;
 	if (![self refreshComposingNode: rootPlan
 				resultsByIdentifier: resultsByIdentifier
 				   plansByIdentifier: plansByIdentifier
 							document: document
 						   intoTable: pending.dataTable
 					  cacheDirectory: cacheDirectory]) {
-		[document discardPendingResult];
-		[self discardIntermediateResults: resultsByIdentifier];
+		NSError *pendingCleanup = [document discardPendingResult: pending];
+		_stagingDiscarded = YES;
+		NSMutableArray<NSError *> *cleanup = [NSMutableArray arrayWithArray:
+			[self registerCleanupErrors: [self discardIntermediateResults: resultsByIdentifier]]];
+		[self recordCleanupError: pendingCleanup into: cleanup];
+		[self recordCleanupError: _lastNodeCleanupError into: cleanup];
+		if (_lastNodeCancelled || [self cancellationRequested]) {
+			[self finishCancelledWithCleanup: cleanup];
+		} else {
+			[self completeWithError: _lastNodeError ?: [NSError errorWithDomain: MADOperationRefreshErrorDomain code: MADOperationRefreshErrorExecute userInfo: @{
+				NSLocalizedDescriptionKey: NSLocalizedString(@"The composition join failed.", @"Composition join failure.") }]
+					   cleanupErrors: cleanup];
+		}
 		return;
 	}
-	if (self.cancelled) {
-		// Cancellation observed before publication discards the staged root; the
-		// previous publication stays current.
-		[document discardPendingResult];
-		[self discardIntermediateResults: resultsByIdentifier];
-		[self finish];
+	_stagedNodeResults = [resultsByIdentifier copy];
+
+	if ([self cancellationRequested]) {
+		NSError *pendingCleanup = [document discardPendingResult: pending];
+		_stagingDiscarded = YES;
+		NSMutableArray<NSError *> *cleanup = [NSMutableArray arrayWithArray:
+			[self registerCleanupErrors: [self discardIntermediateResults: resultsByIdentifier]]];
+		[self recordCleanupError: pendingCleanup into: cleanup];
+		[self finishCancelledWithCleanup: cleanup];
 		return;
 	}
 
-	NSError *publishError = nil;
-	if (![document publishPendingResultWithError: &publishError]) {
-		[document discardPendingResult];
-		// A failed publish keeps the previous node results; only the newly staged
-		// intermediates are discarded.
-		[self discardIntermediateResults: resultsByIdentifier];
-		[self finishWithError: publishError ?: [NSError errorWithDomain:@"MADCache" code:errCache userInfo:nil]];
+	NSError *commitError = nil;
+	if (![self commitStagedPublicationWithError: &commitError]) {
+		NSError *pendingCleanup = [document discardPendingResult: pending];
+		_stagingDiscarded = YES;
+		NSMutableArray<NSError *> *cleanup = [NSMutableArray arrayWithArray:
+			[self registerCleanupErrors: [self discardIntermediateResults: resultsByIdentifier]]];
+		[self recordCleanupError: pendingCleanup into: cleanup];
+		if (commitError != nil && MADOperationRefreshIsCancellationError(commitError)) {
+			[self finishCancelledWithCleanup: cleanup];
+		} else {
+			[self completeWithError: commitError ?: [NSError errorWithDomain: MADOperationRefreshErrorDomain code: MADOperationRefreshErrorCache userInfo: nil]
+					   cleanupErrors: cleanup];
+		}
 		return;
 	}
 	document.refreshed = YES;
-	// Retain every non-root node's materialized table so a query-scoped read
-	// (node-result / export?query) can reach it after this refresh.  Superseded
-	// node results are released here; their files follow the root's P4 discipline.
-	[document setNodeResults: resultsByIdentifier];
-	[self finish];
+	// The node results were installed atomically by the publication commit; they
+	// are now the document's retained results and must not be discarded.
+	[self completeFinishedWithErrors: @[]];
 }
 
 /// Topologically order the reachable nodes with edges child -> parent, so the sort
@@ -835,7 +1310,7 @@ static void MADRemoveStagedLeafFiles(MADDataTableFast *table, NSURL *columnMapUR
 	NSArray<MTVertex *> *sorted = [graph standardTopologicalSortWithError: &sortError];
 	if (sorted == nil) {
 		if (error != NULL) {
-			*error = sortError ?: [NSError errorWithDomain: MADOperationRefreshErrorDomain code: errExecute userInfo: @{
+			*error = sortError ?: [NSError errorWithDomain: MADOperationRefreshErrorDomain code: MADOperationRefreshErrorExecute userInfo: @{
 				NSLocalizedDescriptionKey: NSLocalizedString(@"The composition graph could not be ordered.", @"Composition ordering failure.") }];
 		}
 		return nil;
@@ -866,10 +1341,13 @@ static void MADRemoveStagedLeafFiles(MADDataTableFast *table, NSURL *columnMapUR
 - (nullable MADDataResult *)refreshLeafNode:(MADComposedNodePlan *)plan
 								credentials:(MADCredential *)credentials
 							 cacheDirectory:(NSURL *)cacheDirectory {
-	if (self.cancelled) {
+	_lastNodeError = nil;
+	_lastNodeCleanupError = nil;
+	_lastNodeCancelled = NO;
+	if ([self cancellationRequested]) {
 		// A cancellation recorded before the leaf starts (for example after a
 		// cancelled credential wait) stops before opening any source session.
-		[self finish];
+		_lastNodeCancelled = YES;
 		return nil;
 	}
 	MADDatabase *database = plan.database;
@@ -889,9 +1367,9 @@ static void MADRemoveStagedLeafFiles(MADDataTableFast *table, NSURL *columnMapUR
 		if (plan.name.length > 0) userInfo[MADOperationRefreshSourceNameKey] = plan.name;
 		if (connectionString.length > 0) userInfo[MADOperationRefreshSourceConnectionStringKey] = connectionString;
 		userInfo[MADOperationRefreshSourceQueryIdentifierKey] = @(plan.identifier);
-		[self finishWithError:[NSError errorWithDomain: MADOperationRefreshErrorDomain
-												 code: errMissingCredentials
-											 userInfo: userInfo]];
+		_lastNodeError = [NSError errorWithDomain: MADOperationRefreshErrorDomain
+											 code: MADOperationRefreshErrorMissingCredentials
+										 userInfo: userInfo];
 		return nil;
 	}
 
@@ -916,16 +1394,15 @@ static void MADRemoveStagedLeafFiles(MADDataTableFast *table, NSURL *columnMapUR
 		if (connectError.userInfo[MADQLReasonErrorKey] != nil) {
 			userInfo[MADQLReasonErrorKey] = connectError.userInfo[MADQLReasonErrorKey];
 		}
-		NSError *sourceError = [NSError errorWithDomain: MADOperationRefreshErrorDomain
-												   code: errExecute
-											   userInfo: userInfo];
-		[self finishWithError: sourceError];
+		_lastNodeError = [NSError errorWithDomain: MADOperationRefreshErrorDomain
+											 code: MADOperationRefreshErrorExecute
+										 userInfo: userInfo];
 		return nil;
 	}
 
-	if (self.cancelled) {
+	if ([self cancellationRequested]) {
 		[database closeConnection: dbconn];
-		[self finish];
+		_lastNodeCancelled = YES;
 		return nil;
 	}
 
@@ -948,9 +1425,9 @@ static void MADRemoveStagedLeafFiles(MADDataTableFast *table, NSURL *columnMapUR
 		if (connectionString.length > 0) userInfo[MADOperationRefreshSourceConnectionStringKey] = connectionString;
 		userInfo[MADOperationRefreshSourceQueryIdentifierKey] = @(plan.identifier);
 		if (sqlError != nil) userInfo[NSUnderlyingErrorKey] = sqlError;
-		[self finishWithError:[NSError errorWithDomain: MADOperationRefreshErrorDomain
-												   code: errExecute
-											   userInfo: userInfo]];
+		_lastNodeError = [NSError errorWithDomain: MADOperationRefreshErrorDomain
+											 code: MADOperationRefreshErrorExecute
+										 userInfo: userInfo];
 		return nil;
 	}
 	plan.sql = sql;
@@ -963,15 +1440,18 @@ static void MADRemoveStagedLeafFiles(MADDataTableFast *table, NSURL *columnMapUR
 	if ([database respondsToSelector: @selector(setQueryCancellationCheck:)]) {
 		__weak MADOperationRefreshComposed *weakSelf = self;
 		[database setQueryCancellationCheck: ^BOOL {
-			return weakSelf.cancelled;
+			return weakSelf != nil ? [weakSelf cancellationRequested] : YES;
 		}];
 	}
+	NSTimeInterval executeStart = [NSProcessInfo processInfo].systemUptime;
 	NSError *executeError = nil;
 	BOOL success = [database executeSQL: plan.sql
 							  fieldKeys: plan.fieldKeys
 						   onConnection: dbconn
 						intoResultTable: (MADDataTable *)table
 							  withError: &executeError];
+	NSTimeInterval executeDuration = [NSProcessInfo processInfo].systemUptime - executeStart;
+	if (executeDuration < 0 || !isfinite(executeDuration)) executeDuration = 0;
 	if ([database respondsToSelector: @selector(setQueryCancellationCheck:)]) {
 		[database setQueryCancellationCheck: nil];
 	}
@@ -981,13 +1461,13 @@ static void MADRemoveStagedLeafFiles(MADDataTableFast *table, NSURL *columnMapUR
 	if (leafConnection.databaseType != MADDatabaseTypeTDS) {
 		[database closeConnection: dbconn];
 	}
-	if (self.cancelled) {
-		MADRemoveStagedLeafFiles(table, nil);
-		[self finish];
+	if ([self cancellationRequested]) {
+		_lastNodeCleanupError = MADRemoveStagedLeafFiles(table, nil);
+		_lastNodeCancelled = YES;
 		return nil;
 	}
 	if (!success || executeError != nil) {
-		MADRemoveStagedLeafFiles(table, nil);
+		_lastNodeCleanupError = MADRemoveStagedLeafFiles(table, nil);
 		NSMutableDictionary *userInfo = [NSMutableDictionary dictionary];
 		userInfo[NSLocalizedDescriptionKey] = [NSString stringWithFormat:
 			NSLocalizedString(@"The source '%1$@' failed: %2$@", @"Source query failure."),
@@ -995,9 +1475,9 @@ static void MADRemoveStagedLeafFiles(MADDataTableFast *table, NSURL *columnMapUR
 		if (plan.name.length > 0) userInfo[MADOperationRefreshSourceNameKey] = plan.name;
 		if (connectionString.length > 0) userInfo[MADOperationRefreshSourceConnectionStringKey] = connectionString;
 		userInfo[MADOperationRefreshSourceQueryIdentifierKey] = @(plan.identifier);
-		[self finishWithError:[NSError errorWithDomain: MADOperationRefreshErrorDomain
-												 code: errExecute
-											 userInfo: userInfo]];
+		_lastNodeError = [NSError errorWithDomain: MADOperationRefreshErrorDomain
+											 code: MADOperationRefreshErrorExecute
+										 userInfo: userInfo];
 		return nil;
 	}
 
@@ -1005,32 +1485,38 @@ static void MADRemoveStagedLeafFiles(MADDataTableFast *table, NSURL *columnMapUR
 	BOOL validationIncomplete = NO;
 	BOOL nonFinite = MADRefreshTableHasNonFiniteValue((MADDataTable *)table, &nonFiniteDetail, &validationIncomplete);
 	if (validationIncomplete) {
-		MADRemoveStagedLeafFiles(table, nil);
-		[self finishWithError: [NSError errorWithDomain: MADOperationRefreshErrorDomain
-												   code: errExecute
-											   userInfo: @{
+		_lastNodeCleanupError = MADRemoveStagedLeafFiles(table, nil);
+		_lastNodeError = [NSError errorWithDomain: MADOperationRefreshErrorDomain
+											 code: MADOperationRefreshErrorExecute
+										 userInfo: @{
 			NSLocalizedDescriptionKey: NSLocalizedString(@"The source rows could not be validated.", @"Composed source validation read failure."),
-			NSLocalizedFailureReasonErrorKey: NSLocalizedString(@"The source result table could not be read completely for non-finite validation.", @"Composed source validation read failure detail.") }]];
+			NSLocalizedFailureReasonErrorKey: NSLocalizedString(@"The source result table could not be read completely for non-finite validation.", @"Composed source validation read failure detail.") }];
 		return nil;
 	}
 	if (nonFinite) {
-		MADRemoveStagedLeafFiles(table, nil);
-		[self finishWithError: [NSError errorWithDomain: MADOperationRefreshErrorDomain
-												   code: errExecute
-											   userInfo: @{
+		_lastNodeCleanupError = MADRemoveStagedLeafFiles(table, nil);
+		_lastNodeError = [NSError errorWithDomain: MADOperationRefreshErrorDomain
+											 code: MADOperationRefreshErrorExecute
+										 userInfo: @{
 			NSLocalizedDescriptionKey: NSLocalizedString(@"The source contains a non-finite number.", @"Non-finite composed source value."),
 			NSLocalizedFailureReasonErrorKey: [NSString stringWithFormat:
 				NSLocalizedString(@"%@; a report cannot represent NaN or infinity.", @"Non-finite value detail."), nonFiniteDetail ?: @""],
-			@"code": @"E_UNREPRESENTABLE" }]];
+			@"code": @"E_UNREPRESENTABLE" }];
 		return nil;
 	}
 	NSURL *columnMap = [cacheDirectory URLByAppendingPathComponent: [identifier stringByAppendingPathExtension: @"mdcache"]];
 	NSError *cacheError = nil;
 	if (![table cacheWithUrl: columnMap error: &cacheError]) {
-		MADRemoveStagedLeafFiles(table, columnMap);
-		[self finishWithError: cacheError ?: [NSError errorWithDomain: MADOperationRefreshErrorDomain code: errCache userInfo: @{
-			NSLocalizedDescriptionKey: NSLocalizedString(@"The source result could not be cached.", @"Composed source cache failure.") }]];
+		_lastNodeCleanupError = MADRemoveStagedLeafFiles(table, columnMap);
+		_lastNodeError = cacheError ?: [NSError errorWithDomain: MADOperationRefreshErrorDomain code: MADOperationRefreshErrorCache userInfo: @{
+			NSLocalizedDescriptionKey: NSLocalizedString(@"The source result could not be cached.", @"Composed source cache failure.") }];
 		return nil;
+	}
+	if (_telemetryBuilder != nil) {
+		MADRefreshDatabaseIdentity *identity = MADRefreshDatabaseIdentityForConnection(leafConnection);
+		if (identity != nil) [_telemetryBuilder recordDatabaseQueried: identity];
+		[_telemetryBuilder addSourceRowsReceived: (unsigned long long)table.numberOfRows];
+		[_telemetryBuilder addSourceExecutionSeconds: executeDuration];
 	}
 	return [[MADDataResult alloc] initWithIdentifier: identifier
 										   dataTable: table
@@ -1039,14 +1525,19 @@ static void MADRemoveStagedLeafFiles(MADDataTableFast *table, NSURL *columnMapUR
 }
 
 /// Compile a composing node against a scratch SQLite connection with its children
-/// attached read-only, and execute it into `intoTable`.  Returns NO with the
-/// operation finished when compilation, an attach, or the join fails.
+/// attached read-only, and execute it into `intoTable`.  Returns NO with the owned
+/// scratch cleaned up and the reason in `_lastNodeError` / `_lastNodeCancelled`;
+/// it never finishes the operation, so the caller can discard every intermediate
+/// before observers are notified.
 - (BOOL)refreshComposingNode:(MADComposedNodePlan *)plan
 		 resultsByIdentifier:(NSDictionary<NSNumber *, MADDataResult *> *)results
 			plansByIdentifier:(NSDictionary<NSNumber *, MADComposedNodePlan *> *)plans
 					 document:(id <MADDocumentDataProtocol>)document
 					intoTable:(MADDataTableFast *)intoTable
 			   cacheDirectory:(NSURL *)cacheDirectory {
+	_lastNodeError = nil;
+	_lastNodeCleanupError = nil;
+	_lastNodeCancelled = NO;
 	NSMutableArray<MADComposingChild *> *children = [NSMutableArray arrayWithCapacity: plan.childIdentifiers.count];
 	for (NSUInteger i = 0; i < plan.childIdentifiers.count; i++) {
 		NSNumber *childKey = plan.childIdentifiers[i];
@@ -1057,6 +1548,11 @@ static void MADRemoveStagedLeafFiles(MADDataTableFast *table, NSURL *columnMapUR
 		child.query = childPlan.query;
 		child.database = childPlan.database;
 		child.result = results[childKey];
+		if (childPlan == nil || child.result == nil) {
+			_lastNodeError = [NSError errorWithDomain: MADOperationRefreshErrorDomain code: MADOperationRefreshErrorExecute userInfo: @{
+				NSLocalizedDescriptionKey: NSLocalizedString(@"A composed input result is unavailable.", @"Composed child result missing.") }];
+			return NO;
+		}
 		[children addObject: child];
 	}
 	MADComposingResolver *resolver = [[MADComposingResolver alloc] initWithChildren: children];
@@ -1068,8 +1564,6 @@ static void MADRemoveStagedLeafFiles(MADDataTableFast *table, NSURL *columnMapUR
 	composer.databaseConnection = connection;
 	[composer openDatabaseWithFlags: SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE | SQLITE_OPEN_FULLMUTEX | SQLITE_OPEN_URI];
 
-	// The compile is a store read, so it runs on main; the scratch connection only
-	// supplies the SQLite dialect here, never its handle.
 	__block NSString *sql = nil;
 	__block NSArray<NSString *> *fieldKeys = nil;
 	__block NSError *compileError = nil;
@@ -1084,17 +1578,25 @@ static void MADRemoveStagedLeafFiles(MADDataTableFast *table, NSURL *columnMapUR
 	NSError *error = compileError;
 	if (sql.length == 0) {
 		[composer closeDatabaseConnectionIfOpen];
-		[[NSFileManager defaultManager] removeItemAtURL: scratchURL error: NULL];
-		[self finishWithError: error ?: [NSError errorWithDomain: MADOperationRefreshErrorDomain code: errExecute userInfo: @{
-			NSLocalizedDescriptionKey: NSLocalizedString(@"The composed query could not be compiled.", @"Composition compilation failure.") }]];
+		if (![[NSFileManager defaultManager] removeItemAtURL: scratchURL error: NULL] &&
+			[[NSFileManager defaultManager] fileExistsAtPath: scratchURL.path]) {
+			_lastNodeCleanupError = [NSError errorWithDomain: MADOperationRefreshErrorDomain code: MADOperationRefreshErrorCache userInfo: @{
+				NSLocalizedDescriptionKey: NSLocalizedString(@"The composition scratch file could not be removed.", @"Composed scratch cleanup failure.") }];
+		}
+		_lastNodeError = error ?: [NSError errorWithDomain: MADOperationRefreshErrorDomain code: MADOperationRefreshErrorExecute userInfo: @{
+			NSLocalizedDescriptionKey: NSLocalizedString(@"The composed query could not be compiled.", @"Composition compilation failure.") }];
 		return NO;
 	}
 
 	for (MADComposingChild *child in children) {
 		if (![composer attachReadOnlyDatabaseAtURL: child.result.rowDatabaseURL asName: child.attachAlias error: &error]) {
 			[composer closeDatabaseConnectionIfOpen];
-			[[NSFileManager defaultManager] removeItemAtURL: scratchURL error: NULL];
-			[self finishWithError: error];
+			if (![[NSFileManager defaultManager] removeItemAtURL: scratchURL error: NULL] &&
+				[[NSFileManager defaultManager] fileExistsAtPath: scratchURL.path]) {
+				_lastNodeCleanupError = [NSError errorWithDomain: MADOperationRefreshErrorDomain code: MADOperationRefreshErrorCache userInfo: @{
+					NSLocalizedDescriptionKey: NSLocalizedString(@"The composition scratch file could not be removed.", @"Composed scratch cleanup failure.") }];
+			}
+			_lastNodeError = error;
 			return NO;
 		}
 	}
@@ -1102,9 +1604,10 @@ static void MADRemoveStagedLeafFiles(MADDataTableFast *table, NSURL *columnMapUR
 	if ([composer respondsToSelector: @selector(setQueryCancellationCheck:)]) {
 		__weak MADOperationRefreshComposed *weakSelf = self;
 		[composer setQueryCancellationCheck: ^BOOL {
-			return weakSelf.cancelled;
+			return weakSelf != nil ? [weakSelf cancellationRequested] : YES;
 		}];
 	}
+	NSTimeInterval executeStart = [NSProcessInfo processInfo].systemUptime;
 	NSError *executeError = nil;
 	BOOL success = [composer executeSQL: sql
 							 fieldKeys: fieldKeys
@@ -1114,47 +1617,57 @@ static void MADRemoveStagedLeafFiles(MADDataTableFast *table, NSURL *columnMapUR
 						returnsResults: YES
 						binaryBindings: nil
 							 withError: &executeError];
+	NSTimeInterval executeDuration = [NSProcessInfo processInfo].systemUptime - executeStart;
+	if (executeDuration < 0 || !isfinite(executeDuration)) executeDuration = 0;
 	if ([composer respondsToSelector: @selector(setQueryCancellationCheck:)]) {
 		[composer setQueryCancellationCheck: nil];
 	}
 
 	[composer closeDatabaseConnectionIfOpen];
-	[[NSFileManager defaultManager] removeItemAtURL: scratchURL error: NULL];
+	if (![[NSFileManager defaultManager] removeItemAtURL: scratchURL error: NULL] &&
+		[[NSFileManager defaultManager] fileExistsAtPath: scratchURL.path]) {
+		_lastNodeCleanupError = [NSError errorWithDomain: MADOperationRefreshErrorDomain code: MADOperationRefreshErrorCache userInfo: @{
+			NSLocalizedDescriptionKey: NSLocalizedString(@"The composition scratch file could not be removed.", @"Composed scratch cleanup failure.") }];
+	}
 
-	if (self.cancelled) {
-		[self finish];
+	if ([self cancellationRequested]) {
+		_lastNodeCancelled = YES;
 		return NO;
 	}
 	if (!success) {
-		[self finishWithError: executeError ?: [NSError errorWithDomain: MADOperationRefreshErrorDomain code: errExecute userInfo: @{
-			NSLocalizedDescriptionKey: NSLocalizedString(@"The composition join failed.", @"Composition join failure.") }]];
+		_lastNodeError = executeError ?: [NSError errorWithDomain: MADOperationRefreshErrorDomain code: MADOperationRefreshErrorExecute userInfo: @{
+			NSLocalizedDescriptionKey: NSLocalizedString(@"The composition join failed.", @"Composition join failure.") }];
 		return NO;
 	}
 	NSString *nonFiniteDetail = nil;
 	BOOL validationIncomplete = NO;
 	BOOL nonFinite = MADRefreshTableHasNonFiniteValue((MADDataTable *)intoTable, &nonFiniteDetail, &validationIncomplete);
 	if (validationIncomplete) {
-		[self finishWithError: [NSError errorWithDomain: MADOperationRefreshErrorDomain
-												   code: errExecute
-											   userInfo: @{
+		_lastNodeError = [NSError errorWithDomain: MADOperationRefreshErrorDomain
+											 code: MADOperationRefreshErrorExecute
+										 userInfo: @{
 			NSLocalizedDescriptionKey: NSLocalizedString(@"The composed rows could not be validated.", @"Composed validation read failure."),
-			NSLocalizedFailureReasonErrorKey: NSLocalizedString(@"The composed result table could not be read completely for non-finite validation.", @"Composed validation read failure detail.") }]];
+			NSLocalizedFailureReasonErrorKey: NSLocalizedString(@"The composed result table could not be read completely for non-finite validation.", @"Composed validation read failure detail.") }];
 		return NO;
 	}
 	if (nonFinite) {
-		[self finishWithError: [NSError errorWithDomain: MADOperationRefreshErrorDomain
-												   code: errExecute
-											   userInfo: @{
+		_lastNodeError = [NSError errorWithDomain: MADOperationRefreshErrorDomain
+											 code: MADOperationRefreshErrorExecute
+										 userInfo: @{
 			NSLocalizedDescriptionKey: NSLocalizedString(@"The composed result contains a non-finite number.", @"Non-finite composed result."),
 			NSLocalizedFailureReasonErrorKey: [NSString stringWithFormat:
 				NSLocalizedString(@"%@; a report cannot represent NaN or infinity.", @"Non-finite value detail."), nonFiniteDetail ?: @""],
-			@"code": @"E_UNREPRESENTABLE" }]];
+			@"code": @"E_UNREPRESENTABLE" }];
 		return NO;
+	}
+	if (_telemetryBuilder != nil) {
+		[_telemetryBuilder addLocalCompositionSeconds: executeDuration];
 	}
 	return YES;
 }
 
-- (void)discardIntermediateResults:(NSDictionary<NSNumber *, MADDataResult *> *)results {
+- (NSArray<NSError *> *)discardIntermediateResults:(NSDictionary<NSNumber *, MADDataResult *> *)results {
+	NSMutableArray<NSError *> *errors = [NSMutableArray array];
 	NSFileManager *fileManager = [NSFileManager defaultManager];
 	for (MADDataResult *result in results.allValues) {
 		MADDataTableFast *table = result.dataTable;
@@ -1162,12 +1675,22 @@ static void MADRemoveStagedLeafFiles(MADDataTableFast *table, NSURL *columnMapUR
 		NSURL *rowURL = result.rowDatabaseURL;
 		NSURL *columnMapURL = result.columnMapURL;
 		[table closeConnections];
-		[fileManager removeItemAtURL: rowURL error: NULL];
-		[fileManager removeItemAtURL: columnMapURL error: NULL];
+		if (rowURL != nil && [fileManager fileExistsAtPath: rowURL.path]) {
+			NSError *removeError = nil;
+			if (![fileManager removeItemAtURL: rowURL error: &removeError]) [errors addObject: removeError];
+		}
+		if (columnMapURL != nil && [fileManager fileExistsAtPath: columnMapURL.path]) {
+			NSError *removeError = nil;
+			if (![fileManager removeItemAtURL: columnMapURL error: &removeError]) [errors addObject: removeError];
+		}
 		NSURL *tagURL = [[rowURL URLByDeletingLastPathComponent] URLByAppendingPathComponent:
 			[[NSString stringWithFormat: @"%lu", (unsigned long)tag] stringByAppendingPathExtension: @"maddb"]];
-		[fileManager removeItemAtURL: tagURL error: NULL];
+		if (tagURL != nil && [fileManager fileExistsAtPath: tagURL.path]) {
+			NSError *removeError = nil;
+			if (![fileManager removeItemAtURL: tagURL error: &removeError]) [errors addObject: removeError];
+		}
 	}
+	return [errors copy];
 }
 
 @end

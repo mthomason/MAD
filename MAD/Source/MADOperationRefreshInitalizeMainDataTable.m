@@ -17,6 +17,7 @@ static NSString * const MADOperationRefreshInitializeErrorDomain =
 
 	@property (nonatomic, weak) id <MADDocumentDataProtocol> document;
 	@property (nonatomic, assign) BOOL success;
+	@property (nonatomic, strong, nullable) MADDataResult *stagedResult;
 
 @end
 
@@ -50,6 +51,7 @@ static NSString * const MADOperationRefreshInitializeErrorDomain =
 		return;
 	}
 
+	self.stagedResult = pending;
 	[self finish];
 }
 
