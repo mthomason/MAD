@@ -12,6 +12,8 @@
 #import <Foundation/NSObjCRuntime.h>
 #import <Foundation/NSString.h>
 
+NS_ASSUME_NONNULL_BEGIN
+
 @class NSNumber, NSDecimalNumber;
 
 typedef NS_ENUM(int16_t, MADDataType) {
@@ -99,6 +101,8 @@ SEL MADDataTypeSelectorForSorting(MADDataType dataType);
 /// YES when @c number is a boolean NSNumber.  On Windows GNUstep @c @encode(BOOL)
 /// is @c "i", the same type integer 1 uses, so the class is consulted as well.
 BOOL MADNumberIsBoolean(NSNumber *number);
+
+NS_ASSUME_NONNULL_END
 
 #endif
 
