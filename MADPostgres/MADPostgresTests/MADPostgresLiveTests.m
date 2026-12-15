@@ -546,4 +546,180 @@
 	[db closeConnection:session];
 }
 
+#pragma mark - Exact NUMERIC and cancellation
+
+- (void)testExecuteSQLPreservesExactNumericValues {
+	[self requireServer];
+	MADDatabasePostgres *db = nil;
+	MADPostgresConnection *session = [self openSessionWithDatabase:&db];
+
+	MADDataTable *table = [[MADDataTableVirtual alloc] initWithId:1];
+	NSError *error = nil;
+	NSString *wide = @"12345678901234567890123456789012345678";
+	NSString *fraction = @"0.12345678901234567890123456789012345678";
+	NSString *sql = [NSString stringWithFormat:
+		@"SELECT CAST(1158.38 AS NUMERIC(10,2)) AS amount, "
+		 "CAST(-1158.38 AS NUMERIC(10,2)) AS negative, "
+		 "CAST(0.00 AS NUMERIC(10,2)) AS zero, "
+		 "CAST('%@' AS NUMERIC(38,0)) AS wide, "
+		 "CAST('%@' AS NUMERIC(38,38)) AS fraction",
+		wide, fraction];
+	BOOL ok = [db executeSQL:sql
+				   fieldKeys:nil
+				onConnection:session
+			 intoResultTable:table
+				   withError:&error];
+	XCTAssertTrue(ok, @"Expected exact NUMERIC query to succeed, got error: %@", error);
+	XCTAssertNil(error);
+	XCTAssertEqual([table numberOfRows], 1u);
+	XCTAssertEqual([table numberOfColumns], 5u);
+
+	NSArray<NSString *> *expected = @[@"1158.38", @"-1158.38", @"0", wide, fraction];
+	for (NSUInteger col = 0; col < expected.count; col++) {
+		id value = [table objectAtRow:0 column:col];
+		XCTAssertTrue([value isKindOfClass:[NSDecimalNumber class]], @"column %lu: %@", (unsigned long)col, [value class]);
+		XCTAssertEqualObjects(MADDecimalCanonicalString([(NSDecimalNumber *)value stringValue]), expected[col], @"column %lu", (unsigned long)col);
+	}
+	MADDataColumn *wideColumn = table.columns[table.columnKeys[3]];
+	XCTAssertEqual(wideColumn.dataPercision, 0);
+
+	// Values outside the 38-digit exact-decimal contract fail explicitly and leave
+	// the session usable for the next statement.
+	NSArray<NSString *> *outOfRange = @[
+		@"SELECT CAST('123456789012345678901234567890123456789' AS NUMERIC) AS too_wide",
+		@"SELECT CAST('0.123456789012345678901234567890123456789' AS NUMERIC) AS too_precise",
+	];
+	for (NSString *badSQL in outOfRange) {
+		MADDataTable *bad = [[MADDataTableVirtual alloc] initWithId:2];
+		NSError *badError = nil;
+		BOOL badOK = [db executeSQL:badSQL
+						  fieldKeys:nil
+					   onConnection:session
+					intoResultTable:bad
+						  withError:&badError];
+		XCTAssertFalse(badOK, @"%@ should be rejected", badSQL);
+		XCTAssertNotNil(badError);
+		XCTAssertEqual(badError.code, 4534);
+		XCTAssertEqual([bad numberOfRows], 0u);
+	}
+
+	MADDataTable *health = [[MADDataTableVirtual alloc] initWithId:3];
+	NSError *healthError = nil;
+	BOOL healthy = [db executeSQL:@"SELECT 42 AS answer" fieldKeys:nil onConnection:session
+				   intoResultTable:health withError:&healthError];
+	XCTAssertTrue(healthy, @"session should survive a rejected numeric: %@", healthError);
+	XCTAssertNil(healthError);
+	XCTAssertEqualObjects([health objectAtRow:0 column:0], @42);
+
+	[db closeConnection:session];
+}
+
+- (void)testQueryCancellationInterruptsInFlightQueryAndKeepsSessionHealthy {
+	[self requireServer];
+	MADDatabasePostgres *db = nil;
+	MADPostgresConnection *session = [self openSessionWithDatabase:&db];
+	MADDatabasePostgres *observerDB = nil;
+	MADPostgresConnection *observer = [self openSessionWithDatabase:&observerDB];
+
+	NSLock *state = [[NSLock alloc] init];
+	__block BOOL cancelRequested = NO;
+	__block NSUInteger calls = 0;
+	[db setQueryCancellationCheck:^BOOL {
+		[state lock];
+		calls++;
+		BOOL result = cancelRequested;
+		[state unlock];
+		return result;
+	}];
+
+	MADDataTable *table = [[MADDataTableVirtual alloc] initWithId:1];
+	__block BOOL queryOK = YES;
+	__block NSError *queryError = nil;
+	dispatch_semaphore_t done = dispatch_semaphore_create(0);
+	dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+		queryOK = [db executeSQL:@"SELECT pg_sleep(5)" fieldKeys:nil onConnection:session
+				   intoResultTable:table withError:&queryError];
+		dispatch_semaphore_signal(done);
+	});
+
+	BOOL sawActiveQuery = NO;
+	NSDate *deadline = [NSDate dateWithTimeIntervalSinceNow:3.0];
+	while ([deadline timeIntervalSinceNow] > 0) {
+		MADDataTable *activity = [[MADDataTableVirtual alloc] initWithId:2];
+		NSError *activityError = nil;
+		BOOL activityOK = [observerDB executeSQL:
+			@"SELECT COUNT(*) FROM pg_stat_activity WHERE state = 'active' AND pid <> pg_backend_pid() AND query LIKE 'SELECT pg_sleep%'"
+			fieldKeys:nil onConnection:observer intoResultTable:activity withError:&activityError];
+		if (activityOK && [[activity objectAtRow:0 column:0] integerValue] > 0) {
+			sawActiveQuery = YES;
+			break;
+		}
+		[NSThread sleepForTimeInterval:0.02];
+	}
+	XCTAssertTrue(sawActiveQuery, @"the server should be executing pg_sleep before cancellation");
+
+	[state lock];
+	cancelRequested = YES;
+	[state unlock];
+	NSDate *cancelStart = [NSDate date];
+	long waitResult = dispatch_semaphore_wait(done, dispatch_time(DISPATCH_TIME_NOW, (int64_t)(4 * NSEC_PER_SEC)));
+	NSTimeInterval elapsed = -[cancelStart timeIntervalSinceNow];
+	XCTAssertEqual(waitResult, 0L, @"the cancelled query should return before the timeout");
+	XCTAssertLessThan(elapsed, 3.0, @"cancellation should interrupt the sleep promptly");
+	XCTAssertFalse(queryOK);
+	XCTAssertNotNil(queryError);
+	XCTAssertEqualObjects(queryError.domain, @"MADDatabasePostgres");
+	XCTAssertEqual(queryError.code, 4534);
+	XCTAssertEqualObjects(queryError.userInfo[@"PostgresSQLStateKey"], @"57014");
+
+	[state lock];
+	NSUInteger callsAtReturn = calls;
+	[state unlock];
+	[NSThread sleepForTimeInterval:0.15];
+	[state lock];
+	XCTAssertEqual(calls, callsAtReturn, @"the cancellation monitor must stop before the query returns");
+	[state unlock];
+
+	[state lock];
+	cancelRequested = NO;
+	[state unlock];
+	MADDataTable *after = [[MADDataTableVirtual alloc] initWithId:3];
+	NSError *afterError = nil;
+	BOOL afterOK = [db executeSQL:@"SELECT 42 AS answer" fieldKeys:nil onConnection:session
+				   intoResultTable:after withError:&afterError];
+	XCTAssertTrue(afterOK, @"a late cancel must not affect the next query: %@", afterError);
+	XCTAssertNil(afterError);
+	XCTAssertEqualObjects([after objectAtRow:0 column:0], @42);
+
+	[db setQueryCancellationCheck:nil];
+	[observerDB closeConnection:observer];
+	[db closeConnection:session];
+}
+
+- (void)testQueryCancellationBeforeStartFailsWithoutTouchingTheSession {
+	[self requireServer];
+	MADDatabasePostgres *db = nil;
+	MADPostgresConnection *session = [self openSessionWithDatabase:&db];
+	[db setQueryCancellationCheck:^BOOL { return YES; }];
+
+	MADDataTable *table = [[MADDataTableVirtual alloc] initWithId:1];
+	NSError *error = nil;
+	NSDate *start = [NSDate date];
+	BOOL ok = [db executeSQL:@"SELECT pg_sleep(5)" fieldKeys:nil onConnection:session
+			   intoResultTable:table withError:&error];
+	NSTimeInterval elapsed = -[start timeIntervalSinceNow];
+	XCTAssertFalse(ok);
+	XCTAssertNotNil(error);
+	XCTAssertEqual(error.code, 4534);
+	XCTAssertLessThan(elapsed, 1.0);
+
+	[db setQueryCancellationCheck:nil];
+	MADDataTable *after = [[MADDataTableVirtual alloc] initWithId:2];
+	NSError *afterError = nil;
+	XCTAssertTrue([db executeSQL:@"SELECT 1 AS answer" fieldKeys:nil onConnection:session
+				   intoResultTable:after withError:&afterError]);
+	XCTAssertEqualObjects([after objectAtRow:0 column:0], @1);
+	[db closeConnection:session];
+}
+
 @end

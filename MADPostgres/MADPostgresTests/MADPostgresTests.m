@@ -292,7 +292,11 @@
 	NSDecimalNumber *decVal = [MADDatabasePostgres objectValueForCString:"99.95" isNull:NO dataType:MADDataTypeDecimal];
 	XCTAssertEqualObjects(decVal, [NSDecimalNumber decimalNumberWithString:@"99.95"]);
 	XCTAssertEqualObjects([MADDatabasePostgres objectValueForCString:"NaN" isNull:NO dataType:MADDataTypeDecimal],
-						  [NSNull null]);
+						  @"NaN");
+	XCTAssertEqualObjects([MADDatabasePostgres objectValueForCString:"Infinity" isNull:NO dataType:MADDataTypeDecimal],
+						  @"Infinity");
+	XCTAssertEqualObjects([MADDatabasePostgres objectValueForCString:"-Infinity" isNull:NO dataType:MADDataTypeDecimal],
+						  @"-Infinity");
 
 	// Temporal values stay as the server printed them: a calendar component
 	// cannot carry fractional seconds or a UTC offset without losing one.

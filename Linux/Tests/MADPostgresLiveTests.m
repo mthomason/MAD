@@ -15,6 +15,8 @@
 #include <math.h>
 
 #import <MADFoundation/MADDataTable.h>
+#import <Foundation/NSLock.h>
+#import <Foundation/NSThread.h>
 #import <MADFoundation/MADDataTableVirtual.h>
 #import <MADFoundation/MADDataColumn.h>
 #import <MADFoundation/MADDataType.h>
@@ -520,6 +522,182 @@ static void testExecuteSQLAllPostgresDataTypesRoundTrip(void) {
 	[db closeConnection:session];
 }
 
+#pragma mark - Exact NUMERIC and cancellation
+
+static void testExecuteSQLPreservesExactNumericValues(void) {
+	REQUIRE_SERVER();
+	MADDatabasePostgres *db = nil;
+	MADPostgresConnection *session = openSessionWithDatabase(&db);
+
+	MADDataTable *table = [[MADDataTableVirtual alloc] initWithId:1];
+	NSError *error = nil;
+	NSString *wide = @"12345678901234567890123456789012345678";
+	NSString *fraction = @"0.12345678901234567890123456789012345678";
+	NSString *sql = [NSString stringWithFormat:
+		@"SELECT CAST(1158.38 AS NUMERIC(10,2)) AS amount, "
+		 "CAST(-1158.38 AS NUMERIC(10,2)) AS negative, "
+		 "CAST(0.00 AS NUMERIC(10,2)) AS zero, "
+		 "CAST('%@' AS NUMERIC(38,0)) AS wide, "
+		 "CAST('%@' AS NUMERIC(38,38)) AS fraction",
+		wide, fraction];
+	BOOL ok = [db executeSQL:sql
+				   fieldKeys:nil
+				onConnection:session
+			 intoResultTable:table
+				   withError:&error];
+	MAD_PASS(ok, "exact NUMERIC query succeeds");
+	MAD_PASS(error == nil, "exact NUMERIC query reports no error");
+	MAD_PASS([table numberOfRows] == 1u, "one row returned");
+	MAD_PASS([table numberOfColumns] == 5u, "five columns returned");
+
+	NSArray<NSString *> *expected = @[@"1158.38", @"-1158.38", @"0", wide, fraction];
+	for (NSUInteger col = 0; col < expected.count; col++) {
+		id value = [table objectAtRow:0 column:col];
+		MAD_PASS([value isKindOfClass:[NSDecimalNumber class]], "column %lu is an NSDecimalNumber",
+				 (unsigned long)col);
+		MAD_PASS_EQUAL(MADDecimalCanonicalString([(NSDecimalNumber *)value stringValue]), expected[col], "column %lu keeps its digits",
+					   (unsigned long)col);
+	}
+	MADDataColumn *wideColumn = table.columns[table.columnKeys[3]];
+	MAD_PASS(wideColumn.dataPercision == 0, "NUMERIC(38,0) carries scale 0 metadata");
+
+	NSArray<NSString *> *outOfRange = @[
+		@"SELECT CAST('123456789012345678901234567890123456789' AS NUMERIC) AS too_wide",
+		@"SELECT CAST('0.123456789012345678901234567890123456789' AS NUMERIC) AS too_precise",
+	];
+	for (NSString *badSQL in outOfRange) {
+		MADDataTable *bad = [[MADDataTableVirtual alloc] initWithId:2];
+		NSError *badError = nil;
+		BOOL badOK = [db executeSQL:badSQL
+						  fieldKeys:nil
+					   onConnection:session
+					intoResultTable:bad
+						  withError:&badError];
+		MAD_PASS(!badOK, "out-of-range NUMERIC is rejected");
+		MAD_PASS(badError != nil, "rejection carries an error");
+		MAD_PASS(badError.code == 4534, "rejection uses the exact-decimal error code");
+		MAD_PASS([bad numberOfRows] == 0u, "rejection yields no rows");
+	}
+
+	MADDataTable *health = [[MADDataTableVirtual alloc] initWithId:3];
+	NSError *healthError = nil;
+	BOOL healthy = [db executeSQL:@"SELECT 42 AS answer" fieldKeys:nil onConnection:session
+				   intoResultTable:health withError:&healthError];
+	MAD_PASS(healthy, "session survives a rejected numeric");
+	MAD_PASS(healthError == nil, "health query reports no error");
+	MAD_PASS_EQUAL([health objectAtRow:0 column:0], @42, "health query returns 42");
+
+	[db closeConnection:session];
+}
+
+static void testQueryCancellationInterruptsInFlightQueryAndKeepsSessionHealthy(void) {
+	REQUIRE_SERVER();
+	MADDatabasePostgres *db = nil;
+	MADPostgresConnection *session = openSessionWithDatabase(&db);
+	MADDatabasePostgres *observerDB = nil;
+	MADPostgresConnection *observer = openSessionWithDatabase(&observerDB);
+
+	NSLock *state = [[NSLock alloc] init];
+	__block BOOL cancelRequested = NO;
+	__block NSUInteger calls = 0;
+	[db setQueryCancellationCheck:^BOOL {
+		[state lock];
+		calls++;
+		BOOL result = cancelRequested;
+		[state unlock];
+		return result;
+	}];
+
+	MADDataTable *table = [[MADDataTableVirtual alloc] initWithId:1];
+	__block BOOL queryOK = YES;
+	__block NSInteger queryErrorCode = 0;
+	__block BOOL finished = NO;
+	dispatch_async(dispatch_get_global_queue(0, 0), ^{
+		@autoreleasepool {
+			NSError *queryError = nil;
+			queryOK = [db executeSQL:@"SELECT pg_sleep(5)" fieldKeys:nil onConnection:session
+					   intoResultTable:table withError:&queryError];
+			queryErrorCode = queryError != nil ? queryError.code : 0;
+		}
+		finished = YES;
+	});
+
+	BOOL sawActiveQuery = NO;
+	NSDate *deadline = [NSDate dateWithTimeIntervalSinceNow:3.0];
+	while ([deadline timeIntervalSinceNow] > 0) {
+		MADDataTable *activity = [[MADDataTableVirtual alloc] initWithId:2];
+		NSError *activityError = nil;
+		BOOL activityOK = [observerDB executeSQL:
+			@"SELECT COUNT(*) FROM pg_stat_activity WHERE state = 'active' AND pid <> pg_backend_pid() AND query LIKE 'SELECT pg_sleep%'"
+			fieldKeys:nil onConnection:observer intoResultTable:activity withError:&activityError];
+		if (activityOK && [activity numberOfRows] > 0 && [[activity objectAtRow:0 column:0] integerValue] > 0) {
+			sawActiveQuery = YES;
+			break;
+		}
+		[NSThread sleepForTimeInterval:0.02];
+	}
+	MAD_PASS(sawActiveQuery, "the server reports the pg_sleep query active before cancellation");
+
+	[state lock];
+	cancelRequested = YES;
+	[state unlock];
+	NSDate *cancelStart = [NSDate date];
+	BOOL completed = MADWaitForFlag(&finished, 4.0);
+	NSTimeInterval elapsed = -[cancelStart timeIntervalSinceNow];
+	MAD_PASS(completed, "the cancelled query returns before the timeout");
+	MAD_PASS(elapsed < 3.0, "cancellation interrupts the sleep promptly");
+	MAD_PASS(!queryOK, "the cancelled query fails");
+	MAD_PASS(queryErrorCode == 4534, "the cancellation error code is reported");
+
+	[state lock];
+	NSUInteger callsAtReturn = calls;
+	[state unlock];
+	[NSThread sleepForTimeInterval:0.15];
+	[state lock];
+	MAD_PASS(calls == callsAtReturn, "the cancellation monitor stops before the query returns");
+	[state unlock];
+
+	[state lock];
+	cancelRequested = NO;
+	[state unlock];
+	MADDataTable *after = [[MADDataTableVirtual alloc] initWithId:3];
+	NSError *afterError = nil;
+	BOOL afterOK = [db executeSQL:@"SELECT 42 AS answer" fieldKeys:nil onConnection:session
+				   intoResultTable:after withError:&afterError];
+	MAD_PASS(afterOK, "a late cancel does not affect the next query");
+	MAD_PASS(afterError == nil, "the next query reports no error");
+	MAD_PASS_EQUAL([after objectAtRow:0 column:0], @42, "the next query returns 42");
+
+	[db setQueryCancellationCheck:nil];
+	[observerDB closeConnection:observer];
+	[db closeConnection:session];
+}
+
+static void testQueryCancellationBeforeStartFailsWithoutTouchingTheSession(void) {
+	REQUIRE_SERVER();
+	MADDatabasePostgres *db = nil;
+	MADPostgresConnection *session = openSessionWithDatabase(&db);
+	[db setQueryCancellationCheck:^BOOL { return YES; }];
+
+	MADDataTable *table = [[MADDataTableVirtual alloc] initWithId:1];
+	NSError *error = nil;
+	NSDate *start = [NSDate date];
+	BOOL ok = [db executeSQL:@"SELECT pg_sleep(5)" fieldKeys:nil onConnection:session
+			   intoResultTable:table withError:&error];
+	NSTimeInterval elapsed = -[start timeIntervalSinceNow];
+	MAD_PASS(!ok, "a pre-cancelled query fails");
+	MAD_PASS(error != nil && error.code == 4534, "a pre-cancelled query reports cancellation");
+	MAD_PASS(elapsed < 1.0, "a pre-cancelled query returns immediately");
+
+	[db setQueryCancellationCheck:nil];
+	MADDataTable *after = [[MADDataTableVirtual alloc] initWithId:2];
+	NSError *afterError = nil;
+	MAD_PASS([db executeSQL:@"SELECT 1 AS answer" fieldKeys:nil onConnection:session
+			   intoResultTable:after withError:&afterError], "the session still answers after a pre-cancel");
+	MAD_PASS_EQUAL([after objectAtRow:0 column:0], @1, "the session returns its row");
+	[db closeConnection:session];
+}
+
 MAD_TEST_MAIN("MADPostgresLiveTests",
 	MAD_TEST(testConnectToLocalServerSucceeds),
 	MAD_TEST(testConnectionDescriptionMentionsHostAndConnectedState),
@@ -534,4 +712,7 @@ MAD_TEST_MAIN("MADPostgresLiveTests",
 	MAD_TEST(testExecuteSQLReadsChinookArtistsAndTracks),
 	MAD_TEST(testExecuteSQLReportsSyntaxError),
 	MAD_TEST(testExecuteQueryViaDelegateCredentials),
-	MAD_TEST(testExecuteSQLAllPostgresDataTypesRoundTrip));
+	MAD_TEST(testExecuteSQLAllPostgresDataTypesRoundTrip),
+	MAD_TEST(testExecuteSQLPreservesExactNumericValues),
+	MAD_TEST(testQueryCancellationInterruptsInFlightQueryAndKeepsSessionHealthy),
+	MAD_TEST(testQueryCancellationBeforeStartFailsWithoutTouchingTheSession));
