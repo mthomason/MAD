@@ -83,10 +83,15 @@
 							 used:(NSMutableSet<NSString *> *)used
 						 fallback:(NSString *)fallback;
 + (nullable NSString *)outputKeyForField:(RptqQueryField *)field;
++ (BOOL)validateQueryForEmission:(RptqQuery *)query
+						  symbol:(NSString *)symbol
+						   error:(NSError **)error;
 + (NSString *)whereClauseForQuery:(RptqQuery *)query
-					  aliasForKey:(NSString * (^)(RptqQueryField *field))aliasForKey;
+					  aliasForKey:(NSString * (^)(RptqQueryField *field))aliasForKey
+				   aliasForTable:(NSString * (^)(RptqQueryTable *table))aliasForTable;
 + (NSString *)orderClauseForQuery:(RptqQuery *)query
-					  aliasForKey:(NSString * (^)(RptqQueryField *field))aliasForKey;
+					  aliasForKey:(NSString * (^)(RptqQueryField *field))aliasForKey
+				   aliasForTable:(NSString * (^)(RptqQueryTable *table))aliasForTable;
 + (MADDatabaseType)databaseTypeForToken:(NSString *)token;
 @end
 
@@ -407,6 +412,119 @@ static MADQLQuery * _Nullable MADCLIQueryNamed(MADQLProgram *program, NSString *
 	return nil;
 }
 
+/// A source declaration is part of the stored query graph only when a leaf
+/// reads it; duplicate, undeclared and unused declarations have no exact
+/// document representation and are refused before any output exists.
+static NSArray<MADCLIEditingDiagnostic *> *MADCLISourceDeclarationDiagnostics(MADQLProgram *program) {
+	NSMutableArray<MADCLIEditingDiagnostic *> *diagnostics = [NSMutableArray array];
+	NSMutableSet<NSString *> *declared = [NSMutableSet set];
+	NSMutableSet<NSString *> *reportedDuplicates = [NSMutableSet set];
+	for (MADQLSourceDeclaration *declaration in program.sources) {
+		if ([declared containsObject: declaration.symbol]) {
+			if (![reportedDuplicates containsObject: declaration.symbol]) {
+				[diagnostics addObject: MADCLIDiagnostic(@"E_SYNTAX",
+					[NSString stringWithFormat: @"The source '%@' is declared more than once.", declaration.symbol],
+					nil, declaration.symbol, declaration.span)];
+				[reportedDuplicates addObject: declaration.symbol];
+			}
+			continue;
+		}
+		[declared addObject: declaration.symbol];
+	}
+	NSMutableSet<NSString *> *used = [NSMutableSet set];
+	for (MADQLQuery *query in program.queries) {
+		if (query.sourceSymbol == nil) continue;
+		[used addObject: query.sourceSymbol];
+		if (![declared containsObject: query.sourceSymbol]) {
+			[diagnostics addObject: MADCLIDiagnostic(@"E_BINDING",
+				[NSString stringWithFormat: @"The query '%@' names the undeclared source '%@'.",
+				 query.symbol, query.sourceSymbol],
+				query.symbol, query.sourceSymbol, query.span)];
+		}
+	}
+	NSMutableSet<NSString *> *reportedUnused = [NSMutableSet set];
+	for (MADQLSourceDeclaration *declaration in program.sources) {
+		if ([used containsObject: declaration.symbol] ||
+			[reportedUnused containsObject: declaration.symbol]) continue;
+		[reportedUnused addObject: declaration.symbol];
+		[diagnostics addObject: MADCLIDiagnostic(@"E_UNREPRESENTABLE",
+			[NSString stringWithFormat:
+			 @"The source '%@' is declared but no query reads it; remove the declaration or add a query that uses it.",
+			 declaration.symbol],
+			nil, declaration.symbol, declaration.span)];
+	}
+	return diagnostics;
+}
+
+/// A stored composing query can address a child input only through the
+/// child's output key, while its copied query field records just the
+/// underlying schema field. Two outputs of a composing child that resolve to
+/// the same schema field cannot be distinguished by a parent query.
+static NSArray<MADCLIEditingDiagnostic *> *MADCLILineageDiagnostics(MADQLProgram *program,
+																	NSArray<MADQLQuery *> *order) {
+	NSMutableArray<MADCLIEditingDiagnostic *> *diagnostics = [NSMutableArray array];
+	NSMutableDictionary<NSString *, NSDictionary<NSString *, NSString *> *> *lineageByQuery = [NSMutableDictionary dictionary];
+	for (MADQLQuery *query in order) {
+		NSMutableDictionary<NSString *, NSString *> *lineage = [NSMutableDictionary dictionary];
+		if (query.sourceSymbol != nil) {
+			MADQLInput *input = query.inputs.firstObject;
+			for (MADQLOutput *output in query.outputs) {
+				if (output.aggregate != MADQLAggregateFunctionNone) continue;
+				lineage[MADCLIOutputKey(output)] = [NSString stringWithFormat: @"%@\x1f%@\x1f%@",
+					query.sourceSymbol, input.name ?: @"", output.fieldName ?: @""];
+			}
+		} else {
+			NSMutableDictionary<NSString *, MADQLInput *> *inputsByAlias = [NSMutableDictionary dictionary];
+			for (MADQLInput *input in query.inputs) {
+				if (inputsByAlias[input.alias] == nil) inputsByAlias[input.alias] = input;
+			}
+			for (MADQLOutput *output in query.outputs) {
+				if (output.aggregate != MADQLAggregateFunctionNone) continue;
+				MADQLInput *input = inputsByAlias[output.inputAlias];
+				if (input == nil) continue;
+				NSDictionary<NSString *, NSString *> *childLineage = lineageByQuery[input.name];
+				NSString *origin = childLineage[output.fieldName];
+				if (origin == nil) continue;
+				lineage[MADCLIOutputKey(output)] = origin;
+			}
+		}
+		lineageByQuery[query.symbol] = lineage;
+
+		if (query.sourceSymbol == nil) {
+			NSMutableSet<NSString *> *reportedChildren = [NSMutableSet set];
+			for (MADQLInput *input in query.inputs) {
+				NSDictionary<NSString *, NSString *> *childLineage = lineageByQuery[input.name];
+				if (childLineage.count == 0) continue;
+				NSMutableDictionary<NSString *, NSMutableArray<NSString *> *> *keysByOrigin = [NSMutableDictionary dictionary];
+				for (NSString *key in childLineage) {
+					NSString *origin = childLineage[key];
+					NSMutableArray<NSString *> *keys = keysByOrigin[origin] ?: [NSMutableArray array];
+					[keys addObject: key];
+					keysByOrigin[origin] = keys;
+				}
+				NSMutableArray<NSString *> *ambiguous = [NSMutableArray array];
+				for (NSArray<NSString *> *keys in keysByOrigin.allValues) {
+					if (keys.count > 1) [ambiguous addObjectsFromArray: keys];
+				}
+				if (ambiguous.count == 0) continue;
+				NSString *reportKey = [NSString stringWithFormat: @"%@\x1e%@", query.symbol, input.name];
+				if ([reportedChildren containsObject: reportKey]) continue;
+				[reportedChildren addObject: reportKey];
+				NSMutableArray<NSString *> *quoted = [NSMutableArray array];
+				for (NSString *key in [ambiguous sortedArrayUsingSelector: @selector(compare:)]) {
+					[quoted addObject: [NSString stringWithFormat: @"'%@'", key]];
+				}
+				[diagnostics addObject: MADCLIDiagnostic(@"E_UNREPRESENTABLE",
+					[NSString stringWithFormat:
+					 @"The query '%@' reads '%@', whose outputs %@ share one stored schema field; a stored composing query cannot distinguish them.",
+					 query.symbol, input.name, [quoted componentsJoinedByString: @", "]],
+					query.symbol, input.name, input.span)];
+			}
+		}
+	}
+	return diagnostics;
+}
+
 #pragma mark - Validation
 
 @implementation MADCLIEditingProfile
@@ -468,6 +586,11 @@ static MADQLQuery * _Nullable MADCLIQueryNamed(MADQLProgram *program, NSString *
 		[diagnostics addObject: MADCLIDiagnostic(@"E_BINDING",
 			[NSString stringWithFormat: @"ROOT names '%@', which is not a query in this program.", program.rootSymbol],
 			program.rootSymbol, nil, nil)];
+		return diagnostics;
+	}
+	NSArray<MADCLIEditingDiagnostic *> *sourceDiagnostics = MADCLISourceDeclarationDiagnostics(program);
+	if (sourceDiagnostics.count > 0) {
+		[diagnostics addObjectsFromArray: sourceDiagnostics];
 		return diagnostics;
 	}
 	NSArray<MADQLQuery *> *order = MADCLIQueryOrder(program, diagnostics);
@@ -568,6 +691,7 @@ static MADQLQuery * _Nullable MADCLIQueryNamed(MADQLProgram *program, NSString *
 					query.symbol, nil, query.span)];
 			}
 			NSMutableSet<NSString *> *aliases = [NSMutableSet set];
+			NSMutableSet<NSString *> *inputNames = [NSMutableSet set];
 			NSMutableDictionary<NSString *, MADQLQuery *> *inputs = [NSMutableDictionary dictionary];
 			NSMutableDictionary<NSString *, NSSet<NSString *> *> *inputOutputKeys = [NSMutableDictionary dictionary];
 			for (MADQLInput *input in query.inputs) {
@@ -579,6 +703,15 @@ static MADQLQuery * _Nullable MADCLIQueryNamed(MADQLProgram *program, NSString *
 					continue;
 				}
 				[aliases addObject: input.alias];
+				if ([inputNames containsObject: input.name]) {
+					[diagnostics addObject: MADCLIDiagnostic(@"E_UNREPRESENTABLE",
+						[NSString stringWithFormat:
+						 @"The query '%@' reads '%@' more than once; a stored composing query cannot self-join the same input.",
+						 query.symbol, input.name],
+						query.symbol, input.name, input.span)];
+				} else {
+					[inputNames addObject: input.name];
+				}
 				MADQLQuery *child = bySymbol[input.name];
 				if (child == nil) {
 					[diagnostics addObject: MADCLIDiagnostic(@"E_BINDING",
@@ -694,6 +827,10 @@ static MADQLQuery * _Nullable MADCLIQueryNamed(MADQLProgram *program, NSString *
 		}
 	}
 
+	if (diagnostics.count == 0) {
+		[diagnostics addObjectsFromArray: MADCLILineageDiagnostics(program, order)];
+	}
+
 	MADQLQuery *root = MADCLIQueryNamed(program, program.rootSymbol);
 	if (root != nil) {
 		if (program.queries.count > 1 && root.sourceSymbol != nil) {
@@ -726,6 +863,11 @@ static MADQLQuery * _Nullable MADCLIQueryNamed(MADQLProgram *program, NSString *
 		[diagnostics addObject: MADCLIDiagnostic(@"E_BINDING",
 			[NSString stringWithFormat: @"ROOT names '%@', which is not a query in this program.", program.rootSymbol],
 			program.rootSymbol, nil, nil)];
+		return diagnostics;
+	}
+	NSArray<MADCLIEditingDiagnostic *> *sourceDiagnostics = MADCLISourceDeclarationDiagnostics(program);
+	if (sourceDiagnostics.count > 0) {
+		[diagnostics addObjectsFromArray: sourceDiagnostics];
 		return diagnostics;
 	}
 	for (MADQLSourceDeclaration *declaration in program.sources) {
@@ -905,6 +1047,7 @@ static MADQLQuery * _Nullable MADCLIQueryNamed(MADQLProgram *program, NSString *
 					query.symbol, nil, query.span)];
 			}
 			NSMutableSet<NSString *> *aliases = [NSMutableSet set];
+			NSMutableSet<NSString *> *inputNames = [NSMutableSet set];
 			NSMutableDictionary<NSString *, MADCLIEditingPlan *> *inputs = [NSMutableDictionary dictionary];
 			for (MADQLInput *input in query.inputs) {
 				if ([aliases containsObject: input.alias]) {
@@ -915,6 +1058,15 @@ static MADQLQuery * _Nullable MADCLIQueryNamed(MADQLProgram *program, NSString *
 					continue;
 				}
 				[aliases addObject: input.alias];
+				if ([inputNames containsObject: input.name]) {
+					[diagnostics addObject: MADCLIDiagnostic(@"E_UNREPRESENTABLE",
+						[NSString stringWithFormat:
+						 @"The query '%@' reads '%@' more than once; a stored composing query cannot self-join the same input.",
+						 query.symbol, input.name],
+						query.symbol, input.name, input.span)];
+				} else {
+					[inputNames addObject: input.name];
+				}
 				MADCLIEditingPlan *child = plans[input.name];
 				if (child == nil) {
 					[diagnostics addObject: MADCLIDiagnostic(@"E_BINDING",
@@ -1033,6 +1185,10 @@ static MADQLQuery * _Nullable MADCLIQueryNamed(MADQLProgram *program, NSString *
 				}
 			}
 		}
+	}
+
+	if (diagnostics.count == 0) {
+		[diagnostics addObjectsFromArray: MADCLILineageDiagnostics(program, order)];
 	}
 
 	MADQLQuery *root = MADCLIQueryNamed(program, program.rootSymbol);
@@ -1271,8 +1427,10 @@ static MADQLQuery * _Nullable MADCLIQueryNamed(MADQLProgram *program, NSString *
 				queryTable.alias = input.alias;
 				queryTable.dropIndex = tableIndex++;
 				[query addHasQueryTablesObject: queryTable];
-				for (NSString *childKey in child.fieldsByOutputKey) {
+				for (MADQLOutput *childOutput in child.programQuery.outputs) {
+					NSString *childKey = MADCLIOutputKey(childOutput);
 					RptqQueryField *childField = child.fieldsByOutputKey[childKey];
+					if (childField == nil) continue;
 					RptqQueryField *field = [RptqQueryField newQueryField: context];
 					field.inQueryTable = queryTable;
 					field.databaseSchemaField = childField.databaseSchemaField;
@@ -1355,7 +1513,8 @@ static MADQLQuery * _Nullable MADCLIQueryNamed(MADQLProgram *program, NSString *
 		model.rootQuery = rootPlan.query;
 	}
 	if (model.rootQuery != nil) {
-		for (MADCLIEditingPlan *plan in plans.allValues) {
+		for (MADQLQuery *programQuery in order) {
+			MADCLIEditingPlan *plan = plans[programQuery.symbol];
 			if (plan.query != model.rootQuery) {
 				[RptqDocumentSection createStructuralSectionsForQuery: plan.query managedObjectContext: context];
 			}
@@ -1586,6 +1745,11 @@ static MADQLQuery * _Nullable MADCLIQueryNamed(MADQLProgram *program, NSString *
 
 	for (RptqQuery *query in ordered) {
 		NSString *symbol = querySymbols[@(query.identifier)];
+		NSError *queryError = nil;
+		if (![self validateQueryForEmission: query symbol: symbol error: &queryError]) {
+			if (error) *error = queryError;
+			return nil;
+		}
 		if (query.isComposing) {
 			NSMutableArray<RptqQueryTable *> *tables = [query.hasQueryTables.allObjects mutableCopy];
 			[tables sortUsingComparator: ^NSComparisonResult(RptqQueryTable *a, RptqQueryTable *b) {
@@ -1597,7 +1761,19 @@ static MADQLQuery * _Nullable MADCLIQueryNamed(MADQLProgram *program, NSString *
 					[NSString stringWithFormat: @"The composing query '%@' has no input.", symbol], @"emit");
 				return nil;
 			}
+			NSString *(^aliasForTable)(RptqQueryTable *) = ^NSString *(RptqQueryTable *queryTable) {
+				NSString *child = querySymbols[@(queryTable.upstreamQuery.identifier)];
+				return MADCLIQueryTableAlias(queryTable, child ?: @"");
+			};
 			for (RptqQueryTable *table in tables) {
+				NSString *childSymbol = table.upstreamQuery != nil
+					? querySymbols[@(table.upstreamQuery.identifier)] : nil;
+				if (childSymbol.length == 0) {
+					if (error) *error = MADCLIAuthoringError(@"E_UNREPRESENTABLE",
+						[NSString stringWithFormat: @"The composing query '%@' reads an input that is not a stored query.", symbol],
+						@"emit");
+					return nil;
+				}
 				for (RptqQueryField *field in table.hasQueryFields) {
 					if ([self outputKeyForField: field].length == 0) {
 						if (error) *error = MADCLIAuthoringError(@"E_UNREPRESENTABLE",
@@ -1627,8 +1803,7 @@ static MADQLQuery * _Nullable MADCLIQueryNamed(MADQLProgram *program, NSString *
 			}
 			NSMutableArray<NSString *> *projections = [NSMutableArray array];
 			for (RptqQueryField *field in outputs) {
-				NSString *child = querySymbols[@(field.inQueryTable.upstreamQuery.identifier)];
-				NSString *alias = MADCLIQueryTableAlias(field.inQueryTable, child ?: @"");
+				NSString *alias = aliasForTable(field.inQueryTable);
 				NSString *childKey = [self outputKeyForField: field];
 				[projections addObject: [NSString stringWithFormat: @"%@.%@ AS %@", MADCLIMADQLIdentifier(alias), MADCLIMADQLIdentifier(childKey), MADCLIMADQLIdentifier(field.outputKey)]];
 			}
@@ -1710,11 +1885,14 @@ static MADQLQuery * _Nullable MADCLIQueryNamed(MADQLProgram *program, NSString *
 			NSString *where = [self whereClauseForQuery: query
 										   aliasForKey: ^NSString *(RptqQueryField *field) {
 				return [self outputKeyForField: field];
-			}];
+			}
+										 aliasForTable: aliasForTable];
 			if (where.length > 0) [line appendString: where];
-			NSString *order = [self orderClauseForQuery: query aliasForKey: ^NSString *(RptqQueryField *field) {
+			NSString *order = [self orderClauseForQuery: query
+										   aliasForKey: ^NSString *(RptqQueryField *field) {
 				return [self outputKeyForField: field];
-			}];
+			}
+										 aliasForTable: aliasForTable];
 			if (order.length > 0) [line appendString: order];
 			[line appendString: @";\n\n"];
 			[text appendString: line];
@@ -1731,10 +1909,21 @@ static MADQLQuery * _Nullable MADCLIQueryNamed(MADQLProgram *program, NSString *
 			NSString *source = sourceByQuery[@(query.identifier)];
 			NSString *tableName = table.databaseSchemaTable.name;
 			NSString *alias = MADCLIQueryTableAlias(table, tableName ?: @"");
+			NSString *(^aliasForTable)(RptqQueryTable *) = ^NSString *(RptqQueryTable *queryTable) {
+				return MADCLIQueryTableAlias(queryTable, tableName ?: @"");
+			};
 			NSMutableArray<NSString *> *projections = [NSMutableArray array];
 			for (RptqQueryField *field in fields) {
 				NSString *name = field.databaseSchemaField.name;
 				NSString *key = field.outputKey.length > 0 ? field.outputKey : name;
+				if (field.outputKey.length > 0 && ![field.outputKey isEqualToString: name]) {
+					if (error) *error = MADCLIAuthoringError(@"E_UNREPRESENTABLE",
+						[NSString stringWithFormat:
+						 @"The leaf query '%@' renames field '%@' to '%@'; a portable leaf exposes its field names.",
+						 symbol, name ?: @"", field.outputKey],
+						@"emit");
+					return nil;
+				}
 				NSString *reference = [NSString stringWithFormat: @"%@.%@",
 									   MADCLIMADQLIdentifier(alias), MADCLIMADQLIdentifier(name)];
 				if ([key isEqualToString: name]) [projections addObject: reference];
@@ -1748,11 +1937,11 @@ static MADQLQuery * _Nullable MADCLIQueryNamed(MADQLProgram *program, NSString *
 				MADCLIMADQLIdentifier(tableName), MADCLIMADQLIdentifier(alias)];
 			NSString *where = [self whereClauseForQuery: query aliasForKey: ^NSString *(RptqQueryField *field) {
 				return field.databaseSchemaField.name;
-			}];
+			} aliasForTable: aliasForTable];
 			if (where.length > 0) [line appendString: where];
 			NSString *order = [self orderClauseForQuery: query aliasForKey: ^NSString *(RptqQueryField *field) {
 				return field.databaseSchemaField.name;
-			}];
+			} aliasForTable: aliasForTable];
 			if (order.length > 0) [line appendString: order];
 			[line appendString: @";\n\n"];
 			[text appendString: line];
@@ -1772,6 +1961,15 @@ static MADQLQuery * _Nullable MADCLIQueryNamed(MADQLProgram *program, NSString *
 		if (error) *error = MADCLIAuthoringError(@"E_INTERNAL",
 			[NSString stringWithFormat: @"The emitted program does not parse: %@",
 			 check.diagnostics.firstObject.message ?: @"unknown reason"], @"emit");
+		return nil;
+	}
+	NSArray<MADCLIEditingDiagnostic *> *profileDiagnostics = check.program != nil
+		? [MADCLIEditingProfile schemaIndependentDiagnosticsForProgram: check.program] : @[];
+	if (profileDiagnostics.count > 0) {
+		MADCLIEditingDiagnostic *first = profileDiagnostics.firstObject;
+		if (error) *error = MADCLIAuthoringError(@"E_UNREPRESENTABLE",
+			[NSString stringWithFormat: @"The document cannot be represented in the editing profile: %@",
+			 first.message ?: @"unsupported shape."], @"emit");
 		return nil;
 	}
 	return text;
@@ -1802,8 +2000,81 @@ static MADQLQuery * _Nullable MADCLIQueryNamed(MADQLProgram *program, NSString *
 	return field.databaseSchemaField.name ?: field.outputKey;
 }
 
+/// Refuses stored query shapes the editing profile cannot emit exactly before
+/// any text is produced: a left-hand literal predicate, a predicate without a
+/// right operand, an unsupported operator, a sort without a field, or a
+/// predicate/sort/link field from outside the query.
++ (BOOL)validateQueryForEmission:(RptqQuery *)query
+						  symbol:(NSString *)symbol
+						   error:(NSError **)error {
+	NSMutableSet<NSNumber *> *tableIDs = [NSMutableSet set];
+	for (RptqQueryTable *table in query.hasQueryTables) {
+		[tableIDs addObject: @(table.identifier)];
+	}
+	RptqQuerySort *sort = query.hasQuerySort;
+	if (sort != nil) {
+		if (sort.hasField == nil) {
+			if (error) *error = MADCLIAuthoringError(@"E_UNREPRESENTABLE",
+				[NSString stringWithFormat: @"The query '%@' has a sort without a field.", symbol], @"emit");
+			return NO;
+		}
+		if (![tableIDs containsObject: @(sort.hasField.inQueryTable.identifier)]) {
+			if (error) *error = MADCLIAuthoringError(@"E_UNREPRESENTABLE",
+				[NSString stringWithFormat: @"The query '%@' sorts by a field that is not in this query.", symbol], @"emit");
+			return NO;
+		}
+	}
+	for (RptqQueryPredicate *predicate in query.hasQueryPredicate) {
+		RptqQueryField *left = predicate.hasLeftField;
+		if (left == nil) {
+			if (error) *error = MADCLIAuthoringError(@"E_UNREPRESENTABLE",
+				[NSString stringWithFormat:
+				 @"The query '%@' has a predicate with a value on the left; the editing profile requires a field on the left.",
+				 symbol], @"emit");
+			return NO;
+		}
+		if (![tableIDs containsObject: @(left.inQueryTable.identifier)]) {
+			if (error) *error = MADCLIAuthoringError(@"E_UNREPRESENTABLE",
+				[NSString stringWithFormat: @"The query '%@' has a predicate field that is not in this query.", symbol], @"emit");
+			return NO;
+		}
+		if (predicate.comparson < MADPredicateOperatorEqual ||
+			predicate.comparson > MADPredicateOperatorLessThanOrEqualTo) {
+			if (error) *error = MADCLIAuthoringError(@"E_UNREPRESENTABLE",
+				[NSString stringWithFormat: @"The query '%@' has an unsupported predicate operator.", symbol], @"emit");
+			return NO;
+		}
+		if (predicate.hasRightField != nil) {
+			if (![tableIDs containsObject: @(predicate.hasRightField.inQueryTable.identifier)]) {
+				if (error) *error = MADCLIAuthoringError(@"E_UNREPRESENTABLE",
+					[NSString stringWithFormat: @"The query '%@' has a predicate field that is not in this query.", symbol], @"emit");
+				return NO;
+			}
+		} else if (predicate.rightFieldID == nil) {
+			if (error) *error = MADCLIAuthoringError(@"E_UNREPRESENTABLE",
+				[NSString stringWithFormat: @"The query '%@' has a predicate without a right operand.", symbol], @"emit");
+			return NO;
+		}
+	}
+	for (RptqQueryLinks *link in query.hasQueryLinks) {
+		if (link.hasLeftField == nil || link.hasRightField == nil) {
+			if (error) *error = MADCLIAuthoringError(@"E_UNREPRESENTABLE",
+				[NSString stringWithFormat: @"The query '%@' has a link without both fields.", symbol], @"emit");
+			return NO;
+		}
+		if (![tableIDs containsObject: @(link.hasLeftField.inQueryTable.identifier)] ||
+			![tableIDs containsObject: @(link.hasRightField.inQueryTable.identifier)]) {
+			if (error) *error = MADCLIAuthoringError(@"E_UNREPRESENTABLE",
+				[NSString stringWithFormat: @"The query '%@' has a link field that is not in this query.", symbol], @"emit");
+			return NO;
+		}
+	}
+	return YES;
+}
+
 + (NSString *)whereClauseForQuery:(RptqQuery *)query
-					  aliasForKey:(NSString * (^)(RptqQueryField *field))aliasForKey {
+					  aliasForKey:(NSString * (^)(RptqQueryField *field))aliasForKey
+				   aliasForTable:(NSString * (^)(RptqQueryTable *table))aliasForTable {
 	if (query.hasQueryPredicate.count == 0) return @"";
 	NSMutableArray<NSString *> *terms = [NSMutableArray array];
 	NSArray<RptqQueryPredicate *> *orderedPredicates = [query.hasQueryPredicate.allObjects sortedArrayUsingComparator:
@@ -1814,8 +2085,7 @@ static MADQLQuery * _Nullable MADCLIQueryNamed(MADQLProgram *program, NSString *
 		}];
 	for (RptqQueryPredicate *predicate in orderedPredicates) {
 		RptqQueryField *left = predicate.hasLeftField;
-		if (left == nil) continue;
-		NSString *leftAlias = MADCLIStoredTableAlias(left.inQueryTable);
+		NSString *leftAlias = aliasForTable(left.inQueryTable);
 		NSString *leftKey = aliasForKey(left);
 		NSString *symbol = @"=";
 		switch (predicate.comparson) {
@@ -1829,7 +2099,7 @@ static MADQLQuery * _Nullable MADCLIQueryNamed(MADQLProgram *program, NSString *
 		NSString *right = nil;
 		if (predicate.hasRightField != nil) {
 			RptqQueryField *rightField = predicate.hasRightField;
-			NSString *rightAlias = MADCLIStoredTableAlias(rightField.inQueryTable);
+			NSString *rightAlias = aliasForTable(rightField.inQueryTable);
 			right = [NSString stringWithFormat: @"%@.%@", MADCLIMADQLIdentifier(rightAlias), MADCLIMADQLIdentifier(aliasForKey(rightField))];
 		} else {
 			NSString *literal = predicate.rightFieldID ?: @"";
@@ -1846,11 +2116,12 @@ static MADQLQuery * _Nullable MADCLIQueryNamed(MADQLProgram *program, NSString *
 }
 
 + (NSString *)orderClauseForQuery:(RptqQuery *)query
-					  aliasForKey:(NSString * (^)(RptqQueryField *field))aliasForKey {
+					  aliasForKey:(NSString * (^)(RptqQueryField *field))aliasForKey
+				   aliasForTable:(NSString * (^)(RptqQueryTable *table))aliasForTable {
 	RptqQuerySort *sort = query.hasQuerySort;
 	if (sort == nil || sort.hasField == nil) return @"";
 	RptqQueryField *field = sort.hasField;
-	NSString *alias = MADCLIStoredTableAlias(field.inQueryTable);
+	NSString *alias = aliasForTable(field.inQueryTable);
 	return [NSString stringWithFormat: @"\n  ORDER BY %@.%@ %@", MADCLIMADQLIdentifier(alias), MADCLIMADQLIdentifier(aliasForKey(field)), sort.ascending ? @"ASC" : @"DESC"];
 }
 
@@ -1951,6 +2222,20 @@ static MADQLQuery * _Nullable MADCLIQueryNamed(MADQLProgram *program, NSString *
 	}
 
 	BOOL soleQueryPair = order.count == 1 && existing.count == 1;
+	MADQLQuery *programRoot = MADCLIQueryNamed(program, program.rootSymbol);
+	RptqQuery *programRootQuery = existing[program.rootSymbol];
+	if (programRootQuery == nil && soleQueryPair && programRoot.sourceSymbol != nil) {
+		programRootQuery = existing.allValues.firstObject;
+	}
+	if (model.rootQuery != nil && programRootQuery != nil && programRootQuery != model.rootQuery) {
+		NSString *storedRoot = model.rootQuery.name.length > 0
+			? model.rootQuery.name
+			: [NSString stringWithFormat: @"query %lld", (long long)model.rootQuery.identifier];
+		if (error) *error = MADCLIAuthoringError(@"E_UNSUPPORTED",
+			[NSString stringWithFormat: @"Apply cannot change the document root from '%@' to '%@'; save a new report instead.",
+			 storedRoot, program.rootSymbol], @"apply");
+		return NO;
+	}
 	NSMutableArray<NSDictionary *> *operations = [NSMutableArray array];
 	for (MADQLQuery *programQuery in order) {
 		RptqQuery *query = existing[programQuery.symbol];
@@ -1961,6 +2246,13 @@ static MADQLQuery * _Nullable MADCLIQueryNamed(MADQLProgram *program, NSString *
 			if (error) *error = MADCLIAuthoringError(@"E_BINDING",
 				[NSString stringWithFormat: @"The document has no query named '%@'; apply preserves existing query identities.", programQuery.symbol],
 				@"apply");
+			return NO;
+		}
+		BOOL programLeaf = programQuery.sourceSymbol != nil;
+		if (programLeaf == [query isComposing]) {
+			if (error) *error = MADCLIAuthoringError(@"E_UNSUPPORTED",
+				[NSString stringWithFormat: @"Apply cannot change whether query '%@' is a leaf or a composing query; save a new report instead.",
+				 programQuery.symbol], @"apply");
 			return NO;
 		}
 		if (programQuery.orderings.count > 1) {
@@ -2018,11 +2310,6 @@ static MADQLQuery * _Nullable MADCLIQueryNamed(MADQLProgram *program, NSString *
 				NSComparisonResult byDrop = [@(a.dropIndex) compare: @(b.dropIndex)];
 				return byDrop != NSOrderedSame ? byDrop : [@(a.identifier) compare: @(b.identifier)];
 			}];
-			NSMutableArray<NSString *> *existingInputs = [NSMutableArray array];
-			for (RptqQueryTable *table in tables) {
-				NSString *childName = table.upstreamQuery.name ?: table.databaseSchemaTable.name ?: @"";
-				[existingInputs addObject: MADCLIInputFieldKey(MADCLIStoredTableAlias(table), childName)];
-			}
 			NSMutableArray<NSString *> *programInputs = [NSMutableArray array];
 			for (MADQLInput *input in programQuery.inputs) {
 				NSString *alias = input.alias.length > 0 ? input.alias : input.name;
@@ -2034,8 +2321,15 @@ static MADQLQuery * _Nullable MADCLIQueryNamed(MADQLProgram *program, NSString *
 			// link as (joined table LEFT JOIN new table), flipping an outer kind
 			// when the stored link names the new table on its left.
 			NSMutableArray<RptqQueryLinks *> *remainingLinks = [query.hasQueryLinks.allObjects mutableCopy] ?: [NSMutableArray array];
+			[remainingLinks sortUsingComparator: ^NSComparisonResult(RptqQueryLinks *a, RptqQueryLinks *b) {
+				return [@(a.identifier) compare: @(b.identifier)];
+			}];
+			NSMutableArray<RptqQueryTable *> *canonicalTables = [NSMutableArray array];
 			NSMutableArray<NSNumber *> *joinedTables = [NSMutableArray array];
-			if (tables.count > 0) [joinedTables addObject: @(tables.firstObject.identifier)];
+			if (tables.count > 0) {
+				[joinedTables addObject: @(tables.firstObject.identifier)];
+				[canonicalTables addObject: tables.firstObject];
+			}
 			BOOL joinProgress = YES;
 			while (remainingLinks.count > 0 && joinProgress) {
 				joinProgress = NO;
@@ -2090,9 +2384,15 @@ static MADQLQuery * _Nullable MADCLIQueryNamed(MADQLProgram *program, NSString *
 							existingAlias, existingKey, newAlias, newKey)];
 					}
 					[joinedTables addObject: @(newTable.identifier)];
+					[canonicalTables addObject: newTable];
 					[remainingLinks removeObject: link];
 					joinProgress = YES;
 				}
+			}
+			NSMutableArray<NSString *> *existingInputs = [NSMutableArray array];
+			for (RptqQueryTable *table in canonicalTables) {
+				NSString *childName = table.upstreamQuery.name ?: table.databaseSchemaTable.name ?: @"";
+				[existingInputs addObject: MADCLIInputFieldKey(MADCLIStoredTableAlias(table), childName)];
 			}
 			for (RptqQueryLinks *link in remainingLinks) {
 				NSString *leftAlias = MADCLIStoredTableAlias(link.hasLeftField.inQueryTable);

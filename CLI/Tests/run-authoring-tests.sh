@@ -1783,6 +1783,267 @@ expect_exit joined-reversed-apply 0 "${MAD}" madql apply joined-reversed.emitted
 expect_exit joined-reversed-noop 0 "${MAD}" diff Joined-Reversed.mad Joined-Reversed-applied.mad \
 	--scope all --exit-code
 
+# ---------------------------------------- persistence round trip (3B) ---
+# A supported program lowers, emits, re-applies and refreshes to the same
+# columns and rows.  It exercises leaf and composing predicates (including a
+# quoted literal and a decimal-looking string), a left join, non-projected
+# join/filter fields, output aliases, subset projections, a nested composing
+# query, explicit ordering and clearing a sort.
+cat >"${WORK}/rt-nested.madql" <<'EOF'
+MADQL 1;
+SOURCE invoices;
+SOURCE payments;
+QUERY inv ON invoices AS
+  SELECT i.id, i.label, i.total FROM invoices AS i
+  WHERE i.id >= 1 AND i.total >= '-6.00'
+  ORDER BY i.id DESC;
+QUERY pay ON payments AS
+  SELECT p.id, p.amount FROM payments AS p
+  WHERE p.id <= 3 AND p.amount >= '0.00';
+QUERY mid AS
+  SELECT a.id AS invoice_id, a.total AS total, b.amount AS amount
+  FROM inv AS a LEFT JOIN pay AS b ON a.id = b.id
+  WHERE b.id >= 0 AND a.label <> 'no''pe'
+  ORDER BY b.id ASC;
+QUERY top AS
+  SELECT m.invoice_id AS invoice_id, m.total AS total
+  FROM mid AS m
+  WHERE m.amount >= 0
+  ORDER BY m.invoice_id ASC;
+ROOT top;
+EOF
+expect_exit rt-save 0 "${MAD}" madql save rt-nested.madql --bindings joined-bindings.json \
+	--snapshot invoices.schema.json --snapshot payments.schema.json --out RtNested.mad --json
+expect_exit rt-refresh 0 "${MAD}" refresh RtNested.mad --json
+expect_exit rt-result 0 "${MAD}" result RtNested.mad --json
+expect_exit rt-layout-before 0 "${MAD}" layout emit RtNested.mad --out rt-before.layout.json --json
+expect_exit rt-emit 0 "${MAD}" madql emit RtNested.mad --out rt-nested.emitted.madql --json
+expect_contains rt-emit-predicate "a.label <> 'no''pe'" rt-nested.emitted.madql
+expect_contains rt-emit-decimal "i.total >= '-6.00'" rt-nested.emitted.madql
+expect_contains rt-emit-subset "m.invoice_id AS invoice_id" rt-nested.emitted.madql
+expect_exit rt-apply 0 "${MAD}" madql apply rt-nested.emitted.madql --against RtNested.mad \
+	--out RtNested-applied.mad --json
+expect_exit rt-layout-after 0 "${MAD}" layout emit RtNested-applied.mad --out rt-after.layout.json --json
+expect_exit rt-diff 0 "${MAD}" diff RtNested.mad RtNested-applied.mad --scope all --exit-code
+expect_exit rt-refresh-applied 0 "${MAD}" refresh RtNested-applied.mad --json
+expect_exit rt-result-applied 0 "${MAD}" result RtNested-applied.mad --json
+python3 -I - "${WORK}" <<'PYRT'
+import json, os, sys
+work = sys.argv[1]
+before = json.load(open(os.path.join(work, "rt-result.out")))
+after = json.load(open(os.path.join(work, "rt-result-applied.out")))
+assert [c["key"] for c in before["columns"]] == ["invoice_id", "total"], before["columns"]
+assert before["columns"] == after["columns"], (before["columns"], after["columns"])
+expected = [[1, "40.00"], [1, "40.00"]]
+assert before["rows"] == after["rows"], (before["rows"], after["rows"])
+key = lambda row: (row[0], row[1])
+assert sorted(before["rows"], key=key) == sorted(expected, key=key), before["rows"]
+def ids(doc):
+    return ([s["id"] for s in doc["sections"]], [e["id"] for e in doc["elements"]])
+lbefore = json.load(open(os.path.join(work, "rt-before.layout.json")))
+lafter = json.load(open(os.path.join(work, "rt-after.layout.json")))
+assert ids(lbefore) == ids(lafter), (ids(lbefore), ids(lafter))
+PYRT
+if [[ $? -eq 0 ]]; then pass rt-roundtrip-rows-columns-layout; else fail rt-roundtrip-rows-columns-layout "semantic round trip mismatch"; fi
+
+# Removing ORDER BY through apply replaces the stored sort explicitly.
+python3 -I - "${WORK}/rt-nested.emitted.madql" "${WORK}/rt-nested-nosort.madql" <<'PYNOSORT'
+import sys
+text = open(sys.argv[1]).read()
+needle = "\n  ORDER BY m.invoice_id ASC"
+assert needle in text, text
+open(sys.argv[2], "w").write(text.replace(needle, "", 1))
+PYNOSORT
+expect_exit rt-apply-nosort 0 "${MAD}" madql apply rt-nested-nosort.madql --against RtNested.mad \
+	--out RtNested-nosort.mad --json
+expect_exit rt-emit-nosort 0 "${MAD}" madql emit RtNested-nosort.mad --out rt-nested-nosort.emitted.madql --json
+if python3 -I - "${WORK}/rt-nested-nosort.emitted.madql" <<'PYNOSORTCHECK'
+import sys
+text = open(sys.argv[1]).read()
+assert "ORDER BY m.invoice_id" not in text, text
+assert text.count("ORDER BY") == 2, text
+PYNOSORTCHECK
+then pass rt-clear-sort; else fail rt-clear-sort "cleared sort was not replaced"; fi
+
+# A leaf table/alias change is structural and is refused with no output.
+python3 -I - "${WORK}/rt-nested.emitted.madql" "${WORK}/rt-nested-realias.madql" <<'PYREALIAS'
+import sys
+text = open(sys.argv[1]).read()
+start = text.index("QUERY inv")
+end = text.index("QUERY pay")
+block = text[start:end].replace("i.", "j.").replace("AS i", "AS j")
+open(sys.argv[2], "w").write(text[:start] + block + text[end:])
+PYREALIAS
+expect_exit rt-apply-realias 6 "${MAD}" madql apply rt-nested-realias.madql --against RtNested.mad \
+	--out RtNested-realias.mad --json
+expect_contains rt-apply-realias-code '"code":"E_UNSUPPORTED"' rt-apply-realias.out
+if [[ -e RtNested-realias.mad ]]; then fail rt-apply-realias-no-output "output exists"; else pass rt-apply-realias-no-output; fi
+
+# Supporting the same input query twice (even under two aliases) cannot be
+# represented: the document addresses both inputs as the same attached table.
+cat >"${WORK}/rt-selfjoin.madql" <<'EOF'
+MADQL 1;
+SOURCE invoices;
+QUERY inv ON invoices AS
+  SELECT i.id, i.label, i.total FROM invoices AS i;
+QUERY selfjoin AS
+  SELECT a.id, b.label FROM inv AS a LEFT JOIN inv AS b ON a.id = b.id;
+ROOT selfjoin;
+EOF
+expect_exit rt-selfjoin-save 6 "${MAD}" madql save rt-selfjoin.madql \
+	--bindings invoices-bindings.json --snapshot invoices.schema.json --out RtSelfJoin.mad --json
+expect_contains rt-selfjoin-code '"code":"E_UNREPRESENTABLE"' rt-selfjoin-save.out
+expect_contains rt-selfjoin-message 'cannot self-join the same input' rt-selfjoin-save.out
+if [[ -e RtSelfJoin.mad ]]; then fail rt-selfjoin-no-output "output exists"; else pass rt-selfjoin-no-output; fi
+expect_exit rt-selfjoin-check 6 "${MAD}" check rt-selfjoin.madql \
+	--bindings invoices-bindings.json --snapshot invoices.schema.json --for-save --json
+expect_contains rt-selfjoin-saveable '"saveable":false' rt-selfjoin-check.out
+
+# A parent consuming a composing child whose outputs share one stored schema
+# field cannot distinguish the child outputs; save and check refuse it.
+cat >"${WORK}/rt-lineage.madql" <<'EOF'
+MADQL 1;
+SOURCE invoices;
+QUERY l1 ON invoices AS
+  SELECT i.id, i.label, i.total FROM invoices AS i;
+QUERY l2 ON invoices AS
+  SELECT j.id, j.label, j.total FROM invoices AS j;
+QUERY c AS
+  SELECT a.id AS left_id, b.id AS right_id
+  FROM l1 AS a INNER JOIN l2 AS b ON a.label = b.label;
+QUERY d AS
+  SELECT c.left_id AS x, c.right_id AS y FROM c;
+ROOT d;
+EOF
+expect_exit rt-lineage-save 6 "${MAD}" madql save rt-lineage.madql \
+	--bindings invoices-bindings.json --snapshot invoices.schema.json --out RtLineage.mad --json
+expect_contains rt-lineage-code '"code":"E_UNREPRESENTABLE"' rt-lineage-save.out
+expect_contains rt-lineage-message 'share one stored schema field' rt-lineage-save.out
+if [[ -e RtLineage.mad ]]; then fail rt-lineage-no-output "output exists"; else pass rt-lineage-no-output; fi
+expect_exit rt-lineage-check 6 "${MAD}" check rt-lineage.madql \
+	--bindings invoices-bindings.json --snapshot invoices.schema.json --for-save --json
+expect_contains rt-lineage-saveable '"saveable":false' rt-lineage-check.out
+
+# Source declarations must be exact: undeclared, duplicate and unused
+# declarations refuse before a document is built.
+cat >"${WORK}/rt-undeclared.madql" <<'EOF'
+MADQL 1;
+QUERY main ON missing AS
+  SELECT m.id, m.label, m.total FROM invoices AS m;
+ROOT main;
+EOF
+expect_exit rt-undeclared-save 6 "${MAD}" madql save rt-undeclared.madql \
+	--bindings invoices-bindings.json --snapshot invoices.schema.json --out RtUndeclared.mad --json
+expect_contains rt-undeclared-code '"code":"E_BINDING"' rt-undeclared-save.out
+expect_contains rt-undeclared-message "undeclared source 'missing'" rt-undeclared-save.out
+if [[ -e RtUndeclared.mad ]]; then fail rt-undeclared-no-output "output exists"; else pass rt-undeclared-no-output; fi
+cat >"${WORK}/rt-dupsource.madql" <<'EOF'
+MADQL 1;
+SOURCE invoices;
+SOURCE invoices;
+QUERY main ON invoices AS
+  SELECT i.id, i.label, i.total FROM invoices AS i;
+ROOT main;
+EOF
+expect_exit rt-dupsource-save 6 "${MAD}" madql save rt-dupsource.madql \
+	--bindings invoices-bindings.json --snapshot invoices.schema.json --out RtDupSource.mad --json
+expect_contains rt-dupsource-code '"code":"E_SYNTAX"' rt-dupsource-save.out
+expect_contains rt-dupsource-message 'declared more than once' rt-dupsource-save.out
+if [[ -e RtDupSource.mad ]]; then fail rt-dupsource-no-output "output exists"; else pass rt-dupsource-no-output; fi
+cat >"${WORK}/rt-unused.madql" <<'EOF'
+MADQL 1;
+SOURCE payments;
+SOURCE invoices;
+QUERY main ON invoices AS
+  SELECT i.id, i.label, i.total FROM invoices AS i;
+ROOT main;
+EOF
+expect_exit rt-unused-save 6 "${MAD}" madql save rt-unused.madql \
+	--bindings joined-bindings.json --snapshot invoices.schema.json \
+	--snapshot payments.schema.json --out RtUnused.mad --json
+expect_contains rt-unused-code '"code":"E_UNREPRESENTABLE"' rt-unused-save.out
+expect_contains rt-unused-message 'no query reads it' rt-unused-save.out
+if [[ -e RtUnused.mad ]]; then fail rt-unused-no-output "output exists"; else pass rt-unused-no-output; fi
+
+# Emit refuses a stored predicate with a value on the left instead of silently
+# dropping it, and refuses a leaf output alias instead of emitting text the
+# profile itself rejects.
+python3 -I - "${WORK}" <<'PYMUTATE'
+import bz2, io, os, sqlite3, sys, tarfile, tempfile
+work = sys.argv[1]
+
+def mutate(source, target, callback):
+    base = open(os.path.join(work, source), "rb").read()
+    header = base[:16]
+    root = tempfile.mkdtemp(dir=work)
+    with tarfile.open(fileobj=io.BytesIO(bz2.decompress(base[16:]))) as archive:
+        archive.extractall(root)
+    db = sqlite3.connect(os.path.join(root, "StoreContent", "store.sqlite"))
+    callback(db)
+    db.commit()
+    db.close()
+    output = io.BytesIO()
+    with tarfile.open(fileobj=output, mode="w:bz2") as archive:
+        for name in os.listdir(root):
+            archive.add(os.path.join(root, name), arcname=name)
+    open(os.path.join(work, target), "wb").write(header + output.getvalue())
+
+def left_value_predicate(db):
+    next_id = db.execute("select coalesce(max(identifier),0)+1 from RptqQueryPredicate").fetchone()[0]
+    field = db.execute("select identifier from RptqQueryField order by identifier limit 1").fetchone()[0]
+    query = db.execute("select identifier from RptqQuery order by identifier limit 1").fetchone()[0]
+    db.execute("insert into RptqQueryPredicate "
+               "(identifier,comparson,leftFieldID,rigthFieldID,hasLeftField_identifier,"
+               "hasRightField_identifier,inQuery_identifier) values (?,?,?,?,?,?,?)",
+               (next_id, 0, "Cafe", None, None, field, query))
+
+def leaf_alias(db):
+    row = db.execute("select f.identifier from RptqQueryField f "
+                     "join RptqQueryTable t on f.inQueryTable_identifier=t.identifier "
+                     "where t.upstreamQuery_identifier is null and f.outputKey is null "
+                     "order by f.identifier limit 1").fetchone()
+    assert row is not None, "no leaf field to rename"
+    db.execute("update RptqQueryField set outputKey=? where identifier=?", ("renamed_id", row[0]))
+
+mutate("Predicates.mad", "RtLeftValue.mad", left_value_predicate)
+mutate("RtNested.mad", "RtLeafAlias.mad", leaf_alias)
+PYMUTATE
+expect_exit rt-emit-leftvalue 6 "${MAD}" madql emit RtLeftValue.mad \
+	--out rt-leftvalue.emitted.madql --json
+expect_contains rt-emit-leftvalue-code '"code":"E_UNREPRESENTABLE"' rt-emit-leftvalue.out
+expect_contains rt-emit-leftvalue-message 'value on the left' rt-emit-leftvalue.out
+if [[ -e rt-leftvalue.emitted.madql ]]; then fail rt-emit-leftvalue-no-output "emitted text exists"; else pass rt-emit-leftvalue-no-output; fi
+expect_exit rt-emit-leafalias 6 "${MAD}" madql emit RtLeafAlias.mad \
+	--out rt-leafalias.emitted.madql --json
+expect_contains rt-emit-leafalias-code '"code":"E_UNREPRESENTABLE"' rt-emit-leafalias.out
+expect_contains rt-emit-leafalias-message "renames field 'id'" rt-emit-leafalias.out
+if [[ -e rt-leafalias.emitted.madql ]]; then fail rt-emit-leafalias-no-output "emitted text exists"; else pass rt-emit-leafalias-no-output; fi
+
+# Applying a program whose ROOT names a different stored query is refused; the
+# document's root is never silently ignored.
+python3 -I - "${WORK}/rt-nested.emitted.madql" "${WORK}/rt-nested-rootmid.madql" <<'PYROOT'
+import sys
+text = open(sys.argv[1]).read()
+assert "ROOT top;" in text, text
+open(sys.argv[2], "w").write(text.replace("ROOT top;", "ROOT mid;", 1))
+PYROOT
+RT_DIGEST="$(python3 -I - "${WORK}/RtNested.mad" <<'PYHASH'
+import hashlib, sys
+print(hashlib.sha256(open(sys.argv[1], "rb").read()).hexdigest())
+PYHASH
+)"
+expect_exit rt-root-change 6 "${MAD}" madql apply rt-nested-rootmid.madql --against RtNested.mad \
+	--out RtNested-rootmid.mad --json
+expect_contains rt-root-change-code '"code":"E_UNSUPPORTED"' rt-root-change.out
+expect_contains rt-root-change-message 'document root' rt-root-change.out
+if [[ -e RtNested-rootmid.mad ]]; then fail rt-root-change-no-output "output exists"; else pass rt-root-change-no-output; fi
+RT_DIGEST_AFTER="$(python3 -I - "${WORK}/RtNested.mad" <<'PYHASH'
+import hashlib, sys
+print(hashlib.sha256(open(sys.argv[1], "rb").read()).hexdigest())
+PYHASH
+)"
+if [[ "${RT_DIGEST}" == "${RT_DIGEST_AFTER}" ]]; then pass rt-root-change-input-unchanged; else fail rt-root-change-input-unchanged "input changed"; fi
+
 echo
 echo "MADAUTHOR $((${PASS})) passed, $((${FAIL})) failed"
 [[ ${FAIL} -eq 0 ]]
