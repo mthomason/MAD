@@ -16,6 +16,7 @@
 //
 
 #import "MADTestSupport.h"
+#import <Foundation/NSDecimalNumber.h>
 #import <objc/runtime.h>
 #import <string.h>
 #include <stdlib.h>
@@ -715,6 +716,12 @@ static void testNumbersAreSpelledInOneRoundTripForm(void) {
 	MAD_PASS_EQUAL([MADReportExportSource stringForNumber: @0.99], @"0.99", "a real keeps its digits");
 	MAD_PASS_EQUAL([MADReportExportSource stringForNumber: @(0.1 + 0.2)], @"0.30000000000000004",
 				   "a real that needs 17 digits gets them");
+	MAD_PASS_EQUAL([MADReportExportSource stringForNumber: [NSDecimalNumber decimalNumberWithString: @"1158.38"]],
+				   @"1158.38", "an NSDecimalNumber bypasses the double spelling");
+	MAD_PASS_EQUAL([MADReportExportSource stringForNumber: [NSDecimalNumber decimalNumberWithString: @"5.94"]],
+				   @"5.94", "an NSDecimalNumber keeps its exact decimal digits");
+	MAD_PASS_EQUAL([MADReportExportSource stringForNumber: [NSDecimalNumber decimalNumberWithString: @"-12345678901234567890123456789012345678"]],
+				   @"-12345678901234567890123456789012345678", "a 38-digit NSDecimalNumber stays exact");
 }
 
 static void testDatesAreISO8601InUTC(void) {

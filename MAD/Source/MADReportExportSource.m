@@ -34,6 +34,7 @@
 #import <MADSqlite3/MADDataTableObjectEnumerator.h>
 
 #import <Foundation/NSArray.h>
+#import <Foundation/NSDecimalNumber.h>
 #import <Foundation/NSBundle.h>
 #import <Foundation/NSData.h>
 #import <Foundation/NSDate.h>
@@ -381,6 +382,15 @@ static NSString *MADReportExportTypeName(MADDataType type) {
 }
 
 + (NSString *)stringForNumber:(NSNumber *)number {
+	if ([number isKindOfClass: [NSDecimalNumber class]]) {
+		// NSDecimalNumber is an NSNumber whose objCType is "d"; reading it through
+		// doubleValue would lose the exact decimal digits the drivers preserved.
+		// GNUstep spells large decades with an exponent, so canonicalize back to
+		// plain decimal text without rounding.
+		NSString *spelled = [(NSDecimalNumber *)number stringValue];
+		NSString *canonical = spelled != nil ? MADDecimalCanonicalString(spelled) : nil;
+		return canonical ?: spelled ?: @"";
+	}
 	const char *type = number.objCType;
 	if (type != NULL && (*type == 'd' || *type == 'f')) {
 		double value = number.doubleValue;

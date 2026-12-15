@@ -520,6 +520,10 @@ static RptqQueryPredicate *MADReportExporterAddImpossiblePredicate(MADHeadlessDo
 	XCTAssertEqualObjects([MADReportExportSource stringForNumber: @(0.1 + 0.2)], @"0.30000000000000004");
 	// The huge integer stays an integer: it is an NSNumber of long long, not a double.
 	XCTAssertEqualObjects([MADReportExportSource stringForNumber: @9007199254740993LL], @"9007199254740993");
+	// NSDecimalNumber's objCType is "d"; its exact digits must bypass the double path.
+	XCTAssertEqualObjects([MADReportExportSource stringForNumber: [NSDecimalNumber decimalNumberWithString: @"1158.38"]], @"1158.38");
+	XCTAssertEqualObjects([MADReportExportSource stringForNumber: [NSDecimalNumber decimalNumberWithString: @"5.94"]], @"5.94");
+	XCTAssertEqualObjects([MADReportExportSource stringForNumber: [NSDecimalNumber decimalNumberWithString: @"-12345678901234567890123456789012345678"]], @"-12345678901234567890123456789012345678");
 }
 
 - (void)testDatesAreISO8601InUTC {
