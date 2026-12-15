@@ -27,6 +27,17 @@ NS_ASSUME_NONNULL_BEGIN
 
 @class MADDataResult, RptqDatabase, RptqQuery;
 
+/// A forward-only reader over one slice of a source's rows.  Each call returns
+/// one row keyed by column key, or nil at the end (no error) or on a read
+/// failure (error set).  The slice's offset and limit are applied by the
+/// SQLite read, so a page or a stream never materializes the whole result.
+@interface MADReportRowReader : NSObject
+
+- (nullable NSDictionary <NSString *, id> *)nextRowWithError:(NSError * _Nullable __autoreleasing *)error;
+- (void)close;
+
+@end
+
 @interface MADReportExportSource : NSObject
 
 /// Reads the document's query, schema and row table.  Fails when the query generates
@@ -67,6 +78,11 @@ NS_ASSUME_NONNULL_BEGIN
 
 @property (readonly, nonatomic, assign) NSUInteger numberOfRows;
 
+/// The rows the source can actually enumerate: `numberOfRows` when the table
+/// has columns, else zero.  This is the row count the CLI reports for data
+/// formats (a table without columns has no rows to read).
+@property (readonly, nonatomic, assign) NSUInteger enumerableRowCount;
+
 /// The schema field's name for a column key, or the key itself when the document
 /// does not name one (a zero-row result still describes its columns this way).
 - (NSString *)columnName:(NSString *)columnKey;
@@ -81,6 +97,14 @@ NS_ASSUME_NONNULL_BEGIN
 /// The rows in table order, each keyed by column key; nil when the result has no
 /// columns at all.
 - (nullable NSEnumerator <NSDictionary <NSString *, id> *> *)rowEnumerator;
+
+/// A forward-only reader over rows starting at `offset` and returning at most
+/// `limit` rows (NSNotFound for every remaining row).  The slice is pushed into
+/// the SQLite read; only the requested rows are decoded.  Returns nil with no
+/// error when the table has no columns, and nil with `error` on failure.
+- (nullable MADReportRowReader *)rowReaderFromRow:(NSUInteger)offset
+											limit:(NSUInteger)limit
+											error:(NSError * _Nullable __autoreleasing *)error;
 
 /// One value as text: NULL is the empty string, binary is base64, a date is ISO 8601,
 /// a number is +stringForNumber:, anything else is its -description.  CSV, the text

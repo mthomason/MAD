@@ -31,6 +31,93 @@
 // dispatches on a container.  It changes when the members' meaning changes, not when
 // one is added.
 static NSString * const MADReportExporterJSONFormat = @"mad.report/1";
+static const NSUInteger MADReportJSONSinkFlushThreshold = 262144;
+
+@implementation MADReportJSONSink {
+	MADReportExportWriter *_writer;
+	NSMutableString *_buffer;
+	NSError *_error;
+	BOOL _finished;
+}
+
+- (instancetype)initWithWriter:(MADReportExportWriter *)writer {
+	if (self = [super init]) {
+		_writer = writer;
+		_buffer = [[NSMutableString alloc] initWithCapacity: MADReportJSONSinkFlushThreshold];
+	}
+	return self;
+}
+
+- (instancetype)initWithMutableString:(NSMutableString *)string {
+	if (self = [super init]) {
+		_writer = nil;
+		_buffer = string;
+	}
+	return self;
+}
+
+- (nullable NSError *)error {
+	return _error;
+}
+
+- (void)flushChunk {
+	if (_writer == nil || _error != nil || _buffer.length == 0) return;
+	NSData *data = [_buffer dataUsingEncoding: NSUTF8StringEncoding];
+	if (data == nil) {
+		_error = [NSError errorWithDomain: @"MADReportExport" code: 1
+								  userInfo: @{ NSLocalizedDescriptionKey:
+			NSLocalizedString(@"The export could not be encoded as UTF-8.", @"Error when the exported text cannot be encoded.") }];
+		return;
+	}
+	[_buffer setString: @""];
+	NSError *writeError = nil;
+	if (![_writer writeData: data error: &writeError]) {
+		_error = writeError ?: [NSError errorWithDomain: @"MADReportExport" code: 5
+												 userInfo: @{ NSLocalizedDescriptionKey: @"The export could not be written." }];
+	}
+}
+
+- (void)appendString:(NSString *)string {
+	if (_error != nil || _finished || string.length == 0) return;
+	[_buffer appendString: string];
+	if (_writer != nil && _buffer.length >= MADReportJSONSinkFlushThreshold) {
+		[self flushChunk];
+	}
+}
+
+- (void)appendFormat:(NSString *)format, ... {
+	if (_error != nil || _finished) return;
+	va_list arguments;
+	va_start(arguments, format);
+	NSString *text = [[NSString alloc] initWithFormat: format arguments: arguments];
+	va_end(arguments);
+	[self appendString: text];
+}
+
+- (BOOL)finishWithError:(NSError * _Nullable __autoreleasing *)error {
+	if (_finished) {
+		if (error) *error = _error;
+		return _error == nil;
+	}
+	_finished = YES;
+	if (_writer == nil) return YES;
+	if (_error == nil) [self flushChunk];
+	if (_error != nil) {
+		[_writer cancel];
+		if (error) *error = _error;
+		return NO;
+	}
+	return [_writer finishWithError: error];
+}
+
+- (void)cancel {
+	if (_writer != nil && !_finished) {
+		[_writer cancel];
+	}
+	_finished = YES;
+}
+
+@end
 
 @implementation MADReportExporterJSON
 
@@ -86,75 +173,109 @@ static NSString * const MADReportExporterJSONFormat = @"mad.report/1";
 - (BOOL)writeJSONWithSource:(MADReportExportSource *)source
 					  toURL:(NSURL *)url
 					  error:(NSError * _Nullable __autoreleasing *)error {
-	NSMutableString *json = [[NSMutableString alloc] init];
-	[json appendString: @"{\n"];
-	[self appendEntriesToJSON: json source: source];
-	[json appendString: @"\n}\n"];
-
-	return [MADReportExportWriter writeString: json toURL: url error: error];
+	MADReportExportWriter *writer = [MADReportExportWriter streamingWriterToURL: url error: error];
+	if (writer == nil) return NO;
+	MADReportJSONSink *sink = [[MADReportJSONSink alloc] initWithWriter: writer];
+	[sink appendString: @"{\n"];
+	NSError *entriesError = nil;
+	BOOL written = [self writeEntriesToSink: sink source: source error: &entriesError];
+	if (!written) {
+		[sink cancel];
+		if (error) *error = entriesError;
+		return NO;
+	}
+	[sink appendString: @"\n}\n"];
+	if (sink.error != nil) {
+		[sink cancel];
+		if (error) *error = sink.error;
+		return NO;
+	}
+	return [sink finishWithError: error];
 }
 
-- (void)appendEntriesToJSON:(NSMutableString *)json source:(MADReportExportSource *)source {
+- (BOOL)writeEntriesToSink:(MADReportJSONSink *)sink
+					source:(MADReportExportSource *)source
+					 error:(NSError * _Nullable __autoreleasing *)error {
 
 	// Each member but the first is *preceded* by its comma, so the object never ends on
 	// a comma and a subclass appending a member after -super has one place to put its
 	// own.
 
-	[json appendFormat: @"  \"format\": %@", [MADReportExporterJSON quotedString: MADReportExporterJSONFormat]];
+	[sink appendFormat: @"  \"format\": %@", [MADReportExporterJSON quotedString: MADReportExporterJSONFormat]];
 
-	[json appendString: @",\n  \"document\": {\n"];
-	[json appendFormat: @"    \"driver\": %@\n", [MADReportExporterJSON quotedString: source.driverName]];
-	[json appendString: @"  }"];
+	[sink appendString: @",\n  \"document\": {\n"];
+	[sink appendFormat: @"    \"driver\": %@\n", [MADReportExporterJSON quotedString: source.driverName]];
+	[sink appendString: @"  }"];
 
-	[json appendString: @",\n  \"query\": {\n"];
-	[json appendFormat: @"    \"sql\": %@,\n", [MADReportExporterJSON quotedString: source.sql]];
-	[json appendFormat: @"    \"rowCount\": %lu\n", (unsigned long)source.numberOfRows];
-	[json appendString: @"  }"];
+	[sink appendString: @",\n  \"query\": {\n"];
+	[sink appendFormat: @"    \"sql\": %@,\n", [MADReportExporterJSON quotedString: source.sql]];
+	[sink appendFormat: @"    \"rowCount\": %lu\n", (unsigned long)source.numberOfRows];
+	[sink appendString: @"  }"];
 
-	[json appendString: @",\n  \"columns\": ["];
+	[sink appendString: @",\n  \"columns\": ["];
 	NSUInteger column = 0;
 	for (NSString *columnKey in source.columnKeys) {
-		[json appendString: column == 0 ? @"\n" : @",\n"];
-		[json appendString: @"    {\n"];
-		[json appendFormat: @"      \"key\": %@,\n", [MADReportExporterJSON quotedString: columnKey]];
-		[json appendFormat: @"      \"name\": %@,\n", [MADReportExporterJSON quotedString: [source columnName: columnKey]]];
+		[sink appendString: column == 0 ? @"\n" : @",\n"];
+		[sink appendString: @"    {\n"];
+		[sink appendFormat: @"      \"key\": %@,\n", [MADReportExporterJSON quotedString: columnKey]];
+		[sink appendFormat: @"      \"name\": %@,\n", [MADReportExporterJSON quotedString: [source columnName: columnKey]]];
 
 		NSString *table = [source columnTable: columnKey];
-		[json appendFormat: @"      \"table\": %@,\n",
+		[sink appendFormat: @"      \"table\": %@,\n",
 			table != nil ? [MADReportExporterJSON quotedString: table] : @"null"];
 
 		NSString *type = [source columnType: columnKey];
-		[json appendFormat: @"      \"type\": %@\n",
+		[sink appendFormat: @"      \"type\": %@\n",
 			type != nil ? [MADReportExporterJSON quotedString: type] : @"null"];
 
-		[json appendString: @"    }"];
+		[sink appendString: @"    }"];
 		column++;
 	}
-	if (column > 0) [json appendString: @"\n  ]"]; else [json appendString: @"]"];
+	if (column > 0) [sink appendString: @"\n  ]"]; else [sink appendString: @"]"];
 
-	[json appendString: @",\n  \"rows\": ["];
-	NSEnumerator <NSDictionary <NSString *, id> *> *enumerator = [source rowEnumerator];
-	NSDictionary <NSString *, id> *row = nil;
+	[sink appendString: @",\n  \"rows\": ["];
+	NSError *failure = nil;
+	MADReportRowReader *reader = [source rowReaderFromRow: 0 limit: NSNotFound error: &failure];
 	BOOL wroteRow = NO;
-	while ((row = [enumerator nextObject]) != nil) {
-		if (![row isKindOfClass: [NSDictionary class]]) continue;
+	BOOL done = NO;
+	while (failure == nil && sink.error == nil && !done) {
+		@autoreleasepool {
+			NSError *rowError = nil;
+			NSDictionary <NSString *, id> *row = [reader nextRowWithError: &rowError];
+			if (row == nil) {
+				if (rowError != nil) failure = rowError;
+				done = YES;
+			} else if ([row isKindOfClass: [NSDictionary class]]) {
+				[sink appendString: wroteRow ? @",\n" : @"\n"];
+				wroteRow = YES;
 
-		[json appendString: wroteRow ? @",\n" : @"\n"];
-		wroteRow = YES;
-
-		// One row per line: a report of any size stays skimmable, and the structure
-		// above it stays indented.
-		[json appendString: @"    { "];
-		column = 0;
-		for (NSString *columnKey in source.columnKeys) {
-			if (column > 0) [json appendString: @", "];
-			[json appendFormat: @"%@: ", [MADReportExporterJSON quotedString: columnKey]];
-			[MADReportExporterJSON appendValue: row[columnKey] to: json source: source];
-			column++;
+				// One row per line: a report of any size stays skimmable, and the structure
+				// above it stays indented.
+				[sink appendString: @"    { "];
+				column = 0;
+				for (NSString *columnKey in source.columnKeys) {
+					if (column > 0) [sink appendString: @", "];
+					[sink appendFormat: @"%@: ", [MADReportExporterJSON quotedString: columnKey]];
+					[MADReportExporterJSON appendValue: row[columnKey] toSink: sink source: source];
+					column++;
+				}
+				[sink appendString: @" }"];
+			}
 		}
-		[json appendString: @" }"];
 	}
-	if (wroteRow) [json appendString: @"\n  ]"]; else [json appendString: @"]"];
+	[reader close];
+	if (failure == nil && sink.error != nil) failure = sink.error;
+	if (failure != nil) {
+		if (error) *error = failure;
+		return NO;
+	}
+	if (wroteRow) [sink appendString: @"\n  ]"]; else [sink appendString: @"]"];
+	return YES;
+}
+
+- (void)appendEntriesToJSON:(NSMutableString *)json source:(MADReportExportSource *)source {
+	MADReportJSONSink *sink = [[MADReportJSONSink alloc] initWithMutableString: json];
+	[self writeEntriesToSink: sink source: source error: NULL];
 }
 
 #pragma mark - JSON spelling
@@ -187,18 +308,23 @@ static NSString * const MADReportExporterJSONFormat = @"mad.report/1";
 	return quoted;
 }
 
-+ (void)appendValue:(nullable id)value to:(NSMutableString *)json source:(MADReportExportSource *)source {
++ (void)appendValue:(nullable id)value toSink:(MADReportJSONSink *)sink source:(MADReportExportSource *)source {
 	if (value == nil || value == [NSNull null]) {
-		[json appendString: @"null"];
+		[sink appendString: @"null"];
 		return;
 	}
 	if ([value isKindOfClass: [NSNumber class]]) {
 		// Numbers stay numbers -- a JSON reader should not have to parse them back --
 		// and +stringForNumber: spells them the same on both platforms.
-		[json appendString: [MADReportExportSource stringForNumber: (NSNumber *)value]];
+		[sink appendString: [MADReportExportSource stringForNumber: (NSNumber *)value]];
 		return;
 	}
-	[json appendString: [MADReportExporterJSON quotedString: [source stringForValue: value]]];
+	[sink appendString: [MADReportExporterJSON quotedString: [source stringForValue: value]]];
+}
+
++ (void)appendValue:(nullable id)value to:(NSMutableString *)json source:(MADReportExportSource *)source {
+	MADReportJSONSink *sink = [[MADReportJSONSink alloc] initWithMutableString: json];
+	[self appendValue: value toSink: sink source: source];
 }
 
 @end

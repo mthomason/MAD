@@ -31,6 +31,7 @@
 #import <MAD/RptqQueryField.h>
 
 #import <MADSqlite3/MADDataTableFast.h>
+#import <MADSqlite3/MADDataTableObjectEnumerator.h>
 
 #import <Foundation/NSArray.h>
 #import <Foundation/NSBundle.h>
@@ -59,6 +60,34 @@ static NSString *MADReportExportTypeName(MADDataType type) {
 	}
 	return name;
 }
+
+@interface MADReportRowReader ()
+@property (nonatomic, strong, nullable) MADDataTableObjectEnumerator *enumerator;
+@end
+
+@implementation MADReportRowReader
+
+- (nullable NSDictionary <NSString *, id> *)nextRowWithError:(NSError * _Nullable __autoreleasing *)error {
+	MADDataTableObjectEnumerator *enumerator = self.enumerator;
+	if (enumerator == nil) return nil;
+	NSDictionary <NSString *, id> *row = (NSDictionary <NSString *, id> *)[enumerator nextObject];
+	if (row == nil && enumerator.error != nil && error != NULL) {
+		*error = enumerator.error;
+	}
+	return row;
+}
+
+- (void)close {
+	MADDataTableObjectEnumerator *enumerator = self.enumerator;
+	self.enumerator = nil;
+	[enumerator close];
+}
+
+- (void)dealloc {
+	[self.enumerator close];
+}
+
+@end
 
 @interface MADReportExportSource ()
 
@@ -308,9 +337,28 @@ static NSString *MADReportExportTypeName(MADDataType type) {
 	return self.document.numberOfResults;
 }
 
+- (NSUInteger)enumerableRowCount {
+	MADDataTableFast *table = self.result.dataTable ?: self.document.dataTable;
+	if (table == nil || table.columns.count == 0) return 0;
+	return self.numberOfRows;
+}
+
 - (NSEnumerator <NSDictionary <NSString *, id> *> *)rowEnumerator {
 	MADDataTableFast *table = self.result.dataTable ?: self.document.dataTable;
 	return [table objectEnumerator];
+}
+
+- (nullable MADReportRowReader *)rowReaderFromRow:(NSUInteger)offset
+											limit:(NSUInteger)limit
+											error:(NSError * _Nullable __autoreleasing *)error {
+	MADDataTableFast *table = self.result.dataTable ?: self.document.dataTable;
+	if (table == nil || table.columns.count == 0) return nil;
+	MADDataTableObjectEnumerator *enumerator =
+		[table objectEnumeratorFromRow: offset limit: limit error: error];
+	if (enumerator == nil) return nil;
+	MADReportRowReader *reader = [[MADReportRowReader alloc] init];
+	reader.enumerator = enumerator;
+	return reader;
 }
 
 #pragma mark - Values
