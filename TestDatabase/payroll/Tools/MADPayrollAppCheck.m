@@ -73,7 +73,10 @@ static BOOL WaitFor(BOOL (^condition)(void), NSTimeInterval timeout) {
 }
 
 static BOOL WriteSnapshots(NSWindow *window, NSString *directory, NSString *name) {
-	if (window == nil) return NO;
+	if (window == nil) {
+		CheckFail(@"%@: no window to snapshot", name);
+		return NO;
+	}
 	[window layoutIfNeeded];
 	NSView *target = window.contentView.superview ?: window.contentView;
 	[target layoutSubtreeIfNeeded];
@@ -98,11 +101,18 @@ static BOOL WriteSnapshots(NSWindow *window, NSString *directory, NSString *name
 		}
 	}
 	NSBitmapImageRep *rep = [target bitmapImageRepForCachingDisplayInRect:bounds];
-	if (rep == nil) return NO;
+	if (rep == nil) {
+		CheckFail(@"%@: could not allocate a snapshot bitmap", name);
+		return NO;
+	}
 	[target cacheDisplayInRect:bounds toBitmapImageRep:rep];
 	NSData *png = [rep representationUsingType:NSBitmapImageFileTypePNG properties:@{}];
-	return [png writeToFile:[directory stringByAppendingPathComponent:
-							[name stringByAppendingPathExtension:@"png"]] atomically:YES];
+	if (png.length == 0 || ![png writeToFile:[directory stringByAppendingPathComponent:
+							[name stringByAppendingPathExtension:@"png"]] atomically:YES]) {
+		CheckFail(@"%@: could not write the PNG snapshot", name);
+		return NO;
+	}
+	return YES;
 }
 
 static BOOL ExportReportPDF(MADMacDocument *document, RptqQuery *query,
@@ -121,6 +131,10 @@ static BOOL ExportReportPDF(MADMacDocument *document, RptqQuery *query,
 		return NO;
 	}
 	PDFDocument *pdf = [[PDFDocument alloc] initWithURL:[NSURL fileURLWithPath:pdfPath]];
+	if (pdf == nil || pdf.pageCount == 0) {
+		CheckFail(@"%@ exported an empty or unreadable PDF", name);
+		return NO;
+	}
 	CheckPass(@"%@ exported PDF (%lu pages)", name, (unsigned long)pdf.pageCount);
 	return YES;
 }
@@ -269,7 +283,10 @@ static BOOL CheckFamily(NSURL *url, NSString *label, NSString *shortName, NSUInt
 				[[NSRunLoop currentRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.3]];
 				MADDataResult *childResult = document.headlessDocument.nodeResults[@(child.identifier)];
 				BOOL childGrid = [viewer isShowingRowGrid];
-				if (childGrid) {
+				if (childResult == nil) {
+					CheckFail(@"%@ child '%@' has no retained result", label, childName);
+					ok = NO;
+				} else if (childGrid) {
 					CheckFail(@"%@ child '%@' rendered a grid instead of its layout", label, childName);
 					ok = NO;
 				} else {
@@ -310,11 +327,15 @@ static BOOL CheckSaveCopyAndReopen(NSURL *samplesDirectory, NSString *screenshot
 	[fm createDirectoryAtURL:tempRootURL withIntermediateDirectories:YES attributes:nil error:&error];
 	if (![fm copyItemAtURL:samplesDirectory toURL:copyDirectory error:&error]) {
 		CheckFail(@"could not copy payroll folder outside repo: %@", error.localizedDescription);
+		[fm removeItemAtURL:tempRootURL error:NULL];
 		return NO;
 	}
 	NSURL *flagship = [copyDirectory URLByAppendingPathComponent:@"Payroll Allocation by Region.mad"];
 	MADMacDocument *document = OpenDocument(flagship, @"copied Payroll Allocation by Region.mad");
-	if (document == nil) return NO;
+	if (document == nil) {
+		[fm removeItemAtURL:tempRootURL error:NULL];
+		return NO;
+	}
 	MADMacWindowController *wc = document.windowControllers.firstObject;
 	[wc switchToWorkspaceTab:MADMacWorkspaceTabViewer];
 	BOOL refreshed = RefreshViewer(document, wc.viewerViewController, 1000,
@@ -346,7 +367,11 @@ static BOOL CheckSaveCopyAndReopen(NSURL *samplesDirectory, NSString *screenshot
 		}
 		savedOK = savedOK && reopenedOK;
 	}
-	[fm removeItemAtURL:tempRootURL error:NULL];
+	NSError *cleanupError = nil;
+	if (![fm removeItemAtURL:tempRootURL error:&cleanupError]) {
+		CheckFail(@"could not remove temporary copied sample folder: %@", cleanupError.localizedDescription);
+		return NO;
+	}
 	return refreshed && savedOK;
 }
 
@@ -389,7 +414,7 @@ int main(int argc, const char *argv[]) {
 								   @"date": [[NSISO8601DateFormatter new] stringFromDate:[NSDate date]] };
 		NSData *data = [NSJSONSerialization dataWithJSONObject:summary options:NSJSONWritingPrettyPrinted error:NULL];
 		[data writeToFile:[exports stringByAppendingPathComponent:@"appcheck-result.json"] atomically:YES];
-		printf("APPPCHECK %s failures=%d\n", (allOK && sFailures == 0) ? "PASS" : "FAIL", sFailures);
+		printf("APPCHECK %s failures=%d\n", (allOK && sFailures == 0) ? "PASS" : "FAIL", sFailures);
 		return (allOK && sFailures == 0) ? 0 : 1;
 	}
 }

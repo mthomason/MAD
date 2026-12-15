@@ -18,14 +18,17 @@ bash TestDatabase/payroll/payroll-lab.sh samples --scale small
 On Windows (Git Bash required):
 
 ```powershell
-powershell -ExecutionPolicy Bypass -File TestDatabase\payroll\payroll-lab.ps1 up
-powershell -ExecutionPolicy Bypass -File TestDatabase\payroll\payroll-lab.ps1 seed
+pwsh -File TestDatabase\payroll\payroll-lab.ps1 up
+pwsh -File TestDatabase\payroll\payroll-lab.ps1 seed
 ```
 
 Actions: `up`, `seed`, `verify`, `status`, `credentials`, `samples`, `madql`,
-`tests`, `bench`, `down`, `cleanup`/`reset`, `help`.  Options: `--scale
-small|large`, `--state DIR`, `--docker PATH`, `--show-secrets` (credentials
-only), `--keep-state` (cleanup).
+`tests`, `bench`, `down`, `cleanup`/`reset`, `help`.  Options: `--scale`
+(`small|large` for seed/verify; bench also accepts `1k`, `10k`, `100k`, `large`,
+`1m`, `all`, `all+1m`), `--state DIR`, `--docker PATH`, `--show-secrets`
+(credentials only), `--keep-state` (cleanup: keep `.state/credentials.json`;
+generated fixtures/samples under `.state` are always kept), `--pdf-max-rows N`
+(bench; default 100000; PDF skipped above and recorded explicitly).
 
 ## What it creates
 
@@ -55,10 +58,13 @@ only), `--keep-state` (cleanup).
     its `madpayroll_collision` (role `mad_collision_ro` with a different
     password from PostgreSQL A, to exercise same-username/different-secret
     binding isolation).
-* Each database carries a `mad_lab_owner` marker table; cleanup drops only
-  objects carrying the lab owner marker and removes only the owned container,
-  volume and local state.  Stock sample databases and personal credentials are
-  never touched.
+* Each database carries a `mad_lab_owner` marker table; cleanup drops the lab
+  databases, roles and logins (owned container and volume are checked for the
+  `mad.lab.owner=mad-payroll-lab` label), removes only the owned container and
+  volume, and unlinks `.state/credentials.json` unless `--keep-state` is given.
+  Generated SQLite fixtures, samples, expected files and benchmark data under
+  `.state` are kept.  Stock sample databases and personal credentials are never
+  touched.
 * Passwords are generated per `up` into `.state/credentials.json` (mode 0600,
   git-ignored).  They are disposable local-lab secrets; they are never written
   into `.mad` documents, MADQL files, command arguments, logs, reports or
@@ -151,7 +157,9 @@ Large fixtures live under `.state/bench/` and are never committed.
 * `Tools/MADPayrollSampleMaker.m` — production-API document authoring tool.
 * `Tools/MADPayrollLabHarness.m` — in-process credential/timing harness.
 * `fixtures/employees-1000.tsv` — pinned 1000-employee subset (34.5 KB).
-* `build-tools.sh` — builds both native tools against `Mac/build` frameworks.
+* `Tools/MADPayrollAppCheck.m` — AppKit Designer/Viewer/save/reopen check.
+* `build-tools.sh` — builds all three native tools (sample maker, credential
+  harness, AppKit check) against `Mac/build` frameworks.
 
 The lab is intentionally not wired into routine PR CI.  Live database checks,
 races, benchmarks and interactive desktop verification are opt-in because they

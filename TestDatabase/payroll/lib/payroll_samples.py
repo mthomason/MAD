@@ -12,6 +12,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -99,8 +100,8 @@ def _sqlite_source_path(state_dir: Path, scale: str, key: str, variant: str) -> 
         filename = "centers.sqlite3"
     path = state_dir / "sqlite" / scale / directory / filename
     if not path.exists():
-        # A variant directory holds only its changed table; fall back to base
-        # when the variant matches the base table.
+        # A variant directory holds only its changed table; a missing file is an
+        # error rather than a fallback.
         if directory == "base":
             raise SampleError(f"missing SQLite fixture {path}; run payroll-lab.sh seed first")
         raise SampleError(f"missing variant SQLite fixture {path}")
@@ -175,9 +176,15 @@ def build_variant(state_dir: Path, out_root: Path, mode: str, scale: str, varian
         sources = prepare_live_sources(state_dir, variant)
     config = {"mode": mode, "variant": variant, "scale": scale, "sources": sources}
     config_path = state_dir / "tmp" / f"config-{mode}-{scale}-{variant}-{os.getpid()}.json"
-    config_path.parent.mkdir(parents=True, exist_ok=True)
-    config_path.write_text(json.dumps(config, indent="\t") + "\n", encoding="utf-8")
-    os.chmod(config_path, 0o600)
+    config_path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+    os.chmod(config_path.parent, 0o700)
+    config_payload = (json.dumps(config, indent="\t") + "\n").encode("utf-8")
+    config_fd = os.open(str(config_path), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    try:
+        os.write(config_fd, config_payload)
+        os.fchmod(config_fd, 0o600)
+    finally:
+        os.close(config_fd)
     built = []
     try:
         for family in families:
@@ -196,21 +203,24 @@ def build(state_dir: Path, scale: str, mode: str, outputs: dict | None = None) -
     if outputs is not None:
         out_root = outputs
     results = []
+    variant_scale = scale == "small"
     if mode in ("sqlite", "all"):
         # The small all-SQLite sample is the primary portable deliverable.
         results.append(build_variant(state_dir, out_root, "sqlite", scale, "base", FAMILIES))
-        for variant in ("missing_assignment", "duplicate_assignment", "collision_b", "swapped_bindings"):
-            results.append(build_variant(state_dir, out_root, "sqlite", scale, variant, ["flagship"]))
-        for variant in ("missing_assignment", "duplicate_assignment", "invalid_center",
-                        "negative_adjustment", "empty_centers", "empty_employees"):
-            results.append(build_variant(state_dir, out_root, "sqlite", scale, variant, ["exceptions"]))
+        if variant_scale:
+            for variant in ("missing_assignment", "duplicate_assignment", "collision_b", "swapped_bindings"):
+                results.append(build_variant(state_dir, out_root, "sqlite", scale, variant, ["flagship"]))
+            for variant in ("missing_assignment", "duplicate_assignment", "invalid_center",
+                            "negative_adjustment", "empty_centers", "empty_employees"):
+                results.append(build_variant(state_dir, out_root, "sqlite", scale, variant, ["exceptions"]))
     if mode in ("live", "all"):
         results.append(build_variant(state_dir, out_root, "live", scale, "base", FAMILIES))
-        for variant in ("missing_assignment", "duplicate_assignment", "collision_b", "swapped_bindings"):
-            results.append(build_variant(state_dir, out_root, "live", scale, variant, ["flagship"]))
-        for variant in ("missing_assignment", "duplicate_assignment", "invalid_center",
-                        "negative_adjustment", "empty_centers", "empty_employees"):
-            results.append(build_variant(state_dir, out_root, "live", scale, variant, ["exceptions"]))
+        if variant_scale:
+            for variant in ("missing_assignment", "duplicate_assignment", "collision_b", "swapped_bindings"):
+                results.append(build_variant(state_dir, out_root, "live", scale, variant, ["flagship"]))
+            for variant in ("missing_assignment", "duplicate_assignment", "invalid_center",
+                            "negative_adjustment", "empty_centers", "empty_employees"):
+                results.append(build_variant(state_dir, out_root, "live", scale, variant, ["exceptions"]))
     summary = {"scale": scale, "mode": mode, "out": str(out_root), "built": results,
                "finishedAt": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())}
     record = state_dir / f"samples-{mode}-{scale}.json"
@@ -252,7 +262,6 @@ def _project_rows(payload, expected_columns):
     if missing:
         raise SampleError("result is missing expected columns: " + ", ".join(missing))
     projected = []
-    from decimal import Decimal
     for row in payload["rows"]:
         values = []
         for name in expected_columns:
@@ -261,15 +270,20 @@ def _project_rows(payload, expected_columns):
             if value is None:
                 values.append(None)
             elif kind == "Integer":
-                values.append(int(value))
+                if not isinstance(value, int) or isinstance(value, bool):
+                    raise SampleError(f"column {name} is not a JSON integer: {value!r}")
+                values.append(value)
             elif kind == "Number":
-                try:
-                    number = Decimal(str(value))
-                except Exception as exc:
-                    raise SampleError(f"column {name} is not an exact decimal: {exc}")
-                values.append(format(number.quantize(Decimal("0.01")), "f"))
+                # The JSON contract encodes Number as a decimal string at the
+                # declared scale.  Do not normalize the observed text: extra
+                # precision or a binary artifact must fail verification.
+                if not isinstance(value, str) or not re.fullmatch(r"-?(?:0|[1-9]\d*)\.\d{2}", value):
+                    raise SampleError(f"column {name} is not a scale-2 decimal string: {value!r}")
+                values.append(value)
             else:
-                values.append(value if isinstance(value, str) else str(value))
+                if not isinstance(value, str):
+                    raise SampleError(f"column {name} is not a string: {value!r}")
+                values.append(value)
         projected.append(tuple(values))
     return projected
 
@@ -518,8 +532,12 @@ def verify_sqlite(state_dir: Path, scale: str, cli: str | None = None) -> dict:
           and int(budget_grand[0][2]) == budget_grand_cents
           and budget_grand[0][3] == _usd(budget_grand_cents),
           f"observed {budget_grand}")
+    expected_budget_regions = {c["RegionId"] for c in expected["budgetReview"]["cells"]}
+    check("budget.regionFootersPresent",
+          len(budget_region_footers) == len(expected_budget_regions),
+          f"observed {len(budget_region_footers)} region footers for {len(expected_budget_regions)} regions")
     check("budget.regionFooterHasNoBudget",
-          all(len(texts) <= 5 for texts in budget_region_footers),
+          len(budget_region_footers) > 0 and all(len(texts) <= 5 for texts in budget_region_footers),
           f"observed {budget_region_footers[:2]}")
 
     # Variant documents: flagship variants in sqlite-variants/<name>, exceptions
@@ -527,12 +545,13 @@ def verify_sqlite(state_dir: Path, scale: str, cli: str | None = None) -> dict:
     # full row shape is employee-first (flagship shape), while the exceptions
     # report keeps its two side queries; verify that variant's rows separately.
     variant_dirs = out_root / "sqlite-variants"
+    verify_variants = scale == "small"
 
     def variant_file(family, variant):
         base = FAMILY_FILES[family]
         return base[:-4] + f" ({variant}).mad"
 
-    flagship_variants = ("missing_assignment", "duplicate_assignment", "collision_b", "swapped_bindings")
+    flagship_variants = ("missing_assignment", "duplicate_assignment", "collision_b", "swapped_bindings") if verify_variants else ()
     for variant in flagship_variants:
         doc = variant_dirs / variant / variant_file("flagship", variant)
         expected_entry = expected["variants"][variant]["nodes"]["PayrollAllocation"]
@@ -540,42 +559,17 @@ def verify_sqlite(state_dir: Path, scale: str, cli: str | None = None) -> dict:
                       domain_base + f":flagship-{variant}.PayrollAllocation",
                       oracle_mod.ALLOCATION_COLS, "allocation", check, f"variant.{variant}")
     exception_variants = ("missing_assignment", "duplicate_assignment", "invalid_center",
-                          "negative_adjustment", "empty_centers", "empty_employees")
+                          "negative_adjustment", "empty_centers", "empty_employees") if verify_variants else ()
     for variant in exception_variants:
         doc = variant_dirs / variant / variant_file("exceptions", variant)
         expected_entry = expected["exceptions"]["variants"][variant]["full"]
-        if variant == "empty_employees":
-            # Side-shaped expectation: postings are preserved with their resolved
-            # assignment and center columns because the assignment side is intact.
-            refreshed = _run_cli(cli, ["refresh", str(doc), "--json"])
-            info = json.loads(refreshed.stdout)
-            check(f"variant.{variant}.refresh",
-                  info.get("ok") is True and info.get("published") is True,
-                  json.dumps(info.get("error", {}))[:300])
-            payload = json.loads(_run_cli(cli, ["result", str(doc), "--format", "json"]).stdout)
-            rows = payload["rows"]
-            cols = {c["name"]: i for i, c in enumerate(payload["columns"])}
-            check(f"variant.{variant}.rows", len(rows) == expected_entry["rows"],
-                  f"observed {len(rows)} expected {expected_entry['rows']}")
-            expected_centers = {row[0]: row[7] for row in expected["exceptions"]["variants"]["empty_centers"]["full"].get("data", [])}
-            # Center names and regions stay resolved from the assignment side;
-            # employee columns are absent because EmployeeDirectory is empty.
-            check(f"variant.{variant}.shape",
-                  all(row[cols["FullName"]] is None for row in rows)
-                  and all(row[cols["CenterName"]] is not None for row in rows)
-                  and all(row[cols["RegionId"]] is not None for row in rows),
-                  "employee-first shape unexpectedly changed")
-            total = sum(int(row[cols["GrossCents"]]) for row in rows)
-            check(f"variant.{variant}.total",
-                  total == expected["exceptions"]["variants"]["empty_employees"]["summary"]["grandTotalCents"],
-                  f"observed {total}")
-            del expected_centers
-        else:
-            _verify_entry(cli, doc, expected_entry,
-                          domain_base + f":exceptions-{variant}.PayrollAllocation",
-                          oracle_mod.ALLOCATION_COLS, "allocation", check, f"variant.{variant}")
+        _verify_entry(cli, doc, expected_entry,
+                      domain_base + f":exceptions-{variant}.PayrollAllocation",
+                      oracle_mod.ALLOCATION_COLS, "allocation", check, f"variant.{variant}")
 
     report = {"ok": True, "scale": scale, "checks": len(checks),
+              "skipped": ([] if verify_variants else
+                          ["variant documents are generated only at the small scale"]),
               "verifiedAt": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
               "results": checks}
     (state_dir / f"samples-sqlite-verify-{scale}.json").write_text(
@@ -687,6 +681,9 @@ def _live_harness_refresh(state_dir: Path, scale: str, cli: str, doc: Path, vari
         node_id = int(event.get("nodeId", -1))
         if node_id not in expected:
             raise SampleError(f"identity event for unexpected node {node_id} in {doc.name}")
+        connection_string = event.get("connectionString") or ""
+        ports = re.findall(r"(\d+)\]", connection_string)
+        port = int(ports[-1]) if ports else 0
         record = {
             "nodeId": node_id,
             "nodeName": event.get("nodeName", ""),
@@ -695,6 +692,8 @@ def _live_harness_refresh(state_dir: Path, scale: str, cli: str, doc: Path, vari
             "session": event.get("session"),
             "expectedPrincipal": event.get("expectedPrincipal"),
             "identityError": event.get("identityError"),
+            "connectionString": connection_string,
+            "port": port,
         }
         observed.setdefault(node_id, []).append(record)
     identities = []
@@ -716,6 +715,9 @@ def _live_harness_refresh(state_dir: Path, scale: str, cli: str, doc: Path, vari
                               f"expected {target['database']!r}")
         if not record.get("session"):
             raise SampleError(f"{doc.name}: leaf {entry['name']} recorded no server session")
+        if record.get("port") != int(target["port"]):
+            raise SampleError(f"{doc.name}: leaf {entry['name']} connected to port {record.get('port')}, "
+                              f"expected {target['port']}")
         record["driver"] = target["driver"]
         identities.append(record)
     if not rows_path.exists():
@@ -733,9 +735,13 @@ def _verify_live_doc(cli: str, doc: Path, expected_entry: dict, domain: str,
         _check_payload(payload, expected_entry, domain, columns, sort_kind, check, label)
         check(f"{label}.identity", len(identities) > 0,
               "; ".join(f"{i['nodeId']}:{i['nodeName']}={i['principal']}/{i['database']}/{i['session']}" for i in identities))
+        check(f"{label}.distinctSessions",
+              len({i["session"] for i in identities}) == len(identities),
+              f"sessions {[i['session'] for i in identities]}")
         return payload, identities
     finally:
-        shutil.rmtree(work, ignore_errors=True)
+        if work.exists():
+            shutil.rmtree(work)
 
 
 def verify_live(state_dir: Path, scale: str, cli: str | None = None) -> dict:
@@ -758,6 +764,7 @@ def verify_live(state_dir: Path, scale: str, cli: str | None = None) -> dict:
         base = FAMILY_FILES[family]
         return base[:-4] + f" ({variant}).mad"
 
+    verify_variants = scale == "small"
     domain_base = f"payroll:{recipe.RECIPE_ID}:{scale}"
     expected_entries = {
         "flagship": ("flagship-base.PayrollAllocation",
@@ -789,45 +796,26 @@ def verify_live(state_dir: Path, scale: str, cli: str | None = None) -> dict:
         principals = {i["principal"].split("@")[0] for i in identities}
         check(f"live.{family}.distinctPrincipals", len(principals) == len(identities),
               f"principals {sorted(principals)} leaves {len(identities)}")
-    for variant in ("missing_assignment", "duplicate_assignment", "collision_b", "swapped_bindings"):
+    for variant in (("missing_assignment", "duplicate_assignment", "collision_b", "swapped_bindings")
+                    if verify_variants else ()):
         doc = variant_root / variant / variant_file("flagship", variant)
         entry = expected["variants"][variant]["nodes"]["PayrollAllocation"]
         _verify_live_doc(cli, doc, entry, domain_base + f":flagship-{variant}.PayrollAllocation",
                          oracle_mod.ALLOCATION_COLS, "allocation", variant,
                          state_dir, scale, check, f"live.variant.{variant}")
-    for variant in ("missing_assignment", "duplicate_assignment", "invalid_center",
-                    "negative_adjustment", "empty_centers", "empty_employees"):
+    for variant in (("missing_assignment", "duplicate_assignment", "invalid_center",
+                    "negative_adjustment", "empty_centers", "empty_employees")
+                    if verify_variants else ()):
         doc = variant_root / variant / variant_file("exceptions", variant)
         entry = expected["exceptions"]["variants"][variant]["full"]
-        if variant == "empty_employees":
-            work = state_dir / "tmp" / f"live-verify-{variant}-{os.getpid()}"
-            try:
-                payload, identities = _live_harness_refresh(state_dir, scale, cli, doc, variant, work)
-                check(f"live.variant.{variant}.refresh", True, "native harness refresh published")
-                check(f"live.variant.{variant}.identity", len(identities) > 0,
-                      "; ".join(f"{i['nodeId']}={i['principal']}/{i['database']}" for i in identities))
-                rows = payload["rows"]
-                cols = {c["name"]: i for i, c in enumerate(payload["columns"])}
-                check(f"live.variant.{variant}.rows", len(rows) == entry["rows"],
-                      f"observed {len(rows)} expected {entry['rows']}")
-                check(f"live.variant.{variant}.shape",
-                      all(row[cols["FullName"]] is None for row in rows)
-                      and all(row[cols["CenterName"]] is not None for row in rows)
-                      and all(row[cols["RegionId"]] is not None for row in rows),
-                      "side shape differs")
-                total = sum(int(row[cols["GrossCents"]]) for row in rows)
-                check(f"live.variant.{variant}.total",
-                      total == expected["exceptions"]["variants"]["empty_employees"]["summary"]["grandTotalCents"],
-                      f"observed {total}")
-            finally:
-                shutil.rmtree(work, ignore_errors=True)
-        else:
-            _verify_live_doc(cli, doc, entry,
-                             domain_base + f":exceptions-{variant}.PayrollAllocation",
-                             oracle_mod.ALLOCATION_COLS, "allocation", variant,
-                             state_dir, scale, check, f"live.variant.{variant}")
+        _verify_live_doc(cli, doc, entry,
+                         domain_base + f":exceptions-{variant}.PayrollAllocation",
+                         oracle_mod.ALLOCATION_COLS, "allocation", variant,
+                         state_dir, scale, check, f"live.variant.{variant}")
 
     report = {"ok": True, "scale": scale, "mode": "live", "checks": len(checks),
+              "skipped": ([] if verify_variants else
+                          ["variant documents are generated only at the small scale"]),
               "identities": identity_evidence,
               "verifiedAt": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
               "results": checks}

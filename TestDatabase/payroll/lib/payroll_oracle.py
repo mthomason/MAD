@@ -148,6 +148,41 @@ def _rsd_rows(prepared):
                        center_id, name, region_id, region_name)
 
 
+def _exceptions_report_rows(prepared):
+    """Rows the exceptions report root produces for a prepared variant.
+
+    The root is employee payroll LEFT OUTER JOIN assignment centers on
+    employee id.  An empty employee directory therefore nulls only the employee
+    columns; assignment centers still resolve through the assignment side.
+    """
+    scale = recipe.scale_parameters(prepared["params"]["scale"])["scale"]
+    employees_by_id = prepared["employee_by_id"]
+    assignments = prepared["assignments"]
+    centers = prepared["centers"]
+    rows = []
+    for posting_id, employee_id, period_code, cents, amount in recipe.posting_rows(
+            scale, prepared["employees"], prepared["posting_variant"]):
+        employee = employees_by_id.get(employee_id)
+        full_name = employee.full_name if employee is not None else None
+        hire_date = employee.hire_date if employee is not None else None
+        center_ids = assignments.get(employee_id) or [None]
+        for center_id in sorted(center_ids, key=_optional_sort_value):
+            if center_id is None:
+                rows.append((posting_id, employee_id, period_code, cents, amount,
+                             full_name, hire_date, None, None, None, None))
+                continue
+            center = centers.get(center_id)
+            if center is None:
+                rows.append((posting_id, employee_id, period_code, cents, amount,
+                             full_name, hire_date, center_id, None, None, None))
+            else:
+                name, region_id, region_name = center
+                rows.append((posting_id, employee_id, period_code, cents, amount,
+                             full_name, hire_date, center_id, name, region_id, region_name))
+    rows.sort(key=_allocation_key)
+    return rows
+
+
 def _allocation_rows(prepared):
     """Builds the PayrollAllocation rows in canonical order, with join metadata."""
     rsd_by_employee: dict[int, list[tuple]] = defaultdict(list)
@@ -440,11 +475,37 @@ def exceptions_family(scale: str, employees: list[recipe.Employee]) -> dict:
             duplicate_entry = _entry(DUPLICATE_ASSIGNMENT_COLS, duplicate_rows,
                                      _domain(scale, f"exceptions-{name}.duplicate-assignments"))
         summary = flagship["summary"]
+        full_entry = flagship["nodes"]["PayrollAllocation"]
+        full_rows = flagship["nodes"]["PayrollAllocation"]["rows"]
+        if name == "empty_employees":
+            prepared = _prepare_variant(scale, employees, kwargs["posting_variant"],
+                                        kwargs["assignment_variant"], kwargs["center_variant"],
+                                        kwargs["employee_variant"])
+            report_rows = _exceptions_report_rows(prepared)
+            totals = _region_center_period_totals(report_rows)
+            report_summary = {
+                "grandTotalCents": totals["grandTotalCents"],
+                "grandTotalAmount": recipe.cents_to_amount_text(totals["grandTotalCents"]),
+                "distinctPostingIds": totals["distinctPostingIds"],
+                "unmatchedEmployeeRows": sum(1 for row in report_rows if row[5] is None),
+                "unassignedRegionRows": sum(1 for row in report_rows if row[9] is None),
+                "extraRows": totals["extraRows"],
+                "duplicatePostings": totals["duplicatePostings"][:50],
+                "duplicatePostingCount": len(totals["duplicatePostings"]),
+                "regionTotals": totals["regionTotals"],
+                "centerTotals": totals["centerTotals"],
+                "periodTotals": totals["periodTotals"],
+            }
+            full_entry = _entry(ALLOCATION_COLS, report_rows,
+                                _domain(scale, f"exceptions-{name}.PayrollAllocation"),
+                                extra=report_summary)
+            full_rows = len(report_rows)
+            summary = report_summary
         results[name] = {
             "inputs": flagship["inputs"],
-            "full": flagship["nodes"]["PayrollAllocation"],
+            "full": full_entry,
             "summary": {
-                "rows": flagship["nodes"]["PayrollAllocation"]["rows"],
+                "rows": full_rows,
                 "grandTotalCents": summary["grandTotalCents"],
                 "grandTotalAmount": summary["grandTotalAmount"],
                 "distinctPostingIds": summary["distinctPostingIds"],

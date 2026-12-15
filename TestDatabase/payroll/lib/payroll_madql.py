@@ -3,8 +3,9 @@
 """MADQL acceptance verification for the payroll lab.
 
 Runs the shipped payroll MADQL programs under `TestDatabase/payroll/madql/`
-against the generated SQLite fixtures and, when the disposable lab servers are
-reachable, against the live MySQL / PostgreSQL / SQL Server targets.  Every
+against the generated SQLite fixtures and, for the small scale, when the
+disposable lab servers are reachable, against the live MySQL / PostgreSQL /
+SQL Server targets.  Every
 observed result is compared with the independent oracle in
 `expected-<scale>.json` (ordered columns, typed rows, SHA-256 digest, preview
 and summary totals).
@@ -91,11 +92,20 @@ def _safe_name(text: str) -> str:
 
 
 def _write_json_private(path: Path, data, mode: int = 0o600) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
+    path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
     temporary = path.with_name(path.name + ".tmp")
-    temporary.write_text(json.dumps(data, ensure_ascii=False, indent="\t") + "\n", encoding="utf-8")
-    os.chmod(temporary, mode)
-    os.replace(temporary, path)
+    payload = (json.dumps(data, ensure_ascii=False, indent="\t") + "\n").encode("utf-8")
+    fd = os.open(str(temporary), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, mode)
+    try:
+        os.write(fd, payload)
+        os.fchmod(fd, mode)
+    finally:
+        os.close(fd)
+    try:
+        os.replace(temporary, path)
+    except Exception:
+        temporary.unlink(missing_ok=True)
+        raise
 
 
 def _domain(scale: str, label: str) -> str:
@@ -147,7 +157,8 @@ class Verifier:
     # ------------------------------------------------------------- helpers ---
 
     def close(self) -> None:
-        shutil.rmtree(self.temp_dir, ignore_errors=True)
+        if self.temp_dir.exists():
+            shutil.rmtree(self.temp_dir)
 
     def sanitize(self, text: str) -> str:
         result = text or ""
@@ -532,30 +543,41 @@ class Verifier:
                 kind = "int"
             else:
                 kind = "other"
-        if kind == "int":
-            if isinstance(value, bool):
-                raise VerifyError(f"{label}: row {row_index} {column}: bool for integer")
-            if isinstance(value, int):
-                return value
-            if isinstance(value, str) and re.fullmatch(r"[+-]?\d+", value):
+        observed_type = (column_meta or {}).get("type")
+        observed_encoding = (column_meta or {}).get("encoding")
+        if observed_type == "Number":
+            if observed_encoding != "decimal-string" or not isinstance(value, str):
+                raise VerifyError(f"{label}: row {row_index} {column}: Number value {value!r} is not a decimal string")
+            if kind == "decimal":
+                return cls.format_decimal(value, int(spec.get("scale") or 0), label, column)
+            if kind == "int":
+                if not re.fullmatch(r"[+-]?\d+", value):
+                    raise VerifyError(f"{label}: row {row_index} {column}: {value!r} is not an integer-valued decimal")
                 return int(value)
-            raise VerifyError(f"{label}: row {row_index} {column}: {value!r} is not an integer")
-        if kind == "bool":
-            if isinstance(value, bool):
+            if kind == "str":
                 return value
-            if isinstance(value, int) and value in (0, 1):
-                return bool(value)
-            raise VerifyError(f"{label}: row {row_index} {column}: {value!r} is not a boolean")
-        if kind == "str":
-            if isinstance(value, str):
-                return value
-            raise VerifyError(f"{label}: row {row_index} {column}: {value!r} is not a string")
-        if kind == "decimal":
-            if isinstance(value, bool):
-                raise VerifyError(f"{label}: row {row_index} {column}: bool for decimal")
-            text = value if isinstance(value, str) else str(value)
-            return cls.format_decimal(text, int(spec.get("scale") or 0), label, column)
-        return value
+            raise VerifyError(f"{label}: row {row_index} {column}: Number metadata does not match {kind}")
+        if observed_type == "Integer":
+            if observed_encoding != "number" or isinstance(value, bool) or not isinstance(value, int):
+                raise VerifyError(f"{label}: row {row_index} {column}: {value!r} is not a JSON Integer")
+            if kind not in ("int", None):
+                raise VerifyError(f"{label}: row {row_index} {column}: Integer metadata does not match {kind}")
+            return value
+        if observed_type == "Boolean":
+            if observed_encoding != "boolean" or not isinstance(value, bool):
+                raise VerifyError(f"{label}: row {row_index} {column}: {value!r} is not a JSON Boolean")
+            if kind not in ("bool", None):
+                raise VerifyError(f"{label}: row {row_index} {column}: Boolean metadata does not match {kind}")
+            return value
+        if observed_type in ("String", "Text", "Date", "Time", "Timestamp"):
+            if not isinstance(value, str):
+                raise VerifyError(f"{label}: row {row_index} {column}: {value!r} is not a JSON string")
+            if kind not in ("str", None):
+                raise VerifyError(f"{label}: row {row_index} {column}: string metadata does not match {kind}")
+            return value
+        if kind == "other" or kind is None:
+            raise VerifyError(f"{label}: row {row_index} {column}: unsupported metadata {observed_type!r}")
+        raise VerifyError(f"{label}: row {row_index} {column}: metadata {observed_type!r} does not match {kind}")
 
     @classmethod
     def evaluate_result(cls, entry: dict, domain: str, result: dict, label: str) -> list[list]:
@@ -579,11 +601,34 @@ class Verifier:
         names = [column.get("name") for column in columns]
         if names != entry["columns"]:
             raise VerifyError(f"{label}: column names {names} != expected {entry['columns']}")
-        if expected_rows > 0:
-            for column in columns:
-                if column.get("type") in (None, "", "Unknown"):
-                    raise VerifyError(f"{label}: column {column.get('key')} has unresolved type")
         specs = cls.column_specs(entry)
+        allowed_meta = {
+            "int": {("Integer", "number"), ("Number", "decimal-string")},
+            "bool": {("Boolean", "boolean")},
+            "decimal": {("Number", "decimal-string")},
+            "str": {("String", "string"), ("Text", "string"), ("Date", "string"),
+                    ("Time", "string"), ("Timestamp", "string")},
+        }
+        encodings = {"Integer": "number", "Number": "decimal-string",
+                     "Boolean": "boolean", "String": "string", "Text": "string",
+                     "Date": "string", "Time": "string", "Timestamp": "string",
+                     "Binary": "base64"}
+        for column, spec in zip(columns, specs):
+            if not isinstance(column, dict):
+                raise VerifyError(f"{label}: column metadata is not an object")
+            observed_type = column.get("type")
+            observed_encoding = column.get("encoding")
+            if observed_type not in encodings:
+                raise VerifyError(f"{label}: column {column.get('key')} has unresolved type {observed_type!r}")
+            if observed_encoding != encodings[observed_type]:
+                raise VerifyError(
+                    f"{label}: column {column.get('key')} encoding {observed_encoding!r} "
+                    f"does not match type {observed_type!r}")
+            allowed = allowed_meta.get(spec.get("kind"))
+            if allowed is not None and (observed_type, observed_encoding) not in allowed:
+                raise VerifyError(
+                    f"{label}: column {column.get('key')} metadata ({observed_type}, {observed_encoding}) "
+                    f"does not match expected kind {spec.get('kind')}")
         canonical = []
         for row_index, row in enumerate(rows):
             if not isinstance(row, list) or len(row) != len(specs):
@@ -906,34 +951,6 @@ class Verifier:
         synthetic = {"columns": expected_entry["columns"], "summary": summary}
         cls.validate_allocation_summary(rows, synthetic, label)
 
-    def side_shape_empty_employees_entry(self) -> tuple[dict, str, list[list]]:
-        employees = recipe.employees_for_scale(self.scale, self.state, docker_bin=self.docker)
-        assignments = recipe.base_assignment_map(employees)
-        centers = {center_id: (name, region_id, region_name)
-                   for center_id, name, region_id, region_name in recipe.center_rows("base")}
-        rows = []
-        for posting_id, employee_id, period, cents, amount in recipe.posting_rows(
-                self.scale, employees, "base"):
-            center_id = assignments.get(employee_id)
-            if center_id is None:
-                name = region_id = region_name = None
-            else:
-                name, region_id, region_name = centers[center_id]
-            rows.append([posting_id, employee_id, period, cents, amount, None, None,
-                         center_id, name, region_id, region_name])
-        rows.sort(key=lambda row: (_optional_sort(row[9]), _optional_sort(row[7]), row[0], row[1]))
-        columns = oracle.ALLOCATION_COLS
-        domain = _domain(self.scale, "side-shape-empty_employees.PayrollAllocation")
-        entry = {
-            "columns": columns,
-            "rows": len(rows),
-            "digest": recipe.rows_digest(columns, rows, domain),
-            "preview": [list(row) for row in rows[:10]],
-            "rowsStored": True,
-            "data": [list(row) for row in rows],
-        }
-        return entry, domain, rows
-
     # ------------------------------------------------------------- reporting ---
 
     def build_report(self, status: str = "complete") -> dict:
@@ -1102,8 +1119,10 @@ class Verifier:
         self.set_matrix("standalone", "directory-large", "live", "SKIP")
         self.evidence["directoryLarge"] = {
             "program": "directory-large.madql",
-            "smallFixtureSmoke": "verified on the small SQLite fixture (1000 rows)",
-            "largeScaleDeferred": "300024-row MySQL/full-scale run is deferred until the large lab is seeded",
+            "fixtureScale": self.scale,
+            "sqliteVerifiedRows": directory_entry["rows"],
+            "liveNote": ("live MADQL verification is bounded to the small scale; the "
+                         "300024-row live MySQL run is not part of this run"),
         }
 
         control_entry = expected["controlStatement"]["joined"]
@@ -1342,46 +1361,19 @@ class Verifier:
                         domain=variant_domain, family="flagship", key="with", mode="sqlite",
                         extra=variant_extra)
 
-            side_entry, side_domain, side_rows = self.side_shape_empty_employees_entry()
             for variant in EXCEPTION_VARIANTS:
                 variant_expected = expected["exceptions"]["variants"][variant]
                 full_entry = variant_expected["full"]
                 full_domain = _domain(self.scale, f"exceptions-{variant}.PayrollAllocation")
-                if variant == "empty_employees":
-                    for file_name, key in (("exceptions-full-nested.madql", "full-nested"),
-                                           ("exceptions-full-with.madql", "full-with")):
-                        def side_work(file_name=file_name, key=key):
-                            bindings_path = self.sqlite_bindings(variant)
-                            result = self.run_once(MADQL_DIR / file_name, bindings_path, None,
-                                                   f"sqlite.{variant}.{file_name}")
-                            rows = evaluate_result(side_entry, side_domain, result,
-                                                   f"sqlite.{variant}.{file_name}")
-                            if rows != side_rows:
-                                raise VerifyError("side-shape empty_employees rows differ")
-                            if rows[0][7] is None or rows[0][8] is None:
-                                raise VerifyError("side-shape empty_employees unexpectedly null center")
-                            self.evidence["exceptionsEmptyEmployeesShapeDivergence"] = {
-                                "sideShapeRows": len(rows),
-                                "oracleFlagshipShapeCenterColumns": "all NULL",
-                                "sideShapeCenterColumns": "resolved from employee assignments",
-                                "exceptionsOnlyMatchesOracle": True,
-                                "note": "side1/side2 composition preserves assignment centers when EmployeeDirectory is empty; oracle full is flagship employee-first shape",
-                            }
-                            return {"result": result, "rows": rows, "expected": side_rows}
-                        self.run_secondary_custom(
-                            check_name=f"sqlite.{variant}.{file_name}",
-                            family="exceptions", key=key, variant=variant, mode="sqlite",
-                            fn=side_work)
-                else:
-                    def variant_extra_factory(v_expected=variant_expected, entry=full_entry, label=f"exceptions-{variant}"):
-                        return lambda rows, _r: (
-                            self.validate_exception_variant_summary(v_expected, entry, rows, label))
-                    for file_name, key in (("exceptions-full-nested.madql", "full-nested"),
-                                           ("exceptions-full-with.madql", "full-with")):
-                        self.run_secondary(
-                            file_name=file_name, variant=variant, entry=full_entry,
-                            domain=full_domain, family="exceptions", key=key, mode="sqlite",
-                            extra=variant_extra_factory())
+                def variant_extra_factory(v_expected=variant_expected, entry=full_entry, label=f"exceptions-{variant}"):
+                    return lambda rows, _r: (
+                        self.validate_exception_variant_summary(v_expected, entry, rows, label))
+                for file_name, key in (("exceptions-full-nested.madql", "full-nested"),
+                                       ("exceptions-full-with.madql", "full-with")):
+                    self.run_secondary(
+                        file_name=file_name, variant=variant, entry=full_entry,
+                        domain=full_domain, family="exceptions", key=key, mode="sqlite",
+                        extra=variant_extra_factory())
                 only_entry = variant_expected["exceptions"]
                 only_domain = _domain(self.scale, f"exceptions-{variant}.exceptions")
                 only_extra = (lambda entry, label: (lambda rows, _r: self.validate_exceptions_entry(entry, rows, label)))(
@@ -1560,7 +1552,6 @@ class Verifier:
 
             # Live SQLite-style variant matrix: flagship nested (all 8) and
             # exceptions variants (full + exceptions-only where applicable).
-            side_entry, side_domain, side_rows = self.side_shape_empty_employees_entry()
             for variant in BASE_VARIANTS:
                 variant_entry = expected["variants"][variant]["nodes"]["PayrollAllocation"]
                 variant_domain = _domain(self.scale, f"flagship-{variant}.PayrollAllocation")
@@ -1623,39 +1614,16 @@ class Verifier:
                 variant_expected = expected["exceptions"]["variants"][variant]
                 full_entry = variant_expected["full"]
                 full_domain = _domain(self.scale, f"exceptions-{variant}.PayrollAllocation")
-                if variant == "empty_employees":
-                    def live_side_work():
-                        context = self.provision_live(variant)
-                        result = self.run_once(MADQL_DIR / "exceptions-full-nested.madql",
-                                               context.bindings_path, context,
-                                               f"live.{variant}.exceptions-full-nested")
-                        rows = evaluate_result(side_entry, side_domain, result,
-                                               f"live.{variant}.exceptions-full-nested")
-                        if rows != side_rows:
-                            raise VerifyError("live side-shape empty_employees rows differ")
-                        self.evidence["exceptionsEmptyEmployeesShapeDivergence"] = {
-                            "sideShapeRows": len(rows),
-                            "oracleFlagshipShapeCenterColumns": "all NULL",
-                            "sideShapeCenterColumns": "resolved from employee assignments",
-                            "exceptionsOnlyMatchesOracle": True,
-                            "note": "side1/side2 composition preserves assignment centers when EmployeeDirectory is empty; oracle full is flagship employee-first shape",
-                        }
-                        return {"result": result, "rows": rows, "expected": side_rows}
-                    self.run_secondary_custom(
-                        check_name=f"live.{variant}.exceptions-full-nested",
-                        family="exceptions", key="full-nested", variant=variant,
-                        mode="live", fn=live_side_work)
-                else:
-                    def live_variant_extra_factory(v_expected=variant_expected, entry=full_entry,
-                                                   label=f"live exceptions-{variant}"):
-                        return lambda rows, _r: self.validate_exception_variant_summary(
-                            v_expected, entry, rows, label)
-                    self.run_secondary(
-                        file_name="exceptions-full-nested.madql", variant=variant,
-                        entry=full_entry, domain=full_domain, family="exceptions",
-                        key="full-nested", mode="live",
-                        extra=live_variant_extra_factory(),
-                        label=f"live.{variant}.exceptions-full-nested")
+                def live_variant_extra_factory(v_expected=variant_expected, entry=full_entry,
+                                               label=f"live exceptions-{variant}"):
+                    return lambda rows, _r: self.validate_exception_variant_summary(
+                        v_expected, entry, rows, label)
+                self.run_secondary(
+                    file_name="exceptions-full-nested.madql", variant=variant,
+                    entry=full_entry, domain=full_domain, family="exceptions",
+                    key="full-nested", mode="live",
+                    extra=live_variant_extra_factory(),
+                    label=f"live.{variant}.exceptions-full-nested")
                 only_entry = variant_expected["exceptions"]
                 only_domain = _domain(self.scale, f"exceptions-{variant}.exceptions")
                 only_extra = (lambda entry, label: (lambda rows, _r: self.validate_exceptions_entry(entry, rows, label)))(

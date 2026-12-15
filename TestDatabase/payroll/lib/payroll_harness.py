@@ -100,11 +100,24 @@ class HarnessRunner:
         self.evidence: dict = {}
         self.expected = json.loads((self.state / f"expected-{scale}.json").read_text(encoding="utf-8"))
         self.credentials = live.load_credentials(self.state)
-        self.targets = live.build_targets(self.credentials, self.credentials.get("scale"))
+        state_scale = self.credentials.get("scale")
+        if state_scale not in (None, scale):
+            raise HarnessError(f"live lab state is seeded for {state_scale}, not {scale}")
+        self.targets = live.build_targets(self.credentials, state_scale)
+        endpoints = self.credentials.get("endpoints", {})
+        self.mysql_port = int((endpoints.get("mysql") or {}).get("port", 13306))
+        self.tds_port = int((endpoints.get("sqlserver") or {}).get("port", 1433))
+        self.pg_a_port = int((endpoints.get("postgresA") or {}).get("port", 5432))
+        self.pg_b_port = int((endpoints.get("postgresB") or {}).get("port", 15432))
+        self.flagship_rows = self.expected["flagship"]["nodes"]["PayrollAllocation"]["rows"]
+        self.flagship_grand = self.expected["flagship"]["summary"]["grandTotalCents"]
         self._run_counter = 0
 
     def close(self) -> None:
-        shutil.rmtree(self.temp_root, ignore_errors=True)
+        if self.temp_root.exists():
+            shutil.rmtree(self.temp_root)
+        if self.temp_root.exists():
+            raise HarnessError(f"could not remove private temporary directory {self.temp_root}")
 
     # ------------------------------------------------------------- assertions ---
 
@@ -281,9 +294,11 @@ class HarnessRunner:
                        bool(event.get("session")),
                        f"observed {event.get('session')!r}")
             endpoint = _endpoint(event.get("connectionString") or "")
+            driver_prefix = {"sqlserver": "TDS", "mysql": "MySQL", "postgres": "PostgreSQL",
+                             "sqlite3": "Sqlite 3"}.get(leaf["driver"], leaf["driver"])
             self.check(f"{label}.endpoint.{leaf['name']}",
-                       endpoint[1] == leaf["port"],
-                       f"observed {endpoint} expected port {leaf['port']}")
+                       endpoint[1] == leaf["port"] and endpoint[0] == driver_prefix,
+                       f"observed {endpoint} expected {driver_prefix}:{leaf['port']}")
             identities.append({
                 "nodeId": leaf["id"], "nodeName": leaf["name"], "driver": leaf["driver"],
                 "principal": principal, "database": event.get("database"),
@@ -447,10 +462,14 @@ class HarnessRunner:
         gate_enter = self._find_event(events, "gate-enter", alias="A", point="execute")
         gate_exit = self._find_event(events, "gate-exit", alias="A", point="execute")
         b_end = self._find_event(events, "operation-end", alias="B")
+        b_start = self._find_event(events, "operation-start", alias="B")
         self.check("C.overlapOrder",
-                   len(gate_enter) == len(gate_exit) == len(b_end) == 1
-                   and b_end[0]["ts"] < gate_exit[0]["ts"],
-                   "budget refresh did not complete while flagship was held")
+                   len(gate_enter) == len(gate_exit) == len(b_end) == len(b_start) == 1
+                   and b_start[0]["ts"] < gate_exit[0]["ts"]
+                   and b_end[0]["ts"] < gate_exit[0]["ts"]
+                   and events.index(gate_enter[0]) < events.index(b_end[0])
+                   and events.index(gate_enter[0]) < events.index(gate_exit[0]),
+                   "budget refresh did not overlap the flagship hold")
         identities_a = self.assert_identities("C.A", events, "A", leaves_a, max_identities=4)
         identities_b = self.assert_identities("C.B", events, "B", leaves_b, max_identities=6)
         payload_a = json.loads(rows_a_path.read_text(encoding="utf-8"))
@@ -470,8 +489,8 @@ class HarnessRunner:
             bucket = by_endpoint.setdefault(key, {"principals": set(), "databases": set(), "aliases": set()})
             bucket["principals"].add(identity["principal"].split("@")[0])
             bucket["databases"].add(identity["database"])
-        mysql_key = ("MySQL", 13306)
-        pg_b_key = ("PostgreSQL", 15432)
+        mysql_key = ("MySQL", self.mysql_port)
+        pg_b_key = ("PostgreSQL", self.pg_b_port)
         self.check("C.mysqlSameEndpointTwoUsers",
                    mysql_key in by_endpoint and len(by_endpoint[mysql_key]["principals"]) >= 2,
                    f"mysql endpoints {by_endpoint.get(mysql_key)}")
@@ -510,7 +529,7 @@ class HarnessRunner:
         projected, _ = self.verify_rows("D.positiveRows", payload, entry,
                                         _domain(self.scale, "flagship-swapped_bindings.PayrollAllocation"),
                                         oracle.ALLOCATION_COLS, "allocation")
-        self.check("D.equalRowCount", payload.get("rowCount") == base_entry["rows"] == 1000,
+        self.check("D.equalRowCount", payload.get("rowCount") == base_entry["rows"] == self.flagship_rows,
                    f"rowCount {payload.get('rowCount')}")
         self.check("D.expectedDiffersFromBase",
                    entry["digest"] != base_entry["digest"]
@@ -530,8 +549,8 @@ class HarnessRunner:
         self.check("D.sameUsernameTwoSecrets",
                    by_name["Assignments"]["principal"].split("@")[0] == "mad_collision_ro"
                    and by_name["Cost centers"]["principal"].split("@")[0] == "mad_collision_ro"
-                   and by_name["Assignments"]["port"] == 15432
-                   and by_name["Cost centers"]["port"] == 5432
+                   and by_name["Assignments"]["port"] == self.pg_b_port
+                   and by_name["Cost centers"]["port"] == self.pg_a_port
                    and by_name["Assignments"]["session"] != by_name["Cost centers"]["session"],
                    f"assignments={by_name['Assignments']} centers={by_name['Cost centers']}")
 
@@ -563,8 +582,15 @@ class HarnessRunner:
         source_ids = {e.get("sourceQueryId") for e in neg_errors}
         self.check("D.swappedSecretSourceMatches",
                    bool(source_names & {"Assignments", "Cost centers"})
-                   and bool(source_ids & {assign_leaf["id"], center_leaf["id"]}),
+                   and bool(source_ids & {assign_leaf["id"], center_leaf["id"]})
+                   and all(e.get("sourceName") in {"Assignments", "Cost centers"} for e in neg_errors),
                    f"source names {source_names} ids {source_ids}")
+        auth_text = json.dumps(neg_errors).lower()
+        self.check("D.swappedSecretIsAuthFailure",
+                   any(token in auth_text for token in
+                       ("password authentication failed", "authentication failed",
+                        "login failed", "access denied", "28000", "18456")),
+                   f"errors were not authentication failures: {auth_text[:200]}")
         before = neg_op.get("publicationBefore") or {}
         after = neg_op.get("publicationAfter") or {}
         self.check("D.failedAuthNoPublication",
@@ -625,9 +651,9 @@ class HarnessRunner:
             bucket["principals"].add(identity["principal"].split("@")[0])
             bucket["databases"].add(identity["database"])
         for key, min_users, min_dbs in [
-            (("MySQL", 13306), 2, 2),
-            (("TDS", 1433), 2, 2),
-            (("PostgreSQL", 15432), 2, 2),
+            (("MySQL", self.mysql_port), 2, 2),
+            (("TDS", self.tds_port), 2, 2),
+            (("PostgreSQL", self.pg_b_port), 2, 2),
         ]:
             bucket = endpoints.get(key, {"principals": set(), "databases": set()})
             self.check(f"E.endpoint{key[0]}{key[1]}",
@@ -659,6 +685,28 @@ class HarnessRunner:
             "doc": {"path": str(doc), "cacheDirectory": str(doc.parent / "cache"),
                     "transportMode": "prefer"},
         }
+        # A separate SQLite copy whose postings view computes a large recursive
+        # CTE before returning any row, so an in-flight cancel interrupts the
+        # source fetch instead of racing a query that already finished.
+        slow_doc = self.copy_sqlite_doc("F-slow", "flagship")
+        import sqlite3
+        slow_postings = slow_doc.parent / "payroll-postings.sqlite3"
+        slow_conn = sqlite3.connect(str(slow_postings))
+        try:
+            with slow_conn:
+                slow_conn.execute("ALTER TABLE PayrollPostings RENAME TO _PayrollPostingsBase")
+                slow_conn.execute(
+                    "CREATE VIEW PayrollPostings AS "
+                    "SELECT p.PostingId, p.EmployeeId, p.PayPeriod, p.GrossCents, p.GrossAmount "
+                    "FROM _PayrollPostingsBase p "
+                    "JOIN (WITH RECURSIVE c(z) AS (SELECT 1 UNION ALL SELECT z+1 FROM c WHERE z < 5000000) "
+                    "SELECT count(*) AS z FROM c) s ON s.z > 0")
+        finally:
+            slow_conn.close()
+        slow_rows_first = slow_doc.parent / "rows-slow-first.json"
+        slow_rows_retry = slow_doc.parent / "rows-slow-retry.json"
+        documents["slow"] = {"path": str(slow_doc),
+                             "cacheDirectory": str(slow_doc.parent / "cache")}
         # A separate copy for the publish failure control, so the two sequences
         # never interleave.
         publish_doc = self.copy_live_doc("F-publish", "flagship", "base")
@@ -679,12 +727,16 @@ class HarnessRunner:
              "credentialsByQueryIdentifier": wrong_creds, "after": "missing"},
             {"alias": "retry", "documentAlias": "doc", "credentialsByQueryIdentifier": creds,
              "after": "wrong", "rowsPath": str(rows_retry)},
-            {"alias": "mid_fetch_cancel", "documentAlias": "doc",
-             "credentialsByQueryIdentifier": creds, "after": "retry",
+            {"alias": "slow_first", "documentAlias": "slow", "after": "retry",
+             "rowsPath": str(slow_rows_first)},
+            {"alias": "mid_fetch_cancel", "documentAlias": "slow",
+             "after": "slow_first",
              "hold": {"point": "execute", "source": "Payroll postings",
-                      "cancelWhileHeld": True, "holdMilliseconds": 150}},
+                      "cancelDuringExecuteMilliseconds": 150}},
+            {"alias": "slow_retry", "documentAlias": "slow", "after": "mid_fetch_cancel",
+             "rowsPath": str(slow_rows_retry)},
             {"alias": "retry_after_cancel", "documentAlias": "doc",
-             "credentialsByQueryIdentifier": creds, "after": "mid_fetch_cancel",
+             "credentialsByQueryIdentifier": creds, "after": "slow_retry",
              "rowsPath": str(rows_final)},
             {"alias": "pub_first", "documentAlias": "publish",
              "credentialsByQueryIdentifier": creds_pub},
@@ -746,6 +798,12 @@ class HarnessRunner:
                    and wrong_errors[0].get("sourceName") == "Assignments"
                    and wrong_errors[0].get("sourceQueryId") == by_name["Assignments"]["id"],
                    f"errors {wrong_errors[:1]}")
+        wrong_auth_text = json.dumps(wrong_errors).lower()
+        self.check("F.wrongIsAuthFailure",
+                   any(token in wrong_auth_text for token in
+                       ("password authentication failed", "authentication failed",
+                        "login failed", "access denied", "28000", "18456")),
+                   f"wrong password did not report an authentication failure: {wrong_auth_text[:200]}")
         self.check("F.wrongPreviousPreserved",
                    (wrong.get("publicationBefore") or {}).get("generation") == g1
                    and (wrong.get("publicationAfter") or {}).get("generation") == g1
@@ -761,24 +819,66 @@ class HarnessRunner:
                          entry, _domain(self.scale, "flagship-base.PayrollAllocation"),
                          oracle.ALLOCATION_COLS, "allocation")
 
+        slow_first = ops["slow_first"]
+        self.check("F.slowFirstSuccess", slow_first.get("success") is True,
+                   json.dumps(slow_first.get("errors")))
+        g_slow = (slow_first.get("publicationAfter") or {}).get("generation")
+        self.check("F.slowFirstPublished",
+                   isinstance(g_slow, str) and bool(g_slow)
+                   and (slow_first.get("publicationAfter") or {}).get("nodeResultCount") == 6,
+                   f"after {slow_first.get('publicationAfter')}")
+        self.verify_rows("F.slowFirstRows",
+                         json.loads(slow_rows_first.read_text(encoding="utf-8")),
+                         entry, _domain(self.scale, "flagship-base.PayrollAllocation"),
+                         oracle.ALLOCATION_COLS, "allocation")
+
         mid = ops["mid_fetch_cancel"]
         self.check("F.midFetchCancelled", mid.get("cancelled") is True and mid.get("success") is False,
                    f"cancelled={mid.get('cancelled')} success={mid.get('success')}")
-        mid_identities = self.identity_events(events, "mid_fetch_cancel")
-        self.check("F.midFetchStarted",
-                   any(i.get("nodeName") == "Payroll postings" for i in mid_identities),
-                   f"identities {[i.get('nodeName') for i in mid_identities]}")
+        mid_starts = [e for e in events if e.get("event") == "execute-start"
+                      and e.get("alias") == "mid_fetch_cancel"
+                      and e.get("nodeName") == "Payroll postings"]
+        mid_cancels = [e for e in events if e.get("event") == "cancel-called"
+                       and e.get("alias") == "mid_fetch_cancel"]
+        mid_ends = [e for e in events if e.get("event") == "execute-end"
+                    and e.get("alias") == "mid_fetch_cancel"
+                    and e.get("nodeName") == "Payroll postings"]
+        interrupted_in_flight = False
+        interrupt_latency = None
+        if len(mid_starts) == 1 and len(mid_cancels) == 1 and len(mid_ends) == 1:
+            start, cancel_ev, end = mid_starts[0], mid_cancels[0], mid_ends[0]
+            error_text = str(end.get("errorDescription", "")).lower()
+            interrupted_in_flight = (
+                events.index(start) < events.index(cancel_ev) < events.index(end)
+                and end.get("success") is False
+                and any(token in error_text for token in ("interrupt", "cancel")))
+            interrupt_latency = round(end["ts"] - cancel_ev["ts"], 3)
+        self.check("F.midFetchInterruptedInFlight",
+                   interrupted_in_flight and interrupt_latency is not None
+                   and interrupt_latency < 2.0,
+                   f"starts={len(mid_starts)} cancels={len(mid_cancels)} ends={len(mid_ends)} "
+                   f"latency={interrupt_latency} end={mid_ends[:1]}")
         self.check("F.midFetchPreviousPreserved",
-                   (mid.get("publicationBefore") or {}).get("generation") == g2
-                   and (mid.get("publicationAfter") or {}).get("generation") == g2
+                   (mid.get("publicationBefore") or {}).get("generation") == g_slow
+                   and (mid.get("publicationAfter") or {}).get("generation") == g_slow
                    and (mid.get("publicationAfter") or {}).get("nodeResultCount") == 6
                    and not (mid.get("publicationAfter") or {}).get("pending"),
                    f"after {mid.get('publicationAfter')}")
         self.check("F.midFetchRootNotPublished",
-                   "Payroll allocation" not in (mid.get("executedNodeNames") or [])
-                   and not self._find_event(events, "operation-end", alias="mid_fetch_cancel",
-                                            success=True),
+                   "Payroll allocation" not in (mid.get("executedNodeNames") or []),
                    f"executed {mid.get('executedNodeNames')}")
+
+        slow_retry = ops["slow_retry"]
+        self.check("F.slowRetrySuccess", slow_retry.get("success") is True,
+                   json.dumps(slow_retry.get("errors")))
+        g_slow_retry = (slow_retry.get("publicationAfter") or {}).get("generation")
+        self.check("F.slowRetryNewGeneration",
+                   isinstance(g_slow_retry, str) and g_slow_retry and g_slow_retry != g_slow,
+                   f"before {g_slow} after {g_slow_retry}")
+        self.verify_rows("F.slowRetryRows",
+                         json.loads(slow_rows_retry.read_text(encoding="utf-8")),
+                         entry, _domain(self.scale, "flagship-base.PayrollAllocation"),
+                         oracle.ALLOCATION_COLS, "allocation")
 
         final = ops["retry_after_cancel"]
         self.check("F.finalRetrySuccess", final.get("success") is True,
@@ -819,6 +919,7 @@ class HarnessRunner:
             "wrongErrorSource": (wrong_errors[0].get("sourceName") if wrong_errors else None),
             "wrongErrorDescription": (wrong_errors[0].get("description") if wrong_errors else None),
             "midCancelledExecuted": mid.get("executedNodeNames"),
+            "midInterruptLatencySeconds": interrupt_latency,
         }
         return result
 
@@ -854,7 +955,7 @@ class HarnessRunner:
                     "CREATE VIEW PayrollPostings AS "
                     "SELECT p.PostingId, p.EmployeeId, p.PayPeriod, p.GrossCents, p.GrossAmount "
                     "FROM _PayrollPostingsBase p "
-                    "JOIN (WITH RECURSIVE c(z) AS (SELECT 1 UNION ALL SELECT z+1 FROM c WHERE z < 20000000) "
+                    "JOIN (WITH RECURSIVE c(z) AS (SELECT 1 UNION ALL SELECT z+1 FROM c WHERE z < 30000000) "
                     "SELECT count(*) AS z FROM c) s ON s.z > 0")
         finally:
             connection.close()
@@ -866,10 +967,7 @@ class HarnessRunner:
                                    stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                                    text=True, env=env)
         try:
-            # Let the refresh enter its source statement before reading G1.
-            deadline = time.time() + 10
-            while g2_proc.poll() is not None and time.time() < deadline:
-                break
+            # The slow source view keeps G2 in its source statement while we read G1.
             time.sleep(0.15)
             self.check("G.g2BuildingWhenReadStarts", g2_proc.poll() is None,
                        "G2 refresh finished before the export race began")
@@ -886,7 +984,7 @@ class HarnessRunner:
                        "pinned CSV was not written")
             csv_text = csv_path.read_text(encoding="utf-8")
             reader = list(csv.reader(io.StringIO(csv_text)))
-            self.check("G.csvRowCount", len(reader) == 1001,
+            self.check("G.csvRowCount", len(reader) == self.flagship_rows + 1,
                        f"observed {len(reader) - 1} rows")
             desc = subprocess.run([self.cli, "describe", str(doc), "--json"],
                                   capture_output=True, text=True, env=env, timeout=60)
@@ -935,9 +1033,20 @@ class HarnessRunner:
             unpinned_sum = sum(int(row[unpinned_cols.index("gross_cents")])
                                for row in unpinned_payload["rows"])
             self.check("G.cachedG1Total",
-                       unpinned_payload.get("rowCount") == 1000 and unpinned_sum == g1_grand,
+                       unpinned_payload.get("rowCount") == self.flagship_rows and unpinned_sum == g1_grand,
                        f"cached result while G2 built returned rows "
                        f"{unpinned_payload.get('rowCount')} sum {unpinned_sum} expected {g1_grand}")
+            pdf_path = race_dir / "g1.pdf"
+            export_pdf = subprocess.run(
+                [self.cli, "export", str(doc), "--format", "pdf",
+                 "--generation", g1, "--out", str(pdf_path)],
+                capture_output=True, text=True, env=env, timeout=60)
+            self.check("G.pdfWhileG2BuildingExit", export_pdf.returncode == 0,
+                       live.sanitize(export_pdf.stderr or export_pdf.stdout)[:300])
+            self.check("G.pdfWhileG2BuildingWritten",
+                       pdf_path.exists() and pdf_path.stat().st_size > 10000
+                       and pdf_path.read_bytes().count(b"/Type /Page") >= 1,
+                       "pinned PDF export was not a valid paged report")
             self.check("G.g2StillBuildingAfterExports", g2_proc.poll() is None,
                        "G2 finished before the pinned exports completed; race window too short")
         finally:
@@ -962,7 +1071,8 @@ class HarnessRunner:
         current = json.loads(after_result.stdout)
         cols = [c["key"] for c in current["columns"]]
         current_sum = sum(int(row[cols.index("gross_cents")]) for row in current["rows"])
-        self.check("G.currentShowsG2", current.get("rowCount") == 1000 and current_sum == g2_grand,
+        self.check("G.currentShowsG2",
+                   current.get("rowCount") == self.flagship_rows and current_sum == g2_grand,
                    f"rows {current.get('rowCount')} sum {current_sum} expected {g2_grand}")
         pinned_after = subprocess.run(
             [self.cli, "result", str(doc), "--generation", g1, "--format", "json"],
@@ -997,6 +1107,9 @@ class HarnessRunner:
     # ------------------------------------------------------------------ runner ---
 
     def run(self, only: str | None = None) -> dict:
+        scenario_keys = ["A", "B", "C", "D", "E", "F", "G"]
+        if only is not None and only.upper() not in scenario_keys:
+            raise HarnessError(f"unknown scenario {only!r}; choose one of {', '.join(scenario_keys)}")
         scenarios = [
             ("A", self.scenario_a_identity),
             ("B", self.scenario_b_timing_reversal),

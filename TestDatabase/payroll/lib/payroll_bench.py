@@ -48,7 +48,15 @@ def _cli_env() -> dict:
 
 
 def _time_command(command: list[str], env: dict | None = None, timeout: float = 600):
-    wrapper = ["/usr/bin/time", "-l"] + command
+    time_binary = "/usr/bin/time"
+    if os.path.exists(time_binary) and platform.system() == "Darwin":
+        wrapper = [time_binary, "-l"] + command
+    elif os.path.exists(time_binary) and platform.system() == "Linux":
+        wrapper = [time_binary, "-v"] + command
+    else:
+        # No GNU/BSD time available: keep wall-clock timing and report RSS as
+        # unavailable rather than failing the whole benchmark.
+        wrapper = command
     started = time.time()
     try:
         proc = subprocess.run(wrapper, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
@@ -65,6 +73,9 @@ def _time_command(command: list[str], env: dict | None = None, timeout: float = 
         match = re.search(r"(\d+)\s+maximum resident set size", line)
         if match:
             rss = int(match.group(1))
+        match = re.search(r"Maximum resident set size \(kbytes\):\s*(\d+)", line)
+        if match:
+            rss = int(match.group(1)) * 1024
     return {
         "exitCode": proc.returncode,
         "wallSeconds": round(wall, 3),

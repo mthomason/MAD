@@ -19,6 +19,7 @@
 #import <Foundation/Foundation.h>
 #import <objc/runtime.h>
 #import <objc/message.h>
+#import <dispatch/dispatch.h>
 
 #import <MAD/MADHeadlessDocument.h>
 #import <MAD/MADOperationRefresh.h>
@@ -673,6 +674,25 @@ static BOOL PSWrappedExecute(PSRun *run, PSOpState *state, PSLeafContext *leaf,
 											  @"sqlLength": @(sqlLength) }];
 	if (run.recordSql && sql.length > 0) startFields[@"sql"] = sql;
 	[run emitEvent:@"execute-start" fields:startFields];
+	// Deterministic in-flight cancellation: the operation's executeSQL is
+	// already running when the operation is cancelled on another thread.  A
+	// SQLite leaf's cancellation monitor interrupts the running VDBE.
+	id duringValue = state.hold[@"cancelDuringExecuteMilliseconds"];
+	if ([duringValue isKindOfClass:[NSNumber class]] && [duringValue doubleValue] > 0) {
+		double milliseconds = [duringValue doubleValue];
+		PSOpState *capturedState = state;
+		PSRun *capturedRun = run;
+		PSLeafContext *capturedLeaf = leaf;
+		dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(milliseconds * NSEC_PER_MSEC)),
+					   dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+			if (capturedState.operation == nil || capturedState.operation.isCancelled) return;
+			[capturedState.operation cancel];
+			capturedState.cancelledByGate = YES;
+			[capturedRun emitEvent:@"cancel-called" fields:@{
+				@"alias": capturedState.alias, @"point": @"execute-running",
+				@"nodeId": @(capturedLeaf.nodeId), @"nodeName": capturedLeaf.nodeName ?: @"" }];
+		});
+	}
 	NSError * __autoreleasing localError = nil;
 	BOOL ok = original(selfObj, selector, sql, fieldKeys, dbconn, table, error != NULL ? error : &localError);
 	NSError *reported = error != NULL ? *error : localError;
@@ -682,7 +702,12 @@ static BOOL PSWrappedExecute(PSRun *run, PSOpState *state, PSLeafContext *leaf,
 		@"nodeName": leaf.nodeName ?: @"",
 		@"success": @(ok),
 	}];
-	if (!ok) endFields[@"errorDescription"] = reported.localizedDescription ?: @"execute failed";
+	if (!ok) {
+		NSString *description = reported.localizedDescription ?: @"execute failed";
+		NSString *reason = reported.localizedFailureReason;
+		if (reason.length > 0) description = [description stringByAppendingFormat: @": %@", reason];
+		endFields[@"errorDescription"] = description;
+	}
 	[run emitEvent:@"execute-end" fields:endFields];
 	return ok;
 }

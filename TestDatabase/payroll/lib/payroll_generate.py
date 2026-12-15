@@ -1,8 +1,9 @@
 # Copyright © 2012-2026 Michael Thomason. SPDX-License-Identifier: MIT
-"""Deterministic SQLite fixture and seed-file generation for the payroll lab.
+"""Deterministic SQLite fixture generation for the payroll lab.
 
-The live servers and the all-SQLite sample are loaded from these files, so the
-staging and the portable demo are the same recipe and the same bytes.
+The all-SQLite sample is copied from these files; live seeding generates CSV
+files from the same recipe in payroll_live.py.  The unified reference database
+is written for independent inspection and external SQL checks.
 """
 
 from __future__ import annotations

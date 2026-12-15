@@ -142,6 +142,17 @@ static NSColor *PSWhite(void) { return [NSColor whiteColor]; }
 @end
 
 
+
+/// A portable document must not carry credential material.  Schema capture
+/// records the connection's username in the credential row's domain hint; clear
+/// it in every sample so a live definition ships endpoints only.
+static void PSClearCredentialHints(RptqDocument *model) {
+	for (RptqDatabase *database in model.hasDatabaseSchemas) {
+		RptqDatabaseCredentals *credentals = database.ownedByUser;
+		if (credentals != nil) credentals.domain = nil;
+	}
+}
+
 /// SQLite sample documents ship beside their data files.  The schema capture
 /// stored the absolute path used to read the schema; rewrite that to the bare
 /// filename so MAD resolves the database next to the .mad wherever the sample
@@ -517,6 +528,7 @@ static RptqQuery *PSBuildLeaf(PSSource *source, NSString *leafName, NSString *ta
 														   credentials:[source credential]
 																 error:&error];
 	if (leaf == nil) {
+		[fm removeItemAtURL:leafURL error:NULL];
 		if (outError) *outError = error ?: [NSError errorWithDomain:@"MADPayrollSampleMaker" code:1
 														   userInfo:@{NSLocalizedDescriptionKey:
 																		  [NSString stringWithFormat:@"Could not create leaf '%@'", leafName]}];
@@ -586,7 +598,13 @@ static RptqQuery *PSBuildLeaf(PSSource *source, NSString *leafName, NSString *ta
 	}
 	imported.name = leafName;
 	[leaf.documentStore close];
-	[fm removeItemAtURL:leafURL error:NULL];
+	NSError *removeError = nil;
+	if (![fm removeItemAtURL:leafURL error:&removeError]) {
+		if (outError) *outError = removeError ?: [NSError errorWithDomain:@"MADPayrollSampleMaker" code:5
+															   userInfo:@{NSLocalizedDescriptionKey:
+																			  [NSString stringWithFormat:@"Could not remove temporary leaf '%@'", leafName]}];
+		return nil;
+	}
 	return imported;
 }
 
@@ -917,6 +935,7 @@ static RptqQuery *PSBuildFlagship(NSDictionary *config, NSURL *outputURL, NSStri
 
 	model.rootQuery = root;
 	PSMakeSQLiteSourcesRelative(model);
+	PSClearCredentialHints(model);
 	if (![model validateCompositionGraphWithError:outError]) {
 		[document.documentStore close];
 		return nil;
@@ -1110,6 +1129,7 @@ static RptqQuery *PSBuildControl(NSDictionary *config, NSURL *outputURL, NSStrin
 
 	model.rootQuery = root;
 	PSMakeSQLiteSourcesRelative(model);
+	PSClearCredentialHints(model);
 	if (![model validateCompositionGraphWithError:outError]) {
 		[document.documentStore close];
 		return nil;
@@ -1270,6 +1290,7 @@ static RptqQuery *PSBuildExceptions(NSDictionary *config, NSURL *outputURL, NSSt
 
 	model.rootQuery = root;
 	PSMakeSQLiteSourcesRelative(model);
+	PSClearCredentialHints(model);
 	if (![model validateCompositionGraphWithError:outError]) {
 		[document.documentStore close];
 		return nil;
@@ -1487,6 +1508,7 @@ static RptqQuery *PSBuildBudget(NSDictionary *config, NSURL *outputURL, NSString
 
 	model.rootQuery = root;
 	PSMakeSQLiteSourcesRelative(model);
+	PSClearCredentialHints(model);
 	if (![model validateCompositionGraphWithError:outError]) {
 		[document.documentStore close];
 		return nil;

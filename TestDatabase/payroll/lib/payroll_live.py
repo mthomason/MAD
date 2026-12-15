@@ -223,10 +223,11 @@ class LiveClients:
         if not IDENTIFIER_RE.match(database):
             raise LabError(f"unsafe database identifier {database!r}")
         script = ("SET NOCOUNT ON;\n" + sql + "\n").encode("utf-8")
+        # sqlcmd reads stdin when no -i file is given; keeping the script on stdin
+        # avoids password-bearing SQL in a container temporary file.
         inner = (
-            "cat > /tmp/mad_payroll_action.sql && "
             "/opt/mssql-tools18/bin/sqlcmd -S localhost -C -b -h -1 -W "
-            f"-d {database} -i /tmp/mad_payroll_action.sql"
+            f"-d {database}"
         )
         args = ["exec", "-i", "-e", "SQLCMDUSER", "-e", "SQLCMDPASSWORD",
                 container, "sh", "-c", inner]
@@ -352,11 +353,20 @@ def credentials_path(state_dir: Path) -> Path:
 
 
 def write_json_private(path: Path, data: dict) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
+    path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
     temporary = path.with_suffix(path.suffix + ".tmp")
-    temporary.write_text(json.dumps(data, indent="\t", sort_keys=True) + "\n", encoding="utf-8")
-    os.chmod(temporary, 0o600)
-    os.replace(temporary, path)
+    payload = (json.dumps(data, indent="\t", sort_keys=True) + "\n").encode("utf-8")
+    fd = os.open(str(temporary), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    try:
+        os.write(fd, payload)
+        os.fchmod(fd, 0o600)
+    finally:
+        os.close(fd)
+    try:
+        os.replace(temporary, path)
+    except Exception:
+        temporary.unlink(missing_ok=True)
+        raise
 
 
 def load_credentials(state_dir: Path) -> dict:
@@ -466,9 +476,11 @@ def choose_port(preferred: int) -> int:
     raise LabError("no free loopback port found for the second PostgreSQL server")
 
 
-def stock_preflight(credentials: dict) -> None:
+def stock_preflight(credentials: dict, docker_bin: str = "docker") -> None:
     """Refuses unowned collisions before anything is created or altered."""
-    clients = LiveClients(Docker(), credentials)
+    docker = Docker()
+    docker.binary = docker_bin
+    clients = LiveClients(docker, credentials)
     existing_dbs = []
     mysql_out = clients.mysql("SHOW DATABASES").stdout.decode()
     mysql_dbs = set(mysql_out.split())
@@ -545,13 +557,16 @@ def ensure_lab_pg(clients: LiveClients, credentials: dict) -> None:
         docker.run([
             "run", "-d", "--name", container,
             "--label", f"mad.lab.owner={LAB_OWNER}",
-            "--env", f"POSTGRES_USER={pb['adminUser']}",
-            "--env", f"POSTGRES_PASSWORD={pb['adminPassword']}",
+            "--env", "POSTGRES_USER",
+            "--env", "POSTGRES_PASSWORD",
             "--env", "POSTGRES_DB=postgres",
             "--publish", f"127.0.0.1:{port}:5432",
             "--volume", f"{volume}:/var/lib/postgresql/data",
             image,
-        ])
+        ], env_extra={
+            "POSTGRES_USER": pb["adminUser"],
+            "POSTGRES_PASSWORD": pb["adminPassword"],
+        })
     else:
         state = docker.inspect("container", container, "{{.State.Status}}") or ""
         if state != "running":
@@ -643,7 +658,8 @@ def provision_sqlserver(clients: LiveClients, credentials: dict) -> None:
         )
         clients.sqlcmd(db_sql, database="master")
         schema_sql = f"""
-CREATE TABLE dbo.mad_lab_owner (owner NVARCHAR(64) NOT NULL);
+IF OBJECT_ID(N'dbo.mad_lab_owner', N'U') IS NULL
+    CREATE TABLE dbo.mad_lab_owner (owner NVARCHAR(64) NOT NULL);
 DELETE FROM dbo.mad_lab_owner;
 INSERT INTO dbo.mad_lab_owner (owner) VALUES (N'{LAB_TOKEN}');
 IF OBJECT_ID(N'dbo.PayrollPostings', N'U') IS NULL
@@ -781,7 +797,7 @@ def command_up(state_dir: Path, docker_bin: str = "docker") -> dict:
                           "port": LAB_PG_PORT_DEFAULT},
             "endpoints": {"postgresB": {"port": LAB_PG_PORT_DEFAULT}},
         }
-        stock_preflight(probe)
+        stock_preflight(probe, docker_bin=docker_bin)
         credentials = fresh_credentials(state_dir, None)
         write_json_private(cred_path, credentials)
         for secret in _all_secrets(credentials):
@@ -1074,9 +1090,8 @@ def _live_query(clients: LiveClients, target: dict, sql: str, check: bool = True
     alias = clients.host_alias(STOCK_SQLSERVER_CONTAINER)
     server = f"{alias},{target['port']}"
     inner = (
-        "cat > /tmp/mad_payroll_verify.sql && "
         f"/opt/mssql-tools18/bin/sqlcmd -S '{server}' -C -b -h -1 -W "
-        f"-d {target['database']} -i /tmp/mad_payroll_verify.sql"
+        f"-d {target['database']}"
     )
     args = ["exec", "-i", "-e", "SQLCMDUSER", "-e", "SQLCMDPASSWORD",
             STOCK_SQLSERVER_CONTAINER, "sh", "-c", inner]
@@ -1216,9 +1231,8 @@ def _stream_live_rows(clients: LiveClients, target: dict, table: str, columns: l
         alias = clients.host_alias(STOCK_SQLSERVER_CONTAINER)
         server = f"{alias},{target['port']}"
         inner = (
-            "cat > /tmp/mad_payroll_verify.sql && "
             f"/opt/mssql-tools18/bin/sqlcmd -S '{server}' -C -b -h -1 -W "
-            f"-d {target['database']} -i /tmp/mad_payroll_verify.sql"
+            f"-d {target['database']}"
         )
         args = ["exec", "-i", "-e", "SQLCMDUSER", "-e", "SQLCMDPASSWORD",
                 STOCK_SQLSERVER_CONTAINER, "sh", "-c", inner]
@@ -1372,21 +1386,21 @@ def verify_denials(clients: LiveClients, credentials: dict, targets: dict) -> li
                                 user=mysql_people["username"],
                                 password=mysql_people["password"], host=alias,
                                 port=mysql_people["port"], check=False),
-                  "denied")
+                  "SELECT command denied")
     expect_denied("deny.mysql.periods->employees",
                   clients.mysql("SELECT COUNT(*) FROM EmployeeDirectory",
                                 database=MYSQL_DATABASES["people"],
                                 user=targets["periods"]["username"],
                                 password=targets["periods"]["password"], host=alias,
                                 port=targets["periods"]["port"], check=False),
-                  "denied")
+                  "SELECT command denied")
     expect_denied("deny.mysql.people->other-database",
                   clients.mysql("SELECT COUNT(*) FROM EmployeeDirectory",
                                 database=MYSQL_DATABASES["people_b"],
                                 user=mysql_people["username"],
                                 password=mysql_people["password"], host=alias,
                                 port=mysql_people["port"], check=False),
-                  "denied")
+                  "ERROR 1044")
 
     # PostgreSQL A: cross-database connect and cross-table within a shared database.
     def pg_exec(target_name, sql, check=False, password_override=None, port_override=None,
@@ -1500,6 +1514,7 @@ def command_cleanup(state_dir: Path, docker_bin: str = "docker",
     docker.binary = docker_bin
     cred_path = credentials_path(state_dir)
     actions = []
+    errors = []
     creds = None
     if cred_path.exists():
         creds = load_credentials(state_dir)
@@ -1509,12 +1524,16 @@ def command_cleanup(state_dir: Path, docker_bin: str = "docker",
             _drop_mysql_lab(clients, creds)
             actions.append("dropped mysql lab objects")
         except Exception as error:  # noqa: BLE001
-            actions.append(f"mysql cleanup error: {sanitize(str(error))}")
+            message = f"mysql cleanup error: {sanitize(str(error))}"
+            actions.append(message)
+            errors.append(message)
         try:
             _drop_sqlserver_lab(clients, creds)
             actions.append("dropped sqlserver lab objects")
         except Exception as error:  # noqa: BLE001
-            actions.append(f"sqlserver cleanup error: {sanitize(str(error))}")
+            message = f"sqlserver cleanup error: {sanitize(str(error))}"
+            actions.append(message)
+            errors.append(message)
         try:
             _drop_pg_lab(clients, "A", PG_A_DATABASES,
                          ["pgAssign", "pgAssignMissing", "pgAssignDuplicate", "pgAssignInvalid",
@@ -1522,33 +1541,55 @@ def command_cleanup(state_dir: Path, docker_bin: str = "docker",
                           "pgAltSharedCenter"], creds)
             actions.append("dropped postgres A lab objects")
         except Exception as error:  # noqa: BLE001
-            actions.append(f"postgres A cleanup error: {sanitize(str(error))}")
+            message = f"postgres A cleanup error: {sanitize(str(error))}"
+            actions.append(message)
+            errors.append(message)
         try:
             _drop_pg_lab(clients, "B", PG_B_DATABASES,
                          ["pgCenter", "pgBudget", "pgCenterEmpty", "pgCollisionB"], creds)
             actions.append("dropped postgres B lab objects")
         except Exception as error:  # noqa: BLE001
-            actions.append(f"postgres B cleanup error: {sanitize(str(error))}")
+            message = f"postgres B cleanup error: {sanitize(str(error))}"
+            actions.append(message)
+            errors.append(message)
     # Owned second PostgreSQL container and volume.
     label = "{{index .Config.Labels \"mad.lab.owner\"}}"
     owner = docker.inspect("container", LAB_PG_CONTAINER, label)
     if owner == LAB_OWNER:
-        docker.run(["rm", "-f", LAB_PG_CONTAINER], check=False)
-        actions.append("removed owned lab PostgreSQL container")
+        proc = docker.run(["rm", "-f", LAB_PG_CONTAINER], check=False)
+        if proc.returncode == 0:
+            actions.append("removed owned lab PostgreSQL container")
+        else:
+            message = "could not remove owned lab PostgreSQL container: " + sanitize(
+                proc.stderr.decode("utf-8", "replace")[:300])
+            actions.append(message)
+            errors.append(message)
     elif owner is not None:
-        actions.append("refused to remove container not owned by the lab")
+        message = "refused to remove container not owned by the lab"
+        actions.append(message)
+        errors.append(message)
     vowner = docker.inspect("volume", LAB_PG_VOLUME,
                             "{{index .Labels \"mad.lab.owner\"}}")
     if vowner == LAB_OWNER:
-        docker.run(["volume", "rm", LAB_PG_VOLUME], check=False)
-        actions.append("removed owned lab PostgreSQL volume")
+        proc = docker.run(["volume", "rm", LAB_PG_VOLUME], check=False)
+        if proc.returncode == 0:
+            actions.append("removed owned lab PostgreSQL volume")
+        else:
+            message = "could not remove owned lab PostgreSQL volume: " + sanitize(
+                proc.stderr.decode("utf-8", "replace")[:300])
+            actions.append(message)
+            errors.append(message)
     elif vowner is not None:
-        actions.append("refused to remove volume not owned by the lab")
+        message = "refused to remove volume not owned by the lab"
+        actions.append(message)
+        errors.append(message)
     if remove_state and not keep_state:
-        if cred_path.exists():
+        if errors:
+            actions.append("kept local credentials state because cleanup did not complete")
+        elif cred_path.exists():
             cred_path.unlink()
             actions.append("removed local credentials state")
-    return {"ok": True, "actions": actions}
+    return {"ok": not errors, "actions": actions, "errors": errors}
 
 
 # ------------------------------------------------------------------ status ---
@@ -1632,6 +1673,8 @@ def main(argv: list[str]) -> int:
         else:
             result = command_credentials(state_dir, show_secrets=args.show_secrets)
         print(json.dumps(result, indent="\t", sort_keys=True))
+        if isinstance(result, dict) and result.get("ok") is False:
+            return 1
         return 0
     except LabError as error:
         print(f"error: {sanitize(str(error))}", file=sys.stderr)

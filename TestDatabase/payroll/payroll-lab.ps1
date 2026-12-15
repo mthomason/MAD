@@ -19,8 +19,10 @@ param(
 		'tests', 'bench', 'down', 'cleanup', 'reset', 'help')]
 	[string]$Action,
 
-	[ValidateSet('small', 'large')]
+	[ValidateSet('small', 'large', '1k', '10k', '100k', '1m', 'all', 'all+1m')]
 	[string]$Scale,
+
+	[string]$PdfMaxRows,
 
 	[switch]$ShowSecrets,
 	[switch]$KeepState,
@@ -60,6 +62,7 @@ $arguments = @($Action)
 if ($Scale) { $arguments += @('--scale', $Scale) }
 if ($ShowSecrets) { $arguments += '--show-secrets' }
 if ($KeepState) { $arguments += '--keep-state' }
+if ($PdfMaxRows) { $arguments += @('--pdf-max-rows', $PdfMaxRows) }
 if ($Rest) { $arguments += $Rest }
 
 & $bash -c 'repo="$1"; shift; cd "$(cygpath -u "$repo")" && exec ./TestDatabase/payroll/payroll-lab.sh "$@"' _ $repo @arguments

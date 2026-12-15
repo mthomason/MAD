@@ -29,16 +29,18 @@
 #    bench         run the opt-in payroll benchmarks
 #    down          stop the owned lab PostgreSQL container (keeps the volume);
 #                  the stock servers stay as test-databases.sh left them
-#    cleanup       drop every lab database/role/login (marker checked), remove
-#                  the owned lab PostgreSQL container/volume, and remove local
-#                  credentials state (--keep-state keeps generated files)
+#    cleanup       drop every lab database/role/login, remove the owned lab
+#                  PostgreSQL container/volume, and remove .state/credentials.json
+#                  (--keep-state keeps that credential state; generated SQLite
+#                  fixtures, samples and expected files are always kept)
 #    reset         alias for cleanup
 #    help          show this text
 #
 #  Options:
 #    --scale small|large      dataset scale for seed / verify / samples / tests
 #    --show-secrets           credentials action: print the disposable passwords
-#    --keep-state             cleanup: keep the local generated state directory
+#    --keep-state             cleanup: keep .state/credentials.json (generated
+#                             fixtures/samples/expected files are always kept)
 #    --state DIR              override the lab state directory
 #    --docker PATH            override the docker binary
 #
@@ -102,6 +104,7 @@ shift || true
 SCALE=""
 SHOW_SECRETS=""
 KEEP_STATE=""
+PDF_MAX_ROWS=""
 
 while [ $# -gt 0 ]; do
 	case "$1" in
@@ -134,6 +137,15 @@ while [ $# -gt 0 ]; do
 			;;
 		--keep-state)
 			KEEP_STATE="--keep-state"
+			shift
+			;;
+		--pdf-max-rows)
+			[ $# -ge 2 ] || die "--pdf-max-rows needs a number"
+			PDF_MAX_ROWS="$2"
+			shift 2
+			;;
+		--pdf-max-rows=*)
+			PDF_MAX_ROWS="${1#--pdf-max-rows=}"
 			shift
 			;;
 		-h|--help)
@@ -202,13 +214,17 @@ case "${ACTION}" in
 			--state "${STATE_DIR}" --scale "${SCALE:-small}" --docker "${DOCKER_BIN}"
 		;;
 	bench)
-		"${PYTHON_BIN}" "${SCRIPT_DIR}/lib/payroll_bench.py" run \
-			--state "${STATE_DIR}" --scale "${SCALE:-small}" --docker "${DOCKER_BIN}"
+		bench_args=("run" "--state" "${STATE_DIR}" "--scale" "${SCALE:-small}" "--docker" "${DOCKER_BIN}")
+		if [ -n "${PDF_MAX_ROWS}" ]; then bench_args+=("--pdf-max-rows" "${PDF_MAX_ROWS}"); fi
+		"${PYTHON_BIN}" "${SCRIPT_DIR}/lib/payroll_bench.py" "${bench_args[@]}"
 		;;
 	down)
-		if [ "$(docker inspect --format '{{index .Config.Labels "mad.lab.owner"}}' mad-payroll-pg-b 2>/dev/null || true)" = "mad-payroll-lab" ]; then
+		require_docker
+		if [ "$("${DOCKER_BIN}" inspect --format '{{index .Config.Labels "mad.lab.owner"}}' mad-payroll-pg-b 2>/dev/null || true)" = "mad-payroll-lab" ]; then
 			log "stopping owned lab PostgreSQL container"
-			"${DOCKER_BIN}" stop mad-payroll-pg-b >/dev/null 2>&1 || true
+			if ! "${DOCKER_BIN}" stop mad-payroll-pg-b >/dev/null 2>&1; then
+				die "could not stop the owned lab PostgreSQL container"
+			fi
 		else
 			log "no owned lab PostgreSQL container to stop"
 		fi
