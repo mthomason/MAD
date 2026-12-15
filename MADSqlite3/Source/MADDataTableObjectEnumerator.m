@@ -19,6 +19,7 @@
 #import <Foundation/NSKeyValueCoding.h>
 #import <Foundation/NSValue.h>
 #import <Foundation/NSError.h>
+#import <Foundation/NSBundle.h>
 
 #import <MADFoundation/MADDataColumn.h>
 
@@ -78,7 +79,7 @@
 			self->_statement = NULL;
 			NSString *sql = [query getSql:nil];
 			if (sql.length == 0) {
-				NSError *sqlError = [self errorForCode:-782 message:@"The cached row query produced no SQL."];
+				NSError *sqlError = [self errorForCode:-782 message:NSLocalizedString(@"The cached row query produced no SQL.", @"Error when the cached row query has no SQL text.")];
 				if (error != NULL) *error = sqlError;
 				[self close];
 				return nil;

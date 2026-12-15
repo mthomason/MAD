@@ -138,7 +138,7 @@ static NSString *MADReportExporterCSVField(NSString *value) {
 						NSLocalizedString(@"The export could not be encoded as UTF-8.", @"Error when the exported text cannot be encoded.") }];
 				} else if (![writer writeData: chunk error: &failure]) {
 					failure = failure ?: [NSError errorWithDomain: @"MADReportExport" code: 5
-														 userInfo: @{ NSLocalizedDescriptionKey: @"The export could not be written." }];
+														 userInfo: @{ NSLocalizedDescriptionKey: NSLocalizedString(@"The export could not be written.", @"Error when a streamed export write fails without a more specific error.") }];
 				}
 				[buffer setString: @""];
 			}
@@ -155,7 +155,7 @@ static NSString *MADReportExporterCSVField(NSString *value) {
 					NSLocalizedString(@"The export could not be encoded as UTF-8.", @"Error when the exported text cannot be encoded.") }];
 			} else if (![writer writeData: chunk error: &failure]) {
 				failure = failure ?: [NSError errorWithDomain: @"MADReportExport" code: 5
-													 userInfo: @{ NSLocalizedDescriptionKey: @"The export could not be written." }];
+													 userInfo: @{ NSLocalizedDescriptionKey: NSLocalizedString(@"The export could not be written.", @"Error when a streamed export write fails without a more specific error.") }];
 			}
 		}
 	}

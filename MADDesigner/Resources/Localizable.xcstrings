@@ -35574,6 +35574,42 @@
         }
       }
     },
+    "The cached row query produced no SQL.": {
+      "comment": "Error when the cached row query has no SQL text.",
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Die Abfrage für zwischengespeicherte Zeilen hat kein SQL erzeugt."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "La consulta de filas en caché no produjo SQL."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "キャッシュ行クエリの SQL が生成されませんでした。"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "A consulta de linhas em cache não produziu SQL."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "缓存行查询未生成 SQL。"
+          }
+        }
+      }
+    },
     "The composed document could not be resolved.": {
       "comment": "Composition resolution failure.",
       "extractionState": "manual",
@@ -36668,6 +36704,42 @@
           "stringUnit": {
             "state": "translated",
             "value": "无法将导出内容编码为 UTF-8。"
+          }
+        }
+      }
+    },
+    "The export could not be written.": {
+      "comment": "Error when a streamed export write fails without a more specific error.",
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Der Export konnte nicht geschrieben werden."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No se pudo escribir la exportación."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "エクスポートを書き込めませんでした。"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Não foi possível gravar a exportação."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无法写入导出文件。"
           }
         }
       }

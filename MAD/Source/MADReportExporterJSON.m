@@ -73,7 +73,7 @@ static const NSUInteger MADReportJSONSinkFlushThreshold = 262144;
 	NSError *writeError = nil;
 	if (![_writer writeData: data error: &writeError]) {
 		_error = writeError ?: [NSError errorWithDomain: @"MADReportExport" code: 5
-												 userInfo: @{ NSLocalizedDescriptionKey: @"The export could not be written." }];
+												 userInfo: @{ NSLocalizedDescriptionKey: NSLocalizedString(@"The export could not be written.", @"Error when a streamed export write fails without a more specific error.") }];
 	}
 }
 
