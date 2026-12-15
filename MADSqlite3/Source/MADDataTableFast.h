@@ -13,7 +13,7 @@
 #import <MADAPI/MADAliases.h>
 
 @protocol MADCacheProtocol, MADDataProtocol, MADQueryDataBindingProtocol;
-@class MADQuery, MADDatabaseSqlite3;
+@class MADQuery, MADDatabaseSqlite3, MADDataTableObjectEnumerator;
 
 NS_ASSUME_NONNULL_BEGIN
 
@@ -58,6 +58,15 @@ NS_ASSUME_NONNULL_BEGIN
 /// Overrides MADDataTableCursoring.  A table with no columns has nothing to walk, so
 /// this subclass answers nil where the protocol's declaration promises an enumerator.
 - (nullable NSEnumerator *)objectEnumerator;
+
+/// A streaming enumerator over the table in its current sort order, skipping
+/// `offset` rows and returning at most `limit` rows (NSNotFound for every
+/// remaining row).  The slice is applied by SQLite rather than by advancing the
+/// cursor, so a page never reads the rows before it.  Nil without an error means
+/// the table has no columns to walk.
+- (nullable MADDataTableObjectEnumerator *)objectEnumeratorFromRow:(NSUInteger)offset
+															  limit:(NSUInteger)limit
+															  error:(NSError * _Nullable __autoreleasing *)error;
 
 /// A page draw wraps its cell reads in one read transaction on the selects
 /// connection so that each -dataForRow:column:error: call does not pay

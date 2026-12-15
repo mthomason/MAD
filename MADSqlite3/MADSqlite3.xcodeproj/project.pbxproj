@@ -60,7 +60,7 @@
 		4C2D78521F56F247005415F7 /* MADQueryCacheAddColumnParameters.h in Headers */ = {isa = PBXBuildFile; fileRef = 4C2D78511F56F247005415F7 /* MADQueryCacheAddColumnParameters.h */; };
 		4C2D78551F56F29B005415F7 /* MADQueryParameters.h in Headers */ = {isa = PBXBuildFile; fileRef = 4C2D78531F56F29B005415F7 /* MADQueryParameters.h */; };
 		4C2D78561F56F29B005415F7 /* MADQueryParameters.m in Sources */ = {isa = PBXBuildFile; fileRef = 4C2D78541F56F29B005415F7 /* MADQueryParameters.m */; };
-		4C2D785D1F56F4F0005415F7 /* MADDataTableObjectEnumerator.h in Headers */ = {isa = PBXBuildFile; fileRef = 4C2D785B1F56F4F0005415F7 /* MADDataTableObjectEnumerator.h */; };
+		4C2D785D1F56F4F0005415F7 /* MADDataTableObjectEnumerator.h in Headers */ = {isa = PBXBuildFile; fileRef = 4C2D785B1F56F4F0005415F7 /* MADDataTableObjectEnumerator.h */; settings = {ATTRIBUTES = (Public, ); }; };
 		4C2D785E1F56F4F0005415F7 /* MADDataTableObjectEnumerator.m in Sources */ = {isa = PBXBuildFile; fileRef = 4C2D785C1F56F4F0005415F7 /* MADDataTableObjectEnumerator.m */; };
 		4C2D78611F56F636005415F7 /* MADDatabaseConnectionSqlite3.h in Headers */ = {isa = PBXBuildFile; fileRef = 4C2D785F1F56F636005415F7 /* MADDatabaseConnectionSqlite3.h */; settings = {ATTRIBUTES = (Public, ); }; };
 		4C2D78621F56F636005415F7 /* MADDatabaseConnectionSqlite3.m in Sources */ = {isa = PBXBuildFile; fileRef = 4C2D78601F56F636005415F7 /* MADDatabaseConnectionSqlite3.m */; };

@@ -11,15 +11,34 @@
 
 #import <Foundation/NSEnumerator.h>
 
-@class MADDatabaseConnection, MADQuery, MADDataColumn;
+@class MADDatabaseConnection, MADQuery, MADDataColumn, NSError;
+
+NS_ASSUME_NONNULL_BEGIN
 
 @interface MADDataTableObjectEnumerator : NSEnumerator
 
-- (instancetype)initWithDatabaseConnection:(MADDatabaseConnection *)databaseConnection
-								   columns:(NSDictionary <NSString *, MADDataColumn *> *)columns
-								columnKeys:(NSArray <NSString *> *)columnKeys
-									 query:(MADQuery *)query;
+/// Opens the query and prepares it.  Returns nil and fills `error` when the
+/// statement cannot be prepared.
+- (nullable instancetype)initWithDatabaseConnection:(MADDatabaseConnection *)databaseConnection
+											columns:(NSDictionary <NSString *, MADDataColumn *> *)columns
+										 columnKeys:(NSArray <NSString *> *)columnKeys
+											  query:(MADQuery *)query
+											  error:(NSError * _Nullable __autoreleasing *)error;
+
+/// The same, swallowing a preparation failure as an empty enumerator.
+- (nullable instancetype)initWithDatabaseConnection:(MADDatabaseConnection *)databaseConnection
+											columns:(NSDictionary <NSString *, MADDataColumn *> *)columns
+										 columnKeys:(NSArray <NSString *> *)columnKeys
+											 query:(MADQuery *)query;
+
+/// The read failure that stopped enumeration, or nil at the normal end.
+@property (nonatomic, readonly, copy, nullable) NSError *error;
+
+/// Finalizes the statement and closes the read connection.  Idempotent.
+- (void)close;
 
 @end
+
+NS_ASSUME_NONNULL_END
 
 #endif

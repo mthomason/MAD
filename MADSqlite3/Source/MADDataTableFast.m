@@ -1365,20 +1365,35 @@ static os_log_t mlog;
 		os_log_error(mlog, "[MADDataTableFast %p objectEnumerator] No columns.", self);
 		return nil;
 	}
+	return [self objectEnumeratorFromRow: 0 limit: NSNotFound error: NULL];
+}
+
+- (nullable MADDataTableObjectEnumerator *)objectEnumeratorFromRow:(NSUInteger)offset
+														  limit:(NSUInteger)limit
+														  error:(NSError * _Nullable __autoreleasing *)error {
+	if (self.columns.count <= 0) {
+		os_log_error(mlog, "[MADDataTableFast %p objectEnumeratorFromRow:] No columns.", self);
+		return nil;
+	}
+	NSUInteger queryLimit = limit;
+	NSUInteger queryOffset = offset;
+	if (limit == NSNotFound && offset == 0) {
+		queryLimit = NSNotFound;
+		queryOffset = NSNotFound;
+	}
 	MADQuery *query = [[MADQueryCacheSelectLimitOffset alloc] initWithColumnKeys:self.columnKeys
 																	   tableName:[self tableName]
 																 sortDescriptors:self.sortDescriptors
-																		   limit:NSNotFound
-																		  offset:NSNotFound
+																		   limit:queryLimit
+																		  offset:queryOffset
 																	   dropRowID:NO
 																		 columns:self.columns];
 	MADDatabaseConnection *databaseConnection = [[MADDatabaseConnectionSqlite3 alloc] initWithUrl: self.urlFastCache];
-	NSEnumerator *objectEnumerator = [[MADDataTableObjectEnumerator alloc] initWithDatabaseConnection: databaseConnection
-																							  columns: self.columns
-																						   columnKeys: self.columnKeys
-																								query: query];
-	
-	return objectEnumerator;
+	return [[MADDataTableObjectEnumerator alloc] initWithDatabaseConnection: databaseConnection
+																	  columns: self.columns
+																   columnKeys: self.columnKeys
+																		query: query
+																		error: error];
 }
 
 - (NSEnumerator<__kindof NSObject <NSCopying, NSSecureCoding> *> *)enumeratorForAllObjectsSortedRowIdOnly {
