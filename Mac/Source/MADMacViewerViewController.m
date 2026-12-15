@@ -246,6 +246,7 @@ static NSString *MADViewerErrorMessage(NSError * _Nullable error, NSString *fall
 @property (nonatomic, strong, nullable) NSWindow *activeRefreshDetailsWindow;
 
 - (void)setStatusMessage:(NSString *)message color:(NSColor *)color;
+- (void)setStatusMessage:(NSString *)message color:(NSColor *)color detail:(nullable NSString *)detail;
 - (void)invalidateRefreshStateForDocumentChange;
 - (void)registerDocumentObserversForDocument:(nullable MADMacDocument *)document;
 - (void)unregisterDocumentObserversForDocument:(nullable MADMacDocument *)document;
@@ -379,25 +380,24 @@ static NSString *MADViewerErrorMessage(NSError * _Nullable error, NSString *fall
 	return [[NSString alloc] initWithFormat:format locale:effective, (long long)rowCount, rows];
 }
 
-+ (NSString *)failureStatusMessageForError:(nullable NSError *)error
++ (NSString *)failureStatusMessageForError:(nullable NSError *) __unused error
 						 hasPreviousResult:(BOOL)hasPreviousResult
 					   previousRefreshDate:(nullable NSDate *)previousRefreshDate
 									locale:(nullable NSLocale *)locale
 									bundle:(nullable NSBundle *)bundle {
 	NSLocale *effective = MADViewerEffectiveLocale(locale);
-	NSString *fallback = MADViewerLocalizedString(@"Refresh failed.",
-		NSLocalizedString(@"Refresh failed.", @"Viewer status line: the refresh failed with no more specific reason."), locale, bundle);
-	NSString *errorText = MADViewerErrorMessage(error, fallback);
-	if (!hasPreviousResult) return errorText;
-	if (previousRefreshDate != nil) {
-		NSString *format = MADViewerLocalizedString(@"Showing previous result — refresh failed: %1$@ · Refreshed %2$@",
-			NSLocalizedString(@"Showing previous result — refresh failed: %1$@ · Refreshed %2$@", @"Viewer status line when a refresh fails and the previous result is still shown. %1$@ is the error message and %2$@ the verified refresh date and time of the previous result."), locale, bundle);
-		return [[NSString alloc] initWithFormat:format locale:effective,
-				errorText, MADViewerFormattedRefreshDate(previousRefreshDate, effective, nil)];
+	if (!hasPreviousResult) {
+		return MADViewerLocalizedString(@"Refresh failed.",
+			NSLocalizedString(@"Refresh failed.", @"Viewer status line: the refresh failed with no more specific reason."), locale, bundle);
 	}
-	NSString *format = MADViewerLocalizedString(@"Showing previous result — refresh failed: %1$@ · Refresh time unavailable",
-		NSLocalizedString(@"Showing previous result — refresh failed: %1$@ · Refresh time unavailable", @"Viewer status line when a refresh fails and the previous result is still shown but its refresh time is unknown. %1$@ is the error message."), locale, bundle);
-	return [[NSString alloc] initWithFormat:format locale:effective, errorText];
+	if (previousRefreshDate != nil) {
+		NSString *format = MADViewerLocalizedString(@"Showing previous result — refresh failed · Refreshed %1$@",
+			NSLocalizedString(@"Showing previous result — refresh failed · Refreshed %1$@", @"Viewer status line when a refresh fails and the previous result is still shown. %1$@ is the verified refresh date and time of the previous result; the specific error is shown as the status detail and in the refresh alert."), locale, bundle);
+		return [[NSString alloc] initWithFormat:format locale:effective,
+				MADViewerFormattedRefreshDate(previousRefreshDate, effective, nil)];
+	}
+	return MADViewerLocalizedString(@"Showing previous result — refresh failed · Refresh time unavailable",
+		NSLocalizedString(@"Showing previous result — refresh failed · Refresh time unavailable", @"Viewer status line when a refresh fails and the previous result is still shown but its refresh time is unknown; the specific error is shown as the status detail and in the refresh alert."), locale, bundle);
 }
 
 + (NSString *)cancellationStatusMessageWithPreviousResult:(BOOL)hasPreviousResult
@@ -1031,13 +1031,20 @@ static NSString *MADViewerErrorMessage(NSError * _Nullable error, NSString *fall
 }
 
 - (void)setStatusMessage:(NSString *)message color:(NSColor *)color {
+	[self setStatusMessage:message color:color detail:nil];
+}
+
+- (void)setStatusMessage:(NSString *)message color:(NSColor *)color detail:(nullable NSString *)detail {
 	if (_statusLabel == nil) return;
 	NSString *text = message ?: @"";
+	NSString *help = NSLocalizedString(@"Open More Report Actions and choose Refresh Details… to review refresh time, sources, rows received, and timings.", @"Accessibility help for the viewer status line describing the refresh details affordance.");
+	NSString *trimmedDetail = detail.length > 0 ? detail : nil;
 	_statusLabel.stringValue = text;
 	_statusLabel.textColor = color;
+	_statusLabel.toolTip = trimmedDetail;
 	_statusLabel.accessibilityLabel = NSLocalizedString(@"Report Status", @"Accessibility label for the viewer status line.");
 	_statusLabel.accessibilityValue = text;
-	_statusLabel.accessibilityHelp = NSLocalizedString(@"Open More Report Actions and choose Refresh Details… to review refresh time, sources, rows received, and timings.", @"Accessibility help for the viewer status line describing the refresh details affordance.");
+	_statusLabel.accessibilityHelp = trimmedDetail != nil ? [NSString stringWithFormat:@"%@ %@", trimmedDetail, help] : help;
 	NSAccessibilityPostNotification(_statusLabel, NSAccessibilityValueChangedNotification);
 }
 
@@ -1070,7 +1077,12 @@ static NSString *MADViewerErrorMessage(NSError * _Nullable error, NSString *fall
 											   previousRefreshDate:previousDate
 															locale:self.localizationLocale
 															bundle:self.localizationBundle];
-	[self setStatusMessage:message color:[NSColor systemRedColor]];
+	NSString *detail = nil;
+	if (!MADViewerIsCancellationError(error)) {
+		detail = MADViewerErrorMessage(error, MADViewerLocalizedString(@"Refresh failed.",
+			NSLocalizedString(@"Refresh failed.", @"Viewer status line: the refresh failed with no more specific reason."), self.localizationLocale, self.localizationBundle));
+	}
+	[self setStatusMessage:message color:[NSColor systemRedColor] detail:detail];
 }
 
 - (void)locateMissingSQLiteDatabaseWithURL:(NSURL *)url
@@ -1319,7 +1331,7 @@ static NSString *MADViewerErrorMessage(NSError * _Nullable error, NSString *fall
 	if (_printButton != nil) _printButton.enabled = YES;
 }
 
-- (void)showRowGridForResult:(MADDataResult *)result {
+- (nullable NSError *)showRowGridForResult:(MADDataResult *)result {
 	MADDataTableFast *table = result.dataTable;
 	NSArray<NSString *> *keys = result.columnKeys ?: @[];
 	NSMutableArray<NSDictionary<NSString *, id> *> *rows =
@@ -1327,7 +1339,13 @@ static NSString *MADViewerErrorMessage(NSError * _Nullable error, NSString *fall
 	for (NSUInteger i = 0; i < result.numberOfRows; i++) {
 		NSError *error = nil;
 		NSDictionary *row = [table dataForRow:i + 1 error:&error];
-		[rows addObject:row ?: @{}];
+		if (row == nil) {
+			return error ?: [NSError errorWithDomain:MADReportRenderErrorDomain
+												 code:MADReportRenderErrorAggregateQueryFailed
+											 userInfo:@{ NSLocalizedDescriptionKey:
+				NSLocalizedString(@"Could not render the report.", @"Viewer status line when the PDF preview failed.") }];
+		}
+		[rows addObject:row];
 	}
 
 	while (_rowGridView.numberOfColumns > 0) {
@@ -1366,6 +1384,7 @@ static NSString *MADViewerErrorMessage(NSError * _Nullable error, NSString *fall
 	_printButton.enabled = NO;
 	// Rows have no pages, zoom, or paper: hide those controls rather than leaving them dead.
 	_pageControlsStack.hidden = YES;
+	return nil;
 }
 
 - (void)reloadPreview {
@@ -1418,16 +1437,29 @@ static NSString *MADViewerErrorMessage(NSError * _Nullable error, NSString *fall
 
 	if (![self selectedNodeHasElements]) {
 		// A node with no layout is a report of rows, not an error.
-		[self showRowGridForResult:result];
+		NSError *gridError = [self showRowGridForResult:result];
+		if (gridError != nil) {
+			self.displayedPagesKnown = NO;
+			NSString *message = NSLocalizedString(@"Could not render the report.", @"Viewer status line when the PDF preview failed.");
+			NSString *detail = [self formattedMessageForError:gridError fallback:message];
+			[self setStatusMessage:message color:[NSColor systemRedColor] detail:detail];
+			[self updateZoomAndPageControls];
+			return;
+		}
 		self.displayedUsesRowGrid = YES;
 		self.displayedPagesKnown = YES;
 		NSString *message;
 		NSColor *color;
+		NSString *detail = nil;
 		if (self.lastRefreshError != nil) {
 			message = MADViewerIsCancellationError(self.lastRefreshError)
 				? [MADMacViewerViewController cancellationStatusMessageWithPreviousResult:YES previousRefreshDate:refreshDate locale:self.localizationLocale bundle:self.localizationBundle]
 				: [MADMacViewerViewController failureStatusMessageForError:self.lastRefreshError hasPreviousResult:YES previousRefreshDate:refreshDate locale:self.localizationLocale bundle:self.localizationBundle];
 			color = [NSColor systemRedColor];
+			if (!MADViewerIsCancellationError(self.lastRefreshError)) {
+				detail = MADViewerErrorMessage(self.lastRefreshError, MADViewerLocalizedString(@"Refresh failed.",
+					NSLocalizedString(@"Refresh failed.", @"Viewer status line: the refresh failed with no more specific reason."), self.localizationLocale, self.localizationBundle));
+			}
 		} else {
 			message = [MADMacViewerViewController gridStatusMessageForRowCount:rowCount
 															   isFreshRefresh:isFresh
@@ -1436,7 +1468,7 @@ static NSString *MADViewerErrorMessage(NSError * _Nullable error, NSString *fall
 																	  bundle:self.localizationBundle];
 			color = isFresh ? [NSColor systemGreenColor] : [NSColor secondaryLabelColor];
 		}
-		[self setStatusMessage:message color:color];
+		[self setStatusMessage:message color:color detail:detail];
 		[self updateZoomAndPageControls];
 		return;
 	}
@@ -1449,21 +1481,29 @@ static NSString *MADViewerErrorMessage(NSError * _Nullable error, NSString *fall
 	BOOL exported = [self exportCurrentNodeInFormat:@"pdf" toURL:tmpPDFURL error:&pdfErr];
 	if (exported) {
 		PDFDocument *pdfDoc = [[PDFDocument alloc] initWithURL:tmpPDFURL];
-		_pdfView.autoScales = NO;
-		_pdfView.document = pdfDoc;
-		_pdfView.scaleFactor = _zoomScale;
-		_pdfView.hidden = NO;
-		_rowGridScrollView.hidden = YES;
-		_pageControlsStack.hidden = NO;
-		_printButton.enabled = (pdfDoc != nil);
+		if (pdfDoc == nil) {
+			exported = NO;
+			pdfErr = [NSError errorWithDomain:MADReportRenderErrorDomain
+										 code:MADReportRenderErrorPageBuildFailed
+									 userInfo:@{ NSLocalizedDescriptionKey:
+				NSLocalizedString(@"Could not render the report.", @"Viewer status line when the PDF preview failed.") }];
+		} else {
+			_pdfView.autoScales = NO;
+			_pdfView.document = pdfDoc;
+			_pdfView.scaleFactor = _zoomScale;
+			_pdfView.hidden = NO;
+			_rowGridScrollView.hidden = YES;
+			_pageControlsStack.hidden = NO;
+			_printButton.enabled = YES;
+		}
 	}
 	[[NSFileManager defaultManager] removeItemAtURL:tmpPDFURL error:NULL];
 
 	if (!exported) {
 		self.displayedPagesKnown = NO;
-		[self setStatusMessage:[self formattedMessageForError:pdfErr
-													 fallback:NSLocalizedString(@"Could not render the report.", @"Viewer status line when the PDF preview failed.")]
-						 color:[NSColor systemRedColor]];
+		NSString *message = NSLocalizedString(@"Could not render the report.", @"Viewer status line when the PDF preview failed.");
+		NSString *detail = pdfErr != nil ? [self formattedMessageForError:pdfErr fallback:message] : nil;
+		[self setStatusMessage:message color:[NSColor systemRedColor] detail:detail];
 		[self updateZoomAndPageControls];
 		return;
 	}
@@ -1473,11 +1513,16 @@ static NSString *MADViewerErrorMessage(NSError * _Nullable error, NSString *fall
 	self.displayedPagesKnown = YES;
 	NSString *message;
 	NSColor *color;
+	NSString *detail = nil;
 	if (self.lastRefreshError != nil) {
 		message = MADViewerIsCancellationError(self.lastRefreshError)
 			? [MADMacViewerViewController cancellationStatusMessageWithPreviousResult:YES previousRefreshDate:refreshDate locale:self.localizationLocale bundle:self.localizationBundle]
 			: [MADMacViewerViewController failureStatusMessageForError:self.lastRefreshError hasPreviousResult:YES previousRefreshDate:refreshDate locale:self.localizationLocale bundle:self.localizationBundle];
 		color = [NSColor systemRedColor];
+		if (!MADViewerIsCancellationError(self.lastRefreshError)) {
+			detail = MADViewerErrorMessage(self.lastRefreshError, MADViewerLocalizedString(@"Refresh failed.",
+				NSLocalizedString(@"Refresh failed.", @"Viewer status line: the refresh failed with no more specific reason."), self.localizationLocale, self.localizationBundle));
+		}
 	} else {
 		message = [MADMacViewerViewController statusMessageForPageCount:pageCount
 															 rowCount:rowCount
@@ -1487,7 +1532,7 @@ static NSString *MADViewerErrorMessage(NSError * _Nullable error, NSString *fall
 															   bundle:self.localizationBundle];
 		color = isFresh ? [NSColor systemGreenColor] : [NSColor secondaryLabelColor];
 	}
-	[self setStatusMessage:message color:color];
+	[self setStatusMessage:message color:color detail:detail];
 	[self updateZoomAndPageControls];
 }
 

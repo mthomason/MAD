@@ -2924,14 +2924,14 @@ static int MADSmokeViewerStatusSuite(NSString *appPath, NSString *repoRoot) {
 	NSError *sampleError = [NSError errorWithDomain:@"MADSmoke" code:1
 										   userInfo:@{ NSLocalizedDescriptionKey: @"Database unavailable" }];
 	msg = [MADMacViewerViewController failureStatusMessageForError:sampleError hasPreviousResult:YES previousRefreshDate:fixedDate locale:en bundle:nil];
-	expected = [NSString stringWithFormat:@"Showing previous result — refresh failed: Database unavailable · Refreshed %@", dateEN];
+	expected = [NSString stringWithFormat:@"Showing previous result — refresh failed · Refreshed %@", dateEN];
 	if (![msg isEqualToString:expected]) VIEWER_FAIL(418, "FAIL: failure previous status '%s'\n", msg.UTF8String);
 	msg = [MADMacViewerViewController failureStatusMessageForError:sampleError hasPreviousResult:YES previousRefreshDate:nil locale:en bundle:nil];
-	if (![msg isEqualToString:@"Showing previous result — refresh failed: Database unavailable · Refresh time unavailable"]) {
+	if (![msg isEqualToString:@"Showing previous result — refresh failed · Refresh time unavailable"]) {
 		VIEWER_FAIL(419, "FAIL: failure previous unknown time '%s'\n", msg.UTF8String);
 	}
 	msg = [MADMacViewerViewController failureStatusMessageForError:sampleError hasPreviousResult:NO previousRefreshDate:nil locale:en bundle:nil];
-	if (![msg isEqualToString:@"Database unavailable"] || [msg containsString:@"Showing previous"]) {
+	if (![msg isEqualToString:@"Refresh failed."] || [msg containsString:@"Showing previous"]) {
 		VIEWER_FAIL(420, "FAIL: failure without previous '%s'\n", msg.UTF8String);
 	}
 	msg = [MADMacViewerViewController cancellationStatusMessageWithPreviousResult:YES previousRefreshDate:fixedDate locale:en bundle:nil];
@@ -3190,7 +3190,9 @@ static int MADSmokeViewerStatusSuite(NSString *appPath, NSString *repoRoot) {
 	if (![viewer.statusLabel.stringValue isEqualToString:expected] ||
 		![viewer.statusLabel.stringValue containsString:@"Showing previous result"] ||
 		![viewer.statusLabel.textColor isEqual:[NSColor systemRedColor]] ||
-		![viewer.statusLabel.accessibilityValue isEqualToString:viewer.statusLabel.stringValue]) {
+		![viewer.statusLabel.accessibilityValue isEqualToString:viewer.statusLabel.stringValue] ||
+		![viewer.statusLabel.toolTip containsString:@"payments"] ||
+		![viewer.statusLabel.accessibilityHelp containsString:@"payments"]) {
 		VIEWER_FAIL(473, "FAIL: failed status '%s' expected '%s'\n",
 					viewer.statusLabel.stringValue.UTF8String, expected.UTF8String);
 	}
