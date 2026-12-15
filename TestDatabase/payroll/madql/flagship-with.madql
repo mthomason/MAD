@@ -1,0 +1,85 @@
+WITH
+EmployeeDirectory AS
+(
+    SELECT
+        e.EmployeeId AS EmployeeId,
+        e.FirstName AS FirstName,
+        e.LastName AS LastName,
+        e.FullName AS FullName,
+        e.Gender AS Gender,
+        e.HireDate AS HireDate
+    FROM employees.EmployeeDirectory AS e
+),
+EmployeeAssignment AS
+(
+    SELECT
+        a.EmployeeId AS EmployeeId,
+        a.CostCenterId AS CostCenterId
+    FROM assignments.EmployeeAssignment AS a
+),
+CostCenter AS
+(
+    SELECT
+        c.CostCenterId AS CostCenterId,
+        c.CenterName AS CenterName,
+        c.RegionId AS RegionId,
+        c.RegionName AS RegionName
+    FROM centers.CostCenter AS c
+),
+PayrollPostings AS
+(
+    SELECT
+        p.PostingId AS PostingId,
+        p.EmployeeId AS EmployeeId,
+        p.PayPeriod AS PayPeriod,
+        p.GrossCents AS GrossCents,
+        p.GrossAmount AS GrossAmount
+    FROM payroll.PayrollPostings AS p
+),
+StaffAssignments AS
+(
+    SELECT
+        e.EmployeeId AS EmployeeId,
+        e.FirstName AS FirstName,
+        e.LastName AS LastName,
+        e.FullName AS FullName,
+        e.Gender AS Gender,
+        e.HireDate AS HireDate,
+        a.CostCenterId AS CostCenterId
+    FROM EmployeeDirectory AS e
+    LEFT OUTER JOIN EmployeeAssignment AS a
+        ON e.EmployeeId = a.EmployeeId
+),
+RegionalStaffDirectory AS
+(
+    SELECT
+        s.EmployeeId AS EmployeeId,
+        s.FullName AS FullName,
+        s.HireDate AS HireDate,
+        s.CostCenterId AS CostCenterId,
+        c.CenterName AS CenterName,
+        c.RegionId AS RegionId,
+        c.RegionName AS RegionName
+    FROM StaffAssignments AS s
+    LEFT OUTER JOIN CostCenter AS c
+        ON s.CostCenterId = c.CostCenterId
+)
+SELECT
+    p.PostingId AS PostingId,
+    p.EmployeeId AS EmployeeId,
+    p.PayPeriod AS PayPeriod,
+    p.GrossCents AS GrossCents,
+    p.GrossAmount AS GrossAmount,
+    r.FullName AS FullName,
+    r.HireDate AS HireDate,
+    r.CostCenterId AS CostCenterId,
+    r.CenterName AS CenterName,
+    r.RegionId AS RegionId,
+    r.RegionName AS RegionName
+FROM PayrollPostings AS p
+LEFT OUTER JOIN RegionalStaffDirectory AS r
+    ON p.EmployeeId = r.EmployeeId
+ORDER BY
+    r.RegionId ASC NULLS LAST,
+    r.CostCenterId ASC NULLS LAST,
+    p.PostingId ASC;

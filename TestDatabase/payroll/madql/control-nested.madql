@@ -1,0 +1,33 @@
+SELECT
+    d.PostingId AS PostingId,
+    d.EmployeeId AS EmployeeId,
+    d.PayPeriod AS PayPeriod,
+    d.GrossCents AS GrossCents,
+    d.GrossAmount AS GrossAmount,
+    t.PeriodPostingCount AS PeriodPostingCount,
+    t.PeriodGrossCents AS PeriodGrossCents,
+    t.PeriodGrossAmount AS PeriodGrossAmount
+FROM
+(
+    SELECT
+        p.PostingId AS PostingId,
+        p.EmployeeId AS EmployeeId,
+        p.PayPeriod AS PayPeriod,
+        p.GrossCents AS GrossCents,
+        p.GrossAmount AS GrossAmount
+    FROM payroll.PayrollPostings AS p
+) AS d
+INNER JOIN
+(
+    SELECT
+        pt.PayPeriod AS PayPeriod,
+        COUNT(*) AS PeriodPostingCount,
+        SUM(pt.GrossCents) AS PeriodGrossCents,
+        SUM(pt.GrossAmount) AS PeriodGrossAmount
+    FROM payroll.PayrollPostings AS pt
+    GROUP BY pt.PayPeriod
+) AS t
+    ON d.PayPeriod = t.PayPeriod
+ORDER BY
+    d.PayPeriod ASC,
+    d.PostingId ASC;

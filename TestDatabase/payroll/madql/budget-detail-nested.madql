@@ -1,0 +1,104 @@
+SELECT
+    a.PostingId AS PostingId,
+    a.EmployeeId AS EmployeeId,
+    a.PayPeriod AS PayPeriod,
+    f.PeriodName AS PeriodName,
+    a.GrossCents AS GrossCents,
+    a.GrossAmount AS GrossAmount,
+    a.FullName AS FullName,
+    a.CostCenterId AS CostCenterId,
+    a.CenterName AS CenterName,
+    a.RegionId AS RegionId,
+    a.RegionName AS RegionName,
+    b.BudgetCents AS BudgetCents,
+    b.BudgetAmount AS BudgetAmount
+FROM
+(
+    SELECT
+        p.PostingId AS PostingId,
+        p.EmployeeId AS EmployeeId,
+        p.PayPeriod AS PayPeriod,
+        p.GrossCents AS GrossCents,
+        p.GrossAmount AS GrossAmount,
+        r.FullName AS FullName,
+        r.CostCenterId AS CostCenterId,
+        r.CenterName AS CenterName,
+        r.RegionId AS RegionId,
+        r.RegionName AS RegionName
+    FROM
+    (
+        SELECT
+            p0.PostingId AS PostingId,
+            p0.EmployeeId AS EmployeeId,
+            p0.PayPeriod AS PayPeriod,
+            p0.GrossCents AS GrossCents,
+            p0.GrossAmount AS GrossAmount
+        FROM payroll.PayrollPostings AS p0
+    ) AS p
+    LEFT OUTER JOIN
+    (
+        SELECT
+            s.EmployeeId AS EmployeeId,
+            s.FullName AS FullName,
+            s.CostCenterId AS CostCenterId,
+            c.CenterName AS CenterName,
+            c.RegionId AS RegionId,
+            c.RegionName AS RegionName
+        FROM
+        (
+            SELECT
+                e.EmployeeId AS EmployeeId,
+                e.FullName AS FullName,
+                a.CostCenterId AS CostCenterId
+            FROM
+            (
+                SELECT
+                    e0.EmployeeId AS EmployeeId,
+                    e0.FullName AS FullName
+                FROM employees.EmployeeDirectory AS e0
+            ) AS e
+            LEFT OUTER JOIN
+            (
+                SELECT
+                    a0.EmployeeId AS EmployeeId,
+                    a0.CostCenterId AS CostCenterId
+                FROM assignments.EmployeeAssignment AS a0
+            ) AS a
+                ON e.EmployeeId = a.EmployeeId
+        ) AS s
+        LEFT OUTER JOIN
+        (
+            SELECT
+                c0.CostCenterId AS CostCenterId,
+                c0.CenterName AS CenterName,
+                c0.RegionId AS RegionId,
+                c0.RegionName AS RegionName
+            FROM centers.CostCenter AS c0
+        ) AS c
+            ON s.CostCenterId = c.CostCenterId
+    ) AS r
+        ON p.EmployeeId = r.EmployeeId
+) AS a
+LEFT OUTER JOIN
+(
+    SELECT
+        f0.PeriodCode AS PeriodCode,
+        f0.PeriodName AS PeriodName
+    FROM periods.FiscalPeriods AS f0
+) AS f
+    ON a.PayPeriod = f.PeriodCode
+LEFT OUTER JOIN
+(
+    SELECT
+        b0.RegionId AS RegionId,
+        b0.PeriodCode AS PeriodCode,
+        b0.BudgetCents AS BudgetCents,
+        b0.BudgetAmount AS BudgetAmount
+    FROM budgets.RegionalBudgets AS b0
+) AS b
+    ON a.RegionId = b.RegionId AND a.PayPeriod = b.PeriodCode
+ORDER BY
+    a.RegionId ASC NULLS LAST,
+    a.PayPeriod ASC,
+    a.CostCenterId ASC NULLS LAST,
+    a.PostingId ASC;

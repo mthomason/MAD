@@ -1,0 +1,7 @@
+SELECT
+    a.EmployeeId AS EmployeeId,
+    COUNT(*) AS AssignmentRows
+FROM assignments.EmployeeAssignment AS a
+GROUP BY a.EmployeeId
+HAVING COUNT(*) > 1
+ORDER BY a.EmployeeId ASC;
