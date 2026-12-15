@@ -12,6 +12,10 @@
 
 #import <XCTest/XCTest.h>
 #import <sqlite3.h>
+#include <time.h>
+#if defined(_WIN32)
+#include <windows.h>
+#endif
 
 #import <MAD/MADQLProgram.h>
 #import <MAD/MADQLStatement.h>
@@ -32,12 +36,18 @@
 #import <MAD/RptqNumericFormat.h>
 #import <Foundation/NSDecimalNumber.h>
 
+@interface MADQLExecutor (MADQLTestsFaultInjection)
+- (void)setTestingSuppressLocalInterrupt:(BOOL)suppress;
+- (void)setTestingLocalSQLWillStepBlock:(void (^)(void))block;
+@end
+
 #pragma mark - Test doubles
 
 static NSUInteger MADQLTestExecuteSQLCalls = 0;
 static NSUInteger MADQLTestRefuseAfterExecuteSQLCalls = 0;
 static BOOL MADQLTestRefuseExecuteSQL = NO;
 static NSString * const MADQLTestCountingDriverErrorDomain = @"MADQLTestsCountingDriver";
+static void MADQLTestProbeFunction(sqlite3_context *context, int argc, sqlite3_value **argv);
 
 @interface MADQLTestOperationGate : NSObject {
 	NSCondition *_condition;
@@ -103,6 +113,17 @@ static MADQLTestOperationGate *MADQLTestActiveOperationGate = nil;
 
 @implementation MADQLTestCountingDatabase
 
+- (id)connectWithConnection:(MADDatabaseConnection *)connection
+				  credentals:(MADCredential * __unused)credentals
+			 connectionError:(NSError * __autoreleasing *)error {
+	id result = [super connectWithConnection: connection credentals: credentals connectionError: error];
+	if (result != nil && self->_database != NULL) {
+		sqlite3_create_function((sqlite3 *)self->_database, "madql_test_probe", 1, SQLITE_UTF8,
+								NULL, MADQLTestProbeFunction, NULL, NULL);
+	}
+	return result;
+}
+
 - (BOOL)executeSQL:(NSString *)sql
          fieldKeys:(NSArray *)fieldKeys
       onConnection:(id)dbconn
@@ -146,6 +167,69 @@ static MADQLTestOperationGate *MADQLTestActiveOperationGate = nil;
 
 @end
 
+static NSCondition *MADQLTestProbeCondition = nil;
+static BOOL MADQLTestProbeEntered = NO;
+static BOOL MADQLTestProbeReleased = NO;
+
+static void MADQLTestProbeReset(void) {
+	if (MADQLTestProbeCondition == nil) {
+		MADQLTestProbeCondition = [[NSCondition alloc] init];
+	}
+	[MADQLTestProbeCondition lock];
+	MADQLTestProbeEntered = NO;
+	MADQLTestProbeReleased = NO;
+	[MADQLTestProbeCondition broadcast];
+	[MADQLTestProbeCondition unlock];
+}
+
+static void MADQLTestProbeFunction(sqlite3_context *context, int argc, sqlite3_value **argv) {
+	NSCondition *condition = MADQLTestProbeCondition;
+	if (condition != nil) {
+		[condition lock];
+		MADQLTestProbeEntered = YES;
+		[condition broadcast];
+		NSDate *limit = [NSDate dateWithTimeIntervalSinceNow: 10.0];
+		while (!MADQLTestProbeReleased) {
+			if (![condition waitUntilDate: limit]) break;
+		}
+		[condition unlock];
+	}
+	sqlite3_result_int(context, argc > 0 ? sqlite3_value_int(argv[0]) : 1);
+}
+
+static BOOL MADQLTestProbeIsEntered(void) {
+	BOOL entered = NO;
+	if (MADQLTestProbeCondition != nil) {
+		[MADQLTestProbeCondition lock];
+		entered = MADQLTestProbeEntered;
+		[MADQLTestProbeCondition unlock];
+	}
+	return entered;
+}
+
+static void MADQLTestProbeRelease(void) {
+	if (MADQLTestProbeCondition != nil) {
+		[MADQLTestProbeCondition lock];
+		MADQLTestProbeReleased = YES;
+		[MADQLTestProbeCondition broadcast];
+		[MADQLTestProbeCondition unlock];
+	}
+}
+
+static NSTimeInterval MADQLTestMonotonicTime(void) {
+#if defined(_WIN32)
+	LARGE_INTEGER frequency;
+	LARGE_INTEGER counter;
+	QueryPerformanceFrequency(&frequency);
+	QueryPerformanceCounter(&counter);
+	return (NSTimeInterval)counter.QuadPart / (NSTimeInterval)frequency.QuadPart;
+#else
+	struct timespec now;
+	clock_gettime(CLOCK_MONOTONIC, &now);
+	return (NSTimeInterval)now.tv_sec + (NSTimeInterval)now.tv_nsec / 1.0e9;
+#endif
+}
+
 @interface MADQLTestCanceller : NSObject
 @property (nonatomic, strong) MADQLExecutionOptions *options;
 @property (nonatomic, strong) MADQLTestOperationGate *gate;
@@ -160,6 +244,39 @@ static MADQLTestOperationGate *MADQLTestActiveOperationGate = nil;
 	self.observedOperation = started;
 	if (started) [self.options cancel];
 	[self.gate releaseGate];
+}
+
+@end
+
+@interface MADQLTestProbeCanceller : NSObject
+@property (nonatomic, strong) MADQLExecutionOptions *options;
+@property (nonatomic) BOOL observedOperation;
+@property (nonatomic) NSTimeInterval cancelRequestedAt;
+@property (nonatomic) BOOL completed;
+- (void)run:(id)__unused unused;
+@end
+
+@implementation MADQLTestProbeCanceller
+
+- (void)run:(id)__unused unused {
+	NSCondition *condition = MADQLTestProbeCondition;
+	if (condition == nil) return;
+	[condition lock];
+	NSDate *limit = [NSDate dateWithTimeIntervalSinceNow: 10.0];
+	while (!MADQLTestProbeEntered) {
+		if (![condition waitUntilDate: limit]) break;
+	}
+	BOOL entered = MADQLTestProbeEntered;
+	[condition unlock];
+	self.observedOperation = entered;
+	if (!entered) return;
+	self.cancelRequestedAt = MADQLTestMonotonicTime();
+	[self.options cancel];
+	// Leave time for the monitor thread to set SQLite's interrupt flag while
+	// the test SQLite function is still executing inside sqlite3_step.
+	[NSThread sleepForTimeInterval: 0.03];
+	MADQLTestProbeRelease();
+	self.completed = YES;
 }
 
 @end
@@ -310,6 +427,21 @@ static NSDictionary<NSString *, NSURL *> *MADQLBigFixture(NSUInteger rowCount, N
 								(unsigned long)i, (unsigned long)i]];
 	}
 	[statements addObject: @"COMMIT;"];
+	NSURL *url = MADQLCreateSQLiteFile(fileName, statements);
+	return @{ @"big": url };
+}
+
+static NSDictionary<NSString *, NSURL *> *MADQLProbeBigFixture(NSUInteger rowCount, NSString *fileName) {
+	NSMutableArray<NSString *> *statements = [NSMutableArray arrayWithObject: @"CREATE TABLE Base(id INTEGER, label TEXT);"];
+	[statements addObject: @"BEGIN;"];
+	for (NSUInteger i = 1; i <= rowCount; i++) {
+		[statements addObject: [NSString stringWithFormat: @"INSERT INTO Base VALUES (%lu, 'row-%lu');",
+								(unsigned long)i, (unsigned long)i]];
+	}
+	[statements addObject: @"COMMIT;"];
+	[statements addObject: @"CREATE VIEW Big AS SELECT madql_test_probe(a.id) AS id, a.label AS label "
+							@"FROM Base AS a INNER JOIN Base AS b ON a.id <= b.id "
+							@"INNER JOIN Base AS c ON b.id <= c.id;"];
 	NSURL *url = MADQLCreateSQLiteFile(fileName, statements);
 	return @{ @"big": url };
 }
@@ -1867,91 +1999,208 @@ static MADQueryResult *MADQLExecuteProgramText(NSString *text,
 	}
 
 	NSDictionary<NSString *, NSURL *> *urls = MADQLBigFixture(1200, @"big-slow.sqlite3");
+	MADQLStatement *statement = MADQLParseExpectSuccess(blockingQuery);
+	XCTAssertNotNil(statement);
+	NSDictionary<NSString *, MADQLSourceDescriptor *> *bindings = MADQLBindingsForSources(urls);
+	MADQLBoundStatement *bound = [MADQLBinder bindStatement: statement bindings: bindings catalog: nil];
+	XCTAssertTrue(bound.succeeded, @"%@", bound.diagnostics);
 
-	[MADDatabaseDriverRegistry registerDriverClass: [MADQLTestCountingConnection class]];
-	MADQLTestExecuteSQLCalls = 0;
-	MADQLTestRefuseExecuteSQL = NO;
-	MADQLTestRefuseAfterExecuteSQLCalls = 0;
+	// Cancellation requested after the source nodes have materialized and just
+	// before the blocking local aggregate's sqlite3_step: the statement then
+	// runs with the request pending, so a pre-step sqlite3_interrupt is cleared
+	// by SQLite and only a monitor that keeps interrupting the active step stops
+	// the query promptly.
 	MADQLExecutionOptions *cancelOptions = [[MADQLExecutionOptions alloc] init];
 	MADQLTestProvider *cancelProvider = [[MADQLTestProvider alloc] init];
 	cancelProvider.urls = urls;
-	cancelProvider.countingConnections = YES;
-	MADQLTestOperationGate *cancelGate = [[MADQLTestOperationGate alloc] init];
-	MADQLTestCanceller *canceller = [[MADQLTestCanceller alloc] init];
-	canceller.options = cancelOptions;
-	canceller.gate = cancelGate;
-	MADQLTestActiveOperationGate = cancelGate;
-	[NSThread detachNewThreadSelector: @selector(run:) toTarget: canceller withObject: nil];
+	MADQLExecutor *cancelExecutor = [[MADQLExecutor alloc] initWithBoundStatement: bound
+																		   bindings: bindings
+																		   provider: cancelProvider
+																			options: cancelOptions];
+	__block BOOL enteredLocalStep = NO;
+	__block NSTimeInterval cancelRequestedAt = 0;
+	[cancelExecutor setTestingLocalSQLWillStepBlock: ^{
+		enteredLocalStep = YES;
+		[cancelOptions cancel];
+		cancelRequestedAt = MADQLTestMonotonicTime();
+	}];
 	before = MADQLTemporaryEntryNames();
-	NSDate *start = [NSDate date];
 	error = nil;
-	MADQueryResult *cancelled = MADQLExecuteProgramText(blockingQuery, urls, cancelProvider, cancelOptions, &error);
-	MADQLTestActiveOperationGate = nil;
-	NSTimeInterval elapsed = -[start timeIntervalSinceNow];
+	MADQueryResult *cancelled = [cancelExecutor executeWithError: &error];
+	NSTimeInterval cancelElapsed = enteredLocalStep ? MADQLTestMonotonicTime() - cancelRequestedAt : NAN;
 	after = MADQLTemporaryEntryNames();
-	XCTAssertTrue(canceller.observedOperation, @"cancellation was driven by the source execution event");
+	XCTAssertTrue(enteredLocalStep, @"the cancellation was requested during the local query");
 	XCTAssertNil(cancelled, @"the cancelled blocking local query returns no result");
 	XCTAssertNotNil(error);
 	XCTAssertEqualObjects(error.domain, MADQLErrorDomain);
 	XCTAssertEqual(error.code, MADQLErrorCancelled);
 	XCTAssertEqualObjects(error.userInfo[MADQLDiagnosticCodeErrorKey], @"E_CANCELLED");
-	XCTAssertLessThan(elapsed, 5.0, @"cancellation stopped the blocking local query promptly");
+	XCTAssertLessThan(cancelElapsed, 2.0, @"cancellation stopped the blocking local query promptly");
 	for (NSString *name in MADQLNewTemporaryEntryNames(before, after)) {
 		XCTAssertFalse([name hasPrefix: @"mad-run-"], @"the cancelled workspace directory was removed: %@", name);
 	}
 
+	// Immediate retry on a fresh source fixture after a cancelled run succeeds
+	// and is not hit by a late interrupt from the previous run.
+	MADQLTestProvider *retryProvider = [[MADQLTestProvider alloc] init];
+	retryProvider.urls = smallURLs;
+	before = MADQLTemporaryEntryNames();
+	error = nil;
+	MADQueryResult *retried = MADQLExecuteProgramText(blockingQuery, smallURLs, retryProvider, nil, &error);
+	after = MADQLTemporaryEntryNames();
+	XCTAssertNotNil(retried, @"%@", error);
+	XCTAssertNil(error);
+	XCTAssertEqualObjects(retried.rows[0][0], @(88560));
+	for (NSString *name in MADQLNewTemporaryEntryNames(before, after)) {
+		XCTAssertFalse([name hasPrefix: @"mad-run-"], @"the retry workspace directory was removed: %@", name);
+	}
+
+	// Timeout expiry before the local statement starts: SQLite clears a pending
+	// interrupt when the step begins, so the monitor must deliver a fresh
+	// interrupt while the expensive join is actually running.
 	MADQLExecutionOptions *timeoutOptions = [[MADQLExecutionOptions alloc] init];
-	timeoutOptions.timeout = 0.05;
+	timeoutOptions.timeout = 0.5;
 	MADQLTestProvider *timeoutProvider = [[MADQLTestProvider alloc] init];
 	timeoutProvider.urls = urls;
+	MADQLExecutor *timeoutExecutor = [[MADQLExecutor alloc] initWithBoundStatement: bound
+																			 bindings: bindings
+																			 provider: timeoutProvider
+																			  options: timeoutOptions];
+	__block BOOL enteredTimeoutStep = NO;
+	__block NSTimeInterval timeoutHookReturnedAt = 0;
+	NSTimeInterval timeoutStart = MADQLTestMonotonicTime();
+	[timeoutExecutor setTestingLocalSQLWillStepBlock: ^{
+		enteredTimeoutStep = YES;
+		NSTimeInterval target = MADQLTestMonotonicTime() + 0.55;
+		while (MADQLTestMonotonicTime() < target) {
+			[NSThread sleepForTimeInterval: 0.002];
+		}
+		timeoutHookReturnedAt = MADQLTestMonotonicTime();
+	}];
 	before = MADQLTemporaryEntryNames();
-	start = [NSDate date];
 	error = nil;
-	MADQueryResult *timedOut = MADQLExecuteProgramText(blockingQuery, urls, timeoutProvider, timeoutOptions, &error);
-	elapsed = -[start timeIntervalSinceNow];
+	MADQueryResult *timedOut = [timeoutExecutor executeWithError: &error];
+	NSTimeInterval timeoutAfterHook = enteredTimeoutStep ? MADQLTestMonotonicTime() - timeoutHookReturnedAt : NAN;
+	NSTimeInterval timeoutElapsed = MADQLTestMonotonicTime() - timeoutStart;
 	after = MADQLTemporaryEntryNames();
+	XCTAssertTrue(enteredTimeoutStep, @"the timeout expired around the local query");
 	XCTAssertNil(timedOut, @"the timed-out blocking local query returns no result");
 	XCTAssertNotNil(error);
 	XCTAssertEqualObjects(error.domain, MADQLErrorDomain);
 	XCTAssertEqual(error.code, MADQLErrorTimeout);
 	XCTAssertEqualObjects(error.userInfo[MADQLDiagnosticCodeErrorKey], @"E_TIMEOUT");
-	XCTAssertLessThan(elapsed, 5.0, @"the timeout stopped the blocking local query promptly");
+	XCTAssertLessThan(timeoutAfterHook, 2.0, @"the timeout stopped the blocking local query promptly");
+	XCTAssertLessThan(timeoutElapsed, 5.0, @"the timeout stopped the blocking local query promptly");
 	for (NSString *name in MADQLNewTemporaryEntryNames(before, after)) {
 		XCTAssertFalse([name hasPrefix: @"mad-run-"], @"the timed-out workspace directory was removed: %@", name);
 	}
+}
 
-	NSString *sourceBlockingQuery =
-		@"SELECT COUNT(*) AS Total FROM big.Big AS a "
-		@"INNER JOIN big.Big AS b ON a.id <= b.id "
-		@"INNER JOIN big.Big AS c ON b.id <= c.id;";
-	MADQLExecutionOptions *sourceCancelOptions = [[MADQLExecutionOptions alloc] init];
-	MADQLTestProvider *sourceCancelProvider = [[MADQLTestProvider alloc] init];
-	sourceCancelProvider.urls = urls;
-	sourceCancelProvider.countingConnections = YES;
-	MADQLTestOperationGate *sourceCancelGate = [[MADQLTestOperationGate alloc] init];
-	MADQLTestCanceller *sourceCanceller = [[MADQLTestCanceller alloc] init];
-	sourceCanceller.options = sourceCancelOptions;
-	sourceCanceller.gate = sourceCancelGate;
-	MADQLTestActiveOperationGate = sourceCancelGate;
-	[NSThread detachNewThreadSelector: @selector(run:) toTarget: sourceCanceller withObject: nil];
-	before = MADQLTemporaryEntryNames();
-	start = [NSDate date];
-	error = nil;
-	MADQueryResult *sourceCancelled = MADQLExecuteProgramText(sourceBlockingQuery, urls, sourceCancelProvider,
-															   sourceCancelOptions, &error);
-	MADQLTestActiveOperationGate = nil;
-	elapsed = -[start timeIntervalSinceNow];
-	after = MADQLTemporaryEntryNames();
-	XCTAssertTrue(sourceCanceller.observedOperation, @"source cancellation was driven by the source execution event");
-	XCTAssertNil(sourceCancelled, @"the cancelled blocking source query returns no result");
+- (void)testExecutorSourceQueryCancellationDuringSQLiteStep {
+	MADQLTestProbeReset();
+	[MADDatabaseDriverRegistry registerDriverClass: [MADQLTestCountingConnection class]];
+	NSDictionary<NSString *, NSURL *> *urls = MADQLProbeBigFixture(300, @"big-probe.sqlite3");
+	MADQLExecutionOptions *options = [[MADQLExecutionOptions alloc] init];
+	MADQLTestProvider *provider = [[MADQLTestProvider alloc] init];
+	provider.urls = urls;
+	provider.countingConnections = YES;
+	MADQLTestProbeCanceller *canceller = [[MADQLTestProbeCanceller alloc] init];
+	canceller.options = options;
+	[NSThread detachNewThreadSelector: @selector(run:) toTarget: canceller withObject: nil];
+	NSSet<NSString *> *before = MADQLTemporaryEntryNames();
+	NSError *error = nil;
+	MADQueryResult *result = MADQLExecuteProgramText(
+		@"SELECT COUNT(*) AS Total FROM "
+		@"(SELECT id FROM big.Big) AS a "
+		@"INNER JOIN (SELECT id FROM big.Big) AS b ON a.id <= b.id "
+		@"INNER JOIN (SELECT id FROM big.Big) AS c ON b.id <= c.id;",
+		urls, provider, options, &error);
+	NSSet<NSString *> *after = MADQLTemporaryEntryNames();
+	NSTimeInterval waitLimit = MADQLTestMonotonicTime() + 2.0;
+	while (!canceller.completed && MADQLTestMonotonicTime() < waitLimit) {
+		[NSThread sleepForTimeInterval: 0.001];
+	}
+	XCTAssertTrue(MADQLTestProbeIsEntered(), @"the test SQLite function ran inside sqlite3_step");
+	XCTAssertTrue(canceller.observedOperation, @"the cancellation was requested during SQLite execution");
+	XCTAssertTrue(canceller.completed);
+	XCTAssertNil(result, @"the cancelled source query returns no result");
 	XCTAssertNotNil(error);
 	XCTAssertEqualObjects(error.domain, MADQLErrorDomain);
 	XCTAssertEqual(error.code, MADQLErrorCancelled);
 	XCTAssertEqualObjects(error.userInfo[MADQLDiagnosticCodeErrorKey], @"E_CANCELLED");
-	XCTAssertLessThan(elapsed, 5.0, @"cancellation stopped the blocking source query promptly");
+	NSTimeInterval elapsed = MADQLTestMonotonicTime() - canceller.cancelRequestedAt;
+	XCTAssertLessThan(elapsed, 2.0, @"the interrupt stopped the in-flight source statement promptly");
 	for (NSString *name in MADQLNewTemporaryEntryNames(before, after)) {
 		XCTAssertFalse([name hasPrefix: @"mad-run-"], @"the source-cancelled workspace directory was removed: %@", name);
 	}
+}
+
+- (void)testExecutorLocalTimeoutDetectsIneffectiveInterrupt {
+	NSString *blockingQuery =
+		@"SELECT COUNT(*) AS Total FROM "
+		@"(SELECT id FROM big.Big) AS a "
+		@"INNER JOIN (SELECT id FROM big.Big) AS b ON a.id <= b.id "
+		@"INNER JOIN (SELECT id FROM big.Big) AS c ON b.id <= c.id;";
+	NSDictionary<NSString *, NSURL *> *urls = MADQLBigFixture(500, @"big-positive.sqlite3");
+	MADQLStatement *statement = MADQLParseExpectSuccess(blockingQuery);
+	XCTAssertNotNil(statement);
+	NSDictionary<NSString *, MADQLSourceDescriptor *> *bindings = MADQLBindingsForSources(urls);
+	MADQLBoundStatement *bound = [MADQLBinder bindStatement: statement bindings: bindings catalog: nil];
+	XCTAssertTrue(bound.succeeded, @"%@", bound.diagnostics);
+
+	MADQLExecutionOptions *timeoutOptions = [[MADQLExecutionOptions alloc] init];
+	timeoutOptions.timeout = 0.5;
+	MADQLTestProvider *timeoutProvider = [[MADQLTestProvider alloc] init];
+	timeoutProvider.urls = urls;
+	MADQLExecutor *timeoutExecutor = [[MADQLExecutor alloc] initWithBoundStatement: bound
+																			 bindings: bindings
+																			 provider: timeoutProvider
+																			  options: timeoutOptions];
+	__block NSTimeInterval normalHookAt = 0;
+	[timeoutExecutor setTestingLocalSQLWillStepBlock: ^{
+		NSTimeInterval target = MADQLTestMonotonicTime() + 0.55;
+		while (MADQLTestMonotonicTime() < target) {
+			[NSThread sleepForTimeInterval: 0.002];
+		}
+		normalHookAt = MADQLTestMonotonicTime();
+	}];
+	NSError *error = nil;
+	MADQueryResult *normalTimeout = [timeoutExecutor executeWithError: &error];
+	NSTimeInterval normalAfterHook = MADQLTestMonotonicTime() - normalHookAt;
+	XCTAssertGreaterThan(normalHookAt, 0, @"the normal timeout reached the local sqlite3_step hook");
+	XCTAssertNil(normalTimeout);
+	XCTAssertEqual(error.code, MADQLErrorTimeout);
+
+	// Positive control: with local interrupts deliberately suppressed, the
+	// same timeout must take the full scan for the test to detect an
+	// ineffective interrupt.
+	MADQLExecutionOptions *suppressedOptions = [[MADQLExecutionOptions alloc] init];
+	suppressedOptions.timeout = 0.5;
+	MADQLTestProvider *suppressedProvider = [[MADQLTestProvider alloc] init];
+	suppressedProvider.urls = urls;
+	MADQLExecutor *suppressedExecutor = [[MADQLExecutor alloc] initWithBoundStatement: bound
+																				 bindings: bindings
+																				 provider: suppressedProvider
+																				  options: suppressedOptions];
+	[suppressedExecutor setTestingSuppressLocalInterrupt: YES];
+	__block NSTimeInterval suppressedHookAt = 0;
+	[suppressedExecutor setTestingLocalSQLWillStepBlock: ^{
+		NSTimeInterval target = MADQLTestMonotonicTime() + 0.55;
+		while (MADQLTestMonotonicTime() < target) {
+			[NSThread sleepForTimeInterval: 0.002];
+		}
+		suppressedHookAt = MADQLTestMonotonicTime();
+	}];
+	error = nil;
+	MADQueryResult *suppressedTimeout = [suppressedExecutor executeWithError: &error];
+	NSTimeInterval suppressedAfterHook = MADQLTestMonotonicTime() - suppressedHookAt;
+	XCTAssertGreaterThan(suppressedHookAt, 0, @"the positive control timeout reached the local sqlite3_step hook");
+	XCTAssertNil(suppressedTimeout);
+	XCTAssertEqual(error.code, MADQLErrorTimeout);
+	XCTAssertGreaterThan(suppressedAfterHook, 0.2,
+						 @"the positive control runs the full blocking scan without an interrupt");
+	XCTAssertLessThan(normalAfterHook, suppressedAfterHook * 0.5,
+					  @"the bounded-cancellation assertion detects an ineffective interrupt");
 }
 
 - (void)testExecutorMaterializedSourceCacheBoundary {

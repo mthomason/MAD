@@ -1296,11 +1296,12 @@ static void MADQLLikeFunc(sqlite3_context *context, int count, sqlite3_value **v
 	NSCondition *_condition;
 	sqlite3 *_handle;
 	BOOL (^_check)(void);
+	BOOL _started;
 	BOOL _stop;
 	BOOL _finished;
 }
 - (instancetype)initWithHandle:(sqlite3 *)handle check:(BOOL (^)(void))check;
-- (void)start;
+- (BOOL)start;
 - (void)stop;
 @end
 
@@ -1315,11 +1316,39 @@ static void MADQLLikeFunc(sqlite3_context *context, int count, sqlite3_value **v
 	return self;
 }
 
-- (void)start {
+- (BOOL)start {
+	[_condition lock];
+	if (_started) {
+		[_condition unlock];
+		return YES;
+	}
 	[NSThread detachNewThreadSelector: @selector(run:) toTarget: self withObject: nil];
+	// Confirm the monitor is running before any statement is prepared: a
+	// detached thread is not guaranteed to be scheduled immediately, and the
+	// earlier fire-and-forget start could leave a long local query without a
+	// live interrupt hook until the query completed on its own.
+	NSDate *limit = [NSDate dateWithTimeIntervalSinceNow: 5.0];
+	while (!_started) {
+		if (![_condition waitUntilDate: limit]) break;
+	}
+	BOOL started = _started;
+	if (!started) {
+		// The caller drops the monitor and may close its handle; make a thread
+		// that starts after the timeout exit before it reads or interrupts it.
+		_stop = YES;
+		[_condition broadcast];
+	}
+	[_condition unlock];
+	return started;
 }
 
 - (void)run:(id)__unused unused {
+	@autoreleasepool {
+		[_condition lock];
+		_started = YES;
+		[_condition broadcast];
+		[_condition unlock];
+	}
 	for (;;) {
 		@autoreleasepool {
 			[_condition lock];
@@ -1345,8 +1374,10 @@ static void MADQLLikeFunc(sqlite3_context *context, int count, sqlite3_value **v
 	[_condition lock];
 	_stop = YES;
 	[_condition broadcast];
-	while (!_finished) {
-		[_condition waitUntilDate: [NSDate dateWithTimeIntervalSinceNow: 0.05]];
+	if (_started) {
+		while (!_finished) {
+			[_condition waitUntilDate: [NSDate dateWithTimeIntervalSinceNow: 0.05]];
+		}
 	}
 	[_condition unlock];
 }
@@ -1377,12 +1408,21 @@ static void MADQLLikeFunc(sqlite3_context *context, int count, sqlite3_value **v
 	NSUInteger _sourceRowCount;
 	unsigned long long _receivedBytes;
 	unsigned long long _temporaryBytes;
-	NSTimeInterval _deadline;
+	// Set once in the execution entry before the interrupt monitor thread starts,
+	// and read only while the query runs; the thread start orders the value for
+	// the monitor thread.
+	volatile NSTimeInterval _deadline;
 	NSUInteger _localTableCounter;
 	NSUInteger _maximumRows;
 	unsigned long long _maximumBytes;
 	unsigned long long _maximumTemporaryBytes;
 	NSTimeInterval _maximumTimeout;
+	// Test-only fault injection and observation hooks.  They are never set by
+	// production code; the tests use them to prove that a cancellation or a
+	// timeout is delivered while the local SQLite statement is actually
+	// executing, and that an ineffective interrupt is detected as a failure.
+	volatile BOOL _testingSuppressLocalInterrupt;
+	void (^_testingLocalSQLWillStepBlock)(void);
 }
 
 - (instancetype)initWithStatement:(MADQLStatement *)statement
@@ -1418,6 +1458,14 @@ static void MADQLLikeFunc(sqlite3_context *context, int count, sqlite3_value **v
 
 - (NSArray<MADQLExecutionRecord *> *)executionTrace {
 	return [_traceRecords copy] ?: @[];
+}
+
+- (void)setTestingSuppressLocalInterrupt:(BOOL)suppress {
+	_testingSuppressLocalInterrupt = suppress ? YES : NO;
+}
+
+- (void)setTestingLocalSQLWillStepBlock:(void (^)(void))block {
+	_testingLocalSQLWillStepBlock = [block copy];
 }
 
 - (NSUInteger)effectiveMaximumRows {
@@ -1987,9 +2035,19 @@ static void MADQLLikeFunc(sqlite3_context *context, int count, sqlite3_value **v
 	_localInterruptMonitor = [[MADQLSQLiteInterruptMonitor alloc] initWithHandle: _sqlite
 																		   check: ^BOOL {
 		MADQLExecutor *strongSelf = weakSelf;
-		return strongSelf != nil && [strongSelf operationWasCancelled];
+		if (strongSelf == nil || ![strongSelf operationWasCancelled]) return NO;
+		if (strongSelf->_testingSuppressLocalInterrupt) return NO;
+		return YES;
 	}];
-	[_localInterruptMonitor start];
+	if (![_localInterruptMonitor start]) {
+		_localInterruptMonitor = nil;
+		if (error) {
+			*error = MADQLMakeError(MADQLErrorInternal, @"E_INTERNAL",
+									@"The local query cancellation monitor could not be started.",
+									@"execute", nil, nil, nil);
+		}
+		return NO;
+	}
 	sqlite3_exec(_sqlite, "PRAGMA journal_mode=OFF; PRAGMA synchronous=OFF; PRAGMA temp_store=FILE;", NULL, NULL, NULL);
 	sqlite3_create_function(_sqlite, "mad_decimal_sum", 1, SQLITE_UTF8, NULL,
 							NULL, MADQLDecimalSumStep, MADQLDecimalSumFinal);
@@ -4924,6 +4982,11 @@ static BOOL MADQLExpressionContainsTimestamptzLiteral(MADQLExpression *expressio
 									@"execute", nil, node.nodeID, nil);
 		}
 		return nil;
+	}
+	if (_testingLocalSQLWillStepBlock != nil) {
+		void (^block)(void) = _testingLocalSQLWillStepBlock;
+		_testingLocalSQLWillStepBlock = nil;
+		block();
 	}
 	NSMutableArray<NSArray *> *rows = [NSMutableArray array];
 	NSError *localError = nil;
