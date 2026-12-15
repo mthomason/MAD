@@ -6,6 +6,7 @@
 //
 
 #import "MADQueryResult.h"
+#import <MADFoundation/MADDataType.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -55,127 +56,8 @@ static const long long MADQuerySafeIntegerLimit = 9007199254740992LL;
 /// returned unchanged.
 NSString *MADQueryStringAtScale(NSString *text, int16_t scale) {
 	if (scale <= 0 || text.length == 0) return text;
-	const char *bytes = text.UTF8String;
-	if (bytes == NULL) return text;
-	size_t length = strlen(bytes);
-	char *digits = (char *)malloc(length + 1);
-	if (digits == NULL) return text;
-	BOOL negative = NO;
-	size_t i = 0;
-	if (bytes[0] == '+' || bytes[0] == '-') {
-		negative = bytes[0] == '-';
-		i = 1;
-	}
-	BOOL sawDigit = NO;
-	BOOL sawDot = NO;
-	BOOL valid = YES;
-	size_t dotPosition = 0;
-	size_t count = 0;
-	long long exponent = 0;
-	while (i < length) {
-		char c = bytes[i];
-		if (c >= '0' && c <= '9') {
-			digits[count++] = c;
-			sawDigit = YES;
-			i++;
-		} else if (c == '.' && !sawDot) {
-			sawDot = YES;
-			dotPosition = count;
-			i++;
-		} else if ((c == 'e' || c == 'E') && sawDigit) {
-			i++;
-			BOOL exponentNegative = NO;
-			if (i < length && (bytes[i] == '+' || bytes[i] == '-')) {
-				exponentNegative = bytes[i] == '-';
-				i++;
-			}
-			if (i >= length || bytes[i] < '0' || bytes[i] > '9') {
-				valid = NO;
-				break;
-			}
-			long long magnitude = 0;
-			while (i < length && bytes[i] >= '0' && bytes[i] <= '9') {
-				magnitude = magnitude * 10 + (bytes[i] - '0');
-				if (magnitude > 2000000) magnitude = 2000000;
-				i++;
-			}
-			exponent = exponentNegative ? -magnitude : magnitude;
-			break;
-		} else {
-			valid = NO;
-			break;
-		}
-	}
-	if (!valid || !sawDigit || count == 0 || i != length) {
-		free(digits);
-		return text;
-	}
-	size_t integerDigits = sawDot ? dotPosition : count;
-	long long pointPosition = (long long)integerDigits + exponent;
-	long long keep = pointPosition + (long long)scale;
-	if (keep > 1000000) {
-		free(digits);
-		return text;
-	}
-
-	char *raw = (char *)malloc((size_t)(keep > 0 ? keep : 0) + 3);
-	if (raw == NULL) {
-		free(digits);
-		return text;
-	}
-	const char *rawBytes = raw;
-	size_t rawLength = 0;
-	if (keep <= 0) {
-		raw[0] = (keep == 0 && digits[0] >= '5') ? '1' : '0';
-		rawLength = 1;
-	} else {
-		size_t keepCount = (size_t)keep;
-		char *buffer = raw + 1;
-		size_t copied = keepCount < count ? keepCount : count;
-		memcpy(buffer, digits, copied);
-		if (keepCount > copied) memset(buffer + copied, '0', keepCount - copied);
-		BOOL roundUp = keepCount < count && digits[keepCount] >= '5';
-		BOOL carryPrefix = NO;
-		rawLength = keepCount;
-		if (roundUp) {
-			BOOL carry = YES;
-			for (size_t j = keepCount; j > 0 && carry; j--) {
-				if (buffer[j - 1] == '9') {
-					buffer[j - 1] = '0';
-				} else {
-					buffer[j - 1] = (char)(buffer[j - 1] + 1);
-					carry = NO;
-				}
-			}
-			if (carry) {
-				raw[0] = '1';
-				rawLength = keepCount + 1;
-				carryPrefix = YES;
-			}
-		}
-		if (!carryPrefix) rawBytes = buffer;
-	}
-	BOOL nonzero = NO;
-	for (size_t j = 0; j < rawLength; j++) {
-		if (rawBytes[j] != '0') { nonzero = YES; break; }
-	}
-	NSMutableString *result = [NSMutableString string];
-	if (negative && nonzero) [result appendString: @"-"];
-	if (rawLength <= (size_t)scale) {
-		[result appendString: @"0."];
-		for (size_t j = rawLength; j < (size_t)scale; j++) [result appendString: @"0"];
-		[result appendFormat: @"%.*s", (int)rawLength, rawBytes];
-	} else {
-		size_t integerLength = rawLength - (size_t)scale;
-		[result appendFormat: @"%.*s.%.*s",
-			(int)integerLength, rawBytes,
-			(int)scale, rawBytes + integerLength];
-	}
-	free(raw);
-	free(digits);
-	return result;
+	return MADDecimalStringAtScale(text, (NSInteger)scale);
 }
-
 
 static NSString *MADQueryISOString(NSDate *date, MADQueryValueKind kind) {
 	NSCalendar *calendar = [[NSCalendar alloc] initWithCalendarIdentifier: NSCalendarIdentifierGregorian];

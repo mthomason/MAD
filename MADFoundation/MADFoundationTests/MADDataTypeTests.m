@@ -12,6 +12,7 @@
 
 #import <MADFoundation/MADDataType.h>
 #import <MADFoundation/NSData+Comparison.h>
+#import <Foundation/NSDecimalNumber.h>
 
 @interface MADDataTypeTests : XCTestCase
 @end
@@ -72,6 +73,45 @@
 	XCTAssertEqual(MADDataTypeSelectorForSorting(MADDataTypeDate), @selector(compare:));
 	XCTAssertEqual(MADDataTypeSelectorForSorting(MADDataTypeDouble), @selector(compare:));
 	XCTAssertEqual(MADDataTypeSelectorForSorting(MADDataTypeNull), @selector(compare:));
+}
+
+- (void)testDecimalCanonicalAndExactRange {
+	XCTAssertEqualObjects(MADDecimalCanonicalString(@"1158.38"), @"1158.38");
+	XCTAssertEqualObjects(MADDecimalCanonicalString(@"  +001158.3800 "), @"1158.38");
+	XCTAssertEqualObjects(MADDecimalCanonicalString(@"-0.00"), @"0");
+	XCTAssertEqualObjects(MADDecimalCanonicalString(@"0"), @"0");
+	XCTAssertEqualObjects(MADDecimalCanonicalString(@"1.25e2"), @"125");
+	XCTAssertEqualObjects(MADDecimalCanonicalString(@"1e-3"), @"0.001");
+	XCTAssertEqualObjects(MADDecimalCanonicalString(@"12345678901234567890123456789012345678"),
+						  @"12345678901234567890123456789012345678");
+	XCTAssertNil(MADDecimalCanonicalString(@"123456789012345678901234567890123456789"));
+	XCTAssertNil(MADDecimalCanonicalString(@"0.123456789012345678901234567890123456789"));
+	XCTAssertNil(MADDecimalCanonicalString(@"not-a-number"));
+	XCTAssertNil(MADDecimalCanonicalString(@"1e999999"));
+	XCTAssertTrue(MADDecimalStringIsNonFinite(@"NaN"));
+	XCTAssertTrue(MADDecimalStringIsNonFinite(@"-Infinity"));
+	XCTAssertFalse(MADDecimalStringIsNonFinite(@"1.0"));
+
+	NSDecimalNumber *parsed = MADDecimalNumberFromString(@"1158.380");
+	XCTAssertEqualObjects(parsed.stringValue, @"1158.38");
+	XCTAssertNil(MADDecimalNumberFromString(@"NaN"));
+}
+
+- (void)testDecimalRoundingAndExactComparison {
+	XCTAssertEqualObjects(MADDecimalStringAtScale(@"1158.3799999999999", 2), @"1158.38");
+	XCTAssertEqualObjects(MADDecimalStringAtScale(@"2.345", 2), @"2.35");
+	XCTAssertEqualObjects(MADDecimalStringAtScale(@"-2.345", 2), @"-2.35");
+	XCTAssertEqualObjects(MADDecimalStringAtScale(@"-0.004", 2), @"0.00");
+	XCTAssertEqualObjects(MADDecimalStringAtScale(@"-0.00", 2), @"0.00");
+	XCTAssertEqualObjects(MADDecimalStringAtScale(@"1E-3", 2), @"0.00");
+	XCTAssertEqualObjects(MADDecimalStringAtScale(@"1234.5", 2), @"1234.50");
+	XCTAssertEqualObjects(MADDecimalStringAtScale(@"1e10", 2), @"10000000000.00");
+	XCTAssertEqualObjects(MADDecimalStringAtScale(@"not-a-number", 2), @"not-a-number");
+
+	XCTAssertEqual(MADDecimalStringCompare(@"-10", @"-2.5"), NSOrderedAscending);
+	XCTAssertEqual(MADDecimalStringCompare(MADDecimalCanonicalString(@"2.50"), MADDecimalCanonicalString(@"2.5")), NSOrderedSame);
+	XCTAssertEqual(MADDecimalStringCompare(@"1.10", @"1.2"), NSOrderedAscending);
+	XCTAssertEqual(MADDecimalStringCompare(@"9007199254740993", @"9007199254740992"), NSOrderedDescending);
 }
 
 @end

@@ -25,6 +25,12 @@
 #import <MADAPI/MADDatabaseType.h>
 #import <MADSqlite3/MADDatabaseConnectionSqlite3.h>
 #import <MADSqlite3/MADDatabaseSqlite3.h>
+#import <MAD/MADStore.h>
+#import <MAD/RptqStoreContext.h>
+#import <MAD/RptqDocumentElement.h>
+#import <MAD/RptqDocumentElement+Extras.h>
+#import <MAD/RptqNumericFormat.h>
+#import <Foundation/NSDecimalNumber.h>
 
 #pragma mark - Test doubles
 
@@ -2142,5 +2148,75 @@ static MADQueryResult *MADQLExecuteProgramText(NSString *text,
 		XCTAssertEqualObjects(MADQueryStringAtScale(@"1e128", 2), huge);
 		XCTAssertEqualObjects(MADQueryStringAtScale(@"not-a-number", 2), @"not-a-number");
 	}
+
+// Exact decimal values must keep every digit through formatting; the old NSNumber
+// double path rounded 1158.38 through a binary double and capped the configured
+// precision at 12 places.  NSDecimalNumber values now use exact decimal scaling
+// with the documented half-away-from-zero rule.
+- (void)testFormattedStringUsesExactDecimalForNSDecimalNumber {
+
+	NSString *directory = [NSTemporaryDirectory() stringByAppendingPathComponent:NSUUID.UUID.UUIDString];
+	[[NSFileManager defaultManager] createDirectoryAtPath:directory withIntermediateDirectories:YES attributes:nil error:NULL];
+	NSURL *url = [NSURL fileURLWithPath:[directory stringByAppendingPathComponent:@"decimal-test.sqlite"]];
+	MADStore *store = [MADStore storeWithURL:url];
+	NSError *contextError = nil;
+	XCTAssertTrue([store openWithError:&contextError], @"store open failed: %@", contextError);
+	RptqStoreContext *context = [RptqStoreContext contextWithStore:store];
+	XCTAssertTrue([context loadAllWithError:&contextError], @"store load failed: %@", contextError);
+	RptqDocumentElement *element =
+		[context insertObjectForEntity:@"RptqDocumentElement" identifier:0];
+	RptqNumericFormat *format =
+		[context insertObjectForEntity:@"RptqNumericFormat" identifier:0];
+	format.enabled = NO;
+	format.decimalCount = 0;
+	element.numericFormat = format;
+
+	XCTAssertEqualObjects([element formattedString: MADDataTypeDecimal
+										 forValue: [NSDecimalNumber decimalNumberWithString:@"1158.38"]
+										  decimals: 2],
+						  @"1158.38");
+	XCTAssertEqualObjects([element formattedString: MADDataTypeDecimal
+										 forValue: [NSDecimalNumber decimalNumberWithString:@"1158.3799999999999"]
+										  decimals: 2],
+						  @"1158.38");
+	XCTAssertEqualObjects([element formattedString: MADDataTypeDecimal
+										 forValue: [NSDecimalNumber decimalNumberWithString:@"2.345"]
+										  decimals: 2],
+						  @"2.35");
+	XCTAssertEqualObjects([element formattedString: MADDataTypeDecimal
+										 forValue: [NSDecimalNumber decimalNumberWithString:@"-2.345"]
+										  decimals: 2],
+						  @"-2.35");
+	XCTAssertEqualObjects([element formattedString: MADDataTypeDecimal
+										 forValue: [NSDecimalNumber decimalNumberWithString:@"-0.00"]
+										  decimals: 2],
+						  @"0.00");
+
+	NSString *wide = @"12345678901234567890123456789012345678";
+	XCTAssertEqualObjects([element formattedString: MADDataTypeDecimal
+										 forValue: [NSDecimalNumber decimalNumberWithString:wide]
+										  decimals: 0],
+						  wide);
+	NSString *twentyPlaces = @"0.12345678901234567890";
+	XCTAssertEqualObjects([element formattedString: MADDataTypeDecimal
+										 forValue: [NSDecimalNumber decimalNumberWithString:twentyPlaces]
+										  decimals: 20],
+						  twentyPlaces);
+	XCTAssertEqualObjects([element formattedString: MADDataTypeDecimal
+										 forValue: @"1158.3799999999999"
+										  decimals: 2],
+						  @"1158.38");
+	XCTAssertEqualObjects([element formattedString: MADDataTypeDecimal
+										 forValue: @"NaN"
+										  decimals: 2],
+						  @"NaN");
+
+	format.decimalCount = 3;
+	XCTAssertEqualObjects([element formattedString: MADDataTypeDecimal
+										 forValue: [NSDecimalNumber decimalNumberWithString:@"1158.38"]
+										  decimals: 2],
+						  @"1158.380");
+	[[NSFileManager defaultManager] removeItemAtPath:directory error:NULL];
+}
 
 @end

@@ -193,7 +193,7 @@
 	XCTAssertEqualObjects([MADDatabaseSqlite3 sqlite3NativeType:MADDataTypeBlob], @"NONE");
 	XCTAssertEqualObjects([MADDatabaseSqlite3 sqlite3NativeType:MADDataTypeFloat], @"REAL");
 	XCTAssertEqualObjects([MADDatabaseSqlite3 sqlite3NativeType:MADDataTypeDouble], @"REAL");
-	XCTAssertEqualObjects([MADDatabaseSqlite3 sqlite3NativeType:MADDataTypeDecimal], @"NUMERIC");
+	XCTAssertEqualObjects([MADDatabaseSqlite3 sqlite3NativeType:MADDataTypeDecimal], @"TEXT COLLATE MAD_DECIMAL");
 	XCTAssertEqualObjects([MADDatabaseSqlite3 sqlite3NativeType:MADDataTypeNumber], @"NUMERIC");
 	XCTAssertEqualObjects([MADDatabaseSqlite3 sqlite3NativeType:MADDataTypeUnknown], @"TEXT");
 }

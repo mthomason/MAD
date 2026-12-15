@@ -8,6 +8,7 @@
 
 #import "MADQueryCacheAggregateFunction.h"
 #import <MADFoundation/madlog.h>
+#import <MADFoundation/MADDataColumn.h>
 
 #import <MADAPI/MADQueryType.h>
 #import <MAD/RptqDocumentElementAggregate+Extras.h>
@@ -94,9 +95,35 @@ static inline NSString *NSStringForAggregateFunctionType(MTAggregateFunctionType
 	return self;
 }
 
+- (MADDataType)resultDataType {
+	MADDataColumn *column = self.columns[self.columnKey];
+	return column != nil ? column.type : MADDataTypeUnknown;
+}
+
 - (NSString *)getSql:(NSError * __autoreleasing *)error {
+	MADDataColumn *column = self.columns[self.columnKey];
+	BOOL exactDecimal = column != nil && column.type == MADDataTypeDecimal;
+	NSString *functionName = NSStringForAggregateFunctionType(self.functionType);
+	if (exactDecimal) {
+		switch (self.functionType) {
+			case MTAggregateFunctionTypeSum:
+				functionName = @"mad_decimal_sum";
+				break;
+			case MTAggregateFunctionTypeMean:
+				functionName = @"mad_decimal_avg";
+				break;
+			case MTAggregateFunctionTypeMin:
+				functionName = @"mad_decimal_min";
+				break;
+			case MTAggregateFunctionTypeMax:
+				functionName = @"mad_decimal_max";
+				break;
+			default:
+				break;
+		}
+	}
 	NSMutableString *sql = [[NSMutableString alloc] initWithString:@"SELECT "];
-	[sql appendString:NSStringForAggregateFunctionType(self.functionType)];
+	[sql appendString:functionName];
 	[sql appendString:@"("];
 	[sql appendString:self.columnKey];
 	[sql appendString:@")"];

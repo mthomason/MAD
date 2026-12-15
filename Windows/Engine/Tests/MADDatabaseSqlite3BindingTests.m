@@ -19,6 +19,7 @@
 #import "MADTestSupport.h"
 
 #import <MADFoundation/MADDataType.h>
+#import <Foundation/NSDecimalNumber.h>
 #import <MADAPI/MADDatabaseDataBinding.h>
 #import <MADSqlite3/MADDatabaseSqlite3.h>
 #import <MADSqlite3/sqlite3.h>
@@ -327,6 +328,57 @@ static void testDateInADoubleColumnStoresNullWithoutRaising(void) {
 	sqlite3_close(database);
 }
 
+static void testDecimalStoresCanonicalTextAndReadsBackAsNSDecimalNumber(void) {
+	sqlite3 *database = NULL;
+	sqlite3_open(":memory:", &database);
+	sqlite3_exec(database, "CREATE TABLE t (c);", NULL, NULL, NULL);
+	MADDatabaseSqlite3 *sqliteDatabase = [[MADDatabaseSqlite3 alloc] init];
+
+	NSDecimalNumber *value = [NSDecimalNumber decimalNumberWithString:@"1158.38"];
+	int storage = 0;
+	id raw = MADBindStoredValue(database, sqliteDatabase, MADDataTypeDecimal, value, &storage);
+	MAD_PASS(storage == SQLITE3_TEXT, "a decimal stores canonical TEXT");
+	MAD_PASS_EQUAL(raw, @"1158.38", "the untyped reader sees the canonical text");
+
+	MADDatabaseDataBinding *binding = [[MADDatabaseDataBinding alloc] initWithDataType:MADDataTypeDecimal
+																		  fieldIndex:0
+																			   value:value];
+	sqlite3_stmt *statement = NULL;
+	MAD_PASS(sqlite3_prepare_v2(database, "INSERT INTO t (c) VALUES (?);", -1, &statement, NULL) == SQLITE_OK,
+			 "the decimal insert prepares");
+	[sqliteDatabase bindStatement:(void **)&statement withBindings:binding];
+	sqlite3_step(statement);
+	sqlite3_finalize(statement);
+
+	MAD_PASS(sqlite3_prepare_v2(database, "SELECT c FROM t;", -1, &statement, NULL) == SQLITE_OK,
+			 "the decimal select prepares");
+	MAD_PASS(sqlite3_step(statement) == SQLITE_ROW, "the decimal select has a row");
+	id typed = [MADDatabaseSqlite3 databaseResultValue:statement columnNumber:0 dataType:MADDataTypeDecimal];
+	MAD_PASS([typed isKindOfClass:[NSDecimalNumber class]], "the typed reader returns NSDecimalNumber");
+	MAD_PASS_EQUAL(MADDecimalCanonicalString([(NSDecimalNumber *)typed stringValue]), @"1158.38", "the decimal digits survive");
+	sqlite3_finalize(statement);
+	sqlite3_exec(database, "DELETE FROM t;", NULL, NULL, NULL);
+
+	MAD_PASS(sqlite3_exec(database, "INSERT INTO t (c) VALUES (1.25);", NULL, NULL, NULL) == SQLITE_OK,
+			 "the legacy REAL insert succeeds");
+	MAD_PASS(sqlite3_prepare_v2(database, "SELECT c FROM t;", -1, &statement, NULL) == SQLITE_OK,
+			 "the legacy REAL select prepares");
+	MAD_PASS(sqlite3_step(statement) == SQLITE_ROW, "the legacy REAL select has a row");
+	id legacy = [MADDatabaseSqlite3 databaseResultValue:statement columnNumber:0 dataType:MADDataTypeDecimal];
+	MAD_PASS([legacy isKindOfClass:[NSNumber class]], "a legacy REAL reads as NSNumber");
+	MAD_PASS(![legacy isKindOfClass:[NSDecimalNumber class]], "a legacy REAL is not fabricated as an NSDecimalNumber");
+	MAD_PASS([(NSNumber *)legacy doubleValue] == 1.25, "the legacy REAL value survives");
+	sqlite3_finalize(statement);
+	sqlite3_exec(database, "DELETE FROM t;", NULL, NULL, NULL);
+
+	id nan = MADBindStoredValue(database, sqliteDatabase, MADDataTypeDecimal,
+								[NSDecimalNumber decimalNumberWithString:@"NaN"], &storage);
+	MAD_PASS(storage == SQLITE3_TEXT, "a non-finite decimal is preserved as TEXT");
+	MAD_PASS_EQUAL(nan, @"NaN", "the raw reader sees NaN text for downstream rejection");
+
+	sqlite3_close(database);
+}
+
 static void testBitStoresAnInteger(void) {
 	sqlite3 *database = NULL;
 	sqlite3_open(":memory:", &database);
@@ -417,6 +469,7 @@ MAD_TEST_MAIN("MADDatabaseSqlite3BindingTests",
 	MAD_TEST(testNumberInAStringColumnStoresItsText),
 	MAD_TEST(testTextInADateColumnParsesTheEpoch),
 	MAD_TEST(testDataInAnIntegerColumnStoresNullWithoutRaising),
+	MAD_TEST(testDecimalStoresCanonicalTextAndReadsBackAsNSDecimalNumber),
 	MAD_TEST(testDateInADoubleColumnStoresNullWithoutRaising),
 	MAD_TEST(testBitStoresAnInteger),
 	MAD_TEST(testSetYearAndGeometryStoreText),

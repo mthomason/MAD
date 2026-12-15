@@ -44,6 +44,7 @@
 #import "MADCurrencyFormatter.h"
 
 #import <MADFoundation/MADStringUtilities.h>
+#import <MADFoundation/MADDataType.h>
 
 #include <TargetConditionals.h>
 #if defined(__APPLE__) && TARGET_OS_IPHONE
@@ -63,6 +64,7 @@
 #import <Foundation/NSDateFormatter.h>
 #import <Foundation/NSLocale.h>
 #import <Foundation/NSValue.h>
+#import <Foundation/NSDecimalNumber.h>
 #import <Foundation/NSData.h>
 
 #import <math.h>
@@ -953,13 +955,20 @@ static inline CGRect MADDocObjFrameCalculated(CGFloat x, CGFloat sx, CGFloat y, 
 					NSInteger digits = self.numericFormat.decimalCount;
 					if (digits <= 0 && decimals > 0) digits = decimals;
 					if (digits < 0) digits = 0;
-					if (digits > 12) digits = 12;
+					if (digits > 38) digits = 38;
 					BOOL integralType = dataType == MADDataTypeBit || dataType == MADDataTypeInteger ||
 						dataType == MADDataTypeLong || dataType == MADDataTypeLongLong ||
 						dataType == MADDataTypeInt24 || dataType == MADDataTypeEnum;
 					const char *objCType = [(NSNumber *)value objCType];
 					BOOL floatingNumber = objCType != NULL && (objCType[0] == 'f' || objCType[0] == 'd');
-					if (integralType && !floatingNumber) {
+					BOOL exactDecimalType = dataType == MADDataTypeDecimal;
+					if (exactDecimalType && [value isKindOfClass:[NSDecimalNumber class]]) {
+						NSDecimalNumber *decimal = (NSDecimalNumber *)value;
+						NSString *text = decimal.stringValue;
+						NSString *canonical = text != nil ? MADDecimalCanonicalString(text) : nil;
+						if (canonical == nil && MADDecimalStringIsNonFinite(text)) canonical = text;
+						result = canonical != nil ? MADDecimalStringAtScale(canonical, digits) : text;
+					} else if (integralType && !floatingNumber) {
 						// Keep the full 64-bit integer exactly: -floatValue rounds to
 						// 24 significant bits and longLongValue misreads an unsigned
 						// BIT(64) value as negative.  A configured fractional count
@@ -986,6 +995,13 @@ static inline CGRect MADDocObjFrameCalculated(CGFloat x, CGFloat sx, CGFloat y, 
 						result = [[NSString alloc] initWithFormat:format, [(NSNumber *)value doubleValue]];
 					}
 				}
+			} else if ([value isKindOfClass:[NSString class]] &&
+					   dataType == MADDataTypeDecimal) {
+				NSInteger digits = self.numericFormat.decimalCount;
+				if (digits <= 0 && decimals > 0) digits = decimals;
+				if (digits < 0) digits = 0;
+				if (digits > 38) digits = 38;
+				result = MADDecimalStringAtScale((NSString *)value, digits);
 			} else {
 				result = [[NSString alloc] initWithFormat:@"%@", value];
 			}

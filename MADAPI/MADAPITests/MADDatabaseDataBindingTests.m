@@ -70,6 +70,9 @@
 																		 fieldIndex:0 value:@"2026-10-28"];
 	XCTAssertTrue([date.value isKindOfClass:[NSNumber class]]);
 	NSCalendar *calendar = [[NSCalendar alloc] initWithCalendarIdentifier:NSCalendarIdentifierGregorian];
+	// The parser anchors a date-only value at UTC; read the components in the same
+	// zone so the assertion does not depend on the machine's local time zone.
+	calendar.timeZone = [NSTimeZone timeZoneForSecondsFromGMT:0];
 	NSDateComponents *parts = [calendar components:NSCalendarUnitYear | NSCalendarUnitMonth | NSCalendarUnitDay
 										  fromDate:[NSDate dateWithTimeIntervalSince1970:[date.value doubleValue]]];
 	XCTAssertEqual(parts.year, 2026);
@@ -143,7 +146,8 @@
 	XCTAssertEqual(flt.datatype, MADDataTypeFloat);
 
 	MADDatabaseDataBinding *dec = [[MADDatabaseDataBinding alloc] initWithDataType:MADDataTypeDecimal fieldIndex:0 value:@1.5];
-	XCTAssertEqual(dec.datatype, MADDataTypeDouble);
+	XCTAssertEqual(dec.datatype, MADDataTypeDecimal);
+	XCTAssertEqualObjects(dec.value, @"1.5");
 
 	MADDatabaseDataBinding *num = [[MADDatabaseDataBinding alloc] initWithDataType:MADDataTypeNumber fieldIndex:0 value:@1];
 	XCTAssertEqual(num.datatype, MADDataTypeDouble);
@@ -232,6 +236,37 @@
 	MADDatabaseDataBinding *binding = [[MADDatabaseDataBinding alloc] initWithDataType:MADDataTypeNull fieldIndex:0 value:@42];
 	XCTAssertEqual(binding.datatype, MADDataTypeString);
 	XCTAssertEqualObjects(binding.value, @"42");
+}
+
+- (void)testCanonicalDecimalPreservesExactDigits {
+	NSDecimalNumber *value = [NSDecimalNumber decimalNumberWithString:@"1158.38"];
+	MADDatabaseDataBinding *binding = [[MADDatabaseDataBinding alloc] initWithDataType:MADDataTypeDecimal
+																		  fieldIndex:0
+																			   value:value];
+	XCTAssertEqual(binding.datatype, MADDataTypeDecimal);
+	XCTAssertEqualObjects(binding.value, @"1158.38");
+
+	NSString *large = @"12345678901234567890123456789012345678.12345678901234567890123456789012345678";
+	MADDatabaseDataBinding *high = [[MADDatabaseDataBinding alloc] initWithDataType:MADDataTypeDecimal
+																		 fieldIndex:0
+																			  value:large];
+	// 76 total digits exceeds the supported 38-digit exact range.
+	XCTAssertEqualObjects(high.value, [NSNull null]);
+
+	MADDatabaseDataBinding *wide = [[MADDatabaseDataBinding alloc] initWithDataType:MADDataTypeDecimal
+																		 fieldIndex:0
+																			  value:@"12345678901234567890123456789012345678"];
+	XCTAssertEqualObjects(wide.value, @"12345678901234567890123456789012345678");
+
+	MADDatabaseDataBinding *negativeZero = [[MADDatabaseDataBinding alloc] initWithDataType:MADDataTypeDecimal
+																				 fieldIndex:0
+																					  value:@"-0.00"];
+	XCTAssertEqualObjects(negativeZero.value, @"0");
+
+	MADDatabaseDataBinding *exponent = [[MADDatabaseDataBinding alloc] initWithDataType:MADDataTypeDecimal
+																			fieldIndex:0
+																				value:@"1.25e2"];
+	XCTAssertEqualObjects(exponent.value, @"125");
 }
 
 #pragma mark - NSCopying

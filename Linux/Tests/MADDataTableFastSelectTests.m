@@ -20,6 +20,7 @@
 #import <MADFoundation/MADDataType.h>
 #import <MADFoundation/MADDataTable.h>
 #import <MADAPI/MADQuery.h>
+#import <Foundation/NSDecimalNumber.h>
 #import <MADSqlite3/MADDataTableFast.h>
 #import <MADSqlite3/MADDatabaseSqlite3.h>
 #import <MADSqlite3/MADQueryCacheSelectLimitOffset.h>
@@ -27,14 +28,16 @@
 #pragma mark - Test query
 
 // The smallest query -runSelectQuery: accepts: fixed SQL, no bindings.
-@interface MADFlatSelectQuery : MADQuery <MADQueryDataBindingProtocol>
+@interface MADFlatSelectQuery : MADQuery <MADQueryDataBindingProtocol, MADQueryResultDataTypeProtocol>
 @property (nonatomic, strong) NSMutableArray *binaryBindings;
 @property (nonatomic, copy) NSString *sql;
+@property (nonatomic, assign) MADDataType resultDataType;
 @end
 
 @implementation MADFlatSelectQuery
 @synthesize binaryBindings = _binaryBindings;
 @synthesize sql = _sql;
+@synthesize resultDataType = _resultDataType;
 
 - (NSString *)getSql:(NSError * __autoreleasing *)error {
 	(void)error;
@@ -268,6 +271,121 @@ static void testEnumeratorOrdersTextKeysCaseInsensitively(void) {
 	MAD_PASS([values[1] caseInsensitiveCompare:@"apple"] == NSOrderedSame, "the other case variant is adjacent to it");
 }
 
+#pragma mark - Exact decimal cache storage
+
+static void testDecimalColumnRoundTripsExactValues(void) {
+	NSURL *directory = MADSelectMakeTempDirectory();
+	MADDataTableFast *table = MADSelectFastTable(directory);
+	MADDataColumn *column = [MADDataColumn newDataColumnWithIdentifier:@"amount"];
+	column.fieldName = column.identifier;
+	column.type = MADDataTypeDecimal;
+	[table addColumn:column];
+	NSArray *texts = @[
+		@"1158.38",
+		@"12345678901234567890123456789012345678",
+		@"-0.005",
+		@"0",
+		@"9007199254740992.01",
+	];
+	for (NSString *text in texts) {
+		[table addRowWithDataForFieldKeys:@{@"amount": [NSDecimalNumber decimalNumberWithString:text]}];
+	}
+	for (NSUInteger i = 0; i < texts.count; i++) {
+		id value = [table objectAtRow:i column:0];
+		MAD_PASS([value isKindOfClass:[NSDecimalNumber class]], "the decimal read yields NSDecimalNumber");
+		MAD_PASS_EQUAL(MADDecimalCanonicalString([(NSDecimalNumber *)value stringValue]), texts[i], "the exact decimal text survives the cache");
+	}
+	MADSelectRemoveTempDirectory(directory);
+}
+
+static void testDecimalColumnSortsNumerically(void) {
+	NSURL *directory = MADSelectMakeTempDirectory();
+	MADDataTableFast *table = MADSelectFastTable(directory);
+	MADDataColumn *column = [MADDataColumn newDataColumnWithIdentifier:@"field"];
+	column.fieldName = column.identifier;
+	column.type = MADDataTypeDecimal;
+	[table addColumn:column];
+	for (NSString *text in @[@"10", @"2.5", @"-1", @"1.10"]) {
+		[table addRowWithDataForFieldKeys:@{@"field": [NSDecimalNumber decimalNumberWithString:text]}];
+	}
+	[table sortUsingDescriptors:@[[NSSortDescriptor sortDescriptorWithKey:@"field" ascending:YES]]];
+	NSMutableArray *ordered = [NSMutableArray array];
+	for (NSDictionary *row in [table enumeratorForKeyObjectsSorted]) {
+		id value = row[@"field"];
+		MAD_PASS([value isKindOfClass:[NSDecimalNumber class]], "the sorted read yields NSDecimalNumber");
+		[ordered addObject:MADDecimalCanonicalString([(NSDecimalNumber *)value stringValue])];
+	}
+	MAD_PASS_EQUAL(ordered, (@[@"-1", @"1.1", @"2.5", @"10"]), "decimal keys order numerically");
+	MADSelectRemoveTempDirectory(directory);
+}
+
+static MADFlatSelectQuery *MADSelectDecimalAggregateQuery(NSString *sql) {
+	MADFlatSelectQuery *query = [[MADFlatSelectQuery alloc] initWithObject:nil];
+	query.sql = sql;
+	query.binaryBindings = [NSMutableArray array];
+	query.resultDataType = MADDataTypeDecimal;
+	return query;
+}
+
+static void testDecimalAggregatesAreExact(void) {
+	NSURL *directory = MADSelectMakeTempDirectory();
+	MADDataTableFast *table = MADSelectFastTable(directory);
+	MADDataColumn *column = [MADDataColumn newDataColumnWithIdentifier:@"amount"];
+	column.fieldName = column.identifier;
+	column.type = MADDataTypeDecimal;
+	[table addColumn:column];
+	for (NSString *text in @[@"0.10", @"0.20", @"9007199254740992.01"]) {
+		[table addRowWithDataForFieldKeys:@{@"amount": [NSDecimalNumber decimalNumberWithString:text]}];
+	}
+	NSString *columnKey = table.columnKeys[0];
+	NSString *tableName = table.tableName;
+	id sum = [table runSelectQuery:MADSelectDecimalAggregateQuery([NSString stringWithFormat:@"SELECT mad_decimal_sum(%@) FROM %@", columnKey, tableName])];
+	MAD_PASS([sum isKindOfClass:[NSDecimalNumber class]], "SUM yields a decimal");
+	MAD_PASS_EQUAL(MADDecimalCanonicalString([(NSDecimalNumber *)sum stringValue]), @"9007199254740992.31", "SUM is exact");
+	id min = [table runSelectQuery:MADSelectDecimalAggregateQuery([NSString stringWithFormat:@"SELECT mad_decimal_min(%@) FROM %@", columnKey, tableName])];
+	MAD_PASS_EQUAL(MADDecimalCanonicalString([(NSDecimalNumber *)min stringValue]), @"0.1", "MIN is exact");
+	id max = [table runSelectQuery:MADSelectDecimalAggregateQuery([NSString stringWithFormat:@"SELECT mad_decimal_max(%@) FROM %@", columnKey, tableName])];
+	MAD_PASS_EQUAL(MADDecimalCanonicalString([(NSDecimalNumber *)max stringValue]), @"9007199254740992.01", "MAX is exact");
+	id avg = [table runSelectQuery:MADSelectDecimalAggregateQuery([NSString stringWithFormat:@"SELECT mad_decimal_avg(%@) FROM %@", columnKey, tableName])];
+	MAD_PASS_EQUAL(MADDecimalCanonicalString([(NSDecimalNumber *)avg stringValue]), @"3002399751580330.77", "AVG is exact");
+	id empty = [table runSelectQuery:MADSelectDecimalAggregateQuery([NSString stringWithFormat:@"SELECT mad_decimal_sum(%@) FROM %@ WHERE rowid = -1", columnKey, tableName])];
+	MAD_PASS_EQUAL(empty, [NSNull null], "an empty decimal SUM is NULL");
+	MADSelectRemoveTempDirectory(directory);
+}
+
+static void testDecimalGroupKeyEqualityUsesCanonicalValue(void) {
+	NSURL *directory = MADSelectMakeTempDirectory();
+	MADDataTableFast *table = MADSelectFastTable(directory);
+	MADDataColumn *column = [MADDataColumn newDataColumnWithIdentifier:@"amount"];
+	column.fieldName = column.identifier;
+	column.type = MADDataTypeDecimal;
+	[table addColumn:column];
+	[table addRowWithDataForFieldKeys:@{@"amount": [NSDecimalNumber decimalNumberWithString:@"1158.38"]}];
+	[table addRowWithDataForFieldKeys:@{@"amount": [NSDecimalNumber decimalNumberWithString:@"2.50"]}];
+	[table sortUsingDescriptors:@[[NSSortDescriptor sortDescriptorWithKey:@"amount" ascending:YES]]];
+	NSArray *matches = [table objectsForGroupKeys:@[[NSDecimalNumber decimalNumberWithString:@"1158.380"]]];
+	MAD_PASS(matches.count == (NSUInteger)1, "the canonical decimal group key matches one row");
+	if (matches.count == 1) {
+		MAD_PASS_EQUAL(MADDecimalCanonicalString([(NSDecimalNumber *)matches.firstObject[@"amount"] stringValue]), @"1158.38", "the matched decimal is exact");
+	}
+	MADSelectRemoveTempDirectory(directory);
+}
+
+static void testDecimalAggregateRejectsNonFiniteValue(void) {
+	NSURL *directory = MADSelectMakeTempDirectory();
+	MADDataTableFast *table = MADSelectFastTable(directory);
+	MADDataColumn *column = [MADDataColumn newDataColumnWithIdentifier:@"amount"];
+	column.fieldName = column.identifier;
+	column.type = MADDataTypeDecimal;
+	[table addColumn:column];
+	[table addRowWithDataForFieldKeys:@{@"amount": [NSDecimalNumber decimalNumberWithString:@"NaN"]}];
+	NSString *columnKey = table.columnKeys[0];
+	NSString *tableName = table.tableName;
+	id result = [table runSelectQuery:MADSelectDecimalAggregateQuery([NSString stringWithFormat:@"SELECT mad_decimal_sum(%@) FROM %@", columnKey, tableName])];
+	MAD_PASS(result == nil, "a non-finite decimal must fail the aggregate, not produce a result");
+	MADSelectRemoveTempDirectory(directory);
+}
+
 MAD_TEST_MAIN("MADDataTableFastSelectTests",
 	MAD_TEST(testGroupKeysProducePositionalColumnValuePairs),
 	MAD_TEST(testEmptyGroupKeysProduceAnEmptyClause),
@@ -280,4 +398,9 @@ MAD_TEST_MAIN("MADDataTableFastSelectTests",
 	MAD_TEST(testSelectLimitOffsetWithATextColumnOrdersWithLSASC),
 	MAD_TEST(testSelectLimitOffsetWithANumericColumnOrdersPlainly),
 	MAD_TEST(testEnumeratorOrdersNumericKeysNumerically),
-	MAD_TEST(testEnumeratorOrdersTextKeysCaseInsensitively));
+	MAD_TEST(testEnumeratorOrdersTextKeysCaseInsensitively),
+	MAD_TEST(testDecimalColumnRoundTripsExactValues),
+	MAD_TEST(testDecimalColumnSortsNumerically),
+	MAD_TEST(testDecimalAggregatesAreExact),
+	MAD_TEST(testDecimalGroupKeyEqualityUsesCanonicalValue),
+	MAD_TEST(testDecimalAggregateRejectsNonFiniteValue));

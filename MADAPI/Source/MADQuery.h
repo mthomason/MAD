@@ -10,6 +10,7 @@
 #define MADAPI_Reports_MTQuery_h
 
 #import <Foundation/NSObject.h>
+#import <MADFoundation/MADDataType.h>
 
 #pragma mark Types of specific paramamters accepted for each query
 
@@ -36,6 +37,9 @@ extern NSString * const MADIdentifierROWID;
 
 @protocol MADQueryDataTableProtocol <NSObject>
 	@property (nonatomic, strong) MADDataTable *dataTable;
+@end
+@protocol MADQueryResultDataTypeProtocol <NSObject>
+	@property (nonatomic, readonly) MADDataType resultDataType;
 @end
 @protocol MADQueryDatabaseRangeProtocol <NSObject>
 	@property (nonatomic, assign) NSUInteger limit;

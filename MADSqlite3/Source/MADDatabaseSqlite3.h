@@ -81,6 +81,9 @@ int compare_string_utf8_localized_asc_collation(void* data, int len1, const void
 void mad_sqlite3Err(int rc, const char **errName, const char **errMsg);
 
 + (MADResult *)databaseResultValue:(void *)statement columnNumber:(int)columnNumber;
+/// Reads a cache value and converts the exact-decimal TEXT storage of a Decimal or
+/// Number column back to NSDecimalNumber (legacy REAL storage stays NSNumber).
++ (MADResult *)databaseResultValue:(void *)statement columnNumber:(int)columnNumber dataType:(MADDataType)dataType;
 + (MADResult *)databaseResultValueCast: (void * /* sqlite3_stmt * */)statement
 					   forColumnNumber: (int)columnCounter
 							  withType: (MADDataType)type;

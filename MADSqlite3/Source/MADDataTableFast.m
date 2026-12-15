@@ -1509,9 +1509,18 @@ static os_log_t mlog;
 		[databaseForSelects bindStatement:(void **)&statement withBindings:dataBinding];
 	}
 	
-	if (success && sqlite3_step(statement) == SQLITE_ROW) {
+	int stepResult = success ? sqlite3_step(statement) : SQLITE_ERROR;
+	if (success && stepResult == SQLITE_ROW) {
+		MADDataType resultDataType = MADDataTypeUnknown;
+		if ([query conformsToProtocol: @protocol(MADQueryResultDataTypeProtocol)]) {
+			resultDataType = ((id <MADQueryResultDataTypeProtocol>)query).resultDataType;
+		}
 		result = [MADDatabaseSqlite3 databaseResultValue: statement
-											columnNumber: 0];
+											columnNumber: 0
+												dataType: resultDataType];
+	} else if (success && stepResult != SQLITE_DONE) {
+		os_log_error(mlog, "[MADDataTableFast %p runSelectQuery] step failed: %s", self,
+					 sqlite3_errmsg(databaseForSelects->_database));
 	}
 	NSAssert(success, @"%s", sqlite3_errmsg(databaseForSelects->_database));
 	
@@ -1527,10 +1536,11 @@ static os_log_t mlog;
 
 - (id)newCurrentObject:(sqlite3_stmt *)statement fieldKey:(NSString *)fieldKey {
 	NSDictionary *currentObject = [[NSMutableDictionary alloc] initWithCapacity:2];
+	MADDataColumn *dataColumn = self.columns[fieldKey];
 	NSObject <NSCopying, NSSecureCoding> *columnValue = [MADDatabaseSqlite3 databaseResultValue: statement
-																				   columnNumber: 0];
+																				   columnNumber: 0
+																					   dataType: dataColumn.type];
 	if (columnValue != nil) {
-		MADDataColumn *dataColumn = self.columns[fieldKey];
 		[currentObject setValue: columnValue
 						 forKey: dataColumn.identifier];
 	}
@@ -1544,10 +1554,11 @@ static os_log_t mlog;
 	int columnCounter = 0;
 	for (NSString *key in self.columnKeys) {
 		//@autoreleasepool {
+		MADDataColumn *dataColumn = self.columns[key];
 		MADResult *columnValue = [MADDatabaseSqlite3 databaseResultValue: statement
-															columnNumber: columnCounter];
+															columnNumber: columnCounter
+																dataType: dataColumn.type];
 		if (columnValue != nil) {
-			MADDataColumn *dataColumn = self.columns[key];
 			[currentObject setValue: columnValue
 							 forKey: dataColumn.identifier];
 		}

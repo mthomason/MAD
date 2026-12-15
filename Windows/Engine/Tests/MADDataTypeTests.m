@@ -11,6 +11,7 @@
 
 #import "MADTestSupport.h"
 #import <MADFoundation/MADDataType.h>
+#import <Foundation/NSDecimalNumber.h>
 #import <MADFoundation/NSData+Comparison.h>
 
 static void testEnumRawValues(void) {
@@ -69,9 +70,54 @@ static void testSortSelectorForNumericAndOthers(void) {
 	MAD_PASS(MADDataTypeSelectorForSorting(MADDataTypeNull) == @selector(compare:), "null sorts with compare:");
 }
 
+#pragma mark - Exact decimal helpers
+
+static void testDecimalCanonicalAndExactRange(void) {
+	MAD_PASS_EQUAL(MADDecimalCanonicalString(@"1158.38"), @"1158.38", "plain decimal canonicalises");
+	MAD_PASS_EQUAL(MADDecimalCanonicalString(@"  +001158.3800 "), @"1158.38", "sign spaces and trailing zeros normalise");
+	MAD_PASS_EQUAL(MADDecimalCanonicalString(@"-0.00"), @"0", "negative zero becomes zero");
+	MAD_PASS_EQUAL(MADDecimalCanonicalString(@"1.25e2"), @"125", "positive exponent expands");
+	MAD_PASS_EQUAL(MADDecimalCanonicalString(@"1e-3"), @"0.001", "negative exponent expands");
+	MAD_PASS_EQUAL(MADDecimalCanonicalString(@"12345678901234567890123456789012345678"),
+				   @"12345678901234567890123456789012345678", "38 significant digits fit");
+	MAD_PASS(MADDecimalCanonicalString(@"123456789012345678901234567890123456789") == nil,
+			 "39 significant digits are rejected");
+	MAD_PASS(MADDecimalCanonicalString(@"0.123456789012345678901234567890123456789") == nil,
+			 "39 fractional digits are rejected");
+	MAD_PASS(MADDecimalCanonicalString(@"not-a-number") == nil, "non-decimal text is rejected");
+	MAD_PASS(MADDecimalCanonicalString(@"1e999999") == nil, "an excessive exponent is rejected");
+	MAD_PASS(MADDecimalStringIsNonFinite(@"NaN"), "NaN is classified non-finite");
+	MAD_PASS(MADDecimalStringIsNonFinite(@"-Infinity"), "-Infinity is classified non-finite");
+	MAD_PASS(!MADDecimalStringIsNonFinite(@"1.0"), "finite text is not non-finite");
+
+	NSDecimalNumber *parsed = MADDecimalNumberFromString(@"1158.380");
+	MAD_PASS_EQUAL(parsed.stringValue, @"1158.38", "parsed NSDecimalNumber keeps the digits");
+	MAD_PASS(MADDecimalNumberFromString(@"NaN") == nil, "NaN does not produce a decimal");
+}
+
+static void testDecimalRoundingAndExactComparison(void) {
+	MAD_PASS_EQUAL(MADDecimalStringAtScale(@"1158.3799999999999", 2), @"1158.38", "binary artifact rounds to scale");
+	MAD_PASS_EQUAL(MADDecimalStringAtScale(@"2.345", 2), @"2.35", "positive tie rounds away from zero");
+	MAD_PASS_EQUAL(MADDecimalStringAtScale(@"-2.345", 2), @"-2.35", "negative tie rounds away from zero");
+	MAD_PASS_EQUAL(MADDecimalStringAtScale(@"-0.004", 2), @"0.00", "small negative rounds to zero without sign");
+	MAD_PASS_EQUAL(MADDecimalStringAtScale(@"-0.00", 2), @"0.00", "negative zero stays unsigned");
+	MAD_PASS_EQUAL(MADDecimalStringAtScale(@"1E-3", 2), @"0.00", "scientific tiny value rounds to zero");
+	MAD_PASS_EQUAL(MADDecimalStringAtScale(@"1234.5", 2), @"1234.50", "shorter fraction is padded");
+	MAD_PASS_EQUAL(MADDecimalStringAtScale(@"1e10", 2), @"10000000000.00", "positive exponent is padded");
+	MAD_PASS_EQUAL(MADDecimalStringAtScale(@"not-a-number", 2), @"not-a-number", "non-decimal text is returned unchanged");
+
+	MAD_PASS(MADDecimalStringCompare(@"-10", @"-2.5") == NSOrderedAscending, "negative ordering");
+	MAD_PASS(MADDecimalStringCompare(MADDecimalCanonicalString(@"2.50"), MADDecimalCanonicalString(@"2.5")) == NSOrderedSame, "equivalent canonical decimal strings compare equal");
+	MAD_PASS(MADDecimalStringCompare(@"1.10", @"1.2") == NSOrderedAscending, "fractional ordering");
+	MAD_PASS(MADDecimalStringCompare(@"9007199254740993", @"9007199254740992") == NSOrderedDescending,
+			 "exact comparison beyond double precision");
+}
+
 MAD_TEST_MAIN("MADDataTypeTests",
 	MAD_TEST(testEnumRawValues),
 	MAD_TEST(testNameMapping),
 	MAD_TEST(testSortSelectorForString),
 	MAD_TEST(testSortSelectorForBlob),
-	MAD_TEST(testSortSelectorForNumericAndOthers));
+	MAD_TEST(testSortSelectorForNumericAndOthers),
+	MAD_TEST(testDecimalCanonicalAndExactRange),
+	MAD_TEST(testDecimalRoundingAndExactComparison));

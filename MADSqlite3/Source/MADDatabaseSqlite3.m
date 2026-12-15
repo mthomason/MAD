@@ -51,6 +51,8 @@
 #import <Foundation/NSData.h>
 #import <Foundation/NSCalendar.h>
 #import <Foundation/NSValue.h>
+#import <Foundation/NSDecimalNumber.h>
+#include <math.h>
 
 #import <string.h>
 #import <stdlib.h>
@@ -85,6 +87,261 @@ BOOL Sqlite3StepResultOK(int result) {
 //  agree, or group boundaries land in the wrong place.
 int compare_string_utf8_localized_asc_collation(void *__unused data, int len1, const void *arg1, int len2, const void *arg2) {
 	return (int)MADStringOrderedCompareUTF8(arg1, (NSUInteger)abs(len1), arg2, (NSUInteger)abs(len2));
+}
+
+/// Numeric order for the exact decimal TEXT stored in cache columns.  Values are
+/// canonical decimal strings; malformed legacy text falls back to byte order.
+int compare_decimal_collation(void *__unused data, int len1, const void *arg1, int len2, const void *arg2) {
+	return MADDecimalBytesCompare(arg1, len1, arg2, len2);
+}
+
+static NSInteger MADSQLiteDecimalScaleForCanonical(NSString *canonical) {
+	NSRange dot = [canonical rangeOfString:@"."];
+	if (dot.location == NSNotFound) return 0;
+	return (NSInteger)(canonical.length - dot.location - 1);
+}
+
+static BOOL MADSQLiteDecimalAggregateValue(sqlite3_value *value,
+										   NSString **outCanonical,
+										   NSString **outFailure) {
+	if (outFailure != NULL) *outFailure = nil;
+	int type = sqlite3_value_type(value);
+	if (type == SQLITE_INTEGER) {
+		if (outCanonical != NULL) {
+			*outCanonical = [NSString stringWithFormat:@"%lld", sqlite3_value_int64(value)];
+		}
+		return YES;
+	}
+	if (type == SQLITE_FLOAT) {
+		double number = sqlite3_value_double(value);
+		if (!isfinite(number)) {
+			if (outFailure != NULL) *outFailure = @"The non-finite value is not a representable exact decimal.";
+			return NO;
+		}
+		NSString *text = [NSString stringWithFormat:@"%.17g", number];
+		NSString *canonical = MADDecimalCanonicalString(text);
+		if (canonical == nil) {
+			if (outFailure != NULL) *outFailure = @"The floating value is outside the supported exact decimal range.";
+			return NO;
+		}
+		if (outCanonical != NULL) *outCanonical = canonical;
+		return YES;
+	}
+	if (type != SQLITE_TEXT) {
+		if (outFailure != NULL) *outFailure = @"The value is not a representable exact decimal.";
+		return NO;
+	}
+	const unsigned char *bytes = sqlite3_value_text(value);
+	int byteCount = sqlite3_value_bytes(value);
+	if (bytes == NULL) {
+		if (outFailure != NULL) *outFailure = @"The value is not a representable exact decimal.";
+		return NO;
+	}
+	NSString *text = [[NSString alloc] initWithBytes:bytes length:(NSUInteger)byteCount encoding:NSUTF8StringEncoding];
+	if (text == nil) {
+		if (outFailure != NULL) *outFailure = @"The value is not a representable exact decimal.";
+		return NO;
+	}
+	if (MADDecimalStringIsNonFinite(text)) {
+		if (outFailure != NULL) {
+			*outFailure = [NSString stringWithFormat:@"The non-finite value '%@' is not a representable exact decimal.", text];
+		}
+		return NO;
+	}
+	NSString *canonical = MADDecimalCanonicalString(text);
+	if (canonical == nil) {
+		if (outFailure != NULL) *outFailure = [NSString stringWithFormat:
+			@"The value '%@' is outside the supported exact decimal range.", text];
+		return NO;
+	}
+	if (outCanonical != NULL) *outCanonical = canonical;
+	return YES;
+}
+
+static NSMutableDictionary *MADSQLiteDecimalAggregateState(sqlite3_context *context) {
+	void **slot = sqlite3_aggregate_context(context, (int)sizeof(void *));
+	if (slot == NULL) return nil;
+	if (*slot == NULL) {
+		NSMutableDictionary *state = [[NSMutableDictionary alloc] init];
+		*slot = (__bridge_retained void *)state;
+		return state;
+	}
+	return (__bridge NSMutableDictionary *)(*slot);
+}
+
+static void MADSQLiteDecimalAggregateFail(NSMutableDictionary *state, NSString *message) {
+	if (state == nil) return;
+	if (state[@"error"] == nil) {
+		state[@"error"] = message.length > 0 ? message : @"The exact decimal aggregate is not representable.";
+	}
+}
+
+static void MADSQLiteDecimalSumStep(sqlite3_context *context, int count, sqlite3_value **values) {
+	if (count < 1 || sqlite3_value_type(values[0]) == SQLITE_NULL) return;
+	NSMutableDictionary *state = MADSQLiteDecimalAggregateState(context);
+	if (state == nil || state[@"error"] != nil) return;
+	NSString *canonical = nil;
+	NSString *failure = nil;
+	if (!MADSQLiteDecimalAggregateValue(values[0], &canonical, &failure)) {
+		MADSQLiteDecimalAggregateFail(state, failure);
+		return;
+	}
+	NSDecimalNumber *number = MADDecimalNumberFromString(canonical);
+	if (number == nil) {
+		MADSQLiteDecimalAggregateFail(state, @"The value is not a representable exact decimal.");
+		return;
+	}
+	NSInteger scale = MADSQLiteDecimalScaleForCanonical(canonical);
+	NSDecimalNumber *sum = state[@"sum"];
+	if (sum == nil) {
+		state[@"sum"] = number;
+		state[@"scale"] = @(scale);
+		state[@"count"] = @([state[@"count"] unsignedLongLongValue] + 1);
+		return;
+	}
+	NSInteger newScale = MAX([state[@"scale"] integerValue], scale);
+	NSDecimalNumberHandler *handler =
+		[NSDecimalNumberHandler decimalNumberHandlerWithRoundingMode: NSRoundPlain
+															   scale: (short)newScale
+													raiseOnExactness: YES
+													 raiseOnOverflow: YES
+													raiseOnUnderflow: YES
+													raiseOnDivideByZero: YES];
+	@try {
+		sum = [sum decimalNumberByAdding: number withBehavior: handler];
+	} @catch (NSException *exception) {
+		MADSQLiteDecimalAggregateFail(state, @"The exact decimal aggregate is outside the supported range.");
+		return;
+	}
+	if (sum == nil || MADDecimalCanonicalString(sum.stringValue) == nil) {
+		MADSQLiteDecimalAggregateFail(state, @"The exact decimal aggregate is outside the supported range.");
+		return;
+	}
+	state[@"sum"] = sum;
+	state[@"scale"] = @(newScale);
+	state[@"count"] = @([state[@"count"] unsignedLongLongValue] + 1);
+}
+
+static void MADSQLiteDecimalSumFinal(sqlite3_context *context) {
+	void **slot = sqlite3_aggregate_context(context, 0);
+	if (slot == NULL || *slot == NULL) {
+		sqlite3_result_null(context);
+		return;
+	}
+	NSMutableDictionary *state = (__bridge_transfer NSMutableDictionary *)(*slot);
+	*slot = NULL;
+	NSString *error = state[@"error"];
+	if (error.length > 0) {
+		sqlite3_result_error(context, error.UTF8String, -1);
+		return;
+	}
+	NSDecimalNumber *sum = state[@"sum"];
+	if (sum == nil) {
+		sqlite3_result_null(context);
+		return;
+	}
+	NSString *text = MADDecimalCanonicalString(sum.stringValue);
+	if (text == nil) {
+		sqlite3_result_error(context, "The exact decimal aggregate is not representable.", -1);
+		return;
+	}
+	sqlite3_result_text(context, text.UTF8String, -1, SQLITE_TRANSIENT);
+}
+
+static void MADSQLiteDecimalAvgFinal(sqlite3_context *context) {
+	void **slot = sqlite3_aggregate_context(context, 0);
+	if (slot == NULL || *slot == NULL) {
+		sqlite3_result_null(context);
+		return;
+	}
+	NSMutableDictionary *state = (__bridge_transfer NSMutableDictionary *)(*slot);
+	*slot = NULL;
+	NSString *error = state[@"error"];
+	if (error.length > 0) {
+		sqlite3_result_error(context, error.UTF8String, -1);
+		return;
+	}
+	NSDecimalNumber *sum = state[@"sum"];
+	unsigned long long count = [state[@"count"] unsignedLongLongValue];
+	if (sum == nil || count == 0) {
+		sqlite3_result_null(context);
+		return;
+	}
+	NSInteger resultScale = MAX((NSInteger)6, (NSInteger)[state[@"scale"] integerValue]);
+	if (resultScale > 38) {
+		sqlite3_result_error(context, "The exact decimal AVG result is not representable.", -1);
+		return;
+	}
+	NSString *divisorText = [NSString stringWithFormat:@"%llu", count];
+	NSDecimalNumber *divisor = MADDecimalNumberFromString(divisorText);
+	if (divisor == nil) {
+		sqlite3_result_error(context, "The exact decimal AVG result is not representable.", -1);
+		return;
+	}
+	NSDecimalNumberHandler *handler =
+		[NSDecimalNumberHandler decimalNumberHandlerWithRoundingMode: NSRoundPlain
+															   scale: (short)resultScale
+													raiseOnExactness: NO
+													 raiseOnOverflow: YES
+													raiseOnUnderflow: YES
+													raiseOnDivideByZero: YES];
+	NSDecimalNumber *average = nil;
+	@try {
+		average = [sum decimalNumberByDividingBy: divisor withBehavior: handler];
+	} @catch (NSException *exception) {
+		sqlite3_result_error(context, "The exact decimal AVG result is not representable.", -1);
+		return;
+	}
+	NSString *text = average != nil ? MADDecimalCanonicalString(average.stringValue) : nil;
+	if (text == nil) {
+		sqlite3_result_error(context, "The exact decimal AVG result is not representable.", -1);
+		return;
+	}
+	sqlite3_result_text(context, text.UTF8String, -1, SQLITE_TRANSIENT);
+}
+
+static void MADSQLiteDecimalMinMaxStep(sqlite3_context *context, int count, sqlite3_value **values) {
+	if (count < 1 || sqlite3_value_type(values[0]) == SQLITE_NULL) return;
+	NSMutableDictionary *state = MADSQLiteDecimalAggregateState(context);
+	if (state == nil || state[@"error"] != nil) return;
+	NSString *canonical = nil;
+	NSString *failure = nil;
+	if (!MADSQLiteDecimalAggregateValue(values[0], &canonical, &failure)) {
+		MADSQLiteDecimalAggregateFail(state, failure);
+		return;
+	}
+	NSString *best = state[@"best"];
+	if (best == nil) {
+		state[@"best"] = canonical;
+		return;
+	}
+	BOOL wantMaximum = sqlite3_user_data(context) != NULL;
+	NSComparisonResult order = MADDecimalStringCompare(canonical, best);
+	if ((wantMaximum && order == NSOrderedDescending) ||
+		(!wantMaximum && order == NSOrderedAscending)) {
+		state[@"best"] = canonical;
+	}
+}
+
+static void MADSQLiteDecimalMinMaxFinal(sqlite3_context *context) {
+	void **slot = sqlite3_aggregate_context(context, 0);
+	if (slot == NULL || *slot == NULL) {
+		sqlite3_result_null(context);
+		return;
+	}
+	NSMutableDictionary *state = (__bridge_transfer NSMutableDictionary *)(*slot);
+	*slot = NULL;
+	NSString *error = state[@"error"];
+	if (error.length > 0) {
+		sqlite3_result_error(context, error.UTF8String, -1);
+		return;
+	}
+	NSString *best = state[@"best"];
+	if (best == nil) {
+		sqlite3_result_null(context);
+		return;
+	}
+	sqlite3_result_text(context, best.UTF8String, -1, SQLITE_TRANSIENT);
 }
 
 #ifdef MAD_MTDatabaseSqlite3_DEBUG
@@ -404,6 +661,26 @@ static void MADDatabaseSqlite3ParseTypeWidthScale(NSString *typeText, int64_t *o
 									SQLITE_UTF8, (struct sqlite3 *)_database,
 									compare_string_utf8_localized_asc_collation, NULL) == SQLITE_OK;
 		NSAssert(databaseOpen, @"Error: failed to create collation: '%s, %s'.", __PRETTY_FUNCTION__, sqlite3_errmsg((struct sqlite3 *)_database));
+		databaseOpen = sqlite3_create_collation_v2((struct sqlite3 *)_database, "MAD_DECIMAL",
+									SQLITE_UTF8, NULL,
+									compare_decimal_collation, NULL) == SQLITE_OK;
+		NSAssert(databaseOpen, @"Error: failed to create decimal collation: '%s, %s'.", __PRETTY_FUNCTION__, sqlite3_errmsg((struct sqlite3 *)_database));
+		databaseOpen = sqlite3_create_function((struct sqlite3 *)_database, "mad_decimal_sum", 1,
+									SQLITE_UTF8, NULL, NULL,
+									MADSQLiteDecimalSumStep, MADSQLiteDecimalSumFinal) == SQLITE_OK;
+		NSAssert(databaseOpen, @"Error: failed to create mad_decimal_sum: '%s, %s'.", __PRETTY_FUNCTION__, sqlite3_errmsg((struct sqlite3 *)_database));
+		databaseOpen = sqlite3_create_function((struct sqlite3 *)_database, "mad_decimal_avg", 1,
+									SQLITE_UTF8, NULL, NULL,
+									MADSQLiteDecimalSumStep, MADSQLiteDecimalAvgFinal) == SQLITE_OK;
+		NSAssert(databaseOpen, @"Error: failed to create mad_decimal_avg: '%s, %s'.", __PRETTY_FUNCTION__, sqlite3_errmsg((struct sqlite3 *)_database));
+		databaseOpen = sqlite3_create_function((struct sqlite3 *)_database, "mad_decimal_min", 1,
+									SQLITE_UTF8, (void *)0, NULL,
+									MADSQLiteDecimalMinMaxStep, MADSQLiteDecimalMinMaxFinal) == SQLITE_OK;
+		NSAssert(databaseOpen, @"Error: failed to create mad_decimal_min: '%s, %s'.", __PRETTY_FUNCTION__, sqlite3_errmsg((struct sqlite3 *)_database));
+		databaseOpen = sqlite3_create_function((struct sqlite3 *)_database, "mad_decimal_max", 1,
+									SQLITE_UTF8, (void *)1, NULL,
+									MADSQLiteDecimalMinMaxStep, MADSQLiteDecimalMinMaxFinal) == SQLITE_OK;
+		NSAssert(databaseOpen, @"Error: failed to create mad_decimal_max: '%s, %s'.", __PRETTY_FUNCTION__, sqlite3_errmsg((struct sqlite3 *)_database));
 		
 #ifdef MAD_MTDatabaseSqlite3_DEBUG
 #warning Tracing enabled
@@ -664,6 +941,18 @@ static void MADSqlite3LogBindViolation(MADDataType datatype, Class valueClass) {
 				break;
 			}
 
+			case MADDataTypeDecimal: {
+				if ([databinding.value isKindOfClass:[NSString class]]) {
+					NSString *text = (NSString *)databinding.value;
+					int sqlite3_bind_result = sqlite3_bind_text(*statement, (int)databinding.columnNumber,
+																text.UTF8String, (int)strlen(text.UTF8String), SQLITE_TRANSIENT);
+					if (sqlite3_bind_result != SQLITE_OK) {
+						os_log_error(GetSqlite3Log(), "%s Error: %s", __PRETTY_FUNCTION__, sqlite3_errmsg(_database));
+					}
+					return sqlite3_bind_result == SQLITE_OK;
+				}
+				break;
+			}
 			case MADDataTypeString: {
 				if ([databinding.value isKindOfClass:[NSString class]]) {
 					int sqlite3_bind_result = sqlite3_bind_text(*statement, (int)databinding.columnNumber, ((NSString *)databinding.value).UTF8String, (int)strlen(((NSString *)databinding.value).UTF8String), SQLITE_TRANSIENT);
@@ -1766,6 +2055,21 @@ void mad_sqlite3Err(int rc, const char **errName, const char **errMsg) {
 	return [NSNull null];
 }
 
++ (__kindof NSObject <NSCopying, NSSecureCoding> *)databaseResultValue:(void *)statement
+									  columnNumber:(int)columnNumber
+										  dataType:(MADDataType)dataType {
+	__kindof NSObject <NSCopying, NSSecureCoding> *raw = [self databaseResultValue:statement columnNumber:columnNumber];
+	if (dataType == MADDataTypeDecimal &&
+		[raw isKindOfClass:[NSString class]]) {
+		NSString *text = (NSString *)raw;
+		if (!MADDecimalStringIsNonFinite(text)) {
+			NSDecimalNumber *number = MADDecimalNumberFromString(text);
+			if (number != nil) return number;
+		}
+	}
+	return raw;
+}
+
 + (NSObject <NSCopying, NSSecureCoding> *)databaseResultValueCast: (void * /* sqlite3_stmt * */)statement
 												  forColumnNumber: (int)columnCounter
 														 withType: (MADDataType)type {
@@ -1885,6 +2189,8 @@ void mad_sqlite3Err(int rc, const char **errName, const char **errMsg) {
 			columnAffinity = @"REAL";
 			break;
 		case MADDataTypeDecimal:
+			columnAffinity = @"TEXT COLLATE MAD_DECIMAL";
+			break;
 		case MADDataTypeNumber:
 			columnAffinity = @"NUMERIC";
 			break;

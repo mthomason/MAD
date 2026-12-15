@@ -216,9 +216,10 @@
 	int columnCounter = 0;
 	for (NSString *key in _columnKeys) {
 		@autoreleasepool {
-			__kindof NSObject <NSCopying, NSSecureCoding> *columnValue = [MADDatabaseSqlite3 databaseResultValue:_statement
-																									columnNumber:columnCounter];
 			MADDataColumn *dataColumn = [_columns objectForKey:key];
+			__kindof NSObject <NSCopying, NSSecureCoding> *columnValue = [MADDatabaseSqlite3 databaseResultValue:_statement
+																									columnNumber:columnCounter
+																										dataType:dataColumn.type];
 			[currentObject setValue:columnValue forKey:dataColumn.identifier];
 			columnCounter++;
 		}

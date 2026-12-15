@@ -190,7 +190,7 @@ static void testSqlite3NativeType(void) {
 	MAD_PASS_EQUAL([MADDatabaseSqlite3 sqlite3NativeType:MADDataTypeBlob], @"NONE", "Blob stores as NONE");
 	MAD_PASS_EQUAL([MADDatabaseSqlite3 sqlite3NativeType:MADDataTypeFloat], @"REAL", "Float stores as REAL");
 	MAD_PASS_EQUAL([MADDatabaseSqlite3 sqlite3NativeType:MADDataTypeDouble], @"REAL", "Double stores as REAL");
-	MAD_PASS_EQUAL([MADDatabaseSqlite3 sqlite3NativeType:MADDataTypeDecimal], @"NUMERIC", "Decimal stores as NUMERIC");
+	MAD_PASS_EQUAL([MADDatabaseSqlite3 sqlite3NativeType:MADDataTypeDecimal], @"TEXT COLLATE MAD_DECIMAL", "Decimal stores exact decimal text");
 	MAD_PASS_EQUAL([MADDatabaseSqlite3 sqlite3NativeType:MADDataTypeNumber], @"NUMERIC", "Number stores as NUMERIC");
 	MAD_PASS_EQUAL([MADDatabaseSqlite3 sqlite3NativeType:MADDataTypeUnknown], @"TEXT", "Unknown stores as TEXT");
 }
