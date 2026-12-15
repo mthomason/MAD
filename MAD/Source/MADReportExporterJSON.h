@@ -29,7 +29,7 @@
 //  given; docs/project/registers/BUGS.md, the byte-identity entry).
 //
 //  json-report is this class with one more member, "report" (MADReportExporterJSONReport);
-//  the subclassing seam is -appendEntriesToJSON:source:.
+//  the subclassing seam is -writeEntriesToSink:source:error:.
 //
 
 #ifndef MAD_MADReportExporterJSON_h
@@ -41,14 +41,41 @@
 
 NS_ASSUME_NONNULL_BEGIN
 
-@class MADReportExportSource;
+@class MADReportExportSource, MADReportExportWriter;
+
+/// The buffered text sink the JSON exporters write through.  A sink opened on an
+/// export writer flushes chunks as it goes, so the rows never accumulate in
+/// memory; one opened on an NSMutableString keeps the in-memory append API.
+@interface MADReportJSONSink : NSObject
+
+- (instancetype)initWithWriter:(MADReportExportWriter *)writer;
+- (instancetype)initWithMutableString:(NSMutableString *)string;
+
+- (void)appendString:(NSString *)string;
+- (void)appendFormat:(NSString *)format, ... NS_FORMAT_FUNCTION(1, 2);
+
+/// The first write or encoding failure, or nil while the sink is healthy.
+@property (nonatomic, readonly, nullable) NSError *error;
+
+/// Flushes and finishes the underlying writer.  Returns NO and fills `error` on
+/// failure, leaving a file destination untouched.
+- (BOOL)finishWithError:(NSError * _Nullable __autoreleasing *)error;
+
+/// Abandons the stream and removes any staging file.
+- (void)cancel;
+
+@end
 
 @interface MADReportExporterJSON : NSObject <MADReportExporting>
 
-/// The members of the top-level object, in the order the schema lists them, at one
-/// level of indentation, each but the first *preceded* by its comma -- so the entry
-/// list never ends on a comma and a subclass appending a member of its own writes
-/// ",,\n  \"name\": ..." after calling super.
+/// Writes the members of the top-level object in schema order to `sink`.  The
+/// rows are streamed from the source's slice reader one at a time.
+- (BOOL)writeEntriesToSink:(MADReportJSONSink *)sink
+                    source:(MADReportExportSource *)source
+                     error:(NSError * _Nullable __autoreleasing *)error;
+
+/// Appends the members of the top-level object to an in-memory string.  Kept for
+/// callers that already hold a string; the file exporter streams instead.
 - (void)appendEntriesToJSON:(NSMutableString *)json
                      source:(MADReportExportSource *)source;
 
@@ -59,6 +86,16 @@ NS_ASSUME_NONNULL_BEGIN
 /// A value's JSON spelling at one level of indentation: a number bare, NULL as null,
 /// everything else through MADReportExportSource's presentations and then quoted.
 + (void)appendValue:(nullable id)value to:(NSMutableString *)json source:(MADReportExportSource *)source;
+
+/// The same value spelling into a streaming sink.
++ (void)appendValue:(nullable id)value toSink:(MADReportJSONSink *)sink source:(MADReportExportSource *)source;
+
+/// The value spelling with the column's declared scale applied to numbers, so
+/// JSON spells a declared-scale decimal the same way CSV, text and the CLI do.
++ (void)appendValue:(nullable id)value
+			 toSink:(MADReportJSONSink *)sink
+			 source:(MADReportExportSource *)source
+		  columnKey:(nullable NSString *)columnKey;
 
 @end
 

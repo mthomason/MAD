@@ -113,7 +113,9 @@ static NSString *MADReportExporterTypeToken(NSString *name, NSString *prefix) {
 	return [super exportDocument: document toURL: url options: options error: error];
 }
 
-- (void)appendEntriesToJSON:(NSMutableString *)json source:(MADReportExportSource *)source {
+- (BOOL)writeEntriesToSink:(MADReportJSONSink *)sink
+					source:(MADReportExportSource *)source
+					 error:(NSError * _Nullable __autoreleasing *)error {
 	// One snapshot for the rows and the pages: the export source already pinned the
 	// result it was created with, and the page walk below must read the same one, so
 	// a refresh that publishes mid-export cannot pair one generation's rows with
@@ -124,29 +126,62 @@ static NSString *MADReportExporterTypeToken(NSString *name, NSString *prefix) {
 		renderDocument = (id <MADDocumentRenderProtocol>)source.document;
 	}
 	BOOL pinned = NO;
-	if ([renderDocument respondsToSelector: @selector(pinRenderResult:)]) {
-		[renderDocument pinRenderResult: source.result];
+	if ([renderDocument respondsToSelector: @selector(pinRenderResult:)] &&
+		[renderDocument respondsToSelector: @selector(unpinRenderResult)]) {
+		MADDataResult *pinResult = source.result;
+		if (pinResult == nil && source.fallbackTable != nil) {
+			pinResult = [MADDataResult resultWithDataTable: source.fallbackTable columnMapURL: nil];
+		}
+		[renderDocument pinRenderResult: pinResult];
 		pinned = YES;
 	}
 
-	[super appendEntriesToJSON: json source: source];
-
-	[json appendString: @",\n  \"report\": {\n"];
-	[self appendPagesToJSON: json document: source.document];
-	[json appendString: @"  }"];
+	BOOL written = NO;
+	@try {
+		written = [super writeEntriesToSink: sink source: source error: error];
+		if (written) {
+			[sink appendString: @",\n  \"report\": {\n"];
+			NSError *pagesError = nil;
+			if (![self appendPagesToJSON: sink document: source.document error: &pagesError]) {
+				written = NO;
+				if (error) *error = pagesError ?: sink.error;
+			} else {
+				[sink appendString: @"  }"];
+				if (sink.error != nil) {
+					written = NO;
+					if (error) *error = sink.error;
+				}
+			}
+		}
+	} @catch (NSException *exception) {
+		if (pinned) [renderDocument unpinRenderResult];
+		@throw;
+	}
 
 	if (pinned) {
 		[renderDocument unpinRenderResult];
 	}
+	return written;
 }
 
 // The pages, in order: the same walk the PDF draws from and the HTML formats read
 // (MADReportPageBuilder), with no drawing block, on the same letter-and-1pt-trim page.
-- (void)appendPagesToJSON:(NSMutableString *)json document:(id <MADDocumentDataProtocol>)document {
+- (BOOL)appendPagesToJSON:(MADReportJSONSink *)json
+				 document:(id <MADDocumentDataProtocol>)document
+					error:(NSError * __autoreleasing *)error {
 
 	id <MADDocumentRenderProtocol> renderDocument = nil;
 	if ([document conformsToProtocol: @protocol(MADDocumentRenderProtocol)]) {
 		renderDocument = (id <MADDocumentRenderProtocol>)document;
+	}
+	if (renderDocument == nil) {
+		if (error != NULL) {
+			*error = [NSError errorWithDomain: @"MADReportExport"
+										 code: 5
+									 userInfo: @{ NSLocalizedDescriptionKey:
+				NSLocalizedString(@"json-report needs a document that renders.", @"Error when json-report has no renderable document.") }];
+		}
+		return NO;
 	}
 
 	MADReportPageBuilder *builder = [MADReportPageBuilder builderForDocument: renderDocument];
@@ -157,16 +192,27 @@ static NSString *MADReportExporterTypeToken(NSString *name, NSString *prefix) {
 	NSUInteger pageIndex = 0;
 	for (pageIndex = 0; pageIndex < reportFormatter.numberOfPages; pageIndex++) {
 		MADReportPageRepresentation *page = nil;
+		NSError *pageError = nil;
 		@autoreleasepool {
-			page = [builder buildPageAtIndex: pageIndex inPageRect: trimBox draw: NULL];
+			page = [builder buildPageAtIndex: pageIndex inPageRect: trimBox draw: NULL error: &pageError];
+		}
+		if (page == nil) {
+			if (error != NULL) {
+				*error = pageError ?: [NSError errorWithDomain: @"MADReportExport"
+														  code: 5
+													  userInfo: @{ NSLocalizedDescriptionKey:
+					NSLocalizedString(@"The report page could not be rendered.", @"Error when json-report cannot render a page.") }];
+			}
+			return NO;
 		}
 		[json appendString: pageIndex == 0 ? @"\n" : @",\n"];
 		[self appendPageToJSON: json page: page index: pageIndex];
 	}
 	if (pageIndex > 0) [json appendString: @"\n    ]\n"]; else [json appendString: @"]\n"];
+	return YES;
 }
 
-- (void)appendPageToJSON:(NSMutableString *)json page:(MADReportPageRepresentation *)page index:(NSUInteger)pageIndex {
+- (void)appendPageToJSON:(MADReportJSONSink *)json page:(MADReportPageRepresentation *)page index:(NSUInteger)pageIndex {
 
 	[json appendFormat: @"      { \"index\": %lu,\n", (unsigned long)pageIndex];
 	[json appendString: @"        \"sections\": ["];
@@ -180,7 +226,7 @@ static NSString *MADReportExporterTypeToken(NSString *name, NSString *prefix) {
 	if (sectionIndex > 0) [json appendString: @"\n        ] }"]; else [json appendString: @"] }"];
 }
 
-- (void)appendSectionToJSON:(NSMutableString *)json section:(MADReportSectionRepresentation *)section {
+- (void)appendSectionToJSON:(MADReportJSONSink *)json section:(MADReportSectionRepresentation *)section {
 
 	NSString *type = MADReportExporterTypeToken(NSStringFromMADDocumentSectionType(section.type),
 												@"MADDocumentSectionType");
@@ -216,7 +262,7 @@ static NSString *MADReportExporterTypeToken(NSString *name, NSString *prefix) {
 // A line: what kind of element it is, where it sits on the page, and its resolved text
 // when it has one.  An image has no text -- the member leaves it out rather than
 // inventing one.
-- (void)appendLineToJSON:(NSMutableString *)json line:(MADReportLineRepresentation *)line {
+- (void)appendLineToJSON:(MADReportJSONSink *)json line:(MADReportLineRepresentation *)line {
 
 	NSString *kind = MADReportExporterTypeToken(NSStringFromMADPrintPageElementType(line.elementType),
 												@"MADPrintPageElementType");

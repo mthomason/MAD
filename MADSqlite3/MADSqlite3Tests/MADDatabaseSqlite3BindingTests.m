@@ -23,6 +23,7 @@
 #import <XCTest/XCTest.h>
 
 #import <MADFoundation/MADDataType.h>
+#import <Foundation/NSDecimalNumber.h>
 #import <MADAPI/MADDatabaseDataBinding.h>
 
 #import "MADDatabaseSqlite3.h"
@@ -264,6 +265,50 @@
 	XCTAssertThrowsSpecificNamed([self.sqliteDatabase bindStatement:(void **)&statement withBindings:binding],
 								 NSException, NSInternalInconsistencyException);
 	sqlite3_finalize(statement);
+}
+
+- (void)testDecimalStoresCanonicalTextAndReadsBackAsNSDecimalNumber {
+	NSDecimalNumber *value = [NSDecimalNumber decimalNumberWithString:@"1158.38"];
+	int storage = 0;
+	id raw = [self storedValueForType:MADDataTypeDecimal value:value storageClass:&storage];
+	XCTAssertEqual(storage, SQLITE3_TEXT);
+	XCTAssertEqualObjects(raw, @"1158.38");
+
+	MADDatabaseDataBinding *binding = [[MADDatabaseDataBinding alloc] initWithDataType:MADDataTypeDecimal
+																		  fieldIndex:0
+																			   value:value];
+	sqlite3_stmt *statement = NULL;
+	XCTAssertEqual(sqlite3_prepare_v2(self.database, "INSERT INTO t (c) VALUES (?);", -1, &statement, NULL), SQLITE_OK);
+	[self.sqliteDatabase bindStatement:(void **)&statement withBindings:binding];
+	XCTAssertEqual(sqlite3_step(statement), SQLITE_DONE);
+	sqlite3_finalize(statement);
+
+	XCTAssertEqual(sqlite3_prepare_v2(self.database, "SELECT c FROM t;", -1, &statement, NULL), SQLITE_OK);
+	XCTAssertEqual(sqlite3_step(statement), SQLITE_ROW);
+	id typed = [MADDatabaseSqlite3 databaseResultValue:statement columnNumber:0 dataType:MADDataTypeDecimal];
+	XCTAssertTrue([typed isKindOfClass:[NSDecimalNumber class]]);
+	XCTAssertEqualObjects(MADDecimalCanonicalString([(NSDecimalNumber *)typed stringValue]), @"1158.38");
+	sqlite3_finalize(statement);
+	XCTAssertEqual(sqlite3_exec(self.database, "DELETE FROM t;", NULL, NULL, NULL), SQLITE_OK);
+
+	// A legacy cache row stored as REAL still reads back as NSNumber, not a fabricated decimal.
+	XCTAssertEqual(sqlite3_exec(self.database, "INSERT INTO t (c) VALUES (1.25);", NULL, NULL, NULL), SQLITE_OK);
+	XCTAssertEqual(sqlite3_prepare_v2(self.database, "SELECT c FROM t;", -1, &statement, NULL), SQLITE_OK);
+	XCTAssertEqual(sqlite3_step(statement), SQLITE_ROW);
+	id legacy = [MADDatabaseSqlite3 databaseResultValue:statement columnNumber:0 dataType:MADDataTypeDecimal];
+	XCTAssertTrue([legacy isKindOfClass:[NSNumber class]]);
+	XCTAssertFalse([legacy isKindOfClass:[NSDecimalNumber class]]);
+	XCTAssertEqualWithAccuracy([(NSNumber *)legacy doubleValue], 1.25, 0.0001);
+	sqlite3_finalize(statement);
+	XCTAssertEqual(sqlite3_exec(self.database, "DELETE FROM t;", NULL, NULL, NULL), SQLITE_OK);
+
+	// Non-finite values are preserved as text so refresh/MADQL can reject them instead of
+	// the cache reader manufacturing a NaN decimal.
+	id nan = [self storedValueForType:MADDataTypeDecimal
+								value:[NSDecimalNumber decimalNumberWithString:@"NaN"]
+						 storageClass:&storage];
+	XCTAssertEqual(storage, SQLITE3_TEXT);
+	XCTAssertEqualObjects(nan, @"NaN");
 }
 
 @end

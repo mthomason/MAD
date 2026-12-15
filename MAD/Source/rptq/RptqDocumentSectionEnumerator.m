@@ -74,8 +74,8 @@
 
 - (instancetype)initWithDocument:(RptqDocument *)document {
 	if (self = [super init]) {
-		RptqQuery *query = document.mainQuery;
-		_numberOfGroups = document.mainQuery.hasQueryGroups.count;
+		RptqQuery *query = document.rootQuery ?: document.mainQuery;
+		_numberOfGroups = query.hasQueryGroups.count;
 		_total = [query sectionCount];
 		_document = document;
 		self.current = 0;

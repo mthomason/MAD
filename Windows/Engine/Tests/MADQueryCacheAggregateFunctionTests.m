@@ -128,6 +128,34 @@ static void testAggregateQueryType(void) {
 	MAD_PASS(query.returnsResults, "the aggregate query returns results");
 }
 
+static void testExactDecimalColumnsUseExactAggregateFunctions(void) {
+	MADDataColumn *amount = [MADDataColumn newDataColumnWithIdentifier:@"main.tbl.amount"];
+	amount.type = MADDataTypeDecimal;
+	NSDictionary<NSNumber *, NSString *> *functions = @{
+		@(MTAggregateFunctionTypeSum): @"mad_decimal_sum",
+		@(MTAggregateFunctionTypeMean): @"mad_decimal_avg",
+		@(MTAggregateFunctionTypeMin): @"mad_decimal_min",
+		@(MTAggregateFunctionTypeMax): @"mad_decimal_max",
+		@(MTAggregateFunctionTypeCount): @"COUNT",
+	};
+	for (NSNumber *type in functions) {
+		NSString *functionName = functions[type];
+		NSDictionary *parameters = @{
+			@(MADParametersQueryCacheAggregateTableName): @"main.tbl",
+			@(MADParametersQueryCacheAggregateGroupByType): @(MTAggregateGroupByTypePage),
+			@(MADParametersQueryCacheAggregateAggregateFunctionType): type,
+			@(MADParametersQueryCacheAggregateFieldKey): @"main.tbl.amount",
+			@(MADParametersQueryCacheAggregatePredicates): @[],
+			@(MADParametersQueryCacheAggregateFieldDescriptors): @{@"main.tbl.amount": amount},
+			@(MADParametersQueryCacheAggregateRowids): @[@1],
+		};
+		MADQueryCacheAggregateFunction *query = [[MADQueryCacheAggregateFunction alloc] initWithObject:parameters];
+		NSString *expected = [NSString stringWithFormat:@"SELECT %@(main.tbl.amount) FROM main.tbl WHERE rowid = 1", functionName];
+		MAD_PASS_EQUAL([query getSql:NULL], expected, "exact decimal aggregate function mapping");
+		MAD_PASS(query.resultDataType == MADDataTypeDecimal, "the aggregate result is typed as Decimal");
+	}
+}
+
 #pragma mark - Enum string mappers
 
 static void testNSStringFromMADAggregateFunctionType(void) {
@@ -173,6 +201,7 @@ MAD_TEST_MAIN("MADQueryCacheAggregateFunctionTests",
 	MAD_TEST(testAggregateSqlWithPageGroupingAndNoRows),
 	MAD_TEST(testAggregateFunctionNameMapping),
 	MAD_TEST(testAggregateQueryType),
+	MAD_TEST(testExactDecimalColumnsUseExactAggregateFunctions),
 	MAD_TEST(testNSStringFromMADAggregateFunctionType),
 	MAD_TEST(testNSStringFromMADAggregateGroupByType),
 	MAD_TEST(testNSStringFromMADParametersQueryCacheAggregate),

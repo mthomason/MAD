@@ -27,6 +27,7 @@
 NS_ASSUME_NONNULL_BEGIN
 
 @class MADDataTableFast, MADDataColumn, MADDatabase, MADDatabaseConnection, MADQueryFull;
+@class MADRefreshTelemetry;
 @class RptqDocument, RptqQuery, RptqStoreContext;
 
 @protocol MADDataProtocol;
@@ -48,6 +49,10 @@ NS_ASSUME_NONNULL_BEGIN
 /// The columns keyed by their logical field key.
 @property (readonly, nonatomic, copy) NSDictionary<NSString *, MADDataColumn *> *columns;
 @property (readonly, nonatomic) NSUInteger numberOfRows;
+/// Telemetry of the refresh that produced this generation, when recorded.  A
+/// result read from an older cache without a sidecar leaves this nil; callers
+/// must not invent counts for it.
+@property (nonatomic, strong, nullable) MADRefreshTelemetry *refreshTelemetry;
 
 - (instancetype)initWithIdentifier:(NSString *)identifier
                          dataTable:(MADDataTableFast *)dataTable
@@ -132,11 +137,41 @@ NS_ASSUME_NONNULL_BEGIN
 /// Stage a new generation without touching the current result.
 - (nullable MADDataResult *)beginRefreshResultWithError:(NSError * _Nullable __autoreleasing *)error;
 
-/// Publish the staged result.  The current result changes only when this succeeds.
+/// Atomically publish `pendingResult`, which must still be this document's staged
+/// result.  When `nodeResults` is non-nil the per-node results are installed in
+/// the same commit as the root and its telemetry; when nil the existing node
+/// results are left as they were (the legacy single-query behavior).  The column
+/// map written through -writePublishedColumnMapData:toURL:error: is the commit
+/// point: on success the root, node results and telemetry become visible
+/// together and the previously published generation is replaced; on failure the
+/// previous generation and its node results are untouched and the staged result
+/// remains staged for the caller to discard.  A `pendingResult` that another
+/// refresh has superseded is refused without changing anything.
+- (BOOL)publishPendingResult:(MADDataResult *)pendingResult
+       installingNodeResults:(nullable NSDictionary<NSNumber *, MADDataResult *> *)nodeResults
+            refreshTelemetry:(nullable MADRefreshTelemetry *)telemetry
+                       error:(NSError * _Nullable __autoreleasing *)error;
+
+/// Publish the document's current staged result without replacing node results
+/// or attaching telemetry.  Equivalent to the three-argument form with the
+/// staged result, nil node results and nil telemetry.
 - (BOOL)publishPendingResultWithError:(NSError * _Nullable __autoreleasing *)error;
 
-/// Drop the staged result after a failed refresh; the current result is untouched.
+/// Discard `pendingResult` only if it is still this document's staged result;
+/// a newer staged generation is left alone.  Closing the staged table and
+/// removing its files happen before this returns.  Returns the cleanup failure
+/// when a staged file could not be removed (the staged result is detached
+/// either way), so a caller can surface it without hiding its own outcome.
+- (nullable NSError *)discardPendingResult:(MADDataResult *)pendingResult;
+
+/// Drop the currently staged result after a failed refresh; the current result
+/// is untouched.
 - (void)discardPendingResult;
+
+/// Returns the verified telemetry attached to `result`, loading the derived
+/// sidecar when the result was installed from a retained cache.  Answers nil
+/// when no verified telemetry exists for that generation.
+- (nullable MADRefreshTelemetry *)refreshTelemetryForResult:(nullable MADDataResult *)result;
 
 /// How many rows the table holds.
 @property (readonly, nonatomic) NSUInteger numberOfResults;

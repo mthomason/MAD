@@ -25,7 +25,18 @@ NS_ASSUME_NONNULL_BEGIN
 
 @protocol MADDocumentDataProtocol;
 
-@class MADDataResult, RptqDatabase, RptqQuery;
+@class MADDataResult, MADDataTableFast, RptqDatabase, RptqQuery;
+
+/// A forward-only reader over one slice of a source's rows.  Each call returns
+/// one row keyed by column key, or nil at the end (no error) or on a read
+/// failure (error set).  The slice's offset and limit are applied by the
+/// SQLite read, so a page or a stream never materializes the whole result.
+@interface MADReportRowReader : NSObject
+
+- (nullable NSDictionary <NSString *, id> *)nextRowWithError:(NSError * _Nullable __autoreleasing *)error;
+- (void)close;
+
+@end
 
 @interface MADReportExportSource : NSObject
 
@@ -51,9 +62,15 @@ NS_ASSUME_NONNULL_BEGIN
 /// The published generation this source pinned when it was created.  The rows,
 /// row count and column map are read from it, so a refresh that completes while an
 /// export is running cannot change the export's result mid-stream.  nil when the
-/// document has no published result yet; the source then reads the document's
-/// current table, as it did before publication existed.
+/// document has no published result yet; the source then uses the fallback table
+/// and row count captured at creation.
 @property (readonly, nonatomic, strong, nullable) MADDataResult *result;
+
+/// The table and row count captured at source creation when there is no published
+/// result (a legacy or synthetic document).  They are fixed for this source's
+/// lifetime so a concurrent publication cannot change its rows mid-export.
+@property (readonly, nonatomic, strong, nullable) MADDataTableFast *fallbackTable;
+@property (readonly, nonatomic, assign) NSUInteger fallbackRowCount;
 
 /// The stored driver identifier -- "Sqlite 3", "MySQL", "TDS" -- which is a
 /// document-format constant (MADDatabaseDriverRegistry.h).
@@ -66,6 +83,11 @@ NS_ASSUME_NONNULL_BEGIN
 @property (readonly, nonatomic, copy) NSArray <NSString *> *columnKeys;
 
 @property (readonly, nonatomic, assign) NSUInteger numberOfRows;
+
+/// The rows the source can actually enumerate: `numberOfRows` when the table
+/// has columns, else zero.  This is the row count the CLI reports for data
+/// formats (a table without columns has no rows to read).
+@property (readonly, nonatomic, assign) NSUInteger enumerableRowCount;
 
 /// The schema field's name for a column key, or the key itself when the document
 /// does not name one (a zero-row result still describes its columns this way).
@@ -81,6 +103,14 @@ NS_ASSUME_NONNULL_BEGIN
 /// The rows in table order, each keyed by column key; nil when the result has no
 /// columns at all.
 - (nullable NSEnumerator <NSDictionary <NSString *, id> *> *)rowEnumerator;
+
+/// A forward-only reader over rows starting at `offset` and returning at most
+/// `limit` rows (NSNotFound for every remaining row).  The slice is pushed into
+/// the SQLite read; only the requested rows are decoded.  Returns nil with no
+/// error when the table has no columns, and nil with `error` on failure.
+- (nullable MADReportRowReader *)rowReaderFromRow:(NSUInteger)offset
+											limit:(NSUInteger)limit
+											error:(NSError * _Nullable __autoreleasing *)error;
 
 /// One value as text: NULL is the empty string, binary is base64, a date is ISO 8601,
 /// a number is +stringForNumber:, anything else is its -description.  CSV, the text

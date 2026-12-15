@@ -55,6 +55,11 @@ typedef NS_ENUM(short, MADDataTableParameters) {
 @optional
 - (void)beginBulkInsert;
 - (void)endBulkInsert;
+/// Error-reporting row insertion.  A writer that can fail reports NO with @c error;
+/// callers that support it use this instead of the void selector and abort the
+/// materialization rather than publishing a partial table.
+- (BOOL)addRowWithDataForFieldKeys:(nonnull NSDictionary<NSString *, id> *)row
+							 error:(NSError * _Nullable __autoreleasing * _Nullable)error;
 @end
 
 /// Random access to stored rows, and the row/column counts.

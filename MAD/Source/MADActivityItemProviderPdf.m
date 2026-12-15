@@ -97,7 +97,10 @@ static inline CGRect PdfTrimBox(CGRect rect) { return UIEdgeInsetsInsetRect(rect
 		NSURL *temporaryDirectory = [NSURL fileURLWithPath: temporaryDirectoryPath];
 		item = [temporaryDirectory URLByAppendingPathComponent:@"preview.pdf"];
 		
-		[self writeToPdf:item withViewController:activityViewController];
+		if (![self writeToPdf:item withViewController:activityViewController]) {
+			[[NSFileManager defaultManager] removeItemAtURL:item error:NULL];
+			item = nil;
+		}
 	}
 	return item;
 }
@@ -107,7 +110,7 @@ static inline CGRect PdfTrimBox(CGRect rect) { return UIEdgeInsetsInsetRect(rect
 	[self.activityIndicatorController.status setText:statusText];
 }
 
-- (void)writeToPdf:(NSURL *)fileURL withViewController:(UIViewController *)window {
+- (BOOL)writeToPdf:(NSURL *)fileURL withViewController:(UIViewController *)window {
 
 	[self disableUserInteraction:window.view];
 
@@ -129,6 +132,7 @@ static inline CGRect PdfTrimBox(CGRect rect) { return UIEdgeInsetsInsetRect(rect
 	
 	dispatch_semaphore_t s1 = dispatch_semaphore_create(0);
 	dispatch_queue_t dipatchQueue = dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_BACKGROUND, 0);
+	__block BOOL wrote = NO;
 	
 	dispatch_async(dipatchQueue, ^{
 		
@@ -175,9 +179,14 @@ static inline CGRect PdfTrimBox(CGRect rect) { return UIEdgeInsetsInsetRect(rect
 		id totalPages = [NSNumberFormatter localizedStringFromNumber: pagesWrapper
 														 numberStyle: NSNumberFormatterDecimalStyle];
 		
+		BOOL pageFailed = NO;
 		for (NSUInteger i=0; i<reportFormatter.numberOfPages; i++) {
 			UIGraphicsBeginPDFPageWithInfo(letterRect, boxInfo);
-			[printPageRenderer drawPageAtIndex:(NSInteger)i inRect:PdfTrimBox(letterRect)];
+			NSError *pageError = nil;
+			if (![printPageRenderer drawPageAtIndex:(NSInteger)i inRect:PdfTrimBox(letterRect) error:&pageError]) {
+				pageFailed = YES;
+				break;
+			}
 			
 			NSString *page  = [NSNumberFormatter localizedStringFromNumber: @(i+1)
 															   numberStyle: NSNumberFormatterDecimalStyle];
@@ -192,16 +201,23 @@ static inline CGRect PdfTrimBox(CGRect rect) { return UIEdgeInsetsInsetRect(rect
 			
 		}
 		UIGraphicsEndPDFContext();
+		wrote = !pageFailed;
 		
 		dispatch_semaphore_signal(s1);
 		
 	});
 	dispatch_semaphore_wait(s1, DISPATCH_TIME_FOREVER);
+	if (!wrote) {
+		[[NSFileManager defaultManager] removeItemAtURL:fileURL error:NULL];
+	}
 	[[NSOperationQueue mainQueue] addOperationWithBlock:^{
+		if (!wrote) {
+			[self setStatusText:NSLocalizedString(@"The report could not be rendered.", @"Status when a PDF export failed to render a report page.")];
+		}
 		[activityView removeFromSuperview];
 		window.view.userInteractionEnabled = YES;
 	}];
-	
+	return wrote;
 }
 
 - (void)disableUserInteraction:(UIView *)view {

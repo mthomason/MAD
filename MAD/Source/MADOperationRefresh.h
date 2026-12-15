@@ -12,8 +12,23 @@
 #import <MADFoundation/MADOperation.h>
 
 #import <MAD/MADDocumentDataProtocol.h>
+#import <MAD/MADRefreshTelemetry.h>
 
-@class MADCredential;
+@class MADCredential, MADDataResult;
+
+/// The refresh operations' error domain.
+extern NSString * const MADOperationRefreshErrorDomain;
+
+typedef NS_ENUM(NSInteger, MADOperationRefreshErrorCode) {
+	MADOperationRefreshErrorCache = 2,
+	MADOperationRefreshErrorMissingCredentials = 3,
+	MADOperationRefreshErrorExecute = 4,
+	MADOperationRefreshErrorNoPendingResult = 5,
+	/// Cancellation took effect before the publication commitment point.
+	MADOperationRefreshErrorCancelled = 6,
+	/// A newer refresh superseded the staged result or state needed to publish.
+	MADOperationRefreshErrorStale = 7,
+};
 
 /// The source whose leaf query needed (or rejected) credentials.  Present in the
 /// error a composed refresh finishes with, so a caller can prompt for that source
@@ -38,6 +53,23 @@ extern NSString * const MADOperationRefreshSourceQueryIdentifierKey;
 	/// chain.  The CLI and the native application both use this to pick the
 	/// coordinator, so the decision lives in one place.
 	+ (BOOL)documentUsesComposedRefresh:(id <MADDocumentDataProtocol>)document;
+
+	/// YES when a cancel request took effect before the publication commitment
+	/// point (the operation is cancelled and no new generation was published).
+	@property (nonatomic, readonly) BOOL cancelledBeforeCommit;
+	/// YES when a cancel request arrived at or after the commitment point and was
+	/// ignored: the publication's success or failure is reported as its own outcome.
+	@property (nonatomic, readonly) BOOL lateCancellationIgnored;
+	/// Cleanup failures observed while discarding owned staging.  Any such error is
+	/// also appended after the primary outcome in `errors`; it never hides the
+	/// primary error or cancels a committed publication.
+	@property (nonatomic, readonly, copy) NSArray<NSError *> *cleanupErrors;
+	/// Telemetry attached to the generation this operation published, when it
+	/// published one.
+	@property (nonatomic, readonly, strong, nullable) MADRefreshTelemetry *publishedTelemetry;
+	/// The staged result this operation is publishing.  Exposed for tests and
+	/// diagnostics; nil before staging and after publication.
+	@property (nonatomic, readonly, strong, nullable) MADDataResult *stagedResult;
 
 @end
 
@@ -76,6 +108,13 @@ extern NSString * const MADOperationRefreshSourceQueryIdentifierKey;
 	- (nullable MADCredential *)credentialForQueryIdentifier:(int64_t)queryIdentifier
 											connectionString:(nullable NSString *)connectionString
 										  fallbackCredential:(nullable MADCredential *)fallbackCredential;
+
+	/// Same outcome and diagnostics as MADOperationRefresh.
+	@property (nonatomic, readonly) BOOL cancelledBeforeCommit;
+	@property (nonatomic, readonly) BOOL lateCancellationIgnored;
+	@property (nonatomic, readonly, copy) NSArray<NSError *> *cleanupErrors;
+	@property (nonatomic, readonly, strong, nullable) MADRefreshTelemetry *publishedTelemetry;
+	@property (nonatomic, readonly, strong, nullable) MADDataResult *stagedResult;
 
 @end
 

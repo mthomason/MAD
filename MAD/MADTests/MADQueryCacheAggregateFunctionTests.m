@@ -128,6 +128,33 @@
 	XCTAssertTrue(query.returnsResults);
 }
 
+- (void)testExactDecimalColumnsUseExactAggregateFunctions {
+	MADDataColumn *amount = [MADDataColumn newDataColumnWithIdentifier:@"main.tbl.amount"];
+	amount.type = MADDataTypeDecimal;
+	NSDictionary<NSNumber *, NSString *> *functions = @{
+		@(MTAggregateFunctionTypeSum): @"mad_decimal_sum",
+		@(MTAggregateFunctionTypeMean): @"mad_decimal_avg",
+		@(MTAggregateFunctionTypeMin): @"mad_decimal_min",
+		@(MTAggregateFunctionTypeMax): @"mad_decimal_max",
+		@(MTAggregateFunctionTypeCount): @"COUNT",
+	};
+	[functions enumerateKeysAndObjectsUsingBlock:^(NSNumber *type, NSString *functionName, BOOL *stop) {
+		NSDictionary *parameters = @{
+			@(MADParametersQueryCacheAggregateTableName): @"main.tbl",
+			@(MADParametersQueryCacheAggregateGroupByType): @(MTAggregateGroupByTypePage),
+			@(MADParametersQueryCacheAggregateAggregateFunctionType): type,
+			@(MADParametersQueryCacheAggregateFieldKey): @"main.tbl.amount",
+			@(MADParametersQueryCacheAggregatePredicates): @[],
+			@(MADParametersQueryCacheAggregateFieldDescriptors): @{@"main.tbl.amount": amount},
+			@(MADParametersQueryCacheAggregateRowids): @[@1],
+		};
+		MADQueryCacheAggregateFunction *query = [[MADQueryCacheAggregateFunction alloc] initWithObject:parameters];
+		NSString *expected = [NSString stringWithFormat:@"SELECT %@(main.tbl.amount) FROM main.tbl WHERE rowid = 1", functionName];
+		XCTAssertEqualObjects([query getSql:NULL], expected);
+		XCTAssertEqual(query.resultDataType, MADDataTypeDecimal);
+	}];
+}
+
 #pragma mark - Enum string mappers
 
 - (void)testNSStringFromMADAggregateFunctionType {

@@ -18,6 +18,14 @@ static const NSUInteger MADCLIDefaultTableWidth = 120;
 static const NSInteger MADCLIDefaultDisplayLimit = 25;
 static const NSUInteger MADCLIColumnSeparatorWidth = 2;
 
+NSUInteger MADCLITablePageRowLimit(NSInteger displayLimit, BOOL explicitLimit,
+								   NSUInteger available, NSUInteger offset) {
+	if (offset > available) offset = available;
+	if (displayLimit < 0) return available - offset;
+	if (displayLimit == 0 && !explicitLimit) return (NSUInteger)MADCLIDefaultDisplayLimit;
+	return (NSUInteger)displayLimit;
+}
+
 static NSString * const MADCLIColumnSeparator = @"  ";
 static NSString * const MADCLIEllipsis = @"…";
 static NSString * const MADCLINullMarker = @"NULL";
@@ -320,15 +328,7 @@ static void MADCLIPageForResult(MADQueryResult *result,
 	NSUInteger total = MAX(result.rowCount, available);
 	NSUInteger offset = MIN(options.offset, available);
 
-	NSInteger configured = options.displayLimit;
-	NSUInteger limit = 0;
-	if (configured < 0) {
-		limit = available - offset;
-	} else if (configured == 0 && !options.displayLimitIsExplicit) {
-		limit = (NSUInteger)MADCLIDefaultDisplayLimit;
-	} else {
-		limit = (NSUInteger)configured;
-	}
+	NSUInteger limit = MADCLITablePageRowLimit(options.displayLimit, options.displayLimitIsExplicit, available, offset);
 
 	NSUInteger remaining = available - offset;
 	NSUInteger shown = MIN(limit, remaining);
@@ -418,24 +418,19 @@ static NSString *MADCLITableRule(NSArray<NSNumber *> *widths, BOOL color) {
 	return [rule stringByAppendingString: @"\n"];
 }
 
-static NSString *MADCLIVerticalString(MADQueryResult *result,
+static NSString *MADCLIVerticalString(NSArray<NSArray *> *rows,
 									  NSArray<MADQueryColumn *> *columns,
-									  NSArray<NSNumber *> *indexes,
-									  NSUInteger start,
 									  NSUInteger shown,
 									  NSUInteger total,
 									  NSUInteger offset,
 									  BOOL hasMore,
 									  BOOL color) {
-	NSMutableArray<NSString *> *blocks = [NSMutableArray arrayWithCapacity: shown];
-	NSUInteger rowIndex = start;
-	while (rowIndex < start + shown) {
-		NSArray *row = result.rows[rowIndex];
+	NSMutableArray<NSString *> *blocks = [NSMutableArray arrayWithCapacity: rows.count];
+	for (NSArray *row in rows) {
 		NSMutableString *block = [NSMutableString string];
 		for (NSUInteger column = 0; column < columns.count; column++) {
 			if (column > 0) [block appendString: @"\n"];
-			NSUInteger index = indexes[column].unsignedIntegerValue;
-			id value = index < row.count ? row[index] : [NSNull null];
+			id value = column < row.count ? row[column] : [NSNull null];
 			NSString *text = MADCLIDisplayStringForValue(value, columns[column].kind);
 			BOOL isNull = (text == nil);
 			if (isNull) {
@@ -450,7 +445,6 @@ static NSString *MADCLIVerticalString(MADQueryResult *result,
 			[block appendFormat: @"%@: %@", MADCLIEscapedCell(columns[column].key), text];
 		}
 		[blocks addObject: block];
-		rowIndex++;
 	}
 
 	NSMutableString *out = [NSMutableString string];
@@ -463,6 +457,24 @@ static NSString *MADCLIVerticalString(MADQueryResult *result,
 	return out;
 }
 
+static NSArray<NSArray *> *MADCLIProjectedRows(MADQueryResult *result,
+											  NSArray<MADQueryColumn *> *columns,
+											  NSArray<NSNumber *> *indexes,
+											  NSUInteger start,
+											  NSUInteger shown) {
+	NSMutableArray<NSArray *> *rows = [NSMutableArray arrayWithCapacity: shown];
+	for (NSUInteger rowIndex = start; rowIndex < start + shown; rowIndex++) {
+		NSArray *row = result.rows[rowIndex];
+		NSMutableArray *values = [NSMutableArray arrayWithCapacity: columns.count];
+		for (NSUInteger column = 0; column < columns.count; column++) {
+			NSUInteger index = indexes[column].unsignedIntegerValue;
+			[values addObject: index < row.count ? row[index] : [NSNull null]];
+		}
+		[rows addObject: values];
+	}
+	return rows;
+}
+
 #pragma mark - Writer
 
 @implementation MADCLITableWriter
@@ -472,7 +484,6 @@ static NSString *MADCLIVerticalString(MADQueryResult *result,
 				  toFile:(FILE *)file {
 
 	MADCLIRowOptions *effective = options ?: [[MADCLIRowOptions alloc] init];
-	BOOL allowColor = effective.color && effective.format != MADCLIRowFormatText;
 
 	NSError *columnError = nil;
 	NSArray<MADQueryColumn *> *columns =
@@ -484,16 +495,35 @@ static NSString *MADCLIVerticalString(MADQueryResult *result,
 	MADCLIPageForResult(result, effective, &start, &shown, &total, &hasMore);
 
 	if (columns.count == 0) {
+		return [self writeColumns: columns rows: @[] total: total shown: shown hasMore: hasMore
+						  options: effective toFile: file];
+	}
+
+	NSArray<NSNumber *> *indexes = MADCLITableIndexesForColumns(result, columns);
+	NSArray<NSArray *> *pageRows = MADCLIProjectedRows(result, columns, indexes, start, shown);
+	return [self writeColumns: columns rows: pageRows total: total shown: shown hasMore: hasMore
+					  options: effective toFile: file];
+}
+
++ (NSError *)writeColumns:(NSArray<MADQueryColumn *> *)columns
+					 rows:(NSArray<NSArray *> *)rows
+					total:(NSUInteger)total
+					shown:(NSUInteger)shown
+				  hasMore:(BOOL)hasMore
+				  options:(MADCLIRowOptions *)options
+				   toFile:(FILE *)file {
+
+	MADCLIRowOptions *effective = options ?: [[MADCLIRowOptions alloc] init];
+	BOOL allowColor = effective.color && effective.format != MADCLIRowFormatText;
+
+	if (columns.count == 0) {
 		NSString *out = [MADCLIPageSummary(total, shown, effective.offset, hasMore)
 						 stringByAppendingString: @"\n"];
 		return MADCLIWriteStringToFile(out, file);
 	}
 
-	NSArray<NSNumber *> *indexes = MADCLITableIndexesForColumns(result, columns);
-
 	if (effective.isVertical) {
-		NSString *out = MADCLIVerticalString(result, columns, indexes, start, shown,
-											 total, effective.offset, hasMore, allowColor);
+		NSString *out = MADCLIVerticalString(rows, columns, shown, total, effective.offset, hasMore, allowColor);
 		return MADCLIWriteStringToFile(out, file);
 	}
 
@@ -504,17 +534,15 @@ static NSString *MADCLIVerticalString(MADQueryResult *result,
 	}
 
 	NSMutableArray<NSArray<NSString *> *> *pageRows =
-		[NSMutableArray arrayWithCapacity: shown];
+		[NSMutableArray arrayWithCapacity: rows.count];
 	NSMutableArray<NSArray<NSNumber *> *> *pageNulls =
-		[NSMutableArray arrayWithCapacity: shown];
+		[NSMutableArray arrayWithCapacity: rows.count];
 
-	for (NSUInteger rowIndex = start; rowIndex < start + shown; rowIndex++) {
-		NSArray *row = result.rows[rowIndex];
+	for (NSArray *row in rows) {
 		NSMutableArray<NSString *> *cells = [NSMutableArray arrayWithCapacity: columns.count];
 		NSMutableArray<NSNumber *> *nulls = [NSMutableArray arrayWithCapacity: columns.count];
 		for (NSUInteger column = 0; column < columns.count; column++) {
-			NSUInteger index = indexes[column].unsignedIntegerValue;
-			id value = index < row.count ? row[index] : [NSNull null];
+			id value = column < row.count ? row[column] : [NSNull null];
 			NSString *text = MADCLIDisplayStringForValue(value, columns[column].kind);
 			BOOL isNull = (text == nil);
 			if (isNull) {

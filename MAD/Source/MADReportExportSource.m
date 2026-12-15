@@ -31,8 +31,10 @@
 #import <MAD/RptqQueryField.h>
 
 #import <MADSqlite3/MADDataTableFast.h>
+#import <MADSqlite3/MADDataTableObjectEnumerator.h>
 
 #import <Foundation/NSArray.h>
+#import <Foundation/NSDecimalNumber.h>
 #import <Foundation/NSBundle.h>
 #import <Foundation/NSData.h>
 #import <Foundation/NSDate.h>
@@ -60,6 +62,34 @@ static NSString *MADReportExportTypeName(MADDataType type) {
 	return name;
 }
 
+@interface MADReportRowReader ()
+@property (nonatomic, strong, nullable) MADDataTableObjectEnumerator *enumerator;
+@end
+
+@implementation MADReportRowReader
+
+- (nullable NSDictionary <NSString *, id> *)nextRowWithError:(NSError * _Nullable __autoreleasing *)error {
+	MADDataTableObjectEnumerator *enumerator = self.enumerator;
+	if (enumerator == nil) return nil;
+	NSDictionary <NSString *, id> *row = (NSDictionary <NSString *, id> *)[enumerator nextObject];
+	if (row == nil && enumerator.error != nil && error != NULL) {
+		*error = enumerator.error;
+	}
+	return row;
+}
+
+- (void)close {
+	MADDataTableObjectEnumerator *enumerator = self.enumerator;
+	self.enumerator = nil;
+	[enumerator close];
+}
+
+- (void)dealloc {
+	[self.enumerator close];
+}
+
+@end
+
 @interface MADReportExportSource ()
 
 + (NSString *)driverNameForDocument:(id <MADDocumentDataProtocol>)document;
@@ -71,6 +101,8 @@ static NSString *MADReportExportTypeName(MADDataType type) {
 @property (nonatomic, readwrite, copy) NSArray <NSString *> *columnKeys;
 @property (nonatomic, readwrite, copy) NSDictionary <NSString *, RptqDatabaseSchemaField *> *schemaFields;
 
+@property (readwrite, nonatomic, strong, nullable) MADDataTableFast *fallbackTable;
+@property (readwrite, nonatomic, assign) NSUInteger fallbackRowCount;
 @end
 
 @implementation MADReportExportSource
@@ -110,6 +142,10 @@ static NSString *MADReportExportTypeName(MADDataType type) {
 	// Pin the published generation now: a refresh that publishes while an exporter
 	// is running must not change the rows or the column map under it.
 	source.result = document.currentResult;
+	if (source.result == nil) {
+		source.fallbackTable = document.dataTable;
+		source.fallbackRowCount = document.numberOfResults;
+	}
 	source.sql = sql;
 	source.driverName = [MADReportExportSource driverNameForDocument: document];
 
@@ -123,7 +159,7 @@ static NSString *MADReportExportTypeName(MADDataType type) {
 	// builds them from the first row -- so the query's own field keys stand in, and
 	// the export still describes the shape of something empty rather than nothing
 	// (docs/developers/data-object.md section 3.6).
-	MADDataTableFast *table = source.result.dataTable ?: document.dataTable;
+	MADDataTableFast *table = source.result != nil ? source.result.dataTable : source.fallbackTable;
 	NSMutableArray <NSString *> *columnKeys = [NSMutableArray arrayWithCapacity: table.columnKeys.count];
 	for (NSString *tableColumnKey in table.columnKeys) {
 		MADDataColumn *column = table.columns[tableColumnKey];
@@ -233,12 +269,16 @@ static NSString *MADReportExportTypeName(MADDataType type) {
 	MADReportExportSource *source = [[MADReportExportSource alloc] init];
 	source.document = document;
 	source.result = document.currentResult;
+	if (source.result == nil) {
+		source.fallbackTable = document.dataTable;
+		source.fallbackRowCount = document.numberOfResults;
+	}
 	source.driverName = @"composed";
 	// The root has no single SQL statement the way an ordinary query does; a reader
 	// dispatches on the document's composition, not on this description.
 	source.sql = @"<composed root>";
 
-	MADDataTableFast *table = source.result.dataTable ?: document.dataTable;
+	MADDataTableFast *table = source.result != nil ? source.result.dataTable : source.fallbackTable;
 	NSMutableArray <NSString *> *columnKeys = [NSMutableArray arrayWithCapacity: table.columnKeys.count];
 	for (NSString *tableColumnKey in table.columnKeys) {
 		MADDataColumn *column = table.columns[tableColumnKey];
@@ -295,7 +335,7 @@ static NSString *MADReportExportTypeName(MADDataType type) {
 	}
 	// The stored column, when the document does not name the schema field: the table
 	// keys its columns by the c<hash> name, so the field key is looked up first.
-	MADDataTableFast *table = self.result.dataTable ?: self.document.dataTable;
+	MADDataTableFast *table = self.result != nil ? self.result.dataTable : self.fallbackTable;
 	NSString *tableColumnKey = [table columnKeyForColumnName: columnKey];
 	MADDataColumn *column = tableColumnKey != nil ? table.columns[tableColumnKey] : nil;
 	return column != nil ? MADReportExportTypeName(column.type) : nil;
@@ -305,12 +345,31 @@ static NSString *MADReportExportTypeName(MADDataType type) {
 
 - (NSUInteger)numberOfRows {
 	if (self.result != nil) return self.result.numberOfRows;
-	return self.document.numberOfResults;
+	return self.fallbackRowCount;
+}
+
+- (NSUInteger)enumerableRowCount {
+	MADDataTableFast *table = self.result != nil ? self.result.dataTable : self.fallbackTable;
+	if (table == nil || table.columns.count == 0) return 0;
+	return self.numberOfRows;
 }
 
 - (NSEnumerator <NSDictionary <NSString *, id> *> *)rowEnumerator {
-	MADDataTableFast *table = self.result.dataTable ?: self.document.dataTable;
+	MADDataTableFast *table = self.result != nil ? self.result.dataTable : self.fallbackTable;
 	return [table objectEnumerator];
+}
+
+- (nullable MADReportRowReader *)rowReaderFromRow:(NSUInteger)offset
+											limit:(NSUInteger)limit
+											error:(NSError * _Nullable __autoreleasing *)error {
+	MADDataTableFast *table = self.result != nil ? self.result.dataTable : self.fallbackTable;
+	if (table == nil || table.columns.count == 0) return nil;
+	MADDataTableObjectEnumerator *enumerator =
+		[table objectEnumeratorFromRow: offset limit: limit error: error];
+	if (enumerator == nil) return nil;
+	MADReportRowReader *reader = [[MADReportRowReader alloc] init];
+	reader.enumerator = enumerator;
+	return reader;
 }
 
 #pragma mark - Values
@@ -333,6 +392,15 @@ static NSString *MADReportExportTypeName(MADDataType type) {
 }
 
 + (NSString *)stringForNumber:(NSNumber *)number {
+	if ([number isKindOfClass: [NSDecimalNumber class]]) {
+		// NSDecimalNumber is an NSNumber whose objCType is "d"; reading it through
+		// doubleValue would lose the exact decimal digits the drivers preserved.
+		// GNUstep spells large decades with an exponent, so canonicalize back to
+		// plain decimal text without rounding.
+		NSString *spelled = [(NSDecimalNumber *)number stringValue];
+		NSString *canonical = spelled != nil ? MADDecimalCanonicalString(spelled) : nil;
+		return canonical ?: spelled ?: @"";
+	}
 	const char *type = number.objCType;
 	if (type != NULL && (*type == 'd' || *type == 'f')) {
 		double value = number.doubleValue;

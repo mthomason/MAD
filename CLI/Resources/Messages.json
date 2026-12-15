@@ -1194,6 +1194,15 @@
 			"de": "Ausführen",
 			"es": "Ejecutar"
 		},
+		"cli.help.group.author": {
+			"comment": "Command group heading",
+			"en": "Author",
+			"zh-Hans": "编写",
+			"ja": "作成",
+			"pt-BR": "Autoria",
+			"de": "Erstellen",
+			"es": "Creación"
+		},
 		"cli.help.group.reports": {
 			"comment": "Command group heading",
 			"en": "Work with reports",

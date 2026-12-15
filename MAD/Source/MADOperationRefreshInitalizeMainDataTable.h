@@ -13,8 +13,14 @@
 
 #import <MAD/MADDocumentDataProtocol.h>
 
+@class MADDataResult;
+
 @protocol MADOperationRefreshInitializeMainDataTableProtocol <NSObject>
 	@property (readonly, nonatomic, weak) id <MADDocumentDataProtocol> document;
+	/// The staged generation this initializer created, retained until the refresh
+	/// operation finishes so a pre-execute cancellation can discard its own staging
+	/// without touching a newer refresh's pending result.
+	@property (readonly, nonatomic, strong, nullable) MADDataResult *stagedResult;
 @end
 
 @interface MADOperationRefreshInitializeMainDataTable : MADOperation

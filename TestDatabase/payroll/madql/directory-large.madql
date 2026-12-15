@@ -1,0 +1,19 @@
+SELECT
+    d.EmployeeId AS EmployeeId,
+    d.FirstName AS FirstName,
+    d.LastName AS LastName,
+    d.FullName AS FullName,
+    d.Gender AS Gender,
+    d.HireDate AS HireDate
+FROM
+(
+    SELECT
+        e.EmployeeId AS EmployeeId,
+        e.FirstName AS FirstName,
+        e.LastName AS LastName,
+        e.FullName AS FullName,
+        e.Gender AS Gender,
+        e.HireDate AS HireDate
+    FROM employees.EmployeeDirectory AS e
+) AS d
+ORDER BY d.EmployeeId ASC;

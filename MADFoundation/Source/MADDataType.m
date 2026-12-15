@@ -11,7 +11,11 @@
 #import <MADFoundation/NSString+Comparison.h>
 #import <Foundation/NSString.h>
 #import <Foundation/NSValue.h>
+#import <Foundation/NSDecimalNumber.h>
+#import <Foundation/NSLocale.h>
+#import <stdlib.h>
 #include <string.h>
+#include <limits.h>
 
 BOOL MADNumberIsBoolean(NSNumber *number) {
 	if (![number isKindOfClass: [NSNumber class]]) return NO;
@@ -37,6 +41,428 @@ BOOL MADNumberIsBoolean(NSNumber *number) {
 //  (+[MADDatabaseSqlite3 sortDescriptionForColumnType:ascending:]).  A string
 //  level compares through the defined order (NSString+Comparison.h), the one
 //  comparison the three sites share.
+
+#if ! __has_feature(objc_arc)
+#error MADDataType.m requires ARC
+#endif
+
+static BOOL MADDecimalIsSpace(unsigned char c) {
+	return c == ' ' || c == '\t' || c == '\n' || c == '\r';
+}
+
+static NSRange MADDecimalTrimmedUTF8(const char *bytes, size_t len) {
+	size_t start = 0, end = len;
+	while (start < end && MADDecimalIsSpace((unsigned char)bytes[start])) start++;
+	while (end > start && MADDecimalIsSpace((unsigned char)bytes[end - 1])) end--;
+	return NSMakeRange(start, end - start);
+}
+
+BOOL MADDecimalStringIsNonFinite(NSString *text) {
+	if (text.length == 0) return NO;
+	NSUInteger byteLength = [text lengthOfBytesUsingEncoding: NSUTF8StringEncoding];
+	const char *bytes = byteLength > 0 ? text.UTF8String : NULL;
+	if (bytes == NULL) return NO;
+	NSRange range = MADDecimalTrimmedUTF8(bytes, (size_t)byteLength);
+	size_t len = range.length;
+	if (len == 0) return NO;
+	char buffer[16];
+	if (len >= sizeof(buffer)) return NO;
+	for (size_t i = 0; i < len; i++) {
+		char c = bytes[range.location + i];
+		if (c >= 'A' && c <= 'Z') c = (char)(c - 'A' + 'a');
+		buffer[i] = c;
+	}
+	buffer[len] = '\0';
+	const char *value = buffer;
+	size_t valueLength = len;
+	if (value[0] == '+' || value[0] == '-') {
+		value++;
+		valueLength--;
+	}
+	return (valueLength == 3 && memcmp(value, "nan", 3) == 0) ||
+		(valueLength == 3 && memcmp(value, "inf", 3) == 0) ||
+		(valueLength == 8 && memcmp(value, "infinity", 8) == 0);
+}
+
+NSString *MADDecimalCanonicalString(NSString *text) {
+	if (text.length == 0) return nil;
+	NSUInteger byteLength = [text lengthOfBytesUsingEncoding: NSUTF8StringEncoding];
+	const char *raw = byteLength > 0 ? text.UTF8String : NULL;
+	if (raw == NULL) return nil;
+	NSRange range = MADDecimalTrimmedUTF8(raw, (size_t)byteLength);
+	if (range.length == 0) return nil;
+	const char *bytes = raw + range.location;
+	size_t length = range.length;
+	size_t i = 0;
+	BOOL negative = NO;
+	if (bytes[i] == '+' || bytes[i] == '-') {
+		negative = bytes[i] == '-';
+		i++;
+	}
+	if (i >= length) return nil;
+	if ((bytes[i] >= 'A' && bytes[i] <= 'Z') || (bytes[i] >= 'a' && bytes[i] <= 'z')) return nil;
+	size_t intStart = i;
+	while (i < length && bytes[i] >= '0' && bytes[i] <= '9') i++;
+	size_t intLen = i - intStart;
+	size_t fracStart = i;
+	size_t fracLen = 0;
+	if (i < length && bytes[i] == '.') {
+		i++;
+		fracStart = i;
+		while (i < length && bytes[i] >= '0' && bytes[i] <= '9') i++;
+		fracLen = i - fracStart;
+	}
+	if (intLen == 0 && fracLen == 0) return nil;
+	long long exponent = 0;
+	if (i < length && (bytes[i] == 'e' || bytes[i] == 'E')) {
+		i++;
+		BOOL expNegative = NO;
+		if (i < length && (bytes[i] == '+' || bytes[i] == '-')) {
+			expNegative = bytes[i] == '-';
+			i++;
+		}
+		if (i >= length || bytes[i] < '0' || bytes[i] > '9') return nil;
+		long long magnitude = 0;
+		while (i < length && bytes[i] >= '0' && bytes[i] <= '9') {
+			if (magnitude <= 100000) magnitude = magnitude * 10 + (bytes[i] - '0');
+			i++;
+		}
+		if (magnitude > 100000) return nil;
+		exponent = expNegative ? -magnitude : magnitude;
+	}
+	if (i != length) return nil;
+
+	size_t totalDigits = intLen + fracLen;
+	char *digits = (char *)malloc(totalDigits + 1);
+	if (digits == NULL) return nil;
+	if (intLen > 0) memcpy(digits, bytes + intStart, intLen);
+	if (fracLen > 0) memcpy(digits + intLen, bytes + fracStart, fracLen);
+	digits[totalDigits] = '\0';
+
+	long long point = (long long)intLen + exponent;
+	size_t lead = 0;
+	while (lead < totalDigits && digits[lead] == '0') lead++;
+	if (lead == totalDigits) {
+		free(digits);
+		return @"0";
+	}
+	long long normalizedPoint = point - (long long)lead;
+	size_t end = totalDigits;
+	while (end > lead + 1 && digits[end - 1] == '0') end--;
+	size_t sigLen = end - lead;
+	if (sigLen == 0 || sigLen > 38) {
+		free(digits);
+		return nil;
+	}
+	long long integerDigits = normalizedPoint > 0 ? normalizedPoint : 0;
+	long long fractionDigits = 0;
+	if (normalizedPoint < 0) fractionDigits = sigLen - normalizedPoint;
+	else if (normalizedPoint < (long long)sigLen) fractionDigits = (long long)sigLen - normalizedPoint;
+	if (integerDigits > 38 || fractionDigits > 38) {
+		free(digits);
+		return nil;
+	}
+	size_t outLen = (negative ? 1 : 0) + (integerDigits > 0 ? (size_t)integerDigits : 1) +
+		(fractionDigits > 0 ? (size_t)fractionDigits + 1 : 0) + 1;
+	char *out = (char *)malloc(outLen);
+	if (out == NULL) {
+		free(digits);
+		return nil;
+	}
+	size_t pos = 0;
+	if (negative) out[pos++] = '-';
+	if (normalizedPoint <= 0) {
+		out[pos++] = '0';
+		if (fractionDigits > 0) {
+			out[pos++] = '.';
+			for (long long z = 0; z < -normalizedPoint; z++) out[pos++] = '0';
+			memcpy(out + pos, digits + lead, sigLen);
+			pos += sigLen;
+		}
+	} else if (normalizedPoint >= (long long)sigLen) {
+		memcpy(out + pos, digits + lead, sigLen);
+		pos += sigLen;
+		for (long long z = 0; z < normalizedPoint - (long long)sigLen; z++) out[pos++] = '0';
+	} else {
+		size_t intPart = (size_t)normalizedPoint;
+		memcpy(out + pos, digits + lead, intPart);
+		pos += intPart;
+		size_t fracPart = sigLen - intPart;
+		if (fracPart > 0) {
+			out[pos++] = '.';
+			memcpy(out + pos, digits + lead + intPart, fracPart);
+			pos += fracPart;
+		}
+	}
+	out[pos] = '\0';
+	free(digits);
+	NSString *result = [[NSString alloc] initWithBytes:out length:pos encoding:NSUTF8StringEncoding];
+	free(out);
+	return result;
+}
+
+typedef struct {
+	BOOL valid;
+	BOOL zero;
+	BOOL negative;
+	const char *intPart;
+	int intLen;
+	const char *fracPart;
+	int fracLen;
+	int totalLen;
+	int lead;
+	int sigEnd;
+	int decimalPos;
+} MADDecimalOrderView;
+
+static char MADDecimalOrderCombinedDigit(MADDecimalOrderView view, int combinedIndex) {
+	if (combinedIndex < view.intLen) return view.intPart[combinedIndex];
+	return view.fracPart[combinedIndex - view.intLen];
+}
+
+static char MADDecimalOrderSignificantDigit(MADDecimalOrderView view, int index) {
+	return MADDecimalOrderCombinedDigit(view, view.lead + index);
+}
+
+static MADDecimalOrderView MADDecimalOrderViewFromBytes(const char *bytes, int length) {
+	MADDecimalOrderView view;
+	memset(&view, 0, sizeof(view));
+	if (bytes == NULL || length <= 0) return view;
+	int i = 0;
+	if (bytes[i] == '+' || bytes[i] == '-') {
+		view.negative = bytes[i] == '-';
+		i++;
+	}
+	if (i >= length) return view;
+	int intStart = i;
+	while (i < length && bytes[i] >= '0' && bytes[i] <= '9') i++;
+	view.intPart = bytes + intStart;
+	view.intLen = i - intStart;
+	if (i < length && bytes[i] == '.') {
+		i++;
+		int fracStart = i;
+		while (i < length && bytes[i] >= '0' && bytes[i] <= '9') i++;
+		view.fracPart = bytes + fracStart;
+		view.fracLen = i - fracStart;
+	} else {
+		view.fracPart = bytes + i;
+		view.fracLen = 0;
+	}
+	if (i != length) return view;
+	if (view.intLen == 0 && view.fracLen == 0) return view;
+	view.valid = YES;
+	view.totalLen = view.intLen + view.fracLen;
+	int lead = 0;
+	while (lead < view.totalLen && MADDecimalOrderCombinedDigit(view, lead) == '0') lead++;
+	view.lead = lead;
+	if (lead == view.totalLen) {
+		view.zero = YES;
+		view.sigEnd = lead;
+		view.decimalPos = view.intLen - lead;
+		return view;
+	}
+	int end = view.totalLen;
+	while (end > lead && MADDecimalOrderCombinedDigit(view, end - 1) == '0') end--;
+	view.sigEnd = end;
+	view.decimalPos = view.intLen - lead;
+	return view;
+}
+
+static int MADDecimalOrderCompareMagnitude(MADDecimalOrderView a, MADDecimalOrderView b) {
+	int exponentA = a.decimalPos - 1;
+	int exponentB = b.decimalPos - 1;
+	if (exponentA != exponentB) return exponentA < exponentB ? -1 : 1;
+	int lengthA = a.sigEnd - a.lead;
+	int lengthB = b.sigEnd - b.lead;
+	int maxLength = lengthA > lengthB ? lengthA : lengthB;
+	for (int k = 0; k < maxLength; k++) {
+		char ca = k < lengthA ? MADDecimalOrderSignificantDigit(a, k) : '0';
+		char cb = k < lengthB ? MADDecimalOrderSignificantDigit(b, k) : '0';
+		if (ca != cb) return ca < cb ? -1 : 1;
+	}
+	return 0;
+}
+
+int MADDecimalBytesCompare(const void *a, int lenA, const void *b, int lenB) {
+	if (a == NULL || b == NULL) {
+		if (a == b) return 0;
+		return a == NULL ? -1 : 1;
+	}
+	const char *bytesA = (const char *)a;
+	const char *bytesB = (const char *)b;
+	MADDecimalOrderView viewA = MADDecimalOrderViewFromBytes(bytesA, lenA);
+	MADDecimalOrderView viewB = MADDecimalOrderViewFromBytes(bytesB, lenB);
+	if (viewA.valid && viewB.valid) {
+		if (viewA.zero && viewB.zero) return 0;
+		if (viewA.zero) return viewB.negative ? 1 : -1;
+		if (viewB.zero) return viewA.negative ? -1 : 1;
+		if (viewA.negative != viewB.negative) return viewA.negative ? -1 : 1;
+		int magnitude = MADDecimalOrderCompareMagnitude(viewA, viewB);
+		return viewA.negative ? -magnitude : magnitude;
+	}
+	// Valid decimals form one numerically ordered group before invalid text, which
+	// is ordered lexically.  Mixing numeric and memcmp order across groups can form
+	// a cycle, which a collation must never do.
+	if (viewA.valid != viewB.valid) return viewA.valid ? -1 : 1;
+	int minLen = lenA < lenB ? lenA : lenB;
+	int cmp = minLen > 0 ? memcmp(bytesA, bytesB, (size_t)minLen) : 0;
+	if (cmp != 0) return cmp < 0 ? -1 : 1;
+	return lenA == lenB ? 0 : (lenA < lenB ? -1 : 1);
+}
+
+NSComparisonResult MADDecimalStringCompare(NSString *a, NSString *b) {
+	NSUInteger lengthA = [a lengthOfBytesUsingEncoding: NSUTF8StringEncoding];
+	NSUInteger lengthB = [b lengthOfBytesUsingEncoding: NSUTF8StringEncoding];
+	const char *bytesA = lengthA > 0 ? a.UTF8String : NULL;
+	const char *bytesB = lengthB > 0 ? b.UTF8String : NULL;
+	if (bytesA == NULL || bytesB == NULL || lengthA > (NSUInteger)INT_MAX || lengthB > (NSUInteger)INT_MAX) {
+		return [a compare: b];
+	}
+	int cmp = MADDecimalBytesCompare(bytesA, (int)lengthA, bytesB, (int)lengthB);
+	if (cmp < 0) return NSOrderedAscending;
+	if (cmp > 0) return NSOrderedDescending;
+	return NSOrderedSame;
+}
+
+NSDecimalNumber *MADDecimalNumberFromString(NSString *text) {
+	if (text.length == 0) return nil;
+	NSString *canonical = MADDecimalCanonicalString(text);
+	if (canonical == nil) return nil;
+	NSDecimalNumber *number = [NSDecimalNumber decimalNumberWithString:canonical
+																locale:@{ NSLocaleDecimalSeparator: @"." }];
+	if (number == nil || [number isEqualToNumber:[NSDecimalNumber notANumber]]) return nil;
+	return number;
+}
+
+NSString *MADDecimalStringAtScale(NSString *text, NSInteger scale) {
+	if (scale < 0 || text.length == 0) return text;
+	NSUInteger byteLength = [text lengthOfBytesUsingEncoding: NSUTF8StringEncoding];
+	const char *bytes = byteLength > 0 ? text.UTF8String : NULL;
+	if (bytes == NULL) return text;
+	size_t length = (size_t)byteLength;
+	char *digits = (char *)malloc(length + 1);
+	if (digits == NULL) return text;
+	BOOL negative = NO;
+	size_t i = 0;
+	if (bytes[0] == '+' || bytes[0] == '-') {
+		negative = bytes[0] == '-';
+		i = 1;
+	}
+	BOOL sawDigit = NO;
+	BOOL sawDot = NO;
+	BOOL valid = YES;
+	size_t dotPosition = 0;
+	size_t count = 0;
+	long long exponent = 0;
+	while (i < length) {
+		char c = bytes[i];
+		if (c >= '0' && c <= '9') {
+			digits[count++] = c;
+			sawDigit = YES;
+			i++;
+		} else if (c == '.' && !sawDot) {
+			sawDot = YES;
+			dotPosition = count;
+			i++;
+		} else if ((c == 'e' || c == 'E') && sawDigit) {
+			i++;
+			BOOL exponentNegative = NO;
+			if (i < length && (bytes[i] == '+' || bytes[i] == '-')) {
+				exponentNegative = bytes[i] == '-';
+				i++;
+			}
+			if (i >= length || bytes[i] < '0' || bytes[i] > '9') {
+				valid = NO;
+				break;
+			}
+			long long magnitude = 0;
+			while (i < length && bytes[i] >= '0' && bytes[i] <= '9') {
+				magnitude = magnitude * 10 + (bytes[i] - '0');
+				if (magnitude > 2000000) magnitude = 2000000;
+				i++;
+			}
+			exponent = exponentNegative ? -magnitude : magnitude;
+			break;
+		} else {
+			valid = NO;
+			break;
+		}
+	}
+	if (!valid || !sawDigit || count == 0 || i != length) {
+		free(digits);
+		return text;
+	}
+	size_t integerDigits = sawDot ? dotPosition : count;
+	long long pointPosition = (long long)integerDigits + exponent;
+	long long keep = pointPosition + (long long)scale;
+	if (keep > 1000000) {
+		free(digits);
+		return text;
+	}
+	char *raw = (char *)malloc((size_t)(keep > 0 ? keep : 0) + 3);
+	if (raw == NULL) {
+		free(digits);
+		return text;
+	}
+	const char *rawBytes = raw;
+	size_t rawLength = 0;
+	if (keep <= 0) {
+		raw[0] = (keep == 0 && digits[0] >= '5') ? '1' : '0';
+		rawLength = 1;
+	} else {
+		size_t keepCount = (size_t)keep;
+		char *buffer = raw + 1;
+		size_t copied = keepCount < count ? keepCount : count;
+		memcpy(buffer, digits, copied);
+		if (keepCount > copied) memset(buffer + copied, '0', keepCount - copied);
+		BOOL roundUp = keepCount < count && digits[keepCount] >= '5';
+		BOOL carryPrefix = NO;
+		rawLength = keepCount;
+		if (roundUp) {
+			BOOL carry = YES;
+			for (size_t j = keepCount; j > 0 && carry; j--) {
+				if (buffer[j - 1] == '9') {
+					buffer[j - 1] = '0';
+				} else {
+					buffer[j - 1] = (char)(buffer[j - 1] + 1);
+					carry = NO;
+				}
+			}
+			if (carry) {
+				raw[0] = '1';
+				rawLength = keepCount + 1;
+				carryPrefix = YES;
+			}
+		}
+		if (!carryPrefix) rawBytes = buffer;
+	}
+	while (rawLength > 1 && rawBytes[0] == '0') {
+		rawBytes++;
+		rawLength--;
+	}
+	BOOL nonzero = NO;
+	for (size_t j = 0; j < rawLength; j++) {
+		if (rawBytes[j] != '0') { nonzero = YES; break; }
+	}
+	NSMutableString *result = [NSMutableString string];
+	if (negative && nonzero) [result appendString: @"-"];
+	if (scale == 0) {
+		[result appendFormat: @"%.*s", (int)rawLength, rawBytes];
+	} else if (rawLength <= (size_t)scale) {
+		[result appendString: @"0."];
+		for (size_t j = rawLength; j < (size_t)scale; j++) [result appendString: @"0"];
+		[result appendFormat: @"%.*s", (int)rawLength, rawBytes];
+	} else {
+		size_t integerLength = rawLength - (size_t)scale;
+		[result appendFormat: @"%.*s.%.*s",
+			(int)integerLength, rawBytes,
+			(int)scale, rawBytes + integerLength];
+	}
+	free(raw);
+	free(digits);
+	return result;
+}
+
 SEL MADDataTypeSelectorForSorting(MADDataType dataType) {
 	switch (dataType) {
 		case MADDataTypeDate:

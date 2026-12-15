@@ -22,6 +22,8 @@
 #import <MAD/MADQLProgram.h>
 #import <MAD/MADQLError.h>
 #import <MAD/MADQLSource.h>
+#import <MAD/MADQLStatement.h>
+#import <MAD/MADQLBinding.h>
 #import <MAD/MADQLCheck.h>
 #import <MAD/MADQLPlan.h>
 #import <MAD/MADQLExecutor.h>
@@ -222,11 +224,48 @@
 #pragma mark - Connection factory and provider
 
 
+static MADDatabaseConnection *MADCLIUntracedConnectionForSource(MADQLSourceDescriptor *source, NSError **error) {
+	if (source.isSQLite) {
+		NSFileManager *fileManager = [NSFileManager defaultManager];
+		BOOL directory = NO;
+		if (![fileManager fileExistsAtPath: source.filePath isDirectory: &directory] || directory) {
+			if (error) *error = MADQLErrorMake(MADQLErrorSource, @"E_SOURCE",
+											   [NSString stringWithFormat: @"The SQLite file '%@' does not exist.", source.filePath],
+											   @"connect", source.logicalName, nil);
+			return nil;
+		}
+		return [[MADDatabaseConnectionSqlite3 alloc] initWithUrl: [NSURL fileURLWithPath: source.filePath]];
+	}
+	if ([source.driverToken isEqualToString: @"mysql"]) {
+		return MADCLIConfigureTransport([[MADDatabaseConnectionMySql alloc] initWithHost: source.host
+																				database: source.database
+																				 andPort: source.port], source);
+	}
+	if ([source.driverToken isEqualToString: @"postgres"]) {
+		return MADCLIConfigureTransport([[MADDatabaseConnectionPostgres alloc] initWithHost: source.host
+																				   database: source.database
+																					andPort: source.port], source);
+	}
+	if ([source.driverToken isEqualToString: @"sqlserver"]) {
+		return MADCLIConfigureTransport([[MADDatabaseConnectionSQLServer alloc] initWithHost: source.host
+																					 server: source.instance ?: source.host
+																				   database: source.database
+																					andPort: source.port], source);
+	}
+	if (error) *error = MADQLErrorMake(MADQLErrorUnsupported, @"E_UNSUPPORTED",
+									   [NSString stringWithFormat: @"The driver '%@' is not available.", source.driverToken],
+									   @"connect", source.logicalName, nil);
+	return nil;
+}
+
 @interface MADCLIQueryProvider : NSObject <MADQLSourceConnectionProvider, MADQLSourceCatalog>
 @property (copy, nonatomic) NSDictionary<NSString *, MADQLSourceDescriptor *> *sources;
 @property (copy, nonatomic) NSDictionary<NSString *, MADCredential *> *credentials;
 @property (nonatomic, strong) NSMutableDictionary<NSString *, MADDatabase *> *databases;
 @property (nonatomic, strong) NSMutableDictionary<NSString *, id> *connections;
+@property (nonatomic, strong) NSMutableDictionary<NSString *, MADDatabaseConnection *> *connectionDescriptors;
+/// YES for plan SQL shape: construct connection descriptors without recording source-open.
+@property (nonatomic) BOOL suppressConnectionTrace;
 @end
 
 @implementation MADCLIQueryProvider
@@ -235,12 +274,18 @@
 	if (self = [super init]) {
 		_databases = [NSMutableDictionary dictionary];
 		_connections = [NSMutableDictionary dictionary];
+		_connectionDescriptors = [NSMutableDictionary dictionary];
 	}
 	return self;
 }
 
 - (MADDatabaseConnection *)connectionForSource:(MADQLSourceDescriptor *)source error:(NSError **)error {
-	return MADCLIConnectionForSource(source, error);
+	if (self.suppressConnectionTrace) return MADCLIUntracedConnectionForSource(source, error);
+	MADDatabaseConnection *cached = self.connectionDescriptors[source.logicalName];
+	if (cached != nil) return cached;
+	MADDatabaseConnection *connection = MADCLIConnectionForSource(source, error);
+	if (connection != nil) self.connectionDescriptors[source.logicalName] = connection;
+	return connection;
 }
 
 - (MADCredential *)credentialForSource:(MADQLSourceDescriptor *)source error:(NSError **)error {
@@ -251,7 +296,7 @@
 - (MADDatabase *)databaseForSource:(MADQLSourceDescriptor *)source error:(NSError **)error {
 	MADDatabase *database = self.databases[source.logicalName];
 	if (database != nil) return database;
-	MADDatabaseConnection *connection = MADCLIConnectionForSource(source, error);
+	MADDatabaseConnection *connection = [self connectionForSource: source error: error];
 	if (connection == nil) return nil;
 	database = [MADDatabase newDatabaseWithConnection: connection];
 	if (database == nil) {
@@ -313,6 +358,7 @@
 	}
 	[self.databases removeAllObjects];
 	[self.connections removeAllObjects];
+	[self.connectionDescriptors removeAllObjects];
 }
 
 @end
@@ -345,14 +391,57 @@ static NSString *MADCLIReadProgramText(NSString *path, NSError **error) {
 	return text;
 }
 
-static MADQLParseResult *MADCLIParseProgramAtPath(NSString *path, NSError **error) {
-	NSString *text = MADCLIReadProgramText(path, error);
-	if (text == nil) return nil;
+static MADQLStatementParseResult *MADCLIParseStatementText(NSString *text, NSError **error) {
+	MADQLStatementParseResult *result = MADQLParseStatement(text);
+	if (!result.succeeded) {
+		if (error) *error = MADQLErrorWithDiagnostics(result.diagnostics, @"parse");
+	}
+	return result;
+}
+
+static MADQLParseResult *MADCLIParseLegacyProgramText(NSString *text, NSError **error) {
 	MADQLParseResult *result = MADQLParseProgram(text);
 	if (!result.succeeded) {
 		if (error) *error = MADQLErrorWithDiagnostics(result.diagnostics, @"parse");
 	}
 	return result;
+}
+
+static MADQLStatementParseResult *MADCLIParseStatementAtPath(NSString *path, NSError **error) {
+	NSString *text = MADCLIReadProgramText(path, error);
+	if (text == nil) return nil;
+	return MADCLIParseStatementText(text, error);
+}
+
+static MADQLParseResult *MADCLIParseLegacyProgramAtPath(NSString *path, NSError **error) {
+	NSString *text = MADCLIReadProgramText(path, error);
+	if (text == nil) return nil;
+	return MADCLIParseLegacyProgramText(text, error);
+}
+
+static BOOL MADCLIDiagnosticsAreCatalogResolvable(NSArray<MADQLDiagnostic *> *diagnostics) {
+	if (diagnostics.count == 0) return NO;
+	for (MADQLDiagnostic *diagnostic in diagnostics) {
+		if (!([diagnostic.code isEqualToString: @"E_UNSUPPORTED"] &&
+			  [diagnostic.reason isEqualToString: @"feature_unavailable"] &&
+			  [diagnostic.identifier isEqualToString: @"*"])) {
+			return NO;
+		}
+	}
+	return YES;
+}
+
+static NSError *MADCLIParameterUnavailableError(void) {
+	MADQLDiagnostic *diagnostic = [[MADQLDiagnostic alloc]
+		initWithCode: @"E_UNSUPPORTED"
+			 message: @"Runtime parameter value binding is not supported in this build (parameter_unavailable; parameter_binding_unavailable)."
+		   messageId: nil
+				span: nil
+		   arguments: @[]];
+	diagnostic.reason = @"parameter_unavailable";
+	diagnostic.phase = @"execute";
+	diagnostic.severity = @"error";
+	return MADQLErrorWithDiagnostic(diagnostic, @"execute");
 }
 
 static BOOL MADCLIResolveBindings(MADCLIContext *context,
@@ -409,8 +498,28 @@ NSString *MADCLIAdjacentBindingsPath(NSString *programPath) {
 	return nil;
 }
 
-static NSDictionary<NSString *, MADQLSourceDescriptor *> *MADCLICredentialSources(NSDictionary *sources,
-																				 MADQLProgram * _Nullable program) {
+static NSDictionary<NSString *, MADQLSourceDescriptor *> *MADCLICredentialSourcesForBoundStatement(
+	NSDictionary<NSString *, MADQLSourceDescriptor *> *sources,
+	MADQLBoundStatement * _Nullable bound) {
+	NSMutableSet<NSString *> *used = [NSMutableSet set];
+	if (bound != nil) {
+		for (MADQLBoundNode *node in bound.nodesByID.allValues) {
+			if (!node.reachable) continue;
+			if (node.sourceName.length > 0) [used addObject: node.sourceName];
+		}
+	}
+	NSMutableDictionary *result = [NSMutableDictionary dictionary];
+	BOOL failedBinding = bound != nil && !bound.succeeded;
+	for (NSString *name in sources) {
+		if (bound != nil && !failedBinding && bound.nodesByID.count > 0 && ![used containsObject: name]) continue;
+		if ([sources[name] requiresCredentials]) result[name] = sources[name];
+	}
+	return result;
+}
+
+static NSDictionary<NSString *, MADQLSourceDescriptor *> *MADCLICredentialSourcesLegacy(
+	NSDictionary<NSString *, MADQLSourceDescriptor *> *sources,
+	MADQLProgram * _Nullable program) {
 	NSMutableSet<NSString *> *declared = nil;
 	if (program != nil) {
 		declared = [NSMutableSet set];
@@ -424,6 +533,44 @@ static NSDictionary<NSString *, MADQLSourceDescriptor *> *MADCLICredentialSource
 		if ([sources[name] requiresCredentials]) result[name] = sources[name];
 	}
 	return result;
+}
+
+static NSArray<NSDictionary *> *MADCLIDiagnosticJSONObjects(NSArray<MADQLDiagnostic *> *diagnostics,
+														  BOOL includeQuery) {
+	NSMutableArray *objects = [NSMutableArray arrayWithCapacity: diagnostics.count];
+	for (MADQLDiagnostic *diagnostic in diagnostics) {
+		NSMutableDictionary *object = [NSMutableDictionary dictionary];
+		object[@"code"] = diagnostic.code;
+		object[@"message"] = diagnostic.message;
+		if (diagnostic.messageId.length > 0) object[@"messageId"] = diagnostic.messageId;
+		if (diagnostic.reason.length > 0) object[@"reason"] = diagnostic.reason;
+		if (diagnostic.phase.length > 0) object[@"phase"] = diagnostic.phase;
+		if (diagnostic.severity.length > 0) object[@"severity"] = diagnostic.severity;
+		if (includeQuery && diagnostic.querySymbol.length > 0) object[@"query"] = diagnostic.querySymbol;
+		if (diagnostic.nodePath.length > 0) object[@"node"] = diagnostic.nodePath;
+		if (diagnostic.identifier.length > 0) object[@"identifier"] = diagnostic.identifier;
+		if (diagnostic.span != nil && diagnostic.span.startByte != NSNotFound) {
+			object[@"span"] = @{ @"startByte": @(diagnostic.span.startByte),
+								 @"endByte": @(diagnostic.span.endByte) };
+		}
+		if (diagnostic.relatedSpan != nil && diagnostic.relatedSpan.startByte != NSNotFound) {
+			object[@"relatedSpan"] = @{ @"startByte": @(diagnostic.relatedSpan.startByte),
+										@"endByte": @(diagnostic.relatedSpan.endByte) };
+		}
+		[objects addObject: object];
+	}
+	return objects;
+}
+
+static BOOL MADCLIValidateAuthOptionsWithoutLive(MADCLIContext *context, NSError **error) {
+	for (NSString *authOption in @[ @"store", @"credential-map", @"credential-dir",
+									@"prompt", @"credentials-stdin", @"password-stdin",
+									@"user", @"expect-endpoint" ]) {
+		if (![context.options hasOptionNamed: authOption]) continue;
+		MADCLICredentialRequest *validation = [[MADCLICredentialRequest alloc] init];
+		return MADCLIApplyAuthOptions(context, validation, error);
+	}
+	return YES;
 }
 
 static MADQLExecutionOptions *MADCLIExecutionOptionsFromContext(MADCLIContext *context, NSError **error) {
@@ -526,7 +673,15 @@ static MADCLIOutcome *MADCLIWriteQueryResult(MADCLIContext *context,
 	NSError *writeError = nil;
 	if ([format isEqualToString: @"json"]) {
 		NSData *data = MADCLIJSONData([MADCLIRowWriter JSONObjectForResult: result], &writeError);
-		if (data != nil) fwrite(data.bytes, 1, data.length, file);
+		if (data != nil) {
+			if (data.length > 0 && fwrite(data.bytes, 1, (size_t)data.length, file) != (size_t)data.length) {
+				writeError = MADQLErrorMake(MADQLErrorOutput, @"E_OUTPUT",
+											@"The result could not be written.", @"output", nil, nil);
+			} else if (file == stdout && fflush(file) != 0) {
+				writeError = MADQLErrorMake(MADQLErrorOutput, @"E_OUTPUT",
+											@"The result could not be flushed.", @"output", nil, nil);
+			}
+		}
 	} else if ([format isEqualToString: @"ndjson"]) {
 		writeError = [MADCLIRowWriter writeNDJSONForResult: result toFile: file];
 	} else {
@@ -599,7 +754,7 @@ static NSString *MADCLIOutputFormatFromContext(MADCLIContext *context, NSError *
 static BOOL MADCLIRejectParameters(MADCLIContext *context, NSError **error) {
 	if ([context.options hasOptionNamed: @"param"] || [context.options hasOptionNamed: @"params"]) {
 		if (error) *error = MADQLErrorMake(MADQLErrorUnsupported, @"E_UNSUPPORTED",
-										   @"MADQL 1 has no declared parameter slots; --param and --params are not supported in this build.",
+										   @"Runtime parameter value binding is not supported in this build.",
 										   @"parse", nil, nil);
 		return NO;
 	}
@@ -616,8 +771,12 @@ static MADCLIOutcome *MADCLIRunCommand(MADCLIContext *context, NSError **error) 
 		return nil;
 	}
 	NSString *resolvedProgram = [context resolvePath: programPath];
-	MADQLParseResult *parsed = MADCLIParseProgramAtPath(resolvedProgram, error);
+	MADQLStatementParseResult *parsed = MADCLIParseStatementAtPath(resolvedProgram, error);
 	if (parsed == nil) return nil;
+	if (!parsed.succeeded) {
+		if (error) *error = MADQLErrorWithDiagnostics(parsed.diagnostics, @"parse");
+		return nil;
+	}
 
 	NSString *format = MADCLIOutputFormatFromContext(context, error);
 	if (format == nil) return nil;
@@ -631,15 +790,23 @@ static MADCLIOutcome *MADCLIRunCommand(MADCLIContext *context, NSError **error) 
 		return nil;
 	}
 
-	MADQLCheckedProgram *checked = [MADQLChecker checkProgram: parsed.program bindings: sources catalog: nil];
-	if (!checked.succeeded) {
-		NSError *diagnostics = MADQLErrorWithDiagnostics(checked.diagnostics, @"check");
-		if (error) *error = diagnostics;
+	MADQLBoundStatement *bound = [MADQLBinder bindStatement: parsed.statement bindings: sources catalog: nil];
+	BOOL needsCatalogRebind = NO;
+	if (!bound.succeeded) {
+		if (!MADCLIDiagnosticsAreCatalogResolvable(bound.diagnostics) || sources.count == 0) {
+			NSError *diagnostics = MADQLErrorWithDiagnostics(bound.diagnostics, @"check");
+			if (error) *error = diagnostics;
+			return nil;
+		}
+		needsCatalogRebind = YES;
+	}
+	if (parsed.statement.parameters.count > 0) {
+		if (error) *error = MADCLIParameterUnavailableError();
 		return nil;
 	}
 
 	MADCLICredentialRequest *request = [[MADCLICredentialRequest alloc] init];
-	request.sources = MADCLICredentialSources(sources, parsed.program);
+	request.sources = MADCLICredentialSourcesForBoundStatement(sources, bound);
 	request.kind = kind;
 	request.canonicalPath = canonicalPath;
 	request.queryIdentifiers = queryIDs ?: @{};
@@ -652,10 +819,21 @@ static MADCLIOutcome *MADCLIRunCommand(MADCLIContext *context, NSError **error) 
 	MADCLIQueryProvider *provider = [[MADCLIQueryProvider alloc] init];
 	provider.sources = sources;
 	provider.credentials = credentials;
-	MADQLExecutor *executor = [[MADQLExecutor alloc] initWithProgram: parsed.program
-															  bindings: sources
-															  provider: provider
-															   options: options];
+	if (needsCatalogRebind) {
+		MADQLBoundStatement *liveBound = [MADQLBinder bindStatement: parsed.statement
+															bindings: sources
+															 catalog: provider];
+		if (!liveBound.succeeded) {
+			[provider closeAll];
+			if (error) *error = MADQLErrorWithDiagnostics(liveBound.diagnostics, @"check");
+			return nil;
+		}
+		bound = liveBound;
+	}
+	MADQLExecutor *executor = [[MADQLExecutor alloc] initWithBoundStatement: bound
+																	bindings: sources
+																	provider: provider
+																	 options: options];
 	MADQueryResult *result = nil;
 	// A SIGINT cancels the executor cooperatively, so its workspace and source
 	// sessions are closed and the process returns 130 rather than dying mid-row.
@@ -696,14 +874,11 @@ static MADCLIOutcome *MADCLIRunCommand(MADCLIContext *context, NSError **error) 
 		[[context.options stringForOptionNamed: @"columns"] componentsSeparatedByString: @","] : nil;
 
 	if (offset.unsignedIntegerValue > 0) {
-		MADQLQuery *root = nil;
-		for (MADQLQuery *query in parsed.program.queries) {
-			if ([query.symbol isEqualToString: parsed.program.rootSymbol]) { root = query; break; }
-		}
-		if (root.orderings.count == 0) {
+		MADQLBoundNode *root = bound.nodesByID[bound.rootNodeID];
+		if (root.orderKeys.count == 0) {
 			if (error) *error = MADQLErrorMake(MADQLErrorUnsupported, @"E_UNSUPPORTED",
 											   @"--offset needs an explicit ORDER BY in the root query.",
-											   @"parse", nil, root.symbol);
+											   @"parse", nil, root.nodeID);
 			return nil;
 		}
 	}
@@ -722,10 +897,14 @@ static MADCLIOutcome *MADCLIRunCommand(MADCLIContext *context, NSError **error) 
 	MADCLIOutcome *outcome = MADCLIWriteQueryResult(context, result, format, error);
 	if (outcome == nil) return nil;
 	if (context.verbose && !context.quiet) {
+		NSMutableSet<NSString *> *usedSources = [NSMutableSet set];
+		for (MADQLBoundNode *node in bound.orderedNodes) {
+			if (node.sourceName.length > 0) [usedSources addObject: node.sourceName];
+		}
 		[context writeErrorLine: [NSString stringWithFormat: @"executed %lu rows from %lu %@",
 								  (unsigned long)result.rowCount,
-								  (unsigned long)sources.count,
-								  sources.count == 1 ? @"source" : @"sources"]];
+								  (unsigned long)usedSources.count,
+								  usedSources.count == 1 ? @"source" : @"sources"]];
 	}
 	return outcome;
 }
@@ -767,31 +946,98 @@ static MADCLIOutcome *MADCLIRunCommand(MADCLIContext *context, NSError **error) 
 
 #pragma mark - check
 
-static MADCLIOutcome *MADCLICheckCommand(MADCLIContext *context, NSError **error) {
-	if (!MADCLIRejectParameters(context, error)) return nil;
-	BOOL forSave = [context.options hasOptionNamed: @"for-save"];
-	BOOL liveRequested = [context.options hasOptionNamed: @"live"];
-	NSArray<NSString *> *snapshotPaths = [context.options stringsForOptionNamed: @"snapshot"];
-	if (snapshotPaths.count > 0 && liveRequested) {
-		if (error) *error = MADQLErrorMake(MADQLErrorInput, @"E_USAGE",
-										   @"--live and --snapshot are mutually exclusive.",
-										   @"validate", nil, nil);
-		return nil;
+static BOOL MADCLITextStartsWithLegacyHeader(NSString *text) {
+	NSData *data = [text dataUsingEncoding: NSUTF8StringEncoding];
+	const uint8_t *bytes = data.bytes;
+	NSUInteger length = data.length;
+	NSUInteger i = 0;
+	for (;;) {
+		BOOL skipped = NO;
+		while (i < length && (bytes[i] == ' ' || bytes[i] == '\t' || bytes[i] == '\r' || bytes[i] == '\n')) { i++; skipped = YES; }
+		if (i + 1 < length && bytes[i] == '-' && bytes[i + 1] == '-') {
+			i += 2;
+			while (i < length && bytes[i] != '\n' && bytes[i] != '\r') i++;
+			skipped = YES;
+			continue;
+		}
+		if (i + 1 < length && bytes[i] == '/' && bytes[i + 1] == '*') {
+			i += 2;
+			while (i + 1 < length && !(bytes[i] == '*' && bytes[i + 1] == '/')) i++;
+			if (i + 1 < length) i += 2; else i = length;
+			skipped = YES;
+			continue;
+		}
+		if (!skipped) break;
 	}
-	if (forSave && snapshotPaths.count == 0 && !liveRequested) {
-		if (error) *error = MADQLErrorMake(MADQLErrorInput, @"E_USAGE",
-										   @"--for-save needs --live or --snapshot FILE.",
-										   @"validate", nil, nil);
-		return nil;
+	if (i + 5 > length) return NO;
+	const char word[5] = { 'M', 'A', 'D', 'Q', 'L' };
+	for (NSUInteger k = 0; k < 5; k++) {
+		uint8_t b = bytes[i + k];
+		if (b >= 'a' && b <= 'z') b = (uint8_t)(b - 'a' + 'A');
+		if (b != (uint8_t)word[k]) return NO;
 	}
-	if ((forSave || snapshotPaths.count > 0) && ![context.options hasOptionNamed: @"bindings"]) {
-		if (error) *error = MADQLErrorMake(MADQLErrorInput, @"E_USAGE",
-										   @"A save check or a snapshot check needs an explicit --bindings FILE.",
-										   @"validate", nil, nil);
-		return nil;
+	if (i + 5 == length) return YES;
+	uint8_t next = bytes[i + 5];
+	BOOL identifier = (next >= 'A' && next <= 'Z') || (next >= 'a' && next <= 'z') ||
+					  (next >= '0' && next <= '9') || next == '_';
+	return !identifier;
+}
+
+static NSDictionary<NSString *, MADCLISourceSnapshot *> *MADCLILoadSnapshotsForSources(
+	MADCLIContext *context,
+	NSArray<NSString *> *snapshotPaths,
+	NSDictionary<NSString *, MADQLSourceDescriptor *> *sources,
+	NSError **error) {
+	for (NSString *option in @[ @"store", @"credential-map", @"credential-dir", @"prompt",
+								@"credentials-stdin", @"password-stdin", @"user", @"expect-endpoint",
+								@"transport", @"server-name", @"trust", @"ca" ]) {
+		if ([context.options hasOptionNamed: option]) {
+			if (error) *error = MADQLErrorMake(MADQLErrorInput, @"E_USAGE",
+											   @"A snapshot check is offline; omit AUTH, --live and TLS options.",
+											   @"check", nil, nil);
+			return nil;
+		}
 	}
+	NSMutableDictionary<NSString *, MADCLISourceSnapshot *> *snapshots = [NSMutableDictionary dictionary];
+	for (NSString *path in snapshotPaths) {
+		NSString *resolved = [context resolvePath: path];
+		NSData *data = [NSData dataWithContentsOfURL: [NSURL fileURLWithPath: resolved] options: 0 error: NULL];
+		NSError *readError = nil;
+		MADCLISourceSnapshot *snapshot = data != nil ? MADCLISnapshotFromData(data, &readError) : nil;
+		if (snapshot == nil) {
+			if (error) *error = MADQLErrorMake(MADQLErrorInput, @"E_INPUT",
+											   [NSString stringWithFormat: @"The snapshot '%@' could not be read: %@",
+												path, readError.localizedDescription ?: @"unknown error"],
+											   @"snapshot", nil, nil);
+			return nil;
+		}
+		if (snapshot.logicalName.length == 0) {
+			if (sources.count == 1) snapshot.logicalName = sources.allKeys.firstObject;
+		}
+		if (snapshot.logicalName.length == 0 || sources[snapshot.logicalName] == nil) {
+			if (error) *error = MADQLErrorMake(MADQLErrorBinding, @"E_BINDING",
+											   [NSString stringWithFormat: @"The snapshot '%@' does not name a bound source.", path],
+											   @"snapshot", snapshot.logicalName, nil);
+			return nil;
+		}
+		if (snapshots[snapshot.logicalName] != nil) {
+			if (error) *error = MADQLErrorMake(MADQLErrorInput, @"E_DUPLICATE",
+											   [NSString stringWithFormat: @"More than one snapshot names '%@'.", snapshot.logicalName],
+											   @"snapshot", snapshot.logicalName, nil);
+			return nil;
+		}
+		snapshots[snapshot.logicalName] = snapshot;
+	}
+	return snapshots;
+}
+
+static MADCLIOutcome *MADCLICheckLegacyForSaveCommand(MADCLIContext *context,
+													 NSString *text,
+													 BOOL liveRequested,
+													 NSArray<NSString *> *snapshotPaths,
+													 NSError **error) {
 	NSString *programPath = [context resolvePath: context.operands.firstObject];
-	MADQLParseResult *parsed = MADCLIParseProgramAtPath(programPath, error);
+	MADQLParseResult *parsed = MADCLIParseLegacyProgramText(text, error);
 	if (parsed == nil) return nil;
 	if (!parsed.succeeded) {
 		NSError *diagnosticsError = MADQLErrorWithDiagnostics(parsed.diagnostics, @"parse");
@@ -816,84 +1062,60 @@ static MADCLIOutcome *MADCLICheckCommand(MADCLIContext *context, NSError **error
 		return outcome;
 	}
 
+	NSArray<MADCLIEditingDiagnostic *> *structuralDiagnostics =
+		[MADCLIEditingProfile schemaIndependentDiagnosticsForProgram: parsed.program];
+	if (structuralDiagnostics.count > 0) {
+		MADCLIEditingDiagnostic *first = structuralDiagnostics.firstObject;
+		MADCLICommandError *typed = [MADCLICommandError errorWithCode: first.code.length > 0 ? first.code : @"E_UNREPRESENTABLE"
+															 reason: first.reason.length > 0 ? first.reason : @"not_representable"
+															message: first.message.length > 0 ? first.message : @"The program cannot be stored without changing its semantics."
+															  phase: @"validate"];
+		if (first.span != nil) typed.span = NSMakeRange(first.span.startByte, first.span.endByte - first.span.startByte);
+		MADCLIOutcome *outcome = [MADCLIOutcome failure: typed];
+		outcome.body = @{ @"level": @"graph",
+						  @"documentChecks": @"pending",
+						  @"diagnostics": @[],
+						  @"warnings": @[],
+						  @"checksPerformed": @[ @"grammar", @"symbols", @"references", @"outputs", @"save-profile" ],
+						  @"checksPending": @[ @"bindings", @"physical-field", @"field-types" ],
+						  @"saveable": @NO,
+						  @"saveDiagnostics": MADCLIAuthoringDiagnosticObjects(structuralDiagnostics) };
+		if (!context.jsonRequested) {
+			[context writeErrorLine: [NSString stringWithFormat: @"%@: %@", typed.code, typed.message]];
+		}
+		return outcome;
+	}
+
 	NSDictionary<NSString *, MADQLSourceDescriptor *> *sources = nil;
 	NSString *canonicalPath = nil;
 	MADCLICredentialContextKind kind = MADCLICredentialContextKindSourcesFile;
 	NSDictionary<NSString *, NSNumber *> *queryIDs = nil;
 	if (!MADCLIResolveBindings(context, programPath, &sources, &canonicalPath, &kind, &queryIDs, error)) return nil;
 
-	id<MADQLSourceCatalog> catalog = nil;
-	MADCLIQueryProvider *provider = nil;
-	BOOL live = liveRequested;
-	NSDictionary<NSString *, MADCLISourceSnapshot *> *snapshots = nil;
-	if (snapshotPaths.count > 0) {
-		BOOL liveValidation = NO;
-		MADCLIOutcome *schemaFailure = nil;
-		snapshots = MADCLIAuthoringSchemasForProgram(context, parsed.program, sources ?: @{},
-													 canonicalPath, &liveValidation, &schemaFailure);
-		if (snapshots == nil) {
-			if (error) {
-				*error = [NSError errorWithDomain: MADQLErrorDomain
-											 code: MADQLErrorInput
-										 userInfo: @{ NSLocalizedDescriptionKey:
-														  schemaFailure.error.message ?: @"The snapshot could not be read." }];
-			}
-			return schemaFailure;
+	BOOL liveValidation = NO;
+	MADCLIOutcome *schemaFailure = nil;
+	NSDictionary<NSString *, MADCLISourceSnapshot *> *snapshots =
+		MADCLIAuthoringSchemasForProgram(context, parsed.program, sources ?: @{},
+										 canonicalPath, &liveValidation, &schemaFailure);
+	if (snapshots == nil) {
+		if (error) {
+			*error = [NSError errorWithDomain: MADQLErrorDomain
+										 code: MADQLErrorInput
+									 userInfo: @{ NSLocalizedDescriptionKey:
+													  schemaFailure.error.message ?: @"The snapshot could not be read." }];
 		}
-		catalog = [[MADCLISnapshotCatalog alloc] initWithSnapshots: snapshots];
+		return schemaFailure;
 	}
+	(void)liveRequested;
+	(void)snapshotPaths;
+	id<MADQLSourceCatalog> catalog = [[MADCLISnapshotCatalog alloc] initWithSnapshots: snapshots];
 
-	// The auth-mode exclusions are part of the command's contract; a static
-	// check rejects the same invalid combinations even when it never connects.
-	if (!live) {
-		for (NSString *authOption in @[ @"store", @"credential-map", @"credential-dir",
-										@"prompt", @"credentials-stdin", @"password-stdin",
-										@"user", @"expect-endpoint" ]) {
-			if (![context.options hasOptionNamed: authOption]) continue;
-			MADCLICredentialRequest *validation = [[MADCLICredentialRequest alloc] init];
-			if (!MADCLIApplyAuthOptions(context, validation, error)) return nil;
-			break;
-		}
-	}
-	if (live) {
-		MADCLICredentialRequest *request = [[MADCLICredentialRequest alloc] init];
-		request.sources = MADCLICredentialSources(sources, parsed.program);
-		request.kind = kind;
-		request.canonicalPath = canonicalPath;
-		request.queryIdentifiers = queryIDs ?: @{};
-		if (!MADCLIApplyAuthOptions(context, request, error)) return nil;
-		NSDictionary<NSString *, MADCredential *> *credentials = MADCLIResolveSourceCredentials(context, request, error);
-		if (credentials == nil) return nil;
-		provider = [[MADCLIQueryProvider alloc] init];
-		provider.sources = sources;
-		provider.credentials = credentials;
-		catalog = provider;
-	}
+	MADQLCheckedProgram *checked = [MADQLChecker checkProgram: parsed.program bindings: sources catalog: catalog];
 
-	MADQLCheckedProgram *checked = nil;
-	@try {
-		checked = [MADQLChecker checkProgram: parsed.program bindings: sources catalog: catalog];
-	} @finally {
-		[provider closeAll];
-	}
-
-	NSMutableArray *diagnostics = [NSMutableArray array];
-	for (MADQLDiagnostic *diagnostic in checked.diagnostics) {
-		NSMutableDictionary *object = [NSMutableDictionary dictionary];
-		object[@"code"] = diagnostic.code;
-		object[@"message"] = diagnostic.message;
-		if (diagnostic.messageId.length > 0) object[@"messageId"] = diagnostic.messageId;
-		if (diagnostic.querySymbol.length > 0) object[@"query"] = diagnostic.querySymbol;
-		if (diagnostic.span != nil && diagnostic.span.startByte != NSNotFound) {
-			object[@"span"] = @{ @"startByte": @(diagnostic.span.startByte),
-								 @"endByte": @(diagnostic.span.endByte) };
-		}
-		[diagnostics addObject: object];
-	}
 	NSMutableArray<MADCLIEditingDiagnostic *> *editingDiagnostics = [NSMutableArray array];
 	NSMutableArray *savedDiagnostics = [NSMutableArray array];
-	BOOL saveable = YES;
-	if (forSave && snapshots != nil) {
+	BOOL saveable = NO;
+	if (checked.succeeded) {
 		[editingDiagnostics addObjectsFromArray:
 			[MADCLIEditingProfile diagnosticsForProgram: parsed.program sources: sources ?: @{} schemas: snapshots]];
 		for (MADCLIEditingDiagnostic *diagnostic in editingDiagnostics) {
@@ -904,30 +1126,20 @@ static MADCLIOutcome *MADCLICheckCommand(MADCLIContext *context, NSError **error
 	NSMutableDictionary *body = [@{
 		@"level": checked.catalogChecked ? @"document" : ([sources count] > 0 ? @"document" : @"graph"),
 		@"documentChecks": checked.catalogChecked ? (checked.succeeded ? @"passed" : @"failed") : @"pending",
-		@"diagnostics": diagnostics,
+		@"diagnostics": MADCLIDiagnosticJSONObjects(checked.diagnostics, YES),
 		@"warnings": checked.warnings,
-		@"checksPerformed": @[ @"grammar", @"symbols", @"references", @"outputs", (sources.count > 0 ? @"bindings" : @"no-bindings") ],
+		@"checksPerformed": @[ @"grammar", @"symbols", @"references", @"outputs",
+							   (sources.count > 0 ? @"bindings" : @"no-bindings") ],
 		@"checksPending": checked.catalogChecked ? @[] : @[ @"physical-field", @"field-types" ],
 	} mutableCopy];
-	if (forSave) {
-		body[@"saveable"] = @(saveable);
-		body[@"saveDiagnostics"] = savedDiagnostics;
-		body[@"checksPerformed"] = [body[@"checksPerformed"] arrayByAddingObject: @"save-profile"];
-	}
-	if (forSave && !saveable && checked.succeeded) {
+	body[@"saveable"] = @(saveable);
+	body[@"saveDiagnostics"] = savedDiagnostics;
+	body[@"checksPerformed"] = [body[@"checksPerformed"] arrayByAddingObject: @"save-profile"];
+	if (checked.succeeded && !saveable) {
 		MADCLICommandError *typed = [MADCLICommandError errorWithCode: @"E_UNREPRESENTABLE"
-														   reason: @"not_representable"
-														  message: savedDiagnostics.firstObject[@"message"] ?: @"The program cannot be stored without changing its semantics."
-															phase: @"validate"];
-		MADCLIOutcome *outcome = [MADCLIOutcome failure: typed];
-		outcome.body = body;
-		return outcome;
-	}
-	if (forSave && !saveable && checked.succeeded) {
-		MADCLICommandError *typed = [MADCLICommandError errorWithCode: @"E_UNREPRESENTABLE"
-														   reason: @"not_representable"
-														  message: savedDiagnostics.firstObject[@"message"] ?: @"The program cannot be stored without changing its semantics."
-															phase: @"validate"];
+															 reason: @"not_representable"
+															message: savedDiagnostics.firstObject[@"message"] ?: @"The program cannot be stored without changing its semantics."
+															  phase: @"validate"];
 		MADCLIOutcome *outcome = [MADCLIOutcome failure: typed];
 		outcome.body = body;
 		return outcome;
@@ -949,6 +1161,193 @@ static MADCLIOutcome *MADCLICheckCommand(MADCLIContext *context, NSError **error
 		for (NSString *warning in checked.warnings) [context writeLine: [@"warning: " stringByAppendingString: warning]];
 	}
 	return [MADCLIOutcome successWithBody: body];
+}
+
+static MADCLIOutcome *MADCLIStandaloneCheckCommand(MADCLIContext *context,
+												   NSString *text,
+												   BOOL liveRequested,
+												   NSArray<NSString *> *snapshotPaths,
+												   BOOL forSave,
+												   NSError **error) {
+	NSString *programPath = [context resolvePath: context.operands.firstObject];
+	MADQLStatementParseResult *parsed = MADCLIParseStatementText(text, error);
+	if (parsed == nil) return nil;
+	if (!parsed.succeeded) {
+		NSError *diagnosticsError = MADQLErrorWithDiagnostics(parsed.diagnostics, @"parse");
+		if (error != NULL) *error = diagnosticsError;
+		MADCLIOutcome *outcome = [MADCLIOutcome failure: MADCLIErrorFromNSError(diagnosticsError, @"E_SYNTAX")];
+		outcome.body = @{ @"level": @"grammar",
+						  @"documentChecks": @"failed",
+						  @"diagnostics": MADCLIDiagnosticJSONObjects(parsed.diagnostics, NO),
+						  @"warnings": @[],
+						  @"checksPerformed": @[],
+						  @"checksPending": @[ @"symbols", @"references", @"outputs", @"physical-field", @"field-types" ] };
+		return outcome;
+	}
+	if (forSave) {
+		NSDictionary *saved = @{ @"code": @"E_UNREPRESENTABLE",
+								 @"reason": @"document_capability",
+								 @"phase": @"validate",
+								 @"message": @"The shared document store cannot yet preserve MADQL relational definitions exactly; save/apply is unavailable for standalone MADQL programs." };
+		MADCLICommandError *typed = [MADCLICommandError errorWithCode: @"E_UNREPRESENTABLE"
+															 reason: @"document_capability"
+															message: saved[@"message"]
+															  phase: @"validate"];
+		MADCLIOutcome *outcome = [MADCLIOutcome failure: typed];
+		outcome.body = @{ @"level": @"graph",
+						  @"documentChecks": @"pending",
+						  @"diagnostics": @[],
+						  @"warnings": @[],
+						  @"checksPerformed": @[ @"grammar", @"save-profile" ],
+						  @"checksPending": @[ @"symbols", @"references", @"outputs",
+											   @"physical-field", @"field-types" ],
+						  @"saveable": @NO,
+						  @"saveDiagnostics": @[ saved ] };
+		return outcome;
+	}
+
+	NSDictionary<NSString *, MADQLSourceDescriptor *> *sources = nil;
+	NSString *canonicalPath = nil;
+	MADCLICredentialContextKind kind = MADCLICredentialContextKindSourcesFile;
+	NSDictionary<NSString *, NSNumber *> *queryIDs = nil;
+	if (!MADCLIResolveBindings(context, programPath, &sources, &canonicalPath, &kind, &queryIDs, error)) return nil;
+
+	MADQLBoundStatement *bound = [MADQLBinder bindStatement: parsed.statement bindings: sources catalog: nil];
+	if (!bound.succeeded &&
+		((snapshotPaths.count == 0 && !liveRequested) || !MADCLIDiagnosticsAreCatalogResolvable(bound.diagnostics))) {
+		MADCLICommandError *typed = MADCLIErrorFromNSError(MADQLErrorWithDiagnostics(bound.diagnostics, @"check"), @"E_SYNTAX");
+		MADCLIOutcome *outcome = [MADCLIOutcome failure: typed];
+		outcome.body = @{ @"level": (sources.count > 0 ? @"document" : @"graph"),
+						  @"documentChecks": @"pending",
+						  @"diagnostics": MADCLIDiagnosticJSONObjects(bound.diagnostics, YES),
+						  @"warnings": bound.warnings,
+						  @"checksPerformed": bound.checksPerformed,
+						  @"checksPending": bound.checksPending };
+		if (!context.jsonRequested) {
+			for (MADQLDiagnostic *diagnostic in bound.diagnostics) {
+				[context writeErrorLine: [NSString stringWithFormat: @"%@: %@", diagnostic.code, diagnostic.message]];
+			}
+		}
+		return outcome;
+	}
+
+	id<MADQLSourceCatalog> catalog = nil;
+	MADCLIQueryProvider *provider = nil;
+	NSDictionary<NSString *, MADCLISourceSnapshot *> *snapshots = nil;
+	if (snapshotPaths.count > 0) {
+		snapshots = MADCLILoadSnapshotsForSources(context, snapshotPaths, sources ?: @{}, error);
+		if (snapshots == nil) return nil;
+		catalog = [[MADCLISnapshotCatalog alloc] initWithSnapshots: snapshots];
+	} else if (liveRequested) {
+		MADCLICredentialRequest *request = [[MADCLICredentialRequest alloc] init];
+		request.sources = MADCLICredentialSourcesForBoundStatement(sources, bound);
+		request.kind = kind;
+		request.canonicalPath = canonicalPath;
+		request.queryIdentifiers = queryIDs ?: @{};
+		if (!MADCLIApplyAuthOptions(context, request, error)) return nil;
+		NSDictionary<NSString *, MADCredential *> *credentials = MADCLIResolveSourceCredentials(context, request, error);
+		if (credentials == nil) return nil;
+		provider = [[MADCLIQueryProvider alloc] init];
+		provider.sources = sources;
+		provider.credentials = credentials;
+		catalog = provider;
+	} else {
+		if (!MADCLIValidateAuthOptionsWithoutLive(context, error)) return nil;
+	}
+
+	MADQLBoundStatement *checked = nil;
+	@try {
+		if (catalog != nil) {
+			checked = [MADQLBinder bindStatement: parsed.statement bindings: sources catalog: catalog];
+		} else {
+			checked = bound;
+		}
+	} @finally {
+		[provider closeAll];
+	}
+
+	NSMutableDictionary *body = [@{
+		@"level": checked.catalogChecked ? @"document" : ([sources count] > 0 ? @"document" : @"graph"),
+		@"documentChecks": checked.catalogChecked ? (checked.succeeded ? @"passed" : @"failed") : @"pending",
+		@"diagnostics": MADCLIDiagnosticJSONObjects(checked.diagnostics, YES),
+		@"warnings": checked.warnings,
+		@"checksPerformed": checked.checksPerformed,
+		@"checksPending": checked.checksPending,
+	} mutableCopy];
+	if (checked.succeeded) body[@"canonical"] = MADQLCanonicalTextForBoundStatement(checked);
+	if (!checked.succeeded) {
+		MADCLICommandError *typed = MADCLIErrorFromNSError(MADQLErrorWithDiagnostics(checked.diagnostics, @"check"), @"E_SYNTAX");
+		MADCLIOutcome *outcome = [MADCLIOutcome failure: typed];
+		outcome.body = body;
+		if (!context.jsonRequested) {
+			for (MADQLDiagnostic *diagnostic in checked.diagnostics) {
+				[context writeErrorLine: [NSString stringWithFormat: @"%@: %@", diagnostic.code, diagnostic.message]];
+			}
+		}
+		return outcome;
+	}
+	if (!context.jsonRequested) {
+		[context writeLine: [NSString stringWithFormat: @"ok · %@ checks · %@",
+							 body[@"level"], checked.catalogChecked ? @"catalog" : @"structure only"]];
+		for (NSString *warning in checked.warnings) [context writeLine: [@"warning: " stringByAppendingString: warning]];
+	}
+	return [MADCLIOutcome successWithBody: body];
+}
+
+static MADCLIOutcome *MADCLICheckCommand(MADCLIContext *context, NSError **error) {
+	if (!MADCLIRejectParameters(context, error)) return nil;
+	BOOL forSave = [context.options hasOptionNamed: @"for-save"];
+	BOOL liveRequested = [context.options hasOptionNamed: @"live"];
+	NSArray<NSString *> *snapshotPaths = [context.options stringsForOptionNamed: @"snapshot"];
+	if (snapshotPaths.count > 0 && liveRequested) {
+		if (error) *error = MADQLErrorMake(MADQLErrorInput, @"E_USAGE",
+										   @"--live and --snapshot are mutually exclusive.",
+										   @"validate", nil, nil);
+		return nil;
+	}
+	if (forSave && snapshotPaths.count == 0 && !liveRequested) {
+		if (error) *error = MADQLErrorMake(MADQLErrorInput, @"E_USAGE",
+										   @"--for-save needs --live or --snapshot FILE.",
+										   @"validate", nil, nil);
+		return nil;
+	}
+	if ((forSave || snapshotPaths.count > 0) && ![context.options hasOptionNamed: @"bindings"]) {
+		if (error) *error = MADQLErrorMake(MADQLErrorInput, @"E_USAGE",
+										   @"A save check or a snapshot check needs an explicit --bindings FILE.",
+										   @"validate", nil, nil);
+		return nil;
+	}
+	NSString *programPath = [context resolvePath: context.operands.firstObject];
+	NSString *text = MADCLIReadProgramText(programPath, error);
+	if (text == nil) return nil;
+	if (forSave && MADCLITextStartsWithLegacyHeader(text)) {
+		return MADCLICheckLegacyForSaveCommand(context, text, liveRequested, snapshotPaths, error);
+	}
+	if (forSave) {
+		MADCLIEditingDiagnostic *standalone = [MADCLIEditingProfile standaloneProgramDiagnosticForText: text];
+		if (standalone != nil) {
+			NSDictionary *saved = standalone.JSONObject;
+			MADCLICommandError *typed = [MADCLICommandError errorWithCode: @"E_UNREPRESENTABLE"
+																 reason: standalone.reason ?: @"document_capability"
+																message: standalone.message
+																  phase: @"validate"];
+			if (standalone.span != nil) {
+				typed.span = NSMakeRange(standalone.span.startByte, standalone.span.endByte - standalone.span.startByte);
+			}
+			MADCLIOutcome *outcome = [MADCLIOutcome failure: typed];
+			outcome.body = @{ @"level": @"graph",
+							  @"documentChecks": @"pending",
+							  @"diagnostics": @[],
+							  @"warnings": @[],
+							  @"checksPerformed": @[ @"grammar", @"save-profile" ],
+							  @"checksPending": @[ @"symbols", @"references", @"outputs",
+												   @"physical-field", @"field-types" ],
+							  @"saveable": @NO,
+							  @"saveDiagnostics": @[ saved ] };
+			return outcome;
+		}
+	}
+	return MADCLIStandaloneCheckCommand(context, text, liveRequested, snapshotPaths, forSave, error);
 }
 
 #pragma mark - plan
@@ -980,46 +1379,50 @@ static MADCLIOutcome *MADCLIPlanCommand(MADCLIContext *context, NSError **error)
 		return [MADCLIOutcome successWithBody: body];
 	}
 
-	MADQLParseResult *parsed = MADCLIParseProgramAtPath(inputPath, error);
+	MADQLStatementParseResult *parsed = MADCLIParseStatementAtPath(inputPath, error);
 	if (parsed == nil) return nil;
+	if (!parsed.succeeded) {
+		if (error) *error = MADQLErrorWithDiagnostics(parsed.diagnostics, @"parse");
+		return nil;
+	}
 	NSDictionary<NSString *, MADQLSourceDescriptor *> *sources = nil;
 	NSString *canonicalPath = nil;
 	MADCLICredentialContextKind kind = MADCLICredentialContextKindSourcesFile;
 	NSDictionary<NSString *, NSNumber *> *queryIDs = nil;
 	if (!MADCLIResolveBindings(context, inputPath, &sources, &canonicalPath, &kind, &queryIDs, error)) return nil;
 
-	id<MADQLSourceCatalog> catalog = nil;
-	MADCLIQueryProvider *provider = nil;
-	if (![context.options hasOptionNamed: @"live"]) {
-		for (NSString *authOption in @[ @"store", @"credential-map", @"credential-dir",
-										@"prompt", @"credentials-stdin", @"password-stdin",
-										@"user", @"expect-endpoint" ]) {
-			if (![context.options hasOptionNamed: authOption]) continue;
-			MADCLICredentialRequest *validation = [[MADCLICredentialRequest alloc] init];
-			if (!MADCLIApplyAuthOptions(context, validation, error)) return nil;
-			break;
-		}
+	BOOL live = [context.options hasOptionNamed: @"live"];
+	MADQLBoundStatement *structural = [MADQLBinder bindStatement: parsed.statement bindings: sources catalog: nil];
+	if (!structural.succeeded &&
+		(!live || !MADCLIDiagnosticsAreCatalogResolvable(structural.diagnostics))) {
+		if (error) *error = MADQLErrorWithDiagnostics(structural.diagnostics, @"plan");
+		return nil;
 	}
-	if ([context.options hasOptionNamed: @"live"]) {
+	id<MADQLSourceCatalog> catalog = nil;
+	MADCLIQueryProvider *provider = [[MADCLIQueryProvider alloc] init];
+	provider.sources = sources;
+	provider.credentials = @{};
+	provider.suppressConnectionTrace = YES;
+	if (!live) {
+		if (!MADCLIValidateAuthOptionsWithoutLive(context, error)) return nil;
+	} else {
 		MADCLICredentialRequest *request = [[MADCLICredentialRequest alloc] init];
-		request.sources = MADCLICredentialSources(sources, parsed.program);
+		request.sources = MADCLICredentialSourcesForBoundStatement(sources, structural);
 		request.kind = kind;
 		request.canonicalPath = canonicalPath;
 		request.queryIdentifiers = queryIDs ?: @{};
 		if (!MADCLIApplyAuthOptions(context, request, error)) return nil;
 		NSDictionary<NSString *, MADCredential *> *credentials = MADCLIResolveSourceCredentials(context, request, error);
 		if (credentials == nil) return nil;
-		provider = [[MADCLIQueryProvider alloc] init];
-		provider.sources = sources;
 		provider.credentials = credentials;
 		catalog = provider;
 	}
 
 	MADQLExecutionOptions *options = MADCLIExecutionOptionsFromContext(context, error);
 	if (options == nil) return nil;
-	MADQLExecutor *executor = [[MADQLExecutor alloc] initWithProgram: parsed.program
+	MADQLExecutor *executor = [[MADQLExecutor alloc] initWithStatement: parsed.statement
 															  bindings: sources
-															  provider: provider ?: [[MADCLIQueryProvider alloc] init]
+															  provider: provider
 															   options: options];
 	MADQLPlan *plan = nil;
 	@try {
@@ -1033,22 +1436,49 @@ static MADCLIOutcome *MADCLIPlanCommand(MADCLIContext *context, NSError **error)
 	for (MADQLPlanStage *stage in plan.stages) {
 		NSMutableDictionary *object = [NSMutableDictionary dictionary];
 		object[@"kind"] = MADQLStringForPlanStageKind(stage.kind);
-		object[@"query"] = stage.querySymbol ?: @"";
+		object[@"query"] = stage.nodeID.length > 0 ? stage.nodeID : (stage.querySymbol ?: @"");
+		if (stage.nodeID.length > 0) object[@"nodeID"] = stage.nodeID;
+		if (stage.nodeName.length > 0) object[@"nodeName"] = stage.nodeName;
+		if (stage.executionSite.length > 0) object[@"executionSite"] = stage.executionSite;
 		if (stage.sourceName.length > 0) object[@"source"] = stage.sourceName;
 		if (stage.driverToken.length > 0) object[@"driver"] = stage.driverToken;
+		if (stage.sourceTable.length > 0) object[@"sourceTable"] = stage.sourceTable;
+		if (stage.dependencies.count > 0) object[@"dependencies"] = stage.dependencies;
 		if (stage.reads.count > 0) object[@"reads"] = stage.reads;
 		if (stage.localOperations.count > 0) object[@"operations"] = stage.localOperations;
 		if (stage.outputKeys.count > 0) object[@"outputs"] = stage.outputKeys;
+		if (stage.risks.count > 0) object[@"risks"] = stage.risks;
+		if (stage.spanKnown) {
+			object[@"span"] = @{ @"startByte": @(stage.spanStartByte), @"endByte": @(stage.spanEndByte) };
+		}
+		if (stage.columns.count > 0) {
+			NSMutableArray *columns = [NSMutableArray arrayWithCapacity: stage.columns.count];
+			for (MADQueryColumn *column in stage.columns) {
+				[columns addObject: @{ @"key": column.key, @"name": column.name,
+									   @"type": column.typeName, @"encoding": column.encoding }];
+			}
+			object[@"columns"] = columns;
+		}
+		if (stage.internalColumns.count > 0) {
+			NSMutableArray *columns = [NSMutableArray arrayWithCapacity: stage.internalColumns.count];
+			for (MADQueryColumn *column in stage.internalColumns) {
+				[columns addObject: @{ @"key": column.key, @"name": column.name,
+									   @"type": column.typeName, @"encoding": column.encoding }];
+			}
+			object[@"internalColumns"] = columns;
+		}
 		if (stage.sql.length > 0) object[@"sql"] = stage.sql;
 		[stages addObject: object];
 	}
-	NSDictionary *body = @{
+	NSMutableDictionary *body = [@{
 		@"stages": stages,
 		@"warnings": plan.warnings,
 		@"checksPerformed": plan.checksPerformed,
 		@"checksPending": plan.checksPending,
-		@"sourceDrivers": plan.sourceDrivers,
-	};
+		@"sourceDrivers": plan.sourceDrivers ?: @{},
+	} mutableCopy];
+	if (plan.rootNodeID.length > 0) body[@"rootNodeID"] = plan.rootNodeID;
+	if (executor.boundStatement != nil) body[@"canonical"] = MADQLCanonicalTextForBoundStatement(executor.boundStatement);
 	if (context.jsonRequested) return [MADCLIOutcome successWithBody: body];
 	NSMutableString *text = [NSMutableString string];
 	for (NSDictionary *stage in stages) {
@@ -1133,7 +1563,7 @@ static MADCLIOutcome *MADCLISourcesMetadataCommand(MADCLIContext *context, BOOL 
 		return nil;
 	}
 	MADCLICredentialRequest *request = [[MADCLICredentialRequest alloc] init];
-	request.sources = MADCLICredentialSources(bindings.sources, nil);
+	request.sources = MADCLICredentialSourcesForBoundStatement(bindings.sources, nil);
 	request.kind = MADCLICredentialContextKindSourcesFile;
 	request.canonicalPath = bindings.path;
 	request.queryIdentifiers = @{};
@@ -1203,25 +1633,27 @@ static BOOL MADCLICreateSQLiteFile(NSString *path, NSArray<NSString *> *statemen
 }
 
 static NSString *MADCLIDemoProgram(void) {
-	return @"MADQL 1;\n"
-			"SOURCE billing;\n"
-			"SOURCE ledger;\n"
-			"\n"
-			"QUERY invoices ON billing AS\n"
-			"  SELECT Invoice.InvoiceId AS invoice_id, Invoice.Total AS total\n"
-			"  FROM Invoice;\n"
-			"\n"
-			"QUERY payments ON ledger AS\n"
-			"  SELECT Payment.InvoiceId AS invoice_id, Payment.Amount AS amount\n"
-			"  FROM Payment;\n"
-			"\n"
-			"QUERY balance AS\n"
-			"  SELECT i.invoice_id, i.total, p.amount\n"
-			"  FROM invoices AS i\n"
-			"  LEFT JOIN payments AS p ON i.invoice_id = p.invoice_id\n"
-			"  ORDER BY i.invoice_id;\n"
-			"\n"
-			"ROOT balance;\n";
+	return @"SELECT\n"
+			"    i.invoice_id,\n"
+			"    i.total,\n"
+			"    p.amount\n"
+			"FROM\n"
+			"(\n"
+			"    SELECT\n"
+			"        Invoice.InvoiceId AS invoice_id,\n"
+			"        Invoice.Total AS total\n"
+			"    FROM billing.Invoice AS Invoice\n"
+			") AS i\n"
+			"LEFT OUTER JOIN\n"
+			"(\n"
+			"    SELECT\n"
+			"        Payment.InvoiceId AS invoice_id,\n"
+			"        Payment.Amount AS amount\n"
+			"    FROM ledger.Payment AS Payment\n"
+			") AS p\n"
+			"    ON i.invoice_id = p.invoice_id\n"
+			"ORDER BY\n"
+			"    i.invoice_id ASC;\n";
 }
 
 static BOOL MADCLIWriteDemoFiles(NSString *directory, NSError **error) {

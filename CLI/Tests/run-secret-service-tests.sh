@@ -402,12 +402,8 @@ assert_no_secret() { # <name> <secret> <path...>
 
 write_probe_program() { # <file> <source-name>
 	cat >"$1" <<EOF
-MADQL 1;
-SOURCE $2;
-QUERY one ON $2 AS
-  SELECT "t"."id" AS id
-  FROM "t";
-ROOT one;
+SELECT t.id AS id
+FROM $2."t" AS t;
 EOF
 }
 
@@ -517,12 +513,8 @@ py_assert nobus-map-list-bound "${LAST_OUT}" 'd["ok"] and d["sources"][0]["statu
 # One-use input without a bus: the endpoint pin is enforced, a valid pin
 # resolves credentials and fails only at the synthetic unreachable connection.
 cat >"${WORK}/probe.madql" <<'EOF'
-MADQL 1;
-SOURCE db;
-QUERY one ON db AS
-  SELECT "t"."id" AS id
-  FROM "t";
-ROOT one;
+SELECT t.id AS id
+FROM db."t" AS t;
 EOF
 write_bindings "${OFFLINE_BIND}" db 127.0.0.1 1 synthetic_probe prefer
 OFFLINE_FPR="$("${MAD}" sources show db --bindings "${OFFLINE_BIND}" --json 2>/dev/null \
@@ -965,10 +957,8 @@ JSON
 		"${MAD}" credentials add --bindings "${LIVE_BIND}" --source live --credentials-stdin \
 		--expect-endpoint "${LIVE_FPR}" --label live-synthetic --json
 	cat >"${WORK}/live-probe.madql" <<EOF
-MADQL 1;
-SOURCE live;
-QUERY q ON live AS SELECT "${LIVE_TABLE}"."id" AS id FROM "${LIVE_TABLE}";
-ROOT q;
+SELECT q.id AS id
+FROM live."${LIVE_TABLE}" AS q;
 EOF
 	run_cmd live-protected-run 0 timeout 20 "${MAD}" run "${WORK}/live-probe.madql" \
 		--bindings "${LIVE_BIND}" --store user --json
@@ -1002,8 +992,17 @@ EOF
 	py_assert live-enabled-row "${LAST_OUT}" 'd["ok"] and d["rowCount"] == 1'
 
 	# Document binding and a live document refresh through the Secret Service.
+	# madql save/apply still reads the legacy editing-profile text until the
+	# portable document graph gains exact MADQL relational storage.
+	cat >"${WORK}/live-doc.madql" <<EOF
+MADQL 1;
+SOURCE live;
+QUERY q ON live AS
+  SELECT q.id AS id FROM "${LIVE_TABLE}" AS q;
+ROOT q;
+EOF
 	LIVE_DOC="${WORK}/live-doc.mad"
-	run_cmd live-doc-save 0 timeout 20 "${MAD}" madql save "${WORK}/live-probe.madql" \
+	run_cmd live-doc-save 0 timeout 20 "${MAD}" madql save "${WORK}/live-doc.madql" \
 		--bindings "${LIVE_BIND}" --store user --out "${LIVE_DOC}" --json
 	run_cmd live-doc-inspect 0 "${MAD}" inspect "${LIVE_DOC}" --json
 	run_cmd live-doc-list-before 0 "${MAD}" credentials list "${LIVE_DOC}" --json

@@ -17,6 +17,7 @@
 
 #import "MADocument.h"
 #import "MADPrintPageRenderer.h"
+#import <MADFoundation/madlog.h>
 #import "MADReportFormatter.h"
 #import <MADSqlite3/MADDataTableFast.h>
 #import "MTPaper.h"
@@ -103,9 +104,17 @@ __attribute__((unused)) static inline CGFloat cornerRadiusForHorizontalSizeClass
 
 		// Page one, so a single-page document has a cover and not a blank canvas; the
 		// renderer's page loop is zero-based.
-		[printPageRenderer drawPageAtIndex:0 inRect:rect withTransparentBackground:NO];
-		
+		NSError *renderError = nil;
+		BOOL drew = [printPageRenderer drawPageAtIndex:0
+												inRect:rect
+						  withTransparentBackground:NO
+												 error:&renderError];
 		CGContextRestoreGState(context);
+		if (!drew) {
+			os_log_error(GetMadLog(), "MADImageThumbnail: page render failed: %@", renderError);
+			UIGraphicsEndImageContext();
+			return nil;
+		}
 		
 		UIImage *image = UIGraphicsGetImageFromCurrentImageContext();
 		CGImageRef imageRef = CGImageCreateWithImageInRect(image.CGImage, zoomEffect ? zoomRect : rect);

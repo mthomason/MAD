@@ -243,6 +243,38 @@ static void testFormattedStringUsesTheAggregateFieldType(void) {
 	MAD_PASS_EQUAL(formatted, @"abc", "the string formats through the aggregate field's schema type");
 }
 
+static void testErrorMethodsReportUnresolvedDefinitionAndUnrepresentableDecimal(void) {
+	RptqStoreContext *context = inMemoryContext();
+	RptqDocument *document = [RptqDocument newDocumentForManagedObjectContext:context];
+	RptqDocumentElementAggregate *missingElement = aggregateElementInContext(context, nil);
+	missingElement.functionType = MTAggregateFunctionTypeSum;
+	MADDataReferenceAggregateDatasourceDouble *datasource = [[MADDataReferenceAggregateDatasourceDouble alloc] init];
+	datasource.database = [MADMock mockDatabase];
+	MADDocumentObjectDataReferenceAggregate *missing = referenceForElement(missingElement, datasource);
+	NSError *error = nil;
+	MAD_PASS([missing fieldKeyWithError:&error] == nil, "an unresolved field key is nil with an error");
+	MAD_PASS_EQUAL(error.domain, MADReportRenderErrorDomain, "unresolved definition uses the render domain");
+	MAD_PASS(error.code == MADReportRenderErrorAggregateDefinitionInvalid, "unresolved definition uses AggregateDefinitionInvalid");
+	MAD_PASS_EQUAL(error.userInfo[MADReportRenderAggregateFunctionErrorKey], @"SUM", "definition error reports the display function name");
+	MAD_PASS_EQUAL(error.userInfo[MADReportRenderPageIndexErrorKey], @2, "definition error reports the page index");
+	MAD_PASS(error.userInfo[MADReportRenderElementIdentifierErrorKey] != nil, "definition error reports the element identifier");
+	MAD_PASS_EQUAL(error.userInfo[MADReportRenderOperationErrorKey], @"aggregate", "definition error reports the aggregate operation");
+
+	RptqQueryField *field = queryFieldNamed(@"Total", @"Invoice", context, document);
+	field.databaseSchemaField.dataType = MADDataTypeDecimal;
+	field.databaseSchemaField.decimals = 2;
+	RptqDocumentElementAggregate *element = aggregateElementInContext(context, field);
+	element.functionType = MTAggregateFunctionTypeSum;
+	MADDocumentObjectDataReferenceAggregate *reference = referenceForElement(element, datasource);
+	error = nil;
+	MAD_PASS([reference formattedStringForValue:@"NaN" error:&error] == nil, "an unrepresentable decimal formats as nil with an error");
+	MAD_PASS_EQUAL(error.domain, MADReportRenderErrorDomain, "unrepresentable decimal uses the render domain");
+	MAD_PASS(error.code == MADReportRenderErrorAggregateValueUnrepresentable, "unrepresentable decimal uses AggregateValueUnrepresentable");
+	MAD_PASS_EQUAL(error.userInfo[MADReportRenderAggregateFunctionErrorKey], @"SUM", "value error reports the display function name");
+	MAD_PASS_EQUAL(error.userInfo[MADReportRenderAggregateFieldErrorKey], @"Total", "value error reports the field key");
+	MAD_PASS(error.localizedFailureReason.length > 0, "value error has a failure reason");
+}
+
 MAD_TEST_MAIN("MADDocumentObjectDataReferenceAggregateTests",
 	MAD_TEST(testFactoryReturnsAggregateReference),
 	MAD_TEST(testGroupAndFunctionSettingsAreSurfacedFromTheElement),
@@ -251,4 +283,5 @@ MAD_TEST_MAIN("MADDocumentObjectDataReferenceAggregateTests",
 	MAD_TEST(testFieldKeyIsNilWithoutAnAggregateField),
 	MAD_TEST(testFieldKeyIsNilWithoutADatasource),
 	MAD_TEST(testFieldKeyUsesTheComposedOutputKey),
-	MAD_TEST(testFormattedStringUsesTheAggregateFieldType));
+	MAD_TEST(testFormattedStringUsesTheAggregateFieldType),
+	MAD_TEST(testErrorMethodsReportUnresolvedDefinitionAndUnrepresentableDecimal));

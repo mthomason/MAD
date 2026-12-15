@@ -810,4 +810,142 @@ static NSDateComponents *MADUTCComponents(NSDate *date) {
 	XCTAssertEqual(byName[@"ThumbNailPhoto"].fieldType, MADDataTypeBlob);
 }
 
+#pragma mark - Exact DECIMAL and cancellation
+
+- (void)testSelectPreservesExactDecimalValues {
+	[self requireServer];
+	NSString *wide = @"12345678901234567890123456789012345678";
+	NSString *fraction = @"0.12345678901234567890123456789012345678";
+	NSString *sql = [NSString stringWithFormat:
+		@"SELECT CAST('1158.38' AS DECIMAL(10,2)) AS amount, "
+		 "CAST('-1158.38' AS DECIMAL(10,2)) AS negative, "
+		 "CAST('-0.00' AS DECIMAL(10,2)) AS zero, "
+		 "CAST('%@' AS DECIMAL(38,0)) AS wide, "
+		 "CAST('%@' AS DECIMAL(38,38)) AS fraction",
+		wide, fraction];
+	MADDataTable *table = [self query:sql];
+	XCTAssertEqual([table numberOfRows], 1u, @"query failed or returned no row");
+	XCTAssertEqual([table numberOfColumns], 5u);
+	if ([table numberOfColumns] != 5u) return;
+
+	NSArray<NSString *> *expected = @[@"1158.38", @"-1158.38", @"0", wide, fraction];
+	for (NSUInteger col = 0; col < expected.count; col++) {
+		id value = [table objectAtRow:0 column:col];
+		XCTAssertTrue([value isKindOfClass:[NSDecimalNumber class]], @"column %lu: %@", (unsigned long)col, [value class]);
+		XCTAssertEqualObjects(MADDecimalCanonicalString([(NSDecimalNumber *)value stringValue]), expected[col], @"column %lu", (unsigned long)col);
+	}
+}
+
+- (void)testQueryCancellationInterruptsInFlightQueryAndFreshConnectionWorks {
+	[self requireServer];
+	MADDatabaseSQLServer *db = [[MADDatabaseSQLServer alloc] init];
+	MADDatabaseConnectionSQLServer *connection = [[self class] testConnection];
+	db.databaseConnection = connection;
+	NSDictionary<NSString *, NSString *> *settings = [[self class] testSettings];
+	MADCredential *credential = [[MADCredential alloc] initWithUsername:settings[@"user"]
+															andPassword:settings[@"password"]];
+	id process = [db connectWithConnection:connection credentals:credential connectionError:NULL];
+	XCTAssertNotNil(process);
+	if (process == nil) return;
+
+	NSLock *state = [[NSLock alloc] init];
+	__block BOOL cancelRequested = NO;
+	__block NSUInteger calls = 0;
+	__block BOOL signalledInFlight = NO;
+	dispatch_semaphore_t inFlight = dispatch_semaphore_create(0);
+	[db setQueryCancellationCheck:^BOOL {
+		[state lock];
+		calls++;
+		BOOL signalNow = (calls == 2 && !signalledInFlight);
+		if (signalNow) signalledInFlight = YES;
+		BOOL result = cancelRequested;
+		[state unlock];
+		if (signalNow) dispatch_semaphore_signal(inFlight);
+		return result;
+	}];
+
+	MADDataTable *table = [[MADDataTableVirtual alloc] initWithId:1];
+	__block BOOL queryOK = YES;
+	__block NSError *queryError = nil;
+	dispatch_semaphore_t done = dispatch_semaphore_create(0);
+	dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+		queryOK = [db runSQL:@"WAITFOR DELAY '00:00:05'; SELECT 1 AS a"
+				  onDataTable:table
+					fieldKeys:nil
+					  process:process
+						error:&queryError];
+		dispatch_semaphore_signal(done);
+	});
+
+	long sawInFlight = dispatch_semaphore_wait(inFlight, dispatch_time(DISPATCH_TIME_NOW, (int64_t)(3 * NSEC_PER_SEC)));
+	XCTAssertEqual(sawInFlight, 0L, @"the FreeTDS interrupt check should run while the query is in flight");
+
+	[state lock];
+	cancelRequested = YES;
+	[state unlock];
+	NSDate *cancelStart = [NSDate date];
+	long waitResult = dispatch_semaphore_wait(done, dispatch_time(DISPATCH_TIME_NOW, (int64_t)(5 * NSEC_PER_SEC)));
+	NSTimeInterval elapsed = -[cancelStart timeIntervalSinceNow];
+	XCTAssertEqual(waitResult, 0L, @"the cancelled query should return before the timeout");
+	XCTAssertLessThan(elapsed, 4.0, @"cancellation should interrupt WAITFOR before its five seconds");
+	XCTAssertFalse(queryOK);
+	XCTAssertNotNil(queryError);
+	XCTAssertEqualObjects(queryError.domain, @"MTDatabaseTds");
+	XCTAssertEqual(queryError.code, 87635);
+
+	[state lock];
+	NSUInteger callsAtReturn = calls;
+	[state unlock];
+	[NSThread sleepForTimeInterval:0.15];
+	[state lock];
+	XCTAssertEqual(calls, callsAtReturn, @"the interrupt callbacks must stop before the query returns");
+	[state unlock];
+
+	[state lock];
+	cancelRequested = NO;
+	[state unlock];
+	id nextProcess = [db connectWithConnection:connection credentals:credential connectionError:NULL];
+	XCTAssertNotNil(nextProcess);
+	if (nextProcess != nil) {
+		MADDataTable *after = [[MADDataTableVirtual alloc] initWithId:2];
+		NSError *afterError = nil;
+		BOOL afterOK = [db runSQL:@"SELECT 42 AS answer" onDataTable:after fieldKeys:nil
+						  process:nextProcess error:&afterError];
+		XCTAssertTrue(afterOK, @"a later statement on a fresh process must succeed: %@", afterError);
+		XCTAssertNil(afterError);
+		XCTAssertEqualObjects([after objectAtRow:0 column:0], @42);
+	}
+	[db setQueryCancellationCheck:nil];
+}
+
+- (void)testQueryCancellationBeforeStartFailsWithoutRunningTheStatement {
+	[self requireServer];
+	MADDatabaseSQLServer *db = [[MADDatabaseSQLServer alloc] init];
+	MADDatabaseConnectionSQLServer *connection = [[self class] testConnection];
+	db.databaseConnection = connection;
+	NSDictionary<NSString *, NSString *> *settings = [[self class] testSettings];
+	MADCredential *credential = [[MADCredential alloc] initWithUsername:settings[@"user"]
+															andPassword:settings[@"password"]];
+	[db setQueryCancellationCheck:^BOOL { return YES; }];
+	id process = [db connectWithConnection:connection credentals:credential connectionError:NULL];
+	XCTAssertNotNil(process);
+	if (process == nil) return;
+
+	MADDataTable *table = [[MADDataTableVirtual alloc] initWithId:1];
+	NSError *error = nil;
+	NSDate *start = [NSDate date];
+	BOOL ok = [db runSQL:@"WAITFOR DELAY '00:00:05'; SELECT 1 AS a"
+			 onDataTable:table fieldKeys:nil process:process error:&error];
+	NSTimeInterval elapsed = -[start timeIntervalSinceNow];
+	XCTAssertFalse(ok);
+	XCTAssertNotNil(error);
+	XCTAssertEqualObjects(error.domain, @"MTDatabaseTds");
+	XCTAssertEqual(error.code, 87635);
+	XCTAssertLessThan(elapsed, 1.0);
+	XCTAssertEqual([table numberOfRows], 0u);
+
+	[db setQueryCancellationCheck:nil];
+	XCTAssertEqualObjects([[self query:@"SELECT 42 AS answer"] objectAtRow:0 column:0], @42);
+}
+
 @end

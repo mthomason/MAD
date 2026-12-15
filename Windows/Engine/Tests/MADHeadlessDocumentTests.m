@@ -18,6 +18,7 @@
 //
 
 #import "MADTestSupport.h"
+#import <Foundation/NSDecimalNumber.h>
 
 #import <MAD/MADDocumentDataProtocol.h>
 #import <MAD/MADDocumentStore.h>
@@ -218,6 +219,68 @@ static void testMoneyIsFormattedFromTheDocumentNotTheMachine(void) {
 			 "a negative decimal count does not wrap into a huge fraction width");
 }
 
+// Exact decimal formatting: the value's digits and the half-away-from-zero rule
+// are kept rather than round-tripped through a binary double.
+static void testDecimalFormattingPreservesExactValue(void) {
+	MAD_NEED(MADHeadlessFixtureIsThere(), @"CLI/Fixtures/London.portable.mad is missing (it is checked in)");
+	MADHeadlessDocument *document = MADHeadlessDocumentForTests();
+	MAD_NEED(document != nil, @"could not open CLI/Fixtures/London.portable.mad");
+	if (document == nil) return;
+
+	RptqStoreContext *context = document.storeContext;
+	RptqDocumentElement *element = [context insertObjectForEntity: @"RptqDocumentElement" identifier: 0];
+	RptqNumericFormat *format = [context insertObjectForEntity: @"RptqNumericFormat" identifier: 0];
+	format.enabled = NO;
+	format.decimalCount = 0;
+	element.numericFormat = format;
+
+	MAD_PASS_EQUAL([element formattedString: MADDataTypeDecimal
+								  forValue: [NSDecimalNumber decimalNumberWithString: @"1158.38"]
+								   decimals: 2], @"1158.38",
+				   "an exact two-place decimal keeps its digits");
+	MAD_PASS_EQUAL([element formattedString: MADDataTypeDecimal
+								  forValue: [NSDecimalNumber decimalNumberWithString: @"1158.3799999999999"]
+								   decimals: 2], @"1158.38",
+				   "a decimal rounds half away at the source scale");
+	MAD_PASS_EQUAL([element formattedString: MADDataTypeDecimal
+								  forValue: [NSDecimalNumber decimalNumberWithString: @"2.345"]
+								   decimals: 2], @"2.35",
+				   "positive halfway rounds away from zero");
+	MAD_PASS_EQUAL([element formattedString: MADDataTypeDecimal
+								  forValue: [NSDecimalNumber decimalNumberWithString: @"-2.345"]
+								   decimals: 2], @"-2.35",
+				   "negative halfway rounds away from zero");
+	MAD_PASS_EQUAL([element formattedString: MADDataTypeDecimal
+								  forValue: [NSDecimalNumber decimalNumberWithString: @"-0.00"]
+								   decimals: 2], @"0.00",
+				   "negative zero formats as zero");
+
+	NSString *wide = @"12345678901234567890123456789012345678";
+	MAD_PASS_EQUAL([element formattedString: MADDataTypeDecimal
+								  forValue: [NSDecimalNumber decimalNumberWithString: wide]
+								   decimals: 0], wide,
+				   "38 exact integer digits survive formatting");
+	NSString *twentyPlaces = @"0.12345678901234567890";
+	MAD_PASS_EQUAL([element formattedString: MADDataTypeDecimal
+								  forValue: [NSDecimalNumber decimalNumberWithString: twentyPlaces]
+								   decimals: 20], twentyPlaces,
+				   "more than 12 fractional places are kept");
+	MAD_PASS_EQUAL([element formattedString: MADDataTypeDecimal
+								  forValue: @"1158.3799999999999"
+								   decimals: 2], @"1158.38",
+				   "a decimal string rounds exactly too");
+	MAD_PASS_EQUAL([element formattedString: MADDataTypeDecimal
+								  forValue: @"NaN"
+								   decimals: 2], @"NaN",
+				   "a non-finite value is left visible rather than turned into zero");
+
+	format.decimalCount = 3;
+	MAD_PASS_EQUAL([element formattedString: MADDataTypeDecimal
+								  forValue: [NSDecimalNumber decimalNumberWithString: @"1158.38"]
+								   decimals: 2], @"1158.380",
+				   "the document's explicit precision wins over the source scale");
+}
+
 #pragma mark - The refresh
 
 static void testTheRefreshChainFillsTheRowCache(void) {
@@ -290,4 +353,5 @@ MAD_TEST_MAIN("MADHeadlessDocumentTests",
 	MAD_TEST(testMainQueryUsesTheUpdatedDatabaseDialect),
 	MAD_TEST(testTheRefreshChainFillsTheRowCache),
 	MAD_TEST(testMoneyIsFormattedFromTheDocumentNotTheMachine),
+	MAD_TEST(testDecimalFormattingPreservesExactValue),
 	MAD_TEST(testCacheNamespaceNormalizesWindowsPathSpellings));

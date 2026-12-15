@@ -16,7 +16,8 @@
 @class MADocument, MADPrintPageRenderer;
 
 @interface MADImageThumbnail : UIImage
-+ (instancetype)newImageThumbnailWithRenderer:(MADPrintPageRenderer *)printPageRenderer;
+/// Returns nil when page one cannot be rendered.
++ (nullable instancetype)newImageThumbnailWithRenderer:(MADPrintPageRenderer *)printPageRenderer;
 @end
 #endif
 

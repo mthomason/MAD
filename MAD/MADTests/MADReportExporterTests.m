@@ -12,9 +12,13 @@
 //
 
 #import <XCTest/XCTest.h>
+#import <dispatch/dispatch.h>
+#import <objc/runtime.h>
+#import <string.h>
 
 #import <MAD/MADHeadlessDocument.h>
 #import <MAD/MADOperationRefresh.h>
+#import <MAD/MADRefreshTelemetry.h>
 #import <MAD/MADOperationRefreshInitialize.h>
 #import <MAD/MADOperationRefreshInitalizeMainDataTable.h>
 #import <MAD/MADReportExporting.h>
@@ -28,6 +32,7 @@
 #import <MAD/MADReportExporterRegistry.h>
 #import <MAD/MADReportExporterText.h>
 #import <MAD/MADReportExportSource.h>
+#import <MAD/MADReportExportWriter.h>
 #import <MAD/MADReportPageBuilder.h>
 #import <MAD/MADDatabaseConnection+Constructor.h>
 #import <MAD/RptqDatabase.h>
@@ -52,6 +57,8 @@
 #import <MAD/RptqDatabaseSchemaTable.h>
 #import <MAD/RptqDocumentElementLabelDataField.h>
 #import <MAD/RptqDocumentElementLabel.h>
+#import <MAD/RptqDocumentElementAggregate.h>
+#import <MAD/RptqDocumentSectionRows.h>
 #import <MAD/RptqDocumentElement+Extras.h>
 #import <MAD/MADDocumentObjectType.h>
 #import <MAD/RptqQueryField+Extras.h>
@@ -72,6 +79,7 @@
 #import <MAD/MADSectionLayout.h>
 
 #import <MADSqlite3/MADDataTableFast.h>
+#import <MADSqlite3/MADDataTableObjectEnumerator.h>
 #import <MADSqlite3/MADDatabaseSqlite3.h>
 #import <MADSqlite3/MADDatabaseConnectionSqlite3.h>
 #import <MADSqlite3/MADArrayCaching.h>
@@ -158,6 +166,252 @@ static RptqQueryPredicate *MADReportExporterAddImpossiblePredicate(MADHeadlessDo
 	}
 	[super format];
 }
+@end
+
+#pragma mark - Refresh commitment test hooks
+
+@interface MADOperationRefresh (MADRefreshTestHooks)
+- (BOOL)commitStagedPublicationWithError:(NSError * __autoreleasing *)error;
+@end
+
+@interface MADOperationRefreshComposed (MADRefreshTestHooks)
+- (BOOL)commitStagedPublicationWithError:(NSError * __autoreleasing *)error;
+- (nullable MADDataResult *)refreshLeafNode:(id)plan
+								credentials:(nullable MADCredential *)credentials
+							 cacheDirectory:(NSURL *)cacheDirectory;
+@end
+
+@interface MADGateOrdinaryRefreshOperation : MADOperationRefresh
+@property (atomic) BOOL pauseBeforeCommit;
+@property (atomic) BOOL commitEntered;
+@property (nonatomic, strong) dispatch_semaphore_t allowCommit;
+@end
+
+@implementation MADGateOrdinaryRefreshOperation
+- (instancetype)initWithDocument:(id <MADDocumentDataProtocol>)document {
+	if (self = [super initWithDocument: document]) {
+		_allowCommit = dispatch_semaphore_create(0);
+	}
+	return self;
+}
+- (BOOL)commitStagedPublicationWithError:(NSError * __autoreleasing *)error {
+	if (self.pauseBeforeCommit) {
+		self.commitEntered = YES;
+		dispatch_semaphore_wait(self.allowCommit, DISPATCH_TIME_FOREVER);
+	}
+	return [super commitStagedPublicationWithError: error];
+}
+@end
+
+@interface MADGateComposedRefreshOperation : MADOperationRefreshComposed
+@property (atomic) BOOL pauseBeforeCommit;
+@property (atomic) BOOL commitEntered;
+@property (nonatomic, strong) dispatch_semaphore_t allowCommit;
+@property (nonatomic, copy) NSString *gateLeafName;
+@property (atomic) BOOL leafEntered;
+@property (nonatomic, strong) dispatch_semaphore_t allowLeaf;
+@end
+
+@implementation MADGateComposedRefreshOperation
+- (instancetype)initWithDocument:(id <MADDocumentDataProtocol>)document {
+	if (self = [super initWithDocument: document]) {
+		_allowCommit = dispatch_semaphore_create(0);
+		_allowLeaf = dispatch_semaphore_create(0);
+	}
+	return self;
+}
+- (BOOL)commitStagedPublicationWithError:(NSError * __autoreleasing *)error {
+	if (self.pauseBeforeCommit) {
+		self.commitEntered = YES;
+		dispatch_semaphore_wait(self.allowCommit, DISPATCH_TIME_FOREVER);
+	}
+	return [super commitStagedPublicationWithError: error];
+}
+- (nullable MADDataResult *)refreshLeafNode:(id)plan
+								credentials:(nullable MADCredential *)credentials
+							 cacheDirectory:(NSURL *)cacheDirectory {
+	NSString *name = [plan valueForKey: @"name"];
+	if (self.gateLeafName.length > 0 && [name isEqualToString: self.gateLeafName]) {
+		self.leafEntered = YES;
+		dispatch_semaphore_wait(self.allowLeaf, DISPATCH_TIME_FOREVER);
+	}
+	return [super refreshLeafNode: plan credentials: credentials cacheDirectory: cacheDirectory];
+}
+@end
+
+@interface MADGatePublicationDocument : MADHeadlessDocument
+@property (atomic) BOOL pauseBeforeCommit;
+@property (atomic) BOOL pauseAfterCommit;
+@property (atomic) BOOL forcedFailure;
+@property (atomic) BOOL commitWriteEntered;
+@property (atomic) BOOL afterCommitEntered;
+@property (nonatomic, strong) dispatch_semaphore_t allowCommit;
+@end
+
+@implementation MADGatePublicationDocument
+- (instancetype)initWithFileURL:(NSURL *)url {
+	if (self = [super initWithFileURL: url]) {
+		_allowCommit = dispatch_semaphore_create(0);
+	}
+	return self;
+}
+- (BOOL)writePublishedColumnMapData:(NSData *)data
+							  toURL:(NSURL *)url
+							  error:(NSError * __autoreleasing *)error {
+	if (self.pauseBeforeCommit) {
+		self.commitWriteEntered = YES;
+		dispatch_semaphore_wait(self.allowCommit, DISPATCH_TIME_FOREVER);
+	}
+	if (self.forcedFailure) {
+		if (error != NULL) {
+			*error = [NSError errorWithDomain: @"MADGatePublication" code: 1
+									 userInfo: @{ NSLocalizedDescriptionKey: @"forced publication failure" }];
+		}
+		return NO;
+	}
+	BOOL ok = [super writePublishedColumnMapData: data toURL: url error: error];
+	if (ok && self.pauseAfterCommit) {
+		self.afterCommitEntered = YES;
+		dispatch_semaphore_wait(self.allowCommit, DISPATCH_TIME_FOREVER);
+	}
+	return ok;
+}
+@end
+
+@interface MADCleanupFailureDocument : MADGatePublicationDocument
+@property (atomic) BOOL reportCleanupFailure;
+@end
+
+@implementation MADCleanupFailureDocument
+- (NSError *)discardPendingResult:(MADDataResult *)pendingResult {
+	NSError *real = [super discardPendingResult: pendingResult];
+	(void)real;
+	if (self.reportCleanupFailure && pendingResult != nil) {
+		return [NSError errorWithDomain: @"MADCleanupFailure" code: 9
+							   userInfo: @{ NSLocalizedDescriptionKey: @"forced cleanup failure" }];
+	}
+	return nil;
+}
+@end
+
+@interface MADRefreshFinishObserver : NSObject <MADOperationObserver>
+@property (atomic) NSUInteger finishCount;
+@property (atomic, strong) NSArray<NSError *> *finishErrors;
+@property (nonatomic, copy) void (^onFinish)(MADOperation *operation);
+@end
+
+@implementation MADRefreshFinishObserver
+- (void)operationDidStart:(MADOperation *)operation { (void)operation; }
+- (void)operation:(MADOperation *)operation didProduceOperation:(NSOperation *)newOperation { (void)operation; (void)newOperation; }
+- (void)operationDidFinish:(MADOperation *)operation errors:(NSArray<NSError *> *)errors {
+	self.finishCount += 1;
+	self.finishErrors = errors ?: @[];
+	if (self.onFinish) self.onFinish(operation);
+}
+@end
+
+// Test doubles for the streaming/paging paths: a query and document that need
+// no store, and a table whose slice reader records calls and can fail mid-stream.
+@interface MADTestExportQuery : MADQueryFull
+@end
+
+@implementation MADTestExportQuery
+- (NSString *)copySQLWithManagedObjectContext:(RptqStoreContext *)managedObjectContext error:(NSError **)error {
+	(void)managedObjectContext;
+	(void)error;
+	return @"SELECT 1";
+}
+@end
+
+@interface MADTestSliceEnumerator : MADDataTableObjectEnumerator
+@property (nonatomic, strong) NSArray *testRows;
+@property (nonatomic, assign) NSUInteger testIndex;
+@property (nonatomic, strong) NSError *testError;
+@property (nonatomic, assign) NSUInteger failAfter;
+@property (nonatomic, assign) BOOL testFailed;
+@end
+
+@implementation MADTestSliceEnumerator
+- (instancetype)initWithRows:(NSArray *)rows failAfter:(NSUInteger)failAfter error:(NSError *)error {
+	if (self = [super init]) {
+		_testRows = rows;
+		_failAfter = failAfter;
+		_testError = error;
+	}
+	return self;
+}
+- (id)nextObject {
+	if (self.testIndex >= self.testRows.count) return nil;
+	if (self.failAfter != NSNotFound && self.testIndex >= self.failAfter) {
+		self.testFailed = YES;
+		return nil;
+	}
+	return self.testRows[self.testIndex++];
+}
+- (NSError *)error {
+	return self.testFailed ? self.testError : nil;
+}
+- (void)close {}
+@end
+
+@interface MADTestCountingTable : MADDataTableFast
+@property (nonatomic, assign) NSUInteger fullEnumerateCalls;
+@property (nonatomic, assign) NSUInteger sliceEnumerateCalls;
+@property (nonatomic, assign) NSUInteger lastOffset;
+@property (nonatomic, assign) NSUInteger lastLimit;
+@property (nonatomic, strong) NSArray *testRows;
+@property (nonatomic, assign) NSUInteger failAfterRow;
+@property (nonatomic, strong) NSError *readError;
+@end
+
+@implementation MADTestCountingTable
+- (NSEnumerator *)objectEnumerator {
+	self.fullEnumerateCalls = self.fullEnumerateCalls + 1;
+	return [super objectEnumerator];
+}
+- (MADDataTableObjectEnumerator *)objectEnumeratorFromRow:(NSUInteger)offset
+													limit:(NSUInteger)limit
+													error:(NSError * _Nullable __autoreleasing *)error {
+	(void)error;
+	self.sliceEnumerateCalls = self.sliceEnumerateCalls + 1;
+	self.lastOffset = offset;
+	self.lastLimit = limit;
+	if (self.testRows == nil) return [super objectEnumeratorFromRow: offset limit: limit error: error];
+	return [[MADTestSliceEnumerator alloc] initWithRows: self.testRows
+											 failAfter: self.failAfterRow
+												 error: self.readError];
+}
+@end
+
+@interface MADTestExportDocument : NSObject <MADDocumentDataProtocol>
+@property (nonatomic, strong) MADDataTableFast *dataTable;
+@property (nonatomic, strong) MADQueryFull *mainQuery;
+@property (nonatomic, assign) NSUInteger numberOfResults;
+@end
+
+@implementation MADTestExportDocument
+@synthesize dataTable = _testDataTable;
+@synthesize mainQuery = _testMainQuery;
+- (RptqStoreContext *)storeContext { return nil; }
+- (RptqDocument *)activeDocumentModel { return nil; }
+- (MADDatabase *)database { return nil; }
+- (NSURL *)urlDataTableCache { return nil; }
+- (MADDataResult *)currentResult { return nil; }
+- (MADDataResult *)pendingResult { return nil; }
+- (NSDictionary<NSNumber *, MADDataResult *> *)nodeResults { return @{}; }
+- (void)setNodeResults:(NSDictionary<NSNumber *, MADDataResult *> *)results { (void)results; }
+- (MADDataResult *)beginRefreshResultWithError:(NSError **)error { (void)error; return nil; }
+- (BOOL)publishPendingResultWithError:(NSError **)error { (void)error; return NO; }
+- (void)discardPendingResult {}
+- (BOOL)didRefresh { return NO; }
+- (void)setRefreshed:(BOOL)refreshed { (void)refreshed; }
+- (BOOL)limitResultsDesignMode { return NO; }
+- (void)setLimitResultsDesignMode:(BOOL)value { (void)value; }
+- (void)updateDatabaseWithConnection:(MADDatabaseConnection *)connection { (void)connection; }
+- (void)resetCache {}
+- (void)dataTableSetDataDelegate:(id <MADDataProtocol>)delegate { (void)delegate; }
+- (void)dataTableSort:(RptqQuery *)query { (void)query; }
+- (BOOL)dataTableMakeCache { return NO; }
 @end
 
 @interface MADReportExporterTests : XCTestCase
@@ -268,6 +522,10 @@ static RptqQueryPredicate *MADReportExporterAddImpossiblePredicate(MADHeadlessDo
 	XCTAssertEqualObjects([MADReportExportSource stringForNumber: @(0.1 + 0.2)], @"0.30000000000000004");
 	// The huge integer stays an integer: it is an NSNumber of long long, not a double.
 	XCTAssertEqualObjects([MADReportExportSource stringForNumber: @9007199254740993LL], @"9007199254740993");
+	// NSDecimalNumber's objCType is "d"; its exact digits must bypass the double path.
+	XCTAssertEqualObjects([MADReportExportSource stringForNumber: [NSDecimalNumber decimalNumberWithString: @"1158.38"]], @"1158.38");
+	XCTAssertEqualObjects([MADReportExportSource stringForNumber: [NSDecimalNumber decimalNumberWithString: @"5.94"]], @"5.94");
+	XCTAssertEqualObjects([MADReportExportSource stringForNumber: [NSDecimalNumber decimalNumberWithString: @"-12345678901234567890123456789012345678"]], @"-12345678901234567890123456789012345678");
 }
 
 - (void)testDatesAreISO8601InUTC {
@@ -713,6 +971,74 @@ static int MADCompositionDeleteFile(NSString *path) {
 #endif
 }
 
+typedef BOOL (*MADCompositionComposeIMP)(id, SEL, id, id, id, id, id, id);
+static MADCompositionComposeIMP MADCompositionOriginalComposeIMP = NULL;
+static char MADCompositionHookSourceA[4096];
+static char MADCompositionHookSourceB[4096];
+static BOOL MADCompositionHookFired = NO;
+
+static int MADCompositionUnlinkPath(const char *path) {
+#if defined(_WIN32)
+	extern int _unlink(const char *);
+	return _unlink(path);
+#else
+	extern int unlink(const char *);
+	return unlink(path);
+#endif
+}
+
+static BOOL MADCompositionHookedRefreshComposingNode(id self, SEL _cmd,
+													 id plan, id results, id plans,
+													 id document, id intoTable, id cacheDirectory) {
+	if (!MADCompositionHookFired) {
+		MADCompositionHookFired = YES;
+		if (MADCompositionHookSourceA[0] != '\0') MADCompositionUnlinkPath(MADCompositionHookSourceA);
+		if (MADCompositionHookSourceB[0] != '\0') MADCompositionUnlinkPath(MADCompositionHookSourceB);
+	}
+	return MADCompositionOriginalComposeIMP(self, _cmd, plan, results, plans, document, intoTable, cacheDirectory);
+}
+
+static BOOL MADCompositionInstallSourceDeleteHook(NSURL *sourceA, NSURL *sourceB) {
+	const char *pathA = sourceA.path.UTF8String ?: "";
+	const char *pathB = sourceB.path.UTF8String ?: "";
+	strncpy(MADCompositionHookSourceA, pathA, sizeof(MADCompositionHookSourceA) - 1);
+	MADCompositionHookSourceA[sizeof(MADCompositionHookSourceA) - 1] = '\0';
+	strncpy(MADCompositionHookSourceB, pathB, sizeof(MADCompositionHookSourceB) - 1);
+	MADCompositionHookSourceB[sizeof(MADCompositionHookSourceB) - 1] = '\0';
+	MADCompositionHookFired = NO;
+	Class cls = NSClassFromString(@"MADOperationRefreshComposed");
+	SEL sel = NSSelectorFromString(@"refreshComposingNode:resultsByIdentifier:plansByIdentifier:document:intoTable:cacheDirectory:");
+	Method method = (cls != Nil) ? class_getInstanceMethod(cls, sel) : NULL;
+	if (method == NULL) return NO;
+	MADCompositionOriginalComposeIMP = (MADCompositionComposeIMP)method_setImplementation(method, (IMP)MADCompositionHookedRefreshComposingNode);
+	return MADCompositionOriginalComposeIMP != NULL;
+}
+
+static void MADCompositionRemoveSourceDeleteHook(void) {
+	Class cls = NSClassFromString(@"MADOperationRefreshComposed");
+	SEL sel = NSSelectorFromString(@"refreshComposingNode:resultsByIdentifier:plansByIdentifier:document:intoTable:cacheDirectory:");
+	Method method = (cls != Nil) ? class_getInstanceMethod(cls, sel) : NULL;
+	if (method != NULL && MADCompositionOriginalComposeIMP != NULL) {
+		method_setImplementation(method, (IMP)MADCompositionOriginalComposeIMP);
+	}
+	MADCompositionOriginalComposeIMP = NULL;
+	MADCompositionHookSourceA[0] = '\0';
+	MADCompositionHookSourceB[0] = '\0';
+}
+
+static NSArray<NSString *> *MADCompositionCacheEntries(MADHeadlessDocument *document) {
+	NSArray<NSString *> *names = [[NSFileManager defaultManager] contentsOfDirectoryAtPath: document.cachedFilesDirectory.path
+																				   error: NULL];
+	return names ?: @[];
+}
+
+static BOOL MADCompositionHasComposerScratch(MADHeadlessDocument *document) {
+	for (NSString *name in MADCompositionCacheEntries(document)) {
+		if ([name rangeOfString: @"-composer.maddb"].location != NSNotFound) return YES;
+	}
+	return NO;
+}
+
 static BOOL MADCompositionCreateSource(NSURL *url, NSArray<NSString *> *statements) {
 	MADDatabaseConnectionSqlite3 *connection = [[MADDatabaseConnectionSqlite3 alloc] initWithUrl: url];
 	MADDatabaseSqlite3 *database = [[MADDatabaseSqlite3 alloc] init];
@@ -798,6 +1124,90 @@ static NSString *MADCompositionLogicalKey(MADDataResult *result, NSString *field
 		}
 	}
 	return nil;
+}
+
+static RptqQueryField *MADRenderTestFieldNamed(RptqQuery *query, NSString *schemaName) {
+	for (RptqQueryTable *table in query.hasQueryTables) {
+		for (RptqQueryField *field in table.hasQueryFields) {
+			if ([field.databaseSchemaField.name isEqualToString:schemaName]) return field;
+		}
+	}
+	return nil;
+}
+
+static BOOL MADRenderTestAddAggregateForField(MADHeadlessDocument *document,
+											  RptqQueryField *field,
+											  MTAggregateFunctionType function) {
+	RptqStoreContext *context = document.storeContext;
+	RptqDocument *model = [RptqDocument newDocumentReadFromManagedObjectContext: context];
+	RptqDocumentSection *section = model.hasReportFooterSection;
+	if (field == nil || section == nil || section.hasRows.count == 0) return NO;
+	RptqDocumentElementAggregate *aggregate =
+		(RptqDocumentElementAggregate *)[context insertObjectForEntity:
+			NSStringFromClass([RptqDocumentElementAggregate class]) identifier:0];
+	aggregate.type = MADPrintPageElementTypeAggregate;
+	aggregate.aggregateField = field;
+	aggregate.functionType = function;
+	aggregate.groupType = MTAggregateGroupByTypeReport;
+	aggregate.groupNumber = 0;
+	[aggregate setSizeWidth:200.0f height:18.0f];
+	[section addDocumentObject:aggregate withDropPoint:CGPointMake(8.0, 2.0) managedObjectContext:context];
+	[aggregate setOriginPoint:CGPointMake(8.0, 2.0)];
+	aggregate.inSectionRow = section.hasRows.firstObject;
+	NSError *error = nil;
+	if (![context save:&error]) return NO;
+	[document invalidateQueryAndModelCaches];
+	return YES;
+}
+
+static BOOL MADRenderTestAddReportAggregate(MADHeadlessDocument *document,
+											 NSString *fieldName,
+											 MTAggregateFunctionType function) {
+	RptqStoreContext *context = document.storeContext;
+	RptqDocument *model = [RptqDocument newDocumentReadFromManagedObjectContext: context];
+	RptqQuery *query = model.mainQuery;
+	RptqQueryField *field = query != nil ? MADRenderTestFieldNamed(query, fieldName) : nil;
+	return MADRenderTestAddAggregateForField(document, field, function);
+}
+
+static MADHeadlessDocument *MADRenderTestAggregateDocumentWithFunction(NSArray<NSString *> *rows,
+																	  NSString *typeName,
+																	  MTAggregateFunctionType function,
+																	  NSString **outError) {
+	NSString *directory = [NSTemporaryDirectory() stringByAppendingPathComponent: [[NSUUID UUID] UUIDString]];
+	[[NSFileManager defaultManager] createDirectoryAtPath: directory withIntermediateDirectories: YES attributes: NULL error: NULL];
+	NSURL *sourceURL = [NSURL fileURLWithPath: [directory stringByAppendingPathComponent: @"sales.sqlite"]];
+	NSMutableArray<NSString *> *statements = [NSMutableArray arrayWithObject:
+		[NSString stringWithFormat: @"CREATE TABLE sales (id INTEGER, amount \"%@\");", typeName]];
+	[statements addObject: @"BEGIN;"];
+	NSUInteger identifier = 1;
+	for (NSString *amount in rows) {
+		[statements addObject: [NSString stringWithFormat: @"INSERT INTO sales VALUES (%lu, %@);",
+								(unsigned long)identifier++, amount]];
+	}
+	[statements addObject: @"COMMIT;"];
+	if (!MADCompositionCreateSource(sourceURL, statements)) {
+		if (outError) *outError = @"source";
+		return nil;
+	}
+	MADHeadlessDocument *document = MADCompositionDocument(@"Aggregate.mad", sourceURL, @"sales",
+															@[@"id", @"amount"], outError);
+	if (document == nil) return nil;
+	if (!MADRenderTestAddReportAggregate(document, @"amount", function)) {
+		if (outError) *outError = @"layout";
+		return nil;
+	}
+	NSError *error = nil;
+	if (!MADReportExporterRefreshDocument(document, &error)) {
+		if (outError) *outError = error.description ?: @"refresh";
+		return nil;
+	}
+	return document;
+}
+
+static MADHeadlessDocument *MADRenderTestAggregateDocument(NSArray<NSString *> *rows, NSString **outError) {
+	return MADRenderTestAggregateDocumentWithFunction(rows, @"TEXT MAD_DECIMAL(38,2)",
+													   MTAggregateFunctionTypeSum, outError);
 }
 
 static MADDatabaseSqlite3 *MADCompositionConnection(NSURL *composerURL) {
@@ -1691,11 +2101,12 @@ static MADOperationRefreshComposed *MADCompositionRunRefresh(MADHeadlessDocument
 /// `children` is the ordered list of child names, `links` are [leftChild, leftCol,
 /// rightChild, rightCol] left-outer joins over the child columns, and `outputs` are
 /// [child, column, outputKey] in the persisted order.
-static MADHeadlessDocument *MADCompositionGraphDocument(NSString *directory,
-														NSArray<NSDictionary *> *leaves,
-														NSArray<NSDictionary *> *composers,
-														NSString *rootName,
-														NSString **outError) {
+static MADHeadlessDocument *MADCompositionGraphDocumentOfClass(NSString *directory,
+															 NSArray<NSDictionary *> *leaves,
+															 NSArray<NSDictionary *> *composers,
+															 NSString *rootName,
+															 Class documentClass,
+															 NSString **outError) {
 	// Write the leaf source databases.
 	for (NSDictionary *leaf in leaves) {
 		NSString *name = leaf[@"name"];
@@ -1865,9 +2276,17 @@ static MADHeadlessDocument *MADCompositionGraphDocument(NSString *directory,
 	writer.composed = YES;
 	if (![writer archive: YES]) { if (outError) *outError = @"archive"; return nil; }
 
-	MADHeadlessDocument *result = [MADHeadlessDocument documentWithContentsOfURL: madURL error: &error];
+	MADHeadlessDocument *result = [documentClass documentWithContentsOfURL: madURL error: &error];
 	if (result == nil && outError) *outError = error.description;
 	return result;
+}
+
+static MADHeadlessDocument *MADCompositionGraphDocument(NSString *directory,
+														NSArray<NSDictionary *> *leaves,
+														NSArray<NSDictionary *> *composers,
+														NSString *rootName,
+														NSString **outError) {
+	return MADCompositionGraphDocumentOfClass(directory, leaves, composers, rootName, [MADHeadlessDocument class], outError);
 }
 
 - (void)testComposedCredentialMapPrefersQueryIdentifier {
@@ -2273,6 +2692,32 @@ static MADPublishingExportDocument *MADPublishingExportNewDocument(void) {
 	XCTAssertEqualObjects(crossingData, cleanData, @"the export's rows and pages describe one generation (A)");
 }
 
+/// Preparing a root render pins and sorts one published generation before the format
+/// call.  A publish that lands inside -format must not replace that snapshot, and a
+/// later render must pick up the new current generation rather than the old pin.
+- (void)testRootRenderPreparationPinsOneGenerationAcrossAPublish {
+	MADPublishingExportDocument *document = MADPublishingExportNewDocument();
+	XCTAssertNotNil(document, @"the London fixture could not be copied and opened");
+	if (document == nil) return;
+
+	NSError *error = nil;
+	XCTAssertTrue(MADReportExporterRefreshDocument(document, &error), @"%@", error);
+	XCTAssertEqual(document.currentResult.numberOfRows, (NSUInteger)76);
+	[MADReportPageBuilder prepareDocumentForRender: document];
+	NSDictionary *firstA = [document dataForRowReportFirst];
+	XCTAssertNotNil(firstA, @"A's first detail row is readable");
+
+	document.publishOnNextFormat = YES;
+	[MADReportPageBuilder prepareDocumentForRender: document];
+
+	XCTAssertEqual(document.currentResult.numberOfRows, (NSUInteger)0, @"B is published");
+	XCTAssertGreaterThan(document.reportFormatter.numberOfPages, (NSUInteger)0, @"the prepared pass kept A's pages");
+	XCTAssertEqualObjects([document dataForRowReportFirst], firstA, @"the prepared pass reads A's rows, not B's");
+
+	[MADReportPageBuilder prepareDocumentForRender: document];
+	XCTAssertNil([document dataForRowReportFirst], @"the next render pins B");
+}
+
 #pragma mark - Staged-file cleanup (P3)
 
 - (void)testFailedRefreshLeavesNoStagedFilesAndRetrySucceeds {
@@ -2440,6 +2885,100 @@ static MADHeadlessDocument *MADNestedCompositionRefreshedDocument(NSString **out
 	MADDataResult *aAfter = document.nodeResults[@(leafA.identifier)];
 	XCTAssertEqualObjects(aAfter, aResult, @"the prior node result is retained");
 	XCTAssertEqual(aAfter.numberOfRows, (NSUInteger)1);
+}
+
+/// Removing both leaf source files when the first composing node begins proves the
+/// parent joins the materialized child results only; a later refresh with the
+/// sources still missing fails without disturbing the published generation.
+- (void)testComposedRefreshUsesMaterializedChildrenAfterSourcesAreGone {
+	NSString *directory = [NSTemporaryDirectory() stringByAppendingPathComponent: [[NSUUID UUID] UUIDString]];
+	[[NSFileManager defaultManager] createDirectoryAtPath: directory withIntermediateDirectories: YES attributes: NULL error: NULL];
+	NSArray *leaves = @[
+		@{ @"name": @"A", @"file": @"a.sqlite", @"rows": @[ @[@1, @10], @[@2, @20] ] },
+		@{ @"name": @"B", @"file": @"b.sqlite", @"rows": @[ @[@1, @100], @[@2, @200] ] },
+	];
+	NSArray *composers = @[
+		@{ @"name": @"root", @"children": @[ @"A", @"B" ],
+		   @"links": @[ @[ @"A", @"id", @"B", @"id" ] ],
+		   @"outputs": @[ @[ @"A", @"id", @"a_id" ], @[ @"A", @"value", @"a_value" ],
+						  @[ @"B", @"value", @"b_value" ] ] },
+	];
+	NSString *errorDescription = nil;
+	MADHeadlessDocument *document = MADCompositionGraphDocument(directory, leaves, composers, @"root", &errorDescription);
+	XCTAssertNotNil(document, @"%@", errorDescription);
+	if (document == nil) return;
+
+	NSURL *aURL = [NSURL fileURLWithPath: [directory stringByAppendingPathComponent: @"a.sqlite"]];
+	NSURL *bURL = [NSURL fileURLWithPath: [directory stringByAppendingPathComponent: @"b.sqlite"]];
+	BOOL installed = MADCompositionInstallSourceDeleteHook(aURL, bURL);
+	XCTAssertTrue(installed, @"the composing-node hook installed");
+	MADOperationRefreshComposed *refresh = nil;
+	@try {
+		refresh = MADCompositionRunRefresh(document);
+	} @finally {
+		MADCompositionRemoveSourceDeleteHook();
+	}
+	XCTAssertTrue(MADCompositionHookFired, @"the hook ran when the first composing node began");
+	XCTAssertNotNil(refresh);
+	XCTAssertEqual(refresh.errors.count, (NSUInteger)0, @"%@", refresh.errors.firstObject);
+
+	XCTAssertFalse([[NSFileManager defaultManager] fileExistsAtPath: aURL.path], @"source A is gone before composing");
+	XCTAssertFalse([[NSFileManager defaultManager] fileExistsAtPath: bURL.path], @"source B is gone before composing");
+	sqlite3 *directDatabase = NULL;
+	int directOpen = sqlite3_open_v2(aURL.path.UTF8String, &directDatabase, SQLITE_OPEN_READONLY, NULL);
+	if (directDatabase != NULL) sqlite3_close(directDatabase);
+	XCTAssertNotEqual(directOpen, SQLITE_OK, @"a direct sqlite3 open of the removed source fails");
+	MADDatabaseConnectionSqlite3 *directConnection = [[MADDatabaseConnectionSqlite3 alloc] initWithUrl: aURL];
+	MADDatabaseSqlite3 *directDriver = [[MADDatabaseSqlite3 alloc] init];
+	directDriver.databaseConnection = directConnection;
+	NSError *connectError = nil;
+	id directHandle = [directDriver connectWithConnection: directConnection credentals: nil connectionError: &connectError];
+	XCTAssertNil(directHandle, @"the SQLite driver refuses the removed source");
+	XCTAssertNotNil(connectError, @"the driver reports the missing source");
+	[directDriver closeConnection: nil];
+
+	XCTAssertNotNil(document.currentResult, @"the root result is published");
+	XCTAssertEqual(document.currentResult.numberOfRows, (NSUInteger)2);
+	XCTAssertEqualObjects(document.currentResult.columnKeys, (@[ @"a_id", @"a_value", @"b_value" ]));
+	MADDataTableFast *table = document.dataTable;
+	XCTAssertEqual(MADCompositionValue(table, 1, @"a_id"), 1.0);
+	XCTAssertEqual(MADCompositionValue(table, 1, @"a_value"), 10.0);
+	XCTAssertEqual(MADCompositionValue(table, 1, @"b_value"), 100.0);
+	XCTAssertEqual(MADCompositionValue(table, 2, @"a_id"), 2.0);
+	XCTAssertEqual(MADCompositionValue(table, 2, @"a_value"), 20.0);
+	XCTAssertEqual(MADCompositionValue(table, 2, @"b_value"), 200.0);
+
+	RptqDocument *model = [RptqDocument newDocumentReadFromManagedObjectContext: document.storeContext];
+	RptqQuery *leafA = MADCompositionQueryNamed(model, @"A");
+	RptqQuery *leafB = MADCompositionQueryNamed(model, @"B");
+	XCTAssertNotNil(leafA);
+	XCTAssertNotNil(leafB);
+	XCTAssertEqual(document.nodeResults.count, (NSUInteger)2);
+	MADDataResult *aResult = document.nodeResults[@(leafA.identifier)];
+	MADDataResult *bResult = document.nodeResults[@(leafB.identifier)];
+	XCTAssertNotNil(aResult);
+	XCTAssertNotNil(bResult);
+	XCTAssertEqual(aResult.numberOfRows, (NSUInteger)2);
+	XCTAssertEqual(bResult.numberOfRows, (NSUInteger)2);
+	XCTAssertFalse(MADCompositionHasComposerScratch(document), @"the composer scratch file is removed");
+
+	NSArray<NSString *> *entriesBeforeFailure = MADCompositionCacheEntries(document);
+	NSString *rootIdentifier = document.currentResult.identifier;
+	XCTAssertTrue([[NSFileManager defaultManager] fileExistsAtPath: document.currentResult.rowDatabaseURL.path]);
+	MADOperationRefreshComposed *failed = MADCompositionRunRefresh(document);
+	XCTAssertGreaterThan(failed.errors.count, (NSUInteger)0, @"the later refresh fails with the removed sources");
+	XCTAssertEqualObjects(document.currentResult.identifier, rootIdentifier, @"the previous root generation survives");
+	XCTAssertEqual(document.currentResult.numberOfRows, (NSUInteger)2);
+	XCTAssertEqualObjects(document.currentResult.columnKeys, (@[ @"a_id", @"a_value", @"b_value" ]));
+	XCTAssertTrue(document.nodeResults[@(leafA.identifier)] == aResult, @"the previous A node result survives");
+	XCTAssertTrue(document.nodeResults[@(leafB.identifier)] == bResult, @"the previous B node result survives");
+	XCTAssertTrue([[NSFileManager defaultManager] fileExistsAtPath: aResult.rowDatabaseURL.path]);
+	XCTAssertTrue([[NSFileManager defaultManager] fileExistsAtPath: bResult.rowDatabaseURL.path]);
+	XCTAssertFalse(MADCompositionHasComposerScratch(document), @"the failed refresh leaves no composer scratch");
+	NSSet<NSString *> *beforeSet = [NSSet setWithArray: entriesBeforeFailure];
+	for (NSString *name in MADCompositionCacheEntries(document)) {
+		XCTAssertTrue([beforeSet containsObject: name], @"the failed refresh created no new cache file: %@", name);
+	}
 }
 
 /// `MADReportExportSource sourceWithDocument:query:` reads a leaf's and a composing
@@ -2626,6 +3165,1071 @@ static MADHeadlessDocument *MADNestedCompositionRefreshedDocument(NSString **out
 	NSString *html = [NSString stringWithContentsOfURL: url encoding: NSUTF8StringEncoding error: NULL];
 	XCTAssertTrue([html containsString: @"NODE LABEL"], @"the leaf's HTML renders its own static label");
 	XCTAssertTrue([html containsString: @"class=\"line\""], @"the leaf's HTML has rendered lines");
+}
+
+#pragma mark - Refresh commitment, cleanup and telemetry
+
+static BOOL MADRefreshTestPumpUntil(BOOL (^condition)(void), NSTimeInterval timeoutSeconds) {
+	NSDate *deadline = [NSDate dateWithTimeIntervalSinceNow: timeoutSeconds];
+	while (!condition() && deadline.timeIntervalSinceNow > 0) {
+		@autoreleasepool {
+			[[NSRunLoop currentRunLoop] runMode: NSDefaultRunLoopMode
+									 beforeDate: [NSDate dateWithTimeIntervalSinceNow: 0.01]];
+		}
+	}
+	return condition();
+}
+
+static void MADRefreshTestDrainQueue(MADOperationQueue *queue) {
+	MADRefreshTestPumpUntil(^BOOL{ return queue.operationCount == 0; }, 60.0);
+}
+
+static MADHeadlessDocument *MADRefreshTestNewDocumentOfClass(Class documentClass) {
+	MADReportExporterInstallSampleDatabase();
+	NSString *directory = [NSTemporaryDirectory() stringByAppendingPathComponent: [[NSUUID UUID] UUIDString]];
+	[[NSFileManager defaultManager] createDirectoryAtPath: directory
+							  withIntermediateDirectories: YES attributes: NULL error: NULL];
+	NSString *name = [NSString stringWithFormat: @"refresh-gate-%@.mad", [[NSUUID UUID] UUIDString]];
+	NSURL *copy = [NSURL fileURLWithPath: [directory stringByAppendingPathComponent: name]];
+	NSError *error = nil;
+	if (![[NSFileManager defaultManager] copyItemAtURL: [NSURL fileURLWithPath: MADReportExporterFixturePath()]
+												 toURL: copy error: &error]) {
+		return nil;
+	}
+	return [documentClass documentWithContentsOfURL: copy error: &error];
+}
+
+static MADOperationQueue *MADRefreshTestBeginOrdinary(MADHeadlessDocument *document,
+													  MADOperationRefresh *refresh) {
+	MADOperationRefreshInitializeMainDataTable *initializeTable =
+		[[MADOperationRefreshInitializeMainDataTable alloc] initWithDocument: document];
+	MADOperationRefreshInitialize *initialize = [[MADOperationRefreshInitialize alloc] initWithDocument: document];
+	[initialize addDependency: initializeTable];
+	[refresh addDependency: initializeTable];
+	[refresh addDependency: initialize];
+	MADOperationQueue *queue = [[MADOperationQueue alloc] init];
+	queue.maxConcurrentOperationCount = 1;
+	[queue addOperation: initializeTable];
+	[queue addOperation: initialize];
+	[queue addOperation: refresh];
+	return queue;
+}
+
+static NSArray<NSString *> *MADRefreshTestCacheEntries(MADHeadlessDocument *document) {
+	NSArray<NSString *> *names = [[NSFileManager defaultManager] contentsOfDirectoryAtPath: document.cachedFilesDirectory.path error: NULL];
+	return [names sortedArrayUsingSelector: @selector(compare:)] ?: @[];
+}
+
+static BOOL MADRefreshTestHasComposerScratch(NSArray<NSString *> *entries) {
+	for (NSString *name in entries) {
+		if ([name rangeOfString: @"-composer.maddb"].location != NSNotFound) return YES;
+	}
+	return NO;
+}
+
+static BOOL MADRefreshTestErrorsContainCancelled(NSArray<NSError *> *errors) {
+	for (NSError *error in errors) {
+		if ([error.domain isEqualToString: MADOperationRefreshErrorDomain] &&
+			error.code == MADOperationRefreshErrorCancelled) return YES;
+	}
+	return NO;
+}
+
+static MADGatePublicationDocument *MADRefreshTestNewGateDocument(void) {
+	return (MADGatePublicationDocument *)MADRefreshTestNewDocumentOfClass([MADGatePublicationDocument class]);
+}
+
+static MADHeadlessDocument *MADRefreshTestTwoLeafGraph(Class documentClass) {
+	NSString *directory = [NSTemporaryDirectory() stringByAppendingPathComponent: [[NSUUID UUID] UUIDString]];
+	[[NSFileManager defaultManager] createDirectoryAtPath: directory
+							  withIntermediateDirectories: YES attributes: NULL error: NULL];
+	NSArray *leaves = @[
+		@{ @"name": @"A", @"file": @"a.sqlite", @"rows": @[ @[@1, @10], @[@2, @20] ] },
+		@{ @"name": @"B", @"file": @"b.sqlite", @"rows": @[ @[@1, @100] ] },
+	];
+	NSArray *composers = @[
+		@{ @"name": @"root", @"children": @[ @"A", @"B" ],
+		   @"links": @[ @[ @"A", @"id", @"B", @"id" ] ],
+		   @"outputs": @[ @[ @"A", @"id", @"a_id" ], @[ @"A", @"value", @"a_value" ],
+						  @[ @"B", @"value", @"b_value" ] ] },
+	];
+	NSString *errorDescription = nil;
+	MADHeadlessDocument *document = MADCompositionGraphDocumentOfClass(directory, leaves, composers, @"root", documentClass, &errorDescription);
+	XCTAssertNotNil(document, @"%@", errorDescription);
+	return document;
+}
+
+static MADOperationRefreshComposed *MADRefreshTestRunComposedSync(MADHeadlessDocument *document) {
+	MADOperationRefreshComposed *refresh = [[MADOperationRefreshComposed alloc] initWithDocument: document];
+	MADOperationQueue *queue = [[MADOperationQueue alloc] init];
+	queue.maxConcurrentOperationCount = 1;
+	[queue addOperation: refresh];
+	MADRefreshTestDrainQueue(queue);
+	return refresh;
+}
+
+- (void)testOrdinaryRefreshRecordsTelemetryAndPersistsSidecar {
+	MADHeadlessDocument *document = MADReportExporterNewPublicationDocument();
+	XCTAssertNotNil(document);
+	NSError *error = nil;
+	XCTAssertTrue(MADReportExporterRefreshDocument(document, &error), @"%@", error);
+	MADDataResult *result = document.currentResult;
+	XCTAssertNotNil(result);
+	MADRefreshTelemetry *telemetry = result.refreshTelemetry;
+	XCTAssertNotNil(telemetry, @"a successful refresh attaches telemetry");
+	if (telemetry == nil) return;
+	XCTAssertEqualObjects(telemetry.generationIdentifier, result.identifier);
+	XCTAssertNotNil(telemetry.publishedAt);
+	XCTAssertTrue(telemetry.fullRefresh);
+	XCTAssertEqual(telemetry.liveDatabasesQueried, (NSUInteger)1);
+	XCTAssertEqual(telemetry.networkDatabasesQueried, (NSUInteger)0);
+	XCTAssertEqual(telemetry.sqliteFilesQueried, (NSUInteger)1);
+	XCTAssertEqual(telemetry.rowsReceived, (unsigned long long)result.numberOfRows);
+	XCTAssertEqual(telemetry.rowsReceived, 76ull);
+	XCTAssertTrue(telemetry.timingAvailable);
+	XCTAssertGreaterThanOrEqual(telemetry.sourceExecutionSeconds, 0.0);
+	XCTAssertGreaterThanOrEqual(telemetry.totalRefreshSeconds, 0.0);
+	XCTAssertEqual(telemetry.databasesQueried.count, (NSUInteger)1);
+	MADRefreshDatabaseIdentity *identity = telemetry.databasesQueried.firstObject;
+	XCTAssertEqual(identity.kind, MADRefreshDatabaseKindSQLiteFile);
+	XCTAssertEqualObjects(identity.driver, @"sqlite3");
+	XCTAssertTrue([identity.summary containsString: @"SQLite"]);
+	XCTAssertTrue([identity.summary containsString: @"chinook.sqlite3"]);
+
+	NSString *sidecarName = [result.identifier stringByAppendingString: @".telemetry.json"];
+	NSString *sidecarPath = [document.cachedFilesDirectory.path stringByAppendingPathComponent: sidecarName];
+	NSData *sidecar = [NSData dataWithContentsOfFile: sidecarPath];
+	XCTAssertNotNil(sidecar, @"telemetry persisted beside the derived cache");
+	NSString *sidecarText = sidecar != nil ? [[NSString alloc] initWithData: sidecar encoding: NSUTF8StringEncoding] : @"";
+	XCTAssertFalse([sidecarText.lowercaseString containsString: @"password"]);
+
+	NSError *openError = nil;
+	MADHeadlessDocument *reopened = [MADHeadlessDocument documentWithContentsOfURL: document.fileURL error: &openError];
+	XCTAssertNotNil(reopened, @"%@", openError);
+	if (reopened != nil) {
+		[reopened resetCache];
+		MADDataResult *reopenedResult = reopened.currentResult;
+		XCTAssertNotNil(reopenedResult);
+		MADRefreshTelemetry *loaded = [reopened refreshTelemetryForResult: reopenedResult];
+		XCTAssertNotNil(loaded, @"the generation's telemetry loads from its sidecar");
+		XCTAssertEqualObjects(loaded.generationIdentifier, result.identifier);
+		XCTAssertEqual(loaded.rowsReceived, telemetry.rowsReceived);
+		XCTAssertEqual(loaded.liveDatabasesQueried, telemetry.liveDatabasesQueried);
+		XCTAssertNotNil(loaded.publishedAt);
+	}
+}
+
+- (void)testOrdinaryCancelBeforeCommitKeepsGenerationAndCleansStaging {
+	MADGatePublicationDocument *document = MADRefreshTestNewGateDocument();
+	XCTAssertNotNil(document);
+	NSError *error = nil;
+	XCTAssertTrue(MADReportExporterRefreshDocument(document, &error), @"%@", error);
+	MADDataResult *g1 = document.currentResult;
+	XCTAssertNotNil(g1);
+	NSString *g1Identifier = g1.identifier;
+	NSArray<NSString *> *entriesBefore = MADRefreshTestCacheEntries(document);
+
+	MADGateOrdinaryRefreshOperation *op = [[MADGateOrdinaryRefreshOperation alloc] initWithDocument: document];
+	op.pauseBeforeCommit = YES;
+	MADOperationQueue *queue = MADRefreshTestBeginOrdinary(document, op);
+	XCTAssertTrue(MADRefreshTestPumpUntil(^BOOL{ return op.commitEntered; }, 30.0),
+				  @"the refresh reached the commit boundary before it was cancelled");
+	[op cancel];
+	XCTAssertTrue(op.isCancelled, @"a cancel before the commitment boundary takes effect");
+	dispatch_semaphore_signal(op.allowCommit);
+	MADRefreshTestDrainQueue(queue);
+
+	XCTAssertTrue(op.cancelledBeforeCommit);
+	XCTAssertFalse(op.lateCancellationIgnored);
+	XCTAssertEqual(op.errors.count, (NSUInteger)1, @"cancellation is reported exactly once: %@", op.errors);
+	XCTAssertTrue(MADRefreshTestErrorsContainCancelled(op.errors));
+	XCTAssertEqualObjects(op.errors.firstObject.userInfo[@"code"], @"E_CANCELLED");
+	XCTAssertEqual(op.cleanupErrors.count, (NSUInteger)0);
+	XCTAssertEqualObjects(document.currentResult.identifier, g1Identifier, @"G1 stays published");
+	XCTAssertNil(document.pendingResult, @"the staged result was discarded");
+	XCTAssertEqualObjects(MADRefreshTestCacheEntries(document), entriesBefore,
+						  @"cancellation left no staged files or sidecar behind");
+	XCTAssertNil(op.publishedTelemetry, @"a cancelled refresh publishes no telemetry");
+
+	error = nil;
+	XCTAssertTrue(MADReportExporterRefreshDocument(document, &error), @"immediate retry succeeds: %@", error);
+	XCTAssertNotEqualObjects(document.currentResult.identifier, g1Identifier);
+	XCTAssertNotNil(document.currentResult.refreshTelemetry);
+
+	// With no prior G1, a cancelled first refresh leaves no usable partial generation.
+	MADGatePublicationDocument *fresh = MADRefreshTestNewGateDocument();
+	XCTAssertNotNil(fresh);
+	MADGateOrdinaryRefreshOperation *first = [[MADGateOrdinaryRefreshOperation alloc] initWithDocument: fresh];
+	first.pauseBeforeCommit = YES;
+	MADOperationQueue *firstQueue = MADRefreshTestBeginOrdinary(fresh, first);
+	XCTAssertTrue(MADRefreshTestPumpUntil(^BOOL{ return first.commitEntered; }, 30.0));
+	[first cancel];
+	dispatch_semaphore_signal(first.allowCommit);
+	MADRefreshTestDrainQueue(firstQueue);
+	XCTAssertEqual(first.errors.count, (NSUInteger)1);
+	XCTAssertTrue(MADRefreshTestErrorsContainCancelled(first.errors));
+	XCTAssertNil(fresh.currentResult, @"no partial generation is published");
+	XCTAssertNil(fresh.pendingResult);
+	XCTAssertFalse(MADRefreshTestHasComposerScratch(MADRefreshTestCacheEntries(fresh)));
+	error = nil;
+	XCTAssertTrue(MADReportExporterRefreshDocument(fresh, &error), @"retry after an empty cancelled refresh: %@", error);
+	XCTAssertNotNil(fresh.currentResult);
+}
+
+- (void)testOrdinaryLateCancelDuringAndAfterCommitIsIgnored {
+	for (NSInteger variant = 0; variant < 2; variant++) {
+		MADGatePublicationDocument *document = MADRefreshTestNewGateDocument();
+		XCTAssertNotNil(document);
+		NSError *error = nil;
+		XCTAssertTrue(MADReportExporterRefreshDocument(document, &error), @"%@", error);
+		NSString *g1Identifier = document.currentResult.identifier;
+		document.allowCommit = dispatch_semaphore_create(0);
+		if (variant == 0) document.pauseBeforeCommit = YES;
+		else document.pauseAfterCommit = YES;
+
+		MADOperationRefresh *op = [[MADOperationRefresh alloc] initWithDocument: document];
+		MADOperationQueue *queue = MADRefreshTestBeginOrdinary(document, op);
+		BOOL reached = MADRefreshTestPumpUntil(^BOOL{
+			return variant == 0 ? document.commitWriteEntered : document.afterCommitEntered;
+		}, 30.0);
+		XCTAssertTrue(reached, @"publication reached the paused commit phase");
+		[op cancel];
+		XCTAssertFalse(op.isCancelled, @"a late cancel is not forwarded to the operation");
+		dispatch_semaphore_signal(document.allowCommit);
+		MADRefreshTestDrainQueue(queue);
+
+		XCTAssertFalse(op.cancelledBeforeCommit);
+		XCTAssertTrue(op.lateCancellationIgnored, @"the late cancel is recorded as ignored");
+		XCTAssertEqual(op.errors.count, (NSUInteger)0, @"the committed publication reports success: %@", op.errors);
+		XCTAssertNotEqualObjects(document.currentResult.identifier, g1Identifier);
+		XCTAssertNotNil(document.currentResult.refreshTelemetry);
+		XCTAssertEqualObjects(op.publishedTelemetry.generationIdentifier, document.currentResult.identifier);
+		XCTAssertNil(document.pendingResult);
+	}
+}
+
+- (void)testOrdinaryPublicationFailurePreservesGenerationAndCleansStaging {
+	MADGatePublicationDocument *document = MADRefreshTestNewGateDocument();
+	XCTAssertNotNil(document);
+	NSError *error = nil;
+	XCTAssertTrue(MADReportExporterRefreshDocument(document, &error), @"%@", error);
+	MADDataResult *g1 = document.currentResult;
+	XCTAssertNotNil(g1);
+	NSArray<NSString *> *entriesBefore = MADRefreshTestCacheEntries(document);
+	NSDate *g1Time = g1.refreshTelemetry.publishedAt;
+
+	document.forcedFailure = YES;
+	MADOperationRefresh *op = [[MADOperationRefresh alloc] initWithDocument: document];
+	MADOperationQueue *queue = MADRefreshTestBeginOrdinary(document, op);
+	MADRefreshTestDrainQueue(queue);
+
+	XCTAssertEqual(op.errors.count, (NSUInteger)1, @"%@", op.errors);
+	XCTAssertEqualObjects(op.errors.firstObject.domain, @"MADGatePublication");
+	XCTAssertEqual(op.cleanupErrors.count, (NSUInteger)0);
+	XCTAssertFalse(op.cancelledBeforeCommit);
+	XCTAssertEqualObjects(document.currentResult.identifier, g1.identifier);
+	XCTAssertEqualObjects(document.currentResult.refreshTelemetry.publishedAt, g1Time);
+	XCTAssertNil(document.pendingResult);
+	XCTAssertEqualObjects(MADRefreshTestCacheEntries(document), entriesBefore,
+						  @"failed publication leaves no staged files or sidecar");
+
+	document.forcedFailure = NO;
+	error = nil;
+	XCTAssertTrue(MADReportExporterRefreshDocument(document, &error), @"%@", error);
+	XCTAssertNotEqualObjects(document.currentResult.identifier, g1.identifier);
+}
+
+- (void)testDiscardingInstalledResultDoesNotRemovePublishedGeneration {
+	MADGatePublicationDocument *document = MADRefreshTestNewGateDocument();
+	XCTAssertNotNil(document);
+	NSError *error = nil;
+	XCTAssertTrue(MADReportExporterRefreshDocument(document, &error), @"%@", error);
+	MADDataResult *published = document.currentResult;
+	XCTAssertNotNil(published);
+	NSString *rowPath = published.rowDatabaseURL.path;
+	NSArray<NSString *> *entriesBefore = MADRefreshTestCacheEntries(document);
+	XCTAssertTrue([[NSFileManager defaultManager] fileExistsAtPath: rowPath]);
+
+	NSError *discardError = [document discardPendingResult: published];
+	XCTAssertNil(discardError, @"an installed result is not pending staging: %@", discardError);
+	XCTAssertTrue(document.currentResult == published, @"the published result remains installed");
+	XCTAssertTrue([[NSFileManager defaultManager] fileExistsAtPath: rowPath],
+				  @"discarding an installed result does not delete its row database");
+	XCTAssertEqualObjects(MADRefreshTestCacheEntries(document), entriesBefore);
+}
+
+- (void)testDiscardingInstalledNodeResultDoesNotRemovePublishedGeneration {
+	MADGatePublicationDocument *document = (MADGatePublicationDocument *)MADRefreshTestTwoLeafGraph([MADGatePublicationDocument class]);
+	XCTAssertNotNil(document);
+	if (document == nil) return;
+	MADOperationRefreshComposed *refresh = MADRefreshTestRunComposedSync(document);
+	XCTAssertEqual(refresh.errors.count, (NSUInteger)0, @"%@", refresh.errors.firstObject);
+	MADDataResult *root = document.currentResult;
+	MADDataResult *node = document.nodeResults.allValues.firstObject;
+	XCTAssertNotNil(root);
+	XCTAssertNotNil(node);
+	if (node == nil) return;
+	NSString *rootPath = root.rowDatabaseURL.path;
+	NSString *nodePath = node.rowDatabaseURL.path;
+	NSArray<NSString *> *entriesBefore = MADRefreshTestCacheEntries(document);
+	NSError *discardError = [document discardPendingResult: node];
+	XCTAssertNil(discardError);
+	XCTAssertTrue(document.currentResult == root);
+	XCTAssertTrue([[NSFileManager defaultManager] fileExistsAtPath: rootPath]);
+	XCTAssertTrue([[NSFileManager defaultManager] fileExistsAtPath: nodePath]);
+	XCTAssertEqualObjects(MADRefreshTestCacheEntries(document), entriesBefore);
+}
+
+- (void)testSupersededStagedResultRefusedWithoutTouchingNewerStaging {
+	MADGatePublicationDocument *document = MADRefreshTestNewGateDocument();
+	XCTAssertNotNil(document);
+	NSError *error = nil;
+	XCTAssertTrue(MADReportExporterRefreshDocument(document, &error), @"%@", error);
+	NSString *g1Identifier = document.currentResult.identifier;
+
+	MADGateOrdinaryRefreshOperation *op = [[MADGateOrdinaryRefreshOperation alloc] initWithDocument: document];
+	op.pauseBeforeCommit = YES;
+	MADOperationQueue *queue = MADRefreshTestBeginOrdinary(document, op);
+	XCTAssertTrue(MADRefreshTestPumpUntil(^BOOL{ return op.commitEntered; }, 30.0));
+	NSError *stageError = nil;
+	MADDataResult *newerPending = [document beginRefreshResultWithError: &stageError];
+	XCTAssertNotNil(newerPending, @"%@", stageError);
+	dispatch_semaphore_signal(op.allowCommit);
+	MADRefreshTestDrainQueue(queue);
+
+	XCTAssertEqual(op.errors.count, (NSUInteger)1, @"%@", op.errors);
+	XCTAssertEqual(op.errors.firstObject.code, MADOperationRefreshErrorStale);
+	XCTAssertTrue([op.errors.firstObject.localizedDescription rangeOfString: @"superseded" options: NSCaseInsensitiveSearch].location != NSNotFound);
+	XCTAssertEqualObjects(document.currentResult.identifier, g1Identifier);
+	XCTAssertTrue(document.pendingResult == newerPending, @"the newer staged generation is untouched");
+	XCTAssertNotNil(newerPending);
+	[document discardPendingResult: newerPending];
+}
+
+- (void)testCleanupFailureIsSurfacedAfterPrimaryOutcome {
+	MADCleanupFailureDocument *document = (MADCleanupFailureDocument *)MADRefreshTestNewDocumentOfClass([MADCleanupFailureDocument class]);
+	XCTAssertNotNil(document);
+	NSError *error = nil;
+	XCTAssertTrue(MADReportExporterRefreshDocument(document, &error), @"%@", error);
+	NSString *g1Identifier = document.currentResult.identifier;
+	NSArray<NSString *> *entriesBefore = MADRefreshTestCacheEntries(document);
+	document.reportCleanupFailure = YES;
+
+	MADGateOrdinaryRefreshOperation *op = [[MADGateOrdinaryRefreshOperation alloc] initWithDocument: document];
+	op.pauseBeforeCommit = YES;
+	MADOperationQueue *queue = MADRefreshTestBeginOrdinary(document, op);
+	XCTAssertTrue(MADRefreshTestPumpUntil(^BOOL{ return op.commitEntered; }, 30.0));
+	[op cancel];
+	dispatch_semaphore_signal(op.allowCommit);
+	MADRefreshTestDrainQueue(queue);
+
+	XCTAssertEqual(op.errors.count, (NSUInteger)2, @"primary cancellation plus cleanup failure: %@", op.errors);
+	XCTAssertTrue(MADRefreshTestErrorsContainCancelled(op.errors));
+	XCTAssertEqualObjects(op.errors.firstObject.domain, MADOperationRefreshErrorDomain);
+	XCTAssertEqualObjects(op.errors.lastObject.domain, @"MADCleanupFailure");
+	XCTAssertEqual(op.cleanupErrors.count, (NSUInteger)1);
+	XCTAssertEqualObjects(op.cleanupErrors.firstObject.domain, @"MADCleanupFailure");
+	XCTAssertEqualObjects(document.currentResult.identifier, g1Identifier);
+	XCTAssertNil(document.pendingResult);
+	XCTAssertEqualObjects(MADRefreshTestCacheEntries(document), entriesBefore);
+}
+
+- (void)testComposedRefreshTelemetryDistinguishesRowsReceivedFromReportRows {
+	MADHeadlessDocument *document = MADRefreshTestTwoLeafGraph([MADHeadlessDocument class]);
+	XCTAssertNotNil(document);
+	if (document == nil) return;
+	MADOperationRefreshComposed *refresh = MADRefreshTestRunComposedSync(document);
+	XCTAssertEqual(refresh.errors.count, (NSUInteger)0, @"%@", refresh.errors.firstObject);
+	MADDataResult *root = document.currentResult;
+	XCTAssertNotNil(root);
+	XCTAssertEqual(root.numberOfRows, (NSUInteger)2);
+	XCTAssertEqual(document.nodeResults.count, (NSUInteger)2);
+	MADRefreshTelemetry *telemetry = root.refreshTelemetry;
+	XCTAssertNotNil(telemetry);
+	if (telemetry == nil) return;
+	XCTAssertEqualObjects(telemetry.generationIdentifier, root.identifier);
+	XCTAssertNotNil(telemetry.publishedAt);
+	XCTAssertTrue(telemetry.fullRefresh);
+	XCTAssertEqual(telemetry.liveDatabasesQueried, (NSUInteger)2, @"A and B are distinct external SQLite files");
+	XCTAssertEqual(telemetry.sqliteFilesQueried, (NSUInteger)2);
+	XCTAssertEqual(telemetry.networkDatabasesQueried, (NSUInteger)0);
+	// A delivered 2 rows and B delivered 1 row before the local join; the result has 2.
+	XCTAssertEqual(telemetry.rowsReceived, 3ull);
+	XCTAssertEqual(root.numberOfRows, (NSUInteger)2);
+	XCTAssertTrue(telemetry.timingAvailable);
+	XCTAssertGreaterThanOrEqual(telemetry.localCompositionSeconds, 0.0);
+	XCTAssertGreaterThanOrEqual(telemetry.sourceExecutionSeconds, 0.0);
+	XCTAssertGreaterThanOrEqual(telemetry.totalRefreshSeconds, 0.0);
+	for (MADDataResult *nodeResult in document.nodeResults.allValues) {
+		XCTAssertTrue(nodeResult.refreshTelemetry == telemetry,
+					  @"root and node results share the producing refresh telemetry");
+	}
+	XCTAssertEqualObjects(refresh.publishedTelemetry.generationIdentifier, root.identifier);
+
+	NSString *sidecarName = [root.identifier stringByAppendingString: @".telemetry.json"];
+	NSString *sidecarPath = [document.cachedFilesDirectory.path stringByAppendingPathComponent: sidecarName];
+	XCTAssertTrue([[NSFileManager defaultManager] fileExistsAtPath: sidecarPath]);
+	NSData *sidecarData = [NSData dataWithContentsOfFile: sidecarPath];
+	NSDictionary *sidecarObject = sidecarData != nil
+		? [NSJSONSerialization JSONObjectWithData: sidecarData options: 0 error: NULL] : nil;
+	MADDataResult *node = document.nodeResults.allValues.firstObject;
+	XCTAssertNotNil(node);
+	if (node != nil) {
+		XCTAssertTrue([sidecarObject[@"nodeGenerations"] containsObject: node.identifier],
+					  @"the sidecar records its child generation identifiers");
+		NSURL *cacheDirectory = document.cachedFilesDirectory;
+		MADRefreshTelemetry *nodeTelemetry = MADRefreshTelemetryReadSidecarForResult(node.identifier, cacheDirectory);
+		XCTAssertNotNil(nodeTelemetry, @"a pinned node generation recovers the producing refresh telemetry");
+		XCTAssertEqualObjects(nodeTelemetry.generationIdentifier, root.identifier);
+		XCTAssertEqual(nodeTelemetry.rowsReceived, telemetry.rowsReceived);
+	}
+}
+
+- (void)testComposedCancelBeforeCommitPreservesNodeResultsAndCleansAllStaging {
+	MADGatePublicationDocument *document = (MADGatePublicationDocument *)MADRefreshTestTwoLeafGraph([MADGatePublicationDocument class]);
+	XCTAssertNotNil(document);
+	if (document == nil) return;
+	MADOperationRefreshComposed *g1Refresh = MADRefreshTestRunComposedSync(document);
+	XCTAssertEqual(g1Refresh.errors.count, (NSUInteger)0, @"%@", g1Refresh.errors.firstObject);
+	MADDataResult *g1Root = document.currentResult;
+	NSDictionary<NSNumber *, MADDataResult *> *g1Nodes = document.nodeResults;
+	XCTAssertEqual(g1Nodes.count, (NSUInteger)2);
+	NSArray<NSString *> *entriesBefore = MADRefreshTestCacheEntries(document);
+
+	MADGateComposedRefreshOperation *op = [[MADGateComposedRefreshOperation alloc] initWithDocument: document];
+	op.pauseBeforeCommit = YES;
+	__block NSUInteger finishCount = 0;
+	__block NSArray<NSError *> *finishErrors = nil;
+	__block MADDataResult *pendingAtFinish = nil;
+	__block NSArray<NSString *> *entriesAtFinish = nil;
+	MADRefreshFinishObserver *observer = [[MADRefreshFinishObserver alloc] init];
+	observer.onFinish = ^(MADOperation *operation) {
+		finishCount += 1;
+		finishErrors = [(MADOperationRefreshComposed *)operation errors];
+		pendingAtFinish = document.pendingResult;
+		entriesAtFinish = MADRefreshTestCacheEntries(document);
+	};
+	[op addObserver: observer];
+	MADOperationQueue *queue = [[MADOperationQueue alloc] init];
+	queue.maxConcurrentOperationCount = 1;
+	[queue addOperation: op];
+	XCTAssertTrue(MADRefreshTestPumpUntil(^BOOL{ return op.commitEntered; }, 30.0));
+	[op cancel];
+	dispatch_semaphore_signal(op.allowCommit);
+	MADRefreshTestDrainQueue(queue);
+
+	XCTAssertEqual(finishCount, (NSUInteger)1, @"observers are notified exactly once");
+	XCTAssertEqual(op.errors.count, (NSUInteger)1, @"%@", op.errors);
+	XCTAssertTrue(MADRefreshTestErrorsContainCancelled(op.errors));
+	XCTAssertTrue(op.cancelledBeforeCommit);
+	XCTAssertNil(pendingAtFinish, @"staged root is gone before observers run");
+	XCTAssertFalse(MADRefreshTestHasComposerScratch(entriesAtFinish ?: @[]),
+				   @"composer scratch is gone before observers run");
+	XCTAssertEqualObjects(entriesAtFinish, entriesBefore,
+						  @"cancel-before-commit left no intermediate files");
+	XCTAssertEqualObjects(document.currentResult.identifier, g1Root.identifier);
+	XCTAssertTrue(document.nodeResults == g1Nodes ||
+				  (document.nodeResults[@(0)] == nil && document.nodeResults.count == g1Nodes.count),
+				  @"previous node map is preserved");
+	for (NSNumber *key in g1Nodes) {
+		XCTAssertTrue(document.nodeResults[key] == g1Nodes[key], @"node %@ result survives", key);
+	}
+	XCTAssertEqualObjects(op.errors, finishErrors);
+
+	MADOperationRefreshComposed *retry = MADRefreshTestRunComposedSync(document);
+	XCTAssertEqual(retry.errors.count, (NSUInteger)0, @"%@", retry.errors.firstObject);
+	XCTAssertNotEqualObjects(document.currentResult.identifier, g1Root.identifier);
+	for (NSNumber *key in document.nodeResults) {
+		XCTAssertFalse(document.nodeResults[key] == g1Nodes[key]);
+	}
+	XCTAssertEqualObjects(retry.publishedTelemetry.generationIdentifier, document.currentResult.identifier);
+}
+
+- (void)testComposedLateCancelDuringCommitInstallsRootAndNodesTogether {
+	MADGatePublicationDocument *document = (MADGatePublicationDocument *)MADRefreshTestTwoLeafGraph([MADGatePublicationDocument class]);
+	XCTAssertNotNil(document);
+	if (document == nil) return;
+	MADOperationRefreshComposed *g1Refresh = MADRefreshTestRunComposedSync(document);
+	XCTAssertEqual(g1Refresh.errors.count, (NSUInteger)0, @"%@", g1Refresh.errors.firstObject);
+	NSString *g1Identifier = document.currentResult.identifier;
+	MADDataResult *g1Node = document.nodeResults.allValues.firstObject;
+
+	document.allowCommit = dispatch_semaphore_create(0);
+	document.pauseBeforeCommit = YES;
+	MADOperationRefreshComposed *op = [[MADOperationRefreshComposed alloc] initWithDocument: document];
+	MADOperationQueue *queue = [[MADOperationQueue alloc] init];
+	queue.maxConcurrentOperationCount = 1;
+	[queue addOperation: op];
+	XCTAssertTrue(MADRefreshTestPumpUntil(^BOOL{ return document.commitWriteEntered; }, 30.0));
+	[op cancel];
+	XCTAssertFalse(op.isCancelled, @"a cancel after the commitment decision is ignored");
+	document.pauseBeforeCommit = NO;
+	dispatch_semaphore_signal(document.allowCommit);
+	MADRefreshTestDrainQueue(queue);
+
+	XCTAssertEqual(op.errors.count, (NSUInteger)0, @"%@", op.errors);
+	XCTAssertTrue(op.lateCancellationIgnored);
+	XCTAssertFalse(op.cancelledBeforeCommit);
+	XCTAssertNotEqualObjects(document.currentResult.identifier, g1Identifier);
+	XCTAssertEqual(document.nodeResults.count, (NSUInteger)2);
+	for (MADDataResult *node in document.nodeResults.allValues) {
+		XCTAssertFalse(node == g1Node, @"node results advance with the root");
+		XCTAssertTrue(node.refreshTelemetry == document.currentResult.refreshTelemetry);
+		XCTAssertEqualObjects(node.refreshTelemetry.generationIdentifier, document.currentResult.identifier);
+	}
+	XCTAssertTrue(document.dataTable.numberOfRows == document.currentResult.numberOfRows);
+}
+
+- (void)testComposedEarlyLeafCancelCleansBeforeObserversRun {
+	MADHeadlessDocument *document = MADRefreshTestTwoLeafGraph([MADHeadlessDocument class]);
+	XCTAssertNotNil(document);
+	if (document == nil) return;
+	MADOperationRefreshComposed *g1Refresh = MADRefreshTestRunComposedSync(document);
+	XCTAssertEqual(g1Refresh.errors.count, (NSUInteger)0, @"%@", g1Refresh.errors.firstObject);
+	NSString *g1Identifier = document.currentResult.identifier;
+	NSDictionary<NSNumber *, MADDataResult *> *g1Nodes = document.nodeResults;
+	NSArray<NSString *> *entriesBefore = MADRefreshTestCacheEntries(document);
+
+	MADGateComposedRefreshOperation *op = [[MADGateComposedRefreshOperation alloc] initWithDocument: document];
+	op.gateLeafName = @"B";
+	__block NSUInteger finishCount = 0;
+	__block NSArray<NSError *> *finishErrors = nil;
+	__block MADDataResult *pendingAtFinish = nil;
+	__block NSArray<NSString *> *entriesAtFinish = nil;
+	MADRefreshFinishObserver *observer = [[MADRefreshFinishObserver alloc] init];
+	observer.onFinish = ^(MADOperation *operation) {
+		finishCount += 1;
+		finishErrors = [(MADOperationRefreshComposed *)operation errors];
+		pendingAtFinish = document.pendingResult;
+		entriesAtFinish = MADRefreshTestCacheEntries(document);
+	};
+	[op addObserver: observer];
+	MADOperationQueue *queue = [[MADOperationQueue alloc] init];
+	queue.maxConcurrentOperationCount = 1;
+	[queue addOperation: op];
+	XCTAssertTrue(MADRefreshTestPumpUntil(^BOOL{ return op.leafEntered; }, 30.0));
+	[op cancel];
+	dispatch_semaphore_signal(op.allowLeaf);
+	MADRefreshTestDrainQueue(queue);
+
+	XCTAssertEqual(finishCount, (NSUInteger)1);
+	XCTAssertEqual(op.errors.count, (NSUInteger)1, @"%@", op.errors);
+	XCTAssertTrue(MADRefreshTestErrorsContainCancelled(op.errors));
+	XCTAssertEqualObjects(op.errors, finishErrors);
+	XCTAssertTrue(op.cancelledBeforeCommit);
+	XCTAssertNil(pendingAtFinish);
+	XCTAssertNil(document.pendingResult);
+	XCTAssertFalse(MADRefreshTestHasComposerScratch(entriesAtFinish ?: @[]));
+	XCTAssertEqualObjects(entriesAtFinish, entriesBefore,
+						  @"intermediate leaf files are gone before observers run");
+	XCTAssertEqualObjects(document.currentResult.identifier, g1Identifier);
+	for (NSNumber *key in g1Nodes) {
+		XCTAssertTrue(document.nodeResults[key] == g1Nodes[key]);
+	}
+
+	MADOperationRefreshComposed *retry = MADRefreshTestRunComposedSync(document);
+	XCTAssertEqual(retry.errors.count, (NSUInteger)0, @"%@", retry.errors.firstObject);
+	XCTAssertNotEqualObjects(document.currentResult.identifier, g1Identifier);
+}
+
+- (void)testComposedPublicationFailureKeepsPreviousRootAndNodes {
+	MADGatePublicationDocument *document = (MADGatePublicationDocument *)MADRefreshTestTwoLeafGraph([MADGatePublicationDocument class]);
+	XCTAssertNotNil(document);
+	if (document == nil) return;
+	MADOperationRefreshComposed *g1Refresh = MADRefreshTestRunComposedSync(document);
+	XCTAssertEqual(g1Refresh.errors.count, (NSUInteger)0, @"%@", g1Refresh.errors.firstObject);
+	MADDataResult *g1Root = document.currentResult;
+	NSDictionary<NSNumber *, MADDataResult *> *g1Nodes = document.nodeResults;
+	NSArray<NSString *> *entriesBefore = MADRefreshTestCacheEntries(document);
+
+	document.forcedFailure = YES;
+	MADOperationRefreshComposed *op = [[MADOperationRefreshComposed alloc] initWithDocument: document];
+	MADOperationQueue *queue = [[MADOperationQueue alloc] init];
+	queue.maxConcurrentOperationCount = 1;
+	[queue addOperation: op];
+	MADRefreshTestDrainQueue(queue);
+
+	XCTAssertEqual(op.errors.count, (NSUInteger)1, @"%@", op.errors);
+	XCTAssertEqualObjects(op.errors.firstObject.domain, @"MADGatePublication");
+	XCTAssertEqualObjects(document.currentResult.identifier, g1Root.identifier);
+	for (NSNumber *key in g1Nodes) {
+		XCTAssertTrue(document.nodeResults[key] == g1Nodes[key], @"node %@ survives a failed publish", key);
+		XCTAssertTrue([[NSFileManager defaultManager] fileExistsAtPath: document.nodeResults[key].rowDatabaseURL.path]);
+	}
+	XCTAssertNil(document.pendingResult);
+	XCTAssertEqualObjects(MADRefreshTestCacheEntries(document), entriesBefore,
+						  @"failed composed publish cleans all new staging");
+
+	document.forcedFailure = NO;
+	MADOperationRefreshComposed *retry = MADRefreshTestRunComposedSync(document);
+	XCTAssertEqual(retry.errors.count, (NSUInteger)0, @"%@", retry.errors.firstObject);
+	XCTAssertNotEqualObjects(document.currentResult.identifier, g1Root.identifier);
+}
+
+- (void)testDatabaseIdentityCanonicalizationAndSidecarValidation {
+	MADDatabaseConnection *mysqlA = [MADDatabaseConnection newDatabaseConnectionWithType: MADDatabaseTypeMySQL
+																					 host: @"DB.Example.com"
+																				 database: @"People"
+																					 port: 3306];
+	MADDatabaseConnection *mysqlB = [MADDatabaseConnection newDatabaseConnectionWithType: MADDatabaseTypeMySQL
+																					 host: @"db.example.com"
+																				 database: @"People"
+																					 port: 3306];
+	MADDatabaseConnection *mysqlOtherDB = [MADDatabaseConnection newDatabaseConnectionWithType: MADDatabaseTypeMySQL
+																						   host: @"db.example.com"
+																					   database: @"Other"
+																						   port: 3306];
+	MADDatabaseConnection *mysqlOtherPort = [MADDatabaseConnection newDatabaseConnectionWithType: MADDatabaseTypeMySQL
+																							 host: @"db.example.com"
+																						 database: @"People"
+																							 port: 3307];
+	MADRefreshDatabaseIdentity *ia = MADRefreshDatabaseIdentityForConnection(mysqlA);
+	MADRefreshDatabaseIdentity *ib = MADRefreshDatabaseIdentityForConnection(mysqlB);
+	MADRefreshDatabaseIdentity *iDB = MADRefreshDatabaseIdentityForConnection(mysqlOtherDB);
+	MADRefreshDatabaseIdentity *iPort = MADRefreshDatabaseIdentityForConnection(mysqlOtherPort);
+	XCTAssertNotNil(ia);
+	XCTAssertEqualObjects(ia.canonicalKey, ib.canonicalKey, @"host case does not split one database identity");
+	XCTAssertEqualObjects(ia, ib);
+	XCTAssertNotEqualObjects(ia, iDB, @"different databases on one server are separate identities");
+	XCTAssertNotEqualObjects(ia, iPort, @"different ports are separate identities");
+	XCTAssertEqual(ia.kind, MADRefreshDatabaseKindNetwork);
+	XCTAssertEqualObjects(ia.driver, @"mysql");
+	XCTAssertTrue([ia.summary containsString: @"MySQL"]);
+	XCTAssertTrue([ia.summary containsString: @"db.example.com:3306"]);
+	XCTAssertTrue([ia.summary containsString: @"People"]);
+	XCTAssertFalse([ia.summary.lowercaseString containsString: @"password"]);
+
+	MADRefreshTelemetryBuilder *builder = [[MADRefreshTelemetryBuilder alloc] initWithGenerationIdentifier: @"gen-identity"];
+	[builder recordDatabaseQueried: ia];
+	[builder recordDatabaseQueried: ib];		// same canonical identity collapses
+	[builder recordDatabaseQueried: iDB];
+	[builder addSourceRowsReceived: 10];
+	[builder addSourceRowsReceived: 5];
+	[builder addSourceExecutionSeconds: 0.25];
+	[builder addLocalCompositionSeconds: 0.5];
+	[builder setTotalRefreshSeconds: 1.0];
+	MADRefreshTelemetry *telemetry = [builder telemetry];
+	XCTAssertEqual(telemetry.liveDatabasesQueried, (NSUInteger)2);
+	XCTAssertEqualObjects(telemetry.databasesQueried.firstObject, ia);
+	XCTAssertEqualObjects(telemetry.databasesQueried.lastObject, iDB);
+	XCTAssertEqual(telemetry.rowsReceived, 15ull);
+	XCTAssertTrue(telemetry.timingAvailable);
+	XCTAssertEqualWithAccuracy(telemetry.sourceExecutionSeconds, 0.25, 1e-9);
+	XCTAssertEqualWithAccuracy(telemetry.localCompositionSeconds, 0.5, 1e-9);
+	XCTAssertEqualWithAccuracy(telemetry.totalRefreshSeconds, 1.0, 1e-9);
+
+	MADRefreshTelemetry *stamped = [telemetry telemetryBySettingPublishedAt: [NSDate dateWithTimeIntervalSince1970: 1234567890]];
+	XCTAssertNotNil(stamped.publishedAt);
+	XCTAssertNil(telemetry.publishedAt);
+	XCTAssertEqualObjects(stamped.generationIdentifier, @"gen-identity");
+
+	NSString *directoryPath = [NSTemporaryDirectory() stringByAppendingPathComponent: [[NSUUID UUID] UUIDString]];
+	NSURL *directory = [NSURL fileURLWithPath: directoryPath isDirectory: YES];
+	XCTAssertTrue([[NSFileManager defaultManager] createDirectoryAtPath: directoryPath withIntermediateDirectories: YES attributes: NULL error: NULL]);
+	NSError *writeError = nil;
+	XCTAssertTrue(MADRefreshTelemetryWriteSidecar(stamped, directory, &writeError), @"%@", writeError);
+	MADRefreshTelemetry *loaded = MADRefreshTelemetryReadSidecar(@"gen-identity", directory);
+	XCTAssertNotNil(loaded);
+	XCTAssertEqualObjects(loaded.generationIdentifier, stamped.generationIdentifier);
+	XCTAssertEqualObjects(loaded.publishedAt, stamped.publishedAt);
+	XCTAssertEqual(loaded.rowsReceived, stamped.rowsReceived);
+	XCTAssertEqual(loaded.liveDatabasesQueried, stamped.liveDatabasesQueried);
+	XCTAssertEqualWithAccuracy(loaded.sourceExecutionSeconds, 0.25, 1e-9);
+	XCTAssertNil(MADRefreshTelemetryReadSidecar(@"another-generation", directory),
+				 @"a sidecar does not describe another generation");
+	MADRefreshTelemetry *unsafe = [telemetry telemetryBySettingPublishedAt: [NSDate date]];
+	// The generation token is immutable on a snapshot; building one with a traversal token must refuse.
+	MADRefreshTelemetryBuilder *unsafeBuilder = [[MADRefreshTelemetryBuilder alloc] initWithGenerationIdentifier: @"../escape"];
+	XCTAssertFalse(MADRefreshTelemetryWriteSidecar([unsafeBuilder telemetry], directory, NULL),
+				   @"a generation token cannot escape the cache directory");
+	(void)unsafe;
+}
+
+#pragma mark - Streaming exports and bounded reads
+
+- (void)testRowReaderMatchesTheFullEnumeratorOrderAndSlice {
+	MADHeadlessDocument *document = MADReportExporterRefreshedDocument();
+	XCTSkipIf(document == nil, @"the London fixture could not be opened and refreshed");
+
+	NSError *error = nil;
+	MADReportExportSource *source = [MADReportExportSource sourceWithDocument: document error: &error];
+	XCTAssertNotNil(source, @"%@", error);
+	if (source == nil) return;
+
+	NSMutableArray *all = [NSMutableArray array];
+	NSEnumerator <NSDictionary <NSString *, id> *> *enumerator = [source rowEnumerator];
+	XCTAssertNotNil(enumerator);
+	NSDictionary <NSString *, id> *row = nil;
+	while ((row = [enumerator nextObject]) != nil) [all addObject: row];
+
+	XCTAssertEqual(source.enumerableRowCount, source.numberOfRows);
+	XCTAssertEqual(all.count, source.enumerableRowCount);
+	XCTAssertGreaterThan(all.count, (NSUInteger)3);
+	if (all.count <= 3) return;
+
+	NSUInteger offsets[] = { 0, 1, all.count / 2, all.count - 2 };
+	NSUInteger limits[] = { 3, 2, 5, 2 };
+	for (NSUInteger index = 0; index < 4; index++) {
+		NSUInteger offset = offsets[index];
+		NSUInteger limit = limits[index];
+		NSUInteger expected = MIN(limit, all.count - offset);
+		MADReportRowReader *reader = [source rowReaderFromRow: offset limit: limit error: &error];
+		XCTAssertNotNil(reader, @"reader at offset %lu", (unsigned long)offset);
+		XCTAssertNil(error);
+		if (reader == nil) continue;
+		NSMutableArray *slice = [NSMutableArray array];
+		while ((row = [reader nextRowWithError: NULL]) != nil) [slice addObject: row];
+		XCTAssertEqual(slice.count, expected, @"the slice returns exactly its limit");
+		XCTAssertEqualObjects(slice, [all subarrayWithRange: NSMakeRange(offset, expected)],
+							  @"the slice agrees with the full enumerator's order");
+		[reader close];
+	}
+
+	MADReportRowReader *past = [source rowReaderFromRow: all.count + 5 limit: 2 error: &error];
+	XCTAssertNotNil(past, @"an offset past the end opens an empty reader");
+	XCTAssertNil(error, @"an absent slice is not an error");
+	XCTAssertNil([past nextRowWithError: NULL], @"an offset past the end yields no rows");
+	[past close];
+}
+
+- (void)testExportWriterStagesAtomicallyAndPreservesDestination {
+	NSString *directory = [NSTemporaryDirectory() stringByAppendingPathComponent: [[NSUUID UUID] UUIDString]];
+	[[NSFileManager defaultManager] createDirectoryAtPath: directory withIntermediateDirectories: YES attributes: NULL error: NULL];
+	NSString *path = [directory stringByAppendingPathComponent: @"result.csv"];
+	NSData *previous = [@"previous export bytes\n" dataUsingEncoding: NSUTF8StringEncoding];
+	XCTAssertTrue([previous writeToFile: path options: NSDataWritingAtomic error: NULL]);
+	NSURL *url = [NSURL fileURLWithPath: path];
+
+	NSError *error = nil;
+	MADReportExportWriter *writer = [MADReportExportWriter streamingWriterToURL: url error: &error];
+	XCTAssertNotNil(writer, @"%@", error);
+	XCTAssertTrue([writer writeString: @"partial published bytes" error: &error], @"%@", error);
+	[writer cancel];
+	XCTAssertEqualObjects([NSData dataWithContentsOfURL: url], previous,
+						  @"a cancelled stream leaves the previous destination");
+	for (NSString *name in [[NSFileManager defaultManager] contentsOfDirectoryAtPath: directory error: NULL]) {
+		XCTAssertFalse([name hasPrefix: @".mad-export-"], @"no staging file is left: %@", name);
+	}
+
+	MADReportExportWriter *complete = [MADReportExportWriter streamingWriterToURL: url error: &error];
+	XCTAssertNotNil(complete, @"%@", error);
+	XCTAssertTrue([complete writeString: @"new bytes" error: &error], @"%@", error);
+	XCTAssertTrue([complete finishWithError: &error], @"%@", error);
+	XCTAssertEqualObjects([NSData dataWithContentsOfURL: url],
+						  [@"new bytes" dataUsingEncoding: NSUTF8StringEncoding],
+						  @"a completed stream replaces the destination");
+	for (NSString *name in [[NSFileManager defaultManager] contentsOfDirectoryAtPath: directory error: NULL]) {
+		XCTAssertFalse([name hasPrefix: @".mad-export-"], @"no staging file is left: %@", name);
+	}
+	[[NSFileManager defaultManager] removeItemAtPath: directory error: NULL];
+}
+
+- (void)testStreamingExportsUseTheSliceReaderAndFailClosed {
+	NSString *directory = [NSTemporaryDirectory() stringByAppendingPathComponent: [[NSUUID UUID] UUIDString]];
+	[[NSFileManager defaultManager] createDirectoryAtPath: directory withIntermediateDirectories: YES attributes: NULL error: NULL];
+	MADTestCountingTable *table = [[MADTestCountingTable alloc] initWithId: 9911
+															cacheDirectory: [NSURL fileURLWithPath: directory]];
+	MADDataColumn *idColumn = [[MADDataColumn alloc] initWithIdentifier: @"id"];
+	idColumn.fieldName = @"id";
+	idColumn.type = MADDataTypeInteger;
+	[table addColumn: idColumn];
+	MADDataColumn *nameColumn = [[MADDataColumn alloc] initWithIdentifier: @"name"];
+	nameColumn.fieldName = @"name";
+	nameColumn.type = MADDataTypeString;
+	[table addColumn: nameColumn];
+
+	MADTestExportDocument *document = [[MADTestExportDocument alloc] init];
+	document.dataTable = table;
+	document.mainQuery = [[MADTestExportQuery alloc] init];
+	document.numberOfResults = 2;
+	table.testRows = @[ @{ @"id": @1, @"name": @"alice" }, @{ @"id": @2, @"name": @"bob" } ];
+	table.failAfterRow = NSNotFound;
+
+	NSError *error = nil;
+	NSURL *csvURL = [NSURL fileURLWithPath: [directory stringByAppendingPathComponent: @"ok.csv"]];
+	XCTAssertTrue([[[MADReportExporterCSV alloc] init] exportDocument: document
+																 toURL: csvURL
+															   options: MADReportExportOptionsNone
+																 error: &error], @"%@", error);
+	XCTAssertEqual(table.fullEnumerateCalls, (NSUInteger)0, @"the CSV export does not use the full enumerator");
+	XCTAssertEqual(table.sliceEnumerateCalls, (NSUInteger)1, @"the CSV export uses the slice reader once");
+	XCTAssertEqual(table.lastOffset, (NSUInteger)0);
+	XCTAssertEqual(table.lastLimit, NSNotFound);
+	id csvText = [[NSString alloc] initWithData: [NSData dataWithContentsOfURL: csvURL]
+										encoding: NSUTF8StringEncoding];
+	XCTAssertEqualObjects(csvText, @"id,name\r\n1,alice\r\n2,bob\r\n",
+						  @"the streamed CSV bytes equal the materialized rows");
+
+	table.fullEnumerateCalls = 0;
+	table.sliceEnumerateCalls = 0;
+	NSURL *jsonURL = [NSURL fileURLWithPath: [directory stringByAppendingPathComponent: @"ok.json"]];
+	XCTAssertTrue([[[MADReportExporterJSON alloc] init] exportDocument: document
+																  toURL: jsonURL
+																options: MADReportExportOptionsNone
+																  error: &error], @"%@", error);
+	XCTAssertEqual(table.fullEnumerateCalls, (NSUInteger)0, @"the JSON export does not use the full enumerator");
+	XCTAssertEqual(table.sliceEnumerateCalls, (NSUInteger)1, @"the JSON export uses the slice reader once");
+	id jsonText = [[NSString alloc] initWithData: [NSData dataWithContentsOfURL: jsonURL]
+										 encoding: NSUTF8StringEncoding];
+	XCTAssertTrue([jsonText rangeOfString: @"\"rowCount\": 2"].location != NSNotFound, @"the JSON row count");
+	XCTAssertTrue([jsonText rangeOfString: @"\"id\": 1, \"name\": \"alice\""].location != NSNotFound,
+				  @"the JSON carries the streamed row values");
+
+	// A read failure after the first row fails the export, leaves the previous
+	// destination unchanged and leaves no staging file.
+	table.failAfterRow = 1;
+	table.readError = [NSError errorWithDomain: @"MADTest" code: 7
+									  userInfo: @{ NSLocalizedDescriptionKey: @"forced read failure" }];
+	NSData *previous = [@"previous export bytes\n" dataUsingEncoding: NSUTF8StringEncoding];
+	NSArray<Class<MADReportExporting>> *formats = @[ [MADReportExporterCSV class], [MADReportExporterJSON class], [MADReportExporterText class] ];
+	for (Class<MADReportExporting> exporterClass in formats) {
+		NSString *name = [NSString stringWithFormat: @"failed-%@.out", [exporterClass formatName]];
+		NSURL *url = [NSURL fileURLWithPath: [directory stringByAppendingPathComponent: name]];
+		XCTAssertTrue([previous writeToFile: url.path options: NSDataWritingAtomic error: NULL]);
+		error = nil;
+		id<MADReportExporting> exporter = [[(Class)exporterClass alloc] init];
+		XCTAssertFalse([exporter exportDocument: document toURL: url options: MADReportExportOptionsNone error: &error],
+					   @"%@ fails on the slice read error", [exporterClass formatName]);
+		XCTAssertNotNil(error, @"%@ reports the slice read error", [exporterClass formatName]);
+		XCTAssertEqualObjects([NSData dataWithContentsOfURL: url], previous,
+							  @"%@ leaves the previous destination unchanged", [exporterClass formatName]);
+		for (NSString *file in [[NSFileManager defaultManager] contentsOfDirectoryAtPath: directory error: NULL]) {
+			XCTAssertFalse([file hasPrefix: @".mad-export-"],
+						   @"%@ left a staging file behind: %@", [exporterClass formatName], file);
+		}
+	}
+
+	// The source reader surfaces the same error to a direct caller.
+	error = nil;
+	MADReportExportSource *source = [MADReportExportSource sourceWithDocument: document error: &error];
+	XCTAssertNotNil(source, @"%@", error);
+	XCTAssertNil(source.result, @"the synthetic document has no published result");
+	XCTAssertEqualObjects(source.fallbackTable, table, @"the source captures the legacy table once");
+	XCTAssertEqual(source.fallbackRowCount, (NSUInteger)2);
+	document.dataTable = nil; // prove rows still come from the captured snapshot
+	MADReportRowReader *reader = [source rowReaderFromRow: 0 limit: NSNotFound error: &error];
+	XCTAssertNotNil(reader);
+	XCTAssertNil(error);
+	XCTAssertNotNil([reader nextRowWithError: &error]);
+	XCTAssertNil(error);
+	XCTAssertNil([reader nextRowWithError: &error]);
+	XCTAssertEqual(error.code, (NSInteger)7, @"the reader surfaces the underlying read error");
+	[reader close];
+
+	[table closeConnections];
+	[[NSFileManager defaultManager] removeItemAtPath: directory error: NULL];
+}
+
+- (void)testRenderedExportsRejectFailedAggregateAndPreserveDestination {
+	NSString *errorDescription = nil;
+	MADHeadlessDocument *document = MADRenderTestAggregateDocument(@[
+		@"'99999999999999999999999999999999999999'",
+		@"'99999999999999999999999999999999999998'"], &errorDescription);
+	XCTAssertNotNil(document, @"%@", errorDescription);
+	if (document == nil) return;
+
+	NSArray *formats = @[@"json-report", @"html", @"html-flow", @"pdf"];
+	NSData *sentinel = [@"existing destination" dataUsingEncoding:NSUTF8StringEncoding];
+	for (NSString *format in formats) {
+		NSString *directory = [NSTemporaryDirectory() stringByAppendingPathComponent: [[NSUUID UUID] UUIDString]];
+		[[NSFileManager defaultManager] createDirectoryAtPath: directory withIntermediateDirectories: YES attributes: NULL error: NULL];
+		NSURL *url = [NSURL fileURLWithPath: [directory stringByAppendingPathComponent:
+			[NSString stringWithFormat: @"existing.%@", format]]];
+		XCTAssertTrue([sentinel writeToURL:url atomically:YES]);
+		Class <MADReportExporting> exporterClass = [MADReportExporterRegistry exporterClassForFormat: format];
+		XCTAssertNotNil(exporterClass);
+		id <MADReportExporting> exporter = [[(Class)exporterClass alloc] init];
+		NSError *renderError = nil;
+		BOOL exported = [exporter exportDocument: document toURL: url options: MADReportExportOptionsNone error: &renderError];
+		XCTAssertFalse(exported, @"%@ must reject a failed aggregate", format);
+		XCTAssertNotNil(renderError, @"%@ must report the aggregate failure", format);
+		XCTAssertEqualObjects(renderError.domain, MADReportRenderErrorDomain, @"%@", format);
+		XCTAssertEqual(renderError.code, MADReportRenderErrorAggregateQueryFailed, @"%@", format);
+		XCTAssertEqualObjects(renderError.userInfo[MADReportRenderAggregateFunctionErrorKey], @"SUM", @"%@", format);
+		XCTAssertNotNil(renderError.userInfo[MADReportRenderElementIdentifierErrorKey], @"%@", format);
+		XCTAssertNotNil(renderError.userInfo[MADReportRenderPageIndexErrorKey], @"%@", format);
+		NSString *field = renderError.userInfo[MADReportRenderAggregateFieldErrorKey];
+		XCTAssertTrue([field isKindOfClass:[NSString class]] && [field containsString:@"amount"], @"%@: %@", format, field);
+		NSError *underlying = renderError.userInfo[NSUnderlyingErrorKey];
+		XCTAssertNotNil(underlying, @"%@", format);
+		XCTAssertGreaterThan(underlying.localizedFailureReason.length, 0u, @"%@", format);
+		NSData *after = [NSData dataWithContentsOfURL: url];
+		XCTAssertEqualObjects(after, sentinel, @"%@ leaves the existing destination byte-for-byte unchanged", format);
+		NSArray<NSString *> *files = [[NSFileManager defaultManager] contentsOfDirectoryAtPath: directory error: NULL];
+		for (NSString *name in files) {
+			XCTAssertFalse([name hasPrefix:@".mad-export-"] || [name hasPrefix:@".mad-pdf-"],
+						   @"%@ left no staging file %@", format, name);
+		}
+	}
+}
+
+- (void)testRenderedExportsShowValidNegativeZeroAndNullAggregates {
+	NSString *errorDescription = nil;
+	MADHeadlessDocument *document = MADRenderTestAggregateDocument(@[@"0.00", @"-15.25", @"10.50"], &errorDescription);
+	XCTAssertNotNil(document, @"%@", errorDescription);
+	if (document == nil) return;
+	NSURL *url = MADReportExporterOutputURL(@"valid-aggregate.json-report");
+	MADReportExporterJSONReport *exporter = [[MADReportExporterJSONReport alloc] init];
+	NSError *error = nil;
+	XCTAssertTrue([exporter exportDocument: document toURL: url options: MADReportExportOptionsNone error: &error], @"%@", error);
+	NSData *data = [NSData dataWithContentsOfURL: url];
+	NSDictionary *root = data != nil ? [NSJSONSerialization JSONObjectWithData: data options: 0 error: NULL] : nil;
+	NSMutableArray<NSString *> *aggregateTexts = [NSMutableArray array];
+	for (NSDictionary *page in root[@"report"][@"pages"]) {
+		for (NSDictionary *section in page[@"sections"]) {
+			for (NSDictionary *row in section[@"rows"]) {
+				for (NSDictionary *line in row[@"lines"]) {
+					if ([line[@"kind"] isEqualToString:@"Aggregate"] && [line[@"text"] isKindOfClass:[NSString class]]) {
+						[aggregateTexts addObject: line[@"text"]];
+					}
+				}
+			}
+		}
+	}
+	XCTAssertTrue([aggregateTexts containsObject:@"-4.75"], @"aggregates: %@", aggregateTexts);
+
+	MADHeadlessDocument *precisionDocument = MADRenderTestAggregateDocument(
+		@[@"'0.10'", @"'0.20'", @"'9007199254740992.01'", @"'-0.01'"], &errorDescription);
+	XCTAssertNotNil(precisionDocument, @"%@", errorDescription);
+	if (precisionDocument == nil) return;
+	NSURL *precisionURL = MADReportExporterOutputURL(@"precision-aggregate.json-report");
+	MADReportExporterJSONReport *precisionExporter = [[MADReportExporterJSONReport alloc] init];
+	error = nil;
+	XCTAssertTrue([precisionExporter exportDocument: precisionDocument toURL: precisionURL options: MADReportExportOptionsNone error: &error], @"%@", error);
+	NSData *precisionData = [NSData dataWithContentsOfURL: precisionURL];
+	NSDictionary *precisionRoot = precisionData != nil ? [NSJSONSerialization JSONObjectWithData: precisionData options: 0 error: NULL] : nil;
+	NSMutableArray<NSString *> *precisionTexts = [NSMutableArray array];
+	for (NSDictionary *page in precisionRoot[@"report"][@"pages"]) {
+		for (NSDictionary *section in page[@"sections"]) {
+			for (NSDictionary *row in section[@"rows"]) {
+				for (NSDictionary *line in row[@"lines"]) {
+					if ([line[@"kind"] isEqualToString:@"Aggregate"] && [line[@"text"] isKindOfClass:[NSString class]]) {
+						[precisionTexts addObject: line[@"text"]];
+					}
+				}
+			}
+		}
+	}
+	XCTAssertTrue([precisionTexts containsObject:@"9007199254740992.30"], @"high-precision aggregates: %@", precisionTexts);
+
+	MADHeadlessDocument *tieDocument = MADRenderTestAggregateDocumentWithFunction(
+		@[@"'0'", @"'0.000001'"], @"TEXT MAD_DECIMAL(38,6)", MTAggregateFunctionTypeMean, &errorDescription);
+	XCTAssertNotNil(tieDocument, @"%@", errorDescription);
+	if (tieDocument == nil) return;
+	NSURL *tieURL = MADReportExporterOutputURL(@"tie-aggregate.json-report");
+	MADReportExporterJSONReport *tieExporter = [[MADReportExporterJSONReport alloc] init];
+	error = nil;
+	XCTAssertTrue([tieExporter exportDocument: tieDocument toURL: tieURL options: MADReportExportOptionsNone error: &error], @"%@", error);
+	NSData *tieData = [NSData dataWithContentsOfURL: tieURL];
+	NSDictionary *tieRoot = tieData != nil ? [NSJSONSerialization JSONObjectWithData: tieData options: 0 error: NULL] : nil;
+	NSMutableArray<NSString *> *tieTexts = [NSMutableArray array];
+	for (NSDictionary *page in tieRoot[@"report"][@"pages"]) {
+		for (NSDictionary *section in page[@"sections"]) {
+			for (NSDictionary *row in section[@"rows"]) {
+				for (NSDictionary *line in row[@"lines"]) {
+					if ([line[@"kind"] isEqualToString:@"Aggregate"] && [line[@"text"] isKindOfClass:[NSString class]]) {
+						[tieTexts addObject: line[@"text"]];
+					}
+				}
+			}
+		}
+	}
+	XCTAssertEqualObjects(tieTexts, (@[ @"0.000001" ]), @"the half tie rounds away from zero");
+
+	MADHeadlessDocument *nullDocument = MADRenderTestAggregateDocument(@[@"NULL", @"NULL"], &errorDescription);
+	XCTAssertNotNil(nullDocument, @"%@", errorDescription);
+	if (nullDocument == nil) return;
+	NSURL *nullURL = MADReportExporterOutputURL(@"null-aggregate.html");
+	MADReportExporterHTML *htmlExporter = [[MADReportExporterHTML alloc] init];
+	error = nil;
+	XCTAssertTrue([htmlExporter exportDocument: nullDocument toURL: nullURL options: MADReportExportOptionsNone error: &error], @"%@", error);
+	NSString *html = [NSString stringWithContentsOfURL: nullURL encoding: NSUTF8StringEncoding error: NULL];
+	XCTAssertNotNil(html);
+	XCTAssertFalse([html containsString:@"<null>"], @"a NULL aggregate is empty, not <null>");
+
+	MADHeadlessDocument *emptyDocument = MADRenderTestAggregateDocument(@[], &errorDescription);
+	XCTAssertNotNil(emptyDocument, @"%@", errorDescription);
+	if (emptyDocument == nil) return;
+	NSURL *emptyURL = MADReportExporterOutputURL(@"empty-aggregate.html");
+	error = nil;
+	XCTAssertTrue([htmlExporter exportDocument: emptyDocument toURL: emptyURL options: MADReportExportOptionsNone error: &error], @"%@", error);
+}
+
+- (void)testComposedReportAggregateErrorsAndValidResult {
+	NSString *directory = [NSTemporaryDirectory() stringByAppendingPathComponent: [[NSUUID UUID] UUIDString]];
+	[[NSFileManager defaultManager] createDirectoryAtPath: directory withIntermediateDirectories: YES attributes: NULL error: NULL];
+	NSString *errorDescription = nil;
+	MADHeadlessDocument *valid = MADCompositionComposedDocument(directory, &errorDescription);
+	XCTAssertNotNil(valid, @"%@", errorDescription);
+	if (valid == nil) return;
+
+	RptqDocument *model = [RptqDocument newDocumentReadFromManagedObjectContext: valid.storeContext];
+	NSArray<RptqQueryField *> *outputs = [model orderedCompositionOutputsWithError:NULL];
+	RptqQueryField *invoiceId = nil;
+	for (RptqQueryField *field in outputs) {
+		if ([field.outputKey isEqualToString:@"invoice_id"]) invoiceId = field;
+	}
+	XCTAssertNotNil(invoiceId);
+	XCTAssertTrue(MADRenderTestAddAggregateForField(valid, invoiceId, MTAggregateFunctionTypeSum));
+
+	NSError *refreshError = nil;
+	MADOperationRefreshComposed *refresh = [[MADOperationRefreshComposed alloc] initWithDocument: valid];
+	MADOperationQueue *queue = [[MADOperationQueue alloc] init];
+	queue.maxConcurrentOperationCount = 1;
+	[queue addOperation: refresh];
+	NSDate *deadline = [NSDate dateWithTimeIntervalSinceNow: 60];
+	while (queue.operationCount > 0 && deadline.timeIntervalSinceNow > 0) {
+		[[NSRunLoop currentRunLoop] runMode: NSDefaultRunLoopMode beforeDate: [NSDate dateWithTimeIntervalSinceNow: 0.02]];
+	}
+	XCTAssertEqual(refresh.errors.count, (NSUInteger)0, @"%@", refresh.errors.firstObject);
+	XCTAssertNil(refreshError);
+	XCTAssertNotNil(valid.currentResult);
+
+	NSURL *validURL = MADReportExporterOutputURL(@"composed-aggregate.html");
+	MADReportExporterHTML *htmlExporter = [[MADReportExporterHTML alloc] init];
+	NSError *exportError = nil;
+	XCTAssertTrue([htmlExporter exportDocument: valid toURL: validURL options: MADReportExportOptionsNone error: &exportError], @"%@", exportError);
+	NSString *validHTML = [NSString stringWithContentsOfURL: validURL encoding: NSUTF8StringEncoding error: NULL];
+	XCTAssertTrue([validHTML containsString:@">7<"], @"the composed SUM(invoice_id) renders 7");
+
+	// A composed aggregate whose output key is absent from the composed result
+	// table must fail the page walk instead of rendering blank.
+	NSString *badDirectory = [NSTemporaryDirectory() stringByAppendingPathComponent: [[NSUUID UUID] UUIDString]];
+	[[NSFileManager defaultManager] createDirectoryAtPath: badDirectory withIntermediateDirectories: YES attributes: NULL error: NULL];
+	MADHeadlessDocument *bad = MADCompositionComposedDocument(badDirectory, &errorDescription);
+	XCTAssertNotNil(bad, @"%@", errorDescription);
+	if (bad == nil) return;
+	RptqStoreContext *badContext = bad.storeContext;
+	RptqDocument *badModel = [RptqDocument newDocumentReadFromManagedObjectContext: badContext];
+	RptqQueryField *badField = (RptqQueryField *)[badContext insertObjectForEntity: @"RptqQueryField" identifier: 0];
+	badField.outputKey = @"missing_amount";
+	XCTAssertTrue(MADRenderTestAddAggregateForField(bad, badField, MTAggregateFunctionTypeSum));
+	MADOperationRefreshComposed *badRefresh = [[MADOperationRefreshComposed alloc] initWithDocument: bad];
+	MADOperationQueue *badQueue = [[MADOperationQueue alloc] init];
+	badQueue.maxConcurrentOperationCount = 1;
+	[badQueue addOperation: badRefresh];
+	deadline = [NSDate dateWithTimeIntervalSinceNow: 60];
+	while (badQueue.operationCount > 0 && deadline.timeIntervalSinceNow > 0) {
+		[[NSRunLoop currentRunLoop] runMode: NSDefaultRunLoopMode beforeDate: [NSDate dateWithTimeIntervalSinceNow: 0.02]];
+	}
+	XCTAssertEqual(badRefresh.errors.count, (NSUInteger)0, @"%@", badRefresh.errors.firstObject);
+	NSData *sentinel = [@"composed existing" dataUsingEncoding:NSUTF8StringEncoding];
+	for (NSString *format in @[@"json-report", @"html", @"html-flow", @"pdf"]) {
+		NSURL *badURL = MADReportExporterOutputURL([@"composed-bad." stringByAppendingString: format]);
+		XCTAssertTrue([sentinel writeToURL:badURL atomically:YES]);
+		Class <MADReportExporting> exporterClass = [MADReportExporterRegistry exporterClassForFormat: format];
+		XCTAssertNotNil(exporterClass, @"%@ exporter is registered", format);
+		id <MADReportExporting> exporter = [[(Class)exporterClass alloc] init];
+		exportError = nil;
+		XCTAssertFalse([exporter exportDocument: bad toURL: badURL options: MADReportExportOptionsNone error: &exportError],
+					   @"the composed aggregate failure must fail %@", format);
+		XCTAssertEqualObjects(exportError.domain, MADReportRenderErrorDomain, @"%@", format);
+		XCTAssertEqual(exportError.code, MADReportRenderErrorAggregateDefinitionInvalid,
+					   @"%@ unexpected code %ld", format, (long)exportError.code);
+		XCTAssertNotNil(exportError.userInfo[MADReportRenderElementIdentifierErrorKey], @"%@", format);
+		XCTAssertEqualObjects(exportError.userInfo[MADReportRenderAggregateFunctionErrorKey], @"SUM", @"%@", format);
+		XCTAssertEqualObjects([NSData dataWithContentsOfURL:badURL], sentinel, @"%@ preserved destination", format);
+	}
 }
 
 @end

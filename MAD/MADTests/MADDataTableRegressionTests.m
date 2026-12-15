@@ -40,6 +40,7 @@
 #import <MADAPI/MADDatabaseResultsProtocol.h>
 
 #import <MADSqlite3/MADDataTableFast.h>
+#import <MADSqlite3/MADDataTableObjectEnumerator.h>
 
 // MADDataTableObjectEnumerator.h and MADDataTableSingleColumnEnumerator.h are
 // private headers of the MADSqlite3 framework, so the tests reach them through
@@ -1117,6 +1118,38 @@ static NSString * const MADDataTableSingleColumnEnumeratorClassName = @"MADDataT
 	NSDictionary *after = [table dataForRow:1 column:@"name" error:&error];
 	XCTAssertNil(error);
 	XCTAssertEqualObjects(after[@"name"], @"zoe");
+}
+
+- (void)testFastTableEnumeratorFromRowAppliesTheSliceAndSortOrder {
+	MADDataTableFast *table = [self newFastTableWithTag:122];
+
+	[self bulkInsertRows:@[@[@"charlie", @3], @[@"alice", @1], @[@"echo", @5], @[@"bob", @2], @[@"dave", @4]]
+			  intoTable:table];
+	[table sortUsingDescriptors:@[[NSSortDescriptor sortDescriptorWithKey:@"name" ascending:YES]]];
+
+	NSError *error = nil;
+	MADDataTableObjectEnumerator *slice = [table objectEnumeratorFromRow:1 limit:2 error:&error];
+	XCTAssertNotNil(slice);
+	XCTAssertNil(error);
+	NSMutableArray *rows = [NSMutableArray array];
+	NSDictionary *row = nil;
+	while ((row = (NSDictionary *)[slice nextObject]) != nil) [rows addObject: row];
+	XCTAssertEqual(rows.count, (NSUInteger)2);
+	XCTAssertEqualObjects(rows[0][@"name"], @"bob");
+	XCTAssertEqualObjects(rows[1][@"name"], @"charlie");
+	XCTAssertEqualObjects(rows, [table objectAtRow:1 limit:2]);
+	XCTAssertNil([slice nextObject]);
+
+	MADDataTableObjectEnumerator *past = [table objectEnumeratorFromRow:10 limit:2 error:&error];
+	XCTAssertNotNil(past);
+	XCTAssertNil(error);
+	XCTAssertNil([past nextObject]);
+
+	MADDataTableObjectEnumerator *zero = [table objectEnumeratorFromRow:0 limit:0 error:&error];
+	XCTAssertNotNil(zero);
+	XCTAssertNil(error);
+	XCTAssertNil([zero nextObject]);
+	[slice close];
 }
 
 #pragma mark - MADDataTableFast: row access

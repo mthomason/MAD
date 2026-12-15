@@ -7,6 +7,8 @@ description: "Die experimentellen MADQL-1-Profile für eigenständige Abfragen u
 
 # MADQL 1 (experimentelle Implementierung)
 
+**Umsetzungshinweis zu Stage 3A.** Die eigenständigen Befehle `mad run`, `mad check`, `mad plan` und die `madql`-Aliase akzeptieren jetzt die auf dieser Seite definierte Kandidat-2-Grammatik, einschließlich verschachtelter SELECT-Relationen, bereichsgebundener Aliase und lokaler Komposition über unabhängig gebundene Quellen. Der in den folgenden Abschnitten beschriebene experimentelle `MADQL 1;`-Text wird von diesen eigenständigen Befehlen nicht mehr akzeptiert; er wird vorübergehend nur noch von den Bearbeitungsbefehlen für vorhandene Dokumente `madql save|emit|apply` und `check --for-save` akzeptiert, solange der portable Speicher keine exakte relationale Darstellung besitzt. Die Bindung von Parameterwerten zur Ausführungszeit wird in diesem Build ausdrücklich abgelehnt.
+
 **Experimentelle Implementierung auf dem aktuellen Master.** Dieses Dokument beschreibt die
 MADQL-1-Syntax, die derzeit in zwei Profilen implementiert ist: das **eigenständige Profil**
 (§0), ausgeführt von `mad run`, `mad check`, `mad plan`, den Aliasen `madql run|check|plan`,

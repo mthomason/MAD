@@ -114,6 +114,7 @@ static MADCLIOutcome *MADCLIAuthoringFailure(NSError *error, NSString *fallback,
 		typed.code = [error.userInfo[@"code"] isKindOfClass: [NSString class]] ? error.userInfo[@"code"] : typed.code;
 		typed.message = error.localizedDescription ?: typed.message;
 		if ([error.userInfo[@"phase"] isKindOfClass: [NSString class]]) typed.phase = error.userInfo[@"phase"];
+		if ([error.userInfo[@"reason"] isKindOfClass: [NSString class]]) typed.reason = error.userInfo[@"reason"];
 		if ([error.userInfo[@"span"] isKindOfClass: [NSDictionary class]]) {
 			NSNumber *start = error.userInfo[@"span"][@"startByte"];
 			NSNumber *end = error.userInfo[@"span"][@"endByte"];
@@ -202,11 +203,18 @@ static NSString *MADCLIAuthoringReadPath(NSString *path, NSError **error) {
 	return text;
 }
 
+static MADCLIOutcome *MADCLIAuthoringDiagnosticsFailure(NSArray<MADCLIEditingDiagnostic *> *diagnostics);
+
 MADQLProgram *MADCLIAuthoringParseProgram(NSString *path, MADCLIContext *context, MADCLIOutcome **failure) {
 	NSError *readError = nil;
 	NSString *text = MADCLIAuthoringReadPath(path, &readError);
 	if (text == nil) {
 		if (failure) *failure = MADCLIAuthoringFailure(readError, @"E_INPUT", @"read");
+		return nil;
+	}
+	MADCLIEditingDiagnostic *standalone = [MADCLIEditingProfile standaloneProgramDiagnosticForText: text];
+	if (standalone != nil) {
+		if (failure) *failure = MADCLIAuthoringDiagnosticsFailure(@[ standalone ]);
 		return nil;
 	}
 	MADQLParseResult *result = MADQLParseProgram(text);
@@ -430,7 +438,7 @@ static MADCLIOutcome *MADCLIAuthoringDiagnosticsFailure(NSArray<MADCLIEditingDia
 	if (diagnostics.count == 0) return nil;
 	MADCLIEditingDiagnostic *first = diagnostics.firstObject;
 	MADCLICommandError *error = [MADCLICommandError errorWithCode: first.code ?: @"E_UNREPRESENTABLE"
-													  reason: @"not_representable"
+													  reason: first.reason.length > 0 ? first.reason : @"not_representable"
 													 message: first.message ?: @"The program cannot be stored."
 													   phase: @"validate"];
 	if (first.span != nil) {
@@ -569,6 +577,9 @@ static MADCLIOutcome *MADCLIMadQLSaveCommand(MADCLIContext *context, NSError **e
 	MADCLIOutcome *failure = nil;
 	MADQLProgram *program = MADCLIAuthoringParseProgram(context.operands.firstObject, context, &failure);
 	if (program == nil) return failure;
+	NSArray<MADCLIEditingDiagnostic *> *structuralDiagnostics =
+		[MADCLIEditingProfile schemaIndependentDiagnosticsForProgram: program];
+	if (structuralDiagnostics.count > 0) return MADCLIAuthoringDiagnosticsFailure(structuralDiagnostics);
 	NSError *bindingsError = nil;
 	MADCLIBindingsSet *bindings = [MADCLIBindingsSet bindingsWithPath: bindingsOption document: nil error: &bindingsError];
 	if (bindings == nil) return MADCLIAuthoringFailure(bindingsError, @"E_BINDING", @"bind");
@@ -667,6 +678,9 @@ static MADCLIOutcome *MADCLIMadQLApplyCommand(MADCLIContext *context, NSError **
 	MADCLIOutcome *failure = nil;
 	MADQLProgram *program = MADCLIAuthoringParseProgram(context.operands.firstObject, context, &failure);
 	if (program == nil) return failure;
+	NSArray<MADCLIEditingDiagnostic *> *structuralDiagnostics =
+		[MADCLIEditingProfile schemaIndependentDiagnosticsForProgram: program];
+	if (structuralDiagnostics.count > 0) return MADCLIAuthoringDiagnosticsFailure(structuralDiagnostics);
 	MADHeadlessDocument *document = MADCLIAuthoringOpenDocument(context, [NSURL fileURLWithPath: documentPath], &failure);
 	if (document == nil) return failure;
 	// The document supplies the schema; no connection is opened.

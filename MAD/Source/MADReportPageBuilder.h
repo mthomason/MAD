@@ -69,6 +69,16 @@ typedef void (^MADReportPageElementDrawBlock)(__kindof MADPrintPageElement *elem
 												inPageRect:(CGRect)pageRect
 													  draw:(nullable MADReportPageElementDrawBlock)draw;
 
+/// Builds the page and reports an element-resolution, aggregate-calculation or
+/// row-add failure.  The walk stops and answers nil with @c error set; the page
+/// representation is not returned or recorded.  A caller drawing into a context
+/// may already have drawn earlier elements on that page and must discard the
+/// partially drawn output when this fails.
+- (nullable MADReportPageRepresentation *)buildPageAtIndex:(NSUInteger)pageIndex
+												inPageRect:(CGRect)pageRect
+													  draw:(nullable MADReportPageElementDrawBlock)draw
+													 error:(NSError * _Nullable __autoreleasing *)error;
+
 @end
 
 NS_ASSUME_NONNULL_END

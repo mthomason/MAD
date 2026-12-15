@@ -1066,4 +1066,154 @@
 						  [connection mysqlEscapeString:@"O'Brien"]);
 }
 
+#pragma mark - Exact DECIMAL and cancellation
+
+- (void)testFetchPreservesExactDecimalValuesAndRejectsOutOfRange {
+	[self requireServer];
+	MADMySQLConnection *connection = [self openConnection];
+	NSString *wide = @"12345678901234567890123456789012345678";
+	NSString *fraction = @"0.123456789012345678901234567891";
+	NSString *sql = [NSString stringWithFormat:
+		@"SELECT CAST('1158.38' AS DECIMAL(10,2)) AS `amount`, "
+		 "CAST('-1158.38' AS DECIMAL(10,2)) AS `negative`, "
+		 "CAST('-0.00' AS DECIMAL(10,2)) AS `zero`, "
+		 "CAST('%@' AS DECIMAL(38,0)) AS `wide`, "
+		 "CAST('%@' AS DECIMAL(38,30)) AS `fraction`;",
+		wide, fraction];
+
+	NSError *error = nil;
+	MADDataTable *table = [self fetch:sql onConnection:connection error:&error];
+	XCTAssertNil(error, @"Expected exact DECIMAL query to succeed, got error: %@", error);
+	XCTAssertEqual([table numberOfRows], 1u);
+	XCTAssertEqual([table numberOfColumns], 5u);
+
+	NSArray<NSString *> *expected = @[@"1158.38", @"-1158.38", @"0", wide, fraction];
+	for (NSUInteger col = 0; col < expected.count; col++) {
+		id value = [table objectAtRow:0 column:col];
+		XCTAssertTrue([value isKindOfClass:[NSDecimalNumber class]], @"column %lu: %@", (unsigned long)col, [value class]);
+		XCTAssertEqualObjects(MADDecimalCanonicalString([(NSDecimalNumber *)value stringValue]), expected[col], @"column %lu", (unsigned long)col);
+	}
+
+	// More than 38 significant digits cannot be held by NSDecimalNumber; the fetch
+	// must fail explicitly instead of silently rounding, and the session stays usable.
+	NSArray<NSString *> *outOfRange = @[
+		@"SELECT CAST('123456789012345678901234567890123456789' AS DECIMAL(39,0)) AS `too_wide`;",
+		@"SELECT CAST('1234567890.123456789012345678901234567890' AS DECIMAL(40,30)) AS `too_precise`;",
+	];
+	for (NSString *badSQL in outOfRange) {
+		NSError *badError = nil;
+		MADDataTable *bad = [self fetch:badSQL onConnection:connection error:&badError];
+		XCTAssertNotNil(badError, @"%@ should be rejected", badSQL);
+		XCTAssertEqual(badError.code, 4534);
+		XCTAssertEqual([bad numberOfRows], 0u);
+	}
+
+	XCTAssertEqualObjects([self scalar:@"SELECT 42 AS `answer`;" onConnection:connection], @42);
+}
+
+- (void)testQueryCancellationInterruptsInFlightQueryAndKeepsSessionHealthy {
+	[self requireServer];
+	MADMySQLConnection *session = nil;
+	MADDatabaseMySQL *database = [self openDatabase:&session];
+	if (database == nil) return;
+	unsigned long target = [session connectionIdentifier];
+	XCTAssertNotEqual(target, (unsigned long)0);
+
+	NSLock *state = [[NSLock alloc] init];
+	__block BOOL cancelRequested = NO;
+	__block NSUInteger calls = 0;
+	__block BOOL monitorStarted = NO;
+	dispatch_semaphore_t monitorSignal = dispatch_semaphore_create(0);
+	[database setQueryCancellationCheck:^BOOL {
+		[state lock];
+		calls++;
+		BOOL signalNow = (calls >= 2 && !monitorStarted);
+		if (signalNow) monitorStarted = YES;
+		BOOL result = cancelRequested;
+		[state unlock];
+		if (signalNow) dispatch_semaphore_signal(monitorSignal);
+		return result;
+	}];
+
+	MADDataTable *table = [[MADDataTableVirtual alloc] initWithId:1];
+	__block BOOL queryOK = YES;
+	__block NSError *queryError = nil;
+	__block BOOL queryFinished = NO;
+	dispatch_semaphore_t done = dispatch_semaphore_create(0);
+	dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+		queryOK = [database executeSQL:@"SELECT SLEEP(5) AS `s`;" fieldKeys:nil onConnection:session
+				   intoResultTable:table withError:&queryError];
+		[state lock];
+		queryFinished = YES;
+		[state unlock];
+		dispatch_semaphore_signal(done);
+	});
+
+	long monitorWait = dispatch_semaphore_wait(monitorSignal, dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1 * NSEC_PER_SEC)));
+	XCTAssertEqual(monitorWait, 0L, @"the cancellation monitor should start before the query blocks");
+	[NSThread sleepForTimeInterval:0.2];
+	[state lock];
+	BOOL stillRunning = !queryFinished;
+	[state unlock];
+	XCTAssertTrue(stillRunning, @"the SLEEP(5) query should still be in flight before cancellation");
+
+	[state lock];
+	cancelRequested = YES;
+	[state unlock];
+	NSDate *cancelStart = [NSDate date];
+	long waitResult = dispatch_semaphore_wait(done, dispatch_time(DISPATCH_TIME_NOW, (int64_t)(4 * NSEC_PER_SEC)));
+	NSTimeInterval elapsed = -[cancelStart timeIntervalSinceNow];
+	XCTAssertEqual(waitResult, 0L, @"the cancelled query should return before the timeout");
+	XCTAssertLessThan(elapsed, 3.0, @"cancellation should interrupt the sleep promptly");
+	XCTAssertFalse(queryOK);
+	XCTAssertNotNil(queryError);
+	XCTAssertEqual(queryError.code, 4534);
+	XCTAssertNil(session.queryCancellationCheck, @"the per-statement check must be cleared after the fetch");
+
+	[state lock];
+	NSUInteger callsAtReturn = calls;
+	[state unlock];
+	[NSThread sleepForTimeInterval:0.15];
+	[state lock];
+	XCTAssertEqual(calls, callsAtReturn, @"the cancellation monitor must stop before the query returns");
+	[state unlock];
+
+	[state lock];
+	cancelRequested = NO;
+	[state unlock];
+	MADDataTable *after = [[MADDataTableVirtual alloc] initWithId:3];
+	NSError *afterError = nil;
+	BOOL afterOK = [database executeSQL:@"SELECT 42 AS `answer`;" fieldKeys:nil onConnection:session
+					   intoResultTable:after withError:&afterError];
+	XCTAssertTrue(afterOK, @"a late cancel must not affect the next query: %@", afterError);
+	XCTAssertNil(afterError);
+	XCTAssertEqualObjects([after objectAtRow:0 column:0], @42);
+
+	[database setQueryCancellationCheck:nil];
+	[database closeConnection:session];
+}
+
+- (void)testQueryCancellationBeforeStartFailsWithoutTouchingTheSession {
+	[self requireServer];
+	MADMySQLConnection *session = nil;
+	MADDatabaseMySQL *database = [self openDatabase:&session];
+	if (database == nil) return;
+	[database setQueryCancellationCheck:^BOOL { return YES; }];
+
+	MADDataTable *table = [[MADDataTableVirtual alloc] initWithId:1];
+	NSError *error = nil;
+	NSDate *start = [NSDate date];
+	BOOL ok = [database executeSQL:@"SELECT SLEEP(5) AS `s`;" fieldKeys:nil onConnection:session
+				   intoResultTable:table withError:&error];
+	NSTimeInterval elapsed = -[start timeIntervalSinceNow];
+	XCTAssertFalse(ok);
+	XCTAssertNotNil(error);
+	XCTAssertEqual(error.code, 4534);
+	XCTAssertLessThan(elapsed, 1.0);
+
+	[database setQueryCancellationCheck:nil];
+	XCTAssertEqualObjects([self scalar:@"SELECT 1 AS `answer`;" onConnection:session], @1);
+	[database closeConnection:session];
+}
+
 @end

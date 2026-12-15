@@ -35,6 +35,7 @@ MADQLErrorCode MADQLErrorCodeForDiagnostic(NSString *diagnosticCode) {
 	if ([diagnosticCode isEqualToString: @"E_LIMIT"]) return MADQLErrorLimit;
 	if ([diagnosticCode isEqualToString: @"E_INPUT"]) return MADQLErrorInput;
 	if ([diagnosticCode isEqualToString: @"E_OUTPUT"]) return MADQLErrorOutput;
+	if ([diagnosticCode isEqualToString: @"E_CANCELLED"]) return MADQLErrorCancelled;
 	return MADQLErrorInternal;
 }
 
@@ -50,6 +51,7 @@ NSError *MADQLErrorWithDiagnostics(NSArray<MADQLDiagnostic *> *diagnostics, NSSt
 	userInfo[MADQLDiagnosticsErrorKey] = diagnostics;
 	if (phase.length > 0) userInfo[MADQLPhaseErrorKey] = phase;
 	if (first.querySymbol.length > 0) userInfo[MADQLQuerySymbolErrorKey] = first.querySymbol;
+	if (first.reason.length > 0) userInfo[MADQLReasonErrorKey] = first.reason;
 	return [NSError errorWithDomain: MADQLErrorDomain
 							   code: MADQLErrorCodeForDiagnostic(first.code ?: @"E_INTERNAL")
 						   userInfo: userInfo];
@@ -67,6 +69,18 @@ NSError *MADQLErrorMake(MADQLErrorCode code,
 	if (phase.length > 0) userInfo[MADQLPhaseErrorKey] = phase;
 	if (sourceName.length > 0) userInfo[MADQLSourceNameErrorKey] = sourceName;
 	if (querySymbol.length > 0) userInfo[MADQLQuerySymbolErrorKey] = querySymbol;
+	MADQLDiagnostic *diagnostic =
+		[[MADQLDiagnostic alloc] initWithCode: diagnosticCode ?: @"E_INTERNAL"
+									  message: message ?: @"The MADQL operation failed."
+									messageId: nil
+										 span: nil
+								  arguments: @[]];
+	diagnostic.phase = phase;
+	diagnostic.severity = @"error";
+	diagnostic.querySymbol = querySymbol;
+	diagnostic.nodePath = querySymbol;
+	diagnostic.identifier = sourceName;
+	userInfo[MADQLDiagnosticsErrorKey] = @[ diagnostic ];
 	return [NSError errorWithDomain: MADQLErrorDomain code: code userInfo: userInfo];
 }
 

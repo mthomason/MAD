@@ -13,6 +13,7 @@
 #import "MADDatabaseDataBinding.h"
 
 #import <MADFoundation/MADDataType.h>
+#include <math.h>
 
 #import <Foundation/NSNull.h>
 #import <Foundation/NSString.h>
@@ -22,6 +23,8 @@
 #import <Foundation/NSCalendar.h>
 #import <Foundation/NSCharacterSet.h>
 #import <Foundation/NSTimeZone.h>
+#import <Foundation/NSDecimalNumber.h>
+#import <Foundation/NSLocale.h>
 #import <Foundation/NSSet.h>
 #import <Foundation/NSValue.h>
 #import <string.h>
@@ -63,9 +66,12 @@ static inline MADDataType DataTypeLimited(MADDataType expandedDataType) {
 			break;
 		}
 		case MADDataTypeDouble:
-		case MADDataTypeDecimal:
 		case MADDataTypeNumber: {
 			return MADDataTypeDouble;
+			break;
+		}
+		case MADDataTypeDecimal: {
+			return MADDataTypeDecimal;
 			break;
 		}
 		case MADDataTypeUnknown:
@@ -250,8 +256,39 @@ static id MADCanonicalValueForType(MADResult *value, MADDataType datatype, MADDa
 			}
 			break;
 		}
+		case MADDataTypeDecimal: {
+			if ([value isKindOfClass:[NSDecimalNumber class]]) {
+				NSString *text = [(NSDecimalNumber *)value stringValue];
+				if (text != nil && MADDecimalStringIsNonFinite(text)) return [text copy];
+				NSString *canonical = MADDecimalCanonicalString(text);
+				if (canonical != nil) return canonical;
+				break;
+			}
+			if ([value isKindOfClass:[NSNumber class]]) {
+				NSNumber *number = (NSNumber *)value;
+				const char *type = number.objCType;
+				BOOL floating = type != NULL && (type[0] == 'f' || type[0] == 'd');
+				if (floating && !isfinite(number.doubleValue)) {
+					return [number.stringValue copy];
+				}
+				NSString *text = number.stringValue;
+				if (text != nil && MADDecimalStringIsNonFinite(text)) return [text copy];
+				NSString *canonical = MADDecimalCanonicalString(text);
+				if (canonical != nil) return canonical;
+				break;
+			}
+			if ([value isKindOfClass:[NSString class]]) {
+				NSString *text = (NSString *)value;
+				if (MADDecimalStringIsNonFinite(text)) return [text copy];
+				NSString *canonical = MADDecimalCanonicalString(text);
+				if (canonical != nil) return canonical;
+				break;
+			}
+			break;
+		}
 		case MADDataTypeFloat:
-		case MADDataTypeDouble: {
+		case MADDataTypeDouble:
+		case MADDataTypeNumber: {
 			if ([value isKindOfClass:[NSNumber class]]) return [value copy];
 			if ([value isKindOfClass:[NSString class]]) {
 				MADBindingLogViolation(declaredType, [value class], @"coercing the number");

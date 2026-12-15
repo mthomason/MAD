@@ -1,0 +1,73 @@
+SELECT
+    s1.PostingId AS PostingId,
+    s1.EmployeeId AS EmployeeId,
+    s1.PayPeriod AS PayPeriod,
+    s1.GrossCents AS GrossCents,
+    s1.GrossAmount AS GrossAmount,
+    s1.FullName AS FullName,
+    s1.HireDate AS HireDate,
+    s2.CostCenterId AS CostCenterId,
+    s2.CenterName AS CenterName,
+    s2.RegionId AS RegionId,
+    s2.RegionName AS RegionName
+FROM
+(
+    SELECT
+        p.PostingId AS PostingId,
+        p.EmployeeId AS EmployeeId,
+        p.PayPeriod AS PayPeriod,
+        p.GrossCents AS GrossCents,
+        p.GrossAmount AS GrossAmount,
+        e.FullName AS FullName,
+        e.HireDate AS HireDate
+    FROM
+    (
+        SELECT
+            p0.PostingId AS PostingId,
+            p0.EmployeeId AS EmployeeId,
+            p0.PayPeriod AS PayPeriod,
+            p0.GrossCents AS GrossCents,
+            p0.GrossAmount AS GrossAmount
+        FROM payroll.PayrollPostings AS p0
+    ) AS p
+    LEFT OUTER JOIN
+    (
+        SELECT
+            e0.EmployeeId AS EmployeeId,
+            e0.FullName AS FullName,
+            e0.HireDate AS HireDate
+        FROM employees.EmployeeDirectory AS e0
+    ) AS e
+        ON p.EmployeeId = e.EmployeeId
+) AS s1
+LEFT OUTER JOIN
+(
+    SELECT
+        a.EmployeeId AS EmployeeId,
+        a.CostCenterId AS CostCenterId,
+        c.CenterName AS CenterName,
+        c.RegionId AS RegionId,
+        c.RegionName AS RegionName
+    FROM
+    (
+        SELECT
+            a0.EmployeeId AS EmployeeId,
+            a0.CostCenterId AS CostCenterId
+        FROM assignments.EmployeeAssignment AS a0
+    ) AS a
+    LEFT OUTER JOIN
+    (
+        SELECT
+            c0.CostCenterId AS CostCenterId,
+            c0.CenterName AS CenterName,
+            c0.RegionId AS RegionId,
+            c0.RegionName AS RegionName
+        FROM centers.CostCenter AS c0
+    ) AS c
+        ON a.CostCenterId = c.CostCenterId
+) AS s2
+    ON s1.EmployeeId = s2.EmployeeId
+ORDER BY
+    s2.RegionId ASC NULLS LAST,
+    s2.CostCenterId ASC NULLS LAST,
+    s1.PostingId ASC;

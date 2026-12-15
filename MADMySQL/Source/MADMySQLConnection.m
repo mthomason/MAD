@@ -16,6 +16,7 @@
 #import <Foundation/NSArray.h>
 #import <Foundation/NSDictionary.h>
 #import <Foundation/NSError.h>
+#import <Foundation/NSBundle.h>
 #import <Foundation/NSFileManager.h>
 
 #import <MADAPI/MADDatabaseConnection.h>
@@ -83,7 +84,10 @@ static int MADMySQLVerifyCertificateChain(void *tls, unsigned int flags __unused
 
 @end
 
-@implementation MADMySQLConnection
+@implementation MADMySQLConnection {
+	unsigned int _recordedStatementErrorNumber;
+	NSString *_recordedStatementErrorMessage;
+}
 
 #pragma mark -
 #pragma mark Factories
@@ -324,11 +328,23 @@ static int MADMySQLVerifyCertificateChain(void *tls, unsigned int flags __unused
 	return (void *)_mysqlHandle;
 }
 
+//  A prepared-statement failure is recorded before mysql_stmt_close clears the
+//  connection handle's error fields, so the connection still reports the failure
+//  the way the test and callers expect after the statement has been released.
+- (void)recordStatementErrorNumber:(unsigned int)number message:(const char *)message {
+	_recordedStatementErrorNumber = number;
+	_recordedStatementErrorMessage = (number != 0 && message != NULL)
+		? [[NSString alloc] initWithUTF8String:message]
+		: nil;
+}
+
 - (unsigned int)errorNumber {
+	if (_recordedStatementErrorNumber != 0) return _recordedStatementErrorNumber;
 	return mysql_errno(_mysqlHandle);
 }
 
 - (const char *)errorText {
+	if (_recordedStatementErrorMessage != nil) return _recordedStatementErrorMessage.UTF8String;
 	return mysql_error(_mysqlHandle);
 }
 
@@ -398,6 +414,58 @@ static int MADMySQLVerifyCertificateChain(void *tls, unsigned int flags __unused
 		[MADMySQLException raiseConnection:self withFormat:@"MySQL ping failed: %s",
 		 mysql_error(_mysqlHandle)];
 	}
+}
+
+#pragma mark -
+#pragma mark Cancellation
+
+- (unsigned long)connectionIdentifier {
+	if (_handleClosed || _mysqlHandle == NULL) return 0;
+	return (unsigned long)mysql_thread_id(_mysqlHandle);
+}
+
+- (MADMySQLServer *)serverSnapshot {
+	MADMySQLServer *source = self.server;
+	if (source == nil) return nil;
+	MADMySQLServer *copy = [[MADMySQLServer alloc] init];
+	copy.host = source.host;
+	copy.user = source.user;
+	copy.password = source.password;
+	copy.schema = source.schema;
+	copy.port = source.port;
+	copy.flags = source.flags;
+	copy.connectionTimeout = source.connectionTimeout;
+	copy.transportMode = source.transportMode;
+	copy.transportServerName = source.transportServerName;
+	copy.transportCAPath = source.transportCAPath;
+	copy.transportCAContentSha256 = source.transportCAContentSha256;
+	return copy;
+}
+
+- (BOOL)killQueryForThreadIdentifier:(unsigned long)threadIdentifier
+							   error:(NSError * __autoreleasing *)error {
+	if (_handleClosed || _mysqlHandle == NULL || threadIdentifier == 0) {
+		if (error != NULL) {
+			*error = [NSError errorWithDomain:MADMySQLConnectErrorDomain code:2006 userInfo:@{
+				NSLocalizedDescriptionKey : NSLocalizedString(@"The cancellation connection is not usable.", @"Error when a MySQL cancellation connection has no usable session."),
+			}];
+		}
+		return NO;
+	}
+	NSString *sql = [[NSString alloc] initWithFormat:@"KILL QUERY %lu", threadIdentifier];
+	const char *utf8 = sql.UTF8String;
+	if (mysql_real_query(_mysqlHandle, utf8, (unsigned long)strlen(utf8)) != 0) {
+		unsigned int code = mysql_errno(_mysqlHandle);
+		const char *message = mysql_error(_mysqlHandle);
+		if (error != NULL) {
+			*error = [NSError errorWithDomain:MADMySQLConnectErrorDomain code:(NSInteger)code userInfo:@{
+				NSLocalizedDescriptionKey : message != NULL ? [[NSString alloc] initWithUTF8String:message]
+															: @"KILL QUERY failed.",
+			}];
+		}
+		return NO;
+	}
+	return YES;
 }
 
 #pragma mark -

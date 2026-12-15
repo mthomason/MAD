@@ -174,6 +174,45 @@ static inline BOOL isKindOfRptqQuery(id obj) {
 
 @end
 
+/// Rejects link graphs the FROM/JOIN builder cannot express without dropping
+/// a condition: one table joined from two different origin tables, or two links
+/// between the same pair with different join types.  The builder groups links by
+/// destination vertex, so both cases would otherwise silently choose one origin
+/// or pick a join keyword from unordered set iteration.
+static NSError *MADJoinLinkValidationError(RptqQuery *query) {
+	NSMutableDictionary<NSNumber *, NSNumber *> *originByDestination = [NSMutableDictionary dictionary];
+	NSMutableDictionary<NSString *, NSNumber *> *typeByPair = [NSMutableDictionary dictionary];
+	for (RptqQueryLinks *link in query.hasQueryLinks) {
+		RptqQueryTable *originTable = link.hasLeftField.inQueryTable;
+		RptqQueryTable *destinationTable = link.hasRightField.inQueryTable;
+		if (originTable == nil || destinationTable == nil) continue;
+		NSNumber *originKey = @(originTable.identifier);
+		NSNumber *destinationKey = @(destinationTable.identifier);
+		NSNumber *existingOrigin = originByDestination[destinationKey];
+		if (existingOrigin != nil && ![existingOrigin isEqualToNumber: originKey]) {
+			NSString *message = [NSString stringWithFormat:
+				@"Table '%@' is joined from more than one table; split the join into separate queries.",
+				destinationTable.queryAlias ?: destinationTable.databaseSchemaTable.name ?: @"?"];
+			return [NSError errorWithDomain: @"MADQuery" code: 5777 userInfo: @{
+				NSLocalizedDescriptionKey: message }];
+		}
+		originByDestination[destinationKey] = originKey;
+		NSString *pairKey = [NSString stringWithFormat: @"%lld:%lld",
+			(long long)originTable.identifier, (long long)destinationTable.identifier];
+		NSNumber *existingType = typeByPair[pairKey];
+		NSNumber *linkType = @(link.type);
+		if (existingType != nil && ![existingType isEqualToNumber: linkType]) {
+			NSString *message = [NSString stringWithFormat:
+				@"Links between '%@' and '%@' use conflicting join types.",
+				originTable.queryAlias ?: @"?", destinationTable.queryAlias ?: @"?"];
+			return [NSError errorWithDomain: @"MADQuery" code: 5778 userInfo: @{
+				NSLocalizedDescriptionKey: message }];
+		}
+		typeByPair[pairKey] = linkType;
+	}
+	return nil;
+}
+
 @implementation MADQueryFull
 
 @synthesize fields = _fields;
@@ -260,6 +299,12 @@ static inline BOOL isKindOfRptqQuery(id obj) {
 	if (queryObject == nil) return @"";
 
 	if (queryObject.hasQueryTables.count <= 0) return @"";
+
+	NSError *linkError = MADJoinLinkValidationError(queryObject);
+	if (linkError != nil) {
+		if (error != NULL) *error = linkError;
+		return @"";
+	}
 
 	NSMutableString *result = [[NSMutableString alloc] initWithString: @""];
 
@@ -416,6 +461,11 @@ static inline BOOL isKindOfRptqQuery(id obj) {
 						  database:(MADDatabase *)database
 			 managedObjectContext:(RptqStoreContext *)managedObjectContext
 							 error:(NSError * __autoreleasing *)error {
+	NSError *linkError = MADJoinLinkValidationError(queryObject);
+	if (linkError != nil) {
+		if (error != NULL) *error = linkError;
+		return @"";
+	}
 	NSError *outputError = nil;
 	NSArray<RptqQueryField *> *outputs = [queryObject orderedOutputFieldsWithError: &outputError];
 	if (outputs == nil) {
@@ -531,7 +581,14 @@ static inline BOOL isKindOfRptqQuery(id obj) {
 			if (vertexTable.properties.algorithmColor == MTColorWhite ||
 				vertexTable.properties.algorithmColor == MTColorGray) {
 				
-				NSArray <MTEdge *> *incidentEdges = vertexTable.incidentEdges;
+				NSArray <MTEdge *> *incidentEdges = [vertexTable.incidentEdges sortedArrayUsingComparator:
+					^NSComparisonResult(MTEdge *edgeA, MTEdge *edgeB) {
+						long long idA = [edgeA.object longLongValue];
+						long long idB = [edgeB.object longLongValue];
+						if (idA < idB) return NSOrderedAscending;
+						if (idA > idB) return NSOrderedDescending;
+						return NSOrderedSame;
+					}];
 				
 				if (tableCounter > 0) {
 					if ((*linkDepth).integerValue == 0){
@@ -566,85 +623,106 @@ static inline BOOL isKindOfRptqQuery(id obj) {
 				
 				vertexTable.properties.algorithmColor = MTColorBlack;
 				
+				// A join between two tables may be constrained by more than one link
+				// (a composite key such as RegionId = RegionId AND PeriodCode =
+				// PeriodCode).  Each link is one edge in the graph; they share the
+				// destination vertex, so emit one JOIN with every condition ANDed in
+				// its ON clause.  Emitting one JOIN per edge dropped all but the first
+				// condition and silently joined on a partial key.
+				NSMutableArray<MTVertex *> *distinctDestinations = [NSMutableArray array];
 				for (MTEdge *edge in incidentEdges) {
 					MTVertex *vertexTableDestination = edge.destination;
-					if (vertexTableDestination &&
-						vertexTableDestination.properties.algorithmColor == MTColorWhite) {
-						
-						
-						vertexTableDestination.properties.algorithmColor = MTColorGray;
-						
-						int64_t queryLinkID = [edge.object longLongValue];
-						RptqQueryLinks *queryLink = (RptqQueryLinks *)[managedObjectContext objectForEntity:NSStringFromClass([RptqQueryLinks class]) identifier:queryLinkID];
-						
-						
-						if (queryLink) {
-							NSString *NewLineTab = @"\n\t";
-							NSString *Tab = @"\t";
-							
-							[result appendString:NewLineTab];
-							for (NSInteger i = 0; i <= (*linkDepth).integerValue; i++) {
-								[result appendString:Tab];
-							}
-							
-							NSString *sqlForLink = [RptqQueryLinks SqlForLinkType:queryLink.type];
-							[result appendFormat:@" %@ ", sqlForLink];
-							
-							RptqQueryField *rightField = queryLink.hasRightField;
-							RptqQueryTable *rightTable = rightField.inQueryTable;
-							
-							if (self.composingResolver != nil && rightTable.upstreamQuery != nil) {
-								[result appendString: [self.composingResolver tableReferenceForQueryTable: rightTable]];
-							} else {
-								NSString *databaseSchemaTable = rightTable.databaseSchemaTable.name;
-								MADSafeQueryField *safeDatabaseSchemaTable = [database newSafeIdentifier:databaseSchemaTable];
-								[result appendString:safeDatabaseSchemaTable];
+					if (vertexTableDestination == nil) continue;
+					if (![distinctDestinations containsObject:vertexTableDestination]) {
+						[distinctDestinations addObject:vertexTableDestination];
+					}
+					if (vertexTableDestination.properties.algorithmColor != MTColorWhite) continue;
 
-								NSString *tableAliasConnector = [database tableAliasConnector];
-								[result appendString:tableAliasConnector];
+					NSMutableArray<RptqQueryLinks *> *pairLinks = [NSMutableArray array];
+					for (MTEdge *candidate in incidentEdges) {
+						if (candidate.destination != vertexTableDestination) continue;
+						int64_t linkID = [candidate.object longLongValue];
+						RptqQueryLinks *link = (RptqQueryLinks *)[managedObjectContext
+							objectForEntity:NSStringFromClass([RptqQueryLinks class]) identifier:linkID];
+						if (link != nil) [pairLinks addObject:link];
+					}
+					[pairLinks sortUsingComparator:^NSComparisonResult(RptqQueryLinks *linkA, RptqQueryLinks *linkB) {
+						long long idA = linkA.identifier;
+						long long idB = linkB.identifier;
+						if (idA < idB) return NSOrderedAscending;
+						if (idA > idB) return NSOrderedDescending;
+						return NSOrderedSame;
+					}];
+					RptqQueryLinks *firstLink = pairLinks.firstObject;
+					if (firstLink == nil) continue;
 
-								NSString *ogRightTable = [rightTable queryAlias];
-								MADSafeQueryField *safeOgRightTable = [database newSafeIdentifier:ogRightTable];
-								[result appendString:safeOgRightTable];
-							}
-							[result appendString:NewLineTab];
-							
-							for (NSInteger i = 0; i <= (*linkDepth).integerValue + 1; i++) {
-								[result appendString:Tab];
-							}
-							
-							[result appendString:@"ON "];
+					vertexTableDestination.properties.algorithmColor = MTColorGray;
 
-							RptqQueryField *leftField = queryLink.hasLeftField;
+					NSString *NewLineTab = @"\n\t";
+					NSString *Tab = @"\t";
 
-							if (self.composingResolver != nil) {
-								[result appendString: self.composingFieldExpressions[@(leftField.identifier)]];
-							} else {
-								NSString *lft = [leftField.inQueryTable queryAlias];
-								MADSafeQueryField *safeField = [database queryKey: leftField.databaseSchemaField.name table: lft];
-								[result appendString: safeField];
-							}
-							[result appendString:@" = "];
+					[result appendString:NewLineTab];
+					for (NSInteger i = 0; i <= (*linkDepth).integerValue; i++) {
+						[result appendString:Tab];
+					}
 
-							if (self.composingResolver != nil) {
-								[result appendString: self.composingFieldExpressions[@(rightField.identifier)]];
-							} else {
-								NSString *rft = [rightField.inQueryTable queryAlias];
-								MADSafeQueryField *safeField = [database queryKey: rightField.databaseSchemaField.name table: rft];
-								[result appendString: safeField];
-							}
+					NSString *sqlForLink = [RptqQueryLinks SqlForLinkType:firstLink.type];
+					[result appendFormat:@" %@ ", sqlForLink];
+
+					RptqQueryField *rightField = firstLink.hasRightField;
+					RptqQueryTable *rightTable = rightField.inQueryTable;
+
+					if (self.composingResolver != nil && rightTable.upstreamQuery != nil) {
+						[result appendString: [self.composingResolver tableReferenceForQueryTable: rightTable]];
+					} else {
+						NSString *databaseSchemaTable = rightTable.databaseSchemaTable.name;
+						MADSafeQueryField *safeDatabaseSchemaTable = [database newSafeIdentifier:databaseSchemaTable];
+						[result appendString:safeDatabaseSchemaTable];
+
+						NSString *tableAliasConnector = [database tableAliasConnector];
+						[result appendString:tableAliasConnector];
+
+						NSString *ogRightTable = [rightTable queryAlias];
+						MADSafeQueryField *safeOgRightTable = [database newSafeIdentifier:ogRightTable];
+						[result appendString:safeOgRightTable];
+					}
+					[result appendString:NewLineTab];
+
+					for (NSInteger i = 0; i <= (*linkDepth).integerValue + 1; i++) {
+						[result appendString:Tab];
+					}
+
+					[result appendString:@"ON "];
+
+					BOOL firstCondition = YES;
+					for (RptqQueryLinks *pairLink in pairLinks) {
+						if (!firstCondition) [result appendString:@" AND "];
+						firstCondition = NO;
+						RptqQueryField *leftField = pairLink.hasLeftField;
+						RptqQueryField *conditionRightField = pairLink.hasRightField;
+
+						if (self.composingResolver != nil) {
+							[result appendString: self.composingFieldExpressions[@(leftField.identifier)]];
+						} else {
+							NSString *lft = [leftField.inQueryTable queryAlias];
+							MADSafeQueryField *safeField = [database queryKey: leftField.databaseSchemaField.name table: lft];
+							[result appendString: safeField];
+						}
+						[result appendString:@" = "];
+
+						if (self.composingResolver != nil) {
+							[result appendString: self.composingFieldExpressions[@(conditionRightField.identifier)]];
+						} else {
+							NSString *rft = [conditionRightField.inQueryTable queryAlias];
+							MADSafeQueryField *safeField = [database queryKey: conditionRightField.databaseSchemaField.name table: rft];
+							[result appendString: safeField];
 						}
 					}
 				}
 				
 				// MARK: Destination vertices.
 				NSMutableArray <MTVertex *> *destination;
-				destination = [[NSMutableArray alloc] initWithCapacity:vertexTable.numberOfIncidentEdges];
-				NSArray *edges = vertexTable.incidentEdges;
-				for (MTEdge *edge in edges) {
-					MTVertex *vertexTableDestination = edge.destination;
-					[destination addObject:vertexTableDestination];
-				}
+				destination = distinctDestinations;
 				
 				*linkDepth = [[NSNumber alloc] initWithInteger:(*linkDepth).integerValue + 1];
 				

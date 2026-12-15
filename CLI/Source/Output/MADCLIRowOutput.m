@@ -202,6 +202,80 @@ NSError * _Nullable MADCLIWriteStringToFile(NSString *string, FILE *file) {
 	return MADCLIWriteData(data, file);
 }
 
+static NSString *MADCLICSVField(NSString *value);
+
+static NSError * _Nullable MADCLIFlushStringBuffer(NSMutableString *buffer, FILE *file) {
+	if (buffer.length == 0) return nil;
+	@autoreleasepool {
+		NSData *data = [buffer dataUsingEncoding: NSUTF8StringEncoding];
+		if (data == nil) {
+			return MADCLIOutputSerializationError(@"The output could not be encoded as UTF-8.");
+		}
+		NSError *error = MADCLIWriteData(data, file);
+		if (error == nil) [buffer setString: @""];
+		return error;
+	}
+}
+
+static NSError * _Nullable MADCLIFlushDataBuffer(NSMutableData *buffer, FILE *file) {
+	if (buffer.length == 0) return nil;
+	NSError *error = MADCLIWriteData(buffer, file);
+	if (error == nil) [buffer setLength: 0];
+	return error;
+}
+
+static void MADCLIAppendCSVHeader(NSMutableString *out, NSArray<MADQueryColumn *> *columns) {
+	for (NSUInteger column = 0; column < columns.count; column++) {
+		if (column > 0) [out appendString: @","];
+		[out appendString: MADCLICSVField(columns[column].key)];
+	}
+	[out appendString: @"\r\n"];
+}
+
+static void MADCLIAppendCSVRow(NSMutableString *out, NSArray *row, NSArray<MADQueryColumn *> *columns) {
+	for (NSUInteger column = 0; column < columns.count; column++) {
+		if (column > 0) [out appendString: @","];
+		id value = column < row.count ? row[column] : [NSNull null];
+		NSString *machine = MADCLIMachineStringForValue(value, columns[column].kind);
+		[out appendString: MADCLICSVField(machine ?: @"")];
+	}
+	[out appendString: @"\r\n"];
+}
+
+static NSArray *MADCLIJSONRowValues(NSArray *row, NSArray<MADQueryColumn *> *columns) {
+	NSMutableArray *values = [NSMutableArray arrayWithCapacity: columns.count];
+	for (NSUInteger column = 0; column < columns.count; column++) {
+		id value = column < row.count ? row[column] : [NSNull null];
+		[values addObject: MADCLIJSONValueForValue(value, columns[column])];
+	}
+	return values;
+}
+
+static NSError * _Nullable MADCLIAppendJSONObjectLine(id object, NSMutableData *buffer) {
+	NSData *data = nil;
+	NSError *error = MADCLISerializedJSONData(object, &data);
+	if (error != nil) return error;
+	[buffer appendData: data];
+	uint8_t newline = '\n';
+	[buffer appendBytes: &newline length: 1];
+	return nil;
+}
+
+static BOOL MADCLIFindData(NSData *haystack, NSData *needle, NSUInteger from, NSUInteger *locationOut) {
+	NSUInteger haystackLength = haystack.length;
+	NSUInteger needleLength = needle.length;
+	if (needleLength == 0 || from > haystackLength || haystackLength - from < needleLength) return NO;
+	const uint8_t *haystackBytes = haystack.bytes;
+	const uint8_t *needleBytes = needle.bytes;
+	for (NSUInteger index = from; index + needleLength <= haystackLength; index++) {
+		if (memcmp(haystackBytes + index, needleBytes, needleLength) == 0) {
+			if (locationOut != NULL) *locationOut = index;
+			return YES;
+		}
+	}
+	return NO;
+}
+
 /// One JSON object and one LF, compact and UTF-8.
 static NSError * _Nullable MADCLIWriteJSONObjectLine(id object, FILE *file) {
 	NSData *data = nil;
@@ -384,6 +458,188 @@ static NSString *MADCLICSVField(NSString *value) {
 	}
 
 	return MADCLIWriteStringToFile(out, file);
+}
+
++ (NSError *)writeCSVForColumns:(NSArray<MADQueryColumn *> *)columns
+						nextRow:(MADCLINextRow)nextRow
+						 toFile:(FILE *)file {
+
+	NSMutableString *out = [[NSMutableString alloc] initWithCapacity: 262144];
+	MADCLIAppendCSVHeader(out, columns);
+	NSError *error = nil;
+	BOOL done = NO;
+	while (error == nil && !done) {
+		@autoreleasepool {
+			NSError *rowError = nil;
+			NSArray *row = nextRow ? nextRow(&rowError) : nil;
+			if (row == nil) {
+				if (rowError != nil) error = rowError;
+				done = YES;
+			} else {
+				MADCLIAppendCSVRow(out, row, columns);
+			}
+		}
+		if (error == nil && out.length >= 262144) error = MADCLIFlushStringBuffer(out, file);
+	}
+	if (error == nil) error = MADCLIFlushStringBuffer(out, file);
+	return error;
+}
+
++ (NSError *)writeNDJSONForColumns:(NSArray<MADQueryColumn *> *)columns
+						  rowCount:(NSUInteger)rowCount
+						 truncated:(BOOL)truncated
+						   nextRow:(MADCLINextRow)nextRow
+							toFile:(FILE *)file {
+
+	NSMutableArray<NSDictionary *> *columnObjects =
+		[NSMutableArray arrayWithCapacity: columns.count];
+	for (MADQueryColumn *column in columns) {
+		[columnObjects addObject: MADCLIColumnJSONObject(column)];
+	}
+	NSMutableData *buffer = [[NSMutableData alloc] initWithCapacity: 262144];
+	NSError *error = MADCLIAppendJSONObjectLine(@{
+		@"type": @"schema",
+		@"columns": columnObjects,
+	}, buffer);
+	NSUInteger written = 0;
+	NSUInteger emitted = 0;
+	BOOL done = NO;
+	while (error == nil && !done) {
+		@autoreleasepool {
+			NSError *rowError = nil;
+			NSArray *row = nextRow ? nextRow(&rowError) : nil;
+			if (row == nil) {
+				if (rowError != nil) error = rowError;
+				done = YES;
+			} else {
+				NSArray *values = MADCLIJSONRowValues(row, columns);
+				error = MADCLIAppendJSONObjectLine(@{ @"type": @"row", @"values": values }, buffer);
+				if (error == nil) written++;
+			}
+		}
+		if (error == nil && buffer.length >= 262144) {
+			error = MADCLIFlushDataBuffer(buffer, file);
+			if (error == nil) emitted = written;
+		}
+	}
+	if (error == nil) {
+		error = MADCLIAppendJSONObjectLine(@{
+			@"type": @"end",
+			@"ok": @YES,
+			@"returned": @(written),
+			@"rowCount": @(rowCount),
+			@"truncated": @(truncated),
+		}, buffer);
+	}
+	if (error == nil) {
+		error = MADCLIFlushDataBuffer(buffer, file);
+		if (error == nil) emitted = written;
+	}
+	if (error == nil) return nil;
+
+	// Flush any rows that were buffered before the failure so the emitted row
+	// count in the error record matches the rows the consumer actually received.
+	NSError *flushError = MADCLIFlushDataBuffer(buffer, file);
+	if (flushError == nil) emitted = written;
+	else clearerr(file);
+	clearerr(file);
+	(void)MADCLIWriteJSONObjectLine(@{
+		@"type": @"error",
+		@"ok": @NO,
+		@"code": @"E_OUTPUT",
+		@"message": error.localizedDescription ?: @"The result could not be written.",
+		@"returned": @(emitted),
+		@"rowCount": @(rowCount),
+		@"truncated": @(truncated),
+	}, file);
+	return error;
+}
+
++ (NSDictionary *)JSONShellObjectForColumns:(NSArray<MADQueryColumn *> *)columns
+								   rowCount:(NSUInteger)rowCount
+								   returned:(NSUInteger)returned
+								  truncated:(BOOL)truncated
+								 rowsMarker:(NSString *)rowsMarker {
+
+	NSMutableArray<NSDictionary *> *columnObjects =
+		[NSMutableArray arrayWithCapacity: columns.count];
+	for (MADQueryColumn *column in columns) {
+		[columnObjects addObject: MADCLIColumnJSONObject(column)];
+	}
+	return @{
+		@"columns": columnObjects,
+		@"rows": rowsMarker,
+		@"rowCount": @(rowCount),
+		@"returned": @(returned),
+		@"truncated": @(truncated),
+	};
+}
+
++ (NSError *)writeJSONForColumns:(NSArray<MADQueryColumn *> *)columns
+					  shellObject:(NSDictionary *)shellObject
+					   rowsMarker:(NSString *)rowsMarker
+						  nextRow:(MADCLINextRow)nextRow
+						   toFile:(FILE *)file {
+
+	NSData *markerArray = nil;
+	NSError *error = MADCLISerializedJSONData(@[rowsMarker], &markerArray);
+	if (error != nil) return error;
+	if (markerArray.length < 2) {
+		return MADCLIOutputSerializationError(@"The result could not be encoded as JSON.");
+	}
+	NSData *marker = [markerArray subdataWithRange: NSMakeRange(1, markerArray.length - 2)];
+	NSData *shellData = nil;
+	error = MADCLISerializedJSONData(shellObject, &shellData);
+	if (error != nil) return error;
+	NSUInteger location = 0;
+	if (!MADCLIFindData(shellData, marker, 0, &location) ||
+		MADCLIFindData(shellData, marker, location + marker.length, NULL)) {
+		return MADCLIOutputSerializationError(@"The result could not be encoded as JSON.");
+	}
+	NSData *prefix = [shellData subdataWithRange: NSMakeRange(0, location)];
+	NSData *suffix = [shellData subdataWithRange:
+		NSMakeRange(location + marker.length, shellData.length - location - marker.length)];
+
+	NSMutableData *buffer = [[NSMutableData alloc] initWithCapacity: 262144];
+	[buffer appendData: prefix];
+	uint8_t open = '[';
+	[buffer appendBytes: &open length: 1];
+	BOOL wroteRow = NO;
+	BOOL done = NO;
+	while (error == nil && !done) {
+		@autoreleasepool {
+			NSError *rowError = nil;
+			NSArray *row = nextRow ? nextRow(&rowError) : nil;
+			if (row == nil) {
+				if (rowError != nil) error = rowError;
+				done = YES;
+			} else {
+				NSArray *values = MADCLIJSONRowValues(row, columns);
+				NSData *rowData = nil;
+				NSError *serializeError = MADCLISerializedJSONData(values, &rowData);
+				if (serializeError != nil) {
+					error = serializeError;
+				} else {
+					if (wroteRow) {
+						uint8_t comma = ',';
+						[buffer appendBytes: &comma length: 1];
+					}
+					[buffer appendData: rowData];
+					wroteRow = YES;
+				}
+			}
+		}
+		if (error == nil && buffer.length >= 262144) error = MADCLIFlushDataBuffer(buffer, file);
+	}
+	if (error == nil) {
+		uint8_t close = ']';
+		[buffer appendBytes: &close length: 1];
+		[buffer appendData: suffix];
+		uint8_t newline = '\n';
+		[buffer appendBytes: &newline length: 1];
+		error = MADCLIFlushDataBuffer(buffer, file);
+	}
+	return error;
 }
 
 @end

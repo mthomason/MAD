@@ -1,0 +1,13 @@
+SELECT
+    p.PostingId AS PostingId,
+    p.EmployeeId AS EmployeeId,
+    p.GrossCents AS GrossCents,
+    c.CostCenterId AS CostCenterId,
+    c.CenterName AS CenterName,
+    c.RegionId AS RegionId
+FROM payroll.PayrollPostings AS p
+LEFT OUTER JOIN assignments.EmployeeAssignment AS a
+    ON p.EmployeeId = a.EmployeeId
+LEFT OUTER JOIN centers.CostCenter AS c
+    ON a.CostCenterId = c.CostCenterId AND c.RegionId = 1
+ORDER BY p.PostingId ASC;

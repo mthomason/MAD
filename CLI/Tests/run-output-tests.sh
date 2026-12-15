@@ -16,14 +16,22 @@ readonly TEST_BINARY="${BUILD_DIR}/output-writer-tests"
 
 trap 'rm -rf "${BUILD_DIR}"' EXIT
 
+# MADQueryResult.m uses the exact-decimal helpers in MADFoundation; this test
+# compiles that implementation directly instead of linking the framework, so
+# expose the MADFoundation headers through a tiny include shim.
+mkdir -p "${BUILD_DIR}/include"
+ln -s "${REPO_ROOT}/MADFoundation/Source" "${BUILD_DIR}/include/MADFoundation"
+
 xcrun --sdk macosx clang \
 	-fobjc-arc \
 	-fblocks \
 	-g -O0 \
 	-Wall -Wextra -Werror \
 	-I "${REPO_ROOT}/MAD/Source" \
+	-I "${BUILD_DIR}/include" \
 	-I "${REPO_ROOT}/CLI/Source/Output" \
 	-framework Foundation \
+	"${REPO_ROOT}/MADFoundation/Source/MADDataType.m" \
 	"${REPO_ROOT}/MAD/Source/MADQL/MADQueryResult.m" \
 	"${REPO_ROOT}/CLI/Source/Output/MADCLIRowOutput.m" \
 	"${REPO_ROOT}/CLI/Source/Output/MADCLITableWriter.m" \

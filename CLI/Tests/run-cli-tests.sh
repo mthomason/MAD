@@ -220,7 +220,7 @@ contains plan-local "${WORK}/last.out" '"local-join"'
 contains plan-pending "${WORK}/last.out" '"physical-field"'
 
 # Offset needs a stable order in every output format, not just JSON/CSV.
-printf 'MADQL 1; SOURCE billing; QUERY q ON billing AS SELECT Invoice.InvoiceId AS id FROM Invoice; ROOT q;\n' \
+printf 'SELECT Invoice.InvoiceId AS id FROM billing.Invoice AS Invoice;\n' \
 	>"${WORK}/unordered.madql"
 run offset-unordered-table 6 run "${WORK}/unordered.madql" --bindings "${WORK}/trial/sources.json" \
 	--offset 1 --format table
@@ -242,13 +242,15 @@ contains sources-show-default-verify-full "${WORK}/last.out" '"transportMode":"v
 
 # --- Negative cases --------------------------------------------------------
 
-printf 'MADQL 1; SOURCE s; QUERY q ON s AS SELECT * FROM t; ROOT q;\n' >"${WORK}/bad.madql"
-run bad-syntax 6 run "${WORK}/bad.madql" --bindings "${WORK}/trial/sources.json"
+# Star expansion requires catalog metadata; offline check refuses it while a
+# live run binds the catalog from its bound sources.
+printf 'SELECT * FROM billing.Invoice;\n' >"${WORK}/bad.madql"
+run bad-syntax 6 check "${WORK}/bad.madql" --bindings "${WORK}/trial/sources.json"
 contains bad-code "${WORK}/last.err" "E_UNSUPPORTED"
 
-printf 'MADQL 1; SOURCE s; QUERY q ON s AS SELECT t.a AS x FROM t; ROOT q;\n' >"${WORK}/missing.madql"
+printf 'SELECT t.a AS x FROM s.t AS t;\n' >"${WORK}/missing.madql"
 run missing-binding 6 check "${WORK}/missing.madql"
-contains missing-source "${WORK}/last.err" "E_SOURCE"
+contains missing-source "${WORK}/last.err" "E_BINDING"
 printf 'SELECT ;\n' >"${WORK}/syntax.madql"
 run bad-syntax-check 6 check "${WORK}/syntax.madql" --json
 contains bad-syntax-check-code "${WORK}/last.out" '"code":"E_SYNTAX"'
@@ -352,11 +354,9 @@ cp "${WORK}/policy-bindings.json" "${WORK}/policy-authorized.json"
 sed 's/"verify-full"/"prefer"/' "${WORK}/policy-authorized.json" > "${WORK}/policy-weakened.json"
 sed 's#policy-ca.pem#policy-ca-other.pem#' "${WORK}/policy-authorized.json" > "${WORK}/policy-ca-swap.json"
 cat > "${WORK}/policy.madql" <<'EOF'
-MADQL 1;
-SOURCE db;
-QUERY one ON db AS
-  SELECT employees.emp_no AS id FROM employees WHERE employees.emp_no = 1;
-ROOT one;
+SELECT employees.emp_no AS id
+FROM db.employees AS employees
+WHERE employees.emp_no = 1;
 EOF
 # The binding names this bindings file.  Editing its policy in place must not
 # satisfy the binding.
@@ -428,6 +428,46 @@ contains result-empty-generation-code "${WORK}/last.out" '"code":"E_USAGE"'
 run export-cached 0 export "${WORK}/chinook.mad" --cached --format csv --out "${WORK}/cached.csv"
 contains export-cached-header "${WORK}/cached.csv" "Artist"
 
+# --- Bounded cached reads and streaming exports ----------------------------
+
+# A successful result overwrite replaces atomically and leaves no staging file.
+printf 'to replace\n' >"${WORK}/result-overwrite.json"
+run result-overwrite 0 result "${WORK}/chinook.mad" --limit 1 --format json --out "${WORK}/result-overwrite.json"
+if grep -q '"columns"' "${WORK}/result-overwrite.json" && ! grep -q 'to replace' "${WORK}/result-overwrite.json"; then
+	pass result-overwrite-replaced
+else
+	fail result-overwrite-replaced "the destination was not replaced"
+fi
+if [[ -z "$(find "${WORK}" -maxdepth 1 -name '.mad-export-*' -print -quit)" ]]; then
+	pass result-overwrite-no-staging
+else
+	fail result-overwrite-no-staging "a result staging file was left behind"
+fi
+# Paged CSV is the exact slice of the full CSV, in order.
+"${MAD}" result "${WORK}/chinook.mad" --format csv >"${WORK}/result-full.csv" 2>"${WORK}/result-full.err"
+"${MAD}" result "${WORK}/chinook.mad" --format csv --offset 2 --limit 4 >"${WORK}/result-page.csv" 2>"${WORK}/result-page.err"
+if python3 -I - "${WORK}/result-full.csv" "${WORK}/result-page.csv" <<'PYCHECK'
+import sys
+full = open(sys.argv[1], 'rb').read().split(b'\r\n')
+page = open(sys.argv[2], 'rb').read().split(b'\r\n')
+expected = full[:1] + full[3:7] + [b'']
+assert page == expected, (page[:2], expected[:2])
+PYCHECK
+then pass result-page-csv-slice; else fail result-page-csv-slice "paged CSV differs from the full slice"; fi
+"${MAD}" result "${WORK}/chinook.mad" --format json >"${WORK}/result-full.json" 2>"${WORK}/result-full-json.err"
+"${MAD}" result "${WORK}/chinook.mad" --format json --offset 1 --limit 2 >"${WORK}/result-page.json" 2>"${WORK}/result-page-json.err"
+if python3 -I - "${WORK}/result-full.json" "${WORK}/result-page.json" <<'PYJSON'
+import json, sys
+full = json.load(open(sys.argv[1]))
+page = json.load(open(sys.argv[2]))
+assert page["columns"] == full["columns"]
+assert page["rows"] == full["rows"][1:3]
+assert page["rowCount"] == full["rowCount"]
+assert page["returned"] == 2
+assert page["truncated"] is True
+PYJSON
+then pass result-page-json-slice; else fail result-page-json-slice "paged JSON differs from the full slice"; fi
+
 # --- Publication integrity -------------------------------------------------
 
 # The receipt is the commit point.  Every check below either proves a reader
@@ -449,6 +489,33 @@ cache_dir_of() {
 	path="$(cache_map_of "$1")"
 	[[ -n "${path}" ]] && dirname "${path}"
 }
+
+# --summary reads only publication metadata and columns.  The row database of a
+# separate refreshed copy is replaced with a valid SQLite file lacking the row
+# table: the receipt checks still pass, the schema/count still load, metadata
+# still summarizes, and any read of the rows fails explicitly.
+mkdir -p "${WORK}/summary-only"
+cp "${WORK}/chinook.mad" "${WORK}/summary-only/summary-only.mad"
+cp "${WORK}/chinook.sqlite3" "${WORK}/summary-only/chinook.sqlite3" 2>/dev/null || true
+run summary-only-refresh 0 refresh "${WORK}/summary-only/summary-only.mad" --json
+SUMMARY_CACHE_DIR="$(cache_dir_of "${WORK}/summary-only/summary-only.mad")"
+SUMMARY_GEN="$(python3 -I -c 'import json,sys; print(json.load(open(sys.argv[1]))["generation"])' "${SUMMARY_CACHE_DIR}/generation.json")"
+SUMMARY_ROW="${SUMMARY_CACHE_DIR}/${SUMMARY_GEN}.maddb"
+mv "${SUMMARY_ROW}" "${SUMMARY_ROW}.orig"
+python3 -I - "${SUMMARY_ROW}" <<'PYBROKEN'
+import sqlite3, sys
+db = sqlite3.connect(sys.argv[1])
+db.execute("CREATE TABLE unrelated(x integer)")
+db.execute("INSERT INTO unrelated VALUES (1)")
+db.commit()
+db.close()
+PYBROKEN
+run summary-only-metadata 0 result "${WORK}/summary-only/summary-only.mad" --summary --json
+contains summary-only-rowcount "${WORK}/last.out" '"rowCount":'
+contains summary-only-columns "${WORK}/last.out" '"columns":['
+run summary-only-reads-rows 5 result "${WORK}/summary-only/summary-only.mad" --limit 1 --json
+contains summary-only-read-error "${WORK}/last.out" '"code":"E_OUTPUT"'
+mv "${SUMMARY_ROW}.orig" "${SUMMARY_ROW}"
 
 GEN_BEFORE="$(generation_of "${WORK}/chinook.mad")"
 if [[ -n "${GEN_BEFORE}" ]]; then pass gen-before; else fail gen-before "no generation on result"; fi
@@ -822,12 +889,8 @@ fi
 # host with no database servers.
 mkdir -p "${WORK}/transport"
 cat > "${WORK}/transport/refusal.madql" <<'EOF'
-MADQL 1;
-SOURCE db;
-QUERY one ON db AS
-  SELECT "t".id AS id
-  FROM "t";
-ROOT one;
+SELECT t.id AS id
+FROM db."t" AS t;
 EOF
 transport_refusal() {
 	local name="$1" driver="$2" host="$3" port="$4" code="$5"

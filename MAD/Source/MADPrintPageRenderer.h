@@ -44,6 +44,20 @@ NS_ASSUME_NONNULL_BEGIN
 												   context:(CGContextRef _Nullable)ctx
 												inPageRect:(CGRect)pageRect;
 
+/// The error-reporting page build and draw.  A failed aggregate or element
+/// resolution answers nil/NO with @c error set and never records a partial page.
+- (nullable MADReportPageRepresentation *)buildPageAtIndex:(NSUInteger)pageIndex
+												   context:(CGContextRef _Nullable)ctx
+												inPageRect:(CGRect)pageRect
+													 error:(NSError * _Nullable __autoreleasing *)error;
+- (BOOL)drawPageAtIndex:(NSInteger)index
+				 inRect:(CGRect)pageRect
+				  error:(NSError * _Nullable __autoreleasing *)error;
+- (BOOL)drawPageAtIndex:(NSUInteger)index
+				 inRect:(CGRect)pageRect
+withTransparentBackground:(BOOL)transparentBackground
+				  error:(NSError * _Nullable __autoreleasing *)error;
+
 @end
 
 NS_ASSUME_NONNULL_END

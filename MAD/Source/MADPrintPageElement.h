@@ -10,11 +10,13 @@
 #define MAD_MADDocumentObject_h
 
 #import <Foundation/NSObject.h>
+#import <Foundation/NSError.h>
 #import <CoreGraphics/CGGeometry.h>
 
 @class MADDocumentObjectDataReference, MADDocumentObjectDataReferenceLabelStatic, MADDocumentObjectDataReferenceLabelDynamic, MADDocumentObjectDataReferenceAggregate, MADDocumentObjectDataReferenceImage, MADDocumentObjectDataReferenceGroupKey, NSData;
 
 @interface MADPrintPageElement : NSObject
+@property (readonly, nonatomic, nullable) NSError *renderError;
 - (instancetype)initWithDefinition:(__kindof MADDocumentObjectDataReference *)definition;
 - (void)drawInRect:(CGRect)rect;
 @end

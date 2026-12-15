@@ -47,6 +47,7 @@ typedef UIFont MADElementTestFont;
 #import "MADPrintPageElement.h"
 #import "MADPrintPageElement+Constructor.h"
 #import "MADPrintPageRendererDataSource.h"
+#import <MADSqlite3/MADDatabaseSqlite3.h>
 #import "MADStore.h"
 #import "MADAggregateFunctionGroupByType.h"
 #import "MADAggregateFunctionType.h"
@@ -78,6 +79,13 @@ typedef UIFont MADElementTestFont;
 @property (nonatomic, strong) NSArray <NSNumber *> *rowIDsForPageAnswer;
 @property (nonatomic, strong) id aggregateResult;
 @property (nonatomic, strong) NSArray *groupKeysAnswer;
+@property (nonatomic, strong) NSError *aggregateError;
+@property (nonatomic, strong) NSError *dataForGroupsError;
+@property (nonatomic, strong) NSError *groupKeysError;
+@property (nonatomic, strong) NSError *reportFirstError;
+@property (nonatomic, strong) NSError *reportLastError;
+@property (nonatomic, strong) NSError *pageFirstError;
+@property (nonatomic, strong) NSError *pageLastError;
 
 // Recorders
 @property (nonatomic, assign) NSUInteger lastRowID;
@@ -162,6 +170,54 @@ typedef UIFont MADElementTestFont;
 	return self.aggregateResult;
 }
 
+- (__kindof NSObject <NSCopying> *)dataForRows:(NSArray *)rowIDs
+										column:(NSString *)columnKey
+										groups:(NSArray *)groupKeys
+									  function:(MTAggregateFunctionType)function
+									   groupBy:(MTAggregateGroupByType)groupBy
+										 error:(NSError * __autoreleasing *)error {
+	__kindof NSObject <NSCopying> *result = [self dataForRows:rowIDs column:columnKey groups:groupKeys
+													 function:function groupBy:groupBy];
+	if (error != NULL && self.aggregateError != nil) *error = self.aggregateError;
+	return self.aggregateError != nil ? nil : result;
+}
+
+- (NSArray <__kindof NSDictionary *> *)dataForGroups:(NSArray *)groupKeys
+											 groupID:(int64_t)groupID
+											   error:(NSError * __autoreleasing *)error {
+	if (error != NULL && self.dataForGroupsError != nil) *error = self.dataForGroupsError;
+	if (self.dataForGroupsError != nil) return nil;
+	return [self dataForGroups:groupKeys groupID:groupID];
+}
+
+- (NSArray <MADResult *> *)groupKeys:(int64_t)rowID
+						 groupNumber:(int64_t)groupNumber
+							   error:(NSError * __autoreleasing *)error {
+	NSArray<MADResult *> *keys = [self groupKeys:rowID groupNumber:groupNumber];
+	if (error != NULL && self.groupKeysError != nil) *error = self.groupKeysError;
+	return self.groupKeysError != nil ? nil : keys;
+}
+
+- (NSDictionary *)dataForRowReportFirst:(NSError * __autoreleasing *)error {
+	if (error != NULL && self.reportFirstError != nil) *error = self.reportFirstError;
+	return self.reportFirstError != nil ? nil : [self dataForRowReportFirst];
+}
+
+- (NSDictionary *)dataForRowReportLast:(NSError * __autoreleasing *)error {
+	if (error != NULL && self.reportLastError != nil) *error = self.reportLastError;
+	return self.reportLastError != nil ? nil : [self dataForRowReportLast];
+}
+
+- (NSDictionary *)dataForRowPageFirst:(NSUInteger)pageIndex error:(NSError * __autoreleasing *)error {
+	if (error != NULL && self.pageFirstError != nil) *error = self.pageFirstError;
+	return self.pageFirstError != nil ? nil : [self dataForRowPageFirst:pageIndex];
+}
+
+- (NSDictionary *)dataForRowPageLast:(NSUInteger)pageIndex error:(NSError * __autoreleasing *)error {
+	if (error != NULL && self.pageLastError != nil) *error = self.pageLastError;
+	return self.pageLastError != nil ? nil : [self dataForRowPageLast:pageIndex];
+}
+
 - (NSUInteger)rowIDFirstOfReport { return 1; }
 - (NSUInteger)rowIDLastOfReport { return 1; }
 - (NSUInteger)rowIDFirstOfPage:(NSUInteger)page { return 1; }
@@ -205,6 +261,16 @@ typedef UIFont MADElementTestFont;
 	return value != nil ? [value description] : @"";
 }
 
+- (NSString *)fieldKeyWithError:(NSError * __autoreleasing *)error {
+	if (error != NULL) *error = nil;
+	return [self fieldKey];
+}
+
+- (NSString *)formattedStringForValue:(id)value error:(NSError * __autoreleasing *)error {
+	if (error != NULL) *error = nil;
+	return [self formattedStringForValue:value];
+}
+
 @end
 
 // The dynamic-label double: only fieldKey, datasource and the formatter are read.
@@ -237,6 +303,7 @@ typedef UIFont MADElementTestFont;
 @property (nonatomic, assign) MTAggregateGroupByType testGroupType;
 @property (nonatomic, assign) MTAggregateFunctionType testFunctionType;
 @property (nonatomic, assign) BOOL testCalculateInMemory;
+@property (nonatomic, strong) NSError *formatError;
 
 @end
 
@@ -250,7 +317,19 @@ typedef UIFont MADElementTestFont;
 - (BOOL)calculateInMemory { return self.testCalculateInMemory; }
 
 - (NSString *)formattedStringForValue:(id)value {
-	return value != nil ? [value description] : @"";
+	if (value == nil || [value isKindOfClass:[NSNull class]]) return @"";
+	return [value description];
+}
+
+- (NSString *)fieldKeyWithError:(NSError * __autoreleasing *)error {
+	if (error != NULL) *error = nil;
+	return [self fieldKey];
+}
+
+- (NSString *)formattedStringForValue:(id)value error:(NSError * __autoreleasing *)error {
+	if (error != NULL && self.formatError != nil) *error = self.formatError;
+	if (self.formatError != nil) return nil;
+	return [self formattedStringForValue:value];
 }
 
 @end
@@ -686,6 +765,116 @@ typedef UIFont MADElementTestFont;
 	XCTAssertEqualObjects(source.lastDataForRowsGroups, (@[ @"GroupKey" ]));
 	XCTAssertEqual(source.lastDataForRowsFunction, MTAggregateFunctionTypeSum);
 	XCTAssertEqual(source.lastDataForRowsGroupBy, MTAggregateGroupByTypeSection);
+}
+
+- (void)testAggregatePropagatesQueryAndUnrepresentableErrors {
+	MADPrintTestDataSource *source = [[MADPrintTestDataSource alloc] init];
+	source.groupKeysAnswer = @[ @"GroupKey" ];
+	source.aggregateResult = @99;
+	MADPrintTestAggregateDefinition *definition = [[MADPrintTestAggregateDefinition alloc] init];
+	definition.testDatasource = source;
+	definition.testFieldKey = @"Invoice0.Total";
+	definition.testCalculateInMemory = NO;
+	definition.testGroupType = MTAggregateGroupByTypePage;
+	definition.testFunctionType = MTAggregateFunctionTypeSum;
+	definition.pageIndex = 7;
+
+	NSError *sqlError = [NSError errorWithDomain:@"TestAggregate" code:42 userInfo:@{
+		NSLocalizedDescriptionKey: @"The exact decimal aggregate is outside the supported range." }];
+	source.aggregateError = sqlError;
+	MADPrintPageElementAggregate *failed = [[MADPrintPageElementAggregate alloc] initWithDefinition:definition];
+	XCTAssertEqualObjects(failed.text, @"");
+	XCTAssertNotNil(failed.renderError);
+	XCTAssertEqualObjects(failed.renderError.domain, MADReportRenderErrorDomain);
+	XCTAssertEqual(failed.renderError.code, MADReportRenderErrorAggregateQueryFailed);
+	XCTAssertEqualObjects(failed.renderError.userInfo[MADReportRenderAggregateFieldErrorKey], @"Invoice0.Total");
+	XCTAssertEqualObjects(failed.renderError.userInfo[MADReportRenderAggregateFunctionErrorKey], @"SUM");
+	XCTAssertEqualObjects(failed.renderError.userInfo[MADReportRenderPageIndexErrorKey], @7);
+	XCTAssertEqualObjects(failed.renderError.userInfo[NSUnderlyingErrorKey], sqlError);
+
+	source.aggregateError = [NSError errorWithDomain:MADDatabaseSqlite3ErrorDomain
+												code:MADDatabaseSqlite3ErrorValueUnrepresentable
+											userInfo:@{ NSLocalizedDescriptionKey: @"not representable" }];
+	MADPrintPageElementAggregate *unrepresentable = [[MADPrintPageElementAggregate alloc] initWithDefinition:definition];
+	XCTAssertNil(unrepresentable.text.length > 0 ? unrepresentable.text : nil);
+	XCTAssertEqual(unrepresentable.renderError.code, MADReportRenderErrorAggregateValueUnrepresentable);
+}
+
+- (void)testAggregateDistinguishesLegitimateNullAndZeroFromFailure {
+	MADPrintTestDataSource *source = [[MADPrintTestDataSource alloc] init];
+	source.groupKeysAnswer = @[ @"GroupKey" ];
+	MADPrintTestAggregateDefinition *definition = [[MADPrintTestAggregateDefinition alloc] init];
+	definition.testDatasource = source;
+	definition.testFieldKey = @"Invoice0.Total";
+	definition.testCalculateInMemory = NO;
+	definition.testGroupType = MTAggregateGroupByTypeReport;
+	definition.testFunctionType = MTAggregateFunctionTypeSum;
+
+	source.aggregateResult = [NSNull null];
+	MADPrintPageElementAggregate *nullAggregate = [[MADPrintPageElementAggregate alloc] initWithDefinition:definition];
+	XCTAssertNil(nullAggregate.renderError);
+	XCTAssertEqualObjects(nullAggregate.text, @"");
+
+	source.aggregateResult = @0;
+	MADPrintPageElementAggregate *zeroAggregate = [[MADPrintPageElementAggregate alloc] initWithDefinition:definition];
+	XCTAssertNil(zeroAggregate.renderError);
+	XCTAssertEqualObjects(zeroAggregate.text, @"0");
+}
+
+- (void)testAggregatePropagatesInMemoryAndDefinitionErrors {
+	MADPrintTestDataSource *source = [[MADPrintTestDataSource alloc] init];
+	source.groupKeysAnswer = @[ @"GroupKey" ];
+	MADPrintTestAggregateDefinition *definition = [[MADPrintTestAggregateDefinition alloc] init];
+	definition.testDatasource = source;
+	definition.testFieldKey = @"Invoice0.Total";
+	definition.testCalculateInMemory = YES;
+	definition.testGroupType = MTAggregateGroupByTypeSection;
+	definition.testFunctionType = MTAggregateFunctionTypeFirst;
+	source.dataForGroupsError = [NSError errorWithDomain:@"GroupRead" code:9 userInfo:@{
+		NSLocalizedDescriptionKey: @"group lookup failed" }];
+	MADPrintPageElementAggregate *sectionFailure = [[MADPrintPageElementAggregate alloc] initWithDefinition:definition];
+	XCTAssertNotNil(sectionFailure.renderError);
+	XCTAssertEqualObjects(sectionFailure.text, @"");
+
+	source.dataForGroupsError = nil;
+	definition.testGroupType = MTAggregateGroupByTypePage;
+	source.pageFirstError = [NSError errorWithDomain:@"RowRead" code:10 userInfo:@{
+		NSLocalizedDescriptionKey: @"page row failed" }];
+	MADPrintPageElementAggregate *pageFailure = [[MADPrintPageElementAggregate alloc] initWithDefinition:definition];
+	XCTAssertNotNil(pageFailure.renderError);
+	XCTAssertEqualObjects(pageFailure.text, @"");
+
+	source.pageFirstError = nil;
+	definition.testGroupType = MTAggregateGroupByTypeReport;
+	source.reportFirstError = [NSError errorWithDomain:@"RowRead" code:11 userInfo:@{
+		NSLocalizedDescriptionKey: @"report row failed" }];
+	MADPrintPageElementAggregate *reportFailure = [[MADPrintPageElementAggregate alloc] initWithDefinition:definition];
+	XCTAssertNotNil(reportFailure.renderError);
+
+	MADPrintTestAggregateDefinition *missingField = [[MADPrintTestAggregateDefinition alloc] init];
+	missingField.testDatasource = source;
+	missingField.testFieldKey = @"";
+	missingField.testCalculateInMemory = NO;
+	missingField.testFunctionType = MTAggregateFunctionTypeSum;
+	MADPrintPageElementAggregate *definitionFailure = [[MADPrintPageElementAggregate alloc] initWithDefinition:missingField];
+	XCTAssertNotNil(definitionFailure.renderError);
+	XCTAssertEqual(definitionFailure.renderError.code, MADReportRenderErrorAggregateDefinitionInvalid);
+
+	MADPrintTestAggregateDefinition *missingSource = [[MADPrintTestAggregateDefinition alloc] init];
+	missingSource.testFieldKey = @"Invoice0.Total";
+	MADPrintPageElementAggregate *noDatasource = [[MADPrintPageElementAggregate alloc] initWithDefinition:missingSource];
+	XCTAssertEqualObjects(noDatasource.text, @"Error: No Datasource");
+	XCTAssertNotNil(noDatasource.renderError);
+
+	source.reportFirstError = nil;
+	definition.testGroupType = MTAggregateGroupByTypeReport;
+	definition.testCalculateInMemory = NO;
+	source.aggregateResult = @12;
+	definition.formatError = [NSError errorWithDomain:@"Format" code:12 userInfo:@{
+		NSLocalizedDescriptionKey: @"format failed" }];
+	MADPrintPageElementAggregate *formatFailure = [[MADPrintPageElementAggregate alloc] initWithDefinition:definition];
+	XCTAssertNotNil(formatFailure.renderError);
+	XCTAssertEqualObjects(formatFailure.text, @"");
 }
 
 #pragma mark - MADPrintPageElementTextGroupKey

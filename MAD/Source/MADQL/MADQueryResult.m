@@ -6,6 +6,9 @@
 //
 
 #import "MADQueryResult.h"
+#import <MADFoundation/MADDataType.h>
+#include <stdlib.h>
+#include <string.h>
 
 NSString *MADQueryValueTypeName(MADQueryValueKind kind) {
 	switch (kind) {
@@ -43,34 +46,18 @@ NSString *MADQueryValueEncodingName(MADQueryValueKind kind) {
 static const long long MADQuerySafeIntegerLimit = 9007199254740992LL;
 
 
-/// Pads a decimal string to the declared scale without changing its value.
-/// A string already carrying more fraction digits is returned unchanged: the
-/// declared scale is a floor for trailing zeros, never a licence to round.
+/// Enforces a declared decimal scale on a numeric string.  Values with fewer
+/// fraction digits gain trailing zeros; values with more fraction digits than
+/// the declared scale are rounded half away from zero to that scale (for
+/// example a binary real artifact such as 1158.3799999999999 becomes 1158.38).
+/// The conversion is exact decimal-string arithmetic, so values with more
+/// digits than NSDecimalNumber's 38-digit significand, and scientific-notation
+/// inputs, keep every digit they need.  Text that is not a decimal number is
+/// returned unchanged.
 NSString *MADQueryStringAtScale(NSString *text, int16_t scale) {
 	if (scale <= 0 || text.length == 0) return text;
-	NSString *value = text;
-	NSRange exponent = [value rangeOfString: @"e" options: NSCaseInsensitiveSearch];
-	if (exponent.location == NSNotFound) exponent = [value rangeOfString: @"E"];
-	if (exponent.location != NSNotFound) {
-		NSDecimalNumber *decimal = [NSDecimalNumber decimalNumberWithString: value
-																	locale: @{ NSLocaleDecimalSeparator: @"." }];
-		if ([decimal isEqualToNumber: [NSDecimalNumber notANumber]]) return text;
-		value = decimal.stringValue;
-	}
-	NSRange dot = [value rangeOfString: @"."];
-	if (dot.location == NSNotFound) {
-		NSMutableString *padded = [value mutableCopy];
-		[padded appendString: @"."];
-		for (int16_t i = 0; i < scale; i++) [padded appendString: @"0"];
-		return padded;
-	}
-	NSUInteger fraction = value.length - dot.location - 1;
-	if (fraction >= (NSUInteger)scale) return text;
-	NSMutableString *padded = [value mutableCopy];
-	for (NSUInteger i = fraction; i < (NSUInteger)scale; i++) [padded appendString: @"0"];
-	return padded;
+	return MADDecimalStringAtScale(text, (NSInteger)scale);
 }
-
 
 static NSString *MADQueryISOString(NSDate *date, MADQueryValueKind kind) {
 	NSCalendar *calendar = [[NSCalendar alloc] initWithCalendarIdentifier: NSCalendarIdentifierGregorian];

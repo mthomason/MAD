@@ -26,6 +26,7 @@
 #import <MADFoundation/MADDataTable.h>
 #import <MADFoundation/MADDataColumn.h>
 #import <MADAPI/MADDatabaseField.h>
+#import <MADAPI/MADDatabaseDataBinding.h>
 #import <MADAPI/MADQuery.h>
 
 #import "sqlite3.h"
@@ -940,6 +941,35 @@
 	XCTAssertEqual(error.code, MADDatabaseSqlite3ErrorFileNotFound);
 	XCTAssertFalse([[NSFileManager defaultManager] fileExistsAtPath:zeroURL.path],
 				   @"a 0-byte artifact at the source path is removed and treated as missing");
+}
+
+
+- (void)testExecuteSQLPropagatesBindFailureWithoutRunningTheStatement {
+	MADDatabaseSqlite3 *database = [self makeOpenDatabase];
+	sqlite3 *handle = (sqlite3 *)database.databaseHandle;
+	XCTAssertEqual(sqlite3_exec(handle, "CREATE TABLE people (id INTEGER);", NULL, NULL, NULL), SQLITE_OK);
+	MADWritePortRecorder *recorder = [[MADWritePortRecorder alloc] init];
+	MADDatabaseDataBinding *binding = [[MADDatabaseDataBinding alloc] initWithDataType:MADDataTypeInteger
+																		   fieldIndex:8
+																				value:@1];
+	NSError *error = nil;
+	BOOL success = [database executeSQL:@"INSERT INTO people (id) VALUES (?)"
+							  fieldKeys:@[]
+						   onConnection:nil
+						intoResultTable:recorder
+						 transactionSet:NO
+						 returnsResults:NO
+						binaryBindings:@[binding]
+							  withError:&error];
+	XCTAssertFalse(success, @"a bind failure must fail the statement");
+	XCTAssertEqualObjects(error.domain, MADDatabaseSqlite3ErrorDomain);
+	XCTAssertEqual(error.code, MADDatabaseSqlite3ErrorExecuteFailed);
+	XCTAssertGreaterThan(error.localizedFailureReason.length, 0u);
+	sqlite3_stmt *countStatement = NULL;
+	XCTAssertEqual(sqlite3_prepare_v2(handle, "SELECT COUNT(*) FROM people;", -1, &countStatement, NULL), SQLITE_OK);
+	XCTAssertEqual(sqlite3_step(countStatement), SQLITE_ROW);
+	XCTAssertEqual(sqlite3_column_int(countStatement, 0), 0);
+	sqlite3_finalize(countStatement);
 }
 
 @end

@@ -326,6 +326,8 @@ static void MADCLIRemoveGenerationFiles(NSURL *cacheDirectory, NSArray<NSString 
 			[generation stringByAppendingPathExtension: @"maddb"]] error: NULL];
 		[fileManager removeItemAtURL: [cacheDirectory URLByAppendingPathComponent:
 			[generation stringByAppendingPathExtension: @"mdcache"]] error: NULL];
+		[fileManager removeItemAtURL: [cacheDirectory URLByAppendingPathComponent:
+			[generation stringByAppendingString: @".telemetry.json"]] error: NULL];
 	}
 }
 
@@ -415,6 +417,13 @@ static BOOL MADCLIStageExistingResultFiles(MADDataResult *result,
 	if (![sourceMap.path isEqualToString: destinationMap.path] &&
 		![fileManager fileExistsAtPath: destinationMap.path]) {
 		if (![fileManager copyItemAtURL: sourceMap toURL: destinationMap error: error]) return NO;
+	}
+	NSString *sidecarName = [result.identifier stringByAppendingString: @".telemetry.json"];
+	NSURL *sourceSidecar = [sourceMap.URLByDeletingLastPathComponent URLByAppendingPathComponent: sidecarName];
+	NSURL *destinationSidecar = [cacheDirectory URLByAppendingPathComponent: sidecarName];
+	if ([fileManager fileExistsAtPath: sourceSidecar.path] &&
+		![fileManager fileExistsAtPath: destinationSidecar.path]) {
+		if (![fileManager copyItemAtURL: sourceSidecar toURL: destinationSidecar error: error]) return NO;
 	}
 	return [fileManager fileExistsAtPath: destinationRow.path] &&
 		[fileManager fileExistsAtPath: destinationMap.path];

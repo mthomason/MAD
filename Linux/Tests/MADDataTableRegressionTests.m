@@ -46,6 +46,7 @@
 #import <MADAPI/MADDatabaseResultsProtocol.h>
 
 #import <MADSqlite3/MADDataTableFast.h>
+#import <MADSqlite3/MADDataTableObjectEnumerator.h>
 
 // MADDataTableObjectEnumerator.h and MADDataTableSingleColumnEnumerator.h are
 // private headers of the MADSqlite3 framework, so the tests reach them through
@@ -1255,6 +1256,41 @@ static void testFastTableDataForRowColumnSurvivesTableRebuild(void) {
 /// enumerator.  It used to store the result of `sqlite3_prepare_v2(...) ==
 /// SQLITE_OK` in an int and then re-test it against SQLITE_OK, so the row loop
 /// only ran when the prepare had *failed*.
+/// CONTRACT: the slice enumerator pushes its row window and the table's sort
+/// order into the read, and agrees with -objectAtRow:limit:.
+static void testFastTableEnumeratorFromRowAppliesTheSliceAndSortOrder(void) {
+	regressionSetUp();
+	MADDataTableFast *table = newFastTableWithTag(122);
+
+	bulkInsertRows(@[@[@"charlie", @3], @[@"alice", @1], @[@"echo", @5], @[@"bob", @2], @[@"dave", @4]], table);
+	[table sortUsingDescriptors:@[[NSSortDescriptor sortDescriptorWithKey:@"name" ascending:YES]]];
+
+	NSError *error = nil;
+	MADDataTableObjectEnumerator *slice = [table objectEnumeratorFromRow:1 limit:2 error:&error];
+	MAD_PASS(slice != nil, "the slice enumerator opens");
+	MAD_PASS(error == nil, "no error opening the slice");
+	NSMutableArray *rows = [NSMutableArray array];
+	NSDictionary *row = nil;
+	while ((row = (NSDictionary *)[slice nextObject]) != nil) [rows addObject: row];
+	MAD_PASS(rows.count == (NSUInteger)2, "the slice has exactly its two rows");
+	MAD_PASS_EQUAL(rows[0][@"name"], @"bob", "offset 1 starts at the second sorted row");
+	MAD_PASS_EQUAL(rows[1][@"name"], @"charlie", "the slice continues in sort order");
+	MAD_PASS_EQUAL(rows, [table objectAtRow:1 limit:2], "the slice agrees with objectAtRow:limit:");
+	MAD_PASS([slice nextObject] == nil, "the slice ends after its limit");
+
+	MADDataTableObjectEnumerator *past = [table objectEnumeratorFromRow:10 limit:2 error:&error];
+	MAD_PASS(past != nil, "a slice past the end still opens");
+	MAD_PASS(error == nil, "a slice past the end is not an error");
+	MAD_PASS([past nextObject] == nil, "a slice past the end yields no rows");
+
+	MADDataTableObjectEnumerator *zero = [table objectEnumeratorFromRow:0 limit:0 error:&error];
+	MAD_PASS(zero != nil, "a zero-limit slice opens");
+	MAD_PASS(error == nil, "a zero-limit slice is not an error");
+	MAD_PASS([zero nextObject] == nil, "a zero-limit slice yields no rows");
+	[slice close];
+	regressionTearDown();
+}
+
 static void testFastTableObjectAtRowLimitReturnsCachedRows(void) {
 	regressionSetUp();
 	MADDataTableFast *table = newFastTableWithTag(108);
@@ -1684,6 +1720,7 @@ MAD_TEST_MAIN("MADDataTableRegressionTests",
 	MAD_TEST(testFastTableDataForRowColumnReflectsInterveningWrite),
 	MAD_TEST(testFastTableDataForRowColumnSeesWritesFromSiblingTable),
 	MAD_TEST(testFastTableDataForRowColumnSurvivesTableRebuild),
+	MAD_TEST(testFastTableEnumeratorFromRowAppliesTheSliceAndSortOrder),
 	MAD_TEST(testFastTableObjectAtRowLimitReturnsCachedRows),
 	MAD_TEST(testFastTableObjectAtRowReturnsRow),
 	MAD_TEST(testFastTableObjectAtRowOutOfRangeReturnsEmpty),

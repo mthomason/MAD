@@ -1,0 +1,85 @@
+WITH
+EmployeeDirectory AS
+(
+    SELECT
+        e.EmployeeId EmployeeId,
+        e.FirstName FirstName,
+        e.LastName LastName,
+        e.FullName FullName,
+        e.Gender Gender,
+        e.HireDate HireDate
+    FROM employees.EmployeeDirectory e
+),
+EmployeeAssignment AS
+(
+    SELECT
+        a.EmployeeId EmployeeId,
+        a.CostCenterId CostCenterId
+    FROM assignments.EmployeeAssignment a
+),
+CostCenter AS
+(
+    SELECT
+        c.CostCenterId CostCenterId,
+        c.CenterName CenterName,
+        c.RegionId RegionId,
+        c.RegionName RegionName
+    FROM centers.CostCenter c
+),
+PayrollPostings AS
+(
+    SELECT
+        p.PostingId PostingId,
+        p.EmployeeId EmployeeId,
+        p.PayPeriod PayPeriod,
+        p.GrossCents GrossCents,
+        p.GrossAmount GrossAmount
+    FROM payroll.PayrollPostings p
+),
+StaffAssignments AS
+(
+    SELECT
+        e.EmployeeId EmployeeId,
+        e.FirstName FirstName,
+        e.LastName LastName,
+        e.FullName FullName,
+        e.Gender Gender,
+        e.HireDate HireDate,
+        a.CostCenterId CostCenterId
+    FROM EmployeeDirectory e
+    LEFT JOIN EmployeeAssignment a
+        ON e.EmployeeId = a.EmployeeId
+),
+RegionalStaffDirectory AS
+(
+    SELECT
+        s.EmployeeId EmployeeId,
+        s.FullName FullName,
+        s.HireDate HireDate,
+        s.CostCenterId CostCenterId,
+        c.CenterName CenterName,
+        c.RegionId RegionId,
+        c.RegionName RegionName
+    FROM StaffAssignments s
+    LEFT JOIN CostCenter c
+        ON s.CostCenterId = c.CostCenterId
+)
+SELECT
+    p.PostingId PostingId,
+    p.EmployeeId EmployeeId,
+    p.PayPeriod PayPeriod,
+    p.GrossCents GrossCents,
+    p.GrossAmount GrossAmount,
+    r.FullName FullName,
+    r.HireDate HireDate,
+    r.CostCenterId CostCenterId,
+    r.CenterName CenterName,
+    r.RegionId RegionId,
+    r.RegionName RegionName
+FROM PayrollPostings p
+LEFT JOIN RegionalStaffDirectory r
+    ON p.EmployeeId = r.EmployeeId
+ORDER BY
+    r.RegionId NULLS LAST,
+    r.CostCenterId NULLS LAST,
+    p.PostingId;

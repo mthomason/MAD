@@ -12,6 +12,7 @@
 
 #import "MADTestSupport.h"
 #import <MADFoundation/MADDataType.h>
+#import <Foundation/NSDecimalNumber.h>
 #import <MADAPI/MADDatabaseDataBinding.h>
 
 #pragma mark - Default init
@@ -90,7 +91,8 @@ static void testDataTypeLimitedFloatAndDoubleFamily(void) {
 	MAD_PASS(flt.datatype == MADDataTypeFloat, "Float stays Float");
 
 	MADDatabaseDataBinding *dec = [[MADDatabaseDataBinding alloc] initWithDataType:MADDataTypeDecimal fieldIndex:0 value:@1.5];
-	MAD_PASS(dec.datatype == MADDataTypeDouble, "Decimal limits to Double");
+	MAD_PASS(dec.datatype == MADDataTypeDecimal, "Decimal stays Decimal");
+	MAD_PASS_EQUAL(dec.value, @"1.5", "the decimal value is exact text");
 
 	MADDatabaseDataBinding *num = [[MADDatabaseDataBinding alloc] initWithDataType:MADDataTypeNumber fieldIndex:0 value:@1];
 	MAD_PASS(num.datatype == MADDataTypeDouble, "Number limits to Double");
@@ -204,6 +206,30 @@ static void testCanonicalNullColumnWithAValueStringifies(void) {
 	MAD_PASS_EQUAL(binding.value, @"42", "the value's text is stored");
 }
 
+static void testCanonicalDecimalPreservesExactDigits(void) {
+	NSDecimalNumber *value = [NSDecimalNumber decimalNumberWithString:@"1158.38"];
+	MADDatabaseDataBinding *binding = [[MADDatabaseDataBinding alloc] initWithDataType:MADDataTypeDecimal
+																		  fieldIndex:0
+																			   value:value];
+	MAD_PASS(binding.datatype == MADDataTypeDecimal, "Decimal stays Decimal");
+	MAD_PASS_EQUAL(binding.value, @"1158.38", "1158.38 stays exact");
+
+	MADDatabaseDataBinding *wide = [[MADDatabaseDataBinding alloc] initWithDataType:MADDataTypeDecimal
+																		   fieldIndex:0
+																				value:@"12345678901234567890123456789012345678"];
+	MAD_PASS_EQUAL(wide.value, @"12345678901234567890123456789012345678", "38 digits stay exact");
+
+	MADDatabaseDataBinding *high = [[MADDatabaseDataBinding alloc] initWithDataType:MADDataTypeDecimal
+																		   fieldIndex:0
+																				value:@"12345678901234567890123456789012345678.12345678901234567890123456789012345678"];
+	MAD_PASS_EQUAL(high.value, [NSNull null], "beyond 38 digits stores NULL");
+
+	MADDatabaseDataBinding *negativeZero = [[MADDatabaseDataBinding alloc] initWithDataType:MADDataTypeDecimal
+																				   fieldIndex:0
+																						value:@"-0.00"];
+	MAD_PASS_EQUAL(negativeZero.value, @"0", "negative zero canonicalises to zero");
+}
+
 #pragma mark - NSCopying
 
 static void testCopy(void) {
@@ -260,6 +286,7 @@ MAD_TEST_MAIN("MADDatabaseDataBindingTests",
 	MAD_TEST(testCanonicalImageFamilyIsBlob),
 	MAD_TEST(testCanonicalRemainingFamilies),
 	MAD_TEST(testCanonicalNullColumnWithAValueStringifies),
+	MAD_TEST(testCanonicalDecimalPreservesExactDigits),
 	MAD_TEST(testCopy),
 	MAD_TEST(testSupportsSecureCoding),
 	MAD_TEST(testNSCodingRoundTrip));

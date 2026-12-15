@@ -400,6 +400,13 @@ static FT_Face MADReportPDFSharedFaces[3][2][2];	// family, bold, italic
 static NSMutableArray <NSData *> *MADReportPDFSharedData = nil;
 static BOOL MADReportPDFSharedLoaded = NO;
 
+@interface MADReportExporterPDFCairo ()
+- (BOOL)writeDocumentUnlocked:(id <MADDocumentDataProtocol>)document
+						toURL:(NSURL *)url
+					  options:(MADReportExportOptions)options
+						error:(NSError * _Nullable __autoreleasing *)error;
+@end
+
 @implementation MADReportExporterPDFCairo {
 	NSMutableDictionary <NSString *, NSValue *> *_scaledFonts;
 	NSMutableArray <NSValue *> *_fontFaces;
@@ -804,7 +811,7 @@ static void MADReportPDFFillRect(cairo_t *cr, CGRect rect) {
 	return [writer writeDocument: document toURL: url options: options error: error];
 }
 
-static void MADReportPDFCloseFile(NSFileHandle *handle);
+static BOOL MADReportPDFCloseFile(NSFileHandle *handle);
 
 static NSError *MADReportPDFFileError(NSInteger code, NSString *description) {
 	return [NSError errorWithDomain: @"MADReportExport"
@@ -875,33 +882,52 @@ static BOOL MADReportPDFReplaceFile(NSString *stagingPath, NSString *destination
 #endif
 }
 
+static BOOL MADReportPDFDataContainsEOF(NSData *tail) {
+	if (tail.length < 5) return NO;
+	const uint8_t *bytes = tail.bytes;
+	for (NSUInteger i = 0; i + 5 <= tail.length; i++) {
+		if (bytes[i] == '%' && bytes[i + 1] == '%' && bytes[i + 2] == 'E' &&
+			bytes[i + 3] == 'O' && bytes[i + 4] == 'F') return YES;
+	}
+	return NO;
+}
+
 static BOOL MADReportPDFIsCompleteFile(NSString *path) {
 	NSFileManager *manager = [NSFileManager defaultManager];
 	BOOL isDirectory = NO;
 	if (![manager fileExistsAtPath: path isDirectory: &isDirectory] || isDirectory) return NO;
 	NSDictionary *attributes = [manager attributesOfItemAtPath: path error: NULL];
-	if ([attributes[NSFileSize] longLongValue] <= 0) return NO;
+	long long size = [attributes[NSFileSize] longLongValue];
+	if (size <= 0) return NO;
 	NSFileHandle *handle = [NSFileHandle fileHandleForReadingAtPath: path];
 	if (handle == nil) return NO;
 	NSData *head = nil;
+	NSData *tail = nil;
 	@try {
 		head = [handle readDataOfLength: 5];
+		unsigned long long tailLength = (unsigned long long)MIN((long long)4096, size);
+		[handle seekToFileOffset: (unsigned long long)size - tailLength];
+		tail = [handle readDataOfLength: (NSUInteger)tailLength];
 	} @catch (NSException *exception) {
 		head = nil;
+		tail = nil;
 	}
 	// Close after the catch rather than in @finally: Windows Clang 20.1.8 crashes
 	// in IR generation for a @try/@catch/@finally in a static C function.
-	MADReportPDFCloseFile(handle);
-	return head.length == 5 && memcmp(head.bytes, "%PDF-", 5) == 0;
+	BOOL closed = MADReportPDFCloseFile(handle);
+	return closed && head.length == 5 && memcmp(head.bytes, "%PDF-", 5) == 0 &&
+		MADReportPDFDataContainsEOF(tail);
 }
 
-// NSFileHandle raises rather than returning an error, and a close failure must not
-// escape the exporter as an exception.
-static void MADReportPDFCloseFile(NSFileHandle *handle) {
+// NSFileHandle raises rather than returning an error; a close failure must fail
+// the export rather than replace the destination with a truncated PDF.
+static BOOL MADReportPDFCloseFile(NSFileHandle *handle) {
 	@try {
 		[handle closeFile];
+		return YES;
 	} @catch (NSException *exception) {
-		(void)exception;
+		os_log_error(GetMadLog(), "MADReportExporterPDFCairo: PDF close failed: %@", exception);
+		return NO;
 	}
 }
 
@@ -909,12 +935,28 @@ static void MADReportPDFCloseFile(NSFileHandle *handle) {
 				toURL:(NSURL *)url
 			  options:(MADReportExportOptions)options
 				error:(NSError * _Nullable __autoreleasing *)error {
-
 	// The faces are shared process-wide (see the statics above), so exports run
-	// one at a time; the drawing below does not reenter.
+	// one at a time; the drawing below does not reenter.  Keep the unlock outside
+	// @finally: Windows Clang 20.1.8 + GNUstep-2.2 + ARC can skip @finally cleanup.
 	NSRecursiveLock *lock = [MADReportExporterPDFCairo sharedLock];
 	[lock lock];
+	BOOL ok = NO;
+	NSError *innerError = nil;
 	@try {
+		ok = [self writeDocumentUnlocked:document toURL:url options:options error:&innerError];
+	} @catch (NSException *exception) {
+		[lock unlock];
+		@throw;
+	}
+	[lock unlock];
+	if (!ok && error != NULL) *error = innerError;
+	return ok;
+}
+
+- (BOOL)writeDocumentUnlocked:(id <MADDocumentDataProtocol>)document
+						toURL:(NSURL *)url
+					  options:(MADReportExportOptions)options
+						error:(NSError * _Nullable __autoreleasing *)error {
 
 	id <MADDocumentRenderProtocol> renderDocument = (id <MADDocumentRenderProtocol>)document;
 
@@ -1017,16 +1059,34 @@ static void MADReportPDFCloseFile(NSFileHandle *handle) {
 	MADReportPageBuilder *builder = [[MADReportPageBuilder alloc] initWithDataSource: renderDocument];
 
 	NSUInteger pages = reportFormatter.numberOfPages;
+	NSError *pageError = nil;
+	BOOL pageFailed = NO;
 	for (NSUInteger pageIndex = 0; pageIndex < pages; pageIndex++) {
 		@autoreleasepool {
 			MADReportPageRepresentation *page = [builder buildPageAtIndex: pageIndex
 															   inPageRect: trimBox
-																	 draw: NULL];
-			if (page != nil) {
-				[self drawPage: page trim: trimBox cr: cr];
+																	 draw: NULL
+																	error: &pageError];
+			if (page == nil) {
+				pageFailed = YES;
+				break;
 			}
+			[self drawPage: page trim: trimBox cr: cr];
 			cairo_show_page(cr);
 		}
+	}
+
+	if (pageFailed || pageError != nil) {
+		cairo_destroy(cr);
+		cairo_surface_finish(surface);
+		cairo_surface_destroy(surface);
+		MADReportPDFCloseFile(handle);
+		[fileManager removeItemAtPath: stagingPath error: NULL];
+		if (error) {
+			*error = pageError ?: [NSError errorWithDomain:@"MADReportExport" code:9 userInfo:@{
+				NSLocalizedDescriptionKey: NSLocalizedString(@"The report page could not be rendered.", @"Error when the PDF exporter cannot render a page.") }];
+		}
+		return NO;
 	}
 
 	cairo_status_t contextStatus = cairo_status(cr);
@@ -1034,12 +1094,14 @@ static void MADReportPDFCloseFile(NSFileHandle *handle) {
 	cairo_surface_finish(surface);
 	cairo_status_t finishedStatus = cairo_surface_status(surface);
 	cairo_surface_destroy(surface);
-	MADReportPDFCloseFile(handle);
+	BOOL closed = MADReportPDFCloseFile(handle);
 
-	if (contextStatus != CAIRO_STATUS_SUCCESS || finishedStatus != CAIRO_STATUS_SUCCESS || target.failed) {
+	if (contextStatus != CAIRO_STATUS_SUCCESS || finishedStatus != CAIRO_STATUS_SUCCESS ||
+		target.failed || !closed) {
 		[fileManager removeItemAtPath: stagingPath error: NULL];
 		if (error) {
-			cairo_status_t status = contextStatus != CAIRO_STATUS_SUCCESS ? contextStatus : finishedStatus;
+			cairo_status_t status = contextStatus != CAIRO_STATUS_SUCCESS ? contextStatus
+				: (finishedStatus != CAIRO_STATUS_SUCCESS ? finishedStatus : CAIRO_STATUS_WRITE_ERROR);
 			*error = [MADReportExporterPDFCairo errorWithCode: 10 description:
 					  [NSString stringWithFormat:
 					   NSLocalizedString(@"The PDF could not be written: %s.", @"Error when Cairo fails while writing the PDF; %s is Cairo's status."),
@@ -1058,10 +1120,6 @@ static void MADReportPDFCloseFile(NSFileHandle *handle) {
 	}
 
 	return MADReportPDFReplaceFile(stagingPath, path, error);
-
-	} @finally {
-		[lock unlock];
-	}
 }
 
 @end

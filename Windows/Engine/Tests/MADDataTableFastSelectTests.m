@@ -20,6 +20,8 @@
 #import <MADFoundation/MADDataType.h>
 #import <MADFoundation/MADDataTable.h>
 #import <MADAPI/MADQuery.h>
+#import <MADAPI/MADDatabaseDataBinding.h>
+#import <Foundation/NSDecimalNumber.h>
 #import <MADSqlite3/MADDataTableFast.h>
 #import <MADSqlite3/MADDatabaseSqlite3.h>
 #import <MADSqlite3/MADQueryCacheSelectLimitOffset.h>
@@ -27,14 +29,16 @@
 #pragma mark - Test query
 
 // The smallest query -runSelectQuery: accepts: fixed SQL, no bindings.
-@interface MADFlatSelectQuery : MADQuery <MADQueryDataBindingProtocol>
+@interface MADFlatSelectQuery : MADQuery <MADQueryDataBindingProtocol, MADQueryResultDataTypeProtocol>
 @property (nonatomic, strong) NSMutableArray *binaryBindings;
 @property (nonatomic, copy) NSString *sql;
+@property (nonatomic, assign) MADDataType resultDataType;
 @end
 
 @implementation MADFlatSelectQuery
 @synthesize binaryBindings = _binaryBindings;
 @synthesize sql = _sql;
+@synthesize resultDataType = _resultDataType;
 
 - (NSString *)getSql:(NSError * __autoreleasing *)error {
 	(void)error;
@@ -268,6 +272,233 @@ static void testEnumeratorOrdersTextKeysCaseInsensitively(void) {
 	MAD_PASS([values[1] caseInsensitiveCompare:@"apple"] == NSOrderedSame, "the other case variant is adjacent to it");
 }
 
+#pragma mark - Exact decimal cache storage
+
+static void testDecimalColumnRoundTripsExactValues(void) {
+	NSURL *directory = MADSelectMakeTempDirectory();
+	MADDataTableFast *table = MADSelectFastTable(directory);
+	MADDataColumn *column = [MADDataColumn newDataColumnWithIdentifier:@"amount"];
+	column.fieldName = column.identifier;
+	column.type = MADDataTypeDecimal;
+	[table addColumn:column];
+	NSArray *texts = @[
+		@"1158.38",
+		@"12345678901234567890123456789012345678",
+		@"-0.005",
+		@"0",
+		@"9007199254740992.01",
+	];
+	for (NSString *text in texts) {
+		[table addRowWithDataForFieldKeys:@{@"amount": [NSDecimalNumber decimalNumberWithString:text]}];
+	}
+	for (NSUInteger i = 0; i < texts.count; i++) {
+		id value = [table objectAtRow:i column:0];
+		MAD_PASS([value isKindOfClass:[NSDecimalNumber class]], "the decimal read yields NSDecimalNumber");
+		MAD_PASS_EQUAL(MADDecimalCanonicalString([(NSDecimalNumber *)value stringValue]), texts[i], "the exact decimal text survives the cache");
+	}
+	MADSelectRemoveTempDirectory(directory);
+}
+
+static void testDecimalColumnSortsNumerically(void) {
+	NSURL *directory = MADSelectMakeTempDirectory();
+	MADDataTableFast *table = MADSelectFastTable(directory);
+	MADDataColumn *column = [MADDataColumn newDataColumnWithIdentifier:@"field"];
+	column.fieldName = column.identifier;
+	column.type = MADDataTypeDecimal;
+	[table addColumn:column];
+	for (NSString *text in @[@"10", @"2.5", @"-1", @"1.10"]) {
+		[table addRowWithDataForFieldKeys:@{@"field": [NSDecimalNumber decimalNumberWithString:text]}];
+	}
+	[table sortUsingDescriptors:@[[NSSortDescriptor sortDescriptorWithKey:@"field" ascending:YES]]];
+	NSMutableArray *ordered = [NSMutableArray array];
+	for (NSDictionary *row in [table enumeratorForKeyObjectsSorted]) {
+		id value = row[@"field"];
+		MAD_PASS([value isKindOfClass:[NSDecimalNumber class]], "the sorted read yields NSDecimalNumber");
+		[ordered addObject:MADDecimalCanonicalString([(NSDecimalNumber *)value stringValue])];
+	}
+	MAD_PASS_EQUAL(ordered, (@[@"-1", @"1.1", @"2.5", @"10"]), "decimal keys order numerically");
+	MADSelectRemoveTempDirectory(directory);
+}
+
+static MADFlatSelectQuery *MADSelectDecimalAggregateQuery(NSString *sql) {
+	MADFlatSelectQuery *query = [[MADFlatSelectQuery alloc] initWithObject:nil];
+	query.sql = sql;
+	query.binaryBindings = [NSMutableArray array];
+	query.resultDataType = MADDataTypeDecimal;
+	return query;
+}
+
+static void testDecimalAggregatesAreExact(void) {
+	NSURL *directory = MADSelectMakeTempDirectory();
+	MADDataTableFast *table = MADSelectFastTable(directory);
+	MADDataColumn *column = [MADDataColumn newDataColumnWithIdentifier:@"amount"];
+	column.fieldName = column.identifier;
+	column.type = MADDataTypeDecimal;
+	[table addColumn:column];
+	for (NSString *text in @[@"0.10", @"0.20", @"9007199254740992.01"]) {
+		[table addRowWithDataForFieldKeys:@{@"amount": [NSDecimalNumber decimalNumberWithString:text]}];
+	}
+	NSString *columnKey = table.columnKeys[0];
+	NSString *tableName = table.tableName;
+	id sum = [table runSelectQuery:MADSelectDecimalAggregateQuery([NSString stringWithFormat:@"SELECT mad_decimal_sum(%@) FROM %@", columnKey, tableName])];
+	MAD_PASS([sum isKindOfClass:[NSDecimalNumber class]], "SUM yields a decimal");
+	MAD_PASS_EQUAL(MADDecimalCanonicalString([(NSDecimalNumber *)sum stringValue]), @"9007199254740992.31", "SUM is exact");
+	id min = [table runSelectQuery:MADSelectDecimalAggregateQuery([NSString stringWithFormat:@"SELECT mad_decimal_min(%@) FROM %@", columnKey, tableName])];
+	MAD_PASS_EQUAL(MADDecimalCanonicalString([(NSDecimalNumber *)min stringValue]), @"0.1", "MIN is exact");
+	id max = [table runSelectQuery:MADSelectDecimalAggregateQuery([NSString stringWithFormat:@"SELECT mad_decimal_max(%@) FROM %@", columnKey, tableName])];
+	MAD_PASS_EQUAL(MADDecimalCanonicalString([(NSDecimalNumber *)max stringValue]), @"9007199254740992.01", "MAX is exact");
+	id avg = [table runSelectQuery:MADSelectDecimalAggregateQuery([NSString stringWithFormat:@"SELECT mad_decimal_avg(%@) FROM %@", columnKey, tableName])];
+	MAD_PASS_EQUAL(MADDecimalCanonicalString([(NSDecimalNumber *)avg stringValue]), @"3002399751580330.77", "AVG is exact");
+	id empty = [table runSelectQuery:MADSelectDecimalAggregateQuery([NSString stringWithFormat:@"SELECT mad_decimal_sum(%@) FROM %@ WHERE rowid = -1", columnKey, tableName])];
+	MAD_PASS_EQUAL(empty, [NSNull null], "an empty decimal SUM is NULL");
+	MADSelectRemoveTempDirectory(directory);
+}
+
+static void testDecimalGroupKeyEqualityUsesCanonicalValue(void) {
+	NSURL *directory = MADSelectMakeTempDirectory();
+	MADDataTableFast *table = MADSelectFastTable(directory);
+	MADDataColumn *column = [MADDataColumn newDataColumnWithIdentifier:@"amount"];
+	column.fieldName = column.identifier;
+	column.type = MADDataTypeDecimal;
+	[table addColumn:column];
+	[table addRowWithDataForFieldKeys:@{@"amount": [NSDecimalNumber decimalNumberWithString:@"1158.38"]}];
+	[table addRowWithDataForFieldKeys:@{@"amount": [NSDecimalNumber decimalNumberWithString:@"2.50"]}];
+	[table sortUsingDescriptors:@[[NSSortDescriptor sortDescriptorWithKey:@"amount" ascending:YES]]];
+	NSArray *matches = [table objectsForGroupKeys:@[[NSDecimalNumber decimalNumberWithString:@"1158.380"]]];
+	MAD_PASS(matches.count == (NSUInteger)1, "the canonical decimal group key matches one row");
+	if (matches.count == 1) {
+		MAD_PASS_EQUAL(MADDecimalCanonicalString([(NSDecimalNumber *)matches.firstObject[@"amount"] stringValue]), @"1158.38", "the matched decimal is exact");
+	}
+	NSError *error = nil;
+	NSArray *checked = [table objectsForGroupKeys:@[[NSDecimalNumber decimalNumberWithString:@"1158.380"]]
+											 error:&error];
+	MAD_PASS(error == nil, "the error-reporting group lookup succeeds");
+	MAD_PASS(checked.count == (NSUInteger)1, "the error-reporting group lookup returns the row");
+	MADSelectRemoveTempDirectory(directory);
+}
+
+static void testDecimalAggregateRejectsNonFiniteValue(void) {
+	NSURL *directory = MADSelectMakeTempDirectory();
+	MADDataTableFast *table = MADSelectFastTable(directory);
+	MADDataColumn *column = [MADDataColumn newDataColumnWithIdentifier:@"amount"];
+	column.fieldName = column.identifier;
+	column.type = MADDataTypeDecimal;
+	[table addColumn:column];
+	[table addRowWithDataForFieldKeys:@{@"amount": [NSDecimalNumber decimalNumberWithString:@"NaN"]}];
+	NSString *columnKey = table.columnKeys[0];
+	NSString *tableName = table.tableName;
+	id result = [table runSelectQuery:MADSelectDecimalAggregateQuery([NSString stringWithFormat:@"SELECT mad_decimal_sum(%@) FROM %@", columnKey, tableName])];
+	MAD_PASS(result == nil, "a non-finite decimal must fail the aggregate, not produce a result");
+	MADSelectRemoveTempDirectory(directory);
+}
+
+static void testRunSelectQueryErrorDistinguishesEmptyNullZeroAndFailures(void) {
+	NSURL *directory = MADSelectMakeTempDirectory();
+	MADDataTableFast *table = MADSelectFastTable(directory);
+	MADFlatSelectQuery *(^queryWithSQL)(NSString *) = ^MADFlatSelectQuery *(NSString *sql) {
+		MADFlatSelectQuery *query = [[MADFlatSelectQuery alloc] initWithObject:nil];
+		query.sql = sql;
+		query.binaryBindings = [NSMutableArray array];
+		return query;
+	};
+
+	NSError *error = nil;
+	id nullValue = [table runSelectQuery:queryWithSQL(@"SELECT NULL") error:&error];
+	MAD_PASS(error == nil, "SQL NULL is not a failure");
+	MAD_PASS_EQUAL(nullValue, [NSNull null], "SQL NULL is NSNull");
+
+	error = nil;
+	id zeroValue = [table runSelectQuery:queryWithSQL(@"SELECT 0") error:&error];
+	MAD_PASS(error == nil, "a valid zero is not a failure");
+	MAD_PASS_EQUAL(zeroValue, @0, "a valid zero is zero");
+
+	error = nil;
+	id emptyValue = [table runSelectQuery:queryWithSQL(@"SELECT 1 WHERE 0") error:&error];
+	MAD_PASS(emptyValue == nil, "no row answers nil");
+	MAD_PASS(error == nil, "no row is an empty result, not a failure");
+
+	error = nil;
+	id prepareFailure = [table runSelectQuery:queryWithSQL(@"SELECT missing_column FROM sqlite_master") error:&error];
+	MAD_PASS(prepareFailure == nil, "prepare failure answers nil");
+	MAD_PASS_EQUAL(error.domain, MADDatabaseSqlite3ErrorDomain, "prepare failure uses the sqlite domain");
+	MAD_PASS(error.code == MADDatabaseSqlite3ErrorExecuteFailed, "prepare failure uses ExecuteFailed");
+	MAD_PASS(error.localizedFailureReason.length > 0, "prepare failure has a reason");
+
+	MADFlatSelectQuery *bindQuery = queryWithSQL(@"SELECT ?");
+	MADDatabaseDataBinding *binding = [[MADDatabaseDataBinding alloc] initWithDataType:MADDataTypeInteger
+																		 fieldIndex:8
+																			  value:@1];
+	bindQuery.binaryBindings = [NSMutableArray arrayWithObject:binding];
+	error = nil;
+	id bindFailure = [table runSelectQuery:bindQuery error:&error];
+	MAD_PASS(bindFailure == nil, "bind failure answers nil");
+	MAD_PASS_EQUAL(error.domain, MADDatabaseSqlite3ErrorDomain, "bind failure uses the sqlite domain");
+	MAD_PASS(error.code == MADDatabaseSqlite3ErrorExecuteFailed, "bind failure uses ExecuteFailed");
+	MAD_PASS(error.localizedFailureReason.length > 0, "bind failure has a reason");
+
+	MADFlatSelectQuery *decimalConversion = queryWithSQL(@"SELECT 'NaN' AS v");
+	decimalConversion.resultDataType = MADDataTypeDecimal;
+	error = nil;
+	id invalidDecimal = [table runSelectQuery:decimalConversion error:&error];
+	MAD_PASS(invalidDecimal == nil, "an unrepresentable decimal answers nil");
+	MAD_PASS_EQUAL(error.domain, MADDatabaseSqlite3ErrorDomain, "unrepresentable decimal uses the sqlite domain");
+	MAD_PASS(error.code == MADDatabaseSqlite3ErrorValueUnrepresentable, "unrepresentable decimal uses ValueUnrepresentable");
+	MADSelectRemoveTempDirectory(directory);
+}
+
+static void testRunSelectQueryErrorReportsDecimalArithmeticAndValueFailures(void) {
+	NSURL *directory = MADSelectMakeTempDirectory();
+	MADDataTableFast *table = MADSelectFastTable(directory);
+	MADDataColumn *column = [MADDataColumn newDataColumnWithIdentifier:@"amount"];
+	column.fieldName = column.identifier;
+	column.type = MADDataTypeDecimal;
+	[table addColumn:column];
+	NSString *amountKey = table.columnKeys[0];
+	NSString *tableName = table.tableName;
+	for (NSString *text in @[@"1", @"-15.25", @"-16.25"]) {
+		[table addRowWithDataForFieldKeys:@{@"amount": [NSDecimalNumber decimalNumberWithString:text]}];
+	}
+	NSError *error = nil;
+	id negativeSum = [table runSelectQuery:MADSelectDecimalAggregateQuery([NSString stringWithFormat:@"SELECT mad_decimal_sum(%@) FROM %@", amountKey, tableName])
+									 error:&error];
+	MAD_PASS(error == nil, "the negative exact sum succeeds");
+	MAD_PASS_EQUAL(MADDecimalCanonicalString([(NSDecimalNumber *)negativeSum stringValue]), @"-30.5", "negative exact sum is exact");
+
+	MADDataTableFast *overflowTable = [[MADDataTableFast alloc] initWithId:8 cacheDirectory:directory];
+	MADDataColumn *overflowColumn = [MADDataColumn newDataColumnWithIdentifier:@"amount"];
+	overflowColumn.fieldName = overflowColumn.identifier;
+	overflowColumn.type = MADDataTypeDecimal;
+	[overflowTable addColumn:overflowColumn];
+	[overflowTable addRowWithDataForFieldKeys:@{@"amount": [NSDecimalNumber decimalNumberWithString:@"99999999999999999999999999999999999999"]}];
+	[overflowTable addRowWithDataForFieldKeys:@{@"amount": [NSDecimalNumber decimalNumberWithString:@"99999999999999999999999999999999999998"]}];
+	error = nil;
+	id overflow = [overflowTable runSelectQuery:MADSelectDecimalAggregateQuery([NSString stringWithFormat:@"SELECT mad_decimal_sum(%@) FROM %@",
+																				 overflowTable.columnKeys[0], overflowTable.tableName])
+										  error:&error];
+	MAD_PASS(overflow == nil, "overflow answers nil");
+	MAD_PASS(error != nil, "overflow reports an error");
+	MAD_PASS_EQUAL(error.domain, MADDatabaseSqlite3ErrorDomain, "overflow uses the sqlite domain");
+	MAD_PASS(error.code == MADDatabaseSqlite3ErrorExecuteFailed, "overflow uses ExecuteFailed");
+	MAD_PASS(error.localizedFailureReason.length > 0, "overflow has a reason");
+
+	MADDataTableFast *nonFiniteTable = [[MADDataTableFast alloc] initWithId:9 cacheDirectory:directory];
+	MADDataColumn *nonFiniteColumn = [MADDataColumn newDataColumnWithIdentifier:@"amount"];
+	nonFiniteColumn.fieldName = nonFiniteColumn.identifier;
+	nonFiniteColumn.type = MADDataTypeDecimal;
+	[nonFiniteTable addColumn:nonFiniteColumn];
+	[nonFiniteTable addRowWithDataForFieldKeys:@{@"amount": [NSDecimalNumber decimalNumberWithString:@"NaN"]}];
+	error = nil;
+	id nonFinite = [nonFiniteTable runSelectQuery:MADSelectDecimalAggregateQuery([NSString stringWithFormat:@"SELECT mad_decimal_sum(%@) FROM %@",
+																				  nonFiniteTable.columnKeys[0], nonFiniteTable.tableName])
+											error:&error];
+	MAD_PASS(nonFinite == nil, "non-finite answers nil");
+	MAD_PASS(error != nil, "non-finite reports an error");
+	MAD_PASS_EQUAL(error.domain, MADDatabaseSqlite3ErrorDomain, "non-finite uses the sqlite domain");
+	MAD_PASS(error.code == MADDatabaseSqlite3ErrorExecuteFailed, "non-finite uses ExecuteFailed");
+	MAD_PASS(error.localizedFailureReason.length > 0, "non-finite has a reason");
+	MADSelectRemoveTempDirectory(directory);
+}
+
 MAD_TEST_MAIN("MADDataTableFastSelectTests",
 	MAD_TEST(testGroupKeysProducePositionalColumnValuePairs),
 	MAD_TEST(testEmptyGroupKeysProduceAnEmptyClause),
@@ -280,4 +511,11 @@ MAD_TEST_MAIN("MADDataTableFastSelectTests",
 	MAD_TEST(testSelectLimitOffsetWithATextColumnOrdersWithLSASC),
 	MAD_TEST(testSelectLimitOffsetWithANumericColumnOrdersPlainly),
 	MAD_TEST(testEnumeratorOrdersNumericKeysNumerically),
-	MAD_TEST(testEnumeratorOrdersTextKeysCaseInsensitively));
+	MAD_TEST(testEnumeratorOrdersTextKeysCaseInsensitively),
+	MAD_TEST(testDecimalColumnRoundTripsExactValues),
+	MAD_TEST(testDecimalColumnSortsNumerically),
+	MAD_TEST(testDecimalAggregatesAreExact),
+	MAD_TEST(testDecimalGroupKeyEqualityUsesCanonicalValue),
+	MAD_TEST(testDecimalAggregateRejectsNonFiniteValue),
+	MAD_TEST(testRunSelectQueryErrorDistinguishesEmptyNullZeroAndFailures),
+	MAD_TEST(testRunSelectQueryErrorReportsDecimalArithmeticAndValueFailures));

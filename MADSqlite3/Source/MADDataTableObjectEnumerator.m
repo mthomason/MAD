@@ -18,6 +18,8 @@
 #import <Foundation/NSPathUtilities.h>
 #import <Foundation/NSKeyValueCoding.h>
 #import <Foundation/NSValue.h>
+#import <Foundation/NSError.h>
+#import <Foundation/NSBundle.h>
 
 #import <MADFoundation/MADDataColumn.h>
 
@@ -33,92 +35,148 @@
 	@property (nonatomic, strong) NSDictionary <NSString *, MADDataColumn *> *columns;
 	@property (nonatomic, strong) NSArray <NSString *> *columnKeys;
 
-	@property (nonatomic, strong) MADDatabaseSqlite3 *databaseForQuery;
+	@property (nonatomic, strong, nullable) MADDatabaseSqlite3 *databaseForQuery;
 	@property (nonatomic, strong) NSMutableArray *fastEnumerationObjects;
+	@property (nonatomic, readwrite, copy, nullable) NSError *error;
 
 @end
 
 @implementation MADDataTableObjectEnumerator {
 	sqlite3_stmt *_statement;
 	BOOL _empty;
+	BOOL _exhausted;
 }
 
 - (void)dealloc {
-	sqlite3_finalize(_statement);
+	[self close];
 	[_fastEnumerationObjects removeAllObjects];
-	_databaseForQuery = nil;
 }
 
-- (instancetype)initWithDatabaseConnection:(MADDatabaseConnection *)databaseConnection
-								   columns:(NSDictionary <NSString *, MADDataColumn *> *)columns
-								columnKeys:(NSArray <NSString *> *)columnKeys
-									 query:(MADQuery *)query {
+- (NSError *)errorForCode:(NSInteger)code message:(nullable NSString *)message {
+	return [NSError errorWithDomain:NSStringFromClass([self class])
+							   code:code
+						   userInfo:@{ NSLocalizedDescriptionKey: message ?: @"The cached row could not be read." }];
+}
+
+- (nullable instancetype)initWithDatabaseConnection:(MADDatabaseConnection *)databaseConnection
+											columns:(NSDictionary <NSString *, MADDataColumn *> *)columns
+										 columnKeys:(NSArray <NSString *> *)columnKeys
+											  query:(MADQuery *)query
+											  error:(NSError * _Nullable __autoreleasing *)error {
 	if (self = [super init]) {
 
 		NSMutableArray *fastEnumerationObjects = [[NSMutableArray alloc] init];
 		self.fastEnumerationObjects = fastEnumerationObjects;
+		_exhausted = NO;
 
 		MADDatabaseSqlite3 *database = [[MADDatabaseSqlite3 alloc] init];
 		[database setDatabaseConnection:databaseConnection];
 		[database openDatabase];
 		self.databaseForQuery = database;
 
-		_empty = columnKeys.count == 0;
+		_empty = columnKeys.count == 0 || columns.count == 0;
 		if (!_empty) {
 			self->_statement = NULL;
 			NSString *sql = [query getSql:nil];
+			if (sql.length == 0) {
+				NSError *sqlError = [self errorForCode:-782 message:NSLocalizedString(@"The cached row query produced no SQL.", @"Error when the cached row query has no SQL text.")];
+				if (error != NULL) *error = sqlError;
+				[self close];
+				return nil;
+			}
 			char *queryString = sqlite3_mprintf("%s", sql.UTF8String);
-			sqlite3_prepare_v2(self.databaseForQuery->_database, queryString, -1, &_statement, NULL);
+			int prepareResult = sqlite3_prepare_v2(self.databaseForQuery->_database, queryString, -1, &_statement, NULL);
+			if (prepareResult != SQLITE_OK) {
+				const char *detail = sqlite3_errmsg(self.databaseForQuery->_database);
+				NSError *prepareError = [self errorForCode:-782
+					message:[NSString stringWithFormat:@"The cached row query could not be prepared: %s", detail ?: sqlite3_errstr(prepareResult)]];
+				sqlite3_free(queryString);
+				if (error != NULL) *error = prepareError;
+				[self close];
+				return nil;
+			}
 			sqlite3_free(queryString);
 		}
-		
+
 		NSArray <NSString *> *retainedColumKeys = [[NSArray alloc] initWithArray:columnKeys];
 		self.columnKeys = retainedColumKeys;
-		
+
 		NSDictionary *retainedColumns = [[NSDictionary alloc] initWithDictionary:columns];
 		self.columns = retainedColumns;
 	}
 	return self;
 }
 
+- (nullable instancetype)initWithDatabaseConnection:(MADDatabaseConnection *)databaseConnection
+											columns:(NSDictionary <NSString *, MADDataColumn *> *)columns
+										 columnKeys:(NSArray <NSString *> *)columnKeys
+											 query:(MADQuery *)query {
+	return [self initWithDatabaseConnection: databaseConnection
+									columns: columns
+								 columnKeys: columnKeys
+									  query: query
+									  error: NULL];
+}
+
+- (void)close {
+	if (_statement != NULL) {
+		sqlite3_finalize(_statement);
+		_statement = NULL;
+	}
+	MADDatabaseSqlite3 *database = self.databaseForQuery;
+	if (database != nil) {
+		[database closeDatabaseConnectionIfOpen];
+		self.databaseForQuery = nil;
+	}
+}
+
 - (NSArray *)allObjects {
 	NSMutableArray *results = [[NSMutableArray alloc] init];
-	if (!_empty) {
-		while (sqlite3_step(_statement) == SQLITE_ROW) {
-			[results addObject:self.currentObject];
-		}
+	id object = nil;
+	while ((object = [self nextObject]) != nil) {
+		[results addObject: object];
 	}
 	return results;
 }
 
 - (id)nextObject {
-	BOOL success;
-	if (!_empty) {
-		success = sqlite3_step(_statement) == SQLITE_ROW;
-	} else {
-		success = NO;
+	if (_empty || _exhausted || _statement == NULL) return nil;
+	int stepResult = sqlite3_step(_statement);
+	if (stepResult == SQLITE_ROW) {
+		return [self currentObject];
 	}
-	return success ? [self currentObject] : nil;
+	_exhausted = YES;
+	if (stepResult != SQLITE_DONE) {
+		const char *detail = self.databaseForQuery != nil
+			? sqlite3_errmsg(self.databaseForQuery->_database) : NULL;
+		self.error = [self errorForCode:stepResult
+			message:[NSString stringWithFormat:@"The cached row could not be read: %s", detail ?: sqlite3_errstr(stepResult)]];
+	}
+	return nil;
 }
 
 - (NSUInteger)countByEnumeratingWithState:(NSFastEnumerationState *)state
 								  objects:(id __unsafe_unretained *)stackbuf
 									count:(NSUInteger)len {
-	
+
 	NSUInteger i = 0;
 	int stepResult;
-	
-	if(state->state == 0) {
+
+	if (state->state == 0) {
 		state->state = 1;
 		state->mutationsPtr = &state->extra[0];
+		if (_statement == NULL) return 0;
 		sqlite3_reset(_statement);
+		_exhausted = NO;
+		self.error = nil;
+		[self.fastEnumerationObjects removeAllObjects];
 	}
-	
+
 	if (state->state != 2) {
 		state->itemsPtr = stackbuf;
-		
+
 		[self.fastEnumerationObjects removeAllObjects];
-		
+
 		for (i = 0; i<len; i++) {
 			@autoreleasepool {
 				stepResult = sqlite3_step(_statement);
@@ -137,6 +195,10 @@
 					state->state = 2;
 					break;
 				} else {
+					const char *detail = self.databaseForQuery != nil
+						? sqlite3_errmsg(self.databaseForQuery->_database) : NULL;
+					self.error = [self errorForCode:stepResult
+						message:[NSString stringWithFormat:@"The cached row could not be read: %s", detail ?: sqlite3_errstr(stepResult)]];
 					sqlite3_reset(_statement);
 					stackbuf[i] = nil;
 					state->state = 2;
@@ -154,9 +216,10 @@
 	int columnCounter = 0;
 	for (NSString *key in _columnKeys) {
 		@autoreleasepool {
-			__kindof NSObject <NSCopying, NSSecureCoding> *columnValue = [MADDatabaseSqlite3 databaseResultValue:_statement
-																									columnNumber:columnCounter];
 			MADDataColumn *dataColumn = [_columns objectForKey:key];
+			__kindof NSObject <NSCopying, NSSecureCoding> *columnValue = [MADDatabaseSqlite3 databaseResultValue:_statement
+																									columnNumber:columnCounter
+																										dataType:dataColumn.type];
 			[currentObject setValue:columnValue forKey:dataColumn.identifier];
 			columnCounter++;
 		}

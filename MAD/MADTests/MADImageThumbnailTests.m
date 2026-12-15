@@ -105,6 +105,15 @@
 	self.lastDrawnRect = pageRect;
 }
 
+- (BOOL)drawPageAtIndex:(NSUInteger)index
+				 inRect:(CGRect)pageRect
+withTransparentBackground:(BOOL)transparentBackground
+				  error:(NSError * __autoreleasing *)error {
+	if (error != NULL) *error = nil;
+	[self drawPageAtIndex:index inRect:pageRect withTransparentBackground:transparentBackground];
+	return YES;
+}
+
 @end
 
 // A renderer that draws the way the real one bounds-checks: a valid page fills with
@@ -123,6 +132,15 @@
 	if (index >= self.pageCount) return;
 	[[UIColor blueColor] setFill];
 	UIRectFill(pageRect);
+}
+
+- (BOOL)drawPageAtIndex:(NSUInteger)index
+					 inRect:(CGRect)pageRect
+withTransparentBackground:(BOOL)transparentBackground
+				  error:(NSError * __autoreleasing *)error {
+	if (error != NULL) *error = nil;
+	[self drawPageAtIndex:index inRect:pageRect withTransparentBackground:transparentBackground];
+	return YES;
 }
 
 @end

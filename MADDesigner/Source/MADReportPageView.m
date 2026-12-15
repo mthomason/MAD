@@ -20,6 +20,7 @@
 #import <MAD/MADImageThumbnail.h>
 #import <MAD/MADPrintPageRenderer.h>
 
+#import <UIKit/UIGraphics.h>
 #import <UIKit/UILabel.h>
 #import <UIKit/UIColor.h>
 #import <QuartzCore/QuartzCore.h>
@@ -82,7 +83,16 @@ static const CGFloat PageCounterBuffer = 10.0;
 		id <MADReportPageViewProtocol> delegatePage = self.delegatePage;
 		MADPrintPageRenderer * _Nullable printPageRenderer = [delegatePage printPageRenderer];
 		if (printPageRenderer == nil) return;
-		[printPageRenderer drawPageAtIndex:((NSInteger)delegatePage.pageNumber) - 1 inRect:self.bounds];
+		NSError *renderError = nil;
+		if (![printPageRenderer drawPageAtIndex:((NSInteger)delegatePage.pageNumber) - 1
+										 inRect:self.bounds
+										  error:&renderError]) {
+			os_log_error(GetDesignerLog(), "Could not render report page: %@", renderError);
+			// Do not leave earlier elements visible as if the page succeeded.
+			[[UIColor whiteColor] setFill];
+			UIRectFill(self.bounds);
+			return;
+		}
 		
 		if (delegatePage.pageNumber != 1) return;
 		
@@ -92,6 +102,10 @@ static const CGFloat PageCounterBuffer = 10.0;
 		dispatch_async(dispatch_get_main_queue(), ^{
 			NSURL *thumbnailURL = [[delegatePage thumbnailURL] copy];
 			UIImage *thumbnail = [MADImageThumbnail newImageThumbnailWithRenderer:renderer];
+			if (thumbnail == nil) {
+				os_log_error(GetDesignerLog(), "Could not render the thumbnail for %@; keeping any existing file.", thumbnailURL);
+				return;
+			}
 
 			os_log_debug(GetDesignerLog(), "%s: Created thumbnail", __PRETTY_FUNCTION__);
 

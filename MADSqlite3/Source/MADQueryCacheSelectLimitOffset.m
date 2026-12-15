@@ -7,7 +7,6 @@
 //
 
 #import "MADQueryCacheSelectLimitOffset.h"
-#import <dispatch/dispatch.h>
 #import <Foundation/NSString.h>
 #import <Foundation/NSException.h>
 #import <Foundation/NSDictionary.h>
@@ -34,89 +33,61 @@
 						   columns: (NSDictionary <NSString *, MADDataColumn *> *)columns {
 	if (self = [super initWithObject:nil]) {
 
-		NSString *(^sqlSelect)(void);
-		sqlSelect = ^() {
-			NSMutableString *sql = [[NSMutableString alloc] initWithString:@"SELECT "];
-			if (columnKeys.count == 0) {
-				[sql appendString: @" rowid FROM "];
+		NSMutableString *sql = [[NSMutableString alloc] initWithString:@"SELECT "];
+		if (columnKeys.count == 0) {
+			[sql appendString: @" rowid FROM "];
+			[sql appendString: tableName];
+		} else {
+			NSUInteger columnCounter = 0;
+			for (NSString *key in columnKeys) {
+				if (columnCounter != 0) {
+					[sql appendString:@", "];
+				}
+				[sql appendFormat:@"\"%@\"", key];
+				columnCounter++;
+			}
+			if (dropRowID) {
+				[sql appendString: @" FROM "];
 				[sql appendString: tableName];
 			} else {
-				
-				NSUInteger columnCounter = 0;
-				for (NSString *key in columnKeys) {
-					if (columnCounter != 0) {
-						[sql appendString:@", "];
-					}
-					[sql appendFormat:@"\"%@\"", key];
-					columnCounter++;
-				}
-				if (dropRowID) {
-					[sql appendString: @" FROM "];
-					[sql appendString: tableName];
-				} else {
-					[sql appendString: @", rowid FROM "];
-					[sql appendString: tableName];
-				}
+				[sql appendString: @", rowid FROM "];
+				[sql appendString: tableName];
 			}
-			return sql;
-		};
-		
-		dispatch_queue_t queueHigh = dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_HIGH, 0);
-		dispatch_group_t group = dispatch_group_create();
-		dispatch_group_enter(group);
-		
-		__block NSString *sqlSelectText;
-		
-		dispatch_group_async(group, queueHigh, ^{
-			sqlSelectText = sqlSelect();
-		});
-		
-		__block NSString *sqlOrderByText;
-		
-		dispatch_group_async(group, queueHigh, ^{
-			if (sortDescriptors.count > 0) {
-				NSMutableString *sql = [[NSMutableString alloc] initWithString:@""];
-				NSUInteger sortCounter = 0;
-				[sql appendString:@" ORDER BY "];
-				for (NSSortDescriptor *sortDescriptor in sortDescriptors) {
-					if (sortCounter != 0) [sql appendString:@", "];
-					
-					// The column's own MADDataType picks the collation: text keys
-					// order under LSASC, everything else plainly.  A column this
-					// query was not handed sorts plainly rather than guessing one.
-					// The column type -- never nativeType, which is the driver's
-					// own code -- is what the report formatter's group-key
-					// comparison agrees with (docs/project/registers/BUGS.md, "The cache's ORDER BY
-					// ignores column types").
-					MADDataColumn *dataColumn = nil;
-					if (columns) {
-						NSString *key = sortDescriptor.key;
-						dataColumn = columns[key];
-						key = nil;
-					}
-					NSString *sortDescription = [MADDatabaseSqlite3 sortDescriptionForColumnType: (dataColumn != nil ? dataColumn.type : MADDataTypeNumber)
-																					   ascending: sortDescriptor.ascending];
-					[sql appendFormat:@"%@ %@", sortDescriptor.key, sortDescription];
-					sortCounter++;
+		}
+
+		if (sortDescriptors.count > 0) {
+			NSUInteger sortCounter = 0;
+			[sql appendString:@" ORDER BY "];
+			for (NSSortDescriptor *sortDescriptor in sortDescriptors) {
+				if (sortCounter != 0) [sql appendString:@", "];
+
+				// The column's own MADDataType picks the collation: text keys
+				// order under LSASC, everything else plainly.  A column this
+				// query was not handed sorts plainly rather than guessing one.
+				// The column type -- never nativeType, which is the driver's
+				// own code -- is what the report formatter's group-key
+				// comparison agrees with (docs/project/registers/BUGS.md, "The cache's ORDER BY
+				// ignores column types").
+				MADDataColumn *dataColumn = nil;
+				if (columns) {
+					NSString *key = sortDescriptor.key;
+					dataColumn = columns[key];
 				}
-				sqlOrderByText = sql;
-			} else {
-				sqlOrderByText = @"";
+				NSString *sortDescription = [MADDatabaseSqlite3 sortDescriptionForColumnType: (dataColumn != nil ? dataColumn.type : MADDataTypeNumber)
+																				   ascending: sortDescriptor.ascending];
+				[sql appendFormat:@"%@ %@", sortDescriptor.key, sortDescription];
+				sortCounter++;
 			}
-		});
-		
-		dispatch_group_leave(group);
-		dispatch_group_wait(group, DISPATCH_TIME_FOREVER);
-		
-		NSMutableString *sql = [[NSMutableString alloc] initWithString:sqlSelectText];
-		[sql appendString:sqlOrderByText];
-		
+		}
+
 		if (limit == NSNotFound && offset == NSNotFound) {
-			
+
 		} else if (offset == NSNotFound) {
-			[sql appendFormat:@" LIMIT %ld ", (unsigned long)limit];
+			[sql appendFormat:@" LIMIT %llu ", (unsigned long long)limit];
+		} else if (limit == NSNotFound) {
+			[sql appendFormat:@" LIMIT -1 OFFSET %llu ", (unsigned long long)offset];
 		} else {
-			[sql appendFormat:@" LIMIT %ld OFFSET %ld ", (unsigned long)limit, (unsigned long)offset];
+			[sql appendFormat:@" LIMIT %llu OFFSET %llu ", (unsigned long long)limit, (unsigned long long)offset];
 		}
 		
 		self.sql = sql;

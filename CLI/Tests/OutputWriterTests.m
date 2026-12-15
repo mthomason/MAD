@@ -620,6 +620,103 @@ static void MADCTestColor(void) {
 	MADCTestDoesNotContain(plain, @"\x1b", @"color is off by default");
 }
 
+static void MADCTestStreamingWriters(void) {
+	NSArray<MADQueryColumn *> *columns = @[
+		MADCTestColumn(@"id", MADQueryValueKindInteger),
+		MADCTestColumn(@"name", MADQueryValueKindText),
+		MADCTestColumn(@"amount", MADQueryValueKindNumber),
+	];
+	NSArray<NSArray *> *rows = @[
+		@[ @1, @"a,b", @"12.3400" ],
+		@[ @2, @"He said \"hi\"\nnext", @"0.50" ],
+		@[ @3, [NSNull null], @"" ],
+	];
+	MADQueryResult *result = MADCTestResult(columns, rows);
+
+	// CSV: the streaming writer's bytes equal the materialized writer's.
+	NSString *csvMaterialized = MADCTestOutput(result, ^(MADCLIRowOptions *options) {
+		options.format = MADCLIRowFormatCSV;
+	});
+	NSError *error = nil;
+	__block NSUInteger csvIndex = 0;
+	NSString *csvStreamed = MADCTestCapture(^NSError * _Nullable(FILE *file) {
+		return [MADCLIRowWriter writeCSVForColumns: columns nextRow:^NSArray * _Nullable(NSError * _Nullable __autoreleasing *rowError) {
+			(void)rowError;
+			if (csvIndex >= rows.count) return nil;
+			return rows[csvIndex++];
+		} toFile: file];
+	}, &error);
+	MADCTestExpect(error == nil, [NSString stringWithFormat: @"streamed CSV failed: %@", error]);
+	MADCTestEqualStrings(csvStreamed, csvMaterialized, @"streamed CSV equals the materialized bytes");
+
+	// NDJSON: the streaming writer's lines equal the materialized lines.
+	NSString *ndjsonMaterialized = MADCTestOutput(result, ^(MADCLIRowOptions *options) {
+		options.format = MADCLIRowFormatNDJSON;
+	});
+	__block NSUInteger ndjsonIndex = 0;
+	NSString *ndjsonStreamed = MADCTestCapture(^NSError * _Nullable(FILE *file) {
+		return [MADCLIRowWriter writeNDJSONForColumns: columns
+											 rowCount: rows.count
+											truncated: NO
+											  nextRow:^NSArray * _Nullable(NSError * _Nullable __autoreleasing *rowError) {
+			(void)rowError;
+			if (ndjsonIndex >= rows.count) return nil;
+			return rows[ndjsonIndex++];
+		} toFile: file];
+	}, &error);
+	MADCTestExpect(error == nil, [NSString stringWithFormat: @"streamed NDJSON failed: %@", error]);
+	MADCTestEqualStrings(ndjsonStreamed, ndjsonMaterialized, @"streamed NDJSON equals the materialized bytes");
+
+	// JSON: the shell-streamed object carries the same JSON values as the materialized object.
+	NSArray<MADQueryColumn *> *selected = @[ columns[2], columns[0] ];
+	MADQueryResult *selectedResult = MADCTestResult(selected, @[ @[ @"12.3400", @1 ], @[ @"0.50", @2 ], @[ @"", @3 ] ]);
+	NSString *jsonMaterialized = MADCTestOutput(selectedResult, ^(MADCLIRowOptions *options) {
+		options.format = MADCLIRowFormatJSON;
+	});
+	NSString *marker = @"__MAD_TEST_ROWS__";
+	NSDictionary *shell = [MADCLIRowWriter JSONShellObjectForColumns: selected
+															 rowCount: rows.count
+															 returned: rows.count
+															truncated: NO
+														   rowsMarker: marker];
+	__block NSUInteger jsonIndex = 0;
+	NSString *jsonStreamed = MADCTestCapture(^NSError * _Nullable(FILE *file) {
+		return [MADCLIRowWriter writeJSONForColumns: selected
+										 shellObject: shell
+										  rowsMarker: marker
+											 nextRow:^NSArray * _Nullable(NSError * _Nullable __autoreleasing *rowError) {
+			(void)rowError;
+			if (jsonIndex >= rows.count) return nil;
+			NSArray *row = rows[jsonIndex++];
+			return @[ row[2], row[0] ];
+		} toFile: file];
+	}, &error);
+	MADCTestExpect(error == nil, [NSString stringWithFormat: @"streamed JSON failed: %@", error]);
+	id streamedObject = MADCTestJSON(jsonStreamed);
+	id materializedObject = MADCTestJSON(jsonMaterialized);
+	MADCTestEqualObjects(streamedObject, materializedObject, @"streamed JSON equals the materialized object");
+
+	// A read failure from the row provider is propagated and stops the stream.
+	NSError *providerError = [NSError errorWithDomain: @"MADTest" code: 42 userInfo: nil];
+	__block BOOL failedOnce = NO;
+	NSError *streamError = nil;
+	NSString *partial = MADCTestCapture(^NSError * _Nullable(FILE *file) {
+		__block NSUInteger index = 0;
+		return [MADCLIRowWriter writeCSVForColumns: columns nextRow:^NSArray * _Nullable(NSError * _Nullable __autoreleasing *rowError) {
+			if (index == 0) {
+				index++;
+				return rows[0];
+			}
+			if (rowError != NULL) *rowError = providerError;
+			failedOnce = YES;
+			return nil;
+		} toFile: file];
+	}, &streamError);
+	MADCTestExpect(streamError == providerError, @"a provider read error propagates from the CSV stream");
+	MADCTestExpect(failedOnce, @"the provider was asked for the failing row");
+	MADCTestExpect(partial.length < csvMaterialized.length, @"the failed stream did not emit the rest of the result");
+}
+
 int main(void) {
 	@autoreleasepool {
 		MADCTestFormatTokens();
@@ -641,6 +738,7 @@ int main(void) {
 		MADCTestWidthOverflow();
 		MADCTestDataFormatsIgnorePage();
 		MADCTestColor();
+		MADCTestStreamingWriters();
 	}
 
 	if (MADCTestFailureCount > 0) {

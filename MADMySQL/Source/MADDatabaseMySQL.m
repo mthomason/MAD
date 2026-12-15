@@ -53,7 +53,9 @@
 
 @end
 
-@implementation MADDatabaseMySQL
+@implementation MADDatabaseMySQL {
+	BOOL (^_queryCancellationCheck)(void);
+}
 
 @dynamic databaseConnection;
 
@@ -349,7 +351,13 @@
 	myFetch.delegate = self;
 	
 	NSError *fetchError = nil;
-	[myFetch fetchWithCommand: sql dataTable: dataTable onConnection:dbconn extendedNames:YES error: &fetchError];
+	MADMySQLConnection *session = dbconn;
+	session.queryCancellationCheck = _queryCancellationCheck;
+	@try {
+		[myFetch fetchWithCommand: sql dataTable: dataTable onConnection:dbconn extendedNames:YES error: &fetchError];
+	} @finally {
+		session.queryCancellationCheck = nil;
+	}
 
 	// The SQL is built and has run, so the session this driver was holding for
 	// -newSafeLiteral: is no longer needed -- and this driver keeps no idle connection.
@@ -395,10 +403,15 @@
 		NSError * __autoreleasing sqlError = nil;
 		NSString *queryString = [query getSql:self error:&sqlError];
 		if (queryString != nil && queryString.length > 0 && sqlError == nil) {
-			[myFetch fetchWithCommand:queryString
-							 dataTable:dataTable
-						  onConnection:dbconn
-								 error:&sqlError];
+			dbconn.queryCancellationCheck = _queryCancellationCheck;
+			@try {
+				[myFetch fetchWithCommand:queryString
+								 dataTable:dataTable
+							  onConnection:dbconn
+									 error:&sqlError];
+			} @finally {
+				dbconn.queryCancellationCheck = nil;
+			}
 		}
 		if (sqlError) {
 			if (error != NULL) {
@@ -422,6 +435,10 @@
 }
 
 - (NSString *)domain { return NSStringFromClass([self class]); }
+
+- (void)setQueryCancellationCheck:(nullable BOOL (^)(void))check {
+	_queryCancellationCheck = [check copy];
+}
 
 - (void)closeConnection:(id)process {
 	// Dropped before the close, so nothing can escape a literal through a session that is

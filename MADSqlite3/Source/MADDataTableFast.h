@@ -13,7 +13,7 @@
 #import <MADAPI/MADAliases.h>
 
 @protocol MADCacheProtocol, MADDataProtocol, MADQueryDataBindingProtocol;
-@class MADQuery, MADDatabaseSqlite3;
+@class MADQuery, MADDatabaseSqlite3, MADDataTableObjectEnumerator;
 
 NS_ASSUME_NONNULL_BEGIN
 
@@ -40,14 +40,32 @@ NS_ASSUME_NONNULL_BEGIN
 /// instead of reaching for the application delegate.  `nil` keeps the existing
 /// behaviour: the cache delegate's directory, or the app's local cache directory.
 - (instancetype)initWithId:(NSUInteger)objectId cacheDirectory:(nullable NSURL *)cacheDirectory;
+/// Sets the generation token before the first connection opens, so a caller
+/// supplying its own cache directory never creates a tag-named side file.
+- (instancetype)initWithId:(NSUInteger)objectId
+		cacheFileIdentifier:(nullable NSString *)cacheFileIdentifier
+			 cacheDirectory:(nullable NSURL *)cacheDirectory;
 
 - (NSString *)tableName;
 - (nullable NSString *)columnKeyForColumnName:(NSString *)columnName;
 - (NSArray <NSDictionary <NSString *, MADResult *> *> *)whereClauseForGroupKeys:(NSArray <MADResult *> *)groupKeys;
 
 /// The first column's value for the query's first row, or nil when the query yields
-/// no row (or cannot run).
+/// no row (or cannot run).  Kept for callers that only need a value; the error
+/// variant distinguishes an empty result (nil, no error), SQL NULL (@c NSNull), a
+/// valid zero (@c \@0), and a prepare, bind, step or conversion failure (nil with
+/// @c error set).
 - (nullable __kindof NSObject <NSCopying, NSSecureCoding> *)runSelectQuery:(MADQuery <MADQueryDataBindingProtocol> *)query;
+
+/// Runs a select query and reports its failure through @c error.  Returns nil with
+/// no error when the query completes without a row; SQL NULL is NSNull.
+- (nullable __kindof NSObject <NSCopying, NSSecureCoding> *)runSelectQuery:(MADQuery <MADQueryDataBindingProtocol> *)query
+																	   error:(NSError * _Nullable __autoreleasing *)error;
+
+/// The group-key rows.  The error variant reports SQL generation, prepare, bind,
+/// step and conversion failures instead of returning a partial array.
+- (nullable NSArray <__kindof NSDictionary *> *)objectsForGroupKeys:(NSArray *)groupKeys
+															   error:(NSError * _Nullable __autoreleasing *)error;
 
 /// The cell's row, or nil with `error` set when the column is unknown or the read
 /// fails -- the same nil-on-failure shape as the base `-dataForRow:error:`.
@@ -58,6 +76,15 @@ NS_ASSUME_NONNULL_BEGIN
 /// Overrides MADDataTableCursoring.  A table with no columns has nothing to walk, so
 /// this subclass answers nil where the protocol's declaration promises an enumerator.
 - (nullable NSEnumerator *)objectEnumerator;
+
+/// A streaming enumerator over the table in its current sort order, skipping
+/// `offset` rows and returning at most `limit` rows (NSNotFound for every
+/// remaining row).  The slice is applied by SQLite rather than by advancing the
+/// cursor, so a page never reads the rows before it.  Nil without an error means
+/// the table has no columns to walk.
+- (nullable MADDataTableObjectEnumerator *)objectEnumeratorFromRow:(NSUInteger)offset
+															  limit:(NSUInteger)limit
+															  error:(NSError * _Nullable __autoreleasing *)error;
 
 /// A page draw wraps its cell reads in one read transaction on the selects
 /// connection so that each -dataForRow:column:error: call does not pay

@@ -123,54 +123,87 @@ static inline CGRect SectionBounds(CGRect pageRect, CGFloat sectionHeight,
 	// to run for it: sort the rows, then lay the report out.  MADPrintPageRenderer
 	// draws from the document's own formatter -- not from a second one built alongside
 	// it -- so this is the formatter that has to be formatted.
-	[document prepareForQuery];
-
 	int64_t renderQueryIdentifier = [document respondsToSelector: @selector(renderQueryIdentifier)]
 		? document.renderQueryIdentifier : 0;
 	RptqDocument *model = document.activeDocumentModel;
 	RptqQuery *renderQuery = nil;
-	MADDataResult *renderResult = nil;
 	if (renderQueryIdentifier != 0) {
 		renderQuery = (RptqQuery *)[document.storeContext objectForEntity: NSStringFromClass([RptqQuery class])
 																identifier: renderQueryIdentifier];
-		renderResult = document.nodeResults[@(renderQueryIdentifier)];
 	}
 	if (renderQuery == nil) {
 		renderQuery = model.rootQuery ?: model.defaultDatabase.defaultQuery;
 	}
 	BOOL nodeScoped = renderQuery != nil && ![renderQuery isLayoutRootInDocument: model];
-	if (nodeScoped) {
-		// A leaf/intermediate node owns its retained result.  If it has none, do not
-		// substitute the root table (or its pin): that would silently render another
-		// query's rows under this node's layout.
-		renderResult = renderQueryIdentifier != 0 ? document.nodeResults[@(renderQueryIdentifier)] : nil;
-	} else {
-		if (renderResult == nil && [document respondsToSelector: @selector(pinnedRenderResult)]) {
+	// An export or a prepared pass may already have pinned a specific result.  It is
+	// authoritative for both root and node-scoped renders: re-reading nodeResults or
+	// currentResult here would allow a publication to swap the generation between the
+	// pin and the sort/format below.
+	BOOL explicitlyPinned = [document respondsToSelector: @selector(isRenderResultExplicitlyPinned)] &&
+							[document respondsToSelector: @selector(pinnedRenderResult)] &&
+							document.isRenderResultExplicitlyPinned;
+	BOOL canPinForRenderPass = [document respondsToSelector: @selector(pinRenderResult:)] &&
+							   [document respondsToSelector: @selector(makeRenderResultPinImplicit)];
+	BOOL preparedRootPin = NO;
+	// Windows Clang 20.1.8 + GNUstep-2.2 + ARC skips @finally on the normal return
+	// path; clean up in @catch and again after the block instead (MADQLExecutor).
+	@try {
+		MADDataResult *renderResult = nil;
+		if (explicitlyPinned) {
 			renderResult = document.pinnedRenderResult;
+		} else if (nodeScoped) {
+			// A leaf/intermediate node owns its retained result.  If it has none, do not
+			// substitute the root table (or its pin): that would silently render another
+			// query's rows under this node's layout.
+			renderResult = renderQueryIdentifier != 0 ? document.nodeResults[@(renderQueryIdentifier)] : nil;
+		} else {
+			// Capture one published generation before anything is sorted, and keep that
+			// snapshot through the format that follows.  A refresh that publishes during
+			// preparation must not leave the sorted snapshot paired with a newer result,
+			// and a stale implicit pin from an earlier render must not be sorted here.
+			MADDataResult *snapshot = document.currentResult;
+			if (snapshot != nil && canPinForRenderPass) {
+				[document pinRenderResult: snapshot];
+				preparedRootPin = YES;
+			} else if (snapshot == nil) {
+				// A reset or rebind may have cleared the published result while an
+				// older implicit pin survived; never let the new render read it.
+				if ([document respondsToSelector: @selector(unpinRenderResult)]) {
+					[document unpinRenderResult];
+				}
+			}
+			renderResult = snapshot;
 		}
+		MADDataTableFast *renderTable = renderResult.dataTable;
+		if (!nodeScoped && !explicitlyPinned && renderResult == nil && renderTable == nil) {
+			renderTable = document.dataTable;
+		}
+		MADReportFormatter *reportFormatter = document.reportFormatter;
+		if (renderQuery != nil && renderTable != nil) {
+			// A node-scoped render reads the pinned node result table, whose order must
+			// be the node's own group order.  A standard report's table is sorted the
+			// same way, through its single query.  Sorting with the query's sort
+			// descriptors is what the formatter's keyed row enumerator needs to find
+			// group boundaries at all.
+			MADDatabase *sortDatabase = [reportFormatter databaseForQuery: renderQuery] ?: document.database;
+			[renderTable sortUsingDescriptors: [renderQuery sortDescriptorsForDatabase: sortDatabase]];
+		}
+		CGRect bounds = [self pageBoundsForDocument: document];
+		CGRect trimBox = [self pageTrimBoxForDocument: document];
+		reportFormatter.overrideIdentifier = renderQueryIdentifier != 0 ? [NSString stringWithFormat: @"madpreview-q%lld", renderQueryIdentifier] : @"madpreview";
+		reportFormatter.didRefresh = YES;
+		reportFormatter.layoutSize = bounds.size;
+		[reportFormatter setMarginUsingPrintableRect: trimBox];
+		[document format];
+	} @catch (NSException *exception) {
+		if (preparedRootPin) {
+			[document makeRenderResultPinImplicit];
+		}
+		@throw;
 	}
-	MADDataTableFast *renderTable = renderResult.dataTable;
-	if (!nodeScoped && renderTable == nil) {
-		renderTable = document.dataTable;
+	if (preparedRootPin) {
+		[document makeRenderResultPinImplicit];
 	}
-	MADReportFormatter *reportFormatter = document.reportFormatter;
-	if (renderQuery != nil && renderTable != nil) {
-		// A node-scoped render reads the pinned node result table, whose order must
-		// be the node's own group order.  A standard report's table is sorted the
-		// same way, through its single query.  Sorting with the query's sort
-		// descriptors is what the formatter's keyed row enumerator needs to find
-		// group boundaries at all.
-		MADDatabase *sortDatabase = [reportFormatter databaseForQuery: renderQuery] ?: document.database;
-		[renderTable sortUsingDescriptors: [renderQuery sortDescriptorsForDatabase: sortDatabase]];
-	}
-
-	CGRect bounds = [self pageBoundsForDocument: document];
-	CGRect trimBox = [self pageTrimBoxForDocument: document];
-	reportFormatter.overrideIdentifier = renderQueryIdentifier != 0 ? [NSString stringWithFormat: @"madpreview-q%lld", renderQueryIdentifier] : @"madpreview";
-	reportFormatter.didRefresh = YES;
-	reportFormatter.layoutSize = bounds.size;
-	[reportFormatter setMarginUsingPrintableRect: trimBox];
-	[document format];
 }
 
 + (instancetype)builderForDocument:(id <MADDocumentRenderProtocol>)document {
@@ -203,6 +236,21 @@ static inline CGRect SectionBounds(CGRect pageRect, CGFloat sectionHeight,
 - (MADReportPageRepresentation *)buildPageAtIndex:(NSUInteger)pageIndex
 									   inPageRect:(CGRect)pageRect
 											 draw:(MADReportPageElementDrawBlock)draw {
+	NSError *error = nil;
+	MADReportPageRepresentation *page = [self buildPageAtIndex:pageIndex
+													inPageRect:pageRect
+														  draw:draw
+														 error:&error];
+	if (error != nil) {
+		os_log_error(GetMadLog(), "%s Error: %@", __PRETTY_FUNCTION__, error);
+	}
+	return page;
+}
+
+- (MADReportPageRepresentation *)buildPageAtIndex:(NSUInteger)pageIndex
+									   inPageRect:(CGRect)pageRect
+											 draw:(MADReportPageElementDrawBlock)draw
+											error:(NSError * __autoreleasing *)error {
 
 	NSObject <MADPrintPageRendererDataSourceProtocol> *datasource = _dataSource;
 	MADReportFormatter *reportFormatter = datasource.reportFormatter;
@@ -238,18 +286,23 @@ static inline CGRect SectionBounds(CGRect pageRect, CGFloat sectionHeight,
 	MADReportPageRepresentation *pageRepresentation = [[MADReportPageRepresentation alloc] initWithNumberOfSections:0];
 
 	for (MADSectionRepresentation *pageSection in layoutEnumerator) {
-		RptqDocumentSection *documentSection = nodeScoped
-			? [renderQuery layoutSectionForType: pageSection.sectionType level: pageSection.groupLevel]
-			: nil;
-		if (documentSection == nil) {
-			// The root, a Standard Report, or a node band it does not own.
+		RptqDocumentSection *documentSection = nil;
+		if (nodeScoped) {
+			// A node owns its bands.  If it has no materialized section for this
+			// band (for example a layoutless legacy leaf), render the empty band
+			// the scoped formatter laid out -- never borrow the root's elements.
+			documentSection = [renderQuery layoutSectionForType: pageSection.sectionType level: pageSection.groupLevel];
+			if (documentSection == nil) continue;
+		} else {
 			documentSection = [document documentSectionForType: pageSection.sectionType
 													  andLevel: pageSection.groupLevel];
 		}
+		if (documentSection == nil) continue;
 
 		NSNumber *sectionIdentifier = @(documentSection.identifier);
 		CGRect rect = SectionBounds(pageRect, HeightWithVisibility([reportFormatter heightSection:sectionIdentifier], documentSection.visibility), documentSection.visibility, pageSection.sectionType, reportFormatter.numberOfPages, pageIndex, originY);
 
+		NSError *sectionError = nil;
 		MADReportSectionRepresentation *sectionRepresentation = [self buildSection: documentSection
 																			inRect: rect
 																		  pageRect: pageRect
@@ -259,7 +312,13 @@ static inline CGRect SectionBounds(CGRect pageRect, CGFloat sectionHeight,
 																		   ofPages: reportFormatter.numberOfPages
 																			offset: originY
 																	 offsetElement: offsetElement
-																			  draw: draw];
+																			  draw: draw
+																			 error: &sectionError];
+		if (sectionRepresentation == nil) {
+			[datasource commitReadTransaction];
+			if (error != NULL) *error = sectionError;
+			return nil;
+		}
 
 		[pageRepresentation addSection:sectionRepresentation];
 
@@ -280,7 +339,8 @@ static inline CGRect SectionBounds(CGRect pageRect, CGFloat sectionHeight,
 										 ofPages: (NSUInteger)numberOfPages
 										  offset: (CGFloat)originY
 								   offsetElement: (NSUInteger)offsetElement
-											draw: (MADReportPageElementDrawBlock)draw {
+											draw: (MADReportPageElementDrawBlock)draw
+										   error: (NSError * __autoreleasing *)error {
 
 	MADReportSectionRepresentation * _Nonnull sectionRepresentation = [[MADReportSectionRepresentation alloc] initWithNumberOfRows:1];
 	sectionRepresentation.type = pageSection.sectionType;
@@ -305,6 +365,10 @@ static inline CGRect SectionBounds(CGRect pageRect, CGFloat sectionHeight,
 																														itemID: pageSection.detailRowId];
 
 				__kindof MADPrintPageElement *drawingObject = [MADPrintPageElement newDocumentObject:dataReference];
+				if (drawingObject.renderError != nil) {
+					if (error != NULL) *error = drawingObject.renderError;
+					return nil;
+				}
 
 				// Where the element sits on the page: its own frame, offset by the
 				// section it lives in.  The line carries this frame, so a format that
@@ -329,10 +393,18 @@ static inline CGRect SectionBounds(CGRect pageRect, CGFloat sectionHeight,
 
 				[rowRepresentation addLine:line];
 			}
-			NSError *error = nil;
-			bool addedRow = [sectionRepresentation addRow:rowRepresentation error:&error];
-			if (!addedRow && error != nil) {
-				os_log_error(GetMadLog(), "%s", error.localizedDescription.UTF8String);
+			NSError *rowError = nil;
+			bool addedRow = [sectionRepresentation addRow:rowRepresentation error:&rowError];
+			if (!addedRow) {
+				if (rowError == nil) {
+					rowError = [NSError errorWithDomain:MADReportRenderErrorDomain
+												   code:MADReportRenderErrorPageBuildFailed
+											   userInfo:@{ NSLocalizedDescriptionKey:
+						NSLocalizedString(@"The report page could not add a row.", @"Error when a built report row cannot be added to its section.") }];
+				}
+				os_log_error(GetMadLog(), "%s", rowError.localizedDescription.UTF8String);
+				if (error != NULL) *error = rowError;
+				return nil;
 			}
 		}
 	}

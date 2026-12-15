@@ -94,33 +94,77 @@ static NSString *MADReportExporterCSVField(NSString *value) {
 	MADReportExportSource *source = [MADReportExportSource sourceWithDocument: document query: query error: error];
 	if (source == nil) return NO;
 
+	MADReportExportWriter *writer = [MADReportExportWriter streamingWriterToURL: url error: error];
+	if (writer == nil) return NO;
+
 	NSArray <NSString *> *columnKeys = source.columnKeys;
-	NSMutableString *out = [[NSMutableString alloc] init];
+	NSMutableString *buffer = [[NSMutableString alloc] initWithCapacity: 262144];
 
 	NSUInteger column = 0;
 	for (NSString *columnKey in columnKeys) {
-		if (column > 0) [out appendString: @","];
-		[out appendString: MADReportExporterCSVField(columnKey)];
+		if (column > 0) [buffer appendString: @","];
+		[buffer appendString: MADReportExporterCSVField(columnKey)];
 		column++;
 	}
-	[out appendString: MADReportExporterCSVLineEnding];
+	[buffer appendString: MADReportExporterCSVLineEnding];
 
-	NSEnumerator <NSDictionary <NSString *, id> *> *enumerator = [source rowEnumerator];
-	NSDictionary <NSString *, id> *row = nil;
-	while ((row = [enumerator nextObject]) != nil) {
-		if (![row isKindOfClass: [NSDictionary class]]) continue;
-
-		column = 0;
-		for (NSString *columnKey in columnKeys) {
-			if (column > 0) [out appendString: @","];
-			[out appendString: MADReportExporterCSVField([source stringForValue: row[columnKey]
-																   columnKey: columnKey])];
-			column++;
+	NSError *failure = nil;
+	MADReportRowReader *reader = [source rowReaderFromRow: 0 limit: NSNotFound error: &failure];
+	BOOL done = NO;
+	while (failure == nil && !done) {
+		@autoreleasepool {
+			NSError *rowError = nil;
+			NSDictionary <NSString *, id> *row = [reader nextRowWithError: &rowError];
+			if (row == nil) {
+				if (rowError != nil) failure = rowError;
+				done = YES;
+			} else if ([row isKindOfClass: [NSDictionary class]]) {
+				column = 0;
+				for (NSString *columnKey in columnKeys) {
+					if (column > 0) [buffer appendString: @","];
+					[buffer appendString: MADReportExporterCSVField([source stringForValue: row[columnKey]
+																		   columnKey: columnKey])];
+					column++;
+				}
+				[buffer appendString: MADReportExporterCSVLineEnding];
+			}
 		}
-		[out appendString: MADReportExporterCSVLineEnding];
+		if (failure == nil && buffer.length >= 262144) {
+			@autoreleasepool {
+				NSData *chunk = [buffer dataUsingEncoding: NSUTF8StringEncoding];
+				if (chunk == nil) {
+					failure = [NSError errorWithDomain: @"MADReportExport" code: 1
+											  userInfo: @{ NSLocalizedDescriptionKey:
+						NSLocalizedString(@"The export could not be encoded as UTF-8.", @"Error when the exported text cannot be encoded.") }];
+				} else if (![writer writeData: chunk error: &failure]) {
+					failure = failure ?: [NSError errorWithDomain: @"MADReportExport" code: 5
+														 userInfo: @{ NSLocalizedDescriptionKey: NSLocalizedString(@"The export could not be written.", @"Error when a streamed export write fails without a more specific error.") }];
+				}
+				[buffer setString: @""];
+			}
+		}
 	}
+	[reader close];
 
-	return [MADReportExportWriter writeString: out toURL: url error: error];
+	if (failure == nil) {
+		@autoreleasepool {
+			NSData *chunk = [buffer dataUsingEncoding: NSUTF8StringEncoding];
+			if (chunk == nil) {
+				failure = [NSError errorWithDomain: @"MADReportExport" code: 1
+										  userInfo: @{ NSLocalizedDescriptionKey:
+					NSLocalizedString(@"The export could not be encoded as UTF-8.", @"Error when the exported text cannot be encoded.") }];
+			} else if (![writer writeData: chunk error: &failure]) {
+				failure = failure ?: [NSError errorWithDomain: @"MADReportExport" code: 5
+													 userInfo: @{ NSLocalizedDescriptionKey: NSLocalizedString(@"The export could not be written.", @"Error when a streamed export write fails without a more specific error.") }];
+			}
+		}
+	}
+	if (failure != nil) {
+		[writer cancel];
+		if (error != NULL) *error = failure;
+		return NO;
+	}
+	return [writer finishWithError: error];
 }
 
 @end

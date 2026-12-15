@@ -18,44 +18,309 @@
 #import <Foundation/NSDictionary.h>
 #import <Foundation/NSError.h>
 #import <Foundation/NSFileHandle.h>
+#import <Foundation/NSFileManager.h>
 #import <Foundation/NSString.h>
 #import <Foundation/NSURL.h>
+#import <Foundation/NSUUID.h>
 
 #import <MADFoundation/madlog.h>
 
-#import <stdio.h>
+#include <errno.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
 
-@implementation MADReportExportWriter
+#if defined(_WIN32)
+#include <fcntl.h>
+#include <io.h>
+#include <windows.h>
+#endif
+
+static NSError *MADReportExportWriterError(NSInteger code, NSString *description) {
+	return [NSError errorWithDomain: @"MADReportExport"
+							   code: code
+						   userInfo: @{ NSLocalizedDescriptionKey: description ?: @"The export could not be written." }];
+}
+
+static NSString *MADReportExportWriterErrnoText(int code) {
+	const char *text = strerror(code);
+	return text != NULL ? [NSString stringWithUTF8String: text] : [NSString stringWithFormat: @"write failed with error %d", code];
+}
+
+#if defined(_WIN32)
+static wchar_t *MADReportExportWriterCopyWidePath(NSString *path) {
+	const char *utf8 = path.UTF8String;
+	if (utf8 == NULL) return NULL;
+	int length = MultiByteToWideChar(CP_UTF8, 0, utf8, -1, NULL, 0);
+	if (length <= 0) return NULL;
+	wchar_t *wide = calloc((size_t)length, sizeof(wchar_t));
+	if (wide == NULL) return NULL;
+	if (MultiByteToWideChar(CP_UTF8, 0, utf8, -1, wide, length) <= 0) {
+		free(wide);
+		return NULL;
+	}
+	return wide;
+}
+
+static FILE *MADReportExportWriterOpenPath(NSString *path) {
+	wchar_t *wide = MADReportExportWriterCopyWidePath(path);
+	if (wide == NULL) return NULL;
+	FILE *file = _wfopen(wide, L"wb");
+	free(wide);
+	return file;
+}
+
+static BOOL MADReportExportWriterReplacePath(NSString *stagingPath, NSString *destinationPath, NSError **error) {
+	wchar_t *staged = MADReportExportWriterCopyWidePath(stagingPath);
+	wchar_t *destination = MADReportExportWriterCopyWidePath(destinationPath);
+	BOOL replaced = staged != NULL && destination != NULL &&
+		MoveFileExW(staged, destination, MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH) != 0;
+	DWORD code = replaced ? 0 : GetLastError();
+	free(staged);
+	free(destination);
+	if (!replaced) {
+		if (error) {
+			*error = MADReportExportWriterError(5, [NSString stringWithFormat:
+				@"The export could not replace '%@' (Windows error %lu).", destinationPath, (unsigned long)code]);
+		}
+		return NO;
+	}
+	return YES;
+}
+#else
+static FILE *MADReportExportWriterOpenPath(NSString *path) {
+	const char *filesystemPath = path.fileSystemRepresentation;
+	if (filesystemPath == NULL) return NULL;
+	return fopen(filesystemPath, "wb");
+}
+
+static BOOL MADReportExportWriterReplacePath(NSString *stagingPath, NSString *destinationPath, NSError **error) {
+	if (rename(stagingPath.fileSystemRepresentation, destinationPath.fileSystemRepresentation) == 0) {
+		return YES;
+	}
+	int code = errno;
+	if (error) {
+		*error = MADReportExportWriterError(5, [NSString stringWithFormat:
+			@"The export could not replace '%@': %@.", destinationPath, MADReportExportWriterErrnoText(code)]);
+	}
+	return NO;
+}
+#endif
+
+static NSString *MADReportExportWriterStagingPath(NSString *destinationPath) {
+	NSFileManager *manager = [NSFileManager defaultManager];
+	NSString *parent = destinationPath.stringByDeletingLastPathComponent;
+	if (parent.length == 0) parent = @".";
+	for (int attempt = 0; attempt < 32; attempt++) {
+		NSString *candidate = [parent stringByAppendingPathComponent:
+			[NSString stringWithFormat: @".mad-export-%@.part", NSUUID.UUID.UUIDString.lowercaseString]];
+		if (![manager fileExistsAtPath: candidate]) return candidate;
+	}
+	return nil;
+}
+
+@implementation MADReportExportWriter {
+	FILE *_file;
+	BOOL _ownsFile;
+	BOOL _finished;
+	BOOL _failed;
+	NSString *_stagingPath;
+	NSString *_destinationPath;
+	NSError *_error;
+}
 
 + (BOOL)writeString:(NSString *)string toURL:(NSURL *)url error:(NSError * _Nullable __autoreleasing *)error {
 	NSData *data = [string dataUsingEncoding: NSUTF8StringEncoding];
 	if (data == nil) {
-		if (error) *error = [NSError errorWithDomain: @"MADReportExport"
-											   code: 1
-										   userInfo: @{ NSLocalizedDescriptionKey: NSLocalizedString(@"The export could not be encoded as UTF-8.", @"Error when the exported text cannot be encoded.") }];
+		if (error) *error = MADReportExportWriterError(1, NSLocalizedString(@"The export could not be encoded as UTF-8.", @"Error when the exported text cannot be encoded."));
 		return NO;
 	}
 	return [self writeData: data toURL: url error: error];
 }
 
 + (BOOL)writeData:(NSData *)data toURL:(NSURL *)url error:(NSError * _Nullable __autoreleasing *)error {
-
-	if (url == nil) {
-		// A stream, not a file: the standard output of a spawned CLI is the caller's
-		// pipe, and writing it whole is one call either way.
-		if (data.length > 0) {
-			[[NSFileHandle fileHandleWithStandardOutput] writeData: data];
-		}
-		return YES;
+	MADReportExportWriter *writer = [self streamingWriterToURL: url error: error];
+	if (writer == nil) return NO;
+	if (![writer writeData: data error: error]) {
+		[writer cancel];
+		return NO;
 	}
-
-	NSError *writeError = nil;
-	if (![data writeToURL: url options: NSDataWritingAtomic error: &writeError]) {
-		if (error) *error = writeError;
-		os_log_error(OS_LOG_DEFAULT, "Error: %s", writeError.localizedDescription.UTF8String);
+	if (![writer finishWithError: error]) {
+		[writer cancel];
 		return NO;
 	}
 	return YES;
+}
+
++ (nullable instancetype)streamingWriterToURL:(nullable NSURL *)url
+										error:(NSError * _Nullable __autoreleasing *)error {
+	MADReportExportWriter *writer = [[MADReportExportWriter alloc] init];
+	if (url == nil) {
+#if defined(_WIN32)
+		_setmode(_fileno(stdout), _O_BINARY);
+#endif
+		writer->_file = stdout;
+		writer->_ownsFile = NO;
+		return writer;
+	}
+	NSString *destinationPath = url.path;
+	if (destinationPath.length == 0) {
+		if (error) *error = MADReportExportWriterError(5, @"The export destination has no path.");
+		return nil;
+	}
+	NSString *stagingPath = MADReportExportWriterStagingPath(destinationPath);
+	if (stagingPath == nil) {
+		if (error) *error = MADReportExportWriterError(5, [NSString stringWithFormat: @"A staging file for '%@' could not be named.", destinationPath]);
+		return nil;
+	}
+	errno = 0;
+	FILE *file = MADReportExportWriterOpenPath(stagingPath);
+	if (file == NULL) {
+		int code = errno;
+#if defined(_WIN32)
+		NSError *openError = MADReportExportWriterError(5, [NSString stringWithFormat:
+			@"The export destination '%@' could not be written (Windows error %lu).", destinationPath, (unsigned long)GetLastError()]);
+#else
+		NSError *openError = MADReportExportWriterError(5, [NSString stringWithFormat:
+			@"The export destination '%@' could not be written: %@.", destinationPath, MADReportExportWriterErrnoText(code)]);
+#endif
+		if (error) *error = openError;
+		return nil;
+	}
+	writer->_file = file;
+	writer->_ownsFile = YES;
+	writer->_stagingPath = [stagingPath copy];
+	writer->_destinationPath = [destinationPath copy];
+	return writer;
+}
+
+- (void)dealloc {
+	if (!_finished && _ownsFile) {
+		if (_file != NULL) fclose(_file);
+		if (_stagingPath.length > 0) [[NSFileManager defaultManager] removeItemAtPath: _stagingPath error: NULL];
+	}
+}
+
+- (BOOL)writeData:(NSData *)data error:(NSError * _Nullable __autoreleasing *)error {
+	if (_failed) {
+		if (error) *error = _error;
+		return NO;
+	}
+	if (_finished || _file == NULL) {
+		if (error) *error = MADReportExportWriterError(5, @"The export stream is closed.");
+		return NO;
+	}
+	if (data.length == 0) return YES;
+	const uint8_t *bytes = data.bytes;
+	NSUInteger remaining = data.length;
+	while (remaining > 0) {
+		errno = 0;
+		size_t written = fwrite(bytes, 1, (size_t)remaining, _file);
+		if (written == 0) {
+			int code = errno;
+#if defined(_WIN32)
+			NSError *writeError = MADReportExportWriterError(5, [NSString stringWithFormat:
+				@"The export could not be written (Windows error %lu).", (unsigned long)GetLastError()]);
+#else
+			NSError *writeError = MADReportExportWriterError(5, [NSString stringWithFormat:
+				@"The export could not be written: %@.", MADReportExportWriterErrnoText(code)]);
+#endif
+			_failed = YES;
+			_error = writeError;
+			os_log_error(OS_LOG_DEFAULT, "Error: %s", writeError.localizedDescription.UTF8String);
+			if (error) *error = writeError;
+			return NO;
+		}
+		bytes += written;
+		remaining -= (NSUInteger)written;
+	}
+	return YES;
+}
+
+- (BOOL)writeString:(NSString *)string error:(NSError * _Nullable __autoreleasing *)error {
+	NSData *data = [string dataUsingEncoding: NSUTF8StringEncoding];
+	if (data == nil) {
+		NSError *encodingError = MADReportExportWriterError(1, NSLocalizedString(@"The export could not be encoded as UTF-8.", @"Error when the exported text cannot be encoded."));
+		_failed = YES;
+		_error = encodingError;
+		if (error) *error = encodingError;
+		return NO;
+	}
+	return [self writeData: data error: error];
+}
+
+- (void)removeStagingFile {
+	NSString *stagingPath = _stagingPath;
+	_stagingPath = nil;
+	if (stagingPath.length > 0) [[NSFileManager defaultManager] removeItemAtPath: stagingPath error: NULL];
+}
+
+- (BOOL)finishWithError:(NSError * _Nullable __autoreleasing *)error {
+	if (_finished) {
+		if (error) *error = _error;
+		return _failed ? NO : YES;
+	}
+	_finished = YES;
+	if (_failed) {
+		if (_ownsFile && _file != NULL) {
+			fclose(_file);
+			_file = NULL;
+		}
+		[self removeStagingFile];
+		if (error) *error = _error;
+		return NO;
+	}
+	FILE *file = _file;
+	_file = NULL;
+	if (file != NULL) {
+		int code = 0;
+		BOOL closedOK = YES;
+		if (fflush(file) != 0) {
+			closedOK = NO;
+			code = errno;
+		}
+		if (_ownsFile) {
+			if (fclose(file) != 0 && closedOK) {
+				closedOK = NO;
+				code = errno;
+			}
+		} else if (!closedOK) {
+			clearerr(file);
+		}
+		if (!closedOK) {
+			[self removeStagingFile];
+			NSError *writeError = MADReportExportWriterError(5, [NSString stringWithFormat:
+				@"The export could not be written: %@.", MADReportExportWriterErrnoText(code)]);
+			_failed = YES;
+			_error = writeError;
+			os_log_error(OS_LOG_DEFAULT, "Error: %s", writeError.localizedDescription.UTF8String);
+			if (error) *error = writeError;
+			return NO;
+		}
+	}
+	if (!_ownsFile) return YES;
+	NSError *replaceError = nil;
+	if (!MADReportExportWriterReplacePath(_stagingPath, _destinationPath, &replaceError)) {
+		[self removeStagingFile];
+		_failed = YES;
+		_error = replaceError;
+		os_log_error(OS_LOG_DEFAULT, "Error: %s", replaceError.localizedDescription.UTF8String);
+		if (error) *error = replaceError;
+		return NO;
+	}
+	_stagingPath = nil;
+	_destinationPath = nil;
+	return YES;
+}
+
+- (void)cancel {
+	if (_finished) return;
+	_finished = YES;
+	_failed = YES;
+	FILE *file = _file;
+	_file = NULL;
+	if (file != NULL && _ownsFile) fclose(file);
+	[self removeStagingFile];
 }
 
 @end

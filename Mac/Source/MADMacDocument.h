@@ -16,6 +16,9 @@ NS_ASSUME_NONNULL_BEGIN
 
 extern NSNotificationName const MADMacDocumentDidMutateNotification;
 extern NSNotificationName const MADMacDocumentDidRefreshNotification;
+/// The error a failed refresh finished with, in `MADMacDocumentDidRefreshNotification`'s
+/// userInfo.  Absent when the refresh succeeded or was superseded.
+extern NSString * const MADMacDocumentRefreshErrorKey;
 
 /// The explicit opt-in for automatic saving of named, writable documents.  The
 /// default is NO: recovery checkpoints do not change the original file.
@@ -201,6 +204,15 @@ extern NSNotificationName const MADMacDocumentDidSelectQueryNotification;
 /// Runs the MADOperationRefresh pipeline on a background queue and invokes completion on the main queue.
 - (void)refreshDataWithPassword:(nullable NSString *)passwordOverride
 					 completion:(void (^)(BOOL success, NSError * _Nullable error))completion;
+
+/// The generation token of the latest refresh request.  It advances on every
+/// refresh request and on read, adopt and close; a completion carrying an older
+/// token is stale and must not change document state.
+@property (nonatomic, assign, readonly) NSUInteger refreshGeneration;
+
+/// Cancels the refresh currently running or queued for this document.  Cancellation
+/// before publication leaves the previous result intact.
+- (void)cancelRefresh;
 
 /// Exports the report using MADReportExporterRegistry.
 - (BOOL)exportToURL:(NSURL *)url

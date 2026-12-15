@@ -89,6 +89,15 @@ typedef NSData MADReferenceImage;
 @property (nonatomic, assign, readonly) MTAggregateFunctionType functionType;
 - (NSString *)formattedStringForValue:(nullable id)value;
 
+/// Error-reporting field resolution and formatting.  A nil fieldKey with an error
+/// describes the missing element, query field, empty schema-field name or table,
+/// database, data source or unmapped result column.  These are the forms the page
+/// walk uses so a missing definition fails the render instead of drawing an empty
+/// value for the missing field.
+- (nullable NSString *)fieldKeyWithError:(NSError * _Nullable __autoreleasing *)error;
+- (nullable NSString *)formattedStringForValue:(nullable id)value
+										 error:(NSError * _Nullable __autoreleasing *)error;
+
 @end
 
 @interface MADDocumentObjectDataReferenceImage : MADDocumentObjectDataReference
