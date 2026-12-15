@@ -92,7 +92,7 @@ static NSDateFormatter *MADRefreshTelemetryDateFormatter(void) {
 			NSString *name = path.lastPathComponent;
 			_summary = name.length > 0 ? [NSString stringWithFormat: @"SQLite %@", name] : @"SQLite";
 		} else {
-			NSString *endpoint = _host.length > 0 ? _host : @"";
+			NSString *endpoint = (_host.length > 0 ? _host : @"").lowercaseString;
 			NSString *database = _databaseName ?: @"";
 			_canonicalKey = [[NSString alloc] initWithFormat: @"%@|%@|%ld|%@",
 				_driver.lowercaseString, endpoint.lowercaseString, (long)_port, database];

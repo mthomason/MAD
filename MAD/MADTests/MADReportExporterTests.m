@@ -12,11 +12,13 @@
 //
 
 #import <XCTest/XCTest.h>
+#import <dispatch/dispatch.h>
 #import <objc/runtime.h>
 #import <string.h>
 
 #import <MAD/MADHeadlessDocument.h>
 #import <MAD/MADOperationRefresh.h>
+#import <MAD/MADRefreshTelemetry.h>
 #import <MAD/MADOperationRefreshInitialize.h>
 #import <MAD/MADOperationRefreshInitalizeMainDataTable.h>
 #import <MAD/MADReportExporting.h>
@@ -159,6 +161,148 @@ static RptqQueryPredicate *MADReportExporterAddImpossiblePredicate(MADHeadlessDo
 		MADReportExporterRefreshDocument(self, &error);
 	}
 	[super format];
+}
+@end
+
+#pragma mark - Refresh commitment test hooks
+
+@interface MADOperationRefresh (MADRefreshTestHooks)
+- (BOOL)commitStagedPublicationWithError:(NSError * __autoreleasing *)error;
+@end
+
+@interface MADOperationRefreshComposed (MADRefreshTestHooks)
+- (BOOL)commitStagedPublicationWithError:(NSError * __autoreleasing *)error;
+- (nullable MADDataResult *)refreshLeafNode:(id)plan
+								credentials:(nullable MADCredential *)credentials
+							 cacheDirectory:(NSURL *)cacheDirectory;
+@end
+
+@interface MADGateOrdinaryRefreshOperation : MADOperationRefresh
+@property (atomic) BOOL pauseBeforeCommit;
+@property (atomic) BOOL commitEntered;
+@property (nonatomic, strong) dispatch_semaphore_t allowCommit;
+@end
+
+@implementation MADGateOrdinaryRefreshOperation
+- (instancetype)initWithDocument:(id <MADDocumentDataProtocol>)document {
+	if (self = [super initWithDocument: document]) {
+		_allowCommit = dispatch_semaphore_create(0);
+	}
+	return self;
+}
+- (BOOL)commitStagedPublicationWithError:(NSError * __autoreleasing *)error {
+	if (self.pauseBeforeCommit) {
+		self.commitEntered = YES;
+		dispatch_semaphore_wait(self.allowCommit, DISPATCH_TIME_FOREVER);
+	}
+	return [super commitStagedPublicationWithError: error];
+}
+@end
+
+@interface MADGateComposedRefreshOperation : MADOperationRefreshComposed
+@property (atomic) BOOL pauseBeforeCommit;
+@property (atomic) BOOL commitEntered;
+@property (nonatomic, strong) dispatch_semaphore_t allowCommit;
+@property (nonatomic, copy) NSString *gateLeafName;
+@property (atomic) BOOL leafEntered;
+@property (nonatomic, strong) dispatch_semaphore_t allowLeaf;
+@end
+
+@implementation MADGateComposedRefreshOperation
+- (instancetype)initWithDocument:(id <MADDocumentDataProtocol>)document {
+	if (self = [super initWithDocument: document]) {
+		_allowCommit = dispatch_semaphore_create(0);
+		_allowLeaf = dispatch_semaphore_create(0);
+	}
+	return self;
+}
+- (BOOL)commitStagedPublicationWithError:(NSError * __autoreleasing *)error {
+	if (self.pauseBeforeCommit) {
+		self.commitEntered = YES;
+		dispatch_semaphore_wait(self.allowCommit, DISPATCH_TIME_FOREVER);
+	}
+	return [super commitStagedPublicationWithError: error];
+}
+- (nullable MADDataResult *)refreshLeafNode:(id)plan
+								credentials:(nullable MADCredential *)credentials
+							 cacheDirectory:(NSURL *)cacheDirectory {
+	NSString *name = [plan valueForKey: @"name"];
+	if (self.gateLeafName.length > 0 && [name isEqualToString: self.gateLeafName]) {
+		self.leafEntered = YES;
+		dispatch_semaphore_wait(self.allowLeaf, DISPATCH_TIME_FOREVER);
+	}
+	return [super refreshLeafNode: plan credentials: credentials cacheDirectory: cacheDirectory];
+}
+@end
+
+@interface MADGatePublicationDocument : MADHeadlessDocument
+@property (atomic) BOOL pauseBeforeCommit;
+@property (atomic) BOOL pauseAfterCommit;
+@property (atomic) BOOL forcedFailure;
+@property (atomic) BOOL commitWriteEntered;
+@property (atomic) BOOL afterCommitEntered;
+@property (nonatomic, strong) dispatch_semaphore_t allowCommit;
+@end
+
+@implementation MADGatePublicationDocument
+- (instancetype)initWithFileURL:(NSURL *)url {
+	if (self = [super initWithFileURL: url]) {
+		_allowCommit = dispatch_semaphore_create(0);
+	}
+	return self;
+}
+- (BOOL)writePublishedColumnMapData:(NSData *)data
+							  toURL:(NSURL *)url
+							  error:(NSError * __autoreleasing *)error {
+	if (self.pauseBeforeCommit) {
+		self.commitWriteEntered = YES;
+		dispatch_semaphore_wait(self.allowCommit, DISPATCH_TIME_FOREVER);
+	}
+	if (self.forcedFailure) {
+		if (error != NULL) {
+			*error = [NSError errorWithDomain: @"MADGatePublication" code: 1
+									 userInfo: @{ NSLocalizedDescriptionKey: @"forced publication failure" }];
+		}
+		return NO;
+	}
+	BOOL ok = [super writePublishedColumnMapData: data toURL: url error: error];
+	if (ok && self.pauseAfterCommit) {
+		self.afterCommitEntered = YES;
+		dispatch_semaphore_wait(self.allowCommit, DISPATCH_TIME_FOREVER);
+	}
+	return ok;
+}
+@end
+
+@interface MADCleanupFailureDocument : MADGatePublicationDocument
+@property (atomic) BOOL reportCleanupFailure;
+@end
+
+@implementation MADCleanupFailureDocument
+- (NSError *)discardPendingResult:(MADDataResult *)pendingResult {
+	NSError *real = [super discardPendingResult: pendingResult];
+	(void)real;
+	if (self.reportCleanupFailure && pendingResult != nil) {
+		return [NSError errorWithDomain: @"MADCleanupFailure" code: 9
+							   userInfo: @{ NSLocalizedDescriptionKey: @"forced cleanup failure" }];
+	}
+	return nil;
+}
+@end
+
+@interface MADRefreshFinishObserver : NSObject <MADOperationObserver>
+@property (atomic) NSUInteger finishCount;
+@property (atomic, strong) NSArray<NSError *> *finishErrors;
+@property (nonatomic, copy) void (^onFinish)(MADOperation *operation);
+@end
+
+@implementation MADRefreshFinishObserver
+- (void)operationDidStart:(MADOperation *)operation { (void)operation; }
+- (void)operation:(MADOperation *)operation didProduceOperation:(NSOperation *)newOperation { (void)operation; (void)newOperation; }
+- (void)operationDidFinish:(MADOperation *)operation errors:(NSArray<NSError *> *)errors {
+	self.finishCount += 1;
+	self.finishErrors = errors ?: @[];
+	if (self.onFinish) self.onFinish(operation);
 }
 @end
 
@@ -1761,11 +1905,12 @@ static MADOperationRefreshComposed *MADCompositionRunRefresh(MADHeadlessDocument
 /// `children` is the ordered list of child names, `links` are [leftChild, leftCol,
 /// rightChild, rightCol] left-outer joins over the child columns, and `outputs` are
 /// [child, column, outputKey] in the persisted order.
-static MADHeadlessDocument *MADCompositionGraphDocument(NSString *directory,
-														NSArray<NSDictionary *> *leaves,
-														NSArray<NSDictionary *> *composers,
-														NSString *rootName,
-														NSString **outError) {
+static MADHeadlessDocument *MADCompositionGraphDocumentOfClass(NSString *directory,
+															 NSArray<NSDictionary *> *leaves,
+															 NSArray<NSDictionary *> *composers,
+															 NSString *rootName,
+															 Class documentClass,
+															 NSString **outError) {
 	// Write the leaf source databases.
 	for (NSDictionary *leaf in leaves) {
 		NSString *name = leaf[@"name"];
@@ -1935,9 +2080,17 @@ static MADHeadlessDocument *MADCompositionGraphDocument(NSString *directory,
 	writer.composed = YES;
 	if (![writer archive: YES]) { if (outError) *outError = @"archive"; return nil; }
 
-	MADHeadlessDocument *result = [MADHeadlessDocument documentWithContentsOfURL: madURL error: &error];
+	MADHeadlessDocument *result = [documentClass documentWithContentsOfURL: madURL error: &error];
 	if (result == nil && outError) *outError = error.description;
 	return result;
+}
+
+static MADHeadlessDocument *MADCompositionGraphDocument(NSString *directory,
+														NSArray<NSDictionary *> *leaves,
+														NSArray<NSDictionary *> *composers,
+														NSString *rootName,
+														NSString **outError) {
+	return MADCompositionGraphDocumentOfClass(directory, leaves, composers, rootName, [MADHeadlessDocument class], outError);
 }
 
 - (void)testComposedCredentialMapPrefersQueryIdentifier {
@@ -2790,6 +2943,629 @@ static MADHeadlessDocument *MADNestedCompositionRefreshedDocument(NSString **out
 	NSString *html = [NSString stringWithContentsOfURL: url encoding: NSUTF8StringEncoding error: NULL];
 	XCTAssertTrue([html containsString: @"NODE LABEL"], @"the leaf's HTML renders its own static label");
 	XCTAssertTrue([html containsString: @"class=\"line\""], @"the leaf's HTML has rendered lines");
+}
+
+#pragma mark - Refresh commitment, cleanup and telemetry
+
+static BOOL MADRefreshTestPumpUntil(BOOL (^condition)(void), NSTimeInterval timeoutSeconds) {
+	NSDate *deadline = [NSDate dateWithTimeIntervalSinceNow: timeoutSeconds];
+	while (!condition() && deadline.timeIntervalSinceNow > 0) {
+		@autoreleasepool {
+			[[NSRunLoop currentRunLoop] runMode: NSDefaultRunLoopMode
+									 beforeDate: [NSDate dateWithTimeIntervalSinceNow: 0.01]];
+		}
+	}
+	return condition();
+}
+
+static void MADRefreshTestDrainQueue(MADOperationQueue *queue) {
+	MADRefreshTestPumpUntil(^BOOL{ return queue.operationCount == 0; }, 60.0);
+}
+
+static MADHeadlessDocument *MADRefreshTestNewDocumentOfClass(Class documentClass) {
+	MADReportExporterInstallSampleDatabase();
+	NSString *directory = [NSTemporaryDirectory() stringByAppendingPathComponent: [[NSUUID UUID] UUIDString]];
+	[[NSFileManager defaultManager] createDirectoryAtPath: directory
+							  withIntermediateDirectories: YES attributes: NULL error: NULL];
+	NSString *name = [NSString stringWithFormat: @"refresh-gate-%@.mad", [[NSUUID UUID] UUIDString]];
+	NSURL *copy = [NSURL fileURLWithPath: [directory stringByAppendingPathComponent: name]];
+	NSError *error = nil;
+	if (![[NSFileManager defaultManager] copyItemAtURL: [NSURL fileURLWithPath: MADReportExporterFixturePath()]
+												 toURL: copy error: &error]) {
+		return nil;
+	}
+	return [documentClass documentWithContentsOfURL: copy error: &error];
+}
+
+static MADOperationQueue *MADRefreshTestBeginOrdinary(MADHeadlessDocument *document,
+													  MADOperationRefresh *refresh) {
+	MADOperationRefreshInitializeMainDataTable *initializeTable =
+		[[MADOperationRefreshInitializeMainDataTable alloc] initWithDocument: document];
+	MADOperationRefreshInitialize *initialize = [[MADOperationRefreshInitialize alloc] initWithDocument: document];
+	[initialize addDependency: initializeTable];
+	[refresh addDependency: initializeTable];
+	[refresh addDependency: initialize];
+	MADOperationQueue *queue = [[MADOperationQueue alloc] init];
+	queue.maxConcurrentOperationCount = 1;
+	[queue addOperation: initializeTable];
+	[queue addOperation: initialize];
+	[queue addOperation: refresh];
+	return queue;
+}
+
+static NSArray<NSString *> *MADRefreshTestCacheEntries(MADHeadlessDocument *document) {
+	NSArray<NSString *> *names = [[NSFileManager defaultManager] contentsOfDirectoryAtPath: document.cachedFilesDirectory.path error: NULL];
+	return [names sortedArrayUsingSelector: @selector(compare:)] ?: @[];
+}
+
+static BOOL MADRefreshTestHasComposerScratch(NSArray<NSString *> *entries) {
+	for (NSString *name in entries) {
+		if ([name rangeOfString: @"-composer.maddb"].location != NSNotFound) return YES;
+	}
+	return NO;
+}
+
+static BOOL MADRefreshTestErrorsContainCancelled(NSArray<NSError *> *errors) {
+	for (NSError *error in errors) {
+		if ([error.domain isEqualToString: MADOperationRefreshErrorDomain] &&
+			error.code == MADOperationRefreshErrorCancelled) return YES;
+	}
+	return NO;
+}
+
+static MADGatePublicationDocument *MADRefreshTestNewGateDocument(void) {
+	return (MADGatePublicationDocument *)MADRefreshTestNewDocumentOfClass([MADGatePublicationDocument class]);
+}
+
+static MADHeadlessDocument *MADRefreshTestTwoLeafGraph(Class documentClass) {
+	NSString *directory = [NSTemporaryDirectory() stringByAppendingPathComponent: [[NSUUID UUID] UUIDString]];
+	[[NSFileManager defaultManager] createDirectoryAtPath: directory
+							  withIntermediateDirectories: YES attributes: NULL error: NULL];
+	NSArray *leaves = @[
+		@{ @"name": @"A", @"file": @"a.sqlite", @"rows": @[ @[@1, @10], @[@2, @20] ] },
+		@{ @"name": @"B", @"file": @"b.sqlite", @"rows": @[ @[@1, @100] ] },
+	];
+	NSArray *composers = @[
+		@{ @"name": @"root", @"children": @[ @"A", @"B" ],
+		   @"links": @[ @[ @"A", @"id", @"B", @"id" ] ],
+		   @"outputs": @[ @[ @"A", @"id", @"a_id" ], @[ @"A", @"value", @"a_value" ],
+						  @[ @"B", @"value", @"b_value" ] ] },
+	];
+	NSString *errorDescription = nil;
+	MADHeadlessDocument *document = MADCompositionGraphDocumentOfClass(directory, leaves, composers, @"root", documentClass, &errorDescription);
+	XCTAssertNotNil(document, @"%@", errorDescription);
+	return document;
+}
+
+static MADOperationRefreshComposed *MADRefreshTestRunComposedSync(MADHeadlessDocument *document) {
+	MADOperationRefreshComposed *refresh = [[MADOperationRefreshComposed alloc] initWithDocument: document];
+	MADOperationQueue *queue = [[MADOperationQueue alloc] init];
+	queue.maxConcurrentOperationCount = 1;
+	[queue addOperation: refresh];
+	MADRefreshTestDrainQueue(queue);
+	return refresh;
+}
+
+- (void)testOrdinaryRefreshRecordsTelemetryAndPersistsSidecar {
+	MADHeadlessDocument *document = MADReportExporterNewPublicationDocument();
+	XCTAssertNotNil(document);
+	NSError *error = nil;
+	XCTAssertTrue(MADReportExporterRefreshDocument(document, &error), @"%@", error);
+	MADDataResult *result = document.currentResult;
+	XCTAssertNotNil(result);
+	MADRefreshTelemetry *telemetry = result.refreshTelemetry;
+	XCTAssertNotNil(telemetry, @"a successful refresh attaches telemetry");
+	if (telemetry == nil) return;
+	XCTAssertEqualObjects(telemetry.generationIdentifier, result.identifier);
+	XCTAssertNotNil(telemetry.publishedAt);
+	XCTAssertTrue(telemetry.fullRefresh);
+	XCTAssertEqual(telemetry.liveDatabasesQueried, (NSUInteger)1);
+	XCTAssertEqual(telemetry.networkDatabasesQueried, (NSUInteger)0);
+	XCTAssertEqual(telemetry.sqliteFilesQueried, (NSUInteger)1);
+	XCTAssertEqual(telemetry.rowsReceived, (unsigned long long)result.numberOfRows);
+	XCTAssertEqual(telemetry.rowsReceived, 76ull);
+	XCTAssertTrue(telemetry.timingAvailable);
+	XCTAssertGreaterThanOrEqual(telemetry.sourceExecutionSeconds, 0.0);
+	XCTAssertGreaterThanOrEqual(telemetry.totalRefreshSeconds, 0.0);
+	XCTAssertEqual(telemetry.databasesQueried.count, (NSUInteger)1);
+	MADRefreshDatabaseIdentity *identity = telemetry.databasesQueried.firstObject;
+	XCTAssertEqual(identity.kind, MADRefreshDatabaseKindSQLiteFile);
+	XCTAssertEqualObjects(identity.driver, @"sqlite3");
+	XCTAssertTrue([identity.summary containsString: @"SQLite"]);
+	XCTAssertTrue([identity.summary containsString: @"chinook.sqlite3"]);
+
+	NSString *sidecarName = [result.identifier stringByAppendingString: @".telemetry.json"];
+	NSString *sidecarPath = [document.cachedFilesDirectory.path stringByAppendingPathComponent: sidecarName];
+	NSData *sidecar = [NSData dataWithContentsOfFile: sidecarPath];
+	XCTAssertNotNil(sidecar, @"telemetry persisted beside the derived cache");
+	NSString *sidecarText = sidecar != nil ? [[NSString alloc] initWithData: sidecar encoding: NSUTF8StringEncoding] : @"";
+	XCTAssertFalse([sidecarText.lowercaseString containsString: @"password"]);
+
+	NSError *openError = nil;
+	MADHeadlessDocument *reopened = [MADHeadlessDocument documentWithContentsOfURL: document.fileURL error: &openError];
+	XCTAssertNotNil(reopened, @"%@", openError);
+	if (reopened != nil) {
+		[reopened resetCache];
+		MADDataResult *reopenedResult = reopened.currentResult;
+		XCTAssertNotNil(reopenedResult);
+		MADRefreshTelemetry *loaded = [reopened refreshTelemetryForResult: reopenedResult];
+		XCTAssertNotNil(loaded, @"the generation's telemetry loads from its sidecar");
+		XCTAssertEqualObjects(loaded.generationIdentifier, result.identifier);
+		XCTAssertEqual(loaded.rowsReceived, telemetry.rowsReceived);
+		XCTAssertEqual(loaded.liveDatabasesQueried, telemetry.liveDatabasesQueried);
+		XCTAssertNotNil(loaded.publishedAt);
+	}
+}
+
+- (void)testOrdinaryCancelBeforeCommitKeepsGenerationAndCleansStaging {
+	MADGatePublicationDocument *document = MADRefreshTestNewGateDocument();
+	XCTAssertNotNil(document);
+	NSError *error = nil;
+	XCTAssertTrue(MADReportExporterRefreshDocument(document, &error), @"%@", error);
+	MADDataResult *g1 = document.currentResult;
+	XCTAssertNotNil(g1);
+	NSString *g1Identifier = g1.identifier;
+	NSArray<NSString *> *entriesBefore = MADRefreshTestCacheEntries(document);
+
+	MADGateOrdinaryRefreshOperation *op = [[MADGateOrdinaryRefreshOperation alloc] initWithDocument: document];
+	op.pauseBeforeCommit = YES;
+	MADOperationQueue *queue = MADRefreshTestBeginOrdinary(document, op);
+	XCTAssertTrue(MADRefreshTestPumpUntil(^BOOL{ return op.commitEntered; }, 30.0),
+				  @"the refresh reached the commit boundary before it was cancelled");
+	[op cancel];
+	XCTAssertTrue(op.isCancelled, @"a cancel before the commitment boundary takes effect");
+	dispatch_semaphore_signal(op.allowCommit);
+	MADRefreshTestDrainQueue(queue);
+
+	XCTAssertTrue(op.cancelledBeforeCommit);
+	XCTAssertFalse(op.lateCancellationIgnored);
+	XCTAssertEqual(op.errors.count, (NSUInteger)1, @"cancellation is reported exactly once: %@", op.errors);
+	XCTAssertTrue(MADRefreshTestErrorsContainCancelled(op.errors));
+	XCTAssertEqualObjects(op.errors.firstObject.userInfo[@"code"], @"E_CANCELLED");
+	XCTAssertEqual(op.cleanupErrors.count, (NSUInteger)0);
+	XCTAssertEqualObjects(document.currentResult.identifier, g1Identifier, @"G1 stays published");
+	XCTAssertNil(document.pendingResult, @"the staged result was discarded");
+	XCTAssertEqualObjects(MADRefreshTestCacheEntries(document), entriesBefore,
+						  @"cancellation left no staged files or sidecar behind");
+	XCTAssertNil(op.publishedTelemetry, @"a cancelled refresh publishes no telemetry");
+
+	error = nil;
+	XCTAssertTrue(MADReportExporterRefreshDocument(document, &error), @"immediate retry succeeds: %@", error);
+	XCTAssertNotEqualObjects(document.currentResult.identifier, g1Identifier);
+	XCTAssertNotNil(document.currentResult.refreshTelemetry);
+
+	// With no prior G1, a cancelled first refresh leaves no usable partial generation.
+	MADGatePublicationDocument *fresh = MADRefreshTestNewGateDocument();
+	XCTAssertNotNil(fresh);
+	MADGateOrdinaryRefreshOperation *first = [[MADGateOrdinaryRefreshOperation alloc] initWithDocument: fresh];
+	first.pauseBeforeCommit = YES;
+	MADOperationQueue *firstQueue = MADRefreshTestBeginOrdinary(fresh, first);
+	XCTAssertTrue(MADRefreshTestPumpUntil(^BOOL{ return first.commitEntered; }, 30.0));
+	[first cancel];
+	dispatch_semaphore_signal(first.allowCommit);
+	MADRefreshTestDrainQueue(firstQueue);
+	XCTAssertEqual(first.errors.count, (NSUInteger)1);
+	XCTAssertTrue(MADRefreshTestErrorsContainCancelled(first.errors));
+	XCTAssertNil(fresh.currentResult, @"no partial generation is published");
+	XCTAssertNil(fresh.pendingResult);
+	XCTAssertFalse(MADRefreshTestHasComposerScratch(MADRefreshTestCacheEntries(fresh)));
+	error = nil;
+	XCTAssertTrue(MADReportExporterRefreshDocument(fresh, &error), @"retry after an empty cancelled refresh: %@", error);
+	XCTAssertNotNil(fresh.currentResult);
+}
+
+- (void)testOrdinaryLateCancelDuringAndAfterCommitIsIgnored {
+	for (NSInteger variant = 0; variant < 2; variant++) {
+		MADGatePublicationDocument *document = MADRefreshTestNewGateDocument();
+		XCTAssertNotNil(document);
+		NSError *error = nil;
+		XCTAssertTrue(MADReportExporterRefreshDocument(document, &error), @"%@", error);
+		NSString *g1Identifier = document.currentResult.identifier;
+		document.allowCommit = dispatch_semaphore_create(0);
+		if (variant == 0) document.pauseBeforeCommit = YES;
+		else document.pauseAfterCommit = YES;
+
+		MADOperationRefresh *op = [[MADOperationRefresh alloc] initWithDocument: document];
+		MADOperationQueue *queue = MADRefreshTestBeginOrdinary(document, op);
+		BOOL reached = MADRefreshTestPumpUntil(^BOOL{
+			return variant == 0 ? document.commitWriteEntered : document.afterCommitEntered;
+		}, 30.0);
+		XCTAssertTrue(reached, @"publication reached the paused commit phase");
+		[op cancel];
+		XCTAssertFalse(op.isCancelled, @"a late cancel is not forwarded to the operation");
+		dispatch_semaphore_signal(document.allowCommit);
+		MADRefreshTestDrainQueue(queue);
+
+		XCTAssertFalse(op.cancelledBeforeCommit);
+		XCTAssertTrue(op.lateCancellationIgnored, @"the late cancel is recorded as ignored");
+		XCTAssertEqual(op.errors.count, (NSUInteger)0, @"the committed publication reports success: %@", op.errors);
+		XCTAssertNotEqualObjects(document.currentResult.identifier, g1Identifier);
+		XCTAssertNotNil(document.currentResult.refreshTelemetry);
+		XCTAssertEqualObjects(op.publishedTelemetry.generationIdentifier, document.currentResult.identifier);
+		XCTAssertNil(document.pendingResult);
+	}
+}
+
+- (void)testOrdinaryPublicationFailurePreservesGenerationAndCleansStaging {
+	MADGatePublicationDocument *document = MADRefreshTestNewGateDocument();
+	XCTAssertNotNil(document);
+	NSError *error = nil;
+	XCTAssertTrue(MADReportExporterRefreshDocument(document, &error), @"%@", error);
+	MADDataResult *g1 = document.currentResult;
+	XCTAssertNotNil(g1);
+	NSArray<NSString *> *entriesBefore = MADRefreshTestCacheEntries(document);
+	NSDate *g1Time = g1.refreshTelemetry.publishedAt;
+
+	document.forcedFailure = YES;
+	MADOperationRefresh *op = [[MADOperationRefresh alloc] initWithDocument: document];
+	MADOperationQueue *queue = MADRefreshTestBeginOrdinary(document, op);
+	MADRefreshTestDrainQueue(queue);
+
+	XCTAssertEqual(op.errors.count, (NSUInteger)1, @"%@", op.errors);
+	XCTAssertEqualObjects(op.errors.firstObject.domain, @"MADGatePublication");
+	XCTAssertEqual(op.cleanupErrors.count, (NSUInteger)0);
+	XCTAssertFalse(op.cancelledBeforeCommit);
+	XCTAssertEqualObjects(document.currentResult.identifier, g1.identifier);
+	XCTAssertEqualObjects(document.currentResult.refreshTelemetry.publishedAt, g1Time);
+	XCTAssertNil(document.pendingResult);
+	XCTAssertEqualObjects(MADRefreshTestCacheEntries(document), entriesBefore,
+						  @"failed publication leaves no staged files or sidecar");
+
+	document.forcedFailure = NO;
+	error = nil;
+	XCTAssertTrue(MADReportExporterRefreshDocument(document, &error), @"%@", error);
+	XCTAssertNotEqualObjects(document.currentResult.identifier, g1.identifier);
+}
+
+- (void)testSupersededStagedResultRefusedWithoutTouchingNewerStaging {
+	MADGatePublicationDocument *document = MADRefreshTestNewGateDocument();
+	XCTAssertNotNil(document);
+	NSError *error = nil;
+	XCTAssertTrue(MADReportExporterRefreshDocument(document, &error), @"%@", error);
+	NSString *g1Identifier = document.currentResult.identifier;
+
+	MADGateOrdinaryRefreshOperation *op = [[MADGateOrdinaryRefreshOperation alloc] initWithDocument: document];
+	op.pauseBeforeCommit = YES;
+	MADOperationQueue *queue = MADRefreshTestBeginOrdinary(document, op);
+	XCTAssertTrue(MADRefreshTestPumpUntil(^BOOL{ return op.commitEntered; }, 30.0));
+	NSError *stageError = nil;
+	MADDataResult *newerPending = [document beginRefreshResultWithError: &stageError];
+	XCTAssertNotNil(newerPending, @"%@", stageError);
+	dispatch_semaphore_signal(op.allowCommit);
+	MADRefreshTestDrainQueue(queue);
+
+	XCTAssertEqual(op.errors.count, (NSUInteger)1, @"%@", op.errors);
+	XCTAssertEqual(op.errors.firstObject.code, MADOperationRefreshErrorStale);
+	XCTAssertTrue([op.errors.firstObject.localizedDescription rangeOfString: @"superseded" options: NSCaseInsensitiveSearch].location != NSNotFound);
+	XCTAssertEqualObjects(document.currentResult.identifier, g1Identifier);
+	XCTAssertTrue(document.pendingResult == newerPending, @"the newer staged generation is untouched");
+	XCTAssertNotNil(newerPending);
+	[document discardPendingResult: newerPending];
+}
+
+- (void)testCleanupFailureIsSurfacedAfterPrimaryOutcome {
+	MADCleanupFailureDocument *document = (MADCleanupFailureDocument *)MADRefreshTestNewDocumentOfClass([MADCleanupFailureDocument class]);
+	XCTAssertNotNil(document);
+	NSError *error = nil;
+	XCTAssertTrue(MADReportExporterRefreshDocument(document, &error), @"%@", error);
+	NSString *g1Identifier = document.currentResult.identifier;
+	NSArray<NSString *> *entriesBefore = MADRefreshTestCacheEntries(document);
+	document.reportCleanupFailure = YES;
+
+	MADGateOrdinaryRefreshOperation *op = [[MADGateOrdinaryRefreshOperation alloc] initWithDocument: document];
+	op.pauseBeforeCommit = YES;
+	MADOperationQueue *queue = MADRefreshTestBeginOrdinary(document, op);
+	XCTAssertTrue(MADRefreshTestPumpUntil(^BOOL{ return op.commitEntered; }, 30.0));
+	[op cancel];
+	dispatch_semaphore_signal(op.allowCommit);
+	MADRefreshTestDrainQueue(queue);
+
+	XCTAssertEqual(op.errors.count, (NSUInteger)2, @"primary cancellation plus cleanup failure: %@", op.errors);
+	XCTAssertTrue(MADRefreshTestErrorsContainCancelled(op.errors));
+	XCTAssertEqualObjects(op.errors.firstObject.domain, MADOperationRefreshErrorDomain);
+	XCTAssertEqualObjects(op.errors.lastObject.domain, @"MADCleanupFailure");
+	XCTAssertEqual(op.cleanupErrors.count, (NSUInteger)1);
+	XCTAssertEqualObjects(op.cleanupErrors.firstObject.domain, @"MADCleanupFailure");
+	XCTAssertEqualObjects(document.currentResult.identifier, g1Identifier);
+	XCTAssertNil(document.pendingResult);
+	XCTAssertEqualObjects(MADRefreshTestCacheEntries(document), entriesBefore);
+}
+
+- (void)testComposedRefreshTelemetryDistinguishesRowsReceivedFromReportRows {
+	MADHeadlessDocument *document = MADRefreshTestTwoLeafGraph([MADHeadlessDocument class]);
+	XCTAssertNotNil(document);
+	if (document == nil) return;
+	MADOperationRefreshComposed *refresh = MADRefreshTestRunComposedSync(document);
+	XCTAssertEqual(refresh.errors.count, (NSUInteger)0, @"%@", refresh.errors.firstObject);
+	MADDataResult *root = document.currentResult;
+	XCTAssertNotNil(root);
+	XCTAssertEqual(root.numberOfRows, (NSUInteger)2);
+	XCTAssertEqual(document.nodeResults.count, (NSUInteger)2);
+	MADRefreshTelemetry *telemetry = root.refreshTelemetry;
+	XCTAssertNotNil(telemetry);
+	if (telemetry == nil) return;
+	XCTAssertEqualObjects(telemetry.generationIdentifier, root.identifier);
+	XCTAssertNotNil(telemetry.publishedAt);
+	XCTAssertTrue(telemetry.fullRefresh);
+	XCTAssertEqual(telemetry.liveDatabasesQueried, (NSUInteger)2, @"A and B are distinct external SQLite files");
+	XCTAssertEqual(telemetry.sqliteFilesQueried, (NSUInteger)2);
+	XCTAssertEqual(telemetry.networkDatabasesQueried, (NSUInteger)0);
+	// A delivered 2 rows and B delivered 1 row before the local join; the result has 2.
+	XCTAssertEqual(telemetry.rowsReceived, 3ull);
+	XCTAssertEqual(root.numberOfRows, (NSUInteger)2);
+	XCTAssertTrue(telemetry.timingAvailable);
+	XCTAssertGreaterThanOrEqual(telemetry.localCompositionSeconds, 0.0);
+	XCTAssertGreaterThanOrEqual(telemetry.sourceExecutionSeconds, 0.0);
+	XCTAssertGreaterThanOrEqual(telemetry.totalRefreshSeconds, 0.0);
+	for (MADDataResult *nodeResult in document.nodeResults.allValues) {
+		XCTAssertTrue(nodeResult.refreshTelemetry == telemetry,
+					  @"root and node results share the producing refresh telemetry");
+	}
+	XCTAssertEqualObjects(refresh.publishedTelemetry.generationIdentifier, root.identifier);
+
+	NSString *sidecarName = [root.identifier stringByAppendingString: @".telemetry.json"];
+	XCTAssertTrue([[NSFileManager defaultManager] fileExistsAtPath:
+		[document.cachedFilesDirectory.path stringByAppendingPathComponent: sidecarName]]);
+}
+
+- (void)testComposedCancelBeforeCommitPreservesNodeResultsAndCleansAllStaging {
+	MADGatePublicationDocument *document = (MADGatePublicationDocument *)MADRefreshTestTwoLeafGraph([MADGatePublicationDocument class]);
+	XCTAssertNotNil(document);
+	if (document == nil) return;
+	MADOperationRefreshComposed *g1Refresh = MADRefreshTestRunComposedSync(document);
+	XCTAssertEqual(g1Refresh.errors.count, (NSUInteger)0, @"%@", g1Refresh.errors.firstObject);
+	MADDataResult *g1Root = document.currentResult;
+	NSDictionary<NSNumber *, MADDataResult *> *g1Nodes = document.nodeResults;
+	XCTAssertEqual(g1Nodes.count, (NSUInteger)2);
+	NSArray<NSString *> *entriesBefore = MADRefreshTestCacheEntries(document);
+
+	MADGateComposedRefreshOperation *op = [[MADGateComposedRefreshOperation alloc] initWithDocument: document];
+	op.pauseBeforeCommit = YES;
+	__block NSUInteger finishCount = 0;
+	__block NSArray<NSError *> *finishErrors = nil;
+	__block MADDataResult *pendingAtFinish = nil;
+	__block NSArray<NSString *> *entriesAtFinish = nil;
+	MADRefreshFinishObserver *observer = [[MADRefreshFinishObserver alloc] init];
+	observer.onFinish = ^(MADOperation *operation) {
+		finishCount += 1;
+		finishErrors = [(MADOperationRefreshComposed *)operation errors];
+		pendingAtFinish = document.pendingResult;
+		entriesAtFinish = MADRefreshTestCacheEntries(document);
+	};
+	[op addObserver: observer];
+	MADOperationQueue *queue = [[MADOperationQueue alloc] init];
+	queue.maxConcurrentOperationCount = 1;
+	[queue addOperation: op];
+	XCTAssertTrue(MADRefreshTestPumpUntil(^BOOL{ return op.commitEntered; }, 30.0));
+	[op cancel];
+	dispatch_semaphore_signal(op.allowCommit);
+	MADRefreshTestDrainQueue(queue);
+
+	XCTAssertEqual(finishCount, (NSUInteger)1, @"observers are notified exactly once");
+	XCTAssertEqual(op.errors.count, (NSUInteger)1, @"%@", op.errors);
+	XCTAssertTrue(MADRefreshTestErrorsContainCancelled(op.errors));
+	XCTAssertTrue(op.cancelledBeforeCommit);
+	XCTAssertNil(pendingAtFinish, @"staged root is gone before observers run");
+	XCTAssertFalse(MADRefreshTestHasComposerScratch(entriesAtFinish ?: @[]),
+				   @"composer scratch is gone before observers run");
+	XCTAssertEqualObjects(entriesAtFinish, entriesBefore,
+						  @"cancel-before-commit left no intermediate files");
+	XCTAssertEqualObjects(document.currentResult.identifier, g1Root.identifier);
+	XCTAssertTrue(document.nodeResults == g1Nodes ||
+				  (document.nodeResults[@(0)] == nil && document.nodeResults.count == g1Nodes.count),
+				  @"previous node map is preserved");
+	for (NSNumber *key in g1Nodes) {
+		XCTAssertTrue(document.nodeResults[key] == g1Nodes[key], @"node %@ result survives", key);
+	}
+	XCTAssertEqualObjects(op.errors, finishErrors);
+
+	MADOperationRefreshComposed *retry = MADRefreshTestRunComposedSync(document);
+	XCTAssertEqual(retry.errors.count, (NSUInteger)0, @"%@", retry.errors.firstObject);
+	XCTAssertNotEqualObjects(document.currentResult.identifier, g1Root.identifier);
+	for (NSNumber *key in document.nodeResults) {
+		XCTAssertFalse(document.nodeResults[key] == g1Nodes[key]);
+	}
+	XCTAssertEqualObjects(retry.publishedTelemetry.generationIdentifier, document.currentResult.identifier);
+}
+
+- (void)testComposedLateCancelDuringCommitInstallsRootAndNodesTogether {
+	MADGatePublicationDocument *document = (MADGatePublicationDocument *)MADRefreshTestTwoLeafGraph([MADGatePublicationDocument class]);
+	XCTAssertNotNil(document);
+	if (document == nil) return;
+	MADOperationRefreshComposed *g1Refresh = MADRefreshTestRunComposedSync(document);
+	XCTAssertEqual(g1Refresh.errors.count, (NSUInteger)0, @"%@", g1Refresh.errors.firstObject);
+	NSString *g1Identifier = document.currentResult.identifier;
+	MADDataResult *g1Node = document.nodeResults.allValues.firstObject;
+
+	document.allowCommit = dispatch_semaphore_create(0);
+	document.pauseBeforeCommit = YES;
+	MADOperationRefreshComposed *op = [[MADOperationRefreshComposed alloc] initWithDocument: document];
+	MADOperationQueue *queue = [[MADOperationQueue alloc] init];
+	queue.maxConcurrentOperationCount = 1;
+	[queue addOperation: op];
+	XCTAssertTrue(MADRefreshTestPumpUntil(^BOOL{ return document.commitWriteEntered; }, 30.0));
+	[op cancel];
+	XCTAssertFalse(op.isCancelled, @"a cancel after the commitment decision is ignored");
+	document.pauseBeforeCommit = NO;
+	dispatch_semaphore_signal(document.allowCommit);
+	MADRefreshTestDrainQueue(queue);
+
+	XCTAssertEqual(op.errors.count, (NSUInteger)0, @"%@", op.errors);
+	XCTAssertTrue(op.lateCancellationIgnored);
+	XCTAssertFalse(op.cancelledBeforeCommit);
+	XCTAssertNotEqualObjects(document.currentResult.identifier, g1Identifier);
+	XCTAssertEqual(document.nodeResults.count, (NSUInteger)2);
+	for (MADDataResult *node in document.nodeResults.allValues) {
+		XCTAssertFalse(node == g1Node, @"node results advance with the root");
+		XCTAssertTrue(node.refreshTelemetry == document.currentResult.refreshTelemetry);
+		XCTAssertEqualObjects(node.refreshTelemetry.generationIdentifier, document.currentResult.identifier);
+	}
+	XCTAssertTrue(document.dataTable.numberOfRows == document.currentResult.numberOfRows);
+}
+
+- (void)testComposedEarlyLeafCancelCleansBeforeObserversRun {
+	MADHeadlessDocument *document = MADRefreshTestTwoLeafGraph([MADHeadlessDocument class]);
+	XCTAssertNotNil(document);
+	if (document == nil) return;
+	MADOperationRefreshComposed *g1Refresh = MADRefreshTestRunComposedSync(document);
+	XCTAssertEqual(g1Refresh.errors.count, (NSUInteger)0, @"%@", g1Refresh.errors.firstObject);
+	NSString *g1Identifier = document.currentResult.identifier;
+	NSDictionary<NSNumber *, MADDataResult *> *g1Nodes = document.nodeResults;
+	NSArray<NSString *> *entriesBefore = MADRefreshTestCacheEntries(document);
+
+	MADGateComposedRefreshOperation *op = [[MADGateComposedRefreshOperation alloc] initWithDocument: document];
+	op.gateLeafName = @"B";
+	__block NSUInteger finishCount = 0;
+	__block NSArray<NSError *> *finishErrors = nil;
+	__block MADDataResult *pendingAtFinish = nil;
+	__block NSArray<NSString *> *entriesAtFinish = nil;
+	MADRefreshFinishObserver *observer = [[MADRefreshFinishObserver alloc] init];
+	observer.onFinish = ^(MADOperation *operation) {
+		finishCount += 1;
+		finishErrors = [(MADOperationRefreshComposed *)operation errors];
+		pendingAtFinish = document.pendingResult;
+		entriesAtFinish = MADRefreshTestCacheEntries(document);
+	};
+	[op addObserver: observer];
+	MADOperationQueue *queue = [[MADOperationQueue alloc] init];
+	queue.maxConcurrentOperationCount = 1;
+	[queue addOperation: op];
+	XCTAssertTrue(MADRefreshTestPumpUntil(^BOOL{ return op.leafEntered; }, 30.0));
+	[op cancel];
+	dispatch_semaphore_signal(op.allowLeaf);
+	MADRefreshTestDrainQueue(queue);
+
+	XCTAssertEqual(finishCount, (NSUInteger)1);
+	XCTAssertEqual(op.errors.count, (NSUInteger)1, @"%@", op.errors);
+	XCTAssertTrue(MADRefreshTestErrorsContainCancelled(op.errors));
+	XCTAssertEqualObjects(op.errors, finishErrors);
+	XCTAssertTrue(op.cancelledBeforeCommit);
+	XCTAssertNil(pendingAtFinish);
+	XCTAssertNil(document.pendingResult);
+	XCTAssertFalse(MADRefreshTestHasComposerScratch(entriesAtFinish ?: @[]));
+	XCTAssertEqualObjects(entriesAtFinish, entriesBefore,
+						  @"intermediate leaf files are gone before observers run");
+	XCTAssertEqualObjects(document.currentResult.identifier, g1Identifier);
+	for (NSNumber *key in g1Nodes) {
+		XCTAssertTrue(document.nodeResults[key] == g1Nodes[key]);
+	}
+
+	MADOperationRefreshComposed *retry = MADRefreshTestRunComposedSync(document);
+	XCTAssertEqual(retry.errors.count, (NSUInteger)0, @"%@", retry.errors.firstObject);
+	XCTAssertNotEqualObjects(document.currentResult.identifier, g1Identifier);
+}
+
+- (void)testComposedPublicationFailureKeepsPreviousRootAndNodes {
+	MADGatePublicationDocument *document = (MADGatePublicationDocument *)MADRefreshTestTwoLeafGraph([MADGatePublicationDocument class]);
+	XCTAssertNotNil(document);
+	if (document == nil) return;
+	MADOperationRefreshComposed *g1Refresh = MADRefreshTestRunComposedSync(document);
+	XCTAssertEqual(g1Refresh.errors.count, (NSUInteger)0, @"%@", g1Refresh.errors.firstObject);
+	MADDataResult *g1Root = document.currentResult;
+	NSDictionary<NSNumber *, MADDataResult *> *g1Nodes = document.nodeResults;
+	NSArray<NSString *> *entriesBefore = MADRefreshTestCacheEntries(document);
+
+	document.forcedFailure = YES;
+	MADOperationRefreshComposed *op = [[MADOperationRefreshComposed alloc] initWithDocument: document];
+	MADOperationQueue *queue = [[MADOperationQueue alloc] init];
+	queue.maxConcurrentOperationCount = 1;
+	[queue addOperation: op];
+	MADRefreshTestDrainQueue(queue);
+
+	XCTAssertEqual(op.errors.count, (NSUInteger)1, @"%@", op.errors);
+	XCTAssertEqualObjects(op.errors.firstObject.domain, @"MADGatePublication");
+	XCTAssertEqualObjects(document.currentResult.identifier, g1Root.identifier);
+	for (NSNumber *key in g1Nodes) {
+		XCTAssertTrue(document.nodeResults[key] == g1Nodes[key], @"node %@ survives a failed publish", key);
+		XCTAssertTrue([[NSFileManager defaultManager] fileExistsAtPath: document.nodeResults[key].rowDatabaseURL.path]);
+	}
+	XCTAssertNil(document.pendingResult);
+	XCTAssertEqualObjects(MADRefreshTestCacheEntries(document), entriesBefore,
+						  @"failed composed publish cleans all new staging");
+
+	document.forcedFailure = NO;
+	MADOperationRefreshComposed *retry = MADRefreshTestRunComposedSync(document);
+	XCTAssertEqual(retry.errors.count, (NSUInteger)0, @"%@", retry.errors.firstObject);
+	XCTAssertNotEqualObjects(document.currentResult.identifier, g1Root.identifier);
+}
+
+- (void)testDatabaseIdentityCanonicalizationAndSidecarValidation {
+	MADDatabaseConnection *mysqlA = [MADDatabaseConnection newDatabaseConnectionWithType: MADDatabaseTypeMySQL
+																					 host: @"DB.Example.com"
+																				 database: @"People"
+																					 port: 3306];
+	MADDatabaseConnection *mysqlB = [MADDatabaseConnection newDatabaseConnectionWithType: MADDatabaseTypeMySQL
+																					 host: @"db.example.com"
+																				 database: @"People"
+																					 port: 3306];
+	MADDatabaseConnection *mysqlOtherDB = [MADDatabaseConnection newDatabaseConnectionWithType: MADDatabaseTypeMySQL
+																						   host: @"db.example.com"
+																					   database: @"Other"
+																						   port: 3306];
+	MADDatabaseConnection *mysqlOtherPort = [MADDatabaseConnection newDatabaseConnectionWithType: MADDatabaseTypeMySQL
+																							 host: @"db.example.com"
+																						 database: @"People"
+																							 port: 3307];
+	MADRefreshDatabaseIdentity *ia = MADRefreshDatabaseIdentityForConnection(mysqlA);
+	MADRefreshDatabaseIdentity *ib = MADRefreshDatabaseIdentityForConnection(mysqlB);
+	MADRefreshDatabaseIdentity *iDB = MADRefreshDatabaseIdentityForConnection(mysqlOtherDB);
+	MADRefreshDatabaseIdentity *iPort = MADRefreshDatabaseIdentityForConnection(mysqlOtherPort);
+	XCTAssertNotNil(ia);
+	XCTAssertEqualObjects(ia.canonicalKey, ib.canonicalKey, @"host case does not split one database identity");
+	XCTAssertEqualObjects(ia, ib);
+	XCTAssertNotEqualObjects(ia, iDB, @"different databases on one server are separate identities");
+	XCTAssertNotEqualObjects(ia, iPort, @"different ports are separate identities");
+	XCTAssertEqual(ia.kind, MADRefreshDatabaseKindNetwork);
+	XCTAssertEqualObjects(ia.driver, @"mysql");
+	XCTAssertTrue([ia.summary containsString: @"MySQL"]);
+	XCTAssertTrue([ia.summary containsString: @"db.example.com:3306"]);
+	XCTAssertTrue([ia.summary containsString: @"People"]);
+	XCTAssertFalse([ia.summary.lowercaseString containsString: @"password"]);
+
+	MADRefreshTelemetryBuilder *builder = [[MADRefreshTelemetryBuilder alloc] initWithGenerationIdentifier: @"gen-identity"];
+	[builder recordDatabaseQueried: ia];
+	[builder recordDatabaseQueried: ib];		// same canonical identity collapses
+	[builder recordDatabaseQueried: iDB];
+	[builder addSourceRowsReceived: 10];
+	[builder addSourceRowsReceived: 5];
+	[builder addSourceExecutionSeconds: 0.25];
+	[builder addLocalCompositionSeconds: 0.5];
+	[builder setTotalRefreshSeconds: 1.0];
+	MADRefreshTelemetry *telemetry = [builder telemetry];
+	XCTAssertEqual(telemetry.liveDatabasesQueried, (NSUInteger)2);
+	XCTAssertEqualObjects(telemetry.databasesQueried.firstObject, ia);
+	XCTAssertEqualObjects(telemetry.databasesQueried.lastObject, iDB);
+	XCTAssertEqual(telemetry.rowsReceived, 15ull);
+	XCTAssertTrue(telemetry.timingAvailable);
+	XCTAssertEqualWithAccuracy(telemetry.sourceExecutionSeconds, 0.25, 1e-9);
+	XCTAssertEqualWithAccuracy(telemetry.localCompositionSeconds, 0.5, 1e-9);
+	XCTAssertEqualWithAccuracy(telemetry.totalRefreshSeconds, 1.0, 1e-9);
+
+	MADRefreshTelemetry *stamped = [telemetry telemetryBySettingPublishedAt: [NSDate dateWithTimeIntervalSince1970: 1234567890]];
+	XCTAssertNotNil(stamped.publishedAt);
+	XCTAssertNil(telemetry.publishedAt);
+	XCTAssertEqualObjects(stamped.generationIdentifier, @"gen-identity");
+
+	NSString *directoryPath = [NSTemporaryDirectory() stringByAppendingPathComponent: [[NSUUID UUID] UUIDString]];
+	NSURL *directory = [NSURL fileURLWithPath: directoryPath isDirectory: YES];
+	XCTAssertTrue([[NSFileManager defaultManager] createDirectoryAtPath: directoryPath withIntermediateDirectories: YES attributes: NULL error: NULL]);
+	NSError *writeError = nil;
+	XCTAssertTrue(MADRefreshTelemetryWriteSidecar(stamped, directory, &writeError), @"%@", writeError);
+	MADRefreshTelemetry *loaded = MADRefreshTelemetryReadSidecar(@"gen-identity", directory);
+	XCTAssertNotNil(loaded);
+	XCTAssertEqualObjects(loaded.generationIdentifier, stamped.generationIdentifier);
+	XCTAssertEqualObjects(loaded.publishedAt, stamped.publishedAt);
+	XCTAssertEqual(loaded.rowsReceived, stamped.rowsReceived);
+	XCTAssertEqual(loaded.liveDatabasesQueried, stamped.liveDatabasesQueried);
+	XCTAssertEqualWithAccuracy(loaded.sourceExecutionSeconds, 0.25, 1e-9);
+	XCTAssertNil(MADRefreshTelemetryReadSidecar(@"another-generation", directory),
+				 @"a sidecar does not describe another generation");
+	MADRefreshTelemetry *unsafe = [telemetry telemetryBySettingPublishedAt: [NSDate date]];
+	// The generation token is immutable on a snapshot; building one with a traversal token must refuse.
+	MADRefreshTelemetryBuilder *unsafeBuilder = [[MADRefreshTelemetryBuilder alloc] initWithGenerationIdentifier: @"../escape"];
+	XCTAssertFalse(MADRefreshTelemetryWriteSidecar([unsafeBuilder telemetry], directory, NULL),
+				   @"a generation token cannot escape the cache directory");
+	(void)unsafe;
 }
 
 @end

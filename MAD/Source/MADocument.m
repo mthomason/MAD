@@ -345,6 +345,17 @@ void madwarn(char *__unused err,  const char *__unused err2) { }
 		}
 		return NO;
 	}
+	[_publicationStateLock lock];
+	BOOL stillStaged = (_pendingResult == pendingResult);
+	[_publicationStateLock unlock];
+	if (!stillStaged) {
+		if (error != NULL) {
+			*error = [NSError errorWithDomain: NSStringFromClass([self class])
+										  code: 7
+									  userInfo: @{ NSLocalizedDescriptionKey: NSLocalizedString(@"A newer refresh superseded the staged result; it was not published.", @"Stale publication refused.") }];
+		}
+		return NO;
+	}
 	if (telemetry != nil && telemetry.generationIdentifier.length > 0 &&
 		![telemetry.generationIdentifier isEqualToString: pendingResult.identifier]) {
 		if (error != NULL) {
