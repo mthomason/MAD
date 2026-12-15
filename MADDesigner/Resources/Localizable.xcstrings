@@ -23146,6 +23146,42 @@
         }
       }
     },
+    "No destination was chosen for the export.": {
+      "comment": "Export refusal when no destination URL was supplied.",
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Für den Export wurde kein Ziel ausgewählt."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No se eligió ningún destino para la exportación."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "エクスポート先が選択されていません。"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Nenhum destino foi escolhido para a exportação."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "未选择导出的目标位置。"
+          }
+        }
+      }
+    },
     "No document is open.": {
       "comment": "Error: an action needs an open report.",
       "extractionState": "manual",
@@ -32826,6 +32862,78 @@
         }
       }
     },
+    "The composed result table could not be read completely for non-finite validation.": {
+      "comment": "Composed validation read failure detail.",
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Die zusammengesetzte Ergebnistabelle konnte für die Nicht-Endlich-Prüfung nicht vollständig gelesen werden."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No se pudo leer completa la tabla de resultados compuesta para la validación de valores no finitos."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "構成された結果テーブルを非有限値の検証のために最後まで読み取れませんでした。"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Não foi possível ler completamente a tabela de resultados composta para a validação de valores não finitos."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无法完整读取组合结果表以进行非有限值验证。"
+          }
+        }
+      }
+    },
+    "The composed rows could not be validated.": {
+      "comment": "Composed validation read failure.",
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Die zusammengesetzten Zeilen konnten nicht validiert werden."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No se pudieron validar las filas compuestas."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "構成された行を検証できませんでした。"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Não foi possível validar as linhas compostas."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无法验证组合行。"
+          }
+        }
+      }
+    },
     "The composition graph could not be ordered.": {
       "comment": "Composition ordering failure.",
       "extractionState": "manual",
@@ -34950,6 +35058,42 @@
         }
       }
     },
+    "The report could not be exported.": {
+      "comment": "Fallback error when an exporter reports failure without an error object.",
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Der Bericht konnte nicht exportiert werden."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No se pudo exportar el informe."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "レポートをエクスポートできませんでした。"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Não foi possível exportar o relatório."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无法导出报告。"
+          }
+        }
+      }
+    },
     "The result changed while the export panel was open; review the current result before exporting.": {
       "comment": "Export refusal when a refresh or another publisher replaced the reviewed result before the save panel completed.",
       "extractionState": "manual",
@@ -34982,6 +35126,42 @@
           "stringUnit": {
             "state": "translated",
             "value": "导出面板打开期间结果已更改；请在导出前查看当前结果。"
+          }
+        }
+      }
+    },
+    "The result rows could not be validated.": {
+      "comment": "Refresh validation read failure.",
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Die Ergebniszeilen konnten nicht validiert werden."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No se pudieron validar las filas del resultado."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "結果行を検証できませんでした。"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Não foi possível validar as linhas do resultado."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无法验证结果行。"
           }
         }
       }
@@ -35198,6 +35378,150 @@
           "stringUnit": {
             "state": "translated",
             "value": "数据源包含非有限数字。"
+          }
+        }
+      }
+    },
+    "The source result could not be cached.": {
+      "comment": "Composed source cache failure.",
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Das Quellergebnis konnte nicht zwischengespeichert werden."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No se pudo almacenar en caché el resultado de origen."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ソース結果をキャッシュできませんでした。"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Não foi possível armazenar em cache o resultado de origem."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无法缓存源结果。"
+          }
+        }
+      }
+    },
+    "The source result table could not be read completely for non-finite validation.": {
+      "comment": "Composed source validation read failure detail.",
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Die Quellergebnistabelle konnte für die Nicht-Endlich-Prüfung nicht vollständig gelesen werden."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No se pudo leer completa la tabla de resultados de origen para la validación de valores no finitos."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ソース結果テーブルを非有限値の検証のために最後まで読み取れませんでした。"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Não foi possível ler completamente a tabela de resultados de origem para a validação de valores não finitos."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无法完整读取源结果表以进行非有限值验证。"
+          }
+        }
+      }
+    },
+    "The source rows could not be validated.": {
+      "comment": "Composed source validation read failure.",
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Die Quellzeilen konnten nicht validiert werden."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No se pudieron validar las filas de origen."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ソース行を検証できませんでした。"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Não foi possível validar as linhas de origem."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无法验证源行。"
+          }
+        }
+      }
+    },
+    "The staged result table could not be read completely for non-finite validation.": {
+      "comment": "Refresh validation read failure detail.",
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Die bereitgestellte Ergebnistabelle konnte für die Nicht-Endlich-Prüfung nicht vollständig gelesen werden."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No se pudo leer completa la tabla de resultados preparada para la validación de valores no finitos."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ステージされた結果テーブルを非有限値の検証のために最後まで読み取れませんでした。"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Não foi possível ler completamente a tabela de resultados preparada para a validação de valores não finitos."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无法完整读取暂存结果表以进行非有限值验证。"
           }
         }
       }
@@ -39367,78 +39691,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "⇄ 交换方向"
-          }
-        }
-      }
-    },
-    "No destination was chosen for the export.": {
-      "comment": "Export refusal when no destination URL was supplied.",
-      "extractionState": "manual",
-      "localizations": {
-        "de": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Für den Export wurde kein Ziel ausgewählt."
-          }
-        },
-        "es": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "No se eligió ningún destino para la exportación."
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "エクスポート先が選択されていません。"
-          }
-        },
-        "pt-BR": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Nenhum destino foi escolhido para a exportação."
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "未选择导出的目标位置。"
-          }
-        }
-      }
-    },
-    "The report could not be exported.": {
-      "comment": "Fallback error when an exporter reports failure without an error object.",
-      "extractionState": "manual",
-      "localizations": {
-        "de": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Der Bericht konnte nicht exportiert werden."
-          }
-        },
-        "es": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "No se pudo exportar el informe."
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "レポートをエクスポートできませんでした。"
-          }
-        },
-        "pt-BR": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Não foi possível exportar o relatório."
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "无法导出报告。"
           }
         }
       }
