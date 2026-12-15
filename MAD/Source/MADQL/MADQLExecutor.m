@@ -1994,6 +1994,11 @@ static void MADQLLikeFunc(sqlite3_context *context, int count, sqlite3_value **v
 		sqlite3_close(_sqlite);
 		_sqlite = NULL;
 	}
+	if (_temporaryDatabasePath.length > 0) {
+		// GNUstep's removeItemAtPath does not remove a non-empty directory on
+		// Windows, so remove the database file before its workspace directory.
+		[[NSFileManager defaultManager] removeItemAtPath: _temporaryDatabasePath error: NULL];
+	}
 	if (_temporaryDirectory.length > 0) {
 		[[NSFileManager defaultManager] removeItemAtPath: _temporaryDirectory error: NULL];
 		_temporaryDirectory = nil;
