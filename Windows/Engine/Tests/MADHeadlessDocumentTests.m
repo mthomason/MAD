@@ -380,12 +380,14 @@ static void testGenerationPruneRemovesOrphanedSqliteSidecars(void) {
 	[fileManager createFileAtPath: [directoryPath stringByAppendingPathComponent: [keepID stringByAppendingPathExtension: @"maddb"]]
 						 contents: [NSData data] attributes: nil];
 	NSSet<NSString *> *protectedIdentifiers = [NSSet setWithObject: keepID];
+	// Publication markers no longer blanket-disable the shared prune; it
+	// holds the publication lock and protects referenced tokens.
 	NSString *guardPath = [directoryPath stringByAppendingPathComponent: @"generation.json"];
 	[fileManager createFileAtPath: guardPath contents: [NSData data] attributes: nil];
 	MADRefreshPruneSupersededGenerationFiles(directory, protectedIdentifiers);
-	MAD_PASS([fileManager fileExistsAtPath: [directoryPath stringByAppendingPathComponent:
+	MAD_PASS(![fileManager fileExistsAtPath: [directoryPath stringByAppendingPathComponent:
 		[oldID stringByAppendingString: @".maddb-journal"]]],
-		"a receipt-owned cache is not pruned in place");
+		"the shared prune runs under the publication lock despite marker files");
 	[fileManager removeItemAtPath: guardPath error: NULL];
 	MADRefreshPruneSupersededGenerationFiles(directory, protectedIdentifiers);
 	for (NSString *suffix in suffixes) {

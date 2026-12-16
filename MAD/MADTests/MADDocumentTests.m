@@ -1039,9 +1039,9 @@
 	NSString *guardPath = [directoryPath stringByAppendingPathComponent: @"generation.json"];
 	XCTAssertTrue([fileManager createFileAtPath: guardPath contents: [NSData data] attributes: nil]);
 	MADRefreshPruneSupersededGenerationFiles(directory, protectedIdentifiers);
-	XCTAssertTrue([fileManager fileExistsAtPath: [directoryPath stringByAppendingPathComponent:
+	XCTAssertFalse([fileManager fileExistsAtPath: [directoryPath stringByAppendingPathComponent:
 		[oldID stringByAppendingString: @".maddb-journal"]]],
-		@"a receipt-owned cache is not pruned in place");
+		@"the shared prune runs under the publication lock despite marker files");
 	[fileManager removeItemAtPath: guardPath error: NULL];
 	MADRefreshPruneSupersededGenerationFiles(directory, protectedIdentifiers);
 	for (NSString *suffix in suffixes) {
