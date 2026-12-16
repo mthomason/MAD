@@ -12,7 +12,7 @@
 #endif
 
 #import "MADPublication.h"
-#import "MADQLError.h"
+#import "MADQL/MADQLError.h"
 #import "MADRefreshTelemetry.h"
 
 #import <MADFoundation/MADDataType.h>
@@ -206,7 +206,7 @@ BOOL MADPublicationSecureRandomBytes(uint8_t *buffer, size_t length) {
 #if defined(__linux__)
 static BOOL MADPublicationReadTrimmedFile(NSString *path, NSString **outText) {
 	if (outText != NULL) *outText = nil;
-	NSData *data = [NSData dataWithContentsOfFile: path options: 0 error: NULL];
+	NSData *data = [NSData dataWithContentsOfFile: path];
 	if (data == nil || data.length == 0) return NO;
 	NSString *text = [[NSString alloc] initWithData: data encoding: NSUTF8StringEncoding];
 	if (text == nil) return NO;
@@ -221,7 +221,7 @@ static BOOL MADPublicationReadLinuxStat(long long pid, char *outState, NSString 
 	if (outState != NULL) *outState = '\0';
 	if (outStartTicks != NULL) *outStartTicks = nil;
 	NSString *path = [NSString stringWithFormat: @"/proc/%lld/stat", pid];
-	NSData *data = [NSData dataWithContentsOfFile: path options: 0 error: NULL];
+	NSData *data = [NSData dataWithContentsOfFile: path];
 	if (data == nil || data.length == 0) return NO;
 	NSString *text = [[NSString alloc] initWithData: data encoding: NSUTF8StringEncoding];
 	if (text == nil) return NO;
@@ -875,7 +875,7 @@ typedef NS_ENUM(NSInteger, MADPublicationMarkerParse) {
 
 static BOOL MADPublicationReadJSONObject(NSString *path, NSDictionary **outObject) {
 	if (outObject != NULL) *outObject = nil;
-	NSData *data = [NSData dataWithContentsOfFile: path options: 0 error: NULL];
+	NSData *data = [NSData dataWithContentsOfFile: path];
 	if (data == nil || data.length == 0) return NO;
 	id object = nil;
 	@try {
@@ -1120,7 +1120,7 @@ static void MADPublicationProcessMarkerFile(NSString *name,
 		// inspection; a missing file protects nothing.
 		return;
 	}
-	NSData *markerData = [NSData dataWithContentsOfFile: path options: 0 error: NULL];
+	NSData *markerData = [NSData dataWithContentsOfFile: path];
 	BOOL hasContent = markerData.length > 0;
 	if (!hasContent) {
 		if (recognized && isPin) {

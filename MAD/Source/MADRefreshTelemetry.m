@@ -586,7 +586,7 @@ void MADRefreshPruneSupersededGenerationFiles(NSURL *cacheDirectory, NSSet<NSStr
 	if (cacheDirectory == nil || protectedIdentifiers == nil) return;
 	NSDictionary *currentManifest = nil;
 	NSString *manifestPath = [cacheDirectory.path stringByAppendingPathComponent: @"generation.json"];
-	NSData *manifestData = [NSData dataWithContentsOfFile: manifestPath options: 0 error: NULL];
+	NSData *manifestData = [NSData dataWithContentsOfURL: [NSURL fileURLWithPath: manifestPath] options: 0 error: NULL];
 	if (manifestData.length > 0) {
 		id parsed = nil;
 		@try {

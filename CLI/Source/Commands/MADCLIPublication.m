@@ -277,7 +277,7 @@ static BOOL MADCLISnapshotFile(NSString *path, BOOL *existed, NSData **data, NSE
 	BOOL present = [[NSFileManager defaultManager] fileExistsAtPath: path];
 	if (existed) *existed = present;
 	if (!present) return YES;
-	NSData *loaded = [NSData dataWithContentsOfFile: path options: 0 error: error];
+	NSData *loaded = [NSData dataWithContentsOfURL: [NSURL fileURLWithPath: path] options: 0 error: error];
 	if (loaded == nil) return NO;
 	if (data) *data = loaded;
 	return YES;

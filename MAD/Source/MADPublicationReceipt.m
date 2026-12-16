@@ -13,10 +13,10 @@
 
 #import "MADPublicationReceipt.h"
 #import "MADPublication.h"
-#import "MADQLError.h"
-#import "MADQLStatement.h"
-#import "MADQLDocumentPersistence.h"
-#import "MADQLExecutor.h"
+#import "MADQL/MADQLError.h"
+#import "MADQL/MADQLStatement.h"
+#import "MADQL/MADQLDocumentPersistence.h"
+#import "MADQL/MADQLExecutor.h"
 #import "MADRefreshTelemetry.h"
 
 #import <MAD/MADHeadlessDocument.h>
@@ -139,8 +139,61 @@ static BOOL MADReceiptJSONInteger(id value, long long *outValue) {
 	// A JSON number with a decimal point (2.0) deserializes as a floating
 	// NSNumber; it is not an integer field, even when numerically integral.
 	const char *type = [(NSNumber *)value objCType];
-	if (type != NULL && (*type == 'd' || *type == 'f')) return NO;
+	if (type != NULL && (*type == 'd' || *type == 'f')) {
+#if defined(__APPLE__)
+		return NO;
+#else
+		// GNUstep's JSON parser represents every number as a double and loses
+		// the lexical integer spelling; the raw-data scanner below rejects any
+		// decimal point or exponent before parsing, so an integral value here is
+		// a JSON integer token.
+		double number = [(NSNumber *)value doubleValue];
+		if (!isfinite(number) || trunc(number) != number) return NO;
+		if (number < -9223372036854775808.0 || number >= 9223372036854775808.0) return NO;
+		if (outValue != NULL) *outValue = (long long)number;
+		return YES;
+#endif
+	}
 	if (outValue != NULL) *outValue = [(NSNumber *)value longLongValue];
+	return YES;
+}
+
+/// Rejects decimal-point or exponent numeric tokens anywhere in a JSON
+/// document.  Receipt and marker schemas contain only integer numbers; on
+/// GNUstep the JSON parser turns every number into a double before validation,
+/// so this lexical guard preserves the strict JSON-integer contract.
+static BOOL MADReceiptJSONDataNumberTokensAreIntegral(NSData *data) {
+	if (data.length == 0) return NO;
+	const unsigned char *bytes = data.bytes;
+	NSUInteger length = data.length;
+	BOOL inString = NO;
+	BOOL escaped = NO;
+	for (NSUInteger i = 0; i < length; i++) {
+		unsigned char c = bytes[i];
+		if (inString) {
+			if (escaped) escaped = NO;
+			else if (c == '\\') escaped = YES;
+			else if (c == '"') inString = NO;
+			continue;
+		}
+		if (c == '"') { inString = YES; continue; }
+		if (c == '-' || (c >= '0' && c <= '9')) {
+			NSUInteger start = i;
+			NSUInteger j = i + 1;
+			while (j < length) {
+				unsigned char n = bytes[j];
+				if ((n >= '0' && n <= '9') || n == '.' || n == 'e' || n == 'E' ||
+					n == '+' || n == '-') {
+					if (n == '.' || n == 'e' || n == 'E') return NO;
+					j++;
+				} else {
+					break;
+				}
+			}
+			if (j == start + 1 && bytes[start] == '-') continue;
+			i = j - 1;
+		}
+	}
 	return YES;
 }
 
@@ -338,7 +391,7 @@ static BOOL MADReceiptReadParameterKey(NSURL *cacheDirectory,
 	NSString *path = [cacheDirectory.path stringByAppendingPathComponent: MADReceiptParameterKeyFileName];
 	NSFileManager *fileManager = [NSFileManager defaultManager];
 	if ([fileManager fileExistsAtPath: path]) {
-		NSData *data = [NSData dataWithContentsOfFile: path options: 0 error: NULL];
+		NSData *data = [NSData dataWithContentsOfFile: path];
 		if (data.length != 32) {
 			if (error) *error = MADReceiptError(@"The parameter identity key for this cache is malformed; refresh the document under this build.");
 			return NO;
@@ -394,7 +447,7 @@ static BOOL MADReceiptReadParameterKey(NSURL *cacheDirectory,
 #endif
 	if (descriptor < 0) {
 		if (errno == EEXIST) {
-			NSData *existing = [NSData dataWithContentsOfFile: path options: 0 error: NULL];
+			NSData *existing = [NSData dataWithContentsOfFile: path];
 			if (existing.length == 32) {
 				if (outKey != NULL) *outKey = existing;
 				return YES;
@@ -1325,7 +1378,7 @@ static BOOL MADReceiptSnapshotFile(NSString *path, BOOL *outExisted, NSData **ou
 	BOOL exists = [[NSFileManager defaultManager] fileExistsAtPath: path];
 	if (outExisted != NULL) *outExisted = exists;
 	if (!exists) return YES;
-	NSData *data = [NSData dataWithContentsOfFile: path options: 0 error: error];
+	NSData *data = [NSData dataWithContentsOfURL: [NSURL fileURLWithPath: path] options: 0 error: error];
 	if (data == nil) {
 		if (error && *error == nil) {
 			*error = MADReceiptError(@"The previous publication could not be snapshotted.");
@@ -1775,6 +1828,10 @@ NSDictionary<NSString *, id> *MADPublicationReadFormatMarker(id<MADDocumentDataP
 		return nil;
 	}
 	if (exists != NULL) *exists = YES;
+	if (!MADReceiptJSONDataNumberTokensAreIntegral(data)) {
+		if (error) *error = MADReceiptError(@"The publication-format marker has an unsupported version or format.");
+		return nil;
+	}
 	id object = nil;
 	@try {
 		object = [NSJSONSerialization JSONObjectWithData: data options: 0 error: NULL];
@@ -1946,6 +2003,10 @@ MADPublicationReceiptState MADPublicationReadReceiptWithParameters(
 		if (error) *error = MADReceiptError(@"The generation receipt cannot be read; check its permissions.");
 		return MADPublicationReceiptStateInvalid;
 	}
+	if (!MADReceiptJSONDataNumberTokensAreIntegral(data)) {
+		if (error) *error = MADReceiptUnsupportedError(@"The generation receipt contains a non-integer JSON number; refresh it under this build.");
+		return MADPublicationReceiptStateInvalid;
+	}
 	id object = nil;
 	@try {
 		object = [NSJSONSerialization JSONObjectWithData: data options: 0 error: NULL];
@@ -2013,6 +2074,10 @@ MADPublicationReceiptState MADPublicationReadReceipt(id<MADDocumentDataProtocol>
 	NSData *data = [NSData dataWithContentsOfURL: manifestURL options: 0 error: NULL];
 	if (data == nil) {
 		if (error) *error = MADReceiptError(@"The generation receipt cannot be read; check its permissions.");
+		return MADPublicationReceiptStateInvalid;
+	}
+	if (!MADReceiptJSONDataNumberTokensAreIntegral(data)) {
+		if (error) *error = MADReceiptUnsupportedError(@"The generation receipt contains a non-integer JSON number; refresh it under this build.");
 		return MADPublicationReceiptStateInvalid;
 	}
 	id object = nil;
