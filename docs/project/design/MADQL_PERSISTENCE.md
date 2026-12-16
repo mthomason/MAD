@@ -771,46 +771,61 @@ fidelity and refusal of ambiguous conversions (tracked as remaining work in
 scale when present); users needing a true temporal/currency type must not rely
 on ambiguous SQLite declarations until that migration exists.
 
-### 7.3 Parameter values, publication identity and compatibility
+### 7.3 Parameter values, publication identity and compatibility (implemented)
 
 - Parameter declarations live in `RptqMADQLParameter` and expression
-  references; runtime values stay in the caller's invocation/session memory
-  (CLI `--param`/`--params`, serve session, app refresh dialog) and are never
-  written to `.mad`, recovery snapshots, publication caches, generation
-  receipts or logs. Validation rejects missing/unknown/duplicate/mismatched/
-  out-of-range values before credentials, connections or artifact creation.
-- Proposed publication identity *(needs approval)*: the generation receipt
-  records `parameterDeclarationDigest` (SHA-256 of the canonical declaration
-  rows) and `parameterValueFingerprint` under an explicit scheme tag,
-  `MAD-PARAM-VALUES-V1`: SHA-256 over a domain separator followed by
-  length-prefixed declaration ordinal, decoded name, type/precision/scale/
-  nullability and canonical typed value encoding (integer/decimal exact ASCII
-  text, UTF-8 text bytes, boolean byte, canonical UTC/offset temporal text,
-  null marker). No plaintext parameter values or credentials enter the
-  receipt; diagnostics name declarations and positions, not values. A
-  parameterized preview/session result is not a publishable generation of the
-  saved document until definition digest, declaration digest, fingerprint and
-  source identities match the intended saved definition and parameters.
-  Changing a parameter value changes the fingerprint and cannot reuse or
-  silently publish a prior generation; changing only presentation/layout can
-  reuse the same definition/parameter identity only if the publication
-  contract allows it (to be stated in the receipt schema). If low-entropy
-  parameter hiding is required, a per-installation secret key (never stored in
-  the portable document) would make the fingerprint keyed HMAC; that policy
-  choice is listed in §9.
+  references. Runtime values are supplied by the caller (`--param NAME=JSON`,
+  `--params FILE`, serve request, native refresh dialog/session) and are
+  validated against declaration name/type/precision/scale/nullability/order
+  before credentials, connections or artifact creation. Missing values for a
+  declared parameter are an explicit error, never a wildcard; unknown,
+  duplicate, mismatched and out-of-range values are rejected. Values never
+  enter `.mad`, recovery snapshots, publication row/map caches, generation
+  receipts, telemetry, logs, diagnostics or error envelopes.
+- Generation receipts are versioned. Unparameterized documents emit and read
+  receipt **version 1**, preserving compatibility with older readers. A
+  document that declares parameters uses receipt **version 2**:
+  - `parameterDeclarationDigest`: lowercase 64-hex SHA-256 over the canonical
+    declaration rows (order, decoded name, type/precision/scale/nullability).
+  - `parameterValueFingerprint`: exact object
+    `{"scheme":"MAD-PARAM-VALUES-V1","algorithm":"hmac-sha256","keyId":"<64 hex>","digest":"<64 hex>"}`.
+    The digest is HMAC-SHA256 over a domain-separated, length-prefixed encoding
+    of declaration ordinal/name/type/precision/scale/nullability and the
+    canonical typed value, preserving NULL vs empty string, zero vs false,
+    decimal scale and temporal distinctions. No plaintext value or unkeyed
+    low-entropy hash is written anywhere.
+  - The HMAC key is a random 32-byte per-publication-cache secret stored in
+    `<cacheDir>/.publication-param.key` (mode 0600, outside documents and
+    receipts; never serialized into an artifact or log). The receipt records
+    only its SHA-256 `keyId`. A missing key, mismatched `keyId`, malformed or
+    unknown-scheme fingerprint, extra/missing member, unknown receipt version,
+    or a version-1 receipt read against a parameterized document fails closed
+    with `E_GENERATION` and an actionable refresh message; no unverified reuse
+    or fallback occurs.
+- Cached reads/exports (`result`, `export --cached`, serve node results,
+  reviewed-result pins) pass the caller's effective parameter values into
+  receipt verification; verification recomputes the declaration digest and
+  keyed fingerprint and refuses when they do not match. A parameter change
+  therefore cannot reuse or silently publish a prior generation; reviewed
+  exports remain available only through an explicitly pinned, verifiable
+  generation. Missing reviewed generations return `E_GENERATION` without
+  refreshing or substituting. A parameterized refresh publishes a version-2
+  generation carrying its declaration digest and keyed fingerprint; a read or
+  export with different values cannot install it. Session-only previews
+  (endpoint/transport/row overrides) stay in a private session cache and are
+  not published/promoted into the shared generation unless definition digest,
+  declaration digest, value fingerprint and source identities all match the
+  intended saved definition.
 - Compatibility: revisions 2–4 and every existing rendered document remain
   untouched and readable; opening, validating, refreshing or emitting them
   never adds extension tables or changes `user_version`. Existing documents
   are migrated to revision 5 only by an explicit opt-in write that preserves
   layout element/group/section/field identities or refuses unmapped shapes.
-  Revision-5 stores are refused by old readers before any write; there is no
-  silent downgrade. Existing legacy `MADQL 1;` editing commands keep their
-  current refusal/acceptance behavior until candidate-2 persistence and
-  execution semantics are complete, and the temporary legacy frontend is
-  retired only after authoring tests migrate to the new contract. Any change
-  to sharing/identity of child query results must continue to pass the
-  existing composition runtime tests; shared nodes are materialized once per
-  refresh and keyed by the stored node ID.
+  Revision-5 stores and parameterized version-2 receipts are refused by older
+  readers before any write or execution; there is no silent downgrade.
+  Existing legacy `MADQL 1;` editing commands keep their behavior until the
+  modern frontend fully replaces them; shared intermediate nodes are
+  materialized once per refresh and keyed by stored node ID.
 
 ## 8. Acceptance-test matrix (Stage 3C status)
 
