@@ -3755,6 +3755,14 @@
         }
       }
     },
+    "A PostgreSQL query parameter is not representable as UTF-8 text.": {
+      "comment": "Error when a PostgreSQL query parameter cannot be encoded as UTF-8 text.",
+      "extractionState": "manual"
+    },
+    "A SQL Server query parameter cannot be sent by RPC.": {
+      "comment": "Error when a SQL Server query parameter cannot be sent over RPC.",
+      "extractionState": "manual"
+    },
     "A barcode element.": {
       "comment": "Description of a barcode element.",
       "extractionState": "manual",
@@ -10792,6 +10800,14 @@
         }
       }
     },
+    "Could not bind a SQL Server RPC parameter.": {
+      "comment": "Error when a SQL Server RPC parameter cannot be bound.",
+      "extractionState": "manual"
+    },
+    "Could not bind the SQL Server RPC statement text.": {
+      "comment": "Error when SQL Server RPC statement text cannot be bound.",
+      "extractionState": "manual"
+    },
     "Could not connect to the source": {
       "comment": "Alert title when a source connection fails.",
       "extractionState": "manual",
@@ -10864,6 +10880,10 @@
         }
       }
     },
+    "Could not execute the SQL Server RPC statement.": {
+      "comment": "Error when a SQL Server RPC statement cannot be executed.",
+      "extractionState": "manual"
+    },
     "Could not get credentials.": {
       "comment": "Localized UI string.",
       "extractionState": "manual",
@@ -10935,6 +10955,10 @@
           }
         }
       }
+    },
+    "Could not initialize the SQL Server RPC call.": {
+      "comment": "Error when SQL Server RPC initialization fails.",
+      "extractionState": "manual"
     },
     "Could not initialize the document model in the portable store.": {
       "comment": "Error when the portable store cannot be initialized.",
@@ -28279,6 +28303,10 @@
         }
       }
     },
+    "PostgreSQL supports at most 65535 bound parameters.": {
+      "comment": "Failure reason when a PostgreSQL statement has too many bound parameters.",
+      "extractionState": "manual"
+    },
     "PostgreSQL transport configuration is unsupported.": {
       "comment": "Error when a verified server name differs from the connection host.",
       "extractionState": "manual",
@@ -35862,6 +35890,10 @@
         }
       }
     },
+    "The PostgreSQL parameter bindings could not be allocated.": {
+      "comment": "Error when PostgreSQL parameter bindings cannot be allocated.",
+      "extractionState": "manual"
+    },
     "The Result has no connection of its own; connect each source instead.": {
       "comment": "Tooltip on the disabled connection button while the composed Result is selected.",
       "extractionState": "manual",
@@ -35897,6 +35929,10 @@
           }
         }
       }
+    },
+    "The SQL Server statement is too long for the RPC parameter path.": {
+      "comment": "Error when a SQL Server statement exceeds the RPC parameter path limit.",
+      "extractionState": "manual"
     },
     "The TLS certificate authority bundle could not be verified for the connection.": {
       "comment": "PostgreSQL connect failure when the authorized CA bundle cannot be staged.",
@@ -38034,6 +38070,10 @@
         }
       }
     },
+    "The decimal parameter cannot be represented as a SQL Server decimal.": {
+      "comment": "Error when a decimal cannot be bound to a SQL Server decimal parameter.",
+      "extractionState": "manual"
+    },
     "The document cache directory could not be inspected to protect CLI publications: %@": {
       "comment": "Error when the AppKit cannot inspect a document cache directory. %@ is the system error.",
       "extractionState": "manual",
@@ -38711,6 +38751,10 @@
           }
         }
       }
+    },
+    "The export could not be read back.": {
+      "comment": "Error when a spooled export cannot be rewound.",
+      "extractionState": "manual"
     },
     "The export could not be written.": {
       "comment": "Error when a streamed export write fails without a more specific error.",
@@ -39780,6 +39824,26 @@
         }
       }
     },
+    "The parameter at position %lu could not be bound.": {
+      "comment": "Failure reason when a SQL Server RPC parameter cannot be bound.",
+      "extractionState": "manual"
+    },
+    "The parameter at position %lu has unsupported precision or scale.": {
+      "comment": "Failure reason when a SQL Server decimal parameter has unsupported precision or scale.",
+      "extractionState": "manual"
+    },
+    "The parameter at position %lu is empty, invalid or too long.": {
+      "comment": "Failure reason when a SQL Server RPC parameter is empty, invalid or too long.",
+      "extractionState": "manual"
+    },
+    "The parameter at position %lu is not representable as UTF-8 text.": {
+      "comment": "Failure reason when a PostgreSQL query parameter cannot be encoded as UTF-8 text.",
+      "extractionState": "manual"
+    },
+    "The pinned report generation is no longer available.": {
+      "comment": "Error when a pinned generation's row database disappeared before it could be read.",
+      "extractionState": "manual"
+    },
     "The private AppKit cache directory could not be created: %@": {
       "comment": "Error when isolating the AppKit cache from a CLI publication fails. %@ is the system error.",
       "extractionState": "manual",
@@ -40463,6 +40527,10 @@
           }
         }
       }
+    },
+    "The query parameters could not be allocated.": {
+      "comment": "Error when query parameters cannot be allocated.",
+      "extractionState": "manual"
     },
     "The query parameters could not be bound.": {
       "comment": "Error when an aggregate or select query fails to bind its parameters.",
@@ -41364,6 +41432,14 @@
         }
       }
     },
+    "The report returned a malformed row during the text export.": {
+      "comment": "Error when a text export row is not a dictionary.",
+      "extractionState": "manual"
+    },
+    "The report row count changed during the text export.": {
+      "comment": "Error when a two-pass text export sees different row counts.",
+      "extractionState": "manual"
+    },
     "The result changed while the export panel was open; review the current result before exporting.": {
       "comment": "Export refusal when a refresh or another publisher replaced the reviewed result before the save panel completed.",
       "extractionState": "manual",
@@ -41399,6 +41475,10 @@
           }
         }
       }
+    },
+    "The result row could not be read.": {
+      "comment": "Error when a MADQL result row source fails to return a readable row.",
+      "extractionState": "manual"
     },
     "The result rows could not be validated.": {
       "comment": "Refresh validation read failure.",
@@ -43136,6 +43216,10 @@
           }
         }
       }
+    },
+    "Too many parameters for a PostgreSQL statement.": {
+      "comment": "Error when a PostgreSQL statement has too many bound parameters.",
+      "extractionState": "manual"
     },
     "Top": {
       "comment": "Localized UI string.",

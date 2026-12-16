@@ -595,8 +595,8 @@ static void MADSQLServerResetPendingRPC(DBPROCESS *dbconn) {
 				if (parameter.precision == 0 || parameter.precision > 38 || parameter.scale > parameter.precision) {
 					if (outError != NULL) {
 						*outError = [NSError errorWithDomain:MADDomainTDS code:87635 userInfo:@{
-							NSLocalizedDescriptionKey : @"The decimal parameter cannot be represented as a SQL Server decimal.",
-							NSLocalizedFailureReasonErrorKey : [NSString stringWithFormat: @"The parameter at position %lu has unsupported precision or scale.",
+							NSLocalizedDescriptionKey : NSLocalizedString(@"The decimal parameter cannot be represented as a SQL Server decimal.", @"Error when a decimal cannot be bound to a SQL Server decimal parameter."),
+							NSLocalizedFailureReasonErrorKey : [NSString stringWithFormat: NSLocalizedString(@"The parameter at position %lu has unsupported precision or scale.", @"Failure reason when a SQL Server decimal parameter has unsupported precision or scale."),
 															   (unsigned long)i + 1],
 						}];
 					}
@@ -629,8 +629,8 @@ static void MADSQLServerResetPendingRPC(DBPROCESS *dbconn) {
 		if (!valid || data == nil || data.length == 0 || data.length > 3500) {
 			if (outError != NULL) {
 				*outError = [NSError errorWithDomain:MADDomainTDS code:87635 userInfo:@{
-					NSLocalizedDescriptionKey : @"A SQL Server query parameter cannot be sent by RPC.",
-					NSLocalizedFailureReasonErrorKey : [NSString stringWithFormat: @"The parameter at position %lu is empty, invalid or too long.",
+					NSLocalizedDescriptionKey : NSLocalizedString(@"A SQL Server query parameter cannot be sent by RPC.", @"Error when a SQL Server query parameter cannot be sent over RPC."),
+					NSLocalizedFailureReasonErrorKey : [NSString stringWithFormat: NSLocalizedString(@"The parameter at position %lu is empty, invalid or too long.", @"Failure reason when a SQL Server RPC parameter is empty, invalid or too long."),
 													   (unsigned long)i + 1],
 				}];
 			}
@@ -644,7 +644,7 @@ static void MADSQLServerResetPendingRPC(DBPROCESS *dbconn) {
 		declarationData == nil || declarationData.length > 3500) {
 		if (outError != NULL) {
 			*outError = [NSError errorWithDomain:MADDomainTDS code:87635 userInfo:@{
-				NSLocalizedDescriptionKey : @"The SQL Server statement is too long for the RPC parameter path.",
+				NSLocalizedDescriptionKey : NSLocalizedString(@"The SQL Server statement is too long for the RPC parameter path.", @"Error when a SQL Server statement exceeds the RPC parameter path limit."),
 			}];
 		}
 		return NO;
@@ -653,7 +653,7 @@ static void MADSQLServerResetPendingRPC(DBPROCESS *dbconn) {
 		MADSQLServerResetPendingRPC(dbconn);
 		if (outError != NULL) {
 			*outError = [NSError errorWithDomain:MADDomainTDS code:87635 userInfo:@{
-				NSLocalizedDescriptionKey : @"Could not initialize the SQL Server RPC call.",
+				NSLocalizedDescriptionKey : NSLocalizedString(@"Could not initialize the SQL Server RPC call.", @"Error when SQL Server RPC initialization fails."),
 			}];
 		}
 		return NO;
@@ -663,7 +663,7 @@ static void MADSQLServerResetPendingRPC(DBPROCESS *dbconn) {
 		MADSQLServerResetPendingRPC(dbconn);
 		if (outError != NULL) {
 			*outError = [NSError errorWithDomain:MADDomainTDS code:87635 userInfo:@{
-				NSLocalizedDescriptionKey : @"Could not bind the SQL Server RPC statement text.",
+				NSLocalizedDescriptionKey : NSLocalizedString(@"Could not bind the SQL Server RPC statement text.", @"Error when SQL Server RPC statement text cannot be bound."),
 			}];
 		}
 		return NO;
@@ -675,7 +675,7 @@ static void MADSQLServerResetPendingRPC(DBPROCESS *dbconn) {
 				MADSQLServerResetPendingRPC(dbconn);
 				if (outError != NULL) {
 					*outError = [NSError errorWithDomain:MADDomainTDS code:87635 userInfo:@{
-						NSLocalizedDescriptionKey : @"Could not bind a SQL Server RPC parameter.",
+						NSLocalizedDescriptionKey : NSLocalizedString(@"Could not bind a SQL Server RPC parameter.", @"Error when a SQL Server RPC parameter cannot be bound."),
 					}];
 				}
 				return NO;
@@ -687,8 +687,8 @@ static void MADSQLServerResetPendingRPC(DBPROCESS *dbconn) {
 			MADSQLServerResetPendingRPC(dbconn);
 			if (outError != NULL) {
 				*outError = [NSError errorWithDomain:MADDomainTDS code:87635 userInfo:@{
-					NSLocalizedDescriptionKey : @"Could not bind a SQL Server RPC parameter.",
-					NSLocalizedFailureReasonErrorKey : [NSString stringWithFormat: @"The parameter at position %lu could not be bound.",
+					NSLocalizedDescriptionKey : NSLocalizedString(@"Could not bind a SQL Server RPC parameter.", @"Error when a SQL Server RPC parameter cannot be bound."),
+					NSLocalizedFailureReasonErrorKey : [NSString stringWithFormat: NSLocalizedString(@"The parameter at position %lu could not be bound.", @"Failure reason when a SQL Server RPC parameter cannot be bound."),
 													   (unsigned long)i + 1],
 				}];
 			}
@@ -699,7 +699,7 @@ static void MADSQLServerResetPendingRPC(DBPROCESS *dbconn) {
 		MADSQLServerResetPendingRPC(dbconn);
 		if (outError != NULL) {
 			*outError = [NSError errorWithDomain:MADDomainTDS code:87635 userInfo:@{
-				NSLocalizedDescriptionKey : @"Could not execute the SQL Server RPC statement.",
+				NSLocalizedDescriptionKey : NSLocalizedString(@"Could not execute the SQL Server RPC statement.", @"Error when a SQL Server RPC statement cannot be executed."),
 			}];
 		}
 		return NO;

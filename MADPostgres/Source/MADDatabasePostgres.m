@@ -868,8 +868,8 @@ intoResultTable:(id <MADDataTableWriting>)dataTable
 				*error = [NSError errorWithDomain:[self domain]
 											 code:4534
 										 userInfo:@{
-					NSLocalizedDescriptionKey : @"Too many parameters for a PostgreSQL statement.",
-					NSLocalizedFailureReasonErrorKey : @"PostgreSQL supports at most 65535 bound parameters.",
+					NSLocalizedDescriptionKey : NSLocalizedString(@"Too many parameters for a PostgreSQL statement.", @"Error when a PostgreSQL statement has too many bound parameters."),
+					NSLocalizedFailureReasonErrorKey : NSLocalizedString(@"PostgreSQL supports at most 65535 bound parameters.", @"Failure reason when a PostgreSQL statement has too many bound parameters."),
 				}];
 			}
 			return NO;
@@ -885,7 +885,7 @@ intoResultTable:(id <MADDataTableWriting>)dataTable
 				*error = [NSError errorWithDomain:[self domain]
 											 code:4534
 										 userInfo:@{
-					NSLocalizedDescriptionKey : @"The PostgreSQL parameter bindings could not be allocated.",
+					NSLocalizedDescriptionKey : NSLocalizedString(@"The PostgreSQL parameter bindings could not be allocated.", @"Error when PostgreSQL parameter bindings cannot be allocated."),
 				}];
 			}
 			return NO;
@@ -949,8 +949,8 @@ intoResultTable:(id <MADDataTableWriting>)dataTable
 					*error = [NSError errorWithDomain:[self domain]
 												 code:4534
 											 userInfo:@{
-						NSLocalizedDescriptionKey : @"A PostgreSQL query parameter is not representable as UTF-8 text.",
-						NSLocalizedFailureReasonErrorKey : [NSString stringWithFormat: @"The parameter at position %lu is not representable as UTF-8 text.",
+						NSLocalizedDescriptionKey : NSLocalizedString(@"A PostgreSQL query parameter is not representable as UTF-8 text.", @"Error when a PostgreSQL query parameter cannot be encoded as UTF-8 text."),
+						NSLocalizedFailureReasonErrorKey : [NSString stringWithFormat: NSLocalizedString(@"The parameter at position %lu is not representable as UTF-8 text.", @"Failure reason when a PostgreSQL query parameter cannot be encoded as UTF-8 text."),
 														   (unsigned long)i + 1],
 					}];
 				}

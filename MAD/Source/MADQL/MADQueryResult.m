@@ -233,7 +233,7 @@ static NSString *MADQueryISOString(NSDate *date, MADQueryValueKind kind) {
 		if (readError == nil) {
 			readError = [NSError errorWithDomain: @"com.everydayapps.mad.madql"
 											code: 1
-										userInfo: @{ NSLocalizedDescriptionKey: @"The result row could not be read." }];
+										userInfo: @{ NSLocalizedDescriptionKey: NSLocalizedString(@"The result row could not be read.", @"Error when a MADQL result row source fails to return a readable row.") }];
 		}
 		_rowReadError = readError;
 	}
