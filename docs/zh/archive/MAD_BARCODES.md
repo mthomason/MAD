@@ -549,13 +549,15 @@ documentation in line with reality. Work on master in /Users/michael/Desktop/Rep
    (MTIdentifierSeguePushBarcodeLabelNew) and the creation flow behind it already
    exist and are compiled.
 2. Documentation sweep (keep each change minimal and factual):
-   - AGENTS.md (repo root; CLAUDE.md is a symlink to it): the frameworks list says
+   - AGENTS.md (repo root; at the time CLAUDE.md was a symlink to it; it is now a
+     regular `@AGENTS.md` import): the frameworks list says
      "MADBarcodes: This is used for the barcode element. MADBarcodes is currently
      unused and unmaintained." Replace the last sentence with the true state: the
      framework is maintained, links zint 2.16.0 via the Compressor recipe, and backs
      the barcode element on Apple; it is deliberately excluded from the Linux build.
      Also add MAD_BARCODES.md to the Related Documents list.
-   - MADBarcodes/AGENTS.md (and its CLAUDE.md symlink): remove the "unused and
+   - MADBarcodes/AGENTS.md (and its CLAUDE.md symlink at the time; now a regular
+     `@AGENTS.md` import): remove the "unused and
      unmaintained" claim; state the framework's role and its test scheme.
    - docs/developers/build/libraries.md lines ~100-102 are stale: they still describe zint 2.4.2 with
      patches/zint-2.4.2-mad.patch. Correct them to the actual arrangement: zint

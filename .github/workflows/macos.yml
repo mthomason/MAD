@@ -19,9 +19,10 @@
 # test can fail without failing cleanly.
 #
 # The simulator is chosen from the devices actually installed on the runner:
-# the checked-out CLAUDE.md pins a device id locally, and a name/OS pair is not
-# stable across Xcode images (`OS:latest` can resolve to a runtime that lacks
-# the named device).  Any available iPhone runs these suites.
+# no checked-in agent instruction file (CLAUDE.md/AGENTS.md) pins a device id
+# locally; the runner selects an installed iPhone by UDID, because a name/OS
+# pair is not stable across Xcode images (`OS:latest` can resolve to a runtime
+# that lacks the named device).  Any available iPhone runs these suites.
 #
 # This check is not yet in the "Protect master" ruleset: it becomes required
 # after a consecutive green streak (TASKS.md §21.2).  The required checks today

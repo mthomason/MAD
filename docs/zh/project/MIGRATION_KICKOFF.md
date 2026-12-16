@@ -13,7 +13,7 @@ lang: zh-CN
 
 ## 你所处的位置
 
-Objective-C，iOS 15 及以上，仓库位于仓库根目录，主分支为 `master`。代码库庞大——一个主应用加上约 13 个框架。按顺序阅读：`MAD_STORE_MIGRATION.md`、`MAD_FORMAT.md`、根目录的 `CLAUDE.md`（指向 `AGENTS.md` 的符号链接），然后是 `ROADMAP.md` / `TASKS.md` / `BUGS.md`（维护这些文件；不要从它们开始工作）。
+Objective-C，iOS 15 及以上，仓库位于仓库根目录，主分支为 `master`。代码库庞大——一个主应用加上约 13 个框架。按顺序阅读：`MAD_STORE_MIGRATION.md`、`MAD_FORMAT.md`、根目录的 `CLAUDE.md`（通过 `@AGENTS.md` 导入 `AGENTS.md` 的普通文件），然后是 `ROADMAP.md` / `TASKS.md` / `BUGS.md`（维护这些文件；不要从它们开始工作）。
 
 ## 迁移的内容
 
