@@ -235,6 +235,8 @@ static NSString *MADViewerErrorMessage(NSError * _Nullable error, NSString *fall
 @property (nonatomic, strong, nullable) NSLocale *localizationLocale;
 @property (nonatomic, assign) NSUInteger refreshGeneration;
 @property (nonatomic, assign) NSUInteger activeRefreshGeneration;
+@property (nonatomic, assign) NSUInteger activeDocumentRefreshGeneration;
+@property (nonatomic, assign) NSUInteger lastDocumentRefreshGeneration;
 
 @property (nonatomic, strong, nullable) MADDataResult *displayedResult;
 @property (nonatomic, copy, nullable) NSString *displayedNodeName;
@@ -463,6 +465,8 @@ static NSString *MADViewerErrorMessage(NSError * _Nullable error, NSString *fall
 - (void)invalidateRefreshStateForDocumentChange {
 	self.refreshGeneration += 1;
 	self.activeRefreshGeneration = 0;
+	self.activeDocumentRefreshGeneration = 0;
+	self.lastDocumentRefreshGeneration = 0;
 	[_spinner stopAnimation:nil];
 	self.lastRefreshError = nil;
 	self.displayedResult = nil;
@@ -797,9 +801,21 @@ static NSString *MADViewerErrorMessage(NSError * _Nullable error, NSString *fall
 }
 
 - (void)handleDocumentRefreshed:(NSNotification *)note {
-	// A Viewer-initiated refresh owns its own completion; do not repaint the old
-	// status before that completion records the error or success.
-	if (self.activeRefreshGeneration != 0) return;
+	NSNumber *generationNumber = note.userInfo[MADMacDocumentRefreshGenerationKey];
+	NSUInteger generation = generationNumber != nil ? generationNumber.unsignedIntegerValue : 0;
+	if (generation != 0 && generation <= self.lastDocumentRefreshGeneration) return;
+	if (self.activeRefreshGeneration != 0) {
+		if (generation == 0 || generation < self.activeDocumentRefreshGeneration) return;
+		// A Viewer-initiated refresh owns its own completion; do not repaint the old
+		// status before that completion records the error or success.
+		if (generation == self.activeDocumentRefreshGeneration) return;
+		// A newer document refresh superseded the Viewer's request; release its
+		// active state and show the newer refresh's outcome.
+		self.activeRefreshGeneration = 0;
+		self.activeDocumentRefreshGeneration = 0;
+		[_spinner stopAnimation:nil];
+	}
+	if (generation != 0) self.lastDocumentRefreshGeneration = generation;
 	NSError *error = note.userInfo[MADMacDocumentRefreshErrorKey];
 	self.lastRefreshError = error;
 	[self reloadPreview];
@@ -1243,6 +1259,7 @@ static NSString *MADViewerErrorMessage(NSError * _Nullable error, NSString *fall
 	NSUInteger generation = self.refreshGeneration;
 	self.activeRefreshGeneration = generation;
 	NSUInteger expectedDocumentGeneration = document.refreshGeneration + 1;
+	self.activeDocumentRefreshGeneration = expectedDocumentGeneration;
 
 	_renderedPaperType = _selectedPaperType ?: MTPaperTypeLetter;
 	[doc setPaperType:_renderedPaperType];
@@ -1264,11 +1281,16 @@ static NSString *MADViewerErrorMessage(NSError * _Nullable error, NSString *fall
 			// refresh was running: release the Viewer's active state and deliver
 			// the stale completion instead of leaving the spinner/generation stuck.
 			strongSelf.activeRefreshGeneration = 0;
+			strongSelf.activeDocumentRefreshGeneration = 0;
 			[strongSelf.spinner stopAnimation:nil];
 			if (completion) completion(NO, error);
 			return;
 		}
 		strongSelf.activeRefreshGeneration = 0;
+		strongSelf.activeDocumentRefreshGeneration = 0;
+		if (expectedDocumentGeneration > strongSelf.lastDocumentRefreshGeneration) {
+			strongSelf.lastDocumentRefreshGeneration = expectedDocumentGeneration;
+		}
 		[strongSelf.spinner stopAnimation:nil];
 		if (!success) {
 			strongSelf.lastRefreshError = error;
