@@ -202,6 +202,7 @@ static NSString *MADQueryISOString(NSDate *date, MADQueryValueKind kind) {
 			[rows addObject: row];
 		}
 		_materializedRows = [rows copy];
+		_rowSource = nil;
 	}
 	return _materializedRows;
 }

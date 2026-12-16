@@ -962,6 +962,7 @@ run_cmd budget-rows-composed 0 run "${WORK}/comp-on-filter.madql" --bindings "${
 run_cmd budget-bytes-exact 0 run "${WORK}/orders.madql" --bindings "${WORK}/sources.json" --max-bytes 15 --json
 run_cmd budget-bytes-one-over 4 run "${WORK}/orders.madql" --bindings "${WORK}/sources.json" --max-bytes 14 --json
 run_cmd budget-temp-one-byte 4 run "${WORK}/nested.madql" --bindings "${WORK}/sources.json" --max-temp-bytes 1 --json
+run_cmd budget-temp-root-one-byte 4 run "${WORK}/orders.madql" --bindings "${WORK}/sources.json" --max-temp-bytes 1 --json
 printf 'preserved\n' >"${WORK}/refused-budget.csv"
 run_cmd budget-out-preserved 4 run "${WORK}/orders.madql" --bindings "${WORK}/sources.json" --max-rows 4 --format csv --out "${WORK}/refused-budget.csv"
 if [[ "$(cat "${WORK}/refused-budget.csv")" == "preserved" ]]; then
@@ -978,16 +979,95 @@ composed = json.load(open(os.path.join(work, "budget-rows-composed.out")))
 byte_exact = json.load(open(os.path.join(work, "budget-bytes-exact.out")))
 byte_over = json.load(open(os.path.join(work, "budget-bytes-one-over.out")))
 temp_over = json.load(open(os.path.join(work, "budget-temp-one-byte.out")))
+root_temp_over = json.load(open(os.path.join(work, "budget-temp-root-one-byte.out")))
 assert exact["ok"] is True and exact["rowCount"] == 5, exact
 assert composed["ok"] is True and composed["rowCount"] == 5, composed
 assert byte_exact["ok"] is True and byte_exact["rowCount"] == 5, byte_exact
-for data in (one_over, byte_over, temp_over):
+for data in (one_over, byte_over, temp_over, root_temp_over):
     assert data["ok"] is False, data
     error = data.get("error") or {}
     assert error.get("code") == "E_LIMIT", error
     assert error.get("reason") == "budget_exceeded", error
 PYBUDGET
-then pass budget-rows-exact budget-rows-one-over budget-rows-composed budget-bytes-exact budget-bytes-one-over budget-temp-one-byte; else fail budget-json "unexpected budget response"; fi
+then pass budget-rows-exact budget-rows-one-over budget-rows-composed budget-bytes-exact budget-bytes-one-over budget-temp-one-byte budget-temp-root-one-byte; else fail budget-json "unexpected budget response"; fi
+
+python3 -I - "${WORK}" <<'PYSERIES'
+import json, os, sqlite3, sys
+work = sys.argv[1]
+path = os.path.join(work, "series.sqlite3")
+db = sqlite3.connect(path)
+db.executescript("""
+CREATE TABLE Series(Id INTEGER PRIMARY KEY, Label TEXT, Amount NUMERIC(12,2), Note TEXT);
+WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 2000)
+INSERT INTO Series
+SELECT i, 'row-' || i, i,
+       CASE WHEN i % 17 = 0 THEN NULL ELSE 'note-' || i END
+FROM n;
+""")
+db.commit()
+assert db.execute("SELECT COUNT(*) FROM Series").fetchone() == (2000,)
+db.close()
+json.dump({"series": {"driver": "sqlite3", "file": "series.sqlite3"}},
+          open(os.path.join(work, "series-sources.json"), "w"))
+PYSERIES
+cat >"${WORK}/series.madql" <<'EOF'
+SELECT s.Id AS Id, s.Label AS Label, s.Amount AS Amount, s.Note AS Note
+FROM series.Series AS s
+ORDER BY s.Id ASC;
+EOF
+run_cmd series-json 0 run "${WORK}/series.madql" --bindings "${WORK}/series-sources.json" --json
+run_cmd series-csv 0 run "${WORK}/series.madql" --bindings "${WORK}/series-sources.json" --format csv --out "${WORK}/series.csv"
+run_cmd series-ndjson 0 run "${WORK}/series.madql" --bindings "${WORK}/series-sources.json" --format ndjson --out "${WORK}/series.ndjson"
+run_cmd series-page-middle 0 run "${WORK}/series.madql" --bindings "${WORK}/series-sources.json" --offset 1000 --limit 100 --columns Label,Amount --format csv --out "${WORK}/series-page-middle.csv"
+run_cmd series-page-last 0 run "${WORK}/series.madql" --bindings "${WORK}/series-sources.json" --offset 1998 --limit 10 --columns Id,Label --format csv --out "${WORK}/series-page-last.csv"
+if python3 -I - "${WORK}" <<'PYDISC'
+import csv, json, os, sys
+work = sys.argv[1]
+data = json.load(open(os.path.join(work, "series-json.out")))
+assert data["ok"] is True, data
+assert [c["key"] for c in data["columns"]] == ["Id", "Label", "Amount", "Note"], data["columns"]
+assert data["rowCount"] == 2000 and data["returned"] == 2000, data
+rows = data["rows"]
+assert len(rows) == 2000, len(rows)
+assert rows[0] == [1, "row-1", "1.00", "note-1"], rows[0]
+assert rows[999] == [1000, "row-1000", "1000.00", "note-1000"], rows[999]
+assert rows[1000] == [1001, "row-1001", "1001.00", "note-1001"], rows[1000]
+assert rows[1019] == [1020, "row-1020", "1020.00", None], rows[1019]
+assert rows[1999] == [2000, "row-2000", "2000.00", "note-2000"], rows[1999]
+with open(os.path.join(work, "series.csv"), "r", encoding="utf-8", newline="") as handle:
+    csv_rows = list(csv.reader(handle))
+assert csv_rows[0] == ["Id", "Label", "Amount", "Note"], csv_rows[0]
+assert len(csv_rows) == 2001, len(csv_rows)
+assert csv_rows[1] == ["1", "row-1", "1.00", "note-1"], csv_rows[1]
+assert csv_rows[1020] == ["1020", "row-1020", "1020.00", ""], csv_rows[1020]
+assert csv_rows[2000] == ["2000", "row-2000", "2000.00", "note-2000"], csv_rows[2000]
+lines = open(os.path.join(work, "series.ndjson"), "r", encoding="utf-8").read().splitlines()
+assert len(lines) == 2002, len(lines)
+schema = json.loads(lines[0])
+assert schema["type"] == "schema" and [c["key"] for c in schema["columns"]] == ["Id", "Label", "Amount", "Note"], schema
+first = json.loads(lines[1])
+assert first == {"type": "row", "values": [1, "row-1", "1.00", "note-1"]}, first
+null_row = json.loads(lines[1020])
+assert null_row == {"type": "row", "values": [1020, "row-1020", "1020.00", None]}, null_row
+last = json.loads(lines[2000])
+assert last == {"type": "row", "values": [2000, "row-2000", "2000.00", "note-2000"]}, last
+end = json.loads(lines[2001])
+assert end["type"] == "end" and end["ok"] is True and end["returned"] == 2000 and end["rowCount"] == 2000, end
+with open(os.path.join(work, "series-page-middle.csv"), "r", encoding="utf-8", newline="") as handle:
+    middle = list(csv.reader(handle))
+assert middle[0] == ["Label", "Amount"], middle[0]
+assert len(middle) == 101, len(middle)
+assert middle[1] == ["row-1001", "1001.00"], middle[1]
+assert middle[51] == ["row-1051", "1051.00"], middle[51]
+assert middle[100] == ["row-1100", "1100.00"], middle[100]
+with open(os.path.join(work, "series-page-last.csv"), "r", encoding="utf-8", newline="") as handle:
+    last_page = list(csv.reader(handle))
+assert last_page[0] == ["Id", "Label"], last_page[0]
+assert len(last_page) == 3, last_page
+assert last_page[1] == ["1999", "row-1999"], last_page[1]
+assert last_page[2] == ["2000", "row-2000"], last_page[2]
+PYDISC
+then pass series-json series-csv series-ndjson series-page-middle series-page-last; else fail series-result "unexpected large result or paging output"; fi
 
 printf '\n%d passed, %d failed\n' "${PASS}" "${FAIL}"
 if [[ ${FAIL} -ne 0 ]]; then exit 1; fi

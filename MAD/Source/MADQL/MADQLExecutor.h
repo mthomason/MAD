@@ -62,8 +62,10 @@ NS_ASSUME_NONNULL_BEGIN
 @property (readonly, copy, nonatomic) NSArray<MADQLExecutionRecord *> *executionTrace;
 
 /// Validate and execute.  Returns the root's rows, paged by the options.
-/// On failure returns nil with an `MADQLErrorDomain` error; the error's
-/// userInfo carries every diagnostic under `MADQLDiagnosticsErrorKey`.
+/// The returned lazy result owns the private SQLite result workspace until it
+/// is released or `rows` materializes it.  On failure returns nil with an
+/// `MADQLErrorDomain` error; the error's userInfo carries every diagnostic
+/// under `MADQLDiagnosticsErrorKey`.
 - (nullable MADQueryResult *)executeWithError:(NSError * _Nullable * _Nullable)error;
 
 /// Validate runtime parameter values against a parsed statement's declarations

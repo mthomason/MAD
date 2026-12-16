@@ -36,6 +36,12 @@
 #import <MAD/RptqNumericFormat.h>
 #import <Foundation/NSDecimalNumber.h>
 
+#if !__has_feature(objc_arc)
+#define MADQL_TEST_RELEASE(object) do { [(object) release]; (object) = nil; } while (0)
+#else
+#define MADQL_TEST_RELEASE(object) do { (object) = nil; } while (0)
+#endif
+
 @interface MADQLExecutor (MADQLTestsFaultInjection)
 - (void)setTestingSuppressLocalInterrupt:(BOOL)suppress;
 - (void)setTestingLocalSQLWillStepBlock:(void (^)(void))block;
@@ -2382,12 +2388,12 @@ static MADQueryResult *MADQLExecuteProgramText(NSString *text,
 	smallProvider.urls = smallURLs;
 	NSSet<NSString *> *before = MADQLTemporaryEntryNames();
 	MADQueryResult *smallResult = MADQLExecuteProgramText(blockingQuery, smallURLs, smallProvider, nil, &error);
-	NSSet<NSString *> *after = MADQLTemporaryEntryNames();
 	XCTAssertNotNil(smallResult, @"%@", error);
 	XCTAssertNil(error);
 	XCTAssertEqual(smallResult.rowCount, 1u);
 	XCTAssertEqualObjects(MADQLColumnKeys(smallResult), (@[ @"Total" ]));
 	XCTAssertEqualObjects(smallResult.rows[0][0], @(88560));
+	NSSet<NSString *> *after = MADQLTemporaryEntryNames();
 	for (NSString *name in MADQLNewTemporaryEntryNames(before, after)) {
 		XCTAssertFalse([name hasPrefix: @"mad-run-"], @"the workspace directory was removed: %@", name);
 	}
@@ -2441,10 +2447,10 @@ static MADQueryResult *MADQLExecuteProgramText(NSString *text,
 	before = MADQLTemporaryEntryNames();
 	error = nil;
 	MADQueryResult *retried = MADQLExecuteProgramText(blockingQuery, smallURLs, retryProvider, nil, &error);
-	after = MADQLTemporaryEntryNames();
 	XCTAssertNotNil(retried, @"%@", error);
 	XCTAssertNil(error);
 	XCTAssertEqualObjects(retried.rows[0][0], @(88560));
+	after = MADQLTemporaryEntryNames();
 	for (NSString *name in MADQLNewTemporaryEntryNames(before, after)) {
 		XCTAssertFalse([name hasPrefix: @"mad-run-"], @"the retry workspace directory was removed: %@", name);
 	}
@@ -2619,7 +2625,6 @@ static MADQueryResult *MADQLExecuteProgramText(NSString *text,
 	NSSet<NSString *> *before = MADQLTemporaryEntryNames();
 	NSError *error = nil;
 	MADQueryResult *result = [executor executeWithError: &error];
-	NSSet<NSString *> *after = MADQLTemporaryEntryNames();
 	XCTAssertNotNil(result, @"%@", error);
 	XCTAssertNil(error);
 	XCTAssertEqual(MADQLTestExecuteSQLCalls, 2u, @"the parent issues no further source reads");
@@ -2629,6 +2634,7 @@ static MADQueryResult *MADQLExecuteProgramText(NSString *text,
 	XCTAssertEqualObjects(MADQLColumnKeys(result),
 						  (@[ @"OrderCode", @"OrderDay", @"Item", @"Qty", @"LineTotal", @"Email", @"Body" ]));
 	XCTAssertEqualObjects(MADQLSortedRowStrings(result), MADQLExpectedNestedRowsSorted());
+	NSSet<NSString *> *after = MADQLTemporaryEntryNames();
 
 	NSArray<MADQLExecutionRecord *> *trace = executor.executionTrace;
 	XCTAssertEqual(trace.count, 3u);
@@ -2931,6 +2937,205 @@ static MADQueryResult *MADQLExecuteProgramText(NSString *text,
 	XCTAssertEqualObjects(error.userInfo[MADQLDiagnosticCodeErrorKey], @"E_TYPE");
 	XCTAssertEqualObjects(error.userInfo[MADQLReasonErrorKey], @"type_mismatch");
 	XCTAssertEqual(provider.connectionCalls, 0u);
+}
+
+- (void)testExecutorDiskBackedResultRowsPagingAndCleanup {
+	NSDictionary<NSString *, NSURL *> *urls = MADQLBigFixture(3000, @"big-disk-result.sqlite3");
+	MADQLTestProvider *provider = [[MADQLTestProvider alloc] init];
+	provider.urls = urls;
+	NSString *query = @"SELECT a.id AS id, a.label AS label FROM big.Big AS a ORDER BY a.id ASC;";
+	NSError *error = nil;
+	NSSet<NSString *> *before = MADQLTemporaryEntryNames();
+	@autoreleasepool {
+		MADQueryResult *result = MADQLExecuteProgramText(query, urls, provider, nil, &error);
+		XCTAssertNotNil(result, @"%@", error);
+		XCTAssertNil(error);
+		XCTAssertEqual(result.rowCount, 3000u);
+		XCTAssertEqual(result.returned, 3000u);
+		XCTAssertFalse(result.truncated);
+		BOOL ownsWorkspace = NO;
+		for (NSString *name in MADQLNewTemporaryEntryNames(before, MADQLTemporaryEntryNames())) {
+			if ([name hasPrefix: @"mad-run-"]) ownsWorkspace = YES;
+		}
+		XCTAssertTrue(ownsWorkspace, @"a live result owns its private workspace");
+		NSUInteger indexes[] = { 2999, 0, 1500, 1, 2998, 42, 1234 };
+		for (NSUInteger i = 0; i < sizeof(indexes) / sizeof(indexes[0]); i++) {
+			NSUInteger index = indexes[i];
+			NSArray *row = [result rowAtIndex: index];
+			XCTAssertNotNil(row);
+			XCTAssertEqual(row.count, 2u);
+			XCTAssertEqualObjects(row[0], @(index + 1));
+			NSString *expectedLabel = [NSString stringWithFormat: @"row-%lu", (unsigned long)(index + 1)];
+			XCTAssertEqualObjects(row[1], expectedLabel);
+		}
+		XCTAssertNil([result rowAtIndex: 3000]);
+		XCTAssertEqualObjects([[result rowAtIndex: 5] objectAtIndex: 1], @"row-6");
+	}
+	for (NSString *name in MADQLNewTemporaryEntryNames(before, MADQLTemporaryEntryNames())) {
+		XCTAssertFalse([name hasPrefix: @"mad-run-"], @"releasing the result removes its workspace: %@", name);
+	}
+
+	MADQLExecutionOptions *paging = [[MADQLExecutionOptions alloc] init];
+	paging.selectedColumnKeys = @[ @"label" ];
+	paging.pageOffset = 1000;
+	paging.pageLimit = 250;
+	error = nil;
+	NSSet<NSString *> *beforePaging = MADQLTemporaryEntryNames();
+	@autoreleasepool {
+		MADQueryResult *page = MADQLExecuteProgramText(query, urls, provider, paging, &error);
+		XCTAssertNotNil(page, @"%@", error);
+		XCTAssertNil(error);
+		XCTAssertEqual(page.rowCount, 3000u);
+		XCTAssertEqual(page.returned, 250u);
+		XCTAssertTrue(page.truncated);
+		XCTAssertEqualObjects(MADQLColumnKeys(page), (@[ @"label" ]));
+		XCTAssertEqualObjects([page rowAtIndex: 0][0], @"row-1001");
+		XCTAssertEqualObjects([page rowAtIndex: 125][0], @"row-1126");
+		XCTAssertEqualObjects([page rowAtIndex: 249][0], @"row-1250");
+		XCTAssertNil([page rowAtIndex: 250]);
+		XCTAssertEqual(page.rows.count, 250u);
+	}
+	for (NSString *name in MADQLNewTemporaryEntryNames(beforePaging, MADQLTemporaryEntryNames())) {
+		XCTAssertFalse([name hasPrefix: @"mad-run-"], @"releasing a paged result removes its workspace: %@", name);
+	}
+
+	MADQLExecutionOptions *tailOptions = [[MADQLExecutionOptions alloc] init];
+	tailOptions.pageOffset = 2990;
+	tailOptions.pageLimit = 20;
+	error = nil;
+	@autoreleasepool {
+		MADQueryResult *tail = MADQLExecuteProgramText(query, urls, provider, tailOptions, &error);
+		XCTAssertNotNil(tail, @"%@", error);
+		XCTAssertNil(error);
+		XCTAssertEqual(tail.rowCount, 3000u);
+		XCTAssertEqual(tail.returned, 10u);
+		XCTAssertTrue(tail.truncated);
+		XCTAssertEqualObjects([tail rowAtIndex: 0][0], @2991);
+		XCTAssertEqualObjects([tail rowAtIndex: 9][0], @3000);
+		XCTAssertNil([tail rowAtIndex: 10]);
+	}
+
+	before = MADQLTemporaryEntryNames();
+	@autoreleasepool {
+		MADQueryResult *rowsResult = MADQLExecuteProgramText(query, urls, provider, nil, &error);
+		XCTAssertNotNil(rowsResult, @"%@", error);
+		NSArray<NSArray *> *rows = rowsResult.rows;
+		XCTAssertEqual(rows.count, 3000u);
+		XCTAssertEqualObjects(rows[2999][1], @"row-3000");
+		for (NSString *name in MADQLNewTemporaryEntryNames(before, MADQLTemporaryEntryNames())) {
+			XCTAssertFalse([name hasPrefix: @"mad-run-"], @"materializing rows releases the workspace: %@", name);
+		}
+	}
+
+	NSURL *typesURL = MADQLCreateSQLiteFile(@"disk-types.sqlite3", @[
+		@"CREATE TABLE T(id INTEGER, amount NUMERIC(12,2), label TEXT, payload BLOB);",
+		@"INSERT INTO T VALUES (1,'12.5','café',X'0001FE'),(2,NULL,'',X'');",
+	]);
+	NSDictionary<NSString *, NSURL *> *typesURLs = @{ @"t": typesURL };
+	MADQLTestProvider *typesProvider = [[MADQLTestProvider alloc] init];
+	typesProvider.urls = typesURLs;
+	error = nil;
+	@autoreleasepool {
+		MADQueryResult *types = MADQLExecuteProgramText(
+			@"SELECT t.id AS id, t.amount AS amount, t.label AS label, t.payload AS payload "
+			@"FROM t.T AS t ORDER BY t.id ASC;",
+			typesURLs, typesProvider, nil, &error);
+		XCTAssertNotNil(types, @"%@", error);
+		XCTAssertNil(error);
+		XCTAssertEqual(types.rowCount, 2u);
+		XCTAssertEqual(types.columns[1].kind, MADQueryValueKindNumber);
+		XCTAssertEqual(types.columns[1].scale, 2);
+		XCTAssertEqual(types.columns[3].kind, MADQueryValueKindBinary);
+		NSArray *first = [types rowAtIndex: 0];
+		NSArray *second = [types rowAtIndex: 1];
+		const uint8_t bytes[] = { 0x00, 0x01, 0xFE };
+		XCTAssertEqualObjects(first[0], @1);
+		XCTAssertEqualObjects(first[1], @"12.50");
+		XCTAssertEqualObjects(first[2], @"café");
+		NSData *expectedPayload = [NSData dataWithBytes: bytes length: sizeof(bytes)];
+		XCTAssertEqualObjects(first[3], expectedPayload);
+		XCTAssertEqualObjects(second[0], @2);
+		XCTAssertEqualObjects(second[1], [NSNull null]);
+		XCTAssertEqualObjects(second[2], @"");
+		XCTAssertEqualObjects(second[3], [NSData data]);
+	}
+}
+
+- (void)testExecutorResultWorkspaceBudgetAndCleanup {
+	NSDictionary<NSString *, NSURL *> *urls = MADQLBigFixture(100, @"big-budget-result.sqlite3");
+	NSString *query = @"SELECT a.id AS id, a.label AS label FROM big.Big AS a ORDER BY a.id ASC;";
+	MADQLStatement *statement = MADQLParseExpectSuccess(query);
+	XCTAssertNotNil(statement);
+	NSDictionary<NSString *, MADQLSourceDescriptor *> *bindings = MADQLBindingsForSources(urls);
+	MADQLBoundStatement *bound = [MADQLBinder bindStatement: statement bindings: bindings catalog: nil];
+	XCTAssertTrue(bound.succeeded, @"%@", bound.diagnostics);
+
+	MADQLTestProvider *probeProvider = [[MADQLTestProvider alloc] init];
+	probeProvider.urls = urls;
+	MADQLExecutionOptions *probeOptions = [[MADQLExecutionOptions alloc] init];
+	probeOptions.maximumTemporaryBytes = 64ull * 1024 * 1024;
+	MADQLExecutor *probe = [[MADQLExecutor alloc] initWithBoundStatement: bound
+																bindings: bindings
+																provider: probeProvider
+																 options: probeOptions];
+	NSSet<NSString *> *before = MADQLTemporaryEntryNames();
+	unsigned long long peak = 0;
+	@autoreleasepool {
+		NSError *error = nil;
+		MADQueryResult *result = [probe executeWithError: &error];
+		XCTAssertNotNil(result, @"%@", error);
+		XCTAssertNil(error);
+		XCTAssertEqual(result.rowCount, 100u);
+		XCTAssertEqualObjects([[result rowAtIndex: 0] objectAtIndex: 0], @1);
+		peak = [probe testingPeakWorkspaceBytes];
+	}
+	MADQL_TEST_RELEASE(probe);
+	XCTAssertGreaterThan(peak, 0ull);
+	for (NSString *name in MADQLNewTemporaryEntryNames(before, MADQLTemporaryEntryNames())) {
+		XCTAssertFalse([name hasPrefix: @"mad-run-"], @"releasing the result removes its workspace: %@", name);
+	}
+
+	MADQLTestProvider *exactProvider = [[MADQLTestProvider alloc] init];
+	exactProvider.urls = urls;
+	MADQLExecutionOptions *exactOptions = [[MADQLExecutionOptions alloc] init];
+	exactOptions.maximumTemporaryBytes = peak;
+	MADQLExecutor *exact = [[MADQLExecutor alloc] initWithBoundStatement: bound
+																bindings: bindings
+																provider: exactProvider
+																 options: exactOptions];
+	@autoreleasepool {
+		NSError *error = nil;
+		MADQueryResult *exactResult = [exact executeWithError: &error];
+		MADQL_TEST_RELEASE(exact);
+		XCTAssertNotNil(exactResult, @"%@", error);
+		XCTAssertNil(error);
+		XCTAssertEqual(exactResult.rowCount, 100u);
+		XCTAssertEqualObjects([[exactResult rowAtIndex: 99] objectAtIndex: 1], @"row-100");
+	}
+
+	MADQLTestProvider *overProvider = [[MADQLTestProvider alloc] init];
+	overProvider.urls = urls;
+	MADQLExecutionOptions *overOptions = [[MADQLExecutionOptions alloc] init];
+	overOptions.maximumTemporaryBytes = peak - 1;
+	MADQLExecutor *over = [[MADQLExecutor alloc] initWithBoundStatement: bound
+															   bindings: bindings
+															   provider: overProvider
+																options: overOptions];
+	NSSet<NSString *> *beforeOver = MADQLTemporaryEntryNames();
+	@autoreleasepool {
+		NSError *error = nil;
+		MADQueryResult *overResult = [over executeWithError: &error];
+		MADQL_TEST_RELEASE(over);
+		XCTAssertNil(overResult);
+		XCTAssertNotNil(error);
+		XCTAssertEqualObjects(error.domain, MADQLErrorDomain);
+		XCTAssertEqual(error.code, MADQLErrorLimit);
+		XCTAssertEqualObjects(error.userInfo[MADQLDiagnosticCodeErrorKey], @"E_LIMIT");
+		XCTAssertEqualObjects(error.userInfo[MADQLReasonErrorKey], @"budget_exceeded");
+	}
+	for (NSString *name in MADQLNewTemporaryEntryNames(beforeOver, MADQLTemporaryEntryNames())) {
+		XCTAssertFalse([name hasPrefix: @"mad-run-"], @"the refused execution removes its workspace: %@", name);
+	}
 }
 
 @end

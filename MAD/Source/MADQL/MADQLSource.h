@@ -140,9 +140,10 @@ typedef NS_ENUM(NSInteger, MADQLDriverFamily) {
 /// intermediate node or final result (0 = the default of 128 MiB).
 @property (nonatomic) unsigned long long maximumBytes;	// 0 = the configured default
 /// Maximum bytes of the private SQLite workspace database holding
-/// materialized intermediate tables (0 = the default of 512 MiB).  SQLite's
-/// temporary sort/join spill files are bounded by the engine's file-backed
-/// temp store but are not included in this counter.
+/// materialized intermediate tables and the root result table (0 = the
+/// default of 512 MiB).  SQLite's temporary sort/join spill files are bounded
+/// by the engine's file-backed temp store but are not included in this
+/// counter.
 @property (nonatomic) unsigned long long maximumTemporaryBytes;	// 0 = the configured default
 /// Elapsed wall-clock ceiling for the whole execution (0 = the default of 60 s).
 @property (nonatomic) NSTimeInterval timeout;			// 0 = the configured default

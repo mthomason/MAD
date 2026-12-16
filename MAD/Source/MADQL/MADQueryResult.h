@@ -95,7 +95,10 @@ FOUNDATION_EXPORT NSString *MADQueryStringAtScale(NSString *text, int16_t scale)
 					  truncated:(BOOL)truncated;
 
 /// A result backed by a row source read on demand.  The source's `rowCount`
-/// is the returned row count; `rowCount` is the full result's row count.
+/// is the returned row count; `rowCount` is the full result's row count.  A
+/// source may own temporary storage (for example the private SQLite result
+/// workspace); materializing `rows` releases the source and its storage, and
+/// the source is released when the result is deallocated.
 - (instancetype)initWithColumns:(NSArray<MADQueryColumn *> *)columns
 					   rowCount:(NSUInteger)rowCount
 					  rowSource:(id<MADQueryResultRowSource>)rowSource
