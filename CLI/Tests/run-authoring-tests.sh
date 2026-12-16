@@ -1579,8 +1579,8 @@ expect_exit standalone-apply 0 "${MAD}" madql apply standalone-select.madql \
 	--against safe-input.mad --out Standalone-Applied.mad --json
 expect_exit standalone-apply-output 7 "${MAD}" madql apply standalone-select.madql \
 	--against safe-input.mad --out Standalone-Applied.mad --json
-expect_exit standalone-refresh 0 "${MAD}" refresh Standalone-applied.mad --json
-expect_exit standalone-result 0 "${MAD}" result Standalone-applied.mad --json
+expect_exit standalone-refresh 0 "${MAD}" refresh Standalone-Applied.mad --json
+expect_exit standalone-result 0 "${MAD}" result Standalone-Applied.mad --json
 expect_contains standalone-row-count '"rowCount":2' standalone-result.out
 expect_contains standalone-row-decimal '"60.00"' standalone-result.out
 SAFE_AFTER="$(python3 -I - "${WORK}/safe-input.mad" <<'PYHASH'
