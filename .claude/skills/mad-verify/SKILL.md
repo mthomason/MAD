@@ -5,6 +5,8 @@ description: Route a MAD change to the cheapest verification that can pass or fa
 
 # Verifying a MAD change
 
+Root `AGENTS.md` governs approval, performance and evidence; use `mad-performance` for performance-sensitive work and `mad-pr-workflow` for PR operations. This skill routes verification and does not authorize publishing or merging.
+
 MAD has four verification tiers, and the expensive one is rarely the right one.
 Run the cheapest tier that can actually fail because of the change. The full
 Linux build is a **PR-time gate**, not an edit-time habit.
@@ -156,8 +158,9 @@ file in one of their inventories has a second gate: Linux verification.
   failing test first, fixture snapshots, whole suite green, `NEED` reasons,
   SPDX header on new files, unused code marked with the clang attribute, and a
   fixed `BUGS.md` entry moved to `BUGS_FIXED.md`.
-- Watch and merge only when the required checks are green:
-  `gh pr checks <n> --watch`, then `gh pr merge <n> --rebase --delete-branch`.
+- Watch required checks with `gh pr checks <n> --watch`. Follow `mad-pr-workflow`
+  for applicable advisory failures, exact-head review, evidence publication,
+  approval and merge authorization; green required checks alone are insufficient.
 
 ## Reference map
 
