@@ -30,6 +30,9 @@
 #import <Foundation/NSUUID.h>
 #import <Foundation/NSError.h>
 #import <Foundation/NSBundle.h>
+#import <Foundation/NSPropertyList.h>
+#import <Foundation/NSDictionary.h>
+#import <Foundation/NSArray.h>
 
 #import "MADConstants.h"
 #import "madtar.h"
@@ -808,9 +811,14 @@ int write_archive(NSURL *outURL, NSURL *filewrapper, int reproducible) {
 							  @"requiredCapabilities": [requiredCapabilities copy] };
 	NSURL *url = [NSURL fileURLWithPath:
 		[wrapperPath stringByAppendingPathComponent: MADRequirementsRecordName] isDirectory: NO];
-	if (![record writeToURL: url atomically: YES]) {
+	NSError *serializationError = nil;
+	NSData *plist = [NSPropertyListSerialization dataWithPropertyList: record
+															   format: NSPropertyListXMLFormat_v1_0
+															  options: 0
+																error: &serializationError];
+	if (plist == nil || ![plist writeToURL: url options: NSDataWritingAtomic error: &serializationError]) {
 		MADArchiveAssignError(error, MADArchiveErrorWriteFailed,
-			@"The document's requirements record could not be written.", nil);
+			@"The document's requirements record could not be written.", serializationError);
 		return NO;
 	}
 	return YES;
