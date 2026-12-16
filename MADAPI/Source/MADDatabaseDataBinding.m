@@ -441,19 +441,25 @@ static BOOL MADExactInt64FromNumber(NSNumber *number, long long *outValue) {
 	}
 }
 
-static BOOL MADTextUTF8Bytes(NSString *text, const char **outBytes, NSUInteger *outLength) {
-	if (text.length == 0) {
-		if (outBytes) *outBytes = "";
-		if (outLength) *outLength = 0;
-		return YES;
+static BOOL MADTextIsRepresentableUTF8(NSString *text) {
+	NSUInteger units = text.length;
+	if (units == 0) return YES;
+	// Short ASCII text is valid UTF-8 without an encoder pass.
+	if (units <= 128) {
+		unichar characters[128];
+		[text getCharacters:characters range:NSMakeRange(0, units)];
+		BOOL ascii = YES;
+		for (NSUInteger index = 0; index < units; index++) {
+			if (characters[index] >= 0x80) {
+				ascii = NO;
+				break;
+			}
+		}
+		if (ascii) return YES;
 	}
 	NSUInteger length = [text lengthOfBytesUsingEncoding: NSUTF8StringEncoding];
 	if (length == 0 || length > (NSUInteger)INT_MAX) return NO;
-	const char *bytes = text.UTF8String;
-	if (bytes == NULL) return NO;
-	if (outBytes) *outBytes = bytes;
-	if (outLength) *outLength = length;
-	return YES;
+	return text.UTF8String != NULL;
 }
 
 static BOOL MADCanonicalValueForType(MADResult *value,
@@ -557,11 +563,14 @@ static BOOL MADCanonicalValueForType(MADResult *value,
 		case MADDataTypeNumber: {
 			if ([value isKindOfClass:[NSNumber class]]) {
 				double numeric = ((NSNumber *)value).doubleValue;
-				if (!isfinite(numeric)) {
+				BOOL negativeZero = (numeric == 0.0 && signbit(numeric));
+				if (!isfinite(numeric) || negativeZero) {
 					if (outError != NULL) *outError = MADBindingValueError(declaredType, fieldIndex,
 						MADDatabaseDataBindingErrorUnrepresentableFloatingValue,
-						[NSString stringWithFormat: @"The value in column %lu is not a finite floating-point number.",
-							(unsigned long)(fieldIndex + 1)]);
+						negativeZero
+							? NSLocalizedString(@"Negative zero cannot be stored exactly in a SQLite floating-point column.", @"Failure reason when a floating-point column would silently change negative zero.")
+							: [NSString stringWithFormat: @"The value in column %lu is not a finite floating-point number.",
+								(unsigned long)(fieldIndex + 1)]);
 					return NO;
 				}
 				if (outValue != NULL) *outValue = [value copy];
@@ -570,11 +579,14 @@ static BOOL MADCanonicalValueForType(MADResult *value,
 			if ([value isKindOfClass:[NSString class]]) {
 				MADBindingLogViolation(declaredType, [value class], @"coercing the number");
 				double numeric = ((NSString *)value).doubleValue;
-				if (!isfinite(numeric)) {
+				BOOL negativeZero = (numeric == 0.0 && signbit(numeric));
+				if (!isfinite(numeric) || negativeZero) {
 					if (outError != NULL) *outError = MADBindingValueError(declaredType, fieldIndex,
 						MADDatabaseDataBindingErrorUnrepresentableFloatingValue,
-						[NSString stringWithFormat: @"The text in column %lu is not a finite floating-point number.",
-							(unsigned long)(fieldIndex + 1)]);
+						negativeZero
+							? NSLocalizedString(@"Negative zero cannot be stored exactly in a SQLite floating-point column.", @"Failure reason when a floating-point column would silently change negative zero.")
+							: [NSString stringWithFormat: @"The text in column %lu is not a finite floating-point number.",
+								(unsigned long)(fieldIndex + 1)]);
 					return NO;
 				}
 				if (outValue != NULL) *outValue = [[NSNumber alloc] initWithDouble:numeric];
@@ -613,7 +625,7 @@ static BOOL MADCanonicalValueForType(MADResult *value,
 				break;
 			}
 			if ([value isKindOfClass:[NSString class]]) {
-				if (!MADTextUTF8Bytes((NSString *)value, NULL, NULL)) {
+				if (!MADTextIsRepresentableUTF8((NSString *)value)) {
 					if (outError != NULL) *outError = MADBindingValueError(declaredType, fieldIndex,
 						MADDatabaseDataBindingErrorUnrepresentableTextValue,
 						[NSString stringWithFormat: @"The text in column %lu cannot be represented as UTF-8 text.",
@@ -626,7 +638,7 @@ static BOOL MADCanonicalValueForType(MADResult *value,
 			if ([value isKindOfClass:[NSNumber class]]) {
 				MADBindingLogViolation(declaredType, [value class], @"storing its text");
 				NSString *text = [[NSString alloc] initWithFormat:@"%@", value];
-				if (!MADTextUTF8Bytes(text, NULL, NULL)) {
+				if (!MADTextIsRepresentableUTF8(text)) {
 					if (outError != NULL) *outError = MADBindingValueError(declaredType, fieldIndex,
 						MADDatabaseDataBindingErrorUnrepresentableTextValue,
 						[NSString stringWithFormat: @"The text in column %lu cannot be represented as UTF-8 text.",

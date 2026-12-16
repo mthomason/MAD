@@ -164,7 +164,6 @@ static int MADDataTableFastBindCanonicalValue(id value,
 				// Exact integral NSNumbers bind directly.  NSDecimalNumber, fractional
 				// or out-of-range values and unknown subclasses fall to the validated
 				// MADDatabaseDataBinding path, which refuses what cannot be represented.
-				if ([number isKindOfClass:[NSDecimalNumber class]]) return SQLITE_OK;
 				const char *type = number.objCType;
 				if (type == NULL) return SQLITE_OK;
 				switch (type[0]) {
@@ -185,6 +184,7 @@ static int MADDataTableFastBindCanonicalValue(id value,
 						return sqlite3_bind_int64(statement, columnNumber, (sqlite3_int64)unsignedValue);
 					}
 					case 'f': case 'd': {
+						if ([number isKindOfClass:[NSDecimalNumber class]]) return SQLITE_OK;
 						double numeric = number.doubleValue;
 						if (!isfinite(numeric) || trunc(numeric) != numeric ||
 							numeric < -9223372036854775808.0 || numeric >= 9223372036854775808.0) {
@@ -200,9 +200,8 @@ static int MADDataTableFastBindCanonicalValue(id value,
 			case MADDataTypeFloat:
 			case MADDataTypeDouble:
 			case MADDataTypeNumber: {
-				if ([number isKindOfClass:[NSDecimalNumber class]]) return SQLITE_OK;
 				double numeric = number.doubleValue;
-				if (!isfinite(numeric)) return SQLITE_OK;
+				if (!isfinite(numeric) || (numeric == 0.0 && signbit(numeric))) return SQLITE_OK;
 				if (handled != NULL) *handled = YES;
 				return sqlite3_bind_double(statement, columnNumber, numeric);
 			}
@@ -220,9 +219,32 @@ static int MADDataTableFastBindCanonicalValue(id value,
 			case MADDataTypeSet:
 			case MADDataTypeYear: {
 				NSString *text = (NSString *)value;
-				if (text.length == 0) {
+				NSUInteger units = text.length;
+				if (units == 0) {
 					if (handled != NULL) *handled = YES;
 					return sqlite3_bind_text(statement, columnNumber, "", 0, SQLITE_TRANSIENT);
+				}
+				// Short ASCII text needs one copy and no strlen: its UTF-16 code units are
+				// its exact UTF-8 bytes.  Non-ASCII and long text take the exact encoder
+				// below, which preserves embedded NULs and refuses invalid UTF-8.
+				if (units <= 128) {
+					unichar characters[128];
+					char asciiBytes[128];
+					[text getCharacters:characters range:NSMakeRange(0, units)];
+					BOOL ascii = YES;
+					for (NSUInteger index = 0; index < units; index++) {
+						unichar character = characters[index];
+						if (character >= 0x80) {
+							ascii = NO;
+							break;
+						}
+						asciiBytes[index] = (char)character;
+					}
+					if (ascii) {
+						if (handled != NULL) *handled = YES;
+						return sqlite3_bind_text(statement, columnNumber, asciiBytes,
+												 (int)units, SQLITE_TRANSIENT);
+					}
 				}
 				NSUInteger byteLength = [text lengthOfBytesUsingEncoding: NSUTF8StringEncoding];
 				if (byteLength == 0 || byteLength > (NSUInteger)INT_MAX) return SQLITE_OK;
@@ -288,42 +310,6 @@ static NSError *MADDataTableFastBindingError(NSError *underlying, NSString *colu
 	return [NSError errorWithDomain:MADDatabaseSqlite3ErrorDomain
 							   code:MADDatabaseSqlite3ErrorValueUnrepresentable
 						   userInfo:info];
-}
-
-static BOOL MADDataTableFastValueIsFloatingNegativeZero(id value, MADDataType declaredType) {
-	switch (declaredType) {
-		case MADDataTypeFloat:
-		case MADDataTypeDouble:
-		case MADDataTypeNumber:
-			break;
-		default:
-			return NO;
-	}
-	double numeric = 0.0;
-	if ([value isKindOfClass:[NSNumber class]]) {
-		if (MADNumberIsBoolean((NSNumber *)value)) return NO;
-		numeric = ((NSNumber *)value).doubleValue;
-	} else if ([value isKindOfClass:[NSString class]]) {
-		numeric = ((NSString *)value).doubleValue;
-	} else {
-		return NO;
-	}
-	return isfinite(numeric) && numeric == 0.0 && signbit(numeric);
-}
-
-static NSError *MADDataTableFastNegativeZeroError(MADDataType declaredType,
-													 NSUInteger columnIndex,
-													 NSString *columnIdentifier) {
-	NSError *underlying = [NSError errorWithDomain:MADDatabaseDataBindingErrorDomain
-													 code:MADDatabaseDataBindingErrorUnrepresentableFloatingValue
-												 userInfo:@{
-		NSLocalizedDescriptionKey: NSLocalizedString(@"The floating-point value could not be represented.", @"Error when a query result floating-point value cannot be represented."),
-		NSLocalizedFailureReasonErrorKey: NSLocalizedString(@"Negative zero cannot be stored exactly in a SQLite floating-point column.", @"Failure reason when a floating-point column would silently change negative zero."),
-		MADDatabaseDataBindingFieldIndexErrorKey: @(columnIndex),
-		MADDatabaseDataBindingColumnNumberErrorKey: @(columnIndex + 1),
-		MADDatabaseDataBindingDataTypeErrorKey: @(declaredType),
-	}];
-	return MADDataTableFastBindingError(underlying, columnIdentifier);
 }
 
 static NSError *MADDataTableFastBindingErrorFromError(NSError *error) {
@@ -976,22 +962,7 @@ static NSError *MADDataTableFastBindingErrorFromError(NSError *error) {
 
 	sqlite3 *sqlite_database = _databaseForInserts->_database;
 
-	for (NSUInteger checkIndex = 0; checkIndex < row.count && checkIndex < self.columnKeys.count; checkIndex++) {
-		NSString *columnKey = self.columnKeys[checkIndex];
-		MADDataColumn *column = self.columns[columnKey];
-		id value = row[checkIndex];
-		if (column != nil && MADDataTableFastValueIsFloatingNegativeZero(value, column.type)) {
-			result = false;
-			if (error != NULL) {
-				*error = MADDataTableFastNegativeZeroError(column.type, checkIndex,
-													   column.identifier ?: column.fieldName ?: columnKey);
-			}
-			break;
-		}
-	}
-	if (!result) {
-		// The rejected value is never bound or stepped; the row is not counted.
-	} else if (_bulkInsertLoop) {
+	if (_bulkInsertLoop) {
 		// The bulk INSERT SQL is built once by -getSql: below.  -update also
 		// rebuilt a fresh array of MADDatabaseDataBinding objects for every row,
 		// but this path binds the row itself and never reads them.

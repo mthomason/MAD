@@ -92,6 +92,38 @@ static BOOL MADSQLiteUTF8Bytes(NSString *text, const char **outBytes, NSUInteger
 	return YES;
 }
 
+// Returns -1 when the text has no exact UTF-8 representation; otherwise the
+// sqlite3_bind_text result.  Short ASCII text is bound from one copy without
+// strlen, while non-ASCII and long text keep the exact encoder path.
+static int MADSQLiteBindUTF8Text(sqlite3_stmt *statement, int columnNumber, NSString *text) {
+	NSUInteger units = text.length;
+	if (units == 0) {
+		return sqlite3_bind_text(statement, columnNumber, "", 0, SQLITE_TRANSIENT);
+	}
+	if (units <= 128) {
+		unichar characters[128];
+		char asciiBytes[128];
+		[text getCharacters:characters range:NSMakeRange(0, units)];
+		BOOL ascii = YES;
+		for (NSUInteger index = 0; index < units; index++) {
+			unichar character = characters[index];
+			if (character >= 0x80) {
+				ascii = NO;
+				break;
+			}
+			asciiBytes[index] = (char)character;
+		}
+		if (ascii) {
+			return sqlite3_bind_text(statement, columnNumber, asciiBytes,
+									 (int)units, SQLITE_TRANSIENT);
+		}
+	}
+	const char *utf8 = NULL;
+	NSUInteger length = 0;
+	if (!MADSQLiteUTF8Bytes(text, &utf8, &length)) return -1;
+	return sqlite3_bind_text(statement, columnNumber, utf8, (int)length, SQLITE_TRANSIENT);
+}
+
 static NSData *MADSQLiteResultData(sqlite3_stmt *statement, int column) {
 	const void *bytes = sqlite3_column_blob(statement, column);
 	int length = sqlite3_column_bytes(statement, column);
@@ -1076,11 +1108,9 @@ static void MADSqlite3LogBindViolation(MADDataType datatype, Class valueClass) {
 
 			case MADDataTypeDecimal: {
 				if ([databinding.value isKindOfClass:[NSString class]]) {
-					const char *utf8 = NULL;
-					NSUInteger length = 0;
-					if (!MADSQLiteUTF8Bytes((NSString *)databinding.value, &utf8, &length)) return NO;
-					int sqlite3_bind_result = sqlite3_bind_text(*statement, (int)databinding.columnNumber,
-																utf8, (int)length, SQLITE_TRANSIENT);
+					int sqlite3_bind_result = MADSQLiteBindUTF8Text(*statement, (int)databinding.columnNumber,
+																   (NSString *)databinding.value);
+					if (sqlite3_bind_result < 0) return NO;
 					if (sqlite3_bind_result != SQLITE_OK) {
 						os_log_error(GetSqlite3Log(), "%s Error: %s", __PRETTY_FUNCTION__, sqlite3_errmsg(_database));
 					}
@@ -1090,11 +1120,9 @@ static void MADSqlite3LogBindViolation(MADDataType datatype, Class valueClass) {
 			}
 			case MADDataTypeString: {
 				if ([databinding.value isKindOfClass:[NSString class]]) {
-					const char *utf8 = NULL;
-					NSUInteger length = 0;
-					if (!MADSQLiteUTF8Bytes((NSString *)databinding.value, &utf8, &length)) return NO;
-					int sqlite3_bind_result = sqlite3_bind_text(*statement, (int)databinding.columnNumber, utf8,
-																(int)length, SQLITE_TRANSIENT);
+					int sqlite3_bind_result = MADSQLiteBindUTF8Text(*statement, (int)databinding.columnNumber,
+																   (NSString *)databinding.value);
+					if (sqlite3_bind_result < 0) return NO;
 					if (sqlite3_bind_result != SQLITE_OK) {
 						os_log_error(GetSqlite3Log(), "%s Error: %s", __PRETTY_FUNCTION__, sqlite3_errmsg(_database));
 					}
