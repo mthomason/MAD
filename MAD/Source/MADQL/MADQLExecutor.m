@@ -1622,6 +1622,10 @@ static BOOL MADQLResolveParameterValues(MADQLStatement *statement,
 					return NO;
 				}
 				NSString *spelling = number.stringValue ?: @"";
+				if (decimalIntegerToken) {
+					NSString *canonical = MADDecimalCanonicalString(spelling);
+					if (canonical != nil) spelling = canonical;
+				}
 				const char *text = spelling.UTF8String;
 				long long parsed = 0;
 				if (!MADQLStrictIntegerText(text, text != NULL ? strlen(text) : 0, &parsed)) {
