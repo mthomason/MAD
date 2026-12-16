@@ -79,6 +79,19 @@ Remaining open or refused behavior (not claimed complete by this branch):
   exact-decimal number tokens, legacy publication labelling, and provider width
   metadata choices in §4 remain product/migration decisions.
 
+### 1.2 Stage 3C notes
+
+- `MADQueryResult -machineValueForValue:` canonicalizes exact numeric text through
+  `MADDecimalCanonicalString` before applying a declared scale, so GNUstep's
+  `NSDecimalNumber` scientific spelling (`5.9922426E7`) becomes the exact plain
+  string `59922426` on Linux/Windows just as on Apple. `mad result`, JSON exports
+  and grouped aggregates therefore keep exact integer/decimal strings across
+  platforms.
+- The legacy SQLite declared-type mapping (`DATE`/`DATETIME`/`MONEY`/unknown
+  `NUMERIC`/`DECIMAL` families) is deliberately unchanged; characterization and
+  the decision to require a separate versioned migration for typed temporal/
+  currency semantics are recorded in `MADQL_PERSISTENCE.md` §7.2a/§9.
+
 ## 2. Legacy mappings that cannot change in place
 
 These mappings are embedded in captured schemas, saved documents, snapshots, published
