@@ -303,8 +303,7 @@ comportamento pretendido para um artefato versionado.
 O branch `master` atual implementa a Etapa 1 e a autoria restrita da Etapa 2 — `madql
 save`, `emit` e `apply`, `layout`, migração de `sources`, `labels`, `compose` e `diff` —
 mas nenhuma versão com tag os inclui: a versão estável mais recente, v0.8.0, antecede as
-duas etapas. Jobs, o shell interativo e MCP permanecem na Etapa 3. Parâmetros (`--param`) são
-rejeitados. Fontes de rede gerenciadas usam `verify-full` por padrão, e toda atualização e
+duas etapas. Jobs, o shell interativo e MCP permanecem na Etapa 3. Os comandos MADQL autônomos aceitam parâmetros em tempo de execução tipados por meio de `--param` e `--params`; os comandos do perfil de edição ainda os rejeitam. Fontes de rede gerenciadas usam `verify-full` por padrão, e toda atualização e
 exportação usa a mesma política gerenciada. Uma atualização de trabalho não salvo, ou de trabalho
 com uma substituição temporária, é uma pré-visualização de sessão: ela não salva o documento nem substitui
 seu resultado publicado.

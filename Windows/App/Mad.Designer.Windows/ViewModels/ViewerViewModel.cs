@@ -1,6 +1,7 @@
 //  Copyright © 2012-2026 Michael Thomason. SPDX-License-Identifier: MIT
 
 using System.Data;
+using System.Globalization;
 using System.IO;
 using System.Text.RegularExpressions;
 using Mad.Designer.Windows.Engine;
@@ -38,10 +39,10 @@ public sealed class ViewerViewModel : ObservableObject
     {
         string pages = pageCount == 1
             ? Localizer.Get("Viewer.Pages.One")
-            : Localizer.Format("Viewer.Pages.Many", pageCount);
+            : Localizer.Format("Viewer.Pages.Many", pageCount.ToString("N0", CultureInfo.CurrentCulture));
         string rows = rowCount == 1
             ? Localizer.Get("Viewer.Rows.One")
-            : Localizer.Format("Viewer.Rows.Many", rowCount);
+            : Localizer.Format("Viewer.Rows.Many", rowCount.ToString("N0", CultureInfo.CurrentCulture));
         return Localizer.Format("Viewer.Status", pages, rows);
     }
 
@@ -400,7 +401,7 @@ public sealed class ViewerViewModel : ObservableObject
         PreviewHtml = null;
         PageCount = 0;
         CurrentPage = 0;
-        SetStatus(Localizer.Format("Viewer.NodeRows", node.RowCount), ViewerStatusKind.Success);
+        SetStatus(Localizer.Format("Viewer.NodeRows", node.RowCount.ToString("N0", CultureInfo.CurrentCulture)), ViewerStatusKind.Success);
     }
 
     /// <summary>Renders the selected node for the Viewer's paper: a node with elements renders

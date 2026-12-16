@@ -137,6 +137,25 @@ MADRefreshTelemetryReadSidecarForResult(NSString *resultIdentifier, NSURL *cache
 FOUNDATION_EXPORT BOOL MADRefreshTelemetryRemoveSidecar(NSString *generationIdentifier,
 														NSURL *cacheDirectory);
 
+/// Retains/releases an in-process protection lease for a published generation
+/// identifier while an export or render reads it.  Leases are reference-counted
+/// and protect the generation's files from pruning in this process; a caller
+/// must balance every retain with a release (for example in -dealloc).
+FOUNDATION_EXPORT void MADRefreshRetainProtectedGeneration(NSString *identifier);
+FOUNDATION_EXPORT void MADRefreshReleaseProtectedGeneration(NSString *identifier);
+/// The identifiers currently retained by active exports or renders.
+FOUNDATION_EXPORT NSSet<NSString *> *MADRefreshProtectedGenerationIdentifiers(void);
+
+/// Removes superseded UUID-named generation row databases, retained maps and
+/// telemetry sidecars from `cacheDirectory` whose token is not in
+/// `protectedIdentifiers`.  The stable column map and its row file (named by the
+/// table tag, not a UUID) are never matched.  This bounds the engine's derived
+/// cache after a committed publication: callers protect the new publication, the
+/// immediately previous generation set and any pinned render/export result.
+/// Cleanup is best effort and never changes a publication outcome.
+FOUNDATION_EXPORT void MADRefreshPruneSupersededGenerationFiles(NSURL *cacheDirectory,
+															 NSSet<NSString *> *protectedIdentifiers);
+
 NS_ASSUME_NONNULL_END
 
 #endif

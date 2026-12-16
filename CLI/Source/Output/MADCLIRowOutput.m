@@ -12,7 +12,17 @@
 #import "MADCLITableWriter.h"
 
 #include <errno.h>
+#include <stdlib.h>
 #include <string.h>
+#if defined(_WIN32)
+#include <fcntl.h>
+#include <io.h>
+#include <sys/stat.h>
+#include <windows.h>
+#else
+#include <fcntl.h>
+#include <unistd.h>
+#endif
 
 NSString * const MADCLIOutputErrorDomain = @"com.everydayapps.mad.cli.output";
 NSString * const MADCLIOutputColumnKeyErrorKey = @"MADCLIOutputColumnKey";
@@ -318,6 +328,157 @@ static NSString *MADCLICSVField(NSString *value) {
 									toFile:(FILE *)file;
 
 @end
+
+static NSError *MADCLIOutputWriteFailure(NSString *description) {
+	return [NSError errorWithDomain: MADCLIOutputErrorDomain
+							   code: MADCLIOutputErrorWrite
+						   userInfo: @{ NSLocalizedDescriptionKey: description }];
+}
+
+#if defined(_WIN32)
+static wchar_t *MADCLICopyWideOutputPath(NSString *path) {
+	const char *utf8 = path.UTF8String;
+	if (utf8 == NULL) return NULL;
+	int length = MultiByteToWideChar(CP_UTF8, 0, utf8, -1, NULL, 0);
+	if (length <= 0) return NULL;
+	wchar_t *wide = calloc((size_t)length, sizeof(wchar_t));
+	if (wide == NULL) return NULL;
+	if (MultiByteToWideChar(CP_UTF8, 0, utf8, -1, wide, length) <= 0) {
+		free(wide);
+		return NULL;
+	}
+	return wide;
+}
+#endif
+
+static FILE *MADCLIOpenOwnedStdoutSpool(NSString **outPath) {
+	NSString *directory = NSTemporaryDirectory();
+	if (directory.length == 0) return NULL;
+	NSString *name = [NSString stringWithFormat: @"mad-cli-stdout-%@.spool",
+		NSUUID.UUID.UUIDString.lowercaseString];
+	NSString *path = [directory stringByAppendingPathComponent: name];
+	FILE *file = NULL;
+#if defined(_WIN32)
+	wchar_t *wide = MADCLICopyWideOutputPath(path);
+	if (wide != NULL) {
+		int fd = _wopen(wide, _O_CREAT | _O_EXCL | _O_RDWR | _O_BINARY | _O_TEMPORARY,
+						_S_IREAD | _S_IWRITE);
+		if (fd >= 0) {
+			file = _fdopen(fd, "w+b");
+			if (file == NULL) _close(fd);
+		}
+		free(wide);
+	}
+#else
+	const char *filesystemPath = path.fileSystemRepresentation;
+	if (filesystemPath == NULL) return NULL;
+	int fd = open(filesystemPath, O_RDWR | O_CREAT | O_EXCL, 0600);
+	if (fd < 0) return NULL;
+	// The file is mode 0600 and unlinked immediately; the descriptor keeps the
+	// data private and the OS reclaims it even if the process is killed.
+	unlink(filesystemPath);
+	file = fdopen(fd, "w+b");
+	if (file == NULL) close(fd);
+#endif
+	if (file == NULL) return NULL;
+	if (outPath != NULL) *outPath = path;
+	return file;
+}
+
+static void MADCLIRemoveOwnedStdoutSpool(NSString *path) {
+	if (path == nil) return;
+#if defined(_WIN32)
+	wchar_t *wide = MADCLICopyWideOutputPath(path);
+	if (wide != NULL) {
+		_wremove(wide);
+		free(wide);
+	}
+#else
+	remove(path.fileSystemRepresentation);
+#endif
+}
+
+NSError * _Nullable MADCLIWriteContentAtomicallyToStdout(FILE *output,
+		NSError * _Nullable (^contentWriter)(FILE *file)) {
+	if (output == NULL || contentWriter == nil) {
+		return MADCLIOutputWriteFailure(@"The output could not be written.");
+	}
+	NSString *spoolPath = nil;
+	FILE *spool = MADCLIOpenOwnedStdoutSpool(&spoolPath);
+	if (spool == NULL) {
+		return MADCLIOutputWriteFailure(@"The output could not be staged for writing.");
+	}
+	NSError *error = nil;
+	@try {
+		error = contentWriter(spool);
+		if (error == nil && fflush(spool) != 0) {
+			error = MADCLIOutputWriteFailure(@"The output could not be flushed.");
+		}
+		if (error == nil && fseek(spool, 0, SEEK_SET) != 0) {
+			error = MADCLIOutputWriteFailure(@"The staged output could not be read.");
+		}
+		if (error == nil) {
+			unsigned char buffer[65536];
+			for (;;) {
+				size_t readCount = fread(buffer, 1, sizeof(buffer), spool);
+				if (readCount > 0 && fwrite(buffer, 1, readCount, output) != readCount) {
+					error = MADCLIOutputWriteFailure(@"The output could not be written.");
+					break;
+				}
+				if (readCount < sizeof(buffer)) {
+					if (ferror(spool)) {
+						error = MADCLIOutputWriteFailure(@"The staged output could not be read.");
+					}
+					break;
+				}
+			}
+		}
+		if (error == nil && fflush(output) != 0) {
+			error = MADCLIOutputWriteFailure(@"The output could not be flushed.");
+		}
+	} @catch (NSException *exception) {
+		(void)exception;
+		fclose(spool);
+		MADCLIRemoveOwnedStdoutSpool(spoolPath);
+		@throw;
+	}
+	if (fclose(spool) != 0 && error == nil) {
+		error = MADCLIOutputWriteFailure(@"The staged output could not be closed.");
+	}
+	MADCLIRemoveOwnedStdoutSpool(spoolPath);
+	return error;
+}
+
+BOOL MADCLIReplaceOutputFile(NSURL *stagedURL, NSURL *destinationURL, NSError **error) {
+	if (stagedURL == nil || destinationURL == nil) {
+		if (error) *error = MADCLIOutputWriteFailure(@"The output staging path is missing.");
+		return NO;
+	}
+#if defined(_WIN32)
+	wchar_t *staged = MADCLICopyWideOutputPath(stagedURL.path);
+	wchar_t *destination = MADCLICopyWideOutputPath(destinationURL.path);
+	BOOL replaced = staged != NULL && destination != NULL &&
+		MoveFileExW(staged, destination, MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH) != 0;
+	DWORD code = replaced ? 0 : GetLastError();
+	free(staged);
+	free(destination);
+	if (!replaced) {
+		if (error) *error = MADCLIOutputWriteFailure([NSString stringWithFormat:
+			@"The output could not replace '%@' (Windows error %lu).",
+			destinationURL.path, (unsigned long)code]);
+		return NO;
+	}
+	return YES;
+#else
+	if (rename(stagedURL.path.fileSystemRepresentation, destinationURL.path.fileSystemRepresentation) != 0) {
+		if (error) *error = MADCLIOutputWriteFailure([NSString stringWithFormat:
+			@"The output could not replace '%@': %s.",
+			destinationURL.path, strerror(errno)]);
+		return NO;
+	}
+	return YES;
+#endif
+}
 
 @implementation MADCLIRowWriter
 

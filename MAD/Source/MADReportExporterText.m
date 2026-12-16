@@ -65,6 +65,36 @@ static void MADReportExporterAppendSpaces(NSMutableString *out, NSUInteger count
 	}
 }
 
+// The row's cells, with the source's value spelling and table escaping applied in
+// one place so the width pass and the write pass cannot disagree.
+static NSArray <NSString *> *MADReportExporterTextRowCells(MADReportExportSource *source,
+														   NSDictionary <NSString *, id> *row,
+														   NSArray <NSString *> *columnKeys) {
+	NSMutableArray <NSString *> *cells = [NSMutableArray arrayWithCapacity: columnKeys.count];
+	for (NSString *columnKey in columnKeys) {
+		[cells addObject: MADReportExporterTextCell([source stringForValue: row[columnKey]
+																  columnKey: columnKey])];
+	}
+	return cells;
+}
+
+// One padded line: every column except the last takes its width, so no line ends in
+// spaces.
+static void MADReportExporterTextAppendRow(NSMutableString *out,
+										   NSArray <NSString *> *cells,
+										   NSArray <NSNumber *> *widths) {
+	NSUInteger column = 0;
+	for (NSString *cell in cells) {
+		if (column > 0) [out appendString: MADReportExporterTextColumnSeparator];
+		[out appendString: cell];
+		if (column + 1 < cells.count) {
+			MADReportExporterAppendSpaces(out, widths[column].unsignedIntegerValue - cell.length);
+		}
+		column++;
+	}
+	[out appendString: @"\n"];
+}
+
 @implementation MADReportExporterText
 
 + (void)load {
@@ -115,18 +145,16 @@ static void MADReportExporterAppendSpaces(NSMutableString *out, NSUInteger count
 
 	NSArray <NSString *> *columnKeys = source.columnKeys;
 
-	// The table is laid out in two passes -- every cell's text, then the widths -- so
-	// a column is as wide as its widest value and the rows line up.  The widths start
-	// at the header's, and a result with no rows is then just the header.
+	// The source pins its snapshot, so the table can be walked twice: once to
+	// validate the rows and find each column's widest cell without retaining the
+	// cells, then once to stream padded lines to the destination.
 	NSMutableArray <NSNumber *> *widths = [NSMutableArray arrayWithCapacity: columnKeys.count];
-	NSUInteger column = 0;
 	for (NSString *columnKey in columnKeys) {
 		[widths addObject: @(columnKey.length)];
-		column++;
 	}
 
-	NSMutableArray <NSArray <NSString *> *> *rows = [NSMutableArray arrayWithCapacity: source.numberOfRows];
 	NSError *readFailure = nil;
+	NSUInteger firstPassRows = 0;
 	MADReportRowReader *reader = [source rowReaderFromRow: 0 limit: NSNotFound error: &readFailure];
 	while (readFailure == nil) {
 		@autoreleasepool {
@@ -136,18 +164,21 @@ static void MADReportExporterAppendSpaces(NSMutableString *out, NSUInteger count
 				if (rowError != nil) readFailure = rowError;
 				break;
 			}
-			if (![row isKindOfClass: [NSDictionary class]]) continue;
+			if (![row isKindOfClass: [NSDictionary class]]) {
+				readFailure = [NSError errorWithDomain: @"MADReportExport" code: 5
+											  userInfo: @{ NSLocalizedDescriptionKey:
+					NSLocalizedString(@"The report returned a malformed row during the text export.", @"Error when a text export row is not a dictionary.") }];
+				break;
+			}
+			firstPassRows++;
 
-			NSMutableArray <NSString *> *cells = [NSMutableArray arrayWithCapacity: columnKeys.count];
-			column = 0;
-			for (NSString *columnKey in columnKeys) {
-				NSString *cell = MADReportExporterTextCell([source stringForValue: row[columnKey]
-																	  columnKey: columnKey]);
-				[cells addObject: cell];
-				widths[column] = @(MAX(widths[column].unsignedIntegerValue, cell.length));
+			NSArray <NSString *> *cells = MADReportExporterTextRowCells(source, row, columnKeys);
+			NSUInteger column = 0;
+			for (NSString *cell in cells) {
+				NSUInteger width = widths[column].unsignedIntegerValue;
+				if (cell.length > width) widths[column] = @(cell.length);
 				column++;
 			}
-			[rows addObject: cells];
 		}
 	}
 	[reader close];
@@ -156,35 +187,81 @@ static void MADReportExporterAppendSpaces(NSMutableString *out, NSUInteger count
 		return NO;
 	}
 
-	NSMutableString *out = [[NSMutableString alloc] init];
-	[out appendFormat: @"%@ -- %lu %@, %lu %@\n\n",
+	NSError *failure = nil;
+	reader = [source rowReaderFromRow: 0 limit: NSNotFound error: &failure];
+	if (failure != nil) {
+		[reader close];
+		if (error != NULL) *error = failure;
+		return NO;
+	}
+	MADReportExportWriter *writer = [MADReportExportWriter streamingWriterToURL: url error: error];
+	if (writer == nil) {
+		[reader close];
+		return NO;
+	}
+
+	NSMutableString *buffer = [[NSMutableString alloc] initWithCapacity: 262144];
+	[buffer appendFormat: @"%@ -- %lu %@, %lu %@\n\n",
 		source.driverName.length > 0 ? source.driverName : @"(unknown driver)",
 		(unsigned long)columnKeys.count, columnKeys.count == 1 ? @"column" : @"columns",
 		(unsigned long)source.numberOfRows, source.numberOfRows == 1 ? @"row" : @"rows"];
+	MADReportExporterTextAppendRow(buffer, columnKeys, widths);
 
-	[self appendRow: columnKeys widths: widths to: out];
-	for (NSArray <NSString *> *cells in rows) {
-		[self appendRow: cells widths: widths to: out];
-	}
-
-	return [MADReportExportWriter writeString: out toURL: url error: error];
-}
-
-// One padded line: every column except the last takes its width, so no line ends in
-// spaces.
-- (void)appendRow:(NSArray <NSString *> *)cells widths:(NSArray <NSNumber *> *)widths to:(NSMutableString *)out {
-	NSUInteger column = 0;
-	for (NSString *cell in cells) {
-		if (column > 0) [out appendString: MADReportExporterTextColumnSeparator];
-		if (column + 1 < cells.count) {
-			[out appendString: cell];
-			MADReportExporterAppendSpaces(out, widths[column].unsignedIntegerValue - cell.length);
-		} else {
-			[out appendString: cell];
+	BOOL done = NO;
+	NSUInteger secondPassRows = 0;
+	while (failure == nil && !done) {
+		@autoreleasepool {
+			NSError *rowError = nil;
+			NSDictionary <NSString *, id> *row = [reader nextRowWithError: &rowError];
+			if (row == nil) {
+				if (rowError != nil) failure = rowError;
+				done = YES;
+			} else if ([row isKindOfClass: [NSDictionary class]]) {
+				secondPassRows++;
+				MADReportExporterTextAppendRow(buffer, MADReportExporterTextRowCells(source, row, columnKeys), widths);
+			} else {
+				failure = [NSError errorWithDomain: @"MADReportExport" code: 5
+										  userInfo: @{ NSLocalizedDescriptionKey:
+					NSLocalizedString(@"The report returned a malformed row during the text export.", @"Error when a text export row is not a dictionary.") }];
+				done = YES;
+			}
 		}
-		column++;
+		if (failure == nil && buffer.length >= 262144) {
+			@autoreleasepool {
+				NSError *writeError = nil;
+				if (![writer writeString: buffer error: &writeError]) {
+					failure = writeError ?: [NSError errorWithDomain: @"MADReportExport" code: 5
+														  userInfo: @{ NSLocalizedDescriptionKey:
+						NSLocalizedString(@"The export could not be written.", @"Error when a streamed export write fails without a more specific error.") }];
+				}
+				[buffer setString: @""];
+			}
+		}
 	}
-	[out appendString: @"\n"];
+	[reader close];
+	if (failure == nil && secondPassRows != firstPassRows) {
+		failure = [NSError errorWithDomain: @"MADReportExport" code: 5
+								  userInfo: @{ NSLocalizedDescriptionKey:
+			NSLocalizedString(@"The report row count changed during the text export.", @"Error when a two-pass text export sees different row counts.") }];
+	}
+
+	if (failure == nil) {
+		@autoreleasepool {
+			NSError *writeError = nil;
+			if (![writer writeString: buffer error: &writeError]) {
+				failure = writeError ?: [NSError errorWithDomain: @"MADReportExport" code: 5
+													  userInfo: @{ NSLocalizedDescriptionKey:
+					NSLocalizedString(@"The export could not be written.", @"Error when a streamed export write fails without a more specific error.") }];
+			}
+			[buffer setString: @""];
+		}
+	}
+	if (failure != nil) {
+		[writer cancel];
+		if (error != NULL) *error = failure;
+		return NO;
+	}
+	return [writer finishWithError: error];
 }
 
 @end

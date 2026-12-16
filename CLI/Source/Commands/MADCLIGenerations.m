@@ -49,7 +49,7 @@ NSDictionary<NSString *, id> *MADCLIColumnMapAtURL(NSURL *url) {
 /// A receipt is the commit point; make it durable before the refresh reports
 /// success.  The rename that installed it is atomic, and these syncs cover the
 /// contents and the directory entry.
-static BOOL MADCLISyncPath(NSString *path, BOOL directory __unused) {
+BOOL MADCLISyncPublicationPath(NSString *path, BOOL directory __unused) {
 	if (path.length == 0) return NO;
 #if defined(_WIN32)
 	int length = MultiByteToWideChar(CP_UTF8, 0, path.UTF8String, -1, NULL, 0);
@@ -75,8 +75,8 @@ static BOOL MADCLISyncPath(NSString *path, BOOL directory __unused) {
 #endif
 }
 
-static void MADCLISyncParentDirectory(NSString *path) {
-	MADCLISyncPath(path.stringByDeletingLastPathComponent, YES);
+BOOL MADCLISyncPublicationParentDirectory(NSString *path) {
+	return MADCLISyncPublicationPath(path.stringByDeletingLastPathComponent, YES);
 }
 
 static NSURL *MADCLIDocumentURL(id<MADDocumentDataProtocol> document) {
@@ -223,12 +223,16 @@ static BOOL MADCLICopyRetainedMap(MADDataResult *result, NSURL *cacheDirectory, 
 	NSURL *retained = [cacheDirectory URLByAppendingPathComponent:
 					   [generation stringByAppendingPathExtension: @"mdcache"]];
 	if ([fileManager fileExistsAtPath: retained.path]) {
-		if (!MADCLISyncPath(retained.path, NO)) {
+		if (!MADCLISyncPublicationPath(retained.path, NO)) {
 			if (error) *error = MADQLErrorMake(MADQLErrorOutput, @"E_GENERATION",
 											   @"The retained column map could not be flushed.", @"refresh", nil, nil);
 			return NO;
 		}
-		MADCLISyncParentDirectory(retained.path);
+		if (!MADCLISyncPublicationParentDirectory(retained.path)) {
+			if (error) *error = MADQLErrorMake(MADQLErrorOutput, @"E_GENERATION",
+											   @"The retained column map directory could not be flushed.", @"refresh", nil, nil);
+			return NO;
+		}
 		return YES;
 	}
 
@@ -247,12 +251,16 @@ static BOOL MADCLICopyRetainedMap(MADDataResult *result, NSURL *cacheDirectory, 
 		return NO;
 	}
 	BOOL copied = [fileManager copyItemAtURL: stable toURL: retained error: error];
-	if (copied && !MADCLISyncPath(retained.path, NO)) {
+	if (copied && !MADCLISyncPublicationPath(retained.path, NO)) {
 		if (error) *error = MADQLErrorMake(MADQLErrorOutput, @"E_GENERATION",
 										   @"The retained column map could not be flushed.", @"refresh", nil, nil);
 		return NO;
 	}
-	if (copied) MADCLISyncParentDirectory(retained.path);
+	if (copied && !MADCLISyncPublicationParentDirectory(retained.path)) {
+		if (error) *error = MADQLErrorMake(MADQLErrorOutput, @"E_GENERATION",
+										   @"The retained column map directory could not be flushed.", @"refresh", nil, nil);
+		return NO;
+	}
 	return copied;
 }
 
@@ -311,9 +319,13 @@ BOOL MADCLIWriteGenerationManifest(id<MADDocumentDataProtocol> document, NSStrin
 		if (node != nil) [results addObject: node];
 	}
 	for (MADDataResult *result in results) {
-		NSString *rowPath = result.rowDatabaseURL.path;
-		if (rowPath.length == 0) continue;
-		if (!MADCLISyncPath(rowPath, NO)) {
+		NSString *rowFile = result.identifier.length > 0
+			? [result.identifier stringByAppendingPathExtension: @"maddb"] : nil;
+		if (rowFile.length == 0) continue;
+		// Sync the published copy, which for a promoted session result is in the
+		// shared cache rather than the session's own row path.
+		NSString *rowPath = [cacheDirectory.path stringByAppendingPathComponent: rowFile];
+		if (!MADCLISyncPublicationPath(rowPath, NO)) {
 			if (error) *error = MADQLErrorMake(MADQLErrorOutput, @"E_GENERATION",
 											   @"The result rows could not be flushed before publication.",
 											   @"refresh", nil, nil);
@@ -352,12 +364,16 @@ BOOL MADCLIWriteGenerationManifest(id<MADDocumentDataProtocol> document, NSStrin
 	if (data == nil) return NO;
 	NSURL *manifestURL = MADCLIManifestURL(document);
 	if (![data writeToURL: manifestURL options: NSDataWritingAtomic error: error]) return NO;
-	if (!MADCLISyncPath(manifestURL.path, NO)) {
+	if (!MADCLISyncPublicationPath(manifestURL.path, NO)) {
 		if (error) *error = MADQLErrorMake(MADQLErrorOutput, @"E_GENERATION",
 										   @"The generation receipt could not be flushed.", @"refresh", nil, nil);
 		return NO;
 	}
-	MADCLISyncParentDirectory(manifestURL.path);
+	if (!MADCLISyncPublicationParentDirectory(manifestURL.path)) {
+		if (error) *error = MADQLErrorMake(MADQLErrorOutput, @"E_GENERATION",
+										   @"The generation receipt directory could not be flushed.", @"refresh", nil, nil);
+		return NO;
+	}
 	return YES;
 }
 
@@ -433,20 +449,54 @@ static BOOL MADCLIValidateReceiptEntry(NSDictionary *manifest,
 	}
 	NSArray *receiptColumns = entry[@"columns"];
 	NSArray *mapColumns = map[@"columnKeys"];
+	NSDictionary *mapColumnPlist = map[@"columns"];
 	if (![receiptColumns isKindOfClass: [NSArray class]] ||
-		![mapColumns isKindOfClass: [NSArray class]] || receiptColumns.count != mapColumns.count) {
+		![mapColumns isKindOfClass: [NSArray class]] || receiptColumns.count != mapColumns.count ||
+		![mapColumnPlist isKindOfClass: [NSDictionary class]]) {
 		if (error) *error = MADCLIReceiptError([NSString stringWithFormat:
 			@"The generation receipt's columns do not match its column map '%@'.", mapFile]);
 		return NO;
 	}
 	NSMutableSet<NSString *> *keys = [NSMutableSet set];
-	for (id column in receiptColumns) {
-		NSString *key = [column isKindOfClass: [NSDictionary class]] ? column[@"key"] : nil;
+	for (NSUInteger index = 0; index < receiptColumns.count; index++) {
+		id columnValue = receiptColumns[index];
+		NSDictionary *receiptColumn = [columnValue isKindOfClass: [NSDictionary class]] ? columnValue : nil;
+		NSString *key = receiptColumn[@"key"];
 		if (![key isKindOfClass: [NSString class]] || key.length == 0 || [keys containsObject: key]) {
 			if (error) *error = MADCLIReceiptError(@"The generation receipt has a missing or duplicate column key.");
 			return NO;
 		}
 		[keys addObject: key];
+		id mapKey = mapColumns[index];
+		NSDictionary *mapColumn = [mapKey isKindOfClass: [NSString class]] ? mapColumnPlist[mapKey] : nil;
+		if (![mapColumn isKindOfClass: [NSDictionary class]]) {
+			if (error) *error = MADCLIReceiptError([NSString stringWithFormat:
+				@"The generation receipt's column map '%@' is missing the column '%@'.", mapFile, key]);
+			return NO;
+		}
+		NSString *identifier = mapColumn[@"identifier"];
+		if (![identifier isKindOfClass: [NSString class]] || ![identifier isEqualToString: key]) {
+			if (error) *error = MADCLIReceiptError([NSString stringWithFormat:
+				@"The generation receipt's column map '%@' describes a different column than the receipt.", mapFile]);
+			return NO;
+		}
+		NSString *receiptType = receiptColumn[@"type"];
+		NSNumber *columnType = mapColumn[@"type"];
+		NSString *mapType = [columnType isKindOfClass: [NSNumber class]]
+			? NSStringFromMADDataType((MADDataType)columnType.shortValue) : nil;
+		if (![receiptType isKindOfClass: [NSString class]] || mapType == nil ||
+			![receiptType isEqualToString: mapType]) {
+			if (error) *error = MADCLIReceiptError([NSString stringWithFormat:
+				@"The generation receipt's column map '%@' has a mismatched column type for '%@'.", mapFile, key]);
+			return NO;
+		}
+	}
+	NSNumber *mapRowCount = map[@"rowCounter"];
+	if (![mapRowCount isKindOfClass: [NSNumber class]] ||
+		mapRowCount.unsignedLongLongValue != (unsigned long long)rowCount.longLongValue) {
+		if (error) *error = MADCLIReceiptError([NSString stringWithFormat:
+			@"The generation receipt's row count does not match its column map '%@'.", mapFile]);
+		return NO;
 	}
 	NSDictionary *rowAttributes = [[NSFileManager defaultManager] attributesOfItemAtPath: rowURL.path error: NULL];
 	if (rowAttributes == nil) {
@@ -632,11 +682,14 @@ BOOL MADCLIWritePublicationFormatMarker(id<MADDocumentDataProtocol> document,
 	}
 	NSURL *url = MADCLIPublicationFormatURL(document);
 	if (![data writeToURL: url options: NSDataWritingAtomic error: error]) return NO;
-	if (!MADCLISyncPath(url.path, NO)) {
+	if (!MADCLISyncPublicationPath(url.path, NO)) {
 		if (error) *error = MADCLIReceiptError(@"The publication-format marker could not be flushed.");
 		return NO;
 	}
-	MADCLISyncParentDirectory(url.path);
+	if (!MADCLISyncPublicationParentDirectory(url.path)) {
+		if (error) *error = MADCLIReceiptError(@"The publication-format marker directory could not be flushed.");
+		return NO;
+	}
 	return YES;
 }
 

@@ -1,0 +1,126 @@
+WITH
+Entries AS
+(
+    SELECT
+        e.EntryId AS EntryId,
+        e.AccountId AS AccountId,
+        e.Period AS Period,
+        e.Amount AS Amount,
+        e.Units AS Units,
+        e.Note AS Note,
+        e.BigCents AS BigCents
+    FROM edge_alpha.Entries AS e
+),
+Accounts AS
+(
+    SELECT
+        a.AccountId AS AccountId,
+        a.Name AS Name,
+        a.Region AS Region,
+        a.Credit AS Credit
+    FROM edge_beta.Accounts AS a
+),
+Rates AS
+(
+    SELECT
+        r.Region AS Region,
+        r.Factor AS Factor
+    FROM edge_beta.Rates AS r
+),
+Periods AS
+(
+    SELECT
+        fp.Code AS Code,
+        fp.Label AS Label
+    FROM edge_beta.Periods AS fp
+),
+EntryAccounts AS
+(
+    SELECT
+        e.EntryId AS EntryId,
+        e.AccountId AS AccountId,
+        e.Period AS Period,
+        e.Amount AS Amount,
+        e.Units AS Units,
+        e.Note AS Note,
+        e.BigCents AS BigCents,
+        a.Name AS Name,
+        a.Region AS Region,
+        a.Credit AS Credit
+    FROM Entries AS e
+    LEFT OUTER JOIN Accounts AS a
+        ON e.AccountId = a.AccountId
+),
+Allocated AS
+(
+    SELECT
+        ea.EntryId AS EntryId,
+        ea.AccountId AS AccountId,
+        ea.Period AS Period,
+        ea.Amount AS Amount,
+        ea.Units AS Units,
+        ea.Note AS Note,
+        ea.BigCents AS BigCents,
+        ea.Name AS Name,
+        ea.Region AS Region,
+        ea.Credit AS Credit,
+        rt.Factor AS Factor
+    FROM EntryAccounts AS ea
+    LEFT OUTER JOIN Rates AS rt
+        ON ea.Region = rt.Region
+),
+PeriodSummary AS
+(
+    SELECT
+        p.Period AS Period,
+        COUNT(*) AS PeriodRows,
+        COUNT(DISTINCT p.AccountId) AS DistinctAccounts,
+        COUNT(p.Amount) AS AmountCount,
+        SUM(p.Amount) AS PeriodAmount,
+        AVG(p.Amount) AS AverageAmount,
+        MIN(p.Amount) AS MinAmount,
+        MAX(p.Amount) AS MaxAmount,
+        SUM(p.Units) AS PeriodUnits
+    FROM Allocated AS p
+    GROUP BY p.Period
+)
+SELECT
+    p.EntryId AS EntryId,
+    p.AccountId AS AccountId,
+    p.Period AS Period,
+    fp.Label AS PeriodLabel,
+    p.Amount AS Amount,
+    p.Units AS Units,
+    p.Note AS Note,
+    p.Name AS AccountName,
+    p.Region AS Region,
+    p.Credit AS CreditLimit,
+    p.Factor AS Factor,
+    p.Amount * p.Factor AS WeightedAmount,
+    CASE
+        WHEN p.Region IS NULL THEN 'UNASSIGNED'
+        WHEN p.Factor IS NULL THEN 'NO_RATE'
+        WHEN p.Amount IS NULL THEN 'NO_AMOUNT'
+        WHEN p.Amount < 0 THEN 'NEGATIVE'
+        ELSE 'OK'
+    END AS EntryState,
+    COALESCE(p.Note, 'missing') AS NoteLabel,
+    p.BigCents AS BigCents,
+    s.PeriodRows AS PeriodRows,
+    s.DistinctAccounts AS DistinctAccounts,
+    s.AmountCount AS AmountCount,
+    s.PeriodAmount AS PeriodAmount,
+    s.AverageAmount AS AverageAmount,
+    s.MinAmount AS MinAmount,
+    s.MaxAmount AS MaxAmount,
+    s.PeriodUnits AS PeriodUnits
+FROM Allocated AS p
+LEFT OUTER JOIN Periods AS fp
+    ON p.Period = fp.Code
+LEFT OUTER JOIN PeriodSummary AS s
+    ON p.Period = s.Period
+ORDER BY
+    p.Region ASC NULLS LAST,
+    p.AccountId ASC NULLS LAST,
+    p.EntryId ASC,
+    p.Name ASC NULLS LAST;

@@ -27,6 +27,7 @@
 #import "MADTestSupport.h"
 
 #import <MADFoundation/MADDataType.h>
+#import <Foundation/NSDecimalNumber.h>
 #import <MADSqlite3/MADDatabaseSqlite3.h>
 #import <MADSqlite3/sqlite3.h>
 
@@ -175,6 +176,34 @@ static void testCastFactoryAnswersNullForUnknownAndNullTypes(void) {
 	MADResultValueFixtureClose(&fixture);
 }
 
+#pragma mark - Declared-type factory, exact decimal
+
+static void testCastFactoryReadsExactDecimalTextWithoutDoubleRounding(void) {
+	sqlite3 *database = NULL;
+	sqlite3_stmt *statement = NULL;
+	MAD_PASS(sqlite3_open(":memory:", &database) == SQLITE_OK, "the in-memory database opens");
+	MAD_PASS(sqlite3_exec(database,
+		"CREATE TABLE d (v TEXT);"
+		"INSERT INTO d VALUES ('1234567890123456789012345678.0123456789'), ('not-a-number');",
+		NULL, NULL, NULL) == SQLITE_OK, "the decimal fixture inserts");
+	MAD_PASS(sqlite3_prepare_v2(database, "SELECT v FROM d", -1, &statement, NULL) == SQLITE_OK, "the select prepares");
+	MAD_PASS(sqlite3_step(statement) == SQLITE_ROW, "the first row is ready");
+	NSObject *exact = (NSObject *)[MADDatabaseSqlite3 databaseResultValueCast:statement
+															  forColumnNumber:0
+																	 withType:MADDataTypeDecimal];
+	MAD_PASS([exact isKindOfClass:[NSDecimalNumber class]], "exact decimal text becomes NSDecimalNumber");
+	MAD_PASS_EQUAL(MADDecimalCanonicalString([(NSDecimalNumber *)exact stringValue]),
+				   @"1234567890123456789012345678.0123456789", "the exact digits survive the cast");
+	MAD_PASS(sqlite3_step(statement) == SQLITE_ROW, "the second row is ready");
+	NSObject *malformed = (NSObject *)[MADDatabaseSqlite3 databaseResultValueCast:statement
+																   forColumnNumber:0
+																		  withType:MADDataTypeDecimal];
+	MAD_PASS([malformed isKindOfClass:[NSString class]], "malformed decimal text must not become a number");
+	MAD_PASS_EQUAL(malformed, @"not-a-number", "the malformed token is preserved");
+	sqlite3_finalize(statement);
+	sqlite3_close(database);
+}
+
 #pragma mark - Declared-type factory, date/time fall-through
 
 static void testCastFactoryDateFamilyOnANonTextColumnAnswersNothing(void) {
@@ -200,4 +229,5 @@ MAD_TEST_MAIN("MADDatabaseSqlite3ResultValueTests",
 	MAD_TEST(testCastFactoryMapsTheNumericFamily),
 	MAD_TEST(testCastFactoryReadsBlobs),
 	MAD_TEST(testCastFactoryAnswersNullForUnknownAndNullTypes),
+	MAD_TEST(testCastFactoryReadsExactDecimalTextWithoutDoubleRounding),
 	MAD_TEST(testCastFactoryDateFamilyOnANonTextColumnAnswersNothing));

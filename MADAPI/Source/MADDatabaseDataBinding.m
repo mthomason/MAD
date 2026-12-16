@@ -14,8 +14,11 @@
 
 #import <MADFoundation/MADDataType.h>
 #include <math.h>
+#include <limits.h>
 
 #import <Foundation/NSNull.h>
+#import <Foundation/NSException.h>
+#import <Foundation/NSBundle.h>
 #import <Foundation/NSString.h>
 #import <Foundation/NSDictionary.h>
 #import <Foundation/NSData.h>
@@ -30,6 +33,11 @@
 #import <string.h>
 #import <MADFoundation/madlog.h>
 #import <dispatch/dispatch.h>
+
+NSString * const MADDatabaseDataBindingErrorDomain = @"com.everydayapps.mad.databasebinding";
+NSString * const MADDatabaseDataBindingFieldIndexErrorKey = @"MADDatabaseDataBindingFieldIndex";
+NSString * const MADDatabaseDataBindingColumnNumberErrorKey = @"MADDatabaseDataBindingColumnNumber";
+NSString * const MADDatabaseDataBindingDataTypeErrorKey = @"MADDatabaseDataBindingDataType";
 
 static inline MADDataType DataTypeLimited(MADDataType);
 static inline MADDataType DataTypeLimited(MADDataType expandedDataType) {
@@ -246,53 +254,183 @@ static NSDate *MADDateFromTemporalString(NSString *text, MADDataType declaredTyp
 //  "MADReportFormatter compares untyped values through id").  A value the type
 //  can represent is converted or kept; one it cannot is stored NULL with a
 //  one-time log -- never silently as another class, and never a crash.
-static id MADCanonicalValueForType(MADResult *value, MADDataType datatype, MADDataType declaredType) {
+//
+//  Decimal is the exception: financial values are never silently dropped.  A
+//  malformed, empty or out-of-range Decimal token is a recoverable failure that
+//  returns NO with an NSError, so bind/execute/materialization can fail
+//  explicitly instead of storing SQL NULL.  Non-finite Decimal tokens (NaN,
+//  Infinity) are still preserved verbatim as text so refresh and the cache
+//  readers reject them explicitly with E_UNREPRESENTABLE rather than storing
+//  NULL or manufacturing a non-finite decimal.
+
+static BOOL MADDecimalTextIsBlank(NSString *text) {
+	if (text.length == 0) return YES;
+	NSUInteger byteLength = [text lengthOfBytesUsingEncoding:NSUTF8StringEncoding];
+	const char *raw = byteLength > 0 ? text.UTF8String : NULL;
+	if (raw == NULL) return NO;
+	for (size_t i = 0; i < (size_t)byteLength; i++) {
+		char c = raw[i];
+		if (c != ' ' && c != '\t' && c != '\n' && c != '\r') return NO;
+	}
+	return YES;
+}
+
+static BOOL MADDecimalTextHasFiniteSyntax(NSString *text) {
+	if (text.length == 0) return NO;
+	NSUInteger byteLength = [text lengthOfBytesUsingEncoding:NSUTF8StringEncoding];
+	const char *raw = byteLength > 0 ? text.UTF8String : NULL;
+	if (raw == NULL) return NO;
+	size_t start = 0, end = (size_t)byteLength;
+	while (start < end && (raw[start] == ' ' || raw[start] == '\t' || raw[start] == '\n' || raw[start] == '\r')) start++;
+	while (end > start && (raw[end - 1] == ' ' || raw[end - 1] == '\t' || raw[end - 1] == '\n' || raw[end - 1] == '\r')) end--;
+	if (start == end) return NO;
+	size_t i = start;
+	if (raw[i] == '+' || raw[i] == '-') i++;
+	if (i >= end) return NO;
+	BOOL sawDigit = NO;
+	while (i < end && raw[i] >= '0' && raw[i] <= '9') { sawDigit = YES; i++; }
+	if (i < end && raw[i] == '.') {
+		i++;
+		while (i < end && raw[i] >= '0' && raw[i] <= '9') { sawDigit = YES; i++; }
+	}
+	if (!sawDigit) return NO;
+	if (i < end && (raw[i] == 'e' || raw[i] == 'E')) {
+		i++;
+		if (i < end && (raw[i] == '+' || raw[i] == '-')) i++;
+		if (i >= end || raw[i] < '0' || raw[i] > '9') return NO;
+		while (i < end && raw[i] >= '0' && raw[i] <= '9') i++;
+	}
+	return i == end;
+}
+
+static NSError *MADDecimalBindingError(MADDataType declaredType,
+									   NSUInteger fieldIndex,
+									   MADDatabaseDataBindingErrorCode code,
+									   NSString *reason) {
+	NSString *detail = reason.length > 0 ? reason
+		: NSLocalizedString(@"The exact decimal result could not be parsed as a finite decimal.", @"Failure reason when a query returns non-finite or unparseable decimal text.");
+	return [NSError errorWithDomain:MADDatabaseDataBindingErrorDomain
+							   code:code
+						   userInfo:@{
+		NSLocalizedDescriptionKey: NSLocalizedString(@"The query result is not a representable decimal.", @"Error when an exact decimal query result cannot be represented."),
+		NSLocalizedFailureReasonErrorKey: detail,
+		MADDatabaseDataBindingFieldIndexErrorKey: @(fieldIndex),
+		MADDatabaseDataBindingColumnNumberErrorKey: @(fieldIndex + 1),
+		MADDatabaseDataBindingDataTypeErrorKey: @(declaredType),
+	}];
+}
+
+static NSError *MADDecimalBindingErrorForText(NSString *text, MADDataType declaredType, NSUInteger fieldIndex) {
+	unsigned long columnNumber = (unsigned long)(fieldIndex + 1);
+	if (text == nil) {
+		return MADDecimalBindingError(declaredType, fieldIndex,
+									  MADDatabaseDataBindingErrorInvalidDecimal,
+									  [NSString stringWithFormat: @"The value in column %lu could not be converted to decimal text.", columnNumber]);
+	}
+	if (MADDecimalTextIsBlank(text)) {
+		return MADDecimalBindingError(declaredType, fieldIndex,
+									  MADDatabaseDataBindingErrorEmptyDecimal,
+									  [NSString stringWithFormat: @"The value in column %lu is empty text, not an exact decimal.", columnNumber]);
+	}
+	if (!MADDecimalTextHasFiniteSyntax(text)) {
+		return MADDecimalBindingError(declaredType, fieldIndex,
+									  MADDatabaseDataBindingErrorInvalidDecimal,
+									  [NSString stringWithFormat: @"The value in column %lu is not a well-formed exact decimal.", columnNumber]);
+	}
+	return MADDecimalBindingError(declaredType, fieldIndex,
+								  MADDatabaseDataBindingErrorDecimalOutOfRange,
+								  [NSString stringWithFormat: @"The decimal value in column %lu is outside the supported exact range (at most 38 significant digits and 38 fractional digits).", columnNumber]);
+}
+
+static BOOL MADCanonicalValueForType(MADResult *value,
+									 MADDataType datatype,
+									 MADDataType declaredType,
+									 NSUInteger fieldIndex,
+									 id _Nullable * _Nullable outValue,
+									 NSError * _Nullable * _Nullable outError) {
+	if (outError != NULL) *outError = nil;
 	switch (datatype) {
 		case MADDataTypeInteger: {
-			if ([value isKindOfClass:[NSNumber class]]) return [value copy];
+			if ([value isKindOfClass:[NSNumber class]]) {
+				if (outValue != NULL) *outValue = [value copy];
+				return YES;
+			}
 			if ([value isKindOfClass:[NSString class]]) {
 				MADBindingLogViolation(declaredType, [value class], @"parsing the number");
-				return [[NSNumber alloc] initWithLongLong:((NSString *)value).longLongValue];
+				if (outValue != NULL) *outValue = [[NSNumber alloc] initWithLongLong:((NSString *)value).longLongValue];
+				return YES;
 			}
 			break;
 		}
 		case MADDataTypeDecimal: {
 			if ([value isKindOfClass:[NSDecimalNumber class]]) {
 				NSString *text = [(NSDecimalNumber *)value stringValue];
-				if (text != nil && MADDecimalStringIsNonFinite(text)) return [text copy];
-				NSString *canonical = MADDecimalCanonicalString(text);
-				if (canonical != nil) return canonical;
-				break;
+				if (text != nil && MADDecimalStringIsNonFinite(text)) {
+					if (outValue != NULL) *outValue = [text copy];
+					return YES;
+				}
+				NSString *canonical = text != nil ? MADDecimalCanonicalString(text) : nil;
+				if (canonical != nil) {
+					if (outValue != NULL) *outValue = canonical;
+					return YES;
+				}
+				if (outError != NULL) *outError = MADDecimalBindingErrorForText(text, declaredType, fieldIndex);
+				return NO;
 			}
 			if ([value isKindOfClass:[NSNumber class]]) {
 				NSNumber *number = (NSNumber *)value;
 				const char *type = number.objCType;
 				BOOL floating = type != NULL && (type[0] == 'f' || type[0] == 'd');
 				if (floating && !isfinite(number.doubleValue)) {
-					return [number.stringValue copy];
+					if (outValue != NULL) *outValue = [number.stringValue copy];
+					return YES;
 				}
 				NSString *text = number.stringValue;
-				if (text != nil && MADDecimalStringIsNonFinite(text)) return [text copy];
-				NSString *canonical = MADDecimalCanonicalString(text);
-				if (canonical != nil) return canonical;
-				break;
+				if (text != nil && MADDecimalStringIsNonFinite(text)) {
+					if (outValue != NULL) *outValue = [text copy];
+					return YES;
+				}
+				NSString *canonical = text != nil ? MADDecimalCanonicalString(text) : nil;
+				if (canonical != nil) {
+					if (outValue != NULL) *outValue = canonical;
+					return YES;
+				}
+				if (outError != NULL) *outError = MADDecimalBindingErrorForText(text, declaredType, fieldIndex);
+				return NO;
 			}
 			if ([value isKindOfClass:[NSString class]]) {
 				NSString *text = (NSString *)value;
-				if (MADDecimalStringIsNonFinite(text)) return [text copy];
+				if (MADDecimalStringIsNonFinite(text)) {
+					if (outValue != NULL) *outValue = [text copy];
+					return YES;
+				}
 				NSString *canonical = MADDecimalCanonicalString(text);
-				if (canonical != nil) return canonical;
-				break;
+				if (canonical != nil) {
+					if (outValue != NULL) *outValue = canonical;
+					return YES;
+				}
+				if (outError != NULL) *outError = MADDecimalBindingErrorForText(text, declaredType, fieldIndex);
+				return NO;
 			}
-			break;
+			if (outError != NULL) {
+				*outError = MADDecimalBindingError(declaredType, fieldIndex,
+												   MADDatabaseDataBindingErrorUnrepresentableDecimalValue,
+												   [NSString stringWithFormat: @"A %@ value in column %lu cannot be represented as an exact decimal.",
+													NSStringFromClass([value class]), (unsigned long)(fieldIndex + 1)]);
+			}
+			return NO;
 		}
 		case MADDataTypeFloat:
 		case MADDataTypeDouble:
 		case MADDataTypeNumber: {
-			if ([value isKindOfClass:[NSNumber class]]) return [value copy];
+			if ([value isKindOfClass:[NSNumber class]]) {
+				if (outValue != NULL) *outValue = [value copy];
+				return YES;
+			}
 			if ([value isKindOfClass:[NSString class]]) {
 				MADBindingLogViolation(declaredType, [value class], @"coercing the number");
-				return [[NSNumber alloc] initWithDouble:((NSString *)value).doubleValue];
+				if (outValue != NULL) *outValue = [[NSNumber alloc] initWithDouble:((NSString *)value).doubleValue];
+				return YES;
 			}
 			break;
 		}
@@ -300,34 +438,48 @@ static id MADCanonicalValueForType(MADResult *value, MADDataType datatype, MADDa
 			if (MADDataTypeIsDateFamily(declaredType)) {
 				// The date family's canonical class is the epoch number, so a
 				// date, its components, or an epoch string all become one.
-				if ([value isKindOfClass:[NSNumber class]]) return [value copy];
+				if ([value isKindOfClass:[NSNumber class]]) {
+					if (outValue != NULL) *outValue = [value copy];
+					return YES;
+				}
 				if ([value isKindOfClass:[NSDate class]]) {
-					return [[NSNumber alloc] initWithDouble:((NSDate *)value).timeIntervalSince1970];
+					if (outValue != NULL) *outValue = [[NSNumber alloc] initWithDouble:((NSDate *)value).timeIntervalSince1970];
+					return YES;
 				}
 				if ([value isKindOfClass:[NSDateComponents class]]) {
 					NSDate *date = ((NSDateComponents *)value).date != nil ? ((NSDateComponents *)value).date :
 					[[NSCalendar currentCalendar] dateFromComponents:(NSDateComponents *)value];
-					return [[NSNumber alloc] initWithDouble:date.timeIntervalSince1970];
+					if (outValue != NULL) *outValue = [[NSNumber alloc] initWithDouble:date.timeIntervalSince1970];
+					return YES;
 				}
 				if ([value isKindOfClass:[NSString class]]) {
 					NSDate *parsed = MADDateFromTemporalString((NSString *)value, declaredType);
 					if (parsed != nil) {
-						return [[NSNumber alloc] initWithDouble: parsed.timeIntervalSince1970];
+						if (outValue != NULL) *outValue = [[NSNumber alloc] initWithDouble: parsed.timeIntervalSince1970];
+						return YES;
 					}
 					MADBindingLogViolation(declaredType, [value class], @"parsing the epoch");
-					return [[NSNumber alloc] initWithDouble:((NSString *)value).doubleValue];
+					if (outValue != NULL) *outValue = [[NSNumber alloc] initWithDouble:((NSString *)value).doubleValue];
+					return YES;
 				}
 				break;
 			}
-			if ([value isKindOfClass:[NSString class]]) return [value copy];
+			if ([value isKindOfClass:[NSString class]]) {
+				if (outValue != NULL) *outValue = [value copy];
+				return YES;
+			}
 			if ([value isKindOfClass:[NSNumber class]]) {
 				MADBindingLogViolation(declaredType, [value class], @"storing its text");
-				return [[NSString alloc] initWithFormat:@"%@", value];
+				if (outValue != NULL) *outValue = [[NSString alloc] initWithFormat:@"%@", value];
+				return YES;
 			}
 			break;
 		}
 		case MADDataTypeBlob: {
-			if ([value isKindOfClass:[NSData class]]) return [value copy];
+			if ([value isKindOfClass:[NSData class]]) {
+				if (outValue != NULL) *outValue = [value copy];
+				return YES;
+			}
 			if ([value isKindOfClass:[NSString class]]) {
 				// A string the UTF-8 encoder cannot represent (an unpaired
 				// surrogate) answers nil; store NULL with the log below rather
@@ -335,7 +487,8 @@ static id MADCanonicalValueForType(MADResult *value, MADDataType datatype, MADDa
 				NSData *data = [((NSString *)value) dataUsingEncoding:NSUTF8StringEncoding];
 				if (data != nil) {
 					MADBindingLogViolation(declaredType, [value class], @"storing its UTF-8 bytes");
-					return data;
+					if (outValue != NULL) *outValue = data;
+					return YES;
 				}
 				break;
 			}
@@ -345,14 +498,47 @@ static id MADCanonicalValueForType(MADResult *value, MADDataType datatype, MADDa
 			break;
 	}
 	MADBindingLogViolation(declaredType, [value class], @"storing NULL");
-	return [NSNull null];
+	if (outValue != NULL) *outValue = [NSNull null];
+	return YES;
+}
+
+static BOOL MADBindingResolveValue(MADResult *value,
+								   MADDataType declaredType,
+								   NSUInteger fieldIndex,
+								   MADResult * _Nullable * _Nullable outValue,
+								   MADDataType *outDatatype,
+								   NSError * _Nullable * _Nullable outError) {
+	if (outError != NULL) *outError = nil;
+	if (value == nil || [value isKindOfClass:[NSNull class]]) {
+		if (outValue != NULL) *outValue = [NSNull null];
+		if (outDatatype != NULL) *outDatatype = MADDataTypeNull;
+		return YES;
+	}
+	MADDataType limited = DataTypeLimited(declaredType);
+	if (limited == MADDataTypeUnknown) {
+		if (outValue != NULL) *outValue = [[NSString alloc] initWithFormat:@"%@", value];
+		if (outDatatype != NULL) *outDatatype = MADDataTypeString;
+		return YES;
+	}
+	id resolved = nil;
+	NSError *error = nil;
+	if (!MADCanonicalValueForType(value, limited, declaredType, fieldIndex, &resolved, &error)) {
+		if (outValue != NULL) *outValue = nil;
+		if (outDatatype != NULL) *outDatatype = limited;
+		if (outError != NULL) *outError = error;
+		return NO;
+	}
+	if (outValue != NULL) *outValue = resolved;
+	if (outDatatype != NULL) *outDatatype = limited;
+	return YES;
 }
 
 @interface MADDatabaseDataBinding ()
 
-@property (nonatomic, strong, readwrite) MADResult *value;
+@property (nonatomic, strong, readwrite, nullable) MADResult *value;
 @property (nonatomic, assign, readwrite) MADDataType datatype;
 @property (nonatomic, assign, readwrite) NSUInteger fieldIndex;
+@property (nonatomic, strong, readwrite, nullable) NSError *error;
 
 - (instancetype)init NS_DESIGNATED_INITIALIZER;
 
@@ -373,6 +559,9 @@ static id MADCanonicalValueForType(MADResult *value, MADDataType datatype, MADDa
 	[coder encodeBytes:(const void *)&fieldIndex length:sizeof(NSUInteger) forKey:NSStringFromSelector(@selector(fieldIndex))];
 	[coder encodeObject:_value forKey:NSStringFromSelector(@selector(value))];
 	[coder encodeInt:_datatype forKey:NSStringFromSelector(@selector(datatype))];
+	if (_error != nil) {
+		[coder encodeObject:_error forKey:NSStringFromSelector(@selector(error))];
+	}
 }
 
 - (instancetype)initWithCoder:(NSCoder *)decoder {
@@ -394,6 +583,18 @@ static id MADCanonicalValueForType(MADResult *value, MADDataType datatype, MADDa
 			os_log_error(OS_LOG_DEFAULT, "%s: Error decoding fieldIndex: %@", __PRETTY_FUNCTION__, error);
 		}
 		_datatype = (MADDataType)[decoder decodeIntForKey:NSStringFromSelector(@selector(datatype))];
+		NSError *errorCoding = nil;
+		NSSet *errorClasses = [NSSet setWithObjects:[NSError class], [NSString class],
+							   [NSNumber class], [NSDictionary class], [NSArray class], [NSNull class], nil];
+		if ([decoder containsValueForKey:NSStringFromSelector(@selector(error))]) {
+			_error = [decoder decodeTopLevelObjectOfClasses: errorClasses
+													 forKey: NSStringFromSelector(@selector(error))
+													  error: &errorCoding];
+			if (errorCoding != nil) {
+				os_log_error(OS_LOG_DEFAULT, "%s: Error decoding binding error: %@", __PRETTY_FUNCTION__, errorCoding);
+				_error = nil;
+			}
+		}
 	}
 	return self;
 }
@@ -406,6 +607,7 @@ static id MADCanonicalValueForType(MADResult *value, MADDataType datatype, MADDa
 		copy->_value = [_value copy];
 		copy->_fieldIndex = _fieldIndex;
 		copy->_datatype = _datatype;
+		copy->_error = [_error copy];
 	}
 	return copy;
 }
@@ -417,43 +619,405 @@ static id MADCanonicalValueForType(MADResult *value, MADDataType datatype, MADDa
 		self.value = nil;
 		self.datatype = MADDataTypeNull;
 		self.fieldIndex = 0;
+		self.error = nil;
+	}
+	return self;
+}
+
+- (nullable instancetype)initWithDataType:(MADDataType)datatype
+							   fieldIndex:(NSUInteger)fieldIndex
+									value:(nullable MADResult *)value
+									error:(NSError * _Nullable __autoreleasing * _Nullable)outError {
+	if (self = [super init]) {
+		MADResult *resolved = nil;
+		MADDataType resolvedType = MADDataTypeNull;
+		NSError *bindingError = nil;
+		BOOL ok = MADBindingResolveValue(value, datatype, fieldIndex, &resolved, &resolvedType, &bindingError);
+		self.fieldIndex = fieldIndex;
+		self.datatype = resolvedType;
+		if (!ok) {
+			self.value = nil;
+			self.error = bindingError;
+			if (outError != NULL) *outError = bindingError;
+			return nil;
+		}
+		self.value = resolved;
+		self.error = nil;
 	}
 	return self;
 }
 
 - (instancetype)initWithDataType:(MADDataType)datatype
 					  fieldIndex:(NSUInteger)fieldIndex
-						   value:(MADResult *)value {
-
+						   value:(nullable MADResult *)value {
 	if (self = [super init]) {
-		
-		if (value == nil || [value isKindOfClass:[NSNull class]]) {
-			// Both "no value" spellings normalise to the same stored form. They used to
-			// differ (nil stored [NSNull null], an explicit NSNull left value nil), which
-			// was harmless only because the SQL bind path treats both as SQL NULL.
-			datatype = MADDataTypeNull;
-			self.value = [NSNull null];
+		MADResult *resolved = nil;
+		MADDataType resolvedType = MADDataTypeNull;
+		NSError *bindingError = nil;
+		if (!MADBindingResolveValue(value, datatype, fieldIndex, &resolved, &resolvedType, &bindingError)) {
+			// Never silently turn an unrepresentable financial value into SQL NULL:
+			// the binding carries the failure, and the sqlite binder refuses to bind it.
+			self.value = nil;
+			self.datatype = resolvedType;
+			self.fieldIndex = fieldIndex;
+			self.error = bindingError;
 		} else {
-			MADDataType declaredType = datatype;
-			datatype = DataTypeLimited(datatype);
-			if (datatype == MADDataTypeUnknown) {
-				self.value = [[NSString alloc] initWithFormat:@"%@", value];
-				datatype = MADDataTypeString;
-			} else {
-				// The canonical class for the column's declared type, so the
-				// binder can trust the pair it is handed (docs/project/registers/BUGS.md, the
-				// untyped-compare entry).
-				self.value = MADCanonicalValueForType(value, datatype, declaredType);
-			}
+			self.value = resolved;
+			self.datatype = resolvedType;
+			self.fieldIndex = fieldIndex;
+			self.error = nil;
 		}
-		self.datatype = datatype;
-		self.fieldIndex = fieldIndex;
 	}
 	return self;
 }
 
 - (NSUInteger)columnNumber {
 	return _fieldIndex + 1;
+}
+
+@end
+
+static BOOL MADParameterNumberIsExactInteger(NSNumber *number, long long *outValue) {
+	if (![number isKindOfClass: [NSNumber class]]) return NO;
+	const char *type = number.objCType;
+	if (type == NULL) return NO;
+	switch (type[0]) {
+		case 'C': case 'S': case 'I': case 'L': case 'Q': {
+			unsigned long long u = number.unsignedLongLongValue;
+			if (u > (unsigned long long)LLONG_MAX) return NO;
+			if (outValue != NULL) *outValue = (long long)u;
+			return YES;
+		}
+		case 'c': case 's': case 'i': case 'l': case 'q': case 'B': {
+			if (outValue != NULL) *outValue = number.longLongValue;
+			return YES;
+		}
+		case 'f': case 'd': {
+			double d = number.doubleValue;
+			if (!isfinite(d) || trunc(d) != d) return NO;
+			if (d < -9223372036854775808.0 || d >= 9223372036854775808.0) return NO;
+			if (outValue != NULL) *outValue = (long long)d;
+			return YES;
+		}
+		default:
+			return NO;
+	}
+}
+
+static BOOL MADParameterNumberIsCleanBoolean(NSNumber *number, BOOL *outValue) {
+	if (![number isKindOfClass: [NSNumber class]]) return NO;
+	const char *type = number.objCType;
+	if (type == NULL) return NO;
+	switch (type[0]) {
+		case 'C': case 'S': case 'I': case 'L': case 'Q': {
+			unsigned long long u = number.unsignedLongLongValue;
+			if (u > 1) return NO;
+			if (outValue != NULL) *outValue = (u == 1);
+			return YES;
+		}
+		case 'c': case 's': case 'i': case 'l': case 'q': case 'B': {
+			long long v = number.longLongValue;
+			if (v != 0 && v != 1) return NO;
+			if (outValue != NULL) *outValue = (v != 0);
+			return YES;
+		}
+		case 'f': case 'd': {
+			double d = number.doubleValue;
+			if (!isfinite(d) || (d != 0.0 && d != 1.0)) return NO;
+			if (outValue != NULL) *outValue = (d == 1.0);
+			return YES;
+		}
+		default:
+			return NO;
+	}
+}
+
+static BOOL MADParameterDecimalSyntaxIsValid(NSString *text) {
+	if (![text isKindOfClass: [NSString class]] || text.length == 0) return NO;
+	NSUInteger length = text.length;
+	NSUInteger i = 0;
+	unichar c = [text characterAtIndex: i];
+	if (c == '+' || c == '-') i++;
+	NSUInteger integerDigits = 0;
+	while (i < length) {
+		c = [text characterAtIndex: i];
+		if (c < '0' || c > '9') break;
+		integerDigits++;
+		i++;
+	}
+	NSUInteger fractionDigits = 0;
+	if (i < length && [text characterAtIndex: i] == '.') {
+		i++;
+		while (i < length) {
+			c = [text characterAtIndex: i];
+			if (c < '0' || c > '9') break;
+			fractionDigits++;
+			i++;
+		}
+	}
+	if (integerDigits == 0 && fractionDigits == 0) return NO;
+	if (i < length) {
+		c = [text characterAtIndex: i];
+		if (c != 'e' && c != 'E') return NO;
+		i++;
+		if (i < length) {
+			c = [text characterAtIndex: i];
+			if (c == '+' || c == '-') i++;
+		}
+		NSUInteger exponentDigits = 0;
+		while (i < length) {
+			c = [text characterAtIndex: i];
+			if (c < '0' || c > '9') break;
+			exponentDigits++;
+			i++;
+		}
+		if (exponentDigits == 0) return NO;
+	}
+	return i == length;
+}
+
+static BOOL MADParameterDigitValue(NSString *text, NSUInteger start, NSUInteger length, NSUInteger *outValue) {
+	NSUInteger value = 0;
+	for (NSUInteger i = 0; i < length; i++) {
+		unichar c = [text characterAtIndex: start + i];
+		if (c < '0' || c > '9') return NO;
+		value = value * 10 + (NSUInteger)(c - '0');
+	}
+	if (outValue != NULL) *outValue = value;
+	return YES;
+}
+
+static BOOL MADParameterDateIsValid(NSString *text) {
+	if (text.length != 10) return NO;
+	if ([text characterAtIndex: 4] != '-' || [text characterAtIndex: 7] != '-') return NO;
+	NSUInteger year = 0, month = 0, day = 0;
+	if (!MADParameterDigitValue(text, 0, 4, &year) ||
+		!MADParameterDigitValue(text, 5, 2, &month) ||
+		!MADParameterDigitValue(text, 8, 2, &day)) return NO;
+	if (month < 1 || month > 12 || day < 1) return NO;
+	static const NSUInteger daysByMonth[12] = { 31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31 };
+	NSUInteger days = daysByMonth[month - 1];
+	if (month == 2 && year % 4 == 0 && (year % 100 != 0 || year % 400 == 0)) days = 29;
+	return day <= days;
+}
+
+static BOOL MADParameterTimeIsValid(NSString *text) {
+	if (text.length < 8) return NO;
+	if ([text characterAtIndex: 2] != ':' || [text characterAtIndex: 5] != ':') return NO;
+	NSUInteger hour = 0, minute = 0, second = 0;
+	if (!MADParameterDigitValue(text, 0, 2, &hour) ||
+		!MADParameterDigitValue(text, 3, 2, &minute) ||
+		!MADParameterDigitValue(text, 6, 2, &second)) return NO;
+	if (hour > 23 || minute > 59 || second > 59) return NO;
+	if (text.length == 8) return YES;
+	if ([text characterAtIndex: 8] != '.') return NO;
+	NSUInteger fractionLength = text.length - 9;
+	if (fractionLength < 1 || fractionLength > 9) return NO;
+	return MADParameterDigitValue(text, 9, fractionLength, NULL);
+}
+
+static BOOL MADParameterTimestampIsValid(NSString *text, BOOL offsetAware) {
+	if (text.length < 19) return NO;
+	if ([text characterAtIndex: 4] != '-' || [text characterAtIndex: 7] != '-') return NO;
+	unichar separator = [text characterAtIndex: 10];
+	if (separator != 'T' && separator != ' ') return NO;
+	if (!MADParameterDateIsValid([text substringToIndex: 10])) return NO;
+	NSString *timeAndOffset = [text substringFromIndex: 11];
+	if (!offsetAware) return MADParameterTimeIsValid(timeAndOffset);
+	if (timeAndOffset.length == 0) return NO;
+	unichar last = [timeAndOffset characterAtIndex: timeAndOffset.length - 1];
+	if (last == 'Z') {
+		return MADParameterTimeIsValid([timeAndOffset substringToIndex: timeAndOffset.length - 1]);
+	}
+	NSRange plus = [timeAndOffset rangeOfString: @"+" options: NSLiteralSearch];
+	NSRange minus = [timeAndOffset rangeOfString: @"-" options: NSLiteralSearch];
+	NSRange sign = plus.location != NSNotFound ? plus : minus;
+	if (sign.location == NSNotFound || sign.location == 0) return NO;
+	if (timeAndOffset.length - sign.location != 6) return NO;
+	if ([timeAndOffset characterAtIndex: sign.location + 3] != ':') return NO;
+	if (!MADParameterTimeIsValid([timeAndOffset substringToIndex: sign.location])) return NO;
+	NSUInteger offsetHours = 0, offsetMinutes = 0;
+	if (!MADParameterDigitValue(timeAndOffset, sign.location + 1, 2, &offsetHours) ||
+		!MADParameterDigitValue(timeAndOffset, sign.location + 4, 2, &offsetMinutes)) return NO;
+	if (offsetHours > 14 || offsetMinutes > 59) return NO;
+	if (offsetHours == 14 && offsetMinutes != 0) return NO;
+	return YES;
+}
+
+@implementation MADDatabaseParameter
+
+- (instancetype)initWithKind:(MADDatabaseParameterKind)kind
+					   value:(nullable id)value
+				   precision:(NSUInteger)precision
+					   scale:(NSUInteger)scale {
+	if (self = [super init]) {
+		if (kind < MADDatabaseParameterKindInteger || kind > MADDatabaseParameterKindTimestamptz) {
+			@throw [NSException exceptionWithName: NSInvalidArgumentException
+										   reason: @"Unknown MADDatabaseParameterKind."
+										 userInfo: nil];
+		}
+		if (kind == MADDatabaseParameterKindDecimal &&
+			(precision > 38 || scale > 38 || (precision > 0 && scale > precision))) {
+			@throw [NSException exceptionWithName: NSInvalidArgumentException
+										   reason: @"The decimal precision and scale must be between 0 and 38, with scale not exceeding a non-zero precision."
+										 userInfo: nil];
+		}
+		_kind = kind;
+		_precision = precision;
+		_scale = scale;
+		if (value == nil || [value isKindOfClass: [NSNull class]]) {
+			_isNull = YES;
+			_value = nil;
+			return self;
+		}
+		switch (kind) {
+			case MADDatabaseParameterKindInteger: {
+				long long integerValue = 0;
+				if (![value isKindOfClass: [NSNumber class]] ||
+					!MADParameterNumberIsExactInteger((NSNumber *)value, &integerValue)) {
+					@throw [NSException exceptionWithName: NSInvalidArgumentException
+												   reason: @"An integer parameter requires an exact integral NSNumber within the int64 range."
+												 userInfo: nil];
+				}
+				_value = @(integerValue);
+				break;
+			}
+			case MADDatabaseParameterKindBoolean: {
+				BOOL booleanValue = NO;
+				if (![value isKindOfClass: [NSNumber class]] ||
+					!MADParameterNumberIsCleanBoolean((NSNumber *)value, &booleanValue)) {
+					@throw [NSException exceptionWithName: NSInvalidArgumentException
+												   reason: @"A boolean parameter requires an NSNumber value of exactly 0 or 1."
+												 userInfo: nil];
+				}
+				_value = @(booleanValue);
+				break;
+			}
+			case MADDatabaseParameterKindDecimal: {
+				if (![value isKindOfClass: [NSString class]] ||
+					!MADParameterDecimalSyntaxIsValid((NSString *)value)) {
+					@throw [NSException exceptionWithName: NSInvalidArgumentException
+												   reason: @"A decimal parameter requires a finite decimal string."
+												 userInfo: nil];
+				}
+				_value = [value copy];
+				break;
+			}
+			case MADDatabaseParameterKindText: {
+				if (![value isKindOfClass: [NSString class]]) {
+					@throw [NSException exceptionWithName: NSInvalidArgumentException
+												   reason: @"A text parameter requires an NSString value."
+												 userInfo: nil];
+				}
+				_value = [value copy];
+				break;
+			}
+			case MADDatabaseParameterKindDate:
+			case MADDatabaseParameterKindTime:
+			case MADDatabaseParameterKindTimestamp:
+			case MADDatabaseParameterKindTimestamptz: {
+				if (![value isKindOfClass: [NSString class]]) {
+					@throw [NSException exceptionWithName: NSInvalidArgumentException
+												   reason: @"A temporal parameter requires an NSString value."
+												 userInfo: nil];
+				}
+				NSString *text = (NSString *)value;
+				BOOL valid = NO;
+				switch (kind) {
+					case MADDatabaseParameterKindDate:
+						valid = MADParameterDateIsValid(text);
+						break;
+					case MADDatabaseParameterKindTime:
+						valid = MADParameterTimeIsValid(text);
+						break;
+					case MADDatabaseParameterKindTimestamp:
+						valid = MADParameterTimestampIsValid(text, NO);
+						break;
+					case MADDatabaseParameterKindTimestamptz:
+						valid = MADParameterTimestampIsValid(text, YES);
+						break;
+					default:
+						break;
+				}
+				if (!valid) {
+					@throw [NSException exceptionWithName: NSInvalidArgumentException
+												   reason: @"The temporal parameter is not a valid DATE, TIME, TIMESTAMP or TIMESTAMPTZ value."
+												 userInfo: nil];
+				}
+				_value = [text copy];
+				break;
+			}
+		}
+	}
+	return self;
+}
+
++ (instancetype)integerParameterWithValue:(long long)value {
+	return [[self alloc] initWithKind: MADDatabaseParameterKindInteger
+								value: @(value)
+							precision: 0
+								scale: 0];
+}
+
++ (instancetype)decimalParameterWithValue:(NSString *)value
+								precision:(NSUInteger)precision
+									scale:(NSUInteger)scale {
+	return [[self alloc] initWithKind: MADDatabaseParameterKindDecimal
+								value: value
+							precision: precision
+								scale: scale];
+}
+
++ (instancetype)textParameterWithValue:(NSString *)value {
+	return [[self alloc] initWithKind: MADDatabaseParameterKindText
+								value: value
+							precision: 0
+								scale: 0];
+}
+
++ (instancetype)booleanParameterWithValue:(BOOL)value {
+	return [[self alloc] initWithKind: MADDatabaseParameterKindBoolean
+								value: @(value)
+							precision: 0
+								scale: 0];
+}
+
++ (instancetype)dateParameterWithValue:(NSString *)value {
+	return [[self alloc] initWithKind: MADDatabaseParameterKindDate
+								value: value
+							precision: 0
+								scale: 0];
+}
+
++ (instancetype)timeParameterWithValue:(NSString *)value {
+	return [[self alloc] initWithKind: MADDatabaseParameterKindTime
+								value: value
+							precision: 0
+								scale: 0];
+}
+
++ (instancetype)timestampParameterWithValue:(NSString *)value {
+	return [[self alloc] initWithKind: MADDatabaseParameterKindTimestamp
+								value: value
+							precision: 0
+								scale: 0];
+}
+
++ (instancetype)timestamptzParameterWithValue:(NSString *)value {
+	return [[self alloc] initWithKind: MADDatabaseParameterKindTimestamptz
+								value: value
+							precision: 0
+								scale: 0];
+}
+
++ (instancetype)nullParameterWithKind:(MADDatabaseParameterKind)kind
+							precision:(NSUInteger)precision
+								scale:(NSUInteger)scale {
+	return [[self alloc] initWithKind: kind value: nil precision: precision scale: scale];
+}
+
+- (id)copyWithZone:(NSZone *)__unused zone {
+	return self;
 }
 
 @end

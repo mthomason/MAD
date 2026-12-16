@@ -270,7 +270,8 @@ static NSURL *MADHeadlessDocumentGutsURL(NSURL *documentURL) {
 
 - (BOOL)readFromURL:(NSURL *)url error:(NSError * __autoreleasing *)error {
 
-	if (![url.pathExtension isEqualToString: MADFileExtentionMobleApplicationDocument]) {
+	if (url.pathExtension.length == 0 ||
+		[url.pathExtension caseInsensitiveCompare: MADFileExtentionMobleApplicationDocument] != NSOrderedSame) {
 		if (error != NULL) {
 			*error = [NSError errorWithDomain: @"MADHeadlessDocument"
 										 code: 1
@@ -995,6 +996,8 @@ static NSURL *MADHeadlessDocumentGutsURL(NSURL *documentURL) {
 	published.refreshTelemetry = publishedTelemetry;
 
 	[_publicationStateLock lock];
+	MADDataResult *previousResult = _currentResult;
+	NSDictionary<NSNumber *, MADDataResult *> *previousNodes = _nodeResults;
 	_dataTable = pendingResult.dataTable;
 	_currentResult = published;
 	if (nodeResults != nil) {
@@ -1003,12 +1006,22 @@ static NSURL *MADHeadlessDocumentGutsURL(NSURL *documentURL) {
 	_pendingResult = nil;
 	_suppressCacheLoad = NO;
 	[_publicationStateLock unlock];
-	[_publicationGateLock unlock];
 
 	// The superseded pending map is derived staging, not part of the published
 	// generation.  A failure to remove it is logged; the publication itself has
 	// committed and its outcome is not changed.
 	[[NSFileManager defaultManager] removeItemAtURL: pendingResult.columnMapURL error: NULL];
+	NSMutableSet<NSString *> *protectedIdentifiers = [NSMutableSet set];
+	void (^protectResult)(MADDataResult *) = ^(MADDataResult *result) {
+		if (result.identifier.length > 0) [protectedIdentifiers addObject: result.identifier];
+	};
+	protectResult(previousResult);
+	protectResult(published);
+	protectResult(self.renderDataSource.result);
+	for (MADDataResult *node in previousNodes.allValues) protectResult(node);
+	for (MADDataResult *node in self.nodeResults.allValues) protectResult(node);
+	MADRefreshPruneSupersededGenerationFiles(telemetryDirectory, [protectedIdentifiers copy]);
+	[_publicationGateLock unlock];
 	return YES;
 }
 

@@ -23,6 +23,7 @@
 #import <MADFoundation/MADCredential.h>
 
 #import <MADAPI/MADDatabaseResultsProtocol.h>
+#import <MADAPI/MADDatabaseDataBinding.h>
 #import <MADAPI/MADDatabaseConnection.h>
 #import <MADAPI/MADDatabaseTable.h>
 #import <MADAPI/MADDatabaseField.h>
@@ -48,6 +49,7 @@
 
 #import <stdlib.h>
 #import <string.h>
+#import <limits.h>
 
 /// Polls a cancellation check on its own thread while a query is in flight and
 /// dispatches one server-side cancel request through a private PGcancelConn.
@@ -285,6 +287,22 @@ static int MADHexNibble(char c) {
 	return [super newSafeLiteral:value];
 }
 
+- (NSString *)sqlParameterPlaceholderForIndex:(NSUInteger)index {
+	return [NSString stringWithFormat: @"$%lu", (unsigned long)index];
+}
+
+// MADQL refuses offset-aware TIMESTAMPTZ comparisons in this build.  For
+// projection and IS NULL, the verified literal path preserves the caller's
+// offset text exactly; a typed timestamptz parameter would be rendered in the
+// server session zone.  Keep the literal path for that kind.
+- (BOOL)canExecuteSQLWithBoundParameters:(NSString *)__unused sql
+							  parameters:(NSArray<MADDatabaseParameter *> *)parameters {
+	for (MADDatabaseParameter *parameter in parameters) {
+		if (parameter.kind == MADDatabaseParameterKindTimestamptz) return NO;
+	}
+	return YES;
+}
+
 + (NSError *)errorCouldNotGetCredientals {
 	return [NSError errorWithDomain:NSStringFromClass([self class])
 							   code:43421
@@ -370,6 +388,11 @@ static NSString *MADPostgresCanonicalTemporalString(const char *cStr) {
 		case MADDataTypeDouble: {
 			NSString *str = [[NSString alloc] initWithUTF8String:cStr];
 			if (str == nil) return [NSNull null];
+			if (MADDecimalStringIsNonFinite(str)) {
+				// Keep the server's token so a direct caller can refuse it rather
+				// than having the character filter turn NaN/Infinity into zero.
+				return str;
+			}
 			// PostgreSQL money values format with a currency symbol and thousands
 			// separators (e.g. "$1,234.50"); strip those before strtod.
 			NSMutableString *clean = [[NSMutableString alloc] initWithCapacity:str.length];
@@ -390,10 +413,15 @@ static NSString *MADPostgresCanonicalTemporalString(const char *cStr) {
 				return [[NSString alloc] initWithUTF8String:cStr] ?: [NSNull null];
 			}
 			NSString *str = [[NSString alloc] initWithUTF8String:cStr];
-			if (str == nil || str.length == 0) return [NSNull null];
+			if (str == nil) return [NSNull null];
+			if (str.length == 0) return @"";
 			NSDecimalNumber *decimal = MADDecimalNumberFromString(str);
 			if (decimal == nil) {
-				return [NSNull null];
+				// Malformed or out-of-range finite decimal text: preserve the token
+				// rather than turning it into SQL NULL.  -runSQL: rejects it with an
+				// error before reaching this helper; a direct caller sees the text
+				// and can reject it too.
+				return str;
 			}
 			return decimal;
 		}
@@ -760,7 +788,39 @@ static NSString *MADPostgresCanonicalTemporalString(const char *cStr) {
 	return ok;
 }
 
+- (BOOL)executeSQL:(NSString *)sql
+	withParameters:(NSArray<MADDatabaseParameter *> *)parameters
+		 fieldKeys:(NSArray *)fieldKeys
+	  onConnection:(id)dbconn
+   intoResultTable:(id <MADDataTableWriting>)dataTable
+		 withError:(NSError * __autoreleasing *)error {
+	BOOL ok = [self runSQL:sql
+				parameters:parameters
+				 fieldKeys:fieldKeys
+			  onConnection:dbconn
+		   intoResultTable:dataTable
+				 withError:error];
+	if (dbconn == self.liveConnection) {
+		self.liveConnection = nil;
+	}
+	return ok;
+}
+
 - (BOOL)runSQL:(NSString *)sql
+	 fieldKeys:(NSArray *)fieldKeys
+  onConnection:(id)dbconn
+intoResultTable:(id <MADDataTableWriting>)dataTable
+	 withError:(NSError * __autoreleasing *)error {
+	return [self runSQL:sql
+			 parameters:nil
+			  fieldKeys:fieldKeys
+		   onConnection:dbconn
+		intoResultTable:dataTable
+			  withError:error];
+}
+
+- (BOOL)runSQL:(NSString *)sql
+	parameters:(nullable NSArray<MADDatabaseParameter *> *)parameters
 	 fieldKeys:(NSArray *)fieldKeys
   onConnection:(id)dbconn
 intoResultTable:(id <MADDataTableWriting>)dataTable
@@ -795,7 +855,118 @@ intoResultTable:(id <MADDataTableWriting>)dataTable
 																			   check:cancellationCheck];
 		[cancelMonitor start];
 	}
-	PGresult *res = PQexec(conn.pgConn, sql.UTF8String);
+	PGresult *res = NULL;
+	Oid *parameterTypes = NULL;
+	const char **parameterValues = NULL;
+	if (parameters == nil) {
+		res = PQexec(conn.pgConn, sql.UTF8String);
+	} else {
+		NSUInteger count = parameters.count;
+		if (count > 65535) {
+			if (cancelMonitor != nil) [cancelMonitor stop];
+			if (error != NULL) {
+				*error = [NSError errorWithDomain:[self domain]
+											 code:4534
+										 userInfo:@{
+					NSLocalizedDescriptionKey : NSLocalizedString(@"Too many parameters for a PostgreSQL statement.", @"Error when a PostgreSQL statement has too many bound parameters."),
+					NSLocalizedFailureReasonErrorKey : NSLocalizedString(@"PostgreSQL supports at most 65535 bound parameters.", @"Failure reason when a PostgreSQL statement has too many bound parameters."),
+				}];
+			}
+			return NO;
+		}
+		NSMutableArray *encoded = [[NSMutableArray alloc] initWithCapacity: count];
+		parameterTypes = count > 0 ? calloc(count, sizeof(Oid)) : NULL;
+		parameterValues = count > 0 ? calloc(count, sizeof(const char *)) : NULL;
+		if (count > 0 && (parameterTypes == NULL || parameterValues == NULL)) {
+			free(parameterTypes);
+			free(parameterValues);
+			if (cancelMonitor != nil) [cancelMonitor stop];
+			if (error != NULL) {
+				*error = [NSError errorWithDomain:[self domain]
+											 code:4534
+										 userInfo:@{
+					NSLocalizedDescriptionKey : NSLocalizedString(@"The PostgreSQL parameter bindings could not be allocated.", @"Error when PostgreSQL parameter bindings cannot be allocated."),
+				}];
+			}
+			return NO;
+		}
+		Oid type = 0;
+		NSString *text = nil;
+		for (NSUInteger i = 0; i < count; i++) {
+			MADDatabaseParameter *parameter = parameters[i];
+			type = TEXTOID;
+			text = nil;
+			switch (parameter.kind) {
+				case MADDatabaseParameterKindInteger:
+					type = INT8OID;
+					text = [NSString stringWithFormat: @"%lld", [(NSNumber *)parameter.value longLongValue]];
+					break;
+				case MADDatabaseParameterKindDecimal:
+					type = NUMERICOID;
+					text = parameter.value;
+					break;
+				case MADDatabaseParameterKindText:
+					type = TEXTOID;
+					text = parameter.value;
+					break;
+				case MADDatabaseParameterKindBoolean:
+					type = BOOLOID;
+					text = [(NSNumber *)parameter.value boolValue] ? @"true" : @"false";
+					break;
+				case MADDatabaseParameterKindDate:
+					type = DATEOID;
+					text = parameter.value;
+					break;
+				case MADDatabaseParameterKindTime:
+					type = TIMEOID;
+					text = parameter.value;
+					break;
+				case MADDatabaseParameterKindTimestamp:
+					type = TIMESTAMPOID;
+					text = parameter.value;
+					break;
+				case MADDatabaseParameterKindTimestamptz:
+					type = TIMESTAMPTZOID;
+					text = parameter.value;
+					break;
+			}
+			parameterTypes[i] = type;
+			if (parameter.isNull) {
+				[encoded addObject: [NSNull null]];
+				parameterValues[i] = NULL;
+				continue;
+			}
+			BOOL validText = [text isKindOfClass: [NSString class]] &&
+				[text rangeOfString: @"\0"].location == NSNotFound;
+			NSUInteger byteLength = validText ? [text lengthOfBytesUsingEncoding: NSUTF8StringEncoding] : 0;
+			const char *bytes = validText ? text.UTF8String : NULL;
+			if (!validText || (text.length > 0 && (byteLength == 0 || bytes == NULL)) ||
+				byteLength > (NSUInteger)INT_MAX) {
+				free(parameterTypes);
+				free(parameterValues);
+				if (cancelMonitor != nil) [cancelMonitor stop];
+				if (error != NULL) {
+					*error = [NSError errorWithDomain:[self domain]
+												 code:4534
+											 userInfo:@{
+						NSLocalizedDescriptionKey : NSLocalizedString(@"A PostgreSQL query parameter is not representable as UTF-8 text.", @"Error when a PostgreSQL query parameter cannot be encoded as UTF-8 text."),
+						NSLocalizedFailureReasonErrorKey : [NSString stringWithFormat: NSLocalizedString(@"The parameter at position %lu is not representable as UTF-8 text.", @"Failure reason when a PostgreSQL query parameter cannot be encoded as UTF-8 text."),
+														   (unsigned long)i + 1],
+					}];
+				}
+				return NO;
+			}
+			NSString *slot = [text copy];
+			[encoded addObject: slot];
+			parameterValues[i] = slot.UTF8String;
+		}
+		res = PQexecParams(conn.pgConn, sql.UTF8String, (int)count,
+						   count > 0 ? parameterTypes : NULL,
+						   count > 0 ? parameterValues : NULL,
+						   NULL, NULL, 0);
+		free(parameterTypes);
+		free(parameterValues);
+	}
 	if (cancelMonitor != nil) {
 		[cancelMonitor stop];
 	}
@@ -904,12 +1075,31 @@ intoResultTable:(id <MADDataTableWriting>)dataTable
 					MADDataType colType = (MADDataType)columnTypes[(NSUInteger)col].shortValue;
 					BOOL isNull = PQgetisnull(res, row, col) != 0;
 					const char *cVal = isNull ? NULL : PQgetvalue(res, row, col);
-					if (!isNull && (colType == MADDataTypeDecimal || colType == MADDataTypeNumber) &&
-						cVal != NULL && !MADDecimalStringIsNonFinite([NSString stringWithUTF8String:cVal])) {
+					if (!isNull && cVal != NULL &&
+						(colType == MADDataTypeDecimal || colType == MADDataTypeNumber)) {
 						NSString *source = [[NSString alloc] initWithUTF8String:cVal];
-						if (source == nil || MADDecimalCanonicalString(source) == nil) {
+						if (source != nil && !MADDecimalStringIsNonFinite(source) &&
+							MADDecimalCanonicalString(source) == nil) {
 							NSString *description = [NSString stringWithFormat:
 								@"The numeric value for column '%@' is outside the supported exact decimal range.", key];
+							decimalError = [NSError errorWithDomain:[self domain]
+															   code:4534
+														   userInfo:@{
+								NSLocalizedDescriptionKey : description,
+								NSLocalizedFailureReasonErrorKey : description,
+							}];
+							break;
+						}
+					}
+					if (!isNull && cVal != NULL &&
+						(colType == MADDataTypeFloat || colType == MADDataTypeDouble)) {
+						NSString *source = [[NSString alloc] initWithUTF8String:cVal];
+						if (source != nil && MADDecimalStringIsNonFinite(source)) {
+							// A Float column binds through double, which cannot carry NaN or
+							// infinity without some layer turning it into NULL or zero.  Refuse
+							// the value explicitly rather than materializing a wrong number.
+							NSString *description = [NSString stringWithFormat:
+								@"The floating-point value for column '%@' is not a finite number.", key];
 							decimalError = [NSError errorWithDomain:[self domain]
 															   code:4534
 														   userInfo:@{

@@ -17,6 +17,7 @@
 #import <MADFoundation/MADDataType.h>
 #import <MADFoundation/MADDataTableType.h>
 #import <MADFoundation/MADDataTable.h>
+#import <MADAPI/MADDatabaseDataBinding.h>
 
 #import <Foundation/NSDictionary.h>
 #import <Foundation/NSBundle.h>
@@ -206,6 +207,246 @@ static NSError *MADMySQLFetchCancelledError(NSString *domain, NSString *detail) 
 	}];
 }
 
+static void MADMySQLFreeInputBindings(MYSQL_BIND *bindings, void **buffers,
+									  unsigned long *lengths, my_bool *nulls,
+									  NSUInteger count) {
+	if (buffers != NULL) {
+		for (NSUInteger i = 0; i < count; i++) free(buffers[i]);
+	}
+	free(buffers);
+	free(lengths);
+	free(nulls);
+	free(bindings);
+}
+
+static BOOL MADMySQLPrepareInputParameters(NSArray<MADDatabaseParameter *> *parameters,
+										   MYSQL_STMT *statement,
+										   NSString *domain,
+										   MYSQL_BIND **outBindings,
+										   void ***outBuffers,
+										   unsigned long **outLengths,
+										   my_bool **outNulls,
+										   NSError * __autoreleasing *outError) {
+	*outBindings = NULL;
+	*outBuffers = NULL;
+	*outLengths = NULL;
+	*outNulls = NULL;
+	NSUInteger count = parameters.count;
+	unsigned long expected = mysql_stmt_param_count(statement);
+	if (expected != (unsigned long)count) {
+		if (outError != NULL) {
+			*outError = [NSError errorWithDomain:domain ?: @"mad" code:3534 userInfo:@{
+				NSLocalizedDescriptionKey : NSLocalizedString(@"The query parameters could not be bound.", @"Error when query parameters cannot be bound."),
+				NSLocalizedFailureReasonErrorKey : [NSString stringWithFormat: @"The query has %lu parameter placeholders for %lu bound values.",
+												   expected, (unsigned long)count],
+			}];
+		}
+		return NO;
+	}
+	if (count == 0) return YES;
+	MYSQL_BIND *bindings = calloc(count, sizeof(MYSQL_BIND));
+	void **buffers = calloc(count, sizeof(void *));
+	unsigned long *lengths = calloc(count, sizeof(unsigned long));
+	my_bool *nulls = calloc(count, sizeof(my_bool));
+	if (bindings == NULL || buffers == NULL || lengths == NULL || nulls == NULL) {
+		MADMySQLFreeInputBindings(bindings, buffers, lengths, nulls, count);
+		if (outError != NULL) {
+			*outError = [NSError errorWithDomain:domain ?: @"mad" code:3534 userInfo:@{
+				NSLocalizedDescriptionKey : NSLocalizedString(@"The query parameters could not be allocated.", @"Error when query parameters cannot be allocated."),
+			}];
+		}
+		return NO;
+	}
+	NSError *failure = nil;
+	for (NSUInteger i = 0; i < count && failure == nil; i++) {
+		MYSQL_BIND *binding = &bindings[i];
+		binding->length = &lengths[i];
+		binding->is_null = &nulls[i];
+		binding->is_unsigned = 0;
+		MADDatabaseParameter *parameter = parameters[i];
+		if (parameter.isNull || parameter.value == nil) {
+			binding->buffer_type = MYSQL_TYPE_NULL;
+			nulls[i] = 1;
+			continue;
+		}
+		switch (parameter.kind) {
+			case MADDatabaseParameterKindInteger: {
+				long long *value = malloc(sizeof(long long));
+				if (value == NULL) break;
+				*value = [(NSNumber *)parameter.value longLongValue];
+				buffers[i] = value;
+				binding->buffer_type = MYSQL_TYPE_LONGLONG;
+				binding->buffer = value;
+				binding->buffer_length = sizeof(long long);
+				lengths[i] = sizeof(long long);
+				continue;
+			}
+			case MADDatabaseParameterKindBoolean: {
+				unsigned char *value = malloc(sizeof(unsigned char));
+				if (value == NULL) break;
+				*value = [(NSNumber *)parameter.value boolValue] ? 1 : 0;
+				buffers[i] = value;
+				binding->buffer_type = MYSQL_TYPE_TINY;
+				binding->buffer = value;
+				binding->buffer_length = 1;
+				lengths[i] = 1;
+				continue;
+			}
+			case MADDatabaseParameterKindDecimal:
+			case MADDatabaseParameterKindText:
+			case MADDatabaseParameterKindDate:
+			case MADDatabaseParameterKindTime:
+			case MADDatabaseParameterKindTimestamp:
+			case MADDatabaseParameterKindTimestamptz: {
+				NSString *text = parameter.value;
+				BOOL validText = [text isKindOfClass: [NSString class]] &&
+					[text rangeOfString: @"\0"].location == NSNotFound;
+				NSData *data = validText ? [text dataUsingEncoding: NSUTF8StringEncoding] : nil;
+				if (!validText || data == nil || (text.length > 0 && data.length == 0)) {
+					failure = [NSError errorWithDomain:domain ?: @"mad" code:3534 userInfo:@{
+						NSLocalizedDescriptionKey : NSLocalizedString(@"The query parameters could not be bound.", @"Error when query parameters cannot be bound."),
+						NSLocalizedFailureReasonErrorKey : [NSString stringWithFormat: @"The parameter at position %lu is not representable as UTF-8 text.",
+														   (unsigned long)i + 1],
+					}];
+					break;
+				}
+				unsigned long length = (unsigned long)data.length;
+				char *copy = malloc(length > 0 ? (size_t)length : 1);
+				if (copy == NULL) break;
+				if (length > 0) memcpy(copy, data.bytes, length);
+				buffers[i] = copy;
+				binding->buffer_type = parameter.kind == MADDatabaseParameterKindDecimal
+					? MYSQL_TYPE_NEWDECIMAL : MYSQL_TYPE_STRING;
+				binding->buffer = copy;
+				binding->buffer_length = length;
+				lengths[i] = length;
+				continue;
+			}
+		}
+		if (failure == nil) {
+			failure = [NSError errorWithDomain:domain ?: @"mad" code:3534 userInfo:@{
+				NSLocalizedDescriptionKey : NSLocalizedString(@"The query parameters could not be bound.", @"Error when query parameters cannot be bound."),
+				NSLocalizedFailureReasonErrorKey : [NSString stringWithFormat: @"The parameter at position %lu could not be allocated.",
+												   (unsigned long)i + 1],
+			}];
+		}
+	}
+	if (failure != nil) {
+		MADMySQLFreeInputBindings(bindings, buffers, lengths, nulls, count);
+		if (outError != NULL) *outError = failure;
+		return NO;
+	}
+	if (mysql_stmt_bind_param(statement, bindings)) {
+		unsigned int code = mysql_stmt_errno(statement);
+		const char *err = mysql_stmt_error(statement);
+		NSString *message = (err != NULL && err[0] != '\0')
+			? [[NSString alloc] initWithUTF8String: err]
+			: NSLocalizedString(@"The query parameters could not be bound.", @"Error when query parameters cannot be bound.");
+		MADMySQLFreeInputBindings(bindings, buffers, lengths, nulls, count);
+		if (outError != NULL) {
+			*outError = [NSError errorWithDomain:domain ?: @"mad" code:(NSInteger)code userInfo:@{
+				NSLocalizedDescriptionKey : message,
+				NSLocalizedFailureReasonErrorKey : message,
+			}];
+		}
+		return NO;
+	}
+	*outBindings = bindings;
+	*outBuffers = buffers;
+	*outLengths = lengths;
+	*outNulls = nulls;
+	return YES;
+}
+
+@interface MADMySQLFetch (MADMySQLResultBindings)
++ (NSString *)tableForField:(MYSQL_FIELD)field NS_RETURNS_RETAINED;
++ (NSString *)fieldNameForField:(MYSQL_FIELD)field andTable:(NSString *)table NS_RETURNS_RETAINED;
++ (NSString *)fieldNameForField:(MYSQL_FIELD)field NS_RETURNS_RETAINED;
++ (MADDataColumn *)dataColumnForFieldName:(NSString *)fieldName
+							   mySqlField:(MYSQL_FIELD)myField NS_RETURNS_RETAINED;
++ (MYSQL_BIND)bindDataForStatement:(MYSQL_STMT *)myStatement andField:(NSUInteger)x;
+@end
+
+static BOOL MADMySQLPrepareResultBindings(MYSQL_STMT *statement,
+						MADMySQLFetch *fetch,
+						id <MADDataTableWriting> dataTable,
+						BOOL useExtendedNames,
+						MYSQL_BIND **outBindings,
+						NSUInteger *outFieldCount) {
+	NSUInteger fieldCount = statement->field_count;
+	*outBindings = NULL;
+	*outFieldCount = fieldCount;
+	MYSQL_BIND *bindings = NULL;
+	if (fieldCount > 0) {
+		bindings = calloc(fieldCount, sizeof(MYSQL_BIND));
+		if (bindings == NULL) return NO;
+	}
+
+	// Notes on how MySQL numeric datatypes are handled in the code following:
+	//
+	// INTEGER datatype handled by MYSQL_TYPE_LONG
+	// INT datatype handled by MYSQL_TYPE_LONG
+	// BIGINT datatype handled by MYSQL_TYPE_LONGLONG
+	// TINYINT datatype handled by MYSQL_TYPE_TINY
+	// REAL datatype handled by MYSQL_TYPE_DOUBLE
+	// DOUBLE datatype handled by MYSQL_TYPE_DOUBLE
+	// FLOAT datatype handled by MYSQL_TYPE_FLOAT
+	// DECIMAL datatype handled by MYSQL_TYPE_NEWDECIMAL
+	// NUMERIC datatype handled by MYSQL_TYPE_NEWDECIMAL (note: NUMERIC is implemented as DECIMAL by MySQL)
+	//
+	// SMALLINT datatype handled by MYSQL_TYPE_SHORT
+	// MEDIUMINT datatype handled by MYSQL_TYPE_INT24
+	// BIT datatype handled by MYSQL_TYPE_BIT
+	// Note: CHAR datatype isn't considered numeric and is handled by MYSQL_TYPE_STRING
+
+	NSMutableArray *fieldNameCollector = [[NSMutableArray alloc] initWithCapacity:fieldCount];
+	NSMutableArray *fieldCollector = [[NSMutableArray alloc] initWithCapacity:fieldCount];
+	NSMutableSet *sourceTables = [[NSMutableSet alloc] initWithCapacity:fieldCount];
+
+	for (NSUInteger x = 0; x < fieldCount; x++) {
+		NSString *table = [MADMySQLFetch tableForField: statement->fields[x]];
+		[sourceTables addObject:table];
+
+		NSString *fieldName = useExtendedNames || sourceTables.count > 1 ?
+			[MADMySQLFetch fieldNameForField:statement->fields[x] andTable:table] :
+			[MADMySQLFetch fieldNameForField:statement->fields[x]];
+		[fieldNameCollector addObject:fieldName];
+
+		os_log_debug(OS_LOG_DEFAULT, "Field name: %@", fieldName);
+
+		MADMySQLFetchField *field = [[MADMySQLFetchField alloc] initWithField: statement->fields[x]
+																  fieldName: fieldName];
+		[fieldCollector addObject:field];
+
+		MADDataColumn *dataColumn;
+		dataColumn = [MADMySQLFetch dataColumnForFieldName: fieldName
+												 mySqlField: statement->fields[x]];
+		[dataTable addColumn:dataColumn];
+
+		bindings[x] = [MADMySQLFetch bindDataForStatement: statement andField: x];
+	}
+
+	fetch.fieldNames = fieldNameCollector;
+	fetch.fields = fieldCollector;
+
+	int bindResult = 0;
+	if (fieldCount > 0) {
+		bindResult = mysql_stmt_bind_result(statement, bindings);
+	}
+	if (bindResult) {
+		for (NSUInteger x = 0; x < fieldCount; x++) {
+			free(bindings[x].buffer);
+			free(bindings[x].length);
+			free(bindings[x].error);
+			free(bindings[x].is_null);
+		}
+		free(bindings);
+		return NO;
+	}
+	*outBindings = bindings;
+	return YES;
+}
+
 @implementation MADMySQLFetch (DataTable)
 
 + (NSString *)tableForField:(MYSQL_FIELD)field NS_RETURNS_RETAINED {
@@ -248,6 +489,20 @@ static NSError *MADMySQLFetchCancelledError(NSString *domain, NSString *detail) 
 					 onConnection: (MADMySQLConnection *)connection
 					extendedNames: (BOOL)useExtendedNames
 							error: (NSError * __autoreleasing *)error {
+	return [self fetchWithCommand:command
+					   parameters:nil
+						dataTable:dataTable
+					 onConnection:connection
+					extendedNames:useExtendedNames
+							error:error];
+}
+
+- (MADDataTable *)fetchWithCommand: (NSString *)command
+						parameters: (NSArray<MADDatabaseParameter *> *)parameters
+						 dataTable: (id <MADDataTableWriting>)dataTable
+					  onConnection: (MADMySQLConnection *)connection
+					 extendedNames: (BOOL)useExtendedNames
+							 error: (NSError * __autoreleasing *)error {
 
 	MADMySQLFetch *mf = [[MADMySQLFetch alloc] init];
 	NSError *errorFetch = nil;
@@ -299,83 +554,37 @@ static NSError *MADMySQLFetchCancelledError(NSString *domain, NSString *detail) 
 			[connection recordStatementErrorNumber:code message:statementErrorText.UTF8String];
 
 		} else {
-
-			// build out and connect the bindings
-
-			MYSQL_BIND *bindings = calloc(myStatement->field_count, sizeof(MYSQL_BIND));
-
-			// Notes on how MySQL numeric datatypes are handled in the code following:
-			//
-			// INTEGER datatype handled by MYSQL_TYPE_LONG
-			// INT datatype handled by MYSQL_TYPE_LONG
-			// BIGINT datatype handled by MYSQL_TYPE_LONGLONG
-			// TINYINT datatype handled by MYSQL_TYPE_TINY
-			// REAL datatype handled by MYSQL_TYPE_DOUBLE
-			// DOUBLE datatype handled by MYSQL_TYPE_DOUBLE
-			// FLOAT datatype handled by MYSQL_TYPE_FLOAT
-			// DECIMAL datatype handled by MYSQL_TYPE_NEWDECIMAL
-			// NUMERIC datatype handled by MYSQL_TYPE_NEWDECIMAL (note: NUMERIC is implemented as DECIMAL by MySQL)
-			//
-			// SMALLINT datatype handled by MYSQL_TYPE_SHORT
-			// MEDIUMINT datatype handled by MYSQL_TYPE_INT24
-			// BIT datatype handled by MYSQL_TYPE_BIT
-			// Note: CHAR datatype isn't considered numeric and is handled by MYSQL_TYPE_STRING
-
-			NSMutableArray *fieldNameCollector = [[NSMutableArray alloc] initWithCapacity:myStatement->field_count];
-			NSMutableArray *fieldCollector = [[NSMutableArray alloc] initWithCapacity:myStatement->field_count];
-			NSMutableSet *sourceTables = [[NSMutableSet alloc] initWithCapacity:myStatement->field_count];
+			MYSQL_BIND *bindings = NULL;
+			NSUInteger boundFieldCount = 0;
+			MYSQL_BIND *inputBindings = NULL;
+			void **inputBuffers = NULL;
+			unsigned long *inputLengths = NULL;
+			my_bool *inputNulls = NULL;
 
 			[dataTable removeAllObjects];
 
-			for (NSUInteger x=0; x < myStatement->field_count;x++) {
-
-				NSString *table = [MADMySQLFetch tableForField: myStatement->fields[x]];
-				[sourceTables addObject:table];
-
-				NSString *fieldName = useExtendedNames || sourceTables.count > 1 ?
-					[MADMySQLFetch fieldNameForField:myStatement->fields[x] andTable:table] :
-					[MADMySQLFetch fieldNameForField:myStatement->fields[x]];
-				[fieldNameCollector addObject:fieldName];
-
-				os_log_debug(OS_LOG_DEFAULT, "Field name: %@", fieldName);
-
-				MADMySQLFetchField *field = [[MADMySQLFetchField alloc] initWithField: myStatement->fields[x]
-																	  fieldName: fieldName];
-				[fieldCollector addObject:field];
-
-				MADDataColumn *dataColumn;
-				dataColumn = [MADMySQLFetch dataColumnForFieldName: fieldName
-													 mySqlField: myStatement->fields[x]];
-				[dataTable addColumn:dataColumn];
-
-				bindings[x] = [MADMySQLFetch bindDataForStatement: myStatement andField: x];
-
-			}
-
-
-			mf.fieldNames = fieldNameCollector;
-			mf.fields = fieldCollector;
-
-			// A statement that returns no result columns (INSERT, UPDATE, DELETE, CREATE,
-			// DROP ...) reports field_count == 0, and mysql_stmt_bind_result fails
-			// client-side when it is given nothing to bind. Calling it unconditionally
-			// meant the bind failed and mysql_stmt_execute was never reached, so no
-			// non-SELECT statement could be run at all.
-			int bindResult = 0;
-			if (myStatement->field_count > 0) {
-				bindResult = mysql_stmt_bind_result(myStatement,(MYSQL_BIND *)bindings);
-			}
-
-			if (bindResult) {
-				errorFetch = [MADMySQLException errorWithConnection:connection domain:[self domain] andCode:3534];
-				// Report it: without this the caller sees no error and treats a failed
-				// bind as success.
-				if (error != NULL) *error = errorFetch;
+			if (parameters != nil) {
+				NSError *parameterError = nil;
+				if (!MADMySQLPrepareInputParameters(parameters, myStatement, [self domain],
+													&inputBindings, &inputBuffers, &inputLengths, &inputNulls,
+													&parameterError)) {
+					errorFetch = parameterError;
+					if (error != NULL) *error = errorFetch;
+				}
 			} else {
+				if (!MADMySQLPrepareResultBindings(myStatement, mf, dataTable, useExtendedNames,
+											   &bindings, &boundFieldCount)) {
+					errorFetch = [MADMySQLException errorWithConnection:connection domain:[self domain] andCode:3534];
+					// Report it: without this the caller sees no error and treats a failed
+					// bind as success.
+					if (error != NULL) *error = errorFetch;
+				}
+			}
+			if (errorFetch == nil) {
 				MADMySQLQueryCancellationMonitor *monitor = nil;
 				if (cancellationCheck != nil) {
 					monitor = [[MADMySQLQueryCancellationMonitor alloc] initWithConnection:connection
-																					 check:cancellationCheck];
+																	 check:cancellationCheck];
 					[monitor start];
 				}
 				NSError *fetchError = nil;
@@ -385,19 +594,28 @@ static NSError *MADMySQLFetchCancelledError(NSString *domain, NSString *detail) 
 					} else {
 						errorFetch = [MADMySQLException errorWithConnection:connection domain:[self domain] andCode:4534];
 					}
-				} else if (myStatement->field_count > 0) {
-					// Only a statement that produces a result set can be fetched.
-					// mysql_stmt_fetch on one that cannot returns an error rather than
-					// MYSQL_NO_DATA, which used to spin the row loop forever.
-					BOOL fetched = [self fetchResultsFromConnection:connection
+				} else {
+					if (parameters != nil && myStatement->field_count > 0) {
+						if (!MADMySQLPrepareResultBindings(myStatement, mf, dataTable, useExtendedNames,
+													   &bindings, &boundFieldCount)) {
+							errorFetch = [MADMySQLException errorWithConnection:connection domain:[self domain] andCode:3534];
+							if (error != NULL) *error = errorFetch;
+						}
+					}
+					if (errorFetch == nil && myStatement->field_count > 0) {
+						// Only a statement that produces a result set can be fetched.
+						// mysql_stmt_fetch on one that cannot returns an error rather than
+						// MYSQL_NO_DATA, which used to spin the row loop forever.
+						BOOL fetched = [self fetchResultsFromConnection:connection
 													  intoDataTable:dataTable
 													  withStatement:myStatement
 															  fetch:mf
 														andBindings:bindings
 															monitor:monitor
 															  error:&fetchError];
-					if (!fetched) {
-						errorFetch = fetchError ?: MADMySQLFetchCancelledError([self domain], nil);
+						if (!fetched) {
+							errorFetch = fetchError ?: MADMySQLFetchCancelledError([self domain], nil);
+						}
 					}
 				}
 				if (monitor != nil) {
@@ -417,15 +635,19 @@ static NSError *MADMySQLFetchCancelledError(NSString *domain, NSString *detail) 
 				}
 				if (errorFetch != nil && error != NULL) *error = errorFetch;
 			}
+			MADMySQLFreeInputBindings(inputBindings, inputBuffers, inputLengths, inputNulls,
+									  parameters != nil ? parameters.count : 0);
 
 			// Release the bindings and the statement on every path, not just the
 			// successful one. The binding buffers are heap-allocated and the statement
 			// is not owned by an autorelease pool, so the error paths leaked both.
-			for (NSUInteger x=0; x < myStatement->field_count;x++) {
-				free(bindings[x].buffer);
-				free(bindings[x].length);
-				free(bindings[x].error);
-				free(bindings[x].is_null);
+			if (bindings != NULL) {
+				for (NSUInteger x=0; x < boundFieldCount; x++) {
+					free(bindings[x].buffer);
+					free(bindings[x].length);
+					free(bindings[x].error);
+					free(bindings[x].is_null);
+				}
 			}
 			free(bindings);
 			mysql_stmt_close(myStatement);
@@ -731,7 +953,11 @@ char *mySqlTypeForBindingAtPosition(MYSQL_BIND *bindings, int position) {
 	dataColumn.fieldName = fieldName;
 	dataColumn.nativeType = (int16_t)myField.type;
 	dataColumn.dataLength = (int64_t)myField.length;
-	dataColumn.dataPercision = (int32_t)myField.decimals;
+	// Only DECIMAL/NEWDECIMAL carry a declared scale in the wire metadata.
+	// MySQL reports decimals = 31 for FLOAT/DOUBLE as a 31-decimal display hint;
+	// treating that as a fixed scale pads every approximate value to 31 places.
+	BOOL decimalScale = (myField.type == MYSQL_TYPE_DECIMAL || myField.type == MYSQL_TYPE_NEWDECIMAL);
+	dataColumn.dataPercision = decimalScale ? (int32_t)myField.decimals : 0;
 	dataColumn.primaryKey = IS_PRI_KEY(myField.flags);
 	dataColumn.type = [MADDataTypeMySQL dataTypeForNativeType:myField.type];
 	// A TEXT column and a BLOB column share the blob-ish protocol types; the

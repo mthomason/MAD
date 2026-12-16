@@ -27,6 +27,8 @@
 #import <MADAPI/MADDatabaseTable.h>
 #import <MADAPI/MADDatabaseField.h>
 #import <MADAPI/MADQuery.h>
+#import <MADAPI/MADDatabaseDataBinding.h>
+#include <limits.h>
 
 #import <MADPostgres/MADDatabasePostgres.h>
 #import <MADPostgres/MADDatabaseConnectionPostgres.h>
@@ -590,6 +592,43 @@ static void testExecuteSQLPreservesExactNumericValues(void) {
 	[db closeConnection:session];
 }
 
+static void testExecuteSQLRejectsNonFiniteFloatValuesAndKeepsSessionHealthy(void) {
+	REQUIRE_SERVER();
+	MADDatabasePostgres *db = nil;
+	MADPostgresConnection *session = openSessionWithDatabase(&db);
+
+	NSArray<NSString *> *nonFiniteSQL = @[
+		@"SELECT CAST('NaN' AS DOUBLE PRECISION) AS bad",
+		@"SELECT CAST('Infinity' AS REAL) AS bad",
+		@"SELECT CAST('-Infinity' AS DOUBLE PRECISION) AS bad",
+	];
+	for (NSString *badSQL in nonFiniteSQL) {
+		MADDataTable *bad = [[MADDataTableVirtual alloc] initWithId:2];
+		NSError *badError = nil;
+		BOOL badOK = [db executeSQL:badSQL
+						  fieldKeys:nil
+					   onConnection:session
+					intoResultTable:bad
+						  withError:&badError];
+		MAD_PASS(!badOK, "non-finite float is rejected");
+		MAD_PASS(badError != nil, "rejection carries an error");
+		MAD_PASS(badError.code == 4534, "rejection uses the numeric error code");
+		MAD_PASS([badError.localizedDescription containsString:@"not a finite number"],
+				 "the rejection explains the non-finite float");
+		MAD_PASS([bad numberOfRows] == 0u, "rejection yields no rows");
+	}
+
+	MADDataTable *health = [[MADDataTableVirtual alloc] initWithId:3];
+	NSError *healthError = nil;
+	BOOL healthy = [db executeSQL:@"SELECT 42 AS answer" fieldKeys:nil onConnection:session
+				   intoResultTable:health withError:&healthError];
+	MAD_PASS(healthy, "session survives a rejected float");
+	MAD_PASS(healthError == nil, "health query reports no error");
+	MAD_PASS_EQUAL([health objectAtRow:0 column:0], @42, "health query returns 42");
+
+	[db closeConnection:session];
+}
+
 static void testQueryCancellationInterruptsInFlightQueryAndKeepsSessionHealthy(void) {
 	REQUIRE_SERVER();
 	MADDatabasePostgres *db = nil;
@@ -698,6 +737,202 @@ static void testQueryCancellationBeforeStartFailsWithoutTouchingTheSession(void)
 	[db closeConnection:session];
 }
 
+#pragma mark - Bound parameters
+
+static void testExecuteSQLWithParametersBindsTypedValues(void) {
+	REQUIRE_SERVER();
+	MADDatabasePostgres *db = nil;
+	MADPostgresConnection *session = openSessionWithDatabase(&db);
+	NSString *text = @"O'Brien \\ Ünïcode 日本語";
+	NSArray<MADDatabaseParameter *> *parameters = @[
+		[MADDatabaseParameter integerParameterWithValue: LLONG_MIN],
+		[MADDatabaseParameter decimalParameterWithValue: @"12345678901234.123456789012345678"
+											  precision: 38 scale: 18],
+		[MADDatabaseParameter textParameterWithValue: text],
+		[MADDatabaseParameter booleanParameterWithValue: YES],
+		[MADDatabaseParameter dateParameterWithValue: @"2026-02-28"],
+		[MADDatabaseParameter timeParameterWithValue: @"23:59:59.125"],
+		[MADDatabaseParameter timestampParameterWithValue: @"2026-02-28T23:59:59.125"],
+		[MADDatabaseParameter timestamptzParameterWithValue: @"2026-02-28T23:59:59+05:30"],
+		[MADDatabaseParameter nullParameterWithKind: MADDatabaseParameterKindText precision: 0 scale: 0],
+		[MADDatabaseParameter textParameterWithValue: text],
+	];
+	NSString *sql =
+		@"SELECT $1::bigint AS i, $2::numeric(38,18) AS d, $3::text AS t, "
+		@"$4::boolean AS b, $5::date AS day, $6::time(6) AS at, "
+		@"$7::timestamp(6) AS ts, $8::timestamptz AS tz, $9 AS nullv, "
+		@"$10::text AS t2, "
+		@"($8::timestamptz = TIMESTAMPTZ '2026-02-28T18:29:59Z') AS tzeq, "
+		@"($3::text = $10::text) AS teq";
+	NSArray<NSString *> *keys = @[@"i", @"d", @"t", @"b", @"day", @"at", @"ts",
+								  @"tz", @"nullv", @"t2", @"tzeq", @"teq"];
+	MADDataTable *table = [[MADDataTableVirtual alloc] initWithId:1];
+	NSError *error = nil;
+	BOOL ok = [db executeSQL: sql
+			  withParameters: parameters
+				   fieldKeys: keys
+				onConnection: session
+			 intoResultTable: table
+				   withError: &error];
+	MAD_PASS(ok, "parameterized select succeeds");
+	MAD_PASS(error == nil, "no error is reported");
+	MAD_PASS([table numberOfRows] == 1u, "one row is returned");
+	MAD_PASS([table numberOfColumns] == keys.count, "all columns are returned");
+	MAD_PASS_EQUAL([table objectAtRow:0 column:0], @(LLONG_MIN), "minimum 64-bit integer is exact");
+	id decimal = [table objectAtRow:0 column:1];
+	MAD_PASS([decimal isKindOfClass:[NSDecimalNumber class]], "decimal comes back as NSDecimalNumber");
+	MAD_PASS_EQUAL(MADDecimalCanonicalString([(NSDecimalNumber *)decimal stringValue]),
+				   @"12345678901234.123456789012345678", "exact decimal digits survive");
+	MAD_PASS_EQUAL([table objectAtRow:0 column:2], text, "unicode text is bound");
+	MAD_PASS_EQUAL([table objectAtRow:0 column:3], @YES, "boolean is bound");
+	MAD_PASS_EQUAL([table objectAtRow:0 column:4], @"2026-02-28", "date is bound");
+	MAD_PASS_EQUAL([table objectAtRow:0 column:5], @"23:59:59.125", "time is bound");
+	MAD_PASS_EQUAL([table objectAtRow:0 column:6], @"2026-02-28T23:59:59.125", "timestamp is bound");
+	MAD_PASS([[table objectAtRow:0 column:7] isKindOfClass:[NSString class]], "timestamptz is returned");
+	MAD_PASS_EQUAL([table objectAtRow:0 column:8], [NSNull null], "null is bound");
+	MAD_PASS_EQUAL([table objectAtRow:0 column:9], text, "repeated text value is bound");
+	MAD_PASS_EQUAL([table objectAtRow:0 column:10], @YES, "timestamptz offset compares by instant");
+	MAD_PASS_EQUAL([table objectAtRow:0 column:11], @YES, "two bound text values compare equal");
+
+	MADDataTable *compare = [[MADDataTableVirtual alloc] initWithId:2];
+	NSArray<MADDatabaseParameter *> *compareParameters = @[
+		[MADDatabaseParameter decimalParameterWithValue: @"12345678901234.123456789012345678" precision: 38 scale: 18],
+		[MADDatabaseParameter decimalParameterWithValue: @"12345678901234.123456789012345678" precision: 38 scale: 18],
+		[MADDatabaseParameter decimalParameterWithValue: @"12345678901234.123456789012345679" precision: 38 scale: 18],
+		[MADDatabaseParameter timestamptzParameterWithValue: @"2026-02-28T23:59:59+05:30"],
+	];
+	error = nil;
+	BOOL compareOK = [db executeSQL:
+		@"SELECT $1::numeric(38,18) = $2::numeric(38,18) AS same, "
+		 "$1::numeric(38,18) = $3::numeric(38,18) AS differs, "
+		 "$4::timestamptz = TIMESTAMPTZ '2026-02-28T18:29:59.000000Z' AS tzeq"
+			  withParameters: compareParameters
+				   fieldKeys: @[@"same", @"differs", @"tzeq"]
+				onConnection: session
+			 intoResultTable: compare
+				   withError: &error];
+	MAD_PASS(compareOK, "decimal and timestamptz comparison succeeds");
+	MAD_PASS_EQUAL([compare objectAtRow:0 column:0], @YES, "identical high precision decimals match");
+	MAD_PASS_EQUAL([compare objectAtRow:0 column:1], @NO, "near-tie decimals do not match");
+	MAD_PASS_EQUAL([compare objectAtRow:0 column:2], @YES, "offset timestamp matches its UTC instant");
+	[db closeConnection:session];
+}
+
+static void testExecuteSQLWithParametersInjectionErrorsAndCleanup(void) {
+	REQUIRE_SERVER();
+	MADDatabasePostgres *db = nil;
+	MADPostgresConnection *session = openSessionWithDatabase(&db);
+
+	NSString *injection = @"x'; SELECT 1; -- \\ Ünïcode";
+	MADDataTable *literal = [[MADDataTableVirtual alloc] initWithId:1];
+	NSError *error = nil;
+	MAD_PASS([db executeSQL:@"SELECT $1::text AS v"
+			   withParameters:@[[MADDatabaseParameter textParameterWithValue: injection]]
+					fieldKeys:@[@"v"]
+				 onConnection:session
+			  intoResultTable:literal
+					withError:&error], "injection text is bound as a value");
+	MAD_PASS_EQUAL([literal objectAtRow:0 column:0], injection, "the injection text round trips exactly");
+
+	MADDataTable *nullTable = [[MADDataTableVirtual alloc] initWithId:2];
+	error = nil;
+	MAD_PASS([db executeSQL:@"SELECT $1::text IS NULL AS n"
+			   withParameters:@[[MADDatabaseParameter nullParameterWithKind: MADDatabaseParameterKindText precision: 0 scale: 0]]
+					fieldKeys:@[@"n"]
+				 onConnection:session
+			  intoResultTable:nullTable
+					withError:&error], "null parameter query succeeds");
+	MAD_PASS_EQUAL([nullTable objectAtRow:0 column:0], @YES, "NULL binds as SQL NULL");
+
+	MADDataTable *mismatch = [[MADDataTableVirtual alloc] initWithId:3];
+	error = nil;
+	BOOL mismatchOK = [db executeSQL:@"SELECT $1::int8 AS v, $2::int8 AS w"
+				withParameters:@[[MADDatabaseParameter integerParameterWithValue: 987654]]
+					 fieldKeys:@[@"v", @"w"]
+				  onConnection:session
+			   intoResultTable:mismatch
+					 withError:&error];
+	MAD_PASS(!mismatchOK, "parameter count mismatch fails");
+	MAD_PASS(error != nil, "mismatch reports an error");
+	MAD_PASS_EQUAL(error.domain, @"MADDatabasePostgres", "mismatch uses the driver domain");
+
+	NSError *nulError = nil;
+	MADDataTable *nulTable = [[MADDataTableVirtual alloc] initWithId:4];
+	MAD_PASS(![db executeSQL:@"SELECT $1::text AS v"
+				withParameters:@[[MADDatabaseParameter textParameterWithValue: @"SECRETNUL\0tail"]]
+					 fieldKeys:@[@"v"]
+				  onConnection:session
+			   intoResultTable:nulTable
+					 withError:&nulError], "embedded NUL text is rejected");
+	MAD_PASS(nulError != nil, "NUL rejection reports an error");
+	MAD_PASS([nulError.localizedDescription rangeOfString: @"SECRETNUL"].location == NSNotFound,
+			 "NUL error does not echo the value");
+
+	unichar lone = 0xD800;
+	NSString *badText = [NSString stringWithCharacters: &lone length: 1];
+	BOOL surrogateConstructible = badText != nil &&
+		[badText lengthOfBytesUsingEncoding: NSUTF8StringEncoding] == 0;
+	if (surrogateConstructible) {
+		NSError *utf8Error = nil;
+		MADDataTable *utf8Table = [[MADDataTableVirtual alloc] initWithId:5];
+		MAD_PASS(![db executeSQL:@"SELECT $1::text AS v"
+					withParameters:@[[MADDatabaseParameter textParameterWithValue: badText]]
+						 fieldKeys:@[@"v"]
+					  onConnection:session
+				   intoResultTable:utf8Table
+						 withError:&utf8Error], "invalid UTF-8 text is rejected");
+		MAD_PASS(utf8Error != nil, "invalid UTF-8 reports an error");
+	} else {
+		MAD_NEED_IF(NO, @"GNUstep NSString cannot represent an unpaired surrogate as invalid UTF-8; covered on Apple");
+	}
+
+	MADDataTable *after = [[MADDataTableVirtual alloc] initWithId:6];
+	error = nil;
+	MAD_PASS([db executeSQL:@"SELECT $1::int8 AS answer"
+			   withParameters:@[[MADDatabaseParameter integerParameterWithValue: 42]]
+					fieldKeys:@[@"answer"]
+				 onConnection:session
+			  intoResultTable:after
+					withError:&error], "the session still answers after failed bindings");
+	MAD_PASS(error == nil, "the later query reports no error");
+	MAD_PASS_EQUAL([after objectAtRow:0 column:0], @42, "the later query returns its value");
+	[db closeConnection:session];
+}
+
+static void testExecuteSQLWithParametersCancellationStopsTheStatement(void) {
+	REQUIRE_SERVER();
+	MADDatabasePostgres *db = nil;
+	MADPostgresConnection *session = openSessionWithDatabase(&db);
+	NSTimeInterval deadline = [NSDate timeIntervalSinceReferenceDate] + 0.2;
+	[db setQueryCancellationCheck:^BOOL {
+		return [NSDate timeIntervalSinceReferenceDate] > deadline;
+	}];
+	MADDataTable *table = [[MADDataTableVirtual alloc] initWithId:1];
+	NSError *error = nil;
+	NSDate *start = [NSDate date];
+	BOOL ok = [db executeSQL:@"SELECT pg_sleep(5), $1::int8 AS n"
+			  withParameters:@[[MADDatabaseParameter integerParameterWithValue: 7]]
+				   fieldKeys:@[@"s", @"n"]
+				onConnection:session
+			 intoResultTable:table
+				   withError:&error];
+	NSTimeInterval elapsed = -[start timeIntervalSinceNow];
+	MAD_PASS(!ok, "a cancelled parameterized query fails");
+	MAD_PASS(error != nil && error.code == 4534, "cancellation reports the cancel error");
+	MAD_PASS(elapsed < 3.0, "cancellation returns promptly");
+	[db setQueryCancellationCheck:nil];
+	MADDataTable *after = [[MADDataTableVirtual alloc] initWithId:2];
+	error = nil;
+	MAD_PASS([db executeSQL:@"SELECT $1::int8 AS n"
+			   withParameters:@[[MADDatabaseParameter integerParameterWithValue: 9]]
+					fieldKeys:@[@"n"]
+				 onConnection:session
+			  intoResultTable:after
+					withError:&error], "the session answers after parameterized cancellation");
+	MAD_PASS_EQUAL([after objectAtRow:0 column:0], @9, "the later query returns its value");
+	[db closeConnection:session];
+}
+
 MAD_TEST_MAIN("MADPostgresLiveTests",
 	MAD_TEST(testConnectToLocalServerSucceeds),
 	MAD_TEST(testConnectionDescriptionMentionsHostAndConnectedState),
@@ -714,5 +949,9 @@ MAD_TEST_MAIN("MADPostgresLiveTests",
 	MAD_TEST(testExecuteQueryViaDelegateCredentials),
 	MAD_TEST(testExecuteSQLAllPostgresDataTypesRoundTrip),
 	MAD_TEST(testExecuteSQLPreservesExactNumericValues),
+	MAD_TEST(testExecuteSQLRejectsNonFiniteFloatValuesAndKeepsSessionHealthy),
 	MAD_TEST(testQueryCancellationInterruptsInFlightQueryAndKeepsSessionHealthy),
-	MAD_TEST(testQueryCancellationBeforeStartFailsWithoutTouchingTheSession));
+	MAD_TEST(testQueryCancellationBeforeStartFailsWithoutTouchingTheSession),
+	MAD_TEST(testExecuteSQLWithParametersBindsTypedValues),
+	MAD_TEST(testExecuteSQLWithParametersInjectionErrorsAndCleanup),
+	MAD_TEST(testExecuteSQLWithParametersCancellationStopsTheStatement));

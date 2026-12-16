@@ -14,6 +14,40 @@ reference to "BUGS.md, the X entry" still lands.
 
 ## MADAPI
 
+### `MADDatabaseDataBinding` turned malformed, empty or out-of-range Decimal values into SQL NULL
+- **Status:** Fixed 2026-12-15 (Stage 3B branch `feat/madql-stage3b`).
+- **Where:** `MADAPI/Source/MADDatabaseDataBinding.{h,m}`,
+  `MADSqlite3/Source/MADDatabaseSqlite3.m`, `MADSqlite3/Source/MADDataTableFast.m`,
+  `MADPostgres/Source/MADDatabasePostgres.m`.
+- **Behavior:** `MADCanonicalValueForType` fell through to `[NSNull null]` when a
+  `MADDataTypeDecimal` value was empty text, malformed text, or outside the exact
+  decimal range (and the PostgreSQL direct decimal helper returned `NSNull` for
+  empty/malformed finite tokens). A financial row could silently become SQL NULL;
+  an empty decimal string was indistinguishable from a genuine NULL.
+- **Now:** a malformed, empty or out-of-range Decimal is a recoverable
+  `MADDatabaseDataBindingErrorDomain` failure (`InvalidDecimal`, `EmptyDecimal`,
+  `DecimalOutOfRange`, `UnrepresentableDecimalValue`) with value-free field/column/type
+  userInfo and a nullable `error` property; the binding carries no value and
+  `MADDatabaseSqlite3` refuses to bind it, propagating
+  `MADDatabaseSqlite3ErrorValueUnrepresentable` with column context through the bulk,
+  non-bulk, group-key and select paths. Genuine NULL remains `[NSNull null]`, zero remains
+  `"0"`, and empty string columns remain `@""`; non-finite tokens stay text so downstream
+  refresh/aggregates reject them explicitly. Aggregate failure messages no longer include
+  the rejected value. PostgreSQL's direct helper preserves malformed/empty tokens instead
+  of returning NULL.
+- **Test:** `MADDatabaseDataBindingTests` (`testDecimalMalformedEmptyOutOfRangeAndUnsupportedFailExplicitly`,
+  error-context/copy cases), `MADDatabaseSqlite3BindingTests`
+  (`testDecimalMalformedEmptyAndOutOfRangeBindingsFailInsteadOfStoringNull`),
+  `MADDataTableFastSelectTests` (bulk/non-bulk/group-key/select propagation and exact
+  decimal sums), `MADDatabaseSqlite3DatabaseTests` (end-to-end Decimal materialization,
+  legacy NUMERIC characterization) and `MADPostgresTests` helper assertions, with Linux
+  and Windows ports.
+- **Remaining migration decisions:** SQLite NUMERIC/DECIMAL declared-type mapping and
+  SQL Server/PostgreSQL MONEY remain legacy Float/Number mappings pending a versioned
+  cache/document migration; recorded in
+  the Stage 3B evidence directory (outside the repository) and
+  `docs/project/design/MADQL_STAGE3B.md`.
+
 ### `MADDatabaseConnection` subclasses do not survive the base class's `NSCopying` / `NSCoding`
 - **Status:** Fixed 2026-10-18 (commit `a25756b5d`).
 - **Where:** `MADAPI/Source/MADDatabaseConnection.m:34-62`

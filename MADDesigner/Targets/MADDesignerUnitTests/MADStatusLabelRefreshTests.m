@@ -40,11 +40,17 @@
 #import <MADFoundation/MADOperationQueue.h>
 #import <MAD/MADocument.h>
 #import <MAD/MADNotificationDidFormatPage.h>
+#import <MAD/MADOperationRefresh.h>
+#import <MAD/MADPrintPageRenderer.h>
+#import <MAD/MADPrintPageRendererDataSource.h>
+#import <MAD/RptqStoreContext.h>
 #import <MADCocoaExtensions/CGGeometry+Extras.h>
 
-#import <UIKit/UIApplication.h>
+#import <UIKit/UIAlertController.h>
+#import <UIKit/UIGraphics.h>
 #import <UIKit/UIImage.h>
 #import <UIKit/UIGraphicsImageRenderer.h>
+#import <UIKit/UIPageViewController.h>
 #import <UIKit/UIWindow.h>
 #import <UIKit/UIWindowScene.h>
 
@@ -57,6 +63,108 @@
 - (void)updateStatusWithTime:(NSString *)timeMessage;
 - (void)updateRefreshStarted;
 - (void)updateFormattingStarted;
+- (void)displayErrorStatus:(NSString *)message detail:(nullable NSString *)detail;
+- (void)clearErrorStatus;
+@property (nonatomic, readonly, getter=isDisplayingErrorStatus) BOOL displayingErrorStatus;
+@end
+
+@interface MADViewerController : UIPageViewController
+@property (nonatomic, weak) MADLabelStatus *labelStatus;
+- (instancetype)initWithCoder:(NSCoder *)aDecoder;
++ (instancetype)newViewerController:(MADocument *)document;
+- (void)setDocument:(MADocument *)document;
+- (void)operationDidFinish:(MADOperation *)operation errors:(NSArray<NSError *> *)errors;
+- (void)documentPageController:(id)pageController
+			didFailToRenderPage:(NSUInteger)pageNumber
+						  error:(NSError *)error;
++ (BOOL)isRefreshCancellationError:(nullable NSError *)error;
++ (NSString *)errorDetailForError:(nullable NSError *)error fallback:(nullable NSString *)fallback;
++ (NSString *)formattedRefreshDate:(nullable NSDate *)date locale:(nullable NSLocale *)locale;
++ (NSString *)refreshFailureStatusForPreviousResult:(BOOL)hasPreviousResult
+								previousRefreshDate:(nullable NSDate *)previousRefreshDate
+											locale:(nullable NSLocale *)locale;
++ (NSString *)refreshCancellationStatusForPreviousResult:(BOOL)hasPreviousResult
+									 previousRefreshDate:(nullable NSDate *)previousRefreshDate
+												 locale:(nullable NSLocale *)locale;
++ (NSString *)renderFailureStatusMessage;
+@end
+
+@interface MADReportPageView : UIView
+@property (nonatomic, weak) id delegatePage;
+@property (nonatomic, assign) BOOL drawBlankPage;
+@property (nonatomic, strong, readonly, nullable) NSError *renderError;
+@end
+
+@interface MADPageViewAttributes : NSObject
+- (instancetype)initWithCurrentPage:(NSUInteger)currentPageNumber
+							  total:(NSUInteger)numberOfPages
+							   size:(CGSize)size;
+@end
+
+@interface MADDocumentPageController : UIViewController
+@property (nonatomic, weak) id delegate;
+@property (readonly, nonatomic, weak) UIView *documentView;
++ (instancetype)newDocumentPageController:(MADocument *)document
+						   pageAttributes:(MADPageViewAttributes *)pageAttributes;
+@end
+
+@interface MADTestFailingRenderer : MADPrintPageRenderer
+@property (nonatomic, strong) NSError *failure;
+@property (nonatomic, assign) NSUInteger drawCalls;
+@end
+
+@implementation MADTestFailingRenderer
+- (BOOL)drawPageAtIndex:(NSInteger) __unused index
+				 inRect:(CGRect) __unused pageRect
+				  error:(NSError * _Nullable __autoreleasing *)error {
+	self.drawCalls += 1;
+	if (error != NULL) *error = self.failure;
+	return NO;
+}
+@end
+
+@interface MADTestPageDelegate : NSObject
+@property (nonatomic, assign) NSUInteger pageNumber;
+@property (nonatomic, strong) MADPrintPageRenderer *renderer;
+@property (nonatomic, strong) NSDate *lastCacheDate;
+@property (nonatomic, strong) NSURL *thumbnailURL;
+@property (nonatomic, strong) NSURL *documentURL;
+@property (nonatomic, assign) NSUInteger failureCount;
+@property (nonatomic, assign) NSUInteger failedPageNumber;
+@property (nonatomic, strong) NSError *failedError;
+@end
+
+@implementation MADTestPageDelegate
+- (MADPrintPageRenderer *)printPageRenderer { return self.renderer; }
+- (void)reportPageView:(id __unused)pageView didFailToRenderPage:(NSUInteger)pageNumber error:(NSError *)error {
+	self.failureCount += 1;
+	self.failedPageNumber = pageNumber;
+	self.failedError = error;
+}
+@end
+
+@interface MADTestPrintingDelegate : NSObject
+@property (nonatomic, strong) MADPrintPageRenderer *renderer;
+@property (nonatomic, assign) NSUInteger failureCount;
+@property (nonatomic, assign) NSUInteger failedPageNumber;
+@property (nonatomic, strong) NSError *failedError;
+@end
+
+@implementation MADTestPrintingDelegate
+- (MADPrintPageRenderer *)printPageRenderer { return self.renderer; }
+- (void)documentPageController:(id __unused)pageController
+			didFailToRenderPage:(NSUInteger)pageNumber
+						  error:(NSError *)error {
+	self.failureCount += 1;
+	self.failedPageNumber = pageNumber;
+	self.failedError = error;
+}
+@end
+
+@interface MADTestHostController : UIViewController
+@end
+@implementation MADTestHostController
+- (BOOL)shouldAutomaticallyForwardAppearanceMethods { return NO; }
 @end
 
 @interface MADRefreshOperationReload : NSOperation
@@ -495,6 +603,272 @@
 	XCTAssertNotEqualObjects(firstPage, control, @"the harness cannot see label redraws at all");
 	XCTAssertNotEqualObjects(firstPage, secondPage,
 							 @"the formatting page update was set but never drawn");
+}
+
+#pragma mark - Error visibility
+
+- (void)testErrorStatusStaysVisibleUntilClearedAndExposesDetail {
+	MADRecordingLabelStatus *label = [[MADRecordingLabelStatus alloc] initWithFrame:CGRectMake(0, 0, 230, 44)];
+	NSString *message = NSLocalizedString(@"Could not render the report.", nil);
+	NSString *detail = @"The aggregate 'amount' could not be calculated.";
+
+	[label displayErrorStatus:message detail:detail];
+	XCTAssertTrue(label.isDisplayingErrorStatus);
+	XCTAssertEqualObjects(label.attributedText.string, message);
+	XCTAssertEqualObjects(label.accessibilityLabel, message);
+	XCTAssertEqualObjects(label.accessibilityValue, detail);
+
+	// A late progress delivery from the failing run must not erase the error.
+	[label updateRecordsReadStatusWithNumberOfRecordsRead:@(42)];
+	[label updateStatusWithTime:@"Updated just now."];
+	XCTAssertEqualObjects(label.attributedText.string, message);
+	XCTAssertTrue(label.isDisplayingErrorStatus);
+
+	[label clearErrorStatus];
+	XCTAssertFalse(label.isDisplayingErrorStatus);
+	XCTAssertNil(label.accessibilityLabel);
+	XCTAssertNil(label.accessibilityValue);
+
+	[label updateStatusWithTime:@"Updated just now."];
+	[label updateRecordsReadStatusWithNumberOfRecordsRead:@(42)];
+	[label updatePageStatus:MADReportPositionMake(0, 2)];
+	XCTAssertTrue([label.attributedText.string containsString:@"Updated just now."]);
+	XCTAssertTrue([label.attributedText.string containsString:@"42"]);
+}
+
+- (void)testViewerErrorStatusesDistinguishRefreshRenderAndCancellation {
+	NSError *cancel = [NSError errorWithDomain:MADOperationRefreshErrorDomain
+										   code:MADOperationRefreshErrorCancelled
+									   userInfo:@{ NSLocalizedDescriptionKey: @"The refresh was cancelled." }];
+	NSError *failure = [NSError errorWithDomain:@"MADTest" code:1 userInfo:@{
+		NSLocalizedDescriptionKey: @"Database unavailable",
+		NSLocalizedFailureReasonErrorKey: @"The server did not respond."
+	}];
+	NSError *render = [NSError errorWithDomain:MADReportRenderErrorDomain
+										   code:MADReportRenderErrorPageBuildFailed
+									   userInfo:@{ NSLocalizedDescriptionKey: @"The aggregate could not be calculated." }];
+
+	XCTAssertTrue([MADViewerController isRefreshCancellationError:cancel]);
+	XCTAssertFalse([MADViewerController isRefreshCancellationError:failure]);
+	XCTAssertFalse([MADViewerController isRefreshCancellationError:render]);
+	XCTAssertEqualObjects([MADViewerController errorDetailForError:failure fallback:@"fallback"],
+						  @"Database unavailable — The server did not respond.");
+	XCTAssertEqualObjects([MADViewerController errorDetailForError:nil fallback:@"fallback"], @"fallback");
+	XCTAssertEqualObjects([MADViewerController renderFailureStatusMessage],
+						  NSLocalizedString(@"Could not render the report.", nil));
+
+	NSLocale *en = [NSLocale localeWithLocaleIdentifier:@"en_US"];
+	NSLocale *de = [NSLocale localeWithLocaleIdentifier:@"de_DE"];
+	NSDate *date = [NSDate dateWithTimeIntervalSince1970:1765841700.0];
+	NSString *enDate = [MADViewerController formattedRefreshDate:date locale:en];
+	NSString *deDate = [MADViewerController formattedRefreshDate:date locale:de];
+	XCTAssertGreaterThan(enDate.length, 0);
+	XCTAssertNotEqualObjects(enDate, deDate, @"The refresh date must use the requested locale");
+
+	XCTAssertEqualObjects([MADViewerController refreshFailureStatusForPreviousResult:NO
+																previousRefreshDate:nil
+																			locale:en],
+						  NSLocalizedString(@"Refresh failed.", nil));
+	NSString *failureFormat = NSLocalizedString(@"Showing previous result — refresh failed · Refreshed %1$@", nil);
+	NSString *expectedFailure = [[NSString alloc] initWithFormat:failureFormat locale:en, enDate];
+	XCTAssertEqualObjects([MADViewerController refreshFailureStatusForPreviousResult:YES
+																previousRefreshDate:date
+																			locale:en],
+						  expectedFailure);
+	XCTAssertEqualObjects([MADViewerController refreshFailureStatusForPreviousResult:YES
+																previousRefreshDate:nil
+																			locale:en],
+						  NSLocalizedString(@"Showing previous result — refresh failed · Refresh time unavailable", nil));
+
+	XCTAssertEqualObjects([MADViewerController refreshCancellationStatusForPreviousResult:NO
+																	 previousRefreshDate:nil
+																				 locale:en],
+						  NSLocalizedString(@"Refresh cancelled.", nil));
+	NSString *cancelFormat = NSLocalizedString(@"Showing previous result — refresh cancelled · Refreshed %1$@", nil);
+	NSString *expectedCancel = [[NSString alloc] initWithFormat:cancelFormat locale:en, enDate];
+	XCTAssertEqualObjects([MADViewerController refreshCancellationStatusForPreviousResult:YES
+																	 previousRefreshDate:date
+																				 locale:en],
+						  expectedCancel);
+
+	NSString *germanDateStatus = [MADViewerController refreshFailureStatusForPreviousResult:YES
+																	   previousRefreshDate:date
+																				   locale:de];
+	XCTAssertTrue([germanDateStatus containsString:deDate]);
+}
+
+- (void)testViewerRefreshAndRenderFailuresUpdateStatusWithoutAlertingOffscreen {
+	NSString *filename = [NSUUID.UUID.UUIDString stringByAppendingPathExtension:@"mad"] ?: @"status-test.mad";
+	NSURL *url = [[NSURL fileURLWithPath:NSTemporaryDirectory() isDirectory:YES]
+				  URLByAppendingPathComponent:filename];
+	MADocument *document = [[MADocument alloc] initWithFileURL:url];
+	[document.storeContext insertObjectForEntity:@"RptqDocument" identifier:1];
+	MADViewerController *viewer = [MADViewerController newViewerController:document];
+	[viewer loadViewIfNeeded];
+	MADRecordingLabelStatus *label = [[MADRecordingLabelStatus alloc] initWithFrame:CGRectMake(0, 0, 230, 44)];
+	viewer.labelStatus = label;
+
+	NSError *cancel = [NSError errorWithDomain:MADOperationRefreshErrorDomain
+										   code:MADOperationRefreshErrorCancelled
+									   userInfo:@{ NSLocalizedDescriptionKey: @"The refresh was cancelled." }];
+	[viewer operationDidFinish:nil errors:@[cancel]];
+	[self runMainLoopFor:0.1];
+	XCTAssertEqualObjects(label.attributedText.string, NSLocalizedString(@"Refresh cancelled.", nil));
+	XCTAssertTrue(label.isDisplayingErrorStatus);
+	XCTAssertNil(label.accessibilityValue);
+
+	NSError *failure = [NSError errorWithDomain:@"MADTest" code:1 userInfo:@{
+		NSLocalizedDescriptionKey: @"Database unavailable",
+		NSLocalizedFailureReasonErrorKey: @"The server did not respond."
+	}];
+	[viewer operationDidFinish:nil errors:@[failure]];
+	[self runMainLoopFor:0.1];
+	XCTAssertEqualObjects(label.attributedText.string, NSLocalizedString(@"Refresh failed.", nil));
+	XCTAssertEqualObjects(label.accessibilityLabel, NSLocalizedString(@"Refresh failed.", nil));
+	XCTAssertEqualObjects(label.accessibilityValue, @"Database unavailable — The server did not respond.");
+
+	NSError *render = [NSError errorWithDomain:MADReportRenderErrorDomain
+										   code:MADReportRenderErrorPageBuildFailed
+									   userInfo:@{ NSLocalizedDescriptionKey: @"The aggregate could not be calculated." }];
+	[viewer documentPageController:nil didFailToRenderPage:2 error:render];
+	[self runMainLoopFor:0.1];
+	XCTAssertEqualObjects(label.attributedText.string, NSLocalizedString(@"Could not render the report.", nil));
+	XCTAssertEqualObjects(label.accessibilityLabel, NSLocalizedString(@"Could not render the report.", nil));
+	XCTAssertEqualObjects(label.accessibilityValue, @"The aggregate could not be calculated.");
+	XCTAssertTrue(label.isDisplayingErrorStatus);
+
+	// No document is open: the warning must not persist and later failures are ignored.
+	[viewer setDocument:nil];
+	XCTAssertFalse(label.isDisplayingErrorStatus);
+	XCTAssertNil(label.accessibilityValue);
+	[viewer documentPageController:nil didFailToRenderPage:1 error:render];
+	[self runMainLoopFor:0.1];
+	XCTAssertFalse(label.isDisplayingErrorStatus);
+	XCTAssertNil(label.accessibilityValue);
+}
+
+- (void)testViewerRenderFailurePresentsVisibleAlertOnScreen {
+	NSString *filename = [NSUUID.UUID.UUIDString stringByAppendingPathExtension:@"mad"] ?: @"alert-test.mad";
+	NSURL *url = [[NSURL fileURLWithPath:NSTemporaryDirectory() isDirectory:YES]
+				  URLByAppendingPathComponent:filename];
+	MADocument *document = [[MADocument alloc] initWithFileURL:url];
+	[document.storeContext insertObjectForEntity:@"RptqDocument" identifier:1];
+	MADViewerController *viewer = [MADViewerController newViewerController:document];
+
+	UIWindowScene *scene = nil;
+	for (UIScene *candidate in UIApplication.sharedApplication.connectedScenes) {
+		if ([candidate isKindOfClass:[UIWindowScene class]]) {
+			scene = (UIWindowScene *)candidate;
+			break;
+		}
+	}
+	UIWindow *window = scene != nil
+		? [[UIWindow alloc] initWithWindowScene:scene]
+		: [[UIWindow alloc] initWithFrame:CGRectMake(0, 0, 390, 844)];
+	window.frame = CGRectMake(0, 0, 390, 844);
+	MADTestHostController *host = [[MADTestHostController alloc] init];
+	window.rootViewController = host;
+	window.hidden = NO;
+	[window makeKeyAndVisible];
+	[host loadViewIfNeeded];
+	[host addChildViewController:viewer];
+	[viewer loadViewIfNeeded];
+	viewer.view.frame = host.view.bounds;
+	[host.view addSubview:viewer.view];
+	[viewer didMoveToParentViewController:host];
+	[self runMainLoopFor:0.2];
+
+	NSError *render = [NSError errorWithDomain:MADReportRenderErrorDomain
+										   code:MADReportRenderErrorPageBuildFailed
+									   userInfo:@{ NSLocalizedDescriptionKey: @"The aggregate could not be calculated." }];
+	[viewer documentPageController:nil didFailToRenderPage:2 error:render];
+	[self runMainLoopFor:0.6];
+
+	XCTAssertTrue([viewer.presentedViewController isKindOfClass:[UIAlertController class]],
+				  @"render failure must present a visible alert");
+	UIAlertController *alert = (UIAlertController *)viewer.presentedViewController;
+	XCTAssertEqualObjects(alert.title, NSLocalizedString(@"Could not render the report.", nil));
+	XCTAssertEqualObjects(alert.message, @"The aggregate could not be calculated.");
+	XCTAssertEqual(alert.actions.count, 1u);
+	XCTAssertEqualObjects(alert.actions.firstObject.title, NSLocalizedString(@"OK", nil));
+
+	[viewer dismissViewControllerAnimated:NO completion:nil];
+	[self runMainLoopFor:0.2];
+	window.hidden = YES;
+}
+
+- (void)testReportPageViewReportsRenderFailureAndMarksPageFailed {
+	NSError *failure = [NSError errorWithDomain:MADReportRenderErrorDomain
+										   code:MADReportRenderErrorPageBuildFailed
+									   userInfo:@{ NSLocalizedDescriptionKey: @"The aggregate could not be calculated." }];
+	MADTestFailingRenderer *renderer = [[MADTestFailingRenderer alloc] init];
+	renderer.failure = failure;
+	MADTestPageDelegate *delegate = [[MADTestPageDelegate alloc] init];
+	delegate.pageNumber = 1;
+	delegate.renderer = renderer;
+	delegate.thumbnailURL = [NSURL fileURLWithPath:@"/tmp/mad-test-thumbnail.png"];
+	delegate.documentURL = [NSURL fileURLWithPath:@"/tmp/mad-test-document.mad"];
+
+	MADReportPageView *pageView = [[MADReportPageView alloc] initWithFrame:CGRectMake(0, 0, 200, 200)];
+	pageView.delegatePage = delegate;
+	UIGraphicsBeginImageContextWithOptions(pageView.bounds.size, YES, 1.0);
+	[pageView drawRect:pageView.bounds];
+	UIImage *image = UIGraphicsGetImageFromCurrentImageContext();
+	UIGraphicsEndImageContext();
+
+	XCTAssertNotNil(image);
+	XCTAssertEqual(renderer.drawCalls, (NSUInteger)1);
+	XCTAssertEqual(delegate.failureCount, (NSUInteger)1);
+	XCTAssertEqual(delegate.failedPageNumber, (NSUInteger)1);
+	XCTAssertEqualObjects(delegate.failedError.domain, MADReportRenderErrorDomain);
+	XCTAssertEqual(delegate.failedError.code, MADReportRenderErrorPageBuildFailed);
+	XCTAssertNotNil(pageView.renderError);
+	XCTAssertEqualObjects(pageView.renderError.domain, MADReportRenderErrorDomain);
+	XCTAssertEqualObjects(pageView.accessibilityLabel,
+						  NSLocalizedString(@"The report page could not be rendered.", nil));
+	XCTAssertEqualObjects(pageView.accessibilityValue, @"The aggregate could not be calculated.");
+
+	// Redrawing the same failing page must not spam the delegate.
+	UIGraphicsBeginImageContextWithOptions(pageView.bounds.size, YES, 1.0);
+	[pageView drawRect:pageView.bounds];
+	UIGraphicsEndImageContext();
+	XCTAssertEqual(renderer.drawCalls, (NSUInteger)2);
+	XCTAssertEqual(delegate.failureCount, (NSUInteger)1);
+}
+
+- (void)testDocumentPageControllerForwardsRenderFailureToPrintingDelegate {
+	NSString *filename = [NSUUID.UUID.UUIDString stringByAppendingPathExtension:@"mad"] ?: @"page-test.mad";
+	NSURL *url = [[NSURL fileURLWithPath:NSTemporaryDirectory() isDirectory:YES]
+				  URLByAppendingPathComponent:filename];
+	MADocument *document = [[MADocument alloc] initWithFileURL:url];
+	[document.storeContext insertObjectForEntity:@"RptqDocument" identifier:1];
+
+	NSError *failure = [NSError errorWithDomain:MADReportRenderErrorDomain
+										   code:MADReportRenderErrorPageBuildFailed
+									   userInfo:@{ NSLocalizedDescriptionKey: @"The aggregate could not be calculated." }];
+	MADTestFailingRenderer *renderer = [[MADTestFailingRenderer alloc] init];
+	renderer.failure = failure;
+	MADTestPrintingDelegate *printingDelegate = [[MADTestPrintingDelegate alloc] init];
+	printingDelegate.renderer = renderer;
+
+	MADPageViewAttributes *attributes = [[MADPageViewAttributes alloc] initWithCurrentPage:1
+																					total:1
+																					 size:document.paperSize];
+	MADDocumentPageController *pageController = [MADDocumentPageController newDocumentPageController:document
+																					pageAttributes:attributes];
+	pageController.delegate = printingDelegate;
+	[pageController loadViewIfNeeded];
+	UIView *documentView = pageController.documentView;
+	XCTAssertNotNil(documentView);
+
+	UIGraphicsBeginImageContextWithOptions(documentView.bounds.size, YES, 1.0);
+	[(MADReportPageView *)documentView drawRect:documentView.bounds];
+	UIGraphicsEndImageContext();
+
+	XCTAssertEqual(printingDelegate.failureCount, (NSUInteger)1);
+	XCTAssertEqual(printingDelegate.failedPageNumber, (NSUInteger)1);
+	XCTAssertEqualObjects(printingDelegate.failedError.domain, MADReportRenderErrorDomain);
+	XCTAssertEqual(printingDelegate.failedError.code, MADReportRenderErrorPageBuildFailed);
 }
 
 @end

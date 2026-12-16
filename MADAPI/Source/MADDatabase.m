@@ -238,6 +238,10 @@ NSString * const MADSqlTextFromPart = @"\nFROM\n";
 	return [self newSafeLiteral: value];
 }
 
+- (NSString *)sqlParameterPlaceholderForIndex:(NSUInteger)__unused index {
+	return @"?";
+}
+
 - (NSString *)selectPart { return @"SELECT\n"; }
 - (NSString *)selectPartWithLimitedResults:(NSUInteger)limit { return @"SELECT\n"; }
 - (NSString *)sqlLimitClause { return [self sqlLimitClause:  NSUIntegerMax]; }

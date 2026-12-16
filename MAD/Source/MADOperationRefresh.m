@@ -285,6 +285,14 @@ static BOOL MADRefreshTableHasNonFiniteValue(MADDataTable *table, NSString **det
 	if (incomplete != NULL) *incomplete = NO;
 	NSUInteger rows = [table numberOfRows];
 	if (rows == 0) return NO;
+	if ([table isKindOfClass: [MADDataTableFast class]]) {
+		BOOL handled = NO;
+		BOOL found = [(MADDataTableFast *)table containsNonFiniteNumericValueWithDetail: detail
+																			  incomplete: incomplete
+																				 handled: &handled];
+		if (handled) return found;
+		if (incomplete != NULL) *incomplete = NO;
+	}
 	NSArray<NSString *> *columnKeys = table.columnKeys;
 
 	// Only numeric/decimal columns can carry NaN or infinity.  Resolve them once

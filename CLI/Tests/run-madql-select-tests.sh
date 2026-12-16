@@ -69,6 +69,7 @@ CREATE TABLE Lines(OrderId INTEGER, Item TEXT, Qty INTEGER, LineTotal NUMERIC(12
 CREATE TABLE "Order.Table"("total.amount" NUMERIC(10,2), "select" TEXT);
 CREATE TABLE EmptyLines(OrderId INTEGER, Item TEXT, Qty INTEGER, LineTotal NUMERIC(12,2));
 CREATE TABLE Collated(Id INTEGER, Code TEXT COLLATE NOCASE, N INTEGER);
+CREATE TABLE MalformedDecimal(Id INTEGER, Amount TEXT MAD_DECIMAL(18,4));
 INSERT INTO Orders VALUES
  (1,'K-1','2026-02-01',100),
  (2,'K-2','2026-02-02',100),
@@ -85,6 +86,7 @@ INSERT INTO Lines VALUES
  (5,'Pin',1,7.00);
 INSERT INTO "Order.Table" VALUES (12.34,'quoted');
 INSERT INTO Collated VALUES (1,'ABC',5),(2,'abc',0),(3,'Abc',2);
+INSERT INTO MalformedDecimal VALUES (1,'not-a-number');
 """)
 
 make("beta.sqlite3", """
@@ -103,8 +105,17 @@ INSERT INTO Notes VALUES
  (300,NULL);
 """)
 
+make("typed.sqlite3", """
+CREATE TABLE ValuesT(Id INTEGER PRIMARY KEY, I64 INTEGER, Txt TEXT, Flag INTEGER, Day TEXT);
+INSERT INTO ValuesT VALUES
+ (1,-9223372036854775808,'Bolt',0,'2026-02-28'),
+ (2,9223372036854775807,'O''Brien \\ Ünïcode 日本語',1,'2026-02-27'),
+ (3,9007199254740993,'K-1'' OR 1=1 --',1,'2026-02-26');
+""")
+
 json.dump({"alpha": {"driver": "sqlite3", "file": "alpha.sqlite3"},
-           "beta": {"driver": "sqlite3", "file": "beta.sqlite3"}},
+           "beta": {"driver": "sqlite3", "file": "beta.sqlite3"},
+           "typed": {"driver": "sqlite3", "file": "typed.sqlite3"}},
           open(os.path.join(work, "sources.json"), "w"))
 PY
 
@@ -534,10 +545,390 @@ if [[ -e "${TRACE}" ]] && [[ -s "${TRACE}" ]]; then fail check-live-duplicate-of
 
 printf 'PARAMETER p INTEGER;\nSELECT c.Id FROM alpha.Collated AS c WHERE c.Id = :p;\n' >"${WORK}/param.madql"
 rm -f "${TRACE}"
-run_cmd parameter-run-refused 6 run "${WORK}/param.madql" --bindings "${WORK}/sources.json" --json
-grep -qF '"reason":"parameter_unavailable"' "${WORK}/parameter-run-refused.out" \
-	&& pass parameter-run-reason || fail parameter-run-reason "expected parameter_unavailable"
-if [[ -e "${TRACE}" ]] && [[ -s "${TRACE}" ]]; then fail parameter-run-offline "trace recorded"; else pass parameter-run-offline; fi
+run_cmd parameter-missing 6 run "${WORK}/param.madql" --bindings "${WORK}/sources.json" --json
+grep -qF '"reason":"missing_parameter"' "${WORK}/parameter-missing.out" \
+	&& pass parameter-missing-reason || fail parameter-missing-reason "expected missing_parameter"
+if [[ -e "${TRACE}" ]] && [[ -s "${TRACE}" ]]; then fail parameter-missing-offline "trace recorded"; else pass parameter-missing-offline; fi
+rm -f "${TRACE}"
+run_cmd parameter-bad-type 6 run "${WORK}/param.madql" --bindings "${WORK}/sources.json" --param 'p="x"' --json
+grep -qF '"code":"E_TYPE"' "${WORK}/parameter-bad-type.out" \
+	&& pass parameter-bad-type-code || fail parameter-bad-type-code "expected E_TYPE"
+if [[ -e "${TRACE}" ]] && [[ -s "${TRACE}" ]]; then fail parameter-bad-type-offline "trace recorded"; else pass parameter-bad-type-offline; fi
+run_cmd parameter-unknown 6 run "${WORK}/param.madql" --bindings "${WORK}/sources.json" --param p=1 --param extra=2 --json
+grep -qF '"reason":"unknown_parameter"' "${WORK}/parameter-unknown.out" \
+	&& pass parameter-unknown-reason || fail parameter-unknown-reason "expected unknown_parameter"
+run_cmd parameter-duplicate 6 run "${WORK}/param.madql" --bindings "${WORK}/sources.json" --param p=1 --param P=2 --json
+grep -qF '"reason":"duplicate_parameter"' "${WORK}/parameter-duplicate.out" \
+	&& pass parameter-duplicate-reason || fail parameter-duplicate-reason "expected duplicate_parameter"
+run_cmd parameter-good 0 run "${WORK}/param.madql" --bindings "${WORK}/sources.json" --param p=1 --json
+if python3 -I - "${WORK}" <<'PYPARAM'
+import json, os, sys
+work = sys.argv[1]
+data = json.load(open(os.path.join(work, "parameter-good.out")))
+assert data["ok"] is True, data
+assert data["rows"] == [[1]], data["rows"]
+PYPARAM
+then pass parameter-good-rows; else fail parameter-good-rows "unexpected parameter rows"; fi
+printf '{"p":1}\n' >"${WORK}/params.json"
+run_cmd parameter-params-file 0 run "${WORK}/param.madql" --bindings "${WORK}/sources.json" --params "${WORK}/params.json" --json
+if python3 -I - "${WORK}" <<'PYPARAMFILE'
+import json, os, sys
+work = sys.argv[1]
+data = json.load(open(os.path.join(work, "parameter-params-file.out")))
+assert data["ok"] is True and data["rows"] == [[1]], data
+PYPARAMFILE
+then pass parameter-params-file-rows; else fail parameter-params-file-rows "unexpected --params rows"; fi
+printf '{"p":1,"p":2}\n' >"${WORK}/dup-params.json"
+run_cmd parameter-dup-json 2 run "${WORK}/param.madql" --bindings "${WORK}/sources.json" --params "${WORK}/dup-params.json" --json
+rm -f "${TRACE}"
+run_cmd parameter-plan 0 plan "${WORK}/param.madql" --bindings "${WORK}/sources.json" --param p=1 --json
+if python3 -I - "${WORK}" <<'PYPARAMPLAN'
+import json, os, sys
+work = sys.argv[1]
+data = json.load(open(os.path.join(work, "parameter-plan.out")))
+assert data["ok"] is True, data
+sql = " ".join(stage.get("sql", "") for stage in data["stages"])
+assert "?" in sql, sql
+assert "= 1" not in sql, sql
+PYPARAMPLAN
+then pass parameter-plan-placeholder; else fail parameter-plan-placeholder "plan leaked a value"; fi
+if [[ -e "${TRACE}" ]] && [[ -s "${TRACE}" ]]; then fail parameter-plan-offline "trace recorded"; else pass parameter-plan-offline; fi
+cat >"${WORK}/decimal-param.madql" <<'EOF'
+PARAMETER minimum DECIMAL(12, 2);
+SELECT l.Item AS Item, l.LineTotal AS LineTotal
+FROM alpha.Lines AS l
+WHERE l.LineTotal >= :minimum
+ORDER BY l.Item ASC;
+EOF
+run_cmd parameter-decimal 0 run "${WORK}/decimal-param.madql" --bindings "${WORK}/sources.json" --param 'minimum="30.00"' --json
+run_cmd parameter-decimal-scale 6 run "${WORK}/decimal-param.madql" --bindings "${WORK}/sources.json" --param 'minimum="30.001"' --json
+run_cmd parameter-decimal-number 6 run "${WORK}/decimal-param.madql" --bindings "${WORK}/sources.json" --param 'minimum=30.00' --json
+if python3 -I - "${WORK}" <<'PYDECPARAM'
+import json, os, sys
+work = sys.argv[1]
+data = json.load(open(os.path.join(work, "parameter-decimal.out")))
+assert data["ok"] is True, data
+assert data["rows"] == [["Bolt", "50.00"], ["Nut", "120.00"], ["Washer", "30.00"]], data["rows"]
+PYDECPARAM
+then pass parameter-decimal-rows; else fail parameter-decimal-rows "unexpected decimal parameter rows"; fi
+cat >"${WORK}/typed-param.madql" <<'EOF'
+PARAMETER flag BOOLEAN;
+PARAMETER day DATE;
+PARAMETER at TIME;
+PARAMETER ts TIMESTAMP;
+PARAMETER tz TIMESTAMPTZ;
+PARAMETER note TEXT NULL;
+SELECT
+    :flag AS Flag,
+    :day AS Day,
+    :at AS At,
+    :ts AS Ts,
+    :tz AS Tz,
+    :note AS Note
+FROM alpha.Orders AS o
+WHERE o.OrderId = 1;
+EOF
+run_cmd parameter-typed 0 run "${WORK}/typed-param.madql" --bindings "${WORK}/sources.json" \
+	--param flag=true --param 'day="2026-02-28"' --param 'at="23:59:59.125"' \
+	--param 'ts="2026-02-28T23:59:59"' --param 'tz="2026-02-28T23:59:59+05:30"' --param note=null --json
+if python3 -I - "${WORK}" <<'PYTYPEDPARAM'
+import json, os, sys
+work = sys.argv[1]
+data = json.load(open(os.path.join(work, "parameter-typed.out")))
+assert data["ok"] is True, data
+assert [c["type"] for c in data["columns"]] == ["Boolean", "Date", "Time", "Timestamp", "Timestamp", "String"], data["columns"]
+assert data["rows"] == [[True, "2026-02-28", "23:59:59.125", "2026-02-28T23:59:59", "2026-02-28T23:59:59+05:30", None]], data["rows"]
+PYTYPEDPARAM
+then pass parameter-typed-values; else fail parameter-typed-values "unexpected typed parameter values"; fi
+
+# Exact JSON integer tokens stay exact on every platform's JSON implementation.
+run_cmd parameter-integer-large 0 run "${WORK}/param.madql" --bindings "${WORK}/sources.json" --param p=9007199254740993 --json
+grep -qF '"ok":true' "${WORK}/parameter-integer-large.out" \
+	&& pass parameter-integer-large-exact || fail parameter-integer-large-exact "$(head -3 "${WORK}/parameter-integer-large.out")"
+run_cmd parameter-integer-overflow 6 run "${WORK}/param.madql" --bindings "${WORK}/sources.json" --param p=9223372036854775808 --json
+grep -qF '"reason":"integer_overflow"' "${WORK}/parameter-integer-overflow.out" \
+	&& pass parameter-integer-overflow-reason || fail parameter-integer-overflow-reason "$(head -3 "${WORK}/parameter-integer-overflow.out")"
+run_cmd parameter-integer-float 6 run "${WORK}/param.madql" --bindings "${WORK}/sources.json" --param p=1.0 --json
+grep -qF '"reason":"type_mismatch"' "${WORK}/parameter-integer-float.out" \
+	&& pass parameter-integer-float-reason || fail parameter-integer-float-reason "$(head -3 "${WORK}/parameter-integer-float.out")"
+run_cmd parameter-boolean-number 6 run "${WORK}/typed-param.madql" --bindings "${WORK}/sources.json" --param flag=1 --param 'day="2026-02-28"' --param 'at="23:59:59"' --param 'ts="2026-02-28T23:59:59"' --param 'tz="2026-02-28T23:59:59Z"' --param note=null --json
+grep -qF '"reason":"type_mismatch"' "${WORK}/parameter-boolean-number.out" \
+	&& pass parameter-boolean-number-reason || fail parameter-boolean-number-reason "$(head -3 "${WORK}/parameter-boolean-number.out")"
+
+# A text parameter is a value: quotes and SQL syntax inside it never become SQL.
+printf 'PARAMETER code TEXT;\nSELECT o.OrderId AS OrderId FROM alpha.Orders AS o WHERE o.OrderCode = :code;\n' >"${WORK}/text-param.madql"
+python3 -I - "${WORK}/text-params.json" <<'PYTEXTPARAM'
+import json, sys
+json.dump({"code": "K-1' OR 1=1 --"}, open(sys.argv[1], "w"))
+PYTEXTPARAM
+run_cmd parameter-text-source 0 run "${WORK}/text-param.madql" --bindings "${WORK}/sources.json" --params "${WORK}/text-params.json" --json
+if python3 -I - "${WORK}" <<'PYTEXTRES'
+import json, os, sys
+data = json.load(open(os.path.join(sys.argv[1], "parameter-text-source.out")))
+assert data["ok"] is True, data
+assert data["rowCount"] == 0 and data["rows"] == [], data
+PYTEXTRES
+then pass parameter-text-quoted-value; else fail parameter-text-quoted-value "a text parameter altered the source query"; fi
+
+# SQLite runs bind with the local catalog so an unknown field is rejected
+# before execution instead of reaching the driver as a missing column.
+printf 'SELECT o.Missing AS Missing FROM alpha.Orders AS o;\n' >"${WORK}/source-error.madql"
+run_cmd source-error-detail 6 run "${WORK}/source-error.madql" --bindings "${WORK}/sources.json" --json
+if grep -qF '"code":"E_FIELD"' "${WORK}/source-error-detail.out" 2>/dev/null \
+	&& grep -qF '"reason":"unknown_field"' "${WORK}/source-error-detail.out" 2>/dev/null \
+	&& grep -qF 'Missing' "${WORK}/source-error-detail.out" 2>/dev/null; then
+	pass source-error-detail-message
+else
+	fail source-error-detail-message "$(head -3 "${WORK}/source-error-detail.out" "${WORK}/source-error-detail.err" | tr '\n' ' ')"
+fi
+
+# ------------------------------------------------- typed source binding ---
+cat >"${WORK}/typed-source.madql" <<'EOF'
+PARAMETER id INTEGER;
+PARAMETER amount DECIMAL(38, 18);
+PARAMETER label TEXT;
+PARAMETER flag BOOLEAN;
+PARAMETER day DATE;
+PARAMETER at TIME;
+PARAMETER ts TIMESTAMP;
+PARAMETER tz TIMESTAMPTZ;
+PARAMETER note TEXT NULL;
+SELECT
+    v.Id AS Id,
+    v.I64 AS I64,
+    :amount AS Amount,
+    :label AS Label,
+    :flag AS Flag,
+    :day AS Day,
+    :at AS At,
+    :ts AS Ts,
+    :tz AS Tz,
+    :note AS Note,
+    v.Txt AS Txt
+FROM typed.ValuesT AS v
+WHERE v.Id = :id AND :flag = :flag AND :id = :id
+ORDER BY v.Id ASC;
+EOF
+cat >"${WORK}/typed-source-values.json" <<'EOF'
+{
+  "id": 2,
+  "amount": "12345678901234.123456789012345678",
+  "label": "O'Brien \\ Ünïcode 日本語",
+  "flag": true,
+  "day": "2026-02-28",
+  "at": "23:59:59.125",
+  "ts": "2026-02-28T23:59:59.125",
+  "tz": "2026-02-28T23:59:59+05:30",
+  "note": null
+}
+EOF
+run_cmd typed-source 0 run "${WORK}/typed-source.madql" --bindings "${WORK}/sources.json" --params "${WORK}/typed-source-values.json" --json
+if python3 -I - "${WORK}" <<'PYTYPEDSOURCE'
+import json, os, sys
+data = json.load(open(os.path.join(sys.argv[1], "typed-source.out")))
+assert data["ok"] is True, data
+row = data["rows"][0]
+assert str(row[0]) == "2" and str(row[1]) == "9223372036854775807", row
+assert row[2] == "12345678901234.123456789012345678", row
+assert row[3] == "O'Brien \\ Ünïcode 日本語", row
+assert row[4] is True and row[5] == "2026-02-28" and row[6] == "23:59:59.125", row
+assert row[7] == "2026-02-28T23:59:59.125" and row[8] == "2026-02-28T23:59:59+05:30", row
+assert row[9] is None and row[10] == "O'Brien \\ Ünïcode 日本語", row
+PYTYPEDSOURCE
+then pass typed-source-native-values; else fail typed-source-native-values "unexpected native typed source values"; fi
+
+cat >"${WORK}/typed-filter.madql" <<'EOF'
+PARAMETER id INTEGER;
+PARAMETER flag BOOLEAN;
+PARAMETER code TEXT;
+SELECT v.Id AS Id
+FROM typed.ValuesT AS v
+WHERE v.Id >= :id AND v.Id <= :id + 1 AND :flag = :flag AND v.Txt <> :code
+ORDER BY v.Id ASC;
+EOF
+run_cmd typed-filter 0 run "${WORK}/typed-filter.madql" --bindings "${WORK}/sources.json" \
+	--param id=1 --param flag=false --param 'code="O'"'"'Brien \\ Ünïcode 日本語"' --json
+if python3 -I - "${WORK}" <<'PYTYPEDFILTER'
+import json, os, sys
+data = json.load(open(os.path.join(sys.argv[1], "typed-filter.out")))
+assert data["ok"] is True, data
+assert data["rows"] == [[1]], data["rows"]
+PYTYPEDFILTER
+then pass typed-source-filter-ordering; else fail typed-source-filter-ordering "unexpected filtered rows"; fi
+
+cat >"${WORK}/typed-nested.madql" <<'EOF'
+PARAMETER minTotal DECIMAL(12, 2);
+PARAMETER excluded TEXT;
+SELECT o.OrderCode AS OrderCode, t.Total AS Total
+FROM alpha.Orders AS o
+INNER JOIN (
+    SELECT l.OrderId AS OrderId, SUM(l.LineTotal) AS Total
+    FROM alpha.Lines AS l
+    WHERE l.LineTotal >= :minTotal AND l.Item <> :excluded
+    GROUP BY l.OrderId
+) AS t ON o.OrderId = t.OrderId
+WHERE t.Total >= :minTotal
+ORDER BY o.OrderCode ASC;
+EOF
+cat >"${WORK}/typed-with.madql" <<'EOF'
+PARAMETER minTotal DECIMAL(12, 2);
+PARAMETER excluded TEXT;
+WITH Totals AS
+(
+    SELECT l.OrderId AS OrderId, SUM(l.LineTotal) AS Total
+    FROM alpha.Lines AS l
+    WHERE l.LineTotal >= :minTotal AND l.Item <> :excluded
+    GROUP BY l.OrderId
+)
+SELECT o.OrderCode AS OrderCode, t.Total AS Total
+FROM alpha.Orders AS o
+INNER JOIN Totals AS t ON o.OrderId = t.OrderId
+WHERE t.Total >= :minTotal
+ORDER BY o.OrderCode ASC;
+EOF
+run_cmd typed-nested 0 run "${WORK}/typed-nested.madql" --bindings "${WORK}/sources.json" \
+	--param 'minTotal="30.00"' --param 'excluded="Tape"' --json
+run_cmd typed-with 0 run "${WORK}/typed-with.madql" --bindings "${WORK}/sources.json" \
+	--param 'minTotal="30.00"' --param 'excluded="Tape"' --json
+if python3 -I - "${WORK}" <<'PYTYPEDNESTED'
+import json, os, sys
+work = sys.argv[1]
+nested = json.load(open(os.path.join(work, "typed-nested.out")))
+with_data = json.load(open(os.path.join(work, "typed-with.out")))
+assert nested["ok"] is True and with_data["ok"] is True, (nested, with_data)
+assert nested["rows"] == [["K-1", "200.00"]], nested["rows"]
+assert with_data["rows"] == nested["rows"], with_data["rows"]
+PYTYPEDNESTED
+then pass typed-source-nested-with; else fail typed-source-nested-with "nested/WITH parameter rows differ"; fi
+
+cat >"${WORK}/typed-order.madql" <<'EOF'
+PARAMETER low DECIMAL(12, 2);
+PARAMETER high DECIMAL(12, 2);
+SELECT l.Item AS Item
+FROM alpha.Lines AS l
+WHERE l.LineTotal BETWEEN :low AND :high
+ORDER BY l.Item ASC;
+EOF
+run_cmd typed-order-a 0 run "${WORK}/typed-order.madql" --bindings "${WORK}/sources.json" \
+	--param 'low="30.00"' --param 'high="50.00"' --json
+run_cmd typed-order-b 0 run "${WORK}/typed-order.madql" --bindings "${WORK}/sources.json" \
+	--param 'low="50.00"' --param 'high="30.00"' --json
+if python3 -I - "${WORK}" <<'PYTYPEDORDER'
+import json, os, sys
+work = sys.argv[1]
+a = json.load(open(os.path.join(work, "typed-order-a.out")))
+b = json.load(open(os.path.join(work, "typed-order-b.out")))
+assert a["rows"] == [["Bolt"], ["Washer"]], a["rows"]
+assert b["rows"] == [], b["rows"]
+PYTYPEDORDER
+then pass typed-source-parameter-order; else fail typed-source-parameter-order "parameter order changed the result"; fi
+
+cat >"${WORK}/typed-integers.madql" <<'EOF'
+PARAMETER a INTEGER;
+PARAMETER b INTEGER;
+SELECT :a AS A, :b AS B FROM typed.ValuesT AS v WHERE v.Id = 1;
+EOF
+run_cmd typed-integers 0 run "${WORK}/typed-integers.madql" --bindings "${WORK}/sources.json" \
+	--param a=-9223372036854775808 --param b=9007199254740993 --json
+if python3 -I - "${WORK}" <<'PYINTBOUND'
+import json, os, sys
+row = json.load(open(os.path.join(sys.argv[1], "typed-integers.out")))["rows"][0]
+assert str(row[0]) == "-9223372036854775808" and str(row[1]) == "9007199254740993", row
+PYINTBOUND
+then pass typed-source-64bit-boundaries; else fail typed-source-64bit-boundaries "64-bit integer binding changed values"; fi
+
+cat >"${WORK}/typed-decimal.madql" <<'EOF'
+PARAMETER amount DECIMAL(38, 18);
+SELECT :amount AS Amount FROM typed.ValuesT AS v WHERE v.Id = 1;
+EOF
+run_cmd typed-decimal 0 run "${WORK}/typed-decimal.madql" --bindings "${WORK}/sources.json" \
+	--param 'amount="99999999999999999999.999999999999999999"' --json
+run_cmd typed-decimal-precision 6 run "${WORK}/typed-decimal.madql" --bindings "${WORK}/sources.json" \
+	--param 'amount="100000000000000000000.0000000000000000"' --json
+grep -qF '"reason":"numeric_loss"' "${WORK}/typed-decimal-precision.out" \
+	&& pass typed-decimal-precision-reason || fail typed-decimal-precision-reason "expected numeric_loss"
+if python3 -I - "${WORK}" <<'PYDECPT'
+import json, os, sys
+row = json.load(open(os.path.join(sys.argv[1], "typed-decimal.out")))["rows"][0]
+assert row[0] == "99999999999999999999.999999999999999999", row
+PYDECPT
+then pass typed-source-decimal-38-18; else fail typed-source-decimal-38-18 "high precision decimal changed"; fi
+
+cat >"${WORK}/typed-text.madql" <<'EOF'
+PARAMETER code TEXT;
+SELECT v.Id AS Id FROM typed.ValuesT AS v WHERE v.Txt = :code;
+EOF
+run_cmd typed-text-unicode 0 run "${WORK}/typed-text.madql" --bindings "${WORK}/sources.json" \
+	--param 'code="O'"'"'Brien \\ Ünïcode 日本語"' --json
+if python3 -I - "${WORK}" <<'PYTEXTUNI'
+import json, os, sys
+data = json.load(open(os.path.join(sys.argv[1], "typed-text-unicode.out")))
+assert data["rows"] == [[2]], data["rows"]
+PYTEXTUNI
+then pass typed-source-text-unicode; else fail typed-source-text-unicode "unicode text parameter did not match"; fi
+python3 -I - "${WORK}/nul-params.json" <<'PYNULPARAM'
+import json, sys
+json.dump({"code": "abc\u0000def"}, open(sys.argv[1], "w"))
+PYNULPARAM
+run_cmd typed-text-nul 6 run "${WORK}/typed-text.madql" --bindings "${WORK}/sources.json" \
+	--params "${WORK}/nul-params.json" --json
+grep -qF '"reason":"type_mismatch"' "${WORK}/typed-text-nul.out" \
+	&& pass typed-source-text-nul-rejected || fail typed-source-text-nul-rejected "NUL text parameter should be rejected"
+
+cat >"${WORK}/typed-null-required.madql" <<'EOF'
+PARAMETER code TEXT;
+SELECT :code AS Code FROM typed.ValuesT AS v WHERE v.Id = 1;
+EOF
+run_cmd typed-null-required 6 run "${WORK}/typed-null-required.madql" --bindings "${WORK}/sources.json" \
+	--param code=null --json
+grep -qF '"reason":"null_not_allowed"' "${WORK}/typed-null-required.out" \
+	&& pass typed-source-null-not-allowed || fail typed-source-null-not-allowed "expected null_not_allowed"
+
+# Plan and failure diagnostics never include parameter values.
+rm -f "${TRACE}"
+run_cmd typed-plan-redaction 0 plan "${WORK}/typed-text.madql" --bindings "${WORK}/sources.json" \
+	--param 'code="sup3r-secret-value"' --json
+if grep -qF 'sup3r-secret-value' "${WORK}/typed-plan-redaction.out" "${WORK}/typed-plan-redaction.err"; then
+	fail typed-plan-redaction "plan leaked a parameter value"
+elif grep -qF '?' "${WORK}/typed-plan-redaction.out"; then
+	pass typed-plan-redaction
+else
+	fail typed-plan-redaction "plan has no placeholder"
+fi
+if [[ -e "${TRACE}" ]] && [[ -s "${TRACE}" ]]; then fail typed-plan-offline "trace recorded"; else pass typed-plan-offline; fi
+cat >"${WORK}/typed-source-error.madql" <<'EOF'
+PARAMETER code TEXT;
+SELECT v.Missing AS Missing FROM typed.ValuesT AS v WHERE v.Txt = :code;
+EOF
+run_cmd typed-source-error-redaction 6 run "${WORK}/typed-source-error.madql" --bindings "${WORK}/sources.json" \
+	--param 'code="sup3r-secret-value"' --json
+if grep -qF 'sup3r-secret-value' "${WORK}/typed-source-error-redaction.out" "${WORK}/typed-source-error-redaction.err"; then
+	fail typed-source-error-redaction "failure output leaked a parameter value"
+elif grep -qF '"code":"E_FIELD"' "${WORK}/typed-source-error-redaction.out" \
+	&& grep -qF '"reason":"unknown_field"' "${WORK}/typed-source-error-redaction.out" \
+	&& grep -qF 'Missing' "${WORK}/typed-source-error-redaction.out"; then
+	pass typed-source-error-redaction
+else
+	fail typed-source-error-redaction "missing E_FIELD unknown_field detail"
+fi
+
+# A valid query whose execution reads a malformed exact-decimal row fails in
+# the execute phase with an actionable, value-free error that never includes
+# a bound parameter's value.
+printf 'PARAMETER code TEXT;\nSELECT d.Id AS Id, d.Amount AS Amount FROM alpha.MalformedDecimal AS d WHERE d.Id = 1 AND :code = :code;\n' >"${WORK}/execute-error.madql"
+run_cmd execute-error-redaction 6 run "${WORK}/execute-error.madql" --bindings "${WORK}/sources.json" \
+	--param 'code="sup3r-secret-value"' --json
+if grep -qF 'sup3r-secret-value' "${WORK}/execute-error-redaction.out" "${WORK}/execute-error-redaction.err" 2>/dev/null; then
+	fail execute-error-redaction "failure output leaked a parameter value"
+elif grep -qF 'not-a-number' "${WORK}/execute-error-redaction.out" "${WORK}/execute-error-redaction.err" 2>/dev/null; then
+	fail execute-error-redaction "failure output leaked the rejected decimal value"
+elif grep -qF '"phase":"execute"' "${WORK}/execute-error-redaction.out" 2>/dev/null \
+	&& grep -qF '"code":"E_UNREPRESENTABLE"' "${WORK}/execute-error-redaction.out" 2>/dev/null \
+	&& grep -qF '"reason":"numeric_loss"' "${WORK}/execute-error-redaction.out" 2>/dev/null; then
+	pass execute-error-redaction
+else
+	fail execute-error-redaction "missing value-free execute-phase decimal error: $(head -3 "${WORK}/execute-error-redaction.out" "${WORK}/execute-error-redaction.err" | tr '\n' ' ')"
+fi
 
 # Review regression checks: temporal validation and exact decimal precision.
 printf "SELECT DATE '2026-02-30' AS d FROM alpha.Collated AS c;\n" >"${WORK}/bad-date.madql"
@@ -548,6 +939,11 @@ run_cmd timestamptz-compare 6 run "${WORK}/timestamptz-compare.madql" --bindings
 grep -qF '"code":"E_UNSUPPORTED"' "${WORK}/timestamptz-compare.out" \
 	&& grep -qF '"reason":"temporal_offset_comparison"' "${WORK}/timestamptz-compare.out" \
 	&& pass timestamptz-compare-code || fail timestamptz-compare-code "expected E_UNSUPPORTED temporal_offset_comparison"
+printf "PARAMETER tz TIMESTAMPTZ;\nSELECT x.ts AS ts FROM (SELECT o.OrderDay AS ts FROM alpha.Orders AS o) AS x WHERE x.ts = :tz;\n" >"${WORK}/timestamptz-param-compare.madql"
+run_cmd timestamptz-param-compare 6 run "${WORK}/timestamptz-param-compare.madql" --bindings "${WORK}/sources.json" --param 'tz="2026-01-01T01:00:00+01:00"' --json
+grep -qF '"code":"E_UNSUPPORTED"' "${WORK}/timestamptz-param-compare.out" \
+	&& grep -qF '"reason":"temporal_offset_comparison"' "${WORK}/timestamptz-param-compare.out" \
+	&& pass timestamptz-param-compare-code || fail timestamptz-param-compare-code "expected E_UNSUPPORTED temporal_offset_comparison for TIMESTAMPTZ parameter"
 printf 'SELECT 99999999999999999999999999999999999999 + 1 AS x FROM alpha.Collated AS c;\n' >"${WORK}/decimal-overflow.madql"
 run_cmd decimal-overflow 6 run "${WORK}/decimal-overflow.madql" --bindings "${WORK}/sources.json" --json
 grep -qF '"code":"E_UNREPRESENTABLE"' "${WORK}/decimal-overflow.out" \
@@ -818,6 +1214,122 @@ second = json.load(open(os.path.join(work, "comp-canonical-reparse.out")))["cano
 assert first == second, (first, second)
 PYCOMP5
 then pass comp-canonical-stable; else fail comp-canonical-stable "canonical reparse changed"; fi
+
+cat >"${WORK}/orders.madql" <<'EOF'
+SELECT o.OrderCode AS OrderCode FROM alpha.Orders AS o ORDER BY o.OrderCode ASC;
+EOF
+run_cmd budget-rows-exact 0 run "${WORK}/orders.madql" --bindings "${WORK}/sources.json" --max-rows 5 --json
+run_cmd budget-rows-one-over 4 run "${WORK}/orders.madql" --bindings "${WORK}/sources.json" --max-rows 4 --json
+run_cmd budget-rows-composed 0 run "${WORK}/comp-on-filter.madql" --bindings "${WORK}/sources.json" --max-rows 5 --json
+run_cmd budget-bytes-exact 0 run "${WORK}/orders.madql" --bindings "${WORK}/sources.json" --max-bytes 15 --json
+run_cmd budget-bytes-one-over 4 run "${WORK}/orders.madql" --bindings "${WORK}/sources.json" --max-bytes 14 --json
+run_cmd budget-temp-one-byte 4 run "${WORK}/nested.madql" --bindings "${WORK}/sources.json" --max-temp-bytes 1 --json
+run_cmd budget-temp-root-one-byte 4 run "${WORK}/orders.madql" --bindings "${WORK}/sources.json" --max-temp-bytes 1 --json
+printf 'preserved\n' >"${WORK}/refused-budget.csv"
+run_cmd budget-out-preserved 4 run "${WORK}/orders.madql" --bindings "${WORK}/sources.json" --max-rows 4 --format csv --out "${WORK}/refused-budget.csv"
+if [[ "$(cat "${WORK}/refused-budget.csv")" == "preserved" ]]; then
+	pass budget-refused-preserves-destination
+else
+	fail budget-refused-preserves-destination "the existing destination changed"
+fi
+if python3 -I - "${WORK}" <<'PYBUDGET'
+import json, os, sys
+work = sys.argv[1]
+exact = json.load(open(os.path.join(work, "budget-rows-exact.out")))
+one_over = json.load(open(os.path.join(work, "budget-rows-one-over.out")))
+composed = json.load(open(os.path.join(work, "budget-rows-composed.out")))
+byte_exact = json.load(open(os.path.join(work, "budget-bytes-exact.out")))
+byte_over = json.load(open(os.path.join(work, "budget-bytes-one-over.out")))
+temp_over = json.load(open(os.path.join(work, "budget-temp-one-byte.out")))
+root_temp_over = json.load(open(os.path.join(work, "budget-temp-root-one-byte.out")))
+assert exact["ok"] is True and exact["rowCount"] == 5, exact
+assert composed["ok"] is True and composed["rowCount"] == 5, composed
+assert byte_exact["ok"] is True and byte_exact["rowCount"] == 5, byte_exact
+for data in (one_over, byte_over, temp_over, root_temp_over):
+    assert data["ok"] is False, data
+    error = data.get("error") or {}
+    assert error.get("code") == "E_LIMIT", error
+    assert error.get("reason") == "budget_exceeded", error
+PYBUDGET
+then pass budget-rows-exact budget-rows-one-over budget-rows-composed budget-bytes-exact budget-bytes-one-over budget-temp-one-byte budget-temp-root-one-byte; else fail budget-json "unexpected budget response"; fi
+
+python3 -I - "${WORK}" <<'PYSERIES'
+import json, os, sqlite3, sys
+work = sys.argv[1]
+path = os.path.join(work, "series.sqlite3")
+db = sqlite3.connect(path)
+db.executescript("""
+CREATE TABLE Series(Id INTEGER PRIMARY KEY, Label TEXT, Amount NUMERIC(12,2), Note TEXT);
+WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 2000)
+INSERT INTO Series
+SELECT i, 'row-' || i, i,
+       CASE WHEN i % 17 = 0 THEN NULL ELSE 'note-' || i END
+FROM n;
+""")
+db.commit()
+assert db.execute("SELECT COUNT(*) FROM Series").fetchone() == (2000,)
+db.close()
+json.dump({"series": {"driver": "sqlite3", "file": "series.sqlite3"}},
+          open(os.path.join(work, "series-sources.json"), "w"))
+PYSERIES
+cat >"${WORK}/series.madql" <<'EOF'
+SELECT s.Id AS Id, s.Label AS Label, s.Amount AS Amount, s.Note AS Note
+FROM series.Series AS s
+ORDER BY s.Id ASC;
+EOF
+run_cmd series-json 0 run "${WORK}/series.madql" --bindings "${WORK}/series-sources.json" --json
+run_cmd series-csv 0 run "${WORK}/series.madql" --bindings "${WORK}/series-sources.json" --format csv --out "${WORK}/series.csv"
+run_cmd series-ndjson 0 run "${WORK}/series.madql" --bindings "${WORK}/series-sources.json" --format ndjson --out "${WORK}/series.ndjson"
+run_cmd series-page-middle 0 run "${WORK}/series.madql" --bindings "${WORK}/series-sources.json" --offset 1000 --limit 100 --columns Label,Amount --format csv --out "${WORK}/series-page-middle.csv"
+run_cmd series-page-last 0 run "${WORK}/series.madql" --bindings "${WORK}/series-sources.json" --offset 1998 --limit 10 --columns Id,Label --format csv --out "${WORK}/series-page-last.csv"
+if python3 -I - "${WORK}" <<'PYDISC'
+import csv, json, os, sys
+work = sys.argv[1]
+data = json.load(open(os.path.join(work, "series-json.out")))
+assert data["ok"] is True, data
+assert [c["key"] for c in data["columns"]] == ["Id", "Label", "Amount", "Note"], data["columns"]
+assert data["rowCount"] == 2000 and data["returned"] == 2000, data
+rows = data["rows"]
+assert len(rows) == 2000, len(rows)
+assert rows[0] == [1, "row-1", "1.00", "note-1"], rows[0]
+assert rows[999] == [1000, "row-1000", "1000.00", "note-1000"], rows[999]
+assert rows[1000] == [1001, "row-1001", "1001.00", "note-1001"], rows[1000]
+assert rows[1019] == [1020, "row-1020", "1020.00", None], rows[1019]
+assert rows[1999] == [2000, "row-2000", "2000.00", "note-2000"], rows[1999]
+with open(os.path.join(work, "series.csv"), "r", encoding="utf-8", newline="") as handle:
+    csv_rows = list(csv.reader(handle))
+assert csv_rows[0] == ["Id", "Label", "Amount", "Note"], csv_rows[0]
+assert len(csv_rows) == 2001, len(csv_rows)
+assert csv_rows[1] == ["1", "row-1", "1.00", "note-1"], csv_rows[1]
+assert csv_rows[1020] == ["1020", "row-1020", "1020.00", ""], csv_rows[1020]
+assert csv_rows[2000] == ["2000", "row-2000", "2000.00", "note-2000"], csv_rows[2000]
+lines = open(os.path.join(work, "series.ndjson"), "r", encoding="utf-8").read().splitlines()
+assert len(lines) == 2002, len(lines)
+schema = json.loads(lines[0])
+assert schema["type"] == "schema" and [c["key"] for c in schema["columns"]] == ["Id", "Label", "Amount", "Note"], schema
+first = json.loads(lines[1])
+assert first == {"type": "row", "values": [1, "row-1", "1.00", "note-1"]}, first
+null_row = json.loads(lines[1020])
+assert null_row == {"type": "row", "values": [1020, "row-1020", "1020.00", None]}, null_row
+last = json.loads(lines[2000])
+assert last == {"type": "row", "values": [2000, "row-2000", "2000.00", "note-2000"]}, last
+end = json.loads(lines[2001])
+assert end["type"] == "end" and end["ok"] is True and end["returned"] == 2000 and end["rowCount"] == 2000, end
+with open(os.path.join(work, "series-page-middle.csv"), "r", encoding="utf-8", newline="") as handle:
+    middle = list(csv.reader(handle))
+assert middle[0] == ["Label", "Amount"], middle[0]
+assert len(middle) == 101, len(middle)
+assert middle[1] == ["row-1001", "1001.00"], middle[1]
+assert middle[51] == ["row-1051", "1051.00"], middle[51]
+assert middle[100] == ["row-1100", "1100.00"], middle[100]
+with open(os.path.join(work, "series-page-last.csv"), "r", encoding="utf-8", newline="") as handle:
+    last_page = list(csv.reader(handle))
+assert last_page[0] == ["Id", "Label"], last_page[0]
+assert len(last_page) == 3, last_page
+assert last_page[1] == ["1999", "row-1999"], last_page[1]
+assert last_page[2] == ["2000", "row-2000"], last_page[2]
+PYDISC
+then pass series-json series-csv series-ndjson series-page-middle series-page-last; else fail series-result "unexpected large result or paging output"; fi
 
 printf '\n%d passed, %d failed\n' "${PASS}" "${FAIL}"
 if [[ ${FAIL} -ne 0 ]]; then exit 1; fi

@@ -15,6 +15,7 @@ import json
 import os
 import subprocess
 from dataclasses import dataclass
+from datetime import date, timedelta
 from pathlib import Path
 
 RECIPE_VERSION = 1
@@ -30,6 +31,37 @@ SMALL_EMPLOYEE_COUNT = 1000
 SMALL_EMPLOYEE_KEY_DIGEST = "3d0ff457f96efc5b635912fe85dbed59fafb49a6b1e44e3e05a521e57cfb2199"
 SMALL_EMPLOYEE_FIXTURE = "fixtures/employees-1000.tsv"
 SMALL_EMPLOYEE_FIXTURE_SHA256 = "8e23614baa657fd4580e34369fc1cba8f759963a29a7298d974dfc9a0e29e65c"
+
+# Distributable samples use synthetic employee records with the same employee
+# ids as the lab fixture, so every posting, assignment, region and total stays
+# identical while the distributed folders contain no third-party data.
+SYNTHETIC_EMPLOYEE_FIRST_ID = 10001
+SYNTHETIC_FEMALE_FIRST_NAMES = (
+    "Avery", "Blake", "Cameron", "Dakota", "Elliot",
+    "Finley", "Harper", "Indigo", "Jordan", "Kendall",
+    "Logan", "Morgan", "Nova", "Oakley", "Parker",
+    "Quinn", "Reese", "Sage", "Taylor", "Umber",
+    "Vale", "Wren", "Xenia", "Yael", "Zora",
+)
+SYNTHETIC_MALE_FIRST_NAMES = (
+    "Arden", "Birch", "Cedar", "Dorian", "Emory",
+    "Flint", "Gideon", "Hollis", "Ira", "Jules",
+    "Kieran", "Linden", "Marlowe", "Nolan", "Orson",
+    "Porter", "Quincy", "Rowan", "Silas", "Tobias",
+    "Ulric", "Vaughn", "Wesley", "Xander", "Yarrow",
+)
+SYNTHETIC_LAST_NAMES = (
+    "Ashby", "Barlow", "Calder", "Dunbar", "Ellery",
+    "Fairfax", "Galloway", "Harlow", "Ives", "Jarrow",
+    "Kendrick", "Langley", "Marston", "Nash", "Orrell",
+    "Pemberton", "Quill", "Radnor", "Sedgwick", "Tanner",
+    "Upton", "Vance", "Whitaker", "Yates", "Zeller",
+    "Ainsley", "Bramble", "Corbin", "Delaney", "Emberly",
+    "Fenwick", "Garrick", "Halstead", "Ingram", "Jessup",
+    "Kingsley", "Lowell", "Mercer", "Norwood", "Overton",
+    "Prescott", "Quinlan", "Ridley", "Sable", "Thorne",
+    "Underhill", "Vickers", "Winslow", "Yardley", "Zephyr",
+)
 
 PERIOD_ORIGIN_YEAR = 2026
 PERIOD_ORIGIN_MONTH = 1
@@ -113,6 +145,40 @@ def small_employees() -> list[Employee]:
         raise RecipeError(f"small employee fixture has {len(rows)} rows, expected {SMALL_EMPLOYEE_COUNT}")
     if employee_key_digest(rows) != SMALL_EMPLOYEE_KEY_DIGEST:
         raise RecipeError("small employee key digest does not match the recipe")
+    return rows
+
+
+def synthetic_employees() -> list[Employee]:
+    """Yields the deterministic synthetic directory used by distributed samples.
+
+    The employee ids match the lab's small fixture (10001...11000), so postings,
+    assignments, centers, budgets and every total are identical to the lab base
+    scenario.  The names, gender labels and hire dates are generated here and are
+    not derived from any third-party dataset.
+    """
+    rows: list[Employee] = []
+    for position in range(SMALL_EMPLOYEE_COUNT):
+        employee_id = SYNTHETIC_EMPLOYEE_FIRST_ID + position
+        gender = "F" if position % 2 == 0 else "M"
+        pair_index = position // 2
+        if gender == "F":
+            first = SYNTHETIC_FEMALE_FIRST_NAMES[pair_index % len(SYNTHETIC_FEMALE_FIRST_NAMES)]
+        else:
+            first = SYNTHETIC_MALE_FIRST_NAMES[pair_index % len(SYNTHETIC_MALE_FIRST_NAMES)]
+        group = pair_index // len(SYNTHETIC_FEMALE_FIRST_NAMES)
+        within = pair_index % len(SYNTHETIC_FEMALE_FIRST_NAMES)
+        last = SYNTHETIC_LAST_NAMES[(group * 3 + within) % len(SYNTHETIC_LAST_NAMES)]
+        hire_date = date(1985, 1, 1) + timedelta(days=(position * 137 + 41) % 14610)
+        rows.append(Employee(
+            employee_id=employee_id,
+            first_name=first,
+            last_name=last,
+            full_name=f"{first} {last}",
+            gender=gender,
+            hire_date=hire_date.isoformat(),
+        ))
+    if employee_key_digest(rows) != SMALL_EMPLOYEE_KEY_DIGEST:
+        raise RecipeError("synthetic employee key digest does not match the recipe")
     return rows
 
 

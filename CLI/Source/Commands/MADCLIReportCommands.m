@@ -72,9 +72,6 @@
 #include <stdlib.h>
 #include <errno.h>
 #include <string.h>
-#if defined(_WIN32)
-#include <windows.h>
-#endif
 
 NS_ASSUME_NONNULL_BEGIN
 
@@ -470,11 +467,15 @@ static NSDictionary *MADCLIGenerationObject(MADDataResult *result) {
 	return object;
 }
 
-static NSDictionary *MADCLICacheObject(id <MADDocumentDataProtocol> document) {
+static NSDictionary *MADCLICacheObject(id <MADDocumentDataProtocol> document, NSError *diagnosticError) {
 	MADDataResult *result = document.currentResult;
 	NSString *path = document.urlDataTableCache.path;
 	if (result == nil) {
-		return @{ @"available": @NO, @"path": path ?: [NSNull null] };
+		NSMutableDictionary *object = [@{ @"available": @NO, @"path": path ?: [NSNull null] } mutableCopy];
+		if (diagnosticError != nil) {
+			object[@"detail"] = MADCLIErrorText(diagnosticError) ?: @"";
+		}
+		return object;
 	}
 	NSMutableDictionary *object = [MADCLIGenerationObject(result) mutableCopy];
 	object[@"available"] = @YES;
@@ -482,9 +483,14 @@ static NSDictionary *MADCLICacheObject(id <MADDocumentDataProtocol> document) {
 	return object;
 }
 
-static NSString *MADCLICacheText(id <MADDocumentDataProtocol> document) {
+static NSString *MADCLICacheText(id <MADDocumentDataProtocol> document, NSError *diagnosticError) {
 	MADDataResult *result = document.currentResult;
-	if (result == nil) return @"  cache       none (the document has not been refreshed here)\n";
+	if (result == nil) {
+		if (diagnosticError != nil) {
+			return [NSString stringWithFormat: @"  cache       unavailable (%@)\n", MADCLIErrorText(diagnosticError)];
+		}
+		return @"  cache       none (the document has not been refreshed here)\n";
+	}
 	NSString *published = MADCLIPublicationTime(result) ?: @"(unknown time)";
 	return [NSString stringWithFormat: @"  cache       generation %@, %lu rows, published %@\n",
 			result.identifier ?: @"?", (unsigned long)result.numberOfRows, published];
@@ -1199,8 +1205,6 @@ static NSDictionary<NSString *, NSNumber *> *MADCLIDecimalScalesForDocument(id <
 	return scales;
 }
 
-static BOOL MADCLIReplaceExportFile(NSURL *stagedURL, NSURL *destinationURL, NSError **error);
-
 static NSArray<MADQueryColumn *> *MADCLIColumnsFromSource(MADReportExportSource *source) {
 	NSMutableArray<MADQueryColumn *> *columns =
 		[NSMutableArray arrayWithCapacity: source.columnKeys.count];
@@ -1373,52 +1377,6 @@ typedef NSError * _Nullable (^MADCLIContentWriter)(FILE *file);
 /// sibling staging file and renamed over the destination only after the content
 /// writer and flush both succeed, so a failure leaves the previous destination
 /// unchanged and leaves no staging file behind.
-static NSError * _Nullable MADCLIWriteContentAtomicallyToStdout(FILE *output,
-		NSError * _Nullable (^ _Nonnull contentWriter)(FILE *file)) {
-	if (output == NULL || contentWriter == nil) {
-		return MADQLErrorMake(MADQLErrorOutput, @"E_OUTPUT",
-			@"The output could not be written.", @"output", nil, nil);
-	}
-	FILE *spool = tmpfile();
-	if (spool == NULL) {
-		return MADQLErrorMake(MADQLErrorOutput, @"E_OUTPUT",
-			@"The output could not be staged for writing.", @"output", nil, nil);
-	}
-	NSError *error = contentWriter(spool);
-	if (error == nil && fflush(spool) != 0) {
-		error = MADQLErrorMake(MADQLErrorOutput, @"E_OUTPUT",
-			@"The output could not be flushed.", @"output", nil, nil);
-	}
-	if (error == nil && fseek(spool, 0, SEEK_SET) != 0) {
-		error = MADQLErrorMake(MADQLErrorOutput, @"E_OUTPUT",
-			@"The staged output could not be read.", @"output", nil, nil);
-	}
-	if (error == nil) {
-		unsigned char buffer[65536];
-		for (;;) {
-			size_t readCount = fread(buffer, 1, sizeof(buffer), spool);
-			if (readCount > 0 && fwrite(buffer, 1, readCount, output) != readCount) {
-				error = MADQLErrorMake(MADQLErrorOutput, @"E_OUTPUT",
-					@"The output could not be written.", @"output", nil, nil);
-				break;
-			}
-			if (readCount < sizeof(buffer)) {
-				if (ferror(spool)) {
-					error = MADQLErrorMake(MADQLErrorOutput, @"E_OUTPUT",
-						@"The staged output could not be read.", @"output", nil, nil);
-				}
-				break;
-			}
-		}
-	}
-	if (error == nil && fflush(output) != 0) {
-		error = MADQLErrorMake(MADQLErrorOutput, @"E_OUTPUT",
-			@"The output could not be flushed.", @"output", nil, nil);
-	}
-	fclose(spool);
-	return error;
-}
-
 static MADCLIOutcome * _Nullable MADCLIDeliverContent(MADCLIContext *context,
 													   NSString *format,
 													   NSUInteger rowCount,
@@ -1508,7 +1466,7 @@ static MADCLIOutcome * _Nullable MADCLIDeliverContent(MADCLIContext *context,
 		return nil;
 	}
 	NSError *replaceError = nil;
-	if (!MADCLIReplaceExportFile([NSURL fileURLWithPath: stagedPath],
+	if (!MADCLIReplaceOutputFile([NSURL fileURLWithPath: stagedPath],
 								 [NSURL fileURLWithPath: resolvedOut],
 								 &replaceError)) {
 		[[NSFileManager defaultManager] removeItemAtPath: stagedPath error: NULL];
@@ -1685,8 +1643,35 @@ static MADCLIOutcome *MADCLIInspectCommand(MADCLIContext *context, NSError **err
 			[queryObjects addObject: MADCLIInspectQueryObject(query, model, url)];
 		}
 
-		MADCLILoadPublishedCacheIfNeeded(document);
-		cacheObject = MADCLICacheObject(document);
+		NSError *cacheDiagnosticError = nil;
+		if (MADCLIDocumentIsHeadless(document)) {
+			NSDictionary *manifest = nil;
+			NSError *receiptError = nil;
+			MADCLIReceiptState state = MADCLIReadReceipt(document, &manifest, &receiptError);
+			if (state == MADCLIReceiptStateValid && MADCLIDocumentSupportsGenerationReceipts(document)) {
+				NSString *generation = manifest[@"generation"];
+				if ([generation isKindOfClass: [NSString class]]) {
+					NSError *installError = nil;
+					if (!MADCLIInstallGeneration(document, manifest, generation, &installError)) {
+						cacheDiagnosticError = installError ?: MADQLErrorMake(MADQLErrorOutput, @"E_GENERATION",
+							@"The published generation could not be installed.", @"inspect", nil, nil);
+					}
+				} else {
+					cacheDiagnosticError = receiptError ?: MADQLErrorMake(MADQLErrorOutput, @"E_GENERATION",
+						@"The generation receipt has no valid generation token.", @"inspect", nil, nil);
+				}
+			} else if (state == MADCLIReceiptStateInvalid) {
+				cacheDiagnosticError = receiptError ?: MADQLErrorMake(MADQLErrorOutput, @"E_GENERATION",
+					@"The modern cache receipt is invalid; refresh the document.", @"inspect", nil, nil);
+			} else {
+				MADCLILoadPublishedCacheIfNeeded(document);
+			}
+			// An invalid modern publication leaves the fresh document without a
+			// result: the stable map must not present it as an available cache.
+		} else {
+			MADCLILoadPublishedCacheIfNeeded(document);
+		}
+		cacheObject = MADCLICacheObject(document, cacheDiagnosticError);
 
 		NSMutableDictionary *graph = [NSMutableDictionary dictionary];
 		graph[@"type"] = composed ? @"composed" : @"standard";
@@ -1736,7 +1721,7 @@ static MADCLIOutcome *MADCLIInspectCommand(MADCLIContext *context, NSError **err
 		}
 		[out appendFormat: @"  layout      %lu sections, %lu elements\n",
 			(unsigned long)sections, (unsigned long)elements];
-		[out appendString: MADCLICacheText(document)];
+		[out appendString: MADCLICacheText(document, cacheDiagnosticError)];
 	}
 
 	// The container object reads the store's header, so it is built while the
@@ -2859,58 +2844,6 @@ static MADCLIOutcome *MADCLIResultCommand(MADCLIContext *context, NSError **erro
 
 #pragma mark - export and write
 
-#if defined(_WIN32)
-static wchar_t *MADCLICopyWideExportPath(NSString *path) {
-	const char *utf8 = path.UTF8String;
-	if (utf8 == NULL) return NULL;
-	int length = MultiByteToWideChar(CP_UTF8, 0, utf8, -1, NULL, 0);
-	if (length <= 0) return NULL;
-	wchar_t *wide = calloc((size_t)length, sizeof(wchar_t));
-	if (wide == NULL) return NULL;
-	if (MultiByteToWideChar(CP_UTF8, 0, utf8, -1, wide, length) <= 0) {
-		free(wide);
-		return NULL;
-	}
-	return wide;
-}
-#endif
-
-/// Replaces the destination with the completed export without ever exposing a
-/// partially written file.  On failure the previous destination is untouched.
-static BOOL MADCLIReplaceExportFile(NSURL *stagedURL, NSURL *destinationURL, NSError **error) {
-	if (stagedURL == nil || destinationURL == nil) {
-		if (error) *error = [NSError errorWithDomain: MADCLIOutputErrorDomain code: MADCLIOutputErrorWrite
-											 userInfo: @{ NSLocalizedDescriptionKey: @"The export staging path is missing." }];
-		return NO;
-	}
-#if defined(_WIN32)
-	wchar_t *staged = MADCLICopyWideExportPath(stagedURL.path);
-	wchar_t *destination = MADCLICopyWideExportPath(destinationURL.path);
-	BOOL replaced = staged != NULL && destination != NULL &&
-		MoveFileExW(staged, destination, MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH) != 0;
-	DWORD code = replaced ? 0 : GetLastError();
-	free(staged);
-	free(destination);
-	if (!replaced) {
-		if (error) *error = [NSError errorWithDomain: MADCLIOutputErrorDomain code: MADCLIOutputErrorWrite
-											 userInfo: @{ NSLocalizedDescriptionKey:
-			[NSString stringWithFormat: @"The export could not replace '%@' (Windows error %lu).",
-				destinationURL.path, (unsigned long)code] }];
-		return NO;
-	}
-	return YES;
-#else
-	if (rename(stagedURL.path.fileSystemRepresentation, destinationURL.path.fileSystemRepresentation) != 0) {
-		if (error) *error = [NSError errorWithDomain: MADCLIOutputErrorDomain code: MADCLIOutputErrorWrite
-											 userInfo: @{ NSLocalizedDescriptionKey:
-			[NSString stringWithFormat: @"The export could not replace '%@': %s.",
-				destinationURL.path, strerror(errno)] }];
-		return NO;
-	}
-	return YES;
-#endif
-}
-
 /// Everything that can be known to fail before a live refresh is checked here:
 /// the destination is not the document, not a hard link to it, and its parent
 /// directory exists and accepts a file.  A failed export must not leave a new
@@ -3115,7 +3048,7 @@ static MADCLIOutcome *MADCLIExportCommand(MADCLIContext *context, NSError **erro
 	}
 	if (exported && stagedURL != nil) {
 		NSError *publishError = nil;
-		if (!MADCLIReplaceExportFile(stagedURL, outURL, &publishError)) {
+		if (!MADCLIReplaceOutputFile(stagedURL, outURL, &publishError)) {
 			[[NSFileManager defaultManager] removeItemAtURL: stagedURL error: NULL];
 			exported = NO;
 			exportError = publishError;

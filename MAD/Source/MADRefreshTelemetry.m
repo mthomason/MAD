@@ -34,6 +34,7 @@
 #import <Foundation/NSTimeZone.h>
 #import <Foundation/NSURL.h>
 
+#import <dispatch/dispatch.h>
 #include <math.h>
 
 static NSString *MADRefreshTelemetryDriverToken(MADDatabaseType type) {
@@ -500,4 +501,104 @@ BOOL MADRefreshTelemetryRemoveSidecar(NSString *generationIdentifier, NSURL *cac
 	if (url == nil) return NO;
 	return [[NSFileManager defaultManager] removeItemAtURL: url error: NULL] ||
 		![[NSFileManager defaultManager] fileExistsAtPath: url.path];
+}
+
+static BOOL MADRefreshGenerationTokenIsUUID(NSString *token) {
+	if (token.length != 36) return NO;
+	const char *bytes = token.UTF8String;
+	if (bytes == NULL) return NO;
+	for (NSUInteger index = 0; index < 36; index++) {
+		char c = bytes[index];
+		if (index == 8 || index == 13 || index == 18 || index == 23) {
+			if (c != '-') return NO;
+			continue;
+		}
+		BOOL digit = c >= '0' && c <= '9';
+		BOOL upper = c >= 'A' && c <= 'F';
+		BOOL lower = c >= 'a' && c <= 'f';
+		if (!digit && !upper && !lower) return NO;
+	}
+	return YES;
+}
+
+static NSString *MADRefreshGenerationTokenForFileName(NSString *name) {
+	if ([name hasSuffix: @".telemetry.json"]) {
+		return [name substringToIndex: name.length - @".telemetry.json".length];
+	}
+	// SQLite leaves -journal, -wal and -shm companions behind when a staged row
+	// database is interrupted.  They belong to the same generation token and are
+	// pruned with it once the generation is unreferenced.
+	for (NSString *suffix in @[@".maddb-journal", @".maddb-wal", @".maddb-shm"]) {
+		if ([name hasSuffix: suffix]) {
+			return [name substringToIndex: name.length - suffix.length];
+		}
+	}
+	NSString *extension = name.pathExtension;
+	if ([extension isEqualToString: @"maddb"] || [extension isEqualToString: @"mdcache"]) {
+		return name.stringByDeletingPathExtension;
+	}
+	return nil;
+}
+
+static NSMutableDictionary<NSString *, NSNumber *> *MADRefreshProtectedGenerationCounts;
+static NSObject *MADRefreshProtectedGenerationLock;
+
+static void MADRefreshProtectedGenerationSetup(void) {
+	static dispatch_once_t onceToken;
+	dispatch_once(&onceToken, ^{
+		MADRefreshProtectedGenerationCounts = [NSMutableDictionary dictionary];
+		MADRefreshProtectedGenerationLock = [[NSObject alloc] init];
+	});
+}
+
+void MADRefreshRetainProtectedGeneration(NSString *identifier) {
+	if (identifier.length == 0) return;
+	MADRefreshProtectedGenerationSetup();
+	@synchronized (MADRefreshProtectedGenerationLock) {
+		NSNumber *count = MADRefreshProtectedGenerationCounts[identifier] ?: @0;
+		MADRefreshProtectedGenerationCounts[identifier] = @(count.unsignedIntegerValue + 1);
+	}
+}
+
+void MADRefreshReleaseProtectedGeneration(NSString *identifier) {
+	if (identifier.length == 0) return;
+	MADRefreshProtectedGenerationSetup();
+	@synchronized (MADRefreshProtectedGenerationLock) {
+		NSNumber *count = MADRefreshProtectedGenerationCounts[identifier];
+		if (count == nil) return;
+		if (count.unsignedIntegerValue <= 1) {
+			[MADRefreshProtectedGenerationCounts removeObjectForKey: identifier];
+		} else {
+			MADRefreshProtectedGenerationCounts[identifier] = @(count.unsignedIntegerValue - 1);
+		}
+	}
+}
+
+NSSet<NSString *> *MADRefreshProtectedGenerationIdentifiers(void) {
+	MADRefreshProtectedGenerationSetup();
+	@synchronized (MADRefreshProtectedGenerationLock) {
+		return [NSSet setWithArray: MADRefreshProtectedGenerationCounts.allKeys];
+	}
+}
+
+void MADRefreshPruneSupersededGenerationFiles(NSURL *cacheDirectory, NSSet<NSString *> *protectedIdentifiers) {
+	if (cacheDirectory == nil || protectedIdentifiers == nil) return;
+	NSMutableSet<NSString *> *protectedSet = [protectedIdentifiers mutableCopy];
+	[protectedSet unionSet: MADRefreshProtectedGenerationIdentifiers()];
+	protectedIdentifiers = protectedSet;
+	NSFileManager *fileManager = [NSFileManager defaultManager];
+	for (NSString *guard in @[@".publication.lock", @"generation.json", @"publication-format.json"]) {
+		if ([fileManager fileExistsAtPath: [cacheDirectory.path stringByAppendingPathComponent: guard]]) return;
+	}
+	NSArray<NSString *> *names = [fileManager contentsOfDirectoryAtPath: cacheDirectory.path error: NULL];
+	if (names == nil) return;
+	for (NSString *name in names) {
+		NSString *token = MADRefreshGenerationTokenForFileName(name);
+		if (token == nil || !MADRefreshGenerationTokenIsUUID(token)) continue;
+		if ([protectedIdentifiers containsObject: token]) continue;
+		NSString *path = [cacheDirectory.path stringByAppendingPathComponent: name];
+		BOOL isDirectory = NO;
+		if ([fileManager fileExistsAtPath: path isDirectory: &isDirectory] && isDirectory) continue;
+		[fileManager removeItemAtURL: [cacheDirectory URLByAppendingPathComponent: name] error: NULL];
+	}
 }

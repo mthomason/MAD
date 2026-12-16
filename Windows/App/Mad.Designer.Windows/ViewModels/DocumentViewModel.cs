@@ -1,6 +1,7 @@
 //  Copyright © 2012-2026 Michael Thomason. SPDX-License-Identifier: MIT
 
 using System.Data;
+using System.Globalization;
 using System.IO;
 using System.Windows;
 using System.Windows.Threading;
@@ -644,7 +645,7 @@ public sealed class DocumentViewModel : ObservableObject
             if (!Current()) return false;
             _hasRefreshed = true;
 
-            StatusText = Localizer.Format("Document.RenderedRows", RowCount);
+            StatusText = Localizer.Format("Document.RenderedRows", RowCount.ToString("N0", CultureInfo.CurrentCulture));
             return true;
         }
         catch (Exception exception)

@@ -57,6 +57,7 @@
 #import <string.h>
 #import <stdlib.h>
 #import <stdio.h>
+#import <limits.h>
 
 #import <dispatch/dispatch.h>
 #import <dispatch/dispatch.h>
@@ -144,18 +145,36 @@ static BOOL MADSQLiteDecimalAggregateValue(sqlite3_value *value,
 	}
 	if (MADDecimalStringIsNonFinite(text)) {
 		if (outFailure != NULL) {
-			*outFailure = [NSString stringWithFormat:@"The non-finite value '%@' is not a representable exact decimal.", text];
+			*outFailure = @"The non-finite value is not a representable exact decimal.";
 		}
 		return NO;
 	}
 	NSString *canonical = MADDecimalCanonicalString(text);
 	if (canonical == nil) {
-		if (outFailure != NULL) *outFailure = [NSString stringWithFormat:
-			@"The value '%@' is outside the supported exact decimal range.", text];
+		if (outFailure != NULL) *outFailure = @"The value is outside the supported exact decimal range.";
 		return NO;
 	}
 	if (outCanonical != NULL) *outCanonical = canonical;
 	return YES;
+}
+
+static void MADSQLiteDecimalCompareFunc(sqlite3_context *context, int count, sqlite3_value **values) {
+	if (count < 2 || sqlite3_value_type(values[0]) == SQLITE_NULL ||
+		sqlite3_value_type(values[1]) == SQLITE_NULL) {
+		sqlite3_result_null(context);
+		return;
+	}
+	NSString *left = nil;
+	NSString *right = nil;
+	NSString *failure = nil;
+	if (!MADSQLiteDecimalAggregateValue(values[0], &left, &failure) ||
+		!MADSQLiteDecimalAggregateValue(values[1], &right, &failure)) {
+		sqlite3_result_error(context, (failure ?: @"The value is not a representable exact decimal.").UTF8String, -1);
+		return;
+	}
+	NSComparisonResult comparison = MADDecimalStringCompare(left, right);
+	sqlite3_result_int(context, comparison == NSOrderedAscending ? -1 :
+							  comparison == NSOrderedDescending ? 1 : 0);
 }
 
 static NSMutableDictionary *MADSQLiteDecimalAggregateState(sqlite3_context *context) {
@@ -725,6 +744,9 @@ static void MADDatabaseSqlite3ParseTypeWidthScale(NSString *typeText, int64_t *o
 									SQLITE_UTF8, (void *)1, NULL,
 									MADSQLiteDecimalMinMaxStep, MADSQLiteDecimalMinMaxFinal) == SQLITE_OK;
 		NSAssert(databaseOpen, @"Error: failed to create mad_decimal_max: '%s, %s'.", __PRETTY_FUNCTION__, sqlite3_errmsg((struct sqlite3 *)_database));
+		databaseOpen = sqlite3_create_function((struct sqlite3 *)_database, "mad_decimal_compare", 2,
+									SQLITE_UTF8, NULL, MADSQLiteDecimalCompareFunc, NULL, NULL) == SQLITE_OK;
+		NSAssert(databaseOpen, @"Error: failed to create mad_decimal_compare: '%s, %s'.", __PRETTY_FUNCTION__, sqlite3_errmsg((struct sqlite3 *)_database));
 		
 #ifdef MAD_MTDatabaseSqlite3_DEBUG
 #warning Tracing enabled
@@ -926,7 +948,7 @@ static void MADDatabaseSqlite3ParseTypeWidthScale(NSString *typeText, int64_t *o
 	NSMutableArray <MADDatabaseTable *> *result = [[NSMutableArray alloc] init];
 	BOOL success = NO;
 	sqlite3_stmt *statement = NULL;
-	NSString *queryStart = @"SELECT tbl_name FROM main.sqlite_master WHERE type='table';";
+	NSString *queryStart = @"SELECT tbl_name FROM main.sqlite_master WHERE type IN ('table','view');";
 	char *sql = sqlite3_mprintf("%s", queryStart.UTF8String);
 
 	if (sqlite3_prepare_v2(_database, sql, -1, &statement, NULL) == SQLITE_OK) {
@@ -974,6 +996,12 @@ static void MADSqlite3LogBindViolation(MADDataType datatype, Class valueClass) {
 //  hand-built binding that reaches here with anything else is a contract
 //  violation: asserted in debug, logged once and bound NULL in release.
 - (BOOL)bindStatement:(void ** /* sqlite3_stmt ** */)statement withBindings:(MADDatabaseDataBinding *)databinding {
+	if (databinding.error != nil) {
+		os_log_error(GetSqlite3Log(), "%s: refusing to bind an invalid value in column %lu: %@",
+					 __PRETTY_FUNCTION__, (unsigned long)databinding.columnNumber,
+					 databinding.error.localizedFailureReason ?: databinding.error.localizedDescription);
+		return NO;
+	}
 	if ([databinding.value isEqual:[NSNull null]]) {
 		int sqlite3_bind_result = sqlite3_bind_null(*statement, (int)databinding.columnNumber);
 		if (sqlite3_bind_result != SQLITE_OK) {
@@ -1112,6 +1140,73 @@ static void MADSqlite3LogBindViolation(MADDataType datatype, Class valueClass) {
 	}
 }
 
+- (BOOL)bindParameter:(MADDatabaseParameter *)parameter
+		  toStatement:(sqlite3_stmt *)statement
+				index:(int)index
+				error:(NSError * __autoreleasing *)error {
+	int result = SQLITE_MISUSE;
+	NSError *failure = nil;
+	if (parameter == nil) {
+		failure = [NSError errorWithDomain: MADDatabaseSqlite3ErrorDomain
+									  code: MADDatabaseSqlite3ErrorExecuteFailed
+								  userInfo: @{
+			NSLocalizedDescriptionKey: NSLocalizedString(@"The query parameters could not be bound.", @"Error when a query parameter cannot be bound."),
+			NSLocalizedFailureReasonErrorKey: [NSString stringWithFormat: @"The parameter at position %d is missing.", index],
+		}];
+	} else if (parameter.isNull) {
+		result = sqlite3_bind_null(statement, index);
+	} else switch (parameter.kind) {
+		case MADDatabaseParameterKindInteger: {
+			NSNumber *number = parameter.value;
+			result = sqlite3_bind_int64(statement, index, [number longLongValue]);
+			break;
+		}
+		case MADDatabaseParameterKindBoolean: {
+			NSNumber *number = parameter.value;
+			result = sqlite3_bind_int(statement, index, [number boolValue] ? 1 : 0);
+			break;
+		}
+		case MADDatabaseParameterKindDecimal:
+		case MADDatabaseParameterKindText:
+		case MADDatabaseParameterKindDate:
+		case MADDatabaseParameterKindTime:
+		case MADDatabaseParameterKindTimestamp:
+		case MADDatabaseParameterKindTimestamptz: {
+			NSString *text = parameter.value;
+			BOOL validText = [text isKindOfClass: [NSString class]] &&
+				[text rangeOfString: @"\0"].location == NSNotFound;
+			NSUInteger byteLength = validText ? [text lengthOfBytesUsingEncoding: NSUTF8StringEncoding] : 0;
+			const char *bytes = validText ? text.UTF8String : NULL;
+			if (!validText || (text.length > 0 && (byteLength == 0 || bytes == NULL)) ||
+				byteLength > (NSUInteger)INT_MAX) {
+				failure = [NSError errorWithDomain: MADDatabaseSqlite3ErrorDomain
+											  code: MADDatabaseSqlite3ErrorExecuteFailed
+										  userInfo: @{
+					NSLocalizedDescriptionKey: NSLocalizedString(@"The query parameters could not be bound.", @"Error when a query parameter cannot be bound."),
+					NSLocalizedFailureReasonErrorKey: [NSString stringWithFormat: @"The parameter at position %d is not representable as UTF-8 text.", index],
+				}];
+				break;
+			}
+			result = sqlite3_bind_text(statement, index, bytes ?: "", (int)byteLength, SQLITE_TRANSIENT);
+			break;
+		}
+	}
+	if (failure == nil && result != SQLITE_OK) {
+		const char *message = sqlite3_errmsg(_database);
+		failure = [NSError errorWithDomain: MADDatabaseSqlite3ErrorDomain
+									  code: MADDatabaseSqlite3ErrorExecuteFailed
+								  userInfo: @{
+			NSLocalizedDescriptionKey: NSLocalizedString(@"The query parameters could not be bound.", @"Error when a query parameter cannot be bound."),
+			NSLocalizedFailureReasonErrorKey: message != NULL ? [NSString stringWithUTF8String: message] ?: @"" : @"",
+		}];
+	}
+	if (failure != nil) {
+		if (error != NULL) *error = failure;
+		return NO;
+	}
+	return YES;
+}
+
 - (BOOL)executeSQL:(NSString *)sql
 		 fieldKeys:(NSArray *)fieldKeys
 	  onConnection:(id)dbconn
@@ -1125,6 +1220,32 @@ static void MADSqlite3LogBindViolation(MADDataType datatype, Class valueClass) {
 					transactionSet: NO
 					returnsResults: YES
 					binaryBindings: nil
+					  parameters: nil
+						 withError: &error];
+	if (error != nil) {
+		os_log_error(GetSqlite3Log(), "Error: %s", error.localizedDescription.UTF8String);
+		if (outError != NULL) {
+			*outError = error;
+		}
+	}
+	return result;
+}
+
+- (BOOL)executeSQL:(NSString *)sql
+	withParameters:(NSArray<MADDatabaseParameter *> *)parameters
+		 fieldKeys:(NSArray *)fieldKeys
+	  onConnection:(id)dbconn
+   intoResultTable:(id <MADDataTableWriting>)dataTable
+		 withError:(NSError * __autoreleasing *)outError {
+	NSError *error = nil;
+	BOOL result = [self executeSQL: sql
+						 fieldKeys: fieldKeys
+					  onConnection: dbconn
+				   intoResultTable: dataTable
+					transactionSet: NO
+					returnsResults: YES
+					binaryBindings: nil
+					  parameters: parameters
 						 withError: &error];
 	if (error != nil) {
 		os_log_error(GetSqlite3Log(), "Error: %s", error.localizedDescription.UTF8String);
@@ -1137,11 +1258,31 @@ static void MADSqlite3LogBindViolation(MADDataType datatype, Class valueClass) {
 
 - (BOOL)executeSQL:(NSString *)sql
 		 fieldKeys:(NSArray *)fieldKeys
+	  onConnection:(id)dbconn
+   intoResultTable:(id <MADDataTableWriting>)dataTable
+	transactionSet:(BOOL)partOfTransactionSet
+	returnsResults:(BOOL)returnsResults
+	binaryBindings:(NSArray *)binaryBindings
+		 withError:(NSError * __autoreleasing *)resultError {
+	return [self executeSQL:sql
+				 fieldKeys:fieldKeys
+			  onConnection:dbconn
+		   intoResultTable:dataTable
+			transactionSet:partOfTransactionSet
+			returnsResults:returnsResults
+			binaryBindings:binaryBindings
+			  parameters:nil
+				 withError:resultError];
+}
+
+- (BOOL)executeSQL:(NSString *)sql
+		 fieldKeys:(NSArray *)fieldKeys
 	  onConnection:(id __unused)dbconn
    intoResultTable:(id <MADDataTableWriting>)dataTable
 	transactionSet:(BOOL)partOfTransactionSet
 	returnsResults:(BOOL)returnsResults
 	binaryBindings:(NSArray *)binaryBindings
+	  parameters:(nullable NSArray<MADDatabaseParameter *> *)parameters
 		 withError:(NSError * __autoreleasing *)resultError {
 	if (![self ensureConnectedWithError:resultError]) {
 		return NO;
@@ -1182,12 +1323,60 @@ static void MADSqlite3LogBindViolation(MADDataType datatype, Class valueClass) {
 	// There is nothing to step; the result is an empty, valid table, not a
 	// SQLITE_MISUSE that would otherwise surface as "not an error".
 	if (statement == NULL && success) {
-		sqlite3_free(csql);
-		return YES;
+		if (parameters.count == 0) {
+			sqlite3_free(csql);
+			return YES;
+		}
+		validationError = [NSError errorWithDomain: MADDatabaseSqlite3ErrorDomain
+											  code: MADDatabaseSqlite3ErrorExecuteFailed
+										  userInfo: @{
+			NSLocalizedDescriptionKey: NSLocalizedString(@"The query parameters could not be bound.", @"Error when a query parameter cannot be bound."),
+			NSLocalizedFailureReasonErrorKey: [NSString stringWithFormat: @"The query has no parameter placeholders for %lu bound values.",
+											   (unsigned long)parameters.count],
+		}];
+		success = NO;
+	}
+
+	if (parameters != nil && success) {
+		int placeholderCount = sqlite3_bind_parameter_count(statement);
+		if ((NSUInteger)placeholderCount != parameters.count) {
+			validationError = [NSError errorWithDomain: MADDatabaseSqlite3ErrorDomain
+												  code: MADDatabaseSqlite3ErrorExecuteFailed
+											  userInfo: @{
+				NSLocalizedDescriptionKey: NSLocalizedString(@"The query parameters could not be bound.", @"Error when a query parameter cannot be bound."),
+				NSLocalizedFailureReasonErrorKey: [NSString stringWithFormat: @"The query has %d parameter placeholders for %lu bound values.",
+												   placeholderCount, (unsigned long)parameters.count],
+			}];
+			success = NO;
+		} else {
+			for (NSUInteger index = 0; index < parameters.count; index++) {
+				NSError *parameterError = nil;
+				if (![self bindParameter: parameters[index]
+							 toStatement: statement
+								   index: (int)index + 1
+								   error: &parameterError]) {
+					success = NO;
+					validationError = parameterError;
+					break;
+				}
+			}
+		}
 	}
 
 	if (binaryBindings.count > 0 && success) {
 		for (MADDatabaseDataBinding *databinding in binaryBindings) {
+			NSError *bindingError = databinding.error;
+			if (bindingError != nil) {
+				success = NO;
+				validationError = [NSError errorWithDomain:MADDatabaseSqlite3ErrorDomain
+													  code:MADDatabaseSqlite3ErrorValueUnrepresentable
+												  userInfo:@{
+					NSLocalizedDescriptionKey: NSLocalizedString(@"The query result is not a representable decimal.", @"Error when an exact decimal query result cannot be represented."),
+					NSLocalizedFailureReasonErrorKey: bindingError.localizedFailureReason ?: bindingError.localizedDescription ?: @"",
+					NSUnderlyingErrorKey: bindingError,
+				}];
+				break;
+			}
 			if (![self bindStatement:(void **)&statement withBindings:databinding]) {
 				success = NO;
 				validationError = [NSError errorWithDomain:NSStringFromClass([self class])
@@ -1268,8 +1457,13 @@ static void MADSqlite3LogBindViolation(MADDataType datatype, Class valueClass) {
 							NSString *reason = rowInsertError.localizedFailureReason ?: rowInsertError.localizedDescription;
 							if (reason.length > 0) info[NSLocalizedFailureReasonErrorKey] = reason;
 							if (rowInsertError != nil) info[NSUnderlyingErrorKey] = rowInsertError;
-							validationError = [NSError errorWithDomain:NSStringFromClass([self class])
-																  code:MADDatabaseSqlite3ErrorExecuteFailed
+							NSInteger errorCode = MADDatabaseSqlite3ErrorExecuteFailed;
+							if ([rowInsertError.domain isEqualToString:MADDatabaseSqlite3ErrorDomain] &&
+								rowInsertError.code == MADDatabaseSqlite3ErrorValueUnrepresentable) {
+								errorCode = MADDatabaseSqlite3ErrorValueUnrepresentable;
+							}
+							validationError = [NSError errorWithDomain:MADDatabaseSqlite3ErrorDomain
+																  code:errorCode
 															  userInfo:info];
 							break;
 						}
@@ -1578,8 +1772,17 @@ static void MADSqlite3LogBindViolation(MADDataType datatype, Class valueClass) {
 
 		case MADDataTypeNumber:
 		case MADDataTypeDouble:
-		case MADDataTypeDecimal:
 			columnValue = [[NSNumber alloc] initWithDouble: sqlite3_column_double(statement, columnCounter)];
+			break;
+
+		case MADDataTypeDecimal:
+			// Exact decimal storage is TEXT; a cast through sqlite3_column_double
+			// would lose digits (and turn huge values into infinity).  Use the
+			// declared-type reader so canonical text becomes NSDecimalNumber and
+			// legacy numeric storage stays NSNumber.
+			columnValue = [self databaseResultValue:statement
+									   columnNumber:columnCounter
+										   dataType:MADDataTypeDecimal];
 			break;
 
 		case MADDataTypeBit:
@@ -1738,7 +1941,7 @@ static void MADSqlite3LogBindViolation(MADDataType datatype, Class valueClass) {
 	NSMutableArray *result = [[NSMutableArray alloc] init];
 	BOOL success = NO;
 	sqlite3_stmt *statement = NULL;
-	char *sql = sqlite3_mprintf("SELECT tbl_name FROM main.sqlite_master WHERE type='table';");
+	char *sql = sqlite3_mprintf("SELECT tbl_name FROM main.sqlite_master WHERE type IN ('table','view');");
 	if (sqlite3_prepare_v2(_database, sql, -1, &statement, NULL) == SQLITE_OK) {
 		success = YES;
 		BOOL stop = NO;
@@ -1781,7 +1984,7 @@ static void MADSqlite3LogBindViolation(MADDataType datatype, Class valueClass) {
 	}
 	NSMutableArray *result = [[NSMutableArray alloc] init];
 	sqlite3_stmt *statement = NULL;
-	char *sql = sqlite3_mprintf("SELECT tbl_name FROM main.sqlite_master WHERE type='table';");
+	char *sql = sqlite3_mprintf("SELECT tbl_name FROM main.sqlite_master WHERE type IN ('table','view');");
 	
 	if (sqlite3_prepare_v2(_database, sql, -1, &statement, NULL) == SQLITE_OK) {
 		while (sqlite3_step(statement) == SQLITE_ROW) {
@@ -1810,6 +2013,17 @@ static void MADSqlite3LogBindViolation(MADDataType datatype, Class valueClass) {
 	}
 	NSMutableArray * __autoreleasing result = [[NSMutableArray alloc] init];
 	sqlite3_stmt *statement = NULL;
+	BOOL isView = NO;
+	sqlite3_stmt *kindStatement = NULL;
+	char *kindSQL = sqlite3_mprintf("SELECT type FROM main.sqlite_master WHERE name = %Q;", tableName.UTF8String);
+	if (kindSQL != NULL && sqlite3_prepare_v2(_database, kindSQL, -1, &kindStatement, NULL) == SQLITE_OK) {
+		if (sqlite3_step(kindStatement) == SQLITE_ROW) {
+			const char *kindText = (const char *)sqlite3_column_text(kindStatement, 0);
+			isView = kindText != NULL && strcmp(kindText, "view") == 0;
+		}
+	}
+	sqlite3_finalize(kindStatement);
+	sqlite3_free(kindSQL);
 	// table_info columns: cid, name, type, notnull, dflt_value, pk.
 	NSString *query = [[NSString alloc] initWithFormat:@"PRAGMA table_info(\"%@\");", tableName];
 	if (sqlite3_prepare_v2(_database, query.UTF8String, -1, &statement, NULL) == SQLITE_OK) {
@@ -1824,7 +2038,13 @@ static void MADSqlite3LogBindViolation(MADDataType datatype, Class valueClass) {
 			const char *typeText = (const char *)sqlite3_column_text(statement, 2);
 			NSString *nativeType = typeText != NULL ?
 				[[NSString alloc] initWithCString:typeText encoding:NSUTF8StringEncoding] : @"";
-			databaseField.fieldType = [MADDatabaseSqlite3 dataTypeForNativeType:nativeType];
+			// A view expression has no declared type; keep its type unknown so
+			// catalog-aware binding does not misclassify it as binary.
+			if (isView && nativeType.length == 0) {
+				databaseField.fieldType = MADDataTypeUnknown;
+			} else {
+				databaseField.fieldType = [MADDatabaseSqlite3 dataTypeForNativeType:nativeType];
+			}
 			// Keep the declared precision/scale (`NUMERIC(10,2)`, `NVARCHAR(70)`): the
 			// report formatter uses the scale as the default fraction count, so without
 			// it a DECIMAL column printed as an integer.
@@ -2224,10 +2444,15 @@ void mad_sqlite3Err(int rc, const char **errName, const char **errMsg) {
 			
 		case MADDataTypeNumber:
 		case MADDataTypeDouble:
-		case MADDataTypeDecimal:
 			columnValue = [[NSNumber alloc] initWithDouble: sqlite3_column_double(statement, columnCounter)];
 			break;
-			
+
+		case MADDataTypeDecimal:
+			columnValue = [self databaseResultValue:statement
+									   columnNumber:columnCounter
+										   dataType:MADDataTypeDecimal];
+			break;
+
 		case MADDataTypeBit:
 		case MADDataTypeVarChar:
 		case MADDataTypeString:

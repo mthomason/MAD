@@ -61,7 +61,7 @@ NSString *MADQueryStringAtScale(NSString *text, int16_t scale) {
 
 static NSString *MADQueryISOString(NSDate *date, MADQueryValueKind kind) {
 	NSCalendar *calendar = [[NSCalendar alloc] initWithCalendarIdentifier: NSCalendarIdentifierGregorian];
-	calendar.timeZone = [NSTimeZone timeZoneWithName: @"UTC"];
+	calendar.timeZone = [NSTimeZone timeZoneWithName: @"UTC"] ?: [NSTimeZone timeZoneForSecondsFromGMT: 0];
 	NSDateComponents *c = [calendar components:
 		NSCalendarUnitYear | NSCalendarUnitMonth | NSCalendarUnitDay |
 		NSCalendarUnitHour | NSCalendarUnitMinute | NSCalendarUnitSecond | NSCalendarUnitNanosecond
@@ -155,7 +155,11 @@ static NSString *MADQueryISOString(NSDate *date, MADQueryValueKind kind) {
 
 @end
 
-@implementation MADQueryResult
+@implementation MADQueryResult {
+	NSArray<NSArray *> *_materializedRows;
+	id<MADQueryResultRowSource> _rowSource;
+	NSError *_rowReadError;
+}
 
 - (instancetype)initWithColumns:(NSArray<MADQueryColumn *> *)columns
 						   rows:(NSArray<NSArray *> *)rows
@@ -163,14 +167,86 @@ static NSString *MADQueryISOString(NSDate *date, MADQueryValueKind kind) {
 					  truncated:(BOOL)truncated {
 	if (self = [super init]) {
 		_columns = [columns copy];
-		_rows = [rows copy];
+		_materializedRows = [rows copy];
+		_rowSource = nil;
 		_rowCount = rowCount;
 		_truncated = truncated;
 	}
 	return self;
 }
 
-- (NSUInteger)returned { return self.rows.count; }
+- (instancetype)initWithColumns:(NSArray<MADQueryColumn *> *)columns
+					   rowCount:(NSUInteger)rowCount
+					  rowSource:(id<MADQueryResultRowSource>)rowSource
+					  truncated:(BOOL)truncated {
+	if (self = [super init]) {
+		_columns = [columns copy];
+		_materializedRows = nil;
+		_rowSource = rowSource;
+		_rowCount = rowCount;
+		_truncated = truncated;
+	}
+	return self;
+}
+
+- (NSArray<NSArray *> *)rows {
+	if (_materializedRows == nil) {
+		NSUInteger count = _rowSource != nil ? _rowSource.rowCount : 0;
+		NSMutableArray *rows = [NSMutableArray arrayWithCapacity: count];
+		for (NSUInteger index = 0; index < count; index++) {
+			NSArray *row = [_rowSource rowAtIndex: index];
+			if (row == nil) {
+				NSError *readError = nil;
+				if ([_rowSource respondsToSelector: @selector(rowReadError)]) {
+					readError = [_rowSource rowReadError];
+				}
+				_rowReadError = readError;
+				NSString *reason = readError.localizedDescription.length > 0
+					? [NSString stringWithFormat: @"A result row could not be read: %@", readError.localizedDescription]
+					: @"A row source returned nil for a row inside its declared count.";
+				@throw [NSException exceptionWithName: NSInternalInconsistencyException
+											   reason: reason
+											 userInfo: readError != nil ? @{ NSUnderlyingErrorKey: readError } : nil];
+			}
+			[rows addObject: row];
+		}
+		_materializedRows = [rows copy];
+		_rowSource = nil;
+	}
+	return _materializedRows;
+}
+
+- (NSUInteger)returned {
+	if (_materializedRows != nil) return _materializedRows.count;
+	return _rowSource != nil ? _rowSource.rowCount : 0;
+}
+
+- (nullable NSArray *)rowAtIndex:(NSUInteger)index {
+	if (index >= self.returned) return nil;
+	if (_materializedRows != nil) return _materializedRows[index];
+	NSArray *row = [_rowSource rowAtIndex: index];
+	if (row == nil && _rowSource != nil) {
+		NSError *readError = nil;
+		if ([_rowSource respondsToSelector: @selector(rowReadError)]) {
+			readError = [_rowSource rowReadError];
+		}
+		if (readError == nil) {
+			readError = [NSError errorWithDomain: @"com.everydayapps.mad.madql"
+											code: 1
+										userInfo: @{ NSLocalizedDescriptionKey: NSLocalizedString(@"The result row could not be read.", @"Error when a MADQL result row source fails to return a readable row.") }];
+		}
+		_rowReadError = readError;
+	}
+	return row;
+}
+
+- (nullable NSError *)rowReadError {
+	if (_rowReadError != nil) return _rowReadError;
+	if (_rowSource != nil && [_rowSource respondsToSelector: @selector(rowReadError)]) {
+		return [_rowSource rowReadError];
+	}
+	return nil;
+}
 
 - (NSUInteger)indexOfColumnWithKey:(NSString *)key {
 	NSUInteger index = 0;

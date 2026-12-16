@@ -78,6 +78,19 @@ FOUNDATION_EXPORT NSString *MADQueryStringAtScale(NSString *text, int16_t scale)
 
 @end
 
+/// Lazy row storage behind a result.  Row indexes are zero-based and below the
+/// source's `rowCount`; each row holds values in column order.
+@protocol MADQueryResultRowSource <NSObject>
+- (NSUInteger)rowCount;
+/// Returns the row, or nil when the index is out of range or the backing
+/// storage could not be read.  A source that can fail should also implement
+/// `rowReadError` so callers can distinguish a read failure from end of data.
+- (nullable NSArray *)rowAtIndex:(NSUInteger)index;
+@optional
+/// A value-free error describing the most recent failed row read, if any.
+- (nullable NSError *)rowReadError;
+@end
+
 /// An ordered result.  `rowCount` is the total when the executor knows it and
 /// `rows.count` otherwise; `truncated` says rows were withheld by a limit.
 @interface MADQueryResult : NSObject
@@ -85,15 +98,41 @@ FOUNDATION_EXPORT NSString *MADQueryStringAtScale(NSString *text, int16_t scale)
 - (instancetype)initWithColumns:(NSArray<MADQueryColumn *> *)columns
 						   rows:(NSArray<NSArray *> *)rows
 					   rowCount:(NSUInteger)rowCount
-					  truncated:(BOOL)truncated NS_DESIGNATED_INITIALIZER;
+					  truncated:(BOOL)truncated;
+
+/// A result backed by a row source read on demand.  The source's `rowCount`
+/// is the returned row count; `rowCount` is the full result's row count.  A
+/// source may own temporary storage (for example the private SQLite result
+/// workspace); materializing `rows` releases the source and its storage, and
+/// the source is released when the result is deallocated.
+- (instancetype)initWithColumns:(NSArray<MADQueryColumn *> *)columns
+					   rowCount:(NSUInteger)rowCount
+					  rowSource:(id<MADQueryResultRowSource>)rowSource
+					  truncated:(BOOL)truncated;
+
 - (instancetype)init NS_UNAVAILABLE;
 + (instancetype)new NS_UNAVAILABLE;
 
 @property (readonly, copy, nonatomic) NSArray<MADQueryColumn *> *columns;
+/// Materializes every returned row for callers that need the whole array.
+/// Callers that visit large results should use `rowAtIndex:` instead.  Raises
+/// `NSInternalInconsistencyException` if a row source returns nil for an index
+/// inside its declared count.
 @property (readonly, copy, nonatomic) NSArray<NSArray *> *rows;
 @property (readonly, nonatomic) NSUInteger rowCount;
 @property (readonly, nonatomic) NSUInteger returned;
 @property (readonly, nonatomic) BOOL truncated;
+
+/// One returned row, or nil when `index` is out of range or its backing
+/// storage could not be read.  Does not force a lazy result to materialize
+/// its other rows.  After a nil result for an in-range index, `rowReadError`
+/// describes the storage/read failure when one is available.
+- (nullable NSArray *)rowAtIndex:(NSUInteger)index;
+
+/// The value-free error for the most recent failed row read, or nil when no
+/// read failure has occurred.  Callers that use `rowAtIndex:` must check this
+/// after a nil row inside `returned` instead of treating the row as absent.
+- (nullable NSError *)rowReadError;
 
 /// The published generation token when the result came from a document cache.
 @property (copy, nonatomic, nullable) NSString *generation;

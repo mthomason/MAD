@@ -10,12 +10,16 @@ the lab's live endpoints), runs the tool, and verifies the portable documents.
 from __future__ import annotations
 
 import argparse
+import bz2
+import io
 import json
 import os
 import re
 import shutil
+import sqlite3
 import subprocess
 import sys
+import tarfile
 import tempfile
 import time
 from pathlib import Path
@@ -228,6 +232,51 @@ def build(state_dir: Path, scale: str, mode: str, outputs: dict | None = None) -
     return summary
 
 
+def default_distribution_directory() -> Path:
+    return live.repo_root() / "Samples" / "Reports" / "Payroll"
+
+
+def build_distribution(out_dir: Path) -> dict:
+    """Rebuilds the four redistributable samples and their local SQLite files.
+
+    The sources use deterministic synthetic employee records (same employee ids
+    and totals as the small lab fixture) so the folder contains no third-party
+    data.  Source bindings are rewritten to bare filenames beside each .mad.
+    """
+    if not TOOL.exists():
+        raise SampleError(f"native sample maker missing: {TOOL}; run TestDatabase/payroll/build-tools.sh maker")
+    out_dir = out_dir.resolve()
+    out_dir.mkdir(parents=True, exist_ok=True)
+    employees = recipe.synthetic_employees()
+    source_info = generate.write_distribution_sources(out_dir, "small", employees)
+    sources = {}
+    for key in ("postings", "employees", "assignments", "centers"):
+        sources[key] = {"driver": "sqlite3", "file": source_info["files"][key]}
+    sources["periods"] = {"driver": "sqlite3", "file": source_info["files"]["employees"]}
+    sources["budgets"] = {"driver": "sqlite3", "file": source_info["files"]["centers"]}
+    built = []
+    with tempfile.TemporaryDirectory(prefix="mad-payroll-distribution-") as temporary:
+        config_path = Path(temporary) / "config.json"
+        config = {"mode": "sqlite", "variant": "base", "scale": "small", "sources": sources}
+        config_path.write_text(json.dumps(config, indent="\t") + "\n", encoding="utf-8")
+        os.chmod(config_path, 0o600)
+        for family in FAMILIES:
+            run_maker(out_dir, config_path, family, "base")
+            built.append(FAMILY_FILES[family])
+    leftovers = [path.name for path in out_dir.iterdir()
+                 if path.name.startswith((".leaf-", ".single-"))]
+    if leftovers:
+        raise SampleError("sample maker left temporary files: " + ", ".join(sorted(leftovers)))
+    return {
+        "mode": "distribution",
+        "out": str(out_dir),
+        "documents": built,
+        "sources": source_info["files"],
+        "rows": source_info["rows"],
+        "finishedAt": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+    }
+
+
 # ---------------------------------------------------------------- verifying ---
 
 def _run_cli(cli: str, args: list[str], check: bool = True):
@@ -338,10 +387,14 @@ def _verify_entry(cli, doc, expected_entry, domain, columns, sort_kind, check, l
     return payload
 
 
-def _rendered_lines(cli, doc):
+def _rendered_pages(cli, doc):
     exported = _run_cli(cli, ["export", str(doc), "--format", "json-report"])
     report = json.loads(exported.stdout)
     return report.get("report", {}).get("pages", [])
+
+
+def _rendered_lines(cli, doc):
+    return _rendered_pages(cli, doc)
 
 
 def _line_texts(section):
@@ -351,27 +404,63 @@ def _line_texts(section):
     return texts
 
 
+def _section_texts(section):
+    return [line.get("text", "") for row in section.get("rows", [])
+            for line in row.get("lines", [])]
+
+
+def _nonempty_texts(section):
+    return [text for text in _section_texts(section) if text != ""]
+
+
+def _section_entries(section):
+    entries = []
+    for row in section.get("rows", []):
+        for line in row.get("lines", []):
+            frame = line.get("frame") or [0.0, 0.0, 0.0, 0.0]
+            try:
+                x, y, w, h = (float(frame[i]) for i in range(4))
+            except (TypeError, ValueError, IndexError):
+                x = y = w = h = 0.0
+            entries.append({"text": line.get("text", ""), "x": x, "y": y, "w": w, "h": h,
+                            "centerY": y + h / 2.0})
+    return entries
+
+
+def _sections_of_type(pages, section_type, level=None, visible=True):
+    sections = []
+    for page in pages:
+        for section in page.get("sections", []):
+            if section.get("type") != section_type:
+                continue
+            if level is not None and section.get("groupLevel") != level:
+                continue
+            if visible is not None and bool(section.get("visible", True)) != visible:
+                continue
+            sections.append(section)
+    return sections
+
+
+def _values_on_label_row(section, label_text, min_x):
+    entries = _section_entries(section)
+    label = next((entry for entry in entries if entry["text"] == label_text), None)
+    if label is None:
+        return None, []
+    values = [entry for entry in entries
+              if entry is not label and entry["text"] != "" and entry["x"] >= min_x
+              and abs(entry["centerY"] - label["centerY"]) <= 2.5]
+    values.sort(key=lambda entry: (entry["x"], entry["y"]))
+    return label, [entry["text"] for entry in values]
+
+
 def _usd(cents):
     sign = "-" if cents < 0 else ""
     value = abs(int(cents))
     return f"{sign}${value // 100:,}.{value % 100:02d}"
 
 
-def verify_sqlite(state_dir: Path, scale: str, cli: str | None = None) -> dict:
-    cli = cli or os.environ.get("MAD_PAYROLL_CLI", str(DEFAULT_CLI))
-    expected = json.loads((state_dir / f"expected-{scale}.json").read_text(encoding="utf-8"))
-    out_root = state_dir / "samples"
-    checks = []
-
-    def check(name, ok, detail=""):
-        checks.append({"name": name, "ok": bool(ok), "detail": detail})
-        if not ok:
-            raise SampleError(f"sample verification failed: {name}: {detail}")
-
-    doc_dir = out_root / "sqlite"
-    domain_base = f"payroll:{recipe.RECIPE_ID}:{scale}"
-
-    # Base documents, row content against the independent oracle, then the
+def _verify_base_documents(cli, doc_dir: Path, expected: dict, domain_base: str, check) -> None:
+    # Base documents: row content against the independent oracle, then the
     # rendered report (group headers, subtotals and totals from the layout).
     flagship_payload = _verify_entry(
         cli, doc_dir / FAMILY_FILES["flagship"],
@@ -390,34 +479,28 @@ def verify_sqlite(state_dir: Path, scale: str, cli: str | None = None) -> dict:
     check("flagship.grandTotal",
           sum(item["cents"] for item in flagship_totals.values()) == expected["flagship"]["summary"]["grandTotalCents"],
           "grand total differs")
-    pages = _rendered_lines(cli, doc_dir / FAMILY_FILES["flagship"])
-    region_headers = []
-    region_footers = []
-    grand = []
-    for page in pages:
-        for section in page.get("sections", []):
-            if section.get("type") == "GroupHeader" and section.get("groupLevel") == 0:
-                for texts in _line_texts(section):
-                    region_headers.append(texts[1] if len(texts) > 1 else "")
-            if section.get("type") == "GroupFooter" and section.get("groupLevel") == 0:
-                for texts in _line_texts(section):
-                    region_footers.append(texts)
-            if section.get("type") == "ReportFooter":
-                for texts in _line_texts(section):
-                    if "Grand total" in texts:
-                        grand.append(texts)
+    pages = _rendered_pages(cli, doc_dir / FAMILY_FILES["flagship"])
+    expected_regions = expected["flagship"]["summary"]["regionTotals"]
+    region_headers = [_nonempty_texts(section)
+                      for section in _sections_of_type(pages, "GroupHeader", level=0)]
     check("flagship.renderedRegionHeaders",
-          region_headers == ["1", "2", "3", "4", "5"], f"observed {region_headers}")
+          region_headers == [["Region", str(r["regionId"])] for r in expected_regions],
+          f"observed {region_headers}")
+    region_footers = [_nonempty_texts(section)
+                      for section in _sections_of_type(pages, "GroupFooter", level=0)]
     check("flagship.renderedRegionFooters",
-          len(region_footers) == 5
-          and [int(texts[2]) for texts in region_footers] == [r["grossCents"] for r in expected["flagship"]["summary"]["regionTotals"]]
-          and [texts[3] for texts in region_footers] == [_usd(r["grossCents"]) for r in expected["flagship"]["summary"]["regionTotals"]],
+          len(region_footers) == len(expected_regions)
+          and region_footers == [["Region subtotal", str(r["grossCents"]), _usd(r["grossCents"])]
+                                 for r in expected_regions],
           f"observed {region_footers}")
+    grand = _sections_of_type(pages, "ReportFooter")
+    expected_grand = expected["flagship"]["summary"]["grandTotalCents"]
+    expected_postings = expected["flagship"]["nodes"]["PayrollAllocation"]["rows"]
     check("flagship.renderedGrandTotal",
           len(grand) == 1
-          and int(grand[0][2]) == expected["flagship"]["summary"]["grandTotalCents"]
-          and grand[0][3] == _usd(expected["flagship"]["summary"]["grandTotalCents"]),
-          f"observed {grand}")
+          and _nonempty_texts(grand[0]) == ["Grand total", "Postings", str(expected_postings),
+                                            str(expected_grand), _usd(expected_grand)],
+          f"observed {[_nonempty_texts(section) for section in grand]}")
 
     control_payload = _verify_entry(
         cli, doc_dir / FAMILY_FILES["control"],
@@ -434,55 +517,46 @@ def verify_sqlite(state_dir: Path, scale: str, cli: str | None = None) -> dict:
                         for item in expected["controlStatement"]["periodTotals"]}
     check("control.periodTotals", period_totals == expected_periods,
           f"observed {period_totals} expected {expected_periods}")
-    pages = _rendered_lines(cli, doc_dir / FAMILY_FILES["control"])
-    period_footers = []
-    control_grand = []
-    for page in pages:
-        for section in page.get("sections", []):
-            if section.get("type") == "GroupFooter" and section.get("groupLevel") == 0:
-                for texts in _line_texts(section):
-                    period_footers.append(texts)
-            if section.get("type") == "ReportFooter":
-                for texts in _line_texts(section):
-                    if "Grand total" in texts:
-                        control_grand.append(texts)
+    pages = _rendered_pages(cli, doc_dir / FAMILY_FILES["control"])
+    period_footers = [_nonempty_texts(section)
+                      for section in _sections_of_type(pages, "GroupFooter", level=0)]
     check("control.renderedPeriodFooters",
-          [int(texts[3]) for texts in period_footers] == [item["PeriodGrossCents"] for item in expected["controlStatement"]["periodTotals"]]
-          and [texts[4] for texts in period_footers] == [_usd(item["PeriodGrossCents"]) for item in expected["controlStatement"]["periodTotals"]],
+          period_footers == [["Period total", "Postings", str(item["PostingCount"]),
+                              str(item["PeriodGrossCents"]), _usd(item["PeriodGrossCents"])]
+                             for item in expected["controlStatement"]["periodTotals"]],
           f"observed {period_footers}")
+    control_grand = _sections_of_type(pages, "ReportFooter")
+    control_grand_cents = expected["controlStatement"]["grandTotalCents"]
+    control_postings = sum(item["PostingCount"] for item in expected["controlStatement"]["periodTotals"])
     check("control.renderedGrandTotal",
           len(control_grand) == 1
-          and int(control_grand[0][3]) == expected["controlStatement"]["grandTotalCents"]
-          and control_grand[0][4] == _usd(expected["controlStatement"]["grandTotalCents"]),
-          f"observed {control_grand}")
+          and _nonempty_texts(control_grand[0]) == ["Grand total", "Postings", str(control_postings),
+                                                    str(control_grand_cents), _usd(control_grand_cents)],
+          f"observed {[_nonempty_texts(section) for section in control_grand]}")
     check("control.repeatedTotalIsNotSummed",
           sum(item["cents"] for item in period_totals.values()) == expected["controlStatement"]["grandTotalCents"]
           and expected["controlStatement"]["wrongSumOfRepeatedPeriodTotalsCents"] != expected["controlStatement"]["grandTotalCents"],
           "repeated total check")
 
-    exceptions_payload = _verify_entry(
+    _verify_entry(
         cli, doc_dir / FAMILY_FILES["exceptions"],
         expected["exceptions"]["variants"]["base"]["full"],
         domain_base + ":exceptions-base.PayrollAllocation",
         oracle_mod.ALLOCATION_COLS, "allocation", check, "exceptions")
-    pages = _rendered_lines(cli, doc_dir / FAMILY_FILES["exceptions"])
-    exception_footers = []
-    exception_grand = []
-    for page in pages:
-        for section in page.get("sections", []):
-            if section.get("type") == "GroupFooter" and section.get("groupLevel") == 0:
-                for texts in _line_texts(section):
-                    exception_footers.append(texts)
-            if section.get("type") == "ReportFooter":
-                for texts in _line_texts(section):
-                    if "Grand total" in texts:
-                        exception_grand.append(texts)
+    pages = _rendered_pages(cli, doc_dir / FAMILY_FILES["exceptions"])
+    exception_regions = expected["exceptions"]["variants"]["base"]["summary"]["regionTotals"]
+    exception_region_footers = [_nonempty_texts(section)
+                                for section in _sections_of_type(pages, "GroupFooter", level=0)]
+    check("exceptions.renderedRegionFooters",
+          exception_region_footers == [["Region subtotal", str(r["grossCents"]), _usd(r["grossCents"])]
+                                       for r in exception_regions],
+          f"observed {exception_region_footers}")
+    exception_grand = _sections_of_type(pages, "ReportFooter")
     base_grand = expected["exceptions"]["variants"]["base"]["summary"]["grandTotalCents"]
     check("exceptions.renderedGrandTotal",
           len(exception_grand) == 1
-          and int(exception_grand[0][2]) == base_grand
-          and exception_grand[0][3] == _usd(base_grand),
-          f"observed {exception_grand}")
+          and _nonempty_texts(exception_grand[0]) == ["Grand total", str(base_grand), _usd(base_grand)],
+          f"observed {[_nonempty_texts(section) for section in exception_grand]}")
 
     budget_payload = _verify_entry(
         cli, doc_dir / FAMILY_FILES["budget"],
@@ -498,54 +572,101 @@ def verify_sqlite(state_dir: Path, scale: str, cli: str | None = None) -> dict:
         key = (cell["RegionId"], cell["PeriodCode"])
         check(f"budget.grain.{key}", len(seen_budgets.get(key, set())) == 1,
               f"budget values {seen_budgets.get(key)}")
-    pages = _rendered_lines(cli, doc_dir / FAMILY_FILES["budget"])
-    budget_period_footers = []
-    budget_region_footers = []
-    budget_grand = []
-    for page in pages:
-        for section in page.get("sections", []):
-            texts_list = _line_texts(section)
-            if section.get("type") == "GroupFooter" and section.get("groupLevel") == 1:
-                budget_period_footers.extend(texts_list)
-            if section.get("type") == "GroupFooter" and section.get("groupLevel") == 0:
-                budget_region_footers.extend(texts_list)
-            if section.get("type") == "ReportFooter":
-                for texts in texts_list:
-                    if "Grand total actual" in texts:
-                        budget_grand.append(texts)
-    expected_budget_by_cell = {(c["RegionId"], c["PeriodCode"]): c for c in expected["budgetReview"]["cells"]}
-    budget_period_ok = len(budget_period_footers) == len(expected_budget_by_cell)
+    pages = _rendered_pages(cli, doc_dir / FAMILY_FILES["budget"])
+    expected_columns = ["Posting #", "Employee", "Cost center", "Period", "Gross (cents)", "Gross (USD)"]
+    page_headers = [_nonempty_texts(section)
+                    for section in _sections_of_type(pages, "PageHeader")]
+    check("budget.pageHeaderColumns",
+          len(page_headers) > 0 and all(texts == expected_columns for texts in page_headers),
+          f"observed {page_headers[:1]}")
+    body_sections = _sections_of_type(pages, "Body")
+    budget_amounts = {_usd(cell["BudgetCents"]) for cell in expected["budgetReview"]["cells"]
+                      if cell["BudgetCents"] is not None and cell["BudgetCents"] != 0}
+    check("budget.detailHasNoBudgetColumn",
+          len(body_sections) > 0
+          and all(len(_nonempty_texts(section)) == 6 for section in body_sections)
+          and not any(text in budget_amounts for section in body_sections
+                      for text in _section_texts(section)),
+          f"observed body sample {[_nonempty_texts(s) for s in body_sections[:1]]}")
+    visible_period_headers = _sections_of_type(pages, "GroupHeader", level=1, visible=True)
+    check("budget.periodHeaderHidden", not visible_period_headers,
+          f"observed {len(visible_period_headers)} visible period headers")
+
+    cells = expected["budgetReview"]["cells"]
+    period_footers = _sections_of_type(pages, "GroupFooter", level=1)
+    budget_period_ok = len(period_footers) == len(cells)
+    seen_cells = []
     if budget_period_ok:
-        for texts in budget_period_footers:
-            actual_cents = int(texts[2])
-            budget_text = texts[4] if len(texts) > 4 else ""
-            matches = [c for c in expected["budgetReview"]["cells"] if c["ActualCents"] == actual_cents]
-            if not matches:
+        for section in period_footers:
+            actual_label, actual_values = _values_on_label_row(
+                section, "Period total actual", min_x=400)
+            budget_label, budget_values = _values_on_label_row(
+                section, "Budget target (USD) for this region and period", min_x=400)
+            if actual_label is None or budget_label is None or len(actual_values) != 2:
+                budget_period_ok = False
+                break
+            actual_cents_text, actual_usd = actual_values
+            matches = [cell for cell in cells if str(cell["ActualCents"]) == actual_cents_text]
+            if len(matches) != 1:
                 budget_period_ok = False
                 break
             cell = matches[0]
-            if cell["BudgetAmount"] is None:
-                if budget_text not in ("", "$0.00") and budget_text.strip() != "":
-                    budget_period_ok = False
-                    break
-            elif budget_text != _usd(cell["BudgetCents"]):
+            if actual_usd != _usd(cell["ActualCents"]):
                 budget_period_ok = False
                 break
+            if cell["BudgetCents"] is None:
+                if budget_values:
+                    budget_period_ok = False
+                    break
+            elif budget_values != [_usd(cell["BudgetCents"])]:
+                budget_period_ok = False
+                break
+            seen_cells.append((cell["RegionId"], cell["PeriodCode"]))
+        if sorted(seen_cells) != sorted((cell["RegionId"], cell["PeriodCode"]) for cell in cells):
+            budget_period_ok = False
     check("budget.renderedPeriodFooters", budget_period_ok,
-          f"observed {budget_period_footers[:4]} expected {len(expected_budget_by_cell)} cells")
+          f"observed {[_nonempty_texts(section) for section in period_footers[:4]]} "
+          f"expected {len(cells)} cells")
+    budget_grand = _sections_of_type(pages, "ReportFooter")
     budget_grand_cents = expected["budgetReview"]["detail"]["summary"]["grandTotalCents"]
     check("budget.renderedGrandTotal",
           len(budget_grand) == 1
-          and int(budget_grand[0][2]) == budget_grand_cents
-          and budget_grand[0][3] == _usd(budget_grand_cents),
-          f"observed {budget_grand}")
-    expected_budget_regions = {c["RegionId"] for c in expected["budgetReview"]["cells"]}
+          and _nonempty_texts(budget_grand[0]) == ["Grand total actual", str(budget_grand_cents),
+                                                    _usd(budget_grand_cents)],
+          f"observed {[_nonempty_texts(section) for section in budget_grand]}")
+    expected_region_cents = {}
+    for cell in cells:
+        expected_region_cents[cell["RegionId"]] = (expected_region_cents.get(cell["RegionId"], 0)
+                                                   + cell["ActualCents"])
+    region_footers = _sections_of_type(pages, "GroupFooter", level=0)
+    expected_region_texts = [["Region total actual (budgets are shown per period)",
+                              str(cents), _usd(cents)]
+                             for _region, cents in sorted(
+                                 expected_region_cents.items(),
+                                 key=lambda item: (item[0] is None, item[0]))]
+    actual_region_texts = [_nonempty_texts(section) for section in region_footers]
     check("budget.regionFootersPresent",
-          len(budget_region_footers) == len(expected_budget_regions),
-          f"observed {len(budget_region_footers)} region footers for {len(expected_budget_regions)} regions")
+          len(region_footers) == len(expected_region_cents),
+          f"observed {len(region_footers)} region footers for {len(expected_region_cents)} regions")
     check("budget.regionFooterHasNoBudget",
-          len(budget_region_footers) > 0 and all(len(texts) <= 5 for texts in budget_region_footers),
-          f"observed {budget_region_footers[:2]}")
+          actual_region_texts == expected_region_texts,
+          f"observed {actual_region_texts[:2]} expected {expected_region_texts[:2]}")
+
+
+def verify_sqlite(state_dir: Path, scale: str, cli: str | None = None) -> dict:
+    cli = cli or os.environ.get("MAD_PAYROLL_CLI", str(DEFAULT_CLI))
+    expected = json.loads((state_dir / f"expected-{scale}.json").read_text(encoding="utf-8"))
+    out_root = state_dir / "samples"
+    checks = []
+
+    def check(name, ok, detail=""):
+        checks.append({"name": name, "ok": bool(ok), "detail": detail})
+        if not ok:
+            raise SampleError(f"sample verification failed: {name}: {detail}")
+
+    doc_dir = out_root / "sqlite"
+    domain_base = f"payroll:{recipe.RECIPE_ID}:{scale}"
+    _verify_base_documents(cli, doc_dir, expected, domain_base, check)
 
     # Variant documents: flagship variants in sqlite-variants/<name>, exceptions
     # variants in the same directory.  The oracle's exceptions.empty_employees
@@ -582,6 +703,92 @@ def verify_sqlite(state_dir: Path, scale: str, cli: str | None = None) -> dict:
     (state_dir / f"samples-sqlite-verify-{scale}.json").write_text(
         json.dumps(report, indent="\t") + "\n", encoding="utf-8")
     return report
+
+
+def _store_sqlite_bytes(mad_path: Path) -> bytes:
+    data = mad_path.read_bytes()
+    if not data.startswith(b"MADFILE"):
+        raise SampleError(f"{mad_path.name} is not a portable MAD document")
+    offset = data.find(b"BZh9")
+    if offset < 0:
+        raise SampleError(f"{mad_path.name} has no compressed store archive")
+    with bz2.BZ2File(io.BytesIO(data[offset:])) as handle:
+        archive_bytes = handle.read()
+    with tarfile.open(fileobj=io.BytesIO(archive_bytes)) as archive:
+        try:
+            member = archive.getmember("StoreContent/store.sqlite")
+        except KeyError as exc:
+            raise SampleError(f"{mad_path.name} has no StoreContent/store.sqlite") from exc
+        extracted = archive.extractfile(member)
+        if extracted is None:
+            raise SampleError(f"{mad_path.name} store member is not a file")
+        return extracted.read()
+
+
+def _verify_distribution_documents(out_dir: Path, check) -> None:
+    expected_docs = set(FAMILY_FILES.values())
+    expected_sqlite = set(SQLITE_FILES.values())
+    files = {path.name for path in out_dir.iterdir() if path.is_file()}
+    check("distribution.documentsPresent", expected_docs <= files,
+          f"missing {sorted(expected_docs - files)}")
+    check("distribution.sourcesPresent", expected_sqlite <= files,
+          f"missing {sorted(expected_sqlite - files)}")
+    extra = {name for name in files if name.endswith((".mad", ".sqlite3"))} - expected_docs - expected_sqlite
+    check("distribution.noExtraDataFiles", not extra and "reference.sqlite3" not in files,
+          f"extra {sorted(extra)}")
+    leftovers = sorted(name for name in files if name.startswith((".leaf-", ".single-")))
+    check("distribution.noTemporaryLeaves", not leftovers, f"leftovers {leftovers}")
+    forbidden_paths = [str(out_dir).encode("utf-8"), str(live.repo_root()).encode("utf-8"),
+                       b"/Users/", b"/private/", b"/tmp/", b"password"]
+    for name in sorted(expected_docs):
+        doc = out_dir / name
+        raw = _store_sqlite_bytes(doc)
+        with tempfile.TemporaryDirectory(prefix="mad-payroll-store-") as temporary:
+            store_path = Path(temporary) / "store.sqlite"
+            store_path.write_bytes(raw)
+            connection = sqlite3.connect(store_path)
+            try:
+                rows = connection.execute(
+                    "SELECT dbname, host, server, url, domain, key FROM RptqDatabaseCredentals").fetchall()
+            finally:
+                connection.close()
+        names = {row[0] for row in rows}
+        bad_rows = [row for row in rows
+                    if row[0] not in expected_sqlite
+                    or any(value not in (None, "") for value in row[1:5])
+                    or row[5] != f"(Sqlite 3)[{row[0]}]"]
+        leaks = [marker.decode("utf-8", "replace").lower() for marker in forbidden_paths
+                 if marker in raw or (marker == b"password" and marker in raw.lower())]
+        check(f"distribution.bindings.{name}",
+              len(rows) > 0 and names == expected_sqlite and not bad_rows,
+              f"rows {rows}")
+        check(f"distribution.noAbsolutePaths.{name}", not leaks, f"found {leaks}")
+
+
+def verify_distribution(out_dir: Path | None = None, cli: str | None = None) -> dict:
+    cli = cli or os.environ.get("MAD_PAYROLL_CLI", str(DEFAULT_CLI))
+    out_dir = (out_dir or default_distribution_directory()).resolve()
+    expected = oracle_mod.generate_expected(
+        "small", recipe.synthetic_employees(),
+        sections=["flagship", "control", "exceptions", "budget"])
+    checks = []
+
+    def check(name, ok, detail=""):
+        checks.append({"name": name, "ok": bool(ok), "detail": detail})
+        if not ok:
+            raise SampleError(f"distribution verification failed: {name}: {detail}")
+
+    _verify_distribution_documents(out_dir, check)
+    _verify_base_documents(cli, out_dir, expected, f"payroll:{recipe.RECIPE_ID}:small", check)
+    return {
+        "ok": True,
+        "mode": "distribution",
+        "out": str(out_dir),
+        "checks": len(checks),
+        "verifiedAt": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+        "results": checks,
+    }
+
 
 LEAF_SOURCE_KEYS = {
     "Payroll postings": "postings",
@@ -832,7 +1039,10 @@ def verify_live(state_dir: Path, scale: str, cli: str | None = None) -> dict:
 
 def main(argv: list[str]) -> int:
     parser = argparse.ArgumentParser(description="Payroll sample builder")
-    parser.add_argument("command", choices=["build", "verify-sqlite", "verify-live"])
+    parser.add_argument("command", choices=[
+        "build", "verify-sqlite", "verify-live",
+        "build-distribution", "verify-distribution",
+    ])
     parser.add_argument("--state", default=str(live.default_state()))
     parser.add_argument("--scale", choices=sorted(recipe.SCALES), default="small")
     parser.add_argument("--mode", choices=["sqlite", "live", "all"], default="all")
@@ -847,8 +1057,14 @@ def main(argv: list[str]) -> int:
             result = build(state_dir, args.scale, args.mode, outputs=outputs)
         elif args.command == "verify-sqlite":
             result = verify_sqlite(state_dir, args.scale, cli=args.cli)
-        else:
+        elif args.command == "verify-live":
             result = verify_live(state_dir, args.scale, cli=args.cli)
+        elif args.command == "build-distribution":
+            result = build_distribution(Path(args.out).resolve() if args.out
+                                        else default_distribution_directory())
+        else:
+            result = verify_distribution(Path(args.out).resolve() if args.out else None,
+                                         cli=args.cli)
         print(json.dumps(result, indent="\t"))
         return 0
     except SampleError as error:

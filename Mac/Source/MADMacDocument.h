@@ -16,6 +16,10 @@ NS_ASSUME_NONNULL_BEGIN
 
 extern NSNotificationName const MADMacDocumentDidMutateNotification;
 extern NSNotificationName const MADMacDocumentDidRefreshNotification;
+/// The document `refreshGeneration` of the refresh that posted
+/// `MADMacDocumentDidRefreshNotification`, in its userInfo.  Always present when the
+/// notification is posted; a superseded refresh does not post.
+extern NSString * const MADMacDocumentRefreshGenerationKey;
 /// The error a failed refresh finished with, in `MADMacDocumentDidRefreshNotification`'s
 /// userInfo.  Absent when the refresh succeeded or was superseded.
 extern NSString * const MADMacDocumentRefreshErrorKey;

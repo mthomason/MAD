@@ -14,6 +14,7 @@
 #include <limits.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 
 #import <MADQL/MADQueryResult.h>
 #import "MADCLIRowOutput.h"
@@ -717,6 +718,138 @@ static void MADCTestStreamingWriters(void) {
 	MADCTestExpect(partial.length < csvMaterialized.length, @"the failed stream did not emit the rest of the result");
 }
 
+static NSUInteger MADCTestStdoutSpoolCount(void) {
+	NSArray<NSString *> *names = [[NSFileManager defaultManager]
+		contentsOfDirectoryAtPath: NSTemporaryDirectory() error: NULL];
+	NSUInteger count = 0;
+	for (NSString *name in names) {
+		if ([name hasPrefix: @"mad-cli-stdout-"] && [name hasSuffix: @".spool"]) {
+			count++;
+		}
+	}
+	return count;
+}
+
+static void MADCTestStdoutSpool(void) {
+	NSUInteger before = MADCTestStdoutSpoolCount();
+
+	char *buffer = NULL;
+	size_t size = 0;
+	FILE *output = open_memstream(&buffer, &size);
+	MADCTestExpect(output != NULL, @"could open the stdout test stream");
+	if (output == NULL) return;
+	NSError *error = MADCLIWriteContentAtomicallyToStdout(output,
+		^NSError * _Nullable(FILE *file) {
+			fputs("héllo\n", file);
+			return nil;
+		});
+	fclose(output);
+	MADCTestExpect(error == nil, @"atomic stdout write succeeds");
+	MADCTestExpect(buffer != NULL && size == strlen("héllo\n") &&
+		memcmp(buffer, "héllo\n", size) == 0, @"atomic stdout writes exact bytes");
+	free(buffer);
+	MADCTestEqualUnsigned(MADCTestStdoutSpoolCount(), before,
+		@"successful stdout write removes its owned spool");
+
+	NSError *failure = [NSError errorWithDomain: @"MADTest" code: 7 userInfo: nil];
+	buffer = NULL;
+	size = 0;
+	output = open_memstream(&buffer, &size);
+	MADCTestExpect(output != NULL, @"could open the stdout test stream");
+	if (output == NULL) return;
+	error = MADCLIWriteContentAtomicallyToStdout(output,
+		^NSError * _Nullable(FILE *file) {
+			fputs("partial", file);
+			return failure;
+		});
+	fclose(output);
+	MADCTestExpect(error == failure, @"a writer failure propagates from stdout staging");
+	MADCTestExpect(size == 0, @"a writer failure emits nothing to stdout");
+	free(buffer);
+	MADCTestEqualUnsigned(MADCTestStdoutSpoolCount(), before,
+		@"failed stdout write removes its owned spool");
+
+	BOOL caught = NO;
+	buffer = NULL;
+	size = 0;
+	output = open_memstream(&buffer, &size);
+	MADCTestExpect(output != NULL, @"could open the stdout test stream");
+	if (output == NULL) return;
+	@try {
+		(void)MADCLIWriteContentAtomicallyToStdout(output,
+			^NSError * _Nullable(FILE *file) {
+				fputs("partial", file);
+				[NSException raise: @"MADTest" format: @"writer raised"];
+				return nil;
+			});
+	} @catch (NSException *exception) {
+		caught = [exception.name isEqualToString: @"MADTest"];
+	}
+	fclose(output);
+	MADCTestExpect(caught, @"a writer exception propagates from stdout staging");
+	MADCTestExpect(size == 0, @"a writer exception emits nothing to stdout");
+	free(buffer);
+	MADCTestEqualUnsigned(MADCTestStdoutSpoolCount(), before,
+		@"raised stdout write removes its owned spool");
+}
+
+@interface MADCTestFailingRowSource : NSObject <MADQueryResultRowSource>
+@end
+
+@implementation MADCTestFailingRowSource
+
+- (NSUInteger)rowCount { return 2; }
+
+- (nullable NSArray *)rowAtIndex:(NSUInteger)index {
+	if (index == 0) return @[@1];
+	return nil;
+}
+
+- (nullable NSError *)rowReadError {
+	return [NSError errorWithDomain: @"MADTest" code: 9
+						   userInfo: @{ NSLocalizedDescriptionKey: @"row storage failed" }];
+}
+
+@end
+
+static void MADCTestRowReadErrorPropagation(void) {
+	MADQueryColumn *column = [[MADQueryColumn alloc] initWithKey: @"id" name: @"id" kind: MADQueryValueKindInteger];
+	MADQueryResult *result = [[MADQueryResult alloc] initWithColumns: @[column]
+															 rowCount: 2
+															rowSource: [[MADCTestFailingRowSource alloc] init]
+															truncated: NO];
+	MADCTestExpect([result rowAtIndex: 0] != nil, @"the first lazy row reads");
+	MADCTestExpect([result rowAtIndex: 1] == nil, @"the failing lazy row reports nil");
+	MADCTestExpect([result rowReadError] != nil, @"the lazy row records its read error");
+	MADCTestContains([result rowReadError].localizedDescription, @"row storage failed",
+					 @"the row read error preserves its detail");
+
+	char *buffer = NULL;
+	size_t size = 0;
+	FILE *output = open_memstream(&buffer, &size);
+	MADCTestExpect(output != NULL, @"could open the table output stream");
+	if (output == NULL) return;
+	NSError *tableError = [MADCLITableWriter writeResult: result options: nil toFile: output];
+	fclose(output);
+	MADCTestExpect(tableError != nil, @"the table writer fails on a lazy row read error");
+	MADCTestContains(tableError.localizedDescription ?: @"", @"row storage failed",
+					 @"the table writer propagates the row read error");
+	MADCTestExpect(size == 0, @"a failed table page writes no NULL-filled rows");
+	free(buffer);
+
+	MADQueryResult *materializing = [[MADQueryResult alloc] initWithColumns: @[column]
+																   rowCount: 2
+																  rowSource: [[MADCTestFailingRowSource alloc] init]
+																  truncated: NO];
+	BOOL threw = NO;
+	@try {
+		(void)materializing.rows;
+	} @catch (NSException *exception) {
+		threw = [exception.reason containsString: @"row storage failed"];
+	}
+	MADCTestExpect(threw, @"materializing rows raises with the read error detail");
+}
+
 int main(void) {
 	@autoreleasepool {
 		MADCTestFormatTokens();
@@ -739,6 +872,8 @@ int main(void) {
 		MADCTestDataFormatsIgnorePage();
 		MADCTestColor();
 		MADCTestStreamingWriters();
+		MADCTestStdoutSpool();
+		MADCTestRowReadErrorPropagation();
 	}
 
 	if (MADCTestFailureCount > 0) {

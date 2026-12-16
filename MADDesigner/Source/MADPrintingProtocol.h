@@ -11,11 +11,15 @@
 
 #import <Foundation/NSObject.h>
 
-@class MADPrintPageRenderer;
+@class MADPrintPageRenderer, MADDocumentPageController;
 
 @protocol MADPrintingProtocol <NSObject>
 @required
 	- (MADPrintPageRenderer *)printPageRenderer;
+@optional
+	- (void)documentPageController:(MADDocumentPageController *)pageController
+			 didFailToRenderPage:(NSUInteger)pageNumber
+						   error:(NSError *)error;
 @end
 
 #endif

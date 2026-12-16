@@ -9,6 +9,7 @@
 #  Usage:
 #    ./Samples/build.sh                 build the maker
 #    ./Samples/build.sh --run [args…]   build, then run it with the arguments
+#    ./Samples/build.sh --payroll       rebuild and verify Samples/Reports/Payroll
 #
 #  The default output is Samples/Reports, and the source database is the
 #  chinook.sqlite3 in the app's asset catalog.  Set MAD_PG_SAMPLE_* and pass
@@ -16,6 +17,8 @@
 #  Set MAD_MYSQL_SAMPLE_*, MAD_PG_SAMPLE_* and MAD_TDS_SAMPLE_* and pass
 #  `crossdatabase` to build the three-source composition sample (a driver whose
 #  password is unset or unreachable is dropped; two sources are the minimum).
+#  `--payroll` delegates to the payroll lab generator and sample maker so the
+#  curated Payroll composition samples are reproducible through this entry point.
 #
 
 set -euo pipefail
@@ -45,6 +48,16 @@ if [[ ! -d "${APP_FRAMEWORKS}" ]]; then
 	echo "Missing ${APP_FRAMEWORKS}." >&2
 	echo "Run ./Mac/build.sh first." >&2
 	exit 1
+fi
+
+if [[ "${1:-}" == "--payroll" ]]; then
+	"${REPO_ROOT}/TestDatabase/payroll/build-tools.sh" maker
+	python3 "${REPO_ROOT}/TestDatabase/payroll/lib/payroll_samples.py" \
+		build-distribution --out "${SCRIPT_DIR}/Reports/Payroll"
+	python3 "${REPO_ROOT}/TestDatabase/payroll/lib/payroll_samples.py" \
+		verify-distribution --out "${SCRIPT_DIR}/Reports/Payroll" \
+		--cli "${REPO_ROOT}/Mac/build/mad-cli/mad"
+	exit 0
 fi
 
 mkdir -p "${BUILD_DIR}"

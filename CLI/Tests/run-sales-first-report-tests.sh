@@ -229,6 +229,67 @@ else
 	fail "export-validation-output" "a refused export left output or a directory behind"
 fi
 
+# -------------------------------------------- semantic round trip (3B) ---
+# A predicate-and-sort edit survives save, canonical emit, apply and refresh
+# with exact columns, rows, layout identities and a semantic no-op diff.
+cat >"${WORK}/sales-roundtrip.madql" <<'EOF'
+MADQL 1;
+SOURCE sales;
+QUERY sales ON sales AS
+  SELECT s.id, s.label, s.amount FROM sales AS s
+  WHERE s.id >= 1 AND s.amount >= '0.00'
+  ORDER BY s.id DESC;
+ROOT sales;
+EOF
+expect_exit roundtrip-check 0 "${MAD}" check sales-roundtrip.madql --bindings sales-bindings.json \
+	--snapshot sales.schema.json --for-save --json
+expect_contains roundtrip-saveable '"saveable":true' roundtrip-check.out
+expect_exit roundtrip-save 0 "${MAD}" madql save sales-roundtrip.madql --bindings sales-bindings.json \
+	--snapshot sales.schema.json --out Sales-Roundtrip.mad --json
+expect_exit roundtrip-refresh 0 "${MAD}" refresh Sales-Roundtrip.mad --json
+expect_exit roundtrip-result 0 "${MAD}" result Sales-Roundtrip.mad --json
+expect_exit roundtrip-layout-before 0 "${MAD}" layout emit Sales-Roundtrip.mad \
+	--out roundtrip-before.layout.json --json
+expect_exit roundtrip-emit 0 "${MAD}" madql emit Sales-Roundtrip.mad \
+	--out sales-roundtrip.emitted.madql --json
+expect_contains roundtrip-emit-where "WHERE s.id >= 1 AND s.amount >= '0.00'" sales-roundtrip.emitted.madql
+expect_contains roundtrip-emit-order 'ORDER BY s.id DESC' sales-roundtrip.emitted.madql
+expect_exit roundtrip-apply 0 "${MAD}" madql apply sales-roundtrip.emitted.madql \
+	--against Sales-Roundtrip.mad --out Sales-Roundtrip-applied.mad --json
+expect_exit roundtrip-layout-after 0 "${MAD}" layout emit Sales-Roundtrip-applied.mad \
+	--out roundtrip-after.layout.json --json
+expect_exit roundtrip-diff 0 "${MAD}" diff Sales-Roundtrip.mad Sales-Roundtrip-applied.mad --scope all --exit-code
+expect_exit roundtrip-refresh-applied 0 "${MAD}" refresh Sales-Roundtrip-applied.mad --json
+expect_exit roundtrip-result-applied 0 "${MAD}" result Sales-Roundtrip-applied.mad --json
+if python3 -I - "${WORK}" <<'PYROUNDTRIP'
+import json, os, sys
+work = sys.argv[1]
+before = json.load(open(os.path.join(work, "roundtrip-result.out")))
+after = json.load(open(os.path.join(work, "roundtrip-result-applied.out")))
+assert [c["name"] for c in before["columns"]] == ["amount", "id", "label"], before["columns"]
+assert before["columns"] == after["columns"], (before["columns"], after["columns"])
+before_rows = [tuple(row) for row in before["rows"]]
+after_rows = [tuple(row) for row in after["rows"]]
+assert before_rows == after_rows, (before_rows, after_rows)
+expected = {("0.00", 4, "Zürich"), ("1234.50", 3, "日本"), ("60.00", 2, None), ("40.00", 1, "Café")}
+assert len(before_rows) == 4 and set(before_rows) == expected, before_rows
+def ids(doc):
+    return ([s["id"] for s in doc["sections"]], [e["id"] for e in doc["elements"]])
+assert ids(json.load(open(os.path.join(work, "roundtrip-before.layout.json")))) == \
+       ids(json.load(open(os.path.join(work, "roundtrip-after.layout.json"))))
+PYROUNDTRIP
+then pass roundtrip-save-emit-apply-refresh-exact; else fail roundtrip-save-emit-apply-refresh-exact "sales semantic round trip mismatch"; fi
+
+# A candidate-2 program is refused before any document artifact is created.
+cat >"${WORK}/candidate2.madql" <<'EOF'
+SELECT s.id FROM sales.sales AS s;
+EOF
+expect_exit candidate2-save 6 "${MAD}" madql save candidate2.madql --bindings sales-bindings.json \
+	--out Candidate2.mad --json
+expect_contains candidate2-code '"code":"E_UNREPRESENTABLE"' candidate2-save.out
+expect_contains candidate2-reason '"reason":"document_capability"' candidate2-save.out
+if [[ -e Candidate2.mad ]]; then fail candidate2-no-output "output exists"; else pass candidate2-no-output; fi
+
 # -------------------------------------------------------- archive checks ---
 python3 -I - "${WORK}" <<'PY'
 import bz2, io, json, os, sqlite3, sys, tarfile, tempfile

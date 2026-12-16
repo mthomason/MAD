@@ -161,6 +161,18 @@ MADCLIColumnsForResult(MADQueryResult *result,
 /// nil on success.  The caller owns `file`.
 FOUNDATION_EXPORT NSError * _Nullable MADCLIWriteStringToFile(NSString *string, FILE *file);
 
+/// Write content via `contentWriter` to a private temporary spool and copy it to
+/// `output` only after the writer and flush succeed, so a failed stream never
+/// leaves partial JSON mixed with an error envelope on standard output.
+FOUNDATION_EXPORT NSError * _Nullable MADCLIWriteContentAtomicallyToStdout(FILE *output,
+		NSError * _Nullable (^contentWriter)(FILE *file));
+
+/// Replace `destinationURL` with the completed sibling staging file without
+/// exposing a partial file.  On failure the previous destination is untouched.
+FOUNDATION_EXPORT BOOL MADCLIReplaceOutputFile(NSURL *stagedURL,
+											   NSURL *destinationURL,
+											   NSError * _Nullable * _Nullable error);
+
 NS_ASSUME_NONNULL_END
 
 #endif

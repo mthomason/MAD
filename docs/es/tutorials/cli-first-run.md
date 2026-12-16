@@ -304,7 +304,7 @@ La rama actual `master` implementa la Etapa 1 y la autoría acotada de la Etapa 
 save`, `emit` y `apply`, `layout`, migración de `sources`, `labels`, `compose` y `diff` —
 pero ninguna versión etiquetada las incluye: la última versión estable, v0.8.0, es anterior a
 ambas etapas. Los trabajos, el shell interactivo y MCP siguen en la Etapa 3. Los parámetros
-(`--param`) se rechazan. Las fuentes de red gestionadas usan `verify-full` de forma
+(`--param`) se rechazan en los comandos del perfil de edición; los comandos MADQL independientes los aceptan mediante `--param` y `--params`. Las fuentes de red gestionadas usan `verify-full` de forma
 predeterminada, y cada actualización y exportación usa la misma política gestionada. Una
 actualización de trabajo sin guardar o anulado temporalmente es una vista previa de sesión: no
 guarda el documento ni reemplaza su resultado publicado.

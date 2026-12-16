@@ -8,6 +8,7 @@
 
 #import "MADLabelStatus.h"
 #import <UIKit/NSAttributedString.h>
+#import <UIKit/UIAccessibility.h>
 #import <UIKit/NSLayoutAnchor.h>
 #import <UIKit/NSLayoutConstraint.h>
 #import <MADFoundation/madlog.h>
@@ -39,11 +40,14 @@ static void MADLabelStatusRunOnMain(dispatch_block_t block) {
 	@property (nonatomic, strong) NSMutableAttributedString *display;
 	@property (nonatomic, strong) NSDictionary *boldAttributes;
 	@property (nonatomic, strong) NSDictionary *lightAttributes;
+	@property (nonatomic, strong) NSDictionary *errorAttributes;
 	@property (nonatomic, strong) NSDictionary *paragraphAttributes;
 
 @end
 
-@implementation MADLabelStatus
+@implementation MADLabelStatus {
+	BOOL _displayingErrorStatus;
+}
 
 - (instancetype)initWithFrame:(CGRect)frame {
 	if (self = [super initWithFrame:frame]) {
@@ -70,7 +74,12 @@ static void MADLabelStatusRunOnMain(dispatch_block_t block) {
 		NSForegroundColorAttributeName: [UIColor secondaryLabelColor],
 		NSFontAttributeName: [UIFont systemFontOfSize:ToolbarFontPointSize]
 	};
-	
+
+	_errorAttributes = @{
+		NSForegroundColorAttributeName: [UIColor systemRedColor],
+		NSFontAttributeName: [UIFont boldSystemFontOfSize:ToolbarFontPointSize]
+	};
+
 	NSMutableParagraphStyle *paragraphStyle = [[NSMutableParagraphStyle alloc] init];
 	paragraphStyle.alignment = NSTextAlignmentLeft;
 	_paragraphAttributes = @{NSParagraphStyleAttributeName: paragraphStyle};
@@ -202,12 +211,70 @@ static void MADLabelStatusRunOnMain(dispatch_block_t block) {
 		});
 		return;
 	}
-	
+
+	// Keep the error status visible until the viewer explicitly clears it; a late
+	// progress delivery from the failing run must not erase the failure.
+	if (_displayingErrorStatus) {
+		return;
+	}
+
 	[target replaceCharactersInRange:NSMakeRange(0, target.length)
 						  withString:newString ?: @""];
 	[target setAttributes:attributes range:NSMakeRange(0, target.length)];
 	
 	[self updateDisplay];
+}
+
+- (BOOL)isDisplayingErrorStatus {
+	return _displayingErrorStatus;
+}
+
+- (void)displayErrorStatus:(NSString *)message detail:(nullable NSString *)detail {
+	NSString *text = [message copy] ?: @"";
+	NSString *detailCopy = detail.length > 0 ? [detail copy] : nil;
+	__weak MADLabelStatus *weakSelf = self;
+	MADLabelStatusRunOnMain(^{
+		MADLabelStatus *strongSelf = weakSelf;
+		if (!strongSelf) return;
+		strongSelf->_displayingErrorStatus = YES;
+		[strongSelf.statusMessage1 replaceCharactersInRange:NSMakeRange(0, strongSelf.statusMessage1.length)
+												 withString:text];
+		[strongSelf.statusMessage1 setAttributes:strongSelf.errorAttributes
+										   range:NSMakeRange(0, strongSelf.statusMessage1.length)];
+		[strongSelf.statusMessage2 replaceCharactersInRange:NSMakeRange(0, strongSelf.statusMessage2.length)
+												 withString:@""];
+		[strongSelf.statusMessage3 replaceCharactersInRange:NSMakeRange(0, strongSelf.statusMessage3.length)
+												 withString:@""];
+		strongSelf.accessibilityLabel = text;
+		strongSelf.accessibilityValue = detailCopy;
+		strongSelf.accessibilityHint = nil;
+		[strongSelf updateDisplay];
+	});
+}
+
+- (void)clearErrorStatus {
+	__weak MADLabelStatus *weakSelf = self;
+	MADLabelStatusRunOnMain(^{
+		MADLabelStatus *strongSelf = weakSelf;
+		if (!strongSelf || !strongSelf->_displayingErrorStatus) return;
+		strongSelf->_displayingErrorStatus = NO;
+		[strongSelf.statusMessage1 replaceCharactersInRange:NSMakeRange(0, strongSelf.statusMessage1.length)
+												 withString:@" "];
+		[strongSelf.statusMessage1 setAttributes:strongSelf.boldAttributes
+										   range:NSMakeRange(0, strongSelf.statusMessage1.length)];
+		[strongSelf.statusMessage2 replaceCharactersInRange:NSMakeRange(0, strongSelf.statusMessage2.length)
+												 withString:@" "];
+		[strongSelf.statusMessage2 setAttributes:strongSelf.lightAttributes
+										   range:NSMakeRange(0, strongSelf.statusMessage2.length)];
+		[strongSelf.statusMessage3 replaceCharactersInRange:NSMakeRange(0, strongSelf.statusMessage3.length)
+												 withString:@" "];
+		[strongSelf.statusMessage3 setAttributes:strongSelf.lightAttributes
+										   range:NSMakeRange(0, strongSelf.statusMessage3.length)];
+		strongSelf.accessibilityLabel = nil;
+		strongSelf.accessibilityValue = nil;
+		strongSelf.accessibilityHint = nil;
+		[strongSelf updateDisplay];
+	});
 }
 
 - (void)updateDisplay {

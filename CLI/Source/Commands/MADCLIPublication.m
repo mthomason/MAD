@@ -4,6 +4,7 @@
 #import "MADCLIGenerations.h"
 
 #import <MAD/MADQLError.h>
+#import <MAD/MADRefreshTelemetry.h>
 #import <MADSqlite3/MADDatabaseSqlite3.h>
 
 #import <Foundation/NSData.h>
@@ -11,19 +12,23 @@
 #import <Foundation/NSFileManager.h>
 #import <Foundation/NSPathUtilities.h>
 #import <Foundation/NSString.h>
+#import <Foundation/NSPropertyList.h>
 
 #include <errno.h>
 #include <fcntl.h>
 #include <limits.h>
+#include <signal.h>
 #include <stdlib.h>
 #include <string.h>
 
 #if defined(_WIN32)
 #include <io.h>
+#include <process.h>
 #include <windows.h>
 #define MADCLICloseDescriptor _close
 #else
 #include <sys/file.h>
+#include <sys/stat.h>
 #include <unistd.h>
 #define MADCLICloseDescriptor close
 #endif
@@ -42,12 +47,14 @@ BOOL MADCLIPathIsSameFile(NSString *left, NSString *right) {
 	if (leftWide == NULL || rightWide == NULL) { free(leftWide); free(rightWide); return NO; }
 	MultiByteToWideChar(CP_UTF8, 0, leftUTF8, -1, leftWide, leftLength);
 	MultiByteToWideChar(CP_UTF8, 0, rightUTF8, -1, rightWide, rightLength);
+	// Open the target of a symbolic link: FILE_FLAG_OPEN_REPARSE_POINT would
+	// identify the link itself, so a link to the document would look unrelated.
 	HANDLE leftHandle = CreateFileW(leftWide, FILE_READ_ATTRIBUTES,
 									FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
-									NULL, OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT, NULL);
+									NULL, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, NULL);
 	HANDLE rightHandle = CreateFileW(rightWide, FILE_READ_ATTRIBUTES,
 									 FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
-									 NULL, OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT, NULL);
+									 NULL, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, NULL);
 	free(leftWide); free(rightWide);
 	if (leftHandle == INVALID_HANDLE_VALUE || rightHandle == INVALID_HANDLE_VALUE) {
 		if (leftHandle != INVALID_HANDLE_VALUE) CloseHandle(leftHandle);
@@ -64,11 +71,13 @@ BOOL MADCLIPathIsSameFile(NSString *left, NSString *right) {
 	CloseHandle(rightHandle);
 	return same;
 #else
-	NSDictionary *leftAttributes = [[NSFileManager defaultManager] attributesOfItemAtPath: left error: NULL];
-	NSDictionary *rightAttributes = [[NSFileManager defaultManager] attributesOfItemAtPath: right error: NULL];
-	return leftAttributes != nil && rightAttributes != nil &&
-		[leftAttributes[NSFileSystemFileNumber] isEqual: rightAttributes[NSFileSystemFileNumber]] &&
-		[leftAttributes[NSFileSystemNumber] isEqual: rightAttributes[NSFileSystemNumber]];
+	struct stat leftStat;
+	struct stat rightStat;
+	if (stat(left.fileSystemRepresentation, &leftStat) != 0 ||
+		stat(right.fileSystemRepresentation, &rightStat) != 0) {
+		return NO;
+	}
+	return leftStat.st_dev == rightStat.st_dev && leftStat.st_ino == rightStat.st_ino;
 #endif
 }
 
@@ -328,6 +337,246 @@ static void MADCLIRemoveGenerationFiles(NSURL *cacheDirectory, NSArray<NSString 
 			[generation stringByAppendingPathExtension: @"mdcache"]] error: NULL];
 		[fileManager removeItemAtURL: [cacheDirectory URLByAppendingPathComponent:
 			[generation stringByAppendingString: @".telemetry.json"]] error: NULL];
+		for (NSString *suffix in @[@".maddb-journal", @".maddb-wal", @".maddb-shm"]) {
+			[fileManager removeItemAtURL: [cacheDirectory URLByAppendingPathComponent:
+				[generation stringByAppendingString: suffix]] error: NULL];
+		}
+	}
+}
+
+static BOOL MADCLIProtectedContainsGenerationToken(NSSet<NSString *> *protected, NSString *token) {
+	if (token.length == 0) return NO;
+	return [protected containsObject: [token stringByAppendingPathExtension: @"maddb"]] ||
+		[protected containsObject: [token stringByAppendingPathExtension: @"mdcache"]] ||
+		[protected containsObject: [token stringByAppendingString: @".telemetry.json"]];
+}
+
+/// Adds the files a manifest names (root and nodes) to the protected set.
+static void MADCLIProtectManifestFiles(NSDictionary *manifest, NSMutableSet<NSString *> *protected) {
+	if (![manifest isKindOfClass: [NSDictionary class]]) return;
+	void (^addEntry)(NSDictionary *) = ^(NSDictionary *entry) {
+		if (![entry isKindOfClass: [NSDictionary class]]) return;
+		NSString *generation = [entry[@"generation"] isKindOfClass: [NSString class]] ? entry[@"generation"] : nil;
+		if (generation.length > 0 && [generation rangeOfString: @"/"].location == NSNotFound) {
+			[protected addObject: [generation stringByAppendingPathExtension: @"maddb"]];
+			[protected addObject: [generation stringByAppendingPathExtension: @"mdcache"]];
+			[protected addObject: [generation stringByAppendingString: @".telemetry.json"]];
+		}
+		for (NSString *key in @[@"rowFile", @"columnMapFile"]) {
+			NSString *name = [entry[key] isKindOfClass: [NSString class]] ? entry[key] : nil;
+			if (name.length > 0 && [name rangeOfString: @"/"].location == NSNotFound) {
+				[protected addObject: name];
+			}
+		}
+	};
+	addEntry(manifest);
+	NSDictionary *nodes = manifest[@"nodes"];
+	if ([nodes isKindOfClass: [NSDictionary class]]) {
+		for (NSString *key in nodes) addEntry(nodes[key]);
+	}
+}
+
+/// Names referenced by the previous stable map or receipt, which a rollback
+/// must never remove even when a promoted generation reused the same token.
+static NSSet<NSString *> *MADCLIProtectedPublicationNames(NSURL *stableURL,
+														 NSData *stableSnapshot,
+														 BOOL hadStable,
+														 NSData *manifestSnapshot) {
+	NSMutableSet<NSString *> *protected = [NSMutableSet set];
+	NSString *stableName = stableURL.lastPathComponent;
+	if (stableName.length > 0) [protected addObject: stableName];
+	if (manifestSnapshot.length > 0) {
+		id previous = [NSJSONSerialization JSONObjectWithData: manifestSnapshot options: 0 error: NULL];
+		if ([previous isKindOfClass: [NSDictionary class]]) {
+			MADCLIProtectManifestFiles(previous, protected);
+		}
+	}
+	if (hadStable && stableSnapshot.length > 0) {
+		id map = [NSPropertyListSerialization propertyListWithData: stableSnapshot
+														   options: NSPropertyListImmutable
+															format: NULL
+															 error: NULL];
+		if ([map isKindOfClass: [NSDictionary class]]) {
+			NSString *row = map[@"urlFastCache"];
+			if ([row isKindOfClass: [NSString class]] && row.length > 0 &&
+				[row rangeOfString: @"/"].location == NSNotFound) {
+				[protected addObject: row];
+			}
+		}
+	}
+	return protected;
+}
+
+static void MADCLIRemoveAttemptedGenerationFiles(NSURL *cacheDirectory,
+												  NSArray<NSString *> *attemptedGenerations,
+												  NSSet<NSString *> *protectedNames) {
+	NSMutableArray<NSString *> *removable = [NSMutableArray array];
+	for (NSString *generation in attemptedGenerations) {
+		if (generation.length == 0) continue;
+		if (MADCLIProtectedContainsGenerationToken(protectedNames, generation)) continue;
+		[removable addObject: generation];
+	}
+	MADCLIRemoveGenerationFiles(cacheDirectory, removable);
+}
+
+static BOOL MADCLIPinProcessAlive(long pid) {
+	if (pid <= 0) return NO;
+#if defined(_WIN32)
+	HANDLE handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, (DWORD)pid);
+	if (handle == NULL) return GetLastError() == ERROR_ACCESS_DENIED;
+	DWORD code = 0;
+	BOOL ok = GetExitCodeProcess(handle, &code);
+	CloseHandle(handle);
+	return ok && code == STILL_ACTIVE;
+#else
+	if (kill((pid_t)pid, 0) == 0) return YES;
+	return errno == EPERM;
+#endif
+}
+
+static BOOL MADCLIGenerationTokenIsUUID(NSString *token) {
+	if (token.length != 36) return NO;
+	for (NSUInteger index = 0; index < token.length; index++) {
+		unichar c = [token characterAtIndex: index];
+		if (index == 8 || index == 13 || index == 18 || index == 23) {
+			if (c != '-') return NO;
+		} else if (!((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F'))) {
+			return NO;
+		}
+	}
+	return YES;
+}
+
+/// Drops cache generations that no publication references any longer.  The new
+/// receipt and the immediately previous receipt are kept as a one-publication
+/// grace for an in-flight reader; a generation older than both is unreachable
+/// from every receipt and its pin is required to fail closed, so its row file,
+/// retained map and telemetry sidecar are removed.  The stable map and its row
+/// file are always kept.  Failures are cleanup-only and never change the
+/// publication outcome.
+static void MADCLIProtectStableSnapshotRow(NSData *stableSnapshot, NSMutableSet<NSString *> *protected) {
+	if (stableSnapshot.length == 0) return;
+	id map = [NSPropertyListSerialization propertyListWithData: stableSnapshot
+													   options: NSPropertyListImmutable
+														format: NULL
+														 error: NULL];
+	if (![map isKindOfClass: [NSDictionary class]]) return;
+	NSString *row = map[@"urlFastCache"];
+	if ([row isKindOfClass: [NSString class]] && row.length > 0 &&
+		[row rangeOfString: @"/"].location == NSNotFound) {
+		[protected addObject: row];
+	}
+}
+
+static void MADCLIPruneUnreferencedGenerationFiles(NSURL *cacheDirectory,
+												   NSData *previousManifestData,
+												   NSDictionary *currentManifest,
+												   NSURL *stableURL,
+												   NSData *previousStableSnapshot) {
+	NSMutableSet<NSString *> *protected = [NSMutableSet set];
+	NSString *stableName = stableURL.lastPathComponent;
+	if (stableName.length > 0) [protected addObject: stableName];
+	NSDictionary *stableMap = MADCLIColumnMapAtURL(stableURL);
+	NSString *stableRow = [stableMap[@"urlFastCache"] isKindOfClass: [NSString class]]
+		? stableMap[@"urlFastCache"] : nil;
+	if (stableRow.length > 0 && [stableRow rangeOfString: @"/"].location == NSNotFound) {
+		[protected addObject: stableRow];
+	}
+	// Keep the row file the previous stable map referenced as the previous
+	// generation for one publication: an AppKit reader may still hold that
+	// reviewed result while a CLI publisher replaces the stable map.
+	MADCLIProtectStableSnapshotRow(previousStableSnapshot, protected);
+	MADCLIProtectManifestFiles(currentManifest, protected);
+	for (NSString *pin in [MADRefreshProtectedGenerationIdentifiers() allObjects]) {
+		if (pin.length == 0 || [pin rangeOfString: @"/"].location != NSNotFound) continue;
+		[protected addObject: [pin stringByAppendingPathExtension: @"maddb"]];
+		[protected addObject: [pin stringByAppendingPathExtension: @"mdcache"]];
+		[protected addObject: [pin stringByAppendingString: @".telemetry.json"]];
+	}
+	if (previousManifestData.length > 0) {
+		id previous = [NSJSONSerialization JSONObjectWithData: previousManifestData options: 0 error: NULL];
+		if (![previous isKindOfClass: [NSDictionary class]]) return;
+		MADCLIProtectManifestFiles(previous, protected);
+	}
+	NSArray<NSString *> *names = [[NSFileManager defaultManager] contentsOfDirectoryAtPath: cacheDirectory.path
+																							 error: NULL];
+	NSFileManager *fileManager = [NSFileManager defaultManager];
+	static NSString * const pinPrefix = @".mad-serve-pin-";
+	// Read every live serve pin before deleting anything: directory enumeration
+	// order is unspecified, so a generation file can precede the marker that
+	// protects it.
+	for (NSString *name in names) {
+		if (![name hasPrefix: pinPrefix]) continue;
+		NSString *rest = [name substringFromIndex: pinPrefix.length];
+		if (rest.length <= 37) continue;
+		NSString *token = [rest substringToIndex: 36];
+		NSString *ownerText = [rest substringFromIndex: 37];
+		NSString *ownerPID = ownerText;
+		BOOL validSuffix = YES;
+		NSRange dash = [ownerText rangeOfString: @"-"];
+		if (dash.location != NSNotFound) {
+			ownerPID = [ownerText substringToIndex: dash.location];
+			NSString *ownerSuffix = [ownerText substringFromIndex: dash.location + 1];
+			validSuffix = MADCLIGenerationTokenIsUUID(ownerSuffix);
+		}
+		BOOL digits = [rest characterAtIndex: 36] == '-' && ownerPID.length > 0 && validSuffix;
+		for (NSUInteger k = 0; digits && k < ownerPID.length; k++) {
+			unichar c = [ownerPID characterAtIndex: k];
+			if (c < '0' || c > '9') digits = NO;
+		}
+		if (!digits || !MADCLIGenerationTokenIsUUID(token)) continue;
+		long pid = strtol(ownerPID.UTF8String ?: "", NULL, 10);
+		NSString *pinPath = [cacheDirectory.path stringByAppendingPathComponent: name];
+		if (!MADCLIPinProcessAlive(pid)) {
+			[fileManager removeItemAtPath: pinPath error: NULL];
+		} else {
+			[protected addObject: [token stringByAppendingPathExtension: @"maddb"]];
+			[protected addObject: [token stringByAppendingPathExtension: @"mdcache"]];
+			[protected addObject: [token stringByAppendingString: @".telemetry.json"]];
+		}
+	}
+	for (NSString *name in names) {
+		if ([name hasPrefix: pinPrefix]) continue;
+		if ([protected containsObject: name]) continue;
+		NSString *token = nil;
+		BOOL auxiliary = NO;
+		if ([name hasSuffix: @".telemetry.json"]) {
+			token = [name substringToIndex: name.length - @".telemetry.json".length];
+		} else {
+			for (NSString *suffix in @[@".maddb-journal", @".maddb-wal", @".maddb-shm"]) {
+				if ([name hasSuffix: suffix]) {
+					token = [name substringToIndex: name.length - suffix.length];
+					auxiliary = YES;
+					break;
+				}
+			}
+			if (token == nil) {
+				if ([[name pathExtension] isEqualToString: @"maddb"] ||
+					[[name pathExtension] isEqualToString: @"mdcache"]) {
+					token = name.stringByDeletingPathExtension;
+				}
+			}
+		}
+		const char *bytes = token.length > 0 ? token.UTF8String : NULL;
+		if (bytes == NULL) continue;
+		BOOL digits = token.length > 0 && token.length <= 32;
+		BOOL uuid = token.length == 36;
+		for (NSUInteger k = 0; bytes[k] != '\0'; k++) {
+			char c = bytes[k];
+			if (c < '0' || c > '9') digits = NO;
+			if (k >= 36) { uuid = NO; continue; }
+			if (k == 8 || k == 13 || k == 18 || k == 23) {
+				if (c != '-') uuid = NO;
+			} else if (!((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F'))) {
+				uuid = NO;
+			}
+		}
+		if (!digits && !uuid) continue;
+		if (auxiliary && MADCLIProtectedContainsGenerationToken(protected, token)) continue;
+		NSString *path = [cacheDirectory.path stringByAppendingPathComponent: name];
+		BOOL directory = NO;
+		if ([fileManager fileExistsAtPath: path isDirectory: &directory] && directory) continue;
+		[fileManager removeItemAtURL: [cacheDirectory URLByAppendingPathComponent: name] error: NULL];
 	}
 }
 
@@ -380,12 +629,17 @@ NSURL *MADCLICreateSessionCache(id<MADDocumentDataProtocol> document, NSError **
 	return directory;
 }
 
-void MADCLIRemoveSessionCache(NSURL *directory) {
-	if (directory == nil) return;
-	@synchronized (MADCLISessionLock) {
-		[MADCLISessionCleanupPaths removeObject: directory.path];
+BOOL MADCLIRemoveSessionCache(NSURL *directory) {
+	if (directory == nil) return YES;
+	NSFileManager *fileManager = [NSFileManager defaultManager];
+	[fileManager removeItemAtURL: directory error: NULL];
+	BOOL removed = ![[NSFileManager defaultManager] fileExistsAtPath: directory.path];
+	if (removed) {
+		@synchronized (MADCLISessionLock) {
+			[MADCLISessionCleanupPaths removeObject: directory.path];
+		}
 	}
-	[[NSFileManager defaultManager] removeItemAtURL: directory error: NULL];
+	return removed;
 }
 
 /// Stages a result that was computed in a session cache into the shared cache
@@ -425,8 +679,77 @@ static BOOL MADCLIStageExistingResultFiles(MADDataResult *result,
 		![fileManager fileExistsAtPath: destinationSidecar.path]) {
 		if (![fileManager copyItemAtURL: sourceSidecar toURL: destinationSidecar error: error]) return NO;
 	}
-	return [fileManager fileExistsAtPath: destinationRow.path] &&
-		[fileManager fileExistsAtPath: destinationMap.path];
+	if (![fileManager fileExistsAtPath: destinationRow.path] ||
+		![fileManager fileExistsAtPath: destinationMap.path]) {
+		return NO;
+	}
+	// The receipt is the commit point and is flushed before publication reports
+	// success; the copied row, map and sidecar must be durable before it.
+	if (!MADCLISyncPublicationPath(destinationRow.path, NO) ||
+		!MADCLISyncPublicationPath(destinationMap.path, NO)) {
+		if (error) *error = MADQLErrorMake(MADQLErrorOutput, @"E_GENERATION",
+										   @"The staged publication files could not be flushed.",
+										   @"refresh", nil, nil);
+		return NO;
+	}
+	if ([fileManager fileExistsAtPath: destinationSidecar.path] &&
+		!MADCLISyncPublicationPath(destinationSidecar.path, NO)) {
+		if (error) *error = MADQLErrorMake(MADQLErrorOutput, @"E_GENERATION",
+										   @"The staged publication telemetry could not be flushed.",
+										   @"refresh", nil, nil);
+		return NO;
+	}
+	if (!MADCLISyncPublicationParentDirectory(destinationRow.path)) {
+		if (error) *error = MADQLErrorMake(MADQLErrorOutput, @"E_GENERATION",
+										   @"The staged publication directory could not be flushed.",
+										   @"refresh", nil, nil);
+		return NO;
+	}
+	return YES;
+}
+
+/// Makes the promoted generation the stable column map a reopened or legacy
+/// reader loads.  The map is the commit point of the refresh publication, so
+/// promotion writes the same map atomically before the receipt is committed.
+static BOOL MADCLIWriteStableMapForPromotedGeneration(MADDataResult *root,
+													  NSURL *cacheDirectory,
+													  NSURL *stableURL,
+													  NSError **error) {
+	if (root == nil || root.identifier.length == 0 || stableURL == nil) {
+		if (error) *error = MADQLErrorMake(MADQLErrorOutput, @"E_GENERATION",
+										   @"The promoted generation has no stable column map.",
+										   @"refresh", nil, nil);
+		return NO;
+	}
+	NSString *generation = root.identifier;
+	NSURL *stagedMap = [cacheDirectory URLByAppendingPathComponent:
+		[generation stringByAppendingPathExtension: @"mdcache"]];
+	NSString *expectedRow = [generation stringByAppendingPathExtension: @"maddb"];
+	NSDictionary *map = MADCLIColumnMapAtURL(stagedMap);
+	NSString *mappedRow = map[@"urlFastCache"];
+	if (![map isKindOfClass: [NSDictionary class]] ||
+		![mappedRow isKindOfClass: [NSString class]] || ![mappedRow isEqualToString: expectedRow]) {
+		if (error) *error = MADQLErrorMake(MADQLErrorOutput, @"E_GENERATION",
+										   @"The promoted generation's column map is missing or inconsistent.",
+										   @"refresh", nil, nil);
+		return NO;
+	}
+	NSData *data = [NSData dataWithContentsOfURL: stagedMap options: 0 error: error];
+	if (data == nil) return NO;
+	if (![data writeToURL: stableURL options: NSDataWritingAtomic error: error]) return NO;
+	if (!MADCLISyncPublicationPath(stableURL.path, NO)) {
+		if (error) *error = MADQLErrorMake(MADQLErrorOutput, @"E_GENERATION",
+										   @"The promoted generation's stable map could not be flushed.",
+										   @"refresh", nil, nil);
+		return NO;
+	}
+	if (!MADCLISyncPublicationParentDirectory(stableURL.path)) {
+		if (error) *error = MADQLErrorMake(MADQLErrorOutput, @"E_GENERATION",
+										   @"The promoted generation's stable map directory could not be flushed.",
+										   @"refresh", nil, nil);
+		return NO;
+	}
+	return YES;
 }
 
 BOOL MADCLIPublishExistingResultWithReceipt(id<MADDocumentDataProtocol> document,
@@ -494,24 +817,14 @@ BOOL MADCLIPublishExistingResultWithReceipt(id<MADDocumentDataProtocol> document
 		MADDataResult *node = document.nodeResults[identifier];
 		if (node.identifier.length > 0) [attemptedGenerations addObject: node.identifier];
 	}
-	// The session result's rows live in the session cache.  Copy them under the
-	// generation names the receipt will validate before the commit marker is
-	// written.  Any failure here leaves the previous publication untouched.
-	NSError *stageError = nil;
-	BOOL staged = MADCLIStageExistingResultFiles(root, cacheDirectory, &stageError);
-	for (NSNumber *identifier in document.nodeResults) {
-		if (!staged) break;
-		staged = MADCLIStageExistingResultFiles(document.nodeResults[identifier], cacheDirectory, &stageError);
-	}
-	if (!staged) {
-		MADCLIRemoveGenerationFiles(cacheDirectory, attemptedGenerations);
-		MADCLIUnlockPublication(lockDescriptor);
-		MADCLICloseDescriptor(lockDescriptor);
-		if (error) *error = MADCLIPublicationError(@"The session result could not be staged for publication.",
-												   nil, nil, stageError, NO);
-		return NO;
-	}
 	NSString *previousGeneration = document.currentResult.identifier;
+	if (manifestSnapshot.length > 0) {
+		id previous = [NSJSONSerialization JSONObjectWithData: manifestSnapshot options: 0 error: NULL];
+		if ([previous isKindOfClass: [NSDictionary class]] &&
+			[previous[@"generation"] isKindOfClass: [NSString class]]) {
+			previousGeneration = previous[@"generation"];
+		}
+	}
 	NSString *fingerprint = definitionFingerprint;
 	if (fingerprint == nil) {
 		NSURL *definitionURL = [document respondsToSelector: @selector(fileURL)]
@@ -525,14 +838,64 @@ BOOL MADCLIPublishExistingResultWithReceipt(id<MADDocumentDataProtocol> document
 	}
 	BOOL retainedModern = MADCLICacheHasRetainedModernGeneration(document);
 	NSString *previousFormat = (hadManifest || retainedModern) ? @"modern" : (hadStable ? @"legacy" : @"none");
+	// Mark the transition before any promoted file enters the shared cache, so an
+	// interrupted promotion leaves a prior legacy publication readable through the
+	// pending marker's unchanged stable digest, and a prior modern one through its
+	// existing receipt.
 	NSError *markerError = nil;
 	if (!MADCLIWritePublicationFormatMarker(document, @"pending", previousFormat,
 											hadStable ? MADCLIFileSHA256(stableURL) : nil, &markerError)) {
-		MADCLIRemoveGenerationFiles(cacheDirectory, attemptedGenerations);
+		NSError *markerRestoreError = nil;
+		BOOL markerRestored = MADCLIRestoreData(markerURL, markerSnapshot, hadMarker, &markerRestoreError);
 		MADCLIUnlockPublication(lockDescriptor);
 		MADCLICloseDescriptor(lockDescriptor);
-		if (error) *error = MADCLIPublicationError(@"The publication-format marker could not be written; nothing was promoted.",
-												   nil, previousGeneration, markerError, NO);
+		if (error) *error = MADCLIPublicationError(markerRestored
+			? @"The publication-format marker could not be written; nothing was promoted."
+			: @"The publication-format marker could not be written and the previous marker could not be restored; nothing was promoted.",
+			nil, previousGeneration, markerError ?: markerRestoreError, !markerRestored);
+		return NO;
+	}
+	// The session result's rows live in the session cache.  Copy them under the
+	// generation names the receipt will validate.  Any failure here restores the
+	// marker snapshot and leaves the previous publication untouched.
+	NSError *stageError = nil;
+	BOOL staged = MADCLIStageExistingResultFiles(root, cacheDirectory, &stageError);
+	for (NSNumber *identifier in document.nodeResults) {
+		if (!staged) break;
+		staged = MADCLIStageExistingResultFiles(document.nodeResults[identifier], cacheDirectory, &stageError);
+	}
+	if (!staged) {
+		MADCLIRemoveAttemptedGenerationFiles(cacheDirectory, attemptedGenerations, MADCLIProtectedPublicationNames(stableURL, stableSnapshot, hadStable, manifestSnapshot));
+		NSError *markerRestoreError = nil;
+		BOOL markerRestored = MADCLIRestoreData(markerURL, markerSnapshot, hadMarker, &markerRestoreError);
+		MADCLIUnlockPublication(lockDescriptor);
+		MADCLICloseDescriptor(lockDescriptor);
+		if (error) *error = MADCLIPublicationError(markerRestored
+			? @"The session result could not be staged for publication."
+			: @"The session result could not be staged for publication and the previous marker could not be restored.",
+			nil, previousGeneration, stageError ?: markerRestoreError, !markerRestored);
+		return NO;
+	}
+	NSError *stableWriteError = nil;
+	if (!MADCLIWriteStableMapForPromotedGeneration(root, cacheDirectory, stableURL, &stableWriteError)) {
+		NSError *stableRestoreError = nil;
+		NSError *markerRestoreError = nil;
+		BOOL stableRestored = MADCLIRestoreData(stableURL, stableSnapshot, hadStable, &stableRestoreError);
+		BOOL markerRestored = MADCLIRestoreData(markerURL, markerSnapshot, hadMarker, &markerRestoreError);
+		BOOL rollbackFailed = !stableRestored || !markerRestored;
+		if (!rollbackFailed) MADCLIRemoveAttemptedGenerationFiles(cacheDirectory, attemptedGenerations, MADCLIProtectedPublicationNames(stableURL, stableSnapshot, hadStable, manifestSnapshot));
+		MADCLIUnlockPublication(lockDescriptor);
+		MADCLICloseDescriptor(lockDescriptor);
+		NSString *message = rollbackFailed
+			? [NSString stringWithFormat: @"The promoted result's stable map failed (%@) and the previous publication could not be restored; generation %@ may be committed.",
+			   stableWriteError.localizedDescription ?: @"unknown error", root.identifier ?: @"?"]
+			: [NSString stringWithFormat: @"The promoted result's stable map could not be committed (%@); the previous publication was restored.",
+			   stableWriteError.localizedDescription ?: @"unknown error"];
+		if (error) *error = MADCLIPublicationError(message,
+			rollbackFailed ? root.identifier : nil,
+			previousGeneration,
+			stableWriteError ?: stableRestoreError ?: markerRestoreError,
+			rollbackFailed);
 		return NO;
 	}
 	NSError *receiptError = nil;
@@ -548,6 +911,10 @@ BOOL MADCLIPublishExistingResultWithReceipt(id<MADDocumentDataProtocol> document
 		}
 	}
 	if (receiptWritten) {
+		NSDictionary *currentManifest = nil;
+		if (MADCLIReadReceipt(document, &currentManifest, NULL) == MADCLIReceiptStateValid) {
+			MADCLIPruneUnreferencedGenerationFiles(cacheDirectory, manifestSnapshot, currentManifest, stableURL, stableSnapshot);
+		}
 		MADCLIUnlockPublication(lockDescriptor);
 		MADCLICloseDescriptor(lockDescriptor);
 		return YES;
@@ -560,7 +927,7 @@ BOOL MADCLIPublishExistingResultWithReceipt(id<MADDocumentDataProtocol> document
 	BOOL markerRestored = MADCLIRestoreData(markerURL, markerSnapshot, hadMarker, &markerRestoreError);
 	BOOL rollbackFailed = !stableRestored || !manifestRestored || !markerRestored;
 	if (!rollbackFailed) {
-		MADCLIRemoveGenerationFiles(cacheDirectory, attemptedGenerations);
+		MADCLIRemoveAttemptedGenerationFiles(cacheDirectory, attemptedGenerations, MADCLIProtectedPublicationNames(stableURL, stableSnapshot, hadStable, manifestSnapshot));
 	}
 	MADCLIUnlockPublication(lockDescriptor);
 	MADCLICloseDescriptor(lockDescriptor);
@@ -729,6 +1096,10 @@ BOOL MADCLIRefreshWithReceipt(id<MADDocumentDataProtocol> document,
 		}
 	}
 	if (receiptWritten) {
+		NSDictionary *currentManifest = nil;
+		if (MADCLIReadReceipt(document, &currentManifest, NULL) == MADCLIReceiptStateValid) {
+			MADCLIPruneUnreferencedGenerationFiles(cacheDirectory, manifestSnapshot, currentManifest, stableURL, stableSnapshot);
+		}
 		MADCLIUnlockPublication(lockDescriptor);
 		MADCLICloseDescriptor(lockDescriptor);
 		return YES;
@@ -763,7 +1134,7 @@ BOOL MADCLIRefreshWithReceipt(id<MADDocumentDataProtocol> document,
 	BOOL rollbackFailed = !stableRestored || !manifestRestored || !markerRestored;
 	if (!rollbackFailed) {
 		[document resetCache];
-		MADCLIRemoveGenerationFiles(cacheDirectory, attemptedGenerations);
+		MADCLIRemoveAttemptedGenerationFiles(cacheDirectory, attemptedGenerations, MADCLIProtectedPublicationNames(stableURL, stableSnapshot, hadStable, manifestSnapshot));
 	}
 
 	MADCLIUnlockPublication(lockDescriptor);

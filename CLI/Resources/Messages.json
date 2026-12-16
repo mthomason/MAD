@@ -651,30 +651,30 @@
 		},
 		"cli.option.maxRows": {
 			"comment": "Option description; the help renderer prints the '--max-rows' flag itself.",
-			"en": "Stop after this many rows.",
-			"zh-Hans": "达到此行数后停止。",
-			"ja": "この行数に達したら停止します。",
-			"pt-BR": "Para após esta quantidade de linhas.",
-			"de": "Hält nach so vielen Zeilen an.",
-			"es": "Se detiene tras esta cantidad de filas."
+			"en": "Limit each source query, intermediate result or final result to this many rows.",
+			"zh-Hans": "将每个源查询、中间结果或最终结果限制为此行数。",
+			"ja": "各ソースクエリ、中間結果、最終結果をこの行数に制限します。",
+			"pt-BR": "Limita cada consulta de origem, resultado intermediário ou resultado final a esta quantidade de linhas.",
+			"de": "Begrenzt jede Quellabfrage, jedes Zwischenergebnis und Endergebnis auf diese Zeilenanzahl.",
+			"es": "Limita cada consulta de origen, resultado intermedio o resultado final a esta cantidad de filas."
 		},
 		"cli.option.maxBytes": {
 			"comment": "Option description; the help renderer prints the '--max-bytes' flag itself.",
-			"en": "Stop after this many result bytes.",
-			"zh-Hans": "结果达到此字节数后停止。",
-			"ja": "結果がこのバイト数に達したら停止します。",
-			"pt-BR": "Para após esta quantidade de bytes de resultado.",
-			"de": "Hält nach so vielen Ergebnisbytes an.",
-			"es": "Se detiene tras esta cantidad de bytes de resultado."
+			"en": "Limit each source, intermediate or final result to this many value bytes.",
+			"zh-Hans": "将每个源、中间或最终结果限制为此字节数的值。",
+			"ja": "各ソース、中間結果、最終結果の値をこのバイト数に制限します。",
+			"pt-BR": "Limita cada origem, resultado intermediário ou final a esta quantidade de bytes de valor.",
+			"de": "Begrenzt jede Quelle sowie Zwischen- und Endergebnisse auf diese Anzahl Wertbytes.",
+			"es": "Limita cada origen, resultado intermedio o final a esta cantidad de bytes de valor."
 		},
 		"cli.option.maxTempBytes": {
 			"comment": "Option description; the help renderer prints the '--max-temp-bytes' flag itself.",
-			"en": "Limit temporary storage to this many bytes.",
-			"zh-Hans": "将临时存储限制为此字节数。",
-			"ja": "一時ストレージをこのバイト数に制限します。",
-			"pt-BR": "Limita o armazenamento temporário a esta quantidade de bytes.",
-			"de": "Begrenzt den temporären Speicher auf so viele Bytes.",
-			"es": "Limita el almacenamiento temporal a esta cantidad de bytes."
+			"en": "Limit the private SQLite workspace to this many bytes.",
+			"zh-Hans": "将私有 SQLite 工作区限制为此字节数。",
+			"ja": "プライベート SQLite ワークスペースをこのバイト数に制限します。",
+			"pt-BR": "Limita o espaço de trabalho SQLite privado a esta quantidade de bytes.",
+			"de": "Begrenzt den privaten SQLite-Arbeitsbereich auf diese Byteanzahl.",
+			"es": "Limita el espacio de trabajo SQLite privado a esta cantidad de bytes."
 		},
 		"cli.option.noClobber": {
 			"comment": "Option description; the help renderer prints the '--no-clobber' flag itself.",

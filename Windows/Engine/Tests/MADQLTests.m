@@ -30,19 +30,28 @@
 #import <MAD/MADQueryResult.h>
 #import <MADAPI/MADDatabaseDriverRegistry.h>
 #import <MADAPI/MADDatabaseType.h>
+#import <MADAPI/MADDatabaseDataBinding.h>
 #import <MADSqlite3/MADDatabaseConnectionSqlite3.h>
 #import <MADSqlite3/MADDatabaseSqlite3.h>
+
+#if !__has_feature(objc_arc)
+#define MADQL_TEST_RELEASE(object) do { [(object) release]; (object) = nil; } while (0)
+#else
+#define MADQL_TEST_RELEASE(object) do { (object) = nil; } while (0)
+#endif
 
 #pragma mark - Test doubles
 @interface MADQLExecutor (MADQLTestsFaultInjection)
 - (void)setTestingSuppressLocalInterrupt:(BOOL)suppress;
 - (void)setTestingLocalSQLWillStepBlock:(void (^)(void))block;
+- (unsigned long long)testingPeakWorkspaceBytes;
 @end
 
 
 static NSUInteger MADQLTestExecuteSQLCalls = 0;
 static NSUInteger MADQLTestRefuseAfterExecuteSQLCalls = 0;
 static BOOL MADQLTestRefuseExecuteSQL = NO;
+static BOOL MADQLTestEchoSQLOnError = NO;
 static NSString * const MADQLTestCountingDriverErrorDomain = @"MADQLTestsCountingDriver";
 
 static void MADQLTestProbeFunction(sqlite3_context *context, int argc, sqlite3_value **argv);
@@ -201,6 +210,17 @@ static MADQLTestOperationGate *MADQLTestActiveOperationGate = nil;
 		[gate signalStarted];
 		[gate waitUntilReleasedWithTimeout: 10.0];
 	}
+	if (MADQLTestEchoSQLOnError) {
+		if (error != NULL) {
+			NSString *description = [NSString stringWithFormat: @"The test counting driver rejected the statement: %@", sql];
+			*error = [NSError errorWithDomain: MADQLTestCountingDriverErrorDomain
+										 code: 4243
+									 userInfo: @{
+				NSLocalizedDescriptionKey: description,
+				NSLocalizedFailureReasonErrorKey: description }];
+		}
+		return NO;
+	}
 	if (MADQLTestRefuseExecuteSQL) {
 		if (error != NULL) {
 			*error = [NSError errorWithDomain: MADQLTestCountingDriverErrorDomain
@@ -212,6 +232,47 @@ static MADQLTestOperationGate *MADQLTestActiveOperationGate = nil;
 	}
 	BOOL result = [super executeSQL: sql fieldKeys: fieldKeys onConnection: dbconn
 					intoResultTable: dataTable withError: error];
+	if (MADQLTestRefuseAfterExecuteSQLCalls > 0 &&
+		MADQLTestExecuteSQLCalls >= MADQLTestRefuseAfterExecuteSQLCalls) {
+		MADQLTestRefuseExecuteSQL = YES;
+	}
+	return result;
+}
+
+- (BOOL)executeSQL:(NSString *)sql
+	withParameters:(NSArray<MADDatabaseParameter *> *)parameters
+		 fieldKeys:(NSArray *)fieldKeys
+	  onConnection:(id)dbconn
+   intoResultTable:(id <MADDataTableWriting>)dataTable
+		 withError:(NSError * __autoreleasing *)error {
+	MADQLTestExecuteSQLCalls += 1;
+	MADQLTestOperationGate *gate = MADQLTestActiveOperationGate;
+	if (gate != nil) {
+		[gate signalStarted];
+		[gate waitUntilReleasedWithTimeout: 10.0];
+	}
+	if (MADQLTestEchoSQLOnError) {
+		if (error != NULL) {
+			NSString *description = [NSString stringWithFormat: @"The test counting driver rejected the statement: %@", sql];
+			*error = [NSError errorWithDomain: MADQLTestCountingDriverErrorDomain
+										 code: 4243
+									 userInfo: @{
+				NSLocalizedDescriptionKey: description,
+				NSLocalizedFailureReasonErrorKey: description }];
+		}
+		return NO;
+	}
+	if (MADQLTestRefuseExecuteSQL) {
+		if (error != NULL) {
+			*error = [NSError errorWithDomain: MADQLTestCountingDriverErrorDomain
+										 code: 4242
+									 userInfo: @{
+				NSLocalizedDescriptionKey: @"The test counting driver refused a source read." }];
+		}
+		return NO;
+	}
+	BOOL result = [super executeSQL: sql withParameters: parameters fieldKeys: fieldKeys
+					   onConnection: dbconn intoResultTable: dataTable withError: error];
 	if (MADQLTestRefuseAfterExecuteSQLCalls > 0 &&
 		MADQLTestExecuteSQLCalls >= MADQLTestRefuseAfterExecuteSQLCalls) {
 		MADQLTestRefuseExecuteSQL = YES;
@@ -1909,6 +1970,344 @@ static void testExecutorLimits(void) {
 				   "the temporary budget diagnostic code is E_LIMIT");
 }
 
+static void testExecutorBudgetsPerNodeAndStreaming(void) {
+	NSDictionary<NSString *, NSURL *> *urls = MADQLFixtureSources();
+	NSError *error = nil;
+
+	MADQLExecutionOptions *exactRows = [[MADQLExecutionOptions alloc] init];
+	exactRows.maximumRows = 5;
+	MADQLTestProvider *provider = [[MADQLTestProvider alloc] init];
+	provider.urls = urls;
+	MADQueryResult *exact = MADQLExecuteProgramText(
+		@"SELECT o.OrderCode FROM alpha.Orders AS o ORDER BY o.OrderCode ASC;",
+		urls, provider, exactRows, &error);
+	MAD_PASS(exact != nil, "five rows pass an exact five-row ceiling");
+	MAD_PASS(error == nil, "the exact row ceiling leaves no error");
+	MAD_PASS(exact.rowCount == 5, "the exact row ceiling returns five rows");
+
+	MADQLExecutionOptions *oneOverRows = [[MADQLExecutionOptions alloc] init];
+	oneOverRows.maximumRows = 4;
+	MADQLTestProvider *oneOverProvider = [[MADQLTestProvider alloc] init];
+	oneOverProvider.urls = urls;
+	error = nil;
+	MADQueryResult *oneOver = MADQLExecuteProgramText(
+		@"SELECT o.OrderCode FROM alpha.Orders AS o ORDER BY o.OrderCode ASC;",
+		urls, oneOverProvider, oneOverRows, &error);
+	MAD_PASS(oneOver == nil, "four rows refuse a five-row result");
+	MAD_PASS(error != nil && error.code == MADQLErrorLimit, "one over the row ceiling is E_LIMIT");
+	MAD_PASS_EQUAL([error.userInfo objectForKey: MADQLDiagnosticCodeErrorKey], @"E_LIMIT",
+				   "the row ceiling diagnostic code is E_LIMIT");
+
+	MADQLExecutionOptions *perNodeRows = [[MADQLExecutionOptions alloc] init];
+	perNodeRows.maximumRows = 5;
+	MADQLTestProvider *composedProvider = [[MADQLTestProvider alloc] init];
+	composedProvider.urls = urls;
+	error = nil;
+	MADQueryResult *composed = MADQLExecuteProgramText(
+		@"SELECT o.OrderCode, a.Email FROM alpha.Orders AS o "
+		@"LEFT OUTER JOIN beta.Accounts AS a ON o.AccountId = a.AccountId "
+		@"ORDER BY o.OrderCode ASC;",
+		urls, composedProvider, perNodeRows, &error);
+	MAD_PASS(composed != nil, "two leaves with 5 + 4 rows pass a per-node ceiling of 5");
+	MAD_PASS(composed.rowCount == 5, "the composed per-node query returns five rows");
+	MAD_PASS(error == nil, "the composed per-node query leaves no error");
+
+	MADQLExecutionOptions *expandedRows = [[MADQLExecutionOptions alloc] init];
+	expandedRows.maximumRows = 20;
+	MADQLTestProvider *expandedProvider = [[MADQLTestProvider alloc] init];
+	expandedProvider.urls = urls;
+	error = nil;
+	MADQueryResult *expanded = MADQLExecuteProgramText(
+		@"SELECT x.OrderCode AS OrderCode, y.Email AS Email "
+		@"FROM (SELECT o.OrderCode AS OrderCode, o.AccountId AS AccountId FROM alpha.Orders AS o) AS x "
+		@"INNER JOIN (SELECT a.AccountId AS AccountId, a.Email AS Email FROM beta.Accounts AS a) AS y "
+		@"ON x.AccountId >= 0 AND y.AccountId >= 0;",
+		urls, expandedProvider, expandedRows, &error);
+	MAD_PASS(expanded != nil, "a twenty-row local expansion passes a twenty-row ceiling");
+	MAD_PASS(expanded.rowCount == 20, "the local expansion returns twenty rows");
+	MADQLExecutionOptions *expandedOver = [[MADQLExecutionOptions alloc] init];
+	expandedOver.maximumRows = 19;
+	MADQLTestProvider *expandedOverProvider = [[MADQLTestProvider alloc] init];
+	expandedOverProvider.urls = urls;
+	error = nil;
+	MADQueryResult *expandedRefused = MADQLExecuteProgramText(
+		@"SELECT x.OrderCode AS OrderCode, y.Email AS Email "
+		@"FROM (SELECT o.OrderCode AS OrderCode, o.AccountId AS AccountId FROM alpha.Orders AS o) AS x "
+		@"INNER JOIN (SELECT a.AccountId AS AccountId, a.Email AS Email FROM beta.Accounts AS a) AS y "
+		@"ON x.AccountId >= 0 AND y.AccountId >= 0;",
+		urls, expandedOverProvider, expandedOver, &error);
+	MAD_PASS(expandedRefused == nil, "a twenty-row local expansion is refused at nineteen");
+	MAD_PASS(error != nil && error.code == MADQLErrorLimit, "the expanded row refusal is E_LIMIT");
+
+	MADQLExecutionOptions *exactBytes = [[MADQLExecutionOptions alloc] init];
+	exactBytes.maximumBytes = 15;
+	MADQLTestProvider *byteProvider = [[MADQLTestProvider alloc] init];
+	byteProvider.urls = urls;
+	error = nil;
+	MADQueryResult *byteExact = MADQLExecuteProgramText(
+		@"SELECT o.OrderCode FROM alpha.Orders AS o ORDER BY o.OrderCode ASC;",
+		urls, byteProvider, exactBytes, &error);
+	MAD_PASS(byteExact != nil, "fifteen value bytes pass an exact fifteen-byte ceiling");
+	MADQLExecutionOptions *oneOverBytes = [[MADQLExecutionOptions alloc] init];
+	oneOverBytes.maximumBytes = 14;
+	MADQLTestProvider *overByteProvider = [[MADQLTestProvider alloc] init];
+	overByteProvider.urls = urls;
+	error = nil;
+	MADQueryResult *byteOver = MADQLExecuteProgramText(
+		@"SELECT o.OrderCode FROM alpha.Orders AS o ORDER BY o.OrderCode ASC;",
+		urls, overByteProvider, oneOverBytes, &error);
+	MAD_PASS(byteOver == nil, "fourteen value bytes refuse fifteen bytes");
+	MAD_PASS(error != nil && error.code == MADQLErrorLimit, "one byte over the ceiling is E_LIMIT");
+
+	MADQLStatement *statement = MADQLParseExpectSuccess(MADQLExplicitProgram());
+	NSDictionary<NSString *, MADQLSourceDescriptor *> *bindings = MADQLBindingsForSources(urls);
+	MADQLBoundStatement *bound = [MADQLBinder bindStatement: statement bindings: bindings catalog: nil];
+	MADQLTestProvider *probeProvider = [[MADQLTestProvider alloc] init];
+	probeProvider.urls = urls;
+	MADQLExecutionOptions *probeOptions = [[MADQLExecutionOptions alloc] init];
+	probeOptions.maximumTemporaryBytes = 64ull * 1024 * 1024;
+	MADQLExecutor *probe = [[MADQLExecutor alloc] initWithBoundStatement: bound
+																bindings: bindings
+																provider: probeProvider
+																 options: probeOptions];
+	error = nil;
+	MADQueryResult *probeResult = [probe executeWithError: &error];
+	MAD_PASS(probeResult != nil, "the temporary workspace probe executes: %s",
+			 [[error description] UTF8String] ?: "(no error)");
+	unsigned long long peak = [probe testingPeakWorkspaceBytes];
+	MAD_PASS(peak > 0, "the workspace probe records a positive peak");
+	MADQLTestProvider *exactProvider = [[MADQLTestProvider alloc] init];
+	exactProvider.urls = urls;
+	MADQLExecutionOptions *exactTemp = [[MADQLExecutionOptions alloc] init];
+	exactTemp.maximumTemporaryBytes = peak;
+	MADQLExecutor *exactExecutor = [[MADQLExecutor alloc] initWithBoundStatement: bound
+																	   bindings: bindings
+																	   provider: exactProvider
+																		options: exactTemp];
+	error = nil;
+	MAD_PASS([exactExecutor executeWithError: &error] != nil,
+			 "the exact workspace ceiling passes: %s", [[error description] UTF8String] ?: "(no error)");
+	MADQLTestProvider *overProvider = [[MADQLTestProvider alloc] init];
+	overProvider.urls = urls;
+	MADQLExecutionOptions *overTemp = [[MADQLExecutionOptions alloc] init];
+	overTemp.maximumTemporaryBytes = peak - 1;
+	MADQLExecutor *overExecutor = [[MADQLExecutor alloc] initWithBoundStatement: bound
+																	  bindings: bindings
+																	  provider: overProvider
+																	   options: overTemp];
+	error = nil;
+	MAD_PASS([overExecutor executeWithError: &error] == nil,
+			 "one byte below the workspace peak fails");
+	MAD_PASS(error != nil && error.code == MADQLErrorLimit,
+			 "the temporary workspace refusal is E_LIMIT");
+
+	NSDictionary<NSString *, NSURL *> *bigURLs = MADQLBigFixture(3000, @"big-stream.sqlite3");
+	MADQLTestProvider *bigProvider = [[MADQLTestProvider alloc] init];
+	bigProvider.urls = bigURLs;
+	error = nil;
+	MADQueryResult *streamed = MADQLExecuteProgramText(
+		@"SELECT a.id AS id, a.label AS label FROM big.Big AS a ORDER BY a.id ASC;",
+		bigURLs, bigProvider, nil, &error);
+	MAD_PASS(streamed != nil, "a 3000-row streamed source query succeeds: %s",
+			 [[error description] UTF8String] ?: "(no error)");
+	MAD_PASS(streamed.rowCount == 3000, "the streamed source query returns 3000 rows");
+	MAD_PASS(streamed.returned == 3000, "the streamed source query reports 3000 returned rows");
+	NSArray *first = [streamed rowAtIndex: 0];
+	NSArray *last = [streamed rowAtIndex: 2999];
+	MAD_PASS(first != nil && last != nil, "the lazy streamed rows are readable at both ends");
+	MAD_PASS_EQUAL([first objectAtIndex: 0], @1, "the first streamed row id is 1");
+	MAD_PASS_EQUAL([last objectAtIndex: 0], @3000, "the last streamed row id is 3000");
+	MAD_PASS([streamed rowAtIndex: 3000] == nil, "a row index past the end is nil");
+
+	NSURL *emptyURL = MADQLCreateSQLiteFile(@"empty-null.sqlite3", @[
+		@"CREATE TABLE V(id INTEGER, txt TEXT, note TEXT);",
+		@"INSERT INTO V VALUES (1, '', 'first'), (2, NULL, 'second'), (3, '', ''), (4, 'x', NULL);",
+	]);
+	NSDictionary<NSString *, NSURL *> *emptyURLs = @{ @"alpha": emptyURL };
+	MADQLTestProvider *emptyProvider = [[MADQLTestProvider alloc] init];
+	emptyProvider.urls = emptyURLs;
+	error = nil;
+	MADQueryResult *values = MADQLExecuteProgramText(
+		@"SELECT v.id AS id, v.txt AS txt, v.note AS note FROM alpha.V AS v ORDER BY v.id ASC;",
+		emptyURLs, emptyProvider, nil, &error);
+	MAD_PASS(values != nil, "the empty-versus-null query succeeds: %s",
+			 [[error description] UTF8String] ?: "(no error)");
+	MAD_PASS(values.rowCount == 4, "the empty-versus-null query returns four rows");
+	MAD_PASS_EQUAL(values.rows[0][1], @"", "row 1 keeps the empty string distinct from NULL");
+	MAD_PASS_EQUAL(values.rows[1][1], [NSNull null], "row 2 keeps NULL distinct from an empty string");
+	MAD_PASS_EQUAL(values.rows[2][1], @"", "row 3 keeps an empty string");
+	MAD_PASS_EQUAL(values.rows[2][2], @"", "row 3 keeps a second empty string");
+	MAD_PASS_EQUAL(values.rows[3][2], [NSNull null], "row 4 keeps a trailing NULL");
+	NSURL *badURL = MADQLCreateSQLiteFile(@"bad-numeric.sqlite3", @[
+		@"CREATE TABLE B(id INTEGER, amount NUMERIC(12, 2));",
+		@"INSERT INTO B VALUES (1, 'not-a-number');",
+	]);
+	NSDictionary<NSString *, NSURL *> *badURLs = @{ @"alpha": badURL };
+	MADQLTestProvider *badProvider = [[MADQLTestProvider alloc] init];
+	badProvider.urls = badURLs;
+	error = nil;
+	MADQueryResult *badResult = MADQLExecuteProgramText(
+		@"SELECT b.amount AS amount FROM alpha.B AS b ORDER BY b.id ASC;",
+		badURLs, badProvider, nil, &error);
+	MAD_PASS(badResult == nil, "malformed numeric source text is refused");
+	MAD_PASS(error != nil && error.code == MADQLErrorUnrepresentable,
+			 "malformed numeric source text is E_UNREPRESENTABLE");
+	MAD_PASS_EQUAL([error.userInfo objectForKey: MADQLDiagnosticCodeErrorKey], @"E_UNREPRESENTABLE",
+				   "malformed numeric source text diagnostic code is E_UNREPRESENTABLE");
+	MAD_PASS_EQUAL([error.userInfo objectForKey: MADQLReasonErrorKey], @"numeric_loss",
+				   "malformed numeric source text reason is numeric_loss");
+}
+
+
+static void testExecutorTypedParameters(void) {
+	NSDictionary<NSString *, NSURL *> *urls = MADQLFixtureSources();
+	NSString *typesProgram =
+		@"PARAMETER i INTEGER;\n"
+		@"PARAMETER amount DECIMAL(12, 2);\n"
+		@"PARAMETER code TEXT;\n"
+		@"PARAMETER flag BOOLEAN;\n"
+		@"PARAMETER day DATE;\n"
+		@"PARAMETER at TIME;\n"
+		@"PARAMETER ts TIMESTAMP;\n"
+		@"PARAMETER tz TIMESTAMPTZ;\n"
+		@"PARAMETER note TEXT NULL;\n"
+		@"SELECT o.OrderCode AS OrderCode, :i AS I, :amount AS Amount, :code AS Code, "
+		@":flag AS Flag, :day AS Day, :at AS At, :ts AS Ts, :tz AS Tz, :note AS Note "
+		@"FROM alpha.Orders AS o WHERE o.OrderId = :i ORDER BY o.OrderCode ASC;";
+	NSDictionary<NSString *, id> *typesValues = @{
+		@"i": @3,
+		@"amount": @"0012.5",
+		@"code": @"K-3",
+		@"flag": @YES,
+		@"day": @"2026-02-28",
+		@"at": @"23:59:59.125",
+		@"ts": @"2026-02-28T23:59:59",
+		@"tz": @"2026-02-28T23:59:59+05:30",
+		@"note": [NSNull null],
+	};
+	NSError *error = nil;
+	MADQLTestProvider *sourceProvider = [[MADQLTestProvider alloc] init];
+	sourceProvider.urls = urls;
+	MADQLExecutionOptions *sourceOptions = [[MADQLExecutionOptions alloc] init];
+	sourceOptions.parameterValues = typesValues;
+	MADQueryResult *sourceResult = MADQLExecuteProgramText(typesProgram, urls, sourceProvider, sourceOptions, &error);
+	MAD_PASS(sourceResult != nil, "the typed parameter query succeeds: %s",
+			 [[error description] UTF8String] ?: "(no error)");
+	MAD_PASS(sourceResult.rowCount == 1, "the typed parameter query returns one row");
+	MAD_PASS(sourceResult.columns.count == 10, "the typed parameter query returns ten columns");
+	NSArray *sourceRow = sourceResult.rows.firstObject;
+	MAD_PASS_EQUAL(sourceRow[0], @"K-3", "the row is OrderCode K-3");
+	MAD_PASS_EQUAL(sourceRow[1], @3, "the INTEGER parameter is 3");
+	MAD_PASS_EQUAL(sourceRow[2], @"12.50", "the DECIMAL parameter is normalized to its scale");
+	MAD_PASS_EQUAL(sourceRow[3], @"K-3", "the TEXT parameter is K-3");
+	MAD_PASS_EQUAL(sourceRow[4], @YES, "the BOOLEAN parameter is true");
+	MAD_PASS_EQUAL(sourceRow[5], @"2026-02-28", "the DATE parameter is preserved");
+	MAD_PASS_EQUAL(sourceRow[6], @"23:59:59.125", "the TIME parameter is preserved");
+	MAD_PASS_EQUAL(sourceRow[7], @"2026-02-28T23:59:59", "the TIMESTAMP parameter is preserved");
+	MAD_PASS_EQUAL(sourceRow[8], @"2026-02-28T23:59:59+05:30", "the TIMESTAMPTZ parameter is preserved");
+	MAD_PASS_EQUAL(sourceRow[9], [NSNull null], "the nullable parameter is SQL NULL");
+
+	MADQLTestProvider *localProvider = [[MADQLTestProvider alloc] init];
+	localProvider.urls = urls;
+	MADQLExecutionOptions *localOptions = [[MADQLExecutionOptions alloc] init];
+	localOptions.parameterValues = @{ @"amount": @"12.5", @"code": @"K-3", @"flag": @NO, @"note": [NSNull null] };
+	error = nil;
+	MADQueryResult *localResult = MADQLExecuteProgramText(
+		@"PARAMETER amount DECIMAL(12, 2); PARAMETER code TEXT; PARAMETER flag BOOLEAN; PARAMETER note TEXT NULL; "
+		@"SELECT x.OrderCode AS OrderCode, :amount AS Amount, :code AS Code, :flag AS Flag, :note AS Note "
+		@"FROM (SELECT o.OrderId AS OrderId, o.OrderCode AS OrderCode FROM alpha.Orders AS o) AS x "
+		@"WHERE x.OrderId = 3 AND :code = x.OrderCode ORDER BY x.OrderCode ASC;",
+		urls, localProvider, localOptions, &error);
+	MAD_PASS(localResult != nil, "the local typed parameter query succeeds: %s",
+			 [[error description] UTF8String] ?: "(no error)");
+	MAD_PASS(localResult.rowCount == 1, "the local typed parameter query returns one row");
+	NSArray *localRow = localResult.rows.firstObject;
+	MAD_PASS_EQUAL(localRow[1], @"12.50", "local DECIMAL parameter is normalized");
+	MAD_PASS_EQUAL(localRow[2], @"K-3", "local TEXT parameter is K-3");
+	MAD_PASS_EQUAL(localRow[3], @NO, "local BOOLEAN parameter is false");
+	MAD_PASS_EQUAL(localRow[4], [NSNull null], "local nullable parameter is SQL NULL");
+
+	MADQLTestProvider *rangeProvider = [[MADQLTestProvider alloc] init];
+	rangeProvider.urls = urls;
+	MADQLExecutionOptions *rangeOptions = [[MADQLExecutionOptions alloc] init];
+	rangeOptions.parameterValues = @{ @"low": @"25.0", @"high": @"50.00", @"tag": @"same" };
+	error = nil;
+	MADQueryResult *rangeResult = MADQLExecuteProgramText(
+		@"PARAMETER low DECIMAL(12, 2); PARAMETER high DECIMAL(12, 2); PARAMETER tag TEXT; "
+		@"SELECT l.Item AS Item, l.LineTotal AS LineTotal FROM alpha.Lines AS l "
+		@"WHERE l.LineTotal BETWEEN :low AND :high AND :tag = :tag ORDER BY l.Item ASC;",
+		urls, rangeProvider, rangeOptions, &error);
+	MAD_PASS(rangeResult != nil, "the decimal range parameter query succeeds: %s",
+			 [[error description] UTF8String] ?: "(no error)");
+	MADQLExpectObjectsEqual(MADQLRowStringsInOrder(rangeResult),
+							(@[ @"Bolt|50.00", @"Gasket|25.00", @"Washer|30.00" ]),
+							"the decimal range and repeated parameter references are exact");
+
+	MADQLExecutionOptions *badOptions = [[MADQLExecutionOptions alloc] init];
+	badOptions.parameterValues = @{ @"i": @1 };
+	MADQLTestProvider *badProvider = [[MADQLTestProvider alloc] init];
+	badProvider.urls = urls;
+	error = nil;
+	MADQueryResult *missing = MADQLExecuteProgramText(typesProgram, urls, badProvider, badOptions, &error);
+	MAD_PASS(missing == nil, "a missing parameter binding is refused");
+	MAD_PASS(error != nil && error.code == MADQLErrorBinding, "a missing parameter is E_BINDING");
+	MAD_PASS_EQUAL([error.userInfo objectForKey: MADQLReasonErrorKey], @"missing_parameter",
+				   "the missing parameter reason is missing_parameter");
+	MAD_PASS(badProvider.connectionCalls == 0, "missing parameter validation precedes source connections");
+	MADQLExecutionOptions *badTypeOptions = [[MADQLExecutionOptions alloc] init];
+	badTypeOptions.parameterValues = @{ @"i": @"1", @"amount": @"1.00", @"code": @"K-1", @"flag": @YES,
+		@"day": @"2026-01-01", @"at": @"00:00:00", @"ts": @"2026-01-01T00:00:00",
+		@"tz": @"2026-01-01T00:00:00Z", @"note": [NSNull null] };
+	MADQLTestProvider *badTypeProvider = [[MADQLTestProvider alloc] init];
+	badTypeProvider.urls = urls;
+	error = nil;
+	MADQueryResult *typeMismatch = MADQLExecuteProgramText(typesProgram, urls, badTypeProvider, badTypeOptions, &error);
+	MAD_PASS(typeMismatch == nil, "a type mismatch is refused");
+	MAD_PASS(error != nil && error.code == MADQLErrorType, "a type mismatch is E_TYPE");
+	MAD_PASS_EQUAL([error.userInfo objectForKey: MADQLReasonErrorKey], @"type_mismatch",
+				   "the type mismatch reason is type_mismatch");
+	MAD_PASS(badTypeProvider.connectionCalls == 0, "type mismatch validation precedes source connections");
+	MADQLExecutionOptions *scaleOptions = [[MADQLExecutionOptions alloc] init];
+	scaleOptions.parameterValues = @{ @"i": @1, @"amount": @"1.234", @"code": @"K-1", @"flag": @YES,
+		@"day": @"2026-01-01", @"at": @"00:00:00", @"ts": @"2026-01-01T00:00:00",
+		@"tz": @"2026-01-01T00:00:00Z", @"note": [NSNull null] };
+	MADQLTestProvider *scaleProvider = [[MADQLTestProvider alloc] init];
+	scaleProvider.urls = urls;
+	error = nil;
+	MADQueryResult *scaleOverflow = MADQLExecuteProgramText(typesProgram, urls, scaleProvider, scaleOptions, &error);
+	MAD_PASS(scaleOverflow == nil, "an over-scale decimal parameter is refused");
+	MAD_PASS(error != nil && error.code == MADQLErrorUnrepresentable, "a decimal scale overflow is E_UNREPRESENTABLE");
+	MAD_PASS_EQUAL([error.userInfo objectForKey: MADQLReasonErrorKey], @"numeric_loss",
+				   "the decimal scale overflow reason is numeric_loss");
+
+	MADQLStatement *statement = MADQLParseExpectSuccess(
+		@"PARAMETER code TEXT; SELECT o.OrderCode AS OrderCode FROM alpha.Orders AS o "
+		@"WHERE o.OrderCode = :code ORDER BY o.OrderCode ASC;");
+	NSDictionary<NSString *, MADQLSourceDescriptor *> *bindings = MADQLBindingsForSources(urls);
+	MADQLBoundStatement *bound = [MADQLBinder bindStatement: statement bindings: bindings catalog: nil];
+	MADQLTestProvider *traceProvider = [[MADQLTestProvider alloc] init];
+	traceProvider.urls = urls;
+	MADQLExecutionOptions *traceOptions = [[MADQLExecutionOptions alloc] init];
+	traceOptions.parameterValues = @{ @"code": @"K-3-secret" };
+	MADQLExecutor *executor = [[MADQLExecutor alloc] initWithBoundStatement: bound
+																	bindings: bindings
+																	provider: traceProvider
+																	 options: traceOptions];
+	error = nil;
+	MADQueryResult *traceResult = [executor executeWithError: &error];
+	MAD_PASS(traceResult != nil, "the parameterized trace query succeeds: %s",
+			 [[error description] UTF8String] ?: "(no error)");
+	MADQLExecutionRecord *sourceRecord = nil;
+	for (MADQLExecutionRecord *record in executor.executionTrace) {
+		if (record.sourceSQL.length > 0) { sourceRecord = record; break; }
+	}
+	MAD_PASS(sourceRecord != nil, "the parameterized query records a source trace");
+	MAD_PASS([sourceRecord.sourceSQL rangeOfString: @"?"].location != NSNotFound,
+			 "the trace SQL shows a parameter placeholder");
+	MAD_PASS([sourceRecord.sourceSQL rangeOfString: @"K-3-secret"].location == NSNotFound,
+			 "the trace SQL does not expose the parameter value");
+}
+
 static void testExecutorGroupByQuotedAndPaging(void) {
 	NSDictionary<NSString *, NSURL *> *urls = MADQLFixtureSources();
 	MADQLTestProvider *provider = [[MADQLTestProvider alloc] init];
@@ -2015,12 +2414,12 @@ static void testExecutorBlockingLocalQueryCancellationAndTimeout(void) {
 	smallProvider.urls = smallURLs;
 	NSSet<NSString *> *before = MADQLTemporaryEntryNames();
 	MADQueryResult *smallResult = MADQLExecuteProgramText(blockingQuery, smallURLs, smallProvider, nil, &error);
-	NSSet<NSString *> *after = MADQLTemporaryEntryNames();
 	MAD_PASS(smallResult != nil, "the control blocking query completes: %s", [[error description] UTF8String] ?: "(no error)");
 	MAD_PASS(error == nil, "the control blocking query leaves no error");
 	MAD_PASS(smallResult.rowCount == 1, "the control returns one row");
 	MAD_PASS_EQUAL(MADQLColumnKeys(smallResult), (@[ @"Total" ]), "the control projects Total");
 	MAD_PASS_EQUAL(smallResult.rows[0][0], @(88560), "the control count is correct");
+	NSSet<NSString *> *after = MADQLTemporaryEntryNames();
 	for (NSString *name in MADQLNewTemporaryEntryNames(before, after)) {
 		MAD_PASS(![name hasPrefix: @"mad-run-"], "the control workspace directory was removed: %s",
 				 [name UTF8String] ?: "(nil)");
@@ -2071,10 +2470,10 @@ static void testExecutorBlockingLocalQueryCancellationAndTimeout(void) {
 	before = MADQLTemporaryEntryNames();
 	error = nil;
 	MADQueryResult *retried = MADQLExecuteProgramText(blockingQuery, smallURLs, retryProvider, nil, &error);
-	after = MADQLTemporaryEntryNames();
 	MAD_PASS(retried != nil, "the immediate retry succeeds: %s", [[error description] UTF8String] ?: "(no error)");
 	MAD_PASS(error == nil, "the retry leaves no error");
 	MAD_PASS_EQUAL(retried.rows[0][0], @(88560), "the retry result is correct");
+	after = MADQLTemporaryEntryNames();
 	for (NSString *name in MADQLNewTemporaryEntryNames(before, after)) {
 		MAD_PASS(![name hasPrefix: @"mad-run-"], "the retry workspace directory was removed: %s",
 				 [name UTF8String] ?: "(nil)");
@@ -2249,7 +2648,6 @@ static void testExecutorMaterializedSourceCacheBoundary(void) {
 	NSSet<NSString *> *before = MADQLTemporaryEntryNames();
 	NSError *error = nil;
 	MADQueryResult *result = [executor executeWithError: &error];
-	NSSet<NSString *> *after = MADQLTemporaryEntryNames();
 	MAD_PASS(result != nil, "the nested program completes after the refusal is enabled: %s",
 			 [[error description] UTF8String] ?: "(no error)");
 	MAD_PASS(error == nil, "the nested program leaves no error");
@@ -2262,6 +2660,7 @@ static void testExecutorMaterializedSourceCacheBoundary(void) {
 							"the nested program projects its seven columns");
 	MADQLExpectObjectsEqual(MADQLSortedRowStrings(result), MADQLExpectedNestedRowsSorted(),
 							"the nested program returns the exact expected rows");
+	NSSet<NSString *> *after = MADQLTemporaryEntryNames();
 
 	NSArray<MADQLExecutionRecord *> *trace = executor.executionTrace;
 	MAD_PASS(trace.count == 3, "the trace has one record per node");
@@ -2463,6 +2862,286 @@ static void testQueryStringAtScaleRoundsBinaryArtifacts(void) {
 				   "non-numeric text is returned unchanged");
 }
 
+static void testSourceParameterValuesAreRedactedFromDriverErrors(void) {
+	NSDictionary<NSString *, NSURL *> *urls = MADQLFixtureSources();
+	[MADDatabaseDriverRegistry registerDriverClass: [MADQLTestCountingConnection class]];
+	MADQLTestExecuteSQLCalls = 0;
+	MADQLTestRefuseExecuteSQL = NO;
+	MADQLTestEchoSQLOnError = YES;
+	MADQLTestProvider *provider = [[MADQLTestProvider alloc] init];
+	provider.urls = urls;
+	provider.countingConnections = YES;
+	MADQLExecutionOptions *options = [[MADQLExecutionOptions alloc] init];
+	options.parameterValues = @{ @"p": @"secret-value" };
+	NSError *error = nil;
+	MADQueryResult *result = MADQLExecuteProgramText(
+		@"PARAMETER p TEXT; SELECT o.OrderCode AS OrderCode FROM alpha.Orders AS o WHERE o.OrderCode = :p;",
+		urls, provider, options, &error);
+	MADQLTestEchoSQLOnError = NO;
+	MAD_PASS(result == nil, "a driver error fails the query");
+	MAD_NEED(error != nil, @"the driver error is reported");
+	if (error != nil) {
+		MAD_PASS_EQUAL(error.domain, MADQLErrorDomain, "the driver error uses MADQLErrorDomain");
+		MAD_PASS(error.code == MADQLErrorSource, "the driver error is a source error");
+		MAD_PASS_EQUAL([error.userInfo objectForKey: MADQLDiagnosticCodeErrorKey], @"E_SOURCE",
+					   "the driver error diagnostic code is E_SOURCE");
+		MAD_PASS([error.localizedDescription rangeOfString: @"rejected the statement"].location != NSNotFound,
+				 "the driver detail is preserved");
+		MAD_PASS([error.localizedDescription rangeOfString: @"secret-value"].location == NSNotFound,
+				 "the bound parameter value is redacted from the error");
+		MAD_PASS([error.localizedDescription rangeOfString: @"'secret-value'"].location == NSNotFound,
+				 "the quoted bound parameter value is redacted from the error");
+		NSError *underlying = [error.userInfo objectForKey: NSUnderlyingErrorKey];
+		if (underlying != nil) {
+			MAD_PASS([underlying.localizedDescription rangeOfString: @"secret-value"].location == NSNotFound,
+					 "the underlying error does not carry the bound parameter value");
+		}
+	}
+	MADQLTestExecuteSQLCalls = 0;
+}
+
+static void testTextParameterRejectsInvalidUTF8(void) {
+	NSDictionary<NSString *, NSURL *> *urls = MADQLFixtureSources();
+	MADQLTestProvider *provider = [[MADQLTestProvider alloc] init];
+	provider.urls = urls;
+	unichar lone = 0xD800;
+	NSString *invalid = [NSString stringWithCharacters: &lone length: 1];
+	MAD_NEED(invalid != nil, @"GNUstep NSString cannot construct an unpaired surrogate; invalid UTF-8 TEXT rejection is covered on Apple");
+	MADQLExecutionOptions *options = [[MADQLExecutionOptions alloc] init];
+	options.parameterValues = @{ @"p": invalid };
+	NSError *error = nil;
+	MADQueryResult *result = MADQLExecuteProgramText(
+		@"PARAMETER p TEXT; SELECT o.OrderCode AS OrderCode FROM alpha.Orders AS o WHERE o.OrderCode = :p;",
+		urls, provider, options, &error);
+	MAD_PASS(result == nil, "an invalid UTF-8 TEXT parameter is refused");
+	MAD_NEED(error != nil, @"the invalid TEXT parameter reports an error");
+	if (error != nil) {
+		MAD_PASS_EQUAL([error.userInfo objectForKey: MADQLDiagnosticCodeErrorKey], @"E_TYPE",
+					   "the invalid TEXT parameter uses E_TYPE");
+		MAD_PASS_EQUAL([error.userInfo objectForKey: MADQLReasonErrorKey], @"type_mismatch",
+					   "the invalid TEXT parameter reason is type_mismatch");
+	}
+	MAD_PASS(provider.connectionCalls == 0, "invalid parameter validation precedes source connections");
+}
+
+
+static void testExecutorDiskBackedResultRowsPagingAndCleanup(void) {
+	NSDictionary<NSString *, NSURL *> *urls = MADQLBigFixture(3000, @"big-disk-result.sqlite3");
+	MADQLTestProvider *provider = [[MADQLTestProvider alloc] init];
+	provider.urls = urls;
+	NSString *query = @"SELECT a.id AS id, a.label AS label FROM big.Big AS a ORDER BY a.id ASC;";
+	NSError *error = nil;
+	NSSet<NSString *> *before = MADQLTemporaryEntryNames();
+	@autoreleasepool {
+		MADQueryResult *result = MADQLExecuteProgramText(query, urls, provider, nil, &error);
+		MAD_PASS(result != nil, "the disk-backed result query completes: %s",
+				 [[error description] UTF8String] ?: "(no error)");
+		MAD_PASS(error == nil, "the disk-backed result query leaves no error");
+		MAD_PASS(result.rowCount == 3000, "the disk-backed result reports 3000 rows");
+		MAD_PASS(result.returned == 3000, "the disk-backed result returns 3000 rows");
+		MAD_PASS(!result.truncated, "the full disk-backed result is not truncated");
+		BOOL ownsWorkspace = NO;
+		for (NSString *name in MADQLNewTemporaryEntryNames(before, MADQLTemporaryEntryNames())) {
+			if ([name hasPrefix: @"mad-run-"]) ownsWorkspace = YES;
+		}
+		MAD_PASS(ownsWorkspace, "a live result owns its private workspace");
+		NSUInteger indexes[] = { 2999, 0, 1500, 1, 2998, 42, 1234 };
+		for (NSUInteger i = 0; i < sizeof(indexes) / sizeof(indexes[0]); i++) {
+			NSUInteger index = indexes[i];
+			NSArray *row = [result rowAtIndex: index];
+			MAD_PASS(row != nil, "random row %lu is readable", (unsigned long)index);
+			MAD_PASS(row.count == 2, "random row %lu has two columns", (unsigned long)index);
+			MAD_PASS_EQUAL(row[0], @(index + 1), "random row id matches");
+			NSString *expectedLabel = [NSString stringWithFormat: @"row-%lu", (unsigned long)(index + 1)];
+			MAD_PASS_EQUAL(row[1], expectedLabel, "random row label matches");
+		}
+		MAD_PASS([result rowAtIndex: 3000] == nil, "an out-of-range row is nil");
+		MAD_PASS_EQUAL([[result rowAtIndex: 5] objectAtIndex: 1], @"row-6", "sequential row after random access is correct");
+	}
+	for (NSString *name in MADQLNewTemporaryEntryNames(before, MADQLTemporaryEntryNames())) {
+		MAD_PASS(![name hasPrefix: @"mad-run-"], "releasing the result removes its workspace: %s",
+				 [name UTF8String] ?: "(nil)");
+	}
+
+	MADQLExecutionOptions *paging = [[MADQLExecutionOptions alloc] init];
+	paging.selectedColumnKeys = @[ @"label" ];
+	paging.pageOffset = 1000;
+	paging.pageLimit = 250;
+	error = nil;
+	NSSet<NSString *> *beforePaging = MADQLTemporaryEntryNames();
+	@autoreleasepool {
+		MADQueryResult *page = MADQLExecuteProgramText(query, urls, provider, paging, &error);
+		MAD_PASS(page != nil, "the paged result query completes: %s",
+				 [[error description] UTF8String] ?: "(no error)");
+		MAD_PASS(error == nil, "the paged result query leaves no error");
+		MAD_PASS(page.rowCount == 3000, "the paged result keeps the total row count");
+		MAD_PASS(page.returned == 250, "the paged result returns the page row count");
+		MAD_PASS(page.truncated, "the paged result is marked truncated");
+		MAD_PASS_EQUAL(MADQLColumnKeys(page), (@[ @"label" ]), "the paged result projects the selected column");
+		MAD_PASS_EQUAL([page rowAtIndex: 0][0], @"row-1001", "the page first row is correct");
+		MAD_PASS_EQUAL([page rowAtIndex: 125][0], @"row-1126", "the page middle row is correct");
+		MAD_PASS_EQUAL([page rowAtIndex: 249][0], @"row-1250", "the page last row is correct");
+		MAD_PASS([page rowAtIndex: 250] == nil, "the page index past the page is nil");
+		MAD_PASS(page.rows.count == 250, "materializing the page keeps its row count");
+	}
+	for (NSString *name in MADQLNewTemporaryEntryNames(beforePaging, MADQLTemporaryEntryNames())) {
+		MAD_PASS(![name hasPrefix: @"mad-run-"], "releasing a paged result removes its workspace: %s",
+				 [name UTF8String] ?: "(nil)");
+	}
+
+	MADQLExecutionOptions *tailOptions = [[MADQLExecutionOptions alloc] init];
+	tailOptions.pageOffset = 2990;
+	tailOptions.pageLimit = 20;
+	error = nil;
+	@autoreleasepool {
+		MADQueryResult *tail = MADQLExecuteProgramText(query, urls, provider, tailOptions, &error);
+		MAD_PASS(tail != nil, "the tail paged result query completes: %s",
+				 [[error description] UTF8String] ?: "(no error)");
+		MAD_PASS(error == nil, "the tail paged result query leaves no error");
+		MAD_PASS(tail.rowCount == 3000, "the tail page keeps the total row count");
+		MAD_PASS(tail.returned == 10, "the tail page returns the remaining rows");
+		MAD_PASS(tail.truncated, "the tail page is marked truncated");
+		MAD_PASS_EQUAL([tail rowAtIndex: 0][0], @2991, "the tail page starts at row 2991");
+		MAD_PASS_EQUAL([tail rowAtIndex: 9][0], @3000, "the tail page ends at row 3000");
+		MAD_PASS([tail rowAtIndex: 10] == nil, "the tail page has no row past its end");
+	}
+
+	before = MADQLTemporaryEntryNames();
+	@autoreleasepool {
+		MADQueryResult *rowsResult = MADQLExecuteProgramText(query, urls, provider, nil, &error);
+		MAD_PASS(rowsResult != nil, "the materialized rows query completes: %s",
+				 [[error description] UTF8String] ?: "(no error)");
+		NSArray<NSArray *> *rows = rowsResult.rows;
+		MAD_PASS(rows.count == 3000, "the materialized rows array has 3000 rows");
+		MAD_PASS_EQUAL(rows[2999][1], @"row-3000", "the last materialized row is correct");
+		for (NSString *name in MADQLNewTemporaryEntryNames(before, MADQLTemporaryEntryNames())) {
+			MAD_PASS(![name hasPrefix: @"mad-run-"], "materializing rows releases the workspace: %s",
+					 [name UTF8String] ?: "(nil)");
+		}
+	}
+
+	NSURL *typesURL = MADQLCreateSQLiteFile(@"disk-types.sqlite3", @[
+		@"CREATE TABLE T(id INTEGER, amount NUMERIC(12,2), label TEXT, payload BLOB);",
+		@"INSERT INTO T VALUES (1,'12.5','café',X'0001FE'),(2,NULL,'',X'');",
+	]);
+	NSDictionary<NSString *, NSURL *> *typesURLs = @{ @"t": typesURL };
+	MADQLTestProvider *typesProvider = [[MADQLTestProvider alloc] init];
+	typesProvider.urls = typesURLs;
+	error = nil;
+	@autoreleasepool {
+		MADQueryResult *types = MADQLExecuteProgramText(
+			@"SELECT t.id AS id, t.amount AS amount, t.label AS label, t.payload AS payload "
+			@"FROM t.T AS t ORDER BY t.id ASC;",
+			typesURLs, typesProvider, nil, &error);
+		MAD_PASS(types != nil, "the typed disk-backed query completes: %s",
+				 [[error description] UTF8String] ?: "(no error)");
+		MAD_PASS(error == nil, "the typed disk-backed query leaves no error");
+		MAD_PASS(types.rowCount == 2, "the typed disk-backed result has two rows");
+		MAD_PASS(types.columns[1].kind == MADQueryValueKindNumber, "the numeric column keeps its kind");
+		MAD_PASS(types.columns[1].scale == 2, "the numeric column keeps its scale");
+		MAD_PASS(types.columns[3].kind == MADQueryValueKindBinary, "the blob column keeps its kind");
+		NSArray *first = [types rowAtIndex: 0];
+		NSArray *second = [types rowAtIndex: 1];
+		const uint8_t bytes[] = { 0x00, 0x01, 0xFE };
+		MAD_PASS_EQUAL(first[0], @1, "the first integer value survives the workspace round trip");
+		MAD_PASS_EQUAL(first[1], @"12.50", "the scaled decimal value survives the workspace round trip");
+		MAD_PASS_EQUAL(first[2], @"café", "the UTF-8 text value survives the workspace round trip");
+		NSData *expectedPayload = [NSData dataWithBytes: bytes length: sizeof(bytes)];
+		MAD_PASS_EQUAL(first[3], expectedPayload, "the binary value survives the workspace round trip");
+		MAD_PASS_EQUAL(second[0], @2, "the second integer value survives the workspace round trip");
+		MAD_PASS_EQUAL(second[1], [NSNull null], "NULL survives the workspace round trip");
+		MAD_PASS_EQUAL(second[2], @"", "the empty text value survives the workspace round trip");
+		MAD_PASS_EQUAL(second[3], [NSData data], "the empty binary value survives the workspace round trip");
+	}
+}
+
+static void testExecutorResultWorkspaceBudgetAndCleanup(void) {
+	NSDictionary<NSString *, NSURL *> *urls = MADQLBigFixture(100, @"big-budget-result.sqlite3");
+	NSString *query = @"SELECT a.id AS id, a.label AS label FROM big.Big AS a ORDER BY a.id ASC;";
+	MADQLStatement *statement = MADQLParseExpectSuccess(query);
+	MAD_NEED(statement != nil, @"the budget query parses");
+	if (statement == nil) return;
+	NSDictionary<NSString *, MADQLSourceDescriptor *> *bindings = MADQLBindingsForSources(urls);
+	MADQLBoundStatement *bound = [MADQLBinder bindStatement: statement bindings: bindings catalog: nil];
+	MAD_NEED(bound.succeeded, @"the budget query binds");
+
+	MADQLTestProvider *probeProvider = [[MADQLTestProvider alloc] init];
+	probeProvider.urls = urls;
+	MADQLExecutionOptions *probeOptions = [[MADQLExecutionOptions alloc] init];
+	probeOptions.maximumTemporaryBytes = 64ull * 1024 * 1024;
+	MADQLExecutor *probe = [[MADQLExecutor alloc] initWithBoundStatement: bound
+																bindings: bindings
+																provider: probeProvider
+																 options: probeOptions];
+	NSSet<NSString *> *before = MADQLTemporaryEntryNames();
+	unsigned long long peak = 0;
+	@autoreleasepool {
+		NSError *error = nil;
+		MADQueryResult *result = [probe executeWithError: &error];
+		MAD_PASS(result != nil, "the workspace probe completes: %s",
+				 [[error description] UTF8String] ?: "(no error)");
+		MAD_PASS(error == nil, "the workspace probe leaves no error");
+		MAD_PASS(result.rowCount == 100, "the workspace probe returns 100 rows");
+		MAD_PASS_EQUAL([[result rowAtIndex: 0] objectAtIndex: 0], @1, "the workspace probe row is readable");
+		peak = [probe testingPeakWorkspaceBytes];
+	}
+	MADQL_TEST_RELEASE(probe);
+	MAD_PASS(peak > 0, "the root result table is counted in the temporary workspace");
+	for (NSString *name in MADQLNewTemporaryEntryNames(before, MADQLTemporaryEntryNames())) {
+		MAD_PASS(![name hasPrefix: @"mad-run-"], "releasing the result removes its workspace: %s",
+				 [name UTF8String] ?: "(nil)");
+	}
+
+	MADQLTestProvider *exactProvider = [[MADQLTestProvider alloc] init];
+	exactProvider.urls = urls;
+	MADQLExecutionOptions *exactOptions = [[MADQLExecutionOptions alloc] init];
+	exactOptions.maximumTemporaryBytes = peak;
+	MADQLExecutor *exact = [[MADQLExecutor alloc] initWithBoundStatement: bound
+																bindings: bindings
+																provider: exactProvider
+																 options: exactOptions];
+	@autoreleasepool {
+		NSError *error = nil;
+		MADQueryResult *exactResult = [exact executeWithError: &error];
+		MADQL_TEST_RELEASE(exact);
+		MAD_PASS(exactResult != nil, "the exact temporary workspace limit passes: %s",
+				 [[error description] UTF8String] ?: "(no error)");
+		MAD_PASS(error == nil, "the exact temporary workspace limit leaves no error");
+		MAD_PASS(exactResult.rowCount == 100, "the exact-limit result returns 100 rows");
+		MAD_PASS_EQUAL([[exactResult rowAtIndex: 99] objectAtIndex: 1], @"row-100",
+					   "the exact-limit last row is correct");
+	}
+
+	MADQLTestProvider *overProvider = [[MADQLTestProvider alloc] init];
+	overProvider.urls = urls;
+	MADQLExecutionOptions *overOptions = [[MADQLExecutionOptions alloc] init];
+	overOptions.maximumTemporaryBytes = peak - 1;
+	MADQLExecutor *over = [[MADQLExecutor alloc] initWithBoundStatement: bound
+															   bindings: bindings
+															   provider: overProvider
+																options: overOptions];
+	NSSet<NSString *> *beforeOver = MADQLTemporaryEntryNames();
+	@autoreleasepool {
+		NSError *error = nil;
+		MADQueryResult *overResult = [over executeWithError: &error];
+		MADQL_TEST_RELEASE(over);
+		MAD_PASS(overResult == nil, "one byte below the root result workspace peak is refused");
+		MAD_PASS(error != nil, "the refused temporary workspace reports an error");
+		if (error != nil) {
+			MAD_PASS_EQUAL(error.domain, MADQLErrorDomain, "the refused workspace uses MADQLErrorDomain");
+			MAD_PASS(error.code == MADQLErrorLimit, "the refused workspace is MADQLErrorLimit");
+			MAD_PASS_EQUAL([error.userInfo objectForKey: MADQLDiagnosticCodeErrorKey], @"E_LIMIT",
+						   "the refused workspace diagnostic code is E_LIMIT");
+			MAD_PASS_EQUAL([error.userInfo objectForKey: MADQLReasonErrorKey], @"budget_exceeded",
+						   "the refused workspace reason is budget_exceeded");
+		}
+	}
+	for (NSString *name in MADQLNewTemporaryEntryNames(beforeOver, MADQLTemporaryEntryNames())) {
+		MAD_PASS(![name hasPrefix: @"mad-run-"], "the refused execution removes its workspace: %s",
+				 [name UTF8String] ?: "(nil)");
+	}
+}
+
 MAD_TEST_MAIN("MADQLTests",
 	MAD_TEST(testParserAndIdentifierHelpers),
 	MAD_TEST(testParserGrammarFeatures),
@@ -2480,10 +3159,16 @@ MAD_TEST_MAIN("MADQLTests",
 	MAD_TEST(testExecutorThirdNestingLevel),
 	MAD_TEST(testExecutorBoundaryTraceAndPositiveControl),
 	MAD_TEST(testExecutorLimits),
+	MAD_TEST(testExecutorBudgetsPerNodeAndStreaming),
+	MAD_TEST(testExecutorTypedParameters),
 	MAD_TEST(testExecutorGroupByQuotedAndPaging),
 	MAD_TEST(testExecutorBlockingLocalQueryCancellationAndTimeout),
 	MAD_TEST(testExecutorSourceQueryCancellationDuringSQLiteStep),
 	MAD_TEST(testExecutorLocalTimeoutDetectsIneffectiveInterrupt),
 	MAD_TEST(testExecutorMaterializedSourceCacheBoundary),
 	MAD_TEST(testExecutorWithSharedNodeExecutesOnce),
-	MAD_TEST(testQueryStringAtScaleRoundsBinaryArtifacts));
+	MAD_TEST(testSourceParameterValuesAreRedactedFromDriverErrors),
+	MAD_TEST(testTextParameterRejectsInvalidUTF8),
+	MAD_TEST(testQueryStringAtScaleRoundsBinaryArtifacts),
+	MAD_TEST(testExecutorDiskBackedResultRowsPagingAndCleanup),
+	MAD_TEST(testExecutorResultWorkspaceBudgetAndCleanup));

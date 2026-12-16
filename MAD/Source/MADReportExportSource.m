@@ -19,6 +19,8 @@
 #import <MADFoundation/MADDataTable.h>
 
 #import <MAD/MADDocumentDataProtocol.h>
+#import <MAD/MADRefreshTelemetry.h>
+#import <Foundation/NSFileManager.h>
 #import <MAD/MADQueryFull.h>
 #import <MAD/RptqDocument.h>
 #import <MAD/RptqDocument+Extras.h>
@@ -103,9 +105,23 @@ static NSString *MADReportExportTypeName(MADDataType type) {
 
 @property (readwrite, nonatomic, strong, nullable) MADDataTableFast *fallbackTable;
 @property (readwrite, nonatomic, assign) NSUInteger fallbackRowCount;
+@property (nonatomic, copy, nullable) NSString *protectedGenerationIdentifier;
 @end
 
 @implementation MADReportExportSource
+
+- (void)dealloc {
+	if (_protectedGenerationIdentifier.length > 0) {
+		MADRefreshReleaseProtectedGeneration(_protectedGenerationIdentifier);
+	}
+}
+
+- (void)registerProtectedResult {
+	if (self.result.identifier.length > 0) {
+		self.protectedGenerationIdentifier = self.result.identifier;
+		MADRefreshRetainProtectedGeneration(self.result.identifier);
+	}
+}
 
 + (instancetype)sourceWithDocument:(id <MADDocumentDataProtocol>)document error:(NSError * _Nullable __autoreleasing *)error {
 
@@ -142,6 +158,7 @@ static NSString *MADReportExportTypeName(MADDataType type) {
 	// Pin the published generation now: a refresh that publishes while an exporter
 	// is running must not change the rows or the column map under it.
 	source.result = document.currentResult;
+	[source registerProtectedResult];
 	if (source.result == nil) {
 		source.fallbackTable = document.dataTable;
 		source.fallbackRowCount = document.numberOfResults;
@@ -212,6 +229,7 @@ static NSString *MADReportExportTypeName(MADDataType type) {
 	MADReportExportSource *source = [[MADReportExportSource alloc] init];
 	source.document = document;
 	source.result = result;
+	[source registerProtectedResult];
 	source.sql = @"<node>";
 
 	// The node's committed columns, keyed by their logical identifier (the same
@@ -269,6 +287,7 @@ static NSString *MADReportExportTypeName(MADDataType type) {
 	MADReportExportSource *source = [[MADReportExportSource alloc] init];
 	source.document = document;
 	source.result = document.currentResult;
+	[source registerProtectedResult];
 	if (source.result == nil) {
 		source.fallbackTable = document.dataTable;
 		source.fallbackRowCount = document.numberOfResults;
@@ -362,6 +381,15 @@ static NSString *MADReportExportTypeName(MADDataType type) {
 - (nullable MADReportRowReader *)rowReaderFromRow:(NSUInteger)offset
 											limit:(NSUInteger)limit
 											error:(NSError * _Nullable __autoreleasing *)error {
+	if (self.result.rowDatabaseURL != nil &&
+		![[NSFileManager defaultManager] fileExistsAtPath: self.result.rowDatabaseURL.path]) {
+		if (error != NULL) {
+			*error = [NSError errorWithDomain: @"MADReportExport" code: 5
+									 userInfo: @{ NSLocalizedDescriptionKey:
+				NSLocalizedString(@"The pinned report generation is no longer available.", @"Error when a pinned generation's row database disappeared before it could be read.") }];
+		}
+		return nil;
+	}
 	MADDataTableFast *table = self.result != nil ? self.result.dataTable : self.fallbackTable;
 	if (table == nil || table.columns.count == 0) return nil;
 	MADDataTableObjectEnumerator *enumerator =

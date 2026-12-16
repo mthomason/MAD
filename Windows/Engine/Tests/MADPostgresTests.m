@@ -18,6 +18,7 @@
 #import <MADFoundation/MADDataTable.h>
 #import <MADFoundation/MADCredential.h>
 #import <MADAPI/MADDatabaseType.h>
+#import <MADAPI/MADDatabaseDataBinding.h>
 #import <MADAPI/MADDatabaseDriverRegistry.h>
 #import <MADAPI/MADQuery.h>
 
@@ -285,6 +286,12 @@ static void testObjectValueConversionCoversAllDataTypes(void) {
 
 	NSNumber *moneyVal = [MADDatabasePostgres objectValueForCString:"$1,234.50" isNull:NO dataType:MADDataTypeFloat];
 	MAD_PASS(fabs(moneyVal.doubleValue - 1234.50) < 0.0001, "money string parses");
+	MAD_PASS_EQUAL([MADDatabasePostgres objectValueForCString:"NaN" isNull:NO dataType:MADDataTypeFloat],
+				   @"NaN", "non-finite float text keeps its token instead of becoming zero");
+	MAD_PASS_EQUAL([MADDatabasePostgres objectValueForCString:"Infinity" isNull:NO dataType:MADDataTypeFloat],
+				   @"Infinity", "infinite float text keeps its token");
+	MAD_PASS_EQUAL([MADDatabasePostgres objectValueForCString:"-Infinity" isNull:NO dataType:MADDataTypeDouble],
+				   @"-Infinity", "negative infinite double text keeps its token");
 
 	NSDecimalNumber *decVal = [MADDatabasePostgres objectValueForCString:"99.95" isNull:NO dataType:MADDataTypeDecimal];
 	MAD_PASS_EQUAL(decVal, [NSDecimalNumber decimalNumberWithString:@"99.95"], "decimal 99.95 parses");
@@ -294,6 +301,12 @@ static void testObjectValueConversionCoversAllDataTypes(void) {
 				   @"Infinity", "Infinity decimal keeps the server token");
 	MAD_PASS_EQUAL([MADDatabasePostgres objectValueForCString:"-Infinity" isNull:NO dataType:MADDataTypeDecimal],
 				   @"-Infinity", "-Infinity decimal keeps the server token");
+	MAD_PASS_EQUAL([MADDatabasePostgres objectValueForCString:"not-a-number" isNull:NO dataType:MADDataTypeDecimal],
+				   @"not-a-number", "a malformed finite decimal keeps its token, never SQL NULL");
+	MAD_PASS_EQUAL([MADDatabasePostgres objectValueForCString:"" isNull:NO dataType:MADDataTypeDecimal],
+				   @"", "empty decimal text stays empty text, distinct from NULL");
+	MAD_PASS_EQUAL([MADDatabasePostgres objectValueForCString:"123456789012345678901234567890123456789" isNull:NO dataType:MADDataTypeDecimal],
+				   @"123456789012345678901234567890123456789", "an out-of-range finite decimal keeps its token");
 
 	MAD_PASS_EQUAL([MADDatabasePostgres objectValueForCString:"2026-10-28" isNull:NO dataType:MADDataTypeDate],
 				   @"2026-10-28", "date keeps the server calendar text");
@@ -352,6 +365,19 @@ static void testConnectWithNoListenerFailsCleanlyAndPopulatesError(void) {
 	MAD_PASS_EQUAL(error.domain, @"MADDatabasePostgres", "error domain is MADDatabasePostgres");
 }
 
+
+static void testParameterPlaceholderAndTimestamptzFallback(void) {
+	MADDatabasePostgres *db = [[MADDatabasePostgres alloc] init];
+	MAD_PASS_EQUAL([db sqlParameterPlaceholderForIndex:1], @"$1", "placeholder is $1");
+	MAD_PASS_EQUAL([db sqlParameterPlaceholderForIndex:12], @"$12", "placeholder is $12");
+	MAD_PASS([db canExecuteSQLWithBoundParameters:@"SELECT $1"
+										parameters:@[[MADDatabaseParameter integerParameterWithValue: 1]]],
+			 "integer uses the native bound path");
+	MAD_PASS(![db canExecuteSQLWithBoundParameters:@"SELECT $1"
+									  parameters:@[[MADDatabaseParameter timestamptzParameterWithValue: @"2026-02-28T23:59:59Z"]]],
+			 "timestamptz falls back to the verified literal path");
+}
+
 MAD_TEST_MAIN("MADPostgresTests",
 	MAD_TEST(testDriverIdentityStrings),
 	MAD_TEST(testErrorCouldNotGetCredientalsShape),
@@ -369,4 +395,5 @@ MAD_TEST_MAIN("MADPostgresTests",
 	MAD_TEST(testPostgresTypeNameMapping),
 	MAD_TEST(testObjectValueConversionCoversAllDataTypes),
 	MAD_TEST(testDisconnectedDatabaseAndConnectionGuards),
-	MAD_TEST(testConnectWithNoListenerFailsCleanlyAndPopulatesError));
+	MAD_TEST(testConnectWithNoListenerFailsCleanlyAndPopulatesError),
+	MAD_TEST(testParameterPlaceholderAndTimestamptzFallback));

@@ -371,6 +371,39 @@ Those trees are internal: `check_site_facts.py` asserts the built site contains 
 
 Never edit `docs/project/registers/TODO.md`: it is the user's own wishlist (see *Tracking Files Are Maintained, Not Acted On* below).
 
+## Pull request artifacts and engineering evidence
+
+Use GitHub Pull Request Artifacts to preserve useful reviewer-facing engineering evidence for substantial pull requests.
+
+Prepare publication-ready Markdown reports incrementally while implementing and verifying changes. Reuse existing summaries, test results and measurements. Avoid duplicating documentation or spending substantial time retrospectively processing raw evidence.
+
+Depending on the scope of the change, include:
+
+- Engineering summary and verification results.
+- Architecture diagrams and representative examples.
+- Before-and-after performance measurements.
+- Selected screenshots and visual walkthroughs.
+- Sample report previews and reproduction instructions.
+- Significant review findings, corrections and remaining limitations.
+
+Use one concise artifact for ordinary changes. Separate artifacts by subject for substantial implementations.
+
+Use the authenticated GitHub CLI extension `gh-pr-artifact` when available. Verify the installed command syntax. Publish with an explicit full commit SHA and stable descriptive artifact names. Update existing named artifacts when appropriate. View `gh pr-artifact --help` and `gh pr-artifact publish --help` for syntax and help.
+
+Preserve the source revision and environment associated with each measurement. Distinguish actual results, simulations, skipped tests, unsupported behavior and outstanding work.
+
+Keep complete local engineering evidence outside the repository in the established evidence directory.
+
+Publish only reviewed material intended for public distribution. Inspect the selected publication files and attachments. Do not recursively process unrelated evidence directories.
+
+Documented, disposable local test fixture values may appear in reproduction instructions where appropriate. Never publish real credentials, authentication tokens, private keys, personal data, private environment details or sensitive diagnostic output.
+
+Retain reproducible tests, sample generators and architectural decisions in the repository.
+
+Artifact preparation should be proportional to the change. Do not rerun successful tests solely to create artifacts or modify product code solely to publish evidence.
+
+Publish artifacts when authorized by the task. If publication is unavailable, preserve the prepared reports locally and record the reason.
+
 ## Where to start as an agent
 
 Choose a task the way `CONTRIBUTING.md` does, cheapest first:

@@ -7,6 +7,7 @@
 #    build-info.sh --output PATH [--format plist|json] [--manifest PATH]
 #                  [--app-version V] [--app-build N]
 #                  [--commit SHA] [--build-number N] [--dirty true|false]
+#                  [--frameworks-dir DIR]
 #
 #  The app version comes from Versions.yml.  The build number is the git commit
 #  count at build time; MADEngineRevision is that number as rNNNN.  A build with
@@ -14,7 +15,9 @@
 #  and --dirty instead, so the identity still names the source it came from.  The
 #  output is a build product: it is never a tracked plist, and the script writes
 #  nothing except the requested file.  Read it with MADCLIBuildInfo(), AppDelegate
-#  +buildInfoForBundle:, or Windows BuildInfo.
+#  +buildInfoForBundle:, or Windows BuildInfo.  With --frameworks-dir DIR the
+#  identity also records MADFrameworkDigests (framework name -> SHA-256 of its
+#  binary) so benchmark provenance can detect stale framework products.
 
 set -euo pipefail
 
@@ -30,6 +33,7 @@ app_build=""
 commit_override=""
 build_number_override=""
 dirty_override=""
+frameworks_dir=""
 
 while [[ $# -gt 0 ]]; do
 	case "$1" in
@@ -41,6 +45,7 @@ while [[ $# -gt 0 ]]; do
 		--commit)			commit_override="$2"; shift 2 ;;
 		--build-number)		build_number_override="$2"; shift 2 ;;
 		--dirty)			dirty_override="$2"; shift 2 ;;
+		--frameworks-dir)	frameworks_dir="$2"; shift 2 ;;
 		-h|--help)			usage; exit 0 ;;
 		*) echo "build-info.sh: unknown option $1" >&2; exit 2 ;;
 	esac
@@ -115,6 +120,76 @@ fi
 
 build_date="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
 
+framework_plist_entries=""
+framework_json_entries=""
+framework_plist_block=""
+framework_json_suffix=""
+if [[ -n "$frameworks_dir" ]]; then
+	if [[ ! -d "$frameworks_dir" ]]; then
+		echo "build-info.sh: --frameworks-dir does not exist: $frameworks_dir" >&2
+		exit 2
+	fi
+	if command -v shasum >/dev/null 2>&1; then
+		hash_tool="shasum"
+	elif command -v sha256sum >/dev/null 2>&1; then
+		hash_tool="sha256sum"
+	else
+		echo "build-info.sh: no SHA-256 tool available (shasum or sha256sum)" >&2
+		exit 2
+	fi
+	framework_names="$(
+		cd "$frameworks_dir"
+		for fw_path in *.framework; do
+			[[ -d "$fw_path" ]] || continue
+			printf '%s\n' "${fw_path%.framework}"
+		done | LC_ALL=C sort
+	)"
+	framework_count=0
+	for fw_name in $framework_names; do
+		fw_path="${frameworks_dir}/${fw_name}.framework"
+		fw_binary="${fw_path}/Versions/Current/${fw_name}"
+		if [[ ! -f "$fw_binary" ]]; then
+			fw_binary="${fw_path}/${fw_name}"
+		fi
+		if [[ ! -f "$fw_binary" ]]; then
+			echo "build-info.sh: framework ${fw_name} has no binary in ${fw_path}" >&2
+			exit 2
+		fi
+		if [[ "$hash_tool" == "shasum" ]]; then
+			fw_digest="$(shasum -a 256 "$fw_binary" | awk '{print $1}')"
+		else
+			fw_digest="$(sha256sum "$fw_binary" | awk '{print $1}')"
+		fi
+		if ! [[ "$fw_digest" =~ ^[0-9a-fA-F]{64}$ ]]; then
+			echo "build-info.sh: could not hash framework ${fw_name}: ${fw_binary}" >&2
+			exit 2
+		fi
+		fw_digest="$(printf '%s' "$fw_digest" | tr 'A-F' 'a-f')"
+		if [[ "$framework_count" -gt 0 ]]; then
+			framework_plist_entries="${framework_plist_entries}
+"
+			framework_json_entries="${framework_json_entries},
+"
+		fi
+		framework_plist_entries="${framework_plist_entries}		<key>${fw_name}</key>
+		<string>${fw_digest}</string>"
+		framework_json_entries="${framework_json_entries}		\"${fw_name}\": \"${fw_digest}\""
+		framework_count=$((framework_count + 1))
+	done
+	if [[ "$framework_count" -eq 0 ]]; then
+		echo "build-info.sh: no *.framework directories found in ${frameworks_dir}" >&2
+		exit 2
+	fi
+	framework_plist_block="	<key>MADFrameworkDigests</key>
+	<dict>
+${framework_plist_entries}
+	</dict>"
+	framework_json_suffix=",
+	\"MADFrameworkDigests\": {
+${framework_json_entries}
+	}"
+fi
+
 mkdir -p "$(dirname "$output")"
 temporary="${output}.tmp.$$"
 trap 'rm -f "$temporary"' EXIT
@@ -150,6 +225,7 @@ if [[ "$format" == "plist" ]]; then
 	<string>${container_format}</string>
 	<key>MADStoreRevision</key>
 	<string>${store_revision}</string>
+${framework_plist_block}
 </dict>
 </plist>
 EOF
@@ -167,7 +243,7 @@ elif [[ "$format" == "json" ]]; then
 	"MADBuildDate": "${build_date}",
 	"MADServeProtocolVersion": "${protocol_version}",
 	"MADContainerFormat": "${container_format}",
-	"MADStoreRevision": "${store_revision}"
+	"MADStoreRevision": "${store_revision}"${framework_json_suffix}
 }
 EOF
 else

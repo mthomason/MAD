@@ -12,6 +12,8 @@
 #import "MADMySQLFetch.h"
 #import <MADFoundation/MADDataTable.h>
 
+@class MADDatabaseParameter;
+
 @interface MADMySQLFetch (DataTable)
 
 // The table comes in by value and goes back out unchanged: every write below goes
@@ -28,6 +30,13 @@
 						  onConnection: (MADMySQLConnection *)connection
 						 extendedNames: (BOOL)useExtendedNames
 								 error: (NSError * __autoreleasing *)error;
+
+	- (MADDataTable *)fetchWithCommand: (NSString *)command
+							 parameters: (NSArray<MADDatabaseParameter *> *)parameters
+							  dataTable: (id <MADDataTableWriting>)dataTable
+						   onConnection: (MADMySQLConnection *)connection
+						  extendedNames: (BOOL)useExtendedNames
+								  error: (NSError * __autoreleasing *)error;
 
 @end
 

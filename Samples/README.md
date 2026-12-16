@@ -15,7 +15,22 @@ document, so the folder is portable as a unit.
 | `Reports/Chinook-Grouped.mad` | Standard Report | bundled Chinook SQLite | a query grouping with group header and footer bands, 59 customer groups, many pages | 412 rows, 15 pages |
 | `Reports/Chinook-Composition.mad` | Composition Report | bundled Chinook SQLite | two sources: an **Albums** source with its own layout and an **Artists** source with no layout (Viewer row grid), joined into a Result | Result 347 rows / 10 pages; Albums 347 rows / 10 pages; Artists 275-row, 2-column grid |
 | `Reports/Composition-MySQL-PostgreSQL-SQLServer.mad` | Composition Report | MySQL `employees`, PostgreSQL `chinook`, SQL Server `AdventureWorksLT2022` | three live sources joined on `demo_id`; MySQL has its own layout, PostgreSQL and SQL Server are layout-less (Viewer row grids); each source asks for its own password on first refresh | Result 5 rows / 1 page; MySQL 5 rows / 1 page; PostgreSQL 5-row, 3-column grid; SQL Server 5-row, 3-column grid |
+| `Reports/Payroll/Payroll Allocation by Region.mad` | Composition Report | bundled Payroll SQLite (`Reports/Payroll/payroll-*.sqlite3`) | 7 nodes: 4 local SQLite sources and 3 composition stages; region and cost-center groups with subtotals and grand total | 1,000 rows, 33 pages |
+| `Reports/Payroll/Payroll Control Statement.mad` | Composition Report | bundled Payroll SQLite | 10 nodes: one shared payroll result consumed by two branches and joined back to posting detail; period total and grand total | 1,000 rows, 31 pages |
+| `Reports/Payroll/Payroll Exceptions.mad` | Composition Report | bundled Payroll SQLite | 7 nodes: employee and assignment/cost-center sides LEFT-joined so unmatched rows are retained; region groups and totals | 1,000 rows, 31 pages |
+| `Reports/Payroll/Regional Budget Review.mad` | Composition Report | bundled Payroll SQLite | 11 nodes, 5 composition stages; posting detail by region and period with each region-period budget shown once in the period footer, never summed per posting | 1,000 rows, 31 pages |
 | `Reports/PostgreSQL-Chinook.mad` | Standard Report | PostgreSQL `chinook` | a server connection with **no stored username or password**; refresh asks for the password | 347 rows, 10 pages after the prompt |
+
+`Reports/Payroll/` is a self-contained folder: four `.mad` composition reports
+plus the four local SQLite files they resolve by bare filename beside the
+documents (`payroll-postings.sqlite3`, `payroll-employees.sqlite3`,
+`payroll-assignments.sqlite3`, `payroll-centers.sqlite3`).  It needs no
+credentials or database setup and contains synthetic sample records only.  See
+[`Reports/Payroll/README.md`](Reports/Payroll/README.md) for the report guide,
+source relationships, multi-level composition graph, expected totals
+(grand total 1,000 postings / `299,450,090` cents / `$2,994,500.90`; budget
+targets per region and period), MADQL counterparts, provenance and
+regeneration steps.
 
 If one of the three servers is not reachable when the cross-database sample is
 generated, the builder drops that driver and writes the best two-source variant
@@ -30,6 +45,19 @@ same Chinook database the app already ships as a sample.
 SQLite needs no credentials.  Open a sample, switch to **Viewer**, and press
 **Refresh**.  The app reads `chinook.sqlite3` from beside the `.mad` file (a copy
 outside the repository works the same way) and renders the report.
+
+The four Payroll composition samples in `Reports/Payroll/` work the same way:
+open a `.mad` file, switch to **Viewer**, and press **Refresh**.  Keep all
+eight files in that folder together when copying it; the documents store only
+the bare SQLite filenames and resolve them next to the `.mad` file, so copies
+(including paths with spaces or non-ASCII characters) work unchanged.  The
+same folder can be driven offline with the CLI:
+
+```sh
+mad refresh "Samples/Reports/Payroll/Payroll Allocation by Region.mad"
+mad export "Samples/Reports/Payroll/Payroll Allocation by Region.mad" \
+    --format pdf --out /tmp/allocation.pdf
+```
 
 ## First run: the PostgreSQL sample
 
@@ -125,6 +153,9 @@ app and drives the documents through `MADMacDocument`, the three workspaces and
 * checks the grouped sample renders 412 rows / 15 pages with group bands;
 * checks the composition Result (347 rows), the **Albums** source's own layout
   (10 pages), and the **Artists** source's row grid (2 columns, 275 rows);
+* opens each of the four Payroll composition samples in `Reports/Payroll`,
+  checks its composition node count and Designer layout, refreshes 1,000 rows,
+  renders the pages and exports the report PDF;
 * copies the reports outside the repository, refreshes the copy, saves and
   reopens it;
 * deletes the PostgreSQL connection's Keychain entries, confirms the connection
@@ -164,6 +195,11 @@ Build the Mac app first (the maker links the frameworks the app built):
 MAD_PG_SAMPLE_PASSWORD='<the test password>' \
 	./Samples/build.sh --run Samples/Reports \
 	MADDesigner/Resources/Assets/Samples.xcassets/Data/chinook.dataset/chinook.sqlite3 postgres
+
+# Payroll composition samples: deterministic synthetic data, four .mad and four
+# local .sqlite3 files.  Rebuilds the sample maker, regenerates the folder and
+# verifies rows, rendered totals and relative bindings offline.
+./Samples/build.sh --payroll
 
 # Cross-database composition: needs the three demo tables and the three passwords.
 # Run ./Samples/setup-databases.sh up first (or use the SQL it prints).

@@ -22,6 +22,7 @@
 #import <MADFoundation/MADCredential.h>
 
 #import <MADAPI/MADDatabaseResultsProtocol.h>
+#import <MADAPI/MADDatabaseDataBinding.h>
 #import <MADAPI/MADDatabaseConnection.h>
 #import <MADAPI/MADDatabaseTable.h>
 #import <MADAPI/MADDatabaseField.h>
@@ -346,10 +347,10 @@
 // (MADDataTable.h), so the write port is all this class needs.
 - (BOOL)executeSQL:(NSString *)sql fieldKeys:(NSArray *)fieldKeys onConnection:(id)dbconn intoResultTable:(id <MADDataTableWriting>)dataTable
 		 withError:(NSError * __autoreleasing *)error {
-	
+
 	MADMySQLFetch *myFetch = [[MADMySQLFetch alloc] init];
 	myFetch.delegate = self;
-	
+
 	NSError *fetchError = nil;
 	MADMySQLConnection *session = dbconn;
 	session.queryCancellationCheck = _queryCancellationCheck;
@@ -361,6 +362,36 @@
 
 	// The SQL is built and has run, so the session this driver was holding for
 	// -newSafeLiteral: is no longer needed -- and this driver keeps no idle connection.
+	if (dbconn == self.liveConnection) self.liveConnection = nil;
+
+	if (fetchError != nil && error != NULL) *error = fetchError;
+	return fetchError == nil;
+}
+
+- (BOOL)executeSQL:(NSString *)sql
+	withParameters:(NSArray<MADDatabaseParameter *> *)parameters
+		 fieldKeys:(NSArray *)fieldKeys
+	  onConnection:(id)dbconn
+   intoResultTable:(id <MADDataTableWriting>)dataTable
+		 withError:(NSError * __autoreleasing *)error {
+
+	MADMySQLFetch *myFetch = [[MADMySQLFetch alloc] init];
+	myFetch.delegate = self;
+
+	NSError *fetchError = nil;
+	MADMySQLConnection *session = dbconn;
+	session.queryCancellationCheck = _queryCancellationCheck;
+	@try {
+		[myFetch fetchWithCommand: sql
+					   parameters: parameters
+						dataTable: dataTable
+					 onConnection: dbconn
+					extendedNames: YES
+							error: &fetchError];
+	} @finally {
+		session.queryCancellationCheck = nil;
+	}
+
 	if (dbconn == self.liveConnection) self.liveConnection = nil;
 
 	if (fetchError != nil && error != NULL) *error = fetchError;

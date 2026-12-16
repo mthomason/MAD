@@ -294,11 +294,30 @@ static inline UIEdgeInsets boundsInsets(CGFloat topLayoutGuide, CGFloat bottomLa
 }
 
 - (NSString * _Nullable)accessibilityPageContent {
+	MADReportPageView *pageView = (MADReportPageView *)self.documentView;
+	NSError *renderError = pageView.renderError;
+	if (renderError != nil) {
+		NSString *message = NSLocalizedString(@"Could not render the report.", @"Viewer status line and page message when the report could not be rendered.");
+		NSString *detail = renderError.localizedDescription;
+		if (detail.length > 0 && ![detail isEqualToString:message]) {
+			return [NSString stringWithFormat:@"%@ %@", message, detail];
+		}
+		return message;
+	}
 	return NSLocalizedString(@"Content for line number", @"VoiceOver page content for the rendered report page.");
 }
 
 #pragma mark -
 #pragma mark MADReportPageViewProtocol
+
+- (void)reportPageView:(MADReportPageView * __unused)pageView
+	didFailToRenderPage:(NSUInteger)pageNumber
+				  error:(NSError *)error {
+	id <MADPrintingProtocol> delegate = self.delegate;
+	if ([delegate respondsToSelector:@selector(documentPageController:didFailToRenderPage:error:)]) {
+		[delegate documentPageController:self didFailToRenderPage:pageNumber error:error];
+	}
+}
 
 - (NSURL *)thumbnailURL {
 	return _document.thumbnailURL;

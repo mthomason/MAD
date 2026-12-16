@@ -20,12 +20,19 @@
 #import "MADTestSupport.h"
 #import <Foundation/NSDecimalNumber.h>
 
+#if defined(_WIN32)
+#include <stdlib.h>
+#include <windows.h>
+#endif
+
+
 #import <MAD/MADDocumentDataProtocol.h>
 #import <MAD/MADDocumentStore.h>
 #import <MAD/MADHeadlessDocument.h>
 #import <MAD/MADOperationRefresh.h>
 #import <MAD/MADOperationRefreshInitialize.h>
 #import <MAD/MADOperationRefreshInitalizeMainDataTable.h>
+#import <MAD/MADRefreshTelemetry.h>
 #import <MAD/MADDatabaseConnection+Constructor.h>
 #import <MAD/MADQueryFull.h>
 #import <MAD/RptqDatabase.h>
@@ -346,6 +353,101 @@ static void testCacheNamespaceNormalizesWindowsPathSpellings(void) {
 #endif
 }
 
+
+/// SQLite's -journal/-wal/-shm companions belong to the generation token they
+/// share a name with: an interrupted staged write leaves them behind and the
+/// prune must remove them with an unreferenced generation while keeping a
+/// protected generation's files and unrelated names.
+static void testGenerationPruneRemovesOrphanedSqliteSidecars(void) {
+	NSFileManager *fileManager = [NSFileManager defaultManager];
+	NSString *directoryPath = [NSTemporaryDirectory() stringByAppendingPathComponent:
+		[NSString stringWithFormat: @"mad-sidecar-prune-%@", NSUUID.UUID.UUIDString]];
+	NSURL *directory = [NSURL fileURLWithPath: directoryPath isDirectory: YES];
+	MAD_NEED([fileManager createDirectoryAtURL: directory withIntermediateDirectories: YES attributes: nil error: NULL],
+			 @"the sidecar prune fixture directory was created");
+	if (![fileManager fileExistsAtPath: directoryPath]) return;
+	NSString *oldID = NSUUID.UUID.UUIDString;
+	NSString *keepID = NSUUID.UUID.UUIDString;
+	NSArray<NSString *> *suffixes = @[@".maddb-journal", @".maddb-wal", @".maddb-shm"];
+	for (NSString *suffix in suffixes) {
+		[fileManager createFileAtPath: [directoryPath stringByAppendingPathComponent:
+			[oldID stringByAppendingString: suffix]] contents: [NSData data] attributes: nil];
+		[fileManager createFileAtPath: [directoryPath stringByAppendingPathComponent:
+			[keepID stringByAppendingString: suffix]] contents: [NSData data] attributes: nil];
+	}
+	[fileManager createFileAtPath: [directoryPath stringByAppendingPathComponent: @"foreign-notes.maddb-journal"]
+						 contents: [NSData data] attributes: nil];
+	[fileManager createFileAtPath: [directoryPath stringByAppendingPathComponent: [keepID stringByAppendingPathExtension: @"maddb"]]
+						 contents: [NSData data] attributes: nil];
+	NSSet<NSString *> *protectedIdentifiers = [NSSet setWithObject: keepID];
+	NSString *guardPath = [directoryPath stringByAppendingPathComponent: @"generation.json"];
+	[fileManager createFileAtPath: guardPath contents: [NSData data] attributes: nil];
+	MADRefreshPruneSupersededGenerationFiles(directory, protectedIdentifiers);
+	MAD_PASS([fileManager fileExistsAtPath: [directoryPath stringByAppendingPathComponent:
+		[oldID stringByAppendingString: @".maddb-journal"]]],
+		"a receipt-owned cache is not pruned in place");
+	[fileManager removeItemAtPath: guardPath error: NULL];
+	MADRefreshPruneSupersededGenerationFiles(directory, protectedIdentifiers);
+	for (NSString *suffix in suffixes) {
+		MAD_PASS(![fileManager fileExistsAtPath: [directoryPath stringByAppendingPathComponent:
+			[oldID stringByAppendingString: suffix]]],
+			"an unreferenced generation's %s companion is pruned", suffix.UTF8String);
+		MAD_PASS([fileManager fileExistsAtPath: [directoryPath stringByAppendingPathComponent:
+			[keepID stringByAppendingString: suffix]]],
+			"a protected generation's %s companion is kept", suffix.UTF8String);
+	}
+	MAD_PASS([fileManager fileExistsAtPath: [directoryPath stringByAppendingPathComponent: @"foreign-notes.maddb-journal"]],
+			 "a foreign journal is not pruned");
+	[fileManager removeItemAtURL: directory error: NULL];
+}
+
+#if defined(_WIN32)
+static NSString *MADTestWindowsShortPath(NSString *path) {
+	const char *utf8 = path.UTF8String;
+	if (utf8 == NULL) return nil;
+	int needed = MultiByteToWideChar(CP_UTF8, 0, utf8, -1, NULL, 0);
+	if (needed <= 0) return nil;
+	wchar_t *wide = calloc((size_t)needed, sizeof(wchar_t));
+	if (wide == NULL) return nil;
+	MultiByteToWideChar(CP_UTF8, 0, utf8, -1, wide, needed);
+	wchar_t shortBuffer[32768];
+	DWORD length = GetShortPathNameW(wide, shortBuffer, 32768);
+	free(wide);
+	if (length == 0 || length >= 32768) return nil;
+	return [[NSString alloc] initWithCharacters: shortBuffer length: length];
+}
+#endif
+
+/// One existing document reached through its long path and its 8.3 short path
+/// must name one cache namespace and one publication.
+static void testCacheNamespaceResolvesShortWindowsPaths(void) {
+#if !defined(_WIN32)
+	MAD_SKIP(YES, @"Windows path identity");
+	return;
+#else
+	NSFileManager *fileManager = [NSFileManager defaultManager];
+	NSString *root = [NSTemporaryDirectory() stringByAppendingPathComponent:
+		[NSString stringWithFormat: @"MAD Path Identity Test %@", NSUUID.UUID.UUIDString]];
+	MAD_NEED([fileManager createDirectoryAtPath: root withIntermediateDirectories: YES attributes: nil error: NULL],
+			 @"the short path fixture directory was created");
+	NSString *documentPath = [root stringByAppendingPathComponent: @"Long Document Name.mad"];
+	MAD_NEED([fileManager createFileAtPath: documentPath contents: [NSData data] attributes: nil],
+			 @"the short path fixture document was created");
+	NSString *shortPath = MADTestWindowsShortPath(documentPath);
+	if (shortPath.length == 0 || [shortPath caseInsensitiveCompare: documentPath] == NSOrderedSame) {
+		[fileManager removeItemAtPath: root error: NULL];
+		MAD_SKIP(YES, @"8.3 short path names are unavailable on this volume");
+	}
+	MADDocumentStore *longStore = [MADDocumentStore storeForDocumentURL: [NSURL fileURLWithPath: documentPath]];
+	MADDocumentStore *shortStore = [MADDocumentStore storeForDocumentURL: [NSURL fileURLWithPath: shortPath]];
+	MAD_PASS(longStore.cacheNamespaceHash == shortStore.cacheNamespaceHash,
+			 "long and 8.3 short paths hash to one cache namespace");
+	MAD_PASS([[longStore.cacheDirectory.path lowercaseString] isEqualToString: [shortStore.cacheDirectory.path lowercaseString]],
+			 "long and 8.3 short paths name one cache directory");
+	[fileManager removeItemAtPath: root error: NULL];
+#endif
+}
+
 MAD_TEST_MAIN("MADHeadlessDocumentTests",
 	MAD_TEST(testOpeningReadsTheDefinition),
 	MAD_TEST(testTheQueryCompilesToSQL),
@@ -354,4 +456,6 @@ MAD_TEST_MAIN("MADHeadlessDocumentTests",
 	MAD_TEST(testTheRefreshChainFillsTheRowCache),
 	MAD_TEST(testMoneyIsFormattedFromTheDocumentNotTheMachine),
 	MAD_TEST(testDecimalFormattingPreservesExactValue),
-	MAD_TEST(testCacheNamespaceNormalizesWindowsPathSpellings));
+	MAD_TEST(testCacheNamespaceNormalizesWindowsPathSpellings),
+	MAD_TEST(testGenerationPruneRemovesOrphanedSqliteSidecars),
+	MAD_TEST(testCacheNamespaceResolvesShortWindowsPaths));

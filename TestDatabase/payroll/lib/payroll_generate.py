@@ -181,6 +181,50 @@ def write_centers(path: Path, scale: str, employees: list[recipe.Employee],
         connection.close()
 
 
+DISTRIBUTION_FILES = {
+    "postings": "payroll-postings.sqlite3",
+    "employees": "payroll-employees.sqlite3",
+    "assignments": "payroll-assignments.sqlite3",
+    "centers": "payroll-centers.sqlite3",
+}
+
+
+def write_distribution_sources(directory: Path, scale: str,
+                               employees: list[recipe.Employee]) -> dict:
+    """Writes the four local SQLite source files for the distributable samples.
+
+    No unified reference database and no variant databases are written; the
+    sources carry only the tables the four sample reports read.
+    """
+    directory.mkdir(parents=True, exist_ok=True)
+    postings_path = directory / DISTRIBUTION_FILES["postings"]
+    employees_path = directory / DISTRIBUTION_FILES["employees"]
+    assignments_path = directory / DISTRIBUTION_FILES["assignments"]
+    centers_path = directory / DISTRIBUTION_FILES["centers"]
+    postings_rows = write_postings(postings_path, scale, employees, "base")
+    employee_rows, period_rows = write_employees(employees_path, scale, employees, "base",
+                                                  with_periods=True)
+    assignment_rows = write_assignments(assignments_path, scale, employees, "base")
+    center_rows, budget_rows = write_centers(centers_path, scale, employees, "base",
+                                             with_budgets=True)
+    return {
+        "files": {
+            "postings": str(postings_path.resolve()),
+            "employees": str(employees_path.resolve()),
+            "assignments": str(assignments_path.resolve()),
+            "centers": str(centers_path.resolve()),
+        },
+        "rows": {
+            "PayrollPostings": postings_rows,
+            "EmployeeDirectory": employee_rows,
+            "FiscalPeriods": period_rows,
+            "EmployeeAssignment": assignment_rows,
+            "CostCenter": center_rows,
+            "RegionalBudgets": budget_rows,
+        },
+    }
+
+
 def write_reference(path: Path, scale: str, employees: list[recipe.Employee]) -> dict:
     """One unified SQLite database with all base source tables (the SQL oracle copy)."""
     connection = _new_sqlite(path)

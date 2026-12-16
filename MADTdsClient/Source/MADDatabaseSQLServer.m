@@ -32,6 +32,7 @@
 #import <MADFoundation/MADCredential.h>
 
 #import <MADAPI/MADQuery.h>
+#import <MADAPI/MADDatabaseDataBinding.h>
 #import <MADAPI/MADDatabaseTable.h>
 #import <MADAPI/MADDatabaseField.h>
 #import <MADAPI/MADDatabaseResultsProtocol.h>
@@ -406,7 +407,7 @@ int err_handler(DBPROCESS *dbproc, int severity, int dberr, int oserr, char *dbe
 						if (sybVarCharBindNull != -1) {
 							if (sybVarCharBind != nil) {
 								NSString *tableName = [[NSString alloc] initWithCString: sybVarCharBind
-																			   encoding: NSStringEncodingConversionAllowLossy];
+																			   encoding: NSUTF8StringEncoding];
 								MADDatabaseTable *table = [[MADDatabaseTable alloc] initWithTableName:tableName];
 								[results addObject:table];
 							}
@@ -487,7 +488,227 @@ int err_handler(DBPROCESS *dbproc, int severity, int dberr, int oserr, char *dbe
 	return [self runSQL:sql onDataTable:dataTable fieldKeys:fieldKeys process:dbconn error:error];
 }
 
+- (BOOL)executeSQL:(NSString *)sql
+	withParameters:(NSArray<MADDatabaseParameter *> *)parameters
+		 fieldKeys:(NSArray *)fieldKeys
+	  onConnection:(id)dbconn
+   intoResultTable:(id <MADDataTableWriting>)dataTable
+		 withError:(NSError * __autoreleasing *)error {
+	return [self runSQL:sql parameters:parameters onDataTable:dataTable fieldKeys:fieldKeys process:dbconn error:error];
+}
+
+- (NSString *)sqlParameterPlaceholderForIndex:(NSUInteger)index {
+	return [NSString stringWithFormat: @"@p%lu", (unsigned long)index];
+}
+
+- (BOOL)canExecuteSQLWithBoundParameters:(NSString *)sql
+							  parameters:(NSArray<MADDatabaseParameter *> *)parameters {
+	if (sql.length == 0) return NO;
+	NSData *sqlData = [sql dataUsingEncoding: NSUTF8StringEncoding];
+	if (sqlData == nil || sqlData.length == 0 || sqlData.length > 3500) return NO;
+	NSMutableString *declarations = [NSMutableString string];
+	for (NSUInteger i = 0; i < parameters.count; i++) {
+		MADDatabaseParameter *parameter = parameters[i];
+		if (i > 0) [declarations appendString: @", "];
+		// Build the declaration with the same text submitRPCForProcess sends.
+		switch (parameter.kind) {
+			case MADDatabaseParameterKindInteger:
+				[declarations appendFormat: @"@p%lu bigint", (unsigned long)i + 1];
+				break;
+			case MADDatabaseParameterKindDecimal:
+				if (parameter.precision == 0 || parameter.precision > 38 ||
+					parameter.scale > parameter.precision) {
+					return NO;
+				}
+				[declarations appendFormat: @"@p%lu decimal(%lu,%lu)", (unsigned long)i + 1,
+					(unsigned long)parameter.precision, (unsigned long)parameter.scale];
+				break;
+			case MADDatabaseParameterKindText:
+			case MADDatabaseParameterKindDate:
+			case MADDatabaseParameterKindTime:
+			case MADDatabaseParameterKindTimestamp:
+			case MADDatabaseParameterKindTimestamptz:
+				[declarations appendFormat: @"@p%lu nvarchar(max)", (unsigned long)i + 1];
+				break;
+			case MADDatabaseParameterKindBoolean:
+				[declarations appendFormat: @"@p%lu bit", (unsigned long)i + 1];
+				break;
+		}
+		if (parameter.isNull) continue;
+		NSString *text = nil;
+		switch (parameter.kind) {
+			case MADDatabaseParameterKindInteger:
+				text = [NSString stringWithFormat: @"%lld", [(NSNumber *)parameter.value longLongValue]];
+				break;
+			case MADDatabaseParameterKindBoolean:
+				text = [(NSNumber *)parameter.value boolValue] ? @"1" : @"0";
+				break;
+			case MADDatabaseParameterKindDecimal:
+			case MADDatabaseParameterKindText:
+			case MADDatabaseParameterKindDate:
+			case MADDatabaseParameterKindTime:
+			case MADDatabaseParameterKindTimestamp:
+			case MADDatabaseParameterKindTimestamptz:
+				text = (NSString *)parameter.value;
+				break;
+		}
+		if (![text isKindOfClass: [NSString class]] || text.length == 0 ||
+			[text rangeOfString: @"\0"].location != NSNotFound) {
+			return NO;
+		}
+		NSData *data = [text dataUsingEncoding: NSUTF8StringEncoding];
+		if (data == nil || data.length == 0 || data.length > 3500) return NO;
+	}
+	NSData *declarationData = [declarations dataUsingEncoding: NSUTF8StringEncoding];
+	if (declarationData == nil || declarationData.length > 3500) return NO;
+	return YES;
+}
+
 - (BOOL)runSQL:(NSString *)sql onDataTable:(id <MADDataTableWriting>)datatable fieldKeys:(NSArray *)fieldKeys
+	   process:(MADDatabaseProcessSQLServer *)process error:(NSError * __autoreleasing *)error {
+	return [self runSQL:sql parameters:nil onDataTable:datatable fieldKeys:fieldKeys process:process error:error];
+}
+
+static void MADSQLServerResetPendingRPC(DBPROCESS *dbconn) {
+	if (dbconn == NULL || DBDEAD(dbconn)) return;
+	// DBRPCRESET clears the dbproc's pending RPC state without sending it;
+	// callers have already failed the operation and report that failure.
+	(void)dbrpcinit(dbconn, "sp_executesql", DBRPCRESET);
+}
+
+- (BOOL)submitRPCForProcess:(DBPROCESS *)dbconn
+						sql:(NSString *)sql
+				 parameters:(NSArray<MADDatabaseParameter *> *)parameters
+					  error:(NSError * __autoreleasing *)outError {
+	NSMutableArray *valueData = [NSMutableArray arrayWithCapacity: parameters.count];
+	NSMutableString *declarations = [NSMutableString string];
+	for (NSUInteger i = 0; i < parameters.count; i++) {
+		MADDatabaseParameter *parameter = parameters[i];
+		if (i > 0) [declarations appendString: @", "];
+		NSString *text = nil;
+		switch (parameter.kind) {
+			case MADDatabaseParameterKindInteger:
+				[declarations appendFormat: @"@p%lu bigint", (unsigned long)i + 1];
+				text = [NSString stringWithFormat: @"%lld", [(NSNumber *)parameter.value longLongValue]];
+				break;
+			case MADDatabaseParameterKindDecimal:
+				if (parameter.precision == 0 || parameter.precision > 38 || parameter.scale > parameter.precision) {
+					if (outError != NULL) {
+						*outError = [NSError errorWithDomain:MADDomainTDS code:87635 userInfo:@{
+							NSLocalizedDescriptionKey : NSLocalizedString(@"The decimal parameter cannot be represented as a SQL Server decimal.", @"Error when a decimal cannot be bound to a SQL Server decimal parameter."),
+							NSLocalizedFailureReasonErrorKey : [NSString stringWithFormat: NSLocalizedString(@"The parameter at position %lu has unsupported precision or scale.", @"Failure reason when a SQL Server decimal parameter has unsupported precision or scale."),
+															   (unsigned long)i + 1],
+						}];
+					}
+					return NO;
+				}
+				[declarations appendFormat: @"@p%lu decimal(%lu,%lu)", (unsigned long)i + 1,
+					(unsigned long)parameter.precision, (unsigned long)parameter.scale];
+				text = (NSString *)parameter.value;
+				break;
+			case MADDatabaseParameterKindText:
+			case MADDatabaseParameterKindDate:
+			case MADDatabaseParameterKindTime:
+			case MADDatabaseParameterKindTimestamp:
+			case MADDatabaseParameterKindTimestamptz:
+				[declarations appendFormat: @"@p%lu nvarchar(max)", (unsigned long)i + 1];
+				text = (NSString *)parameter.value;
+				break;
+			case MADDatabaseParameterKindBoolean:
+				[declarations appendFormat: @"@p%lu bit", (unsigned long)i + 1];
+				text = [(NSNumber *)parameter.value boolValue] ? @"1" : @"0";
+				break;
+		}
+		if (parameter.isNull) {
+			[valueData addObject: [NSNull null]];
+			continue;
+		}
+		BOOL valid = [text isKindOfClass: [NSString class]] && text.length > 0 &&
+			[text rangeOfString: @"\0"].location == NSNotFound;
+		NSData *data = valid ? [text dataUsingEncoding: NSUTF8StringEncoding] : nil;
+		if (!valid || data == nil || data.length == 0 || data.length > 3500) {
+			if (outError != NULL) {
+				*outError = [NSError errorWithDomain:MADDomainTDS code:87635 userInfo:@{
+					NSLocalizedDescriptionKey : NSLocalizedString(@"A SQL Server query parameter cannot be sent by RPC.", @"Error when a SQL Server query parameter cannot be sent over RPC."),
+					NSLocalizedFailureReasonErrorKey : [NSString stringWithFormat: NSLocalizedString(@"The parameter at position %lu is empty, invalid or too long.", @"Failure reason when a SQL Server RPC parameter is empty, invalid or too long."),
+													   (unsigned long)i + 1],
+				}];
+			}
+			return NO;
+		}
+		[valueData addObject: data];
+	}
+	NSData *statementData = [sql dataUsingEncoding: NSUTF8StringEncoding];
+	NSData *declarationData = [declarations dataUsingEncoding: NSUTF8StringEncoding];
+	if (statementData == nil || statementData.length == 0 || statementData.length > 3500 ||
+		declarationData == nil || declarationData.length > 3500) {
+		if (outError != NULL) {
+			*outError = [NSError errorWithDomain:MADDomainTDS code:87635 userInfo:@{
+				NSLocalizedDescriptionKey : NSLocalizedString(@"The SQL Server statement is too long for the RPC parameter path.", @"Error when a SQL Server statement exceeds the RPC parameter path limit."),
+			}];
+		}
+		return NO;
+	}
+	if (dbrpcinit(dbconn, "sp_executesql", 0) != SUCCEED) {
+		MADSQLServerResetPendingRPC(dbconn);
+		if (outError != NULL) {
+			*outError = [NSError errorWithDomain:MADDomainTDS code:87635 userInfo:@{
+				NSLocalizedDescriptionKey : NSLocalizedString(@"Could not initialize the SQL Server RPC call.", @"Error when SQL Server RPC initialization fails."),
+			}];
+		}
+		return NO;
+	}
+	if (dbrpcparam(dbconn, NULL, 0, SYBVARCHAR, -1, (DBINT)statementData.length, (BYTE *)statementData.bytes) != SUCCEED ||
+		dbrpcparam(dbconn, NULL, 0, SYBVARCHAR, -1, (DBINT)declarationData.length, (BYTE *)declarationData.bytes) != SUCCEED) {
+		MADSQLServerResetPendingRPC(dbconn);
+		if (outError != NULL) {
+			*outError = [NSError errorWithDomain:MADDomainTDS code:87635 userInfo:@{
+				NSLocalizedDescriptionKey : NSLocalizedString(@"Could not bind the SQL Server RPC statement text.", @"Error when SQL Server RPC statement text cannot be bound."),
+			}];
+		}
+		return NO;
+	}
+	for (NSUInteger i = 0; i < valueData.count; i++) {
+		id entry = valueData[i];
+		if ([entry isKindOfClass: [NSNull class]]) {
+			if (dbrpcparam(dbconn, NULL, 0, SYBVARCHAR, 0, 0, NULL) != SUCCEED) {
+				MADSQLServerResetPendingRPC(dbconn);
+				if (outError != NULL) {
+					*outError = [NSError errorWithDomain:MADDomainTDS code:87635 userInfo:@{
+						NSLocalizedDescriptionKey : NSLocalizedString(@"Could not bind a SQL Server RPC parameter.", @"Error when a SQL Server RPC parameter cannot be bound."),
+					}];
+				}
+				return NO;
+			}
+			continue;
+		}
+		NSData *data = entry;
+		if (dbrpcparam(dbconn, NULL, 0, SYBVARCHAR, -1, (DBINT)data.length, (BYTE *)data.bytes) != SUCCEED) {
+			MADSQLServerResetPendingRPC(dbconn);
+			if (outError != NULL) {
+				*outError = [NSError errorWithDomain:MADDomainTDS code:87635 userInfo:@{
+					NSLocalizedDescriptionKey : NSLocalizedString(@"Could not bind a SQL Server RPC parameter.", @"Error when a SQL Server RPC parameter cannot be bound."),
+					NSLocalizedFailureReasonErrorKey : [NSString stringWithFormat: NSLocalizedString(@"The parameter at position %lu could not be bound.", @"Failure reason when a SQL Server RPC parameter cannot be bound."),
+													   (unsigned long)i + 1],
+				}];
+			}
+			return NO;
+		}
+	}
+	if (dbrpcsend(dbconn) != SUCCEED) {
+		MADSQLServerResetPendingRPC(dbconn);
+		if (outError != NULL) {
+			*outError = [NSError errorWithDomain:MADDomainTDS code:87635 userInfo:@{
+				NSLocalizedDescriptionKey : NSLocalizedString(@"Could not execute the SQL Server RPC statement.", @"Error when a SQL Server RPC statement cannot be executed."),
+			}];
+		}
+		return NO;
+	}
+	return YES;
+}
+
+- (BOOL)runSQL:(NSString *)sql parameters:(nullable NSArray<MADDatabaseParameter *> *)parameters
+   onDataTable:(id <MADDataTableWriting>)datatable fieldKeys:(NSArray *)fieldKeys
 	   process:(MADDatabaseProcessSQLServer *)process error:(NSError * __autoreleasing *)error {
 
 	BOOL rsuccess = NO;
@@ -516,6 +737,7 @@ int err_handler(DBPROCESS *dbproc, int severity, int dberr, int oserr, char *dbe
 			BOOL (^cancellationCheck)(void) = _queryCancellationCheck;
 			MADTdsQueryCancellationContext *cancelContext = nil;
 			BOOL cancelledBeforeQuery = NO;
+			BOOL rpcResultPending = NO;
 			BOOL decimalConversionFailed = NO;
 			NSError *decimalConversionError = nil;
 			if (cancellationCheck != nil) {
@@ -529,8 +751,24 @@ int err_handler(DBPROCESS *dbproc, int severity, int dberr, int oserr, char *dbe
 				}
 			}
 			if (!cancelledBeforeQuery) {
-			dbcmd(dbconn, [sql cStringUsingEncoding:NSUTF8StringEncoding]);
-			success = dbsqlexec(dbconn);
+			if (parameters == nil) {
+				dbcmd(dbconn, [sql cStringUsingEncoding:NSUTF8StringEncoding]);
+				success = dbsqlexec(dbconn);
+			} else {
+				NSError * __autoreleasing parameterError = nil;
+				if ([self submitRPCForProcess: dbconn sql: sql parameters: parameters error: &parameterError]) {
+					RETCODE resultStatus = dbresults(dbconn);
+					if (resultStatus == FAIL) {
+						success = FAIL;
+					} else {
+						success = SUCCEED;
+						if (resultStatus == SUCCEED) rpcResultPending = YES;
+					}
+				} else {
+					success = FAIL;
+					if (parameterError != nil) localError = parameterError;
+				}
+			}
 			if (success == SUCCEED && cancelContext != nil && [cancelContext shouldCancel]) {
 				if (!DBDEAD(dbconn)) dbcancel(dbconn);
 				success = FAIL;
@@ -612,7 +850,19 @@ int err_handler(DBPROCESS *dbproc, int severity, int dberr, int oserr, char *dbe
 						
 						columnIndexOfTypeNumber = [[NSNumber alloc] initWithInt: index];
 						columnLen = [[NSNumber alloc] initWithInt: columnLength];
-						columPercision = [[NSNumber alloc] initWithInt: -1];
+						// Exact DECIMAL/NUMERIC results carry their declared scale in the
+						// TDS column metadata; FreeTDS exposes it through dbcoltypeinfo().
+						// Without it the result column reported no scale, so a DECIMAL(18,4)
+						// value 40.00 was emitted as "40" and 0.0001 kept only its written
+						// digits instead of the column's scale.
+						int declaredScale = -1;
+						if (columnType == SYBNUMERIC) {
+							DBTYPEINFO *typeInfo = dbcoltypeinfo(dbconn, columnCtr + 1);
+							if (typeInfo != NULL && typeInfo->scale >= 0) {
+								declaredScale = (int)typeInfo->scale;
+							}
+						}
+						columPercision = [[NSNumber alloc] initWithInt: declaredScale];
 						
 						NSMutableDictionary *columnDictionary = [[NSMutableDictionary alloc] initWithCapacity: 7];
 						[columnDictionary setObject:columnTypeNumber forKey:MTDatabaseColumnTypeId];
@@ -639,7 +889,7 @@ int err_handler(DBPROCESS *dbproc, int severity, int dberr, int oserr, char *dbe
 																 dataLen: columnNumberBytes
 															 indexOfType: index
 																  length: columnLength
-															   percision: -1
+															   percision: (int32_t)declaredScale
 															  nativeType: (int16_t)columnType];
 						[datatable addColumn:dataColumn];
 						[colmunHolder addObject:columnDictionary];
@@ -653,8 +903,9 @@ int err_handler(DBPROCESS *dbproc, int severity, int dberr, int oserr, char *dbe
 				}
 				
 				[datatable beginBulkInsert];
-				
-				while (dbresults(dbconn) != NO_MORE_RESULTS) {
+
+				while (rpcResultPending || dbresults(dbconn) != NO_MORE_RESULTS) {
+					rpcResultPending = NO;
 					if (cancelContext != nil && [cancelContext shouldCancel]) {
 						if (!DBDEAD(dbconn)) dbcancel(dbconn);
 						break;
@@ -1144,7 +1395,7 @@ int err_handler(DBPROCESS *dbproc, int severity, int dberr, int oserr, char *dbe
 								case SYBNUMERIC: {
 									if (sybNumericBindNull && (NSUInteger)indexOfType < resultCountForTypeSybNumericBindChar && sybNumericBindNull[indexOfType] != -1) {
 										NSString *objectStr = [[NSString alloc] initWithCString: sybNumericBindChar[indexOfType]
-																					   encoding: NSStringEncodingConversionAllowLossy];
+																					   encoding: NSUTF8StringEncoding];
 										NSString *normalized = objectStr;
 										if (objectStr.length > 0) {
 											NSCharacterSet *digits = [NSCharacterSet decimalDigitCharacterSet];
@@ -1224,7 +1475,7 @@ int err_handler(DBPROCESS *dbproc, int severity, int dberr, int oserr, char *dbe
 										char *sybChar = sybCharBind[indexOfType];
 										if (sybChar != nil) { // Check if pointer is valid (not null)
 											NSString *object = [[NSString alloc] initWithCString: sybChar
-																						encoding: NSStringEncodingConversionAllowLossy];
+																						encoding: NSUTF8StringEncoding];
 											resultsForRow[fieldName] = object;
 										} else { // Handle empty string vs nil char*
 											resultsForRow[fieldName] = [NSNull null]; // Assign NSNull if char* is nil despite not being DB NULL
@@ -1240,7 +1491,7 @@ int err_handler(DBPROCESS *dbproc, int severity, int dberr, int oserr, char *dbe
 										char *sybVarChar = sybVarCharBind[indexOfType];
 										if (sybVarChar != nil) {
 											NSString *object = [[NSString alloc] initWithCString: sybVarChar
-																						encoding: NSStringEncodingConversionAllowLossy];
+																						encoding: NSUTF8StringEncoding];
 											resultsForRow[fieldName] = object;
 										} else {
 											resultsForRow[fieldName] = [NSNull null];
@@ -1255,7 +1506,7 @@ int err_handler(DBPROCESS *dbproc, int severity, int dberr, int oserr, char *dbe
 										char *sybnVarChar = sybnVarCharBind[indexOfType];
 										if (sybnVarChar != nil) {
 											NSString *object = [[NSString alloc] initWithCString: sybnVarChar
-																						encoding: NSStringEncodingConversionAllowLossy];
+																						encoding: NSUTF8StringEncoding];
 											resultsForRow[fieldName] = object;
 										} else {
 											resultsForRow[fieldName] = [NSNull null];
@@ -1271,7 +1522,7 @@ int err_handler(DBPROCESS *dbproc, int severity, int dberr, int oserr, char *dbe
 										char *sybText = sybTextBind[indexOfType];
 										if (sybText != nil) {
 											NSString *object = [[NSString alloc] initWithCString: sybText
-																						encoding: NSStringEncodingConversionAllowLossy];
+																						encoding: NSUTF8StringEncoding];
 											resultsForRow[fieldName] = object;
 										} else {
 											resultsForRow[fieldName] = [NSNull null];
@@ -1287,7 +1538,7 @@ int err_handler(DBPROCESS *dbproc, int severity, int dberr, int oserr, char *dbe
 										char *sybnTest = sybnTextBind[indexOfType];
 										if (sybnTest != nil) {
 											NSString *object = [[NSString alloc] initWithCString: sybnTest
-																						encoding: NSStringEncodingConversionAllowLossy];
+																						encoding: NSUTF8StringEncoding];
 											resultsForRow[fieldName] = object;
 										} else {
 											resultsForRow[fieldName] = [NSNull null];
@@ -1707,7 +1958,7 @@ int err_handler(DBPROCESS *dbproc, int severity, int dberr, int oserr, char *dbe
 			} else {
 				if (cancelContext != nil && cancelContext.cancelled) {
 					localError = MADTdsQueryCancelledError();
-				} else {
+				} else if (localError == nil) {
 					NSString *message = @"Sql Syntax Error";
 					NSDictionary *errorInfo = @{NSLocalizedDescriptionKey : message};
 					localError = [NSError errorWithDomain:MADDomainTDS code:87635 userInfo:errorInfo]; // Assign to localError
@@ -1832,6 +2083,7 @@ int err_handler(DBPROCESS *dbproc, int severity, int dberr, int oserr, char *dbe
 			DBSETLPWD(login, p);
 			DBSETLAPP(login, a);
 			DBSETLDBNAME(login, n);
+			DBSETLCHARSET(login, "UTF-8");
 			// FreeTDS has no encryption control in db-lib; require and the
 			// verified modes were refused above.
 
@@ -2063,7 +2315,7 @@ int err_handler(DBPROCESS *dbproc, int severity, int dberr, int oserr, char *dbe
 				if (sybVarCharBindNull != -1) {
 					if (sybVarCharBind != nil) {
 						NSString *tableName = [[NSString alloc] initWithCString: sybVarCharBind
-																	   encoding: NSStringEncodingConversionAllowLossy];
+																	   encoding: NSUTF8StringEncoding];
 						MADDatabaseTable *table = [[MADDatabaseTable alloc] initWithTableName:tableName];
 						[results addObject:table];
 					}
@@ -2124,7 +2376,7 @@ int err_handler(DBPROCESS *dbproc, int severity, int dberr, int oserr, char *dbe
 				if (sybVarCharBindNull != -1 && sybVarCharBind != NULL) {
 					
 					NSString *tableName = [[NSString alloc] initWithCString: sybVarCharBind
-																   encoding: NSStringEncodingConversionAllowLossy];
+																   encoding: NSUTF8StringEncoding];
 					
 					MADDatabaseTable *table = [[MADDatabaseTable alloc] initWithTableName:tableName];
 					[results addObject:table];
@@ -2185,7 +2437,7 @@ int err_handler(DBPROCESS *dbproc, int severity, int dberr, int oserr, char *dbe
 				if (sybVarCharBindNull != -1) {
 					if (sybVarCharBind != nil) {
 						NSString *tableName = [[NSString alloc] initWithCString: sybVarCharBind
-																	   encoding: NSStringEncodingConversionAllowLossy];
+																	   encoding: NSUTF8StringEncoding];
 						MADDatabaseTable *table = [[MADDatabaseTable alloc] initWithTableName:tableName];
 						[results addObject:table];
 					}
@@ -2280,7 +2532,7 @@ int err_handler(DBPROCESS *dbproc, int severity, int dberr, int oserr, char *dbe
 						if (nameBind != nil) {
 							
 							NSString *object = [[NSString alloc] initWithCString: nameBind
-																		encoding: NSStringEncodingConversionAllowLossy];
+																		encoding: NSUTF8StringEncoding];
 							name = object;
 						}
 					}
@@ -2292,7 +2544,11 @@ int err_handler(DBPROCESS *dbproc, int severity, int dberr, int oserr, char *dbe
 						// which is why the old code looked like it worked).
 						databaseField.fieldTypeNative = [MADDatabaseSQLServer dataTypeForSystemTypeId:typeBind];
 						databaseField.fieldType = databaseField.fieldTypeNative;
-						databaseField.width = (int64_t)lengthBind;
+						// sys.columns.max_length is the binary storage width (9 bytes for
+						// DECIMAL(18,4)); for exact decimal/numeric columns the declared
+						// precision is the meaningful width, as it is on the other drivers.
+						BOOL exactDecimalType = (typeBind == 106 || typeBind == 108);
+						databaseField.width = (int64_t)(exactDecimalType ? percisionBind : lengthBind);
 						databaseField.decimals = (int16_t)scaleBind;
 						databaseField.primaryKey = 0;
 						

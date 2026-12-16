@@ -157,7 +157,11 @@ static NSDictionary *MADCLIDiffDocumentDictionary(MADHeadlessDocument *document,
 									 @"type": @(link.type) }];
 			}
 			[links sortUsingComparator: ^NSComparisonResult(NSDictionary *a, NSDictionary *b) {
-				return [a[@"left"] compare: b[@"left"]];
+				NSComparisonResult ordered = [a[@"left"] compare: b[@"left"]];
+				if (ordered != NSOrderedSame) return ordered;
+				ordered = [a[@"right"] compare: b[@"right"]];
+				if (ordered != NSOrderedSame) return ordered;
+				return [a[@"type"] compare: b[@"type"]];
 			}];
 			entry[@"links"] = links;
 			NSMutableArray *predicates = [NSMutableArray array];
@@ -169,7 +173,11 @@ static NSDictionary *MADCLIDiffDocumentDictionary(MADHeadlessDocument *document,
 											? MADCLIDiffFieldKey(predicate.hasRightField) : predicate.rigthFieldID ?: @"" }];
 			}
 			[predicates sortUsingComparator: ^NSComparisonResult(NSDictionary *a, NSDictionary *b) {
-				return [a[@"left"] compare: b[@"left"]];
+				NSComparisonResult ordered = [a[@"left"] compare: b[@"left"]];
+				if (ordered != NSOrderedSame) return ordered;
+				ordered = [a[@"op"] compare: b[@"op"]];
+				if (ordered != NSOrderedSame) return ordered;
+				return [a[@"right"] compare: b[@"right"]];
 			}];
 			entry[@"predicates"] = predicates;
 			if (query.hasQuerySort != nil) {

@@ -57,6 +57,8 @@
 #import <MADFoundation/MADDataColumn.h>
 #import <MADFoundation/MADDataType.h>
 #import <MADFoundation/MADCredential.h>
+#import <MADAPI/MADDatabaseDataBinding.h>
+#include <limits.h>
 
 #import <mysql.h>
 #import <Foundation/NSLock.h>
@@ -1075,12 +1077,15 @@ static void testFetchPreservesExactDecimalValuesAndRejectsOutOfRange(void) {
 	MAD_PASS([table numberOfColumns] == 5u, "five columns returned");
 
 	NSArray<NSString *> *expected = @[@"1158.38", @"-1158.38", @"0", wide, fraction];
+	NSArray<NSNumber *> *expectedScales = @[@2, @2, @2, @0, @30];
 	for (NSUInteger col = 0; col < expected.count; col++) {
 		id value = [table objectAtRow:0 column:col];
 		MAD_PASS([value isKindOfClass:[NSDecimalNumber class]], "column %lu is an NSDecimalNumber",
 				 (unsigned long)col);
 		MAD_PASS_EQUAL(MADDecimalCanonicalString([(NSDecimalNumber *)value stringValue]), expected[col], "column %lu keeps its digits",
 					   (unsigned long)col);
+		MADDataColumn *column = table.columns[table.columnKeys[col]];
+		MAD_PASS(column.dataPercision == expectedScales[col].intValue, "column %lu keeps its declared scale", (unsigned long)col);
 	}
 
 	NSArray<NSString *> *outOfRange = @[
@@ -1194,6 +1199,192 @@ static void testQueryCancellationBeforeStartFailsWithoutTouchingTheSession(void)
 	[database closeConnection:session];
 }
 
+#pragma mark - Bound parameters
+
+static void testExecuteSQLWithParametersBindsTypedValues(void) {
+	MAD_SKIP(!serverIsAvailable(), @"No MySQL server reachable; see docs/project/build/DEVELOPER.md for the expected test instance.");
+	MADMySQLConnection *session = nil;
+	MADDatabaseMySQL *database = openDatabase(&session);
+	if (database == nil) return;
+	NSString *text = @"O'Brien \\ Ünïcode 日本語";
+	NSArray<MADDatabaseParameter *> *parameters = @[
+		[MADDatabaseParameter integerParameterWithValue: LLONG_MIN],
+		[MADDatabaseParameter decimalParameterWithValue: @"12345678901234.123456789012345678"
+											  precision: 38 scale: 18],
+		[MADDatabaseParameter textParameterWithValue: text],
+		[MADDatabaseParameter booleanParameterWithValue: YES],
+		[MADDatabaseParameter dateParameterWithValue: @"2026-02-28"],
+		[MADDatabaseParameter timeParameterWithValue: @"23:59:59.125"],
+		[MADDatabaseParameter timestampParameterWithValue: @"2026-02-28T23:59:59.125"],
+		[MADDatabaseParameter timestamptzParameterWithValue: @"2026-02-28T23:59:59+05:30"],
+		[MADDatabaseParameter nullParameterWithKind: MADDatabaseParameterKindText precision: 0 scale: 0],
+		[MADDatabaseParameter textParameterWithValue: text],
+	];
+	NSArray<NSString *> *keys = @[@"i", @"d", @"t", @"b", @"day", @"at", @"ts", @"tz", @"nullv", @"t2"];
+	MADDataTable *table = [[MADDataTableVirtual alloc] initWithId:1];
+	NSError *error = nil;
+	BOOL ok = [database executeSQL:
+		@"SELECT ? AS i, ? AS d, ? AS t, ? AS b, ? AS day, ? AS at, ? AS ts, ? AS tz, ? AS nullv, ? AS t2"
+				  withParameters: parameters
+					   fieldKeys: keys
+					onConnection: session
+				 intoResultTable: table
+					   withError: &error];
+	MAD_PASS(ok, "parameterized select succeeds");
+	MAD_PASS(error == nil, "no error is reported");
+	MAD_PASS([table numberOfRows] == 1u, "one row is returned");
+	MAD_PASS([table numberOfColumns] == keys.count, "all columns are returned");
+	MAD_PASS_EQUAL([table objectAtRow:0 column:0], @(LLONG_MIN), "minimum 64-bit integer is exact");
+	id decimal = [table objectAtRow:0 column:1];
+	MAD_PASS([decimal isKindOfClass:[NSDecimalNumber class]], "decimal comes back as NSDecimalNumber");
+	MAD_PASS_EQUAL(MADDecimalCanonicalString([(NSDecimalNumber *)decimal stringValue]),
+				   @"12345678901234.123456789012345678", "exact decimal digits survive");
+	MAD_PASS_EQUAL([table objectAtRow:0 column:2], text, "unicode text is bound");
+	MAD_PASS_EQUAL([table objectAtRow:0 column:3], @1, "boolean is bound");
+	MAD_PASS_EQUAL([table objectAtRow:0 column:4], @"2026-02-28", "date is bound");
+	MAD_PASS_EQUAL([table objectAtRow:0 column:5], @"23:59:59.125", "time is bound");
+	MAD_PASS_EQUAL([table objectAtRow:0 column:6], @"2026-02-28T23:59:59.125", "timestamp is bound");
+	MAD_PASS_EQUAL([table objectAtRow:0 column:7], @"2026-02-28T23:59:59+05:30", "timestamptz text is bound");
+	MAD_PASS_EQUAL([table objectAtRow:0 column:8], [NSNull null], "null is bound");
+	MAD_PASS_EQUAL([table objectAtRow:0 column:9], text, "repeated text value is bound");
+
+	MADDataTable *compare = [[MADDataTableVirtual alloc] initWithId:2];
+	NSArray<MADDatabaseParameter *> *compareParameters = @[
+		[MADDatabaseParameter decimalParameterWithValue: @"12345678901234.123456789012345678" precision: 38 scale: 18],
+		[MADDatabaseParameter timestampParameterWithValue: @"2026-02-28T23:59:59.125"],
+		[MADDatabaseParameter booleanParameterWithValue: YES],
+		[MADDatabaseParameter dateParameterWithValue: @"2026-02-28"],
+		[MADDatabaseParameter textParameterWithValue: text],
+		[MADDatabaseParameter textParameterWithValue: text],
+		[MADDatabaseParameter nullParameterWithKind: MADDatabaseParameterKindText precision: 0 scale: 0],
+	];
+	error = nil;
+	BOOL compareOK = [database executeSQL:
+		@"SELECT CAST('12345678901234.123456789012345678' AS DECIMAL(38,18)) = ? AS deq, "
+		 "CAST('2026-02-28 23:59:59.125' AS DATETIME(6)) = ? AS tseq, "
+		 "CAST(1 AS SIGNED) = ? AS beq, CAST('2026-02-28' AS DATE) = ? AS dateq, "
+		 "? = ? AS teq, ? IS NULL AS nq"
+			  withParameters: compareParameters
+				   fieldKeys: @[@"deq", @"tseq", @"beq", @"dateq", @"teq", @"nq"]
+				onConnection: session
+			 intoResultTable: compare
+				   withError: &error];
+	MAD_PASS(compareOK, "decimal, temporal and text comparisons succeed");
+	MAD_PASS_EQUAL([compare objectAtRow:0 column:0], @1, "high precision decimal compares equal");
+	MAD_PASS_EQUAL([compare objectAtRow:0 column:1], @1, "timestamp compares equal");
+	MAD_PASS_EQUAL([compare objectAtRow:0 column:2], @1, "boolean compares equal");
+	MAD_PASS_EQUAL([compare objectAtRow:0 column:3], @1, "date compares equal");
+	MAD_PASS_EQUAL([compare objectAtRow:0 column:4], @1, "two bound text values compare equal");
+	MAD_PASS_EQUAL([compare objectAtRow:0 column:5], @1, "NULL parameter is SQL NULL");
+	[database closeConnection:session];
+}
+
+static void testExecuteSQLWithParametersInjectionErrorsAndCleanup(void) {
+	MAD_SKIP(!serverIsAvailable(), @"No MySQL server reachable; see docs/project/build/DEVELOPER.md for the expected test instance.");
+	MADMySQLConnection *session = nil;
+	MADDatabaseMySQL *database = openDatabase(&session);
+	if (database == nil) return;
+
+	NSString *injection = @"x'); SELECT 1; -- \\ Ünïcode";
+	MADDataTable *literal = [[MADDataTableVirtual alloc] initWithId:1];
+	NSError *error = nil;
+	MAD_PASS([database executeSQL:@"SELECT ? AS v"
+					withParameters:@[[MADDatabaseParameter textParameterWithValue: injection]]
+						 fieldKeys:@[@"v"]
+					  onConnection:session
+				   intoResultTable:literal
+						 withError:&error], "injection text is bound as a value");
+	MAD_PASS_EQUAL([literal objectAtRow:0 column:0], injection, "the injection text round trips exactly");
+
+	MADDataTable *mismatch = [[MADDataTableVirtual alloc] initWithId:2];
+	error = nil;
+	BOOL mismatchOK = [database executeSQL:@"SELECT ? AS a, ? AS b"
+					 withParameters:@[[MADDatabaseParameter integerParameterWithValue: 987654]]
+						  fieldKeys:@[@"a", @"b"]
+					   onConnection:session
+					intoResultTable:mismatch
+						  withError:&error];
+	MAD_PASS(!mismatchOK, "parameter count mismatch fails");
+	MAD_PASS(error != nil, "mismatch reports an error");
+
+	NSError *nulError = nil;
+	MADDataTable *nulTable = [[MADDataTableVirtual alloc] initWithId:3];
+	MAD_PASS(![database executeSQL:@"SELECT ? AS v"
+					 withParameters:@[[MADDatabaseParameter textParameterWithValue: @"SECRETNUL\0tail"]]
+						  fieldKeys:@[@"v"]
+					   onConnection:session
+					intoResultTable:nulTable
+						  withError:&nulError], "embedded NUL text is rejected");
+	MAD_PASS(nulError != nil, "NUL rejection reports an error");
+	MAD_PASS([nulError.localizedDescription rangeOfString: @"SECRETNUL"].location == NSNotFound,
+			 "NUL error does not echo the value");
+
+	unichar lone = 0xD800;
+	NSString *badText = [NSString stringWithCharacters: &lone length: 1];
+	BOOL surrogateConstructible = badText != nil &&
+		[badText lengthOfBytesUsingEncoding: NSUTF8StringEncoding] == 0;
+	if (surrogateConstructible) {
+		NSError *utf8Error = nil;
+		MADDataTable *utf8Table = [[MADDataTableVirtual alloc] initWithId:4];
+		MAD_PASS(![database executeSQL:@"SELECT ? AS v"
+						 withParameters:@[[MADDatabaseParameter textParameterWithValue: badText]]
+							  fieldKeys:@[@"v"]
+						   onConnection:session
+						intoResultTable:utf8Table
+							  withError:&utf8Error], "invalid UTF-8 text is rejected");
+		MAD_PASS(utf8Error != nil, "invalid UTF-8 reports an error");
+	} else {
+		MAD_NEED_IF(NO, @"GNUstep NSString cannot represent an unpaired surrogate as invalid UTF-8; covered on Apple");
+	}
+
+	MADDataTable *after = [[MADDataTableVirtual alloc] initWithId:5];
+	error = nil;
+	MAD_PASS([database executeSQL:@"SELECT ? AS answer"
+					withParameters:@[[MADDatabaseParameter integerParameterWithValue: 42]]
+						 fieldKeys:@[@"answer"]
+					  onConnection:session
+				   intoResultTable:after
+						 withError:&error], "the session still answers after failed bindings");
+	MAD_PASS(error == nil, "the later query reports no error");
+	MAD_PASS_EQUAL([after objectAtRow:0 column:0], @42, "the later query returns its value");
+	[database closeConnection:session];
+}
+
+static void testExecuteSQLWithParametersCancellationStopsTheStatement(void) {
+	MAD_SKIP(!serverIsAvailable(), @"No MySQL server reachable; see docs/project/build/DEVELOPER.md for the expected test instance.");
+	MADMySQLConnection *session = nil;
+	MADDatabaseMySQL *database = openDatabase(&session);
+	if (database == nil) return;
+	NSTimeInterval deadline = [NSDate timeIntervalSinceReferenceDate] + 0.2;
+	[database setQueryCancellationCheck:^BOOL {
+		return [NSDate timeIntervalSinceReferenceDate] > deadline;
+	}];
+	MADDataTable *table = [[MADDataTableVirtual alloc] initWithId:1];
+	NSError *error = nil;
+	NSDate *start = [NSDate date];
+	BOOL ok = [database executeSQL:@"SELECT SLEEP(5) AS `s`, ? AS `n`"
+				   withParameters:@[[MADDatabaseParameter integerParameterWithValue: 7]]
+						fieldKeys:@[@"s", @"n"]
+					 onConnection:session
+				  intoResultTable:table
+						withError:&error];
+	NSTimeInterval elapsed = -[start timeIntervalSinceNow];
+	MAD_PASS(!ok, "a cancelled parameterized query fails");
+	MAD_PASS(error != nil && error.code == 4534, "cancellation reports the cancel error");
+	MAD_PASS(elapsed < 4.0, "cancellation returns promptly");
+	[database setQueryCancellationCheck:nil];
+	MADDataTable *after = [[MADDataTableVirtual alloc] initWithId:2];
+	error = nil;
+	MAD_PASS([database executeSQL:@"SELECT ? AS `answer`"
+					withParameters:@[[MADDatabaseParameter integerParameterWithValue: 9]]
+						 fieldKeys:@[@"answer"]
+					  onConnection:session
+				   intoResultTable:after
+						 withError:&error], "the session answers after parameterized cancellation");
+	MAD_PASS_EQUAL([after objectAtRow:0 column:0], @9, "the later query returns its value");
+	[database closeConnection:session];
+}
+
 MAD_TEST_MAIN("MADMySQLLiveTests",
 	MAD_TEST(testConnectToLocalServerSucceeds),
 	MAD_TEST(testConnectionDescriptionMentionsHostAndConnectedState),
@@ -1241,4 +1432,7 @@ MAD_TEST_MAIN("MADMySQLLiveTests",
 	MAD_TEST(testEscapeInConnectionMatchesTheConnectionHelper),
 	MAD_TEST(testFetchPreservesExactDecimalValuesAndRejectsOutOfRange),
 	MAD_TEST(testQueryCancellationInterruptsInFlightQueryAndKeepsSessionHealthy),
-	MAD_TEST(testQueryCancellationBeforeStartFailsWithoutTouchingTheSession));
+	MAD_TEST(testQueryCancellationBeforeStartFailsWithoutTouchingTheSession),
+	MAD_TEST(testExecuteSQLWithParametersBindsTypedValues),
+	MAD_TEST(testExecuteSQLWithParametersInjectionErrorsAndCleanup),
+	MAD_TEST(testExecuteSQLWithParametersCancellationStopsTheStatement));

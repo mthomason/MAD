@@ -65,6 +65,13 @@
 @property (nonatomic, readonly) MADOperationQueue *refreshQueue;
 @end
 
+@interface MADMacViewerViewController (MADSmokeRefreshIdentity)
+@property (nonatomic, readonly) NSUInteger refreshGeneration;
+@property (nonatomic, readonly) NSUInteger activeRefreshGeneration;
+@property (nonatomic, readonly) NSUInteger activeDocumentRefreshGeneration;
+@property (nonatomic, readonly) NSUInteger lastDocumentRefreshGeneration;
+@end
+
 @interface MADMacViewerViewController (MADSmokeRefreshStatus)
 + (NSString *)statusMessageForPageCount:(NSUInteger)pageCount
 							   rowCount:(NSUInteger)rowCount
@@ -144,11 +151,53 @@
 
 @end
 
+@interface MADSmokeHoldingDocument : MADMacDocument
+@property (nonatomic, assign) BOOL holdsRefreshCompletion;
+@property (nonatomic, copy, nullable) void (^heldCompletion)(BOOL success, NSError * _Nullable error);
+@property (nonatomic, assign) BOOL heldSuccess;
+@property (nonatomic, strong, nullable) NSError *heldError;
+- (void)releaseHeldRefreshCompletion;
+@end
+
+@implementation MADSmokeHoldingDocument
+
+- (void)refreshDataWithPassword:(nullable NSString *)passwordOverride
+					 completion:(void (^)(BOOL success, NSError * _Nullable error))completion {
+	if (!self.holdsRefreshCompletion) {
+		[super refreshDataWithPassword:passwordOverride completion:completion];
+		return;
+	}
+	__weak typeof(self) weakSelf = self;
+	[super refreshDataWithPassword:passwordOverride completion:^(BOOL success, NSError *error) {
+		MADSmokeHoldingDocument *strongSelf = weakSelf;
+		if (strongSelf == nil || !strongSelf.holdsRefreshCompletion) {
+			if (completion) completion(success, error);
+			return;
+		}
+		strongSelf.heldCompletion = completion;
+		strongSelf.heldSuccess = success;
+		strongSelf.heldError = error;
+		strongSelf.holdsRefreshCompletion = NO;
+	}];
+}
+
+- (void)releaseHeldRefreshCompletion {
+	self.holdsRefreshCompletion = NO;
+	void (^completion)(BOOL, NSError *) = self.heldCompletion;
+	BOOL success = self.heldSuccess;
+	NSError *error = self.heldError;
+	self.heldCompletion = nil;
+	self.heldError = nil;
+	if (completion) completion(success, error);
+}
+
+@end
+
 // The Viewer's refresh action returns immediately, and a row count or an error can
 // become visible before the refresh operation has closed its source connections.  A
 // following mutation or refresh then races that teardown -- the composed smoke block,
 // and the empty-payments step, are the reported cases.  Drain the serial refresh queue
-// and give the main-queue completion one turn before the caller touches the sources.
+// and run a main-queue sentinel before the caller touches the sources.
 static BOOL MADSmokeDrainRefreshQueue(MADMacDocument *doc, NSTimeInterval timeout) {
 	MADOperationQueue *queue = doc.refreshQueue;
 	NSDate *deadline = [NSDate dateWithTimeIntervalSinceNow:timeout];
@@ -156,9 +205,16 @@ static BOOL MADSmokeDrainRefreshQueue(MADMacDocument *doc, NSTimeInterval timeou
 		[[NSRunLoop currentRunLoop] runMode:NSDefaultRunLoopMode
 								 beforeDate:[NSDate dateWithTimeIntervalSinceNow:0.02]];
 	}
-	[[NSRunLoop currentRunLoop] runMode:NSDefaultRunLoopMode
-							 beforeDate:[NSDate dateWithTimeIntervalSinceNow:0.1]];
-	return queue.operationCount == 0;
+	if (queue.operationCount != 0) return NO;
+	__block BOOL drained = NO;
+	dispatch_async(dispatch_get_main_queue(), ^{
+		drained = YES;
+	});
+	while (!drained && deadline.timeIntervalSinceNow > 0) {
+		[[NSRunLoop currentRunLoop] runMode:NSDefaultRunLoopMode
+								 beforeDate:[NSDate dateWithTimeIntervalSinceNow:0.02]];
+	}
+	return drained;
 }
 
 static BOOL MADSmokePerformDocumentRefresh(MADMacDocument *doc, BOOL *outSuccess, NSError **outError) {
@@ -189,39 +245,127 @@ static NSUInteger MADSmokeNonEmptyLineCount(NSString *text) {
 	return count;
 }
 
-// Refreshes a composed document through the Viewer's own action, waits for the
-// expected rows, and then waits for the refresh itself to finish: the row count and
-// lastRefreshError are the *result* of the operation, so the verdict is taken after
-// its completion has run, never while it is still in flight.
-//
-// Waiting on the row count alone was the 2026-11-29 recurrence (macOS verification
-// run 46269662064, exit 212).  The count can reach its target while the operation is
-// still running; the operation's main-queue completion -- the block that publishes
-// lastRefreshError and posts MADMacDocumentDidRefreshNotification -- can still be
-// pending.  A late failure from one step was then attributed to the next step, which
-// reported "expected 3 rows" with a nil error.  The notification is posted inside that
-// completion just before the Viewer's handler, so waiting for it and then draining the
-// queue means the error belongs to the step that owns it.
-static BOOL MADSmokeRefreshComposed(MADMacDocument *doc, MADMacViewerViewController *viewer, NSUInteger expectedRows) {
-	__block BOOL completed = NO;
+typedef struct {
+	NSUInteger viewerGeneration;
+	NSUInteger documentGeneration;
+} MADSmokeRefreshIdentity;
+
+static BOOL MADSmokeBeginViewerRefresh(MADMacViewerViewController *viewer,
+									   MADMacDocument *doc,
+									   MADSmokeRefreshIdentity *outIdentity) {
+	NSUInteger viewerBefore = viewer.refreshGeneration;
+	NSUInteger documentBefore = doc.refreshGeneration;
+	[viewer refreshReportAction:nil];
+	NSUInteger viewerAfter = viewer.refreshGeneration;
+	NSUInteger documentAfter = doc.refreshGeneration;
+	if (viewerAfter != viewerBefore + 1 || documentAfter != documentBefore + 1) {
+		fprintf(stderr, "MADSmokeBeginViewerRefresh: expected viewer/document generation %lu/%lu to advance once, saw %lu/%lu\n",
+				(unsigned long)viewerBefore, (unsigned long)documentBefore,
+				(unsigned long)viewerAfter, (unsigned long)documentAfter);
+		return NO;
+	}
+	if (outIdentity != NULL) {
+		outIdentity->viewerGeneration = viewerAfter;
+		outIdentity->documentGeneration = documentAfter;
+	}
+	return YES;
+}
+
+// Waits for the exact Viewer request identified by `identity` to own its completion.
+// The Viewer clears activeRefreshGeneration only in that request's completion, and
+// both generation counters must still match; a newer request or document change
+// advances a counter and is refused rather than accepting another request's state.
+static BOOL MADSmokeWaitForViewerRefreshIdentity(MADMacViewerViewController *viewer,
+												  MADMacDocument *doc,
+												  MADSmokeRefreshIdentity identity,
+												  NSTimeInterval timeout) {
+	NSDate *deadline = [NSDate dateWithTimeIntervalSinceNow:timeout];
+	while (deadline.timeIntervalSinceNow > 0) {
+		if (viewer.refreshGeneration != identity.viewerGeneration ||
+			doc.refreshGeneration != identity.documentGeneration) {
+			return NO;
+		}
+		if (viewer.activeRefreshGeneration == 0 && doc.refreshQueue.operationCount == 0) {
+			return YES;
+		}
+		[[NSRunLoop currentRunLoop] runMode:NSDefaultRunLoopMode
+								 beforeDate:[NSDate dateWithTimeIntervalSinceNow:0.02]];
+	}
+	return NO;
+}
+
+static BOOL MADSmokeWaitForDocumentRefreshIdentity(MADMacDocument *doc,
+												   NSUInteger documentGeneration,
+												   NSTimeInterval timeout) {
+	__block BOOL observed = NO;
 	id observer = [[NSNotificationCenter defaultCenter] addObserverForName:MADMacDocumentDidRefreshNotification
 																   object:doc
 																	queue:nil
-															   usingBlock:^(NSNotification * __unused note) {
-		completed = YES;
+															   usingBlock:^(NSNotification *note) {
+		NSNumber *generation = note.userInfo[MADMacDocumentRefreshGenerationKey];
+		if ([generation isKindOfClass:[NSNumber class]] &&
+			generation.unsignedIntegerValue == documentGeneration) {
+			observed = YES;
+		}
 	}];
-	[viewer refreshReportAction:nil];
-	NSDate *deadline = [NSDate dateWithTimeIntervalSinceNow:30.0];
-	while (!completed && deadline.timeIntervalSinceNow > 0) {
-		[[NSRunLoop currentRunLoop] runMode:NSDefaultRunLoopMode beforeDate:[NSDate dateWithTimeIntervalSinceNow:0.02]];
+	NSDate *deadline = [NSDate dateWithTimeIntervalSinceNow:timeout];
+	while (!(observed && doc.refreshQueue.operationCount == 0) && deadline.timeIntervalSinceNow > 0) {
+		if (doc.refreshGeneration != documentGeneration) break;
+		[[NSRunLoop currentRunLoop] runMode:NSDefaultRunLoopMode
+								 beforeDate:[NSDate dateWithTimeIntervalSinceNow:0.02]];
+	}
+	[[NSNotificationCenter defaultCenter] removeObserver:observer];
+	return observed && doc.refreshQueue.operationCount == 0 && doc.refreshGeneration == documentGeneration;
+}
+
+// Starts one Viewer refresh and waits until that generation's own completion has
+// run.  The completion notification is tagged with the document refresh generation,
+// so a stale notification from an earlier request cannot satisfy this wait.
+static BOOL MADSmokeRefreshViewerAndWait(MADMacViewerViewController *viewer,
+										 MADMacDocument *doc,
+										 NSTimeInterval timeout) {
+	NSMutableSet<NSNumber *> *notifiedGenerations = [NSMutableSet set];
+	id observer = [[NSNotificationCenter defaultCenter] addObserverForName:MADMacDocumentDidRefreshNotification
+																   object:doc
+																	queue:nil
+															   usingBlock:^(NSNotification *note) {
+		NSNumber *generation = note.userInfo[MADMacDocumentRefreshGenerationKey];
+		if ([generation isKindOfClass:[NSNumber class]]) [notifiedGenerations addObject:generation];
+	}];
+	MADSmokeRefreshIdentity identity = {0, 0};
+	BOOL started = MADSmokeBeginViewerRefresh(viewer, doc, &identity);
+	BOOL completed = NO;
+	if (started) {
+		NSDate *deadline = [NSDate dateWithTimeIntervalSinceNow:timeout];
+		while (deadline.timeIntervalSinceNow > 0) {
+			if (viewer.refreshGeneration != identity.viewerGeneration ||
+				doc.refreshGeneration != identity.documentGeneration) {
+				break;
+			}
+			if ([notifiedGenerations containsObject:@(identity.documentGeneration)] &&
+				viewer.activeRefreshGeneration == 0 &&
+				doc.refreshQueue.operationCount == 0) {
+				completed = YES;
+				break;
+			}
+			[[NSRunLoop currentRunLoop] runMode:NSDefaultRunLoopMode
+									 beforeDate:[NSDate dateWithTimeIntervalSinceNow:0.02]];
+		}
 	}
 	[[NSNotificationCenter defaultCenter] removeObserver:observer];
 	if (!completed) {
-		fprintf(stderr, "MADSmokeRefreshComposed: the refresh did not complete within 30 s\n");
-		return NO;
+		fprintf(stderr, "MADSmokeRefreshViewerAndWait: refresh did not complete for the requested generation (viewer %lu/document %lu; now viewer %lu/document %lu; active viewer %lu; queue %lu; notifications %s)\n",
+				(unsigned long)identity.viewerGeneration, (unsigned long)identity.documentGeneration,
+				(unsigned long)viewer.refreshGeneration, (unsigned long)doc.refreshGeneration,
+				(unsigned long)viewer.activeRefreshGeneration, (unsigned long)doc.refreshQueue.operationCount,
+				notifiedGenerations.description.UTF8String ?: "none");
 	}
-	if (!MADSmokeDrainRefreshQueue(doc, 30.0)) {
-		fprintf(stderr, "MADSmokeRefreshComposed: the refresh queue did not drain\n");
+	return completed;
+}
+
+static BOOL MADSmokeRefreshComposed(MADMacDocument *doc, MADMacViewerViewController *viewer, NSUInteger expectedRows) {
+	if (!MADSmokeRefreshViewerAndWait(viewer, doc, 30.0)) {
+		fprintf(stderr, "MADSmokeRefreshComposed: the refresh did not complete\n");
 		return NO;
 	}
 	NSUInteger rows = [doc.headlessDocument.dataTable numberOfRows];
@@ -299,6 +443,8 @@ static BOOL MADSmokeExecuteSQLite(NSURL *url, NSArray<NSString *> *statements) {
 	NSError *error = nil;
 	for (NSString *statement in statements) {
 		if (![database executeSQL:statement fieldKeys:@[] onConnection:nil intoResultTable:nil transactionSet:NO returnsResults:NO binaryBindings:nil withError:&error]) {
+			fprintf(stderr, "MADSmokeExecuteSQLite failed for %s: %s\n", url.path.UTF8String,
+					error.description.UTF8String ?: "unknown error");
 			[database closeDatabaseConnectionIfOpen];
 			return NO;
 		}
@@ -676,24 +822,6 @@ static NSDictionary<NSString *, id> *MADSmokeDetailRow(NSDictionary<NSString *, 
 	return nil;
 }
 
-static BOOL MADSmokeWaitForViewerRefresh(MADMacViewerViewController *viewer,
-										MADMacDocument *doc,
-										NSTimeInterval timeout) {
-	NSDate *deadline = [NSDate dateWithTimeIntervalSinceNow:timeout];
-	while (deadline.timeIntervalSinceNow > 0) {
-		NSNumber *active = [viewer valueForKey:@"activeRefreshGeneration"];
-		if (active.unsignedIntegerValue == 0 && doc.refreshQueue.operationCount == 0) {
-			[[NSRunLoop currentRunLoop] runMode:NSDefaultRunLoopMode
-									 beforeDate:[NSDate dateWithTimeIntervalSinceNow:0.01]];
-			active = [viewer valueForKey:@"activeRefreshGeneration"];
-			if (active.unsignedIntegerValue == 0 && doc.refreshQueue.operationCount == 0) return YES;
-		}
-		[[NSRunLoop currentRunLoop] runMode:NSDefaultRunLoopMode
-								 beforeDate:[NSDate dateWithTimeIntervalSinceNow:0.02]];
-	}
-	return NO;
-}
-
 // Builds a standard report over a deterministic `items` table with `rowCount` rows and,
 // when requested, a detail data field bound to `amount` so the Viewer renders pages.
 static NSString *MADSmokeBuildItemsReport(NSString *directory, NSUInteger rowCount, BOOL withLayout, NSString **outError) {
@@ -916,12 +1044,11 @@ static int MADSmokeWriteNodeScreenshots(NSString *directory) {
 
 	MADMacViewerViewController *viewer = wc.viewerViewController;
 	[wc switchToWorkspaceTab:MADMacWorkspaceTabViewer];
-	[viewer refreshReportAction:nil];
-	NSDate *deadline = [NSDate dateWithTimeIntervalSinceNow:30.0];
-	while ([doc.headlessDocument.dataTable numberOfRows] != 4 &&
-		   viewer.lastRefreshError == nil && deadline.timeIntervalSinceNow > 0) {
-		[[NSRunLoop currentRunLoop] runMode:NSDefaultRunLoopMode
-								 beforeDate:[NSDate dateWithTimeIntervalSinceNow:0.02]];
+	if (!MADSmokeRefreshViewerAndWait(viewer, doc, 30.0) || viewer.lastRefreshError != nil) {
+		fprintf(stderr, "FAIL: Screenshot viewer refresh failed: %s\n",
+				viewer.lastRefreshError.description.UTF8String ?: "did not complete");
+		[window orderOut:nil];
+		return 1;
 	}
 	[viewer reloadPreview];
 	[[NSRunLoop currentRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.5]];
@@ -975,12 +1102,11 @@ static int MADSmokeWriteUIScreenshots(NSString *directory) {
 
 	MADMacViewerViewController *viewer = wc.viewerViewController;
 	[wc switchToWorkspaceTab:MADMacWorkspaceTabViewer];
-	[viewer refreshReportAction:nil];
-	NSDate *deadline = [NSDate dateWithTimeIntervalSinceNow:30.0];
-	while ([doc.headlessDocument.dataTable numberOfRows] != 4 &&
-		   viewer.lastRefreshError == nil && deadline.timeIntervalSinceNow > 0) {
-		[[NSRunLoop currentRunLoop] runMode:NSDefaultRunLoopMode
-								 beforeDate:[NSDate dateWithTimeIntervalSinceNow:0.02]];
+	if (!MADSmokeRefreshViewerAndWait(viewer, doc, 30.0) || viewer.lastRefreshError != nil) {
+		fprintf(stderr, "FAIL: Screenshot viewer refresh failed: %s\n",
+				viewer.lastRefreshError.description.UTF8String ?: "did not complete");
+		[window orderOut:nil];
+		return 1;
 	}
 	[viewer reloadPreview];
 	[[NSRunLoop currentRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.6]];
@@ -1171,13 +1297,8 @@ static BOOL MADSmokeWriteLiveReport(NSString *name,
 
 	MADMacViewerViewController *viewer = wc.viewerViewController;
 	(void)viewer.view;
-	[viewer refreshReportAction:nil];
-	NSDate *deadline = [NSDate dateWithTimeIntervalSinceNow:90.0];
-	while (!headless.refreshed && viewer.lastRefreshError == nil && deadline.timeIntervalSinceNow > 0) {
-		[[NSRunLoop currentRunLoop] runMode:NSDefaultRunLoopMode
-								 beforeDate:[NSDate dateWithTimeIntervalSinceNow:0.05]];
-	}
-	if (!headless.refreshed || viewer.lastRefreshError != nil) {
+	BOOL refreshCompleted = MADSmokeRefreshViewerAndWait(viewer, doc, 90.0);
+	if (!refreshCompleted || !headless.refreshed || viewer.lastRefreshError != nil) {
 		if (outError != NULL) {
 			*outError = [NSString stringWithFormat:@"refresh failed: %@",
 						 viewer.lastRefreshError.localizedDescription ?: @"not refreshed"];
@@ -1440,13 +1561,8 @@ static int MADSmokeWriteLiveComposition(NSString *directory) {
 
 	MADMacViewerViewController *viewer = wc.viewerViewController;
 	[wc switchToWorkspaceTab:MADMacWorkspaceTabViewer];
-	[viewer refreshReportAction:nil];
-	NSDate *deadline = [NSDate dateWithTimeIntervalSinceNow:90.0];
-	while (!composition.headlessDocument.refreshed && viewer.lastRefreshError == nil && deadline.timeIntervalSinceNow > 0) {
-		[[NSRunLoop currentRunLoop] runMode:NSDefaultRunLoopMode
-								 beforeDate:[NSDate dateWithTimeIntervalSinceNow:0.05]];
-	}
-	if (!composition.headlessDocument.refreshed || viewer.lastRefreshError != nil) {
+	BOOL refreshCompleted = MADSmokeRefreshViewerAndWait(viewer, composition, 90.0);
+	if (!refreshCompleted || !composition.headlessDocument.refreshed || viewer.lastRefreshError != nil) {
 		printf("LIVE composition FAILED refreshing: %s\n", viewer.lastRefreshError.description.UTF8String ?: "not refreshed");
 		return 1;
 	}
@@ -2971,8 +3087,7 @@ static int MADSmokeViewerStatusSuite(NSString *appPath, NSString *repoRoot) {
 	if (detailsItem == nil || detailsItem.enabled) VIEWER_FAIL(432, "FAIL: Refresh Details menu item missing or enabled before a result exists\n");
 	if (![viewer.statusLabel.stringValue hasPrefix:@"Not yet refreshed"]) VIEWER_FAIL(433, "FAIL: initial status '%s'\n", viewer.statusLabel.stringValue.UTF8String);
 
-	[viewer refreshReportAction:nil];
-	if (!MADSmokeWaitForViewerRefresh(viewer, doc, 45.0)) VIEWER_FAIL(434, "FAIL: viewer refresh did not complete\n");
+	if (!MADSmokeRefreshViewerAndWait(viewer, doc, 45.0)) VIEWER_FAIL(434, "FAIL: viewer refresh did not complete\n");
 	if (viewer.lastRefreshError != nil) VIEWER_FAIL(435, "FAIL: viewer refresh error: %s\n", viewer.lastRefreshError.description.UTF8String);
 	RptqQuery *rootQuery = doc.rootQuery;
 	RptqQuery *paymentsQuery = nil;
@@ -3170,8 +3285,7 @@ static int MADSmokeViewerStatusSuite(NSString *appPath, NSString *repoRoot) {
 	NSString *paymentsAway = [paymentsPath stringByAppendingString:@".away"];
 	if (![fm moveItemAtPath:paymentsPath toPath:paymentsAway error:NULL]) VIEWER_FAIL(469, "FAIL: could not hide payments source\n");
 	MADDataResult *rootBeforeFailure = [doc resultForQuery:rootQuery];
-	[viewer refreshReportAction:nil];
-	if (!MADSmokeWaitForViewerRefresh(viewer, doc, 30.0)) {
+	if (!MADSmokeRefreshViewerAndWait(viewer, doc, 30.0)) {
 		[fm moveItemAtPath:paymentsAway toPath:paymentsPath error:NULL];
 		VIEWER_FAIL(470, "FAIL: failing refresh did not complete\n");
 	}
@@ -3206,8 +3320,7 @@ static int MADSmokeViewerStatusSuite(NSString *appPath, NSString *repoRoot) {
 		VIEWER_FAIL(475, "FAIL: failed refresh changed previous verified time in details\n");
 	}
 	[fm moveItemAtPath:paymentsAway toPath:paymentsPath error:NULL];
-	[viewer refreshReportAction:nil];
-	if (!MADSmokeWaitForViewerRefresh(viewer, doc, 30.0)) VIEWER_FAIL(476, "FAIL: recovery refresh did not complete\n");
+	if (!MADSmokeRefreshViewerAndWait(viewer, doc, 30.0)) VIEWER_FAIL(476, "FAIL: recovery refresh did not complete\n");
 	if (viewer.lastRefreshError != nil) VIEWER_FAIL(477, "FAIL: recovery refresh failed: %s\n", viewer.lastRefreshError.description.UTF8String);
 	MADDataResult *rootAfterRecovery = [doc resultForQuery:rootQuery];
 	MADRefreshTelemetry *recoveredTelemetry = [doc.headlessDocument refreshTelemetryForResult:rootAfterRecovery];
@@ -3315,8 +3428,7 @@ static int MADSmokeViewerStatusSuite(NSString *appPath, NSString *repoRoot) {
 	MADMacViewerViewController *firstViewer = [[MADMacViewerViewController alloc] initWithDocument:firstDoc];
 	(void)firstViewer.view;
 	MADSmokeConfigureEnglishViewer(firstViewer);
-	[firstViewer refreshReportAction:nil];
-	if (!MADSmokeWaitForViewerRefresh(firstViewer, firstDoc, 45.0)) VIEWER_FAIL(487, "FAIL: reopen fixture refresh failed\n");
+	if (!MADSmokeRefreshViewerAndWait(firstViewer, firstDoc, 45.0)) VIEWER_FAIL(487, "FAIL: reopen fixture refresh failed\n");
 	MADDataResult *firstResult = [firstDoc resultForQuery:firstDoc.rootQuery];
 	MADRefreshTelemetry *firstTelemetry = [firstDoc.headlessDocument refreshTelemetryForResult:firstResult];
 	if (firstResult == nil || firstTelemetry.publishedAt == nil) VIEWER_FAIL(488, "FAIL: reopen fixture telemetry missing\n");
@@ -3399,17 +3511,17 @@ static int MADSmokeViewerStatusSuite(NSString *appPath, NSString *repoRoot) {
 	MADMacViewerViewController *cancelViewer = [[MADMacViewerViewController alloc] initWithDocument:cancelDoc];
 	(void)cancelViewer.view;
 	MADSmokeConfigureEnglishViewer(cancelViewer);
-	[cancelViewer refreshReportAction:nil];
-	if (!MADSmokeWaitForViewerRefresh(cancelViewer, cancelDoc, 30.0)) VIEWER_FAIL(498, "FAIL: cancel fixture initial refresh failed\n");
+	if (!MADSmokeRefreshViewerAndWait(cancelViewer, cancelDoc, 30.0)) VIEWER_FAIL(498, "FAIL: cancel fixture initial refresh failed\n");
 	RptqQuery *cancelQuery = cancelDoc.rootQuery;
 	MADDataResult *cancelPriorResult = [cancelDoc resultForQuery:cancelQuery];
 	MADRefreshTelemetry *cancelPriorTelemetry = [cancelDoc.headlessDocument refreshTelemetryForResult:cancelPriorResult];
 	NSDate *cancelPriorDate = cancelPriorTelemetry.publishedAt;
 	NSURL *cancelSource = [NSURL fileURLWithPath:[cancelDir stringByAppendingPathComponent:@"items.sqlite3"]];
 	if (!MADSmokeExecuteSQLite(cancelSource, @[SLOW_ITEMS_SQL])) VIEWER_FAIL(499, "FAIL: could not install slow view\n");
-	[cancelViewer refreshReportAction:nil];
+	MADSmokeRefreshIdentity cancelIdentity = {0, 0};
+	if (!MADSmokeBeginViewerRefresh(cancelViewer, cancelDoc, &cancelIdentity)) VIEWER_FAIL(500, "FAIL: cancelled refresh did not start\n");
 	[cancelDoc cancelRefresh];
-	if (!MADSmokeWaitForViewerRefresh(cancelViewer, cancelDoc, 20.0)) VIEWER_FAIL(500, "FAIL: cancelled refresh did not complete\n");
+	if (!MADSmokeWaitForViewerRefreshIdentity(cancelViewer, cancelDoc, cancelIdentity, 20.0)) VIEWER_FAIL(500, "FAIL: cancelled refresh did not complete\n");
 	if (cancelViewer.lastRefreshError == nil ||
 		![cancelViewer.lastRefreshError.domain isEqualToString:MADOperationRefreshErrorDomain] ||
 		cancelViewer.lastRefreshError.code != MADOperationRefreshErrorCancelled) {
@@ -3445,9 +3557,10 @@ static int MADSmokeViewerStatusSuite(NSString *appPath, NSString *repoRoot) {
 	MADMacViewerViewController *cancelNoViewer = [[MADMacViewerViewController alloc] initWithDocument:cancelNoDoc];
 	(void)cancelNoViewer.view;
 	MADSmokeConfigureEnglishViewer(cancelNoViewer);
-	[cancelNoViewer refreshReportAction:nil];
+	MADSmokeRefreshIdentity cancelNoIdentity = {0, 0};
+	if (!MADSmokeBeginViewerRefresh(cancelNoViewer, cancelNoDoc, &cancelNoIdentity)) VIEWER_FAIL(507, "FAIL: cancel-no-prior did not start\n");
 	[cancelNoDoc cancelRefresh];
-	if (!MADSmokeWaitForViewerRefresh(cancelNoViewer, cancelNoDoc, 20.0)) VIEWER_FAIL(507, "FAIL: cancel-no-prior did not complete\n");
+	if (!MADSmokeWaitForViewerRefreshIdentity(cancelNoViewer, cancelNoDoc, cancelNoIdentity, 20.0)) VIEWER_FAIL(507, "FAIL: cancel-no-prior did not complete\n");
 	if (cancelNoViewer.lastRefreshError == nil ||
 		cancelNoViewer.lastRefreshError.code != MADOperationRefreshErrorCancelled ||
 		cancelNoDoc.headlessDocument.currentResult != nil ||
@@ -3553,19 +3666,22 @@ static int MADSmokeViewerStatusSuite(NSString *appPath, NSString *repoRoot) {
 	MADMacViewerViewController *switchViewer = [[MADMacViewerViewController alloc] initWithDocument:docA];
 	(void)switchViewer.view;
 	MADSmokeConfigureEnglishViewer(switchViewer);
-	[switchViewer refreshReportAction:nil];
-	[switchViewer refreshReportAction:nil];
-	if (!MADSmokeWaitForViewerRefresh(switchViewer, docA, 30.0)) VIEWER_FAIL(521, "FAIL: rapid double refresh did not complete\n");
+	MADSmokeRefreshIdentity supersededIdentity = {0, 0};
+	MADSmokeRefreshIdentity currentIdentity = {0, 0};
+	if (!MADSmokeBeginViewerRefresh(switchViewer, docA, &supersededIdentity) ||
+		!MADSmokeBeginViewerRefresh(switchViewer, docA, &currentIdentity)) VIEWER_FAIL(521, "FAIL: rapid double refresh did not start\n");
+	if (!MADSmokeWaitForViewerRefreshIdentity(switchViewer, docA, currentIdentity, 30.0)) VIEWER_FAIL(521, "FAIL: rapid double refresh did not complete\n");
 	NSUInteger expectedRows = [docA resultForQuery:docA.rootQuery].numberOfRows;
 	if (expectedRows != 4 || switchViewer.lastRefreshError != nil ||
 		![switchViewer.statusLabel.stringValue containsString:@"4 report rows"]) {
 		VIEWER_FAIL(522, "FAIL: rapid double refresh final status/result wrong: '%s'\n", switchViewer.statusLabel.stringValue.UTF8String);
 	}
 	// Switching the viewer to a different document must ignore the old document's completion.
-	[switchViewer refreshReportAction:nil];
+	MADSmokeRefreshIdentity switchedAwayIdentity = {0, 0};
+	if (!MADSmokeBeginViewerRefresh(switchViewer, docA, &switchedAwayIdentity)) VIEWER_FAIL(523, "FAIL: switched-away document refresh did not start\n");
 	switchViewer.document = docB;
 	[switchViewer reloadPreview];
-	if (!MADSmokeDrainRefreshQueue(docA, 30.0)) VIEWER_FAIL(523, "FAIL: switched-away document refresh did not finish\n");
+	if (!MADSmokeWaitForDocumentRefreshIdentity(docA, switchedAwayIdentity.documentGeneration, 30.0)) VIEWER_FAIL(523, "FAIL: switched-away document refresh did not finish\n");
 	if (![switchViewer.document isEqual:docB] || switchViewer.lastRefreshError != nil ||
 		![switchViewer.statusLabel.stringValue hasPrefix:@"Not yet refreshed"] ||
 		[switchViewer.statusLabel.stringValue containsString:@"4 report rows"]) {
@@ -3575,6 +3691,321 @@ static int MADSmokeViewerStatusSuite(NSString *appPath, NSString *repoRoot) {
 	[docA close];
 	[docB updateChangeCount:NSChangeCleared];
 	[docB close];
+
+	// 12. Controlled completion ordering after a failure: the worker publishes the
+	// new result before the main-queue completion clears lastRefreshError.  The wait
+	// must be the tested generation's own completion, and success must clear the
+	// previous error.
+	{
+		NSString *orderingDir = [root stringByAppendingPathComponent:@"refresh-ordering"];
+		NSString *orderingPath = MADSmokeBuildItemsReport(orderingDir, 4, YES, &composedError);
+		if (orderingPath.length == 0) VIEWER_FAIL(525, "FAIL: ordering fixture failed\n");
+		NSURL *orderingMadURL = [NSURL fileURLWithPath:orderingPath];
+		NSString *orderingSourcePath = [orderingDir stringByAppendingPathComponent:@"items.sqlite3"];
+		NSURL *orderingSourceURL = [NSURL fileURLWithPath:orderingSourcePath];
+		MADSmokeHoldingDocument *orderingDoc = [[MADSmokeHoldingDocument alloc] initWithContentsOfURL:orderingMadURL
+																								ofType:@"com.thomason.mad" error:&error];
+		if (orderingDoc == nil) VIEWER_FAIL(526, "FAIL: open ordering fixture: %s\n", error.localizedDescription.UTF8String);
+		MADMacViewerViewController *orderingViewer = [[MADMacViewerViewController alloc] initWithDocument:orderingDoc];
+		(void)orderingViewer.view;
+		MADSmokeConfigureEnglishViewer(orderingViewer);
+		[orderingViewer reloadPreview];
+		if (!MADSmokeRefreshViewerAndWait(orderingViewer, orderingDoc, 30.0) ||
+			orderingViewer.lastRefreshError != nil ||
+			[orderingDoc.headlessDocument.dataTable numberOfRows] != 4) {
+			VIEWER_FAIL(527, "FAIL: ordering fixture initial refresh failed: %s\n",
+						orderingViewer.lastRefreshError.description.UTF8String ?: "none");
+		}
+		NSString *orderingSourceAway = [orderingSourcePath stringByAppendingString:@".away"];
+		if (![fm moveItemAtPath:orderingSourcePath toPath:orderingSourceAway error:NULL]) {
+			VIEWER_FAIL(528, "FAIL: could not hide ordering source\n");
+		}
+		if (!MADSmokeRefreshViewerAndWait(orderingViewer, orderingDoc, 30.0)) {
+			VIEWER_FAIL(528, "FAIL: ordering failure refresh did not complete\n");
+		}
+		NSError *priorFailure = orderingViewer.lastRefreshError;
+		if (priorFailure == nil ||
+			![priorFailure.localizedDescription containsString:@"items.sqlite3"] ||
+			[orderingDoc.headlessDocument.dataTable numberOfRows] != 4) {
+			VIEWER_FAIL(529, "FAIL: ordering failure did not retain the prior result: %s\n",
+						priorFailure.description.UTF8String ?: "nil error");
+		}
+		if (![fm moveItemAtPath:orderingSourceAway toPath:orderingSourcePath error:NULL] ||
+			!MADSmokeExecuteSQLite(orderingSourceURL, @[@"DELETE FROM items;",
+													   @"INSERT INTO items (id, name, amount) VALUES (1, 'a', 1.0);",
+													   @"INSERT INTO items (id, name, amount) VALUES (2, 'b', 2.0);"])) {
+			VIEWER_FAIL(530, "FAIL: could not rewrite replacement ordering source\n");
+		}
+		NSMutableArray<NSNumber *> *observedGenerations = [NSMutableArray array];
+		id orderingObserver = [[NSNotificationCenter defaultCenter] addObserverForName:MADMacDocumentDidRefreshNotification
+																				object:orderingDoc
+																				 queue:nil
+																			usingBlock:^(NSNotification *note) {
+			NSNumber *generation = note.userInfo[MADMacDocumentRefreshGenerationKey];
+			if ([generation isKindOfClass:[NSNumber class]]) [observedGenerations addObject:generation];
+		}];
+		orderingDoc.holdsRefreshCompletion = YES;
+		MADSmokeRefreshIdentity orderingIdentity = {0, 0};
+		BOOL began = MADSmokeBeginViewerRefresh(orderingViewer, orderingDoc, &orderingIdentity);
+		NSDate *holdingDeadline = [NSDate dateWithTimeIntervalSinceNow:10.0];
+		while (began && orderingDoc.heldCompletion == nil && holdingDeadline.timeIntervalSinceNow > 0) {
+			[[NSRunLoop currentRunLoop] runMode:NSDefaultRunLoopMode
+									 beforeDate:[NSDate dateWithTimeIntervalSinceNow:0.02]];
+		}
+		BOOL completionPending = began && orderingDoc.heldCompletion != nil &&
+			orderingDoc.heldSuccess &&
+			[orderingDoc.headlessDocument.dataTable numberOfRows] == 2 &&
+			orderingDoc.headlessDocument.refreshed &&
+			observedGenerations.count == 1 &&
+			observedGenerations.firstObject.unsignedIntegerValue == orderingIdentity.documentGeneration &&
+			orderingViewer.lastRefreshError == priorFailure &&
+			orderingViewer.activeRefreshGeneration == orderingIdentity.viewerGeneration;
+		if (!completionPending) {
+			VIEWER_FAIL(531, "FAIL: the new result was not visible before the owning completion (held=%d rows=%lu refreshed=%d active=%lu errorSame=%d notifications=%s)\n",
+						orderingDoc.heldCompletion != nil,
+						(unsigned long)[orderingDoc.headlessDocument.dataTable numberOfRows],
+						orderingDoc.headlessDocument.refreshed,
+						(unsigned long)orderingViewer.activeRefreshGeneration,
+						orderingViewer.lastRefreshError == priorFailure,
+						observedGenerations.description.UTF8String ?: "none");
+		}
+		// The Viewer's completion is held: the wait must not finish until it is
+		// released and runs.
+		dispatch_async(dispatch_get_main_queue(), ^{
+			[orderingDoc releaseHeldRefreshCompletion];
+		});
+		BOOL completed = MADSmokeWaitForViewerRefreshIdentity(orderingViewer, orderingDoc, orderingIdentity, 30.0);
+		[[NSNotificationCenter defaultCenter] removeObserver:orderingObserver];
+		if (!completed) {
+			VIEWER_FAIL(532, "FAIL: ordering refresh did not complete for its generation\n");
+		}
+		if (orderingDoc.heldCompletion != nil ||
+			orderingViewer.lastRefreshError != nil ||
+			[orderingDoc.headlessDocument.dataTable numberOfRows] != 2 ||
+			!orderingDoc.headlessDocument.refreshed ||
+			observedGenerations.count != 1 ||
+			observedGenerations.firstObject.unsignedIntegerValue != orderingIdentity.documentGeneration) {
+			VIEWER_FAIL(533, "FAIL: owning completion did not clear the prior error or notify its generation: error=%s rows=%lu refreshed=%d notifications=%s\n",
+						orderingViewer.lastRefreshError.description.UTF8String ?: "none",
+						(unsigned long)[orderingDoc.headlessDocument.dataTable numberOfRows],
+						orderingDoc.headlessDocument.refreshed,
+						observedGenerations.description.UTF8String);
+		}
+		// A stale notification for an older generation cannot overwrite the newer result.
+		NSUInteger staleGeneration = orderingIdentity.documentGeneration - 1;
+		NSError *staleError = [NSError errorWithDomain:@"MADSmokeStale" code:1
+											  userInfo:@{ NSLocalizedDescriptionKey: @"stale refresh" }];
+		[[NSNotificationCenter defaultCenter] postNotificationName:MADMacDocumentDidRefreshNotification
+															object:orderingDoc
+														  userInfo:@{ MADMacDocumentRefreshGenerationKey: @(staleGeneration),
+																	  MADMacDocumentRefreshErrorKey: staleError }];
+		if (orderingViewer.lastRefreshError != nil ||
+			orderingViewer.lastDocumentRefreshGeneration != orderingIdentity.documentGeneration ||
+			![orderingViewer.statusLabel.stringValue containsString:@"2 report rows"]) {
+			VIEWER_FAIL(534, "FAIL: stale notification changed the newer refresh state: error=%s lastGeneration=%lu status='%s'\n",
+						orderingViewer.lastRefreshError.description.UTF8String ?: "none",
+						(unsigned long)orderingViewer.lastDocumentRefreshGeneration,
+						orderingViewer.statusLabel.stringValue.UTF8String);
+		}
+		[orderingDoc updateChangeCount:NSChangeCleared];
+		[orderingDoc close];
+	}
+
+	// 13. A stale completion cannot satisfy the wait for a new refresh: two Viewer
+	// refreshes advance the same document generation sequence, a stale notification
+	// is ignored, and only the newer generation's own completion ends the wait.
+	{
+		NSString *staleRefreshDir = [root stringByAppendingPathComponent:@"refresh-stale-wait"];
+		NSString *staleRefreshPath = MADSmokeBuildItemsReport(staleRefreshDir, 4, YES, &composedError);
+		if (staleRefreshPath.length == 0) VIEWER_FAIL(535, "FAIL: stale-wait fixture failed\n");
+		NSURL *staleRefreshMadURL = [NSURL fileURLWithPath:staleRefreshPath];
+		NSURL *staleRefreshSourceURL = [NSURL fileURLWithPath:[staleRefreshDir stringByAppendingPathComponent:@"items.sqlite3"]];
+		MADMacDocument *staleRefreshDoc = [[MADMacDocument alloc] initWithContentsOfURL:staleRefreshMadURL
+																				ofType:@"com.thomason.mad" error:&error];
+		if (staleRefreshDoc == nil) VIEWER_FAIL(536, "FAIL: open stale-wait fixture: %s\n", error.localizedDescription.UTF8String);
+		MADMacViewerViewController *staleRefreshViewer = [[MADMacViewerViewController alloc] initWithDocument:staleRefreshDoc];
+		(void)staleRefreshViewer.view;
+		MADSmokeConfigureEnglishViewer(staleRefreshViewer);
+		if (!MADSmokeRefreshViewerAndWait(staleRefreshViewer, staleRefreshDoc, 30.0) ||
+			staleRefreshViewer.lastRefreshError != nil ||
+			[staleRefreshDoc.headlessDocument.dataTable numberOfRows] != 4) {
+			VIEWER_FAIL(537, "FAIL: stale-wait initial refresh failed: %s\n",
+						staleRefreshViewer.lastRefreshError.description.UTF8String ?: "none");
+		}
+		NSUInteger previousGeneration = staleRefreshViewer.lastDocumentRefreshGeneration;
+		if (!MADSmokeExecuteSQLite(staleRefreshSourceURL, @[@"DELETE FROM items;",
+															@"INSERT INTO items (id, name, amount) VALUES (1, 'a', 1.0);",
+															@"INSERT INTO items (id, name, amount) VALUES (2, 'b', 2.0);"])) {
+			VIEWER_FAIL(538, "FAIL: could not rewrite stale-wait source\n");
+		}
+		MADSmokeRefreshIdentity staleIdentity = {0, 0};
+		MADSmokeRefreshIdentity newIdentity = {0, 0};
+		if (!MADSmokeBeginViewerRefresh(staleRefreshViewer, staleRefreshDoc, &staleIdentity) ||
+			!MADSmokeBeginViewerRefresh(staleRefreshViewer, staleRefreshDoc, &newIdentity)) {
+			VIEWER_FAIL(539, "FAIL: stale-wait refreshes did not start\n");
+		}
+		NSError *staleNotificationError = [NSError errorWithDomain:@"MADSmokeStale" code:2
+															 userInfo:@{ NSLocalizedDescriptionKey: @"stale refresh" }];
+		[[NSNotificationCenter defaultCenter] postNotificationName:MADMacDocumentDidRefreshNotification
+															object:staleRefreshDoc
+														  userInfo:@{ MADMacDocumentRefreshGenerationKey: @(staleIdentity.documentGeneration),
+																	  MADMacDocumentRefreshErrorKey: staleNotificationError }];
+		if (staleRefreshViewer.lastRefreshError != nil ||
+			staleRefreshViewer.lastDocumentRefreshGeneration != previousGeneration ||
+			staleRefreshViewer.activeRefreshGeneration != newIdentity.viewerGeneration) {
+			VIEWER_FAIL(540, "FAIL: stale completion was mistaken for the new refresh: error=%s lastGeneration=%lu active=%lu\n",
+						staleRefreshViewer.lastRefreshError.description.UTF8String ?: "none",
+						(unsigned long)staleRefreshViewer.lastDocumentRefreshGeneration,
+						(unsigned long)staleRefreshViewer.activeRefreshGeneration);
+		}
+		NSMutableArray<NSNumber *> *newNotifications = [NSMutableArray array];
+		id newObserver = [[NSNotificationCenter defaultCenter] addObserverForName:MADMacDocumentDidRefreshNotification
+																			  object:staleRefreshDoc
+																			   queue:nil
+																		  usingBlock:^(NSNotification *note) {
+			NSNumber *generation = note.userInfo[MADMacDocumentRefreshGenerationKey];
+			if ([generation isKindOfClass:[NSNumber class]]) [newNotifications addObject:generation];
+		}];
+		BOOL completed = MADSmokeWaitForViewerRefreshIdentity(staleRefreshViewer, staleRefreshDoc, newIdentity, 30.0);
+		[[NSNotificationCenter defaultCenter] removeObserver:newObserver];
+		if (!completed ||
+			staleRefreshViewer.lastRefreshError != nil ||
+			staleRefreshViewer.lastDocumentRefreshGeneration != newIdentity.documentGeneration ||
+			[staleRefreshDoc.headlessDocument.dataTable numberOfRows] != 2 ||
+			newNotifications.count != 1 ||
+			newNotifications.firstObject.unsignedIntegerValue != newIdentity.documentGeneration) {
+			VIEWER_FAIL(541, "FAIL: stale-wait new refresh did not own completion: error=%s rows=%lu lastGeneration=%lu notifications=%s\n",
+						staleRefreshViewer.lastRefreshError.description.UTF8String ?: "none",
+						(unsigned long)[staleRefreshDoc.headlessDocument.dataTable numberOfRows],
+						(unsigned long)staleRefreshViewer.lastDocumentRefreshGeneration,
+						newNotifications.description.UTF8String);
+		}
+		[staleRefreshDoc updateChangeCount:NSChangeCleared];
+		[staleRefreshDoc close];
+	}
+
+	// 14. A newer document refresh supersedes a held Viewer refresh: the
+	// generation-tagged notification clears the previous failure while the
+	// Viewer's completion is held, and releasing that stale completion cannot
+	// overwrite the newer result.
+	{
+		NSString *raceDir = [root stringByAppendingPathComponent:@"refresh-supersede"];
+		NSString *racePath = MADSmokeBuildItemsReport(raceDir, 4, YES, &composedError);
+		if (racePath.length == 0) VIEWER_FAIL(542, "FAIL: supersede fixture failed\n");
+		NSURL *raceMadURL = [NSURL fileURLWithPath:racePath];
+		NSString *raceSourcePath = [raceDir stringByAppendingPathComponent:@"items.sqlite3"];
+		NSURL *raceSourceURL = [NSURL fileURLWithPath:raceSourcePath];
+		MADSmokeHoldingDocument *raceDoc = [[MADSmokeHoldingDocument alloc] initWithContentsOfURL:raceMadURL
+																						   ofType:@"com.thomason.mad" error:&error];
+		if (raceDoc == nil) VIEWER_FAIL(543, "FAIL: open supersede fixture: %s\n", error.localizedDescription.UTF8String);
+		MADMacViewerViewController *raceViewer = [[MADMacViewerViewController alloc] initWithDocument:raceDoc];
+		(void)raceViewer.view;
+		MADSmokeConfigureEnglishViewer(raceViewer);
+		if (!MADSmokeRefreshViewerAndWait(raceViewer, raceDoc, 30.0) ||
+			raceViewer.lastRefreshError != nil ||
+			[raceDoc.headlessDocument.dataTable numberOfRows] != 4) {
+			VIEWER_FAIL(544, "FAIL: supersede initial refresh failed: %s\n",
+						raceViewer.lastRefreshError.description.UTF8String ?: "none");
+		}
+		NSString *raceSourceAway = [raceSourcePath stringByAppendingString:@".away"];
+		if (![fm moveItemAtPath:raceSourcePath toPath:raceSourceAway error:NULL]) {
+			VIEWER_FAIL(545, "FAIL: could not hide supersede source\n");
+		}
+		if (!MADSmokeRefreshViewerAndWait(raceViewer, raceDoc, 30.0) ||
+			raceViewer.lastRefreshError == nil) {
+			VIEWER_FAIL(545, "FAIL: supersede failure refresh did not fail\n");
+		}
+		if (![fm moveItemAtPath:raceSourceAway toPath:raceSourcePath error:NULL] ||
+			!MADSmokeExecuteSQLite(raceSourceURL, @[@"DELETE FROM items;",
+													@"INSERT INTO items (id, name, amount) VALUES (1, 'a', 1.0);",
+													@"INSERT INTO items (id, name, amount) VALUES (2, 'b', 2.0);"])) {
+			VIEWER_FAIL(546, "FAIL: could not rewrite supersede source\n");
+		}
+		NSMutableArray<NSNumber *> *raceNotifications = [NSMutableArray array];
+		id raceObserver = [[NSNotificationCenter defaultCenter] addObserverForName:MADMacDocumentDidRefreshNotification
+																			 object:raceDoc
+																			  queue:nil
+																		 usingBlock:^(NSNotification *note) {
+			NSNumber *generation = note.userInfo[MADMacDocumentRefreshGenerationKey];
+			if ([generation isKindOfClass:[NSNumber class]]) [raceNotifications addObject:generation];
+		}];
+		raceDoc.holdsRefreshCompletion = YES;
+		MADSmokeRefreshIdentity viewerIdentity = {0, 0};
+		if (!MADSmokeBeginViewerRefresh(raceViewer, raceDoc, &viewerIdentity)) {
+			[[NSNotificationCenter defaultCenter] removeObserver:raceObserver];
+			VIEWER_FAIL(547, "FAIL: held viewer refresh did not start\n");
+		}
+		NSDate *heldDeadline = [NSDate dateWithTimeIntervalSinceNow:10.0];
+		while (raceDoc.heldCompletion == nil && heldDeadline.timeIntervalSinceNow > 0) {
+			[[NSRunLoop currentRunLoop] runMode:NSDefaultRunLoopMode
+									 beforeDate:[NSDate dateWithTimeIntervalSinceNow:0.02]];
+		}
+		if (raceDoc.heldCompletion == nil ||
+			[raceDoc.headlessDocument.dataTable numberOfRows] != 2 ||
+			raceViewer.lastRefreshError == nil ||
+			raceViewer.activeRefreshGeneration != viewerIdentity.viewerGeneration) {
+			[[NSNotificationCenter defaultCenter] removeObserver:raceObserver];
+			VIEWER_FAIL(548, "FAIL: viewer refresh was not held with its error pending (held=%d rows=%lu active=%lu)\n",
+						raceDoc.heldCompletion != nil,
+						(unsigned long)[raceDoc.headlessDocument.dataTable numberOfRows],
+						(unsigned long)raceViewer.activeRefreshGeneration);
+		}
+		if (!MADSmokeExecuteSQLite(raceSourceURL, @[@"DELETE FROM items;",
+													@"INSERT INTO items (id, name, amount) VALUES (1, 'a', 1.0);",
+													@"INSERT INTO items (id, name, amount) VALUES (2, 'b', 2.0);",
+													@"INSERT INTO items (id, name, amount) VALUES (3, 'c', 3.0);"])) {
+			[[NSNotificationCenter defaultCenter] removeObserver:raceObserver];
+			VIEWER_FAIL(549, "FAIL: could not rewrite supersede source for the newer refresh\n");
+		}
+		__block BOOL directDone = NO;
+		__block BOOL directSuccess = NO;
+		__block NSError *directError = nil;
+		[raceDoc refreshDataWithPassword:nil completion:^(BOOL success, NSError * _Nullable error) {
+			directSuccess = success;
+			directError = error;
+			directDone = YES;
+		}];
+		NSUInteger directGeneration = raceDoc.refreshGeneration;
+		NSDate *directDeadline = [NSDate dateWithTimeIntervalSinceNow:30.0];
+		while (!directDone && directDeadline.timeIntervalSinceNow > 0) {
+			[[NSRunLoop currentRunLoop] runMode:NSDefaultRunLoopMode
+									 beforeDate:[NSDate dateWithTimeIntervalSinceNow:0.02]];
+		}
+		if (!directDone || !directSuccess || directError != nil ||
+			directGeneration != viewerIdentity.documentGeneration + 1 ||
+			raceViewer.activeRefreshGeneration != 0 ||
+			raceViewer.lastRefreshError != nil ||
+			raceViewer.lastDocumentRefreshGeneration != directGeneration ||
+			[raceDoc.headlessDocument.dataTable numberOfRows] != 3 ||
+			![raceViewer.statusLabel.stringValue containsString:@"3 report rows"]) {
+			[[NSNotificationCenter defaultCenter] removeObserver:raceObserver];
+			VIEWER_FAIL(550, "FAIL: newer document refresh did not supersede the held viewer refresh: done=%d ok=%d err=%s active=%lu lastError=%s lastGen=%lu rows=%lu status='%s'\n",
+						directDone, directSuccess, directError.description.UTF8String ?: "none",
+						(unsigned long)raceViewer.activeRefreshGeneration,
+						raceViewer.lastRefreshError.description.UTF8String ?: "none",
+						(unsigned long)raceViewer.lastDocumentRefreshGeneration,
+						(unsigned long)[raceDoc.headlessDocument.dataTable numberOfRows],
+						raceViewer.statusLabel.stringValue.UTF8String);
+		}
+		[raceDoc releaseHeldRefreshCompletion];
+		[[NSNotificationCenter defaultCenter] removeObserver:raceObserver];
+		if (raceDoc.heldCompletion != nil ||
+			raceViewer.lastRefreshError != nil ||
+			raceViewer.lastDocumentRefreshGeneration != directGeneration ||
+			[raceDoc.headlessDocument.dataTable numberOfRows] != 3 ||
+			![raceViewer.statusLabel.stringValue containsString:@"3 report rows"] ||
+			raceNotifications.count != 2 ||
+			![raceNotifications containsObject:@(viewerIdentity.documentGeneration)] ||
+			![raceNotifications containsObject:@(directGeneration)]) {
+			VIEWER_FAIL(551, "FAIL: released stale viewer completion overwrote the newer refresh: error=%s lastGen=%lu rows=%lu notifications=%s\n",
+						raceViewer.lastRefreshError.description.UTF8String ?: "none",
+						(unsigned long)raceViewer.lastDocumentRefreshGeneration,
+						(unsigned long)[raceDoc.headlessDocument.dataTable numberOfRows],
+						raceNotifications.description.UTF8String);
+		}
+		[raceDoc updateChangeCount:NSChangeCleared];
+		[raceDoc close];
+	}
 
 #undef VIEWER_FAIL
 	[fm removeItemAtPath:root error:NULL];
@@ -4686,10 +5117,9 @@ int main(int argc, const char * argv[]) {
 		MADMacViewerViewController *missingSibViewer = [[MADMacViewerViewController alloc] initWithDocument:missingSibDoc];
 		(void)missingSibViewer.view;
 
-		[missingSibViewer refreshReportAction:nil];
-		sibDeadline = [NSDate dateWithTimeIntervalSinceNow:10.0];
-		while (missingSibViewer.lastRefreshError == nil && sibDeadline.timeIntervalSinceNow > 0) {
-			[[NSRunLoop currentRunLoop] runMode:NSDefaultRunLoopMode beforeDate:[NSDate dateWithTimeIntervalSinceNow:0.02]];
+		if (!MADSmokeRefreshViewerAndWait(missingSibViewer, missingSibDoc, 10.0)) {
+			fprintf(stderr, "FAIL: Missing sibling refresh did not complete\n");
+			return 85;
 		}
 		if (missingSibViewer.lastRefreshError == nil ||
 			missingSibViewer.lastRefreshError.code != MADDatabaseSqlite3ErrorFileNotFound ||
@@ -4850,11 +5280,9 @@ int main(int argc, const char * argv[]) {
 		(void)composedViewer.view;
 
 		// 9a. Refresh through the Viewer action and read back the joined values.
-		[composedViewer refreshReportAction:nil];
-		NSDate *composedDeadline = [NSDate dateWithTimeIntervalSinceNow:20.0];
-		while (composedViewer.pdfView.document.pageCount == 0 && composedViewer.lastRefreshError == nil &&
-			   composedDeadline.timeIntervalSinceNow > 0) {
-			[[NSRunLoop currentRunLoop] runMode:NSDefaultRunLoopMode beforeDate:[NSDate dateWithTimeIntervalSinceNow:0.02]];
+		if (!MADSmokeRefreshViewerAndWait(composedViewer, composedDoc, 20.0)) {
+			fprintf(stderr, "FAIL: Composed refresh did not complete\n");
+			return 102;
 		}
 		if (composedViewer.lastRefreshError != nil || composedViewer.pdfView.document.pageCount == 0) {
 			fprintf(stderr, "FAIL: Composed refresh/render failed: %s\n", composedViewer.lastRefreshError.description.UTF8String);
@@ -4889,20 +5317,15 @@ int main(int argc, const char * argv[]) {
 		// 9b. Make payments unavailable, refresh, and keep the previous report readable.
 		NSString *composedPaymentsAway = [composedDir stringByAppendingPathComponent:@"payments-away.sqlite"];
 		[fm moveItemAtPath:composedPaymentsPath toPath:composedPaymentsAway error:NULL];
-		[composedViewer refreshReportAction:nil];
-		composedDeadline = [NSDate dateWithTimeIntervalSinceNow:20.0];
-		while (composedViewer.lastRefreshError == nil && composedDeadline.timeIntervalSinceNow > 0) {
-			[[NSRunLoop currentRunLoop] runMode:NSDefaultRunLoopMode beforeDate:[NSDate dateWithTimeIntervalSinceNow:0.02]];
+		if (!MADSmokeRefreshViewerAndWait(composedViewer, composedDoc, 20.0)) {
+			fprintf(stderr, "FAIL: The failed composed refresh did not finish before the payments source was restored\n");
+			return 111;
 		}
 		if (composedViewer.lastRefreshError == nil ||
 			![composedViewer.lastRefreshError.localizedDescription containsString:@"payments"]) {
 			fprintf(stderr, "FAIL: Unavailable payments source did not report a failure naming 'payments': %s\n",
 					composedViewer.lastRefreshError.description.UTF8String);
 			return 105;
-		}
-		if (!MADSmokeDrainRefreshQueue(composedDoc, 20.0)) {
-			fprintf(stderr, "FAIL: The failed composed refresh did not finish before the payments source was restored\n");
-			return 111;
 		}
 		if ([composedDoc.headlessDocument.dataTable numberOfRows] != 4) {
 			fprintf(stderr, "FAIL: Failed composed refresh discarded the previous readable report (%lu rows, expected 4)\n",
@@ -4922,13 +5345,7 @@ int main(int argc, const char * argv[]) {
 			[emptyDB executeSQL:@"DELETE FROM payments;" fieldKeys:@[] onConnection:nil intoResultTable:nil transactionSet:NO returnsResults:NO binaryBindings:nil withError:&emptyErr];
 			[emptyDB closeDatabaseConnectionIfOpen];
 		}
-		[composedViewer refreshReportAction:nil];
-		composedDeadline = [NSDate dateWithTimeIntervalSinceNow:20.0];
-		while ([composedDoc.headlessDocument.dataTable numberOfRows] != 3 &&
-			   composedDeadline.timeIntervalSinceNow > 0) {
-			[[NSRunLoop currentRunLoop] runMode:NSDefaultRunLoopMode beforeDate:[NSDate dateWithTimeIntervalSinceNow:0.02]];
-		}
-		if (!MADSmokeDrainRefreshQueue(composedDoc, 20.0)) {
+		if (!MADSmokeRefreshViewerAndWait(composedViewer, composedDoc, 20.0)) {
 			fprintf(stderr, "FAIL: The empty-payments refresh did not finish\n");
 			return 112;
 		}
@@ -4992,22 +5409,24 @@ int main(int argc, const char * argv[]) {
 		NSArray<NSArray<NSNumber *> *> *expectedRows = MADSmokeComposedExpectedRows(kComposedInvoiceCount);
 
 		NSDate *multiRefreshStart = [NSDate date];
-		[multiViewer refreshReportAction:nil];
-		NSDate *multiDeadline = [NSDate dateWithTimeIntervalSinceNow:60.0];
-		while ([multiDoc.headlessDocument.dataTable numberOfRows] != expectedRows.count &&
-			   multiViewer.lastRefreshError == nil && multiDeadline.timeIntervalSinceNow > 0) {
-			[[NSRunLoop currentRunLoop] runMode:NSDefaultRunLoopMode beforeDate:[NSDate dateWithTimeIntervalSinceNow:0.01]];
+		if (!MADSmokeRefreshViewerAndWait(multiViewer, multiDoc, 60.0)) {
+			fprintf(stderr, "FAIL: Multi-page composed refresh did not complete: %s\n",
+					multiViewer.lastRefreshError.description.UTF8String ?: "did not complete");
+			return 122;
 		}
 		double multiRefreshElapsed = -[multiRefreshStart timeIntervalSinceNow];
-		if ([multiDoc.headlessDocument.dataTable numberOfRows] != expectedRows.count) {
+		if ([multiDoc.headlessDocument.dataTable numberOfRows] != expectedRows.count ||
+			multiViewer.lastRefreshError != nil) {
 			fprintf(stderr, "FAIL: Multi-page composed refresh produced %lu rows, expected %lu: %s\n",
 					(unsigned long)[multiDoc.headlessDocument.dataTable numberOfRows],
 					(unsigned long)expectedRows.count,
-					multiViewer.lastRefreshError.description.UTF8String);
+					multiViewer.lastRefreshError.description.UTF8String ?: "none");
 			return 122;
 		}
+		NSDate *multiDeadline = [NSDate dateWithTimeIntervalSinceNow:60.0];
 
-		// Wait for the Viewer to render the multi-page PDF.
+		// The Viewer completion renders the multi-page PDF synchronously; wait only if it
+		// is still pending from a renderer that completes asynchronously.
 		while (multiViewer.pdfView.document.pageCount == 0 && multiDeadline.timeIntervalSinceNow > 0) {
 			[[NSRunLoop currentRunLoop] runMode:NSDefaultRunLoopMode beforeDate:[NSDate dateWithTimeIntervalSinceNow:0.01]];
 		}
@@ -5113,15 +5532,16 @@ int main(int argc, const char * argv[]) {
 			[payDB closeDatabaseConnectionIfOpen];
 		}
 		NSUInteger expectedPrunedRows = [MADSmokeComposedExpectedRows(5) count];
-		[multiViewer refreshReportAction:nil];
-		multiDeadline = [NSDate dateWithTimeIntervalSinceNow:30.0];
-		while ([multiDoc.headlessDocument.dataTable numberOfRows] != expectedPrunedRows &&
-			   multiDeadline.timeIntervalSinceNow > 0) {
-			[[NSRunLoop currentRunLoop] runMode:NSDefaultRunLoopMode beforeDate:[NSDate dateWithTimeIntervalSinceNow:0.01]];
+		if (!MADSmokeRefreshViewerAndWait(multiViewer, multiDoc, 30.0)) {
+			fprintf(stderr, "FAIL: Pruned refresh did not complete: %s\n",
+					multiViewer.lastRefreshError.description.UTF8String ?: "did not complete");
+			return 133;
 		}
-		if ([multiDoc.headlessDocument.dataTable numberOfRows] != expectedPrunedRows) {
-			fprintf(stderr, "FAIL: Pruned refresh produced %lu rows, expected %lu\n",
-					(unsigned long)[multiDoc.headlessDocument.dataTable numberOfRows], (unsigned long)expectedPrunedRows);
+		if ([multiDoc.headlessDocument.dataTable numberOfRows] != expectedPrunedRows ||
+			multiViewer.lastRefreshError != nil) {
+			fprintf(stderr, "FAIL: Pruned refresh produced %lu rows, expected %lu: %s\n",
+					(unsigned long)[multiDoc.headlessDocument.dataTable numberOfRows], (unsigned long)expectedPrunedRows,
+					multiViewer.lastRefreshError.description.UTF8String ?: "none");
 			return 133;
 		}
 		// Wait for the Viewer to re-render to fewer pages.
@@ -5196,11 +5616,10 @@ int main(int argc, const char * argv[]) {
 		[groupedDoc updateChangeCount: NSChangeCleared];
 		MADMacViewerViewController *groupedViewer = [[MADMacViewerViewController alloc] initWithDocument:groupedDoc];
 		(void)groupedViewer.view;
-		[groupedViewer refreshReportAction:nil];
-		NSDate *groupedDeadline = [NSDate dateWithTimeIntervalSinceNow:60.0];
-		while (groupedViewer.pdfView.document.pageCount == 0 && groupedViewer.lastRefreshError == nil &&
-			   groupedDeadline.timeIntervalSinceNow > 0) {
-			[[NSRunLoop currentRunLoop] runMode:NSDefaultRunLoopMode beforeDate:[NSDate dateWithTimeIntervalSinceNow:0.01]];
+		if (!MADSmokeRefreshViewerAndWait(groupedViewer, groupedDoc, 60.0)) {
+			fprintf(stderr, "FAIL: Grouped composed refresh did not complete: %s\n",
+					groupedViewer.lastRefreshError.description.UTF8String ?: "did not complete");
+			return 142;
 		}
 		if (groupedViewer.lastRefreshError != nil || groupedViewer.pdfView.document.pageCount == 0) {
 			fprintf(stderr, "FAIL: Grouped composed refresh/render failed: %s\n", groupedViewer.lastRefreshError.description.UTF8String);
@@ -6082,23 +6501,15 @@ int main(int argc, const char * argv[]) {
 
 			MADMacViewerViewController *standardViewer = [[MADMacViewerViewController alloc] initWithDocument:standardDoc];
 			(void)standardViewer.view;
-			[standardViewer refreshReportAction:nil];
-			NSDate *standardDeadline = [NSDate dateWithTimeIntervalSinceNow:20.0];
-			while ([standardDoc.headlessDocument.dataTable numberOfRows] != 1 &&
-				   standardViewer.lastRefreshError == nil && standardDeadline.timeIntervalSinceNow > 0) {
-				[[NSRunLoop currentRunLoop] runMode:NSDefaultRunLoopMode
-										 beforeDate:[NSDate dateWithTimeIntervalSinceNow:0.02]];
-			}
-			// Rows publish before the Viewer's refresh-completion render; wait for it.
-			while (standardViewer.pdfView.document.pageCount == 0 &&
-				   standardViewer.lastRefreshError == nil && standardDeadline.timeIntervalSinceNow > 0) {
-				[[NSRunLoop currentRunLoop] runMode:NSDefaultRunLoopMode
-										 beforeDate:[NSDate dateWithTimeIntervalSinceNow:0.02]];
+			if (!MADSmokeRefreshViewerAndWait(standardViewer, standardDoc, 20.0)) {
+				fprintf(stderr, "FAIL: The Standard Report refresh did not complete: %s\n",
+						standardViewer.lastRefreshError.description.UTF8String ?: "did not complete");
+				return 282;
 			}
 			if ([standardDoc.headlessDocument.dataTable numberOfRows] != 1 ||
 				standardViewer.lastRefreshError != nil) {
 				fprintf(stderr, "FAIL: The Standard Report refresh failed: %s\n",
-						standardViewer.lastRefreshError.description.UTF8String);
+						standardViewer.lastRefreshError.description.UTF8String ?: "none");
 				return 282;
 			}
 			if ([standardViewer isShowingRowGrid] || standardViewer.pdfView.document.pageCount == 0) {

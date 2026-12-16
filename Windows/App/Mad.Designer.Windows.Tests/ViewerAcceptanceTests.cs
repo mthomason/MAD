@@ -34,7 +34,7 @@ public sealed class ViewerAcceptanceTests
 
         Assert.Equal(5, document.Viewer.PageCount);
         Assert.Equal(76, document.Viewer.RowCount);
-        Assert.Equal("Rendered 5 pages from 76 cached rows.", document.Viewer.StatusText);
+        Assert.Equal("Rendered 5 pages from 76 report rows.", document.Viewer.StatusText);
         Assert.Equal(ViewerStatusKind.Success, document.Viewer.StatusKind);
         Assert.Equal("Page 1 of 5", document.Viewer.PageLabel);
         Assert.NotNull(document.Viewer.PreviewHtml);

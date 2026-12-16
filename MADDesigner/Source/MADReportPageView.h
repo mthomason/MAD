@@ -17,6 +17,8 @@
 
 @property (nonatomic, weak) id <MADReportPageViewProtocol> _Nullable delegatePage;
 @property (nonatomic, assign) BOOL drawBlankPage;
+/// The error from the most recent page draw, or nil when the page drew successfully.
+@property (nonatomic, strong, readonly, nullable) NSError *renderError;
 
 @end
 

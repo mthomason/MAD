@@ -30,6 +30,7 @@
 #import <MADAPI/MADQuery.h>
 
 #import "sqlite3.h"
+#include <limits.h>
 
 // Minimal MADCacheProtocol implementation that points MADArrayCaching at a
 // caller-supplied directory.
@@ -970,6 +971,357 @@
 	XCTAssertEqual(sqlite3_step(countStatement), SQLITE_ROW);
 	XCTAssertEqual(sqlite3_column_int(countStatement, 0), 0);
 	sqlite3_finalize(countStatement);
+
+	// An invalid Decimal parameter fails before the statement runs and carries the
+	// binding failure; it is not bound as SQL NULL.
+	MADDatabaseDataBinding *badDecimal = [[MADDatabaseDataBinding alloc] initWithDataType:MADDataTypeDecimal
+																			   fieldIndex:0
+																					value:@"not-a-number"];
+	error = nil;
+	success = [database executeSQL:@"INSERT INTO people (id) VALUES (?)"
+						  fieldKeys:@[]
+					   onConnection:nil
+					intoResultTable:recorder
+					 transactionSet:NO
+					 returnsResults:NO
+					binaryBindings:@[badDecimal]
+						  withError:&error];
+	XCTAssertFalse(success);
+	XCTAssertEqualObjects(error.domain, MADDatabaseSqlite3ErrorDomain);
+	XCTAssertEqual(error.code, MADDatabaseSqlite3ErrorValueUnrepresentable);
+	NSError *underlying = error.userInfo[NSUnderlyingErrorKey];
+	XCTAssertEqualObjects(underlying.domain, MADDatabaseDataBindingErrorDomain);
+	XCTAssertEqual(underlying.code, MADDatabaseDataBindingErrorInvalidDecimal);
+	XCTAssertEqual(sqlite3_prepare_v2(handle, "SELECT COUNT(*) FROM people;", -1, &countStatement, NULL), SQLITE_OK);
+	XCTAssertEqual(sqlite3_step(countStatement), SQLITE_ROW);
+	XCTAssertEqual(sqlite3_column_int(countStatement, 0), 0);
+	sqlite3_finalize(countStatement);
+}
+
+- (void)testExecuteSQLMaterializesExactDecimalSourceAndRejectsMalformedDecimal {
+	sqlite3 *ddl = NULL;
+	XCTAssertEqual(sqlite3_open(self.databaseURL.path.UTF8String, &ddl), SQLITE_OK);
+	XCTAssertEqual(sqlite3_exec(ddl,
+		"CREATE TABLE source_decimal (id INTEGER, amount TEXT MAD_DECIMAL);"
+		"INSERT INTO source_decimal VALUES "
+		"(1, '1158.38'), (2, '-0.005'), "
+		"(3, '12345678901234567890123456789012345678'), "
+		"(4, NULL), "
+		"(5, '0.00000000000000000000000000000000000001');"
+		"CREATE TABLE source_invalid (id INTEGER, amount TEXT MAD_DECIMAL);"
+		"INSERT INTO source_invalid VALUES (1, 'not-a-number');"
+		"CREATE TABLE source_empty (id INTEGER, amount TEXT MAD_DECIMAL);"
+		"INSERT INTO source_empty VALUES (1, '');",
+		NULL, NULL, NULL), SQLITE_OK);
+	sqlite3_close(ddl);
+
+	MADDatabaseSqlite3 *database = [self makeOpenDatabase];
+	MADDataTableFast *table = [[MADDataTableFast alloc] initWithId:200 cacheDirectory:self.tempDirectory];
+	NSError *error = nil;
+	BOOL success = [database executeSQL:@"SELECT id, amount FROM source_decimal ORDER BY id"
+							  fieldKeys:@[@"id", @"amount"]
+						   onConnection:nil
+						intoResultTable:table
+							  withError:&error];
+	XCTAssertTrue(success, @"exact decimal materialization failed: %@", error);
+	XCTAssertNil(error);
+	XCTAssertEqual(table.numberOfRows, (NSUInteger)5);
+	MADDataColumn *amountColumn = table.columns[table.columnKeys[1]];
+	XCTAssertEqual(amountColumn.type, MADDataTypeDecimal);
+	NSArray<NSNumber *> *rowIndexes = @[@0, @1, @2, @4];
+	NSArray<NSString *> *expected = @[
+		@"1158.38", @"-0.005", @"12345678901234567890123456789012345678",
+		@"0.00000000000000000000000000000000000001",
+	];
+	for (NSUInteger i = 0; i < expected.count; i++) {
+		NSUInteger rowIndex = rowIndexes[i].unsignedIntegerValue;
+		id value = [table objectAtRow:rowIndex column:1];
+		XCTAssertTrue([value isKindOfClass:[NSDecimalNumber class]], @"row %lu: %@", (unsigned long)rowIndex, value);
+		XCTAssertEqualObjects(MADDecimalCanonicalString([(NSDecimalNumber *)value stringValue]), expected[i]);
+	}
+	XCTAssertEqualObjects([table objectAtRow:3 column:1], [NSNull null], @"source NULL stays NULL");
+
+	MADDataTableFast *invalidTable = [[MADDataTableFast alloc] initWithId:201 cacheDirectory:self.tempDirectory];
+	error = nil;
+	success = [database executeSQL:@"SELECT id, amount FROM source_invalid"
+						  fieldKeys:@[@"id", @"amount"]
+					   onConnection:nil
+					intoResultTable:invalidTable
+						  withError:&error];
+	XCTAssertFalse(success, @"malformed decimal source row must fail materialization");
+	XCTAssertNotNil(error);
+	XCTAssertEqualObjects(error.domain, MADDatabaseSqlite3ErrorDomain);
+	XCTAssertEqual(error.code, MADDatabaseSqlite3ErrorValueUnrepresentable);
+	XCTAssertEqual(invalidTable.numberOfRows, (NSUInteger)0);
+	NSError *rowError = error.userInfo[NSUnderlyingErrorKey];
+	XCTAssertEqualObjects(rowError.domain, MADDatabaseSqlite3ErrorDomain);
+	NSError *bindingError = rowError.userInfo[NSUnderlyingErrorKey];
+	XCTAssertEqualObjects(bindingError.domain, MADDatabaseDataBindingErrorDomain);
+	XCTAssertEqual(bindingError.code, MADDatabaseDataBindingErrorInvalidDecimal);
+	XCTAssertFalse([bindingError.localizedFailureReason containsString:@"not-a-number"],
+				   @"the diagnostic does not include the rejected value");
+
+	MADDataTableFast *emptyTable = [[MADDataTableFast alloc] initWithId:202 cacheDirectory:self.tempDirectory];
+	error = nil;
+	success = [database executeSQL:@"SELECT id, amount FROM source_empty"
+						  fieldKeys:@[@"id", @"amount"]
+					   onConnection:nil
+					intoResultTable:emptyTable
+						  withError:&error];
+	XCTAssertFalse(success, @"empty text in a Decimal source column is an explicit failure");
+	XCTAssertEqual(error.code, MADDatabaseSqlite3ErrorValueUnrepresentable);
+	NSError *emptyRowError = error.userInfo[NSUnderlyingErrorKey];
+	NSError *emptyBindingError = emptyRowError.userInfo[NSUnderlyingErrorKey];
+	XCTAssertEqualObjects(emptyBindingError.domain, MADDatabaseDataBindingErrorDomain);
+	XCTAssertEqual(emptyBindingError.code, MADDatabaseDataBindingErrorEmptyDecimal);
+	XCTAssertEqual(emptyTable.numberOfRows, (NSUInteger)0);
+}
+
+// Characterization of the legacy SQLite NUMERIC declared-type mapping: NUMERIC
+// and DECIMAL(...,scale) map to MADDataTypeNumber, which the cache binder limits
+// to MADDataTypeDouble and binds with sqlite3_bind_double.  This pins the
+// current behavior for migration planning; changing the mapping or the cache
+// column type requires migrating existing documents, snapshots and caches.
+- (void)testSQLiteNumericDeclaredTypeLegacyMappingIsCharacterizedForMigration {
+	sqlite3 *ddl = NULL;
+	XCTAssertEqual(sqlite3_open(self.databaseURL.path.UTF8String, &ddl), SQLITE_OK);
+	XCTAssertEqual(sqlite3_exec(ddl,
+		"CREATE TABLE legacy_numeric (id INTEGER, amount NUMERIC(14,2));"
+		"INSERT INTO legacy_numeric VALUES "
+		"(1, 40.00), (2, -40.10), (3, 9007199254740993), "
+		"(4, 12345678901234567890123456789012345678), "
+		"(5, 'abc'), (6, ''), (7, NULL);",
+		NULL, NULL, NULL), SQLITE_OK);
+	sqlite3_close(ddl);
+
+	MADDatabaseSqlite3 *database = [self makeOpenDatabase];
+	MADDataTableFast *table = [[MADDataTableFast alloc] initWithId:203 cacheDirectory:self.tempDirectory];
+	NSError *error = nil;
+	BOOL success = [database executeSQL:@"SELECT id, amount FROM legacy_numeric ORDER BY id"
+							  fieldKeys:@[@"id", @"amount"]
+						   onConnection:nil
+						intoResultTable:table
+							  withError:&error];
+	XCTAssertTrue(success, @"legacy NUMERIC materialization failed: %@", error);
+	MADDataColumn *amountColumn = table.columns[table.columnKeys[1]];
+	XCTAssertEqual(amountColumn.type, MADDataTypeNumber);
+	XCTAssertEqual(amountColumn.dataPercision, 2);
+	XCTAssertEqual(table.numberOfRows, (NSUInteger)7);
+
+	XCTAssertEqualObjects([table objectAtRow:0 column:1], @40, @"whole-number NUMERIC(14,2) stored as INTEGER 40");
+	NSNumber *negative = [table objectAtRow:1 column:1];
+	XCTAssertTrue([negative isKindOfClass:[NSNumber class]]);
+	XCTAssertEqualWithAccuracy(negative.doubleValue, -40.1, 1e-12);
+	XCTAssertEqualObjects([table objectAtRow:2 column:1], @(9007199254740992LL),
+						  @"an integer above 2^53 loses precision through double binding");
+	NSNumber *large = [table objectAtRow:3 column:1];
+	XCTAssertTrue([large isKindOfClass:[NSNumber class]]);
+	NSString *largeSpelling = [NSString stringWithFormat:@"%.17g", large.doubleValue];
+	XCTAssertEqualObjects(largeSpelling, @"1.2345678901234568e+37",
+						  @"the 38-digit decimal was stored by SQLite as REAL and stays approximate");
+	XCTAssertEqualObjects([table objectAtRow:4 column:1], @0,
+						  @"malformed text in a NUMERIC column is coerced to zero");
+	XCTAssertEqualObjects([table objectAtRow:5 column:1], @0,
+						  @"empty text in a NUMERIC column is coerced to zero, not NULL");
+	XCTAssertEqualObjects([table objectAtRow:6 column:1], [NSNull null],
+						  @"a genuine NULL stays NULL");
+}
+
+- (void)testDecimalCompareScalarIsExactNullSafeAndRejectsMalformedText {
+	MADDatabaseSqlite3 *database = [self makeOpenDatabase];
+	sqlite3 *handle = (sqlite3 *)[database databaseHandle];
+	XCTAssertTrue(handle != NULL);
+	XCTAssertEqual(sqlite3_exec(handle,
+		"CREATE TABLE decimal_compare (id INTEGER, a TEXT, b TEXT);"
+		"INSERT INTO decimal_compare VALUES "
+		"(1, '40.00', '40'), (2, '2', '10'), (3, '-10', '2'), "
+		"(4, '0.1', '0.10'), (5, '-0.00', '0'), "
+		"(6, '12345678901234567890123456789012345678', '12345678901234567890123456789012345677'), "
+		"(7, NULL, '1');",
+		NULL, NULL, NULL), SQLITE_OK);
+
+	sqlite3_stmt *statement = NULL;
+	XCTAssertEqual(sqlite3_prepare_v2(handle,
+		"SELECT id, mad_decimal_compare(a, b) FROM decimal_compare ORDER BY id", -1, &statement, NULL), SQLITE_OK);
+	NSArray<NSNumber *> *expected = @[@0, @(-1), @(-1), @0, @0, @1];
+	for (NSUInteger i = 0; i < expected.count; i++) {
+		XCTAssertEqual(sqlite3_step(statement), SQLITE_ROW);
+		XCTAssertEqualObjects(@(sqlite3_column_int(statement, 1)), expected[i], @"row %lu", (unsigned long)i);
+	}
+	XCTAssertEqual(sqlite3_step(statement), SQLITE_ROW);
+	XCTAssertEqual(sqlite3_column_type(statement, 1), SQLITE_NULL, @"NULL operand yields NULL");
+	XCTAssertEqual(sqlite3_step(statement), SQLITE_DONE);
+	sqlite3_finalize(statement);
+
+	for (NSString *malformed in @[@"not-a-number", @""]) {
+		XCTAssertEqual(sqlite3_prepare_v2(handle, "SELECT mad_decimal_compare(?, '1')", -1, &statement, NULL), SQLITE_OK);
+		sqlite3_bind_text(statement, 1, malformed.UTF8String, -1, SQLITE_TRANSIENT);
+		XCTAssertEqual(sqlite3_step(statement), SQLITE_ERROR, @"malformed decimal '%@' is refused", malformed);
+		XCTAssertTrue([@(sqlite3_errmsg(handle)) containsString:@"exact decimal"],
+					  @"the error describes the decimal failure: %@", @(sqlite3_errmsg(handle)));
+		sqlite3_finalize(statement);
+	}
+
+	XCTAssertEqual(sqlite3_prepare_v2(handle, "SELECT mad_decimal_compare(40, 40.0)", -1, &statement, NULL), SQLITE_OK);
+	XCTAssertEqual(sqlite3_step(statement), SQLITE_ROW);
+	XCTAssertEqual(sqlite3_column_int(statement, 0), 0, @"integer and real operands compare numerically");
+	sqlite3_finalize(statement);
+}
+
+#pragma mark - Bound parameters
+
+- (void)testExecuteSQLWithParametersBindsExactValues {
+	MADDatabaseSqlite3 *database = [self makeOpenDatabase];
+	MADWritePortRecorder *recorder = [[MADWritePortRecorder alloc] init];
+	NSArray<NSString *> *keys = @[@"i", @"d", @"t", @"b", @"n", @"day", @"at", @"ts", @"tz"];
+	NSString *text = @"O'Brien \\ Ünïcode 日本語";
+	NSArray<MADDatabaseParameter *> *parameters = @[
+		[MADDatabaseParameter integerParameterWithValue: LLONG_MIN],
+		[MADDatabaseParameter decimalParameterWithValue: @"12345678901234.123456789012345678"
+											  precision: 38 scale: 18],
+		[MADDatabaseParameter textParameterWithValue: text],
+		[MADDatabaseParameter booleanParameterWithValue: YES],
+		[MADDatabaseParameter nullParameterWithKind: MADDatabaseParameterKindText precision: 0 scale: 0],
+		[MADDatabaseParameter dateParameterWithValue: @"2026-02-28"],
+		[MADDatabaseParameter timeParameterWithValue: @"23:59:59.125"],
+		[MADDatabaseParameter timestampParameterWithValue: @"2026-02-28T23:59:59.125"],
+		[MADDatabaseParameter timestamptzParameterWithValue: @"2026-02-28T23:59:59+05:30"],
+	];
+	NSError *error = nil;
+	BOOL ok = [database executeSQL: @"SELECT ? AS i, ? AS d, ? AS t, ? AS b, ? AS n, ? AS day, ? AS at, ? AS ts, ? AS tz"
+					withParameters: parameters
+						 fieldKeys: keys
+					  onConnection: nil
+				   intoResultTable: recorder
+						 withError: &error];
+	XCTAssertTrue(ok, @"parameterized select failed: %@", error);
+	XCTAssertNil(error);
+	XCTAssertEqual(recorder.rows.count, (NSUInteger)1);
+	NSDictionary *row = recorder.rows[0];
+	XCTAssertEqualObjects(row[@"i"], @(LLONG_MIN));
+	XCTAssertEqualObjects(row[@"d"], @"12345678901234.123456789012345678");
+	XCTAssertEqualObjects(row[@"t"], text);
+	XCTAssertEqualObjects(row[@"b"], @1);
+	XCTAssertEqualObjects(row[@"n"], [NSNull null]);
+	XCTAssertEqualObjects(row[@"day"], @"2026-02-28");
+	XCTAssertEqualObjects(row[@"at"], @"23:59:59.125");
+	XCTAssertEqualObjects(row[@"ts"], @"2026-02-28T23:59:59.125");
+	XCTAssertEqualObjects(row[@"tz"], @"2026-02-28T23:59:59+05:30");
+}
+
+- (void)testExecuteSQLWithParametersFiltersRepeatedAndRejectsBadBindings {
+	MADDatabaseSqlite3 *database = [self makeOpenDatabase];
+	sqlite3 *ddl = NULL;
+	XCTAssertEqual(sqlite3_open(self.databaseURL.path.UTF8String, &ddl), SQLITE_OK);
+	XCTAssertEqual(sqlite3_exec(ddl,
+		"CREATE TABLE items(id INTEGER, label TEXT);"
+		"INSERT INTO items VALUES (1,'a'),(2,'b'),(3,'c');", NULL, NULL, NULL), SQLITE_OK);
+	sqlite3_close(ddl);
+
+	MADWritePortRecorder *recorder = [[MADWritePortRecorder alloc] init];
+	NSArray<MADDatabaseParameter *> *filterParameters = @[
+		[MADDatabaseParameter integerParameterWithValue: 1],
+		[MADDatabaseParameter integerParameterWithValue: 3],
+		[MADDatabaseParameter textParameterWithValue: @"b"],
+	];
+	NSError *error = nil;
+	BOOL ok = [database executeSQL: @"SELECT id FROM items WHERE id >= ? AND id < ? AND label <> ? ORDER BY id ASC"
+					withParameters: filterParameters
+						 fieldKeys: @[@"id"]
+					  onConnection: nil
+				   intoResultTable: recorder
+						 withError: &error];
+	XCTAssertTrue(ok, @"%@", error);
+	XCTAssertEqual(recorder.rows.count, (NSUInteger)1);
+	XCTAssertEqualObjects(recorder.rows[0][@"id"], @1);
+
+	MADWritePortRecorder *mismatch = [[MADWritePortRecorder alloc] init];
+	NSArray<MADDatabaseParameter *> *one = @[[MADDatabaseParameter integerParameterWithValue: 987654]];
+	error = nil;
+	BOOL mismatchOK = [database executeSQL: @"SELECT ? AS one, ? AS two"
+							withParameters: one
+								 fieldKeys: @[@"one", @"two"]
+							  onConnection: nil
+						   intoResultTable: mismatch
+								 withError: &error];
+	XCTAssertFalse(mismatchOK);
+	XCTAssertNotNil(error);
+	XCTAssertEqualObjects(error.domain, MADDatabaseSqlite3ErrorDomain);
+	XCTAssertFalse([error.localizedFailureReason containsString: @"987654"]);
+
+	MADWritePortRecorder *nul = [[MADWritePortRecorder alloc] init];
+	NSArray<MADDatabaseParameter *> *nulParam = @[[MADDatabaseParameter textParameterWithValue: @"SECRETNUL\0tail"]];
+	error = nil;
+	BOOL nulOK = [database executeSQL: @"SELECT ? AS v"
+					   withParameters: nulParam
+							fieldKeys: @[@"v"]
+						 onConnection: nil
+					  intoResultTable: nul
+							withError: &error];
+	XCTAssertFalse(nulOK);
+	XCTAssertNotNil(error);
+	XCTAssertFalse([error.localizedDescription containsString: @"SECRETNUL"]);
+
+	MADWritePortRecorder *invalid = [[MADWritePortRecorder alloc] init];
+	unichar lone = 0xD800;
+	NSString *badText = [NSString stringWithCharacters: &lone length: 1];
+	NSArray<MADDatabaseParameter *> *badParams = @[[MADDatabaseParameter textParameterWithValue: badText]];
+	error = nil;
+	BOOL invalidOK = [database executeSQL: @"SELECT ? AS v"
+						   withParameters: badParams
+								fieldKeys: @[@"v"]
+							 onConnection: nil
+						  intoResultTable: invalid
+								withError: &error];
+	XCTAssertFalse(invalidOK);
+	XCTAssertNotNil(error);
+
+	MADWritePortRecorder *after = [[MADWritePortRecorder alloc] init];
+	NSArray<MADDatabaseParameter *> *afterParams = @[[MADDatabaseParameter integerParameterWithValue: 2]];
+	error = nil;
+	BOOL afterOK = [database executeSQL: @"SELECT id FROM items WHERE id = ?"
+						 withParameters: afterParams
+							  fieldKeys: @[@"id"]
+						   onConnection: nil
+						intoResultTable: after
+							  withError: &error];
+	XCTAssertTrue(afterOK);
+	XCTAssertNil(error);
+	XCTAssertEqual(after.rows.count, (NSUInteger)1);
+	XCTAssertEqualObjects(after.rows[0][@"id"], @2);
+}
+
+- (void)testExecuteSQLWithParametersCancellationStopsTheStatement {
+	MADDatabaseSqlite3 *database = [self makeOpenDatabase];
+	[database setQueryCancellationCheck:^BOOL { return YES; }];
+	MADWritePortRecorder *recorder = [[MADWritePortRecorder alloc] init];
+	NSArray<MADDatabaseParameter *> *one = @[[MADDatabaseParameter integerParameterWithValue: 1]];
+	NSError *error = nil;
+	NSDate *start = [NSDate date];
+	BOOL ok = [database executeSQL:
+		@"WITH RECURSIVE c(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM c WHERE x < 5000000) SELECT COUNT(*) AS n FROM c WHERE ? = 1"
+					withParameters: one
+						 fieldKeys: @[@"n"]
+					  onConnection: nil
+				   intoResultTable: recorder
+						 withError: &error];
+	NSTimeInterval elapsed = -[start timeIntervalSinceNow];
+	XCTAssertFalse(ok);
+	XCTAssertNotNil(error);
+	XCTAssertLessThan(elapsed, 4.0);
+	[database setQueryCancellationCheck:nil];
+	MADWritePortRecorder *after = [[MADWritePortRecorder alloc] init];
+	NSArray<MADDatabaseParameter *> *seven = @[[MADDatabaseParameter integerParameterWithValue: 7]];
+	error = nil;
+	BOOL afterOK = [database executeSQL: @"SELECT ? AS v"
+						  withParameters: seven
+							   fieldKeys: @[@"v"]
+							onConnection: nil
+						 intoResultTable: after
+							   withError: &error];
+	XCTAssertTrue(afterOK);
+	XCTAssertNil(error);
+	XCTAssertEqualObjects(after.rows[0][@"v"], @7);
 }
 
 @end

@@ -103,6 +103,8 @@
 
 @property (nonatomic, strong) MADPrintPageRenderer *printPageRendererReport;
 @property (nonatomic, strong) MADActivityItemProviderPdf *activityItemProviderPdf;
+@property (nonatomic, strong) NSError *lastRenderError;
+@property (nonatomic, copy) NSString *lastRenderErrorSignature;
 
 @property (nonatomic, strong) MADOperationQueue *refreshQueue;
 

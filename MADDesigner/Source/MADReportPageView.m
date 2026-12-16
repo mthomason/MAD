@@ -19,18 +19,38 @@
 #import <MAD/MADNotificationFileUpdate.h>
 #import <MAD/MADImageThumbnail.h>
 #import <MAD/MADPrintPageRenderer.h>
+#import <MAD/MADPrintPageRendererDataSource.h>
 
 #import <UIKit/UIGraphics.h>
 #import <UIKit/UILabel.h>
 #import <UIKit/UIColor.h>
+#import <UIKit/UIFont.h>
+#import <UIKit/UIAccessibility.h>
+#import <UIKit/NSStringDrawing.h>
 #import <QuartzCore/QuartzCore.h>
 
 static const CGFloat PageCounterWidth = 99.0;
 static const CGFloat PageCounterHeight = 33.0;
 static const CGFloat PageCounterBuffer = 10.0;
 
-@interface MADReportPageView ()
+static NSString *MADRenderErrorDetail(NSError * _Nullable error, NSString *fallback) {
+	if (error == nil) return fallback;
+	NSString *desc = error.localizedDescription;
+	if (desc.length == 0) desc = fallback;
+	NSString *reason = error.localizedFailureReason;
+	if (reason.length > 0 && ![reason isEqualToString:desc] && ![desc containsString:reason]) {
+		return [NSString stringWithFormat:@"%@ — %@", desc, reason];
+	}
+	return desc;
+}
 
+@interface MADReportPageView ()
+@property (nonatomic, strong, readwrite, nullable) NSError *renderError;
+@property (nonatomic, strong, nullable) NSError *lastReportedRenderError;
+@property (nonatomic, assign) NSUInteger lastReportedRenderPage;
++ (NSError *)fallbackRenderError;
+- (void)displayRenderFailure:(NSError *)error;
+- (void)notifyRenderFailure:(NSError *)error pageNumber:(NSUInteger)pageNumber;
 @end
 
 @implementation MADReportPageView {
@@ -83,18 +103,25 @@ static const CGFloat PageCounterBuffer = 10.0;
 		id <MADReportPageViewProtocol> delegatePage = self.delegatePage;
 		MADPrintPageRenderer * _Nullable printPageRenderer = [delegatePage printPageRenderer];
 		if (printPageRenderer == nil) return;
+		NSUInteger pageNumber = [delegatePage pageNumber];
 		NSError *renderError = nil;
-		if (![printPageRenderer drawPageAtIndex:((NSInteger)delegatePage.pageNumber) - 1
+		if (![printPageRenderer drawPageAtIndex:((NSInteger)pageNumber) - 1
 										 inRect:self.bounds
 										  error:&renderError]) {
-			os_log_error(GetDesignerLog(), "Could not render report page: %@", renderError);
-			// Do not leave earlier elements visible as if the page succeeded.
-			[[UIColor whiteColor] setFill];
-			UIRectFill(self.bounds);
+			NSError *failure = renderError ?: [self.class fallbackRenderError];
+			os_log_error(GetDesignerLog(), "Could not render report page %lu: %@", (unsigned long)pageNumber, failure);
+			[self displayRenderFailure:failure];
+			[self notifyRenderFailure:failure pageNumber:pageNumber];
 			return;
 		}
-		
-		if (delegatePage.pageNumber != 1) return;
+
+		if (self.renderError != nil) {
+			self.renderError = nil;
+			self.lastReportedRenderError = nil;
+			self.lastReportedRenderPage = 0;
+		}
+
+		if (pageNumber != 1) return;
 		
 		os_log_debug(GetDesignerLog(), "%s: Drawing thumbnail", __PRETTY_FUNCTION__);
 		MADPrintPageRenderer *renderer = printPageRenderer;
@@ -134,6 +161,61 @@ static const CGFloat PageCounterBuffer = 10.0;
 				}
 			});
 		});
+	}
+}
+
+#pragma mark -
+
++ (NSError *)fallbackRenderError {
+	return [NSError errorWithDomain:MADReportRenderErrorDomain
+							   code:MADReportRenderErrorPageBuildFailed
+						   userInfo:@{ NSLocalizedDescriptionKey:
+		NSLocalizedString(@"Could not render the report.", @"Viewer status line and page message when the report could not be rendered.") }];
+}
+
+- (void)displayRenderFailure:(NSError *)error {
+	self.renderError = error;
+	// Do not leave earlier elements visible as if the page succeeded.
+	[[UIColor whiteColor] setFill];
+	UIRectFill(self.bounds);
+
+	NSString *message = NSLocalizedString(@"Could not render the report.", @"Viewer status line and page message when the report could not be rendered.");
+	NSMutableParagraphStyle *style = [[NSMutableParagraphStyle alloc] init];
+	style.alignment = NSTextAlignmentCenter;
+	style.lineBreakMode = NSLineBreakByWordWrapping;
+	NSDictionary *attributes = @{
+		NSFontAttributeName: [UIFont systemFontOfSize:18.0 weight:UIFontWeightMedium],
+		NSForegroundColorAttributeName: [UIColor colorWithWhite:0.25 alpha:1.0],
+		NSParagraphStyleAttributeName: style
+	};
+	CGRect textRect = CGRectInset(self.bounds, 36.0, 36.0);
+	if (textRect.size.width > 0.0 && textRect.size.height > 0.0) {
+		CGRect measured = [message boundingRectWithSize:textRect.size
+												options:NSStringDrawingUsesLineFragmentOrigin
+											 attributes:attributes
+												context:nil];
+		CGRect drawRect = CGRectMake(textRect.origin.x,
+									 CGRectGetMidY(self.bounds) - measured.size.height * 0.5,
+									 textRect.size.width,
+									 measured.size.height + 4.0);
+		[message drawInRect:drawRect withAttributes:attributes];
+	}
+}
+
+- (void)notifyRenderFailure:(NSError *)error pageNumber:(NSUInteger)pageNumber {
+	NSError *previous = self.lastReportedRenderError;
+	if (previous != nil && self.lastReportedRenderPage == pageNumber &&
+		[previous.domain isEqualToString:error.domain] &&
+		previous.code == error.code &&
+		[previous.localizedDescription isEqualToString:error.localizedDescription] &&
+		[(previous.localizedFailureReason ?: @"") isEqualToString:(error.localizedFailureReason ?: @"")]) {
+		return;
+	}
+	self.lastReportedRenderError = error;
+	self.lastReportedRenderPage = pageNumber;
+	id <MADReportPageViewProtocol> delegatePage = self.delegatePage;
+	if ([delegatePage respondsToSelector:@selector(reportPageView:didFailToRenderPage:error:)]) {
+		[delegatePage reportPageView:self didFailToRenderPage:pageNumber error:error];
 	}
 }
 
@@ -361,6 +443,9 @@ static const CGFloat PageCounterBuffer = 10.0;
 }
 
 - (NSString *)accessibilityLabel {
+	if (self.renderError != nil) {
+		return NSLocalizedString(@"The report page could not be rendered.", @"Accessibility label for a report page that could not be rendered.");
+	}
 	NSUInteger pageNumberValue = [self.delegatePage pageNumber];
 	NSNumber *pageNumberWrapper = [[NSNumber alloc] initWithUnsignedInteger:pageNumberValue];
 	NSString *pageNumberString = [NSNumberFormatter localizedStringFromNumber: pageNumberWrapper
@@ -368,6 +453,14 @@ static const CGFloat PageCounterBuffer = 10.0;
 	NSString *formatString = NSLocalizedString(@"Page %@", @"Accessibility label for a report page; %@ is the page number, spelled out.");
 	NSString *pageNumberStringCaps = pageNumberString.capitalizedString;
 	return [[NSString alloc] initWithFormat:formatString, pageNumberStringCaps];
+}
+
+- (nullable NSString *)accessibilityValue {
+	if (self.renderError == nil) {
+		return [super accessibilityValue];
+	}
+	return MADRenderErrorDetail(self.renderError,
+		NSLocalizedString(@"Could not render the report.", @"Viewer status line and page message when the report could not be rendered."));
 }
 
 @end

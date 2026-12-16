@@ -33,16 +33,161 @@
 
 #import <Foundation/NSArray.h>
 #import <Foundation/NSBundle.h>
+#import <Foundation/NSData.h>
 #import <Foundation/NSDictionary.h>
 #import <Foundation/NSError.h>
+#import <Foundation/NSFileManager.h>
+#import <Foundation/NSPathUtilities.h>
 #import <Foundation/NSSet.h>
 #import <Foundation/NSString.h>
+#import <Foundation/NSUUID.h>
 #import <Foundation/NSValue.h>
+
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#if defined(_WIN32)
+#include <fcntl.h>
+#include <io.h>
+#include <sys/stat.h>
+#include <windows.h>
+#else
+#include <fcntl.h>
+#include <unistd.h>
+#endif
 
 static NSString *MADReportExporterFlowTypeToken(NSString *, NSString *);
 static NSString *MADReportExporterFlowSectionHeading(NSString *, NSUInteger);
 static NSString *MADReportExporterFlowEscaped(NSString *);
 static NSString *MADReportExporterFlowCSSAlignment(MADHorizontalAlignment);
+
+static const NSUInteger MADReportExporterHTMLFlowSinkFlushThreshold = 262144;
+
+// Open a private spool: mode 0600 and unlinked immediately on POSIX, and a
+// delete-on-close temporary file on Windows so a crash cannot leave report
+// data behind in the temporary directory.
+static FILE *MADReportExporterHTMLFlowOpenSpool(NSString *path) {
+#if defined(_WIN32)
+	const char *utf8 = path.UTF8String;
+	if (utf8 == NULL) return NULL;
+	int length = MultiByteToWideChar(CP_UTF8, 0, utf8, -1, NULL, 0);
+	if (length <= 0) return NULL;
+	wchar_t *wide = calloc((size_t)length, sizeof(wchar_t));
+	if (wide == NULL) return NULL;
+	if (MultiByteToWideChar(CP_UTF8, 0, utf8, -1, wide, length) <= 0) {
+		free(wide);
+		return NULL;
+	}
+	int fd = _wopen(wide, _O_CREAT | _O_EXCL | _O_RDWR | _O_BINARY | _O_TEMPORARY,
+					_S_IREAD | _S_IWRITE);
+	FILE *file = fd >= 0 ? _fdopen(fd, "w+b") : NULL;
+	if (file == NULL && fd >= 0) _close(fd);
+	free(wide);
+	return file;
+#else
+	const char *filesystemPath = path.fileSystemRepresentation;
+	if (filesystemPath == NULL) return NULL;
+	int fd = open(filesystemPath, O_RDWR | O_CREAT | O_EXCL, 0600);
+	if (fd < 0) return NULL;
+	unlink(filesystemPath);
+	FILE *file = fdopen(fd, "w+b");
+	if (file == NULL) close(fd);
+	return file;
+#endif
+}
+
+// The body is spooled to an owned temporary file while the style table is
+// discovered, then copied to the writer after the head is written, so the whole
+// document is never held in memory at once.  The sink owns the file and its
+// path; -closeSpool closes and removes both and is idempotent.
+@interface MADReportExporterHTMLFlowSink : NSObject
+@property (nonatomic, assign) FILE *spool;
+@property (nonatomic, copy, nullable) NSString *spoolPath;
+@property (nonatomic, strong) NSMutableString *buffer;
+@property (nonatomic, strong, nullable) NSError *error;
+- (instancetype)initWithSpool:(FILE *)spool path:(NSString *)spoolPath;
+- (void)closeSpool;
+- (void)appendString:(NSString *)string;
+- (void)appendFormat:(NSString *)format, ... NS_FORMAT_FUNCTION(1, 2);
+- (BOOL)finishWriting;
+@end
+
+@implementation MADReportExporterHTMLFlowSink
+
+- (instancetype)initWithSpool:(FILE *)spool path:(NSString *)spoolPath {
+	if (self = [super init]) {
+		_spool = spool;
+		_spoolPath = [spoolPath copy];
+		_buffer = [[NSMutableString alloc] initWithCapacity: MADReportExporterHTMLFlowSinkFlushThreshold];
+	}
+	return self;
+}
+
+- (void)dealloc {
+	[self closeSpool];
+}
+
+- (void)closeSpool {
+	FILE *file = self.spool;
+	self.spool = NULL;
+	if (file != NULL) fclose(file);
+	NSString *path = self.spoolPath;
+	self.spoolPath = nil;
+	if (path.length > 0) [[NSFileManager defaultManager] removeItemAtPath: path error: NULL];
+}
+
+- (void)flushChunk {
+	if (self.error != nil || self.buffer.length == 0) return;
+	if (self.spool == NULL) {
+		self.error = [NSError errorWithDomain: @"MADReportExport" code: 5
+									   userInfo: @{ NSLocalizedDescriptionKey:
+			NSLocalizedString(@"The export could not be written.", @"Error when an export write fails without a more specific error.") }];
+		return;
+	}
+	NSData *data = [self.buffer dataUsingEncoding: NSUTF8StringEncoding];
+	if (data == nil) {
+		self.error = [NSError errorWithDomain: @"MADReportExport" code: 1
+									   userInfo: @{ NSLocalizedDescriptionKey:
+			NSLocalizedString(@"The export could not be encoded as UTF-8.", @"Error when the exported text cannot be encoded.") }];
+		return;
+	}
+	[self.buffer setString: @""];
+	const uint8_t *bytes = data.bytes;
+	NSUInteger remaining = data.length;
+	while (remaining > 0) {
+		size_t written = fwrite(bytes, 1, (size_t)remaining, self.spool);
+		if (written == 0) {
+			self.error = [NSError errorWithDomain: @"MADReportExport" code: 5
+										   userInfo: @{ NSLocalizedDescriptionKey:
+				NSLocalizedString(@"The export could not be written.", @"Error when an export write fails without a more specific error.") }];
+			return;
+		}
+		bytes += written;
+		remaining -= (NSUInteger)written;
+	}
+}
+
+- (void)appendString:(NSString *)string {
+	if (self.error != nil || string.length == 0) return;
+	[self.buffer appendString: string];
+	if (self.buffer.length >= MADReportExporterHTMLFlowSinkFlushThreshold) [self flushChunk];
+}
+
+- (void)appendFormat:(NSString *)format, ... {
+	if (self.error != nil) return;
+	va_list arguments;
+	va_start(arguments, format);
+	NSString *text = [[NSString alloc] initWithFormat: format arguments: arguments];
+	va_end(arguments);
+	[self appendString: text];
+}
+
+- (BOOL)finishWriting {
+	if (self.error == nil) [self flushChunk];
+	return self.error == nil;
+}
+
+@end
 
 // The exporter instance lives for one export, so the style table it discovers while
 // walking is per-file: one CSS class per distinct element style, written once in the
@@ -138,51 +283,130 @@ static NSString *MADReportExporterFlowCSSAlignment(MADHorizontalAlignment);
 	self.styleClassNames = [[NSMutableDictionary alloc] init];
 	self.styleRules = [[NSMutableArray alloc] init];
 
-	NSMutableString *body = [[NSMutableString alloc] init];
-	// A page header and a page footer are the same section on every page; the first
-	// page's is emitted and the rest are recognised and skipped.
-	NSMutableSet <NSString *> *furniture = [[NSMutableSet alloc] init];
-	NSUInteger pageIndex = 0;
-	for (pageIndex = 0; pageIndex < reportFormatter.numberOfPages; pageIndex++) {
-		MADReportPageRepresentation *page = nil;
-		NSError *pageError = nil;
-		@autoreleasepool {
-			page = [builder buildPageAtIndex: pageIndex inPageRect: trimBox draw: NULL error: &pageError];
+	NSString *temporaryDirectory = NSTemporaryDirectory();
+	NSString *spoolPath = temporaryDirectory.length > 0
+		? [temporaryDirectory stringByAppendingPathComponent:
+			[NSString stringWithFormat: @"mad-html-flow-%@.spool", NSUUID.UUID.UUIDString.lowercaseString]]
+		: nil;
+	FILE *spoolFile = spoolPath.length > 0 ? MADReportExporterHTMLFlowOpenSpool(spoolPath) : NULL;
+	if (spoolFile == NULL) {
+		if (error) {
+			*error = [NSError errorWithDomain: @"MADReportExport" code: 5
+									   userInfo: @{ NSLocalizedDescriptionKey:
+				NSLocalizedString(@"The export could not be written.", @"Error when an export write fails without a more specific error.") }];
 		}
-		if (page == nil) {
-			if (error) {
-				*error = pageError ?: [NSError errorWithDomain: @"MADReportExport"
-														  code: 5
-													  userInfo: @{ NSLocalizedDescriptionKey:
-					NSLocalizedString(@"The report page could not be rendered.", @"Error when HTML flow export cannot render a page.") }];
+		return NO;
+	}
+	MADReportExporterHTMLFlowSink *body = nil;
+	MADReportExportWriter *writer = nil;
+	@try {
+		body = [[MADReportExporterHTMLFlowSink alloc] initWithSpool: spoolFile path: spoolPath];
+		spoolFile = NULL;
+		// A page header and a page footer are the same section on every page; the first
+		// page's is emitted and the rest are recognised and skipped.
+		NSMutableSet <NSString *> *furniture = [[NSMutableSet alloc] init];
+		NSUInteger pageIndex = 0;
+		for (pageIndex = 0; pageIndex < reportFormatter.numberOfPages; pageIndex++) {
+			if (body.error != nil) break;
+			MADReportPageRepresentation *page = nil;
+			NSError *pageError = nil;
+			@autoreleasepool {
+				page = [builder buildPageAtIndex: pageIndex inPageRect: trimBox draw: NULL error: &pageError];
 			}
+			if (page == nil) {
+				[body closeSpool];
+				if (error) {
+					*error = pageError ?: [NSError errorWithDomain: @"MADReportExport"
+															  code: 5
+														  userInfo: @{ NSLocalizedDescriptionKey:
+						NSLocalizedString(@"The report page could not be rendered.", @"Error when HTML flow export cannot render a page.") }];
+				}
+				return NO;
+			}
+			@autoreleasepool {
+				[self appendPage: page toHTML: body furniture: furniture];
+			}
+		}
+		if (![body finishWriting]) {
+			NSError *bodyError = body.error;
+			[body closeSpool];
+			if (error) *error = bodyError;
 			return NO;
 		}
-		[self appendPage: page toHTML: body furniture: furniture];
+
+		NSMutableString *html = [[NSMutableString alloc] init];
+		[html appendString: @"<!doctype html>\n<html lang=\"en\">\n<head>\n<meta charset=\"utf-8\">\n"];
+		[html appendFormat: @"<title>%@</title>\n", MADReportExporterFlowEscaped(renderDocument.filename)];
+		[html appendString: @"<style>\n"];
+		[html appendString: @"html { font-family: sans-serif; font-size: 12pt }\n"];
+		[html appendString: @"body { margin: 2em }\n"];
+		[html appendString: @"section { margin: 0 0 1.5em 0 }\n"];
+		[html appendString: @"section > h2 { font-size: 1em; margin: 0 0 0.25em 0; color: #444 }\n"];
+		[html appendString: @"table { border-collapse: collapse }\n"];
+		[html appendString: @"td { vertical-align: top; padding: 0 0.75em 0 0; white-space: pre }\n"];
+		for (NSString *rule in self.styleRules) [html appendString: rule];
+		[html appendString: @"</style>\n</head>\n<body>\n"];
+
+		writer = [MADReportExportWriter streamingWriterToURL: url error: error];
+		if (writer == nil) {
+			[body closeSpool];
+			return NO;
+		}
+		NSError *writeError = nil;
+		FILE *spool = body.spool;
+		BOOL ok = [writer writeString: html error: &writeError];
+		if (ok && (spool == NULL || fseek(spool, 0, SEEK_SET) != 0)) {
+			writeError = [NSError errorWithDomain: @"MADReportExport" code: 5
+										  userInfo: @{ NSLocalizedDescriptionKey:
+				NSLocalizedString(@"The export could not be read back.", @"Error when a spooled export cannot be rewound.") }];
+			ok = NO;
+		}
+		if (ok) {
+			unsigned char buffer[65536];
+			for (;;) {
+				size_t count = fread(buffer, 1, sizeof(buffer), spool);
+				if (count > 0) {
+					@autoreleasepool {
+						NSData *chunk = [NSData dataWithBytes: buffer length: count];
+						if (![writer writeData: chunk error: &writeError]) ok = NO;
+					}
+				}
+				if (!ok) break;
+				if (count < sizeof(buffer)) {
+					if (ferror(spool)) {
+						writeError = [NSError errorWithDomain: @"MADReportExport" code: 5
+													  userInfo: @{ NSLocalizedDescriptionKey:
+							NSLocalizedString(@"The export could not be read back.", @"Error when a spooled export cannot be read.") }];
+						ok = NO;
+					}
+					break;
+				}
+			}
+		}
+		if (ok) ok = [writer writeString: @"</body>\n</html>\n" error: &writeError];
+		[body closeSpool];
+		if (!ok) {
+			[writer cancel];
+			if (error) *error = writeError;
+			return NO;
+		}
+		return [writer finishWithError: error];
+	} @catch (NSException *exception) {
+		if (writer != nil) [writer cancel];
+		if (body != nil) {
+			[body closeSpool];
+		} else if (spoolFile != NULL) {
+			fclose(spoolFile);
+			if (spoolPath.length > 0) [[NSFileManager defaultManager] removeItemAtPath: spoolPath error: NULL];
+		}
+		@throw;
 	}
-
-	NSMutableString *html = [[NSMutableString alloc] init];
-	[html appendString: @"<!doctype html>\n<html lang=\"en\">\n<head>\n<meta charset=\"utf-8\">\n"];
-	[html appendFormat: @"<title>%@</title>\n", MADReportExporterFlowEscaped(renderDocument.filename)];
-	[html appendString: @"<style>\n"];
-	[html appendString: @"html { font-family: sans-serif; font-size: 12pt }\n"];
-	[html appendString: @"body { margin: 2em }\n"];
-	[html appendString: @"section { margin: 0 0 1.5em 0 }\n"];
-	[html appendString: @"section > h2 { font-size: 1em; margin: 0 0 0.25em 0; color: #444 }\n"];
-	[html appendString: @"table { border-collapse: collapse }\n"];
-	[html appendString: @"td { vertical-align: top; padding: 0 0.75em 0 0; white-space: pre }\n"];
-	for (NSString *rule in self.styleRules) [html appendString: rule];
-	[html appendString: @"</style>\n</head>\n<body>\n"];
-	[html appendString: body];
-	[html appendString: @"</body>\n</html>\n"];
-
-	return [MADReportExportWriter writeString: html toURL: url error: error];
 }
 
 #pragma mark - Pages
 
 - (void)appendPage:(MADReportPageRepresentation *)page
-			toHTML:(NSMutableString *)html
+			toHTML:(MADReportExporterHTMLFlowSink *)html
 		 furniture:(NSMutableSet <NSString *> *)furniture {
 
 	for (MADReportSectionRepresentation *section in [page allSections]) {
@@ -220,7 +444,7 @@ isRepeatedFurniture:(NSMutableSet <NSString *> *)furniture {
 
 #pragma mark - Sections
 
-- (void)appendSection:(MADReportSectionRepresentation *)section toHTML:(NSMutableString *)html {
+- (void)appendSection:(MADReportSectionRepresentation *)section toHTML:(MADReportExporterHTMLFlowSink *)html {
 
 	NSString *type = MADReportExporterFlowTypeToken(NSStringFromMADDocumentSectionType(section.type),
 													@"MADDocumentSectionType");
@@ -235,24 +459,28 @@ isRepeatedFurniture:(NSMutableSet <NSString *> *)furniture {
 		[html appendString: MADReportExporterFlowEscaped(MADReportExporterFlowSectionHeading(type, section.groupLevel))];
 		[html appendString: @"</h2>\n"];
 
-		// The rows are built apart from the file: a section can have rows with no
-		// elements in them -- the walk keeps the row, and the designer uses it for
-		// spacing -- and an empty table would be noise in a reading view.
-		NSMutableString *rows = [[NSMutableString alloc] init];
+		// A section can have rows with no elements in them -- the walk keeps the row,
+		// and the designer uses it for spacing -- and an empty table would be noise in
+		// a reading view, so the table is opened at the first row that has cells.
+		BOOL wroteTable = NO;
 		for (MADReportSectionRowsRepresentation *row in [section allRows]) {
-			NSMutableString *cells = [[NSMutableString alloc] init];
-			for (MADReportLineRepresentation *line in [row allLines]) {
-				[self appendLine: line toHTML: cells];
-			}
-			if (cells.length > 0) {
-				[rows appendString: @"<tr>"];
-				[rows appendString: cells];
-				[rows appendString: @"</tr>\n"];
+			@autoreleasepool {
+				NSMutableString *cells = [[NSMutableString alloc] init];
+				for (MADReportLineRepresentation *line in [row allLines]) {
+					[self appendLine: line toHTML: cells];
+				}
+				if (cells.length > 0) {
+					if (!wroteTable) {
+						[html appendString: @"<table><tbody>\n"];
+						wroteTable = YES;
+					}
+					[html appendString: @"<tr>"];
+					[html appendString: cells];
+					[html appendString: @"</tr>\n"];
+				}
 			}
 		}
-		if (rows.length > 0) {
-			[html appendString: @"<table><tbody>\n"];
-			[html appendString: rows];
+		if (wroteTable) {
 			[html appendString: @"</tbody></table>\n"];
 		}
 	}

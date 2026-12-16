@@ -25,6 +25,66 @@
 #import <MADSqlite3/MADDataTableFast.h>
 #import <MADSqlite3/MADDatabaseSqlite3.h>
 #import <MADSqlite3/MADQueryCacheSelectLimitOffset.h>
+#import "sqlite3.h"
+#include <string.h>
+
+
+static int MADSelectRawTextCollation(void *context, int lengthA, const void *a, int lengthB, const void *b) {
+	(void)context;
+	int minLength = lengthA < lengthB ? lengthA : lengthB;
+	int cmp = minLength > 0 ? memcmp(a, b, (size_t)minLength) : 0;
+	if (cmp != 0) return cmp;
+	return lengthA < lengthB ? -1 : (lengthA > lengthB ? 1 : 0);
+}
+
+static BOOL MADSelectRawSetTextValue(MADDataTableFast *table, const char *bytes, int length) {
+	if (table.rowDatabaseURL.path.UTF8String == NULL) return NO;
+	sqlite3 *db = NULL;
+	if (sqlite3_open(table.rowDatabaseURL.path.UTF8String, &db) != SQLITE_OK) {
+		if (db != NULL) sqlite3_close(db);
+		return NO;
+	}
+	sqlite3_create_collation(db, "MAD_DECIMAL", SQLITE_UTF8, NULL, MADSelectRawTextCollation);
+	BOOL inserted = NO;
+	char *tableName = NULL;
+	char *columnName = NULL;
+	sqlite3_stmt *statement = NULL;
+	if (sqlite3_prepare_v2(db, "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' LIMIT 1", -1, &statement, NULL) == SQLITE_OK &&
+		sqlite3_step(statement) == SQLITE_ROW) {
+		const unsigned char *raw = sqlite3_column_text(statement, 0);
+		if (raw != NULL) tableName = sqlite3_mprintf("%s", (const char *)raw);
+	}
+	sqlite3_finalize(statement);
+	statement = NULL;
+	if (tableName != NULL) {
+		char *pragma = sqlite3_mprintf("PRAGMA table_info(\"%w\");", tableName);
+		if (pragma != NULL && sqlite3_prepare_v2(db, pragma, -1, &statement, NULL) == SQLITE_OK &&
+			sqlite3_step(statement) == SQLITE_ROW) {
+			const unsigned char *raw = sqlite3_column_text(statement, 1);
+			if (raw != NULL) columnName = sqlite3_mprintf("%s", (const char *)raw);
+		}
+		sqlite3_finalize(statement);
+		statement = NULL;
+		sqlite3_free(pragma);
+	}
+	if (tableName != NULL && columnName != NULL) {
+		char *insert = sqlite3_mprintf("UPDATE \"%w\" SET \"%w\" = ?;", tableName, columnName);
+		if (insert != NULL && sqlite3_prepare_v2(db, insert, -1, &statement, NULL) == SQLITE_OK) {
+			if (sqlite3_bind_text(statement, 1, bytes, length, SQLITE_TRANSIENT) == SQLITE_OK &&
+				sqlite3_step(statement) == SQLITE_DONE) {
+				inserted = YES;
+			}
+		}
+		sqlite3_finalize(statement);
+		statement = NULL;
+		sqlite3_free(insert);
+	}
+	sqlite3_free(tableName);
+	sqlite3_free(columnName);
+	sqlite3_close(db);
+	return inserted;
+}
+
 
 #pragma mark - Test query
 
@@ -499,6 +559,58 @@ static void testRunSelectQueryErrorReportsDecimalArithmeticAndValueFailures(void
 	MADSelectRemoveTempDirectory(directory);
 }
 
+static void testNonFiniteValidationFastWalkMatchesEnumerablePath(void) {
+	NSURL *directory = MADSelectMakeTempDirectory();
+	MADDataTableFast *finite = MADSelectFastTable(directory);
+	MADDataColumn *amount = [MADDataColumn newDataColumnWithIdentifier:@"amount"];
+	amount.fieldName = amount.identifier;
+	amount.type = MADDataTypeDecimal;
+	[finite addColumn:amount];
+	[finite addRowWithDataForFieldKeys:@{@"amount": [NSDecimalNumber decimalNumberWithString:@"12.50"]}];
+	NSString *detail = nil;
+	BOOL incomplete = NO;
+	BOOL handled = NO;
+	BOOL found = [finite containsNonFiniteNumericValueWithDetail:&detail incomplete:&incomplete handled:&handled];
+	MAD_PASS(handled, "the fast scan handles a SQLite-backed table");
+	MAD_PASS(!found, "finite decimal rows pass the fast scan");
+	MAD_PASS(detail == nil, "no detail for finite rows");
+	MAD_PASS(!incomplete, "the finite scan completes");
+
+	MADDataTableFast *nonfinite = [[MADDataTableFast alloc] initWithId:8 cacheDirectory:directory];
+	MADDataColumn *nonfiniteAmount = [MADDataColumn newDataColumnWithIdentifier:@"amount"];
+	nonfiniteAmount.fieldName = nonfiniteAmount.identifier;
+	nonfiniteAmount.type = MADDataTypeDecimal;
+	[nonfinite addColumn:nonfiniteAmount];
+	[nonfinite addRowWithDataForFieldKeys:@{@"amount": [NSDecimalNumber decimalNumberWithString:@"12.50"]}];
+	[nonfinite addRowWithDataForFieldKeys:@{@"amount": [NSDecimalNumber decimalNumberWithString:@"NaN"]}];
+	detail = nil;
+	incomplete = NO;
+	handled = NO;
+	found = [nonfinite containsNonFiniteNumericValueWithDetail:&detail incomplete:&incomplete handled:&handled];
+	MAD_PASS(handled, "the fast scan handles the non-finite table");
+	MAD_PASS(found, "the fast scan rejects a non-finite decimal text value");
+	MAD_PASS(detail != nil && [detail rangeOfString:@"NaN"].location != NSNotFound, "the detail names the value");
+	MAD_PASS(detail != nil && [detail rangeOfString:@"amount"].location != NSNotFound, "the detail names the column");
+	MAD_PASS(!incomplete, "a rejected scan is complete");
+
+	MADDataTableFast *nulText = [[MADDataTableFast alloc] initWithId:9 cacheDirectory:directory];
+	MADDataColumn *nulAmount = [MADDataColumn newDataColumnWithIdentifier:@"amount"];
+	nulAmount.fieldName = nulAmount.identifier;
+	nulAmount.type = MADDataTypeDecimal;
+	[nulText addColumn:nulAmount];
+	[nulText addRowWithDataForFieldKeys:@{@"amount": [NSDecimalNumber decimalNumberWithString:@"12.50"]}];
+	MAD_PASS(MADSelectRawSetTextValue(nulText, "12\0NaN", 6), "the raw embedded-NUL row updates");
+	detail = nil;
+	incomplete = NO;
+	handled = NO;
+	found = [nulText containsNonFiniteNumericValueWithDetail:&detail incomplete:&incomplete handled:&handled];
+	MAD_PASS(handled, "the fast scan handles the embedded-NUL table");
+	MAD_PASS(!found, "bytes after an embedded NUL are not part of the value");
+	MAD_PASS(detail == nil, "an embedded-NUL text value is not reported as non-finite");
+	MAD_PASS(!incomplete, "the embedded-NUL scan is complete");
+	MADSelectRemoveTempDirectory(directory);
+}
+
 MAD_TEST_MAIN("MADDataTableFastSelectTests",
 	MAD_TEST(testGroupKeysProducePositionalColumnValuePairs),
 	MAD_TEST(testEmptyGroupKeysProduceAnEmptyClause),
@@ -518,4 +630,5 @@ MAD_TEST_MAIN("MADDataTableFastSelectTests",
 	MAD_TEST(testDecimalGroupKeyEqualityUsesCanonicalValue),
 	MAD_TEST(testDecimalAggregateRejectsNonFiniteValue),
 	MAD_TEST(testRunSelectQueryErrorDistinguishesEmptyNullZeroAndFailures),
-	MAD_TEST(testRunSelectQueryErrorReportsDecimalArithmeticAndValueFailures));
+	MAD_TEST(testRunSelectQueryErrorReportsDecimalArithmeticAndValueFailures),
+	MAD_TEST(testNonFiniteValidationFastWalkMatchesEnumerablePath));

@@ -305,8 +305,9 @@ intended behaviour for a checked artifact.
 The current `master` branch implements Stage 1 and narrow Stage 2 authoring — `madql
 save`, `emit` and `apply`, `layout`, `sources` migration, `labels`, `compose` and
 `diff` — but no tagged release includes them: the latest stable release, v0.8.0,
-predates both stages. Jobs, the interactive shell and MCP remain Stage 3. Parameters
-(`--param`) are rejected. Managed network sources default to `verify-full`, and every
+predates both stages. Jobs, the interactive shell and MCP remain Stage 3. Standalone MADQL commands accept
+typed runtime parameters through `--param` and `--params`; editing-profile commands
+still reject them. Managed network sources default to `verify-full`, and every
 refresh and export uses the same managed policy. A refresh of unsaved or temporarily
 overridden work is a session preview: it does not save the document or replace its
 published result.

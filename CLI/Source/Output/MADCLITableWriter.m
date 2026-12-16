@@ -324,7 +324,7 @@ static void MADCLIPageForResult(MADQueryResult *result,
 								NSUInteger *shownOut,
 								NSUInteger *totalOut,
 								BOOL *hasMoreOut) {
-	NSUInteger available = result.rows.count;
+	NSUInteger available = result.returned;
 	NSUInteger total = MAX(result.rowCount, available);
 	NSUInteger offset = MIN(options.offset, available);
 
@@ -461,10 +461,21 @@ static NSArray<NSArray *> *MADCLIProjectedRows(MADQueryResult *result,
 											  NSArray<MADQueryColumn *> *columns,
 											  NSArray<NSNumber *> *indexes,
 											  NSUInteger start,
-											  NSUInteger shown) {
+											  NSUInteger shown,
+											  NSError **error) {
 	NSMutableArray<NSArray *> *rows = [NSMutableArray arrayWithCapacity: shown];
 	for (NSUInteger rowIndex = start; rowIndex < start + shown; rowIndex++) {
-		NSArray *row = result.rows[rowIndex];
+		NSArray *row = [result rowAtIndex: rowIndex];
+		if (row == nil) {
+			NSError *readError = [result rowReadError];
+			if (readError == nil) {
+				readError = [NSError errorWithDomain: MADCLIOutputErrorDomain
+												code: MADCLIOutputErrorSerialization
+											userInfo: @{ NSLocalizedDescriptionKey: @"A result row could not be read." }];
+			}
+			if (error != NULL) *error = readError;
+			return nil;
+		}
 		NSMutableArray *values = [NSMutableArray arrayWithCapacity: columns.count];
 		for (NSUInteger column = 0; column < columns.count; column++) {
 			NSUInteger index = indexes[column].unsignedIntegerValue;
@@ -500,7 +511,9 @@ static NSArray<NSArray *> *MADCLIProjectedRows(MADQueryResult *result,
 	}
 
 	NSArray<NSNumber *> *indexes = MADCLITableIndexesForColumns(result, columns);
-	NSArray<NSArray *> *pageRows = MADCLIProjectedRows(result, columns, indexes, start, shown);
+	NSError *rowError = nil;
+	NSArray<NSArray *> *pageRows = MADCLIProjectedRows(result, columns, indexes, start, shown, &rowError);
+	if (pageRows == nil) return rowError;
 	return [self writeColumns: columns rows: pageRows total: total shown: shown hasMore: hasMore
 					  options: effective toFile: file];
 }

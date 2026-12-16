@@ -206,7 +206,9 @@ static NSString *MADReportExporterTypeToken(NSString *name, NSString *prefix) {
 			return NO;
 		}
 		[json appendString: pageIndex == 0 ? @"\n" : @",\n"];
-		[self appendPageToJSON: json page: page index: pageIndex];
+		@autoreleasepool {
+			[self appendPageToJSON: json page: page index: pageIndex];
+		}
 	}
 	if (pageIndex > 0) [json appendString: @"\n    ]\n"]; else [json appendString: @"]\n"];
 	return YES;

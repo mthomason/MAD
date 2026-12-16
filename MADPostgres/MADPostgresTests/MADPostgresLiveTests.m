@@ -34,6 +34,8 @@
 #import <MADFoundation/MADDataType.h>
 #import <MADFoundation/MADCredential.h>
 #import <MADAPI/MADDatabaseType.h>
+#import <MADAPI/MADDatabaseDataBinding.h>
+#include <limits.h>
 #import <MADAPI/MADDatabaseConnection.h>
 #import <MADAPI/MADDatabaseResultsProtocol.h>
 #import <MADAPI/MADDatabaseTable.h>
@@ -614,6 +616,42 @@
 	[db closeConnection:session];
 }
 
+- (void)testExecuteSQLRejectsNonFiniteFloatValuesAndKeepsSessionHealthy {
+	[self requireServer];
+	MADDatabasePostgres *db = nil;
+	MADPostgresConnection *session = [self openSessionWithDatabase:&db];
+
+	NSArray<NSString *> *nonFiniteSQL = @[
+		@"SELECT CAST('NaN' AS DOUBLE PRECISION) AS bad",
+		@"SELECT CAST('Infinity' AS REAL) AS bad",
+		@"SELECT CAST('-Infinity' AS DOUBLE PRECISION) AS bad",
+	];
+	for (NSString *badSQL in nonFiniteSQL) {
+		MADDataTable *bad = [[MADDataTableVirtual alloc] initWithId:2];
+		NSError *badError = nil;
+		BOOL badOK = [db executeSQL:badSQL
+						  fieldKeys:nil
+					   onConnection:session
+					intoResultTable:bad
+						  withError:&badError];
+		XCTAssertFalse(badOK, @"%@ should be rejected", badSQL);
+		XCTAssertNotNil(badError);
+		XCTAssertEqual(badError.code, 4534);
+		XCTAssertTrue([badError.localizedDescription containsString:@"not a finite number"]);
+		XCTAssertEqual([bad numberOfRows], 0u);
+	}
+
+	MADDataTable *health = [[MADDataTableVirtual alloc] initWithId:3];
+	NSError *healthError = nil;
+	BOOL healthy = [db executeSQL:@"SELECT 42 AS answer" fieldKeys:nil onConnection:session
+				   intoResultTable:health withError:&healthError];
+	XCTAssertTrue(healthy, @"session should survive a rejected float: %@", healthError);
+	XCTAssertNil(healthError);
+	XCTAssertEqualObjects([health objectAtRow:0 column:0], @42);
+
+	[db closeConnection:session];
+}
+
 - (void)testQueryCancellationInterruptsInFlightQueryAndKeepsSessionHealthy {
 	[self requireServer];
 	MADDatabasePostgres *db = nil;
@@ -719,6 +757,212 @@
 	XCTAssertTrue([db executeSQL:@"SELECT 1 AS answer" fieldKeys:nil onConnection:session
 				   intoResultTable:after withError:&afterError]);
 	XCTAssertEqualObjects([after objectAtRow:0 column:0], @1);
+	[db closeConnection:session];
+}
+
+
+#pragma mark - Bound parameters
+
+- (void)testExecuteSQLWithParametersBindsTypedValues {
+	[self requireServer];
+	MADDatabasePostgres *db = nil;
+	MADPostgresConnection *session = [self openSessionWithDatabase:&db];
+	NSString *text = @"O'Brien \\ Ünïcode 日本語";
+	NSArray<MADDatabaseParameter *> *parameters = @[
+		[MADDatabaseParameter integerParameterWithValue: LLONG_MIN],
+		[MADDatabaseParameter decimalParameterWithValue: @"12345678901234.123456789012345678"
+											  precision: 38 scale: 18],
+		[MADDatabaseParameter textParameterWithValue: text],
+		[MADDatabaseParameter booleanParameterWithValue: YES],
+		[MADDatabaseParameter dateParameterWithValue: @"2026-02-28"],
+		[MADDatabaseParameter timeParameterWithValue: @"23:59:59.125"],
+		[MADDatabaseParameter timestampParameterWithValue: @"2026-02-28T23:59:59.125"],
+		[MADDatabaseParameter timestamptzParameterWithValue: @"2026-02-28T23:59:59+05:30"],
+		[MADDatabaseParameter nullParameterWithKind: MADDatabaseParameterKindText precision: 0 scale: 0],
+		[MADDatabaseParameter textParameterWithValue: text],
+	];
+	NSString *sql =
+		@"SELECT $1::bigint AS i, $2::numeric(38,18) AS d, $3::text AS t, "
+		@"$4::boolean AS b, $5::date AS day, $6::time(6) AS at, "
+		@"$7::timestamp(6) AS ts, $8::timestamptz AS tz, $9 AS nullv, "
+		@"$10::text AS t2, "
+		@"($8::timestamptz = TIMESTAMPTZ '2026-02-28T18:29:59Z') AS tzeq, "
+		@"($3::text = $10::text) AS teq";
+	NSArray<NSString *> *keys = @[@"i", @"d", @"t", @"b", @"day", @"at", @"ts",
+								  @"tz", @"nullv", @"t2", @"tzeq", @"teq"];
+	MADDataTable *table = [[MADDataTableVirtual alloc] initWithId:1];
+	NSError *error = nil;
+	BOOL ok = [db executeSQL: sql
+			  withParameters: parameters
+				   fieldKeys: keys
+				onConnection: session
+			 intoResultTable: table
+				   withError: &error];
+	XCTAssertTrue(ok, @"parameterized select failed: %@", error);
+	XCTAssertNil(error);
+	XCTAssertEqual([table numberOfRows], 1u);
+	XCTAssertEqual([table numberOfColumns], keys.count);
+	XCTAssertEqualObjects([table objectAtRow:0 column:0], @(LLONG_MIN));
+	id decimal = [table objectAtRow:0 column:1];
+	XCTAssertTrue([decimal isKindOfClass: [NSDecimalNumber class]], @"decimal gave %@", [decimal class]);
+	XCTAssertEqualObjects(MADDecimalCanonicalString([(NSDecimalNumber *)decimal stringValue]),
+						  @"12345678901234.123456789012345678");
+	XCTAssertEqualObjects([table objectAtRow:0 column:2], text);
+	XCTAssertEqualObjects([table objectAtRow:0 column:3], @YES);
+	XCTAssertEqualObjects([table objectAtRow:0 column:4], @"2026-02-28");
+	XCTAssertEqualObjects([table objectAtRow:0 column:5], @"23:59:59.125");
+	XCTAssertEqualObjects([table objectAtRow:0 column:6], @"2026-02-28T23:59:59.125");
+	id tz = [table objectAtRow:0 column:7];
+	XCTAssertTrue([tz isKindOfClass: [NSString class]]);
+	XCTAssertEqualObjects([table objectAtRow:0 column:8], [NSNull null]);
+	XCTAssertEqualObjects([table objectAtRow:0 column:9], text);
+	XCTAssertEqualObjects([table objectAtRow:0 column:10], @YES);
+	XCTAssertEqualObjects([table objectAtRow:0 column:11], @YES);
+
+	MADDataTable *compare = [[MADDataTableVirtual alloc] initWithId:2];
+	NSArray<MADDatabaseParameter *> *compareParams = @[
+		[MADDatabaseParameter decimalParameterWithValue: @"12345678901234.123456789012345678" precision: 38 scale: 18],
+		[MADDatabaseParameter decimalParameterWithValue: @"12345678901234.123456789012345678" precision: 38 scale: 18],
+		[MADDatabaseParameter decimalParameterWithValue: @"12345678901234.123456789012345679" precision: 38 scale: 18],
+		[MADDatabaseParameter timestamptzParameterWithValue: @"2026-02-28T23:59:59+05:30"],
+	];
+	error = nil;
+	BOOL compareOK = [db executeSQL:
+		@"SELECT $1::numeric(38,18) = $2::numeric(38,18) AS same, "
+		 "$1::numeric(38,18) = $3::numeric(38,18) AS differs, "
+		 "$4::timestamptz = TIMESTAMPTZ '2026-02-28T18:29:59.000000Z' AS tzeq"
+			  withParameters: compareParams
+				   fieldKeys: @[@"same", @"differs", @"tzeq"]
+				onConnection: session
+			 intoResultTable: compare
+				   withError: &error];
+	XCTAssertTrue(compareOK, @"%@", error);
+	XCTAssertEqualObjects([compare objectAtRow:0 column:0], @YES);
+	XCTAssertEqualObjects([compare objectAtRow:0 column:1], @NO);
+	XCTAssertEqualObjects([compare objectAtRow:0 column:2], @YES);
+	[db closeConnection:session];
+}
+
+- (void)testExecuteSQLWithParametersInjectionErrorsAndCleanup {
+	[self requireServer];
+	MADDatabasePostgres *db = nil;
+	MADPostgresConnection *session = [self openSessionWithDatabase:&db];
+
+	NSString *injection = @"x'; SELECT 1; -- \\ Ünïcode";
+	MADDataTable *literal = [[MADDataTableVirtual alloc] initWithId:1];
+	NSError *error = nil;
+	NSArray<MADDatabaseParameter *> *injectionParams = @[[MADDatabaseParameter textParameterWithValue: injection]];
+	BOOL literalOK = [db executeSQL:@"SELECT $1::text AS v"
+					 withParameters:injectionParams
+						  fieldKeys:@[@"v"]
+					   onConnection:session
+					intoResultTable:literal
+						  withError:&error];
+	XCTAssertTrue(literalOK, @"%@", error);
+	XCTAssertEqualObjects([literal objectAtRow:0 column:0], injection);
+
+	MADDataTable *nullTable = [[MADDataTableVirtual alloc] initWithId:2];
+	NSArray<MADDatabaseParameter *> *nullParams = @[[MADDatabaseParameter nullParameterWithKind: MADDatabaseParameterKindText precision: 0 scale: 0]];
+	error = nil;
+	BOOL nullOK = [db executeSQL:@"SELECT $1::text IS NULL AS n"
+				  withParameters:nullParams
+					   fieldKeys:@[@"n"]
+					onConnection:session
+				 intoResultTable:nullTable
+					   withError:&error];
+	XCTAssertTrue(nullOK, @"%@", error);
+	XCTAssertEqualObjects([nullTable objectAtRow:0 column:0], @YES);
+
+	MADDataTable *mismatch = [[MADDataTableVirtual alloc] initWithId:3];
+	NSArray<MADDatabaseParameter *> *one = @[[MADDatabaseParameter integerParameterWithValue: 987654]];
+	error = nil;
+	BOOL mismatchOK = [db executeSQL:@"SELECT $1::int8 AS v, $2::int8 AS w"
+					  withParameters:one
+						   fieldKeys:@[@"v", @"w"]
+						onConnection:session
+					 intoResultTable:mismatch
+						   withError:&error];
+	XCTAssertFalse(mismatchOK);
+	XCTAssertNotNil(error);
+	XCTAssertEqualObjects(error.domain, @"MADDatabasePostgres");
+
+	NSError *nulError = nil;
+	MADDataTable *nulTable = [[MADDataTableVirtual alloc] initWithId:4];
+	NSArray<MADDatabaseParameter *> *nulParams = @[[MADDatabaseParameter textParameterWithValue: @"SECRETNUL\0tail"]];
+	BOOL nulOK = [db executeSQL:@"SELECT $1::text AS v"
+				 withParameters:nulParams
+					  fieldKeys:@[@"v"]
+				   onConnection:session
+				intoResultTable:nulTable
+					  withError:&nulError];
+	XCTAssertFalse(nulOK);
+	XCTAssertNotNil(nulError);
+	XCTAssertFalse([nulError.localizedDescription containsString: @"SECRETNUL"]);
+
+	unichar lone = 0xD800;
+	NSString *badText = [NSString stringWithCharacters: &lone length: 1];
+	NSArray<MADDatabaseParameter *> *badParams = @[[MADDatabaseParameter textParameterWithValue: badText]];
+	NSError *utf8Error = nil;
+	MADDataTable *utf8Table = [[MADDataTableVirtual alloc] initWithId:5];
+	BOOL utf8OK = [db executeSQL:@"SELECT $1::text AS v"
+				  withParameters:badParams
+					   fieldKeys:@[@"v"]
+					onConnection:session
+				 intoResultTable:utf8Table
+					   withError:&utf8Error];
+	XCTAssertFalse(utf8OK);
+	XCTAssertNotNil(utf8Error);
+
+	MADDataTable *after = [[MADDataTableVirtual alloc] initWithId:6];
+	NSArray<MADDatabaseParameter *> *answerParams = @[[MADDatabaseParameter integerParameterWithValue: 42]];
+	error = nil;
+	BOOL afterOK = [db executeSQL:@"SELECT $1::int8 AS answer"
+				   withParameters:answerParams
+						fieldKeys:@[@"answer"]
+					 onConnection:session
+				  intoResultTable:after
+						withError:&error];
+	XCTAssertTrue(afterOK, @"%@", error);
+	XCTAssertNil(error);
+	XCTAssertEqualObjects([after objectAtRow:0 column:0], @42);
+	[db closeConnection:session];
+}
+
+- (void)testExecuteSQLWithParametersCancellationStopsTheStatement {
+	[self requireServer];
+	MADDatabasePostgres *db = nil;
+	MADPostgresConnection *session = [self openSessionWithDatabase:&db];
+	NSTimeInterval deadline = [NSDate timeIntervalSinceReferenceDate] + 0.2;
+	[db setQueryCancellationCheck:^BOOL {
+		return [NSDate timeIntervalSinceReferenceDate] > deadline;
+	}];
+	MADDataTable *table = [[MADDataTableVirtual alloc] initWithId:1];
+	NSArray<MADDatabaseParameter *> *one = @[[MADDatabaseParameter integerParameterWithValue: 7]];
+	NSError *error = nil;
+	NSDate *start = [NSDate date];
+	BOOL ok = [db executeSQL:@"SELECT pg_sleep(5), $1::int8 AS n"
+			  withParameters:one
+				   fieldKeys:@[@"s", @"n"]
+				onConnection:session
+			 intoResultTable:table
+				   withError:&error];
+	NSTimeInterval elapsed = -[start timeIntervalSinceNow];
+	XCTAssertFalse(ok);
+	XCTAssertNotNil(error);
+	XCTAssertEqual(error.code, 4534);
+	XCTAssertLessThan(elapsed, 3.0);
+	[db setQueryCancellationCheck:nil];
+	MADDataTable *after = [[MADDataTableVirtual alloc] initWithId:2];
+	NSArray<MADDatabaseParameter *> *nine = @[[MADDatabaseParameter integerParameterWithValue: 9]];
+	error = nil;
+	BOOL afterOK = [db executeSQL:@"SELECT $1::int8 AS n"
+				   withParameters:nine
+						fieldKeys:@[@"n"]
+					 onConnection:session
+				  intoResultTable:after
+						withError:&error];
+	XCTAssertTrue(afterOK, @"%@", error);
+	XCTAssertEqualObjects([after objectAtRow:0 column:0], @9);
 	[db closeConnection:session];
 }
 

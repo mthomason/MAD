@@ -289,6 +289,12 @@ if [[ -f "${TEST_DB}" ]]; then cp "${TEST_DB}" "${WORK}/chinook.sqlite3"; fi
 run result-before-refresh 4 result "${WORK}/chinook.mad"
 DOC_HASH_BEFORE="$(hash_of "${WORK}/chinook.mad")"
 run refresh-copy 0 refresh "${WORK}/chinook.mad"
+# A short 8.3 Windows path uppercases the extension (.MAD); the document
+# extension is the same file type regardless of case.
+cp "${TEST_DOC}" "${WORK}/UPPER.MAD"
+run refresh-uppercase-extension 0 refresh "${WORK}/UPPER.MAD"
+run result-uppercase-extension 0 result "${WORK}/UPPER.MAD" --limit 1 --json
+contains result-uppercase-extension-rows "${WORK}/last.out" '"rowCount":'
 PUBLISHED_ROWS="$("${MAD}" result "${WORK}/chinook.mad" --limit 1 --json 2>/dev/null \
 	| sed -n 's/.*"rowCount":\([0-9]*\).*/\1/p' | head -1)"
 run refresh-rows 0 refresh "${WORK}/chinook.mad" --rows 3 --json
@@ -531,6 +537,20 @@ cp "${RECEIPT}" "${WORK}/receipt.json"
 printf 'not a receipt\n' >"${RECEIPT}"
 run receipt-corrupt 4 result "${WORK}/chinook.mad" --json
 contains receipt-corrupt-code "${WORK}/last.out" '"code":"E_GENERATION"'
+run receipt-corrupt-inspect 0 inspect "${WORK}/chinook.mad" --json
+if python3 -I - "${WORK}/last.out" <<'PYINSPECT'
+import json, sys
+data = json.load(open(sys.argv[1]))
+assert data.get("ok") is True
+cache = data.get("cache", {})
+assert cache.get("available") is False, cache
+assert cache.get("detail"), cache
+PYINSPECT
+then
+	pass receipt-corrupt-inspect-unavailable
+else
+	fail receipt-corrupt-inspect-unavailable "inspect presented a damaged modern cache as available"
+fi
 cp "${WORK}/receipt.json" "${RECEIPT}"
 
 MARKER="${CACHE_DIR}/publication-format.json"
@@ -647,6 +667,64 @@ else
 	fail receipt-map-missing "the receipt named no readable column map"
 fi
 
+# The receipt's column names, order, types and row count must match the retained
+# map, not merely its column count.  A same-count tampered map or a missing column
+# definition is a corrupt publication, never a verified summary or data read.
+cp "${CACHE_DIR}/${MAP_NAME}" "${WORK}/map.good.mdcache"
+cp "${RECEIPT}" "${WORK}/receipt.good-map.json"
+python3 -I - "${CACHE_DIR}/${MAP_NAME}" <<'PYMAPCOLS'
+import plistlib, sys
+path = sys.argv[1]
+data = plistlib.load(open(path, "rb"))
+old_keys = list(data.get("columnKeys", []))
+new_keys = ["cTampered%d" % index for index in range(len(old_keys))]
+columns = {}
+for old_key, new_key in zip(old_keys, new_keys):
+    column = dict(data["columns"][old_key])
+    column["identifier"] = "tampered:" + str(column.get("identifier", ""))
+    columns[new_key] = column
+data["columnKeys"] = new_keys
+data["columns"] = columns
+open(path, "wb").write(plistlib.dumps(data, fmt=plistlib.FMT_BINARY))
+PYMAPCOLS
+run receipt-map-column-mismatch 4 result "${WORK}/chinook.mad" --summary --json
+contains receipt-map-column-mismatch-code "${WORK}/last.out" '"code":"E_GENERATION"'
+cp "${WORK}/map.good.mdcache" "${CACHE_DIR}/${MAP_NAME}"
+python3 -I - "${CACHE_DIR}/${MAP_NAME}" <<'PYMAPMISSING'
+import plistlib, sys
+path = sys.argv[1]
+data = plistlib.load(open(path, "rb"))
+del data["columns"][data["columnKeys"][0]]
+open(path, "wb").write(plistlib.dumps(data, fmt=plistlib.FMT_BINARY))
+PYMAPMISSING
+run receipt-map-column-missing 4 result "${WORK}/chinook.mad" --summary --json
+contains receipt-map-column-missing-code "${WORK}/last.out" '"code":"E_GENERATION"'
+cp "${WORK}/map.good.mdcache" "${CACHE_DIR}/${MAP_NAME}"
+python3 -I - "${CACHE_DIR}/${MAP_NAME}" <<'PYMAPTYPE'
+import plistlib, sys
+path = sys.argv[1]
+data = plistlib.load(open(path, "rb"))
+first = data["columnKeys"][0]
+data["columns"][first]["type"] = 11 if data["columns"][first].get("type") != 11 else 8
+open(path, "wb").write(plistlib.dumps(data, fmt=plistlib.FMT_BINARY))
+PYMAPTYPE
+run receipt-map-column-type 4 result "${WORK}/chinook.mad" --summary --json
+contains receipt-map-column-type-code "${WORK}/last.out" '"code":"E_GENERATION"'
+cp "${WORK}/map.good.mdcache" "${CACHE_DIR}/${MAP_NAME}"
+python3 -I - "${CACHE_DIR}/${MAP_NAME}" <<'PYMAPROWS'
+import plistlib, sys
+path = sys.argv[1]
+data = plistlib.load(open(path, "rb"))
+data["rowCounter"] = int(data.get("rowCounter", 0)) + 1
+open(path, "wb").write(plistlib.dumps(data, fmt=plistlib.FMT_BINARY))
+PYMAPROWS
+run receipt-map-rowcount 4 result "${WORK}/chinook.mad" --summary --json
+contains receipt-map-rowcount-code "${WORK}/last.out" '"code":"E_GENERATION"'
+cp "${WORK}/map.good.mdcache" "${CACHE_DIR}/${MAP_NAME}"
+cp "${WORK}/receipt.good-map.json" "${RECEIPT}"
+run receipt-map-restored 0 result "${WORK}/chinook.mad" --summary --json
+contains receipt-map-restored-ok "${WORK}/last.out" '"ok":true'
+
 # A failure after the engine wrote rows must roll back to the prior generation,
 # not merely report an error while leaving the new rows visible.
 if MAD_CLI_TEST_FAIL_RECEIPT=1 "${MAD}" refresh "${WORK}/chinook.mad" --json >"${WORK}/fault.out" 2>"${WORK}/fault.err"; then
@@ -682,6 +760,78 @@ contains result-pinned-generation "${WORK}/last.out" "\"generation\":\"${GEN_PIN
 run refresh-again-2 0 refresh "${WORK}/chinook.mad"
 run result-pinned-stale 4 result "${WORK}/chinook.mad" --generation "${GEN_PINNED}" --limit 1 --json
 contains result-pinned-stale-code "${WORK}/last.out" '"code":"E_GENERATION"'
+# An unavailable generation request preserves an existing destination, leaves the
+# cache and the report definition untouched, and never refreshes the report.
+printf 'keep result destination\n' >"${WORK}/pinned-result-dest.json"
+printf 'keep export destination\n' >"${WORK}/pinned-export-dest.csv"
+PINNED_TARGET_BEFORE="$(generation_of "${WORK}/chinook.mad")"
+PINNED_FILES_BEFORE="$(find "${CACHE_DIR}" -maxdepth 1 -type f -exec basename {} \; | sort | tr '\n' '?')"
+run result-pinned-unavailable-dest 4 result "${WORK}/chinook.mad" --generation "${GEN_PINNED}" --out "${WORK}/pinned-result-dest.json" --json
+contains result-pinned-unavailable-dest-code "${WORK}/last.out" '"code":"E_GENERATION"'
+run export-pinned-unavailable-dest 4 export "${WORK}/chinook.mad" --format csv --generation "${GEN_PINNED}" --out "${WORK}/pinned-export-dest.csv" --json
+contains export-pinned-unavailable-dest-code "${WORK}/last.out" '"code":"E_GENERATION"'
+PINNED_FILES_AFTER="$(find "${CACHE_DIR}" -maxdepth 1 -type f -exec basename {} \; | sort | tr '\n' '?')"
+if [[ "$(cat "${WORK}/pinned-result-dest.json")" == "keep result destination" && \
+	"$(cat "${WORK}/pinned-export-dest.csv")" == "keep export destination" && \
+	"$(generation_of "${WORK}/chinook.mad")" == "${PINNED_TARGET_BEFORE}" && \
+	"${PINNED_FILES_BEFORE}" == "${PINNED_FILES_AFTER}" ]]; then
+	pass pinned-unavailable-preserves-state
+else
+	fail pinned-unavailable-preserves-state "a failed generation request changed a destination, the cache or the generation"
+fi
+
+# Repeated publications prune generations that have left the receipt and its
+# one-publication grace, so the cache does not accumulate one row database per
+# refresh.  The current generation remains readable.
+for i in 1 2 3; do
+	run "generation-retention-refresh-${i}" 0 refresh "${WORK}/chinook.mad"
+done
+GENERATION_ROWS="$(find "${CACHE_DIR}" -maxdepth 1 -type f -name '*.maddb' | wc -l | tr -d ' ')"
+if [[ "${GENERATION_ROWS}" -ge 1 && "${GENERATION_ROWS}" -le 2 ]]; then
+	pass generations-bounded
+else
+	fail generations-bounded "expected at most two generation row files, found ${GENERATION_ROWS}"
+fi
+TELEMETRY_FILES="$(find "${CACHE_DIR}" -maxdepth 1 -type f -name '*.telemetry.json' | wc -l | tr -d ' ')"
+if [[ "${TELEMETRY_FILES}" -le 2 ]]; then
+	pass telemetry-bounded
+else
+	fail telemetry-bounded "expected at most two telemetry sidecars, found ${TELEMETRY_FILES}"
+fi
+# Pruning owns only cache generation files.  A foreign file that merely shares
+# a suffix and a directory with a generation-shaped name are left alone.
+FOREIGN_FILE="${CACHE_DIR}/foreign-notes.maddb"
+FOREIGN_DIR="${CACHE_DIR}/123e4567-e89b-12d3-a456-426614174000.maddb"
+printf 'keep\n' >"${FOREIGN_FILE}"
+mkdir -p "${FOREIGN_DIR}"
+run generation-prune-preserves-foreign-refresh 0 refresh "${WORK}/chinook.mad"
+if [[ -f "${FOREIGN_FILE}" && -d "${FOREIGN_DIR}" ]]; then
+	pass generation-prune-preserves-foreign
+else
+	fail generation-prune-preserves-foreign "generation pruning removed a foreign file or directory"
+fi
+rm -f "${FOREIGN_FILE}"
+rmdir "${FOREIGN_DIR}"
+# A killed staged write can leave SQLite's -journal/-wal/-shm companions beside a
+# generation that later stops being referenced.  They belong to that generation
+# token and are pruned with it; a foreign journal is left alone.
+ORPHAN_TOKEN="$(python3 -I -c 'import uuid; print(str(uuid.uuid4()).upper())')"
+for suffix in .maddb-journal .maddb-wal .maddb-shm; do
+	printf 'orphan\n' >"${CACHE_DIR}/${ORPHAN_TOKEN}${suffix}"
+done
+printf 'foreign\n' >"${CACHE_DIR}/foreign-notes.maddb-journal"
+run generation-prune-orphan-sidecars-refresh 0 refresh "${WORK}/chinook.mad"
+if [[ ! -e "${CACHE_DIR}/${ORPHAN_TOKEN}.maddb-journal" && \
+	! -e "${CACHE_DIR}/${ORPHAN_TOKEN}.maddb-wal" && \
+	! -e "${CACHE_DIR}/${ORPHAN_TOKEN}.maddb-shm" && \
+	-f "${CACHE_DIR}/foreign-notes.maddb-journal" ]]; then
+	pass generation-prune-orphan-sidecars
+else
+	fail generation-prune-orphan-sidecars "orphaned SQLite generation companions were not pruned cleanly"
+fi
+rm -f "${CACHE_DIR}/foreign-notes.maddb-journal"
+run retained-current-readable 0 result "${WORK}/chinook.mad" --limit 1 --json
+contains retained-current-ok "${WORK}/last.out" '"ok":true'
 
 # Two publishers serialize on the cache lock; whichever wins, the receipt and
 # the rows a reader sees must name the same complete generation.
@@ -762,6 +912,204 @@ run composition-marker-corrupt 4 result "${WORK}/composition.mad" --query 2 --js
 contains composition-marker-corrupt-code "${WORK}/last.out" '"code":"E_GENERATION"'
 mv "${WORK}/composition-marker.away" "${COMPOSITION_MARKER}"
 mv "${WORK}/composition-receipt.away" "${COMPOSITION_RECEIPT}"
+
+# A promotion of a composed preview publishes the root and each node; the same
+# session's node reads must then use the promoted node generations rather than
+# the saved publication's old ones or nothing at all.
+if python3 -I - "${MAD}" "${WORK}/composition.mad" >"${WORK}/composed-promotion.out" 2>&1 <<'PYCOMPOSEDPROMO'
+import json, os, subprocess, sys
+
+mad, document = sys.argv[1], sys.argv[2]
+
+class Client:
+    def __init__(self):
+        self.proc = subprocess.Popen([mad, "serve"], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                     stderr=subprocess.PIPE, text=True, bufsize=1)
+        self.next_id = 0
+    def request(self, method, params=None):
+        self.next_id += 1
+        self.proc.stdin.write(json.dumps({"id": self.next_id, "method": method, "params": params or {}}) + "\n")
+        self.proc.stdin.flush()
+        line = self.proc.stdout.readline()
+        assert line, self.proc.stderr.read()
+        return json.loads(line)
+    def close(self):
+        try:
+            self.request("shutdown")
+            self.proc.wait(timeout=10)
+        except Exception:
+            self.proc.kill()
+
+client = Client()
+handle = client.request("open", {"path": document})["result"]["handle"]
+layout = client.request("layout-model", {"handle": handle})["result"]
+detail = next(section["id"] for section in layout["sections"] if section.get("title") == "Report Detail")
+height = next(section["height"] for section in layout["sections"] if section.get("title") == "Report Detail")
+edited = client.request("set-section", {"handle": handle, "section": detail, "height": height + 10})
+assert edited.get("ok") is True, edited
+preview = client.request("refresh", {"handle": handle})
+assert preview.get("ok") is True and preview["result"]["published"] is False, preview
+root_preview = preview["result"]["generation"]
+saved = client.request("write", {"handle": handle, "out": document})
+assert saved.get("ok") is True and saved["result"].get("promoted") is True, saved
+info = client.request("document-info", {"handle": handle})["result"]
+assert info.get("sessionResult") is False and info.get("resultStale") is False, info
+root_result = client.request("node-result", {"handle": handle})
+assert root_result.get("ok") is True and root_result["result"]["generation"] == root_preview, root_result
+node_results = {}
+for query_id in (2, 3):
+    reply = client.request("node-result", {"handle": handle, "query": query_id})
+    assert reply.get("ok") is True, reply
+    node_results[query_id] = reply["result"]
+client.close()
+cache = os.path.dirname(json.loads(subprocess.run([mad, "inspect", document, "--json"], capture_output=True, text=True).stdout)["cache"]["path"])
+receipt = json.load(open(os.path.join(cache, "generation.json")))
+assert receipt["generation"] == root_preview, receipt
+for query_id, result in node_results.items():
+    entry = receipt["nodes"][str(query_id)]
+    assert result["generation"] == entry["generation"], (query_id, result["generation"], entry["generation"])
+    assert result["rowCount"] == entry["rowCount"], (query_id, result["rowCount"], entry["rowCount"])
+    fresh = subprocess.run([mad, "result", document, "--query", str(query_id), "--limit", "1", "--json"],
+                           capture_output=True, text=True)
+    assert fresh.returncode == 0 and json.loads(fresh.stdout)["rowCount"] == entry["rowCount"], fresh.stdout
+print("composed promotion checks passed")
+PYCOMPOSEDPROMO
+then
+	pass promotion-composed-nodes
+else
+	fail promotion-composed-nodes "$(tail -5 "${WORK}/composed-promotion.out")"
+fi
+
+# Promoting a complete session preview on Save publishes the new generation
+# through the same stable map, receipt and marker transaction as a refresh.
+# The saved session must then read that promoted generation, not its previous
+# cached rows; the stable map and receipt must agree.  A failed promotion keeps
+# the previous publication and leaves the preview readable.
+if python3 -I - "${MAD}" "${WORK}/promotion" >"${WORK}/promotion.out" 2>&1 <<'PYPROMOTION'
+import json, os, plistlib, sqlite3, subprocess, sys
+
+mad, work = sys.argv[1], sys.argv[2]
+os.makedirs(work, exist_ok=True)
+db = os.path.join(work, "sales.sqlite3")
+connection = sqlite3.connect(db)
+connection.executescript("""
+    CREATE TABLE sales(id INTEGER PRIMARY KEY, label TEXT, amount NUMERIC(10,2));
+    INSERT INTO sales VALUES (1, 'Café', 40.00), (2, NULL, 60.00), (3, '日本', 1234.50);
+""")
+connection.commit()
+connection.close()
+bindings = os.path.join(work, "bindings.json")
+json.dump({"sales": {"driver": "sqlite3", "file": db}}, open(bindings, "w"))
+program = os.path.join(work, "sales.madql")
+open(program, "w").write(
+    "MADQL 1;\nSOURCE sales;\nQUERY sales ON sales AS\n"
+    "  SELECT s.id, s.label, s.amount FROM sales AS s ORDER BY s.id ASC;\n"
+    "ROOT sales;\n")
+schema = os.path.join(work, "schema.json")
+document = os.path.join(work, "sales.mad")
+
+def run(*args):
+    return subprocess.run([mad] + list(args), capture_output=True, text=True)
+
+def must(*args):
+    result = run(*args)
+    assert result.returncode == 0, (args, result.returncode, result.stdout, result.stderr)
+    return result
+
+must("sources", "capture", "--bindings", bindings, "--source", "sales", "--out", schema, "--json")
+must("madql", "save", program, "--bindings", bindings, "--snapshot", schema, "--out", document, "--json")
+must("refresh", document, "--json")
+info = json.loads(must("inspect", document, "--json").stdout)
+cache = os.path.dirname(info["cache"]["path"])
+stable = info["cache"]["path"]
+
+class Client:
+    def __init__(self, env=None):
+        self.proc = subprocess.Popen([mad, "serve"], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                     stderr=subprocess.PIPE, text=True, bufsize=1, env=env)
+        self.next_id = 0
+    def request(self, method, params=None):
+        self.next_id += 1
+        self.proc.stdin.write(json.dumps({"id": self.next_id, "method": method, "params": params or {}}) + "\n")
+        self.proc.stdin.flush()
+        line = self.proc.stdout.readline()
+        assert line, self.proc.stderr.read()
+        return json.loads(line)
+    def close(self):
+        try:
+            self.request("shutdown")
+            self.proc.wait(timeout=10)
+        except Exception:
+            self.proc.kill()
+
+client = Client()
+handle = client.request("open", {"path": document})["result"]["handle"]
+query_model = client.request("query-model", {"handle": handle})["result"]
+fields = query_model["tables"][0]["fields"]
+id_field = next(field["id"] for field in fields if field["name"] == "id")
+added = client.request("add-predicate", {"handle": handle, "leftField": id_field, "operator": 0, "value": "1"})
+assert added.get("ok") is True, added
+preview = client.request("refresh", {"handle": handle})
+assert preview.get("ok") is True and preview["result"]["published"] is False, preview
+assert preview["result"]["rowCount"] == 1, preview
+promoted_generation = preview["result"]["generation"]
+before_preview = client.request("node-result", {"handle": handle})
+assert before_preview.get("ok") is True and before_preview["result"]["rowCount"] == 1, before_preview
+saved = client.request("write", {"handle": handle, "out": document})
+assert saved.get("ok") is True and saved["result"].get("promoted") is True, saved
+promoted_info = client.request("document-info", {"handle": handle})["result"]
+assert promoted_info.get("sessionResult") is False and promoted_info.get("resultStale") is False, promoted_info
+after_promote = client.request("node-result", {"handle": handle})
+assert after_promote.get("ok") is True, after_promote
+assert after_promote["result"]["generation"] == promoted_generation, after_promote
+assert after_promote["result"]["rowCount"] == 1, after_promote
+exported = client.request("export", {"handle": handle, "format": "csv"})
+assert exported.get("ok") is True and len(exported["result"]["data"].splitlines()) == 2, exported
+client.close()
+
+receipt = json.load(open(os.path.join(cache, "generation.json")))
+assert receipt["generation"] == promoted_generation and receipt["rowCount"] == 1, receipt
+stable_map = plistlib.load(open(stable, "rb"))
+assert stable_map.get("urlFastCache") == promoted_generation + ".maddb", stable_map
+independent = must("result", document, "--limit", "5", "--format", "csv").stdout
+assert len(independent.splitlines()) == 2, independent
+inspected = json.loads(must("inspect", document, "--json").stdout)
+assert inspected["cache"].get("available") is True and inspected["cache"].get("generation") == promoted_generation, inspected
+
+receipt_snapshot = open(os.path.join(cache, "generation.json"), "rb").read()
+stable_snapshot = open(stable, "rb").read()
+environment = dict(os.environ)
+environment["MAD_CLI_TEST_FAIL_RECEIPT"] = "1"
+failing = Client(env=environment)
+handle = failing.request("open", {"path": document})["result"]["handle"]
+layout = failing.request("layout-model", {"handle": handle})["result"]
+detail = next(section["id"] for section in layout["sections"] if section.get("title") == "Report Detail")
+current_height = next(section["height"] for section in layout["sections"] if section.get("title") == "Report Detail")
+layout_changed = failing.request("set-section", {"handle": handle, "section": detail,
+                                                 "height": current_height + 10})
+assert layout_changed.get("ok") is True, layout_changed
+preview2 = failing.request("refresh", {"handle": handle})
+assert preview2.get("ok") is True and preview2["result"]["published"] is False, preview2
+failed_generation = preview2["result"]["generation"]
+failed_save = failing.request("write", {"handle": handle, "out": document})
+assert failed_save.get("ok") is True and failed_save["result"].get("promoted") is False, failed_save
+assert "promotionError" in failed_save["result"], failed_save
+failed_info = failing.request("document-info", {"handle": handle})["result"]
+assert failed_info.get("sessionResult") is True and failed_info.get("resultStale") is False, failed_info
+preview_read = failing.request("node-result", {"handle": handle})
+assert preview_read.get("ok") is True and preview_read["result"]["generation"] == failed_generation, preview_read
+failing.close()
+assert open(os.path.join(cache, "generation.json"), "rb").read() == receipt_snapshot
+assert open(stable, "rb").read() == stable_snapshot
+assert not any(name.startswith(failed_generation) for name in os.listdir(cache))
+print("promotion checks passed")
+PYPROMOTION
+then
+	pass promotion-stable-map-and-session
+	pass promotion-failure-preserves-publication
+else
+	fail promotion-stable-map-and-session "$(tail -5 "${WORK}/promotion.out")"
+fi
 
 # Export preflight happens before the live refresh.  A bad destination must
 # leave the existing generation untouched.
@@ -882,6 +1230,25 @@ if [[ -z "$(find "${WORK}" -maxdepth 1 -name '.mad-export-*' -print -quit)" ]]; 
 	pass export-overwrite-no-staging
 else
 	fail export-overwrite-no-staging "a staging file was left behind"
+fi
+
+# A symbolic link to the document is the document: writing through either
+# spelling must be refused before anything is replaced.
+LINK_TARGET_HASH="$(hash_of "${WORK}/chinook.mad")"
+if ln -s "${WORK}/chinook.mad" "${WORK}/chinook-link.mad" 2>/dev/null && [[ -L "${WORK}/chinook-link.mad" ]]; then
+	run export-symlink-input-1 1 export "${WORK}/chinook-link.mad" --format csv --out "${WORK}/chinook.mad" --json
+	contains export-symlink-input-code-1 "${WORK}/last.out" '"code":"E_USAGE"'
+	run export-symlink-input-2 1 export "${WORK}/chinook.mad" --format csv --cached --out "${WORK}/chinook-link.mad" --json
+	contains export-symlink-input-code-2 "${WORK}/last.out" '"code":"E_USAGE"'
+	run export-symlink-input-3 1 result "${WORK}/chinook.mad" --limit 1 --out "${WORK}/chinook-link.mad" --json
+	contains export-symlink-input-code-3 "${WORK}/last.out" '"code":"E_USAGE"'
+	if [[ "$(hash_of "${WORK}/chinook.mad")" == "${LINK_TARGET_HASH}" && -L "${WORK}/chinook-link.mad" ]]; then
+		pass export-symlink-preserves-document
+	else
+		fail export-symlink-preserves-document "a symlink alias overwrote the document or its link"
+	fi
+else
+	printf 'skip symlink alias creation is unavailable\n'
 fi
 
 # --- Transport capability refusals ----------------------------------------

@@ -18,6 +18,14 @@
 
 #import <MADFoundation/madlog.h>
 
+// Keep the db-lib RPC objects in the linked FreeTDS static framework so
+// MADTdsClient can bind sp_executesql parameters without duplicating FreeTDS.
+static void * const MADTdsRemoteProcedureSymbols[] __attribute__((used)) = {
+	(void *)&dbrpcinit,
+	(void *)&dbrpcparam,
+	(void *)&dbrpcsend,
+};
+
 int err_handler(DBPROCESS *, int, int, int, char *, char *);
 int err_handler(DBPROCESS *__unused dbproc, int severity, int dberr, int oserr, char *dberrstr, char *oserrstr) {
 
@@ -91,6 +99,7 @@ int err_handler(DBPROCESS *__unused dbproc, int severity, int dberr, int oserr, 
 	DBSETLUSER(login, u);
 	DBSETLPWD(login, p);
 	DBSETLDBNAME(login, c);
+	DBSETLCHARSET(login, "UTF-8");
 
 	NSString *serverSpec = [NSString stringWithFormat:@"%@:%d", self.hostname, self.port];
 	self.dbProcess = dbopen(login, [serverSpec UTF8String]);

@@ -46,6 +46,7 @@
 #import <MAD/MADOperationRefresh.h>
 #import <MAD/MADQueryFull.h>
 #import <MAD/MADReportExporting.h>
+#import <MAD/MADRefreshTelemetry.h>
 #import <MAD/MADReportExporterRegistry.h>
 #import <MAD/MADReportExportSource.h>
 #import <MAD/RptqDocument.h>
@@ -63,6 +64,13 @@
 #include <math.h>
 #include <stdio.h>
 #include <string.h>
+#if defined(_WIN32)
+#include <process.h>
+#define MADCLIServeProcessIdentifier() ((long)_getpid())
+#else
+#include <unistd.h>
+#define MADCLIServeProcessIdentifier() ((long)getpid())
+#endif
 #import <MADFoundation/MADDataType.h>
 
 #import <MAD/MADDatabase+Constructor.h>
@@ -72,6 +80,7 @@
 #import <MADAPI/MADConnectionsPropertiesProtocol.h>
 #import <MADAPI/MADDatabaseConnectionsPropertiesURLProtocol.h>
 #import <MADSqlite3/MADDatabaseConnectionSqlite3.h>
+#import <MADSqlite3/MADDataTableFast.h>
 #import <MADMySQL/MADDatabaseConnectionMySql.h>
 #import <MADTdsClient/MADDatabaseConnectionSQLServer.h>
 #import <MADPostgres/MADDatabaseConnectionPostgres.h>
@@ -125,6 +134,9 @@
 #include <fcntl.h>
 #include <windows.h>
 #endif
+
+static void MADCLIServeCloseResultConnections(MADDataResult *root,
+											  NSDictionary<NSNumber *, MADDataResult *> *nodes);
 
 static NSString * const MADCLIServeMethodOpen		= @"open";
 static NSString * const MADCLIServeMethodDescribe	= @"describe";
@@ -231,10 +243,72 @@ static NSString * const MADCLIServeMethodRecoveryAdopt		= @"recovery-adopt";
 /// process-local on purpose: a recovered context's changeRevision is not
 /// comparable with the previous process's counter.
 @property (nonatomic) NSUInteger recoveryCheckpointRevision;
+/// Result generations this open session still holds in memory, mapped to the
+/// durable pin marker that keeps each until the session drops it or exits.
+@property (nonatomic, strong, nullable) NSMutableDictionary<NSString *, NSString *> *pinnedGenerationFiles;
+/// Per-handle marker suffix so two handles of one document, or two sessions in
+/// one process, never share a pin marker.
+@property (nonatomic, copy, nullable) NSString *pinOwnerToken;
 @end
 
 @implementation MADCLIServeDocument
+
+- (void)dealloc {
+	for (NSString *identifier in _pinnedGenerationFiles) {
+		MADRefreshReleaseProtectedGeneration(identifier);
+		NSString *path = _pinnedGenerationFiles[identifier];
+		if (path.length > 0) [[NSFileManager defaultManager] removeItemAtPath: path error: NULL];
+	}
+}
+
 @end
+
+static void MADCLIServeSyncProtectedGenerations(MADCLIServeDocument *entry) {
+	if (entry == nil) return;
+	id <MADDocumentDataProtocol> document = entry.document.document;
+	NSMutableSet<NSString *> *current = [NSMutableSet set];
+	NSString *rootIdentifier = document.currentResult.identifier;
+	if (rootIdentifier.length > 0) [current addObject: rootIdentifier];
+	for (NSNumber *key in document.nodeResults) {
+		NSString *identifier = document.nodeResults[key].identifier;
+		if (identifier.length > 0) [current addObject: identifier];
+	}
+	NSMutableDictionary<NSString *, NSString *> *pinned = entry.pinnedGenerationFiles;
+	if (pinned == nil) {
+		pinned = [NSMutableDictionary dictionary];
+		entry.pinnedGenerationFiles = pinned;
+	}
+	NSString *directory = document.urlDataTableCache.URLByDeletingLastPathComponent.path;
+	NSFileManager *fileManager = [NSFileManager defaultManager];
+	for (NSString *identifier in [pinned.allKeys copy]) {
+		NSString *path = pinned[identifier];
+		BOOL inCurrentDirectory = directory.length > 0 &&
+			[path.stringByDeletingLastPathComponent isEqualToString: directory];
+		BOOL markerExists = path.length > 0 && [fileManager fileExistsAtPath: path];
+		if ([current containsObject: identifier] && inCurrentDirectory && markerExists) continue;
+		// Drop the generation, or move its marker when the session's cache
+		// directory changed (preview promotion or Save As rebind) or the
+		// marker disappeared; a stale path would not protect the new cache.
+		MADRefreshReleaseProtectedGeneration(identifier);
+		if (path.length > 0) [fileManager removeItemAtPath: path error: NULL];
+		[pinned removeObjectForKey: identifier];
+	}
+	if (directory.length == 0) return;
+	if (entry.pinOwnerToken.length == 0) entry.pinOwnerToken = NSUUID.UUID.UUIDString;
+	long pid = MADCLIServeProcessIdentifier();
+	for (NSString *identifier in current) {
+		if (pinned[identifier] != nil) continue;
+		if (identifier.length != 36 || [identifier rangeOfString: @"/"].location != NSNotFound) continue;
+		NSString *name = [NSString stringWithFormat: @".mad-serve-pin-%@-%ld-%@",
+			identifier, pid, entry.pinOwnerToken];
+		NSString *path = [directory stringByAppendingPathComponent: name];
+		if (![fileManager createFileAtPath: path contents: [NSData data] attributes: nil]) continue;
+		pinned[identifier] = path;
+		// Retain only after the durable marker exists, so a failed marker
+		// creation neither leaks the in-process retain nor looks pinned.
+		MADRefreshRetainProtectedGeneration(identifier);
+	}
+}
 
 static void MADCLIServeBeginRecovery(MADCLIServeDocument *entry) {
 	if (entry.recoveryStore == nil) entry.recoveryStore = [MADDocumentRecoveryStore defaultStore];
@@ -1253,8 +1327,10 @@ static void MADCLIServeRefresh(NSDictionary *params, NSMutableDictionary <NSNumb
 		if ([document conformsToProtocol: @protocol(MADDocumentSessionCacheConfiguration)]) {
 			[(id <MADDocumentSessionCacheConfiguration>)document setSessionCacheDirectory: nil];
 		}
-		MADCLIRemoveSessionCache(entry.sessionCacheURL);
-		entry.sessionCacheURL = nil;
+		MADCLIServeCloseResultConnections(document.currentResult, document.nodeResults);
+		if (MADCLIRemoveSessionCache(entry.sessionCacheURL)) {
+			entry.sessionCacheURL = nil;
+		}
 	}
 
 	// The cap is a property of this refresh only; the stored definition keeps
@@ -1281,6 +1357,7 @@ static void MADCLIServeRefresh(NSDictionary *params, NSMutableDictionary <NSNumb
 	entry.queryRevisionAtRefresh = document.storeContext.queryChangeRevision;
 	entry.hasDefinitionRevisionAtRefresh = YES;
 	entry.sessionResultStale = NO;
+	MADCLIServeSyncProtectedGenerations(entry);
 	// A complete preview of the working definition is the only preview safe to
 	// promote after a save.  A capped, endpoint-overridden or transport-
 	// overridden result remains a private session result by construction.
@@ -1309,7 +1386,28 @@ static BOOL MADCLIServeLoadPublicationIfNeeded(MADCLIServeDocument *entry,
 											   NSError **error) {
 	if (manifestOut != NULL) *manifestOut = nil;
 	id <MADDocumentDataProtocol> document = entry.document.document;
-	if (document.currentResult != nil) return YES;
+	if (document.currentResult != nil) {
+		// A result already installed from the shared publication (after a
+		// promotion or a clean refresh) still needs the receipt's manifest so a
+		// node read can install its retained generation.  A session preview is
+		// self-contained and must not borrow the saved receipt's nodes.
+		if (manifestOut == NULL || entry.sessionCacheURL != nil) {
+			MADCLIServeSyncProtectedGenerations(entry);
+			return YES;
+		}
+		NSError *receiptError = nil;
+		NSDictionary *manifest = nil;
+		MADCLIReceiptState state = MADCLIReadReceipt(document, &manifest, &receiptError);
+		if (state == MADCLIReceiptStateInvalid) {
+			if (error) *error = receiptError;
+			return NO;
+		}
+		if (state == MADCLIReceiptStateValid && MADCLIDocumentSupportsGenerationReceipts(document)) {
+			*manifestOut = manifest;
+		}
+		MADCLIServeSyncProtectedGenerations(entry);
+		return YES;
+	}
 	NSError *receiptError = nil;
 	NSDictionary *manifest = nil;
 	MADCLIReceiptState state = MADCLIReadReceipt(document, &manifest, &receiptError);
@@ -1327,6 +1425,9 @@ static BOOL MADCLIServeLoadPublicationIfNeeded(MADCLIServeDocument *entry,
 	} else {
 		[document resetCache];
 	}
+	// Pin the loaded root immediately: a competing publisher may prune it while
+	// this request is still reading rows or exporting.
+	MADCLIServeSyncProtectedGenerations(entry);
 	// The rows just loaded are the saved definition's.  Keep the definition
 	// baseline captured when the session opened: an edit before the first load
 	// must not be adopted as the loaded rows' identity.
@@ -1375,17 +1476,20 @@ static BOOL MADCLIServeResultIsCurrent(MADCLIServeDocument *entry, NSError **err
 /// Installs the requested node's retained generation when the session only has
 /// the root loaded.  A legacy cache has no node map, so the read stays "not
 /// refreshed" rather than substituting the root's rows.
-static void MADCLIServeInstallNodeGeneration(id <MADDocumentDataProtocol> document,
+static void MADCLIServeInstallNodeGeneration(MADCLIServeDocument *entry,
 											 RptqQuery *query,
 											 RptqDocument *model,
 											 NSDictionary *manifest) {
 	if (manifest == nil || query == nil || [query isLayoutRootInDocument: model]) return;
+	id <MADDocumentDataProtocol> document = entry.document.document;
 	if (document.nodeResults[@(query.identifier)] != nil) return;
 	NSDictionary *nodes = manifest[@"nodes"];
 	if (![nodes isKindOfClass: [NSDictionary class]]) return;
 	NSString *token = nodes[@(query.identifier).stringValue][@"generation"];
 	if ([token isKindOfClass: [NSString class]] && token.length > 0) {
-		MADCLIInstallGeneration(document, manifest, token, NULL);
+		if (MADCLIInstallGeneration(document, manifest, token, NULL)) {
+			MADCLIServeSyncProtectedGenerations(entry);
+		}
 	}
 }
 
@@ -1413,7 +1517,7 @@ static void MADCLIServeNodeResult(NSDictionary *params, NSMutableDictionary <NSN
 		MADCLIServeWriteError(requestID, MADCLIExitQueryFailed, MADCLIDescriptionForError(error));
 		return;
 	}
-	MADCLIServeInstallNodeGeneration(document, query, document.activeDocumentModel, manifest);
+	MADCLIServeInstallNodeGeneration(entry, query, document.activeDocumentModel, manifest);
 	if (!MADCLIServeResultIsCurrent(entry, &error)) {
 		MADCLIServeWriteError(requestID, MADCLIExitQueryFailed, MADCLIDescriptionForError(error));
 		return;
@@ -1669,6 +1773,7 @@ static void MADCLIServeExport(NSDictionary *params, NSMutableDictionary <NSNumbe
 					receiptError.localizedDescription ?: @"The reviewed generation is no longer available.");
 				return;
 			}
+			MADCLIServeSyncProtectedGenerations(entry);
 			reviewed = rootNode ? document.currentResult : document.nodeResults[@(query.identifier)];
 			if (![reviewed.identifier isEqualToString: requestedGeneration]) {
 				MADCLIServeWriteError(requestID, MADCLIExitQueryFailed,
@@ -1682,7 +1787,7 @@ static void MADCLIServeExport(NSDictionary *params, NSMutableDictionary <NSNumbe
 			MADCLIServeWriteError(requestID, MADCLIExitQueryFailed, MADCLIDescriptionForError(cacheError));
 			return;
 		}
-		MADCLIServeInstallNodeGeneration(document, query, document.activeDocumentModel, exportManifest);
+		MADCLIServeInstallNodeGeneration(entry, query, document.activeDocumentModel, exportManifest);
 	}
 	if (!MADCLIServeResultIsCurrent(entry, &cacheError)) {
 		MADCLIServeWriteError(requestID, MADCLIExitQueryFailed, MADCLIDescriptionForError(cacheError));
@@ -1835,6 +1940,15 @@ static BOOL MADCLIServeInstallResults(id<MADDocumentDataProtocol> source,
 	return MADCLIServeInstallCapturedResults(source.currentResult, source.nodeResults, destination, error);
 }
 
+/// Closes the SQLite handles of a captured session result before its temporary
+/// session directory is removed.  Windows cannot unlink a file an open handle
+/// still owns; the published copies live in the shared cache.
+static void MADCLIServeCloseResultConnections(MADDataResult *root,
+											  NSDictionary<NSNumber *, MADDataResult *> *nodes) {
+	[root.dataTable closeConnections];
+	for (MADDataResult *node in nodes.allValues) [node.dataTable closeConnections];
+}
+
 static void MADCLIServeWriteCopy(NSDictionary *params, NSMutableDictionary <NSNumber *, MADCLIServeDocument *> *documents, id requestID) {
 	MADCLIServeDocument *entry = MADCLIServeLookup(params, documents, requestID);
 	if (entry == nil) return;
@@ -1926,6 +2040,7 @@ static void MADCLIServeWriteCopy(NSDictionary *params, NSMutableDictionary <NSNu
 	}
 	BOOL promoted = NO;
 	NSString *promotionFailure = nil;
+	NSString *reloadFailure = nil;
 
 	BOOL reproducible = [params[@"reproducible"] isKindOfClass: [NSNumber class]] && [params[@"reproducible"] boolValue];
 	if (![document writeToURL: outURL reproducible: reproducible error: &error]) {
@@ -1950,10 +2065,23 @@ static void MADCLIServeWriteCopy(NSDictionary *params, NSMutableDictionary <NSNu
 				NSError *promotionError = nil;
 				promoted = MADCLIPublishExistingResultWithReceipt(document, savedFingerprint, &promotionError);
 				if (promoted) {
-					MADCLIRemoveSessionCache(entry.sessionCacheURL);
-					entry.sessionCacheURL = nil;
 					[document resetCache];
-					MADCLIServeLoadPublicationIfNeeded(entry, NULL, NULL);
+					NSError *reloadError = nil;
+					BOOL reloaded = MADCLIServeLoadPublicationIfNeeded(entry, NULL, &reloadError);
+					if (reloaded) {
+						MADCLIServeCloseResultConnections(previewRoot, previewNodes);
+						if (MADCLIRemoveSessionCache(entry.sessionCacheURL)) {
+							entry.sessionCacheURL = nil;
+						}
+					} else {
+						// The publication committed, but the session could not reload it.
+						// Keep the still-readable preview and report both facts.
+						reloadFailure = MADCLIDescriptionForError(reloadError) ?: @"The published result could not be reloaded.";
+						if ([document conformsToProtocol: @protocol(MADDocumentSessionCacheConfiguration)]) {
+							[(id <MADDocumentSessionCacheConfiguration>)document setSessionCacheDirectory: entry.sessionCacheURL];
+						}
+						MADCLIServeInstallCapturedResults(previewRoot, previewNodes, document, NULL);
+					}
 					entry.definitionDigestAtRefresh = savedFingerprint;
 					entry.definitionRevisionAtRefresh = document.storeContext.changeRevision;
 					entry.queryRevisionAtRefresh = document.storeContext.queryChangeRevision;
@@ -1996,6 +2124,8 @@ static void MADCLIServeWriteCopy(NSDictionary *params, NSMutableDictionary <NSNu
 					outPath, MADCLIDescriptionForError(rebindError)]);
 			return;
 		}
+		MADDataResult *previewRoot = protocolDocument.currentResult;
+		NSDictionary<NSNumber *, MADDataResult *> *previewNodes = [protocolDocument.nodeResults copy];
 		BOOL installed = previewEligible && MADCLIServeInstallResults(protocolDocument, rebound.document, NULL);
 		NSString *savedFingerprint = MADCLIDocumentFingerprint(outURL, NULL);
 		if (installed) {
@@ -2012,10 +2142,21 @@ static void MADCLIServeWriteCopy(NSDictionary *params, NSMutableDictionary <NSNu
 		entry.hasDefinitionRevisionAtRefresh = YES;
 		entry.sessionResultStale = NO;
 		if (promoted) {
-			MADCLIRemoveSessionCache(entry.sessionCacheURL);
-			entry.sessionCacheURL = nil;
 			[(id)rebound.document resetCache];
-			MADCLIServeLoadPublicationIfNeeded(entry, NULL, NULL);
+			NSError *reloadError = nil;
+			BOOL reloaded = MADCLIServeLoadPublicationIfNeeded(entry, NULL, &reloadError);
+			if (reloaded) {
+				MADCLIServeCloseResultConnections(previewRoot, previewNodes);
+				if (MADCLIRemoveSessionCache(entry.sessionCacheURL)) {
+					entry.sessionCacheURL = nil;
+				}
+			} else {
+				reloadFailure = MADCLIDescriptionForError(reloadError) ?: @"The published result could not be reloaded.";
+				if ([rebound.document conformsToProtocol: @protocol(MADDocumentSessionCacheConfiguration)]) {
+					[(id <MADDocumentSessionCacheConfiguration>)rebound.document setSessionCacheDirectory: entry.sessionCacheURL];
+				}
+				MADCLIServeInstallCapturedResults(previewRoot, previewNodes, rebound.document, NULL);
+			}
 		} else if (installed) {
 			// The preview is complete and still readable; only its publication
 			// failed.  Keep it in the session and require a refresh to publish.
@@ -2025,8 +2166,10 @@ static void MADCLIServeWriteCopy(NSDictionary *params, NSMutableDictionary <NSNu
 		} else if (entry.sessionCacheURL != nil) {
 			// An ineligible preview cannot be associated with the file under its
 			// new path; the next refresh publishes the saved definition.
-			MADCLIRemoveSessionCache(entry.sessionCacheURL);
-			entry.sessionCacheURL = nil;
+			MADCLIServeCloseResultConnections(previewRoot, previewNodes);
+			if (MADCLIRemoveSessionCache(entry.sessionCacheURL)) {
+				entry.sessionCacheURL = nil;
+			}
 		}
 		entry.sessionResultPromotable = NO;
 		// Session-only settings follow the session across an explicit Save As.
@@ -2048,6 +2191,7 @@ static void MADCLIServeWriteCopy(NSDictionary *params, NSMutableDictionary <NSNu
 										@"bytes": attributes[NSFileSize] ?: @0,
 										@"promoted": @(promoted) } mutableCopy];
 	if (promotionFailure.length > 0) response[@"promotionError"] = promotionFailure;
+	if (reloadFailure.length > 0) response[@"reloadError"] = reloadFailure;
 	MADCLIServeWriteResult(requestID, response);
 }
 
@@ -4521,6 +4665,9 @@ static BOOL MADCLIServeDispatch(NSDictionary *request, NSMutableDictionary <NSNu
 		MADCLIServeWriteError(requestID, MADCLIExitUsage,
 			[NSString stringWithFormat: @"engine error: %@", exception.reason ?: exception.name]);
 	}
+	for (MADCLIServeDocument *entry in documents.allValues) {
+		MADCLIServeSyncProtectedGenerations(entry);
+	}
 
 	return NO;
 }
@@ -4569,6 +4716,10 @@ static MADCLIExitCode MADCLIRunServe(void) {
 	// End-of-file or shutdown: leave nothing running behind the process.  A
 	// session result is a purgeable preview and is removed with its session.
 	for (MADCLIServeDocument *entry in documents.allValues) {
+		if (entry.sessionCacheURL != nil) {
+			id <MADDocumentDataProtocol> document = entry.document.document;
+			MADCLIServeCloseResultConnections(document.currentResult, document.nodeResults);
+		}
 		MADCLIRemoveSessionCache(entry.sessionCacheURL);
 	}
 	[documents removeAllObjects];

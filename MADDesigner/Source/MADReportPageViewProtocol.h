@@ -11,6 +11,8 @@
 
 #import <MAD/MADPrintPageRenderer.h>
 
+@class MADReportPageView;
+
 @protocol MADReportPageViewProtocol <NSObject>
   @required
 	- (NSUInteger)pageNumber;
@@ -20,6 +22,9 @@
 	- (NSURL * _Nonnull)documentURL;
   @optional
 	- (NSUInteger)numberOfPages;
+	- (void)reportPageView:(MADReportPageView * _Nonnull)pageView
+	  didFailToRenderPage:(NSUInteger)pageNumber
+					error:(NSError * _Nonnull)error;
 @end
 
 #endif /* MADReportPageViewProtocol_h */

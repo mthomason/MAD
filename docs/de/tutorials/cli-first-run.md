@@ -312,8 +312,7 @@ Sie es einmal aus. Ein zweiter Lauf scheitert an `--no-clobber`, statt das gepr�
 Der aktuelle Branch `master` implementiert Stage 1 und die schmale Stage-2-Verfassung — `madql
 save`, `emit` und `apply`, `layout`, Quellenmigration, `labels`, `compose` und `diff` —, aber
 kein getaggtes Release enthält sie: Das jüngste stabile Release v0.8.0 liegt vor beiden Stages.
-Jobs, die interaktive Shell und MCP bleiben Stage 3. Parameter (`--param`) werden
-zurückgewiesen. Verwaltete Netzwerkquellen verwenden standardmäßig `verify-full`, und jede
+Jobs, die interaktive Shell und MCP bleiben Stage 3. Eigenständige MADQL-Befehle akzeptieren typisierte Laufzeitparameter über `--param` und `--params`; Befehle des Bearbeitungsprofils weisen sie weiterhin zurück. Verwaltete Netzwerkquellen verwenden standardmäßig `verify-full`, und jede
 Aktualisierung und jeder Export verwendet dieselbe verwaltete Richtlinie. Eine Aktualisierung
 nicht gespeicherter oder vorübergehend überschriebener Arbeit ist eine Sitzungsvorschau: Sie
 speichert das Dokument nicht und ersetzt sein veröffentlichtes Ergebnis nicht.

@@ -40,6 +40,86 @@ static NSString *MADReportExporterHTMLTypeToken(NSString *, NSString *);
 static NSString *MADReportExporterCSSAlignment(MADHorizontalAlignment);
 static NSString *MADReportExporterFontName(NSString *);
 
+static const NSUInteger MADReportExporterHTMLSinkFlushThreshold = 262144;
+
+// One export's bytes stream through a bounded UTF-8 buffer to the writer, so a
+// report with many pages never holds its whole HTML text in memory.
+@interface MADReportExporterHTMLSink : NSObject
+@property (nonatomic, strong) MADReportExportWriter *writer;
+@property (nonatomic, strong) NSMutableString *buffer;
+@property (nonatomic, strong, nullable) NSError *error;
+@property (nonatomic) BOOL finished;
+- (instancetype)initWithWriter:(MADReportExportWriter *)writer;
+- (void)appendString:(NSString *)string;
+- (void)appendFormat:(NSString *)format, ... NS_FORMAT_FUNCTION(1, 2);
+- (BOOL)finishWithError:(NSError * _Nullable __autoreleasing *)error;
+- (void)cancel;
+@end
+
+@implementation MADReportExporterHTMLSink
+
+- (instancetype)initWithWriter:(MADReportExportWriter *)writer {
+	if (self = [super init]) {
+		_writer = writer;
+		_buffer = [[NSMutableString alloc] initWithCapacity: MADReportExporterHTMLSinkFlushThreshold];
+	}
+	return self;
+}
+
+- (void)flushChunk {
+	if (self.writer == nil || self.error != nil || self.buffer.length == 0) return;
+	NSData *data = [self.buffer dataUsingEncoding: NSUTF8StringEncoding];
+	if (data == nil) {
+		self.error = [NSError errorWithDomain: @"MADReportExport" code: 1
+									   userInfo: @{ NSLocalizedDescriptionKey:
+			NSLocalizedString(@"The export could not be encoded as UTF-8.", @"Error when the exported text cannot be encoded.") }];
+		return;
+	}
+	[self.buffer setString: @""];
+	NSError *writeError = nil;
+	if (![self.writer writeData: data error: &writeError]) {
+		self.error = writeError ?: [NSError errorWithDomain: @"MADReportExport" code: 5
+			userInfo: @{ NSLocalizedDescriptionKey: NSLocalizedString(@"The export could not be written.", @"Error when a streamed export write fails without a more specific error.") }];
+	}
+}
+
+- (void)appendString:(NSString *)string {
+	if (self.error != nil || self.finished || string.length == 0) return;
+	[self.buffer appendString: string];
+	if (self.buffer.length >= MADReportExporterHTMLSinkFlushThreshold) [self flushChunk];
+}
+
+- (void)appendFormat:(NSString *)format, ... {
+	if (self.error != nil || self.finished) return;
+	va_list arguments;
+	va_start(arguments, format);
+	NSString *text = [[NSString alloc] initWithFormat: format arguments: arguments];
+	va_end(arguments);
+	[self appendString: text];
+}
+
+- (BOOL)finishWithError:(NSError * _Nullable __autoreleasing *)error {
+	if (self.finished) {
+		if (error) *error = self.error;
+		return self.error == nil;
+	}
+	self.finished = YES;
+	if (self.error == nil) [self flushChunk];
+	if (self.error != nil) {
+		[self.writer cancel];
+		if (error) *error = self.error;
+		return NO;
+	}
+	return [self.writer finishWithError: error];
+}
+
+- (void)cancel {
+	if (self.writer != nil && !self.finished) [self.writer cancel];
+	self.finished = YES;
+}
+
+@end
+
 @implementation MADReportExporterHTML
 
 + (void)load {
@@ -123,7 +203,9 @@ static NSString *MADReportExporterFontName(NSString *);
 	CGRect trimBox = [MADReportPageBuilder pageTrimBoxForDocument: renderDocument];
 	MADReportFormatter *reportFormatter = renderDocument.reportFormatter;
 
-	NSMutableString *html = [[NSMutableString alloc] init];
+	MADReportExportWriter *writer = [MADReportExportWriter streamingWriterToURL: url error: error];
+	if (writer == nil) return NO;
+	MADReportExporterHTMLSink *html = [[MADReportExporterHTMLSink alloc] initWithWriter: writer];
 	[html appendString: @"<!doctype html>\n<html lang=\"en\">\n<head>\n<meta charset=\"utf-8\">\n"];
 	[html appendFormat: @"<title>%@</title>\n", [MADReportExporterHTML escapedString: renderDocument.filename]];
 	[html appendString: @"<style>\n"];
@@ -145,12 +227,14 @@ static NSString *MADReportExporterFontName(NSString *);
 
 	NSUInteger pageIndex = 0;
 	for (pageIndex = 0; pageIndex < reportFormatter.numberOfPages; pageIndex++) {
+		if (html.error != nil) break;
 		MADReportPageRepresentation *page = nil;
 		NSError *pageError = nil;
 		@autoreleasepool {
 			page = [builder buildPageAtIndex: pageIndex inPageRect: trimBox draw: NULL error: &pageError];
 		}
 		if (page == nil) {
+			[html cancel];
 			if (error) {
 				*error = pageError ?: [NSError errorWithDomain: @"MADReportExport"
 														  code: 5
@@ -159,17 +243,25 @@ static NSString *MADReportExporterFontName(NSString *);
 			}
 			return NO;
 		}
-		[self appendPage: page index: pageIndex pageSize: pageBounds.size toHTML: html];
+		@autoreleasepool {
+			[self appendPage: page index: pageIndex pageSize: pageBounds.size toHTML: html];
+		}
+	}
+	if (html.error != nil) {
+		NSError *writeError = html.error;
+		[html cancel];
+		if (error) *error = writeError;
+		return NO;
 	}
 
 	[html appendString: @"</body>\n</html>\n"];
 
-	return [MADReportExportWriter writeString: html toURL: url error: error];
+	return [html finishWithError: error];
 }
 
 #pragma mark - Pages
 
-- (void)appendPage:(MADReportPageRepresentation *)page index:(NSUInteger)pageIndex pageSize:(CGSize)pageSize toHTML:(NSMutableString *)html {
+- (void)appendPage:(MADReportPageRepresentation *)page index:(NSUInteger)pageIndex pageSize:(CGSize)pageSize toHTML:(MADReportExporterHTMLSink *)html {
 
 	[html appendFormat: @"<div class=\"page\" data-index=\"%lu\" style=\"", (unsigned long)pageIndex];
 	[self appendSize: pageSize toHTML: html];
@@ -177,8 +269,10 @@ static NSString *MADReportExporterFontName(NSString *);
 
 	for (MADReportSectionRepresentation *section in [page allSections]) {
 		for (MADReportSectionRowsRepresentation *row in [section allRows]) {
-			for (MADReportLineRepresentation *line in [row allLines]) {
-				[self appendLine: line toHTML: html];
+			@autoreleasepool {
+				for (MADReportLineRepresentation *line in [row allLines]) {
+					[self appendLine: line toHTML: html];
+				}
 			}
 		}
 	}
@@ -186,7 +280,7 @@ static NSString *MADReportExporterFontName(NSString *);
 	[html appendString: @"</div>\n"];
 }
 
-- (void)appendLine:(MADReportLineRepresentation *)line toHTML:(NSMutableString *)html {
+- (void)appendLine:(MADReportLineRepresentation *)line toHTML:(MADReportExporterHTMLSink *)html {
 
 	NSString *kind = MADReportExporterHTMLTypeToken(NSStringFromMADPrintPageElementType(line.elementType),
 													@"MADPrintPageElementType");
@@ -227,7 +321,7 @@ static NSString *MADReportExporterFontName(NSString *);
 // The element's styling, the same five facts MADElementStylizedText turns into
 // drawing attributes: the font, its size, bold, italic, underline/strikethrough and
 // the horizontal alignment.
-- (void)appendStyle:(MADReportLineStyle *)style toHTML:(NSMutableString *)html {
+- (void)appendStyle:(MADReportLineStyle *)style toHTML:(MADReportExporterHTMLSink *)html {
 
 	if (style == nil) return;
 	if (style.fontName.length > 0) {
@@ -261,14 +355,14 @@ static NSString *MADReportExporterFontName(NSString *);
 
 // The @page rule takes a bare pair of lengths -- `size: 612pt 792pt` -- where the
 // page box takes the two properties.
-- (void)appendPageSize:(CGSize)size toHTML:(NSMutableString *)html {
+- (void)appendPageSize:(CGSize)size toHTML:(MADReportExporterHTMLSink *)html {
 	[html appendString: [MADReportExportSource stringForNumber: @(size.width)]];
 	[html appendString: @"pt "];
 	[html appendString: [MADReportExportSource stringForNumber: @(size.height)]];
 	[html appendString: @"pt"];
 }
 
-- (void)appendSize:(CGSize)size toHTML:(NSMutableString *)html {
+- (void)appendSize:(CGSize)size toHTML:(MADReportExporterHTMLSink *)html {
 	[html appendString: @"width:"];
 	[html appendString: [MADReportExportSource stringForNumber: @(size.width)]];
 	[html appendString: @"pt; height:"];

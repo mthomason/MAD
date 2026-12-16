@@ -12,6 +12,7 @@
 #import <MADFoundation/MADDataTable.h>
 #import <MADFoundation/MADCredential.h>
 #import <MADAPI/MADDatabaseType.h>
+#import <MADAPI/MADDatabaseDataBinding.h>
 #import <MADAPI/MADDatabaseDriverRegistry.h>
 #import <MADAPI/MADQuery.h>
 
@@ -201,6 +202,16 @@
 	XCTAssertEqualObjects([db newSafeLiteral:nil], @"NULL");
 }
 
+- (void)testParameterPlaceholderAndTimestamptzFallback {
+	MADDatabasePostgres *db = [[MADDatabasePostgres alloc] init];
+	XCTAssertEqualObjects([db sqlParameterPlaceholderForIndex:1], @"$1");
+	XCTAssertEqualObjects([db sqlParameterPlaceholderForIndex:12], @"$12");
+	XCTAssertTrue([db canExecuteSQLWithBoundParameters:@"SELECT $1"
+											parameters:@[[MADDatabaseParameter integerParameterWithValue: 1]]]);
+	XCTAssertFalse([db canExecuteSQLWithBoundParameters:@"SELECT $1"
+											 parameters:@[[MADDatabaseParameter timestamptzParameterWithValue: @"2026-02-28T23:59:59Z"]]]);
+}
+
 - (void)testSQLDialectHooks {
 	MADDatabasePostgres *db = [[MADDatabasePostgres alloc] init];
 
@@ -288,6 +299,12 @@
 
 	NSNumber *moneyVal = [MADDatabasePostgres objectValueForCString:"$1,234.50" isNull:NO dataType:MADDataTypeFloat];
 	XCTAssertEqualWithAccuracy(moneyVal.doubleValue, 1234.50, 0.0001);
+	XCTAssertEqualObjects([MADDatabasePostgres objectValueForCString:"NaN" isNull:NO dataType:MADDataTypeFloat],
+						  @"NaN", @"non-finite float text keeps its token instead of becoming zero");
+	XCTAssertEqualObjects([MADDatabasePostgres objectValueForCString:"Infinity" isNull:NO dataType:MADDataTypeFloat],
+						  @"Infinity", @"infinite float text keeps its token");
+	XCTAssertEqualObjects([MADDatabasePostgres objectValueForCString:"-Infinity" isNull:NO dataType:MADDataTypeDouble],
+						  @"-Infinity", @"negative infinite double text keeps its token");
 
 	NSDecimalNumber *decVal = [MADDatabasePostgres objectValueForCString:"99.95" isNull:NO dataType:MADDataTypeDecimal];
 	XCTAssertEqualObjects(decVal, [NSDecimalNumber decimalNumberWithString:@"99.95"]);
@@ -297,6 +314,12 @@
 						  @"Infinity");
 	XCTAssertEqualObjects([MADDatabasePostgres objectValueForCString:"-Infinity" isNull:NO dataType:MADDataTypeDecimal],
 						  @"-Infinity");
+	XCTAssertEqualObjects([MADDatabasePostgres objectValueForCString:"not-a-number" isNull:NO dataType:MADDataTypeDecimal],
+						  @"not-a-number", @"a malformed finite decimal keeps its token, never SQL NULL");
+	XCTAssertEqualObjects([MADDatabasePostgres objectValueForCString:"" isNull:NO dataType:MADDataTypeDecimal],
+						  @"", @"empty decimal text stays empty text, distinct from NULL");
+	XCTAssertEqualObjects([MADDatabasePostgres objectValueForCString:"123456789012345678901234567890123456789" isNull:NO dataType:MADDataTypeDecimal],
+						  @"123456789012345678901234567890123456789", @"an out-of-range finite decimal keeps its token");
 
 	// Temporal values stay as the server printed them: a calendar component
 	// cannot carry fractional seconds or a UTC offset without losing one.

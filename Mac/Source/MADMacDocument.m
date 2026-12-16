@@ -27,6 +27,7 @@ NSNotificationName const MADMacDocumentDidMutateNotification = @"MADMacDocumentD
 NSNotificationName const MADMacDocumentDidRefreshNotification = @"MADMacDocumentDidRefreshNotification";
 NSNotificationName const MADMacDocumentDidSelectQueryNotification = @"MADMacDocumentDidSelectQueryNotification";
 NSString * const MADMacDocumentAutomaticSavePreferenceKey = @"MADMacAutomaticSaveNamedDocuments";
+NSString * const MADMacDocumentRefreshGenerationKey = @"MADMacDocumentRefreshGeneration";
 NSString * const MADMacDocumentRefreshErrorKey = @"MADMacDocumentRefreshError";
 
 @interface MADMacCredentialsOperation : MADOperation <MADOperationHoldsCredentialsProtocol>
@@ -98,6 +99,8 @@ static BOOL MADMacDocumentURLsAreSameFile(NSURL *left, NSURL *right);
 - (void)captureRefreshSnapshotForDocument:(MADHeadlessDocument *)document;
 - (void)invalidateRefreshForDocumentChange;
 - (NSError *)staleRefreshError;
+- (void)postRefreshNotificationForGeneration:(NSUInteger)generation
+									   error:(nullable NSError *)error;
 - (void)completeEarlyRefreshFailureForDocument:(MADHeadlessDocument *)document
 									 generation:(NSUInteger)generation
 								 priorRefreshed:(BOOL)priorRefreshed
@@ -1197,6 +1200,18 @@ originalContentsURL:(NSURL *) __unused absoluteOriginalContentsURL
 						   userInfo:@{ NSLocalizedDescriptionKey: NSLocalizedString(@"A newer refresh or document change superseded this refresh.", @"Error: a refresh completion arrived after a newer refresh or document change.") }];
 }
 
+- (void)postRefreshNotificationForGeneration:(NSUInteger)generation
+									   error:(nullable NSError *)error {
+	NSMutableDictionary *userInfo = [NSMutableDictionary dictionary];
+	userInfo[MADMacDocumentRefreshGenerationKey] = @(generation);
+	if (error != nil) {
+		userInfo[MADMacDocumentRefreshErrorKey] = error;
+	}
+	[[NSNotificationCenter defaultCenter] postNotificationName:MADMacDocumentDidRefreshNotification
+														object:self
+													  userInfo:userInfo];
+}
+
 - (void)invalidateRefreshForDocumentChange {
 	self.refreshGeneration += 1;
 	self.activeRefreshGeneration = 0;
@@ -1227,6 +1242,7 @@ originalContentsURL:(NSURL *) __unused absoluteOriginalContentsURL
 		}
 		strongSelf.activeRefreshGeneration = 0;
 		document.refreshed = hadPriorResult ? priorRefreshed : NO;
+		[strongSelf postRefreshNotificationForGeneration:generation error:error];
 		if (completion) completion(NO, error);
 	});
 }
@@ -1256,6 +1272,7 @@ originalContentsURL:(NSURL *) __unused absoluteOriginalContentsURL
 	NSError *isolationError = nil;
 	if (![self isolateCacheBeforeRefreshForDocument:doc error:&isolationError]) {
 		self.activeRefreshGeneration = 0;
+		[self postRefreshNotificationForGeneration:generation error:isolationError];
 		if (completion) completion(NO, isolationError);
 		return;
 	}
@@ -1387,10 +1404,7 @@ originalContentsURL:(NSURL *) __unused absoluteOriginalContentsURL
 			} else {
 				doc.refreshed = hadPriorResult ? priorRefreshed : NO;
 			}
-			NSDictionary *userInfo = (!ok && err != nil) ? @{ MADMacDocumentRefreshErrorKey: err } : nil;
-			[[NSNotificationCenter defaultCenter] postNotificationName:MADMacDocumentDidRefreshNotification
-																object:strongSelf
-															  userInfo:userInfo];
+			[strongSelf postRefreshNotificationForGeneration:generation error:(ok ? nil : err)];
 			if (completion) {
 				completion(ok, ok ? nil : err);
 			}
@@ -1466,10 +1480,7 @@ originalContentsURL:(NSURL *) __unused absoluteOriginalContentsURL
 			} else {
 				doc.refreshed = hadPriorResult ? priorRefreshed : NO;
 			}
-			NSDictionary *userInfo = (!ok && err != nil) ? @{ MADMacDocumentRefreshErrorKey: err } : nil;
-			[[NSNotificationCenter defaultCenter] postNotificationName:MADMacDocumentDidRefreshNotification
-																object:strongSelf
-															  userInfo:userInfo];
+			[strongSelf postRefreshNotificationForGeneration:generation error:(ok ? nil : err)];
 			if (completion) {
 				completion(ok, ok ? nil : err);
 			}

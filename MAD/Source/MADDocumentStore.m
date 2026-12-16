@@ -24,6 +24,11 @@
 #import <Foundation/NSBundle.h>
 #import <Foundation/NSURL.h>
 
+#if defined(_WIN32)
+#include <stdlib.h>
+#include <windows.h>
+#endif
+
 static NSString * const MADDocumentStoreContentDirectory	= @"StoreContent";
 static NSString * const MADDocumentStoreFileName			= @"store.sqlite";
 
@@ -54,6 +59,77 @@ static NSString * const MADDocumentStoreFileName			= @"store.sqlite";
 			URLByAppendingPathComponent: MADDocumentStoreFileName];
 }
 
+#if defined(_WIN32)
+/// Resolves a Windows path to one canonical spelling before it names a cache:
+/// symlinks/junctions and 8.3 short names resolve to the long target path and
+/// relative or `..` components are made absolute.  A path that does not exist
+/// falls back to the longest existing spelling Win32 can provide.
+static NSString *MADDocumentStoreCanonicalWindowsPath(NSString *path) {
+	const char *utf8 = path.UTF8String;
+	if (utf8 == NULL) return path;
+	int wideLength = MultiByteToWideChar(CP_UTF8, 0, utf8, -1, NULL, 0);
+	if (wideLength <= 0) return path;
+	wchar_t *wide = calloc((size_t)wideLength, sizeof(wchar_t));
+	if (wide == NULL) return path;
+	MultiByteToWideChar(CP_UTF8, 0, utf8, -1, wide, wideLength);
+
+	NSString *resolved = nil;
+	HANDLE handle = CreateFileW(wide, FILE_READ_ATTRIBUTES,
+								FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+								NULL, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, NULL);
+	if (handle != INVALID_HANDLE_VALUE) {
+		DWORD needed = GetFinalPathNameByHandleW(handle, NULL, 0,
+			FILE_NAME_NORMALIZED | VOLUME_NAME_DOS);
+		if (needed > 0) {
+			wchar_t *buffer = calloc((size_t)needed + 1, sizeof(wchar_t));
+			if (buffer != NULL) {
+				DWORD length = GetFinalPathNameByHandleW(handle, buffer, needed + 1,
+					FILE_NAME_NORMALIZED | VOLUME_NAME_DOS);
+				if (length > 0 && length <= needed) {
+					resolved = [[NSString alloc] initWithCharacters: buffer length: length];
+				}
+				free(buffer);
+			}
+		}
+		CloseHandle(handle);
+	}
+	if (resolved.length == 0) {
+		DWORD needed = GetFullPathNameW(wide, 0, NULL, NULL);
+		if (needed > 0) {
+			wchar_t *buffer = calloc((size_t)needed + 1, sizeof(wchar_t));
+			if (buffer != NULL) {
+				DWORD length = GetFullPathNameW(wide, needed + 1, buffer, NULL);
+				if (length > 0) {
+					DWORD longNeeded = GetLongPathNameW(buffer, NULL, 0);
+					if (longNeeded > 0) {
+						wchar_t *longBuffer = calloc((size_t)longNeeded + 1, sizeof(wchar_t));
+						if (longBuffer != NULL) {
+							DWORD longLength = GetLongPathNameW(buffer, longBuffer, longNeeded + 1);
+							if (longLength > 0) {
+								resolved = [[NSString alloc] initWithCharacters: longBuffer length: longLength];
+							}
+							free(longBuffer);
+						}
+					}
+					if (resolved.length == 0) {
+						resolved = [[NSString alloc] initWithCharacters: buffer length: length];
+					}
+				}
+				free(buffer);
+			}
+		}
+	}
+	free(wide);
+	if (resolved.length == 0) return path;
+	if ([resolved hasPrefix: @"\\\\?\\UNC\\"]) {
+		resolved = [@"\\\\" stringByAppendingString: [resolved substringFromIndex: 8]];
+	} else if ([resolved hasPrefix: @"\\\\?\\"] || [resolved hasPrefix: @"\\??\\"]) {
+		resolved = [resolved substringFromIndex: 4];
+	}
+	return resolved;
+}
+#endif
+
 // The stable identity a document's derived files are named by.  The app used the
 // document's basename, so two same-named documents (different folders, or a Save As
 // under the same name) collided on one `<hash>.mdcache` and one `t<hash>` row table;
@@ -65,9 +141,11 @@ static NSString * const MADDocumentStoreFileName			= @"store.sqlite";
 	NSString *path = self.documentURL.standardizedURL.path;
 #if defined(_WIN32)
 	// Windows accepts both separators and compares paths case-insensitively.  The
-	// same file reached as `C:/Reports/Sales.mad`, `C:\Reports\Sales.mad` or with
-	// a different case must name one cache and one publication; otherwise a
-	// refresh through one spelling is invisible to a read through another.
+	// same file reached as `C:/Reports/Sales.mad`, `C:\Reports\Sales.mad`, a
+	// different case, a short 8.3 path or a link must name one cache and one
+	// publication; otherwise a refresh through one spelling is invisible to a
+	// read through another.
+	path = MADDocumentStoreCanonicalWindowsPath(path);
 	path = [path stringByReplacingOccurrencesOfString: @"/" withString: @"\\"];
 	path = path.lowercaseString;
 #endif
