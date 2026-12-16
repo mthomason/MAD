@@ -637,7 +637,7 @@ static MADCLIOutcome *MADCLICapabilitiesCommand(MADCLIContext *context, NSError 
 	NSDictionary *body = @{
 		@"commandContractVersion": @(MADCLICommandContractVersion),
 		@"madqlVersions": @[ @1 ],
-		@"grammarProfiles": @[ @"standalone-1" ],
+		@"grammarProfiles": @[ @"standalone-1", @"document-1" ],
 		@"commands": commands,
 		@"globalOptions": [MADCLIGlobalOptionSpecs() valueForKey: @"name"] ?: @[],
 		@"aliases": aliases,
@@ -678,7 +678,7 @@ static MADCLIOutcome *MADCLICapabilitiesCommand(MADCLIContext *context, NSError 
 			@"sourceReadIntervals": @NO,
 		},
 		@"credentialProviders": MADCLICredentialProviderObjects(),
-		@"parameters": @NO,
+		@"parameters": @YES,
 	};
 	if (context.jsonRequested) return [MADCLIOutcome successWithBody: body];
 

@@ -1631,7 +1631,7 @@ void MADCLIRegisterAuthoringCommands(MADCLICommandRegistry *registry) {
 	[saveOptions addObjectsFromArray: MADCLIAuthoringLiveOptions()];
 	[saveOptions addObjectsFromArray: MADCLIAuthoringTransportOptions()];
 	MADCLIRegisterAuthoringCommand(registry, @"madql save", @"Author",
-		@"Save a MADQL program as an editable report with a table layout",
+		@"Save a MADQL program as a portable document with a table layout",
 		@"PROGRAM --bindings FILE --out NEW [options]",
 		@[ @"PROGRAM" ], 1, 1, saveOptions, @[ @"bindings", @"out" ],
 		@"conditional", MADCLIMadQLSaveCommand,
@@ -1639,18 +1639,20 @@ void MADCLIRegisterAuthoringCommands(MADCLICommandRegistry *registry) {
 		   @"mad madql save orders.madql --bindings sources.json --store user --out orders.mad" ]);
 
 	MADCLIRegisterAuthoringCommand(registry, @"madql emit", @"Author",
-		@"Write the document's canonical editing-profile MADQL", @"DOC [--out PATH]",
+		@"Write the document's canonical MADQL", @"DOC [--out PATH]",
 		@[ @"DOC" ], 1, 1,
 		@[ [MADCLIOptionSpec value: @"out" summary: @"Write the program to this file"] ],
 		@[], @"offline", MADCLIMadQLEmitCommand,
 		@[ @"mad madql emit orders.mad --out orders.madql" ]);
 
 	NSMutableArray<MADCLIOptionSpec *> *applyOptions = [NSMutableArray array];
-	[applyOptions addObject: [MADCLIOptionSpec value: @"against" summary: @"The document whose query graph is replaced"]];
+	MADCLIOptionSpec *applyAgainst = [MADCLIOptionSpec value: @"against" summary: @"The revision-5 MADQL document to update"];
+	applyAgainst.summaryId = @"cli.option.againstTarget";
+	[applyOptions addObject: applyAgainst];
 	[applyOptions addObject: [MADCLIOptionSpec value: @"out" summary: @"The new .mad document"]];
 	[applyOptions addObject: [MADCLIOptionSpec value: @"if-match" summary: @"Expected SHA-256 of the document bytes"]];
 	MADCLIRegisterAuthoringCommand(registry, @"madql apply", @"Author",
-		@"Replace a document's query graph while preserving layout", @"PROGRAM --against DOC --out NEW [options]",
+		@"Apply a MADQL program while preserving the document layout", @"PROGRAM --against DOC --out NEW [options]",
 		@[ @"PROGRAM" ], 1, 1, applyOptions, @[ @"against", @"out" ],
 		@"create", MADCLIMadQLApplyCommand,
 		@[ @"mad madql apply orders.madql --against orders.mad --out orders-v2.mad --if-match $HASH" ]);

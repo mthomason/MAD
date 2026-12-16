@@ -1326,7 +1326,7 @@ static MADCLIOutcome *MADCLICheckLegacyForSaveCommand(MADCLIContext *context,
 													 NSError **error) {
 	if ([context.options hasOptionNamed: @"param"] || [context.options hasOptionNamed: @"params"]) {
 		if (error) *error = MADQLErrorMake(MADQLErrorUnsupported, @"E_UNSUPPORTED",
-										   @"MADQL 1 programs have no parameter declarations; --param and --params apply only to standalone MADQL.",
+										   @"Legacy MADQL 1 programs have no parameter declarations; --param and --params apply to standalone MADQL and revision-5 MADQL document commands.",
 										   @"parse", nil, nil);
 		return nil;
 	}
@@ -1643,7 +1643,7 @@ static MADCLIOutcome *MADCLIPlanCommand(MADCLIContext *context, NSError **error)
 	if ([inputPath.pathExtension.lowercaseString isEqualToString: @"mad"]) {
 		if ([context.options hasOptionNamed: @"param"] || [context.options hasOptionNamed: @"params"]) {
 			if (error) *error = MADQLErrorMake(MADQLErrorUnsupported, @"E_UNSUPPORTED",
-											   @"--param and --params apply only to standalone MADQL programs, not a document.",
+											   @"Document plan does not bind parameters in this profile; use mad run, mad refresh, mad result or mad export for parameterized execution.",
 											   @"parse", nil, nil);
 			return nil;
 		}

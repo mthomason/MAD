@@ -493,6 +493,15 @@
 			"de": "Löst Quellennamen aus den Datenquellen eines Dokuments auf.",
 			"es": "Resuelve los nombres de origen a partir de los orígenes de un documento."
 		},
+		"cli.option.againstTarget": {
+			"comment": "Option description; the help renderer prints the '--against' flag itself.",
+			"en": "The revision-5 MADQL document to update.",
+			"zh-Hans": "要更新的修订版 5 MADQL 文档。",
+			"ja": "更新するリビジョン5のMADQLドキュメント。",
+			"pt-BR": "O documento MADQL da revisão 5 a atualizar.",
+			"de": "Das zu aktualisierende MADQL-Dokument der Revision 5.",
+			"es": "El documento MADQL de revisión 5 que se va a actualizar."
+		},
 		"cli.option.limit": {
 			"comment": "Option description; the help renderer prints the '--limit' flag itself.",
 			"en": "Return at most this many rows.",

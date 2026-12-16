@@ -3577,8 +3577,8 @@ void MADCLIRegisterReportCommands(MADCLICommandRegistry *registry) {
 	[refreshOptions addObject: [MADCLIOptionSpec value: @"max-rows" summary: @"Maximum rows per node or result"]];
 	[refreshOptions addObject: [MADCLIOptionSpec value: @"max-bytes" summary: @"Maximum value bytes per node or result"]];
 	[refreshOptions addObject: [MADCLIOptionSpec value: @"max-temp-bytes" summary: @"Temporary workspace ceiling"]];
-	[refreshOptions addObject: [MADCLIOptionSpec repeatableValue: @"param" summary: @"Declared MADQL parameter NAME=JSON"]];
-	[refreshOptions addObject: [MADCLIOptionSpec value: @"params" summary: @"JSON file of declared MADQL parameters"]];
+	[refreshOptions addObject: [MADCLIOptionSpec repeatableValue: @"param" summary: @"Declared parameter NAME=JSON"]];
+	[refreshOptions addObject: [MADCLIOptionSpec value: @"params" summary: @"JSON file of declared parameters"]];
 	MADCLIRegisterReportCommand(registry, @"refresh",
 		@"Refresh the document's result and publish a cache generation",
 		@"DOC [NODE] [options]",
@@ -3597,8 +3597,8 @@ void MADCLIRegisterReportCommands(MADCLICommandRegistry *registry) {
 	[resultOptions addObject: [MADCLIOptionSpec flag: @"no-clobber" summary: @"Fail if --out already exists"]];
 	[resultOptions addObject: [MADCLIOptionSpec value: @"generation" summary: @"Read one retained generation by token"]];
 	[resultOptions addObject: [MADCLIOptionSpec value: @"max-age-seconds" summary: @"Reject a result older than N seconds"]];
-	[resultOptions addObject: [MADCLIOptionSpec repeatableValue: @"param" summary: @"Declared MADQL parameter NAME=JSON"]];
-	[resultOptions addObject: [MADCLIOptionSpec value: @"params" summary: @"JSON file of declared MADQL parameters"]];
+	[resultOptions addObject: [MADCLIOptionSpec repeatableValue: @"param" summary: @"Declared parameter NAME=JSON"]];
+	[resultOptions addObject: [MADCLIOptionSpec value: @"params" summary: @"JSON file of declared parameters"]];
 	NSMutableArray<MADCLIOptionSpec *> *resultSelection = [NSMutableArray arrayWithArray: MADCLISelectionOptions()];
 	[resultOptions addObjectsFromArray: resultSelection];
 	MADCLIRegisterReportCommand(registry, @"result",
@@ -3626,8 +3626,8 @@ void MADCLIRegisterReportCommands(MADCLICommandRegistry *registry) {
 	[exportOptions addObject: [MADCLIOptionSpec value: @"database" summary: @"Use this database for this export only"]];
 	[exportOptions addObjectsFromArray: MADCLIAuthOptions()];
 	[exportOptions addObjectsFromArray: MADCLITransportOptions()];
-	[exportOptions addObject: [MADCLIOptionSpec repeatableValue: @"param" summary: @"Declared MADQL parameter NAME=JSON"]];
-	[exportOptions addObject: [MADCLIOptionSpec value: @"params" summary: @"JSON file of declared MADQL parameters"]];
+	[exportOptions addObject: [MADCLIOptionSpec repeatableValue: @"param" summary: @"Declared parameter NAME=JSON"]];
+	[exportOptions addObject: [MADCLIOptionSpec value: @"params" summary: @"JSON file of declared parameters"]];
 	MADCLIRegisterReportCommand(registry, @"export",
 		@"Render the report through the exporter registry",
 		@"DOC --format NAME [NODE] [options]",
