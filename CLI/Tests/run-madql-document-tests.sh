@@ -448,6 +448,31 @@ expect_contains summary-emit-with 'WITH' summary.emitted.madql
 expect_contains summary-emit-group 'GROUP BY' summary.emitted.madql
 expect_exit apply-summary-noop 0 "${MAD}" madql apply summary.emitted.madql --against summary.mad --out summary-noop.mad --json
 
+# --------------------------------- report group keys + row ordering -------
+cat >"${WORK}/reportgroup.madql" <<'EOF'
+SELECT
+    r.Product AS Product,
+    r.Quantity AS Quantity,
+    r.Amount AS Amount
+FROM sales.InvoiceRows AS r
+REPORT GROUP BY Product ASC
+ORDER BY r.Amount DESC;
+EOF
+expect_exit save-reportgroup 0 "${MAD}" madql save reportgroup.madql --bindings bindings.json --live --out reportgroup.mad --json
+expect_exit refresh-reportgroup 0 "${MAD}" refresh reportgroup.mad --json
+expect_exit result-reportgroup 0 "${MAD}" result reportgroup.mad --json
+assert_python reportgroup-order result-reportgroup.out <<'PY'
+import json, sys
+d = json.load(open(sys.argv[1]))
+assert d['rowCount'] == 5, d
+assert [[r[0], r[2]] for r in d['rows']] == [
+    ['Gadget','250.50'], ['Widget','250.00'], ['Widget','100.00'], ['Service','75.25'], ['Widget','50.00']], d['rows']
+PY
+expect_exit emit-reportgroup 0 "${MAD}" madql emit reportgroup.mad --out reportgroup.emitted.madql --json
+expect_contains reportgroup-emit-group 'REPORT GROUP BY Product ASC' reportgroup.emitted.madql
+expect_contains reportgroup-emit-order 'r.Amount DESC' reportgroup.emitted.madql
+expect_exit apply-reportgroup-noop 0 "${MAD}" madql apply reportgroup.emitted.madql --against reportgroup.mad --out reportgroup-noop.mad --json
+
 # ----------------------------------------------- typed parameters + scans ---
 cat >"${WORK}/parameter.madql" <<'EOF'
 PARAMETER minimum INTEGER;
