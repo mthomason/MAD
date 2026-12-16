@@ -1307,6 +1307,11 @@ static NSString *MADViewerErrorMessage(NSError * _Nullable error, NSString *fall
 		}
 		strongSelf.lastRefreshError = nil;
 		[strongSelf reloadPreview];
+		// The first-run "press Refresh" hint no longer applies once a refresh
+		// has succeeded and rendered; Help > Show Tips Again re-enables it.
+		if (strongSelf.tipBar != nil && !strongSelf.tipBar.isDismissed) {
+			[strongSelf.tipBar dismissTip:nil];
+		}
 		if (completion) completion(YES, nil);
 	}];
 }
