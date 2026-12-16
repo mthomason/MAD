@@ -632,6 +632,7 @@
 		4C4D51F00000000000000005 /* MADQLDocumentRefresh.h in Headers */ = {isa = PBXBuildFile; fileRef = 4C4D51F00000000000000015 /* MADQLDocumentRefresh.h */; settings = {ATTRIBUTES = (Public, ); }; };
 		4C4D51F00000000000000006 /* MADQLDocumentRefresh.m in Sources */ = {isa = PBXBuildFile; fileRef = 4C4D51F00000000000000016 /* MADQLDocumentRefresh.m */; };
 		4C4D51B00000000000000020 /* MADQLTests.m in Sources */ = {isa = PBXBuildFile; fileRef = 4C4D51A00000000000000020 /* MADQLTests.m */; };
+		4C4D51B00000000000000021 /* MADQLDocumentPersistenceTests.m in Sources */ = {isa = PBXBuildFile; fileRef = 4C4D51A00000000000000021 /* MADQLDocumentPersistenceTests.m */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -1269,6 +1270,7 @@
 		4C4D51D00000000000000004 /* MADQLBinding.m */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.objc; path = MADQLBinding.m; sourceTree = "<group>"; };
 		4C4D51A0000000000000000E /* MADQueryResult.m */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.objc; path = MADQueryResult.m; sourceTree = "<group>"; };
 		4C4D51A00000000000000020 /* MADQLTests.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = MADQLTests.m; sourceTree = "<group>"; };
+		4C4D51A00000000000000021 /* MADQLDocumentPersistenceTests.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = MADQLDocumentPersistenceTests.m; sourceTree = "<group>"; };
 		4C4D51F00000000000000011 /* MADQLDocumentPersistence.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; path = MADQLDocumentPersistence.h; sourceTree = "<group>"; };
 		4C4D51F00000000000000012 /* MADQLDocumentPersistence.m */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.objc; path = MADQLDocumentPersistence.m; sourceTree = "<group>"; };
 		4C4D51F00000000000000013 /* MADQLDocumentAuthoring.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; path = MADQLDocumentAuthoring.h; sourceTree = "<group>"; };
@@ -1957,6 +1959,7 @@
 			isa = PBXGroup;
 			children = (
 				4C4D51A00000000000000020 /* MADQLTests.m */,
+				4C4D51A00000000000000021 /* MADQLDocumentPersistenceTests.m */,
 				4CF781531BADE5EA0050A67D /* MADTests.m */,
 				4CDA7A0100000000000000B1 /* MADDataTableRegressionTests.m */,
 				4CDA7A0300000000000000B1 /* MADCoreLogicTests.m */,
@@ -2813,6 +2816,7 @@
 				4CDA7A0A00000000000000A1 /* MADRptqDatabaseTests.m in Sources */,
 				4C37AD342E86D125003C2B2C /* MADTestReportFormatter.m in Sources */,
 				4C4D51B00000000000000020 /* MADQLTests.m in Sources */,
+				4C4D51B00000000000000021 /* MADQLDocumentPersistenceTests.m in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
