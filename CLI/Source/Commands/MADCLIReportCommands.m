@@ -1202,7 +1202,10 @@ static MADCLICommandError *MADCLIRefreshError(NSError * _Nullable error,
 		}
 		if ([error.userInfo[@"code"] isKindOfClass: [NSString class]]) {
 			typed.code = error.userInfo[@"code"];
-			if ([typed.code isEqualToString: @"E_UNREPRESENTABLE"]) typed.reason = @"non_finite";
+			if ([typed.code isEqualToString: @"E_UNREPRESENTABLE"]) {
+				id reason = error.userInfo[@"reason"];
+				typed.reason = [reason isKindOfClass: [NSString class]] && [reason length] > 0 ? reason : @"non_finite";
+			}
 		}
 		if (typed.sourceName.length == 0 && sources.leaves.count == 1) {
 			RptqQuery *leaf = sources.leaves.firstObject;

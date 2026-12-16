@@ -13,6 +13,7 @@
 
 #import <MADAPI/MADDatabaseConnection.h>
 #import <MADAPI/MADDatabase.h>
+#import <MADAPI/MADDatabaseDataBinding.h>
 #import <MADAPI/MADQuery.h>
 #import <MADAPI/MADConnectionsPropertiesProtocol.h>
 
@@ -280,6 +281,58 @@ static BOOL MADRefreshStringIsNonFinite(NSString *value) {
 		[lower isEqualToString: @"+inf"] || [lower isEqualToString: @"-inf"] ||
 		[lower isEqualToString: @"infinity"] || [lower isEqualToString: @"+infinity"] ||
 		[lower isEqualToString: @"-infinity"];
+}
+
+static BOOL MADRefreshErrorIsUnrepresentable(NSError *error, NSString **reasonOut) {
+	if (reasonOut != NULL) *reasonOut = nil;
+	NSError *current = error;
+	for (NSUInteger depth = 0; current != nil && depth < 10; depth++) {
+		if ([current.domain isEqualToString: MADDatabaseDataBindingErrorDomain]) {
+			NSString *reason = @"unrepresentable_value";
+			switch (current.code) {
+				case MADDatabaseDataBindingErrorUnrepresentableIntegerValue:
+					reason = @"numeric_loss";
+					break;
+				case MADDatabaseDataBindingErrorUnrepresentableFloatingValue: {
+					NSString *detail = current.localizedFailureReason ?: current.localizedDescription ?: @"";
+					if ([detail rangeOfString: @"finite" options: NSCaseInsensitiveSearch].location != NSNotFound) {
+						reason = @"non_finite";
+					} else {
+						reason = @"numeric_loss";
+					}
+					break;
+				}
+				default:
+					break;
+			}
+			if (reasonOut != NULL) *reasonOut = reason;
+			return YES;
+		}
+		if ([current.domain isEqualToString: MADDatabaseSqlite3ErrorDomain] &&
+			current.code == MADDatabaseSqlite3ErrorValueUnrepresentable) {
+			if (reasonOut != NULL && *reasonOut == nil) *reasonOut = @"numeric_loss";
+		}
+		NSString *coded = current.userInfo[@"code"];
+		if ([coded isKindOfClass: [NSString class]] && [coded isEqualToString: @"E_UNREPRESENTABLE"]) {
+			if (reasonOut != NULL && *reasonOut == nil) {
+				NSString *reason = current.userInfo[@"reason"];
+				*reasonOut = [reason isKindOfClass: [NSString class]] && reason.length > 0 ? reason : @"non_finite";
+			}
+			return YES;
+		}
+		id nested = current.userInfo[NSUnderlyingErrorKey];
+		current = [nested isKindOfClass: [NSError class]] ? nested : nil;
+	}
+	return NO;
+}
+
+static NSError *MADRefreshErrorClassifyingUnrepresentable(NSError *error) {
+	NSString *reason = nil;
+	if (!MADRefreshErrorIsUnrepresentable(error, &reason)) return error;
+	NSMutableDictionary *info = [error.userInfo mutableCopy] ?: [NSMutableDictionary dictionary];
+	info[@"code"] = @"E_UNREPRESENTABLE";
+	if (reason.length > 0 && info[@"reason"] == nil) info[@"reason"] = reason;
+	return [NSError errorWithDomain: error.domain code: error.code userInfo: info];
 }
 
 static BOOL MADRefreshTableHasNonFiniteValue(MADDataTable *table, NSString **detail, BOOL *incomplete) {
@@ -763,7 +816,7 @@ static NSError *MADRemoveStagedLeafFiles(MADDataTableFast *table, NSURL *columnM
 	}
 
 	if (!success) {
-		NSError *error = executeError;
+		NSError *error = MADRefreshErrorClassifyingUnrepresentable(executeError);
 		if (error == nil) {
 			error = [NSError errorWithDomain: MADOperationRefreshErrorDomain
 										code: MADOperationRefreshErrorExecute
@@ -1543,6 +1596,11 @@ static NSError *MADRemoveStagedLeafFiles(MADDataTableFast *table, NSURL *columnM
 		if (plan.name.length > 0) userInfo[MADOperationRefreshSourceNameKey] = plan.name;
 		if (connectionString.length > 0) userInfo[MADOperationRefreshSourceConnectionStringKey] = connectionString;
 		userInfo[MADOperationRefreshSourceQueryIdentifierKey] = @(plan.identifier);
+		NSString *unrepresentableReason = nil;
+		if (MADRefreshErrorIsUnrepresentable(executeError, &unrepresentableReason)) {
+			userInfo[@"code"] = @"E_UNREPRESENTABLE";
+			if (unrepresentableReason.length > 0) userInfo[@"reason"] = unrepresentableReason;
+		}
 		_lastNodeError = [NSError errorWithDomain: MADOperationRefreshErrorDomain
 											 code: MADOperationRefreshErrorExecute
 										 userInfo: userInfo];
@@ -1713,8 +1771,9 @@ static NSError *MADRemoveStagedLeafFiles(MADDataTableFast *table, NSURL *columnM
 		return NO;
 	}
 	if (!success) {
-		_lastNodeError = executeError ?: [NSError errorWithDomain: MADOperationRefreshErrorDomain code: MADOperationRefreshErrorExecute userInfo: @{
+		NSError *failureError = executeError ?: [NSError errorWithDomain: MADOperationRefreshErrorDomain code: MADOperationRefreshErrorExecute userInfo: @{
 			NSLocalizedDescriptionKey: NSLocalizedString(@"The composition join failed.", @"Composition join failure.") }];
+		_lastNodeError = MADRefreshErrorClassifyingUnrepresentable(failureError);
 		return NO;
 	}
 	// SQLite cannot infer DECIMAL from an attached cache column's TEXT affinity.
