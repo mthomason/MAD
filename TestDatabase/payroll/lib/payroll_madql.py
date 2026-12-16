@@ -3531,14 +3531,26 @@ ORDER BY a.Id ASC;
             error = run_result.parsed.get("error") or {}
             if run_result.parsed.get("ok") is not False:
                 raise VerifyError("drop-column run ok is not false")
-            if error.get("code") != "E_SOURCE":
-                raise VerifyError(f"drop-column error code {error.get('code')!r}")
+            code = error.get("code")
+            message = error.get("message") or ""
+            if code == "E_FIELD":
+                # SQLite runs bind against the live catalog: a column removed
+                # after the offline check is refused before execution with the
+                # field diagnostic naming source, table and field.
+                if error.get("reason") != "unknown_field":
+                    raise VerifyError(f"drop-column error reason {error.get('reason')!r}")
+                for expected in ("payroll", "PayrollPostings", "GrossCents"):
+                    if expected not in message:
+                        raise VerifyError(
+                            f"drop-column error message lacks {expected!r}: {message}")
+                return {"code": code, "reason": error.get("reason"), "message": message}
+            if code != "E_SOURCE":
+                raise VerifyError(f"drop-column error code {code!r}")
             if error.get("source") != "payroll":
                 raise VerifyError(f"drop-column error source {error.get('source')!r}")
-            if "payroll" not in (error.get("message") or ""):
-                raise VerifyError(f"drop-column error message does not name source: {error.get('message')}")
-            return {"code": error.get("code"), "source": error.get("source"),
-                    "message": error.get("message")}
+            if "payroll" not in message:
+                raise VerifyError(f"drop-column error message does not name source: {message}")
+            return {"code": code, "source": error.get("source"), "message": message}
         ok, drop_failure = self.record_check(
             "failure-control.missing-field.run-after-drop", run_after_column_drop)
         if ok:

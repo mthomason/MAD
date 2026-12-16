@@ -948,7 +948,7 @@ static void MADDatabaseSqlite3ParseTypeWidthScale(NSString *typeText, int64_t *o
 	NSMutableArray <MADDatabaseTable *> *result = [[NSMutableArray alloc] init];
 	BOOL success = NO;
 	sqlite3_stmt *statement = NULL;
-	NSString *queryStart = @"SELECT tbl_name FROM main.sqlite_master WHERE type='table';";
+	NSString *queryStart = @"SELECT tbl_name FROM main.sqlite_master WHERE type IN ('table','view');";
 	char *sql = sqlite3_mprintf("%s", queryStart.UTF8String);
 
 	if (sqlite3_prepare_v2(_database, sql, -1, &statement, NULL) == SQLITE_OK) {
@@ -1941,7 +1941,7 @@ static void MADSqlite3LogBindViolation(MADDataType datatype, Class valueClass) {
 	NSMutableArray *result = [[NSMutableArray alloc] init];
 	BOOL success = NO;
 	sqlite3_stmt *statement = NULL;
-	char *sql = sqlite3_mprintf("SELECT tbl_name FROM main.sqlite_master WHERE type='table';");
+	char *sql = sqlite3_mprintf("SELECT tbl_name FROM main.sqlite_master WHERE type IN ('table','view');");
 	if (sqlite3_prepare_v2(_database, sql, -1, &statement, NULL) == SQLITE_OK) {
 		success = YES;
 		BOOL stop = NO;
@@ -1984,7 +1984,7 @@ static void MADSqlite3LogBindViolation(MADDataType datatype, Class valueClass) {
 	}
 	NSMutableArray *result = [[NSMutableArray alloc] init];
 	sqlite3_stmt *statement = NULL;
-	char *sql = sqlite3_mprintf("SELECT tbl_name FROM main.sqlite_master WHERE type='table';");
+	char *sql = sqlite3_mprintf("SELECT tbl_name FROM main.sqlite_master WHERE type IN ('table','view');");
 	
 	if (sqlite3_prepare_v2(_database, sql, -1, &statement, NULL) == SQLITE_OK) {
 		while (sqlite3_step(statement) == SQLITE_ROW) {
@@ -2013,6 +2013,17 @@ static void MADSqlite3LogBindViolation(MADDataType datatype, Class valueClass) {
 	}
 	NSMutableArray * __autoreleasing result = [[NSMutableArray alloc] init];
 	sqlite3_stmt *statement = NULL;
+	BOOL isView = NO;
+	sqlite3_stmt *kindStatement = NULL;
+	char *kindSQL = sqlite3_mprintf("SELECT type FROM main.sqlite_master WHERE name = %Q;", tableName.UTF8String);
+	if (kindSQL != NULL && sqlite3_prepare_v2(_database, kindSQL, -1, &kindStatement, NULL) == SQLITE_OK) {
+		if (sqlite3_step(kindStatement) == SQLITE_ROW) {
+			const char *kindText = (const char *)sqlite3_column_text(kindStatement, 0);
+			isView = kindText != NULL && strcmp(kindText, "view") == 0;
+		}
+	}
+	sqlite3_finalize(kindStatement);
+	sqlite3_free(kindSQL);
 	// table_info columns: cid, name, type, notnull, dflt_value, pk.
 	NSString *query = [[NSString alloc] initWithFormat:@"PRAGMA table_info(\"%@\");", tableName];
 	if (sqlite3_prepare_v2(_database, query.UTF8String, -1, &statement, NULL) == SQLITE_OK) {
@@ -2027,7 +2038,13 @@ static void MADSqlite3LogBindViolation(MADDataType datatype, Class valueClass) {
 			const char *typeText = (const char *)sqlite3_column_text(statement, 2);
 			NSString *nativeType = typeText != NULL ?
 				[[NSString alloc] initWithCString:typeText encoding:NSUTF8StringEncoding] : @"";
-			databaseField.fieldType = [MADDatabaseSqlite3 dataTypeForNativeType:nativeType];
+			// A view expression has no declared type; keep its type unknown so
+			// catalog-aware binding does not misclassify it as binary.
+			if (isView && nativeType.length == 0) {
+				databaseField.fieldType = MADDataTypeUnknown;
+			} else {
+				databaseField.fieldType = [MADDatabaseSqlite3 dataTypeForNativeType:nativeType];
+			}
 			// Keep the declared precision/scale (`NUMERIC(10,2)`, `NVARCHAR(70)`): the
 			// report formatter uses the scale as the default fraction count, so without
 			// it a DECIMAL column printed as an integer.
