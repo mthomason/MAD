@@ -3176,7 +3176,7 @@ static void testTextExportStdoutAndAtomicReplacement(void) {
 	fflush(stdout);
 	int stdoutDescriptor = MADTestFileDescriptor(stdout);
 	int savedDescriptor = MADTestDuplicateDescriptor(stdoutDescriptor);
-	FILE *capture = fopen(capturePath.fileSystemRepresentation, "wb");
+	FILE *capture = fopen([NSURL fileURLWithPath: capturePath].fileSystemRepresentation, "wb");
 	MAD_PASS(capture != NULL && savedDescriptor >= 0, "stdout capture could be set up");
 	if (capture != NULL && savedDescriptor >= 0) {
 		MADTestReplaceDescriptor(MADTestFileDescriptor(capture), stdoutDescriptor);
