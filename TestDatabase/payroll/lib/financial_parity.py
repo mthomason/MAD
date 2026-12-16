@@ -195,6 +195,7 @@ class Harness:
         if MESSAGES.exists():
             self.env["MAD_CLI_MESSAGES"] = str(MESSAGES)
         self._program_counter = 0
+        self._doc_cred_counter = 0
 
     def live_drivers(self) -> list[str]:
         return [name for name in ("pg", "mysql", "mssql") if name in self.drivers]
@@ -574,7 +575,8 @@ INSERT INTO joins VALUES
         return snapshot, json.loads(snapshot.read_text(encoding="utf-8"))
 
     def _doc_credentials(self, doc: Path, name: str) -> tuple[Path, Path]:
-        directory = self.work / f"doc-cred-{name}"
+        self._doc_cred_counter += 1
+        directory = self.work / f"doc-cred-{name}-{self._doc_cred_counter}"
         directory.mkdir(mode=0o700, exist_ok=True)
         map_path = directory / "map.json"
         proc = subprocess.run([str(self.cli), "credentials", "template", str(doc),
@@ -663,16 +665,23 @@ INSERT INTO joins VALUES
         args = ["refresh", str(doc), "--json"]
         if live:
             map_path, secrets_dir = self._doc_credentials(doc, name or doc.stem)
-            args += ["--credential-map", str(map_path), "--credential-dir", str(secrets_dir)]
+            args += ["--credential-map", str(map_path), "--credential-dir", str(secrets_dir),
+                     "--transport", "prefer"]
         return self.cli_json(args)
 
     def export(self, doc: Path, fmt: str, *, filename: str | None = None,
                live: bool = False, name: str | None = None) -> tuple[RunResult, Path]:
         out = self.work / (filename or f"{doc.stem}.{fmt}")
         args = ["export", str(doc), "--cached", "--format", fmt, "--out", str(out), "--json"]
-        if live:
-            map_path, secrets_dir = self._doc_credentials(doc, (name or doc.stem) + "-export")
-            args += ["--credential-map", str(map_path), "--credential-dir", str(secrets_dir)]
+        result = self.cli_json(args)
+        return result, out
+
+    def export_live_preview(self, doc: Path, fmt: str, *, name: str | None = None) -> tuple[RunResult, Path]:
+        out = self.work / f"{doc.stem}-live.{fmt}"
+        map_path, secrets_dir = self._doc_credentials(doc, name or doc.stem)
+        args = ["export", str(doc), "--format", fmt, "--out", str(out), "--json",
+                "--credential-map", str(map_path), "--credential-dir", str(secrets_dir),
+                "--transport", "prefer"]
         result = self.cli_json(args)
         return result, out
 
@@ -1127,7 +1136,7 @@ INSERT INTO joins VALUES
                            ["0.0000", 4], [None, 5], ["99999999999999.9999", 6],
                            ["-99999999999999.9999", 7], ["40.0000", 8], ["2.0000", 9], ["10.0000", 10]]
         for source, table_ref in [("pg", "FinStandard"), ("mysql", "FinStandard"),
-                                  ("mssql", "dbo.FinStandard")]:
+                                  ("mssql", '"dbo.FinStandard"')]:
             if source not in self.drivers:
                 continue
             name = f"doc-{source}-standard"
@@ -1136,18 +1145,21 @@ INSERT INTO joins VALUES
             doc = self.save_document(name, program, snapshot=self.snapshots[source],
                                      source_bindings=self.bindings_path)
             refreshed = self.refresh(doc, live=True, name=name)
-            self.record("documents", f"{source}/refresh", True, refreshed.ok,
+            attempt = refreshed.parsed.get("attempt") if isinstance(refreshed.parsed, dict) else {}
+            self.record("documents", f"{source}/refresh-preview",
+                        {"ok": True, "rowCount": len(standard_values), "published": False},
+                        {"ok": refreshed.ok,
+                         "rowCount": (attempt or {}).get("rowCount"),
+                         "published": refreshed.parsed.get("published")
+                         if isinstance(refreshed.parsed, dict) else None},
                         detail=json.dumps(refreshed.error))
             if refreshed.ok:
-                result = self.cli_json(["result", str(doc), "--json"])
-                rows = sorted(result.rows or [], key=lambda r: r[1])
-                self.record("documents", f"{source}/result", standard_values, rows)
-                csv_result, csv_path = self.export(doc, "csv", live=True, name=name)
-                self.record("documents", f"{source}/export-csv", True,
+                csv_result, csv_path = self.export_live_preview(doc, "csv", name=name)
+                self.record("documents", f"{source}/export-csv-preview", True,
                             csv_result.ok and csv_path.exists() and
                             "12345678901234.5678" in csv_path.read_text(encoding="utf-8"))
-                json_result, json_path = self.export(doc, "json", live=True, name=name)
-                self.record("documents", f"{source}/export-json", True,
+                json_result, json_path = self.export_live_preview(doc, "json", name=name)
+                self.record("documents", f"{source}/export-json-preview", True,
                             json_result.ok and json_path.exists() and
                             "12345678901234.5678" in json_path.read_text(encoding="utf-8"))
         # PostgreSQL wide document preserves 38 digits through result and JSON export.
@@ -1157,14 +1169,16 @@ INSERT INTO joins VALUES
             doc = self.save_document("doc-pg-wide", program, snapshot=self.snapshots["pg"],
                                      source_bindings=self.bindings_path)
             refreshed = self.refresh(doc, live=True, name="doc-pg-wide")
-            self.record("documents", "pg/wide-refresh", True, refreshed.ok,
+            attempt = refreshed.parsed.get("attempt") if isinstance(refreshed.parsed, dict) else {}
+            self.record("documents", "pg/wide-refresh-preview",
+                        {"ok": True, "rowCount": 6, "published": False},
+                        {"ok": refreshed.ok,
+                         "rowCount": (attempt or {}).get("rowCount"),
+                         "published": refreshed.parsed.get("published")
+                         if isinstance(refreshed.parsed, dict) else None},
                         detail=json.dumps(refreshed.error))
             if refreshed.ok:
-                result = self.cli_json(["result", str(doc), "--json"])
-                self.record("documents", "pg/wide-result-value",
-                            "1234567890123456789012345678.0123456789",
-                            (result.rows or [[None]])[0][0] if result.rows else None)
-                json_result, json_path = self.export(doc, "json", live=True, name="doc-pg-wide")
+                json_result, json_path = self.export_live_preview(doc, "json", name="doc-pg-wide")
                 raw = json_path.read_text(encoding="utf-8") if json_path.exists() else ""
                 self.record("documents", "pg/wide-json-exact-token", True,
                             json_result.ok and "1234567890123456789012345678.0123456789" in raw)

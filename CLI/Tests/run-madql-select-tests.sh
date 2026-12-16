@@ -69,6 +69,7 @@ CREATE TABLE Lines(OrderId INTEGER, Item TEXT, Qty INTEGER, LineTotal NUMERIC(12
 CREATE TABLE "Order.Table"("total.amount" NUMERIC(10,2), "select" TEXT);
 CREATE TABLE EmptyLines(OrderId INTEGER, Item TEXT, Qty INTEGER, LineTotal NUMERIC(12,2));
 CREATE TABLE Collated(Id INTEGER, Code TEXT COLLATE NOCASE, N INTEGER);
+CREATE TABLE MalformedDecimal(Id INTEGER, Amount TEXT MAD_DECIMAL(18,4));
 INSERT INTO Orders VALUES
  (1,'K-1','2026-02-01',100),
  (2,'K-2','2026-02-02',100),
@@ -85,6 +86,7 @@ INSERT INTO Lines VALUES
  (5,'Pin',1,7.00);
 INSERT INTO "Order.Table" VALUES (12.34,'quoted');
 INSERT INTO Collated VALUES (1,'ABC',5),(2,'abc',0),(3,'Abc',2);
+INSERT INTO MalformedDecimal VALUES (1,'not-a-number');
 """)
 
 make("beta.sqlite3", """
@@ -668,10 +670,13 @@ assert data["rowCount"] == 0 and data["rows"] == [], data
 PYTEXTRES
 then pass parameter-text-quoted-value; else fail parameter-text-quoted-value "a text parameter altered the source query"; fi
 
-# A source execution failure keeps the driver's actionable detail.
+# SQLite runs bind with the local catalog so an unknown field is rejected
+# before execution instead of reaching the driver as a missing column.
 printf 'SELECT o.Missing AS Missing FROM alpha.Orders AS o;\n' >"${WORK}/source-error.madql"
-run_cmd source-error-detail 4 run "${WORK}/source-error.madql" --bindings "${WORK}/sources.json" --json
-if grep -qF 'no such column' "${WORK}/source-error-detail.out" 2>/dev/null; then
+run_cmd source-error-detail 6 run "${WORK}/source-error.madql" --bindings "${WORK}/sources.json" --json
+if grep -qF '"code":"E_FIELD"' "${WORK}/source-error-detail.out" 2>/dev/null \
+	&& grep -qF '"reason":"unknown_field"' "${WORK}/source-error-detail.out" 2>/dev/null \
+	&& grep -qF 'Missing' "${WORK}/source-error-detail.out" 2>/dev/null; then
 	pass source-error-detail-message
 else
 	fail source-error-detail-message "$(head -3 "${WORK}/source-error-detail.out" "${WORK}/source-error-detail.err" | tr '\n' ' ')"
@@ -895,14 +900,34 @@ cat >"${WORK}/typed-source-error.madql" <<'EOF'
 PARAMETER code TEXT;
 SELECT v.Missing AS Missing FROM typed.ValuesT AS v WHERE v.Txt = :code;
 EOF
-run_cmd typed-source-error-redaction 4 run "${WORK}/typed-source-error.madql" --bindings "${WORK}/sources.json" \
+run_cmd typed-source-error-redaction 6 run "${WORK}/typed-source-error.madql" --bindings "${WORK}/sources.json" \
 	--param 'code="sup3r-secret-value"' --json
 if grep -qF 'sup3r-secret-value' "${WORK}/typed-source-error-redaction.out" "${WORK}/typed-source-error-redaction.err"; then
 	fail typed-source-error-redaction "failure output leaked a parameter value"
-elif grep -qF 'no such column' "${WORK}/typed-source-error-redaction.out"; then
+elif grep -qF '"code":"E_FIELD"' "${WORK}/typed-source-error-redaction.out" \
+	&& grep -qF '"reason":"unknown_field"' "${WORK}/typed-source-error-redaction.out" \
+	&& grep -qF 'Missing' "${WORK}/typed-source-error-redaction.out"; then
 	pass typed-source-error-redaction
 else
-	fail typed-source-error-redaction "missing actionable source error detail"
+	fail typed-source-error-redaction "missing E_FIELD unknown_field detail"
+fi
+
+# A valid query whose execution reads a malformed exact-decimal row fails in
+# the execute phase with an actionable, value-free error that never includes
+# a bound parameter's value.
+printf 'PARAMETER code TEXT;\nSELECT d.Id AS Id, d.Amount AS Amount FROM alpha.MalformedDecimal AS d WHERE d.Id = 1 AND :code = :code;\n' >"${WORK}/execute-error.madql"
+run_cmd execute-error-redaction 6 run "${WORK}/execute-error.madql" --bindings "${WORK}/sources.json" \
+	--param 'code="sup3r-secret-value"' --json
+if grep -qF 'sup3r-secret-value' "${WORK}/execute-error-redaction.out" "${WORK}/execute-error-redaction.err" 2>/dev/null; then
+	fail execute-error-redaction "failure output leaked a parameter value"
+elif grep -qF 'not-a-number' "${WORK}/execute-error-redaction.out" "${WORK}/execute-error-redaction.err" 2>/dev/null; then
+	fail execute-error-redaction "failure output leaked the rejected decimal value"
+elif grep -qF '"phase":"execute"' "${WORK}/execute-error-redaction.out" 2>/dev/null \
+	&& grep -qF '"code":"E_UNREPRESENTABLE"' "${WORK}/execute-error-redaction.out" 2>/dev/null \
+	&& grep -qF '"reason":"numeric_loss"' "${WORK}/execute-error-redaction.out" 2>/dev/null; then
+	pass execute-error-redaction
+else
+	fail execute-error-redaction "missing value-free execute-phase decimal error: $(head -3 "${WORK}/execute-error-redaction.out" "${WORK}/execute-error-redaction.err" | tr '\n' ' ')"
 fi
 
 # Review regression checks: temporal validation and exact decimal precision.
