@@ -49,6 +49,7 @@
 #import <Foundation/NSString.h>
 #import <Foundation/NSTimeZone.h>
 #import <Foundation/NSURL.h>
+#import <Foundation/NSUUID.h>
 
 #include <ctype.h>
 #include <errno.h>
@@ -1520,6 +1521,48 @@ static NSError *MADReceiptPublicationError(NSString *message,
 	return [NSError errorWithDomain: MADQLErrorDomain code: MADQLErrorOutput userInfo: userInfo];
 }
 
+/// Installs a file prepared outside the publication lock at its final path.
+/// The prepared file is fsynced before this call; the caller holds the shared
+/// publication lock and fsyncs the destination directory after this atomic
+/// replacement.  A failed replacement leaves any previous destination intact.
+static BOOL MADReceiptInstallPreparedFile(NSString *preparedPath,
+										  NSString *destinationPath,
+										  NSError **error) {
+	if (preparedPath.length == 0 || destinationPath.length == 0) return NO;
+#if defined(_WIN32)
+	int sourceLength = MultiByteToWideChar(CP_UTF8, 0, preparedPath.UTF8String, -1, NULL, 0);
+	int destinationLength = MultiByteToWideChar(CP_UTF8, 0, destinationPath.UTF8String, -1, NULL, 0);
+	if (sourceLength <= 0 || destinationLength <= 0) return NO;
+	wchar_t *source = calloc((size_t)sourceLength, sizeof(wchar_t));
+	wchar_t *destination = calloc((size_t)destinationLength, sizeof(wchar_t));
+	if (source == NULL || destination == NULL) {
+		free(source);
+		free(destination);
+		return NO;
+	}
+	MultiByteToWideChar(CP_UTF8, 0, preparedPath.UTF8String, -1, source, sourceLength);
+	MultiByteToWideChar(CP_UTF8, 0, destinationPath.UTF8String, -1, destination, destinationLength);
+	BOOL moved = MoveFileExW(source, destination,
+		MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH) != 0;
+	DWORD moveError = moved ? 0 : GetLastError();
+	free(source);
+	free(destination);
+	if (!moved) {
+		if (error) *error = MADReceiptError([NSString stringWithFormat:
+			@"The stable column map could not be replaced (Windows error %lu).", (unsigned long)moveError]);
+		return NO;
+	}
+	return YES;
+#else
+	if (rename(preparedPath.fileSystemRepresentation, destinationPath.fileSystemRepresentation) != 0) {
+		if (error) *error = MADReceiptError([NSString stringWithFormat:
+			@"The stable column map could not be replaced: %s.", strerror(errno)]);
+		return NO;
+	}
+	return YES;
+#endif
+}
+
 BOOL MADPublicationCommitPendingResult(id<MADDocumentDataProtocol> document,
 									   MADDataResult *pendingResult,
 									   NSDictionary<NSNumber *, MADDataResult *> *nodeResults,
@@ -1633,6 +1676,28 @@ BOOL MADPublicationCommitPendingResult(id<MADDocumentDataProtocol> document,
 	if ([document conformsToProtocol: @protocol(MADDocumentPublicationParameterConfiguration)]) {
 		parameterValues = ((id<MADDocumentPublicationParameterConfiguration>)document).publicationParameterValues;
 	}
+	// Prepare the stable column-map file outside the shared publication lock.
+	// The lock then covers only the atomic replacement, receipt/marker commit
+	// and prune, so a reader or exporter pinned to the previous generation is
+	// not stalled by filesystem preparation.  The temporary lives beside its
+	// destination for an atomic same-volume rename and is removed on every
+	// failure path here; a process crash can leave only this unreferenced
+	// hidden temporary, which no reader or prune treats as a generation.
+	NSString *preparedMapName = [NSString stringWithFormat: @".mad-stable-%@-%@.tmp",
+		generation, NSUUID.UUID.UUIDString];
+	NSURL *preparedMapURL = [cacheDirectory URLByAppendingPathComponent: preparedMapName];
+	NSError *prepareError = nil;
+	BOOL prepared = writeStableMap(columnMapData, preparedMapURL, &prepareError);
+	if (prepared) prepared = MADPublicationSyncPath(preparedMapURL.path, NO);
+	if (!prepared) {
+		if ([[NSFileManager defaultManager] fileExistsAtPath: preparedMapURL.path]) {
+			[[NSFileManager defaultManager] removeItemAtPath: preparedMapURL.path error: NULL];
+		}
+		if (publishedTelemetry != nil) MADRefreshTelemetryRemoveSidecar(generation, telemetryDirectory);
+		if (error) *error = prepareError ?: MADReceiptPublicationError(
+			@"The stable column map could not be prepared for publication.", nil, nil, nil, NO);
+		return NO;
+	}
 	__block NSError *commitError = nil;
 	BOOL ok = MADPublicationWithLock(cacheDirectory, -1, &commitError, ^BOOL(NSError **blockError) {
 		NSURL *manifestURL = [cacheDirectory URLByAppendingPathComponent: @"generation.json"];
@@ -1684,10 +1749,11 @@ BOOL MADPublicationCommitPendingResult(id<MADDocumentDataProtocol> document,
 				return NO;
 			}
 		}
-		// 4. Commit the stable column map (the engine's override remains the commit point).
+		// 4. Commit the stable column map by replacing it with the prepared
+		// file.  The engine's override remains the commit point and still runs
+		// outside this short lock; only the atomic replacement does not.
 		NSError *stableError = nil;
-		if (!writeStableMap(columnMapData, stableURL, &stableError) ||
-			!MADPublicationSyncPath(stableURL.path, NO) ||
+		if (!MADReceiptInstallPreparedFile(preparedMapURL.path, stableURL.path, &stableError) ||
 			!MADPublicationSyncParentDirectory(stableURL.path)) {
 			NSError *restoreStableError = nil, *restoreMarkerError = nil;
 			BOOL stableRestored = MADReceiptRestoreFile(stableURL.path, hadStable, stableSnapshot, &restoreStableError);
@@ -1796,6 +1862,9 @@ BOOL MADPublicationCommitPendingResult(id<MADDocumentDataProtocol> document,
 		if (error != NULL) *error = nil;
 		return YES;
 	});
+	if ([[NSFileManager defaultManager] fileExistsAtPath: preparedMapURL.path]) {
+		[[NSFileManager defaultManager] removeItemAtPath: preparedMapURL.path error: NULL];
+	}
 	if (!ok) {
 		if (publishedTelemetry != nil) MADRefreshTelemetryRemoveSidecar(generation, telemetryDirectory);
 		if (error) *error = commitError ?: MADReceiptPublicationError(@"The publication transaction failed.", nil, nil, nil, NO);
