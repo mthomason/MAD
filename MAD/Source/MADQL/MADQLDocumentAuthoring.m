@@ -1033,6 +1033,7 @@ static MADQLApplyOutputIdentity *MADQLApplyOutputForFormulaName(NSArray<MADQLApp
 static NSArray<MADQLFormulaReference *> * _Nullable MADQLApplyParseFormula(NSString *source,
 																			 NSArray<MADQLApplyOutputIdentity *> *outputs,
 																			 NSSet<NSString *> *foldedQualifiers,
+																			 NSSet<NSString *> *foldedAccessibleFields,
 																			 NSString *scopeName,
 																			 int64_t formulaID,
 																		 NSError **error) {
@@ -1129,6 +1130,13 @@ static NSArray<MADQLFormulaReference *> * _Nullable MADQLApplyParseFormula(NSStr
 			}
 			MADQLApplyOutputIdentity *output = MADQLApplyOutputForFormulaName(outputs, fieldName);
 			if (output == nil) {
+				if (foldedAccessibleFields != nil &&
+					![foldedAccessibleFields containsObject: MADQLApplyFold(fieldName)]) {
+					MADQL_FORMULA_PARSE_FAIL(@"formula_unresolved_reference",
+						[NSString stringWithFormat: @"the identifier '%@' is not a field of query block or input '%@' in this layout scope.",
+							fieldName, qualifier]);
+					break;
+				}
 				// A known input qualifier naming a source field is not an output alias dependency.
 				continue;
 			}
@@ -2049,9 +2057,18 @@ static BOOL MADQLApplyIsReferenced(int64_t fieldID, NSDictionary<NSNumber *, NSA
 		}
 		NSString *source = rawFormula[@"source"] ?: @"";
 		NSSet<NSString *> *qualifiers = MADQLApplyQualifierSetForNode(ownerNode);
+		NSMutableSet<NSString *> *accessibleFields = [NSMutableSet set];
+		for (MADQLApplyOutputIdentity *output in ownerNode.outputs) {
+			if (output.key.length > 0) [accessibleFields addObject: MADQLApplyFold(output.key)];
+		}
+		for (MADQLBoundInput *input in ownerNode.boundNode.inputs) {
+			for (NSString *key in input.upstreamOutputsByKey.allKeys) {
+				if (key.length > 0) [accessibleFields addObject: MADQLApplyFold(key)];
+			}
+		}
 		NSError *formulaError = nil;
 		NSArray<MADQLFormulaReference *> *references = MADQLApplyParseFormula(source, ownerNode.outputs,
-			qualifiers, ownerNode.key ?: ownerNode.nodeID, formulaID, &formulaError);
+			qualifiers, accessibleFields, ownerNode.key ?: ownerNode.nodeID, formulaID, &formulaError);
 		if (references == nil) {
 			if (error) *error = formulaError;
 			return NO;

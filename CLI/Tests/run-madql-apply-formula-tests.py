@@ -823,6 +823,7 @@ ORDER BY o.gross ASC;
         unsafe_cases = [
             ("badref", "[Missing] + [Gross]", "swap.madql", "formula_unresolved_reference"),
             ("badqualifier", "[bogus].[Gross]", "swap.madql", "formula_unresolved_reference"),
+            ("badqualifiedfield", "[o].[Missing]", "swap.madql", "formula_unresolved_reference"),
             ("badsyntax", "[o].[Gross", "swap.madql", "formula_syntax"),
             ("badnested", "[o].[c].[Gross]", "swap.madql", "formula_syntax"),
             ("badkeyword", "SELECT [Gross]", "swap.madql", "formula_syntax"),
