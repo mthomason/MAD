@@ -587,7 +587,6 @@ void MADRefreshPruneSupersededGenerationFiles(NSURL *cacheDirectory, NSSet<NSStr
 	NSDictionary *currentManifest = nil;
 	NSString *manifestPath = [cacheDirectory.path stringByAppendingPathComponent: @"generation.json"];
 	NSData *manifestData = [NSData dataWithContentsOfURL: [NSURL fileURLWithPath: manifestPath] options: 0 error: NULL];
-	BOOL manifestExists = [[NSFileManager defaultManager] fileExistsAtPath: manifestPath];
 	if (manifestData.length > 0) {
 		id parsed = nil;
 		@try {
@@ -597,10 +596,6 @@ void MADRefreshPruneSupersededGenerationFiles(NSURL *cacheDirectory, NSSet<NSStr
 		}
 		if ([parsed isKindOfClass: [NSDictionary class]]) currentManifest = parsed;
 	}
-	// A receipt-owned cache whose manifest cannot be read is never pruned in
-	// place: its generation ownership is unknown, so cleanup waits until a
-	// publication replaces the receipt.
-	if (manifestExists && currentManifest == nil) return;
 	// The shared prune reads durable pins and staging leases under the shared
 	// publication lock; a CLI/format marker no longer disables engine pruning.
 	MADPublicationPruneCache(cacheDirectory, protectedIdentifiers, nil, currentManifest, nil, nil, NO);
