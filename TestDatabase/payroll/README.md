@@ -220,8 +220,13 @@ between `mad version --json` and the adjacent `MADBuildInfo.plist`, build
 configuration, and the identity (path, SHA-256, mtime) of all 12 MAD frameworks
 in `Frameworks/`.  Strict provenance requires `MADBuildInfo.plist` to carry
 `MADFrameworkDigests` recorded by `scripts/dev/build-info.sh --frameworks-dir
-<cli>/Frameworks` (wire `--frameworks-dir` into `Mac/build.sh --cli`) and
-checks every framework binary against its recorded digest.
+<Frameworks>`; `Mac/build.sh` passes `--frameworks-dir` for both the CLI and
+app bundle identities and checks every framework binary against its recorded
+digest.  `Mac/build.sh` also runs `scripts/dev/check_framework_freshness.py`
+after building frameworks and before assembling the app or CLI (including
+`--no-frameworks`), failing if any framework product binary is older than the
+newest relevant source/header/resource/project file of that framework (tests,
+build outputs and DerivedData excluded).
 
 `--provenance strict` is the default and refuses mismatched, dirty,
 mismatched-embedded or stale/missing-framework builds before benchmarking,

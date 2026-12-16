@@ -5,7 +5,7 @@
 #
 #  Usage:
 #    ./Mac/build.sh                     build frameworks + MAD Designer.app
-#    ./Mac/build.sh --no-frameworks     build only MAD Designer.app (fast iteration)
+#    ./Mac/build.sh --no-frameworks     build only MAD Designer.app (fresh products required)
 #    ./Mac/build.sh --smoke-test        build and run the end-to-end macOS smoke suite
 #    ./Mac/build.sh --package           build and create MAD-Designer-macOS.zip + .dmg
 #    ./Mac/build.sh --cli               build the native mad command-line tool
@@ -80,6 +80,16 @@ build_frameworks() {
 	done
 }
 
+# Fail if a product in PRODUCTS is older than any relevant source/header/
+# resource/project input of its framework (tests and build outputs excluded).
+# Runs after build_frameworks() and before assembling the app or CLI, including
+# --no-frameworks so stale reused products cannot be packaged.
+check_framework_freshness() {
+	echo "==> Verifying framework products are not older than their sources..."
+	python3 -I "${REPO_ROOT}/scripts/dev/check_framework_freshness.py" \
+		--repo "${REPO_ROOT}" --products "${PRODUCTS}"
+}
+
 assemble_app_bundle() {
 	echo "==> Assembling ${APP_BUNDLE}..."
 	rm -rf "${APP_BUNDLE}"
@@ -125,6 +135,7 @@ assemble_app_bundle() {
 	# MADMeta only for the engine's static version.
 	"${REPO_ROOT}/scripts/dev/build-info.sh" --format plist \
 		--output "${RESOURCES_DIR}/MADBuildInfo.plist" \
+		--frameworks-dir "${FRAMEWORKS_DIR}" \
 		--app-version "${app_version}" --app-build "${app_build}"
 	cp "${SCRIPT_DIR}/Resources/AppIcon.icns" "${RESOURCES_DIR}/AppIcon.icns"
 	cp "${REPO_ROOT}/docs/assets/mad-designer-macos-icon-512.png" "${RESOURCES_DIR}/AppIcon.png"
@@ -351,6 +362,7 @@ assemble_cli() {
 	fi
 	"${REPO_ROOT}/scripts/dev/build-info.sh" --format plist \
 		--output "${cli_dir}/MADBuildInfo.plist" \
+		--frameworks-dir "${cli_frameworks}" \
 		--app-version "$(python3 -I "${REPO_ROOT}/scripts/dev/versions.py" read macos_app_version)" \
 		--app-build "$(git -C "${REPO_ROOT}" rev-list --count HEAD 2>/dev/null || echo 0)"
 
@@ -424,6 +436,8 @@ done
 if [[ "${BUILD_FW}" -eq 1 ]]; then
 	build_frameworks
 fi
+
+check_framework_freshness
 
 if [[ "${BUILD_CLI}" -eq 1 ]]; then
 	assemble_cli
