@@ -10,6 +10,10 @@
 
 #import "MADTestSupport.h"
 #import <MAD/MADPublication.h>
+#if defined(_WIN32)
+#include <windows.h>
+#include <stdlib.h>
+#endif
 #import <MAD/MADPublicationReceipt.h>
 #import <MAD/MADQLStatement.h>
 #import <MAD/MADQLDocumentPersistence.h>
@@ -197,7 +201,50 @@ static void testDurablePinProtectsPruneAndDeadMarkerIsReclaimed(void) {
 	[fileManager removeItemAtURL: directory error: NULL];
 }
 
+static void testWindowsOpenHandleLeavesRowForNextPrune(void) {
+#if defined(_WIN32)
+	NSFileManager *fileManager = [NSFileManager defaultManager];
+	NSString *directoryPath = [NSTemporaryDirectory() stringByAppendingPathComponent:
+		[NSString stringWithFormat: @"mad-win-handle-%@", NSUUID.UUID.UUIDString]];
+	NSURL *directory = [NSURL fileURLWithPath: directoryPath isDirectory: YES];
+	MAD_PASS([fileManager createDirectoryAtURL: directory withIntermediateDirectories: YES attributes: nil error: NULL],
+			 "Windows handle temp directory created");
+	NSString *generation = NSUUID.UUID.UUIDString;
+	NSString *rowPath = [directory.path stringByAppendingPathComponent:
+		[generation stringByAppendingPathExtension: @"maddb"]];
+	NSString *mapPath = [directory.path stringByAppendingPathComponent:
+		[generation stringByAppendingPathExtension: @"mdcache"]];
+	MAD_PASS([fileManager createFileAtPath: rowPath contents: [NSData data] attributes: nil], "row file created");
+	MAD_PASS([fileManager createFileAtPath: mapPath contents: [NSData data] attributes: nil], "map file created");
+	const char *utf8 = rowPath.UTF8String;
+	int wideLength = MultiByteToWideChar(CP_UTF8, 0, utf8, -1, NULL, 0);
+	HANDLE handle = INVALID_HANDLE_VALUE;
+	if (wideLength > 0) {
+		wchar_t *wide = malloc((size_t)wideLength * sizeof(wchar_t));
+		if (wide != NULL && MultiByteToWideChar(CP_UTF8, 0, utf8, -1, wide, wideLength) > 0) {
+			handle = CreateFileW(wide, GENERIC_READ, FILE_SHARE_READ, NULL,
+								 OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
+		}
+		free(wide);
+	}
+	MAD_PASS(handle != INVALID_HANDLE_VALUE, "row file opened without delete sharing");
+	if (handle != INVALID_HANDLE_VALUE) {
+		MADPublicationPruneCache(directory, nil, nil, nil, nil, nil, NO);
+		MAD_PASS([fileManager fileExistsAtPath: rowPath],
+				 "an open Windows handle keeps its row file for a later prune");
+		CloseHandle(handle);
+	}
+	MADPublicationPruneCache(directory, nil, nil, nil, nil, nil, NO);
+	MAD_PASS(![fileManager fileExistsAtPath: rowPath], "closing the handle lets the next prune remove the row");
+	MAD_PASS(![fileManager fileExistsAtPath: mapPath], "the unreferenced map is removed");
+	[fileManager removeItemAtURL: directory error: NULL];
+#else
+	return;
+#endif
+}
+
 MAD_TEST_MAIN("MADPublicationIntegrityTests",
 			  MAD_TEST(testParameterIdentityCanonicalizationAndDistinctions),
 			  MAD_TEST(testDeclarationDigestDependsOnOrderAndTypes),
-			  MAD_TEST(testDurablePinProtectsPruneAndDeadMarkerIsReclaimed));
+			  MAD_TEST(testDurablePinProtectsPruneAndDeadMarkerIsReclaimed),
+			  MAD_TEST(testWindowsOpenHandleLeavesRowForNextPrune));
