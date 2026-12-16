@@ -21,6 +21,12 @@
 #import <string.h>
 #include <stdlib.h>
 
+#if defined(_WIN32)
+#include <io.h>
+#else
+#include <unistd.h>
+#endif
+
 #import <MAD/MADDatabaseConnection+Constructor.h>
 #import <MAD/MADDocumentDataProtocol.h>
 #import <MAD/MADHeadlessDocument.h>
@@ -2736,6 +2742,7 @@ static void testExportWriterStagesAtomicallyAndPreservesDestination(void) {
 @property (nonatomic, assign) NSUInteger lastLimit;
 @property (nonatomic, strong) NSArray *testRows;
 @property (nonatomic, assign) NSUInteger failAfterRow;
+@property (nonatomic, assign) NSUInteger failOnSliceCall;
 @property (nonatomic, strong) NSError *readError;
 @end
 
@@ -2751,8 +2758,10 @@ static void testExportWriterStagesAtomicallyAndPreservesDestination(void) {
 	self.lastOffset = offset;
 	self.lastLimit = limit;
 	if (self.testRows == nil) return [super objectEnumeratorFromRow: offset limit: limit error: error];
+	NSUInteger failAfter = self.failAfterRow;
+	if (self.failOnSliceCall != 0 && self.sliceEnumerateCalls != self.failOnSliceCall) failAfter = NSNotFound;
 	return [[MADTestSliceEnumerator alloc] initWithRows: self.testRows
-											 failAfter: self.failAfterRow
+											 failAfter: failAfter
 												 error: self.readError];
 }
 @end
@@ -2787,6 +2796,96 @@ static void testExportWriterStagesAtomicallyAndPreservesDestination(void) {
 - (void)dataTableSort:(RptqQuery *)query { (void)query; }
 - (BOOL)dataTableMakeCache { return NO; }
 @end
+
+@interface MADTestDecimalSchemaField : RptqDatabaseSchemaField
+@property (nonatomic, assign) int16_t testDecimals;
+@end
+
+@implementation MADTestDecimalSchemaField
+- (int16_t)decimals { return self.testDecimals; }
+@end
+
+static MADTestExportDocument *MADTestTextExportDocument(NSString *directory,
+														 NSArray <NSString *> *columnKeys,
+														 NSArray <NSDictionary *> *rows,
+														 NSUInteger reportedRows,
+														 NSDictionary <NSString *, RptqDatabaseSchemaField *> *fields) {
+	MADTestCountingTable *table = [[MADTestCountingTable alloc] initWithId: 9911
+															cacheDirectory: [NSURL fileURLWithPath: directory]];
+	for (NSString *columnKey in columnKeys) {
+		MADDataColumn *column = [[MADDataColumn alloc] initWithIdentifier: columnKey];
+		column.type = MADDataTypeString;
+		[table addColumn: column];
+	}
+	table.testRows = rows;
+	table.failAfterRow = NSNotFound;
+	MADTestExportDocument *document = [[MADTestExportDocument alloc] init];
+	document.dataTable = table;
+	MADTestExportQuery *query = [[MADTestExportQuery alloc] init];
+	query.fieldKeys = [NSMutableArray arrayWithArray: columnKeys];
+	query.fields = [NSMutableDictionary dictionary];
+	if (fields != nil) [query.fields addEntriesFromDictionary: fields];
+	document.mainQuery = query;
+	document.numberOfResults = reportedRows;
+	return document;
+}
+
+static NSString *MADTestTextTemporaryDirectory(void) {
+	NSString *directory = [NSTemporaryDirectory() stringByAppendingPathComponent: [[NSUUID UUID] UUIDString]];
+	[[NSFileManager defaultManager] createDirectoryAtPath: directory withIntermediateDirectories: YES attributes: NULL error: NULL];
+	return directory;
+}
+
+static NSData *MADTestTextExportedData(MADTestExportDocument *document, NSURL *url, NSError **error) {
+	BOOL exported = [[[MADReportExporterText alloc] init] exportDocument: document
+																   toURL: url
+																 options: MADReportExportOptionsNone
+																   error: error];
+	return exported ? [NSData dataWithContentsOfURL: url] : nil;
+}
+
+static NSString *MADTestTextStringFromData(NSData *data) {
+	return data != nil ? [[NSString alloc] initWithData: data encoding: NSUTF8StringEncoding] : nil;
+}
+
+static BOOL MADTestTextNoStagingFiles(NSString *directory) {
+	for (NSString *name in [[NSFileManager defaultManager] contentsOfDirectoryAtPath: directory error: NULL]) {
+		if ([name hasPrefix: @".mad-export-"]) return NO;
+	}
+	return YES;
+}
+
+static int MADTestDuplicateDescriptor(int descriptor) {
+#if defined(_WIN32)
+	return _dup(descriptor);
+#else
+	return dup(descriptor);
+#endif
+}
+
+static int MADTestReplaceDescriptor(int source, int destination) {
+#if defined(_WIN32)
+	return _dup2(source, destination);
+#else
+	return dup2(source, destination);
+#endif
+}
+
+static int MADTestFileDescriptor(FILE *file) {
+#if defined(_WIN32)
+	return _fileno(file);
+#else
+	return fileno(file);
+#endif
+}
+
+static void MADTestCloseDescriptor(int descriptor) {
+#if defined(_WIN32)
+	_close(descriptor);
+#else
+	close(descriptor);
+#endif
+}
 
 static void testStreamingExportsUseTheSliceReaderAndFailClosed(void) {
 	NSString *directory = [NSTemporaryDirectory() stringByAppendingPathComponent: [[NSUUID UUID] UUIDString]];
@@ -2884,6 +2983,255 @@ static void testStreamingExportsUseTheSliceReaderAndFailClosed(void) {
 	MAD_PASS(error != nil && error.code == 7, "the reader surfaces the underlying read error");
 	[reader close];
 
+	[table closeConnections];
+	[[NSFileManager defaultManager] removeItemAtPath: directory error: NULL];
+}
+
+static void testTextExportStreamsTwoPassPaddedRows(void) {
+	NSString *directory = MADTestTextTemporaryDirectory();
+	MADTestExportDocument *document = MADTestTextExportDocument(directory, @[@"id", @"name", @"note"], @[
+		@{ @"id": @1, @"name": @"x", @"note": @"a" },
+		@{ @"id": @2, @"name": @"longer", @"note": @"b" },
+		@{ @"id": @3, @"name": @"y\nz", @"note": @"" },
+		@{ @"id": @4, @"name": [NSNull null], @"note": @"Cláudio" },
+	], 4, nil);
+	MADTestCountingTable *table = (MADTestCountingTable *)document.dataTable;
+	NSURL *url = [NSURL fileURLWithPath: [directory stringByAppendingPathComponent: @"table.txt"]];
+	NSError *error = nil;
+	NSData *data = MADTestTextExportedData(document, url, &error);
+	MAD_PASS(data != nil, "the text export succeeds: %s", error != nil ? [[error description] UTF8String] : "ok");
+	MAD_PASS_EQUAL(MADTestTextStringFromData(data),
+		@"(unknown driver) -- 3 columns, 4 rows\n\nid  name    note\n1   x       a\n2   longer  b\n3   y\\nz    \n4           Cláudio\n",
+		"the two-pass table pads every row to the widest cell");
+	MAD_PASS(table.sliceEnumerateCalls == (NSUInteger)2, "one pass measures widths and one pass writes");
+	MAD_PASS(table.fullEnumerateCalls == (NSUInteger)0, "the text export never materializes the whole table");
+	MAD_PASS(table.lastOffset == (NSUInteger)0, "the write pass reads from the start");
+	MAD_PASS(table.lastLimit == NSNotFound, "the write pass asks for every row");
+	MAD_PASS(MADTestTextNoStagingFiles(directory), "no staging file is left behind");
+	[table closeConnections];
+	[[NSFileManager defaultManager] removeItemAtPath: directory error: NULL];
+}
+
+static void testTextExportMeasuresUnicodeWidthsByUTF16Units(void) {
+	NSString *directory = MADTestTextTemporaryDirectory();
+	MADTestExportDocument *document = MADTestTextExportDocument(directory, @[@"u", @"tail"], @[
+		@{ @"u": @"Cláudio", @"tail": @"1" },
+		@{ @"u": @"日本語", @"tail": @"2" },
+		@{ @"u": @"😀", @"tail": @"3" },
+		@{ @"u": @"y\nz", @"tail": @"4" },
+	], 4, nil);
+	MADTestCountingTable *table = (MADTestCountingTable *)document.dataTable;
+	NSURL *url = [NSURL fileURLWithPath: [directory stringByAppendingPathComponent: @"unicode.txt"]];
+	NSError *error = nil;
+	NSData *data = MADTestTextExportedData(document, url, &error);
+	MAD_PASS(data != nil, "the unicode text export succeeds: %s", error != nil ? [[error description] UTF8String] : "ok");
+	MAD_PASS_EQUAL(MADTestTextStringFromData(data),
+		@"(unknown driver) -- 2 columns, 4 rows\n\nu        tail\nCláudio  1\n日本語      2\n😀       3\ny\\nz     4\n",
+		"unicode widths count UTF-16 units and survive UTF-8 encoding");
+	[table closeConnections];
+	[[NSFileManager defaultManager] removeItemAtPath: directory error: NULL];
+}
+
+static void testTextExportEscapesAndElidesAtMaximumValueLength(void) {
+	NSString *directory = MADTestTextTemporaryDirectory();
+	MADTestExportDocument *document = MADTestTextExportDocument(directory, @[@"v"], @[
+		@{ @"v": @"Cláudio" },
+		@{ @"v": @"日本語" },
+		@{ @"v": @"😀" },
+		@{ @"v": @"a\tb\rc\nd" },
+		@{ @"v": [@"a" stringByPaddingToLength: 400 withString: @"a" startingAtIndex: 0] },
+		@{ @"v": [@"a" stringByPaddingToLength: 401 withString: @"a" startingAtIndex: 0] },
+		@{ @"v": [[@"a" stringByPaddingToLength: 399 withString: @"a" startingAtIndex: 0] stringByAppendingString: @"\n"] },
+		@{ @"v": [@"\n" stringByPaddingToLength: 400 withString: @"\n" startingAtIndex: 0] },
+	], 8, nil);
+	MADTestCountingTable *table = (MADTestCountingTable *)document.dataTable;
+	NSURL *url = [NSURL fileURLWithPath: [directory stringByAppendingPathComponent: @"escape.txt"]];
+	NSError *error = nil;
+	NSData *data = MADTestTextExportedData(document, url, &error);
+	MAD_PASS(data != nil, "the escaped text export succeeds: %s", error != nil ? [[error description] UTF8String] : "ok");
+	NSMutableString *expected = [NSMutableString stringWithString:
+		@"(unknown driver) -- 1 column, 8 rows\n\nv\nCláudio\n日本語\n😀\na\\tb\\rc\\nd\n"];
+	NSString *a400 = [@"a" stringByPaddingToLength: 400 withString: @"a" startingAtIndex: 0];
+	[expected appendFormat: @"%@\n%@...\n", a400, a400];
+	[expected appendFormat: @"%@\\n\n", [@"a" stringByPaddingToLength: 399 withString: @"a" startingAtIndex: 0]];
+	for (NSUInteger index = 0; index < 200; index++) [expected appendString: @"\\n"];
+	[expected appendString: @"...\n"];
+	MAD_PASS_EQUAL(MADTestTextStringFromData(data), expected,
+				   "escaping, the 400-unit boundary and the ellipsis match the table format");
+	[table closeConnections];
+	[[NSFileManager defaultManager] removeItemAtPath: directory error: NULL];
+}
+
+static void testTextExportEmptyResultAndReportedRowCount(void) {
+	NSString *emptyDirectory = MADTestTextTemporaryDirectory();
+	MADTestExportDocument *emptyDocument = MADTestTextExportDocument(emptyDirectory, @[@"id", @"name"], @[], 0, nil);
+	MADTestCountingTable *emptyTable = (MADTestCountingTable *)emptyDocument.dataTable;
+	NSURL *emptyURL = [NSURL fileURLWithPath: [emptyDirectory stringByAppendingPathComponent: @"empty.txt"]];
+	NSError *error = nil;
+	NSData *emptyData = MADTestTextExportedData(emptyDocument, emptyURL, &error);
+	MAD_PASS(emptyData != nil, "the empty text export succeeds: %s", error != nil ? [[error description] UTF8String] : "ok");
+	MAD_PASS_EQUAL(MADTestTextStringFromData(emptyData),
+		@"(unknown driver) -- 2 columns, 0 rows\n\nid  name\n",
+		"an empty result is the header and the column line");
+	MAD_PASS(emptyTable.sliceEnumerateCalls == (NSUInteger)2, "an empty result still walks both passes");
+	[emptyTable closeConnections];
+	[[NSFileManager defaultManager] removeItemAtPath: emptyDirectory error: NULL];
+
+	NSString *directory = MADTestTextTemporaryDirectory();
+	MADTestExportDocument *document = MADTestTextExportDocument(directory, @[@"id"], @[
+		@{ @"id": @1 }, @{ @"id": @2 },
+	], 5, nil);
+	MADTestCountingTable *table = (MADTestCountingTable *)document.dataTable;
+	NSURL *url = [NSURL fileURLWithPath: [directory stringByAppendingPathComponent: @"count.txt"]];
+	error = nil;
+	NSData *data = MADTestTextExportedData(document, url, &error);
+	MAD_PASS(data != nil, "the count-mismatch text export succeeds: %s", error != nil ? [[error description] UTF8String] : "ok");
+	MAD_PASS_EQUAL(MADTestTextStringFromData(data),
+		@"(unknown driver) -- 1 column, 5 rows\n\nid\n1\n2\n",
+		"the header keeps the source's row count exactly");
+	[table closeConnections];
+	[[NSFileManager defaultManager] removeItemAtPath: directory error: NULL];
+}
+
+static void testTextExportNullsNumbersAndDeclaredDecimalScale(void) {
+	NSString *directory = MADTestTextTemporaryDirectory();
+	MADTestDecimalSchemaField *amountField = [[MADTestDecimalSchemaField alloc] init];
+	amountField.testDecimals = 2;
+	MADTestExportDocument *document = MADTestTextExportDocument(directory, @[@"n", @"amount", @"text"], @[
+		@{ @"n": [NSNull null], @"amount": [NSNull null], @"text": [NSNull null] },
+		@{ @"n": @1, @"amount": @40, @"text": @"ok" },
+		@{ @"n": @(-42), @"amount": [NSDecimalNumber decimalNumberWithString: @"1158.38"], @"text": @"x" },
+		@{ @"n": @9007199254740993LL, @"amount": @1234.5, @"text": @"" },
+	], 4, @{ @"amount": amountField });
+	MADTestCountingTable *table = (MADTestCountingTable *)document.dataTable;
+	NSURL *url = [NSURL fileURLWithPath: [directory stringByAppendingPathComponent: @"numbers.txt"]];
+	NSError *error = nil;
+	NSData *data = MADTestTextExportedData(document, url, &error);
+	MAD_PASS(data != nil, "the numeric text export succeeds: %s", error != nil ? [[error description] UTF8String] : "ok");
+	MAD_PASS_EQUAL(MADTestTextStringFromData(data),
+		@"(unknown driver) -- 3 columns, 4 rows\n\nn                 amount   text\n                           \n1                 40.00    ok\n-42               1158.38  x\n9007199254740993  1234.50  \n",
+		"NULL, numbers and the declared decimal scale render as the shared spellings");
+	[table closeConnections];
+	[[NSFileManager defaultManager] removeItemAtPath: directory error: NULL];
+}
+
+static void testTextExportReadFailuresPreserveDestinationAndCleanStaging(void) {
+	NSString *directory = MADTestTextTemporaryDirectory();
+	MADTestExportDocument *document = MADTestTextExportDocument(directory, @[@"id"], @[
+		@{ @"id": @1 }, @{ @"id": @2 }, @{ @"id": @3 },
+	], 3, nil);
+	MADTestCountingTable *table = (MADTestCountingTable *)document.dataTable;
+	table.failAfterRow = 1;
+	table.readError = [NSError errorWithDomain: @"MADTest" code: 11
+									  userInfo: @{ NSLocalizedDescriptionKey: @"forced read failure" }];
+	NSData *previous = [@"previous export bytes\n" dataUsingEncoding: NSUTF8StringEncoding];
+	NSURL *url = [NSURL fileURLWithPath: [directory stringByAppendingPathComponent: @"failure.txt"]];
+
+	MAD_PASS([previous writeToURL: url atomically: YES], "the previous destination is written");
+	table.sliceEnumerateCalls = 0;
+	table.fullEnumerateCalls = 0;
+	NSError *error = nil;
+	MAD_PASS(![[[MADReportExporterText alloc] init] exportDocument: document toURL: url
+														   options: MADReportExportOptionsNone error: &error],
+			 "the pass-one read error fails the export");
+	MAD_PASS(error != nil && error.code == (NSInteger)11, "the pass-one read error is returned");
+	MAD_PASS_EQUAL([NSData dataWithContentsOfURL: url], previous, "a failed pass one leaves the destination");
+	MAD_PASS(table.sliceEnumerateCalls == (NSUInteger)1, "pass one failed before the write pass");
+	MAD_PASS(table.fullEnumerateCalls == (NSUInteger)0, "pass one does not use the full enumerator");
+	MAD_PASS(MADTestTextNoStagingFiles(directory), "a failed pass one leaves no staging file");
+
+	MAD_PASS([previous writeToURL: url atomically: YES], "the previous destination is restored");
+	table.sliceEnumerateCalls = 0;
+	table.failOnSliceCall = 2;
+	error = nil;
+	MAD_PASS(![[[MADReportExporterText alloc] init] exportDocument: document toURL: url
+														   options: MADReportExportOptionsNone error: &error],
+			 "the pass-two read error fails the export");
+	MAD_PASS(error != nil && error.code == (NSInteger)11, "the pass-two read error is returned");
+	MAD_PASS_EQUAL([NSData dataWithContentsOfURL: url], previous, "a failed pass two leaves the destination");
+	MAD_PASS(table.sliceEnumerateCalls == (NSUInteger)2, "both passes ran before pass two failed");
+	MAD_PASS(MADTestTextNoStagingFiles(directory), "a pass-two failure removes the staging file");
+	[table closeConnections];
+	[[NSFileManager defaultManager] removeItemAtPath: directory error: NULL];
+}
+
+static void testTextExportStdoutAndAtomicReplacement(void) {
+	NSString *directory = MADTestTextTemporaryDirectory();
+	MADTestExportDocument *document = MADTestTextExportDocument(directory, @[@"id", @"name"], @[
+		@{ @"id": @1, @"name": @"a" }, @{ @"id": @2, @"name": @"b" },
+	], 2, nil);
+	MADTestCountingTable *table = (MADTestCountingTable *)document.dataTable;
+	NSString *expected = @"(unknown driver) -- 2 columns, 2 rows\n\nid  name\n1   a\n2   b\n";
+	NSURL *url = [NSURL fileURLWithPath: [directory stringByAppendingPathComponent: @"output.txt"]];
+	MAD_PASS([[@"previous bytes\n" dataUsingEncoding: NSUTF8StringEncoding] writeToURL: url atomically: YES],
+			 "the previous destination is written");
+	NSError *error = nil;
+	NSData *data = MADTestTextExportedData(document, url, &error);
+	MAD_PASS(data != nil, "the overwrite export succeeds: %s", error != nil ? [[error description] UTF8String] : "ok");
+	MAD_PASS_EQUAL(MADTestTextStringFromData(data), expected,
+				   "a successful export atomically replaces the destination");
+	MAD_PASS(MADTestTextNoStagingFiles(directory), "the replacement leaves no staging file");
+
+	NSString *capturePath = [directory stringByAppendingPathComponent: @"stdout.bin"];
+	fflush(stdout);
+	int stdoutDescriptor = MADTestFileDescriptor(stdout);
+	int savedDescriptor = MADTestDuplicateDescriptor(stdoutDescriptor);
+	FILE *capture = fopen(capturePath.fileSystemRepresentation, "wb");
+	MAD_PASS(capture != NULL && savedDescriptor >= 0, "stdout capture could be set up");
+	if (capture != NULL && savedDescriptor >= 0) {
+		MADTestReplaceDescriptor(MADTestFileDescriptor(capture), stdoutDescriptor);
+		NSError *exportError = nil;
+		BOOL exported = [[[MADReportExporterText alloc] init] exportDocument: document
+																	   toURL: nil
+																	 options: MADReportExportOptionsNone
+																	   error: &exportError];
+		fflush(stdout);
+		MADTestReplaceDescriptor(savedDescriptor, stdoutDescriptor);
+		MADTestCloseDescriptor(savedDescriptor);
+		fclose(capture);
+		MAD_PASS(exported, "the stdout export succeeds: %s",
+				 exportError != nil ? [[exportError description] UTF8String] : "ok");
+	}
+	MAD_PASS_EQUAL([NSData dataWithContentsOfFile: capturePath],
+				   [expected dataUsingEncoding: NSUTF8StringEncoding],
+				   "a nil URL streams the same bytes to stdout");
+
+	NSString *destinationDirectory = [directory stringByAppendingPathComponent: @"destination-dir"];
+	[[NSFileManager defaultManager] createDirectoryAtPath: destinationDirectory
+							  withIntermediateDirectories: YES attributes: NULL error: NULL];
+	error = nil;
+	MAD_PASS(![[[MADReportExporterText alloc] init] exportDocument: document
+														   toURL: [NSURL fileURLWithPath: destinationDirectory]
+														 options: MADReportExportOptionsNone error: &error],
+			 "a directory destination fails the export");
+	MAD_PASS(error != nil, "a destination that cannot be replaced reports the failure");
+	MAD_PASS([[NSFileManager defaultManager] fileExistsAtPath: destinationDirectory],
+			 "the directory destination is left alone");
+	MAD_PASS(MADTestTextNoStagingFiles(directory), "the failed replacement cleans its staging file");
+	[table closeConnections];
+	[[NSFileManager defaultManager] removeItemAtPath: directory error: NULL];
+}
+
+static void testTextExportStreamsAcrossChunkBoundaries(void) {
+	NSString *directory = MADTestTextTemporaryDirectory();
+	NSString *tail = [@"x" stringByPaddingToLength: 396 withString: @"x" startingAtIndex: 0];
+	NSMutableArray <NSDictionary *> *rows = [NSMutableArray arrayWithCapacity: 700];
+	NSMutableString *expected = [NSMutableString stringWithString:
+		@"(unknown driver) -- 1 column, 700 rows\n\nv\n"];
+	for (NSUInteger index = 0; index < 700; index++) {
+		NSString *value = [NSString stringWithFormat: @"%04lu%@", (unsigned long)index, tail];
+		[rows addObject: @{ @"v": value }];
+		[expected appendFormat: @"%@\n", value];
+	}
+	MADTestExportDocument *document = MADTestTextExportDocument(directory, @[@"v"], rows, 700, nil);
+	MADTestCountingTable *table = (MADTestCountingTable *)document.dataTable;
+	NSURL *url = [NSURL fileURLWithPath: [directory stringByAppendingPathComponent: @"chunks.txt"]];
+	NSError *error = nil;
+	NSData *data = MADTestTextExportedData(document, url, &error);
+	MAD_PASS(data != nil, "the chunked text export succeeds: %s", error != nil ? [[error description] UTF8String] : "ok");
+	MAD_PASS_EQUAL(MADTestTextStringFromData(data), expected,
+				   "streaming across buffer boundaries preserves every row");
+	MAD_PASS(data.length > (NSUInteger)262144, "the output crosses the streaming buffer size");
 	[table closeConnections];
 	[[NSFileManager defaultManager] removeItemAtPath: directory error: NULL];
 }
@@ -3042,6 +3390,14 @@ MAD_TEST_MAIN("MADReportExporterTests",
 	MAD_TEST(testRowReaderMatchesTheFullEnumeratorOrderAndSlice),
 	MAD_TEST(testExportWriterStagesAtomicallyAndPreservesDestination),
 	MAD_TEST(testStreamingExportsUseTheSliceReaderAndFailClosed),
+	MAD_TEST(testTextExportStreamsTwoPassPaddedRows),
+	MAD_TEST(testTextExportMeasuresUnicodeWidthsByUTF16Units),
+	MAD_TEST(testTextExportEscapesAndElidesAtMaximumValueLength),
+	MAD_TEST(testTextExportEmptyResultAndReportedRowCount),
+	MAD_TEST(testTextExportNullsNumbersAndDeclaredDecimalScale),
+	MAD_TEST(testTextExportReadFailuresPreserveDestinationAndCleanStaging),
+	MAD_TEST(testTextExportStdoutAndAtomicReplacement),
+	MAD_TEST(testTextExportStreamsAcrossChunkBoundaries),
 	MAD_TEST(testTheTextExportIsATableOfTheRows),
 	MAD_TEST(testTheCSVExportIsTheRowsAndTheColumnKeys),
 	MAD_TEST(testTheJSONExportIsTheSchemaAndTheRows),
