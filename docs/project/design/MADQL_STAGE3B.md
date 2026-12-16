@@ -2,8 +2,9 @@
 
 **Branch:** `feat/madql-stage3b`, started from merged master `48fee6cc0`
 (PR #113 merge commit; PR head `f04f1e278`). **Status:** implemented and verified
-on this branch before merge; not part of release 0.8.0. Internal record; excluded
-from the published site.
+on this branch before merge; source verification commit `96454b81d` (final
+docs/evidence commits change no source); not part of release 0.8.0. Internal
+record; excluded from the published site.
 
 This record summarizes the Stage 3B changes implemented in the working tree.
 Evidence, raw measurements, logs and review archives live outside the repository
@@ -70,8 +71,8 @@ bound.
 
 | Workload | Before peak RSS | Stage 3B peak RSS | Output |
 |---|---:|---:|---|
-| `ledger-nested` (`SELECT`) | 803.5 MiB | 121.1 MiB default / 130.6 MiB explicit (final clean build; §7) | identical CSV bytes |
-| `ledger-with` (`WITH`) | 844.0 MiB | 130.5 MiB (final clean build; §7) | identical CSV bytes |
+| `ledger-nested` (`SELECT`) | 803.5 MiB | 131.5 MiB default / 131.1 MiB explicit (final clean `96454b81d`; earlier clean `481652f43` 121.1/130.6 MiB) | identical CSV bytes |
+| `ledger-with` (`WITH`) | 844.0 MiB | 131.6 MiB default / 131.1 MiB explicit (final clean `96454b81d`; earlier 130.5 MiB) | identical CSV bytes |
 | `directory-large` defaults | 357.4 MiB | 74.1 MiB | identical CSV bytes |
 | `postings-only` explicit limits | 482.1 MiB | 68.9 MiB | identical CSV bytes |
 | default budgets on nested | failed `E_LIMIT` after 2.96 s | passes with same row budget semantics | — |
@@ -143,10 +144,12 @@ Standalone MADQL programs (`run`, `check`, `plan`) may declare
   verified literal path (`newSafeLiteral:onConnection:`, integers from parsed
   int64, booleans as `TRUE/FALSE` on PostgreSQL and `1/0` elsewhere, NULL as
   `NULL`), never as identifiers, operators or SQL fragments. Plans show `?`;
-  diagnostics and execution-trace SQL redact parameter values. The source driver
-  protocol has no bound-parameter execution API yet; this existing
-  driver-verified literal boundary is recorded as a limitation rather than
-  silently substituting values.
+  diagnostics and execution-trace SQL redact parameter values, and a source
+  driver error that echoes SQL is passed through recursive value redaction before
+  it reaches `E_SOURCE`. TEXT parameters with NUL or non-UTF-8 content are
+  rejected before binding. The source driver protocol has no bound-parameter
+  execution API yet; this existing driver-verified literal boundary is recorded
+  as a limitation rather than silently substituting values.
 - Scope: source-local joins, local joins/filters/expressions, aggregates,
   `WITH`, nested queries and repeated references; parameters are values only and
   cannot name sources, tables, columns, aliases or operators.
@@ -255,13 +258,16 @@ single-read proof for shared WITH nodes.
   reports, cold/warm refresh, paged inspection, CSV/PDF exports) and `madql`
   (standalone nested/WITH, budget plans) at 1k, 10k, 100k, 500k and 1m, with
   source/binary/build/hardware identity, peak RSS, temporary storage, hashes,
-  correctness checks and `selfcheck` schema validation.  Measured standalone
-  500k nested/WITH: final clean build explicit 10.912/10.915 s, 130.6/130.5 MiB
-  peak RSS, 73.1 MB workspace, SHA-256 `7b674d610650…` identical; default
-  11.308/10.931 s, 121.1/130.5 MiB; 1m explicit budgets pass (snapshot 207/210 MB,
-  90.7 MB workspace); 1m product-default root byte budget refuses with
-  actionable `E_LIMIT`.  500k composed cold/warm refresh snapshot 15.1/14.4 s and
-  82/91 MB; ordinary 2.49 s.
+  correctness checks and `selfcheck` schema validation.  Final clean 500k
+  standalone nested/WITH (`96454b81d`): default 11.446/11.134 s and
+  137.9/137.95 MB (131.5/131.6 MiB) peak RSS; explicit 11.080/10.930 s and
+  137.43/137.41 MB (131.1 MiB); 73,121,792 B workspace; identical CSV SHA-256
+  `7b674d610650…`.  Earlier clean `481652f43` measured 121.1–130.6 MiB and
+  10.90–11.31 s; both are well below the pre-change 803.5–844 MiB.  1m explicit
+  budgets pass (snapshot 207/210 MB, 90.7 MB workspace); 1m product-default root
+  byte budget refuses with actionable `E_LIMIT`.  Final 500k composed cold/warm
+  refresh 12.337/12.490 s and 84.1/89.5 MB; ordinary cold 2.060 s; CSV export
+  5.828 s / 43,781,252 B / SHA `16bc924ae6aa…`; first/last page 0.080/0.052 s.
 - Defect found and fixed during acceptance: source execution errors exposed
   only the generic SQLite `Error` description; `MADQLSourceQueryError` now keeps
   the driver's failure reason (`no such column: …`) in the `E_SOURCE` message,
@@ -314,10 +320,17 @@ Two demonstrated shared-path regressions were corrected:
    unreferenced generation files while retaining the current and immediately
    previous publication for one-publication grace plus any pinned render/export
    result; the stable map/row are always kept.  A pinned read of a pruned
-   generation fails closed with `E_GENERATION`.  Tests cover bounded CLI
-   refreshes (`CLI/Tests/run-cli-tests.sh`) and engine pruning/pin retention
-   (`MADReportExporterTests` in Apple/Linux/Windows).  Cleanup is best effort and
-   never changes a publication outcome.
+   generation fails closed with `E_GENERATION`.  CLI pruning accepts only UUID
+   or legacy decimal generation tokens, skips directories and foreign files and
+   fails safe on an unparsable previous receipt; engine pruning handles only
+   UUID generation files and is disabled for caches with a CLI publication lock
+   or receipt marker.  The fast non-finite scan also matches the enumerator's
+   C-string truncation at an embedded NUL.  Tests cover bounded CLI refreshes
+   (`CLI/Tests/run-cli-tests.sh`), foreign-file preservation, engine
+   pruning/pin retention and CLI-owned cache guard (`MADReportExporterTests` in
+   Apple/Linux/Windows), and embedded-NUL parity (`MADDataTableFastSelectTests`
+   in Apple/Linux/Windows).  Cleanup is best effort and never changes a
+   publication outcome.
 
 Other measured findings: streaming CSV/JSON exports are major historical
 improvements (100k CSV 156→62 MB, JSON 682→62 MB; 500k CSV 611→77 MB), while
@@ -348,22 +361,53 @@ distinct live data sources, formats counts with `CultureInfo.CurrentCulture`
 ## 9. Verification and evidence
 
 See `SUMMARY.md` in the Stage 3B evidence directory (outside the repository) for
-the command-by-command results, platform identities and limitations.  Final
-clean-source verification at commit `481652f43`:
+command-by-command results, platform identities, the independent review archive
+and limitations.  Final source verification at commit `96454b81d` (the final
+docs/evidence commit after it changes no source):
 
-- Apple: `MAD` 888 tests/0 failures (including `MADQLTests` and engine
-  generation-retention tests), `MADAPI` 125/0, `MADSqlite3` 147 tests (5
-  benchmark-default skips)/0, `MADPostgres` 38/0, `MADMySQL` 126/0,
-  `MADTdsClient` 81/0; iOS `MAD Designer` 117/0; macOS app smoke test full pass.
-- CLI: MADQL select 147/0, cli 250/0, authoring 384/0, grouped 89/0, sales 58/0,
+- Apple: `MAD` 891 tests/0 failures (includes new redaction, invalid-UTF-8,
+  prune-guard, embedded-NUL and lazy-row coverage), `MADAPI` 125/0,
+  `MADSqlite3` 147 tests (5 benchmark-default skips)/0, `MADPostgres` 38/0,
+  `MADMySQL` 126/0, `MADTdsClient` 81/0; iOS `MAD Designer` 117/0; macOS
+  `./Mac/build.sh --smoke-test` full pass.
+- CLI: MADQL select 149/0, cli 252/0, authoring 384/0, grouped 89/0, sales 58/0,
   output pass, localization 7784 checks/0, benchmark selfcheck 21/21.
-- Samples: `verify-distribution` 47/47, `./Samples/build.sh --payroll` and
-  `./Samples/check.sh` pass, Unicode-path relocation CLI refresh/export pass,
-  AppKit harness 36/36.
-- Linux: full build 133 suites/0 failures (7 needs); runtime CLI verify 51/51
-  groups pass (select path PASS).
-- Windows: isolated-worktree native engine + .NET tests run from a fresh
-  bundle; results recorded in the evidence `SUMMARY.md`.
+- Samples: authoritative generator rebuild/verify 47/47; `./Samples/check.sh`
+  all pass; Unicode/space relocation CLI refresh/export all 4 reports 1,000 rows
+  with zero path/secret leaks; AppKit check passed earlier in the workstream.
+- Linux: full build 133 suites/0 failures (8 needs; one is GNUstep's inability
+  to construct an unpaired surrogate for the invalid-UTF-8 test); runtime CLI
+  verify 51/51 groups pass (select path PASS, MADSERVE 399/0).
+- Windows: isolated-worktree native engine + .NET/WPF tests run from a fresh
+  bundle at `96454b81d`; results are recorded in the evidence `SUMMARY.md`.
 - Static gates: docs links 0 broken, site facts 0 leaks/mismatches, localization
   audit/sync/translations clean, source inventories and versions agree, git
   whitespace check clean.
+
+### Independent review remediation
+
+An independent read-only review of the branch found material issues that were
+fixed in `96454b81d`: parameter-value redaction in source driver errors,
+`TIMESTAMPTZ` parameter comparison refusal, checked `sqlite3_bind_*` results and
+invalid UTF-8 rejection, overflow-safe page arithmetic and fail-loud lazy row
+sources, fail-safe corrupt-receipt pruning with generation-token/foreign-file
+and engine/CLI-ownership guards, embedded-NUL fast-scan parity, and cleanup of
+an unused Windows helper.  Each fix has Apple/Linux/Windows or CLI regression
+coverage; the full finding/disposition table is in
+`results/review-archive.md` in the evidence directory.
+
+Final clean 500k standalone MADQL benchmark: `results/final-bench-madql-large-96454.json`
+(commit `96454b81d4a3299f2161ad6d7f3366d098a82b4d`, sourceDirty false, binary
+SHA-256 `607e158473751a3b24781fb57c2e25a62c9c11379274605b8014b05d0475b67d`);
+default nested 137,887,744 B / WITH 137,953,280 B; explicit nested 137,428,992 B
+/ WITH 137,412,608 B; 500,000 rows, 149,998,513,733 cents, identical CSV SHA-256
+`7b674d610650822c9114ae3ecc4f5bb779f3927c527e51f1a47b96d9791b734d`.
+
+Final clean 500k report benchmark: `results/final-bench-run-large-96454.json`
+(commit `96454b81d4a3299f2161ad6d7f3366d098a82b4d`, sourceDirty false, same
+binary SHA-256): composed cold 12.337 s / 84,082,688 B peak RSS, warm 12.490 s /
+89,538,560 B; ordinary cold 2.060 s / 37,191,680 B; CSV export 5.828 s /
+33,161,216 B, 43,781,252 B SHA
+`16bc924ae6aa26453fe00f626ba1e5721f9d7d44437319d1266b18060c4d0ac4`; first/last
+pages 0.080/0.052 s; 500,000 rows, 149,998,513,733 cents; PDF skipped above cap;
+temporary workspace cleaned.
