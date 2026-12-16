@@ -173,6 +173,11 @@ FOUNDATION_EXPORT MADPublicationReceiptState MADPublicationReadReceiptWithParame
 		NSError * _Nullable * _Nullable error);
 
 FOUNDATION_EXPORT NSArray<NSString *> *MADPublicationManifestGenerationTokens(NSDictionary *manifest);
+/// Verifies that `generation` belongs to `manifest`, its map/rows match the
+/// retained digests, the document definition is unchanged and parameter
+/// identity matches. Callers sharing a cache directory must hold
+/// `MADPublicationWithLock` and a durable `MADPublicationPin` for the
+/// generation across selection, verification, installation and reading.
 FOUNDATION_EXPORT BOOL MADPublicationVerifyGeneration(NSDictionary * _Nullable manifest,
 													   id<MADDocumentDataProtocol> document,
 													   NSString *generation,
@@ -183,6 +188,11 @@ FOUNDATION_EXPORT NSURL * _Nullable MADPublicationColumnMapURLForGeneration(NSDi
 																			 NSString *generation);
 FOUNDATION_EXPORT int64_t MADPublicationQueryIdentifierForGeneration(NSDictionary *manifest,
 																	  NSString *generation);
+/// Loads a retained generation map and installs it on the document without
+/// refreshing or contacting sources. The caller must hold the shared
+/// publication lock and a durable pin for `generation` across selection,
+/// verification, installation and reading (the CLI, serve and render/export
+/// paths do); installing an unpinned generation can race a concurrent prune.
 FOUNDATION_EXPORT BOOL MADPublicationInstallGeneration(id<MADDocumentDataProtocol> document,
 														NSDictionary *manifest,
 														NSString *generation,
