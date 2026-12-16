@@ -812,92 +812,76 @@ on ambiguous SQLite declarations until that migration exists.
   existing composition runtime tests; shared nodes are materialized once per
   refresh and keyed by the stored node ID.
 
-## 8. Acceptance-test matrix
+## 8. Acceptance-test matrix (Stage 3C status)
 
-Existing Stage 3B/3B.1 suites (CLI process tests; run against the compiled
-`mad` binary, offline SQLite):
+Implemented and passing suites (offline SQLite unless noted):
 
-| Test ID (suite) | Flow | Required assertion |
+| Suite | Flow / coverage | Result |
 |---|---|---|
-| `run-authoring-tests.sh` realism block | capture → check `--for-save` → save → refresh/result → layout emit → emit → apply → diff → refresh/result | Realistic multi-source, multi-level, shared-child composition: exact column keys/name/order/types and rows before/after; every non-predicate/sort store table identical; layout model identical ignoring document digest; explicit subset/alias/projection order; hidden join/filter/sort fields; NULL/decimal/integer/temporal-looking/empty/quoted/numeric-looking-text literals; all operators; field-field right operand; all join kinds and reversed ON |
-| `run-authoring-tests.sh` edit block | apply changed predicates/sort to saved composition | Only predicate/sort rows change; changed rows/columns exact; input digest unchanged; emit text reflects new filters/sort; layout identities preserved; no temp files |
-| `run-authoring-tests.sh` literal block | save/emit/apply/refresh literal edges and Date-typed snapshot | Text values quote numeric-looking strings; numeric fields accept safe numeric spellings and refuse non-numeric/SQL syntax; temporal literals on true Date snapshot quoted and filtered exactly; exact decimal/integer values and NULL semantics preserved |
-| `run-authoring-tests.sh` refusal blocks | bad numeric literal save/check/apply/emit; decimal field-field check/save/apply; source swap apply; self-join; duplicate lineage; root change; undeclared/duplicate/unused source; candidate-2 check/save/apply | Exit codes (`E_UNREPRESENTABLE`/`E_BINDING`/`E_SYNTAX`/`E_UNSUPPORTED`/`E_TYPE`), actionable coded messages, inputs/destinations byte-identical, destination absent, no `.mad-build-*`/`.mad-apply-*`/`*.tmp-*` |
-| `run-authoring-tests.sh` grouped block | apply emitted predicate/sort edit to grouped document | Group definitions, sections, rows and element IDs/bindings preserved; changed totals exact |
-| `run-sales-first-report-tests.sh` | offline check/save/roundtrip/archive/candidate-2 | Saveable true, exact columns/order/types/rows, layout IDs, archive contains no cache/credentials, candidate-2 refused before artifact; no source opens/secrets |
-| `run-grouped-rendering-tests.sh` | grouped save/layout/render/PDF/locales | Existing grouped rendering unchanged after persistence edits |
-| `run-madql-select-tests.sh` | standalone candidate-2 grammar/execution/params/refusal | Candidate-2 frontend contract unchanged; legacy save/check refusals unchanged |
+| `MAD/MADTests/MADQLDocumentPersistenceTests.m` and identical `Linux/Tests` / `Windows/Engine/Tests` copies | Revision 2/3/4 open preservation; transactional revision-5 write/rollback and read-only failure; marker/version/digest/canonical-text refusals; structural-tree corruption matrix; archive 1.1 capability requirements and unknown-capability refusal; canonical round-trip; exact decimals, WITH/shared-node reuse, joins, parameters; authoring alias/reorder/predicate/refusal/layout preservation; refresh oracle and parameter/credential byte scans | Apple iOS Simulator 11 tests/0 failures; Linux 11 tests/759 checks/0 failures; source lists agree |
+| `CLI/Tests/run-madql-document-tests.sh` | Full CLI document lifecycle on the two-source sales/web fixture: `run`/`check --for-save`/`save` container+store inspection, `validate --live`, `describe`/`query`/`inspect`, refresh multiplicity/decimal oracle, HTML/CSV export, canonical emit/apply/re-emit stability, alias/reorder/predicate edits with layout preservation, destructive/type/source refusals, conflict/`if-match`, changed-source refresh, report groups retaining details and exact sums, shared WITH + relational GROUP BY, typed parameters including missing/bad/unknown values and sentinel scans | 103 passed, 0 failed |
+| `CLI/Tests/run-modern-payroll-tests.py` | Modern revision-5 documents for all four payroll report families and the six-source/four-level ledger, WITH vs nested equality, standalone-vs-document result equality, 1,000-row total 299,450,090 cents and region subtotals, report grouping with 1,000 detail rows, canonical apply, relocation into spaces/Unicode, distributed legacy sample refresh/validate/export in a relocated copy | 148 passed, 0 failed |
+| `CLI/Tests/run-authoring-tests.sh`, `run-sales-first-report-tests.sh`, `run-madql-select-tests.sh` | Stage 2 legacy plus modern positive paths migrated from the old candidate-2 refusal expectations; no-op/conflict/stale/refusal and existing legacy coverage retained | 576/0, 70/0, 188/0 |
+| `CLI/Tests/run-cli-tests.sh`, `run-grouped-rendering-tests.sh`, `run-output-tests.sh`, `run-localization-tests.sh`, `contract-conformance.py` | Existing CLI/query/export/grouped/localization/contract surfaces unchanged by Stage 3C | 284/0, 89/0, pass, pass, 63 contracts |
+| `TestDatabase/payroll` `verify-distribution` | Distributed legacy Payroll samples refresh/render with exact 1,000-row cent total and budget totals | pass |
+| Publication integrity suites (see §7.3) | Shared lock/staging/durable pins, interrupted publication, prune ownership, namespace canonicalization, strict receipt + parameter identity | recorded in Stage 3C evidence |
 
-Required before enabling revision-5 writes and swapping the frontend:
+Financial totals verified on modern Payroll Allocation documents against the
+deterministic fixtures: 1,000 rows `299,450,090` cents (SQLite, default
+budget), 500,000 rows `149,998,513,733` cents (SQLite, 12.6 s, 69 MB peak RSS),
+1,000,000 rows `299,998,064,842` cents (SQLite, default 128 MiB budget refuses
+explicitly with `E_LIMIT`/`budget_exceeded`; explicit-budget run and benchmark
+provenance recorded in Stage 3C evidence). Grouped reports retain all detail
+rows while relational `GROUP BY` reduces rows and preserves exact decimal
+aggregates.
 
-1. **Store migration/version XCTest** (MAD store suite): migrate 1→5, 2→5,
-   3→5, 4→5 with committed tool result; inject write failure at each step and
-   prove full rollback and unchanged bytes; reader-first refusal of
-   `user_version` 6 before journal mode/schema/migration write with digest
-   unchanged; revision-5 missing/partial marker, bad digest, unknown
-   `formatVersion`/`languageVersion`, dangling node/expression/source/
-   parameter/field-map reference rejected; opening legacy revisions 2–4 adds
-   no tables and preserves `user_version` after an unrelated layout write;
-   layout-only `apply` and `sources apply` on revision 5 preserve extension
-   rows or refuse without writing; regeneration of canonical text digest
-   matches.
-2. **Structured round-trip XCTest** (MADQL model/store): parse → validate →
-   write → reopen → tree equality → canonical emit → reparse → byte-identical
-   canonical emit for ordered public outputs, aliases/spelling flags, subset
-   projections, hidden join/filter/sort fields, nested/derived/CTE scopes,
-   shared node identity, all join kinds/ON trees/parentheses, expression
-   trees and exact decimal/NULL/temporal/boolean literals, order keys with
-   nulls placement and `REPORT GROUP BY`, and parameter declarations/order.
-3. **Execution/publication oracle** (CLI + engine): deterministic SQLite
-   fixtures compare exact column keys/names/order/types/encodings and rows
-   (NULL, exact decimals/scales, temporals) for every supported candidate-2
-   construct before/after save/emit/reopen/refresh; cross-driver SQL pushdown
-   and local composition parity recorded separately with live servers
-   (skipped cleanly when absent, never represented as verified offline).
-4. **Layout identity regression**: existing layout elements, groups, sections,
-   aggregates, barcodes, formulas and field bindings keep IDs and references
-   across save/reopen/apply; a candidate-2 edit that removes/renames a field
-   referenced by layout is refused or explicitly remapped; hidden-field layout
-   binding is refused.
-5. **Parameter security/publication tests**: declarations round-trip with
-   exact types/precision/scale/nullability/order; runtime values never appear
-   in archive/recovery/publication/logs (scan bytes); missing/unknown/
-   duplicate/mismatched/out-of-range refused before credentials/source open;
-   fingerprint changes on value/type/declaration change and matches only the
-   intended saved definition; session override never publishes without the
-   explicit refresh/save contract; credential/parameter separation scan.
-6. **Compatibility corpus**: existing valid `.mad` revision 2–4 fixtures from
-   the suites and the grouped/composition samples open, validate, refresh,
-   render and export unchanged; old-reader simulation refuses revision 5;
-   manifest/source-list/static checks and Linux/Windows compile gates remain
-   green for any engine files touched.
+Remaining verification items are tracked in the Stage 3C evidence directory:
+cross-platform Linux full suite/`--verify`, Windows engine/CLI/WPF suites,
+Apple framework/application suites, live small/large PG/MySQL/SQL Server
+workloads, strict clean-build benchmark provenance, and physical iOS
+performance (not measured).
 
-## 9. Decisions requiring explicit approval
+## 9. Decisions (resolved and remaining)
 
-1. Revision constants (including `MADStoreMADQLVersion = 5`,
-   `MADMADQLFormatVersion = 1`, `MADMADQLLanguageVersion = 1`), exact
-   table/column names and constraints in §7.2, and whether version-5 tables
-   are entity-version gated or created only by migration/write.
-2. Whether canonical `MADQL` text is retained as secondary provenance beside
-   the structured tree, and its validation/regeneration rule.
-3. Leaf projection mode encoding: per-query `projectionMode` flag vs a
-   document-level revision property; public-output vs hidden-field layout
-   binding policy and migration/refusal behavior for existing fields.
-4. Multi-schema table qualification storage (`RptqMADQLRelationPath`) and
-   explicit logical source symbol persistence (`RptqMADQLSource`) versus
-   derived names; naming of those rows.
-5. Parameter publication fingerprint scheme (deterministic domain-separated
-   SHA-256 vs keyed HMAC for low-entropy values), whether typed defaults are
-   permitted, and the receipt schema fields.
-6. Whether all extension tables ship in one revision 5 or split into smaller
-   revisions (for example expressions/joins separate from nested/WITH nodes),
-   and the reader-first fallback/refusal wording.
-7. Timeline for retiring the temporary `MADQL 1;` editing frontend and for
-   reconciling public `madql-spec.md` + CLI docs and their five translations
-   with the Stage 3B/3B.1 behavior (including literal quoting, leaf coverage,
-   source-derived names and apply complete-program rules).
-8. Separately from the store change: the SQLite declared `DATE`/`DATETIME`
-   and unknown-type mapping to `MADDataTypeNumber` (and any cross-driver
-   temporal literal/type policy) needs an engine-level decision; the profile
-   currently refuses unsafe numeric-field literals rather than risking a
-   wrong result.
+Resolved by the approved Stage 3C assignment and implemented as described in
+§7:
+
+1. **Revision constants and schema:** `MADStoreMADQLVersion = 5`,
+   `MADStoreMaximumReadableVersion = 5`, `MADQLDocumentFormatVersion = 1`,
+   `MADQLDocumentLanguageVersion = 1`, the normalized `RptqMADQL*` tables in
+   §7.2, and transactional migration/write-only creation (never created by
+   ordinary open).
+2. **Canonical text:** structured rows are authoritative; canonical MADQL is
+   retained as regenerable secondary text with a `sha256:` digest verified and
+   regenerated on every read; mismatch is refused, never executed or repaired
+   implicitly.
+3. **Projection mode:** every revision-5 node stores `projectionMode = 1`
+   (explicit ordered public outputs); root outputs and layout fields are the
+   public projection, while join/filter/sort/child fields remain internal node
+   outputs and are never exposed at the root unless selected. No speculative
+   field-map table was added; stable `RptqQueryField` identities and layout
+   references are validated directly.
+4. **Sources and qualification:** logical source symbols are persisted in
+   `RptqMADQLSource` independently of query names/aliases and resolve to
+   `RptqDatabase` rows; multiple symbols may share one database row; qualified
+   table paths are stored in `RptqMADQLNamePath`; non-secret endpoint metadata
+   stays in existing `RptqDatabase` rows and credentials stay external.
+5. **Parameters:** declarations persist order/name/type/precision/scale/
+   nullability; runtime values are caller-supplied only and never persisted;
+   no typed defaults are supported in this revision. Publication identity uses
+   the scheme and receipt version described in §7.3 (see Stage 3C publication
+   implementation).
+6. **Single revision:** all extension tables ship in revision 5; no split
+   revisions are planned. Reader-first refusal and capability-gated container
+   1.1 protect old readers.
+7. **Legacy boundary:** legacy `MADQL 1;` commands keep their existing profile
+   behavior; modern candidate-2 persistence is active for `madql
+   save|emit|apply`/`check --for-save`, document refresh parameters, and
+   describe/query/validate/inspect. Retiring the legacy frontend remains a
+   future product decision after any remaining legacy authoring coverage is
+   replaced.
+8. **SQLite declared types:** legacy SQLite `DATE`/`DATETIME`/`MONEY`/unknown
+   mappings remain unchanged for compatibility and are documented in §7.2a;
+   explicit typed temporal/currency semantics require a separate versioned
+   migration and are not guessed. Unsafe numeric literals continue to be
+   refused rather than risking a wrong result.

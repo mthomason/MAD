@@ -14,10 +14,23 @@ feature branch (`feat/madql-stage3b`) applied.
   parses `MADQL 1;` programs over caller-bound sources and executes them into a
   typed `MADQueryResult` through a temporary SQLite workspace. It does not write
   a document or a report cache.
-- **Narrow existing-document editing profile** lives in `CLI/Source/Authoring/`
-  and backs `mad madql save|emit|apply` (and `check --for-save`). It accepts only
-  the subset of MADQL 1 that a `.mad` query graph can preserve exactly, lowers
-  or emits that subset, and refuses everything else before writing.
+- **Revision-5 MADQL document persistence (Stage 3C)** lives in
+  `MAD/Source/MADQL/MADQLDocumentPersistence.{h,m}`,
+  `MADQLDocumentAuthoring.{h,m}` and `MADQLDocumentRefresh.{h,m}` with the
+  revision-5 store extension in `MAD/Source/rptq/store/MADStore.{h,m}`. Modern
+  candidate-2 text `madql save` creates a portable document whose normalized
+  relational definition is authoritative and whose canonical text is
+  regenerated and digest-verified; `madql emit` and `madql apply` rewrite or
+  print that structure while preserving stable bridge field identities and
+  layout references. `refresh` executes the stored definition through the
+  MADQL executor and publishes through the document's staged result contract;
+  `describe`/`query`/`validate` and the iOS/macOS document layers understand
+  revision-5 documents.
+- **Legacy editing profile** (`CLI/Source/Authoring/`) still backs legacy
+  `MADQL 1;` `mad madql save|emit|apply` requests and legacy `check --for-save`.
+  It accepts only the subset of MADQL 1 that a `.mad` query graph can preserve
+  exactly, lowers or emits that subset, and refuses everything else before
+  writing; modern candidate-2 programs no longer take this refusal path.
 - **Separate surface, not MADQL:** the pasted-`SELECT` compiler in
   `MAD/Source/sql/` is a document query-graph importer used by the designers and
   `mad serve`. It does not parse MADQL and shares no grammar with it.
@@ -35,6 +48,27 @@ feature branch (`feat/madql-stage3b`) applied.
   CLI documentation are reconciled to the implementation described here by the
   2026-12-14 maintenance update; this map follows the code at the baseline and
   records the implementation boundaries, not a new language design.
+
+Stage 3C additions (branch `feat/madql-stage3c`, not released in 0.8.0):
+
+- Store revision 5 (`MADStoreMADQLVersion = 5`, `MADStoreMaximumReadableVersion
+  = 5`) with normalized `RptqMADQLProgram/Source/Parameter/QueryNode/SelectItem/
+  Relation/Expression/ExpressionArgument/NamePath/OrderKey/Output` tables,
+  created only by the explicit transactional migration/write path. Revision
+  2–4 documents remain untouched on open/read and never gain extension tables.
+- Archive container header 1.1 and `requirements.plist` capability
+  `madql-definition` (`MADDocumentCapabilityMADQL`) alongside
+  `query-composition` when applicable; unknown capabilities refuse before
+  extraction. Structured rows are authoritative; regenerated canonical text and
+  `sha256:` digest are secondary and verified on every read.
+- Modern CLI document path: `check --for-save` save-profile, `madql save`,
+  `emit`, `apply` (semantic output matching, alias/order/predicate edits,
+  refusal of destructive/type changes with dependent element IDs, no-clobber,
+  `--if-match`), `describe`/`query`/`validate` MADQL branches, document
+  `refresh --param/--params`, and native macOS/iOS refresh wiring.
+- Coverage: `MADQLDocumentPersistenceTests` (Apple/Linux/Windows copies),
+  `CLI/Tests/run-madql-document-tests.sh`, `CLI/Tests/run-modern-payroll-tests.py`,
+  plus migrated authoring/sales/MADQL-select CLI tests.
 
 Stage 3B additions (recorded in `MADQL_STAGE3B.md`, not released in 0.8.0):
 
@@ -166,7 +200,7 @@ headless ports `Linux/Tests/MADSQLParserTests.m`,
 | `MAD/Source/rptq/RptqDocument+Extras.h`, `MAD/Source/rptq/RptqDocument+Extras.m` | Document/query-graph helpers: `defaultDatabase`, `mainQuery`, `rootQuery` helpers; `validateCompositionGraphWithError:` (missing upstream, cycles, mixed remote+upstream tables, more than 10 direct children for the SQLite attach limit); `orderedCompositionOutputsWithError:`; `convertToCompositionWithChildName:error:` (creates root, root fields/output keys/indexes, moves groups and sort, rebinds data-field/aggregate/barcode references to root fields); `addChildQuery:error:` (appends upstream table/fields and derived output keys after existing outputs). |
 | `MAD/Source/rptq/RptqQuery+Extras.h`, `MAD/Source/rptq/RptqQuery+Extras.m` | `orderedOutputFieldsWithError:` collects all query-table fields, sorts by `outputIndex`, keeps fields with a non-nil `outputKey`, and errors rather than inventing an order when a query records fields but no outputs. `composeOutputKeysForFields:existingKeys:` derives deterministic unique keys (preserve existing key; bare schema name when unique; `<alias>.<name>` on collision; numeric suffix if still colliding). Also `isComposing`, `isLayoutRootInDocument:`, `sortedQueryGroups`, `sortDescriptorsForDatabase:`, ordered node layout sections and section lookup, and lazy structural-section creation for migrated nodes. |
 | `MAD/Source/rptq/autogen/RptqQueryField.h`, `MAD/Source/rptq/autogen/RptqQueryField.m`, `MAD/Source/rptq/RptqQueryField+Extras.h`, `MAD/Source/rptq/RptqQueryField+Extras.m` | Persistent query field row: `databaseSchemaField` relation, owning `inQueryTable`, `outputIndex` and `outputKey`, plus inverse references to label-data, aggregate, barcode, group, link, predicate and sort rows. The autogenerated directory `MAD/Source/rptq/autogen/` holds the other `Rptq` rows; `MAD/Source/rptq/RptqQueryTable+Extras.h`, `MAD/Source/rptq/RptqQueryTable+Extras.m` handle per-query table aliases/drop indexes. |
-| `MAD/Source/rptq/store/MADStoreSchema.h`, `MAD/Source/rptq/store/MADStoreSchema.m`, `MAD/Source/rptq/store/MADStore.h`, `MAD/Source/rptq/store/MADStore.m` | Portable store schema and revisions. Base/current ordinary report revision is 2 (`MADStoreCurrentVersion`); maximum readable is 4 (`MADStoreMaximumReadableVersion`). Revision 3 adds query `name`, document `rootQuery`, table `upstreamQuery`, field `outputIndex`/`outputKey`; revision 4 adds per-node layout ownership (`RptqQuery.hasLayoutSections` / `RptqDocumentSection.ownerQuery`). `RptqStoreContext` (`MAD/Source/rptq/store/RptqStoreContext.h`, `MAD/Source/rptq/store/RptqStoreContext.m`) owns object identity/faulting/dirty tracking and `save:` / `saveComposed:`; composed saves apply the composition migrations in the same transaction. |
+| `MAD/Source/rptq/store/MADStoreSchema.h`, `MAD/Source/rptq/store/MADStoreSchema.m`, `MAD/Source/rptq/store/MADStore.h`, `MAD/Source/rptq/store/MADStore.m` | Portable store schema and revisions. Base/current ordinary report revision is 2 (`MADStoreCurrentVersion`); composition revision is 4 (`MADStoreCompositionVersion`); revision 5 (`MADStoreMADQLVersion`) adds the normalized MADQL definition tables and is the maximum readable (`MADStoreMaximumReadableVersion = 5`). Revision 3 adds query `name`, document `rootQuery`, table `upstreamQuery`, field `outputIndex`/`outputKey`; revision 4 adds per-node layout ownership (`RptqQuery.hasLayoutSections` / `RptqDocumentSection.ownerQuery`); revision 5 is validated marker-first before any write and created only by the transactional MADQL migration/write path. `RptqStoreContext` (`MAD/Source/rptq/store/RptqStoreContext.h`, `MAD/Source/rptq/store/RptqStoreContext.m`) owns object identity/faulting/dirty tracking and `save:` / `saveComposed:`; composed saves apply the composition migrations in the same transaction. |
 | `MAD/Source/MADQueryFull.h`, `MAD/Source/MADQueryFull.m` | Stored-query SQL compiler and graph walker. `MADComposingChild` and `MADComposingResolver` resolve composing-node tables/fields to attached children's materialized row databases (leaf columns by alias/field, composing child columns by output key). Leaf compile uses `MADQuerySelectExpressionActiveFields` (or all fields for preview), active-field union, topological join walk, dialect quoting, producing the SQL string and `fieldKeys` without writing the store. Composing compile emits `orderedOutputFieldsWithError:` as the SELECT list, resolves all output/link/predicate expressions before SQL, walks the same join graph, and fails actionably on missing children/columns. |
 | `MAD/Source/MADQuery+Extras.h`, `MAD/Source/MADQuery+Extras.m` | `MADQueryType` factory dispatch for cache/full/test/sample query models, including `MADQueryCacheAggregateFunction`, `MADQueryCacheSelectGroupKeys`, row-id/limit-offset cache selects and cache maintenance types. |
 | `MAD/Source/MADQueryActiveQueryFields.h`, `MAD/Source/MADQueryActiveQueryFields.m`, `MAD/Source/MADQuerySelectExpressionActiveFields.h`, `MAD/Source/MADQuerySelectExpressionActiveFields.m`, `MAD/Source/MADQuerySelectExpressionAllFields.h`, `MAD/Source/MADQuerySelectExpressionAllFields.m` | Leaf projection is not a stored SELECT list: `MADQueryActiveQueryFields` collects fields referenced by label-data, aggregate, barcode, link and group rows plus `requiredQueryFields` (join/filter keys needed by a parent). `MADQuerySelectExpressionActiveFields` orders them deterministically by generated column alias (`<queryAlias>.<schemaField>`, non-localized `compare:`, field identifier tiebreak) and writes `"alias"."field"` column keys; the all-fields form is the designer preview. `MADQueryActiveQueryFields` and `MADQuerySelectExpressionActiveFields` are scoped to one query. |
