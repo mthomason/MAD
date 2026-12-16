@@ -1,14 +1,17 @@
 # MADQL document persistence and round-trip
 
-**Status:** internal design and Stage 3B findings record. It describes the
+**Status:** internal design and Stage 3B/3B.1 findings record. It describes the
 current representable editing-profile subset, the gaps between the portable
 store and lossless candidate-2 MADQL persistence, a versioned store-extension
-and reader-first migration design, parameter persistence boundaries, and the
-tests/corrections made in this stage. It does not change the store format or
-the public CLI contract.
+and reader-first migration design, parameter persistence boundaries, the
+verified round-trip contract and corrections made in these stages, and the
+concrete schema, versioning and acceptance-test decisions the next
+implementation needs. It does not change the store format or the public CLI
+contract.
 
-**Baseline:** branch `feat/madql-stage3b` at `31cfb8be4`, with Stage 3A
-(`feat/madql-select`, PR #113) merged. Internal records under `docs/project/`
+**Baselines:** Stage 3B on `feat/madql-stage3b` at `31cfb8be4` (Stage 3A merged
+as `feat/madql-select`, PR #113); Stage 3B.1 persistence review on
+`stage3b1/persistence` at `f28951bf8`. Internal records under `docs/project/`
 are excluded from the published documentation site.
 
 ---
@@ -49,20 +52,39 @@ The legacy editing profile lowers a program into the existing query graph:
   schema rows per used source), no secrets or data rows;
 - leaves reading exactly one captured table and projecting every captured
   field once (schema-field-name canonical order), optional AND-ed predicates
-  (`field operator field|string|integer`) and at most one ordering;
+  (`field operator field|string|integer`) and at most one ordering; a stored
+  leaf must cover every captured schema field exactly once or `emit` refuses
+  (it may not silently emit a partial leaf);
 - composing queries over declared child queries, each child consumed once,
   one equality `ON` per joined input, `INNER`/`LEFT`/`RIGHT`/`FULL` (stored
   `EQUI` reads as inner; `NATURAL`/`CROSS` refused), ordered output keys with
   aliases and subset projections, optional AND-ed predicates over child output
   keys (including non-projected fields) and at most one ordering;
+- predicate literals: the document stores only the decoded string and later
+  quotes it from the left field's type. A value compared to a numeric-typed
+  left field must therefore be a safe SQL numeric literal (`[+-]?` ASCII
+  digits with an optional decimal point; no whitespace, exponents, quotes or
+  SQL syntax); anything else is `E_UNREPRESENTABLE` on save/check/apply and
+  `emit`, because injecting it unquoted would change the predicate or turn it
+  into SQL. Non-numeric left fields always emit a single-quoted literal, even
+  when the value looks like a number. String literals containing a backslash
+  remain refused;
+- composing field-to-field joins and predicates follow the standalone
+  checker's local-comparison policy: integer/boolean pairs and
+  text/date/time/timestamp pairs are representable; any comparison involving
+  an exact decimal/`Number`, `Double`, float or binary field, or mismatched
+  categories, is refused (`E_UNREPRESENTABLE` in the profile, `E_TYPE` in
+  `check --for-save`). Leaf field-to-field predicates remain driver
+  comparisons;
 - one `ROOT`; several queries require a composing root, one query must be a
   leaf; queries outside the root closure are preserved as viewable nodes;
 - `madql save` generates a table layout in the root's written output order;
   `madql emit` writes canonical `MADQL 1;` text in dependency order;
   `madql apply` replaces predicates and the single sort on existing queries
   while preserving query/field/layout/section/group/source identities and
-  `sqlSourceText`, refusing structural changes, unmatched queries, stale
-  `--if-match`, existing destinations and `--out == --against`.
+  `sqlSourceText`, refusing structural changes, unmatched queries, a changed
+  leaf source binding, stale `--if-match`, existing destinations and
+  `--out == --against`.
 
 Refused as outside the profile: aggregates, `GROUP BY`, multiple orderings,
 leaf input count other than one or links on a leaf, leaf output aliases,
@@ -82,7 +104,15 @@ unsupported stored join kinds and ambiguous child field lineage.
   nesting, `IS NULL`, `IN`, `BETWEEN`, `LIKE`, expressions, `NULL`/`BOOLEAN`
   literals, exact decimal scale metadata, temporal semantics or parameter
   references. The store/designer also allow a value on the left side; the
-  legacy profile cannot express that form.
+  legacy profile cannot express that form. The profile's numeric-literal
+  validation prevents a string value from escaping the unquoted numeric SQL
+  slot, but the literal's parsed kind (integer vs string) is still lost.
+  SQLite's declared `DATE`/`DATETIME`/unknown types map to `MADDataTypeNumber`
+  (`MADDatabaseSqlite3 +dataTypeForNativeType:`), so a date-looking literal
+  on such a SQLite column is refused rather than silently evaluated as
+  arithmetic; a snapshot declaring a true `Date`/`DateTime`/`TimeStamp` type
+  quotes the literal as text. This driver type-mapping gap is separate from
+  the store extension and needs its own review.
 - **Leaf projection is not a stored SELECT list.** A leaf's generated SQL is
   the active-plus-required field set derived from layout elements, groups,
   links and parent requirements, ordered by generated `<queryAlias>.<field>`
@@ -464,3 +494,359 @@ leaf projection mode is a per-query flag or a document-level revision
 property; how multi-schema table qualification is stored; the publication
 fingerprint policy for non-secret vs sensitive parameter values; and the
 timeline for retiring the legacy `MADQL 1;` editing frontend.
+
+## 6. Stage 3B.1 supporting fixes and verified contract matrix
+
+### 6.1 Localized corrections made in Stage 3B.1
+
+These defects were found while reviewing the Stage 3B editing-profile
+corrections and fixed in `CLI/Source/Authoring/MADCLIEditingProfile.m`, with
+durable regression coverage in `CLI/Tests/run-authoring-tests.sh` (and the
+existing sales/grouped suites):
+
+- **`madql apply` accepted a swapped leaf source binding.** A program whose
+  two leaves exchanged their declared `SOURCE` symbols was accepted whenever
+  both logical source names existed in the document and the schemas matched;
+  the stored databases stayed with the original leaf queries, so the applied
+  program described different source bindings than the document executes.
+  Apply now derives each leaf's stored source name exactly as
+  `MADCLISourceDescriptorsForDocument` and `emit` do (leaf query name in a
+  composition, document filename stem for a single unnamed leaf) and refuses a
+  leaf whose program source symbol differs with `E_UNSUPPORTED` before any
+  mutation or destination creation.
+- **A string value on a numeric-typed predicate field became raw SQL.** The
+  stored predicate chooses numeric vs quoted SQL from the left field type and
+  inserts numeric values unquoted. A program such as
+  `WHERE id >= '0 OR 1=1'` on an integer field passed `check --for-save`,
+  saved, and refreshed with every row; a value equal to a column name could
+  bind as an identifier, and a non-numeric value produced a driver error.
+  Schema-dependent validation now requires a safe numeric literal
+  (`[+-]?` ASCII digits with an optional decimal point) for every literal on
+  a numeric-typed left field (`save`, `check --for-save --snapshot`, `apply`
+  and `emit`), and `emit` refuses a stored unsafe value with
+  `E_UNREPRESENTABLE`. Emission now chooses quoting from the left field's
+  type: numeric fields emit integer-shaped values unquoted and other numeric
+  spellings single-quoted (MADQL 1 has integer tokens only), while non-numeric
+  fields always emit a quoted literal even when the value looks numeric.
+- **Save/apply accepted composing local comparisons `check --for-save` refuses
+  with `E_TYPE`.** Field-to-field composing joins and predicates comparing
+  exact decimal/`Number`/float/double/binary fields or mismatched categories
+  were accepted by `save` and `emit` even though the standalone checker
+  rejects them as lossy. The profile now applies the same kind policy in
+  schema-dependent diagnostics and emission validation (`E_UNREPRESENTABLE`),
+  so save, check, apply and emit agree; leaf field-to-field predicates remain
+  driver comparisons.
+- **`emit` could emit a partial leaf projection.** A stored leaf whose field
+  rows did not cover the captured schema table exactly once produced text
+  that apply/save later refused. `emit` now verifies the stored leaf field set
+  matches the schema table's fields (by name, each once) and refuses with
+  `E_UNREPRESENTABLE` instead of emitting a different query.
+- **Document diff ordering was nondeterministic for same-left-field
+  predicates and links.** `MADCLIDiffCommands` sorted predicates and links only
+  by their left field key, so two equivalent predicates on the same field
+  (for example `order_id >= 10` and `order_id <= 17`) were ordered by hash
+  iteration and `diff --scope all` reported false changes after an otherwise
+  identical apply. The comparators now tie-break predicates by `(left, op,
+  right)` and links by `(left, right, type)`; the realistic composition tests
+  rely on the deterministic `diff --scope all --exit-code` result.
+- **Stage 3B.1 contract coverage.** The authoring suite now exercises a
+  realistic multi-level composition (two sources, shared intermediate child,
+  nested composing nodes, explicit subset projections and output reordering,
+  output aliases, hidden join/filter/sort fields, predicates including NULL,
+  decimal/integer/temporal-looking/empty/quoted/numeric-looking-text literals,
+  all six operators, field-to-field right operands, all four join kinds and
+  reversed ON operands) through `check --for-save` → `save` → `refresh` →
+  `result` → `layout emit` → `emit` → `apply` → `diff` → `refresh`/`result`.
+  It compares exact column keys/names/order/types and rows before/after,
+  compares every non-predicate/non-sort store table (queries, tables, fields,
+  links, sources, schema, sections, rows, elements) for identity, compares
+  the layout model ignoring only the document digest, verifies predicate/sort
+  edits change only predicate/sort rows and produce the expected changed rows,
+  and checks refusals leave inputs/destinations byte-identical with no temp
+  files. Literal/operator edges and a Date-typed snapshot predicate are
+  covered explicitly, as are numeric-literal injection refusal, source-swap
+  refusal, decimal field-field refusal parity and existing grouped layout
+  preservation.
+
+Known limitations re-verified in Stage 3B.1 (unchanged by these fixes):
+
+- Stored query sort direction/field survives save/emit/apply and layout
+  identity, but document refresh row order still follows the report/group
+  path, not the stored query sort (`madql-spec.md` §6.4).
+- A composition's source declaration names are not stored separately from leaf
+  query names; `emit` derives one source symbol per leaf query name (multiple
+  leaf queries over one source emit multiple source symbols), and re-saving
+  emitted text requires bindings under those derived names. Apply preserves
+  the document's database rows and now refuses a changed leaf source symbol.
+- Leaf output order remains canonical schema-field-name order (documented
+  MADQL 1 leaf rule); composing output order, aliases and subset projections
+  are preserved.
+- SQLite declared `DATE`/`DATETIME`/unknown types map to `MADDataTypeNumber`;
+  the new numeric-literal validation refuses a date-looking predicate on such
+  a column rather than silently evaluating raw arithmetic, while a snapshot
+  declaring a true `Date`/temporal type quotes the literal. The driver type
+  mapping itself is outside the CLI profile.
+- Public `docs/developers/madql-spec.md` and its translations are stale
+  relative to Stage 3B/3B.1 for some details (leaf alias refusal, stored
+  `EQUI`/`NATURAL`/`CROSS` emit refusal, complete-program apply, literal
+  quoting and profile diagnostics). Reconciling public docs requires the
+  localization updates and is not part of this internal record change.
+
+## 7. Concrete schema, identity and versioning decisions for revision 5
+
+The proposal in §3 is intentionally conceptual. The following are the
+concrete decisions to implement and test; names marked *(provisional)* are
+proposals that still need the approval in §9. All identifier components store
+both the decoded Unicode text and a `quoted INTEGER NOT NULL` flag so canonical
+spelling (bare vs double-quoted, doubled quote) round-trips; comparisons use
+decoded text, rendering uses the flag.
+
+### 7.1 Revision constants and validation order
+
+| Constant | Value | Meaning |
+|---|---|---|
+| `MADStoreCurrentVersion` | 2 | ordinary single-report definition baseline |
+| `MADStoreCompositionVersion` | 4 | composition metadata (`name`, `rootQuery`, `upstreamQuery`, `outputIndex`/`outputKey`, `ownerQuery`) |
+| `MADStoreMADQLVersion` | 5 | structured MADQL definition extension |
+| `MADStoreMaximumReadableVersion` | 5 (after approval) | newest version this build may open |
+| `MADMADQLFormatVersion` | 1 | layout/meaning of the revision-5 extension rows |
+| `MADMADQLLanguageVersion` | 1 | candidate-2 language semantics stored by those rows |
+
+Reader order: read `user_version`; reject `> MADStoreMaximumReadableVersion`
+with `MADStoreErrorUnsupportedVersion` before journal-mode change, schema
+creation, temp extraction or migration write; open revisions 2–4 exactly as
+today with no extension tables and no version bump; for revision 5 require
+exactly one `RptqMADQLProgram` marker row, `formatVersion = 1`,
+`languageVersion = 1`, a valid `sha256:` definition digest and an internally
+consistent tree. Missing/partial marker, unknown version pair, dangling
+node/expression/field/source/parameter references, duplicate ordinals,
+ambiguous output keys or a field/layout mapping to a non-existent row is an
+explicit refusal (`MADStoreErrorInvalidMADQLDefinition`); never fall back to
+reading a revision-5 store as a legacy query graph. Migration is contiguous
+and transactional: `2→3→4→5` via a single transaction that creates extension
+tables only inside that migration, inserts all rows, stamps `user_version = 5`
+last, and rolls everything back on any failure (including injected write
+failure); a `4→5` migration is the direct path. `createSchemaSQL` must not
+create revision-5 tables on open of a legacy document; normal writes of legacy
+documents keep their revision and absent extension. Documents composed by the
+composition feature stamp revision 4 explicitly, never 5.
+
+### 7.2 Provisional relational schema
+
+All tables have `programID` foreign key to the single `RptqMADQLProgram` row,
+`identifier` primary key allocated from the store's stable identifier space,
+and ordered children keyed by `(parentID, ordinal)` with a uniqueness
+constraint. No row stores credentials, connection strings with secrets,
+runtime parameter values or result rows.
+
+- **`RptqMADQLProgram`** *(provisional)*: `identifier`, `formatVersion`,
+  `languageVersion`, `definitionDigest` (`sha256:<lowercase hex>`),
+  `rootNodeID`, optional `canonicalText` only if the provenance decision in
+  §9 permits it, optional `sourceOrder` for declaration presentation.
+- **`RptqMADQLSource`**: `programID`, `ordinal`, `logicalName` decoded,
+  `logicalNameQuoted`, `databaseID` → `RptqDatabase`. `RptqDatabase` keeps
+  endpoints/credentials in its existing rows; the logical source name is now
+  explicit and no longer derived from leaf query names, closing the source
+  rename/shared-source loss.
+- **`RptqMADQLParameter`**: `programID`, `ordinal`, `name` decoded,
+  `nameQuoted`, `typeKind` closed enum (integer, decimal, text, boolean, date,
+  time, timestamp, timestamptz, null), `precision`, `scale`, `nullable`,
+  `defaultLiteralID` nullable expression reference if typed defaults are
+  approved. Declaration order and spelling are preserved; references from
+  expressions point at `identifier`.
+- **`RptqMADQLQueryNode`**: `identifier` is the stable node ID (never reused
+  for another node, surviving edits); `programID`, `scopeParentNodeID`
+  nullable (lexical scope for derived tables/CTEs), `kind` enum (leaf table
+  query, derived table, composing query, CTE definition), `name` decoded +
+  `quoted` nullable, `distinct`, `queryID` nullable → existing `RptqQuery`
+  identity bridge, `projectionMode` integer (`0` legacy all-active/required,
+  `1` explicit public outputs). Shared intermediate nodes are one row
+  referenced by every parent relation/input; execution and publication key
+  results by node ID, not source text or alias. A node in a CTE scope records
+  its lexical parent; a reference resolves to a stored target node ID at bind
+  time and is validated against scope on read.
+- **`RptqMADQLSelectItem`**: `nodeID`, `ordinal`, `kind` (star, qualified
+  star, field expression), `expressionID` nullable, `fieldID` nullable →
+  existing `RptqQueryField` stable identity, `outputKey` decoded + `quoted`
+  nullable, `explicitAS` boolean, `isPublic` boolean, `declaredType` /
+  precision / scale metadata. Ordered public outputs are these rows with
+  `isPublic = 1` ordered by `ordinal`; hidden required join/filter/sort
+  entries are rows with `isPublic = 0` and remain addressable internally but
+  are not layout-bindable. Every projected field maps to a stable
+  `RptqQueryField` row; an edit that would orphan a layout reference is
+  refused or explicitly remapped before writing.
+- **`RptqMADQLRelation`** *(provisional; one row per relation/join tree node)*:
+  `nodeID`, `identifier`, `parentRelationID` nullable, `ordinal`, `kind`
+  (table, derived node reference, join), `sourceID` nullable for table
+  relations, `targetNodeID` nullable for derived references, `alias` decoded
+  + `aliasQuoted` + `aliasExplicit`, `tablePath` components in
+  `RptqMADQLRelationPath` (`relationID`, `ordinal`, `component` decoded,
+  `quoted`), `joinType` enum (inner/equi/left/right/full/cross/natural as
+  supported; unsupported shapes refused before write), `leftRelationID`,
+  `rightRelationID` nullable for table relations, `onExpressionID` nullable,
+  `explicitParentheses`. Ordered left/right references and explicit
+  parenthesization preserve join identity and kinds; `USING` columns are
+  stored as ordered join-column rows and never silently converted to ON.
+  Leaf local joins use the same relation tree over table relations with a
+  source ID and table path.
+- **`RptqMADQLExpression`**: `identifier`, `ownerKind` (select/where/on/
+  group-by/having/order-by/case/coalesce/etc.), `ownerID`, `parentID`
+  nullable, `ordinal`, `kind`/`operator` closed enums, `literalKind` (none,
+  integer, decimal, text, boolean, null, date, time, timestamp,
+  timestamptz), `literalText` exact decoded spelling, `decimalScale` /
+  `digits` metadata for exact decimals (no double conversion), `booleanValue`,
+  timezone/kind fields for temporals, `parameterID` nullable,
+  `referenceNodeID` / `referencePath` components / resolved `fieldID`
+  nullable, `aggregateFunction` / `aggregateDistinct` / `aggregateStar`,
+  child rows ordered by `(parentID, ordinal)`. A parent/ordinal tree preserves
+  arbitrary nesting, left/right operands and evaluation order. Literal text is
+  never parsed through floating point; validation uses the exact decimal
+  parser already used by standalone execution.
+- **`RptqMADQLOrderKey`**: `nodeID`, `ordinal`, `kind` (row order vs
+  `REPORT GROUP BY`), `expressionID` / resolved `fieldID`, `ascending`,
+  `nullsPlacement` enum, `explicitNulls`, optional collation identifier.
+  Order direction, placement and explicit null spelling survive; report group
+  keys stay distinct from row ordering.
+- **`RptqMADQLFieldMap`** *(if needed beyond direct `SelectItem.fieldID`)*:
+  `programID`, `selectItemID`, `queryFieldID`, `identityKind` (existing row
+  reused vs newly allocated), `layoutReferenceState`; used to validate every
+  layout element/group/aggregate/barcode/formula reference before commit and
+  to keep surviving field IDs stable. Layout rows themselves are never
+  regenerated by MADQL persistence.
+
+Canonical definition text is produced only by `MADQLCanonicalTextForStatement`
+/ the shared canonical printer. If optional provenance text is stored, it is
+revalidated by parsing and re-emitting it and comparing the canonical result
+to `definitionDigest`; the structured tree remains the sole semantics source,
+and mismatch is an integrity refusal, not a fallback.
+
+### 7.3 Parameter values, publication identity and compatibility
+
+- Parameter declarations live in `RptqMADQLParameter` and expression
+  references; runtime values stay in the caller's invocation/session memory
+  (CLI `--param`/`--params`, serve session, app refresh dialog) and are never
+  written to `.mad`, recovery snapshots, publication caches, generation
+  receipts or logs. Validation rejects missing/unknown/duplicate/mismatched/
+  out-of-range values before credentials, connections or artifact creation.
+- Proposed publication identity *(needs approval)*: the generation receipt
+  records `parameterDeclarationDigest` (SHA-256 of the canonical declaration
+  rows) and `parameterValueFingerprint` under an explicit scheme tag,
+  `MAD-PARAM-VALUES-V1`: SHA-256 over a domain separator followed by
+  length-prefixed declaration ordinal, decoded name, type/precision/scale/
+  nullability and canonical typed value encoding (integer/decimal exact ASCII
+  text, UTF-8 text bytes, boolean byte, canonical UTC/offset temporal text,
+  null marker). No plaintext parameter values or credentials enter the
+  receipt; diagnostics name declarations and positions, not values. A
+  parameterized preview/session result is not a publishable generation of the
+  saved document until definition digest, declaration digest, fingerprint and
+  source identities match the intended saved definition and parameters.
+  Changing a parameter value changes the fingerprint and cannot reuse or
+  silently publish a prior generation; changing only presentation/layout can
+  reuse the same definition/parameter identity only if the publication
+  contract allows it (to be stated in the receipt schema). If low-entropy
+  parameter hiding is required, a per-installation secret key (never stored in
+  the portable document) would make the fingerprint keyed HMAC; that policy
+  choice is listed in §9.
+- Compatibility: revisions 2–4 and every existing rendered document remain
+  untouched and readable; opening, validating, refreshing or emitting them
+  never adds extension tables or changes `user_version`. Existing documents
+  are migrated to revision 5 only by an explicit opt-in write that preserves
+  layout element/group/section/field identities or refuses unmapped shapes.
+  Revision-5 stores are refused by old readers before any write; there is no
+  silent downgrade. Existing legacy `MADQL 1;` editing commands keep their
+  current refusal/acceptance behavior until candidate-2 persistence and
+  execution semantics are complete, and the temporary legacy frontend is
+  retired only after authoring tests migrate to the new contract. Any change
+  to sharing/identity of child query results must continue to pass the
+  existing composition runtime tests; shared nodes are materialized once per
+  refresh and keyed by the stored node ID.
+
+## 8. Acceptance-test matrix
+
+Existing Stage 3B/3B.1 suites (CLI process tests; run against the compiled
+`mad` binary, offline SQLite):
+
+| Test ID (suite) | Flow | Required assertion |
+|---|---|---|
+| `run-authoring-tests.sh` realism block | capture → check `--for-save` → save → refresh/result → layout emit → emit → apply → diff → refresh/result | Realistic multi-source, multi-level, shared-child composition: exact column keys/name/order/types and rows before/after; every non-predicate/sort store table identical; layout model identical ignoring document digest; explicit subset/alias/projection order; hidden join/filter/sort fields; NULL/decimal/integer/temporal-looking/empty/quoted/numeric-looking-text literals; all operators; field-field right operand; all join kinds and reversed ON |
+| `run-authoring-tests.sh` edit block | apply changed predicates/sort to saved composition | Only predicate/sort rows change; changed rows/columns exact; input digest unchanged; emit text reflects new filters/sort; layout identities preserved; no temp files |
+| `run-authoring-tests.sh` literal block | save/emit/apply/refresh literal edges and Date-typed snapshot | Text values quote numeric-looking strings; numeric fields accept safe numeric spellings and refuse non-numeric/SQL syntax; temporal literals on true Date snapshot quoted and filtered exactly; exact decimal/integer values and NULL semantics preserved |
+| `run-authoring-tests.sh` refusal blocks | bad numeric literal save/check/apply/emit; decimal field-field check/save/apply; source swap apply; self-join; duplicate lineage; root change; undeclared/duplicate/unused source; candidate-2 check/save/apply | Exit codes (`E_UNREPRESENTABLE`/`E_BINDING`/`E_SYNTAX`/`E_UNSUPPORTED`/`E_TYPE`), actionable coded messages, inputs/destinations byte-identical, destination absent, no `.mad-build-*`/`.mad-apply-*`/`*.tmp-*` |
+| `run-authoring-tests.sh` grouped block | apply emitted predicate/sort edit to grouped document | Group definitions, sections, rows and element IDs/bindings preserved; changed totals exact |
+| `run-sales-first-report-tests.sh` | offline check/save/roundtrip/archive/candidate-2 | Saveable true, exact columns/order/types/rows, layout IDs, archive contains no cache/credentials, candidate-2 refused before artifact; no source opens/secrets |
+| `run-grouped-rendering-tests.sh` | grouped save/layout/render/PDF/locales | Existing grouped rendering unchanged after persistence edits |
+| `run-madql-select-tests.sh` | standalone candidate-2 grammar/execution/params/refusal | Candidate-2 frontend contract unchanged; legacy save/check refusals unchanged |
+
+Required before enabling revision-5 writes and swapping the frontend:
+
+1. **Store migration/version XCTest** (MAD store suite): migrate 1→5, 2→5,
+   3→5, 4→5 with committed tool result; inject write failure at each step and
+   prove full rollback and unchanged bytes; reader-first refusal of
+   `user_version` 6 before journal mode/schema/migration write with digest
+   unchanged; revision-5 missing/partial marker, bad digest, unknown
+   `formatVersion`/`languageVersion`, dangling node/expression/source/
+   parameter/field-map reference rejected; opening legacy revisions 2–4 adds
+   no tables and preserves `user_version` after an unrelated layout write;
+   layout-only `apply` and `sources apply` on revision 5 preserve extension
+   rows or refuse without writing; regeneration of canonical text digest
+   matches.
+2. **Structured round-trip XCTest** (MADQL model/store): parse → validate →
+   write → reopen → tree equality → canonical emit → reparse → byte-identical
+   canonical emit for ordered public outputs, aliases/spelling flags, subset
+   projections, hidden join/filter/sort fields, nested/derived/CTE scopes,
+   shared node identity, all join kinds/ON trees/parentheses, expression
+   trees and exact decimal/NULL/temporal/boolean literals, order keys with
+   nulls placement and `REPORT GROUP BY`, and parameter declarations/order.
+3. **Execution/publication oracle** (CLI + engine): deterministic SQLite
+   fixtures compare exact column keys/names/order/types/encodings and rows
+   (NULL, exact decimals/scales, temporals) for every supported candidate-2
+   construct before/after save/emit/reopen/refresh; cross-driver SQL pushdown
+   and local composition parity recorded separately with live servers
+   (skipped cleanly when absent, never represented as verified offline).
+4. **Layout identity regression**: existing layout elements, groups, sections,
+   aggregates, barcodes, formulas and field bindings keep IDs and references
+   across save/reopen/apply; a candidate-2 edit that removes/renames a field
+   referenced by layout is refused or explicitly remapped; hidden-field layout
+   binding is refused.
+5. **Parameter security/publication tests**: declarations round-trip with
+   exact types/precision/scale/nullability/order; runtime values never appear
+   in archive/recovery/publication/logs (scan bytes); missing/unknown/
+   duplicate/mismatched/out-of-range refused before credentials/source open;
+   fingerprint changes on value/type/declaration change and matches only the
+   intended saved definition; session override never publishes without the
+   explicit refresh/save contract; credential/parameter separation scan.
+6. **Compatibility corpus**: existing valid `.mad` revision 2–4 fixtures from
+   the suites and the grouped/composition samples open, validate, refresh,
+   render and export unchanged; old-reader simulation refuses revision 5;
+   manifest/source-list/static checks and Linux/Windows compile gates remain
+   green for any engine files touched.
+
+## 9. Decisions requiring explicit approval
+
+1. Revision constants (including `MADStoreMADQLVersion = 5`,
+   `MADMADQLFormatVersion = 1`, `MADMADQLLanguageVersion = 1`), exact
+   table/column names and constraints in §7.2, and whether version-5 tables
+   are entity-version gated or created only by migration/write.
+2. Whether canonical `MADQL` text is retained as secondary provenance beside
+   the structured tree, and its validation/regeneration rule.
+3. Leaf projection mode encoding: per-query `projectionMode` flag vs a
+   document-level revision property; public-output vs hidden-field layout
+   binding policy and migration/refusal behavior for existing fields.
+4. Multi-schema table qualification storage (`RptqMADQLRelationPath`) and
+   explicit logical source symbol persistence (`RptqMADQLSource`) versus
+   derived names; naming of those rows.
+5. Parameter publication fingerprint scheme (deterministic domain-separated
+   SHA-256 vs keyed HMAC for low-entropy values), whether typed defaults are
+   permitted, and the receipt schema fields.
+6. Whether all extension tables ship in one revision 5 or split into smaller
+   revisions (for example expressions/joins separate from nested/WITH nodes),
+   and the reader-first fallback/refusal wording.
+7. Timeline for retiring the temporary `MADQL 1;` editing frontend and for
+   reconciling public `madql-spec.md` + CLI docs and their five translations
+   with the Stage 3B/3B.1 behavior (including literal quoting, leaf coverage,
+   source-derived names and apply complete-program rules).
+8. Separately from the store change: the SQLite declared `DATE`/`DATETIME`
+   and unknown-type mapping to `MADDataTypeNumber` (and any cross-driver
+   temporal literal/type policy) needs an engine-level decision; the profile
+   currently refuses unsafe numeric-field literals rather than risking a
+   wrong result.
