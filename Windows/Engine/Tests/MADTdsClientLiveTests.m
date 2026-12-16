@@ -1055,12 +1055,18 @@ static void testExecuteSQLWithParametersInjectionErrorsAndFallbackBoundary(void)
 
 	unichar lone = 0xD800;
 	NSString *badText = [NSString stringWithCharacters: &lone length: 1];
-	MADDataTable *utf8Table = [[MADDataTableVirtual alloc] initWithId:4];
-	error = nil;
-	MAD_PASS(!executeParametersInto(@"SELECT @p1 AS v",
-									@[[MADDatabaseParameter textParameterWithValue: badText]],
-									@[@"v"], utf8Table, &error), "invalid UTF-8 text is rejected");
-	MAD_PASS(error != nil, "invalid UTF-8 reports an error");
+	BOOL surrogateConstructible = badText != nil &&
+		[badText lengthOfBytesUsingEncoding: NSUTF8StringEncoding] == 0;
+	if (surrogateConstructible) {
+		MADDataTable *utf8Table = [[MADDataTableVirtual alloc] initWithId:4];
+		error = nil;
+		MAD_PASS(!executeParametersInto(@"SELECT @p1 AS v",
+										@[[MADDatabaseParameter textParameterWithValue: badText]],
+										@[@"v"], utf8Table, &error), "invalid UTF-8 text is rejected");
+		MAD_PASS(error != nil, "invalid UTF-8 reports an error");
+	} else {
+		MAD_NEED_IF(NO, @"GNUstep NSString cannot represent an unpaired surrogate as invalid UTF-8; covered on Apple");
+	}
 
 	NSError *emptyError = nil;
 	MADDataTable *emptyTable = [[MADDataTableVirtual alloc] initWithId:5];

@@ -870,15 +870,21 @@ static void testExecuteSQLWithParametersInjectionErrorsAndCleanup(void) {
 
 	unichar lone = 0xD800;
 	NSString *badText = [NSString stringWithCharacters: &lone length: 1];
-	NSError *utf8Error = nil;
-	MADDataTable *utf8Table = [[MADDataTableVirtual alloc] initWithId:5];
-	MAD_PASS(![db executeSQL:@"SELECT $1::text AS v"
-				withParameters:@[[MADDatabaseParameter textParameterWithValue: badText]]
-					 fieldKeys:@[@"v"]
-				  onConnection:session
-			   intoResultTable:utf8Table
-					 withError:&utf8Error], "invalid UTF-8 text is rejected");
-	MAD_PASS(utf8Error != nil, "invalid UTF-8 reports an error");
+	BOOL surrogateConstructible = badText != nil &&
+		[badText lengthOfBytesUsingEncoding: NSUTF8StringEncoding] == 0;
+	if (surrogateConstructible) {
+		NSError *utf8Error = nil;
+		MADDataTable *utf8Table = [[MADDataTableVirtual alloc] initWithId:5];
+		MAD_PASS(![db executeSQL:@"SELECT $1::text AS v"
+					withParameters:@[[MADDatabaseParameter textParameterWithValue: badText]]
+						 fieldKeys:@[@"v"]
+					  onConnection:session
+				   intoResultTable:utf8Table
+						 withError:&utf8Error], "invalid UTF-8 text is rejected");
+		MAD_PASS(utf8Error != nil, "invalid UTF-8 reports an error");
+	} else {
+		MAD_NEED_IF(NO, @"GNUstep NSString cannot represent an unpaired surrogate as invalid UTF-8; covered on Apple");
+	}
 
 	MADDataTable *after = [[MADDataTableVirtual alloc] initWithId:6];
 	error = nil;

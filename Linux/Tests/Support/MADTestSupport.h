@@ -114,6 +114,16 @@ static void madTestSetEnded(const char *setName, BOOL completed, double duration
 		} \
 	} while (0)
 
+// Counts a platform need without returning from the test, for a subcase inside
+// a larger test that still has cleanup to perform.
+#define MAD_NEED_IF(condition, message) \
+	do { \
+		if (!(condition)) { \
+			gMadTestNeeds++; \
+			fprintf(stderr, "NEED: %s\n", [(message) UTF8String]); \
+		} \
+	} while (0)
+
 // XCTSkipIf: the environment cannot run this test right now -- the live
 // database suites skip when no server is reachable, the same contract the
 // Xcode schemes have.  Unlike MAD_NEED this is not a platform gap, so it is

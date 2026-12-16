@@ -1109,17 +1109,23 @@ static void testExecuteSQLWithParametersFiltersRepeatedAndRejectsBadBindings(voi
 	MAD_PASS([error.localizedDescription rangeOfString: @"SECRETNUL"].location == NSNotFound,
 			 "NUL error does not echo the value");
 
-	MADWritePortRecorder *invalid = [[MADWritePortRecorder alloc] init];
 	unichar lone = 0xD800;
 	NSString *badText = [NSString stringWithCharacters: &lone length: 1];
-	error = nil;
-	MAD_PASS(![database executeSQL: @"SELECT ? AS v"
-					 withParameters: @[[MADDatabaseParameter textParameterWithValue: badText]]
-						  fieldKeys: @[@"v"]
-					   onConnection: nil
-					intoResultTable: invalid
-						  withError: &error], "invalid UTF-8 text is rejected");
-	MAD_PASS(error != nil, "invalid UTF-8 reports an error");
+	BOOL surrogateConstructible = badText != nil &&
+		[badText lengthOfBytesUsingEncoding: NSUTF8StringEncoding] == 0;
+	if (surrogateConstructible) {
+		MADWritePortRecorder *invalid = [[MADWritePortRecorder alloc] init];
+		error = nil;
+		MAD_PASS(![database executeSQL: @"SELECT ? AS v"
+						 withParameters: @[[MADDatabaseParameter textParameterWithValue: badText]]
+							  fieldKeys: @[@"v"]
+						   onConnection: nil
+						intoResultTable: invalid
+							  withError: &error], "invalid UTF-8 text is rejected");
+		MAD_PASS(error != nil, "invalid UTF-8 reports an error");
+	} else {
+		MAD_NEED_IF(NO, @"GNUstep NSString cannot represent an unpaired surrogate as invalid UTF-8; covered on Apple");
+	}
 
 	MADWritePortRecorder *after = [[MADWritePortRecorder alloc] init];
 	error = nil;
