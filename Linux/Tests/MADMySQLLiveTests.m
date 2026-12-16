@@ -1249,25 +1249,27 @@ static void testExecuteSQLWithParametersBindsTypedValues(void) {
 	MAD_PASS_EQUAL([table objectAtRow:0 column:9], text, "repeated text value is bound");
 
 	MADDataTable *compare = [[MADDataTableVirtual alloc] initWithId:2];
+	NSArray<MADDatabaseParameter *> *compareParameters = @[
+		[MADDatabaseParameter decimalParameterWithValue: @"12345678901234.123456789012345678" precision: 38 scale: 18],
+		[MADDatabaseParameter timestampParameterWithValue: @"2026-02-28T23:59:59.125"],
+		[MADDatabaseParameter booleanParameterWithValue: YES],
+		[MADDatabaseParameter dateParameterWithValue: @"2026-02-28"],
+		[MADDatabaseParameter textParameterWithValue: text],
+		[MADDatabaseParameter textParameterWithValue: text],
+		[MADDatabaseParameter nullParameterWithKind: MADDatabaseParameterKindText precision: 0 scale: 0],
+	];
 	error = nil;
-	MAD_PASS([database executeSQL:
+	BOOL compareOK = [database executeSQL:
 		@"SELECT CAST('12345678901234.123456789012345678' AS DECIMAL(38,18)) = ? AS deq, "
 		 "CAST('2026-02-28 23:59:59.125' AS DATETIME(6)) = ? AS tseq, "
 		 "CAST(1 AS SIGNED) = ? AS beq, CAST('2026-02-28' AS DATE) = ? AS dateq, "
 		 "? = ? AS teq, ? IS NULL AS nq"
-			  withParameters: @[
-				  [MADDatabaseParameter decimalParameterWithValue: @"12345678901234.123456789012345678" precision: 38 scale: 18],
-				  [MADDatabaseParameter timestampParameterWithValue: @"2026-02-28T23:59:59.125"],
-				  [MADDatabaseParameter booleanParameterWithValue: YES],
-				  [MADDatabaseParameter dateParameterWithValue: @"2026-02-28"],
-				  [MADDatabaseParameter textParameterWithValue: text],
-				  [MADDatabaseParameter textParameterWithValue: text],
-				  [MADDatabaseParameter nullParameterWithKind: MADDatabaseParameterKindText precision: 0 scale: 0],
-			  ]
+			  withParameters: compareParameters
 				   fieldKeys: @[@"deq", @"tseq", @"beq", @"dateq", @"teq", @"nq"]
 				onConnection: session
 			 intoResultTable: compare
-				   withError: &error], "decimal, temporal and text comparisons succeed");
+				   withError: &error];
+	MAD_PASS(compareOK, "decimal, temporal and text comparisons succeed");
 	MAD_PASS_EQUAL([compare objectAtRow:0 column:0], @1, "high precision decimal compares equal");
 	MAD_PASS_EQUAL([compare objectAtRow:0 column:1], @1, "timestamp compares equal");
 	MAD_PASS_EQUAL([compare objectAtRow:0 column:2], @1, "boolean compares equal");
@@ -1296,12 +1298,13 @@ static void testExecuteSQLWithParametersInjectionErrorsAndCleanup(void) {
 
 	MADDataTable *mismatch = [[MADDataTableVirtual alloc] initWithId:2];
 	error = nil;
-	MAD_PASS(![database executeSQL:@"SELECT ? AS a, ? AS b"
+	BOOL mismatchOK = [database executeSQL:@"SELECT ? AS a, ? AS b"
 					 withParameters:@[[MADDatabaseParameter integerParameterWithValue: 987654]]
 						  fieldKeys:@[@"a", @"b"]
 					   onConnection:session
 					intoResultTable:mismatch
-						  withError:&error], "parameter count mismatch fails");
+						  withError:&error];
+	MAD_PASS(!mismatchOK, "parameter count mismatch fails");
 	MAD_PASS(error != nil, "mismatch reports an error");
 
 	NSError *nulError = nil;

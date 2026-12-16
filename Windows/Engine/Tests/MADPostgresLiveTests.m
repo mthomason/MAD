@@ -795,21 +795,23 @@ static void testExecuteSQLWithParametersBindsTypedValues(void) {
 	MAD_PASS_EQUAL([table objectAtRow:0 column:11], @YES, "two bound text values compare equal");
 
 	MADDataTable *compare = [[MADDataTableVirtual alloc] initWithId:2];
+	NSArray<MADDatabaseParameter *> *compareParameters = @[
+		[MADDatabaseParameter decimalParameterWithValue: @"12345678901234.123456789012345678" precision: 38 scale: 18],
+		[MADDatabaseParameter decimalParameterWithValue: @"12345678901234.123456789012345678" precision: 38 scale: 18],
+		[MADDatabaseParameter decimalParameterWithValue: @"12345678901234.123456789012345679" precision: 38 scale: 18],
+		[MADDatabaseParameter timestamptzParameterWithValue: @"2026-02-28T23:59:59+05:30"],
+	];
 	error = nil;
-	MAD_PASS([db executeSQL:
+	BOOL compareOK = [db executeSQL:
 		@"SELECT $1::numeric(38,18) = $2::numeric(38,18) AS same, "
 		 "$1::numeric(38,18) = $3::numeric(38,18) AS differs, "
 		 "$4::timestamptz = TIMESTAMPTZ '2026-02-28T18:29:59.000000Z' AS tzeq"
-			  withParameters: @[
-				  [MADDatabaseParameter decimalParameterWithValue: @"12345678901234.123456789012345678" precision: 38 scale: 18],
-				  [MADDatabaseParameter decimalParameterWithValue: @"12345678901234.123456789012345678" precision: 38 scale: 18],
-				  [MADDatabaseParameter decimalParameterWithValue: @"12345678901234.123456789012345679" precision: 38 scale: 18],
-				  [MADDatabaseParameter timestamptzParameterWithValue: @"2026-02-28T23:59:59+05:30"],
-			  ]
+			  withParameters: compareParameters
 				   fieldKeys: @[@"same", @"differs", @"tzeq"]
 				onConnection: session
 			 intoResultTable: compare
-				   withError: &error], "decimal and timestamptz comparison succeeds");
+				   withError: &error];
+	MAD_PASS(compareOK, "decimal and timestamptz comparison succeeds");
 	MAD_PASS_EQUAL([compare objectAtRow:0 column:0], @YES, "identical high precision decimals match");
 	MAD_PASS_EQUAL([compare objectAtRow:0 column:1], @NO, "near-tie decimals do not match");
 	MAD_PASS_EQUAL([compare objectAtRow:0 column:2], @YES, "offset timestamp matches its UTC instant");
@@ -844,12 +846,13 @@ static void testExecuteSQLWithParametersInjectionErrorsAndCleanup(void) {
 
 	MADDataTable *mismatch = [[MADDataTableVirtual alloc] initWithId:3];
 	error = nil;
-	MAD_PASS(![db executeSQL:@"SELECT $1::int8 AS v, $2::int8 AS w"
+	BOOL mismatchOK = [db executeSQL:@"SELECT $1::int8 AS v, $2::int8 AS w"
 				withParameters:@[[MADDatabaseParameter integerParameterWithValue: 987654]]
 					 fieldKeys:@[@"v", @"w"]
 				  onConnection:session
 			   intoResultTable:mismatch
-					 withError:&error], "parameter count mismatch fails");
+					 withError:&error];
+	MAD_PASS(!mismatchOK, "parameter count mismatch fails");
 	MAD_PASS(error != nil, "mismatch reports an error");
 	MAD_PASS_EQUAL(error.domain, @"MADDatabasePostgres", "mismatch uses the driver domain");
 

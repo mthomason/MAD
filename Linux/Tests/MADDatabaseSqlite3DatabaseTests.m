@@ -1085,12 +1085,13 @@ static void testExecuteSQLWithParametersFiltersRepeatedAndRejectsBadBindings(voi
 
 	MADWritePortRecorder *mismatch = [[MADWritePortRecorder alloc] init];
 	error = nil;
-	MAD_PASS(![database executeSQL: @"SELECT ? AS one, ? AS two"
+	BOOL mismatchOK = [database executeSQL: @"SELECT ? AS one, ? AS two"
 					 withParameters: @[[MADDatabaseParameter integerParameterWithValue: 987654]]
 						  fieldKeys: @[@"one", @"two"]
 					   onConnection: nil
 					intoResultTable: mismatch
-						  withError: &error], "placeholder count mismatch fails");
+						  withError: &error];
+	MAD_PASS(!mismatchOK, "placeholder count mismatch fails");
 	MAD_PASS(error != nil, "mismatch reports an error");
 	MAD_PASS_EQUAL(error.domain, MADDatabaseSqlite3ErrorDomain, "mismatch uses the driver domain");
 	MAD_PASS([error.localizedFailureReason rangeOfString: @"987654"].location == NSNotFound,
