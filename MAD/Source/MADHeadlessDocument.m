@@ -270,7 +270,8 @@ static NSURL *MADHeadlessDocumentGutsURL(NSURL *documentURL) {
 
 - (BOOL)readFromURL:(NSURL *)url error:(NSError * __autoreleasing *)error {
 
-	if (![url.pathExtension isEqualToString: MADFileExtentionMobleApplicationDocument]) {
+	if (url.pathExtension.length == 0 ||
+		[url.pathExtension caseInsensitiveCompare: MADFileExtentionMobleApplicationDocument] != NSOrderedSame) {
 		if (error != NULL) {
 			*error = [NSError errorWithDomain: @"MADHeadlessDocument"
 										 code: 1

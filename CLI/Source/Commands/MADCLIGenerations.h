@@ -98,6 +98,11 @@ FOUNDATION_EXPORT NSString * _Nullable MADCLIDocumentFingerprint(NSURL *document
 /// The lowercase hex SHA-256 of a file's bytes, or nil when it cannot be read.
 FOUNDATION_EXPORT NSString * _Nullable MADCLIFileSHA256(NSURL *fileURL);
 
+/// Flushes a publication file (or its containing directory when `directory` is
+/// YES) to durable storage.  Used to order staged rows/maps before the receipt.
+FOUNDATION_EXPORT BOOL MADCLISyncPublicationPath(NSString *path, BOOL directory);
+FOUNDATION_EXPORT void MADCLISyncPublicationParentDirectory(NSString *path);
+
 /// Writes the cache's durable publication-format marker.  `state` is
 /// "pending" or "committed".  Pending names the format the transition started
 /// from (legacy, modern or none) and the stable map it started from, so an

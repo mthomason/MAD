@@ -524,6 +524,14 @@ static NSString *MADRefreshGenerationTokenForFileName(NSString *name) {
 	if ([name hasSuffix: @".telemetry.json"]) {
 		return [name substringToIndex: name.length - @".telemetry.json".length];
 	}
+	// SQLite leaves -journal, -wal and -shm companions behind when a staged row
+	// database is interrupted.  They belong to the same generation token and are
+	// pruned with it once the generation is unreferenced.
+	for (NSString *suffix in @[@".maddb-journal", @".maddb-wal", @".maddb-shm"]) {
+		if ([name hasSuffix: suffix]) {
+			return [name substringToIndex: name.length - suffix.length];
+		}
+	}
 	NSString *extension = name.pathExtension;
 	if ([extension isEqualToString: @"maddb"] || [extension isEqualToString: @"mdcache"]) {
 		return name.stringByDeletingPathExtension;

@@ -1634,7 +1634,22 @@ static MADCLIOutcome *MADCLIInspectCommand(MADCLIContext *context, NSError **err
 			[queryObjects addObject: MADCLIInspectQueryObject(query, model, url)];
 		}
 
-		MADCLILoadPublishedCacheIfNeeded(document);
+		if (MADCLIDocumentIsHeadless(document)) {
+			NSDictionary *manifest = nil;
+			MADCLIReceiptState state = MADCLIReadReceipt(document, &manifest, NULL);
+			if (state == MADCLIReceiptStateValid && MADCLIDocumentSupportsGenerationReceipts(document)) {
+				NSString *generation = manifest[@"generation"];
+				if ([generation isKindOfClass: [NSString class]]) {
+					MADCLIInstallGeneration(document, manifest, generation, NULL);
+				}
+			} else if (state != MADCLIReceiptStateInvalid) {
+				MADCLILoadPublishedCacheIfNeeded(document);
+			}
+			// An invalid modern publication leaves the fresh document without a
+			// result: the stable map must not present it as an available cache.
+		} else {
+			MADCLILoadPublishedCacheIfNeeded(document);
+		}
 		cacheObject = MADCLICacheObject(document);
 
 		NSMutableDictionary *graph = [NSMutableDictionary dictionary];

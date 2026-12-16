@@ -841,7 +841,8 @@ void madwarn(char *__unused err,  const char *__unused err2) { }
 - (BOOL)readFromURL:(NSURL *)url error:(NSError * __autoreleasing *)outError {
 
 	BOOL success = NO;
-	if ([url.pathExtension isEqualToString:MADFileExtentionMobleApplicationDocument]) {
+	if (url.pathExtension.length > 0 &&
+		[url.pathExtension caseInsensitiveCompare: MADFileExtentionMobleApplicationDocument] == NSOrderedSame) {
 		MADArchiveManager *archiveManager = [[MADArchiveManager alloc] initWithFileWrapperURL: self.urlGuts
 																				   archiveURL: url];
 		NSError *archiveError = nil;

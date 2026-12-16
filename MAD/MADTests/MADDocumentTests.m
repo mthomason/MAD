@@ -43,6 +43,7 @@
 #import <MAD/RptqDocumentSection+Extras.h>
 #import <MAD/RptqDocumentSectionRows.h>
 #import <MAD/MADModelDocument.h>
+#import <MAD/MADRefreshTelemetry.h>
 #import <MAD/MADModelDatabase.h>
 #import <MAD/MADModelTable.h>
 #import <MAD/MADModelQuery.h>
@@ -1007,6 +1008,54 @@
 	[[NSFileManager defaultManager] removeItemAtURL:thumbnailURL error:NULL];
 }
 #endif
+
+
+#pragma mark - Generation pruning
+
+/// SQLite's -journal/-wal/-shm companions belong to the generation token they
+/// share a name with: an interrupted staged write leaves them behind and the
+/// prune must remove them with an unreferenced generation while keeping a
+/// protected generation's files and unrelated names.
+- (void)testGenerationPruneRemovesOrphanedSqliteSidecars {
+	NSFileManager *fileManager = [NSFileManager defaultManager];
+	NSString *directoryPath = [NSTemporaryDirectory() stringByAppendingPathComponent:
+		[NSString stringWithFormat: @"mad-sidecar-prune-%@", NSUUID.UUID.UUIDString]];
+	NSURL *directory = [NSURL fileURLWithPath: directoryPath isDirectory: YES];
+	XCTAssertTrue([fileManager createDirectoryAtURL: directory withIntermediateDirectories: YES attributes: nil error: NULL]);
+	NSString *oldID = NSUUID.UUID.UUIDString;
+	NSString *keepID = NSUUID.UUID.UUIDString;
+	NSArray<NSString *> *suffixes = @[@".maddb-journal", @".maddb-wal", @".maddb-shm"];
+	for (NSString *suffix in suffixes) {
+		XCTAssertTrue([fileManager createFileAtPath: [directoryPath stringByAppendingPathComponent:
+			[oldID stringByAppendingString: suffix]] contents: [NSData data] attributes: nil]);
+		XCTAssertTrue([fileManager createFileAtPath: [directoryPath stringByAppendingPathComponent:
+			[keepID stringByAppendingString: suffix]] contents: [NSData data] attributes: nil]);
+	}
+	XCTAssertTrue([fileManager createFileAtPath: [directoryPath stringByAppendingPathComponent: @"foreign-notes.maddb-journal"]
+									contents: [NSData data] attributes: nil]);
+	XCTAssertTrue([fileManager createFileAtPath: [directoryPath stringByAppendingPathComponent: [keepID stringByAppendingPathExtension: @"maddb"]]
+									contents: [NSData data] attributes: nil]);
+	NSSet<NSString *> *protectedIdentifiers = [NSSet setWithObject: keepID];
+	NSString *guardPath = [directoryPath stringByAppendingPathComponent: @"generation.json"];
+	XCTAssertTrue([fileManager createFileAtPath: guardPath contents: [NSData data] attributes: nil]);
+	MADRefreshPruneSupersededGenerationFiles(directory, protectedIdentifiers);
+	XCTAssertTrue([fileManager fileExistsAtPath: [directoryPath stringByAppendingPathComponent:
+		[oldID stringByAppendingString: @".maddb-journal"]]],
+		@"a receipt-owned cache is not pruned in place");
+	[fileManager removeItemAtPath: guardPath error: NULL];
+	MADRefreshPruneSupersededGenerationFiles(directory, protectedIdentifiers);
+	for (NSString *suffix in suffixes) {
+		XCTAssertFalse([fileManager fileExistsAtPath: [directoryPath stringByAppendingPathComponent:
+			[oldID stringByAppendingString: suffix]]],
+			@"an unreferenced generation's %@ companion is pruned", suffix);
+		XCTAssertTrue([fileManager fileExistsAtPath: [directoryPath stringByAppendingPathComponent:
+			[keepID stringByAppendingString: suffix]]],
+			@"a protected generation's %@ companion is kept", suffix);
+	}
+	XCTAssertTrue([fileManager fileExistsAtPath: [directoryPath stringByAppendingPathComponent: @"foreign-notes.maddb-journal"]],
+		@"a foreign journal is not pruned");
+	[fileManager removeItemAtURL: directory error: NULL];
+}
 
 #pragma mark - Container header versions
 

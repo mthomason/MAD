@@ -72,6 +72,7 @@
 #import <MADAPI/MADConnectionsPropertiesProtocol.h>
 #import <MADAPI/MADDatabaseConnectionsPropertiesURLProtocol.h>
 #import <MADSqlite3/MADDatabaseConnectionSqlite3.h>
+#import <MADSqlite3/MADDataTableFast.h>
 #import <MADMySQL/MADDatabaseConnectionMySql.h>
 #import <MADTdsClient/MADDatabaseConnectionSQLServer.h>
 #import <MADPostgres/MADDatabaseConnectionPostgres.h>
@@ -1309,7 +1310,24 @@ static BOOL MADCLIServeLoadPublicationIfNeeded(MADCLIServeDocument *entry,
 											   NSError **error) {
 	if (manifestOut != NULL) *manifestOut = nil;
 	id <MADDocumentDataProtocol> document = entry.document.document;
-	if (document.currentResult != nil) return YES;
+	if (document.currentResult != nil) {
+		// A result already installed from the shared publication (after a
+		// promotion or a clean refresh) still needs the receipt's manifest so a
+		// node read can install its retained generation.  A session preview is
+		// self-contained and must not borrow the saved receipt's nodes.
+		if (manifestOut == NULL || entry.sessionCacheURL != nil) return YES;
+		NSError *receiptError = nil;
+		NSDictionary *manifest = nil;
+		MADCLIReceiptState state = MADCLIReadReceipt(document, &manifest, &receiptError);
+		if (state == MADCLIReceiptStateInvalid) {
+			if (error) *error = receiptError;
+			return NO;
+		}
+		if (state == MADCLIReceiptStateValid && MADCLIDocumentSupportsGenerationReceipts(document)) {
+			*manifestOut = manifest;
+		}
+		return YES;
+	}
 	NSError *receiptError = nil;
 	NSDictionary *manifest = nil;
 	MADCLIReceiptState state = MADCLIReadReceipt(document, &manifest, &receiptError);
@@ -1835,6 +1853,15 @@ static BOOL MADCLIServeInstallResults(id<MADDocumentDataProtocol> source,
 	return MADCLIServeInstallCapturedResults(source.currentResult, source.nodeResults, destination, error);
 }
 
+/// Closes the SQLite handles of a captured session result before its temporary
+/// session directory is removed.  Windows cannot unlink a file an open handle
+/// still owns; the published copies live in the shared cache.
+static void MADCLIServeCloseResultConnections(MADDataResult *root,
+											  NSDictionary<NSNumber *, MADDataResult *> *nodes) {
+	[root.dataTable closeConnections];
+	for (MADDataResult *node in nodes.allValues) [node.dataTable closeConnections];
+}
+
 static void MADCLIServeWriteCopy(NSDictionary *params, NSMutableDictionary <NSNumber *, MADCLIServeDocument *> *documents, id requestID) {
 	MADCLIServeDocument *entry = MADCLIServeLookup(params, documents, requestID);
 	if (entry == nil) return;
@@ -1950,10 +1977,11 @@ static void MADCLIServeWriteCopy(NSDictionary *params, NSMutableDictionary <NSNu
 				NSError *promotionError = nil;
 				promoted = MADCLIPublishExistingResultWithReceipt(document, savedFingerprint, &promotionError);
 				if (promoted) {
-					MADCLIRemoveSessionCache(entry.sessionCacheURL);
-					entry.sessionCacheURL = nil;
 					[document resetCache];
 					MADCLIServeLoadPublicationIfNeeded(entry, NULL, NULL);
+					MADCLIServeCloseResultConnections(previewRoot, previewNodes);
+					MADCLIRemoveSessionCache(entry.sessionCacheURL);
+					entry.sessionCacheURL = nil;
 					entry.definitionDigestAtRefresh = savedFingerprint;
 					entry.definitionRevisionAtRefresh = document.storeContext.changeRevision;
 					entry.queryRevisionAtRefresh = document.storeContext.queryChangeRevision;
@@ -1996,6 +2024,8 @@ static void MADCLIServeWriteCopy(NSDictionary *params, NSMutableDictionary <NSNu
 					outPath, MADCLIDescriptionForError(rebindError)]);
 			return;
 		}
+		MADDataResult *previewRoot = protocolDocument.currentResult;
+		NSDictionary<NSNumber *, MADDataResult *> *previewNodes = [protocolDocument.nodeResults copy];
 		BOOL installed = previewEligible && MADCLIServeInstallResults(protocolDocument, rebound.document, NULL);
 		NSString *savedFingerprint = MADCLIDocumentFingerprint(outURL, NULL);
 		if (installed) {
@@ -2012,10 +2042,11 @@ static void MADCLIServeWriteCopy(NSDictionary *params, NSMutableDictionary <NSNu
 		entry.hasDefinitionRevisionAtRefresh = YES;
 		entry.sessionResultStale = NO;
 		if (promoted) {
-			MADCLIRemoveSessionCache(entry.sessionCacheURL);
-			entry.sessionCacheURL = nil;
 			[(id)rebound.document resetCache];
 			MADCLIServeLoadPublicationIfNeeded(entry, NULL, NULL);
+			MADCLIServeCloseResultConnections(previewRoot, previewNodes);
+			MADCLIRemoveSessionCache(entry.sessionCacheURL);
+			entry.sessionCacheURL = nil;
 		} else if (installed) {
 			// The preview is complete and still readable; only its publication
 			// failed.  Keep it in the session and require a refresh to publish.
@@ -4569,6 +4600,10 @@ static MADCLIExitCode MADCLIRunServe(void) {
 	// End-of-file or shutdown: leave nothing running behind the process.  A
 	// session result is a purgeable preview and is removed with its session.
 	for (MADCLIServeDocument *entry in documents.allValues) {
+		if (entry.sessionCacheURL != nil) {
+			id <MADDocumentDataProtocol> document = entry.document.document;
+			MADCLIServeCloseResultConnections(document.currentResult, document.nodeResults);
+		}
 		MADCLIRemoveSessionCache(entry.sessionCacheURL);
 	}
 	[documents removeAllObjects];
