@@ -758,7 +758,7 @@ static NSError *MADDataTableFastBindingErrorFromError(NSError *error) {
 	BOOL createTable = self.columnKeys.count == 0;
 	char buf[22];
 	buf[0] = 'c';
-	NSAssert(column.identifier == column.fieldName, @"Column identifier and field name should be the same.");
+	NSAssert([column.identifier isEqualToString: column.fieldName], @"Column identifier and field name should be the same.");
 	mad_ultoa(column.identifier.hash, (buf+1));
 	//mad_ultoa(column.fieldName.hash, (buf+1));
 	char *ptr = buf;

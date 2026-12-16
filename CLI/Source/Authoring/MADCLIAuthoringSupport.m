@@ -109,7 +109,7 @@ static NSString *MADCLIJSONScanString(MADCLIJSONScanner *scanner) {
 				[result appendString: part];
 			}
 			scanner->index++;
-			return result;
+			return [result copy];
 		}
 		if (b < 0x20) {
 			MADCLIJSONSetError(scanner, @"A JSON string contains an unescaped control character.");
@@ -261,7 +261,7 @@ static id _Nullable MADCLIJSONScanObject(MADCLIJSONScanner *scanner, NSUInteger 
 	NSMutableDictionary *object = [NSMutableDictionary dictionary];
 	if (scanner->index < scanner->length && scanner->bytes[scanner->index] == '}') {
 		scanner->index++;
-		return object;
+		return [object copy];
 	}
 	NSMutableSet<NSString *> *keys = [NSMutableSet set];
 	for (;;) {
@@ -291,7 +291,7 @@ static id _Nullable MADCLIJSONScanObject(MADCLIJSONScanner *scanner, NSUInteger 
 			return nil;
 		}
 		uint8_t b = scanner->bytes[scanner->index];
-		if (b == '}') { scanner->index++; return object; }
+		if (b == '}') { scanner->index++; return [object copy]; }
 		if (b != ',') {
 			MADCLIJSONSetError(scanner, @"A JSON object member is not followed by ',' or '}'.");
 			return nil;
@@ -306,7 +306,7 @@ static id _Nullable MADCLIJSONScanArray(MADCLIJSONScanner *scanner, NSUInteger d
 	NSMutableArray *array = [NSMutableArray array];
 	if (scanner->index < scanner->length && scanner->bytes[scanner->index] == ']') {
 		scanner->index++;
-		return array;
+		return [array copy];
 	}
 	for (;;) {
 		id value = MADCLIJSONScanValue(scanner, depth + 1);
@@ -318,7 +318,7 @@ static id _Nullable MADCLIJSONScanArray(MADCLIJSONScanner *scanner, NSUInteger d
 			return nil;
 		}
 		uint8_t b = scanner->bytes[scanner->index];
-		if (b == ']') { scanner->index++; return array; }
+		if (b == ']') { scanner->index++; return [array copy]; }
 		if (b != ',') {
 			MADCLIJSONSetError(scanner, @"A JSON array member is not followed by ',' or ']'.");
 			return nil;

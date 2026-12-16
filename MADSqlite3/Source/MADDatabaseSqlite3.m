@@ -1680,7 +1680,6 @@ static void MADSqlite3LogBindViolation(MADDataType datatype, Class valueClass) {
 			}
 		}
 
-		dataColumn.fieldName = fieldName;
 		dataColumn.nativeType = hasRow ? (int16_t)sqlite3_column_type(statement, columnCounter) : 0;
 		dataColumn.type = [self dataTypeForStatement:statement
 										columnNumber:columnCounter
