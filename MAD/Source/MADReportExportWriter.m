@@ -322,14 +322,27 @@ static FILE *MADReportExportWriterOpenStdoutSpool(NSString **outPath) {
 			code = errno;
 		}
 		if (stdoutDestination) {
-			if (closedOK && fseek(file, 0, SEEK_SET) != 0) {
-				closedOK = NO;
-				code = errno;
+#if defined(_WIN32)
+			int spoolFD = file != NULL ? _fileno(file) : -1;
+			if (closedOK && spoolFD >= 0) {
+				if (_lseek(spoolFD, 0, SEEK_SET) < 0) {
+					closedOK = NO;
+					code = errno;
+				}
 			}
+#else
+			int spoolFD = file != NULL ? fileno(file) : -1;
+			if (closedOK && spoolFD >= 0) {
+				if (lseek(spoolFD, 0, SEEK_SET) < 0) {
+					closedOK = NO;
+					code = errno;
+				}
+			}
+#endif
 			if (closedOK) {
 				// Flush any caller-buffered stdout, then copy the staged bytes
-				// through the descriptor directly so captured/redirected stdout
-				// sees the same bytes on every CRT.
+				// through descriptors directly so captured/redirected stdout
+				// sees the same bytes on every CRT and update-stream mode.
 				fflush(stdout);
 #if defined(_WIN32)
 				int stdoutFD = _fileno(stdout);
@@ -340,41 +353,50 @@ static FILE *MADReportExportWriterOpenStdoutSpool(NSString **outPath) {
 				unsigned char buffer[65536];
 				for (;;) {
 					errno = 0;
-					size_t readCount = fread(buffer, 1, sizeof(buffer), file);
-					if (readCount > 0) {
-						size_t offset = 0;
-						while (offset < readCount) {
-							size_t chunk = readCount - offset;
 #if defined(_WIN32)
-							int written = _write(stdoutFD, buffer + offset, (unsigned int)chunk);
-#else
-							ssize_t written = write(stdoutFD, buffer + offset, chunk);
-#endif
-							if (written < 0) {
-								if (errno == EINTR) continue;
-								closedOK = NO;
-								code = errno;
-								break;
-							}
-							if (written == 0) {
-								closedOK = NO;
-								code = EIO;
-								break;
-							}
-							offset += (size_t)written;
-						}
-						if (!closedOK) break;
-					}
-					if (readCount < sizeof(buffer)) {
-						if (ferror(file)) {
-							closedOK = NO;
-							code = errno;
-						}
+					int readCount = _read(spoolFD, buffer, (unsigned int)sizeof(buffer));
+					if (readCount < 0) {
+						if (errno == EINTR) continue;
+						closedOK = NO;
+						code = errno;
 						break;
 					}
+					if (readCount == 0) break;
+#else
+					ssize_t readCount = read(spoolFD, buffer, sizeof(buffer));
+					if (readCount < 0) {
+						if (errno == EINTR) continue;
+						closedOK = NO;
+						code = errno;
+						break;
+					}
+					if (readCount == 0) break;
+#endif
+					size_t offset = 0;
+					while (offset < (size_t)readCount) {
+						size_t chunk = (size_t)readCount - offset;
+#if defined(_WIN32)
+						int written = _write(stdoutFD, buffer + offset, (unsigned int)chunk);
+#else
+						ssize_t written = write(stdoutFD, buffer + offset, chunk);
+#endif
+						if (written < 0) {
+							if (errno == EINTR) continue;
+							closedOK = NO;
+							code = errno;
+							break;
+						}
+						if (written == 0) {
+							closedOK = NO;
+							code = EIO;
+							break;
+						}
+						offset += (size_t)written;
+					}
+					if (!closedOK) break;
 				}
 			}
-			if (fclose(file) != 0 && closedOK) {
+			if (file != NULL && fclose(file) != 0 && closedOK) {
 				closedOK = NO;
 				code = errno;
 			}
