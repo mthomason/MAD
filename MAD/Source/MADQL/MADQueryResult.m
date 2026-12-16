@@ -122,16 +122,20 @@ static NSString *MADQueryISOString(NSDate *date, MADQueryValueKind kind) {
 		}
 		case MADQueryValueKindNumber: {
 			NSString *text = nil;
-			if ([value isKindOfClass: [NSString class]]) text = (NSString *)value;
+			BOOL alreadyText = [value isKindOfClass: [NSString class]];
+			if (alreadyText) text = (NSString *)value;
 			else if ([value isKindOfClass: [NSDecimalNumber class]]) text = [(NSDecimalNumber *)value stringValue];
 			else if ([value isKindOfClass: [NSNumber class]]) text = [(NSNumber *)value stringValue];
 			else text = [value description];
 			if (text == nil) return @"";
-			// Canonicalize exact decimal text, expanding GNUstep/Foundation
-			// scientific spellings such as 5.9922426E7 into plain digits before
-			// applying a declared scale.
-			NSString *canonical = MADDecimalCanonicalString(text);
-			if (canonical != nil) text = canonical;
+			if (!alreadyText) {
+				// GNUstep NSDecimalNumber/NSNumber stringValue may spell large
+				// exact numbers scientifically (5.9922426E7); expand those into
+				// plain digits.  Plain decimal strings keep every written digit
+				// and scale when the column has no declared scale.
+				NSString *canonical = MADDecimalCanonicalString(text);
+				if (canonical != nil) text = canonical;
+			}
 			if (self.scale > 0) return MADQueryStringAtScale(text, self.scale);
 			return text;
 		}

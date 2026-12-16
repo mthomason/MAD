@@ -491,7 +491,7 @@ if [[ "$(digest parameter.mad)" == "${PARAM_DIGEST}" ]]; then pass refresh-missi
 expect_exit refresh-param-bad 6 "${MAD}" refresh parameter.mad --param 'minimum="two"' --json
 expect_exit refresh-param-unknown 6 "${MAD}" refresh parameter.mad --param minimum=1 --param other=2 --json
 expect_exit refresh-param-one 0 "${MAD}" refresh parameter.mad --param minimum=1 --json
-expect_exit result-param-one 0 "${MAD}" result parameter.mad --json
+expect_exit result-param-one 0 "${MAD}" result parameter.mad --param minimum=1 --json
 assert_python param-one-rows result-param-one.out <<'PY'
 import json, sys
 d = json.load(open(sys.argv[1]))
@@ -500,8 +500,12 @@ rows = {tuple(r) for r in d['rows']}
 assert (1, 'Widget', '100.00') in rows and (2, 'Widget', '250.00') in rows, rows
 assert (1, 'Gadget', '250.50') in rows and (2, 'Service', '75.25') in rows and (3, 'Widget', '50.00') in rows, rows
 PY
+expect_exit result-param-mismatch 4 "${MAD}" result parameter.mad --param minimum=2 --json
+expect_exit export-param-one 0 "${MAD}" export parameter.mad --cached --format csv --out param.csv --param minimum=1 --json
+expect_exit export-param-mismatch 4 "${MAD}" export parameter.mad --cached --format csv --out param-mismatch.csv --param minimum=2 --json
+if [[ -e param-mismatch.csv ]]; then fail export-param-mismatch-no-output "param-mismatch.csv exists"; else pass export-param-mismatch-no-output; fi
 expect_exit refresh-param-three 0 "${MAD}" refresh parameter.mad --param minimum=3 --json
-expect_exit result-param-three 0 "${MAD}" result parameter.mad --json
+expect_exit result-param-three 0 "${MAD}" result parameter.mad --param minimum=3 --json
 assert_python param-three-rows result-param-three.out <<'PY'
 import json, sys
 d = json.load(open(sys.argv[1]))
@@ -519,7 +523,7 @@ blob = open(sys.argv[1], 'rb').read() + open(sys.argv[2], 'rb').read() + open(sy
 for needle in needles: assert needle not in blob, needle
 PY
 expect_exit refresh-param-sentinel 0 "${MAD}" refresh parameter.mad --param minimum=918273645 --json
-expect_exit result-param-sentinel 0 "${MAD}" result parameter.mad --json
+expect_exit result-param-sentinel 0 "${MAD}" result parameter.mad --param minimum=918273645 --json
 expect_contains param-sentinel-empty '"rowCount":0' result-param-sentinel.out
 assert_python parameter-sentinel-not-persisted parameter.mad <<'PY'
 import sys
