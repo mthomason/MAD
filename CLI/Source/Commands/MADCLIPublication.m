@@ -502,31 +502,41 @@ static void MADCLIPruneUnreferencedGenerationFiles(NSURL *cacheDirectory,
 																							 error: NULL];
 	NSFileManager *fileManager = [NSFileManager defaultManager];
 	static NSString * const pinPrefix = @".mad-serve-pin-";
+	// Read every live serve pin before deleting anything: directory enumeration
+	// order is unspecified, so a generation file can precede the marker that
+	// protects it.
 	for (NSString *name in names) {
-		if ([name hasPrefix: pinPrefix]) {
-			NSString *rest = [name substringFromIndex: pinPrefix.length];
-			if (rest.length > 37) {
-				NSString *token = [rest substringToIndex: 36];
-				NSString *ownerText = [rest substringFromIndex: 37];
-				BOOL digits = [rest characterAtIndex: 36] == '-' && ownerText.length > 0;
-				for (NSUInteger k = 0; digits && k < ownerText.length; k++) {
-					unichar c = [ownerText characterAtIndex: k];
-					if (c < '0' || c > '9') digits = NO;
-				}
-				if (digits && MADCLIGenerationTokenIsUUID(token)) {
-					long pid = strtol(ownerText.UTF8String ?: "", NULL, 10);
-					NSString *pinPath = [cacheDirectory.path stringByAppendingPathComponent: name];
-					if (!MADCLIPinProcessAlive(pid)) {
-						[fileManager removeItemAtPath: pinPath error: NULL];
-					} else {
-						[protected addObject: [token stringByAppendingPathExtension: @"maddb"]];
-						[protected addObject: [token stringByAppendingPathExtension: @"mdcache"]];
-						[protected addObject: [token stringByAppendingString: @".telemetry.json"]];
-					}
-				}
-			}
-			continue;
+		if (![name hasPrefix: pinPrefix]) continue;
+		NSString *rest = [name substringFromIndex: pinPrefix.length];
+		if (rest.length <= 37) continue;
+		NSString *token = [rest substringToIndex: 36];
+		NSString *ownerText = [rest substringFromIndex: 37];
+		NSString *ownerPID = ownerText;
+		BOOL validSuffix = YES;
+		NSRange dash = [ownerText rangeOfString: @"-"];
+		if (dash.location != NSNotFound) {
+			ownerPID = [ownerText substringToIndex: dash.location];
+			NSString *ownerSuffix = [ownerText substringFromIndex: dash.location + 1];
+			validSuffix = MADCLIGenerationTokenIsUUID(ownerSuffix);
 		}
+		BOOL digits = [rest characterAtIndex: 36] == '-' && ownerPID.length > 0 && validSuffix;
+		for (NSUInteger k = 0; digits && k < ownerPID.length; k++) {
+			unichar c = [ownerPID characterAtIndex: k];
+			if (c < '0' || c > '9') digits = NO;
+		}
+		if (!digits || !MADCLIGenerationTokenIsUUID(token)) continue;
+		long pid = strtol(ownerPID.UTF8String ?: "", NULL, 10);
+		NSString *pinPath = [cacheDirectory.path stringByAppendingPathComponent: name];
+		if (!MADCLIPinProcessAlive(pid)) {
+			[fileManager removeItemAtPath: pinPath error: NULL];
+		} else {
+			[protected addObject: [token stringByAppendingPathExtension: @"maddb"]];
+			[protected addObject: [token stringByAppendingPathExtension: @"mdcache"]];
+			[protected addObject: [token stringByAppendingString: @".telemetry.json"]];
+		}
+	}
+	for (NSString *name in names) {
+		if ([name hasPrefix: pinPrefix]) continue;
 		if ([protected containsObject: name]) continue;
 		NSString *token = nil;
 		BOOL auxiliary = NO;
