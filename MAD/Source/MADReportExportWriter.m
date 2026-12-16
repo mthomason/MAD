@@ -22,6 +22,7 @@
 #import <Foundation/NSString.h>
 #import <Foundation/NSURL.h>
 #import <Foundation/NSUUID.h>
+#import <Foundation/NSPathUtilities.h>
 
 #import <MADFoundation/madlog.h>
 
@@ -33,7 +34,11 @@
 #if defined(_WIN32)
 #include <fcntl.h>
 #include <io.h>
+#include <sys/stat.h>
 #include <windows.h>
+#else
+#include <fcntl.h>
+#include <unistd.h>
 #endif
 
 static NSError *MADReportExportWriterError(NSInteger code, NSString *description) {
@@ -119,6 +124,37 @@ static NSString *MADReportExportWriterStagingPath(NSString *destinationPath) {
 	return nil;
 }
 
+static FILE *MADReportExportWriterOpenStdoutSpool(NSString **outPath) {
+	NSString *directory = NSTemporaryDirectory();
+	if (directory.length == 0) return NULL;
+	NSString *name = [NSString stringWithFormat: @"mad-export-stdout-%@.spool", NSUUID.UUID.UUIDString.lowercaseString];
+	NSString *path = [directory stringByAppendingPathComponent: name];
+	FILE *file = NULL;
+#if defined(_WIN32)
+	wchar_t *wide = MADReportExportWriterCopyWidePath(path);
+	if (wide != NULL) {
+		int fd = _wopen(wide, _O_CREAT | _O_EXCL | _O_RDWR | _O_BINARY | _O_TEMPORARY,
+						_S_IREAD | _S_IWRITE);
+		if (fd >= 0) {
+			file = _fdopen(fd, "w+b");
+			if (file == NULL) _close(fd);
+		}
+		free(wide);
+	}
+#else
+	const char *filesystemPath = path.fileSystemRepresentation;
+	if (filesystemPath == NULL) return NULL;
+	int fd = open(filesystemPath, O_RDWR | O_CREAT | O_EXCL, 0600);
+	if (fd < 0) return NULL;
+	unlink(filesystemPath);
+	file = fdopen(fd, "w+b");
+	if (file == NULL) close(fd);
+#endif
+	if (file == NULL) return NULL;
+	if (outPath != NULL) *outPath = path;
+	return file;
+}
+
 @implementation MADReportExportWriter {
 	FILE *_file;
 	BOOL _ownsFile;
@@ -156,11 +192,16 @@ static NSString *MADReportExportWriterStagingPath(NSString *destinationPath) {
 										error:(NSError * _Nullable __autoreleasing *)error {
 	MADReportExportWriter *writer = [[MADReportExportWriter alloc] init];
 	if (url == nil) {
-#if defined(_WIN32)
-		_setmode(_fileno(stdout), _O_BINARY);
-#endif
-		writer->_file = stdout;
-		writer->_ownsFile = NO;
+		NSString *spoolPath = nil;
+		FILE *spool = MADReportExportWriterOpenStdoutSpool(&spoolPath);
+		if (spool == NULL) {
+			if (error) *error = MADReportExportWriterError(5, @"The export output could not be staged for writing.");
+			return nil;
+		}
+		writer->_file = spool;
+		writer->_ownsFile = YES;
+		writer->_stagingPath = [spoolPath copy];
+		writer->_destinationPath = nil;
 		return writer;
 	}
 	NSString *destinationPath = url.path;
@@ -272,6 +313,7 @@ static NSString *MADReportExportWriterStagingPath(NSString *destinationPath) {
 	}
 	FILE *file = _file;
 	_file = NULL;
+	BOOL stdoutDestination = (_destinationPath == nil);
 	if (file != NULL) {
 		int code = 0;
 		BOOL closedOK = YES;
@@ -279,7 +321,42 @@ static NSString *MADReportExportWriterStagingPath(NSString *destinationPath) {
 			closedOK = NO;
 			code = errno;
 		}
-		if (_ownsFile) {
+		if (stdoutDestination) {
+			if (closedOK && fseek(file, 0, SEEK_SET) != 0) {
+				closedOK = NO;
+				code = errno;
+			}
+			if (closedOK) {
+#if defined(_WIN32)
+				_setmode(_fileno(stdout), _O_BINARY);
+#endif
+				unsigned char buffer[65536];
+				for (;;) {
+					errno = 0;
+					size_t readCount = fread(buffer, 1, sizeof(buffer), file);
+					if (readCount > 0 && fwrite(buffer, 1, readCount, stdout) != readCount) {
+						closedOK = NO;
+						code = errno;
+						break;
+					}
+					if (readCount < sizeof(buffer)) {
+						if (ferror(file)) {
+							closedOK = NO;
+							code = errno;
+						}
+						break;
+					}
+				}
+			}
+			if (closedOK && fflush(stdout) != 0) {
+				closedOK = NO;
+				code = errno;
+			}
+			if (fclose(file) != 0 && closedOK) {
+				closedOK = NO;
+				code = errno;
+			}
+		} else if (_ownsFile) {
 			if (fclose(file) != 0 && closedOK) {
 				closedOK = NO;
 				code = errno;
@@ -297,6 +374,10 @@ static NSString *MADReportExportWriterStagingPath(NSString *destinationPath) {
 			if (error) *error = writeError;
 			return NO;
 		}
+	}
+	if (stdoutDestination) {
+		[self removeStagingFile];
+		return YES;
 	}
 	if (!_ownsFile) return YES;
 	NSError *replaceError = nil;

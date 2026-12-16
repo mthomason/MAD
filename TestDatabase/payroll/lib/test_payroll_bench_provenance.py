@@ -627,9 +627,9 @@ class ProvenanceTest(unittest.TestCase):
             "employees": cfg["employees"],
             "postings": cfg["postings"],
             "fixture": {"scale": name},
-            "coldRefresh": {"success": True, "rowCount": 1000},
+            "coldRefresh": {"success": True, "exitCode": 0, "timedOut": False, "rowCount": 1000},
             "cache": {"bytes": 0, "files": 0, "leftoverScratch": []},
-            "warmRefresh": {"success": True, "rowCount": 1000},
+            "warmRefresh": {"success": True, "exitCode": 0, "timedOut": False, "rowCount": 1000},
             "stages": {"totalSeconds": 0.0, "leafPhases": []},
             "firstPageRead": {"offset": 0, "limit": 100, "pageRows": 100},
             "lastPageRead": {"offset": 900, "limit": 100, "pageRows": 100},
@@ -646,8 +646,9 @@ class ProvenanceTest(unittest.TestCase):
                 "postingsRowCount": 1000, "postingsGrossCents": 1,
             },
             "ordinaryReport": {
-                "coldRefresh": {"success": True, "rowCount": 1000},
-                "csvExport": {"sha256": "0" * 64},
+                "coldRefresh": {"success": True, "exitCode": 0, "timedOut": False, "rowCount": 1000},
+                "warmRefresh": {"success": True, "exitCode": 0, "timedOut": False, "rowCount": 1000},
+                "csvExport": {"exitCode": 0, "timedOut": False, "sha256": "0" * 64},
                 "correctness": {"ok": True},
             },
             "resultInspection": {},
@@ -739,6 +740,53 @@ class ProvenanceTest(unittest.TestCase):
             self.assertFalse(report["developmentBuild"])
             self.assertIn("status=OK", stdout.getvalue())
             self.assertIn("releaseEligible=yes", stdout.getvalue())
+
+
+    def test_required_embedded_fields_must_be_usable_nonempty_values(self):
+        fixture = self.make_fixture()
+        fixture.write_build_info(commit=fixture.commit, dirty=False,
+                                 overrides={"MADEngineVersion": ""})
+        result = self.collect(fixture, mode="strict")
+        self.assertEqual(result["status"], "mismatch")
+        self.assertFalse(result["releaseEligible"])
+        self.assertIn("build_info_field_invalid", " ".join(result["mismatches"]))
+        self.assertIs(result["embedded"]["agreement"]["engineVersionMatches"], False)
+        self.assertFalse(result["checks"]["embeddedAgreementComplete"])
+
+        fixture = self.make_fixture()
+        fixture.write_build_info(commit=fixture.commit, dirty=False,
+                                 overrides={"MADEngineVersion": 0})
+        result = self.collect(fixture, mode="strict")
+        self.assertEqual(result["status"], "mismatch")
+        self.assertIn("build_info_field_invalid", " ".join(result["mismatches"]))
+
+        fixture = self.make_fixture()
+        fixture.write_version_json(commit=fixture.commit, dirty=False,
+                                   overrides={"engineVersion": ""})
+        result = self.collect(fixture, mode="strict")
+        self.assertEqual(result["status"], "mismatch")
+        self.assertIn("version_json_missing_fields", " ".join(result["mismatches"]))
+        self.assertIs(result["embedded"]["agreement"]["engineVersionMatches"], False)
+
+    def test_scale_ok_requires_pdf_warm_refreshes_and_ordinary_refreshes(self):
+        import payroll_bench as bench
+        entry = self._fake_scale("1k", bench.BENCH_SCALES["1k"])
+        self.assertTrue(bench._scale_result_ok(entry))
+        bad_pdf = json.loads(json.dumps(entry))
+        bad_pdf["pdfExport"] = {"exitCode": 1, "timedOut": False, "bytes": 0}
+        self.assertFalse(bench._scale_result_ok(bad_pdf))
+        timed_out_pdf = json.loads(json.dumps(entry))
+        timed_out_pdf["pdfExport"] = {"exitCode": 0, "timedOut": True, "bytes": 100}
+        self.assertFalse(bench._scale_result_ok(timed_out_pdf))
+        bad_warm = json.loads(json.dumps(entry))
+        bad_warm["warmRefresh"]["success"] = False
+        self.assertFalse(bench._scale_result_ok(bad_warm))
+        bad_ordinary = json.loads(json.dumps(entry))
+        bad_ordinary["ordinaryReport"]["warmRefresh"]["timedOut"] = True
+        self.assertFalse(bench._scale_result_ok(bad_ordinary))
+        bad_ordinary_cold = json.loads(json.dumps(entry))
+        bad_ordinary_cold["ordinaryReport"]["coldRefresh"]["success"] = False
+        self.assertFalse(bench._scale_result_ok(bad_ordinary_cold))
 
 
 if __name__ == "__main__":

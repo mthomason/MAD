@@ -1088,6 +1088,15 @@ static void testExecuteSQLWithParametersInjectionErrorsAndFallbackBoundary(void)
 	MAD_PASS(![db canExecuteSQLWithBoundParameters: longSQL
 										parameters:@[[MADDatabaseParameter integerParameterWithValue: 1]]],
 			 "long SQL falls back to the literal path");
+	MADDatabaseParameter *nullDecimal = [MADDatabaseParameter nullParameterWithKind: MADDatabaseParameterKindDecimal precision: 0 scale: 0];
+	MAD_PASS(![db canExecuteSQLWithBoundParameters:@"SELECT @p1 AS v" parameters:@[nullDecimal]],
+			 "NULL decimal with invalid precision falls back to the literal path");
+	NSMutableArray<MADDatabaseParameter *> *manyParams = [NSMutableArray array];
+	for (NSUInteger i = 0; i < 260; i++) {
+		[manyParams addObject: [MADDatabaseParameter integerParameterWithValue: (long long)i]];
+	}
+	MAD_PASS(![db canExecuteSQLWithBoundParameters:@"SELECT 1" parameters:manyParams],
+			 "declaration text exceeding 3500 bytes falls back to the literal path");
 
 	MADDataTable *after = [[MADDataTableVirtual alloc] initWithId:6];
 	error = nil;

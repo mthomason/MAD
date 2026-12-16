@@ -793,6 +793,63 @@ static void MADCTestStdoutSpool(void) {
 		@"raised stdout write removes its owned spool");
 }
 
+@interface MADCTestFailingRowSource : NSObject <MADQueryResultRowSource>
+@end
+
+@implementation MADCTestFailingRowSource
+
+- (NSUInteger)rowCount { return 2; }
+
+- (nullable NSArray *)rowAtIndex:(NSUInteger)index {
+	if (index == 0) return @[@1];
+	return nil;
+}
+
+- (nullable NSError *)rowReadError {
+	return [NSError errorWithDomain: @"MADTest" code: 9
+						   userInfo: @{ NSLocalizedDescriptionKey: @"row storage failed" }];
+}
+
+@end
+
+static void MADCTestRowReadErrorPropagation(void) {
+	MADQueryColumn *column = [[MADQueryColumn alloc] initWithKey: @"id" name: @"id" kind: MADQueryValueKindInteger];
+	MADQueryResult *result = [[MADQueryResult alloc] initWithColumns: @[column]
+															 rowCount: 2
+															rowSource: [[MADCTestFailingRowSource alloc] init]
+															truncated: NO];
+	MADCTestExpect([result rowAtIndex: 0] != nil, @"the first lazy row reads");
+	MADCTestExpect([result rowAtIndex: 1] == nil, @"the failing lazy row reports nil");
+	MADCTestExpect([result rowReadError] != nil, @"the lazy row records its read error");
+	MADCTestContains([result rowReadError].localizedDescription, @"row storage failed",
+					 @"the row read error preserves its detail");
+
+	char *buffer = NULL;
+	size_t size = 0;
+	FILE *output = open_memstream(&buffer, &size);
+	MADCTestExpect(output != NULL, @"could open the table output stream");
+	if (output == NULL) return;
+	NSError *tableError = [MADCLITableWriter writeResult: result options: nil toFile: output];
+	fclose(output);
+	MADCTestExpect(tableError != nil, @"the table writer fails on a lazy row read error");
+	MADCTestContains(tableError.localizedDescription ?: @"", @"row storage failed",
+					 @"the table writer propagates the row read error");
+	MADCTestExpect(size == 0, @"a failed table page writes no NULL-filled rows");
+	free(buffer);
+
+	MADQueryResult *materializing = [[MADQueryResult alloc] initWithColumns: @[column]
+																   rowCount: 2
+																  rowSource: [[MADCTestFailingRowSource alloc] init]
+																  truncated: NO];
+	BOOL threw = NO;
+	@try {
+		(void)materializing.rows;
+	} @catch (NSException *exception) {
+		threw = [exception.reason containsString: @"row storage failed"];
+	}
+	MADCTestExpect(threw, @"materializing rows raises with the read error detail");
+}
+
 int main(void) {
 	@autoreleasepool {
 		MADCTestFormatTokens();
@@ -816,6 +873,7 @@ int main(void) {
 		MADCTestColor();
 		MADCTestStreamingWriters();
 		MADCTestStdoutSpool();
+		MADCTestRowReadErrorPropagation();
 	}
 
 	if (MADCTestFailureCount > 0) {

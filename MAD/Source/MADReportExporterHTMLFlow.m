@@ -45,8 +45,15 @@
 
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 #if defined(_WIN32)
+#include <fcntl.h>
+#include <io.h>
+#include <sys/stat.h>
 #include <windows.h>
+#else
+#include <fcntl.h>
+#include <unistd.h>
 #endif
 
 static NSString *MADReportExporterFlowTypeToken(NSString *, NSString *);
@@ -56,7 +63,9 @@ static NSString *MADReportExporterFlowCSSAlignment(MADHorizontalAlignment);
 
 static const NSUInteger MADReportExporterHTMLFlowSinkFlushThreshold = 262144;
 
-// Open the spool with the Unicode-aware Windows path API and plain fopen elsewhere.
+// Open a private spool: mode 0600 and unlinked immediately on POSIX, and a
+// delete-on-close temporary file on Windows so a crash cannot leave report
+// data behind in the temporary directory.
 static FILE *MADReportExporterHTMLFlowOpenSpool(NSString *path) {
 #if defined(_WIN32)
 	const char *utf8 = path.UTF8String;
@@ -69,13 +78,21 @@ static FILE *MADReportExporterHTMLFlowOpenSpool(NSString *path) {
 		free(wide);
 		return NULL;
 	}
-	FILE *file = _wfopen(wide, L"w+b");
+	int fd = _wopen(wide, _O_CREAT | _O_EXCL | _O_RDWR | _O_BINARY | _O_TEMPORARY,
+					_S_IREAD | _S_IWRITE);
+	FILE *file = fd >= 0 ? _fdopen(fd, "w+b") : NULL;
+	if (file == NULL && fd >= 0) _close(fd);
 	free(wide);
 	return file;
 #else
 	const char *filesystemPath = path.fileSystemRepresentation;
 	if (filesystemPath == NULL) return NULL;
-	return fopen(filesystemPath, "w+b");
+	int fd = open(filesystemPath, O_RDWR | O_CREAT | O_EXCL, 0600);
+	if (fd < 0) return NULL;
+	unlink(filesystemPath);
+	FILE *file = fdopen(fd, "w+b");
+	if (file == NULL) close(fd);
+	return file;
 #endif
 }
 

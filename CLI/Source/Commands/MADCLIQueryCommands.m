@@ -77,6 +77,10 @@
 	return values;
 }
 
+- (nullable NSError *)rowReadError {
+	return [_source rowReadError];
+}
+
 @end
 
 #pragma mark - Bindings
@@ -689,9 +693,10 @@ static MADCLIOutcome *MADCLIWriteQueryResult(MADCLIContext *context,
 		NSArray *row = [result rowAtIndex: nextRowIndex++];
 		if (row == nil) {
 			if (rowError != NULL) {
-				*rowError = [NSError errorWithDomain: MADCLIOutputErrorDomain
-												code: MADCLIOutputErrorSerialization
-											userInfo: @{ NSLocalizedDescriptionKey: @"A result row could not be read." }];
+				NSError *readError = [result rowReadError];
+				*rowError = readError ?: [NSError errorWithDomain: MADCLIOutputErrorDomain
+															 code: MADCLIOutputErrorSerialization
+														 userInfo: @{ NSLocalizedDescriptionKey: @"A result row could not be read." }];
 			}
 			return nil;
 		}

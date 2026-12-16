@@ -34,6 +34,7 @@
 #import <Foundation/NSTimeZone.h>
 #import <Foundation/NSURL.h>
 
+#import <dispatch/dispatch.h>
 #include <math.h>
 
 static NSString *MADRefreshTelemetryDriverToken(MADDatabaseType type) {
@@ -539,8 +540,52 @@ static NSString *MADRefreshGenerationTokenForFileName(NSString *name) {
 	return nil;
 }
 
+static NSMutableDictionary<NSString *, NSNumber *> *MADRefreshProtectedGenerationCounts;
+static NSObject *MADRefreshProtectedGenerationLock;
+
+static void MADRefreshProtectedGenerationSetup(void) {
+	static dispatch_once_t onceToken;
+	dispatch_once(&onceToken, ^{
+		MADRefreshProtectedGenerationCounts = [NSMutableDictionary dictionary];
+		MADRefreshProtectedGenerationLock = [[NSObject alloc] init];
+	});
+}
+
+void MADRefreshRetainProtectedGeneration(NSString *identifier) {
+	if (identifier.length == 0) return;
+	MADRefreshProtectedGenerationSetup();
+	@synchronized (MADRefreshProtectedGenerationLock) {
+		NSNumber *count = MADRefreshProtectedGenerationCounts[identifier] ?: @0;
+		MADRefreshProtectedGenerationCounts[identifier] = @(count.unsignedIntegerValue + 1);
+	}
+}
+
+void MADRefreshReleaseProtectedGeneration(NSString *identifier) {
+	if (identifier.length == 0) return;
+	MADRefreshProtectedGenerationSetup();
+	@synchronized (MADRefreshProtectedGenerationLock) {
+		NSNumber *count = MADRefreshProtectedGenerationCounts[identifier];
+		if (count == nil) return;
+		if (count.unsignedIntegerValue <= 1) {
+			[MADRefreshProtectedGenerationCounts removeObjectForKey: identifier];
+		} else {
+			MADRefreshProtectedGenerationCounts[identifier] = @(count.unsignedIntegerValue - 1);
+		}
+	}
+}
+
+NSSet<NSString *> *MADRefreshProtectedGenerationIdentifiers(void) {
+	MADRefreshProtectedGenerationSetup();
+	@synchronized (MADRefreshProtectedGenerationLock) {
+		return [NSSet setWithArray: MADRefreshProtectedGenerationCounts.allKeys];
+	}
+}
+
 void MADRefreshPruneSupersededGenerationFiles(NSURL *cacheDirectory, NSSet<NSString *> *protectedIdentifiers) {
 	if (cacheDirectory == nil || protectedIdentifiers == nil) return;
+	NSMutableSet<NSString *> *protectedSet = [protectedIdentifiers mutableCopy];
+	[protectedSet unionSet: MADRefreshProtectedGenerationIdentifiers()];
+	protectedIdentifiers = protectedSet;
 	NSFileManager *fileManager = [NSFileManager defaultManager];
 	for (NSString *guard in @[@".publication.lock", @"generation.json", @"publication-format.json"]) {
 		if ([fileManager fileExistsAtPath: [cacheDirectory.path stringByAppendingPathComponent: guard]]) return;

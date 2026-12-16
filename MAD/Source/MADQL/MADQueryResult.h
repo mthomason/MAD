@@ -82,7 +82,13 @@ FOUNDATION_EXPORT NSString *MADQueryStringAtScale(NSString *text, int16_t scale)
 /// source's `rowCount`; each row holds values in column order.
 @protocol MADQueryResultRowSource <NSObject>
 - (NSUInteger)rowCount;
+/// Returns the row, or nil when the index is out of range or the backing
+/// storage could not be read.  A source that can fail should also implement
+/// `rowReadError` so callers can distinguish a read failure from end of data.
 - (nullable NSArray *)rowAtIndex:(NSUInteger)index;
+@optional
+/// A value-free error describing the most recent failed row read, if any.
+- (nullable NSError *)rowReadError;
 @end
 
 /// An ordered result.  `rowCount` is the total when the executor knows it and
@@ -117,9 +123,16 @@ FOUNDATION_EXPORT NSString *MADQueryStringAtScale(NSString *text, int16_t scale)
 @property (readonly, nonatomic) NSUInteger returned;
 @property (readonly, nonatomic) BOOL truncated;
 
-/// One returned row, or nil when `index` is out of range.  Does not force a
-/// lazy result to materialize its other rows.
+/// One returned row, or nil when `index` is out of range or its backing
+/// storage could not be read.  Does not force a lazy result to materialize
+/// its other rows.  After a nil result for an in-range index, `rowReadError`
+/// describes the storage/read failure when one is available.
 - (nullable NSArray *)rowAtIndex:(NSUInteger)index;
+
+/// The value-free error for the most recent failed row read, or nil when no
+/// read failure has occurred.  Callers that use `rowAtIndex:` must check this
+/// after a nil row inside `returned` instead of treating the row as absent.
+- (nullable NSError *)rowReadError;
 
 /// The published generation token when the result came from a document cache.
 @property (copy, nonatomic, nullable) NSString *generation;

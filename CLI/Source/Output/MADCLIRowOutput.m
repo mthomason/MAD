@@ -15,7 +15,13 @@
 #include <stdlib.h>
 #include <string.h>
 #if defined(_WIN32)
+#include <fcntl.h>
+#include <io.h>
+#include <sys/stat.h>
 #include <windows.h>
+#else
+#include <fcntl.h>
+#include <unistd.h>
 #endif
 
 NSString * const MADCLIOutputErrorDomain = @"com.everydayapps.mad.cli.output";
@@ -355,11 +361,24 @@ static FILE *MADCLIOpenOwnedStdoutSpool(NSString **outPath) {
 #if defined(_WIN32)
 	wchar_t *wide = MADCLICopyWideOutputPath(path);
 	if (wide != NULL) {
-		file = _wfopen(wide, L"w+b");
+		int fd = _wopen(wide, _O_CREAT | _O_EXCL | _O_RDWR | _O_BINARY | _O_TEMPORARY,
+						_S_IREAD | _S_IWRITE);
+		if (fd >= 0) {
+			file = _fdopen(fd, "w+b");
+			if (file == NULL) _close(fd);
+		}
 		free(wide);
 	}
 #else
-	file = fopen(path.fileSystemRepresentation, "w+b");
+	const char *filesystemPath = path.fileSystemRepresentation;
+	if (filesystemPath == NULL) return NULL;
+	int fd = open(filesystemPath, O_RDWR | O_CREAT | O_EXCL, 0600);
+	if (fd < 0) return NULL;
+	// The file is mode 0600 and unlinked immediately; the descriptor keeps the
+	// data private and the OS reclaims it even if the process is killed.
+	unlink(filesystemPath);
+	file = fdopen(fd, "w+b");
+	if (file == NULL) close(fd);
 #endif
 	if (file == NULL) return NULL;
 	if (outPath != NULL) *outPath = path;
@@ -423,7 +442,9 @@ NSError * _Nullable MADCLIWriteContentAtomicallyToStdout(FILE *output,
 		MADCLIRemoveOwnedStdoutSpool(spoolPath);
 		@throw;
 	}
-	fclose(spool);
+	if (fclose(spool) != 0 && error == nil) {
+		error = MADCLIOutputWriteFailure(@"The staged output could not be closed.");
+	}
 	MADCLIRemoveOwnedStdoutSpool(spoolPath);
 	return error;
 }

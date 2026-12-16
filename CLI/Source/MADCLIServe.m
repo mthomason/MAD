@@ -127,6 +127,9 @@
 #include <windows.h>
 #endif
 
+static void MADCLIServeCloseResultConnections(MADDataResult *root,
+											  NSDictionary<NSNumber *, MADDataResult *> *nodes);
+
 static NSString * const MADCLIServeMethodOpen		= @"open";
 static NSString * const MADCLIServeMethodDescribe	= @"describe";
 static NSString * const MADCLIServeMethodQuery		= @"query";
@@ -1254,8 +1257,10 @@ static void MADCLIServeRefresh(NSDictionary *params, NSMutableDictionary <NSNumb
 		if ([document conformsToProtocol: @protocol(MADDocumentSessionCacheConfiguration)]) {
 			[(id <MADDocumentSessionCacheConfiguration>)document setSessionCacheDirectory: nil];
 		}
-		MADCLIRemoveSessionCache(entry.sessionCacheURL);
-		entry.sessionCacheURL = nil;
+		MADCLIServeCloseResultConnections(document.currentResult, document.nodeResults);
+		if (MADCLIRemoveSessionCache(entry.sessionCacheURL)) {
+			entry.sessionCacheURL = nil;
+		}
 	}
 
 	// The cap is a property of this refresh only; the stored definition keeps
@@ -1953,6 +1958,7 @@ static void MADCLIServeWriteCopy(NSDictionary *params, NSMutableDictionary <NSNu
 	}
 	BOOL promoted = NO;
 	NSString *promotionFailure = nil;
+	NSString *reloadFailure = nil;
 
 	BOOL reproducible = [params[@"reproducible"] isKindOfClass: [NSNumber class]] && [params[@"reproducible"] boolValue];
 	if (![document writeToURL: outURL reproducible: reproducible error: &error]) {
@@ -1978,10 +1984,22 @@ static void MADCLIServeWriteCopy(NSDictionary *params, NSMutableDictionary <NSNu
 				promoted = MADCLIPublishExistingResultWithReceipt(document, savedFingerprint, &promotionError);
 				if (promoted) {
 					[document resetCache];
-					MADCLIServeLoadPublicationIfNeeded(entry, NULL, NULL);
-					MADCLIServeCloseResultConnections(previewRoot, previewNodes);
-					MADCLIRemoveSessionCache(entry.sessionCacheURL);
-					entry.sessionCacheURL = nil;
+					NSError *reloadError = nil;
+					BOOL reloaded = MADCLIServeLoadPublicationIfNeeded(entry, NULL, &reloadError);
+					if (reloaded) {
+						MADCLIServeCloseResultConnections(previewRoot, previewNodes);
+						if (MADCLIRemoveSessionCache(entry.sessionCacheURL)) {
+							entry.sessionCacheURL = nil;
+						}
+					} else {
+						// The publication committed, but the session could not reload it.
+						// Keep the still-readable preview and report both facts.
+						reloadFailure = MADCLIDescriptionForError(reloadError) ?: @"The published result could not be reloaded.";
+						if ([document conformsToProtocol: @protocol(MADDocumentSessionCacheConfiguration)]) {
+							[(id <MADDocumentSessionCacheConfiguration>)document setSessionCacheDirectory: entry.sessionCacheURL];
+						}
+						MADCLIServeInstallCapturedResults(previewRoot, previewNodes, document, NULL);
+					}
 					entry.definitionDigestAtRefresh = savedFingerprint;
 					entry.definitionRevisionAtRefresh = document.storeContext.changeRevision;
 					entry.queryRevisionAtRefresh = document.storeContext.queryChangeRevision;
@@ -2043,10 +2061,20 @@ static void MADCLIServeWriteCopy(NSDictionary *params, NSMutableDictionary <NSNu
 		entry.sessionResultStale = NO;
 		if (promoted) {
 			[(id)rebound.document resetCache];
-			MADCLIServeLoadPublicationIfNeeded(entry, NULL, NULL);
-			MADCLIServeCloseResultConnections(previewRoot, previewNodes);
-			MADCLIRemoveSessionCache(entry.sessionCacheURL);
-			entry.sessionCacheURL = nil;
+			NSError *reloadError = nil;
+			BOOL reloaded = MADCLIServeLoadPublicationIfNeeded(entry, NULL, &reloadError);
+			if (reloaded) {
+				MADCLIServeCloseResultConnections(previewRoot, previewNodes);
+				if (MADCLIRemoveSessionCache(entry.sessionCacheURL)) {
+					entry.sessionCacheURL = nil;
+				}
+			} else {
+				reloadFailure = MADCLIDescriptionForError(reloadError) ?: @"The published result could not be reloaded.";
+				if ([rebound.document conformsToProtocol: @protocol(MADDocumentSessionCacheConfiguration)]) {
+					[(id <MADDocumentSessionCacheConfiguration>)rebound.document setSessionCacheDirectory: entry.sessionCacheURL];
+				}
+				MADCLIServeInstallCapturedResults(previewRoot, previewNodes, rebound.document, NULL);
+			}
 		} else if (installed) {
 			// The preview is complete and still readable; only its publication
 			// failed.  Keep it in the session and require a refresh to publish.
@@ -2056,8 +2084,10 @@ static void MADCLIServeWriteCopy(NSDictionary *params, NSMutableDictionary <NSNu
 		} else if (entry.sessionCacheURL != nil) {
 			// An ineligible preview cannot be associated with the file under its
 			// new path; the next refresh publishes the saved definition.
-			MADCLIRemoveSessionCache(entry.sessionCacheURL);
-			entry.sessionCacheURL = nil;
+			MADCLIServeCloseResultConnections(previewRoot, previewNodes);
+			if (MADCLIRemoveSessionCache(entry.sessionCacheURL)) {
+				entry.sessionCacheURL = nil;
+			}
 		}
 		entry.sessionResultPromotable = NO;
 		// Session-only settings follow the session across an explicit Save As.
@@ -2079,6 +2109,7 @@ static void MADCLIServeWriteCopy(NSDictionary *params, NSMutableDictionary <NSNu
 										@"bytes": attributes[NSFileSize] ?: @0,
 										@"promoted": @(promoted) } mutableCopy];
 	if (promotionFailure.length > 0) response[@"promotionError"] = promotionFailure;
+	if (reloadFailure.length > 0) response[@"reloadError"] = reloadFailure;
 	MADCLIServeWriteResult(requestID, response);
 }
 

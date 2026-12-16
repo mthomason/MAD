@@ -1123,6 +1123,14 @@ static NSDateComponents *MADUTCComponents(NSDate *date) {
 	while (longSQL.length < 4000) [longSQL appendString: @"aaaaaaaaaa"];
 	[longSQL appendString: @"*/"];
 	XCTAssertFalse([db canExecuteSQLWithBoundParameters: longSQL parameters:intParams]);
+	MADDatabaseParameter *nullDecimal = [MADDatabaseParameter nullParameterWithKind: MADDatabaseParameterKindDecimal precision: 0 scale: 0];
+	XCTAssertFalse([db canExecuteSQLWithBoundParameters:@"SELECT @p1 AS v" parameters:@[nullDecimal]]);
+	NSMutableArray<MADDatabaseParameter *> *manyParams = [NSMutableArray array];
+	for (NSUInteger i = 0; i < 260; i++) {
+		[manyParams addObject: [MADDatabaseParameter integerParameterWithValue: (long long)i]];
+	}
+	XCTAssertFalse([db canExecuteSQLWithBoundParameters:@"SELECT 1" parameters:manyParams],
+				   @"declaration text exceeding 3500 bytes must fall back to literals");
 
 	MADDataTable *after = [[MADDataTableVirtual alloc] initWithId:6];
 	NSArray<MADDatabaseParameter *> *answerParams = @[[MADDatabaseParameter integerParameterWithValue: 42]];

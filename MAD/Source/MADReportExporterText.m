@@ -154,6 +154,7 @@ static void MADReportExporterTextAppendRow(NSMutableString *out,
 	}
 
 	NSError *readFailure = nil;
+	NSUInteger firstPassRows = 0;
 	MADReportRowReader *reader = [source rowReaderFromRow: 0 limit: NSNotFound error: &readFailure];
 	while (readFailure == nil) {
 		@autoreleasepool {
@@ -163,7 +164,13 @@ static void MADReportExporterTextAppendRow(NSMutableString *out,
 				if (rowError != nil) readFailure = rowError;
 				break;
 			}
-			if (![row isKindOfClass: [NSDictionary class]]) continue;
+			if (![row isKindOfClass: [NSDictionary class]]) {
+				readFailure = [NSError errorWithDomain: @"MADReportExport" code: 5
+											  userInfo: @{ NSLocalizedDescriptionKey:
+					NSLocalizedString(@"The report returned a malformed row during the text export.", @"Error when a text export row is not a dictionary.") }];
+				break;
+			}
+			firstPassRows++;
 
 			NSArray <NSString *> *cells = MADReportExporterTextRowCells(source, row, columnKeys);
 			NSUInteger column = 0;
@@ -201,6 +208,7 @@ static void MADReportExporterTextAppendRow(NSMutableString *out,
 	MADReportExporterTextAppendRow(buffer, columnKeys, widths);
 
 	BOOL done = NO;
+	NSUInteger secondPassRows = 0;
 	while (failure == nil && !done) {
 		@autoreleasepool {
 			NSError *rowError = nil;
@@ -209,7 +217,13 @@ static void MADReportExporterTextAppendRow(NSMutableString *out,
 				if (rowError != nil) failure = rowError;
 				done = YES;
 			} else if ([row isKindOfClass: [NSDictionary class]]) {
+				secondPassRows++;
 				MADReportExporterTextAppendRow(buffer, MADReportExporterTextRowCells(source, row, columnKeys), widths);
+			} else {
+				failure = [NSError errorWithDomain: @"MADReportExport" code: 5
+										  userInfo: @{ NSLocalizedDescriptionKey:
+					NSLocalizedString(@"The report returned a malformed row during the text export.", @"Error when a text export row is not a dictionary.") }];
+				done = YES;
 			}
 		}
 		if (failure == nil && buffer.length >= 262144) {
@@ -225,6 +239,11 @@ static void MADReportExporterTextAppendRow(NSMutableString *out,
 		}
 	}
 	[reader close];
+	if (failure == nil && secondPassRows != firstPassRows) {
+		failure = [NSError errorWithDomain: @"MADReportExport" code: 5
+								  userInfo: @{ NSLocalizedDescriptionKey:
+			NSLocalizedString(@"The report row count changed during the text export.", @"Error when a two-pass text export sees different row counts.") }];
+	}
 
 	if (failure == nil) {
 		@autoreleasepool {

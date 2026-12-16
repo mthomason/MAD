@@ -467,11 +467,15 @@ static NSDictionary *MADCLIGenerationObject(MADDataResult *result) {
 	return object;
 }
 
-static NSDictionary *MADCLICacheObject(id <MADDocumentDataProtocol> document) {
+static NSDictionary *MADCLICacheObject(id <MADDocumentDataProtocol> document, NSError *diagnosticError) {
 	MADDataResult *result = document.currentResult;
 	NSString *path = document.urlDataTableCache.path;
 	if (result == nil) {
-		return @{ @"available": @NO, @"path": path ?: [NSNull null] };
+		NSMutableDictionary *object = [@{ @"available": @NO, @"path": path ?: [NSNull null] } mutableCopy];
+		if (diagnosticError != nil) {
+			object[@"detail"] = MADCLIErrorText(diagnosticError) ?: @"";
+		}
+		return object;
 	}
 	NSMutableDictionary *object = [MADCLIGenerationObject(result) mutableCopy];
 	object[@"available"] = @YES;
@@ -479,9 +483,14 @@ static NSDictionary *MADCLICacheObject(id <MADDocumentDataProtocol> document) {
 	return object;
 }
 
-static NSString *MADCLICacheText(id <MADDocumentDataProtocol> document) {
+static NSString *MADCLICacheText(id <MADDocumentDataProtocol> document, NSError *diagnosticError) {
 	MADDataResult *result = document.currentResult;
-	if (result == nil) return @"  cache       none (the document has not been refreshed here)\n";
+	if (result == nil) {
+		if (diagnosticError != nil) {
+			return [NSString stringWithFormat: @"  cache       unavailable (%@)\n", MADCLIErrorText(diagnosticError)];
+		}
+		return @"  cache       none (the document has not been refreshed here)\n";
+	}
 	NSString *published = MADCLIPublicationTime(result) ?: @"(unknown time)";
 	return [NSString stringWithFormat: @"  cache       generation %@, %lu rows, published %@\n",
 			result.identifier ?: @"?", (unsigned long)result.numberOfRows, published];
@@ -1634,15 +1643,27 @@ static MADCLIOutcome *MADCLIInspectCommand(MADCLIContext *context, NSError **err
 			[queryObjects addObject: MADCLIInspectQueryObject(query, model, url)];
 		}
 
+		NSError *cacheDiagnosticError = nil;
 		if (MADCLIDocumentIsHeadless(document)) {
 			NSDictionary *manifest = nil;
-			MADCLIReceiptState state = MADCLIReadReceipt(document, &manifest, NULL);
+			NSError *receiptError = nil;
+			MADCLIReceiptState state = MADCLIReadReceipt(document, &manifest, &receiptError);
 			if (state == MADCLIReceiptStateValid && MADCLIDocumentSupportsGenerationReceipts(document)) {
 				NSString *generation = manifest[@"generation"];
 				if ([generation isKindOfClass: [NSString class]]) {
-					MADCLIInstallGeneration(document, manifest, generation, NULL);
+					NSError *installError = nil;
+					if (!MADCLIInstallGeneration(document, manifest, generation, &installError)) {
+						cacheDiagnosticError = installError ?: MADQLErrorMake(MADQLErrorOutput, @"E_GENERATION",
+							@"The published generation could not be installed.", @"inspect", nil, nil);
+					}
+				} else {
+					cacheDiagnosticError = receiptError ?: MADQLErrorMake(MADQLErrorOutput, @"E_GENERATION",
+						@"The generation receipt has no valid generation token.", @"inspect", nil, nil);
 				}
-			} else if (state != MADCLIReceiptStateInvalid) {
+			} else if (state == MADCLIReceiptStateInvalid) {
+				cacheDiagnosticError = receiptError ?: MADQLErrorMake(MADQLErrorOutput, @"E_GENERATION",
+					@"The modern cache receipt is invalid; refresh the document.", @"inspect", nil, nil);
+			} else {
 				MADCLILoadPublishedCacheIfNeeded(document);
 			}
 			// An invalid modern publication leaves the fresh document without a
@@ -1650,7 +1671,7 @@ static MADCLIOutcome *MADCLIInspectCommand(MADCLIContext *context, NSError **err
 		} else {
 			MADCLILoadPublishedCacheIfNeeded(document);
 		}
-		cacheObject = MADCLICacheObject(document);
+		cacheObject = MADCLICacheObject(document, cacheDiagnosticError);
 
 		NSMutableDictionary *graph = [NSMutableDictionary dictionary];
 		graph[@"type"] = composed ? @"composed" : @"standard";
@@ -1700,7 +1721,7 @@ static MADCLIOutcome *MADCLIInspectCommand(MADCLIContext *context, NSError **err
 		}
 		[out appendFormat: @"  layout      %lu sections, %lu elements\n",
 			(unsigned long)sections, (unsigned long)elements];
-		[out appendString: MADCLICacheText(document)];
+		[out appendString: MADCLICacheText(document, cacheDiagnosticError)];
 	}
 
 	// The container object reads the store's header, so it is built while the

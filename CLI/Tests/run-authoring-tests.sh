@@ -206,6 +206,12 @@ EOF
 expect_exit emit-run 0 "${MAD}" run run-current.madql --bindings invoices-bindings.json --json
 expect_exit layout-before 0 "${MAD}" layout emit invoices.mad --out before-id.json --json
 expect_exit apply-noop 0 "${MAD}" madql apply emitted.madql --against invoices.mad --out applied.mad --json
+# A single leaf document renamed on disk derives its source binding from the
+# document stem; emit and apply must agree on that symbol.
+cp invoices.mad renamed.mad
+expect_exit renamed-emit 0 "${MAD}" madql emit renamed.mad --out renamed.emitted.madql --json
+expect_contains renamed-emit-source 'SOURCE renamed;' renamed.emitted.madql
+expect_exit renamed-apply 0 "${MAD}" madql apply renamed.emitted.madql --against renamed.mad --out renamed.applied.mad --json
 expect_exit layout-after 0 "${MAD}" layout emit applied.mad --out after-id.json --json
 python3 -I - "${WORK}/before-id.json" "${WORK}/after-id.json" <<'PYID'
 import json, sys

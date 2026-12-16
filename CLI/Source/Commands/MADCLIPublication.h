@@ -71,7 +71,7 @@ FOUNDATION_EXPORT NSURL * _Nullable MADCLICreateSessionCache(id<MADDocumentDataP
 															 NSError * _Nullable * _Nullable error);
 
 /// Removes a directory created by MADCLICreateSessionCache.
-FOUNDATION_EXPORT void MADCLIRemoveSessionCache(NSURL * _Nullable directory);
+FOUNDATION_EXPORT BOOL MADCLIRemoveSessionCache(NSURL * _Nullable directory);
 
 NS_ASSUME_NONNULL_END
 

@@ -158,6 +158,7 @@ static NSString *MADQueryISOString(NSDate *date, MADQueryValueKind kind) {
 @implementation MADQueryResult {
 	NSArray<NSArray *> *_materializedRows;
 	id<MADQueryResultRowSource> _rowSource;
+	NSError *_rowReadError;
 }
 
 - (instancetype)initWithColumns:(NSArray<MADQueryColumn *> *)columns
@@ -195,9 +196,17 @@ static NSString *MADQueryISOString(NSDate *date, MADQueryValueKind kind) {
 		for (NSUInteger index = 0; index < count; index++) {
 			NSArray *row = [_rowSource rowAtIndex: index];
 			if (row == nil) {
+				NSError *readError = nil;
+				if ([_rowSource respondsToSelector: @selector(rowReadError)]) {
+					readError = [_rowSource rowReadError];
+				}
+				_rowReadError = readError;
+				NSString *reason = readError.localizedDescription.length > 0
+					? [NSString stringWithFormat: @"A result row could not be read: %@", readError.localizedDescription]
+					: @"A row source returned nil for a row inside its declared count.";
 				@throw [NSException exceptionWithName: NSInternalInconsistencyException
-											   reason: @"A row source returned nil for a row inside its declared count."
-											 userInfo: nil];
+											   reason: reason
+											 userInfo: readError != nil ? @{ NSUnderlyingErrorKey: readError } : nil];
 			}
 			[rows addObject: row];
 		}
@@ -215,7 +224,28 @@ static NSString *MADQueryISOString(NSDate *date, MADQueryValueKind kind) {
 - (nullable NSArray *)rowAtIndex:(NSUInteger)index {
 	if (index >= self.returned) return nil;
 	if (_materializedRows != nil) return _materializedRows[index];
-	return [_rowSource rowAtIndex: index];
+	NSArray *row = [_rowSource rowAtIndex: index];
+	if (row == nil && _rowSource != nil) {
+		NSError *readError = nil;
+		if ([_rowSource respondsToSelector: @selector(rowReadError)]) {
+			readError = [_rowSource rowReadError];
+		}
+		if (readError == nil) {
+			readError = [NSError errorWithDomain: @"com.everydayapps.mad.madql"
+											code: 1
+										userInfo: @{ NSLocalizedDescriptionKey: @"The result row could not be read." }];
+		}
+		_rowReadError = readError;
+	}
+	return row;
+}
+
+- (nullable NSError *)rowReadError {
+	if (_rowReadError != nil) return _rowReadError;
+	if (_rowSource != nil && [_rowSource respondsToSelector: @selector(rowReadError)]) {
+		return [_rowSource rowReadError];
+	}
+	return nil;
 }
 
 - (NSUInteger)indexOfColumnWithKey:(NSString *)key {

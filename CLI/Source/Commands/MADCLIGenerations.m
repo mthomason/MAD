@@ -75,8 +75,8 @@ BOOL MADCLISyncPublicationPath(NSString *path, BOOL directory __unused) {
 #endif
 }
 
-void MADCLISyncPublicationParentDirectory(NSString *path) {
-	MADCLISyncPublicationPath(path.stringByDeletingLastPathComponent, YES);
+BOOL MADCLISyncPublicationParentDirectory(NSString *path) {
+	return MADCLISyncPublicationPath(path.stringByDeletingLastPathComponent, YES);
 }
 
 static NSURL *MADCLIDocumentURL(id<MADDocumentDataProtocol> document) {
@@ -228,7 +228,11 @@ static BOOL MADCLICopyRetainedMap(MADDataResult *result, NSURL *cacheDirectory, 
 											   @"The retained column map could not be flushed.", @"refresh", nil, nil);
 			return NO;
 		}
-		MADCLISyncPublicationParentDirectory(retained.path);
+		if (!MADCLISyncPublicationParentDirectory(retained.path)) {
+			if (error) *error = MADQLErrorMake(MADQLErrorOutput, @"E_GENERATION",
+											   @"The retained column map directory could not be flushed.", @"refresh", nil, nil);
+			return NO;
+		}
 		return YES;
 	}
 
@@ -252,7 +256,11 @@ static BOOL MADCLICopyRetainedMap(MADDataResult *result, NSURL *cacheDirectory, 
 										   @"The retained column map could not be flushed.", @"refresh", nil, nil);
 		return NO;
 	}
-	if (copied) MADCLISyncPublicationParentDirectory(retained.path);
+	if (copied && !MADCLISyncPublicationParentDirectory(retained.path)) {
+		if (error) *error = MADQLErrorMake(MADQLErrorOutput, @"E_GENERATION",
+										   @"The retained column map directory could not be flushed.", @"refresh", nil, nil);
+		return NO;
+	}
 	return copied;
 }
 
@@ -361,7 +369,11 @@ BOOL MADCLIWriteGenerationManifest(id<MADDocumentDataProtocol> document, NSStrin
 										   @"The generation receipt could not be flushed.", @"refresh", nil, nil);
 		return NO;
 	}
-	MADCLISyncPublicationParentDirectory(manifestURL.path);
+	if (!MADCLISyncPublicationParentDirectory(manifestURL.path)) {
+		if (error) *error = MADQLErrorMake(MADQLErrorOutput, @"E_GENERATION",
+										   @"The generation receipt directory could not be flushed.", @"refresh", nil, nil);
+		return NO;
+	}
 	return YES;
 }
 
@@ -674,7 +686,10 @@ BOOL MADCLIWritePublicationFormatMarker(id<MADDocumentDataProtocol> document,
 		if (error) *error = MADCLIReceiptError(@"The publication-format marker could not be flushed.");
 		return NO;
 	}
-	MADCLISyncPublicationParentDirectory(url.path);
+	if (!MADCLISyncPublicationParentDirectory(url.path)) {
+		if (error) *error = MADCLIReceiptError(@"The publication-format marker directory could not be flushed.");
+		return NO;
+	}
 	return YES;
 }
 

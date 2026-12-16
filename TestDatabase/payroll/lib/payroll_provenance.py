@@ -511,6 +511,7 @@ def collect_provenance(repo: Path, cli: str | Path, *, mode: str = "strict",
 		"MADSourceCommit", "MADSourceDirty", "MADBuildDate",
 	)
 	missing_build_keys: list[str] = []
+	invalid_build_keys: list[str] = []
 	build_commit = ""
 	build_dirty: bool | None = None
 	if isinstance(build_values, dict):
@@ -519,6 +520,16 @@ def collect_provenance(repo: Path, cli: str | Path, *, mode: str = "strict",
 			mismatches.append(
 				"build_info_missing_fields: MADBuildInfo.plist lacks "
 				+ ", ".join(missing_build_keys))
+		for key in required_build_keys:
+			if key == "MADSourceDirty" or key not in build_values:
+				continue
+			value = build_values.get(key)
+			if not isinstance(value, str) or not value.strip():
+				invalid_build_keys.append(key)
+		if invalid_build_keys:
+			mismatches.append(
+				"build_info_field_invalid: MADBuildInfo.plist fields must be "
+				"non-empty strings: " + ", ".join(invalid_build_keys))
 		build_commit = _normalize_commit(build_values.get("MADSourceCommit"))
 		if not build_commit or build_commit == "unknown":
 			mismatches.append(
@@ -543,13 +554,20 @@ def collect_provenance(repo: Path, cli: str | Path, *, mode: str = "strict",
 	version_commit = ""
 	version_dirty: bool | None = None
 	if version_json:
-		missing_version_keys = [
-			key for key in required_version_keys
-			if key not in version_json or version_json.get(key) in (None, "")
-		]
+		missing_version_keys = []
+		for key in required_version_keys:
+			if key not in version_json:
+				missing_version_keys.append(key)
+				continue
+			value = version_json.get(key)
+			if key == "sourceDirty":
+				if not isinstance(value, bool):
+					missing_version_keys.append(key)
+			elif not isinstance(value, str) or not value.strip():
+				missing_version_keys.append(key)
 		if missing_version_keys:
 			mismatches.append(
-				"version_json_missing_fields: mad version --json lacks "
+				"version_json_missing_fields: mad version --json lacks usable "
 				+ ", ".join(missing_version_keys))
 		version_commit = _normalize_commit(version_json.get("sourceCommit"))
 		if version_commit == "unknown":
@@ -580,55 +598,67 @@ def collect_provenance(repo: Path, cli: str | Path, *, mode: str = "strict",
 		"appVersionMatches": None,
 	}
 	if isinstance(build_values, dict) and version_json:
-		if build_commit and version_commit:
-			agreement["commitMatches"] = build_commit == version_commit
-			if not agreement["commitMatches"]:
-				mismatches.append(
-					"embedded_commit_disagreement: MADBuildInfo.plist MADSourceCommit "
-					f"{build_commit} != mad version --json sourceCommit {version_commit}")
-		if build_dirty is not None and version_dirty is not None:
-			agreement["dirtyMatches"] = bool(build_dirty) == bool(version_dirty)
-			if not agreement["dirtyMatches"]:
-				mismatches.append(
-					"embedded_dirty_disagreement: MADBuildInfo.plist MADSourceDirty "
-					f"{build_dirty} != mad version --json sourceDirty {version_dirty}")
-		if build_values.get("MADEngineVersion") and version_json.get("engineVersion"):
-			agreement["engineVersionMatches"] = (
-				str(build_values.get("MADEngineVersion")) == str(version_json.get("engineVersion")))
-			if not agreement["engineVersionMatches"]:
-				mismatches.append(
-					"embedded_engine_version_disagreement: MADBuildInfo.plist "
-					f"{build_values.get('MADEngineVersion')!r} != mad version --json "
-					f"{version_json.get('engineVersion')!r}")
-		if build_values.get("MADEngineRevision") and version_json.get("engineRevision"):
-			agreement["engineRevisionMatches"] = (
-				str(build_values.get("MADEngineRevision")) == str(version_json.get("engineRevision")))
-			if not agreement["engineRevisionMatches"]:
-				mismatches.append(
-					"embedded_engine_revision_disagreement: MADBuildInfo.plist "
-					f"{build_values.get('MADEngineRevision')!r} != mad version --json "
-					f"{version_json.get('engineRevision')!r}")
-		if version_json.get("protocolVersion") is not None and \
-				build_values.get("MADServeProtocolVersion") is not None:
-			agreement["protocolVersionMatches"] = (
-				str(version_json.get("protocolVersion")) == str(build_values.get("MADServeProtocolVersion")))
+		agreement["commitMatches"] = bool(
+			build_commit and version_commit and build_commit == version_commit)
+		if not agreement["commitMatches"]:
+			mismatches.append(
+				"embedded_commit_disagreement: MADBuildInfo.plist MADSourceCommit "
+				f"{build_commit!r} != mad version --json sourceCommit {version_commit!r}")
+		agreement["dirtyMatches"] = bool(
+			build_dirty is not None and version_dirty is not None
+			and bool(build_dirty) == bool(version_dirty))
+		if not agreement["dirtyMatches"]:
+			mismatches.append(
+				"embedded_dirty_disagreement: MADBuildInfo.plist MADSourceDirty "
+				f"{build_dirty!r} != mad version --json sourceDirty {version_dirty!r}")
+		build_engine_version = build_values.get("MADEngineVersion")
+		version_engine_version = version_json.get("engineVersion")
+		agreement["engineVersionMatches"] = bool(
+			isinstance(build_engine_version, str) and build_engine_version.strip()
+			and isinstance(version_engine_version, str) and version_engine_version.strip()
+			and build_engine_version == version_engine_version)
+		if not agreement["engineVersionMatches"]:
+			mismatches.append(
+				"embedded_engine_version_disagreement: MADBuildInfo.plist "
+				f"{build_engine_version!r} != mad version --json {version_engine_version!r}")
+		build_engine_revision = build_values.get("MADEngineRevision")
+		version_engine_revision = version_json.get("engineRevision")
+		agreement["engineRevisionMatches"] = bool(
+			isinstance(build_engine_revision, str) and build_engine_revision.strip()
+			and isinstance(version_engine_revision, str) and version_engine_revision.strip()
+			and build_engine_revision == version_engine_revision)
+		if not agreement["engineRevisionMatches"]:
+			mismatches.append(
+				"embedded_engine_revision_disagreement: MADBuildInfo.plist "
+				f"{build_engine_revision!r} != mad version --json {version_engine_revision!r}")
+		build_protocol = build_values.get("MADServeProtocolVersion")
+		version_protocol = version_json.get("protocolVersion")
+		if build_protocol is not None or version_protocol is not None:
+			agreement["protocolVersionMatches"] = bool(
+				build_protocol is not None and version_protocol is not None
+				and str(build_protocol).strip() and str(version_protocol).strip()
+				and str(build_protocol) == str(version_protocol))
 			if not agreement["protocolVersionMatches"]:
 				mismatches.append(
 					"embedded_protocol_version_disagreement: MADBuildInfo.plist "
-					f"{build_values.get('MADServeProtocolVersion')!r} != mad version --json "
-					f"{version_json.get('protocolVersion')!r}")
-		if version_json.get("appVersion") and build_values.get("MADAppVersion"):
-			agreement["appVersionMatches"] = (
-				str(version_json.get("appVersion")) == str(build_values.get("MADAppVersion")))
+					f"{build_protocol!r} != mad version --json {version_protocol!r}")
+		build_app_version = build_values.get("MADAppVersion")
+		version_app_version = version_json.get("appVersion")
+		if build_app_version is not None or version_app_version is not None:
+			agreement["appVersionMatches"] = bool(
+				isinstance(build_app_version, str) and build_app_version.strip()
+				and isinstance(version_app_version, str) and version_app_version.strip()
+				and build_app_version == version_app_version)
 			if not agreement["appVersionMatches"]:
 				mismatches.append(
 					"embedded_app_version_disagreement: MADBuildInfo.plist "
-					f"{build_values.get('MADAppVersion')!r} != mad version --json "
-					f"{version_json.get('appVersion')!r}")
+					f"{build_app_version!r} != mad version --json {version_app_version!r}")
 
 	embedded_commit = build_commit or version_commit
 	embedded_commits = sorted({candidate for candidate in (build_commit, version_commit) if candidate})
 	embedded_dirty = build_dirty if build_dirty is not None else version_dirty
+	if embedded_dirty is None:
+		mismatches.append("embedded_dirty_missing: neither MADBuildInfo.plist nor mad version --json reports a boolean sourceDirty value")
 	for candidate in embedded_commits:
 		if repo_commit and candidate != repo_commit:
 			mismatches.append(
@@ -669,8 +699,10 @@ def collect_provenance(repo: Path, cli: str | Path, *, mode: str = "strict",
 			agreement["bothPresent"]
 			and agreement["commitMatches"] is True
 			and agreement["dirtyMatches"] is True
-			and agreement["engineVersionMatches"] is not False
-			and agreement["engineRevisionMatches"] is not False),
+			and agreement["engineVersionMatches"] is True
+			and agreement["engineRevisionMatches"] is True
+			and agreement["appVersionMatches"] is not False
+			and agreement["protocolVersionMatches"] is not False),
 		"embeddedCommitMatchesRepository": bool(
 			embedded_commits and repo_commit
 			and all(candidate == repo_commit for candidate in embedded_commits)),

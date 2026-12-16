@@ -542,7 +542,9 @@ if python3 -I - "${WORK}/last.out" <<'PYINSPECT'
 import json, sys
 data = json.load(open(sys.argv[1]))
 assert data.get("ok") is True
-assert data.get("cache", {}).get("available") is False, data.get("cache")
+cache = data.get("cache", {})
+assert cache.get("available") is False, cache
+assert cache.get("detail"), cache
 PYINSPECT
 then
 	pass receipt-corrupt-inspect-unavailable

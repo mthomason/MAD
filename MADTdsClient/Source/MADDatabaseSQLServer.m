@@ -503,14 +503,38 @@ int err_handler(DBPROCESS *dbproc, int severity, int dberr, int oserr, char *dbe
 
 - (BOOL)canExecuteSQLWithBoundParameters:(NSString *)sql
 							  parameters:(NSArray<MADDatabaseParameter *> *)parameters {
+	if (sql.length == 0) return NO;
 	NSData *sqlData = [sql dataUsingEncoding: NSUTF8StringEncoding];
-	if ((sqlData == nil && sql.length > 0) || sqlData.length > 3500) return NO;
-	for (MADDatabaseParameter *parameter in parameters) {
-		if (parameter.isNull) continue;
-		if (parameter.kind == MADDatabaseParameterKindDecimal &&
-			(parameter.precision == 0 || parameter.precision > 38 || parameter.scale > parameter.precision)) {
-			return NO;
+	if (sqlData == nil || sqlData.length == 0 || sqlData.length > 3500) return NO;
+	NSMutableString *declarations = [NSMutableString string];
+	for (NSUInteger i = 0; i < parameters.count; i++) {
+		MADDatabaseParameter *parameter = parameters[i];
+		if (i > 0) [declarations appendString: @", "];
+		// Build the declaration with the same text submitRPCForProcess sends.
+		switch (parameter.kind) {
+			case MADDatabaseParameterKindInteger:
+				[declarations appendFormat: @"@p%lu bigint", (unsigned long)i + 1];
+				break;
+			case MADDatabaseParameterKindDecimal:
+				if (parameter.precision == 0 || parameter.precision > 38 ||
+					parameter.scale > parameter.precision) {
+					return NO;
+				}
+				[declarations appendFormat: @"@p%lu decimal(%lu,%lu)", (unsigned long)i + 1,
+					(unsigned long)parameter.precision, (unsigned long)parameter.scale];
+				break;
+			case MADDatabaseParameterKindText:
+			case MADDatabaseParameterKindDate:
+			case MADDatabaseParameterKindTime:
+			case MADDatabaseParameterKindTimestamp:
+			case MADDatabaseParameterKindTimestamptz:
+				[declarations appendFormat: @"@p%lu nvarchar(max)", (unsigned long)i + 1];
+				break;
+			case MADDatabaseParameterKindBoolean:
+				[declarations appendFormat: @"@p%lu bit", (unsigned long)i + 1];
+				break;
 		}
+		if (parameter.isNull) continue;
 		NSString *text = nil;
 		switch (parameter.kind) {
 			case MADDatabaseParameterKindInteger:
@@ -535,12 +559,21 @@ int err_handler(DBPROCESS *dbproc, int severity, int dberr, int oserr, char *dbe
 		NSData *data = [text dataUsingEncoding: NSUTF8StringEncoding];
 		if (data == nil || data.length == 0 || data.length > 3500) return NO;
 	}
+	NSData *declarationData = [declarations dataUsingEncoding: NSUTF8StringEncoding];
+	if (declarationData == nil || declarationData.length > 3500) return NO;
 	return YES;
 }
 
 - (BOOL)runSQL:(NSString *)sql onDataTable:(id <MADDataTableWriting>)datatable fieldKeys:(NSArray *)fieldKeys
 	   process:(MADDatabaseProcessSQLServer *)process error:(NSError * __autoreleasing *)error {
 	return [self runSQL:sql parameters:nil onDataTable:datatable fieldKeys:fieldKeys process:process error:error];
+}
+
+static void MADSQLServerResetPendingRPC(DBPROCESS *dbconn) {
+	if (dbconn == NULL || DBDEAD(dbconn)) return;
+	// DBRPCRESET clears the dbproc's pending RPC state without sending it;
+	// callers have already failed the operation and report that failure.
+	(void)dbrpcinit(dbconn, "sp_executesql", DBRPCRESET);
 }
 
 - (BOOL)submitRPCForProcess:(DBPROCESS *)dbconn
@@ -617,6 +650,7 @@ int err_handler(DBPROCESS *dbproc, int severity, int dberr, int oserr, char *dbe
 		return NO;
 	}
 	if (dbrpcinit(dbconn, "sp_executesql", 0) != SUCCEED) {
+		MADSQLServerResetPendingRPC(dbconn);
 		if (outError != NULL) {
 			*outError = [NSError errorWithDomain:MADDomainTDS code:87635 userInfo:@{
 				NSLocalizedDescriptionKey : @"Could not initialize the SQL Server RPC call.",
@@ -626,6 +660,7 @@ int err_handler(DBPROCESS *dbproc, int severity, int dberr, int oserr, char *dbe
 	}
 	if (dbrpcparam(dbconn, NULL, 0, SYBVARCHAR, -1, (DBINT)statementData.length, (BYTE *)statementData.bytes) != SUCCEED ||
 		dbrpcparam(dbconn, NULL, 0, SYBVARCHAR, -1, (DBINT)declarationData.length, (BYTE *)declarationData.bytes) != SUCCEED) {
+		MADSQLServerResetPendingRPC(dbconn);
 		if (outError != NULL) {
 			*outError = [NSError errorWithDomain:MADDomainTDS code:87635 userInfo:@{
 				NSLocalizedDescriptionKey : @"Could not bind the SQL Server RPC statement text.",
@@ -637,6 +672,7 @@ int err_handler(DBPROCESS *dbproc, int severity, int dberr, int oserr, char *dbe
 		id entry = valueData[i];
 		if ([entry isKindOfClass: [NSNull class]]) {
 			if (dbrpcparam(dbconn, NULL, 0, SYBVARCHAR, 0, 0, NULL) != SUCCEED) {
+				MADSQLServerResetPendingRPC(dbconn);
 				if (outError != NULL) {
 					*outError = [NSError errorWithDomain:MADDomainTDS code:87635 userInfo:@{
 						NSLocalizedDescriptionKey : @"Could not bind a SQL Server RPC parameter.",
@@ -648,6 +684,7 @@ int err_handler(DBPROCESS *dbproc, int severity, int dberr, int oserr, char *dbe
 		}
 		NSData *data = entry;
 		if (dbrpcparam(dbconn, NULL, 0, SYBVARCHAR, -1, (DBINT)data.length, (BYTE *)data.bytes) != SUCCEED) {
+			MADSQLServerResetPendingRPC(dbconn);
 			if (outError != NULL) {
 				*outError = [NSError errorWithDomain:MADDomainTDS code:87635 userInfo:@{
 					NSLocalizedDescriptionKey : @"Could not bind a SQL Server RPC parameter.",
@@ -659,6 +696,7 @@ int err_handler(DBPROCESS *dbproc, int severity, int dberr, int oserr, char *dbe
 		}
 	}
 	if (dbrpcsend(dbconn) != SUCCEED) {
+		MADSQLServerResetPendingRPC(dbconn);
 		if (outError != NULL) {
 			*outError = [NSError errorWithDomain:MADDomainTDS code:87635 userInfo:@{
 				NSLocalizedDescriptionKey : @"Could not execute the SQL Server RPC statement.",

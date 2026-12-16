@@ -46,6 +46,33 @@ static BOOL MADQLSQLiteResultIsInterrupt(int result) {
 	return (result & 0xFF) == SQLITE_INTERRUPT;
 }
 
+static void MADQLRemoveWorkspacePath(NSString *path) {
+	if (path.length == 0) return;
+	NSError *removeError = nil;
+	if (![[NSFileManager defaultManager] removeItemAtPath: path error: &removeError] &&
+		[[NSFileManager defaultManager] fileExistsAtPath: path]) {
+		NSLog(@"MADQL workspace cleanup could not remove a temporary item: %@",
+			  removeError.localizedDescription ?: @"unknown error");
+	}
+}
+
+static void MADQLCloseWorkspaceHandle(sqlite3 **handlePointer) {
+	if (handlePointer == NULL || *handlePointer == NULL) return;
+	sqlite3 *handle = *handlePointer;
+	*handlePointer = NULL;
+	sqlite3_stmt *statement = sqlite3_next_stmt(handle, NULL);
+	while (statement != NULL) {
+		sqlite3_finalize(statement);
+		statement = sqlite3_next_stmt(handle, NULL);
+	}
+	int closeResult = sqlite3_close(handle);
+	if (closeResult != SQLITE_OK) {
+		const char *message = sqlite3_errmsg(handle);
+		NSLog(@"MADQL workspace handle could not be closed cleanly (%d): %s",
+			  closeResult, message != NULL ? message : "");
+	}
+}
+
 static NSString *MADQLSQLiteLiteral(NSString *value) {
 	NSString *escaped = [value stringByReplacingOccurrencesOfString: @"'" withString: @"''"];
 	return [NSString stringWithFormat: @"'%@'", escaped];
@@ -1823,6 +1850,7 @@ static NSString *MADQLWorkspaceSelectSQL(NSString *tableName,
 	sqlite3_stmt *_scanStatement;
 	NSUInteger _scanNextIndex;
 	sqlite3_stmt *_pointStatement;
+	NSError *_readError;
 }
 - (instancetype)initWithHandle:(sqlite3 *)handle
 				  databasePath:(NSString *)databasePath
@@ -1864,22 +1892,13 @@ static NSString *MADQLWorkspaceSelectSQL(NSString *tableName,
 		sqlite3_finalize(_pointStatement);
 		_pointStatement = NULL;
 	}
-	if (_handle != NULL) {
-		sqlite3_stmt *statement = sqlite3_next_stmt(_handle, NULL);
-		while (statement != NULL) {
-			sqlite3_finalize(statement);
-			statement = sqlite3_next_stmt(_handle, NULL);
-		}
-		sqlite3_close(_handle);
-		_handle = NULL;
-	}
-	NSFileManager *fileManager = [NSFileManager defaultManager];
+	MADQLCloseWorkspaceHandle(&_handle);
 	if (_databasePath.length > 0) {
-		[fileManager removeItemAtPath: _databasePath error: NULL];
+		MADQLRemoveWorkspacePath(_databasePath);
 		_databasePath = nil;
 	}
 	if (_directoryPath.length > 0) {
-		[fileManager removeItemAtPath: _directoryPath error: NULL];
+		MADQLRemoveWorkspacePath(_directoryPath);
 		_directoryPath = nil;
 	}
 }
@@ -1890,12 +1909,28 @@ static NSString *MADQLWorkspaceSelectSQL(NSString *tableName,
 
 - (NSUInteger)rowCount { return _rowCount; }
 
+- (nullable NSError *)rowReadError { return _readError; }
+
+- (void)recordReadError:(NSString *)message {
+	if (_readError == nil) {
+		_readError = MADQLMakeError(MADQLErrorInternal, @"E_INTERNAL",
+									message ?: @"The result row could not be read.",
+									@"read", nil, nil, @"row_read_failed");
+	}
+}
+
 - (sqlite3_stmt * _Nullable)prepareStatement:(sqlite3_stmt **)slot pointLookup:(BOOL)pointLookup {
 	if (*slot != NULL) return *slot;
-	if (_handle == NULL) return NULL;
+	if (_handle == NULL) {
+		[self recordReadError: @"The result workspace is closed."];
+		return NULL;
+	}
 	NSString *sql = MADQLWorkspaceSelectSQL(_tableName, _rowColumn, _columns, pointLookup);
 	sqlite3_stmt *statement = NULL;
 	if (sqlite3_prepare_v2(_handle, sql.UTF8String, -1, &statement, NULL) != SQLITE_OK) {
+		const char *message = sqlite3_errmsg(_handle);
+		[self recordReadError: [NSString stringWithFormat: @"The result workspace statement could not be prepared: %@",
+			message != NULL ? [NSString stringWithUTF8String: message] ?: @"" : @""]];
 		if (statement != NULL) sqlite3_finalize(statement);
 		return NULL;
 	}
@@ -1937,7 +1972,12 @@ static NSString *MADQLWorkspaceSelectSQL(NSString *tableName,
 	NSMutableArray *row = [[NSMutableArray alloc] initWithCapacity: _columns.count];
 	for (NSUInteger c = 0; c < _columns.count; c++) {
 		id value = [self valueFromStatement: statement column: (int)c];
-		if (value == nil) return nil;
+		if (value == nil) {
+			MADQueryColumn *column = c < _columns.count ? _columns[c] : nil;
+			[self recordReadError: [NSString stringWithFormat: @"The result workspace value for column '%@' does not match its declared type.",
+				column.key ?: @"?"]];
+			return nil;
+		}
 		[row addObject: value];
 	}
 	return row;
@@ -1946,12 +1986,23 @@ static NSString *MADQLWorkspaceSelectSQL(NSString *tableName,
 - (nullable NSArray *)rowAtIndex:(NSUInteger)index {
 	if (index >= _rowCount) return nil;
 	@synchronized (self) {
-		if (_handle == NULL) return nil;
+		if (_readError != nil) return nil;
+		if (_handle == NULL) {
+			[self recordReadError: @"The result workspace is closed."];
+			return nil;
+		}
 		if (index == _scanNextIndex) {
 			sqlite3_stmt *scan = [self prepareStatement: &_scanStatement pointLookup: NO];
 			if (scan == NULL) return nil;
 			int stepResult = sqlite3_step(scan);
 			if (stepResult != SQLITE_ROW) {
+				if (stepResult == SQLITE_DONE) {
+					[self recordReadError: [NSString stringWithFormat: @"The result workspace ended before row %lu.", (unsigned long)index]];
+				} else {
+					const char *message = sqlite3_errmsg(_handle);
+					[self recordReadError: [NSString stringWithFormat: @"The result workspace scan failed: %@",
+						message != NULL ? [NSString stringWithUTF8String: message] ?: @"" : @""]];
+				}
 				sqlite3_reset(scan);
 				_scanNextIndex = NSUIntegerMax;
 				return nil;
@@ -1964,10 +2015,21 @@ static NSString *MADQLWorkspaceSelectSQL(NSString *tableName,
 		sqlite3_reset(point);
 		sqlite3_clear_bindings(point);
 		if (sqlite3_bind_int64(point, 1, (sqlite3_int64)(index + 1)) != SQLITE_OK) {
+			const char *message = sqlite3_errmsg(_handle);
+			[self recordReadError: [NSString stringWithFormat: @"The result workspace row lookup could not be bound: %@",
+				message != NULL ? [NSString stringWithUTF8String: message] ?: @"" : @""]];
 			sqlite3_reset(point);
 			return nil;
 		}
-		if (sqlite3_step(point) != SQLITE_ROW) {
+		int stepResult = sqlite3_step(point);
+		if (stepResult != SQLITE_ROW) {
+			if (stepResult == SQLITE_DONE) {
+				[self recordReadError: [NSString stringWithFormat: @"The result workspace is missing row %lu.", (unsigned long)index]];
+			} else {
+				const char *message = sqlite3_errmsg(_handle);
+				[self recordReadError: [NSString stringWithFormat: @"The result workspace row lookup failed: %@",
+					message != NULL ? [NSString stringWithUTF8String: message] ?: @"" : @""]];
+			}
 			sqlite3_reset(point);
 			return nil;
 		}
@@ -2001,6 +2063,10 @@ static NSString *MADQLWorkspaceSelectSQL(NSString *tableName,
 		[projected addObject: column < row.count ? row[column] : [NSNull null]];
 	}
 	return projected;
+}
+
+- (nullable NSError *)rowReadError {
+	return [_source rowReadError];
 }
 
 @end
@@ -3194,25 +3260,17 @@ static NSString *MADQLWorkspaceSelectSQL(NSString *tableName,
 		[_localInterruptMonitor stop];
 		_localInterruptMonitor = nil;
 	}
-	if (_sqlite != NULL) {
-		// Finalize any statement an interrupted path left behind: close_v2 keeps
-		// the connection (and its file handle) alive for unfinalized statements,
-		// which on Windows prevents the workspace directory from being removed.
-		sqlite3_stmt *statement = sqlite3_next_stmt(_sqlite, NULL);
-		while (statement != NULL) {
-			sqlite3_finalize(statement);
-			statement = sqlite3_next_stmt(_sqlite, NULL);
-		}
-		sqlite3_close(_sqlite);
-		_sqlite = NULL;
-	}
+	// Finalize any statement an interrupted path left behind before closing:
+	// unfinalized statements keep the connection (and its file handle) alive,
+	// which on Windows prevents the workspace directory from being removed.
+	MADQLCloseWorkspaceHandle(&_sqlite);
 	if (_temporaryDatabasePath.length > 0) {
 		// GNUstep's removeItemAtPath does not remove a non-empty directory on
 		// Windows, so remove the database file before its workspace directory.
-		[[NSFileManager defaultManager] removeItemAtPath: _temporaryDatabasePath error: NULL];
+		MADQLRemoveWorkspacePath(_temporaryDatabasePath);
 	}
 	if (_temporaryDirectory.length > 0) {
-		[[NSFileManager defaultManager] removeItemAtPath: _temporaryDirectory error: NULL];
+		MADQLRemoveWorkspacePath(_temporaryDirectory);
 		_temporaryDirectory = nil;
 		_temporaryDatabasePath = nil;
 	}

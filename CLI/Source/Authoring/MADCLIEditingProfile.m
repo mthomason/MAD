@@ -374,6 +374,35 @@ static MADQueryValueKind MADCLIValueKindForDataType(MADDataType dataType) {
 	return MADQueryValueKindForTypeName(NSStringFromMADDataType(dataType));
 }
 
+static BOOL MADCLIProfileTypeIsNumeric(MADDataType dataType) {
+	MADQueryValueKind kind = MADCLIValueKindForDataType(dataType);
+	return kind == MADQueryValueKindInteger || kind == MADQueryValueKindNumber;
+}
+
+static BOOL MADCLIProfileTypeIsBoolean(MADDataType dataType) {
+	return MADCLIValueKindForDataType(dataType) == MADQueryValueKindBoolean;
+}
+
+static BOOL MADCLIProfileBooleanLiteral(NSString *literal, NSString **canonical) {
+	if (![literal isKindOfClass: [NSString class]]) return NO;
+	NSString *upper = literal.uppercaseString;
+	if ([upper isEqualToString: @"TRUE"] || [upper isEqualToString: @"FALSE"]) {
+		if (canonical != NULL) *canonical = upper;
+		return YES;
+	}
+	if ([literal isEqualToString: @"0"] || [literal isEqualToString: @"1"]) {
+		if (canonical != NULL) *canonical = literal;
+		return YES;
+	}
+	return NO;
+}
+
+static BOOL MADCLIProfileLiteralIsRepresentable(MADDataType dataType, NSString *literal) {
+	if (MADCLIProfileTypeIsNumeric(dataType)) return MADCLISafeNumericLiteral(literal);
+	if (MADCLIProfileTypeIsBoolean(dataType)) return MADCLIProfileBooleanLiteral(literal, NULL);
+	return YES;
+}
+
 static BOOL MADCLIValueKindIsNumeric(MADQueryValueKind kind) {
 	return kind == MADQueryValueKindInteger || kind == MADQueryValueKindBoolean;
 }
@@ -1334,7 +1363,7 @@ static NSArray<MADCLIEditingDiagnostic *> *MADCLILineageDiagnostics(MADQLProgram
 			NSNumber *dataTypeNumber = fieldDataType != nil ? fieldDataType(predicate.leftAlias, predicate.leftField) : nil;
 			if (dataTypeNumber != nil) {
 				MADDataType dataType = (MADDataType)dataTypeNumber.integerValue;
-				if ([MADDatabaseField isNumeric: dataType] && !MADCLISafeNumericLiteral(literal)) {
+				if (!MADCLIProfileLiteralIsRepresentable(dataType, literal)) {
 					[diagnostics addObject: MADCLIDiagnostic(@"E_UNREPRESENTABLE",
 						[NSString stringWithFormat:
 						 @"The predicate value for numeric field '%@.%@' is not a numeric literal; a portable predicate cannot quote a value for a numeric field.",
@@ -1770,20 +1799,6 @@ static NSArray<MADCLIEditingDiagnostic *> *MADCLILineageDiagnostics(MADQLProgram
 
 #pragma mark - Emission
 
-+ (NSString *)sourceSymbolForLeaf:(RptqQuery *)query
-							 used:(NSMutableSet<NSString *> *)used
-						 fallback:(NSString *)fallback {
-	NSString *base = query.name.length > 0 ? query.name :
-		(fallback.length > 0 ? fallback : [NSString stringWithFormat: @"s%lld", (long long)query.identifier]);
-	NSString *symbol = base;
-	NSUInteger suffix = 2;
-	while ([used containsObject: symbol]) {
-		symbol = [NSString stringWithFormat: @"%@_%lu", base, (unsigned long)suffix++];
-	}
-	[used addObject: symbol];
-	return symbol;
-}
-
 + (NSString *)emitProgramTextFromDocument:(MADHeadlessDocument *)document error:(NSError **)error {
 	RptqStoreContext *context = document.storeContext;
 	RptqDocument *model = [RptqDocument newDocumentReadFromManagedObjectContext: context];
@@ -1819,13 +1834,28 @@ static NSArray<MADCLIEditingDiagnostic *> *MADCLILineageDiagnostics(MADQLProgram
 		querySymbols[@(query.identifier)] = symbol;
 	}
 
+	NSUInteger leafCount = 0;
+	for (RptqQuery *query in queries) {
+		if (!query.isComposing) leafCount++;
+	}
+	BOOL rootlessSingleLeaf = model.rootQuery == nil && leafCount == 1;
 	NSMutableSet<NSString *> *usedSources = [NSMutableSet set];
 	NSMutableDictionary<NSNumber *, NSString *> *sourceByQuery = [NSMutableDictionary dictionary];
 	for (RptqQuery *query in queries) {
 		if (query.isComposing) continue;
-		sourceByQuery[@(query.identifier)] = [self sourceSymbolForLeaf: query
-																   used: usedSources
-															   fallback: singleQuery ? documentName : @""];
+		NSString *source = rootlessSingleLeaf
+			? documentName
+			: (query.name.length > 0 ? query.name : documentName);
+		if (source.length == 0) {
+			source = [NSString stringWithFormat: @"source%lld", (long long)query.identifier];
+		}
+		if ([usedSources containsObject: source]) {
+			if (error) *error = MADCLIAuthoringError(@"E_BINDING",
+				[NSString stringWithFormat: @"The document names more than one source '%@'.", source], @"emit");
+			return nil;
+		}
+		[usedSources addObject: source];
+		sourceByQuery[@(query.identifier)] = source;
 	}
 
 	// Dependencies first.
@@ -2195,8 +2225,7 @@ static NSArray<MADCLIEditingDiagnostic *> *MADCLILineageDiagnostics(MADQLProgram
 				return NO;
 			}
 			if (left.databaseSchemaField != nil &&
-				[MADDatabaseField isNumeric: left.databaseSchemaField.dataType] &&
-				!MADCLISafeNumericLiteral(literal)) {
+				!MADCLIProfileLiteralIsRepresentable(left.databaseSchemaField.dataType, literal)) {
 				if (error) *error = MADCLIAuthoringError(@"E_UNREPRESENTABLE",
 					[NSString stringWithFormat:
 					 @"The query '%@' compares numeric field '%@' to a value that is not a numeric literal; the stored predicate cannot quote it safely.",
@@ -2278,10 +2307,15 @@ static NSArray<MADCLIEditingDiagnostic *> *MADCLILineageDiagnostics(MADQLProgram
 			right = [NSString stringWithFormat: @"%@.%@", MADCLIMADQLIdentifier(rightAlias), MADCLIMADQLIdentifier(aliasForKey(rightField))];
 		} else {
 			NSString *literal = predicate.rightFieldID ?: @"";
-			BOOL numericField = left.databaseSchemaField != nil &&
-				[MADDatabaseField isNumeric: left.databaseSchemaField.dataType];
-			if (numericField && MADCLINumericLiteral(literal)) right = literal;
-			else right = MADCLIQuotedMADQLString(literal);
+			MADDataType dataType = left.databaseSchemaField != nil ? left.databaseSchemaField.dataType : MADDataTypeUnknown;
+			NSString *booleanLiteral = nil;
+			if (MADCLIProfileTypeIsBoolean(dataType) && MADCLIProfileBooleanLiteral(literal, &booleanLiteral)) {
+				right = booleanLiteral;
+			} else if (MADCLIProfileTypeIsNumeric(dataType) && MADCLINumericLiteral(literal)) {
+				right = literal;
+			} else {
+				right = MADCLIQuotedMADQLString(literal);
+			}
 		}
 		// MADQL 1's WHERE grammar has no parenthesized terms; conjunction is
 		// left to right with AND.
@@ -2692,8 +2726,7 @@ static NSArray<MADCLIEditingDiagnostic *> *MADCLILineageDiagnostics(MADQLProgram
 					return NO;
 				}
 			} else if (left.databaseSchemaField != nil &&
-				[MADDatabaseField isNumeric: left.databaseSchemaField.dataType] &&
-				!MADCLISafeNumericLiteral(predicate.literalValue ?: @"")) {
+				!MADCLIProfileLiteralIsRepresentable(left.databaseSchemaField.dataType, predicate.literalValue ?: @"")) {
 				if (error) *error = MADCLIAuthoringError(@"E_UNREPRESENTABLE",
 					[NSString stringWithFormat:
 					 @"The predicate value for numeric field '%@.%@' is not a numeric literal; a portable predicate cannot quote a value for a numeric field.",

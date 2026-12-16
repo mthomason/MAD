@@ -1281,9 +1281,33 @@ def _madql_ok(entry: dict) -> bool:
     return True
 
 
+def _refresh_ok(entry: object) -> bool:
+    return isinstance(entry, dict) and entry.get("success") is True \
+        and not entry.get("timedOut") and entry.get("exitCode") in (0, None)
+
+
 def _scale_result_ok(entry: dict) -> bool:
-    if not entry.get("coldRefresh", {}).get("success"):
+    if not isinstance(entry, dict):
         return False
+    if not _refresh_ok(entry.get("coldRefresh")):
+        return False
+    if not _refresh_ok(entry.get("warmRefresh")):
+        return False
+    ordinary = entry.get("ordinaryReport") or {}
+    if not isinstance(ordinary, dict):
+        return False
+    if not _refresh_ok(ordinary.get("coldRefresh")):
+        return False
+    if not _refresh_ok(ordinary.get("warmRefresh")):
+        return False
+    pdf = entry.get("pdfExport") or {}
+    if not isinstance(pdf, dict):
+        return False
+    if not pdf.get("skipped"):
+        if pdf.get("exitCode") != 0 or pdf.get("timedOut"):
+            return False
+        if int(pdf.get("bytes") or 0) <= 0:
+            return False
     correctness = entry.get("correctness") or {}
     for key in ("composed", "ordinary"):
         item = correctness.get(key)
