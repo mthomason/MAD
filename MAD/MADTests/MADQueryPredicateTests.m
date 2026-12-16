@@ -18,6 +18,7 @@
 #import <MADFoundation/MADDataType.h>
 #import <MADAPI/MADQuery.h>
 #import <MADAPI/MADDatabaseField.h>
+#import <MADSqlite3/MADDatabaseSqlite3.h>
 
 #import "MADMock.h"
 #import "MADQueryPredicate.h"
@@ -195,6 +196,39 @@
 	XCTAssertTrue([sql containsString:@"(Invoice0.Name = 'London')"]);
 	XCTAssertTrue([sql containsString:@"(Invoice0.Name <> 'Paris')"]);
 	XCTAssertTrue([sql containsString:@" AND \n"]);
+}
+
+- (void)testSQLiteDecimalPredicateUsesExactDecimalComparison {
+	RptqStoreContext *context = [self inMemoryContext];
+	RptqDocument *document = [RptqDocument newDocumentForManagedObjectContext:context];
+	RptqQueryField *left = [self queryFieldNamed:@"Amount" type:MADDataTypeDecimal tableName:@"Invoice" context:context document:document];
+	RptqQueryPredicate *predicate = [self predicateInContext:context
+												   leftField:left
+												  rightField:nil
+												  rightValue:@"12345678901234.5678"
+													operator:MADPredicateOperatorGreaterThan];
+
+	MADQueryPredicate *builder = [[MADQueryPredicate alloc] initWithQueryPredicates:[NSSet setWithObject:predicate]
+																		andDatabase:[[MADDatabaseSqlite3 alloc] init]];
+	XCTAssertEqualObjects(builder.sql,
+		@"\nWHERE\n\t(mad_decimal_compare(\"Invoice0\".\"Amount\", '12345678901234.5678') > 0)");
+}
+
+- (void)testSQLiteDecimalFieldToFieldPredicateUsesExactDecimalComparison {
+	RptqStoreContext *context = [self inMemoryContext];
+	RptqDocument *document = [RptqDocument newDocumentForManagedObjectContext:context];
+	RptqQueryField *left = [self queryFieldNamed:@"Amount" type:MADDataTypeDecimal tableName:@"Invoice" context:context document:document];
+	RptqQueryField *right = [self queryFieldNamed:@"Amount" type:MADDataTypeDecimal tableName:@"Customer" context:context document:document];
+	RptqQueryPredicate *predicate = [self predicateInContext:context
+												   leftField:left
+												  rightField:right
+												  rightValue:nil
+													operator:MADPredicateOperatorEqual];
+
+	MADQueryPredicate *builder = [[MADQueryPredicate alloc] initWithQueryPredicates:[NSSet setWithObject:predicate]
+																		andDatabase:[[MADDatabaseSqlite3 alloc] init]];
+	XCTAssertEqualObjects(builder.sql,
+		@"\nWHERE\n\t(mad_decimal_compare(\"Invoice0\".\"Amount\", \"Customer0\".\"Amount\") = 0)");
 }
 
 @end

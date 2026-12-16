@@ -965,6 +965,53 @@ static void testConnectWithConnectionRemovesPreExistingZeroByteArtifact(void) {
 	removeTempDirectory(tempDirectory);
 }
 
+static void testDecimalCompareScalarIsExactNullSafeAndRejectsMalformedText(void) {
+	NSURL *tempDirectory = makeTempDirectory();
+	NSURL *databaseURL = [tempDirectory URLByAppendingPathComponent:@"test.sqlite"];
+	MADDatabaseSqlite3 *database = makeOpenDatabase(databaseURL);
+	sqlite3 *handle = (sqlite3 *)[database databaseHandle];
+	MAD_PASS(handle != NULL, "the open database has a handle");
+	MAD_PASS(sqlite3_exec(handle,
+		"CREATE TABLE decimal_compare (id INTEGER, a TEXT, b TEXT);"
+		"INSERT INTO decimal_compare VALUES "
+		"(1, '40.00', '40'), (2, '2', '10'), (3, '-10', '2'), "
+		"(4, '0.1', '0.10'), (5, '-0.00', '0'), "
+		"(6, '12345678901234567890123456789012345678', '12345678901234567890123456789012345677'), "
+		"(7, NULL, '1');",
+		NULL, NULL, NULL) == SQLITE_OK, "the decimal compare fixture is created");
+
+	sqlite3_stmt *statement = NULL;
+	MAD_PASS(sqlite3_prepare_v2(handle,
+		"SELECT id, mad_decimal_compare(a, b) FROM decimal_compare ORDER BY id", -1, &statement, NULL) == SQLITE_OK,
+		"the decimal compare query prepares");
+	NSArray<NSNumber *> *expected = @[@0, @(-1), @(-1), @0, @0, @1];
+	for (NSUInteger i = 0; i < expected.count; i++) {
+		MAD_PASS(sqlite3_step(statement) == SQLITE_ROW, "the compare row is present");
+		MAD_PASS_EQUAL(@(sqlite3_column_int(statement, 1)), expected[i], "the exact decimal comparison matches");
+	}
+	MAD_PASS(sqlite3_step(statement) == SQLITE_ROW, "the NULL row is present");
+	MAD_PASS(sqlite3_column_type(statement, 1) == SQLITE_NULL, "NULL operand yields NULL");
+	MAD_PASS(sqlite3_step(statement) == SQLITE_DONE, "the compare query ends");
+	sqlite3_finalize(statement);
+
+	for (NSString *malformed in @[@"not-a-number", @""]) {
+		MAD_PASS(sqlite3_prepare_v2(handle, "SELECT mad_decimal_compare(?, '1')", -1, &statement, NULL) == SQLITE_OK,
+				 "the malformed compare query prepares");
+		sqlite3_bind_text(statement, 1, malformed.UTF8String, -1, SQLITE_TRANSIENT);
+		MAD_PASS(sqlite3_step(statement) == SQLITE_ERROR, "malformed decimal text is refused");
+		MAD_PASS([@(sqlite3_errmsg(handle)) containsString:@"exact decimal"],
+				 "the error describes the decimal failure");
+		sqlite3_finalize(statement);
+	}
+
+	MAD_PASS(sqlite3_prepare_v2(handle, "SELECT mad_decimal_compare(40, 40.0)", -1, &statement, NULL) == SQLITE_OK,
+			 "the numeric compare query prepares");
+	MAD_PASS(sqlite3_step(statement) == SQLITE_ROW, "the numeric compare returns a row");
+	MAD_PASS(sqlite3_column_int(statement, 0) == 0, "integer and real operands compare numerically");
+	sqlite3_finalize(statement);
+	removeTempDirectory(tempDirectory);
+}
+
 MAD_TEST_MAIN("MADDatabaseSqlite3DatabaseTests",
 	MAD_TEST(testDatabaseHandleNilBeforeOpen),
 	MAD_TEST(testOpenDatabaseCreatesHandleAndFile),
@@ -997,4 +1044,5 @@ MAD_TEST_MAIN("MADDatabaseSqlite3DatabaseTests",
 	MAD_TEST(testPrepareAndStepErrorsAreDistinguishedFromSQLiteDone),
 	MAD_TEST(testCheckpointStoreAtURLFoldsTheWal),
 	MAD_TEST(testConnectWithConnectionToMissingFileDoesNotCreateZeroByteFile),
-	MAD_TEST(testConnectWithConnectionRemovesPreExistingZeroByteArtifact));
+	MAD_TEST(testConnectWithConnectionRemovesPreExistingZeroByteArtifact),
+	MAD_TEST(testDecimalCompareScalarIsExactNullSafeAndRejectsMalformedText));

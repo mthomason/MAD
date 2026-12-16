@@ -1088,10 +1088,13 @@
 	XCTAssertEqual([table numberOfColumns], 5u);
 
 	NSArray<NSString *> *expected = @[@"1158.38", @"-1158.38", @"0", wide, fraction];
+	NSArray<NSNumber *> *expectedScales = @[@2, @2, @2, @0, @30];
 	for (NSUInteger col = 0; col < expected.count; col++) {
 		id value = [table objectAtRow:0 column:col];
 		XCTAssertTrue([value isKindOfClass:[NSDecimalNumber class]], @"column %lu: %@", (unsigned long)col, [value class]);
 		XCTAssertEqualObjects(MADDecimalCanonicalString([(NSDecimalNumber *)value stringValue]), expected[col], @"column %lu", (unsigned long)col);
+		MADDataColumn *column = table.columns[table.columnKeys[col]];
+		XCTAssertEqual(column.dataPercision, expectedScales[col].intValue, @"column %lu keeps its declared scale", (unsigned long)col);
 	}
 
 	// More than 38 significant digits cannot be held by NSDecimalNumber; the fetch

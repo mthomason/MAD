@@ -16,6 +16,7 @@
 #import <MADMySQL/MADMySQL.h>
 
 #import <MADFoundation/MADDataType.h>
+#import <MADFoundation/MADDataColumn.h>
 
 #import "MADDataTypeMySQL.h"
 #import "MADDatabaseMySQL.h"
@@ -32,6 +33,11 @@
 @interface MADDatabaseMySQL (MADMySQLTestsInternal)
 + (NSError *)errorCouldNotGetCredientals;
 - (NSString *)domain;
+@end
+
+@interface MADMySQLFetch (MADMySQLTestsInternal)
++ (MADDataColumn *)dataColumnForFieldName:(NSString *)fieldName
+							   mySqlField:(MYSQL_FIELD)myField NS_RETURNS_RETAINED;
 @end
 
 @interface MADMySQLTests : XCTestCase
@@ -323,6 +329,44 @@
 
 - (void)testMySqlTypeForTypeUnknownFallsBack {
 	XCTAssertEqualObjects(@(mySQLTypeForType((enum enum_field_types)12345)), @"Unknown");
+}
+
+// MySQL's wire metadata reports decimals = 31 for FLOAT/DOUBLE as a display hint,
+// not a fixed scale; only DECIMAL/NEWDECIMAL carry a declared scale.
+- (void)testColumnMetadataKeepsDecimalScaleAndLeavesFloatScaleZero {
+	MYSQL_FIELD decimalField;
+	memset(&decimalField, 0, sizeof(decimalField));
+	decimalField.name = (char *)"amount";
+	decimalField.type = MYSQL_TYPE_NEWDECIMAL;
+	decimalField.length = 8;
+	decimalField.decimals = 2;
+	MADDataColumn *decimalColumn = [MADMySQLFetch dataColumnForFieldName:@"amount"
+															 mySqlField:decimalField];
+	XCTAssertEqual(decimalColumn.type, MADDataTypeDecimal);
+	XCTAssertEqual(decimalColumn.dataPercision, 2);
+
+	MYSQL_FIELD doubleField;
+	memset(&doubleField, 0, sizeof(doubleField));
+	doubleField.name = (char *)"ratio";
+	doubleField.type = MYSQL_TYPE_DOUBLE;
+	doubleField.length = 22;
+	doubleField.decimals = 31;
+	MADDataColumn *doubleColumn = [MADMySQLFetch dataColumnForFieldName:@"ratio"
+															mySqlField:doubleField];
+	XCTAssertEqual(doubleColumn.type, MADDataTypeDouble);
+	XCTAssertEqual(doubleColumn.dataPercision, 0,
+				   @"a DOUBLE's 31-decimal display hint is not a declared scale");
+
+	MYSQL_FIELD floatField;
+	memset(&floatField, 0, sizeof(floatField));
+	floatField.name = (char *)"factor";
+	floatField.type = MYSQL_TYPE_FLOAT;
+	floatField.length = 12;
+	floatField.decimals = 31;
+	MADDataColumn *floatColumn = [MADMySQLFetch dataColumnForFieldName:@"factor"
+														   mySqlField:floatField];
+	XCTAssertEqual(floatColumn.type, MADDataTypeFloat);
+	XCTAssertEqual(floatColumn.dataPercision, 0);
 }
 
 #pragma mark - Connection failure paths (no server required)

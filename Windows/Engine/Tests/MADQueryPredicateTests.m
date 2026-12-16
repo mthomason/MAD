@@ -21,6 +21,7 @@
 #import <MADFoundation/MADDataType.h>
 #import <MADAPI/MADQuery.h>
 #import <MADAPI/MADDatabaseField.h>
+#import <MADSqlite3/MADDatabaseSqlite3.h>
 
 #import "MADMock.h"
 #import <MAD/MADQueryPredicate.h>
@@ -174,9 +175,38 @@ static void testMultiplePredicatesAreJoinedWithAnd(void) {
 	MAD_PASS([sql containsString:@" AND \n"], "the predicates are joined with AND");
 }
 
+static void testSQLiteDecimalPredicateUsesExactDecimalComparison(void) {
+	RptqStoreContext *context = inMemoryContext();
+	RptqDocument *document = [RptqDocument newDocumentForManagedObjectContext:context];
+	RptqQueryField *left = queryFieldNamed(@"Amount", MADDataTypeDecimal, @"Invoice", context, document);
+	RptqQueryPredicate *predicate = predicateInContext(context, left, nil, @"12345678901234.5678", MADPredicateOperatorGreaterThan);
+
+	MADQueryPredicate *builder = [[MADQueryPredicate alloc] initWithQueryPredicates:[NSSet setWithObject:predicate]
+																		andDatabase:[[MADDatabaseSqlite3 alloc] init]];
+	MAD_PASS_EQUAL(builder.sql,
+				   @"\nWHERE\n\t(mad_decimal_compare(\"Invoice0\".\"Amount\", '12345678901234.5678') > 0)",
+				   "a SQLite decimal value predicate compares through mad_decimal_compare");
+}
+
+static void testSQLiteDecimalFieldToFieldPredicateUsesExactDecimalComparison(void) {
+	RptqStoreContext *context = inMemoryContext();
+	RptqDocument *document = [RptqDocument newDocumentForManagedObjectContext:context];
+	RptqQueryField *left = queryFieldNamed(@"Amount", MADDataTypeDecimal, @"Invoice", context, document);
+	RptqQueryField *right = queryFieldNamed(@"Amount", MADDataTypeDecimal, @"Customer", context, document);
+	RptqQueryPredicate *predicate = predicateInContext(context, left, right, nil, MADPredicateOperatorEqual);
+
+	MADQueryPredicate *builder = [[MADQueryPredicate alloc] initWithQueryPredicates:[NSSet setWithObject:predicate]
+																		andDatabase:[[MADDatabaseSqlite3 alloc] init]];
+	MAD_PASS_EQUAL(builder.sql,
+				   @"\nWHERE\n\t(mad_decimal_compare(\"Invoice0\".\"Amount\", \"Customer0\".\"Amount\") = 0)",
+				   "a SQLite field-to-field decimal predicate compares through mad_decimal_compare");
+}
+
 MAD_TEST_MAIN("MADQueryPredicateTests",
 	MAD_TEST(testEmptyPredicateSetProducesNoWhereClause),
 	MAD_TEST(testFieldToFieldPredicateQualifiesBothSides),
 	MAD_TEST(testStringValuePredicateIsQuoted),
 	MAD_TEST(testNumericValuePredicateIsBare),
-	MAD_TEST(testMultiplePredicatesAreJoinedWithAnd));
+	MAD_TEST(testMultiplePredicatesAreJoinedWithAnd),
+	MAD_TEST(testSQLiteDecimalPredicateUsesExactDecimalComparison),
+	MAD_TEST(testSQLiteDecimalFieldToFieldPredicateUsesExactDecimalComparison));

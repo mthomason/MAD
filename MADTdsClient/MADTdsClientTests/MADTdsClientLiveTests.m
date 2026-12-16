@@ -396,6 +396,8 @@
 	XCTAssertEqual(table.columns[keys[2]].type, MADDataTypeFloat);
 	// DECIMAL arrives as SYBDECIMAL, is rewritten to SYBNUMERIC, and so maps to Decimal.
 	XCTAssertEqual(table.columns[keys[3]].type, MADDataTypeDecimal);
+	XCTAssertEqual(table.columns[keys[3]].dataPercision, 2,
+				   @"the result metadata carries the declared scale through dbcoltypeinfo()");
 	// MONEY arrives as SYBMONEY, which is mapped directly. SMALLMONEY is the one that
 	// arrives as SYBMONEY4 and needs the rewrite; see the test below.
 	XCTAssertEqual(table.columns[keys[4]].type, MADDataTypeFloat);
@@ -805,6 +807,8 @@ static NSDateComponents *MADUTCComponents(NSDate *date) {
 
 	XCTAssertNotNil(byName[@"Weight"], @"Expected a Weight column on SalesLT.Product");
 	XCTAssertEqual(byName[@"Weight"].fieldType, MADDataTypeDecimal);
+	XCTAssertEqual(byName[@"Weight"].decimals, 2);
+	XCTAssertEqual(byName[@"Weight"].width, 8, @"a DECIMAL(8,2) reports its declared precision, not its 5-byte storage width");
 
 	XCTAssertNotNil(byName[@"ThumbNailPhoto"], @"Expected a ThumbNailPhoto column");
 	XCTAssertEqual(byName[@"ThumbNailPhoto"].fieldType, MADDataTypeBlob);
@@ -829,10 +833,13 @@ static NSDateComponents *MADUTCComponents(NSDate *date) {
 	if ([table numberOfColumns] != 5u) return;
 
 	NSArray<NSString *> *expected = @[@"1158.38", @"-1158.38", @"0", wide, fraction];
+	NSArray<NSNumber *> *expectedScales = @[@2, @2, @2, @0, @38];
 	for (NSUInteger col = 0; col < expected.count; col++) {
 		id value = [table objectAtRow:0 column:col];
 		XCTAssertTrue([value isKindOfClass:[NSDecimalNumber class]], @"column %lu: %@", (unsigned long)col, [value class]);
 		XCTAssertEqualObjects(MADDecimalCanonicalString([(NSDecimalNumber *)value stringValue]), expected[col], @"column %lu", (unsigned long)col);
+		MADDataColumn *column = table.columns[table.columnKeys[col]];
+		XCTAssertEqual(column.dataPercision, expectedScales[col].intValue, @"column %lu keeps its declared scale", (unsigned long)col);
 	}
 }
 

@@ -388,6 +388,7 @@ static void testSelectColumnMetadataForScalars(void) {
 	MAD_PASS(table.columns[keys[2]].type == MADDataTypeFloat, "FLOAT is Float");
 	// DECIMAL arrives as SYBDECIMAL, is rewritten to SYBNUMERIC, and so maps to Decimal.
 	MAD_PASS(table.columns[keys[3]].type == MADDataTypeDecimal, "DECIMAL is Decimal");
+	MAD_PASS(table.columns[keys[3]].dataPercision == 2, "the result metadata carries the declared scale");
 	// MONEY arrives as SYBMONEY, which is mapped directly. SMALLMONEY is the one that
 	// arrives as SYBMONEY4 and needs the rewrite; see the test below.
 	MAD_PASS(table.columns[keys[4]].type == MADDataTypeFloat, "MONEY is Float");
@@ -789,6 +790,8 @@ static void testFieldsForTableMapsDecimalAndBinary(void) {
 
 	MAD_PASS(byName[@"Weight"] != nil, "the Weight column is present");
 	MAD_PASS(byName[@"Weight"].fieldType == MADDataTypeDecimal, "Weight is Decimal");
+	MAD_PASS(byName[@"Weight"].decimals == 2, "Weight keeps its declared scale");
+	MAD_PASS(byName[@"Weight"].width == 8, "DECIMAL(8,2) reports its declared precision, not its storage width");
 
 	MAD_PASS(byName[@"ThumbNailPhoto"] != nil, "the ThumbNailPhoto column is present");
 	MAD_PASS(byName[@"ThumbNailPhoto"].fieldType == MADDataTypeBlob, "ThumbNailPhoto is Blob");
@@ -818,12 +821,15 @@ static void testSelectPreservesExactDecimalValues(void) {
 	if ([table numberOfColumns] != 5u) return;
 
 	NSArray<NSString *> *expected = @[@"1158.38", @"-1158.38", @"0", wide, fraction];
+	NSArray<NSNumber *> *expectedScales = @[@2, @2, @2, @0, @38];
 	for (NSUInteger col = 0; col < expected.count; col++) {
 		id value = [table objectAtRow:0 column:col];
 		MAD_PASS([value isKindOfClass:[NSDecimalNumber class]], "column %lu is an NSDecimalNumber",
 				 (unsigned long)col);
 		MAD_PASS_EQUAL(MADDecimalCanonicalString([(NSDecimalNumber *)value stringValue]), expected[col], "column %lu keeps its digits",
 					   (unsigned long)col);
+		MADDataColumn *column = table.columns[table.columnKeys[col]];
+		MAD_PASS(column.dataPercision == expectedScales[col].intValue, "column %lu keeps its declared scale", (unsigned long)col);
 	}
 }
 

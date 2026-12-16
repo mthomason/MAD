@@ -157,6 +157,25 @@ static BOOL MADSQLiteDecimalAggregateValue(sqlite3_value *value,
 	return YES;
 }
 
+static void MADSQLiteDecimalCompareFunc(sqlite3_context *context, int count, sqlite3_value **values) {
+	if (count < 2 || sqlite3_value_type(values[0]) == SQLITE_NULL ||
+		sqlite3_value_type(values[1]) == SQLITE_NULL) {
+		sqlite3_result_null(context);
+		return;
+	}
+	NSString *left = nil;
+	NSString *right = nil;
+	NSString *failure = nil;
+	if (!MADSQLiteDecimalAggregateValue(values[0], &left, &failure) ||
+		!MADSQLiteDecimalAggregateValue(values[1], &right, &failure)) {
+		sqlite3_result_error(context, (failure ?: @"The value is not a representable exact decimal.").UTF8String, -1);
+		return;
+	}
+	NSComparisonResult comparison = MADDecimalStringCompare(left, right);
+	sqlite3_result_int(context, comparison == NSOrderedAscending ? -1 :
+							  comparison == NSOrderedDescending ? 1 : 0);
+}
+
 static NSMutableDictionary *MADSQLiteDecimalAggregateState(sqlite3_context *context) {
 	void **slot = sqlite3_aggregate_context(context, (int)sizeof(void *));
 	if (slot == NULL) return nil;
@@ -724,6 +743,9 @@ static void MADDatabaseSqlite3ParseTypeWidthScale(NSString *typeText, int64_t *o
 									SQLITE_UTF8, (void *)1, NULL,
 									MADSQLiteDecimalMinMaxStep, MADSQLiteDecimalMinMaxFinal) == SQLITE_OK;
 		NSAssert(databaseOpen, @"Error: failed to create mad_decimal_max: '%s, %s'.", __PRETTY_FUNCTION__, sqlite3_errmsg((struct sqlite3 *)_database));
+		databaseOpen = sqlite3_create_function((struct sqlite3 *)_database, "mad_decimal_compare", 2,
+									SQLITE_UTF8, NULL, MADSQLiteDecimalCompareFunc, NULL, NULL) == SQLITE_OK;
+		NSAssert(databaseOpen, @"Error: failed to create mad_decimal_compare: '%s, %s'.", __PRETTY_FUNCTION__, sqlite3_errmsg((struct sqlite3 *)_database));
 		
 #ifdef MAD_MTDatabaseSqlite3_DEBUG
 #warning Tracing enabled
@@ -1600,8 +1622,17 @@ static void MADSqlite3LogBindViolation(MADDataType datatype, Class valueClass) {
 
 		case MADDataTypeNumber:
 		case MADDataTypeDouble:
-		case MADDataTypeDecimal:
 			columnValue = [[NSNumber alloc] initWithDouble: sqlite3_column_double(statement, columnCounter)];
+			break;
+
+		case MADDataTypeDecimal:
+			// Exact decimal storage is TEXT; a cast through sqlite3_column_double
+			// would lose digits (and turn huge values into infinity).  Use the
+			// declared-type reader so canonical text becomes NSDecimalNumber and
+			// legacy numeric storage stays NSNumber.
+			columnValue = [self databaseResultValue:statement
+									   columnNumber:columnCounter
+										   dataType:MADDataTypeDecimal];
 			break;
 
 		case MADDataTypeBit:
@@ -2246,10 +2277,15 @@ void mad_sqlite3Err(int rc, const char **errName, const char **errMsg) {
 			
 		case MADDataTypeNumber:
 		case MADDataTypeDouble:
-		case MADDataTypeDecimal:
 			columnValue = [[NSNumber alloc] initWithDouble: sqlite3_column_double(statement, columnCounter)];
 			break;
-			
+
+		case MADDataTypeDecimal:
+			columnValue = [self databaseResultValue:statement
+									   columnNumber:columnCounter
+										   dataType:MADDataTypeDecimal];
+			break;
+
 		case MADDataTypeBit:
 		case MADDataTypeVarChar:
 		case MADDataTypeString:

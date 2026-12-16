@@ -22,6 +22,7 @@
 #import <XCTest/XCTest.h>
 
 #import <MADFoundation/MADDataType.h>
+#import <Foundation/NSDecimalNumber.h>
 
 #import "MADDatabaseSqlite3.h"
 #import "sqlite3.h"
@@ -129,6 +130,34 @@
 													 forColumnNumber:4
 															withType:MADDataTypeNull];
 	XCTAssertEqual(nullType, [NSNull null]);
+}
+
+#pragma mark - Declared-type factory, exact decimal
+
+- (void)testCastFactoryReadsExactDecimalTextWithoutDoubleRounding {
+	sqlite3 *database = NULL;
+	sqlite3_stmt *statement = NULL;
+	XCTAssertEqual(sqlite3_open(":memory:", &database), SQLITE_OK);
+	XCTAssertEqual(sqlite3_exec(database,
+		"CREATE TABLE d (v TEXT);"
+		"INSERT INTO d VALUES ('1234567890123456789012345678.0123456789'), ('not-a-number');",
+		NULL, NULL, NULL), SQLITE_OK);
+	XCTAssertEqual(sqlite3_prepare_v2(database, "SELECT v FROM d", -1, &statement, NULL), SQLITE_OK);
+	XCTAssertEqual(sqlite3_step(statement), SQLITE_ROW);
+	NSObject *exact = (NSObject *)[MADDatabaseSqlite3 databaseResultValueCast:statement
+															  forColumnNumber:0
+																	 withType:MADDataTypeDecimal];
+	XCTAssertTrue([exact isKindOfClass:[NSDecimalNumber class]], @"exact decimal cast gave %@", [exact class]);
+	XCTAssertEqualObjects(MADDecimalCanonicalString([(NSDecimalNumber *)exact stringValue]),
+						  @"1234567890123456789012345678.0123456789");
+	XCTAssertEqual(sqlite3_step(statement), SQLITE_ROW);
+	NSObject *malformed = (NSObject *)[MADDatabaseSqlite3 databaseResultValueCast:statement
+																   forColumnNumber:0
+																		  withType:MADDataTypeDecimal];
+	XCTAssertTrue([malformed isKindOfClass:[NSString class]], @"malformed decimal text must not become a number");
+	XCTAssertEqualObjects(malformed, @"not-a-number");
+	sqlite3_finalize(statement);
+	sqlite3_close(database);
 }
 
 #pragma mark - Declared-type factory, date/time fall-through

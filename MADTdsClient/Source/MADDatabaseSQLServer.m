@@ -612,7 +612,19 @@ int err_handler(DBPROCESS *dbproc, int severity, int dberr, int oserr, char *dbe
 						
 						columnIndexOfTypeNumber = [[NSNumber alloc] initWithInt: index];
 						columnLen = [[NSNumber alloc] initWithInt: columnLength];
-						columPercision = [[NSNumber alloc] initWithInt: -1];
+						// Exact DECIMAL/NUMERIC results carry their declared scale in the
+						// TDS column metadata; FreeTDS exposes it through dbcoltypeinfo().
+						// Without it the result column reported no scale, so a DECIMAL(18,4)
+						// value 40.00 was emitted as "40" and 0.0001 kept only its written
+						// digits instead of the column's scale.
+						int declaredScale = -1;
+						if (columnType == SYBNUMERIC) {
+							DBTYPEINFO *typeInfo = dbcoltypeinfo(dbconn, columnCtr + 1);
+							if (typeInfo != NULL && typeInfo->scale >= 0) {
+								declaredScale = (int)typeInfo->scale;
+							}
+						}
+						columPercision = [[NSNumber alloc] initWithInt: declaredScale];
 						
 						NSMutableDictionary *columnDictionary = [[NSMutableDictionary alloc] initWithCapacity: 7];
 						[columnDictionary setObject:columnTypeNumber forKey:MTDatabaseColumnTypeId];
@@ -639,7 +651,7 @@ int err_handler(DBPROCESS *dbproc, int severity, int dberr, int oserr, char *dbe
 																 dataLen: columnNumberBytes
 															 indexOfType: index
 																  length: columnLength
-															   percision: -1
+															   percision: (int32_t)declaredScale
 															  nativeType: (int16_t)columnType];
 						[datatable addColumn:dataColumn];
 						[colmunHolder addObject:columnDictionary];
@@ -2292,7 +2304,11 @@ int err_handler(DBPROCESS *dbproc, int severity, int dberr, int oserr, char *dbe
 						// which is why the old code looked like it worked).
 						databaseField.fieldTypeNative = [MADDatabaseSQLServer dataTypeForSystemTypeId:typeBind];
 						databaseField.fieldType = databaseField.fieldTypeNative;
-						databaseField.width = (int64_t)lengthBind;
+						// sys.columns.max_length is the binary storage width (9 bytes for
+						// DECIMAL(18,4)); for exact decimal/numeric columns the declared
+						// precision is the meaningful width, as it is on the other drivers.
+						BOOL exactDecimalType = (typeBind == 106 || typeBind == 108);
+						databaseField.width = (int64_t)(exactDecimalType ? percisionBind : lengthBind);
 						databaseField.decimals = (int16_t)scaleBind;
 						databaseField.primaryKey = 0;
 						

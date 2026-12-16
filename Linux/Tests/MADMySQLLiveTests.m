@@ -1075,12 +1075,15 @@ static void testFetchPreservesExactDecimalValuesAndRejectsOutOfRange(void) {
 	MAD_PASS([table numberOfColumns] == 5u, "five columns returned");
 
 	NSArray<NSString *> *expected = @[@"1158.38", @"-1158.38", @"0", wide, fraction];
+	NSArray<NSNumber *> *expectedScales = @[@2, @2, @2, @0, @30];
 	for (NSUInteger col = 0; col < expected.count; col++) {
 		id value = [table objectAtRow:0 column:col];
 		MAD_PASS([value isKindOfClass:[NSDecimalNumber class]], "column %lu is an NSDecimalNumber",
 				 (unsigned long)col);
 		MAD_PASS_EQUAL(MADDecimalCanonicalString([(NSDecimalNumber *)value stringValue]), expected[col], "column %lu keeps its digits",
 					   (unsigned long)col);
+		MADDataColumn *column = table.columns[table.columnKeys[col]];
+		MAD_PASS(column.dataPercision == expectedScales[col].intValue, "column %lu keeps its declared scale", (unsigned long)col);
 	}
 
 	NSArray<NSString *> *outOfRange = @[

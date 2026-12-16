@@ -731,7 +731,11 @@ char *mySqlTypeForBindingAtPosition(MYSQL_BIND *bindings, int position) {
 	dataColumn.fieldName = fieldName;
 	dataColumn.nativeType = (int16_t)myField.type;
 	dataColumn.dataLength = (int64_t)myField.length;
-	dataColumn.dataPercision = (int32_t)myField.decimals;
+	// Only DECIMAL/NEWDECIMAL carry a declared scale in the wire metadata.
+	// MySQL reports decimals = 31 for FLOAT/DOUBLE as a 31-decimal display hint;
+	// treating that as a fixed scale pads every approximate value to 31 places.
+	BOOL decimalScale = (myField.type == MYSQL_TYPE_DECIMAL || myField.type == MYSQL_TYPE_NEWDECIMAL);
+	dataColumn.dataPercision = decimalScale ? (int32_t)myField.decimals : 0;
 	dataColumn.primaryKey = IS_PRI_KEY(myField.flags);
 	dataColumn.type = [MADDataTypeMySQL dataTypeForNativeType:myField.type];
 	// A TEXT column and a BLOB column share the blob-ish protocol types; the

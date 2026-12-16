@@ -590,6 +590,43 @@ static void testExecuteSQLPreservesExactNumericValues(void) {
 	[db closeConnection:session];
 }
 
+static void testExecuteSQLRejectsNonFiniteFloatValuesAndKeepsSessionHealthy(void) {
+	REQUIRE_SERVER();
+	MADDatabasePostgres *db = nil;
+	MADPostgresConnection *session = openSessionWithDatabase(&db);
+
+	NSArray<NSString *> *nonFiniteSQL = @[
+		@"SELECT CAST('NaN' AS DOUBLE PRECISION) AS bad",
+		@"SELECT CAST('Infinity' AS REAL) AS bad",
+		@"SELECT CAST('-Infinity' AS DOUBLE PRECISION) AS bad",
+	];
+	for (NSString *badSQL in nonFiniteSQL) {
+		MADDataTable *bad = [[MADDataTableVirtual alloc] initWithId:2];
+		NSError *badError = nil;
+		BOOL badOK = [db executeSQL:badSQL
+						  fieldKeys:nil
+					   onConnection:session
+					intoResultTable:bad
+						  withError:&badError];
+		MAD_PASS(!badOK, "non-finite float is rejected");
+		MAD_PASS(badError != nil, "rejection carries an error");
+		MAD_PASS(badError.code == 4534, "rejection uses the numeric error code");
+		MAD_PASS([badError.localizedDescription containsString:@"not a finite number"],
+				 "the rejection explains the non-finite float");
+		MAD_PASS([bad numberOfRows] == 0u, "rejection yields no rows");
+	}
+
+	MADDataTable *health = [[MADDataTableVirtual alloc] initWithId:3];
+	NSError *healthError = nil;
+	BOOL healthy = [db executeSQL:@"SELECT 42 AS answer" fieldKeys:nil onConnection:session
+				   intoResultTable:health withError:&healthError];
+	MAD_PASS(healthy, "session survives a rejected float");
+	MAD_PASS(healthError == nil, "health query reports no error");
+	MAD_PASS_EQUAL([health objectAtRow:0 column:0], @42, "health query returns 42");
+
+	[db closeConnection:session];
+}
+
 static void testQueryCancellationInterruptsInFlightQueryAndKeepsSessionHealthy(void) {
 	REQUIRE_SERVER();
 	MADDatabasePostgres *db = nil;
@@ -714,5 +751,6 @@ MAD_TEST_MAIN("MADPostgresLiveTests",
 	MAD_TEST(testExecuteQueryViaDelegateCredentials),
 	MAD_TEST(testExecuteSQLAllPostgresDataTypesRoundTrip),
 	MAD_TEST(testExecuteSQLPreservesExactNumericValues),
+	MAD_TEST(testExecuteSQLRejectsNonFiniteFloatValuesAndKeepsSessionHealthy),
 	MAD_TEST(testQueryCancellationInterruptsInFlightQueryAndKeepsSessionHealthy),
 	MAD_TEST(testQueryCancellationBeforeStartFailsWithoutTouchingTheSession));

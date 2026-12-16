@@ -370,6 +370,11 @@ static NSString *MADPostgresCanonicalTemporalString(const char *cStr) {
 		case MADDataTypeDouble: {
 			NSString *str = [[NSString alloc] initWithUTF8String:cStr];
 			if (str == nil) return [NSNull null];
+			if (MADDecimalStringIsNonFinite(str)) {
+				// Keep the server's token so a direct caller can refuse it rather
+				// than having the character filter turn NaN/Infinity into zero.
+				return str;
+			}
 			// PostgreSQL money values format with a currency symbol and thousands
 			// separators (e.g. "$1,234.50"); strip those before strtod.
 			NSMutableString *clean = [[NSMutableString alloc] initWithCapacity:str.length];
@@ -909,12 +914,31 @@ intoResultTable:(id <MADDataTableWriting>)dataTable
 					MADDataType colType = (MADDataType)columnTypes[(NSUInteger)col].shortValue;
 					BOOL isNull = PQgetisnull(res, row, col) != 0;
 					const char *cVal = isNull ? NULL : PQgetvalue(res, row, col);
-					if (!isNull && (colType == MADDataTypeDecimal || colType == MADDataTypeNumber) &&
-						cVal != NULL && !MADDecimalStringIsNonFinite([NSString stringWithUTF8String:cVal])) {
+					if (!isNull && cVal != NULL &&
+						(colType == MADDataTypeDecimal || colType == MADDataTypeNumber)) {
 						NSString *source = [[NSString alloc] initWithUTF8String:cVal];
-						if (source == nil || MADDecimalCanonicalString(source) == nil) {
+						if (source != nil && !MADDecimalStringIsNonFinite(source) &&
+							MADDecimalCanonicalString(source) == nil) {
 							NSString *description = [NSString stringWithFormat:
 								@"The numeric value for column '%@' is outside the supported exact decimal range.", key];
+							decimalError = [NSError errorWithDomain:[self domain]
+															   code:4534
+														   userInfo:@{
+								NSLocalizedDescriptionKey : description,
+								NSLocalizedFailureReasonErrorKey : description,
+							}];
+							break;
+						}
+					}
+					if (!isNull && cVal != NULL &&
+						(colType == MADDataTypeFloat || colType == MADDataTypeDouble)) {
+						NSString *source = [[NSString alloc] initWithUTF8String:cVal];
+						if (source != nil && MADDecimalStringIsNonFinite(source)) {
+							// A Float column binds through double, which cannot carry NaN or
+							// infinity without some layer turning it into NULL or zero.  Refuse
+							// the value explicitly rather than materializing a wrong number.
+							NSString *description = [NSString stringWithFormat:
+								@"The floating-point value for column '%@' is not a finite number.", key];
 							decimalError = [NSError errorWithDomain:[self domain]
 															   code:4534
 														   userInfo:@{

@@ -614,6 +614,42 @@
 	[db closeConnection:session];
 }
 
+- (void)testExecuteSQLRejectsNonFiniteFloatValuesAndKeepsSessionHealthy {
+	[self requireServer];
+	MADDatabasePostgres *db = nil;
+	MADPostgresConnection *session = [self openSessionWithDatabase:&db];
+
+	NSArray<NSString *> *nonFiniteSQL = @[
+		@"SELECT CAST('NaN' AS DOUBLE PRECISION) AS bad",
+		@"SELECT CAST('Infinity' AS REAL) AS bad",
+		@"SELECT CAST('-Infinity' AS DOUBLE PRECISION) AS bad",
+	];
+	for (NSString *badSQL in nonFiniteSQL) {
+		MADDataTable *bad = [[MADDataTableVirtual alloc] initWithId:2];
+		NSError *badError = nil;
+		BOOL badOK = [db executeSQL:badSQL
+						  fieldKeys:nil
+					   onConnection:session
+					intoResultTable:bad
+						  withError:&badError];
+		XCTAssertFalse(badOK, @"%@ should be rejected", badSQL);
+		XCTAssertNotNil(badError);
+		XCTAssertEqual(badError.code, 4534);
+		XCTAssertTrue([badError.localizedDescription containsString:@"not a finite number"]);
+		XCTAssertEqual([bad numberOfRows], 0u);
+	}
+
+	MADDataTable *health = [[MADDataTableVirtual alloc] initWithId:3];
+	NSError *healthError = nil;
+	BOOL healthy = [db executeSQL:@"SELECT 42 AS answer" fieldKeys:nil onConnection:session
+				   intoResultTable:health withError:&healthError];
+	XCTAssertTrue(healthy, @"session should survive a rejected float: %@", healthError);
+	XCTAssertNil(healthError);
+	XCTAssertEqualObjects([health objectAtRow:0 column:0], @42);
+
+	[db closeConnection:session];
+}
+
 - (void)testQueryCancellationInterruptsInFlightQueryAndKeepsSessionHealthy {
 	[self requireServer];
 	MADDatabasePostgres *db = nil;

@@ -1126,4 +1126,45 @@
 						  @"a genuine NULL stays NULL");
 }
 
+- (void)testDecimalCompareScalarIsExactNullSafeAndRejectsMalformedText {
+	MADDatabaseSqlite3 *database = [self makeOpenDatabase];
+	sqlite3 *handle = (sqlite3 *)[database databaseHandle];
+	XCTAssertTrue(handle != NULL);
+	XCTAssertEqual(sqlite3_exec(handle,
+		"CREATE TABLE decimal_compare (id INTEGER, a TEXT, b TEXT);"
+		"INSERT INTO decimal_compare VALUES "
+		"(1, '40.00', '40'), (2, '2', '10'), (3, '-10', '2'), "
+		"(4, '0.1', '0.10'), (5, '-0.00', '0'), "
+		"(6, '12345678901234567890123456789012345678', '12345678901234567890123456789012345677'), "
+		"(7, NULL, '1');",
+		NULL, NULL, NULL), SQLITE_OK);
+
+	sqlite3_stmt *statement = NULL;
+	XCTAssertEqual(sqlite3_prepare_v2(handle,
+		"SELECT id, mad_decimal_compare(a, b) FROM decimal_compare ORDER BY id", -1, &statement, NULL), SQLITE_OK);
+	NSArray<NSNumber *> *expected = @[@0, @(-1), @(-1), @0, @0, @1];
+	for (NSUInteger i = 0; i < expected.count; i++) {
+		XCTAssertEqual(sqlite3_step(statement), SQLITE_ROW);
+		XCTAssertEqualObjects(@(sqlite3_column_int(statement, 1)), expected[i], @"row %lu", (unsigned long)i);
+	}
+	XCTAssertEqual(sqlite3_step(statement), SQLITE_ROW);
+	XCTAssertEqual(sqlite3_column_type(statement, 1), SQLITE_NULL, @"NULL operand yields NULL");
+	XCTAssertEqual(sqlite3_step(statement), SQLITE_DONE);
+	sqlite3_finalize(statement);
+
+	for (NSString *malformed in @[@"not-a-number", @""]) {
+		XCTAssertEqual(sqlite3_prepare_v2(handle, "SELECT mad_decimal_compare(?, '1')", -1, &statement, NULL), SQLITE_OK);
+		sqlite3_bind_text(statement, 1, malformed.UTF8String, -1, SQLITE_TRANSIENT);
+		XCTAssertEqual(sqlite3_step(statement), SQLITE_ERROR, @"malformed decimal '%@' is refused", malformed);
+		XCTAssertTrue([@(sqlite3_errmsg(handle)) containsString:@"exact decimal"],
+					  @"the error describes the decimal failure: %@", @(sqlite3_errmsg(handle)));
+		sqlite3_finalize(statement);
+	}
+
+	XCTAssertEqual(sqlite3_prepare_v2(handle, "SELECT mad_decimal_compare(40, 40.0)", -1, &statement, NULL), SQLITE_OK);
+	XCTAssertEqual(sqlite3_step(statement), SQLITE_ROW);
+	XCTAssertEqual(sqlite3_column_int(statement, 0), 0, @"integer and real operands compare numerically");
+	sqlite3_finalize(statement);
+}
+
 @end

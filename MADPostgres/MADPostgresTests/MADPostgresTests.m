@@ -288,6 +288,12 @@
 
 	NSNumber *moneyVal = [MADDatabasePostgres objectValueForCString:"$1,234.50" isNull:NO dataType:MADDataTypeFloat];
 	XCTAssertEqualWithAccuracy(moneyVal.doubleValue, 1234.50, 0.0001);
+	XCTAssertEqualObjects([MADDatabasePostgres objectValueForCString:"NaN" isNull:NO dataType:MADDataTypeFloat],
+						  @"NaN", @"non-finite float text keeps its token instead of becoming zero");
+	XCTAssertEqualObjects([MADDatabasePostgres objectValueForCString:"Infinity" isNull:NO dataType:MADDataTypeFloat],
+						  @"Infinity", @"infinite float text keeps its token");
+	XCTAssertEqualObjects([MADDatabasePostgres objectValueForCString:"-Infinity" isNull:NO dataType:MADDataTypeDouble],
+						  @"-Infinity", @"negative infinite double text keeps its token");
 
 	NSDecimalNumber *decVal = [MADDatabasePostgres objectValueForCString:"99.95" isNull:NO dataType:MADDataTypeDecimal];
 	XCTAssertEqualObjects(decVal, [NSDecimalNumber decimalNumberWithString:@"99.95"]);
