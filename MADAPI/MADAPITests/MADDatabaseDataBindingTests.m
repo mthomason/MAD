@@ -11,9 +11,11 @@
 //
 
 #import <XCTest/XCTest.h>
+#import <Foundation/NSException.h>
 
 #import <MADFoundation/MADDataType.h>
 #import <MADAPI/MADDatabaseDataBinding.h>
+#include <limits.h>
 
 @interface MADDatabaseDataBindingTests : XCTestCase
 @end
@@ -457,6 +459,211 @@
 	XCTAssertEqualObjects(decoded.value, @"hello");
 	XCTAssertEqual(decoded.datatype, MADDataTypeString);
 	XCTAssertEqual(decoded.fieldIndex, (NSUInteger)2);
+}
+
+#pragma mark - MADDatabaseParameter
+
+- (void)testDatabaseParameterFactoriesAndNull {
+	MADDatabaseParameter *integer = [MADDatabaseParameter integerParameterWithValue: LLONG_MIN];
+	XCTAssertEqual(integer.kind, MADDatabaseParameterKindInteger);
+	XCTAssertFalse(integer.isNull);
+	XCTAssertEqualObjects(integer.value, @(LLONG_MIN));
+
+	MADDatabaseParameter *decimal = [MADDatabaseParameter decimalParameterWithValue: @"0012.50" precision: 38 scale: 18];
+	XCTAssertEqual(decimal.kind, MADDatabaseParameterKindDecimal);
+	XCTAssertEqual(decimal.precision, (NSUInteger)38);
+	XCTAssertEqual(decimal.scale, (NSUInteger)18);
+	XCTAssertEqualObjects(decimal.value, @"0012.50");
+
+	MADDatabaseParameter *text = [MADDatabaseParameter textParameterWithValue: @"O'Brien"];
+	XCTAssertEqual(text.kind, MADDatabaseParameterKindText);
+	XCTAssertEqualObjects(text.value, @"O'Brien");
+
+	MADDatabaseParameter *flag = [MADDatabaseParameter booleanParameterWithValue: YES];
+	XCTAssertEqual(flag.kind, MADDatabaseParameterKindBoolean);
+	XCTAssertEqualObjects(flag.value, @YES);
+
+	MADDatabaseParameter *date = [MADDatabaseParameter dateParameterWithValue: @"2026-02-28"];
+	MADDatabaseParameter *time = [MADDatabaseParameter timeParameterWithValue: @"23:59:59.125"];
+	MADDatabaseParameter *timestamp = [MADDatabaseParameter timestampParameterWithValue: @"2026-02-28T23:59:59"];
+	MADDatabaseParameter *timestamptz = [MADDatabaseParameter timestamptzParameterWithValue: @"2026-02-28T23:59:59+05:30"];
+	XCTAssertEqual(date.kind, MADDatabaseParameterKindDate);
+	XCTAssertEqual(time.kind, MADDatabaseParameterKindTime);
+	XCTAssertEqual(timestamp.kind, MADDatabaseParameterKindTimestamp);
+	XCTAssertEqual(timestamptz.kind, MADDatabaseParameterKindTimestamptz);
+
+	MADDatabaseParameter *nullValue = [MADDatabaseParameter nullParameterWithKind: MADDatabaseParameterKindDecimal
+																	   precision: 12
+																		   scale: 2];
+	XCTAssertEqual(nullValue.kind, MADDatabaseParameterKindDecimal);
+	XCTAssertTrue(nullValue.isNull);
+	XCTAssertNil(nullValue.value);
+	XCTAssertEqual(nullValue.precision, (NSUInteger)12);
+	XCTAssertEqual(nullValue.scale, (NSUInteger)2);
+
+	MADDatabaseParameter *nilValue = [[MADDatabaseParameter alloc] initWithKind: MADDatabaseParameterKindText
+																		  value: nil
+																	  precision: 0
+																		  scale: 0];
+	XCTAssertTrue(nilValue.isNull);
+	XCTAssertNil(nilValue.value);
+}
+
+- (void)testDatabaseParameterRejectsMismatchedValues {
+	XCTAssertThrowsSpecificNamed([[MADDatabaseParameter alloc] initWithKind: MADDatabaseParameterKindInteger
+																	  value: @"1"
+																  precision: 0
+																	  scale: 0],
+								 NSException, NSInvalidArgumentException);
+	XCTAssertThrowsSpecificNamed([[MADDatabaseParameter alloc] initWithKind: MADDatabaseParameterKindText
+																	  value: @1
+																  precision: 0
+																	  scale: 0],
+								 NSException, NSInvalidArgumentException);
+	XCTAssertThrowsSpecificNamed([[MADDatabaseParameter alloc] initWithKind: (MADDatabaseParameterKind)99
+																	  value: nil
+																  precision: 0
+																	  scale: 0],
+								 NSException, NSInvalidArgumentException);
+}
+
+- (void)testDatabaseParameterRejectsInvalidIntegerAndBooleanValues {
+	XCTAssertThrowsSpecificNamed([[MADDatabaseParameter alloc] initWithKind: MADDatabaseParameterKindInteger
+																	  value: @3.5
+																  precision: 0
+																	  scale: 0],
+								 NSException, NSInvalidArgumentException);
+	XCTAssertThrowsSpecificNamed([[MADDatabaseParameter alloc] initWithKind: MADDatabaseParameterKindInteger
+																	  value: @(1e30)
+																  precision: 0
+																	  scale: 0],
+								 NSException, NSInvalidArgumentException);
+	NSNumber *unsignedMax = [NSNumber numberWithUnsignedLongLong: ULLONG_MAX];
+	XCTAssertThrowsSpecificNamed([[MADDatabaseParameter alloc] initWithKind: MADDatabaseParameterKindInteger
+																	  value: unsignedMax
+																  precision: 0
+																	  scale: 0],
+								 NSException, NSInvalidArgumentException);
+	XCTAssertThrowsSpecificNamed([[MADDatabaseParameter alloc] initWithKind: MADDatabaseParameterKindBoolean
+																	  value: @2
+																  precision: 0
+																	  scale: 0],
+								 NSException, NSInvalidArgumentException);
+	XCTAssertThrowsSpecificNamed([[MADDatabaseParameter alloc] initWithKind: MADDatabaseParameterKindBoolean
+																	  value: @(-1)
+																  precision: 0
+																	  scale: 0],
+								 NSException, NSInvalidArgumentException);
+	XCTAssertThrowsSpecificNamed([[MADDatabaseParameter alloc] initWithKind: MADDatabaseParameterKindBoolean
+																	  value: @0.5
+																  precision: 0
+																	  scale: 0],
+								 NSException, NSInvalidArgumentException);
+
+	MADDatabaseParameter *integralDouble = [[MADDatabaseParameter alloc] initWithKind: MADDatabaseParameterKindInteger
+																				 value: @3.0
+																			 precision: 0
+																				 scale: 0];
+	XCTAssertEqualObjects(integralDouble.value, @3);
+	MADDatabaseParameter *numericTrue = [[MADDatabaseParameter alloc] initWithKind: MADDatabaseParameterKindBoolean
+																			 value: @1
+																		 precision: 0
+																			 scale: 0];
+	MADDatabaseParameter *numericFalse = [[MADDatabaseParameter alloc] initWithKind: MADDatabaseParameterKindBoolean
+																			  value: @0
+																		  precision: 0
+																			  scale: 0];
+	XCTAssertEqualObjects(numericTrue.value, @YES);
+	XCTAssertEqualObjects(numericFalse.value, @NO);
+}
+
+- (void)testDatabaseParameterRejectsInvalidDecimalAndTemporalValues {
+	NSArray<NSString *> *badDecimals = @[
+		@"", @"NaN", @"Inf", @"-Infinity", @"1.2.3", @"12x", @"1 2", @"12\0x",
+	];
+	for (NSString *bad in badDecimals) {
+		XCTAssertThrowsSpecificNamed([MADDatabaseParameter decimalParameterWithValue: bad precision: 10 scale: 2],
+									 NSException, NSInvalidArgumentException);
+	}
+	XCTAssertThrowsSpecificNamed([MADDatabaseParameter decimalParameterWithValue: @"1.5" precision: 39 scale: 0],
+								 NSException, NSInvalidArgumentException);
+	XCTAssertThrowsSpecificNamed([MADDatabaseParameter decimalParameterWithValue: @"1.5" precision: 10 scale: 11],
+								 NSException, NSInvalidArgumentException);
+	XCTAssertThrowsSpecificNamed([MADDatabaseParameter decimalParameterWithValue: @"1.5" precision: 0 scale: 39],
+								 NSException, NSInvalidArgumentException);
+	XCTAssertThrowsSpecificNamed([[MADDatabaseParameter alloc] initWithKind: MADDatabaseParameterKindDecimal
+																	  value: nil
+																  precision: 39
+																	  scale: 0],
+								 NSException, NSInvalidArgumentException);
+	MADDatabaseParameter *noncanonical = [MADDatabaseParameter decimalParameterWithValue: @"+0012.500e-1"
+																			  precision: 10
+																				  scale: 3];
+	XCTAssertEqualObjects(noncanonical.value, @"+0012.500e-1");
+
+	NSArray<NSString *> *badDates = @[
+		@"", @"2026-02-30", @"2026-13-01", @"2026-2-28", @"2026-02-28T00:00:00", @"2026-02-28\0x",
+	];
+	for (NSString *bad in badDates) {
+		XCTAssertThrowsSpecificNamed([MADDatabaseParameter dateParameterWithValue: bad],
+									 NSException, NSInvalidArgumentException);
+	}
+	NSArray<NSString *> *badTimes = @[
+		@"24:00:00", @"23:60:00", @"23:59:60", @"23:59", @"23:59:59.1234567890",
+		@"23:59:59+05:30", @"23:59:59.1\0",
+	];
+	for (NSString *bad in badTimes) {
+		XCTAssertThrowsSpecificNamed([MADDatabaseParameter timeParameterWithValue: bad],
+									 NSException, NSInvalidArgumentException);
+	}
+	NSArray<NSString *> *badTimestamps = @[
+		@"2026-02-28", @"2026-02-30T00:00:00", @"2026-02-28T24:00:00",
+		@"2026-02-28T23:59:59+05:30", @"2026-02-28T23:59:59Z", @"2026-02-28\0T00:00:00",
+	];
+	for (NSString *bad in badTimestamps) {
+		XCTAssertThrowsSpecificNamed([MADDatabaseParameter timestampParameterWithValue: bad],
+									 NSException, NSInvalidArgumentException);
+	}
+	NSArray<NSString *> *badTimestamptz = @[
+		@"2026-02-28T23:59:59", @"2026-02-28T23:59:59+14:30", @"2026-02-28T23:59:59+25:00",
+		@"2026-02-28T23:59:59+05:3", @"2026-02-28T23:59:59\0+05:30", @"2026-02-28T23:59:59+05:30x",
+	];
+	for (NSString *bad in badTimestamptz) {
+		XCTAssertThrowsSpecificNamed([MADDatabaseParameter timestamptzParameterWithValue: bad],
+									 NSException, NSInvalidArgumentException);
+	}
+	MADDatabaseParameter *spaceTimestamp = [MADDatabaseParameter timestampParameterWithValue: @"2026-02-28 23:59:59"];
+	MADDatabaseParameter *zulu = [MADDatabaseParameter timestamptzParameterWithValue: @"2026-02-28T23:59:59.123456789Z"];
+	XCTAssertEqualObjects(spaceTimestamp.value, @"2026-02-28 23:59:59");
+	XCTAssertEqualObjects(zulu.value, @"2026-02-28T23:59:59.123456789Z");
+}
+
+- (void)testDatabaseParameterRejectionDoesNotEchoValue {
+	NSString *secretDecimal = @"SECRET_DECIMAL_VALUE";
+	@try {
+		(void)[MADDatabaseParameter decimalParameterWithValue: secretDecimal precision: 10 scale: 2];
+		XCTFail(@"malformed decimal did not raise");
+	} @catch (NSException *exception) {
+		XCTAssertEqualObjects(exception.name, NSInvalidArgumentException);
+		XCTAssertFalse([exception.reason containsString: secretDecimal]);
+	}
+	NSString *secretTemporal = @"2026-02-30T00:00:00SECRET";
+	@try {
+		(void)[MADDatabaseParameter timestampParameterWithValue: secretTemporal];
+		XCTFail(@"malformed temporal did not raise");
+	} @catch (NSException *exception) {
+		XCTAssertEqualObjects(exception.name, NSInvalidArgumentException);
+		XCTAssertFalse([exception.reason containsString: secretTemporal]);
+	}
+	@try {
+		(void)[[MADDatabaseParameter alloc] initWithKind: MADDatabaseParameterKindInteger
+												   value: @3.5
+											   precision: 0
+												   scale: 0];
+		XCTFail(@"fractional integer did not raise");
+	} @catch (NSException *exception) {
+		XCTAssertFalse([exception.reason containsString: @"3.5"]);
+	}
 }
 
 @end

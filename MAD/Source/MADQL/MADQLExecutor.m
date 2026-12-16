@@ -19,6 +19,7 @@
 #import "MADDatabaseConnection+Constructor.h"
 
 #import <MADAPI/MADDatabase.h>
+#import <MADAPI/MADDatabaseDataBinding.h>
 #import <MADAPI/MADDatabaseDriverRegistry.h>
 #import <MADAPI/MADDatabaseType.h>
 #import <MADAPI/MADDatabaseProtocol.h>
@@ -1350,6 +1351,9 @@ static void MADQLLikeFunc(sqlite3_context *context, int count, sqlite3_value **v
 @property (nonatomic, copy) NSDictionary<NSString *, MADQueryColumn *> *outputColumnsByKey;
 @property (nonatomic, strong, nullable) NSError *error;
 @property (nonatomic, strong, nullable) NSMutableArray<MADQLResolvedParameter *> *localBindings;
+@property (nonatomic) BOOL nativeParameterBinding;
+@property (nonatomic, strong, nullable) NSMutableArray<MADDatabaseParameter *> *sourceBindings;
+@property (nonatomic) NSUInteger sourceParameterIndex;
 @end
 
 @implementation MADQLCompileContext
@@ -1361,6 +1365,7 @@ static void MADQLLikeFunc(sqlite3_context *context, int count, sqlite3_value **v
 @property (copy, nonatomic) NSString *name;
 @property (nonatomic) MADQLParameterTypeKind typeKind;
 @property (nonatomic) MADQueryValueKind kind;
+@property (nonatomic) NSUInteger precision;
 @property (nonatomic) int16_t scale;
 @property (nonatomic) BOOL nullable;
 @property (nonatomic) BOOL offsetAware;
@@ -1637,6 +1642,8 @@ static BOOL MADQLResolveParameterValues(MADQLStatement *statement,
 		parameter.kind = MADQLParameterQueryKind(declaration.typeKind);
 		parameter.scale = declaration.typeKind == MADQLParameterTypeKindDecimal
 			? (int16_t)MIN(declaration.scale, (NSUInteger)38) : 0;
+		parameter.precision = declaration.typeKind == MADQLParameterTypeKindDecimal
+			? MIN(declaration.precision, (NSUInteger)38) : 0;
 		parameter.nullable = declaration.nullable;
 		parameter.offsetAware = declaration.typeKind == MADQLParameterTypeKindTimestamptz;
 		if (raw == nil || [raw isKindOfClass: [NSNull class]]) {
@@ -2290,6 +2297,7 @@ static NSString *MADQLWorkspaceSelectSQL(NSString *tableName,
 	unsigned long long _peakWorkspaceBytes;
 	NSMutableDictionary<NSString *, MADQLResolvedParameter *> *_parametersByFold;
 	BOOL _redactParameterValues;
+	BOOL _forceLiteralSourceParameters;
 	// Set once in the execution entry before the interrupt monitor thread starts,
 	// and read only while the query runs; the thread start orders the value for
 	// the monitor thread.
@@ -2384,6 +2392,7 @@ static NSString *MADQLWorkspaceSelectSQL(NSString *tableName,
 	_peakWorkspaceBytes = 0;
 	[_parametersByFold removeAllObjects];
 	_redactParameterValues = NO;
+	_forceLiteralSourceParameters = NO;
 	_localTableCounter = 0;
 	_deadline = 0;
 }
@@ -2783,6 +2792,47 @@ static NSString *MADQLWorkspaceSelectSQL(NSString *tableName,
 
 - (MADQLResolvedParameter *)resolvedParameterNamed:(NSString *)name {
 	return _parametersByFold[MADQLParameterFold(name)];
+}
+
+- (MADDatabaseParameter *)databaseParameterForResolvedParameter:(MADQLResolvedParameter *)parameter {
+	MADDatabaseParameterKind kind = MADDatabaseParameterKindText;
+	switch (parameter.typeKind) {
+		case MADQLParameterTypeKindInteger: kind = MADDatabaseParameterKindInteger; break;
+		case MADQLParameterTypeKindDecimal: kind = MADDatabaseParameterKindDecimal; break;
+		case MADQLParameterTypeKindText: kind = MADDatabaseParameterKindText; break;
+		case MADQLParameterTypeKindBoolean: kind = MADDatabaseParameterKindBoolean; break;
+		case MADQLParameterTypeKindDate: kind = MADDatabaseParameterKindDate; break;
+		case MADQLParameterTypeKindTime: kind = MADDatabaseParameterKindTime; break;
+		case MADQLParameterTypeKindTimestamp: kind = MADDatabaseParameterKindTimestamp; break;
+		case MADQLParameterTypeKindTimestamptz: kind = MADDatabaseParameterKindTimestamptz; break;
+	}
+	id value = parameter.value;
+	if (value == nil || [value isKindOfClass: [NSNull class]]) {
+		return [MADDatabaseParameter nullParameterWithKind: kind
+												 precision: parameter.precision
+													 scale: (NSUInteger)parameter.scale];
+	}
+	switch (parameter.typeKind) {
+		case MADQLParameterTypeKindInteger:
+			return [MADDatabaseParameter integerParameterWithValue: [(NSNumber *)value longLongValue]];
+		case MADQLParameterTypeKindDecimal:
+			return [MADDatabaseParameter decimalParameterWithValue: (NSString *)value
+														 precision: parameter.precision
+															 scale: (NSUInteger)parameter.scale];
+		case MADQLParameterTypeKindText:
+			return [MADDatabaseParameter textParameterWithValue: (NSString *)value];
+		case MADQLParameterTypeKindBoolean:
+			return [MADDatabaseParameter booleanParameterWithValue: [(NSNumber *)value boolValue]];
+		case MADQLParameterTypeKindDate:
+			return [MADDatabaseParameter dateParameterWithValue: (NSString *)value];
+		case MADQLParameterTypeKindTime:
+			return [MADDatabaseParameter timeParameterWithValue: (NSString *)value];
+		case MADQLParameterTypeKindTimestamp:
+			return [MADDatabaseParameter timestampParameterWithValue: (NSString *)value];
+		case MADQLParameterTypeKindTimestamptz:
+			return [MADDatabaseParameter timestamptzParameterWithValue: (NSString *)value];
+	}
+	return nil;
 }
 
 - (NSString *)sourceSQLLiteralForParameter:(MADQLResolvedParameter *)parameter
@@ -3836,9 +3886,28 @@ static NSString *MADQLWorkspaceSelectSQL(NSString *tableName,
 	}
 	MADQLSourceSession *session = [self sessionForSource: descriptor nodeID: node.nodeID error: error];
 	if (session == nil) return NO;
+	NSMutableArray<MADDatabaseParameter *> *boundParameters = nil;
+	BOOL nativeBinding = NO;
+	BOOL usedLiteralFallback = NO;
 	NSString *sql = [self sourceSQLForNode: node descriptor: descriptor database: session.database
-								connection: session.connection phase: @"execute" error: error];
+								connection: session.connection phase: @"execute"
+								parameters: &boundParameters nativeBinding: &nativeBinding error: error];
 	if (sql == nil) return NO;
+	id<MADDatabaseDataSource> dataSource = session.database;
+	if (nativeBinding && boundParameters.count > 0 &&
+		[dataSource respondsToSelector: @selector(canExecuteSQLWithBoundParameters:parameters:)] &&
+		![dataSource canExecuteSQLWithBoundParameters: sql parameters: boundParameters]) {
+		BOOL previousForce = _forceLiteralSourceParameters;
+		_forceLiteralSourceParameters = YES;
+		boundParameters = nil;
+		nativeBinding = NO;
+		usedLiteralFallback = YES;
+		sql = [self sourceSQLForNode: node descriptor: descriptor database: session.database
+						  connection: session.connection phase: @"execute"
+						  parameters: &boundParameters nativeBinding: &nativeBinding error: error];
+		_forceLiteralSourceParameters = previousForce;
+		if (sql == nil) return NO;
+	}
 	if ([self operationWasCancelled]) {
 		if (error) *error = [self cancellationError];
 		return NO;
@@ -3853,9 +3922,12 @@ static NSString *MADQLWorkspaceSelectSQL(NSString *tableName,
 	NSString *traceSQL = sql;
 	if (_parametersByFold.count > 0) {
 		BOOL previousRedaction = _redactParameterValues;
+		BOOL previousForce = _forceLiteralSourceParameters;
 		_redactParameterValues = YES;
+		_forceLiteralSourceParameters = usedLiteralFallback;
 		NSString *redacted = [self sourceSQLForNode: node descriptor: descriptor database: session.database
 										 connection: session.connection phase: @"execute" error: NULL];
+		_forceLiteralSourceParameters = previousForce;
 		_redactParameterValues = previousRedaction;
 		traceSQL = redacted.length > 0 ? redacted : @"(redacted)";
 	}
@@ -3865,11 +3937,22 @@ static NSString *MADQLWorkspaceSelectSQL(NSString *tableName,
 	sink.sourceName = descriptor.logicalName;
 	sink.expectedSourceColumns = expectedSourceColumns;
 	NSError *executeError = nil;
-	BOOL ok = [session.database executeSQL: sql
-								 fieldKeys: fieldKeys
-							  onConnection: session.connection
-						   intoResultTable: sink
-								 withError: &executeError];
+	BOOL ok = NO;
+	if (nativeBinding && boundParameters.count > 0 &&
+		[dataSource respondsToSelector: @selector(executeSQL:withParameters:fieldKeys:onConnection:intoResultTable:withError:)]) {
+		ok = [dataSource executeSQL: sql
+					 withParameters: boundParameters
+						  fieldKeys: fieldKeys
+					   onConnection: session.connection
+					intoResultTable: sink
+						  withError: &executeError];
+	} else {
+		ok = [session.database executeSQL: sql
+								fieldKeys: fieldKeys
+							 onConnection: session.connection
+						  intoResultTable: sink
+								withError: &executeError];
+	}
 	if (sink.pendingError != nil) {
 		if (error) *error = sink.pendingError;
 		return NO;
@@ -4074,6 +4157,10 @@ static NSString *MADQLWorkspaceSelectSQL(NSString *tableName,
 	context.localTableByInputAlias = @{};
 	context.leafInputByRelation = @{};
 	context.outputColumnsByKey = @{};
+	context.nativeParameterBinding = !_forceLiteralSourceParameters && database != nil &&
+		[database respondsToSelector: @selector(executeSQL:withParameters:fieldKeys:onConnection:intoResultTable:withError:)];
+	context.sourceBindings = [NSMutableArray array];
+	context.sourceParameterIndex = 0;
 	return context;
 }
 
@@ -4306,7 +4393,11 @@ static NSString *MADQLWorkspaceSelectSQL(NSString *tableName,
 					  database:(MADDatabase *)database
 					connection:(id)connection
 						 phase:(NSString *)phase
+					 parameters:(NSMutableArray<MADDatabaseParameter *> * _Nullable * _Nullable)outParameters
+				  nativeBinding:(BOOL * _Nullable)outNativeBinding
 						 error:(NSError **)error {
+	if (outParameters != NULL) *outParameters = nil;
+	if (outNativeBinding != NULL) *outNativeBinding = NO;
 	if (database == nil) return nil;
 	if (node.kind == MADQLBoundNodeKindSyntheticScan) {
 		NSMutableArray<NSString *> *projections = [NSMutableArray array];
@@ -4445,9 +4536,21 @@ static NSString *MADQLWorkspaceSelectSQL(NSString *tableName,
 		if (orderSQL.length > 0) [sql appendFormat: @"\nORDER BY %@", orderSQL];
 		[sql appendString: limit];
 		[sql appendString: @";"];
+		if (outNativeBinding != NULL) *outNativeBinding = context.nativeParameterBinding;
+		if (outParameters != NULL && context.nativeParameterBinding) *outParameters = context.sourceBindings;
 		return sql;
 	}
 	return nil;
+}
+
+- (NSString *)sourceSQLForNode:(MADQLBoundNode *)node
+					descriptor:(MADQLSourceDescriptor *)descriptor
+					  database:(MADDatabase *)database
+					connection:(id)connection
+						 phase:(NSString *)phase
+						 error:(NSError **)error {
+	return [self sourceSQLForNode: node descriptor: descriptor database: database
+					   connection: connection phase: phase parameters: NULL nativeBinding: NULL error: error];
 }
 
 #pragma mark - Local SQL generation
@@ -5565,7 +5668,13 @@ static BOOL MADQLExpressionContainsOffsetAwareTimestamptz(MADQLExpression *expre
 			return [NSString stringWithFormat: @"%@.%@", aliasSQL, fieldSQL];
 		}
 		case MADQLExpressionKindParameter: {
-			if ([context.phase isEqualToString: @"plan"] || _redactParameterValues) return @"?";
+			if ([context.phase isEqualToString: @"plan"] || _redactParameterValues) {
+				if (context.nativeParameterBinding && context.database != nil) {
+					context.sourceParameterIndex += 1;
+					return [context.database sqlParameterPlaceholderForIndex: context.sourceParameterIndex];
+				}
+				return @"?";
+			}
 			MADQLResolvedParameter *parameter = [self resolvedParameterNamed: expression.parameterName];
 			if (parameter == nil) {
 				[self context: context setErrorCode: MADQLErrorReference diagnostic: @"E_REFERENCE"
@@ -5573,6 +5682,15 @@ static BOOL MADQLExpressionContainsOffsetAwareTimestamptz(MADQLExpression *expre
 								  expression.parameterName ?: @""]
 						 reason: @"unknown_parameter"];
 				return nil;
+			}
+			if (context.nativeParameterBinding && context.database != nil) {
+				MADDatabaseParameter *bound = [self databaseParameterForResolvedParameter: parameter];
+				if (bound != nil) {
+					if (context.sourceBindings == nil) context.sourceBindings = [NSMutableArray array];
+					[context.sourceBindings addObject: bound];
+					context.sourceParameterIndex += 1;
+					return [context.database sqlParameterPlaceholderForIndex: context.sourceParameterIndex];
+				}
 			}
 			NSError *literalError = nil;
 			NSString *literal = [self sourceSQLLiteralForParameter: parameter context: context error: &literalError];

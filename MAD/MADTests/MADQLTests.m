@@ -27,6 +27,7 @@
 #import <MAD/MADQueryResult.h>
 #import <MADAPI/MADDatabaseDriverRegistry.h>
 #import <MADAPI/MADDatabaseType.h>
+#import <MADAPI/MADDatabaseDataBinding.h>
 #import <MADSqlite3/MADDatabaseConnectionSqlite3.h>
 #import <MADSqlite3/MADDatabaseSqlite3.h>
 #import <MAD/MADStore.h>
@@ -165,6 +166,47 @@ static MADQLTestOperationGate *MADQLTestActiveOperationGate = nil;
 	}
 	BOOL result = [super executeSQL: sql fieldKeys: fieldKeys onConnection: dbconn
 					intoResultTable: dataTable withError: error];
+	if (MADQLTestRefuseAfterExecuteSQLCalls > 0 &&
+		MADQLTestExecuteSQLCalls >= MADQLTestRefuseAfterExecuteSQLCalls) {
+		MADQLTestRefuseExecuteSQL = YES;
+	}
+	return result;
+}
+
+- (BOOL)executeSQL:(NSString *)sql
+	withParameters:(NSArray<MADDatabaseParameter *> *)parameters
+		 fieldKeys:(NSArray *)fieldKeys
+	  onConnection:(id)dbconn
+   intoResultTable:(id <MADDataTableWriting>)dataTable
+		 withError:(NSError * __autoreleasing *)error {
+	MADQLTestExecuteSQLCalls += 1;
+	MADQLTestOperationGate *gate = MADQLTestActiveOperationGate;
+	if (gate != nil) {
+		[gate signalStarted];
+		[gate waitUntilReleasedWithTimeout: 10.0];
+	}
+	if (MADQLTestEchoSQLOnError) {
+		if (error != NULL) {
+			NSString *description = [NSString stringWithFormat: @"The test counting driver rejected the statement: %@", sql];
+			*error = [NSError errorWithDomain: MADQLTestCountingDriverErrorDomain
+										 code: 4243
+									 userInfo: @{
+				NSLocalizedDescriptionKey: description,
+				NSLocalizedFailureReasonErrorKey: description }];
+		}
+		return NO;
+	}
+	if (MADQLTestRefuseExecuteSQL) {
+		if (error != NULL) {
+			*error = [NSError errorWithDomain: MADQLTestCountingDriverErrorDomain
+										 code: 4242
+									 userInfo: @{
+				NSLocalizedDescriptionKey: @"The test counting driver refused a source read." }];
+		}
+		return NO;
+	}
+	BOOL result = [super executeSQL: sql withParameters: parameters fieldKeys: fieldKeys
+					   onConnection: dbconn intoResultTable: dataTable withError: error];
 	if (MADQLTestRefuseAfterExecuteSQLCalls > 0 &&
 		MADQLTestExecuteSQLCalls >= MADQLTestRefuseAfterExecuteSQLCalls) {
 		MADQLTestRefuseExecuteSQL = YES;

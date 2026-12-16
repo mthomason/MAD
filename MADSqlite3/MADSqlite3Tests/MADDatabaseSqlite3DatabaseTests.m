@@ -30,6 +30,7 @@
 #import <MADAPI/MADQuery.h>
 
 #import "sqlite3.h"
+#include <limits.h>
 
 // Minimal MADCacheProtocol implementation that points MADArrayCaching at a
 // caller-supplied directory.
@@ -1165,6 +1166,162 @@
 	XCTAssertEqual(sqlite3_step(statement), SQLITE_ROW);
 	XCTAssertEqual(sqlite3_column_int(statement, 0), 0, @"integer and real operands compare numerically");
 	sqlite3_finalize(statement);
+}
+
+#pragma mark - Bound parameters
+
+- (void)testExecuteSQLWithParametersBindsExactValues {
+	MADDatabaseSqlite3 *database = [self makeOpenDatabase];
+	MADWritePortRecorder *recorder = [[MADWritePortRecorder alloc] init];
+	NSArray<NSString *> *keys = @[@"i", @"d", @"t", @"b", @"n", @"day", @"at", @"ts", @"tz"];
+	NSString *text = @"O'Brien \\ Ünïcode 日本語";
+	NSArray<MADDatabaseParameter *> *parameters = @[
+		[MADDatabaseParameter integerParameterWithValue: LLONG_MIN],
+		[MADDatabaseParameter decimalParameterWithValue: @"12345678901234.123456789012345678"
+											  precision: 38 scale: 18],
+		[MADDatabaseParameter textParameterWithValue: text],
+		[MADDatabaseParameter booleanParameterWithValue: YES],
+		[MADDatabaseParameter nullParameterWithKind: MADDatabaseParameterKindText precision: 0 scale: 0],
+		[MADDatabaseParameter dateParameterWithValue: @"2026-02-28"],
+		[MADDatabaseParameter timeParameterWithValue: @"23:59:59.125"],
+		[MADDatabaseParameter timestampParameterWithValue: @"2026-02-28T23:59:59.125"],
+		[MADDatabaseParameter timestamptzParameterWithValue: @"2026-02-28T23:59:59+05:30"],
+	];
+	NSError *error = nil;
+	BOOL ok = [database executeSQL: @"SELECT ? AS i, ? AS d, ? AS t, ? AS b, ? AS n, ? AS day, ? AS at, ? AS ts, ? AS tz"
+					withParameters: parameters
+						 fieldKeys: keys
+					  onConnection: nil
+				   intoResultTable: recorder
+						 withError: &error];
+	XCTAssertTrue(ok, @"parameterized select failed: %@", error);
+	XCTAssertNil(error);
+	XCTAssertEqual(recorder.rows.count, (NSUInteger)1);
+	NSDictionary *row = recorder.rows[0];
+	XCTAssertEqualObjects(row[@"i"], @(LLONG_MIN));
+	XCTAssertEqualObjects(row[@"d"], @"12345678901234.123456789012345678");
+	XCTAssertEqualObjects(row[@"t"], text);
+	XCTAssertEqualObjects(row[@"b"], @1);
+	XCTAssertEqualObjects(row[@"n"], [NSNull null]);
+	XCTAssertEqualObjects(row[@"day"], @"2026-02-28");
+	XCTAssertEqualObjects(row[@"at"], @"23:59:59.125");
+	XCTAssertEqualObjects(row[@"ts"], @"2026-02-28T23:59:59.125");
+	XCTAssertEqualObjects(row[@"tz"], @"2026-02-28T23:59:59+05:30");
+}
+
+- (void)testExecuteSQLWithParametersFiltersRepeatedAndRejectsBadBindings {
+	MADDatabaseSqlite3 *database = [self makeOpenDatabase];
+	sqlite3 *ddl = NULL;
+	XCTAssertEqual(sqlite3_open(self.databaseURL.path.UTF8String, &ddl), SQLITE_OK);
+	XCTAssertEqual(sqlite3_exec(ddl,
+		"CREATE TABLE items(id INTEGER, label TEXT);"
+		"INSERT INTO items VALUES (1,'a'),(2,'b'),(3,'c');", NULL, NULL, NULL), SQLITE_OK);
+	sqlite3_close(ddl);
+
+	MADWritePortRecorder *recorder = [[MADWritePortRecorder alloc] init];
+	NSArray<MADDatabaseParameter *> *filterParameters = @[
+		[MADDatabaseParameter integerParameterWithValue: 1],
+		[MADDatabaseParameter integerParameterWithValue: 3],
+		[MADDatabaseParameter textParameterWithValue: @"b"],
+	];
+	NSError *error = nil;
+	BOOL ok = [database executeSQL: @"SELECT id FROM items WHERE id >= ? AND id < ? AND label <> ? ORDER BY id ASC"
+					withParameters: filterParameters
+						 fieldKeys: @[@"id"]
+					  onConnection: nil
+				   intoResultTable: recorder
+						 withError: &error];
+	XCTAssertTrue(ok, @"%@", error);
+	XCTAssertEqual(recorder.rows.count, (NSUInteger)1);
+	XCTAssertEqualObjects(recorder.rows[0][@"id"], @1);
+
+	MADWritePortRecorder *mismatch = [[MADWritePortRecorder alloc] init];
+	NSArray<MADDatabaseParameter *> *one = @[[MADDatabaseParameter integerParameterWithValue: 987654]];
+	error = nil;
+	BOOL mismatchOK = [database executeSQL: @"SELECT ? AS one, ? AS two"
+							withParameters: one
+								 fieldKeys: @[@"one", @"two"]
+							  onConnection: nil
+						   intoResultTable: mismatch
+								 withError: &error];
+	XCTAssertFalse(mismatchOK);
+	XCTAssertNotNil(error);
+	XCTAssertEqualObjects(error.domain, MADDatabaseSqlite3ErrorDomain);
+	XCTAssertFalse([error.localizedFailureReason containsString: @"987654"]);
+
+	MADWritePortRecorder *nul = [[MADWritePortRecorder alloc] init];
+	NSArray<MADDatabaseParameter *> *nulParam = @[[MADDatabaseParameter textParameterWithValue: @"SECRETNUL\0tail"]];
+	error = nil;
+	BOOL nulOK = [database executeSQL: @"SELECT ? AS v"
+					   withParameters: nulParam
+							fieldKeys: @[@"v"]
+						 onConnection: nil
+					  intoResultTable: nul
+							withError: &error];
+	XCTAssertFalse(nulOK);
+	XCTAssertNotNil(error);
+	XCTAssertFalse([error.localizedDescription containsString: @"SECRETNUL"]);
+
+	MADWritePortRecorder *invalid = [[MADWritePortRecorder alloc] init];
+	unichar lone = 0xD800;
+	NSString *badText = [NSString stringWithCharacters: &lone length: 1];
+	NSArray<MADDatabaseParameter *> *badParams = @[[MADDatabaseParameter textParameterWithValue: badText]];
+	error = nil;
+	BOOL invalidOK = [database executeSQL: @"SELECT ? AS v"
+						   withParameters: badParams
+								fieldKeys: @[@"v"]
+							 onConnection: nil
+						  intoResultTable: invalid
+								withError: &error];
+	XCTAssertFalse(invalidOK);
+	XCTAssertNotNil(error);
+
+	MADWritePortRecorder *after = [[MADWritePortRecorder alloc] init];
+	NSArray<MADDatabaseParameter *> *afterParams = @[[MADDatabaseParameter integerParameterWithValue: 2]];
+	error = nil;
+	BOOL afterOK = [database executeSQL: @"SELECT id FROM items WHERE id = ?"
+						 withParameters: afterParams
+							  fieldKeys: @[@"id"]
+						   onConnection: nil
+						intoResultTable: after
+							  withError: &error];
+	XCTAssertTrue(afterOK);
+	XCTAssertNil(error);
+	XCTAssertEqual(after.rows.count, (NSUInteger)1);
+	XCTAssertEqualObjects(after.rows[0][@"id"], @2);
+}
+
+- (void)testExecuteSQLWithParametersCancellationStopsTheStatement {
+	MADDatabaseSqlite3 *database = [self makeOpenDatabase];
+	[database setQueryCancellationCheck:^BOOL { return YES; }];
+	MADWritePortRecorder *recorder = [[MADWritePortRecorder alloc] init];
+	NSArray<MADDatabaseParameter *> *one = @[[MADDatabaseParameter integerParameterWithValue: 1]];
+	NSError *error = nil;
+	NSDate *start = [NSDate date];
+	BOOL ok = [database executeSQL:
+		@"WITH RECURSIVE c(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM c WHERE x < 5000000) SELECT COUNT(*) AS n FROM c WHERE ? = 1"
+					withParameters: one
+						 fieldKeys: @[@"n"]
+					  onConnection: nil
+				   intoResultTable: recorder
+						 withError: &error];
+	NSTimeInterval elapsed = -[start timeIntervalSinceNow];
+	XCTAssertFalse(ok);
+	XCTAssertNotNil(error);
+	XCTAssertLessThan(elapsed, 4.0);
+	[database setQueryCancellationCheck:nil];
+	MADWritePortRecorder *after = [[MADWritePortRecorder alloc] init];
+	NSArray<MADDatabaseParameter *> *seven = @[[MADDatabaseParameter integerParameterWithValue: 7]];
+	error = nil;
+	BOOL afterOK = [database executeSQL: @"SELECT ? AS v"
+						  withParameters: seven
+							   fieldKeys: @[@"v"]
+							onConnection: nil
+						 intoResultTable: after
+							   withError: &error];
+	XCTAssertTrue(afterOK);
+	XCTAssertNil(error);
+	XCTAssertEqualObjects(after.rows[0][@"v"], @7);
 }
 
 @end

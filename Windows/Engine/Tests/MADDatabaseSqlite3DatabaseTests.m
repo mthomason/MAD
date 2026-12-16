@@ -24,6 +24,8 @@
 #import <MADFoundation/MADDataTable.h>
 #import <MADFoundation/MADDataColumn.h>
 #import <MADAPI/MADQuery.h>
+#import <MADAPI/MADDatabaseDataBinding.h>
+#include <limits.h>
 
 #import <MADSqlite3/sqlite3.h>
 
@@ -1012,6 +1014,158 @@ static void testDecimalCompareScalarIsExactNullSafeAndRejectsMalformedText(void)
 	removeTempDirectory(tempDirectory);
 }
 
+#pragma mark - Bound parameters
+
+static void testExecuteSQLWithParametersBindsExactValues(void) {
+	NSURL *tempDirectory = makeTempDirectory();
+	NSURL *databaseURL = [tempDirectory URLByAppendingPathComponent:@"params.sqlite"];
+	MADDatabaseSqlite3 *database = makeOpenDatabase(databaseURL);
+	MADWritePortRecorder *recorder = [[MADWritePortRecorder alloc] init];
+	NSArray<NSString *> *keys = @[@"i", @"d", @"t", @"b", @"n", @"day", @"at", @"ts", @"tz"];
+	NSString *text = @"O'Brien \\ Ünïcode 日本語";
+	NSArray<MADDatabaseParameter *> *parameters = @[
+		[MADDatabaseParameter integerParameterWithValue: LLONG_MIN],
+		[MADDatabaseParameter decimalParameterWithValue: @"12345678901234.123456789012345678"
+											  precision: 38 scale: 18],
+		[MADDatabaseParameter textParameterWithValue: text],
+		[MADDatabaseParameter booleanParameterWithValue: YES],
+		[MADDatabaseParameter nullParameterWithKind: MADDatabaseParameterKindText precision: 0 scale: 0],
+		[MADDatabaseParameter dateParameterWithValue: @"2026-02-28"],
+		[MADDatabaseParameter timeParameterWithValue: @"23:59:59.125"],
+		[MADDatabaseParameter timestampParameterWithValue: @"2026-02-28T23:59:59.125"],
+		[MADDatabaseParameter timestamptzParameterWithValue: @"2026-02-28T23:59:59+05:30"],
+	];
+	NSError *error = nil;
+	BOOL ok = [database executeSQL: @"SELECT ? AS i, ? AS d, ? AS t, ? AS b, ? AS n, ? AS day, ? AS at, ? AS ts, ? AS tz"
+					withParameters: parameters
+						 fieldKeys: keys
+					  onConnection: nil
+				   intoResultTable: recorder
+						 withError: &error];
+	MAD_PASS(ok, "the parameterized select succeeds");
+	MAD_PASS(error == nil, "no error is reported");
+	MAD_PASS(recorder.rows.count == (NSUInteger)1, "one row is returned");
+	NSDictionary *row = recorder.rows[0];
+	MAD_PASS_EQUAL(row[@"i"], @(LLONG_MIN), "minimum 64-bit integer is exact");
+	MAD_PASS_EQUAL(row[@"d"], @"12345678901234.123456789012345678", "exact decimal text is bound");
+	MAD_PASS_EQUAL(row[@"t"], text, "unicode text is bound");
+	MAD_PASS_EQUAL(row[@"b"], @1, "boolean binds as 1");
+	MAD_PASS_EQUAL(row[@"n"], [NSNull null], "null is bound as SQL NULL");
+	MAD_PASS_EQUAL(row[@"day"], @"2026-02-28", "date text is bound");
+	MAD_PASS_EQUAL(row[@"at"], @"23:59:59.125", "time text is bound");
+	MAD_PASS_EQUAL(row[@"ts"], @"2026-02-28T23:59:59.125", "timestamp text is bound");
+	MAD_PASS_EQUAL(row[@"tz"], @"2026-02-28T23:59:59+05:30", "timestamptz text is bound");
+	removeTempDirectory(tempDirectory);
+}
+
+static void testExecuteSQLWithParametersFiltersRepeatedAndRejectsBadBindings(void) {
+	NSURL *tempDirectory = makeTempDirectory();
+	NSURL *databaseURL = [tempDirectory URLByAppendingPathComponent:@"params.sqlite"];
+	MADDatabaseSqlite3 *database = makeOpenDatabase(databaseURL);
+	sqlite3 *ddl = NULL;
+	MAD_PASS(sqlite3_open(databaseURL.path.UTF8String, &ddl) == SQLITE_OK, "ddl opens");
+	MAD_PASS(sqlite3_exec(ddl,
+		"CREATE TABLE items(id INTEGER, label TEXT);"
+		"INSERT INTO items VALUES (1,'a'),(2,'b'),(3,'c');", NULL, NULL, NULL) == SQLITE_OK, "items table prepared");
+	sqlite3_close(ddl);
+
+	MADWritePortRecorder *recorder = [[MADWritePortRecorder alloc] init];
+	NSError *error = nil;
+	BOOL ok = [database executeSQL: @"SELECT id FROM items WHERE id >= ? AND id < ? AND label <> ? ORDER BY id ASC"
+					withParameters: @[[MADDatabaseParameter integerParameterWithValue: 1],
+									  [MADDatabaseParameter integerParameterWithValue: 3],
+									  [MADDatabaseParameter textParameterWithValue: @"b"]]
+						 fieldKeys: @[@"id"]
+					  onConnection: nil
+				   intoResultTable: recorder
+						 withError: &error];
+	MAD_PASS(ok, "repeated-placeholder filter succeeds");
+	MAD_PASS(recorder.rows.count == (NSUInteger)1, "one row matches the filter");
+	MAD_PASS_EQUAL(recorder.rows[0][@"id"], @1, "parameter order is preserved");
+
+	MADWritePortRecorder *mismatch = [[MADWritePortRecorder alloc] init];
+	error = nil;
+	MAD_PASS(![database executeSQL: @"SELECT ? AS one, ? AS two"
+					 withParameters: @[[MADDatabaseParameter integerParameterWithValue: 987654]]
+						  fieldKeys: @[@"one", @"two"]
+					   onConnection: nil
+					intoResultTable: mismatch
+						  withError: &error], "placeholder count mismatch fails");
+	MAD_PASS(error != nil, "mismatch reports an error");
+	MAD_PASS_EQUAL(error.domain, MADDatabaseSqlite3ErrorDomain, "mismatch uses the driver domain");
+	MAD_PASS([error.localizedFailureReason rangeOfString: @"987654"].location == NSNotFound,
+			 "mismatch diagnostic does not include the value");
+
+	MADWritePortRecorder *nul = [[MADWritePortRecorder alloc] init];
+	error = nil;
+	MAD_PASS(![database executeSQL: @"SELECT ? AS v"
+					 withParameters: @[[MADDatabaseParameter textParameterWithValue: @"SECRETNUL\0tail"]]
+						  fieldKeys: @[@"v"]
+					   onConnection: nil
+					intoResultTable: nul
+						  withError: &error], "embedded NUL text is rejected");
+	MAD_PASS(error != nil, "NUL rejection reports an error");
+	MAD_PASS([error.localizedDescription rangeOfString: @"SECRETNUL"].location == NSNotFound,
+			 "NUL error does not echo the value");
+
+	MADWritePortRecorder *invalid = [[MADWritePortRecorder alloc] init];
+	unichar lone = 0xD800;
+	NSString *badText = [NSString stringWithCharacters: &lone length: 1];
+	error = nil;
+	MAD_PASS(![database executeSQL: @"SELECT ? AS v"
+					 withParameters: @[[MADDatabaseParameter textParameterWithValue: badText]]
+						  fieldKeys: @[@"v"]
+					   onConnection: nil
+					intoResultTable: invalid
+						  withError: &error], "invalid UTF-8 text is rejected");
+	MAD_PASS(error != nil, "invalid UTF-8 reports an error");
+
+	MADWritePortRecorder *after = [[MADWritePortRecorder alloc] init];
+	error = nil;
+	MAD_PASS([database executeSQL: @"SELECT id FROM items WHERE id = ?"
+				   withParameters: @[[MADDatabaseParameter integerParameterWithValue: 2]]
+						fieldKeys: @[@"id"]
+					 onConnection: nil
+				  intoResultTable: after
+						withError: &error], "a later parameterized select succeeds");
+	MAD_PASS(error == nil, "the failed bind left no error behind");
+	MAD_PASS(after.rows.count == (NSUInteger)1, "the later query returns one row");
+	MAD_PASS_EQUAL(after.rows[0][@"id"], @2, "the later query binds its parameter");
+	removeTempDirectory(tempDirectory);
+}
+
+static void testExecuteSQLWithParametersCancellationStopsTheStatement(void) {
+	NSURL *tempDirectory = makeTempDirectory();
+	NSURL *databaseURL = [tempDirectory URLByAppendingPathComponent:@"params.sqlite"];
+	MADDatabaseSqlite3 *database = makeOpenDatabase(databaseURL);
+	[database setQueryCancellationCheck:^BOOL { return YES; }];
+	MADWritePortRecorder *recorder = [[MADWritePortRecorder alloc] init];
+	NSError *error = nil;
+	NSDate *start = [NSDate date];
+	BOOL ok = [database executeSQL:
+		@"WITH RECURSIVE c(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM c WHERE x < 5000000) SELECT COUNT(*) AS n FROM c WHERE ? = 1"
+					withParameters: @[[MADDatabaseParameter integerParameterWithValue: 1]]
+						 fieldKeys: @[@"n"]
+					  onConnection: nil
+				   intoResultTable: recorder
+						 withError: &error];
+	NSTimeInterval elapsed = -[start timeIntervalSinceNow];
+	MAD_PASS(!ok, "a cancelled parameterized select fails");
+	MAD_PASS(error != nil, "cancellation reports an error");
+	MAD_PASS(elapsed < 4.0, "cancellation returns promptly");
+	[database setQueryCancellationCheck:nil];
+	MADWritePortRecorder *after = [[MADWritePortRecorder alloc] init];
+	error = nil;
+	MAD_PASS([database executeSQL: @"SELECT ? AS v"
+				   withParameters: @[[MADDatabaseParameter integerParameterWithValue: 7]]
+						fieldKeys: @[@"v"]
+					 onConnection: nil
+				  intoResultTable: after
+						withError: &error], "the session answers after cancellation");
+	MAD_PASS_EQUAL(after.rows[0][@"v"], @7, "the later query returns its value");
+	removeTempDirectory(tempDirectory);
+}
+
 MAD_TEST_MAIN("MADDatabaseSqlite3DatabaseTests",
 	MAD_TEST(testDatabaseHandleNilBeforeOpen),
 	MAD_TEST(testOpenDatabaseCreatesHandleAndFile),
@@ -1045,4 +1199,7 @@ MAD_TEST_MAIN("MADDatabaseSqlite3DatabaseTests",
 	MAD_TEST(testCheckpointStoreAtURLFoldsTheWal),
 	MAD_TEST(testConnectWithConnectionToMissingFileDoesNotCreateZeroByteFile),
 	MAD_TEST(testConnectWithConnectionRemovesPreExistingZeroByteArtifact),
-	MAD_TEST(testDecimalCompareScalarIsExactNullSafeAndRejectsMalformedText));
+	MAD_TEST(testDecimalCompareScalarIsExactNullSafeAndRejectsMalformedText),
+	MAD_TEST(testExecuteSQLWithParametersBindsExactValues),
+	MAD_TEST(testExecuteSQLWithParametersFiltersRepeatedAndRejectsBadBindings),
+	MAD_TEST(testExecuteSQLWithParametersCancellationStopsTheStatement));

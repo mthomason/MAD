@@ -103,8 +103,17 @@ INSERT INTO Notes VALUES
  (300,NULL);
 """)
 
+make("typed.sqlite3", """
+CREATE TABLE ValuesT(Id INTEGER PRIMARY KEY, I64 INTEGER, Txt TEXT, Flag INTEGER, Day TEXT);
+INSERT INTO ValuesT VALUES
+ (1,-9223372036854775808,'Bolt',0,'2026-02-28'),
+ (2,9223372036854775807,'O''Brien \\ Ünïcode 日本語',1,'2026-02-27'),
+ (3,9007199254740993,'K-1'' OR 1=1 --',1,'2026-02-26');
+""")
+
 json.dump({"alpha": {"driver": "sqlite3", "file": "alpha.sqlite3"},
-           "beta": {"driver": "sqlite3", "file": "beta.sqlite3"}},
+           "beta": {"driver": "sqlite3", "file": "beta.sqlite3"},
+           "typed": {"driver": "sqlite3", "file": "typed.sqlite3"}},
           open(os.path.join(work, "sources.json"), "w"))
 PY
 
@@ -666,6 +675,234 @@ if grep -qF 'no such column' "${WORK}/source-error-detail.out" 2>/dev/null; then
 	pass source-error-detail-message
 else
 	fail source-error-detail-message "$(head -3 "${WORK}/source-error-detail.out" "${WORK}/source-error-detail.err" | tr '\n' ' ')"
+fi
+
+# ------------------------------------------------- typed source binding ---
+cat >"${WORK}/typed-source.madql" <<'EOF'
+PARAMETER id INTEGER;
+PARAMETER amount DECIMAL(38, 18);
+PARAMETER label TEXT;
+PARAMETER flag BOOLEAN;
+PARAMETER day DATE;
+PARAMETER at TIME;
+PARAMETER ts TIMESTAMP;
+PARAMETER tz TIMESTAMPTZ;
+PARAMETER note TEXT NULL;
+SELECT
+    v.Id AS Id,
+    v.I64 AS I64,
+    :amount AS Amount,
+    :label AS Label,
+    :flag AS Flag,
+    :day AS Day,
+    :at AS At,
+    :ts AS Ts,
+    :tz AS Tz,
+    :note AS Note,
+    v.Txt AS Txt
+FROM typed.ValuesT AS v
+WHERE v.Id = :id AND :flag = :flag AND :id = :id
+ORDER BY v.Id ASC;
+EOF
+cat >"${WORK}/typed-source-values.json" <<'EOF'
+{
+  "id": 2,
+  "amount": "12345678901234.123456789012345678",
+  "label": "O'Brien \\ Ünïcode 日本語",
+  "flag": true,
+  "day": "2026-02-28",
+  "at": "23:59:59.125",
+  "ts": "2026-02-28T23:59:59.125",
+  "tz": "2026-02-28T23:59:59+05:30",
+  "note": null
+}
+EOF
+run_cmd typed-source 0 run "${WORK}/typed-source.madql" --bindings "${WORK}/sources.json" --params "${WORK}/typed-source-values.json" --json
+if python3 -I - "${WORK}" <<'PYTYPEDSOURCE'
+import json, os, sys
+data = json.load(open(os.path.join(sys.argv[1], "typed-source.out")))
+assert data["ok"] is True, data
+row = data["rows"][0]
+assert str(row[0]) == "2" and str(row[1]) == "9223372036854775807", row
+assert row[2] == "12345678901234.123456789012345678", row
+assert row[3] == "O'Brien \\ Ünïcode 日本語", row
+assert row[4] is True and row[5] == "2026-02-28" and row[6] == "23:59:59.125", row
+assert row[7] == "2026-02-28T23:59:59.125" and row[8] == "2026-02-28T23:59:59+05:30", row
+assert row[9] is None and row[10] == "O'Brien \\ Ünïcode 日本語", row
+PYTYPEDSOURCE
+then pass typed-source-native-values; else fail typed-source-native-values "unexpected native typed source values"; fi
+
+cat >"${WORK}/typed-filter.madql" <<'EOF'
+PARAMETER id INTEGER;
+PARAMETER flag BOOLEAN;
+PARAMETER code TEXT;
+SELECT v.Id AS Id
+FROM typed.ValuesT AS v
+WHERE v.Id >= :id AND v.Id <= :id + 1 AND :flag = :flag AND v.Txt <> :code
+ORDER BY v.Id ASC;
+EOF
+run_cmd typed-filter 0 run "${WORK}/typed-filter.madql" --bindings "${WORK}/sources.json" \
+	--param id=1 --param flag=false --param 'code="O'"'"'Brien \\ Ünïcode 日本語"' --json
+if python3 -I - "${WORK}" <<'PYTYPEDFILTER'
+import json, os, sys
+data = json.load(open(os.path.join(sys.argv[1], "typed-filter.out")))
+assert data["ok"] is True, data
+assert data["rows"] == [[1]], data["rows"]
+PYTYPEDFILTER
+then pass typed-source-filter-ordering; else fail typed-source-filter-ordering "unexpected filtered rows"; fi
+
+cat >"${WORK}/typed-nested.madql" <<'EOF'
+PARAMETER minTotal DECIMAL(12, 2);
+PARAMETER excluded TEXT;
+SELECT o.OrderCode AS OrderCode, t.Total AS Total
+FROM alpha.Orders AS o
+INNER JOIN (
+    SELECT l.OrderId AS OrderId, SUM(l.LineTotal) AS Total
+    FROM alpha.Lines AS l
+    WHERE l.LineTotal >= :minTotal AND l.Item <> :excluded
+    GROUP BY l.OrderId
+) AS t ON o.OrderId = t.OrderId
+WHERE t.Total >= :minTotal
+ORDER BY o.OrderCode ASC;
+EOF
+cat >"${WORK}/typed-with.madql" <<'EOF'
+PARAMETER minTotal DECIMAL(12, 2);
+PARAMETER excluded TEXT;
+WITH Totals AS
+(
+    SELECT l.OrderId AS OrderId, SUM(l.LineTotal) AS Total
+    FROM alpha.Lines AS l
+    WHERE l.LineTotal >= :minTotal AND l.Item <> :excluded
+    GROUP BY l.OrderId
+)
+SELECT o.OrderCode AS OrderCode, t.Total AS Total
+FROM alpha.Orders AS o
+INNER JOIN Totals AS t ON o.OrderId = t.OrderId
+WHERE t.Total >= :minTotal
+ORDER BY o.OrderCode ASC;
+EOF
+run_cmd typed-nested 0 run "${WORK}/typed-nested.madql" --bindings "${WORK}/sources.json" \
+	--param 'minTotal="30.00"' --param 'excluded="Tape"' --json
+run_cmd typed-with 0 run "${WORK}/typed-with.madql" --bindings "${WORK}/sources.json" \
+	--param 'minTotal="30.00"' --param 'excluded="Tape"' --json
+if python3 -I - "${WORK}" <<'PYTYPEDNESTED'
+import json, os, sys
+work = sys.argv[1]
+nested = json.load(open(os.path.join(work, "typed-nested.out")))
+with_data = json.load(open(os.path.join(work, "typed-with.out")))
+assert nested["ok"] is True and with_data["ok"] is True, (nested, with_data)
+assert nested["rows"] == [["K-1", "200.00"]], nested["rows"]
+assert with_data["rows"] == nested["rows"], with_data["rows"]
+PYTYPEDNESTED
+then pass typed-source-nested-with; else fail typed-source-nested-with "nested/WITH parameter rows differ"; fi
+
+cat >"${WORK}/typed-order.madql" <<'EOF'
+PARAMETER low DECIMAL(12, 2);
+PARAMETER high DECIMAL(12, 2);
+SELECT l.Item AS Item
+FROM alpha.Lines AS l
+WHERE l.LineTotal BETWEEN :low AND :high
+ORDER BY l.Item ASC;
+EOF
+run_cmd typed-order-a 0 run "${WORK}/typed-order.madql" --bindings "${WORK}/sources.json" \
+	--param 'low="30.00"' --param 'high="50.00"' --json
+run_cmd typed-order-b 0 run "${WORK}/typed-order.madql" --bindings "${WORK}/sources.json" \
+	--param 'low="50.00"' --param 'high="30.00"' --json
+if python3 -I - "${WORK}" <<'PYTYPEDORDER'
+import json, os, sys
+work = sys.argv[1]
+a = json.load(open(os.path.join(work, "typed-order-a.out")))
+b = json.load(open(os.path.join(work, "typed-order-b.out")))
+assert a["rows"] == [["Bolt"], ["Washer"]], a["rows"]
+assert b["rows"] == [], b["rows"]
+PYTYPEDORDER
+then pass typed-source-parameter-order; else fail typed-source-parameter-order "parameter order changed the result"; fi
+
+cat >"${WORK}/typed-integers.madql" <<'EOF'
+PARAMETER a INTEGER;
+PARAMETER b INTEGER;
+SELECT :a AS A, :b AS B FROM typed.ValuesT AS v WHERE v.Id = 1;
+EOF
+run_cmd typed-integers 0 run "${WORK}/typed-integers.madql" --bindings "${WORK}/sources.json" \
+	--param a=-9223372036854775808 --param b=9007199254740993 --json
+if python3 -I - "${WORK}" <<'PYINTBOUND'
+import json, os, sys
+row = json.load(open(os.path.join(sys.argv[1], "typed-integers.out")))["rows"][0]
+assert str(row[0]) == "-9223372036854775808" and str(row[1]) == "9007199254740993", row
+PYINTBOUND
+then pass typed-source-64bit-boundaries; else fail typed-source-64bit-boundaries "64-bit integer binding changed values"; fi
+
+cat >"${WORK}/typed-decimal.madql" <<'EOF'
+PARAMETER amount DECIMAL(38, 18);
+SELECT :amount AS Amount FROM typed.ValuesT AS v WHERE v.Id = 1;
+EOF
+run_cmd typed-decimal 0 run "${WORK}/typed-decimal.madql" --bindings "${WORK}/sources.json" \
+	--param 'amount="99999999999999999999.999999999999999999"' --json
+run_cmd typed-decimal-precision 6 run "${WORK}/typed-decimal.madql" --bindings "${WORK}/sources.json" \
+	--param 'amount="100000000000000000000.0000000000000000"' --json
+grep -qF '"reason":"numeric_loss"' "${WORK}/typed-decimal-precision.out" \
+	&& pass typed-decimal-precision-reason || fail typed-decimal-precision-reason "expected numeric_loss"
+if python3 -I - "${WORK}" <<'PYDECPT'
+import json, os, sys
+row = json.load(open(os.path.join(sys.argv[1], "typed-decimal.out")))["rows"][0]
+assert row[0] == "99999999999999999999.999999999999999999", row
+PYDECPT
+then pass typed-source-decimal-38-18; else fail typed-source-decimal-38-18 "high precision decimal changed"; fi
+
+cat >"${WORK}/typed-text.madql" <<'EOF'
+PARAMETER code TEXT;
+SELECT v.Id AS Id FROM typed.ValuesT AS v WHERE v.Txt = :code;
+EOF
+run_cmd typed-text-unicode 0 run "${WORK}/typed-text.madql" --bindings "${WORK}/sources.json" \
+	--param 'code="O'"'"'Brien \\ Ünïcode 日本語"' --json
+if python3 -I - "${WORK}" <<'PYTEXTUNI'
+import json, os, sys
+data = json.load(open(os.path.join(sys.argv[1], "typed-text-unicode.out")))
+assert data["rows"] == [[2]], data["rows"]
+PYTEXTUNI
+then pass typed-source-text-unicode; else fail typed-source-text-unicode "unicode text parameter did not match"; fi
+python3 -I - "${WORK}/nul-params.json" <<'PYNULPARAM'
+import json, sys
+json.dump({"code": "abc\u0000def"}, open(sys.argv[1], "w"))
+PYNULPARAM
+run_cmd typed-text-nul 6 run "${WORK}/typed-text.madql" --bindings "${WORK}/sources.json" \
+	--params "${WORK}/nul-params.json" --json
+grep -qF '"reason":"type_mismatch"' "${WORK}/typed-text-nul.out" \
+	&& pass typed-source-text-nul-rejected || fail typed-source-text-nul-rejected "NUL text parameter should be rejected"
+
+cat >"${WORK}/typed-null-required.madql" <<'EOF'
+PARAMETER code TEXT;
+SELECT :code AS Code FROM typed.ValuesT AS v WHERE v.Id = 1;
+EOF
+run_cmd typed-null-required 6 run "${WORK}/typed-null-required.madql" --bindings "${WORK}/sources.json" \
+	--param code=null --json
+grep -qF '"reason":"null_not_allowed"' "${WORK}/typed-null-required.out" \
+	&& pass typed-source-null-not-allowed || fail typed-source-null-not-allowed "expected null_not_allowed"
+
+# Plan and failure diagnostics never include parameter values.
+rm -f "${TRACE}"
+run_cmd typed-plan-redaction 0 plan "${WORK}/typed-text.madql" --bindings "${WORK}/sources.json" \
+	--param 'code="sup3r-secret-value"' --json
+if grep -qF 'sup3r-secret-value' "${WORK}/typed-plan-redaction.out" "${WORK}/typed-plan-redaction.err"; then
+	fail typed-plan-redaction "plan leaked a parameter value"
+elif grep -qF '?' "${WORK}/typed-plan-redaction.out"; then
+	pass typed-plan-redaction
+else
+	fail typed-plan-redaction "plan has no placeholder"
+fi
+if [[ -e "${TRACE}" ]] && [[ -s "${TRACE}" ]]; then fail typed-plan-offline "trace recorded"; else pass typed-plan-offline; fi
+cat >"${WORK}/typed-source-error.madql" <<'EOF'
+PARAMETER code TEXT;
+SELECT v.Missing AS Missing FROM typed.ValuesT AS v WHERE v.Txt = :code;
+EOF
+run_cmd typed-source-error-redaction 4 run "${WORK}/typed-source-error.madql" --bindings "${WORK}/sources.json" \
+	--param 'code="sup3r-secret-value"' --json
+if grep -qF 'sup3r-secret-value' "${WORK}/typed-source-error-redaction.out" "${WORK}/typed-source-error-redaction.err"; then
+	fail typed-source-error-redaction "failure output leaked a parameter value"
+elif grep -qF 'no such column' "${WORK}/typed-source-error-redaction.out"; then
+	pass typed-source-error-redaction
+else
+	fail typed-source-error-redaction "missing actionable source error detail"
 fi
 
 # Review regression checks: temporal validation and exact decimal precision.

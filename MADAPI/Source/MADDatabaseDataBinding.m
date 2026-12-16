@@ -14,8 +14,10 @@
 
 #import <MADFoundation/MADDataType.h>
 #include <math.h>
+#include <limits.h>
 
 #import <Foundation/NSNull.h>
+#import <Foundation/NSException.h>
 #import <Foundation/NSBundle.h>
 #import <Foundation/NSString.h>
 #import <Foundation/NSDictionary.h>
@@ -671,6 +673,351 @@ static BOOL MADBindingResolveValue(MADResult *value,
 
 - (NSUInteger)columnNumber {
 	return _fieldIndex + 1;
+}
+
+@end
+
+static BOOL MADParameterNumberIsExactInteger(NSNumber *number, long long *outValue) {
+	if (![number isKindOfClass: [NSNumber class]]) return NO;
+	const char *type = number.objCType;
+	if (type == NULL) return NO;
+	switch (type[0]) {
+		case 'C': case 'S': case 'I': case 'L': case 'Q': {
+			unsigned long long u = number.unsignedLongLongValue;
+			if (u > (unsigned long long)LLONG_MAX) return NO;
+			if (outValue != NULL) *outValue = (long long)u;
+			return YES;
+		}
+		case 'c': case 's': case 'i': case 'l': case 'q': case 'B': {
+			if (outValue != NULL) *outValue = number.longLongValue;
+			return YES;
+		}
+		case 'f': case 'd': {
+			double d = number.doubleValue;
+			if (!isfinite(d) || trunc(d) != d) return NO;
+			if (d < -9223372036854775808.0 || d >= 9223372036854775808.0) return NO;
+			if (outValue != NULL) *outValue = (long long)d;
+			return YES;
+		}
+		default:
+			return NO;
+	}
+}
+
+static BOOL MADParameterNumberIsCleanBoolean(NSNumber *number, BOOL *outValue) {
+	if (![number isKindOfClass: [NSNumber class]]) return NO;
+	const char *type = number.objCType;
+	if (type == NULL) return NO;
+	switch (type[0]) {
+		case 'C': case 'S': case 'I': case 'L': case 'Q': {
+			unsigned long long u = number.unsignedLongLongValue;
+			if (u > 1) return NO;
+			if (outValue != NULL) *outValue = (u == 1);
+			return YES;
+		}
+		case 'c': case 's': case 'i': case 'l': case 'q': case 'B': {
+			long long v = number.longLongValue;
+			if (v != 0 && v != 1) return NO;
+			if (outValue != NULL) *outValue = (v != 0);
+			return YES;
+		}
+		case 'f': case 'd': {
+			double d = number.doubleValue;
+			if (!isfinite(d) || (d != 0.0 && d != 1.0)) return NO;
+			if (outValue != NULL) *outValue = (d == 1.0);
+			return YES;
+		}
+		default:
+			return NO;
+	}
+}
+
+static BOOL MADParameterDecimalSyntaxIsValid(NSString *text) {
+	if (![text isKindOfClass: [NSString class]] || text.length == 0) return NO;
+	NSUInteger length = text.length;
+	NSUInteger i = 0;
+	unichar c = [text characterAtIndex: i];
+	if (c == '+' || c == '-') i++;
+	NSUInteger integerDigits = 0;
+	while (i < length) {
+		c = [text characterAtIndex: i];
+		if (c < '0' || c > '9') break;
+		integerDigits++;
+		i++;
+	}
+	NSUInteger fractionDigits = 0;
+	if (i < length && [text characterAtIndex: i] == '.') {
+		i++;
+		while (i < length) {
+			c = [text characterAtIndex: i];
+			if (c < '0' || c > '9') break;
+			fractionDigits++;
+			i++;
+		}
+	}
+	if (integerDigits == 0 && fractionDigits == 0) return NO;
+	if (i < length) {
+		c = [text characterAtIndex: i];
+		if (c != 'e' && c != 'E') return NO;
+		i++;
+		if (i < length) {
+			c = [text characterAtIndex: i];
+			if (c == '+' || c == '-') i++;
+		}
+		NSUInteger exponentDigits = 0;
+		while (i < length) {
+			c = [text characterAtIndex: i];
+			if (c < '0' || c > '9') break;
+			exponentDigits++;
+			i++;
+		}
+		if (exponentDigits == 0) return NO;
+	}
+	return i == length;
+}
+
+static BOOL MADParameterDigitValue(NSString *text, NSUInteger start, NSUInteger length, NSUInteger *outValue) {
+	NSUInteger value = 0;
+	for (NSUInteger i = 0; i < length; i++) {
+		unichar c = [text characterAtIndex: start + i];
+		if (c < '0' || c > '9') return NO;
+		value = value * 10 + (NSUInteger)(c - '0');
+	}
+	if (outValue != NULL) *outValue = value;
+	return YES;
+}
+
+static BOOL MADParameterDateIsValid(NSString *text) {
+	if (text.length != 10) return NO;
+	if ([text characterAtIndex: 4] != '-' || [text characterAtIndex: 7] != '-') return NO;
+	NSUInteger year = 0, month = 0, day = 0;
+	if (!MADParameterDigitValue(text, 0, 4, &year) ||
+		!MADParameterDigitValue(text, 5, 2, &month) ||
+		!MADParameterDigitValue(text, 8, 2, &day)) return NO;
+	if (month < 1 || month > 12 || day < 1) return NO;
+	static const NSUInteger daysByMonth[12] = { 31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31 };
+	NSUInteger days = daysByMonth[month - 1];
+	if (month == 2 && year % 4 == 0 && (year % 100 != 0 || year % 400 == 0)) days = 29;
+	return day <= days;
+}
+
+static BOOL MADParameterTimeIsValid(NSString *text) {
+	if (text.length < 8) return NO;
+	if ([text characterAtIndex: 2] != ':' || [text characterAtIndex: 5] != ':') return NO;
+	NSUInteger hour = 0, minute = 0, second = 0;
+	if (!MADParameterDigitValue(text, 0, 2, &hour) ||
+		!MADParameterDigitValue(text, 3, 2, &minute) ||
+		!MADParameterDigitValue(text, 6, 2, &second)) return NO;
+	if (hour > 23 || minute > 59 || second > 59) return NO;
+	if (text.length == 8) return YES;
+	if ([text characterAtIndex: 8] != '.') return NO;
+	NSUInteger fractionLength = text.length - 9;
+	if (fractionLength < 1 || fractionLength > 9) return NO;
+	return MADParameterDigitValue(text, 9, fractionLength, NULL);
+}
+
+static BOOL MADParameterTimestampIsValid(NSString *text, BOOL offsetAware) {
+	if (text.length < 19) return NO;
+	if ([text characterAtIndex: 4] != '-' || [text characterAtIndex: 7] != '-') return NO;
+	unichar separator = [text characterAtIndex: 10];
+	if (separator != 'T' && separator != ' ') return NO;
+	if (!MADParameterDateIsValid([text substringToIndex: 10])) return NO;
+	NSString *timeAndOffset = [text substringFromIndex: 11];
+	if (!offsetAware) return MADParameterTimeIsValid(timeAndOffset);
+	if (timeAndOffset.length == 0) return NO;
+	unichar last = [timeAndOffset characterAtIndex: timeAndOffset.length - 1];
+	if (last == 'Z') {
+		return MADParameterTimeIsValid([timeAndOffset substringToIndex: timeAndOffset.length - 1]);
+	}
+	NSRange plus = [timeAndOffset rangeOfString: @"+" options: NSLiteralSearch];
+	NSRange minus = [timeAndOffset rangeOfString: @"-" options: NSLiteralSearch];
+	NSRange sign = plus.location != NSNotFound ? plus : minus;
+	if (sign.location == NSNotFound || sign.location == 0) return NO;
+	if (timeAndOffset.length - sign.location != 6) return NO;
+	if ([timeAndOffset characterAtIndex: sign.location + 3] != ':') return NO;
+	if (!MADParameterTimeIsValid([timeAndOffset substringToIndex: sign.location])) return NO;
+	NSUInteger offsetHours = 0, offsetMinutes = 0;
+	if (!MADParameterDigitValue(timeAndOffset, sign.location + 1, 2, &offsetHours) ||
+		!MADParameterDigitValue(timeAndOffset, sign.location + 4, 2, &offsetMinutes)) return NO;
+	if (offsetHours > 14 || offsetMinutes > 59) return NO;
+	if (offsetHours == 14 && offsetMinutes != 0) return NO;
+	return YES;
+}
+
+@implementation MADDatabaseParameter
+
+- (instancetype)initWithKind:(MADDatabaseParameterKind)kind
+					   value:(nullable id)value
+				   precision:(NSUInteger)precision
+					   scale:(NSUInteger)scale {
+	if (self = [super init]) {
+		if (kind < MADDatabaseParameterKindInteger || kind > MADDatabaseParameterKindTimestamptz) {
+			@throw [NSException exceptionWithName: NSInvalidArgumentException
+										   reason: @"Unknown MADDatabaseParameterKind."
+										 userInfo: nil];
+		}
+		if (kind == MADDatabaseParameterKindDecimal &&
+			(precision > 38 || scale > 38 || (precision > 0 && scale > precision))) {
+			@throw [NSException exceptionWithName: NSInvalidArgumentException
+										   reason: @"The decimal precision and scale must be between 0 and 38, with scale not exceeding a non-zero precision."
+										 userInfo: nil];
+		}
+		_kind = kind;
+		_precision = precision;
+		_scale = scale;
+		if (value == nil || [value isKindOfClass: [NSNull class]]) {
+			_isNull = YES;
+			_value = nil;
+			return self;
+		}
+		switch (kind) {
+			case MADDatabaseParameterKindInteger: {
+				long long integerValue = 0;
+				if (![value isKindOfClass: [NSNumber class]] ||
+					!MADParameterNumberIsExactInteger((NSNumber *)value, &integerValue)) {
+					@throw [NSException exceptionWithName: NSInvalidArgumentException
+												   reason: @"An integer parameter requires an exact integral NSNumber within the int64 range."
+												 userInfo: nil];
+				}
+				_value = @(integerValue);
+				break;
+			}
+			case MADDatabaseParameterKindBoolean: {
+				BOOL booleanValue = NO;
+				if (![value isKindOfClass: [NSNumber class]] ||
+					!MADParameterNumberIsCleanBoolean((NSNumber *)value, &booleanValue)) {
+					@throw [NSException exceptionWithName: NSInvalidArgumentException
+												   reason: @"A boolean parameter requires an NSNumber value of exactly 0 or 1."
+												 userInfo: nil];
+				}
+				_value = @(booleanValue);
+				break;
+			}
+			case MADDatabaseParameterKindDecimal: {
+				if (![value isKindOfClass: [NSString class]] ||
+					!MADParameterDecimalSyntaxIsValid((NSString *)value)) {
+					@throw [NSException exceptionWithName: NSInvalidArgumentException
+												   reason: @"A decimal parameter requires a finite decimal string."
+												 userInfo: nil];
+				}
+				_value = [value copy];
+				break;
+			}
+			case MADDatabaseParameterKindText: {
+				if (![value isKindOfClass: [NSString class]]) {
+					@throw [NSException exceptionWithName: NSInvalidArgumentException
+												   reason: @"A text parameter requires an NSString value."
+												 userInfo: nil];
+				}
+				_value = [value copy];
+				break;
+			}
+			case MADDatabaseParameterKindDate:
+			case MADDatabaseParameterKindTime:
+			case MADDatabaseParameterKindTimestamp:
+			case MADDatabaseParameterKindTimestamptz: {
+				if (![value isKindOfClass: [NSString class]]) {
+					@throw [NSException exceptionWithName: NSInvalidArgumentException
+												   reason: @"A temporal parameter requires an NSString value."
+												 userInfo: nil];
+				}
+				NSString *text = (NSString *)value;
+				BOOL valid = NO;
+				switch (kind) {
+					case MADDatabaseParameterKindDate:
+						valid = MADParameterDateIsValid(text);
+						break;
+					case MADDatabaseParameterKindTime:
+						valid = MADParameterTimeIsValid(text);
+						break;
+					case MADDatabaseParameterKindTimestamp:
+						valid = MADParameterTimestampIsValid(text, NO);
+						break;
+					case MADDatabaseParameterKindTimestamptz:
+						valid = MADParameterTimestampIsValid(text, YES);
+						break;
+					default:
+						break;
+				}
+				if (!valid) {
+					@throw [NSException exceptionWithName: NSInvalidArgumentException
+												   reason: @"The temporal parameter is not a valid DATE, TIME, TIMESTAMP or TIMESTAMPTZ value."
+												 userInfo: nil];
+				}
+				_value = [text copy];
+				break;
+			}
+		}
+	}
+	return self;
+}
+
++ (instancetype)integerParameterWithValue:(long long)value {
+	return [[self alloc] initWithKind: MADDatabaseParameterKindInteger
+								value: @(value)
+							precision: 0
+								scale: 0];
+}
+
++ (instancetype)decimalParameterWithValue:(NSString *)value
+								precision:(NSUInteger)precision
+									scale:(NSUInteger)scale {
+	return [[self alloc] initWithKind: MADDatabaseParameterKindDecimal
+								value: value
+							precision: precision
+								scale: scale];
+}
+
++ (instancetype)textParameterWithValue:(NSString *)value {
+	return [[self alloc] initWithKind: MADDatabaseParameterKindText
+								value: value
+							precision: 0
+								scale: 0];
+}
+
++ (instancetype)booleanParameterWithValue:(BOOL)value {
+	return [[self alloc] initWithKind: MADDatabaseParameterKindBoolean
+								value: @(value)
+							precision: 0
+								scale: 0];
+}
+
++ (instancetype)dateParameterWithValue:(NSString *)value {
+	return [[self alloc] initWithKind: MADDatabaseParameterKindDate
+								value: value
+							precision: 0
+								scale: 0];
+}
+
++ (instancetype)timeParameterWithValue:(NSString *)value {
+	return [[self alloc] initWithKind: MADDatabaseParameterKindTime
+								value: value
+							precision: 0
+								scale: 0];
+}
+
++ (instancetype)timestampParameterWithValue:(NSString *)value {
+	return [[self alloc] initWithKind: MADDatabaseParameterKindTimestamp
+								value: value
+							precision: 0
+								scale: 0];
+}
+
++ (instancetype)timestamptzParameterWithValue:(NSString *)value {
+	return [[self alloc] initWithKind: MADDatabaseParameterKindTimestamptz
+								value: value
+							precision: 0
+								scale: 0];
+}
+
++ (instancetype)nullParameterWithKind:(MADDatabaseParameterKind)kind
+							precision:(NSUInteger)precision
+								scale:(NSUInteger)scale {
+	return [[self alloc] initWithKind: kind value: nil precision: precision scale: scale];
+}
+
+- (id)copyWithZone:(NSZone *)__unused zone {
+	return self;
 }
 
 @end

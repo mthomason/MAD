@@ -39,6 +39,11 @@
 	// no-session rules, which is what a plan or preview without a connection gets.
 	- (NSString *)newSafeLiteral:(NSString *)value onConnection:(id)connection;
 
+	// The placeholder token for the parameter at 1-based `index` in SQL handed to
+	// the optional -executeSQL:withParameters:... method.  The default is "?";
+	// PostgreSQL uses "$index" and SQL Server native binding uses "@p<index>".
+	- (NSString *)sqlParameterPlaceholderForIndex:(NSUInteger)index;
+
 	- (NSString *)selectPart;
 	- (NSString *)selectPartWithLimitedResults:(NSUInteger)limit;
 	- (NSString *)sqlLimitClause;

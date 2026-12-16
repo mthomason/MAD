@@ -11,9 +11,11 @@
 //
 
 #import "MADTestSupport.h"
+#import <Foundation/NSException.h>
 #import <MADFoundation/MADDataType.h>
 #import <Foundation/NSDecimalNumber.h>
 #import <MADAPI/MADDatabaseDataBinding.h>
+#include <limits.h>
 
 #pragma mark - Default init
 
@@ -409,6 +411,214 @@ static void testNSCodingRoundTrip(void) {
 	MAD_PASS(decoded.fieldIndex == (NSUInteger)2, "the field index survives");
 }
 
+#pragma mark - MADDatabaseParameter
+
+static void testDatabaseParameterFactoriesAndNull(void) {
+	MADDatabaseParameter *integer = [MADDatabaseParameter integerParameterWithValue: LLONG_MIN];
+	MAD_PASS(integer.kind == MADDatabaseParameterKindInteger, "integer kind is stored");
+	MAD_PASS(!integer.isNull, "an integer is not null");
+	MAD_PASS_EQUAL(integer.value, @(LLONG_MIN), "the exact minimum integer survives");
+
+	MADDatabaseParameter *decimal = [MADDatabaseParameter decimalParameterWithValue: @"0012.50" precision: 38 scale: 18];
+	MAD_PASS(decimal.kind == MADDatabaseParameterKindDecimal, "decimal kind is stored");
+	MAD_PASS(decimal.precision == (NSUInteger)38, "decimal precision is stored");
+	MAD_PASS(decimal.scale == (NSUInteger)18, "decimal scale is stored");
+	MAD_PASS_EQUAL(decimal.value, @"0012.50", "decimal text is stored exactly");
+
+	MADDatabaseParameter *text = [MADDatabaseParameter textParameterWithValue: @"O'Brien"];
+	MAD_PASS(text.kind == MADDatabaseParameterKindText, "text kind is stored");
+	MAD_PASS_EQUAL(text.value, @"O'Brien", "text is stored exactly");
+
+	MADDatabaseParameter *flag = [MADDatabaseParameter booleanParameterWithValue: YES];
+	MAD_PASS(flag.kind == MADDatabaseParameterKindBoolean, "boolean kind is stored");
+	MAD_PASS_EQUAL(flag.value, @YES, "boolean value is stored");
+
+	MADDatabaseParameter *date = [MADDatabaseParameter dateParameterWithValue: @"2026-02-28"];
+	MADDatabaseParameter *time = [MADDatabaseParameter timeParameterWithValue: @"23:59:59.125"];
+	MADDatabaseParameter *timestamp = [MADDatabaseParameter timestampParameterWithValue: @"2026-02-28T23:59:59"];
+	MADDatabaseParameter *timestamptz = [MADDatabaseParameter timestamptzParameterWithValue: @"2026-02-28T23:59:59+05:30"];
+	MAD_PASS(date.kind == MADDatabaseParameterKindDate, "date kind");
+	MAD_PASS(time.kind == MADDatabaseParameterKindTime, "time kind");
+	MAD_PASS(timestamp.kind == MADDatabaseParameterKindTimestamp, "timestamp kind");
+	MAD_PASS(timestamptz.kind == MADDatabaseParameterKindTimestamptz, "timestamptz kind");
+
+	MADDatabaseParameter *nullValue = [MADDatabaseParameter nullParameterWithKind: MADDatabaseParameterKindDecimal
+																	   precision: 12
+																		   scale: 2];
+	MAD_PASS(nullValue.kind == MADDatabaseParameterKindDecimal, "null keeps its kind");
+	MAD_PASS(nullValue.isNull, "null parameter reports isNull");
+	MAD_PASS(nullValue.value == nil, "null parameter has nil value");
+	MAD_PASS(nullValue.precision == (NSUInteger)12, "null keeps precision");
+	MAD_PASS(nullValue.scale == (NSUInteger)2, "null keeps scale");
+
+	MADDatabaseParameter *nilValue = [[MADDatabaseParameter alloc] initWithKind: MADDatabaseParameterKindText
+																		  value: nil
+																	  precision: 0
+																		  scale: 0];
+	MAD_PASS(nilValue.isNull && nilValue.value == nil, "nil becomes SQL NULL");
+}
+
+static void testDatabaseParameterRejectsMismatchedValues(void) {
+	MAD_THROWS_NAMED([[[MADDatabaseParameter alloc] initWithKind: MADDatabaseParameterKindInteger
+														   value: @"1"
+													   precision: 0
+														   scale: 0] value],
+					 NSInvalidArgumentException, "integer requires a number");
+	MAD_THROWS_NAMED([[[MADDatabaseParameter alloc] initWithKind: MADDatabaseParameterKindText
+														   value: @1
+													   precision: 0
+														   scale: 0] value],
+					 NSInvalidArgumentException, "text requires a string");
+	MAD_THROWS_NAMED([[[MADDatabaseParameter alloc] initWithKind: (MADDatabaseParameterKind)99
+														   value: nil
+													   precision: 0
+														   scale: 0] value],
+					 NSInvalidArgumentException, "unknown kind is rejected");
+}
+
+static void testDatabaseParameterRejectsInvalidIntegerAndBooleanValues(void) {
+	MAD_THROWS_NAMED([[[MADDatabaseParameter alloc] initWithKind: MADDatabaseParameterKindInteger
+														   value: @3.5
+													   precision: 0
+														   scale: 0] value],
+					 NSInvalidArgumentException, "fractional integer is rejected");
+	MAD_THROWS_NAMED([[[MADDatabaseParameter alloc] initWithKind: MADDatabaseParameterKindInteger
+														   value: @(1e30)
+													   precision: 0
+														   scale: 0] value],
+					 NSInvalidArgumentException, "out-of-range double integer is rejected");
+	NSNumber *unsignedMax = [NSNumber numberWithUnsignedLongLong: ULLONG_MAX];
+	MAD_THROWS_NAMED([[[MADDatabaseParameter alloc] initWithKind: MADDatabaseParameterKindInteger
+														   value: unsignedMax
+													   precision: 0
+														   scale: 0] value],
+					 NSInvalidArgumentException, "unsigned integer above int64 is rejected");
+	MAD_THROWS_NAMED([[[MADDatabaseParameter alloc] initWithKind: MADDatabaseParameterKindBoolean
+														   value: @2
+													   precision: 0
+														   scale: 0] value],
+					 NSInvalidArgumentException, "non-clean boolean 2 is rejected");
+	MAD_THROWS_NAMED([[[MADDatabaseParameter alloc] initWithKind: MADDatabaseParameterKindBoolean
+														   value: @(-1)
+													   precision: 0
+														   scale: 0] value],
+					 NSInvalidArgumentException, "non-clean boolean -1 is rejected");
+	MAD_THROWS_NAMED([[[MADDatabaseParameter alloc] initWithKind: MADDatabaseParameterKindBoolean
+														   value: @0.5
+													   precision: 0
+														   scale: 0] value],
+					 NSInvalidArgumentException, "fractional boolean is rejected");
+
+	MADDatabaseParameter *integralDouble = [[MADDatabaseParameter alloc] initWithKind: MADDatabaseParameterKindInteger
+																				value: @3.0
+																			precision: 0
+																				scale: 0];
+	MAD_PASS_EQUAL(integralDouble.value, @3, "integral double is accepted as an integer");
+	MADDatabaseParameter *numericTrue = [[MADDatabaseParameter alloc] initWithKind: MADDatabaseParameterKindBoolean
+																			 value: @1
+																		 precision: 0
+																			 scale: 0];
+	MADDatabaseParameter *numericFalse = [[MADDatabaseParameter alloc] initWithKind: MADDatabaseParameterKindBoolean
+																			  value: @0
+																		  precision: 0
+																			  scale: 0];
+	MAD_PASS_EQUAL(numericTrue.value, @YES, "numeric 1 is accepted as true");
+	MAD_PASS_EQUAL(numericFalse.value, @NO, "numeric 0 is accepted as false");
+}
+
+static void testDatabaseParameterRejectsInvalidDecimalAndTemporalValues(void) {
+	NSArray<NSString *> *badDecimals = @[
+		@"", @"NaN", @"Inf", @"-Infinity", @"1.2.3", @"12x", @"1 2", @"12\0x",
+	];
+	for (NSString *bad in badDecimals) {
+		MAD_THROWS_NAMED([MADDatabaseParameter decimalParameterWithValue: bad precision: 10 scale: 2],
+						 NSInvalidArgumentException, "malformed decimal is rejected");
+	}
+	MAD_THROWS_NAMED([MADDatabaseParameter decimalParameterWithValue: @"1.5" precision: 39 scale: 0],
+					 NSInvalidArgumentException, "decimal precision above 38 is rejected");
+	MAD_THROWS_NAMED([MADDatabaseParameter decimalParameterWithValue: @"1.5" precision: 10 scale: 11],
+					 NSInvalidArgumentException, "decimal scale above precision is rejected");
+	MAD_THROWS_NAMED([MADDatabaseParameter decimalParameterWithValue: @"1.5" precision: 0 scale: 39],
+					 NSInvalidArgumentException, "decimal scale above 38 is rejected");
+	MAD_THROWS_NAMED([[[MADDatabaseParameter alloc] initWithKind: MADDatabaseParameterKindDecimal
+														   value: nil
+													   precision: 39
+														   scale: 0] value],
+					 NSInvalidArgumentException, "null decimal still validates precision");
+	MADDatabaseParameter *noncanonical = [MADDatabaseParameter decimalParameterWithValue: @"+0012.500e-1"
+																			  precision: 10
+																				  scale: 3];
+	MAD_PASS_EQUAL(noncanonical.value, @"+0012.500e-1", "valid non-canonical decimal is kept verbatim");
+
+	NSArray<NSString *> *badDates = @[
+		@"", @"2026-02-30", @"2026-13-01", @"2026-2-28", @"2026-02-28T00:00:00", @"2026-02-28\0x",
+	];
+	for (NSString *bad in badDates) {
+		MAD_THROWS_NAMED([MADDatabaseParameter dateParameterWithValue: bad],
+						 NSInvalidArgumentException, "malformed date is rejected");
+	}
+	NSArray<NSString *> *badTimes = @[
+		@"24:00:00", @"23:60:00", @"23:59:60", @"23:59", @"23:59:59.1234567890",
+		@"23:59:59+05:30", @"23:59:59.1\0",
+	];
+	for (NSString *bad in badTimes) {
+		MAD_THROWS_NAMED([MADDatabaseParameter timeParameterWithValue: bad],
+						 NSInvalidArgumentException, "malformed time is rejected");
+	}
+	NSArray<NSString *> *badTimestamps = @[
+		@"2026-02-28", @"2026-02-30T00:00:00", @"2026-02-28T24:00:00",
+		@"2026-02-28T23:59:59+05:30", @"2026-02-28T23:59:59Z", @"2026-02-28\0T00:00:00",
+	];
+	for (NSString *bad in badTimestamps) {
+		MAD_THROWS_NAMED([MADDatabaseParameter timestampParameterWithValue: bad],
+						 NSInvalidArgumentException, "malformed timestamp is rejected");
+	}
+	NSArray<NSString *> *badTimestamptz = @[
+		@"2026-02-28T23:59:59", @"2026-02-28T23:59:59+14:30", @"2026-02-28T23:59:59+25:00",
+		@"2026-02-28T23:59:59+05:3", @"2026-02-28T23:59:59\0+05:30", @"2026-02-28T23:59:59+05:30x",
+	];
+	for (NSString *bad in badTimestamptz) {
+		MAD_THROWS_NAMED([MADDatabaseParameter timestamptzParameterWithValue: bad],
+						 NSInvalidArgumentException, "malformed timestamptz is rejected");
+	}
+	MADDatabaseParameter *spaceTimestamp = [MADDatabaseParameter timestampParameterWithValue: @"2026-02-28 23:59:59"];
+	MADDatabaseParameter *zulu = [MADDatabaseParameter timestamptzParameterWithValue: @"2026-02-28T23:59:59.123456789Z"];
+	MAD_PASS_EQUAL(spaceTimestamp.value, @"2026-02-28 23:59:59", "space-separated timestamp is accepted");
+	MAD_PASS_EQUAL(zulu.value, @"2026-02-28T23:59:59.123456789Z", "zulu timestamptz is accepted");
+}
+
+static void testDatabaseParameterRejectionDoesNotEchoValue(void) {
+	NSString *secretDecimal = @"SECRET_DECIMAL_VALUE";
+	BOOL threw = NO;
+	@try {
+		(void)[MADDatabaseParameter decimalParameterWithValue: secretDecimal precision: 10 scale: 2];
+	} @catch (NSException *exception) {
+		threw = [exception.name isEqualToString: NSInvalidArgumentException];
+		MAD_PASS(![exception.reason containsString: secretDecimal], "decimal exception reason does not echo the value");
+	}
+	MAD_PASS(threw, "malformed decimal raises NSInvalidArgumentException");
+	NSString *secretTemporal = @"2026-02-30T00:00:00SECRET";
+	threw = NO;
+	@try {
+		(void)[MADDatabaseParameter timestampParameterWithValue: secretTemporal];
+	} @catch (NSException *exception) {
+		threw = [exception.name isEqualToString: NSInvalidArgumentException];
+		MAD_PASS(![exception.reason containsString: secretTemporal], "temporal exception reason does not echo the value");
+	}
+	MAD_PASS(threw, "malformed temporal raises NSInvalidArgumentException");
+	threw = NO;
+	@try {
+		(void)[[MADDatabaseParameter alloc] initWithKind: MADDatabaseParameterKindInteger
+												   value: @3.5
+											   precision: 0
+												   scale: 0];
+	} @catch (NSException *exception) {
+		threw = [exception.name isEqualToString: NSInvalidArgumentException];
+		MAD_PASS(![exception.reason containsString: @"3.5"], "integer exception reason does not echo the value");
+	}
+	MAD_PASS(threw, "fractional integer raises NSInvalidArgumentException");
+}
+
 MAD_TEST_MAIN("MADDatabaseDataBindingTests",
 	MAD_TEST(testInitDefaults),
 	MAD_TEST(testInitWithStringValue),
@@ -435,4 +645,9 @@ MAD_TEST_MAIN("MADDatabaseDataBindingTests",
 	MAD_TEST(testNonFiniteDecimalIsPreservedForDownstreamRejection),
 	MAD_TEST(testCopy),
 	MAD_TEST(testSupportsSecureCoding),
-	MAD_TEST(testNSCodingRoundTrip));
+	MAD_TEST(testNSCodingRoundTrip),
+	MAD_TEST(testDatabaseParameterFactoriesAndNull),
+	MAD_TEST(testDatabaseParameterRejectsMismatchedValues),
+	MAD_TEST(testDatabaseParameterRejectsInvalidIntegerAndBooleanValues),
+	MAD_TEST(testDatabaseParameterRejectsInvalidDecimalAndTemporalValues),
+	MAD_TEST(testDatabaseParameterRejectionDoesNotEchoValue));

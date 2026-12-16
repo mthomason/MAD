@@ -34,6 +34,8 @@
 #import <MADFoundation/MADDataColumn.h>
 #import <MADFoundation/MADDataType.h>
 #import <MADFoundation/MADCredential.h>
+#import <MADAPI/MADDatabaseDataBinding.h>
+#include <limits.h>
 
 #import "MADDatabaseMySQL.h"
 #import "MADDatabaseConnectionMySql.h"
@@ -1216,6 +1218,199 @@
 
 	[database setQueryCancellationCheck:nil];
 	XCTAssertEqualObjects([self scalar:@"SELECT 1 AS `answer`;" onConnection:session], @1);
+	[database closeConnection:session];
+}
+
+
+#pragma mark - Bound parameters
+
+- (void)testExecuteSQLWithParametersBindsTypedValues {
+	[self requireServer];
+	MADMySQLConnection *session = nil;
+	MADDatabaseMySQL *database = [self openDatabase:&session];
+	if (database == nil) return;
+	NSString *text = @"O'Brien \\ Ünïcode 日本語";
+	NSArray<MADDatabaseParameter *> *parameters = @[
+		[MADDatabaseParameter integerParameterWithValue: LLONG_MIN],
+		[MADDatabaseParameter decimalParameterWithValue: @"12345678901234.123456789012345678"
+											  precision: 38 scale: 18],
+		[MADDatabaseParameter textParameterWithValue: text],
+		[MADDatabaseParameter booleanParameterWithValue: YES],
+		[MADDatabaseParameter dateParameterWithValue: @"2026-02-28"],
+		[MADDatabaseParameter timeParameterWithValue: @"23:59:59.125"],
+		[MADDatabaseParameter timestampParameterWithValue: @"2026-02-28T23:59:59.125"],
+		[MADDatabaseParameter timestamptzParameterWithValue: @"2026-02-28T23:59:59+05:30"],
+		[MADDatabaseParameter nullParameterWithKind: MADDatabaseParameterKindText precision: 0 scale: 0],
+		[MADDatabaseParameter textParameterWithValue: text],
+	];
+	NSArray<NSString *> *keys = @[@"i", @"d", @"t", @"b", @"day", @"at", @"ts", @"tz", @"nullv", @"t2"];
+	MADDataTable *table = [[MADDataTableVirtual alloc] initWithId:1];
+	NSError *error = nil;
+	BOOL ok = [database executeSQL:
+		@"SELECT ? AS i, ? AS d, ? AS t, ? AS b, ? AS day, ? AS at, ? AS ts, ? AS tz, ? AS nullv, ? AS t2"
+				  withParameters: parameters
+					   fieldKeys: keys
+					onConnection: session
+				 intoResultTable: table
+					   withError: &error];
+	XCTAssertTrue(ok, @"parameterized select failed: %@", error);
+	XCTAssertNil(error);
+	XCTAssertEqual([table numberOfRows], 1u);
+	XCTAssertEqual([table numberOfColumns], keys.count);
+	XCTAssertEqualObjects([table objectAtRow:0 column:0], @(LLONG_MIN));
+	id decimal = [table objectAtRow:0 column:1];
+	XCTAssertTrue([decimal isKindOfClass: [NSDecimalNumber class]], @"decimal gave %@", [decimal class]);
+	XCTAssertEqualObjects(MADDecimalCanonicalString([(NSDecimalNumber *)decimal stringValue]),
+						  @"12345678901234.123456789012345678");
+	XCTAssertEqualObjects([table objectAtRow:0 column:2], text);
+	XCTAssertEqualObjects([table objectAtRow:0 column:3], @1);
+	XCTAssertEqualObjects([table objectAtRow:0 column:4], @"2026-02-28");
+	XCTAssertEqualObjects([table objectAtRow:0 column:5], @"23:59:59.125");
+	XCTAssertEqualObjects([table objectAtRow:0 column:6], @"2026-02-28T23:59:59.125");
+	XCTAssertEqualObjects([table objectAtRow:0 column:7], @"2026-02-28T23:59:59+05:30");
+	XCTAssertEqualObjects([table objectAtRow:0 column:8], [NSNull null]);
+	XCTAssertEqualObjects([table objectAtRow:0 column:9], text);
+
+	MADDataTable *compare = [[MADDataTableVirtual alloc] initWithId:2];
+	NSArray<MADDatabaseParameter *> *compareParams = @[
+		[MADDatabaseParameter decimalParameterWithValue: @"12345678901234.123456789012345678" precision: 38 scale: 18],
+		[MADDatabaseParameter timestampParameterWithValue: @"2026-02-28T23:59:59.125"],
+		[MADDatabaseParameter booleanParameterWithValue: YES],
+		[MADDatabaseParameter dateParameterWithValue: @"2026-02-28"],
+		[MADDatabaseParameter textParameterWithValue: text],
+		[MADDatabaseParameter textParameterWithValue: text],
+		[MADDatabaseParameter nullParameterWithKind: MADDatabaseParameterKindText precision: 0 scale: 0],
+	];
+	error = nil;
+	BOOL compareOK = [database executeSQL:
+		@"SELECT CAST('12345678901234.123456789012345678' AS DECIMAL(38,18)) = ? AS deq, "
+		 "CAST('2026-02-28 23:59:59.125' AS DATETIME(6)) = ? AS tseq, "
+		 "CAST(1 AS SIGNED) = ? AS beq, CAST('2026-02-28' AS DATE) = ? AS dateq, "
+		 "? = ? AS teq, ? IS NULL AS nq"
+			  withParameters: compareParams
+				   fieldKeys: @[@"deq", @"tseq", @"beq", @"dateq", @"teq", @"nq"]
+				onConnection: session
+			 intoResultTable: compare
+				   withError: &error];
+	XCTAssertTrue(compareOK, @"%@", error);
+	XCTAssertEqualObjects([compare objectAtRow:0 column:0], @1);
+	XCTAssertEqualObjects([compare objectAtRow:0 column:1], @1);
+	XCTAssertEqualObjects([compare objectAtRow:0 column:2], @1);
+	XCTAssertEqualObjects([compare objectAtRow:0 column:3], @1);
+	XCTAssertEqualObjects([compare objectAtRow:0 column:4], @1);
+	XCTAssertEqualObjects([compare objectAtRow:0 column:5], @1);
+	[database closeConnection:session];
+}
+
+- (void)testExecuteSQLWithParametersInjectionErrorsAndCleanup {
+	[self requireServer];
+	MADMySQLConnection *session = nil;
+	MADDatabaseMySQL *database = [self openDatabase:&session];
+	if (database == nil) return;
+
+	NSString *injection = @"x'); SELECT 1; -- \\ Ünïcode";
+	MADDataTable *literal = [[MADDataTableVirtual alloc] initWithId:1];
+	NSError *error = nil;
+	NSArray<MADDatabaseParameter *> *injectionParams = @[[MADDatabaseParameter textParameterWithValue: injection]];
+	BOOL literalOK = [database executeSQL:@"SELECT ? AS v"
+						   withParameters:injectionParams
+								fieldKeys:@[@"v"]
+							 onConnection:session
+						  intoResultTable:literal
+								withError:&error];
+	XCTAssertTrue(literalOK, @"%@", error);
+	XCTAssertEqualObjects([literal objectAtRow:0 column:0], injection);
+
+	MADDataTable *mismatch = [[MADDataTableVirtual alloc] initWithId:2];
+	NSArray<MADDatabaseParameter *> *one = @[[MADDatabaseParameter integerParameterWithValue: 987654]];
+	error = nil;
+	BOOL mismatchOK = [database executeSQL:@"SELECT ? AS a, ? AS b"
+							withParameters:one
+								 fieldKeys:@[@"a", @"b"]
+							  onConnection:session
+						   intoResultTable:mismatch
+								 withError:&error];
+	XCTAssertFalse(mismatchOK);
+	XCTAssertNotNil(error);
+
+	NSError *nulError = nil;
+	MADDataTable *nulTable = [[MADDataTableVirtual alloc] initWithId:3];
+	NSArray<MADDatabaseParameter *> *nulParams = @[[MADDatabaseParameter textParameterWithValue: @"SECRETNUL\0tail"]];
+	BOOL nulOK = [database executeSQL:@"SELECT ? AS v"
+					   withParameters:nulParams
+							fieldKeys:@[@"v"]
+						 onConnection:session
+					  intoResultTable:nulTable
+							withError:&nulError];
+	XCTAssertFalse(nulOK);
+	XCTAssertNotNil(nulError);
+	XCTAssertFalse([nulError.localizedDescription containsString: @"SECRETNUL"]);
+
+	unichar lone = 0xD800;
+	NSString *badText = [NSString stringWithCharacters: &lone length: 1];
+	NSArray<MADDatabaseParameter *> *badParams = @[[MADDatabaseParameter textParameterWithValue: badText]];
+	NSError *utf8Error = nil;
+	MADDataTable *utf8Table = [[MADDataTableVirtual alloc] initWithId:4];
+	BOOL utf8OK = [database executeSQL:@"SELECT ? AS v"
+						withParameters:badParams
+							 fieldKeys:@[@"v"]
+						  onConnection:session
+					   intoResultTable:utf8Table
+							 withError:&utf8Error];
+	XCTAssertFalse(utf8OK);
+	XCTAssertNotNil(utf8Error);
+
+	MADDataTable *after = [[MADDataTableVirtual alloc] initWithId:5];
+	NSArray<MADDatabaseParameter *> *answerParams = @[[MADDatabaseParameter integerParameterWithValue: 42]];
+	error = nil;
+	BOOL afterOK = [database executeSQL:@"SELECT ? AS answer"
+						 withParameters:answerParams
+							  fieldKeys:@[@"answer"]
+						   onConnection:session
+						intoResultTable:after
+							  withError:&error];
+	XCTAssertTrue(afterOK, @"%@", error);
+	XCTAssertNil(error);
+	XCTAssertEqualObjects([after objectAtRow:0 column:0], @42);
+	[database closeConnection:session];
+}
+
+- (void)testExecuteSQLWithParametersCancellationStopsTheStatement {
+	[self requireServer];
+	MADMySQLConnection *session = nil;
+	MADDatabaseMySQL *database = [self openDatabase:&session];
+	if (database == nil) return;
+	NSTimeInterval deadline = [NSDate timeIntervalSinceReferenceDate] + 0.2;
+	[database setQueryCancellationCheck:^BOOL {
+		return [NSDate timeIntervalSinceReferenceDate] > deadline;
+	}];
+	MADDataTable *table = [[MADDataTableVirtual alloc] initWithId:1];
+	NSArray<MADDatabaseParameter *> *seven = @[[MADDatabaseParameter integerParameterWithValue: 7]];
+	NSError *error = nil;
+	NSDate *start = [NSDate date];
+	BOOL ok = [database executeSQL:@"SELECT SLEEP(5) AS `s`, ? AS `n`"
+				   withParameters:seven
+						fieldKeys:@[@"s", @"n"]
+					 onConnection:session
+				  intoResultTable:table
+						withError:&error];
+	NSTimeInterval elapsed = -[start timeIntervalSinceNow];
+	XCTAssertFalse(ok);
+	XCTAssertNotNil(error);
+	XCTAssertEqual(error.code, 4534);
+	XCTAssertLessThan(elapsed, 4.0);
+	[database setQueryCancellationCheck:nil];
+	MADDataTable *after = [[MADDataTableVirtual alloc] initWithId:2];
+	NSArray<MADDatabaseParameter *> *nine = @[[MADDatabaseParameter integerParameterWithValue: 9]];
+	error = nil;
+	BOOL afterOK = [database executeSQL:@"SELECT ? AS `answer`"
+						withParameters:nine
+							 fieldKeys:@[@"answer"]
+						  onConnection:session
+					   intoResultTable:after
+							 withError:&error];
+	XCTAssertTrue(afterOK, @"%@", error);
+	XCTAssertEqualObjects([after objectAtRow:0 column:0], @9);
 	[database closeConnection:session];
 }
 

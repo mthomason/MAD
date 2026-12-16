@@ -12,7 +12,7 @@
 #import <Foundation/NSObject.h>
 #import <MADFoundation/MADDataTable.h>
 
-@class MADDatabaseTable, MADDatabaseField, MADDataTable, MADDatabaseConnection, MADCredential, MADQuery;
+@class MADDatabaseTable, MADDatabaseField, MADDataTable, MADDatabaseConnection, MADCredential, MADQuery, MADDatabaseParameter;
 
 @protocol MADDatabaseDataSource <NSObject>
 @required
@@ -38,6 +38,25 @@
 
 @optional
 - (void)closeConnection:(id)process;
+
+/// Execute SQL containing driver placeholders (built with
+/// -sqlParameterPlaceholderForIndex:) with typed bound parameters.  Drivers
+/// that implement this method support native parameter binding; callers must
+/// fall back to a verified literal rendering when the driver does not respond.
+/// Returns NO and fills `error` on failure.
+- (BOOL)executeSQL:(NSString *)sql
+	withParameters:(NSArray<MADDatabaseParameter *> *)parameters
+		 fieldKeys:(NSArray *)fieldKeys
+	  onConnection:(id)dbconn
+   intoResultTable:(id <MADDataTableWriting>)dataTable
+		 withError:(NSError * __autoreleasing *)error;
+
+/// Optional: return NO when this driver cannot safely execute `sql` with
+/// `parameters` through its native bound-parameter path (for example a
+/// protocol length limit).  Callers then fall back to verified literal
+/// rendering.  When absent, native binding is assumed for every request.
+- (BOOL)canExecuteSQLWithBoundParameters:(NSString *)sql
+							  parameters:(NSArray<MADDatabaseParameter *> *)parameters;
 @end
 
 #endif /* MADDatabaseProtocol_h */

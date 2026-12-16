@@ -155,17 +155,24 @@ Standalone MADQL programs (`run`, `check`, `plan`) may declare
   temporal JSON strings validated as calendar dates/times/timestamps
   (`TIMESTAMPTZ` requires `Z` or numeric offset), explicit `NULL` only when
   declared `NULL`.
-- Binding: local SQLite SELECTs bind values with `sqlite3_bind_*` placeholders;
-  source pushdown renders each typed value through the driver's existing
-  verified literal path (`newSafeLiteral:onConnection:`, integers from parsed
-  int64, booleans as `TRUE/FALSE` on PostgreSQL and `1/0` elsewhere, NULL as
-  `NULL`), never as identifiers, operators or SQL fragments. Plans show `?`;
-  diagnostics and execution-trace SQL redact parameter values, and a source
-  driver error that echoes SQL is passed through recursive value redaction before
-  it reaches `E_SOURCE`. TEXT parameters with NUL or non-UTF-8 content are
-  rejected before binding. The source driver protocol has no bound-parameter
-  execution API yet; this existing driver-verified literal boundary is recorded
-  as a limitation rather than silently substituting values.
+- Binding: local SQLite SELECTs bind values with `sqlite3_bind_*` placeholders.
+  Source pushdown now uses the shared optional typed bound-parameter interface
+  (`MADDatabaseParameter`, `executeSQL:withParameters:...`) when the driver
+  supports it and `canExecuteSQLWithBoundParameters:parameters:` allows the
+  request; the driver supplies placeholders (`?`, PostgreSQL `$N`, SQL Server
+  `@pN`) and receives exact typed values without literal interpolation. When a
+  driver has no native path or declines a request (for example PostgreSQL
+  TIMESTAMPTZ offset preservation or SQL Server RPC length/empty-text limits),
+  MADQL falls back explicitly to the existing driver-verified literal path
+  (`newSafeLiteral:onConnection:`, integers from parsed int64, booleans as
+  `TRUE/FALSE` on PostgreSQL and `1/0` elsewhere, NULL as `NULL`), never as
+  identifiers, operators or SQL fragments. Plans and native traces show
+  placeholders without values; diagnostics and literal-fallback execution-trace
+  SQL redact parameter values, and a source driver error that echoes SQL is
+  passed through recursive value redaction before it reaches `E_SOURCE`. TEXT
+  parameters with NUL or non-UTF-8 content are rejected before binding. See
+  `MAD_TYPED_PARAMETERS.md` for the shared interface, per-driver mapping,
+  encodings/temporal rules and fallback limits.
 - Scope: source-local joins, local joins/filters/expressions, aggregates,
   `WITH`, nested queries and repeated references; parameters are values only and
   cannot name sources, tables, columns, aliases or operators.

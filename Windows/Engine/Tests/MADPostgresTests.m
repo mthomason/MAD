@@ -18,6 +18,7 @@
 #import <MADFoundation/MADDataTable.h>
 #import <MADFoundation/MADCredential.h>
 #import <MADAPI/MADDatabaseType.h>
+#import <MADAPI/MADDatabaseDataBinding.h>
 #import <MADAPI/MADDatabaseDriverRegistry.h>
 #import <MADAPI/MADQuery.h>
 
@@ -364,6 +365,19 @@ static void testConnectWithNoListenerFailsCleanlyAndPopulatesError(void) {
 	MAD_PASS_EQUAL(error.domain, @"MADDatabasePostgres", "error domain is MADDatabasePostgres");
 }
 
+
+static void testParameterPlaceholderAndTimestamptzFallback(void) {
+	MADDatabasePostgres *db = [[MADDatabasePostgres alloc] init];
+	MAD_PASS_EQUAL([db sqlParameterPlaceholderForIndex:1], @"$1", "placeholder is $1");
+	MAD_PASS_EQUAL([db sqlParameterPlaceholderForIndex:12], @"$12", "placeholder is $12");
+	MAD_PASS([db canExecuteSQLWithBoundParameters:@"SELECT $1"
+										parameters:@[[MADDatabaseParameter integerParameterWithValue: 1]]],
+			 "integer uses the native bound path");
+	MAD_PASS(![db canExecuteSQLWithBoundParameters:@"SELECT $1"
+									  parameters:@[[MADDatabaseParameter timestamptzParameterWithValue: @"2026-02-28T23:59:59Z"]]],
+			 "timestamptz falls back to the verified literal path");
+}
+
 MAD_TEST_MAIN("MADPostgresTests",
 	MAD_TEST(testDriverIdentityStrings),
 	MAD_TEST(testErrorCouldNotGetCredientalsShape),
@@ -381,4 +395,5 @@ MAD_TEST_MAIN("MADPostgresTests",
 	MAD_TEST(testPostgresTypeNameMapping),
 	MAD_TEST(testObjectValueConversionCoversAllDataTypes),
 	MAD_TEST(testDisconnectedDatabaseAndConnectionGuards),
-	MAD_TEST(testConnectWithNoListenerFailsCleanlyAndPopulatesError));
+	MAD_TEST(testConnectWithNoListenerFailsCleanlyAndPopulatesError),
+	MAD_TEST(testParameterPlaceholderAndTimestamptzFallback));

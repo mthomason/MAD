@@ -12,6 +12,7 @@
 #import <MADFoundation/MADDataTable.h>
 #import <MADFoundation/MADCredential.h>
 #import <MADAPI/MADDatabaseType.h>
+#import <MADAPI/MADDatabaseDataBinding.h>
 #import <MADAPI/MADDatabaseDriverRegistry.h>
 #import <MADAPI/MADQuery.h>
 
@@ -199,6 +200,16 @@
 	XCTAssertEqualObjects([db newSafeLiteral:@"O'Brien"], @"'O''Brien'");
 	XCTAssertEqualObjects([db newSafeLiteral:@""], @"''");
 	XCTAssertEqualObjects([db newSafeLiteral:nil], @"NULL");
+}
+
+- (void)testParameterPlaceholderAndTimestamptzFallback {
+	MADDatabasePostgres *db = [[MADDatabasePostgres alloc] init];
+	XCTAssertEqualObjects([db sqlParameterPlaceholderForIndex:1], @"$1");
+	XCTAssertEqualObjects([db sqlParameterPlaceholderForIndex:12], @"$12");
+	XCTAssertTrue([db canExecuteSQLWithBoundParameters:@"SELECT $1"
+											parameters:@[[MADDatabaseParameter integerParameterWithValue: 1]]]);
+	XCTAssertFalse([db canExecuteSQLWithBoundParameters:@"SELECT $1"
+											 parameters:@[[MADDatabaseParameter timestamptzParameterWithValue: @"2026-02-28T23:59:59Z"]]]);
 }
 
 - (void)testSQLDialectHooks {

@@ -23,6 +23,7 @@
 #import <MADFoundation/MADCredential.h>
 
 #import <MADAPI/MADDatabaseResultsProtocol.h>
+#import <MADAPI/MADDatabaseDataBinding.h>
 #import <MADAPI/MADDatabaseConnection.h>
 #import <MADAPI/MADDatabaseTable.h>
 #import <MADAPI/MADDatabaseField.h>
@@ -48,6 +49,7 @@
 
 #import <stdlib.h>
 #import <string.h>
+#import <limits.h>
 
 /// Polls a cancellation check on its own thread while a query is in flight and
 /// dispatches one server-side cancel request through a private PGcancelConn.
@@ -283,6 +285,22 @@ static int MADHexNibble(char c) {
 		os_log_error(GetPostgresLog(), "MADDatabasePostgres: session failed to escape literal; falling back to ANSI quoting.");
 	}
 	return [super newSafeLiteral:value];
+}
+
+- (NSString *)sqlParameterPlaceholderForIndex:(NSUInteger)index {
+	return [NSString stringWithFormat: @"$%lu", (unsigned long)index];
+}
+
+// MADQL refuses offset-aware TIMESTAMPTZ comparisons in this build.  For
+// projection and IS NULL, the verified literal path preserves the caller's
+// offset text exactly; a typed timestamptz parameter would be rendered in the
+// server session zone.  Keep the literal path for that kind.
+- (BOOL)canExecuteSQLWithBoundParameters:(NSString *)__unused sql
+							  parameters:(NSArray<MADDatabaseParameter *> *)parameters {
+	for (MADDatabaseParameter *parameter in parameters) {
+		if (parameter.kind == MADDatabaseParameterKindTimestamptz) return NO;
+	}
+	return YES;
 }
 
 + (NSError *)errorCouldNotGetCredientals {
@@ -770,7 +788,39 @@ static NSString *MADPostgresCanonicalTemporalString(const char *cStr) {
 	return ok;
 }
 
+- (BOOL)executeSQL:(NSString *)sql
+	withParameters:(NSArray<MADDatabaseParameter *> *)parameters
+		 fieldKeys:(NSArray *)fieldKeys
+	  onConnection:(id)dbconn
+   intoResultTable:(id <MADDataTableWriting>)dataTable
+		 withError:(NSError * __autoreleasing *)error {
+	BOOL ok = [self runSQL:sql
+				parameters:parameters
+				 fieldKeys:fieldKeys
+			  onConnection:dbconn
+		   intoResultTable:dataTable
+				 withError:error];
+	if (dbconn == self.liveConnection) {
+		self.liveConnection = nil;
+	}
+	return ok;
+}
+
 - (BOOL)runSQL:(NSString *)sql
+	 fieldKeys:(NSArray *)fieldKeys
+  onConnection:(id)dbconn
+intoResultTable:(id <MADDataTableWriting>)dataTable
+	 withError:(NSError * __autoreleasing *)error {
+	return [self runSQL:sql
+			 parameters:nil
+			  fieldKeys:fieldKeys
+		   onConnection:dbconn
+		intoResultTable:dataTable
+			  withError:error];
+}
+
+- (BOOL)runSQL:(NSString *)sql
+	parameters:(nullable NSArray<MADDatabaseParameter *> *)parameters
 	 fieldKeys:(NSArray *)fieldKeys
   onConnection:(id)dbconn
 intoResultTable:(id <MADDataTableWriting>)dataTable
@@ -805,7 +855,118 @@ intoResultTable:(id <MADDataTableWriting>)dataTable
 																			   check:cancellationCheck];
 		[cancelMonitor start];
 	}
-	PGresult *res = PQexec(conn.pgConn, sql.UTF8String);
+	PGresult *res = NULL;
+	Oid *parameterTypes = NULL;
+	const char **parameterValues = NULL;
+	if (parameters == nil) {
+		res = PQexec(conn.pgConn, sql.UTF8String);
+	} else {
+		NSUInteger count = parameters.count;
+		if (count > 65535) {
+			if (cancelMonitor != nil) [cancelMonitor stop];
+			if (error != NULL) {
+				*error = [NSError errorWithDomain:[self domain]
+											 code:4534
+										 userInfo:@{
+					NSLocalizedDescriptionKey : @"Too many parameters for a PostgreSQL statement.",
+					NSLocalizedFailureReasonErrorKey : @"PostgreSQL supports at most 65535 bound parameters.",
+				}];
+			}
+			return NO;
+		}
+		NSMutableArray *encoded = [[NSMutableArray alloc] initWithCapacity: count];
+		parameterTypes = count > 0 ? calloc(count, sizeof(Oid)) : NULL;
+		parameterValues = count > 0 ? calloc(count, sizeof(const char *)) : NULL;
+		if (count > 0 && (parameterTypes == NULL || parameterValues == NULL)) {
+			free(parameterTypes);
+			free(parameterValues);
+			if (cancelMonitor != nil) [cancelMonitor stop];
+			if (error != NULL) {
+				*error = [NSError errorWithDomain:[self domain]
+											 code:4534
+										 userInfo:@{
+					NSLocalizedDescriptionKey : @"The PostgreSQL parameter bindings could not be allocated.",
+				}];
+			}
+			return NO;
+		}
+		Oid type = 0;
+		NSString *text = nil;
+		for (NSUInteger i = 0; i < count; i++) {
+			MADDatabaseParameter *parameter = parameters[i];
+			type = TEXTOID;
+			text = nil;
+			switch (parameter.kind) {
+				case MADDatabaseParameterKindInteger:
+					type = INT8OID;
+					text = [NSString stringWithFormat: @"%lld", [(NSNumber *)parameter.value longLongValue]];
+					break;
+				case MADDatabaseParameterKindDecimal:
+					type = NUMERICOID;
+					text = parameter.value;
+					break;
+				case MADDatabaseParameterKindText:
+					type = TEXTOID;
+					text = parameter.value;
+					break;
+				case MADDatabaseParameterKindBoolean:
+					type = BOOLOID;
+					text = [(NSNumber *)parameter.value boolValue] ? @"true" : @"false";
+					break;
+				case MADDatabaseParameterKindDate:
+					type = DATEOID;
+					text = parameter.value;
+					break;
+				case MADDatabaseParameterKindTime:
+					type = TIMEOID;
+					text = parameter.value;
+					break;
+				case MADDatabaseParameterKindTimestamp:
+					type = TIMESTAMPOID;
+					text = parameter.value;
+					break;
+				case MADDatabaseParameterKindTimestamptz:
+					type = TIMESTAMPTZOID;
+					text = parameter.value;
+					break;
+			}
+			parameterTypes[i] = type;
+			if (parameter.isNull) {
+				[encoded addObject: [NSNull null]];
+				parameterValues[i] = NULL;
+				continue;
+			}
+			BOOL validText = [text isKindOfClass: [NSString class]] &&
+				[text rangeOfString: @"\0"].location == NSNotFound;
+			NSUInteger byteLength = validText ? [text lengthOfBytesUsingEncoding: NSUTF8StringEncoding] : 0;
+			const char *bytes = validText ? text.UTF8String : NULL;
+			if (!validText || (text.length > 0 && (byteLength == 0 || bytes == NULL)) ||
+				byteLength > (NSUInteger)INT_MAX) {
+				free(parameterTypes);
+				free(parameterValues);
+				if (cancelMonitor != nil) [cancelMonitor stop];
+				if (error != NULL) {
+					*error = [NSError errorWithDomain:[self domain]
+												 code:4534
+											 userInfo:@{
+						NSLocalizedDescriptionKey : @"A PostgreSQL query parameter is not representable as UTF-8 text.",
+						NSLocalizedFailureReasonErrorKey : [NSString stringWithFormat: @"The parameter at position %lu is not representable as UTF-8 text.",
+														   (unsigned long)i + 1],
+					}];
+				}
+				return NO;
+			}
+			NSString *slot = [text copy];
+			[encoded addObject: slot];
+			parameterValues[i] = slot.UTF8String;
+		}
+		res = PQexecParams(conn.pgConn, sql.UTF8String, (int)count,
+						   count > 0 ? parameterTypes : NULL,
+						   count > 0 ? parameterValues : NULL,
+						   NULL, NULL, 0);
+		free(parameterTypes);
+		free(parameterValues);
+	}
 	if (cancelMonitor != nil) {
 		[cancelMonitor stop];
 	}

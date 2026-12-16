@@ -57,6 +57,7 @@
 #import <string.h>
 #import <stdlib.h>
 #import <stdio.h>
+#import <limits.h>
 
 #import <dispatch/dispatch.h>
 #import <dispatch/dispatch.h>
@@ -1139,6 +1140,73 @@ static void MADSqlite3LogBindViolation(MADDataType datatype, Class valueClass) {
 	}
 }
 
+- (BOOL)bindParameter:(MADDatabaseParameter *)parameter
+		  toStatement:(sqlite3_stmt *)statement
+				index:(int)index
+				error:(NSError * __autoreleasing *)error {
+	int result = SQLITE_MISUSE;
+	NSError *failure = nil;
+	if (parameter == nil) {
+		failure = [NSError errorWithDomain: MADDatabaseSqlite3ErrorDomain
+									  code: MADDatabaseSqlite3ErrorExecuteFailed
+								  userInfo: @{
+			NSLocalizedDescriptionKey: NSLocalizedString(@"The query parameters could not be bound.", @"Error when a query parameter cannot be bound."),
+			NSLocalizedFailureReasonErrorKey: [NSString stringWithFormat: @"The parameter at position %d is missing.", index],
+		}];
+	} else if (parameter.isNull) {
+		result = sqlite3_bind_null(statement, index);
+	} else switch (parameter.kind) {
+		case MADDatabaseParameterKindInteger: {
+			NSNumber *number = parameter.value;
+			result = sqlite3_bind_int64(statement, index, [number longLongValue]);
+			break;
+		}
+		case MADDatabaseParameterKindBoolean: {
+			NSNumber *number = parameter.value;
+			result = sqlite3_bind_int(statement, index, [number boolValue] ? 1 : 0);
+			break;
+		}
+		case MADDatabaseParameterKindDecimal:
+		case MADDatabaseParameterKindText:
+		case MADDatabaseParameterKindDate:
+		case MADDatabaseParameterKindTime:
+		case MADDatabaseParameterKindTimestamp:
+		case MADDatabaseParameterKindTimestamptz: {
+			NSString *text = parameter.value;
+			BOOL validText = [text isKindOfClass: [NSString class]] &&
+				[text rangeOfString: @"\0"].location == NSNotFound;
+			NSUInteger byteLength = validText ? [text lengthOfBytesUsingEncoding: NSUTF8StringEncoding] : 0;
+			const char *bytes = validText ? text.UTF8String : NULL;
+			if (!validText || (text.length > 0 && (byteLength == 0 || bytes == NULL)) ||
+				byteLength > (NSUInteger)INT_MAX) {
+				failure = [NSError errorWithDomain: MADDatabaseSqlite3ErrorDomain
+											  code: MADDatabaseSqlite3ErrorExecuteFailed
+										  userInfo: @{
+					NSLocalizedDescriptionKey: NSLocalizedString(@"The query parameters could not be bound.", @"Error when a query parameter cannot be bound."),
+					NSLocalizedFailureReasonErrorKey: [NSString stringWithFormat: @"The parameter at position %d is not representable as UTF-8 text.", index],
+				}];
+				break;
+			}
+			result = sqlite3_bind_text(statement, index, bytes ?: "", (int)byteLength, SQLITE_TRANSIENT);
+			break;
+		}
+	}
+	if (failure == nil && result != SQLITE_OK) {
+		const char *message = sqlite3_errmsg(_database);
+		failure = [NSError errorWithDomain: MADDatabaseSqlite3ErrorDomain
+									  code: MADDatabaseSqlite3ErrorExecuteFailed
+								  userInfo: @{
+			NSLocalizedDescriptionKey: NSLocalizedString(@"The query parameters could not be bound.", @"Error when a query parameter cannot be bound."),
+			NSLocalizedFailureReasonErrorKey: message != NULL ? [NSString stringWithUTF8String: message] ?: @"" : @"",
+		}];
+	}
+	if (failure != nil) {
+		if (error != NULL) *error = failure;
+		return NO;
+	}
+	return YES;
+}
+
 - (BOOL)executeSQL:(NSString *)sql
 		 fieldKeys:(NSArray *)fieldKeys
 	  onConnection:(id)dbconn
@@ -1152,6 +1220,32 @@ static void MADSqlite3LogBindViolation(MADDataType datatype, Class valueClass) {
 					transactionSet: NO
 					returnsResults: YES
 					binaryBindings: nil
+					  parameters: nil
+						 withError: &error];
+	if (error != nil) {
+		os_log_error(GetSqlite3Log(), "Error: %s", error.localizedDescription.UTF8String);
+		if (outError != NULL) {
+			*outError = error;
+		}
+	}
+	return result;
+}
+
+- (BOOL)executeSQL:(NSString *)sql
+	withParameters:(NSArray<MADDatabaseParameter *> *)parameters
+		 fieldKeys:(NSArray *)fieldKeys
+	  onConnection:(id)dbconn
+   intoResultTable:(id <MADDataTableWriting>)dataTable
+		 withError:(NSError * __autoreleasing *)outError {
+	NSError *error = nil;
+	BOOL result = [self executeSQL: sql
+						 fieldKeys: fieldKeys
+					  onConnection: dbconn
+				   intoResultTable: dataTable
+					transactionSet: NO
+					returnsResults: YES
+					binaryBindings: nil
+					  parameters: parameters
 						 withError: &error];
 	if (error != nil) {
 		os_log_error(GetSqlite3Log(), "Error: %s", error.localizedDescription.UTF8String);
@@ -1164,11 +1258,31 @@ static void MADSqlite3LogBindViolation(MADDataType datatype, Class valueClass) {
 
 - (BOOL)executeSQL:(NSString *)sql
 		 fieldKeys:(NSArray *)fieldKeys
+	  onConnection:(id)dbconn
+   intoResultTable:(id <MADDataTableWriting>)dataTable
+	transactionSet:(BOOL)partOfTransactionSet
+	returnsResults:(BOOL)returnsResults
+	binaryBindings:(NSArray *)binaryBindings
+		 withError:(NSError * __autoreleasing *)resultError {
+	return [self executeSQL:sql
+				 fieldKeys:fieldKeys
+			  onConnection:dbconn
+		   intoResultTable:dataTable
+			transactionSet:partOfTransactionSet
+			returnsResults:returnsResults
+			binaryBindings:binaryBindings
+			  parameters:nil
+				 withError:resultError];
+}
+
+- (BOOL)executeSQL:(NSString *)sql
+		 fieldKeys:(NSArray *)fieldKeys
 	  onConnection:(id __unused)dbconn
    intoResultTable:(id <MADDataTableWriting>)dataTable
 	transactionSet:(BOOL)partOfTransactionSet
 	returnsResults:(BOOL)returnsResults
 	binaryBindings:(NSArray *)binaryBindings
+	  parameters:(nullable NSArray<MADDatabaseParameter *> *)parameters
 		 withError:(NSError * __autoreleasing *)resultError {
 	if (![self ensureConnectedWithError:resultError]) {
 		return NO;
@@ -1209,8 +1323,44 @@ static void MADSqlite3LogBindViolation(MADDataType datatype, Class valueClass) {
 	// There is nothing to step; the result is an empty, valid table, not a
 	// SQLITE_MISUSE that would otherwise surface as "not an error".
 	if (statement == NULL && success) {
-		sqlite3_free(csql);
-		return YES;
+		if (parameters.count == 0) {
+			sqlite3_free(csql);
+			return YES;
+		}
+		validationError = [NSError errorWithDomain: MADDatabaseSqlite3ErrorDomain
+											  code: MADDatabaseSqlite3ErrorExecuteFailed
+										  userInfo: @{
+			NSLocalizedDescriptionKey: NSLocalizedString(@"The query parameters could not be bound.", @"Error when a query parameter cannot be bound."),
+			NSLocalizedFailureReasonErrorKey: [NSString stringWithFormat: @"The query has no parameter placeholders for %lu bound values.",
+											   (unsigned long)parameters.count],
+		}];
+		success = NO;
+	}
+
+	if (parameters != nil && success) {
+		int placeholderCount = sqlite3_bind_parameter_count(statement);
+		if ((NSUInteger)placeholderCount != parameters.count) {
+			validationError = [NSError errorWithDomain: MADDatabaseSqlite3ErrorDomain
+												  code: MADDatabaseSqlite3ErrorExecuteFailed
+											  userInfo: @{
+				NSLocalizedDescriptionKey: NSLocalizedString(@"The query parameters could not be bound.", @"Error when a query parameter cannot be bound."),
+				NSLocalizedFailureReasonErrorKey: [NSString stringWithFormat: @"The query has %d parameter placeholders for %lu bound values.",
+												   placeholderCount, (unsigned long)parameters.count],
+			}];
+			success = NO;
+		} else {
+			for (NSUInteger index = 0; index < parameters.count; index++) {
+				NSError *parameterError = nil;
+				if (![self bindParameter: parameters[index]
+							 toStatement: statement
+								   index: (int)index + 1
+								   error: &parameterError]) {
+					success = NO;
+					validationError = parameterError;
+					break;
+				}
+			}
+		}
 	}
 
 	if (binaryBindings.count > 0 && success) {
