@@ -1051,6 +1051,14 @@ static MADCLIOutcome *MADCLIRunCommand(MADCLIContext *context, NSError **error) 
 		}
 		needsCatalogRebind = YES;
 	}
+	// SQLite field kinds decide exact-decimal versus integer/text lowering; read
+	// the local catalog so the binder does not classify numeric source queries
+	// as source-local without type information.
+	if (!needsCatalogRebind) {
+		for (MADQLSourceDescriptor *source in sources.allValues) {
+			if (source.isSQLite) { needsCatalogRebind = YES; break; }
+		}
+	}
 	MADCLICredentialRequest *request = [[MADCLICredentialRequest alloc] init];
 	request.sources = MADCLICredentialSourcesForBoundStatement(sources, bound);
 	request.kind = kind;

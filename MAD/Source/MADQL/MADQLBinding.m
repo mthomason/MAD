@@ -679,6 +679,11 @@ NS_ASSUME_NONNULL_END
 - (MADQLBoundOrderKey *)bindOrderKey:(MADQLOrderKey *)key state:(MADQLQueryState *)state;
 - (void)validateReportGroupKeysForState:(MADQLQueryState *)state;
 - (BOOL)queryIsPushableSourceLocal:(MADQLQueryState *)state;
+- (MADQueryValueKind)kindForInputAlias:(nullable NSString *)inputAlias
+							 fieldName:(nullable NSString *)fieldName
+								 state:(MADQLQueryState *)state;
+- (BOOL)expressionReferencesNumberField:(nullable MADQLExpression *)expression state:(MADQLQueryState *)state;
+- (BOOL)sqliteQueryReferencesNumberField:(MADQLQueryState *)state;
 - (BOOL)isPushableBooleanExpression:(MADQLExpression *)expression;
 - (BOOL)isPushableOperand:(MADQLExpression *)expression;
 - (BOOL)allJoinExpressionsPushableInRelation:(nullable MADQLRelation *)relation;
@@ -3293,6 +3298,97 @@ NS_ASSUME_NONNULL_END
 	return NO;
 }
 
+- (MADQueryValueKind)kindForInputAlias:(nullable NSString *)inputAlias
+							 fieldName:(nullable NSString *)fieldName
+								 state:(MADQLQueryState *)state {
+	if (inputAlias.length == 0 || fieldName.length == 0) return MADQueryValueKindUnknown;
+	MADQLBoundInput *input = nil;
+	for (MADQLBoundInput *candidate in state.inputs) {
+		if (MADQLFoldEqual(candidate.alias, inputAlias)) {
+			input = candidate;
+			break;
+		}
+	}
+	if (input == nil) return MADQueryValueKindUnknown;
+	if ([self isDerivedOrWithInput: input]) {
+		MADQLBoundNode *child = input.upstreamNodeID.length > 0 ? self.nodesByID[(NSString * _Nonnull)input.upstreamNodeID] : nil;
+		for (MADQLBoundOutput *output in child.outputs) {
+			if (MADQLFoldEqual(output.key, fieldName)) return output.kind;
+		}
+		return MADQueryValueKindUnknown;
+	}
+	MADQLTableInfo *table = [self tableInfoForInput: input node: state.node];
+	if (table == nil) return MADQueryValueKindUnknown;
+	for (MADQLFieldInfo *field in table.fields) {
+		if (MADQLExactEqual(field.name, fieldName) ||
+			MADQLFoldEqual(field.name, fieldName)) return field.kind;
+	}
+	return MADQueryValueKindUnknown;
+}
+
+- (MADQueryValueKind)kindForBoundReference:(MADQLExpression *)expression state:(MADQLQueryState *)state {
+	if (expression.referenceBindingKind == MADQLReferenceBindingKindOutputKey) {
+		for (MADQLBoundOutput *output in state.node.outputs) {
+			if (MADQLExactEqual(output.key, expression.boundOutputKey)) return output.kind;
+		}
+		return MADQueryValueKindUnknown;
+	}
+	if (expression.referenceBindingKind != MADQLReferenceBindingKindInputField) return MADQueryValueKindUnknown;
+	return [self kindForInputAlias: expression.boundInputAlias
+						 fieldName: expression.boundFieldName
+							 state: state];
+}
+
+- (BOOL)expressionReferencesNumberField:(nullable MADQLExpression *)expression
+								  state:(MADQLQueryState *)state {
+	if (expression == nil) return NO;
+	if (expression.kind == MADQLExpressionKindReference &&
+		[self kindForBoundReference: expression state: state] == MADQueryValueKindNumber) return YES;
+	if ([self expressionReferencesNumberField: expression.operand state: state]) return YES;
+	if ([self expressionReferencesNumberField: expression.left state: state]) return YES;
+	if ([self expressionReferencesNumberField: expression.right state: state]) return YES;
+	if ([self expressionReferencesNumberField: expression.elseExpression state: state]) return YES;
+	for (MADQLExpression *argument in expression.arguments) {
+		if ([self expressionReferencesNumberField: argument state: state]) return YES;
+	}
+	return NO;
+}
+
+- (BOOL)sqliteQueryReferencesNumberField:(MADQLQueryState *)state {
+	for (MADQLBoundOutput *output in state.node.outputs) {
+		if (output.kind == MADQueryValueKindNumber) return YES;
+	}
+	for (MADQLBoundOrderKey *key in state.node.orderKeys) {
+		if (key.kind == MADQueryValueKindNumber) return YES;
+		MADQLOrderKey *sourceKey = key.sourceKey;
+		if (sourceKey.referenceBindingKind == MADQLReferenceBindingKindOutputKey) {
+			for (MADQLBoundOutput *output in state.node.outputs) {
+				if (MADQLExactEqual(output.key, sourceKey.boundOutputKey) &&
+					output.kind == MADQueryValueKindNumber) return YES;
+			}
+		} else if (sourceKey.referenceBindingKind == MADQLReferenceBindingKindInputField &&
+				   [self kindForInputAlias: sourceKey.boundInputAlias
+								 fieldName: sourceKey.boundFieldName
+									 state: state] == MADQueryValueKindNumber) {
+			return YES;
+		}
+	}
+	if ([self expressionReferencesNumberField: state.query.whereExpression state: state]) return YES;
+	for (MADQLExpression *expression in state.query.groupByExpressions) {
+		if ([self expressionReferencesNumberField: expression state: state]) return YES;
+	}
+	if ([self expressionReferencesNumberField: state.query.havingExpression state: state]) return YES;
+	NSMutableArray<MADQLExpression *> *joinExpressions = [NSMutableArray array];
+	[self collectJoinOnExpressions: state.query.fromRelation into: joinExpressions];
+	for (MADQLExpression *expression in joinExpressions) {
+		if ([self expressionReferencesNumberField: expression state: state]) return YES;
+	}
+	for (MADQLSelectItem *item in state.query.selectItems) {
+		if ([self expressionReferencesNumberField: item.expression state: state]) return YES;
+	}
+	return NO;
+}
+
 - (BOOL)queryIsPushableSourceLocal:(MADQLQueryState *)state {
 	MADQLQueryState *s = state;
 	MADQLSelectQuery *query = s.query;
@@ -3308,6 +3404,9 @@ NS_ASSUME_NONNULL_END
 		[sourceKeys addObject: input.sourceName ?: @""];
 	}
 	if (sourceKeys.count > 1) return NO;
+	NSString * _Nullable sourceKey = sourceKeys.anyObject;
+	if (sourceKey != nil && [self.driverTokensBySource[sourceKey] isEqualToString: @"sqlite3"] &&
+		[self sqliteQueryReferencesNumberField: state]) return NO;
 	for (MADQLSelectItem *item in query.selectItems) {
 		if (item.kind != MADQLSelectItemKindExpression) return NO;
 		MADQLExpression *expression = item.expression;

@@ -584,25 +584,27 @@ INSERT INTO joins VALUES
         # Provide prefer-transport fingerprints matching the stock test servers.
         pre_bindings: dict[str, dict] = {}
         targets: dict[str, dict] = {}
+        hint = f"{name} {doc.stem}".lower()
         for entry in entries:
             source = entry["source"]
-            if source.startswith("pg"):
-                target = {"driver": "postgres", "host": "127.0.0.1",
-                          "port": self.stock["postgres"]["port"], "database": self.pg_db,
-                          "transport": "prefer"}
-                creds = (self.pg_user, self.pw)
-            elif source.startswith("mysql"):
-                target = {"driver": "mysql", "host": "127.0.0.1",
-                          "port": self.stock["mysql"]["port"], "database": self.mysql_db,
-                          "transport": "prefer"}
-                creds = (self.mysql_user, self.pw)
-            elif source.startswith("mssql"):
+            source_lower = source.lower()
+            if "mssql" in hint or "sqlserver" in hint or source_lower.startswith("mssql"):
                 target = {"driver": "sqlserver", "host": "127.0.0.1",
                           "port": self.stock["sqlserver"]["port"], "database": self.mssql_db,
                           "transport": "prefer"}
                 creds = (self.mssql_user, self.pw)
+            elif "mysql" in hint or source_lower.startswith("mysql"):
+                target = {"driver": "mysql", "host": "127.0.0.1",
+                          "port": self.stock["mysql"]["port"], "database": self.mysql_db,
+                          "transport": "prefer"}
+                creds = (self.mysql_user, self.pw)
+            elif "pg" in hint or "postgres" in hint or source_lower.startswith("pg"):
+                target = {"driver": "postgres", "host": "127.0.0.1",
+                          "port": self.stock["postgres"]["port"], "database": self.pg_db,
+                          "transport": "prefer"}
+                creds = (self.pg_user, self.pw)
             else:
-                raise RuntimeError(f"unknown document source {source!r}")
+                raise RuntimeError(f"unknown document source {source!r} for {name!r}")
             pre_bindings[source] = target
             targets[source] = creds
         pre_path = directory / "pre-bindings.json"
@@ -804,8 +806,7 @@ INSERT INTO joins VALUES
         self.record("sorting", "sqlite/local", sorted_ids, self._rows(result))
         result = self.run_local(
             "SELECT t.id AS id, t.amount AS amount FROM src.standard AS t ORDER BY t.amount ASC;")
-        self.record("sorting", "sqlite/source", sorted_ids, self._rows(result),
-                    known_defect=True)
+        self.record("sorting", "sqlite/source", sorted_ids, self._rows(result))
         # SQLite exact decimal source/local filters (known executor defect).
         for key, value, expected in [
             ("high", "12345678901234.5678", [[1]]),
@@ -819,20 +820,17 @@ INSERT INTO joins VALUES
                     ("local", "SELECT d.id AS id FROM (SELECT t.id AS id, t.amount AS amount FROM src.exact_dec AS t) AS d WHERE d.amount > 40 ORDER BY d.id ASC;"),
                 ]:
                     result = self.run_local(sql)
-                    self.record("filters", f"sqlite/{key}/{mode}", expected, self._rows(result),
-                                known_defect=(mode == "source"))
+                    self.record("filters", f"sqlite/{key}/{mode}", expected, self._rows(result))
             else:
                 for mode, sql in self._filter_queries("sqlite", "standard", value, source_table="standard"):
                     result = self.run_local(sql)
                     target = {"high": [[1]], "integer_scale": [[8]], "negative": [[3]]}[key]
-                    self.record("filters", f"sqlite/standard-{key}/{mode}", target, self._rows(result),
-                                known_defect=(mode == "source"))
+                    self.record("filters", f"sqlite/standard-{key}/{mode}", target, self._rows(result))
                 for mode, sql in self._filter_queries("sqlite", "exact_dec", value):
                     result = self.run_local(sql)
                     # Exact fixture stores 40.00/40.10 with fewer zeros; local normalizes.
                     target = {"high": [[1]], "integer_scale": [[2]], "negative": [[3]]}[key]
-                    self.record("filters", f"sqlite/exact-{key}/{mode}", target, self._rows(result),
-                                known_defect=(mode == "source"))
+                    self.record("filters", f"sqlite/exact-{key}/{mode}", target, self._rows(result))
 
         # SQLite exact Decimal IN / BETWEEN / NOT IN / IS NULL parity.
         for mode, prefix, alias in [
@@ -848,7 +846,7 @@ INSERT INTO joins VALUES
                 result = self.run_local(
                     f"{prefix} WHERE {clause} ORDER BY {alias}.id ASC;")
                 self.record("filters", f"sqlite/{label}/{mode}", expected,
-                            self._rows(result), known_defect=(mode == "source"))
+                            self._rows(result))
 
     def check_parameters(self) -> None:
         for driver in self.live_drivers() + ["sqlite"]:
@@ -883,8 +881,7 @@ INSERT INTO joins VALUES
         param_sql = ("PARAMETER p DECIMAL(18,4);\n"
                      "SELECT t.id AS id FROM src.exact_dec AS t WHERE t.amount = :p ORDER BY t.id ASC;")
         result = self.run_local(param_sql, params=['p="40"'])
-        self.record("parameters", "sqlite/noncanonical/source", [[2]], self._rows(result),
-                    known_defect=True)
+        self.record("parameters", "sqlite/noncanonical/source", [[2]], self._rows(result))
         local_sql = ("PARAMETER p DECIMAL(18,4);\n"
                      "SELECT d.id AS id FROM (SELECT t.id AS id, t.amount AS amount FROM src.exact_dec AS t) AS d WHERE d.amount = :p ORDER BY d.id ASC;")
         result = self.run_local(local_sql, params=['p="40"'])
@@ -915,7 +912,7 @@ INSERT INTO joins VALUES
         ]:
             result = self.run_local(sql)
             self.record("joins", f"sqlite/scale-normalized/{mode}", expected_join,
-                        self._rows(result), known_defect=(mode == "source"))
+                        self._rows(result))
         # Grouping local normalization across stored scales.
         result = self.run_local(
             "SELECT d.k AS k, COUNT(*) AS c FROM (SELECT t.id AS id, t.k AS k FROM src.group_keys AS t) AS d GROUP BY d.k ORDER BY d.k ASC;")
@@ -924,7 +921,7 @@ INSERT INTO joins VALUES
         result = self.run_local(
             "SELECT t.k AS k, COUNT(*) AS c FROM src.group_keys AS t GROUP BY t.k ORDER BY t.k ASC;")
         self.record("grouping", "sqlite/source", [["0.0000", 2], ["40.0000", 3]],
-                    self._rows(result), known_defect=True)
+                    self._rows(result))
 
     def check_aggregates_and_overflow(self) -> None:
         std_agg = [["12345678901246.4679", "1371742100138.496433",
@@ -979,27 +976,25 @@ INSERT INTO joins VALUES
                               "E_UNREPRESENTABLE", "numeric_loss")
             self.record("malformed", f"exact/{label}/no-value-in-diagnostic",
                         False, "not-a-number" in (result.error_message or ""))
-        # A source-local predicate that SQLite can evaluate before conversion
-        # silently excludes malformed rows; local materialization rejects.
+        # A source-local predicate must not hide malformed rows; both paths
+        # reject the malformed source value.
         result = self.run_local(
-            "SELECT t.id AS id, t.amount AS amount FROM src.malformed_exact AS t WHERE t.amount = '40.00' ORDER BY t.id ASC;")
+            "SELECT t.id AS id, t.amount AS amount FROM src.malformed_exact AS t WHERE t.amount = 40 ORDER BY t.id ASC;")
         self.record_error("malformed", "exact/source-filter-excludes-bad", result,
-                          "E_UNREPRESENTABLE", "numeric_loss", known_defect=True)
+                          "E_UNREPRESENTABLE", "numeric_loss")
         result = self.run_local(
-            "SELECT d.id AS id, d.amount AS amount FROM (SELECT t.id AS id, t.amount AS amount FROM src.malformed_exact AS t) AS d WHERE d.amount = '40.00' ORDER BY d.id ASC;")
+            "SELECT d.id AS id, d.amount AS amount FROM (SELECT t.id AS id, t.amount AS amount FROM src.malformed_exact AS t) AS d WHERE d.amount = 40 ORDER BY d.id ASC;")
         self.record_error("malformed", "exact/local-filter-rejects-bad", result,
                           "E_UNREPRESENTABLE", "numeric_loss")
-        # Legacy NUMERIC value parity: SQLite REAL/double rounding is visible.
-        # Source-local currently bypasses the double binding for INTEGER storage;
-        # Option A lowering is expected to make both paths identical.
+        # Legacy NUMERIC value parity: source-local and local must be identical
+        # through the SQLite numeric lowering path.
         legacy_expected = [[1, "40.0000"], [2, "-40.1000"],
                            [3, "9007199254740993.0000"],
                            [4, "12345678901234570000000000000000000000.0000"],
                            [5, None]]
         result = self.run_local(
             "SELECT t.id AS id, t.amount AS amount FROM src.legacy_clean AS t ORDER BY t.id ASC;")
-        self.record("legacy", "numeric/clean-source", legacy_expected, self._rows(result),
-                    known_defect=True)
+        self.record("legacy", "numeric/clean-source", legacy_expected, self._rows(result))
         result = self.run_local(
             "SELECT d.id AS id, d.amount AS amount FROM (SELECT t.id AS id, t.amount AS amount FROM src.legacy_clean AS t) AS d ORDER BY d.id ASC;")
         self.record("legacy", "numeric/clean-local", legacy_expected, self._rows(result))
@@ -1012,17 +1007,16 @@ INSERT INTO joins VALUES
         ]:
             result = self.run_local(
                 f"SELECT t.id AS id FROM src.legacy_filter AS t WHERE t.amount = {value} ORDER BY t.id ASC;")
-            self.record("legacy", f"filter-{label}/source", expected, self._rows(result),
-                        known_defect=(label == "high"))
+            self.record("legacy", f"filter-{label}/source", expected, self._rows(result))
             result = self.run_local(
                 f"SELECT d.id AS id FROM (SELECT t.id AS id, t.amount AS amount FROM src.legacy_filter AS t) AS d WHERE d.amount = {value} ORDER BY d.id ASC;")
             self.record("legacy", f"filter-{label}/local", expected, self._rows(result))
-        # Legacy NUMERIC malformed predicate: source-local filter hides malformed
-        # rows; local materialization rejects them.  Lowering should make both fail.
+        # Legacy NUMERIC malformed predicate: both source-local and local must
+        # reject the malformed rows identically.
         result = self.run_local(
             "SELECT t.id AS id, t.amount AS amount FROM src.malformed_numeric AS t WHERE t.amount = 40 ORDER BY t.id ASC;")
         self.record_error("legacy", "numeric/source-filter", result,
-                          "E_UNREPRESENTABLE", "numeric_loss", known_defect=True)
+                          "E_UNREPRESENTABLE", "numeric_loss")
         result = self.run_local(
             "SELECT d.id AS id, d.amount AS amount FROM (SELECT t.id AS id, t.amount AS amount FROM src.malformed_numeric AS t) AS d WHERE d.amount = 40 ORDER BY d.id ASC;")
         self.record_error("legacy", "numeric/local-filter", result,

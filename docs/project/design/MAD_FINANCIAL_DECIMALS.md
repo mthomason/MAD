@@ -34,6 +34,51 @@ public-schema changes described here.
 The Stage 3B.1 live differential matrix and characterization observations are in the
 evidence directory (`results/financial/report.md` and `financial_parity.json`).
 
+### 1.1 Stage 3B.1 scope — what this branch fixes and what remains open
+
+Fixed in the Stage 3B.1 driver work:
+
+* PostgreSQL `FLOAT`/`DOUBLE PRECISION` non-finite values (`NaN`, `Infinity`,
+  `-Infinity`) are rejected with a value-free `E_SOURCE` error rather than being
+  coerced to zero by the character-stripping path.
+* MySQL `FLOAT`/`DOUBLE` no longer inherit the wire display hint
+  `decimals = 31` as a fixed metadata scale; only `DECIMAL`/`NEWDECIMAL` carry a
+  declared scale.
+* SQL Server `DECIMAL`/`NUMERIC` result columns carry their declared scale from
+  `dbcoltypeinfo()` (previously `-1`, which dropped trailing scale zeros), and
+  captured snapshots use declared precision rather than byte storage width.
+* SQLite result-value casting for `MADDataTypeDecimal` reads canonical TEXT as
+  exact `NSDecimalNumber` instead of converting through `sqlite3_column_double`.
+* SQLite exact-decimal report predicates use the driver's
+  `mad_decimal_compare()` scalar so `WHERE amount = 40` and `> 40` compare
+  numerically rather than as TEXT/byte order.
+* SQLite source-local numeric lowering: `MADQLBinding` marks a simple SELECT as
+  local (instead of source-local) when the source driver is `sqlite3` and any
+  referenced field has `MADQueryValueKindNumber`.  This covers select outputs,
+  WHERE/JOIN expressions, ORDER BY inputs (including direct bound references),
+  grouping/having expressions and parameter comparisons.  Integer and text
+  source-local pushdown is unchanged; non-SQLite drivers are untouched.  The
+  `mad run` CLI binds SQLite sources with their local catalog so field kinds
+  are available before choosing the node kind.  Exact
+  decimal predicates, ordering, JOIN keys, parameters and malformed-row
+  rejection now match the local materialized path, and legacy SQLite
+  `NUMERIC` source-local vs local parity follows the local path too.  The fix
+  intentionally lowers rather than rewriting source SQL in `MADQLExecutor.m`;
+  type-aware exact-decimal pushdown (Option B) remains open for performance.
+
+Remaining open or refused behavior (not claimed complete by this branch):
+
+* Type-aware exact-decimal pushdown for SQLite source-local SQL (using
+  `mad_decimal_compare`/`COLLATE MAD_DECIMAL` without full materialization);
+  until then SQLite numeric queries materialize the source locally.  See §4.
+* Legacy mappings in §2 (SQLite declared `NUMERIC`/`DECIMAL`, typeless/unknown
+  SQLite types, SQL Server `MONEY`/`SMALLMONEY`, PostgreSQL `money`) remain on
+  their legacy approximate `Number`/`Float`/`Blob` mappings; migration is
+  versioned and not applied in place.
+* Currency rendering rounding versus exact-decimal half-away rounding, JSON
+  exact-decimal number tokens, legacy publication labelling, and provider width
+  metadata choices in §4 remain product/migration decisions.
+
 ## 2. Legacy mappings that cannot change in place
 
 These mappings are embedded in captured schemas, saved documents, snapshots, published
@@ -168,17 +213,20 @@ decimal or the exact decimal spelling of that binary value.  The safe contract i
 
 ## 4. Remaining decisions
 
-1. **SQLite source-local execution for exact Decimal / legacy Number.**  `MADQLBinding`
-   and `MADQLExecutor` currently push simple single-source predicates, ordering and JOIN
-   keys without type information; `sourceBytewiseSQL` adds `COLLATE BINARY` for SQLite.
-   On `TEXT MAD_DECIMAL` columns this makes source-local predicates, ordering and JOIN
-   equality textual (e.g. `40.00` ≠ `40`), whereas local/derived evaluation compares
-   numerically.  Recommended: lower SQLite Decimal/legacy numeric source-local
-   comparisons/ordering/JOINs to the local exact path or emit `mad_decimal_compare` /
-   `COLLATE MAD_DECIMAL` with canonical decimal literals; for legacy Number either keep
-   SQLite native semantics with explicit legacy labelling or refuse exact comparisons.
-   The precise executor/binding patch notes are in the Stage 3B.1 evidence directory
-   (`primary-patch-notes.md`); they are outside the driver ownership boundary.
+1. **SQLite source-local execution for exact Decimal / legacy Number.**  `MADQLExecutor`
+   still compiles SQLite source-local expressions with `COLLATE BINARY` and plain
+   comparison operators, so pushing exact Decimal or legacy numeric predicates/ordering
+   /JOIN keys directly would be textually wrong.  The Stage 3B.1 follow-up resolves the
+   parity defect conservatively in `MADQLBinding` (`queryIsPushableSourceLocal:`):
+   SQLite queries referencing any `MADQueryValueKindNumber` field are lowered to the
+   local/materialized path, while integer/text pushdown is unchanged and non-SQLite
+   drivers are untouched.  **Open:** type-aware exact-decimal pushdown in
+   `MADQLExecutor` (Option B: `mad_decimal_compare`, `COLLATE MAD_DECIMAL`, canonical
+   text literals/parameters) for performance without full materialization, and an
+   explicit decision on whether legacy Number source-local operations should be
+   lowered (current behavior) or refused with a migration pointer.  The detailed
+   Option B notes remain in the Stage 3B.1 evidence directory
+   (`primary-patch-notes.md`).
 2. **Adopt a rounding policy for currency rendering.**  Plain exact decimal formatting
    and SQLite AVG use half away from zero (`MADDecimalStringAtScale`), while currency
    rendering on Apple uses `NSNumberFormatter` (observed `2.345 → $2.34` and
