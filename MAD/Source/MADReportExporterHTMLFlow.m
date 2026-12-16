@@ -36,11 +36,18 @@
 #import <Foundation/NSData.h>
 #import <Foundation/NSDictionary.h>
 #import <Foundation/NSError.h>
+#import <Foundation/NSFileManager.h>
+#import <Foundation/NSPathUtilities.h>
 #import <Foundation/NSSet.h>
 #import <Foundation/NSString.h>
+#import <Foundation/NSUUID.h>
 #import <Foundation/NSValue.h>
 
 #include <stdio.h>
+#include <stdlib.h>
+#if defined(_WIN32)
+#include <windows.h>
+#endif
 
 static NSString *MADReportExporterFlowTypeToken(NSString *, NSString *);
 static NSString *MADReportExporterFlowSectionHeading(NSString *, NSUInteger);
@@ -49,14 +56,40 @@ static NSString *MADReportExporterFlowCSSAlignment(MADHorizontalAlignment);
 
 static const NSUInteger MADReportExporterHTMLFlowSinkFlushThreshold = 262144;
 
-// The body is spooled to a temporary file while the style table is discovered,
-// then copied to the writer after the head is written, so the whole document is
-// never held in memory at once.
+// Open the spool with the Unicode-aware Windows path API and plain fopen elsewhere.
+static FILE *MADReportExporterHTMLFlowOpenSpool(NSString *path) {
+#if defined(_WIN32)
+	const char *utf8 = path.UTF8String;
+	if (utf8 == NULL) return NULL;
+	int length = MultiByteToWideChar(CP_UTF8, 0, utf8, -1, NULL, 0);
+	if (length <= 0) return NULL;
+	wchar_t *wide = calloc((size_t)length, sizeof(wchar_t));
+	if (wide == NULL) return NULL;
+	if (MultiByteToWideChar(CP_UTF8, 0, utf8, -1, wide, length) <= 0) {
+		free(wide);
+		return NULL;
+	}
+	FILE *file = _wfopen(wide, L"w+b");
+	free(wide);
+	return file;
+#else
+	const char *filesystemPath = path.fileSystemRepresentation;
+	if (filesystemPath == NULL) return NULL;
+	return fopen(filesystemPath, "w+b");
+#endif
+}
+
+// The body is spooled to an owned temporary file while the style table is
+// discovered, then copied to the writer after the head is written, so the whole
+// document is never held in memory at once.  The sink owns the file and its
+// path; -closeSpool closes and removes both and is idempotent.
 @interface MADReportExporterHTMLFlowSink : NSObject
 @property (nonatomic, assign) FILE *spool;
+@property (nonatomic, copy, nullable) NSString *spoolPath;
 @property (nonatomic, strong) NSMutableString *buffer;
 @property (nonatomic, strong, nullable) NSError *error;
-- (instancetype)initWithSpool:(FILE *)spool;
+- (instancetype)initWithSpool:(FILE *)spool path:(NSString *)spoolPath;
+- (void)closeSpool;
 - (void)appendString:(NSString *)string;
 - (void)appendFormat:(NSString *)format, ... NS_FORMAT_FUNCTION(1, 2);
 - (BOOL)finishWriting;
@@ -64,16 +97,36 @@ static const NSUInteger MADReportExporterHTMLFlowSinkFlushThreshold = 262144;
 
 @implementation MADReportExporterHTMLFlowSink
 
-- (instancetype)initWithSpool:(FILE *)spool {
+- (instancetype)initWithSpool:(FILE *)spool path:(NSString *)spoolPath {
 	if (self = [super init]) {
 		_spool = spool;
+		_spoolPath = [spoolPath copy];
 		_buffer = [[NSMutableString alloc] initWithCapacity: MADReportExporterHTMLFlowSinkFlushThreshold];
 	}
 	return self;
 }
 
+- (void)dealloc {
+	[self closeSpool];
+}
+
+- (void)closeSpool {
+	FILE *file = self.spool;
+	self.spool = NULL;
+	if (file != NULL) fclose(file);
+	NSString *path = self.spoolPath;
+	self.spoolPath = nil;
+	if (path.length > 0) [[NSFileManager defaultManager] removeItemAtPath: path error: NULL];
+}
+
 - (void)flushChunk {
 	if (self.error != nil || self.buffer.length == 0) return;
+	if (self.spool == NULL) {
+		self.error = [NSError errorWithDomain: @"MADReportExport" code: 5
+									   userInfo: @{ NSLocalizedDescriptionKey:
+			NSLocalizedString(@"The export could not be written.", @"Error when an export write fails without a more specific error.") }];
+		return;
+	}
 	NSData *data = [self.buffer dataUsingEncoding: NSUTF8StringEncoding];
 	if (data == nil) {
 		self.error = [NSError errorWithDomain: @"MADReportExport" code: 1
@@ -213,8 +266,13 @@ static const NSUInteger MADReportExporterHTMLFlowSinkFlushThreshold = 262144;
 	self.styleClassNames = [[NSMutableDictionary alloc] init];
 	self.styleRules = [[NSMutableArray alloc] init];
 
-	FILE *spool = tmpfile();
-	if (spool == NULL) {
+	NSString *temporaryDirectory = NSTemporaryDirectory();
+	NSString *spoolPath = temporaryDirectory.length > 0
+		? [temporaryDirectory stringByAppendingPathComponent:
+			[NSString stringWithFormat: @"mad-html-flow-%@.spool", NSUUID.UUID.UUIDString.lowercaseString]]
+		: nil;
+	FILE *spoolFile = spoolPath.length > 0 ? MADReportExporterHTMLFlowOpenSpool(spoolPath) : NULL;
+	if (spoolFile == NULL) {
 		if (error) {
 			*error = [NSError errorWithDomain: @"MADReportExport" code: 5
 									   userInfo: @{ NSLocalizedDescriptionKey:
@@ -222,9 +280,11 @@ static const NSUInteger MADReportExporterHTMLFlowSinkFlushThreshold = 262144;
 		}
 		return NO;
 	}
+	MADReportExporterHTMLFlowSink *body = nil;
 	MADReportExportWriter *writer = nil;
 	@try {
-		MADReportExporterHTMLFlowSink *body = [[MADReportExporterHTMLFlowSink alloc] initWithSpool: spool];
+		body = [[MADReportExporterHTMLFlowSink alloc] initWithSpool: spoolFile path: spoolPath];
+		spoolFile = NULL;
 		// A page header and a page footer are the same section on every page; the first
 		// page's is emitted and the rest are recognised and skipped.
 		NSMutableSet <NSString *> *furniture = [[NSMutableSet alloc] init];
@@ -237,8 +297,7 @@ static const NSUInteger MADReportExporterHTMLFlowSinkFlushThreshold = 262144;
 				page = [builder buildPageAtIndex: pageIndex inPageRect: trimBox draw: NULL error: &pageError];
 			}
 			if (page == nil) {
-				fclose(spool);
-				spool = NULL;
+				[body closeSpool];
 				if (error) {
 					*error = pageError ?: [NSError errorWithDomain: @"MADReportExport"
 															  code: 5
@@ -253,8 +312,7 @@ static const NSUInteger MADReportExporterHTMLFlowSinkFlushThreshold = 262144;
 		}
 		if (![body finishWriting]) {
 			NSError *bodyError = body.error;
-			fclose(spool);
-			spool = NULL;
+			[body closeSpool];
 			if (error) *error = bodyError;
 			return NO;
 		}
@@ -274,13 +332,13 @@ static const NSUInteger MADReportExporterHTMLFlowSinkFlushThreshold = 262144;
 
 		writer = [MADReportExportWriter streamingWriterToURL: url error: error];
 		if (writer == nil) {
-			fclose(spool);
-			spool = NULL;
+			[body closeSpool];
 			return NO;
 		}
 		NSError *writeError = nil;
+		FILE *spool = body.spool;
 		BOOL ok = [writer writeString: html error: &writeError];
-		if (ok && fseek(spool, 0, SEEK_SET) != 0) {
+		if (ok && (spool == NULL || fseek(spool, 0, SEEK_SET) != 0)) {
 			writeError = [NSError errorWithDomain: @"MADReportExport" code: 5
 										  userInfo: @{ NSLocalizedDescriptionKey:
 				NSLocalizedString(@"The export could not be read back.", @"Error when a spooled export cannot be rewound.") }];
@@ -309,8 +367,7 @@ static const NSUInteger MADReportExporterHTMLFlowSinkFlushThreshold = 262144;
 			}
 		}
 		if (ok) ok = [writer writeString: @"</body>\n</html>\n" error: &writeError];
-		fclose(spool);
-		spool = NULL;
+		[body closeSpool];
 		if (!ok) {
 			[writer cancel];
 			if (error) *error = writeError;
@@ -319,7 +376,12 @@ static const NSUInteger MADReportExporterHTMLFlowSinkFlushThreshold = 262144;
 		return [writer finishWithError: error];
 	} @catch (NSException *exception) {
 		if (writer != nil) [writer cancel];
-		if (spool != NULL) fclose(spool);
+		if (body != nil) {
+			[body closeSpool];
+		} else if (spoolFile != NULL) {
+			fclose(spoolFile);
+			if (spoolPath.length > 0) [[NSFileManager defaultManager] removeItemAtPath: spoolPath error: NULL];
+		}
 		@throw;
 	}
 }
