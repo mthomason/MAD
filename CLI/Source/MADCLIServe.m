@@ -46,6 +46,7 @@
 #import <MAD/MADOperationRefresh.h>
 #import <MAD/MADQueryFull.h>
 #import <MAD/MADReportExporting.h>
+#import <MAD/MADRefreshTelemetry.h>
 #import <MAD/MADReportExporterRegistry.h>
 #import <MAD/MADReportExportSource.h>
 #import <MAD/RptqDocument.h>
@@ -63,6 +64,13 @@
 #include <math.h>
 #include <stdio.h>
 #include <string.h>
+#if defined(_WIN32)
+#include <process.h>
+#define MADCLIServeProcessIdentifier() ((long)_getpid())
+#else
+#include <unistd.h>
+#define MADCLIServeProcessIdentifier() ((long)getpid())
+#endif
 #import <MADFoundation/MADDataType.h>
 
 #import <MAD/MADDatabase+Constructor.h>
@@ -235,10 +243,59 @@ static NSString * const MADCLIServeMethodRecoveryAdopt		= @"recovery-adopt";
 /// process-local on purpose: a recovered context's changeRevision is not
 /// comparable with the previous process's counter.
 @property (nonatomic) NSUInteger recoveryCheckpointRevision;
+/// Result generations this open session still holds in memory, mapped to the
+/// durable pin marker that keeps each until the session drops it or exits.
+@property (nonatomic, strong, nullable) NSMutableDictionary<NSString *, NSString *> *pinnedGenerationFiles;
 @end
 
 @implementation MADCLIServeDocument
+
+- (void)dealloc {
+	for (NSString *identifier in _pinnedGenerationFiles) {
+		MADRefreshReleaseProtectedGeneration(identifier);
+		NSString *path = _pinnedGenerationFiles[identifier];
+		if (path.length > 0) [[NSFileManager defaultManager] removeItemAtPath: path error: NULL];
+	}
+}
+
 @end
+
+static void MADCLIServeSyncProtectedGenerations(MADCLIServeDocument *entry) {
+	if (entry == nil) return;
+	id <MADDocumentDataProtocol> document = entry.document.document;
+	NSMutableSet<NSString *> *current = [NSMutableSet set];
+	NSString *rootIdentifier = document.currentResult.identifier;
+	if (rootIdentifier.length > 0) [current addObject: rootIdentifier];
+	for (NSNumber *key in document.nodeResults) {
+		NSString *identifier = document.nodeResults[key].identifier;
+		if (identifier.length > 0) [current addObject: identifier];
+	}
+	NSMutableDictionary<NSString *, NSString *> *pinned = entry.pinnedGenerationFiles;
+	if (pinned == nil) {
+		pinned = [NSMutableDictionary dictionary];
+		entry.pinnedGenerationFiles = pinned;
+	}
+	for (NSString *identifier in [pinned.allKeys copy]) {
+		if ([current containsObject: identifier]) continue;
+		MADRefreshReleaseProtectedGeneration(identifier);
+		NSString *path = pinned[identifier];
+		if (path.length > 0) [[NSFileManager defaultManager] removeItemAtPath: path error: NULL];
+		[pinned removeObjectForKey: identifier];
+	}
+	NSString *directory = document.urlDataTableCache.URLByDeletingLastPathComponent.path;
+	if (directory.length == 0) return;
+	long pid = MADCLIServeProcessIdentifier();
+	for (NSString *identifier in current) {
+		if (pinned[identifier] != nil) continue;
+		if (identifier.length != 36 || [identifier rangeOfString: @"/"].location != NSNotFound) continue;
+		NSString *name = [NSString stringWithFormat: @".mad-serve-pin-%@-%ld", identifier, pid];
+		NSString *path = [directory stringByAppendingPathComponent: name];
+		if ([[NSFileManager defaultManager] createFileAtPath: path contents: [NSData data] attributes: nil]) {
+			pinned[identifier] = path;
+		}
+		MADRefreshRetainProtectedGeneration(identifier);
+	}
+}
 
 static void MADCLIServeBeginRecovery(MADCLIServeDocument *entry) {
 	if (entry.recoveryStore == nil) entry.recoveryStore = [MADDocumentRecoveryStore defaultStore];
@@ -4582,6 +4639,9 @@ static BOOL MADCLIServeDispatch(NSDictionary *request, NSMutableDictionary <NSNu
 	} @catch (NSException *exception) {
 		MADCLIServeWriteError(requestID, MADCLIExitUsage,
 			[NSString stringWithFormat: @"engine error: %@", exception.reason ?: exception.name]);
+	}
+	for (MADCLIServeDocument *entry in documents.allValues) {
+		MADCLIServeSyncProtectedGenerations(entry);
 	}
 
 	return NO;

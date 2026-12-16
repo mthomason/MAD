@@ -17,11 +17,13 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <limits.h>
+#include <signal.h>
 #include <stdlib.h>
 #include <string.h>
 
 #if defined(_WIN32)
 #include <io.h>
+#include <process.h>
 #include <windows.h>
 #define MADCLICloseDescriptor _close
 #else
@@ -417,6 +419,34 @@ static void MADCLIRemoveAttemptedGenerationFiles(NSURL *cacheDirectory,
 	MADCLIRemoveGenerationFiles(cacheDirectory, removable);
 }
 
+static BOOL MADCLIPinProcessAlive(long pid) {
+	if (pid <= 0) return NO;
+#if defined(_WIN32)
+	HANDLE handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, (DWORD)pid);
+	if (handle == NULL) return GetLastError() == ERROR_ACCESS_DENIED;
+	DWORD code = 0;
+	BOOL ok = GetExitCodeProcess(handle, &code);
+	CloseHandle(handle);
+	return ok && code == STILL_ACTIVE;
+#else
+	if (kill((pid_t)pid, 0) == 0) return YES;
+	return errno == EPERM;
+#endif
+}
+
+static BOOL MADCLIGenerationTokenIsUUID(NSString *token) {
+	if (token.length != 36) return NO;
+	for (NSUInteger index = 0; index < token.length; index++) {
+		unichar c = [token characterAtIndex: index];
+		if (index == 8 || index == 13 || index == 18 || index == 23) {
+			if (c != '-') return NO;
+		} else if (!((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F'))) {
+			return NO;
+		}
+	}
+	return YES;
+}
+
 /// Drops cache generations that no publication references any longer.  The new
 /// receipt and the immediately previous receipt are kept as a one-publication
 /// grace for an in-flight reader; a generation older than both is unreachable
@@ -471,7 +501,32 @@ static void MADCLIPruneUnreferencedGenerationFiles(NSURL *cacheDirectory,
 	NSArray<NSString *> *names = [[NSFileManager defaultManager] contentsOfDirectoryAtPath: cacheDirectory.path
 																							 error: NULL];
 	NSFileManager *fileManager = [NSFileManager defaultManager];
+	static NSString * const pinPrefix = @".mad-serve-pin-";
 	for (NSString *name in names) {
+		if ([name hasPrefix: pinPrefix]) {
+			NSString *rest = [name substringFromIndex: pinPrefix.length];
+			if (rest.length > 37) {
+				NSString *token = [rest substringToIndex: 36];
+				NSString *ownerText = [rest substringFromIndex: 37];
+				BOOL digits = [rest characterAtIndex: 36] == '-' && ownerText.length > 0;
+				for (NSUInteger k = 0; digits && k < ownerText.length; k++) {
+					unichar c = [ownerText characterAtIndex: k];
+					if (c < '0' || c > '9') digits = NO;
+				}
+				if (digits && MADCLIGenerationTokenIsUUID(token)) {
+					long pid = strtol(ownerText.UTF8String ?: "", NULL, 10);
+					NSString *pinPath = [cacheDirectory.path stringByAppendingPathComponent: name];
+					if (!MADCLIPinProcessAlive(pid)) {
+						[fileManager removeItemAtPath: pinPath error: NULL];
+					} else {
+						[protected addObject: [token stringByAppendingPathExtension: @"maddb"]];
+						[protected addObject: [token stringByAppendingPathExtension: @"mdcache"]];
+						[protected addObject: [token stringByAppendingString: @".telemetry.json"]];
+					}
+				}
+			}
+			continue;
+		}
 		if ([protected containsObject: name]) continue;
 		NSString *token = nil;
 		BOOL auxiliary = NO;
