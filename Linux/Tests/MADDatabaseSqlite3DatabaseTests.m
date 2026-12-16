@@ -558,6 +558,14 @@ static void testLoadWithPlistResolvesAStoredFileNameInTheDirectoryInUseNow(void)
 	NSDictionary *plist = [table copyPlist];
 	MAD_PASS_EQUAL(plist[@"urlFastCache"], @"7.maddb", "the written plist stores the file name alone");
 
+	NSURL *live = [tempDirectory URLByAppendingPathComponent:@"7.maddb" isDirectory:NO];
+	sqlite3 *handle = NULL;
+	MAD_PASS(sqlite3_open(live.path.UTF8String, &handle) == SQLITE_OK, "the fixture row database opens");
+	if (handle != NULL) {
+		MAD_PASS(sqlite3_exec(handle, "CREATE TABLE t (c INTEGER);", NULL, NULL, NULL) == SQLITE_OK, "the fixture row table is created");
+		sqlite3_close(handle);
+	}
+
 	MADArrayCachingDirectoryDouble *reading = [[MADArrayCachingDirectoryDouble alloc] init];
 	reading.directory = tempDirectory;
 	MADDataTableFast *reloaded = [[MADDataTableFast alloc] initWithId:7 fromCache:YES];
