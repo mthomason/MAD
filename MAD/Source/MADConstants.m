@@ -30,6 +30,7 @@ NSString * const MADTrademark                                       = @"MAD";
 // record and checked against what this build supports.
 NSString * const MADDocumentCapabilityQueryComposition = @"query-composition";
 NSString * const MADDocumentCapabilityMADQL = @"madql-definition";
+NSString * const MADDocumentCapabilityMADQLExtended = @"madql-extended";
 
 const uint8_t MADFileFormatMagic[8] = { 'M', 'A', 'D', 'F', 'I', 'L', 'E', '\0' };
 const uint16_t MADFileFormatMajorVersion = 1;

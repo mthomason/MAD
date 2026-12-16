@@ -93,3 +93,5 @@ que não exige nenhuma capacidade permanece **1.0** sem membro de requisitos —
 nomes das capacidades são `MADDocumentCapabilityQueryComposition` e
 `MADDocumentCapabilityMADQL` em `MAD/Source/MADConstants.m`; o arquivo grava e
 verifica o registro em `MADArchiveManager.m`.
+
+**Capacidade do Stage 3D.** Documentos de revisão 5 na versão de linguagem 2 (consultas compostas, funções escalares, `CAST`, resto) também listam `madql-extended` (`MADDocumentCapabilityMADQLExtended` em `MADConstants.m`). Esses documentos listam `madql-definition`, `madql-extended` e, quando compostos, `query-composition`; documentos MADQL básicos mantêm apenas `madql-definition` e versão de linguagem 1. Leitores antigos recusam `madql-extended` antes da extração ou de qualquer gravação.

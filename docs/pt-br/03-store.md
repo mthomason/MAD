@@ -108,3 +108,5 @@ Campos da tabela `RptqQuery`:
 Essas colunas não mudam na revisão 5: as linhas de ponte as usam como antes. `sqlSourceText`
 continua sendo a proveniência de uma instrução colada na entrada SQL e não tem relação com uma
 definição MADQL armazenada.
+
+**Versões de linguagem do Stage 3D.** A revisão 5 aceita `languageVersion` 1 ou 2. A versão 2 acrescenta `RptqMADQLQueryExtension` (operador de conjunto e arestas de operandos) e `RptqMADQLExpressionExtension` (metadados de funções escalares e `CAST`), exigidas apenas por documentos versão 2 e declaradas pela capacidade `madql-extended`; documentos versão 1 não têm linhas de extensão; o gravador da revisão 5 cria as duas novas tabelas de extensão vazias para a versão 1 (leitores antigos toleram essas tabelas vazias) e mantém as expectativas de texto canônico. Uma estrutura versão 2 que declare versão 1 ou omita uma tabela de extensão necessária falha com `MADStoreErrorInvalidMADQLDefinition`, em vez de abrir parcialmente. Nós compostos guardam operandos na extensão de consulta e mantêm seus nós de braço como filhos de escopo.

@@ -380,13 +380,20 @@ static NSArray<MADQueryColumn *> *MADQLInferredColumns(NSArray<MADQueryColumn *>
 		MADQueryColumn *column = columns[c];
 		MADQueryValueKind kind = column.kind;
 		if (kind == MADQueryValueKindNull || kind == MADQueryValueKindUnknown) {
+			MADQueryValueKind originalKind = kind;
+			BOOL sawValue = NO;
 			kind = MADQueryValueKindUnknown;
 			for (NSArray *row in rows) {
 				id value = c < row.count ? row[c] : nil;
 				if (value == nil || [value isKindOfClass: [NSNull class]]) continue;
 				kind = MADQLKindForValue(value);
+				sawValue = YES;
 				break;
 			}
+			// An untyped NULL-literal column stays Null when every row is NULL so a
+			// compound operand can adopt its sibling's known type instead of becoming
+			// an unresolvable Unknown column at runtime.
+			if (!sawValue && originalKind == MADQueryValueKindNull) kind = MADQueryValueKindNull;
 		}
 		[result addObject: [[MADQueryColumn alloc] initWithKey: column.key name: column.name kind: kind
 														 scale: column.scale]];
@@ -724,6 +731,15 @@ static BOOL MADQLDecimalFormatNumber(NSDecimalNumber *number,
 	if (scale > 38) {
 		if (outFailure != NULL) *outFailure = @"The exact decimal scale exceeds the supported maximum of 38.";
 		return NO;
+	}
+	// Zero is exactly representable at every scale. Normalize unconditionally:
+	// GNUstep's stringValue for zero can carry a high exponent scale, which
+	// would otherwise be rejected as non-representable at the requested scale.
+	if ([number compare: [NSDecimalNumber zero]] == NSOrderedSame) {
+		if (outText != NULL) {
+			*outText = scale == 0 ? @"0" : MADQueryStringAtScale(@"0", (int16_t)scale);
+		}
+		return YES;
 	}
 	NSString *fixed = nil;
 	NSInteger actualScale = 0;
@@ -1343,6 +1359,956 @@ static void MADQLLikeFunc(sqlite3_context *context, int count, sqlite3_value **v
 		}
 		while (patternIndex < patternScalars.count && patternScalars[patternIndex].unsignedIntValue == '%') patternIndex++;
 		sqlite3_result_int(context, patternIndex == patternScalars.count ? 1 : 0);
+	}
+}
+
+#pragma mark - Stage 3D scalar and cast functions
+
+static void MADQLResultError(sqlite3_context *context, NSString *message) {
+	sqlite3_result_error(context, (message ?: @"MADQL function failed.").UTF8String, -1);
+}
+
+static BOOL MADQLParameterValidateDateText(NSString *text);
+static BOOL MADQLParameterValidateTimeText(NSString *text);
+static BOOL MADQLParameterValidateTimestampText(NSString *text, BOOL offsetAware);
+static NSString *MADQLCanonicalTemporalText(MADQLParameterTypeKind typeKind, NSString *text);
+
+static BOOL MADQLUTF8ScalarAt(const unsigned char *bytes, int length, int offset, int *outWidth) {
+	if (offset >= length) return NO;
+	unsigned char first = bytes[offset];
+	if (first < 0x80) { *outWidth = 1; return YES; }
+	if (first >= 0xC2 && first <= 0xDF) {
+		if (offset + 1 > length - 1) return NO;
+		unsigned char b1 = bytes[offset + 1];
+		if ((b1 & 0xC0) != 0x80) return NO;
+		*outWidth = 2; return YES;
+	}
+	if (first >= 0xE0 && first <= 0xEF) {
+		if (offset + 2 > length - 1) return NO;
+		unsigned char b1 = bytes[offset + 1], b2 = bytes[offset + 2];
+		if ((b1 & 0xC0) != 0x80 || (b2 & 0xC0) != 0x80) return NO;
+		if (first == 0xE0 && b1 < 0xA0) return NO;
+		if (first == 0xED && b1 >= 0xA0) return NO;
+		*outWidth = 3; return YES;
+	}
+	if (first >= 0xF0 && first <= 0xF4) {
+		if (offset + 3 > length - 1) return NO;
+		unsigned char b1 = bytes[offset + 1], b2 = bytes[offset + 2], b3 = bytes[offset + 3];
+		if ((b1 & 0xC0) != 0x80 || (b2 & 0xC0) != 0x80 || (b3 & 0xC0) != 0x80) return NO;
+		if (first == 0xF0 && b1 < 0x90) return NO;
+		if (first == 0xF4 && b1 >= 0x90) return NO;
+		*outWidth = 4; return YES;
+	}
+	return NO;
+}
+
+static BOOL MADQLTextBytesFromValue(sqlite3_value *value, const unsigned char **outBytes, int *outLength, BOOL *outIsNull) {
+	*outBytes = NULL; *outLength = 0; *outIsNull = NO;
+	int type = sqlite3_value_type(value);
+	if (type == SQLITE_NULL) { *outIsNull = YES; return YES; }
+	if (type != SQLITE_TEXT) return NO;
+	const unsigned char *bytes = sqlite3_value_text(value);
+	int length = sqlite3_value_bytes(value);
+	if (bytes == NULL && length > 0) return NO;
+	*outBytes = bytes != NULL ? bytes : (const unsigned char *)"";
+	*outLength = length;
+	return YES;
+}
+
+static void MADQLASCIIUpperFunc(sqlite3_context *context, int count, sqlite3_value **values) {
+	if (count < 1) { sqlite3_result_null(context); return; }
+	const unsigned char *bytes = NULL; int length = 0; BOOL isNull = NO;
+	if (!MADQLTextBytesFromValue(values[0], &bytes, &length, &isNull)) {
+		MADQLResultError(context, @"MADQL argument: UPPER requires a text value.");
+		return;
+	}
+	if (isNull) { sqlite3_result_null(context); return; }
+	unsigned char *copy = malloc((size_t)(length > 0 ? length : 1));
+	if (copy == NULL) { MADQLResultError(context, @"MADQL argument: out of memory."); return; }
+	for (int index = 0; index < length; index++) {
+		unsigned char byte = bytes[index];
+		if (byte >= 'a' && byte <= 'z') byte = (unsigned char)(byte - ('a' - 'A'));
+		copy[index] = byte;
+	}
+	sqlite3_result_text(context, (const char *)copy, length, free);
+}
+
+static void MADQLASCIILowerFunc(sqlite3_context *context, int count, sqlite3_value **values) {
+	if (count < 1) { sqlite3_result_null(context); return; }
+	const unsigned char *bytes = NULL; int length = 0; BOOL isNull = NO;
+	if (!MADQLTextBytesFromValue(values[0], &bytes, &length, &isNull)) {
+		MADQLResultError(context, @"MADQL argument: LOWER requires a text value.");
+		return;
+	}
+	if (isNull) { sqlite3_result_null(context); return; }
+	unsigned char *copy = malloc((size_t)(length > 0 ? length : 1));
+	if (copy == NULL) { MADQLResultError(context, @"MADQL argument: out of memory."); return; }
+	for (int index = 0; index < length; index++) {
+		unsigned char byte = bytes[index];
+		if (byte >= 'A' && byte <= 'Z') byte = (unsigned char)(byte + ('a' - 'A'));
+		copy[index] = byte;
+	}
+	sqlite3_result_text(context, (const char *)copy, length, free);
+}
+
+static void MADQLTrimFunc(sqlite3_context *context, int count, sqlite3_value **values) {
+	if (count < 1) { sqlite3_result_null(context); return; }
+	const unsigned char *bytes = NULL; int length = 0; BOOL isNull = NO;
+	if (!MADQLTextBytesFromValue(values[0], &bytes, &length, &isNull)) {
+		MADQLResultError(context, @"MADQL argument: TRIM requires a text value.");
+		return;
+	}
+	if (isNull) { sqlite3_result_null(context); return; }
+	int start = 0, end = length;
+	while (start < end && bytes[start] == 0x20) start++;
+	while (end > start && bytes[end - 1] == 0x20) end--;
+	sqlite3_result_text(context, (const char *)(bytes + start), end - start, SQLITE_TRANSIENT);
+}
+
+static void MADQLLengthFunc(sqlite3_context *context, int count, sqlite3_value **values) {
+	if (count < 1) { sqlite3_result_null(context); return; }
+	const unsigned char *bytes = NULL; int length = 0; BOOL isNull = NO;
+	if (!MADQLTextBytesFromValue(values[0], &bytes, &length, &isNull)) {
+		MADQLResultError(context, @"MADQL argument: LENGTH requires a text value.");
+		return;
+	}
+	if (isNull) { sqlite3_result_null(context); return; }
+	int offset = 0; int scalarCount = 0;
+	while (offset < length) {
+		int width = 0;
+		if (!MADQLUTF8ScalarAt(bytes, length, offset, &width)) {
+			MADQLResultError(context, @"MADQL argument: LENGTH requires valid UTF-8 text.");
+			return;
+		}
+		offset += width;
+		scalarCount++;
+	}
+	sqlite3_result_int64(context, (sqlite3_int64)scalarCount);
+}
+
+static void MADQLSubstringFunc(sqlite3_context *context, int count, sqlite3_value **values) {
+	if (count < 2 || count > 3) { sqlite3_result_null(context); return; }
+	const unsigned char *bytes = NULL; int length = 0; BOOL isNull = NO;
+	if (!MADQLTextBytesFromValue(values[0], &bytes, &length, &isNull)) {
+		MADQLResultError(context, @"MADQL argument: SUBSTRING requires a text value.");
+		return;
+	}
+	BOOL anyNull = isNull;
+	int64_t start = 0;
+	BOOL startNull = NO;
+	if (sqlite3_value_type(values[1]) == SQLITE_NULL) {
+		startNull = YES; anyNull = YES;
+	} else {
+		NSString *failure = nil;
+		if (!MADQLIntegerSQLValue(values[1], &start, &failure)) {
+			MADQLResultError(context, @"MADQL argument: SUBSTRING start must be an integer.");
+			return;
+		}
+	}
+	int64_t requestedLength = 0;
+	BOOL haveLength = count == 3;
+	BOOL lengthNull = NO;
+	if (haveLength) {
+		if (sqlite3_value_type(values[2]) == SQLITE_NULL) {
+			lengthNull = YES; anyNull = YES;
+		} else {
+			NSString *failure = nil;
+			if (!MADQLIntegerSQLValue(values[2], &requestedLength, &failure)) {
+				MADQLResultError(context, @"MADQL argument: SUBSTRING length must be an integer.");
+				return;
+			}
+		}
+	}
+	(void)startNull; (void)lengthNull;
+	if (anyNull) { sqlite3_result_null(context); return; }
+	if (start < 1) {
+		MADQLResultError(context, @"MADQL argument: SUBSTRING start must be at least 1.");
+		return;
+	}
+	if (haveLength && requestedLength < 0) {
+		MADQLResultError(context, @"MADQL argument: SUBSTRING length must not be negative.");
+		return;
+	}
+	// Validate the whole value and locate the requested scalar range in one pass
+	// without allocating a per-scalar offset array.
+	uint64_t startIndex = (uint64_t)start;
+	uint64_t endTarget = 0;
+	BOOL overflowEnd = NO;
+	if (haveLength) {
+		uint64_t span = (uint64_t)requestedLength;
+		if (span > UINT64_MAX - startIndex) overflowEnd = YES;
+		else endTarget = startIndex + span;
+	}
+	int offset = 0;
+	uint64_t scalarCount = 0;
+	NSUInteger beginByte = NSNotFound;
+	NSUInteger endByte = NSNotFound;
+	while (offset < length) {
+		uint64_t position = scalarCount + 1;
+		if (position == startIndex) beginByte = (NSUInteger)offset;
+		if (haveLength && !overflowEnd && endTarget != 0 && position == endTarget) endByte = (NSUInteger)offset;
+		int width = 0;
+		if (!MADQLUTF8ScalarAt(bytes, length, offset, &width)) {
+			MADQLResultError(context, @"MADQL argument: SUBSTRING requires valid UTF-8 text.");
+			return;
+		}
+		offset += width;
+		scalarCount++;
+	}
+	if (startIndex > scalarCount) {
+		sqlite3_result_text(context, "", 0, SQLITE_STATIC);
+		return;
+	}
+	if (haveLength && requestedLength == 0) {
+		sqlite3_result_text(context, "", 0, SQLITE_STATIC);
+		return;
+	}
+	if (beginByte == NSNotFound) beginByte = (NSUInteger)length;
+	if (!haveLength || overflowEnd || endTarget > scalarCount) {
+		endByte = (NSUInteger)length;
+	}
+	if (endByte == NSNotFound) endByte = (NSUInteger)length;
+	if (endByte < beginByte) endByte = beginByte;
+	sqlite3_result_text(context, (const char *)(bytes + beginByte), (int)(endByte - beginByte), SQLITE_TRANSIENT);
+}
+
+static BOOL MADQLCastStrictDecimalText(NSString *text, NSString **outFixed, NSString **outFailure) {
+	if (outFailure != NULL) *outFailure = nil;
+	if (text.length == 0) {
+		if (outFailure != NULL) *outFailure = @"MADQL cast: the text is not a valid exact decimal.";
+		return NO;
+	}
+	NSData *data = [text dataUsingEncoding: NSUTF8StringEncoding allowLossyConversion: NO];
+	if (data == nil) {
+		if (outFailure != NULL) *outFailure = @"MADQL cast: the text is not valid UTF-8.";
+		return NO;
+	}
+	const unsigned char *bytes = data.bytes;
+	NSUInteger length = data.length;
+	NSUInteger index = 0;
+	if (index < length && (bytes[index] == '+' || bytes[index] == '-')) index++;
+	NSUInteger intStart = index;
+	while (index < length && bytes[index] >= '0' && bytes[index] <= '9') index++;
+	NSUInteger intDigits = index - intStart;
+	NSUInteger fracDigits = 0;
+	if (index < length && bytes[index] == '.') {
+		index++;
+		NSUInteger fracStart = index;
+		while (index < length && bytes[index] >= '0' && bytes[index] <= '9') index++;
+		fracDigits = index - fracStart;
+		if (fracDigits == 0) {
+			if (outFailure != NULL) *outFailure = @"MADQL cast: the text is not a valid exact decimal.";
+			return NO;
+		}
+	}
+	if (index != length || (intDigits == 0 && fracDigits == 0)) {
+		if (outFailure != NULL) *outFailure = @"MADQL cast: the text is not a valid exact decimal.";
+		return NO;
+	}
+	return MADQLDecimalParseString(text, NULL, NULL, outFixed, outFailure);
+}
+
+static BOOL MADQLCastSplitFixed(NSString *fixed, BOOL *outNegative, NSString **outInteger, NSString **outFraction) {
+	NSString *body = fixed ?: @"";
+	BOOL negative = NO;
+	if ([body hasPrefix: @"-"]) { negative = YES; body = [body substringFromIndex: 1]; }
+	NSRange dot = [body rangeOfString: @"."];
+	NSString *integerPart = dot.location == NSNotFound ? body : [body substringToIndex: dot.location];
+	NSString *fractionPart = dot.location == NSNotFound ? @"" : [body substringFromIndex: dot.location + 1];
+	NSUInteger leading = 0;
+	while (leading + 1 < integerPart.length && [integerPart characterAtIndex: leading] == '0') leading++;
+	if (leading > 0) integerPart = [integerPart substringFromIndex: leading];
+	if (integerPart.length == 0) integerPart = @"0";
+	*outNegative = negative;
+	*outInteger = integerPart;
+	*outFraction = fractionPart;
+	return YES;
+}
+
+static BOOL MADQLCastIsAllZero(NSString *text) {
+	for (NSUInteger index = 0; index < text.length; index++) {
+		if ([text characterAtIndex: index] != '0') return NO;
+	}
+	return YES;
+}
+
+static BOOL MADQLCastFormatDecimalAtScale(NSString *fixed, NSInteger targetScale, NSInteger precision,
+										  NSString **outText, NSString **outFailure) {
+	if (outFailure != NULL) *outFailure = nil;
+	if (targetScale < 0 || targetScale > 38 || precision < 1 || precision > 38 || targetScale > precision) {
+		if (outFailure != NULL) *outFailure = @"MADQL cast: the DECIMAL target is outside the supported range.";
+		return NO;
+	}
+	BOOL negative = NO; NSString *integerPart = nil; NSString *fractionPart = nil;
+	MADQLCastSplitFixed(fixed, &negative, &integerPart, &fractionPart);
+	if ((NSInteger)fractionPart.length > targetScale) {
+		NSString *extra = [fractionPart substringFromIndex: (NSUInteger)targetScale];
+		if (!MADQLCastIsAllZero(extra)) {
+			if (outFailure != NULL)
+				*outFailure = [NSString stringWithFormat: @"MADQL cast: the value is not exactly representable at DECIMAL scale %ld.", (long)targetScale];
+			return NO;
+		}
+		fractionPart = [fractionPart substringToIndex: (NSUInteger)targetScale];
+	}
+	NSMutableString *fraction = [fractionPart mutableCopy];
+	while ((NSInteger)fraction.length < targetScale) [fraction appendString: @"0"];
+	NSInteger integerDigits = ([integerPart isEqualToString: @"0"] ? 0 : (NSInteger)integerPart.length);
+	if (integerDigits > precision - targetScale) {
+		if (outFailure != NULL)
+			*outFailure = [NSString stringWithFormat: @"MADQL cast: the value does not fit DECIMAL(%ld, %ld).", (long)precision, (long)targetScale];
+		return NO;
+	}
+	BOOL zero = [integerPart isEqualToString: @"0"] && MADQLCastIsAllZero(fraction);
+	if (zero) negative = NO;
+	NSString *text = nil;
+	if (targetScale == 0) text = [NSString stringWithFormat: @"%@%@", negative ? @"-" : @"", integerPart];
+	else text = [NSString stringWithFormat: @"%@%@.%@", negative ? @"-" : @"", integerPart, fraction];
+	if (outText != NULL) *outText = text;
+	return YES;
+}
+
+static BOOL MADQLCastIntegerValue(sqlite3_value *value, NSString *fixedOrText, BOOL fromText,
+								   int64_t *outValue, NSString **outFailure) {
+	(void)value;
+	NSString *fixed = fixedOrText;
+	if (fromText) {
+		if (!MADQLCastStrictDecimalText(fixedOrText, &fixed, outFailure)) return NO;
+	}
+	BOOL negative = NO; NSString *integerPart = nil; NSString *fractionPart = nil;
+	MADQLCastSplitFixed(fixed, &negative, &integerPart, &fractionPart);
+	if (!MADQLCastIsAllZero(fractionPart)) {
+		if (outFailure != NULL) *outFailure = @"MADQL cast: the value is not an exact integer.";
+		return NO;
+	}
+	NSString *signedText = [NSString stringWithFormat: @"%@%@", negative && ![integerPart isEqualToString: @"0"] ? @"-" : @"", integerPart];
+	const char *bytes = signedText.UTF8String;
+	long long parsed = 0;
+	if (bytes == NULL || !MADQLStrictIntegerText(bytes, strlen(bytes), &parsed)) {
+		if (outFailure != NULL) *outFailure = @"MADQL numeric: the value is outside the signed 64-bit integer range.";
+		return NO;
+	}
+	*outValue = (int64_t)parsed;
+	return YES;
+}
+
+static BOOL MADQLFloorCeilingFixed(NSString *fixed, BOOL ceiling, NSString **outText, NSString **outFailure) {
+	BOOL negative = NO; NSString *integerPart = nil; NSString *fractionPart = nil;
+	MADQLCastSplitFixed(fixed, &negative, &integerPart, &fractionPart);
+	if (MADQLCastIsAllZero(fractionPart)) {
+		*outText = [NSString stringWithFormat: @"%@%@", negative && ![integerPart isEqualToString: @"0"] ? @"-" : @"", integerPart];
+		return YES;
+	}
+	// Increment the magnitude's integer part when moving away from zero.
+	NSMutableString *magnitude = [integerPart mutableCopy];
+	BOOL increment = (!negative && ceiling) || (negative && !ceiling);
+	if (increment) {
+		for (NSInteger index = (NSInteger)magnitude.length - 1; index >= 0; index--) {
+			unichar c = [magnitude characterAtIndex: (NSUInteger)index];
+			if (c < '9') {
+				[magnitude replaceCharactersInRange: NSMakeRange((NSUInteger)index, 1)
+										 withString: [NSString stringWithFormat: @"%C", (unichar)(c + 1)]];
+				break;
+			}
+			[magnitude replaceCharactersInRange: NSMakeRange((NSUInteger)index, 1) withString: @"0"];
+			if (index == 0) [magnitude insertString: @"1" atIndex: 0];
+		}
+	}
+	BOOL zero = MADQLCastIsAllZero(magnitude);
+	BOOL resultNegative = negative && !zero && (increment || ![integerPart isEqualToString: @"0"]);
+	*outText = [NSString stringWithFormat: @"%@%@", resultNegative ? @"-" : @"", magnitude];
+	// Validate representability and precision.
+	NSString *canonical = nil;
+	NSString *failure = nil;
+	if (!MADQLDecimalParseString(*outText, NULL, NULL, &canonical, &failure)) {
+		if (outFailure != NULL) *outFailure = failure ?: @"MADQL numeric: the result is not representable.";
+		return NO;
+	}
+	*outText = canonical;
+	return YES;
+}
+
+static BOOL MADQLRoundDecimalFixed(NSString *fixed, int64_t digits, NSString **outText, NSString **outFailure) {
+	if (digits < -38 || digits > 38) {
+		if (outFailure != NULL) *outFailure = @"MADQL argument: ROUND digit count is outside the supported range.";
+		return NO;
+	}
+	BOOL negative = NO; NSString *integerPart = nil; NSString *fractionPart = nil;
+	MADQLCastSplitFixed(fixed, &negative, &integerPart, &fractionPart);
+	NSString *resultBody = nil;
+	if (digits >= 0) {
+		NSInteger d = (NSInteger)digits;
+		if (d >= (NSInteger)fractionPart.length) {
+			resultBody = fixed;
+		} else {
+			NSString *keptFraction = [fractionPart substringToIndex: (NSUInteger)d];
+			unichar next = [fractionPart characterAtIndex: (NSUInteger)d];
+			NSMutableString *digitsText = [NSMutableString stringWithFormat: @"%@%@", integerPart, keptFraction];
+			if (next >= '5') {
+				BOOL carried = NO;
+				for (NSInteger index = (NSInteger)digitsText.length - 1; index >= 0; index--) {
+					unichar c = [digitsText characterAtIndex: (NSUInteger)index];
+					if (c < '9') {
+						[digitsText replaceCharactersInRange: NSMakeRange((NSUInteger)index, 1)
+												  withString: [NSString stringWithFormat: @"%C", (unichar)(c + 1)]];
+						carried = YES;
+						break;
+					}
+					[digitsText replaceCharactersInRange: NSMakeRange((NSUInteger)index, 1) withString: @"0"];
+				}
+				if (!carried) [digitsText insertString: @"1" atIndex: 0];
+			}
+			NSInteger fracDigits = d;
+			NSInteger cut = (NSInteger)digitsText.length - fracDigits;
+			if (cut <= 0) {
+				NSMutableString *padded = [NSMutableString stringWithString: @"0"];
+				for (NSInteger j = 0; j < -cut; j++) [padded appendString: @"0"];
+				[padded appendString: digitsText];
+				digitsText = padded;
+				cut = 0;
+			}
+			NSString *newInt = [digitsText substringToIndex: (NSUInteger)cut];
+			NSString *newFrac = [digitsText substringFromIndex: (NSUInteger)cut];
+			BOOL zero = MADQLCastIsAllZero(newInt) && MADQLCastIsAllZero(newFrac);
+			if (zero) {
+				resultBody = @"0";
+			} else if (fracDigits == 0) {
+				resultBody = [NSString stringWithFormat: @"%@%@", negative ? @"-" : @"", newInt];
+			} else {
+				resultBody = [NSString stringWithFormat: @"%@%@.%@", negative ? @"-" : @"", newInt, newFrac];
+			}
+		}
+	} else {
+		NSInteger k = (NSInteger)(-digits);
+		NSInteger len = (NSInteger)integerPart.length;
+		if (len < k) {
+			resultBody = @"0";
+		} else {
+			NSInteger keepLen = len - k;
+			NSMutableString *kept = [NSMutableString stringWithString: [integerPart substringToIndex: (NSUInteger)keepLen]];
+			unichar next = [integerPart characterAtIndex: (NSUInteger)keepLen];
+			if (next >= '5') {
+				if (kept.length == 0) {
+					[kept appendString: @"1"];
+				} else {
+					BOOL carried = NO;
+					for (NSInteger index = (NSInteger)kept.length - 1; index >= 0; index--) {
+						unichar c = [kept characterAtIndex: (NSUInteger)index];
+						if (c < '9') {
+							[kept replaceCharactersInRange: NSMakeRange((NSUInteger)index, 1)
+												withString: [NSString stringWithFormat: @"%C", (unichar)(c + 1)]];
+							carried = YES;
+							break;
+						}
+						[kept replaceCharactersInRange: NSMakeRange((NSUInteger)index, 1) withString: @"0"];
+					}
+					if (!carried) [kept insertString: @"1" atIndex: 0];
+				}
+			}
+			if ([kept isEqualToString: @""]) kept = [NSMutableString stringWithString: @"0"];
+			for (NSInteger j = 0; j < k; j++) [kept appendString: @"0"];
+			BOOL zero = MADQLCastIsAllZero(kept);
+			resultBody = [NSString stringWithFormat: @"%@%@", negative && !zero ? @"-" : @"", kept];
+		}
+	}
+	NSString *canonical = nil;
+	NSString *failure = nil;
+	if (!MADQLDecimalParseString(resultBody, NULL, NULL, &canonical, &failure)) {
+		if (outFailure != NULL) *outFailure = failure ?: @"MADQL numeric: the rounded result is not representable.";
+		return NO;
+	}
+	if (outText != NULL) *outText = canonical;
+	return YES;
+}
+
+static void MADQLDecimalAbsFunc(sqlite3_context *context, int count, sqlite3_value **values) {
+	if (count < 1 || sqlite3_value_type(values[0]) == SQLITE_NULL) { sqlite3_result_null(context); return; }
+	@autoreleasepool {
+		NSString *fixed = nil; NSString *failure = nil;
+		if (!MADQLDecimalSQLValueFixed(values[0], NULL, NULL, &fixed, &failure)) {
+			MADQLResultError(context, failure ?: @"MADQL numeric: the value is not an exact decimal.");
+			return;
+		}
+		if ([fixed hasPrefix: @"-"]) fixed = [fixed substringFromIndex: 1];
+		if ([fixed isEqualToString: @"-0"]) fixed = @"0";
+		sqlite3_result_text(context, fixed.UTF8String, -1, SQLITE_TRANSIENT);
+	}
+}
+
+static void MADQLDecimalFloorFunc(sqlite3_context *context, int count, sqlite3_value **values, BOOL ceiling) {
+	if (count < 1 || sqlite3_value_type(values[0]) == SQLITE_NULL) { sqlite3_result_null(context); return; }
+	@autoreleasepool {
+		NSString *fixed = nil; NSString *failure = nil;
+		if (!MADQLDecimalSQLValueFixed(values[0], NULL, NULL, &fixed, &failure)) {
+			MADQLResultError(context, failure ?: @"MADQL numeric: the value is not an exact decimal.");
+			return;
+		}
+		NSString *result = nil;
+		if (!MADQLFloorCeilingFixed(fixed, ceiling, &result, &failure)) {
+			MADQLResultError(context, failure ?: @"MADQL numeric: the result is not representable.");
+			return;
+		}
+		sqlite3_result_text(context, result.UTF8String, -1, SQLITE_TRANSIENT);
+	}
+}
+
+static void MADQLDecimalFloorWrapper(sqlite3_context *context, int count, sqlite3_value **values) {
+	MADQLDecimalFloorFunc(context, count, values, NO);
+}
+
+static void MADQLDecimalCeilingWrapper(sqlite3_context *context, int count, sqlite3_value **values) {
+	MADQLDecimalFloorFunc(context, count, values, YES);
+}
+
+static void MADQLDecimalRoundFunc(sqlite3_context *context, int count, sqlite3_value **values) {
+	if (count < 1 || count > 2 || sqlite3_value_type(values[0]) == SQLITE_NULL ||
+		(count == 2 && sqlite3_value_type(values[1]) == SQLITE_NULL)) {
+		sqlite3_result_null(context);
+		return;
+	}
+	@autoreleasepool {
+		NSString *fixed = nil; NSString *failure = nil;
+		if (!MADQLDecimalSQLValueFixed(values[0], NULL, NULL, &fixed, &failure)) {
+			MADQLResultError(context, failure ?: @"MADQL numeric: the value is not an exact decimal.");
+			return;
+		}
+		int64_t digits = 0;
+		if (count == 2 && !MADQLIntegerSQLValue(values[1], &digits, &failure)) {
+			MADQLResultError(context, @"MADQL argument: ROUND digit count must be an integer.");
+			return;
+		}
+		NSString *result = nil;
+		if (!MADQLRoundDecimalFixed(fixed, digits, &result, &failure)) {
+			MADQLResultError(context, failure ?: @"MADQL numeric: the rounded value is not representable.");
+			return;
+		}
+		sqlite3_result_text(context, result.UTF8String, -1, SQLITE_TRANSIENT);
+	}
+}
+
+static BOOL MADQLInt64AbsChecked(int64_t value, int64_t *result) {
+	if (value == INT64_MIN) return NO;
+	*result = value < 0 ? -value : value;
+	return YES;
+}
+
+static void MADQLIntAbsFunc(sqlite3_context *context, int count, sqlite3_value **values) {
+	if (count < 1 || sqlite3_value_type(values[0]) == SQLITE_NULL) { sqlite3_result_null(context); return; }
+	int64_t value = 0; NSString *failure = nil;
+	if (!MADQLIntegerSQLValue(values[0], &value, &failure)) {
+		MADQLResultError(context, @"MADQL argument: ABS requires an integer value.");
+		return;
+	}
+	int64_t result = 0;
+	if (!MADQLInt64AbsChecked(value, &result)) {
+		MADQLResultError(context, @"MADQL numeric: integer overflow in 64-bit ABS.");
+		return;
+	}
+	sqlite3_result_int64(context, (sqlite3_int64)result);
+}
+
+static void MADQLIntRemFunc(sqlite3_context *context, int count, sqlite3_value **values) {
+	if (count < 2 || sqlite3_value_type(values[0]) == SQLITE_NULL || sqlite3_value_type(values[1]) == SQLITE_NULL) {
+		sqlite3_result_null(context);
+		return;
+	}
+	int64_t left = 0, right = 0; NSString *failure = nil;
+	if (!MADQLIntegerSQLValue(values[0], &left, &failure) || !MADQLIntegerSQLValue(values[1], &right, &failure)) {
+		MADQLResultError(context, @"MADQL argument: remainder requires integer operands.");
+		return;
+	}
+	if (right == 0) {
+		MADQLResultError(context, @"MADQL numeric: remainder by zero is not allowed.");
+		return;
+	}
+	if (left == INT64_MIN && right == -1) {
+		sqlite3_result_int64(context, 0);
+		return;
+	}
+	sqlite3_result_int64(context, (sqlite3_int64)(left % right));
+}
+
+static BOOL MADQLParseInt64ForRound(sqlite3_value *value, int64_t *outValue) {
+	int type = sqlite3_value_type(value);
+	if (type != SQLITE_INTEGER) return NO;
+	*outValue = (int64_t)sqlite3_value_int64(value);
+	return YES;
+}
+
+static BOOL MADQLRoundInt64(int64_t value, int64_t digits, int64_t *outValue, BOOL *outOverflow) {
+	*outOverflow = NO;
+	if (digits >= 0) { *outValue = value; return YES; }
+	if (digits < -19) { *outValue = 0; return YES; }
+	NSInteger k = (NSInteger)(-digits);
+	if (k == 0) { *outValue = value; return YES; }
+	uint64_t magnitude = value < 0 ? (uint64_t)(-(value + 1)) + 1 : (uint64_t)value;
+	if (k > 18) {
+		// k == 19: divisor 10^19 is not a signed 64-bit value.
+		uint64_t threshold = (uint64_t)5000000000000000000ULL;
+		if (magnitude < threshold) { *outValue = 0; return YES; }
+		*outOverflow = YES;
+		return NO;
+	}
+	uint64_t divisor = 1;
+	for (NSInteger i = 0; i < k; i++) divisor *= 10ULL;
+	uint64_t quotient = magnitude / divisor;
+	uint64_t remainder = magnitude % divisor;
+	uint64_t half = divisor / 2;
+	if (remainder >= half) {
+		if (quotient + 1 > (uint64_t)INT64_MAX / divisor) { *outOverflow = YES; return NO; }
+		quotient += 1;
+	}
+	uint64_t rounded = quotient * divisor;
+	if (value < 0) {
+		if (rounded > (uint64_t)INT64_MAX + 1ULL) { *outOverflow = YES; return NO; }
+		if (rounded == (uint64_t)INT64_MAX + 1ULL) *outValue = INT64_MIN;
+		else *outValue = -(int64_t)rounded;
+	} else {
+		if (rounded > (uint64_t)INT64_MAX) { *outOverflow = YES; return NO; }
+		*outValue = (int64_t)rounded;
+	}
+	return YES;
+}
+
+static void MADQLIntRoundFunc(sqlite3_context *context, int count, sqlite3_value **values) {
+	if (count < 1 || count > 2 || sqlite3_value_type(values[0]) == SQLITE_NULL ||
+		(count == 2 && sqlite3_value_type(values[1]) == SQLITE_NULL)) {
+		sqlite3_result_null(context);
+		return;
+	}
+	int64_t value = 0, digits = 0;
+	if (!MADQLParseInt64ForRound(values[0], &value)) {
+		MADQLResultError(context, @"MADQL argument: ROUND requires an integer value.");
+		return;
+	}
+	if (count == 2 && !MADQLParseInt64ForRound(values[1], &digits)) {
+		MADQLResultError(context, @"MADQL argument: ROUND digit count must be an integer.");
+		return;
+	}
+	if (digits < -38 || digits > 38) {
+		MADQLResultError(context, @"MADQL argument: ROUND digit count is outside the supported range.");
+		return;
+	}
+	int64_t result = 0; BOOL overflow = NO;
+	if (!MADQLRoundInt64(value, digits, &result, &overflow) || overflow) {
+		MADQLResultError(context, @"MADQL numeric: integer overflow in 64-bit ROUND.");
+		return;
+	}
+	sqlite3_result_int64(context, (sqlite3_int64)result);
+}
+
+static void MADQLAbsDynamicFunc(sqlite3_context *context, int count, sqlite3_value **values) {
+	if (count < 1) { sqlite3_result_null(context); return; }
+	int type = sqlite3_value_type(values[0]);
+	if (type == SQLITE_NULL) { sqlite3_result_null(context); return; }
+	if (type == SQLITE_INTEGER) { MADQLIntAbsFunc(context, count, values); return; }
+	MADQLDecimalAbsFunc(context, count, values);
+}
+
+static void MADQLCeilingDynamicFunc(sqlite3_context *context, int count, sqlite3_value **values) {
+	if (count < 1) { sqlite3_result_null(context); return; }
+	int type = sqlite3_value_type(values[0]);
+	if (type == SQLITE_NULL) { sqlite3_result_null(context); return; }
+	if (type == SQLITE_INTEGER) { sqlite3_result_value(context, values[0]); return; }
+	MADQLDecimalCeilingWrapper(context, count, values);
+}
+
+static void MADQLFloorDynamicFunc(sqlite3_context *context, int count, sqlite3_value **values) {
+	if (count < 1) { sqlite3_result_null(context); return; }
+	int type = sqlite3_value_type(values[0]);
+	if (type == SQLITE_NULL) { sqlite3_result_null(context); return; }
+	if (type == SQLITE_INTEGER) { sqlite3_result_value(context, values[0]); return; }
+	MADQLDecimalFloorWrapper(context, count, values);
+}
+
+static void MADQLRoundDynamicFunc(sqlite3_context *context, int count, sqlite3_value **values) {
+	if (count < 1 || count > 2) { sqlite3_result_null(context); return; }
+	int type = sqlite3_value_type(values[0]);
+	if (type == SQLITE_NULL || (count == 2 && sqlite3_value_type(values[1]) == SQLITE_NULL)) {
+		sqlite3_result_null(context);
+		return;
+	}
+	if (type == SQLITE_INTEGER) MADQLIntRoundFunc(context, count, values);
+	else MADQLDecimalRoundFunc(context, count, values);
+}
+
+static void MADQLNullIfFunc(sqlite3_context *context, int count, sqlite3_value **values) {
+	if (count < 3 || sqlite3_value_type(values[0]) == SQLITE_NULL) {
+		sqlite3_result_null(context);
+		return;
+	}
+	if (sqlite3_value_type(values[1]) == SQLITE_NULL) {
+		sqlite3_result_value(context, values[0]);
+		return;
+	}
+	int mode = sqlite3_value_int(values[2]);
+	BOOL equal = NO;
+	@autoreleasepool {
+		if (mode == 0) {
+			NSDecimalNumber *left = nil; NSDecimalNumber *right = nil; NSString *failure = nil;
+			if (!MADQLDecimalSQLValue(values[0], &left, NULL, &failure) ||
+				!MADQLDecimalSQLValue(values[1], &right, NULL, &failure)) {
+				MADQLResultError(context, failure ?: @"MADQL numeric: NULLIF requires exact numeric operands.");
+				return;
+			}
+			equal = [left compare: right] == NSOrderedSame;
+		} else if (mode == 1) {
+			const unsigned char *left = sqlite3_value_text(values[0]);
+			int leftLength = sqlite3_value_bytes(values[0]);
+			const unsigned char *right = sqlite3_value_text(values[1]);
+			int rightLength = sqlite3_value_bytes(values[1]);
+			if (left == NULL || right == NULL) {
+				MADQLResultError(context, @"MADQL argument: NULLIF requires text operands.");
+				return;
+			}
+			if (leftLength != rightLength) equal = NO;
+			else equal = leftLength == 0 || memcmp(left, right, (size_t)leftLength) == 0;
+		} else if (mode == 2) {
+			int64_t left = 0, right = 0; NSString *failure = nil;
+			if (!MADQLIntegerSQLValue(values[0], &left, &failure) ||
+				!MADQLIntegerSQLValue(values[1], &right, &failure)) {
+				MADQLResultError(context, @"MADQL argument: NULLIF requires boolean operands.");
+				return;
+			}
+			equal = left == right;
+		} else {
+			int leftType = sqlite3_value_type(values[0]);
+			int rightType = sqlite3_value_type(values[1]);
+			if (leftType == SQLITE_INTEGER && rightType == SQLITE_INTEGER) {
+				equal = sqlite3_value_int64(values[0]) == sqlite3_value_int64(values[1]);
+			} else if (leftType == SQLITE_TEXT && rightType == SQLITE_TEXT) {
+				const unsigned char *left = sqlite3_value_text(values[0]);
+				const unsigned char *right = sqlite3_value_text(values[1]);
+				int leftLength = sqlite3_value_bytes(values[0]);
+				int rightLength = sqlite3_value_bytes(values[1]);
+				equal = left != NULL && right != NULL && leftLength == rightLength &&
+						(leftLength == 0 || memcmp(left, right, (size_t)leftLength) == 0);
+			} else {
+				equal = NO;
+			}
+		}
+	}
+	if (equal) sqlite3_result_null(context);
+	else sqlite3_result_value(context, values[0]);
+}
+
+static BOOL MADQLCastTextValue(sqlite3_value *value, NSString **outText, BOOL *outNull, NSString **outFailure) {
+	*outNull = NO; *outText = nil;
+	int type = sqlite3_value_type(value);
+	if (type == SQLITE_NULL) { *outNull = YES; return YES; }
+	if (type != SQLITE_TEXT) {
+		if (outFailure != NULL) *outFailure = @"MADQL cast: a text operand is required.";
+		return NO;
+	}
+	const unsigned char *bytes = sqlite3_value_text(value);
+	int length = sqlite3_value_bytes(value);
+	if (bytes == NULL && length > 0) {
+		if (outFailure != NULL) *outFailure = @"MADQL cast: the text is not valid UTF-8.";
+		return NO;
+	}
+	if (length == 0) { *outText = @""; return YES; }
+	NSString *text = [[NSString alloc] initWithBytes: (const void *)bytes
+											  length: (NSUInteger)length
+											encoding: NSUTF8StringEncoding];
+	if (text == nil) {
+		if (outFailure != NULL) *outFailure = @"MADQL cast: the text is not valid UTF-8.";
+		return NO;
+	}
+	*outText = text;
+	return YES;
+}
+
+static void MADQLCastFunc(sqlite3_context *context, int count, sqlite3_value **values) {
+	if (count < 6) { sqlite3_result_null(context); return; }
+	if (sqlite3_value_type(values[0]) == SQLITE_NULL) { sqlite3_result_null(context); return; }
+	int targetKind = sqlite3_value_int(values[1]);
+	int sourceKind = sqlite3_value_int(values[2]);
+	int64_t targetPrecision = sqlite3_value_int64(values[3]);
+	int64_t targetScale = sqlite3_value_int64(values[4]);
+	int64_t sourceScale = sqlite3_value_int64(values[5]);
+	@autoreleasepool {
+		int sqliteType = sqlite3_value_type(values[0]);
+		if (sourceKind == (int)MADQueryValueKindUnknown || sourceKind == (int)MADQueryValueKindNull) {
+			if (sqliteType == SQLITE_INTEGER) sourceKind = (int)MADQueryValueKindInteger;
+			else if (sqliteType == SQLITE_TEXT) sourceKind = (int)MADQueryValueKindText;
+			else {
+				MADQLResultError(context, @"MADQL cast: the source value is not an exact integer, decimal, text or boolean value.");
+				return;
+			}
+		}
+		NSString *failure = nil;
+		NSString *textValue = nil;
+		BOOL textNull = NO;
+		if (sqliteType == SQLITE_TEXT) {
+			if (!MADQLCastTextValue(values[0], &textValue, &textNull, &failure)) {
+				MADQLResultError(context, failure);
+				return;
+			}
+		} else if (sqliteType == SQLITE_FLOAT || sqliteType == SQLITE_BLOB) {
+			MADQLResultError(context, @"MADQL cast: approximate or binary values cannot be converted by CAST.");
+			return;
+		}
+		if (targetKind == (int)MADQLParameterTypeKindInteger) {
+			int64_t result = 0;
+			if (sourceKind == (int)MADQueryValueKindInteger || sourceKind == (int)MADQueryValueKindBoolean) {
+				result = sqlite3_value_int64(values[0]);
+			} else if (sourceKind == (int)MADQueryValueKindNumber) {
+				NSString *fixed = nil;
+				if (!MADQLCastStrictDecimalText(textValue ?: @"", &fixed, &failure)) {
+					MADQLResultError(context, failure);
+					return;
+				}
+				if (!MADQLCastIntegerValue(values[0], fixed, NO, &result, &failure)) {
+					MADQLResultError(context, failure);
+					return;
+				}
+			} else if (sourceKind == (int)MADQueryValueKindText) {
+				if (!MADQLCastIntegerValue(values[0], textValue ?: @"", YES, &result, &failure)) {
+					MADQLResultError(context, failure);
+					return;
+				}
+			} else {
+				MADQLResultError(context, @"MADQL cast: the source value cannot be converted to INTEGER.");
+				return;
+			}
+			sqlite3_result_int64(context, (sqlite3_int64)result);
+			return;
+		}
+		if (targetKind == (int)MADQLParameterTypeKindDecimal) {
+			if (targetPrecision < 1 || targetPrecision > 38 || targetScale < 0 || targetScale > 38 ||
+				targetScale > targetPrecision) {
+				MADQLResultError(context, @"MADQL cast: the DECIMAL target is outside the supported range.");
+				return;
+			}
+			NSString *fixed = nil;
+			if (sourceKind == (int)MADQueryValueKindInteger || sourceKind == (int)MADQueryValueKindBoolean) {
+				int64_t integerValue = sqlite3_value_int64(values[0]);
+				if (!MADQLCastStrictDecimalText([NSString stringWithFormat: @"%lld", (long long)integerValue], &fixed, &failure)) {
+					MADQLResultError(context, failure);
+					return;
+				}
+			} else if (sourceKind == (int)MADQueryValueKindNumber) {
+				if (!MADQLCastStrictDecimalText(textValue ?: @"", &fixed, &failure)) {
+					MADQLResultError(context, failure);
+					return;
+				}
+			} else if (sourceKind == (int)MADQueryValueKindText) {
+				if (!MADQLCastStrictDecimalText(textValue ?: @"", &fixed, &failure)) {
+					MADQLResultError(context, failure);
+					return;
+				}
+			} else {
+				MADQLResultError(context, @"MADQL cast: the source value cannot be converted to DECIMAL.");
+				return;
+			}
+			NSString *result = nil;
+			if (!MADQLCastFormatDecimalAtScale(fixed, (NSInteger)targetScale, (NSInteger)targetPrecision, &result, &failure)) {
+				MADQLResultError(context, failure);
+				return;
+			}
+			sqlite3_result_text(context, result.UTF8String, -1, SQLITE_TRANSIENT);
+			return;
+		}
+		if (targetKind == (int)MADQLParameterTypeKindText) {
+			NSString *result = nil;
+			if (sourceKind == (int)MADQueryValueKindText) {
+				if (textValue == nil) {
+					MADQLResultError(context, @"MADQL cast: the source text is missing.");
+					return;
+				}
+				sqlite3_result_value(context, values[0]);
+				return;
+			}
+			if (sourceKind == (int)MADQueryValueKindInteger) {
+				result = [NSString stringWithFormat: @"%lld", (long long)sqlite3_value_int64(values[0])];
+			} else if (sourceKind == (int)MADQueryValueKindBoolean) {
+				result = sqlite3_value_int64(values[0]) != 0 ? @"TRUE" : @"FALSE";
+			} else if (sourceKind == (int)MADQueryValueKindNumber) {
+				NSString *fixed = nil;
+				if (!MADQLCastStrictDecimalText(textValue ?: @"", &fixed, &failure)) {
+					MADQLResultError(context, failure);
+					return;
+				}
+				int64_t scale = sourceScale < 0 ? 0 : (sourceScale > 38 ? 38 : sourceScale);
+				if (!MADQLCastFormatDecimalAtScale(fixed, (NSInteger)scale, 38, &result, &failure)) {
+					MADQLResultError(context, failure);
+					return;
+				}
+			} else if (sourceKind == (int)MADQueryValueKindDate || sourceKind == (int)MADQueryValueKindTime ||
+					   sourceKind == (int)MADQueryValueKindTimestamp) {
+				result = textValue;
+			} else {
+				MADQLResultError(context, @"MADQL cast: the source value cannot be converted to TEXT.");
+				return;
+			}
+			sqlite3_result_text(context, result.UTF8String, -1, SQLITE_TRANSIENT);
+			return;
+		}
+		if (targetKind == (int)MADQLParameterTypeKindBoolean) {
+			int64_t result = 0;
+			if (sourceKind == (int)MADQueryValueKindBoolean) {
+				result = sqlite3_value_int64(values[0]) != 0 ? 1 : 0;
+			} else if (sourceKind == (int)MADQueryValueKindInteger) {
+				int64_t integerValue = sqlite3_value_int64(values[0]);
+				if (integerValue != 0 && integerValue != 1) {
+					MADQLResultError(context, @"MADQL cast: only integer 0 or 1 can be converted to BOOLEAN.");
+					return;
+				}
+				result = integerValue;
+			} else if (sourceKind == (int)MADQueryValueKindText) {
+				if (MADQLASCIIFoldEqual(textValue ?: @"", @"TRUE")) result = 1;
+				else if (MADQLASCIIFoldEqual(textValue ?: @"", @"FALSE")) result = 0;
+				else {
+					MADQLResultError(context, @"MADQL cast: BOOLEAN text must be TRUE or FALSE.");
+					return;
+				}
+			} else {
+				MADQLResultError(context, @"MADQL cast: the source value cannot be converted to BOOLEAN.");
+				return;
+			}
+			sqlite3_result_int(context, (int)result);
+			return;
+		}
+		if (targetKind >= (int)MADQLParameterTypeKindDate && targetKind <= (int)MADQLParameterTypeKindTimestamptz) {
+			MADQLParameterTypeKind target = (MADQLParameterTypeKind)targetKind;
+			BOOL identity = NO;
+			if (sourceKind == (int)MADQueryValueKindDate && target == MADQLParameterTypeKindDate) identity = YES;
+			if (sourceKind == (int)MADQueryValueKindTime && target == MADQLParameterTypeKindTime) identity = YES;
+			if (sourceKind == (int)MADQueryValueKindTimestamp &&
+				(target == MADQLParameterTypeKindTimestamp || target == MADQLParameterTypeKindTimestamptz)) identity = YES;
+			if (sourceKind != (int)MADQueryValueKindText && !identity) {
+				MADQLResultError(context, @"MADQL cast: the source value cannot be converted to this temporal type.");
+				return;
+			}
+			if (textValue == nil) {
+				MADQLResultError(context, @"MADQL cast: the source text is missing.");
+				return;
+			}
+			if (target == MADQLParameterTypeKindDate) {
+				if (!MADQLParameterValidateDateText(textValue)) {
+					MADQLResultError(context, @"MADQL cast: the text is not a valid DATE.");
+					return;
+				}
+			} else if (target == MADQLParameterTypeKindTime) {
+				if (!MADQLParameterValidateTimeText(textValue)) {
+					MADQLResultError(context, @"MADQL cast: the text is not a valid TIME.");
+					return;
+				}
+			} else if (target == MADQLParameterTypeKindTimestamp) {
+				if (!MADQLParameterValidateTimestampText(textValue, NO)) {
+					MADQLResultError(context, @"MADQL cast: the text is not a valid TIMESTAMP.");
+					return;
+				}
+			} else {
+				if (!MADQLParameterValidateTimestampText(textValue, YES)) {
+					MADQLResultError(context, @"MADQL cast: the text is not a valid TIMESTAMPTZ.");
+					return;
+				}
+			}
+			NSString *canonical = MADQLCanonicalTemporalText(target, textValue);
+			sqlite3_result_text(context, canonical.UTF8String, -1, SQLITE_TRANSIENT);
+			return;
+		}
+		MADQLResultError(context, @"MADQL cast: the target type is not supported.");
 	}
 }
 
@@ -2464,6 +3430,14 @@ static NSString *MADQLWorkspaceSelectSQL(NSString *tableName,
 @property (readwrite, strong, nonatomic, nullable) MADQLBoundStatement *boundStatement;
 - (BOOL)operationWasCancelled;
 - (NSError *)cancellationError;
+- (BOOL)executeSetOperationNode:(MADQLBoundNode *)node error:(NSError **)error;
+- (nullable NSString *)setOperationSQLForNode:(MADQLBoundNode *)node
+									  columns:(NSArray<MADQueryColumn *> *)columns
+									 leftTable:(NSString *)leftTable
+									leftColumns:(NSArray<MADQueryColumn *> *)leftColumns
+								rightTable:(nullable NSString *)rightTable
+							   rightColumns:(nullable NSArray<MADQueryColumn *> *)rightColumns
+										error:(NSError **)error;
 @end
 
 @implementation MADQLExecutor {
@@ -2695,8 +3669,19 @@ static NSString *MADQLWorkspaceSelectSQL(NSString *tableName,
 		stage.dependencies = node.dependencies ?: @[];
 		stage.columns = bound.columnsByNodeID[node.nodeID] ?: @[];
 		NSMutableArray<NSString *> *outputKeys = [NSMutableArray array];
-		for (MADQLBoundOutput *output in node.outputs) [outputKeys addObject: output.key];
+		NSMutableArray<MADQueryColumn *> *internalColumns = [NSMutableArray array];
+		for (MADQLBoundOutput *output in node.outputs ?: @[]) {
+			if (output.isPrivate) {
+				[internalColumns addObject: [[MADQueryColumn alloc] initWithKey: output.key
+																		   name: output.name.length > 0 ? output.name : output.key
+																		   kind: output.kind
+																		  scale: output.scale]];
+			} else if (output.key.length > 0) {
+				[outputKeys addObject: output.key];
+			}
+		}
 		stage.outputKeys = outputKeys;
+		stage.internalColumns = internalColumns;
 		stage.localOperations = node.localOperations ?: @[];
 		stage.risks = node.warnings ?: @[];
 		if (node.span != nil) {
@@ -2740,6 +3725,16 @@ static NSString *MADQLWorkspaceSelectSQL(NSString *tableName,
 				stage.sql = [self sourceSQLForNode: node descriptor: descriptor database: database
 										connection: nil phase: @"plan" error: NULL];
 			}
+		} else if (node.kind == MADQLBoundNodeKindSetOperation) {
+			stage.kind = MADQLPlanStageKindSetOperation;
+			stage.executionSite = @"local";
+			NSMutableArray<NSString *> *reads = [NSMutableArray array];
+			for (NSString *dependency in node.dependencies) {
+				MADQLBoundNode *upstream = bound.nodesByID[dependency];
+				NSString *readName = upstream.name.length > 0 ? upstream.name : dependency;
+				if (readName.length > 0) [reads addObject: readName];
+			}
+			stage.reads = reads;
 		} else {
 			stage.executionSite = @"local";
 			if (node.hasAggregates || node.hasGrouping) stage.kind = MADQLPlanStageKindLocalAggregate;
@@ -2763,7 +3758,7 @@ static NSString *MADQLWorkspaceSelectSQL(NSString *tableName,
 		returnStage.reads = @[ root.name ?: root.nodeID ];
 		returnStage.columns = bound.columnsByNodeID[root.nodeID] ?: @[];
 		NSMutableArray<NSString *> *keys = [NSMutableArray array];
-		for (MADQLBoundOutput *output in root.outputs) [keys addObject: output.key];
+		for (MADQLBoundOutput *output in root.outputs) if (!output.isPrivate) [keys addObject: output.key];
 		returnStage.outputKeys = keys;
 		[stages addObject: returnStage];
 	}
@@ -2857,7 +3852,8 @@ static NSString *MADQLWorkspaceSelectSQL(NSString *tableName,
 		if (stage.nodeName.length == 0) stage.nodeName = node.name;
 		if (stage.querySymbol.length == 0) stage.querySymbol = node.name;
 		if (stage.executionSite.length == 0) {
-			stage.executionSite = node.kind == MADQLBoundNodeKindLocal ? @"local" : @"source";
+			stage.executionSite = (node.kind == MADQLBoundNodeKindLocal ||
+								   node.kind == MADQLBoundNodeKindSetOperation) ? @"local" : @"source";
 		}
 		if (stage.dependencies.count == 0) stage.dependencies = node.dependencies ?: @[];
 		if (stage.outputKeys.count == 0) {
@@ -2876,7 +3872,9 @@ static NSString *MADQLWorkspaceSelectSQL(NSString *tableName,
 			stage.spanStartByte = node.span.startByte;
 			stage.spanEndByte = node.span.endByte;
 		}
-		if (node.kind != MADQLBoundNodeKindLocal) {
+		if (node.kind != MADQLBoundNodeKindLocal &&
+			(node.kind == MADQLBoundNodeKindSyntheticScan ||
+			 node.kind == MADQLBoundNodeKindSourceLocal)) {
 			NSString *sourceName = [self sourceNameForNode: node];
 			MADQLSourceDescriptor *descriptor = descriptorFor(sourceName);
 			if (stage.sourceName.length == 0) stage.sourceName = sourceName ?: stage.sourceName;
@@ -3376,6 +4374,50 @@ static NSString *MADQLWorkspaceSelectSQL(NSString *tableName,
 							MADQLIntegerNegFunc, NULL, NULL);
 	sqlite3_create_function(_sqlite, "mad_like", 2, SQLITE_UTF8, NULL,
 							MADQLLikeFunc, NULL, NULL);
+	sqlite3_create_function(_sqlite, "mad_int_rem", 2, SQLITE_UTF8, NULL,
+							MADQLIntRemFunc, NULL, NULL);
+	sqlite3_create_function(_sqlite, "mad_int_abs", 1, SQLITE_UTF8, NULL,
+							MADQLIntAbsFunc, NULL, NULL);
+	sqlite3_create_function(_sqlite, "mad_int_round", 1, SQLITE_UTF8, NULL,
+							MADQLIntRoundFunc, NULL, NULL);
+	sqlite3_create_function(_sqlite, "mad_int_round", 2, SQLITE_UTF8, NULL,
+							MADQLIntRoundFunc, NULL, NULL);
+	sqlite3_create_function(_sqlite, "mad_decimal_abs", 1, SQLITE_UTF8, NULL,
+							MADQLDecimalAbsFunc, NULL, NULL);
+	sqlite3_create_function(_sqlite, "mad_decimal_floor", 1, SQLITE_UTF8, NULL,
+							MADQLDecimalFloorWrapper, NULL, NULL);
+	sqlite3_create_function(_sqlite, "mad_decimal_ceiling", 1, SQLITE_UTF8, NULL,
+							MADQLDecimalCeilingWrapper, NULL, NULL);
+	sqlite3_create_function(_sqlite, "mad_decimal_round", 1, SQLITE_UTF8, NULL,
+							MADQLDecimalRoundFunc, NULL, NULL);
+	sqlite3_create_function(_sqlite, "mad_decimal_round", 2, SQLITE_UTF8, NULL,
+							MADQLDecimalRoundFunc, NULL, NULL);
+	sqlite3_create_function(_sqlite, "mad_abs_dynamic", 1, SQLITE_UTF8, NULL,
+							MADQLAbsDynamicFunc, NULL, NULL);
+	sqlite3_create_function(_sqlite, "mad_ceiling_dynamic", 1, SQLITE_UTF8, NULL,
+							MADQLCeilingDynamicFunc, NULL, NULL);
+	sqlite3_create_function(_sqlite, "mad_floor_dynamic", 1, SQLITE_UTF8, NULL,
+							MADQLFloorDynamicFunc, NULL, NULL);
+	sqlite3_create_function(_sqlite, "mad_round_dynamic", 1, SQLITE_UTF8, NULL,
+							MADQLRoundDynamicFunc, NULL, NULL);
+	sqlite3_create_function(_sqlite, "mad_round_dynamic", 2, SQLITE_UTF8, NULL,
+							MADQLRoundDynamicFunc, NULL, NULL);
+	sqlite3_create_function(_sqlite, "mad_upper_ascii", 1, SQLITE_UTF8, NULL,
+							MADQLASCIIUpperFunc, NULL, NULL);
+	sqlite3_create_function(_sqlite, "mad_lower_ascii", 1, SQLITE_UTF8, NULL,
+							MADQLASCIILowerFunc, NULL, NULL);
+	sqlite3_create_function(_sqlite, "mad_trim_space", 1, SQLITE_UTF8, NULL,
+							MADQLTrimFunc, NULL, NULL);
+	sqlite3_create_function(_sqlite, "mad_length_scalars", 1, SQLITE_UTF8, NULL,
+							MADQLLengthFunc, NULL, NULL);
+	sqlite3_create_function(_sqlite, "mad_substring_scalars", 2, SQLITE_UTF8, NULL,
+							MADQLSubstringFunc, NULL, NULL);
+	sqlite3_create_function(_sqlite, "mad_substring_scalars", 3, SQLITE_UTF8, NULL,
+							MADQLSubstringFunc, NULL, NULL);
+	sqlite3_create_function(_sqlite, "mad_nullif_value", 3, SQLITE_UTF8, NULL,
+							MADQLNullIfFunc, NULL, NULL);
+	sqlite3_create_function(_sqlite, "mad_cast_value", 6, SQLITE_UTF8, NULL,
+							MADQLCastFunc, NULL, NULL);
 	sqlite3_create_collation(_sqlite, "mad_decimal", SQLITE_UTF8, NULL, MADQLDecimalCollation);
 	[fileManager setAttributes: @{ NSFilePosixPermissions: @(0600) }
 				  ofItemAtPath: _temporaryDatabasePath error: NULL];
@@ -4048,6 +5090,9 @@ static NSString *MADQLWorkspaceSelectSQL(NSString *tableName,
 	_nodeValueBytes = 0;
 	if (node.kind == MADQLBoundNodeKindLocal) {
 		return [self executeLocalNode: node error: error];
+	}
+	if (node.kind == MADQLBoundNodeKindSetOperation) {
+		return [self executeSetOperationNode: node error: error];
 	}
 	if (node.kind == MADQLBoundNodeKindSyntheticScan ||
 		node.kind == MADQLBoundNodeKindSourceLocal) {
@@ -5113,6 +6158,9 @@ static NSString *MADQLWorkspaceSelectSQL(NSString *tableName,
 				return MADQueryValueKindUnknown;
 			}
 			BOOL bothInteger = leftKind == MADQueryValueKindInteger && rightKind == MADQueryValueKindInteger;
+			if (expression.operation == MADQLExpressionOperatorRemainder) {
+				return MADQueryValueKindInteger;
+			}
 			if (expression.operation == MADQLExpressionOperatorDivide) {
 				if (outScale != NULL) *outScale = 6;
 				return MADQueryValueKindNumber;
@@ -5213,6 +6261,93 @@ static NSString *MADQLWorkspaceSelectSQL(NSString *tableName,
 				return MADQueryValueKindNumber;
 			}
 			return combined;
+		}
+		case MADQLExpressionKindFunction: {
+			NSArray<MADQLExpression *> *arguments = expression.arguments ?: @[];
+			switch (expression.scalarFunction) {
+				case MADQLScalarFunctionAbs:
+				case MADQLScalarFunctionCeiling:
+				case MADQLScalarFunctionFloor: {
+					if (arguments.count < 1) return MADQueryValueKindUnknown;
+					int16_t operandScale = 0;
+					MADQueryValueKind operandKind = [self inferKindForExpression: arguments[0]
+																			scale: &operandScale context: context depth: depth + 1];
+					if (operandKind == MADQueryValueKindNull) return MADQueryValueKindNull;
+					if (expression.scalarFunction == MADQLScalarFunctionAbs) {
+						if (outScale != NULL) *outScale = operandScale;
+						return operandKind;
+					}
+					if (operandKind == MADQueryValueKindInteger) return MADQueryValueKindInteger;
+					if (operandKind == MADQueryValueKindNumber) {
+						if (outScale != NULL) *outScale = 0;
+						return MADQueryValueKindNumber;
+					}
+					return MADQueryValueKindUnknown;
+				}
+				case MADQLScalarFunctionRound: {
+					if (arguments.count < 1) return MADQueryValueKindUnknown;
+					int16_t operandScale = 0;
+					MADQueryValueKind operandKind = [self inferKindForExpression: arguments[0]
+																			scale: &operandScale context: context depth: depth + 1];
+					if (operandKind == MADQueryValueKindNull) return MADQueryValueKindNull;
+					if (operandKind == MADQueryValueKindInteger) return MADQueryValueKindInteger;
+					if (operandKind == MADQueryValueKindNumber) {
+						if (outScale != NULL) *outScale = operandScale;
+						return MADQueryValueKindNumber;
+					}
+					return MADQueryValueKindUnknown;
+				}
+				case MADQLScalarFunctionNullIf: {
+					if (arguments.count < 1) return MADQueryValueKindUnknown;
+					int16_t firstScale = 0;
+					MADQueryValueKind firstKind = [self inferKindForExpression: arguments[0]
+																		 scale: &firstScale context: context depth: depth + 1];
+					if (outScale != NULL) *outScale = firstScale;
+					return firstKind;
+				}
+				case MADQLScalarFunctionUpper:
+				case MADQLScalarFunctionLower:
+				case MADQLScalarFunctionTrim:
+				case MADQLScalarFunctionSubstring: {
+					for (MADQLExpression *argument in arguments) {
+						MADQueryValueKind kind = [self inferKindForExpression: argument scale: NULL
+																		context: context depth: depth + 1];
+						if (kind == MADQueryValueKindNull) return MADQueryValueKindNull;
+					}
+					return MADQueryValueKindText;
+				}
+				case MADQLScalarFunctionLength: {
+					if (arguments.count < 1) return MADQueryValueKindUnknown;
+					MADQueryValueKind kind = [self inferKindForExpression: arguments[0] scale: NULL
+																	context: context depth: depth + 1];
+					if (kind == MADQueryValueKindNull) return MADQueryValueKindNull;
+					return MADQueryValueKindInteger;
+				}
+				case MADQLScalarFunctionNone:
+					return MADQueryValueKindUnknown;
+			}
+			return MADQueryValueKindUnknown;
+		}
+		case MADQLExpressionKindCast: {
+			switch (expression.castTypeKind) {
+				case MADQLParameterTypeKindInteger:
+					return MADQueryValueKindInteger;
+				case MADQLParameterTypeKindDecimal:
+					if (outScale != NULL) *outScale = (int16_t)MIN(expression.castScale, (NSUInteger)38);
+					return MADQueryValueKindNumber;
+				case MADQLParameterTypeKindText:
+					return MADQueryValueKindText;
+				case MADQLParameterTypeKindBoolean:
+					return MADQueryValueKindBoolean;
+				case MADQLParameterTypeKindDate:
+					return MADQueryValueKindDate;
+				case MADQLParameterTypeKindTime:
+					return MADQueryValueKindTime;
+				case MADQLParameterTypeKindTimestamp:
+				case MADQLParameterTypeKindTimestamptz:
+					return MADQueryValueKindTimestamp;
+			}
+			return MADQueryValueKindUnknown;
 		}
 	}
 	return MADQueryValueKindUnknown;
@@ -5518,10 +6653,29 @@ static BOOL MADQLExpressionContainsOffsetAwareTimestamptz(MADQLExpression *expre
 			if (operation != MADQLExpressionOperatorAdd &&
 				operation != MADQLExpressionOperatorSubtract &&
 				operation != MADQLExpressionOperatorMultiply &&
-				operation != MADQLExpressionOperatorDivide) {
+				operation != MADQLExpressionOperatorDivide &&
+				operation != MADQLExpressionOperatorRemainder) {
 				[self context: context setErrorCode: MADQLErrorUnsupported diagnostic: @"E_UNSUPPORTED"
 						 detail: @"The binary operator is not supported." reason: nil];
 				return nil;
+			}
+			if (operation == MADQLExpressionOperatorRemainder) {
+				NSString *leftSQL = [self compileLocalExpression: expression.left context: context];
+				if (leftSQL == nil) return nil;
+				NSString *rightSQL = [self compileLocalExpression: expression.right context: context];
+				if (rightSQL == nil) return nil;
+				MADQueryValueKind leftKind = [self inferKindForExpression: expression.left scale: NULL context: context];
+				MADQueryValueKind rightKind = [self inferKindForExpression: expression.right scale: NULL context: context];
+				BOOL badLeft = (leftKind != MADQueryValueKindInteger && leftKind != MADQueryValueKindUnknown &&
+								leftKind != MADQueryValueKindNull);
+				BOOL badRight = (rightKind != MADQueryValueKindInteger && rightKind != MADQueryValueKindUnknown &&
+								 rightKind != MADQueryValueKindNull);
+				if (badLeft || badRight) {
+					[self context: context setErrorCode: MADQLErrorType diagnostic: @"E_TYPE"
+							 detail: @"Remainder requires integer operands." reason: @"incompatible_types"];
+					return nil;
+				}
+				return [NSString stringWithFormat: @"mad_int_rem(%@, %@)", leftSQL, rightSQL];
 			}
 			if ([self isLiteralNull: expression.left] && [self isLiteralNull: expression.right]) return @"NULL";
 			NSString *leftSQL = [self compileLocalExpression: expression.left context: context];
@@ -5799,6 +6953,209 @@ static BOOL MADQLExpressionContainsOffsetAwareTimestamptz(MADQLExpression *expre
 			[sql appendFormat: @" ELSE %@ END", elseSQL];
 			return sql;
 		}
+		case MADQLExpressionKindFunction: {
+			NSArray<MADQLExpression *> *arguments = expression.arguments ?: @[];
+			switch (expression.scalarFunction) {
+				case MADQLScalarFunctionAbs:
+				case MADQLScalarFunctionCeiling:
+				case MADQLScalarFunctionFloor: {
+					if (arguments.count != 1) {
+						[self context: context setErrorCode: MADQLErrorInternal diagnostic: @"E_INTERNAL"
+								 detail: @"A scalar function has the wrong arity." reason: nil];
+						return nil;
+					}
+					MADQueryValueKind kind = [self inferKindForExpression: arguments[0] scale: NULL context: context];
+					if (kind != MADQueryValueKindInteger && kind != MADQueryValueKindNumber &&
+						kind != MADQueryValueKindUnknown && kind != MADQueryValueKindNull) {
+						[self context: context setErrorCode: MADQLErrorType diagnostic: @"E_TYPE"
+								 detail: @"ABS, CEILING and FLOOR require a numeric operand." reason: @"incompatible_types"];
+						return nil;
+					}
+					NSString *argumentSQL = [self compileLocalExpression: arguments[0] context: context];
+					if (argumentSQL == nil) return nil;
+					if (kind == MADQueryValueKindNull) return @"NULL";
+					if (expression.scalarFunction == MADQLScalarFunctionAbs) {
+						if (kind == MADQueryValueKindInteger) return [NSString stringWithFormat: @"mad_int_abs(%@)", argumentSQL];
+						if (kind == MADQueryValueKindNumber) return [NSString stringWithFormat: @"mad_decimal_abs(%@)", argumentSQL];
+						return [NSString stringWithFormat: @"mad_abs_dynamic(%@)", argumentSQL];
+					}
+					BOOL ceiling = expression.scalarFunction == MADQLScalarFunctionCeiling;
+					if (kind == MADQueryValueKindInteger) return [NSString stringWithFormat: @"(%@)", argumentSQL];
+					if (kind == MADQueryValueKindNumber) {
+						return [NSString stringWithFormat: ceiling ? @"mad_decimal_ceiling(%@)" : @"mad_decimal_floor(%@)",
+								argumentSQL];
+					}
+					return [NSString stringWithFormat: ceiling ? @"mad_ceiling_dynamic(%@)" : @"mad_floor_dynamic(%@)",
+							argumentSQL];
+				}
+				case MADQLScalarFunctionRound: {
+					if (arguments.count < 1 || arguments.count > 2) {
+						[self context: context setErrorCode: MADQLErrorInternal diagnostic: @"E_INTERNAL"
+								 detail: @"ROUND has the wrong arity." reason: nil];
+						return nil;
+					}
+					MADQueryValueKind kind = [self inferKindForExpression: arguments[0] scale: NULL context: context];
+					if (kind != MADQueryValueKindInteger && kind != MADQueryValueKindNumber &&
+						kind != MADQueryValueKindUnknown && kind != MADQueryValueKindNull) {
+						[self context: context setErrorCode: MADQLErrorType diagnostic: @"E_TYPE"
+								 detail: @"ROUND requires a numeric operand." reason: @"incompatible_types"];
+						return nil;
+					}
+					if (arguments.count == 2) {
+						MADQueryValueKind digitsKind = [self inferKindForExpression: arguments[1] scale: NULL context: context];
+						if (digitsKind != MADQueryValueKindInteger && digitsKind != MADQueryValueKindUnknown &&
+							digitsKind != MADQueryValueKindNull) {
+							[self context: context setErrorCode: MADQLErrorType diagnostic: @"E_TYPE"
+									 detail: @"The ROUND digit count must be an integer." reason: @"incompatible_types"];
+							return nil;
+						}
+					}
+					NSString *valueSQL = [self compileLocalExpression: arguments[0] context: context];
+					if (valueSQL == nil) return nil;
+					NSString *digitsSQL = nil;
+					if (arguments.count == 2) {
+						digitsSQL = [self compileLocalExpression: arguments[1] context: context];
+						if (digitsSQL == nil) return nil;
+					}
+					NSString *function = @"mad_round_dynamic";
+					if (kind == MADQueryValueKindInteger) function = @"mad_int_round";
+					else if (kind == MADQueryValueKindNumber) function = @"mad_decimal_round";
+					return digitsSQL != nil
+						? [NSString stringWithFormat: @"%@(%@, %@)", function, valueSQL, digitsSQL]
+						: [NSString stringWithFormat: @"%@(%@)", function, valueSQL];
+				}
+				case MADQLScalarFunctionNullIf: {
+					if (arguments.count != 2) {
+						[self context: context setErrorCode: MADQLErrorInternal diagnostic: @"E_INTERNAL"
+								 detail: @"NULLIF has the wrong arity." reason: nil];
+						return nil;
+					}
+					if (MADQLExpressionContainsOffsetAwareTimestamptz(arguments[0], context.boundStatement.statement ?: _statement) ||
+						MADQLExpressionContainsOffsetAwareTimestamptz(arguments[1], context.boundStatement.statement ?: _statement)) {
+						[self context: context setErrorCode: MADQLErrorUnsupported diagnostic: @"E_UNSUPPORTED"
+								 detail: @"Comparing offset-aware TIMESTAMPTZ values by instant is not available in this build."
+								 reason: @"temporal_offset_comparison"];
+						return nil;
+					}
+					NSString *firstSQL = [self compileLocalExpression: arguments[0] context: context];
+					if (firstSQL == nil) return nil;
+					NSString *secondSQL = [self compileLocalExpression: arguments[1] context: context];
+					if (secondSQL == nil) return nil;
+					MADQueryValueKind firstKind = [self inferKindForExpression: arguments[0] scale: NULL context: context];
+					MADQueryValueKind secondKind = [self inferKindForExpression: arguments[1] scale: NULL context: context];
+					if (firstKind == MADQueryValueKindBinary || secondKind == MADQueryValueKindBinary) {
+						[self context: context setErrorCode: MADQLErrorType diagnostic: @"E_TYPE"
+								 detail: @"Binary values cannot be compared in MADQL." reason: nil];
+						return nil;
+					}
+					int mode = 3;
+					BOOL firstNumeric = (firstKind == MADQueryValueKindInteger || firstKind == MADQueryValueKindNumber);
+					BOOL secondNumeric = (secondKind == MADQueryValueKindInteger || secondKind == MADQueryValueKindNumber);
+					if (firstNumeric && secondNumeric) mode = 0;
+					else if (firstKind == MADQueryValueKindBoolean && secondKind == MADQueryValueKindBoolean) mode = 2;
+					else if ((firstKind == MADQueryValueKindText || firstKind == MADQueryValueKindDate ||
+							  firstKind == MADQueryValueKindTime || firstKind == MADQueryValueKindTimestamp) &&
+							 (secondKind == MADQueryValueKindText || secondKind == MADQueryValueKindDate ||
+							  secondKind == MADQueryValueKindTime || secondKind == MADQueryValueKindTimestamp)) mode = 1;
+					else if (firstKind == MADQueryValueKindNull || firstKind == MADQueryValueKindUnknown ||
+							 secondKind == MADQueryValueKindNull || secondKind == MADQueryValueKindUnknown) {
+						if (firstNumeric || secondNumeric) mode = 0;
+						else if (firstKind == MADQueryValueKindBoolean || secondKind == MADQueryValueKindBoolean) mode = 2;
+						else if (firstKind == MADQueryValueKindText || secondKind == MADQueryValueKindText) mode = 1;
+						else mode = 3;
+					} else {
+						[self context: context setErrorCode: MADQLErrorType diagnostic: @"E_TYPE"
+								 detail: @"The operands of NULLIF have incompatible types." reason: @"incompatible_types"];
+						return nil;
+					}
+					return [NSString stringWithFormat: @"mad_nullif_value(%@, %@, %d)", firstSQL, secondSQL, mode];
+				}
+				case MADQLScalarFunctionUpper:
+				case MADQLScalarFunctionLower:
+				case MADQLScalarFunctionTrim:
+				case MADQLScalarFunctionLength: {
+					if (arguments.count != 1) {
+						[self context: context setErrorCode: MADQLErrorInternal diagnostic: @"E_INTERNAL"
+								 detail: @"A text function has the wrong arity." reason: nil];
+						return nil;
+					}
+					MADQueryValueKind kind = [self inferKindForExpression: arguments[0] scale: NULL context: context];
+					if (kind != MADQueryValueKindText && kind != MADQueryValueKindUnknown &&
+						kind != MADQueryValueKindNull) {
+						[self context: context setErrorCode: MADQLErrorType diagnostic: @"E_TYPE"
+								 detail: @"The scalar function requires a text operand." reason: @"incompatible_types"];
+						return nil;
+					}
+					NSString *argumentSQL = [self compileLocalExpression: arguments[0] context: context];
+					if (argumentSQL == nil) return nil;
+					NSString *function = @"mad_trim_space";
+					switch (expression.scalarFunction) {
+						case MADQLScalarFunctionUpper: function = @"mad_upper_ascii"; break;
+						case MADQLScalarFunctionLower: function = @"mad_lower_ascii"; break;
+						case MADQLScalarFunctionTrim: function = @"mad_trim_space"; break;
+						case MADQLScalarFunctionLength: function = @"mad_length_scalars"; break;
+						default: break;
+					}
+					return [NSString stringWithFormat: @"%@(%@)", function, argumentSQL];
+				}
+				case MADQLScalarFunctionSubstring: {
+					if (arguments.count < 2 || arguments.count > 3) {
+						[self context: context setErrorCode: MADQLErrorInternal diagnostic: @"E_INTERNAL"
+								 detail: @"SUBSTRING has the wrong arity." reason: nil];
+						return nil;
+					}
+					MADQueryValueKind textKind = [self inferKindForExpression: arguments[0] scale: NULL context: context];
+					if (textKind != MADQueryValueKindText && textKind != MADQueryValueKindUnknown &&
+						textKind != MADQueryValueKindNull) {
+						[self context: context setErrorCode: MADQLErrorType diagnostic: @"E_TYPE"
+								 detail: @"SUBSTRING requires a text value." reason: @"incompatible_types"];
+						return nil;
+					}
+					for (NSUInteger index = 1; index < arguments.count; index++) {
+						MADQueryValueKind positionKind = [self inferKindForExpression: arguments[index]
+																				 scale: NULL context: context];
+						if (positionKind != MADQueryValueKindInteger && positionKind != MADQueryValueKindUnknown &&
+							positionKind != MADQueryValueKindNull) {
+							[self context: context setErrorCode: MADQLErrorType diagnostic: @"E_TYPE"
+									 detail: @"SUBSTRING positions must be integers." reason: @"incompatible_types"];
+							return nil;
+						}
+					}
+					NSMutableArray<NSString *> *sqlArguments = [NSMutableArray array];
+					for (MADQLExpression *argument in arguments) {
+						NSString *sql = [self compileLocalExpression: argument context: context];
+						if (sql == nil) return nil;
+						[sqlArguments addObject: sql];
+					}
+					return [NSString stringWithFormat: @"mad_substring_scalars(%@)",
+							[sqlArguments componentsJoinedByString: @", "]];
+				}
+				case MADQLScalarFunctionNone:
+					break;
+			}
+			[self context: context setErrorCode: MADQLErrorUnsupported diagnostic: @"E_UNSUPPORTED"
+					 detail: @"The scalar function is not supported." reason: nil];
+			return nil;
+		}
+		case MADQLExpressionKindCast: {
+			int16_t sourceScale = 0;
+			MADQueryValueKind sourceKind = [self inferKindForExpression: expression.operand
+																  scale: &sourceScale context: context depth: 0];
+			if (sourceKind == MADQueryValueKindBinary) {
+				[self context: context setErrorCode: MADQLErrorType diagnostic: @"E_TYPE"
+						 detail: @"Binary values cannot be cast in MADQL." reason: @"unsupported_cast"];
+				return nil;
+			}
+			NSString *operandSQL = [self compileLocalExpression: expression.operand context: context];
+			if (operandSQL == nil) return nil;
+			int target = (int)expression.castTypeKind;
+			int source = sourceKind == MADQueryValueKindNull ? (int)MADQueryValueKindNull :
+						 (sourceKind == MADQueryValueKindUnknown ? (int)MADQueryValueKindUnknown : (int)sourceKind);
+			return [NSString stringWithFormat: @"mad_cast_value(%@, %d, %d, %lu, %lu, %d)",
+					operandSQL, target, source,
+					(unsigned long)expression.castPrecision, (unsigned long)expression.castScale,
+					(int)sourceScale];
+		}
 	}
 	[self context: context setErrorCode: MADQLErrorUnsupported diagnostic: @"E_UNSUPPORTED"
 			 detail: @"The expression kind is not supported." reason: nil];
@@ -6049,6 +7406,12 @@ static BOOL MADQLExpressionContainsOffsetAwareTimestamptz(MADQLExpression *expre
 			[sql appendFormat: @" ELSE %@ END", elseSQL];
 			return sql;
 		}
+		case MADQLExpressionKindFunction:
+		case MADQLExpressionKindCast:
+			[self context: context setErrorCode: MADQLErrorUnsupported diagnostic: @"E_UNSUPPORTED"
+					 detail: @"This expression is evaluated locally rather than pushed to the source."
+					 reason: @"local_evaluation_required"];
+			return nil;
 	}
 	[self context: context setErrorCode: MADQLErrorUnsupported diagnostic: @"E_UNSUPPORTED"
 			 detail: @"The expression kind is not supported." reason: nil];
@@ -6757,6 +8120,21 @@ static NSString *MADQLColumnSQLDefinition(MADQueryColumn *column) {
 
 - (NSError *)localStepErrorForMessage:(NSString *)message node:(MADQLBoundNode *)node {
 	NSString *lower = message.lowercaseString ?: @"";
+	if ([lower rangeOfString: @"madql argument:"].location != NSNotFound) {
+		return MADQLMakeError(MADQLErrorType, @"E_TYPE",
+							  [NSString stringWithFormat: @"The local query for '%@' failed: %@", node.name, message ?: @""],
+							  @"execute", nil, node.nodeID, @"invalid_argument");
+	}
+	if ([lower rangeOfString: @"madql cast:"].location != NSNotFound) {
+		return MADQLMakeError(MADQLErrorUnrepresentable, @"E_UNREPRESENTABLE",
+							  [NSString stringWithFormat: @"The local query for '%@' failed: %@", node.name, message ?: @""],
+							  @"execute", nil, node.nodeID, @"invalid_conversion");
+	}
+	if ([lower rangeOfString: @"madql numeric:"].location != NSNotFound) {
+		return MADQLMakeError(MADQLErrorUnrepresentable, @"E_UNREPRESENTABLE",
+							  [NSString stringWithFormat: @"The local query for '%@' failed: %@", node.name, message ?: @""],
+							  @"execute", nil, node.nodeID, @"numeric_loss");
+	}
 	BOOL unrepresentable =
 		[lower rangeOfString: @"decimal"].location != NSNotFound ||
 		[lower rangeOfString: @"integer overflow"].location != NSNotFound ||
@@ -7177,6 +8555,266 @@ static NSString *MADQLColumnSQLDefinition(MADQueryColumn *column) {
 					   sourceReads: 0
 				  rowsMaterialized: rowCount];
 	return YES;
+}
+
+#pragma mark - Set operations
+
+static BOOL MADQLResolveSetColumnType(MADQueryValueKind leftKind, int16_t leftScale,
+									  MADQueryValueKind rightKind, int16_t rightScale,
+									  MADQueryValueKind *outKind, int16_t *outScale) {
+	BOOL leftNumeric = (leftKind == MADQueryValueKindInteger || leftKind == MADQueryValueKindNumber);
+	BOOL rightNumeric = (rightKind == MADQueryValueKindInteger || rightKind == MADQueryValueKindNumber);
+	if (leftNumeric && rightNumeric) {
+		BOOL anyNumber = (leftKind == MADQueryValueKindNumber || rightKind == MADQueryValueKindNumber);
+		if (!anyNumber) { *outKind = MADQueryValueKindInteger; *outScale = 0; return YES; }
+		int16_t scale = MAX(leftKind == MADQueryValueKindNumber ? leftScale : (int16_t)0,
+							rightKind == MADQueryValueKindNumber ? rightScale : (int16_t)0);
+		*outKind = MADQueryValueKindNumber; *outScale = scale; return YES;
+	}
+	if (leftKind == MADQueryValueKindNull && rightKind == MADQueryValueKindNull) return NO;
+	if (leftKind == MADQueryValueKindNull) { *outKind = rightKind; *outScale = rightScale; return YES; }
+	if (rightKind == MADQueryValueKindNull) { *outKind = leftKind; *outScale = leftScale; return YES; }
+	if (leftKind == MADQueryValueKindUnknown || rightKind == MADQueryValueKindUnknown) return NO;
+	if (leftKind != rightKind) return NO;
+	*outKind = leftKind;
+	*outScale = leftKind == MADQueryValueKindNumber ? MAX(leftScale, rightScale) : 0;
+	return YES;
+}
+
+static int MADQLCastTargetCodeForValueKind(MADQueryValueKind kind) {
+	switch (kind) {
+		case MADQueryValueKindInteger: return (int)MADQLParameterTypeKindInteger;
+		case MADQueryValueKindNumber: return (int)MADQLParameterTypeKindDecimal;
+		case MADQueryValueKindText: return (int)MADQLParameterTypeKindText;
+		case MADQueryValueKindBoolean: return (int)MADQLParameterTypeKindBoolean;
+		case MADQueryValueKindDate: return (int)MADQLParameterTypeKindDate;
+		case MADQueryValueKindTime: return (int)MADQLParameterTypeKindTime;
+		case MADQueryValueKindTimestamp: return (int)MADQLParameterTypeKindTimestamp;
+		default: return -1;
+	}
+}
+
+- (NSString *)setOperationConversionSQLForColumn:(MADQueryColumn *)source
+									  expression:(NSString *)expression
+									  targetKind:(MADQueryValueKind)targetKind
+									 targetScale:(int16_t)targetScale {
+	if (source.kind == targetKind) {
+		if (targetKind != MADQueryValueKindNumber || source.scale == targetScale) return expression;
+	}
+	if (source.kind == MADQueryValueKindNull) return @"NULL";
+	if ((source.kind == MADQueryValueKindInteger || source.kind == MADQueryValueKindBoolean) &&
+		source.kind == targetKind) {
+		return expression;
+	}
+	if (targetKind == MADQueryValueKindTimestamp && source.kind == MADQueryValueKindTimestamp) {
+		return expression;
+	}
+	int targetCode = MADQLCastTargetCodeForValueKind(targetKind);
+	if (targetCode < 0) return expression;
+	int sourceCode = (int)source.kind;
+	NSInteger precision = targetKind == MADQueryValueKindNumber ? 38 : 0;
+	NSInteger scale = targetKind == MADQueryValueKindNumber ? targetScale : 0;
+	NSInteger sourceScale = source.kind == MADQueryValueKindNumber ? source.scale : 0;
+	return [NSString stringWithFormat: @"mad_cast_value(%@, %d, %d, %ld, %ld, %ld)",
+			expression, targetCode, sourceCode, (long)precision, (long)scale, (long)sourceScale];
+}
+
+- (NSString *)setOperationOperandSelectSQLForTable:(NSString *)table
+										  columns:(NSArray<MADQueryColumn *> *)columns
+									targetColumns:(NSArray<MADQueryColumn *> *)targetColumns {
+	NSMutableArray<NSString *> *projections = [NSMutableArray arrayWithCapacity: columns.count];
+	for (NSUInteger index = 0; index < columns.count && index < targetColumns.count; index++) {
+		MADQueryColumn *source = columns[index];
+		MADQueryColumn *target = targetColumns[index];
+		NSString *expression = [NSString stringWithFormat: @"t.%@", MADQLSQLiteIdentifier(source.key)];
+		NSString *converted = [self setOperationConversionSQLForColumn: source
+															 expression: expression
+															 targetKind: target.kind
+															targetScale: target.scale];
+		[projections addObject: [NSString stringWithFormat: @"%@ AS %@", converted,
+								 MADQLSQLiteIdentifier([NSString stringWithFormat: @"o%lu", (unsigned long)index])]];
+	}
+	return [NSString stringWithFormat: @"SELECT %@ FROM %@ AS t",
+			[projections componentsJoinedByString: @", "], MADQLSQLiteIdentifier(table)];
+}
+
+- (nullable NSString *)setOperationOrderTermsForNode:(MADQLBoundNode *)node
+											  columns:(NSArray<MADQueryColumn *> *)columns
+												error:(NSError **)error {
+	if (node.orderKeys.count == 0) return @"";
+	NSMutableArray<NSString *> *terms = [NSMutableArray arrayWithCapacity: node.orderKeys.count];
+	for (MADQLBoundOrderKey *key in node.orderKeys) {
+		NSString *wanted = key.outputKey;
+		if (wanted.length == 0 && key.sourceKey.name.componentCount == 1) {
+			wanted = key.sourceKey.name.components.firstObject.text;
+		}
+		NSUInteger found = NSNotFound;
+		for (NSUInteger index = 0; index < columns.count; index++) {
+			if ([columns[index].key isEqualToString: wanted ?: @""] ||
+				MADQLASCIIFoldEqual(columns[index].key, wanted ?: @"")) {
+				found = index;
+				break;
+			}
+		}
+		if (found == NSNotFound) {
+			if (error) {
+				*error = MADQLMakeError(MADQLErrorReference, @"E_REFERENCE",
+										[NSString stringWithFormat: @"The output '%@' is not available for ordering.", wanted ?: @""],
+										@"execute", nil, node.nodeID, nil);
+			}
+			return nil;
+		}
+		NSString *term = MADQLSQLiteIdentifier([NSString stringWithFormat: @"o%lu", (unsigned long)found]);
+		if (columns[found].kind == MADQueryValueKindNumber) {
+			term = [term stringByAppendingString: @" COLLATE mad_decimal"];
+		}
+		NSString *direction = key.direction == MADQLOrderDirectionDescending ? @"DESC" : @"ASC";
+		NSString *nulls = key.nullsPlacement == MADQLNullsPlacementFirst ? @"NULLS FIRST" : @"NULLS LAST";
+		[terms addObject: [NSString stringWithFormat: @"%@ %@ %@", term, direction, nulls]];
+	}
+	return [terms componentsJoinedByString: @", "];
+}
+
+- (nullable NSString *)setOperationSQLForNode:(MADQLBoundNode *)node
+									  columns:(NSArray<MADQueryColumn *> *)columns
+									 leftTable:(NSString *)leftTable
+									leftColumns:(NSArray<MADQueryColumn *> *)leftColumns
+								rightTable:(nullable NSString *)rightTable
+							   rightColumns:(nullable NSArray<MADQueryColumn *> *)rightColumns
+										error:(NSError **)error {
+	NSString *leftSQL = [self setOperationOperandSelectSQLForTable: leftTable
+														   columns: leftColumns
+													 targetColumns: columns];
+	NSString *core = nil;
+	if (node.setOperation == MADQLSetOperationNone) {
+		core = leftSQL;
+	} else {
+		if (rightTable.length == 0 || rightColumns == nil) {
+			if (error) {
+				*error = MADQLMakeError(MADQLErrorInternal, @"E_INTERNAL",
+										@"A compound query operand has no materialized result.",
+										@"execute", nil, node.nodeID, nil);
+			}
+			return nil;
+		}
+		NSString *rightSQL = [self setOperationOperandSelectSQLForTable: rightTable
+																columns: rightColumns
+														  targetColumns: columns];
+		NSString *operatorText = @"UNION ALL";
+		switch (node.setOperation) {
+			case MADQLSetOperationUnionAll: operatorText = @"UNION ALL"; break;
+			case MADQLSetOperationUnionDistinct: operatorText = @"UNION"; break;
+			case MADQLSetOperationIntersect: operatorText = @"INTERSECT"; break;
+			case MADQLSetOperationExcept: operatorText = @"EXCEPT"; break;
+			case MADQLSetOperationNone: break;
+		}
+		core = [NSString stringWithFormat: @"%@\n%@\n%@", leftSQL, operatorText, rightSQL];
+	}
+	NSString *orderSQL = [self setOperationOrderTermsForNode: node columns: columns error: error];
+	if (orderSQL == nil) return nil;
+	NSMutableString *sql = [NSMutableString stringWithFormat: @"SELECT * FROM (\n%@\n)", core];
+	if (orderSQL.length > 0) [sql appendFormat: @"\nORDER BY %@", orderSQL];
+	[sql appendString: @";"];
+	return [sql copy];
+}
+
+- (BOOL)executeSetOperationNode:(MADQLBoundNode *)node error:(NSError **)error {
+	NSString *leftID = node.setLeftNodeID;
+	NSString *leftTable = leftID.length > 0 ? _localTableByNodeID[leftID] : nil;
+	NSArray<MADQueryColumn *> *leftColumns = leftID.length > 0 ? _resolvedColumnsByNodeID[leftID] : nil;
+	if (leftTable.length == 0 || leftColumns == nil) {
+		if (error) {
+			*error = MADQLMakeError(MADQLErrorInternal, @"E_INTERNAL",
+									@"A set-operation operand has no materialized result.",
+									@"execute", nil, node.nodeID, nil);
+		}
+		return NO;
+	}
+	NSString *rightID = node.setRightNodeID;
+	NSString *rightTable = rightID.length > 0 ? _localTableByNodeID[rightID] : nil;
+	NSArray<MADQueryColumn *> *rightColumns = rightID.length > 0 ? _resolvedColumnsByNodeID[rightID] : nil;
+	if (node.setOperation != MADQLSetOperationNone &&
+		(rightTable.length == 0 || rightColumns == nil)) {
+		if (error) {
+			*error = MADQLMakeError(MADQLErrorInternal, @"E_INTERNAL",
+									@"A set-operation right operand has no materialized result.",
+									@"execute", nil, node.nodeID, nil);
+		}
+		return NO;
+	}
+	if (node.outputs.count != leftColumns.count) {
+		if (error) {
+			*error = MADQLMakeError(MADQLErrorInternal, @"E_INTERNAL",
+									[NSString stringWithFormat: @"The set operation for '%@' expects %lu columns but its left operand produced %lu.",
+									 node.name, (unsigned long)node.outputs.count, (unsigned long)leftColumns.count],
+									@"execute", nil, node.nodeID, nil);
+		}
+		return NO;
+	}
+	if (node.setOperation != MADQLSetOperationNone && rightColumns.count != leftColumns.count) {
+		if (error) {
+			*error = MADQLMakeError(MADQLErrorType, @"E_TYPE",
+									[NSString stringWithFormat: @"The operands of a compound query must return the same number of columns (left has %lu, right has %lu).",
+									 (unsigned long)leftColumns.count, (unsigned long)rightColumns.count],
+									@"execute", nil, node.nodeID, @"incompatible_column_count");
+		}
+		return NO;
+	}
+	NSMutableArray<MADQueryColumn *> *columns = [NSMutableArray arrayWithCapacity: node.outputs.count];
+	for (NSUInteger index = 0; index < node.outputs.count; index++) {
+		MADQLBoundOutput *output = node.outputs[index];
+		MADQueryValueKind kind = output.kind;
+		int16_t scale = output.scale;
+		if (node.setOperation == MADQLSetOperationNone) {
+			MADQueryColumn *source = leftColumns[index];
+			kind = source.kind;
+			scale = source.scale;
+		} else {
+			MADQueryValueKind runtimeKind = MADQueryValueKindUnknown;
+			int16_t runtimeScale = 0;
+			BOOL runtimeOK = MADQLResolveSetColumnType(leftColumns[index].kind, leftColumns[index].scale,
+													   rightColumns[index].kind, rightColumns[index].scale,
+													   &runtimeKind, &runtimeScale);
+			if (!runtimeOK) {
+				if (error) {
+					BOOL bothNull = leftColumns[index].kind == MADQueryValueKindNull &&
+									rightColumns[index].kind == MADQueryValueKindNull;
+					*error = MADQLMakeError(MADQLErrorType, @"E_TYPE",
+											bothNull
+												? [NSString stringWithFormat: @"Compound query output '%@' has only NULL branches; use CAST or a typed operand.", output.key]
+												: [NSString stringWithFormat: @"Compound query output '%@' has incompatible operand types (%@ and %@).",
+												   output.key, MADQueryValueTypeName(leftColumns[index].kind),
+												   MADQueryValueTypeName(rightColumns[index].kind)],
+											@"execute", nil, node.nodeID,
+											bothNull ? @"untyped_null" : @"incompatible_types");
+				}
+				return NO;
+			}
+			if (kind == MADQueryValueKindUnknown || kind == MADQueryValueKindNull) {
+				kind = runtimeKind;
+				scale = runtimeScale;
+			}
+			output.kind = kind;
+			output.scale = scale;
+		}
+		[columns addObject: [[MADQueryColumn alloc] initWithKey: output.key
+														   name: output.name.length > 0 ? output.name : output.key
+														   kind: kind
+														  scale: scale]];
+	}
+	NSString *sql = [self setOperationSQLForNode: node
+										  columns: columns
+										leftTable: leftTable
+									leftColumns: leftColumns
+									 rightTable: rightTable
+								   rightColumns: rightColumns
+										  error: error];
+	if (sql == nil) return NO;
+	return [self executeLocalNodeStreaming: node
+									   sql: sql
+								   columns: columns
+								  bindings: @[]
+									 error: error];
 }
 
 #pragma mark - Root result and paging

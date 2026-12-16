@@ -17,6 +17,7 @@
 #import "MADCLIKit.h"
 
 #import <MAD/MADQLSource.h>
+#import <MAD/MADDocumentDataProtocol.h>
 #import <MADFoundation/MADCredential.h>
 #import <MADFoundation/MADEndpointDescriptor.h>
 #import <MADFoundation/MADCredentialIndexStore.h>
@@ -113,6 +114,20 @@ FOUNDATION_EXPORT id<MADCredentialProvider> MADCLINativeUserCredentialProvider(v
 FOUNDATION_EXPORT BOOL MADCLIApplyAuthOptions(MADCLIContext *context,
 											  MADCLICredentialRequest *request,
 											  NSError * _Nullable * _Nullable error);
+
+@class MADQLDocumentStoredProgram;
+@class RptqQuery;
+
+/// The deterministic source-name to query-identifier mapping for a revision-5
+/// MADQL document.  Each stored source symbol gets a representative query row
+/// (an existing query in that source's database, or a stable synthetic row for
+/// a source without its own query row).  The credential template and refresh
+/// both use this function so a service-map binding can address every source.
+FOUNDATION_EXPORT NSDictionary<NSNumber *, NSString *> * _Nullable
+MADCLIQueryIdentifiersForMADQLSources(id<MADDocumentDataProtocol> document,
+									  MADQLDocumentStoredProgram *program,
+									  NSArray<RptqQuery *> * _Nullable * _Nullable outRepresentatives,
+									  NSError * _Nullable * _Nullable error);
 
 NS_ASSUME_NONNULL_END
 

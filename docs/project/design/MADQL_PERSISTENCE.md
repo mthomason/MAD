@@ -627,7 +627,8 @@ decoded text, rendering uses the flag.
 | `MADStoreMADQLVersion` | 5 | structured MADQL definition extension |
 | `MADStoreMaximumReadableVersion` | 5 | newest store revision this build may open |
 | `MADQLDocumentFormatVersion` | 1 | layout/meaning of the revision-5 extension rows |
-| `MADQLDocumentLanguageVersion` | 1 | candidate-2 language semantics stored by those rows |
+| `MADQLDocumentLanguageVersion` | 1 | candidate-2 baseline language semantics stored by those rows (unchanged readers) |
+| `MADQLDocumentLanguageVersionExtended` | 2 | Stage 3D language semantics: compound queries, scalar functions, `CAST`, remainder; requires the extension tables and container capability `madql-extended` |
 
 Implemented reader order (`MADStore.m`): read `PRAGMA user_version`; refuse
 `> 5` with `MADStoreErrorUnsupportedVersion` before journal-mode change, schema
@@ -635,7 +636,7 @@ creation, temp extraction or migration write. Revisions 2–4 open exactly as
 before: `createSchemaSQL` does not create extension tables, and opening,
 validating, refreshing, emitting or laying out a legacy document preserves
 its `user_version` and adds no extension rows. Revision 5 requires exactly one
-`RptqMADQLProgram` row with `formatVersion = 1`, `languageVersion = 1`, a valid
+`RptqMADQLProgram` row with `formatVersion = 1`, `languageVersion` in `1` or `2`, a valid
 `sha256:<64 hex>` definition digest and internally consistent tree. Any
 inconsistency fails with `MADStoreErrorInvalidMADQLDefinition` and leaves the
 store untouched; there is no fallback to reading a revision-5 store as a
@@ -651,10 +652,10 @@ downgrading an existing revision 5.
 
 Container capability is separate from the store revision: `MADArchiveManager`
 writes header minor 1 and `requirements.plist` whenever a document is
-composed or MADQL-backed, listing `query-composition` and/or
-`madql-definition` (`MADDocumentCapabilityMADQL`) as applicable. Ordinary
+composed or MADQL-backed, listing `query-composition`, `madql-definition` (`MADDocumentCapabilityMADQL`) and/or
+`madql-extended` (`MADDocumentCapabilityMADQLExtended`) as applicable. Ordinary
 reports with no required capability stay header 1.0 with no requirements
-member. `MADEngineSupportsCapability` accepts both capabilities; an unknown
+member. `MADEngineSupportsCapability` accepts all three capabilities; an unknown
 capability or a malformed/missing requirements record on a 1.1 archive is
 refused before extraction. Opening or inspecting never rewrites an archive.
 
@@ -733,6 +734,27 @@ result rows.
   table is created: the bridge rows, `RptqMADQLOutput.fieldID`,
   `RptqQueryField.outputKey`/`outputIndex`, `RptqDocumentElement.fieldID` and
   schema-field back-references are validated directly on every read.
+
+- **Stage 3D language-version-2 extensions:** the writer creates
+  `RptqMADQLQueryExtension` and `RptqMADQLExpressionExtension` on every
+  revision-5 write (empty for version 1; old Stage 3C readers tolerate the
+  empty tables and continue to open baseline version-1 archives), writes rows
+  only for version 2, and requires the tables only then. `RptqMADQLQueryExtension`
+  (`nodeID` primary key, `programID`, `setOperation`, `leftNodeID`,
+  `rightNodeID`) records compound set operators and operand edges;
+  `RptqMADQLExpressionExtension` (`expressionID` primary key, `programID`,
+  `scalarFunction`, `castTypeKind`, `castPrecision`, `castScale`) records
+  scalar functions and casts. Both tables are created empty for version 1 and are
+  required only when `languageVersion = 2`; language-version-1 documents carry
+  no extension rows (a version-1 store containing rows is refused as
+  `unexpected_extension_row`). A compound or
+  wrapper node keeps `kind = 0` with arm nodes referencing it through
+  `scopeParentNodeID`; a program that uses any set operation, scalar function,
+  `CAST` or `%` writes `languageVersion = 2` and declares `madql-extended`,
+  while baseline programs keep `languageVersion = 1` and `madql-definition`
+  so existing readers interpret them unchanged. Readers accept language
+  versions 1 and 2; a version-2 structure claiming version 1 or missing an
+  extension table is refused with `MADStoreErrorInvalidMADQLDefinition`.
 
 **Authoritative structure and secondary canonical text.**
 The normalized `RptqMADQL*` rows are the sole semantic source. `writeProgram:…` inserts the
@@ -864,6 +886,48 @@ on ambiguous SQLite declarations until that migration exists.
   modern frontend fully replaces them; shared intermediate nodes are
   materialized once per refresh and keyed by stored node ID.
 
+### 7.4 Stage 3D: language version 2, capability gating and authoring
+
+Stage 3D keeps the single revision-5 schema and marker; it adds the two
+extension tables above and the language-version gate rather than a new store
+revision. Decisions and invariants:
+
+1. **Writer selection.** `+[MADQLDocumentPersistence statementUsesExtendedLanguage:]`
+   scans the parsed AST for a set query, function/cast expression or remainder
+   operator. Extended programs write `languageVersion = 2`; baseline programs
+   (including direct cross-source joins, nested/WITH, aggregates and parameters)
+   remain `languageVersion = 1`, write no extension rows and keep the same
+   canonical text expectations as Stage 3C (the two new extension tables exist
+   empty and are tolerated by the old Stage 3C reader).
+2. **Reader-first capability refusal.** Extended documents declare
+   `madql-extended` in `requirements.plist` alongside `madql-definition` and
+   `query-composition`. `MADArchiveManager` checks recognition of every required
+   capability before extraction or writing. Verified with the real Stage 3C
+   runtime image (`mad-cli:latest-stage3c-3d897`): a language-version-2 compound
+   document is refused with `E_INPUT` (format error code 4) and bytes are
+   unchanged; a language-version-1 baseline document still validates.
+3. **Structural validation.** The reader requires `RptqMADQLQueryExtension`
+   for set nodes and `RptqMADQLExpressionExtension` for function/cast
+   expressions, validates operand/expression targets and program ownership,
+   rejects orphan extensions, and refuses version-2 shapes (compound nodes with
+   select items/relations, extension rows in version-1 documents) with
+   `MADStoreErrorInvalidMADQLDefinition` and reasons such as
+   `missing_extension_table`.
+4. **Authoring and apply.** Structural keys for compound operands include
+   `/s0`/`/s1`; compound output signatures wrap the leftmost operand signature
+   with the node key (`<nodeKey>|set(<inner>)`) so nested and root compounds do
+   not collide while surviving aliases keep stable `RptqQueryField`
+   identities and layout references. Formula token rewriting is unchanged.
+5. **Live credential template compatibility.** `MADCLIQueryIdentifiersForMADQLSources`
+   deterministically maps representative query identifiers to source symbols
+   (existing bridge query or stable synthetic id), inverted for the credential
+   request's source-name → identifier lookup in both refresh and `credentials
+template DOC`. `credentials template` accepts the same explicit
+   `--transport`/`--server-name`/`--trust`/`--ca` options as `credentials add`
+   so a service-map binding can pin a chosen policy. Invocation-scoped
+   transport overrides remain session-only for refresh (`published: false`);
+   portable documents never persist credentials or trust downgrades.
+
 ## 8. Acceptance-test matrix (Stage 3C status)
 
 Implemented and passing suites (offline SQLite unless noted):
@@ -878,6 +942,11 @@ Implemented and passing suites (offline SQLite unless noted):
 | `TestDatabase/payroll` `verify-distribution` | Distributed legacy Payroll samples refresh/render with exact 1,000-row cent total and budget totals | pass |
 | Publication integrity suites (see §7.3) | Shared lock/staging/durable pins, interrupted publication, prune ownership, namespace canonicalization, strict receipt + parameter identity, per-source refresh/session isolation, preview/reviewed-manifest parameter identity | Apple `MADPublicationIntegrityTests` 3/0; Linux 4/0; `run-madql-document-tests.sh` and `serve-parameter-identity.py` pass |
 | `Linux/build.sh` and `Linux/build.sh --verify` | Full headless compile and test suite; runtime image CLI checks (help, formats, export digests, document lifecycle, payroll, authoring and contract surfaces) | 135 test executables, 0 failed, 9 documented NEEDs; runtime verify 53 passed, 0 failed |
+| `MAD/MADTests/MADQLTests.m` Stage 3D block (identical Linux/Windows copies) | Acceptance A direct/nested/WITH parity, ON/WHERE NULL semantics, hidden keys, self-join and resolution; B set operations, precedence, decimal scales, text/NULL, budgets and final-arm failure; C1 profitability with parameters; scalar/CAST/remainder matrix and diagnostics | Apple 44 tests/0 failures (full MADQLTests), Linux 33/0 (subset executable, 1 documented NEED); Windows source build in Stage 3D evidence |
+| `MAD/MADTests/MADQLDocumentPersistenceTests.m` Stage 3D test (identical Linux/Windows copies) | Direct version-1 document (no `madql-extended`), expression version-2 document with extension rows and apply rename/predicate, refused layout removal, version-1 tamper and missing extension table refusals, compound root/derived/WITH documents, stable canonical text, refresh rows | Apple 12 tests/0 failures; Linux 12/0; Windows source build in Stage 3D evidence |
+| `CLI/Tests/run-madql-stage3d-tests.py` | Portable SQLite A/B/C1 acceptance, fan-out defeating SUM(DISTINCT), ON/WHERE NULL, expression/CAST diagnostics, budgets at/one over, compound documents and canonical apply stability, failed refresh preserving prior generation and retry, old-reader refusal via `MAD_STAGE3D_OLD_READER` | 167 passed, 0 failed (includes real Stage 3C reader refusal and baseline v1 open) |
+| Live acceptance (Stage 3D evidence `live/live-acceptance-report.json`) | SQL Server 2022 sales + PostgreSQL 17 web (A direct/nested/WITH parity, ON/WHERE, unaliased/quoted/schema/self-join, ambiguous/scope refusals, plan, live document save/emit/session refresh), PostgreSQL north + MySQL 8.4 south + SQL Server west (B group/UNION/INTERSECT/EXCEPT/precedence/decimal/text/sum/budgets), three-provider C1 profitability with typed parameters, session-only transport override behavior | 59 passed, 0 failed; disposable `mad3d_*` databases/roles dropped and verified |
+
 
 Financial totals verified on modern Payroll Allocation documents against the
 deterministic fixtures: 1,000 rows `299,450,090` cents (SQLite, default
@@ -940,3 +1009,22 @@ Resolved by the approved Stage 3C assignment and implemented as described in
    explicit typed temporal/currency semantics require a separate versioned
    migration and are not guessed. Unsafe numeric literals continue to be
    refused rather than risking a wrong result.
+
+Stage 3D decisions appended:
+
+9. **Compound language semantics:** set operators use language version 2;
+   `INTERSECT` binds tighter than `UNION`/`EXCEPT`, left-associative, output
+   names from the first operand, exact positional common typing and SQL NULL
+   membership equality; `INTERSECT ALL`/`EXCEPT ALL` stay refused.
+10. **Scalar functions and CAST:** closed contextual function table and
+    published CAST matrix evaluated exactly locally; ASCII-only case folding,
+    U+0020 trim, Unicode scalar text indexing, half-away-from-zero rounding
+    and integer-only signed remainder are the documented cross-platform rules.
+11. **Version-2 capability:** `madql-extended` plus language version 2 gates
+    the extended constructs; baseline programs remain version 1 and old
+    readers refuse version-2 documents before any write. Extension tables are
+    version-2-only requirements.
+12. **Transport and credentials:** transport policies are invocation-level; a
+    session endpoint/transport override never publishes a generation.
+    Credential templates support explicit transport binding and MADQL source
+    identifiers deterministically.

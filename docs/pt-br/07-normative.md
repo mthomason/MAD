@@ -70,3 +70,5 @@ Um gravador emite v1 com versão menor 0 e nenhum membro de requisitos quando o 
 capacidade, e versão menor 1 com `requirements.plist` (um plist XML) listando exatamente as
 capacidades exigidas caso contrário; ele nunca emite `requirements.plist` sem uma capacidade
 exigida. `meta.plist` permanece inalterado. Um leitor detecta v0 pela ausência dos magic bytes.
+
+A lista de capacidades também pode conter `madql-extended` para um documento de revisão 5 na versão de linguagem 2 (consultas compostas, funções escalares, `CAST`, resto). Um leitor deve reconhecer cada capacidade listada antes de abrir o armazenamento e recusa as desconhecidas antes da extração.

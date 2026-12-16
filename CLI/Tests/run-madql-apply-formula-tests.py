@@ -909,6 +909,64 @@ ORDER BY o.gross ASC;
         check("exact-edge-refresh-nonfinite-document-unchanged", digest(work / "edge-good.mad") == edge_doc_digest,
               "document changed")
 
+        # Stage 3D formula parity example: stored formula text is preserved, while the
+        # same decimal calculation and NULL propagation are evaluated by a MADQL query
+        # and by an independent exact Decimal oracle. The formula element itself is
+        # never evaluated by this build.
+        parity_db = sqlite3.connect(work / "parity.sqlite3")
+        parity_db.executescript("""
+CREATE TABLE Pay(id INTEGER PRIMARY KEY, gross NUMERIC(10,2), net NUMERIC(10,2), tax NUMERIC(10,2));
+INSERT INTO Pay VALUES (1,100.00,60.00,10.00),(2,250.50,150.25,NULL);
+""")
+        parity_db.commit()
+        parity_db.close()
+        parity_bindings = work / "bindings-parity.json"
+        parity_bindings.write_text(json.dumps({"parity": {"driver": "sqlite3", "file": "parity.sqlite3"}}),
+                                   encoding="utf-8")
+        parity_madql = work / "parity.madql"
+        parity_madql.write_text(
+            "SELECT s.id AS Id, s.gross - s.net AS Margin, s.tax AS Tax "
+            "FROM parity.Pay AS s ORDER BY s.id ASC;\n", encoding="utf-8")
+        run_expected("formula-parity-save", mad, ["madql", "save", "parity.madql", "--bindings", "bindings-parity.json",
+                                                   "--live", "--out", "parity.mad", "--json"], work)
+        run_expected("formula-parity-refresh", mad, ["refresh", "parity.mad", "--json"], work)
+        parity_formula_doc = work / "parity-formula.mad"
+        inject_elements(work / "parity.mad", parity_formula_doc, work, [
+            {"key": "aftertax", "kind": "formula", "name": "After Tax", "source": "[Margin] - [Tax]"},
+        ])
+        parity_before = document_state(parity_formula_doc, work)
+        parity_digest = digest(parity_formula_doc)
+        run_expected("formula-parity-validate", mad, ["validate", "parity-formula.mad", "--json"], work)
+        run_expected("formula-parity-refresh-formula", mad, ["refresh", "parity-formula.mad", "--json"], work)
+        parity_after = document_state(parity_formula_doc, work)
+        check("formula-parity-text-and-identity-preserved",
+              digest(parity_formula_doc) == parity_digest
+              and parity_after["formulas"] == parity_before["formulas"]
+              and any(f.get("source") == "[Margin] - [Tax]" for f in parity_after["formulas"].values()),
+              f"{parity_before['formulas']} / {parity_after['formulas']}")
+        parity_result = json_from(run_expected("formula-parity-result", mad,
+                                               ["result", "parity-formula.mad", "--json"], work))
+        parity_columns, parity_rows = result_rows(parity_result)
+        check("formula-parity-query-columns-and-rows",
+              parity_columns == ["Id", "Margin", "Tax"]
+              and parity_rows == [[1, "40.00", "10.00"], [2, "100.25", None]],
+              f"{parity_columns} {parity_rows}")
+        calc_madql = work / "parity-calc.madql"
+        calc_madql.write_text(
+            "SELECT (s.gross - s.net) - s.tax AS AfterTax FROM parity.Pay AS s ORDER BY s.id ASC;\n",
+            encoding="utf-8")
+        calc_result = json_from(run_expected("formula-parity-madql-calc", mad,
+                                             ["run", "parity-calc.madql", "--bindings", "bindings-parity.json", "--json"],
+                                             work))
+        calc_rows = calc_result.get("rows") or []
+        oracle = []
+        for _id, margin, tax in parity_rows:
+            oracle.append(None if tax is None else str(decimal_value(margin) - decimal_value(tax)))
+        check("formula-parity-decimal-and-null-oracle",
+              len(calc_rows) == 2 and [row[0] for row in calc_rows] == oracle
+              and calc_rows[0][0] == "30.00" and calc_rows[1][0] is None,
+              f"oracle={oracle} madql={calc_rows}")
+
         print(f"\nFORMULAAPPLY {PASS} passed, {FAIL} failed")
         return 0 if FAIL == 0 else 1
     finally:

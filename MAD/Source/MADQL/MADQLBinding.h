@@ -28,6 +28,7 @@ typedef NS_ENUM(NSInteger, MADQLBoundNodeKind) {
 	MADQLBoundNodeKindSourceLocal = 0,	// whole SELECT runs against one source
 	MADQLBoundNodeKindLocal = 1,		// SELECT runs over materialized inputs
 	MADQLBoundNodeKindSyntheticScan = 2,// internal read of one physical table
+	MADQLBoundNodeKindSetOperation = 3,	// local UNION/INTERSECT/EXCEPT over materialized operands
 };
 
 @interface MADQLBoundOutput : NSObject
@@ -43,6 +44,10 @@ typedef NS_ENUM(NSInteger, MADQLBoundNodeKind) {
 @property (nonatomic) MADQueryValueKind kind;
 @property (nonatomic) int16_t scale;
 @property (nonatomic) BOOL nullable;
+/// YES for an offset-aware TIMESTAMPTZ expression (runtime typing aid).
+@property (nonatomic) BOOL offsetAware;
+/// YES when the output is the untyped NULL literal (used by compound typing).
+@property (nonatomic) BOOL nullLiteral;
 /// Source lineage strings such as `sales.InvoiceHeader.Amount` or `q1.Outstanding`.
 @property (copy, nonatomic) NSArray<NSString *> *lineage;
 /// YES when the output is a direct field reference (possibly through a child output).
@@ -114,6 +119,11 @@ typedef NS_ENUM(NSInteger, MADQLBoundNodeKind) {
 @property (copy, nonatomic) NSArray<MADQLBoundInput *> *inputs;
 /// Upstream node IDs this node reads (derived, WITH and synthetic scan nodes).
 @property (copy, nonatomic) NSArray<NSString *> *dependencies;
+/// Set-operation metadata: the operator (`None` for a single-operand wrapper)
+/// and its materialized operand nodes.
+@property (nonatomic) MADQLSetOperationKind setOperation;
+@property (copy, nonatomic, nullable) NSString *setLeftNodeID;
+@property (copy, nonatomic, nullable) NSString *setRightNodeID;
 /// Public ordered outputs (for a synthetic scan: its private projected fields).
 @property (copy, nonatomic) NSArray<MADQLBoundOutput *> *outputs;
 @property (copy, nonatomic) NSArray<MADQLBoundOrderKey *> *orderKeys;

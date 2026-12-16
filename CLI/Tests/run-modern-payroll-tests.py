@@ -232,6 +232,11 @@ def main() -> int:
         nested = make_document("flagship-nested", mad, work, madql / "flagship-nested.madql", bindings)
         check("flagship-with-nested-equal", nested.get("rows") == flagship.get("rows"))
         check("flagship-nested-total", sum_column(nested.get("rows", []), result_columns(nested), "GrossCents") == 299450090)
+        direct = make_document("flagship-direct", mad, work, madql / "flagship-direct.madql", bindings)
+        compare_with_standalone("flagship-direct", mad, work, madql / "flagship-direct.madql", bindings, direct)
+        check("flagship-direct-equal-to-with-and-nested",
+              direct.get("rows") == flagship.get("rows") and direct.get("rows") == nested.get("rows"))
+        check("flagship-direct-total", sum_column(direct.get("rows", []), result_columns(direct), "GrossCents") == 299450090)
 
         # Payroll Control Statement.
         control = make_document("control", mad, work, madql / "control-with.madql", bindings)
@@ -295,6 +300,10 @@ def main() -> int:
         check("budget-aggregated-rows", budget_agg.get("rows") == expected_agg, str(budget_agg.get("rows")))
         nested_agg = make_document("budget-aggregated-nested", mad, work, madql / "budget-aggregated-nested.madql", bindings)
         check("budget-aggregated-with-nested-equal", nested_agg.get("rows") == budget_agg.get("rows"))
+        direct_agg = make_document("budget-aggregated-direct", mad, work, madql / "budget-aggregated-direct.madql", bindings)
+        compare_with_standalone("budget-aggregated-direct", mad, work, madql / "budget-aggregated-direct.madql", bindings, direct_agg)
+        check("budget-aggregated-direct-equal-with-and-nested",
+              direct_agg.get("rows") == expected_agg and direct_agg.get("rows") == budget_agg.get("rows"))
 
         # Six-source, four-level shared dependency ledger (WITH and nested).
         ledger_with = make_document("ledger", mad, work, madql / "ledger-with.madql", bindings)
@@ -310,7 +319,8 @@ def main() -> int:
         relocated.mkdir()
         for source in work.glob("*.sqlite3"):
             shutil.copyfile(source, relocated / source.name)
-        for doc in ("flagship.mad", "flagship.mad.grouped.mad", "ledger.mad", "budget-aggregated.mad", "control.mad"):
+        for doc in ("flagship.mad", "flagship.mad.grouped.mad", "flagship-direct.mad", "ledger.mad",
+                    "budget-aggregated.mad", "budget-aggregated-direct.mad", "control.mad"):
             shutil.copyfile(work / doc, relocated / doc)
         run_ok("relocated-flagship-refresh", mad, ["refresh", "flagship.mad", "--json"], relocated)
         proc = run_ok("relocated-flagship-result", mad, ["result", "flagship.mad", "--format", "csv"], relocated)
@@ -318,6 +328,8 @@ def main() -> int:
             rows = list(csv.DictReader(proc.stdout.splitlines()))
             check("relocated-flagship-total", len(rows) == 1000 and sum(int(r["GrossCents"]) for r in rows) == 299450090)
         run_ok("relocated-grouped-refresh", mad, ["refresh", "flagship.mad.grouped.mad", "--json"], relocated)
+        run_ok("relocated-flagship-direct-refresh", mad, ["refresh", "flagship-direct.mad", "--json"], relocated)
+        run_ok("relocated-budget-aggregated-direct-refresh", mad, ["refresh", "budget-aggregated-direct.mad", "--json"], relocated)
         run_ok("relocated-ledger-refresh", mad, ["refresh", "ledger.mad", "--json"], relocated)
         run_ok("relocated-budget-refresh", mad, ["refresh", "budget-aggregated.mad", "--json"], relocated)
         run_ok("relocated-control-refresh", mad, ["refresh", "control.mad", "--json"], relocated)

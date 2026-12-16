@@ -151,7 +151,8 @@ subtotals and totals from the JSON report.  `verify-live` uses the native
 harness to refresh each live document with four/six independent live logins,
 checks the server principal/database/session observed on each leaf connection,
 and compares complete rows to the oracle.  `madql` runs the nested SELECT / named
-WITH acceptance suites (SQLite and live), canonical reprint round-trips,
+WITH acceptance suites (SQLite and live), the Stage 3D direct cross-source forms
+(`flagship-direct.madql`, `budget-aggregated-direct.madql`), canonical reprint round-trips,
 failure controls and shared-dependency evidence.  `madql` also runs the
 six-source nested/WITH ledger acceptance family (`ledger-nested.madql` /
 `ledger-with.madql`), which joins payroll, employees, assignments, centers,

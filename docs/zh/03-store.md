@@ -97,3 +97,5 @@ StoreContent/analyitics: SQLite 3.x database, last written using SQLite version 
 
 这些列在修订版本 5 中保持不变：桥接行照旧使用它们。`sqlSourceText` 仍然是
 粘贴 SQL 输入语句的来源记录，与存储的 MADQL 定义无关。
+
+**Stage 3D 语言版本。** 修订 5 接受 `languageVersion` 1 或 2。版本 2 增加 `RptqMADQLQueryExtension`（集合运算符与操作数边）和 `RptqMADQLExpressionExtension`（标量函数与 `CAST` 元数据），仅版本 2 文档需要，并通过能力 `madql-extended` 声明；版本 1 文档没有扩展行；修订 5 写入器会为版本 1 将两个新扩展表创建为空表（旧读者容忍这些空表），并保留规范文本预期。声明版本 1 或缺少必需扩展表的版本 2 结构以 `MADStoreErrorInvalidMADQLDefinition` 失败，而不是部分打开。复合节点将操作数保存在查询扩展中，并让分支节点作为作用域子节点。

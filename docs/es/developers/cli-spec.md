@@ -39,6 +39,8 @@ no cambia los comandos distribuidos; fija los trabajos contra los que se mide la
 
 ---
 
+**Adiciones de Stage 3D.** Los documentos con consultas compuestas (`UNION`, `UNION ALL`, `INTERSECT`, `EXCEPT`), funciones escalares, `CAST` o `%` escriben versión de lenguaje 2 y declaran `madql-extended` (listada por `mad capabilities`); los programas base siguen en versión 1 con `madql-definition`. `mad credentials template DOC` deriva los mismos identificadores de origen usados por la actualización del documento (incluidos los símbolos de origen MADQL almacenados) y acepta opciones explícitas `--transport`, `--server-name`, `--trust` y `--ca` como `credentials add`. Las sobrescrituras de transporte o extremo por invocación en `mad refresh` siguen siendo solo de sesión y nunca publican una generación.
+
 ## 1. Lo que existe hoy
 
 **Línea base histórica.** Las secciones §1, §8 y §12 registran la CLI de ocho comandos medida en `a84df882f`; el `CLI/Source` de ese commit coincide con la etiqueta estable `v0.8.0`. La superficie basada en registro del master actual está documentada en [`cli.md`](cli.html); las afirmaciones de abajo según las cuales no existen salida JSON, CLI nativa de macOS, ejecución MADQL independiente ni autoría de una sola ejecución quedan superadas por la tabla de estado anterior.

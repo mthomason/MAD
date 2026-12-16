@@ -639,7 +639,14 @@ static NSArray<MADCLIEditingDiagnostic *> *MADCLILineageDiagnostics(MADQLProgram
 			(b >= '0' && b <= '9') || b == '_') i++;
 		else break;
 	}
-	if (i == start) return nil;
+	if (i == start) {
+		if (i < length && bytes[i] == '(') {
+			return MADCLIDiagnosticWithReason(@"E_UNREPRESENTABLE", @"document_capability",
+				@"The shared document store cannot yet preserve MADQL relational definitions exactly; save/apply is unavailable for standalone MADQL programs.",
+				nil, nil, [MADQLSpan spanWithStartByte: start endByte: start + 1]);
+		}
+		return nil;
+	}
 	NSString *word = [[NSString alloc] initWithBytes: bytes + start length: i - start encoding: NSASCIIStringEncoding];
 	NSString *upper = word.uppercaseString;
 	if (![upper isEqualToString: @"SELECT"] &&

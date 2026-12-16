@@ -13,6 +13,8 @@ lang: ja-JP
 
 ---
 
+**Stage 3Dの追加。** 複合クエリ（`UNION`、`UNION ALL`、`INTERSECT`、`EXCEPT`）、スカラー関数、`CAST`、`%`を使用するドキュメントは言語バージョン2を書き込み、`madql-extended`（`mad capabilities`に列挙）を宣言します。基本プログラムは`madql-definition`と言語バージョン1のままです。`mad credentials template DOC`はドキュメント更新が使う同じソース識別子（保存されたMADQLソースシンボルを含む）を導出し、`credentials add`と同様に明示的な`--transport`、`--server-name`、`--trust`、`--ca`オプションを受け付けます。`mad refresh`での呼び出しごとのトランスポートまたはエンドポイント上書きはセッション限定であり、世代を出版しません。
+
 ## 1. スコープ
 
 **`master`上のステージ2およびステージ3C。** レジストリに裏打ちされたコマンド表面を持つ単一のバイナリ`mad`：

@@ -70,3 +70,5 @@ A writer emits v1 with minor 0 and no requirements member when the document requ
 capability, and minor 1 with `requirements.plist` (an XML plist) listing exactly the
 capabilities it requires otherwise; it never emits `requirements.plist` without a required
 capability. `meta.plist` is unchanged. A reader detects v0 by the absence of the magic.
+
+The capability list may also contain `madql-extended` for a revision-5 document using language version 2 (compound queries, scalar functions, `CAST`, remainder). A reader must recognize every listed capability before opening the store and refuses unknown ones before extraction.

@@ -67,6 +67,11 @@ typedef BOOL (^MADStoreExtensionBlock)(void * _Nullable database,
 /// open-time marker/version validation has already passed).
 @property (nonatomic, assign, readonly, getter=isMADQLStore) BOOL madqlStore;
 
+/// YES when the revision-5 definition uses MADQL language version 2 (set
+/// operations, scalar functions, CAST, remainder); archives declare the
+/// `madql-extended` capability in that case.
+@property (nonatomic, assign, readonly, getter=isMADQLExtendedStore) BOOL madqlExtendedStore;
+
 /// Verifies an existing revision-5 MADQL store.  A legacy store cannot be
 /// stamped revision 5 without a program marker (which would be unreadable on
 /// the next open); write the definition through MADQLDocumentPersistence's

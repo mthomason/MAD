@@ -74,6 +74,8 @@ not change the shipped commands; it sets the jobs the interface is measured agai
 
 ---
 
+**Stage 3D additions.** Documents that use compound queries (`UNION`, `UNION ALL`, `INTERSECT`, `EXCEPT`), scalar functions, `CAST` or `%` write language version 2 and declare `madql-extended` (listed by `mad capabilities`); baseline programs remain language version 1 with `madql-definition`. `mad credentials template DOC` derives the same source identifiers used by document refresh (including the stored MADQL source symbols) and accepts explicit `--transport`, `--server-name`, `--trust` and `--ca` options like `credentials add`. Invocation-level transport or endpoint overrides on `mad refresh` remain session-only and never publish a generation.
+
 ## 1. What exists today
 
 **Historical baseline.** Sections §1, §8 and §12 record the eight-command CLI measured at

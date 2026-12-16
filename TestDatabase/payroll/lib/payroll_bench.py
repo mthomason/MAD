@@ -79,6 +79,7 @@ EXPLICIT_MADQL_BUDGETS = {
 MADQL_PROGRAMS = {
     "nested": "flagship-nested.madql",
     "with": "flagship-with.madql",
+    "direct": "flagship-direct.madql",
 }
 BENCH_REPORT_LEGACY_KEYS = [
     "ok", "requested", "machine", "scales", "verifiedAt",
@@ -1669,7 +1670,7 @@ def main(argv: list[str]) -> int:
     parser.add_argument("--madql-max-bytes", type=int, default=None)
     parser.add_argument("--madql-max-temp-bytes", type=int, default=None)
     parser.add_argument("--madql-programs", default="nested,with",
-                        help="comma-separated MADQL benchmark programs: nested,with")
+                        help="comma-separated MADQL benchmark programs: nested,with,direct")
     parser.add_argument("--skip-madql", action="store_true",
                         help="run only document/export/read baselines")
     parser.add_argument("--out", default=None,

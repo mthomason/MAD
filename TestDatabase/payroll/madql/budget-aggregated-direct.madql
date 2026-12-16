@@ -1,0 +1,34 @@
+SELECT
+    c.RegionId AS RegionId,
+    p.PayPeriod AS PeriodCode,
+    f.PeriodName AS PeriodName,
+    COUNT(*) AS PostingCount,
+    SUM(p.GrossCents) AS ActualCents,
+    MAX(b.BudgetCents) AS BudgetCents,
+    SUM(p.GrossCents) - MAX(b.BudgetCents) AS VarianceCents,
+    CASE
+        WHEN c.RegionId IS NULL THEN 'Unassigned'
+        WHEN MAX(b.BudgetCents) IS NULL THEN 'Missing target'
+        WHEN MAX(b.BudgetCents) = 0 THEN 'Zero target'
+        WHEN SUM(p.GrossCents) > MAX(b.BudgetCents) THEN 'Over budget'
+        WHEN SUM(p.GrossCents) < MAX(b.BudgetCents) THEN 'Under budget'
+        ELSE 'On target'
+    END AS BudgetState
+FROM payroll.PayrollPostings AS p
+LEFT OUTER JOIN employees.EmployeeDirectory AS e
+    ON p.EmployeeId = e.EmployeeId
+LEFT OUTER JOIN assignments.EmployeeAssignment AS a
+    ON e.EmployeeId = a.EmployeeId
+LEFT OUTER JOIN centers.CostCenter AS c
+    ON a.CostCenterId = c.CostCenterId
+LEFT OUTER JOIN periods.FiscalPeriods AS f
+    ON p.PayPeriod = f.PeriodCode
+LEFT OUTER JOIN budgets.RegionalBudgets AS b
+    ON c.RegionId = b.RegionId AND p.PayPeriod = b.PeriodCode
+GROUP BY
+    c.RegionId,
+    p.PayPeriod,
+    f.PeriodName
+ORDER BY
+    c.RegionId ASC NULLS LAST,
+    p.PayPeriod ASC;

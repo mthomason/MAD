@@ -771,6 +771,853 @@ static MADQueryResult *MADQLExecuteProgramText(NSString *text,
 
 #pragma mark - Parser
 
+#pragma mark - Stage 3D shared checks
+
+#if __APPLE__
+#define MADQL3D_CHECK(condition, message) XCTAssertTrue((condition), @"%s", (message))
+#define MADQL3D_FALSE(condition, message) XCTAssertFalse((condition), @"%s", (message))
+#define MADQL3D_EQ(left, right, message) do { \
+	id _mad3dLeft = (left); \
+	id _mad3dRight = (right); \
+	BOOL _mad3dSame = (_mad3dLeft == _mad3dRight) || \
+		(_mad3dLeft != nil && _mad3dRight != nil && [_mad3dLeft isEqual: _mad3dRight]); \
+	XCTAssertTrue(_mad3dSame, @"%s (got %@ expected %@)", (message), _mad3dLeft, _mad3dRight); \
+} while (0)
+#else
+#define MADQL3D_CHECK(condition, message) MAD_PASS((condition), "%s", (message))
+#define MADQL3D_FALSE(condition, message) MAD_PASS(!(condition), "%s", (message))
+#define MADQL3D_EQ(left, right, message) do { \
+	id _mad3dLeft = (left); \
+	id _mad3dRight = (right); \
+	BOOL _mad3dSame = (_mad3dLeft == _mad3dRight) || \
+		(_mad3dLeft != nil && _mad3dRight != nil && [_mad3dLeft isEqual: _mad3dRight]); \
+	MAD_PASS(_mad3dSame, "%s (got %s expected %s)", (message), \
+			 [[_mad3dLeft description] UTF8String] ?: "(null)", \
+			 [[_mad3dRight description] UTF8String] ?: "(null)"); \
+} while (0)
+#endif
+
+static MADQLTestCatalog *MADQL3DCatalogWithTables(NSDictionary<NSString *, NSArray<MADQLTableInfo *> *> *tables) {
+	MADQLTestCatalog *catalog = [[MADQLTestCatalog alloc] init];
+	catalog.tables = tables;
+	return catalog;
+}
+
+static MADQLTableInfo *MADQL3DTable(NSString *name, NSArray<NSString *> *fieldSpecs) {
+	NSMutableArray<MADQLFieldInfo *> *fields = [NSMutableArray array];
+	for (NSString *spec in fieldSpecs) {
+		NSArray<NSString *> *parts = [spec componentsSeparatedByString: @":"];
+		MADQueryValueKind kind = MADQueryValueKindText;
+		NSString *typeName = @"String";
+		if (parts.count > 1) {
+			if ([parts[1] isEqualToString: @"Integer"]) { kind = MADQueryValueKindInteger; typeName = @"Integer"; }
+			else if ([parts[1] isEqualToString: @"Decimal"]) { kind = MADQueryValueKindNumber; typeName = @"Decimal"; }
+			else if ([parts[1] isEqualToString: @"Boolean"]) { kind = MADQueryValueKindBoolean; typeName = @"Boolean"; }
+		}
+		[fields addObject: [[MADQLFieldInfo alloc] initWithName: parts[0] typeName: typeName kind: kind]];
+	}
+	return [[MADQLTableInfo alloc] initWithName: name fields: fields];
+}
+
+static MADQueryResult *MADQL3DExecuteCatalog(NSString *text,
+											 NSDictionary<NSString *, NSURL *> *urls,
+											 id<MADQLSourceCatalog> catalog,
+											 MADQLExecutionOptions *options,
+											 MADQLTestProvider *provider,
+											 NSError **error) {
+	MADQLStatementParseResult *parsed = MADQLParseStatement(text);
+	if (!parsed.succeeded) {
+		if (error) *error = MADQLErrorWithDiagnostics(parsed.diagnostics, @"parse");
+		return nil;
+	}
+	NSDictionary<NSString *, MADQLSourceDescriptor *> *bindings = MADQLBindingsForSources(urls);
+	MADQLBoundStatement *bound = [MADQLBinder bindStatement: parsed.statement bindings: bindings catalog: catalog];
+	if (!bound.succeeded) {
+		if (error) *error = MADQLErrorWithDiagnostics(bound.diagnostics, @"bind");
+		return nil;
+	}
+	if (provider == nil) {
+		provider = [[MADQLTestProvider alloc] init];
+		provider.urls = urls;
+	}
+	MADQLExecutor *executor = [[MADQLExecutor alloc] initWithBoundStatement: bound
+																bindings: bindings
+																provider: provider
+																 options: options];
+	return [executor executeWithError: error];
+}
+
+static NSArray<MADQLDiagnostic *> *MADQL3DBindDiagnostics(NSString *text, id<MADQLSourceCatalog> catalog) {
+	MADQLStatementParseResult *parsed = MADQLParseStatement(text);
+	if (!parsed.succeeded) return parsed.diagnostics;
+	NSDictionary<NSString *, MADQLSourceDescriptor *> *bindings = MADQLBindingsForSources(@{
+		@"sales": [NSURL fileURLWithPath: @"/tmp/madql-stage3d-sales.sqlite3"],
+		@"web": [NSURL fileURLWithPath: @"/tmp/madql-stage3d-web.sqlite3"],
+		@"north": [NSURL fileURLWithPath: @"/tmp/madql-stage3d-north.sqlite3"],
+		@"south": [NSURL fileURLWithPath: @"/tmp/madql-stage3d-south.sqlite3"],
+		@"west": [NSURL fileURLWithPath: @"/tmp/madql-stage3d-west.sqlite3"],
+		@"catalog": [NSURL fileURLWithPath: @"/tmp/madql-stage3d-catalog.sqlite3"],
+		@"finance": [NSURL fileURLWithPath: @"/tmp/madql-stage3d-finance.sqlite3"],
+	});
+	MADQLBoundStatement *bound = [MADQLBinder bindStatement: parsed.statement bindings: bindings catalog: catalog];
+	return bound.diagnostics ?: @[];
+}
+
+static MADQLTestCatalog *MADQL3DAcceptanceCatalog(void) {
+	MADQLTableInfo *header = MADQL3DTable(@"InvoiceHeader", @[ @"InvoiceId:Integer", @"CustomerId:Integer" ]);
+	MADQLTableInfo *rows = MADQL3DTable(@"InvoiceRows", @[ @"InvoiceId:Integer", @"LineNo:Integer", @"Product", @"AmountCents:Integer" ]);
+	MADQLTableInfo *customer = MADQL3DTable(@"Customer", @[ @"CustomerId:Integer", @"Email" ]);
+	MADQLTableInfo *reviews = MADQL3DTable(@"Reviews", @[ @"ReviewId:Integer", @"CustomerId:Integer", @"Review" ]);
+	MADQLTableInfo *invoices = MADQL3DTable(@"Invoices", @[ @"InvoiceId:Integer", @"AmountCents:Integer" ]);
+	MADQLTableInfo *lines = MADQL3DTable(@"Lines", @[ @"CustomerId:Integer", @"ProductId:Integer", @"Qty:Integer", @"UnitCents:Integer" ]);
+	MADQLTableInfo *products = MADQL3DTable(@"Products", @[ @"ProductId:Integer", @"CostCents:Integer" ]);
+	MADQLTableInfo *expenses = MADQL3DTable(@"Expenses", @[ @"CustomerId:Integer", @"ExpenseCents:Integer" ]);
+	MADQLTableInfo *duplicates = MADQL3DTable(@"DuplicateLines", @[ @"InvoiceId:Integer", @"AmountCents:Integer" ]);
+	MADQLTableInfo *texts = MADQL3DTable(@"TextData", @[ @"Id:Integer", @"Body" ]);
+	return MADQL3DCatalogWithTables(@{
+		@"sales": @[ header, rows, lines, duplicates ],
+		@"web": @[ customer, reviews ],
+		@"north": @[ invoices ],
+		@"south": @[ invoices ],
+		@"west": @[ invoices ],
+		@"catalog": @[ products ],
+		@"finance": @[ expenses, texts ],
+	});
+}
+
+static NSDictionary<NSString *, NSURL *> *MADQL3DAcceptanceSources(void) {
+	NSURL *sales = MADQLCreateSQLiteFile(@"stage3d-sales.sqlite3", @[
+		@"CREATE TABLE InvoiceHeader(InvoiceId INTEGER PRIMARY KEY, CustomerId INTEGER);",
+		@"CREATE TABLE InvoiceRows(InvoiceId INTEGER, LineNo INTEGER, Product TEXT, AmountCents INTEGER, PRIMARY KEY(InvoiceId, LineNo));",
+		@"INSERT INTO InvoiceHeader VALUES (101,1),(102,2),(103,3),(104,4);",
+		@"INSERT INTO InvoiceRows VALUES (101,1,'Pen',1000),(101,2,'Pad',500),(102,1,'Ink',2500),(103,1,'Clip',700),(104,1,'Box',300);",
+		@"CREATE TABLE Lines(CustomerId INTEGER, ProductId INTEGER, Qty INTEGER, UnitCents INTEGER);",
+		@"CREATE TABLE DuplicateLines(InvoiceId INTEGER, AmountCents INTEGER);",
+		@"INSERT INTO Lines VALUES (1,10,2,1200),(1,11,1,600),(2,10,1,1200),(3,11,1,300);",
+		@"INSERT INTO DuplicateLines VALUES (1,1000),(1,1000),(2,500);",
+	]);
+	NSURL *web = MADQLCreateSQLiteFile(@"stage3d-web.sqlite3", @[
+		@"CREATE TABLE Customer(CustomerId INTEGER PRIMARY KEY, Email TEXT);",
+		@"CREATE TABLE Reviews(ReviewId INTEGER PRIMARY KEY, CustomerId INTEGER, Review TEXT);",
+		@"INSERT INTO Customer VALUES (1,'one@example.test'),(2,'two@example.test'),(4,'four@example.test');",
+		@"INSERT INTO Reviews VALUES (11,1,'Good'),(12,1,'Again'),(41,4,'Good');",
+	]);
+	NSURL *north = MADQLCreateSQLiteFile(@"stage3d-north.sqlite3", @[
+		@"CREATE TABLE Invoices(InvoiceId INTEGER PRIMARY KEY, AmountCents INTEGER);",
+		@"INSERT INTO Invoices VALUES (1,1000),(2,2000),(3,NULL);",
+	]);
+	NSURL *south = MADQLCreateSQLiteFile(@"stage3d-south.sqlite3", @[
+		@"CREATE TABLE Invoices(InvoiceId INTEGER PRIMARY KEY, AmountCents INTEGER);",
+		@"INSERT INTO Invoices VALUES (1,1000),(4,500),(3,NULL);",
+	]);
+	NSURL *west = MADQLCreateSQLiteFile(@"stage3d-west.sqlite3", @[
+		@"CREATE TABLE Invoices(InvoiceId INTEGER PRIMARY KEY, AmountCents INTEGER);",
+		@"INSERT INTO Invoices VALUES (5,0),(6,-250),(2,2000);",
+	]);
+	NSURL *catalog = MADQLCreateSQLiteFile(@"stage3d-catalog.sqlite3", @[
+		@"CREATE TABLE Products(ProductId INTEGER PRIMARY KEY, CostCents INTEGER);",
+		@"INSERT INTO Products VALUES (10,700),(11,400);",
+	]);
+	NSURL *finance = MADQLCreateSQLiteFile(@"stage3d-finance.sqlite3", @[
+		@"CREATE TABLE Expenses(CustomerId INTEGER, ExpenseCents INTEGER);",
+		@"INSERT INTO Expenses VALUES (1,200),(1,100),(2,500);",
+		@"CREATE TABLE TextData(Id INTEGER, Body TEXT);",
+		@"INSERT INTO TextData VALUES (1, CAST(X'610062' AS TEXT)), (2, '  tab	 '), (3, 'é');",
+	]);
+	return @{ @"sales": sales, @"web": web, @"north": north, @"south": south,
+			  @"west": west, @"catalog": catalog, @"finance": finance };
+}
+
+static NSString *MADQL3DProgramA1(void) {
+	return @"SELECT h.InvoiceId, r.LineNo, r.Product, r.AmountCents, c.Email, v.ReviewId, v.Review "
+		   @"FROM sales.InvoiceHeader AS h "
+		   @"INNER JOIN sales.InvoiceRows AS r ON h.InvoiceId = r.InvoiceId "
+		   @"LEFT JOIN web.Customer AS c ON h.CustomerId = c.CustomerId "
+		   @"LEFT JOIN web.Reviews AS v ON c.CustomerId = v.CustomerId "
+		   @"ORDER BY h.InvoiceId, r.LineNo, v.ReviewId;";
+}
+
+static void MADQL3DRunParserPrinterChecks(void) {
+	NSString *unionText = @"SELECT a.InvoiceId AS v FROM sales.InvoiceHeader AS a "
+						  @"UNION ALL SELECT b.InvoiceId FROM sales.InvoiceHeader AS b ORDER BY v;";
+	MADQLStatementParseResult *parsed = MADQLParseStatement(unionText);
+	MADQL3D_CHECK(parsed.succeeded, "the UNION ALL program parses");
+	MADQLSelectQuery *root = parsed.statement.rootQuery;
+	MADQL3D_CHECK(root.isSetQuery, "the root is a set query");
+	MADQL3D_CHECK(root.setOperation == MADQLSetOperationUnionAll, "the operator is UNION ALL");
+	MADQL3D_CHECK(root.setLeft != nil && root.setRight != nil, "the compound has two operands");
+	NSString *canonical = MADQLCanonicalTextForStatement(parsed.statement);
+	MADQL3D_CHECK([canonical rangeOfString: @"UNION ALL"].location != NSNotFound,
+				  "canonical text keeps UNION ALL");
+	MADQLStatementParseResult *again = MADQLParseStatement(canonical);
+	MADQL3D_CHECK(again.succeeded, "the canonical compound text reparses");
+	if (again.succeeded) {
+		MADQL3D_EQ(MADQLCanonicalTextForStatement(again.statement), canonical,
+				   "canonical compound printing is stable");
+	}
+
+	MADQLStatementParseResult *precedence = MADQLParseStatement(
+		@"SELECT a.InvoiceId AS v FROM sales.InvoiceHeader AS a "
+		@"UNION SELECT b.InvoiceId FROM sales.InvoiceHeader AS b "
+		@"INTERSECT SELECT c.InvoiceId FROM sales.InvoiceHeader AS c;");
+	MADQL3D_CHECK(precedence.succeeded, "UNION and INTERSECT parse");
+	if (precedence.succeeded) {
+		MADQL3D_CHECK(precedence.statement.rootQuery.setOperation == MADQLSetOperationUnionDistinct,
+					  "UNION is the lower-precedence root");
+		MADQL3D_CHECK(precedence.statement.rootQuery.setRight.setOperation == MADQLSetOperationIntersect,
+					  "INTERSECT binds tighter than UNION");
+	}
+	MADQLStatementParseResult *parens = MADQLParseStatement(
+		@"(SELECT a.InvoiceId AS v FROM sales.InvoiceHeader AS a "
+		@"UNION SELECT b.InvoiceId FROM sales.InvoiceHeader AS b) "
+		@"INTERSECT SELECT c.InvoiceId FROM sales.InvoiceHeader AS c;");
+	MADQL3D_CHECK(parens.succeeded, "parenthesized UNION operand parses");
+	if (parens.succeeded) {
+		MADQL3D_CHECK(parens.statement.rootQuery.setOperation == MADQLSetOperationIntersect,
+					  "parentheses override precedence");
+		MADQL3D_CHECK(parens.statement.rootQuery.setLeft.setOperation == MADQLSetOperationUnionDistinct,
+					  "the left operand is the parenthesized UNION");
+	}
+
+	MADQLStatementParseResult *intersectAll = MADQLParseStatement(
+		@"SELECT a.InvoiceId FROM sales.InvoiceHeader AS a INTERSECT ALL SELECT b.InvoiceId FROM sales.InvoiceHeader AS b;");
+	MADQL3D_FALSE(intersectAll.succeeded, "INTERSECT ALL is refused");
+	if (!intersectAll.succeeded) {
+		MADQL3D_CHECK(MADQLHasDiagnostic(intersectAll.diagnostics, @[ @"E_UNSUPPORTED" ], @"unsupported_set_variant"),
+					  "INTERSECT ALL reports unsupported_set_variant");
+	}
+	MADQLStatementParseResult *exceptAll = MADQLParseStatement(
+		@"SELECT a.InvoiceId FROM sales.InvoiceHeader AS a EXCEPT ALL SELECT b.InvoiceId FROM sales.InvoiceHeader AS b;");
+	MADQL3D_FALSE(exceptAll.succeeded, "EXCEPT ALL is refused");
+	if (!exceptAll.succeeded) {
+		MADQL3D_CHECK(MADQLHasDiagnostic(exceptAll.diagnostics, @[ @"E_UNSUPPORTED" ], @"unsupported_set_variant"),
+					  "EXCEPT ALL reports unsupported_set_variant");
+	}
+	MADQL3D_FALSE(MADQLParseStatement(@"SELECT CASE ELSE 1 END FROM sales.InvoiceHeader;").succeeded,
+				  "an empty CASE is refused");
+	MADQL3D_FALSE(MADQLParseStatement(@"SELECT CASE WHEN TRUE THEN 1 END FROM sales.InvoiceHeader;").succeeded,
+				  "CASE without ELSE is refused");
+	MADQL3D_FALSE(MADQLParseStatement(@"SELECT ABS(1, 2) FROM sales.InvoiceHeader;").succeeded,
+				  "wrong scalar function arity is refused");
+	MADQL3D_FALSE(MADQLParseStatement(@"SELECT NOPE(1) FROM sales.InvoiceHeader;").succeeded,
+				  "unknown function calls are refused");
+
+	NSString *exprText = @"SELECT round, upper, union FROM sales.InvoiceHeader AS union "
+						 @"WHERE ABS(-1) = 1 AND 7 % 3 = 1 "
+						 @"AND CAST('1.5' AS DECIMAL(10, 2)) = 1.50 "
+						 @"AND NULLIF(1, 2) = 1 AND SUBSTRING('abc', 1, 2) = 'ab' "
+						 @"AND ROUND(2.5, 0) = 3 AND CEILING(1.2) = 2 AND FLOOR(-1.2) = -2 "
+						 @"AND LENGTH('abc') = 3 AND TRIM(' x ') = 'x' AND LOWER('A') = 'a';";
+	MADQLStatementParseResult *exprs = MADQLParseStatement(exprText);
+	MADQL3D_CHECK(exprs.succeeded, "contextual names and scalar expressions parse");
+	if (exprs.succeeded) {
+		NSString *exprCanonical = MADQLCanonicalTextForStatement(exprs.statement);
+		MADQL3D_CHECK([exprCanonical rangeOfString: @"AS union"].location != NSNotFound,
+					  "a keyword-like alias remains a valid identifier");
+		MADQL3D_CHECK([exprCanonical rangeOfString: @"CAST('1.5' AS DECIMAL(10, 2))"].location != NSNotFound,
+					  "CAST canonical spelling is stable");
+		MADQLStatementParseResult *re = MADQLParseStatement(exprCanonical);
+		MADQL3D_CHECK(re.succeeded, "canonical expression text reparses");
+		if (re.succeeded) {
+			MADQL3D_EQ(MADQLCanonicalTextForStatement(re.statement), exprCanonical,
+					   "canonical expression printing is stable");
+		}
+	}
+
+	MADQLTestCatalog *catalog = MADQL3DAcceptanceCatalog();
+	NSArray<MADQLDiagnostic *> *arity = MADQL3DBindDiagnostics(
+		@"SELECT a.InvoiceId FROM sales.InvoiceHeader AS a UNION ALL SELECT b.InvoiceId, b.CustomerId FROM sales.InvoiceHeader AS b;",
+		catalog);
+	MADQL3D_CHECK(MADQLHasDiagnostic(arity, @[ @"E_TYPE" ], @"incompatible_column_count"),
+				  "unequal compound arity is a typed diagnostic");
+	NSArray<MADQLDiagnostic *> *kinds = MADQL3DBindDiagnostics(
+		@"SELECT a.InvoiceId FROM sales.InvoiceHeader AS a UNION ALL SELECT b.Email FROM web.Customer AS b;",
+		catalog);
+	MADQL3D_CHECK(MADQLHasDiagnostic(kinds, @[ @"E_TYPE" ], @"incompatible_types"),
+				  "incompatible compound kinds are refused");
+	NSArray<MADQLDiagnostic *> *nulls = MADQL3DBindDiagnostics(
+		@"SELECT NULL AS v FROM sales.InvoiceHeader UNION ALL SELECT NULL AS v FROM sales.InvoiceHeader;",
+		catalog);
+	MADQL3D_CHECK(MADQLHasDiagnostic(nulls, @[ @"E_TYPE" ], @"untyped_null"),
+				  "all-NULL compound columns need a cast");
+	NSArray<MADQLDiagnostic *> *leaked = MADQL3DBindDiagnostics(
+		@"SELECT a.InvoiceId AS v FROM sales.InvoiceHeader AS a "
+		@"UNION ALL SELECT b.InvoiceId FROM sales.InvoiceHeader AS b ORDER BY a.InvoiceId;",
+		catalog);
+	MADQL3D_CHECK(MADQLHasDiagnostic(leaked, @[ @"E_FIELD" ], @"unknown_output"),
+				  "compound ORDER BY cannot use an arm alias");
+	NSArray<MADQLDiagnostic *> *remainder = MADQL3DBindDiagnostics(
+		@"SELECT a.InvoiceId % a.CustomerId AS r FROM sales.InvoiceHeader AS a;", catalog);
+	MADQL3D_CHECK(remainder.count == 0, "integer remainder binds");
+	NSArray<MADQLDiagnostic *> *decimalRemainder = MADQL3DBindDiagnostics(
+		@"SELECT 5.0 % 2 AS r FROM sales.InvoiceHeader;", catalog);
+	MADQL3D_CHECK(MADQLHasDiagnostic(decimalRemainder, @[ @"E_TYPE" ], @"incompatible_types"),
+				  "decimal remainder is refused");
+	NSArray<MADQLDiagnostic *> *badCast = MADQL3DBindDiagnostics(
+		@"SELECT CAST(a.Email AS DATE) AS d FROM web.Customer AS a;", catalog);
+	MADQL3D_CHECK(badCast.count == 0, "text-to-date CAST binds with runtime validation");
+	NSArray<MADQLDiagnostic *> *unsupportedCast = MADQL3DBindDiagnostics(
+		@"SELECT CAST(1.5 AS BOOLEAN) AS b FROM sales.InvoiceHeader;", catalog);
+	MADQL3D_CHECK(MADQLHasDiagnostic(unsupportedCast, @[ @"E_TYPE" ], @"unsupported_cast"),
+				  "unsupported CAST matrix cells are refused statically");
+
+	// Contextual set words remain valid shorthand aliases when not followed by an operand.
+	MADQLStatementParseResult *aliasUnion = MADQLParseStatement(@"SELECT a.InvoiceId union FROM sales.InvoiceHeader AS a;");
+	MADQL3D_CHECK(aliasUnion.succeeded && aliasUnion.statement.rootQuery.selectItems.count == 1 &&
+				  [aliasUnion.statement.rootQuery.selectItems.firstObject.alias.text isEqualToString: @"union"],
+				  "UNION remains a valid shorthand select alias without AS");
+	MADQLStatementParseResult *aliasRelation = MADQLParseStatement(@"SELECT x.InvoiceId FROM sales.InvoiceHeader union;");
+	MADQL3D_CHECK(aliasRelation.succeeded &&
+				  [aliasRelation.statement.rootQuery.fromRelation.alias.text isEqualToString: @"union"],
+				  "UNION remains a valid shorthand relation alias without AS");
+	MADQLStatementParseResult *aliasExcept = MADQLParseStatement(@"SELECT a.InvoiceId FROM sales.InvoiceHeader except;");
+	MADQL3D_CHECK(aliasExcept.succeeded &&
+				  [aliasExcept.statement.rootQuery.fromRelation.alias.text isEqualToString: @"except"],
+				  "EXCEPT remains a valid shorthand relation alias without AS");
+	MADQLStatementParseResult *aliasIntersect = MADQLParseStatement(@"SELECT a.InvoiceId intersect FROM sales.InvoiceHeader AS a;");
+	MADQL3D_CHECK(aliasIntersect.succeeded &&
+				  [aliasIntersect.statement.rootQuery.selectItems.firstObject.alias.text isEqualToString: @"intersect"],
+				  "INTERSECT remains a valid shorthand select alias without AS");
+
+	// Default-schema-qualified catalog lookups: PostgreSQL public tables are captured
+	// unqualified; SQL Server catalogs always carry dbo.
+	MADQLTableInfo *pgInvoices = MADQL3DTable(@"Invoices", @[ @"InvoiceId:Integer", @"AmountCents:Integer" ]);
+	MADQLTableInfo *tdsHeader = [[MADQLTableInfo alloc] initWithName: @"dbo.InvoiceHeader"
+															 fields: @[ [[MADQLFieldInfo alloc] initWithName: @"InvoiceId" typeName: @"Integer" kind: MADQueryValueKindInteger] ]];
+	MADQLTestCatalog *qualificationCatalog = MADQL3DCatalogWithTables(@{
+		@"north": @[ pgInvoices ],
+		@"sales": @[ tdsHeader ],
+	});
+	MADQLSourceDescriptor *pgSource = [[MADQLSourceDescriptor alloc] initWithLogicalName: @"north"
+																			driverToken: @"postgres"
+																				   host: @"127.0.0.1"
+																				   port: 5432
+																			   database: @"d"
+																			   instance: nil
+																			   filePath: nil];
+	MADQLSourceDescriptor *tdsSource = [[MADQLSourceDescriptor alloc] initWithLogicalName: @"sales"
+																			 driverToken: @"sqlserver"
+																					host: @"127.0.0.1"
+																					port: 1433
+																				database: @"d"
+																				instance: nil
+																				filePath: nil];
+	NSDictionary<NSString *, MADQLSourceDescriptor *> *qualificationBindings = @{ @"north": pgSource, @"sales": tdsSource };
+	for (NSString *text in @[
+		@"SELECT i.InvoiceId AS v FROM north.public.Invoices AS i;",
+		@"SELECT i.InvoiceId AS v FROM north.\"public\".\"Invoices\" AS i;",
+		@"SELECT i.InvoiceId AS v FROM sales.InvoiceHeader AS i;",
+		@"SELECT i.InvoiceId AS v FROM sales.dbo.InvoiceHeader AS i;",
+		@"SELECT i.InvoiceId AS v FROM sales.\"dbo\".\"InvoiceHeader\" AS i;",
+	]) {
+		MADQLStatementParseResult *qualified = MADQLParseStatement(text);
+		MADQLBoundStatement *boundQualified = qualified.succeeded
+			? [MADQLBinder bindStatement: qualified.statement bindings: qualificationBindings catalog: qualificationCatalog] : nil;
+		MADQL3D_CHECK(boundQualified != nil && boundQualified.succeeded,
+					  @"explicit default-schema qualification binds against an unqualified catalog name");
+	}
+	MADQLStatementParseResult *wrongSchema = MADQLParseStatement(@"SELECT i.InvoiceId AS v FROM north.private.Invoices AS i;");
+	MADQLBoundStatement *wrongBound = wrongSchema.succeeded
+		? [MADQLBinder bindStatement: wrongSchema.statement bindings: qualificationBindings catalog: qualificationCatalog] : nil;
+	MADQL3D_CHECK(wrongBound == nil || !wrongBound.succeeded,
+				  "a non-default schema qualification does not fall back to the default schema");
+}
+
+static void MADQL3DRunAcceptanceAAndPlanningChecks(void) {
+	NSDictionary<NSString *, NSURL *> *urls = MADQL3DAcceptanceSources();
+	MADQLTestCatalog *catalog = MADQL3DAcceptanceCatalog();
+	NSArray<NSString *> *expectedRows = @[
+		@"101|1|Pen|1000|one@example.test|11|Good",
+		@"101|1|Pen|1000|one@example.test|12|Again",
+		@"101|2|Pad|500|one@example.test|11|Good",
+		@"101|2|Pad|500|one@example.test|12|Again",
+		@"102|1|Ink|2500|two@example.test|NULL|NULL",
+		@"103|1|Clip|700|NULL|NULL|NULL",
+		@"104|1|Box|300|four@example.test|41|Good",
+	];
+	NSString *a2 = @"SELECT s.InvoiceId, s.LineNo, s.Product, s.AmountCents, w.Email, w.ReviewId, w.Review "
+				   @"FROM (SELECT h.InvoiceId, h.CustomerId, r.LineNo, r.Product, r.AmountCents "
+				   @"FROM sales.InvoiceHeader AS h INNER JOIN sales.InvoiceRows AS r ON h.InvoiceId = r.InvoiceId) AS s "
+				   @"LEFT JOIN (SELECT c.CustomerId, c.Email, v.ReviewId, v.Review "
+				   @"FROM web.Customer AS c LEFT JOIN web.Reviews AS v ON c.CustomerId = v.CustomerId) AS w "
+				   @"ON s.CustomerId = w.CustomerId ORDER BY s.InvoiceId, s.LineNo, w.ReviewId;";
+	NSString *a3 = @"WITH SalesLines AS (SELECT h.InvoiceId, h.CustomerId, r.LineNo, r.Product, r.AmountCents "
+				   @"FROM sales.InvoiceHeader AS h INNER JOIN sales.InvoiceRows AS r ON h.InvoiceId = r.InvoiceId), "
+				   @"Feedback AS (SELECT c.CustomerId, c.Email, v.ReviewId, v.Review "
+				   @"FROM web.Customer AS c LEFT JOIN web.Reviews AS v ON c.CustomerId = v.CustomerId) "
+				   @"SELECT s.InvoiceId, s.LineNo, s.Product, s.AmountCents, w.Email, w.ReviewId, w.Review "
+				   @"FROM SalesLines AS s LEFT JOIN Feedback AS w ON s.CustomerId = w.CustomerId "
+				   @"ORDER BY s.InvoiceId, s.LineNo, w.ReviewId;";
+	NSArray<NSString *> *forms = @[ MADQL3DProgramA1(), a2, a3 ];
+	for (NSString *program in forms) {
+		MADQLTestProvider *provider = [[MADQLTestProvider alloc] init];
+		provider.urls = urls;
+		NSError *error = nil;
+		MADQueryResult *result = MADQL3DExecuteCatalog(program, urls, catalog, nil, provider, &error);
+		MADQL3D_CHECK(result != nil, "the acceptance A form succeeds");
+		MADQL3D_CHECK(error == nil, "the acceptance A form leaves no error");
+		if (result != nil) {
+			MADQL3D_EQ(MADQLColumnKeys(result),
+					   (@[ @"InvoiceId", @"LineNo", @"Product", @"AmountCents", @"Email", @"ReviewId", @"Review" ]),
+					   "the acceptance A projection order is stable");
+			MADQL3D_EQ(MADQLRowStringsInOrder(result), expectedRows,
+					   "the acceptance A rows match the independent oracle");
+			MADQL3D_CHECK(result.rowCount == 7, "the join returns seven rows");
+			MADQL3D_CHECK(!MADQLResultHasColumnKey(result, @"CustomerId"), "hidden join keys never leak");
+			MADQL3D_CHECK(provider.connectionCalls <= 4, "direct cross-source joins open bounded connections");
+		}
+	}
+
+	MADQLTestProvider *planProvider = [[MADQLTestProvider alloc] init];
+	planProvider.urls = urls;
+	NSError *error = nil;
+	MADQLStatementParseResult *parsed = MADQLParseStatement(MADQL3DProgramA1());
+	NSDictionary<NSString *, MADQLSourceDescriptor *> *bindings = MADQLBindingsForSources(urls);
+	MADQLBoundStatement *bound = [MADQLBinder bindStatement: parsed.statement bindings: bindings catalog: catalog];
+	MADQL3D_CHECK(bound.succeeded, "direct acceptance A binds");
+	MADQLPlan *plan = MADQLPlanForBoundStatement(bound, nil, &error);
+	MADQL3D_CHECK(plan != nil && error == nil, "the direct acceptance A plan is available");
+	NSUInteger syntheticStages = 0;
+	NSUInteger hiddenColumns = 0;
+	for (MADQLPlanStage *stage in plan.stages ?: @[]) {
+		if (stage.kind == MADQLPlanStageKindSyntheticScan) {
+			syntheticStages++;
+			hiddenColumns += stage.internalColumns.count;
+		}
+		if ([stage.nodeID isEqualToString: bound.rootNodeID]) {
+			MADQL3D_EQ(stage.outputKeys,
+					   (@[ @"InvoiceId", @"LineNo", @"Product", @"AmountCents", @"Email", @"ReviewId", @"Review" ]),
+					   "the plan exposes only public root outputs");
+			MADQL3D_CHECK(![stage.outputKeys containsObject: @"CustomerId"], "the plan root has no hidden keys");
+		}
+	}
+	MADQL3D_CHECK(syntheticStages == 4, "the direct cross-source join plans four source scans");
+	MADQL3D_CHECK(hiddenColumns >= 4, "the synthetic scans report hidden join keys as internal columns");
+
+	MADQueryResult *lineTotal = MADQL3DExecuteCatalog(
+		@"SELECT SUM(r.AmountCents) AS Total FROM sales.InvoiceRows AS r;", urls, catalog, nil, nil, &error);
+	MADQL3D_EQ(MADQLRowStringsInOrder(lineTotal), (@[ @"5000" ]), "the five invoice lines total 5000 cents");
+	MADQueryResult *joinedTotal = MADQL3DExecuteCatalog(
+		@"SELECT SUM(r.AmountCents) AS Total FROM sales.InvoiceHeader AS h "
+		@"INNER JOIN sales.InvoiceRows AS r ON h.InvoiceId = r.InvoiceId "
+		@"LEFT JOIN web.Customer AS c ON h.CustomerId = c.CustomerId "
+		@"LEFT JOIN web.Reviews AS v ON c.CustomerId = v.CustomerId;", urls, catalog, nil, nil, &error);
+	MADQL3D_EQ(MADQLRowStringsInOrder(joinedTotal), (@[ @"6500" ]),
+			   "the seven joined rows total 6500 cents (fan-out at line grain)");
+	MADQueryResult *fanoutDistinct = MADQL3DExecuteCatalog(
+		@"SELECT SUM(AmountCents) AS Correct, SUM(DISTINCT AmountCents) AS Wrong "
+		@"FROM sales.DuplicateLines;", urls, catalog, nil, nil, &error);
+	MADQL3D_EQ(MADQLRowStringsInOrder(fanoutDistinct), (@[ @"2500|1500" ]),
+			   "SUM(DISTINCT) collapses legitimate duplicate prices");
+
+	NSString *onFilter = @"SELECT h.InvoiceId, r.LineNo, r.Product, r.AmountCents, c.Email, v.ReviewId, v.Review "
+						 @"FROM sales.InvoiceHeader AS h INNER JOIN sales.InvoiceRows AS r ON h.InvoiceId = r.InvoiceId "
+						 @"LEFT JOIN web.Customer AS c ON h.CustomerId = c.CustomerId "
+						 @"LEFT JOIN web.Reviews AS v ON c.CustomerId = v.CustomerId AND v.Review = 'Good' "
+						 @"ORDER BY h.InvoiceId, r.LineNo, v.ReviewId;";
+	MADQueryResult *onResult = MADQL3DExecuteCatalog(onFilter, urls, catalog, nil, nil, &error);
+	MADQL3D_CHECK(onResult != nil && onResult.rowCount == 5, "an ON filter preserves unmatched left rows");
+	NSString *whereFilter = @"SELECT h.InvoiceId, r.LineNo, r.Product, r.AmountCents, c.Email, v.ReviewId, v.Review "
+							@"FROM sales.InvoiceHeader AS h INNER JOIN sales.InvoiceRows AS r ON h.InvoiceId = r.InvoiceId "
+							@"LEFT JOIN web.Customer AS c ON h.CustomerId = c.CustomerId "
+							@"LEFT JOIN web.Reviews AS v ON c.CustomerId = v.CustomerId "
+							@"WHERE v.Review = 'Good' ORDER BY h.InvoiceId, r.LineNo, v.ReviewId;";
+	MADQueryResult *whereResult = MADQL3DExecuteCatalog(whereFilter, urls, catalog, nil, nil, &error);
+	MADQL3D_CHECK(whereResult != nil && whereResult.rowCount == 3, "a WHERE filter removes unmatched left rows");
+	if (whereResult != nil) {
+		NSMutableArray<NSString *> *ids = [NSMutableArray array];
+		for (NSArray *row in whereResult.rows) [ids addObject: MADQLCellString(row[0])];
+		MADQL3D_EQ(ids, (@[ @"101", @"101", @"104" ]), "the WHERE filter keeps invoice 101 and 104 rows");
+	}
+	NSString *nullFilter = @"SELECT h.InvoiceId, r.LineNo, r.Product, r.AmountCents, c.Email, v.ReviewId, v.Review "
+						   @"FROM sales.InvoiceHeader AS h INNER JOIN sales.InvoiceRows AS r ON h.InvoiceId = r.InvoiceId "
+						   @"LEFT JOIN web.Customer AS c ON h.CustomerId = c.CustomerId "
+						   @"LEFT JOIN web.Reviews AS v ON c.CustomerId = v.CustomerId "
+						   @"WHERE v.ReviewId IS NULL ORDER BY h.InvoiceId;";
+	MADQueryResult *nullResult = MADQL3DExecuteCatalog(nullFilter, urls, catalog, nil, nil, &error);
+	if (nullResult != nil) {
+		NSMutableArray<NSString *> *ids = [NSMutableArray array];
+		for (NSArray *row in nullResult.rows) [ids addObject: MADQLCellString(row[0])];
+		MADQL3D_EQ(ids, (@[ @"102", @"103" ]), "WHERE v.ReviewId IS NULL selects unmatched rows");
+	}
+
+	MADQueryResult *unaliased = MADQL3DExecuteCatalog(
+		@"SELECT InvoiceHeader.InvoiceId, InvoiceRows.Product FROM sales.InvoiceHeader "
+		@"INNER JOIN sales.InvoiceRows ON InvoiceHeader.InvoiceId = InvoiceRows.InvoiceId "
+		@"WHERE InvoiceHeader.InvoiceId = 101 ORDER BY InvoiceRows.LineNo;",
+		urls, catalog, nil, nil, &error);
+	MADQL3D_CHECK(unaliased != nil, "source.table.column works for unaliased relations");
+	if (unaliased != nil) {
+		MADQL3D_EQ(MADQLRowStringsInOrder(unaliased), (@[ @"101|Pen", @"101|Pad" ]),
+				   "unaliased source-qualified references resolve");
+	}
+	MADQueryResult *implicitAlias = MADQL3DExecuteCatalog(
+		@"SELECT h.InvoiceId, r.Product FROM sales.InvoiceHeader h "
+		@"INNER JOIN sales.InvoiceRows r ON h.InvoiceId = r.InvoiceId "
+		@"WHERE h.InvoiceId = 102;", urls, catalog, nil, nil, &error);
+	MADQL3D_EQ(MADQLRowStringsInOrder(implicitAlias), (@[ @"102|Ink" ]), "aliases without AS work");
+	MADQueryResult *quoted = MADQL3DExecuteCatalog(
+		@"SELECT h.""InvoiceId"" FROM sales.""InvoiceHeader"" AS h WHERE h.""InvoiceId"" = 104;",
+		urls, catalog, nil, nil, &error);
+	MADQL3D_EQ(MADQLRowStringsInOrder(quoted), (@[ @"104" ]), "quoted identifiers bind exactly");
+	MADQueryResult *selfJoin = MADQL3DExecuteCatalog(
+		@"SELECT a.InvoiceId, b.InvoiceId AS Other FROM sales.InvoiceHeader AS a "
+		@"INNER JOIN sales.InvoiceHeader AS b ON a.InvoiceId = b.InvoiceId + 1 "
+		@"WHERE a.InvoiceId <= 103 ORDER BY a.InvoiceId;", urls, catalog, nil, nil, &error);
+	MADQL3D_EQ(MADQLRowStringsInOrder(selfJoin), (@[ @"102|101", @"103|102" ]), "self-join aliases resolve per scope");
+	NSArray<MADQLDiagnostic *> *ambiguous = MADQL3DBindDiagnostics(
+		@"SELECT CustomerId FROM sales.InvoiceHeader AS h "
+		@"INNER JOIN web.Customer AS c ON h.CustomerId = c.CustomerId;", catalog);
+	MADQL3D_CHECK(MADQLHasDiagnostic(ambiguous, @[ @"E_FIELD" ], @"ambiguous_field"),
+				  "an ambiguous bare column is refused");
+	NSArray<MADQLDiagnostic *> *wrongScope = MADQL3DBindDiagnostics(
+		@"SELECT h.InvoiceId, w.Review FROM sales.InvoiceHeader AS h LEFT JOIN web.Customer AS w ON h.CustomerId = w.CustomerId;",
+		catalog);
+	MADQL3D_CHECK(wrongScope.count > 0, "a cross-scope field reference is refused");
+}
+
+static void MADQL3DRunSetOperationAndExpressionChecks(void) {
+	NSDictionary<NSString *, NSURL *> *urls = MADQL3DAcceptanceSources();
+	MADQLTestCatalog *catalog = MADQL3DAcceptanceCatalog();
+	NSError *error = nil;
+	NSString *grouped = @"WITH AllSales AS ("
+		@"SELECT 'North' AS Region, InvoiceId, AmountCents FROM north.Invoices "
+		@"UNION ALL SELECT 'South' AS Region, InvoiceId, AmountCents FROM south.Invoices "
+		@"UNION ALL SELECT 'West' AS Region, InvoiceId, AmountCents FROM west.Invoices) "
+		@"SELECT Region, COUNT(*) AS InvoiceCount, COUNT(AmountCents) AS PricedCount, SUM(AmountCents) AS TotalCents "
+		@"FROM AllSales GROUP BY Region ORDER BY Region;";
+	MADQueryResult *groupedResult = MADQL3DExecuteCatalog(grouped, urls, catalog, nil, nil, &error);
+	MADQL3D_CHECK(groupedResult != nil, "acceptance B grouped UNION ALL succeeds");
+	MADQL3D_EQ(MADQLRowStringsInOrder(groupedResult),
+			   (@[ @"North|3|2|3000", @"South|3|2|1500", @"West|3|3|1750" ]),
+			   "regional counts, priced counts and exact totals match");
+
+	NSString *unionDistinct = @"SELECT InvoiceId, AmountCents FROM north.Invoices "
+		@"UNION SELECT InvoiceId, AmountCents FROM south.Invoices "
+		@"UNION SELECT InvoiceId, AmountCents FROM west.Invoices ORDER BY InvoiceId;";
+	MADQueryResult *distinctResult = MADQL3DExecuteCatalog(unionDistinct, urls, catalog, nil, nil, &error);
+	MADQL3D_EQ(MADQLRowStringsInOrder(distinctResult),
+			   (@[ @"1|1000", @"2|2000", @"3|NULL", @"4|500", @"5|0", @"6|-250" ]),
+			   "UNION removes duplicate rows and keeps NULL distinct");
+	NSString *unionAll = @"SELECT InvoiceId, AmountCents FROM north.Invoices "
+		@"UNION ALL SELECT InvoiceId, AmountCents FROM south.Invoices "
+		@"UNION ALL SELECT InvoiceId, AmountCents FROM west.Invoices ORDER BY InvoiceId;";
+	MADQueryResult *allResult = MADQL3DExecuteCatalog(unionAll, urls, catalog, nil, nil, &error);
+	MADQL3D_CHECK(allResult != nil && allResult.rowCount == 9, "UNION ALL preserves all nine rows");
+	MADQueryResult *distinctSum = MADQL3DExecuteCatalog(
+		@"SELECT SUM(AmountCents) AS Total FROM (SELECT InvoiceId, AmountCents FROM north.Invoices "
+		@"UNION SELECT InvoiceId, AmountCents FROM south.Invoices "
+		@"UNION SELECT InvoiceId, AmountCents FROM west.Invoices) AS u;", urls, catalog, nil, nil, &error);
+	MADQL3D_EQ(MADQLRowStringsInOrder(distinctSum), (@[ @"3250" ]), "the UNION remains total 3250 cents");
+	MADQueryResult *allSum = MADQL3DExecuteCatalog(
+		@"SELECT SUM(AmountCents) AS Total FROM (SELECT InvoiceId, AmountCents FROM north.Invoices "
+		@"UNION ALL SELECT InvoiceId, AmountCents FROM south.Invoices "
+		@"UNION ALL SELECT InvoiceId, AmountCents FROM west.Invoices) AS u;", urls, catalog, nil, nil, &error);
+	MADQL3D_EQ(MADQLRowStringsInOrder(allSum), (@[ @"6250" ]), "the UNION ALL remains total 6250 cents");
+	MADQueryResult *intersect = MADQL3DExecuteCatalog(
+		@"SELECT InvoiceId, AmountCents FROM north.Invoices INTERSECT "
+		@"SELECT InvoiceId, AmountCents FROM south.Invoices ORDER BY InvoiceId;", urls, catalog, nil, nil, &error);
+	MADQL3D_EQ(MADQLRowStringsInOrder(intersect), (@[ @"1|1000", @"3|NULL" ]), "INTERSECT matches NULL positions");
+	MADQueryResult *except = MADQL3DExecuteCatalog(
+		@"SELECT InvoiceId, AmountCents FROM north.Invoices EXCEPT "
+		@"SELECT InvoiceId, AmountCents FROM south.Invoices ORDER BY InvoiceId;", urls, catalog, nil, nil, &error);
+	MADQL3D_EQ(MADQLRowStringsInOrder(except), (@[ @"2|2000" ]), "EXCEPT removes matching rows");
+	MADQueryResult *precedence = MADQL3DExecuteCatalog(
+		@"SELECT 1 AS v FROM north.Invoices WHERE InvoiceId = 1 "
+		@"UNION SELECT 2 AS v FROM north.Invoices WHERE InvoiceId = 1 "
+		@"INTERSECT SELECT 2 AS v FROM north.Invoices WHERE InvoiceId = 1 ORDER BY v;",
+		urls, catalog, nil, nil, &error);
+	MADQL3D_EQ(MADQLRowStringsInOrder(precedence), (@[ @"1", @"2" ]), "INTERSECT binds more tightly than UNION");
+	MADQueryResult *parens = MADQL3DExecuteCatalog(
+		@"(SELECT 1 AS v FROM north.Invoices WHERE InvoiceId = 1 UNION SELECT 2 AS v FROM north.Invoices WHERE InvoiceId = 1) "
+		@"INTERSECT SELECT 2 AS v FROM north.Invoices WHERE InvoiceId = 1 ORDER BY v;",
+		urls, catalog, nil, nil, &error);
+	MADQL3D_EQ(MADQLRowStringsInOrder(parens), (@[ @"2" ]), "parentheses override compound precedence");
+
+	MADQueryResult *mixed = MADQL3DExecuteCatalog(
+		@"SELECT CAST('1.5' AS DECIMAL(10,1)) AS v FROM north.Invoices WHERE InvoiceId = 1 "
+		@"UNION ALL SELECT CAST('1.50' AS DECIMAL(10,2)) AS v FROM north.Invoices WHERE InvoiceId = 1 "
+		@"UNION ALL SELECT 2 AS v FROM north.Invoices WHERE InvoiceId = 1 ORDER BY v;",
+		urls, catalog, nil, nil, &error);
+	MADQL3D_CHECK(mixed != nil, "mixed integer and decimal compound columns succeed");
+	if (mixed != nil) {
+		MADQL3D_EQ(MADQLRowStringsInOrder(mixed), (@[ @"1.50", @"1.50", @"2.00" ]),
+				   "mixed scales convert to one exact declared scale");
+		MADQL3D_CHECK(mixed.columns[0].kind == MADQueryValueKindNumber && mixed.columns[0].scale == 2,
+					  "the compound output has the common decimal scale");
+	}
+	MADQueryResult *equalSpellings = MADQL3DExecuteCatalog(
+		@"SELECT CAST('1.0' AS DECIMAL(10,1)) AS v FROM north.Invoices WHERE InvoiceId = 1 "
+		@"UNION SELECT CAST('1.00' AS DECIMAL(10,2)) AS v FROM north.Invoices WHERE InvoiceId = 1;",
+		urls, catalog, nil, nil, &error);
+	MADQL3D_EQ(MADQLRowStringsInOrder(equalSpellings), (@[ @"1.00" ]),
+			   "UNION deduplicates equal decimal values at one scale");
+	MADQueryResult *texts = MADQL3DExecuteCatalog(
+		@"SELECT CAST(NULL AS TEXT) AS v FROM north.Invoices WHERE InvoiceId = 1 "
+		@"UNION ALL SELECT '' FROM north.Invoices WHERE InvoiceId = 1 "
+		@"UNION ALL SELECT '0' FROM north.Invoices WHERE InvoiceId = 1 "
+		@"UNION ALL SELECT 'NULL' FROM north.Invoices WHERE InvoiceId = 1 "
+		@"UNION ALL SELECT 'a' FROM north.Invoices WHERE InvoiceId = 1 "
+		@"UNION ALL SELECT 'A' FROM north.Invoices WHERE InvoiceId = 1 "
+		@"UNION ALL SELECT ' x ' FROM north.Invoices WHERE InvoiceId = 1 "
+		@"UNION ALL SELECT 'x' FROM north.Invoices WHERE InvoiceId = 1;",
+		urls, catalog, nil, nil, &error);
+	if (texts != nil) {
+		MADQL3D_CHECK(texts.rowCount == 8, "NULL, empty text, zero text and case variants remain distinct");
+		NSUInteger nullCount = 0, textNullCount = 0, emptyCount = 0;
+		NSMutableArray<NSString *> *values = [NSMutableArray array];
+		for (NSArray *row in texts.rows) {
+			id value = row[0];
+			[values addObject: MADQLCellString(value)];
+			if (value == [NSNull null]) nullCount++;
+			else if ([value isKindOfClass: [NSString class]] && [value isEqualToString: @"NULL"]) textNullCount++;
+			else if ([value isKindOfClass: [NSString class]] && [value length] == 0) emptyCount++;
+		}
+		MADQL3D_CHECK(nullCount == 1 && textNullCount == 1 && emptyCount == 1,
+					  "SQL NULL, empty text and the text 'NULL' stay distinct");
+		MADQL3D_CHECK([values containsObject: @"0"] && [values containsObject: @" x "] &&
+					  [values containsObject: @"a"] && [values containsObject: @"A"],
+					  "text values are not trimmed, stringified or case-folded");
+	}
+	MADQueryResult *emptyArm = MADQL3DExecuteCatalog(
+		@"SELECT InvoiceId FROM north.Invoices WHERE InvoiceId = 999 "
+		@"UNION ALL SELECT InvoiceId FROM north.Invoices WHERE InvoiceId = 1;",
+		urls, catalog, nil, nil, &error);
+	MADQL3D_EQ(MADQLRowStringsInOrder(emptyArm), (@[ @"1" ]), "an empty compound arm contributes no rows");
+	MADQueryResult *duplicates = MADQL3DExecuteCatalog(
+		@"SELECT InvoiceId FROM north.Invoices "
+		@"UNION ALL SELECT InvoiceId FROM north.Invoices ORDER BY InvoiceId;",
+		urls, catalog, nil, nil, &error);
+	MADQL3D_CHECK(duplicates != nil && duplicates.rowCount == 6, "UNION ALL keeps duplicate rows within and across arms");
+
+	NSString *profitability = @"WITH Margins AS ("
+		@"SELECT l.CustomerId, SUM(l.Qty * (l.UnitCents - p.CostCents)) AS MarginCents "
+		@"FROM sales.Lines AS l INNER JOIN catalog.Products AS p ON l.ProductId = p.ProductId GROUP BY l.CustomerId), "
+		@"Costs AS (SELECT e.CustomerId, SUM(e.ExpenseCents) AS ExpenseCents FROM finance.Expenses AS e GROUP BY e.CustomerId), "
+		@"Profits AS (SELECT m.CustomerId, m.MarginCents - COALESCE(c.ExpenseCents, 0) AS ProfitCents "
+		@"FROM Margins AS m LEFT JOIN Costs AS c ON m.CustomerId = c.CustomerId) "
+		@"SELECT CustomerId, ProfitCents, CASE WHEN ProfitCents > 0 THEN 'Profit' "
+		@"WHEN ProfitCents = 0 THEN 'Even' ELSE 'Loss' END AS Outcome FROM Profits ORDER BY CustomerId;";
+	MADQueryResult *profitResult = MADQL3DExecuteCatalog(profitability, urls, catalog, nil, nil, &error);
+	MADQL3D_CHECK(profitResult != nil, "acceptance C1 profitability succeeds");
+	MADQL3D_EQ(MADQLRowStringsInOrder(profitResult),
+			   (@[ @"1|900|Profit", @"2|0|Even", @"3|-100|Loss" ]),
+			   "acceptance C1 margins, zero and loss match");
+	MADQL3D_EQ(@(profitResult.columns[1].kind), @(MADQueryValueKindNumber), "ProfitCents stays exact Number");
+	MADQueryResult *profitTotal = MADQL3DExecuteCatalog(
+		@"SELECT SUM(ProfitCents) AS Total FROM (WITH Margins AS ("
+		@"SELECT l.CustomerId, SUM(l.Qty * (l.UnitCents - p.CostCents)) AS MarginCents "
+		@"FROM sales.Lines AS l INNER JOIN catalog.Products AS p ON l.ProductId = p.ProductId GROUP BY l.CustomerId), "
+		@"Costs AS (SELECT e.CustomerId, SUM(e.ExpenseCents) AS ExpenseCents FROM finance.Expenses AS e GROUP BY e.CustomerId) "
+		@"SELECT m.CustomerId, m.MarginCents - COALESCE(c.ExpenseCents, 0) AS ProfitCents "
+		@"FROM Margins AS m LEFT JOIN Costs AS c ON m.CustomerId = c.CustomerId) AS p;",
+		urls, catalog, nil, nil, &error);
+	MADQL3D_EQ(MADQLRowStringsInOrder(profitTotal), (@[ @"800" ]), "the profitability total is 800 cents");
+
+	NSString *parameterized = @"PARAMETER minimumProfit INTEGER; "
+		@"WITH Margins AS (SELECT l.CustomerId, SUM(l.Qty * (l.UnitCents - p.CostCents)) AS MarginCents "
+		@"FROM sales.Lines AS l INNER JOIN catalog.Products AS p ON l.ProductId = p.ProductId GROUP BY l.CustomerId), "
+		@"Costs AS (SELECT e.CustomerId, SUM(e.ExpenseCents) AS ExpenseCents FROM finance.Expenses AS e GROUP BY e.CustomerId), "
+		@"Profits AS (SELECT m.CustomerId, m.MarginCents - COALESCE(c.ExpenseCents, 0) AS ProfitCents "
+		@"FROM Margins AS m LEFT JOIN Costs AS c ON m.CustomerId = c.CustomerId) "
+		@"SELECT CustomerId, ProfitCents FROM Profits WHERE ProfitCents >= :minimumProfit ORDER BY CustomerId;";
+	MADQLExecutionOptions *zeroOptions = [[MADQLExecutionOptions alloc] init];
+	zeroOptions.parameterValues = @{ @"minimumProfit": @0 };
+	MADQueryResult *zeroResult = MADQL3DExecuteCatalog(parameterized, urls, catalog, zeroOptions, nil, &error);
+	MADQL3D_EQ(MADQLRowStringsInOrder(zeroResult), (@[ @"1|900", @"2|0" ]), "zero admits customers 1 and 2");
+	MADQLExecutionOptions *oneOptions = [[MADQLExecutionOptions alloc] init];
+	oneOptions.parameterValues = @{ @"minimumProfit": @1 };
+	MADQueryResult *oneResult = MADQL3DExecuteCatalog(parameterized, urls, catalog, oneOptions, nil, &error);
+	MADQL3D_EQ(MADQLRowStringsInOrder(oneResult), (@[ @"1|900" ]), "one admits only customer 1");
+	MADQLTestProvider *missingProvider = [[MADQLTestProvider alloc] init];
+	missingProvider.urls = urls;
+	error = nil;
+	MADQueryResult *missingResult = MADQL3DExecuteCatalog(parameterized, urls, catalog, nil, missingProvider, &error);
+	MADQL3D_CHECK(missingResult == nil && error != nil, "a missing parameter fails before execution");
+	MADQL3D_CHECK(missingProvider.connectionCalls == 0, "missing parameter validation opens no source connection");
+
+	MADQueryResult *aggregates = MADQL3DExecuteCatalog(
+		@"SELECT COUNT(*) AS c, COUNT(AmountCents) AS n, SUM(AmountCents) AS s, AVG(AmountCents) AS a, "
+		@"MIN(AmountCents) AS mn, MAX(AmountCents) AS mx FROM north.Invoices WHERE InvoiceId = 999;",
+		urls, catalog, nil, nil, &error);
+	MADQL3D_EQ(MADQLRowStringsInOrder(aggregates), (@[ @"0|0|NULL|NULL|NULL|NULL" ]),
+			   "empty aggregates return zero counts and NULL for the rest");
+	MADQueryResult *allNull = MADQL3DExecuteCatalog(
+		@"SELECT COUNT(*) AS c, COUNT(AmountCents) AS n, SUM(AmountCents) AS s FROM south.Invoices WHERE InvoiceId = 3;",
+		urls, catalog, nil, nil, &error);
+	MADQL3D_EQ(MADQLRowStringsInOrder(allNull), (@[ @"1|0|NULL" ]), "all-NULL aggregates skip NULL values");
+	MADQueryResult *distinctAggregate = MADQL3DExecuteCatalog(
+		@"SELECT SUM(DISTINCT x) AS s, COUNT(DISTINCT x) AS c FROM ("
+		@"SELECT 10 AS x FROM north.Invoices WHERE InvoiceId = 1 "
+		@"UNION ALL SELECT CAST('10.00' AS DECIMAL(10,2)) AS x FROM north.Invoices WHERE InvoiceId = 1 "
+		@"UNION ALL SELECT CAST(NULL AS DECIMAL(10,2)) AS x FROM north.Invoices WHERE InvoiceId = 1) AS u;",
+		urls, catalog, nil, nil, &error);
+	MADQL3D_EQ(MADQLRowStringsInOrder(distinctAggregate), (@[ @"10.00|1" ]),
+			   "DISTINCT aggregates compare numeric values and skip NULL");
+
+	NSString *expressionQuery =
+		@"SELECT ABS(-5) AS A, CEILING(1.20) AS C, FLOOR(-1.20) AS F, "
+		@"ROUND(2.345, 2) AS R, ROUND(-2.345, 2) AS RN, ROUND(2.5, 0) AS RT, ROUND(-2.5, 0) AS RTN, "
+		@"ROUND(125, -1) AS RI, CAST(12.00 AS INTEGER) AS CI, CAST(CAST('12.5' AS DECIMAL(10,1)) AS TEXT) AS CT, "
+		@"CAST('TRUE' AS BOOLEAN) AS CB, CAST('2026-01-02' AS DATE) AS CD, "
+		@"CAST('2026-01-02 03:04:05' AS TIMESTAMP) AS CTS, UPPER('abcé') AS U, LOWER('ABCÉ') AS L, "
+		@"TRIM('  x  ') AS T, LENGTH('a😀b') AS LEN, SUBSTRING('a😀bc', 2, 2) AS SUB, "
+		@"SUBSTRING('a😀bc', 2) AS SUB2, SUBSTRING('a😀bc', 3, 0) AS SUB0, "
+		@"NULLIF(5, 5) AS N1, NULLIF(5, 6) AS N2, NULLIF(CAST('1.0' AS DECIMAL(10,1)), CAST('1.00' AS DECIMAL(10,2))) AS N3, "
+		@"7 % 3 AS M1, -7 % 3 AS M2, 7 % -3 AS M3, 5 + 2 * 3 AS P, "
+		@"CASE WHEN FALSE THEN 1 / 0 ELSE 7 END AS SC, COALESCE(7, 1 / 0) AS CS, "
+		@"CAST('99999999999999999999999999999999999999' AS DECIMAL(38,0)) AS BIG, "
+		@"CAST('0.00000000000000000000000000000000000001' AS DECIMAL(38,38)) AS TINY, "
+		@"ROUND(5, 20) AS R20, ROUND(5, -20) AS RM20 "
+		@"FROM north.Invoices WHERE InvoiceId = 1;";
+	MADQueryResult *exprResult = MADQL3DExecuteCatalog(expressionQuery, urls, catalog, nil, nil, &error);
+	MADQL3D_CHECK(exprResult != nil, "the exact scalar expression query succeeds");
+	if (exprResult != nil) {
+		NSArray *row = exprResult.rows.firstObject;
+		MADQL3D_EQ(MADQLCellString(row[0]), @"5", "ABS(-5) is 5");
+		MADQL3D_EQ(MADQLCellString(row[1]), @"2", "CEILING(1.20) is exact 2");
+		MADQL3D_EQ(MADQLCellString(row[2]), @"-2", "FLOOR(-1.20) is exact -2");
+		MADQL3D_EQ(MADQLCellString(row[3]), @"2.350", "ROUND rounds the positive tie away from zero at the declared scale");
+		MADQL3D_EQ(MADQLCellString(row[4]), @"-2.350", "ROUND rounds the negative tie away from zero at the declared scale");
+		MADQL3D_EQ(MADQLCellString(row[5]), @"3.0", "ROUND(2.5, 0) is 3 at the declared scale");
+		MADQL3D_EQ(MADQLCellString(row[6]), @"-3.0", "ROUND(-2.5, 0) is -3 at the declared scale");
+		MADQL3D_EQ(MADQLCellString(row[7]), @"130", "ROUND(125, -1) rounds to tens");
+		MADQL3D_EQ(MADQLCellString(row[8]), @"12", "exact integral decimal casts to INTEGER");
+		MADQL3D_EQ(MADQLCellString(row[9]), @"12.5", "decimal-to-text cast keeps deterministic text");
+		MADQL3D_CHECK([row[10] isKindOfClass: [NSNumber class]] && [row[10] boolValue] == YES,
+					  "text TRUE casts to BOOLEAN");
+		MADQL3D_EQ(MADQLCellString(row[11]), @"2026-01-02", "date cast keeps canonical text");
+		MADQL3D_EQ(MADQLCellString(row[12]), @"2026-01-02T03:04:05", "timestamp cast canonicalizes text");
+		MADQL3D_EQ(MADQLCellString(row[13]), @"ABCé", "UPPER folds ASCII only");
+		MADQL3D_EQ(MADQLCellString(row[14]), @"abcÉ", "LOWER folds ASCII only");
+		MADQL3D_EQ(MADQLCellString(row[15]), @"x", "TRIM removes U+0020 at both ends");
+		MADQL3D_EQ(MADQLCellString(row[16]), @"3", "LENGTH counts Unicode scalar values");
+		MADQL3D_EQ(MADQLCellString(row[17]), @"😀b", "SUBSTRING uses one-based scalar positions");
+		MADQL3D_EQ(MADQLCellString(row[18]), @"😀bc", "SUBSTRING without length runs to the end");
+		MADQL3D_EQ(MADQLCellString(row[19]), @"", "zero-length SUBSTRING returns empty text");
+		MADQL3D_CHECK(row[20] == [NSNull null], "NULLIF equal values returns NULL");
+		MADQL3D_EQ(MADQLCellString(row[21]), @"5", "NULLIF unequal values returns the first value");
+		MADQL3D_CHECK(row[22] == [NSNull null], "NULLIF compares decimals by value");
+		MADQL3D_EQ(MADQLCellString(row[23]), @"1", "positive remainder");
+		MADQL3D_EQ(MADQLCellString(row[24]), @"-1", "negative remainder keeps the dividend sign");
+		MADQL3D_EQ(MADQLCellString(row[25]), @"1", "remainder truncates toward zero");
+		MADQL3D_EQ(MADQLCellString(row[26]), @"11", "arithmetic precedence");
+		MADQL3D_EQ(MADQLCellString(row[27]), @"7.000000", "CASE does not evaluate the unchosen invalid branch");
+		MADQL3D_EQ(MADQLCellString(row[28]), @"7.000000", "COALESCE short-circuits invalid later arguments");
+		MADQL3D_EQ(MADQLCellString(row[29]), @"99999999999999999999999999999999999999",
+				   "38-digit exact integer remains exact");
+		MADQL3D_EQ(MADQLCellString(row[30]), @"0.00000000000000000000000000000000000001",
+				   "38 fractional places remain exact");
+		MADQL3D_EQ(MADQLCellString(row[31]), @"5", "ROUND integer with large positive digit count is unchanged");
+		MADQL3D_EQ(MADQLCellString(row[32]), @"0", "ROUND integer with large negative digit count is zero");
+	}
+
+	NSArray<NSDictionary<NSString *, NSString *> *> *failures = @[
+		@{ @"q": @"SELECT ABS(-9223372036854775808) AS x FROM north.Invoices WHERE InvoiceId = 1;", @"code": @"E_UNREPRESENTABLE" },
+		@{ @"q": @"SELECT 9223372036854775807 + 1 AS x FROM north.Invoices WHERE InvoiceId = 1;", @"code": @"E_UNREPRESENTABLE" },
+		@{ @"q": @"SELECT 7 / 0 AS x FROM north.Invoices WHERE InvoiceId = 1;", @"code": @"E_UNREPRESENTABLE" },
+		@{ @"q": @"SELECT 7 % 0 AS x FROM north.Invoices WHERE InvoiceId = 1;", @"code": @"E_UNREPRESENTABLE" },
+		@{ @"q": @"SELECT CAST(12.5 AS INTEGER) AS x FROM north.Invoices WHERE InvoiceId = 1;", @"code": @"E_UNREPRESENTABLE" },
+		@{ @"q": @"SELECT CAST('12x' AS INTEGER) AS x FROM north.Invoices WHERE InvoiceId = 1;", @"code": @"E_UNREPRESENTABLE" },
+		@{ @"q": @"SELECT CAST('2026-02-30' AS DATE) AS x FROM north.Invoices WHERE InvoiceId = 1;", @"code": @"E_UNREPRESENTABLE" },
+		@{ @"q": @"SELECT CAST(2 AS BOOLEAN) AS x FROM north.Invoices WHERE InvoiceId = 1;", @"code": @"E_UNREPRESENTABLE" },
+		@{ @"q": @"SELECT CAST('12.34' AS DECIMAL(3,2)) AS x FROM north.Invoices WHERE InvoiceId = 1;", @"code": @"E_UNREPRESENTABLE" },
+		@{ @"q": @"SELECT CAST('1.25' AS DECIMAL(10,1)) AS x FROM north.Invoices WHERE InvoiceId = 1;", @"code": @"E_UNREPRESENTABLE" },
+		@{ @"q": @"SELECT SUBSTRING('abc', 0, 1) AS x FROM north.Invoices WHERE InvoiceId = 1;", @"code": @"E_TYPE" },
+		@{ @"q": @"SELECT SUBSTRING('abc', 1, -1) AS x FROM north.Invoices WHERE InvoiceId = 1;", @"code": @"E_TYPE" },
+	];
+	for (NSDictionary<NSString *, NSString *> *entry in failures) {
+		error = nil;
+		MADQueryResult *result = MADQL3DExecuteCatalog(entry[@"q"], urls, catalog, nil, nil, &error);
+		MADQL3D_CHECK(result == nil && error != nil, "the invalid expression is refused");
+		if (error != nil) {
+			MADQL3D_EQ(error.userInfo[MADQLDiagnosticCodeErrorKey], entry[@"code"],
+					   "the refusal uses the expected diagnostic code");
+		}
+	}
+
+	MADQueryResult *minRemainder = MADQL3DExecuteCatalog(
+		@"SELECT (-9223372036854775808) % -1 AS r, -7 % 3 AS n FROM north.Invoices WHERE InvoiceId = 1;",
+		urls, catalog, nil, nil, &error);
+	MADQL3D_EQ(MADQLRowStringsInOrder(minRemainder), (@[ @"0|-1" ]),
+			   "minimum integer remainder and sign follow truncation toward zero");
+
+	MADQueryResult *textData = MADQL3DExecuteCatalog(
+		@"SELECT Id, LENGTH(Body) AS l, UPPER(Body) AS u, SUBSTRING(Body, 2, 1) AS s, TRIM(Body) AS t "
+		@"FROM finance.TextData ORDER BY Id;", urls, catalog, nil, nil, &error);
+	MADQL3D_CHECK(textData != nil, "text scalar functions read stored data");
+	if (textData != nil && textData.rowCount == 3) {
+		NSArray *row0 = textData.rows[0];
+		MADQL3D_EQ(MADQLCellString(row0[1]), @"3", "LENGTH counts a scalar inside embedded-NUL text");
+		NSArray *row1 = textData.rows[1];
+		MADQL3D_EQ(MADQLCellString(row1[4]), @"tab\t", "TRIM preserves tabs (only U+0020 is trimmed)");
+		NSArray *row2 = textData.rows[2];
+		MADQL3D_EQ(MADQLCellString(row2[1]), @"1", "LENGTH of a precomposed scalar is one");
+	}
+
+	MADQLExecutionOptions *limitOptions = [[MADQLExecutionOptions alloc] init];
+	limitOptions.maximumRows = 5;
+	error = nil;
+	MADQueryResult *limited = MADQL3DExecuteCatalog(unionAll, urls, catalog, limitOptions, nil, &error);
+	MADQL3D_CHECK(limited == nil && error != nil, "a compound result over the row budget is refused");
+	if (error != nil) {
+		MADQL3D_EQ(error.userInfo[MADQLDiagnosticCodeErrorKey], @"E_LIMIT", "row budget refusal keeps E_LIMIT");
+	}
+	limitOptions.maximumRows = 9;
+	error = nil;
+	MADQueryResult *atLimit = MADQL3DExecuteCatalog(unionAll, urls, catalog, limitOptions, nil, &error);
+	MADQL3D_CHECK(atLimit != nil && atLimit.rowCount == 9, "the exact compound row budget succeeds");
+
+	NSURL *brokenWest = MADQLCreateSQLiteFile(@"stage3d-broken-west.sqlite3", @[
+		@"CREATE TABLE Other(Id INTEGER);",
+	]);
+	NSMutableDictionary<NSString *, NSURL *> *brokenURLs = [urls mutableCopy];
+	brokenURLs[@"west"] = brokenWest;
+	NSSet<NSString *> *before = MADQLTemporaryEntryNames();
+	error = nil;
+	MADQueryResult *broken = MADQL3DExecuteCatalog(unionDistinct, brokenURLs, catalog, nil, nil, &error);
+	MADQL3D_CHECK(broken == nil && error != nil, "a failing final compound arm fails the whole query");
+	if (error != nil) {
+		MADQL3D_EQ(error.userInfo[MADQLDiagnosticCodeErrorKey], @"E_SOURCE", "the final-arm failure is E_SOURCE");
+	}
+	for (NSString *name in MADQLNewTemporaryEntryNames(before, MADQLTemporaryEntryNames())) {
+		MADQL3D_CHECK(![name hasPrefix: @"mad-run-"], "a failed compound query removes its workspace");
+	}
+
+	// NULL-literal arms adopt their sibling's known type at runtime on either side.
+	MADQueryResult *nullLeft = MADQL3DExecuteCatalog(
+		@"SELECT NULL AS v FROM north.Invoices WHERE InvoiceId = 1 "
+		@"UNION SELECT 1 AS v FROM north.Invoices WHERE InvoiceId = 1 ORDER BY v;",
+		urls, catalog, nil, nil, &error);
+	MADQL3D_EQ(MADQLRowStringsInOrder(nullLeft), (@[ @"1", @"NULL" ]), "NULL literal on the left adopts the integer type");
+	MADQueryResult *nullRight = MADQL3DExecuteCatalog(
+		@"SELECT 1 AS v FROM north.Invoices WHERE InvoiceId = 1 "
+		@"UNION ALL SELECT NULL AS v FROM north.Invoices WHERE InvoiceId = 1 ORDER BY v;",
+		urls, catalog, nil, nil, &error);
+	MADQL3D_EQ(MADQLRowStringsInOrder(nullRight), (@[ @"1", @"NULL" ]), "NULL literal on the right adopts the integer type");
+	MADQueryResult *nullDecimal = MADQL3DExecuteCatalog(
+		@"SELECT NULL AS v FROM north.Invoices WHERE InvoiceId = 1 "
+		@"UNION SELECT CAST('1.50' AS DECIMAL(10,2)) AS v FROM north.Invoices WHERE InvoiceId = 1 ORDER BY v;",
+		urls, catalog, nil, nil, &error);
+	MADQL3D_EQ(MADQLRowStringsInOrder(nullDecimal), (@[ @"1.50", @"NULL" ]), "NULL literal adopts the decimal type and scale");
+	MADQueryResult *nullText = MADQL3DExecuteCatalog(
+		@"SELECT NULL AS v FROM north.Invoices WHERE InvoiceId = 1 "
+		@"UNION SELECT CAST('x' AS TEXT) AS v FROM north.Invoices WHERE InvoiceId = 1 ORDER BY v;",
+		urls, catalog, nil, nil, &error);
+	MADQL3D_EQ(MADQLRowStringsInOrder(nullText), (@[ @"x", @"NULL" ]), "NULL literal adopts the text type");
+
+	// Offset-aware TIMESTAMPTZ comparisons are refused in compound membership/order.
+	error = nil;
+	MADQueryResult *offsetCompound = MADQL3DExecuteCatalog(
+		@"SELECT CAST('2026-01-02T03:04:05+02:00' AS TIMESTAMPTZ) AS v FROM north.Invoices WHERE InvoiceId = 1 "
+		@"UNION SELECT CAST('2026-01-02T01:04:05Z' AS TIMESTAMPTZ) AS v FROM north.Invoices WHERE InvoiceId = 1;",
+		urls, catalog, nil, nil, &error);
+	MADQL3D_CHECK(offsetCompound == nil && error != nil &&
+				  [error.userInfo[MADQLDiagnosticCodeErrorKey] isEqualToString: @"E_UNSUPPORTED"] &&
+				  [error.userInfo[MADQLReasonErrorKey] isEqualToString: @"temporal_offset_comparison"],
+				  "offset-aware TIMESTAMPTZ compound queries are refused rather than compared as text");
+}
+
 static void testParserAndIdentifierHelpers(void) {
 	MADQLStatement *explicit = MADQLParseExpectSuccess(MADQLExplicitProgram());
 	MAD_PASS(explicit != nil, "the explicit program returns a statement");
@@ -3156,6 +4003,19 @@ static void testExecutorResultWorkspaceBudgetAndCleanup(void) {
 	}
 }
 
+
+static void testStage3DParserPrinterAndBinder(void) {
+	MADQL3DRunParserPrinterChecks();
+}
+
+static void testStage3DAcceptanceAAndPlanning(void) {
+	MADQL3DRunAcceptanceAAndPlanningChecks();
+}
+
+static void testStage3DSetOperationsExpressionsAndAggregates(void) {
+	MADQL3DRunSetOperationAndExpressionChecks();
+}
+
 MAD_TEST_MAIN("MADQLTests",
 	MAD_TEST(testParserAndIdentifierHelpers),
 	MAD_TEST(testParserGrammarFeatures),
@@ -3186,4 +4046,7 @@ MAD_TEST_MAIN("MADQLTests",
 	MAD_TEST(testTextParameterRejectsInvalidUTF8),
 	MAD_TEST(testQueryStringAtScaleRoundsBinaryArtifacts),
 	MAD_TEST(testExecutorDiskBackedResultRowsPagingAndCleanup),
-	MAD_TEST(testExecutorResultWorkspaceBudgetAndCleanup));
+	MAD_TEST(testExecutorResultWorkspaceBudgetAndCleanup),
+	MAD_TEST(testStage3DParserPrinterAndBinder),
+	MAD_TEST(testStage3DAcceptanceAAndPlanning),
+	MAD_TEST(testStage3DSetOperationsExpressionsAndAggregates));

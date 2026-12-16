@@ -49,3 +49,5 @@ estabilidad de emisión/aplicación canónica y comprobaciones de parámetros/re
 La §5 es la parte que hoy no tiene esa fixture: los archivos complementarios se
 describen aquí a partir de mediciones, y nada falla si la medición deja de ser
 cierta.
+
+Stage 3D añade comprobaciones compartidas de MADQL para uniones directas entre fuentes, consultas compuestas (`UNION ALL`, `UNION`, `INTERSECT`, `EXCEPT`), funciones escalares, `CAST` y resto; pruebas de persistencia para filas de extensión de versión de lenguaje 2 en revisión 5 y rechazo de capacidad por lectores antiguos; aceptación de proceso `CLI/Tests/run-madql-stage3d-tests.py` sobre fixtures SQLite portables; y evidencia de aceptación en vivo con SQL Server 2022, PostgreSQL 17 y MySQL 8.4 para los escenarios A, B y C1, con bases de datos y roles de prueba desechables eliminados después.

@@ -59,6 +59,9 @@ de revisão 5, e das regras de persistência, representabilidade e preservação
 NOT` descrevem o comportamento exigido dos perfis implementados; §8 registra apenas limites e
 decisões remanescentes.
 
+
+**Nota de implementação do Stage 3D.** O `master` atual adiciona junções diretas entre origens nomeadas com paridade em relação às formas aninhadas e `WITH` explícitas, consultas compostas (`UNION ALL`, `UNION`/`UNION DISTINCT`, `INTERSECT`, `EXCEPT`), funções escalares exatas, `CAST` e o resto inteiro com sinal `%`. Documentos que usam essas construções novas gravam a versão de linguagem 2 e declaram a capacidade `madql-extended`; programas somente da versão 1 (incluindo junções diretas, aninhamento, `WITH`, agregações e parâmetros) continuam gravando a versão 1 com `madql-definition`, de modo que leitores antigos os interpretam sem alterações e recusam documentos estendidos antes de qualquer gravação. `INTERSECT ALL` e `EXCEPT ALL` são recusados com `E_UNSUPPORTED · unsupported_set_variant`. As palavras novas são contextuais e não reservadas; identificadores persistidos existentes continuam válidos.
+
 ---
 
 ## 0. O perfil autônomo
@@ -148,45 +151,78 @@ declarações `PARAMETER`, `WITH` ou `SELECT`. Uma construção fora da gramáti
 diagnóstico, não uma aproximação silenciosa.
 
 ```ebnf
-program     = { parameter }, query, [ ";" ] ;
-parameter   = "PARAMETER", name, type, [ "NULL" ], ";" ;
-type        = "INTEGER" | "DECIMAL", "(", digits, ",", digits, ")"
-            | "TEXT" | "BOOLEAN" | "DATE" | "TIME" | "TIMESTAMP" | "TIMESTAMPTZ" ;
-query       = [ with ], "SELECT", [ "DISTINCT" ], select_item, { ",", select_item },
-              "FROM", relation, { join }, [ "WHERE", expr ],
-              [ "GROUP", "BY", expr, { ",", expr } ], [ "HAVING", expr ],
-              [ "REPORT", "GROUP", "BY", order_key, { ",", order_key } ],
-              [ "ORDER", "BY", order_key, { ",", order_key } ] ;
-with        = "WITH", name, "AS", "(", query, ")", { ",", name, "AS", "(", query, ")" } ;
-select_item = "*" | name, ".*" | expr, [ [ "AS" ], name ] ;
-relation    = table_path, [ [ "AS" ], name ]
-            | "(", query, ")", "AS", name
-            | "(", relation, ")" ;
-join        = [ "INNER" ] "JOIN", relation, "ON", expr
-            | ( "LEFT" | "RIGHT" | "FULL" ), [ "OUTER" ], "JOIN", relation, "ON", expr ;
-table_path  = name, { ".", name } ;
-expr        = or_expr ;
-or_expr     = and_expr, { "OR", and_expr } ;
-and_expr    = not_expr, { "AND", not_expr } ;
-not_expr    = "NOT", not_expr | predicate ;
-predicate   = additive, [ comparison_op, additive
-            | "IS", [ "NOT" ], "NULL"
-            | [ "NOT" ], "IN", "(", expr, { ",", expr }, ")"
-            | [ "NOT" ], "BETWEEN", additive, "AND", additive
-            | [ "NOT" ], "LIKE", additive ] ;
-additive    = multiplicative, { ( "+" | "-" ), multiplicative } ;
-multiplicative = unary, { ( "*" | "/" ), unary } ;
-unary       = { "+" | "-" }, primary ;
-primary     = table_path | ":" parameter_name | literal | aggregate
-            | "COALESCE", "(", expr, ",", expr, { ",", expr }, ")"
-            | "CASE", { "WHEN", expr, "THEN", expr }, "ELSE", expr, "END"
-            | "(", expr, ")" ;
-aggregate   = "COUNT", "(", "*", ")"
-            | ( "COUNT" | "SUM" | "MIN" | "MAX" | "AVG" ), "(", [ "DISTINCT" ], expr, ")" ;
-literal     = "NULL" | "TRUE" | "FALSE" | integer | decimal | string
-            | ( "DATE" | "TIME" | "TIMESTAMP" | "TIMESTAMPTZ" ), string ;
-comparison_op = "=" | "<>" | "<" | "<=" | ">" | ">=" ;
+program        = { parameter }, query, [ ";" ] ;
+parameter      = "PARAMETER", name, type, [ "NULL" ], ";" ;
+type           = "INTEGER" | "DECIMAL", "(", digits, ",", digits, ")"
+               | "TEXT" | "BOOLEAN" | "DATE" | "TIME" | "TIMESTAMP" | "TIMESTAMPTZ" ;
+query          = [ with ], union_expr, [ report_order ], [ result_order ] ;
+with           = "WITH", definition, { ",", definition } ;
+definition     = name, "AS", "(", query, ")" ;
+union_expr     = intersect_expr, { union_op, intersect_expr } ;
+union_op       = "UNION", [ "ALL" | "DISTINCT" ]
+               | "EXCEPT", [ "DISTINCT" ] ;
+intersect_expr = operand, { "INTERSECT", [ "DISTINCT" ], operand } ;
+operand        = select_core | "(", query, ")" ;
+select_core    = "SELECT", [ "DISTINCT" ], select_item, { ",", select_item },
+                 "FROM", relation, { join }, [ "WHERE", expr ],
+                 [ "GROUP", "BY", expr, { ",", expr } ], [ "HAVING", expr ] ;
+select_item    = "*" | name, ".*" | expr, [ [ "AS" ], name ] ;
+report_order   = "REPORT", "GROUP", "BY", order_key, { ",", order_key } ;
+result_order   = "ORDER", "BY", order_key, { ",", order_key } ;
+order_key      = table_path, [ "ASC" | "DESC" ],
+                 [ "NULLS", ( "FIRST" | "LAST" ) ] ;
+relation       = table_path, [ [ "AS" ], name ]
+               | "(", query, ")", [ "AS" ], name
+               | "(", relation, ")" ;
+join           = [ "INNER" ] "JOIN", relation, "ON", expr
+               | ( "LEFT" | "RIGHT" | "FULL" ), [ "OUTER" ], "JOIN", relation, "ON", expr ;
+table_path     = name, { ".", name } ;
+expr           = or_expr ;
+or_expr        = and_expr, { "OR", and_expr } ;
+and_expr       = not_expr, { "AND", not_expr } ;
+not_expr       = "NOT", not_expr | predicate ;
+predicate      = additive, [ comparison_op, additive
+               | "IS", [ "NOT" ], "NULL"
+               | [ "NOT" ], "IN", "(", expr, { ",", expr }, ")"
+               | [ "NOT" ], "BETWEEN", additive, "AND", additive
+               | [ "NOT" ], "LIKE", additive ] ;
+additive       = multiplicative, { ( "+" | "-" ), multiplicative } ;
+multiplicative = unary, { ( "*" | "/" | "%" ), unary } ;
+unary          = { "+" | "-" }, primary ;
+primary        = table_path | ":", parameter_name | literal | aggregate
+               | coalesce | searched_case | scalar | cast
+               | "(", expr, ")" ;
+coalesce       = "COALESCE", "(", expr, ",", expr, { ",", expr }, ")" ;
+searched_case  = "CASE", when_arm, { when_arm }, "ELSE", expr, "END" ;
+when_arm       = "WHEN", expr, "THEN", expr ;
+scalar         = unary_fn, "(", expr, ")"
+               | "NULLIF", "(", expr, ",", expr, ")"
+               | "ROUND", "(", expr, [ ",", expr ], ")"
+               | "SUBSTRING", "(", expr, ",", expr, [ ",", expr ], ")" ;
+unary_fn       = "ABS" | "CEILING" | "FLOOR" | "UPPER" | "LOWER" | "TRIM" | "LENGTH" ;
+cast           = "CAST", "(", expr, "AS", type, ")" ;
+aggregate      = "COUNT", "(", "*", ")"
+               | ( "COUNT" | "SUM" | "MIN" | "MAX" | "AVG" ), "(", [ "DISTINCT" ], expr, ")" ;
+literal        = "NULL" | "TRUE" | "FALSE" | integer | decimal | string
+               | ( "DATE" | "TIME" | "TIMESTAMP" | "TIMESTAMPTZ" ), string ;
+comparison_op  = "=" | "<>" | "<" | "<=" | ">" | ">=" ;
 ```
+
+| Destino | Tipos de origem permitidos e verificações |
+| --- | --- |
+| `INTEGER` | Integer ou Boolean (0/1); Decimal integral exato; texto decimal estrito dentro do intervalo com sinal de 64 bits |
+| `DECIMAL(p,s)` | Integer ou Boolean; Decimal exato; texto decimal estrito; o valor deve caber exatamente em precisão e escala (apenas preenchimento, sem arredondamento com perda) |
+| `TEXT` | Text (identidade); Integer; Boolean (`TRUE`/`FALSE`); Decimal na escala declarada; texto canônico Date/Time/Timestamp |
+| `BOOLEAN` | Boolean; Integer somente 0 ou 1; texto `TRUE`/`FALSE` (sem diferenciar maiúsculas ASCII) |
+| `DATE` | Identidade Date; texto `YYYY-MM-DD` estrito e válido no calendário |
+| `TIME` | Identidade Time; texto `HH:MM:SS[.fraction]` estrito |
+| `TIMESTAMP` | Identidade Timestamp sem fuso horário; texto canônico sem fuso horário |
+| `TIMESTAMPTZ` | Identidade Timestamp com fuso horário; texto canônico com deslocamento |
+
+CAST mantém NULL como NULL tipado. Operandos de ponto flutuante aproximado e binários nunca são convertidos; um par origem/destino não suportado é `E_TYPE · unsupported_cast`, e um valor não representável exatamente ou inválido para o destino é `E_UNREPRESENTABLE` (`invalid_conversion` ou `numeric_loss`).
+
+- Palavras contextuais e consultas compostas. `UNION`, `ALL`, `EXCEPT`, `INTERSECT`, `CAST`, `ABS`, `CEILING`, `FLOOR`, `ROUND`, `NULLIF`, `UPPER`, `LOWER`, `TRIM`, `LENGTH` e `SUBSTRING` são reconhecidas contextualmente e não são reservadas; identificadores persistidos existentes continuam válidos e canônicos sem alteração. `UNION ALL` concatena multiconjuntos; `UNION`/`UNION DISTINCT` e `INTERSECT`/`EXCEPT` retornam linhas distintas; `INTERSECT` liga mais forte que `UNION`/`EXCEPT`, igual precedência associa à esquerda e parênteses prevalecem. `INTERSECT ALL`/`EXCEPT ALL` são recusados (`E_UNSUPPORTED · unsupported_set_variant`). Os operandos devem ter o mesmo número de colunas; nomes e chaves vêm do primeiro operando; cada posição usa um tipo exato comum (inteiro + decimal torna-se decimal sem perda na escala máxima, literais NULL adotam um tipo compatível conhecido, tipos incompatíveis, posições NULL sem tipo e reconhecimento de fuso incompatível resultam em `E_TYPE`). A detecção de duplicados compara valores convertidos, com NULL igual para pertinência, decimais por valor numérico e texto por pontos de código Unicode exatos sem aparar, normalizar ou alterar maiúsculas. O `ORDER BY` final de uma consulta composta só pode referenciar nomes de saída visíveis (`E_FIELD · unknown_output`).
+- Funções escalares exatas, CAST e resto. `%` é apenas para inteiros (truncamento em direção a zero, resto com sinal, divisor zero recusado). `ABS`, `CEILING`, `FLOOR` e `ROUND` calculam exatamente em inteiros/decimais; `ROUND` arredonda metade para longe de zero, aceita quantidade inteira opcional de dígitos e preserva a escala. `UPPER`/`LOWER` dobram apenas ASCII, `TRIM` remove apenas U+0020, `LENGTH` conta valores escalares Unicode e `SUBSTRING` usa posições a partir de um com comprimento opcional (início zero ou comprimento negativo é `E_TYPE`). `NULLIF` retorna NULL tipado em igualdade exata (numérica por valor) e senão seu primeiro argumento. `CAST` mantém NULL tipado e suporta a matriz publicada; análises numéricas parciais, estreitamento com perda, estouro, não booleano para BOOLEAN e texto temporal inválido são `E_UNREPRESENTABLE` (`numeric_loss`/`invalid_conversion`). `CASE` avalia apenas o resultado escolhido e `COALESCE` para no primeiro argumento não NULL.
 
 Regras:
 
@@ -1247,6 +1283,7 @@ limites, não afirmações implementadas.
 | Identidade de recibo de refresh/export de documento parametrizado (`parameterDeclarationDigest`, `parameterValueFingerprint` com chave, recusa de versão 2, chave ausente/divergente, nenhum valor em texto puro) | Suítes de integridade de publicação e `CLI/Tests/run-madql-document-tests.sh` | Teste versionado / evidência da Etapa 3C |
 | Colunas ativas de `mad describe` de execução única vs colunas por tabela de `describe` do `serve`, exportação de nó vs resultado | binário `mad` compilado | Verificação manual (sem teste versionado dedicado) |
 | Emissão de predicado legado, recusa de alias de folha, `EQUI`/`NATURAL`/`CROSS` armazenados, limites estruturais de apply | binário `mad` compilado e suítes de autoria legadas | Teste versionado / verificação manual |
+| Junções diretas/aninhadas/`WITH`, consultas compostas, matriz escalar/`CAST`/resto do Stage 3D, parâmetros C1, documentos portáteis e recusa por leitores antigos | `MAD/MADTests/MADQLTests.m`, `CLI/Tests/run-madql-stage3d-tests.py`, testes de persistência compartilhados | Teste versionado |
 | Execução ao vivo MySQL/PostgreSQL/SQL Server entre plataformas e paridade de colação; desempenho físico no iOS | Evidência da Etapa 3C / verificação remanescente | Remanescente |
 
 O corpus de documentos executa na mesma revisão da engine no Linux, Windows e macOS nativo onde
@@ -1283,6 +1320,8 @@ vivo; exposição pelo serve de persistência MADQL moderna ou parâmetros como 
 medição de desempenho físico no iOS.
 
 ---
+
+**Limite do Stage 3D.** Junções diretas entre origens, consultas compostas (`UNION ALL`, `UNION`/`UNION DISTINCT`, `INTERSECT`, `EXCEPT`), funções escalares exatas, `CAST` e `%` estão implementados e testados nos perfis autônomo e de documento de revisão 5. Documentos de versão de linguagem 2 (capacidade `madql-extended`) contêm essas construções; documentos de versão 1 e leitores antigos permanecem compatíveis, e leitores antigos recusam documentos versão 2 antes de qualquer gravação. `INTERSECT ALL`/`EXCEPT ALL` continuam recusados. Elementos de fórmula permanecem texto armazenado: referências são preservadas/reescritas em aplicações compatíveis, a aritmética é avaliada apenas por consultas MADQL e a avaliação em tempo de impressão pertence ao Stage 3E. A ordenação local à origem em consultas de fonte única MySQL/SQL Server continua recusada conservadoramente por equivalência de posição de NULL; consultas entre origens, compostas e derivadas ordenam localmente. Documentos de rede não persistem rebaixamentos de transporte ou confiança; sobrescritas de transporte por invocação são somente de sessão e nunca publicam. CTEs recursivas, funções de janela, subconsultas correlacionadas, DML, procedimentos armazenados, funções de usuário executáveis, ODBC, agendamento e MCP permanecem fora do escopo.
 
 ## 9. Resumo de entrega
 

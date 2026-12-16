@@ -37,6 +37,8 @@ lang: ja-JP
 
 ---
 
+**Stage 3Dの追加。** 複合クエリ（`UNION`、`UNION ALL`、`INTERSECT`、`EXCEPT`）、スカラー関数、`CAST`、`%`を使用するドキュメントは言語バージョン2を書き込み、`madql-extended`（`mad capabilities`に列挙）を宣言します。基本プログラムは`madql-definition`と言語バージョン1のままです。`mad credentials template DOC`はドキュメント更新が使う同じソース識別子（保存されたMADQLソースシンボルを含む）を導出し、`credentials add`と同様に明示的な`--transport`、`--server-name`、`--trust`、`--ca`オプションを受け付けます。`mad refresh`での呼び出しごとのトランスポートまたはエンドポイント上書きはセッション限定であり、世代を出版しません。
+
 ## 1. 現在存在するもの
 
 **歴史的基準。** §1、§8、§12は`a84df882f`で測定した8コマンドCLIを記録し、そのコミットの`CLI/Source`は安定`v0.8.0`タグと一致します。現在のmasterのレジストリベース表面は[`cli.md`](cli.html)に文書化されています。JSON出力、ネイティブmacOS CLI、スタンドアロンMADQL実行、単発オーサリングが存在しないと述べる以下の記述は、上の状態表で取って代わられます。

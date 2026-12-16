@@ -13,6 +13,8 @@ lang: zh-CN
 
 ---
 
+**Stage 3D 新增。** 使用复合查询（`UNION`、`UNION ALL`、`INTERSECT`、`EXCEPT`）、标量函数、`CAST` 或 `%` 的文档写入语言版本 2 并声明 `madql-extended`（由 `mad capabilities` 列出）；基线程序保持语言版本 1 与 `madql-definition`。`mad credentials template DOC` 派生与文档刷新相同的源标识符（包括存储的 MADQL 源符号），并像 `credentials add` 一样接受显式 `--transport`、`--server-name`、`--trust` 和 `--ca` 选项。`mad refresh` 上的调用级传输或端点覆盖仅限会话，绝不发布会话世代。
+
 ## 1. 范围
 
 **`master` 上的 Stage 2 和 Stage 3C。** 一个二进制文件 `mad`，带有一个由注册表支持的命令接口：

@@ -46,6 +46,9 @@ Stage 3C 有意不重新解释这些旧版映射：现有报表保持其字节�
 和修订版本 5 扩展的映射，以及持久化、可表示性和保留规则。`MUST` 和 `MUST NOT`
 描述已实现配置所要求的行为；§8 只记录剩余限制和决定。
 
+
+**Stage 3D 实现说明。** 当前 `master` 增加了与显式嵌套和 `WITH` 形式结果一致的具名源直接 JOIN、复合查询（`UNION ALL`、`UNION`/`UNION DISTINCT`、`INTERSECT`、`EXCEPT`）、精确标量函数、`CAST` 以及带符号整数余数 `%`。使用这些新构造的文档写入语言版本 2 并声明能力 `madql-extended`；仅使用语言版本 1 的程序（包括直接 JOIN、嵌套、`WITH`、聚合和参数）仍写入版本 1 与 `madql-definition`，使旧读者无需修改即可解释，并在任何写入前拒绝扩展文档。`INTERSECT ALL` 和 `EXCEPT ALL` 以 `E_UNSUPPORTED · unsupported_set_variant` 拒绝。新词为上下文相关而非保留字，既有持久化标识符保持有效。
+
 ---
 
 ## 0. 独立配置
@@ -126,45 +129,78 @@ CLI 负责结果封装和命令契约（[`cli-spec.md`](cli-spec.html)）。语�
 `SELECT` 开始。语法之外的构造会产生诊断，而不是静默近似。
 
 ```ebnf
-program     = { parameter }, query, [ ";" ] ;
-parameter   = "PARAMETER", name, type, [ "NULL" ], ";" ;
-type        = "INTEGER" | "DECIMAL", "(", digits, ",", digits, ")"
-            | "TEXT" | "BOOLEAN" | "DATE" | "TIME" | "TIMESTAMP" | "TIMESTAMPTZ" ;
-query       = [ with ], "SELECT", [ "DISTINCT" ], select_item, { ",", select_item },
-              "FROM", relation, { join }, [ "WHERE", expr ],
-              [ "GROUP", "BY", expr, { ",", expr } ], [ "HAVING", expr ],
-              [ "REPORT", "GROUP", "BY", order_key, { ",", order_key } ],
-              [ "ORDER", "BY", order_key, { ",", order_key } ] ;
-with        = "WITH", name, "AS", "(", query, ")", { ",", name, "AS", "(", query, ")" } ;
-select_item = "*" | name, ".*" | expr, [ [ "AS" ], name ] ;
-relation    = table_path, [ [ "AS" ], name ]
-            | "(", query, ")", "AS", name
-            | "(", relation, ")" ;
-join        = [ "INNER" ] "JOIN", relation, "ON", expr
-            | ( "LEFT" | "RIGHT" | "FULL" ), [ "OUTER" ], "JOIN", relation, "ON", expr ;
-table_path  = name, { ".", name } ;
-expr        = or_expr ;
-or_expr     = and_expr, { "OR", and_expr } ;
-and_expr    = not_expr, { "AND", not_expr } ;
-not_expr    = "NOT", not_expr | predicate ;
-predicate   = additive, [ comparison_op, additive
-            | "IS", [ "NOT" ], "NULL"
-            | [ "NOT" ], "IN", "(", expr, { ",", expr }, ")"
-            | [ "NOT" ], "BETWEEN", additive, "AND", additive
-            | [ "NOT" ], "LIKE", additive ] ;
-additive    = multiplicative, { ( "+" | "-" ), multiplicative } ;
-multiplicative = unary, { ( "*" | "/" ), unary } ;
-unary       = { "+" | "-" }, primary ;
-primary     = table_path | ":" parameter_name | literal | aggregate
-            | "COALESCE", "(", expr, ",", expr, { ",", expr }, ")"
-            | "CASE", { "WHEN", expr, "THEN", expr }, "ELSE", expr, "END"
-            | "(", expr, ")" ;
-aggregate   = "COUNT", "(", "*", ")"
-            | ( "COUNT" | "SUM" | "MIN" | "MAX" | "AVG" ), "(", [ "DISTINCT" ], expr, ")" ;
-literal     = "NULL" | "TRUE" | "FALSE" | integer | decimal | string
-            | ( "DATE" | "TIME" | "TIMESTAMP" | "TIMESTAMPTZ" ), string ;
-comparison_op = "=" | "<>" | "<" | "<=" | ">" | ">=" ;
+program        = { parameter }, query, [ ";" ] ;
+parameter      = "PARAMETER", name, type, [ "NULL" ], ";" ;
+type           = "INTEGER" | "DECIMAL", "(", digits, ",", digits, ")"
+               | "TEXT" | "BOOLEAN" | "DATE" | "TIME" | "TIMESTAMP" | "TIMESTAMPTZ" ;
+query          = [ with ], union_expr, [ report_order ], [ result_order ] ;
+with           = "WITH", definition, { ",", definition } ;
+definition     = name, "AS", "(", query, ")" ;
+union_expr     = intersect_expr, { union_op, intersect_expr } ;
+union_op       = "UNION", [ "ALL" | "DISTINCT" ]
+               | "EXCEPT", [ "DISTINCT" ] ;
+intersect_expr = operand, { "INTERSECT", [ "DISTINCT" ], operand } ;
+operand        = select_core | "(", query, ")" ;
+select_core    = "SELECT", [ "DISTINCT" ], select_item, { ",", select_item },
+                 "FROM", relation, { join }, [ "WHERE", expr ],
+                 [ "GROUP", "BY", expr, { ",", expr } ], [ "HAVING", expr ] ;
+select_item    = "*" | name, ".*" | expr, [ [ "AS" ], name ] ;
+report_order   = "REPORT", "GROUP", "BY", order_key, { ",", order_key } ;
+result_order   = "ORDER", "BY", order_key, { ",", order_key } ;
+order_key      = table_path, [ "ASC" | "DESC" ],
+                 [ "NULLS", ( "FIRST" | "LAST" ) ] ;
+relation       = table_path, [ [ "AS" ], name ]
+               | "(", query, ")", [ "AS" ], name
+               | "(", relation, ")" ;
+join           = [ "INNER" ] "JOIN", relation, "ON", expr
+               | ( "LEFT" | "RIGHT" | "FULL" ), [ "OUTER" ], "JOIN", relation, "ON", expr ;
+table_path     = name, { ".", name } ;
+expr           = or_expr ;
+or_expr        = and_expr, { "OR", and_expr } ;
+and_expr       = not_expr, { "AND", not_expr } ;
+not_expr       = "NOT", not_expr | predicate ;
+predicate      = additive, [ comparison_op, additive
+               | "IS", [ "NOT" ], "NULL"
+               | [ "NOT" ], "IN", "(", expr, { ",", expr }, ")"
+               | [ "NOT" ], "BETWEEN", additive, "AND", additive
+               | [ "NOT" ], "LIKE", additive ] ;
+additive       = multiplicative, { ( "+" | "-" ), multiplicative } ;
+multiplicative = unary, { ( "*" | "/" | "%" ), unary } ;
+unary          = { "+" | "-" }, primary ;
+primary        = table_path | ":", parameter_name | literal | aggregate
+               | coalesce | searched_case | scalar | cast
+               | "(", expr, ")" ;
+coalesce       = "COALESCE", "(", expr, ",", expr, { ",", expr }, ")" ;
+searched_case  = "CASE", when_arm, { when_arm }, "ELSE", expr, "END" ;
+when_arm       = "WHEN", expr, "THEN", expr ;
+scalar         = unary_fn, "(", expr, ")"
+               | "NULLIF", "(", expr, ",", expr, ")"
+               | "ROUND", "(", expr, [ ",", expr ], ")"
+               | "SUBSTRING", "(", expr, ",", expr, [ ",", expr ], ")" ;
+unary_fn       = "ABS" | "CEILING" | "FLOOR" | "UPPER" | "LOWER" | "TRIM" | "LENGTH" ;
+cast           = "CAST", "(", expr, "AS", type, ")" ;
+aggregate      = "COUNT", "(", "*", ")"
+               | ( "COUNT" | "SUM" | "MIN" | "MAX" | "AVG" ), "(", [ "DISTINCT" ], expr, ")" ;
+literal        = "NULL" | "TRUE" | "FALSE" | integer | decimal | string
+               | ( "DATE" | "TIME" | "TIMESTAMP" | "TIMESTAMPTZ" ), string ;
+comparison_op  = "=" | "<>" | "<" | "<=" | ">" | ">=" ;
 ```
+
+| 目标 | 允许的来源类型与检查 |
+| --- | --- |
+| `INTEGER` | Integer 或 Boolean（0/1）；精确整数 Decimal；有符号 64 位范围内的严格十进制文本 |
+| `DECIMAL(p,s)` | Integer 或 Boolean；精确 Decimal；严格十进制文本；值必须精确满足精度与标度（仅补零，不可有损舍入） |
+| `TEXT` | Text（原值）；Integer；Boolean（`TRUE`/`FALSE`）；按声明标度的 Decimal；规范 Date/Time/Timestamp 文本 |
+| `BOOLEAN` | Boolean；Integer 仅 0 或 1；文本 `TRUE`/`FALSE`（ASCII 忽略大小写） |
+| `DATE` | Date 原值；严格且日历有效的 `YYYY-MM-DD` 文本 |
+| `TIME` | Time 原值；严格 `HH:MM:SS[.fraction]` 文本 |
+| `TIMESTAMP` | 无时区偏移 Timestamp 原值；规范无偏移文本 |
+| `TIMESTAMPTZ` | 带时区偏移 Timestamp 原值；规范带偏移文本 |
+
+CAST 将 NULL 保持为带类型 NULL。近似浮点和二进制操作数绝不转换；不支持的来源/目标组合为 `E_TYPE · unsupported_cast`，无法精确表示或对目标无效的值为 `E_UNREPRESENTABLE`（`invalid_conversion` 或 `numeric_loss`）。
+
+- 上下文相关词与复合查询。`UNION`、`ALL`、`EXCEPT`、`INTERSECT`、`CAST`、`ABS`、`CEILING`、`FLOOR`、`ROUND`、`NULLIF`、`UPPER`、`LOWER`、`TRIM`、`LENGTH`、`SUBSTRING` 按上下文识别且不加入保留字表，既有持久化标识符保持有效且规范文本不变。`UNION ALL` 连接多重集；`UNION`/`UNION DISTINCT` 与 `INTERSECT`/`EXCEPT` 返回去重行；`INTERSECT` 比 `UNION`/`EXCEPT` 结合更紧，同优先级左结合，括号优先。`INTERSECT ALL`/`EXCEPT ALL` 以 `E_UNSUPPORTED · unsupported_set_variant` 拒绝。操作数必须列数相同；输出名与键来自第一个操作数；每个位置使用公共精确类型（整数加小数成为最大精度的无损小数，NULL 字面量采用已知兼容类型，不兼容类型、全 NULL 无类型位置和不兼容的时区感知为 `E_TYPE`）。去重比较转换后的值：NULL 在集合成员比较中相等，小数按数值、文本按精确 Unicode 码点且不裁剪、不规范化、不折叠大小写。复合查询的最终 `ORDER BY` 只能引用可见输出名（`E_FIELD · unknown_output`）。
+- 精确标量函数、CAST 与余数。`%` 仅适用于整数（向零截断、带符号余数、除零拒绝）。`ABS`、`CEILING`、`FLOOR`、`ROUND` 对整数/小数精确运算；`ROUND` 采用远离零的四舍五入，接受可选整数位数并保留操作数标度。`UPPER`/`LOWER` 仅折叠 ASCII，`TRIM` 仅去除 U+0020，`LENGTH` 计 Unicode 标量值，`SUBSTRING` 使用从 1 开始的标量位置与可选长度（起始 0 或负长度为 `E_TYPE`）。`NULLIF` 在精确相等（数值按值比较）时返回带类型 NULL，否则返回第一个参数。`CAST` 保持 NULL 带类型并支持公布的类型转换矩阵；部分数字解析、有损收窄、溢出、非布尔转 BOOLEAN 和无效时间文本为 `E_UNREPRESENTABLE`（`numeric_loss`/`invalid_conversion`）。`CASE` 仅计算选中结果，`COALESCE` 在第一个非 NULL 参数停止。
 
 规则：
 
@@ -1059,6 +1095,7 @@ apply 更改都会在输出之前被拒绝（见 §4–§6.4）。
 | 带参数文档刷新/导出收据身份（`parameterDeclarationDigest`、带密钥 `parameterValueFingerprint`、版本 2 拒绝、缺失/不匹配密钥、无明文值） | 发布完整性套件和 `CLI/Tests/run-madql-document-tests.sh` | 签入测试 / Stage 3C 证据 |
 | 单次 `mad describe` 活跃列对比 `serve` `describe` 逐表列、节点导出对比结果 | 构建的 `mad` 二进制 | 手动验证（无专门签入测试） |
 | 旧版谓词输出、叶别名拒绝、存储的 `EQUI`/`NATURAL`/`CROSS`、结构性 apply 限制 | 构建的 `mad` 二进制和旧版创作套件 | 签入测试 / 手动验证 |
+| Stage 3D 直接/嵌套/`WITH` JOIN、复合查询、标量/`CAST`/余数矩阵、C1 参数、可移植文档与旧读者拒绝 | `MAD/MADTests/MADQLTests.m`、`CLI/Tests/run-madql-stage3d-tests.py`、共享持久化测试 | 签入测试 |
 | 跨平台实时 MySQL/PostgreSQL/SQL Server 执行和排序规则对等；物理 iOS 性能 | Stage 3C 证据 / 剩余验证 | 剩余 |
 
 文档语料库在构建引擎的 Linux、Windows 和原生 macOS 上运行同一引擎修订版本。只
@@ -1093,6 +1130,8 @@ apply 更改都会在输出之前被拒绝（见 §4–§6.4）。
 以及物理 iOS 性能测量。
 
 ---
+
+**Stage 3D 边界。** 直接跨源 JOIN、复合查询（`UNION ALL`、`UNION`/`UNION DISTINCT`、`INTERSECT`、`EXCEPT`）、精确标量函数、`CAST` 和 `%` 已在独立和修订 5 文档配置中实现并测试。这些构造保存在文档语言版本 2（能力 `madql-extended`）中；语言版本 1 文档与旧读者保持兼容，旧读者在任何写入前拒绝版本 2 文档。`INTERSECT ALL`/`EXCEPT ALL` 继续拒绝。公式元素仍为存储文本：兼容应用时保留/重写引用，算术仅由 MADQL 查询求值，打印时求值属于 Stage 3E。MySQL/SQL Server 单源查询的源本地排序因 NULL 位置等价性仍保守拒绝；跨源、复合和派生查询在本地排序。网络文档不持久化传输或信任降级；调用级传输覆盖仅限会话且永不发布。递归 CTE、窗口函数、相关子查询、DML、存储过程、可执行用户函数、ODBC、调度和 MCP 仍不在范围内。
 
 ## 9. 交接摘要
 

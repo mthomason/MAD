@@ -72,6 +72,10 @@ typedef NS_ENUM(NSInteger, MADArchiveError) {
 /// -archive:, the way -checkpointed is.
 @property (nonatomic, assign) BOOL madql;
 
+/// YES when the stored MADQL definition uses language version 2 features: the
+/// requirements record also declares `madql-extended`.  Set before -archive:.
+@property (nonatomic, assign) BOOL madqlExtended;
+
 /// Reads the requirements record in the (already-extracted) file wrapper and
 /// checks every required capability against this build.  A missing or malformed
 /// record, or an unknown required capability, fills `error`.  Called by

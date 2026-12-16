@@ -43,6 +43,7 @@ typedef NS_ENUM(NSInteger, MADQLSyntaxTokenKind) {
 	MADQLSyntaxTokenKindMinus,
 	MADQLSyntaxTokenKindStar,
 	MADQLSyntaxTokenKindSlash,
+	MADQLSyntaxTokenKindPercent,
 	MADQLSyntaxTokenKindEqual,
 	MADQLSyntaxTokenKindNotEqual,
 	MADQLSyntaxTokenKindLessThan,
@@ -133,6 +134,31 @@ typedef NS_ENUM(NSInteger, MADQLLiteralKind) {
 	MADQLLiteralKindTimestamptz,
 };
 
+typedef NS_ENUM(NSInteger, MADQLParameterTypeKind) {
+	MADQLParameterTypeKindInteger = 0,
+	MADQLParameterTypeKindDecimal,
+	MADQLParameterTypeKindText,
+	MADQLParameterTypeKindBoolean,
+	MADQLParameterTypeKindDate,
+	MADQLParameterTypeKindTime,
+	MADQLParameterTypeKindTimestamp,
+	MADQLParameterTypeKindTimestamptz,
+};
+
+typedef NS_ENUM(NSInteger, MADQLScalarFunctionKind) {
+	MADQLScalarFunctionNone = 0,
+	MADQLScalarFunctionAbs,
+	MADQLScalarFunctionCeiling,
+	MADQLScalarFunctionFloor,
+	MADQLScalarFunctionRound,
+	MADQLScalarFunctionNullIf,
+	MADQLScalarFunctionUpper,
+	MADQLScalarFunctionLower,
+	MADQLScalarFunctionTrim,
+	MADQLScalarFunctionLength,
+	MADQLScalarFunctionSubstring,
+};
+
 typedef NS_ENUM(NSInteger, MADQLExpressionKind) {
 	MADQLExpressionKindReference = 0,
 	MADQLExpressionKindParameter,
@@ -149,6 +175,8 @@ typedef NS_ENUM(NSInteger, MADQLExpressionKind) {
 	MADQLExpressionKindAggregate,
 	MADQLExpressionKindCoalesce,
 	MADQLExpressionKindCase,
+	MADQLExpressionKindFunction,
+	MADQLExpressionKindCast,
 };
 
 typedef NS_ENUM(NSInteger, MADQLExpressionOperator) {
@@ -175,6 +203,7 @@ typedef NS_ENUM(NSInteger, MADQLExpressionOperator) {
 	MADQLExpressionOperatorNotBetween,
 	MADQLExpressionOperatorLike,
 	MADQLExpressionOperatorNotLike,
+	MADQLExpressionOperatorRemainder,
 };
 
 /// Binding annotations filled by MADQLBinder; all nil before binding.
@@ -217,6 +246,15 @@ typedef NS_ENUM(NSInteger, MADQLReferenceBindingKind) {
 @property (nonatomic) BOOL aggregateDistinct;
 @property (nonatomic) BOOL aggregateStar;
 
+/// Scalar function payload (kind == MADQLExpressionKindFunction), with its
+/// arguments stored in `arguments`.
+@property (nonatomic) MADQLScalarFunctionKind scalarFunction;
+
+/// CAST payload (kind == MADQLExpressionKindCast).
+@property (nonatomic) MADQLParameterTypeKind castTypeKind;
+@property (nonatomic) NSUInteger castPrecision;
+@property (nonatomic) NSUInteger castScale;
+
 /// Binding annotations (set by MADQLBinder on references and order keys).
 @property (nonatomic) MADQLReferenceBindingKind referenceBindingKind;
 /// The effective input alias the reference bound to (printed qualification).
@@ -247,6 +285,14 @@ typedef NS_ENUM(NSInteger, MADQLOrderDirection) {
 typedef NS_ENUM(NSInteger, MADQLNullsPlacement) {
 	MADQLNullsPlacementLast = 0,
 	MADQLNullsPlacementFirst,
+};
+
+typedef NS_ENUM(NSInteger, MADQLSetOperationKind) {
+	MADQLSetOperationNone = -1,
+	MADQLSetOperationUnionAll = 0,
+	MADQLSetOperationUnionDistinct = 1,
+	MADQLSetOperationIntersect = 2,
+	MADQLSetOperationExcept = 3,
 };
 
 typedef NS_ENUM(NSInteger, MADQLSelectItemKind) {
@@ -352,18 +398,16 @@ typedef NS_ENUM(NSInteger, MADQLRelationKind) {
 /// Binding annotation: stable logical node ID (`q0`, `q1`, ... in source order).
 @property (copy, nonatomic, nullable) NSString *nodeID;
 
-@end
+/// YES when this query is a set-operation node (left/right operands) or a
+/// single-operand wrapper carrying query-level clauses around a parenthesized
+/// query.  Plain SELECT queries leave this NO and use the fields above.
+@property (nonatomic) BOOL isSetQuery;
+/// The set operator (`None` for a single-operand wrapper).
+@property (nonatomic) MADQLSetOperationKind setOperation;
+@property (strong, nonatomic, nullable) MADQLSelectQuery *setLeft;
+@property (strong, nonatomic, nullable) MADQLSelectQuery *setRight;
 
-typedef NS_ENUM(NSInteger, MADQLParameterTypeKind) {
-	MADQLParameterTypeKindInteger = 0,
-	MADQLParameterTypeKindDecimal,
-	MADQLParameterTypeKindText,
-	MADQLParameterTypeKindBoolean,
-	MADQLParameterTypeKindDate,
-	MADQLParameterTypeKindTime,
-	MADQLParameterTypeKindTimestamp,
-	MADQLParameterTypeKindTimestamptz,
-};
+@end
 
 @interface MADQLParameterDeclaration : NSObject
 

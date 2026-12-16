@@ -92,3 +92,5 @@ is an addition, so the rest of the container is unchanged. The version constants
 capability names are `MADDocumentCapabilityQueryComposition` and
 `MADDocumentCapabilityMADQL` in `MAD/Source/MADConstants.m`; the archive writes and
 checks the record in `MADArchiveManager.m`.
+
+**Stage 3D capability.** Language version 2 revision-5 documents (compound queries, scalar functions, `CAST`, remainder) additionally list `madql-extended` (`MADDocumentCapabilityMADQLExtended` in `MADConstants.m`). Such documents list `madql-definition`, `madql-extended` and, when composed, `query-composition`; baseline MADQL documents keep only `madql-definition` and language version 1. Older readers refuse `madql-extended` before extraction or any write.

@@ -367,6 +367,16 @@ static NSString *MADQLExpressionSignature(MADQLExpression *expression) {
 			return [NSString stringWithFormat: @"case([%@];%@)", [parts componentsJoinedByString: @","],
 					MADQLExpressionSignature(expression.elseExpression)];
 		}
+		case MADQLExpressionKindFunction: {
+			NSMutableArray<NSString *> *parts = [NSMutableArray array];
+			for (MADQLExpression *argument in expression.arguments) [parts addObject: MADQLExpressionSignature(argument)];
+			return [NSString stringWithFormat: @"fn(%ld,[%@])", (long)expression.scalarFunction,
+					[parts componentsJoinedByString: @","]];
+		}
+		case MADQLExpressionKindCast:
+			return [NSString stringWithFormat: @"cast(%ld,%lu,%lu,%@)", (long)expression.castTypeKind,
+					(unsigned long)expression.castPrecision, (unsigned long)expression.castScale,
+					MADQLExpressionSignature(expression.operand)];
 	}
 	return @"?";
 }
@@ -412,6 +422,14 @@ static BOOL MADQLExpressionContainsReference(MADQLExpression *expression) {
 			}
 			return MADQLExpressionContainsReference(expression.elseExpression);
 		}
+		case MADQLExpressionKindFunction: {
+			for (MADQLExpression *argument in expression.arguments) {
+				if (MADQLExpressionContainsReference(argument)) return YES;
+			}
+			return NO;
+		}
+		case MADQLExpressionKindCast:
+			return MADQLExpressionContainsReference(expression.operand);
 	}
 	return NO;
 }
@@ -491,6 +509,97 @@ static BOOL MADQLValidateTimestampText(NSString *text, BOOL offsetAware) {
 	if (offsetHours > 14 || offsetMinutes > 59) return NO;
 	if (offsetHours == 14 && offsetMinutes != 0) return NO;
 	return YES;
+}
+
+static NSString *MADQLBindingScalarFunctionName(MADQLScalarFunctionKind kind) {
+	switch (kind) {
+		case MADQLScalarFunctionAbs: return @"ABS";
+		case MADQLScalarFunctionCeiling: return @"CEILING";
+		case MADQLScalarFunctionFloor: return @"FLOOR";
+		case MADQLScalarFunctionRound: return @"ROUND";
+		case MADQLScalarFunctionNullIf: return @"NULLIF";
+		case MADQLScalarFunctionUpper: return @"UPPER";
+		case MADQLScalarFunctionLower: return @"LOWER";
+		case MADQLScalarFunctionTrim: return @"TRIM";
+		case MADQLScalarFunctionLength: return @"LENGTH";
+		case MADQLScalarFunctionSubstring: return @"SUBSTRING";
+		case MADQLScalarFunctionNone: break;
+	}
+	return @"";
+}
+
+static NSString *MADQLBindingCastTypeName(MADQLParameterTypeKind typeKind) {
+	switch (typeKind) {
+		case MADQLParameterTypeKindInteger: return @"INTEGER";
+		case MADQLParameterTypeKindDecimal: return @"DECIMAL";
+		case MADQLParameterTypeKindText: return @"TEXT";
+		case MADQLParameterTypeKindBoolean: return @"BOOLEAN";
+		case MADQLParameterTypeKindDate: return @"DATE";
+		case MADQLParameterTypeKindTime: return @"TIME";
+		case MADQLParameterTypeKindTimestamp: return @"TIMESTAMP";
+		case MADQLParameterTypeKindTimestamptz: return @"TIMESTAMPTZ";
+	}
+	return @"TEXT";
+}
+
+static BOOL MADQLBindingCastIsSupported(MADQueryValueKind sourceKind,
+										BOOL sourceOffsetAware,
+										MADQLParameterTypeKind targetKind) {
+	switch (targetKind) {
+		case MADQLParameterTypeKindInteger:
+		case MADQLParameterTypeKindDecimal:
+			return sourceKind == MADQueryValueKindInteger || sourceKind == MADQueryValueKindNumber ||
+				   sourceKind == MADQueryValueKindText || sourceKind == MADQueryValueKindBoolean;
+		case MADQLParameterTypeKindText:
+			return sourceKind == MADQueryValueKindText || sourceKind == MADQueryValueKindInteger ||
+				   sourceKind == MADQueryValueKindNumber || sourceKind == MADQueryValueKindBoolean ||
+				   sourceKind == MADQueryValueKindDate || sourceKind == MADQueryValueKindTime ||
+				   sourceKind == MADQueryValueKindTimestamp;
+		case MADQLParameterTypeKindBoolean:
+			return sourceKind == MADQueryValueKindBoolean || sourceKind == MADQueryValueKindInteger ||
+				   sourceKind == MADQueryValueKindText;
+		case MADQLParameterTypeKindDate:
+			return sourceKind == MADQueryValueKindDate || sourceKind == MADQueryValueKindText;
+		case MADQLParameterTypeKindTime:
+			return sourceKind == MADQueryValueKindTime || sourceKind == MADQueryValueKindText;
+		case MADQLParameterTypeKindTimestamp:
+			return (sourceKind == MADQueryValueKindTimestamp && !sourceOffsetAware) ||
+				   sourceKind == MADQueryValueKindText;
+		case MADQLParameterTypeKindTimestamptz:
+			return (sourceKind == MADQueryValueKindTimestamp && sourceOffsetAware) ||
+				   sourceKind == MADQueryValueKindText;
+	}
+	return NO;
+}
+
+static MADQLBinderType *MADQLBindingTypeForCastTarget(MADQLParameterTypeKind targetKind,
+													  NSUInteger precision,
+													  NSUInteger scale,
+													  BOOL nullable) {
+	MADQLBinderType *type = [[MADQLBinderType alloc] init];
+	type.nullable = nullable;
+	switch (targetKind) {
+		case MADQLParameterTypeKindInteger:
+			type.kind = MADQueryValueKindInteger; type.scale = 0; break;
+		case MADQLParameterTypeKindDecimal:
+			type.kind = MADQueryValueKindNumber;
+			type.scale = (int16_t)MIN(scale, (NSUInteger)38);
+			(void)precision;
+			break;
+		case MADQLParameterTypeKindText:
+			type.kind = MADQueryValueKindText; break;
+		case MADQLParameterTypeKindBoolean:
+			type.kind = MADQueryValueKindBoolean; break;
+		case MADQLParameterTypeKindDate:
+			type.kind = MADQueryValueKindDate; break;
+		case MADQLParameterTypeKindTime:
+			type.kind = MADQueryValueKindTime; break;
+		case MADQLParameterTypeKindTimestamp:
+			type.kind = MADQueryValueKindTimestamp; type.offsetAware = NO; break;
+		case MADQLParameterTypeKindTimestamptz:
+			type.kind = MADQueryValueKindTimestamp; type.offsetAware = YES; break;
+	}
+	return type;
 }
 
 #pragma mark - Engine interface
@@ -677,6 +786,13 @@ NS_ASSUME_NONNULL_END
 				  groupSignatures:(NSSet<NSString *> *)groupSignatures
 							state:(MADQLQueryState *)state;
 - (MADQLBoundOrderKey *)bindOrderKey:(MADQLOrderKey *)key state:(MADQLQueryState *)state;
+- (MADQLBoundOrderKey *)bindCompoundOrderKey:(MADQLOrderKey *)key node:(MADQLBoundNode *)node;
+- (void)bindSetQuery:(MADQLSelectQuery *)query node:(MADQLBoundNode *)node state:(MADQLQueryState *)state;
+- (nullable MADQLBinderType *)commonSetTypeForLeft:(MADQLBinderType *)left
+											 right:(MADQLBinderType *)right
+											span:(nullable MADQLSpan *)span
+										   nodeID:(NSString *)nodeID
+									   identifier:(nullable NSString *)identifier;
 - (void)validateReportGroupKeysForState:(MADQLQueryState *)state;
 - (BOOL)queryIsPushableSourceLocal:(MADQLQueryState *)state;
 - (MADQueryValueKind)kindForInputAlias:(nullable NSString *)inputAlias
@@ -970,7 +1086,11 @@ NS_ASSUME_NONNULL_END
 		if (ah != bh) return ah ? NSOrderedAscending : NSOrderedDescending;
 		if (ah && bh) {
 			if (as.startByte != bs.startByte) return as.startByte < bs.startByte ? NSOrderedAscending : NSOrderedDescending;
-			if (as.endByte != bs.endByte) return as.endByte < bs.endByte ? NSOrderedAscending : NSOrderedDescending;
+			// Containers that begin at the same byte (a compound query and its
+			// leftmost arm, with or without redundant enclosing parentheses) sort
+			// before the contained arm by longer end byte.  This keeps node IDs
+			// stable when canonical text omits redundant parentheses.
+			if (as.endByte != bs.endByte) return as.endByte > bs.endByte ? NSOrderedAscending : NSOrderedDescending;
 		}
 		NSUInteger ai = [queries indexOfObjectIdenticalTo: a];
 		NSUInteger bi = [queries indexOfObjectIdenticalTo: b];
@@ -1000,6 +1120,14 @@ NS_ASSUME_NONNULL_END
 	for (MADQLWithDefinition *definition in query.withDefinitions) {
 		[self collectQueriesFromQueryForAssign: definition.query queries: queries traversal: traversal seen: seen];
 	}
+	if (query.isSetQuery) {
+		if (query.setLeft != nil) {
+			[self collectQueriesFromQueryForAssign: query.setLeft queries: queries traversal: traversal seen: seen];
+		}
+		if (query.setRight != nil) {
+			[self collectQueriesFromQueryForAssign: query.setRight queries: queries traversal: traversal seen: seen];
+		}
+	}
 	[self collectQueriesFromRelationForAssign: query.fromRelation queries: queries traversal: traversal seen: seen];
 }
 
@@ -1015,6 +1143,14 @@ NS_ASSUME_NONNULL_END
 	[traversal addObject: @(traversal.count)];
 	for (MADQLWithDefinition *definition in query.withDefinitions) {
 		[self collectQueriesFromQueryForAssign: definition.query queries: queries traversal: traversal seen: seen];
+	}
+	if (query.isSetQuery) {
+		if (query.setLeft != nil) {
+			[self collectQueriesFromQueryForAssign: query.setLeft queries: queries traversal: traversal seen: seen];
+		}
+		if (query.setRight != nil) {
+			[self collectQueriesFromQueryForAssign: query.setRight queries: queries traversal: traversal seen: seen];
+		}
 	}
 	[self collectQueriesFromRelationForAssign: query.fromRelation queries: queries traversal: traversal seen: seen];
 }
@@ -1485,8 +1621,29 @@ NS_ASSUME_NONNULL_END
 		MADQLIdentifier *id = physicalIdents.firstObject;
 		MADQLTableInfo *found = nil;
 		NSUInteger count = 0;
+		NSString *driverToken = self.driverTokensBySource[sourceName];
+		NSString *defaultSchema = nil;
+		if ([driverToken isEqualToString: @"sqlserver"] || [driverToken isEqualToString: @"tds"]) {
+			defaultSchema = @"dbo";
+		} else if ([driverToken isEqualToString: @"postgres"]) {
+			defaultSchema = @"public";
+		}
 		for (MADQLTableInfo *table in tables) {
-			if (MADQLSpellingMatchesIdentifier(table.name, id)) {
+			BOOL matches = MADQLSpellingMatchesIdentifier(table.name, id);
+			// Catalog captures qualify non-default tables with a schema prefix
+			// (for example SQL Server "dbo.Invoice" or PostgreSQL
+			// "public.Invoice").  An unqualified reference names the source's
+			// default schema; match that suffix without weakening schema-qualified
+			// or quoted references.
+			if (!matches && defaultSchema.length > 0) {
+				NSString *prefix = [defaultSchema stringByAppendingString: @"."];
+				if (table.name.length > prefix.length &&
+					MADQLFoldEqual([table.name substringToIndex: prefix.length], prefix)) {
+					NSString *base = [table.name substringFromIndex: prefix.length];
+					matches = id.quoted ? MADQLExactEqual(base, id.text) : MADQLFoldEqual(base, id.text);
+				}
+			}
+			if (matches) {
 				count++;
 				if (count == 1) found = table;
 			}
@@ -1510,10 +1667,39 @@ NS_ASSUME_NONNULL_END
 	NSString *joined = [physicalTexts componentsJoinedByString: @"."];
 	BOOL anyQuoted = NO;
 	for (MADQLIdentifier *id in physicalIdents) if (id.quoted) anyQuoted = YES;
+	NSString *driverToken = self.driverTokensBySource[sourceName];
+	NSString *defaultSchema = nil;
+	if ([driverToken isEqualToString: @"sqlserver"] || [driverToken isEqualToString: @"tds"]) {
+		defaultSchema = @"dbo";
+	} else if ([driverToken isEqualToString: @"postgres"]) {
+		defaultSchema = @"public";
+	}
+	BOOL defaultSchemaPrefix = NO;
+	NSString *suffixJoined = nil;
+	BOOL suffixAnyQuoted = NO;
+	if (defaultSchema.length > 0 && physicalIdents.count >= 2) {
+		MADQLIdentifier *first = physicalIdents.firstObject;
+		defaultSchemaPrefix = first.quoted ? MADQLExactEqual(defaultSchema, first.text)
+										   : MADQLFoldEqual(defaultSchema, first.text);
+		if (defaultSchemaPrefix) {
+			NSArray<NSString *> *restTexts = [physicalTexts subarrayWithRange: NSMakeRange(1, physicalTexts.count - 1)];
+			suffixJoined = [restTexts componentsJoinedByString: @"."];
+			for (NSUInteger i = 1; i < physicalIdents.count; i++) {
+				if (physicalIdents[i].quoted) suffixAnyQuoted = YES;
+			}
+		}
+	}
 	MADQLTableInfo *found = nil;
 	NSUInteger count = 0;
 	for (MADQLTableInfo *table in tables) {
 		BOOL match = anyQuoted ? MADQLExactEqual(table.name, joined) : MADQLFoldEqual(table.name, joined);
+		if (!match && defaultSchemaPrefix && suffixJoined.length > 0) {
+			// A captured public/default-schema table is stored unqualified; an
+			// explicitly schema-qualified reference to that same default schema
+			// still names it.  Preserve exactness when any suffix component was quoted.
+			match = suffixAnyQuoted ? MADQLExactEqual(table.name, suffixJoined)
+									: MADQLFoldEqual(table.name, suffixJoined);
+		}
 		if (match) {
 			count++;
 			if (count == 1) found = table;
@@ -2158,6 +2344,13 @@ NS_ASSUME_NONNULL_END
 			return [self typeForLiteralExpression: expression context: context];
 		case MADQLExpressionKindUnary: {
 			MADQLBinderType *operand = [self bindExpression: expression.operand context: context];
+			if (expression.operation == MADQLExpressionOperatorUnaryMinus &&
+				expression.operand.kind == MADQLExpressionKindLiteral &&
+				expression.operand.literalKind == MADQLLiteralKindInteger &&
+				[expression.operand.literalText isEqualToString: @"9223372036854775808"]) {
+				return [MADQLBinderType typeWithKind: MADQueryValueKindInteger scale: 0
+											nullable: operand.nullable];
+			}
 			if (operand.kind == MADQueryValueKindUnknown) return [MADQLBinderType unknownType];
 			if (operand.kind == MADQueryValueKindNull && operand.isNullLiteral) return [MADQLBinderType nullLiteralType];
 			if (!MADQLIsNumericKind(operand.kind)) {
@@ -2189,9 +2382,37 @@ NS_ASSUME_NONNULL_END
 			if (nullLeft && nullRight) return [MADQLBinderType nullLiteralType];
 			if (nullLeft || nullRight) {
 				MADQLBinderType *other = nullLeft ? right : left;
+				if (expression.operation == MADQLExpressionOperatorRemainder &&
+					other.kind != MADQueryValueKindUnknown && other.kind != MADQueryValueKindInteger) {
+					[self emitError: @"E_TYPE" reason: @"incompatible_types"
+							detail: @"Remainder requires integer operands."
+							 nodeID: node.nodeID identifier: nil span: span relatedSpan: nil];
+					return [MADQLBinderType unknownType];
+				}
 				return [MADQLBinderType typeWithKind: other.kind scale: other.scale nullable: YES];
 			}
 			MADQLExpressionOperator op = expression.operation;
+			if (op == MADQLExpressionOperatorRemainder) {
+				if (left.kind != MADQueryValueKindUnknown && left.kind != MADQueryValueKindInteger) {
+					[self emitError: @"E_TYPE" reason: @"incompatible_types"
+							detail: [NSString stringWithFormat: @"Remainder requires integer operands, not %@.",
+									 MADQueryValueTypeName(left.kind)]
+							 nodeID: node.nodeID identifier: nil span: span relatedSpan: nil];
+					return [MADQLBinderType unknownType];
+				}
+				if (right.kind != MADQueryValueKindUnknown && right.kind != MADQueryValueKindInteger) {
+					[self emitError: @"E_TYPE" reason: @"incompatible_types"
+							detail: [NSString stringWithFormat: @"Remainder requires integer operands, not %@.",
+									 MADQueryValueTypeName(right.kind)]
+							 nodeID: node.nodeID identifier: nil span: span relatedSpan: nil];
+					return [MADQLBinderType unknownType];
+				}
+				if (left.kind == MADQueryValueKindUnknown || right.kind == MADQueryValueKindUnknown) {
+					return [MADQLBinderType unknownType];
+				}
+				return [MADQLBinderType typeWithKind: MADQueryValueKindInteger scale: 0
+											nullable: left.nullable || right.nullable];
+			}
 			int16_t s1 = left.kind == MADQueryValueKindNumber ? left.scale : 0;
 			int16_t s2 = right.kind == MADQueryValueKindNumber ? right.scale : 0;
 			MADQueryValueKind kind = MADQueryValueKindInteger;
@@ -2448,6 +2669,197 @@ NS_ASSUME_NONNULL_END
 			common.nullable = anyNullable || common.kind == MADQueryValueKindUnknown;
 			return common;
 		}
+		case MADQLExpressionKindFunction: {
+			NSString *functionName = MADQLBindingScalarFunctionName(expression.scalarFunction);
+			NSArray<MADQLExpression *> *arguments = expression.arguments ?: @[];
+			if (expression.scalarFunction == MADQLScalarFunctionNone) {
+				[self emitError: @"E_SYNTAX" reason: @"expected_token"
+						detail: @"The scalar function is not supported."
+						 nodeID: node.nodeID identifier: nil span: span relatedSpan: nil];
+				return [MADQLBinderType unknownType];
+			}
+			NSUInteger expectedMin = 1, expectedMax = 1;
+			switch (expression.scalarFunction) {
+				case MADQLScalarFunctionRound:
+					expectedMin = 1; expectedMax = 2; break;
+				case MADQLScalarFunctionNullIf:
+					expectedMin = 2; expectedMax = 2; break;
+				case MADQLScalarFunctionSubstring:
+					expectedMin = 2; expectedMax = 3; break;
+				default:
+					break;
+			}
+			if (arguments.count < expectedMin || arguments.count > expectedMax) {
+				[self emitError: @"E_SYNTAX" reason: @"expected_token"
+						detail: [NSString stringWithFormat: @"%@ has the wrong number of arguments.", functionName]
+						 nodeID: node.nodeID identifier: functionName span: span relatedSpan: nil];
+				return [MADQLBinderType unknownType];
+			}
+			switch (expression.scalarFunction) {
+				case MADQLScalarFunctionAbs:
+				case MADQLScalarFunctionCeiling:
+				case MADQLScalarFunctionFloor: {
+					MADQLBinderType *argument = [self bindExpression: arguments[0] context: context];
+					if (argument.kind == MADQueryValueKindNull && argument.isNullLiteral) {
+						// Validate nothing else; a literal NULL stays a typed NULL.
+					}
+					if (!(argument.kind == MADQueryValueKindNull && argument.isNullLiteral) &&
+						argument.kind != MADQueryValueKindUnknown && !MADQLIsNumericKind(argument.kind)) {
+						[self emitError: @"E_TYPE" reason: @"incompatible_types"
+								detail: [NSString stringWithFormat: @"%@ requires a numeric argument, not %@.",
+										  functionName, MADQueryValueTypeName(argument.kind)]
+								 nodeID: node.nodeID identifier: functionName span: span relatedSpan: nil];
+						return [MADQLBinderType unknownType];
+					}
+					if (argument.kind == MADQueryValueKindNull && argument.isNullLiteral) {
+						return [MADQLBinderType nullLiteralType];
+					}
+					if (argument.kind == MADQueryValueKindUnknown) return [MADQLBinderType unknownType];
+					if (expression.scalarFunction == MADQLScalarFunctionAbs) {
+						return [MADQLBinderType typeWithKind: argument.kind scale: argument.scale
+													nullable: argument.nullable];
+					}
+					if (argument.kind == MADQueryValueKindInteger) {
+						return [MADQLBinderType typeWithKind: MADQueryValueKindInteger scale: 0
+													nullable: argument.nullable];
+					}
+					return [MADQLBinderType typeWithKind: MADQueryValueKindNumber scale: 0
+												nullable: argument.nullable];
+				}
+				case MADQLScalarFunctionRound: {
+					MADQLBinderType *value = [self bindExpression: arguments[0] context: context];
+					BOOL valueNull = (value.kind == MADQueryValueKindNull && value.isNullLiteral);
+					if (!valueNull && value.kind != MADQueryValueKindUnknown && !MADQLIsNumericKind(value.kind)) {
+						[self emitError: @"E_TYPE" reason: @"incompatible_types"
+								detail: [NSString stringWithFormat: @"ROUND requires a numeric argument, not %@.",
+										 MADQueryValueTypeName(value.kind)]
+							 nodeID: node.nodeID identifier: functionName span: span relatedSpan: nil];
+						return [MADQLBinderType unknownType];
+					}
+					BOOL digitsNullable = NO;
+					if (arguments.count == 2) {
+						MADQLBinderType *digits = [self bindExpression: arguments[1] context: context];
+						BOOL digitsNull = (digits.kind == MADQueryValueKindNull && digits.isNullLiteral);
+						if (!digitsNull && digits.kind != MADQueryValueKindUnknown &&
+							digits.kind != MADQueryValueKindInteger) {
+							[self emitError: @"E_TYPE" reason: @"incompatible_types"
+									detail: [NSString stringWithFormat: @"The ROUND digit count must be an integer, not %@.",
+											 MADQueryValueTypeName(digits.kind)]
+									 nodeID: node.nodeID identifier: functionName span: span relatedSpan: nil];
+							return [MADQLBinderType unknownType];
+						}
+						digitsNullable = digits.nullable || digitsNull || digits.kind == MADQueryValueKindUnknown;
+					}
+					if (valueNull) return [MADQLBinderType nullLiteralType];
+					if (value.kind == MADQueryValueKindUnknown) return [MADQLBinderType unknownType];
+					BOOL nullable = value.nullable || digitsNullable;
+					if (value.kind == MADQueryValueKindInteger) {
+						return [MADQLBinderType typeWithKind: MADQueryValueKindInteger scale: 0 nullable: nullable];
+					}
+					return [MADQLBinderType typeWithKind: MADQueryValueKindNumber scale: value.scale nullable: nullable];
+				}
+				case MADQLScalarFunctionNullIf: {
+					MADQLBinderType *first = [self bindExpression: arguments[0] context: context];
+					MADQLBinderType *second = [self bindExpression: arguments[1] context: context];
+					[self checkComparisonLeft: first right: second span: span context: context];
+					if (first.kind == MADQueryValueKindNull && first.isNullLiteral) {
+						return [MADQLBinderType nullLiteralType];
+					}
+					if (first.kind == MADQueryValueKindUnknown) return [MADQLBinderType unknownType];
+					MADQLBinderType *result = [MADQLBinderType typeWithKind: first.kind scale: first.scale
+																	nullable: YES];
+					result.offsetAware = first.offsetAware;
+					return result;
+				}
+				case MADQLScalarFunctionUpper:
+				case MADQLScalarFunctionLower:
+				case MADQLScalarFunctionTrim:
+				case MADQLScalarFunctionLength: {
+					MADQLBinderType *argument = [self bindExpression: arguments[0] context: context];
+					BOOL isNull = (argument.kind == MADQueryValueKindNull && argument.isNullLiteral);
+					if (!isNull && argument.kind != MADQueryValueKindUnknown &&
+						argument.kind != MADQueryValueKindText) {
+						[self emitError: @"E_TYPE" reason: @"incompatible_types"
+								detail: [NSString stringWithFormat: @"%@ requires a text argument, not %@.",
+										  functionName, MADQueryValueTypeName(argument.kind)]
+							 nodeID: node.nodeID identifier: functionName span: span relatedSpan: nil];
+						return [MADQLBinderType unknownType];
+					}
+					if (isNull) return [MADQLBinderType nullLiteralType];
+					BOOL nullable = argument.nullable || argument.kind == MADQueryValueKindUnknown;
+					if (expression.scalarFunction == MADQLScalarFunctionLength) {
+						return [MADQLBinderType typeWithKind: MADQueryValueKindInteger scale: 0 nullable: nullable];
+					}
+					return [MADQLBinderType typeWithKind: MADQueryValueKindText scale: 0 nullable: nullable];
+				}
+				case MADQLScalarFunctionSubstring: {
+					MADQLBinderType *text = [self bindExpression: arguments[0] context: context];
+					BOOL textNull = (text.kind == MADQueryValueKindNull && text.isNullLiteral);
+					if (!textNull && text.kind != MADQueryValueKindUnknown && text.kind != MADQueryValueKindText) {
+						[self emitError: @"E_TYPE" reason: @"incompatible_types"
+								detail: [NSString stringWithFormat: @"SUBSTRING requires a text value, not %@.",
+										 MADQueryValueTypeName(text.kind)]
+							 nodeID: node.nodeID identifier: functionName span: span relatedSpan: nil];
+						return [MADQLBinderType unknownType];
+					}
+					BOOL anyNullable = text.nullable || textNull || text.kind == MADQueryValueKindUnknown;
+					BOOL anyNullLiteral = textNull;
+					for (NSUInteger index = 1; index < arguments.count; index++) {
+						MADQLBinderType *number = [self bindExpression: arguments[index] context: context];
+						BOOL numberNull = (number.kind == MADQueryValueKindNull && number.isNullLiteral);
+						if (!numberNull && number.kind != MADQueryValueKindUnknown &&
+							number.kind != MADQueryValueKindInteger) {
+							[self emitError: @"E_TYPE" reason: @"incompatible_types"
+									detail: [NSString stringWithFormat: @"SUBSTRING positions must be integers, not %@.",
+											 MADQueryValueTypeName(number.kind)]
+									 nodeID: node.nodeID identifier: functionName span: span relatedSpan: nil];
+							return [MADQLBinderType unknownType];
+						}
+						anyNullable = anyNullable || number.nullable || numberNull || number.kind == MADQueryValueKindUnknown;
+						anyNullLiteral = anyNullLiteral || numberNull;
+					}
+					(void)anyNullLiteral;
+					return [MADQLBinderType typeWithKind: MADQueryValueKindText scale: 0 nullable: anyNullable];
+				}
+				case MADQLScalarFunctionNone:
+					break;
+			}
+			return [MADQLBinderType unknownType];
+		}
+		case MADQLExpressionKindCast: {
+			MADQLBinderType *operand = [self bindExpression: expression.operand context: context];
+			MADQLParameterTypeKind targetKind = expression.castTypeKind;
+			if (targetKind == MADQLParameterTypeKindDecimal) {
+				if (expression.castPrecision < 1 || expression.castPrecision > 38) {
+					[self emitError: @"E_TYPE" reason: @"invalid_decimal_precision"
+							detail: [NSString stringWithFormat: @"DECIMAL precision must be between 1 and 38, not %lu.",
+									 (unsigned long)expression.castPrecision]
+							 nodeID: node.nodeID identifier: nil span: span relatedSpan: nil];
+					return [MADQLBinderType unknownType];
+				}
+				if (expression.castScale > expression.castPrecision) {
+					[self emitError: @"E_TYPE" reason: @"invalid_decimal_scale"
+							detail: [NSString stringWithFormat: @"DECIMAL scale %lu must not exceed precision %lu.",
+									 (unsigned long)expression.castScale, (unsigned long)expression.castPrecision]
+							 nodeID: node.nodeID identifier: nil span: span relatedSpan: nil];
+					return [MADQLBinderType unknownType];
+				}
+			}
+			BOOL operandNullLiteral = (operand.kind == MADQueryValueKindNull && operand.isNullLiteral);
+			BOOL operandUnknown = operand.kind == MADQueryValueKindUnknown;
+			if (!operandNullLiteral && !operandUnknown &&
+				!MADQLBindingCastIsSupported(operand.kind, operand.offsetAware, targetKind)) {
+				[self emitError: @"E_TYPE" reason: @"unsupported_cast"
+						detail: [NSString stringWithFormat: @"CAST from %@ to %@ is not supported.",
+								  MADQueryValueTypeName(operand.kind),
+								  MADQLBindingCastTypeName(targetKind)]
+						 nodeID: node.nodeID identifier: nil span: span relatedSpan: nil];
+				return [MADQLBinderType unknownType];
+			}
+			BOOL nullable = operand.nullable || operandUnknown || operandNullLiteral;
+			return MADQLBindingTypeForCastTarget(targetKind, expression.castPrecision,
+												 expression.castScale, nullable);
+		}
 	}
 	return [MADQLBinderType unknownType];
 }
@@ -2591,6 +3003,14 @@ NS_ASSUME_NONNULL_END
 		(void)definitionNode;
 	}
 	state.outerWith = [currentEnv copy];
+
+	if (query.isSetQuery) {
+		[self bindSetQuery: query node: node state: state];
+		self.bindingState[nodeID] = @2;
+		if (self.bindingStack.lastObject == nodeID) [self.bindingStack removeLastObject];
+		else [self.bindingStack removeObject: nodeID];
+		return node;
+	}
 
 	// Collect and bind FROM/JOIN inputs and ON conditions.
 	if (query.fromRelation != nil) {
@@ -2740,6 +3160,8 @@ NS_ASSUME_NONNULL_END
 		output.kind = type.kind;
 		output.scale = type.scale;
 		output.nullable = type.nullable;
+		output.offsetAware = type.offsetAware;
+		output.nullLiteral = type.isNullLiteral;
 		output.isSimpleField = isSimple;
 		if (isSimple) {
 			output.sourceAlias = expression.boundInputAlias;
@@ -3011,6 +3433,14 @@ NS_ASSUME_NONNULL_END
 			}
 			[self collectLineagesFromExpression: expression.elseExpression state: state into: lineage seen: seen];
 			break;
+		case MADQLExpressionKindFunction:
+			for (MADQLExpression *argument in expression.arguments) {
+				[self collectLineagesFromExpression: argument state: state into: lineage seen: seen];
+			}
+			break;
+		case MADQLExpressionKindCast:
+			[self collectLineagesFromExpression: expression.operand state: state into: lineage seen: seen];
+			break;
 		case MADQLExpressionKindReference:
 		case MADQLExpressionKindParameter:
 		case MADQLExpressionKindLiteral:
@@ -3080,6 +3510,14 @@ NS_ASSUME_NONNULL_END
 				[self validateGroupedExpression: argument groupSignatures: groupSignatures state: state];
 			}
 			[self validateGroupedExpression: expression.elseExpression groupSignatures: groupSignatures state: state];
+			return;
+		case MADQLExpressionKindFunction:
+			for (MADQLExpression *argument in expression.arguments) {
+				[self validateGroupedExpression: argument groupSignatures: groupSignatures state: state];
+			}
+			return;
+		case MADQLExpressionKindCast:
+			[self validateGroupedExpression: expression.operand groupSignatures: groupSignatures state: state];
 			return;
 	}
 }
@@ -3230,6 +3668,276 @@ NS_ASSUME_NONNULL_END
 		key.boundFieldName = nil;
 		key.boundOwnerNodeID = state.node.nodeID;
 	}
+}
+
+- (MADQLBoundOrderKey *)bindCompoundOrderKey:(MADQLOrderKey *)key node:(MADQLBoundNode *)node {
+	MADQLBoundOrderKey *bound = [[MADQLBoundOrderKey alloc] init];
+	bound.sourceKey = key;
+	bound.direction = key.direction;
+	bound.nullsPlacement = key.nullsPlacement;
+	bound.ownerNodeID = node.nodeID;
+	bound.span = key.span ?: key.name.span ?: node.span ?: [MADQLSpan unknownSpan];
+	bound.kind = MADQueryValueKindUnknown;
+	NSArray<MADQLIdentifier *> *components = key.name.components ?: @[];
+	if (components.count != 1) {
+		[self emitError: @"E_FIELD" reason: @"unknown_output"
+				detail: @"ORDER BY on a compound query must name a visible output column."
+				 nodeID: node.nodeID identifier: key.name.displayText span: bound.span relatedSpan: nil];
+		return bound;
+	}
+	MADQLBoundOutput *output = [self matchOutputForIdentifier: components.firstObject inOutputs: node.outputs];
+	if (output == nil) {
+		[self emitError: @"E_FIELD" reason: @"unknown_output"
+				detail: [NSString stringWithFormat: @"The output '%@' is not a visible result column of this query.",
+						  components.firstObject.text ?: @""]
+				 nodeID: node.nodeID identifier: components.firstObject.text span: bound.span relatedSpan: nil];
+		return bound;
+	}
+	bound.referenceBindingKind = MADQLReferenceBindingKindOutputKey;
+	bound.outputKey = output.key;
+	bound.kind = output.kind;
+	bound.scale = output.scale;
+	key.referenceBindingKind = MADQLReferenceBindingKindOutputKey;
+	key.boundOutputKey = output.key;
+	key.boundInputAlias = nil;
+	key.boundFieldName = nil;
+	key.boundOwnerNodeID = node.nodeID;
+	if (output.kind == MADQueryValueKindBinary) {
+		[self emitError: @"E_TYPE" reason: @"incompatible_types"
+				detail: @"ORDER BY over a binary value is not supported."
+				 nodeID: node.nodeID identifier: output.key span: bound.span relatedSpan: nil];
+	}
+	return bound;
+}
+
+- (nullable MADQLBinderType *)commonSetTypeForLeft:(MADQLBinderType *)left
+											 right:(MADQLBinderType *)right
+											span:(nullable MADQLSpan *)span
+										   nodeID:(NSString *)nodeID
+									   identifier:(nullable NSString *)identifier {
+	BOOL leftNullLiteral = (left.kind == MADQueryValueKindNull && left.isNullLiteral);
+	BOOL rightNullLiteral = (right.kind == MADQueryValueKindNull && right.isNullLiteral);
+	if (leftNullLiteral && rightNullLiteral) {
+		[self emitError: @"E_TYPE" reason: @"untyped_null"
+				detail: @"A compound query column whose branches are all untyped NULL requires a CAST or a typed operand."
+				 nodeID: nodeID identifier: identifier span: span relatedSpan: nil];
+		return nil;
+	}
+	if (leftNullLiteral) {
+		if (right.kind == MADQueryValueKindUnknown) return [MADQLBinderType unknownType];
+		MADQLBinderType *result = [MADQLBinderType typeWithKind: right.kind scale: right.scale nullable: YES];
+		result.offsetAware = right.offsetAware;
+		return result;
+	}
+	if (rightNullLiteral) {
+		if (left.kind == MADQueryValueKindUnknown) return [MADQLBinderType unknownType];
+		MADQLBinderType *result = [MADQLBinderType typeWithKind: left.kind scale: left.scale nullable: YES];
+		result.offsetAware = left.offsetAware;
+		return result;
+	}
+	BOOL leftNumeric = MADQLIsNumericKind(left.kind);
+	BOOL rightNumeric = MADQLIsNumericKind(right.kind);
+	if (leftNumeric && rightNumeric) {
+		BOOL anyNumber = (left.kind == MADQueryValueKindNumber || right.kind == MADQueryValueKindNumber);
+		int16_t scale = anyNumber ? MAX(left.kind == MADQueryValueKindNumber ? left.scale : (int16_t)0,
+										 right.kind == MADQueryValueKindNumber ? right.scale : (int16_t)0) : 0;
+		return [MADQLBinderType typeWithKind: (anyNumber ? MADQueryValueKindNumber : MADQueryValueKindInteger)
+									   scale: scale nullable: (left.nullable || right.nullable)];
+	}
+	if (left.kind == MADQueryValueKindUnknown || right.kind == MADQueryValueKindUnknown) {
+		return [MADQLBinderType unknownType];
+	}
+	if (left.kind != right.kind) {
+		[self emitError: @"E_TYPE" reason: @"incompatible_types"
+				detail: [NSString stringWithFormat: @"Compound query columns must have a common type; %@ and %@ differ.",
+						  MADQueryValueTypeName(left.kind), MADQueryValueTypeName(right.kind)]
+				 nodeID: nodeID identifier: identifier span: span relatedSpan: nil];
+		return nil;
+	}
+	if (left.kind == MADQueryValueKindTimestamp && left.offsetAware != right.offsetAware) {
+		[self emitError: @"E_TYPE" reason: @"incompatible_types"
+				detail: @"Cannot combine wall-clock TIMESTAMP and offset-aware TIMESTAMPTZ columns in a compound query."
+				 nodeID: nodeID identifier: identifier span: span relatedSpan: nil];
+		return nil;
+	}
+	MADQLBinderType *result = [MADQLBinderType typeWithKind: left.kind scale: left.scale
+													nullable: (left.nullable || right.nullable)];
+	result.offsetAware = left.offsetAware;
+	return result;
+}
+
+- (void)bindSetQuery:(MADQLSelectQuery *)query node:(MADQLBoundNode *)node state:(MADQLQueryState *)state {
+	node.kind = MADQLBoundNodeKindSetOperation;
+	node.pushable = NO;
+	node.sourceName = nil;
+	node.driverToken = nil;
+	node.distinct = NO;
+	node.hasAggregates = NO;
+	node.hasGrouping = NO;
+	node.hasHaving = NO;
+	node.setOperation = query.setOperation;
+	node.setLeftNodeID = nil;
+	node.setRightNodeID = nil;
+	NSMutableArray<NSString *> *dependencies = [NSMutableArray array];
+	MADQLSelectQuery *leftQuery = query.setLeft;
+	MADQLBoundNode *leftNode = nil;
+	if (leftQuery != nil) {
+		leftNode = [self bindQuery: leftQuery
+						 outerWith: state.outerWith
+					   reservations: state.reservations
+						   nameHint: nil
+							 isRoot: NO];
+		NSString *leftID = leftNode != nil ? leftNode.nodeID : (leftQuery.nodeID ?: @"");
+		if (leftID.length > 0) {
+			node.setLeftNodeID = leftID;
+			[dependencies addObject: leftID];
+		}
+	} else {
+		[self emitError: @"E_SYNTAX" reason: @"expected_token"
+				detail: @"A compound query requires a left operand."
+				 nodeID: node.nodeID identifier: nil span: query.span ?: node.span relatedSpan: nil];
+	}
+	MADQLBoundNode *rightNode = nil;
+	if (query.setOperation != MADQLSetOperationNone) {
+		MADQLSelectQuery *rightQuery = query.setRight;
+		if (rightQuery != nil) {
+			rightNode = [self bindQuery: rightQuery
+							  outerWith: state.outerWith
+							reservations: state.reservations
+								nameHint: nil
+								 isRoot: NO];
+			NSString *rightID = rightNode != nil ? rightNode.nodeID : (rightQuery.nodeID ?: @"");
+			if (rightID.length > 0) {
+				node.setRightNodeID = rightID;
+				if (![dependencies containsObject: rightID]) [dependencies addObject: rightID];
+			}
+		} else {
+			[self emitError: @"E_SYNTAX" reason: @"expected_token"
+					detail: @"A compound query requires a right operand."
+					 nodeID: node.nodeID identifier: nil span: query.span ?: node.span relatedSpan: nil];
+		}
+	}
+	node.dependencies = [dependencies copy];
+
+	NSMutableArray<MADQLBoundOutput *> *outputs = [NSMutableArray array];
+	if (query.setOperation == MADQLSetOperationNone) {
+		// Single-operand wrapper: expose the operand's outputs and apply the
+		// wrapper's own ordering.  The operand already validated its projection.
+		NSArray<MADQLBoundOutput *> *leftOutputs = leftNode.outputs ?: @[];
+		for (NSUInteger ordinal = 0; ordinal < leftOutputs.count; ordinal++) {
+			MADQLBoundOutput *source = leftOutputs[ordinal];
+			MADQLBoundOutput *output = [[MADQLBoundOutput alloc] init];
+			output.identifier = [NSString stringWithFormat: @"%@.o%lu", node.nodeID, (unsigned long)ordinal];
+			output.key = source.key;
+			output.name = source.name;
+			output.ordinal = ordinal;
+			output.kind = source.kind;
+			output.scale = source.scale;
+			output.nullable = source.nullable;
+			output.offsetAware = source.offsetAware;
+			output.nullLiteral = source.nullLiteral;
+			output.lineage = source.lineage ?: @[];
+			[outputs addObject: output];
+		}
+	} else if (leftNode != nil) {
+		NSArray<MADQLBoundOutput *> *leftOutputs = leftNode.outputs ?: @[];
+		NSArray<MADQLBoundOutput *> *rightOutputs = rightNode.outputs ?: @[];
+		NSString *operatorName = @"UNION";
+		switch (query.setOperation) {
+			case MADQLSetOperationUnionAll: operatorName = @"UNION ALL"; break;
+			case MADQLSetOperationUnionDistinct: operatorName = @"UNION"; break;
+			case MADQLSetOperationIntersect: operatorName = @"INTERSECT"; break;
+			case MADQLSetOperationExcept: operatorName = @"EXCEPT"; break;
+			case MADQLSetOperationNone: break;
+		}
+		if (rightNode != nil && leftOutputs.count != rightOutputs.count) {
+			[self emitError: @"E_TYPE" reason: @"incompatible_column_count"
+					detail: [NSString stringWithFormat: @"The operands of %@ must return the same number of columns (left has %lu, right has %lu).",
+							  operatorName, (unsigned long)leftOutputs.count, (unsigned long)rightOutputs.count]
+					 nodeID: node.nodeID identifier: nil
+					   span: query.span ?: rightNode.span ?: node.span relatedSpan: leftNode.span];
+		}
+		for (NSUInteger ordinal = 0; ordinal < leftOutputs.count; ordinal++) {
+			MADQLBoundOutput *leftOutput = leftOutputs[ordinal];
+			MADQLBinderType *leftType = [MADQLBinderType typeWithKind: leftOutput.kind
+																 scale: leftOutput.scale
+															  nullable: leftOutput.nullable];
+			leftType.offsetAware = leftOutput.offsetAware;
+			leftType.isNullLiteral = leftOutput.nullLiteral;
+			MADQLBinderType *common = leftType;
+			if (ordinal < rightOutputs.count) {
+				MADQLBoundOutput *rightOutput = rightOutputs[ordinal];
+				MADQLBinderType *rightType = [MADQLBinderType typeWithKind: rightOutput.kind
+																	  scale: rightOutput.scale
+																   nullable: rightOutput.nullable];
+				rightType.offsetAware = rightOutput.offsetAware;
+				rightType.isNullLiteral = rightOutput.nullLiteral;
+				MADQLBinderType *resolved = [self commonSetTypeForLeft: leftType
+																 right: rightType
+																  span: rightOutput.expression != nil ? rightOutput.expression.span : (query.span ?: node.span)
+																nodeID: node.nodeID
+															identifier: leftOutput.key];
+				if (resolved != nil) common = resolved;
+			}
+			if (common.kind == MADQueryValueKindTimestamp && common.offsetAware) {
+				[self emitError: @"E_UNSUPPORTED" reason: @"temporal_offset_comparison"
+						detail: [NSString stringWithFormat: @"Compound query output '%@' uses offset-aware TIMESTAMPTZ; normalize to a common offset or cast to TEXT before combining branches.",
+								  leftOutput.key]
+						 nodeID: node.nodeID identifier: leftOutput.key
+						   span: query.span ?: node.span relatedSpan: nil];
+			}
+			MADQLBoundOutput *output = [[MADQLBoundOutput alloc] init];
+			output.identifier = [NSString stringWithFormat: @"%@.o%lu", node.nodeID, (unsigned long)ordinal];
+			output.key = leftOutput.key;
+			output.name = leftOutput.name.length > 0 ? leftOutput.name : leftOutput.key;
+			output.ordinal = ordinal;
+			output.kind = common.kind;
+			output.scale = common.scale;
+			output.nullable = (rightNode == nil || ordinal >= rightOutputs.count) ? YES : common.nullable;
+			output.offsetAware = common.offsetAware;
+			output.nullLiteral = (common.kind == MADQueryValueKindNull);
+			output.lineage = @[ [NSString stringWithFormat: @"%@.%@", node.nodeID, output.key] ];
+			[outputs addObject: output];
+		}
+	}
+	node.outputs = [outputs copy];
+
+	NSMutableArray<MADQLBoundOrderKey *> *orderKeys = [NSMutableArray array];
+	for (MADQLOrderKey *orderKey in query.orderByKeys) {
+		MADQLBoundOrderKey *boundKey = [self bindCompoundOrderKey: orderKey node: node];
+		if (boundKey != nil) {
+			for (MADQLBoundOutput *output in outputs) {
+				if (boundKey.outputKey != nil && [output.key isEqualToString: boundKey.outputKey] &&
+					output.kind == MADQueryValueKindTimestamp && output.offsetAware) {
+					[self emitError: @"E_UNSUPPORTED" reason: @"temporal_offset_comparison"
+							detail: [NSString stringWithFormat: @"ORDER BY over offset-aware TIMESTAMPTZ output '%@' is not supported; normalize the value or cast to TEXT.",
+									  output.key]
+							 nodeID: node.nodeID identifier: output.key span: boundKey.span relatedSpan: nil];
+					break;
+				}
+			}
+		}
+		if (boundKey != nil) [orderKeys addObject: boundKey];
+	}
+	node.orderKeys = [orderKeys copy];
+
+	MADQLQueryState *setState = [[MADQLQueryState alloc] init];
+	setState.node = node;
+	setState.query = query;
+	[self validateReportGroupKeysForState: setState];
+
+	NSMutableArray<NSString *> *operations = [NSMutableArray array];
+	switch (query.setOperation) {
+		case MADQLSetOperationUnionAll: [operations addObject: @"union-all"]; break;
+		case MADQLSetOperationUnionDistinct: [operations addObject: @"union"]; break;
+		case MADQLSetOperationIntersect: [operations addObject: @"intersect"]; break;
+		case MADQLSetOperationExcept: [operations addObject: @"except"]; break;
+		case MADQLSetOperationNone: [operations addObject: @"project"]; break;
+	}
+	if (query.orderByKeys.count > 0) [operations addObject: @"order"];
+	[operations addObject: @"project"];
+	node.localOperations = [operations copy];
+	[self rebuildColumnsForNode: node];
 }
 
 #pragma mark Pushdown classification
@@ -3488,6 +4196,14 @@ NS_ASSUME_NONNULL_END
 				[self collectReferencedFieldsFromExpression: argument input: input fields: fields seen: seen];
 			}
 			[self collectReferencedFieldsFromExpression: expression.elseExpression input: input fields: fields seen: seen];
+			break;
+		case MADQLExpressionKindFunction:
+			for (MADQLExpression *argument in expression.arguments) {
+				[self collectReferencedFieldsFromExpression: argument input: input fields: fields seen: seen];
+			}
+			break;
+		case MADQLExpressionKindCast:
+			[self collectReferencedFieldsFromExpression: expression.operand input: input fields: fields seen: seen];
 			break;
 		case MADQLExpressionKindReference:
 		case MADQLExpressionKindParameter:
@@ -4136,6 +4852,7 @@ MADQLPlan * _Nullable MADQLPlanForBoundStatement(MADQLBoundStatement *boundState
 		MADQLPlanStageKind kind = MADQLPlanStageKindLocalJoin;
 		if (node.kind == MADQLBoundNodeKindSyntheticScan) kind = MADQLPlanStageKindSyntheticScan;
 		else if (node.kind == MADQLBoundNodeKindSourceLocal) kind = MADQLPlanStageKindSourceRead;
+		else if (node.kind == MADQLBoundNodeKindSetOperation) kind = MADQLPlanStageKindSetOperation;
 		else if (node.hasAggregates || node.hasGrouping || node.hasHaving) kind = MADQLPlanStageKindLocalAggregate;
 		stage.kind = kind;
 		BOOL sourceSite = (node.kind == MADQLBoundNodeKindSyntheticScan || node.kind == MADQLBoundNodeKindSourceLocal);
@@ -4161,6 +4878,12 @@ MADQLPlan * _Nullable MADQLPlanForBoundStatement(MADQLBoundStatement *boundState
 				if (path.length > 0) { [reads addObject: path]; [paths addObject: path]; }
 			}
 			if (paths.count > 0) sourceTable = [paths componentsJoinedByString: @", "];
+		} else if (kind == MADQLPlanStageKindSetOperation) {
+			for (NSString *dependency in node.dependencies) {
+				MADQLBoundNode *upstream = boundStatement.nodesByID[dependency];
+				NSString *readName = upstream.name.length > 0 ? upstream.name : dependency;
+				if (readName.length > 0) [reads addObject: readName];
+			}
 		} else {
 			for (MADQLBoundInput *input in node.inputs) {
 				MADQLBoundNode *upstream = input.upstreamNodeID.length > 0 ?
@@ -4171,9 +4894,21 @@ MADQLPlan * _Nullable MADQLPlanForBoundStatement(MADQLBoundStatement *boundState
 		}
 		stage.reads = [reads copy];
 		stage.localOperations = node.localOperations ?: @[];
-		stage.outputKeys = MADQLOutputKeys(node.outputs ?: @[]);
+		NSMutableArray<NSString *> *publicOutputKeys = [NSMutableArray array];
+		NSMutableArray<MADQueryColumn *> *internalColumns = [NSMutableArray array];
+		for (MADQLBoundOutput *output in node.outputs ?: @[]) {
+			if (output.isPrivate) {
+				[internalColumns addObject: [[MADQueryColumn alloc] initWithKey: output.key
+																		   name: output.name.length > 0 ? output.name : output.key
+																		   kind: output.kind
+																		  scale: output.scale]];
+			} else if (output.key.length > 0) {
+				[publicOutputKeys addObject: output.key];
+			}
+		}
+		stage.outputKeys = [publicOutputKeys copy];
 		stage.columns = boundStatement.columnsByNodeID[node.nodeID] ?: @[];
-		stage.internalColumns = @[];
+		stage.internalColumns = [internalColumns copy];
 		stage.dependencies = node.dependencies ?: @[];
 		stage.risks = node.warnings ?: @[];
 		stage.sourceTable = sourceTable;

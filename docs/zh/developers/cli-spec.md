@@ -39,6 +39,8 @@ lang: zh-CN
 
 ---
 
+**Stage 3D 新增。** 使用复合查询（`UNION`、`UNION ALL`、`INTERSECT`、`EXCEPT`）、标量函数、`CAST` 或 `%` 的文档写入语言版本 2 并声明 `madql-extended`（由 `mad capabilities` 列出）；基线程序保持语言版本 1 与 `madql-definition`。`mad credentials template DOC` 派生与文档刷新相同的源标识符（包括存储的 MADQL 源符号），并像 `credentials add` 一样接受显式 `--transport`、`--server-name`、`--trust` 和 `--ca` 选项。`mad refresh` 上的调用级传输或端点覆盖仅限会话，绝不发布会话世代。
+
 ## 1. 今天已有的东西
 
 **历史基线。** §1、§8 和 §12 记录在 `a84df882f` 上测得的八命令 CLI；该提交的 `CLI/Source` 与稳定标签 `v0.8.0` 相同。当前 master 的基于注册表的接口面记录在 [`cli.md`](cli.html) 中；下文说没有 JSON 输出、原生 macOS CLI、独立 MADQL 运行或单次创作的内容已由上表取代。

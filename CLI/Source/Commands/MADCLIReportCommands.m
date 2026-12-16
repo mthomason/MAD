@@ -859,45 +859,15 @@ static MADCLIDocumentSources * _Nullable MADCLIDocumentSourcesForMADQLDocument(i
 											 documentURL: documentURL
 												   error: error];
 	if (descriptors == nil) return nil;
+	NSArray<RptqQuery *> *leaves = nil;
+	NSDictionary<NSString *, NSNumber *> *nameForQuery =
+		MADCLIQueryIdentifiersForMADQLSources(document, program, &leaves, error);
+	if (nameForQuery == nil) return nil;
 	MADCLIDocumentSources *sources = [[MADCLIDocumentSources alloc] init];
 	sources.composed = YES;
 	sources.descriptors = [descriptors mutableCopy];
-	NSMutableDictionary<NSNumber *, NSString *> *nameForQuery = [NSMutableDictionary dictionary];
-	NSMutableArray<RptqQuery *> *leaves = [NSMutableArray array];
-	NSMutableSet<NSNumber *> *usedQueryIDs = [NSMutableSet set];
-	NSUInteger sourceIndex = 0;
-	for (MADQLDocumentSource *source in program.sources) {
-		RptqQuery *representative = nil;
-		for (NSString *nodeID in program.queryIDByNodeID) {
-			NSNumber *queryID = program.queryIDByNodeID[nodeID];
-			if ([usedQueryIDs containsObject: queryID]) continue;
-			RptqQuery *query = (RptqQuery *)[document.storeContext objectForEntity: @"RptqQuery"
-																		 identifier: queryID.longLongValue];
-			if (query == nil) continue;
-			if (query.inDatabase == nil || query.inDatabase.identifier != source.databaseIdentifier) continue;
-			representative = query;
-			[usedQueryIDs addObject: queryID];
-			break;
-		}
-		if (representative == nil) {
-			// A source used by a node that does not have its own bridge query
-			// row (for example a single SELECT joining two sources) still needs
-			// a stable positive identifier for credential and endpoint mapping.
-			int64_t syntheticID = ((int64_t)(source.databaseIdentifier & 0x7FFFFFFFLL) << 32) |
-				(int64_t)(sourceIndex + 1);
-			while (nameForQuery[@(syntheticID)] != nil) syntheticID += 1;
-			MADStoreObject *row = [MADStoreObject objectWithEntity: @"RptqQuery" identifier: syntheticID];
-			[row setAttributeValue: source.logicalName forName: @"name"];
-			[row setReference: @(source.databaseIdentifier) forName: @"inDatabase"];
-			representative = [RptqQuery objectWithBackingObject: row storeContext: document.storeContext];
-			[usedQueryIDs addObject: @(syntheticID)];
-		}
-		[leaves addObject: representative];
-		nameForQuery[@(representative.identifier)] = source.logicalName;
-		sourceIndex++;
-	}
-	sources.leaves = leaves;
 	sources.nameForQuery = nameForQuery;
+	sources.leaves = leaves;
 	return sources;
 }
 

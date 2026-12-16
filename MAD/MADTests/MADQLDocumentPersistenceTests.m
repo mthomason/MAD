@@ -1017,7 +1017,7 @@ static void madqpTestRevisionFiveMarkerAndVersionRefusals(void) {
 			@"UPDATE \"RptqMADQLProgram\" SET \"formatVersion\" = 2 WHERE \"identifier\" = 1;", YES,
 			@"unsupported_format_version", "an unknown format version is refused");
 		MADQPMutateAndExpectInvalid(baseStore, root, @"language-version",
-			@"UPDATE \"RptqMADQLProgram\" SET \"languageVersion\" = 2 WHERE \"identifier\" = 1;", YES,
+			@"UPDATE \"RptqMADQLProgram\" SET \"languageVersion\" = 3 WHERE \"identifier\" = 1;", YES,
 			@"unsupported_language_version", "an unknown language version is refused");
 		// Malformed digest and root node.
 		MADQPMutateAndExpectInvalid(baseStore, root, @"bad-digest",
@@ -2684,6 +2684,416 @@ static void madqpTestRefreshPublicationAndParameterFailures(void) {
 	MADQPRemoveURL(root);
 }
 
+#pragma mark - Stage 3D persistence checks
+
+static NSString *MADQPStage3DDirectProgramText(void) {
+	return @"SELECT o.OrderId AS OrderId, o.OrderCode AS code, a.Email AS email, o.Amount AS amount\n"
+		   @"FROM alpha.Orders AS o\n"
+		   @"INNER JOIN beta.Accounts AS a ON o.AccountId = a.AccountId\n"
+		   @"ORDER BY o.OrderId ASC;";
+}
+
+static NSString *MADQPStage3DExpressionProgramText(void) {
+	return @"SELECT o.OrderId AS OrderId, UPPER(o.OrderCode) AS code, "
+		   @"CAST(o.Amount AS TEXT) AS amount_text, ROUND(o.Amount, 1) AS rounded, 7 % 3 AS remainder\n"
+		   @"FROM alpha.Orders AS o\n"
+		   @"WHERE o.OrderId <= 2\n"
+		   @"ORDER BY o.OrderId ASC;";
+}
+
+static NSString *MADQPStage3DExpressionEditedProgramText(void) {
+	return @"SELECT o.OrderId AS identifier, UPPER(o.OrderCode) AS code, "
+		   @"CAST(o.Amount AS TEXT) AS amount_text, ROUND(o.Amount, 1) AS round_value, 7 % 3 AS remainder\n"
+		   @"FROM alpha.Orders AS o\n"
+		   @"WHERE o.OrderId = 1\n"
+		   @"ORDER BY identifier ASC;";
+}
+
+static NSString *MADQPStage3DExpressionRemovalProgramText(void) {
+	return @"SELECT o.OrderId AS identifier, UPPER(o.OrderCode) AS code, "
+		   @"CAST(o.Amount AS TEXT) AS amount_text, ROUND(o.Amount, 1) AS round_value\n"
+		   @"FROM alpha.Orders AS o\n"
+		   @"WHERE o.OrderId = 1\n"
+		   @"ORDER BY identifier ASC;";
+}
+
+static NSString *MADQPStage3DCompoundRootProgramText(void) {
+	return @"SELECT o.OrderId AS id, o.OrderCode AS code FROM alpha.Orders AS o WHERE o.OrderId <= 3\n"
+		   @"UNION ALL\n"
+		   @"SELECT o.OrderId AS id, o.OrderCode AS code FROM alpha.Orders AS o WHERE o.OrderId >= 5\n"
+		   @"ORDER BY id ASC;";
+}
+
+static NSString *MADQPStage3DCompoundRootEditedProgramText(void) {
+	return @"SELECT o.OrderId AS invoice_id, o.OrderCode AS code FROM alpha.Orders AS o WHERE o.OrderId <= 2\n"
+		   @"UNION ALL\n"
+		   @"SELECT o.OrderId AS invoice_id, o.OrderCode AS code FROM alpha.Orders AS o WHERE o.OrderId >= 4\n"
+		   @"ORDER BY invoice_id ASC;";
+}
+
+static NSString *MADQPStage3DDerivedCompoundProgramText(void) {
+	return @"SELECT u.id AS id, u.code AS code\n"
+		   @"FROM (\n"
+		   @"    SELECT o.OrderId AS id, o.OrderCode AS code FROM alpha.Orders AS o\n"
+		   @"    UNION\n"
+		   @"    SELECT o.OrderId AS id, o.OrderCode AS code FROM alpha.Orders AS o WHERE o.OrderId <= 2\n"
+		   @") AS u\n"
+		   @"ORDER BY u.id ASC;";
+}
+
+static NSString *MADQPStage3DWithCompoundProgramText(void) {
+	return @"WITH Combined AS (\n"
+		   @"    SELECT o.OrderId AS id, o.OrderCode AS code FROM alpha.Orders AS o WHERE o.OrderId <= 2\n"
+		   @"    UNION\n"
+		   @"    SELECT o.OrderId AS id, o.OrderCode AS code FROM alpha.Orders AS o WHERE o.OrderId >= 5\n"
+		   @")\n"
+		   @"SELECT id, code FROM Combined ORDER BY id ASC;";
+}
+
+static void MADQPStage3DRefreshAndExpect(NSURL *documentURL,
+										 NSString *label,
+										 NSArray<NSString *> *expectedColumns,
+										 NSArray<NSString *> *expectedRows,
+										 const char *message) {
+	NSError *error = nil;
+	MADHeadlessDocument *document = [MADHeadlessDocument documentWithContentsOfURL: documentURL error: &error];
+	MADQP_CHECK(document != nil, message);
+	if (document == nil) return;
+	MADQPTestProvider *provider = [[MADQPTestProvider alloc] init];
+	error = nil;
+	BOOL refreshed = MADQPRefreshDocument(document, documentURL, provider, nil, NULL, &error);
+	MADQP_CHECK(refreshed, message);
+	MADQP_CHECK(error == nil, message);
+	if (!refreshed) return;
+	MADDataResult *result = document.currentResult;
+	MADQP_CHECK(result != nil, message);
+	MADQP_EQ_ID(result.columnKeys, expectedColumns, message);
+	MADQP_EQ_ID(MADQPResultRowStrings(document, result.columnKeys), expectedRows, message);
+	(void)label;
+}
+
+static void madqpTestStage3DDocumentRoundTrips(void) {
+	NSURL *root = MADQPNewRootDirectory();
+	@autoreleasepool {
+		MADQPFixture *fixture = [MADQPFixture standardFixtureInRoot: root];
+		NSError *error = nil;
+
+		// Direct cross-source join document remains language version 1 so existing
+		// readers keep interpreting it unchanged.
+		NSURL *directURL = [root URLByAppendingPathComponent: @"stage3d-direct.mad" isDirectory: NO];
+		MADHeadlessDocument *directDoc = MADQPCreateDocument(directURL, MADQPStage3DDirectProgramText(), fixture, &error);
+		MADQP_CHECK(directDoc != nil, "the direct cross-source document was created");
+		if (directDoc != nil) {
+			NSURL *directGuts = MADQPUnpackGuts(directURL, root, @"stage3d-direct", &error);
+			MADQP_CHECK(directGuts != nil, "the direct document archive unpacks");
+			NSURL *directStore = MADQPStoreURLForGuts(directGuts);
+			MADQP_EQ_INT(MADQPSQLiteInt(directStore,
+				@"SELECT \"languageVersion\" AS v FROM \"RptqMADQLProgram\" WHERE \"identifier\" = 1;"), 1,
+				"a baseline direct query stays at language version 1");
+			NSArray *directCaps = MADQPRequirementsRecord(directGuts)[@"requiredCapabilities"];
+			MADQP_CHECK([directCaps containsObject: MADDocumentCapabilityMADQL],
+						"the direct document declares madql-definition");
+			MADQP_FALSE([directCaps containsObject: MADDocumentCapabilityMADQLExtended],
+						"the direct document does not require madql-extended");
+			MADQP_EQ_ID(MADQPQueryFieldKeys(directStore, YES),
+						(@[ @"OrderId", @"code", @"email", @"amount" ]),
+						"the direct document exposes only public outputs");
+			MADQP_CHECK(![MADQPQueryFieldKeys(directStore, YES) containsObject: @"AccountId"],
+						"the direct document does not leak hidden join keys into the bridge");
+			MADQPStage3DRefreshAndExpect(directURL, @"direct",
+				(@[ @"OrderId", @"code", @"email", @"amount" ]),
+				(@[ @"1|A-100|north@example.invalid|250.50",
+					@"2|A-200|north@example.invalid|100.00",
+					@"3|A-300|south@example.invalid|NULL",
+					@"4|A-400|west@example.invalid|50.25",
+					@"5|A-200|north@example.invalid|75.00" ]),
+				"the direct cross-source document refreshes to the independent rows");
+
+			MADHeadlessDocument *opened = [MADHeadlessDocument documentWithContentsOfURL: directURL error: &error];
+			MADQLDocumentStoredProgram *stored = opened != nil
+				? [MADQLDocumentPersistence readProgramFromStore: opened.storeContext.store error: &error] : nil;
+			MADQP_CHECK(stored != nil, "the direct document definition validates");
+			if (stored != nil) {
+				MADQLStatementParseResult *reparsed = MADQLParseStatement(stored.canonicalText);
+				MADQP_CHECK(reparsed.succeeded, "the direct canonical text reparses");
+				if (reparsed.succeeded) {
+					MADQP_EQ_ID(MADQLCanonicalTextForStatement(reparsed.statement), stored.canonicalText,
+								"the direct canonical text is stable");
+				}
+			}
+			NSURL *directApplyURL = [root URLByAppendingPathComponent: @"stage3d-direct-copy.mad" isDirectory: NO];
+			error = nil;
+			MADQP_CHECK(MADQPApplyProgramToURL(directURL, MADQPStage3DDirectProgramText(), directApplyURL, nil, &error),
+						"a no-op apply of the direct document succeeds");
+			MADQPStage3DRefreshAndExpect(directApplyURL, @"direct-copy",
+				(@[ @"OrderId", @"code", @"email", @"amount" ]),
+				(@[ @"1|A-100|north@example.invalid|250.50",
+					@"2|A-200|north@example.invalid|100.00",
+					@"3|A-300|south@example.invalid|NULL",
+					@"4|A-400|west@example.invalid|50.25",
+					@"5|A-200|north@example.invalid|75.00" ]),
+				"the applied direct document keeps the same rows after reopen");
+
+			NSURL *v1ExtRow = [root URLByAppendingPathComponent: @"stage3d-v1-extension-row.sqlite" isDirectory: NO];
+			[[NSFileManager defaultManager] copyItemAtURL: directStore toURL: v1ExtRow error: NULL];
+			MADQP_CHECK(MADQPSQLiteExec(v1ExtRow,
+				@"INSERT INTO \"RptqMADQLExpressionExtension\" "
+				@"(\"expressionID\", \"programID\", \"scalarFunction\", \"castTypeKind\", \"castPrecision\", \"castScale\") "
+				@"VALUES (999, 1, 1, 0, 0, 0);"),
+				"an extension row was inserted into the version-1 store copy");
+			MADQPExpectStoreRefusal(v1ExtRow, NO, MADStoreErrorInvalidMADQLDefinition, @"unexpected_extension_row",
+									"a language version 1 definition refuses extension rows");
+		}
+
+		// Expression document uses language version 2, capability madql-extended,
+		// expression extension rows and survives open/edit/refresh.
+		NSURL *exprURL = [root URLByAppendingPathComponent: @"stage3d-expressions.mad" isDirectory: NO];
+		MADHeadlessDocument *exprDoc = MADQPCreateDocument(exprURL, MADQPStage3DExpressionProgramText(), fixture, &error);
+		MADQP_CHECK(exprDoc != nil, "the expression document was created");
+		if (exprDoc != nil) {
+			NSData *exprBytes = [NSData dataWithContentsOfURL: exprURL options: 0 error: NULL];
+			NSURL *exprGuts = MADQPUnpackGuts(exprURL, root, @"stage3d-expressions", &error);
+			MADQP_CHECK(exprGuts != nil, "the expression document archive unpacks");
+			NSURL *exprStore = MADQPStoreURLForGuts(exprGuts);
+			MADQP_EQ_INT(MADQPSQLiteInt(exprStore,
+				@"SELECT \"languageVersion\" AS v FROM \"RptqMADQLProgram\" WHERE \"identifier\" = 1;"), 2,
+				"an expression document writes language version 2");
+			NSArray *exprCaps = MADQPRequirementsRecord(exprGuts)[@"requiredCapabilities"];
+			MADQP_CHECK([exprCaps containsObject: MADDocumentCapabilityMADQLExtended],
+						"the expression document declares madql-extended");
+			MADQP_CHECK([exprCaps containsObject: MADDocumentCapabilityMADQL],
+						"the expression document keeps madql-definition");
+			MADQP_EQ_INT(MADQPSQLiteInt(exprStore,
+				@"SELECT COUNT(*) AS v FROM \"RptqMADQLExpressionExtension\";"), 3,
+				"UPPER, CAST and ROUND persist expression extension rows");
+			MADQP_EQ_INT(MADQPSQLiteInt(exprStore,
+				@"SELECT COUNT(*) AS v FROM \"RptqMADQLQueryExtension\";"), 0,
+				"a plain SELECT writes no query extension rows");
+			MADHeadlessDocument *openedExpr = [MADHeadlessDocument documentWithContentsOfURL: exprURL error: &error];
+			MADQLDocumentStoredProgram *exprProgram = openedExpr != nil
+				? [MADQLDocumentPersistence readProgramFromStore: openedExpr.storeContext.store error: &error] : nil;
+			MADQP_CHECK(exprProgram != nil, "the expression document definition validates");
+			if (exprProgram != nil) {
+				MADQP_CHECK([exprProgram.canonicalText rangeOfString: @"UPPER("].location != NSNotFound &&
+							[exprProgram.canonicalText rangeOfString: @"CAST("].location != NSNotFound &&
+							[exprProgram.canonicalText rangeOfString: @"ROUND("].location != NSNotFound &&
+							[exprProgram.canonicalText rangeOfString: @" % "].location != NSNotFound,
+							"canonical text preserves functions, CAST and remainder");
+				MADQLStatementParseResult *reparsed = MADQLParseStatement(exprProgram.canonicalText);
+				MADQP_CHECK(reparsed.succeeded, "the expression canonical text reparses");
+				if (reparsed.succeeded) {
+					MADQP_EQ_ID(MADQLCanonicalTextForStatement(reparsed.statement), exprProgram.canonicalText,
+								"the expression canonical text is stable");
+				}
+			}
+			MADQPStage3DRefreshAndExpect(exprURL, @"expressions",
+				(@[ @"OrderId", @"code", @"amount_text", @"rounded", @"remainder" ]),
+				(@[ @"1|A-100|250.50|250.50|1", @"2|A-200|100.00|100.00|1" ]),
+				"the expression document refreshes to exact typed rows");
+
+			NSDictionary<NSString *, NSNumber *> *baseFieldIDs = MADQPRootFieldIDByKey(exprStore);
+			NSURL *editedURL = [root URLByAppendingPathComponent: @"stage3d-expressions-edited.mad" isDirectory: NO];
+			error = nil;
+			MADQP_CHECK(MADQPApplyProgramToURL(exprURL, MADQPStage3DExpressionEditedProgramText(), editedURL, nil, &error),
+						"a compatible expression rename and predicate edit applies");
+			MADQP_EQ_ID([NSData dataWithContentsOfURL: exprURL options: 0 error: NULL], exprBytes,
+						"apply leaves the original expression document unchanged");
+			if ([[NSFileManager defaultManager] fileExistsAtPath: editedURL.path]) {
+				NSURL *editedGuts = MADQPUnpackGuts(editedURL, root, @"stage3d-expressions-edited", NULL);
+				MADQP_CHECK(editedGuts != nil, "the edited expression document unpacks");
+				NSURL *editedStore = MADQPStoreURLForGuts(editedGuts);
+				MADQP_EQ_INT(MADQPSQLiteInt(editedStore,
+					@"SELECT \"languageVersion\" AS v FROM \"RptqMADQLProgram\" WHERE \"identifier\" = 1;"), 2,
+					"the edited expression document stays at language version 2");
+				NSDictionary<NSString *, NSNumber *> *editedFields = MADQPRootFieldIDByKey(editedStore);
+				MADQP_EQ_ID(editedFields[@"identifier"], baseFieldIDs[@"OrderId"],
+							"the output alias rename keeps its stable field identity");
+				MADQP_EQ_ID(editedFields[@"round_value"], baseFieldIDs[@"rounded"],
+							"the second output alias rename keeps its stable field identity");
+				MADQP_EQ_ID(editedFields[@"code"], baseFieldIDs[@"code"],
+							"an unchanged output keeps its field identity");
+				MADQPStage3DRefreshAndExpect(editedURL, @"expressions-edited",
+					(@[ @"identifier", @"code", @"amount_text", @"round_value", @"remainder" ]),
+					(@[ @"1|A-100|250.50|250.50|1" ]),
+					"the edited expression document refreshes with the new predicate and names");
+			}
+			NSURL *removedURL = [root URLByAppendingPathComponent: @"stage3d-expressions-removed.mad" isDirectory: NO];
+			error = nil;
+			BOOL removedOK = MADQPApplyProgramToURL(exprURL, MADQPStage3DExpressionRemovalProgramText(), removedURL, nil, &error);
+			MADQP_FALSE(removedOK, "removing a layout-referenced expression output is refused");
+			MADQP_CHECK(error != nil, "the removal refusal carries an error");
+			if (error != nil) {
+				MADQP_EQ_ID(error.userInfo[MADQLDocumentErrorReasonKey], @"removed_field_referenced",
+							"the refusal identifies the layout dependency");
+			}
+			MADQP_FALSE([[NSFileManager defaultManager] fileExistsAtPath: removedURL.path],
+						"the refused apply creates no destination");
+			MADQP_EQ_ID([NSData dataWithContentsOfURL: exprURL options: 0 error: NULL], exprBytes,
+						"the refused apply leaves the source bytes unchanged");
+
+			// A version-2 store claiming language version 1 is refused, and a
+			// missing extension table is refused at open.
+			NSURL *copyV1 = [root URLByAppendingPathComponent: @"stage3d-downgrade.sqlite" isDirectory: NO];
+			[[NSFileManager defaultManager] copyItemAtURL: exprStore toURL: copyV1 error: NULL];
+			MADQP_CHECK(MADQPSQLiteExec(copyV1,
+				@"UPDATE \"RptqMADQLProgram\" SET \"languageVersion\" = 1 WHERE \"identifier\" = 1;"),
+				"a downgraded marker was written");
+			MADQPExpectStoreRefusal(copyV1, NO, MADStoreErrorInvalidMADQLDefinition, nil,
+									"a language version 2 structure cannot masquerade as version 1");
+			NSURL *copyMissing = [root URLByAppendingPathComponent: @"stage3d-missing-extension.sqlite" isDirectory: NO];
+			[[NSFileManager defaultManager] copyItemAtURL: exprStore toURL: copyMissing error: NULL];
+			MADQP_CHECK(MADQPSQLiteExec(copyMissing, @"DROP TABLE \"RptqMADQLExpressionExtension\";"),
+						"the extension table was dropped from the copy");
+			MADQPExpectStoreRefusal(copyMissing, YES, MADStoreErrorInvalidMADQLDefinition, @"missing_extension_table",
+									"a language version 2 store needs its extension tables");
+		}
+
+		// Compound root document: persisted set operators, operand scope, apply
+		// edits and old-reader capability declaration.
+		NSURL *compoundURL = [root URLByAppendingPathComponent: @"stage3d-compound.mad" isDirectory: NO];
+		MADHeadlessDocument *compoundDoc = MADQPCreateDocument(compoundURL, MADQPStage3DCompoundRootProgramText(), fixture, &error);
+		MADQP_CHECK(compoundDoc != nil, "the compound document was created");
+		if (compoundDoc != nil) {
+			NSURL *compoundGuts = MADQPUnpackGuts(compoundURL, root, @"stage3d-compound", &error);
+			MADQP_CHECK(compoundGuts != nil, "the compound document archive unpacks");
+			NSURL *compoundStore = MADQPStoreURLForGuts(compoundGuts);
+			MADQP_EQ_INT(MADQPSQLiteInt(compoundStore,
+				@"SELECT \"languageVersion\" AS v FROM \"RptqMADQLProgram\" WHERE \"identifier\" = 1;"), 2,
+				"the compound document writes language version 2");
+			NSArray *compoundCaps = MADQPRequirementsRecord(compoundGuts)[@"requiredCapabilities"];
+			MADQP_CHECK([compoundCaps containsObject: MADDocumentCapabilityMADQLExtended],
+						"the compound document declares madql-extended");
+			MADQP_EQ_INT(MADQPSQLiteInt(compoundStore,
+				@"SELECT COUNT(*) AS v FROM \"RptqMADQLQueryExtension\";"), 1,
+				"the compound root persists one query extension row");
+			MADQPStage3DRefreshAndExpect(compoundURL, @"compound",
+				(@[ @"id", @"code" ]),
+				(@[ @"1|A-100", @"2|A-200", @"3|A-300", @"5|A-200" ]),
+				"the compound root document refreshes to all rows");
+			MADHeadlessDocument *openedCompound = [MADHeadlessDocument documentWithContentsOfURL: compoundURL error: &error];
+			MADQLDocumentStoredProgram *compoundProgram = openedCompound != nil
+				? [MADQLDocumentPersistence readProgramFromStore: openedCompound.storeContext.store error: &error] : nil;
+			MADQP_CHECK(compoundProgram != nil, "the compound definition validates");
+			if (compoundProgram != nil) {
+				MADQP_CHECK(compoundProgram.statement.rootQuery.isSetQuery &&
+							compoundProgram.statement.rootQuery.setOperation == MADQLSetOperationUnionAll,
+							"the reopened root keeps its set operator");
+				MADQP_CHECK([compoundProgram.canonicalText rangeOfString: @"UNION ALL"].location != NSNotFound,
+							"canonical compound text keeps UNION ALL");
+				MADQLStatementParseResult *reparsed = MADQLParseStatement(compoundProgram.canonicalText);
+				MADQP_CHECK(reparsed.succeeded, "the compound canonical text reparses");
+				if (reparsed.succeeded) {
+					MADQP_EQ_ID(MADQLCanonicalTextForStatement(reparsed.statement), compoundProgram.canonicalText,
+								"the compound canonical text is stable");
+				}
+			}
+			NSDictionary<NSString *, NSNumber *> *compoundFields = MADQPRootFieldIDByKey(compoundStore);
+			NSURL *compoundEditedURL = [root URLByAppendingPathComponent: @"stage3d-compound-edited.mad" isDirectory: NO];
+			error = nil;
+			MADQP_CHECK(MADQPApplyProgramToURL(compoundURL, MADQPStage3DCompoundRootEditedProgramText(),
+											   compoundEditedURL, nil, &error),
+						"a compound alias rename and arm predicate edit applies");
+			if ([[NSFileManager defaultManager] fileExistsAtPath: compoundEditedURL.path]) {
+				NSURL *editedGuts = MADQPUnpackGuts(compoundEditedURL, root, @"stage3d-compound-edited", NULL);
+				NSURL *editedStore = MADQPStoreURLForGuts(editedGuts);
+				NSDictionary<NSString *, NSNumber *> *editedFields = MADQPRootFieldIDByKey(editedStore);
+				MADQP_EQ_ID(editedFields[@"invoice_id"], compoundFields[@"id"],
+							"the compound output rename keeps its field identity");
+				MADQP_EQ_ID(editedFields[@"code"], compoundFields[@"code"],
+							"the compound unchanged output keeps its field identity");
+				MADQPStage3DRefreshAndExpect(compoundEditedURL, @"compound-edited",
+					(@[ @"invoice_id", @"code" ]),
+					(@[ @"1|A-100", @"2|A-200", @"4|A-400", @"5|A-200" ]),
+					"the edited compound document refreshes with the arm predicate change");
+			}
+			NSURL *downgraded = [root URLByAppendingPathComponent: @"stage3d-compound-downgrade.sqlite" isDirectory: NO];
+			[[NSFileManager defaultManager] copyItemAtURL: compoundStore toURL: downgraded error: NULL];
+			MADQP_CHECK(MADQPSQLiteExec(downgraded,
+				@"UPDATE \"RptqMADQLProgram\" SET \"languageVersion\" = 1 WHERE \"identifier\" = 1;"),
+				"the compound store copy was downgraded");
+			MADQPExpectStoreRefusal(downgraded, NO, MADStoreErrorInvalidMADQLDefinition, nil,
+									"a compound structure cannot open as language version 1");
+			NSURL *missingQueryExtension = [root URLByAppendingPathComponent: @"stage3d-compound-missing.sqlite" isDirectory: NO];
+			[[NSFileManager defaultManager] copyItemAtURL: compoundStore toURL: missingQueryExtension error: NULL];
+			MADQP_CHECK(MADQPSQLiteExec(missingQueryExtension, @"DROP TABLE \"RptqMADQLQueryExtension\";"),
+						"the query extension table was dropped");
+			MADQPExpectStoreRefusal(missingQueryExtension, YES, MADStoreErrorInvalidMADQLDefinition, @"missing_extension_table",
+									"a compound store needs the query extension table");
+			NSURL *orphanQueryExtension = [root URLByAppendingPathComponent: @"stage3d-compound-orphan.sqlite" isDirectory: NO];
+			[[NSFileManager defaultManager] copyItemAtURL: compoundStore toURL: orphanQueryExtension error: NULL];
+			MADQP_CHECK(MADQPSQLiteExec(orphanQueryExtension,
+				@"INSERT INTO \"RptqMADQLQueryExtension\" "
+				@"(\"nodeID\", \"programID\", \"setOperation\", \"leftNodeID\", \"rightNodeID\") "
+				@"VALUES ('qZ', 1, 0, 'q0', NULL);"),
+				"an orphan query extension row was inserted into the store copy");
+			MADQPExpectStoreRefusal(orphanQueryExtension, NO, MADStoreErrorInvalidMADQLDefinition, @"invalid_query_extension",
+									"an orphan query extension row is refused");
+		}
+
+		// Leading-parenthesis compound: canonical text omits redundant outer
+		// parentheses; apply must preserve stored node and field identities.
+		NSURL *parenURL = [root URLByAppendingPathComponent: @"stage3d-paren.mad" isDirectory: NO];
+		NSString *parenProgram = @"(SELECT o.OrderId AS id, o.OrderCode AS code FROM alpha.Orders AS o WHERE o.OrderId <= 3 "
+			@"UNION SELECT o.OrderId AS id, o.OrderCode AS code FROM alpha.Orders AS o WHERE o.OrderId >= 5) ORDER BY id ASC;";
+		MADHeadlessDocument *parenDoc = MADQPCreateDocument(parenURL, parenProgram, fixture, &error);
+		MADQP_CHECK(parenDoc != nil, "the parenthesized compound document was created");
+		if (parenDoc != nil) {
+			MADHeadlessDocument *openedParen = [MADHeadlessDocument documentWithContentsOfURL: parenURL error: &error];
+			MADQLDocumentStoredProgram *beforeParen = openedParen != nil
+				? [MADQLDocumentPersistence readProgramFromStore: openedParen.storeContext.store error: &error] : nil;
+			MADQP_CHECK(beforeParen != nil, "the parenthesized compound definition validates");
+			if (beforeParen != nil) {
+				MADQLStatementParseResult *reparseParen = MADQLParseStatement(beforeParen.canonicalText);
+				MADQP_CHECK(reparseParen.succeeded, "the parenthesized canonical text reparses");
+				NSURL *appliedParen = [root URLByAppendingPathComponent: @"stage3d-paren-applied.mad" isDirectory: NO];
+				BOOL appliedOK = reparseParen.succeeded &&
+					[MADQLDocumentAuthoring applyProgram: reparseParen.statement
+											  toDocument: openedParen
+												 outURL: appliedParen
+												 ifMatch: nil
+												   error: &error];
+				MADQP_CHECK(appliedOK, "applying the parenthesized canonical text succeeds");
+				if (appliedOK) {
+					MADHeadlessDocument *openedAppliedParen = [MADHeadlessDocument documentWithContentsOfURL: appliedParen error: &error];
+					MADQLDocumentStoredProgram *afterParen = openedAppliedParen != nil
+						? [MADQLDocumentPersistence readProgramFromStore: openedAppliedParen.storeContext.store error: &error] : nil;
+					MADQP_CHECK(afterParen != nil, "the applied parenthesized document validates");
+					if (afterParen != nil) {
+						MADQP_EQ_ID(afterParen.queryIDByNodeID, beforeParen.queryIDByNodeID,
+									"apply preserves stored query node IDs for a parenthesized compound");
+						MADQP_EQ_ID(afterParen.fieldIDByOutputIdentifier, beforeParen.fieldIDByOutputIdentifier,
+									"apply preserves stored output field identities for a parenthesized compound");
+						MADQP_EQ_ID(afterParen.canonicalText, beforeParen.canonicalText,
+									"apply preserves the canonical text for a parenthesized compound");
+					}
+					MADQPStage3DRefreshAndExpect(appliedParen, @"paren",
+						(@[ @"id", @"code" ]),
+						(@[ @"1|A-100", @"2|A-200", @"3|A-300", @"5|A-200" ]),
+						"the applied parenthesized compound refreshes to the expected rows");
+				}
+			}
+		}
+
+		// Nested compound forms: a derived relation over a compound and a WITH
+		// definition whose query is a compound.
+		NSURL *derivedURL = [root URLByAppendingPathComponent: @"stage3d-derived-compound.mad" isDirectory: NO];
+		MADQP_CHECK(MADQPCreateDocument(derivedURL, MADQPStage3DDerivedCompoundProgramText(), fixture, &error) != nil,
+					"the derived compound document was created");
+		MADQPStage3DRefreshAndExpect(derivedURL, @"derived-compound",
+			(@[ @"id", @"code" ]),
+			(@[ @"1|A-100", @"2|A-200", @"3|A-300", @"4|A-400", @"5|A-200" ]),
+			"the derived compound document refreshes DISTINCT rows");
+		NSURL *withURL = [root URLByAppendingPathComponent: @"stage3d-with-compound.mad" isDirectory: NO];
+		MADQP_CHECK(MADQPCreateDocument(withURL, MADQPStage3DWithCompoundProgramText(), fixture, &error) != nil,
+					"the WITH compound document was created");
+		MADQPStage3DRefreshAndExpect(withURL, @"with-compound",
+			(@[ @"id", @"code" ]),
+			(@[ @"1|A-100", @"2|A-200", @"5|A-200" ]),
+			"the WITH compound document refreshes distinct rows");
+	}
+	MADQPRemoveURL(root);
+}
+
 #pragma mark - Tests
 
 #if __APPLE__
@@ -2736,6 +3146,10 @@ static void madqpTestRefreshPublicationAndParameterFailures(void) {
 	madqpTestRefreshPublicationAndParameterFailures();
 }
 
+- (void)testStage3DExtendedDocuments {
+	madqpTestStage3DDocumentRoundTrips();
+}
+
 @end
 #else
 MAD_TEST_MAIN("MADQLDocumentPersistenceTests",
@@ -2749,5 +3163,6 @@ MAD_TEST_MAIN("MADQLDocumentPersistenceTests",
 	MAD_TEST(madqpTestApplyCompatibleAndRefusals),
 	MAD_TEST(madqpTestLayoutOnlySavePreservesRevisionFiveExtension),
 	MAD_TEST(madqpTestParameterPersistenceAndCredentialHygiene),
-	MAD_TEST(madqpTestRefreshPublicationAndParameterFailures));
+	MAD_TEST(madqpTestRefreshPublicationAndParameterFailures),
+	MAD_TEST(madqpTestStage3DDocumentRoundTrips));
 #endif

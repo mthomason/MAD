@@ -13,6 +13,8 @@ El mismo árbol `CLI/Source` compila un binario nativo de macOS (`./Mac/build.sh
 
 ---
 
+**Adiciones de Stage 3D.** Los documentos con consultas compuestas (`UNION`, `UNION ALL`, `INTERSECT`, `EXCEPT`), funciones escalares, `CAST` o `%` escriben versión de lenguaje 2 y declaran `madql-extended` (listada por `mad capabilities`); los programas base siguen en versión 1 con `madql-definition`. `mad credentials template DOC` deriva los mismos identificadores de origen usados por la actualización del documento (incluidos los símbolos de origen MADQL almacenados) y acepta opciones explícitas `--transport`, `--server-name`, `--trust` y `--ca` como `credentials add`. Las sobrescrituras de transporte o extremo por invocación en `mad refresh` siguen siendo solo de sesión y nunca publican una generación.
+
 ## 1. Alcance
 
 **Etapa 2 y Etapa 3C en `master`.** Un único binario, `mad`, con una superficie de comandos respaldada por un registro:

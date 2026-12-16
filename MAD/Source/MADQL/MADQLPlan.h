@@ -26,6 +26,7 @@ typedef NS_ENUM(NSInteger, MADQLPlanStageKind) {
 	MADQLPlanStageKindReturn,
 	MADQLPlanStageKindLocalEvaluate,
 	MADQLPlanStageKindSyntheticScan,
+	MADQLPlanStageKindSetOperation,
 };
 
 FOUNDATION_EXPORT NSString *MADQLStringForPlanStageKind(MADQLPlanStageKind kind);

@@ -47,3 +47,5 @@ inspeção de contêiner/store, estabilidade de emissão/aplicação canônica e
 A §5 é a parte que ainda não possui uma fixture desse tipo hoje — os arquivos complementares são
 descritos aqui com base em medições reais, e nenhum teste falha automaticamente caso essas medições deixem de ser
 verdadeiras.
+
+O Stage 3D adiciona verificações compartilhadas de MADQL para junções diretas entre origens, consultas compostas (`UNION ALL`, `UNION`, `INTERSECT`, `EXCEPT`), funções escalares, `CAST` e resto; testes de persistência para linhas de extensão da versão de linguagem 2 na revisão 5 e recusa de capacidade por leitores antigos; aceitação de processo `CLI/Tests/run-madql-stage3d-tests.py` sobre fixtures SQLite portáteis; e evidência de aceitação ao vivo com SQL Server 2022, PostgreSQL 17 e MySQL 8.4 para os cenários A, B e C1, com bancos e papéis descartáveis de teste removidos depois.

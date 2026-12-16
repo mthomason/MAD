@@ -79,3 +79,5 @@ Dokument keine Fähigkeit erfordert, und andernfalls Minor 1 mit
 `requirements.plist` (einer XML-Plist), die genau die erforderlichen Fähigkeiten
 aufführt; er erzeugt nie `requirements.plist` ohne eine erforderliche Fähigkeit.
 `meta.plist` bleibt unverändert. Ein Leser erkennt v0 am Fehlen der Magic.
+
+Die Fähigkeitsliste kann für ein Revision-5-Dokument der Sprachversion 2 (Verbundabfragen, Skalarfunktionen, `CAST`, Rest) auch `madql-extended` enthalten. Ein Leser muss jede aufgeführte Fähigkeit vor dem Öffnen des Speichers erkennen und lehnt unbekannte vor dem Entpacken ab.

@@ -46,3 +46,5 @@ container/store inspection, canonical emit/apply stability and parameter/redacti
 §5 is the part with no such fixture today — the companion files are
 described here from measurement, and nothing fails if the measurement stops being
 true.
+
+Stage 3D adds shared MADQL checks for direct cross-source joins, compound queries (`UNION ALL`, `UNION`, `INTERSECT`, `EXCEPT`), scalar functions, `CAST` and remainder; persistence tests for revision-5 language version 2 extension rows and old-reader capability refusal; `CLI/Tests/run-madql-stage3d-tests.py` process acceptance over portable SQLite fixtures; and live SQL Server 2022, PostgreSQL 17 and MySQL 8.4 acceptance evidence for the A, B and C1 scenarios with disposable test-owned databases and roles removed afterward.
