@@ -72,6 +72,7 @@
 #import <MADFoundation/madlog.h>
 #import <dispatch/dispatch.h>
 #import <stdio.h>
+#include <string.h>
 
 static const char * MADQueueBulkAdd = "com.everydayapps.mad.cache.fast";
 static os_log_t mlog;
@@ -107,6 +108,9 @@ static os_log_t mlog;
 // The row insert itself.  -addRow:error: runs this under queueBulkAdd so a running
 // bulk insert cannot race -endBulkInsert's teardown of the prepared statement.
 - (bool)insertRow:(NSArray<id> *)row error:(NSError * __autoreleasing *)error;
+// Column metadata resolved once per bulk insert so the per-row bind loop does not
+// hash a column key and dictionary lookup twice for every cell.
+- (NSArray<MADDataColumn *> *)resolvedBulkColumns;
 // Asks the cache file how many rows it actually holds.  Falls back to the stored
 // counter when the file cannot answer (no table yet, or no connection).
 - (NSUInteger)recountRows;
@@ -121,6 +125,72 @@ static os_log_t mlog;
 - (NSURL *)cacheUrlForStoredValue:(nullable NSString *)stored;
 
 @end
+
+// Bind a value that is already in the canonical class for its column's declared
+// type.  The full MADDatabaseDataBinding path still owns decimal canonicalisation,
+// date parsing, coercion and violation logging; this only skips constructing a
+// binding object per cell for the common, already-canonical cases.  `handled` is
+// NO when the caller must use that full path.
+static int MADDataTableFastBindCanonicalValue(id value,
+											  MADDataType declaredType,
+											  sqlite3_stmt *statement,
+											  int columnNumber,
+											  BOOL *handled) {
+	if (handled != NULL) *handled = NO;
+	if (value == nil || [value isKindOfClass:[NSNull class]]) {
+		if (handled != NULL) *handled = YES;
+		return sqlite3_bind_null(statement, columnNumber);
+	}
+	if ([value isKindOfClass:[NSNumber class]]) {
+		NSNumber *number = (NSNumber *)value;
+		switch (declaredType) {
+			case MADDataTypeBit:
+			case MADDataTypeInteger:
+			case MADDataTypeShort:
+			case MADDataTypeLong:
+			case MADDataTypeLongLong:
+			case MADDataTypeInt24:
+			case MADDataTypeEnum:
+				if (handled != NULL) *handled = YES;
+				return sqlite3_bind_int64(statement, columnNumber, number.longLongValue);
+			case MADDataTypeFloat:
+			case MADDataTypeDouble:
+			case MADDataTypeNumber:
+				if (handled != NULL) *handled = YES;
+				return sqlite3_bind_double(statement, columnNumber, number.doubleValue);
+			default:
+				return SQLITE_OK;
+		}
+	}
+	if ([value isKindOfClass:[NSString class]]) {
+		switch (declaredType) {
+			// Date, DateTime, Time and TimeStamp are parsed to an epoch by
+			// MADDatabaseDataBinding; only the plain text types take this path.
+			case MADDataTypeString:
+			case MADDataTypeVarChar:
+			case MADDataTypeGeometry:
+			case MADDataTypeSet:
+			case MADDataTypeYear: {
+				const char *utf8 = ((NSString *)value).UTF8String;
+				if (utf8 == NULL) return SQLITE_OK;
+				if (handled != NULL) *handled = YES;
+				return sqlite3_bind_text(statement, columnNumber, utf8,
+										 (int)strlen(utf8), SQLITE_TRANSIENT);
+			}
+			default:
+				return SQLITE_OK;
+		}
+	}
+	if ([value isKindOfClass:[NSData class]]) {
+		if (declaredType == MADDataTypeBlob || declaredType == MADDataTypeImage) {
+			NSData *data = (NSData *)value;
+			if (handled != NULL) *handled = YES;
+			return sqlite3_bind_blob(statement, columnNumber, data.bytes,
+									 (int)data.length, SQLITE_TRANSIENT);
+		}
+	}
+	return SQLITE_OK;
+}
 
 static BOOL MADDataTableFastValueIsUnrepresentable(MADResult *value, MADDataType dataType) {
 	if (value == nil) return YES;
@@ -182,6 +252,7 @@ static NSError *MADDataTableFastBindingErrorFromError(NSError *error) {
 
 @implementation MADDataTableFast {
 	sqlite3_stmt *_statementInsert;
+	NSArray<MADDataColumn *> *_bulkInsertColumns;
 	// Prepared, parameterized select per column ("SELECT c<name> FROM t<tag> WHERE
 	// rowid = ?"), reused across -dataForRow:column:error: calls so a page draw pays
 	// one prepare per column instead of one per cell.  Finalized on dealloc and
@@ -622,7 +693,8 @@ static NSError *MADDataTableFastBindingErrorFromError(NSError *error) {
 	char *ptr = buf;
 	NSString *columnName = [[NSString alloc] initWithCString:ptr encoding:NSUTF8StringEncoding];
 	[self.columnKeys addObject:columnName];
-	
+	_bulkInsertColumns = nil;
+
 	[self addColumn: column
 			toTable: [self tableName]
 		 columnName: columnName
@@ -720,18 +792,36 @@ static NSError *MADDataTableFastBindingErrorFromError(NSError *error) {
 	return result;
 }
 
+- (NSArray<MADDataColumn *> *)resolvedBulkColumns {
+	NSArray<NSString *> *columnKeys = self.columnKeys;
+	NSDictionary<NSString *, MADDataColumn *> *columns = self.columns;
+	NSMutableArray<MADDataColumn *> *resolved = [NSMutableArray arrayWithCapacity:columnKeys.count];
+	for (NSString *columnKey in columnKeys) {
+		MADDataColumn *column = columns[columnKey];
+		if (column == nil) {
+			_bulkInsertColumns = nil;
+			return nil;
+		}
+		[resolved addObject:column];
+	}
+	_bulkInsertColumns = [resolved copy];
+	return _bulkInsertColumns;
+}
+
 - (bool)insertRow:(NSArray<id> *)row error:(NSError * __autoreleasing *)error {
 	bool result = true;
 	_rowDataLastInserted = row;
-	
+
 	if (self.groupKeyIndexes == nil) {
 		[self setupGroupKeyIndexes];
 	}
-	
+
 	sqlite3 *sqlite_database = _databaseForInserts->_database;
-	
+
 	if (_bulkInsertLoop) {
-		[self.bulkInsertQuery update];
+		// The bulk INSERT SQL is built once by -getSql: below.  -update also
+		// rebuilt a fresh array of MADDatabaseDataBinding objects for every row,
+		// but this path binds the row itself and never reads them.
 		BOOL success = YES;
 		if (_statementInsert == NULL) {
 			NSString *sql = [[NSString alloc] initWithString:[_bulkInsertQuery getSql:nil]];
@@ -751,10 +841,33 @@ static NSError *MADDataTableFastBindingErrorFromError(NSError *error) {
 			csql = NULL;
 		}
 		if (result) {
+			NSArray<MADDataColumn *> *columns = _bulkInsertColumns;
+			if (columns == nil || columns.count != self.columnKeys.count) {
+				columns = [self resolvedBulkColumns];
+			}
 			NSUInteger columnCounter = 0;
 			for (id docObject in row) {
 				NSString *fieldName = self.columnKeys[columnCounter];
-				MADDataColumn *column = self.queryColumns[fieldName];
+				MADDataColumn *column = columnCounter < columns.count ? columns[columnCounter] : self.queryColumns[fieldName];
+				BOOL boundByFastPath = NO;
+				int bindResult = MADDataTableFastBindCanonicalValue(docObject, column.type,
+																   _statementInsert,
+																   (int)columnCounter + 1,
+																   &boundByFastPath);
+				if (boundByFastPath) {
+					if (bindResult != SQLITE_OK) {
+						result = false;
+						if (error != NULL) {
+							*error = [NSError errorWithDomain:NSStringFromClass([self class]) code:3239 userInfo:@{
+								NSLocalizedFailureReasonErrorKey: NSLocalizedString(@"Error", @"Error"),
+								NSLocalizedDescriptionKey: [NSString stringWithCString:sqlite3_errmsg(sqlite_database) encoding:NSUTF8StringEncoding] ?: @""
+							}];
+						}
+						break;
+					}
+					columnCounter++;
+					continue;
+				}
 				MADDatabaseDataBinding *databinding = [[MADDatabaseDataBinding alloc] initWithDataType: column.type
 																							fieldIndex: columnCounter
 																								 value: docObject];
@@ -922,6 +1035,7 @@ static NSError *MADDataTableFastBindingErrorFromError(NSError *error) {
 	[self vacuumCacheDb];
 	
 	self.lastDataForCacheId = nil;
+	_bulkInsertColumns = nil;
 	[self.columnKeys removeAllObjects];
 	[self.columns removeAllObjects];
 	self.rowCounter = 0;
@@ -1997,11 +2111,12 @@ static NSError *MADDataTableFastBindingErrorFromError(NSError *error) {
 
 - (void)beginBulkInsert {
 	_bulkInsertLoop = YES;
+	_bulkInsertColumns = nil;
 	[self reopenDbConnection];
 	_sortDescriptorsSet = NO;
 	[self createIndex];
 	[self.databaseForInserts beginBulkInsert];
-	
+
 	MADQueryCacheAddRow *bulkInsertQuery = [[MADQueryCacheAddRow alloc] initWithObject: self];
 	self.bulkInsertQuery = bulkInsertQuery;
 	
@@ -2024,6 +2139,7 @@ static NSError *MADDataTableFastBindingErrorFromError(NSError *error) {
 		sqlite3_finalize(myself->_statementInsert);
 		myself->_statementInsert = NULL;
 		internalBulkInsertLoop = NO;
+		myself->_bulkInsertColumns = nil;
 		[(MADDatabaseSqlite3 *)myself.databaseForInserts endBulkInsert];
 	});
 	_bulkInsertLoop = internalBulkInsertLoop;

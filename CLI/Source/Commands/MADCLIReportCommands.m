@@ -3499,6 +3499,10 @@ void MADCLIRegisterReportCommands(MADCLICommandRegistry *registry) {
 	[refreshOptions addObject: [MADCLIOptionSpec value: @"database" summary: @"Use this database for this refresh only"]];
 	[refreshOptions addObject: [MADCLIOptionSpec value: @"rows" summary: @"Stop after N rows"]];
 	[refreshOptions addObjectsFromArray: MADCLITransportOptions()];
+	[refreshOptions addObject: [MADCLIOptionSpec value: @"timeout-ms" summary: @"Elapsed-time ceiling"]];
+	[refreshOptions addObject: [MADCLIOptionSpec value: @"max-rows" summary: @"Maximum rows per node or result"]];
+	[refreshOptions addObject: [MADCLIOptionSpec value: @"max-bytes" summary: @"Maximum value bytes per node or result"]];
+	[refreshOptions addObject: [MADCLIOptionSpec value: @"max-temp-bytes" summary: @"Temporary workspace ceiling"]];
 	[refreshOptions addObject: [MADCLIOptionSpec repeatableValue: @"param" summary: @"Declared MADQL parameter NAME=JSON"]];
 	[refreshOptions addObject: [MADCLIOptionSpec value: @"params" summary: @"JSON file of declared MADQL parameters"]];
 	MADCLIRegisterReportCommand(registry, @"refresh",

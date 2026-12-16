@@ -1324,4 +1324,112 @@
 	XCTAssertEqualObjects(after.rows[0][@"v"], @7);
 }
 
+- (void)testExecuteSQLIntoFastTablePreservesMixedTypesAndNonFiniteValidation {
+	sqlite3 *db = NULL;
+	XCTAssertEqual(sqlite3_open(self.databaseURL.path.UTF8String, &db), SQLITE_OK);
+	const char *ddl =
+		"CREATE TABLE sample (id INTEGER, name TEXT, amount NUMERIC(14,2), ratio REAL, note TEXT);"
+		"INSERT INTO sample VALUES (1, 'alice', 12.50, 1.5, NULL);"
+		"INSERT INTO sample VALUES (2, '', -3.25, NULL, 'NaN');"
+		"INSERT INTO sample VALUES (NULL, 'tail', 0, -2.5, 'Infinity');"
+		"CREATE TABLE nonfinite (v REAL);"
+		"INSERT INTO nonfinite VALUES (1e999);"
+		"CREATE TABLE bad_decimal (amount TEXT MAD_DECIMAL);"
+		"INSERT INTO bad_decimal VALUES ('1.2.3');";
+	XCTAssertEqual(sqlite3_exec(db, ddl, NULL, NULL, NULL), SQLITE_OK);
+	sqlite3_close(db);
+
+	MADDatabaseSqlite3 *database = [self makeOpenDatabase];
+	MADArrayCachingDirectoryDouble *cacheDouble = [[MADArrayCachingDirectoryDouble alloc] init];
+	cacheDouble.directory = self.tempDirectory;
+	MADDataTableFast *table = [[MADDataTableFast alloc] initWithId:61 fromCache:YES];
+	table.cacheDelegate = cacheDouble;
+
+	NSError *error = nil;
+	BOOL success = [database executeSQL:@"SELECT id, name, amount, ratio, note FROM sample ORDER BY rowid"
+							  fieldKeys:@[@"id", @"name", @"amount", @"ratio", @"note"]
+						   onConnection:nil
+						intoResultTable:table
+						 transactionSet:NO
+						 returnsResults:YES
+						 binaryBindings:nil
+							  withError:&error];
+	XCTAssertTrue(success, @"%@", error);
+	XCTAssertEqual([table numberOfRows], (NSUInteger)3);
+	XCTAssertEqual([table numberOfColumns], (NSUInteger)5);
+	XCTAssertEqual(table.columns[table.columnKeys[0]].type, MADDataTypeInteger);
+	XCTAssertEqual(table.columns[table.columnKeys[1]].type, MADDataTypeString);
+	XCTAssertEqual(table.columns[table.columnKeys[2]].type, MADDataTypeNumber);
+	XCTAssertEqual(table.columns[table.columnKeys[3]].type, MADDataTypeDouble);
+	XCTAssertEqual(table.columns[table.columnKeys[4]].type, MADDataTypeString);
+
+	NSDictionary *row0 = [table objectAtRow:0];
+	NSDictionary *row1 = [table objectAtRow:1];
+	NSDictionary *row2 = [table objectAtRow:2];
+	XCTAssertEqualObjects(row0[@"id"], @1);
+	XCTAssertEqualObjects(row0[@"name"], @"alice");
+	XCTAssertEqualWithAccuracy([row0[@"amount"] doubleValue], 12.5, 0.0);
+	XCTAssertEqualWithAccuracy([row0[@"ratio"] doubleValue], 1.5, 0.0);
+	XCTAssertEqualObjects(row0[@"note"], [NSNull null]);
+	XCTAssertEqualObjects(row1[@"id"], @2);
+	XCTAssertEqualObjects(row1[@"name"], @"");
+	XCTAssertEqualWithAccuracy([row1[@"amount"] doubleValue], -3.25, 0.0);
+	XCTAssertEqualObjects(row1[@"ratio"], [NSNull null]);
+	XCTAssertEqualObjects(row1[@"note"], @"NaN");
+	XCTAssertEqualObjects(row2[@"id"], [NSNull null]);
+	XCTAssertEqualObjects(row2[@"name"], @"tail");
+	XCTAssertEqualWithAccuracy([row2[@"amount"] doubleValue], 0.0, 0.0);
+	XCTAssertEqualWithAccuracy([row2[@"ratio"] doubleValue], -2.5, 0.0);
+	XCTAssertEqualObjects(row2[@"note"], @"Infinity");
+
+	NSString *detail = nil;
+	BOOL incomplete = NO;
+	BOOL handled = NO;
+	BOOL found = [table containsNonFiniteNumericValueWithDetail:&detail incomplete:&incomplete handled:&handled];
+	XCTAssertTrue(handled);
+	XCTAssertFalse(found);
+	XCTAssertFalse(incomplete);
+	XCTAssertNil(detail);
+
+	MADDataTableFast *nonfiniteTable = [[MADDataTableFast alloc] initWithId:62 fromCache:YES];
+	nonfiniteTable.cacheDelegate = cacheDouble;
+	error = nil;
+	success = [database executeSQL:@"SELECT v FROM nonfinite"
+						 fieldKeys:@[@"v"]
+					  onConnection:nil
+				   intoResultTable:nonfiniteTable
+					transactionSet:NO
+					returnsResults:YES
+					binaryBindings:nil
+						 withError:&error];
+	XCTAssertTrue(success, @"%@", error);
+	XCTAssertEqual([nonfiniteTable numberOfRows], (NSUInteger)1);
+	detail = nil;
+	incomplete = NO;
+	handled = NO;
+	found = [nonfiniteTable containsNonFiniteNumericValueWithDetail:&detail incomplete:&incomplete handled:&handled];
+	XCTAssertTrue(handled);
+	XCTAssertTrue(found);
+	XCTAssertFalse(incomplete);
+	XCTAssertNotNil(detail);
+	XCTAssertNotEqual([detail rangeOfString:@"v"].location, NSNotFound);
+	XCTAssertNotEqual([[detail lowercaseString] rangeOfString:@"inf"].location, NSNotFound);
+
+	MADDataTableFast *badDecimal = [[MADDataTableFast alloc] initWithId:63 fromCache:YES];
+	badDecimal.cacheDelegate = cacheDouble;
+	error = nil;
+	success = [database executeSQL:@"SELECT amount FROM bad_decimal"
+						 fieldKeys:@[@"amount"]
+					  onConnection:nil
+				   intoResultTable:badDecimal
+					transactionSet:NO
+					returnsResults:YES
+					binaryBindings:nil
+						 withError:&error];
+	XCTAssertFalse(success);
+	XCTAssertNotNil(error);
+	XCTAssertEqualObjects(error.domain, MADDatabaseSqlite3ErrorDomain);
+	XCTAssertEqual(error.code, MADDatabaseSqlite3ErrorValueUnrepresentable);
+}
+
 @end

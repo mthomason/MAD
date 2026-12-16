@@ -1173,6 +1173,116 @@ static void testExecuteSQLWithParametersCancellationStopsTheStatement(void) {
 	removeTempDirectory(tempDirectory);
 }
 
+static void testExecuteSQLIntoFastTablePreservesMixedTypesAndNonFiniteValidation(void) {
+	NSURL *tempDirectory = makeTempDirectory();
+	NSURL *databaseURL = [tempDirectory URLByAppendingPathComponent:@"mixed.sqlite"];
+	sqlite3 *db = NULL;
+	MAD_PASS(sqlite3_open(databaseURL.path.UTF8String, &db) == SQLITE_OK, "mixed fixture opens");
+	const char *ddl =
+		"CREATE TABLE sample (id INTEGER, name TEXT, amount NUMERIC(14,2), ratio REAL, note TEXT);"
+		"INSERT INTO sample VALUES (1, 'alice', 12.50, 1.5, NULL);"
+		"INSERT INTO sample VALUES (2, '', -3.25, NULL, 'NaN');"
+		"INSERT INTO sample VALUES (NULL, 'tail', 0, -2.5, 'Infinity');"
+		"CREATE TABLE nonfinite (v REAL);"
+		"INSERT INTO nonfinite VALUES (1e999);"
+		"CREATE TABLE bad_decimal (amount TEXT MAD_DECIMAL);"
+		"INSERT INTO bad_decimal VALUES ('1.2.3');";
+	MAD_PASS(sqlite3_exec(db, ddl, NULL, NULL, NULL) == SQLITE_OK, "mixed fixture is created");
+	sqlite3_close(db);
+
+	MADDatabaseSqlite3 *database = makeOpenDatabase(databaseURL);
+	MADArrayCachingDirectoryDouble *cacheDouble = [[MADArrayCachingDirectoryDouble alloc] init];
+	cacheDouble.directory = tempDirectory;
+	MADDataTableFast *table = [[MADDataTableFast alloc] initWithId:61 fromCache:YES];
+	table.cacheDelegate = cacheDouble;
+
+	NSError *error = nil;
+	BOOL success = [database executeSQL:@"SELECT id, name, amount, ratio, note FROM sample ORDER BY rowid"
+							  fieldKeys:@[@"id", @"name", @"amount", @"ratio", @"note"]
+						   onConnection:nil
+						intoResultTable:table
+						 transactionSet:NO
+						 returnsResults:YES
+						 binaryBindings:nil
+							  withError:&error];
+	MAD_PASS(success, "mixed projection failed: %s", [[error description] UTF8String]);
+	MAD_PASS([table numberOfRows] == (NSUInteger)3, "the fast table has all three rows");
+	MAD_PASS([table numberOfColumns] == (NSUInteger)5, "the fast table has all five columns");
+	MAD_PASS(table.columns[table.columnKeys[0]].type == MADDataTypeInteger, "id is Integer");
+	MAD_PASS(table.columns[table.columnKeys[1]].type == MADDataTypeString, "name is String");
+	MAD_PASS(table.columns[table.columnKeys[2]].type == MADDataTypeNumber, "amount is Number");
+	MAD_PASS(table.columns[table.columnKeys[3]].type == MADDataTypeDouble, "ratio is Double");
+	MAD_PASS(table.columns[table.columnKeys[4]].type == MADDataTypeString, "note is String");
+
+	NSDictionary *row0 = [table objectAtRow:0];
+	NSDictionary *row1 = [table objectAtRow:1];
+	NSDictionary *row2 = [table objectAtRow:2];
+	MAD_PASS_EQUAL(row0[@"id"], @1, "first row id");
+	MAD_PASS_EQUAL(row0[@"name"], @"alice", "first row name");
+	MAD_PASS([row0[@"amount"] doubleValue] == 12.5, "first row amount preserves its value");
+	MAD_PASS([row0[@"ratio"] doubleValue] == 1.5, "first row ratio preserves its value");
+	MAD_PASS(row0[@"note"] == [NSNull null], "first row SQL NULL stays NULL");
+	MAD_PASS_EQUAL(row1[@"id"], @2, "second row id");
+	MAD_PASS_EQUAL(row1[@"name"], @"", "second row empty string stays empty, not NULL");
+	MAD_PASS([row1[@"amount"] doubleValue] == -3.25, "second row negative amount");
+	MAD_PASS(row1[@"ratio"] == [NSNull null], "second row NULL ratio");
+	MAD_PASS_EQUAL(row1[@"note"], @"NaN", "non-numeric text keeps its token");
+	MAD_PASS(row2[@"id"] == [NSNull null], "third row NULL id");
+	MAD_PASS_EQUAL(row2[@"name"], @"tail", "third row name");
+	MAD_PASS([row2[@"amount"] doubleValue] == 0.0, "third row zero amount");
+	MAD_PASS([row2[@"ratio"] doubleValue] == -2.5, "third row ratio");
+	MAD_PASS_EQUAL(row2[@"note"], @"Infinity", "non-numeric text keeps its token");
+
+	NSString *detail = nil;
+	BOOL incomplete = NO;
+	BOOL handled = NO;
+	BOOL found = [table containsNonFiniteNumericValueWithDetail:&detail incomplete:&incomplete handled:&handled];
+	MAD_PASS(handled, "the fast table validation handles the mixed result");
+	MAD_PASS(!found, "finite numeric columns pass validation");
+	MAD_PASS(!incomplete, "the mixed result scan completes");
+	MAD_PASS(detail == nil, "no non-finite detail for the mixed result");
+
+	MADDataTableFast *nonfiniteTable = [[MADDataTableFast alloc] initWithId:62 fromCache:YES];
+	nonfiniteTable.cacheDelegate = cacheDouble;
+	error = nil;
+	success = [database executeSQL:@"SELECT v FROM nonfinite"
+						 fieldKeys:@[@"v"]
+					  onConnection:nil
+				   intoResultTable:nonfiniteTable
+					transactionSet:NO
+					returnsResults:YES
+					binaryBindings:nil
+						 withError:&error];
+	MAD_PASS(success, "non-finite source row materializes for validation: %s", [[error description] UTF8String]);
+	MAD_PASS([nonfiniteTable numberOfRows] == (NSUInteger)1, "the non-finite row is staged");
+	detail = nil;
+	incomplete = NO;
+	handled = NO;
+	found = [nonfiniteTable containsNonFiniteNumericValueWithDetail:&detail incomplete:&incomplete handled:&handled];
+	MAD_PASS(handled, "the fast scan handles the non-finite table");
+	MAD_PASS(found, "an infinite real source value is rejected");
+	MAD_PASS(!incomplete, "the rejected scan is complete");
+	MAD_PASS(detail != nil && [detail rangeOfString:@"v"].location != NSNotFound, "the detail names the column");
+	MAD_PASS(detail != nil && [[detail lowercaseString] rangeOfString:@"inf"].location != NSNotFound, "the detail names the value");
+
+	MADDataTableFast *badDecimal = [[MADDataTableFast alloc] initWithId:63 fromCache:YES];
+	badDecimal.cacheDelegate = cacheDouble;
+	error = nil;
+	success = [database executeSQL:@"SELECT amount FROM bad_decimal"
+						 fieldKeys:@[@"amount"]
+					  onConnection:nil
+				   intoResultTable:badDecimal
+					transactionSet:NO
+					returnsResults:YES
+					binaryBindings:nil
+						 withError:&error];
+	MAD_PASS(!success, "a malformed exact decimal is refused during insert");
+	MAD_PASS(error != nil && [error.domain isEqualToString:MADDatabaseSqlite3ErrorDomain] &&
+			 error.code == MADDatabaseSqlite3ErrorValueUnrepresentable,
+			 "the malformed decimal carries the unrepresentable error");
+	removeTempDirectory(tempDirectory);
+}
+
 MAD_TEST_MAIN("MADDatabaseSqlite3DatabaseTests",
 	MAD_TEST(testDatabaseHandleNilBeforeOpen),
 	MAD_TEST(testOpenDatabaseCreatesHandleAndFile),
@@ -1209,4 +1319,5 @@ MAD_TEST_MAIN("MADDatabaseSqlite3DatabaseTests",
 	MAD_TEST(testDecimalCompareScalarIsExactNullSafeAndRejectsMalformedText),
 	MAD_TEST(testExecuteSQLWithParametersBindsExactValues),
 	MAD_TEST(testExecuteSQLWithParametersFiltersRepeatedAndRejectsBadBindings),
-	MAD_TEST(testExecuteSQLWithParametersCancellationStopsTheStatement));
+	MAD_TEST(testExecuteSQLWithParametersCancellationStopsTheStatement),
+	MAD_TEST(testExecuteSQLIntoFastTablePreservesMixedTypesAndNonFiniteValidation));

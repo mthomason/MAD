@@ -14,6 +14,7 @@
 #import "MADQueryCacheBeginTransaction.h"
 #import "MADQueryCacheEndTransaction.h"
 #import "MADQueryCacheSyncDefault.h"
+#import "MADDataTableFast.h"
 
 #import <MADFoundation/madlog.h>
 #import <MADFoundation/NSString+Comparison.h>
@@ -1034,8 +1035,9 @@ static void MADSqlite3LogBindViolation(MADDataType datatype, Class valueClass) {
 			case MADDataTypeDecimal: {
 				if ([databinding.value isKindOfClass:[NSString class]]) {
 					NSString *text = (NSString *)databinding.value;
+					const char *utf8 = text.UTF8String;
 					int sqlite3_bind_result = sqlite3_bind_text(*statement, (int)databinding.columnNumber,
-																text.UTF8String, (int)strlen(text.UTF8String), SQLITE_TRANSIENT);
+																utf8, (int)(utf8 != NULL ? strlen(utf8) : 0), SQLITE_TRANSIENT);
 					if (sqlite3_bind_result != SQLITE_OK) {
 						os_log_error(GetSqlite3Log(), "%s Error: %s", __PRETTY_FUNCTION__, sqlite3_errmsg(_database));
 					}
@@ -1045,7 +1047,9 @@ static void MADSqlite3LogBindViolation(MADDataType datatype, Class valueClass) {
 			}
 			case MADDataTypeString: {
 				if ([databinding.value isKindOfClass:[NSString class]]) {
-					int sqlite3_bind_result = sqlite3_bind_text(*statement, (int)databinding.columnNumber, ((NSString *)databinding.value).UTF8String, (int)strlen(((NSString *)databinding.value).UTF8String), SQLITE_TRANSIENT);
+					const char *utf8 = ((NSString *)databinding.value).UTF8String;
+					int sqlite3_bind_result = sqlite3_bind_text(*statement, (int)databinding.columnNumber, utf8,
+																(int)(utf8 != NULL ? strlen(utf8) : 0), SQLITE_TRANSIENT);
 					if (sqlite3_bind_result != SQLITE_OK) {
 						os_log_error(GetSqlite3Log(), "%s Error: %s", __PRETTY_FUNCTION__, sqlite3_errmsg(_database));
 					}
@@ -1428,49 +1432,98 @@ static void MADSqlite3LogBindViolation(MADDataType datatype, Class valueClass) {
 					[dataTable beginBulkInsert];
 				}
 
-				NSUInteger rowCounter = 0;
-				while (stepResult == SQLITE_ROW) {
-					if ([self queryCancellationRequested]) {
-						success = NO;
-						break;
-					}
-					[self readRow:rowCounter];
-
-					NSMutableDictionary *resultsForRow = [[NSMutableDictionary alloc] initWithCapacity:(NSUInteger)numberOfColumns];
-
+				// A MADDataTableFast result receives values in columnKeys order directly.
+				// prepareResultTable cleared and re-added the columns in fieldKeys order,
+				// so the row array matches the destination columns without a dictionary
+				// built and re-read for every row.  Any other order falls back to the
+				// field-key dictionary contract.
+				BOOL useRowArray = NO;
+				if ([dataTable isKindOfClass:[MADDataTableFast class]] &&
+					dataTable.columnKeys.count == (NSUInteger)numberOfColumns) {
+					useRowArray = YES;
+					NSDictionary<NSString *, MADDataColumn *> *tableColumns = dataTable.columns;
 					for (int colCtr = 0; colCtr < numberOfColumns; colCtr++) {
 						NSString *fieldKey = fieldKeys[(NSUInteger)colCtr];
-						if (fieldKey != nil) {
-							resultsForRow[fieldKey] = [MADDatabaseSqlite3 databaseResultValue:statement
-																					columnNumber:colCtr];
-						} else {
-							os_log_error(GetSqlite3Log(), "Error: %s at %s", "Field Key is nil.", __PRETTY_FUNCTION__);
-						}
-					}
-
-					if ([dataTable respondsToSelector:@selector(addRowWithDataForFieldKeys:error:)]) {
-						NSError *rowInsertError = nil;
-						if (![(id <MADDataTableWriting>)dataTable addRowWithDataForFieldKeys:resultsForRow error:&rowInsertError]) {
-							success = NO;
-							NSMutableDictionary *info = [NSMutableDictionary dictionary];
-							info[NSLocalizedDescriptionKey] = NSLocalizedString(@"The query could not run.", @"Error when an aggregate or select query fails while stepping.");
-							NSString *reason = rowInsertError.localizedFailureReason ?: rowInsertError.localizedDescription;
-							if (reason.length > 0) info[NSLocalizedFailureReasonErrorKey] = reason;
-							if (rowInsertError != nil) info[NSUnderlyingErrorKey] = rowInsertError;
-							NSInteger errorCode = MADDatabaseSqlite3ErrorExecuteFailed;
-							if ([rowInsertError.domain isEqualToString:MADDatabaseSqlite3ErrorDomain] &&
-								rowInsertError.code == MADDatabaseSqlite3ErrorValueUnrepresentable) {
-								errorCode = MADDatabaseSqlite3ErrorValueUnrepresentable;
-							}
-							validationError = [NSError errorWithDomain:MADDatabaseSqlite3ErrorDomain
-																  code:errorCode
-															  userInfo:info];
+						MADDataColumn *column = tableColumns[dataTable.columnKeys[(NSUInteger)colCtr]];
+						if (fieldKey == nil || column == nil || ![column.fieldName isEqualToString: fieldKey]) {
+							useRowArray = NO;
 							break;
 						}
-					} else {
-						[dataTable addRowWithDataForFieldKeys:resultsForRow];
 					}
-					rowCounter++;
+				}
+
+				NSUInteger rowCounter = 0;
+				while (stepResult == SQLITE_ROW) {
+					BOOL stopRowLoop = NO;
+					@autoreleasepool {
+						if ([self queryCancellationRequested]) {
+							success = NO;
+							stopRowLoop = YES;
+						} else {
+							[self readRow:rowCounter];
+
+							id resultsForRow = nil;
+							if (useRowArray) {
+								NSMutableArray *rowValues = [[NSMutableArray alloc] initWithCapacity:(NSUInteger)numberOfColumns];
+								for (int colCtr = 0; colCtr < numberOfColumns; colCtr++) {
+									NSString *fieldKey = fieldKeys[(NSUInteger)colCtr];
+									if (fieldKey != nil) {
+										id value = [MADDatabaseSqlite3 databaseResultValue:statement
+																			 columnNumber:colCtr];
+										[rowValues addObject:value ?: [NSNull null]];
+									} else {
+										os_log_error(GetSqlite3Log(), "Error: %s at %s", "Field Key is nil.", __PRETTY_FUNCTION__);
+										[rowValues addObject:[NSNull null]];
+									}
+								}
+								resultsForRow = rowValues;
+							} else {
+								NSMutableDictionary *rowDictionary = [[NSMutableDictionary alloc] initWithCapacity:(NSUInteger)numberOfColumns];
+								for (int colCtr = 0; colCtr < numberOfColumns; colCtr++) {
+									NSString *fieldKey = fieldKeys[(NSUInteger)colCtr];
+									if (fieldKey != nil) {
+										rowDictionary[fieldKey] = [MADDatabaseSqlite3 databaseResultValue:statement
+																							 columnNumber:colCtr];
+									} else {
+										os_log_error(GetSqlite3Log(), "Error: %s at %s", "Field Key is nil.", __PRETTY_FUNCTION__);
+									}
+								}
+								resultsForRow = rowDictionary;
+							}
+
+							BOOL insertFailed = NO;
+							NSError *rowInsertError = nil;
+							if (useRowArray) {
+								insertFailed = ![(id <MADDataTableWriting>)dataTable addRow:(NSArray *)resultsForRow
+																						error:&rowInsertError];
+							} else if ([dataTable respondsToSelector:@selector(addRowWithDataForFieldKeys:error:)]) {
+								insertFailed = ![(id <MADDataTableWriting>)dataTable addRowWithDataForFieldKeys:(NSDictionary *)resultsForRow
+																											error:&rowInsertError];
+							} else {
+								[dataTable addRowWithDataForFieldKeys:(NSDictionary *)resultsForRow];
+							}
+							if (insertFailed) {
+								success = NO;
+								NSMutableDictionary *info = [NSMutableDictionary dictionary];
+								info[NSLocalizedDescriptionKey] = NSLocalizedString(@"The query could not run.", @"Error when an aggregate or select query fails while stepping.");
+								NSString *reason = rowInsertError.localizedFailureReason ?: rowInsertError.localizedDescription;
+								if (reason.length > 0) info[NSLocalizedFailureReasonErrorKey] = reason;
+								if (rowInsertError != nil) info[NSUnderlyingErrorKey] = rowInsertError;
+								NSInteger errorCode = MADDatabaseSqlite3ErrorExecuteFailed;
+								if ([rowInsertError.domain isEqualToString:MADDatabaseSqlite3ErrorDomain] &&
+									rowInsertError.code == MADDatabaseSqlite3ErrorValueUnrepresentable) {
+									errorCode = MADDatabaseSqlite3ErrorValueUnrepresentable;
+								}
+								validationError = [NSError errorWithDomain:MADDatabaseSqlite3ErrorDomain
+																	  code:errorCode
+																  userInfo:info];
+								stopRowLoop = YES;
+							} else {
+								rowCounter++;
+							}
+						}
+					}
+					if (stopRowLoop) break;
 					stepResult = sqlite3_step(statement);
 				}
 
