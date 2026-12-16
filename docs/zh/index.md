@@ -92,7 +92,7 @@ MAD 由一位维护者和一个开放的开发流程支撑；任何规模的贡�
 
 ## 面向智能体
 
-AI 智能体应从 [AGENTS.md](https://github.com/mthomason/MAD/blob/master/AGENTS.md) 和两个仓库技能开始：[`mad-verify`](https://github.com/mthomason/MAD/blob/master/.claude/skills/mad-verify/SKILL.md) 把一项改动路由到能够因它而通过或失败的最廉价验证，而 [`mad-headless-port`](https://github.com/mthomason/MAD/blob/master/.claude/skills/mad-headless-port/SKILL.md) 把源文件移植进无头引擎。适合上手的任务就是上面的人类领域：一处文档更正、一个钉住缺陷的测试，或一个小型导出器。
+AI 智能体应从 [AGENTS.md](https://github.com/mthomason/MAD/blob/master/AGENTS.md) 和仓库技能开始：[`mad-verify`](https://github.com/mthomason/MAD/blob/master/.claude/skills/mad-verify/SKILL.md) 把一项改动路由到能够因它而通过或失败的最廉价验证，而 [`mad-headless-port`](https://github.com/mthomason/MAD/blob/master/.claude/skills/mad-headless-port/SKILL.md) 把源文件移植进无头引擎。适合上手的任务就是上面的人类领域：一处文档更正、一个钉住缺陷的测试，或一个小型导出器。其他仓库技能：[`mad-performance`](https://github.com/mthomason/MAD/blob/master/.claude/skills/mad-performance/SKILL.md)、[`mad-pr-workflow`](https://github.com/mthomason/MAD/blob/master/.claude/skills/mad-pr-workflow/SKILL.md) 和 [`mad-docs`](https://github.com/mthomason/MAD/blob/master/.claude/skills/mad-docs/SKILL.md)。
 
 ## 为什么选择 MAD
 

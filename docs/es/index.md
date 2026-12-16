@@ -95,7 +95,7 @@ Busca la etiqueta [`good first issue`](https://github.com/mthomason/MAD/issues?q
 
 ## Para agentes
 
-Un agente de IA debe empezar por [AGENTS.md](https://github.com/mthomason/MAD/blob/master/AGENTS.md) y las dos habilidades del repositorio: [`mad-verify`](https://github.com/mthomason/MAD/blob/master/.claude/skills/mad-verify/SKILL.md) dirige un cambio a la verificación más barata que puede pasar o fallar por él, y [`mad-headless-port`](https://github.com/mthomason/MAD/blob/master/.claude/skills/mad-headless-port/SKILL.md) porta un archivo fuente al motor sin interfaz gráfica. Las primeras tareas son las mismas vías humanas de arriba: una corrección de documentación, una prueba que fije un fallo o un exportador pequeño.
+Un agente de IA debe empezar por [AGENTS.md](https://github.com/mthomason/MAD/blob/master/AGENTS.md) y las habilidades del repositorio: [`mad-verify`](https://github.com/mthomason/MAD/blob/master/.claude/skills/mad-verify/SKILL.md) dirige un cambio a la verificación más barata que puede pasar o fallar por él, y [`mad-headless-port`](https://github.com/mthomason/MAD/blob/master/.claude/skills/mad-headless-port/SKILL.md) porta un archivo fuente al motor sin interfaz gráfica. Las primeras tareas son las mismas vías humanas de arriba: una corrección de documentación, una prueba que fije un fallo o un exportador pequeño. Otras habilidades del repositorio: [`mad-performance`](https://github.com/mthomason/MAD/blob/master/.claude/skills/mad-performance/SKILL.md), [`mad-pr-workflow`](https://github.com/mthomason/MAD/blob/master/.claude/skills/mad-pr-workflow/SKILL.md) y [`mad-docs`](https://github.com/mthomason/MAD/blob/master/.claude/skills/mad-docs/SKILL.md).
 
 ## Por qué MAD
 

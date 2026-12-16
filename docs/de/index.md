@@ -95,7 +95,7 @@ Suchen Sie nach dem Label [`good first issue`](https://github.com/mthomason/MAD/
 
 ## Für Agenten
 
-Ein KI-Agent sollte mit [AGENTS.md](https://github.com/mthomason/MAD/blob/master/AGENTS.md) und den beiden Repository-Skills beginnen: [`mad-verify`](https://github.com/mthomason/MAD/blob/master/.claude/skills/mad-verify/SKILL.md) leitet eine Änderung zur günstigsten Verifikation, die wegen ihr bestehen oder scheitern kann, und [`mad-headless-port`](https://github.com/mthomason/MAD/blob/master/.claude/skills/mad-headless-port/SKILL.md) portiert eine Quelldatei in die headless Engine. Die ersten Aufgaben sind dieselben wie die menschlichen Bereiche: eine Dokumentationskorrektur, ein Test, der einen Fehler festnagelt, oder ein kleiner Exporter.
+Ein KI-Agent sollte mit [AGENTS.md](https://github.com/mthomason/MAD/blob/master/AGENTS.md) und den Repository-Skills beginnen: [`mad-verify`](https://github.com/mthomason/MAD/blob/master/.claude/skills/mad-verify/SKILL.md) leitet eine Änderung zur günstigsten Verifikation, die wegen ihr bestehen oder scheitern kann, und [`mad-headless-port`](https://github.com/mthomason/MAD/blob/master/.claude/skills/mad-headless-port/SKILL.md) portiert eine Quelldatei in die headless Engine. Die ersten Aufgaben sind dieselben wie die menschlichen Bereiche: eine Dokumentationskorrektur, ein Test, der einen Fehler festnagelt, oder ein kleiner Exporter. Weitere Repository-Skills: [`mad-performance`](https://github.com/mthomason/MAD/blob/master/.claude/skills/mad-performance/SKILL.md), [`mad-pr-workflow`](https://github.com/mthomason/MAD/blob/master/.claude/skills/mad-pr-workflow/SKILL.md) und [`mad-docs`](https://github.com/mthomason/MAD/blob/master/.claude/skills/mad-docs/SKILL.md).
 
 ## Warum MAD
 

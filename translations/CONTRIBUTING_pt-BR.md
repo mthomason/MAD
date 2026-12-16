@@ -84,7 +84,7 @@ Trabalhe em um branch criado a partir de `master` e abra o pull request contra `
 
 ## Se você é um agente
 
-Comece pelo [`AGENTS.md`](../AGENTS.md). Antes de declarar uma mudança concluída, use a habilidade [`mad-verify`](../.claude/skills/mad-verify/SKILL.md) para encaminhá-la à verificação mais barata que pode realmente falhar; ao adicionar, mover ou excluir um arquivo-fonte em um dos doze frameworks headless, use [`mad-headless-port`](../.claude/skills/mad-headless-port/SKILL.md).
+Comece pelo [`AGENTS.md`](../AGENTS.md). Antes de declarar uma mudança concluída, use a habilidade [`mad-verify`](../.claude/skills/mad-verify/SKILL.md) para encaminhá-la à verificação mais barata que pode realmente falhar; ao adicionar, mover ou excluir um arquivo-fonte em um dos doze frameworks headless, use [`mad-headless-port`](../.claude/skills/mad-headless-port/SKILL.md). Para trabalho sensível a desempenho, use [`mad-performance`](../.claude/skills/mad-performance/SKILL.md); para commits e PRs, [`mad-pr-workflow`](../.claude/skills/mad-pr-workflow/SKILL.md); e para documentação e registros, [`mad-docs`](../.claude/skills/mad-docs/SKILL.md).
 
 O portão de aprovação se aplica: mudanças de design ou arquitetura, a API pública, os formatos de documento ou de armazenamento, recursos e dependências adicionados ou removidos, e reescritas, renomeações e exclusões são descritos ao mantenedor e aprovados no chat antes de o branch ser enviado. O repositório é público; um branch enviado é visível para todos.
 

@@ -91,7 +91,7 @@ MADは1人のメンテナとオープンな開発プロセスによるプロジ�
 
 ## エージェント向け
 
-AIエージェントは[AGENTS.md](https://github.com/mthomason/MAD/blob/master/AGENTS.md)と2つのリポジトリスキルから始めるべきです：[`mad-verify`](https://github.com/mthomason/MAD/blob/master/.claude/skills/mad-verify/SKILL.md)は変更を、それが原因で合否が決まる最も安価な検証へ振り分け、[`mad-headless-port`](https://github.com/mthomason/MAD/blob/master/.claude/skills/mad-headless-port/SKILL.md)はソースファイルをヘッドレスエンジンへ移植します。最初のタスクは上記の人間向け分野と同じです：ドキュメントの修正、バグを固定するテスト、または小さなエクスポーター。
+AIエージェントは[AGENTS.md](https://github.com/mthomason/MAD/blob/master/AGENTS.md)とリポジトリスキルから始めるべきです：[`mad-verify`](https://github.com/mthomason/MAD/blob/master/.claude/skills/mad-verify/SKILL.md)は変更を、それが原因で合否が決まる最も安価な検証へ振り分け、[`mad-headless-port`](https://github.com/mthomason/MAD/blob/master/.claude/skills/mad-headless-port/SKILL.md)はソースファイルをヘッドレスエンジンへ移植します。最初のタスクは上記の人間向け分野と同じです：ドキュメントの修正、バグを固定するテスト、または小さなエクスポーター。他のリポジトリスキル：[`mad-performance`](https://github.com/mthomason/MAD/blob/master/.claude/skills/mad-performance/SKILL.md)、[`mad-pr-workflow`](https://github.com/mthomason/MAD/blob/master/.claude/skills/mad-pr-workflow/SKILL.md)、[`mad-docs`](https://github.com/mthomason/MAD/blob/master/.claude/skills/mad-docs/SKILL.md)。
 
 ## なぜMADなのか
 

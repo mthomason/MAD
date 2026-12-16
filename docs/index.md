@@ -112,7 +112,7 @@ Look for the [`good first issue`](https://github.com/mthomason/MAD/issues?q=is%3
 
 ## For agents
 
-An AI agent should start with [AGENTS.md](https://github.com/mthomason/MAD/blob/master/AGENTS.md) and the two repository skills: [`mad-verify`](https://github.com/mthomason/MAD/blob/master/.claude/skills/mad-verify/SKILL.md) routes a change to the cheapest verification that can pass or fail because of it, and [`mad-headless-port`](https://github.com/mthomason/MAD/blob/master/.claude/skills/mad-headless-port/SKILL.md) ports a source file into the headless engine. The good first tasks are the human lanes above: a docs correction, a test that pins a bug, or a small exporter.
+An AI agent should start with [AGENTS.md](https://github.com/mthomason/MAD/blob/master/AGENTS.md) and the repository skills: [`mad-verify`](https://github.com/mthomason/MAD/blob/master/.claude/skills/mad-verify/SKILL.md) routes a change to the cheapest verification that can pass or fail because of it, and [`mad-headless-port`](https://github.com/mthomason/MAD/blob/master/.claude/skills/mad-headless-port/SKILL.md) ports a source file into the headless engine. The good first tasks are the human lanes above: a docs correction, a test that pins a bug, or a small exporter. Other repository skills: [`mad-performance`](https://github.com/mthomason/MAD/blob/master/.claude/skills/mad-performance/SKILL.md), [`mad-pr-workflow`](https://github.com/mthomason/MAD/blob/master/.claude/skills/mad-pr-workflow/SKILL.md), and [`mad-docs`](https://github.com/mthomason/MAD/blob/master/.claude/skills/mad-docs/SKILL.md).
 
 ## Why MAD
 

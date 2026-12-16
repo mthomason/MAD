@@ -90,7 +90,7 @@ The **MAD Viewer** workspace (`MADMacViewerViewController`) refreshes the query 
     * **JSON Data (`.json`)** — schema contract + detail rows (`MADReportExporterJSON`)
     * **JSON Full Report (`.json`)** — hierarchical sections, groups, and evaluated elements (`MADReportExporterJSONReport`)
     * **Plain Text (`.txt`)** — monospace text table (`MADReportExporterText`)
-* **Framed Page Preview & Status Bar:** Renders crisp, drop-shadowed pages inside a native `PDFView` and reports the rendered page count, cached row count, and paper dimensions in the bottom status bar.
+* **Framed Page Preview & Status Bar:** Renders crisp, drop-shadowed pages inside a native `PDFView` and reports the rendered page count, report row count, and paper dimensions in the bottom status bar.
 
 ---
 

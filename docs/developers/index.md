@@ -15,9 +15,13 @@ organised by what you want to do.
 [`CONTRIBUTING.md`](https://github.com/mthomason/MAD/blob/master/CONTRIBUTING.md)
 for the prerequisites, the green baseline, and the first-task lanes. **An AI
 agent?** Start with
-[`AGENTS.md`](https://github.com/mthomason/MAD/blob/master/AGENTS.md) and the two
-repository skills, [`mad-verify`](https://github.com/mthomason/MAD/blob/master/.claude/skills/mad-verify/SKILL.md)
-and [`mad-headless-port`](https://github.com/mthomason/MAD/blob/master/.claude/skills/mad-headless-port/SKILL.md).
+[`AGENTS.md`](https://github.com/mthomason/MAD/blob/master/AGENTS.md) and the
+repository skills under [`.claude/skills/`](https://github.com/mthomason/MAD/tree/master/.claude/skills):
+[`mad-verify`](https://github.com/mthomason/MAD/blob/master/.claude/skills/mad-verify/SKILL.md),
+[`mad-headless-port`](https://github.com/mthomason/MAD/blob/master/.claude/skills/mad-headless-port/SKILL.md),
+[`mad-performance`](https://github.com/mthomason/MAD/blob/master/.claude/skills/mad-performance/SKILL.md),
+[`mad-pr-workflow`](https://github.com/mthomason/MAD/blob/master/.claude/skills/mad-pr-workflow/SKILL.md), and
+[`mad-docs`](https://github.com/mthomason/MAD/blob/master/.claude/skills/mad-docs/SKILL.md).
 
 ## Embed the engine
 
@@ -214,11 +218,17 @@ container image are published from this repository.
 
 An AI agent should begin with
 [`AGENTS.md`](https://github.com/mthomason/MAD/blob/master/AGENTS.md), the
-repository map and the approval gate. Its two skills are
+repository map and the approval gate. Its skills are
 [`mad-verify`](https://github.com/mthomason/MAD/blob/master/.claude/skills/mad-verify/SKILL.md),
 which routes a change to the cheapest verification that can pass or fail because
-of it, and
+of it;
 [`mad-headless-port`](https://github.com/mthomason/MAD/blob/master/.claude/skills/mad-headless-port/SKILL.md),
-which ports a source file into the headless engine. The first tasks are the same
+which ports a source file into the headless engine;
+[`mad-performance`](https://github.com/mthomason/MAD/blob/master/.claude/skills/mad-performance/SKILL.md),
+which protects measured performance;
+[`mad-pr-workflow`](https://github.com/mthomason/MAD/blob/master/.claude/skills/mad-pr-workflow/SKILL.md),
+which covers the PR lifecycle and evidence; and
+[`mad-docs`](https://github.com/mthomason/MAD/blob/master/.claude/skills/mad-docs/SKILL.md),
+which maintains documentation, localization and registers. The first tasks are the same
 as the human lanes: a docs correction, a test that pins a bug, or a small
 exporter.

@@ -105,7 +105,7 @@ El espacio de trabajo **MAD Viewer** (`MADMacViewerViewController`) actualiza la
     * **JSON Data (`.json`)** — contrato de esquema + filas de detalle (`MADReportExporterJSON`)
     * **JSON Full Report (`.json`)** — secciones jerárquicas, grupos y elementos evaluados (`MADReportExporterJSONReport`)
     * **Plain Text (`.txt`)** — tabla de texto monoespaciado (`MADReportExporterText`)
-* **Vista previa enmarcada de páginas y barra de estado:** Renderiza páginas nítidas con sombra en un `PDFView` nativo e indica en la barra de estado inferior el número de páginas renderizadas, el número de filas en caché y las dimensiones del papel.
+* **Vista previa enmarcada de páginas y barra de estado:** Renderiza páginas nítidas con sombra en un `PDFView` nativo e indica en la barra de estado inferior el número de páginas renderizadas, el número de filas del informe y las dimensiones del papel.
 
 ---
 

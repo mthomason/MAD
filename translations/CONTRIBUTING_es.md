@@ -84,7 +84,7 @@ Trabaja en una rama a partir de `master` y abre la solicitud de incorporación c
 
 ## Si eres un agente
 
-Empieza por [`AGENTS.md`](../AGENTS.md). Antes de declarar un cambio como completo, usa la habilidad [`mad-verify`](../.claude/skills/mad-verify/SKILL.md) para dirigirlo a la verificación más barata que realmente pueda fallar; al añadir, mover o eliminar un archivo fuente en uno de los doce frameworks sin interfaz gráfica, usa [`mad-headless-port`](../.claude/skills/mad-headless-port/SKILL.md).
+Empieza por [`AGENTS.md`](../AGENTS.md). Antes de declarar un cambio como completo, usa la habilidad [`mad-verify`](../.claude/skills/mad-verify/SKILL.md) para dirigirlo a la verificación más barata que realmente pueda fallar; al añadir, mover o eliminar un archivo fuente en uno de los doce frameworks sin interfaz gráfica, usa [`mad-headless-port`](../.claude/skills/mad-headless-port/SKILL.md). Para trabajo sensible al rendimiento usa [`mad-performance`](../.claude/skills/mad-performance/SKILL.md), para commits y PRs [`mad-pr-workflow`](../.claude/skills/mad-pr-workflow/SKILL.md) y para documentación y registros [`mad-docs`](../.claude/skills/mad-docs/SKILL.md).
 
 Se aplica la puerta de aprobación: los cambios de diseño o arquitectura, la API pública, los formatos de documento o de almacenamiento, las funciones y dependencias añadidas o eliminadas, y las reescrituras, renombrados y eliminaciones se describen al mantenedor y se aprueban en el chat antes de subir una rama. El repositorio es público; una rama subida es visible para todos.
 

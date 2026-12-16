@@ -141,6 +141,7 @@ Start with [`AGENTS.md`](AGENTS.md). Before claiming a change is complete, use t
 verification that can actually fail; when adding, moving, or deleting a source file in
 one of the twelve headless frameworks, use
 [`mad-headless-port`](.claude/skills/mad-headless-port/SKILL.md).
+For performance-sensitive work use [`mad-performance`](.claude/skills/mad-performance/SKILL.md); for commits, pushes and PRs use [`mad-pr-workflow`](.claude/skills/mad-pr-workflow/SKILL.md); and for documentation, localization and registers use [`mad-docs`](.claude/skills/mad-docs/SKILL.md).
 
 The approval gate applies: design or architecture changes, the public API, the document
 or store formats, new or removed features and dependencies, and rewrites, renames, and
