@@ -715,12 +715,12 @@ static void testCompositionGraphRoundTripsAndIsRevision3(void) {
 
 	NSError *error = nil;
 	MAD_PASS([context saveComposed:&error], "composed save: %s", [[error description] UTF8String]);
-	MAD_PASS(context.store.storeVersion == MADStoreMaximumReadableVersion, "the composed store is revision 3");
+	MAD_PASS(context.store.storeVersion == MADStoreCompositionVersion, "the composed store is revision 4");
 
 	// A fresh context over the same file is a real read from disk.
 	RptqStoreContext *reread = openContextAtPath(directory, @"composed.sqlite");
 	MAD_PASS([reread loadAllWithError:&error], "load failed: %s", [[error description] UTF8String]);
-	MAD_PASS(reread.store.storeVersion == MADStoreMaximumReadableVersion, "the reopened store is revision 3");
+	MAD_PASS(reread.store.storeVersion == MADStoreCompositionVersion, "the reopened store is revision 4");
 
 	RptqObject *readDocument = [reread objectForEntity:@"RptqDocument" identifier:1];
 	RptqObject *readRoot = [readDocument valueForKey:@"rootQuery"];
@@ -1443,7 +1443,7 @@ static void testPerNodeLayoutRoundTripsWithThreeLayouts(void) {
 	leaf1DataField.inSectionRow = leaf1Row;
 
 	MAD_PASS([context saveComposed:NULL], "the composed store saves");
-	MAD_PASS(context.store.storeVersion == MADStoreMaximumReadableVersion, "the composed save is revision 4");
+	MAD_PASS(context.store.storeVersion == MADStoreCompositionVersion, "the composed save is revision 4");
 
 	RptqStoreContext *reread = openContextAtPath(directory, @"per-node-layout.sqlite");
 	MAD_PASS([reread loadAllWithError:NULL], "the store reopens");

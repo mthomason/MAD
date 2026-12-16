@@ -712,11 +712,11 @@
 
 	NSError *error = nil;
 	XCTAssertTrue([context saveComposed:&error], @"%@", error);
-	XCTAssertEqual(context.store.storeVersion, MADStoreMaximumReadableVersion);
+	XCTAssertEqual(context.store.storeVersion, MADStoreCompositionVersion);
 
 	RptqStoreContext *reread = [self openContextAtPath:@"composed.sqlite"];
 	XCTAssertTrue([reread loadAllWithError:&error], @"%@", error);
-	XCTAssertEqual(reread.store.storeVersion, MADStoreMaximumReadableVersion);
+	XCTAssertEqual(reread.store.storeVersion, MADStoreCompositionVersion);
 
 	RptqObject *readDocument = [reread objectForEntity:@"RptqDocument" identifier:1];
 	RptqObject *readRoot = [readDocument valueForKey:@"rootQuery"];
@@ -825,7 +825,7 @@
 
 	NSError *error = nil;
 	XCTAssertTrue([context saveComposed:&error], @"%@", error);
-	XCTAssertEqual(context.store.storeVersion, MADStoreMaximumReadableVersion);
+	XCTAssertEqual(context.store.storeVersion, MADStoreCompositionVersion);
 
 	RptqStoreContext *reread = [self openContextAtPath:@"per-node-layout.sqlite"];
 	XCTAssertTrue([reread loadAllWithError:&error], @"%@", error);

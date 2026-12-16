@@ -262,15 +262,12 @@ typedef NSMutableDictionary<NSString *, NSMutableDictionary<NSNumber *, NSNumber
 	return YES;
 }
 
-/// Applies the composition step (2→3): the schema columns a composed document
-/// needs, then PRAGMA user_version = 3, in one transaction so a failed step
-/// leaves the store at revision 2.  Called only when a graph is first saved, and
-/// Applies the composition step's columns and advances user_version to the
-/// maximum readable revision, inside a transaction the caller already opened.
+/// Applies the composition step's columns and advances user_version to
+/// MADStoreCompositionVersion, inside a transaction the caller already opened.
 /// A composed save folds this into the same transaction as the graph write, so
-/// a failed write cannot leave a revision-3 schema behind.  It does not update
-/// -storeVersion: the caller does that only after the commit succeeds, so a
-/// rollback leaves the in-memory revision matching the on-disk one.
+/// a failed write cannot leave the composition schema behind.  It does not
+/// update -storeVersion: the caller does that only after the commit succeeds,
+/// so a rollback leaves the in-memory revision matching the on-disk one.
 - (BOOL)applyCompositionMigrationWithError:(NSError * __autoreleasing *)error {
 	// A revision-5 MADQL document already carries the composition columns; an
 	// ordinary composed save must never lower its revision to 4.
@@ -282,7 +279,6 @@ typedef NSMutableDictionary<NSString *, NSMutableDictionary<NSNumber *, NSNumber
 	if (![self execute:[[NSString alloc] initWithFormat:@"PRAGMA user_version = %ld;", (long)MADStoreCompositionVersion] error:error]) {
 		return NO;
 	}
-	self.storeVersion = MADStoreCompositionVersion;
 	return YES;
 }
 
