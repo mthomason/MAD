@@ -466,6 +466,20 @@ else
 	fail "MADQL document lifecycle (test script missing)"
 fi
 
+# --- Stage 3C modern payroll families --------------------------------------
+
+if [[ -f /repo/CLI/Tests/run-modern-payroll-tests.py ]]; then
+	if MAD_CLI_MESSAGES=/usr/local/share/mad/messages/Messages.json \
+		python3 -I /repo/CLI/Tests/run-modern-payroll-tests.py --mad /usr/local/bin/mad > "${WORK}/modern-payroll.txt" 2>&1; then
+		pass "Modern payroll families"
+	else
+		cat "${WORK}/modern-payroll.txt"
+		fail "Modern payroll families"
+	fi
+else
+	fail "Modern payroll families (test script missing)"
+fi
+
 # --- Stage 2 authoring surface ---------------------------------------------
 
 # create, MADQL save/emit/apply, layout, labels, sources migration, compose and
