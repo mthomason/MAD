@@ -47,6 +47,7 @@
 static NSUInteger MADQLTestExecuteSQLCalls = 0;
 static NSUInteger MADQLTestRefuseAfterExecuteSQLCalls = 0;
 static BOOL MADQLTestRefuseExecuteSQL = NO;
+static BOOL MADQLTestEchoSQLOnError = NO;
 static NSString * const MADQLTestCountingDriverErrorDomain = @"MADQLTestsCountingDriver";
 static void MADQLTestProbeFunction(sqlite3_context *context, int argc, sqlite3_value **argv);
 
@@ -135,6 +136,17 @@ static MADQLTestOperationGate *MADQLTestActiveOperationGate = nil;
 	if (gate != nil) {
 		[gate signalStarted];
 		[gate waitUntilReleasedWithTimeout: 10.0];
+	}
+	if (MADQLTestEchoSQLOnError) {
+		if (error != NULL) {
+			NSString *description = [NSString stringWithFormat: @"The test counting driver rejected the statement: %@", sql];
+			*error = [NSError errorWithDomain: MADQLTestCountingDriverErrorDomain
+										 code: 4243
+									 userInfo: @{
+				NSLocalizedDescriptionKey: description,
+				NSLocalizedFailureReasonErrorKey: description }];
+		}
+		return NO;
 	}
 	if (MADQLTestRefuseExecuteSQL) {
 		if (error != NULL) {
@@ -2868,6 +2880,57 @@ static MADQueryResult *MADQLExecuteProgramText(NSString *text,
 										  decimals: 2],
 						  @"1158.380");
 	[[NSFileManager defaultManager] removeItemAtPath:directory error:NULL];
+}
+
+- (void)testSourceParameterValuesAreRedactedFromDriverErrors {
+	NSDictionary<NSString *, NSURL *> *urls = MADQLFixtureSources();
+	[MADDatabaseDriverRegistry registerDriverClass: [MADQLTestCountingConnection class]];
+	MADQLTestExecuteSQLCalls = 0;
+	MADQLTestRefuseExecuteSQL = NO;
+	MADQLTestEchoSQLOnError = YES;
+	MADQLTestProvider *provider = [[MADQLTestProvider alloc] init];
+	provider.urls = urls;
+	provider.countingConnections = YES;
+	MADQLExecutionOptions *options = [[MADQLExecutionOptions alloc] init];
+	options.parameterValues = @{ @"p": @"secret-value" };
+	NSError *error = nil;
+	MADQueryResult *result = MADQLExecuteProgramText(
+		@"PARAMETER p TEXT; SELECT o.OrderCode AS OrderCode FROM alpha.Orders AS o WHERE o.OrderCode = :p;",
+		urls, provider, options, &error);
+	MADQLTestEchoSQLOnError = NO;
+	XCTAssertNil(result);
+	XCTAssertNotNil(error);
+	XCTAssertEqualObjects(error.domain, MADQLErrorDomain);
+	XCTAssertEqual(error.code, MADQLErrorSource);
+	XCTAssertEqualObjects(error.userInfo[MADQLDiagnosticCodeErrorKey], @"E_SOURCE");
+	XCTAssertTrue([error.localizedDescription containsString: @"rejected the statement"]);
+	XCTAssertFalse([error.localizedDescription containsString: @"secret-value"]);
+	XCTAssertFalse([error.localizedDescription containsString: @"'secret-value'"]);
+	NSError *underlying = error.userInfo[NSUnderlyingErrorKey];
+	if (underlying != nil) {
+		XCTAssertFalse([underlying.localizedDescription containsString: @"secret-value"]);
+		XCTAssertFalse([(underlying.localizedFailureReason ?: @"") containsString: @"secret-value"]);
+	}
+	MADQLTestExecuteSQLCalls = 0;
+}
+
+- (void)testTextParameterRejectsInvalidUTF8 {
+	NSDictionary<NSString *, NSURL *> *urls = MADQLFixtureSources();
+	MADQLTestProvider *provider = [[MADQLTestProvider alloc] init];
+	provider.urls = urls;
+	unichar lone = 0xD800;
+	NSString *invalid = [NSString stringWithCharacters: &lone length: 1];
+	MADQLExecutionOptions *options = [[MADQLExecutionOptions alloc] init];
+	options.parameterValues = @{ @"p": invalid };
+	NSError *error = nil;
+	MADQueryResult *result = MADQLExecuteProgramText(
+		@"PARAMETER p TEXT; SELECT o.OrderCode AS OrderCode FROM alpha.Orders AS o WHERE o.OrderCode = :p;",
+		urls, provider, options, &error);
+	XCTAssertNil(result);
+	XCTAssertNotNil(error);
+	XCTAssertEqualObjects(error.userInfo[MADQLDiagnosticCodeErrorKey], @"E_TYPE");
+	XCTAssertEqualObjects(error.userInfo[MADQLReasonErrorKey], @"type_mismatch");
+	XCTAssertEqual(provider.connectionCalls, 0u);
 }
 
 @end

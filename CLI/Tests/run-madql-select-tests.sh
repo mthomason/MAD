@@ -677,6 +677,11 @@ run_cmd timestamptz-compare 6 run "${WORK}/timestamptz-compare.madql" --bindings
 grep -qF '"code":"E_UNSUPPORTED"' "${WORK}/timestamptz-compare.out" \
 	&& grep -qF '"reason":"temporal_offset_comparison"' "${WORK}/timestamptz-compare.out" \
 	&& pass timestamptz-compare-code || fail timestamptz-compare-code "expected E_UNSUPPORTED temporal_offset_comparison"
+printf "PARAMETER tz TIMESTAMPTZ;\nSELECT x.ts AS ts FROM (SELECT o.OrderDay AS ts FROM alpha.Orders AS o) AS x WHERE x.ts = :tz;\n" >"${WORK}/timestamptz-param-compare.madql"
+run_cmd timestamptz-param-compare 6 run "${WORK}/timestamptz-param-compare.madql" --bindings "${WORK}/sources.json" --param 'tz="2026-01-01T01:00:00+01:00"' --json
+grep -qF '"code":"E_UNSUPPORTED"' "${WORK}/timestamptz-param-compare.out" \
+	&& grep -qF '"reason":"temporal_offset_comparison"' "${WORK}/timestamptz-param-compare.out" \
+	&& pass timestamptz-param-compare-code || fail timestamptz-param-compare-code "expected E_UNSUPPORTED temporal_offset_comparison for TIMESTAMPTZ parameter"
 printf 'SELECT 99999999999999999999999999999999999999 + 1 AS x FROM alpha.Collated AS c;\n' >"${WORK}/decimal-overflow.madql"
 run_cmd decimal-overflow 6 run "${WORK}/decimal-overflow.madql" --bindings "${WORK}/sources.json" --json
 grep -qF '"code":"E_UNREPRESENTABLE"' "${WORK}/decimal-overflow.out" \

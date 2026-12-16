@@ -701,6 +701,20 @@ if [[ "${TELEMETRY_FILES}" -le 2 ]]; then
 else
 	fail telemetry-bounded "expected at most two telemetry sidecars, found ${TELEMETRY_FILES}"
 fi
+# Pruning owns only cache generation files.  A foreign file that merely shares
+# a suffix and a directory with a generation-shaped name are left alone.
+FOREIGN_FILE="${CACHE_DIR}/foreign-notes.maddb"
+FOREIGN_DIR="${CACHE_DIR}/123e4567-e89b-12d3-a456-426614174000.maddb"
+printf 'keep\n' >"${FOREIGN_FILE}"
+mkdir -p "${FOREIGN_DIR}"
+run generation-prune-preserves-foreign-refresh 0 refresh "${WORK}/chinook.mad"
+if [[ -f "${FOREIGN_FILE}" && -d "${FOREIGN_DIR}" ]]; then
+	pass generation-prune-preserves-foreign
+else
+	fail generation-prune-preserves-foreign "generation pruning removed a foreign file or directory"
+fi
+rm -f "${FOREIGN_FILE}"
+rmdir "${FOREIGN_DIR}"
 run retained-current-readable 0 result "${WORK}/chinook.mad" --limit 1 --json
 contains retained-current-ok "${WORK}/last.out" '"ok":true'
 

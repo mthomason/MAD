@@ -42,6 +42,7 @@
 static NSUInteger MADQLTestExecuteSQLCalls = 0;
 static NSUInteger MADQLTestRefuseAfterExecuteSQLCalls = 0;
 static BOOL MADQLTestRefuseExecuteSQL = NO;
+static BOOL MADQLTestEchoSQLOnError = NO;
 static NSString * const MADQLTestCountingDriverErrorDomain = @"MADQLTestsCountingDriver";
 
 static void MADQLTestProbeFunction(sqlite3_context *context, int argc, sqlite3_value **argv);
@@ -199,6 +200,17 @@ static MADQLTestOperationGate *MADQLTestActiveOperationGate = nil;
 	if (gate != nil) {
 		[gate signalStarted];
 		[gate waitUntilReleasedWithTimeout: 10.0];
+	}
+	if (MADQLTestEchoSQLOnError) {
+		if (error != NULL) {
+			NSString *description = [NSString stringWithFormat: @"The test counting driver rejected the statement: %@", sql];
+			*error = [NSError errorWithDomain: MADQLTestCountingDriverErrorDomain
+										 code: 4243
+									 userInfo: @{
+				NSLocalizedDescriptionKey: description,
+				NSLocalizedFailureReasonErrorKey: description }];
+		}
+		return NO;
 	}
 	if (MADQLTestRefuseExecuteSQL) {
 		if (error != NULL) {
@@ -2800,6 +2812,68 @@ static void testQueryStringAtScaleRoundsBinaryArtifacts(void) {
 				   "non-numeric text is returned unchanged");
 }
 
+static void testSourceParameterValuesAreRedactedFromDriverErrors(void) {
+	NSDictionary<NSString *, NSURL *> *urls = MADQLFixtureSources();
+	[MADDatabaseDriverRegistry registerDriverClass: [MADQLTestCountingConnection class]];
+	MADQLTestExecuteSQLCalls = 0;
+	MADQLTestRefuseExecuteSQL = NO;
+	MADQLTestEchoSQLOnError = YES;
+	MADQLTestProvider *provider = [[MADQLTestProvider alloc] init];
+	provider.urls = urls;
+	provider.countingConnections = YES;
+	MADQLExecutionOptions *options = [[MADQLExecutionOptions alloc] init];
+	options.parameterValues = @{ @"p": @"secret-value" };
+	NSError *error = nil;
+	MADQueryResult *result = MADQLExecuteProgramText(
+		@"PARAMETER p TEXT; SELECT o.OrderCode AS OrderCode FROM alpha.Orders AS o WHERE o.OrderCode = :p;",
+		urls, provider, options, &error);
+	MADQLTestEchoSQLOnError = NO;
+	MAD_PASS(result == nil, "a driver error fails the query");
+	MAD_NEED(error != nil, @"the driver error is reported");
+	if (error != nil) {
+		MAD_PASS_EQUAL(error.domain, MADQLErrorDomain, "the driver error uses MADQLErrorDomain");
+		MAD_PASS(error.code == MADQLErrorSource, "the driver error is a source error");
+		MAD_PASS_EQUAL([error.userInfo objectForKey: MADQLDiagnosticCodeErrorKey], @"E_SOURCE",
+					   "the driver error diagnostic code is E_SOURCE");
+		MAD_PASS([error.localizedDescription rangeOfString: @"rejected the statement"].location != NSNotFound,
+				 "the driver detail is preserved");
+		MAD_PASS([error.localizedDescription rangeOfString: @"secret-value"].location == NSNotFound,
+				 "the bound parameter value is redacted from the error");
+		MAD_PASS([error.localizedDescription rangeOfString: @"'secret-value'"].location == NSNotFound,
+				 "the quoted bound parameter value is redacted from the error");
+		NSError *underlying = [error.userInfo objectForKey: NSUnderlyingErrorKey];
+		if (underlying != nil) {
+			MAD_PASS([underlying.localizedDescription rangeOfString: @"secret-value"].location == NSNotFound,
+					 "the underlying error does not carry the bound parameter value");
+		}
+	}
+	MADQLTestExecuteSQLCalls = 0;
+}
+
+static void testTextParameterRejectsInvalidUTF8(void) {
+	NSDictionary<NSString *, NSURL *> *urls = MADQLFixtureSources();
+	MADQLTestProvider *provider = [[MADQLTestProvider alloc] init];
+	provider.urls = urls;
+	unichar lone = 0xD800;
+	NSString *invalid = [NSString stringWithCharacters: &lone length: 1];
+	MAD_NEED(invalid != nil, @"GNUstep NSString cannot construct an unpaired surrogate; invalid UTF-8 TEXT rejection is covered on Apple");
+	MADQLExecutionOptions *options = [[MADQLExecutionOptions alloc] init];
+	options.parameterValues = @{ @"p": invalid };
+	NSError *error = nil;
+	MADQueryResult *result = MADQLExecuteProgramText(
+		@"PARAMETER p TEXT; SELECT o.OrderCode AS OrderCode FROM alpha.Orders AS o WHERE o.OrderCode = :p;",
+		urls, provider, options, &error);
+	MAD_PASS(result == nil, "an invalid UTF-8 TEXT parameter is refused");
+	MAD_NEED(error != nil, @"the invalid TEXT parameter reports an error");
+	if (error != nil) {
+		MAD_PASS_EQUAL([error.userInfo objectForKey: MADQLDiagnosticCodeErrorKey], @"E_TYPE",
+					   "the invalid TEXT parameter uses E_TYPE");
+		MAD_PASS_EQUAL([error.userInfo objectForKey: MADQLReasonErrorKey], @"type_mismatch",
+					   "the invalid TEXT parameter reason is type_mismatch");
+	}
+	MAD_PASS(provider.connectionCalls == 0, "invalid parameter validation precedes source connections");
+}
+
 MAD_TEST_MAIN("MADQLTests",
 	MAD_TEST(testParserAndIdentifierHelpers),
 	MAD_TEST(testParserGrammarFeatures),
@@ -2825,4 +2899,6 @@ MAD_TEST_MAIN("MADQLTests",
 	MAD_TEST(testExecutorLocalTimeoutDetectsIneffectiveInterrupt),
 	MAD_TEST(testExecutorMaterializedSourceCacheBoundary),
 	MAD_TEST(testExecutorWithSharedNodeExecutesOnce),
+	MAD_TEST(testSourceParameterValuesAreRedactedFromDriverErrors),
+	MAD_TEST(testTextParameterRejectsInvalidUTF8),
 	MAD_TEST(testQueryStringAtScaleRoundsBinaryArtifacts));

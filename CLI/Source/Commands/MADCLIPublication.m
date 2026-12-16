@@ -379,19 +379,39 @@ static void MADCLIPruneUnreferencedGenerationFiles(NSURL *cacheDirectory,
 	MADCLIProtectManifestFiles(currentManifest, protected);
 	if (previousManifestData.length > 0) {
 		id previous = [NSJSONSerialization JSONObjectWithData: previousManifestData options: 0 error: NULL];
-		if ([previous isKindOfClass: [NSDictionary class]]) {
-			MADCLIProtectManifestFiles(previous, protected);
-		}
+		if (![previous isKindOfClass: [NSDictionary class]]) return;
+		MADCLIProtectManifestFiles(previous, protected);
 	}
 	NSArray<NSString *> *names = [[NSFileManager defaultManager] contentsOfDirectoryAtPath: cacheDirectory.path
-																					 error: NULL];
+																							 error: NULL];
 	NSFileManager *fileManager = [NSFileManager defaultManager];
 	for (NSString *name in names) {
 		if ([protected containsObject: name]) continue;
-		BOOL generationFile = [[name pathExtension] isEqualToString: @"maddb"] ||
-							  [[name pathExtension] isEqualToString: @"mdcache"] ||
-							  [name hasSuffix: @".telemetry.json"];
-		if (!generationFile) continue;
+		NSString *token = nil;
+		if ([name hasSuffix: @".telemetry.json"]) {
+			token = [name substringToIndex: name.length - @".telemetry.json".length];
+		} else if ([[name pathExtension] isEqualToString: @"maddb"] ||
+				   [[name pathExtension] isEqualToString: @"mdcache"]) {
+			token = name.stringByDeletingPathExtension;
+		}
+		const char *bytes = token.length > 0 ? token.UTF8String : NULL;
+		if (bytes == NULL) continue;
+		BOOL digits = token.length > 0 && token.length <= 32;
+		BOOL uuid = token.length == 36;
+		for (NSUInteger k = 0; bytes[k] != '\0'; k++) {
+			char c = bytes[k];
+			if (c < '0' || c > '9') digits = NO;
+			if (k >= 36) { uuid = NO; continue; }
+			if (k == 8 || k == 13 || k == 18 || k == 23) {
+				if (c != '-') uuid = NO;
+			} else if (!((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F'))) {
+				uuid = NO;
+			}
+		}
+		if (!digits && !uuid) continue;
+		NSString *path = [cacheDirectory.path stringByAppendingPathComponent: name];
+		BOOL directory = NO;
+		if ([fileManager fileExistsAtPath: path isDirectory: &directory] && directory) continue;
 		[fileManager removeItemAtURL: [cacheDirectory URLByAppendingPathComponent: name] error: NULL];
 	}
 }

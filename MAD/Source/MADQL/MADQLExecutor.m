@@ -453,6 +453,33 @@ static NSError *MADQLSourceQueryError(NSError *underlying, NSString *sourceName,
 	return [NSError errorWithDomain: wrapped.domain code: wrapped.code userInfo: userInfo];
 }
 
+static NSString *MADQLRedactedText(NSString *text, NSArray<NSString *> *secrets) {
+	if (text.length == 0 || secrets.count == 0) return text;
+	NSMutableString *redacted = [text mutableCopy];
+	for (NSString *secret in secrets) {
+		if (secret.length == 0) continue;
+		[redacted replaceOccurrencesOfString: secret
+								  withString: @"?"
+									 options: NSLiteralSearch
+									   range: NSMakeRange(0, redacted.length)];
+	}
+	return [redacted copy];
+}
+
+static NSError *MADQLSanitizedError(NSError *error, NSArray<NSString *> *secrets, NSUInteger depth) {
+	if (error == nil || secrets.count == 0 || depth > 4) return error;
+	NSMutableDictionary *info = [error.userInfo mutableCopy] ?: [NSMutableDictionary dictionary];
+	for (id key in [info copy]) {
+		id value = info[key];
+		if ([value isKindOfClass: [NSString class]]) {
+			info[key] = MADQLRedactedText(value, secrets);
+		} else if ([value isKindOfClass: [NSError class]]) {
+			info[key] = MADQLSanitizedError(value, secrets, depth + 1);
+		}
+	}
+	return [NSError errorWithDomain: error.domain code: error.code userInfo: info];
+}
+
 static BOOL MADQLNumericLiteralSyntaxIsValid(NSString *text, BOOL integerOnly) {
 	if (text.length == 0) return NO;
 	const char *bytes = text.UTF8String;
@@ -1667,7 +1694,14 @@ static BOOL MADQLResolveParameterValues(MADQLStatement *statement,
 				break;
 			}
 			case MADQLParameterTypeKindText: {
-				if (![raw isKindOfClass: [NSString class]] || [(NSString *)raw rangeOfString: @"\0"].location != NSNotFound) {
+				BOOL validText = [raw isKindOfClass: [NSString class]] &&
+					[(NSString *)raw rangeOfString: @"\0"].location == NSNotFound;
+				if (validText) {
+					NSString *text = raw;
+					NSUInteger byteLength = [text lengthOfBytesUsingEncoding: NSUTF8StringEncoding];
+					if (text.length > 0 && (byteLength == 0 || text.UTF8String == NULL)) validText = NO;
+				}
+				if (!validText) {
 					if (error) *error = MADQLParameterError(MADQLErrorType, @"E_TYPE", @"type_mismatch",
 															[NSString stringWithFormat: @"The parameter ':%@' requires a TEXT value.", name]);
 					return NO;
@@ -2881,6 +2915,42 @@ BOOL MADQLValidateParameterValues(MADQLStatement *statement,
 	return nil;
 }
 
+- (NSArray<NSString *> *)sourceParameterSecretStringsForDatabase:(MADDatabase *)database
+													connection:(id)connection
+													 driverToken:(NSString *)driverToken
+															node:(MADQLBoundNode *)node {
+	if (_parametersByFold.count == 0) return @[];
+	MADQLCompileContext *context = [[MADQLCompileContext alloc] init];
+	context.database = database;
+	context.connection = connection;
+	context.driverToken = driverToken ?: @"";
+	context.phase = @"execute";
+	context.node = node;
+	NSMutableSet<NSString *> *secrets = [NSMutableSet set];
+	for (MADQLResolvedParameter *parameter in _parametersByFold.allValues) {
+		id value = parameter.value;
+		if (value == nil || [value isKindOfClass: [NSNull class]]) continue;
+		NSString *raw = nil;
+		if ([value isKindOfClass: [NSString class]]) raw = value;
+		else if ([value isKindOfClass: [NSNumber class]]) raw = [(NSNumber *)value stringValue];
+		if (raw.length > 0) {
+			if (raw.length > 1) [secrets addObject: raw];
+			[secrets addObject: [NSString stringWithFormat: @"'%@'", raw]];
+			[secrets addObject: [NSString stringWithFormat: @"\"%@\"", raw]];
+		}
+		if (parameter.typeKind == MADQLParameterTypeKindBoolean) {
+			for (NSString *word in @[ @"true", @"false", @"TRUE", @"FALSE", @"1", @"0" ]) [secrets addObject: word];
+		}
+		NSString *literal = [self sourceSQLLiteralForParameter: parameter context: context error: NULL];
+		if (literal.length > 1) [secrets addObject: literal];
+	}
+	return [secrets.allObjects sortedArrayUsingComparator: ^NSComparisonResult(NSString *a, NSString *b) {
+		if (a.length > b.length) return NSOrderedAscending;
+		if (a.length < b.length) return NSOrderedDescending;
+		return [a compare: b];
+	}];
+}
+
 - (BOOL)bindParameter:(MADQLResolvedParameter *)parameter
 			toStatement:(sqlite3_stmt *)statement
 				  index:(int)index
@@ -2907,6 +2977,16 @@ BOOL MADQLValidateParameterValues(MADQLStatement *statement,
 				NSString *text = (NSString *)value;
 				NSUInteger byteLength = [text lengthOfBytesUsingEncoding: NSUTF8StringEncoding];
 				const char *bytes = byteLength > 0 ? text.UTF8String : "";
+				if ((byteLength == 0 && text.length > 0) || byteLength > (NSUInteger)INT_MAX ||
+					(byteLength > 0 && bytes == NULL)) {
+					if (error) {
+						*error = MADQLMakeError(MADQLErrorUnrepresentable, @"E_UNREPRESENTABLE",
+												[NSString stringWithFormat: @"The parameter ':%@' is not representable as UTF-8 text.",
+												 parameter.name],
+												@"execute", node.sourceName, node.nodeID, @"storage_failure");
+					}
+					return NO;
+				}
 				result = sqlite3_bind_text(statement, index, bytes ?: "", (int)byteLength, SQLITE_TRANSIENT);
 				break;
 			}
@@ -3356,38 +3436,59 @@ BOOL MADQLValidateParameterValues(MADQLStatement *statement,
 
 - (BOOL)bindRowValues:(NSArray *)row
 			  columns:(NSArray<MADQueryColumn *> *)columns
-			statement:(sqlite3_stmt *)statement {
+			statement:(sqlite3_stmt *)statement
+			  failure:(NSString * _Nullable * _Nullable)outFailure {
+	if (outFailure != NULL) *outFailure = nil;
 	for (NSUInteger c = 0; c < columns.count; c++) {
 		MADQueryColumn *column = columns[c];
 		id value = c < row.count ? row[c] : [NSNull null];
 		int index = (int)(c + 1);
+		int result = SQLITE_OK;
 		if (value == nil || [value isKindOfClass: [NSNull class]]) {
-			sqlite3_bind_null(statement, index);
-			continue;
+			result = sqlite3_bind_null(statement, index);
+		} else {
+			switch (column.kind) {
+				case MADQueryValueKindInteger:
+					result = sqlite3_bind_int64(statement, index, [value longLongValue]);
+					break;
+				case MADQueryValueKindBoolean:
+					result = sqlite3_bind_int(statement, index, [value boolValue] ? 1 : 0);
+					break;
+				case MADQueryValueKindBinary: {
+					NSData *data = [value isKindOfClass: [NSData class]] ? value : [NSData data];
+					if (data.length > (NSUInteger)INT_MAX) {
+						if (outFailure != NULL) *outFailure = @"a binary value is too large for the workspace";
+						return NO;
+					}
+					if (data.length == 0) result = sqlite3_bind_zeroblob(statement, index, 0);
+					else result = sqlite3_bind_blob(statement, index, data.bytes, (int)data.length, SQLITE_TRANSIENT);
+				} break;
+				default: {
+					NSString *text = [value isKindOfClass: [NSString class]] ? value : [value description];
+					NSUInteger byteLength = [text lengthOfBytesUsingEncoding: NSUTF8StringEncoding];
+					if ((byteLength == 0 && text.length > 0) || byteLength > (NSUInteger)INT_MAX) {
+						if (outFailure != NULL) *outFailure = @"a text value is not representable in the workspace";
+						return NO;
+					}
+					const char *bytes = byteLength > 0 ? text.UTF8String : "";
+					if (byteLength > 0 && bytes == NULL) {
+						if (outFailure != NULL) *outFailure = @"a text value is not valid UTF-8";
+						return NO;
+					}
+					result = sqlite3_bind_text(statement, index, bytes ?: "", (int)byteLength, SQLITE_TRANSIENT);
+				} break;
+			}
 		}
-		switch (column.kind) {
-			case MADQueryValueKindInteger:
-				sqlite3_bind_int64(statement, index, [value longLongValue]);
-				break;
-			case MADQueryValueKindBoolean:
-				sqlite3_bind_int(statement, index, [value boolValue] ? 1 : 0);
-				break;
-			case MADQueryValueKindBinary: {
-				NSData *data = [value isKindOfClass: [NSData class]] ? value : [NSData data];
-				if (data.length == 0) sqlite3_bind_zeroblob(statement, index, 0);
-				else sqlite3_bind_blob(statement, index, data.bytes, (int)data.length, SQLITE_TRANSIENT);
-			} break;
-			default: {
-				NSString *text = [value isKindOfClass: [NSString class]] ? value : [value description];
-				NSUInteger byteLength = [text lengthOfBytesUsingEncoding: NSUTF8StringEncoding];
-				const char *bytes = byteLength > 0 ? text.UTF8String : "";
-				sqlite3_bind_text(statement, index, bytes ?: "", (int)byteLength, SQLITE_TRANSIENT);
-			} break;
+		if (result != SQLITE_OK) {
+			if (outFailure != NULL) {
+				const char *message = sqlite3_errmsg(_sqlite);
+				*outFailure = message != NULL ? [NSString stringWithUTF8String: message] : @"a value could not be bound";
+			}
+			return NO;
 		}
 	}
 	return YES;
 }
-
 - (BOOL)resolveSourceColumnsForNode:(MADQLBoundNode *)node
 						  fieldKeys:(NSArray<NSString *> *)fieldKeys
 						dataColumns:(NSDictionary<NSString *, MADDataColumn *> *)dataColumns
@@ -3564,23 +3665,31 @@ BOOL MADQLValidateParameterValues(MADQLStatement *statement,
 											  @"execute", sink.sourceName, node.nodeID, @"numeric_loss");
 				}
 			} else if (sink.insertStatement != NULL) {
-				[self bindRowValues: values columns: columns statement: sink.insertStatement];
-				int stepResult = sqlite3_step(sink.insertStatement);
-				if (stepResult != SQLITE_DONE) {
-					if (MADQLSQLiteResultIsInterrupt(stepResult) && [self operationWasCancelled]) {
-						rowError = [self cancellationError];
-					} else {
-						rowError = MADQLMakeError(MADQLErrorInternal, @"E_INTERNAL",
-												  [NSString stringWithFormat: @"Could not store a local row: %s",
-												   sqlite3_errmsg(_sqlite)],
-												  @"execute", sink.sourceName, node.nodeID, nil);
-					}
+				NSString *bindFailure = nil;
+				if (![self bindRowValues: values columns: columns statement: sink.insertStatement failure: &bindFailure]) {
+					rowError = MADQLMakeError(MADQLErrorUnrepresentable, @"E_UNREPRESENTABLE",
+											  [NSString stringWithFormat: @"Could not store a local row: %@.",
+											   bindFailure ?: @"a value could not be bound"],
+											  @"execute", sink.sourceName, node.nodeID, @"storage_failure");
 				} else {
-					sqlite3_reset(sink.insertStatement);
-					if (nextCount % 2048 == 0) {
-						NSError *budgetError = nil;
-						if (![self checkWorkspaceBudgetForNode: node error: &budgetError]) {
-							rowError = budgetError;
+					int stepResult = sqlite3_step(sink.insertStatement);
+					if (stepResult != SQLITE_DONE) {
+						if (MADQLSQLiteResultIsInterrupt(stepResult) && [self operationWasCancelled]) {
+							rowError = [self cancellationError];
+						} else {
+							rowError = MADQLMakeError(MADQLErrorInternal, @"E_INTERNAL",
+															  [NSString stringWithFormat: @"Could not store a local row: %s",
+															   sqlite3_errmsg(_sqlite)],
+															  @"execute", sink.sourceName, node.nodeID, nil);
+						}
+					} else {
+						sqlite3_reset(sink.insertStatement);
+						sqlite3_clear_bindings(sink.insertStatement);
+						if (nextCount % 2048 == 0) {
+							NSError *budgetError = nil;
+							if (![self checkWorkspaceBudgetForNode: node error: &budgetError]) {
+								rowError = budgetError;
+							}
 						}
 					}
 				}
@@ -3848,7 +3957,15 @@ BOOL MADQLValidateParameterValues(MADQLStatement *statement,
 		if ([self operationWasCancelled]) {
 			if (error) *error = [self cancellationError];
 		} else if (error) {
-			*error = MADQLSourceQueryError(executeError, descriptor.logicalName, node.nodeID);
+			NSError *safeError = executeError;
+			if (_parametersByFold.count > 0) {
+				NSArray<NSString *> *secrets = [self sourceParameterSecretStringsForDatabase: session.database
+																									  connection: session.connection
+																									 driverToken: descriptor.driverToken
+																											node: node];
+				safeError = MADQLSanitizedError(executeError, secrets, 0);
+			}
+			*error = MADQLSourceQueryError(safeError, descriptor.logicalName, node.nodeID);
 		}
 		return NO;
 	}
@@ -4960,19 +5077,28 @@ static BOOL MADQLValueKindsShareType(MADQueryValueKind left, MADQueryValueKind r
 			expression.literalKind == MADQLLiteralKindTimestamptz);
 }
 
-static BOOL MADQLExpressionContainsTimestamptzLiteral(MADQLExpression *expression) {
+static BOOL MADQLExpressionContainsOffsetAwareTimestamptz(MADQLExpression *expression,
+															   MADQLStatement *statement) {
 	if (expression == nil) return NO;
 	if (expression.kind == MADQLExpressionKindLiteral) {
 		return expression.literalKind == MADQLLiteralKindTimestamptz;
 	}
-	if (expression.kind == MADQLExpressionKindParameter) return NO;
+	if (expression.kind == MADQLExpressionKindParameter) {
+		NSString *name = expression.parameterName ?: @"";
+		for (MADQLParameterDeclaration *declaration in statement.parameters) {
+			if (MADQLASCIIFoldEqual(declaration.name.text, name)) {
+				return declaration.typeKind == MADQLParameterTypeKindTimestamptz;
+			}
+		}
+		return NO;
+	}
 	if (expression.kind == MADQLExpressionKindReference) return NO;
-	if (MADQLExpressionContainsTimestamptzLiteral(expression.operand)) return YES;
-	if (MADQLExpressionContainsTimestamptzLiteral(expression.left)) return YES;
-	if (MADQLExpressionContainsTimestamptzLiteral(expression.right)) return YES;
-	if (MADQLExpressionContainsTimestamptzLiteral(expression.elseExpression)) return YES;
+	if (MADQLExpressionContainsOffsetAwareTimestamptz(expression.operand, statement)) return YES;
+	if (MADQLExpressionContainsOffsetAwareTimestamptz(expression.left, statement)) return YES;
+	if (MADQLExpressionContainsOffsetAwareTimestamptz(expression.right, statement)) return YES;
+	if (MADQLExpressionContainsOffsetAwareTimestamptz(expression.elseExpression, statement)) return YES;
 	for (MADQLExpression *argument in expression.arguments) {
-		if (MADQLExpressionContainsTimestamptzLiteral(argument)) return YES;
+		if (MADQLExpressionContainsOffsetAwareTimestamptz(argument, statement)) return YES;
 	}
 	return NO;
 }
@@ -5007,8 +5133,9 @@ static BOOL MADQLExpressionContainsTimestamptzLiteral(MADQLExpression *expressio
 	if (leftSQL == nil) return nil;
 	NSString *rightSQL = [self compileLocalExpression: rightExpression context: context];
 	if (rightSQL == nil) return nil;
-	if (MADQLExpressionContainsTimestamptzLiteral(leftExpression) ||
-		MADQLExpressionContainsTimestamptzLiteral(rightExpression)) {
+	MADQLStatement *statement = context.boundStatement.statement ?: _statement;
+	if (MADQLExpressionContainsOffsetAwareTimestamptz(leftExpression, statement) ||
+		MADQLExpressionContainsOffsetAwareTimestamptz(rightExpression, statement)) {
 		[self context: context setErrorCode: MADQLErrorUnsupported diagnostic: @"E_UNSUPPORTED"
 				 detail: @"Comparing offset-aware TIMESTAMPTZ values by instant is not available in this build."
 				 reason: @"temporal_offset_comparison"];
@@ -6231,33 +6358,16 @@ static BOOL MADQLExpressionContainsTimestamptzLiteral(MADQLExpression *expressio
 			success = NO;
 			break;
 		}
-		for (NSUInteger c = 0; c < columns.count; c++) {
-			MADQueryColumn *column = columns[c];
-			id value = c < row.count ? row[c] : [NSNull null];
-			int index = (int)(c + 1);
-			if (value == nil || [value isKindOfClass: [NSNull class]]) {
-				sqlite3_bind_null(statement, index);
-				continue;
+		NSString *bindFailure = nil;
+		if (![self bindRowValues: row columns: columns statement: statement failure: &bindFailure]) {
+			if (error) {
+				*error = MADQLMakeError(MADQLErrorUnrepresentable, @"E_UNREPRESENTABLE",
+										[NSString stringWithFormat: @"Could not store a local row: %@.",
+										 bindFailure ?: @"a value could not be bound"],
+										@"execute", nil, nil, @"storage_failure");
 			}
-			switch (column.kind) {
-				case MADQueryValueKindInteger:
-					sqlite3_bind_int64(statement, index, [value longLongValue]);
-					break;
-				case MADQueryValueKindBoolean:
-					sqlite3_bind_int(statement, index, [value boolValue] ? 1 : 0);
-					break;
-				case MADQueryValueKindBinary: {
-					NSData *data = [value isKindOfClass: [NSData class]] ? value : [NSData data];
-					if (data.length == 0) sqlite3_bind_zeroblob(statement, index, 0);
-					else sqlite3_bind_blob(statement, index, data.bytes, (int)data.length, SQLITE_TRANSIENT);
-				} break;
-				default: {
-					NSString *text = [value isKindOfClass: [NSString class]] ? value : [value description];
-					NSUInteger byteLength = [text lengthOfBytesUsingEncoding: NSUTF8StringEncoding];
-					const char *bytes = byteLength > 0 ? text.UTF8String : "";
-					sqlite3_bind_text(statement, index, bytes ?: "", (int)byteLength, SQLITE_TRANSIENT);
-				} break;
-			}
+			success = NO;
+			break;
 		}
 		int stepResult = sqlite3_step(statement);
 		if (stepResult != SQLITE_DONE) {
@@ -6273,6 +6383,7 @@ static BOOL MADQLExpressionContainsTimestamptzLiteral(MADQLExpression *expressio
 			break;
 		}
 		sqlite3_reset(statement);
+		sqlite3_clear_bindings(statement);
 	}
 	sqlite3_finalize(statement);
 	if (success) {
@@ -6717,23 +6828,31 @@ static BOOL MADQLExpressionContainsTimestamptzLiteral(MADQLExpression *expressio
 													@"execute", nil, node.nodeID, @"numeric_loss");
 					}
 				} else {
-					[self bindRowValues: values columns: columns statement: insert];
-					int insertResult = sqlite3_step(insert);
-					if (insertResult != SQLITE_DONE) {
-						if (MADQLSQLiteResultIsInterrupt(insertResult) && [self operationWasCancelled]) {
-							localError = [self cancellationError];
-						} else {
-							localError = MADQLMakeError(MADQLErrorInternal, @"E_INTERNAL",
-														[NSString stringWithFormat: @"Could not store a local row: %s",
-														 sqlite3_errmsg(_sqlite)],
-														@"execute", nil, node.nodeID, nil);
-						}
+					NSString *bindFailure = nil;
+					if (![self bindRowValues: values columns: columns statement: insert failure: &bindFailure]) {
+						localError = MADQLMakeError(MADQLErrorUnrepresentable, @"E_UNREPRESENTABLE",
+													[NSString stringWithFormat: @"Could not store a local row: %@.",
+													 bindFailure ?: @"a value could not be bound"],
+													@"execute", nil, node.nodeID, @"storage_failure");
 					} else {
-						sqlite3_reset(insert);
-						if (rowCount % 2048 == 0) {
-							NSError *budgetError = nil;
-							if (![self checkWorkspaceBudgetForNode: node error: &budgetError]) {
-								localError = budgetError;
+						int insertResult = sqlite3_step(insert);
+						if (insertResult != SQLITE_DONE) {
+							if (MADQLSQLiteResultIsInterrupt(insertResult) && [self operationWasCancelled]) {
+								localError = [self cancellationError];
+							} else {
+								localError = MADQLMakeError(MADQLErrorInternal, @"E_INTERNAL",
+																	[NSString stringWithFormat: @"Could not store a local row: %s",
+																	 sqlite3_errmsg(_sqlite)],
+																	@"execute", nil, node.nodeID, nil);
+							}
+						} else {
+							sqlite3_reset(insert);
+							sqlite3_clear_bindings(insert);
+							if (rowCount % 2048 == 0) {
+								NSError *budgetError = nil;
+								if (![self checkWorkspaceBudgetForNode: node error: &budgetError]) {
+									localError = budgetError;
+								}
 							}
 						}
 					}
@@ -6874,7 +6993,7 @@ static BOOL MADQLExpressionContainsTimestamptzLiteral(MADQLExpression *expressio
 	NSUInteger total = store.rowCount;
 	if (offset > total) offset = total;
 	NSUInteger end = total;
-	if (limit > 0) end = MIN(total, offset + limit);
+	if (limit > 0) end = offset + MIN(limit, total - offset);
 	BOOL identity = (selectedIndexes.count == columns.count);
 	if (identity) {
 		for (NSUInteger i = 0; i < columns.count; i++) {
@@ -6924,7 +7043,7 @@ static BOOL MADQLExpressionContainsTimestamptzLiteral(MADQLExpression *expressio
 	NSUInteger total = result.rows.count;
 	if (offset > total) offset = total;
 	NSUInteger end = total;
-	if (limit > 0) end = MIN(total, offset + limit);
+	if (limit > 0) end = offset + MIN(limit, total - offset);
 	NSMutableArray<NSArray *> *page = [NSMutableArray array];
 	for (NSUInteger r = offset; r < end; r++) {
 		NSArray *row = result.rows[r];

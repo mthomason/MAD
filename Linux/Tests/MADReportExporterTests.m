@@ -2524,6 +2524,55 @@ static void testSuccessfulPublicationsPruneSupersededGenerationsKeepingPin(void)
 	MAD_PASS(![[NSFileManager defaultManager] fileExistsAtPath: path3], "older unpinned generations do not accumulate");
 }
 
+
+static void testGenerationPruneSkipsCliOwnedCacheAndForeignFiles(void) {
+	NSFileManager *fileManager = [NSFileManager defaultManager];
+	NSString *directoryPath = [NSTemporaryDirectory() stringByAppendingPathComponent:
+		[NSString stringWithFormat: @"mad-prune-%@", NSUUID.UUID.UUIDString]];
+	NSURL *directory = [NSURL fileURLWithPath: directoryPath isDirectory: YES];
+	MAD_NEED([fileManager createDirectoryAtURL: directory withIntermediateDirectories: YES attributes: nil error: NULL],
+			 @"the prune fixture directory was created");
+	NSString *oldID = NSUUID.UUID.UUIDString;
+	NSString *keepID = NSUUID.UUID.UUIDString;
+	NSArray<NSString *> *extensions = @[@".maddb", @".mdcache", @".telemetry.json"];
+	for (NSString *extension in extensions) {
+		[fileManager createFileAtPath: [directoryPath stringByAppendingPathComponent: [oldID stringByAppendingString: extension]]
+							 contents: [NSData data] attributes: nil];
+		[fileManager createFileAtPath: [directoryPath stringByAppendingPathComponent: [keepID stringByAppendingString: extension]]
+							 contents: [NSData data] attributes: nil];
+	}
+	[fileManager createFileAtPath: [directoryPath stringByAppendingPathComponent: @"12345678901234567890.mdcache"]
+						 contents: [NSData data] attributes: nil];
+	[fileManager createFileAtPath: [directoryPath stringByAppendingPathComponent: @"foreign-notes.maddb"]
+						 contents: [NSData data] attributes: nil];
+	NSString *directoryName = [NSUUID.UUID.UUIDString stringByAppendingString: @".maddb"];
+	[fileManager createDirectoryAtPath: [directoryPath stringByAppendingPathComponent: directoryName]
+		  withIntermediateDirectories: YES attributes: nil error: NULL];
+	NSSet<NSString *> *protectedIdentifiers = [NSSet setWithObject: keepID];
+	for (NSString *guard in @[@"generation.json", @".publication.lock", @"publication-format.json"]) {
+		NSString *guardPath = [directoryPath stringByAppendingPathComponent: guard];
+		[fileManager createFileAtPath: guardPath contents: [NSData data] attributes: nil];
+		MADRefreshPruneSupersededGenerationFiles(directory, protectedIdentifiers);
+		MAD_PASS([fileManager fileExistsAtPath: [directoryPath stringByAppendingPathComponent:
+			[oldID stringByAppendingString: @".maddb"]]], "a CLI-owned cache is not pruned in place");
+		[fileManager removeItemAtPath: guardPath error: NULL];
+	}
+	MADRefreshPruneSupersededGenerationFiles(directory, protectedIdentifiers);
+	for (NSString *extension in extensions) {
+		NSString *oldPath = [directoryPath stringByAppendingPathComponent: [oldID stringByAppendingString: extension]];
+		NSString *keepPath = [directoryPath stringByAppendingPathComponent: [keepID stringByAppendingString: extension]];
+		MAD_PASS(![fileManager fileExistsAtPath: oldPath], "unprotected UUID generation files are pruned");
+		MAD_PASS([fileManager fileExistsAtPath: keepPath], "protected generation files are kept");
+	}
+	MAD_PASS([fileManager fileExistsAtPath: [directoryPath stringByAppendingPathComponent: @"12345678901234567890.mdcache"]],
+			 "the stable numeric map is not a UUID generation");
+	MAD_PASS([fileManager fileExistsAtPath: [directoryPath stringByAppendingPathComponent: @"foreign-notes.maddb"]],
+			 "foreign files are not pruned");
+	MAD_PASS([fileManager fileExistsAtPath: [directoryPath stringByAppendingPathComponent: directoryName]],
+			 "directories are not pruned");
+	[fileManager removeItemAtURL: directory error: NULL];
+}
+
 static void testOrdinaryPublicationFailurePreservesAndCleans(void) {
 	MADGatePublicationDocument *document = (MADGatePublicationDocument *)MADRefreshTestNewDocumentOfClass([MADGatePublicationDocument class]);
 	MAD_NEED(document != nil, @"the gated document opened");
@@ -3206,6 +3255,7 @@ MAD_TEST_MAIN("MADReportExporterTests",
 	MAD_TEST(testOrdinaryCancelBeforeCommitKeepsGenerationAndCleansStaging),
 	MAD_TEST(testOrdinaryLateCancelDuringCommitIsIgnored),
 	MAD_TEST(testSuccessfulPublicationsPruneSupersededGenerationsKeepingPin),
+	MAD_TEST(testGenerationPruneSkipsCliOwnedCacheAndForeignFiles),
 	MAD_TEST(testOrdinaryPublicationFailurePreservesAndCleans),
 	MAD_TEST(testSupersededStagedResultRefused),
 	MAD_TEST(testCleanupFailureSurfacedAfterPrimaryOutcome),

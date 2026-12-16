@@ -617,7 +617,7 @@ static MADQueryResult *MADCLIPageRows(MADQueryResult *result,
 	NSUInteger total = result.returned;
 	if (offset > total) offset = total;
 	NSUInteger end = total;
-	if (limitExplicit) end = MIN(total, offset + limit);
+	if (limitExplicit) end = offset + MIN(limit, total - offset);
 	BOOL identity = (indexes.count == result.columns.count);
 	if (identity) {
 		for (NSUInteger i = 0; i < indexes.count; i++) {
@@ -627,27 +627,18 @@ static MADQueryResult *MADCLIPageRows(MADQueryResult *result,
 			}
 		}
 	}
-	if (identity && offset == 0 && end == total && !result.truncated) {
+	if (identity && offset == 0 && end == total) {
 		return result;
 	}
-	MADQueryResult *paged = nil;
-	if (identity && offset == 0 && end == total && result.truncated) {
-		paged = [[MADQueryResult alloc] initWithColumns: selected
-											   rowCount: result.rowCount
-											  rowSource: result
-											 truncated: YES];
-	} else {
-		MADCLIResultPageSource *page = [[MADCLIResultPageSource alloc] init];
-		page.source = result;
-		page.indexes = [indexes copy];
-		page.offset = offset;
-		page.count = end - offset;
-		paged = [[MADQueryResult alloc] initWithColumns: selected
-											   rowCount: result.rowCount
-											  rowSource: page
-											  truncated: (offset > 0 || end < total || result.truncated)];
-	}
-	return paged;
+	MADCLIResultPageSource *page = [[MADCLIResultPageSource alloc] init];
+	page.source = result;
+	page.indexes = [indexes copy];
+	page.offset = offset;
+	page.count = end - offset;
+	return [[MADQueryResult alloc] initWithColumns: selected
+										  rowCount: result.rowCount
+										 rowSource: page
+										 truncated: (offset > 0 || end < total || result.truncated)];
 }
 
 static BOOL MADCLIValidateDisplayOptions(MADCLIContext *context, NSString *format, NSError **error) {

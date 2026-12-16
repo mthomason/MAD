@@ -3448,6 +3448,52 @@ static MADOperationRefreshComposed *MADRefreshTestRunComposedSync(MADHeadlessDoc
 				   @"older unpinned generations do not accumulate");
 }
 
+- (void)testGenerationPruneSkipsCliOwnedCacheAndForeignFiles {
+	NSFileManager *fileManager = [NSFileManager defaultManager];
+	NSURL *directory = [NSURL fileURLWithPath: [NSTemporaryDirectory() stringByAppendingPathComponent:
+		[NSString stringWithFormat: @"mad-prune-%@", NSUUID.UUID.UUIDString]] isDirectory: YES];
+	XCTAssertTrue([fileManager createDirectoryAtURL: directory withIntermediateDirectories: YES attributes: nil error: NULL]);
+	NSString *oldID = NSUUID.UUID.UUIDString;
+	NSString *keepID = NSUUID.UUID.UUIDString;
+	NSArray<NSString *> *extensions = @[@".maddb", @".mdcache", @".telemetry.json"];
+	for (NSString *extension in extensions) {
+		XCTAssertTrue([fileManager createFileAtPath: [directory.path stringByAppendingPathComponent:
+			[oldID stringByAppendingString: extension]] contents: [NSData data] attributes: nil]);
+		XCTAssertTrue([fileManager createFileAtPath: [directory.path stringByAppendingPathComponent:
+			[keepID stringByAppendingString: extension]] contents: [NSData data] attributes: nil]);
+	}
+	XCTAssertTrue([fileManager createFileAtPath: [directory.path stringByAppendingPathComponent: @"12345678901234567890.mdcache"]
+									contents: [NSData data] attributes: nil]);
+	XCTAssertTrue([fileManager createFileAtPath: [directory.path stringByAppendingPathComponent: @"foreign-notes.maddb"]
+									contents: [NSData data] attributes: nil]);
+	NSString *directoryName = [NSUUID.UUID.UUIDString stringByAppendingString: @".maddb"];
+	XCTAssertTrue([fileManager createDirectoryAtPath: [directory.path stringByAppendingPathComponent: directoryName]
+						 withIntermediateDirectories: YES attributes: nil error: NULL]);
+	NSSet<NSString *> *protectedIdentifiers = [NSSet setWithObject: keepID];
+	for (NSString *guard in @[@"generation.json", @".publication.lock", @"publication-format.json"]) {
+		NSString *guardPath = [directory.path stringByAppendingPathComponent: guard];
+		XCTAssertTrue([fileManager createFileAtPath: guardPath contents: [NSData data] attributes: nil]);
+		MADRefreshPruneSupersededGenerationFiles(directory, protectedIdentifiers);
+		XCTAssertTrue([fileManager fileExistsAtPath: [directory.path stringByAppendingPathComponent:
+			[oldID stringByAppendingString: @".maddb"]]], @"a CLI-owned cache is not pruned in place");
+		[fileManager removeItemAtPath: guardPath error: NULL];
+	}
+	MADRefreshPruneSupersededGenerationFiles(directory, protectedIdentifiers);
+	for (NSString *extension in extensions) {
+		NSString *oldPath = [directory.path stringByAppendingPathComponent: [oldID stringByAppendingString: extension]];
+		NSString *keepPath = [directory.path stringByAppendingPathComponent: [keepID stringByAppendingString: extension]];
+		XCTAssertFalse([fileManager fileExistsAtPath: oldPath], @"unprotected UUID generation files are pruned");
+		XCTAssertTrue([fileManager fileExistsAtPath: keepPath], @"protected generation files are kept");
+	}
+	XCTAssertTrue([fileManager fileExistsAtPath: [directory.path stringByAppendingPathComponent: @"12345678901234567890.mdcache"]],
+			  @"the stable numeric map is not a UUID generation");
+	XCTAssertTrue([fileManager fileExistsAtPath: [directory.path stringByAppendingPathComponent: @"foreign-notes.maddb"]],
+			  @"foreign files are not pruned");
+	XCTAssertTrue([fileManager fileExistsAtPath: [directory.path stringByAppendingPathComponent: directoryName]],
+			  @"directories are not pruned");
+	[fileManager removeItemAtURL: directory error: NULL];
+}
+
 - (void)testOrdinaryPublicationFailurePreservesGenerationAndCleansStaging {
 	MADGatePublicationDocument *document = MADRefreshTestNewGateDocument();
 	XCTAssertNotNil(document);

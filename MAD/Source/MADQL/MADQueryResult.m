@@ -194,7 +194,12 @@ static NSString *MADQueryISOString(NSDate *date, MADQueryValueKind kind) {
 		NSMutableArray *rows = [NSMutableArray arrayWithCapacity: count];
 		for (NSUInteger index = 0; index < count; index++) {
 			NSArray *row = [_rowSource rowAtIndex: index];
-			[rows addObject: row ?: @[]];
+			if (row == nil) {
+				@throw [NSException exceptionWithName: NSInternalInconsistencyException
+											   reason: @"A row source returned nil for a row inside its declared count."
+											 userInfo: nil];
+			}
+			[rows addObject: row];
 		}
 		_materializedRows = [rows copy];
 	}

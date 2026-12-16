@@ -2063,6 +2063,12 @@ static BOOL MADDataTableFastAsciiEqualsCI(const unsigned char *bytes, int length
 
 static BOOL MADDataTableFastBytesAreNonFinite(const unsigned char *bytes, int length) {
 	if (bytes == NULL || length <= 0) return NO;
+	// Match the C-string conversion the enumerator path sees: bytes beyond an
+	// embedded NUL are not part of the value.
+	for (int i = 0; i < length; i++) {
+		if (bytes[i] == 0) { length = i; break; }
+	}
+	if (length <= 0) return NO;
 	for (int i = 0; i < length; i++) {
 		if (bytes[i] >= 0x80) {
 			NSString *text = [[NSString alloc] initWithBytes: bytes

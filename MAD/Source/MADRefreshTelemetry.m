@@ -532,8 +532,11 @@ static NSString *MADRefreshGenerationTokenForFileName(NSString *name) {
 }
 
 void MADRefreshPruneSupersededGenerationFiles(NSURL *cacheDirectory, NSSet<NSString *> *protectedIdentifiers) {
-	if (cacheDirectory == nil) return;
+	if (cacheDirectory == nil || protectedIdentifiers == nil) return;
 	NSFileManager *fileManager = [NSFileManager defaultManager];
+	for (NSString *guard in @[@".publication.lock", @"generation.json", @"publication-format.json"]) {
+		if ([fileManager fileExistsAtPath: [cacheDirectory.path stringByAppendingPathComponent: guard]]) return;
+	}
 	NSArray<NSString *> *names = [fileManager contentsOfDirectoryAtPath: cacheDirectory.path error: NULL];
 	if (names == nil) return;
 	for (NSString *name in names) {

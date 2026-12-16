@@ -72,9 +72,6 @@
 #include <stdlib.h>
 #include <errno.h>
 #include <string.h>
-#if defined(_WIN32)
-#include <windows.h>
-#endif
 
 NS_ASSUME_NONNULL_BEGIN
 
@@ -2810,22 +2807,6 @@ static MADCLIOutcome *MADCLIResultCommand(MADCLIContext *context, NSError **erro
 }
 
 #pragma mark - export and write
-
-#if defined(_WIN32)
-static wchar_t *MADCLICopyWideExportPath(NSString *path) {
-	const char *utf8 = path.UTF8String;
-	if (utf8 == NULL) return NULL;
-	int length = MultiByteToWideChar(CP_UTF8, 0, utf8, -1, NULL, 0);
-	if (length <= 0) return NULL;
-	wchar_t *wide = calloc((size_t)length, sizeof(wchar_t));
-	if (wide == NULL) return NULL;
-	if (MultiByteToWideChar(CP_UTF8, 0, utf8, -1, wide, length) <= 0) {
-		free(wide);
-		return NULL;
-	}
-	return wide;
-}
-#endif
 
 /// Everything that can be known to fail before a live refresh is checked here:
 /// the destination is not the document, not a hard link to it, and its parent

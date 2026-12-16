@@ -23,6 +23,65 @@
 #import "MADDataTableFast.h"
 #import "MADDatabaseSqlite3.h"
 #import "MADQueryCacheSelectLimitOffset.h"
+#import "sqlite3.h"
+#include <string.h>
+
+
+static int MADSelectRawTextCollation(void *context, int lengthA, const void *a, int lengthB, const void *b) {
+	(void)context;
+	int minLength = lengthA < lengthB ? lengthA : lengthB;
+	int cmp = minLength > 0 ? memcmp(a, b, (size_t)minLength) : 0;
+	if (cmp != 0) return cmp;
+	return lengthA < lengthB ? -1 : (lengthA > lengthB ? 1 : 0);
+}
+
+static BOOL MADSelectRawSetTextValue(MADDataTableFast *table, const char *bytes, int length) {
+	if (table.rowDatabaseURL.path.UTF8String == NULL) return NO;
+	sqlite3 *db = NULL;
+	if (sqlite3_open(table.rowDatabaseURL.path.UTF8String, &db) != SQLITE_OK) {
+		if (db != NULL) sqlite3_close(db);
+		return NO;
+	}
+	sqlite3_create_collation(db, "MAD_DECIMAL", SQLITE_UTF8, NULL, MADSelectRawTextCollation);
+	BOOL inserted = NO;
+	char *tableName = NULL;
+	char *columnName = NULL;
+	sqlite3_stmt *statement = NULL;
+	if (sqlite3_prepare_v2(db, "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' LIMIT 1", -1, &statement, NULL) == SQLITE_OK &&
+		sqlite3_step(statement) == SQLITE_ROW) {
+		const unsigned char *raw = sqlite3_column_text(statement, 0);
+		if (raw != NULL) tableName = sqlite3_mprintf("%s", (const char *)raw);
+	}
+	sqlite3_finalize(statement);
+	statement = NULL;
+	if (tableName != NULL) {
+		char *pragma = sqlite3_mprintf("PRAGMA table_info(\"%w\");", tableName);
+		if (pragma != NULL && sqlite3_prepare_v2(db, pragma, -1, &statement, NULL) == SQLITE_OK &&
+			sqlite3_step(statement) == SQLITE_ROW) {
+			const unsigned char *raw = sqlite3_column_text(statement, 1);
+			if (raw != NULL) columnName = sqlite3_mprintf("%s", (const char *)raw);
+		}
+		sqlite3_finalize(statement);
+		statement = NULL;
+		sqlite3_free(pragma);
+	}
+	if (tableName != NULL && columnName != NULL) {
+		char *insert = sqlite3_mprintf("UPDATE \"%w\" SET \"%w\" = ?;", tableName, columnName);
+		if (insert != NULL && sqlite3_prepare_v2(db, insert, -1, &statement, NULL) == SQLITE_OK) {
+			if (sqlite3_bind_text(statement, 1, bytes, length, SQLITE_TRANSIENT) == SQLITE_OK &&
+				sqlite3_step(statement) == SQLITE_DONE) {
+				inserted = YES;
+			}
+		}
+		sqlite3_finalize(statement);
+		statement = NULL;
+		sqlite3_free(insert);
+	}
+	sqlite3_free(tableName);
+	sqlite3_free(columnName);
+	sqlite3_close(db);
+	return inserted;
+}
 
 #pragma mark - Test query
 
@@ -778,6 +837,22 @@
 	XCTAssertNotNil(detail);
 	XCTAssertNotEqual([detail rangeOfString:@"NaN"].location, NSNotFound);
 	XCTAssertNotEqual([detail rangeOfString:@"amount"].location, NSNotFound);
+	XCTAssertFalse(incomplete);
+
+	MADDataTableFast *nulText = [[MADDataTableFast alloc] initWithId:15 cacheDirectory:self.directory];
+	MADDataColumn *nulAmount = [MADDataColumn newDataColumnWithIdentifier:@"amount"];
+	nulAmount.fieldName = nulAmount.identifier;
+	nulAmount.type = MADDataTypeDecimal;
+	[nulText addColumn:nulAmount];
+	[nulText addRowWithDataForFieldKeys:@{@"amount": [NSDecimalNumber decimalNumberWithString:@"12.50"]}];
+	XCTAssertTrue(MADSelectRawSetTextValue(nulText, "12\0NaN", 6), @"raw text row updated");
+	detail = nil;
+	incomplete = NO;
+	handled = NO;
+	found = [nulText containsNonFiniteNumericValueWithDetail:&detail incomplete:&incomplete handled:&handled];
+	XCTAssertTrue(handled);
+	XCTAssertFalse(found, @"bytes after an embedded NUL are not part of the value");
+	XCTAssertNil(detail);
 	XCTAssertFalse(incomplete);
 }
 

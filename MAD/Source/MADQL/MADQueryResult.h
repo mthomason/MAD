@@ -87,7 +87,7 @@ FOUNDATION_EXPORT NSString *MADQueryStringAtScale(NSString *text, int16_t scale)
 
 /// An ordered result.  `rowCount` is the total when the executor knows it and
 /// `rows.count` otherwise; `truncated` says rows were withheld by a limit.
-@interface MADQueryResult : NSObject <MADQueryResultRowSource>
+@interface MADQueryResult : NSObject
 
 - (instancetype)initWithColumns:(NSArray<MADQueryColumn *> *)columns
 						   rows:(NSArray<NSArray *> *)rows
@@ -106,7 +106,9 @@ FOUNDATION_EXPORT NSString *MADQueryStringAtScale(NSString *text, int16_t scale)
 
 @property (readonly, copy, nonatomic) NSArray<MADQueryColumn *> *columns;
 /// Materializes every returned row for callers that need the whole array.
-/// Callers that visit large results should use `rowAtIndex:` instead.
+/// Callers that visit large results should use `rowAtIndex:` instead.  Raises
+/// `NSInternalInconsistencyException` if a row source returns nil for an index
+/// inside its declared count.
 @property (readonly, copy, nonatomic) NSArray<NSArray *> *rows;
 @property (readonly, nonatomic) NSUInteger rowCount;
 @property (readonly, nonatomic) NSUInteger returned;
