@@ -345,42 +345,86 @@ static wchar_t *MADCLICopyWideOutputPath(NSString *path) {
 }
 #endif
 
+static FILE *MADCLIOpenOwnedStdoutSpool(NSString **outPath) {
+	NSString *directory = NSTemporaryDirectory();
+	if (directory.length == 0) return NULL;
+	NSString *name = [NSString stringWithFormat: @"mad-cli-stdout-%@.spool",
+		NSUUID.UUID.UUIDString.lowercaseString];
+	NSString *path = [directory stringByAppendingPathComponent: name];
+	FILE *file = NULL;
+#if defined(_WIN32)
+	wchar_t *wide = MADCLICopyWideOutputPath(path);
+	if (wide != NULL) {
+		file = _wfopen(wide, L"w+b");
+		free(wide);
+	}
+#else
+	file = fopen(path.fileSystemRepresentation, "w+b");
+#endif
+	if (file == NULL) return NULL;
+	if (outPath != NULL) *outPath = path;
+	return file;
+}
+
+static void MADCLIRemoveOwnedStdoutSpool(NSString *path) {
+	if (path == nil) return;
+#if defined(_WIN32)
+	wchar_t *wide = MADCLICopyWideOutputPath(path);
+	if (wide != NULL) {
+		_wremove(wide);
+		free(wide);
+	}
+#else
+	remove(path.fileSystemRepresentation);
+#endif
+}
+
 NSError * _Nullable MADCLIWriteContentAtomicallyToStdout(FILE *output,
 		NSError * _Nullable (^contentWriter)(FILE *file)) {
 	if (output == NULL || contentWriter == nil) {
 		return MADCLIOutputWriteFailure(@"The output could not be written.");
 	}
-	FILE *spool = tmpfile();
+	NSString *spoolPath = nil;
+	FILE *spool = MADCLIOpenOwnedStdoutSpool(&spoolPath);
 	if (spool == NULL) {
 		return MADCLIOutputWriteFailure(@"The output could not be staged for writing.");
 	}
-	NSError *error = contentWriter(spool);
-	if (error == nil && fflush(spool) != 0) {
-		error = MADCLIOutputWriteFailure(@"The output could not be flushed.");
-	}
-	if (error == nil && fseek(spool, 0, SEEK_SET) != 0) {
-		error = MADCLIOutputWriteFailure(@"The staged output could not be read.");
-	}
-	if (error == nil) {
-		unsigned char buffer[65536];
-		for (;;) {
-			size_t readCount = fread(buffer, 1, sizeof(buffer), spool);
-			if (readCount > 0 && fwrite(buffer, 1, readCount, output) != readCount) {
-				error = MADCLIOutputWriteFailure(@"The output could not be written.");
-				break;
-			}
-			if (readCount < sizeof(buffer)) {
-				if (ferror(spool)) {
-					error = MADCLIOutputWriteFailure(@"The staged output could not be read.");
+	NSError *error = nil;
+	@try {
+		error = contentWriter(spool);
+		if (error == nil && fflush(spool) != 0) {
+			error = MADCLIOutputWriteFailure(@"The output could not be flushed.");
+		}
+		if (error == nil && fseek(spool, 0, SEEK_SET) != 0) {
+			error = MADCLIOutputWriteFailure(@"The staged output could not be read.");
+		}
+		if (error == nil) {
+			unsigned char buffer[65536];
+			for (;;) {
+				size_t readCount = fread(buffer, 1, sizeof(buffer), spool);
+				if (readCount > 0 && fwrite(buffer, 1, readCount, output) != readCount) {
+					error = MADCLIOutputWriteFailure(@"The output could not be written.");
+					break;
 				}
-				break;
+				if (readCount < sizeof(buffer)) {
+					if (ferror(spool)) {
+						error = MADCLIOutputWriteFailure(@"The staged output could not be read.");
+					}
+					break;
+				}
 			}
 		}
-	}
-	if (error == nil && fflush(output) != 0) {
-		error = MADCLIOutputWriteFailure(@"The output could not be flushed.");
+		if (error == nil && fflush(output) != 0) {
+			error = MADCLIOutputWriteFailure(@"The output could not be flushed.");
+		}
+	} @catch (NSException *exception) {
+		(void)exception;
+		fclose(spool);
+		MADCLIRemoveOwnedStdoutSpool(spoolPath);
+		@throw;
 	}
 	fclose(spool);
+	MADCLIRemoveOwnedStdoutSpool(spoolPath);
 	return error;
 }
 

@@ -14,6 +14,7 @@
 #include <limits.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 
 #import <MADQL/MADQueryResult.h>
 #import "MADCLIRowOutput.h"
@@ -717,6 +718,81 @@ static void MADCTestStreamingWriters(void) {
 	MADCTestExpect(partial.length < csvMaterialized.length, @"the failed stream did not emit the rest of the result");
 }
 
+static NSUInteger MADCTestStdoutSpoolCount(void) {
+	NSArray<NSString *> *names = [[NSFileManager defaultManager]
+		contentsOfDirectoryAtPath: NSTemporaryDirectory() error: NULL];
+	NSUInteger count = 0;
+	for (NSString *name in names) {
+		if ([name hasPrefix: @"mad-cli-stdout-"] && [name hasSuffix: @".spool"]) {
+			count++;
+		}
+	}
+	return count;
+}
+
+static void MADCTestStdoutSpool(void) {
+	NSUInteger before = MADCTestStdoutSpoolCount();
+
+	char *buffer = NULL;
+	size_t size = 0;
+	FILE *output = open_memstream(&buffer, &size);
+	MADCTestExpect(output != NULL, @"could open the stdout test stream");
+	if (output == NULL) return;
+	NSError *error = MADCLIWriteContentAtomicallyToStdout(output,
+		^NSError * _Nullable(FILE *file) {
+			fputs("héllo\n", file);
+			return nil;
+		});
+	fclose(output);
+	MADCTestExpect(error == nil, @"atomic stdout write succeeds");
+	MADCTestExpect(buffer != NULL && size == strlen("héllo\n") &&
+		memcmp(buffer, "héllo\n", size) == 0, @"atomic stdout writes exact bytes");
+	free(buffer);
+	MADCTestEqualUnsigned(MADCTestStdoutSpoolCount(), before,
+		@"successful stdout write removes its owned spool");
+
+	NSError *failure = [NSError errorWithDomain: @"MADTest" code: 7 userInfo: nil];
+	buffer = NULL;
+	size = 0;
+	output = open_memstream(&buffer, &size);
+	MADCTestExpect(output != NULL, @"could open the stdout test stream");
+	if (output == NULL) return;
+	error = MADCLIWriteContentAtomicallyToStdout(output,
+		^NSError * _Nullable(FILE *file) {
+			fputs("partial", file);
+			return failure;
+		});
+	fclose(output);
+	MADCTestExpect(error == failure, @"a writer failure propagates from stdout staging");
+	MADCTestExpect(size == 0, @"a writer failure emits nothing to stdout");
+	free(buffer);
+	MADCTestEqualUnsigned(MADCTestStdoutSpoolCount(), before,
+		@"failed stdout write removes its owned spool");
+
+	BOOL caught = NO;
+	buffer = NULL;
+	size = 0;
+	output = open_memstream(&buffer, &size);
+	MADCTestExpect(output != NULL, @"could open the stdout test stream");
+	if (output == NULL) return;
+	@try {
+		(void)MADCLIWriteContentAtomicallyToStdout(output,
+			^NSError * _Nullable(FILE *file) {
+				fputs("partial", file);
+				[NSException raise: @"MADTest" format: @"writer raised"];
+				return nil;
+			});
+	} @catch (NSException *exception) {
+		caught = [exception.name isEqualToString: @"MADTest"];
+	}
+	fclose(output);
+	MADCTestExpect(caught, @"a writer exception propagates from stdout staging");
+	MADCTestExpect(size == 0, @"a writer exception emits nothing to stdout");
+	free(buffer);
+	MADCTestEqualUnsigned(MADCTestStdoutSpoolCount(), before,
+		@"raised stdout write removes its owned spool");
+}
+
 int main(void) {
 	@autoreleasepool {
 		MADCTestFormatTokens();
@@ -739,6 +815,7 @@ int main(void) {
 		MADCTestDataFormatsIgnorePage();
 		MADCTestColor();
 		MADCTestStreamingWriters();
+		MADCTestStdoutSpool();
 	}
 
 	if (MADCTestFailureCount > 0) {
