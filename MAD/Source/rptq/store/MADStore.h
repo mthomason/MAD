@@ -40,7 +40,13 @@ typedef NS_ENUM(NSInteger, MADStoreErrorCode) {
 	MADStoreErrorUnknownAttribute,
 	MADStoreErrorUnwritableAttribute,
 	MADStoreErrorUnsupportedVersion,
+	MADStoreErrorInvalidMADQLDefinition,
 };
+
+/// A block that receives the raw SQLite handle of the store for extension
+/// read/write work.  The MADQL persistence module casts it to `sqlite3 *`.
+typedef BOOL (^MADStoreExtensionBlock)(void * _Nullable database,
+									  NSError * _Nullable * _Nullable error);
 
 @interface MADStore : NSObject
 
@@ -52,9 +58,30 @@ typedef NS_ENUM(NSInteger, MADStoreErrorCode) {
 @property (nonatomic, assign, readonly, getter=isOpen) BOOL open;
 @property (nonatomic, strong, readonly) MADStoreSchema *schema;
 /// The revision this store currently carries (its PRAGMA user_version).  It is
-/// MADStoreCurrentVersion for an ordinary report and MADStoreMaximumReadableVersion
-/// for a composed one.
+/// MADStoreCurrentVersion for an ordinary report, MADStoreCompositionVersion for
+/// a composed one and MADStoreMADQLVersion for a document carrying a MADQL
+/// definition.
 @property (nonatomic, assign, readonly) NSInteger storeVersion;
+
+/// YES when the store carries the revision-5 MADQL definition extension (its
+/// open-time marker/version validation has already passed).
+@property (nonatomic, assign, readonly, getter=isMADQLStore) BOOL madqlStore;
+
+/// Applies the revision-5 MADQL extension schema and stamps user_version = 5
+/// inside one transaction, or verifies an existing revision-5 store.  A failed
+/// step rolls back and leaves the previous revision, rows and bytes intact.
+- (BOOL)applyMADQLMigrationWithError:(NSError * __autoreleasing *)error;
+
+/// Runs `block` inside one immediate write transaction, creating the revision-5
+/// extension tables when absent and stamping user_version = 5 only when the
+/// block succeeds and the commit succeeds.  Used by the MADQL persistence
+/// module to replace the normalized program tree atomically.
+- (BOOL)performMADQLTransaction:(MADStoreExtensionBlock)block
+						  error:(NSError * __autoreleasing *)error;
+
+/// Runs a read-only extension query block against the open store.
+- (BOOL)performMADQLRead:(MADStoreExtensionBlock)block
+				   error:(NSError * __autoreleasing *)error;
 
 /// Opens the file, creating the schema when it is not there yet and applying
 /// the migration steps the store is behind on (MADStoreSchema.migrations).

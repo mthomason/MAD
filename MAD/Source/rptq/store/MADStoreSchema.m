@@ -11,7 +11,9 @@ NSString * const MADStorePositionColumn = @"position";
 NSString * const MADStoreIdentifierColumnSuffix = @"_identifier";
 
 NSInteger const MADStoreCurrentVersion = 2;
-NSInteger const MADStoreMaximumReadableVersion = 4;
+NSInteger const MADStoreCompositionVersion = 4;
+NSInteger const MADStoreMADQLVersion = 5;
+NSInteger const MADStoreMaximumReadableVersion = 5;
 
 #pragma mark - Attribute
 

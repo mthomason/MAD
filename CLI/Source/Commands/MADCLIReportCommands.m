@@ -22,6 +22,7 @@
 #import "MADCLI.h"
 #import "MADCLILabelsCommands.h"
 #import "MADCLIAuthoringSupport.h"
+#import "MADCLIQueryCommands.h"
 
 #import <MADAPI/MADDatabaseConnection.h>
 #import <MAD/MADDocumentDataProtocol.h>
@@ -34,6 +35,12 @@
 #import <MAD/MADQLError.h>
 #import <MAD/MADQLCheck.h>
 #import <MAD/MADQLSource.h>
+#import <MAD/MADQLStatement.h>
+#import <MAD/MADQLBinding.h>
+#import <MAD/MADQLExecutor.h>
+#import <MAD/MADQLDocumentPersistence.h>
+#import <MAD/MADQLDocumentAuthoring.h>
+#import <MAD/MADQLDocumentRefresh.h>
 #import <MAD/MADDatabase+Constructor.h>
 #import <MAD/RptqDocument.h>
 #import <MAD/RptqDocument+Extras.h>
@@ -202,7 +209,23 @@ static NSArray<RptqQuery *> *MADCLIClosureQueries(RptqQuery *start) {
 }
 
 static NSArray<RptqQuery *> *MADCLIQueriesInDocument(RptqDocument *model) {
-	if (model.rootQuery != nil) return MADCLIClosureQueries(model.rootQuery);
+	if (model.rootQuery != nil) {
+		NSArray<RptqQuery *> *closure = MADCLIClosureQueries(model.rootQuery);
+		// A revision-5 MADQL root has no legacy upstreamQuery edges; every bridge
+		// query lives in its database's hasQueries instead.
+		if (closure.count > 1 || model.rootQuery.isComposing) return closure;
+		NSMutableDictionary<NSNumber *, RptqQuery *> *all = [NSMutableDictionary dictionary];
+		for (RptqQuery *query in closure) all[@(query.identifier)] = query;
+		BOOL hasOther = NO;
+		for (RptqDatabase *database in model.hasDatabaseSchemas) {
+			for (RptqQuery *query in database.hasQueries) {
+				if (all[@(query.identifier)] == nil) hasOther = YES;
+				all[@(query.identifier)] = query;
+			}
+		}
+		if (hasOther) return MADCLISortedQueries(all);
+		return closure;
+	}
 	NSMutableDictionary<NSNumber *, RptqQuery *> *byIdentifier = [NSMutableDictionary dictionary];
 	for (RptqDatabase *database in model.hasDatabaseSchemas) {
 		for (RptqQuery *query in database.hasQueries) {
@@ -815,6 +838,63 @@ static MADCLIDocumentSources * _Nullable MADCLIDocumentSourcesForModel(RptqDocum
 	return sources;
 }
 
+
+/// Source descriptors for a revision-5 MADQL document: one logical source row
+/// per stored source symbol, with a representative bridge query per source so
+/// the existing credential, endpoint-override and transport plumbing (which are
+/// keyed by query identifier) can address every source.
+static MADCLIDocumentSources * _Nullable MADCLIDocumentSourcesForMADQLDocument(id<MADDocumentDataProtocol> document,
+																			  RptqDocument *model,
+																			  NSURL *documentURL,
+																			  NSError **error) {
+	MADStore *store = document.storeContext.store;
+	MADQLDocumentStoredProgram *program = [MADQLDocumentPersistence readProgramFromStore: store error: error];
+	if (program == nil) return nil;
+	NSDictionary<NSString *, MADQLSourceDescriptor *> *descriptors =
+		[MADQLDocumentAuthoring sourceDescriptorsForModel: model
+												 sources: program.sources
+											 documentURL: documentURL
+												   error: error];
+	if (descriptors == nil) return nil;
+	MADCLIDocumentSources *sources = [[MADCLIDocumentSources alloc] init];
+	sources.composed = YES;
+	sources.descriptors = [descriptors mutableCopy];
+	NSMutableDictionary<NSNumber *, NSString *> *nameForQuery = [NSMutableDictionary dictionary];
+	NSMutableArray<RptqQuery *> *leaves = [NSMutableArray array];
+	NSMutableDictionary<NSNumber *, NSString *> *sourceNameByDatabase = [NSMutableDictionary dictionary];
+	for (MADQLDocumentSource *source in program.sources) {
+		sourceNameByDatabase[@(source.databaseIdentifier)] = source.logicalName;
+	}
+	for (MADQLDocumentSource *source in program.sources) {
+		RptqQuery *representative = nil;
+		for (NSString *nodeID in program.queryIDByNodeID) {
+			NSNumber *queryID = program.queryIDByNodeID[nodeID];
+			RptqQuery *query = (RptqQuery *)[document.storeContext objectForEntity: @"RptqQuery"
+																		 identifier: queryID.longLongValue];
+			if (query == nil) continue;
+			if (query.inDatabase == nil || query.inDatabase.identifier != source.databaseIdentifier) continue;
+			representative = query;
+			break;
+		}
+		if (representative == nil) continue;
+		[leaves addObject: representative];
+		nameForQuery[@(representative.identifier)] = source.logicalName;
+	}
+	sources.leaves = leaves;
+	sources.nameForQuery = nameForQuery;
+	return sources;
+}
+
+static MADCLIDocumentSources * _Nullable MADCLIDocumentSourcesForDocument(id<MADDocumentDataProtocol> document,
+																		   RptqDocument *model,
+																		   NSURL *documentURL,
+																		   NSError **error) {
+	if (document.storeContext.store.isMADQLStore) {
+		return MADCLIDocumentSourcesForMADQLDocument(document, model, documentURL, error);
+	}
+	return MADCLIDocumentSourcesForModel(model, documentURL, error);
+}
+
 static NSDictionary<NSString *, MADCredential *> * _Nullable
 MADCLIResolveDocumentCredentials(MADCLIContext *context,
 								 MADCLIDocumentSources *sources,
@@ -957,6 +1037,14 @@ static BOOL MADCLIRefreshDocument(MADCLIContext *context,
 								  MADCLIDocumentSources *sources,
 								  NSURL *documentURL,
 								  NSError * _Nullable * _Nullable error) {
+	BOOL isMADQL = document.document.storeContext.store.isMADQLStore;
+	NSDictionary<NSString *, id> *parameterValues = nil;
+	if (isMADQL) {
+		MADQLDocumentStoredProgram *program = [MADQLDocumentPersistence readProgramFromStore:
+			document.document.storeContext.store error: error];
+		if (program == nil) return NO;
+		if (!MADCLIValidateParameterOptionsForStatement(context, program.statement, YES, &parameterValues, error)) return NO;
+	}
 	NSError *transportError = nil;
 	if (!MADCLIApplyTransportConfigurations(document.document, sources, &transportError)) {
 		if (error) *error = transportError;
@@ -991,6 +1079,35 @@ static BOOL MADCLIRefreshDocument(MADCLIContext *context,
 		return NO;
 	}
 	return MADCLIRefreshWithReceipt(document.document, mode, ^BOOL(NSError **refreshError) {
+		if (isMADQL) {
+			id<MADQLSourceConnectionProvider> provider =
+				MADCLIQueryProviderCreate(sources.descriptors, credentials ?: @{});
+			MADQLExecutionOptions *options = [[MADQLExecutionOptions alloc] init];
+			if ([context.options hasOptionNamed: @"timeout-ms"]) {
+				NSNumber *timeout = [context.options integerForOptionNamed: @"timeout-ms" minimum: 1 maximum: NSIntegerMax error: NULL];
+				if (timeout != nil) options.timeout = timeout.doubleValue / 1000.0;
+			}
+			if ([context.options hasOptionNamed: @"max-rows"]) {
+				NSNumber *rows = [context.options integerForOptionNamed: @"max-rows" minimum: 1 maximum: NSIntegerMax error: NULL];
+				if (rows != nil) options.maximumRows = rows.unsignedIntegerValue;
+			}
+			if ([context.options hasOptionNamed: @"max-bytes"]) {
+				NSNumber *bytesLimit = [context.options integerForOptionNamed: @"max-bytes" minimum: 1 maximum: NSIntegerMax error: NULL];
+				if (bytesLimit != nil) options.maximumBytes = (unsigned long long)bytesLimit.unsignedLongLongValue;
+			}
+			if ([context.options hasOptionNamed: @"max-temp-bytes"]) {
+				NSNumber *tempLimit = [context.options integerForOptionNamed: @"max-temp-bytes" minimum: 1 maximum: NSIntegerMax error: NULL];
+				if (tempLimit != nil) options.maximumTemporaryBytes = (unsigned long long)tempLimit.unsignedLongLongValue;
+			}
+			return [MADQLDocumentRefresh refreshDocument: document.document
+											 documentURL: documentURL
+											 descriptors: sources.descriptors
+												provider: provider
+										 parameterValues: parameterValues.count > 0 ? parameterValues : nil
+										  executionOptions: options
+												traceOut: NULL
+												   error: refreshError];
+		}
 		return [document refreshWithCredentials: single sourceCredentials: byIdentifier error: refreshError];
 	}, error);
 }
@@ -1820,12 +1937,13 @@ static NSDictionary *MADCLIColumnObject(NSString *key, RptqDatabaseSchemaField *
 	};
 }
 
-static NSArray<NSDictionary *> *MADCLITableObjectsForQueries(NSArray<RptqQuery *> *queries) {
+static NSArray<NSDictionary *> *MADCLITableObjectsForQueriesFiltered(NSArray<RptqQuery *> *queries, BOOL hideOutputTables) {
 	NSMutableDictionary<NSNumber *, RptqDatabaseSchemaTable *> *byIdentifier = [NSMutableDictionary dictionary];
 	for (RptqQuery *query in queries) {
 		RptqDatabase *database = query.inDatabase;
 		if (database == nil) continue;
 		for (RptqDatabaseSchemaTable *table in database.hasTables) {
+			if (hideOutputTables && !table.queryable) continue;
 			byIdentifier[@(table.identifier)] = table;
 		}
 	}
@@ -1851,6 +1969,10 @@ static NSArray<NSDictionary *> *MADCLITableObjectsForQueries(NSArray<RptqQuery *
 	return objects;
 }
 
+static NSArray<NSDictionary *> *MADCLITableObjectsForQueries(NSArray<RptqQuery *> *queries) {
+	return MADCLITableObjectsForQueriesFiltered(queries, NO);
+}
+
 static MADCLIOutcome *MADCLIDescribeCommand(MADCLIContext *context, NSError **error) {
 	NSURL *url = MADCLIDocumentURL(context);
 	MADCLIOutcome *failure = nil;
@@ -1864,10 +1986,20 @@ static MADCLIOutcome *MADCLIDescribeCommand(MADCLIContext *context, NSError **er
 
 	NSMutableArray<NSDictionary *> *columns = [NSMutableArray array];
 	NSMutableArray<NSString *> *outputKeys = [NSMutableArray array];
+	BOOL madqlDocument = document.storeContext.store.isMADQLStore;
 	BOOL composing = [node isComposing];
-	NSString *driver = composing ? @"composed" : MADCLIDriverTokenForDatabase(node.inDatabase);
+	NSString *driver = madqlDocument ? @"madql" : (composing ? @"composed" : MADCLIDriverTokenForDatabase(node.inDatabase));
 
-	if (composing) {
+	if (madqlDocument) {
+		NSError *outputError = nil;
+		NSArray<RptqQueryField *> *outputs = [node orderedOutputFieldsWithError: &outputError];
+		if (outputs == nil) return MADCLIOutcomeForFailure(outputError, @"E_INPUT", @"describe");
+		for (RptqQueryField *output in outputs) {
+			if (output.outputKey.length == 0) continue;
+			[columns addObject: MADCLIColumnObject(output.outputKey, output.databaseSchemaField)];
+			[outputKeys addObject: output.outputKey];
+		}
+	} else if (composing) {
 		NSError *outputError = nil;
 		NSArray<RptqQueryField *> *outputs = [node orderedOutputFieldsWithError: &outputError];
 		if (outputs == nil) return MADCLIOutcomeForFailure(outputError, @"E_INPUT", @"describe");
@@ -1895,7 +2027,7 @@ static MADCLIOutcome *MADCLIDescribeCommand(MADCLIContext *context, NSError **er
 	}
 
 	NSArray<RptqQuery *> *closure = composing ? MADCLIClosureQueries(node) : @[ node ];
-	NSArray<NSDictionary *> *tables = MADCLITableObjectsForQueries(closure);
+	NSArray<NSDictionary *> *tables = MADCLITableObjectsForQueriesFiltered(closure, madqlDocument);
 	NSDictionary *body = @{
 		@"document": url.lastPathComponent ?: @"",
 		@"query": MADCLIQueryObject(node, model),
@@ -1967,7 +2099,21 @@ static MADCLIOutcome *MADCLIQueryCommand(MADCLIContext *context, NSError **error
 	body[@"query"] = MADCLIQueryObject(node, model);
 	body[@"mode"] = preview ? @"preview" : @"refresh";
 
-	if ([node isComposing]) {
+	if (document.storeContext.store.isMADQLStore) {
+		NSError *outputError = nil;
+		NSArray<NSString *> *outputKeys = MADCLIOutputKeys(node, &outputError);
+		if (outputKeys == nil) return MADCLIOutcomeForFailure(outputError, @"E_INPUT", @"query");
+		NSError *canonicalError = nil;
+		NSString *canonical = [MADQLDocumentAuthoring canonicalTextForStore: document.storeContext.store
+																	 error: &canonicalError];
+		if (canonical == nil) return MADCLIOutcomeForFailure(canonicalError, @"E_INPUT", @"query");
+		body[@"sql"] = canonical;
+		body[@"driver"] = @"madql";
+		body[@"inputs"] = @[];
+		body[@"outputKeys"] = outputKeys;
+		body[@"graph"] = MADCLIGraphObjects(node, model);
+		if (!context.jsonRequested) [context writeText: canonical];
+	} else if ([node isComposing]) {
 		NSError *outputError = nil;
 		NSArray<NSString *> *outputKeys = MADCLIOutputKeys(node, &outputError);
 		if (outputKeys == nil) return MADCLIOutcomeForFailure(outputError, @"E_INPUT", @"query");
@@ -2126,6 +2272,98 @@ static void MADCLIValidateLeavesLive(NSArray<RptqQuery *> *leaves,
 	}
 }
 
+static MADCLIOutcome *MADCLIValidateMADQLCommand(MADCLIContext *context,
+												 id<MADDocumentDataProtocol> document,
+												 RptqDocument *model,
+												 NSURL *url,
+												 NSError **error) {
+	NSMutableArray<NSDictionary *> *diagnostics = [NSMutableArray array];
+	NSMutableArray<NSString *> *warnings = [NSMutableArray array];
+	MADStore *store = document.storeContext.store;
+	MADQLDocumentStoredProgram *program = [MADQLDocumentPersistence readProgramFromStore: store error: error];
+	if (program == nil) {
+		[diagnostics addObject: MADCLIDiagnosticObject(@"E_INPUT",
+			error != nil && *error != nil ? MADCLIErrorText(*error) : @"The MADQL definition could not be read.", nil, nil)];
+	}
+	BOOL live = [context.options hasOptionNamed: @"live"];
+	if (!live) {
+		for (NSString *authOption in @[ @"store", @"credential-map", @"credential-dir",
+										@"prompt", @"credentials-stdin", @"password-stdin",
+										@"user", @"expect-endpoint" ]) {
+			if (![context.options hasOptionNamed: authOption]) continue;
+			MADCLICredentialRequest *validation = [[MADCLICredentialRequest alloc] init];
+			if (!MADCLIApplyAuthOptions(context, validation, error)) return nil;
+			break;
+		}
+	}
+	if (program != nil && live) {
+		NSError *sourcesError = nil;
+		MADCLIDocumentSources *sources = MADCLIDocumentSourcesForMADQLDocument(document, model, url, &sourcesError);
+		if (sources == nil) {
+			[diagnostics addObject: MADCLIDiagnosticObject(@"E_SOURCE",
+				sourcesError != nil ? MADCLIErrorText(sourcesError) : @"The document sources could not be read.", nil, nil)];
+		} else {
+			MADCLIOutcome *transportFailure = nil;
+			if (!MADCLIApplyDocumentTransportOverrides(context, sources, &transportFailure)) return transportFailure;
+			NSError *credentialError = nil;
+			NSDictionary<NSString *, MADCredential *> *credentials =
+				MADCLIResolveDocumentCredentials(context, sources, url, &credentialError);
+			if (credentials == nil) {
+				return MADCLIOutcomeForFailure(credentialError, @"E_CREDENTIAL", @"credential");
+			}
+			id<MADQLSourceConnectionProvider> provider = MADCLIQueryProviderCreate(sources.descriptors, credentials);
+			MADQLStatementParseResult *parse = MADQLParseStatement(program.canonicalText);
+			if (!parse.succeeded || parse.statement == nil) {
+				for (MADQLDiagnostic *diagnostic in parse.diagnostics) {
+					[diagnostics addObject: MADCLIDiagnosticObject(diagnostic.code,
+						diagnostic.message, nil, diagnostic.identifier)];
+				}
+			} else {
+				MADQLBoundStatement *bound = [MADQLBinder bindStatement: parse.statement
+																bindings: sources.descriptors
+																 catalog: (id<MADQLSourceCatalog>)provider];
+				for (MADQLDiagnostic *diagnostic in bound.diagnostics) {
+					[diagnostics addObject: MADCLIDiagnosticObject(diagnostic.code,
+						diagnostic.message, nil, diagnostic.identifier)];
+				}
+			}
+		}
+	}
+	if (![[NSFileManager defaultManager] fileExistsAtPath: document.urlDataTableCache.path]) {
+		[warnings addObject: @"The document has no published result; run 'mad refresh' to create one."];
+	}
+	BOOL valid = diagnostics.count == 0;
+	NSMutableDictionary *body = [NSMutableDictionary dictionary];
+	body[@"ok"] = (valid ? @YES : @NO);
+	body[@"valid"] = (valid ? @YES : @NO);
+	body[@"diagnostics"] = diagnostics;
+	body[@"warnings"] = warnings;
+	if (!context.jsonRequested) {
+		[context writeLine: [NSString stringWithFormat: @"%@ · %lu diagnostic%@",
+							 valid ? @"valid" : @"invalid", (unsigned long)diagnostics.count,
+							 diagnostics.count == 1 ? @"" : @"s"]];
+		for (NSString *warning in warnings) [context writeErrorLine: [@"warning: " stringByAppendingString: warning]];
+		for (NSDictionary *diagnostic in diagnostics) {
+			[context writeErrorLine: [NSString stringWithFormat: @"%@: %@", diagnostic[@"code"], diagnostic[@"message"]]];
+		}
+	}
+	if (!valid && context.jsonRequested) {
+		NSString *code = diagnostics.firstObject[@"code"] ?: @"E_INPUT";
+		MADCLICommandError *typed = [MADCLICommandError errorWithCode: code
+															 reason: @"invalid"
+															message: [NSString stringWithFormat: @"The document has %lu diagnostic%@.",
+																	  (unsigned long)diagnostics.count,
+																	  diagnostics.count == 1 ? @"" : @"s"]
+															  phase: @"validate"];
+		MADCLIOutcome *outcome = [MADCLIOutcome failure: typed];
+		outcome.body = body;
+		return outcome;
+	}
+	MADCLIOutcome *outcome = [MADCLIOutcome successWithBody: body];
+	if (!valid) outcome.status = MADCLIExitStatusValidation;
+	return outcome;
+}
+
 static MADCLIOutcome *MADCLIValidateCommand(MADCLIContext *context, NSError **error) {
 	NSURL *url = MADCLIDocumentURL(context);
 	MADCLIOutcome *failure = nil;
@@ -2133,6 +2371,10 @@ static MADCLIOutcome *MADCLIValidateCommand(MADCLIContext *context, NSError **er
 	if (cliDocument == nil) return failure;
 	id <MADDocumentDataProtocol> document = cliDocument.document;
 	RptqDocument *model = document.activeDocumentModel;
+
+	if (document.storeContext.store.isMADQLStore) {
+		return MADCLIValidateMADQLCommand(context, document, model, url, error);
+	}
 
 	NSMutableArray<NSDictionary *> *diagnostics = [NSMutableArray array];
 	NSMutableArray<NSString *> *warnings = [NSMutableArray array];
@@ -2184,7 +2426,7 @@ static MADCLIOutcome *MADCLIValidateCommand(MADCLIContext *context, NSError **er
 	}
 	if (live && leaves.count > 0) {
 		NSError *sourcesError = nil;
-		MADCLIDocumentSources *sources = MADCLIDocumentSourcesForModel(model, url, &sourcesError);
+		MADCLIDocumentSources *sources = MADCLIDocumentSourcesForDocument(document, model, url, &sourcesError);
 		if (sources == nil) return MADCLIOutcomeForFailure(sourcesError, @"E_SOURCE", @"bind");
 		MADCLIOutcome *transportFailure = nil;
 		if (!MADCLIApplyDocumentTransportOverrides(context, sources, &transportFailure)) return transportFailure;
@@ -2295,7 +2537,7 @@ static MADCLIOutcome *MADCLIRefreshCommand(MADCLIContext *context, NSError **err
 	}
 
 	NSError *sourcesError = nil;
-	MADCLIDocumentSources *sources = MADCLIDocumentSourcesForModel(model, url, &sourcesError);
+	MADCLIDocumentSources *sources = MADCLIDocumentSourcesForDocument(document, model, url, &sourcesError);
 	if (sources == nil) return MADCLIOutcomeForFailure(sourcesError, @"E_SOURCE", @"bind");
 	if (!MADCLIApplyRefreshOverrides(context, document, model, sources, &failure)) return failure;
 	if (!MADCLIApplyDocumentTransportOverrides(context, sources, &failure)) return failure;
@@ -2969,7 +3211,7 @@ static MADCLIOutcome *MADCLIExportCommand(MADCLIContext *context, NSError **erro
 		}
 	} else {
 		NSError *sourcesError = nil;
-		MADCLIDocumentSources *sources = MADCLIDocumentSourcesForModel(model, url, &sourcesError);
+		MADCLIDocumentSources *sources = MADCLIDocumentSourcesForDocument(document, model, url, &sourcesError);
 		if (sources == nil) return MADCLIOutcomeForFailure(sourcesError, @"E_SOURCE", @"bind");
 		MADCLIOutcome *endpointFailure = nil;
 		if (!MADCLIApplyRefreshOverrides(context, document, model, sources, &endpointFailure)) {
@@ -3257,6 +3499,8 @@ void MADCLIRegisterReportCommands(MADCLICommandRegistry *registry) {
 	[refreshOptions addObject: [MADCLIOptionSpec value: @"database" summary: @"Use this database for this refresh only"]];
 	[refreshOptions addObject: [MADCLIOptionSpec value: @"rows" summary: @"Stop after N rows"]];
 	[refreshOptions addObjectsFromArray: MADCLITransportOptions()];
+	[refreshOptions addObject: [MADCLIOptionSpec repeatableValue: @"param" summary: @"Declared MADQL parameter NAME=JSON"]];
+	[refreshOptions addObject: [MADCLIOptionSpec value: @"params" summary: @"JSON file of declared MADQL parameters"]];
 	MADCLIRegisterReportCommand(registry, @"refresh",
 		@"Refresh the document's result and publish a cache generation",
 		@"DOC [NODE] [options]",
@@ -3302,6 +3546,8 @@ void MADCLIRegisterReportCommands(MADCLICommandRegistry *registry) {
 	[exportOptions addObject: [MADCLIOptionSpec value: @"database" summary: @"Use this database for this export only"]];
 	[exportOptions addObjectsFromArray: MADCLIAuthOptions()];
 	[exportOptions addObjectsFromArray: MADCLITransportOptions()];
+	[exportOptions addObject: [MADCLIOptionSpec repeatableValue: @"param" summary: @"Declared MADQL parameter NAME=JSON"]];
+	[exportOptions addObject: [MADCLIOptionSpec value: @"params" summary: @"JSON file of declared MADQL parameters"]];
 	MADCLIRegisterReportCommand(registry, @"export",
 		@"Render the report through the exporter registry",
 		@"DOC --format NAME [NODE] [options]",

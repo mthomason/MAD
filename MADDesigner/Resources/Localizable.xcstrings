@@ -3757,11 +3757,75 @@
     },
     "A PostgreSQL query parameter is not representable as UTF-8 text.": {
       "comment": "Error when a PostgreSQL query parameter cannot be encoded as UTF-8 text.",
-      "extractionState": "manual"
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ein PostgreSQL-Abfrageparameter ist nicht als UTF-8-Text darstellbar."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Un parámetro de consulta de PostgreSQL no es representable como texto UTF-8."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "PostgreSQL のクエリパラメータは UTF-8 テキストとして表現できません。"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Um parâmetro de consulta do PostgreSQL não é representável como texto UTF-8."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "PostgreSQL 查询参数无法表示为 UTF-8 文本。"
+          }
+        }
+      }
     },
     "A SQL Server query parameter cannot be sent by RPC.": {
       "comment": "Error when a SQL Server query parameter cannot be sent over RPC.",
-      "extractionState": "manual"
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ein SQL Server-Abfrageparameter kann nicht per RPC gesendet werden."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Un parámetro de consulta de SQL Server no se puede enviar mediante RPC."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "SQL Server のクエリパラメータは RPC で送信できません。"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Um parâmetro de consulta do SQL Server não pode ser enviado por RPC."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "SQL Server 查询参数无法通过 RPC 发送。"
+          }
+        }
+      }
     },
     "A barcode element.": {
       "comment": "Description of a barcode element.",
@@ -10802,11 +10866,75 @@
     },
     "Could not bind a SQL Server RPC parameter.": {
       "comment": "Error when a SQL Server RPC parameter cannot be bound.",
-      "extractionState": "manual"
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ein SQL Server-RPC-Parameter konnte nicht gebunden werden."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No se pudo enlazar un parámetro RPC de SQL Server."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "SQL Server の RPC パラメータをバインドできませんでした。"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Não foi possível vincular um parâmetro RPC do SQL Server."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无法绑定 SQL Server RPC 参数。"
+          }
+        }
+      }
     },
     "Could not bind the SQL Server RPC statement text.": {
       "comment": "Error when SQL Server RPC statement text cannot be bound.",
-      "extractionState": "manual"
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Der SQL Server-RPC-Anweisungstext konnte nicht gebunden werden."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No se pudo enlazar el texto de la instrucción RPC de SQL Server."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "SQL Server の RPC ステートメントテキストをバインドできませんでした。"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Não foi possível vincular o texto da instrução RPC do SQL Server."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无法绑定 SQL Server RPC 语句文本。"
+          }
+        }
+      }
     },
     "Could not connect to the source": {
       "comment": "Alert title when a source connection fails.",
@@ -10882,7 +11010,39 @@
     },
     "Could not execute the SQL Server RPC statement.": {
       "comment": "Error when a SQL Server RPC statement cannot be executed.",
-      "extractionState": "manual"
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Die SQL Server-RPC-Anweisung konnte nicht ausgeführt werden."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No se pudo ejecutar la instrucción RPC de SQL Server."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "SQL Server の RPC ステートメントを実行できませんでした。"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Não foi possível executar a instrução RPC do SQL Server."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无法执行 SQL Server RPC 语句。"
+          }
+        }
+      }
     },
     "Could not get credentials.": {
       "comment": "Localized UI string.",
@@ -10958,7 +11118,39 @@
     },
     "Could not initialize the SQL Server RPC call.": {
       "comment": "Error when SQL Server RPC initialization fails.",
-      "extractionState": "manual"
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Der SQL Server-RPC-Aufruf konnte nicht initialisiert werden."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No se pudo inicializar la llamada RPC de SQL Server."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "SQL Server の RPC 呼び出しを初期化できませんでした。"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Não foi possível inicializar a chamada RPC do SQL Server."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无法初始化 SQL Server RPC 调用。"
+          }
+        }
+      }
     },
     "Could not initialize the document model in the portable store.": {
       "comment": "Error when the portable store cannot be initialized.",
@@ -28305,7 +28497,39 @@
     },
     "PostgreSQL supports at most 65535 bound parameters.": {
       "comment": "Failure reason when a PostgreSQL statement has too many bound parameters.",
-      "extractionState": "manual"
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "PostgreSQL unterstützt höchstens 65535 gebundene Parameter."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "PostgreSQL admite como máximo 65535 parámetros enlazados."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "PostgreSQL は最大 65535 個のバインドされたパラメータをサポートします。"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "O PostgreSQL suporta no máximo 65535 parâmetros vinculados."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "PostgreSQL 最多支持 65535 个绑定参数。"
+          }
+        }
+      }
     },
     "PostgreSQL transport configuration is unsupported.": {
       "comment": "Error when a verified server name differs from the connection host.",
@@ -35892,7 +36116,39 @@
     },
     "The PostgreSQL parameter bindings could not be allocated.": {
       "comment": "Error when PostgreSQL parameter bindings cannot be allocated.",
-      "extractionState": "manual"
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Die PostgreSQL-Parameterbindungen konnten nicht reserviert werden."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No se pudieron asignar los enlaces de parámetros de PostgreSQL."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "PostgreSQL のパラメータバインドを割り当てられませんでした。"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Não foi possível alocar as vinculações de parâmetros do PostgreSQL."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无法分配 PostgreSQL 参数绑定。"
+          }
+        }
+      }
     },
     "The Result has no connection of its own; connect each source instead.": {
       "comment": "Tooltip on the disabled connection button while the composed Result is selected.",
@@ -35932,7 +36188,39 @@
     },
     "The SQL Server statement is too long for the RPC parameter path.": {
       "comment": "Error when a SQL Server statement exceeds the RPC parameter path limit.",
-      "extractionState": "manual"
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Die SQL Server-Anweisung ist zu lang für den RPC-Parameterpfad."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "La instrucción de SQL Server es demasiado larga para la ruta de parámetros RPC."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "SQL Server ステートメントは RPC パラメータパスには長すぎます。"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "A instrução do SQL Server é longa demais para o caminho de parâmetros RPC."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "SQL Server 语句对于 RPC 参数路径来说过长。"
+          }
+        }
+      }
     },
     "The TLS certificate authority bundle could not be verified for the connection.": {
       "comment": "PostgreSQL connect failure when the authorized CA bundle cannot be staged.",
@@ -38072,7 +38360,39 @@
     },
     "The decimal parameter cannot be represented as a SQL Server decimal.": {
       "comment": "Error when a decimal cannot be bound to a SQL Server decimal parameter.",
-      "extractionState": "manual"
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Der Dezimalparameter kann nicht als SQL Server-Dezimalzahl dargestellt werden."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "El parámetro decimal no se puede representar como un decimal de SQL Server."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "小数パラメータを SQL Server の小数として表現できません。"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "O parâmetro decimal não pode ser representado como um decimal do SQL Server."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "小数参数无法表示为 SQL Server 小数。"
+          }
+        }
+      }
     },
     "The document cache directory could not be inspected to protect CLI publications: %@": {
       "comment": "Error when the AppKit cannot inspect a document cache directory. %@ is the system error.",
@@ -38754,7 +39074,39 @@
     },
     "The export could not be read back.": {
       "comment": "Error when a spooled export cannot be rewound.",
-      "extractionState": "manual"
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Der Export konnte nicht zurückgelesen werden."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No se pudo volver a leer la exportación."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "書き出しを読み戻せませんでした。"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Não foi possível reler a exportação."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无法重新读取导出内容。"
+          }
+        }
+      }
     },
     "The export could not be written.": {
       "comment": "Error when a streamed export write fails without a more specific error.",
@@ -39826,23 +40178,183 @@
     },
     "The parameter at position %lu could not be bound.": {
       "comment": "Failure reason when a SQL Server RPC parameter cannot be bound.",
-      "extractionState": "manual"
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Der Parameter an Position %lu konnte nicht gebunden werden."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No se pudo enlazar el parámetro en la posición %lu."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "位置 %lu のパラメータをバインドできませんでした。"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Não foi possível vincular o parâmetro na posição %lu."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无法绑定位置 %lu 的参数。"
+          }
+        }
+      }
     },
     "The parameter at position %lu has unsupported precision or scale.": {
       "comment": "Failure reason when a SQL Server decimal parameter has unsupported precision or scale.",
-      "extractionState": "manual"
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Der Parameter an Position %lu hat eine nicht unterstützte Präzision oder Skalierung."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "El parámetro en la posición %lu tiene una precisión o escala no compatible."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "位置 %lu のパラメータの精度またはスケールはサポートされていません。"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "O parâmetro na posição %lu tem precisão ou escala não suportada."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "位置 %lu 的参数具有不支持的精度或小数位数。"
+          }
+        }
+      }
     },
     "The parameter at position %lu is empty, invalid or too long.": {
       "comment": "Failure reason when a SQL Server RPC parameter is empty, invalid or too long.",
-      "extractionState": "manual"
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Der Parameter an Position %lu ist leer, ungültig oder zu lang."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "El parámetro en la posición %lu está vacío, no es válido o es demasiado largo."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "位置 %lu のパラメータは空か、無効か、長すぎます。"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "O parâmetro na posição %lu está vazio, é inválido ou é longo demais."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "位置 %lu 的参数为空、无效或过长。"
+          }
+        }
+      }
     },
     "The parameter at position %lu is not representable as UTF-8 text.": {
       "comment": "Failure reason when a PostgreSQL query parameter cannot be encoded as UTF-8 text.",
-      "extractionState": "manual"
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Der Parameter an Position %lu ist nicht als UTF-8-Text darstellbar."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "El parámetro en la posición %lu no es representable como texto UTF-8."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "位置 %lu のパラメータは UTF-8 テキストとして表現できません。"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "O parâmetro na posição %lu não é representável como texto UTF-8."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "位置 %lu 的参数无法表示为 UTF-8 文本。"
+          }
+        }
+      }
     },
     "The pinned report generation is no longer available.": {
       "comment": "Error when a pinned generation's row database disappeared before it could be read.",
-      "extractionState": "manual"
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Die fixierte Berichtsgeneration ist nicht mehr verfügbar."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "La generación fijada del informe ya no está disponible."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "固定されたレポート世代は利用できなくなりました。"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "A geração fixada do relatório não está mais disponível."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已固定的报表代次不再可用。"
+          }
+        }
+      }
     },
     "The private AppKit cache directory could not be created: %@": {
       "comment": "Error when isolating the AppKit cache from a CLI publication fails. %@ is the system error.",
@@ -40530,7 +41042,39 @@
     },
     "The query parameters could not be allocated.": {
       "comment": "Error when query parameters cannot be allocated.",
-      "extractionState": "manual"
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Die Abfrageparameter konnten nicht reserviert werden."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No se pudieron asignar los parámetros de la consulta."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "クエリパラメータを割り当てられませんでした。"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Não foi possível alocar os parâmetros da consulta."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无法分配查询参数。"
+          }
+        }
+      }
     },
     "The query parameters could not be bound.": {
       "comment": "Error when an aggregate or select query fails to bind its parameters.",
@@ -41434,11 +41978,75 @@
     },
     "The report returned a malformed row during the text export.": {
       "comment": "Error when a text export row is not a dictionary.",
-      "extractionState": "manual"
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Der Bericht hat während des Textexports eine fehlerhafte Zeile zurückgegeben."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "El informe devolvió una fila mal formada durante la exportación de texto."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "テキスト書き出し中にレポートが不正な行を返しました。"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "O relatório retornou uma linha malformada durante a exportação de texto."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "报表在文本导出期间返回了格式不正确的行。"
+          }
+        }
+      }
     },
     "The report row count changed during the text export.": {
       "comment": "Error when a two-pass text export sees different row counts.",
-      "extractionState": "manual"
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Die Zeilenanzahl des Berichts hat sich während des Textexports geändert."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "El número de filas del informe cambió durante la exportación de texto."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "テキスト書き出し中にレポートの行数が変更されました。"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "O número de linhas do relatório mudou durante a exportação de texto."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "报表行数在文本导出期间发生了变化。"
+          }
+        }
+      }
     },
     "The result changed while the export panel was open; review the current result before exporting.": {
       "comment": "Export refusal when a refresh or another publisher replaced the reviewed result before the save panel completed.",
@@ -41478,7 +42086,39 @@
     },
     "The result row could not be read.": {
       "comment": "Error when a MADQL result row source fails to return a readable row.",
-      "extractionState": "manual"
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Die Ergebniszeile konnte nicht gelesen werden."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No se pudo leer la fila del resultado."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "結果行を読み取れませんでした。"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Não foi possível ler a linha do resultado."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无法读取结果行。"
+          }
+        }
+      }
     },
     "The result rows could not be validated.": {
       "comment": "Refresh validation read failure.",
@@ -43219,7 +43859,39 @@
     },
     "Too many parameters for a PostgreSQL statement.": {
       "comment": "Error when a PostgreSQL statement has too many bound parameters.",
-      "extractionState": "manual"
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Zu viele Parameter für eine PostgreSQL-Anweisung."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Demasiados parámetros para una instrucción de PostgreSQL."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "PostgreSQL ステートメントのパラメータが多すぎます。"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Muitos parâmetros para uma instrução do PostgreSQL."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "PostgreSQL 语句的参数过多。"
+          }
+        }
+      }
     },
     "Top": {
       "comment": "Localized UI string.",

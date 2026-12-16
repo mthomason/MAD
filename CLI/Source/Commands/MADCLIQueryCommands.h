@@ -17,6 +17,25 @@ NS_ASSUME_NONNULL_BEGIN
 /// Exposed for the demo and tests.
 FOUNDATION_EXPORT NSString * _Nullable MADCLIAdjacentBindingsPath(NSString *programPath);
 
+@class MADCredential, MADQLSourceDescriptor, MADQLStatement;
+@protocol MADQLSourceConnectionProvider, MADQLSourceCatalog;
+
+/// Parses and validates the shared --param/--params options against a statement's
+/// declarations without opening a source.  Used by run/check/plan and the
+/// document refresh/export verbs.
+FOUNDATION_EXPORT BOOL MADCLIValidateParameterOptionsForStatement(MADCLIContext *context,
+																 MADQLStatement *statement,
+																 BOOL requireAll,
+																 NSDictionary<NSString *, id> * _Nullable * _Nullable outValues,
+																 NSError * _Nullable * _Nullable error);
+
+/// A catalog over captured snapshots for offline binding.
+FOUNDATION_EXPORT id<MADQLSourceCatalog> MADCLICatalogWithSnapshots(NSDictionary *snapshots);
+
+/// Builds the CLI provider over resolved descriptors and per-source credentials.
+FOUNDATION_EXPORT id<MADQLSourceConnectionProvider> MADCLIQueryProviderCreate(NSDictionary<NSString *, MADQLSourceDescriptor *> *sources,
+																			  NSDictionary<NSString *, MADCredential *> *credentials);
+
 NS_ASSUME_NONNULL_END
 
 #endif

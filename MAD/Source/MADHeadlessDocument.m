@@ -390,6 +390,7 @@ static NSURL *MADHeadlessDocumentGutsURL(NSURL *documentURL) {
 	archiveManager.checkpointed = checkpointed;
 	archiveManager.reproducible = reproducible;
 	archiveManager.composed = composed;
+	archiveManager.madql = self.storeContext.store.isMADQLStore;
 	NSError *archiveError = nil;
 	if (![archiveManager archive: YES error: &archiveError]) {
 		if (outError != NULL) {

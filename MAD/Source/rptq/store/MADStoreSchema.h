@@ -61,11 +61,25 @@ FOUNDATION_EXPORT NSString * const MADStoreIdentifierColumnSuffix;
 /// version 1 are the same thing to the migration list.
 FOUNDATION_EXPORT NSInteger const MADStoreCurrentVersion;
 
+/// The composition revision (4): a document with an explicit root query and
+/// per-node layout ownership is written at this revision by an explicit,
+/// transactional step.  It is distinct from MADStoreMADQLVersion so a composed
+/// document never claims the MADQL-definition revision it does not carry.
+FOUNDATION_EXPORT NSInteger const MADStoreCompositionVersion;
+
+/// The MADQL-definition revision (5): the structured MADQL program tables are
+/// created only by the explicit transactional MADQL migration/write, never by
+/// opening a legacy document.  A revision-5 store must carry exactly one valid
+/// RptqMADQLProgram marker; missing or malformed definitions are refused rather
+/// than read as a legacy query graph.
+FOUNDATION_EXPORT NSInteger const MADStoreMADQLVersion;
+
 /// The highest store revision this build can read.  A store carrying a higher
 /// user_version is refused before any write.  It is distinct from
 /// MADStoreCurrentVersion: ordinary reports are written at the current version,
-/// while a composed document is written at this higher revision by an explicit,
-/// transactional step -- opening a document never stamps it up to this.
+/// composed documents at MADStoreCompositionVersion and MADQL documents at
+/// MADStoreMADQLVersion, by explicit transactional steps -- opening a document
+/// never stamps it up.
 FOUNDATION_EXPORT NSInteger const MADStoreMaximumReadableVersion;
 
 #pragma mark -
