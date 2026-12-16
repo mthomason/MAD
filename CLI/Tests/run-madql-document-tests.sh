@@ -619,6 +619,12 @@ expect_contains result-missing-key-code '"code":"E_GENERATION"' result-missing-k
 mv "${PARAM_CACHE}/key.moved" "${PARAM_CACHE}/.publication-param.key"
 expect_exit result-restored-key 0 "${MAD}" result parameter.mad --param minimum=918273645 --json
 
+if python3 -I "${SCRIPT_DIR}/serve-parameter-identity.py" "${MAD}" >"${WORK}/serve-parameter.out" 2>&1; then
+	pass serve-parameter-identity
+else
+	fail serve-parameter-identity "$(tail -5 "${WORK}/serve-parameter.out")"
+fi
+
 echo
 echo "MADDOC ${PASS} passed, ${FAIL} failed"
 [[ ${FAIL} -eq 0 ]]
