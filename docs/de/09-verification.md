@@ -33,6 +33,27 @@ Modus* des Schreibers – feste Zeitstempel der Einträge, Besitz 0, sortierter
 Durchlauf – ist es, was die Dokumente zweier Plattformen gleich macht; er ist
 opt-in, ein gewöhnliches Archiv zeichnet also weiterhin die Metadaten des
 Dateisystems auf, und er ist keine Formatversion (die Datei ist in beiden Fällen
-v1). §5 ist der Teil ohne ein solches Fixture – die Begleitdateien werden hier
+v1).
+
+Revision-5- und Container-1.1-Fixtures werden durch `MAD/MADTests/MADQLDocumentPersistenceTests.m`
+und seine identischen Linux- und Windows-Kopien fixiert. Sie decken das Öffnen und
+die Speicherbewahrung von Revision 2/3/4 ab (keine Erweiterungstabellen,
+`user_version` unverändert, kein Archiv-Neuschreiben); die transaktionale
+Revision-5-Migration/-Schreibung und den Rollback (einschließlich Ablehnung bei
+Schreibschutz); Ablehnungen wegen fehlender/doppelter Markerzeile, fehlender
+Erweiterungstabelle, unbekannter Format-/Sprachversion, fehlerhafter Digest-/Wurzel
+und widersprüchlicher Version; eine Revision oberhalb des lesbaren Maximums wird als
+nicht unterstützt abgelehnt; Container-1.1-`requirements.plist`-Fähigkeiten
+(`query-composition` und `madql-definition`), gewöhnliche 1.0-Archive ohne
+Requirements-Mitglied und die Ablehnung unbekannter Fähigkeiten; kanonischen
+Round-Trip, Struktur-Autorschaft und Digest-Prüfung; exakte Dezimalzahlen,
+`WITH`-/Shared-Node-Wiederverwendung, Joins und Parameter; die Erhaltung von
+Alias/Reihenfolge/Prädikat/Layout bei der Autorschaft; sowie Fehler bei der
+Aktualisierungsveröffentlichung und Parameterprüfung. Die prozessweiten
+Lebenszyklus-Fixtures `CLI/Tests/run-madql-document-tests.sh` und
+`CLI/Tests/run-modern-payroll-tests.py` ergänzen Container-/Speicher-Inspektion,
+Stabilität von kanonischem Emit/Apply sowie Parameter-/Redaktionsprüfungen.
+
+§5 ist der Teil ohne ein solches Fixture – die Begleitdateien werden hier
 anhand von Messungen beschrieben, und nichts schlägt fehl, wenn die Messung nicht
 mehr stimmt.

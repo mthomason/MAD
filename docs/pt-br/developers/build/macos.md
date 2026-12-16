@@ -280,7 +280,7 @@ Construído em `Mac/` (`Mac/Source/`, `Mac/Resources/`, `Mac/Tests/`, `Mac/build
      (`Cmd+P` via `NSPrintOperation`) e **Export…** (`Cmd+E`).
    - **Pré-visualização paginada emoldurada (`PDFView`):** renderiza páginas PDF paginadas no tamanho de papel
      selecionado a partir do cache local da tabela SQLite (`MADDataTableFast`) com sombras de página e uma
-     barra de status inferior (`statusBarView`) exibindo a contagem de páginas renderizadas, a contagem de linhas em cache
+     barra de status inferior (`statusBarView`) exibindo a contagem de páginas renderizadas, a contagem de linhas do relatório
      e as dimensões do papel.
    - **Exportação multiformato (`NSSavePanel`):** configura um popup de formato acessório que suporta todos os 7
      exportadores registrados (`PDF`, `HTML`, `HTML Flow`, `CSV`, `JSON`, `JSON Report`, `Plain Text`) e

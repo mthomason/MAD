@@ -1411,13 +1411,13 @@
 			"es": "Endpoint SHA-256 requerido para entrada de un solo uso redirigida"
 		},
 		"cli.option.forSave": {
-			"comment": "Option summary. Write a portable document for saving.",
-			"en": "Write the portable form for saving",
-			"zh-Hans": "写出用于保存的可移植形式",
-			"ja": "保存用のポータブル形式を書き出す",
-			"pt-BR": "Grava a forma portátil para salvar",
-			"de": "Die portable Form zum Speichern schreiben",
-			"es": "Escribe la forma portátil para guardar"
+			"comment": "Option summary. Check whether a program can be saved exactly.",
+			"en": "Check that the program can be saved exactly",
+			"zh-Hans": "检查程序是否可以精确保存",
+			"ja": "プログラムを正確に保存できるか確認します",
+			"pt-BR": "Verifica se o programa pode ser salvo exatamente",
+			"de": "Prüfen, ob das Programm exakt gespeichert werden kann",
+			"es": "Comprobar si el programa puede guardarse exactamente"
 		},
 		"cli.option.host": {
 			"comment": "Option summary. The host for this one run.",
@@ -1654,31 +1654,31 @@
 			"es": "Crear un espacio vacío o capturar el esquema de un origen"
 		},
 		"cli.command.madql.save.summary": {
-			"comment": "Save a MADQL program as an editable report",
-			"en": "Save a MADQL program as an editable report",
-			"zh-Hans": "将 MADQL 程序保存为可编辑报表",
-			"ja": "MADQL プログラムを編集可能なレポートとして保存",
-			"pt-BR": "Salvar um programa MADQL como relatório editável",
-			"de": "MADQL-Programm als bearbeitbaren Bericht speichern",
-			"es": "Guardar un programa MADQL como informe editable"
+			"comment": "Save a MADQL program as a portable document with a table layout",
+			"en": "Save a MADQL program as a portable document with a table layout",
+			"zh-Hans": "将 MADQL 程序保存为带表格布局的可移植文档",
+			"ja": "MADQL プログラムを表レイアウト付きのポータブルドキュメントとして保存",
+			"pt-BR": "Salvar um programa MADQL como documento portátil com layout de tabela",
+			"de": "MADQL-Programm als portables Dokument mit Tabellenlayout speichern",
+			"es": "Guardar un programa MADQL como documento portátil con diseño de tabla"
 		},
 		"cli.command.madql.emit.summary": {
-			"comment": "Write the canonical editing-profile MADQL",
-			"en": "Write the canonical editing-profile MADQL",
-			"zh-Hans": "写出规范编辑配置文件 MADQL",
-			"ja": "正規の編集プロファイル MADQL を書き出します",
-			"pt-BR": "Gravar o MADQL canônico do perfil de edição",
-			"de": "Kanonisches MADQL des Bearbeitungsprofils schreiben",
-			"es": "Escribir el MADQL canónico del perfil de edición"
+			"comment": "Write the document's canonical MADQL",
+			"en": "Write the document's canonical MADQL",
+			"zh-Hans": "写出文档的规范 MADQL",
+			"ja": "ドキュメントの正規 MADQL を書き出します",
+			"pt-BR": "Gravar o MADQL canônico do documento",
+			"de": "Kanonisches MADQL des Dokuments schreiben",
+			"es": "Escribir el MADQL canónico del documento"
 		},
 		"cli.command.madql.apply.summary": {
-			"comment": "Replace a query graph while preserving layout",
-			"en": "Replace a query graph while preserving layout",
-			"zh-Hans": "替换查询图并保留布局",
-			"ja": "レイアウトを保持したままクエリグラフを置換",
-			"pt-BR": "Substituir o grafo de consulta preservando o layout",
-			"de": "Abfragegraph ersetzen und Layout beibehalten",
-			"es": "Sustituir el grafo de consulta conservando el diseño"
+			"comment": "Apply a MADQL program while preserving the document layout",
+			"en": "Apply a MADQL program while preserving the document layout",
+			"zh-Hans": "应用 MADQL 程序并保留文档布局",
+			"ja": "ドキュメントのレイアウトを保持したまま MADQL プログラムを適用",
+			"pt-BR": "Aplicar um programa MADQL preservando o layout do documento",
+			"de": "MADQL-Programm anwenden und das Dokumentlayout beibehalten",
+			"es": "Aplicar un programa MADQL conservando el diseño del documento"
 		},
 		"cli.command.layout.emit.summary": {
 			"comment": "Write the versioned layout model",

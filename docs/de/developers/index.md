@@ -13,9 +13,13 @@ MAD ist eine eingebettete Engine für relationales Reporting: ein portables `.ma
 [`CONTRIBUTING.md`](https://github.com/mthomason/MAD/blob/master/CONTRIBUTING.md)
 für die Voraussetzungen, die grüne Basislinie und die ersten Aufgabenbereiche. **Ein KI-Agent?**
 Beginnen Sie mit
-[`AGENTS.md`](https://github.com/mthomason/MAD/blob/master/AGENTS.md) und den beiden
-Repository-Skills, [`mad-verify`](https://github.com/mthomason/MAD/blob/master/.claude/skills/mad-verify/SKILL.md)
-und [`mad-headless-port`](https://github.com/mthomason/MAD/blob/master/.claude/skills/mad-headless-port/SKILL.md).
+[`AGENTS.md`](https://github.com/mthomason/MAD/blob/master/AGENTS.md) und den
+Repository-Skills unter [`.claude/skills/`](https://github.com/mthomason/MAD/tree/master/.claude/skills):
+[`mad-verify`](https://github.com/mthomason/MAD/blob/master/.claude/skills/mad-verify/SKILL.md),
+[`mad-headless-port`](https://github.com/mthomason/MAD/blob/master/.claude/skills/mad-headless-port/SKILL.md),
+[`mad-performance`](https://github.com/mthomason/MAD/blob/master/.claude/skills/mad-performance/SKILL.md),
+[`mad-pr-workflow`](https://github.com/mthomason/MAD/blob/master/.claude/skills/mad-pr-workflow/SKILL.md) und
+[`mad-docs`](https://github.com/mthomason/MAD/blob/master/.claude/skills/mad-docs/SKILL.md).
 
 ## Die Engine einbetten
 
@@ -89,20 +93,22 @@ ist der Test.
 ## Die CLI steuern
 
 [Das Kommandozeilenwerkzeug `mad`](cli.html) ist dieselbe Engine mit Verben. Der aktuelle
-Master liefert Stage 2 aus: Discovery und Automatisierung (`help`, `version`, `capabilities`,
-`contract`, `completion`, `doctor`, `formats`, `locales`); experimentelles MADQL
-(`run`/`check`/`plan` und die `madql`-Aliase sowie das Bearbeitungsprofil `madql
-save`/`emit`/`apply` für vorhandene Dokumente und `check --for-save` mit seinen engen
-Repräsentierbarkeitsgrenzen); Berichtsbefehle (`inspect`, `schema`, `describe`, `query`,
-`validate`, `refresh`, `result`, `export`, `write`); die `credentials`-Familie; Authoring
-(`create`, `layout ...`, `labels ...`, `sources ...`, `compose ...`, `diff`); `demo`; und
-das JSON-Protokoll `serve`. Die CLI baut nativ unter macOS (`./Mac/build.sh --cli`), Linux
-(das Runtime-Image) und Windows (`mad.exe`). [Das Tutorial für den ersten Lauf](../tutorials/cli-first-run.html)
-führt von `mad demo` über einen Zwei-Quellen-Join, eine Berichtsaktualisierung, einen
-gepinnten Export und eine Service-Map.
+Master liefert Stage 2 und Stage 3C aus: Discovery und Automatisierung (`help`, `version`,
+`capabilities`, `contract`, `completion`, `doctor`, `formats`, `locales`); MADQL
+(`run`/`check`/`plan` und die `madql`-Aliase, moderne Kandidat-2-Dokumentpersistenz in
+Revision 5 über `madql save`/`emit`/`apply` und `check --for-save`, typisierte Parameter
+für eigenständige Befehle sowie `refresh`/`export` von Dokumenten und die verbleibende
+Grenze der alten Bearbeitung von `MADQL 1;`); Berichtsbefehle (`inspect`, `schema`,
+`describe`, `query`, `validate`, `refresh`, `result`, `export`, `write`); die
+`credentials`-Familie; Authoring (`create`, `layout ...`, `labels ...`, `sources ...`,
+`compose ...`, `diff`); `demo`; und das JSON-Protokoll `serve`. Die CLI baut nativ unter
+macOS (`./Mac/build.sh --cli`), Linux (das Runtime-Image) und Windows (`mad.exe`).
+[Das Tutorial für den ersten Lauf](../tutorials/cli-first-run.html) führt von `mad demo`
+über einen Zwei-Quellen-Join, eine Berichtsaktualisierung, einen gepinnten Export und
+eine Service-Map.
 
 Die neueste stabile Version `v0.8.0` stammt aus der Zeit vor diesen CLI-Ergänzungen der
-Stages 1/2 und MADQL; sie liefert die ursprünglichen acht Kommandos und das
+Stages 1/2/3C und MADQL; sie liefert die ursprünglichen acht Kommandos und das
 Kompositionsprotokoll von `serve`. Die Design-Aufzeichnung, der Meilenstein-Status, die
 verbleibende Stage-3-Arbeit (`job`, `shell`, `mcp`) und die vorgeschlagenen
 Plattformadapter stehen in [der `mad`-Kommando-Schnittstelle (Design-Aufzeichnung)](cli-spec.html).
@@ -154,7 +160,7 @@ xcodebuild test -workspace Reports.xcworkspace -scheme MADFoundation \
 Die headless Engine hat eigene Builds:
 
 * [Die Engine unter Linux bauen](build/linux.html) — `./Linux/build.sh`, das Docker-Image,
-  die zwölf headless Frameworks und ihre Suiten (132 Suiten, 1.414 Tests).
+  die zwölf headless Frameworks und ihre Suiten.
 * [Die Engine unter Windows bauen](build/windows.html) — die festgeschriebene Clang- und
   GNUstep-Toolchain und `Windows/Engine/build.ps1`.
 * [Portabilität und die native macOS-Anwendung](build/macos.html) — das Framework-Audit und
@@ -182,11 +188,10 @@ Die headless Engine hat eigene Builds:
   speichert, wie jeder Treiber sie liest und woher die Anmeldeinformationen kommen.
 * [SQL in den Abfragedesigner einfügen](sql-entry.html) — die unterstützte Teilmenge,
   der Parser und der Apply-Pfad.
-* [MADQL (experimentell)](madql-spec.html) — die experimentelle eigenständige Abfragesprache
-  und ihre Grammatik sowie das implementierte Bearbeitungsprofil für vorhandene Dokumente
-  (`madql save`/`emit`/`apply`, `check --for-save`) mit seinen engen
-  Repräsentierbarkeitsgrenzen und seinem Round-Trip-Korpus; die stabile Version `v0.8.0`
-  stammt aus der Zeit vor MADQL.
+* [MADQL](madql-spec.html) — die implementierten eigenständigen und
+  Revision-5-Dokument-Abfrageprofile: Grammatik, typisierte Parameter, Persistenz,
+  kanonische Ausgabe, layout-erhaltendes Apply und die verbleibende Grenze der alten
+  Bearbeitung von `MADQL 1;`; die stabile Version `v0.8.0` stammt aus der Zeit vor MADQL.
 * [Die MADDataTable-Architektur](architecture/data-table.html) — der
   Datenbanktabellen-Klassencluster über die Frameworks hinweg.
 * [Die MADModel-Schicht](architecture/model-layer.html) — das Dokument-Read-Modell
@@ -212,10 +217,16 @@ Container-Image aus diesem Repository veröffentlicht werden.
 ## Für Agenten
 
 Ein KI-Agent sollte mit
-[`AGENTS.md`](https://github.com/mthomason/MAD/blob/master/AGENTS.md), der Repository-Karte und dem Genehmigungsgate, beginnen. Seine beiden Skills sind
+[`AGENTS.md`](https://github.com/mthomason/MAD/blob/master/AGENTS.md), der Repository-Karte und dem Genehmigungsgate, beginnen. Seine Skills sind
 [`mad-verify`](https://github.com/mthomason/MAD/blob/master/.claude/skills/mad-verify/SKILL.md),
-der eine Änderung zur günstigsten Verifikation leitet, die wegen ihr bestehen oder scheitern kann, und
+der eine Änderung zur günstigsten Verifikation leitet, die wegen ihr bestehen oder scheitern kann;
 [`mad-headless-port`](https://github.com/mthomason/MAD/blob/master/.claude/skills/mad-headless-port/SKILL.md),
-der eine Quelldatei in die headless Engine portiert. Die ersten Aufgaben sind dieselben
+der eine Quelldatei in die headless Engine portiert;
+[`mad-performance`](https://github.com/mthomason/MAD/blob/master/.claude/skills/mad-performance/SKILL.md),
+der gemessene Leistung schützt;
+[`mad-pr-workflow`](https://github.com/mthomason/MAD/blob/master/.claude/skills/mad-pr-workflow/SKILL.md),
+der den PR-Lebenszyklus und Nachweise abdeckt; und
+[`mad-docs`](https://github.com/mthomason/MAD/blob/master/.claude/skills/mad-docs/SKILL.md),
+der Dokumentation, Lokalisierung und Register pflegt. Die ersten Aufgaben sind dieselben
 wie die menschlichen Bereiche: eine Dokumentationskorrektur, ein Test, der einen Fehler festnagelt, oder ein kleiner
 Exporter.

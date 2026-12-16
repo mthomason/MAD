@@ -51,15 +51,15 @@ meta.plist
 
 バージョンは書き込み時にはdouble型として出力されますが（`MADocument.m:611`）、サンプル内では整数として読み取られます。コンシューマ（読み取り側）は両方を受け入れる必要があります。
 
-### `1.1`コンポジションヘッダー
+### `1.1`機能ヘッダー
 
-コンポジションドキュメントは、フォーマットバージョン**1.1**を1.0の代わりに書き込み、`meta.plist`の隣に`requirements.plist`メンバを追加します。このレコードは小さなplistです：
+コンポジションドキュメント、現代の（リビジョン5の）MADQL定義を保持するドキュメント、またはその両方が必要なドキュメントは、フォーマットバージョン**1.1**を1.0の代わりに書き込み、`meta.plist`の隣に`requirements.plist`メンバを追加します。このレコードは小さなXML plistです：
 
 ```xml
 {
   "format" => 1,
-  "requiredCapabilities" => ["query-composition"]
+  "requiredCapabilities" => ["query-composition", "madql-definition"]
 }
 ```
 
-リーダーはストアを開く前に、すべての必須機能をビルドに対して確認します。未知の機能、レコードの欠落、または不正なレコードは、ドキュメントを誤読する代わりに、対処可能な「MAD Designerをアップグレードしてください」エラーを生成します。通常のレポートは**1.0**のままで、requirementsメンバを持ちません——このレコードは追加であるため、コンテナの残りは変わりません。バージョン定数は`MAD/Source/MADConstants.m`の`MADFileFormatMajorVersion`、`MADFileFormatMinorVersion`、および`MADFileFormatCompositionMinorVersion`です。アーカイブは`MADArchiveManager.m`でレコードを書き込み、確認します。
+ドキュメントは必要な機能だけを列挙します。コンポジショングラフには`query-composition`、構造化されたリビジョン5のMADQL定義には`madql-definition`、両方が必要な場合はその両方です。MADQL定義のないコンポジションは`query-composition`のみを列挙します。リーダーはストアを開く前、および展開されたドキュメントをインストールする前に、すべての必須機能をビルドに対して確認します。未知の機能、1.1アーカイブでのレコードの欠落、または不正なレコード（誤った`format`、空または文字列でない機能リスト、不正なXML）は、ドキュメントを誤読する代わりに、対処可能な「MAD Designerをアップグレードしてください」エラーを生成します。1.0しか知らないリーダーは1.1アーカイブを拒否し、ビルドがサポートするよりも新しいヘッダーのマイナーバージョンは展開前に拒否されます。機能を必要としない通常のレポートは**1.0**のままで、requirementsメンバを持ちません——このレコードは追加であるため、コンテナの残りは変わりません。バージョン定数は`MAD/Source/MADConstants.m`の`MADFileFormatMajorVersion`、`MADFileFormatMinorVersion`、および`MADFileFormatCompositionMinorVersion`（両方の1.1機能に使用されます）で、機能名は同じく`MAD/Source/MADConstants.m`の`MADDocumentCapabilityQueryComposition`と`MADDocumentCapabilityMADQL`です。アーカイブは`MADArchiveManager.m`でレコードを書き込み、確認します。

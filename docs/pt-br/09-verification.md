@@ -28,6 +28,22 @@ os bytes permanecem inalterados), e o bit de checkpoint da §7.2 é testado pelo
 write`). O *modo reproduzível* do gravador — timestamp fixo dos membros, uid/gid 0 e percorrimento
 ordenado — é o que torna idênticos os documentos gerados em duas plataformas distintas; ele é opt-in, de modo que um
 arquivo comum continua registrando os metadados reais do sistema de arquivos, e não altera a versão do formato (o
-arquivo continua sendo v1 em ambos os casos). A §5 é a parte que ainda não possui uma fixture desse tipo hoje — os arquivos complementares são
+arquivo continua sendo v1 em ambos os casos).
+
+As fixtures de revisão 5 e do contêiner 1.1 são fixadas por `MAD/MADTests/MADQLDocumentPersistenceTests.m`
+e suas cópias idênticas para Linux e Windows. Elas cobrem a preservação na abertura e no salvamento das
+revisões 2/3/4 (nenhuma tabela de extensão, `user_version` inalterado, nenhuma regravação do arquivo);
+migração/gravação transacional de revisão 5 e reversão (incluindo recusa em modo somente leitura);
+recusas por marcador ausente/duplicado, tabela de extensão ausente, versão de formato/linguagem desconhecida,
+digest/raiz malformados e versões contraditórias; uma revisão acima do máximo legível
+recusada como não suportada; capacidades de `requirements.plist` no contêiner 1.1
+(`query-composition` e `madql-definition`), arquivos 1.0 comuns sem membro de requisitos,
+e recusa de capacidade desconhecida; ida e volta canônica, autoridade da estrutura e
+verificação de digest; decimais exatos, reutilização `WITH`/nó compartilhado, joins e parâmetros;
+preservação de alias/reordenação/predicado/layout na autoria; e falhas de publicação
+de atualização/validação de parâmetros. As fixtures de ciclo de vida em nível de processo
+`CLI/Tests/run-madql-document-tests.sh` e `CLI/Tests/run-modern-payroll-tests.py` acrescentam
+inspeção de contêiner/store, estabilidade de emissão/aplicação canônica e verificações de parâmetro/redação.
+A §5 é a parte que ainda não possui uma fixture desse tipo hoje — os arquivos complementares são
 descritos aqui com base em medições reais, e nenhum teste falha automaticamente caso essas medições deixem de ser
 verdadeiras.

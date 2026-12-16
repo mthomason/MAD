@@ -324,17 +324,21 @@ or byte-neutral on Linux; the Linux CI and Apple suites are the gates):
   document-format constants directly, so a process linking only Sqlite3 can still
   map a stored `driverID` to a type. (Phase 3b removed this guard — see §6c.)
 
-### 6b.3 The registry CLI (Stage 1 and Stage 2)
+### 6b.3 The registry CLI (Stage 1, Stage 2 and Stage 3C)
 
 `build.ps1` walks `CLI/Source` recursively (`Core/`, `Commands/`, `Credentials/`,
 `Output/`, `Authoring/`) and compiles every `.m` into `mad.exe`, so the binary
 carries the whole registry-based surface: standalone MADQL (`run`/`check`/`plan`
 and the `madql` aliases), `sources list|show|test|schema`, `demo`, the report
-operations, Stage 2 authoring (`create`, `madql save|emit|apply`, `layout`,
-`labels`, `sources capture|compare|check|apply`, `diff`, `compose init|check|build`),
-the `credentials` family, and the discovery commands. This is the current `master`
-surface (post-`v0.8.0`); the latest stable release `v0.8.0` predates Stage 1 and
-Stage 2. The build copies `CLI/Resources/Messages.json` to
+operations, Stage 2 and Stage 3C authoring (`create`, `madql save|emit|apply`,
+`check --for-save`, `layout`, `labels`, `sources capture|compare|check|apply`,
+`diff`, `compose init|check|build`), the `credentials` family, and the discovery
+commands. Modern candidate-2 programs persist at store revision 5 with container
+capability `madql-definition`; document `refresh`/`export` accept declared typed
+parameters and publish strict parameter-identity receipts, while legacy `MADQL 1;`
+programs keep the narrow editing profile. This is the current `master` surface
+(post-`v0.8.0`); the latest stable release `v0.8.0` predates Stage 1, Stage 2 and
+Stage 3C. The build copies `CLI/Resources/Messages.json` to
 `Resources/Messages.json` beside `mad.exe`; the CLI's default search finds it
 there, so `--locale`, `locales list` and the translated help work without an
 environment variable.
@@ -351,8 +355,10 @@ reports that a service map should be used.
 **Verification handoff.** Native Windows verification of a source revision is the
 workstation build: `Windows/Engine/build.ps1` builds the frameworks and `mad.exe`
 and runs the ported suites plus the smoke test, and the CLI process suites
-(`CLI/Tests/run-cli-tests.sh` and `CLI/Tests/run-authoring-tests.sh`) run against
-that binary as part of the same handoff. The hosted `.github/workflows/windows.yml`
+(`CLI/Tests/run-cli-tests.sh`, `run-authoring-tests.sh`,
+`run-madql-document-tests.sh`, and `run-modern-payroll-tests.py`) plus the
+`MADQLDocumentPersistenceTests` engine suite run against that binary as part of
+the same handoff. The hosted `.github/workflows/windows.yml`
 does not build the engine: it downloads the prebuilt `mad-windows-x64.zip` from
 the CI-only prerelease `ci-windows-engine-c24a3114`, built from clean merged commit
 `c24a3114e08192dd17fe9800e45f9c5584ab4607` (engine 9.1 r5487, serve protocol 2).
@@ -624,7 +630,7 @@ export time (§6l):
 * **`ViewerViewModel`** owns the page-size selection and its rendered lock (US Letter
   default, US Legal, A4), the zoom steps (0.25–4.0, 1.25×, 100% reset), previous/next
   navigation, the export-format catalogue, and the status line. The status line is the
-  Mac's: `Rendered N pages from M cached rows.` with its singular/plural grammar, green on
+  Mac's: `Rendered N pages from M report rows.` with its singular/plural grammar, green on
   success and red on failure. Selecting a paper size does not change the rendered report
   until the next refresh (the Mac's `selectedPaperType`/`renderedPaperType` split); the
   selection survives refresh, and the export uses the rendered paper.
@@ -655,7 +661,7 @@ as on the Mac, and the rows remain available through the CSV/JSON exports.
 **Tests.** `ViewerViewModelTests` (status grammar, format catalogue, page counting, zoom,
 navigation, print request), `ViewerSurfaceTests` (the workspace materialised on an STA
 thread — the toolbar, the seven formats, the page-size selector, the status colour and the
-page label), and `ViewerAcceptanceTests` against the engine (London → 5 pages / 76 cached
+page label), and `ViewerAcceptanceTests` against the engine (London → 5 pages / 76 report
 rows, page-size lock and persistence through A4 with the exported page box at 595 × 842,
 every export format with its extension and the PDF checked by its `%PDF-` signature, an
 export to a path with a space and a non-ASCII character, the exporting state set while the

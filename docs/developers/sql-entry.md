@@ -330,7 +330,15 @@ version has a barcode entity; BUGS.md).
 
 ### 8.2 Store versioning — new, small, and now required
 
-The portable store has no versioning today (`MADStore.m` carries no `user_version` pragma).
+> **Historical as-built note (superseded).** The following paragraph describes the
+> Phase A change before the migration landed. The portable store now records its revision
+> in `PRAGMA user_version`; the current ladder is revisions 1–5 (ordinary 2, composed 4,
+> modern MADQL definition 5) with reader-first refusal above `MADStoreMaximumReadableVersion`
+> and transactional migration/write-only revision-5 tables. See
+> [`03-store.html`](../03-store.html) §3.1 and the [MADQL specification](madql-spec.html)
+> §2.1.
+
+The portable store had no versioning before that phase (`MADStore.m` carried no `user_version` pragma).
 This phase adds the mechanism, deliberately minimal:
 
 * `MADStoreSchema` gains a version constant and an ordered list of migration steps. Today

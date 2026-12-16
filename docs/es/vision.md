@@ -36,8 +36,9 @@ El motor ya tiene las piezas que necesita una dirección más amplia:
 * **Composición** dentro del mismo documento: un documento `.mad` puede contener un grafo de
   informes —un **Resultado** más sus **orígenes**— donde cada nodo conserva su
   propia consulta, conexión, diseño y tabla materializada. El documento
-  declara la capacidad `query-composition`, y MAD Designer para macOS
-  y Windows crean y ven cada informe del grafo.
+  declara la capacidad `query-composition`, y un documento que contiene una
+  definición MADQL moderna de revisión 5 también declara `madql-definition`;
+  MAD Designer para macOS y Windows crean y ven cada informe del grafo.
 * Aplicaciones nativas para iOS y macOS, una aplicación nativa para Windows y el mismo
   motor ejecutándose sin interfaz gráfica en Linux y Windows mediante `mad serve` y la
   CLI `mad`.

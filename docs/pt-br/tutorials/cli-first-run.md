@@ -300,10 +300,16 @@ comportamento pretendido para um artefato versionado.
 - [O rascunho da interface da CLI](../developers/cli-spec.html) é o contrato futuro para a
   superfície adiada da Etapa 3: jobs, o shell e MCP.
 
-O branch `master` atual implementa a Etapa 1 e a autoria restrita da Etapa 2 — `madql
-save`, `emit` e `apply`, `layout`, migração de `sources`, `labels`, `compose` e `diff` —
-mas nenhuma versão com tag os inclui: a versão estável mais recente, v0.8.0, antecede as
-duas etapas. Jobs, o shell interativo e MCP permanecem na Etapa 3. Os comandos MADQL autônomos aceitam parâmetros em tempo de execução tipados por meio de `--param` e `--params`; os comandos do perfil de edição ainda os rejeitam. Fontes de rede gerenciadas usam `verify-full` por padrão, e toda atualização e
-exportação usa a mesma política gerenciada. Uma atualização de trabalho não salvo, ou de trabalho
+O branch `master` atual implementa a autoria das Etapas 1, 2 e 3C — `madql
+save`, `emit` e `apply` (persistência moderna de documentos MADQL na revisão 5 e o limite
+legado `MADQL 1;`), `check --for-save`, `layout`, migração de `sources`, `labels`,
+`compose` e `diff` — mas nenhuma versão com tag as inclui: a versão estável mais recente,
+v0.8.0, antecede essas etapas. Jobs, o shell interativo e MCP permanecem na Etapa 3.
+Os comandos MADQL autônomos e `mad refresh`/`mad export` para documentos MADQL modernos de
+revisão 5 aceitam parâmetros em tempo de execução tipados por meio de `--param NAME=JSON` e
+`--params FILE`; os valores são validados antes de conexões e nunca armazenados no
+documento, cache ou logs, enquanto os comandos de edição legados `MADQL 1;` ainda os rejeitam.
+Fontes de rede gerenciadas usam `verify-full` por padrão, e toda atualização e exportação usa a
+mesma política gerenciada. Uma atualização de trabalho não salvo, ou de trabalho
 com uma substituição temporária, é uma pré-visualização de sessão: ela não salva o documento nem substitui
 seu resultado publicado.

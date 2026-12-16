@@ -306,17 +306,21 @@ ou neutras em bytes no Linux; a CI Linux e as suítes Apple são os portões):
   constantes de formato de documento diretamente, para que um processo que vincule apenas Sqlite3 ainda possa
   mapear um `driverID` armazenado para um tipo. (A Fase 3b removeu essa proteção — veja §6c.)
 
-### 6b.3 A CLI baseada em registro (Etapa 1 e Etapa 2)
+### 6b.3 A CLI baseada em registro (Etapa 1, Etapa 2 e Etapa 3C)
 
 O `build.ps1` percorre `CLI/Source` recursivamente (`Core/`, `Commands/`, `Credentials/`,
 `Output/`, `Authoring/`) e compila cada `.m` em `mad.exe`, então o binário carrega toda a
 superfície baseada em registro: MADQL autônomo (`run`/`check`/`plan` e os aliases
 `madql`), `sources list|show|test|schema`, `demo`, as operações de relatório,
-autoria da Etapa 2 (`create`, `madql save|emit|apply`, `layout`, `labels`,
-`sources capture|compare|check|apply`, `diff`, `compose init|check|build`), a
-família `credentials` e os comandos de descoberta. Esta é a superfície atual do
-`master` (pós-`v0.8.0`); a versão estável mais recente `v0.8.0` é anterior à
-Etapa 1 e à Etapa 2. A compilação copia `CLI/Resources/Messages.json` para
+autoria da Etapa 2 e da Etapa 3C (`create`, `madql save|emit|apply`,
+`check --for-save`, `layout`, `labels`, `sources capture|compare|check|apply`,
+`diff`, `compose init|check|build`), a família `credentials` e os comandos de descoberta.
+Programas modernos candidato 2 persistem na revisão 5 do armazenamento com capacidade de
+contêiner `madql-definition`; `refresh`/`export` de documentos aceitam parâmetros tipados
+declarados e publicam recibos estritos de identidade de parâmetros, enquanto programas legados
+`MADQL 1;` mantêm o perfil de edição restrito. Esta é a superfície atual do `master`
+(pós-`v0.8.0`); a versão estável mais recente `v0.8.0` é anterior à Etapa 1, à Etapa 2 e à
+Etapa 3C. A compilação copia `CLI/Resources/Messages.json` para
 `Resources/Messages.json` ao lado de `mad.exe`; a busca padrão da CLI o encontra
 ali, então `--locale`, `locales list` e a ajuda traduzida funcionam sem uma
 variável de ambiente.
@@ -333,8 +337,10 @@ relata que um mapa de serviços deve ser usado.
 **Entrega de verificação.** A verificação nativa no Windows de uma revisão de código-fonte é
 a compilação na estação de trabalho: `Windows/Engine/build.ps1` compila os frameworks e o
 `mad.exe` e executa as suítes portadas mais o teste rápido, e as suítes de processos da CLI
-(`CLI/Tests/run-cli-tests.sh` e `CLI/Tests/run-authoring-tests.sh`) são executadas contra
-esse binário como parte da mesma entrega. O `.github/workflows/windows.yml` hospedado não
+(`CLI/Tests/run-cli-tests.sh`, `run-authoring-tests.sh`,
+`run-madql-document-tests.sh` e `run-modern-payroll-tests.py`) mais a suíte de engine
+`MADQLDocumentPersistenceTests` são executadas contra esse binário como parte da mesma entrega.
+O `.github/workflows/windows.yml` hospedado não
 compila a engine: ele baixa o `mad-windows-x64.zip` pré-compilado do pré-lançamento exclusivo
 da CI `ci-windows-engine-c24a3114`, construído a partir do commit mesclado limpo
 `c24a3114e08192dd17fe9800e45f9c5584ab4607` (engine 9.1 r5487, protocolo de serve 2). Antes
@@ -568,7 +574,7 @@ momento da exportação (§6l):
 * **`ViewerViewModel`** é dono da seleção de tamanho de papel e de seu bloqueio renderizado (US Letter
   padrão, US Legal, A4), dos passos de zoom (0,25–4,0, 1,25×, redefinição para 100%), da navegação
   anterior/próxima, do catálogo de formatos de exportação e da linha de status. A linha de status é a
-  do Mac: `Rendered N pages from M cached rows.` com sua gramática de singular/plural, verde em
+  do Mac: `Rendered N pages from M report rows.` com sua gramática de singular/plural, verde em
   sucesso e vermelha em falha. Selecionar um tamanho de papel não muda o relatório renderizado
   até a próxima atualização (a separação `selectedPaperType`/`renderedPaperType` do Mac); a
   seleção sobrevive à atualização, e a exportação usa o papel renderizado.
@@ -599,7 +605,7 @@ como no Mac, e as linhas permanecem disponíveis pelas exportações CSV/JSON.
 **Testes.** `ViewerViewModelTests` (gramática de status, catálogo de formatos, contagem de páginas, zoom,
 navegação, requisição de impressão), `ViewerSurfaceTests` (a área de trabalho materializada em uma thread
 STA — a barra de ferramentas, os sete formatos, o seletor de tamanho de papel, a cor do status e o
-rótulo de página) e `ViewerAcceptanceTests` contra a engine (London → 5 páginas / 76 linhas em cache,
+rótulo de página) e `ViewerAcceptanceTests` contra a engine (London → 5 páginas / 76 linhas do relatório,
 bloqueio de tamanho de papel e persistência através de A4 com a caixa de página exportada em 595 × 842,
 todo formato de exportação com sua extensão e o PDF verificado por sua assinatura `%PDF-`, uma
 exportação para um caminho com um espaço e um caractere não ASCII, o estado de exportação definido enquanto o

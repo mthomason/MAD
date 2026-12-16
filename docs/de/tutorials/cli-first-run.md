@@ -309,10 +309,17 @@ Sie es einmal aus. Ein zweiter Lauf scheitert an `--no-clobber`, statt das gepr�
 - [Der Entwurf der CLI-Schnittstelle](../developers/cli-spec.html) ist der zukünftige Vertrag
   für die zurückgestellten Stage-3-Oberflächen: Jobs, die Shell und MCP.
 
-Der aktuelle Branch `master` implementiert Stage 1 und die schmale Stage-2-Verfassung — `madql
-save`, `emit` und `apply`, `layout`, Quellenmigration, `labels`, `compose` und `diff` —, aber
-kein getaggtes Release enthält sie: Das jüngste stabile Release v0.8.0 liegt vor beiden Stages.
-Jobs, die interaktive Shell und MCP bleiben Stage 3. Eigenständige MADQL-Befehle akzeptieren typisierte Laufzeitparameter über `--param` und `--params`; Befehle des Bearbeitungsprofils weisen sie weiterhin zurück. Verwaltete Netzwerkquellen verwenden standardmäßig `verify-full`, und jede
-Aktualisierung und jeder Export verwendet dieselbe verwaltete Richtlinie. Eine Aktualisierung
-nicht gespeicherter oder vorübergehend überschriebener Arbeit ist eine Sitzungsvorschau: Sie
-speichert das Dokument nicht und ersetzt sein veröffentlichtes Ergebnis nicht.
+Der aktuelle Branch `master` implementiert Stage 1, Stage 2 und Stage 3C Autorierung — `madql
+save`, `emit` und `apply` (moderne Revision-5-MADQL-Dokumentpersistenz und die Grenze der
+alten Bearbeitung von `MADQL 1;`), `check --for-save`, `layout`, Quellenmigration, `labels`,
+`compose` und `diff` —, aber kein getaggtes Release enthält sie: Das jüngste stabile Release
+v0.8.0 liegt vor diesen Stages. Jobs, die interaktive Shell und MCP bleiben Stage 3.
+Eigenständige MADQL-Befehle und `mad refresh`/`mad export` für moderne
+Revision-5-MADQL-Dokumente akzeptieren typisierte Laufzeitparameter über `--param NAME=JSON`
+und `--params FILE`; Werte werden vor Verbindungen validiert und nie im Dokument, Cache oder
+in Logs gespeichert, während Befehle des alten Bearbeitungsprofils für `MADQL 1;` sie
+weiterhin zurückweisen. Verwaltete Netzwerkquellen verwenden standardmäßig `verify-full`, und
+jede Aktualisierung und jeder Export verwendet dieselbe verwaltete Richtlinie. Eine
+Aktualisierung nicht gespeicherter oder vorübergehend überschriebener Arbeit ist eine
+Sitzungsvorschau: Sie speichert das Dokument nicht und ersetzt sein veröffentlichtes
+Ergebnis nicht.

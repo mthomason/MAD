@@ -19,6 +19,8 @@ Core-Data-Modell ist `MAD/MAD.xcdatamodel`; alle seine Entitäten tragen das
 Präfix `Rptq` (`RptqDocument`, `RptqQuery`, `RptqDocumentElement`,
 `RptqDocumentSection`, …).
 
+Die ersten beiden unten beschriebenen Eigenschaften betreffen den historischen Core-Data-Speicher vor der Migration; aktuelle Dokumente verwenden den portablen Speicher in §3.1 (`docs/project/design/MAD_STORE_MIGRATION.md`).
+
 Zwei Eigenschaften dieses Speichers sind entscheidend für die Portabilität:
 
 1. **Er wird im WAL-Modus geschrieben.** `-wal` und `-shm` werden zusammen mit der
@@ -39,14 +41,29 @@ Seit der Speichermigration (`docs/project/design/MAD_STORE_MIGRATION.md`) lebt d
 Definition eines Dokuments in einem portablen SQLite-Speicher eigener Bauart.
 Sein Schema wird durch die handgepflegten `MADStoreSchema`-Deskriptoren
 (`MAD/Source/rptq/store/`) beschrieben, von `-createSchemaSQL` erzeugt und von
-`MADStoreTests` gegen das kompilierte Modell abgeglichen. Der Speicher führt
-seine Schemaversion in `PRAGMA user_version`: Version 1 ist das ausgelieferte
-Schema (fehlend oder 0), Version 2 ergänzt `RptqQuery.sqlSourceText` – das vom
-Benutzer eingefügte SQL, unverändert aufbewahrt (`docs/developers/sql-entry.md`
-§8) –, Version 3 ergänzt die Kompositionsfelder, und Version 4 ergänzt Layouts pro
-Knoten. `MADStore` wendet beim Öffnen die fehlenden Schritte an; jeder Deskriptor
-markiert die Revision, die ihn eingeführt hat, mit `introducedInVersion` in
-`MAD/Source/rptq/store/MADStoreSchema.m`.
+`MADStoreTests` gegen das kompilierte Modell abgeglichen. Der Speicher führt seine
+Schema-Revision in `PRAGMA user_version`; die Leiter ist:
+
+| Revision | Bedeutung |
+|---|---|
+| 1 (fehlend oder 0) | das Schema, wie es ausgeliefert wurde |
+| 2 (`MADStoreCurrentVersion`) | ergänzt `RptqQuery.sqlSourceText`, das vom Benutzer eingefügte SQL, unverändert aufbewahrt (`docs/developers/sql-entry.md` §8); gewöhnliche Berichte werden in dieser Revision geschrieben |
+| 3 | ergänzt Kompositionsfelder (`name`, `rootQuery`, `upstreamQuery`, `outputIndex`/`outputKey`) |
+| 4 (`MADStoreCompositionVersion`) | ergänzt Layout-Eigentum pro Knoten (`RptqDocumentSection.ownerQuery`); zusammengesetzte Dokumente werden in dieser Revision geschrieben |
+| 5 (`MADStoreMADQLVersion`) | ergänzt die strukturierte MADQL-Definitionserweiterung; ein Dokument mit einem modernen MADQL-Programm wird in dieser Revision geschrieben |
+
+`MADStoreMaximumReadableVersion` ist 5. `MADStore` liest `PRAGMA user_version` und
+verweigert einen Wert über 5 mit `MADStoreErrorUnsupportedVersion` vor Journalmodus-,
+Schemaerstellungs-, Extraktions- oder Migrationsschreibvorgängen. Revisionen 2–4
+öffnen sich genau wie zuvor und tragen keine Revision-5-Tabellen; Öffnen, Speichern,
+Validieren oder Aktualisieren eines Alt-Dokuments lässt dessen Revision und das
+Fehlen der Erweiterungstabellen unverändert. Revision 5 wird nur durch die explizite
+transaktionale MADQL-Migration bzw. -Schreibung (2→3→4→5 oder 4→5) erstellt; ein
+fehlgeschlagener Schreibvorgang oder eine schreibgeschützte Verbindung macht die
+Erweiterungstabellen und den Versionsstempel rückgängig. Kompositionsschreibvorgänge
+stempeln explizit Revision 4 und heben einen Alt-Speicher nie auf 5 oder senken eine
+vorhandene Revision 5. Jeder Deskriptor markiert die Revision, die ihn eingeführt hat,
+mit `introducedInVersion` in `MAD/Source/rptq/store/MADStoreSchema.m`.
 
 Die Komposition ergänzte in Revision 3:
 
@@ -61,7 +78,9 @@ Revision 4 ergänzt `RptqDocumentSection.ownerQuery`: Jede Abfrage kann eigene
 Layoutbereiche und -elemente besitzen, sodass jeder Bericht einer Komposition eigene
 Bänder und Feldbindungen hat. Ein Leser muss jeden Schritt bis zur `user_version`
 des Dokuments anwenden; ein älterer Leser verweigert ein neueres Dokument, statt ein
-Teil-Schema zu lesen.
+Teil-Schema zu lesen. Ein Revision-4-Speicher beansprucht nie die Revision-5-MADQL-Erweiterung, die er nicht trägt.
+
+**Revision 5: die strukturierte MADQL-Definition.** Ein aus einem modernen Kandidat-2-MADQL-Programm gespeichertes Dokument (`madql save`) wird in Revision 5 geschrieben. Die Erweiterung ergänzt normalisierte Tabellen unter dem Präfix `RptqMADQL`: `RptqMADQLProgram` (eine Markerzeile mit `formatVersion`, `languageVersion`, `definitionDigest`, `rootNodeID` und kanonischem Text), geordnete Zeilen `Source`, `Parameter`, `QueryNode`, `SelectItem`, `Relation`, `OrderKey` und `Output` sowie `Expression`/`ExpressionArgument`- und `NamePath`-Referenzzeilen. Die strukturierten Zeilen sind maßgeblich; kanonisches MADQL wird als regenerierbarer Sekundärtext aufbewahrt, dessen `sha256:`-Digest bei jedem Lesen geprüft wird. Ein Revision-5-Lesevorgang validiert die einzelne Programm-Markerzeile, das Format-/Sprachversionspaar (beide 1), den Digest, die Baum-Integrität, Referenzen, Brückenidentitäten und den kanonischen Text; eine fehlende, doppelte, unvollständige, unbekannt-versionierte oder nicht übereinstimmende Definition schlägt mit `MADStoreErrorInvalidMADQLDefinition` fehl und fällt nie auf den alten Abfragegraphen zurück. Keine Anmeldedaten, kein geheimes Material, keine Laufzeit-Parameterwerte, Voreinstellungen oder Ergebniszeilen werden in der Erweiterung gespeichert. Jeder Abfrageknoten hat eine stabile Brückenzeile `RptqQuery`, und jede öffentliche Ausgabe eine Brückenzeile `RptqQueryField` mit ihrer `outputKey`/`outputIndex`; Layoutelemente, Gruppen und Sortierungen binden weiterhin an diese stabilen Feldidentitäten. Nur-Layout-Speicherungen erhalten die vorhandenen Erweiterungszeilen, den Definitions-Digest und die Fähigkeit `madql-definition`; kompatible Bearbeitungen schreiben die validierten Erweiterungszeilen und den Digest des kanonischen Texts atomar neu und bewahren die fortbestehenden Brücken-/Layoutidentitäten sowie die Fähigkeit.
 
 Die Felder der Tabelle `RptqQuery`:
 
@@ -73,3 +92,5 @@ Die Felder der Tabelle `RptqQuery`:
 | `overrideText` | TEXT | |
 | `sqlSourceText` | TEXT | die zuletzt erfolgreich angewendete eingefügte Anweisung, unverändert; andernfalls NULL |
 | `inDatabase_identifier` | INTEGER | Fremdschlüssel auf `RptqDatabase` |
+
+Diese Spalten sind in Revision 5 unverändert: Brückenzeilen verwenden sie wie bisher. `sqlSourceText` bleibt die Herkunft einer eingefügten SQL-Eingabeanweisung und ist unabhängig von einer gespeicherten MADQL-Definition.

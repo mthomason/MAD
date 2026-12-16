@@ -278,6 +278,12 @@ printf 'balance: %s rows\n' "$rows"
 - [MADQL 规范](../developers/madql-spec.html)给出语法以及本地比较和聚合语义。
 - [CLI 接口草稿](../developers/cli-spec.html)是推迟的 Stage 3 接口面的向前契约：作业、shell 和 MCP。
 
-当前 `master` 分支实现 Stage 1 和有限的 Stage 2 编写——`madql save`、`emit` 和 `apply`、`layout`、`sources` 迁移、`labels`、`compose` 和 `diff`——但没有带标签的发布包含它们：最新稳定版本 v0.8.0 早于两个阶段。作业、交互式 shell 和 MCP 仍属于 Stage 3。独立 MADQL 命令通过 `--param` 和 `--params` 接受类型化运行时参数；编辑配置命令仍会拒绝它们。受管理的
-网络源默认使用 `verify-full`，每次刷新和导出都使用同一套受管理策略。对未保存或
+当前 `master` 分支实现 Stage 1、Stage 2 和 Stage 3C 编写——`madql save`、`emit` 和
+`apply`（现代修订版本 5 MADQL 文档持久化和旧版 `MADQL 1;` 边界）、`check --for-save`、
+`layout`、`sources` 迁移、`labels`、`compose` 和 `diff`——但没有带标签的发布包含它们：
+最新稳定版本 v0.8.0 早于这些阶段。作业、交互式 shell 和 MCP 仍属于 Stage 3。
+独立 MADQL 命令以及针对现代修订版本 5 MADQL 文档的 `mad refresh`/`mad export` 通过
+`--param NAME=JSON` 和 `--params FILE` 接受类型化运行时参数；值会在连接之前验证，
+并且绝不存储在文档、缓存或日志中，而旧版 `MADQL 1;` 编辑命令仍会拒绝它们。
+受管理的网络源默认使用 `verify-full`，每次刷新和导出都使用同一套受管理策略。对未保存或
 临时覆盖的工作进行刷新是会话预览：它不会保存文档，也不会替换其已发布的结果。

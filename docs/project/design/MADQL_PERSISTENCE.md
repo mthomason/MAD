@@ -1,13 +1,12 @@
 # MADQL document persistence and round-trip
 
-**Status:** internal design and Stage 3B/3B.1 findings record. It describes the
-current representable editing-profile subset, the gaps between the portable
-store and lossless candidate-2 MADQL persistence, a versioned store-extension
-and reader-first migration design, parameter persistence boundaries, the
-verified round-trip contract and corrections made in these stages, and the
-concrete schema, versioning and acceptance-test decisions the next
-implementation needs. It does not change the store format or the public CLI
-contract.
+**Status:** internal design and Stage 3B/3B.1 findings record, with the Stage 3C
+revision-5 implementation recorded in §7–9. Sections 1–5 describe the historical
+representable editing-profile subset, the gaps and the design analysis;
+§7–9 record the implemented schema, reader-first validation, canonical text,
+parameters, receipt identity and resolved decisions. The public CLI and format
+contracts are reconciled in `docs/developers/madql-spec.md`, `cli.md`,
+`cli-spec.md`, `02-container.md`, `03-store.md` and `07-normative.md`.
 
 **Baselines:** Stage 3B on `feat/madql-stage3b` at `31cfb8be4` (Stage 3A merged
 as `feat/madql-select`, PR #113); Stage 3B.1 persistence review on
@@ -451,6 +450,16 @@ recorded here for the primary agent/store owner.
 
 ## 6. What the next stage needs
 
+> **Stage 3C status note (2026-12-16):** items 1, 2, 3, 6 and 7 below were
+> implemented and recorded in §7–9 (revision-5 schema/validation, candidate-2
+> persistence and authoring, projection mode/stable field identity, verification
+> matrix, and public documentation reconciliation); item 4's parameter-bounded
+> execution, exact decimals, joins, grouping and nested/`WITH` scopes are
+> implemented for the supported candidate-2 constructs (see §8 for remaining
+> live-driver/performance verification). Item 5 (retirement of the legacy
+> `MADQL 1;` frontend) remains a future product decision. The text below is
+> retained as the Stage 3B.1 pre-implementation record.
+
 1. **Approve and implement the store revision change** in
    `MAD/Source/rptq/store/` (`MADStoreSchema`, `MADStore`, `RptqStoreContext`):
    separate composition/MADQL version constants, version-gated creation of
@@ -591,6 +600,10 @@ Known limitations re-verified in Stage 3B.1 (unchanged by these fixes):
   `EQUI`/`NATURAL`/`CROSS` emit refusal, complete-program apply, literal
   quoting and profile diagnostics). Reconciling public docs requires the
   localization updates and is not part of this internal record change.
+  **Stage 3C note (2026-12-16):** the public MADQL/CLI/format pages and all
+  five translations were reconciled to the implemented Stage 3C behavior;
+  the modern revision-5 path in §7 supersedes these legacy-profile limits
+  for modern candidate-2 documents.
 
 ## 7. Concrete schema, identity and versioning decisions for revision 5
 

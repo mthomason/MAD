@@ -15,9 +15,13 @@ páginas están organizadas por lo que quieres hacer.
 **¿Vas a contribuir?** Lee
 [`CONTRIBUTING.md`](https://github.com/mthomason/MAD/blob/master/CONTRIBUTING.md)
 para los requisitos previos, la línea base verde y las vías de primera tarea. **¿Un agente de IA?**
-Empieza por [`AGENTS.md`](https://github.com/mthomason/MAD/blob/master/AGENTS.md) y las dos
-habilidades del repositorio, [`mad-verify`](https://github.com/mthomason/MAD/blob/master/.claude/skills/mad-verify/SKILL.md)
-y [`mad-headless-port`](https://github.com/mthomason/MAD/blob/master/.claude/skills/mad-headless-port/SKILL.md).
+Empieza por [`AGENTS.md`](https://github.com/mthomason/MAD/blob/master/AGENTS.md) y las
+habilidades del repositorio en [`.claude/skills/`](https://github.com/mthomason/MAD/tree/master/.claude/skills):
+[`mad-verify`](https://github.com/mthomason/MAD/blob/master/.claude/skills/mad-verify/SKILL.md),
+[`mad-headless-port`](https://github.com/mthomason/MAD/blob/master/.claude/skills/mad-headless-port/SKILL.md),
+[`mad-performance`](https://github.com/mthomason/MAD/blob/master/.claude/skills/mad-performance/SKILL.md),
+[`mad-pr-workflow`](https://github.com/mthomason/MAD/blob/master/.claude/skills/mad-pr-workflow/SKILL.md), y
+[`mad-docs`](https://github.com/mthomason/MAD/blob/master/.claude/skills/mad-docs/SKILL.md).
 
 ## Integra el motor
 
@@ -91,22 +95,23 @@ es la prueba.
 ## Controla la CLI
 
 [La herramienta de línea de comandos `mad`](cli.html) es el mismo motor con verbos. El
-máster actual distribuye la Etapa 2: descubrimiento y automatización (`help`, `version`,
-`capabilities`, `contract`, `completion`, `doctor`, `formats`, `locales`); MADQL
-experimental (`run`/`check`/`plan` y los alias `madql`, más el perfil de edición de
-documentos existentes `madql save`/`emit`/`apply` y `check --for-save`, con sus estrechos
-límites de representabilidad); comandos de informe (`inspect`, `schema`, `describe`,
-`query`, `validate`, `refresh`, `result`, `export`, `write`); la familia `credentials`;
-autoría (`create`, `layout ...`, `labels ...`, `sources ...`, `compose ...`, `diff`);
-`demo`; y el protocolo JSON `serve`. La CLI se compila de forma nativa en macOS
+máster actual distribuye la Etapa 2 y la Etapa 3C: descubrimiento y automatización (`help`,
+`version`, `capabilities`, `contract`, `completion`, `doctor`, `formats`, `locales`); MADQL
+(`run`/`check`/`plan` y los alias `madql`, persistencia moderna de documentos candidato 2 en
+la revisión 5 mediante `madql save`/`emit`/`apply` y `check --for-save`, parámetros tipados
+en `refresh`/`export` independientes y de documento, y el límite de edición restante de
+`MADQL 1;` heredado); comandos de informe (`inspect`, `schema`, `describe`, `query`,
+`validate`, `refresh`, `result`, `export`, `write`); la familia `credentials`; autoría
+(`create`, `layout ...`, `labels ...`, `sources ...`, `compose ...`, `diff`); `demo`; y el
+protocolo JSON `serve`. La CLI se compila de forma nativa en macOS
 (`./Mac/build.sh --cli`), Linux (la imagen de ejecución) y Windows (`mad.exe`). [El
 tutorial de primera ejecución](../tutorials/cli-first-run.html) recorre desde `mad demo`
 hasta una unión de dos orígenes, una actualización de informe, una exportación fijada y un
 mapa de servicio.
 
 La última versión estable, `v0.8.0`, es anterior a estas adiciones de CLI de las Etapas
-1/2 y a MADQL; distribuye la CLI original de ocho comandos y el protocolo de composición de
-`serve`. El registro de diseño, el estado de los hitos, el trabajo restante de la Etapa 3
+1/2/3C y a MADQL; distribuye la CLI original de ocho comandos y el protocolo de composición
+de `serve`. El registro de diseño, el estado de los hitos, el trabajo restante de la Etapa 3
 (`job`, `shell`, `mcp`) y los adaptadores de plataforma propuestos están en
 [la interfaz de comandos `mad` (registro de diseño)](cli-spec.html).
 
@@ -157,7 +162,7 @@ xcodebuild test -workspace Reports.xcworkspace -scheme MADFoundation \
 El motor sin interfaz gráfica tiene sus propias compilaciones:
 
 * [Compilar el motor en Linux](build/linux.html) — `./Linux/build.sh`, la imagen de Docker,
-  los doce frameworks sin interfaz gráfica y sus suites (132 suites, 1 414 pruebas).
+  los doce frameworks sin interfaz gráfica y sus suites.
 * [Compilar el motor en Windows](build/windows.html) — la cadena de herramientas fijada de Clang y
   GNUstep y `Windows/Engine/build.ps1`.
 * [Portabilidad y la aplicación nativa de macOS](build/macos.html) — la auditoría de
@@ -185,11 +190,10 @@ El motor sin interfaz gráfica tiene sus propias compilaciones:
   cómo lo lee cada controlador y de dónde vienen las credenciales.
 * [Pegar SQL en el diseñador de consultas](sql-entry.html) — el subconjunto admitido,
   el analizador y la ruta de aplicación.
-* [MADQL (experimental)](madql-spec.html) — el lenguaje de consulta independiente
-  experimental y su gramática, además del perfil implementado de edición de documentos
-  existentes (`madql save`/`emit`/`apply`, `check --for-save`) con sus estrechos límites de
-  representabilidad y su corpus de ida y vuelta; la versión estable `v0.8.0` es anterior a
-  MADQL.
+* [MADQL](madql-spec.html) — los perfiles implementados de consulta independiente y de
+  documento de revisión 5: gramática, parámetros tipados, persistencia, emisión canónica,
+  aplicación con preservación de diseño y el límite restante de `MADQL 1;` heredado; la
+  versión estable `v0.8.0` es anterior a MADQL.
 * [La arquitectura de MADDataTable](architecture/data-table.html) — el
   clúster de clases de tabla de datos a través de los frameworks.
 * [La capa MADModel](architecture/model-layer.html) — el modelo de lectura del documento
@@ -215,9 +219,15 @@ imagen de contenedor desde este repositorio.
 ## Para agentes
 
 Un agente de IA debe empezar por
-[`AGENTS.md`](https://github.com/mthomason/MAD/blob/master/AGENTS.md), el mapa del repositorio y la puerta de aprobación. Sus dos habilidades son
+[`AGENTS.md`](https://github.com/mthomason/MAD/blob/master/AGENTS.md), el mapa del repositorio y la puerta de aprobación. Sus habilidades son
 [`mad-verify`](https://github.com/mthomason/MAD/blob/master/.claude/skills/mad-verify/SKILL.md),
-que dirige un cambio a la verificación más barata que puede pasar o fallar por él, y
+que dirige un cambio a la verificación más barata que puede pasar o fallar por él;
 [`mad-headless-port`](https://github.com/mthomason/MAD/blob/master/.claude/skills/mad-headless-port/SKILL.md),
-que porta un archivo fuente al motor sin interfaz gráfica. Las primeras tareas son las mismas
-vías humanas: una corrección de documentación, una prueba que fije un fallo o un exportador pequeño.
+que porta un archivo fuente al motor sin interfaz gráfica;
+[`mad-performance`](https://github.com/mthomason/MAD/blob/master/.claude/skills/mad-performance/SKILL.md),
+que protege el rendimiento medido;
+[`mad-pr-workflow`](https://github.com/mthomason/MAD/blob/master/.claude/skills/mad-pr-workflow/SKILL.md),
+que cubre el ciclo de vida de las PR y la evidencia; y
+[`mad-docs`](https://github.com/mthomason/MAD/blob/master/.claude/skills/mad-docs/SKILL.md),
+que mantiene la documentación, la localización y los registros. Las primeras tareas son las
+mismas que las vías humanas: una corrección de documentación, una prueba que fije un fallo o un exportador pequeño.

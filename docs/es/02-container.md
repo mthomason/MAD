@@ -64,23 +64,33 @@ protocolo de contenido adicional de `UIManagedDocument`.
 La versión se escribe como double (`MADocument.m:611`) y se lee como entero en
 las muestras. Los consumidores deberían aceptar cualquiera de las dos formas.
 
-### La cabecera de composición `1.1`
+### La cabecera de capacidades `1.1`
 
-Un documento compuesto escribe la versión de formato **1.1** en lugar de 1.0 y añade un
-miembro `requirements.plist` junto a `meta.plist`. El registro es un plist pequeño:
+Un documento compuesto, un documento que contiene una definición MADQL moderna (revisión 5) o
+un documento que requiere ambas escribe la versión de formato **1.1** en lugar de 1.0 y añade
+un miembro `requirements.plist` junto a `meta.plist`. El registro es un plist XML pequeño:
 
 ```xml
 {
   "format" => 1,
-  "requiredCapabilities" => ["query-composition"]
+  "requiredCapabilities" => ["query-composition", "madql-definition"]
 }
 ```
 
-Un lector comprueba cada capacidad requerida contra la compilación antes de abrir el almacén;
-una capacidad desconocida, un registro ausente o un registro mal formado produce un error
-accionable de «actualice MAD Designer» en lugar de leer mal el documento. Un informe normal
-permanece en **1.0** sin miembro de requisitos: el registro es una adición, así que el resto
-del contenedor no cambia. Las constantes de versión son
+Un documento enumera solo las capacidades que requiere: `query-composition` para un grafo de
+composición, `madql-definition` para una definición MADQL estructurada de revisión 5, o ambas
+cuando requiere las dos; una composición sin definición MADQL enumera solo `query-composition`.
+Un lector comprueba cada capacidad requerida contra la compilación antes de abrir el almacén y
+antes de instalar el documento extraído: una capacidad desconocida, un registro ausente en un
+archivo 1.1 o un registro mal formado (`format` incorrecto, una lista de capacidades vacía o
+con elementos que no son cadenas, o XML no válido) produce un error accionable de «actualice
+MAD Designer» en lugar de leer mal el documento. Un lector que solo conoce 1.0 rechaza un
+archivo 1.1, y una versión menor de la cabecera más nueva que la que admite la compilación se
+rechaza antes de la extracción. Un informe normal que no requiere ninguna capacidad permanece
+en **1.0** sin miembro de requisitos: el registro es una adición, así que el resto del
+contenedor no cambia. Las constantes de versión son
 `MADFileFormatMajorVersion`, `MADFileFormatMinorVersion` y
-`MADFileFormatCompositionMinorVersion` en `MAD/Source/MADConstants.m`; el archivo
+`MADFileFormatCompositionMinorVersion` (usada para ambas capacidades 1.1), y los nombres de
+capacidad son `MADDocumentCapabilityQueryComposition` y
+`MADDocumentCapabilityMADQL` en `MAD/Source/MADConstants.m`; el archivo
 escribe y comprueba el registro en `MADArchiveManager.m`.

@@ -269,11 +269,11 @@ printf '%s' "$PASSWORD" | mad refresh report.mad --user report_reader \
 | 表面 | 更改 | 原因 |
 | --- | --- | --- |
 | `.mad` 容器 | 无 | 连接在存储内；不添加或删除任何成员 |
-| 存储修订版 | 本契约无 | 字段已存在于修订版 1 和 2；`RptqQuery.name` 在修订版 3 中为组合而存在；组合文档已写入修订版 4 |
-| 能力 | 无 | 组合文档已在 `requirements.plist` 中声明 `query-composition`（`MAD/Source/MADArchiveManager.m:285`） |
+| 存储修订版 | 本契约无 | 字段已存在于修订版 1 和 2；`RptqQuery.name` 在修订版 3 中为组合而存在；组合文档已写入修订版 4；现代 MADQL 定义文档另行写入修订版 5 |
+| 能力 | 无 | 组合文档已在 `requirements.plist` 中声明 `query-composition`（`MAD/Source/MADArchiveManager.m`）；现代修订版本 5 MADQL 文档还声明 `madql-definition` |
 | 普通报表 | 无 | SQLite 读取规则就是已发布读取器的规则，且不要求昵称 |
 
-存储的兼容性规则是 `MADStoreSchema` 中的版本阶梯和 `MADStore.openWithError:` 中的门控（`MAD/Source/rptq/store/MADStore.m:112`）：读取器应用直到文档 `user_version` 的每个步骤，并拒绝比 `MADStoreMaximumReadableVersion` 更新的存储。普通报表保持在修订版 2；组合报表保持在修订版 4；`query-composition` 仍是唯一要求的能力。未来普通报表的昵称或驱动特定的非秘密值将是修订版 3 或以后的写入，不属于本契约，并且需要自己的兼容性决定。Windows 凭据键必须包含 SQL Server 实例，因此现有的命名实例条目会重新输入一次；这是运行时存储的更改，不是文档格式的更改。持久绑定是 `.mad` 之外的配置；它不添加任何文档字段。按报表路径限定取决于现有的文件标识；稳定的文档 UUID 将是格式更改，本契约不需要它。
+存储的兼容性规则是 `MADStoreSchema` 中的版本阶梯和 `MADStore.openWithError:` 中的门控（`MAD/Source/rptq/store/MADStore.m`）：读取器在任何写入之前拒绝比 `MADStoreMaximumReadableVersion` 更新的存储，并且只读取它理解的修订版本。普通报表保持在修订版 2；组合报表保持在修订版 4；现代 MADQL 定义文档写入修订版 5 并声明 `madql-definition`（组合时同时声明 `query-composition`）。`query-composition` 不再是唯一可能要求的能力。未来普通报表的昵称或驱动特定的非秘密值将是修订版 3 或以后的写入，不属于本契约，并且需要自己的兼容性决定。Windows 凭据键必须包含 SQL Server 实例，因此现有的命名实例条目会重新输入一次；这是运行时存储的更改，不是文档格式的更改。持久绑定是 `.mad` 之外的配置；它不添加任何文档字段。按报表路径限定取决于现有的文件标识；稳定的文档 UUID 将是格式更改，本契约不需要它。
 
 ## 4. 验收场景
 

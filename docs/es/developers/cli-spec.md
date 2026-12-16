@@ -7,20 +7,22 @@ lang: es-419
 
 # La interfaz del comando `mad` (borrador)
 
-**Estado (master, 2026-12-14).** El master actual (después de la versión v0.8.0) implementa la Etapa 1 y la Etapa 2 de la CLI, incluida la superficie de comandos basada en registro, credenciales y fijaciones de generación, MADQL independiente experimental (`run`/`check`/`plan` y los alias `madql`) y el perfil experimental de edición de documentos existentes (`madql save`/`emit`/`apply` y `check --for-save`) con sus estrechos límites de representabilidad. Los trabajos, el shell y MCP siguen en la Etapa 3; el adaptador de iOS sigue propuesto. La última versión pública estable, **v0.8.0** (etiqueta `v0.8.0`, motor 9.1 r5164), es anterior a estas adiciones de las Etapas 1/2 y a MADQL: distribuye los ocho comandos originales (`inspect`, `schema`, `query`, `refresh`, `export`, `write`, `serve`, `version`) y el protocolo de composición de `serve`, pero no los comandos de las Etapas 1/2, MADQL, la autoría de una sola ejecución ni la CLI nativa de macOS. La superficie de comandos, las opciones y la salida distribuidas se documentan en [`cli.md`](cli.html); el lenguaje MADQL y los límites de su perfil de edición están en [`madql-spec.md`](madql-spec.html). La tabla siguiente registra el estado de los hitos en el master; el texto de propuesta que sigue se conserva como registro de diseño, con las afirmaciones superadas marcadas en línea.
+**Estado (master, 2026-12-16).** El master actual (después de la versión v0.8.0) implementa la Etapa 1, la Etapa 2 y la Etapa 3C de la CLI, incluida la superficie de comandos basada en registro, credenciales y fijaciones de generación, MADQL independiente (`run`/`check`/`plan` y los alias `madql`), persistencia y autoría modernas de documentos MADQL de revisión 5 (`madql save`/`emit`/`apply` y `check --for-save`), la capacidad de contenedor `madql-definition`, parámetros tipados de documento en `refresh`/`export` e identidad de parámetros en el recibo versión 2. El perfil de edición heredado `MADQL 1;` sigue siendo el límite acotado de documentos existentes. Los trabajos, el shell y MCP siguen en la Etapa 3; el adaptador de iOS sigue propuesto. La última versión pública estable, **v0.8.0** (etiqueta `v0.8.0`, motor 9.1 r5164), es anterior a estas adiciones de las Etapas 1/2/3C y a MADQL: distribuye los ocho comandos originales (`inspect`, `schema`, `query`, `refresh`, `export`, `write`, `serve`, `version`) y el protocolo de composición de `serve`, pero no los comandos de las Etapas 1/2, MADQL, la autoría de una sola ejecución ni la CLI nativa de macOS. La superficie de comandos, las opciones y la salida distribuidas se documentan en [`cli.md`](cli.html); el lenguaje MADQL, la persistencia de revisión 5 y el límite heredado están en [`madql-spec.md`](madql-spec.html). La tabla siguiente registra el estado de los hitos en el master; el texto de propuesta que sigue se conserva como registro de diseño, con las afirmaciones superadas marcadas en línea.
 
 | Hito | Estado | Qué se distribuye en el master |
 |---|---|---|
 | M1a descubrimiento y operación | **Distribuido** | adiciones de `version`, JSON de `inspect`/`describe`/`query`/`refresh`/`result`, credenciales, fijaciones de `result` y generación |
-| M1b MADQL independiente | **Distribuido (experimental)** | `run`/`check`/`plan` (alias `madql`), `sources list/show/test/schema`, `demo` |
-| M1b texto de consulta de documentos existentes | **Distribuido (experimental)** | `madql emit`, `madql apply`, `madql save`, `check --for-save`; perfil de edición estrecho (véase [`cli.md`](cli.html) §3.12) |
+| M1b MADQL independiente | **Distribuido** | `run`/`check`/`plan` (alias `madql`), `sources list/show/test/schema`, `demo`; gramática candidato 2 y parámetros tipados |
+| M1b texto de consulta de documentos existentes | **Distribuido** | `madql emit`, `madql apply`, `madql save`, `check --for-save`; persistencia moderna de revisión 5 y perfil de edición estrecho heredado (véase [`cli.md`](cli.html) §3.12) |
 | M2 autoría por texto | **Distribuido** | `create`, `madql save/emit/apply`, `layout emit/init/check/apply/verify/preview/kinds`, `labels extract/check`, `sources capture/compare/check/apply`, `diff`, `compose init/check/build` |
 | M3 CLI nativa de macOS | **Distribuido** | `Mac/build.sh --cli`, `--install-cli DIR`, el binario en `MAD Designer.app` |
 | M3 adaptador de iOS | Propuesto | acción de documento de App Intent / Atajos (Etapa 3 o posterior) |
 | Credenciales | **Distribuido** | perfiles, vinculaciones, Llavero, Administrador de credenciales, Secret Service (Linux), mapas de servicio, entrada de un solo uso, fijación de extremo; `--credentials USER:PASS` en texto plano eliminado en el master |
-| Generaciones | **Distribuido** | recibo `generation.json`, `--generation`, `--cached`, `--max-age-seconds` |
-| Anulaciones de extremo en la actualización | **Distribuido** | `--source`/`--host`/`--port`/`--database` describen una conexión desechable; las credenciales guardadas siguen fallando cerrado ante una divergencia de extremo |
+| Generaciones | **Distribuido** | recibos `generation.json` versiones 1/2, `--generation`, `--cached`, `--max-age-seconds`; resumen de declaración de parámetros y huella de valor con clave para documentos MADQL parametrizados |
+| Anulaciones de extremo en la actualización | **Distribuido** | `--source`/`--host`/`--port`/`--database` describen una conexión desechable; `--param`/`--params` vinculan parámetros declarados en documentos MADQL modernos; las credenciales guardadas siguen fallando cerrado ante una divergencia de extremo |
 | Diseño, composición, trabajos, shell, MCP | **Parcialmente distribuido** | `layout`, `compose`, `labels`, `sources` y `diff` se distribuyen; `job`, `shell` y `mcp` son de la Etapa 3 |
+
+**Etapa 3C (implementada en el master).** Los programas MADQL modernos candidato 2 persisten en la revisión 5 del almacén con tablas normalizadas `RptqMADQL*`, texto canónico/resumen verificado e identidades de puente estables; los repositorios que los contienen declaran las capacidades de contenedor 1.1 `madql-definition` y `query-composition`. `madql save|emit|apply`, `check --for-save`, los parámetros de documento en `refresh`/`export` y las ramas MADQL de `describe`/`query`/`validate` están implementados. El perfil de edición heredado `MADQL 1;` no cambia y sigue siendo el límite acotado. Las generaciones parametrizadas usan el recibo versión 2; la publicación y las lecturas fijadas/en caché verifican el resumen de declaración y la huella de valor HMAC con clave sin almacenar valores de tiempo de ejecución en texto plano.
 
 Las mediciones de §1, §8 y §12 describen la línea base anterior a la Etapa 1 (`a84df882f`), cuyo `CLI/Source` es idéntico a la etiqueta estable `v0.8.0`. Donde dicen que no existen una CLI nativa de macOS, una ejecución MADQL independiente, salida JSON ni autoría de una sola ejecución, las sustituyen la tabla de estado anterior, las notas superadas en línea y [`cli.md`](cli.html). El texto de la propuesta no se reescribe.
 
@@ -84,11 +86,11 @@ del diseño. Ambos son independientes y pueden no coincidir: las filas de datos 
 Sales son `amount, id, label`, mientras que su tabla renderizada es `id, label, amount`. Este
 es el contrato distribuido, registrado en `CLI/Tests/run-sales-first-report-tests.sh`.
 `mad run` independiente sigue su orden explícito de salida, y `madql save` genera su diseño de
-tabla predeterminado en ese orden, mientras que el orden compilado de resultados del documento
-guardado sigue siendo su propio contrato (la hoja Sales es `amount, id, label` en el resultado
-de datos y `id, label, amount` en el diseño generado); hacer que el orden público de datos de
-una hoja guardada siga su proyección escrita sigue siendo trabajo futuro, no una reordenación
-solo de exportación.
+tabla predeterminado en ese orden. **Actualización de la Etapa 3C:** un documento moderno de
+revisión 5 persiste salidas públicas ordenadas explícitas, así que sus columnas de resultado
+siguen el orden de la proyección escrita; una hoja guardada heredada `MADQL 1;` sigue siendo
+`amount, id, label` como su orden compilado de campos activos mientras su diseño generado es
+`id, label, amount`.
 
 En la línea base, los códigos de salida estaban en [`MADCLI.h:13-20`](https://github.com/mthomason/MAD/blob/master/CLI/Source/MADCLI.h): 0 éxito,
 1 uso, 2 documento ilegible, 3 base de datos inalcanzable (solo los métodos de conexión de serve),
@@ -277,12 +279,19 @@ de `madql-spec.md` §7. El token de versión en un programa es del lenguaje, no 
 lleva tokens de lenguaje (`madql-standalone-1`, `madql-core-1`) junto a `madqlVersions`;
 `grammarProfiles` lo emite `mad capabilities --json`, no `version --json`. La recomendación de
 línea base de mantener el arreglo y añadir `madql-core-1` allí, en lugar de introducir un objeto
-`languages` separado, es lo que se distribuyó.
+`languages` separado, es lo que se distribuyó. **Etapa 3C:** el arreglo de capacidades también
+lleva `madql-definition` junto a `query-composition` cuando la compilación entiende documentos de
+revisión 5.
 
 **No objetivos.** Este borrador no añade un segundo lenguaje de consultas (MADQL está en el archivo
 complementario), un segundo compilador SQL (se reutiliza la ruta existente de `MADSQLParser`), un segundo modelo
 de diseño (`layout-model` es el modelo), un almacén de credenciales en el motor ni un motor de
-federación. No cambia el formato `.mad` ni la revisión del almacén.
+federación. No cambia el formato `.mad` ni la revisión del almacén. **Superado en la Etapa 3C:**
+el formato `.mad` y la revisión del almacén sí cambiaron para documentos MADQL modernos —
+contenedor 1.1 con capacidad `requirements.plist` `madql-definition` (junto a `query-composition`),
+revisión 5 del almacén con la extensión normalizada `RptqMADQL*` y recibo versión 2 para
+publicaciones parametrizadas. La oración original se conserva como declaración de alcance del
+borrador.
 
 ---
 
@@ -334,7 +343,12 @@ original; en particular la forma distribuida de `create` es
 `NEW (--empty | --driver TOKEN [connection])`, la familia de credenciales usa perfiles
 nativos/mapas de servicio y entrada de un solo uso (sin `--credentials-file` ni
 `--credentials USER:PASS`), y `madql save` requiere `--bindings` más una instantánea de esquema
-o un catálogo en vivo.
+o un catálogo en vivo. **Etapa 3C:** `madql save|emit|apply` aceptan programas modernos candidato 2
+y persisten/leen/actualizan documentos de revisión 5; `check --for-save` requiere `--bindings`
+más `--live` o `--snapshot` y valida tanto programas modernos como heredados; `refresh` y
+`export` en vivo aceptan `--param NAME=JSON` repetible y `--params FILE` para documentos MADQL
+modernos. `result` y las exportaciones en caché verifican los recibos de generación
+parametrizados contra los valores de parámetros efectivos del llamador.
 
 `mad madql run` es el flujo de trabajo independiente: ejecuta el programa contra orígenes
 vinculados por el llamador y devuelve un resultado tabular; no se requiere ningún `.mad`.
@@ -344,11 +358,13 @@ y estado circundante, y rechaza cambios estructurales (tabla, alias, unión o vi
 salida) con `E_UNSUPPORTED` (una proyección de hoja incompleta es `E_UNREPRESENTABLE`).
 `--against DOC` en `run` resuelve opcionalmente los nombres de origen a partir de los orígenes
 de un documento; no es obligatorio. **Superado en el master:** `madql save` se distribuye como
-el puente experimental de un programa independiente a un documento `.mad` nuevo dentro del
-mismo perfil de edición estrecho; requiere `--bindings` y una instantánea de esquema
-(`--snapshot`) o captura en vivo, rechaza formas fuera del perfil con `E_UNREPRESENTABLE`
-antes de escribir, y no reemplaza un destino existente (`E_CONFLICT`). El borrador original
-trataba `save` como un puente futuro; véase [`cli.md`](cli.html) §3.10–3.12 y
+el puente de un programa independiente a un documento `.mad` nuevo; los programas modernos
+candidato 2 persisten como documentos de revisión 5 con salidas públicas explícitas, expresiones,
+relaciones `WITH`, uniones, agrupación y parámetros, mientras que los programas heredados
+`MADQL 1;` conservan el perfil de edición estrecho. Requiere `--bindings` y una instantánea de
+esquema (`--snapshot`) o captura en vivo, rechaza formas no representables con
+`E_UNREPRESENTABLE` antes de escribir, y no reemplaza un destino existente (`E_CONFLICT`). El
+borrador original trataba `save` como un puente futuro; véase [`cli.md`](cli.html) §3.10–3.12 y
 [`madql-spec.md`](madql-spec.html).
 
 ### 3.1 Qué hace suficiente cada versión
@@ -392,19 +408,22 @@ composición. M3 añade el binario nativo de macOS (distribuido en el master) y 
 
 **Superado en el master:** las asignaciones anteriores están implementadas en la Etapa 1/2 salvo
 lo indicado; la columna «Trabajo nuevo del motor» registra lo que esperaba la propuesta, no el
-trabajo restante. El perfil de edición es compartido por `madql save`, `madql emit`,
+trabajo restante. El perfil de edición heredado es compartido por `madql save`, `madql emit`,
 `madql apply` y `check --for-save` en
 [`CLI/Source/Authoring/MADCLIEditingProfile.m`](https://github.com/mthomason/MAD/blob/master/CLI/Source/Authoring/MADCLIEditingProfile.m).
-El perfil distribuido es deliberadamente estrecho: una hoja lee una tabla y proyecta todos los
+El perfil heredado es deliberadamente estrecho: una hoja lee una tabla y proyecta todos los
 campos almacenados (con predicados opcionales y como máximo una ordenación); una consulta
 componedora une consultas almacenadas por igualdad, proyecta claves de salida con nombre y
 puede tener predicados y como máximo una ordenación. Agregados, `GROUP BY`, múltiples
-ordenaciones y hojas multitabla se rechazan con `E_UNREPRESENTABLE` antes de escribir ningún
-byte. `madql apply` reemplaza solo predicados y ordenación; los cambios estructurales se
-rechazan con `E_UNSUPPORTED` y las vinculaciones de campo ausentes con `E_BINDING`. Véase
-[`cli.md`](cli.html) §3.12 y [`madql-spec.md`](madql-spec.html). El trabajo de texto de
-consulta y texto de diseño sigue siendo la única superficie nueva sustancial del motor; todo lo
-demás es una proyección.
+ordenaciones, hojas multitabla y alias de salida de hoja se rechazan con `E_UNREPRESENTABLE`
+antes de escribir ningún byte. El `madql apply` heredado reemplaza solo predicados y ordenación;
+los cambios estructurales se rechazan con `E_UNSUPPORTED` y las vinculaciones de campo ausentes
+con `E_BINDING`. **Etapa 3C:** los programas modernos candidato 2 usan
+`MAD/Source/MADQL/MADQLDocumentPersistence`, `MADQLDocumentAuthoring` y
+`MADQLDocumentRefresh` con la extensión del almacén de revisión 5; `save` crea un documento de
+contenedor 1.1 de revisión 5, `emit` regenera texto canónico verificado contra el resumen
+almacenado, y `apply` preserva la identidad de diseño/campo para ediciones compatibles. Véase
+[`cli.md`](cli.html) §3.12 y [`madql-spec.md`](madql-spec.html).
 
 ---
 
@@ -616,7 +635,11 @@ intactas. «El comando tuvo éxito» no es prueba de que sobreviviera el conteni
 `mad madql emit`/`apply` y `mad layout emit` se distribuyeron en la Etapa 1/2; las opciones y
 envolturas distribuidas están en [`cli.md`](cli.html) §3.3 y §3.10. `madql apply --json` informa
 `path`, `bytes` y `queries`, no un informe detallado de cambios por nodo/campo; demuestre la
-conservación con comparaciones de `mad diff`, `madql emit` y `layout emit`.
+conservación con comparaciones de `mad diff`, `madql emit` y `layout emit`. **Etapa 3C:** los
+documentos modernos de revisión 5 admiten ediciones de alias y orden de proyección que preservan
+la identidad de campo/diseño; `madql emit` regenera texto canónico a partir de la estructura
+almacenada; y `describe`/`query`/`validate` informan `driver: "madql"` con salidas públicas o
+texto canónico.
 
 **Propuesto, M2.** `mad layout apply` hace que la mitad del diseño sea editable por texto; hasta entonces, la
 mitad del diseño es el `layout-model` de `serve` más sus mutaciones.
@@ -742,6 +765,13 @@ resultado publicado sin actualizar. **Superado en el master:** `mad result` y `m
 (o `--generation`) leen el resultado publicado sin conexión, y `refresh --json` informa tanto el
 intento como la generación `available` superviviente. Reabrir un documento también carga su
 caché publicada bajo la misma ruta; una copia en una ruta nueva no.
+**Etapa 3C:** la actualización en vivo de un documento MADQL moderno acepta `--param NAME=JSON`
+y `--params FILE` y valida los valores antes de las credenciales o conexiones. Una actualización
+parametrizada publica el recibo versión 2 con `parameterDeclarationDigest` y un
+`parameterValueFingerprint` con clave; `result`, `export --cached` y las lecturas fijadas
+verifican esas identidades contra los valores efectivos del llamador y fallan cerrados con
+`E_GENERATION` ante discrepancia o clave ausente. No se almacena ningún valor de parámetro de
+tiempo de ejecución en texto plano en el documento, la caché, el recibo ni los registros.
 
 **Propuesto, M1a — implementado en el master con una interfaz de credenciales distinta.**
 Las garantías del contrato (credenciales fuera del documento, vinculación de extremo, fallo
@@ -872,11 +902,17 @@ fuera del programa. Una vinculación ausente o no verificada es un fallo de vali
 6); un origen que no puede conectar o rechaza una credencial es un fallo de ejecución (salida
 4). `--against report.mad` resuelve opcionalmente los nombres a partir de los orígenes de un
 documento; el texto del programa no cambia. **Superado en el master:** `mad madql save` se
-distribuye como el puente experimental que guarda un programa en un documento `.mad` nuevo
-dentro del perfil de edición; requiere `--bindings` más una instantánea de esquema o captura en
+distribuye como el puente que guarda un programa en un documento `.mad` nuevo; los programas
+modernos candidato 2 persisten como documentos de revisión 5 con texto canónico/resumen
+verificado e identidades de puente, mientras que los programas heredados `MADQL 1;` conservan
+el perfil de edición. Requiere `--bindings` más una instantánea de esquema o captura en
 vivo, rechaza programas no representables con `E_UNREPRESENTABLE` y un destino existente con
-`E_CONFLICT`, y genera un diseño de tabla. Ya no es trabajo futuro; véase [`cli.md`](cli.html)
-§3.10–3.12 y [`madql-spec.md`](madql-spec.html).
+`E_CONFLICT`, y genera un diseño de tabla. Ya no es trabajo futuro;
+véase [`cli.md`](cli.html) §3.10–3.12 y [`madql-spec.md`](madql-spec.html). **Etapa 3C:**
+`refresh`/`export` independientes y de documento aceptan parámetros tipados declarados (`--param`
+`NAME=JSON`, `--params FILE`) validados antes de las conexiones; los documentos parametrizados
+usan el recibo de generación versión 2 con un resumen de declaración y una huella de valor HMAC
+con clave.
 
 **Resultado esperado.** El llamador recibe las columnas ordenadas del programa, filas tipificadas y un recuento
 de filas, no un informe renderizado:
@@ -900,13 +936,14 @@ tipificadas, recuento de filas).
 resultado es una tabla, no un `.mad`: `apply` es el flujo de trabajo de edición separado, que toma
 `--against BASE --out NEW` y preserva el diseño, los grupos, los orígenes y los metadatos de la base.
 
-**Estado.** Este flujo de trabajo y el perfil de edición de documentos existentes se
-distribuyeron ambos en el master (Etapa 1/2) como superficies experimentales: los programas
-independientes tienen proyección independiente del diseño y un ejecutor sin documento, mientras
-que el perfil de edición de documentos existentes es el subconjunto estrecho representable
-descrito en [`cli.md`](cli.html) §3.12 y [`madql-spec.md`](madql-spec.html). El párrafo de
-dependencia se conserva como el registro de planificación original; la secuencia de hitos de
-§10 por lo demás no cambia.
+**Estado.** Este flujo de trabajo y los perfiles de documento se distribuyeron en el master:
+los programas independientes tienen proyección independiente del diseño y un ejecutor sin
+documento; los programas modernos candidato 2 persisten como documentos de revisión 5 con filas
+de definición normalizadas, texto canónico/resumen, identidades de puente estables y parámetros
+tipados; el perfil de edición heredado `MADQL 1;` sigue siendo el subconjunto estrecho
+representable descrito en [`cli.md`](cli.html) §3.12 y [`madql-spec.md`](madql-spec.html). El
+párrafo de dependencia se conserva como el registro de planificación original; la secuencia de
+hitos de §10 por lo demás no cambia.
 
 ---
 
@@ -1002,11 +1039,16 @@ identidad distribuido y añade `appVersion`, `commandContractVersion` 2, `madqlV
 **`check --json` (implementado en el master).** `check` escribe una envoltura con `level`,
 `documentChecks`, `diagnostics`, `warnings`, `checksPerformed` y `checksPending`; con
 `--for-save` (que requiere `--snapshot FILE` o `--live`, y un `--bindings FILE` explícito) añade
-`saveable`, `saveDiagnostics` y `save-profile` a `checksPerformed`. La comprobación de
-representabilidad del perfil de guardado solo se evalúa con `--snapshot` (o captura repetida de
-instantáneas); con `--live` y sin instantánea, `--for-save` no la realiza y un programa con
-proyección parcial informa `saveable: true`. Cuando se evalúa, un programa no representable sale
-con 6, `E_UNREPRESENTABLE` y `saveable: false`. El ejemplo de la propuesta original era:
+`saveable`, `saveDiagnostics` y `save-profile` a `checksPerformed`. Para un programa moderno
+candidato 2, el verificador/vinculador compartido valida contra la instantánea suministrada (sin
+conexión; rechaza las opciones AUTH, `--live` y TLS) o el catálogo en vivo; un programa sin una
+tabla de origen física vinculada se rechaza con `E_UNREPRESENTABLE` (`missing_source`) y un
+programa no válido/no guardable sale con 6 y `saveable: false`. Para un programa heredado
+`MADQL 1;`, la comprobación de representabilidad del perfil de edición requiere un esquema
+capturado (una instantánea o captura en vivo) y se aplican las reglas estrechas anteriores; los
+`--param`/`--params` heredados se rechazan con `E_UNSUPPORTED`. `--live` y `--snapshot` son
+mutuamente excluyentes, y el modo instantánea es sin conexión. El ejemplo de la propuesta
+original era:
 
 ```json
 {"ok":true,"level":"graph","documentChecks":"pending","diagnostics":[]}
@@ -1048,7 +1090,11 @@ si el destino existe.
   `.mad-apply-<UUID>.mad`/`.mad-export-<UUID>.part`, este último usado por `export` antes de su
   paso de reemplazo) junto al destino en lugar de medio documento.
 - `mad madql apply` y `mad layout apply` no actualizan. El documento nuevo no tiene caché
-  hasta que se ejecuta `mad refresh`, porque la caché tiene como clave la ruta canónica.
+  hasta que se ejecuta `mad refresh`, porque la caché tiene como clave la ruta canónica. Para un
+  documento moderno de revisión 5, apply prepara el archivo nuevo, valida la relectura
+  (definición, texto canónico/resumen y consistencia de puente/diseño) y preserva la cabecera
+  1.1 del contenedor y el registro de requisitos; un guardado solo de diseño preserva la
+  extensión de revisión 5 y el resumen de definición.
 
 ### 5.5 Diagnósticos y códigos estables
 
@@ -1067,31 +1113,57 @@ código de diagnóstico es un cambio de versión de contrato; cambiar el signifi
 es un cambio incompatible. El mensaje humano es para una persona y puede cambiar. El código es
 para un script y no puede cambiar. Los secretos nunca aparecen en la salida.
 
+**Categorías de diagnóstico de la Etapa 3C.** Los fallos de integridad del almacén de revisión 5
+elevan `MADStoreErrorInvalidMADQLDefinition` en `MADStoreErrorDomain` con un `reason` en userInfo
+(`missing_program_marker`, `missing_extension_table`, `unsupported_format_version`,
+`unsupported_language_version`, `invalid_definition_digest`, `invalid_root_node`,
+`contradictory_store_version`, `secondary_text_mismatch`, `digest_mismatch`, errores de
+referencia colgante/ciclo/mapeo de puente); una revisión futura del almacén eleva
+`MADStoreErrorUnsupportedVersion`, y los fallos de capacidad del contenedor usan
+`MADFileFormatErrorDomain` (capacidad requerida ausente/mal formada/desconocida). Las superficies
+de CLI informan de fallos de parámetros como `E_BINDING` (`missing_parameter`,
+`unknown_parameter`, `duplicate_parameter`, `invalid_parameter_binding`), `E_TYPE`
+(`type_mismatch`, `null_not_allowed`) o `E_UNREPRESENTABLE` (`numeric_loss`, `integer_overflow`);
+los rechazos de diseño de apply moderno son `E_UNREPRESENTABLE` (`removed_field_referenced`,
+`incompatible_type_change`, `ambiguous_output_mapping`) con identificadores de elemento/grupo
+dependientes; los rechazos estructurales/de origen son `E_UNSUPPORTED` (`source_binding_change`,
+`structural_change`, `not_madql_document`); los fallos de recibo/identidad de parámetros son
+`E_GENERATION` y los fallos de definición obsoleta/antigüedad son `E_STALE`. Estas categorías no
+cambian los significados de códigos existentes.
+
 ---
 
 ## 6. Descubrimiento y salida legible por máquina
 
-**Distribuido en el master (Etapa 1/2).** La superficie de descubrimiento es:
+**Distribuido en el master (Etapa 1/2/3C).** La superficie de descubrimiento es:
 
 - `mad inspect [--json]`: datos del contenedor (formato, miembros, almacén, WAL, miniatura),
   tipo de documento (`standard`/`composed`), id de raíz, cada consulta con
   `isRoot`/`isComposing`/nombre/id, controlador, extremo no secreto y `endpointSHA256` de cada
   hoja, `inputs` y `outputKeys` de cada consulta componedora, recuentos de sección/elemento y
-  disponibilidad de caché. Nunca conecta; el diseño en sí se lee mediante
+  disponibilidad de caché. Para un documento MADQL de revisión 5 enumera las filas puente de
+  consulta almacenadas. Nunca conecta ni reescribe el archivo; el diseño en sí se lee mediante
   `describe`/`layout emit`.
 - `mad describe [NODE] [--query ID|--root] [--json]`: token de controlador, `columns` (`key`,
   `name`, `table`, `type`), `tables` (nombre y campos), `outputKeys` y metadatos de consulta. Sin
   selección se describe la consulta predeterminada/principal del documento; una hoja informa sus
-  propias tablas de esquema. Las formas `--query`/`--root` seleccionan un nodo explícitamente.
+  propias tablas de esquema. Un documento MADQL de revisión 5 informa `driver: "madql"` y las
+  salidas públicas ordenadas del nodo, omitiendo las tablas de salida sintéticas. Las formas `--query`/`--root` seleccionan un nodo explícitamente.
 - `mad query [NODE] [--query ID|--root] [--json]`: el SQL generado para una hoja (campos activos
   para la actualización por defecto, `mode: "refresh"`; la vista previa de 50 filas del diseñador
   con `--preview`, `mode: "preview"`), o `inputs`, `outputKeys` y `graph` de un nodo componedor
-  con `sql` vacío. El nodo seleccionado se informa en `query`.
+  con `sql` vacío. Para un documento MADQL de revisión 5 informa texto MADQL canónico y
+  `driver: "madql"` con el grafo de puente. El nodo seleccionado se informa en `query`.
 - `mad result [NODE] [--query ID|--root] [--json]`: el resultado publicado (`query`, `name`,
   `rowCount`, `columns`, `rows`, `generation`) sin conexión; `--summary` devuelve solo metadatos y
   columnas; se admiten `--limit`, `--offset`, `--columns`, `--format`, `--out`, `--vertical`,
   `--width`, `--no-clobber`, `--generation` y `--max-age-seconds`; un nodo no actualizado es
-  `E_NO_RESULT` (salida 4).
+  `E_NO_RESULT` (salida 4). La lectura en caché de un documento parametrizado verifica el resumen
+  de declaración y la huella de valor con clave del recibo de generación contra los valores
+  efectivos del llamador y falla cerrado ante discrepancia.
+- `mad validate [DOC] [--live] [--json]`: comprueba la integridad del documento; para un
+  documento MADQL de revisión 5 valida la definición almacenada (marcador, versión, resumen,
+  árbol, identidades de puente y texto canónico), y `--live` la vincula contra el catálogo.
 
 Esto es suficiente para que un agente responda «¿qué hay en este documento, qué puede hacer y qué
 produjo la última ejecución?» sin analizar prosa. Las envolturas y opciones distribuidas están
@@ -1109,8 +1181,8 @@ secciones, filas y texto resuelto previstos.
 
 **Estado en el master.** El grupo de diseño de `serve` permanece; el intercambio de diseño de una
 sola ejecución se distribuyó en la Etapa 1/2 como `mad layout
-emit|init|check|apply|verify|preview|kinds`. El perfil de edición y el modelo de diseño son
-exactos; los detalles y opciones están en [`cli.md`](cli.html) §3.10, y el modelo de diseño está
+emit|init|check|apply|verify|preview|kinds`. El modelo de diseño es
+exacto; los detalles y opciones están en [`cli.md`](cli.html) §3.10, y el modelo de diseño está
 implementado en
 [`CLI/Source/Authoring/MADCLILayoutInterchange.m`](https://github.com/mthomason/MAD/blob/master/CLI/Source/Authoring/MADCLILayoutInterchange.m).
 
@@ -1170,7 +1242,11 @@ semántica difiere de la propuesta original:
   `--if-match` fija el SHA-256 de la base y una discrepancia es `E_CONFLICT` (salida 7). Las
   consultas no relacionadas, los metadatos del documento, los esquemas capturados, las conexiones
   y el diseño del documento fuera de la consulta seleccionada quedan sin cambios. `layout apply`
-  no actualiza; el documento nuevo no tiene caché hasta actualizarse.
+  no actualiza; el documento nuevo no tiene caché hasta actualizarse. Para un documento MADQL de
+  revisión 5, los campos de diseño se vinculan solo a las identidades de salida públicas de la
+  raíz; un guardado solo de diseño preserva la extensión de revisión 5, el resumen de definición
+  y la capacidad `madql-definition`, y `madql apply` rechaza eliminar una salida referenciada por
+  el diseño o cambiar su tipo/escala con los identificadores de elemento/grupo dependientes.
 
 Esto es deliberadamente un par de comandos, no un comando por control del diseñador. Las nueve
 mutaciones de `serve` siguen siendo la API interactiva e incremental; `mad layout apply` es la
@@ -1276,7 +1352,11 @@ adaptador es M3 o posterior.
 **Estado en el master.** `CLI/Tests/contract-conformance.py` verifica envolturas JSON reales
 frente a los esquemas generados y los requisitos del analizador, y las suites de proceso de
 macOS/Linux/Windows ejecutan las pruebas de la CLI; la matriz completa entre plataformas
-siguiente sigue siendo un objetivo futuro de conformidad (Etapa 3 / iOS). Los códigos de salida
+siguiente sigue siendo un objetivo futuro de conformidad (Etapa 3 / iOS). La Etapa 3C añade
+cobertura de persistencia del motor (`MADQLDocumentPersistenceTests` en Apple/Linux/Windows) y
+fixtures de ciclo de vida de documentos modernos de CLI (`run-madql-document-tests.sh`,
+`run-modern-payroll-tests.py`); la paridad de controladores en vivo y el rendimiento físico de
+iOS siguen por verificar. Los códigos de salida
 numéricos de §5.2 ya están fijados.
 
 **Propuesto.** Una plataforma reclama un comando solo cuando ejecuta la misma revisión del motor y
@@ -1326,16 +1406,21 @@ vida pueda usar el texto sin lanzar un proceso de una sola ejecución. Recomenda
 solo después de que existan los verbos de una sola ejecución y el punto de entrada compartido
 del motor; es una proyección fina, no un segundo analizador. El master no expone esos métodos
 serve; el texto MADQL solo lo manejan los comandos de una sola ejecución.
+**Etapa 3C:** la persistencia MADQL de revisión 5, la autoría moderna y la identidad de
+parámetros de documento no se exponen como métodos nuevos de serve; serve abre documentos
+mediante su protocolo existente y las rutas de una sola ejecución/nativas poseen la ejecución
+MADQL moderna.
 
 ---
 
 ## 10. Hitos
 
-**Estado en el master.** M1a, M1b, M2 y la mitad de macOS de M3 están implementados en la
-Etapa 1/2; MADQL independiente y el perfil de edición de documentos existentes son
-experimentales, y el perfil de edición es estrecho (véase [`cli.md`](cli.html) §3.12). El
+**Estado en el master.** M1a, M1b, M2, la Etapa 3C y la mitad de macOS de M3 están implementados;
+MADQL independiente y la persistencia/parámetros modernos de documentos de revisión 5 se
+distribuyen en el master, mientras que el perfil de edición heredado `MADQL 1;` sigue siendo un
+límite acotado (véase [`cli.md`](cli.html) §3.12). El
 adaptador de iOS (M3) sigue propuesto; los trabajos, el shell y MCP siguen en la Etapa 3. La
-versión estable `v0.8.0` es anterior a M1a, M1b, M2 y a la CLI nativa de macOS. La tabla es el
+versión estable `v0.8.0` es anterior a M1a, M1b, M2, la Etapa 3C y a la CLI nativa de macOS. La tabla es el
 plan original.
 
 | Hito | Entregable | Qué desbloquea |
@@ -1352,17 +1437,19 @@ espere al diferenciador de grafos que MADQL requiere.
 
 **Diferencias con el plan en el master:** la familia de credenciales se distribuyó sin
 `--credentials-file` (en su lugar, perfiles nativos y mapas de servicio); `madql save` y
-`check --for-save` se distribuyeron de forma experimental con la superficie de autoría M2; también
-se añadieron `layout init/verify/preview/kinds`, `labels`, migración de `sources`, `compose
-init/check/build` y `diff`.
+`check --for-save` se distribuyeron con la superficie de autoría M2 y, en la Etapa 3C, persisten
+programas modernos candidato 2 como documentos de revisión 5 con capacidad de contenedor
+`madql-definition`; también se añadieron `layout init/verify/preview/kinds`, `labels`, migración
+de `sources`, `compose init/check/build` y `diff`; `refresh`/`export` de documento moderno
+aceptan parámetros tipados y publican identidades estrictas de recibo v2.
 
 **Nota de planificación histórica (superada en el master).** El objetivo aclarado de MADQL
 requería proyección independiente del diseño, un contrato de vinculación/autorización de origen
-y un ejecutor sin documento. Esos elementos están implementados de forma experimental en la
-Etapa 1/2: los programas independientes usan salidas explícitas, un archivo de vinculaciones,
-modos de credenciales y un ejecutor sin documento, mientras que el perfil de edición de
-documentos existentes sigue siendo el subconjunto estrecho representable. La secuencia
-M1a/M1b/M2/M3 por lo demás no cambia.
+y un ejecutor sin documento. Esos elementos están implementados: los programas independientes
+usan salidas explícitas, un archivo de vinculaciones, modos de credenciales y un ejecutor sin
+documento; los documentos modernos persisten salidas públicas y parámetros explícitos en la
+revisión 5; el perfil de edición heredado `MADQL 1;` sigue siendo el subconjunto estrecho
+representable. La secuencia M1a/M1b/M2/M3 por lo demás no cambia.
 
 ---
 
@@ -1383,8 +1470,10 @@ M1a/M1b/M2/M3 por lo demás no cambia.
    operación de la CLI/`serve`? Recomendación: creación fuera del núcleo 1 de MADQL; la CLI asigna
    ids, MADQL edita un grafo existente. `madql-spec.md` §8 mantiene esto abierto. **Estado en el
    master:** el lenguaje sigue sin una sentencia de creación de documentos; `mad madql save`
-   (Etapa 2) construye un `.mad` nuevo desde un programa independiente dentro del perfil de
-   edición cuando se aportan vinculaciones y una instantánea de esquema o un catálogo en vivo.
+   construye un `.mad` nuevo desde un programa independiente cuando se aportan vinculaciones y una
+   instantánea de esquema o un catálogo en vivo. **Etapa 3C:** los programas modernos candidato 2
+   persisten como documentos de revisión 5 con filas de definición normalizadas y diseño de tabla
+   generado; los programas heredados `MADQL 1;` permanecen en el perfil heredado estrecho.
 5. **Estado de actualización por nodo.** ¿`refresh --json` informa un recuento por nodo, o solo el
    recuento de la raíz y el origen fallido? Recomendación: recuento de la raíz más origen fallido en M1a;
    recuentos por nodo desde `result --query` hasta que el motor pueda informar éxito parcial.
@@ -1411,9 +1500,11 @@ M1a/M1b/M2/M3 por lo demás no cambia.
    las decisiones 13–15 de §8 de [`madql-spec.md`](madql-spec.html). Este borrador es responsable de la invocación,
    la envoltura de resultado y los códigos de salida; no elige el diseño de vinculación ni de almacenamiento.
    **Estado en el master:** `run`/`check`/`plan` independiente, el archivo de vinculaciones, los
-   modos de credenciales separados, el ejecutor sin documento y `madql save` están implementados
-   de forma experimental dentro del perfil de edición estrecho; las elecciones restantes de
-   vinculación/almacenamiento se registran en `madql-spec.md` §8.
+   modos de credenciales separados, el ejecutor sin documento y `madql save` están implementados.
+   **Resolución de la Etapa 3C:** los candidatos modernos persisten en la revisión 5 con salidas
+   explícitas, parámetros tipados e identidades de puente estables; el perfil heredado `MADQL 1;`
+   sigue siendo el límite acotado; los informes sin diseño y la retirada de lo heredado siguen
+   siendo decisiones futuras.
 
 ---
 
@@ -1470,7 +1561,7 @@ plataforma actuales se describen en [`cli.md`](cli.html) §4 y las páginas de c
 
 ### Referencias
 
-- [`docs/developers/cli.md`](cli.html) — la guía distribuida de la CLI (Etapa 2).
+- [`docs/developers/cli.md`](cli.html) — la guía distribuida de la CLI (Etapa 2 y Etapa 3C).
 - [`docs/developers/data-sources.md`](data-sources.html) — el contrato de origen,
   conexión y credenciales; los comandos de credenciales distribuidos del master están en
   [`cli.md`](cli.html) §3.4.
@@ -1492,9 +1583,9 @@ plataforma actuales se describen en [`cli.md`](cli.html) §4 y las páginas de c
   el analizador de registro actual, los comandos de informe, los comandos de autoría, el perfil
   de edición y el intercambio de diseño; [`CLI/Tests/run-authoring-tests.sh`](https://github.com/mthomason/MAD/blob/master/CLI/Tests/run-authoring-tests.sh)
   — las pruebas de proceso de autoría.
-- [`madql-spec.md`](madql-spec.html) — el lenguaje de consulta independiente experimental, su
-  gramática y el perfil implementado de edición de documentos existentes con sus estrechos
-  límites de representabilidad y corpus de ida y vuelta.
+- [`madql-spec.md`](madql-spec.html) — el lenguaje independiente candidato 2 implementado, su
+  gramática, la persistencia de documentos de revisión 5, los parámetros tipados y el límite de
+  edición heredado `MADQL 1;` con su corpus de ida y vuelta.
 
 ## Correcciones de la etapa 2.1 (master)
 
@@ -1502,5 +1593,13 @@ Estas correcciones registran el comportamiento del master actual; la versión es
 es anterior. Véase [`cli.md`](cli.html) §9 para las correcciones completas de promoción de
 guardado, mínimo de transporte, escala decimal y recuperación.
 
-Un guardado explícito de una vista previa completa la promociona mediante la transacción de recibo de generación cuando la definición no se editó después de la actualización, la vista previa no estaba limitada ni anulada, y «Guardar como» no cambia dónde se resuelve una fuente SQLite relativa. La respuesta del guardado añade `"promoted": true|false`; una publicación fallida conserva la vista previa e informa `promotionError`. Una actualización de serve puede repetir o reforzar la política de transporte con la que se abrió la sesión, pero un modo más débil, otro nombre de servidor u otro contenido de CA falla con `E_DENIED` antes de conectar. La escala decimal declarada de SQLite se conserva durante la ejecución y en las exportaciones CSV/texto.
+Un guardado explícito de una vista previa completa la promociona mediante la transacción de recibo de generación cuando la definición no se editó después de la actualización, la vista previa no estaba limitada ni anulada, «Guardar como» no cambia dónde se resuelve una fuente SQLite relativa, y (para un documento MADQL parametrizado) el resumen de definición, el resumen de declaración de parámetros, la huella de valor con clave y las identidades de origen coinciden todos con la definición y los parámetros guardados previstos. La respuesta del guardado añade `"promoted": true|false`; una publicación fallida conserva la vista previa e informa `promotionError`. Una actualización de serve puede repetir o reforzar la política de transporte con la que se abrió la sesión, pero un modo más débil, otro nombre de servidor u otro contenido de CA falla con `E_DENIED` antes de conectar. La escala decimal declarada de SQLite se conserva durante la ejecución y en las exportaciones CSV/texto.
+
+## Correcciones de la etapa 3C (master)
+
+Estas correcciones registran el comportamiento del master actual; la versión estable `v0.8.0` es anterior a ellas. Véase [`cli.md`](cli.html) y [`madql-spec.md`](madql-spec.html) para las interfaces distribuidas.
+
+Los documentos MADQL modernos candidato 2 persisten en la revisión 5 del almacén (`MADStoreMADQLVersion = 5`, `MADStoreMaximumReadableVersion = 5`, `MADQLDocumentFormatVersion = 1`, `MADQLDocumentLanguageVersion = 1`) con tablas normalizadas `RptqMADQL*`, texto canónico verificado por un resumen `sha256:`, filas puente estables de consulta/campo y capacidades de contenedor 1.1 `madql-definition` y `query-composition`. Las revisiones 2–4 siguen siendo legibles y sin cambios; la migración/escritura de revisión 5 es transaccional y con lectura previa, las capacidades desconocidas y los registros de requisitos ausentes o mal formados se rechazan antes de abrir el almacén, y las definiciones dañadas fallan con `MADStoreErrorInvalidMADQLDefinition` sin recurso de respaldo. `madql save|emit|apply`, `check --for-save` y `describe`/`query`/`validate` usan esta estructura; el perfil de edición heredado `MADQL 1;` sigue siendo el límite acotado.
+
+Los parámetros tipados los aceptan `run`/`check`/`plan` independientes y `refresh`/`export` de documento moderno (`--param NAME=JSON`, `--params FILE`), se validan antes de las credenciales, conexiones, publicación o creación de artefactos, y nunca se almacenan en `.mad`, cachés, recibos, telemetría ni registros. Las generaciones parametrizadas usan el recibo versión 2 con `parameterDeclarationDigest` y el objeto exacto `parameterValueFingerprint` `{"scheme":"MAD-PARAM-VALUES-V1","algorithm":"hmac-sha256","keyId":"<64 hex>","digest":"<64 hex>"}` calculado con una clave por caché de publicación almacenada fuera de documentos y recibos; una clave ausente/no coincidente, una versión de recibo incorrecta, una huella mal formada o un valor de parámetro cambiado falla cerrado con `E_GENERATION` y no puede reutilizar una generación anterior. Las lecturas en caché, las lecturas fijadas y la promoción de vistas previas de sesión verifican el resumen de definición, el resumen de declaración, la huella de valor y las identidades de origen. Los `DATE`/`DATETIME`/`MONEY` declarados de SQLite y `NUMERIC`/`DECIMAL` sin marcar conservan la asignación heredada `MADDataTypeNumber`; la semántica temporal/de moneda tipada requiere una migración versionada separada, y las predicaciones numéricas inseguras se rechazan.
 

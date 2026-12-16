@@ -162,7 +162,7 @@ lang: ja-JP
      - **目立つビジュアルディバイダ + セクション2（`2 · SELECTED ELEMENT INSPECTOR`）**: 4つのグループ化されたインスペクタカード（クロスセクション移動ポップアップ、**Duplicate**、**Delete**付きの**Element & Band Assignment**、静的テキスト、クエリフィールドバインディング、集計関数とスコープ、通貨フォーマット、バーコードオプション付きの**Content & Data Binding**、フォントファミリ／サイズ、太字／斜体／下線／取り消し線、水平／垂直配置、テキスト／背景色付きの**Typography & Appearance**、`X`、`Y`、`W`、`H`が`rect.origin`と`dropPoint`の両方で同期され、ボーダー、パディング、マージン付きの**Position, Size & Box Model**）。
 6. **MAD Viewerワークスペース（`MADMacViewerViewController`）:**
    - **上部ビューアツールバー（高さ`40pt`）**: **Page Size**ポップアップ（`MTPaper`標準用紙タイプ: `US Letter`、`US Legal`、`US Tabloid`、`A3`、`A4`、`A5`、`B4`、`B5`、`JIS B4`、`JIS B5`）、**Refresh**（`Cmd+R`）、**Zoom**コントロール（`-`、`100%`、`+`）、**Page Navigation**（`Previous`、`Page N of M`、`Next`）、**Print…**（`NSPrintOperation`経由の`Cmd+P`）、**Export…**（`Cmd+E`）。
-   - **フレーム付きページ分割プレビュー（`PDFView`）**: ローカルSQLiteテーブルキャッシュ（`MADDataTableFast`）から選択された用紙サイズでページ分割PDFページをレンダリングし、ページシャドウと下部ステータスバー（`statusBarView`）でレンダリングページ数、キャッシュ行数、用紙寸法を表示する。
+   - **フレーム付きページ分割プレビュー（`PDFView`）**: ローカルSQLiteテーブルキャッシュ（`MADDataTableFast`）から選択された用紙サイズでページ分割PDFページをレンダリングし、ページシャドウと下部ステータスバー（`statusBarView`）でレンダリングページ数、レポート行数、用紙寸法を表示する。
    - **マルチフォーマットエクスポート（`NSSavePanel`）**: 登録された7つのエクスポーターすべて（`PDF`、`HTML`、`HTML Flow`、`CSV`、`JSON`、`JSON Report`、`Plain Text`）をサポートするアクセサリフォーマットポップアップを設定し、保存パネルの許可ファイル拡張子を動的に更新する。
 
 ### Phase 4: ビルド、スモーク検証、GitHubリリースパッケージング（完了）

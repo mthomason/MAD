@@ -95,19 +95,19 @@ is the test.
 ## Drive the CLI
 
 [The `mad` command-line tool](cli.html) is the same engine with verbs. Current master
-ships Stage 2: discovery and automation (`help`, `version`, `capabilities`, `contract`,
-`completion`, `doctor`, `formats`, `locales`); experimental MADQL (`run`/`check`/`plan`
-and the `madql` aliases, plus the `madql save`/`emit`/`apply` existing-document editing
-profile and `check --for-save`, with its narrow representability limits); report commands
-(`inspect`, `schema`, `describe`, `query`, `validate`, `refresh`, `result`, `export`,
-`write`); the `credentials` family; authoring (`create`, `layout ...`, `labels ...`,
-`sources ...`, `compose ...`, `diff`); `demo`; and the `serve` JSON protocol. The CLI
-builds natively on macOS (`./Mac/build.sh --cli`), Linux (the runtime image) and Windows
-(`mad.exe`). [The first-run tutorial](../tutorials/cli-first-run.html) walks from
-`mad demo` through a two-source join, a report refresh, a pinned export and a
-service map.
+ships Stage 2 and Stage 3C: discovery and automation (`help`, `version`, `capabilities`,
+`contract`, `completion`, `doctor`, `formats`, `locales`); MADQL (`run`/`check`/`plan`
+and the `madql` aliases, modern candidate-2 document persistence at revision 5 through
+`madql save`/`emit`/`apply` and `check --for-save`, typed parameters on standalone and
+document `refresh`/`export`, and the remaining legacy `MADQL 1;` editing boundary); report
+commands (`inspect`, `schema`, `describe`, `query`, `validate`, `refresh`, `result`,
+`export`, `write`); the `credentials` family; authoring (`create`, `layout ...`,
+`labels ...`, `sources ...`, `compose ...`, `diff`); `demo`; and the `serve` JSON protocol.
+The CLI builds natively on macOS (`./Mac/build.sh --cli`), Linux (the runtime image) and
+Windows (`mad.exe`). [The first-run tutorial](../tutorials/cli-first-run.html) walks from
+`mad demo` through a two-source join, a report refresh, a pinned export and a service map.
 
-The latest stable release, `v0.8.0`, predates these Stage 1/2 CLI additions and MADQL;
+The latest stable release, `v0.8.0`, predates these Stage 1/2/3C CLI additions and MADQL;
 it ships the original eight-command CLI and the `serve` composition protocol. The design
 record, milestone status, remaining Stage 3 work (`job`, `shell`, `mcp`) and proposed
 platform adapters are in [the `mad` command interface (design record)](cli-spec.html).
@@ -159,7 +159,7 @@ xcodebuild test -workspace Reports.xcworkspace -scheme MADFoundation \
 The headless engine has its own builds:
 
 * [Building the engine on Linux](build/linux.html) — `./Linux/build.sh`, the Docker
-  image, the twelve headless frameworks, and their suites (132 suites, 1,414 tests).
+  image, the twelve headless frameworks, and their suites.
 * [Building the engine on Windows](build/windows.html) — the pinned Clang and
   GNUstep toolchain and `Windows/Engine/build.ps1`.
 * [Portability and the native macOS application](build/macos.html) — the
@@ -188,10 +188,10 @@ The headless engine has its own builds:
   stores, how each driver reads it, and where credentials come from.
 * [Pasting SQL into the query designer](sql-entry.html) — the supported subset,
   the parser, and the apply path.
-* [MADQL (experimental)](madql-spec.html) — the experimental standalone query language
-  and its grammar, plus the implemented existing-document editing profile (`madql
-  save`/`emit`/`apply`, `check --for-save`) with its narrow representability limits and
-  round-trip corpus; the stable `v0.8.0` release predates MADQL.
+* [MADQL](madql-spec.html) — the implemented standalone and revision-5 document query
+  profiles: grammar, typed parameters, persistence, canonical emission, layout-preserving
+  apply, and the remaining legacy `MADQL 1;` boundary; the stable `v0.8.0` release predates
+  MADQL.
 * [The MADDataTable architecture](architecture/data-table.html) — the data-table
   class cluster across the frameworks.
 * [The MADModel layer](architecture/model-layer.html) — the document read-model

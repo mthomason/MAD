@@ -63,23 +63,32 @@ document uses for a thumbnail: `MADocument.m:571-583` reads
 Version is written as a double (`MADocument.m:611`) and reads back as an integer in
 the samples. Consumers should accept either.
 
-### The `1.1` composition header
+### The `1.1` capability header
 
-A composed document writes format version **1.1** instead of 1.0 and adds a
-`requirements.plist` member beside `meta.plist`. The record is a small plist:
+A composed document, a document carrying a modern (revision-5) MADQL definition, or a
+document requiring both writes format version **1.1** instead of 1.0 and adds a
+`requirements.plist` member beside `meta.plist`. The record is a small XML plist:
 
 ```xml
 {
   "format" => 1,
-  "requiredCapabilities" => ["query-composition"]
+  "requiredCapabilities" => ["query-composition", "madql-definition"]
 }
 ```
 
-A reader checks every required capability against the build before opening the store;
-an unknown capability, a missing record, or a malformed record produces an actionable
-"upgrade MAD Designer" error rather than misreading the document. An ordinary report
-stays **1.0** with no requirements member — the record is an addition, so the rest of
-the container is unchanged. The version constants are
+A document lists only the capabilities it requires: `query-composition` for a composition
+graph, `madql-definition` for a structured revision-5 MADQL definition, or both when it
+requires both; a composition without a MADQL definition lists only `query-composition`.
+A reader checks every required capability against the build before opening the store and
+before installing the extracted document: an unknown capability, a missing record on a
+1.1 archive, or a malformed record (wrong `format`, an empty or non-string capability
+list, or invalid XML) produces an actionable "upgrade MAD Designer" error rather than
+misreading the document. A reader that knows only 1.0 refuses a 1.1 archive, and a header
+minor version newer than the build supports is refused before extraction. An ordinary
+report that requires no capability stays **1.0** with no requirements member — the record
+is an addition, so the rest of the container is unchanged. The version constants are
 `MADFileFormatMajorVersion`, `MADFileFormatMinorVersion`, and
-`MADFileFormatCompositionMinorVersion` in `MAD/Source/MADConstants.m`; the archive
-writes and checks the record in `MADArchiveManager.m`.
+`MADFileFormatCompositionMinorVersion` (used for both 1.1 capabilities), and the
+capability names are `MADDocumentCapabilityQueryComposition` and
+`MADDocumentCapabilityMADQL` in `MAD/Source/MADConstants.m`; the archive writes and
+checks the record in `MADArchiveManager.m`.

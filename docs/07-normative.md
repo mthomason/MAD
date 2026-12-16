@@ -45,7 +45,7 @@ that a checkpoint would fold into the main file.
 | Member | Required | Contents |
 |---|---|---|
 | `meta.plist` | yes | `generator`, `version` |
-| `requirements.plist` | for composed documents | `format`, `requiredCapabilities` (e.g. `query-composition`) |
+| `requirements.plist` | for documents declaring required capabilities (composition and/or modern MADQL definition) | `format`, `requiredCapabilities` (e.g. `query-composition`, `madql-definition`) |
 | `StoreContent/<name>` | yes | the document definition |
 | `StoreContent/<name>-wal` / `-shm` | no | present only when not checkpointed (header flag bit 0 = 0) |
 | `AdditionalContent/` | no | `thumbnail@2x.png` |
@@ -55,10 +55,18 @@ that a checkpoint would fold into the main file.
 - **v0** -- what ships today: no magic, possibly a WAL, `version` 1. Readers must
   accept it indefinitely; both sample documents are v0.
 - **v1.0** -- magic header, checkpointed store, `version` 1, new members as above.
-  An ordinary report is written at 1.0.
-- **v1.1** -- a composed document: the same header and members as v1.0, minor version
-  1, plus `requirements.plist`. A reader that knows only 1.0 refuses a 1.1 document
-  with an upgrade error instead of opening a store whose schema it cannot read.
+  An ordinary report with no required capability is written at 1.0 with no requirements
+  member.
+- **v1.1** -- a document that declares required capabilities: a composed document
+  (`query-composition`), a document whose store carries a revision-5 modern MADQL
+  definition (`madql-definition`), or a document requiring both. It has the same header
+  and members as v1.0, minor version 1, plus `requirements.plist` listing the required
+  capabilities. A reader checks every required capability before opening the store; an
+  unknown capability, or a missing or malformed record on a 1.1 document, is refused with
+  an upgrade/read error. A reader that knows only 1.0 refuses a 1.1 document with an
+  upgrade error instead of opening a store whose schema it cannot read.
 
-A writer emits v1 and `meta.plist` unchanged otherwise. A reader detects v0 by the
-absence of the magic.
+A writer emits v1 with minor 0 and no requirements member when the document requires no
+capability, and minor 1 with `requirements.plist` (an XML plist) listing exactly the
+capabilities it requires otherwise; it never emits `requirements.plist` without a required
+capability. `meta.plist` is unchanged. A reader detects v0 by the absence of the magic.

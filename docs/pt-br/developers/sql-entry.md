@@ -331,7 +331,15 @@ tem uma entidade de código de barras; BUGS.md).
 
 ### 8.2 Versionamento do armazenamento — novo, pequeno e agora obrigatório
 
-O armazenamento portátil não tem versionamento hoje (`MADStore.m` não carrega nenhum pragma `user_version`).
+> **Nota histórica de estado implementado (substituída).** O parágrafo a seguir descreve a
+> mudança da Fase A antes de a migração ser concluída. O armazenamento portátil agora registra sua revisão
+> em `PRAGMA user_version`; a escada atual são as revisões 1–5 (comuns 2, composição 4,
+> definição MADQL moderna 5) com recusa iniciada pelo leitor acima de `MADStoreMaximumReadableVersion`
+> e tabelas de revisão 5 somente de migração/gravação transacional. Veja
+> [`03-store.html`](../03-store.html) §3.1 e a [especificação MADQL](madql-spec.html)
+> §2.1.
+
+O armazenamento portátil não tinha versionamento antes dessa fase (`MADStore.m` não carregava nenhum pragma `user_version`).
 Esta fase adiciona o mecanismo, deliberadamente mínimo:
 
 * `MADStoreSchema` ganha uma constante de versão e uma lista ordenada de passos de migração. Hoje

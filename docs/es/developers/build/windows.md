@@ -308,17 +308,21 @@ o neutrales en bytes en Linux; la CI de Linux y las suites de Apple son las comp
   constantes del formato de documento directamente, para que un proceso que solo enlaza Sqlite3 todavía pueda
   asignar un `driverID` almacenado a un tipo. (La Fase 3b eliminó esta guarda — véase §6c.)
 
-### 6b.3 La CLI basada en el registro (Etapa 1 y Etapa 2)
+### 6b.3 La CLI basada en el registro (Etapa 1, Etapa 2 y Etapa 3C)
 
 `build.ps1` recorre `CLI/Source` de forma recursiva (`Core/`, `Commands/`, `Credentials/`,
 `Output/`, `Authoring/`) y compila cada `.m` en `mad.exe`, así que el binario lleva toda la
 superficie basada en el registro: MADQL independiente (`run`/`check`/`plan`
 y los alias `madql`), `sources list|show|test|schema`, `demo`, las operaciones de
-informe, autoría de la Etapa 2 (`create`, `madql save|emit|apply`, `layout`,
-`labels`, `sources capture|compare|check|apply`, `diff`, `compose init|check|build`),
-la familia `credentials` y los comandos de descubrimiento. Esta es la superficie
-actual de `master` (posterior a `v0.8.0`); la última versión estable `v0.8.0` es
-anterior a la Etapa 1 y a la Etapa 2. La compilación copia `CLI/Resources/Messages.json` a
+informe, autoría de la Etapa 2 y la Etapa 3C (`create`, `madql save|emit|apply`,
+`check --for-save`, `layout`, `labels`, `sources capture|compare|check|apply`,
+`diff`, `compose init|check|build`), la familia `credentials` y los comandos de
+descubrimiento. Los programas modernos candidato 2 persisten en la revisión 5 del almacén
+con la capacidad de contenedor `madql-definition`; `refresh`/`export` de documento aceptan
+parámetros tipados declarados y publican recibos de identidad de parámetros estrictos,
+mientras que los programas heredados `MADQL 1;` conservan el perfil de edición acotado.
+Esta es la superficie actual de `master` (posterior a `v0.8.0`); la última versión estable
+`v0.8.0` es anterior a la Etapa 1, la Etapa 2 y la Etapa 3C. La compilación copia `CLI/Resources/Messages.json` a
 `Resources/Messages.json` junto a `mad.exe`; la búsqueda predeterminada de la CLI lo encuentra
 allí, así que `--locale`, `locales list` y la ayuda traducida funcionan sin una
 variable de entorno.
@@ -335,8 +339,10 @@ informa que debe usarse un mapa de servicio.
 **Traspaso de verificación.** La verificación nativa de Windows de una revisión de código
 fuente es la compilación en la estación de trabajo: `Windows/Engine/build.ps1` compila los
 frameworks y `mad.exe` y ejecuta las suites portadas más la prueba de humo, y las suites de
-procesos de la CLI (`CLI/Tests/run-cli-tests.sh` y `CLI/Tests/run-authoring-tests.sh`)
-se ejecutan contra ese binario como parte del mismo traspaso. El flujo de trabajo alojado
+procesos de la CLI (`CLI/Tests/run-cli-tests.sh`, `run-authoring-tests.sh`,
+`run-madql-document-tests.sh` y `run-modern-payroll-tests.py`) más la suite de motor
+`MADQLDocumentPersistenceTests` se ejecutan contra ese binario como parte del mismo
+traspaso. El flujo de trabajo alojado
 `.github/workflows/windows.yml` no compila el motor: descarga el `mad-windows-x64.zip`
 precompilado de la versión preliminar exclusiva de CI `ci-windows-engine-c24a3114`,
 compilada a partir del commit fusionado limpio `c24a3114e08192dd17fe9800e45f9c5584ab4607`
@@ -572,7 +578,7 @@ exportar (§6l):
 * **`ViewerViewModel`** posee la selección de tamaño de página y su bloqueo renderizado (US Letter
   predeterminado, US Legal, A4), los pasos de zoom (0.25–4.0, 1.25×, restablecimiento a 100%), la navegación
   anterior/siguiente, el catálogo de formatos de exportación, y la línea de estado. La línea de estado es la
-  del Mac: `Rendered N pages from M cached rows.` con su gramática singular/plural, verde en
+  del Mac: `Rendered N pages from M report rows.` con su gramática singular/plural, verde en
   éxito y roja en fallo. Seleccionar un tamaño de papel no cambia el informe renderizado
   hasta la siguiente actualización (la división `selectedPaperType`/`renderedPaperType` del Mac); la
   selección sobrevive a la actualización, y la exportación usa el papel renderizado.
@@ -604,7 +610,7 @@ como en el Mac, y las filas siguen disponibles mediante las exportaciones CSV/JS
 navegación, petición de impresión), `ViewerSurfaceTests` (el espacio de trabajo materializado en un hilo
 STA — la barra de herramientas, los siete formatos, el selector de tamaño de página, el color de estado y la
 etiqueta de página), y `ViewerAcceptanceTests` contra el motor (London → 5 páginas / 76 filas
-en caché, bloqueo de tamaño de página y persistencia a través de A4 con la caja de página exportada en 595 × 842,
+del informe, bloqueo de tamaño de página y persistencia a través de A4 con la caja de página exportada en 595 × 842,
 cada formato de exportación con su extensión y el PDF comprobado por su firma `%PDF-`, una
 exportación a una ruta con un espacio y un carácter no ASCII, el estado de exportación establecido mientras se
 escribe el PDF y limpiado después, y el cambio de tamaño de papel A4 → Legal → Letter llegando a

@@ -91,6 +91,14 @@ Remaining open or refused behavior (not claimed complete by this branch):
   `NUMERIC`/`DECIMAL` families) is deliberately unchanged; characterization and
   the decision to require a separate versioned migration for typed temporal/
   currency semantics are recorded in `MADQL_PERSISTENCE.md` §7.2a/§9.
+- Precise code mapping clarification for the §2 table: only an empty declared
+  type or one containing `BLOB` takes the `MADDataTypeBlob` branch; every other
+  declared type that matches none of the int/char/clob/text/real/floa/doub or
+  `MAD_DECIMAL` markers (including `DATE`, `DATETIME`, `TIME`, `TIMESTAMP`,
+  `MONEY`, `NUMERIC`, `DECIMAL` without the marker, and `NUMERIC(p,s)`) falls
+  through to `MADDataTypeNumber` (with declared scale preserved where parsed).
+  The §2 table's "empty/unknown" row refers to the typeless/empty and heterogeneous
+  `BLOB` cases, not to non-empty date/currency spellings.
 
 ## 2. Legacy mappings that cannot change in place
 

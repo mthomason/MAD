@@ -3,7 +3,11 @@
 **Status:** implemented in `MADOperationRefresh.m`, `MADDocumentDataProtocol.h`,
 `MADocument.m`, `MADHeadlessDocument.m` and `MADRefreshTelemetry.{h,m}`.
 This record states the contract the refresh operations expose and the rules
-the Viewer, CLI, tests and harness rely on.
+the Viewer, CLI, tests and harness rely on. Stage 3C notes on shared
+publication locks/pins, strict receipts and parameter identity are recorded in
+§6; the CLI receipt and publication implementation remains the
+`MADCLIGenerations`/`MADCLIPublication` layer (or the shared publication service
+once its integration lands).
 
 ## 1. One commit point
 
@@ -124,3 +128,44 @@ Collected while the refresh runs, from executed source fetches only:
 * Publication failure: the publication error (plus any cleanup error after it)
   in `errors`, `G1` and its node results/telemetry unchanged, staged files
   removed, retry can publish `G2`.
+
+## 6. Stage 3C publication identity, receipts and parameters
+
+The engine refresh contract above is unchanged for ordinary, composed and
+revision-5 MADQL documents; MADQL document refresh executes the stored definition
+and stages/publishes through the same result and telemetry contract. The shared
+publication layer (being integrated concurrently) adds durable pins, staging
+locks and namespace canonicalization while preserving the documented guard
+rules. At the receipt/identity level:
+
+* **Receipt versions.** Unparameterized documents emit and read receipt
+  **version 1** for compatibility. A document that declares parameters uses
+  receipt **version 2** (§7.3 of `MADQL_PERSISTENCE.md`):
+  `parameterDeclarationDigest` is the lowercase 64-hex SHA-256 over canonical
+  declaration rows (order, decoded name, type/precision/scale/nullability), and
+  `parameterValueFingerprint` is the exact object
+  `{"scheme":"MAD-PARAM-VALUES-V1","algorithm":"hmac-sha256","keyId":"<64 hex>","digest":"<64 hex>"}`.
+  The digest is HMAC-SHA256 over a domain-separated, length-prefixed encoding of
+  declaration identity and the canonical typed value (preserving NULL vs empty
+  string, zero vs false, decimal scale and temporal distinctions). The HMAC key
+  is a random 32-byte per-publication-cache secret stored outside documents and
+  receipts; only its SHA-256 `keyId` is recorded. No plaintext runtime parameter
+  value is stored in `.mad`, recovery snapshots, publication caches, receipts,
+  telemetry or logs.
+* **Verification.** Cached reads/exports (`result`, `export --cached`, serve
+  node results, reviewed-result pins) pass the caller's effective parameter
+  values into verification and recompute the declaration digest and keyed
+  fingerprint; a missing/mismatched key, malformed/unknown-scheme fingerprint,
+  unknown receipt version, or version-1 receipt read against a parameterized
+  document fails closed with `E_GENERATION` and an actionable refresh message.
+  A changed parameter value therefore cannot reuse or silently publish an earlier
+  generation.
+* **Preview promotion.** A parameterized session preview is not a verified
+  publication of the saved document until the definition digest, parameter
+  declaration digest, value fingerprint and source identities all match the
+  intended saved definition and parameters; otherwise the save succeeds without
+  promoting the preview and a refresh is required.
+* **Cleanup and locking.** Shared lock/staging, retained-map ownership, strict
+  receipt validation and prune rules keep the guarantee that a failed or
+  interrupted publication leaves the previous valid generation intact; exact
+  test outcomes belong to the Stage 3C evidence record, not this design note.

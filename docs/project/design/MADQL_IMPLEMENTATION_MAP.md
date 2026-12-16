@@ -1,19 +1,25 @@
 # MADQL implementation map — current master inventory
 
 **Status:** internal implementation inventory, maintained with the code. Internal
-records are excluded from the published site. The Stage 3B working-tree changes
-are recorded in `MADQL_STAGE3B.md`; this map describes the implemented surface.
+records are excluded from the published site. The Stage 3A/3B/3B.1/3C design
+records are `MADQL_STAGE3A.md`, `MADQL_STAGE3B.md`, `MADQL_STAGE3B1.md` and
+`MADQL_PERSISTENCE.md`; this map describes the implemented surface on current
+master.
 
-**Baseline:** master at `48fee6cc0` (PR #113 merged, 2026-12-15) with the Stage 3B
-feature branch (`feat/madql-stage3b`) applied.
+**Baseline:** master at `729d46343` (PR #114 merged, Stage 3B) plus the Stage 3C
+branch state at `96be3ab24` (revision-5 persistence, modern CLI, tests and
+persistence design record).
 
 ## Scope and status
 
-- **Experimental standalone MADQL** lives in `MAD/Source/MADQL/` and backs
+- **Standalone candidate-2 MADQL** lives in `MAD/Source/MADQL/` and backs
   `mad run`, `mad check` and `mad plan` (aliases `madql run|check|plan`). It
-  parses `MADQL 1;` programs over caller-bound sources and executes them into a
-  typed `MADQueryResult` through a temporary SQLite workspace. It does not write
-  a document or a report cache.
+  parses the modern `SELECT`/`WITH`/`PARAMETER` statement model
+  (`MADQLStatement.*`, `MADQLBinding.*`, `MADQLCheck.*`, `MADQLExecutor.*`,
+  `MADQueryResult.*`) over caller-bound sources and executes it into a typed
+  `MADQueryResult` through a private SQLite workspace. It does not write a
+  document or a report cache. The historical `MADQLProgram.*` AST/parser is
+  retained only for the legacy editing profile.
 - **Revision-5 MADQL document persistence (Stage 3C)** lives in
   `MAD/Source/MADQL/MADQLDocumentPersistence.{h,m}`,
   `MADQLDocumentAuthoring.{h,m}` and `MADQLDocumentRefresh.{h,m}` with the
@@ -39,33 +45,51 @@ feature branch (`feat/madql-stage3b`) applied.
   `next_release: 0.8.1`. Tag `v0.8.0` (commit `438ceb94e`, 2026-11-28) is the
   composition-report release and contains neither `MAD/Source/MADQL/` nor
   `CLI/Source/Authoring/`; both entered master after v0.8.0. Do not describe
-  v0.8.0 as shipping standalone MADQL or the editing profile.
-- **Naming and compatibility:** the forthcoming language will simply be called
-  MADQL. It need not preserve backward compatibility with the experimental
-  `MADQL 1;` query text. Existing `.mad` documents, the portable store and the
-  runtime/CLI/serve contracts remain protected (§10).
-- **Documentation alignment:** the public `docs/developers/madql-spec.md` and
-  CLI documentation are reconciled to the implementation described here by the
-  2026-12-14 maintenance update; this map follows the code at the baseline and
-  records the implementation boundaries, not a new language design.
+  v0.8.0 as shipping standalone MADQL, revision-5 persistence or the editing
+  profile.
+- **Naming and compatibility:** the language is called MADQL. Modern
+  candidate-2 syntax has no `MADQL 1;` compatibility commitment; existing
+  revision 2–4 `.mad` documents, the portable store and the runtime/CLI/serve
+  contracts remain protected (§10). The `MADQL 1;` legacy frontend remains the
+  temporary editing boundary.
+- **Documentation alignment:** the public `docs/developers/madql-spec.md`, CLI
+  pages, format chapters and their five translations were reconciled to the
+  Stage 3C implementation in the 2026-12-16 docs/localization pass; this map
+  follows the code and records implementation boundaries, not a new language
+  design.
 
-Stage 3C additions (branch `feat/madql-stage3c`, not released in 0.8.0):
+Stage 3C additions (on `feat/madql-stage3c`, not released in 0.8.0):
 
 - Store revision 5 (`MADStoreMADQLVersion = 5`, `MADStoreMaximumReadableVersion
   = 5`) with normalized `RptqMADQLProgram/Source/Parameter/QueryNode/SelectItem/
   Relation/Expression/ExpressionArgument/NamePath/OrderKey/Output` tables,
   created only by the explicit transactional migration/write path. Revision
-  2–4 documents remain untouched on open/read and never gain extension tables.
+  2–4 documents remain untouched on open/read and never gain extension tables;
+  revision-5 reads validate marker/version/digest/structure/bridge/canonical
+  text and refuse rather than fall back to the legacy query graph.
 - Archive container header 1.1 and `requirements.plist` capability
   `madql-definition` (`MADDocumentCapabilityMADQL`) alongside
-  `query-composition` when applicable; unknown capabilities refuse before
-  extraction. Structured rows are authoritative; regenerated canonical text and
-  `sha256:` digest are secondary and verified on every read.
+  `query-composition` when applicable; unknown/missing/malformed capability
+  records are refused before opening/installing the store. Structured rows are
+  authoritative; regenerated canonical text and `sha256:` digest are secondary
+  and verified on every read.
 - Modern CLI document path: `check --for-save` save-profile, `madql save`,
-  `emit`, `apply` (semantic output matching, alias/order/predicate edits,
-  refusal of destructive/type changes with dependent element IDs, no-clobber,
-  `--if-match`), `describe`/`query`/`validate` MADQL branches, document
-  `refresh --param/--params`, and native macOS/iOS refresh wiring.
+  `emit`, `apply` (semantic output matching, alias/order/predicate/join/order
+  edits, refusal of destructive/type/source changes with dependent element IDs,
+  no-clobber, `--if-match`), `describe`/`query`/`validate` MADQL branches
+  (`driver: "madql"`), document `refresh`/`export --param/--params`, and native
+  macOS/iOS refresh wiring (parameters supplied as nil for native app sessions;
+  the CLI supplies validated values).
+- Publication identity at the level documented in `MADQL_PERSISTENCE.md` §7.3:
+  unparameterized documents use receipt version 1; parameterized documents use
+  receipt version 2 with `parameterDeclarationDigest` and the keyed
+  `parameterValueFingerprint` (`MAD-PARAM-VALUES-V1`, HMAC-SHA256 with a
+  per-publication-cache key, no plaintext values). A shared publication service
+  (`MADPublication`/`MADPublicationReceipt`, durable pins/staging locks,
+  namespace canonicalization and strict receipt/parameter verification) is being
+  integrated concurrently; final owner updates this inventory and the
+  `MAD_Source/Commands/MADCLIPublication.*`/`MADCLIGenerations.*` rows once
+  those files land.
 - Coverage: `MADQLDocumentPersistenceTests` (Apple/Linux/Windows copies),
   `CLI/Tests/run-madql-document-tests.sh`, `CLI/Tests/run-modern-payroll-tests.py`,
   plus migrated authoring/sales/MADQL-select CLI tests.
@@ -97,17 +121,22 @@ Stage 3B additions (recorded in `MADQL_STAGE3B.md`, not released in 0.8.0):
 
 ---
 
-## 1. Experimental standalone MADQL (`MAD/Source/MADQL/`)
+## 1. Standalone MADQL and revision-5 document engine (`MAD/Source/MADQL/`)
 
 | Files | Current responsibility |
 |---|---|
-| `MAD/Source/MADQL/MADQLProgram.h`, `MAD/Source/MADQL/MADQLProgram.m` | Single-pass UTF-8 lexer and recursive-descent parser. Defines the AST/model (`MADQLProgram`, `MADQLQuery`, `MADQLSourceDeclaration`, `MADQLInput`, `MADQLJoin`, `MADQLPredicate`, `MADQLOutput`, `MADQLOrdering`), zero-based end-exclusive UTF-8 byte spans (`MADQLSpan`), closed-code diagnostics (`MADQLDiagnostic`), `MADQLParseProgram`, and `MADQLValidateBindingsDictionary`. No I/O. Parsed `MADQLQuery.outputs` keep written order; `MADQLOutput.key` is the explicit alias or field name. |
+| `MAD/Source/MADQL/MADQLStatement.h`, `MAD/Source/MADQL/MADQLStatement.m` | Modern candidate-2 UTF-8 lexer and recursive-descent parser, structured statement/select/relation/expression/order ASTs, diagnostics with UTF-8 byte spans and line/column, and the canonical text printer (`MADQLCanonicalTextForStatement`, `MADQLCanonicalIdentifier`). Parses `PARAMETER`, `WITH`/derived relations, modern `SELECT`/`FROM`/joins/`WHERE`/`GROUP BY`/`HAVING`/`REPORT GROUP BY`/`ORDER BY`, expressions, aggregates, `CASE`/`COALESCE`, typed literals and named subqueries. No I/O. Re-parsing canonical text and re-emitting is byte-identical. Header comments name `madql-spec.md` as the grammar reference. |
+| `MAD/Source/MADQL/MADQLProgram.h`, `MAD/Source/MADQL/MADQLProgram.m` | Historical `MADQL 1;` AST/parser retained only for the legacy editing profile (`madql save|emit|apply`, `check --for-save`). Defines `MADQLProgram`, `MADQLQuery`, `MADQLSourceDeclaration`, `MADQLInput`, `MADQLJoin`, `MADQLPredicate`, `MADQLOutput`, `MADQLOrdering`, `MADQLSpan`, `MADQLDiagnostic`, `MADQLParseProgram` and `MADQLValidateBindingsDictionary`. |
+| `MAD/Source/MADQL/MADQLBinding.h`, `MAD/Source/MADQL/MADQLBinding.m` | Binder/static semantics for candidate-2 statements: resolves sources, scopes, aliases, tables/fields against a live or snapshot `MADQLSourceCatalog`, outputs, aggregates/grouping/order rules, literal/parameter types, pushdown vs local lowering (SQLite numeric queries lower locally), and binding diagnostics/checks/warnings. |
 | `MAD/Source/MADQL/MADQLError.h`, `MAD/Source/MADQL/MADQLError.m` | One `MADQLErrorDomain` with `MADQLErrorCode`; diagnostics-to-error mapping, diagnostic/query/source/phase/reason userInfo keys, and `MADQLErrorWithConnectionFailure` classification (policy the driver cannot enforce → `E_UNSUPPORTED`; other failures preserve the underlying error). |
 | `MAD/Source/MADQL/MADQLSource.h`, `MAD/Source/MADQL/MADQLSource.m` | Non-secret `MADQLSourceDescriptor`: logical name, canonical driver token (`sqlite3`, `mysql`, `postgres`, `sqlserver`), host/port/database/instance or SQLite path, and transport mode/server name/trust policy/CA path with cached CA SHA-256. `descriptorWithLogicalName:dictionary:baseURL:error:` validates a binding, rejects unknown fields/secret fields, applies defaults and resolves relative SQLite/CA paths against the bindings file. Also defines `MADQLFieldInfo`, `MADQLTableInfo`, metadata-only `MADQLSourceCatalog`, `MADQLSourceConnectionProvider` (the only credential holder), and `MADQLExecutionOptions` (row/byte/temp limits, timeout, returned-page limit/offset/columns, cooperative cancel). |
-| `MAD/Source/MADQL/MADQueryResult.h`, `MAD/Source/MADQL/MADQueryResult.m` | Typed ordered result independent of documents/layout/exporters. `MADQueryColumn` carries unique `key`, author-facing `name`, `MADQueryValueKind`, declared decimal `scale`, `typeName`, `encoding`, and `machineValueForValue:`. `MADQueryResult` holds ordered columns, a lazy row contract (`rowAtIndex:` / row source; the SQLite-backed root source owns the private workspace until released or `rows` materializes it), `rowCount`, `returned`, `truncated`, optional cache `generation`, and key lookup. Exact decimals and unsafe integers encode as strings, instants as ISO/RFC 3339 strings, binary as `NSData`, NULL as `NSNull`. `MADQueryStringAtScale` pads trailing zeros without rounding. |
-| `MAD/Source/MADQL/MADQLCheck.h`, `MAD/Source/MADQL/MADQLCheck.m` | Static semantics: `MADQLChecker` validates program/query structure, duplicate names, references, cycles, ROOT, outputs, aggregates/GROUP BY and order rules; with a catalog it also validates physical tables/fields and derives output kinds. Returns `MADQLCheckedProgram` (`orderedQueries`, `bindings`, `columnsByQuery`, warnings, diagnostics, `catalogChecked`). `MADQueryValueKindForTypeName` maps engine type names. |
+| `MAD/Source/MADQL/MADQueryResult.h`, `MAD/Source/MADQL/MADQueryResult.m` | Typed ordered result independent of documents/layout/exporters. `MADQueryColumn` carries unique `key`, author-facing `name`, `MADQueryValueKind`, declared decimal `scale`, `typeName`, `encoding`, and `machineValueForValue:`. `MADQueryResult` holds ordered columns, a lazy row contract (`rowAtIndex:` / row source; the SQLite-backed root source owns the private workspace until released or `rows` materializes it), `rowCount`, `returned`, `truncated`, optional cache `generation`, and key lookup. Exact decimals and unsafe integers encode as strings, instants as ISO/RFC 3339 strings, binary as `NSData`, NULL as `NSNull`. `MADQueryStringAtScale` pads trailing zeros without rounding; `machineValueForValue:` canonicalizes exact numeric text before scale. |
+| `MAD/Source/MADQL/MADQLCheck.h`, `MAD/Source/MADQL/MADQLCheck.m` | Static semantics/checker for candidate-2 and shared diagnostics: `MADQLChecker`/`MADQLBinder` validate program/query structure, duplicate names, references, cycles, outputs, aggregates/GROUP BY/HAVING and order rules; with a catalog they validate physical tables/fields and derive output kinds. Returns checked/bound programs (ordered nodes, bindings, columns, warnings, diagnostics, checks performed/pending). `MADQueryValueKindForTypeName` maps engine type names. |
 | `MAD/Source/MADQL/MADQLPlan.h`, `MAD/Source/MADQL/MADQLPlan.m` | Execution-plan model for `mad plan`: stages (`SourceRead`, `LocalJoin`, `LocalAggregate`, `LocalOrder`, `Return`) with source/driver, reads, local operations, output keys, source SQL and known columns; warnings and performed/pending checks. Derived without reading source rows; `--live` can supply catalog-derived types only. |
-| `MAD/Source/MADQL/MADQLExecutor.h`, `MAD/Source/MADQL/MADQLExecutor.m` | Parse-independent execution engine (takes a parsed program, bindings, provider and options). Supports `executeWithError:`, `planWithCatalog:error:`, `checkWithCatalog:`, plus typed runtime parameter resolution and validation (`MADQLValidateParameterValues`). Generates leaf source SQL with the source driver's dialect quoting and live session for literal escaping; rejects MySQL `FULL JOIN`; reads each leaf once through a streaming row sink; streams local SELECT results and the root result table into the private SQLite workspace; performs composing joins/predicates/grouping/ordering, aggregations and paging on the workspace; returns lazy rows backed by the workspace. Budgets apply per node/source/result (`maximumRows`, `maximumBytes`) and to workspace database pages (`maximumTemporaryBytes`), with a monotonic timeout and cooperative cancellation. |
+| `MAD/Source/MADQL/MADQLExecutor.h`, `MAD/Source/MADQL/MADQLExecutor.m` | Execution engine (bound statement, bindings, provider and options). Supports `executeWithError:`, `planWithCatalog:error:`, `checkWithCatalog:`, plus typed runtime parameter resolution and validation (`MADQLValidateParameterValues`: missing/unknown/duplicate binding, type mismatch, nullability, decimal precision/scale/numeric loss, integer overflow, temporal validation). Generates leaf source SQL with source dialect quoting/live session; rejects MySQL `FULL JOIN`; reads each leaf once through a streaming row sink; streams local SELECT results and the root result table into the private SQLite workspace; performs joins/predicates/grouping/ordering, aggregations and paging; returns lazy rows backed by the workspace. Budgets apply per node/source/result (`maximumRows`, `maximumBytes`) and to workspace database pages (`maximumTemporaryBytes`), with monotonic timeout and cooperative cancellation. |
+| `MAD/Source/MADQL/MADQLDocumentPersistence.h`, `MAD/Source/MADQL/MADQLDocumentPersistence.m` | Revision-5 extension: constants (`MADQLDocumentFormatVersion = 1`, `MADQLDocumentLanguageVersion = 1`, digest prefix), schema creation in `MADQLDocumentStoreAccess`, marker/legacy-store validation used by `MADStore`, source/schema/program models, `writeProgram:...` (insert rows, read back, regenerate canonical text/digest, bind against stored schema before commit), `readProgramFromStore:` (full marker/version/tree/expression/relation/order/parameter/output/bridge/layout/canonical-text validation; any inconsistency fails with `MADStoreErrorInvalidMADQLDefinition` and a `reason`), and source descriptor reconstruction. No credentials, runtime values, defaults or result rows. |
+| `MAD/Source/MADQL/MADQLDocumentAuthoring.h`, `MAD/Source/MADQL/MADQLDocumentAuthoring.m` | Modern document authoring: `MADQLDocumentCatalog` over stored schema rows; `createDocumentAtURL:...` builds a revision-5 `.mad` with source rows/captured schema, one bridge `RptqQuery`/`RptqQueryField` graph per node, synthetic `MADQL qN` output schema tables, generated table layout and validated normalized definition, archived as container 1.1 with `madql-definition` and `query-composition`; `canonicalTextForStore:`; `applyProgram:toDocument:outURL:ifMatch:error:` matches outputs by node structural key + normalized bound expression signature, preserves field/layout identities on alias/reorder, applies predicate/join/order edits, refuses source-binding/structural/ambiguous/removed-referenced/incompatible-type changes with dependent IDs, and stages/validates/publishes a no-clobber archive. |
+| `MAD/Source/MADQL/MADQLDocumentRefresh.h`, `MAD/Source/MADQL/MADQLDocumentRefresh.m` | Executes a revision-5 document's stored definition through `MADQLExecutor`/`MADQLDocumentProvider` (non-secret descriptors + caller credentials), validates parameter values before opening sources, streams rows into the document's staged cache table, and publishes through the document's staged generation/telemetry contract; failures leave the prior publication and staged result untouched. Also used by native macOS/iOS refresh paths. |
 
 ### Executor workspace and local semantics
 
@@ -146,11 +175,16 @@ headless ports `Linux/Tests/MADSQLParserTests.m`,
 
 ---
 
-## 3. Existing-document editing profile and authoring commands
+## 3. Document authoring commands and legacy editing profile
+
+The modern revision-5 document path lives in the shared engine
+(`MADQLDocumentPersistence/Authoring/Refresh` + `MADStore` revision 5); the
+legacy `MADQL 1;` editing profile in `CLI/Source/Authoring/` remains the narrow
+boundary for legacy programs/documents.
 
 | Files | Current responsibility |
 |---|---|
-| `CLI/Source/Authoring/MADCLIEditingProfile.h`, `CLI/Source/Authoring/MADCLIEditingProfile.m` | The narrow representable subset and the single lowering/emission implementation shared by `check --for-save`, `madql save`, `madql emit` and `madql apply`. Also owns `MADCLIEditingDiagnostic` and default table-layout generation. |
+| `CLI/Source/Authoring/MADCLIEditingProfile.h`, `CLI/Source/Authoring/MADCLIEditingProfile.m` | The narrow legacy `MADQL 1;` representable subset and the single lowering/emission implementation shared by legacy `check --for-save`, `madql save`, `madql emit` and `madql apply`. Also owns `MADCLIEditingDiagnostic` and default table-layout generation; refuses leaf output aliases, unrepresentable shapes, unsafe numeric literals, stored `NATURAL`/`CROSS` links and structural changes with coded diagnostics/spans before output. |
 | `CLI/Source/Authoring/MADCLISourceSnapshot.h`, `CLI/Source/Authoring/MADCLISourceSnapshot.m` | Snapshot v1: versioned, non-secret source catalog evidence with endpoint SHA-256, qualified table names, field type/native/width/scale/nullability/collation, unique/foreign keys, completeness and constraint flags, identifier case and quoting. `captureSource:credential:error:` opens a connection once for metadata only and closes it; strict JSON reader rejects duplicate keys/trailing data; snapshot is evidence, never connection authorization. |
 | `CLI/Source/Authoring/MADCLIAuthoringSources.h`, `CLI/Source/Authoring/MADCLIAuthoringSources.m` | `MADCLIBindingsSet` (authoring bindings file loading), descriptors from stored document leaves (`MADCLISourceDescriptorsForDocument`), offline snapshot from a stored schema (`MADCLISnapshotForDatabase`), live capture wrapper, and stored-driver token conversion. |
 | `CLI/Source/Authoring/MADCLIAuthoringSupport.h`, `CLI/Source/Authoring/MADCLIAuthoringSupport.m` | Shared strict JSON reader (rejects BOM, trailing data, embedded NUL, duplicate keys, non-JSON numbers), authoring error domain/codes (`E_USAGE`, `E_INPUT`, `E_OUTPUT`, `E_CONFLICT`, `E_UNSUPPORTED`, `E_BINDING`), SHA-256 file digests, and `MADCLIWriteArtifact`: sibling temporary file plus exclusive atomic link/rename, no-clobber conflict before bytes are written. |
@@ -159,37 +193,53 @@ headless ports `Linux/Tests/MADSQLParserTests.m`,
 | `CLI/Source/Commands/MADCLISourcesCommands.h`, `CLI/Source/Commands/MADCLISourcesCommands.m`, `CLI/Source/Commands/MADCLISourceMigration.h`, `CLI/Source/Commands/MADCLISourceMigration.m` | `sources capture/compare/check/apply`: snapshot capture, offline change-plan generation and validation, and reviewed source migration. Migration maps tables/fields by typed query-field identity across joins, predicates, sorts, groups, aggregates, parent projections, labels, barcodes and formula source text; ambiguous/dangling/unsupported changes and drops of referenced fields are refused before a destination is written; opaque label links are preserved with a warning. Plans use document/snapshot/bindings digests to reject staleness. |
 | `CLI/Source/Commands/MADCLICompositionCommands.h`, `CLI/Source/Commands/MADCLICompositionCommands.m`, `CLI/Source/Commands/MADCLIDiffCommands.h`, `CLI/Source/Commands/MADCLIDiffCommands.m`, `CLI/Source/Commands/MADCLILabelsCommands.h`, `CLI/Source/Commands/MADCLILabelsCommands.m` | Offline composition manifest init/check/build (imports child query graphs via `importQueryGraphFromContext:`), semantic document diff by scope (`all`, `query`, `layout`, `sources`) independent of timestamps/ids/spelling, and label extract/check sidecars keyed by stable element id. |
 
-### Editing-profile rules and preservation
+### Document authoring rules and preservation
 
-- **Representable shape:** a leaf reads exactly one source table, projects every
-  field once (optional predicates, at most one ordering); a composing query joins
-  each named input once by equality, projects child output keys (optional
+- **Modern revision-5 path:** `madql save` detects modern candidate-2 text
+  (`SELECT`/`WITH`/`PARAMETER`, via `MADCLIEditingProfile
+  standaloneProgramDiagnosticForText:`/`MADCLIAuthoringTextIsModernMADQL`),
+  requires `--bindings` and a schema from `--snapshot` or live capture, binds the
+  program, and calls `MADQLDocumentAuthoring createDocumentAtURL:...` to produce
+  container 1.1 (`madql-definition` + `query-composition`), store revision 5,
+  normalized rows, bridge identities and a generated table layout. `check
+  --for-save` routes modern text to the shared checker/binder with snapshot/live
+  validation and reports `saveable`/`saveDiagnostics` (`missing_source` when no
+  bound physical table). `madql emit` regenerates canonical text verified against
+  the stored digest. `madql apply` requires a revision-5 target, matches outputs
+  semantically, applies compatible edits, refuses source/structural/layout/type
+  changes and stages/validates/publishes a no-clobber archive.
+- **Legacy representable shape:** a leaf reads exactly one source table, projects
+  every field once (optional predicates, at most one ordering); a composing query
+  joins each named input once by equality, projects child output keys (optional
   predicates, at most one ordering); multiple queries require a composing root
   and a single query must be a leaf. Aggregates, `GROUP BY`, multiple orderings,
-  multi-table leaves, duplicate output keys, unknown fields/sources and
-  unrepresentable expressions are refused with coded diagnostics and spans
-  (`E_UNREPRESENTABLE`, `E_BINDING`, `E_SNAPSHOT`, etc.) before any output exists.
-- **`madql save`:** requires `--bindings`, obtains schema via `--snapshot` or live
-  capture, writes the source definition rows (endpoint and captured schema only, no
-  secrets or data rows), the query graph and a
-  generated table layout into a temporary archive, then atomically publishes it
-  with no-clobber to a new `--out`. The generated layout's field/data-field order
-  follows the program's explicit output list; canonical leaf field order is
-  schema-field-name order (see §10).
-- **`madql emit`:** offline canonical `MADQL 1;` text from an existing document,
-  refusing shapes outside the profile. `madql apply` is offline (schema comes from
-  the document), preserves existing query/field/layout object identities,
-  requires structural bindings (leaf table/alias/fields/output keys; composing
-  inputs/joins/output bindings) to match exactly, replaces only predicates and
-  sort, refuses `--out` equal to `--against` and `--if-match` digest mismatch,
-  and writes a new archive atomically through `MADCLIWriteArtifact`. Because
-  structural field/output changes are refused up front, surviving layout
-  references keep their existing `RptqQueryField` objects.
+  multi-table leaves, leaf output aliases, duplicate output keys, unknown
+  fields/sources and unrepresentable expressions are refused with coded
+  diagnostics and spans (`E_UNREPRESENTABLE`, `E_BINDING`, `E_SNAPSHOT`, etc.)
+  before any output exists.
+- **Legacy `madql save`:** requires `--bindings`, obtains schema via `--snapshot`
+  or live capture, writes the source definition rows (endpoint and captured schema
+  only, no secrets or data rows), the query graph and a generated table layout
+  into a temporary archive, then atomically publishes it with no-clobber to a new
+  `--out`. The generated layout's field/data-field order follows the program's
+  explicit output list; canonical leaf field order is schema-field-name order
+  (see §10).
+- **Legacy `madql emit`/`apply`:** offline canonical `MADQL 1;` text from an
+  existing document, refusing shapes outside the profile. `apply` preserves
+  existing query/field/layout object identities, requires structural bindings
+  (leaf table/alias/fields/output keys; composing inputs/joins/output bindings)
+  to match exactly, replaces only predicates and sort, refuses `--out` equal to
+  `--against` and `--if-match` digest mismatch, and writes a new archive atomically
+  through `MADCLIWriteArtifact`. Because structural field/output changes are refused
+  up front, surviving layout references keep their existing `RptqQueryField`
+  objects.
 - **Layout apply:** schema validation is complete before mutation; structural
   sections keep their store rows, while group rows and elements are recreated
   from the model with fresh store identifiers. Field bindings are preserved by
-  stable key to existing `RptqQueryField` rows. The command writes a temporary
-  `.mad` and atomically publishes to new `--out`.
+  stable key to existing `RptqQueryField` rows. For revision-5 documents, layout
+  bindings are validated against public root outputs and a layout-only save
+  preserves extension rows/digest/capability. The command writes a temporary `.mad`
+  and atomically publishes to new `--out`.
 
 ---
 
@@ -217,7 +267,7 @@ headless ports `Linux/Tests/MADSQLParserTests.m`,
 | `MAD/Source/MADDocumentDataProtocol.h`, `MAD/Source/MADDocumentRenderProtocol.h` | Shared document contracts used by `MADOperationRefresh*`, formatters and exporters. `MADDataResult` identifies one generation token, its `MADDataTableFast`, row database URL, column map URL, ordered column keys, columns and row count. Protocols also carry session-only connection/transport overrides and session cache directory. |
 | `MAD/Source/MADHeadlessDocument.h`, `MAD/Source/MADHeadlessDocument.m`, `MAD/Source/MADocument.h`, `MAD/Source/MADocument.m` | The two document implementations sharing one data/render protocol surface. Both stage a generation with `beginRefreshResultWithError:` (UUID generation, staged `MADDataTableFast` and `.mdcache` path), publish with `publishPendingResultWithError:` (write staged column map, verify row file, atomically replace stable `urlDataTableCache` map as commit point, swap `dataTable`/`currentResult`, remove staged map) and discard failed stages with `discardPendingResult` (close handles, remove staged row and map). They hold `currentResult`, `pendingResult`, per-node `nodeResults` keyed by query identifier, render-data-source pinning, and `writePublishedColumnMapData:toURL:error:` as an injectable publication seam; after publication under the publication gate they prune unreferenced UUID generation files via `MADRefreshPruneSupersededGenerationFiles`, retaining current/previous and pinned results and skipping caches owned by a CLI receipt/lock. `MADHeadlessDocument` also owns private work-store guts, `writeToURL:reproducible:error:`, checkpoint write/validate and generation install/load. |
 | `MAD/Source/MADOperationRefresh.h`, `MAD/Source/MADOperationRefresh.m`, `MAD/Source/MADOperationRefreshInitialize.h`, `MAD/Source/MADOperationRefreshInitialize.m`, `MAD/Source/MADOperationRefreshInitalizeMainDataTable.h`, `MAD/Source/MADOperationRefreshInitalizeMainDataTable.m` | Refresh chain. Ordinary path: initializer stages the pending result; initialize resolves the document query/database and sort order; `MADOperationRefresh` connects, compiles `MADQueryFull` SQL on main, executes into the pending table, rejects non-finite values with `E_UNREPRESENTABLE`, then publishes or discards. Composed path (`MADOperationRefreshComposed`, selected by `documentUsesComposedRefresh:`): validates graph, topologically orders reachable nodes, computes required leaf projection fields, runs each non-root node once (leaf into its own `MADDataTableFast` + `MADDataResult` with per-query/per-connection/fallback credentials and session-aware literal quoting; composing nodes into a cache-directory scratch SQLite `<uuid>-composer.maddb` with child row files attached read-only as `att0...` via `MADComposingResolver`, then scratch closed and removed), runs the root into the staged pending result, publishes through the document, and only then installs `nodeResults`; failures discard staged/intermediate tables and leave the previous publication intact. |
-| `CLI/Source/Commands/MADCLIPublication.h`, `CLI/Source/Commands/MADCLIPublication.m`, `CLI/Source/Commands/MADCLIGenerations.h`, `CLI/Source/Commands/MADCLIGenerations.m` | CLI publication/receipt layer around engine refresh. `MADCLIGenerations` writes/validates `generation.json` binding the root and node generation tokens, definition fingerprint, source endpoints, ordered columns and retained `.mdcache` maps; pinned reads verify the token/definition and fail closed (`E_GENERATION`/`E_STALE`) rather than substitute. `MADCLIPublication` takes a per-document lock, snapshots stable map/receipt/format marker, runs refresh, writes/flushes receipt and committed format marker, rolls back on failure, and after commit prunes unreferenced UUID/legacy-decimal generation files while protecting the stable map/row, current/previous receipts, foreign files/directories and pinned results (failing safe on an unparsable prior receipt); session cache mode stages a private preview without touching the shared publication. |
+| `CLI/Source/Commands/MADCLIPublication.h`, `CLI/Source/Commands/MADCLIPublication.m`, `CLI/Source/Commands/MADCLIGenerations.h`, `CLI/Source/Commands/MADCLIGenerations.m` | CLI publication/receipt layer around engine refresh. `MADCLIGenerations` writes/validates `generation.json` binding the root and node generation tokens, definition fingerprint, source endpoints, ordered columns and retained `.mdcache` maps; pinned reads verify the token/definition and fail closed (`E_GENERATION`/`E_STALE`) rather than substitute. `MADCLIPublication` takes a per-document lock, snapshots stable map/receipt/format marker, runs refresh, writes/flushes receipt and committed format marker, rolls back on failure, and after commit prunes unreferenced UUID/legacy-decimal generation files while protecting the stable map/row, current/previous receipts, foreign files/directories and pinned results (failing safe on an unparsable prior receipt); session cache mode stages a private preview without touching the shared publication. Stage 3C design (MADQL_PERSISTENCE §7.3): unparameterized documents keep receipt version 1; parameterized documents use receipt version 2 with `parameterDeclarationDigest` and the exact scheme-tagged `parameterValueFingerprint` (`MAD-PARAM-VALUES-V1`, HMAC-SHA256 over declarations and canonical typed values, per-publication-cache key whose SHA-256 `keyId` is recorded, never plaintext values); cached/pinned reads and preview promotion verify definition digest, declaration digest, value fingerprint and source identities. A shared publication service (`MADPublication`/`MADPublicationReceipt`, durable pins/staging locks, namespace canonicalization) is being integrated concurrently; final owner updates the file rows once landed. |
 
 ---
 
@@ -301,11 +351,12 @@ for credentials, source data rows and cache tables.
   save rules.
 - **What serve does not expose:** the standalone MADQL parser/checker/planner/
   executor and its `mad run|check|plan` commands are not called from
-  `CLI/Source/MADCLIServe.m`; the `madql save|emit|apply` editing profile,
+  `CLI/Source/MADCLIServe.m`; the modern revision-5 persistence/authoring/
+  refresh modules (`MADQLDocument*`), `madql save|emit|apply`,
   snapshot/layout interchange authoring commands and `MADCLIEditingProfile` are
   also not directly exposed by serve. Serve does expose the persistent query
-  graph, SQL entry, result/cache/publication and composition execution that a
-  future MADQL lowering would target.
+  graph, SQL entry, result/cache/publication and composition execution; revision-5
+  documents are handled by the one-shot CLI and native document refresh paths.
 
 ---
 
@@ -317,6 +368,12 @@ for credentials, source data rows and cache tables.
   diagnostics, checker, planner, SQLite source execution, composing queries,
   decimals/NULL/precision/overflow/non-finite, ordering, limits; with ports at
   `Linux/Tests/MADQLTests.m` and `Windows/Engine/Tests/MADQLTests.m`),
+  `MAD/MADTests/MADQLDocumentPersistenceTests.m` (11 tests covering revision
+  2/3/4 open/save preservation, transaction rollback/read-only, marker/version/
+  digest/structure/canonical-text refusals, container 1.1 capabilities and
+  unknown-capability refusal, canonical round-trip, apply matching/refusals,
+  layout-only save, parameter hygiene and refresh publication failures; identical
+  copies in `Linux/Tests/` and `Windows/Engine/Tests/`),
   `MAD/MADTests/MADSQLParserTests.m`,
   `MAD/MADTests/MADSQLQueryCompilerTests.m`,
   `MAD/MADTests/MADQueryCacheAggregateFunctionTests.m`,
@@ -353,11 +410,24 @@ for credentials, source data rows and cache tables.
   `run`/`check`/`plan` aliases, source list/show/test/schema, row formats,
   report inspect/schema/query/refresh/result/export/write, cache/publication
   integrity, credential/transport refusals, localization.
-- `CLI/Tests/run-authoring-tests.sh`: Stage 2 offline authoring — create,
-  snapshot capture, check/save/emit/apply round trips, non-finite refusal,
-  layout init/check/apply/verify/preview/kinds, labels, sources
-  compare/check/apply, grouped source migration, composition manifest/build,
-  stale/ambiguous/unsupported/dangling refusals, structural apply refusal.
+- `CLI/Tests/run-madql-document-tests.sh`: Stage 3C modern revision-5 document
+  lifecycle on two SQLite sources — `run`/`check --for-save`/`save` container+
+  store inspection, `validate --live`, `describe`/`query`/`inspect`, refresh/
+  result multiplicity and exact decimals, HTML/CSV export, canonical emit/apply/
+  re-emit, alias/reorder/predicate edits with layout preservation, destructive/
+  type/source refusals, `--if-match`/conflict, changed-source refresh, report
+  groups, shared `WITH` + `GROUP BY`, typed parameters and sentinel scans.
+- `CLI/Tests/run-modern-payroll-tests.py`: modern revision-5 documents for the
+  four payroll report families and six-source/four-level ledger — WITH vs
+  nested equivalence, standalone/document result equality, exact 1,000-row
+  totals, grouped reports retaining detail rows, canonical apply, relocation to
+  spaces/Unicode, distributed legacy sample refresh/validate/export.
+- `CLI/Tests/run-authoring-tests.sh`: Stage 2/3C offline and live authoring —
+  create, snapshot capture, legacy and modern check/save/emit/apply round trips,
+  non-finite refusal, layout init/check/apply/verify/preview/kinds, labels,
+  sources compare/check/apply, grouped source migration, composition
+  manifest/build, stale/ambiguous/unsupported/dangling refusals, structural
+  apply refusal, and migrated modern positive paths.
 - `CLI/Tests/run-sales-first-report-tests.sh`: deterministic Sales fixture;
   offline save/edit/layout/apply, source disconnection, zero source opens/secret
   acquisitions, archive checks for no credentials/rows/cache, canonical layout
@@ -394,19 +464,22 @@ for credentials, source data rows and cache tables.
   `Mac/build.sh` find the `.m` sources beneath `CLI/Source/` (including the
   Authoring directory).
 - **Linux:** `Linux/cmake/MADSources.cmake` and
-  `Linux/cmake/MADSqlite3Sources.cmake` list framework sources;
-  `Linux/CMakeLists.txt` registers the headless test executables (including
-  `MADQLTests`, `MADSQLParserTests`, `MADSQLQueryCompilerTests`,
-  `MADHeadlessDocumentTests`, `MADDocumentRecoveryStoreTests`,
-  `MADReportExporterTests`) and compiles the `.m` sources under `CLI/Source/`
-  into `mad-cli` installed as `mad`. `Linux/verify-cli.sh` verifies the runtime
-  image.
+  `Linux/cmake/MADSqlite3Sources.cmake` list framework sources (including
+  `MADQLDocumentPersistence.m`, `MADQLDocumentAuthoring.m` and
+  `MADQLDocumentRefresh.m`); `Linux/CMakeLists.txt` registers the headless test
+  executables (including `MADQLTests`, `MADQLDocumentPersistenceTests`,
+  `MADSQLParserTests`, `MADSQLQueryCompilerTests`, `MADHeadlessDocumentTests`,
+  `MADDocumentRecoveryStoreTests`, `MADReportExporterTests`) and compiles the
+  `.m` sources under `CLI/Source/` into `mad-cli` installed as `mad`.
+  `Linux/verify-cli.sh` verifies the runtime image and the Stage 3C document
+  process tests.
 - **Windows:** `Windows/Engine/cmake/MADSources.cmake`,
   `Windows/Engine/cmake/MADSqlite3Sources.cmake` and
-  `Windows/Engine/build.ps1` (framework build, test-name list, direct Clang CLI
-  build to `mad.exe`) are the engine/CLI inventories;
-  `Windows/Client/` and `Windows/App/` are the .NET/WPF consumers and tests.
-  `Windows/Engine/Tests/` mirrors the ported headless suites.
+  `Windows/Engine/build.ps1` (framework build, test-name list including
+  `MADQLDocumentPersistenceTests`, direct Clang CLI build to `mad.exe`) are the
+  engine/CLI inventories; `Windows/Client/` and `Windows/App/` are the .NET/WPF
+  consumers and tests. `Windows/Engine/Tests/` mirrors the ported headless
+  suites.
 
 ---
 
@@ -418,17 +491,23 @@ for credentials, source data rows and cache tables.
   result column order (`MADQLExecutor` uses internal SQL aliases `o0..oN` and
   builds result columns in output order with output keys; `MADQueryResult`
   columns are ordered; CLI row writers preserve that order).
-- **Stored composing query:** projection is `orderedOutputFieldsWithError:`
-  (fields with non-nil `outputKey`, sorted by `outputIndex`, stable index
-  meanings). A query with fields but no named outputs must error, not invent an
-  order. `describe`, composition `SELECT`, node exports and composed export
-  columns all rely on this order. Newly added child fields append after existing
-  output indexes; existing output keys are never reused or renumbered.
-- **Stored leaf query:** there is no stored SELECT list; active fields are
+- **Revision-5 modern document:** each node's ordered public outputs
+  (`RptqMADQLOutput`, `projectionMode = 1`) are the public result columns and
+  layout-binding keys; internal join/filter/sort/group/child fields stay hidden.
+  `describe`/`query`/`validate` use `driver: "madql"`; `apply` preserves public
+  output identities across alias/reorder edits.
+- **Stored composing query (legacy/current):** projection is
+  `orderedOutputFieldsWithError:` (fields with non-nil `outputKey`, sorted by
+  `outputIndex`, stable index meanings). A query with fields but no named
+  outputs must error, not invent an order. `describe`, composition `SELECT`, node
+  exports and composed export columns all rely on this order. Newly added child
+  fields append after existing output indexes; existing output keys are never
+  reused or renumbered.
+- **Stored legacy leaf query:** there is no stored SELECT list; active fields are
   derived from layout elements, links, groups and parent-required fields, and
   ordered by the generated column alias `<queryAlias>.<schemaField>` (then field
-  identifier). Keep this distinct from a program output list and from layout
-  left-to-right order.
+  identifier). Keep this distinct from a modern revision-5 program output list
+  and from layout left-to-right order.
 - **Layout and field order:** `madql save` lays out fields/elements in the
   program's explicit output order; canonical emitted leaf fields and
   `layout init --style table` headers/data fields sort alphabetically by schema
@@ -451,17 +530,22 @@ for credentials, source data rows and cache tables.
   and each other. `RptqStoreContext` mints identifiers above the entity's
   highest existing identifier on insert; existing objects must not be
   recreated or remapped during an edit that does not explicitly change them.
-- `madql apply` preserves existing query/field/element objects and only replaces
-  predicates/sort; structural changes to table, alias, leaf fields/output keys,
-  composing inputs/joins/output bindings are refused before writing. `layout
-  apply` resolves all section/group/field references before mutation, keeps
-  structural section rows, and rebinds elements to existing query fields by
-  stable key; element/group rows are recreated (fresh store identifiers) and
-  the model's element ids are interchange-local. `sources apply` rewrites by
-  typed query-field identity across joins, predicates, sorts, groups,
-  aggregates, parent projections, labels, barcodes and formula tokens; it
-  refuses ambiguous/dangling/unsupported edits and drops of referenced fields
-  before writing. Preserve this typed-identity approach in any lowering.
+- `madql apply` preserves existing query/field/element objects: legacy apply
+  replaces predicates/sort and refuses structural changes to table, alias, leaf
+  fields/output keys, composing inputs/joins/output bindings before writing;
+  modern revision-5 apply matches outputs by node structural key + normalized
+  expression signature, preserves stable node/field/layout identities on alias
+  and projection-order edits, applies predicate/join/order edits, and refuses
+  source/structural/removed-referenced/incompatible-type changes with dependent
+  element/group IDs. `layout apply` resolves all section/group/field references
+  before mutation, keeps structural section rows, and rebinds elements to
+  existing query fields by stable key; element/group rows are recreated (fresh
+  store identifiers) and the model's element ids are interchange-local.
+  `sources apply` rewrites by typed query-field identity across joins,
+  predicates, sorts, groups, aggregates, parent projections, labels, barcodes
+  and formula tokens; it refuses ambiguous/dangling/unsupported edits and drops
+  of referenced fields before writing. Preserve this typed-identity approach in
+  any lowering.
 - All authoring writes are atomic and destination-oriented: build/check in
   memory or in a sibling temporary archive, then `MADCLIWriteArtifact` with
   exclusive/no-clobber semantics; `--out` never equals input; source documents
@@ -522,9 +606,15 @@ for credentials, source data rows and cache tables.
   `user_version` above `MADStoreMaximumReadableVersion`, migrates ordinary
   stores atomically to revision 2, and writes composed documents at revision 4
   by applying revisions 3 and 4 in the same save transaction as the graph rows.
-  Existing `.mad` documents (including legacy Core Data containers) must remain
-  readable and writable through this store path; no compiler change may alter
-  document format semantics or require rebuilding old documents.
+  Revision 5 is created only by the explicit transactional MADQL migration/write
+  and validated marker-first; revisions 2–4 never gain extension tables or have
+  their `user_version` changed by open/save/refresh/layout, and a damaged or
+  unknown-version revision-5 definition is refused rather than read as legacy.
+  Archive container 1.1 declares `madql-definition` and/or `query-composition`;
+  unknown/missing/malformed capability records refuse before opening. Existing
+  `.mad` documents (including legacy Core Data containers) must remain readable
+  and writable through this store path; no compiler change may alter document
+  format semantics or require rebuilding old documents.
 
 ### Composition, publication and cache generation boundaries
 
@@ -545,8 +635,12 @@ for credentials, source data rows and cache tables.
   generation identifier; CLI receipts (`generation.json`) validate retained maps
   and definition fingerprints and fail closed rather than substituting a newer
   generation; session-only previews stay in private session caches and never
-  overwrite the saved document's publication. `publish`/`save`/`refresh` remain
-  distinct operations with their existing ownership rules.
+  overwrite the saved document's publication. Parameterized documents use strict
+  receipt version 2: normalized definition digest, parameter declaration digest,
+  keyed value fingerprint (no plaintext values) and source identities must all
+  match for a cached read/export or preview promotion; otherwise fail closed with
+  `E_GENERATION`. `publish`/`save`/`refresh` remain distinct operations with
+  their existing ownership rules.
 
 ### Existing runtime contracts
 
@@ -562,4 +656,6 @@ for credentials, source data rows and cache tables.
   `MADCLIKit`, `MADCLI`, `CLI/Source/MADCLIServe.m`, `Versions.yml`) and the
   current SQL-entry behavior used by the designers and serve remain protected
   unless an intentional, documented interface change updates all consumers and
-  tests. No grammar, parser, runtime or WPF change is made by this record.
+  tests. Stage 3C adds the revision-5 MADQL persistence, container capability
+  and parameter-identity contracts without changing the command-contract version;
+  final publication-service integration updates the inventory rows above.

@@ -274,7 +274,7 @@ Built under `Mac/` (`Mac/Source/`, `Mac/Resources/`, `Mac/Tests/`, `Mac/build.sh
        `rect.origin` and `dropPoint`, plus borders, padding, and margin).
 6. **MAD Viewer Workspace (`MADMacViewerViewController`):**
    - **Top Viewer Toolbar (`40pt` height):** **Page Size** popup (`MTPaper` standard paper types: `US Letter`, `US Legal`, `US Tabloid`, `A3`, `A4`, `A5`, `B4`, `B5`, `JIS B4`, `JIS B5`), **Refresh** (`Cmd+R`), **Zoom** controls (`-`, `100%`, `+`), **Page Navigation** (`Previous`, `Page N of M`, `Next`), **Print…** (`Cmd+P` via `NSPrintOperation`), and **Export…** (`Cmd+E`).
-   - **Framed Paginated Preview (`PDFView`):** Renders paginated PDF pages at the selected paper size from the local SQLite table cache (`MADDataTableFast`) with page shadows and a bottom status bar (`statusBarView`) displaying rendered page count, cached row count, and paper dimensions.
+   - **Framed Paginated Preview (`PDFView`):** Renders paginated PDF pages at the selected paper size from the local SQLite table cache (`MADDataTableFast`) with page shadows and a bottom status bar (`statusBarView`) displaying rendered page count, report row count, and paper dimensions.
    - **Multi-Format Export (`NSSavePanel`):** Configures an accessory format popup supporting all 7 registered exporters (`PDF`, `HTML`, `HTML Flow`, `CSV`, `JSON`, `JSON Report`, `Plain Text`) and dynamically updates the save panel's allowed file extension.
 
 ### Phase 4: Build, Smoke Verification & GitHub Release Packaging (Completed)

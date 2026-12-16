@@ -195,3 +195,20 @@ NUL/injection rejection, date/time/timestamp/timestamptz rules, repeated
 parameters, nested `SELECT`/`WITH`, ordering, cancellation cleanup, capability
 fallback and redaction. See the Stage 3B.1 typed-parameter evidence report
 (outside the repository) for exact values, commands and live-server results.
+
+## 6. Document parameters and publication identity
+
+Stage 3C extends the same validation and redaction rules to modern revision-5
+MADQL documents (`MADQL_PERSISTENCE.md` §7.2–7.3). Declarations persist as
+`RptqMADQLParameter` rows (order, decoded name, type/precision/scale/nullability);
+runtime values are supplied only by the caller (`--param NAME=JSON`,
+`--params FILE`, serve/native refresh dialog/session) and validated against the
+declarations before credentials, connections, publication or artifact creation.
+Values are never stored in `.mad`, recovery snapshots, publication caches,
+generation receipts, telemetry, logs or diagnostics. Parameterized generations
+use receipt version 2 with `parameterDeclarationDigest` and the keyed
+`parameterValueFingerprint` (`MAD-PARAM-VALUES-V1`, HMAC-SHA256 with a
+per-publication-cache key; `keyId` recorded, never plaintext values); cached
+reads, pinned reads and preview promotion verify definition digest, declaration
+digest, value fingerprint and source identities and fail closed on mismatch.
+See `MAD_REFRESH_PUBLICATION.md` §6 and `MADQL_PERSISTENCE.md` §7.3.

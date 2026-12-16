@@ -265,7 +265,7 @@ Silicon Mac 以及运行 Monterey 或更新版本的 Intel Mac）。**否决 Mac
        `rect.origin` 和 `dropPoint` 间同步，另有边框、内边距和外边距）。
 6. **MAD Viewer 工作区（`MADMacViewerViewController`）：**
    - **顶部查看器工具栏（`40pt` 高）：** **Page Size** 弹出（`MTPaper` 标准纸张类型：`US Letter`、`US Legal`、`US Tabloid`、`A3`、`A4`、`A5`、`B4`、`B5`、`JIS B4`、`JIS B5`）、**Refresh**（`Cmd+R`）、**Zoom** 控件（`-`、`100%`、`+`）、**Page Navigation**（`Previous`、`Page N of M`、`Next`）、**Print…**（`Cmd+P`，经由 `NSPrintOperation`）和 **Export…**（`Cmd+E`）。
-   - **带框的分页预览（`PDFView`）：** 从本地 SQLite 表缓存（`MADDataTableFast`）按选定纸张尺寸渲染分页 PDF 页面，带页面阴影和底部状态栏（`statusBarView`），显示已渲染页数、缓存行数和纸张尺寸。
+   - **带框的分页预览（`PDFView`）：** 从本地 SQLite 表缓存（`MADDataTableFast`）按选定纸张尺寸渲染分页 PDF 页面，带页面阴影和底部状态栏（`statusBarView`），显示已渲染页数、报表行数和纸张尺寸。
    - **多格式导出（`NSSavePanel`）：** 配置一个附件格式弹出，支持全部 7 个已注册导出器（`PDF`、`HTML`、`HTML Flow`、`CSV`、`JSON`、`JSON Report`、`Plain Text`），并动态更新保存面板的允许文件扩展名。
 
 ### 阶段 4：构建、冒烟验证与 GitHub Release 打包（已完成）

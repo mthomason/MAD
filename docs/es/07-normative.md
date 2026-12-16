@@ -46,7 +46,7 @@ que un checkpoint integraría en el archivo principal.
 | Miembro | Obligatorio | Contenido |
 |---|---|---|
 | `meta.plist` | sí | `generator`, `version` |
-| `requirements.plist` | para documentos compuestos | `format`, `requiredCapabilities` (p. ej., `query-composition`) |
+| `requirements.plist` | para documentos que declaran capacidades requeridas (composición y/o definición MADQL moderna) | `format`, `requiredCapabilities` (p. ej., `query-composition`, `madql-definition`) |
 | `StoreContent/<name>` | sí | la definición del documento |
 | `StoreContent/<name>-wal` / `-shm` | no | presentes solo cuando no hay checkpoint (bit 0 de los flags de la cabecera = 0) |
 | `AdditionalContent/` | no | `thumbnail@2x.png` |
@@ -56,10 +56,18 @@ que un checkpoint integraría en el archivo principal.
 - **v0** — lo que se distribuye hoy: sin bytes mágicos, posiblemente un WAL, `version` 1. Los lectores deben
   aceptarlo indefinidamente; ambos documentos de muestra son v0.
 - **v1.0** — cabecera mágica, almacén con checkpoint, `version` 1, nuevos miembros como arriba.
-  Un informe normal se escribe en 1.0.
-- **v1.1** — un documento compuesto: la misma cabecera y miembros que v1.0, versión menor
-  1, más `requirements.plist`. Un lector que solo conoce 1.0 rechaza un documento 1.1
+  Un informe normal sin capacidad requerida se escribe en 1.0 y sin miembro de requisitos.
+- **v1.1** — un documento que declara capacidades requeridas: un documento compuesto
+  (`query-composition`), un documento cuyo almacén contiene una definición MADQL moderna de
+  revisión 5 (`madql-definition`), o un documento que requiere ambas. Tiene la misma cabecera
+  y miembros que v1.0, versión menor 1, más `requirements.plist` con las capacidades
+  requeridas enumeradas. Un lector comprueba cada capacidad requerida antes de abrir el
+  almacén; una capacidad desconocida, o un registro ausente o mal formado en un documento 1.1,
+  se rechaza con un error de actualización/lectura. Un lector que solo conoce 1.0 rechaza un documento 1.1
   con un error de actualización en lugar de abrir un almacén cuyo esquema no puede leer.
 
-Un escritor emite v1 y, por lo demás, `meta.plist` sin cambios. Un lector detecta v0 por
-la ausencia de los bytes mágicos.
+Un escritor emite v1 con versión menor 0 y sin miembro de requisitos cuando el documento no
+requiere ninguna capacidad, y versión menor 1 con `requirements.plist` (un plist XML) que
+enumera exactamente las capacidades que requiere en caso contrario; nunca emite
+`requirements.plist` sin una capacidad requerida. `meta.plist` no cambia. Un lector detecta
+v0 por la ausencia de los bytes mágicos.
