@@ -342,6 +342,120 @@ static NSError *MADDecimalBindingErrorForText(NSString *text, MADDataType declar
 								  [NSString stringWithFormat: @"The decimal value in column %lu is outside the supported exact range (at most 38 significant digits and 38 fractional digits).", columnNumber]);
 }
 
+static NSError *MADBindingValueError(MADDataType declaredType,
+									 NSUInteger fieldIndex,
+									 MADDatabaseDataBindingErrorCode code,
+									 NSString *reason) {
+	return [NSError errorWithDomain: MADDatabaseDataBindingErrorDomain
+							   code: code
+						   userInfo: @{
+		NSLocalizedDescriptionKey: NSLocalizedString(@"The query result value is not representable in its column.", @"Error when a result value cannot be represented."),
+		NSLocalizedFailureReasonErrorKey: reason ?: @"The value cannot be represented in this column.",
+		MADDatabaseDataBindingFieldIndexErrorKey: @(fieldIndex),
+		MADDatabaseDataBindingColumnNumberErrorKey: @(fieldIndex + 1),
+		MADDatabaseDataBindingDataTypeErrorKey: @(declaredType),
+	}];
+}
+
+static BOOL MADExactInt64FromCanonicalDecimal(NSString *text, long long *outValue) {
+	if (text.length == 0) return NO;
+	const char *raw = text.UTF8String;
+	if (raw == NULL) return NO;
+	const char *cursor = raw;
+	BOOL negative = NO;
+	if (*cursor == '+' || *cursor == '-') {
+		negative = (*cursor == '-');
+		cursor++;
+	}
+	if (*cursor == '\0') return NO;
+	unsigned long long magnitude = 0;
+	BOOL sawDigit = NO;
+	while (*cursor >= '0' && *cursor <= '9') {
+		sawDigit = YES;
+		unsigned digit = (unsigned)(*cursor - '0');
+		if (magnitude > (ULLONG_MAX - digit) / 10ULL) return NO;
+		magnitude = magnitude * 10ULL + digit;
+		cursor++;
+	}
+	if (*cursor == '.') {
+		cursor++;
+		while (*cursor >= '0' && *cursor <= '9') {
+			if (*cursor != '0') return NO;
+			cursor++;
+		}
+	}
+	if (!sawDigit || *cursor != '\0') return NO;
+	unsigned long long limit = negative ? ((unsigned long long)LLONG_MAX + 1ULL) : (unsigned long long)LLONG_MAX;
+	if (magnitude > limit) return NO;
+	if (negative) {
+		if (magnitude == ((unsigned long long)LLONG_MAX + 1ULL)) {
+			if (outValue) *outValue = LLONG_MIN;
+		} else if (outValue != NULL) {
+			*outValue = -(long long)magnitude;
+		}
+	} else if (outValue != NULL) {
+		*outValue = (long long)magnitude;
+	}
+	return YES;
+}
+
+static BOOL MADExactInt64FromNumber(NSNumber *number, long long *outValue) {
+	if ([number isKindOfClass: [NSDecimalNumber class]]) {
+		NSString *text = number.stringValue;
+		if (text == nil || MADDecimalStringIsNonFinite(text)) return NO;
+		NSString *canonical = MADDecimalCanonicalString(text);
+		return canonical != nil && MADExactInt64FromCanonicalDecimal(canonical, outValue);
+	}
+	const char *type = number.objCType;
+	if (type == NULL) return NO;
+	switch (type[0]) {
+		case 'c': case 's': case 'i': case 'l': case 'q': {
+			if (outValue != NULL) *outValue = number.longLongValue;
+			return YES;
+		}
+		case 'B': {
+			long long value = number.longLongValue;
+			if (value != 0 && value != 1) return NO;
+			if (outValue != NULL) *outValue = value;
+			return YES;
+		}
+		case 'C': case 'S': case 'I': case 'L': case 'Q': {
+			unsigned long long value = number.unsignedLongLongValue;
+			if (value > (unsigned long long)LLONG_MAX) return NO;
+			if (outValue != NULL) *outValue = (long long)value;
+			return YES;
+		}
+		case 'f': case 'd': {
+			double value = number.doubleValue;
+			if (!isfinite(value) || trunc(value) != value) return NO;
+			if (value < -9223372036854775808.0 || value >= 9223372036854775808.0) return NO;
+			if (outValue != NULL) *outValue = (long long)value;
+			return YES;
+		}
+		default: {
+			NSString *text = number.stringValue;
+			if (text == nil || MADDecimalStringIsNonFinite(text)) return NO;
+			NSString *canonical = MADDecimalCanonicalString(text);
+			return canonical != nil && MADExactInt64FromCanonicalDecimal(canonical, outValue);
+		}
+	}
+}
+
+static BOOL MADTextUTF8Bytes(NSString *text, const char **outBytes, NSUInteger *outLength) {
+	if (text.length == 0) {
+		if (outBytes) *outBytes = "";
+		if (outLength) *outLength = 0;
+		return YES;
+	}
+	NSUInteger length = [text lengthOfBytesUsingEncoding: NSUTF8StringEncoding];
+	if (length == 0 || length > (NSUInteger)INT_MAX) return NO;
+	const char *bytes = text.UTF8String;
+	if (bytes == NULL) return NO;
+	if (outBytes) *outBytes = bytes;
+	if (outLength) *outLength = length;
+	return YES;
+}
+
 static BOOL MADCanonicalValueForType(MADResult *value,
 									 MADDataType datatype,
 									 MADDataType declaredType,
@@ -352,12 +466,30 @@ static BOOL MADCanonicalValueForType(MADResult *value,
 	switch (datatype) {
 		case MADDataTypeInteger: {
 			if ([value isKindOfClass:[NSNumber class]]) {
-				if (outValue != NULL) *outValue = [value copy];
+				long long integer = 0;
+				if (!MADExactInt64FromNumber((NSNumber *)value, &integer)) {
+					if (outError != NULL) *outError = MADBindingValueError(declaredType, fieldIndex,
+						MADDatabaseDataBindingErrorUnrepresentableIntegerValue,
+						[NSString stringWithFormat: @"The value in column %lu is not an exact signed 64-bit integer.",
+							(unsigned long)(fieldIndex + 1)]);
+					return NO;
+				}
+				if (outValue != NULL) *outValue = @(integer);
 				return YES;
 			}
 			if ([value isKindOfClass:[NSString class]]) {
 				MADBindingLogViolation(declaredType, [value class], @"parsing the number");
-				if (outValue != NULL) *outValue = [[NSNumber alloc] initWithLongLong:((NSString *)value).longLongValue];
+				NSString *text = (NSString *)value;
+				long long integer = 0;
+				NSString *canonical = MADDecimalStringIsNonFinite(text) ? nil : MADDecimalCanonicalString(text);
+				if (canonical == nil || !MADExactInt64FromCanonicalDecimal(canonical, &integer)) {
+					if (outError != NULL) *outError = MADBindingValueError(declaredType, fieldIndex,
+						MADDatabaseDataBindingErrorUnrepresentableIntegerValue,
+						[NSString stringWithFormat: @"The text in column %lu is not an exact signed 64-bit integer.",
+							(unsigned long)(fieldIndex + 1)]);
+					return NO;
+				}
+				if (outValue != NULL) *outValue = @(integer);
 				return YES;
 			}
 			break;
@@ -424,12 +556,28 @@ static BOOL MADCanonicalValueForType(MADResult *value,
 		case MADDataTypeDouble:
 		case MADDataTypeNumber: {
 			if ([value isKindOfClass:[NSNumber class]]) {
+				double numeric = ((NSNumber *)value).doubleValue;
+				if (!isfinite(numeric)) {
+					if (outError != NULL) *outError = MADBindingValueError(declaredType, fieldIndex,
+						MADDatabaseDataBindingErrorUnrepresentableFloatingValue,
+						[NSString stringWithFormat: @"The value in column %lu is not a finite floating-point number.",
+							(unsigned long)(fieldIndex + 1)]);
+					return NO;
+				}
 				if (outValue != NULL) *outValue = [value copy];
 				return YES;
 			}
 			if ([value isKindOfClass:[NSString class]]) {
 				MADBindingLogViolation(declaredType, [value class], @"coercing the number");
-				if (outValue != NULL) *outValue = [[NSNumber alloc] initWithDouble:((NSString *)value).doubleValue];
+				double numeric = ((NSString *)value).doubleValue;
+				if (!isfinite(numeric)) {
+					if (outError != NULL) *outError = MADBindingValueError(declaredType, fieldIndex,
+						MADDatabaseDataBindingErrorUnrepresentableFloatingValue,
+						[NSString stringWithFormat: @"The text in column %lu is not a finite floating-point number.",
+							(unsigned long)(fieldIndex + 1)]);
+					return NO;
+				}
+				if (outValue != NULL) *outValue = [[NSNumber alloc] initWithDouble:numeric];
 				return YES;
 			}
 			break;
@@ -465,32 +613,67 @@ static BOOL MADCanonicalValueForType(MADResult *value,
 				break;
 			}
 			if ([value isKindOfClass:[NSString class]]) {
+				if (!MADTextUTF8Bytes((NSString *)value, NULL, NULL)) {
+					if (outError != NULL) *outError = MADBindingValueError(declaredType, fieldIndex,
+						MADDatabaseDataBindingErrorUnrepresentableTextValue,
+						[NSString stringWithFormat: @"The text in column %lu cannot be represented as UTF-8 text.",
+							(unsigned long)(fieldIndex + 1)]);
+					return NO;
+				}
 				if (outValue != NULL) *outValue = [value copy];
 				return YES;
 			}
 			if ([value isKindOfClass:[NSNumber class]]) {
 				MADBindingLogViolation(declaredType, [value class], @"storing its text");
-				if (outValue != NULL) *outValue = [[NSString alloc] initWithFormat:@"%@", value];
+				NSString *text = [[NSString alloc] initWithFormat:@"%@", value];
+				if (!MADTextUTF8Bytes(text, NULL, NULL)) {
+					if (outError != NULL) *outError = MADBindingValueError(declaredType, fieldIndex,
+						MADDatabaseDataBindingErrorUnrepresentableTextValue,
+						[NSString stringWithFormat: @"The text in column %lu cannot be represented as UTF-8 text.",
+							(unsigned long)(fieldIndex + 1)]);
+					return NO;
+				}
+				if (outValue != NULL) *outValue = text;
 				return YES;
 			}
 			break;
 		}
 		case MADDataTypeBlob: {
 			if ([value isKindOfClass:[NSData class]]) {
+				NSUInteger length = ((NSData *)value).length;
+				if (length > (NSUInteger)INT_MAX) {
+					if (outError != NULL) *outError = MADBindingValueError(declaredType, fieldIndex,
+						MADDatabaseDataBindingErrorUnrepresentableBlobValue,
+						[NSString stringWithFormat: @"The blob in column %lu is too large or has no bytes.",
+							(unsigned long)(fieldIndex + 1)]);
+					return NO;
+				}
+				const void *bytes = length > 0 ? ((NSData *)value).bytes : NULL;
+				if (length > 0 && bytes == NULL) {
+					if (outError != NULL) *outError = MADBindingValueError(declaredType, fieldIndex,
+						MADDatabaseDataBindingErrorUnrepresentableBlobValue,
+						[NSString stringWithFormat: @"The blob in column %lu is too large or has no bytes.",
+							(unsigned long)(fieldIndex + 1)]);
+					return NO;
+				}
 				if (outValue != NULL) *outValue = [value copy];
 				return YES;
 			}
 			if ([value isKindOfClass:[NSString class]]) {
 				// A string the UTF-8 encoder cannot represent (an unpaired
-				// surrogate) answers nil; store NULL with the log below rather
-				// than a nil value.
-				NSData *data = [((NSString *)value) dataUsingEncoding:NSUTF8StringEncoding];
-				if (data != nil) {
-					MADBindingLogViolation(declaredType, [value class], @"storing its UTF-8 bytes");
-					if (outValue != NULL) *outValue = data;
-					return YES;
+				// surrogate) is refused rather than silently stored as NULL.
+				NSData *data = [((NSString *)value) dataUsingEncoding:NSUTF8StringEncoding allowLossyConversion:NO];
+				if (data == nil || data.length > (NSUInteger)INT_MAX ||
+					(data.length > 0 && data.bytes == NULL)) {
+					if (outError != NULL) *outError = MADBindingValueError(declaredType, fieldIndex,
+						MADDatabaseDataBindingErrorUnrepresentableBlobValue,
+						[NSString stringWithFormat: @"The text in column %lu cannot be represented as UTF-8 blob bytes.",
+							(unsigned long)(fieldIndex + 1)]);
+					return NO;
 				}
-				break;
+				MADBindingLogViolation(declaredType, [value class], @"storing its UTF-8 bytes");
+				if (outValue != NULL) *outValue = data;
+				return YES;
 			}
 			break;
 		}

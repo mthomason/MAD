@@ -52,6 +52,7 @@ MADCLIOutcome *MADCLIOutcomeForAuthoringError(NSError *error, NSString *fallback
 														message: error.localizedDescription ?: @"The operation failed."
 														  phase: error.userInfo[@"phase"] ?: phase];
 	typed.retryable = [error.userInfo[@"retryable"] boolValue];
+	if ([error.userInfo[@"element"] isKindOfClass: [NSNumber class]]) typed.element = error.userInfo[@"element"];
 	return [MADCLIOutcome failure: typed];
 }
 

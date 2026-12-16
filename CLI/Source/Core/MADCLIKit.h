@@ -52,6 +52,7 @@ FOUNDATION_EXPORT NSInteger MADCLICommandContractVersion;
 @property (strong, nonatomic, nullable) NSNumber *queryId;
 @property (copy, nonatomic, nullable) NSString *sourceName;
 @property (copy, nonatomic, nullable) NSString *fieldKey;
+@property (strong, nonatomic, nullable) NSNumber *element;
 @property (copy, nonatomic, nullable) NSDictionary<NSString *, id> *publication;
 @property (nonatomic) NSRange span;					// NSNotFound when absent
 

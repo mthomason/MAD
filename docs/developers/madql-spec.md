@@ -673,7 +673,24 @@ requires an existing revision-5 document and refuses source-symbol or physical b
 changes, adding/removing/reordering query blocks, `WITH` definitions or derived relations,
 ambiguous output matches, removal of a layout-referenced output (`removed_field_referenced`
 with dependent element/group/formula/sort/link/predicate identifiers), and changes to a
-layout-referenced output's kind or decimal scale (`incompatible_type_change`).
+layout-referenced output's kind or decimal scale (`incompatible_type_change`). Formula
+elements are stored source text and are not evaluated or rendered by this build: during
+`apply`, output references are resolved from the original formula tokens against the
+formula element's owning query or layout scope and replaced simultaneously when output
+aliases change, preserving repeated, qualified, bare and quoted/escaped bracket, brace,
+dollar-brace, backtick and double-quoted reference forms while leaving literals, comments,
+captions, metadata and unrelated nodes unchanged. A formula whose syntax or reference cannot
+be resolved safely, or whose new name cannot be represented in the original token form, is
+refused before publication with `E_UNSUPPORTED` and the affected formula element ID.
+
+Materialized SQLite cache values follow an exact-value policy: non-finite floating values,
+negative zero in typed floating columns (SQLite `REAL`/`NUMERIC` affinity normalizes its
+sign), non-integral or out-of-range integers including unsigned overflow, malformed or
+out-of-range exact decimals, text that cannot be encoded as UTF-8 and blobs beyond the
+SQLite byte limit are refused during binding/materialization with `E_UNREPRESENTABLE`
+instead of becoming `NULL` or approximate values. Empty text, embedded-NUL text, zero-byte
+blobs and SQL `NULL` remain distinct. A failed refresh publishes no partial rows and
+preserves the previous generation.
 
 Legacy `MADQL 1;` representability remains as before:
 
@@ -968,8 +985,12 @@ and writes no partial text.
    (`E_UNSUPPORTED` otherwise), validates the stored definition and binds the program
    against the document's schema and parameter declarations. Outputs are matched by node
    structural key and normalized bound expression signature, never by ordinal alone; a
-   rename updates the field name/outputKey while retaining the `RptqQueryField` identity
-   and layout reference; projection reordering changes result order without moving field
+   rename updates the field name/outputKey while retaining the `RptqQueryField` identity,
+   layout reference and formula references — formula source dependencies are resolved from
+   the original tokens in the owning query scope and rewritten simultaneously while
+   literals, comments, captions and unrelated metadata are preserved; unsupported formula
+   syntax/bindings or unrepresentable rewrites fail before publication with the affected
+   formula element ID; projection reordering changes result order without moving field
    identities. Predicate, join-condition and ordering edits are applied. Source-symbol
    set, physical table binding, query block/`WITH`/derived-relation addition, removal or
    reordering, root/nested structural changes, ambiguous output matches, removal of an
@@ -1005,9 +1026,12 @@ For modern revision-5 documents, `apply` preserves:
 - every query node's stable node ID, bridge `RptqQuery` row, ordered public outputs,
   surviving `RptqQueryField` identities and layout bindings; aliases and output order are
   updated only where the program changes them;
-- every layout section, row, element, typography, geometry, group, sort, link, predicate
-  and formula reference; a change that would orphan a reference is refused with the
-  dependent element/group identifiers;
+- every layout section, row, element, typography, geometry, group, sort, link and
+  predicate; formula element names, captions, positions and unrelated metadata are preserved
+  while output references are rewritten simultaneously from the original formula source in
+  the owning query scope; a change that would orphan a reference is refused with the
+  dependent element/group/formula identifiers, and unsafe formula syntax/binding or an
+  unrepresentable rewrite is refused with the formula element ID;
 - every source's `RptqMADQLSource` logical symbol and `RptqDatabase`/`RptqDatabaseCredentals`
   row (endpoints, driver id, username hint); credentials are never copied into the program,
   the extension or output text;

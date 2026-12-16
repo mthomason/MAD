@@ -1440,18 +1440,11 @@
 					returnsResults:YES
 					binaryBindings:nil
 						 withError:&error];
-	XCTAssertTrue(success, @"%@", error);
-	XCTAssertEqual([nonfiniteTable numberOfRows], (NSUInteger)1);
-	detail = nil;
-	incomplete = NO;
-	handled = NO;
-	found = [nonfiniteTable containsNonFiniteNumericValueWithDetail:&detail incomplete:&incomplete handled:&handled];
-	XCTAssertTrue(handled);
-	XCTAssertTrue(found);
-	XCTAssertFalse(incomplete);
-	XCTAssertNotNil(detail);
-	XCTAssertNotEqual([detail rangeOfString:@"v"].location, NSNotFound);
-	XCTAssertNotEqual([[detail lowercaseString] rangeOfString:@"inf"].location, NSNotFound);
+	XCTAssertFalse(success, @"a non-finite value is refused before binding, not stored as NULL or infinity");
+	XCTAssertNotNil(error);
+	XCTAssertEqualObjects(error.domain, MADDatabaseSqlite3ErrorDomain);
+	XCTAssertEqual(error.code, MADDatabaseSqlite3ErrorValueUnrepresentable);
+	XCTAssertEqual([nonfiniteTable numberOfRows], (NSUInteger)0);
 
 	MADDataTableFast *badDecimal = [[MADDataTableFast alloc] initWithId:63 fromCache:YES];
 	badDecimal.cacheDelegate = cacheDouble;

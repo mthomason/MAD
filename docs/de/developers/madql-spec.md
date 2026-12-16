@@ -706,7 +706,27 @@ Quellensymbol- oder physische Bindungsänderungen ab, das Hinzufügen/Entfernen/
 Abfrageblöcken, `WITH`-Definitionen oder abgeleiteten Relationen, mehrdeutige Ausgabeabgleiche,
 das Entfernen einer layoutreferenzierten Ausgabe (`removed_field_referenced` mit abhängigen
 Element-/Gruppen-/Formel-/Sortier-/Link-/Prädikatkennungen) und Änderungen an Art oder
-Dezimalskala einer layoutreferenzierten Ausgabe (`incompatible_type_change`).
+Dezimalskala einer layoutreferenzierten Ausgabe (`incompatible_type_change`). Formelelemente
+sind gespeicherter Quelltext und werden von diesem Build weder ausgewertet noch gerendert:
+Während `apply` werden Ausgabeverweise aus den ursprünglichen Formel-Token gegen den Bereich der
+Abfrage oder des Layouts aufgelöst, dem das Formelelement gehört, und gleichzeitig ersetzt, wenn
+sich Ausgabealiasse ändern; dabei bleiben wiederholte, qualifizierte, bloße sowie
+gequotete/escapte Verweisformen mit eckigen Klammern, geschweiften Klammern, Dollar-geschweiften
+Klammern, Backticks und doppelten Anführungszeichen erhalten, während Literale, Kommentare,
+Beschriftungen, Metadaten und unabhängige Knoten unverändert bleiben. Eine Formel, deren Syntax
+oder Verweis nicht sicher aufgelöst werden kann oder deren neuer Name in der ursprünglichen
+Token-Form nicht dargestellt werden kann, wird vor der Veröffentlichung mit `E_UNSUPPORTED` und
+der ID des betroffenen Formelelements abgelehnt.
+
+Materialisierte SQLite-Cache-Werte folgen einer Exaktwert-Richtlinie: Nicht endliche
+Gleitkommawerte, negative Null in typisierten Gleitkommaspalten (SQLite-`REAL`/`NUMERIC`-Affinität
+normalisiert ihr Vorzeichen), nicht ganzzahlige oder außerhalb des Bereichs liegende Ganzzahlen
+einschließlich vorzeichenlosem Überlauf, fehlerhafte oder außerhalb des Bereichs liegende exakte
+Dezimalzahlen, Text, der nicht als UTF-8 codiert werden kann, und Blobs jenseits des
+SQLite-Byte-Limits werden während der Bindung/Materialisierung mit `E_UNREPRESENTABLE` abgelehnt,
+statt `NULL` oder Näherungswerte zu werden. Leerer Text, Text mit eingebettetem NUL,
+0-Byte-Blobs und SQL `NULL` bleiben unterscheidbar. Eine fehlgeschlagene Aktualisierung
+veröffentlicht keine Teilzeilen und bewahrt die vorherige Generation.
 
 Die Repräsentierbarkeit des alten `MADQL 1;` bleibt wie zuvor:
 
@@ -1026,8 +1046,12 @@ Abhängigkeitsreihenfolge, `QUERY`/`ROOT`-Blöcke, kanonische Feldnamenreihenfol
    Schema und die Parameterdeklarationen des Dokuments. Ausgaben werden nach dem strukturellen
    Knotenschlüssel und der normalisierten gebundenen Ausdruckssignatur abgeglichen, nie nur nach
    Ordinalzahl; eine Umbenennung aktualisiert Feldname/outputKey unter Erhalt der
-   `RptqQueryField`-Identität und Layoutreferenz; Projektionsumordnung ändert die
-   Ergebnisreihenfolge, ohne Feldidentitäten zu verschieben. Prädikat-, Join-Bedingungs- und
+   `RptqQueryField`-Identität, Layoutreferenz und Formelverweise — Formelquellabhängigkeiten
+   werden aus den ursprünglichen Token im zugehörigen Abfragebereich aufgelöst und gleichzeitig
+   umgeschrieben, während Literale, Kommentare, Beschriftungen und unabhängige Metadaten
+   erhalten bleiben; nicht unterstützte Formelsyntax/-bindungen oder nicht darstellbare
+   Umschreibungen scheitern vor der Veröffentlichung mit der ID des betroffenen Formelelements;
+   Projektionsumordnung ändert die Ergebnisreihenfolge, ohne Feldidentitäten zu verschieben. Prädikat-, Join-Bedingungs- und
    Sortierungsbearbeitungen werden angewandt. Quellensymbolmenge, physische Tabellenbindung,
    Hinzufügen, Entfernen oder Umordnen von Abfrageblöcken/`WITH`/abgeleiteten Relationen,
    Wurzel-/verschachtelte Strukturänderungen, mehrdeutige Ausgabeabgleiche, das Entfernen einer
@@ -1066,8 +1090,12 @@ Für moderne Revision-5-Dokumente erhält `apply`:
   öffentliche Ausgaben, überlebende `RptqQueryField`-Identitäten und Layoutbindungen; Aliase und
   Ausgabereihenfolge werden nur aktualisiert, wo das Programm sie ändert;
 - jeden Layoutabschnitt, jede Zeile, jedes Element, jede Typografie, Geometrie, Gruppe,
-  Sortierung, jeden Link, jedes Prädikat und jeden Formelverweis; eine Änderung, die einen
-  Verweis verwaisen lassen würde, wird mit den abhängigen Element-/Gruppenkennungen abgelehnt;
+  Sortierung, jeden Link und jedes Prädikat; Namen, Beschriftungen, Positionen und unabhängige
+  Metadaten von Formelelementen bleiben erhalten, während Ausgabeverweise gleichzeitig aus der
+  ursprünglichen Formelquelle im zugehörigen Abfragebereich umgeschrieben werden; eine Änderung,
+  die einen Verweis verwaisen lassen würde, wird mit den abhängigen
+  Element-/Gruppen-/Formelkennungen abgelehnt, und unsichere Formelsyntax/-bindung oder eine
+  nicht darstellbare Umschreibung wird mit der ID des Formelelements abgelehnt;
 - das logische `RptqMADQLSource`-Symbol jeder Quelle und die
   `RptqDatabase`/`RptqDatabaseCredentals`-Zeile (Endpunkte, Treiber-ID, Benutzernamehinweis);
   Zugangsdaten werden nie in das Programm, die Erweiterung oder den Ausgabetext kopiert;

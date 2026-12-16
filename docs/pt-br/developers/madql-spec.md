@@ -695,7 +695,25 @@ adicionar/remover/reordenar blocos de consulta, definições `WITH` ou relaçõe
 correspondências de saída ambíguas, remoção de uma saída referenciada pelo layout
 (`removed_field_referenced` com identificadores dependentes de elemento/grupo/fórmula/ordenação/
 link/predicado) e mudanças no tipo ou na escala decimal de uma saída referenciada pelo layout
-(`incompatible_type_change`).
+(`incompatible_type_change`). Elementos de fórmula são texto-fonte armazenado e não são
+avaliados nem renderizados por esta compilação: durante o `apply`, referências de saída são
+resolvidas a partir dos tokens originais da fórmula contra o escopo de consulta ou layout ao qual
+o elemento de fórmula pertence e substituídas simultaneamente quando aliases de saída mudam,
+preservando formas de referência repetidas, qualificadas, não qualificadas e citadas/escapadas
+entre colchetes, chaves, chaves com cifrão, crases e aspas duplas, enquanto literais, comentários,
+legendas, metadados e nós não relacionados ficam inalterados. Uma fórmula cuja sintaxe ou
+referência não pode ser resolvida com segurança, ou cujo novo nome não pode ser representado na
+forma de token original, é recusada antes da publicação com `E_UNSUPPORTED` e o ID do elemento de
+fórmula afetado.
+
+Os valores materializados do cache SQLite seguem uma política de valor exato: valores de ponto
+flutuante não finitos, zero negativo em colunas de ponto flutuante tipadas (a afinidade
+`REAL`/`NUMERIC` do SQLite normaliza seu sinal), inteiros não integrais ou fora do intervalo,
+incluindo estouro de não assinado, decimais exatos malformados ou fora do intervalo, texto que
+não pode ser codificado como UTF-8 e blobs além do limite de bytes do SQLite são recusados durante
+a vinculação/materialização com `E_UNREPRESENTABLE` em vez de se tornarem `NULL` ou valores
+aproximados. Texto vazio, texto com NUL embutido, blobs de zero bytes e `NULL` SQL permanecem
+distintos. Uma atualização que falha não publica linhas parciais e preserva a geração anterior.
 
 A representabilidade legada `MADQL 1;` permanece como antes:
 
@@ -996,9 +1014,14 @@ ordem de dependência, blocos `QUERY`/`ROOT`, ordem canônica de nome de campo e
    (`E_UNSUPPORTED` caso contrário), valida a definição armazenada e vincula o programa ao
    esquema e às declarações de parâmetros do documento. As saídas são casadas por chave
    estrutural do nó e assinatura normalizada de expressão vinculada, nunca apenas por ordinal;
-   uma renomeação atualiza o nome de campo/`outputKey` mantendo a identidade `RptqQueryField` e
-   a referência de layout; reordenar a projeção muda a ordem do resultado sem mover identidades
-   de campo. Edições de predicado, condição de junção e ordenação são aplicadas. Conjunto de
+   uma renomeação atualiza o nome de campo/`outputKey` mantendo a identidade `RptqQueryField`,
+   a referência de layout e as referências de fórmula — dependências de origem de fórmula são
+   resolvidas a partir dos tokens originais no escopo de consulta ao qual pertencem e reescritas
+   simultaneamente enquanto literais, comentários, legendas e metadados não relacionados são
+   preservados; sintaxe/vinculações de fórmula não suportadas ou reescritas não representáveis
+   falham antes da publicação com o ID do elemento de fórmula afetado; reordenar a projeção muda
+   a ordem do resultado sem mover identidades de campo. Edições de predicado, condição de junção e
+   ordenação são aplicadas. Conjunto de
    símbolos de origem, vinculação de tabela física, adição, remoção ou reordenação de bloco de
    consulta/`WITH`/relação derivada, mudanças estruturais raiz/aninhadas, correspondências de
    saída ambíguas, remoção de uma saída referenciada por elemento de layout/grupo/ordenação/link/
@@ -1035,9 +1058,13 @@ Para documentos modernos de revisão 5, `apply` preserva:
 - o ID de nó estável de cada nó de consulta, linha de ponte `RptqQuery`, saídas públicas
   ordenadas, identidades `RptqQueryField` sobreviventes e vinculações de layout; aliases e ordem
   de saída são atualizados apenas onde o programa os altera;
-- toda seção de layout, linha, elemento, tipografia, geometria, grupo, ordenação, link,
-  predicado e referência de fórmula; uma mudança que deixaria uma referência órfã é recusada com
-  os identificadores de elemento/grupo dependentes;
+- toda seção de layout, linha, elemento, tipografia, geometria, grupo, ordenação, link e
+  predicado; nomes de elementos de fórmula, legendas, posições e metadados não relacionados são
+  preservados enquanto referências de saída são reescritas simultaneamente a partir do
+  texto-fonte original da fórmula no escopo de consulta ao qual ela pertence; uma mudança que
+  deixaria uma referência órfã é recusada com os identificadores de elemento/grupo/fórmula
+  dependentes, e sintaxe/vinculação de fórmula não segura ou uma reescrita não representável é
+  recusada com o ID do elemento de fórmula;
 - o símbolo lógico `RptqMADQLSource` de cada origem e a linha `RptqDatabase`/`RptqDatabaseCredentals`
   (endpoints, id de driver, dica de nome de usuário); credenciais nunca são copiadas para o
   programa, a extensão ou o texto de saída;

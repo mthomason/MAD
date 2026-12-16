@@ -760,8 +760,19 @@ layout-referenced field's type kind or decimal scale is refused as
 a source-symbol set, physical table binding or root/nested structural change
 not safely representable is refused; the destination must be absent and an
 `ifMatch` SHA-256 mismatch or failed validation leaves the input, existing
-destination and original archive bytes untouched. Layout-only saves preserve
-the revision-5 extension, program digest and `madql-definition` capability.
+destination and original archive bytes untouched. Formula elements are parsed
+from their original tokens against the owning query or layout scope (section
+ownerQuery, group inQuery, or aggregate parent), and references to renamed
+outputs are replaced simultaneously in their original token form (bracket,
+brace, dollar-brace, backtick, double-quoted and bare/qualified forms) while
+literals, comments, captions, metadata and unrelated nodes stay unchanged; a
+formula that cannot be parsed, resolved or rewritten safely is refused before
+publication with `E_UNSUPPORTED` and its element ID (`formula_syntax`,
+`formula_unresolved_reference`, `formula_scope_unknown`,
+`formula_rewrite_unrepresentable`, `formula_rewrite_conflict`). Formula
+elements remain emit-only and are not evaluated or rendered. Layout-only saves
+preserve the revision-5 extension, program digest and `madql-definition`
+capability.
 
 **Legacy boundary.** Legacy `MADQL 1;` editing commands (`madql save|emit|apply`
 and `check --for-save`) keep their established behavior while modern
@@ -781,7 +792,14 @@ fall through to `MADDataTypeNumber`. Width/scale parsing preserves
 parenthesis-free `DATE`/`DATETIME`/`MONEY` carry no temporal/currency marker.
 Runtime values keep their SQLite storage class and are validated for
 representability on read; exact decimal TEXT/runtime handling is retained on
-the MADQL SQLite path. **Decision:** Stage 3C does not silently reinterpret
+the MADQL SQLite path. The SQLite cache binding and result-value paths are
+exact or refuse: non-finite floats, negative zero in typed floating columns
+(SQLite REAL/NUMERIC affinity normalizes its sign), non-integral/out-of-range
+integers including unsigned overflow, malformed/out-of-range exact decimals,
+unencodable text and blobs larger than the SQLite byte limit fail with
+`E_UNREPRESENTABLE` before binding; empty text, embedded-NUL text, zero-byte
+blobs and SQL NULL remain distinct, and a failed refresh after good rows
+publishes nothing while preserving the prior generation. **Decision:** Stage 3C does not silently reinterpret
 these legacy mappings as temporal/currency types. Existing valid reports keep
 their legacy interpretation and bytes; explicit typed temporal/MONEY/NUMERIC
 semantics require a separate versioned schema migration with demonstration of

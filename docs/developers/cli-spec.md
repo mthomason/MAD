@@ -1050,7 +1050,7 @@ when `--json` appears before any `--`; only the human stderr lines are written a
 `help` writes text, `completion` writes a script, and `serve` owns stdout for its session
 protocol; all three reject `--json` with `E_USAGE`. Error objects may include
 `code`, `reason`, `phase`, `message`, `messageId`, `arguments`, `retryable`, `queryId`,
-`source`, `field`, `publication`, and a zero-based, end-exclusive UTF-8 span
+`source`, `field`, `element` (the affected numeric element identifier, when a single formula or element dependency applies), `publication`, and a zero-based, end-exclusive UTF-8 span
 (`startByte`/`endByte`). Secrets never appear in any output. The original proposal allowed
 a pre-command failure to write stderr only; the shipped parser provides the JSON failure
 envelope whenever `--json` was requested.
@@ -1147,11 +1147,24 @@ report parameter failures as `E_BINDING` (`missing_parameter`, `unknown_paramete
 `duplicate_parameter`, `invalid_parameter_binding`), `E_TYPE` (`type_mismatch`,
 `null_not_allowed`) or `E_UNREPRESENTABLE` (`numeric_loss`, `integer_overflow`); modern
 apply layout refusals are `E_UNREPRESENTABLE` (`removed_field_referenced`,
-`incompatible_type_change`, `ambiguous_output_mapping`) with dependent element/group
-identifiers; structural/source refusals are `E_UNSUPPORTED` (`source_binding_change`,
+`incompatible_type_change`, `ambiguous_output_mapping`) with dependent element/group/
+formula identifiers and an optional numeric `element` when one formula dependency applies;
+formula binding/syntax/rewrite refusals are `E_UNSUPPORTED` (`formula_syntax`,
+`formula_unresolved_reference`, `formula_scope_unknown`, `formula_rewrite_unrepresentable`,
+`formula_rewrite_conflict`, `formula_object_missing`) carrying the affected formula
+`element`; structural/source refusals are `E_UNSUPPORTED` (`source_binding_change`,
 `structural_change`, `not_madql_document`); receipt/parameter-identity failures are
-`E_GENERATION` and stale definition/age failures are `E_STALE`. These categories do not
-change existing code meanings.
+`E_GENERATION` and stale definition/age failures are `E_STALE`. Modern `apply` rewrites
+references to renamed outputs simultaneously from each formula's original tokens in its
+owning query scope, preserving token spelling, literals, comments, captions and unaffected
+metadata; formula elements are emit-only and are not evaluated or rendered by this build.
+SQLite cache binding is exact or refuses: non-finite floating values, negative zero in
+typed floating columns (`REAL`/`NUMERIC` affinity normalizes its sign), non-integral or
+out-of-range integers including unsigned overflow, malformed/out-of-range exact decimals,
+unencodable text and oversized blobs fail with `E_UNREPRESENTABLE` before binding, while
+embedded-NUL text, empty text, zero-byte blobs and SQL `NULL` remain distinct; a failed
+refresh after earlier rows publishes nothing (`published: false`) and preserves the prior
+generation. These categories do not change existing code meanings.
 
 ---
 

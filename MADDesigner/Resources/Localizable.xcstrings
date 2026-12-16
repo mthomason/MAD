@@ -47350,6 +47350,132 @@
           }
         }
       }
+    },
+    "The query result value is not representable in its column.": {
+      "comment": "Error when a result value cannot be represented.",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The query result value is not representable in its column."
+          }
+        },
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Der Abfrageergebniswert kann in seiner Spalte nicht dargestellt werden."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "El valor del resultado de la consulta no se puede representar en su columna."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "クエリ結果の値をその列で表現できません。"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "O valor do resultado da consulta não pode ser representado em sua coluna."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "查询结果值无法在其列中表示。"
+          }
+        }
+      }
+    },
+    "The floating-point value could not be represented.": {
+      "comment": "Error when a query result floating-point value cannot be represented.",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The floating-point value could not be represented."
+          }
+        },
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Der Gleitkommawert konnte nicht dargestellt werden."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No se pudo representar el valor de punto flotante."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "浮動小数点値を表現できませんでした。"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Não foi possível representar o valor de ponto flutuante."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无法表示浮点值。"
+          }
+        }
+      }
+    },
+    "Negative zero cannot be stored exactly in a SQLite floating-point column.": {
+      "comment": "Failure reason when a floating-point column would silently change negative zero.",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Negative zero cannot be stored exactly in a SQLite floating-point column."
+          }
+        },
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Negativ null kann in einer SQLite-Gleitkommaspalte nicht exakt gespeichert werden."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "El cero negativo no se puede almacenar exactamente en una columna de punto flotante de SQLite."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "SQLite の浮動小数点列には負のゼロを正確に保存できません。"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "O zero negativo não pode ser armazenado exatamente em uma coluna de ponto flutuante do SQLite."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "负零无法在 SQLite 浮点列中精确存储。"
+          }
+        }
+      }
     }
   },
   "version": "1.0"

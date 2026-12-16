@@ -795,14 +795,30 @@ static BOOL MADStoreBindColumn(sqlite3_stmt *statement, int index, MADStoreColum
 
 	NSMutableArray<NSString *> *names = [NSMutableArray arrayWithCapacity:columns.count];
 	NSMutableArray<NSString *> *placeholders = [NSMutableArray arrayWithCapacity:columns.count];
+	NSMutableArray<NSString *> *assignments = [NSMutableArray arrayWithCapacity:columns.count];
 	for (MADStoreColumn *column in columns) {
-		[names addObject:[[NSString alloc] initWithFormat:@"\"%@\"", column.name]];
+		NSString *quoted = [[NSString alloc] initWithFormat:@"\"%@\"", column.name];
+		[names addObject:quoted];
 		[placeholders addObject:@"?"];
+		if (![column.name isEqualToString:@"identifier"]) {
+			[assignments addObject:[[NSString alloc] initWithFormat:@"%@ = excluded.%@", quoted, quoted]];
+		}
 	}
-	NSString *sql = [[NSString alloc] initWithFormat:@"INSERT OR REPLACE INTO \"%@\" (%@) VALUES (%@);",
-					 entity.table,
-					 [names componentsJoinedByString:@", "],
-					 [placeholders componentsJoinedByString:@", "]];
+	// Incremental saves write only the dirty row, leaving the ordered-relationship
+	// `position` column alone; INSERT OR REPLACE omitted it and reset it to NULL.
+	NSString *sql = nil;
+	if (assignments.count == 0) {
+		sql = [[NSString alloc] initWithFormat:@"INSERT INTO \"%@\" (%@) VALUES (%@) ON CONFLICT(\"identifier\") DO NOTHING;",
+						 entity.table,
+						 [names componentsJoinedByString:@", "],
+						 [placeholders componentsJoinedByString:@", "]];
+	} else {
+		sql = [[NSString alloc] initWithFormat:@"INSERT INTO \"%@\" (%@) VALUES (%@) ON CONFLICT(\"identifier\") DO UPDATE SET %@;",
+						 entity.table,
+						 [names componentsJoinedByString:@", "],
+						 [placeholders componentsJoinedByString:@", "],
+						 [assignments componentsJoinedByString:@", "]];
+	}
 
 	sqlite3_stmt *statement = NULL;
 	if (sqlite3_prepare_v2(self.database, sql.UTF8String, -1, &statement, NULL) != SQLITE_OK) {

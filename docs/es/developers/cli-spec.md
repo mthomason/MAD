@@ -1028,8 +1028,10 @@ tipificado: `{"ok":false,"command":"...","commandContractVersion":2,"error":{"co
 análisis cuando `--json` aparece antes de cualquier `--`; junto a ella solo se escriben las
 líneas humanas de stderr. `help` escribe texto, `completion` escribe un script y `serve` posee
 stdout para su protocolo de sesión; los tres rechazan `--json` con `E_USAGE`. Los objetos de error pueden incluir `code`, `reason`, `phase`, `message`, `messageId`, `arguments`,
-`retryable`, `queryId`, `source`, `field`, `publication` y un span UTF-8 de base cero con fin
-exclusivo (`startByte`/`endByte`). Los secretos nunca aparecen en ninguna salida. La propuesta
+`retryable`, `queryId`, `source`, `field`, `element` (el identificador numérico del elemento
+afectado, cuando se aplica una única dependencia de fórmula o elemento), `publication` y un
+span UTF-8 de base cero con fin exclusivo (`startByte`/`endByte`). Los secretos nunca aparecen
+en ninguna salida. La propuesta
 original permitía que un fallo previo al comando escribiera solo stderr; el analizador
 distribuido proporciona la envoltura JSON de fallo siempre que se solicitó `--json`.
 
@@ -1126,11 +1128,28 @@ de CLI informan de fallos de parámetros como `E_BINDING` (`missing_parameter`,
 `unknown_parameter`, `duplicate_parameter`, `invalid_parameter_binding`), `E_TYPE`
 (`type_mismatch`, `null_not_allowed`) o `E_UNREPRESENTABLE` (`numeric_loss`, `integer_overflow`);
 los rechazos de diseño de apply moderno son `E_UNREPRESENTABLE` (`removed_field_referenced`,
-`incompatible_type_change`, `ambiguous_output_mapping`) con identificadores de elemento/grupo
-dependientes; los rechazos estructurales/de origen son `E_UNSUPPORTED` (`source_binding_change`,
-`structural_change`, `not_madql_document`); los fallos de recibo/identidad de parámetros son
-`E_GENERATION` y los fallos de definición obsoleta/antigüedad son `E_STALE`. Estas categorías no
-cambian los significados de códigos existentes.
+`incompatible_type_change`, `ambiguous_output_mapping`) con identificadores de
+elemento/grupo/fórmula dependientes y un `element` numérico opcional cuando se aplica una única
+dependencia de fórmula; los rechazos de vinculación/sintaxis/reescritura de fórmulas son
+`E_UNSUPPORTED` (`formula_syntax`, `formula_unresolved_reference`, `formula_scope_unknown`,
+`formula_rewrite_unrepresentable`, `formula_rewrite_conflict`, `formula_object_missing`) que
+llevan el `element` de la fórmula afectada; los rechazos estructurales/de origen son
+`E_UNSUPPORTED` (`source_binding_change`, `structural_change`, `not_madql_document`); los
+fallos de recibo/identidad de parámetros son `E_GENERATION` y los fallos de definición
+obsoleta/antigüedad son `E_STALE`. El `apply` moderno reescribe las referencias a salidas
+renombradas simultáneamente a partir de los tokens originales de cada fórmula en el ámbito de
+consulta al que pertenece, preservando la ortografía de los tokens, los literales, los
+comentarios, los rótulos y los metadatos no afectados; los elementos de fórmula son solo de
+emisión y esta compilación no los evalúa ni los renderiza. La vinculación de la caché SQLite es
+exacta o rechaza: los valores de punto flotante no finitos, el cero negativo en columnas de punto
+flotante tipadas (la afinidad `REAL`/`NUMERIC` de SQLite normaliza su signo), los enteros no
+integrales o fuera de rango, incluido el desbordamiento sin signo, los decimales exactos mal
+formados o fuera de rango, el texto que no se puede codificar como UTF-8 y los blobs demasiado
+grandes fallan con `E_UNREPRESENTABLE` antes de la vinculación, mientras que el texto con NUL
+incrustado, el texto vacío, los blobs de cero bytes y el `NULL` de SQL siguen siendo distintos;
+una actualización fallida después de algunas filas no publica nada (`published: false`) y
+preserva la generación anterior. Estas categorías no cambian los significados de códigos
+existentes.
 
 ---
 

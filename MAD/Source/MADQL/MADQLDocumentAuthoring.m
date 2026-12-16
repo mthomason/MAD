@@ -77,6 +77,18 @@ static NSError *MADQLAuthoringError(NSString *code, NSString *reason, NSString *
 	return [NSError errorWithDomain: MADStoreErrorDomain code: 1 userInfo: info];
 }
 
+static NSError *MADQLAuthoringErrorWithElement(NSNumber *element,
+												NSString *code,
+												NSString *reason,
+												NSString *message,
+												NSString *phase) {
+	NSError *error = MADQLAuthoringError(code, reason, message, phase);
+	if (element == nil) return error;
+	NSMutableDictionary *info = [error.userInfo mutableCopy];
+	info[@"element"] = element;
+	return [NSError errorWithDomain: error.domain code: error.code userInfo: info];
+}
+
 static NSString *MADQLStableTypeNameForDataType(int16_t dataType) {
 	NSString *name = NSStringFromMADDataType((MADDataType)dataType);
 	static NSString * const prefix = @"MADDataType";
@@ -596,6 +608,627 @@ static NSString *MADQLApplyFold(NSString *text) {
 @implementation MADQLApplyNodeIdentity
 @end
 
+#pragma mark - Formula reference tokens
+
+typedef NS_ENUM(NSInteger, MADQLFormulaTokenKind) {
+	MADQLFormulaTokenWhitespace,
+	MADQLFormulaTokenIdentifier,
+	MADQLFormulaTokenNumber,
+	MADQLFormulaTokenSingleQuoted,
+	MADQLFormulaTokenDoubleQuoted,
+	MADQLFormulaTokenBracketQuoted,
+	MADQLFormulaTokenBacktickQuoted,
+	MADQLFormulaTokenBraceQuoted,
+	MADQLFormulaTokenDollarBraceQuoted,
+	MADQLFormulaTokenDot,
+	MADQLFormulaTokenLParen,
+	MADQLFormulaTokenRParen,
+	MADQLFormulaTokenComma,
+	MADQLFormulaTokenComment,
+	MADQLFormulaTokenOther,
+};
+
+@interface MADQLFormulaToken : NSObject
+@property (nonatomic) MADQLFormulaTokenKind kind;
+@property (nonatomic) NSRange range;
+@property (copy, nonatomic) NSString *text;
+@end
+@implementation MADQLFormulaToken
+@end
+
+static BOOL MADQLFormulaIsIdentifierStart(unichar c) {
+	if (c == '_' || c == '$') return YES;
+	return [[NSCharacterSet letterCharacterSet] characterIsMember: c];
+}
+
+static BOOL MADQLFormulaIsIdentifierContinue(unichar c) {
+	if (c == '_' || c == '$') return YES;
+	if ([[NSCharacterSet alphanumericCharacterSet] characterIsMember: c]) return YES;
+	return [[NSCharacterSet letterCharacterSet] characterIsMember: c];
+}
+
+static BOOL MADQLFormulaIsDigit(unichar c) {
+	return c >= '0' && c <= '9';
+}
+
+static BOOL MADQLFormulaIsBareIdentifier(NSString *text) {
+	if (text.length == 0) return NO;
+	if (!MADQLFormulaIsIdentifierStart([text characterAtIndex: 0])) return NO;
+	for (NSUInteger i = 1; i < text.length; i++) {
+		if (!MADQLFormulaIsIdentifierContinue([text characterAtIndex: i])) return NO;
+	}
+	return YES;
+}
+
+static NSArray<MADQLFormulaToken *> *MADQLFormulaTokenize(NSString *source, NSString **errorDetail) {
+	NSMutableArray<MADQLFormulaToken *> *tokens = [NSMutableArray array];
+	NSUInteger length = source.length;
+	NSUInteger i = 0;
+	#define MADQL_FORMULA_TOKEN_FAIL(detailValue) do { \
+		if (errorDetail) *errorDetail = (detailValue); \
+		return nil; \
+	} while (0)
+	while (i < length) {
+		unichar c = [source characterAtIndex: i];
+		if (c == 0) {
+			MADQL_FORMULA_TOKEN_FAIL(@"the formula contains a NUL character");
+		}
+		if (c == ' ' || c == '\t' || c == '\r' || c == '\n') {
+			NSUInteger start = i;
+			while (i < length) {
+				unichar w = [source characterAtIndex: i];
+				if (w != ' ' && w != '\t' && w != '\r' && w != '\n') break;
+				i++;
+			}
+			MADQLFormulaToken *token = [[MADQLFormulaToken alloc] init];
+			token.kind = MADQLFormulaTokenWhitespace;
+			token.range = NSMakeRange(start, i - start);
+			token.text = [source substringWithRange: token.range];
+			[tokens addObject: token];
+			continue;
+		}
+		if (c == '-' && i + 1 < length && [source characterAtIndex: i + 1] == '-') {
+			NSUInteger start = i;
+			i += 2;
+			while (i < length && [source characterAtIndex: i] != '\n') {
+				if ([source characterAtIndex: i] == 0) {
+					MADQL_FORMULA_TOKEN_FAIL(@"the formula contains a NUL character");
+				}
+				i++;
+			}
+			MADQLFormulaToken *token = [[MADQLFormulaToken alloc] init];
+			token.kind = MADQLFormulaTokenComment;
+			token.range = NSMakeRange(start, i - start);
+			token.text = [source substringWithRange: token.range];
+			[tokens addObject: token];
+			continue;
+		}
+		if (c == '/' && i + 1 < length && [source characterAtIndex: i + 1] == '*') {
+			NSUInteger start = i;
+			i += 2;
+			BOOL closed = NO;
+			while (i + 1 < length) {
+				unichar commentCharacter = [source characterAtIndex: i];
+				if (commentCharacter == 0) {
+					MADQL_FORMULA_TOKEN_FAIL(@"the formula contains a NUL character");
+				}
+				if (commentCharacter == '*' && [source characterAtIndex: i + 1] == '/') {
+					i += 2;
+					closed = YES;
+					break;
+				}
+				i++;
+			}
+			if (!closed) {
+				MADQL_FORMULA_TOKEN_FAIL(@"the formula has an unterminated block comment");
+			}
+			MADQLFormulaToken *token = [[MADQLFormulaToken alloc] init];
+			token.kind = MADQLFormulaTokenComment;
+			token.range = NSMakeRange(start, i - start);
+			token.text = [source substringWithRange: token.range];
+			[tokens addObject: token];
+			continue;
+		}
+		if (c == '\'' || c == '"' || c == '`') {
+			NSUInteger start = i;
+			unichar quote = c;
+			i++;
+			NSMutableString *content = [NSMutableString string];
+			BOOL closed = NO;
+			while (i < length) {
+				unichar q = [source characterAtIndex: i];
+				if (q == 0) {
+					MADQL_FORMULA_TOKEN_FAIL(@"the formula contains a NUL character");
+				}
+				if (q == quote) {
+					if (i + 1 < length && [source characterAtIndex: i + 1] == quote) {
+						[content appendFormat: @"%C", quote];
+						i += 2;
+						continue;
+					}
+					i++;
+					closed = YES;
+					break;
+				}
+				[content appendFormat: @"%C", q];
+				i++;
+			}
+			if (!closed) {
+				MADQL_FORMULA_TOKEN_FAIL(quote == '\'' ? @"the formula has an unterminated string literal"
+													   : @"the formula has an unterminated quoted identifier");
+			}
+			MADQLFormulaToken *token = [[MADQLFormulaToken alloc] init];
+			token.kind = quote == '\'' ? MADQLFormulaTokenSingleQuoted :
+				quote == '"' ? MADQLFormulaTokenDoubleQuoted : MADQLFormulaTokenBacktickQuoted;
+			token.range = NSMakeRange(start, i - start);
+			token.text = content;
+			[tokens addObject: token];
+			continue;
+		}
+		if (c == '[') {
+			NSUInteger start = i;
+			i++;
+			NSMutableString *content = [NSMutableString string];
+			BOOL closed = NO;
+			while (i < length) {
+				unichar q = [source characterAtIndex: i];
+				if (q == 0) {
+					MADQL_FORMULA_TOKEN_FAIL(@"the formula contains a NUL character");
+				}
+				if (q == ']') {
+					if (i + 1 < length && [source characterAtIndex: i + 1] == ']') {
+						[content appendString: @"]"];
+						i += 2;
+						continue;
+					}
+					i++;
+					closed = YES;
+					break;
+				}
+				[content appendFormat: @"%C", q];
+				i++;
+			}
+			if (!closed) {
+				MADQL_FORMULA_TOKEN_FAIL(@"the formula has an unterminated bracketed identifier");
+			}
+			MADQLFormulaToken *token = [[MADQLFormulaToken alloc] init];
+			token.kind = MADQLFormulaTokenBracketQuoted;
+			token.range = NSMakeRange(start, i - start);
+			token.text = content;
+			[tokens addObject: token];
+			continue;
+		}
+		if (c == '{' || (c == '$' && i + 1 < length && [source characterAtIndex: i + 1] == '{')) {
+			NSUInteger start = i;
+			BOOL dollarBrace = (c == '$');
+			i += dollarBrace ? 2 : 1;
+			NSMutableString *content = [NSMutableString string];
+			BOOL closed = NO;
+			while (i < length) {
+				unichar q = [source characterAtIndex: i];
+				if (q == 0) {
+					MADQL_FORMULA_TOKEN_FAIL(@"the formula contains a NUL character");
+				}
+				if (q == '}') {
+					if (i + 1 < length && [source characterAtIndex: i + 1] == '}') {
+						[content appendString: @"}"];
+						i += 2;
+						continue;
+					}
+					i++;
+					closed = YES;
+					break;
+				}
+				[content appendFormat: @"%C", q];
+				i++;
+			}
+			if (!closed) {
+				MADQL_FORMULA_TOKEN_FAIL(dollarBrace ? @"the formula has an unterminated dollar-braced identifier"
+													 : @"the formula has an unterminated braced identifier");
+			}
+			MADQLFormulaToken *token = [[MADQLFormulaToken alloc] init];
+			token.kind = dollarBrace ? MADQLFormulaTokenDollarBraceQuoted : MADQLFormulaTokenBraceQuoted;
+			token.range = NSMakeRange(start, i - start);
+			token.text = content;
+			[tokens addObject: token];
+			continue;
+		}
+		if (MADQLFormulaIsIdentifierStart(c)) {
+			NSUInteger start = i;
+			i++;
+			while (i < length && MADQLFormulaIsIdentifierContinue([source characterAtIndex: i])) i++;
+			MADQLFormulaToken *token = [[MADQLFormulaToken alloc] init];
+			token.kind = MADQLFormulaTokenIdentifier;
+			token.range = NSMakeRange(start, i - start);
+			token.text = [source substringWithRange: token.range];
+			[tokens addObject: token];
+			continue;
+		}
+		if (MADQLFormulaIsDigit(c)) {
+			NSUInteger start = i;
+			i++;
+			while (i < length && MADQLFormulaIsDigit([source characterAtIndex: i])) i++;
+			if (i + 1 < length && [source characterAtIndex: i] == '.' &&
+				MADQLFormulaIsDigit([source characterAtIndex: i + 1])) {
+				i++;
+				while (i < length && MADQLFormulaIsDigit([source characterAtIndex: i])) i++;
+			}
+			if (i < length && ([source characterAtIndex: i] == 'e' || [source characterAtIndex: i] == 'E')) {
+				NSUInteger exponent = i++;
+				if (i < length && ([source characterAtIndex: i] == '+' || [source characterAtIndex: i] == '-')) i++;
+				if (i < length && MADQLFormulaIsDigit([source characterAtIndex: i])) {
+					while (i < length && MADQLFormulaIsDigit([source characterAtIndex: i])) i++;
+				} else {
+					i = exponent;
+				}
+			}
+			MADQLFormulaToken *token = [[MADQLFormulaToken alloc] init];
+			token.kind = MADQLFormulaTokenNumber;
+			token.range = NSMakeRange(start, i - start);
+			token.text = [source substringWithRange: token.range];
+			[tokens addObject: token];
+			continue;
+		}
+		MADQLFormulaTokenKind kind = MADQLFormulaTokenOther;
+		if (c == '.') kind = MADQLFormulaTokenDot;
+		else if (c == '(') kind = MADQLFormulaTokenLParen;
+		else if (c == ')') kind = MADQLFormulaTokenRParen;
+		else if (c == ',') kind = MADQLFormulaTokenComma;
+		MADQLFormulaToken *token = [[MADQLFormulaToken alloc] init];
+		token.kind = kind;
+		token.range = NSMakeRange(i, 1);
+		token.text = [source substringWithRange: token.range];
+		[tokens addObject: token];
+		i++;
+	}
+	#undef MADQL_FORMULA_TOKEN_FAIL
+	NSInteger depth = 0;
+	for (MADQLFormulaToken *token in tokens) {
+		if (token.kind == MADQLFormulaTokenLParen) depth++;
+		else if (token.kind == MADQLFormulaTokenRParen) {
+			depth--;
+			if (depth < 0) {
+				if (errorDetail) *errorDetail = @"the formula has an unmatched closing parenthesis";
+				return nil;
+			}
+		}
+	}
+	if (depth != 0) {
+		if (errorDetail) *errorDetail = @"the formula has an unclosed parenthesis";
+		return nil;
+	}
+	return tokens;
+}
+
+static BOOL MADQLFormulaIsIgnorable(MADQLFormulaToken *token) {
+	return token.kind == MADQLFormulaTokenWhitespace || token.kind == MADQLFormulaTokenComment;
+}
+
+static NSInteger MADQLFormulaNextSignificant(NSArray<MADQLFormulaToken *> *tokens, NSInteger index) {
+	for (NSInteger i = index + 1; i < (NSInteger)tokens.count; i++) {
+		if (!MADQLFormulaIsIgnorable(tokens[(NSUInteger)i])) return i;
+	}
+	return NSNotFound;
+}
+
+static NSInteger MADQLFormulaPreviousSignificant(NSArray<MADQLFormulaToken *> *tokens, NSInteger index) {
+	for (NSInteger i = index - 1; i >= 0; i--) {
+		if (!MADQLFormulaIsIgnorable(tokens[(NSUInteger)i])) return i;
+	}
+	return NSNotFound;
+}
+
+static BOOL MADQLFormulaIsIdentifierAtom(MADQLFormulaToken *token) {
+	return token.kind == MADQLFormulaTokenIdentifier ||
+		token.kind == MADQLFormulaTokenDoubleQuoted ||
+		token.kind == MADQLFormulaTokenBracketQuoted ||
+		token.kind == MADQLFormulaTokenBacktickQuoted ||
+		token.kind == MADQLFormulaTokenBraceQuoted ||
+		token.kind == MADQLFormulaTokenDollarBraceQuoted;
+}
+
+static NSSet<NSString *> *MADQLFormulaAllowedKeywords(void) {
+	static NSSet *keywords = nil;
+	static dispatch_once_t once;
+	dispatch_once(&once, ^{
+		keywords = [NSSet setWithArray: @[
+			@"and", @"or", @"not", @"in", @"is", @"null", @"like", @"glob", @"regexp",
+			@"match", @"between", @"case", @"when", @"then", @"else", @"end", @"true",
+			@"false", @"unknown", @"escape", @"collate", @"distinct", @"as", @"asc",
+			@"desc", @"all", @"any", @"some", @"exists", @"div", @"mod"
+		]];
+	});
+	return keywords;
+}
+
+static NSSet<NSString *> *MADQLFormulaRejectedKeywords(void) {
+	static NSSet *keywords = nil;
+	static dispatch_once_t once;
+	dispatch_once(&once, ^{
+		keywords = [NSSet setWithArray: @[
+			@"select", @"from", @"where", @"join", @"inner", @"left", @"right", @"outer",
+			@"cross", @"natural", @"group", @"order", @"having", @"limit", @"offset",
+			@"union", @"insert", @"update", @"delete", @"drop", @"alter", @"create"
+		]];
+	});
+	return keywords;
+}
+
+@interface MADQLFormulaReference : NSObject
+@property (strong, nonatomic) MADQLFormulaToken *fieldToken;
+@property (strong, nonatomic) MADQLApplyOutputIdentity *output;
+@end
+@implementation MADQLFormulaReference
+@end
+
+@interface MADQLApplyFormula : NSObject
+@property (nonatomic) int64_t formulaID;
+@property (copy, nonatomic) NSString *source;
+@property (copy, nonatomic) NSString *updatedSource;
+@property (strong, nonatomic) MADQLApplyNodeIdentity *node;
+@property (strong, nonatomic) RptqObject *object;
+@property (copy, nonatomic) NSArray<MADQLFormulaReference *> *references;
+@end
+@implementation MADQLApplyFormula
+@end
+
+static NSError *MADQLApplyFormulaError(int64_t formulaID, NSString *reason, NSString *detail) {
+	NSString *detailText = detail.length > 0 ? detail : @"the reference cannot be bound safely";
+	while (detailText.length > 0 && [[detailText substringFromIndex: detailText.length - 1] isEqualToString: @"."]) {
+		detailText = [detailText substringToIndex: detailText.length - 1];
+	}
+	if (detailText.length == 0) detailText = @"the reference cannot be bound safely";
+	NSString *message = [NSString stringWithFormat: @"The formula element %lld cannot be reconciled by apply: %@.",
+		(long long)formulaID, detailText];
+	NSMutableDictionary *info = [@{
+		NSLocalizedDescriptionKey: message,
+		@"code": @"E_UNSUPPORTED",
+		@"reason": reason ?: @"formula_reference",
+		@"phase": @"apply",
+		@"element": @(formulaID),
+	} mutableCopy];
+	return [NSError errorWithDomain: MADStoreErrorDomain code: 1 userInfo: info];
+}
+
+static NSSet<NSString *> *MADQLApplyQualifierSetForNode(MADQLApplyNodeIdentity *node) {
+	NSMutableSet<NSString *> *qualifiers = [NSMutableSet set];
+	void (^add)(NSString *) = ^(NSString *value) {
+		if (value.length == 0) return;
+		[qualifiers addObject: MADQLApplyFold(value)];
+	};
+	MADQLBoundNode *bound = node.boundNode;
+	add(node.key);
+	add(node.nodeID);
+	add(bound.name);
+	add(bound.effectiveTableAlias);
+	add(bound.physicalTableName);
+	for (MADQLBoundInput *input in bound.inputs) {
+		add(input.alias);
+		add(input.withName);
+		add(input.sourceName);
+		add(input.physicalPathComponents.lastObject);
+		add(input.upstreamNodeID);
+	}
+	return qualifiers;
+}
+
+static MADQLApplyOutputIdentity *MADQLApplyOutputForFormulaName(NSArray<MADQLApplyOutputIdentity *> *outputs,
+																  NSString *name) {
+	if (name.length == 0) return nil;
+	for (MADQLApplyOutputIdentity *output in outputs) {
+		if ([output.key isEqualToString: name]) return output;
+	}
+	MADQLApplyOutputIdentity *foldedMatch = nil;
+	NSUInteger foldedCount = 0;
+	NSString *foldedName = MADQLApplyFold(name);
+	for (MADQLApplyOutputIdentity *output in outputs) {
+		if ([MADQLApplyFold(output.key ?: @"") isEqualToString: foldedName]) {
+			foldedMatch = output;
+			foldedCount++;
+		}
+	}
+	return foldedCount == 1 ? foldedMatch : nil;
+}
+
+static NSArray<MADQLFormulaReference *> * _Nullable MADQLApplyParseFormula(NSString *source,
+																			 NSArray<MADQLApplyOutputIdentity *> *outputs,
+																			 NSSet<NSString *> *foldedQualifiers,
+																			 NSString *scopeName,
+																			 int64_t formulaID,
+																		 NSError **error) {
+	if (source.length == 0) {
+		if (error) *error = nil;
+		return @[];
+	}
+	NSString *tokenError = nil;
+	NSArray<MADQLFormulaToken *> *tokens = MADQLFormulaTokenize(source, &tokenError);
+	if (tokens == nil) {
+		if (error) *error = MADQLApplyFormulaError(formulaID, @"formula_syntax",
+			[NSString stringWithFormat: @"its syntax is not supported (%@).", tokenError ?: @"the formula could not be tokenized"]);
+		return nil;
+	}
+	NSMutableArray<MADQLFormulaReference *> *references = [NSMutableArray array];
+	BOOL failed = NO;
+	NSString *failureReason = nil;
+	NSString *failureDetail = nil;
+	#define MADQL_FORMULA_PARSE_FAIL(reasonValue, ...) do { \
+		if (!failed) { failureReason = (reasonValue); failureDetail = (__VA_ARGS__); failed = YES; } \
+	} while (0)
+	for (NSInteger index = 0; index < (NSInteger)tokens.count && !failed; index++) {
+		MADQLFormulaToken *token = tokens[(NSUInteger)index];
+		if (!MADQLFormulaIsIdentifierAtom(token)) continue;
+		if (token.kind == MADQLFormulaTokenSingleQuoted) continue;
+		NSInteger previous = MADQLFormulaPreviousSignificant(tokens, index);
+		if (previous != NSNotFound && tokens[(NSUInteger)previous].kind == MADQLFormulaTokenDot) continue;
+		if (token.kind == MADQLFormulaTokenDoubleQuoted) {
+			NSInteger next = MADQLFormulaNextSignificant(tokens, index);
+			if (next == NSNotFound || tokens[(NSUInteger)next].kind != MADQLFormulaTokenDot) continue;
+		}
+		NSMutableArray<MADQLFormulaToken *> *chain = [NSMutableArray arrayWithObject: token];
+		NSInteger cursor = MADQLFormulaNextSignificant(tokens, index);
+		while (cursor != NSNotFound && tokens[(NSUInteger)cursor].kind == MADQLFormulaTokenDot) {
+			NSInteger after = MADQLFormulaNextSignificant(tokens, cursor);
+			if (after == NSNotFound || !MADQLFormulaIsIdentifierAtom(tokens[(NSUInteger)after])) {
+				MADQL_FORMULA_PARSE_FAIL(@"formula_syntax", @"a '.' is not followed by an identifier.");
+				break;
+			}
+			[chain addObject: tokens[(NSUInteger)after]];
+			cursor = MADQLFormulaNextSignificant(tokens, after);
+		}
+		if (failed) break;
+		NSInteger afterChain = cursor;
+		if (chain.count > 2) {
+			NSMutableArray<NSString *> *parts = [NSMutableArray arrayWithCapacity: chain.count];
+			for (MADQLFormulaToken *part in chain) [parts addObject: part.text ?: @""];
+			MADQL_FORMULA_PARSE_FAIL(@"formula_syntax",
+				[NSString stringWithFormat: @"the nested qualified reference '%@' is not supported.",
+					[parts componentsJoinedByString: @"."]]);
+			break;
+		}
+		MADQLFormulaToken *fieldToken = chain.lastObject;
+		NSString *fieldName = fieldToken.text;
+		if (chain.count == 1) {
+			if (token.kind == MADQLFormulaTokenIdentifier) {
+				BOOL isFunctionCall = (afterChain != NSNotFound &&
+											  tokens[(NSUInteger)afterChain].kind == MADQLFormulaTokenLParen);
+				if (isFunctionCall) continue;
+			}
+			MADQLApplyOutputIdentity *output = MADQLApplyOutputForFormulaName(outputs, fieldName);
+			if (output == nil) {
+				if (token.kind == MADQLFormulaTokenIdentifier) {
+					NSString *lowered = fieldName.lowercaseString;
+					if ([MADQLFormulaRejectedKeywords() containsObject: lowered]) {
+						MADQL_FORMULA_PARSE_FAIL(@"formula_syntax",
+							[NSString stringWithFormat: @"the SQL keyword '%@' is not supported in a formula.", fieldName]);
+						break;
+					}
+					if ([MADQLFormulaAllowedKeywords() containsObject: lowered]) continue;
+					if ([foldedQualifiers containsObject: MADQLApplyFold(fieldName)]) {
+						MADQL_FORMULA_PARSE_FAIL(@"formula_unresolved_reference",
+							[NSString stringWithFormat: @"the occurrence '%@' is used without a field.", fieldName]);
+						break;
+					}
+				}
+				MADQL_FORMULA_PARSE_FAIL(@"formula_unresolved_reference",
+					[NSString stringWithFormat: @"the identifier '%@' is not an output of query block '%@' in this layout scope.",
+						fieldName, scopeName.length > 0 ? scopeName : @"?"]);
+				break;
+			}
+			MADQLFormulaReference *reference = [[MADQLFormulaReference alloc] init];
+			reference.fieldToken = fieldToken;
+			reference.output = output;
+			[references addObject: reference];
+		} else {
+			MADQLFormulaToken *qualifierToken = chain.firstObject;
+			NSString *qualifier = qualifierToken.text ?: @"";
+			if (![foldedQualifiers containsObject: MADQLApplyFold(qualifier)]) {
+				MADQL_FORMULA_PARSE_FAIL(@"formula_unresolved_reference",
+					[NSString stringWithFormat: @"the qualified reference '%@.%@' does not name a query block or input in this layout scope.",
+						qualifier, fieldName]);
+				break;
+			}
+			MADQLApplyOutputIdentity *output = MADQLApplyOutputForFormulaName(outputs, fieldName);
+			if (output == nil) {
+				// A known input qualifier naming a source field is not an output alias dependency.
+				continue;
+			}
+			MADQLFormulaReference *reference = [[MADQLFormulaReference alloc] init];
+			reference.fieldToken = fieldToken;
+			reference.output = output;
+			[references addObject: reference];
+		}
+	}
+	#undef MADQL_FORMULA_PARSE_FAIL
+	if (failed) {
+		if (error) *error = MADQLApplyFormulaError(formulaID, failureReason ?: @"formula_reference",
+			failureDetail ?: @"the formula reference cannot be bound safely.");
+		return nil;
+	}
+	return references;
+}
+
+static NSString *MADQLFormulaReplacementForNewKey(NSString *newKey, MADQLFormulaTokenKind kind) {
+	if (newKey.length == 0) return nil;
+	switch (kind) {
+		case MADQLFormulaTokenIdentifier: {
+			if (!MADQLFormulaIsBareIdentifier(newKey)) return nil;
+			NSString *lowered = newKey.lowercaseString;
+			if ([MADQLFormulaRejectedKeywords() containsObject: lowered] ||
+				[MADQLFormulaAllowedKeywords() containsObject: lowered]) return nil;
+			return newKey;
+		}
+		case MADQLFormulaTokenBracketQuoted:
+			return [NSString stringWithFormat: @"[%@]", [newKey stringByReplacingOccurrencesOfString: @"]"
+																			withString: @"]]"]];
+		case MADQLFormulaTokenBacktickQuoted:
+			return [NSString stringWithFormat: @"`%@`", [newKey stringByReplacingOccurrencesOfString: @"`"
+																					  withString: @"``"]];
+		case MADQLFormulaTokenDoubleQuoted:
+			return [NSString stringWithFormat: @"\"%@\"", [newKey stringByReplacingOccurrencesOfString: @"\""
+																						withString: @"\"\""]];
+		case MADQLFormulaTokenBraceQuoted:
+			return [NSString stringWithFormat: @"{%@}", [newKey stringByReplacingOccurrencesOfString: @"}"
+																						  withString: @"}}"]];
+		case MADQLFormulaTokenDollarBraceQuoted:
+			return [NSString stringWithFormat: @"${%@}", [newKey stringByReplacingOccurrencesOfString: @"}"
+																							withString: @"}}"]];
+		default:
+			return nil;
+	}
+}
+
+static BOOL MADQLApplyRewriteFormula(MADQLApplyFormula *formula,
+									  NSDictionary<NSNumber *, NSString *> *newKeyByFieldID,
+									  NSError **error) {
+	NSMutableArray<NSDictionary *> *replacements = [NSMutableArray array];
+	for (MADQLFormulaReference *reference in formula.references) {
+		MADQLApplyOutputIdentity *output = reference.output;
+		if (output == nil || output.fieldID <= 0) continue;
+		NSString *newKey = newKeyByFieldID[@(output.fieldID)];
+		if (newKey.length == 0 || [newKey isEqualToString: output.key]) continue;
+		NSString *replacement = MADQLFormulaReplacementForNewKey(newKey, reference.fieldToken.kind);
+		if (replacement == nil) {
+			if (error) *error = MADQLApplyFormulaError(formula.formulaID, @"formula_rewrite_unrepresentable",
+				[NSString stringWithFormat: @"the output rename '%@' to '%@' cannot be written in the formula's %@ token form.",
+					output.key ?: @"", newKey, reference.fieldToken.kind == MADQLFormulaTokenIdentifier ? @"unquoted" : @"quoted"]);
+			return NO;
+		}
+		NSString *original = [formula.source substringWithRange: reference.fieldToken.range];
+		if (![replacement isEqualToString: original]) {
+			[replacements addObject: @{ @"range": [NSValue valueWithRange: reference.fieldToken.range],
+										@"text": replacement }];
+		}
+	}
+	if (replacements.count == 0) {
+		formula.updatedSource = formula.source;
+		return YES;
+	}
+	[replacements sortUsingComparator: ^NSComparisonResult(NSDictionary *a, NSDictionary *b) {
+		NSRange ra = [a[@"range"] rangeValue];
+		NSRange rb = [b[@"range"] rangeValue];
+		if (ra.location != rb.location) return ra.location < rb.location ? NSOrderedAscending : NSOrderedDescending;
+		return NSOrderedSame;
+	}];
+	NSMutableString *result = [NSMutableString string];
+	NSUInteger cursor = 0;
+	for (NSDictionary *replacement in replacements) {
+		NSRange range = [replacement[@"range"] rangeValue];
+		if (range.location < cursor || NSMaxRange(range) > formula.source.length) {
+			if (error) *error = MADQLApplyFormulaError(formula.formulaID, @"formula_rewrite_conflict",
+				@"two output references overlap in the formula source.");
+			return NO;
+		}
+		if (range.location > cursor) {
+			[result appendString: [formula.source substringWithRange: NSMakeRange(cursor, range.location - cursor)]];
+		}
+		[result appendString: replacement[@"text"]];
+		cursor = NSMaxRange(range);
+	}
+	if (cursor < formula.source.length) [result appendString: [formula.source substringFromIndex: cursor]];
+	formula.updatedSource = result;
+	return YES;
+}
+
 static NSString *MADQLApplySignatureForExpression(MADQLExpression *expression,
 												   NSDictionary<NSString *, NSNumber *> *inputIndexByAlias);
 
@@ -843,7 +1476,17 @@ static BOOL MADQLApplyCollectLayoutReferences(MADStore *store,
 		}
 		sqlite3_stmt *formulaStatement = NULL;
 		if (sqlite3_prepare_v2(database,
-			"SELECT \"identifier\", \"source\" FROM \"RptqDocumentElement\" WHERE \"kind\" = 'RptqDocumentElementFormula' AND \"source\" IS NOT NULL AND \"source\" <> '';",
+			"SELECT e.\"identifier\", e.\"source\", "
+			"COALESCE(s.\"ownerQuery_identifier\", g.\"inQuery_identifier\", s2.\"ownerQuery_identifier\", g2.\"inQuery_identifier\", 0) "
+			"FROM \"RptqDocumentElement\" e "
+			"LEFT JOIN \"RptqDocumentSectionRows\" r ON e.\"inSectionRow_identifier\" = r.\"identifier\" "
+			"LEFT JOIN \"RptqDocumentSection\" s ON r.\"inSection_identifier\" = s.\"identifier\" "
+			"LEFT JOIN \"RptqQueryGroup\" g ON s.\"inGroup_identifier\" = g.\"identifier\" "
+			"LEFT JOIN \"RptqDocumentElement\" agg ON e.\"includedInAggregateObject_identifier\" = agg.\"identifier\" "
+			"LEFT JOIN \"RptqDocumentSectionRows\" r2 ON agg.\"inSectionRow_identifier\" = r2.\"identifier\" "
+			"LEFT JOIN \"RptqDocumentSection\" s2 ON r2.\"inSection_identifier\" = s2.\"identifier\" "
+			"LEFT JOIN \"RptqQueryGroup\" g2 ON s2.\"inGroup_identifier\" = g2.\"identifier\" "
+			"WHERE e.\"kind\" = 'RptqDocumentElementFormula' AND e.\"source\" IS NOT NULL AND e.\"source\" <> '';",
 			-1, &formulaStatement, NULL) == SQLITE_OK) {
 			while (sqlite3_step(formulaStatement) == SQLITE_ROW) {
 				int64_t formulaID = sqlite3_column_int64(formulaStatement, 0);
@@ -852,7 +1495,10 @@ static BOOL MADQLApplyCollectLayoutReferences(MADStore *store,
 				NSString *source = (bytes != NULL && length > 0)
 					? [[NSString alloc] initWithBytes: bytes length: (NSUInteger)length encoding: NSUTF8StringEncoding]
 					: @"";
-				[formulas addObject: @{ @"identifier": @(formulaID), @"source": source ?: @"" }];
+				int64_t ownerQueryID = sqlite3_column_int64(formulaStatement, 2);
+				[formulas addObject: @{ @"identifier": @(formulaID),
+									   @"source": source ?: @"",
+									   @"ownerQueryID": @(ownerQueryID) }];
 			}
 			sqlite3_finalize(formulaStatement);
 		}
@@ -867,28 +1513,27 @@ static BOOL MADQLApplyCollectLayoutReferences(MADStore *store,
 }
 
 static BOOL MADQLApplyIsReferenced(int64_t fieldID, NSDictionary<NSNumber *, NSArray<NSString *> *> *references,
-								   NSString *oldKey, NSArray<NSDictionary *> *formulas,
-								   NSArray<NSString *> * _Nullable * _Nullable dependentsOut) {
+								   NSArray<MADQLApplyFormula *> *formulas,
+								   NSArray<NSString *> * _Nullable * _Nullable dependentsOut,
+								   NSNumber * _Nullable * _Nullable dependentElementOut) {
 	NSMutableArray<NSString *> *dependents = [NSMutableArray array];
 	NSArray<NSString *> *direct = references[@(fieldID)];
 	if (direct != nil) [dependents addObjectsFromArray: direct];
-	if (oldKey.length > 0) {
-		NSArray<NSString *> *tokens = @[
-			[NSString stringWithFormat: @"[%@]", oldKey],
-			[NSString stringWithFormat: @"{%@}", oldKey],
-			[NSString stringWithFormat: @"${%@}", oldKey],
-		];
-		for (NSDictionary *formula in formulas) {
-			NSString *source = formula[@"source"];
-			for (NSString *token in tokens) {
-				if ([source rangeOfString: token].location != NSNotFound) {
-					[dependents addObject: [NSString stringWithFormat: @"formula #%@", formula[@"identifier"]]];
-					break;
-				}
+	NSMutableArray<NSNumber *> *formulaIDs = [NSMutableArray array];
+	for (MADQLApplyFormula *formula in formulas) {
+		for (MADQLFormulaReference *reference in formula.references) {
+			if (reference.output != nil && reference.output.fieldID == fieldID) {
+				NSString *label = [NSString stringWithFormat: @"formula #%lld", (long long)formula.formulaID];
+				if (![dependents containsObject: label]) [dependents addObject: label];
+				[formulaIDs addObject: @(formula.formulaID)];
+				break;
 			}
 		}
 	}
 	if (dependentsOut) *dependentsOut = dependents;
+	if (dependentElementOut) {
+		*dependentElementOut = (dependents.count == 1 && formulaIDs.count == 1) ? formulaIDs.firstObject : nil;
+	}
 	return dependents.count > 0;
 }
 
@@ -1378,6 +2023,54 @@ static BOOL MADQLApplyIsReferenced(int64_t fieldID, NSDictionary<NSNumber *, NSA
 		}
 	}
 
+	// Parse every formula once against the original tokens and the layout scope
+	// owned by its query block.  Dependencies and rewrites use these tokens, never
+	// global text substitution or projection ordinals.
+	NSMutableDictionary<NSNumber *, MADQLApplyNodeIdentity *> *oldNodeByQueryID = [NSMutableDictionary dictionary];
+	for (MADQLApplyNodeIdentity *node in oldNodes) {
+		NSNumber *queryID = oldProgram.queryIDByNodeID[node.nodeID];
+		if (queryID != nil) oldNodeByQueryID[queryID] = node;
+	}
+	NSMutableDictionary<NSNumber *, RptqObject *> *formulaObjectByID = [NSMutableDictionary dictionary];
+	for (RptqObject *formulaObject in [context objectsForEntity: @"RptqDocumentElementFormula"]) {
+		formulaObjectByID[@(formulaObject.identifier)] = formulaObject;
+	}
+	NSNumber *rootQueryID = oldProgram.queryIDByNodeID[oldProgram.rootNodeID];
+	NSMutableArray<MADQLApplyFormula *> *parsedFormulas = [NSMutableArray arrayWithCapacity: formulas.count];
+	for (NSDictionary *rawFormula in formulas) {
+		int64_t formulaID = [rawFormula[@"identifier"] longLongValue];
+		NSNumber *ownerQueryID = rawFormula[@"ownerQueryID"];
+		if (ownerQueryID == nil || ownerQueryID.longLongValue <= 0) ownerQueryID = rootQueryID;
+		MADQLApplyNodeIdentity *ownerNode = ownerQueryID != nil ? oldNodeByQueryID[ownerQueryID] : nil;
+		if (ownerNode == nil) {
+			if (error) *error = MADQLApplyFormulaError(formulaID, @"formula_scope_unknown",
+				@"its owning query block cannot be identified from the saved layout.");
+			return NO;
+		}
+		NSString *source = rawFormula[@"source"] ?: @"";
+		NSSet<NSString *> *qualifiers = MADQLApplyQualifierSetForNode(ownerNode);
+		NSError *formulaError = nil;
+		NSArray<MADQLFormulaReference *> *references = MADQLApplyParseFormula(source, ownerNode.outputs,
+			qualifiers, ownerNode.key ?: ownerNode.nodeID, formulaID, &formulaError);
+		if (references == nil) {
+			if (error) *error = formulaError;
+			return NO;
+		}
+		RptqObject *formulaObject = formulaObjectByID[@(formulaID)];
+		if (formulaObject == nil) {
+			if (error) *error = MADQLApplyFormulaError(formulaID, @"formula_object_missing",
+				@"the formula element is present in the store but could not be loaded.");
+			return NO;
+		}
+		MADQLApplyFormula *parsed = [[MADQLApplyFormula alloc] init];
+		parsed.formulaID = formulaID;
+		parsed.source = source;
+		parsed.node = ownerNode;
+		parsed.object = formulaObject;
+		parsed.references = references;
+		[parsedFormulas addObject: parsed];
+	}
+
 	// Match new outputs to old outputs by semantic identity (node key + expression),
 	// never by ordinal alone; output alias changes and projection reordering keep
 	// the existing field identity.
@@ -1427,10 +2120,11 @@ static BOOL MADQLApplyIsReferenced(int64_t fieldID, NSDictionary<NSNumber *, NSA
 			MADQLApplyOutputIdentity *sameKey = oldByNodeAndKey[[NSString stringWithFormat: @"%@|%@", newOut.nodeKey, MADQLApplyFold(newOut.key)]];
 			if (sameKey != nil && ![matchedFieldIDs containsObject: @(sameKey.fieldID)]) {
 				NSArray<NSString *> *dependents = nil;
-				if (MADQLApplyIsReferenced(sameKey.fieldID, layoutReferences, sameKey.key, formulas, &dependents)) {
+				NSNumber *dependentElement = nil;
+				if (MADQLApplyIsReferenced(sameKey.fieldID, layoutReferences, parsedFormulas, &dependents, &dependentElement)) {
 					NSString *reason = (sameKey.kind != newOut.kind || sameKey.scale != newOut.scale)
 						? @"incompatible_type_change" : @"incompatible_expression_change";
-					if (error) *error = MADQLAuthoringError(@"E_UNREPRESENTABLE", reason,
+					if (error) *error = MADQLAuthoringErrorWithElement(dependentElement, @"E_UNREPRESENTABLE", reason,
 						[NSString stringWithFormat: @"Apply cannot change the expression of layout-referenced field '%@' (query block '%@'); dependent: %@.",
 							sameKey.key, newOut.nodeKey, [dependents componentsJoinedByString: @", "]], @"apply");
 					return NO;
@@ -1442,8 +2136,9 @@ static BOOL MADQLApplyIsReferenced(int64_t fieldID, NSDictionary<NSNumber *, NSA
 			newOut.fieldID = matched.fieldID;
 			if (matched.kind != newOut.kind || matched.scale != newOut.scale) {
 				NSArray<NSString *> *dependents = nil;
-				if (MADQLApplyIsReferenced(matched.fieldID, layoutReferences, matched.key, formulas, &dependents)) {
-					if (error) *error = MADQLAuthoringError(@"E_UNREPRESENTABLE", @"incompatible_type_change",
+				NSNumber *dependentElement = nil;
+				if (MADQLApplyIsReferenced(matched.fieldID, layoutReferences, parsedFormulas, &dependents, &dependentElement)) {
+					if (error) *error = MADQLAuthoringErrorWithElement(dependentElement, @"E_UNREPRESENTABLE", @"incompatible_type_change",
 						[NSString stringWithFormat: @"Apply cannot change the type of layout-referenced field '%@' (query block '%@'); dependent: %@.",
 							matched.key, newOut.nodeKey, [dependents componentsJoinedByString: @", "]], @"apply");
 					return NO;
@@ -1455,12 +2150,26 @@ static BOOL MADQLApplyIsReferenced(int64_t fieldID, NSDictionary<NSNumber *, NSA
 	for (MADQLApplyOutputIdentity *oldOut in oldOutputs) {
 		if ([matchedFieldIDs containsObject: @(oldOut.fieldID)]) continue;
 		NSArray<NSString *> *dependents = nil;
-		if (MADQLApplyIsReferenced(oldOut.fieldID, layoutReferences, oldOut.key, formulas, &dependents)) {
-			if (error) *error = MADQLAuthoringError(@"E_UNREPRESENTABLE", @"removed_field_referenced",
+		NSNumber *dependentElement = nil;
+		if (MADQLApplyIsReferenced(oldOut.fieldID, layoutReferences, parsedFormulas, &dependents, &dependentElement)) {
+			if (error) *error = MADQLAuthoringErrorWithElement(dependentElement, @"E_UNREPRESENTABLE", @"removed_field_referenced",
 				[NSString stringWithFormat: @"Apply cannot remove field '%@' (query block '%@') because it is referenced by: %@.",
 					oldOut.key, oldOut.nodeKey, [dependents componentsJoinedByString: @", "]], @"apply");
 			return NO;
 		}
+	}
+
+	// Compute every formula rewrite from the original token ranges before any
+	// bridge row is changed.  Refuse unrepresentable new names while the working
+	// copy is still untouched.
+	NSMutableDictionary<NSNumber *, NSString *> *newKeyByFieldID = [NSMutableDictionary dictionary];
+	for (MADQLApplyNodeIdentity *newNode in newNodes) {
+		for (MADQLApplyOutputIdentity *newOut in newNode.outputs) {
+			if (newOut.fieldID > 0) newKeyByFieldID[@(newOut.fieldID)] = newOut.key ?: @"";
+		}
+	}
+	for (MADQLApplyFormula *formula in parsedFormulas) {
+		if (!MADQLApplyRewriteFormula(formula, newKeyByFieldID, error)) return NO;
 	}
 
 	// Update bridge rows in the working store.
@@ -1583,30 +2292,11 @@ static BOOL MADQLApplyIsReferenced(int64_t fieldID, NSDictionary<NSNumber *, NSA
 			[element setValue: tableName forKey: @"tableID"];
 		}
 	}
-	// Apply formula source-token rewrites after collecting all renames.
-	for (RptqObject *formula in [context objectsForEntity: @"RptqDocumentElementFormula"]) {
-		NSString *source = [formula valueForKey: @"source"];
-		if (source.length == 0) continue;
-		NSString *updated = source;
-		for (NSNumber *fieldID in renames) {
-			NSString *oldKey = renames[fieldID];
-			// Find the new key for this field from the new output list.
-			NSString *newKey = nil;
-			for (MADQLApplyNodeIdentity *newNode in newNodes) {
-				for (MADQLApplyOutputIdentity *newOut in newNode.outputs) {
-					if (newOut.fieldID == fieldID.longLongValue) { newKey = newOut.key; break; }
-				}
-				if (newKey != nil) break;
-			}
-			if (newKey.length == 0) continue;
-			updated = [updated stringByReplacingOccurrencesOfString: [NSString stringWithFormat: @"[%@]", oldKey]
-														 withString: [NSString stringWithFormat: @"[%@]", newKey]];
-			updated = [updated stringByReplacingOccurrencesOfString: [NSString stringWithFormat: @"{%@}", oldKey]
-														 withString: [NSString stringWithFormat: @"{%@}", newKey]];
-			updated = [updated stringByReplacingOccurrencesOfString: [NSString stringWithFormat: @"${%@}", oldKey]
-														 withString: [NSString stringWithFormat: @"${%@}", newKey]];
-		}
-		if (![updated isEqualToString: source]) [formula setValue: updated forKey: @"source"];
+	// Apply the precomputed simultaneous formula rewrites through the context so
+	// they share the atomic save and dirty tracking.
+	for (MADQLApplyFormula *formula in parsedFormulas) {
+		if (formula.updatedSource == nil || [formula.updatedSource isEqualToString: formula.source]) continue;
+		[formula.object setValue: formula.updatedSource forKey: @"source"];
 	}
 
 	NSError *saveError = nil;

@@ -79,6 +79,7 @@ FILE *MADCLIOpenBinaryFile(NSString *path) {
 	if (self.queryId != nil) object[@"queryId"] = self.queryId;
 	if (self.sourceName.length > 0) object[@"source"] = self.sourceName;
 	if (self.fieldKey.length > 0) object[@"field"] = self.fieldKey;
+	if (self.element != nil) object[@"element"] = self.element;
 	if (self.publication.count > 0) object[@"publication"] = self.publication;
 	if (self.span.location != NSNotFound) {
 		object[@"span"] = @{ @"startByte": @(self.span.location),

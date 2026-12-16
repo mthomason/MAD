@@ -77,6 +77,37 @@ NSString * const MADDatabaseSqlite3SafeFormatField = @"\"%@\".\"%@\"";
 BOOL Sqlite3StepResultOK(int result) {
 	return (result == SQLITE_OK) || (result == SQLITE_ROW) || (result == SQLITE_DONE);
 }
+static BOOL MADSQLiteUTF8Bytes(NSString *text, const char **outBytes, NSUInteger *outLength) {
+	if (text.length == 0) {
+		if (outBytes) *outBytes = "";
+		if (outLength) *outLength = 0;
+		return YES;
+	}
+	NSUInteger length = [text lengthOfBytesUsingEncoding: NSUTF8StringEncoding];
+	if (length == 0 || length > (NSUInteger)INT_MAX) return NO;
+	const char *bytes = text.UTF8String;
+	if (bytes == NULL) return NO;
+	if (outBytes) *outBytes = bytes;
+	if (outLength) *outLength = length;
+	return YES;
+}
+
+static NSData *MADSQLiteResultData(sqlite3_stmt *statement, int column) {
+	const void *bytes = sqlite3_column_blob(statement, column);
+	int length = sqlite3_column_bytes(statement, column);
+	if (length <= 0) return [NSData data];
+	if (bytes == NULL) return nil;
+	return [[NSData alloc] initWithBytes: bytes length: (NSUInteger)length];
+}
+
+static NSString *MADSQLiteResultText(sqlite3_stmt *statement, int column) {
+	const unsigned char *bytes = sqlite3_column_text(statement, column);
+	int length = sqlite3_column_bytes(statement, column);
+	if (length <= 0) return @"";
+	if (bytes == NULL) return nil;
+	return [[NSString alloc] initWithBytes: bytes length: (NSUInteger)length encoding: NSUTF8StringEncoding];
+}
+
 
 //  The LSASC collation: the collation +sortDescriptionForColumnType:ascending:
 //  selects for a text MADDataType, and the same test the report formatter uses
@@ -1017,7 +1048,14 @@ static void MADSqlite3LogBindViolation(MADDataType datatype, Class valueClass) {
 		switch (databinding.datatype) {
 			case MADDataTypeBlob: {
 				if ([databinding.value isKindOfClass:[NSData class]]) {
-					int sqlite3_bind_result = sqlite3_bind_blob(*statement, (int)databinding.columnNumber, ((NSData *)databinding.value).bytes, (int)((NSData *)databinding.value).length, SQLITE_TRANSIENT);
+					NSData *data = (NSData *)databinding.value;
+					NSUInteger length = data.length;
+					if (length > (NSUInteger)INT_MAX) return NO;
+					const void *bytes = length > 0 ? data.bytes : NULL;
+					if (length > 0 && bytes == NULL) return NO;
+					const void *safeBytes = length > 0 ? bytes : (const void *)"";
+					int sqlite3_bind_result = sqlite3_bind_blob(*statement, (int)databinding.columnNumber,
+															   safeBytes, (int)length, SQLITE_TRANSIENT);
 					if (sqlite3_bind_result != SQLITE_OK) {
 						os_log_error(GetSqlite3Log(), "%s Error: %s", __PRETTY_FUNCTION__, sqlite3_errmsg(_database));
 					}
@@ -1038,10 +1076,11 @@ static void MADSqlite3LogBindViolation(MADDataType datatype, Class valueClass) {
 
 			case MADDataTypeDecimal: {
 				if ([databinding.value isKindOfClass:[NSString class]]) {
-					NSString *text = (NSString *)databinding.value;
-					const char *utf8 = text.UTF8String;
+					const char *utf8 = NULL;
+					NSUInteger length = 0;
+					if (!MADSQLiteUTF8Bytes((NSString *)databinding.value, &utf8, &length)) return NO;
 					int sqlite3_bind_result = sqlite3_bind_text(*statement, (int)databinding.columnNumber,
-																utf8, (int)(utf8 != NULL ? strlen(utf8) : 0), SQLITE_TRANSIENT);
+																utf8, (int)length, SQLITE_TRANSIENT);
 					if (sqlite3_bind_result != SQLITE_OK) {
 						os_log_error(GetSqlite3Log(), "%s Error: %s", __PRETTY_FUNCTION__, sqlite3_errmsg(_database));
 					}
@@ -1051,16 +1090,19 @@ static void MADSqlite3LogBindViolation(MADDataType datatype, Class valueClass) {
 			}
 			case MADDataTypeString: {
 				if ([databinding.value isKindOfClass:[NSString class]]) {
-					const char *utf8 = ((NSString *)databinding.value).UTF8String;
+					const char *utf8 = NULL;
+					NSUInteger length = 0;
+					if (!MADSQLiteUTF8Bytes((NSString *)databinding.value, &utf8, &length)) return NO;
 					int sqlite3_bind_result = sqlite3_bind_text(*statement, (int)databinding.columnNumber, utf8,
-																(int)(utf8 != NULL ? strlen(utf8) : 0), SQLITE_TRANSIENT);
+																(int)length, SQLITE_TRANSIENT);
 					if (sqlite3_bind_result != SQLITE_OK) {
 						os_log_error(GetSqlite3Log(), "%s Error: %s", __PRETTY_FUNCTION__, sqlite3_errmsg(_database));
 					}
 					return sqlite3_bind_result == SQLITE_OK;
 				} else if ([databinding.value isKindOfClass:[NSNumber class]]) {
-					// The date family's canonical epoch number.
-					int sqlite3_bind_result = sqlite3_bind_double(*statement, (int)databinding.columnNumber, ((NSNumber *)databinding.value).doubleValue);
+					double epoch = ((NSNumber *)databinding.value).doubleValue;
+					if (!isfinite(epoch)) return NO;
+					int sqlite3_bind_result = sqlite3_bind_double(*statement, (int)databinding.columnNumber, epoch);
 					if (sqlite3_bind_result != SQLITE_OK) {
 						os_log_error(GetSqlite3Log(), "%s Error: %s", __PRETTY_FUNCTION__, sqlite3_errmsg(_database));
 					}
@@ -1072,7 +1114,9 @@ static void MADSqlite3LogBindViolation(MADDataType datatype, Class valueClass) {
 			case MADDataTypeFloat:
 			case MADDataTypeDouble: {
 				if ([databinding.value isKindOfClass:[NSNumber class]]) {
-					int sqlite3_bind_result = sqlite3_bind_double(*statement, (int)databinding.columnNumber, ((NSNumber *)databinding.value).doubleValue);
+					double numeric = ((NSNumber *)databinding.value).doubleValue;
+					if (!isfinite(numeric)) return NO;
+					int sqlite3_bind_result = sqlite3_bind_double(*statement, (int)databinding.columnNumber, numeric);
 					if (sqlite3_bind_result != SQLITE_OK) {
 						os_log_error(GetSqlite3Log(), "%s Error: %s", __PRETTY_FUNCTION__, sqlite3_errmsg(_database));
 					}
@@ -1087,22 +1131,18 @@ static void MADSqlite3LogBindViolation(MADDataType datatype, Class valueClass) {
 					os_log_error(GetSqlite3Log(), "%s Error: %s", __PRETTY_FUNCTION__, sqlite3_errmsg(_database));
 				}
 				return sqlite3_bind_result == SQLITE_OK;
-				break;
 			}
 			default:
 				break;
 
 		}
 	}
-	// A hand-built binding outside the canonical contract: never silently bound.
-	// Debug asserts; release logs once per (type, class) and stores NULL.
 	MADSqlite3LogBindViolation(databinding.datatype, [databinding.value class]);
 	NSAssert(NO, @"A %@ value in a %@ column is not the column's canonical class.",
 			 NSStringFromClass([databinding.value class]), NSStringFromMADDataType(databinding.datatype));
 	int sqlite3_bind_result = sqlite3_bind_null(*statement, (int)databinding.columnNumber);
 	return sqlite3_bind_result == SQLITE_OK;
 }
-
 - (void)executeQueryWithSql:(NSString *)queryString
 		queryBinaryBindings:(NSArray *)queryBinaryBindings
 			 queryFieldKeys:(NSArray *)queryFieldKeys
@@ -1816,9 +1856,7 @@ static void MADSqlite3LogBindViolation(MADDataType datatype, Class valueClass) {
 
 		case MADDataTypeImage:
 		case MADDataTypeBlob: {
-			const void *blob = sqlite3_column_blob(statement, columnCounter);
-			columnValue = [[NSData alloc] initWithBytes: blob
-												 length: (NSUInteger)sqlite3_column_bytes(statement, columnCounter)];
+			columnValue = MADSQLiteResultData(statement, columnCounter) ?: [NSNull null];
 			break;
 		}
 
@@ -1847,13 +1885,7 @@ static void MADSqlite3LogBindViolation(MADDataType datatype, Class valueClass) {
 		case MADDataTypeEnum:
 		case MADDataTypeYear:
 		case MADDataTypeSet: {
-			const unsigned char *text = sqlite3_column_text(statement, columnCounter);
-			if (text == NULL) {
-				columnValue = [NSNull null];
-			} else {
-				columnValue = [[NSString alloc] initWithCString: (const char *) text
-													   encoding: NSUTF8StringEncoding];
-			}
+			columnValue = MADSQLiteResultText(statement, columnCounter) ?: [NSNull null];
 			break;
 		}
 
@@ -1871,13 +1903,7 @@ static void MADSqlite3LogBindViolation(MADDataType datatype, Class valueClass) {
 		default: {
 			//NSAssert(NO, @"Type is not expected...  Should really be encapsulated in MADDatabaseSqlite3: %lu", (unsigned long)type);
 			if (sqlite3_column_type(statement, columnCounter) == SQLITE3_TEXT) {
-				const unsigned char *text = sqlite3_column_text(statement, columnCounter);
-				if (text == NULL) {
-					columnValue = [NSNull null];
-				} else {
-					columnValue = [[NSString alloc] initWithCString: (const char *) text
-														   encoding: NSUTF8StringEncoding];
-				}
+				columnValue = MADSQLiteResultText(statement, columnCounter) ?: [NSNull null];
 			}
 			break;
 		}
@@ -2429,17 +2455,13 @@ void mad_sqlite3Err(int rc, const char **errName, const char **errMsg) {
 			return [[NSNumber alloc] initWithDouble: sqlite3_column_double(statement, columnNumber)];
 		}
 		case SQLITE_BLOB: {
-			const void *blob = sqlite3_column_blob(statement, columnNumber);
-			return [[NSData alloc] initWithBytes: blob
-										  length: (NSUInteger)sqlite3_column_bytes16(statement, columnNumber)];
+			return MADSQLiteResultData(statement, columnNumber) ?: [NSNull null];
 		}
 		case SQLITE_NULL: {
 			return [NSNull null];
 		}
 		case SQLITE3_TEXT: {
-			const char *resultString = (char *)sqlite3_column_text(statement, columnNumber);
-			return [[NSString alloc] initWithCString: resultString
-											encoding: NSUTF8StringEncoding];
+			return MADSQLiteResultText(statement, columnNumber) ?: [NSNull null];
 		}
 		default:
 			NSAssert(NO, @"Unhandled case");
@@ -2488,9 +2510,7 @@ void mad_sqlite3Err(int rc, const char **errName, const char **errMsg) {
 			
 		case MADDataTypeImage:
 		case MADDataTypeBlob: {
-			const void *blob = sqlite3_column_blob(statement, columnCounter);
-			columnValue = [[NSData alloc] initWithBytes: blob
-												 length: (NSUInteger)sqlite3_column_bytes(statement, columnCounter)];
+			columnValue = MADSQLiteResultData(statement, columnCounter) ?: [NSNull null];
 			break;
 		}
 			
@@ -2515,14 +2535,7 @@ void mad_sqlite3Err(int rc, const char **errName, const char **errMsg) {
 		case MADDataTypeEnum:
 		case MADDataTypeYear:
 		case MADDataTypeSet: {
-			const unsigned char *text = sqlite3_column_text(statement, columnCounter);
-			if (text == NULL) {
-				columnValue = [NSNull null];
-			} else {
-				columnValue = [[NSString alloc] initWithCString: (const char *) text
-													   encoding: NSUTF8StringEncoding];
-			}
-			free((char *)text);
+			columnValue = MADSQLiteResultText(statement, columnCounter) ?: [NSNull null];
 			break;
 		}
 			
@@ -2540,14 +2553,7 @@ void mad_sqlite3Err(int rc, const char **errName, const char **errMsg) {
 		default: {
 			//NSAssert(NO, @"Type is not expected...  Should really be encapsulated in MADDatabaseSqlite3: %lu", (unsigned long)type);
 			if (sqlite3_column_type(statement, columnCounter) == SQLITE3_TEXT) {
-				const unsigned char *text = sqlite3_column_text(statement, columnCounter);
-				if (text == NULL) {
-					columnValue = [NSNull null];
-				} else {
-					columnValue = [[NSString alloc] initWithCString: (const char *) text
-														   encoding: NSUTF8StringEncoding];
-				}
-				free((char *)text);
+				columnValue = MADSQLiteResultText(statement, columnCounter) ?: [NSNull null];
 			}
 			break;
 		}

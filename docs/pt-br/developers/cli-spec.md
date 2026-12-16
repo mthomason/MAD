@@ -1015,7 +1015,7 @@ quando `--json` aparece antes de qualquer `--`; apenas as linhas humanas de stde
 junto. `help` escreve texto, `completion` escreve um script e `serve` é dono da saída padrão
 para seu protocolo de sessão; os três rejeitam `--json` com `E_USAGE`. Objetos de erro podem incluir
 `code`, `reason`, `phase`, `message`, `messageId`, `arguments`, `retryable`, `queryId`, `source`,
-`field`, `publication` e um span UTF-8 de base zero com fim exclusivo (`startByte`/`endByte`).
+`field`, `element` (o identificador numérico do elemento afetado, quando uma única dependência de fórmula ou elemento se aplica), `publication` e um span UTF-8 de base zero com fim exclusivo (`startByte`/`endByte`).
 Segredos nunca aparecem em nenhuma saída. A proposta original permitia que uma falha anterior ao
 comando escrevesse apenas stderr; o analisador entregue fornece o envelope JSON de falha sempre
 que `--json` foi solicitado.
@@ -1112,11 +1112,25 @@ da CLI informam falhas de parâmetros como `E_BINDING` (`missing_parameter`, `un
 `duplicate_parameter`, `invalid_parameter_binding`), `E_TYPE` (`type_mismatch`,
 `null_not_allowed`) ou `E_UNREPRESENTABLE` (`numeric_loss`, `integer_overflow`); recusas de
 layout de `apply` moderno são `E_UNREPRESENTABLE` (`removed_field_referenced`,
-`incompatible_type_change`, `ambiguous_output_mapping`) com identificadores de elemento/grupo
-dependentes; recusas estruturais/de origem são `E_UNSUPPORTED` (`source_binding_change`,
+`incompatible_type_change`, `ambiguous_output_mapping`) com identificadores dependentes de
+elemento/grupo/fórmula e um `element` numérico opcional quando uma dependência de fórmula se
+aplica; recusas de vinculação/sintaxe/reescrita de fórmula são `E_UNSUPPORTED` (`formula_syntax`,
+`formula_unresolved_reference`, `formula_scope_unknown`, `formula_rewrite_unrepresentable`,
+`formula_rewrite_conflict`, `formula_object_missing`) com o `element` da fórmula afetada;
+recusas estruturais/de origem são `E_UNSUPPORTED` (`source_binding_change`,
 `structural_change`, `not_madql_document`); falhas de recibo/identidade de parâmetros são
-`E_GENERATION` e falhas de definição obsoleta/idade são `E_STALE`. Essas categorias não mudam os
-significados dos códigos existentes.
+`E_GENERATION` e falhas de definição obsoleta/idade são `E_STALE`. O `apply` moderno reescreve
+referências a saídas renomeadas simultaneamente a partir dos tokens originais de cada fórmula no
+escopo de consulta ao qual ela pertence, preservando a grafia dos tokens, literais, comentários,
+legendas e metadados não afetados; elementos de fórmula são somente emissão e não são avaliados
+nem renderizados por esta compilação. A vinculação do cache SQLite é exata ou recusa: valores de
+ponto flutuante não finitos, zero negativo em colunas de ponto flutuante tipadas (a afinidade
+`REAL`/`NUMERIC` normaliza seu sinal), inteiros não integrais ou fora do intervalo, incluindo
+estouro de não assinado, decimais exatos malformados/fora do intervalo, texto não codificável e
+blobs grandes demais falham com `E_UNREPRESENTABLE` antes da vinculação, enquanto texto com NUL
+embutido, texto vazio, blobs de zero bytes e `NULL` SQL permanecem distintos; uma atualização que
+falha após linhas anteriores não publica nada (`published: false`) e preserva a geração anterior.
+Essas categorias não mudam os significados dos códigos existentes.
 
 ---
 

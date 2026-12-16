@@ -107,10 +107,13 @@ Stage 3B additions (recorded in `MADQL_STAGE3B.md`, not released in 0.8.0):
   typed runtime parameters are declared with `PARAMETER` and bound with
   `--param`/`--params` (validated before connect; local SQLite placeholders,
   driver-verified source literals, redacted plans/traces).
-- `MADDatabaseDataBinding` rejects malformed/empty/out-of-range Decimal values
-  explicitly instead of storing SQL NULL; `MADDataTableFast` and
-  `MADDatabaseSqlite3` propagate the error. SQLite NUMERIC/DECIMAL and
-  SQL Server/PostgreSQL MONEY migrations remain recorded decisions.
+- `MADDatabaseDataBinding` rejects malformed/empty/out-of-range Decimal values,
+  non-finite/negative-zero typed floating values, non-integral/overflow integers,
+  unencodable text and oversized blobs explicitly instead of storing SQL NULL;
+  `MADDataTableFast` and `MADDatabaseSqlite3` propagate the error while keeping
+  empty text, embedded-NUL text, zero-byte blobs and SQL NULL distinct. SQLite
+  NUMERIC/DECIMAL and SQL Server/PostgreSQL MONEY migrations remain recorded
+  decisions.
 - The editing profile refuses unrepresented persistence shapes explicitly; the
   lossless persistence design is `MADQL_PERSISTENCE.md`.
 - `Samples/Reports/Payroll/` adds four synthetic, relocatable payroll samples
@@ -537,7 +540,10 @@ for credentials, source data rows and cache tables.
   expression signature, preserves stable node/field/layout identities on alias
   and projection-order edits, applies predicate/join/order edits, and refuses
   source/structural/removed-referenced/incompatible-type changes with dependent
-  element/group IDs. `layout apply` resolves all section/group/field references
+  element/group/formula IDs, and reconciles formula references from original
+  tokens in the owning query scope (refusing unsafe syntax/bindings or
+  unrepresentable token-form rewrites with the formula element ID). `layout apply`
+  resolves all section/group/field references
   before mutation, keeps structural section rows, and rebinds elements to
   existing query fields by stable key; element/group rows are recreated (fresh
   store identifiers) and the model's element ids are interchange-local.

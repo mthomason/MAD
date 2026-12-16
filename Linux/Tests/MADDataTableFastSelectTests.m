@@ -27,6 +27,9 @@
 #import <MADSqlite3/MADQueryCacheSelectLimitOffset.h>
 #import "sqlite3.h"
 #include <string.h>
+#include <limits.h>
+#include <math.h>
+#include <stdint.h>
 
 
 static int MADSelectRawTextCollation(void *context, int lengthA, const void *a, int lengthB, const void *b) {
@@ -611,6 +614,381 @@ static void testNonFiniteValidationFastWalkMatchesEnumerablePath(void) {
 	MADSelectRemoveTempDirectory(directory);
 }
 
+
+#pragma mark - Exact value policy on the optimized and reference paths
+
+@interface MADFastTestOversizedData : NSData
+@end
+@implementation MADFastTestOversizedData
++ (id)allocWithZone:(NSZone *)zone { return NSAllocateObject(self, 0, zone); }
+- (id)init { return self; }
+- (NSUInteger)length { return (NSUInteger)INT_MAX + (NSUInteger)1; }
+- (const void *)bytes { return NULL; }
+- (void)getBytes:(void *)buffer length:(NSUInteger)length { (void)buffer; (void)length; }
+@end
+
+static MADDataTableFast *MADExactSingleColumnTable(NSURL *directory, NSUInteger tableId,
+												   MADDataType type, NSString *name) {
+	MADDataTableFast *table = [[MADDataTableFast alloc] initWithId:tableId cacheDirectory:directory];
+	MADDataColumn *column = [MADDataColumn newDataColumnWithIdentifier:name];
+	column.fieldName = column.identifier;
+	column.type = type;
+	column.primaryKey = NO;
+	column.notNull = NO;
+	[table addColumn:column];
+	return table;
+}
+
+static NSDictionary *MADExactRawColumn(MADDataTableFast *table, NSUInteger row) {
+	NSDictionary *result = @{};
+	sqlite3 *database = NULL;
+	if (table.rowDatabaseURL.path.UTF8String == NULL ||
+		sqlite3_open(table.rowDatabaseURL.path.UTF8String, &database) != SQLITE_OK) {
+		if (database != NULL) sqlite3_close(database);
+		return result;
+	}
+	NSString *sql = [NSString stringWithFormat:@"SELECT \"%@\" FROM \"%@\" ORDER BY rowid LIMIT 1 OFFSET %lu;",
+		table.columnKeys[0], table.tableName, (unsigned long)row];
+	sqlite3_stmt *statement = NULL;
+	if (sqlite3_prepare_v2(database, sql.UTF8String, -1, &statement, NULL) == SQLITE_OK &&
+		sqlite3_step(statement) == SQLITE_ROW) {
+		int storage = sqlite3_column_type(statement, 0);
+		NSMutableDictionary *info = [NSMutableDictionary dictionary];
+		info[@"storage"] = @(storage);
+		if (storage == SQLITE_INTEGER) {
+			info[@"integer"] = @(sqlite3_column_int64(statement, 0));
+		} else if (storage == SQLITE_FLOAT) {
+			info[@"double"] = @(sqlite3_column_double(statement, 0));
+		} else if (storage == SQLITE3_TEXT) {
+			const unsigned char *bytes = sqlite3_column_text(statement, 0);
+			int length = sqlite3_column_bytes(statement, 0);
+			info[@"bytes"] = (bytes != NULL && length > 0)
+				? [NSData dataWithBytes:bytes length:(NSUInteger)length] : [NSData data];
+		} else if (storage == SQLITE_BLOB) {
+			const void *bytes = sqlite3_column_blob(statement, 0);
+			int length = sqlite3_column_bytes(statement, 0);
+			info[@"bytes"] = (bytes != NULL && length > 0)
+				? [NSData dataWithBytes:bytes length:(NSUInteger)length] : [NSData data];
+		}
+		result = info;
+	}
+	if (statement != NULL) sqlite3_finalize(statement);
+	sqlite3_close(database);
+	return result;
+}
+
+static void testExactValueNonFiniteFloatingRefused(void) {
+	NSURL *directory = MADSelectMakeTempDirectory();
+	NSUInteger tableId = 100;
+	NSArray<NSNumber *> *types = @[@(MADDataTypeDouble), @(MADDataTypeFloat), @(MADDataTypeNumber)];
+	NSArray<NSNumber *> *nonFinite = @[
+		[NSNumber numberWithDouble:NAN],
+		[NSNumber numberWithDouble:INFINITY],
+		[NSNumber numberWithDouble:-INFINITY],
+	];
+	for (NSNumber *boxedType in types) {
+		MADDataType type = (MADDataType)boxedType.integerValue;
+		for (NSNumber *bulkBox in @[@YES, @NO]) {
+			BOOL bulk = bulkBox.boolValue;
+			MADDataTableFast *table = MADExactSingleColumnTable(directory, tableId++, type, @"value");
+			if (bulk) [table beginBulkInsert];
+			for (NSNumber *value in nonFinite) {
+				NSError *error = nil;
+				MAD_PASS(![table addRowWithDataForFieldKeys:@{@"value": value} error:&error],
+						 "non-finite floating value is refused");
+				MAD_PASS(error != nil, "non-finite refusal carries an error");
+				MAD_PASS_EQUAL(error.domain, MADDatabaseSqlite3ErrorDomain, "non-finite error domain");
+				MAD_PASS(error.code == MADDatabaseSqlite3ErrorValueUnrepresentable, "non-finite error code");
+				NSError *underlying = error.userInfo[NSUnderlyingErrorKey];
+				MAD_PASS_EQUAL(underlying.domain, MADDatabaseDataBindingErrorDomain,
+							   "non-finite underlying binding domain");
+				MAD_PASS(underlying.code == MADDatabaseDataBindingErrorUnrepresentableFloatingValue,
+						 "non-finite underlying binding code");
+				MAD_PASS(table.numberOfRows == (NSUInteger)0, "refused non-finite row is not counted");
+				MADDatabaseDataBinding *binding = [[MADDatabaseDataBinding alloc] initWithDataType:type
+																						fieldIndex:0 value:value];
+				MAD_PASS(binding.error != nil, "reference binding refuses non-finite");
+				MAD_PASS(binding.value == nil, "a rejected non-finite value is never SQL NULL");
+			}
+			if (bulk) [table endBulkInsert];
+			MAD_PASS(table.numberOfRows == (NSUInteger)0, "non-finite table stays empty");
+			MAD_PASS_EQUAL(MADExactRawColumn(table, 0), @{}, "no non-finite row reaches SQLite");
+		}
+	}
+	MADSelectRemoveTempDirectory(directory);
+}
+
+static void testExactValueFloatingNegativeZeroRefusedAndOrdinaryFloatsPreserved(void) {
+	NSURL *directory = MADSelectMakeTempDirectory();
+	NSArray<NSNumber *> *values = @[
+		[NSNumber numberWithDouble:0.0],
+		[NSNumber numberWithDouble:1.25],
+		[NSNumber numberWithDouble:-2.5],
+	];
+	NSNumber *negativeZero = [NSNumber numberWithDouble:-0.0];
+	MAD_PASS(signbit(negativeZero.doubleValue), "negative-zero fixture carries its sign");
+	NSUInteger tableId = 120;
+	NSArray<NSNumber *> *types = @[@(MADDataTypeDouble), @(MADDataTypeFloat), @(MADDataTypeNumber)];
+	for (NSNumber *boxedType in types) {
+		MADDataType type = (MADDataType)boxedType.integerValue;
+		for (NSNumber *bulkBox in @[@YES, @NO]) {
+			BOOL bulk = bulkBox.boolValue;
+			MADDataTableFast *table = MADExactSingleColumnTable(directory, tableId++, type, @"value");
+			if (bulk) [table beginBulkInsert];
+			for (NSNumber *value in values) {
+				NSError *error = nil;
+				MAD_PASS([table addRowWithDataForFieldKeys:@{@"value": value} error:&error],
+						 "ordinary finite float is accepted");
+			}
+			NSError *error = nil;
+			MAD_PASS(![table addRowWithDataForFieldKeys:@{@"value": negativeZero} error:&error],
+					 "negative zero must not be normalized silently");
+			MAD_PASS_EQUAL(error.domain, MADDatabaseSqlite3ErrorDomain, "negative-zero error domain");
+			MAD_PASS(error.code == MADDatabaseSqlite3ErrorValueUnrepresentable, "negative-zero error code");
+			NSError *underlying = error.userInfo[NSUnderlyingErrorKey];
+			MAD_PASS_EQUAL(underlying.domain, MADDatabaseDataBindingErrorDomain,
+						   "negative-zero underlying binding domain");
+			MAD_PASS(underlying.code == MADDatabaseDataBindingErrorUnrepresentableFloatingValue,
+					 "negative-zero underlying binding code");
+			MAD_PASS_EQUAL(underlying.userInfo[MADDatabaseDataBindingColumnNumberErrorKey], @1,
+						   "rejected row keeps column attribution");
+			MAD_PASS(table.numberOfRows == values.count, "rejected row must not be counted");
+			NSError *recoveryError = nil;
+			MAD_PASS([table addRowWithDataForFieldKeys:@{@"value": [NSNumber numberWithDouble:-3.5]}
+												error:&recoveryError],
+					 "statement recovers after refusal");
+			if (bulk) [table endBulkInsert];
+			MAD_PASS(table.numberOfRows == values.count + 1, "accepted rows plus recovery row are retained");
+			NSArray<NSNumber *> *expected = [values arrayByAddingObject:[NSNumber numberWithDouble:-3.5]];
+			for (NSUInteger index = 0; index < expected.count; index++) {
+				NSNumber *read = [table objectAtRow:index column:0];
+				MAD_PASS([read isKindOfClass:[NSNumber class]], "ordinary float reads back as a number");
+				MAD_PASS(read.doubleValue == expected[index].doubleValue, "ordinary float value round-trips");
+				if (expected[index].doubleValue == 0.0) {
+					MAD_PASS(!signbit(read.doubleValue), "positive zero keeps positive sign");
+				}
+				NSDictionary *raw = MADExactRawColumn(table, index);
+				int expectedStorage = (type == MADDataTypeNumber && expected[index].doubleValue == 0.0)
+					? SQLITE_INTEGER : SQLITE_FLOAT;
+				MAD_PASS_EQUAL(raw[@"storage"], @(expectedStorage), "ordinary float storage class");
+				if (expectedStorage == SQLITE_FLOAT) {
+					MAD_PASS([raw[@"double"] doubleValue] == expected[index].doubleValue,
+							 "ordinary float stored value");
+				} else {
+					MAD_PASS_EQUAL(raw[@"integer"], @0, "NUMERIC zero is stored as integer zero");
+				}
+			}
+			MAD_PASS_EQUAL(MADExactRawColumn(table, expected.count), @{},
+						   "refused negative-zero row is absent");
+		}
+	}
+	MADSelectRemoveTempDirectory(directory);
+}
+
+static void testExactValueIntegerPathsRejectFractionsLimitsAndUnsignedOverflow(void) {
+	NSURL *directory = MADSelectMakeTempDirectory();
+	NSArray *accepted = @[
+		@0, @-1, @1,
+		[NSNumber numberWithLongLong:LLONG_MAX],
+		[NSNumber numberWithLongLong:LLONG_MIN],
+		[NSNumber numberWithUnsignedLongLong:(unsigned long long)LLONG_MAX],
+		[NSNumber numberWithDouble:2.0],
+		[NSDecimalNumber decimalNumberWithString:@"42"],
+		[NSDecimalNumber decimalNumberWithString:@"9007199254740993"],
+		@"42",
+		@"  -42.00 ",
+	];
+	NSArray<NSNumber *> *acceptedValues = @[
+		@0, @-1, @1, @(LLONG_MAX), @(LLONG_MIN), @(LLONG_MAX), @2,
+		@42, @9007199254740993LL, @42, @-42,
+	];
+	NSArray *rejected = @[
+		[NSNumber numberWithDouble:1.5],
+		@1.5,
+		[NSNumber numberWithUnsignedLongLong:UINT64_MAX],
+		[NSNumber numberWithUnsignedLongLong:(unsigned long long)LLONG_MAX + 1ULL],
+		[NSNumber numberWithDouble:9223372036854775808.0],
+		[NSNumber numberWithDouble:NAN],
+		[NSNumber numberWithDouble:INFINITY],
+		[NSDecimalNumber decimalNumberWithString:@"1.5"],
+		[NSDecimalNumber decimalNumberWithString:@"9007199254740993.5"],
+		@"not-a-number",
+		@"42x",
+	];
+	NSUInteger tableId = 140;
+	for (NSNumber *bulkBox in @[@YES, @NO]) {
+		BOOL bulk = bulkBox.boolValue;
+		MADDataTableFast *table = MADExactSingleColumnTable(directory, tableId++, MADDataTypeInteger, @"value");
+		if (bulk) [table beginBulkInsert];
+		for (NSUInteger index = 0; index < accepted.count; index++) {
+			NSError *error = nil;
+			MAD_PASS([table addRowWithDataForFieldKeys:@{@"value": accepted[index]} error:&error],
+					 "accepted exact integer value is stored: %s",
+					 [[error description] UTF8String] ?: "");
+			MAD_PASS(error == nil, "accepted integer leaves no error");
+		}
+		for (id value in rejected) {
+			NSError *error = nil;
+			MAD_PASS(![table addRowWithDataForFieldKeys:@{@"value": value} error:&error],
+					 "rejected integer value must not convert");
+			MAD_PASS_EQUAL(error.domain, MADDatabaseSqlite3ErrorDomain, "integer refusal error domain");
+			MAD_PASS(error.code == MADDatabaseSqlite3ErrorValueUnrepresentable, "integer refusal error code");
+			NSError *underlying = error.userInfo[NSUnderlyingErrorKey];
+			MAD_PASS_EQUAL(underlying.domain, MADDatabaseDataBindingErrorDomain,
+						   "integer refusal underlying domain");
+			MAD_PASS(underlying.code == MADDatabaseDataBindingErrorUnrepresentableIntegerValue,
+					 "integer refusal underlying code");
+			MADDatabaseDataBinding *binding = [[MADDatabaseDataBinding alloc] initWithDataType:MADDataTypeInteger
+																					fieldIndex:0 value:value];
+			MAD_PASS(binding.error != nil, "reference binding refuses integer value");
+			MAD_PASS(binding.value == nil, "reference binding returns no value for refusal");
+		}
+		if (bulk) [table endBulkInsert];
+		MAD_PASS(table.numberOfRows == accepted.count, "accepted integer count is retained");
+		for (NSUInteger index = 0; index < accepted.count; index++) {
+			MAD_PASS([[table objectAtRow:index column:0] longLongValue] == acceptedValues[index].longLongValue,
+					 "accepted integer round-trips at its index");
+			NSDictionary *raw = MADExactRawColumn(table, index);
+			MAD_PASS_EQUAL(raw[@"storage"], @(SQLITE_INTEGER), "integer storage class");
+			MAD_PASS_EQUAL(raw[@"integer"], acceptedValues[index], "integer stored value");
+		}
+	}
+	MADSelectRemoveTempDirectory(directory);
+}
+
+static void testExactValueTextPathsPreserveEmbeddedNulUnicodeEmptyAndNull(void) {
+	NSURL *directory = MADSelectMakeTempDirectory();
+	NSArray *values = @[@"A\0B", @"café 😀 漢字", @"", [NSNull null], @"A\0B"];
+	NSArray<NSData *> *expectedBytes = @[
+		[@"A\0B" dataUsingEncoding:NSUTF8StringEncoding],
+		[@"café 😀 漢字" dataUsingEncoding:NSUTF8StringEncoding],
+		[NSData data],
+		[NSData data],
+		[@"A\0B" dataUsingEncoding:NSUTF8StringEncoding],
+	];
+	MAD_PASS(expectedBytes[0].length == (NSUInteger)3, "fixture text bytes include embedded NUL");
+	NSUInteger tableId = 160;
+	for (NSNumber *bulkBox in @[@YES, @NO]) {
+		BOOL bulk = bulkBox.boolValue;
+		MADDataTableFast *table = MADExactSingleColumnTable(directory, tableId++, MADDataTypeString, @"value");
+		if (bulk) [table beginBulkInsert];
+		for (id value in values) {
+			NSError *error = nil;
+			MAD_PASS([table addRowWithDataForFieldKeys:@{@"value": value} error:&error],
+					 "text value is accepted: %s", [[error description] UTF8String] ?: "");
+		}
+		if (bulk) [table endBulkInsert];
+		for (NSUInteger index = 0; index < values.count; index++) {
+			id read = [table objectAtRow:index column:0];
+			MAD_PASS_EQUAL(read, values[index], "text value round-trips");
+			NSDictionary *raw = MADExactRawColumn(table, index);
+			if ([values[index] isKindOfClass:[NSNull class]]) {
+				MAD_PASS_EQUAL(raw[@"storage"], @(SQLITE_NULL), "NULL text storage class");
+			} else {
+				MAD_PASS_EQUAL(raw[@"storage"], @(SQLITE3_TEXT), "text storage class");
+				MAD_PASS_EQUAL(raw[@"bytes"], expectedBytes[index], "stored text bytes are exact");
+			}
+		}
+	}
+	MADSelectRemoveTempDirectory(directory);
+}
+
+static void testExactValueBlobPathsDistinguishEmptyZeroByteAndNull(void) {
+	NSURL *directory = MADSelectMakeTempDirectory();
+	NSData *emptyWithNullPointer = [[NSData alloc] initWithBytes:NULL length:0];
+	uint8_t bytes[] = {0x00, 0x01, 0x00, 0xFF, 0x00};
+	NSData *zeroByteBlob = [NSData dataWithBytes:bytes length:sizeof(bytes)];
+	NSData *emptyWithPointer = [NSData dataWithBytes:"" length:0];
+	NSArray *values = @[emptyWithNullPointer ?: [NSData data], zeroByteBlob, [NSNull null], emptyWithPointer];
+	NSUInteger tableId = 180;
+	for (NSNumber *bulkBox in @[@YES, @NO]) {
+		BOOL bulk = bulkBox.boolValue;
+		MADDataTableFast *table = MADExactSingleColumnTable(directory, tableId++, MADDataTypeBlob, @"value");
+		if (bulk) [table beginBulkInsert];
+		for (id value in values) {
+			NSError *error = nil;
+			MAD_PASS([table addRowWithDataForFieldKeys:@{@"value": value} error:&error],
+					 "blob value is accepted: %s", [[error description] UTF8String] ?: "");
+		}
+		if (bulk) [table endBulkInsert];
+		for (NSUInteger index = 0; index < values.count; index++) {
+			id read = [table objectAtRow:index column:0];
+			MAD_PASS_EQUAL(read, values[index], "blob value round-trips");
+			NSDictionary *raw = MADExactRawColumn(table, index);
+			if ([values[index] isKindOfClass:[NSNull class]]) {
+				MAD_PASS_EQUAL(raw[@"storage"], @(SQLITE_NULL), "NULL blob storage class");
+			} else {
+				MAD_PASS_EQUAL(raw[@"storage"], @(SQLITE_BLOB), "blob storage class");
+				MAD_PASS_EQUAL(raw[@"bytes"], values[index], "stored blob bytes are exact");
+			}
+		}
+	}
+	MADDataTableFast *oversized = MADExactSingleColumnTable(directory, tableId++, MADDataTypeBlob, @"value");
+	NSError *error = nil;
+	MAD_PASS(![oversized addRowWithDataForFieldKeys:@{@"value": [[MADFastTestOversizedData alloc] init]} error:&error],
+			 "oversized blob is refused before narrowing");
+	MAD_PASS_EQUAL(error.domain, MADDatabaseSqlite3ErrorDomain, "oversized blob error domain");
+	MAD_PASS(error.code == MADDatabaseSqlite3ErrorValueUnrepresentable, "oversized blob error code");
+	NSError *underlying = error.userInfo[NSUnderlyingErrorKey];
+	MAD_PASS_EQUAL(underlying.domain, MADDatabaseDataBindingErrorDomain, "oversized blob underlying domain");
+	MAD_PASS(underlying.code == MADDatabaseDataBindingErrorUnrepresentableBlobValue,
+			 "oversized blob underlying code");
+	MAD_PASS(oversized.numberOfRows == (NSUInteger)0, "oversized blob row is not counted");
+	MADSelectRemoveTempDirectory(directory);
+}
+
+static void testExactValueDecimalPathsPreserveExactAndScaleSensitiveValues(void) {
+	NSURL *directory = MADSelectMakeTempDirectory();
+	id decimal105 = [NSDecimalNumber decimalNumberWithString:@"0.005"];
+	id decimal101 = [NSDecimalNumber decimalNumberWithString:@"0.01"];
+	id wide = [NSDecimalNumber decimalNumberWithString:@"12345678901234567890123456789012345678"];
+	NSArray *values = @[
+		decimal105,
+		[NSDecimalNumber decimalNumberWithString:@"9007199254740992.01"],
+		wide,
+		@"-0.00000000000000000000000000000000000001",
+		@"  +001158.3800 ",
+		@42,
+		@"0.10",
+		decimal101,
+		@1.5,
+	];
+	NSArray<NSString *> *expected = @[
+		@"0.005",
+		@"9007199254740992.01",
+		@"12345678901234567890123456789012345678",
+		@"-0.00000000000000000000000000000000000001",
+		@"1158.38",
+		@"42",
+		@"0.1",
+		@"0.01",
+		@"1.5",
+	];
+	NSUInteger tableId = 200;
+	for (NSNumber *bulkBox in @[@YES, @NO]) {
+		BOOL bulk = bulkBox.boolValue;
+		MADDataTableFast *table = MADExactSingleColumnTable(directory, tableId++, MADDataTypeDecimal, @"value");
+		if (bulk) [table beginBulkInsert];
+		for (id value in values) {
+			NSError *error = nil;
+			MAD_PASS([table addRowWithDataForFieldKeys:@{@"value": value} error:&error],
+					 "decimal value is accepted: %s", [[error description] UTF8String] ?: "");
+		}
+		if (bulk) [table endBulkInsert];
+		for (NSUInteger index = 0; index < expected.count; index++) {
+			id read = [table objectAtRow:index column:0];
+			MAD_PASS([read isKindOfClass:[NSDecimalNumber class]], "decimal reads back as NSDecimalNumber");
+			MAD_PASS_EQUAL(MADDecimalCanonicalString([(NSDecimalNumber *)read stringValue]), expected[index],
+						   "decimal canonical value is exact");
+			NSDictionary *raw = MADExactRawColumn(table, index);
+			MAD_PASS_EQUAL(raw[@"storage"], @(SQLITE3_TEXT), "decimal storage class");
+			MAD_PASS_EQUAL(raw[@"bytes"], [expected[index] dataUsingEncoding:NSUTF8StringEncoding],
+						   "stored decimal bytes are exact");
+		}
+	}
+	MADSelectRemoveTempDirectory(directory);
+}
+
 MAD_TEST_MAIN("MADDataTableFastSelectTests",
 	MAD_TEST(testGroupKeysProducePositionalColumnValuePairs),
 	MAD_TEST(testEmptyGroupKeysProduceAnEmptyClause),
@@ -631,4 +1009,10 @@ MAD_TEST_MAIN("MADDataTableFastSelectTests",
 	MAD_TEST(testDecimalAggregateRejectsNonFiniteValue),
 	MAD_TEST(testRunSelectQueryErrorDistinguishesEmptyNullZeroAndFailures),
 	MAD_TEST(testRunSelectQueryErrorReportsDecimalArithmeticAndValueFailures),
-	MAD_TEST(testNonFiniteValidationFastWalkMatchesEnumerablePath));
+	MAD_TEST(testNonFiniteValidationFastWalkMatchesEnumerablePath),
+	MAD_TEST(testExactValueNonFiniteFloatingRefused),
+	MAD_TEST(testExactValueFloatingNegativeZeroRefusedAndOrdinaryFloatsPreserved),
+	MAD_TEST(testExactValueIntegerPathsRejectFractionsLimitsAndUnsignedOverflow),
+	MAD_TEST(testExactValueTextPathsPreserveEmbeddedNulUnicodeEmptyAndNull),
+	MAD_TEST(testExactValueBlobPathsDistinguishEmptyZeroByteAndNull),
+	MAD_TEST(testExactValueDecimalPathsPreserveExactAndScaleSensitiveValues));

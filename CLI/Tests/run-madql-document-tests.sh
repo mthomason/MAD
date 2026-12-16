@@ -619,6 +619,19 @@ expect_contains result-missing-key-code '"code":"E_GENERATION"' result-missing-k
 mv "${PARAM_CACHE}/key.moved" "${PARAM_CACHE}/.publication-param.key"
 expect_exit result-restored-key 0 "${MAD}" result parameter.mad --param minimum=918273645 --json
 
+# Formula preservation, exact-value refusals and generation rollback on the compiled CLI.
+FORMULA_APPLY_LOG="${WORK}/madql-apply-formula.log"
+if python3 -I "${SCRIPT_DIR}/run-madql-apply-formula-tests.py" --mad "${MAD}" >"${FORMULA_APPLY_LOG}" 2>&1; then
+	while IFS= read -r line; do
+		case "${line}" in
+			"ok   "*) pass "${line#ok   }";;
+		esac
+	done <"${FORMULA_APPLY_LOG}"
+else
+	cat "${FORMULA_APPLY_LOG}"
+	fail madql-apply-formula-suite "$(tail -5 "${FORMULA_APPLY_LOG}" | tr '\n' ' ')"
+fi
+
 if python3 -I "${SCRIPT_DIR}/serve-parameter-identity.py" "${MAD}" >"${WORK}/serve-parameter.out" 2>&1; then
 	pass serve-parameter-identity
 else

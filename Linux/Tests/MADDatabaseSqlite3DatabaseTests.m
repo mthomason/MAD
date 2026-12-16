@@ -1296,17 +1296,11 @@ static void testExecuteSQLIntoFastTablePreservesMixedTypesAndNonFiniteValidation
 					returnsResults:YES
 					binaryBindings:nil
 						 withError:&error];
-	MAD_PASS(success, "non-finite source row materializes for validation: %s", [[error description] UTF8String]);
-	MAD_PASS([nonfiniteTable numberOfRows] == (NSUInteger)1, "the non-finite row is staged");
-	detail = nil;
-	incomplete = NO;
-	handled = NO;
-	found = [nonfiniteTable containsNonFiniteNumericValueWithDetail:&detail incomplete:&incomplete handled:&handled];
-	MAD_PASS(handled, "the fast scan handles the non-finite table");
-	MAD_PASS(found, "an infinite real source value is rejected");
-	MAD_PASS(!incomplete, "the rejected scan is complete");
-	MAD_PASS(detail != nil && [detail rangeOfString:@"v"].location != NSNotFound, "the detail names the column");
-	MAD_PASS(detail != nil && [[detail lowercaseString] rangeOfString:@"inf"].location != NSNotFound, "the detail names the value");
+	MAD_PASS(!success, "a non-finite source value is refused before binding, not stored as NULL or infinity");
+	MAD_PASS(error != nil && [error.domain isEqualToString:MADDatabaseSqlite3ErrorDomain] &&
+			 error.code == MADDatabaseSqlite3ErrorValueUnrepresentable,
+			 "the non-finite value carries the unrepresentable error");
+	MAD_PASS([nonfiniteTable numberOfRows] == (NSUInteger)0, "the refused row is not staged");
 
 	MADDataTableFast *badDecimal = [[MADDataTableFast alloc] initWithId:63 fromCache:YES];
 	badDecimal.cacheDelegate = cacheDouble;

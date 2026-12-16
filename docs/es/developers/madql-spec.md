@@ -703,7 +703,27 @@ de origen o de vinculación física, añadir/eliminar/reordenar bloques de consu
 `WITH` o relaciones derivadas, emparejamientos de salida ambiguos, eliminar una salida
 referenciada por el diseño (`removed_field_referenced` con identificadores de
 elemento/grupo/fórmula/orden/enlace/predicado dependientes) y cambios al tipo o escala decimal
-de una salida referenciada por el diseño (`incompatible_type_change`).
+de una salida referenciada por el diseño (`incompatible_type_change`). Los elementos de fórmula
+son texto de origen almacenado y esta compilación no los evalúa ni los renderiza: durante
+`apply`, las referencias de salida se resuelven a partir de los tokens originales de la fórmula
+frente al ámbito de consulta o de diseño al que pertenece el elemento de fórmula y se sustituyen
+simultáneamente cuando cambian los alias de salida, preservando las formas de referencia
+repetidas, cualificadas, sin comillas y entrecomilladas/escapadas con corchetes, llaves, llaves
+de dólar, comillas invertidas y comillas dobles, mientras que los literales, comentarios,
+rótulos, metadatos y nodos no relacionados quedan sin cambios. Una fórmula cuya sintaxis o
+referencia no se pueda resolver con seguridad, o cuyo nuevo nombre no pueda representarse en la
+forma de token original, se rechaza antes de la publicación con `E_UNSUPPORTED` y el ID del
+elemento de fórmula afectado.
+
+Los valores materializados de la caché SQLite siguen una política de valores exactos: los
+valores de punto flotante no finitos, el cero negativo en columnas de punto flotante tipadas
+(la afinidad `REAL`/`NUMERIC` de SQLite normaliza su signo), los enteros no integrales o fuera
+de rango incluido el desbordamiento sin signo, los decimales exactos mal formados o fuera de
+rango, el texto que no se puede codificar como UTF-8 y los blobs más allá del límite de bytes
+de SQLite se rechazan durante la vinculación/materialización con `E_UNREPRESENTABLE` en lugar
+de convertirse en `NULL` o valores aproximados. El texto vacío, el texto con NUL incrustado,
+los blobs de cero bytes y el `NULL` de SQL siguen siendo distintos. Una actualización fallida
+no publica filas parciales y preserva la generación anterior.
 
 La representabilidad heredada `MADQL 1;` sigue como antes:
 
@@ -1020,8 +1040,13 @@ orden de dependencia, bloques `QUERY`/`ROOT`, orden canónico de nombre de campo
    contra el esquema y las declaraciones de parámetros del documento. Las salidas se emparejan
    por clave estructural de nodo y firma de expresión vinculada normalizada, nunca solo por
    ordinal; un renombramiento actualiza el nombre de campo/outputKey mientras retiene la
-   identidad `RptqQueryField` y la referencia de diseño; la reordenación de proyección cambia
-   el orden del resultado sin mover las identidades de campo. Se aplican las ediciones de
+   identidad `RptqQueryField`, la referencia de diseño y las referencias de fórmula — las
+   dependencias de origen de la fórmula se resuelven a partir de los tokens originales en el
+   ámbito de consulta al que pertenece la fórmula y se reescriben simultáneamente mientras se
+   preservan literales, comentarios, rótulos y metadatos no relacionados; la
+   sintaxis/vinculaciones de fórmula no admitidas o las reescrituras no representables fallan
+   antes de la publicación con el ID del elemento de fórmula afectado; la reordenación de
+   proyección cambia el orden del resultado sin mover las identidades de campo. Se aplican las ediciones de
    predicado, condición de unión y ordenación. El conjunto de símbolos de origen, la vinculación
    física de tabla, añadir/eliminar/reordenar bloques de consulta/`WITH`/relaciones derivadas,
    los cambios estructurales de raíz/anidada, los emparejamientos de salida ambiguos, eliminar
@@ -1059,9 +1084,13 @@ Para documentos modernos de revisión 5, `apply` preserva:
 - el ID de nodo estable de cada nodo de consulta, la fila puente `RptqQuery`, las salidas
   públicas ordenadas, las identidades `RptqQueryField` supervivientes y las vinculaciones de
   diseño; los alias y el orden de salida se actualizan solo donde el programa los cambia;
-- cada sección, fila, elemento, tipografía, geometría, grupo, ordenación, enlace, predicado y
-  referencia de fórmula del diseño; un cambio que dejaría huérfana una referencia se rechaza con
-  los identificadores de elemento/grupo dependientes;
+- cada sección, fila, elemento, tipografía, geometría, grupo, ordenación, enlace y predicado del
+  diseño; los nombres, rótulos, posiciones y metadatos no relacionados de los elementos de
+  fórmula se preservan mientras las referencias de salida se reescriben simultáneamente desde el
+  texto de origen original de la fórmula en el ámbito de consulta al que pertenece la fórmula;
+  un cambio que dejaría huérfana una referencia se rechaza con los identificadores de
+  elemento/grupo/fórmula dependientes, y una sintaxis/vinculación de fórmula insegura o una
+  reescritura no representable se rechaza con el ID del elemento de fórmula;
 - el símbolo lógico `RptqMADQLSource` de cada origen y la fila
   `RptqDatabase`/`RptqDatabaseCredentals` (extremos, id de controlador, indicación de nombre de
   usuario); las credenciales nunca se copian al programa, la extensión ni el texto de salida;

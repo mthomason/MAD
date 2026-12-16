@@ -122,6 +122,7 @@ static MADCLIOutcome *MADCLIAuthoringFailure(NSError *error, NSString *fallback,
 		typed.message = error.localizedDescription ?: typed.message;
 		if ([error.userInfo[@"phase"] isKindOfClass: [NSString class]]) typed.phase = error.userInfo[@"phase"];
 		if ([error.userInfo[@"reason"] isKindOfClass: [NSString class]]) typed.reason = error.userInfo[@"reason"];
+		if ([error.userInfo[@"element"] isKindOfClass: [NSNumber class]]) typed.element = error.userInfo[@"element"];
 		if ([error.userInfo[@"span"] isKindOfClass: [NSDictionary class]]) {
 			NSNumber *start = error.userInfo[@"span"][@"startByte"];
 			NSNumber *end = error.userInfo[@"span"][@"endByte"];

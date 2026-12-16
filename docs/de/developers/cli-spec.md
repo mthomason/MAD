@@ -1021,7 +1021,7 @@ wenn `--json` vor einem `--` erscheint; nur die menschlichen stderr-Zeilen werde
 geschrieben. `help` schreibt Text, `completion` schreibt ein Skript und `serve` besitzt stdout
 für sein Sitzungsprotokoll; alle drei lehnen `--json` mit `E_USAGE` ab.
 Fehlerobjekte können `code`, `reason`, `phase`, `message`, `messageId`, `arguments`,
-`retryable`, `queryId`, `source`, `field`, `publication` und einen nullbasierten,
+`retryable`, `queryId`, `source`, `field`, `element` (die betroffene numerische Elementkennung, wenn eine einzelne Formel- oder Elementabhängigkeit vorliegt), `publication` und einen nullbasierten,
 Ende-exklusiven UTF-8-Span (`startByte`/`endByte`) enthalten. Geheimnisse erscheinen nie in
 einer Ausgabe. Der ursprüngliche Vorschlag erlaubte einem Fehler vor dem Kommando, nur stderr
 zu schreiben; der ausgelieferte Parser liefert den JSON-Fehler-Umschlag, wann immer `--json`
@@ -1124,11 +1124,26 @@ CLI-Oberflächen melden Parameterfehler als `E_BINDING` (`missing_parameter`, `u
 `duplicate_parameter`, `invalid_parameter_binding`), `E_TYPE` (`type_mismatch`,
 `null_not_allowed`) oder `E_UNREPRESENTABLE` (`numeric_loss`, `integer_overflow`); moderne
 Apply-Layout-Ablehnungen sind `E_UNREPRESENTABLE` (`removed_field_referenced`,
-`incompatible_type_change`, `ambiguous_output_mapping`) mit abhängigen Element-/Gruppenkennungen;
-strukturelle/Quell-Ablehnungen sind `E_UNSUPPORTED` (`source_binding_change`,
-`structural_change`, `not_madql_document`); Beleg-/Parameteridentitätsfehler sind
-`E_GENERATION` und Fehler wegen veralteter Definition/Zeit sind `E_STALE`. Diese Kategorien
-ändern die bestehenden Codebedeutungen nicht.
+`incompatible_type_change`, `ambiguous_output_mapping`) mit abhängigen Element-/Gruppen-/
+Formelkennungen und einem optionalen numerischen `element`, wenn eine einzelne Formelabhängigkeit
+vorliegt; Ablehnungen wegen Formelbindung, Formelsyntax oder Formel-Rewrite sind `E_UNSUPPORTED`
+(`formula_syntax`, `formula_unresolved_reference`, `formula_scope_unknown`,
+`formula_rewrite_unrepresentable`, `formula_rewrite_conflict`, `formula_object_missing`) mit dem
+betroffenen Formel-`element`; strukturelle/Quell-Ablehnungen sind `E_UNSUPPORTED`
+(`source_binding_change`, `structural_change`, `not_madql_document`); Beleg-/Parameteridentitätsfehler
+sind `E_GENERATION` und Fehler wegen veralteter Definition/Zeit sind `E_STALE`. Modernes `apply`
+schreibt Verweise auf umbenannte Ausgaben gleichzeitig aus den ursprünglichen Token jeder Formel
+in ihrem jeweils zuständigen Abfragebereich um und bewahrt Token-Schreibweise, Literale, Kommentare,
+Beschriftungen und unberührte Metadaten; Formelelemente sind nur für emit bestimmt und werden von
+diesem Build weder ausgewertet noch gerendert. Die SQLite-Cache-Bindung ist exakt oder lehnt ab:
+Nicht endliche Gleitkommawerte, negative Null in typisierten Gleitkommaspalten
+(`REAL`/`NUMERIC`-Affinität normalisiert ihr Vorzeichen), nicht ganzzahlige oder außerhalb des
+Bereichs liegende Ganzzahlen einschließlich vorzeichenlosem Überlauf, fehlerhafte oder außerhalb
+des Bereichs liegende exakte Dezimalzahlen, nicht als UTF-8 codierbarer Text und zu große Blobs
+scheitern vor dem Binden mit `E_UNREPRESENTABLE`, während Text mit eingebettetem NUL, leerer
+Text, 0-Byte-Blobs und SQL `NULL` unterscheidbar bleiben; eine Aktualisierung, die nach bereits
+gelesenen Zeilen scheitert, veröffentlicht nichts (`published: false`) und bewahrt die vorherige
+Generation. Diese Kategorien ändern die bestehenden Codebedeutungen nicht.
 
 ---
 
