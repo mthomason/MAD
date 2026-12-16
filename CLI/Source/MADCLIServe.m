@@ -37,6 +37,7 @@
 #import "MADCLIGenerations.h"
 #import "MADCLIPublication.h"
 #import "MADCLIQueryCommands.h"
+#import "MADCLIAuthoringSupport.h"
 
 #import <MAD/MADDatabaseConnection+Constructor.h>
 #import <MAD/MADDocumentDataProtocol.h>
@@ -5401,7 +5402,10 @@ static BOOL MADCLIServeHandleLine(const char *line, NSMutableDictionary <NSNumbe
 
 	NSData *data = [trimmed dataUsingEncoding: NSUTF8StringEncoding];
 	NSError *parseError = nil;
-	id object = [NSJSONSerialization JSONObjectWithData: data options: 0 error: &parseError];
+	// Use the strict JSON reader so integer parameters retain their exact
+	// integer type on GNUstep as well as Apple (NSJSONSerialization returns
+	// every number as a double on GNUstep, which fails INTEGER validation).
+	id object = MADCLIStrictJSONObjectFromData(data, &parseError);
 	if (object == nil || ![object isKindOfClass: [NSDictionary class]]) {
 		MADCLIServeWriteError([NSNull null], MADCLIExitUsage,
 			[NSString stringWithFormat: @"malformed request: %@",
