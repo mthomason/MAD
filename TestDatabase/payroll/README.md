@@ -213,16 +213,36 @@ first/middle/last paged reads, CSV/PDF exports, standalone MADQL nested/WITH
 programs, peak RSS (`/usr/bin/time -l` macOS, `-v` Linux), temporary storage,
 output hashes and correctness checks against direct SQLite fixture values.
 Reports also record source revision, binary SHA-256 and `mad version --json`,
-build configuration, and hardware.  Use the `madql` subcommand for a
+build configuration, hardware, and a top-level `provenance` object covering
+the expected/repository commit, repository cleanliness (`git status
+--porcelain`), resolved executable SHA-256/size, embedded identity agreement
+between `mad version --json` and the adjacent `MADBuildInfo.plist`, build
+configuration, and the identity (path, SHA-256, mtime) of all 12 MAD frameworks
+in `Frameworks/`.  Strict provenance requires `MADBuildInfo.plist` to carry
+`MADFrameworkDigests` recorded by `scripts/dev/build-info.sh --frameworks-dir
+<cli>/Frameworks` (wire `--frameworks-dir` into `Mac/build.sh --cli`) and
+checks every framework binary against its recorded digest.
+
+`--provenance strict` is the default and refuses mismatched, dirty,
+mismatched-embedded or stale/missing-framework builds before benchmarking,
+exits non-zero, and writes no report file.  Use `--provenance dev` (or
+`--allow-dirty-build`) only for intentionally benchmarking uncommitted work:
+the report is labelled `development-build` (or `provenance-mismatch` if
+identities disagree), `releaseEligible` is false, and the provenance banner is
+printed prominently before and after the run.  `--expected-commit SHA` sets the
+intended revision (default repository HEAD); `--build-config` (or
+`MAD_PAYROLL_BUILD_CONFIG`) records the build configuration hint.  Use the
+`madql` subcommand for a
 standalone MADQL-only report (`bench-madql-report-<scale>.json`) with
 configurable budgets: `--madql-budget-mode default|explicit|both` and
 `--madql-timeout-ms`, `--madql-max-rows`, `--madql-max-bytes`,
 `--madql-max-temp-bytes`.  Standalone MADQL has no result cache, so its runs
 are recorded as cold-only.  `selfcheck` runs a fast deterministic 1k
-correctness/schema check; neither it nor the benchmarks are part of ordinary
-PR CI.  Large fixtures live under `.state/bench/` and are never committed;
-PDF export is skipped above `--pdf-max-rows` (default 100000) and the skip is
-recorded explicitly.
+correctness/schema check in development provenance mode; `selftest` runs the
+provenance unit tests without Docker or live databases.  Neither they nor the
+benchmarks are part of ordinary PR CI.  Large fixtures live under
+`.state/bench/` and are never committed; PDF export is skipped above
+`--pdf-max-rows` (default 100000) and the skip is recorded explicitly.
 
 ## Layout
 
@@ -241,6 +261,10 @@ recorded explicitly.
 * `lib/payroll_surfaces.py` — CLI and `mad serve` surface evidence.
 * `lib/payroll_appcheck.py` — native AppKit live/SQLite check orchestrator.
 * `lib/payroll_bench.py` — performance/resource baselines.
+* `lib/payroll_provenance.py` — provenance collection, mismatch detection and
+  strict/dev policy for benchmarks.
+* `lib/test_payroll_bench_provenance.py` — synthetic provenance regression
+  tests (no Docker or live databases).
 * `Tools/MADPayrollSampleMaker.m` — production-API document authoring tool.
 * `Tools/MADPayrollLabHarness.m` — in-process credential/timing harness.
 * `fixtures/employees-1000.tsv` — pinned 1000-employee lab subset (34.5 KB);

@@ -7,16 +7,30 @@ Measures the all-SQLite flagship workloads at employee/posting scales from
 an ordinary single-query report over the same postings input, result
 inspection (first/middle/last pages), full CSV and PDF exports, and standalone
 MADQL nested-SELECT and WITH programs on the same SQLite fixtures.  Reports
-record source revision, binary SHA-256 and `mad version --json`, build
-configuration, hardware/platform, row counts, cold/warm wall time, peak RSS
-(`/usr/bin/time -l` on macOS, `-v` on Linux), temporary storage, output hashes
-and correctness checks.
+record a top-level `provenance` object (mode, status, mismatch/deviations,
+repository/executable/embedded identities, build-recorded MAD framework
+digests and per-framework paths/SHA-256/mtimes), source revision, binary
+SHA-256 and `mad version --json`, build configuration, hardware/platform, row
+counts, cold/warm wall time, peak RSS (`/usr/bin/time -l` on macOS, `-v` on
+Linux), temporary storage, output hashes and correctness checks.
+
+Provenance policy:
+    --provenance strict (default) refuses mismatched, dirty, mismatched-embedded
+        or stale/missing-framework-evidence builds before benchmarking, exits
+        non-zero, and writes no report file.
+    --provenance dev (or --allow-dirty-build) permits intentionally benchmarking
+        uncommitted work, labels the report `development-build` (or
+        `provenance-mismatch` if identities disagree), sets releaseEligible
+        false and prints the mismatch/deviation banner prominently.
 
 Usage:
     python3 TestDatabase/payroll/lib/payroll_bench.py run --scale 1k
+    python3 TestDatabase/payroll/lib/payroll_bench.py run --scale 1k \
+        --provenance dev --expected-commit "$(git rev-parse HEAD)"
     python3 TestDatabase/payroll/lib/payroll_bench.py madql --scale large \
         --madql-budget-mode both
     python3 TestDatabase/payroll/lib/payroll_bench.py selfcheck
+    python3 TestDatabase/payroll/lib/payroll_bench.py selftest
 
 Large fixtures are generated under the lab state directory and are never
 committed.  Large scales remain opt-in via --scale.
@@ -29,7 +43,6 @@ import csv
 import hashlib
 import json
 import os
-import plistlib
 import platform
 import re
 import shutil
@@ -45,6 +58,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 import payroll_generate as generate  # noqa: E402
 import payroll_live as live  # noqa: E402
+import payroll_provenance as provenance_check  # noqa: E402
 import payroll_recipe as recipe  # noqa: E402
 import payroll_samples as samples  # noqa: E402
 
@@ -333,14 +347,6 @@ def _cache_stats(doc: Path, cli: str) -> dict:
             "directory": str(directory)}
 
 
-def _git_value(repo: Path, args: list[str]) -> str:
-    try:
-        proc = subprocess.run(["git", "-C", str(repo)] + args, capture_output=True, text=True)
-        return (proc.stdout or "").strip()
-    except Exception:  # noqa: BLE001
-        return ""
-
-
 def _hardware_info() -> dict:
     info = {
         "system": platform.system(),
@@ -376,70 +382,76 @@ def _hardware_info() -> dict:
     return info
 
 
-def _binary_identity(cli: str, version_json: dict) -> dict:
-    path = Path(cli)
-    identity = {
-        "path": str(path),
-        "resolvedPath": str(path.resolve()) if path.exists() else None,
-        "exists": path.exists(),
-        "sha256": None,
-        "bytes": None,
-        "mtimeEpoch": None,
-        "fileType": None,
-        "versionJson": version_json,
-    }
-    if path.exists():
-        identity["sha256"] = _hash_file(path)
-        identity["bytes"] = path.stat().st_size
-        identity["mtimeEpoch"] = path.stat().st_mtime
-        try:
-            identity["fileType"] = subprocess.run(
-                ["file", str(path)], capture_output=True, text=True, timeout=10
-            ).stdout.strip()
-        except Exception:  # noqa: BLE001
-            pass
-    build_info = None
-    build_info_path = path.parent / "MADBuildInfo.plist"
-    if build_info_path.exists():
-        try:
-            with open(build_info_path, "rb") as handle:
-                build_info = plistlib.load(handle)
-        except Exception as error:  # noqa: BLE001
-            build_info = {"error": str(error)}
-    identity["buildInfoPath"] = str(build_info_path) if build_info_path.exists() else None
-    identity["buildInfo"] = build_info
-    return identity
+def _collect_bench_provenance(repo: Path, cli: str, mode: str,
+                              expected_commit: str | None,
+                              configuration_hint: str | None) -> dict:
+    return provenance_check.collect_provenance(
+        repo, cli, mode=mode, expected_commit=expected_commit,
+        configuration_hint=configuration_hint, env=_cli_env())
 
 
-def _machine_info(cli: str, docker: str) -> dict:
+def _print_provenance(provenance: dict, phase: str) -> None:
+    print(provenance_check.format_provenance_banner(provenance, phase), flush=True)
+
+
+def _enforce_provenance(provenance: dict, stage: str = "pre-run") -> None:
+    try:
+        provenance_check.enforce_provenance(provenance, stage=stage)
+    except provenance_check.ProvenanceError as error:
+        raise BenchError(str(error)) from error
+
+
+def _machine_info(cli: str, docker: str, provenance: dict | None = None,
+                  configuration_hint: str | None = None) -> dict:
     repo = live.repo_root()
-    status_lines = [line for line in _git_value(repo, ["status", "--porcelain"]).splitlines()
-                    if line.strip()]
-    version = _run_cli_json(cli, ["version", "--json"], timeout=60)
-    version_json = version.get("json") or {}
+    if provenance is None:
+        provenance = _collect_bench_provenance(repo, cli, "dev", None, configuration_hint)
+    version_json = ((provenance.get("embedded") or {}).get("versionJson") or {})
+    repo_state = provenance.get("repository") or {}
+    executable = provenance.get("executable") or {}
+    embedded = provenance.get("embedded") or {}
+    build_info = embedded.get("buildInfo")
+    build_info_path = embedded.get("buildInfoPath") if embedded.get("buildInfoExists") else None
+    binary = {
+        "path": executable.get("path"),
+        "resolvedPath": executable.get("resolvedPath"),
+        "exists": executable.get("exists"),
+        "sha256": executable.get("sha256"),
+        "bytes": executable.get("bytes"),
+        "mtimeEpoch": executable.get("mtimeEpoch"),
+        "mtimeIso": executable.get("mtimeIso"),
+        "fileType": executable.get("fileType"),
+        "versionJson": version_json,
+        "buildInfoPath": build_info_path,
+        "buildInfo": build_info,
+    }
     info = {
         "platform": platform.platform(),
         "machine": platform.machine(),
         "processor": platform.processor(),
         "python": platform.python_version(),
         "cpuCount": os.cpu_count(),
-        "gitCommit": subprocess.run(["git", "-C", str(repo), "rev-parse", "HEAD"],
-                                    capture_output=True, text=True).stdout.strip(),
-        "gitBranch": subprocess.run(["git", "-C", str(repo), "rev-parse", "--abbrev-ref", "HEAD"],
-                                    capture_output=True, text=True).stdout.strip(),
+        "gitCommit": repo_state.get("commit"),
+        "gitBranch": repo_state.get("branch"),
         "sourceRevision": {
-            "repositoryCommit": _git_value(repo, ["rev-parse", "HEAD"]),
-            "repositoryBranch": _git_value(repo, ["rev-parse", "--abbrev-ref", "HEAD"]),
-            "repositoryDescribe": _git_value(repo, ["describe", "--always", "--dirty"]),
-            "repositoryDirty": bool(status_lines),
-            "repositoryDirtyEntryCount": len(status_lines),
+            "repositoryCommit": repo_state.get("commit"),
+            "repositoryBranch": repo_state.get("branch"),
+            "repositoryDescribe": repo_state.get("describe"),
+            "repositoryDirty": repo_state.get("dirty"),
+            "repositoryDirtyEntryCount": repo_state.get("dirtyEntryCount"),
             "binarySourceCommit": version_json.get("sourceCommit"),
             "binarySourceDirty": version_json.get("sourceDirty"),
             "engineVersion": version_json.get("engineVersion"),
             "engineRevision": version_json.get("engineRevision"),
+            "expectedCommit": provenance.get("expectedCommit"),
+            "embeddedCommit": embedded.get("sourceCommit"),
+            "embeddedDirty": embedded.get("sourceDirty"),
+            "provenanceStatus": provenance.get("status"),
         },
         "hardware": _hardware_info(),
-        "binary": _binary_identity(cli, version_json),
+        "binary": binary,
+        "frameworks": (provenance.get("frameworks") or {}).get("frameworks"),
+        "frameworkDirectory": (provenance.get("frameworks") or {}).get("directory"),
     }
     try:
         sw = subprocess.run(["sw_vers"], capture_output=True, text=True)
@@ -448,12 +460,23 @@ def _machine_info(cli: str, docker: str) -> dict:
     except Exception:  # noqa: BLE001
         pass
     info["madVersion"] = version_json
+    build_configuration = provenance.get("buildConfiguration") or {}
     info["buildConfiguration"] = {
-        "cliPath": str(Path(cli).resolve()) if Path(cli).exists() else str(Path(cli)),
-        "buildInfo": (info["binary"] or {}).get("buildInfo"),
-        "binaryFileType": (info["binary"] or {}).get("fileType"),
+        "cliPath": binary.get("resolvedPath") or binary.get("path"),
+        "buildInfoPath": build_info_path,
+        "buildInfo": build_info,
+        "binaryFileType": binary.get("fileType"),
         "platformTarget": info["hardware"].get("architecture"),
-        "configurationHint": os.environ.get("MAD_PAYROLL_BUILD_CONFIG", "Mac/build.sh --cli (-O2 release)"),
+        "configurationHint": build_configuration.get(
+            "configurationHint",
+            os.environ.get("MAD_PAYROLL_BUILD_CONFIG", "Mac/build.sh --cli (-O2 release)")),
+        "configurationHintSource": build_configuration.get("configurationHintSource"),
+        "buildDate": build_configuration.get("buildDate"),
+        "buildNumber": build_configuration.get("buildNumber"),
+        "engineVersion": build_configuration.get("engineVersion"),
+        "engineRevision": build_configuration.get("engineRevision"),
+        "appVersion": build_configuration.get("appVersion"),
+        "platformTargetRecorded": build_configuration.get("platformTarget"),
     }
     # Driver/server versions: read-only, no secrets in argv.
     def docker_text(args, env_extra=None):
@@ -1279,24 +1302,48 @@ def _scale_result_ok(entry: dict) -> bool:
     return True
 
 
-def _attach_report_identity(report: dict, machine: dict) -> None:
+def _attach_report_identity(report: dict, machine: dict,
+                            provenance: dict | None = None) -> None:
     report["sourceRevision"] = machine.get("sourceRevision")
     report["binaryIdentity"] = machine.get("binary")
     report["buildConfiguration"] = machine.get("buildConfiguration")
     report["hardware"] = machine.get("hardware")
+    report["frameworkIdentities"] = machine.get("frameworks")
+    report["provenance"] = provenance
+    report["provenanceStatus"] = (provenance or {}).get("status")
+    report["releaseEligible"] = bool((provenance or {}).get("releaseEligible"))
+    report["developmentBuild"] = bool((provenance or {}).get("developmentBuild", True))
     report["operations"] = ["composedReport", "ordinaryReport", "resultInspection",
                             "fullDataExports", "standaloneMadqlNested", "standaloneMadqlWith"]
     report["benchmarkContractVersion"] = 1
 
 
+def _finalize_run_provenance(pre: dict, repo: Path, cli: str, mode: str,
+                             expected_commit: str | None,
+                             configuration_hint: str | None) -> dict:
+    post = _collect_bench_provenance(repo, cli, mode, expected_commit, configuration_hint)
+    pre = provenance_check.apply_post_run(pre, post)
+    _print_provenance(pre, "post-run")
+    _enforce_provenance(pre, stage="post-run")
+    return pre
+
+
 def run_bench(state_dir: Path, requested: str, cli: str, docker: str,
               pdf_max_rows: int, *, madql_budget_plans: list[dict] | None = None,
               madql_program_keys: list[str] | None = None,
-              skip_madql: bool = False) -> dict:
+              skip_madql: bool = False, provenance_mode: str = "strict",
+              expected_commit: str | None = None,
+              configuration_hint: str | None = None) -> dict:
     if not cli:
         cli = str(live.repo_root() / "Mac" / "build" / "mad-cli" / "mad")
     names = _scale_names(requested)
-    machine = _machine_info(cli, docker)
+    repo = live.repo_root()
+    pre = _collect_bench_provenance(repo, cli, provenance_mode, expected_commit,
+                                    configuration_hint)
+    _print_provenance(pre, "pre-run")
+    _enforce_provenance(pre, stage="pre-run")
+    machine = _machine_info(cli, docker, provenance=pre,
+                            configuration_hint=configuration_hint)
     results = {}
     for name in names:
         print(f"[bench] {name}: generating/measuring…", flush=True)
@@ -1308,6 +1355,10 @@ def run_bench(state_dir: Path, requested: str, cli: str, docker: str,
         cold = results[name]["coldRefresh"]
         print(f"[bench] {name}: cold {cold.get('wallSeconds')}s rss {cold.get('peakRssBytes')} "
               f"rows {cold.get('rowCount')}", flush=True)
+    pre = _finalize_run_provenance(pre, repo, cli, provenance_mode, expected_commit,
+                                   configuration_hint)
+    if isinstance(machine.get("sourceRevision"), dict):
+        machine["sourceRevision"]["provenanceStatus"] = pre.get("status")
     report = {
         "ok": all(_scale_result_ok(entry) for entry in results.values()),
         "requested": requested,
@@ -1315,16 +1366,25 @@ def run_bench(state_dir: Path, requested: str, cli: str, docker: str,
         "scales": results,
         "verifiedAt": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
     }
-    _attach_report_identity(report, machine)
+    _attach_report_identity(report, machine, pre)
     return report
 
 
 def run_madql_bench(state_dir: Path, requested: str, cli: str, docker: str,
-                    budget_plans: list[dict], program_keys: list[str]) -> dict:
+                    budget_plans: list[dict], program_keys: list[str],
+                    *, provenance_mode: str = "strict",
+                    expected_commit: str | None = None,
+                    configuration_hint: str | None = None) -> dict:
     if not cli:
         cli = str(live.repo_root() / "Mac" / "build" / "mad-cli" / "mad")
     names = _scale_names(requested)
-    machine = _machine_info(cli, docker)
+    repo = live.repo_root()
+    pre = _collect_bench_provenance(repo, cli, provenance_mode, expected_commit,
+                                    configuration_hint)
+    _print_provenance(pre, "pre-run")
+    _enforce_provenance(pre, stage="pre-run")
+    machine = _machine_info(cli, docker, provenance=pre,
+                            configuration_hint=configuration_hint)
     results = {}
     for name in names:
         start = time.time()
@@ -1363,6 +1423,10 @@ def run_madql_bench(state_dir: Path, requested: str, cli: str, docker: str,
             if equivalence.get("bothOk") and equivalence.get("csvSha256Equal") is False:
                 return False
         return True
+    pre = _finalize_run_provenance(pre, repo, cli, provenance_mode, expected_commit,
+                                   configuration_hint)
+    if isinstance(machine.get("sourceRevision"), dict):
+        machine["sourceRevision"]["provenanceStatus"] = pre.get("status")
     report = {
         "ok": all(madql_scale_ok(entry) for entry in results.values()),
         "requested": requested,
@@ -1370,7 +1434,7 @@ def run_madql_bench(state_dir: Path, requested: str, cli: str, docker: str,
         "scales": results,
         "verifiedAt": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
     }
-    _attach_report_identity(report, machine)
+    _attach_report_identity(report, machine, pre)
     report["operations"] = ["standaloneMadqlNested", "standaloneMadqlWith"]
     return report
 
@@ -1405,6 +1469,38 @@ def validate_bench_report_schema(report: dict, require_operations: bool = True,
             raise BenchError("bench binary identity lacks sha256")
         if not (machine.get("madVersion") or {}).get("sourceCommit"):
             raise BenchError("bench machine madVersion lacks sourceCommit")
+    provenance = report.get("provenance")
+    if not isinstance(provenance, dict):
+        raise BenchError("bench report missing provenance object")
+    if provenance.get("mode") not in provenance_check.PROVENANCE_MODES:
+        raise BenchError("bench provenance mode invalid")
+    if provenance.get("status") not in ("ok", "dev", "mismatch"):
+        raise BenchError("bench provenance status invalid")
+    if not isinstance(provenance.get("mismatches"), list) or \
+            not isinstance(provenance.get("deviations"), list):
+        raise BenchError("bench provenance mismatch/deviations lists malformed")
+    if provenance.get("status") == "ok":
+        if provenance.get("mode") != "strict" or provenance.get("releaseEligible") is not True:
+            raise BenchError("bench provenance ok status must be strict and releaseEligible")
+    elif provenance.get("releaseEligible") is not False:
+        raise BenchError("bench provenance non-ok status must not be releaseEligible")
+    if report.get("releaseEligible") != provenance.get("releaseEligible"):
+        raise BenchError("bench report releaseEligible disagrees with provenance")
+    if report.get("developmentBuild") != provenance.get("developmentBuild"):
+        raise BenchError("bench report developmentBuild disagrees with provenance")
+    if report.get("provenanceStatus") != provenance.get("status"):
+        raise BenchError("bench report provenanceStatus disagrees with provenance")
+    frameworks = (provenance.get("frameworks") or {}).get("frameworks")
+    if not isinstance(frameworks, list):
+        raise BenchError("bench provenance missing framework identities")
+    if provenance.get("status") == "ok":
+        if len(frameworks) != len(provenance_check.EXPECTED_FRAMEWORKS):
+            raise BenchError("bench provenance ok status must record 12 framework identities")
+        for entry in frameworks:
+            if not entry.get("sha256") or entry.get("mtimeEpoch") is None or \
+                    entry.get("digestMatches") is not True:
+                raise BenchError(
+                    f"bench provenance framework identity incomplete: {entry.get('name')}")
 
 
 def run_bench_selfcheck(state_dir: Path, cli: str, docker: str) -> dict:
@@ -1432,9 +1528,16 @@ def run_bench_selfcheck(state_dir: Path, cli: str, docker: str) -> dict:
         plans = [{"mode": "default", "explicitFlags": [], "budgets": None}]
         report = run_bench(temp_state, "small", cli, docker, 0,
                            madql_budget_plans=plans,
-                           madql_program_keys=["nested", "with"])
+                           madql_program_keys=["nested", "with"],
+                           provenance_mode="dev")
         validate_bench_report_schema(report)
         check("report.schema", True, "legacy and operation keys present")
+        provenance = report.get("provenance") or {}
+        check("provenance.recorded",
+              provenance.get("status") in ("ok", "dev", "mismatch")
+              and bool(provenance.get("executable"))
+              and isinstance((provenance.get("frameworks") or {}).get("frameworks"), list),
+              str(provenance.get("status")))
         entry = report["scales"]["1k"]
         check("report.ok", report.get("ok") is True, str(report.get("ok")))
         check("scale.expectedRows", entry["expected"]["composedRowCount"] == 1000,
@@ -1482,6 +1585,26 @@ def run_bench_selfcheck(state_dir: Path, cli: str, docker: str) -> dict:
         shutil.rmtree(temp_state, ignore_errors=True)
 
 
+def run_selftest() -> int:
+    import unittest
+    loader = unittest.TestLoader()
+    suite = loader.loadTestsFromName("test_payroll_bench_provenance")
+    result = unittest.TextTestRunner(verbosity=2).run(suite)
+    return 0 if result.wasSuccessful() else 1
+
+
+def _provenance_summary(provenance: dict | None) -> dict:
+    provenance = provenance or {}
+    return {
+        "mode": provenance.get("mode"),
+        "status": provenance.get("status"),
+        "label": provenance.get("label"),
+        "releaseEligible": bool(provenance.get("releaseEligible")),
+        "developmentBuild": bool(provenance.get("developmentBuild", True)),
+        "reasons": list(provenance.get("reasons") or []),
+    }
+
+
 def _report_output_path(state_dir: Path, command: str, requested: str,
                         explicit_out: str | None) -> Path:
     if explicit_out:
@@ -1493,12 +1616,25 @@ def _report_output_path(state_dir: Path, command: str, requested: str,
 
 def main(argv: list[str]) -> int:
     parser = argparse.ArgumentParser(description="Payroll lab performance baselines")
-    parser.add_argument("command", choices=["run", "madql", "selfcheck"])
+    parser.add_argument("command", choices=["run", "madql", "selfcheck", "selftest"])
     parser.add_argument("--state", default=str(live.default_state()))
     parser.add_argument("--scale", default="small",
                         help="1k, 10k, 100k, large, 1m, all, all+1m (default small=1k)")
     parser.add_argument("--docker", default="docker")
     parser.add_argument("--cli", default=str(live.repo_root() / "Mac" / "build" / "mad-cli" / "mad"))
+    parser.add_argument("--provenance", choices=list(provenance_check.PROVENANCE_MODES),
+                        default=None,
+                        help="provenance policy: strict (default) refuses dirty/mismatched/"
+                             "stale-framework builds before running and writes no report; "
+                             "dev benchmarks uncommitted work labelled development-build")
+    parser.add_argument("--allow-dirty-build", action="store_true",
+                        help="alias for --provenance dev")
+    parser.add_argument("--expected-commit", default=None,
+                        help="expected repository commit (default: repository HEAD)")
+    parser.add_argument("--build-config", default=None,
+                        help="build configuration description recorded in provenance "
+                             "(default: $MAD_PAYROLL_BUILD_CONFIG or "
+                             "'Mac/build.sh --cli (-O2 release)')")
     parser.add_argument("--pdf-max-rows", type=int, default=100000)
     parser.add_argument("--madql-budget-mode", choices=["default", "explicit", "both"],
                         default="default",
@@ -1515,11 +1651,18 @@ def main(argv: list[str]) -> int:
     parser.add_argument("--out", default=None,
                         help="override the report output path")
     args = parser.parse_args(argv)
+    if args.allow_dirty_build and args.provenance == "strict":
+        parser.error("--allow-dirty-build cannot be combined with --provenance strict")
+    provenance_mode = "dev" if args.allow_dirty_build else (args.provenance or "strict")
     state_dir = Path(args.state).resolve()
     try:
+        if args.command == "selftest":
+            return run_selftest()
         if args.command == "selfcheck":
             result = run_bench_selfcheck(state_dir, args.cli, args.docker)
-            print(json.dumps({"ok": result["ok"], "checks": result["checks"]}, indent="\t"))
+            print(json.dumps({"ok": result["ok"], "checks": result["checks"],
+                              "provenance": _provenance_summary(
+                                  result["report"].get("provenance"))}, indent="\t"))
             return 0
         budget_plans = _madql_budget_plans(args)
         program_keys = _madql_program_selection(args.madql_programs)
@@ -1527,12 +1670,18 @@ def main(argv: list[str]) -> int:
             report = run_bench(
                 state_dir, args.scale, args.cli, args.docker, args.pdf_max_rows,
                 madql_budget_plans=budget_plans, madql_program_keys=program_keys,
-                skip_madql=args.skip_madql)
+                skip_madql=args.skip_madql,
+                provenance_mode=provenance_mode,
+                expected_commit=args.expected_commit,
+                configuration_hint=args.build_config)
             validate_bench_report_schema(report)
         else:
             report = run_madql_bench(
                 state_dir, args.scale, args.cli, args.docker,
-                budget_plans, program_keys)
+                budget_plans, program_keys,
+                provenance_mode=provenance_mode,
+                expected_commit=args.expected_commit,
+                configuration_hint=args.build_config)
             validate_bench_report_schema(report, require_operations=False, require_scale_legacy=False)
     except BenchError as error:
         print(f"error: {live.sanitize(str(error))}", file=sys.stderr)
@@ -1542,6 +1691,7 @@ def main(argv: list[str]) -> int:
     output.write_text(json.dumps(report, indent="\t") + "\n", encoding="utf-8")
     if args.command == "run":
         summary = {"ok": report["ok"], "requested": report["requested"], "report": str(output),
+                   "provenance": _provenance_summary(report.get("provenance")),
                    "scales": {name: {"employees": entry["employees"],
                                      "postings": entry["postings"],
                                      "coldSeconds": entry.get("coldRefresh", {}).get("wallSeconds"),
@@ -1556,6 +1706,7 @@ def main(argv: list[str]) -> int:
                               for name, entry in report["scales"].items()}}
     else:
         summary = {"ok": report["ok"], "requested": report["requested"], "report": str(output),
+                   "provenance": _provenance_summary(report.get("provenance")),
                    "scales": {name: {
                        "employees": entry["employees"], "postings": entry["postings"],
                        "madql": {plan["mode"]: {
@@ -1568,7 +1719,8 @@ def main(argv: list[str]) -> int:
                            for plan in entry["madql"].get("budgetPlans", [])}}
                        for name, entry in report["scales"].items()}}
     print(json.dumps(summary, indent="\t"))
-    return 0 if report["ok"] else 1
+    provenance_status = (report.get("provenance") or {}).get("status")
+    return 0 if report["ok"] and provenance_status != "mismatch" else 1
 
 
 if __name__ == "__main__":

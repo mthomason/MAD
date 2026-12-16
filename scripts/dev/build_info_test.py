@@ -5,6 +5,7 @@
 Run with: python3 -I scripts/dev/build_info_test.py
 """
 
+import hashlib
 import json
 import os
 import plistlib
@@ -65,6 +66,29 @@ class BuildInfoTest(unittest.TestCase):
 			 "--format", fmt, "--app-version", app_version,
 			 "--app-build", app_build, *extra],
 			capture_output=True, text=True, cwd=str(self.root))
+
+	def make_frameworks(self, with_versions=True):
+		frameworks = self.root / "Frameworks"
+		expected = {}
+		specs = (
+			("MADFoundation", b"foundation-binary"),
+			("MAD", b"mad-binary"),
+			("MADSqlite3", b"sqlite-binary"),
+		)
+		for name, payload in specs:
+			framework = frameworks / f"{name}.framework"
+			if with_versions and name != "MADSqlite3":
+				binary = framework / "Versions" / "A" / name
+				binary.parent.mkdir(parents=True)
+				binary.write_bytes(payload)
+				current = framework / "Versions" / "Current"
+				current.symlink_to("A")
+			else:
+				binary = framework / name
+				binary.parent.mkdir(parents=True)
+				binary.write_bytes(payload)
+			expected[name] = hashlib.sha256(payload).hexdigest()
+		return frameworks, expected
 
 	def test_plist_contains_identity_from_manifest(self):
 		manifest = self.make_repo()
@@ -153,6 +177,63 @@ class BuildInfoTest(unittest.TestCase):
 			manifest, output, "plist", extra=("--build-number", "nope"))
 		self.assertNotEqual(result.returncode, 0)
 		self.assertIn("--build-number", result.stderr)
+
+	def test_no_frameworks_dir_omits_framework_digests(self):
+		manifest = self.make_repo()
+		output = self.root / "identity.plist"
+		result = self.run_script(manifest, output, "plist")
+		self.assertEqual(result.returncode, 0, result.stderr)
+		values = plistlib.loads(output.read_bytes())
+		self.assertNotIn("MADFrameworkDigests", values)
+
+	def test_plist_records_framework_digests(self):
+		manifest = self.make_repo()
+		frameworks, expected = self.make_frameworks()
+		output = self.root / "identity.plist"
+		result = self.run_script(
+			manifest, output, "plist",
+			extra=("--frameworks-dir", str(frameworks)))
+		self.assertEqual(result.returncode, 0, result.stderr)
+		values = plistlib.loads(output.read_bytes())
+		self.assertEqual(values["MADFrameworkDigests"], expected)
+		self.assertEqual(values["MADSourceCommitShort"], values["MADSourceCommit"][:8])
+
+	def test_json_records_framework_digests(self):
+		manifest = self.make_repo()
+		frameworks, expected = self.make_frameworks()
+		output = self.root / "identity.json"
+		result = self.run_script(
+			manifest, output, "json",
+			extra=("--frameworks-dir", str(frameworks)))
+		self.assertEqual(result.returncode, 0, result.stderr)
+		values = json.loads(output.read_text(encoding="utf-8"))
+		self.assertEqual(values["MADFrameworkDigests"], expected)
+		self.assertEqual(values["MADBuildNumber"], "1")
+
+	def test_frameworks_dir_errors_are_explicit(self):
+		manifest = self.make_repo()
+		output = self.root / "identity.plist"
+		result = self.run_script(
+			manifest, output, "plist",
+			extra=("--frameworks-dir", str(self.root / "missing")))
+		self.assertNotEqual(result.returncode, 0)
+		self.assertIn("--frameworks-dir", result.stderr)
+
+		empty = self.root / "empty-frameworks"
+		empty.mkdir()
+		result = self.run_script(
+			manifest, output, "plist",
+			extra=("--frameworks-dir", str(empty)))
+		self.assertNotEqual(result.returncode, 0)
+		self.assertIn("no *.framework directories", result.stderr)
+
+		broken = self.root / "broken-frameworks"
+		(broken / "MAD.framework" / "Versions" / "A").mkdir(parents=True)
+		result = self.run_script(
+			manifest, output, "plist",
+			extra=("--frameworks-dir", str(broken)))
+		self.assertNotEqual(result.returncode, 0)
+		self.assertIn("has no binary", result.stderr)
 
 
 if __name__ == "__main__":
