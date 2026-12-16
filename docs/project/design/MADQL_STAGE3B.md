@@ -10,6 +10,22 @@ This record summarizes the Stage 3B changes implemented in the working tree.
 Evidence, raw measurements, logs and review archives live outside the repository
 in the Stage 3B evidence directory outside the repository.
 
+> **Stage 3B.1 provenance correction.** The "final clean `96454b81d`" claims in
+> this record describe a retrospective attribution of measurements that were
+> not actually taken on a clean checkout. The recorded binary (SHA-256
+> `607e1584…`, built `2026-12-16T00:45:32Z`) embedded parent commit
+> `4a1df00e8` with `sourceDirty = true`, 33 seconds before `96454b81d` was
+> committed; the benchmark ran later while the repository was clean, and the
+> old tooling recorded the mismatch without rejecting it. Exact byte-equivalence
+> of the pre-commit tree to `96454b81d` is inferred, not cryptographically
+> proven. The historical JSON evidence is preserved unchanged; the discrepancy
+> and correction record are in the Stage 3B.1 `bench-provenance` evidence.
+> Strict build provenance was added in Stage 3B.1, and superseding clean-build
+> measurements are recorded in the Stage 3B.1 evidence and design record. Read
+> the old 500k MADQL/report benchmark figures below as dirty-build measurements
+> with that caveat. This correction does not change the functional verification
+> results, which were recorded by source revision separately.
+
 ## 1. Standalone MADQL memory and lazy result delivery
 
 ### Root cause (standalone path, before Stage 3B)
