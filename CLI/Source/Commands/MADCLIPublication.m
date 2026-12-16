@@ -424,10 +424,25 @@ static void MADCLIRemoveAttemptedGenerationFiles(NSURL *cacheDirectory,
 /// retained map and telemetry sidecar are removed.  The stable map and its row
 /// file are always kept.  Failures are cleanup-only and never change the
 /// publication outcome.
+static void MADCLIProtectStableSnapshotRow(NSData *stableSnapshot, NSMutableSet<NSString *> *protected) {
+	if (stableSnapshot.length == 0) return;
+	id map = [NSPropertyListSerialization propertyListWithData: stableSnapshot
+													   options: NSPropertyListImmutable
+														format: NULL
+														 error: NULL];
+	if (![map isKindOfClass: [NSDictionary class]]) return;
+	NSString *row = map[@"urlFastCache"];
+	if ([row isKindOfClass: [NSString class]] && row.length > 0 &&
+		[row rangeOfString: @"/"].location == NSNotFound) {
+		[protected addObject: row];
+	}
+}
+
 static void MADCLIPruneUnreferencedGenerationFiles(NSURL *cacheDirectory,
 												   NSData *previousManifestData,
 												   NSDictionary *currentManifest,
-												   NSURL *stableURL) {
+												   NSURL *stableURL,
+												   NSData *previousStableSnapshot) {
 	NSMutableSet<NSString *> *protected = [NSMutableSet set];
 	NSString *stableName = stableURL.lastPathComponent;
 	if (stableName.length > 0) [protected addObject: stableName];
@@ -437,6 +452,10 @@ static void MADCLIPruneUnreferencedGenerationFiles(NSURL *cacheDirectory,
 	if (stableRow.length > 0 && [stableRow rangeOfString: @"/"].location == NSNotFound) {
 		[protected addObject: stableRow];
 	}
+	// Keep the row file the previous stable map referenced as the previous
+	// generation for one publication: an AppKit reader may still hold that
+	// reviewed result while a CLI publisher replaces the stable map.
+	MADCLIProtectStableSnapshotRow(previousStableSnapshot, protected);
 	MADCLIProtectManifestFiles(currentManifest, protected);
 	for (NSString *pin in [MADRefreshProtectedGenerationIdentifiers() allObjects]) {
 		if (pin.length == 0 || [pin rangeOfString: @"/"].location != NSNotFound) continue;
@@ -829,7 +848,7 @@ BOOL MADCLIPublishExistingResultWithReceipt(id<MADDocumentDataProtocol> document
 	if (receiptWritten) {
 		NSDictionary *currentManifest = nil;
 		if (MADCLIReadReceipt(document, &currentManifest, NULL) == MADCLIReceiptStateValid) {
-			MADCLIPruneUnreferencedGenerationFiles(cacheDirectory, manifestSnapshot, currentManifest, stableURL);
+			MADCLIPruneUnreferencedGenerationFiles(cacheDirectory, manifestSnapshot, currentManifest, stableURL, stableSnapshot);
 		}
 		MADCLIUnlockPublication(lockDescriptor);
 		MADCLICloseDescriptor(lockDescriptor);
@@ -1014,7 +1033,7 @@ BOOL MADCLIRefreshWithReceipt(id<MADDocumentDataProtocol> document,
 	if (receiptWritten) {
 		NSDictionary *currentManifest = nil;
 		if (MADCLIReadReceipt(document, &currentManifest, NULL) == MADCLIReceiptStateValid) {
-			MADCLIPruneUnreferencedGenerationFiles(cacheDirectory, manifestSnapshot, currentManifest, stableURL);
+			MADCLIPruneUnreferencedGenerationFiles(cacheDirectory, manifestSnapshot, currentManifest, stableURL, stableSnapshot);
 		}
 		MADCLIUnlockPublication(lockDescriptor);
 		MADCLICloseDescriptor(lockDescriptor);
