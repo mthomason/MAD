@@ -46,6 +46,7 @@
 #import <MAD/RptqStoreContext.h>
 #import <MADCocoaExtensions/CGGeometry+Extras.h>
 
+#import <UIKit/UIAlertController.h>
 #import <UIKit/UIGraphics.h>
 #import <UIKit/UIImage.h>
 #import <UIKit/UIGraphicsImageRenderer.h>
@@ -158,6 +159,12 @@
 	self.failedPageNumber = pageNumber;
 	self.failedError = error;
 }
+@end
+
+@interface MADTestHostController : UIViewController
+@end
+@implementation MADTestHostController
+- (BOOL)shouldAutomaticallyForwardAppearanceMethods { return NO; }
 @end
 
 @interface MADRefreshOperationReload : NSOperation
@@ -738,6 +745,56 @@
 	[self runMainLoopFor:0.1];
 	XCTAssertFalse(label.isDisplayingErrorStatus);
 	XCTAssertNil(label.accessibilityValue);
+}
+
+- (void)testViewerRenderFailurePresentsVisibleAlertOnScreen {
+	NSString *filename = [NSUUID.UUID.UUIDString stringByAppendingPathExtension:@"mad"] ?: @"alert-test.mad";
+	NSURL *url = [[NSURL fileURLWithPath:NSTemporaryDirectory() isDirectory:YES]
+				  URLByAppendingPathComponent:filename];
+	MADocument *document = [[MADocument alloc] initWithFileURL:url];
+	[document.storeContext insertObjectForEntity:@"RptqDocument" identifier:1];
+	MADViewerController *viewer = [MADViewerController newViewerController:document];
+
+	UIWindowScene *scene = nil;
+	for (UIScene *candidate in UIApplication.sharedApplication.connectedScenes) {
+		if ([candidate isKindOfClass:[UIWindowScene class]]) {
+			scene = (UIWindowScene *)candidate;
+			break;
+		}
+	}
+	UIWindow *window = scene != nil
+		? [[UIWindow alloc] initWithWindowScene:scene]
+		: [[UIWindow alloc] initWithFrame:CGRectMake(0, 0, 390, 844)];
+	window.frame = CGRectMake(0, 0, 390, 844);
+	MADTestHostController *host = [[MADTestHostController alloc] init];
+	window.rootViewController = host;
+	window.hidden = NO;
+	[window makeKeyAndVisible];
+	[host loadViewIfNeeded];
+	[host addChildViewController:viewer];
+	[viewer loadViewIfNeeded];
+	viewer.view.frame = host.view.bounds;
+	[host.view addSubview:viewer.view];
+	[viewer didMoveToParentViewController:host];
+	[self runMainLoopFor:0.2];
+
+	NSError *render = [NSError errorWithDomain:MADReportRenderErrorDomain
+										   code:MADReportRenderErrorPageBuildFailed
+									   userInfo:@{ NSLocalizedDescriptionKey: @"The aggregate could not be calculated." }];
+	[viewer documentPageController:nil didFailToRenderPage:2 error:render];
+	[self runMainLoopFor:0.6];
+
+	XCTAssertTrue([viewer.presentedViewController isKindOfClass:[UIAlertController class]],
+				  @"render failure must present a visible alert");
+	UIAlertController *alert = (UIAlertController *)viewer.presentedViewController;
+	XCTAssertEqualObjects(alert.title, NSLocalizedString(@"Could not render the report.", nil));
+	XCTAssertEqualObjects(alert.message, @"The aggregate could not be calculated.");
+	XCTAssertEqual(alert.actions.count, 1u);
+	XCTAssertEqualObjects(alert.actions.firstObject.title, NSLocalizedString(@"OK", nil));
+
+	[viewer dismissViewControllerAnimated:NO completion:nil];
+	[self runMainLoopFor:0.2];
+	window.hidden = YES;
 }
 
 - (void)testReportPageViewReportsRenderFailureAndMarksPageFailed {

@@ -229,8 +229,8 @@ folder; it preserves this README.
 
 ## Compatibility
 
-Generated with MAD app `0.8.0` / engine `9.1` (portable container `1.0`, store
-revision `2`) and the repository's production document writers.  Opening,
+Generated with MAD app `0.8.0` / engine `9.1` (portable container `1.1`, store
+revision `4`) and the repository's production document writers.  Opening,
 refreshing and exporting require a MAD build that reads portable-store
 composition documents and includes the SQLite driver.  Keep the four `.mad`
 files and four `.sqlite3` files together; the `.mad` files are portable across
