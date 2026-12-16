@@ -532,6 +532,79 @@ PY
 expect_exit apply-parameter-noop2 0 "${MAD}" madql apply parameter.emitted.madql --against parameter.mad --out parameter-noop2.mad --json
 if [[ "$(digest parameter.mad)" == "${PARAM_DIGEST}" ]]; then pass parameter-input-unchanged; else fail parameter-input-unchanged "parameter apply changed input"; fi
 
+# Strict version-2 receipt validation and keyed parameter identity.
+expect_exit inspect-parameter 0 "${MAD}" inspect parameter.mad --json
+PARAM_CACHE="$(python3 -I - "${WORK}/inspect-parameter.out" <<'PY'
+import json, os, sys
+d = json.load(open(sys.argv[1]))
+p = d["cache"]["path"]
+print(os.path.dirname(p))
+PY
+)"
+assert_python parameter-receipt-shape "${PARAM_CACHE}" <<'PY'
+import json, os, re, sys
+cache = sys.argv[1]
+receipt = json.load(open(os.path.join(cache, "generation.json")))
+assert receipt["version"] == 2, receipt.get("version")
+assert re.fullmatch(r"[0-9a-f]{64}", receipt["parameterDeclarationDigest"]), receipt
+fp = receipt["parameterValueFingerprint"]
+assert fp["scheme"] == "MAD-PARAM-VALUES-V1" and fp["algorithm"] == "hmac-sha256", fp
+assert re.fullmatch(r"[0-9a-f]{64}", fp["keyId"]) and re.fullmatch(r"[0-9a-f]{64}", fp["digest"]), fp
+key = os.path.join(cache, ".publication-param.key")
+assert os.path.isfile(key), key
+assert os.stat(key).st_mode & 0o077 == 0, oct(os.stat(key).st_mode)
+# The key itself and the receipt never contain the runtime sentinel value.
+for name in os.listdir(cache):
+    path = os.path.join(cache, name)
+    if os.path.isfile(path):
+        assert b"918273645" not in open(path, "rb").read(), name
+PY
+python3 -I - "${PARAM_CACHE}/generation.json" "${WORK}/receipt.original" <<'PY'
+import shutil, sys
+shutil.copyfile(sys.argv[1], sys.argv[2])
+PY
+mutate_receipt() {
+	local name="$1" expected="$2" script="$3"
+	python3 -I - "${PARAM_CACHE}/generation.json" "${WORK}/receipt.original" "${script}" <<'PY'
+import json, sys
+current, original, mode = sys.argv[1], sys.argv[2], sys.argv[3]
+receipt = json.load(open(original))
+if mode == "float-version":
+    text = json.dumps(receipt).replace('"version": 2', '"version": 2.0', 1)
+    open(current, "w").write(text)
+else:
+    if mode == "missing-declaration": receipt.pop("parameterDeclarationDigest", None)
+    elif mode == "wrong-scheme": receipt["parameterValueFingerprint"]["scheme"] = "BAD"
+    elif mode == "extra-field": receipt["unexpected"] = True
+    elif mode == "wrong-declaration": receipt["parameterDeclarationDigest"] = "0" * 64
+    elif mode == "old-version":
+        receipt["version"] = 1
+        receipt.pop("parameterDeclarationDigest", None)
+        receipt.pop("parameterValueFingerprint", None)
+    elif mode == "future-version": receipt["version"] = 3
+    json.dump(receipt, open(current, "w"))
+PY
+	expect_exit "receipt-${name}" "${expected}" "${MAD}" result parameter.mad --param minimum=918273645 --json
+	expect_contains "receipt-${name}-code" '"code":"E_GENERATION"' "${WORK}/receipt-${name}.out"
+	python3 -I - "${PARAM_CACHE}/generation.json" "${WORK}/receipt.original" <<'PY'
+import shutil, sys
+shutil.copyfile(sys.argv[2], sys.argv[1])
+PY
+}
+mutate_receipt float-version 4 float-version
+mutate_receipt missing-declaration 4 missing-declaration
+mutate_receipt wrong-scheme 4 wrong-scheme
+mutate_receipt extra-field 4 extra-field
+mutate_receipt wrong-declaration 4 wrong-declaration
+mutate_receipt old-version 4 old-version
+mutate_receipt future-version 4 future-version
+# A missing per-cache key fails closed and leaves the reviewed generation unreadable.
+mv "${PARAM_CACHE}/.publication-param.key" "${PARAM_CACHE}/key.moved"
+expect_exit result-missing-key 4 "${MAD}" result parameter.mad --param minimum=918273645 --json
+expect_contains result-missing-key-code '"code":"E_GENERATION"' result-missing-key.out
+mv "${PARAM_CACHE}/key.moved" "${PARAM_CACHE}/.publication-param.key"
+expect_exit result-restored-key 0 "${MAD}" result parameter.mad --param minimum=918273645 --json
+
 echo
 echo "MADDOC ${PASS} passed, ${FAIL} failed"
 [[ ${FAIL} -eq 0 ]]
