@@ -277,7 +277,8 @@ de `madql-spec.md` §7. El token de versión en un programa es del lenguaje, no 
 
 **Abierto — resuelto en el master.** En `version --json`, el arreglo de capacidades existente
 lleva tokens de lenguaje (`madql-standalone-1`, `madql-core-1`) junto a `madqlVersions`;
-`grammarProfiles` lo emite `mad capabilities --json`, no `version --json`. La recomendación de
+`grammarProfiles` lo emite `mad capabilities --json`, no `version --json`, y lista `standalone-1`
+y `document-1`; `parameters` allí informa la compatibilidad con parámetros declarados. La recomendación de
 línea base de mantener el arreglo y añadir `madql-core-1` allí, en lugar de introducir un objeto
 `languages` separado, es lo que se distribuyó. **Etapa 3C:** el arreglo de capacidades también
 lleva `madql-definition` junto a `query-composition` cuando la compilación entiende documentos de

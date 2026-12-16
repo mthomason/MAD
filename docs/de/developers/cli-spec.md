@@ -262,7 +262,8 @@ gehört der Sprache, nicht der Engine.
 
 **Offen — auf dem Master gelöst.** In `version --json` trägt das vorhandene Fähigkeitsarray
 Sprach-Tokens (`madql-standalone-1`, `madql-core-1`) neben `madqlVersions`; `grammarProfiles`
-wird von `mad capabilities --json` ausgegeben, nicht von `version --json`. Die
+wird von `mad capabilities --json` ausgegeben, nicht von `version --json`, listet `standalone-1`
+und `document-1` auf; `parameters` meldet dort die Unterstützung deklarierter Parameter. Die
 Basislinien-Empfehlung, das Array zu behalten und `madql-core-1` dort hinzuzufügen, statt ein
 separates `languages`-Objekt einzuführen, ist das, was ausgeliefert wurde. **Stage 3C:** Das
 Fähigkeitsarray trägt außerdem `madql-definition` neben `query-composition`, wenn der Build

@@ -139,7 +139,7 @@ lang: ja-JP
 
 `commandContractVersion`はこのファイルのコマンドと出力の契約をバージョン管理し、エンジンやドキュメントフォーマットではありません。`madqlVersions`はこのビルドが解析できるプログラムのバージョンを名指しします。`madql-core-1`は、必須のMADQLチェックと編集が`madql-spec.md`§7のコーパスに合格することを広告します。プログラム内のバージョントークンはエンジンのものではなく言語のものです。
 
-**未解決——masterで解決済み。** `version --json`では、既存のケイパビリティ配列が`madqlVersions`と並んで言語トークン（`madql-standalone-1`、`madql-core-1`）を運びます。`grammarProfiles`は`version --json`ではなく`mad capabilities --json`が出力します。別個の`languages`オブジェクトを導入するのではなく、配列を保ってそこへ`madql-core-1`を追加するという基準の推奨が出荷されました。**ステージ3C：** ケイパビリティ配列は、ビルドがリビジョン5ドキュメントを理解する場合、`query-composition`と並んで`madql-definition`も運びます。
+**未解決——masterで解決済み。** `version --json`では、既存のケイパビリティ配列が`madqlVersions`と並んで言語トークン（`madql-standalone-1`、`madql-core-1`）を運びます。`grammarProfiles`は`version --json`ではなく`mad capabilities --json`が出力し、`standalone-1`と`document-1`を列挙します。そこでは`parameters`が宣言パラメータのサポートを報告します。別個の`languages`オブジェクトを導入するのではなく、配列を保ってそこへ`madql-core-1`を追加するという基準の推奨が出荷されました。**ステージ3C：** ケイパビリティ配列は、ビルドがリビジョン5ドキュメントを理解する場合、`query-composition`と並んで`madql-definition`も運びます。
 
 **非目標。** このドラフトは、2つ目のクエリ言語（MADQLは対になるファイルにあります）、2つ目のSQLコンパイラ（既存の`MADSQLParser`経路を再利用します）、2つ目のレイアウトモデル（`layout-model`がモデルです）、エンジン内の認証情報ストア、フェデレーションエンジンを追加しません。`.mad`フォーマットやストアリビジョンも変更しません。**ステージ3Cで取って代わられた：** `.mad`フォーマットとストアリビジョンは現代MADQLドキュメント向けに変更されました——`requirements.plist`機能`madql-definition`（`query-composition`と並ぶ）を持つコンテナ1.1、正規化された`RptqMADQL*`拡張を持つストアリビジョン5、パラメータ化公開用のレシートバージョン2です。元の文はドラフトのスコープ記述として保持されます。
 

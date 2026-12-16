@@ -275,7 +275,8 @@ corpus em `madql-spec.md` §7. O token de versão em um programa é o da linguag
 
 **Em aberto — resolvido no master.** Em `version --json`, o array de capacidades existente
 carrega tokens de linguagem (`madql-standalone-1`, `madql-core-1`) junto com `madqlVersions`;
-`grammarProfiles` é emitido por `mad capabilities --json`, não por `version --json`. A
+`grammarProfiles` é emitido por `mad capabilities --json`, não por `version --json`, e lista
+`standalone-1` e `document-1`; `parameters` ali informa o suporte a parâmetros declarados. A
 recomendação da linha de base de manter o array e adicionar `madql-core-1` nele, em vez de
 introduzir um objeto `languages` separado, é o que foi entregue. **Etapa 3C:** o array de
 capacidades também carrega `madql-definition` junto com `query-composition` quando a build

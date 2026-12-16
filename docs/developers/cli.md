@@ -165,7 +165,7 @@ A refresh never saves the working definition. A session that has unsaved edits, 
 
 A zero-row success publishes a new generation with zero rows and exits 0. A failed refresh leaves the previous generation untouched and reports it under `available`.
 
-`result` reads the published cache without connecting. `--summary` returns metadata and columns but no rows; `--limit`, `--offset`, `--columns`, `--format`, `--out` and `--vertical` work as on a run. An unrefreshed document is `E_NO_RESULT` with exit 4.
+`result` reads the published cache without connecting. `--summary` returns metadata and columns but no rows; `--limit`, `--offset`, `--columns`, `--format`, `--out` and `--vertical` work as on a run. An unrefreshed document is `E_NO_RESULT` with exit 4. For a parameterized MADQL document, `result` (and `export --cached`/`--generation`) accepts `--param NAME=JSON` and `--params FILE`, validates the declared parameters, and verifies the receipt's version-2 parameter identity before returning rows; omitted, invalid or mismatched values fail instead of reusing a result published for another parameter set.
 
 **Preview limits.** `--rows N` (N > 0) caps the refresh at N rows. Like an endpoint override, a limited refresh is a session preview: it reports the limited row count with `"published": false` and leaves the saved document's generation untouched. A later `result` still reads the last full publication.
 

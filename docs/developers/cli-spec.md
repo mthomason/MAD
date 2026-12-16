@@ -321,7 +321,8 @@ in `madql-spec.md` §7. The version token in a program is the language's, not th
 
 **Open — resolved on master.** In `version --json`, the existing capability array carries
 language tokens (`madql-standalone-1`, `madql-core-1`) alongside `madqlVersions`;
-`grammarProfiles` is emitted by `mad capabilities --json`, not by `version --json`. The
+`grammarProfiles` is emitted by `mad capabilities --json`, not by `version --json`, and lists
+`standalone-1` and `document-1`; `parameters` there reports declared-parameter support. The
 baseline recommendation to keep the array and add `madql-core-1` there, rather than
 introducing a separate `languages` object, is what shipped. **Stage 3C:** the capability
 array also carries `madql-definition` alongside `query-composition` when the build

@@ -182,7 +182,7 @@ CLI“不设计文档”。即使在基线上，这对 `mad serve` 也已经错�
 必需的 MADQL 检查和编辑通过 `madql-spec.md` §7 中的语料库。程序中的版本标记是
 语言的版本，不是引擎的版本。
 
-**待定——master 已解决。** 在 `version --json` 中，现有能力数组携带语言标记（`madql-standalone-1`、`madql-core-1`），同时有 `madqlVersions`；`grammarProfiles` 由 `mad capabilities --json` 输出，而不是 `version --json`。基线建议是保留该数组并在其中加入 `madql-core-1`，而不是引入单独的 `languages` 对象，这也是已交付的做法。**Stage 3C：** 当构建理解修订版本 5 文档时，能力数组还会在 `query-composition` 旁携带 `madql-definition`。
+**待定——master 已解决。** 在 `version --json` 中，现有能力数组携带语言标记（`madql-standalone-1`、`madql-core-1`），同时有 `madqlVersions`；`grammarProfiles` 由 `mad capabilities --json` 输出，而不是 `version --json`，列出 `standalone-1` 和 `document-1`；其中的 `parameters` 报告已声明参数支持。基线建议是保留该数组并在其中加入 `madql-core-1`，而不是引入单独的 `languages` 对象，这也是已交付的做法。**Stage 3C：** 当构建理解修订版本 5 文档时，能力数组还会在 `query-composition` 旁携带 `madql-definition`。
 
 **非目标。** 本草稿不增加第二查询语言（MADQL 在配套文件中）、第二 SQL 编译器
 （复用现有 `MADSQLParser` 路径）、第二布局模型（`layout-model` 就是模型）、

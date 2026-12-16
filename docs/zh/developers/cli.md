@@ -170,7 +170,7 @@ $ mad write report.mad --out copy.mad --reproducible
 
 零行的成功会发布一个零行的新代并以 0 退出。失败的刷新不改动上一代，并在 `available` 下报告它。
 
-`result` 读取已发布的缓存而不连接。`--summary` 返回元数据和列，但不返回行；`--limit`、`--offset`、`--columns`、`--format`、`--out` 和 `--vertical` 的用法与运行时相同。未刷新的文档是 `E_NO_RESULT`，退出码为 4。
+`result` 读取已发布的缓存而不连接。`--summary` 返回元数据和列，但不返回行；`--limit`、`--offset`、`--columns`、`--format`、`--out` 和 `--vertical` 的用法与运行时相同。未刷新的文档是 `E_NO_RESULT`，退出码为 4。对于带参数的 MADQL 文档，`result`（以及 `export --cached`/`--generation`）接受 `--param NAME=JSON` 和 `--params FILE`，验证声明的参数，并在返回行之前验证收据版本 2 的参数身份；省略、无效或不匹配的值会失败，而不会复用为另一组参数发布的结果。
 
 **代。** 一次刷新是一个发布事务。它持有每文档锁，对先前的稳定映射和收据做快照，刷新到暂存文件，复制每个保留的映射，写入并验证 `generation.json`，刷新它，然后才报告成功。收据命名根节点和每个非根节点的代、其发布时间、文档定义指纹、保留的列映射和行文件，以及列和源表。无参数文档发出并读取收据**版本 1**；声明了参数的文档使用收据**版本 2**，在方案 `MAD-PARAM-VALUES-V1` 下增加 `parameterDeclarationDigest` 和 `parameterValueFingerprint`（对规范类型化值和声明做 HMAC-SHA256，密钥为每发布缓存秘密，并记录其 SHA-256 `keyId`；任何地方都不写入明文运行时值）。更改参数值会改变指纹，且无法重用或发布更早的代；缓存读取和导出会根据调用方的有效值验证声明摘要和带密钥指纹，并在不匹配时失败关闭。在定义摘要、声明摘要、值指纹和源身份都与预期的已保存定义和参数匹配之前，带参数的会话预览不是已保存文档的已验证发布。存在但格式错误、不受支持、不完整或不一致的回执会以 `E_GENERATION` 失败。完全没有回执的缓存只有在它是真正的旧发行版缓存时才可读取：没有 `publication-format.json` 标记，也没有保留的代映射。现代发布会在其提交点写入持久的格式标记。缺少必需回执的现代缓存、被中断的首次发布，以及稳定映射已变化但没有已提交回执的缓存，都会以 `E_GENERATION` 失败关闭；指向未发生变化的旧版稳定映射的待定标记，是唯一仍可回退到旧版仅最新形式的过渡情形。发布提交后，当前回执或紧邻的上一回执未引用的代行、映射和遥测文件会被清理，因此缓存最多保留两次发布；对已清理代的固定读取会以 `E_GENERATION` 失败关闭。
 
@@ -371,7 +371,7 @@ macOS 应用和 `serve` 进程将未保存的工作保存在由编辑会话而�
 
 - 现代修订版本 5 文档编写覆盖支持的候选 2 形状（包括 `WITH`/嵌套查询、表达式、联接、分组、聚合、报表分组键、排序和类型化参数），并拒绝不支持的形状，而不是近似处理。旧版 `MADQL 1;` 编写仍限于狭窄的编辑配置：聚合、`GROUP BY`、多重排序、多表叶节点和叶输出别名会被拒绝。`madql apply` 不能增加、删除、重排或重新绑定源符号、查询块、`WITH` 定义或派生关系；它会拒绝删除被布局引用的输出或更改其种类/刻度，并给出依赖的元素/分组标识符。`layout apply` 编辑分区、元素、样式和分组；公式、图表和标签链接会发出并检查，但尚不可编辑。`sources apply` 重新绑定架构字段、连接、谓词、分组、聚合、标签、条码、组合投影，以及按类型化查询字段标识可无歧义解析的公式源令牌；标签链接没有类型化字段绑定，因此原样保留并给出限制警告。过期计划、不支持的表达式、有歧义或悬空的引用，以及对被引用字段的弃用，都会在产生任何输出前被拒绝。
 - 无作业、交互式 shell 或智能体宿主：`job check|run|status|retry`、`shell` 和 `mcp` 未实现。
-- 运行时参数：独立 `mad run|check|plan` 以及针对现代修订版本 5 MADQL 文档的 `mad refresh`/`mad export` 通过 `--param NAME=JSON` 和 `--params FILE` 绑定已声明的类型化参数；值会在凭据、连接、发布或产物创建之前验证，并且绝不存储在 `.mad`、缓存、收据或日志中。带参数的代使用收据版本 2，带有声明摘要和带密钥的值指纹；更改值需要新的刷新，缓存读取/导出在身份不匹配时失败关闭。旧版 `MADQL 1;` 文档没有参数声明，旧版 `check --for-save` 会以 `E_UNSUPPORTED` 拒绝 `--param`/`--params`；参数选项仅适用于现代修订版本 5 的 MADQL 文档。
+- 运行时参数：独立 `mad run|check|plan` 以及针对现代修订版本 5 MADQL 文档的 `mad result`/`mad refresh`/`mad export` 通过 `--param NAME=JSON` 和 `--params FILE` 绑定已声明的类型化参数；值会在凭据、连接、发布或产物创建之前验证，并且绝不存储在 `.mad`、缓存、收据或日志中。带参数的代使用收据版本 2，带有声明摘要和带密钥的值指纹；更改值需要新的刷新，缓存读取/导出在身份不匹配时失败关闭。旧版 `MADQL 1;` 文档没有参数声明，旧版 `check --for-save` 会以 `E_UNSUPPORTED` 拒绝 `--param`/`--params`；参数选项仅适用于现代修订版本 5 的 MADQL 文档。
 - SQLite 声明类型：旧版架构导入会把 `DATE`、`DATETIME`、`TIME`、`TIMESTAMP`、`MONEY`，以及没有 `MAD_DECIMAL` 标记的 `NUMERIC`/`DECIMAL` 映射为 `MADDataTypeNumber`（存在声明刻度时保留它）；此类 Number 列上类似日期的字面量会被拒绝，而不是按算术求值。显式的类型化时间/货币语义需要单独的带版本迁移。
 - iOS 模拟器开发者构建（`CLI/build.sh`）使用 `MADocument`，无法安装传输策略或隔离的会话缓存；其中的网络文档刷新返回 `E_UNSUPPORTED`，且 `serve` 无法保存带未保存更改的内存应用文档。原生 macOS CLI 和 Linux/Windows 无头引擎使用 `MADHeadlessDocument` 并强制该策略。
 - SQL Server 无法通过 FreeTDS 要求加密或验证证书链或服务器名称；托管的 `require`、`verify-full` 和 `verify-ca` 返回 `E_UNSUPPORTED`。MySQL 的 `verify-full` 也会拒绝回环主机名，因为捆绑客户端在那里跳过主机名验证；请使用带可信证书的非回环名称。
