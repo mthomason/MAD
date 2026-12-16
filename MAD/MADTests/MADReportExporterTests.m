@@ -3419,6 +3419,9 @@ static MADOperationRefreshComposed *MADRefreshTestRunComposedSync(MADHeadlessDoc
 	XCTAssertTrue(MADReportExporterRefreshDocument(document, &error), @"%@", error);
 	MADDataResult *g2 = document.currentResult;
 	NSString *path2 = g2.rowDatabaseURL.path;
+	// Release the superseded result's SQLite handles so Windows can unlink it
+	// when it leaves the grace window; the assertions are unchanged.
+	[g1.dataTable closeConnections];
 	XCTAssertTrue([[NSFileManager defaultManager] fileExistsAtPath: path1],
 				  @"the immediately previous generation is kept as a one-publication grace");
 	XCTAssertTrue(MADReportExporterRefreshDocument(document, &error), @"%@", error);
@@ -3438,6 +3441,8 @@ static MADOperationRefreshComposed *MADRefreshTestRunComposedSync(MADHeadlessDoc
 	XCTAssertTrue([[NSFileManager defaultManager] fileExistsAtPath: path4]);
 
 	[document unpinRenderResult];
+	[g2.dataTable closeConnections];
+	[g3.dataTable closeConnections];
 	XCTAssertTrue(MADReportExporterRefreshDocument(document, &error), @"%@", error);
 	MADDataResult *g5 = document.currentResult;
 	XCTAssertTrue([[NSFileManager defaultManager] fileExistsAtPath: g4.rowDatabaseURL.path]);

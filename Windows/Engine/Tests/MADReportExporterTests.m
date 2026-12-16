@@ -2314,6 +2314,9 @@ static void testSuccessfulPublicationsPruneSupersededGenerationsKeepingPin(void)
 	MAD_PASS(MADExporterRefreshDocument(document, &error), "G2 publishes: %s", error ? [[error description] UTF8String] : "ok");
 	MADDataResult *g2 = document.currentResult;
 	NSString *path2 = g2.rowDatabaseURL.path;
+	// Release the superseded result's SQLite handles so Windows can unlink it
+	// when it leaves the grace window; the assertions are unchanged.
+	[g1.dataTable closeConnections];
 	MAD_PASS([[NSFileManager defaultManager] fileExistsAtPath: path1], "the previous generation keeps its one-publication grace");
 	MAD_PASS(MADExporterRefreshDocument(document, &error), "G3 publishes: %s", error ? [[error description] UTF8String] : "ok");
 	MADDataResult *g3 = document.currentResult;
@@ -2329,6 +2332,8 @@ static void testSuccessfulPublicationsPruneSupersededGenerationsKeepingPin(void)
 	MAD_PASS([[NSFileManager defaultManager] fileExistsAtPath: g4.rowDatabaseURL.path], "G4 is current");
 
 	[document unpinRenderResult];
+	[g2.dataTable closeConnections];
+	[g3.dataTable closeConnections];
 	MAD_PASS(MADExporterRefreshDocument(document, &error), "G5 publishes: %s", error ? [[error description] UTF8String] : "ok");
 	MADDataResult *g5 = document.currentResult;
 	MAD_PASS([[NSFileManager defaultManager] fileExistsAtPath: g4.rowDatabaseURL.path], "G4 is the previous generation");
