@@ -327,17 +327,43 @@ static FILE *MADReportExportWriterOpenStdoutSpool(NSString **outPath) {
 				code = errno;
 			}
 			if (closedOK) {
+				// Flush any caller-buffered stdout, then copy the staged bytes
+				// through the descriptor directly so captured/redirected stdout
+				// sees the same bytes on every CRT.
+				fflush(stdout);
 #if defined(_WIN32)
-				_setmode(_fileno(stdout), _O_BINARY);
+				int stdoutFD = _fileno(stdout);
+				_setmode(stdoutFD, _O_BINARY);
+#else
+				int stdoutFD = fileno(stdout);
 #endif
 				unsigned char buffer[65536];
 				for (;;) {
 					errno = 0;
 					size_t readCount = fread(buffer, 1, sizeof(buffer), file);
-					if (readCount > 0 && fwrite(buffer, 1, readCount, stdout) != readCount) {
-						closedOK = NO;
-						code = errno;
-						break;
+					if (readCount > 0) {
+						size_t offset = 0;
+						while (offset < readCount) {
+							size_t chunk = readCount - offset;
+#if defined(_WIN32)
+							int written = _write(stdoutFD, buffer + offset, (unsigned int)chunk);
+#else
+							ssize_t written = write(stdoutFD, buffer + offset, chunk);
+#endif
+							if (written < 0) {
+								if (errno == EINTR) continue;
+								closedOK = NO;
+								code = errno;
+								break;
+							}
+							if (written == 0) {
+								closedOK = NO;
+								code = EIO;
+								break;
+							}
+							offset += (size_t)written;
+						}
+						if (!closedOK) break;
 					}
 					if (readCount < sizeof(buffer)) {
 						if (ferror(file)) {
@@ -347,10 +373,6 @@ static FILE *MADReportExportWriterOpenStdoutSpool(NSString **outPath) {
 						break;
 					}
 				}
-			}
-			if (closedOK && fflush(stdout) != 0) {
-				closedOK = NO;
-				code = errno;
 			}
 			if (fclose(file) != 0 && closedOK) {
 				closedOK = NO;
