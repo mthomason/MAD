@@ -70,8 +70,8 @@ bound.
 
 | Workload | Before peak RSS | Stage 3B peak RSS | Output |
 |---|---:|---:|---|
-| `ledger-nested` (`SELECT`) | 803.5 MiB | 128.1 MiB (final remeasurement in §7) | identical CSV bytes |
-| `ledger-with` (`WITH`) | 844.0 MiB | 147.5 MiB before final chunking (remeasured in §7) | identical CSV bytes |
+| `ledger-nested` (`SELECT`) | 803.5 MiB | 121.1 MiB default / 130.6 MiB explicit (final clean build; §7) | identical CSV bytes |
+| `ledger-with` (`WITH`) | 844.0 MiB | 130.5 MiB (final clean build; §7) | identical CSV bytes |
 | `directory-large` defaults | 357.4 MiB | 74.1 MiB | identical CSV bytes |
 | `postings-only` explicit limits | 482.1 MiB | 68.9 MiB | identical CSV bytes |
 | default budgets on nested | failed `E_LIMIT` after 2.96 s | passes with same row budget semantics | — |
@@ -256,11 +256,12 @@ single-read proof for shared WITH nodes.
   (standalone nested/WITH, budget plans) at 1k, 10k, 100k, 500k and 1m, with
   source/binary/build/hardware identity, peak RSS, temporary storage, hashes,
   correctness checks and `selfcheck` schema validation.  Measured standalone
-  500k nested/WITH: 10.9/11.1 s, 135/137 MB peak RSS, 73.1 MB workspace, SHA-256
-  `7b674d610650…` identical; 1m explicit budgets pass (207/210 MB, 90.7 MB
-  workspace); 1m product-default root byte budget refuses with actionable
-  `E_LIMIT`.  500k composed cold/warm refresh is 15.1/14.4 s and 82/91 MB;
-  ordinary 2.49 s.
+  500k nested/WITH: final clean build explicit 10.912/10.915 s, 130.6/130.5 MiB
+  peak RSS, 73.1 MB workspace, SHA-256 `7b674d610650…` identical; default
+  11.308/10.931 s, 121.1/130.5 MiB; 1m explicit budgets pass (snapshot 207/210 MB,
+  90.7 MB workspace); 1m product-default root byte budget refuses with
+  actionable `E_LIMIT`.  500k composed cold/warm refresh snapshot 15.1/14.4 s and
+  82/91 MB; ordinary 2.49 s.
 - Defect found and fixed during acceptance: source execution errors exposed
   only the generic SQLite `Error` description; `MADQLSourceQueryError` now keeps
   the driver's failure reason (`no such column: …`) in the `E_SOURCE` message,
@@ -346,10 +347,23 @@ distinct live data sources, formats counts with `CultureInfo.CurrentCulture`
 
 ## 9. Verification and evidence
 
-See `SUMMARY.md` in the Stage 3B evidence directory (outside the repository) for the
-command-by-command results, platform identities and limitations. The repository
-tests affected: Apple `MADQLTests`, `MAD` suites, `MADAPI`, `MADSqlite3`,
-`MADPostgres`, `MADMySQL`, `MADTdsClient`; CLI select/authoring/sales/grouped/
-cli/output/localization suites; samples build/check/relocation; Linux full build
-and `--verify`; Windows isolated-worktree native engine and .NET tests; static
-Tier 0 docs/localization/source-list/version checks.
+See `SUMMARY.md` in the Stage 3B evidence directory (outside the repository) for
+the command-by-command results, platform identities and limitations.  Final
+clean-source verification at commit `481652f43`:
+
+- Apple: `MAD` 888 tests/0 failures (including `MADQLTests` and engine
+  generation-retention tests), `MADAPI` 125/0, `MADSqlite3` 147 tests (5
+  benchmark-default skips)/0, `MADPostgres` 38/0, `MADMySQL` 126/0,
+  `MADTdsClient` 81/0; iOS `MAD Designer` 117/0; macOS app smoke test full pass.
+- CLI: MADQL select 147/0, cli 250/0, authoring 384/0, grouped 89/0, sales 58/0,
+  output pass, localization 7784 checks/0, benchmark selfcheck 21/21.
+- Samples: `verify-distribution` 47/47, `./Samples/build.sh --payroll` and
+  `./Samples/check.sh` pass, Unicode-path relocation CLI refresh/export pass,
+  AppKit harness 36/36.
+- Linux: full build 133 suites/0 failures (7 needs); runtime CLI verify 51/51
+  groups pass (select path PASS).
+- Windows: isolated-worktree native engine + .NET tests run from a fresh
+  bundle; results recorded in the evidence `SUMMARY.md`.
+- Static gates: docs links 0 broken, site facts 0 leaks/mismatches, localization
+  audit/sync/translations clean, source inventories and versions agree, git
+  whitespace check clean.

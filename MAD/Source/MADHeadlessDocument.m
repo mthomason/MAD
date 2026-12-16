@@ -1005,7 +1005,6 @@ static NSURL *MADHeadlessDocumentGutsURL(NSURL *documentURL) {
 	_pendingResult = nil;
 	_suppressCacheLoad = NO;
 	[_publicationStateLock unlock];
-	[_publicationGateLock unlock];
 
 	// The superseded pending map is derived staging, not part of the published
 	// generation.  A failure to remove it is logged; the publication itself has
@@ -1021,6 +1020,7 @@ static NSURL *MADHeadlessDocumentGutsURL(NSURL *documentURL) {
 	for (MADDataResult *node in previousNodes.allValues) protectResult(node);
 	for (MADDataResult *node in self.nodeResults.allValues) protectResult(node);
 	MADRefreshPruneSupersededGenerationFiles(telemetryDirectory, [protectedIdentifiers copy]);
+	[_publicationGateLock unlock];
 	return YES;
 }
 
