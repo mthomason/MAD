@@ -181,6 +181,7 @@ jobs:
           CLI/Tests/run-localization-tests.sh
           MAD_BIN="${PWD}/Mac/build/mad-cli/mad" CLI/Tests/run-cli-tests.sh
           MAD_BIN="${PWD}/Mac/build/mad-cli/mad" CLI/Tests/run-madql-select-tests.sh
+          MAD_BIN="${PWD}/Mac/build/mad-cli/mad" CLI/Tests/run-madql-document-tests.sh
           python3 -I CLI/Tests/contract-conformance.py "${PWD}/Mac/build/mad-cli/mad"
 
       - name: Upload test results
