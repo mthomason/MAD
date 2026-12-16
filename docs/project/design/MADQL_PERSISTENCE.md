@@ -852,28 +852,31 @@ Implemented and passing suites (offline SQLite unless noted):
 
 | Suite | Flow / coverage | Result |
 |---|---|---|
-| `MAD/MADTests/MADQLDocumentPersistenceTests.m` and identical `Linux/Tests` / `Windows/Engine/Tests` copies | Revision 2/3/4 open preservation; transactional revision-5 write/rollback and read-only failure; marker/version/digest/canonical-text refusals; structural-tree corruption matrix; archive 1.1 capability requirements and unknown-capability refusal; canonical round-trip; exact decimals, WITH/shared-node reuse, joins, parameters; authoring alias/reorder/predicate/refusal/layout preservation; refresh oracle and parameter/credential byte scans | Apple iOS Simulator 11 tests/0 failures; Linux 11 tests/759 checks/0 failures; source lists agree |
-| `CLI/Tests/run-madql-document-tests.sh` | Full CLI document lifecycle on the two-source sales/web fixture: `run`/`check --for-save`/`save` container+store inspection, `validate --live`, `describe`/`query`/`inspect`, refresh multiplicity/decimal oracle, HTML/CSV export, canonical emit/apply/re-emit stability, alias/reorder/predicate edits with layout preservation, destructive/type/source refusals, conflict/`if-match`, changed-source refresh, report groups retaining details and exact sums, shared WITH + relational GROUP BY, typed parameters including missing/bad/unknown values and sentinel scans | 103 passed, 0 failed |
+| `MAD/MADTests/MADQLDocumentPersistenceTests.m` and identical `Linux/Tests` / `Windows/Engine/Tests` copies | Revision 2/3/4 open preservation; transactional revision-5 write/rollback and read-only failure; marker/version/digest/canonical-text refusals; structural-tree corruption matrix; archive 1.1 capability requirements and unknown-capability refusal; canonical round-trip; exact decimals, WITH/shared-node reuse, joins, parameters; authoring alias/reorder/predicate/refusal/layout preservation; refresh oracle and parameter/credential byte scans | Apple iOS Simulator 11 tests/0 failures; Linux 11 tests/0 failures; Windows engine source build and suite recorded in Stage 3C evidence; source lists agree |
+| `CLI/Tests/run-madql-document-tests.sh` | Full CLI document lifecycle on the two-source sales/web fixture: `run`/`check --for-save`/`save` container+store inspection, `validate --live`, `describe`/`query`/`inspect`, refresh multiplicity/decimal oracle, HTML/CSV export, canonical emit/apply/re-emit stability, alias/reorder/predicate edits with layout preservation, destructive/type/source refusals, conflict/`if-match`, changed-source refresh, report groups retaining details and exact sums, shared WITH + relational GROUP BY, typed parameters including missing/bad/unknown values and sentinel scans | 147 passed, 0 failed (macOS and Linux runtime) |
 | `CLI/Tests/run-modern-payroll-tests.py` | Modern revision-5 documents for all four payroll report families and the six-source/four-level ledger, WITH vs nested equality, standalone-vs-document result equality, 1,000-row total 299,450,090 cents and region subtotals, report grouping with 1,000 detail rows, canonical apply, relocation into spaces/Unicode, distributed legacy sample refresh/validate/export in a relocated copy | 148 passed, 0 failed |
 | `CLI/Tests/run-authoring-tests.sh`, `run-sales-first-report-tests.sh`, `run-madql-select-tests.sh` | Stage 2 legacy plus modern positive paths migrated from the old candidate-2 refusal expectations; no-op/conflict/stale/refusal and existing legacy coverage retained | 576/0, 70/0, 188/0 |
 | `CLI/Tests/run-cli-tests.sh`, `run-grouped-rendering-tests.sh`, `run-output-tests.sh`, `run-localization-tests.sh`, `contract-conformance.py` | Existing CLI/query/export/grouped/localization/contract surfaces unchanged by Stage 3C | 284/0, 89/0, pass, pass, 63 contracts |
 | `TestDatabase/payroll` `verify-distribution` | Distributed legacy Payroll samples refresh/render with exact 1,000-row cent total and budget totals | pass |
-| Publication integrity suites (see §7.3) | Shared lock/staging/durable pins, interrupted publication, prune ownership, namespace canonicalization, strict receipt + parameter identity | recorded in Stage 3C evidence |
+| Publication integrity suites (see §7.3) | Shared lock/staging/durable pins, interrupted publication, prune ownership, namespace canonicalization, strict receipt + parameter identity, per-source refresh/session isolation, preview/reviewed-manifest parameter identity | Apple `MADPublicationIntegrityTests` 3/0; Linux 4/0; `run-madql-document-tests.sh` and `serve-parameter-identity.py` pass |
+| `Linux/build.sh` and `Linux/build.sh --verify` | Full headless compile and test suite; runtime image CLI checks (help, formats, export digests, document lifecycle, payroll, authoring and contract surfaces) | 135 test executables, 0 failed, 9 documented NEEDs; runtime verify 53 passed, 0 failed |
 
 Financial totals verified on modern Payroll Allocation documents against the
 deterministic fixtures: 1,000 rows `299,450,090` cents (SQLite, default
-budget), 500,000 rows `149,998,513,733` cents (SQLite, 12.6 s, 69 MB peak RSS),
-1,000,000 rows `299,998,064,842` cents (SQLite, default 128 MiB budget refuses
-explicitly with `E_LIMIT`/`budget_exceeded`; explicit-budget run and benchmark
-provenance recorded in Stage 3C evidence). Grouped reports retain all detail
-rows while relational `GROUP BY` reduces rows and preserves exact decimal
-aggregates.
+budget), 500,000 rows `149,998,513,733` cents, and 1,000,000 rows
+`299,998,064,842` cents (default budget refuses explicitly with
+`E_LIMIT`/`budget_exceeded`; the explicit-budget diagnostic, timing, memory and
+clean-build benchmark provenance are recorded in Stage 3C evidence). Grouped
+reports retain all detail rows while relational `GROUP BY` reduces rows and
+preserves exact decimal aggregates.
 
-Remaining verification items are tracked in the Stage 3C evidence directory:
-cross-platform Linux full suite/`--verify`, Windows engine/CLI/WPF suites,
-Apple framework/application suites, live small/large PG/MySQL/SQL Server
-workloads, strict clean-build benchmark provenance, and physical iOS
-performance (not measured).
+Cross-platform verification results are recorded in the Stage 3C evidence
+directory: Apple framework/application suites, Linux full suite and runtime
+`--verify`, source-built Windows engine/CLI tests, live small and large
+mixed-source workloads on PostgreSQL, MySQL and SQL Server, the credential/
+timing/publication harness, real macOS Designer/Viewer screenshots, and the
+strict clean-build performance benchmark. Physical iOS performance remains
+unmeasured on hardware.
 
 ## 9. Decisions (resolved and remaining)
 
